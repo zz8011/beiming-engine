@@ -93,8 +93,17 @@ test('镜头的后端名写错：给的修法和最小示例都指向这里登�
   assert.deepEqual(err.minimalExample.shots.map((s) => s.backend), ['beiming-webgpu']);
   const fixed = await call('compile', { op: 'open', id: 'right-backend', spec: { ...SPEC, shots: [{ ...SHOT, backend: err.fix[0].value, cards: [] }] } });
   assert.equal(fixed.compile?.ok ?? fixed.ok, true, JSON.stringify(fixed));
+  // 压根没写后端、或写的不是字符串，也给这里登记了的后端（通用默认值 page 这里没登记，照改过不了）
+  for (const [n, backend] of [undefined, 7].entries()) {
+    const shot = { ...SHOT, cards: [] };
+    if (backend === undefined) delete shot.backend; else shot.backend = backend;
+    const noBackend = await call('compile', { op: 'open', id: `no-backend-${n}`, spec: { ...SPEC, shots: [shot] } });
+    const fix = (noBackend.compile?.error ?? noBackend.error)?.fix;
+    assert.equal(fix?.length, 1, JSON.stringify(noBackend));
+    assert.deepEqual({ path: fix[0].path, value: fix[0].value }, { path: '/shots/0/backend', value: 'beiming-webgpu' });
+  }
   const viaExample = await call('compile', { op: 'open', id: 'from-example', spec: err.minimalExample });
-  assert.notEqual((viaExample.compile?.error ?? viaExample.error)?.code, 'ENV_BACKEND_UNAVAILABLE', JSON.stringify(viaExample));
+  assert.equal(viaExample.compile?.ok ?? viaExample.ok, true, JSON.stringify(viaExample));
 });
 
 test('没放作品模块时试渲与出片明确报错并指出该放哪；没接通的动作在建作业之前拒绝', async (t) => {

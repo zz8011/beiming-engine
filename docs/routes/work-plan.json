@@ -476,7 +476,7 @@
         {"kind": "file", "ref": "engine/pathtrace/runtime.lock.json"},
         {"kind": "file", "ref": "engine/pathtrace/index.js"},
         {"kind": "command", "ref": "node --test tests/pathtrace/runtime.test.mjs", "note": "2026-11-18 Linux x64：运行时解析、锁校验、打包探测与纯 ESM 场景底座单测全过"},
-        {"kind": "command", "ref": "npm run env:doctor -- --route d", "note": "2026-11-18 Linux x64 + RTX 4070 Laptop GPU（HWRT）：光追运行时 0.1.1-beiming.1 sha256 核对通过，exit 0"}
+        {"kind": "command", "ref": "beiming doctor --route d", "note": "2026-11-18 Linux x64 + RTX 4070 Laptop GPU（HWRT）：光追运行时 0.1.1-beiming.1 sha256 核对通过，exit 0"}
       ],
       "playbook": "docs/routes/pathtrace.md"
     },
@@ -516,7 +516,7 @@
         {"kind": "file", "ref": "routes/d-pathtrace/README.md"},
         {"kind": "file", "ref": "tools/repo-check/rules/route-d/runtime-and-template.mjs"},
         {"kind": "command", "ref": "node tools/run-tests.mjs --only pathtrace,offscreen,film,cli,production,env,governance,qa", "note": "2026-11-18 Linux x64：8 组测试全部通过"},
-        {"kind": "command", "ref": "npm run new -- d pt-e2e-smoke --title 光追端到端验证 && npm run film -- build films/pt-e2e-smoke", "note": "2026-11-18 Linux x64 + RTX 4070 Laptop GPU：72 帧 1920x1080@24 直通封装 master.mp4，两次 --no-cache 冷渲 SHA-256 逐字节一致，QA 实测 texts.contrast 16.73:1，exit 0"}
+        {"kind": "command", "ref": "beiming new d pt-e2e-smoke --title 光追端到端验证 && beiming film build films/pt-e2e-smoke", "note": "2026-11-18 Linux x64 + RTX 4070 Laptop GPU：72 帧 1920x1080@24 直通封装 master.mp4，两次 --no-cache 冷渲 SHA-256 逐字节一致，QA 实测 texts.contrast 16.73:1，exit 0"}
       ],
       "playbook": "routes/d-pathtrace/README.md"
     },
@@ -792,12 +792,12 @@
         "tests/film",
         "tools/repo-check/rules/film"
       ],
-      "outputs": ["三条路线统一的出片命令 npm run film -- build films/<名>（build、render、mix、qa、approve 等子命令）；build.sh 改为《北冥》兼容壳；运行目录 films/<名>/out/<run-id>/"],
+      "outputs": ["三条路线统一的出片命令 beiming film build films/<名>（build、render、mix、qa、approve 等子命令）；build.sh 改为《北冥》兼容壳；运行目录 films/<名>/out/<run-id>/"],
       "acceptance": [
         "for r in a c：node tools/new-film.mjs $r ci-$r && node tools/film/cli.mjs build films/ci-$r --profile web-1080p24 --json → exit 0，产出 master/web/player/run.json/qa 报告，帧数 = film.json frameCount",
         "sh build.sh（《北冥》兼容壳）在 P04·R3 前 video 中间件 framemd5 与改造前一致；R3 后 PNG 金标准零差异",
         "--from mux 只重跑封装；运行后 $TMPDIR 无新增文件；接触印只含本次运行的帧",
-        "Windows CI（pwsh、无 Git Bash）：npm run film -- build films/ci-c → exit 0"
+        "Windows CI（pwsh、无 Git Bash）：beiming film build films/ci-c → exit 0"
       ],
       "evidence": [],
       "playbook": "docs/DECISIONS.md"
@@ -1239,7 +1239,7 @@
       "outputs": ["README、AGENTS、ROUTES、THIRD-PARTY、docs/README、docs/TRACKS、docs/GLOSSARY 收成跳转页，并承接各包交来的根文档文字"],
       "acceptance": [
         "`git grep -nE '两条路线|双路线|两条创作路线|历史代号' -- README.md AGENTS.md ROUTES.md docs/README.md docs/TRACKS.md` 无输出",
-        "node tools/repo-check.mjs --only core.entry-budget,core.reach,core.links → 通过（AGENTS.md 前 40 行含优先级、三路线表、npm run new、npm run film -- build、npm run check）",
+        "node tools/repo-check.mjs --only core.entry-budget,core.reach,core.links → 通过（AGENTS.md 前 40 行含优先级、三路线表、beiming new、beiming film build、npm run check）",
         "README 无 npx http-server、无行首裸 python、环境变量写法同时给 bash 与 PowerShell、产品名不含 RTX、底板来源与 AIGC 说明如实",
         "THIRD-PARTY.md 含 FSL 边界（fb3f708…、canary.2、2026-10-31 → 2028-10-31）、CC BY 署名、LemoLab 派生说明"
       ],

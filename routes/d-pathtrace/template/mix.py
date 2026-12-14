@@ -47,7 +47,7 @@ def load_film(film_dir):
 def build(film_dir):
     try:
         import numpy as np
-        from engine.audio.dsp import SR, N, T, fade, place, make_ir, reverb, rng, pink, white, bp, lp, hp, smoothstep
+        from engine.audio.dsp import SR, N, T, fade, place, make_ir, reverb, rng, pink, white, bp, lp, smoothstep
         from engine.audio.mixing import loudness_to, match_level
         from engine.audio.resolve_sfx import load_template_cue
     except ImportError as e:

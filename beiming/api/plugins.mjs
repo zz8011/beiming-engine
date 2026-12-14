@@ -132,13 +132,23 @@ async function checkPlugin(rec) {
   if (digest !== rec.entryDigest || digest !== manifest.executorDigest) {
     return { row: row(rec, manifest, 'digest-changed', `入口文件 ${manifest.entry} 的摘要是 ${digest}，登记时是 ${rec.entryDigest}，清单写的是 ${manifest.executorDigest}；确认改动可信后改清单的摘要锁并重新 beiming plugin add`) };
   }
+  const reserved = reservedBackendId(manifest.backendId);
+  if (reserved) return { row: row(rec, manifest, 'load-failed', reserved) };
   return { row: row(rec, manifest, 'available'), manifest };
 }
 
 /** beiming plugin list：每个已登记插件的状态。 */
 export async function listPlugins(home) {
   const { plugins } = await readPluginsFile(home);
-  return Promise.all(plugins.map(async (rec) => (await checkPlugin(rec)).row));
+  const rows = await Promise.all(plugins.map(async (rec) => (await checkPlugin(rec)).row));
+  // 两个插件写了同一个后端标识：启动时只装得上先登记的那个，列表里照实说
+  const seen = new Set();
+  return rows.map((r) => {
+    if (r.status !== 'available') return r;
+    if (seen.has(r.backendId)) return { ...r, status: 'load-failed', reason: `后端标识 ${r.backendId} 已经被另一个插件占用` };
+    seen.add(r.backendId);
+    return r;
+  });
 }
 
 /**
@@ -157,8 +167,6 @@ export async function loadPlugins(home, { takenIds = [] } = {}) {
     if (!checked.manifest) { out.push(checked.row); continue; }
     const { manifest } = checked;
     try {
-      const reserved = reservedBackendId(manifest.backendId);
-      if (reserved) throw new Error(reserved);
       if (taken.has(manifest.backendId)) throw new Error(`后端标识 ${manifest.backendId} 已经被另一个插件占用`);
       const mod = await importPluginEntry(rec.dir, manifest.entry, rec.entryDigest);
       if (typeof mod.createRenderBackend !== 'function') throw new Error(`入口文件 ${manifest.entry} 没有导出 createRenderBackend 函数`);

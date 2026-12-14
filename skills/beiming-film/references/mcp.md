@@ -33,7 +33,7 @@
    }
    ```
 4. `probe` 试渲一帧，看预览是不是你要的画面；整张一个颜色就是模块没画出东西。
-5. `run`（`action: render`）出片：默认等到出完才返回，成片在返回的 `result.master`。想先拿到作业号就带 `wait: 0`，再隔几秒用 `job`（`op: get`）查一次，结果在 `job.result.master`。
+5. `run`（`action: render`）出片：带 `wait: 0` 先拿到作业号，再隔几秒用 `job`（`op: get`）查一次，结果在 `job.result.master`。不带 `wait` 时这条连接最多等 30 秒：半分钟内出得完的短片会直接返回成片（`result.master`），更长的会超时。
 
 ## 目前没接通的
 

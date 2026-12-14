@@ -57,7 +57,8 @@ def build(film_dir):
     """合成整片声音 → (mix, 上下文, 分轨)。分轨给调音和检查用；main 只做参数、自检与写文件。"""
     try:
         import numpy as np
-        import soundfile as sf
+        # 只探测依赖在不在：缺了就在这里以退出码 3 报出来，写文件时另行引入
+        import soundfile as sf  # noqa: F401
         from engine.audio.dsp import SR, N, T, fade, stereo, place, make_ir, reverb, rng, pink, white, bp, lp, hp, svf, smoothstep
         from engine.audio.ambience import wind, water
         from engine.audio.mixing import loudness_to, match_level

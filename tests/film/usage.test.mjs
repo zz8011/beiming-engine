@@ -695,7 +695,8 @@ test('端到端 film stills / film build（--renderer offscreen）：正常报 c
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-film-off-'));
     sockDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-film-offsock-'));
     fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(sandbox, 'package.json'));
-    for (const rel of ['routes', 'engine', 'tools']) {
+    // 清单在 tests/render/partial-trees.json（tools/new-film.mjs 等要引 core/ 下的文件）
+    for (const rel of JSON.parse(fs.readFileSync(path.join(ROOT, 'tests/render/partial-trees.json'), 'utf8')).filmSandbox) {
       fs.cpSync(path.join(ROOT, rel), path.join(sandbox, rel), { recursive: true, filter: src => !src.includes('__pycache__') });
     }
     for (const rel of sandboxLinks) {

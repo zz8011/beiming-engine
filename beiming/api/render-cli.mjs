@@ -52,11 +52,14 @@ export async function runCapabilities(argv, { runtime = createV4Runtime(), out =
 }
 
 /** mcp connect 与 capabilities 的 --data-dir 相对路径按使用者敲命令时所在的目录解析：beiming 在仓库根起这个进程，敲命令的目录放在 BEIMING_CWD。 */
+const dirGiven = (value) => typeof value === 'string' && value !== '' && !value.startsWith('--');
 function resolveDataDirArg(argv, cwd) {
   if (argv[0] !== 'mcp' && argv[0] !== 'capabilities') return argv;
   return argv.map((arg, i) => {
-    if (argv[i - 1] === '--data-dir') return path.resolve(cwd, arg);
-    return arg.startsWith('--data-dir=') ? `--data-dir=${path.resolve(cwd, arg.slice('--data-dir='.length))}` : arg;
+    if (argv[i - 1] === '--data-dir') return dirGiven(arg) ? path.resolve(cwd, arg) : arg;
+    if (!arg.startsWith('--data-dir=')) return arg;
+    const value = arg.slice('--data-dir='.length);
+    return dirGiven(value) ? `--data-dir=${path.resolve(cwd, value)}` : arg;
   });
 }
 
@@ -64,8 +67,9 @@ const argv = resolveDataDirArg(process.argv.slice(2), process.env.BEIMING_CWD ||
 // 插件登记在数据目录（--data-dir，否则 BEIMING_HOME，否则家目录下的 .beiming）的 plugins.json；启动时装载一次。
 const dataDirAt = argv.indexOf('--data-dir');
 const dataDir = dataDirAt !== -1 ? argv[dataDirAt + 1] : argv.find((arg) => arg.startsWith('--data-dir='))?.slice('--data-dir='.length);
-// 只看帮助时不装载（不碰数据目录）。
-const runtime = argv.some((a) => a === '--help' || a === '-h') ? createV4Runtime() : await loadV4Runtime({ home: resolveBeimingHome({ dataDir, env: process.env }) });
+// 只看帮助、或 --data-dir 没给值（子命令会报用法错误）时不装载，不碰数据目录。
+const dataDirMissing = dataDir !== undefined && !dirGiven(dataDir);
+const runtime = dataDirMissing || argv.some((a) => a === '--help' || a === '-h') ? createV4Runtime() : await loadV4Runtime({ home: resolveBeimingHome({ dataDir, env: process.env }) });
 if (argv[0] === 'capabilities') {
   process.exitCode = await runCapabilities(argv.slice(1), { runtime });
 } else {

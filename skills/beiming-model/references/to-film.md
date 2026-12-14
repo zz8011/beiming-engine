@@ -17,7 +17,7 @@ beiming qa projection --projection <输出目录>/projection.json   # 投射质�
 
 - 模型放进仓库里的作品目录（`films/<名字>/prop.glb`），仓库外的路径会被拒绝
 - 默认用本机的 ComfyUI 出图，要给一份工作流文件（`--workflow`）；只想不花钱试一遍，把 `--workflow …` 换成 `--backend procedural`
-- 用 AI 出图的作品，`film.json` 里要先写上 `"aigc": { "contains": true, "kinds": ["visual"], "tools": ["ComfyUI"] }`
+- 用 AI 出图的作品，`film.json` 里要先写上 `"aigc": { "contains": true, "kinds": ["visual"], "tools": ["ComfyUI"], "note": "<哪些画面是 AI 生成的>" }`
 
 ```sh
 beiming film paint-plan films/<名字> films/<名字>/prop.glb --workflow <工作流.json> --budget-usd <美元>    # 只读：出计划和估价，给用户看

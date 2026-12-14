@@ -85,7 +85,8 @@ export async function doctor({ routes = [], gpuMode = 'software-ok', quick = fal
   return { checks, summary, failedRequired };
 }
 
-const CHECKOUT_ONLY = new Set(['npm.lock', 'playwright.core', 'python.interpreter', 'fonts.repo', 'cases.snapshot']);
+// 这些项查的是仓库检出里的东西（锁文件、无头浏览器、Python 环境、仓库字体、案例快照、仓库目录可写），给的修法在装好的包里做不了
+const CHECKOUT_ONLY = new Set(['npm.lock', 'playwright.core', 'browser.headless-shell', 'python.interpreter', 'python.packages', 'fonts.repo', 'cases.snapshot', 'repo.writable']);
 
 // 把不合格项的修复命令排成一个可以照着执行的顺序：先装系统级的东西（brew / winget / apt / uv / nvm），
 // 再 beiming setup（它包含 npm ci、浏览器与 Python 环境，所以「npm ci」「beiming setup」类的修复合并成这一步），最后是其它。

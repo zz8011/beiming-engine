@@ -131,7 +131,7 @@ jobs:
           if [ -f docs/rights/RELEASE-FOOTER.md ]; then footer=(--footer docs/rights/RELEASE-FOOTER.md); fi
           node tests/ci/changelog.mjs notes "v$VERSION" --package package.json "${footer[@]}" --out out/release/notes.md
           # GitHub 的 Release 正文最多 125000 个字符；超了要等发完包、建 Release 那一步才报错，所以在什么都没对外之前就停
-          chars=$(wc -m < out/release/notes.md | tr -d ' ')
+          chars=$(node -e "process.stdout.write(String([...require('node:fs').readFileSync('out/release/notes.md', 'utf8')].length))")
           if [ "$chars" -gt 120000 ]; then
             if [ "$DRY_RUN" = "true" ]; then
               echo "::warning title=更新说明太长::这一版的更新说明有 $chars 个字符，Release 正文放不下；真发版会停在这一步，先把更新日志归并成给使用者看的一版说明（见 docs/RELEASING.md）"

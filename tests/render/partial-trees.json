@@ -1,0 +1,5 @@
+{
+  "$comment": "有些测试只把仓库的一部分抄到临时目录去跑。要抄哪些路径只写在这里：tests/render/helpers.mjs、tests/production/render-pipeline.test.mjs、tests/film/audio-pipeline.test.mjs、tests/film/usage.test.mjs、tests/offscreen/webgpu-scaffold.test.mjs、audio/test_check.py、tests/audio/_audiotest.py 都读这一份；tests/tools/partial-trees.test.mjs 核对它盖得住入口脚本的引用闭包。搬了文件、那条测试失败时，把缺的文件或目录加进对应的一组。",
+  "renderer": ["engine/render", "engine/production/profiles.mjs", "tools/lib", "tools/env/lib", "tools/compliance/lib", "core/foundation"],
+  "filmSandbox": ["routes", "engine", "tools", "core"]
+}

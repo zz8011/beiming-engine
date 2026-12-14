@@ -185,6 +185,7 @@ test('插件用北冥自带后端的名字或别名（哪怕这台机器没接�
     assert.notEqual(backendRow(caps, builtinRow).status, 'available');
     assert.deepEqual(caps.plugins.map((p) => p.status), ['load-failed']);
     assert.match(stderr, /自带后端/);
+    assert.deepEqual(JSON.parse(beiming(home, ['plugin', 'list', '--json']).stdout).data.plugins.map((p) => p.status), ['load-failed'], 'plugin list 不把它显示成可用');
   }
 });
 
@@ -232,4 +233,25 @@ test('登记表或插件清单坏了：自带后端照常，能力清单列出�
   assert.ok(!JSON.stringify(caps).includes(await fs.realpath(home)), '登记表坏了时能力清单里也不出现本机目录');
   const noValue = beiming(home, ['capabilities', '--json', '--data-dir']);
   assert.equal(noValue.status, 2, '--data-dir 不给值是用法错误');
+  // 后面跟的是别的参数、或等号后面是空的，也算没给值：不能把「--json」当目录名去建、去读
+  const work = await tempDir(t, 'beiming-plugin-novalue-');
+  for (const args of [['capabilities', '--data-dir', '--json'], ['capabilities', '--data-dir=', '--json']]) {
+    const r = beiming('unused-home', args, work);
+    assert.equal(r.status, 2, `${args.join(' ')}：${r.stderr}`);
+    assert.match(r.stderr, /--data-dir 后面要跟一个目录/);
+  }
+  assert.deepEqual(await fs.readdir(work), [], '用法错误时不建任何目录');
+});
+
+test('两个插件写了同一个后端标识：plugin list 和能力清单都只认先登记的那个，后一个写明被占用', async (t) => {
+  const home = await tempDir(t, 'beiming-plugin-dup-');
+  const second = await copyExample(t);
+  const manifestPath = path.join(second, 'plugin.json');
+  const base = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+  await fs.writeFile(manifestPath, JSON.stringify({ ...base, id: `${base.id}-two` }));
+  for (const dir of [EXAMPLE, second]) assert.equal(beiming(home, ['plugin', 'add', dir]).status, 0);
+  const listed = JSON.parse(beiming(home, ['plugin', 'list', '--json']).stdout).data.plugins;
+  assert.deepEqual(listed.map((p) => p.status), ['available', 'load-failed']);
+  assert.match(listed[1].reason, /已经被另一个插件占用/);
+  assert.deepEqual(capabilities(home).caps.plugins.map((p) => p.status), ['available', 'load-failed']);
 });

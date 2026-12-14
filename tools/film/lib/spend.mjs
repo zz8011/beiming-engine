@@ -115,7 +115,7 @@ export function aigcProblems(filmRaw, aiBackend) {
 
 function assertAigc(filmRaw, aiBackend) {
   const [p] = aigcProblems(filmRaw, aiBackend);
-  if (p) throw new FilmError(EXIT.CONTRACT, 'paint-aigc', p, '在 film.json 写 "aigc": { "contains": true, "kinds": ["visual"], "tools": ["ComfyUI"] }');
+  if (p) throw new FilmError(EXIT.CONTRACT, 'paint-aigc', p, '在 film.json 写 "aigc": { "contains": true, "kinds": ["visual"], "tools": ["ComfyUI"], "note": "<哪些画面是 AI 生成的>" }');
 }
 
 // ───────── 计划

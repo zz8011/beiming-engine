@@ -75,6 +75,13 @@ test('beiming mcp connect --help 讲 beiming 的写法，不起服务', () => {
   assert.doesNotMatch(r.stdout, /core\/api\/cli\.mjs/);
 });
 
+test('beiming capabilities --help 讲 beiming 的写法（装包后没有 node beiming/api/… 这种写法）', () => {
+  const r = run(['capabilities', '--help']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^用法：beiming capabilities/);
+  assert.doesNotMatch(r.stdout, /render-cli\.mjs/);
+});
+
 // ── 退出码与信号原样带回：在子进程里往子命令表加一条指向假脚本的子命令，再经 main() 转发 ──
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-cli-'));
 after(() => fs.rmSync(TMP, { recursive: true, force: true }));

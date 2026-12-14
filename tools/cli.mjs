@@ -24,7 +24,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const COMMANDS = {
   doctor:        { where: 'anywhere', file: 'tools/env/doctor.mjs',             doc: '体检本机环境（Blender / ffmpeg / Python / GPU），缺啥报啥' },
   setup:         { where: 'checkout', file: 'tools/env/setup.mjs',              doc: '一键装环境：npm 依赖、无头浏览器、仓库内 Python 虚拟环境、git 钩子' },
-  capabilities:  { where: 'anywhere', file: 'beiming/api/render-cli.mjs', args: ['capabilities'], doc: '能力清单，和 MCP capabilities 工具同一份（--json 机器读，--view router|full）' },
+  capabilities:  { where: 'anywhere', file: 'beiming/api/render-cli.mjs', args: ['capabilities'], doc: '能力清单，和 MCP capabilities 工具同一份（--json 机器读，--view router|full）',
+    help: '用法：beiming capabilities [--view router|full] [--json] [--data-dir <目录>]\n\n和 beiming mcp connect 连上后 capabilities 工具返回的是同一份；--view 同工具的同名参数（默认 full），--json 只输出那一个 JSON 对象。\n--data-dir 指定数据目录（已登记的插件从那里读；不给就用 BEIMING_HOME，再不然是家目录下的 .beiming）。' },
   new:           { where: 'checkout', file: 'tools/new-film.mjs',               doc: '新建一部影片工程' },
   film:          { where: 'checkout', file: 'tools/film/cli.mjs',               doc: '影片流水线：plan / check / build / render / qa / review…' },
   qa:            { where: 'checkout', file: 'tools/qa/cli.mjs',                 doc: '机器 QA：对成片、静帧、贴图投射单独跑某一项检查' },
@@ -218,17 +219,17 @@ function runGroup(name, entry, [action, ...rest], io) {
     process.exitCode = EXIT.USAGE;
     return EXIT.USAGE;
   }
-  // 入口脚本自己的 --help 讲的是别的写法时，由这里给出使用者该看的那一份
-  if (target.help && rest.some(a => a === '--help' || a === '-h')) {
-    (io.stdout ?? process.stdout).write(target.help);
-    process.exitCode = EXIT.OK;
-    return EXIT.OK;
-  }
   return runEntry(`${name} ${action}`, target, rest, io);
 }
 
 /** 装包状态下只放行「随处可用」的命令；其余不起子进程，退出码 3。io.installed 供测试注入。 */
 function runEntry(label, entry, rest, io) {
+  // 入口脚本自己的 --help 讲的是别的写法时，由这里给出使用者该看的那一份
+  if (entry.help && rest.some(a => a === '--help' || a === '-h')) {
+    (io.stdout ?? process.stdout).write(entry.help.endsWith('\n') ? entry.help : `${entry.help}\n`);
+    process.exitCode = EXIT.OK;
+    return EXIT.OK;
+  }
   if (entry.where !== 'anywhere' && (io.installed ?? isInstalledPackage())) {
     (io.stderr ?? process.stderr).write(`beiming ${label}：这条命令要在北冥仓库检出里用（作品工程按仓库结构引用引擎，装包状态下新建的作品会落进包的安装目录，升级或重装时被删掉）。\n`
       + `装包后可用：${anywhereCommands().map(n => `beiming ${n}`).join('、')}。要用全部命令：克隆北冥仓库，在检出里 npm link 或 node tools/cli.mjs。\n`);

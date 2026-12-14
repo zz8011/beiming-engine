@@ -1,7 +1,7 @@
 // tests/render 共用的工具：跑渲染脚本并等它退出（超时就杀整组判失败）、记下它的所有子孙进程以便事后确认没有残留、
 // 跳过条件（没有 FFmpeg / 浏览器）、临时目录、迷你仓库（把 engine/render 复制到临时目录，影片放进去，不碰本仓库）。
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -82,8 +82,10 @@ export const frames = file => Number(/nb_read_packets=(\d+)/.exec(probe(file, 's
 export const framemd5 = file => execFileSync('ffmpeg', ['-v', 'error', '-i', file, '-map', '0:v:0', '-f', 'framemd5', '-'], { encoding: 'utf8' })
   .split('\n').filter(l => l && !l.startsWith('#')).map(l => l.split(',').pop().trim());
 
-/** 渲染器运行要用到的仓库目录（迷你仓库照这份清单复制）：渲染器自身、命令约定库、基础工具、FFmpeg 定位、AIGC 标识 */
-export const RENDERER_DIRS = ['engine/render', 'tools/lib', 'tools/env/lib', 'tools/compliance/lib', 'core/foundation'];
+/** 各种「只抄一部分仓库」的清单，唯一一份在 partial-trees.json（Python 那几处测试也读它；tests/tools/partial-trees.test.mjs 核对它盖得住引用闭包） */
+export const PARTIAL_TREES = JSON.parse(readFileSync(new URL('./partial-trees.json', import.meta.url), 'utf8'));
+/** 渲染器运行要用到的仓库路径（迷你仓库照这份清单复制）：渲染器自身、交付档位、命令约定库、基础工具、FFmpeg 定位、AIGC 标识 */
+export const RENDERER_DIRS = PARTIAL_TREES.renderer;
 
 /**
  * 迷你仓库：<临时>/repo/ 下复制 RENDERER_DIRS + node_modules（链接到本仓库的）+ films/<名字>（复制夹具）。

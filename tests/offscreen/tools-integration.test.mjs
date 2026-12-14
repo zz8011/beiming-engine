@@ -214,11 +214,14 @@ test('toOffscreenCliError 与五处离屏调用方：显卡中途出错映射为
   assert.equal(rDet.status, 1, rDet.stderr + rDet.stdout);
   assert.equal(JSON.parse(rDet.stdout).error.code, 'failure.gpu');
 
-  const rSw = spawnSync(process.execPath, [
-    path.join(sb, 'tools/lookdev/sweep.mjs'), '.', '--renderer', 'offscreen', '--t', '0', '--look', 'vignette=0', '--size', '160x90', '--out', path.join(sb, 'out-sw'), '--json',
-  ], { cwd: sb, encoding: 'utf8' });
-  assert.equal(rSw.status, 1, rSw.stderr + rSw.stdout);
-  assert.equal(JSON.parse(rSw.stdout).error.code, 'failure.gpu');
+  // sweep 开跑前先找 ffmpeg（拼网格要用），没有就以 env.no-ffmpeg 退出，走不到渲染：没装 ffmpeg 的机器上这一段不测
+  if (hasFfmpeg) {
+    const rSw = spawnSync(process.execPath, [
+      path.join(sb, 'tools/lookdev/sweep.mjs'), '.', '--renderer', 'offscreen', '--t', '0', '--look', 'vignette=0', '--size', '160x90', '--out', path.join(sb, 'out-sw'), '--json',
+    ], { cwd: sb, encoding: 'utf8' });
+    assert.equal(rSw.status, 1, rSw.stderr + rSw.stdout);
+    assert.equal(JSON.parse(rSw.stdout).error.code, 'failure.gpu');
+  }
 
   // 3) du 与 chendu 对拍脚本均已接入 toOffscreenCliError
   for (const rel of ['films/du/tools/compare.mjs', 'films/chendu/tools/compare.mjs']) {

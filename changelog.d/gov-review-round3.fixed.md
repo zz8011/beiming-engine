@@ -1,0 +1,6 @@
+- 从 npm 装的 `beiming doctor` 不再把「渲染用的浏览器」「Python 依赖」「仓库目录可写」报成不合格（这三项只对仓库检出有意义，给的修法在装好的包里做不了）。
+- `beiming capabilities --data-dir --json`、`--data-dir=` 这类没给目录的写法报用法错误，不再把后面的参数当目录名；`beiming capabilities --help` 讲的是 `beiming` 的写法。
+- `beiming plugin list` 如实显示装不上的插件：用了自带后端名字的、和先登记的插件写了同一个后端标识的，不再显示成可用。
+- 镜头没写后端（或写的不是文字）时，返回的修法给的是这里登记了的后端，照改能过。
+- 公开技能两处说法对齐实现：用 AI 贴图前 `film.json` 的 `aigc` 要带 `note`；经 `beiming mcp connect` 出片不带 `wait` 最多等 30 秒，长片用 `wait: 0` 再查作业。
+- 只抄一部分仓库去跑的测试改成读同一份清单（`tests/render/partial-trees.json`），并有一条测试核对清单盖得住入口脚本的引用；对作品画面和混音无影响。

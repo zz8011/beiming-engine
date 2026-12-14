@@ -11,7 +11,7 @@
     {
       "name": "beiming",
       "source": "./",
-      "description": "做片与三维建模技能，加上 beiming mcp connect 的 MCP 连接。",
+      "description": "做片、三维建模与写着色器三个技能，加上 beiming mcp connect 的 MCP 连接。",
       "version": "1.0.0"
     }
   ]

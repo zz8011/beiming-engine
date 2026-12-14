@@ -26,7 +26,8 @@ const SIBLING_PREFIXES = ['films/p06t-', 'films/.new-p06t-'];
 const statusBefore = new Set(gitStatus(SIBLING_PREFIXES) || []);
 const SANDBOX = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-audio-pipeline-')));
 fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(SANDBOX, 'package.json'));
-for (const rel of ['routes', 'engine', 'tools']) {
+// 清单在 tests/render/partial-trees.json（tools/new-film.mjs 等要引 core/ 下的文件）
+for (const rel of JSON.parse(fs.readFileSync(path.join(ROOT, 'tests/render/partial-trees.json'), 'utf8')).filmSandbox) {
   fs.cpSync(path.join(ROOT, rel), path.join(SANDBOX, rel), { recursive: true, filter: src => !src.includes('__pycache__') });
 }
 const SANDBOX_LINKS = ['node_modules', 'assets', 'media', 'fonts', '.venv'];
