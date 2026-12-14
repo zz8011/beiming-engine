@@ -78,12 +78,9 @@ export function createV4ControlPlane(opts = {}) {
   const hydrating = new Map();
   const dataDir = typeof opts.dataDir === 'string' && opts.dataDir.trim() ? path.resolve(opts.dataDir) : null;
   const workbenchDir = opts.workbenchDir ? path.resolve(opts.workbenchDir) : DEFAULT_WORKBENCH_DIR;
-  const defaultContentProvider = opts.contentPack === false
-    ? null
-    : (opts.contentProvider ?? createContentPackProvider());
+  const defaultContentProvider = opts.contentProvider ?? createContentPackProvider();
   const effectivePackProviders = (() => {
     const base = opts.packProviders;
-    if (!defaultContentProvider) return base ?? [];
     const list = !base ? [] : (typeof base.list === 'function' ? base.list() : (Array.isArray(base) ? base : [base]));
     if (list.some((p) => p && p.id === defaultContentProvider.id)) return base;
     return [...list, defaultContentProvider];
@@ -94,13 +91,10 @@ export function createV4ControlPlane(opts = {}) {
   function getCapabilities() {
     if (typeof opts.capabilitiesProvider === 'function') return opts.capabilitiesProvider();
     if (!cachedCaps) {
-      const contentPack = opts.contentPack !== undefined && opts.contentPack !== false
-        ? opts.contentPack
-        : (defaultContentProvider ? defaultContentProvider.info : undefined);
+      const contentPack = opts.contentPack !== undefined ? opts.contentPack : defaultContentProvider.info;
       cachedCaps = buildCapabilities({
         root: opts.root ?? null, env: opts.env ?? {}, backends: opts.backends ?? null,
-        packs: opts.packs ?? null, plugins: opts.plugins ?? null,
-        ...(contentPack !== undefined ? { contentPack } : {}),
+        packs: opts.packs ?? null, plugins: opts.plugins ?? null, contentPack,
       });
     }
     return cachedCaps;

@@ -12,30 +12,31 @@ export const PACK_KINDS = Object.freeze(['style', 'card', 'manual', 'template'])
 export const CONTENT_INSTALL_HINT = 'npm install -g beiming-engine-server（仓库检出里运行 npm ci）';
 
 const PACK_KIND_SET = new Set(PACK_KINDS);
-const UNIX_ABS_PATH_RE = new RegExp(`(?:${'/'}(?:Users|home|private|var|tmp|opt|etc|Volumes)${'/'})[^\\s'"\`),;:]+`, 'gi');
-const WIN_ABS_PATH_RE = /[A-Za-z]:\\[^\s'"`),;:]+/g;
+const SAFE_ERROR_CODE_RE = /^[A-Z0-9_]{2,64}$/;
+const SAFE_ERROR_NAME_RE = /^[A-Za-z][A-Za-z0-9_]{1,40}$/;
 
 let cachedDefaultSnapshot = null;
 
+/** Fail-Closed 诊断脱敏：只输出规范错误码或异常类型名，绝不回显原始 err.message，从根上杜绝任何本机路径外泄。 */
 function sanitizeErrorReason(err, fallback) {
-  const code = typeof err?.code === 'string' && err.code ? err.code : null;
+  const code = typeof err?.code === 'string' && SAFE_ERROR_CODE_RE.test(err.code) ? err.code : null;
   if (code === 'MODULE_NOT_FOUND' || code === 'ERR_MODULE_NOT_FOUND' || code === 'ENOENT') {
     return `未找到依赖内容包 ${CONTENT_PACKAGE}（${code}）`;
   }
   if (code === 'ERR_PACKAGE_PATH_NOT_EXPORTED') {
     return `内容包 ${CONTENT_PACKAGE} 未导出总目录（${code}）`;
   }
+  if (code === 'ERR_INVALID_PACKAGE_CONFIG') {
+    return `内容包 ${CONTENT_PACKAGE} 清单解析失败（${code}）`;
+  }
+  if (code) {
+    return `${fallback}（${code}）`;
+  }
   if (err instanceof SyntaxError) {
     return `内容包 ${CONTENT_PACKAGE} 总目录 JSON 解析失败（SyntaxError）`;
   }
-  const raw = err instanceof Error ? err.message : String(err ?? '');
-  const cleaned = raw
-    .replace(UNIX_ABS_PATH_RE, '<path>')
-    .replace(WIN_ABS_PATH_RE, '<path>')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 160);
-  return cleaned ? `${fallback}：${cleaned}` : fallback;
+  const name = typeof err?.name === 'string' && SAFE_ERROR_NAME_RE.test(err.name) ? err.name : null;
+  return name && name !== 'Error' ? `${fallback}（${name}）` : fallback;
 }
 
 function emptyCounts() {

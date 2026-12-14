@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildCapabilities, buildCapabilitiesRouter, ROUTER_TOKEN_LIMIT } from '../capabilities.mjs';
 import { CONTRACT_VERBS } from '../contract.mjs';
 import { createV4McpServer } from '../mcp.mjs';
@@ -44,7 +46,7 @@ test('content-provider 只收包内可取的四类（style/card/manual/template�
   const provider = createContentPackProvider({
     readFile: (p, enc) => {
       if (String(p).endsWith('catalog.json')) readCount += 1;
-      return globalThis.process.getBuiltinModule('node:fs').readFileSync(p, enc);
+      return fs.readFileSync(p, enc);
     },
   });
   assert.equal(provider.id, CONTENT_PACKAGE);
@@ -121,6 +123,7 @@ test('验收 4：带 root 建仓内索引时，不带过滤原有 72 张技术�
   const provider = createContentPackProvider();
   const idx = createCompiledIndex({ root: REPO_ROOT, packProviders: [provider] });
   const cases = [
+    // 10 中文查询
     { q: '高度雾', expectAny: ['atmo.height-fog', 'recipe:stylized-ink-voyage-15s'] },
     { q: 'AO 缝隙勾线 墨线', expectAny: ['mat.ao-ink', 'prior:ink-edge-clarity'] },
     { q: '环绕转台', expectAny: ['camera.orbit', 'recipe:hero-prop-turntable-12s'] },
@@ -131,6 +134,17 @@ test('验收 4：带 root 建仓内索引时，不带过滤原有 72 张技术�
     { q: 'Forma 水密实体', expectAny: ['asset.forma', 'asset:forma-manifold-prop'] },
     { q: '多视图绘制 KTX2', expectAny: ['asset:potemkin-pbr-atlas'] },
     { q: '动态排版片头 10s', expectAny: ['recipe:kinetic-title-10s', 'overlay.title'] },
+    // 10 英文查询
+    { q: 'exponential height fog', expectAny: ['atmo.height-fog', 'recipe:stylized-ink-voyage-15s'] },
+    { q: 'ao ink outline', expectAny: ['mat.ao-ink', 'prior:ink-edge-clarity'] },
+    { q: 'orbit turntable camera', expectAny: ['camera.orbit', 'recipe:hero-prop-turntable-12s'] },
+    { q: 'pathtrace studio reveal', expectAny: ['recipe:pathtrace-product-reveal-12s', 'cap:backend:beiming-pt'] },
+    { q: 'foley sfx resolve lock', expectAny: ['asset:resolve-sfx-lock', 'audio.event-mix'] },
+    { q: 'lufs loudness master', expectAny: ['audio.master', 'prior:audio-lufs-truepeak'] },
+    { q: 'hullyeah quad retopo uv', expectAny: ['asset:hullyeah-retopo-uv'] },
+    { q: 'forma manifold cad glb', expectAny: ['asset.forma', 'asset:forma-manifold-prop'] },
+    { q: 'potemkin ktx2 pbr paint', expectAny: ['asset:potemkin-pbr-atlas'] },
+    { q: 'volumetric light shaft', expectAny: ['post.volumetric', 'recipe:multi-pass-vfx-teaser-12s'] },
   ];
   for (const tc of cases) {
     const res = idx.search(tc.q);
@@ -196,4 +210,47 @@ test('验收 5 & 6：capabilities 报告内容包已装与条目数；缺包或�
   assert.ok(inspectContentPack({
     resolve: () => { const e = new Error('enoent'); e.code = 'ENOENT'; throw e; },
   }).status === '未装');
+});
+
+test('零 mock 路径防泄漏：含空格目录的损坏 package.json（ERR_INVALID_PACKAGE_CONFIG）与非常见根路径 EACCES 绝不外泄本机路径', (t) => {
+  // 场景 1：真实含空格临时目录 + 损坏 package.json
+  const secretToken = 'secret space folder';
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `bm-${secretToken}-`));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const pkgDir = path.join(dir, 'node_modules', CONTENT_PACKAGE);
+  fs.mkdirSync(pkgDir, { recursive: true });
+  fs.writeFileSync(path.join(pkgDir, 'package.json'), '{broken json', 'utf8');
+  const fromUrl = pathToFileURL(path.join(dir, 'entry.mjs')).href;
+
+  const badPkgProvider = createContentPackProvider({ from: fromUrl });
+  const badPkgInfo = badPkgProvider.info;
+  assert.equal(badPkgInfo.installed, false);
+  assert.equal(badPkgInfo.status, '未装');
+  assert.match(badPkgInfo.reason, /ERR_INVALID_PACKAGE_CONFIG/);
+  assert.equal(JSON.stringify(badPkgInfo).includes(secretToken), false, '含空格目录名不得经 reason 外泄');
+  assert.equal(JSON.stringify(badPkgInfo).includes('node_modules'), false, '包路径不得经 reason 外泄');
+
+  const idx = createCompiledIndex({ packProviders: [badPkgProvider] });
+  const serializedDiag = JSON.stringify({ stats: idx.stats(), router: idx.router() });
+  assert.equal(serializedDiag.includes(secretToken), false, '索引诊断不得外泄含空格宿主目录');
+  assert.ok(idx.stats().providerErrors.some((e) => e.providerId === CONTENT_PACKAGE && /ERR_INVALID_PACKAGE_CONFIG/.test(e.error)));
+
+  // 场景 2：非常见前缀（/srv、/usr/local、含空格）触发 EACCES / 自定义无 code 错误
+  const exoticSecret = 'custom-secret-tenant';
+  for (const makeErr of [
+    () => Object.assign(new Error(`EACCES: permission denied, open '/srv/${exoticSecret} dir/catalog.json'`), { code: 'EACCES' }),
+    () => new RangeError(`bad offset in /usr/local/${exoticSecret} path/catalog.json`),
+    () => new Error(`unexpected failure at /root/${exoticSecret}/catalog.json`),
+  ]) {
+    const info = inspectContentPack({
+      resolve: () => `/srv/${exoticSecret} dir/catalog.json`,
+      readFile: () => { throw makeErr(); },
+    });
+    assert.equal(info.installed, false);
+    assert.equal(info.status, '未装');
+    assert.equal(JSON.stringify(info).includes(exoticSecret), false, `不得外泄路径标记: ${JSON.stringify(info)}`);
+    assert.equal(JSON.stringify(info).includes('/srv/'), false);
+    assert.equal(JSON.stringify(info).includes('/usr/local/'), false);
+    assert.equal(JSON.stringify(info).includes('/root/'), false);
+  }
 });

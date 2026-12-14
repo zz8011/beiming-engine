@@ -465,6 +465,16 @@ export function buildCapabilitiesRouter(capsInput = null) {
       router.packProvidersOmitted = packOmitted += 1;
     }
   }
+  if (tokensOf() >= ROUTER_TOKEN_LIMIT && router.contentPack) {
+    const cp = router.contentPack;
+    router.contentPack = Object.freeze({
+      package: cp.package,
+      installed: cp.installed,
+      status: cp.status,
+      version: cp.version,
+      counts: cp.counts,
+    });
+  }
   Object.freeze(router.packProviders);
   return Object.freeze(router);
 }
