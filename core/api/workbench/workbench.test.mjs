@@ -1677,8 +1677,14 @@ test('时间条小图：人离开了那个镜头就不再补它的（哪怕新�
   h.ctl.overlay.shotId = 's02';
   await idle();
   assert.equal(h.thumbs.length, 0, '定时器到点时人已经不在那个镜头，不发');
-  // 回到 s01：接着补
+  // 回到 s01，定时器排上之后人改了参数（一次试渲在等着发，时间条这一块没重画）：到点也不发
   h.ctl.overlay.shotId = 's01';
+  h.view.render();
+  h.ctl.stats.pending = true;
+  await idle();
+  assert.equal(h.thumbs.length, 0, '人的试渲在等着发，小图不抢在前面');
+  // 闲下来了：接着补
+  h.ctl.stats.pending = false;
   h.view.render();
   await idle();
   assert.ok(h.thumbs.length > 0 && h.thumbs.every((b) => b.shotId === 's01'));
