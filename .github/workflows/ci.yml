@@ -10,11 +10,11 @@
 #                  另按改动给出三个矩阵的分片计划 plan（分片表与分流规则只在 tests/ci/shards.mjs）：直接 PR 只改测试文件、或只改可分流区域里的受控文件
 #                  时只跑受影响的分片（core/* 结合 --tia 静态文件级依赖图精准收窄），且零直达/传递影响金标准 pixelPaths / 冒烟 smokePaths 时跳过 render (golden) / render (smoke)；其余路径（根配置、工作流、共享脚本、未知目录、engine/……）、
 #                  空变更、读不到目标树一律全量（fail-closed）。仓库变量 CI_FULL_ONLY 设为字符串 "true" 时一律全量（同时关闭分流与 Draft 延后，不用回滚代码）。
-#                  另给出运行器路由 use_isolated_render（false / true / hybrid）/ use_isolated_unit（兼容保留，unit-matrix 已固定使用免费零排队的托管 ubuntu-24.04）/ windows_runs_on / light_runs_on（默认关闭，render 留在托管 ubuntu-24.04，
-#                  windows-paths-matrix 留在托管 ["windows-2025"]，五个纯轻量汇总门留在托管 ["ubuntu-24.04"]）：仓库变量 ENABLE_ISOLATED_CI_RUNNERS 设为 "true"（12 路 render 全自托管）或 "hybrid"（4 路无 cc 依赖的 golden/smoke/tests-audio-a/tests-beiming-a 走自托管、其余 8 路含带 cc 的 tests-beiming-b/c、tests-audio-b 与 tests-rest-a/b 走免费托管 ubuntu-24.04），
-#                  ENABLE_ISOLATED_WIN_CI_RUNNERS 设为 "true"，以及 ENABLE_LIGHT_CI_RUNNER 设为 "true" 时，
+#                  另给出运行器路由 use_isolated_render（false / true / hybrid）/ use_isolated_unit（兼容保留，unit-matrix 已固定使用免费零排队的托管 ubuntu-24.04）/ windows_runs_on / macos_runs_on / light_runs_on（默认关闭，render 留在托管 ubuntu-24.04，
+#                  windows-paths-matrix 留在托管 ["windows-2025"]，env-smoke (macos-26) 留在托管 ["macos-26"]，五个纯轻量汇总门留在托管 ["ubuntu-24.04"]）：仓库变量 ENABLE_ISOLATED_CI_RUNNERS 设为 "true"（12 路 render 全自托管）或 "hybrid"（4 路无 cc 依赖的 golden/smoke/tests-audio-a/tests-beiming-a 走自托管、其余 8 路含带 cc 的 tests-beiming-b/c、tests-audio-b 与 tests-rest-a/b 走免费托管 ubuntu-24.04），
+#                  ENABLE_ISOLATED_WIN_CI_RUNNERS 设为 "true"，ENABLE_ISOLATED_MACOS_CI_RUNNER 设为 "true"，以及 ENABLE_LIGHT_CI_RUNNER 设为 "true" 时，
 #                  仅直接触发（inputs.from_call 为空）且来源可信时分别路由到隔离自托管运行器 [self-hosted, linux, x64, ci-isolated-cpu]、
-#                  [self-hosted, windows, x64, ci-isolated-win] 与独立轻量自托管运行器 [self-hosted, linux, x64, ci-light-cpu]（仅限五个纯轻量非渲染汇总门 unit/smoke-render/env-smoke/windows-paths/rust-gate，绝不接管 render/windows-paths-matrix/Playwright/FFmpeg 重型作业）：同仓维护者 PR（head 与本仓完全同名、作者是 User 且关联为
+#                  [self-hosted, windows, x64, ci-isolated-win]、[self-hosted, macOS, ARM64, ci-isolated-macos] 与独立轻量自托管运行器 [self-hosted, linux, x64, ci-light-cpu]（仅限五个纯轻量非渲染汇总门 unit/smoke-render/env-smoke/windows-paths/rust-gate，绝不接管 render/windows-paths-matrix/Playwright/FFmpeg 重型作业）：同仓维护者 PR（head 与本仓完全同名、作者是 User 且关联为
 #                  OWNER / MEMBER / COLLABORATOR）、push main 与 workflow_dispatch；任何 workflow_call 复用（release.yml，含 from_call=false）、
 #                  fork PR、Bot 与其余事件一律留在托管运行器。判定是 filter 的第一步（排在 checkout 与 classify 之前，纯内联 bash），但只是纵深防御
 #                  而非独立安全边界：公开仓 pull_request 的工作流文件取自 PR 合并树，能改本文件的 PR 同样能改这段判定。打开开关前必须三项并存：
@@ -49,7 +49,7 @@
 #                  路由到自托管隔离容器时无 sudo、不写 /etc/apt：系统共享库由不可变镜像预装，只用 playwright-core 装 headless shell。
 #   smoke-render   汇总 unit-node24 与 render 各路：都通过才绿。检查名与产物名（smoke-render）沿用拆分前，
 #                  分支保护只需要选它，不会漏掉任何一路。
-#   env-smoke      Linux、macOS、Windows 三平台：按锁文件一键装环境（tools/env/setup.mjs）并跑环境自检（tools/env/doctor.mjs）。
+#   env-smoke      Linux、macOS、Windows 三平台：按锁文件一键装环境（tools/env/setup.mjs）并跑环境自检（tools/env/doctor.mjs）；macOS 运行器由 filter.outputs.macos_runs_on 决定（默认 ["macos-26"]，ENABLE_ISOLATED_MACOS_CI_RUNNER=true 且来源可信时路由至 ["self-hosted","macOS","ARM64","ci-isolated-macos"]）。
 #   windows-paths-matrix  Windows Server 2025 + PowerShell、去掉 Git Bash，各路并行（matrix.part）：由 filter.outputs.run_windows 门控，
 #                  运行器由 filter.outputs.windows_runs_on 决定（默认 ["windows-2025"]）；测试按 LPT 分 13 路（tests-rest-a/b 分 ci，tests-beiming-a/b 分 beiming，tests-core-media-a/b 按域划分，tests-audio-py-a/b/c 三分音频 Python，tests-other 保留 --skip 兜底与完整历史），core 一路只跑检查与路径编码（目录联接、中文与空格路径、GBK 管道）；
 #                  矩阵取自 filter.outputs.plan，直接 PR 至少跑 core 与命中改动域的测试片，其余情况十四路全跑。
@@ -177,23 +177,25 @@ jobs:
       use_isolated_render: ${{ steps.runner.outputs.use_isolated_render }}
       use_isolated_unit: ${{ steps.runner.outputs.use_isolated_unit }}
       windows_runs_on: ${{ steps.runner.outputs.windows_runs_on }}
+      macos_runs_on: ${{ steps.runner.outputs.macos_runs_on }}
       light_runs_on: ${{ steps.runner.outputs.light_runs_on }}
     steps:
-      # render、unit-matrix、windows-paths-matrix 与五个纯轻量汇总门的运行器路由（默认关闭，fail-closed，共用同一可信来源判定）：必须是 filter 的第一步，排在 checkout 与 classify 之前，判定时工作区零检出、
+      # render、unit-matrix、windows-paths-matrix、env-smoke (macos-26) 与五个纯轻量汇总门的运行器路由（默认关闭，fail-closed，共用同一可信来源判定）：必须是 filter 的第一步，排在 checkout 与 classify 之前，判定时工作区零检出、
       # 没有任何 PR 代码先执行过（不可能先污染 $GITHUB_ENV / $BASH_ENV）；纯内联 bash，不依赖检出，外部上下文一律先进 env
       # （变量名避开平台保留的 GITHUB_*），不在 run 里展开。只有以下三条同时成立才路由到对应隔离运行器，其余一律留在托管运行器：
-      #   1) 对应仓库变量 ENABLE_ISOLATED_CI_RUNNERS / ENABLE_ISOLATED_WIN_CI_RUNNERS / ENABLE_LIGHT_CI_RUNNER 恰为字符串 "true"（没设、false、TRUE、1 都算关）；
+      #   1) 对应仓库变量 ENABLE_ISOLATED_CI_RUNNERS / ENABLE_ISOLATED_WIN_CI_RUNNERS / ENABLE_ISOLATED_MACOS_CI_RUNNER / ENABLE_LIGHT_CI_RUNNER 恰为字符串 "true"（没设、false、TRUE、1 都算关）；
       #   2) 直接触发：inputs.from_call 为空（任何非空值都按 workflow_call 复用处理，release.yml 发版始终留在托管权威基线）；
       #   3) 触发来源可信：push main、workflow_dispatch，或 head 与本仓完全同名、作者是 User 且关联为 OWNER / MEMBER / COLLABORATOR 的 PR
       #      （fork PR 与 Bot 一律不接）。
       # 注意：公开仓 pull_request 的工作流文件取自 PR 合并树，能改本文件的 PR 同样能改这段判定，所以这一步只是纵深防御而非独立安全边界；
       # 打开开关前必须三项并存（仓库 Actions 启用 Require approval for all outside collaborators、维护者审批外部 PR 前核验 .github/workflows/
-      # 未改、自托管容器 --ephemeral 一次性即焚且非特权只读零凭据并在宿主机级做网络隔离），见文件头的运行器路由说明。
-      - name: 判定 render、unit-matrix、windows-paths-matrix 与轻量汇总门是否路由到自托管运行器（默认关闭，只接同仓维护者 PR、push main 与手动触发）
+      # 未改、自托管容器/隔离运行器 --ephemeral 一次性即焚且非特权只读零凭据并在宿主机级做网络隔离），见文件头的运行器路由说明。
+      - name: 判定 render、unit-matrix、windows-paths-matrix、env-smoke (macos-26) 与轻量汇总门是否路由到自托管运行器（默认关闭，只接同仓维护者 PR、push main 与手动触发）
         id: runner
         env:
           ENABLE_ISOLATED_CI_RUNNERS: ${{ vars.ENABLE_ISOLATED_CI_RUNNERS }}
           ENABLE_ISOLATED_WIN_CI_RUNNERS: ${{ vars.ENABLE_ISOLATED_WIN_CI_RUNNERS }}
+          ENABLE_ISOLATED_MACOS_CI_RUNNER: ${{ vars.ENABLE_ISOLATED_MACOS_CI_RUNNER }}
           ENABLE_LIGHT_CI_RUNNER: ${{ vars.ENABLE_LIGHT_CI_RUNNER }}
           EVENT_NAME: ${{ github.event_name }}
           FROM_CALL: ${{ inputs.from_call }}
@@ -231,6 +233,10 @@ jobs:
           if [ "$ENABLE_ISOLATED_WIN_CI_RUNNERS" = "true" ] && [ "$trusted" = "true" ]; then
             windows_runs_on='["self-hosted","windows","x64","ci-isolated-win"]'
           fi
+          macos_runs_on='["macos-26"]'
+          if [ "$ENABLE_ISOLATED_MACOS_CI_RUNNER" = "true" ] && [ "$trusted" = "true" ]; then
+            macos_runs_on='["self-hosted","macOS","ARM64","ci-isolated-macos"]'
+          fi
           light_runs_on='["ubuntu-24.04"]'
           if [ "$ENABLE_LIGHT_CI_RUNNER" = "true" ] && [ "$trusted" = "true" ]; then
             light_runs_on='["self-hosted","linux","x64","ci-light-cpu"]'
@@ -238,6 +244,7 @@ jobs:
           echo "use_isolated_render=$use" >> "$GITHUB_OUTPUT"
           echo "use_isolated_unit=$use_unit" >> "$GITHUB_OUTPUT"
           echo "windows_runs_on=$windows_runs_on" >> "$GITHUB_OUTPUT"
+          echo "macos_runs_on=$macos_runs_on" >> "$GITHUB_OUTPUT"
           echo "light_runs_on=$light_runs_on" >> "$GITHUB_OUTPUT"
           if [ "$use" = true ]; then
             echo "render → 隔离自托管运行器（self-hosted,linux,x64,ci-isolated-cpu）；unit-shard 固定托管 ubuntu-24.04"
@@ -250,6 +257,11 @@ jobs:
             echo "windows-paths → 隔离自托管运行器（self-hosted,windows,x64,ci-isolated-win）"
           else
             echo "windows-paths → GitHub 托管 windows-2025（开关未开、workflow_call 复用或触发来源不在白名单）"
+          fi
+          if [ "$macos_runs_on" = '["self-hosted","macOS","ARM64","ci-isolated-macos"]' ]; then
+            echo "env-smoke (macos-26) → 隔离自托管运行器（self-hosted,macOS,ARM64,ci-isolated-macos）"
+          else
+            echo "env-smoke (macos-26) → GitHub 托管 macos-26（开关未开、workflow_call 复用或触发来源不在白名单）"
           fi
           if [ "$light_runs_on" = '["self-hosted","linux","x64","ci-light-cpu"]' ]; then
             echo "light-gates → 独立轻量自托管运行器（self-hosted,linux,x64,ci-light-cpu）"
@@ -1246,12 +1258,20 @@ jobs:
     name: env-smoke (${{ matrix.os }})
     needs: filter
     if: needs.filter.outputs.run_env_smoke == 'true' && needs.filter.outputs.is_draft != 'true'
-    runs-on: ${{ matrix.os }}
+    # macos-26 保持任务名与产物名不变（对齐 env-smoke 汇总门 EXPECTED_LEGS）；默认 GitHub 托管 ["macos-26"]，
+    # 仅当 ENABLE_ISOLATED_MACOS_CI_RUNNER="true" 且来源可信时由 filter.outputs.macos_runs_on 路由至隔离自托管运行器
+    runs-on: ${{ fromJSON(matrix.runs_on) }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-26, windows-2025]
+        include:
+          - os: ubuntu-24.04
+            runs_on: '["ubuntu-24.04"]'
+          - os: macos-26
+            runs_on: ${{ needs.filter.outputs.macos_runs_on || '["macos-26"]' }}
+          - os: windows-2025
+            runs_on: '["windows-2025"]'
     defaults:
       run:
         shell: bash
@@ -1273,7 +1293,7 @@ jobs:
       - name: 一键装环境（= beiming setup）
         if: hashFiles('tools/env/setup.mjs') != ''
         run: node tools/env/setup.mjs
-      # setup.mjs 不装系统工具：FFmpeg 按环境自检给出的装法装。Linux、Windows 复用与 render 一致的 sha256 锁定缓存（命中跳过下载、仍核对可执行文件），macOS 用 Homebrew
+      # setup.mjs 不装系统工具：FFmpeg 按环境自检给出的装法装。Linux、Windows 复用与 render 一致的 sha256 锁定缓存（命中跳过下载、仍核对可执行文件），macOS 优先复用预装并按需用 Homebrew 安装
       - name: 缓存 FFmpeg（Linux）
         if: runner.os == 'Linux'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1299,7 +1319,18 @@ jobs:
           printf '%s\n' "${ver%%$'\n'*}"
       - name: 安装 FFmpeg（macOS）
         if: runner.os == 'macOS'
-        run: brew install ffmpeg
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+            brew install ffmpeg
+          fi
+          ff_bin="$(command -v ffmpeg)"
+          fp_bin="$(command -v ffprobe)"
+          test -x "$ff_bin" && test -x "$fp_bin"
+          ff_ver="$("$ff_bin" -hide_banner -version)"
+          printf '%s\n' "${ff_ver%%$'\n'*}"
+          fp_ver="$("$fp_bin" -hide_banner -version)"
+          printf '%s\n' "${fp_ver%%$'\n'*}"
       - name: 缓存 FFmpeg（Windows）
         if: runner.os == 'Windows'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

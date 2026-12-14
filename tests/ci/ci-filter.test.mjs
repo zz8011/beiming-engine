@@ -878,6 +878,7 @@ test('ENABLE_LIGHT_CI_RUNNER fail-closed 回归：fork PR / 变量未开 / 变�
   const baseEnv = {
     ENABLE_ISOLATED_CI_RUNNERS: 'false',
     ENABLE_ISOLATED_WIN_CI_RUNNERS: 'false',
+    ENABLE_ISOLATED_MACOS_CI_RUNNER: 'false',
     ENABLE_LIGHT_CI_RUNNER: 'true',
     EVENT_NAME: 'pull_request',
     FROM_CALL: '',
@@ -919,6 +920,84 @@ test('ENABLE_LIGHT_CI_RUNNER fail-closed 回归：fork PR / 变量未开 / 变�
       const m = /^light_runs_on=(.+)$/m.exec(fs.readFileSync(outFile, 'utf8'));
       assert.ok(m, `[${label}] 缺少 light_runs_on 输出`);
       assert.equal(m[1], want, `[${label}] light_runs_on 应为 ${want}，实际为 ${m[1]}`);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('ENABLE_ISOLATED_MACOS_CI_RUNNER fail-closed 回归：开关未开 / 非精确 true / fork PR / workflow_call / Bot / 非白名单关联一律回落 ["macos-26"]，仅可信来源且精确 true 才路由至 ci-isolated-macos，且保持 env-smoke (macos-26) 兼容', () => {
+  const ci = parseYaml(fs.readFileSync(path.join(REPO, '.github/workflows/ci.yml'), 'utf8'), { strict: true, uniqueKeys: true });
+  const runnerStep = ci.jobs.filter.steps.find(s => s.id === 'runner');
+  assert.ok(runnerStep, 'filter 缺少 id: runner 零检出判定步骤');
+  assert.equal(runnerStep.env?.ENABLE_ISOLATED_MACOS_CI_RUNNER, '${{ vars.ENABLE_ISOLATED_MACOS_CI_RUNNER }}');
+  assert.equal(ci.jobs.filter.outputs?.macos_runs_on, '${{ steps.runner.outputs.macos_runs_on }}');
+
+  const envSmokeMatrix = ci.jobs['env-smoke-matrix'];
+  assert.equal(envSmokeMatrix.name, 'env-smoke (${{ matrix.os }})');
+  assert.equal(envSmokeMatrix['runs-on'], '${{ fromJSON(matrix.runs_on) }}');
+  assert.deepEqual(envSmokeMatrix.strategy.matrix.include, [
+    { os: 'ubuntu-24.04', runs_on: '["ubuntu-24.04"]' },
+    { os: 'macos-26', runs_on: '${{ needs.filter.outputs.macos_runs_on || \'["macos-26"]\' }}' },
+    { os: 'windows-2025', runs_on: '["windows-2025"]' },
+  ]);
+  const envSmokeGate = ci.jobs['env-smoke'];
+  const expectedLegsStep = envSmokeGate.steps.find(s => s.env?.EXPECTED_LEGS);
+  assert.ok(expectedLegsStep, 'env-smoke 缺少 EXPECTED_LEGS');
+  assert.deepEqual(expectedLegsStep.env.EXPECTED_LEGS.trim().split(/\r?\n/).map(s => s.trim()), [
+    'env-smoke (ubuntu-24.04)',
+    'env-smoke (macos-26)',
+    'env-smoke (windows-2025)',
+  ]);
+
+  if (process.platform === 'win32') return;
+  const HOSTED = '["macos-26"]';
+  const ISOLATED = '["self-hosted","macOS","ARM64","ci-isolated-macos"]';
+  const baseEnv = {
+    ENABLE_ISOLATED_CI_RUNNERS: 'false',
+    ENABLE_ISOLATED_WIN_CI_RUNNERS: 'false',
+    ENABLE_ISOLATED_MACOS_CI_RUNNER: 'true',
+    ENABLE_LIGHT_CI_RUNNER: 'false',
+    EVENT_NAME: 'pull_request',
+    FROM_CALL: '',
+    REPO_FULL_NAME: 'zz8011/beiming-engine',
+    GIT_REF: 'refs/pull/99/merge',
+    PR_HEAD_REPO: 'zz8011/beiming-engine',
+    PR_AUTHOR_ASSOC: 'OWNER',
+    PR_USER_TYPE: 'User',
+  };
+  const cases = [
+    ['变量未设', { ENABLE_ISOLATED_MACOS_CI_RUNNER: '' }, HOSTED],
+    ['变量为 false', { ENABLE_ISOLATED_MACOS_CI_RUNNER: 'false' }, HOSTED],
+    ['变量非精确 true（TRUE）', { ENABLE_ISOLATED_MACOS_CI_RUNNER: 'TRUE' }, HOSTED],
+    ['变量非精确 true（True）', { ENABLE_ISOLATED_MACOS_CI_RUNNER: 'True' }, HOSTED],
+    ['变量非精确 true（1）', { ENABLE_ISOLATED_MACOS_CI_RUNNER: '1' }, HOSTED],
+    ['变量带空白（" true"）', { ENABLE_ISOLATED_MACOS_CI_RUNNER: ' true' }, HOSTED],
+    ['fork PR + OWNER', { PR_HEAD_REPO: 'external/beiming-engine', PR_AUTHOR_ASSOC: 'OWNER' }, HOSTED],
+    ['Bot PR + OWNER', { PR_USER_TYPE: 'Bot', PR_AUTHOR_ASSOC: 'OWNER' }, HOSTED],
+    ['同仓 PR + NONE', { PR_AUTHOR_ASSOC: 'NONE' }, HOSTED],
+    ['同仓 PR + FIRST_TIME_CONTRIBUTOR', { PR_AUTHOR_ASSOC: 'FIRST_TIME_CONTRIBUTOR' }, HOSTED],
+    ['同仓 PR + CONTRIBUTOR', { PR_AUTHOR_ASSOC: 'CONTRIBUTOR' }, HOSTED],
+    ['workflow_call 复用（FROM_CALL=true）', { FROM_CALL: 'true' }, HOSTED],
+    ['workflow_call 复用（FROM_CALL=false）', { FROM_CALL: 'false' }, HOSTED],
+    ['push 非 main 分支', { EVENT_NAME: 'push', GIT_REF: 'refs/heads/feat/x' }, HOSTED],
+    ['同仓 OWNER PR + 精确 true', {}, ISOLATED],
+    ['同仓 MEMBER PR + 精确 true', { PR_AUTHOR_ASSOC: 'MEMBER' }, ISOLATED],
+    ['同仓 COLLABORATOR PR + 精确 true', { PR_AUTHOR_ASSOC: 'COLLABORATOR' }, ISOLATED],
+    ['push main + 精确 true', { EVENT_NAME: 'push', GIT_REF: 'refs/heads/main' }, ISOLATED],
+    ['workflow_dispatch + 精确 true', { EVENT_NAME: 'workflow_dispatch', GIT_REF: 'refs/heads/main' }, ISOLATED],
+  ];
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-macos-filter-'));
+  try {
+    const outFile = path.join(tmp, 'github_output.txt');
+    for (const [label, overrides, want] of cases) {
+      fs.writeFileSync(outFile, '');
+      const env = { GITHUB_OUTPUT: outFile, ...baseEnv, ...overrides };
+      const r = spawnSync('bash', ['-c', runnerStep.run], { cwd: tmp, env, encoding: 'utf8' });
+      assert.equal(r.status, 0, `[${label}] 执行失败：${r.stderr}`);
+      const m = /^macos_runs_on=(.+)$/m.exec(fs.readFileSync(outFile, 'utf8'));
+      assert.ok(m, `[${label}] 缺少 macos_runs_on 输出`);
+      assert.equal(m[1], want, `[${label}] macos_runs_on 应为 ${want}，实际为 ${m[1]}`);
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
