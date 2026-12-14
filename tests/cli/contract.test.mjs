@@ -24,6 +24,7 @@ const SCRIPTS = PKG.scripts ?? {};
 /** 还没接入命令约定库的脚本：属主包与原因（改造完成后从这里删掉，测试会自动开始验证它）。 */
 export const KNOWN_EXCEPTIONS = Object.freeze({
   'test:env': ['P10 环境', '设计上不适用：node --test 的 glob，参数由 Node 的测试运行器解释（总入口 npm test 已接入）'],
+  'test:parity': ['P09 测试与 CI', '同 test:env：node --test 直接运行测试文件，参数由 Node 的测试运行器解释（总入口 npm test 已接入）'],
   'test:qa': ['P07 机器 QA', '同 test:env'],
   'test:comp': ['P01 合规', '同 test:env'],
   'test:eval': ['P17 评测', '同 test:env'],

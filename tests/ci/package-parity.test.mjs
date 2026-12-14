@@ -8,14 +8,15 @@
 // - npm 11 的 `npm pack --json` 在 npm 10 的 `{id, name, …}` 信封外面又套了一层
 //   `{ data: <npm 10 信封> }`，且 id/filename 在不同 npm 大版本间会变：这里不读这些字段，
 //   产物从 pack-destination 目录里找（npm pack 前目录为空，结束后多出来的 .tgz 必是本次产物）。
-// - 内容包 beiming-engine（dependencies 声明 ^2.x）本机与 CI 干净检出都不一定装了；离线 parity
-//   的口径是「同装同缺行为一致」：`beiming content …` 两侧都按「装了 → 转发成功 / 没装 →
-//   env.missing-content 退出码 3」比对，不联网补装（装包 = 访问 registry，违反零网络铁律）。
+// - 内容包 beiming-engine（dependencies 声明 ^2.x）在 CI `npm ci` 后源码仓已装、干净检出可能未装；
+//   离线 parity 的口径是「同装同缺行为一致」：若源码仓已装 `node_modules/beiming-engine`，仅离线复制
+//   该单个内容包到运行解包目录（绝不联网），纯解包目录仍保持原样用于文件审计、卫生与祖先链隔离核验；
+//   `capabilities --json` 与 `beiming content …` 在有/无 `npm ci` 两种环境下均严格对齐。
 // - tarball 解包走系统 tar（Node 侧 tar 包不是依赖）；Windows CI 自带 bsdtar（tar.exe）。
 //   本文件不写任何墙钟上界断言：解包、打包耗时与机器快慢无关地不构成正确性判据。
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -62,10 +63,10 @@ function run(cmd, args, { cwd, env, timeoutMs = 120_000 } = {}) {
   return { code: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', signal: r.signal };
 }
 
-// 直跑统一入口：源码侧 = 仓库里的 tools/cli.mjs；发行包侧 = 解包目录里的 package/tools/cli.mjs。
+// 直跑统一入口：源码侧 = 仓库里的 tools/cli.mjs；发行包侧 = 运行解包目录里的 package/tools/cli.mjs。
 // 不写 BEIMING_CWD、cwd 固定为各自树根：spawnTarget 会给子进程注入 BEIMING_CWD，两侧行为路径一致。
 function runCli(root, args, timeoutMs = 120_000) {
-  return run(process.execPath, [path.join(root, 'tools', 'cli.mjs'), ...args], { cwd: root, env: process.env, timeoutMs });
+  return run(process.execPath, [path.join(root, 'tools', 'cli.mjs'), ...args], { cwd: root, env: ctx?.cleanEnv ?? isolatedEnv(), timeoutMs });
 }
 
 // 解析 core/api/cli.mjs 的错误信封（--json 时走 stdout）；成功结果的信封长得不一样，不走这里。
@@ -79,7 +80,19 @@ function parseKernelEnvelope(stdout) {
 
 // 直跑内核 CLI（core/api/cli.mjs，5 动词）：成功与错误都走 stdout JSON。
 function runKernel(root, args) {
-  return run(process.execPath, [path.join(root, 'core', 'api', 'cli.mjs'), ...args], { cwd: root, env: process.env });
+  return run(process.execPath, [path.join(root, 'core', 'api', 'cli.mjs'), ...args], { cwd: root, env: ctx?.cleanEnv ?? isolatedEnv() });
+}
+
+// 仅沿源码仓及祖先链查找已安装的 node_modules/beiming-engine（与 cleanEnv 下 NODE_PATH='' 的解析一致，绝不联网）。
+function resolveSourceContentPackDir() {
+  let dir = path.resolve(ROOT);
+  for (;;) {
+    const candidate = path.join(dir, 'node_modules', 'beiming-engine');
+    if (existsSync(path.join(candidate, 'package.json'))) return candidate;
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
 }
 
 function listRootTarballs(dir) { return readdirSync(dir).filter(f => f.endsWith('.tgz')); }
@@ -95,19 +108,59 @@ function assertExitParity(src, art, what) {
   assert.equal(art.code, src.code, `${what}：退出码不一致（源码 ${src.code} / 发行包 ${art.code}）`);
 }
 
-// runId 每次运行随机，不能逐字节比：错误信封按结构 + ok/code/path 比（dispatch 口径）。
+// runId 每次运行随机，不能逐字节比：错误信封按结构 + ok + 单数 error / 复数 errors[] 字段全等比（dispatch 口径）。
 function assertEnvelopeParity(src, art, what) {
   assertExitParity(src, art, what);
-  const s = parseJsonOutput(src, `${what}（源码）`), a = parseJsonOutput(art, `${what}（发行包）`);
+  const s = parseJsonOutput(src, `${what}（源码）`).value;
+  const a = parseJsonOutput(art, `${what}（发行包）`).value;
+  assert.ok(s && typeof s === 'object' && !Array.isArray(s), `${what}（源码）：信封应为 JSON 对象`);
+  assert.ok(a && typeof a === 'object' && !Array.isArray(a), `${what}（发行包）：信封应为 JSON 对象`);
   assert.deepEqual(
-    Object.keys(a.value).sort(), Object.keys(s.value).sort(),
-    `${what}：顶层键集合不一致（源码 ${Object.keys(s.value).sort().join(',')} / 发行包 ${Object.keys(a.value).sort().join(',')}）`);
-  assert.equal(a.value.ok, s.value.ok, `${what}：ok 不一致`);
-  const errs = a.value.errors ?? [];
-  assert.deepEqual(errs.map(e => e.path), (s.value.errors ?? []).map(e => e.path), `${what}：errors[].path 不一致`);
-  assert.deepEqual(errs.map(e => e.code), (s.value.errors ?? []).map(e => e.code), `${what}：errors[].code 不一致`);
-  assert.deepEqual(errs.map(e => Object.keys(e).sort()), (s.value.errors ?? []).map(e => Object.keys(e).sort()),
-    `${what}：errors[] 条目的键集合不一致`);
+    Object.keys(a).sort(), Object.keys(s).sort(),
+    `${what}：顶层键集合不一致（源码 ${Object.keys(s).sort().join(',')} / 发行包 ${Object.keys(a).sort().join(',')}）`);
+  assert.equal(a.ok, s.ok, `${what}：ok 不一致`);
+
+  const hasSingularError = Object.hasOwn(s, 'error') || Object.hasOwn(a, 'error');
+  const hasPluralErrors = Object.hasOwn(s, 'errors') || Object.hasOwn(a, 'errors');
+  assert.ok(hasSingularError || hasPluralErrors, `${what}：错误信封必须含 error 或 errors 字段`);
+
+  // core/foundation/cli.mjs 单数 error 信封（含 schemaVersion / exitCode / command / error）
+  if (hasSingularError) {
+    assert.equal(a.schemaVersion, s.schemaVersion, `${what}：schemaVersion 不一致`);
+    assert.equal(a.exitCode, s.exitCode, `${what}：exitCode 不一致`);
+    assert.equal(a.command, s.command, `${what}：command 不一致`);
+    if (s.ok === false) {
+      assert.ok(s.error && typeof s.error === 'object' && !Array.isArray(s.error), `${what}（源码）：ok=false 时 error 应为非空对象`);
+      assert.ok(a.error && typeof a.error === 'object' && !Array.isArray(a.error), `${what}（发行包）：ok=false 时 error 应为非空对象`);
+    }
+    if (s.error === null || a.error === null) {
+      assert.equal(a.error, s.error, `${what}：error 为 null 状态不一致`);
+    } else {
+      assert.deepEqual(Object.keys(a.error).sort(), Object.keys(s.error).sort(), `${what}：error 结构键集合不一致`);
+      assert.equal(a.error.code, s.error.code, `${what}：error.code 不一致（源码 ${s.error.code} / 发行包 ${a.error.code}）`);
+      assert.ok(typeof a.error.code === 'string' && a.error.code.length > 0, `${what}：error.code 应为非空字符串`);
+      assert.equal(a.error.message, s.error.message, `${what}：error.message 不一致`);
+      assert.equal(a.error.hint, s.error.hint, `${what}：error.hint 不一致`);
+    }
+  }
+
+  // core/api/cli.mjs 内核复数 errors[] 信封
+  if (hasPluralErrors) {
+    assert.ok(Array.isArray(s.errors), `${what}（源码）：errors 应为数组`);
+    assert.ok(Array.isArray(a.errors), `${what}（发行包）：errors 应为数组`);
+    if (s.ok === false) {
+      assert.ok(s.errors.length > 0, `${what}（源码）：ok=false 时 errors[] 应非空`);
+      assert.ok(a.errors.length > 0, `${what}（发行包）：ok=false 时 errors[] 应非空`);
+    }
+    assert.equal(a.errors.length, s.errors.length, `${what}：errors[] 长度不一致`);
+    assert.ok(s.errors.every(e => e && typeof e === 'object' && !Array.isArray(e)), `${what}（源码）：errors[] 条目应为对象`);
+    assert.ok(a.errors.every(e => e && typeof e === 'object' && !Array.isArray(e)), `${what}（发行包）：errors[] 条目应为对象`);
+    assert.deepEqual(a.errors.map(e => Object.keys(e).sort()), s.errors.map(e => Object.keys(e).sort()),
+      `${what}：errors[] 条目的键集合不一致`);
+    assert.deepEqual(a.errors.map(e => e.code), s.errors.map(e => e.code), `${what}：errors[].code 不一致`);
+    assert.deepEqual(a.errors.map(e => e.legacyCode), s.errors.map(e => e.legacyCode), `${what}：errors[].legacyCode 不一致`);
+    assert.deepEqual(a.errors.map(e => e.path), s.errors.map(e => e.path), `${what}：errors[].path 不一致`);
+  }
 }
 
 // 确定性 stdout JSON（如 capabilities --json）：全量逐字节比，runId 只按结构约束、不比值。
@@ -118,14 +171,21 @@ function assertJsonParity(src, art, what) {
 }
 
 // 规范 stderr 文本（如 --help 的中文用法）：只屏蔽随包元数据变化的路径与 npm pack 时间戳行。
-const stripMeta = s => s
-  .replaceAll(path.join(ROOT, 'tools', 'cli.mjs'), '<ROOT>/tools/cli.mjs')
-  .replaceAll(path.join(ROOT, 'package.json'), '<ROOT>/package.json')
-  .replace(/时间戳[:：]\s*\S+.*$/m, '时间戳：<行已屏蔽>');
+function stripMeta(s, altRoot = null) {
+  let out = s
+    .replaceAll(path.join(ROOT, 'tools', 'cli.mjs'), '<ROOT>/tools/cli.mjs')
+    .replaceAll(path.join(ROOT, 'package.json'), '<ROOT>/package.json');
+  if (altRoot) {
+    out = out
+      .replaceAll(path.join(altRoot, 'tools', 'cli.mjs'), '<ROOT>/tools/cli.mjs')
+      .replaceAll(path.join(altRoot, 'package.json'), '<ROOT>/package.json');
+  }
+  return out.replace(/时间戳[:：]\s*\S+.*$/m, '时间戳：<行已屏蔽>');
+}
 function assertTextParity(src, art, what) {
   assertExitParity(src, art, what);
-  assert.equal(stripMeta(art.stdout), stripMeta(src.stdout), `${what}：stdout 文本不一致`);
-  assert.equal(stripMeta(art.stderr), stripMeta(src.stderr), `${what}：stderr 文本不一致`);
+  assert.equal(stripMeta(art.stdout, ctx?.runPkgDir), stripMeta(src.stdout), `${what}：stdout 文本不一致`);
+  assert.equal(stripMeta(art.stderr, ctx?.runPkgDir), stripMeta(src.stderr), `${what}：stderr 文本不一致`);
 }
 
 // ---------- 一次性夹具：隔离临时目录里 npm pack + tar 解包，finally 彻底清理 ----------
@@ -138,8 +198,9 @@ test.before(async () => {
   const tmpRoot = mkdtempSync(path.join(tmpdir(), 'beiming-parity-'));
   const packDir = path.join(tmpRoot, 'pack');
   const extractDir = path.join(tmpRoot, 'extract');
+  const runtimeDir = path.join(tmpRoot, 'runtime');
   const projDir = path.join(tmpRoot, 'proj');
-  for (const d of [packDir, extractDir, projDir]) {
+  for (const d of [packDir, extractDir, runtimeDir, projDir]) {
     // mkdtemp 出来的父目录存在，但子目录要先建：npm pack 的 --pack-destination 必须已存在，否则 enoent。
     mkdirSync(d, { recursive: true });
   }
@@ -164,8 +225,24 @@ test.before(async () => {
   assert.equal(tar.code, 0, `tar 解包失败（退出码 ${tar.code}）：${tar.stderr.slice(0, 500)}`);
   const pkgDir = path.join(extractDir, 'package');
   assert.ok(existsSync(pkgDir) && statSync(pkgDir).isDirectory(), '解包目录里应有 package/');
+  // 运行副本用于 CLI parity 执行；纯解包目录 pkgDir 保持原样，供文件审计、卫生与祖先链隔离核验使用。
+  const runPkgDir = path.join(runtimeDir, 'package');
+  cpSync(pkgDir, runPkgDir, { recursive: true });
+  // 离线依赖可用性对齐：源码侧已装内容包 beiming-engine 时，仅离线复制该单个包到运行解包目录，绝不联网。
+  const srcContentDir = resolveSourceContentPackDir();
+  let contentPackSynced = false;
+  if (srcContentDir) {
+    const dstContentDir = path.join(runPkgDir, 'node_modules', 'beiming-engine');
+    mkdirSync(path.dirname(dstContentDir), { recursive: true });
+    cpSync(srcContentDir, dstContentDir, { recursive: true, dereference: true });
+    contentPackSynced = true;
+  }
   const rootPkg = JSON.parse(readFileSync(path.join(pkgDir, 'package.json'), 'utf8'));
-  ctx = { tmpRoot, packDir, extractDir, projDir, tarball, pkgDir, rootPkg, npmCli, cleanEnv, declaredPaths: meta.files.map(f => f?.path) };
+  ctx = {
+    tmpRoot, packDir, extractDir, runtimeDir, projDir, tarball,
+    pkgDir, runPkgDir, contentPackSynced, rootPkg, npmCli, cleanEnv,
+    declaredPaths: meta.files.map(f => f?.path),
+  };
 });
 
 // 在 npm pack --json 的输出里递归找打包清单元数据（npm 大版本间信封外层会变，不假定形状）。
@@ -233,7 +310,7 @@ test(register('发行包卫生：不含 .orca/bot-tools.json、凭据、本机�
 
 test(register('CLI --help：两侧退出码 0，用法文本规范一致'), () => {
   const src = runCli(ROOT, ['--help']);
-  const art = runCli(ctx.pkgDir, ['--help']);
+  const art = runCli(ctx.runPkgDir, ['--help']);
   assertTextParity(src, art, 'beiming --help');
   assert.equal(src.code, 0, `源码侧 --help 应退出 0，实际 ${src.code}`);
   assert.ok(src.stdout.length > 0, '--help 应有 stdout 输出');
@@ -243,19 +320,21 @@ test(register('CLI --help：两侧退出码 0，用法文本规范一致'), () =
 
 test(register('未知子命令 no-such-cmd --json：两侧退出码与错误 code 一致'), () => {
   const src = runCli(ROOT, ['no-such-cmd', '--json']);
-  const art = runCli(ctx.pkgDir, ['no-such-cmd', '--json']);
+  const art = runCli(ctx.runPkgDir, ['no-such-cmd', '--json']);
   assertEnvelopeParity(src, art, 'beiming no-such-cmd --json');
-  const env = parseJsonOutput(src, '源码侧信封').value;
-  assert.equal(env.ok, false, '未知子命令应 ok=false');
-  assert.equal(env.exitCode, 2, `未知子命令应退出 2，实际 ${src.code}`);
-  assert.equal(env.error?.code, 'usage.unknown-subcommand', `错误 code 应为 usage.unknown-subcommand，实际 ${env.error?.code}`);
+  const srcEnv = parseJsonOutput(src, '源码侧信封').value;
+  const artEnv = parseJsonOutput(art, '发行包侧信封').value;
+  assert.equal(srcEnv.ok, false, '未知子命令应 ok=false');
+  assert.equal(srcEnv.exitCode, 2, `未知子命令应退出 2，实际 ${src.code}`);
+  assert.equal(srcEnv.error?.code, 'usage.unknown-subcommand', `源码侧错误 code 应为 usage.unknown-subcommand，实际 ${srcEnv.error?.code}`);
+  assert.equal(artEnv.error?.code, 'usage.unknown-subcommand', `发行包侧错误 code 应为 usage.unknown-subcommand，实际 ${artEnv.error?.code}`);
 });
 
 // ---------- 用例 6：capabilities --json 的结构与内容全量一致 ----------
 
 test(register('capabilities --json：两侧 stdout JSON 全量一致（结构、能力键集合、schema 版本）'), () => {
   const src = runCli(ROOT, ['capabilities', '--json']);
-  const art = runCli(ctx.pkgDir, ['capabilities', '--json']);
+  const art = runCli(ctx.runPkgDir, ['capabilities', '--json']);
   assertJsonParity(src, art, 'beiming capabilities --json');
   const value = parseJsonOutput(src, '源码侧').value;
   // capabilities --json 直接输出能力对象（不是 run 信封）：schema 版本在 format 键，能力键集合逐一对齐。
@@ -263,6 +342,8 @@ test(register('capabilities --json：两侧 stdout JSON 全量一致（结构、
   for (const key of ['product', 'renderModes', 'backends', 'domains', 'canDo', 'cannotDo', 'verbs', 'contentPack']) {
     assert.ok(key in value, `能力对象应含 ${key} 键`);
   }
+  assert.equal(value.contentPack.installed, ctx.contentPackSynced,
+    `contentPack.installed 应与离线同步状态一致（期望 ${ctx.contentPackSynced}，实际 ${value.contentPack.installed}）`);
   assert.ok(Array.isArray(value.backends) && value.backends.length > 0, 'backends 应为非空数组');
   assert.deepEqual(Object.keys(parseJsonOutput(art, '发行包侧').value).sort(), Object.keys(value).sort(), '两侧能力键集合应一致');
 });
@@ -272,7 +353,7 @@ test(register('capabilities --json：两侧 stdout JSON 全量一致（结构、
 test(register('内核 CLI inspect 缺输入文件：两侧退出码与错误信封结构/code/path 一致'), () => {
   const missing = path.join(ctx.projDir, 'no-such-input.json');
   const src = runKernel(ROOT, ['inspect', '--input', missing, '--json']);
-  const art = runKernel(ctx.pkgDir, ['inspect', '--input', missing, '--json']);
+  const art = runKernel(ctx.runPkgDir, ['inspect', '--input', missing, '--json']);
   assertEnvelopeParity(src, art, 'kernel inspect --input <missing> --json');
   const s = parseKernelEnvelope(src.stdout), a = parseKernelEnvelope(art.stdout);
   assert.equal(s.errors[0].path, '/input', '错误应指向 /input');
@@ -285,11 +366,14 @@ test(register('内核 CLI inspect 缺输入文件：两侧退出码与错误信�
 test(register('内核 CLI 非法选项 --nope：两侧退出码与错误信封一致'), () => {
   // 不带 --json 时内核 CLI 的错误信封走 stderr（stdout 为空）：两侧按同一口径比对 stderr 上的信封。
   const src = runKernel(ROOT, ['inspect', '--nope']);
-  const art = runKernel(ctx.pkgDir, ['inspect', '--nope']);
+  const art = runKernel(ctx.runPkgDir, ['inspect', '--nope']);
   assertExitParity(src, art, 'kernel inspect --nope');
   assert.equal(src.stdout, '', '不带 --json 时错误信息不应写 stdout');
+  assert.equal(art.stdout, '', '发行包侧不带 --json 时错误信息不应写 stdout');
   assert.ok(src.stderr.includes('"ok":false') || src.stderr.includes('"ok": false'), `stderr 应是 JSON 错误信封：${src.stderr.slice(0, 200)}`);
   const s = parseKernelEnvelope(src.stderr), a = parseKernelEnvelope(art.stderr);
+  assert.deepEqual(Object.keys(a).sort(), Object.keys(s).sort(), 'stderr 信封顶层键集合应一致');
+  assert.deepEqual(a.errors.map(e => Object.keys(e).sort()), s.errors.map(e => Object.keys(e).sort()), 'stderr errors[] 条目键集合应一致');
   assert.deepEqual(a.errors.map(e => e.code), s.errors.map(e => e.code), 'errors[].code 应一致');
   assert.deepEqual(a.errors.map(e => e.path), s.errors.map(e => e.path), 'errors[].path 应一致');
   assert.equal(s.errors[0].path, '/argv/--nope', '错误应指向 /argv/--nope');
@@ -310,24 +394,45 @@ test(register('内容包离线 parity：beiming content 两侧行为一致；依
     if (entry.name !== undefined) assert.equal(entry.name, 'beiming-engine', '锁文件条目的 name 应为 beiming-engine');
     assert.ok(/^\d+\./.test(entry.version ?? ''), `锁文件条目应有版本号，实际 ${entry.version}`);
   }
-  // 行为 parity：本机没装内容包时两侧都按 env.missing-content 退出 3（同缺）；
-  // 装了则两侧都转发成功（同装）。两种情形都要求两侧逐字节一致，不联网补装。
+  // 行为 parity：没装内容包时两侧都按 env.missing-content 退出 3（同缺）；
+  // 源码已装时运行解包目录已离线同步单个 node_modules/beiming-engine，两侧行为与输出完全一致（同装）。
   const src = runCli(ROOT, ['content', 'list', '--json']);
-  const art = runCli(ctx.pkgDir, ['content', 'list', '--json']);
+  const art = runCli(ctx.runPkgDir, ['content', 'list', '--json']);
   assertExitParity(src, art, 'beiming content list --json');
-  if (src.code === 3) {
-    // 源码侧没装内容包：发行包侧必须同样缺（发行包不应自带 node_modules，见用例 3）。
-    assert.equal(art.code, 3, `源码侧缺内容包时发行包侧应同样缺（同缺同行为），实际退出码 ${art.code}`);
+  if (!ctx.contentPackSynced) {
+    assert.equal(src.code, 3, `源码侧缺内容包时应退出 3，实际 ${src.code}`);
+    assert.equal(art.code, 3, `发行包侧缺内容包时应同样退出 3（同缺同行为），实际 ${art.code}`);
+    assertTextParity(src, art, 'beiming content list --json（同缺）');
   } else {
-    assertJsonParity(src, art, 'beiming content list --json（同装）');
+    assert.notEqual(src.code, 3, '源码侧已装内容包，不应再报 env.missing-content 退出 3');
+    let srcIsJson = false;
+    if (src.stdout.trim()) {
+      try { JSON.parse(src.stdout); srcIsJson = true; } catch { srcIsJson = false; }
+    }
+    if (srcIsJson) {
+      assertJsonParity(src, art, 'beiming content list --json（同装）');
+      assert.equal(stripMeta(art.stderr, ctx.runPkgDir), stripMeta(src.stderr), 'beiming content list --json（同装）：stderr 不一致');
+    } else {
+      assertTextParity(src, art, 'beiming content list --json（同装）');
+      assert.ok(src.stdout.length > 0 || src.stderr.length > 0, '同装时应有实际输出');
+    }
   }
 });
 
 // ---------- 用例 10：解包目录的 node_modules 隔离——祖先链上不存在可被误解析的 node_modules ----------
 
 test(register('隔离核验：临时解包目录的祖先链上没有 node_modules（发行包侧不会串到仓库依赖）'), () => {
-  const found = findNodeModulesInAncestors(ctx.pkgDir);
-  assert.equal(found, null, `临时目录祖先链上不应有 node_modules，实际找到 ${found}`);
+  const foundRaw = findNodeModulesInAncestors(ctx.pkgDir);
+  assert.equal(foundRaw, null, `纯解包目录及其祖先链上不应有 node_modules，实际找到 ${foundRaw}`);
+  // 运行目录仅允许在源码侧已装内容包时离线同步单个 node_modules/beiming-engine；其严格祖先链上绝不能有 node_modules。
+  const foundRunAncestor = findNodeModulesInAncestors(path.dirname(ctx.runPkgDir));
+  assert.equal(foundRunAncestor, null, `运行解包目录的祖先链上不应有 node_modules，实际找到 ${foundRunAncestor}`);
+  if (ctx.contentPackSynced) {
+    const nmEntries = readdirSync(path.join(ctx.runPkgDir, 'node_modules'));
+    assert.deepEqual(nmEntries, ['beiming-engine'], `运行解包目录的 node_modules 应只含离线同步的 beiming-engine，实际：${nmEntries.join(', ')}`);
+  } else {
+    assert.equal(findNodeModulesInAncestors(ctx.runPkgDir), null, '未同步内容包时运行解包目录也不应有 node_modules');
+  }
 });
 
 // ---------- 用例 11：tarball 内 package.json 与源码声明一致（发行包可复现性） ----------
