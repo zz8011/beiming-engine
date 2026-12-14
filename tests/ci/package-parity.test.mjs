@@ -28,9 +28,16 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 const PKG = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const CONTENT_PKG = PKG.dependencies?.['beiming-engine'];
 
-// 逐项登记比对分母（dispatch 要求 N >= 8）；before() 失败时这里不增长，末尾的下界断言会红。
+// 比对分母（dispatch 要求 N >= 8）：仅在每条用例真实执行通过后累加（执行期自增，见 parityTest）。
+// 用 --test-name-pattern 过滤掉这些用例、或 before() 失败时，parityCases 为 0，末尾的下界断言必红——
+// 0 样本绝不可能是「伪通过」。
 let parityCases = 0;
-const register = name => { parityCases += 1; return name; };
+function parityTest(name, fn) {
+  test(name, async (t) => {
+    await fn(t);
+    parityCases += 1;
+  });
+}
 
 // ---------- 隔离环境（smoke-packed-packages.mjs 的本地函数不导出，照它的口径自带小副本） ----------
 
@@ -191,58 +198,73 @@ function assertTextParity(src, art, what) {
 // ---------- 一次性夹具：隔离临时目录里 npm pack + tar 解包，finally 彻底清理 ----------
 
 let ctx = null;
+// 模块级 tmpRoot：mkdtemp 一返回就赋值，让 before() 中途任何一步失败都能被 catch 清干净
+// （Fail-Safe Temp Cleanup：临时目录与 .tgz 零泄漏，不依赖 ctx 是否已组装完成）。
+let tmpRoot = null;
+
+function cleanupTmpRoot() {
+  if (!tmpRoot) return;
+  const dir = tmpRoot;
+  tmpRoot = null;
+  try { rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch { /* 清理失败不掩盖原始错误 */ }
+}
 
 test.before(async () => {
-  const npmCli = resolveNpmIsolated();
-  assert.ok(npmCli, '解析不到 npm-cli.js：本机 npm 不可用，parity 无法执行');
-  const tmpRoot = mkdtempSync(path.join(tmpdir(), 'beiming-parity-'));
-  const packDir = path.join(tmpRoot, 'pack');
-  const extractDir = path.join(tmpRoot, 'extract');
-  const runtimeDir = path.join(tmpRoot, 'runtime');
-  const projDir = path.join(tmpRoot, 'proj');
-  for (const d of [packDir, extractDir, runtimeDir, projDir]) {
-    // mkdtemp 出来的父目录存在，但子目录要先建：npm pack 的 --pack-destination 必须已存在，否则 enoent。
-    mkdirSync(d, { recursive: true });
+  try {
+    const npmCli = resolveNpmIsolated();
+    assert.ok(npmCli, '解析不到 npm-cli.js：本机 npm 不可用，parity 无法执行');
+    tmpRoot = mkdtempSync(path.join(tmpdir(), 'beiming-parity-'));
+    const packDir = path.join(tmpRoot, 'pack');
+    const extractDir = path.join(tmpRoot, 'extract');
+    const runtimeDir = path.join(tmpRoot, 'runtime');
+    const projDir = path.join(tmpRoot, 'proj');
+    for (const d of [packDir, extractDir, runtimeDir, projDir]) {
+      // mkdtemp 出来的父目录存在，但子目录要先建：npm pack 的 --pack-destination 必须已存在，否则 enoent。
+      mkdirSync(d, { recursive: true });
+    }
+    const env = isolatedEnv();
+    // 源码侧也剥掉 npm 注入的环境变量，保证两侧跑在同样的干净环境下（NODE_OPTIONS 已在 isolatedEnv 里摘掉）。
+    const cleanEnv = { ...env };
+    delete cleanEnv.npm_execpath;
+    const pack = run(process.execPath, [npmCli, 'pack', '--json', '--ignore-scripts', '--pack-destination', packDir],
+      { cwd: ROOT, env: cleanEnv, timeoutMs: 180_000 });
+    assert.equal(pack.code, 0, `npm pack 失败（退出码 ${pack.code}）：${pack.stderr.slice(0, 500)}`);
+    const tarballs = listRootTarballs(packDir);
+    assert.equal(tarballs.length, 1, `pack-destination 里应有 1 个 .tgz，实际 ${tarballs.length}：${tarballs.join(', ')}`);
+    const tarball = tarballs[0];
+    // npm pack --json 的清单是 validatePackedFiles 的 declared 输入；npm 10/11 的信封外层不同
+    // （11 套一层 { data: … }），这里不假定外层形状，递归找出带 filename + files 的那一层。
+    let packJson;
+    try { packJson = JSON.parse(pack.stdout); } catch { packJson = null; }
+    const meta = findPackMeta(packJson);
+    assert.ok(meta, `npm pack --json 输出里找不到含 filename 与 files 清单的对象：${String(pack.stdout).slice(0, 300)}`);
+    assert.equal(meta.filename, tarball, `npm pack 清单的 filename 应是实际产物 ${tarball}，实际 ${meta.filename}`);
+    const tar = run('tar', ['-xzf', path.join(packDir, tarball), '-C', extractDir], { timeoutMs: 60_000 });
+    assert.equal(tar.code, 0, `tar 解包失败（退出码 ${tar.code}）：${tar.stderr.slice(0, 500)}`);
+    const pkgDir = path.join(extractDir, 'package');
+    assert.ok(existsSync(pkgDir) && statSync(pkgDir).isDirectory(), '解包目录里应有 package/');
+    // 运行副本用于 CLI parity 执行；纯解包目录 pkgDir 保持原样，供文件审计、卫生与祖先链隔离核验使用。
+    const runPkgDir = path.join(runtimeDir, 'package');
+    cpSync(pkgDir, runPkgDir, { recursive: true });
+    // 离线依赖可用性对齐：源码侧已装内容包 beiming-engine 时，仅离线复制该单个包到运行解包目录，绝不联网。
+    const srcContentDir = resolveSourceContentPackDir();
+    let contentPackSynced = false;
+    if (srcContentDir) {
+      const dstContentDir = path.join(runPkgDir, 'node_modules', 'beiming-engine');
+      mkdirSync(path.dirname(dstContentDir), { recursive: true });
+      cpSync(srcContentDir, dstContentDir, { recursive: true, dereference: true });
+      contentPackSynced = true;
+    }
+    const rootPkg = JSON.parse(readFileSync(path.join(pkgDir, 'package.json'), 'utf8'));
+    ctx = {
+      tmpRoot, packDir, extractDir, runtimeDir, projDir, tarball,
+      pkgDir, runPkgDir, contentPackSynced, rootPkg, npmCli, cleanEnv,
+      declaredPaths: meta.files.map(f => f?.path),
+    };
+  } catch (err) {
+    cleanupTmpRoot();
+    throw err;
   }
-  const env = isolatedEnv();
-  // 源码侧也剥掉 npm 注入的环境变量，保证两侧跑在同样的干净环境下（NODE_OPTIONS 已在 isolatedEnv 里摘掉）。
-  const cleanEnv = { ...env };
-  delete cleanEnv.npm_execpath;
-  const pack = run(process.execPath, [npmCli, 'pack', '--json', '--ignore-scripts', '--pack-destination', packDir],
-    { cwd: ROOT, env: cleanEnv, timeoutMs: 180_000 });
-  assert.equal(pack.code, 0, `npm pack 失败（退出码 ${pack.code}）：${pack.stderr.slice(0, 500)}`);
-  const tarballs = listRootTarballs(packDir);
-  assert.equal(tarballs.length, 1, `pack-destination 里应有 1 个 .tgz，实际 ${tarballs.length}：${tarballs.join(', ')}`);
-  const tarball = tarballs[0];
-  // npm pack --json 的清单是 validatePackedFiles 的 declared 输入；npm 10/11 的信封外层不同
-  // （11 套一层 { data: … }），这里不假定外层形状，递归找出带 filename + files 的那一层。
-  let packJson;
-  try { packJson = JSON.parse(pack.stdout); } catch { packJson = null; }
-  const meta = findPackMeta(packJson);
-  assert.ok(meta, `npm pack --json 输出里找不到含 filename 与 files 清单的对象：${String(pack.stdout).slice(0, 300)}`);
-  assert.equal(meta.filename, tarball, `npm pack 清单的 filename 应是实际产物 ${tarball}，实际 ${meta.filename}`);
-  const tar = run('tar', ['-xzf', path.join(packDir, tarball), '-C', extractDir], { timeoutMs: 60_000 });
-  assert.equal(tar.code, 0, `tar 解包失败（退出码 ${tar.code}）：${tar.stderr.slice(0, 500)}`);
-  const pkgDir = path.join(extractDir, 'package');
-  assert.ok(existsSync(pkgDir) && statSync(pkgDir).isDirectory(), '解包目录里应有 package/');
-  // 运行副本用于 CLI parity 执行；纯解包目录 pkgDir 保持原样，供文件审计、卫生与祖先链隔离核验使用。
-  const runPkgDir = path.join(runtimeDir, 'package');
-  cpSync(pkgDir, runPkgDir, { recursive: true });
-  // 离线依赖可用性对齐：源码侧已装内容包 beiming-engine 时，仅离线复制该单个包到运行解包目录，绝不联网。
-  const srcContentDir = resolveSourceContentPackDir();
-  let contentPackSynced = false;
-  if (srcContentDir) {
-    const dstContentDir = path.join(runPkgDir, 'node_modules', 'beiming-engine');
-    mkdirSync(path.dirname(dstContentDir), { recursive: true });
-    cpSync(srcContentDir, dstContentDir, { recursive: true, dereference: true });
-    contentPackSynced = true;
-  }
-  const rootPkg = JSON.parse(readFileSync(path.join(pkgDir, 'package.json'), 'utf8'));
-  ctx = {
-    tmpRoot, packDir, extractDir, runtimeDir, projDir, tarball,
-    pkgDir, runPkgDir, contentPackSynced, rootPkg, npmCli, cleanEnv,
-    declaredPaths: meta.files.map(f => f?.path),
-  };
 });
 
 // 在 npm pack --json 的输出里递归找打包清单元数据（npm 大版本间信封外层会变，不假定形状）。
@@ -257,13 +279,12 @@ function findPackMeta(node, depth = 0) {
 }
 
 test.after(() => {
-  if (!ctx) return;
-  rmSync(ctx.tmpRoot, { recursive: true, force: true, maxRetries: 3 });
+  cleanupTmpRoot();
 });
 
 // ---------- 用例 1：发行包元数据与 bin/exports 完整性 ----------
 
-test(register('发行包元数据：name/version/bin 指向的文件在 tarball 内真实存在'), () => {
+parityTest('发行包元数据：name/version/bin 指向的文件在 tarball 内真实存在', () => {
   const { pkgDir, rootPkg } = ctx;
   assert.equal(rootPkg.name, PKG.name, '发行包 name 应与源码 package.json 一致');
   assert.equal(rootPkg.version, PKG.version, '发行包 version 应与源码 package.json 一致');
@@ -282,7 +303,7 @@ test(register('发行包元数据：name/version/bin 指向的文件在 tarball 
 
 // ---------- 用例 2：发行包文件审计（白名单/REUSE，复用 smoke-packed-packages.mjs 的规则） ----------
 
-test(register('发行包文件审计：白名单/REUSE 规则全过，无越界文件'), () => {
+parityTest('发行包文件审计：白名单/REUSE 规则全过，无越界文件', () => {
   const { pkgDir } = ctx;
   // 复用 smoke-packed-packages.mjs 的同一套规则（它默认从仓库根加载 REUSE 规则），不另抄一份名单。
   // declared 输入是 npm pack --json 的 files 清单（before 已核对 filename 与实际产物一致）。
@@ -293,7 +314,7 @@ test(register('发行包文件审计：白名单/REUSE 规则全过，无越界�
 
 // ---------- 用例 3：发行包不含敏感文件与临时产物 ----------
 
-test(register('发行包卫生：不含 .orca/bot-tools.json、凭据、本机缓存与临时 out/'), () => {
+parityTest('发行包卫生：不含 .orca/bot-tools.json、凭据、本机缓存与临时 out/', () => {
   const { pkgDir } = ctx;
   const all = readdirSync(pkgDir, { recursive: true }).map(String);
   for (const banned of ['.orca', 'bot-tools.json', '.env', 'node_modules', '.git', 'films', '.scratch']) {
@@ -308,7 +329,7 @@ test(register('发行包卫生：不含 .orca/bot-tools.json、凭据、本机�
 
 // ---------- 用例 4：--help 退出码 0，stdout/stderr 规范一致 ----------
 
-test(register('CLI --help：两侧退出码 0，用法文本规范一致'), () => {
+parityTest('CLI --help：两侧退出码 0，用法文本规范一致', () => {
   const src = runCli(ROOT, ['--help']);
   const art = runCli(ctx.runPkgDir, ['--help']);
   assertTextParity(src, art, 'beiming --help');
@@ -318,7 +339,7 @@ test(register('CLI --help：两侧退出码 0，用法文本规范一致'), () =
 
 // ---------- 用例 5：未知子命令的退出码与错误 code 一致 ----------
 
-test(register('未知子命令 no-such-cmd --json：两侧退出码与错误 code 一致'), () => {
+parityTest('未知子命令 no-such-cmd --json：两侧退出码与错误 code 一致', () => {
   const src = runCli(ROOT, ['no-such-cmd', '--json']);
   const art = runCli(ctx.runPkgDir, ['no-such-cmd', '--json']);
   assertEnvelopeParity(src, art, 'beiming no-such-cmd --json');
@@ -332,7 +353,7 @@ test(register('未知子命令 no-such-cmd --json：两侧退出码与错误 cod
 
 // ---------- 用例 6：capabilities --json 的结构与内容全量一致 ----------
 
-test(register('capabilities --json：两侧 stdout JSON 全量一致（结构、能力键集合、schema 版本）'), () => {
+parityTest('capabilities --json：两侧 stdout JSON 全量一致（结构、能力键集合、schema 版本）', () => {
   const src = runCli(ROOT, ['capabilities', '--json']);
   const art = runCli(ctx.runPkgDir, ['capabilities', '--json']);
   assertJsonParity(src, art, 'beiming capabilities --json');
@@ -350,7 +371,7 @@ test(register('capabilities --json：两侧 stdout JSON 全量一致（结构、
 
 // ---------- 用例 7：合法参数路径——内核 CLI inspect 缺输入文件的错误信封一致 ----------
 
-test(register('内核 CLI inspect 缺输入文件：两侧退出码与错误信封结构/code/path 一致'), () => {
+parityTest('内核 CLI inspect 缺输入文件：两侧退出码与错误信封结构/code/path 一致', () => {
   const missing = path.join(ctx.projDir, 'no-such-input.json');
   const src = runKernel(ROOT, ['inspect', '--input', missing, '--json']);
   const art = runKernel(ctx.runPkgDir, ['inspect', '--input', missing, '--json']);
@@ -363,7 +384,7 @@ test(register('内核 CLI inspect 缺输入文件：两侧退出码与错误信�
 
 // ---------- 用例 8：非法选项——内核 CLI 未知选项的错误信封一致 ----------
 
-test(register('内核 CLI 非法选项 --nope：两侧退出码与错误信封一致'), () => {
+parityTest('内核 CLI 非法选项 --nope：两侧退出码与错误信封一致', () => {
   // 不带 --json 时内核 CLI 的错误信封走 stderr（stdout 为空）：两侧按同一口径比对 stderr 上的信封。
   const src = runKernel(ROOT, ['inspect', '--nope']);
   const art = runKernel(ctx.runPkgDir, ['inspect', '--nope']);
@@ -381,7 +402,7 @@ test(register('内核 CLI 非法选项 --nope：两侧退出码与错误信封�
 
 // ---------- 用例 9：内容包离线 parity——同装同缺行为一致 + 依赖声明离线可验 ----------
 
-test(register('内容包离线 parity：beiming content 两侧行为一致；依赖声明 ^2.x 与锁文件条目离线可验'), () => {
+parityTest('内容包离线 parity：beiming content 两侧行为一致；依赖声明 ^2.x 与锁文件条目离线可验', () => {
   // 依赖声明：源码 package.json 必须声明 beiming-engine ^2.x（离线可验，不访问 registry）。
   assert.ok(CONTENT_PKG && /^\^2\./.test(CONTENT_PKG), `package.json 应声明 beiming-engine ^2.x，实际 ${CONTENT_PKG}`);
   // 锁文件条目：package-lock.json 里的 beiming-engine 条目存在且 name 正确（离线可验）。
@@ -421,7 +442,7 @@ test(register('内容包离线 parity：beiming content 两侧行为一致；依
 
 // ---------- 用例 10：解包目录的 node_modules 隔离——祖先链上不存在可被误解析的 node_modules ----------
 
-test(register('隔离核验：临时解包目录的祖先链上没有 node_modules（发行包侧不会串到仓库依赖）'), () => {
+parityTest('隔离核验：临时解包目录的祖先链上没有 node_modules（发行包侧不会串到仓库依赖）', () => {
   const foundRaw = findNodeModulesInAncestors(ctx.pkgDir);
   assert.equal(foundRaw, null, `纯解包目录及其祖先链上不应有 node_modules，实际找到 ${foundRaw}`);
   // 运行目录仅允许在源码侧已装内容包时离线同步单个 node_modules/beiming-engine；其严格祖先链上绝不能有 node_modules。
@@ -437,7 +458,7 @@ test(register('隔离核验：临时解包目录的祖先链上没有 node_modul
 
 // ---------- 用例 11：tarball 内 package.json 与源码声明一致（发行包可复现性） ----------
 
-test(register('tarball 复现性：解包后的 package.json 与源码声明的 name/version/bin/engines 一致'), () => {
+parityTest('tarball 复现性：解包后的 package.json 与源码声明的 name/version/bin/engines 一致', () => {
   const { rootPkg } = ctx;
   for (const key of ['name', 'version', 'type', 'bin', 'engines']) {
     assert.deepEqual(rootPkg[key], PKG[key], `发行包 package.json 的 ${key} 应与源码一致`);
