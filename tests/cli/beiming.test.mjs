@@ -124,13 +124,13 @@ test('入口收到的 SIGINT / SIGTERM 转给子进程，按信号带回退出�
 });
 
 // ── 装包状态：只放行「随处可用」的命令；判断经 io.installed 注入，不用真装 ──
-test('子命令表每一项都标了 where；随处可用的只有体检、能力清单、MCP 两个动作和插件三个动作', () => {
+test('子命令表每一项都标了 where；随处可用的只有体检、能力清单、MCP 两个动作、插件三个动作和内容索引', () => {
   for (const [name, entry] of commandEntries()) assert.ok(['anywhere', 'checkout'].includes(entry.where), `${name} 没标 where（anywhere 或 checkout）`);
-  assert.deepEqual(anywhereCommands(), ['doctor', 'capabilities', 'mcp connect', 'mcp setup', 'plugin add', 'plugin list', 'plugin remove']);
+  assert.deepEqual(anywhereCommands(), ['doctor', 'capabilities', 'mcp connect', 'mcp setup', 'plugin add', 'plugin list', 'plugin remove', 'content']);
 });
 
 test('isInstalledPackage：入口在 node_modules 之内才算装包状态', () => {
-  assert.equal(isInstalledPackage(path.join(os.tmpdir(), 'x', 'node_modules', 'beiming-engine')), true);
+  assert.equal(isInstalledPackage(path.join(os.tmpdir(), 'x', 'node_modules', 'beiming-engine-server')), true);
   assert.equal(isInstalledPackage(ROOT), ROOT.split(path.sep).includes('node_modules'));
 });
 

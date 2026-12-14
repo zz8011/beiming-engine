@@ -4,7 +4,7 @@
 
 ## 1. 这一版的包里有什么
 
-包名 `beiming-engine`，装好后命令叫 `beiming`。第一版的范围是「给 agent 的这扇门」：
+包名 `beiming-engine-server`，装好后命令叫 `beiming`。（`beiming-engine` 是主仓发的内容包，装好后用 `beiming content` 找和取。）第一版的范围是「给 agent 的这扇门」：
 
 | 装包后能用 | 做什么 |
 |---|---|
@@ -12,6 +12,7 @@
 | `beiming capabilities` | 能做什么、不能做什么，和 MCP 的 capabilities 工具同一份 |
 | `beiming mcp connect` | 给 agent 工具起的连接，八个工具，能试渲、能出片；数据默认在家目录的 `.beiming`，`--data-dir` 或 `BEIMING_HOME` 可换 |
 | `beiming mcp setup` | 把上面这条连接登记到 Claude Code、Codex、Cursor、Gemini CLI |
+| `beiming content find` / `get` | 到主仓的内容包 `beiming-engine` 里找和取风格、卡、手册、路线模版；内容包是引擎包的依赖，一起装上 |
 | `beiming plugin add` / `list` / `remove` | 登记别人写的渲染后端插件，写法见仓库的 `docs/PLUGINS.md` |
 
 其余命令（`new`、`film`、`audio` 等）在装包状态下直接拒绝，退出码 3，提示去仓库检出里用。原因：四条路线的作品工程现在只能在仓库检出里做——作品模版用相对路径引用引擎（比如 `routes/a-webgl/template/main.js` 里的 `../../engine/…`），新建作品写进仓库根的 `films/`，流水线、质检、守卫都按这个结构走。装包状态下照做，作品会落进包的安装目录，升级或重装时被整个删掉。让四条路线在仓库外工作是另一项改造。
@@ -22,7 +23,7 @@
 
 只需要做一次：
 
-1. **npm 上的包名**：确认 `beiming-engine` 在 npm 上没被别人占（`npm view beiming-engine` 返回 404 才行）。被占了要先改 `package.json` 的 `name`，同时改本页和插件清单里的写法。`package.json` 的 `repository` 写的是 `zz8011/beiming-engine`：发包时附的来源证明要求它和跑流水线的仓库一致，换仓库发要一起改。
+1. **npm 上的包名**：确认 `beiming-engine-server` 在 npm 上没被别人占（`npm view beiming-engine-server` 返回 404 才行）。被占了要先改 `package.json` 的 `name`，同时改本页和插件清单里的写法。`package.json` 的 `repository` 写的是 `zz8011/beiming-engine`：发包时附的来源证明要求它和跑流水线的仓库一致，换仓库发要一起改。
 2. **npm 令牌**：用有发布权的 npm 账号建一个「Automation」类型的令牌（打开了两步验证也能在流水线里用），存进 GitHub 仓库的 Settings → Secrets and variables → Actions，名字叫 `NPM_TOKEN`。令牌只放在这里，不写进任何文件，不发到聊天里。
 3. **流水线权限**：Settings → Actions → General → Workflow permissions 允许读写（发版 job 要往 main 推发版提交、打标签、建 Release）。如果 main 开了分支保护，要允许 GitHub Actions 推送，否则「推发版提交到 main」这一步会被拒。
 4. **问题区开关**：Settings → General → Features 里把 Issues 打开，装了包的人遇到问题才有地方报。
@@ -73,9 +74,9 @@ node tools/smoke-packed-packages.mjs --install
 - **推发版提交之后、发包之前失败**：main 上多了一个「发布 vX」提交，但 npm 和标签都没动。修好问题后选 `current` 再跑一次即可（版本号已经升过了，不要再升一档；流水线看到更新日志里已有这一版、也没有新改动，就不再切段、不再提交，直接接着发包）。缺令牌不会走到这一步：推送之前会先确认 `NPM_TOKEN` 在。
 - **发包之后、打标签之前失败**：npm 上已经有这个版本，再跑同一个版本 npm 会拒。在本机打标签并建 Release 补上：`git tag vX && git push origin vX`，再在 Releases 页按标签建 Release，正文用 `node tests/ci/changelog.mjs notes vX --package package.json` 的输出（仓库里有 `docs/rights/RELEASE-FOOTER.md` 时再加 `--footer docs/rights/RELEASE-FOOTER.md`，现在没有这个文件）；预发布版本（版本号里带 `-`）要勾上「Set as a pre-release」。
 - **发错了包**（内容不对、带了不该带的文件）：
-  - 发布后 72 小时内且没人依赖时，可以 `npm unpublish beiming-engine@X`；被撤的版本号永远不能再用，下一版要换号。
-  - 超过 72 小时或已有人在用：`npm deprecate beiming-engine@X "这个版本有问题，请用 Y"`，再发一个修好的新版本。
-  - 预发布版发到了 `latest`：`npm dist-tag add beiming-engine@<上一个正式版> latest` 把 `latest` 指回去。
+  - 发布后 72 小时内且没人依赖时，可以 `npm unpublish beiming-engine-server@X`；被撤的版本号永远不能再用，下一版要换号。
+  - 超过 72 小时或已有人在用：`npm deprecate beiming-engine-server@X "这个版本有问题，请用 Y"`，再发一个修好的新版本。
+  - 预发布版发到了 `latest`：`npm dist-tag add beiming-engine-server@<上一个正式版> latest` 把 `latest` 指回去。
   - 以上 npm 命令要用有发布权的账号在本机登录后执行，由维护者本人做。
 - **标签打错了**：`git push origin :refs/tags/vX` 删远端标签，`git tag -d vX` 删本地标签；对应的 Release 在网页上删掉。npm 上已经发出的版本不受影响，按上一条处理。
 - **令牌泄露了**：立刻在 npm 网站上吊销，建新的令牌替换仓库密钥 `NPM_TOKEN`。

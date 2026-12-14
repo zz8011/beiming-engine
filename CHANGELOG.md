@@ -11,7 +11,7 @@
 
 ## [1.0.1] - 2026-12-14
 
-这一版起，北冥可以用 npm 安装：`npm install -g beiming-engine`，装好后命令叫 `beiming`。装包后能用的是把北冥接到 AI 助手上的这几条：`beiming doctor`、`beiming capabilities`、`beiming mcp connect`、`beiming mcp setup`，以及 `beiming plugin add`、`beiming plugin list`、`beiming plugin remove`。自己用命令行新建作品、出片、做声音和贴图，仍要在克隆下来的仓库里用；装包状态下敲这些命令会直接提示去仓库里用，不会把作品写进包的安装目录。
+这一版起，北冥可以用 npm 安装：`npm install -g beiming-engine-server`，装好后命令叫 `beiming`。装包后能用的是把北冥接到 AI 助手上的这几条：`beiming doctor`、`beiming capabilities`、`beiming mcp connect`、`beiming mcp setup`，以及 `beiming plugin add`、`beiming plugin list`、`beiming plugin remove`。自己用命令行新建作品、出片、做声音和贴图，仍要在克隆下来的仓库里用；装包状态下敲这些命令会直接提示去仓库里用，不会把作品写进包的安装目录。
 
 相对 1.0.0 有几处不兼容改动，都在句首标了「不兼容」并写了要改什么，升级前请先看。
 
