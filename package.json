@@ -247,6 +247,7 @@
     "test:audio": "node tools/run-tests.mjs --only audio",
     "test:cases": "node tools/run-tests.mjs --only tools",
     "test:env": "node --test \"tests/env/*.test.mjs\"",
+    "test:parity": "node --test tests/ci/package-parity.test.mjs",
     "test:qa": "node --test \"tests/qa/*.test.mjs\"",
     "test:comp": "node --test \"tests/comp/*.test.mjs\"",
     "test:eval": "node --test \"tests/eval/*.test.mjs\"",

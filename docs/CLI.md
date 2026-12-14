@@ -149,7 +149,7 @@
 | `beiming smoke` | `tools/smoke-packed-packages.mjs` | 发行 | 已接入：发行包干跑 + 空白目录冒烟门禁；`--install` 再把包装进临时目录，按使用者的用法跑体检、能力清单、装包拒绝与经 `beiming mcp connect` 真出一段片（没有显卡或 ffmpeg 时标成跳过） |
 
 ### 9.2 npm 脚本
-`package.json` 的 87 个脚本按以下 10 组连续排列，只给开发和维护用；面向使用者的命令已改走 9.1 的 `beiming <子命令>`（2026-12 从 npm 脚本挪过去 27 条，各子命令对应的入口文件见 9.1 的表）。旧预览壳 `serve`、`site:serve` 已随 Stage 3 统一工作台切换退役：
+`package.json` 的 88 个脚本按以下 10 组连续排列，只给开发和维护用；面向使用者的命令已改走 9.1 的 `beiming <子命令>`（2026-12 从 npm 脚本挪过去 27 条，各子命令对应的入口文件见 9.1 的表）。旧预览壳 `serve`、`site:serve` 已随 Stage 3 统一工作台切换退役：
 
 | 分组 | 数量 | 常用入口 |
 |---|---|---|
@@ -161,7 +161,7 @@
 | 6. B 路线（光追后端、网格整备与桥接） | 5 | `b:rt`、`b:cond`、`native:bridge`、`native:batch`、`native:sequence` |
 | 7. C 路线（风格与字体核对） | 2 | `c:styles:check`、`c:fonts:check` |
 | 8. 声音（高级与内部工具） | 5 | `audio:cuecheck`、`audio:erb`、`audio:bne`、`audio:foundry`、`audio:samples` |
-| 9. 质量检查、合规、CI 与测试 | 26 | `check`、`check:repo`、`check:pre-push`、`comp:scan`、`test`、`lint` |
+| 9. 质量检查、合规、CI 与测试 | 27 | `check`、`check:repo`、`check:pre-push`、`comp:scan`、`test`、`test:parity`、`lint` |
 | 10. 评测、案例库与作品站 | 22 | `eval:bank`、`eval:selftest`、`cases:list`、`cases:restore`、`site:build`、`site:deps` |
 
 stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC）：agent 只用 `beiming mcp connect`（八个工具，连本机常驻进程；`beiming mcp` 不带动作只列出 `connect`、`setup` 两个动作）；建模包另有自己的入口 `node packages/forma/bin/beiming-forma-mcp.mjs`。新的 MCP 入口不许加，由 `agent.mcp-entries` 检查守着。
@@ -191,6 +191,7 @@ stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC
 | `audio:cuecheck`、`audio:erb`、`audio:bne`、`audio:foundry`、`audio:samples` | `tools/audio/cuecheck.mjs`、`erb.mjs`、`bne.mjs`、`foundry.mjs`、`fetch-samples.mjs` | 声音 | 已接入（`audio:bne` 回放 .bne 参数拟合音效包 → 48 kHz 立体声 PCM_24（`--in` 单层 / `--tex`+`--evt` 两层，确定性，用法见 `engine/audio/bne/README.md`）；`audio:erb` 从一段录音渲染 N 个新 take，有 nvcc 与 GPU 就整批上 GPU，否则 CPU，读 `BEIMING_NVCC`，用法见 `engine/audio/erb/README.md`；`audio:foundry` 是 L2 声源铸造厂 `gen\|serve\|probe`，按需拉起 MOSS-SoundEffect-v2.0 隔离 venv 子进程生成 48 kHz / 24 bit 干声，SHA256 缓存，过 `sfx_judge` 取证，`--strict` 只收 pass，退出码 5 为空闲显存低于 `--min-free-gib`，读 `BEIMING_AUDIO_L2_PYTHON` / `BEIMING_AUDIO_L2_MODEL_DIR` / `BEIMING_AUDIO_L2_PKG` / `BEIMING_AUDIO_L2_CACHE`，`--ssh` 在远端拉起，不装进主仓 `.venv`） |
 | `test`、`check`、`lint` | `tools/run-tests.mjs`、`tools/check-all.mjs` | 测试与 CI | 已接入；旧名 `test:routes`、`test:engine`、`test:audio`、`test:cases` 是 `tools/run-tests.mjs --only <域>` 的别名 |
 | `test:film`、`test:style`、`test:native` | `tools/run-tests.mjs --only film`、`style`、`native` | 各域属主 | 已接入 |
+| `test:parity` | `tests/ci/package-parity.test.mjs` | 测试与 CI | 已接入：在 `os.tmpdir()` 的隔离临时目录里 `npm pack --ignore-scripts` 出真实发行包并解包，逐项比对「源码直跑 vs 发行包」的退出码、JSON 信封（顶层键、`ok`、错误 `code`/`path`）与用法文本，比对分母打印为 `parity_cases=N`（少于 8 判 FAIL）；全程零网络，临时目录 `finally` 清理 |
 | `changelog:check`、`ci:smoke`、`ci:paths` | `tests/ci/changelog.mjs check`（发版前 `node tests/ci/changelog.mjs collect` 并入片段）、`smoke-render.mjs`、`windows-paths.mjs` | 测试与 CI | 已接入 |
 | `comp:scan`、`comp:rights`、`comp:signed-urls`、`comp:aigc` | `tools/compliance/scan.mjs`、`rights-inventory.mjs --check`、`signed-urls.mjs list`、`aigc.mjs` | 合规 | 已接入 |
 | `eval:bank`、`eval:prepare`、`eval:drive`、`eval:reply`、`eval:finish`、`eval:status`、`eval:clean` | `tools/eval/run.mjs <子命令>` | 评测 | 已接入 |
