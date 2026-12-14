@@ -49,7 +49,7 @@
 
 ### Removed
 
-- 不兼容：给 AI 助手的连接入口只留 `beiming mcp connect` 一条，原来并存的 `node tools/mcp/hub.mjs`、`node tools/mcp/server.mjs`、`node core/api/cli.mjs mcp`、`node beiming/api/cli.mjs mcp` 已删除。配过旧入口的请改成 `beiming mcp connect`，运行 `beiming mcp setup <工具名> --yes` 可以直接更新。
+- 不兼容：给 AI 助手的连接入口只留 `beiming mcp connect` 一条，原来并存的 `node tools/mcp/hub.mjs`、`node tools/mcp/server.mjs`、`node core/api/cli.mjs mcp`、`node beiming/api/cli.mjs mcp` 都已停用。配过旧入口的请改成 `beiming mcp connect`，运行 `beiming mcp setup <工具名> --yes` 可以直接更新。
 - 不兼容：`engine/core/noise.js` 的 `createNoise2D`、`createNoise3D` 不再接受不传种子的调用（否则分段并行渲染时各段画面会不一致）。作品里这样调用过的，请传入固定种子，例如 `createNoise3D(mulberry(7))`。
 - 不兼容：旧的 23 个动词接口和它的独立服务（`node beiming/api/cli.mjs serve`）已删除，连同只给它用的 11 个环境变量（`BEIMING_API_URL`、`BEIMING_API_TOKEN`、`BEIMING_AGENT_*`、`BEIMING_DIRECTOR_MODEL`、`BEIMING_WORKER_MODEL`、`BEIMING_REVIEW_*`）。原来经它做的事改用 `beiming mcp connect` 的八个工具；环境里还设着这些变量的，删掉即可。
 - 旧的本地预览服务 `engine/render/serve.mjs`、旧作品站生成物 `showcase/`、根目录的 `ROUTES.md`，以及 `npm run build` 等早期重复脚本。本地预览作品站请用 `npm run site:build`。
