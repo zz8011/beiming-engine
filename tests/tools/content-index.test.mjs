@@ -33,6 +33,15 @@ test('beiming content 把参数原样转给内容包，并在使用者所在目�
   const got = JSON.parse(String(r.stdout));
   assert.deepEqual(got.args, ['get', 'style:sy/18-ink', '--to', 'out/ink']);
   assert.equal(fs.realpathSync(got.cwd), fs.realpathSync(user));
+  // 找不到内容包时给错误，不去网上临时取
+  const miss = runContent(['find', 'x'], { from: pathToFileURL(path.join(os.tmpdir(), 'no-such-dir', 'x.mjs')), env: {}, stdio: 'pipe' });
+  assert.match(String(miss.error?.message), /没找到依赖里的内容包/);
+});
+
+test('内容包写在引擎包的依赖里，本仓库装好后找得到', () => {
+  const pkg = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+  assert.match(pkg.dependencies?.['beiming-engine'] ?? '', /^\^1\./);
+  assert.ok(resolveContentBin(), '仓库检出 npm ci 之后应能找到内容包的命令入口');
 });
 
 test('beiming content 是装包后也能用的子命令', () => {

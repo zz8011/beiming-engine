@@ -12,7 +12,7 @@
 | `beiming capabilities` | 能做什么、不能做什么，和 MCP 的 capabilities 工具同一份 |
 | `beiming mcp connect` | 给 agent 工具起的连接，八个工具，能试渲、能出片；数据默认在家目录的 `.beiming`，`--data-dir` 或 `BEIMING_HOME` 可换 |
 | `beiming mcp setup` | 把上面这条连接登记到 Claude Code、Codex、Cursor、Gemini CLI |
-| `beiming content find` / `get` | 到主仓的内容包 `beiming-engine` 里找和取风格、卡、手册、路线模版；没装内容包时经 npx 临时取 |
+| `beiming content find` / `get` | 到主仓的内容包 `beiming-engine` 里找和取风格、卡、手册、路线模版；内容包是引擎包的依赖，一起装上 |
 | `beiming plugin add` / `list` / `remove` | 登记别人写的渲染后端插件，写法见仓库的 `docs/PLUGINS.md` |
 
 其余命令（`new`、`film`、`audio` 等）在装包状态下直接拒绝，退出码 3，提示去仓库检出里用。原因：四条路线的作品工程现在只能在仓库检出里做——作品模版用相对路径引用引擎（比如 `routes/a-webgl/template/main.js` 里的 `../../engine/…`），新建作品写进仓库根的 `films/`，流水线、质检、守卫都按这个结构走。装包状态下照做，作品会落进包的安装目录，升级或重装时被整个删掉。让四条路线在仓库外工作是另一项改造。

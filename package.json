@@ -262,6 +262,7 @@
     "site:qa": "node tools/site-qa.mjs"
   },
   "dependencies": {
+    "beiming-engine": "^1.0.0",
     "three": "0.187.0"
   },
   "devDependencies": {

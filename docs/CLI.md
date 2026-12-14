@@ -140,7 +140,7 @@
 | `beiming c setup` | `tools/c-runtime.mjs setup` | C 路线 | 已接入 |
 | `beiming c runtime` | `tools/c-runtime.mjs` | C 路线 | 已接入 |
 | `beiming check` | `tools/check-all.mjs` | 测试与 CI | 已接入：全仓闸门自检（同 npm 脚本 `check`） |
-| `beiming content` | `tools/content-index.mjs` | 内容 | 已接入：参数原样转给主仓的 npm 内容包 `beiming-engine`（`find <关键词…>`、`get <编号> --to <空目录>`）；装了内容包就直接用，没装经 npx 临时取 |
+| `beiming content` | `tools/content-index.mjs` | 内容 | 已接入：参数原样转给主仓的 npm 内容包 `beiming-engine`（`find <关键词…>`、`get <编号> --to <空目录>`）；内容包是引擎包的依赖，一起装上 |
 | `beiming mcp connect` | `beiming/api/render-cli.mjs mcp connect` | 接口 | 八个工具，连本机常驻进程；契约测试登记为已知例外（stdio 长连接，不套命令信封） |
 | `beiming mcp setup` | `tools/mcp-setup.mjs` | 接口 | 已接入：`beiming mcp setup <claude\|codex\|cursor\|gemini>` 把 `beiming mcp connect` 登记到这家工具。默认只打印将执行的命令或将写的内容，`--yes` 才执行，`--print` 只打印；claude、codex、gemini 调它们自己的 `mcp add`（claude、gemini 登记到本用户），本机没装退出码 3 并给出手动写法；cursor 写当前目录（或 `--dir`）的 `.cursor/mcp.json`，已有文件就合并、别的条目保留，文件不是合法 JSON 退出码 4、不改它 |
 | `beiming plugin add` | `beiming/api/plugin-cli.mjs add` | 插件 | 已接入：`beiming plugin add <目录>` 读目录里的 `plugin.json`，核对清单（`plugin-manifest/1.0`）、种类与隔离方式（这一版只装 `render-backend` + `in-process`，别的报不支持、退出码 4）、入口文件摘要与清单摘要锁（对不上退出码 4），通过后写进 `$BEIMING_HOME/plugins.json`；相对路径按 `BEIMING_CWD` 算，目录不在退出码 2；写法见 [PLUGINS.md](PLUGINS.md) |

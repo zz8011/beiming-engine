@@ -74,8 +74,8 @@ export const COMMANDS = {
     remove: { where: 'anywhere', file: 'beiming/api/plugin-cli.mjs', args: ['remove'], doc: '去掉登记（不删插件目录里的文件）' },
   } },
   smoke:         { where: 'checkout', file: 'tools/smoke-packed-packages.mjs',  doc: '发行包干跑 + 空白目录冒烟门禁' },
-  content:       { where: 'anywhere', file: 'tools/content-index.mjs',          doc: '到主仓的 npm 内容包 beiming-engine 里找和取风格、卡、手册、路线模版（find <关键词…> / get <编号> --to <空目录>；没装时经 npx 临时取）',
-    help: '用法：beiming content find <关键词…> [--kind style|card|manual|template|case|film] [--top 8]\n      beiming content get <编号> --to <空目录>\n\n到主仓的 npm 内容包 beiming-engine 里找和取风格、卡、手册、路线模版；参数原样转给内容包。\n本机装了内容包就直接用，没装经 npx 临时取（常用就 npm install -g beiming-engine）。案例与影片只在主仓里，搜得到、取不到。\n' },
+  content:       { where: 'anywhere', file: 'tools/content-index.mjs',          doc: '到主仓的 npm 内容包 beiming-engine 里找和取风格、卡、手册、路线模版（find <关键词…> / get <编号> --to <空目录>）',
+    help: '用法：beiming content find <关键词…> [--kind style|card|manual|template|case|film] [--top 8]\n      beiming content get <编号> --to <空目录>\n\n到主仓的 npm 内容包 beiming-engine 里找和取风格、卡、手册、路线模版；参数原样转给内容包。\n内容包随引擎包一起装上。案例与影片只在主仓里，搜得到、取不到。\n' },
 };
 
 /** 每条能执行的命令：[写法, 表项]；组展开成「组 动作」。 */
