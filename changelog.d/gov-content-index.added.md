@@ -1,1 +1,1 @@
-- 新增 `beiming content find|get`：到主仓发的 npm 内容包 `beiming-engine` 里找和取风格、卡、手册与路线模版，装包后也能用；内容包是引擎包的依赖，一起装上。
+- 新增 `beiming content find|get`：到主仓发的 npm 内容包 `beiming-engine` 里找和取风格、卡、手册与路线模版，装包后也能用；内容包是引擎包的依赖（2.0.0 起的版本：只带北冥自己的 119 式风格，不含两套外部风格库的快照），一起装上。

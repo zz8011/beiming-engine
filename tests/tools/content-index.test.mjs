@@ -40,7 +40,7 @@ test('beiming content 把参数原样转给内容包，并在使用者所在目�
 
 test('内容包写在引擎包的依赖里，本仓库装好后找得到', () => {
   const pkg = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
-  assert.match(pkg.dependencies?.['beiming-engine'] ?? '', /^\^1\./);
+  assert.match(pkg.dependencies?.['beiming-engine'] ?? '', /^\^2\./);
   assert.ok(resolveContentBin(), '仓库检出 npm ci 之后应能找到内容包的命令入口');
 });
 
