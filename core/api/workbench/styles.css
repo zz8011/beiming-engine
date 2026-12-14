@@ -1,5 +1,5 @@
 /* 北冥工作台。
-   版面自己说话：上面两块是画面（左边已经出的帧，右边带着改动的试渲），各自的操作在各自画面正下方，最底一条是后台发生的事。
+   版面自己说话：上面两块是画面（左边已经出的帧，右边带着改动的试渲），画面下面横着整片的时间条，再下面是各自的操作，最底一条是后台发生的事。
    界面不带颜色：颜色只属于画面本身，和 成功 / 警告 / 失败 三种状态。 */
 
 :root {
@@ -75,20 +75,23 @@ button { touch-action: manipulation; }
 .wb-link > span:not(:empty) { animation: wb-fade var(--t2) var(--ease); }
 
 /* ---------- 骨架 ----------
-   四行：待批的事 / 两块画面 / 各自的操作 / 记录。
+   六行：后台停了 / 待批的事 / 两块画面 / 整片时间条 / 各自的操作 / 记录。
    帧和试渲两块自己不占格子（display: contents），让里面的画面和操作直接对齐到同一行，两块画面永远同高。 */
 .wb {
   display: grid; min-height: 0;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  /* --under-h：时间条正在连着换帧时，页面把「各自的操作」那一行的高度按住，免得画面跟着各个镜头参数的多少变大小 */
+  grid-template-rows: auto auto minmax(0, 1fr) auto var(--under-h, auto) auto;
 }
 #surface-frames, #surface-probe { display: contents; }
-.wb-approvals { grid-area: 1 / 1 / 2 / -1; }
-#surface-frames > .wb-stage { grid-area: 2 / 1; }
-#surface-frames > .wb-under { grid-area: 3 / 1; }
-#surface-probe > .wb-stage { grid-area: 2 / 2; border-left: 1px solid var(--line); }
-#surface-probe > .wb-under { grid-area: 3 / 2; border-left: 1px solid var(--line); }
-#surface-events { grid-area: 4 / 1 / 5 / -1; }
+.wb-down { grid-area: 1 / 1 / 2 / -1; }
+.wb-approvals { grid-area: 2 / 1 / 3 / -1; }
+#surface-frames > .wb-stage { grid-area: 3 / 1; }
+#surface-frames > .wb-under { grid-area: 5 / 1; }
+#surface-probe > .wb-stage { grid-area: 3 / 2; border-left: 1px solid var(--line); }
+#surface-probe > .wb-reel { grid-area: 4 / 1 / 5 / -1; }
+#surface-probe > .wb-under { grid-area: 5 / 2; border-left: 1px solid var(--line); }
+#surface-events { grid-area: 6 / 1 / 7 / -1; }
 /* 还没有任何一帧：帧这一块不占地方，试渲用整宽 */
 #surface-frames[data-empty] > .wb-stage,
 #surface-frames[data-empty] > .wb-under { display: none; }
@@ -200,6 +203,32 @@ button { touch-action: manipulation; }
   animation: wb-fade var(--t2) var(--ease);
 }
 
+/* ---------- 整片时间条：横向就是时间。上沿是镜头的起止，一格一张小图，格下是帧号，竖线是现在这一帧 ---------- */
+.wb-reel {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 0 14px;
+  min-width: 0; padding: 5px 14px 6px; background: var(--stage); border-top: 1px solid var(--line);
+}
+.wb-reel-play { min-width: 2.2em; margin-top: 2px; font-size: 12px; text-align: left; color: var(--fg-2); }
+.wb-reel-play:disabled { color: var(--fg-5); cursor: default; }
+.wb-reel-track { position: relative; min-width: 0; cursor: ew-resize; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+.wb-reel-shots { display: flex; height: 15px; font: 10px/14px var(--mono); color: var(--fg-4); }
+.wb-reel-shots > span { flex: 1 0 0; min-width: 0; overflow: hidden; white-space: nowrap; padding-left: 5px; border-left: 1px solid var(--fg-5); transition: color var(--t2) var(--ease); }
+.wb-reel-shots > span[data-on] { color: var(--fg-1); }
+.wb-reel-cells { display: flex; gap: 1px; }
+.wb-reel-cell { flex: 1 0 0; min-width: 0; overflow: hidden; pointer-events: none; font: 10px/14px var(--mono); font-variant-numeric: tabular-nums slashed-zero; color: var(--fg-5); }
+.wb-reel-cell > span { display: block; padding: 2px 0 0 1px; transition: color var(--t1) var(--ease); }
+.wb-reel-cell[data-on] > span { color: var(--fg-1); }
+.wb-reel-pic { position: relative; display: block; height: 46px; overflow: hidden; background: var(--frame); }
+.wb-reel-pic > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity var(--t2) var(--ease); }
+.wb-reel-cell[data-has] img { opacity: 1; }
+/* 版本变了、这张还是旧版本的样子：压暗，等新的补上 */
+.wb-reel-cell[data-stale] img { opacity: 0.3; }
+/* 现在这一帧的竖线，和指针悬着时跟手的那一根：都用画面的反色画，直接到位，不带缓动 */
+.wb-reel-head, .wb-reel-ghost { position: absolute; top: 11px; left: 0; width: 1px; height: 50px; margin-left: -0.5px; background: #fff; mix-blend-mode: difference; pointer-events: none; }
+.wb-reel-ghost { top: 15px; height: 46px; opacity: 0; transition: opacity var(--t1) var(--ease); }
+.wb-reel-ghost::after { content: attr(data-f); position: absolute; left: 4px; top: 2px; font: 10px/12px var(--mono); color: #fff; }
+.wb-reel-track[data-hover] > .wb-reel-ghost { opacity: 0.55; }
+
 /* ---------- 画面下方：动手的地方 ---------- */
 .wb-under { min-width: 0; min-height: 0; max-height: 34vh; overflow: auto; background: var(--panel); border-top: 1px solid var(--line); }
 /* 下面没东西时不留一条线；但旁边那一块有东西时，这边跟着补齐成同一条带子 */
@@ -236,6 +265,19 @@ button { touch-action: manipulation; }
 .wb-tt-views { display: flex; }
 .wb-tt-view { font-family: var(--sans); font-size: 12px; }
 .wb-tt-img { grid-column: 1 / -1; display: block; height: 108px; max-width: 100%; object-fit: contain; background: var(--stage); }
+
+/* ---------- 后台停了：横在最上面，挡着后面所有的事。画面压暗，能动手的地方由页面整块设成不可用 ---------- */
+.wb-down {
+  display: flex; align-items: baseline; gap: 12px; min-width: 0; padding: 11px 14px;
+  background: var(--panel); border-bottom: 1px solid var(--line);
+  font-size: 12px; line-height: 1.6; color: var(--fg-2); animation: wb-fade var(--t2) var(--ease);
+}
+.wb-down > b { flex: none; font-weight: 600; font-size: 13px; color: var(--bad); }
+.wb-down > span { min-width: 0; user-select: text; }
+.wb-view > img, .wb-stage-compare > img { transition: opacity var(--t3) var(--ease); }
+.wb[data-down] .wb-view > img, .wb[data-down] .wb-stage-compare > img, .wb[data-down] .wb-reel-pic > img { opacity: 0.3; }
+.wb[data-down] .wb-btn { border-color: var(--line-soft); background: none; color: var(--fg-5); font-weight: 400; }
+.wb[data-down] .wb-btn-quiet { border-color: transparent; }
 
 /* ---------- 待批的事：横在最上面一整行，挡着后面的事；签了名按钮才亮 ---------- */
 .wb-approvals { background: var(--panel); min-width: 0; }
@@ -341,6 +383,9 @@ button { touch-action: manipulation; }
   .wb-btn-s { height: 36px; padding: 0 16px; }
   .wb-thumb { height: 36px; padding: 0 8px; }
   .wb-lane-head { line-height: 36px; }
+  .wb-reel { padding: 7px 14px 8px; }
+  .wb-reel-play { min-width: 44px; height: 40px; }
+  .wb-down { flex-direction: column; gap: 2px; }
   /* 画面角上的镜头、帧号、通道：字不变大，能点到的范围上下各撑出 10；帧号的焦点线画回字的下面 */
   .wb-ch, .wb-frame-no { padding-block: 10px; margin-block: -10px; }
   .wb-frame-no, .wb-frame-no:hover, .wb-frame-no:focus { border-bottom-color: transparent; }

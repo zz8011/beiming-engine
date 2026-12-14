@@ -74,6 +74,7 @@ export function describeLogEntry(entry = {}) {
     }
     case 'link':
       if (entry.connected) return { s: 'ok', text: '重新连上了' };
+      if (entry.down) return { s: 'bad', text: '后台停了' };
       return { s: 'warn', text: entry.wasConnected ? '连接断了，正在重连' : '没连上，正在重试' };
     default:
       return { s: '', text: String(entry.kind ?? '') };

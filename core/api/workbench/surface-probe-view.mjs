@@ -39,7 +39,8 @@ const formatParam = (value) => (Array.isArray(value) ? JSON.stringify(value) : S
  * 画面不闪，输入框不丢焦点，正在走的动效不会被重来。
  *
  * opts：bindImage(img, url, rev)、onCommitClick() => Promise、onSelectFrame({ shotId, frame })、
- *       shots() => 镜头号列表、rangeOf(shotId) => [起, 止) 整片帧号 或 null、aspect（画面宽高比）。
+ *       shots() => 镜头号列表、rangeOf(shotId) => [起, 止) 整片帧号 或 null、aspect（画面宽高比）、
+ *       strip（整片时间条的节点，摆在画面和参数之间）、streaming() => 时间条是不是正在连续换帧、rev() => 现在的版本。
  */
 export function mountProbeSurface(rootEl, controller, opts = {}) {
   const doc = rootEl?.ownerDocument ?? globalThis.document;
@@ -107,7 +108,7 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
   const conflictBox = el('pre', 'wb-conflict');
 
   rootEl.textContent = '';
-  rootEl.append(stage, under);
+  rootEl.append(stage, ...(opts.strip ? [opts.strip] : []), under);
 
   let boundProbe = null;      // 画面上现在这张图来自哪一次试渲
   let hasShown = false;       // 画面上有没有一张图（换帧重渲时旧图先留着垫底）
@@ -340,14 +341,16 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
       Promise.resolve(bindImg(img, url, last.rev)).then((bound) => { if (bound === null) giveUp(); }, giveUp);
     }
     const busy = isBusy();
+    // 时间条正在拖或者放：一帧接一帧地换，旧画面一直垫到新的到，不压暗、不提示。
+    const streaming = opts.streaming?.() === true;
     // 换了帧、新画面还在路上：旧画面先垫着，不闪黑；不在路上就不留过期的画面。
-    const showImg = hasPic || (hasShown && busy && !failed);
+    const showImg = hasPic || (hasShown && (busy || streaming) && !failed);
     if (!showImg) { hasShown = false; boundProbe = null; awaitingPaint = false; }
     else if (!hasPic) boundProbe = null;
     if (failed) setText(errorBox, probeErrorText(last));
     trackWorking(Boolean(stats.probing || awaitingPaint));
     // 提示「试渲中」：渲得慢了才提示；画框里什么都没有时立刻提示（免得像没反应）。画框里摆着上一次的报错时不算空，重试得快就不闪这一下。
-    const notice = busy && (slow || (!showImg && !failed));
+    const notice = busy && !streaming && (slow || (!showImg && !failed));
 
     setFlag(view, 'busy', notice);
     setFlag(view, 'error', failed);
@@ -373,8 +376,11 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
     if (range) setText(frameEnd, `/ ${pad4(range[1] - 1)}`);
     setChildren(atShot, [pickable ? shotSel : shotText, sep, frameNo, ...(range ? [frameEnd] : [])]);
 
-    // 右上：有没提交的改动时，说清是在哪个版本上改了几处（没改动时就是顶栏那个版本，不重复写）
-    setText(atRev, dirty > 0 ? `在版本 ${overlay.baseRev} 上改了 ${dirty} 处` : '');
+    // 右上：有没提交的改动时，说清是在哪个版本上改了几处（没改动时就是顶栏那个版本，不重复写）。
+    // 别人改出了新版本、这张画面还是旧版本渲的：说出来，免得把旧画面当成现在的。
+    const picRev = hasPic ? Number(data?.rev ?? last.rev) : Number.NaN;
+    const behind = dirty === 0 && picRev < Number(opts.rev?.());
+    setText(atRev, dirty > 0 ? `在版本 ${overlay.baseRev} 上改了 ${dirty} 处` : (behind ? `画面还是版本 ${picRev} 的，点“试渲”更新` : ''));
 
     // 右下：现在怎样
     let dot = '';
@@ -423,5 +429,5 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
   }
 
   render();
-  return { render, dispose() { resizeWatch?.disconnect(); trackWorking(false); } };
+  return { render, refit: fitWidth, dispose() { resizeWatch?.disconnect(); trackWorking(false); } };
 }

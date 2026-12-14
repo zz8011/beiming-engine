@@ -42,7 +42,9 @@ import {
   createProbeController,
 } from './surface-probe.mjs';
 import { mountProbeSurface } from './surface-probe-view.mjs';
-import { createWorkbenchApp, createAuthImageLoader, layoutFromFilm } from './app.mjs';
+import { createWorkbenchApp, createAuthImageLoader, layoutFromFilm, linkAfterError } from './app.mjs';
+import { filmSpan } from './surface-strip.mjs';
+import { mountStripSurface } from './surface-strip-view.mjs';
 import { createV4HttpServer } from '../server.mjs';
 import { PATCH_GUARDS } from '../patch-guard.mjs';
 
@@ -801,12 +803,18 @@ test('connectEventsStream boundary: token uses fetch SSE with Bearer/Last-Event-
     }
     holdAbortSignal = init.signal;
     let releaseRead;
+    let replayed = false;
     return Promise.resolve({
       ok: true,
       status: 200,
       body: {
         getReader: () => ({
-          read: () => new Promise((r) => { releaseRead = r; }),
+          // 重连时多要回的那最后一条（序号 11）先到，之后一直挂着
+          read: () => {
+            if (replayed) return new Promise((r) => { releaseRead = r; });
+            replayed = true;
+            return Promise.resolve({ done: false, value: enc.encode('id: 11\nevent: job.state\ndata: {"jobId":"j_9","status":"done"}\n\n') });
+          },
           cancel: async () => { cancelledCount += 1; releaseRead?.({ done: true, value: undefined }); },
         }),
       },
@@ -850,15 +858,19 @@ test('connectEventsStream boundary: token uses fetch SSE with Bearer/Last-Event-
   assert.deepEqual(events[1], { seq: 11, type: 'job.state', payload: { jobId: 'j_9', status: 'done' } });
   assert.equal(conn.getLastEventId(), 11);
 
-  // Trigger reconnect -> attempt 3 must carry Last-Event-ID: 11 and ?since=11
+  // Trigger reconnect -> attempt 3 多要回最后一条（控制面没有新事件时不先回响应头，要让它立刻有东西可发）：
+  // 带 Last-Event-ID: 10 和 ?since=10；重放回来的序号 11 按序号丢掉，不再报一遍。
   const t2 = [...timers.keys()][0];
   const fn2 = timers.get(t2);
   timers.delete(t2);
   fn2();
-  await new Promise((r) => setTimeout(r, 0));
-  assert.equal(requests[2].url, 'http://127.0.0.1:9000/v1/films/f_tok/events?since=11');
-  assert.equal(requests[2].headers['Last-Event-ID'], '11');
+  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+  assert.equal(requests[2].url, 'http://127.0.0.1:9000/v1/films/f_tok/events?since=10');
+  assert.equal(requests[2].headers['Last-Event-ID'], '10');
   assert.equal(requests[2].headers.Authorization, 'Bearer tok_abc');
+  assert.equal(opens, 2);
+  assert.equal(events.length, 2, '重放回来的最后一条不重复报');
+  assert.equal(conn.getLastEventId(), 11);
 
   const errorsBeforeClose = errors;
   conn.close();
@@ -1484,4 +1496,227 @@ test('参数行：换了镜头之后，旧镜头输入框补发的 change 不记
   assert.equal(app.probeController.overlay.ops.length, 1);
   assert.match(app.probeController.overlay.ops[0].path, /^shots\/s02\//);
   app.dispose();
+});
+
+// ---------- 整片时间条、后台停了 ----------
+
+// 时间条页面用的控制器替身：只记下被要求换到哪、渲了哪一帧按多宽。
+function stripHarness({ ops = [], rev = 1, onSelect = null } = {}) {
+  const { doc } = makeApprovalDomStub();
+  const sent = [];
+  const selected = [];
+  const ctl = {
+    overlay: { shotId: 's01', frame: 0, ops, maxWidth: 1440, baseRev: rev },
+    stats: { lastProbe: null, pending: false, probing: false },
+    dispatchProbe() { sent.push({ frame: ctl.overlay.frame, shotId: ctl.overlay.shotId, width: ctl.overlay.maxWidth }); return Promise.resolve({ ok: true }); },
+  };
+  const thumbs = [];
+  const state = { rev, down: false };
+  const view = mountStripSurface(doc, ctl, {
+    span: filmSpan(new Map([['s01', [0, 24]], ['s02', [24, 48]]])), fps: 24, aspect: 16 / 9, filmId: 'f1',
+    rev: () => state.rev, down: () => state.down,
+    fetchImpl: async (_url, init) => { thumbs.push(JSON.parse(init.body)); return { ok: true, json: async () => ({ preview: { dataUrl: 'data:x' } }) }; },
+    onSelectFrame: (target) => {
+      selected.push(target);
+      if (onSelect?.(target) === false) return false;
+      Object.assign(ctl.overlay, target);
+      return undefined;
+    },
+  });
+  const track = view.el.querySelectorAll('.wb-reel-track')[0];
+  track.getBoundingClientRect = () => ({ left: 0, width: 480 });
+  const settle = async () => { for (let i = 0; i < 6; i += 1) await new Promise((r) => setTimeout(r, 0)); };
+  return { view, ctl, track, sent, selected, thumbs, state, settle, play: view.el.querySelectorAll('.wb-reel-play')[0] };
+}
+
+test('时间条：点一下只要一张和画框一样清楚的；按住拖开之后按小尺寸连着要，松手补一张清楚的', async () => {
+  const h = stripHarness();
+  h.track.dispatch('pointerdown', { button: 0, pointerType: 'mouse', pointerId: 1, clientX: 120 });
+  h.track.dispatch('pointerup', { pointerType: 'mouse', pointerId: 1, clientX: 120 });
+  await h.settle();
+  assert.deepEqual(h.sent, [{ frame: 12, shotId: 's01', width: 1440 }], '点一下就一次请求，照画框的宽度');
+  assert.equal(h.view.streaming, false);
+
+  h.sent.length = 0;
+  h.track.dispatch('pointerdown', { button: 0, pointerType: 'mouse', pointerId: 1, clientX: 120 });
+  h.track.dispatch('pointermove', { pointerType: 'mouse', clientX: 300 });
+  assert.equal(h.view.streaming, true, '拖着的时候算连续换帧');
+  await h.settle();
+  h.track.dispatch('pointermove', { pointerType: 'mouse', clientX: 360 });
+  await h.settle();
+  h.track.dispatch('pointerup', { pointerType: 'mouse', pointerId: 1, clientX: 360 });
+  await h.settle();
+  assert.deepEqual(h.sent.map((p) => `${p.shotId}:${p.frame}@${p.width}`), ['s01:12@1440', 's02:30@640', 's02:36@640', 's02:36@1440'],
+    '按下那一帧照画框的宽度要，拖开之后按小尺寸，松手补一张清楚的');
+  assert.equal(h.ctl.overlay.maxWidth, 1440, '小尺寸只管拖动时的那几次请求，画框的宽度原样留着');
+  assert.equal(h.track.attrs['aria-valuetext'], '镜头 s02，第 36 帧');
+  h.view.dispose();
+});
+
+test('时间条：手上有没提交的改动时，拖动、键盘、播放都不出当前镜头；点别的镜头照常先问', async () => {
+  const asked = [];
+  const h = stripHarness({ ops: [{ op: 'set', path: '/x', value: 1 }], onSelect: (target) => { if (target.shotId !== 's01') { asked.push(target); return false; } return undefined; } });
+  // 从本镜头里按下、拖到第二个镜头的位置：停在本镜头最后一帧
+  h.track.dispatch('pointerdown', { button: 0, pointerType: 'mouse', pointerId: 1, clientX: 100 });
+  h.track.dispatch('pointermove', { pointerType: 'mouse', clientX: 450 });
+  await h.settle();
+  h.track.dispatch('pointerup', { pointerType: 'mouse', pointerId: 1, clientX: 450 });
+  await h.settle();
+  assert.equal(h.ctl.overlay.frame, 23);
+  assert.ok(h.sent.every((p) => p.shotId === 's01' && p.frame <= 23));
+  assert.deepEqual(asked, [], '拖动不触发换镜头的确认');
+  // 键盘 End 也停在本镜头最后一帧
+  h.ctl.overlay.frame = 5;
+  h.track.dispatch('keydown', { key: 'End' });
+  await h.settle();
+  assert.equal(h.ctl.overlay.frame, 23);
+  // 播放只在本镜头里
+  h.sent.length = 0;
+  h.play.dispatch('click');
+  await new Promise((r) => setTimeout(r, 120));
+  h.play.dispatch('click');
+  await h.settle();
+  assert.ok(h.sent.length > 0 && h.sent.every((p) => p.shotId === 's01'), JSON.stringify(h.sent));
+  // 直接点第二个镜头的位置：这是明确要换镜头，照常去问；人说不换，什么都不动
+  h.sent.length = 0;
+  const before = h.ctl.overlay.frame;
+  h.track.dispatch('pointerdown', { button: 0, pointerType: 'mouse', pointerId: 1, clientX: 400 });
+  h.track.dispatch('pointerup', { pointerType: 'mouse', pointerId: 1, clientX: 400 });
+  await h.settle();
+  assert.deepEqual(asked, [{ shotId: 's02', frame: 40 }]);
+  assert.equal(h.ctl.overlay.frame, before);
+  assert.deepEqual(h.sent, []);
+  h.view.dispose();
+});
+
+test('时间条：手指竖着滑是翻页，不换帧；横着拖开才换；后台停了时点不动', async () => {
+  const h = stripHarness();
+  h.track.dispatch('pointerdown', { button: 0, pointerType: 'touch', pointerId: 2, clientX: 200 });
+  h.track.dispatch('pointermove', { pointerType: 'touch', clientX: 203 });
+  h.track.dispatch('pointercancel', { pointerType: 'touch', pointerId: 2 });
+  await h.settle();
+  assert.deepEqual(h.sent, [], '竖着滑走，浏览器收回了这一下');
+  h.track.dispatch('pointerdown', { button: 0, pointerType: 'touch', pointerId: 2, clientX: 200 });
+  h.track.dispatch('pointermove', { pointerType: 'touch', clientX: 240 });
+  await h.settle();
+  h.track.dispatch('pointerup', { pointerType: 'touch', pointerId: 2, clientX: 240 });
+  await h.settle();
+  assert.equal(h.ctl.overlay.frame, 24);
+  h.sent.length = 0;
+  h.state.down = true;
+  h.view.render();
+  assert.equal(h.play.disabled, true);
+  h.track.dispatch('pointerdown', { button: 0, pointerType: 'mouse', pointerId: 1, clientX: 20 });
+  h.track.dispatch('keydown', { key: 'ArrowRight' });
+  await h.settle();
+  assert.deepEqual(h.sent, []);
+  h.view.dispose();
+});
+
+test('时间条小图：人自己的试渲成功之后才补；别人改出新版本时不在背后连着要（会顶掉别人正在跑的试渲），旧图标成旧的', async () => {
+  const h = stripHarness();
+  const idle = () => new Promise((r) => setTimeout(r, 420));
+  await idle();
+  assert.equal(h.thumbs.length, 0, '还没有一次成功的试渲，不要图');
+  h.ctl.stats.lastProbe = { ok: true, rev: 1, data: { rev: 1 } };
+  h.view.render();
+  await idle();
+  const cells = h.view.el.querySelectorAll('.wb-reel-cell');
+  assert.equal(h.thumbs.length, cells.length, '每格一张');
+  assert.ok(h.thumbs.every((b) => b.maxWidth === 160 && b.ops.length === 0 && b.baseRev === 1));
+  assert.ok(cells.every((c) => 'has' in c.dataset && !('stale' in c.dataset)));
+  // 别人改出了版本 2
+  h.state.rev = 2;
+  h.view.render();
+  await idle();
+  assert.equal(h.thumbs.length, cells.length, '不在背后重取');
+  assert.ok(cells.every((c) => 'stale' in c.dataset));
+  // 人点了试渲、在版本 2 上成功
+  h.ctl.stats.lastProbe = { ok: true, rev: 2, data: { rev: 2 } };
+  h.view.render();
+  await idle();
+  assert.equal(h.thumbs.length, cells.length * 2);
+  assert.ok(cells.every((c) => !('stale' in c.dataset)));
+  // 页面自己在忙（试渲在途）时让路
+  h.state.rev = 3;
+  h.ctl.stats.lastProbe = { ok: true, rev: 3, data: { rev: 3 } };
+  h.ctl.stats.probing = true;
+  h.view.render();
+  await idle();
+  assert.equal(h.thumbs.length, cells.length * 2, '试渲在途时不要图');
+  h.view.dispose();
+});
+
+test('试渲面：时间条连着换帧时，旧画面一直垫到新的到，不摘、不压暗、不提示；平常换帧照旧', async () => {
+  const { doc } = makeApprovalDomStub();
+  const root = doc.createElement('div');
+  let release;
+  const ctl = createProbeController({
+    filmId: 'f1', shotId: 's01', baseRev: 1,
+    fetchImpl: () => new Promise((resolve) => { release = () => resolve(okJson({ preview: { dataUrl: 'data:pic' }, rev: 1 })); }),
+    setTimeoutImpl: () => 0, clearTimeoutImpl: () => {},
+  });
+  let streaming = false;
+  const view = mountProbeSurface(root, ctl, { streaming: () => streaming, rev: () => 1 });
+  const first = ctl.dispatchProbe();
+  release();
+  await first;
+  view.render();
+  const pic = () => root.querySelectorAll('.wb-probe-img').length;
+  assert.equal(pic(), 1);
+  // 连续换帧：换了帧、下一张还没发出去的那一下，旧画面还在
+  streaming = true;
+  ctl.selectShot({ shotId: 's01', frame: 5 });
+  view.render();
+  assert.equal(pic(), 1, '旧画面垫着');
+  assert.ok(!('busy' in root.querySelectorAll('.wb-view')[0].dataset), '不压暗');
+  // 平常换帧（不是连续换帧）：没有在途的试渲就不留过期的画面
+  streaming = false;
+  ctl.selectShot({ shotId: 's01', frame: 6 });
+  view.render();
+  assert.equal(pic(), 0);
+  view.dispose?.();
+});
+
+test('试渲面：别人改出了新版本、画面还是旧版本渲的，右上角说出来', async () => {
+  const { doc } = makeApprovalDomStub();
+  const root = doc.createElement('div');
+  const ctl = createProbeController({
+    filmId: 'f1', shotId: 's01', baseRev: 1,
+    fetchImpl: async () => okJson({ preview: { dataUrl: 'data:pic' }, rev: 1 }),
+    setTimeoutImpl: () => 0, clearTimeoutImpl: () => {},
+  });
+  let rev = 1;
+  const view = mountProbeSurface(root, ctl, { rev: () => rev });
+  await ctl.dispatchProbe();
+  view.render();
+  assert.equal(root.querySelectorAll('.wb-at-tr')[0].textContent, '');
+  rev = 2;
+  view.render();
+  assert.equal(root.querySelectorAll('.wb-at-tr')[0].textContent, '画面还是版本 1 的，点“试渲”更新');
+  view.dispose?.();
+});
+
+test('后台停了：请求连着三次到不了才算；后台回了话（哪怕是拒绝）就不算；记录里另记一行', () => {
+  const net = new TypeError('fetch failed');
+  let s = { link: 'on', misses: 0 };
+  s = linkAfterError(s, new Error('SSE stream ended'));
+  assert.deepEqual(s, { link: 'lost', misses: 1 });
+  s = linkAfterError(s, net);
+  assert.deepEqual(s, { link: 'lost', misses: 2 }, '断了一两下只算正在重连');
+  s = linkAfterError(s, net);
+  assert.deepEqual(s, { link: 'down', misses: 3 });
+  assert.equal(linkAfterError(s, net).link, 'down');
+  assert.deepEqual(linkAfterError(s, new Error('SSE HTTP 401')), { link: 'failed', misses: 0 }, '回了话说明后台还在');
+  assert.deepEqual(linkAfterError({ link: 'wait', misses: 0 }, net), { link: 'failed', misses: 1 });
+  assert.deepEqual(linkAfterError({ link: 'wait', misses: 2 }, undefined), { link: 'down', misses: 3 }, '浏览器自带的事件流不给原因，也按到不了算');
+
+  const state = createEventsState({ filmId: 'f1' });
+  noteLink(state, true, 1);
+  noteLink(state, false, 2);
+  noteLink(state, false, 3);
+  noteLink(state, false, 4, true);
+  noteLink(state, false, 5, true);
+  noteLink(state, true, 6);
+  assert.deepEqual(state.log.map((e) => describeLogEntry(e).text), ['连接断了，正在重连', '后台停了', '重新连上了']);
 });
