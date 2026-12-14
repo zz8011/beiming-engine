@@ -11,7 +11,7 @@
 //   --route b：RAEA_BIN、packages/raea 源码树锁、share/beiming_raea/VERSION 与构建清单 sha256；--route c：案例库与风格库快照（casebook check）；
 //   Blender 运行时（blender.runtime）：核对 Blender 5.2.3 主版本锁与平台可执行文件 sha256（未安装仅作提示，不阻断 CI）。
 //   环境变量取值按 core 的登记表校验（env.config）；凭据目录与令牌文件的权限（perm.home、perm.token）；
-//   本机回环上的 ComfyUI 与北冥 API 服务在不在（loopback.*，可选服务，--quick 不探测）。
+//   本机回环上的 ComfyUI 在不在（loopback.*，可选服务，--quick 不探测）。
 // 必需项不合格时，最后给出「按顺序执行」的修复命令（系统级安装在前，npm ci 类修复并成 beiming setup 一步）；--json 的 nextSteps 字段同此。
 // 供别的 Node 工具调用：import { doctor, nextSteps } from './tools/env/doctor.mjs'
 // 退出码：0 必需项全部通过；3 有必需项不合格；2 用法错误；1 自检本身出错。

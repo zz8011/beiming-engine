@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { fail } from '../../api/envelope.mjs';
 import { startSource } from '../../host/page/host.mjs';
 import * as measure from '../../host/page/measure.js';
 import { shotInput } from '../../kernel/eval/input.mjs';
@@ -21,11 +20,10 @@ const near = (got, want, tol, what) => {
   got.forEach((v, i) => assert.ok(Math.abs(v - want[i]) <= tol, `${what}[${i}]：要 ${want[i]}，得 ${v}`));
 };
 const coded = (code, more = () => {}) => (err) => { assert.equal(err.code, code, err.message); more(err); return true; };
-/** 错上的替代办法：每项是 { verb, why }，原样过得了 API 错误信封（beiming/api/envelope.mjs 的 fail 会滤掉不合写法的项） */
+/** 错上的替代办法：每项是 { verb, why } */
 const alt = (err) => {
   assert.ok(Array.isArray(err.next) && err.next.length >= 1, 'next 必须给出替代办法');
   for (const n of err.next) assert.ok(typeof n.verb === 'string' && n.verb && typeof n.why === 'string' && n.why, JSON.stringify(n));
-  assert.deepEqual(fail(err.code, err.message, { next: err.next }).next, err.next, '替代办法过信封不能丢');
 };
 
 // 地面以下、超过 50 个实体的夹具：kit 在地面以上；kit.b00 到 kit.b59 是边长 0.1 米的方块，第 i 个的底面在地面以下 0.01 × (i + 1) 米；lone 在地面以上

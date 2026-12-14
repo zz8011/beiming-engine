@@ -11,7 +11,7 @@
 #                  时只跑受影响的分片（core/* 结合 --tia 静态文件级依赖图精准收窄），且零直达/传递影响金标准 pixelPaths / 冒烟 smokePaths 时跳过 render (golden) / render (smoke)；其余路径（根配置、工作流、共享脚本、未知目录、engine/……）、
 #                  空变更、读不到目标树一律全量（fail-closed）。仓库变量 CI_FULL_ONLY 设为字符串 "true" 时一律全量（同时关闭分流与 Draft 延后，不用回滚代码）。
 #                  另给出运行器路由 use_isolated_render（false / true / hybrid）/ use_isolated_unit（兼容保留，unit-matrix 已固定使用免费零排队的托管 ubuntu-24.04）/ windows_runs_on / light_runs_on（默认关闭，render 留在托管 ubuntu-24.04，
-#                  windows-paths-matrix 留在托管 ["windows-2025"]，五个纯轻量汇总门留在托管 ["ubuntu-24.04"]）：仓库变量 ENABLE_ISOLATED_CI_RUNNERS 设为 "true"（13 路 render 全自托管）或 "hybrid"（4 路无 cc 依赖的 golden/smoke/tests-audio-a/tests-beiming-a 走自托管、其余 9 路含带 cc 的 tests-beiming-b/c、tests-audio-b 与 tests-rest-a/b 走免费托管 ubuntu-24.04），
+#                  windows-paths-matrix 留在托管 ["windows-2025"]，五个纯轻量汇总门留在托管 ["ubuntu-24.04"]）：仓库变量 ENABLE_ISOLATED_CI_RUNNERS 设为 "true"（12 路 render 全自托管）或 "hybrid"（4 路无 cc 依赖的 golden/smoke/tests-audio-a/tests-beiming-a 走自托管、其余 8 路含带 cc 的 tests-beiming-b/c、tests-audio-b 与 tests-rest-a/b 走免费托管 ubuntu-24.04），
 #                  ENABLE_ISOLATED_WIN_CI_RUNNERS 设为 "true"，以及 ENABLE_LIGHT_CI_RUNNER 设为 "true" 时，
 #                  仅直接触发（inputs.from_call 为空）且来源可信时分别路由到隔离自托管运行器 [self-hosted, linux, x64, ci-isolated-cpu]、
 #                  [self-hosted, windows, x64, ci-isolated-win] 与独立轻量自托管运行器 [self-hosted, linux, x64, ci-light-cpu]（仅限五个纯轻量非渲染汇总门 unit/smoke-render/env-smoke/windows-paths/rust-gate，绝不接管 render/windows-paths-matrix/Playwright/FFmpeg 重型作业）：同仓维护者 PR（head 与本仓完全同名、作者是 User 且关联为
@@ -23,7 +23,7 @@
 #   unit-matrix    固定托管 ubuntu-24.04，Node 22、Python 3.12，不装浏览器与 FFmpeg，五片并行（matrix.part，检查名 unit-shard (tests-*)）：
 #                  tests-beiming（--only beiming,audio --kind node，合并原 tests-audio 的 Node 音频单测；Python 3.12 音频文件由 render 与 windows-paths 双平台 100% 覆盖）、
 #                  tests-media（--only env,beiming-bench,film）、tests-ci（--only ci）、
-#                  tests-rest-a（--only engine,beiming-api,offscreen，浅克隆 fetch-depth: 1）、
+#                  tests-rest-a（--only engine,offscreen，浅克隆 fetch-depth: 1）、
 #                  tests-rest-b（--skip 前四片的并集，保留 fetch-depth: 0，新增的域自动落进此片，不会漏）；
 #                  仅 tests-media 与 tests-rest-a/b 生成演示字体子集；各片上传自己的报告 unit-node22-<part>。
 #                  需要浏览器 / FFmpeg 的测试在这里自己跳过，到 render (tests-*) 里跑。矩阵取自 filter.outputs.plan（直接 PR 可只跑其中的分片）。
@@ -812,7 +812,7 @@ jobs:
     name: render (${{ matrix.part }})
     needs: filter
     if: needs.filter.outputs.run_render == 'true' && needs.filter.outputs.is_draft != 'true'
-    # 默认 GitHub 托管 ubuntu-24.04；filter 判定可路由时：true 全部 13 路走隔离自托管容器，hybrid 按每分片 matrix.runs_on 混合并发路由（4 路无 cc 依赖重型走自托管，其余 9 路含 tests-beiming-b/c、tests-audio-b 与 tests-rest-a/b 走免费托管）
+    # 默认 GitHub 托管 ubuntu-24.04；filter 判定可路由时：true 全部 12 路走隔离自托管容器，hybrid 按每分片 matrix.runs_on 混合并发路由（4 路无 cc 依赖重型走自托管，其余 8 路含 tests-beiming-b/c、tests-audio-b 与 tests-rest-a/b 走免费托管）
     runs-on: ${{ needs.filter.outputs.use_isolated_render == 'true' && fromJSON('["self-hosted","linux","x64","ci-isolated-cpu"]') || (needs.filter.outputs.use_isolated_render == 'hybrid' && matrix.runs_on) || 'ubuntu-24.04' }}
     timeout-minutes: 30
     strategy:

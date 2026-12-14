@@ -1,14 +1,10 @@
 // S8：three 离屏实验宿主注册（严禁进入主线验收与考题）、host:'any' 解析与页面/离屏双宿主像素对拍（PSNR ≥ 50 dB 且差 > 5 级像素 ≤ 0.1%）
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { issueAccountToken } from '../../api/auth.mjs';
-import { scaffold } from '../../api/films.mjs';
-import { startServer } from '../../api/server.mjs';
 import {
   compareHostFrames,
   createHost,
@@ -25,6 +21,26 @@ import { listThreeHosts, resolveThreeHost, SourceError, THREE_HOSTS } from './ho
 import { planOpen } from './plan.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+
+// 最小的单镜头片子（three 片名卡）；带考题时输出与谓词照考题的交付规格
+const scaffold = ({ id, question } = {}) => {
+  const d = question?.deliverable;
+  const output = d ? { size: d.size, fps: d.fps, frames: d.frames } : { size: [1280, 720], fps: '30/1', frames: 60 };
+  const film = {
+    format: 'film/3.0', id, ...(question ? { exam: question.id } : {}), output,
+    shots: [{
+      id: 's01', in: 0, out: output.frames, source: 'three', host: 'page', mode: 'cards-data', colorRef: 'display', seed: 1001,
+      cards: [{ as: 'title', use: 'overlay.title@1', params: { text: 'S8', enter: -1, settleFrames: 12, motion: 'settle-drift', heightFrac: 0.2225 } }],
+      roles: { hero: 'title' },
+    }],
+    events: [{ id: 'title', frame: 0, shot: 's01', ...(question ? {} : { audio: 'hit.low', sync: 'onset' }) }],
+    style: { view: { scene: 'agx-mhc', display: 'srgb' }, tokens: { ink: '#F4F0E9', paper: '#242936' } },
+    ...(question ? {} : { audio: { mode: 'script', loudness: -14, truePeak: -1 } }),
+    predicates: { base: ['floor@1'], extra: question ? [...question.basePredicates] : [] },
+    delivery: { master: 'h264-crf14-bt709', web: true, contact: true },
+  };
+  return { film };
+};
 const isCode = (code) => (err) => err instanceof SourceError && err.code === code;
 const isBadCompareArg = (err) => err?.code === 'INVALID_VALUE' || err?.legacyCode === 'usage.bad-argument' || err?.code === 'usage.bad-argument';
 
@@ -357,8 +373,7 @@ test('S8-5 统一离屏宿主不可用时 Fail-Closed 抛 ENV_BACKEND_UNAVAILABL
   );
 });
 
-test('S8-6 正式写片与签锁链（applyFilmWrite / HTTP PUT / L1 / LK4）一致只收具体宿主 page，拒绝 any 与 offscreen', async () => {
-  const question = JSON.parse(readFileSync(resolve(HERE, '../../kernel/contracts/question-file/examples/minimal.json'), 'utf8'));
+test('S8-6 正式写片与签锁链（L1 / LK4）一致只收具体宿主 page，拒绝 any 与 offscreen', () => {
   // L1 与冻结 LK4 核验：正式片子与锁文件只收具体宿主 page，一致拒绝 any（含 three 与非 three）和 offscreen
   const { film: fPage } = scaffold({ id: 'l1-page' });
   fPage.shots[0].host = 'page';
@@ -377,47 +392,6 @@ test('S8-6 正式写片与签锁链（applyFilmWrite / HTTP PUT / L1 / LK4）一
   assert.deepEqual(lockChecks.LK4({ format: 'lock-check/0.1', lock: pageLock, film: fPage }), []);
   assert.ok(lockChecks.LK4({ format: 'lock-check/0.1', lock: pageLock, film: fAny }).length > 0);
   assert.ok(lockChecks.LK4({ format: 'lock-check/0.1', lock: pageLock, film: fOff }).length > 0);
-
-  // 正式 HTTP PUT（applyFilmWrite → L1）：普通片与考题 1-1 写 page 返回 200，写 any 与 offscreen 均返回 422 且回读仍为 page
-  const dataDir = await mkdtemp(join(tmpdir(), 'beiming-s8-put-'));
-  const account = issueAccountToken(dataDir);
-  const api = await startServer({ dataDir, reviewer: null });
-  async function call(method, path, token, body) {
-    const res = await fetch(api.url + path, {
-      method,
-      headers: {
-        authorization: `Bearer ${token}`,
-        ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
-      },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    });
-    return [res.status, await res.json()];
-  }
-  try {
-    for (const opts of [{}, { exam: question.id }]) {
-      const [created, result] = await call('POST', '/v1/films', account, opts);
-      assert.equal(created, 200);
-      const { film, token } = result.data;
-      const path = `/v1/films/${film}/film`;
-      const put = (rev, value) => call('PUT', path, token, {
-        format: 'patch/0.1',
-        rev,
-        ops: [{ op: 'set', path: 'shots/s01/host', value }],
-      });
-      const [sPage, rPage] = await put(1, 'page');
-      assert.equal(sPage, 200);
-      const [sAny] = await put(rPage.data.rev, 'any');
-      assert.equal(sAny, 422, `${opts.exam ?? '普通片'} 正式 PUT host:'any' 必须与冻结 LK4 / source/registry.json 一致返回 422`);
-      const [sOff] = await put(rPage.data.rev, 'offscreen');
-      assert.equal(sOff, 422, `${opts.exam ?? '普通片'} 正式 PUT host:'offscreen' 必须被拒绝`);
-      const [sRead, after] = await call('GET', path, token);
-      assert.equal(sRead, 200);
-      assert.equal(after.data.film.shots[0].host, 'page');
-    }
-  } finally {
-    await api.close();
-    await rm(dataDir, { recursive: true, force: true });
-  }
 });
 
 test('S8-7 冻结 shot-input.schema.json 合规与相对 PLAYWRIGHT_BROWSERS_PATH（INIT_CWD）解析', async () => {

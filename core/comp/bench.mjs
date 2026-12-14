@@ -110,7 +110,7 @@ try {
   record('PERF-05', `1080p 预乘 Alpha-Over + sRGB8（含 NaN 强检，SAB×${threads}T SIMD128）`, measure(() => alphaOverToSrgb8(sabBase, sabLayer, sabRgba8, { pool })));
 
   // —— PERF-03：主链路零中间落盘（不写 EXR），按需 EXR RAW 写出 ——
-  // PERF-03-main 量 openRawVideoMux 每帧投喂时间，含背压。beiming/api/pipeline.mjs 全量切换属后续集成。
+  // PERF-03-main 量 openRawVideoMux 每帧投喂时间，含背压。
   const pipeDir = join(dir, 'pipe');
   mkdirSync(pipeDir);
   const output = join(pipeDir, 'frames.mp4');

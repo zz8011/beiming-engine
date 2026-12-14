@@ -20,7 +20,7 @@ const payload = (extra = {}) => ({
   runId: 'run_01',
   ir: { irVersion: '1.0', seed: 7, output: { size: [1920, 1080], fps: '24/1', frames: 48 } },
   lock: { packs: [{ ref: 'basic@1', digest: `sha256:${'a'.repeat(64)}` }] },
-  env: { FFMPEG: 'ffmpeg', BEIMING_API_TOKEN: 'tok_never_write', NESTED: { password: 'hunter2', BEIMING_DEBUG: '1' } },
+  env: { FFMPEG: 'ffmpeg', BEIMING_MINIMAX_KEY: 'tok_never_write', NESTED: { password: 'hunter2', BEIMING_DEBUG: '1' } },
   argv: [process.execPath, '-e', 'process.stdout.write(JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(1) }))', 'a b', "it's"],
   cwd: '.',
   trace: [{ ts: '2026-12-06T00:00:00.000Z', level: 'info', code: 'shot.start', token: 'tok_trace' }, { level: 'error', code: 'INTERNAL_BUG' }],
@@ -36,7 +36,7 @@ test('复现包六个文件齐全：env 脱敏、trace 是 NDJSON、stderr 取�
   assert.deepEqual((await fs.readdir(bundle)).sort(), [...REPRO_FILES].sort());
   const env = JSON.parse(await fs.readFile(path.join(bundle, 'env.json'), 'utf8'));
   assert.equal(env.runId, 'run_01');
-  assert.equal(env.env.BEIMING_API_TOKEN, '[已脱敏]');
+  assert.equal(env.env.BEIMING_MINIMAX_KEY, '[已脱敏]');
   assert.equal(env.env.NESTED.password, '[已脱敏]');
   assert.equal(env.env.FFMPEG, 'ffmpeg');
   const trace = (await fs.readFile(path.join(bundle, 'trace.ndjson'), 'utf8')).trim().split('\n').map(JSON.parse);

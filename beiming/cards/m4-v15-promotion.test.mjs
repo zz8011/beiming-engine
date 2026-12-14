@@ -4,7 +4,7 @@ import { existsSync, globSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { launchBrowser } from '../host/page/gpu.mjs';
-import { loadCardLibrary } from '../api/runtime.mjs';
+import { loadCardLibrary } from './library-snapshot.mjs';
 import { startServer } from '../host/page/host.mjs';
 import { resolveFilmLock } from '../sources/three/fire-breath/lock.mjs';
 import { samplePostState } from '../sources/three/fire-breath/pipeline.js';

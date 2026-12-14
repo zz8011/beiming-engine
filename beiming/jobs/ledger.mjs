@@ -209,7 +209,7 @@ function directoryBytes(dir, topLevel) {
 
 /**
  * 把一行解析后的 JSON 认成账本记录：job-ledger/0.1 与 job-ledger/0.2 行逐字段校验后原样交回。
- * allowLegacyApiRows 时兼容 beiming/api 的旧账本（<数据目录>/meta/<片子>.ledger.jsonl）：作业终态行映射成同样的六维并标 legacyApiRow，
+ * allowLegacyApiRows 时兼容已删除的旧 HTTP 接口写下的账本（<数据目录>/meta/<片子>.ledger.jsonl）：作业终态行映射成同样的六维并标 legacyApiRow，
  * 请求流水行与钩子行交回 null（不是作业成本）。旧行只有不分档的 tokens 与 modelTokens，两者都归进 other 档。
  */
 export function normalizeLedgerEntry(raw, { allowLegacyApiRows = false } = {}) {

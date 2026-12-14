@@ -7,7 +7,6 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { fail } from '../../api/envelope.mjs';
 import { checks } from '../../kernel/contracts/source/check.mjs';
 import resultSchema from '../../kernel/contracts/source/schema/query-result.schema.json' with { type: 'json' };
 import registry from '../../kernel/contracts/source/source.json' with { type: 'json' };
@@ -26,7 +25,6 @@ const nearArray = (a, b) => { assert.equal(a.length, b.length); a.forEach((v, i)
 function unsupported(e) {
   code('contract.unsupported-query')(e);
   assert.ok(e.next.length);
-  assert.deepEqual(fail(e.code, e.message, { next: e.next }).next, e.next);
   return true;
 }
 

@@ -17,6 +17,13 @@
       "reason": "gov/4-docs 合并决定记录到 docs/DECISIONS.md；THIRD-PARTY.md 属只读禁区不得在本分支改写，后续同步链接后删除本豁免"
     },
     {
+      "rule": "core.links",
+      "file": "CHANGELOG.md",
+      "match": "beiming/api/DETAILS.md",
+      "owner": "发版维护者",
+      "reason": "gov/batch2 删除旧 HTTP 接口时删掉了 beiming/api/DETAILS.md；CHANGELOG.md 已发布条目只读不改写，发版整理更新日志时去掉这两处链接后删除本豁免"
+    },
+    {
       "rule": "agent.skills",
       "file": ".claude/skills/beiming-film/SKILL.md",
       "match": "docs/decisions",

@@ -591,7 +591,7 @@ test('纯 Node 非渲染后端逻辑分流：tests/chaos、tests/invariants 跳 
   assert.deepEqual(rApiTest.plan.render.map(l => l.part), ['tests-rest-b']);
 
   // 被其他域读取的测试文件（已登记进 TESTS_READ_BY_OTHERS）：改它一律 fail-closed 全量
-  const rSharedTest = classifyCiPaths(['beiming/api/api.test.mjs'], { gitNull: true });
+  const rSharedTest = classifyCiPaths(['beiming/jobs/safety.test.mjs'], { gitNull: true });
   assert.equal(rSharedTest.route, null);
   assert.equal(rSharedTest.plan.full, true);
   assert.equal(rSharedTest.pure_backend_only, false);
@@ -700,7 +700,7 @@ test('纯 Node 非渲染后端逻辑分流：tests/chaos、tests/invariants 跳 
   assert.match(fullHybrid.stdout, /^run_windows=true$/m);
   const fullPlan = JSON.parse(/^plan=(.+)$/m.exec(fullHybrid.stdout)[1]);
   assert.equal(fullPlan.full, true);
-  assert.equal(fullPlan.render.length, 13);
+  assert.equal(fullPlan.render.length, 12);
   const isolatedParts = fullPlan.render.filter(l => Array.isArray(l.runs_on)).map(l => l.part).sort();
   assert.deepEqual(isolatedParts, ['golden', 'smoke', 'tests-audio-a', 'tests-beiming-a']);
   for (const l of fullPlan.render) {
@@ -744,7 +744,7 @@ test('Draft PR 快检门控（is_draft）：仅非空直接 PR 且未树出错�
   assert.match(fullDraft.stdout, /^run_render=true$/m);
 
   // CLI：真实仓库下 --tia 精准收窄 core/backends/webgpu/host.mjs（作为统一离屏宿主被 engine/offscreen 与 tools/baseline 引用，
-  // 因此保留 golden / smoke / tests-beiming-a 三个自托管槽位 + 四个托管 ubuntu 槽位，不跑无关的 engine / audio / beiming-b / beiming-api）
+  // 因此保留 golden / smoke / tests-beiming-a 三个自托管槽位 + 四个托管 ubuntu 槽位，不跑无关的 engine / audio / beiming-b）
   const tiaRun = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', 'HEAD', '--tia', '--render-runner', 'hybrid'], {
     cwd: REPO,
     input: Buffer.from('core/backends/webgpu/host.mjs\0'),

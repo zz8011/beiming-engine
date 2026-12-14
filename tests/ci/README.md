@@ -36,11 +36,10 @@
 | `tests/<域>/…` | `<域>`（新测试优先放这里，一个工作包一个域；仓库根与 `tests/` 顶层文件属 `root`） |
 | `engine/audio/…`、`audio/…` | `audio` |
 | `engine/<其他层>/…` | `engine` |
-| `beiming/api/…` | `beiming-api`（不归入 `beiming`，只传 `--only beiming` 会漏跑） |
 | `beiming/bench/…` | `beiming-bench`（不归入 `beiming`，只传 `--only beiming` 会漏跑） |
 | `beiming/<其他目录>/…`、`lab/…`、`tools/…` 等其他目录 | 第一级目录名 |
 
-同名的 `tests/<域>/` 与源码目录里的测试合成一个域，例如 `tests/engine/` 与 `engine/form/form.test.mjs` 都属于 `engine`。`beiming/api` 与 `beiming/bench` 独立归属 `beiming-api`、`beiming-bench` 域，要连同 `beiming/` 其余测试一起跑时应传 `--only beiming,beiming-api,beiming-bench`。`eval`（`tests/eval/`）属于按需运行的域（`OPT_IN_DOMAINS`），不传 `--only eval` 时默认跳过（不列入默认 `node tools/run-tests.mjs --list` 表格，在 stderr 提示「默认不跑的域：eval」），显式传 `--only eval` 才列出或执行。旧的 npm 脚本与域的对应：test:routes → `--only ci,production,tools`，test:engine → `--only engine,lab`，test:audio → `--only audio`，test:cases → `--only tools`。旧 `npm test` 里的 routes:check、cases:check 是检查不是测试，现在在 `tools/check-all.mjs` 里。
+同名的 `tests/<域>/` 与源码目录里的测试合成一个域，例如 `tests/engine/` 与 `engine/form/form.test.mjs` 都属于 `engine`。`beiming/bench` 独立归属 `beiming-bench` 域，要连同 `beiming/` 其余测试一起跑时应传 `--only beiming,beiming-bench`。`eval`（`tests/eval/`）属于按需运行的域（`OPT_IN_DOMAINS`），不传 `--only eval` 时默认跳过（不列入默认 `node tools/run-tests.mjs --list` 表格，在 stderr 提示「默认不跑的域：eval」），显式传 `--only eval` 才列出或执行。旧的 npm 脚本与域的对应：test:routes → `--only ci,production,tools`，test:engine → `--only engine,lab`，test:audio → `--only audio`，test:cases → `--only tools`。旧 `npm test` 里的 routes:check、cases:check 是检查不是测试，现在在 `tools/check-all.mjs` 里。
 
 每个域的 Node 测试由一个 `node --test` 进程运行，Python 测试默认由一个解释器进程运行；加上 `--parallel` 时，Python 组与 Node 组分成两条流水线同时跑，且多文件 Python 组（如 `audio:python`）会自动按文件分片并发执行（默认上限 4 进程，受 `tests/<域>/suite.json` 的 `concurrency` 约束，默认限制子进程 BLAS 单线程，也可通过 `--py-workers <n>` 显式指定或传 `1` 关闭分片）。域与域之间按顺序跑。
 

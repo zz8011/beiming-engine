@@ -1,6 +1,5 @@
 // 控制面三接口本地默认实现测试：FsJobStore（乐观并发与路径守卫）、LocalFsCas（去重/流式/短写循环/LRU/只读硬链接/隔离拷贝/符号链接守卫/跨进程锁）、
 // LocalPullQueue（幂等/匹配/租约/过期回队/持久化/多实例互斥）。每条回归都对着一个会出错的改法：把对应的那行守卫去掉，这条必须红。
-// 绝不导入 beiming/api/*；HTTP 状态映射对齐检查直接核对 envelope.mjs 文本里的前缀表。
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -178,14 +177,6 @@ test('错误码登记表与 HTTP 状态前缀表对齐', () => {
   assert.equal(httpStatusOf('failure.unregistered-code'), 500, '前缀登记过的码仍按前缀表映射');
   assert.equal(httpStatusOf('busy.unregistered-code'), 409);
 
-  const envelopeSource = fs.readFileSync(new URL('../api/envelope.mjs', import.meta.url), 'utf8');
-  const tableMatch = /HTTP_BY_PREFIX\s*=\s*\{([^}]+)\}/.exec(envelopeSource);
-  assert.ok(tableMatch, 'envelope.mjs 应声明 HTTP_BY_PREFIX');
-  const entries = [...tableMatch[1].matchAll(/'([a-z]+\.)'\s*:\s*(\d+)/g)];
-  assert.ok(entries.length >= 6);
-  for (const [, prefix, status] of entries) {
-    assert.equal(httpStatusOf(`${prefix}sample`), Number(status), `前缀 ${prefix} 的 HTTP 状态应与 envelope.mjs 一致`);
-  }
 });
 
 test('FsJobStore：片子创建、对象与函数补丁递增修订、乐观锁冲突不改盘', async (t) => {

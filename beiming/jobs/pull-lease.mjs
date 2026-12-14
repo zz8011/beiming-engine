@@ -1,4 +1,4 @@
-// 无状态拉取租约协议（pull-lease/0.1）：服务端与客户端只用 Node 内置的 node:http、node:crypto 和 fetch，零第三方依赖，不导入 beiming/api。
+// 无状态拉取租约协议（pull-lease/0.1）：服务端与客户端只用 Node 内置的 node:http、node:crypto 和 fetch，零第三方依赖。
 //   createPullLeaseHandler({ queue, authToken, maxBodyBytes })   纯 HTTP 请求处理器 (req, res) => Promise<void>
 //   createPullLeaseServer({ queue, authToken, maxBodyBytes, host, port })   启动监听，返回 { server, url, port, close }
 //   createPullLeaseClient({ baseUrl, authToken, workerId, timeoutMs, maxRetries, retryDelayMs, retryMaxDelayMs }) 封装 enqueue / claim / heartbeat / complete / fail / getJob

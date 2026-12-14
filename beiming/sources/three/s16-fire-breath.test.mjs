@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { launchBrowser } from '../../host/page/gpu.mjs';
 import { loadCards, startServer } from '../../host/page/host.mjs';
 import { createCardRegistry, scanCardLeaks } from '../../cards/index.mjs';
-import { loadCardLibrary } from '../../api/runtime.mjs';
+import { loadCardLibrary } from '../../cards/library-snapshot.mjs';
 import { loadContracts } from '../../kernel/contracts/validate.mjs';
 import { shotInput } from '../../kernel/eval/input.mjs';
 import { resolveFilmLock } from './fire-breath/lock.mjs';

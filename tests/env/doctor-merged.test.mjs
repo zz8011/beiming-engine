@@ -180,33 +180,32 @@ test('回环探测：慢响应头（Slowloris）触发壁钟总时限看门狗�
   );
 });
 
-test('loopback.*：非回环地址不探；没在听只提示；不是北冥 API 告警；北冥 API（403 信封）通过；不发令牌、不回显口令', async t => {
+test('loopback.*：非回环地址不探；没在听只提示；在听就通过；不发令牌、不回显口令', async t => {
   let called = 0;
   const spy = async () => { called += 1; throw new Error('不许探'); };
-  const remote = byId(await checkLoopback({ BEIMING_API_URL: 'https://api.example.com', COMFY_URL: 'http://198.51.100.50:8188' }, { probeHttp: spy }));
+  const remote = byId(await checkLoopback({ COMFY_URL: 'http://198.51.100.50:8188' }, { probeHttp: spy }));
   assert.equal(called, 0);
-  assert.deepEqual([remote['loopback.api'].status, remote['loopback.comfyui'].status], ['info', 'info']);
-  assert.equal(remote['loopback.api'].data.probed, false);
+  assert.equal(remote['loopback.comfyui'].status, 'info');
+  assert.equal(remote['loopback.comfyui'].data.probed, false);
 
   const holder = net.createServer();
   const unused = await new Promise(resolve => holder.listen(0, '127.0.0.1', () => resolve(holder.address().port)));
   await new Promise(resolve => holder.close(resolve));
-  const { port: alien } = await serve(t, http.createServer((req, res) => res.writeHead(404, { 'content-type': 'text/html' }).end('<h1>x</h1>')));
   const auth = [];
-  const { port: bm } = await serve(t, http.createServer((req, res) => {
+  const { port: comfy } = await serve(t, http.createServer((req, res) => {
     auth.push([req.url, req.headers.authorization ?? null]);
-    res.writeHead(403, { 'content-type': 'application/json' }).end(JSON.stringify({ format: 'envelope/0.1', ok: false }));
+    res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
   }));
   const secret = 'userinfo_pass_must_not_leak';
-  const r1 = byId(await checkLoopback({ BEIMING_API_URL: `http://127.0.0.1:${alien}`, BEIMING_PAINT_LOCAL_URL: `http://127.0.0.1:${unused}` }));
-  assert.equal(r1['loopback.api'].status, 'warn');
+  const r1 = byId(await checkLoopback({ BEIMING_PAINT_LOCAL_URL: `http://127.0.0.1:${unused}` }));
   assert.equal(r1['loopback.comfyui'].status, 'info');
   assert.ok(r1['loopback.comfyui'].fix);
-  const r2 = byId(await checkLoopback({ BEIMING_API_URL: `http://127.0.0.1:${bm}`, BEIMING_API_TOKEN: 'bma_secret', BEIMING_PAINT_LOCAL_URL: `http://u:${secret}@127.0.0.1:${bm}` }));
-  assert.equal(r2['loopback.api'].status, 'pass');
-  assert.deepEqual(auth, [['/v1/guide', null]]);
-  assert.equal(r2['loopback.comfyui'].data.probed, false);
-  assert.ok(!JSON.stringify(r2).includes(secret) && !JSON.stringify(r2).includes('bma_secret'));
+  const r2 = byId(await checkLoopback({ BEIMING_PAINT_LOCAL_URL: `http://127.0.0.1:${comfy}` }));
+  assert.equal(r2['loopback.comfyui'].status, 'pass');
+  assert.deepEqual(auth, [['/system_stats', null]]);
+  const r3 = byId(await checkLoopback({ BEIMING_PAINT_LOCAL_URL: `http://u:${secret}@127.0.0.1:${comfy}` }));
+  assert.equal(r3['loopback.comfyui'].data.probed, false);
+  assert.ok(!JSON.stringify(r3).includes(secret));
 });
 
 test('loopback.*：NODE_USE_ENV_PROXY=1 且设了 HTTP_PROXY 时仍直连回环目标，绝不经代理', async t => {
@@ -219,14 +218,14 @@ test('loopback.*：NODE_USE_ENV_PROXY=1 且设了 HTTP_PROXY 时仍直连回环�
   // 代理环境变量只在进程启动时生效，所以在子进程里跑
   const script = `const { checkLoopback } = await import(${JSON.stringify(pathToFileURL(path.join(ROOT, 'tools/env/lib/checks.mjs')).href)}); console.log(JSON.stringify(await checkLoopback(process.env)));`;
   const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
-    env: { ...process.env, NODE_USE_ENV_PROXY: '1', HTTP_PROXY: `http://127.0.0.1:${proxyPort}`, http_proxy: `http://127.0.0.1:${proxyPort}`, NO_PROXY: '', no_proxy: '', BEIMING_API_URL: `http://127.0.0.1:${originPort}` },
+    env: { ...process.env, NODE_USE_ENV_PROXY: '1', HTTP_PROXY: `http://127.0.0.1:${proxyPort}`, http_proxy: `http://127.0.0.1:${proxyPort}`, NO_PROXY: '', no_proxy: '', BEIMING_PAINT_LOCAL_URL: `http://127.0.0.1:${originPort}` },
     stdio: ['ignore', 'pipe', 'inherit'], timeout: 20_000, windowsHide: true,
   });
   const out = [];
   child.stdout.on('data', c => out.push(c));
   assert.equal(await new Promise(resolve => child.once('close', resolve)), 0);
   assert.equal(proxyConnections, 0, `回环探测被转发给了 HTTP_PROXY：代理收到 ${proxyConnections} 条连接`);
-  assert.deepEqual(originPaths, ['/v1/guide']);
-  assert.equal(byId(JSON.parse(Buffer.concat(out).toString('utf8')))['loopback.api'].data.reachable, true);
+  assert.deepEqual(originPaths, ['/system_stats']);
+  assert.equal(byId(JSON.parse(Buffer.concat(out).toString('utf8')))['loopback.comfyui'].data.reachable, true);
 });
 

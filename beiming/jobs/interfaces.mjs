@@ -1,4 +1,4 @@
-// 作业控制面的三个可替换接口与本地零运维默认实现。只用 Node 内置模块和本组件的磁盘工具，不导入协议层（beiming/api）：
+// 作业控制面的三个可替换接口与本地零运维默认实现。只用 Node 内置模块和本组件的磁盘工具，不导入协议层：
 //   JobStore       createFsJobStore(dataDir)              片子修订与作业记录：films/<id>.json、jobs/<jobId>.json；乐观并发控制，修订号或轮次对不上就拒且不动盘
 //   ArtifactStore  createLocalFsCas(casDir, options)      内容寻址产物库：cas://sha256/<64 位小写 hex>；流式摘要与短写循环、原子落盘、硬链接零拷贝、按最近访问回收
 //   QueueDriver    createLocalPullQueue(queueDir, options) 无状态拉取租约队列：幂等入队、租约心跳、超时自动回队、迟到提交拒收
@@ -27,7 +27,7 @@ export const isRegisteredCode = (code) => typeof code === 'string' && REGISTERED
 const prefixOf = (code) => (typeof code === 'string' ? REGISTRY.prefixes.find((entry) => (code === 'CONFLICT_LEASE_STALE' ? 'busy.lease-fenced' : code).startsWith(entry.prefix)) : undefined);
 /** 错误码对到的退出码：照 errors.json 的前缀表；不是字符串或前缀没登记的码按运行失败计（1），不抛裸 TypeError */
 export const exitCodeOf = (code) => prefixOf(code)?.exitCode ?? 1;
-/** 错误码对到的 HTTP 状态：照信封层（beiming/api/envelope.mjs）的前缀表；认不出的码按 500 */
+/** 错误码对到的 HTTP 状态：按错误码前缀；认不出的码按 500 */
 export const httpStatusOf = (code) => HTTP_BY_PREFIX[prefixOf(code)?.prefix] ?? 500;
 
 /** 控制面接口的错误：code 是登记过的码，其余字段（latestRev、status 这类）原样挂在错误上 */

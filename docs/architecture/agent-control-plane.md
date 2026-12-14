@@ -36,4 +36,3 @@
 
 - `inspect` 的 `kind: "query"` 与 `kind: "sheet"` 在 `core/api/server.mjs` 未接通真实空间查询和联系表，会落入默认分支只返回基础 `metrics`；`metrics` 不测响度/黑帧/静帧，`ledger` 不含耗时与 GPU 秒数。
 - `job` 的长轮询参数 `wait` 与 `capabilities` 的 `probeLoopback` 已写入 `contract.mjs` 模式，但 `server.mjs` 未实现（`getJob` 立即返回）；`run` 的 `wait` 仅区分 `0`（后台返回）与非 `0`（一直等到结束），未按秒数超时返回。
-- 旧 23 动词 HTTP 服务（`beiming/api/server.mjs`）仍与新 8 动词控制面并存。

@@ -1150,115 +1150,13 @@
     },
     {
       "name": "BEIMING_HOME",
-      "group": "北冥 API 与代理（beiming/api）",
+      "group": "八动词入口与插件（beiming/api）",
       "purpose": "北冥的数据目录：beiming mcp connect 常驻进程的令牌、锁、状态文件，以及插件登记表 plugins.json（beiming plugin）；要求 0700；beiming doctor 核对它和令牌文件的权限",
       "default": "~/.beiming",
       "readBy": [
         "core/foundation/config.mjs",
         "core/api/mcp-connect.mjs",
         "tools/env/lib/checks.mjs"
-      ]
-    },
-    {
-      "name": "BEIMING_API_URL",
-      "group": "北冥 API 与代理（beiming/api）",
-      "purpose": "北冥 API 命令行薄壳默认连接的服务地址；--url 优先",
-      "default": "http://127.0.0.1:8080",
-      "readBy": [
-        "beiming/api/client.mjs"
-      ]
-    },
-    {
-      "name": "BEIMING_API_TOKEN",
-      "group": "北冥 API 与代理（beiming/api）",
-      "purpose": "北冥 API 命令行薄壳的鉴权令牌；--token 优先",
-      "default": "不设",
-      "readBy": [
-        "beiming/api/cli-shell.mjs"
-      ]
-    },
-    {
-      "name": "BEIMING_AGENT_ENDPOINT",
-      "group": "北冥 API 与代理（beiming/api）",
-      "purpose": "北冥 API 委托模式与代理循环调用的模型接口地址",
-      "default": "不设",
-      "readBy": [
-        "beiming/api/agents.mjs",
-        "beiming/api/server.mjs"
-      ]
-    },
-    {
-      "name": "BEIMING_AGENT_API_KEY",
-      "group": "北冥 API 与代理（beiming/api）",
-      "purpose": "北冥 API 委托模式与代理循环调用的模型接口密钥",
-      "default": "不设",
-      "readBy": [
-        "beiming/api/agents.mjs",
-        "beiming/api/server.mjs"
-      ]
-    },
-    {
-      "name": "BEIMING_AGENT_MODEL",
-      "group": "北冥 API 与代理（beiming/api）",
-      "purpose": "北冥 API 委托模式与代理循环使用的默认模型名",
-      "default": "不设",
-      "readBy": [
-        "beiming/api/agents.mjs",
-        "beiming/api/server.mjs"
-      ]
-    },
-    {
-      "name": "BEIMING_DIRECTOR_MODEL",
-      "group": "北冥 API 与代理（beiming/api）",
-      "purpose": "北冥 API 委托模式中导演角色专用模型名；未设时回退到 BEIMING_AGENT_MODEL",
-      "default": "同 BEIMING_AGENT_MODEL",
-      "readBy": [
-        "beiming/api/server.mjs"
-      ]
-    },
-    {
-      "name": "BEIMING_WORKER_MODEL",
-      "group": "北冥 API 与代理（beiming/api）",
-      "purpose": "北冥 API 委托模式中镜头工角色专用模型名；未设时回退到 BEIMING_AGENT_MODEL",
-      "default": "同 BEIMING_AGENT_MODEL",
-      "readBy": [
-        "beiming/api/server.mjs"
-      ]
-    },
-    {
-      "name": "BEIMING_REVIEW_ENDPOINT",
-      "group": "北冥 API 与代理（beiming/api）",
-      "purpose": "北冥 API 异族视觉审片客户端的模型接口地址；与 BEIMING_REVIEW_API_KEY、BEIMING_REVIEW_MODEL 齐备时启用",
-      "default": "不设（未齐备时审片记 not-run）",
-      "readBy": [
-        "beiming/api/agents.mjs"
-      ]
-    },
-    {
-      "name": "BEIMING_REVIEW_API_KEY",
-      "group": "北冥 API 与代理（beiming/api）",
-      "purpose": "北冥 API 异族视觉审片客户端的模型接口密钥",
-      "default": "不设",
-      "readBy": [
-        "beiming/api/agents.mjs"
-      ]
-    },
-    {
-      "name": "BEIMING_REVIEW_MODEL",
-      "group": "北冥 API 与代理（beiming/api）",
-      "purpose": "北冥 API 异族视觉审片客户端使用的模型名",
-      "default": "不设",
-      "readBy": [
-        "beiming/api/agents.mjs"
-      ]
-    },
-    {
-      "name": "BEIMING_REVIEW_CONCURRENCY",
-      "group": "北冥 API 与代理（beiming/api）",
-      "purpose": "北冥 API 异族视觉审片投票并发数上限（1..16 的安全整数；非法值抛参数错误）",
-      "default": "1",
-      "readBy": [
-        "beiming/api/agents.mjs"
       ]
     },
     {
