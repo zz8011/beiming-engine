@@ -215,6 +215,8 @@
     "tsl:index": "node tools/tsl-skill-index.mjs",
     "tsl:index:check": "node tools/tsl-skill-index.mjs --check",
     "lookdev:sweep": "node tools/lookdev/sweep.mjs",
+    "assets:polyhaven": "node tools/assets/polyhaven.mjs",
+    "assets:polyhaven:verify": "node tools/assets/polyhaven.mjs verify",
     "b:rt": "node engine/native/rt.mjs",
     "b:cond": "node engine/native/cond-cli.mjs",
     "native:bridge": "node engine/native/bridge/export.mjs",

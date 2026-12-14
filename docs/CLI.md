@@ -149,7 +149,7 @@
 | `beiming smoke` | `tools/smoke-packed-packages.mjs` | 发行 | 已接入：发行包干跑 + 空白目录冒烟门禁；`--install` 再把包装进临时目录，按使用者的用法跑体检、能力清单、装包拒绝与经 `beiming mcp connect` 真出一段片（没有显卡或 ffmpeg 时标成跳过） |
 
 ### 9.2 npm 脚本
-`package.json` 的 88 个脚本按以下 10 组连续排列，只给开发和维护用；面向使用者的命令已改走 9.1 的 `beiming <子命令>`（2026-12 从 npm 脚本挪过去 27 条，各子命令对应的入口文件见 9.1 的表）。旧预览壳 `serve`、`site:serve` 已随 Stage 3 统一工作台切换退役：
+`package.json` 的 90 个脚本按以下 10 组连续排列，只给开发和维护用；面向使用者的命令已改走 9.1 的 `beiming <子命令>`（2026-12 从 npm 脚本挪过去 27 条，各子命令对应的入口文件见 9.1 的表）。旧预览壳 `serve`、`site:serve` 已随 Stage 3 统一工作台切换退役：
 
 | 分组 | 数量 | 常用入口 |
 |---|---|---|
@@ -157,7 +157,7 @@
 | 2. 出片编排与金标准渲染 | 6 | `beiming:build`、`stills`、`video`、`video:4k`、`golden`、`determinism` |
 | 3. 3D 几何与 Forma | 6 | `forma:smoke`、`forma:test`、`forma:build:wasm`、`policy:distill` |
 | 4. WebGPU 离屏与 TSL 管线 | 5 | `offscreen:compare`、`offscreen:bench`、`offscreen:farm`、`tsl:index:check` |
-| 5. A 路线（Lookdev） | 1 | `lookdev:sweep` |
+| 5. A 路线（Lookdev 与资产） | 3 | `lookdev:sweep`、`assets:polyhaven`、`assets:polyhaven:verify` |
 | 6. B 路线（光追后端、网格整备与桥接） | 5 | `b:rt`、`b:cond`、`native:bridge`、`native:batch`、`native:sequence` |
 | 7. C 路线（风格与字体核对） | 2 | `c:styles:check`、`c:fonts:check` |
 | 8. 声音（高级与内部工具） | 5 | `audio:cuecheck`、`audio:erb`、`audio:bne`、`audio:foundry`、`audio:samples` |
@@ -184,6 +184,7 @@ stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC
 | `tsl:index`、`tsl:index:check` | `tools/tsl-skill-index.mjs`（`--check`） | 离屏出片 | 已接入：生成 / 核对 beiming-tsl skill 的 TSL 模块符号索引（`skills/beiming-tsl/references/library-index.md`，从 `engine/offscreen/tsl/*.js` 静态生成），漂移退出 4 |
 | `beiming:build` | `tools/film/beiming.mjs` | 出片编排 | 已接入；《北冥》样片一键重建，`sh build.sh` 是兼容壳 |
 | `lookdev:sweep` | `tools/lookdev/sweep.mjs` | A 路线 | 已接入 |
+| `assets:polyhaven`、`assets:polyhaven:verify` | `tools/assets/polyhaven.mjs`、`polyhaven.mjs verify` | 资产 | 已接入（Poly Haven 外置 CC0-1.0 资产 `list\|search\|fetch\|verify\|sync-lock`：锁文件 `engine/assets/polyhaven.lock.json` 只存上游地址、字节数与 MD5，`fetch` 下载到仓外缓存（`--cache-dir` / `BEIMING_POLYHAVEN_CACHE_DIR` / `BEIMING_CC0_CACHE_DIR`，落在仓库里退出 2）并写 `.sha256.json` 溯源凭证；A/C 路线超 2k 或格式不在白名单退出 4，D 路线放行 8k EXR 与 blend/gltf/usd/mtlx；校验不符退出 4，网络不可用退出 3） |
 | `golden`、`determinism` | `tools/baseline/golden.mjs`、`determinism.mjs` | 金标准 | 已接入 |
 | `b:rt`、`b:cond` | `engine/native/rt.mjs`、`cond-cli.mjs` | B 路线 | 已接入（`b:rt` 是光追外部后端，`b:cond` 是外置网格整备工具，都是实验） |
 | `native:bridge`、`native:batch`、`native:sequence` | `engine/native/bridge/export.mjs`、`engine/native/bridge/batch.mjs`、`engine/native/sequence.mjs` | B 路线 | 已接入（`native:batch` 对已有的 GLB 批量做多级简化、顶点量化和结构检查） |
