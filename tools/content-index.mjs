@@ -32,8 +32,8 @@ export function runContent(argv, { from = import.meta.url, env = process.env, st
   return run;
 }
 
-const HELP = `用法：beiming content find <关键词…> [--kind style|card|manual|template|case|film] [--top 8]
-      beiming content get <编号> --to <空目录>
+const HELP = `用法：node tools/content-index.mjs find <关键词…> [--kind style|card|manual|template|case|film] [--top 8]
+      node tools/content-index.mjs get <编号> --to <空目录>
 
 到主仓的 npm 内容包 ${CONTENT_PACKAGE} 里找和取风格、卡、手册、路线模版；参数原样转给内容包。
 本机装了内容包就直接用，没装经 npx 临时取（常用就 npm install -g ${CONTENT_PACKAGE}）。案例与影片只在主仓里，搜得到、取不到。
