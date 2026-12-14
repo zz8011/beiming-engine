@@ -1309,7 +1309,7 @@ export function analyzeFilmIdReconcile(ast) {
   return issues;
 }
 
-// ── 规则 B2：app.mjs 跨源 URL 校验源与执行源同源绑定 ─────────────────────────
+// ── 规则 B2：工作台取图（image-loader.mjs）跨源 URL 校验源与执行源同源绑定 ─────────────────────────
 function markAwaitedPromiseCallbacks(expr, awaitEnd, awaitedCallbacks) {
   const e = unwrap(expr);
   if (!e) return;
@@ -1479,6 +1479,7 @@ export function checkSecurityBoundaries(root = ROOT) {
   };
   scan('core/api/infer/gateway.mjs', analyzeApprovalRead);
   scan('core/api/infer/gateway.mjs', analyzeFilmIdReconcile);
-  scan('core/api/workbench/app.mjs', analyzeUrlBinding);
+  // 取图那一段从 app.mjs 原样搬到了 image-loader.mjs（app.mjs 只转出口）；守卫跟着被守的函数走。
+  scan('core/api/workbench/image-loader.mjs', analyzeUrlBinding);
   return findings;
 }
