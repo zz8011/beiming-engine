@@ -3,8 +3,8 @@
 
 import { play, setFlag, setText } from './dom.mjs';
 
-// 后台停了的时候：能动手的地方整块失效；参数只是不能改，还能翻、能选中复制（要让人把没提交的改动记下来）。
-const FROZEN_WHEN_DOWN = '.wb-stage, .wb-reel, .wb-actions, .wb-lanes, .wb-tt, .wb-approvals, #surface-events .wb-thumb';
+// 后台停了的时候：能动手的地方整块失效；画面批注叠层与修改单仍可用；参数只是不能改，还能翻、能选中复制（要让人把没提交的改动记下来）。
+const FROZEN_WHEN_DOWN = '.wb-crosshair, .wb-at-tl, .wb-at-bl, .wb-reel, .wb-actions, .wb-lanes, .wb-tt, .wb-approvals, #surface-events .wb-thumb';
 
 // 顶栏：片号就是标题；版本号变了，新的数自下滑入；右上一个点说连没连上。后台停了时，最上面横出一行说清楚。
 export function mountTopBar(doc, filmId) {

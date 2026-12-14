@@ -5,6 +5,7 @@ import { T_MOMENT, elFactory, pad4, play, setChildren, setFlag, setText } from '
 import {
   FRAME_LANES, TURNTABLE_VIEWS, buildBboxSvgElement, finiteOr, isValidChannel, resolveCompareEntry, resolveFrameUrl,
 } from './surface-frames.mjs';
+import { mountAnnotationOverlay } from './overlay-annotate.mjs';
 
 const APPROVAL_TEXT = Object.freeze({ spend: '要花钱', look: '定画风', animatic: '定动态分镜', final: '定成片' });
 // 通道的名字说给人听；认不得的（自定义通道）照原样显示。
@@ -28,7 +29,7 @@ function channelsOf(entry) {
  */
 export function mountFramesSurface(rootEl, state, handlers = {}) {
   const doc = rootEl?.ownerDocument ?? globalThis.document;
-  if (!rootEl || !doc) return { render() {} };
+  if (!rootEl || !doc) return { render() {}, highlightAnnotation() {}, dispose() {} };
   const bindImg = typeof handlers.bindImage === 'function'
     ? handlers.bindImage
     : (img, url) => { img.src = url; };
@@ -86,6 +87,23 @@ export function mountFramesSurface(rootEl, state, handlers = {}) {
   rootEl.append(approvalsBox, stage, under);
 
   let wasEmpty = true;
+  let isComparing = false;
+  let currentEntry = null;
+  const setAspect = (ratio) => {
+    if (Number.isFinite(ratio) && ratio > 0) view.style?.setProperty?.('--ar', String(Number(ratio.toFixed(4))));
+  };
+  setAspect(Number(handlers.aspect));
+  const annOverlay = handlers.reviewState ? mountAnnotationOverlay(view, () => (isComparing ? imgWipe : imgMain), {
+    reviewState: handlers.reviewState,
+    getContext: () => ({
+      shotId: currentEntry?.shotId ?? state.selectedShotId ?? '',
+      frame: currentEntry?.frame ?? state.selectedFrame ?? 0,
+      rev: currentEntry?.rev ?? state.rev,
+    }),
+    isEnabled: () => true,
+    onCreated: handlers.onAnnotationCreated,
+    onSelected: handlers.onAnnotationSelected,
+  }) : null;
   const boundKeys = new Map();
   function bind(img, src, rev, alt) {
     if (img.alt !== alt) img.alt = alt;
@@ -94,8 +112,13 @@ export function mountFramesSurface(rootEl, state, handlers = {}) {
     boundKeys.set(img, key);
     bindImg(img, src, rev);
   }
-  // 新画面解码完：从压暗回到正常亮度。
-  const settle = () => { play(veil, [{ opacity: 0.4 }, { opacity: 0 }]); };
+  // 新画面解码完：从压暗回到正常亮度，并同步批注叠层内容框。
+  const settle = (ev) => {
+    const pic = ev?.target;
+    if (pic?.naturalWidth > 0 && pic?.naturalHeight > 0) setAspect(pic.naturalWidth / pic.naturalHeight);
+    play(veil, [{ opacity: 0.4 }, { opacity: 0 }]);
+    annOverlay?.render();
+  };
   imgMain.addEventListener('load', settle);
   imgWipe.addEventListener('load', settle);
 
@@ -329,6 +352,8 @@ export function mountFramesSurface(rootEl, state, handlers = {}) {
     const urlB = resolveFrameUrl(compareEntry, state.activeChannel);
     const wipePct = Math.max(0, Math.min(100, Math.round(finiteOr(state.wipePercent, 50))));
     const comparing = Boolean(urlA && compareEntry && urlB);
+    isComparing = comparing;
+    currentEntry = activeEntry;
     const hasFlip = Boolean(activeEntry?.hdrFlipUrl || compareEntry?.hdrFlipUrl);
     const where = activeEntry ? `${activeEntry.shotId} 第 ${activeEntry.frame} 帧` : '';
 
@@ -384,8 +409,10 @@ export function mountFramesSurface(rootEl, state, handlers = {}) {
       : (state.framesByKey.size > 0 ? '这一帧还没出' : ''));
 
     setChildren(view, [
-      ...(urlA ? [comparing ? compareBox : imgMain] : []), ...(showBbox ? [bboxBox] : []), veil, atFrame, atRev, atLook, atNote,
+      ...(urlA ? [comparing ? compareBox : imgMain] : []), ...(showBbox ? [bboxBox] : []), veil,
+      ...(annOverlay ? [annOverlay.el] : []), atFrame, atRev, atLook, atNote,
     ]);
+    annOverlay?.render();
 
     const hasLanes = renderLanes();
     const hasTurntables = renderTurntables();
@@ -399,5 +426,9 @@ export function mountFramesSurface(rootEl, state, handlers = {}) {
   }
 
   render();
-  return { render };
+  return {
+    render,
+    highlightAnnotation(id) { annOverlay?.highlight(id); },
+    dispose() { annOverlay?.dispose(); },
+  };
 }
