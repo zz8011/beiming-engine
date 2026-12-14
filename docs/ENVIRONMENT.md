@@ -162,6 +162,7 @@ doctor 的 `env.vars` 一项会列出当前生效的变量，并提示 `BEIMING_
 | `BEIMING_OFFSCREEN_SOCKET` | 离屏出片（engine/offscreen） | 覆写离屏守护进程默认的本机 Unix Domain Socket / Windows Named Pipe 路径；类 Unix 上父目录须为本人所有、非符号链接、权限 0700，否则守护进程拒绝监听 | `$XDG_RUNTIME_DIR/beiming-offscreen.sock`（无则 `<临时目录>/beiming-offscreen-<uid>/daemon.sock`；Windows 为带仓库与用户名哈希的命名管道，只有系统默认访问控制） |
 | `BEIMING_SHADER_CACHE` | 离屏出片（engine/offscreen） | 驱动级着色器磁盘缓存开关；设为 `0`/`off`/`false` 时不自动配置到仓库 `.cache/` | 启用（不设则自动配置） |
 | `BEIMING_SHADER_CACHE_DIR` | 离屏出片（engine/offscreen） | 覆写离屏出片驱动级着色器磁盘缓存根目录（下分 `nvidia/` 与 `mesa/`） | 仓库根 `.cache/offscreen-shader-cache`（已 git 忽略） |
+| `BEIMING_VAAPI_DEVICE` | 离屏出片（engine/offscreen） | 显式钉选 VAAPI 硬件编码器使用的 DRI render 节点（仅允许 `/dev/dri/renderD<数字>`，非法值 Fail-Closed 报错） | 不设（自动按编号探测 `/dev/dri/renderD*`） |
 | `__GL_SHADER_DISK_CACHE` | 离屏出片（NVIDIA 驱动） | NVIDIA Vulkan/GL 磁盘着色器缓存开关；未设时 `load.mjs` 自动置 `1`，显式 `0` 尊重用户设置 | `1`（由 `load.mjs` 补全） |
 | `__GL_SHADER_DISK_CACHE_PATH` | 离屏出片（NVIDIA 驱动） | NVIDIA 驱动磁盘着色器缓存目录；未设时 `load.mjs` 自动落盘到 `<BEIMING_SHADER_CACHE_DIR>/nvidia` | `.cache/offscreen-shader-cache/nvidia` |
 | `__GL_SHADER_DISK_CACHE_SKIP_CLEANUP` | 离屏出片（NVIDIA 驱动） | 防止 NVIDIA 驱动因默认容量阈值自动清空磁盘着色器缓存 | `1`（由 `load.mjs` 补全） |

@@ -468,6 +468,15 @@
       ]
     },
     {
+      "name": "BEIMING_VAAPI_DEVICE",
+      "group": "离屏出片（engine/offscreen）",
+      "purpose": "显式钉选 VAAPI 硬件编码器使用的 DRI render 节点（仅允许 /dev/dri/renderD<数字>，非法值 Fail-Closed 报错）",
+      "default": "不设（自动按编号探测 /dev/dri/renderD*）",
+      "readBy": [
+        "engine/offscreen/encode.mjs"
+      ]
+    },
+    {
       "name": "__GL_SHADER_DISK_CACHE",
       "group": "离屏出片（engine/offscreen）",
       "purpose": "NVIDIA Vulkan/GL 驱动磁盘着色器缓存开关；未设时 load.mjs 自动置 1，显式设 0 时尊重用户设置",

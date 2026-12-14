@@ -12,7 +12,7 @@ import { promisify } from 'node:util';
 import {
   DEFAULT_MODE, H264_BT709_METADATA_BSF, H264_PROFILE, MASTER_CQ, NVENC_BUFSIZE, NVENC_MAXRATE, PRO_PIX_FMT,
   VAAPI_MASTER_QP, VIDEOTOOLBOX_MASTER_Q, encoderArgs, ffmpegFailureLines, nvencArgs, probeNvencAsync,
-  probeVaapi, probeVaapiAsync, probeVideotoolbox, probeVideotoolboxAsync,
+  probeVaapi, probeVaapiAsync, probeVideotoolbox, probeVideotoolboxAsync, resolvePinnedVaapiDevice, vaapiDevices,
   CHUNK_HW_ENCODERS, resolveEncode, resolveEncodeAsync, resolveEncoder, startEncoder, verifyMp4Chunk,
 } from '../../engine/offscreen/encode.mjs';
 import { COLOR, FFMPEG, FFPROBE, TAGS, frameMd5, probe, streamSignature } from '../../engine/render/lib/ffmpeg.mjs';
@@ -760,5 +760,34 @@ test('startEncoder：FFmpeg 退出 1 且 stderr 多行 → 报错带出 CUDA_ERR
   } finally {
     if (prev === undefined) delete process.env.FFMPEG; else process.env.FFMPEG = prev;
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('BEIMING_VAAPI_DEVICE：合法钉选锁定设备、非法值 Fail-Closed、未设保持自动探测', context => {
+  const prev = process.env.BEIMING_VAAPI_DEVICE, prevFf = process.env.FFMPEG, readDir = fs.readdirSync;
+  context.after(() => {
+    if (prev === undefined) delete process.env.BEIMING_VAAPI_DEVICE; else process.env.BEIMING_VAAPI_DEVICE = prev;
+    if (prevFf === undefined) delete process.env.FFMPEG; else process.env.FFMPEG = prevFf;
+  });
+  process.env.FFMPEG = 'missing-ffmpeg-vaapi-pin-test';
+  context.mock.method(fs, 'readdirSync', (p, ...o) => (p === '/dev/dri' ? ['renderD129', 'renderD128'] : readDir(p, ...o)));
+  for (const unset of [undefined, '']) {
+    if (unset === undefined) delete process.env.BEIMING_VAAPI_DEVICE; else process.env.BEIMING_VAAPI_DEVICE = unset;
+    assert.equal(resolvePinnedVaapiDevice(), null);
+    assert.deepEqual(vaapiDevices(), ['/dev/dri/renderD128', '/dev/dri/renderD129']);
+    assert.equal(argValue(encoderArgs({ encoder: 'vaapi', width: 256, height: 256, fps: 24, out: 'o.mp4' }), '-vaapi_device'), '/dev/dri/renderD128');
+  }
+  for (const dev of ['/dev/dri/renderD128', '/dev/dri/renderD129']) {
+    process.env.BEIMING_VAAPI_DEVICE = dev;
+    assert.equal(resolvePinnedVaapiDevice(), dev);
+    assert.deepEqual(vaapiDevices(), [dev]);
+    assert.equal(argValue(encoderArgs({ encoder: 'vaapi', width: 256, height: 256, fps: 24, out: 'o.mp4' }), '-vaapi_device'), dev);
+    assert.equal(argValue(encoderArgs({ encoder: 'vaapi', vaapiDevice: '/dev/dri/renderD130', width: 256, height: 256, fps: 24, out: 'o.mp4' }), '-vaapi_device'), '/dev/dri/renderD130');
+  }
+  for (const bad of ['/tmp/x', '../renderD128', '/dev/dri/card0', '/dev/dri/renderD128;id', '/dev/dri/renderD128 x', ' ', '/dev/dri/renderD128\n']) {
+    process.env.BEIMING_VAAPI_DEVICE = bad;
+    assert.throws(() => resolvePinnedVaapiDevice(), { code: 'usage.bad-value' }, bad);
+    assert.throws(() => vaapiDevices(), { code: 'usage.bad-value' }, bad);
+    assert.throws(() => encoderArgs({ encoder: 'vaapi', width: 256, height: 256, fps: 24, out: 'o.mp4' }), { code: 'usage.bad-value' }, bad);
   }
 });
