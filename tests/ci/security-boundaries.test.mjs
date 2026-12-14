@@ -22,7 +22,7 @@ async function verifyApprovalFile(approvalsDir, approval, expectedFilmId, fsImpl
 }`;
 
 test('正例：真实主干安全边界扫描零问题', () => {
-  assert.deepEqual(checkSecurityBoundaries(), [], '真实 gateway.mjs / app.mjs 必须已满足 A/B 全部不变量');
+  assert.deepEqual(checkSecurityBoundaries(), [], '真实 gateway.mjs / 工作台 image-loader.mjs 必须已满足 A/B 全部不变量');
 });
 
 test('正例：合成的最小安全边界读取通过规则 A', () => {
