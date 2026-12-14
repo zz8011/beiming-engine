@@ -15,7 +15,8 @@
 //               darkCount, darkRatio, clipCount, clipRatio, neutralLeakCount, violations }
 //
 //   evaluateNeutralConsistency(rgba, width, height, opts?)
-//     强制 mode = 'neutral' 的便捷门禁入口（校验每像素 max(|R-G|, |G-B|) <= neutralTol）。
+//     强制 mode = 'neutral' 的便捷门禁入口（校验每像素通道两两差 <= neutralTol；
+//     8-bit 缓冲在整数域算字节差再除 255，避免浮点舍入在单字节容限上误拒）。
 //
 // 门禁灵感源自 gokayfem/glsl-studies@fbd8580b（MIT 许可）：tools/webgl.py 与 prompt.md；
 // 独立以纯 JavaScript 实现，非法尺寸、非支持缓冲、长度不匹配或无效门限配置一律 Fail-Closed 抛带错误码的 Error。
@@ -126,8 +127,12 @@ export function evaluateFrameHealth(rgba, width, height, opts) {
       const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
       if (luma < cfg.darkLumaThreshold) darkCount++;
       if (Math.max(r8, g8, b8) >= clipU8Thresh) clipCount++;
-      if (cfg.mode === 'neutral' && Math.max(Math.abs(r - g), Math.abs(g - b)) > cfg.neutralTol) {
-        neutralLeakCount++;
+      // 中性灰差值先在 8-bit 整数域取绝对差再一次性除 255：逐通道先除会引入
+      // r/255 - g/255 的浮点舍入，让相邻字节（如 32 vs 33）在 neutralTol = 1/255
+      // 这类「恰好一个字节」的容限上被误拒。
+      if (cfg.mode === 'neutral') {
+        const deltaU8 = Math.max(Math.abs(r8 - g8), Math.abs(g8 - b8), Math.abs(r8 - b8));
+        if (deltaU8 / 255 > cfg.neutralTol) neutralLeakCount++;
       }
     }
   }

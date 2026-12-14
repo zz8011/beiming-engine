@@ -557,6 +557,19 @@
     "setFog"
    ]
   },
+  "engine/look/frame-health-gate.js": {
+   "stability": "experimental",
+   "exports": [
+    "DEFAULT_CLIP_THRESHOLD",
+    "DEFAULT_CLIP_U8_THRESHOLD",
+    "DEFAULT_DARK_LUMA_THRESHOLD",
+    "DEFAULT_MAX_CLIP_RATIO",
+    "DEFAULT_MAX_DARK_RATIO",
+    "DEFAULT_NEUTRAL_TOL",
+    "evaluateFrameHealth",
+    "evaluateNeutralConsistency"
+   ]
+  },
   "engine/look/glsl.js": {
    "stability": "stable",
    "exports": [

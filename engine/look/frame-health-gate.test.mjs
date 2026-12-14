@@ -196,6 +196,20 @@ test('中性灰容差 neutralTol：容差内通过、超出容差失败', () => 
   assert.equal(res.neutralLeakCount, 1);
 });
 
+test('回归：8-bit 中性灰差值在整数域比较，单字节容差不被浮点舍入误拒（PR #249 Codex 行评）', () => {
+  countCase();
+  // [32, 33, 32]：旧实现逐通道先除 255 再相减，|32/255 - 33/255| 因舍入 > 1/255 被误拒；
+  // 整数域 |32-33|/255 === 1/255，恰好落在容差内应通过。
+  assert.equal(evaluateNeutralConsistency(new Uint8Array([32, 33, 32, 255]), 1, 1, { neutralTol: 1 / 255 }).pass, true);
+  // 超出一个字节（32 vs 34）仍须被拒，确保没有把比较放宽过头。
+  assert.equal(evaluateNeutralConsistency(new Uint8Array([32, 34, 32, 255]), 1, 1, { neutralTol: 1 / 255 }).pass, false);
+  // Uint8ClampedArray 走同一整数域路径。
+  assert.equal(
+    evaluateNeutralConsistency(new Uint8ClampedArray([32, 33, 32, 255]), 1, 1, { neutralTol: 1 / 255 }).pass,
+    true,
+  );
+});
+
 test('Fail-Closed：非法尺寸、不支持缓冲类型、截断长度与非法选项均抛显式错误码', () => {
   countCase();
   assert.throws(
