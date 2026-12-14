@@ -8,7 +8,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, TextDecoder } from 'node:util';
-import { sha256File } from '../../tools/qa/lib/probe.mjs';
+import { sha256File } from '../../core/foundation/media-probe.mjs';
 import { createGpuRuntime, registerTrustedWorkRoot, MAX_LINE_BYTES } from './daemon.mjs';
 import {
   CHUNK_ENCODER_CHOICES, chunkEncoderStatus, chunkTimescale, ffmpegEncoderName, resolveChunkEncoder, startEncoder, verifyMp4Chunk,

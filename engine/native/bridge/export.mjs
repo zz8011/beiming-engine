@@ -45,8 +45,8 @@ import { fileURLToPath } from 'node:url';
 import { dirname, resolve, relative, extname, sep, basename, posix } from 'node:path';
 import { createHash } from 'node:crypto';
 import { CliError, EXIT, bind, exitWith, fail, log, onCleanup, offCleanup } from '../cli.mjs';
-import { defineCommand, isMain, runCli } from '../../../tools/lib/cli.mjs';
-import { readFilmDocumentAsync } from '../../../tools/lib/film-json.mjs';
+import { defineCommand, isMain, runCli } from '../../../core/foundation/cli.mjs';
+import { readFilmDocumentAsync } from '../../../core/foundation/film-json.mjs';
 import { lodFaces, lodName, lodNote, runBatch } from './batch.mjs';
 import { rewriteGlbWithKtx2 } from './ktx2.mjs';
 import { validateGLB, validateGLBBuffer } from './validate.mjs';
@@ -162,10 +162,10 @@ export async function exportModels(models, { baseDir, outDir, preview = false, l
   try {
     say(`资产桥：${assets.map(a => a.to).join('、')}（临时回环端口 ${port}）`);
     let chromium;
-    try { ({ chromium } = await import('playwright-core')); } catch { throw fail(EXIT.ENV, 'deps', '缺 playwright-core', '在仓库根运行 npm ci（或 npm run setup）'); }
+    try { ({ chromium } = await import('playwright-core')); } catch { throw fail(EXIT.ENV, 'deps', '缺 playwright-core', '在仓库根运行 npm ci（或 beiming setup）'); }
     try {
       browser = await chromium.launch({ headless: true, ...(process.env.BEIMING_CHROME ? { executablePath: process.env.BEIMING_CHROME } : {}), args: ['--enable-webgl', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
-    } catch (e) { throw fail(EXIT.ENV, 'browser', `无头 Chromium 启动失败：${e.message.split('\n')[0]}`, '在仓库根运行 npm run setup 安装锁定版本的 headless shell，或用 BEIMING_CHROME 指定'); }
+    } catch (e) { throw fail(EXIT.ENV, 'browser', `无头 Chromium 启动失败：${e.message.split('\n')[0]}`, '在仓库根运行 beiming setup 安装锁定版本的 headless shell，或用 BEIMING_CHROME 指定'); }
     const page = await browser.newPage({ viewport: { width: 1600, height: 1120 }, deviceScaleFactor: 1 });
     page.on('console', m => { if (m.type() !== 'warning' || !/GPU stall due to ReadPixels|non-normalized/.test(m.text())) say(`[browser:${m.type()}] ${m.text()}`); });
     page.on('pageerror', e => { pageErrors.push(e.message); say(`[browser:pageerror] ${e.message}`); });

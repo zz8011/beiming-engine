@@ -13,7 +13,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { types } from 'node:util';
-import { isMain } from '../lib/cli.mjs';
+import { isMain } from '../../core/foundation/cli.mjs';
 import { NIGHTLY_REBUILD_FORMAT, isCalendarDate, readPreviousNightlyTiming } from './rebuild.mjs';
 
 const ISO_TS_RE = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/;

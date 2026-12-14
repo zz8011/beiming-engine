@@ -61,7 +61,7 @@ export const animaticSpec = { positionals: [{ name: '作品目录', describe: '�
 
 export const BUILD_DOC = {
   summary: '整条出片链：按 film.json 的路线分派，产物与运行记录只写进 <作品>/out/<run-id>/',
-  usage: ['npm run film -- build <作品目录> [选项]', 'node tools/film/cli.mjs build <作品目录> [选项]'],
+  usage: ['beiming film build <作品目录> [选项]', 'node tools/film/cli.mjs build <作品目录> [选项]'],
   description: [
     '出片链（--from / --to 用这些步骤名）：',
     '  A / C 页面型  probe → mix → cuecheck → video → mux → web → label → poster → contact → player → qa',
@@ -79,24 +79,24 @@ export const BUILD_DOC = {
     '  终渲档位要在 film.json 的 deliveries 里。用法与契约检查全部在写审片记录（--waive）和开运行目录之前做完。',
   ],
   examples: [
-    'npm run film -- build films/my-film                         工作版（不查闸门）',
-    'npm run film -- build films/my-film --final                 终渲',
-    'npm run film -- build films/my-film --from mux              只重跑封装及之后（前面复用缓存）',
-    'npm run film -- build films/my-film --profile vertical-1080x1920-30',
-    'npm run film -- build films/my-film --waive look,animatic --reason "<理由>" --quote "<用户原话>" --source "<出处>" --final',
+    'beiming film build films/my-film                         工作版（不查闸门）',
+    'beiming film build films/my-film --final                 终渲',
+    'beiming film build films/my-film --from mux              只重跑封装及之后（前面复用缓存）',
+    'beiming film build films/my-film --profile vertical-1080x1920-30',
+    'beiming film build films/my-film --waive look,animatic --reason "<理由>" --quote "<用户原话>" --source "<出处>" --final',
   ],
 };
 
 export const ANIMATIC_DOC = {
   summary: '动态预演（D08 第二道闸）：时长与切点同正片，半分辨率，给用户看节奏',
-  usage: ['npm run film -- animatic <作品目录> [选项]'],
+  usage: ['beiming film animatic <作品目录> [选项]'],
   description: [
     '时长、切点全部取自正片时间轴；半分辨率；页面加 previs=1（作品自己决定关掉哪些后期）；',
     '临时声用作品混音，没有声音就按 film.json 的事件与切点生成提示音。B 路线用原生 --quality draft。',
     '产物：<作品>/out/<run-id>/animatic.mp4 contact.jpg player.html run.json；更新 out/latest-animatic。',
-    '给用户看完，按用户原话记录：npm run film -- review approve animatic <作品目录> --quote "…" --source "…" --reviewer "…"',
+    '给用户看完，按用户原话记录：beiming film review approve animatic <作品目录> --quote "…" --source "…" --reviewer "…"',
   ],
-  examples: ['npm run film -- animatic films/my-film'],
+  examples: ['beiming film animatic films/my-film'],
 };
 
 export const mixSpec = { positionals: [{ name: '作品目录', describe: '作品目录，例如 films/my-film（相对当前目录）', required: true }], options: { '--no-cache': buildSpec.options['--no-cache'], ...COMMON } };
@@ -104,23 +104,23 @@ export const assembleSpec = { positionals: [{ name: '作品目录', describe: '�
 
 export const MIX_DOC = {
   summary: '只做声音：A / C 跑到声画拍点核对，B 跑原生素材准备（含声音）',
-  usage: ['npm run film -- mix <作品目录> [选项]'],
+  usage: ['beiming film mix <作品目录> [选项]'],
   description: [
     'A / C：probe → mix → cuecheck（页面事件表 → 声音脚本 → 声画拍点核对）；B：原生素材准备（含声音）。',
     '改了声音脚本或事件时用它，比整片重出快；输入没变就复用缓存。等价 build --to cuecheck（B：--to prepare）。',
     '产物：A / C 在 <作品>/out/<run-id>/audio/（mix.wav、stems/、cuecheck.txt）；B 在作品的 media/。',
   ],
-  examples: ['npm run film -- mix films/my-film'],
+  examples: ['beiming film mix films/my-film'],
 };
 
 export const ASSEMBLE_DOC = {
   summary: '画面与声音复用缓存，只重做封装及之后',
-  usage: ['npm run film -- assemble <作品目录> [选项]'],
+  usage: ['beiming film assemble <作品目录> [选项]'],
   description: [
     'A / C 从 mux 起（封装 → 网页版 → 标识 → 海报 → 联系表 → 播放页 → QA），B 从 web 起（原生的画面与封装在同一步）。',
     '等价 build --from mux（B：--from web）；前面的步骤缺缓存时退出码 2 并说明是哪一步。',
   ],
-  examples: ['npm run film -- assemble films/my-film'],
+  examples: ['beiming film assemble films/my-film'],
 };
 
 // mix / assemble：按路线换成 build 的 --to / --from
@@ -150,9 +150,9 @@ export async function runBuild(kind, opts, positionals, command = kind) {
   if (opts.noCache && opts.from) throw usage('--no-cache 与 --from 不能同时用：--from 要复用前面步骤的缓存');
   if (opts.waive && !opts.reason) throw usage('--waive 要配 --reason <理由>', '豁免必须写理由；用户的原话用 --quote，出处用 --source');
   if ((opts.quote && !opts.source) || (!opts.quote && opts.source)) throw usage('--quote 与 --source 要一起给：原话和它的出处缺一不可');
-  if ((opts.quote || opts.reason || opts.sourceKind || opts.saidAt || opts.reviewer) && !opts.waive) throw usage('--reason / --quote / --source / --source-kind / --said-at / --reviewer 只在 --waive 时使用', '审阅认可用：npm run film -- review approve <闸> <作品目录> …');
+  if ((opts.quote || opts.reason || opts.sourceKind || opts.saidAt || opts.reviewer) && !opts.waive) throw usage('--reason / --quote / --source / --source-kind / --said-at / --reviewer 只在 --waive 时使用', '审阅认可用：beiming film review approve <闸> <作品目录> …');
   // 终渲只认带用户原话的豁免：没有原话的 --waive 只能记成内部说明，放行不了 --final，记下来也只是一条用不上的记录
-  if (opts.final && opts.deliveryMode === 'review' && opts.waive && !opts.quote) throw usage('--final 只认带用户原话的豁免：--waive 要配 --quote <用户原话> --source <出处>', '没有用户原话时先出工作版（去掉 --final）；用户认可后用 npm run film -- review approve <闸> <作品目录> 记录');
+  if (opts.final && opts.deliveryMode === 'review' && opts.waive && !opts.quote) throw usage('--final 只认带用户原话的豁免：--waive 要配 --quote <用户原话> --source <出处>', '没有用户原话时先出工作版（去掉 --final）；用户认可后用 beiming film review approve <闸> <作品目录> 记录');
 
   // 先把用法与契约全部查完（作品描述、页面目录、档位、--size / --final、步骤名），再写审片记录、判闸门、开运行目录：
   // 任何一项不过都在这里退出（2 / 4），review/ 里不会多出记录，也不建运行目录
@@ -214,7 +214,7 @@ export async function runBuild(kind, opts, positionals, command = kind) {
         const what = kind === 'animatic' ? '预演' : `改画幅的工作版（--size ${ctx.width}x${ctx.height}）`;
         ctx.specCheck = { status: 'passed', evidence: [rel(path.join(ctx.run.dir, 'checks', 'output.json'))], by: `tools/film ${kind === 'animatic' ? '预演' : '工作版'}规格核对（帧数、画幅、帧率、音轨；不是交付 QA）`, summary: `${what} ${output.frames} 帧 ${output.width}×${output.height}` };
       } else if (ctx.qa?.status === 'failed') {
-        error = new FilmError(EXIT.CONTRACT, 'qa-failed', ctx.qa.message, `逐项见 ${rel(ctx.qa.reportPath || path.join(ctx.run.dir, 'qa'))}；改完重跑 npm run film -- build ${ctx.film.relDir}（输入没变的步骤会复用）`);
+        error = new FilmError(EXIT.CONTRACT, 'qa-failed', ctx.qa.message, `逐项见 ${rel(ctx.qa.reportPath || path.join(ctx.run.dir, 'qa'))}；改完重跑 beiming film build ${ctx.film.relDir}（输入没变的步骤会复用）`);
       }
     }
   } catch (e) { error = e; }
@@ -273,17 +273,17 @@ export function summarize(ctx, body) {
   const cached = ctx.steps.filter(s => s.status === 'cached').map(s => s.id);
   if (cached.length) lines.push(`  复用缓存   ${cached.join('、')}`);
   if (body.outcome === 'partial') {
-    lines.push(`状态：只跑了一段（${ctx.steps.filter(s => s.status !== 'skipped').map(s => s.id).join(' → ')}），不是成片；整片出片：npm run film -- build ${ctx.film.relDir}`);
+    lines.push(`状态：只跑了一段（${ctx.steps.filter(s => s.status !== 'skipped').map(s => s.id).join(' → ')}），不是成片；整片出片：beiming film build ${ctx.film.relDir}`);
     if (ctx.warnings.length) lines.push(`警告 ${ctx.warnings.length} 条（--json 看全部）：${ctx.warnings.slice(0, 3).map(w => w.message).join('；')}${ctx.warnings.length > 3 ? ' …' : ''}`);
     return lines.join('\n');
   }
   const techText = tech.status === 'passed' ? (ctx.kind === 'animatic' ? '预演规格核对通过 ✓' : '机器 QA 通过 ✓') : tech.status === 'failed' ? '不通过 ✗' : ctx.sizeWork ? '未运行（不是交付件；规格核对通过 ✓）' : `未运行（${tech.summary || '没有机器 QA'}）`;
   lines.push(`状态：已输出 ✓ · 技术检查 ${techText} · 人工认可 未审${body.status === 'blocked' ? '（run.json 记为 blocked：技术验收没做，不能交付）' : ''}`);
   if (body.filmEffective) lines.push(`  生效描述   ${body.filmEffective.path}（${body.filmEffective.changes.join('；')}）`);
-  if (ctx.kind === 'animatic') lines.push(`下一步：把 animatic.mp4 与 contact.jpg 给用户看；用户认可后 npm run film -- review approve animatic ${ctx.film.relDir} --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"`);
-  else if (ctx.sizeWork) lines.push(`下一步：这是改画幅的工作版，不能交付。要交付按档位出：npm run film -- build ${ctx.film.relDir} --profile <档位>`);
-  else if (!ctx.final) lines.push(`下一步：这是工作版。终渲：npm run film -- build ${ctx.film.relDir} --final（要求 look / animatic 闸已通过）`);
-  else lines.push(`下一步：成片给用户看；用户认可后 npm run film -- review approve final ${ctx.film.relDir} --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"，之后才能称「已交付」`);
+  if (ctx.kind === 'animatic') lines.push(`下一步：把 animatic.mp4 与 contact.jpg 给用户看；用户认可后 beiming film review approve animatic ${ctx.film.relDir} --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"`);
+  else if (ctx.sizeWork) lines.push(`下一步：这是改画幅的工作版，不能交付。要交付按档位出：beiming film build ${ctx.film.relDir} --profile <档位>`);
+  else if (!ctx.final) lines.push(`下一步：这是工作版。终渲：beiming film build ${ctx.film.relDir} --final（默认直接终渲并跑机器质检；要逐步请人审片，加 --delivery-mode review）`);
+  else lines.push(`下一步：成片给用户看；用户认可后 beiming film review approve final ${ctx.film.relDir} --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"，之后才能称「已交付」`);
   if (ctx.warnings.length) lines.push(`警告 ${ctx.warnings.length} 条（--json 看全部）：${ctx.warnings.slice(0, 3).map(w => w.message).join('；')}${ctx.warnings.length > 3 ? ' …' : ''}`);
   return lines.join('\n');
 }

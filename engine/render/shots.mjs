@@ -12,7 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { isMain, runCli } from '../../tools/lib/cli.mjs';
+import { isMain, runCli } from '../../core/foundation/cli.mjs';
 import { openFilm, locateFilm, closeServer, ROOT } from './page.mjs';
 import { RenderError } from './lib/errors.mjs';
 import { renderCommand, pickOptions, positiveNumber, resolveCapture, resolveMotionBlur } from './lib/command.mjs';

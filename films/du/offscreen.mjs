@@ -1,5 +1,5 @@
-// 渡 · 离屏出片入口（对照版本，不进 npm run film 出片链）：同一个场景（scene.mjs）在 Node + Dawn 里，经 TSL 版 A 风格后期链出帧。
-// 作品模块契约见 docs/offscreen/README.md 2.1。出片：npm run offscreen -- render films/du/offscreen.mjs --out <文件.mp4> --frames 0:96 --size 1920x1080
+// 渡 · 离屏出片入口（对照版本，不进 beiming film 出片链）：同一个场景（scene.mjs）在 Node + Dawn 里，经 TSL 版 A 风格后期链出帧。
+// 作品模块契约见 docs/offscreen/README.md 2.1。出片：beiming offscreen render films/du/offscreen.mjs --out <文件.mp4> --frames 0:96 --size 1920x1080
 // 后期参数与 A 路线页面同源：film.json 的 lookPreset → engine/style 的预设（同一份 resolveLook），纸纹用画风锁定的 assets/plates/paper.png。
 // globalThis.__DU_MSAA 可改主场景多重采样（默认 4，与页面相同；逐字节对拍时用 0）。
 import { readFileSync } from 'node:fs';
@@ -7,7 +7,7 @@ import { URL, fileURLToPath } from 'node:url';
 import { buildScene } from './scene.mjs';
 import { createLook } from '../../engine/offscreen/tsl/look.js';
 import { loadPaper } from '../../engine/offscreen/paper.mjs';
-import { decodePng } from '../../tools/plates/png.mjs';
+import { decodePng } from '../../core/foundation/png.mjs';
 import { loadStyleSync, parseLookPreset, resolveLook } from '../../engine/style/index.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));

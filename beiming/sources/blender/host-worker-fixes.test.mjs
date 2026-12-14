@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
-import { bakeAssembly } from './bake.mjs';
+import { bakeAssembly } from '../../../core/backends/blender/bake.mjs';
 import { caps } from './caps.mjs';
 import { findBlender, startSource } from './host.mjs';
 

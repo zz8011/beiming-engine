@@ -18,13 +18,13 @@ const tmp = () => mkdtempSync(join(tmpdir(), 'beiming-offscreen-cli-'));
 
 // 能不能真出片：装了可选依赖且拿得到 GPU 适配器
 const probeGpu = spawnSync(process.execPath, ['--input-type=module', '-e',
-  "try { const { loadGpu } = await import('./engine/offscreen/load.mjs'); const { createHost } = await import('./engine/offscreen/host.mjs'); (await createHost({ gpu: await loadGpu(), width: 64, height: 64 })).dispose(); } catch(e) { console.error(e.message); process.exitCode=e.code?.startsWith('env.')?3:1; }"],
+  "try { const { loadGpu } = await import('./engine/offscreen/load.mjs'); const { createHost } = await import('./core/backends/webgpu/host.mjs'); (await createHost({ gpu: await loadGpu(), width: 64, height: 64 })).dispose(); } catch(e) { console.error(e.message); process.exitCode=(e.code?.startsWith('env.')||e.code?.startsWith('ENV_'))?3:1; }"],
 { cwd: ROOT, encoding: 'utf8', timeout: 60000 });
 assert.ok(probeGpu.status === 0 || probeGpu.status === 3, `GPU 探测出现非环境错误：${probeGpu.stderr}`);
 const noGpu = probeGpu.status === 3 && `离屏出片不可用：${probeGpu.stderr.trim()}`;
 // 真出片还要 FFmpeg：CI 的 windows-paths 任务不装它，这些用例在那里跳过
 const ffmpegOk = spawnSync(FFMPEG(), ['-version'], { stdio: 'ignore' }).status === 0;
-const noEncode = noGpu || (!ffmpegOk && '没有 FFmpeg（npm run setup；CI 的 windows-paths 任务不装）');
+const noEncode = noGpu || (!ffmpegOk && '没有 FFmpeg（beiming setup；CI 的 windows-paths 任务不装）');
 
 test('--help：退出 0，打印用法，不建任何文件', () => {
   const dir = tmp();
@@ -206,7 +206,7 @@ test('仓库内的符号链接指向仓库外的作品：同样拒绝', { skip: 
 });
 
 test('stills 与 probe：输出无损 PNG 静帧、核对逐帧哈希、只读探测作品契约', { skip: noGpu, timeout: 120000 }, async () => {
-  const { decodePng } = await import('../../tools/plates/png.mjs');
+  const { decodePng } = await import('../../core/foundation/png.mjs');
   const dir = tmp();
   try {
     // 1) probe 只读探测：不写任何文件，返回适配器信息与 hasTexts

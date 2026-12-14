@@ -36,18 +36,17 @@
 | `tests/<域>/…` | `<域>`（新测试优先放这里，一个工作包一个域；仓库根与 `tests/` 顶层文件属 `root`） |
 | `engine/audio/…`、`audio/…` | `audio` |
 | `engine/<其他层>/…` | `engine` |
-| `beiming/api/…` | `beiming-api`（不归入 `beiming`，只传 `--only beiming` 会漏跑） |
 | `beiming/bench/…` | `beiming-bench`（不归入 `beiming`，只传 `--only beiming` 会漏跑） |
 | `beiming/<其他目录>/…`、`lab/…`、`tools/…` 等其他目录 | 第一级目录名 |
 
-同名的 `tests/<域>/` 与源码目录里的测试合成一个域，例如 `tests/engine/` 与 `engine/form/form.test.mjs` 都属于 `engine`。`beiming/api` 与 `beiming/bench` 独立归属 `beiming-api`、`beiming-bench` 域，要连同 `beiming/` 其余测试一起跑时应传 `--only beiming,beiming-api,beiming-bench`。`eval`（`tests/eval/`）属于按需运行的域（`OPT_IN_DOMAINS`），不传 `--only eval` 时默认跳过（不列入默认 `node tools/run-tests.mjs --list` 表格，在 stderr 提示「默认不跑的域：eval」），显式传 `--only eval` 才列出或执行。旧的 npm 脚本与域的对应：test:routes → `--only ci,production,tools`，test:engine → `--only engine,lab`，test:audio → `--only audio`，test:cases → `--only tools`。旧 `npm test` 里的 routes:check、cases:check 是检查不是测试，现在在 `tools/check-all.mjs` 里。
+同名的 `tests/<域>/` 与源码目录里的测试合成一个域，例如 `tests/engine/` 与 `engine/form/form.test.mjs` 都属于 `engine`。`beiming/bench` 独立归属 `beiming-bench` 域，要连同 `beiming/` 其余测试一起跑时应传 `--only beiming,beiming-bench`。`eval`（`tests/eval/`）属于按需运行的域（`OPT_IN_DOMAINS`），不传 `--only eval` 时默认跳过（不列入默认 `node tools/run-tests.mjs --list` 表格，在 stderr 提示「默认不跑的域：eval」），显式传 `--only eval` 才列出或执行。旧的 npm 脚本与域的对应：test:routes → `--only ci,production,tools`，test:engine → `--only engine,lab`，test:audio → `--only audio`，test:cases → `--only tools`。旧 `npm test` 里的 routes:check、cases:check 是检查不是测试，现在在 `tools/check-all.mjs` 里。
 
 每个域的 Node 测试由一个 `node --test` 进程运行，Python 测试默认由一个解释器进程运行；加上 `--parallel` 时，Python 组与 Node 组分成两条流水线同时跑，且多文件 Python 组（如 `audio:python`）会自动按文件分片并发执行（默认上限 4 进程，受 `tests/<域>/suite.json` 的 `concurrency` 约束，默认限制子进程 BLAS 单线程，也可通过 `--py-workers <n>` 显式指定或传 `1` 关闭分片）。域与域之间按顺序跑。
 
 对墙钟耗时做上界断言的测试文件要进「串行名单」：Python 在模块顶层写一行 `BEIMING_TEST_SERIAL = '<原因>'`，Node 在文件顶层写一行 `export const BEIMING_TEST_SERIAL = '<原因>';`。它们不和别的测试同时跑：不论加不加 `--parallel`，所有域的并发部分（Python 分片、`node --test` 的多文件并发、两条流水线）全部结束之后，再按域依次单独跑（Python 在一个进程里，Node 用 `--test-concurrency=1`），结果照常计入所在的域，时限按整组另算一份。`run-tests.test.mjs` 的「串行名单守卫」查漏标的文件：Python 认 `assertLess` 一类与带比较号的 `assert`，Node 认 `assert` / `assert.ok` / `assert.equal` 第一个参数里的比较，都按比较方向只认上界（两侧都是同次运行里的计时量的比值不算），注释与字符串里的不算；Python 变量按函数作用域记，Node 变量与对象属性按整个文件记，从别的文件导入的计时量（例如 `tests/ci/helpers.mjs` 的 `runNode` 交回的 `ms`）认不出来，靠评审。比起进串行名单，更好的是改成与机器快慢无关的判法：同一次运行里先量一个对照再断言比例，或者用事件、握手确认后台动作已经结束再断言。
 
 - **Python 模块名**：所在目录有 `__init__.py` 时，按相对仓库根的点分名导入，例如 `engine/audio/test_audio.py` 导入为 `engine.audio.test_audio`，包内的绝对导入照常可用。不是包时，把文件所在目录加进 `sys.path`，用文件名导入。
-- **Python 解释器**：`--python` 优先，其余复用 `tools/env/lib/python.mjs` 的查找顺序：依次为 `BEIMING_PYTHON`、`BEIMING_PY`、`PYTHON`、仓库 `.venv`、`python3`、`python`、`py -3.12`、`py -3`。显式指定（`--python`、`BEIMING_PYTHON`、`BEIMING_PY`、`PYTHON`）或仓库 `.venv` 不可用时直接报错，不静默回退。
+- **Python 解释器**：`--python` 优先，其余复用 `core/foundation/python.mjs` 的查找顺序：依次为 `BEIMING_PYTHON`、`BEIMING_PY`、`PYTHON`、仓库 `.venv`、`python3`、`python`、`py -3.12`、`py -3`。显式指定（`--python`、`BEIMING_PYTHON`、`BEIMING_PY`、`PYTHON`）或仓库 `.venv` 不可用时直接报错，不静默回退。
 - **域的运行要求**：可以在 `tests/<域>/suite.json` 里声明，对整个域生效：
 
   ```json
@@ -55,7 +54,7 @@
   ```
 
   缺少某项能力时，整域跳过并写明原因。能力有 `python`、`python:<模块>`、`browser`（playwright-core 锁定版本的 headless shell）、`ffmpeg`、`sh`、`gpu`、`network`；其中 `gpu` 与 `network` 不自动探测，要设 `BEIMING_TEST_GPU=1` 或 `BEIMING_TEST_NETWORK=1` 才算具备。`--require <能力,…>` 把能力变成前置条件，缺了直接退出码 3，CI 的渲染 job 用它，保证该跑的测试没有因为缺浏览器而被悄悄跳过。
-- **缺依赖不算代码坏了**：测试因为缺 `package.json` 或 `requirements.txt` / `requirements.in` / `requirements.lock` 里声明过的依赖而导入失败，整组标为「缺依赖」，退出码 3，并给出安装命令（`npm ci`；Python 侧运行 `npm run setup` 或 `pip install -r requirements.txt`，按锁文件安装可用 `pip install --require-hashes -r requirements.lock`，也可以用 `BEIMING_PYTHON` / `BEIMING_PY` 指向装好依赖的解释器）。没声明过的模块找不到，仍然按测试失败处理。
+- **缺依赖不算代码坏了**：测试因为缺 `package.json` 或 `requirements.txt` / `requirements.in` / `requirements.lock` 里声明过的依赖而导入失败，整组标为「缺依赖」，退出码 3，并给出安装命令（`npm ci`；Python 侧运行 `beiming setup` 或 `pip install -r requirements.txt`，按锁文件安装可用 `pip install --require-hashes -r requirements.lock`，也可以用 `BEIMING_PYTHON` / `BEIMING_PY` 指向装好依赖的解释器）。没声明过的模块找不到，仍然按测试失败处理。
 - **会开浏览器的测试**要自己判断浏览器在不在，不在就 `t.skip(原因)`；用完关掉浏览器、服务器和子进程。测试结束后进程组里还有残留进程，`run-tests` 会强制结束它们并写进 warnings。
 
 ## CI 的 job，以及在本机怎么复现
@@ -247,17 +246,9 @@ smoke-render 在 SwiftShader 下的平台键是 `linux-swiftshader`（本机用 
 
 ## 发布
 
-1. 先跑 `node tests/ci/changelog.mjs collect`，把 `changelog.d/` 的片段并进 CHANGELOG.md 的 `[Unreleased]`（`--dry-run` 先预览）。再把 `[Unreleased]` 的条目移到新的 `## [X.Y.Z] - YYYY-MM-DD` 下，文末补上比较链接。同时把 `package.json` 的 version 改成 `X.Y.Z`（注册文件由集成负责人改）。合入 main。
-2. 在 main 的这个提交上打标签并推送：`git tag vX.Y.Z && git push origin vX.Y.Z`。
-3. `release.yml` 依次运行：
-   - 核对标签是不是语义化版本、在不在 main 上、是否与 package.json 一致、CHANGELOG 有没有对应段落；
-   - 跑整套 CI，静帧按 1920x1040 出；
-   - 建草稿 Release：正文取自 CHANGELOG 的对应段落，有 `docs/rights/RELEASE-FOOTER.md` 时把它附在末尾作署名区块；附件是接触印与静帧压缩包。
-4. 维护者在 Releases 页核对说明与附件后，点「发布」。发布是公开、不可撤回的动作，流水线不会自动完成。
+发版只能在 Actions 里手动触发 `release.yml`（默认只演练），它先复用 `ci.yml` 跑整套 CI，再升版本号、并入更新日志（`node tests/ci/changelog.mjs collect` 后 `cut <版本>`）、打包、打包冒烟，最后（不是演练时）推送发版提交、发到 npm、打标签、建 Release。按钮怎么点、出错怎么收场见 [docs/RELEASING.md](../../docs/RELEASING.md)。
 
 `node tests/ci/changelog.mjs notes vX.Y.Z --package package.json` 可以在本机预览说明，并检查版本号是否对得上；`notes --unreleased` 预览还没发布的部分（含片段）。
-
-v1.0 标签停在首个提交，GitHub 上的 Latest 仍指向它。要替换，在当前 main 打新版本标签，并发布对应的 Release。这一步是公开动作，需要维护者确认后执行。
 
 ## lint（只报告）
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 北冥引擎 · 原生渲染入口（北冥原生 · BNE，仓内 packages/raea 原生运行时）：任何 route = "b" 的作品目录都用它
-// 预检、出草图帧和出片。命令约定（参数、--help、--json 信封、退出码）用 tools/lib/cli.mjs，见 docs/CLI.md。
+// 预检、出草图帧和出片。命令约定（参数、--help、--json 信封、退出码）用 core/foundation/cli.mjs，见 docs/CLI.md。
 //   node engine/render/native.mjs <作品目录> [--check-only | --at 0,36,71 | --frame N] [选项]，--help 看全部选项
 //
 // 步骤（任一步失败立即停止，按附录 C1 的退出码退出，运行目录里留下 run.json 与日志）
@@ -16,26 +16,26 @@
 //   4 母版     原生视频轨逐位复制 + 混音 PCM 按 BS.1770 实测线性增益编 AAC 48 kHz → master.mp4（母版不二次有损）；
 //   5 网页版   由母版编码 H.264 High / yuv420p / BT.709 有限范围（四个色彩标签写全）+ AAC 48 kHz → web.mp4（交付档位见
 //              engine/native/delivery.mjs，默认 D07 的 web-1080p24）；两份成片都对最终 AAC 复测响度与真峰值，超了自动减增益重编。
-//              含 AI 生成画面时 mp4 写隐式标识（tools/compliance/lib/aigc.mjs 的 ffmpegMetadataArgs，GB 45438 文件元数据写法）。
+//              含 AI 生成画面时 mp4 写隐式标识（core/foundation/aigc.mjs 的 ffmpegMetadataArgs，GB 45438 文件元数据写法）。
 //   6 证据     ffprobe 完整解码核对帧数 / 尺寸 / 帧率 / 时长 / 音轨 / 色彩标签；framemd5 逐帧哈希；联系表 contact.jpg；player.html；
 //              运行时自带的成片检查（floor：字幕裁切、安全区、对比度、冻帧、响度；P0 / P1 → exit 4）。
 //   7 QA 门    仓库的机器 QA（node tools/qa/cli.mjs report，规格 / 色彩 / 响度 / 画面 / 声画 / 底板）→ <运行目录>/qa/report.json；
 //              通过才把 run.json 的 status 与 technicalAcceptance 记为 passed，硬门不通过 exit 4。--skip-qa 时 status 记 rendered
-//              （渲染器只记实测事实），由编排器或 npm run qa 判定。技术检查通过 ≠ 画面通过：仍要看片。
+//              （渲染器只记实测事实），由编排器或 beiming qa 判定。技术检查通过 ≠ 画面通过：仍要看片。
 // 产物：<作品>/out/<run-id>/{master.mp4, web.mp4, run.json, check.json, qa/, render.json, render.log, framemd5.txt, contact.jpg, player.html}
 //       run-id = YYYYMMDD-HHMMSS-<短提交>[-dirty]；<作品>/out/latest 是写着最近一次成功 run-id 的指针文件。草图帧在 <run>/stills/f<帧号>.png。
-//       编排器（npm run film）用 --run-dir <目录> 指定运行目录、--json 读信封里的 outputs 与 runJson。运行目录建好之后的失败
+//       编排器（beiming film）用 --run-dir <目录> 指定运行目录、--json 读信封里的 outputs 与 runJson。运行目录建好之后的失败
 //       （QA 门不通过、成片检查 P0 / P1、编码失败、中断）信封里照样有 runJson 与已经产出的文件（含 render.log），按 kind 取用。
 // 环境变量：RAEA_BIN（必需）、FFMPEG、FFPROBE、WGPU_BACKEND（Windows 默认 vulkan）、COMFY_URL、BEIMING_RAEA_AUDIO_MUTE（默认 1）、BEIMING_RAEA_GOAL_RENDER（默认 0）。超时用 --timeout（秒）。
 import { mkdir, readFile, rename, rm, writeFile, readdir } from 'node:fs/promises';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { cpus, release, totalmem } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CliError, EXIT, bind, cleanupAll, exitWith, fail, getWarnings, log, onCleanup, offCleanup, runQuick, sha256File, spawnStream, warn } from '../native/cli.mjs';
-import { defineCommand, isMain, OUTPUTS_MANIFEST_ENV, runCli } from '../../tools/lib/cli.mjs';
-import { ffmpegBins } from '../../tools/env/lib/ffmpeg.mjs';
-import { preflight } from '../../tools/env/preflight.mjs';
+import { defineCommand, isMain, OUTPUTS_MANIFEST_ENV, runCli } from '../../core/foundation/cli.mjs';
+import { ffmpegBins } from '../../core/foundation/config.mjs';
+import { parseVersion as parseFfmpegVersion } from '../../core/foundation/ffmpeg.mjs';
 import { declaredAssets, hashAsset, readFilmSpec, referencedAssets, sourceFiles } from '../native/film.mjs';
 import { cleanGitEnv, resolveRuntime, runtimeExecEnv } from '../native/runtime.mjs';
 import { SPEC_KINDS, specHash } from '../native/prepare.mjs';
@@ -80,22 +80,39 @@ function usageEnvelopeFields(u) {
   return { costGap: typeof u?.unmetered === 'string' && u.unmetered ? u.unmetered : 'usage-not-final' };
 }
 
+// FFmpeg 最低主版本统一以 tools/env/spec.json 的 ffmpeg.minMajor 为唯一来源（决定 D09），不另写常量副本。
+function minFfmpegMajor() {
+  const spec = JSON.parse(readFileSync(join(ROOT, 'tools/env/spec.json'), 'utf8'));
+  const major = spec?.ffmpeg?.minMajor;
+  if (!Number.isInteger(major) || major < 1) {
+    throw fail(EXIT.CONTRACT, 'env-spec', `tools/env/spec.json 缺少合法的 ffmpeg.minMajor（收到 ${String(major)}）`, '检查 tools/env/spec.json 的 ffmpeg 段');
+  }
+  return major;
+}
+
 // ───────── 预检 ─────────
-// FFmpeg 先过环境包的快速预检（与 npm run env:doctor 同一套判据：版本 ≥ 7、带 libx264、ffprobe 可用，修复命令也一样），
-// 再查这条出片链要的组件（aac、ebur128、colorspace）。原生运行时的版本与哈希按 engine/native/runtime.lock.json 核对（更严：哈希不符即 exit 3）。
+// FFmpeg 按决定 D09 与 beiming doctor 同一套判据校验版本 ≥ spec.ffmpeg.minMajor、带 libx264 / aac / ebur128 / colorspace 与 ffprobe ≥ spec.ffmpeg.minMajor。
+// 原生运行时的版本与哈希按 engine/native/runtime.lock.json 核对（更严：哈希不符即 exit 3）。
 async function ffmpegInfo() {
-  const pf = await preflight(['ffmpeg']);
-  if (!pf.ok) throw fail(EXIT.ENV, 'ffmpeg', `FFmpeg 不合格：${pf.failed.map(c => c.found).join('；')}`, pf.failed[0].fix || '装 FFmpeg ≥ 7（决定 D09），或用 FFMPEG / FFPROBE 指定完整路径；npm run env:doctor 会列出修法');
+  const minMajor = minFfmpegMajor();
   const { ffmpeg, ffprobe } = BIN();
   const ver = runQuick(ffmpeg, ['-hide_banner', '-version'], { label: 'FFmpeg', timeoutMs: 15000 });
-  if (ver.status !== 0) throw fail(EXIT.ENV, 'ffmpeg', `FFmpeg 不能运行：${ver.stderr.trim().slice(0, 200)}`, '装 FFmpeg ≥ 7，或用 FFMPEG 指定完整路径（npm run env:doctor 会列出修法）');
+  if (ver.status !== 0) throw fail(EXIT.ENV, 'ffmpeg', `FFmpeg 不能运行：${ver.stderr.trim().slice(0, 200)}`, `装 FFmpeg ≥ ${minMajor}，或用 FFMPEG 指定完整路径（beiming doctor 会列出修法）`);
+  const verInfo = parseFfmpegVersion(ver.stdout);
+  if (verInfo.major === null || verInfo.major < minMajor) {
+    throw fail(EXIT.ENV, 'ffmpeg', `FFmpeg 版本不合格（${verInfo.version ?? '未知'}，主版本 ${verInfo.major ?? '未知'}，要求 >= ${minMajor}）`, `装 FFmpeg ≥ ${minMajor}（决定 D09），或用 FFMPEG / FFPROBE 指定完整路径；beiming doctor 会列出修法`);
+  }
   const line = (/ffmpeg version \S+/.exec(ver.stdout) || [ver.stdout.split('\n')[0].trim()])[0];
   const enc = runQuick(ffmpeg, ['-hide_banner', '-encoders'], { label: 'FFmpeg', timeoutMs: 15000 }).stdout;
   const fil = runQuick(ffmpeg, ['-hide_banner', '-filters'], { label: 'FFmpeg', timeoutMs: 15000 }).stdout;
   const missing = [[/\blibx264\b/, enc, 'libx264'], [/\baac\b/, enc, 'aac'], [/\bebur128\b/, fil, 'ebur128'], [/\bcolorspace\b/, fil, 'colorspace']].filter(([re, s]) => !re.test(s)).map(x => x[2]);
-  if (missing.length) throw fail(EXIT.ENV, 'ffmpeg-build', `这个 FFmpeg 缺 ${missing.join('、')}`, '换一个带 libx264 的完整构建（决定 D09：FFmpeg ≥ 7）；npm run env:doctor 会列出修法');
+  if (missing.length) throw fail(EXIT.ENV, 'ffmpeg-build', `这个 FFmpeg 缺 ${missing.join('、')}`, `换一个带 libx264 的完整构建（决定 D09：FFmpeg ≥ ${minMajor}）；beiming doctor 会列出修法`);
   const pv = runQuick(ffprobe, ['-hide_banner', '-version'], { label: 'ffprobe', timeoutMs: 15000 });
   if (pv.status !== 0) throw fail(EXIT.ENV, 'ffprobe', 'ffprobe 不能运行', '与 FFmpeg 同一套安装；或用 FFPROBE 指定完整路径');
+  const pvInfo = parseFfmpegVersion(pv.stdout);
+  if (pvInfo.major === null || pvInfo.major < minMajor) {
+    throw fail(EXIT.ENV, 'ffprobe', `ffprobe 版本不合格（${pvInfo.version ?? '未知'}，要求 >= ${minMajor}）`, `与 FFmpeg ≥ ${minMajor} 同一套安装；或用 FFPROBE 指定完整路径`);
+  }
   return { ffmpeg: line };
 }
 
@@ -348,7 +365,7 @@ export const command = defineCommand({
     profile: { type: 'string', arg: '<档位>', choices: Object.keys(D.PROFILES), describe: '交付档位（覆盖 film.json）' },
     'no-web': { type: 'boolean', describe: '只出母版，不出网页版' },
     'skip-check': { type: 'boolean', describe: '不跑运行时自带的成片检查（run.json 记 not-run）' },
-    'skip-qa': { type: 'boolean', describe: '不跑机器 QA 门：run.json 的 status 记 rendered，交给编排器或 npm run qa 判定' },
+    'skip-qa': { type: 'boolean', describe: '不跑机器 QA 门：run.json 的 status 记 rendered，交给编排器或 beiming qa 判定' },
     lint: { type: 'boolean', describe: '渲染前跑 raea scene lint（只记录，不判失败）' },
     'require-idle-check': { type: 'boolean', describe: '查不到 ComfyUI 队列时也拒绝渲染（exit 5）' },
     'max-gpu-util': { type: 'number', arg: '<0-100>', min: 0, describe: 'GPU 守卫的 NVIDIA 占用率上限（%，默认取 BEIMING_GPU_BUSY_UTIL 或 10）' },

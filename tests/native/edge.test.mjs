@@ -1,6 +1,6 @@
 // B 路线底板边缘策略（engine/native/edge.mjs）：参数校验、表达式结构；本机有 FFmpeg 时实际烘一张小图，
 // 核对截断边的 alpha 被削弱、对边与 RGB 不变（直通 alpha、透明区填色的约定不被破坏）；
-// 例片云堤烘圆形收边后，用 QA 门（tools/qa/lib/plate-edges.mjs）的找边检测核对不再有直线淡出（QA-B-001 的回归）。
+// 例片云堤烘圆形收边后，用 QA 门（engine/render/lib/plate-edges.mjs）的找边检测核对不再有直线淡出（QA-B-001 的回归）。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -58,7 +58,7 @@ test('round：圆形收边让淡出起点沿边按抛物线往里收；round = 0
 });
 
 test('例片的云堤（QA-B-001）：烘过圆形收边后，QA 门的找边检测不再报直线淡出', { skip: !hasFFmpeg && '本机没有 FFmpeg' }, async () => {
-  const { analyzePlate } = await import('../../tools/qa/lib/plate-edges.mjs');
+  const { analyzePlate } = await import('../../engine/render/lib/plate-edges.mjs');
   const film = JSON.parse(readFileSync(new URL('../../examples/raea/film.json', import.meta.url), 'utf8'));
   const im = film.native.images.find(i => i.to === 'clouds_back.png');
   assert.ok(im.edge?.round >= 0.5 && im.edge.left >= 0.15 && im.edge.right >= 0.15, '云堤两端要烘圆形收边');

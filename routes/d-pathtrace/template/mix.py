@@ -47,11 +47,11 @@ def load_film(film_dir):
 def build(film_dir):
     try:
         import numpy as np
-        from engine.audio.dsp import SR, N, T, fade, place, make_ir, reverb, rng, pink, white, bp, lp, hp, smoothstep
+        from engine.audio.dsp import SR, N, T, fade, place, make_ir, reverb, rng, pink, white, bp, lp, smoothstep
         from engine.audio.mixing import loudness_to, match_level
         from engine.audio.resolve_sfx import load_template_cue
     except ImportError as e:
-        die(3, f'缺 Python 依赖：{e}', '在仓库根目录运行 npm run setup，再用 node tools/env/py.mjs 启动')
+        die(3, f'缺 Python 依赖：{e}', '在仓库根目录运行 beiming setup，再用 node tools/env/py.mjs 启动')
 
     film, fps, nf, ev, cuts = load_film(film_dir)
     for k, got, want in (('BEIMING_FPS', os.environ.get('BEIMING_FPS'), fps), ('BEIMING_FRAMES', os.environ.get('BEIMING_FRAMES'), nf)):

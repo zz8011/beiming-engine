@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as observe from '../index.mjs';
 import { clipHighlightRatio, noiseResidual, aliasEdge, colorPaletteDe00, shapeIou,
   ENERGY_METRICS, runEnergyMetric } from './index.mjs';
-import { deltaE00 } from './perceptual.mjs';
+import { deltaE00 } from '../../../core/verify/perceptual.mjs';
 // 有超大 maxShift 的耗时上界（< 5 秒）：不和别的测试同时跑，在所有并发测试之后单独跑（tools/run-tests.mjs 的串行阶段）
 export const BEIMING_TEST_SERIAL = '超大 maxShift 的耗时上界（< 5 秒）';
 
@@ -311,12 +311,13 @@ test('clip.highlight-ratio 与 color.palette-de00：外部掩码、稀疏数组�
   }
 
   // 稀疏数组的空洞不能混过校验。
+  const sparse = (arr, hole) => { delete arr[hole]; return arr; };
   const red = [[200, 40, 40]];
-  for (const [a, b] of [[[{ lab: [50, , 0] }], red], [[[1, , 3]], red], [[{ rgb: [, 2, 3] }], red], [[, [1, 2, 3]], red], [red, [{ lab: [50, 0, '0'] }]]]) {
+  for (const [a, b] of [[[{ lab: sparse([50, 0, 0], 1) }], red], [[sparse([1, 2, 3], 1)], red], [[{ rgb: sparse([1, 2, 3], 0) }], red], [sparse([null, [1, 2, 3]], 0), red], [red, [{ lab: [50, 0, '0'] }]]]) {
     assert.throws(() => colorPaletteDe00(a, b), badArgument);
   }
-  assert.throws(() => noiseResidual([frame, , frame]), badArgument);
-  assert.throws(() => shapeIou(frame, frame, { background: [0, , 0] }), badArgument);
+  assert.throws(() => noiseResidual(sparse([frame, frame, frame], 1)), badArgument);
+  assert.throws(() => shapeIou(frame, frame, { background: sparse([0, 0, 0], 1) }), badArgument);
   // share 只看比例：1e307、1e308 和 1 读数相同，不溢出。
   const pair = share => [{ rgb: [20, 200, 60], share }, { rgb: [40, 90, 200], share }];
   const unit = colorPaletteDe00(pair(1), red);
@@ -386,7 +387,7 @@ test('color.palette-de00：任何有限 Lab 都读出有限非负数，常规范
   const whole = colorPaletteDe00(all, all.slice(0, 8));
   for (const v of [whole.value, whole.meanDe00, whole.weightedDe00, whole.reverse.weightedDe00]) assert.ok(Number.isFinite(v) && v >= 0, `整板读出 ${v}`);
 
-  // 常规范围：与 tools/eval/lib/metrics.mjs 的 deltaE00 对到 1e-9（含无彩色、色相跨 0° 与 180° 对角）。
+  // 常规范围：与 core/verify/perceptual.mjs 的 deltaE00 对到 1e-9（含无彩色、色相跨 0° 与 180° 对角）。
   const next = uniform(2000), grid = [[50, 0, 0], [60, 0, 0], [50, -0, 0], [50, 30, 0], [50, -30, 0], [50, 0, 30], [50, 0, -30], [50, 30, -1e-9], [50, 30, 1e-9],
     [50, 2.5, 0], [50, -2.5, 0], [0, 0, 0], [100, 0, 0], ...Array.from({ length: 40 }, () => [100 * next(), 256 * next() - 128, 256 * next() - 128])];
   let worst = 0;

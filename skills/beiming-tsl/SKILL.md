@@ -3,7 +3,7 @@ name: beiming-tsl
 description: 在北冥仓库里改 Three.js TSL / WebGPU 离屏渲染管线（engine/offscreen/tsl/）或为它调参、加 pass、扩展节点时用它：墨线、Kuwahara 笔触、三档卡通、纸纹颗粒、雾、bloom、调色、底板合成、ID 通道、分层风格化与调试视图的模块路由、参数表与确定性/风格基线约束。做整部片先走 beiming-film；纯 Canvas 2D 页面、音频、普通脚本、Shadertoy/GLSL 片段不触发本 skill。
 metadata:
   internal: false
-  packageVersion: "1.0.0"
+  packageVersion: "1.0.1"
   contractVersion: "contract/4.0"
   capabilitiesFormat: "capabilities/1.0"
 ---
@@ -36,7 +36,7 @@ metadata:
 - **组合顺序是画风**：`look.js` 的 ①场景 → ②墨线 → ③雾/bloom/调色 → ④Kuwahara/纸纹/暗角/颗粒 顺序与各模块常数与页面渲染器（`engine/look/`）逐项对应；改了要过金标准与风格基线审批（POLICY 第 6 节），agent 不得自批。
 - **色彩空间纪律**：场景与 grade 在线性 HDR，Kuwahara 与合成在 sRGB 数值空间；输出目标是 sRGB 且管线 `outputColorTransform = false`——自己加 pass 时别再叠一次 sRGB。
 - **不支持就抛错**：BatchedMesh、多材质数组、GLSL-only 钩子等会抛 `unsupported.*`，不静默画错；遇到先改用法，不要绕。
-- **性能**：全屏 pass 想快就学 `ink.js` / `kuwahara.js` 的做法（编译期常量表、块归约早退、按 KR 变体缓存）；`npm run offscreen -- profile <作品.mjs> --frames 0,48,96` 看每段 GPU 占比。
+- **性能**：全屏 pass 想快就学 `ink.js` / `kuwahara.js` 的做法（编译期常量表、块归约早退、按 KR 变体缓存）；`beiming offscreen profile <作品.mjs> --frames 0,48,96` 看每段 GPU 占比。
 
 ## 维护
 

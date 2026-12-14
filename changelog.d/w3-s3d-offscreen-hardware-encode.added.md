@@ -1,1 +1,0 @@
-- 离屏出片的 `--mode fast` 支持 Linux VAAPI 和 macOS VideoToolbox。自动模式按平台试编并在硬件不可用时退回 Pro，显式指定 `--encoder vaapi` 或 `--encoder videotoolbox` 时保留 FFmpeg 的错误信息。两种编码器均写入有限范围 BT.709 标记，并支持同编码器分片拼接。

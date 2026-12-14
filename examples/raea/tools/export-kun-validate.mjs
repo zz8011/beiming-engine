@@ -3,10 +3,10 @@
 //   node examples/raea/tools/export-kun-validate.mjs examples/raea/media/kun.glb
 //   node examples/raea/tools/export-kun-validate.mjs examples/raea/media/ferry.glb --static
 // 退出码：0 通过 · 2 用法（没给文件、文件不存在）· 4 不通过。经符号链接、/tmp 别名、Windows 目录联接调用也照常执行
-// （tools/lib/cli.mjs 的 isMain 比较真实路径，审查 R06）。
+// （core/foundation/cli.mjs 的 isMain 比较真实路径，审查 R06）。
 import { EXIT, bind, exitWith, fail, log } from '../../../engine/native/cli.mjs';
 import { validateGLB as validate } from '../../../engine/native/bridge/validate.mjs';
-import { defineCommand, isMain, runCli } from '../../../tools/lib/cli.mjs';
+import { defineCommand, isMain, runCli } from '../../../core/foundation/cli.mjs';
 
 export const KUN_EXPECT = {
   animated: true, clip: 'Swim', duration: 10, skinnedMin: 2,

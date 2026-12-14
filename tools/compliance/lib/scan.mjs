@@ -21,10 +21,10 @@ import { findDerived, isCode, provenanceHeaderProblems, PROVENANCE_TAG } from '.
 import { reuseReport } from './reuse.mjs';
 import { loadAllowlist, applyAllowlist } from './allowlist.mjs';
 import { rightsReport } from './rights.mjs';
-import { docClaims, platesProvenance } from './aigc.mjs';
+import { docClaims, platesProvenance } from '../../../core/foundation/aigc.mjs';
 import { publicCardLeakCodes } from './card-private.mjs';
 import { UsageError, EnvError } from './cli.mjs';
-import { tryParseFilmDocument } from '../../lib/film-json.mjs';
+import { tryParseFilmDocument } from '../../../core/foundation/film-json.mjs';
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 export const DEFAULT_ALLOWLIST = 'tools/compliance/allowlist.json';

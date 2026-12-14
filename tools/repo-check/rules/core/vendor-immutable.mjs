@@ -50,7 +50,7 @@ export default {
       const dirRel = `cases/${repo.path}`;
       if (!ctx.isDir(dirRel)) { out.push({ level: 'error', file: dirRel, message: `快照 ${repo.name} 的目录不存在`, hint: '恢复快照（git checkout -- 该目录）' }); continue; }
       if (fs.existsSync(path.join(ctx.abs(dirRel), 'films'))) {
-        out.push({ level: 'error', file: `${dirRel}/films`, message: `快照 ${repo.name} 里出现了 films/：作品被放进了第三方快照`, hint: '把作品移到仓库根的 films/<名字>/（npm run new -- <a|b|c> <名字>），再删掉这个目录', excerpt: 'films' });
+        out.push({ level: 'error', file: `${dirRel}/films`, message: `快照 ${repo.name} 里出现了 films/：作品被放进了第三方快照`, hint: '把作品移到仓库根的 films/<名字>/（beiming new <a|b|c> <名字>），再删掉这个目录', excerpt: 'films' });
       }
       const expected = new Map((repo.files || []).map(f => [f.path, f.size]));
       const actual = listFiles(ctx.abs(dirRel));

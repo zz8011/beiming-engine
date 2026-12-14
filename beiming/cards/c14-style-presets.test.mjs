@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loadCardLibrary } from '../api/runtime.mjs';
+import { loadCardLibrary } from './library-snapshot.mjs';
 import { createCardRegistry, validateCard } from './index.mjs';
 const names = ['wide', 'actor', 'hero', 'hero-sunrise'];
 const library = loadCardLibrary();

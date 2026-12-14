@@ -2,27 +2,27 @@
 
 > 一条 Node 命令依据作品描述 `film.json` 出片：四条路线、三个平台同一套参数、同一套退出码与运行记录。新作品一律用它出片；
 > 《北冥》10 秒样片的 `npm run beiming:build`（`sh build.sh` 是它的兼容壳）也只是它的一层包装。
-> 入口：`npm run film -- <子命令>`，等价 `node tools/film/cli.mjs <子命令>`。参数、`--help`、`--json` 与退出码遵守 [docs/CLI.md](../../docs/CLI.md)（实现是 `tools/lib/cli.mjs`）。
+> 入口：`beiming film <子命令>`，等价 `node tools/film/cli.mjs <子命令>`。参数、`--help`、`--json` 与退出码遵守 [docs/CLI.md](../../docs/CLI.md)（实现是 `core/foundation/cli.mjs`）。
 
 ## 1. 做一部片的顺序
 
 默认 `--delivery-mode automatic`：`build --final` 无需用户原话，机器 QA 仍必须通过。显式加 `--delivery-mode review` 启用 look → animatic → final 三道人工闸；该模式每道闸都要用户看过、按原话记录；**agent 不得自己批准，也不得替用户写原话**。
 
 ```sh
-npm run new -- c my-film --title 晨渡                 # 1 新建（也可 npm run film -- new c my-film --title 晨渡）
-npm run film -- check films/my-film                   # 2 只读检查：作品描述、页面契约 / 原生预检、档位与镜头表
-npm run film -- stills films/my-film                  # 3 风格关键帧 + 联系表 → 给用户看
-npm run film -- review approve look films/my-film --quote "<用户原话>" --source "<会话 / 日期 / 第几条>" --reviewer "<审阅人>"
-npm run film -- animatic films/my-film                # 4 半分辨率动态预演（时长、切点同正片）→ 给用户看
-npm run film -- review approve animatic films/my-film --quote "…" --source "…" --reviewer "…"
-npm run film -- build films/my-film --final           # 5 自动终渲 + 机器 QA；需要人工前置审阅时加 --delivery-mode review
-npm run film -- review approve final films/my-film --quote "…" --source "…" --reviewer "…"   # 之后 run.json 才是 accepted
-npm run film -- status films/my-film                  # 任何时候：闸门、最近运行、下一步
+beiming new c my-film --title 晨渡                 # 1 新建（也可 beiming film new c my-film --title 晨渡）
+beiming film check films/my-film                      # 2 只读检查：作品描述、页面契约 / 原生预检、档位与镜头表
+beiming film stills films/my-film                     # 3 风格关键帧 + 联系表 → 给用户看
+beiming film review approve look films/my-film --quote "<用户原话>" --source "<会话 / 日期 / 第几条>" --reviewer "<审阅人>"
+beiming film animatic films/my-film                   # 4 半分辨率动态预演（时长、切点同正片）→ 给用户看
+beiming film review approve animatic films/my-film --quote "…" --source "…" --reviewer "…"
+beiming film build films/my-film --final              # 5 自动终渲 + 机器 QA；需要人工前置审阅时加 --delivery-mode review
+beiming film review approve final films/my-film --quote "…" --source "…" --reviewer "…"      # 之后 run.json 才是 accepted
+beiming film status films/my-film                     # 任何时候：闸门、最近运行、下一步
 ```
 
 - A 路线模版（film.json 写了 `fonts` 与 `texts`）只用本片的字体子集：新建后、以及改了 `texts` / `fonts` 之后先跑 `node tools/fonts/subset.mjs films/my-film`（要 Python fontTools 与字体缓存，见 routes/a-webgl/template/README.md）。没生成或过期时 `check` 的 fonts 一项不过，`build` / `stills` / `animatic` / `render` 在开运行目录之前退出码 4 并给出这条命令（与 `subset.mjs --check` 同一段代码，只核对、不代跑）。
 - 工作版（不加 `--final`）随时可出，不查闸门；人工审阅模式的终渲（加 `--delivery-mode review`）没有 look、animatic 的用户认可或**带用户原话的**豁免时退出码 4，一帧不渲、不建运行目录。
-- 用户明确说不用看时记豁免：`npm run film -- review waive look,animatic films/my-film --reason "<理由>" --quote "<用户原话>" --source "<出处>"`；也可以出片时一并记（`build … --waive look,animatic --reason … --quote … --source …`）。**没有 `--quote/--source` 的豁免只记一条内部说明（comment），不放行终渲**——自检（如 G1）用它出工作版。final 闸不能豁免。
+- 用户明确说不用看时记豁免：`beiming film review waive look,animatic films/my-film --reason "<理由>" --quote "<用户原话>" --source "<出处>"`；也可以出片时一并记（`build … --waive look,animatic --reason … --quote … --source …`）。**没有 `--quote/--source` 的豁免只记一条内部说明（comment），不放行终渲**——自检（如 G1）用它出工作版。final 闸不能豁免。
 - agent 自己的审片结论用 `review note`（记为 comment），留证据、不放行任何闸。
 - 「已交付 / 用户已认可」只能在最近一次终渲的 run.json 是 `accepted` 时说；`status` 会如实分三件事写：已输出 / 技术检查 / 人工认可。
 
@@ -45,7 +45,7 @@ npm run film -- status films/my-film                  # 任何时候：闸门、
 | `job-status <作品> [任务号] [--events] [--cursor N] [--wait] [--timeout 秒]` | 省略任务号列出任务。指定任务号可查看状态，`--events` 从已读条数开始取一页，并返回 `nextCursor`。`--wait` 把事件逐行写入 stderr，完成退出 0，失败或失联退出 1，取消退出 130，等待超时退出 124 | 只读 `out/jobs/` |
 | `job-cancel <作品> <任务号>` | 请求协作式取消并立即返回。`requested` 表示是否发出请求，可用 `job-status --wait` 等到任务结束 | 活动任务的 `out/jobs/<任务号>/cancel.json` |
 
-后台任务的记录在 `<作品>/out/jobs/<任务号>/`（`job.json` 任务说明、`state.json` 状态、`events.ndjson` 事件、`checkpoint.json` 续跑进度），同一部作品同一时刻只跑一个。agent 可以经 `node tools/mcp/server.mjs`（标准输入输出上的 MCP，工作目录就是允许访问的范围）调用 `job-status` 与 `job-cancel`。任务结束（成功、失败、取消都算）时，它起的子进程会被一并结束，之后才放开作品的任务锁；有没能结束的，进程号记在 `state.json` 的 `orphans` 里，它们还在时不让续跑。任务要起进程，用 `tools/film/lib/proc.mjs` 的 `exec`，或者不带 `detached` 的 `spawn`：自己另立进程组、领头进程又先退出的子进程找不到；Windows 上只清得到经 `exec` 起的。任务目录里的文件和 `out/jobs/` 下的两个锁文件只认「只有这一个名字」的普通文件：符号链接、别处文件的另一个名字（硬链接）、管道，一律拒绝读写。工作进程开工时先进入任务目录、核对它确实在作品目录里，之后只按相对名字读写：任务跑着时把任务目录或它上面哪一级换成指向别处的链接，状态和续跑进度也写不到作品之外。所以任务函数执行期间，进程的当前目录是任务目录——任务里的相对路径、它起的子进程的默认目录都落在这里，要读写别处请用绝对路径；Windows 上任务跑着时这个目录不能改名或删除。任务失联但进程还在时，续跑前会拿进程号和启动时刻去核对它是不是当初的工作进程：对得上才结束它再接手；对不上或查不到（Windows 上查不到）就不动它、也不接管，按提示人工确认后再续跑。别的机器上跑的任务只看心跳；别的机器还握着没过期的任务锁（五分钟内动过）时，续跑直接报「正忙」，不改状态、不删取消标记。
+后台任务的记录在 `<作品>/out/jobs/<任务号>/`（`job.json` 任务说明、`state.json` 状态、`events.ndjson` 事件、`checkpoint.json` 续跑进度），同一部作品同一时刻只跑一个。agent 用 `beiming film job-status|job-cancel` 查看和取消。任务结束（成功、失败、取消都算）时，它起的子进程会被一并结束，之后才放开作品的任务锁；有没能结束的，进程号记在 `state.json` 的 `orphans` 里，它们还在时不让续跑。任务要起进程，用 `tools/film/lib/proc.mjs` 的 `exec`，或者不带 `detached` 的 `spawn`：自己另立进程组、领头进程又先退出的子进程找不到；Windows 上只清得到经 `exec` 起的。任务目录里的文件和 `out/jobs/` 下的两个锁文件只认「只有这一个名字」的普通文件：符号链接、别处文件的另一个名字（硬链接）、管道，一律拒绝读写。工作进程开工时先进入任务目录、核对它确实在作品目录里，之后只按相对名字读写：任务跑着时把任务目录或它上面哪一级换成指向别处的链接，状态和续跑进度也写不到作品之外。所以任务函数执行期间，进程的当前目录是任务目录——任务里的相对路径、它起的子进程的默认目录都落在这里，要读写别处请用绝对路径；Windows 上任务跑着时这个目录不能改名或删除。任务失联但进程还在时，续跑前会拿进程号和启动时刻去核对它是不是当初的工作进程：对得上才结束它再接手；对不上或查不到（Windows 上查不到）就不动它、也不接管，按提示人工确认后再续跑。别的机器上跑的任务只看心跳；别的机器还握着没过期的任务锁（五分钟内动过）时，续跑直接报「正忙」，不改状态、不删取消标记。
 
 每个子命令都有 `--help`（打印到 stdout、退出码 0、不建目录、不启动浏览器或子进程）。帧号从 0 起，`a:b` 是半开区间（含 a 不含 b），与镜头表同口径。
 
@@ -64,7 +64,7 @@ npm run film -- status films/my-film                  # 任何时候：闸门、
 
 退出码：`paint-plan` 0 / 2 用法（含模型不在仓库里、绘制命令自己的用法错）/ 3 缺环境 / 4 没声明 AI 生成内容、工作流不合格；`paint-approve` 0 / 2 没有这份计划、缺原话或出处 / 4 审批单不合格或超预算；`paint-act` 0 已启动 / 2 / 4 计划过期（模型或参数变了、要出的图比计划多）、要审批、审批不合格、超额度或超预算、审批单已用过 / 5 已有活动任务。
 
-MCP（`node tools/mcp/server.mjs`）暴露 `paint-plan`、`paint-act`、`paint-status`，**不暴露 `paint-approve`**：MCP 是给 agent 直接调的入口，批准花钱只能来自人的原话，放进去等于让 agent 一步自批。命令行入口照旧保留，由原话和出处约束（和 `film review approve` 同一口径）。审批单只写在 `approvals/`，从不在 `review/` 下建文件。
+`paint-approve` 不进 MCP（`beiming mcp connect` 的八个工具里没有绘制）：批准花钱只能来自人的原话，命令行入口由原话和出处约束（和 `film review approve` 同一口径）。审批单只写在 `approvals/`，从不在 `review/` 下建文件。
 
 ## 3. 运行目录（附录 C4）
 
@@ -106,11 +106,11 @@ films/<名>/out/
 - **软件渲染**：WebGL 落到 SwiftShader / llvmpipe / WARP 时，`--gpu required`（默认）退出码 3；`--gpu any` 或 `software-ok`（CI 冒烟）放行并在 run.json 记 `softwareFallback`。
 - **画面遥测、自动对白与前置声音 QA（A、C）**：
   - **按需逐帧遥测（`audio.telemetry = true`）**：`probe` 向 `events.mjs` 传 `--telemetry`（及可选 `audio.telemetryScale`），把全屏运动能量与 `window.AUDIO_TELEMETRY` 角色快照写出为 `<运行目录>/kinematics.json`，并通过 `BEIMING_KINEMATICS`（同时临时放一份到作品目录兼容 `cues.load(HERE).kinematics`，运行结束还原）交给声音脚本；未开启时保持常规快探速度。
-  - **自动对白构建（`dialogue.json`）**：`audio.mode = "script"` 且作品目录存在 `dialogue.json`（未设 `audio.dialogue = false`）时，`mix` 将其纳入缓存键，在跑声音脚本前自动执行 `python -m engine.audio.voice build` 输出到 `<运行目录>/audio/dialogue/`（缓存于 `<outRoot>/cache/voice`，`animatic` 自动切 `--provider synthetic`），并通过 `BEIMING_DIALOGUE_DIR` 传给声音脚本。配乐可在开工阶段用 `npm run audio:music -- build <作品>` 生成导引轨或 ACE-Step 1.5 Cover 配乐（含 AIGC 标识描述符）。
+  - **自动对白构建（`dialogue.json`）**：`audio.mode = "script"` 且作品目录存在 `dialogue.json`（未设 `audio.dialogue = false`）时，`mix` 将其纳入缓存键，在跑声音脚本前自动执行 `python -m engine.audio.voice build` 输出到 `<运行目录>/audio/dialogue/`（缓存于 `<outRoot>/cache/voice`，`animatic` 自动切 `--provider synthetic`），并通过 `BEIMING_DIALOGUE_DIR` 传给声音脚本。配乐可在开工阶段用 `beiming audio music build <作品>` 生成导引轨或 ACE-Step 1.5 Cover 配乐（含 AIGC 标识描述符）。
   - **分轨收集与前置声音 QA 快败门（`audio/qa.json`）**：声音脚本直写 `BEIMING_AUDIO_OUT` 与 `BEIMING_AUDIO_STEMS`（或旧约定 `<作品>/out/{mix.wav,stems/}` 回拷）；`build`（未设 `--no-qa`、`--size` 或 `audio.qa = false`）在 `mix` 末尾自动运行 `python -m engine.audio.qa --report <运行目录>/audio/qa.json --json`，遇到响度、真峰值、首尾爆音、严重掩蔽或对白清晰度（`audio.dialogue`）硬门失败时立即以退出码 4（`contract.audio-qa-failed`）拦截，避免白跑耗时的 `video` 逐帧渲染；软告警记入 `run.json` 的 `warnings`。
 - **响度**：mux.sh 固定归一到 −14 LUFS、真峰值 ≤ −1.2 dBTP。档位要别的目标（broadcast −23）时终渲退出码 4，工作版告警（渲染器 v2 的 Node 封装合入后按档位归一）。
 - **网页版**：从逐帧中间件（A、C、D）或原生母版（B）编一次 H.264 High@4.1、crf 19 + maxrate 14 Mbps、GOP 2 秒、faststart，色彩一次性转成 BT.709 有限范围并写全四个标签；长边超过 1920 时缩到 1920；声音直接复制母版的 AAC（不二次编码，响度与母版一致）。`web` 步骤会在 `steps[].meta`（同步写入 `run.json` 与步骤缓存）记下来源画面源与母版指纹：`from`、`fromSha256`、`master`、`masterSha256`（写隐式 AIGC 标识前的母版容器文件哈希；当 `aigc.contains = true` 时，后续 `label` 步骤会重写母版容器元数据，最终交付母版的文件哈希以 `run.json` 的 `outputs` 为准）与母版首个视频流指纹 `masterVideoStreamSha256`（与 `engine/render/README.md` 的 `videoStreamSha256` 同口径，跨无损写入隐式 AIGC 标识保持不变）。
-- **AIGC 标识（D11）**：film.json 的 `aigc.contains = true` 时，`label` 步骤用 `tools/compliance/lib/aigc.mjs` 的 `ffmpegMetadataArgs`（制作方「北冥引擎 Beiming Engine」，ProduceID = `<作品 id>@<run-id>`，类别取 `aigc.kinds`，缺省 visual；生成工具取 `aigc.tools`）给 master.mp4、web.mp4（预演是 animatic.mp4）写 mp4 comment；只改容器元数据、码流逐位不变；写完读回核对，run.json 的 `aigc.comment` 记下写入的字符串。播放页另写显式标识。
+- **AIGC 标识（D11）**：film.json 的 `aigc.contains = true` 时，`label` 步骤用 `core/foundation/aigc.mjs` 的 `ffmpegMetadataArgs`（制作方「北冥引擎 Beiming Engine」，ProduceID = `<作品 id>@<run-id>`，类别取 `aigc.kinds`，缺省 visual；生成工具取 `aigc.tools`）给 master.mp4、web.mp4（预演是 animatic.mp4）写 mp4 comment；只改容器元数据、码流逐位不变；写完读回核对，run.json 的 `aigc.comment` 记下写入的字符串。播放页另写显式标识。
 - **联系表**：只取本次运行的帧（从本次视频按帧号解码，不会混进旧静帧）。概览约 20 格（24 fps × 240 帧时每 12 帧一格，含片尾帧），每个切点另有前 3 后 3 的逐帧条；每格标帧号、时间码、镜头号，切点帧用橙色标出。
 - **播放页**：`tools/make_html.py`，标题、画幅、时长、镜头分段与切点来自 film.json 与本次运行；逐帧步进（← →）、跳切点（Shift + ← →）、时间码与帧号。40 MB 以内内嵌成单文件，更大的引用同目录视频（`--embed`）。
 - **机器 QA 门**：`node tools/qa/cli.mjs report <运行目录>/master.mp4 --film <作品描述> [--page <页面目录> --size <宽x高>] [--events <运行目录>/events.json] [--profile <档位>] --out <运行目录>/qa --json`：交付规格、画面异常、文字（页面型）、底板、声画同步、已知问题台账。硬门不通过时整个出片退出码 4，结论写进 run.json 的 `technicalAcceptance`（证据 `qa/report.json`，相对运行目录；`technicalAcceptance.film` 记 QA 读的是哪份作品描述）。QA 缺环境退出码 3；参数不被接受（版本不一致）记 not-run 并告警。页面型作品把视口 `--size` 明确交给 QA；film.json 没写 `events` 而页面导出了 `window.EV`（C 路线）时，把运行目录里的 `events.json` 交给声画同步组（QA 原本到作品目录找，编排器把这份导出写进了运行目录）。
@@ -121,7 +121,7 @@ films/<名>/out/
 
 ## 5. film.json 里编排器读的字段
 
-出片编排使用 film.json v2（附录 C6）。`npm run film -- check <作品目录>` 转调 `node engine/production/film.js check`。旧 v1 文件先运行 `node engine/production/film.js upgrade <作品目录> --write`，按提示补齐字段，再检查。时长与画幅以 `output` 为准。
+出片编排使用 film.json v2（附录 C6）。`beiming film check <作品目录>` 转调 `node engine/production/film.js check`。旧 v1 文件先运行 `node engine/production/film.js upgrade <作品目录> --write`，按提示补齐字段，再检查。时长与画幅以 `output` 为准。
 
 | 字段 | film.json v2 | 说明 |
 |---|---|---|
@@ -163,7 +163,7 @@ films/<名>/out/
 { "schemaVersion": 1, "film": "my-film", "gate": "look", "decision": "approve",
   "reviewer": { "kind": "human", "name": "用户" }, "quote": "这版颜色可以",
   "source": { "kind": "session", "ref": "会话 2026-11-10 第 12 条", "at": "2026-11-10T15:32:00+08:00" },
-  "recordedBy": { "kind": "ai", "name": "agent（npm run film -- review）" }, "recordedAt": "2026-11-10T15:33:05+08:00",
+  "recordedBy": { "kind": "ai", "name": "agent（beiming film review）" }, "recordedAt": "2026-11-10T15:33:05+08:00",
   "reviewed": [{ "path": "out/20261110-073300-1a2b3c4d/contact.jpg", "sha256": "…", "kind": "image" }] }
 ```
 
@@ -196,7 +196,7 @@ films/<名>/out/
 
 - macOS（Apple Silicon，Metal）：全部命令实测（单元、契约、端到端 A / B / C、真 QA 的竖屏口径）。
 - Linux：设计上全部命令可用（只用 Node、ffmpeg、Python 与无头 Chrome，不依赖 shell 语法），**尚未实测**，交给 P09 的 CI（ubuntu 作业）跑 `node --test tests/film/*.test.mjs` 与 `node tests/film/e2e-run.mjs`。
-- Windows（PowerShell）：**尚未实测**（交给 P09 的 CI）。设计上编排器本身、页面渲染、联系表、播放页、QA 都不经 shell；**音画封装 `engine/render/mux.sh` 与 `.sh` 声音脚本（如《北冥》的 `audio/build.sh`）目前仍要 POSIX sh**，预检会说清；Git for Windows 装在默认位置时自动找到，不用改 PATH。渲染器 v2 的 Node 封装合入后去掉这个依赖。PowerShell 设环境变量：`$env:PYTHON="<盘符>:\<路径>\python.exe"; npm run film -- build films\my-film`。
+- Windows（PowerShell）：**尚未实测**（交给 P09 的 CI）。设计上编排器本身、页面渲染、联系表、播放页、QA 都不经 shell；**音画封装 `engine/render/mux.sh` 与 `.sh` 声音脚本（如《北冥》的 `audio/build.sh`）目前仍要 POSIX sh**，预检会说清；Git for Windows 装在默认位置时自动找到，不用改 PATH。渲染器 v2 的 Node 封装合入后去掉这个依赖。PowerShell 设环境变量：`$env:PYTHON="<盘符>:\<路径>\python.exe"; beiming film build films\my-film`。
 - 子进程整棵树清理：POSIX 上按进程组与父子关系结束（含 Playwright 自建进程组的浏览器），Windows 上 `taskkill /T /F`。子进程的 TMPDIR 指到运行目录（`work/tmp`，结束整体删除），浏览器配置目录也在其中。
 - B 路线的作品目录必须**真实位于**仓库的 `films/` 下：原生运行时按真实路径打包 `film.tsx`，指向仓库外的链接会找不到 `../../engine/native`，编排器提前以用法错误拒绝。
 
@@ -204,10 +204,10 @@ films/<名>/out/
 
 | 包 | 用法 |
 |---|---|
-| 命令约定库 `tools/lib/cli.mjs`、`cli.py` | 全部子命令的参数、帮助、信封、退出码；`lib/exit.mjs` 的 FilmError 继承 CliError；`contact_sheet.py`、`make_html.py` 用 `cli.py` 的严格解析器 |
-| 环境 `tools/env/` | `preflight.mjs` 开工前预检；`lib/python.mjs` 找 Python；`lib/ffmpeg.mjs` 的 `ffmpegBins`；`lib/sh.mjs` 找 sh |
+| 命令约定库 `core/foundation/cli.mjs`、`cli.py` | 全部子命令的参数、帮助、信封、退出码；`lib/exit.mjs` 的 FilmError 继承 CliError；`contact_sheet.py`、`make_html.py` 用 `cli.py` 的严格解析器 |
+| 环境 `tools/env/` | `preflight.mjs` 开工前预检；`core/foundation/python.mjs` 找 Python；`core/foundation/config.mjs` 的 `ffmpegBins`；`lib/sh.mjs` 找 sh |
 | 机器 QA `tools/qa/cli.mjs` | `report` 子命令（§4）；`film qa` 补跑 |
-| 合规 `tools/compliance/lib/aigc.mjs` | `ffmpegMetadataArgs` 写隐式标识 |
+| 合规 `core/foundation/aigc.mjs` | `ffmpegMetadataArgs` 写隐式标识 |
 | 作品描述包 `engine/production/` | `film.js check`（film check）；`review.js` 的 buildReview / validateReview / writeReview / readReviews / gateVerdict（闸门记录）；`project.js` 的 validateRenderResult（run.json 自检）；`profiles.json`（档位） |
 | 渲染器 `engine/render/` | 读 `video.mjs --help` 探测能力（认 `--gpu`、`--profile` 时传；`--size` 的工作版不传档位，档位换了帧率时加 `--any-fps`）；实际 GPU 读 `<输出>.run.json` 的 `gpu.renderer`（日志文字不作接口）；`lib/mux.mjs` 在就用 Node 封装；`plan` 转调 `video.mjs --plan`；编排层兜底超时、看门狗、进程树清理、`.segs-*` 清扫；按镜头局部重渲（`shots.mjs`）还没接（见 §13） |
 | 路线模版 | 模版的 film.json 能被 `parseFilm` 读懂（规范检查 `film.templates` 把关）；模版画面能否过真 QA 由各路线包负责 |

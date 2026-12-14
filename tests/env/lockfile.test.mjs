@@ -9,7 +9,7 @@ import { parseLock, evalMarker, markerEnv, pinsFor, normalizeName, sha256 } from
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SPEC = JSON.parse(fs.readFileSync(path.join(ROOT, 'tools/env/spec.json'), 'utf8'));
 
-// 三个目标平台上 CPython 3.12 的 probePython 结果（字段与 tools/env/lib/python.mjs 的 probePython 相同）
+// 三个目标平台上 CPython 3.12 的 probePython 结果（字段与 core/foundation/python.mjs 的 probePython 相同）
 const PROBES = {
   'macos-arm64': { version: [3, 12, 12], fullVersion: '3.12.12', platform: 'darwin', machine: 'arm64', system: 'Darwin', osName: 'posix', implementation: 'cpython' },
   'windows-x64': { version: [3, 12, 10], fullVersion: '3.12.10', platform: 'win32', machine: 'AMD64', system: 'Windows', osName: 'nt', implementation: 'cpython' },

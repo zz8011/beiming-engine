@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { filmDirs, importFrom } from './_shared.mjs';
 
 const NAME = /^spend-\d{4}-\d{2}-\d{2}(-\d+)?\.json$/;
-const HINT = '用 npm run film -- paint-approve 生成审批单，不要手写';
+const HINT = '用 beiming film paint-approve 生成审批单，不要手写';
 
 export default {
   id: 'film.spend-approvals',
@@ -26,7 +26,7 @@ export default {
           for (const used of fs.readdirSync(ctx.abs(file)).sort()) {
             if (used.startsWith('.') || !ctx.inScope(`${file}/${used}`)) continue;
             if (!NAME.test(used) || !fs.existsSync(ctx.abs(`${dir}/${used}`))) {
-              out.push({ level: 'error', file: `${file}/${used}`, message: '花费台账对不上审批单（approvals/ 下没有同名的审批单）', hint: '台账由 npm run film -- paint-act 写，不要手写、改名或删审批单' });
+              out.push({ level: 'error', file: `${file}/${used}`, message: '花费台账对不上审批单（approvals/ 下没有同名的审批单）', hint: '台账由 beiming film paint-act 写，不要手写、改名或删审批单' });
             }
           }
           continue;

@@ -8,7 +8,7 @@
 
 **技术栈**：Node ≥ 22、`webgpu` 0.6.2（Dawn 官方 Node 绑定）、`three-webgpu`（= `three@0.187.0` 的 npm 别名）、FFmpeg、playwright-core 1.63.0（只用于预览对拍）。
 
-**设计**：[README.md](README.md)；决定：[D12](../decisions/2026-11-10-industrial-baseline.md)。
+**设计**：[README.md](README.md)；决定：[D12](../DECISIONS.md#D12)。
 
 ## 执行记录（2026-11-17）
 
@@ -23,12 +23,12 @@
 
 ## 全局约束
 
-- 路线仍是 A、B、C 三条；本里程碑**不登记**路线注册表、不进 `npm run film`；不 import `engine/native/`，不读 `RAEA_BIN`、`BNE_RT_BIN`。
+- 路线仍是 A、B、C 三条；本里程碑**不登记**路线注册表、不进 `beiming film`；不 import `engine/native/`，不读 `RAEA_BIN`、`BNE_RT_BIN`。
 - 「原生」专指 B 路线与 RAEA；新代码、文档、命令里不把离屏出片叫原生。
 - 作品模块不 `import ... from 'three'`；时间只从整数帧号 `f` 来；不用 `Math.random`、`Date.now`、`performance.now`（计时代码除外，放在宿主与工具里）。
 - `three` 仍锁 `0.170.0`；新依赖只放 `optionalDependencies`，缺了退出码 3（`env.offscreen-deps`），不影响现有链路。
 - `engine/` 下每个代码模块开头要有中文注释块（做什么 + 接口），`core.engine-heads` 检查。
-- 命令一律用 `tools/lib/cli.mjs` 的 `defineCommand` / `runCli`（`--help`、`--json`、退出码约定）。
+- 命令一律用 `core/foundation/cli.mjs` 的 `defineCommand` / `runCli`（`--help`、`--json`、退出码约定）。
 - 渲染 / 读回的测试在没有可用 GPU 适配器或缺依赖时**跳过并写明原因**，不判失败。
 - 提交作者用环境变量设（`GIT_AUTHOR_*`、`GIT_COMMITTER_*`），不改 git 配置；**不推送**。
 - 动 `package.json` 的脚本要同步 `docs/CLI.md`；动依赖要同步 `THIRD-PARTY.md`、`.github/dependabot.yml`、`CHANGELOG.md` 的 `[Unreleased]`。
@@ -214,7 +214,7 @@ test('缺依赖时 loadGpu 报 env.offscreen-deps（用错误的包名模拟不�
 // 北冥引擎 · 离屏出片 · 装载：Node 里的 WebGPU（Dawn）与 three.js r187 的 WebGPU / TSL 构建。
 //   loadGpu() → { THREE, TSL }    首次调用时把 Dawn 的全局（navigator.gpu、GPUBufferUsage 等）装进 globalThis；之后返回同一份
 // 缺 webgpu 或 three-webgpu 时抛 CliError('env.offscreen-deps')（退出码 3）。three 仍锁 r170（旧作品用），这里用别名包 three-webgpu 取 r187，两版不混用。
-import { CliError } from '../../tools/lib/cli.mjs';
+import { CliError } from '../../core/foundation/cli.mjs';
 
 let loaded = null;
 export async function loadGpu() {

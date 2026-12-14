@@ -5,7 +5,7 @@
 ## 0. 执行总则、口径修订与红线
 
 1. **只读禁动区**：严禁修改 `cases/vendor/`、`cases/source/`、`films/beiming-10s/src/`、`LICENSES/`、`THIRD-PARTY.md`、`.claude/`、`.githooks/`。
-2. **许可隔离（D03/D18）**：开源主干保持纯 MIT；基于上游 FSL-1.1-ALv2 的旧 B 路线仅作独立外部内部制片插件壳，严禁混入开源核心发版包。
+2. **许可隔离（D21）**：开源主干保持纯 MIT；基于上游 FSL-1.1-ALv2 的 B 路线运行时留在仓内 `packages/raea/`，仓外构建、编译产物不入库，许可与署名按 D21 与 `docs/rights/fsl-boundary.md` 执行。
 3. **D16 / D19 实验分支口径修订与 WebGPU 平滑切换硬闸门**：
    - 本重构分支（`exp/arch-refactor`）经负责人 2026-12-06 审定，修订 D16（过渡期 `three` 宿主锁定 `page`）与 D19（拆仓延后至硬表面双盲接管后）的推进顺序，仅作用于重构分支、不触碰原主干。
    - **WebGPU 扶正前置硬闸门**：将 `page`（Playwright）降级为 `optionalDependencies` 之前，`core/backends/webgpu/`（Node + Dawn）必须先补齐 AOV 辅助层（`depth` / `normal` / `objectId`）与 `sceneQuery` 能力，并通过 **Linux / macOS / Windows+AMD 三端烟测 + 与 `page` 双宿主像素对拍（PSNR ≥ 50 dB 且单通道差 > 5/255 占比 ≤ 0.1%）**。未过该闸门前，`page` 宿主保持全功能可用，严禁提前拆残导致图文排版与既有片型断档。
@@ -255,7 +255,7 @@ SDK（`import { compile, preview, render, inspect, diff } from 'beiming'`）、C
    - `beiming/kernel/contracts/` 461 反例 + 114 示例 JSON（改 Schema DSL Property Fuzzer）
    - `beiming/bench/` + `calib/` 阶梯考题帝国（收敛为 10 个高信号回归场景）
    - `beiming/comp/{audio,foley,script-audio}.mjs`、`beiming/sources/legacy-page/`、`beiming/crew/`、`craft-*` 伪卡、生产目录内 60 个 `chassis/level*` 夹具、322 个 `changelog.d/` 碎片（合并入 `CHANGELOG.md`）
-   - 旧链平行冗余目录（保留 `engine/audio/` 抽离基础层与只读基准 `films/beiming-10s/src/`；旧 B 路线独立为外部插件壳）
+   - 旧链平行冗余目录（保留 `engine/audio/` 抽离基础层与只读基准 `films/beiming-10s/src/`；B 路线留在仓内，见 D21）
 3. **依赖剥离与运行时版本口径**：
    - **Node**：`engines.node` 明确与 `node:sqlite` 无警告稳定运行口径对齐（升级至 `>=24` 或在 Node 22.x 上经 `core/foundation/sqlite-runtime.mjs` + CLI 入口统一屏蔽 `ExperimentalWarning`，确保 `--json` 与 stdio MCP 零污染）；移除 `gsap`（移回 `site/`）、`yaml`、`ajv`（修复生产崩并改零依赖 DSL）、`vite`/`vite-plugin-singlefile`；合并 `three@0.170` + `three-webgpu@0.187` 为单一锁定版本；**过 WebGPU 三端对拍硬闸门后**再将 `playwright-core` 降为 `optionalDependencies`。
    - **Python**：移除 `numba`（改 `numpy` 向量化）；核心音频包剥离 `pillow`。
@@ -276,4 +276,4 @@ SDK（`import { compile, preview, render, inspect, diff } from 'beiming'`）、C
 | **Phase 1 · 止血 + 100× 提速 + 真 DAG + 5 大事故单测** | `core/foundation/`、`core/comp/`、`core/kernel/{interp,time}.mjs`、`core/backends/{webgpu,page}/`、`packages/audio/`、`PERF-01~07`、`REL-01~06`（含 `beiming/host/{page,offscreen}/` 与 `beiming/api/shutdown.mjs`）、`guard.mjs` 真 DAG + `--release-oss`、Rust CI、`check:repo` 清零、`INV-01~05` | 1080p 纯管线 `≤ 15 ms/帧`；10s 音频 `≤ 25 ms`；`INV-01~05` 全绿；WebGPU 补齐 AOV/`sceneQuery` 并过三端/像素对拍闸门；`guard.mjs` 0 环 0 绕过；`cargo check/test` 过；`check:repo` 0 错 0 警 |
 | **Phase 2 · 瘦身 50 万+ 行 + 依赖剥离** | `core/kernel/schema.mjs`、外部参数包目录剥离、清理纯废料与非必要依赖（含 Rust 默认 `script-runtime` 去链）、合并 `changelog.d/`、统一 Three 版本、过闸门后 `playwright-core` 降 `optionalDependencies` | 核心生产代码 `≤ 50,000 行`；`npm ci --omit=dev` 运行 `compile` 零缺包且零 `ExperimentalWarning` 污染；`guard --release-oss` + `npm test` + `npm run check` 全绿；`pull-lease/0.1`、`auth.policy-denied` 及错误码映射兼容不破 |
 | **Phase 3 · 5 动词 Agent API + 三大 SPI + SQLite WAL + 混沌压测** | `core/kernel/{film-ir,spi}.mjs`、`core/jobs/sqlite-store.mjs`、`core/api/`（5 动词 SDK/CLI/MCP + 5 要素报错 + 错误码双向映射）、`tests/chaos/` | 4 帧 `preview ≤ 1.0 s`；20 组盲调错误 1 轮自修率 100%；20 并发与故障注入全绿；P0 自动产可执行 `repro.sh`；`FilmIR` 动态后端注册与 `extensions` 透传验证全绿 |
-| **Phase 4 · 端到端标杆成片验证 + 拆仓收尾** | 产出第 1 部 `film-verified` 音画同步标杆短片、乱序分片 SHA-256 验证、独立拆分 Rust `core-render` 与旧 B 路线插件壳、更新 `AGENTS.md` | `inspect` 全绿（`-14 LUFS ± 1`、`≤ -1.0 dBTP`、0 黑帧、拍点误差 `< 1 sample`）；乱序分片像素 SHA-256 100% 一致；`guard --release-oss` + `comp:scan --staged` 全绿 |
+| **Phase 4 · 端到端标杆成片验证 + 拆仓收尾** | 产出第 1 部 `film-verified` 音画同步标杆短片、乱序分片 SHA-256 验证、独立拆分 Rust `core-render`（B 路线留在仓内，见 D21）、更新 `AGENTS.md` | `inspect` 全绿（`-14 LUFS ± 1`、`≤ -1.0 dBTP`、0 黑帧、拍点误差 `< 1 sample`）；乱序分片像素 SHA-256 100% 一致；`guard --release-oss` + `comp:scan --staged` 全绿 |

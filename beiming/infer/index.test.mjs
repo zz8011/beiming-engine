@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { isRegistered } from '../api/envelope.mjs';
 import { checkPoolUsage, POOL_USAGE_UNITS } from '../jobs/ledger.mjs';
 import { createAsyncMediaAdapter } from './adapters/async-media.mjs';
 import { createOpenAiAdapter } from './adapters/openai.mjs';
@@ -13,6 +12,8 @@ import { openInferCas } from './cache.mjs';
 import { createInferClient } from './index.mjs';
 import { computeInferKey, INFER_USAGE_UNITS, validateInferLock } from './protocol.mjs';
 import { digest, listen, makeJob, makeWav, closedPort, sendJson, sendRaw } from './test-support.mjs';
+// 错误码是否在仓库错误码表登记过（errors.json）
+const isRegistered = (code) => JSON.parse(readFileSync(new URL('../kernel/contracts/errors/errors.json', import.meta.url), 'utf8')).codes.some((c) => c.code === code);
 
 const hexOf = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const bad = (pattern) => (error) => error.code === 'contract.bad-value' && pattern.test(error.message);

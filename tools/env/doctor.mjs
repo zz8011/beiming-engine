@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 北冥仓库 · 环境自检：这台机器能不能出片、缺什么、怎么补。只读：不安装、不改文件（--out 时只写指定的报告文件）。
-//   npm run env:doctor -- [--route a|b|c] [--gpu required|software-ok] [--quick] [--json] [--out 报告.json]
+//   beiming doctor [--route a|b|c] [--gpu required|software-ok] [--quick] [--json] [--out 报告.json]
 //   node tools/env/doctor.mjs --route a --json
 //
 // 检查项（每项 {id, ok, required, found, expected, fix}，fix 可以直接复制执行）：
@@ -10,7 +10,9 @@
 //   字体；sh（仍有 sh 入口时）；工作区换行；磁盘空间；生效的环境变量（拼错的会提示）；
 //   --route b：RAEA_BIN、packages/raea 源码树锁、share/beiming_raea/VERSION 与构建清单 sha256；--route c：案例库与风格库快照（casebook check）；
 //   Blender 运行时（blender.runtime）：核对 Blender 5.2.3 主版本锁与平台可执行文件 sha256（未安装仅作提示，不阻断 CI）。
-// 必需项不合格时，最后给出「按顺序执行」的修复命令（系统级安装在前，npm ci 类修复并成 npm run setup 一步）；--json 的 nextSteps 字段同此。
+//   环境变量取值按 core 的登记表校验（env.config）；凭据目录与令牌文件的权限（perm.home、perm.token）；
+//   本机回环上的 ComfyUI 在不在（loopback.*，可选服务，--quick 不探测）。
+// 必需项不合格时，最后给出「按顺序执行」的修复命令（系统级安装在前，npm ci 类修复并成 beiming setup 一步）；--json 的 nextSteps 字段同此。
 // 供别的 Node 工具调用：import { doctor, nextSteps } from './tools/env/doctor.mjs'
 // 退出码：0 必需项全部通过；3 有必需项不合格；2 用法错误；1 自检本身出错。
 import { createHash } from 'node:crypto';
@@ -18,20 +20,21 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EXIT, runCli, isMain, choice, log, usageError } from './lib/cli.mjs';
-import { ROOT } from './lib/python.mjs';
+import { ROOT } from '../../core/foundation/python.mjs';
 import * as C from './lib/checks.mjs';
+import { checkEnvConfig } from './lib/env-config.mjs';
 
 const HELP = `北冥仓库 · 环境自检（只读）
 
 用法：
-  npm run env:doctor -- [选项]
+  beiming doctor [选项]
   node tools/env/doctor.mjs [选项]
 
 选项：
   --route a|b|c|d       只看某条路线需要的项（可重复或逗号分隔）；不写时检查通用项，B / D 的原生运行时只作提示
   --gpu required        要求硬件 GPU：软件渲染或「有独显却落到核显」判失败（交付渲染前用）
   --gpu software-ok     默认：软件渲染只告警（CI、无显卡的机器）
-  --quick               不启动浏览器、不导入 Python 模块、不跑案例库校验，只查文件与版本（约 1 秒）
+  --quick               不启动浏览器、不导入 Python 模块、不跑案例库校验、不探测本机回环服务，只查文件与版本（约 1 秒）
   --out <文件>          另把 JSON 报告写到这个文件
   --json                stdout 只输出一个 JSON 对象（C2 信封，checks 字段是全部检查项）
   --help                本说明
@@ -63,9 +66,16 @@ export async function doctor({ routes = [], gpuMode = 'software-ok', quick = fal
     C.checkRaea(root, spec, { env, required: routes.includes('b') }).then(c => (want('b') ? [c] : [])),
     C.checkPathtrace(root, spec, { env, required: routes.includes('d') }).then(c => (want('d') ? [c] : [])),
     C.checkBlender(root, spec, { env, required: Boolean(blenderRequired) }).then(c => [c]),
+    checkEnvConfig(root, env).then(c => [c]),
+    quick ? Promise.resolve([]) : C.checkLoopback(env),
   ];
   const parallel = (await Promise.all(tasks)).flat();
-  const checks = [...sync, ...parallel, C.checkSh(spec, root), C.checkDisk(root, spec), C.checkWritable(root), C.checkSamples(env), C.checkEnvVars(spec, env)];
+  // 从 npm 装的包（入口在某个 node_modules 之内）里没有锁文件、浏览器、Python 环境、字体和案例库：这几项只对仓库检出有意义。
+  // 装包状态下不合格的标成不检查：照它们的修法（beiming setup、git checkout）在包里做不了，报出来只会让人以为装坏了。
+  const installed = root.split(path.sep).includes('node_modules');
+  const checks = [...sync, ...parallel, C.checkSh(spec, root), C.checkDisk(root, spec), C.checkWritable(root), C.checkSamples(env), C.checkEnvVars(spec, env), ...C.checkCredentialPerms(env)]
+    .map(c => (installed && CHECKOUT_ONLY.has(c.id) && c.status === 'fail'
+      ? C.mk(c.id, c.title, { status: 'skip', required: false, found: '装包状态下不检查：按四条路线做片要用仓库检出' }) : c));
   const failedRequired = checks.filter(c => c.status === 'fail' && c.required);
   const summary = {
     total: checks.length, passed: checks.filter(c => c.status === 'pass').length,
@@ -75,10 +85,13 @@ export async function doctor({ routes = [], gpuMode = 'software-ok', quick = fal
   return { checks, summary, failedRequired };
 }
 
+// 这些项查的是仓库检出里的东西（锁文件、无头浏览器、Python 环境、仓库字体、案例快照、仓库目录可写），给的修法在装好的包里做不了
+const CHECKOUT_ONLY = new Set(['npm.lock', 'playwright.core', 'browser.headless-shell', 'python.interpreter', 'python.packages', 'fonts.repo', 'cases.snapshot', 'repo.writable']);
+
 // 把不合格项的修复命令排成一个可以照着执行的顺序：先装系统级的东西（brew / winget / apt / uv / nvm），
-// 再 npm run setup（它包含 npm ci、浏览器与 Python 环境，所以「npm ci」「npm run setup」类的修复合并成这一步），最后是其它。
+// 再 beiming setup（它包含 npm ci、浏览器与 Python 环境，所以「npm ci」「beiming setup」类的修复合并成这一步），最后是其它。
 const SYSTEM = /^(brew|winget|sudo |curl |nvm |export |\$env:|安装 |用 FFmpeg)/;
-const SETUP = /^(npm ci|npm run setup)(\s|（|$)/;
+const SETUP = /^(npm ci|beiming setup)(\s|（|$)/;
 export function nextSteps(failed) {
   const system = [], other = [];
   let setup = false;
@@ -86,12 +99,15 @@ export function nextSteps(failed) {
     const fix = (c.fix || '').trim();
     if (!fix) continue;
     if (SETUP.test(fix)) { setup = true; continue; }
-    if (c.data?.needUv) { setup = true; system.push(fix.replace(/，再运行 npm run setup.*$/, '')); continue; }
+    if (c.data?.needUv) { setup = true; system.push(fix.replace(/，再运行 beiming setup.*$/, '')); continue; }
     (SYSTEM.test(fix) ? system : other).push(fix);
   }
   const uniq = a => [...new Set(a)];
-  return [...uniq(system), ...(setup ? ['npm run setup'] : []), ...uniq(other)];
+  return [...uniq(system), ...(setup ? ['beiming setup'] : []), ...uniq(other)];
 }
+
+/** 修完之后重跑体检的命令：带着这次查的路线。 */
+const rerun = routes => `beiming doctor${routes.length ? ` --route ${routes.join(',')}` : ''}`;
 
 function human({ checks, summary, failedRequired }, routes) {
   const tag = { pass: 'OK  ', fail: 'FAIL', warn: 'WARN', info: 'INFO', skip: 'SKIP' };
@@ -103,7 +119,7 @@ function human({ checks, summary, failedRequired }, routes) {
     if (c.fix && c.status !== 'pass') lines.push(`        修复：${c.fix}`);
   }
   lines.push('');
-  const again = `npm run env:doctor${routes.length ? ` -- --route ${routes.join(',')}` : ''}`;
+  const again = rerun(routes);
   if (failedRequired.length) {
     lines.push(`结论：${failedRequired.length} 项必需检查不合格（exit 3）：${failedRequired.map(c => c.id).join('、')}。`, '按顺序执行：');
     nextSteps(failedRequired).forEach((x, i) => lines.push(`  ${i + 1}. ${x}`));
@@ -137,7 +153,7 @@ if (isMain(import.meta.url)) {
       const exitCode = r.failedRequired.length ? EXIT.ENV : EXIT.OK;
       return {
         exitCode, outputs,
-        error: exitCode ? { code: 'env-check-failed', message: `${r.failedRequired.length} 项必需检查不合格：${r.failedRequired.map(c => c.id).join('、')}`, hint: `按顺序执行：${nextSteps(r.failedRequired).join('；然后 ')}；最后重跑 npm run env:doctor` } : null,
+        error: exitCode ? { code: 'env-check-failed', message: `${r.failedRequired.length} 项必需检查不合格：${r.failedRequired.map(c => c.id).join('、')}`, hint: `按顺序执行：${nextSteps(r.failedRequired).join('；然后 ')}；最后重跑 ${rerun(routes)}` } : null,
         nextSteps: exitCode ? nextSteps(r.failedRequired) : [],
         warnings: r.checks.filter(c => c.status === 'warn').map(c => `${c.id}：${c.found}${c.fix ? `（${c.fix}）` : ''}`),
         ...report,

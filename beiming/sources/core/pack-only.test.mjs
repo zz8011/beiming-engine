@@ -29,7 +29,7 @@ import { processIsAlive } from '../../jobs/watchdog.mjs';
 import { exitCodeFor } from '../../kernel/cli.mjs';
 import { eventsTable } from '../../kernel/eval/index.mjs';
 import { deliverSpec } from '../../observe/index.mjs';
-import { writeExr } from '../../verify/exr/exr.mjs';
+import { writeExr } from '../../../core/comp/exr.mjs';
 import { OUT, PRESETS, buildRenderer, sourceKey } from './chassis/build.mjs';
 import { movingPack, platesPack, translate, writePack } from './chassis/scenepack.mjs';
 import { SourceError, packError, startSource } from './source.mjs';

@@ -27,8 +27,44 @@
       "role": "仓库 skill：声音设计、BYO 实录优先检索、audio.lock 与五段混音闭环"
     },
     {
+      "path": "skills/beiming-film/SKILL.md",
+      "role": "公开 skill：用 beiming 命令或 MCP 八个工具把需求做成一部片（选路线、建作品、出片、质检、返修）"
+    },
+    {
+      "path": "skills/beiming-model/SKILL.md",
+      "role": "公开 skill：用建模包 Forma 的 MCP 建水密三维模型并衔接做片流程"
+    },
+    {
       "path": "skills/beiming-tsl/SKILL.md",
       "role": "仓库 skill：TSL / WebGPU 离屏管线的模块路由、调参与调试手册"
+    },
+    {
+      "path": ".claude-plugin/plugin.json",
+      "role": "本仓库的 Claude Code 插件清单：仓库根即插件根，带 skills/ 与 beiming mcp connect；版本由 node tools/sync-agent-versions.mjs --write 从 package.json 同步"
+    },
+    {
+      "path": ".claude-plugin/marketplace.json",
+      "role": "本仓库的 Claude Code 插件市场：只有一个插件 beiming（source ./）"
+    },
+    {
+      "path": "plugin.json",
+      "role": "本仓库的 Codex 插件清单（Agent Plugins 可移植格式，技能自动从根 skills/ 发现）"
+    },
+    {
+      "path": "mcp.json",
+      "role": "Codex 插件的 MCP 连接（Agent Plugins 可移植格式，只有 beiming mcp connect）；不是根 .mcp.json，打开仓库的 agent 不会自动连"
+    },
+    {
+      "path": ".agents/plugins/marketplace.json",
+      "role": "本仓库的 Codex 插件市场：只有一个插件 beiming（source ./）"
+    },
+    {
+      "path": ".cursor-plugin/plugin.json",
+      "role": "本仓库的 Cursor 插件清单：技能 skills/、MCP 连接 beiming mcp connect"
+    },
+    {
+      "path": "gemini-extension.json",
+      "role": "本仓库的 Gemini 命令行扩展清单：技能 skills/、MCP 连接 beiming mcp connect"
     },
     {
       "path": "cases/vendor/lemo-opuscar/.claude-plugin/marketplace.json",

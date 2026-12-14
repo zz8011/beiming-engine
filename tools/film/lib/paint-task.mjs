@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { checkProvenance } from '../../paint/lib/provenance.mjs';
-import { sha256 } from '../../lib/cli.mjs';
+import { sha256 } from '../../../core/foundation/cli.mjs';
 import { EXIT, FilmError } from './exit.mjs';
 import { exec } from './proc.mjs';
 import { ROOT } from './repo.mjs';

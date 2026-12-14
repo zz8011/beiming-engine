@@ -19,7 +19,7 @@
 //   checkAssets(refs, { root, filmDir, lock }) → { ok, diagnostics, resolved }：不认识 / 版本不对 / 文件缺失判错，哈希与锁文件不符只提示
 //   assetFingerprint(refs, opts)              → 所用资产哈希的总指纹（缓存键材料）
 //   readLock() / buildLock()                  锁文件 engine/assets/assets.lock.json
-// 命令行（tools/lib/cli.mjs，docs/CLI.md：0 通过、2 用法错误、4 不认识或缺文件、1 运行失败；--json 的结果在 data）：
+// 命令行（core/foundation/cli.mjs，docs/CLI.md：0 通过、2 用法错误、4 不认识或缺文件、1 运行失败；--json 的结果在 data）：
 //   node engine/assets/manifest.js list [--kind <种类>] [--json]
 //   node engine/assets/manifest.js check [<资产 id>…] [--film <作品目录>] [--strict] [--json]
 //   node engine/assets/manifest.js lock [--write] [--json]
@@ -29,8 +29,8 @@ import { createHash } from 'node:crypto';
 import { dirname, join, posix, resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { CliError, defineCommand, isMain, runCli, suggest } from '../../tools/lib/cli.mjs';
-import { readFilmDocument } from '../../tools/lib/film-json.mjs';
+import { CliError, defineCommand, isMain, runCli, suggest } from '../../core/foundation/cli.mjs';
+import { readFilmDocument } from '../../core/foundation/film-json.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, '../..');
@@ -237,7 +237,7 @@ export function assetFingerprint(refs, opts = {}) {
   return sha(r.resolved.map(x => `${x.id}=${x.sha256 ?? x.files.join(',')}`).sort().join('\n'));
 }
 
-// ───────────────────────── 命令行（tools/lib/cli.mjs：docs/CLI.md 的约定，--json 的结果在 data） ─────────────────────────
+// ───────────────────────── 命令行（core/foundation/cli.mjs：docs/CLI.md 的约定，--json 的结果在 data） ─────────────────────────
 
 const toCli = e => (e instanceof AssetError
   ? new CliError(`${{ 2: 'usage', 4: 'contract' }[e.exitCode] ?? 'failure'}.${e.code}`, e.message, { hint: e.hint || null, exitCode: e.exitCode })

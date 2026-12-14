@@ -17,7 +17,7 @@
 5. **网页版 H.264 Level 5.0、没有固定关键帧间隔。**【仓库实证】`slow` 预设 5 个参考帧 × 1040 高触发 Level 5.0；GOP 只靠场景切点。
 6. **基线旧管线只"打印"不"判定"，统一质量门现已在 `tools/qa/` 落地。** 原 `3b97946` 样片脚本 `build.sh:44`（帧数/尺寸）与 `engine/render/mux.sh:27`（响度）只打印不阻断；目前项目统一通过 `node tools/qa/cli.mjs report`（[docs/quality/QA-GATE.md](../../../docs/quality/QA-GATE.md)）完成硬门判定，已覆盖 `delivery.*`、`visual.*`、`texts.*`、`plates.*` 与 `sync.events`（卡片库中对应条目黑场检测、缩小模糊后检测静帧、色彩标签、核对交付帧数、核对输出尺寸、封装后 AAC 的响度核验、核对文字可读时长仍仅保留为只读占位卡）。注意如用独立 ffmpeg `freezedetect`，颗粒逐帧变化仍会让其对卡帧失明，需沿用"缩小 + 模糊"代理流（`visual.freeze` 已在降采样分析流上计算 16 列分块平均绝对差）。
 7. **失败清理不完整。**【仓库实证】探测页失败、缺 ffmpeg 时输出目录留下 `.segs-*`；渲染中途收到 SIGTERM，node 与 ffmpeg 挂住不退出；软件渲染只告警、照常出片；没有重试、没有输出锁。
-8. **优先做的三件事**：① 无损取帧 + 编码时一次性 RGB→BT.709 有限范围并写全四个色彩标签；② 统一交付质检（现已落地于 `tools/qa/cli.mjs`，新片统一走 `npm run qa -- report` 核对帧数/时间戳/尺寸/标签/黑场/静帧/切点/ebur128/文字/底板/声画同步/哈希）；③ 渲染器的信号处理与失败清理（C 路线快照里有现成的 MIT 实现可参照，移植须保留署名）。
+8. **优先做的三件事**：① 无损取帧 + 编码时一次性 RGB→BT.709 有限范围并写全四个色彩标签；② 统一交付质检（现已落地于 `tools/qa/cli.mjs`，新片统一走 `beiming qa report` 核对帧数/时间戳/尺寸/标签/黑场/静帧/切点/ebur128/文字/底板/声画同步/哈希）；③ 渲染器的信号处理与失败清理（C 路线快照里有现成的 MIT 实现可参照，移植须保留署名）。
 
 ---
 
@@ -465,7 +465,7 @@ C 路线快照里已有对应实现，可以作为补强 A 路线的参照（MIT
 
 - **风格库甲** = `cases/vendor/lemo-opuscar`：MIT（LemoLab），固定提交 `bebbbe1aa92a3cb4bb6f83500e61b23a17d1aa00`（`THIRD-PARTY.md:10`）。本章引用了它的 `core/render/video.mjs`、`core/render/mux.sh`、`core/render/readcheck.mjs`、`core/render/slot.mjs`、`TECHNIQUE.md` §6/§8、`DIRECTOR.md` §11，均为转述，没有复制代码。快照不得就地修改（`AGENTS.md:56`）；移植时保留派生说明与许可（`THIRD-PARTY.md:36`）。
 - **风格库乙** = `cases/vendor/sy-style-100`：许可见 `THIRD-PARTY.md:9` 与其目录内 LICENSE。本章没有引用它的代码。
-- **原生运行时** = 仓内 `packages/raea/`（`beiming-raea`），经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `RAEA_BIN` 指向，`engine/native/runtime.lock.json` 锁定源码树哈希与版本 `0.1.0-checkout`（[D21](../../../docs/decisions/2026-12-07-b-route-own-runtime.md)、`THIRD-PARTY.md` 第 1、7 节；本文早期对比数据保留原测试记录）。
+- **原生运行时** = 仓内 `packages/raea/`（`beiming-raea`），经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `RAEA_BIN` 指向，`engine/native/runtime.lock.json` 锁定源码树哈希与版本 `0.1.0-checkout`（[D21](../../../docs/DECISIONS.md#D21)、`THIRD-PARTY.md` 第 1、7 节；本文早期对比数据保留原测试记录）。
 - **本次实跑的工具链**：Chrome Headless Shell 153.0.8010.12（Playwright 1.63.0，浏览器修订号 1243），three 0.170.0，FFmpeg 8.0.1（Homebrew，libx264），Node 24.13.1，Python 3.12（numpy 2.5.3、scipy 1.18.1、soundfile 0.14.0、numba 0.67.0、Pillow 12.3.0；借用本机另一个项目的虚拟环境，只读使用）。
 
 ---

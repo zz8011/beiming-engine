@@ -33,7 +33,7 @@ import zlib from 'node:zlib';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
-import { isMain, scanArgv } from './lib/cli.mjs';
+import { isMain, scanArgv } from '../core/foundation/cli.mjs';
 import { resolvePython, pythonEnv } from './env/py.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

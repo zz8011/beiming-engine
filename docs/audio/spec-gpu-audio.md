@@ -144,13 +144,13 @@
 1. **听感**：主人的耳朵是最终关；机器指标全部只做必要条件，与耳朵冲突时不当反驳依据。〔主人已确认 2026-11-22〕
 2. **确定性**：同一份规划在同一设备路径重跑逐比特相同；「GPU 对 CPU 逐波形信噪比 ≥ 101 dB」只指 `host_noise=True`（主机抽好随机数再上传）的专用对拍配置，默认设备端随机数路径不适用；默认路径改看统计口径，即设备端随机数对 CPU 无系统偏移；compute-sanitizer 零错误。〔仓库，均已达成〕
 3. **根上修**：合成缺陷在模型或约束里修，输出不拼原采样；报指标时区分「约束本身保证的」与「没被约束的独立指标」。〔主人已确认 2026-11-21〕
-4. **实片验收**（进行中项）：接入作品拟音链路后，全片过 `npm run audio:qa` 与 `npm run audio:cuecheck`，再由主人全速带声看片认可；沿用仓库既有闸门（`docs/quality/QA-GATE.md`），本规格不另立标准。
+4. **实片验收**（进行中项）：接入作品拟音链路后，全片过 `beiming audio qa` 与 `npm run audio:cuecheck`，再由主人全速带声看片认可；沿用仓库既有闸门（`docs/quality/QA-GATE.md`），本规格不另立标准。
 
 **进行中**：接入拟音链路（入口 `erb.render_many`、`npm run audio:erb` 与 `erb_foley.ErbTakes`）＋ 未入库试制片《鲤鱼跃龙门》（papercut）实片验证 ＋ 落库遗留文件（本规格书入库属于此项）。〔主人已确认 2026-11-22〕
 
 **首部作品接入：《渡》三桨**（`films/du/sound.py`，2026-11-30，本机 Apple M5 Pro、无 CUDA，走 CPU）：仓库里三部带声音脚本的作品只有《渡》有同一个动作的重复拟音（24、40、56 帧三桨），只接这一部。`film.json` 的 `audio.erb.enabled` 打开时，从同一声桨学出模型、每桨各渲一条新 take（`ErbTakes` 默认参数，4 个候选）；不打开时与原来逐比特相同。〔实测〕
 
-- 两版（关 / 开）都过 `npm run audio:qa -- --film films/du` 与 `npm run audio:cuecheck -- films/du`；开的一版 `audio.balance` 在 1.10 s 有一条 6.5 dB 的偏斜提示（不阻断），3 条 take 里 2 条走了 `fallback`（>12 kHz 占比偏差 1.56 / 1.60 dB，略超 1.5 dB，且 `foley_snap` 判存疑；来源这声程序化桨声本身在 `sfx_judge` 各原型下都判 reject，判官对它不适用）。〔实测〕
+- 两版（关 / 开）都过 `beiming audio qa --film films/du` 与 `npm run audio:cuecheck -- films/du`；开的一版 `audio.balance` 在 1.10 s 有一条 6.5 dB 的偏斜提示（不阻断），3 条 take 里 2 条走了 `fallback`（>12 kHz 占比偏差 1.56 / 1.60 dB，略超 1.5 dB，且 `foley_snap` 判存疑；来源这声程序化桨声本身在 `sfx_judge` 各原型下都判 reject，判官对它不适用）。〔实测〕
 - 用时（进程内计 `build()`，各 3 次）：ERB 共渲 3 条 take、12 个候选；冷缓存 ERB 约 0.70 s（整个声音构建约 1.03 s，ERB 占约 68%），热缓存 ERB 约 2 ms（整个构建约 0.32 s，与不开 ERB 的 0.32 ~ 0.35 s 持平）。同机 CPU 一次渲 64 条约 3.5 s。〔实测〕
 - 是否开着交付要主人对比试听后定；开关的提交单独放，不合可单独丢掉。〔待主人试听〕
 
@@ -183,7 +183,7 @@
    - **视觉主路径与退化链**：`kinematics.json` 角色加速度突峰 `actor`（`(|Δ²x| + |Δ²y| + 0.5·|Δ²scale|)·visible`）→ 自动退化 `screen.motion` → 无遥测时经 `ffmpeg` 管道流式解灰度缩略帧算一阶帧差 `d1` / 正部二阶差分 `d2+`（缺 `ffmpeg` 时抛出 `FfmpegUnavailableError`，CLI 返回标准 `EXIT.ENV = 3`）。
    - **音频侧**：6 对数频带 `Onset Flux`（`stft(..., boundary='zeros', padded=True)` + 相对噪声地板 `log1p` + 居中帧格平均池化），归一化互相关加抛物线亚帧内插。
    - **一拍二（12 fps）抗 12 Hz 守卫**：内置 `detect_actor_on_twos` 与 `apply_on_twos_guard`（零相移对称核 `[0.25, 0.5, 0.25]`），消除重复帧 12 Hz 零值梳状伪峰；支持 `--sync-fps-mode auto|24fps|12fps`。
-   - **CLI 与 QA 集成**：独立入口 `python -m engine.audio.sync_kernel --audio <wav> (--kinematics <json> | --video <mp4>)`；集成进 `npm run audio:qa` / `python -m engine.audio.qa`（新增可选参数 `--kinematics`、`--video`、`--sync-stem`、`--sync-path`、`--sync-fps-mode`、`--sync-warn-frames`、`--sync-fail-frames`，产出 `audio.sync` 检查项；未传视频或遥测参数时 `audio:qa` 行为与退出码保持完全不变）。
+   - **CLI 与 QA 集成**：独立入口 `python -m engine.audio.sync_kernel --audio <wav> (--kinematics <json> | --video <mp4>)`；集成进 `beiming audio qa` / `python -m engine.audio.qa`（新增可选参数 `--kinematics`、`--video`、`--sync-stem`、`--sync-path`、`--sync-fps-mode`、`--sync-warn-frames`、`--sync-fail-frames`，产出 `audio.sync` 检查项；未传视频或遥测参数时 `audio:qa` 行为与退出码保持完全不变）。
 
 **已知边界（必须如实声明）**〔0B 实测；本分支实测〕：
 
@@ -286,7 +286,7 @@
 - **环境声明**〔0A 实测〕：Intel Core i9-14900HX（CPU scaling 49%，机器含其它后台负载，非独占；Python 3.12.14 / NumPy 2.5.4 / SciPy 1.18.1，`torch: None`），输入《鲤鱼跃龙门》v4 composed + Suno cover 真实分轨（48 kHz/2ch/PCM24，19.500 s + 0.5 s 静音凑 20.0 s，22 条前景事件）。
 - **0A 实测数字**〔0A 实测〕：
   - **20 s 混音纯 CPU 耗时（不过）**：冷启动 `3143.85 ms`；稳态 12 轮中位 **`1745.52 ms`**（min `1551.37` / max `2573.24` ms），约为 `< 300 ms` 门限的 5.82 倍；瓶颈在 Python/NumPy 逐样本 12 带包络与 FFT 卷积（`profile` 仅包络就占 `1.375 s`，控制面 `[T, 12]` 求解仅 `0.156 s`）。
-  - **`npm run audio:qa -- --fail-on-warn`（不过）**：`exit 4`，11 pass / 1 fail / 0 warn；唯一硬失败为 `audio.truepeak` 实测 **`-0.89 dBTP`**（证据 `-0.8857` > `-1.00 dBTP` 容差 `0.05`）。
+  - **`beiming audio qa --fail-on-warn`（不过）**：`exit 4`，11 pass / 1 fail / 0 warn；唯一硬失败为 `audio.truepeak` 实测 **`-0.89 dBTP`**（证据 `-0.8857` > `-1.00 dBTP` 容差 `0.05`）。
   - **前景可闻度（过）**：`2–10 kHz` 窗内 SNR 22/22 ≥ `+4.0 dB`（最小 `land = +5.97 dB`；但若改用 QA 默认固定 235 ms 窗则基线与 B 均不过）。
   - **非冲突段保真（过）**：253 个 50 ms 窗最大变动 `0.00 dB`（逐样本精确 0）。
   - **分频与立体声结构（部分不过）**：静态全带求和平坦（最大 `|误差|` `5.18e-6 dB`）、无输入前预振铃；hard-pan / 纯 Side / 全局反相 / 单声道兼容通过；但动态路径瞬态峰值比静态高 **`+2.68 dB`**（`0.981 → 1.336`），且为使 12 路静态平坦引入的全通相位补偿使**整机传递函数不是最小相位**。

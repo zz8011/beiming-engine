@@ -10,7 +10,7 @@ import { run, tool, tail } from '../lib/proc.mjs';
 import { measureLoudness } from '../lib/audio.mjs';
 import { grabRawY } from '../lib/frames.mjs';
 import { fpsOf } from '../lib/profiles.mjs';
-import { parseImplicitLabel } from '../../compliance/lib/aigc.mjs';
+import { parseImplicitLabel } from '../../../core/foundation/aigc.mjs';
 
 const fmtRate = r => (r ? (r.den === 1 ? `${r.num}` : `${r.num}/${r.den}`) : '未知');
 
@@ -264,7 +264,7 @@ export async function runDelivery({ input, profile, film = null, timeoutMs }) {
       finding(ai, {
         key: comment ? 'invalid' : 'missing',
         message: `作品声明含 AI 生成内容，但 mp4 的 comment 隐式标识不合规：${parsed.problems.join('；')}`,
-        hint: '用 node tools/compliance/aigc.mjs label 生成（或调用 tools/compliance/lib/aigc.mjs 的 ffmpegMetadataArgs()）写入隐式标识，片尾或说明里也要写明（D11，docs/rights/aigc.md）',
+        hint: '用 node tools/compliance/aigc.mjs label 生成（或调用 core/foundation/aigc.mjs 的 ffmpegMetadataArgs()）写入隐式标识，片尾或说明里也要写明（D11，docs/rights/aigc.md）',
       });
     }
   } else if (film.aigc == null) finding(ai, { key: 'undeclared', status: 'warn', message: '作品描述没有 aigc 字段，无法核对 D11 标识' });

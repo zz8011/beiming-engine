@@ -1,5 +1,5 @@
 // 渲染管线回归测试：真的启动无头 Chrome 与 FFmpeg，用 tests/production/fixtures/film 注入失败。
-// 没装 FFmpeg / ffprobe 或 Playwright 的 chromium-headless-shell 时整组跳过（npm run setup 会装浏览器）。
+// 没装 FFmpeg / ffprobe 或 Playwright 的 chromium-headless-shell 时整组跳过（beiming setup 会装浏览器）。
 // 每个失败场景都要在有限时间内以非零码退出，并删掉 <输出目录>/.segs-*；成功时帧数与色彩标记正确。
 // 另外覆盖：页面帧率检查（没声明按 24、--any-fps）、指向仓库外的影片目录链接、mux.sh 的各种输入色彩矩阵、
 // CRLF 检出时脚本去掉 CR 自行重跑、UTF-8 区域设置下中文提示不被吞字。
@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { browserOk } from '../ci/browser.mjs';
+import { RENDERER_DIRS } from '../render/helpers.mjs';
 import { findSh } from '../../tools/env/lib/sh.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -18,7 +19,7 @@ const FILM = 'tests/production/fixtures/film';
 // 同步子进程一律限时：spawnSync / execFileSync 会阻塞事件循环，node:test 的用例超时打断不了它，卡住的子进程只能靠这里的 timeout 收掉
 const PROBE_MS = 10_000, TOOL_MS = 60_000, SCRIPT_MS = 120_000;
 const has = cmd => spawnSync(cmd, ['-version'], { stdio: 'ignore', timeout: PROBE_MS }).status === 0;
-const skip = !has('ffmpeg') || !has('ffprobe') ? '没有 FFmpeg / ffprobe' : !browserOk ? '没有 Playwright 浏览器（npm run setup）' : false;
+const skip = !has('ffmpeg') || !has('ffprobe') ? '没有 FFmpeg / ffprobe' : !browserOk ? '没有 Playwright 浏览器（beiming setup）' : false;
 const posix = process.platform !== 'win32';
 // mux.sh 与 build.sh 要 POSIX sh：Windows 上用 Git for Windows 的 sh（tools/env/lib/sh.mjs 的 findSh），找不到才跳过
 const SH = findSh().path;
@@ -37,7 +38,7 @@ function run(script, args, { env = {}, timeout = 30000, onStart } = {}) {
     let log = '';
     p.stdout.on('data', d => { log += d; });
     p.stderr.on('data', d => { log += d; });
-    const timer = setTimeout(() => { try { process.kill(posix ? -p.pid : p.pid, 'SIGKILL'); } catch {} }, timeout);
+    const timer = setTimeout(() => { try { process.kill(posix ? -p.pid : p.pid, 'SIGKILL'); } catch { /* 已退出或没有权限：忽略 */ } }, timeout);
     onStart?.(p);
     p.on('exit', (code, signal) => { clearTimeout(timer); resolve({ code, signal, log, ms: Date.now() - t0 }); });
   });
@@ -150,8 +151,8 @@ test('still.mjs：--range 写错立即报错（不启动浏览器）；经符号
     const dir = tmp();
     try {
       const repo = join(dir, 'repo'), outside = join(dir, 'outside', 'film');
-      // 渲染器 v2 依赖仓库的命令约定库、FFmpeg 定位与 AIGC 标识：与 tests/render/helpers.mjs 的 RENDERER_DIRS 相同
-      for (const d of ['engine/render', 'tools/lib', 'tools/env/lib', 'tools/compliance/lib']) cpSync(join(ROOT, d), join(repo, d), { recursive: true });
+      // 渲染器 v2 依赖仓库的命令约定库、FFmpeg 定位与 AIGC 标识：清单在 tests/render/partial-trees.json
+      for (const d of RENDERER_DIRS) cpSync(join(ROOT, d), join(repo, d), { recursive: true });
       symlinkSync(join(ROOT, 'node_modules'), join(repo, 'node_modules'));
       mkdirSync(outside, { recursive: true });
       copyFileSync(join(ROOT, FILM, 'index.html'), join(outside, 'index.html'));
@@ -275,7 +276,7 @@ test('CRLF 检出：mux.sh 去掉 CR 后照常封装，build.sh 跑到参数解�
   const ff = (...a) => execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...a], { timeout: TOOL_MS });
   const crlf = (src, dst) => { mkdirSync(join(dst, '..'), { recursive: true }); writeFileSync(dst, readFileSync(src, 'utf8').replace(/\n/g, '\r\n')); };
   try {
-    for (const d of ['engine/render/lib', 'tools/lib', 'tools/env/lib', 'tools/compliance/lib']) cpSync(join(ROOT, d), join(dir, d), { recursive: true });   // mux.sh 是调 lib/mux.mjs 的兼容壳
+    for (const d of RENDERER_DIRS) cpSync(join(ROOT, d), join(dir, d), { recursive: true });   // mux.sh 是调 lib/mux.mjs 的兼容壳；清单在 tests/render/partial-trees.json
     crlf(join(ROOT, 'engine/render/mux.sh'), join(dir, 'engine/render/mux.sh'));
     crlf(join(ROOT, 'build.sh'), join(dir, 'build.sh'));
     ff('-f', 'lavfi', '-i', 'testsrc=size=64x64:rate=24', '-frames:v', '24', '-c:v', 'libx264', '-qp', '0', '-pix_fmt', 'yuv420p', join(dir, 'v.mp4'));

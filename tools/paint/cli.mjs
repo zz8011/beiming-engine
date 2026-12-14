@@ -1,5 +1,5 @@
 // 北冥工具 · 本机逐视角绘制模型贴图：规划视角 → 逐视角出图并落盘 → 投射到图集 → 放行判定 → 整合接缝
-// → 写 atlas.png、provenance.json 与投射质检记录 projection.json（npm run qa -- projection --projection <文件> 读它）。
+// → 写 atlas.png、provenance.json 与投射质检记录 projection.json（beiming qa projection --projection <文件> 读它）。
 // 中途断了用同一条命令重跑，画好的视角不重画；已完整做完的再跑什么都不做、不起浏览器、不联系出图服务。
 // 浏览器只做两件事（读模型、画画面几何），只放行发给本进程静态服务的请求；出图请求、读写文件、规划、投射、整合都在 Node 里。
 // 放行判定默认保护主视角（protectHero: true）且 maxRetries=0 时只降权不重画；开启 maxRetries（1–2）时按确定性种子有界重试并持久化重试进度，结论写进记录交给机器 QA 和人。
@@ -23,8 +23,8 @@ import { buildAtlasGuide, projectView, viewCamera } from '../../engine/paint/atl
 import { consolidateAtlasViews, consolidationWriteback } from '../../engine/paint/consolidate.js';
 import { refineAtlas } from '../../engine/paint/uv-refine.js';
 import { planObjectViews } from '../../engine/stage/view-plan.js';
-import { CliError, defineCommand, isMain, repoRel, runCli, sha256 } from '../lib/cli.mjs';
-import { encodePng } from '../lib/png.mjs';
+import { CliError, defineCommand, isMain, repoRel, runCli, sha256 } from '../../core/foundation/cli.mjs';
+import { encodePng } from '../../core/foundation/png.mjs';
 import { buildProvenance, checkProvenance } from './lib/provenance.mjs';
 import { BACKENDS, createProvider, DEFAULT_LOCAL_URL, resolveLocalUrl } from './lib/provider.mjs';
 import {
@@ -448,7 +448,7 @@ async function run(ctx) {
     if (r.projection.verdict !== 'pass') {
       ctx.warn({
         code: 'paint.projection', message: `投射质检没通过（放行判定 ${r.projection.decision}，评分 ${r.projection.score.toFixed(1)}），贴图照常写出`,
-        hint: 'npm run qa -- projection --projection ' + repoRel(ROOT, path.join(session.dir, 'projection.json')),
+        hint: 'beiming qa projection --projection ' + repoRel(ROOT, path.join(session.dir, 'projection.json')),
       });
     }
     // ── 13.
@@ -473,7 +473,7 @@ export const command = defineCommand({
   description: [
     '给一个带贴图坐标的模型，逐视角出图、投到贴图图集上并整合接缝，写出 atlas.png、provenance.json 和投射质检记录 projection.json。',
     '中途断了用同一条命令重跑会接着画；已完成的再跑直接返回，不要求出图服务开着。',
-    '画坏的视角默认降权处理，开启 --max-retries（1–2）时按确定性种子有界重试并在断续跑间保留重试进度；结论写进 projection.json，用 npm run qa -- projection --projection <文件> 看逐项结论。',
+    '画坏的视角默认降权处理，开启 --max-retries（1–2）时按确定性种子有界重试并在断续跑间保留重试进度；结论写进 projection.json，用 beiming qa projection --projection <文件> 看逐项结论。',
     '投射阶段要用的内存按视角数、贴图边长和画面宽估算，超过本机内存的七成就不开画（退出码 2），调小这三个参数再跑。',
     '模型里写的外链贴图不会被请求：页面只读本进程提供的仓库文件。',
   ],

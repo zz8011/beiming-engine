@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "skill": "beiming-model",
+  "internal": false,
+  "packageVersion": "1.0.1",
+  "contractVersion": "contract/4.0",
+  "capabilitiesFormat": "capabilities/1.0",
+  "cases": [
+    {
+      "id": "model-pos-flange",
+      "shouldTrigger": true,
+      "locale": "zh",
+      "prompt": "建一个带四个安装孔的钢法兰板，单位毫米，导出 STEP 和 3MF",
+      "reason": "硬表面机械件建模与导出"
+    },
+    {
+      "id": "model-pos-gear-glb",
+      "shouldTrigger": true,
+      "locale": "en",
+      "prompt": "Model a 24-tooth spur gear with a keyed bore and export a .glb plus a 4-view preview PNG",
+      "reason": "参数化齿轮建模、导出 GLB 与预览"
+    },
+    {
+      "id": "model-pos-prop-to-film",
+      "shouldTrigger": true,
+      "locale": "zh",
+      "prompt": "用 Forma 做一个灯笼道具导出 glb，再放进北冥原生路线的短片里",
+      "reason": "建模后衔接 B 路线出片"
+    },
+    {
+      "id": "model-neg-character-sculpt",
+      "shouldTrigger": false,
+      "locale": "zh",
+      "prompt": "帮我雕一个写实的人物头像，要有皮肤毛孔细节",
+      "expectedSkill": null,
+      "reason": "有机雕刻与写实人物不在建模包范围"
+    },
+    {
+      "id": "model-neg-whole-film",
+      "shouldTrigger": false,
+      "locale": "zh",
+      "prompt": "用北冥做一部 30 秒的浮世绘风格宣传片",
+      "expectedSkill": "beiming-film",
+      "reason": "整部片归 beiming-film"
+    },
+    {
+      "id": "model-neg-blender-rig",
+      "shouldTrigger": false,
+      "locale": "en",
+      "prompt": "Rig and animate a character walk cycle in Blender and render it with Cycles",
+      "expectedSkill": null,
+      "reason": "Blender 手工绑定动画，不用建模包"
+    }
+  ]
+}

@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { CliError, sha256 } from '../../tools/lib/cli.mjs';
-import { encodePng } from '../../tools/lib/png.mjs';
+import { CliError, sha256 } from '../../core/foundation/cli.mjs';
+import { encodePng } from '../../core/foundation/png.mjs';
 import {
   SESSION_SCHEMA, RUN_FILE, stableJson, sessionKey, openSession, setPlan, viewOrder,
   pendingViews, recordView, readView, writeOutput, finishSession, sessionDone, countCall, intactViews,

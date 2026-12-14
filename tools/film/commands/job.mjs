@@ -19,12 +19,12 @@ export const jobCancelSpec = { positionals: [film, { ...job, required: true }], 
 
 export const JOB_STATUS_DOC = {
   summary: '查看后台任务列表、状态或事件',
-  usage: ['npm run film -- job-status <作品目录> [任务号] [--events] [--cursor N] [--wait] [--timeout 秒] [--json]'],
+  usage: ['beiming film job-status <作品目录> [任务号] [--events] [--cursor N] [--wait] [--timeout 秒] [--json]'],
   exitCodes: { 0: '查询成功或任务完成', 1: '任务失败或失联', 2: '用法错误', 124: '等待超时', 130: '任务已取消' },
 };
 export const JOB_CANCEL_DOC = {
   summary: '请求取消作品的后台任务',
-  usage: ['npm run film -- job-cancel <作品目录> <任务号> [--json]'],
+  usage: ['beiming film job-cancel <作品目录> <任务号> [--json]'],
   exitCodes: { 0: '已处理请求', 2: '用法错误' },
 };
 

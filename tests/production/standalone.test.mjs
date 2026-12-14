@@ -25,7 +25,7 @@ let SBX = null;
 /** 只有引擎的检出：engine/、tools/lib、routes/、package.json，共享素材 assets/ 用目录链接；没有 tools/qa。 */
 before(() => {
   SBX = mkdtempSync(join(tmpdir(), 'beiming-p05-noqa-'));
-  for (const d of ['engine', 'routes', join('tools', 'lib')]) cpSync(join(REPO, d), join(SBX, d), { recursive: true, filter: s => !/[\\/](node_modules|__pycache__|out)$/.test(s) });
+  for (const d of ['engine', 'routes', join('tools', 'lib'), join('core', 'foundation')]) cpSync(join(REPO, d), join(SBX, d), { recursive: true, filter: s => !/[\\/](node_modules|__pycache__|out)$/.test(s) });
   writeFileSync(join(SBX, 'package.json'), readFileSync(join(REPO, 'package.json')));
   symlinkSync(join(REPO, 'assets'), join(SBX, 'assets'), 'junction');
   symlinkSync(join(REPO, 'media'), join(SBX, 'media'), 'junction');   // A 模版的 style.baseline 指向 media/shot_1.6.jpg

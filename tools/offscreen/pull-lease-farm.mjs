@@ -11,7 +11,7 @@ import process from 'node:process';
 import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { fileURLToPath, URL } from 'node:url';
-import { CliError } from '../lib/cli.mjs';
+import { CliError } from '../../core/foundation/cli.mjs';
 
 export const PULL_LEASE_FORMAT = 'pull-lease/0.1';
 const PREFIX = '/pull-lease/v0.1';

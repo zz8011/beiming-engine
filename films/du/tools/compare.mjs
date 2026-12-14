@@ -5,10 +5,10 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { URL, fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { loadGpu } from '../../../engine/offscreen/load.mjs';
-import { createHost } from '../../../engine/offscreen/host.mjs';
+import { loadGpu, toOffscreenCliError } from '../../../engine/offscreen/load.mjs';
+import { createHost } from '../../../core/backends/webgpu/host.mjs';
 import { diffRgba, meetsGate } from '../../../engine/offscreen/diff.mjs';
-import { encodePng } from '../../../tools/plates/png.mjs';
+import { encodePng } from '../../../core/foundation/png.mjs';
 import { startReference, PAGE_B64 } from '../../../tests/offscreen/glsl-reference.mjs';
 
 const { values: a } = parseArgs({ options: { frames: { type: 'string', default: '12,40,66,90' }, size: { type: 'string', default: '1920x1080' }, out: { type: 'string' } } });
@@ -48,8 +48,9 @@ try {
   globalThis.__DU_MSAA = 0;
   host = await createHost({ gpu, width: W, height: H, fps: 24 });
   ref = await startReference();
-} catch (e) {
-  if (String(e.code).startsWith('env.')) { console.error(`对拍不可用：${e.message}`); process.exit(3); }
+} catch (rawErr) {
+  const e = toOffscreenCliError(rawErr);
+  if (String(e?.code).startsWith('env.') || e?.exitCode === 3) { console.error(`对拍不可用：${e.message}`); process.exit(3); }
   throw e;
 }
 let bad = 0;
@@ -64,5 +65,7 @@ try {
     console.log(`帧 ${String(f).padStart(3)}  PSNR ${d.psnr.toFixed(2)} dB  最大差 ${d.maxDelta}  大差像素 ${d.bigPixels}  ${gate.ok ? '通过' : `不过：${gate.reasons?.join('；') ?? ''}`}`);
     if (a.out) for (const [k, px] of [['glsl', g], ['tsl', t]]) writeFileSync(`${a.out}/${k}-${f}.png`, encodePng({ width: W, height: H, data: px }));
   }
+} catch (e) {
+  throw toOffscreenCliError(e);
 } finally { host.dispose(); await ref.close(); }
 process.exit(bad ? 4 : 0);

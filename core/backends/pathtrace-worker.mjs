@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { decodePngToRgba8 } from './png-rgba8.mjs';
+import { createChildReaper } from './worker-reap.mjs';
 
 const RAW = process.argv.slice(2);
 const flagValue = (name) => { const i = RAW.indexOf(name); return i >= 0 && i + 1 < RAW.length ? RAW[i + 1] : null; };
@@ -25,10 +26,9 @@ const CAPS = Object.freeze({
   determinism: 'hash-same-machine', maxResolution: Object.freeze([4096, 2160]), supportsProbe: true,
 });
 
-const CHILD_KILL_GRACE_MS = 100;
 const MAX_CAPTURE_BYTES = 64 * 1024;
 let tmpDirs = [], serveState = null, shuttingDown = false, shutdownPromise = null, requestQueue = Promise.resolve();
-const activeChildren = new Set();
+const reaper = createChildReaper();
 
 const emptySession = () => ({
   game: null, assets: null, room: 'default', seed: null, spp: null,
@@ -91,88 +91,20 @@ function spawnPathtrace(args, stdio) {
   return spawn(pathtraceBin, args, isWin ? { stdio, windowsHide: true, ...(useShell ? { shell: true } : {}) } : { stdio, detached: true });
 }
 
-function signalProcessTree(child, signal) {
-  if (!child) return;
-  if (process.platform !== 'win32' && child.pid) {
-    try { process.kill(-child.pid, signal); return; } catch { /* 回退单进程 */ }
-  }
-  try { child.kill(signal); } catch { /* 已退出 */ }
-}
-
-function runWin32Taskkill(pid) {
-  if (process.platform !== 'win32' || !pid) return Promise.resolve();
-  return new Promise((resolve) => {
-    let done = false, timer = null;
-    const finish = () => { if (!done) { done = true; if (timer !== null) clearTimeout(timer); resolve(); } };
-    let killer;
-    try { killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); }
-    catch { finish(); return; }
-    timer = setTimeout(() => { try { killer.kill('SIGKILL'); } catch { /* 忽略 */ } finish(); }, 2000);
-    timer.unref?.();
-    killer.once('close', finish);
-    killer.once('error', finish);
-  });
-}
-
-async function killAndReapChild(child) {
-  if (!child) return;
-  if (child.exitCode !== null || child.signalCode !== null) {
-    if (process.platform !== 'win32' && child.pid) try { process.kill(-child.pid, 'SIGKILL'); } catch { /* 已空 */ }
-    activeChildren.delete(child);
-    return;
-  }
-  await new Promise((resolve) => {
-    let settled = false, graceTimer = null, hardTimer = null;
-    const done = () => {
-      if (settled) return;
-      settled = true;
-      if (graceTimer !== null) clearTimeout(graceTimer);
-      if (hardTimer !== null) clearTimeout(hardTimer);
-      activeChildren.delete(child);
-      resolve();
-    };
-    child.once('exit', done); child.once('close', done); child.once('error', done);
-    if (process.platform === 'win32' && child.pid) {
-      // Windows 上严禁在 taskkill /T 之前调用 child.kill，否则父进程 cmd.exe 被 TerminateProcess 秒杀后
-      // 会断掉进程树链路导致原生孙进程逃逸成为孤儿；须等待 taskkill /T /F 整树清理完成后再做兜底。
-      void runWin32Taskkill(child.pid).then(() => {
-        if (settled) return;
-        if (child.exitCode !== null || child.signalCode !== null) {
-          done();
-          return;
-        }
-        try { child.kill('SIGKILL'); } catch { /* 已退出 */ }
-        hardTimer = setTimeout(done, CHILD_KILL_GRACE_MS);
-        hardTimer.unref?.();
-      });
-    } else {
-      signalProcessTree(child, 'SIGTERM');
-      graceTimer = setTimeout(() => {
-        if (child.exitCode === null && child.signalCode === null) {
-          signalProcessTree(child, 'SIGKILL');
-        }
-        hardTimer = setTimeout(done, CHILD_KILL_GRACE_MS);
-        hardTimer.unref?.();
-      }, CHILD_KILL_GRACE_MS);
-      graceTimer.unref?.();
-    }
-  });
-}
-
 function execPathtraceAsync(args, timeoutMs = 10_000) {
   if (shuttingDown) return Promise.resolve({ status: null, signal: 'SIGTERM', stdout: '', stderr: '', error: new Error('worker 正在关闭') });
   return new Promise((resolve) => {
     let child;
     try { child = spawnPathtrace(args, ['ignore', 'pipe', 'pipe']); }
     catch (error) { resolve({ status: null, signal: null, stdout: '', stderr: '', error }); return; }
-    activeChildren.add(child);
+    reaper.track(child);
     let stdout = '', stderr = '', settled = false, timedOut = false, timer = null;
-    const finish = (res) => { if (!settled) { settled = true; if (timer !== null) clearTimeout(timer); activeChildren.delete(child); resolve(res); } };
+    const finish = (res) => { if (!settled) { settled = true; if (timer !== null) clearTimeout(timer); reaper.untrack(child); resolve(res); } };
     child.stdout?.on('data', (c) => { if (stdout.length < MAX_CAPTURE_BYTES) stdout += String(c).slice(0, MAX_CAPTURE_BYTES - stdout.length); });
     child.stderr?.on('data', (c) => { stderr = (stderr + String(c)).slice(-4096); });
     timer = setTimeout(() => {
       timedOut = true;
-      void killAndReapChild(child).then(() => finish({ status: null, signal: 'SIGKILL', stdout, stderr, error: new Error(`光追命令超时（${timeoutMs}ms）`) }));
+      void reaper.killAndReap(child).then(() => finish({ status: null, signal: 'SIGKILL', stdout, stderr, error: new Error(`光追命令超时（${timeoutMs}ms）`) }));
     }, timeoutMs);
     timer.unref?.();
     child.once('error', (error) => finish({ status: null, signal: null, stdout, stderr, error }));
@@ -193,7 +125,7 @@ async function resetServeProcess(reason = 'pathtrace serve 已关闭') {
   rejectPendingServe(cur, new Error(reason));
   try { cur.rl.close(); } catch { /* 忽略 */ }
   try { cur.child.stdin?.end(); } catch { /* 忽略 */ }
-  await killAndReapChild(cur.child);
+  await reaper.killAndReap(cur.child);
 }
 
 async function ensureServeProcess() {
@@ -203,7 +135,7 @@ async function ensureServeProcess() {
   if (serveState && serveState.child.exitCode === null && serveState.child.signalCode === null && serveState.presetsDir === desiredPresets) return serveState;
   if (serveState) await resetServeProcess('pathtrace serve 重建');
   const child = spawnPathtrace(['serve', ...(desiredPresets ? ['--presets', desiredPresets] : [])], ['pipe', 'pipe', 'pipe']);
-  activeChildren.add(child);
+  reaper.track(child);
   const serveRl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
   const state = { child, rl: serveRl, presetsDir: desiredPresets, pending: new Map(), nextId: 1, stderrTail: '', readyInfo: null };
   serveState = state;
@@ -211,7 +143,7 @@ async function ensureServeProcess() {
     if (serveState === state) serveState = null;
     rejectPendingServe(state, new Error(msg));
     try { serveRl.close(); } catch { /* 忽略 */ }
-    void killAndReapChild(child);
+    void reaper.killAndReap(child);
   };
   child.stderr?.on('data', (c) => { state.stderrTail = (state.stderrTail + String(c)).slice(-2048); });
   child.stdin?.on('error', (e) => failServe(`pathtrace serve stdin 错误：${e.message}`));
@@ -219,7 +151,7 @@ async function ensureServeProcess() {
   child.stderr?.on('error', (e) => failServe(`pathtrace serve stderr 错误：${e.message}`));
   child.once('error', (e) => failServe(`无法启动 pathtrace serve：${e.message}`));
   child.once('exit', (code, signal) => {
-    activeChildren.delete(child);
+    reaper.untrack(child);
     if (serveState === state) serveState = null;
     try { serveRl.close(); } catch { /* 忽略 */ }
     const tail = state.stderrTail.trim();
@@ -291,7 +223,7 @@ function shutdownAndExit(code = 0, replyId = null) {
   sessionState = emptySession();
   shutdownPromise = (async () => {
     await resetServeProcess('worker 正在关闭');
-    await Promise.all([...activeChildren].map((child) => killAndReapChild(child)));
+    await reaper.reapAll();
     cleanupTmp();
     rl.close();
     if (replyId !== null) {

@@ -643,6 +643,8 @@ async function isolatedCli(t, extraFiles = []) {
   const cli = path.join(tools, 'c-runtime.mjs');
   fs.copyFileSync(C_RUNTIME, cli);
   for (const name of ['env', 'lib']) fs.symlinkSync(path.join(ROOT, 'tools', name), path.join(tools, name), IS_WIN ? 'junction' : 'dir');
+  fs.mkdirSync(path.join(repo, 'core'), { recursive: true });
+  fs.symlinkSync(path.join(ROOT, 'core', 'foundation'), path.join(repo, 'core', 'foundation'), IS_WIN ? 'junction' : 'dir');
   const vendor = path.join(repo, 'cases', 'vendor');
   fs.mkdirSync(vendor, { recursive: true });
   const { lemo, sy } = readVendorLock({ root: ROOT });

@@ -42,7 +42,7 @@ test('全部登记凭据在日志、对外响应和复现包中逐键脱敏', as
 
 test('纯文本 KEY=VALUE / KEY: VALUE 的全部登记凭据在三个脱敏入口都不透传', () => {
   const keys = ENV_SCHEMA.filter((row) => row.secret).map((row) => row.key);
-  assert.equal(keys.length, 7, '登记表里的凭据键数量变了，这组回归要跟着扩');
+  assert.equal(keys.length, 4, '登记表里的凭据键数量变了，这组回归要跟着扩');
   for (const key of keys) {
     for (const text of [`${key}=synthetic-raw-value`, `${key}: synthetic-raw-value`, `prefix ${key} = synthetic-raw-value suffix`]) {
       for (const redact of [redactSecrets, redactForExternal]) {
@@ -54,7 +54,7 @@ test('纯文本 KEY=VALUE / KEY: VALUE 的全部登记凭据在三个脱敏入�
 });
 
 test('有上限的整数接受边界并拒绝 999', () => {
-  for (const [key, max] of [['BEIMING_CORE_BATCH', 64], ['BEIMING_REVIEW_CONCURRENCY', 16]]) {
+  for (const [key, max] of [['BEIMING_CORE_BATCH', 64]]) {
     assert.equal(loadConfig({ [key]: String(max) }).get(key), max);
     for (const value of [0, max + 1, 999]) assert.throws(() => loadConfig({ [key]: String(value) }), ConfigError);
   }
@@ -63,7 +63,7 @@ test('有上限的整数接受边界并拒绝 999', () => {
 test('一次解析出全部键：类型正确、未设置的取默认值、结果深度冻结', () => {
   const config = loadConfig({
     FFMPEG: '/usr/bin/ffmpeg', BEIMING_FRAME_TIMEOUT: '1500', BEIMING_DEBUG: 'TRUE', BEIMING_GPU: 'software-ok', RENDER_SLOTS: '4',
-    BEIMING_API_TOKEN: 'tok_live_secret', BEIMING_DENY_READ_DIRS: [' a ', 'b', ' '].join(path.delimiter), PATH: '/usr/bin', HOME: '/home/someone',
+    BEIMING_MINIMAX_KEY: 'tok_live_secret', BEIMING_DENY_READ_DIRS: [' a ', 'b', ' '].join(path.delimiter), PATH: '/usr/bin', HOME: '/home/someone',
   });
   assert.equal(config.get('FFMPEG'), '/usr/bin/ffmpeg');
   assert.equal(config.get('BEIMING_FRAME_TIMEOUT'), 1500);
@@ -75,8 +75,8 @@ test('一次解析出全部键：类型正确、未设置的取默认值、结�
   assert.deepEqual(config.get('BEIMING_DENY_READ_DIRS'), [' a ', 'b']);
   assert.equal(config.get('BEIMING_CHROME'), null, '未设置的字串键为 null');
   assert.equal(config.get('BEIMING_CHASSIS_E2E'), false, '未设置的布尔键为 false');
-  assert.equal(config.describe('BEIMING_API_TOKEN').secret, true);
-  assert.equal(config.snapshot().BEIMING_API_TOKEN, '[已脱敏]');
+  assert.equal(config.describe('BEIMING_MINIMAX_KEY').secret, true);
+  assert.equal(config.snapshot().BEIMING_MINIMAX_KEY, '[已脱敏]');
   assert.equal(config.snapshot().BEIMING_FRAME_TIMEOUT, 1500);
   assert.equal('PATH' in config.raw, false, '操作系统变量不属于本仓，不收进配置');
   assert.ok(Object.isFrozen(config) && Object.isFrozen(config.raw) && Object.isFrozen(config.snapshot()));
@@ -123,7 +123,7 @@ test('整数必须是安全整数，登记键的非字符串环境值统一抛 C
   for (const value of [1, true, {}, ['1']]) {
     assert.throws(() => loadConfig({ BEIMING_FRAME_TIMEOUT: value }), ConfigError);
   }
-  assert.throws(() => loadConfig({ BEIMING_API_TOKEN: 42 }), (err) => {
+  assert.throws(() => loadConfig({ BEIMING_MINIMAX_KEY: 42 }), (err) => {
     assert.ok(err instanceof ConfigError);
     assert.ok(!JSON.stringify(err.errors).includes('42'), '非字符串凭据也不回显');
     return true;
@@ -147,7 +147,7 @@ test('环境变量表自身合法：键名唯一、类型合法、默认值与�
 test('公开的环境键与 spec.json 双向一致，内部运行时与测试夹具单独登记', () => {
   const spec = JSON.parse(fs.readFileSync(new URL('../../tools/env/spec.json', import.meta.url), 'utf8'));
   const internal = new Set(`
-    BEIMING_HOME BEIMING_WORKSPACE BM_A13_HOST_TOKEN BEIMING_DSTACK_HOST BEIMING_DSTACK_FILM BEIMING_DSTACK_GPU BEIMING_DUAL_HOST
+    BEIMING_WORKSPACE BM_A13_HOST_TOKEN BEIMING_DSTACK_HOST BEIMING_DSTACK_FILM BEIMING_DSTACK_GPU BEIMING_DUAL_HOST
     BEIMING_SANDBOX_OCI_RUNTIME BEIMING_SANDBOX_OCI_IMAGE BEIMING_RASTER_GATE_STRICT BEIMING_SKIP_CLAUDE_DOCTOR BEIMING_REQUIRE
     BM_LOG_DIR BM_PIDFILE BM_SEEN_ENV BM_TEST_FAIL_APPEND BM_TEST_FAIL_RENAME BM_TEST_FAIL_RENAME_TARGET
     BM_TEST_LOCK_JSON BM_TEST_LOCK_TARGET BM_TEST_PARTIAL_ENOSPC BM_TEST_NODE_EXTRA BEIMING_IPC_TEST_BLOCKED

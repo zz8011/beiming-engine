@@ -1,5 +1,5 @@
 // 北冥引擎 · 页面型作品（A 北冥风格路线 · WebGL 三渲二、C 北冥代码动画风格 · 86 式）的出片步骤库。
-// 由 tools/film（npm run film -- build|animatic）按 film.json 编排调用；本文件只定义「每一步做什么」，
+// 由 tools/film（beiming film build|animatic）按 film.json 编排调用；本文件只定义「每一步做什么」，
 // 运行目录、缓存、闸门、QA、run.json、联系表与网页版都由 tools/film 负责。所有渲染仍交给现有工具，不重写它们：
 //   probe     engine/render/events.mjs   打开页面等 READY：页面契约（render 是函数、DUR 有限正数、round(DUR×fps) = 帧数）、
 //                                        GPU 是否落到软件渲染；window.EV → events.json、window.TIMELINE → timeline.json（写进运行目录）
@@ -16,12 +16,12 @@
 // BEIMING_DUR、BEIMING_FPS、BEIMING_FRAMES、BEIMING_WIDTH、BEIMING_HEIGHT、BEIMING_PROFILE。
 //
 //   pageSteps({ kind: 'build' | 'animatic' }) → 步骤数组（tools/film/lib/pipeline.mjs 的格式）
-//   node engine/render/build.mjs <影片目录> [--workers 4] [--skip-video] [--json]   旧入口（npm run c:build），转调 node tools/film/cli.mjs build
+//   node engine/render/build.mjs <影片目录> [--workers 4] [--skip-video] [--json]   旧入口，转调 node tools/film/cli.mjs build
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { defineCommand, isMain, runCli } from '../../tools/lib/cli.mjs';
+import { defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 import { resolveDaemonTarget } from '../offscreen/daemon.mjs';
 import { MASTER_CQ, startEncodeProbe } from '../offscreen/encode.mjs';
 
@@ -674,8 +674,8 @@ const PAGE_VIDEO_FILES = [
     'record', 'server', 'slots', 'yuv', 'analysis-size', 'page-probe', 'page-qa', 'plate-edges', 'png',
     'qa-error', 'qa-process', 'qa-profiles', 'text-samples', 'video-stream-hash', 'visual-telemetry'].map(name => `lib/${name}.mjs`),
   'lib/qa-profiles.builtin.json', '../production/profiles.json', '../production/timeline.js',
-  '../../tools/lib/cli.mjs', '../../tools/lib/profiles.mjs', '../../tools/env/lib/ffmpeg.mjs',
-  '../../tools/env/lib/proc.mjs', '../../tools/env/lib/cli.mjs', '../../tools/compliance/lib/aigc.mjs',
+  '../../core/foundation/cli.mjs', '../production/profiles.mjs', '../../core/foundation/config.mjs',
+  '../../tools/env/lib/proc.mjs', '../../tools/env/lib/cli.mjs', '../../core/foundation/aigc.mjs',
 ];
 
 const video = {
@@ -826,13 +826,13 @@ export function pageSteps({ kind = 'build' } = {}) {
 
 export const PAGE_STEP_IDS = { build: ['probe', 'mix', 'cuecheck', 'video', 'mux'], animatic: ['probe', 'mix', 'video', 'preview'] };
 
-// 旧入口（npm run c:build，保留一个版本）：转调统一出片命令；--skip-video 等价于 --to cuecheck。
-// 参数、--help、--json 与退出码按命令约定库（tools/lib/cli.mjs）；退出码就是统一出片命令的退出码。
+// 旧入口（保留一个版本）：转调统一出片命令；--skip-video 等价于 --to cuecheck。
+// 参数、--help、--json 与退出码按命令约定库（core/foundation/cli.mjs）；退出码就是统一出片命令的退出码。
 export const legacyCommand = defineCommand({
   name: 'c:build',
-  summary: '旧入口：已并入统一出片命令 npm run film -- build（本命令转调它，保留一个版本）',
+  summary: '旧入口：已并入统一出片命令 beiming film build（本命令转调它，保留一个版本）',
   usage: ['node engine/render/build.mjs <影片目录> [--workers N] [--skip-video] [--json]'],
-  description: ['等价于 node tools/film/cli.mjs build <影片目录> [--workers N] [--to cuecheck]；产物在 <影片目录>/out/<run-id>/。新命令见 npm run film -- build --help。'],
+  description: ['等价于 node tools/film/cli.mjs build <影片目录> [--workers N] [--to cuecheck]；产物在 <影片目录>/out/<run-id>/。新命令见 beiming film build --help。'],
   positionals: [{ name: 'film', label: '<影片目录>', describe: '作品目录，例如 films/my-film' }],
   options: {
     workers: { type: 'integer', min: 1, max: 32, arg: '<N>', describe: '页面渲染并行路数（默认 4）' },
@@ -841,7 +841,7 @@ export const legacyCommand = defineCommand({
   exitCodes: { 0: '成功', 1: '运行失败', 2: '用法错误', 3: '缺环境', 4: '契约 / QA / 闸门不通过', 5: '作品被占用', 124: '超时', 130: '收到 SIGINT，已清理', 143: '收到 SIGTERM，已清理' },
   async run(ctx) {
     const args = ['build', ctx.args.film, ...(ctx.opts.workers ? ['--workers', String(ctx.opts.workers)] : []), ...(ctx.opts['skip-video'] ? ['--to', 'cuecheck'] : []), '--json'];
-    process.stderr.write(`[迁移提示] engine/render/build.mjs 已并入 npm run film -- build；本次转调 node tools/film/cli.mjs ${args.join(' ')}\n`);
+    process.stderr.write(`[迁移提示] engine/render/build.mjs 已并入 beiming film build；本次转调 node tools/film/cli.mjs ${args.join(' ')}\n`);
     const p = spawnSync(process.execPath, [path.join(ROOT, 'tools/film/cli.mjs'), ...args], { cwd: process.cwd(), stdio: ['inherit', 'pipe', 'inherit'], encoding: 'utf8', maxBuffer: 64 << 20 });
     let env = null;
     try { env = JSON.parse(p.stdout); } catch { /* 下面按失败处理 */ }

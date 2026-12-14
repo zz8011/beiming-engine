@@ -30,9 +30,9 @@ import { EXIT, FilmError, asFilmError } from './exit.mjs';
 import { ROOT, rel, gitInfo, toolVersions, findPython, hashTree, hashJson, fileHash, sha256File } from './repo.mjs';
 import { preflight as envPreflight } from '../../env/preflight.mjs';
 import { USAGE_RECEIPT_ENV, writeUsageReceipt } from '../../../engine/render/lib/usage.mjs';
-import { OUTPUTS_MANIFEST_ENV } from '../../lib/cli.mjs';
+import { OUTPUTS_MANIFEST_ENV } from '../../../core/foundation/cli.mjs';
 import { fontsCheck } from './fonts.mjs';
-import { pythonEnv } from '../../env/lib/python.mjs';
+import { pythonEnv } from '../../../core/foundation/python.mjs';
 import { findSh, shFix } from '../../env/lib/sh.mjs';
 import { loadFilm, cutsOf, resolveRenderer } from './spec.mjs';
 import { resolveProfile, framesAt } from './profiles.mjs';
@@ -146,12 +146,12 @@ export function planSession({ kind, filmArg, opts }) {
   }
   const rp = path.relative(ROOT, film.pageDir);
   if ((usesPage || useOffscreen) && (rp.startsWith('..') || path.isAbsolute(rp))) {
-    throw new FilmError(EXIT.USAGE, 'page-outside', `页面目录 ${film.pageDir} 不在仓库里：页面由仓库根的本地服务器提供`, '把作品放在仓库的 films/ 下（npm run new 生成的就是）');
+    throw new FilmError(EXIT.USAGE, 'page-outside', `页面目录 ${film.pageDir} 不在仓库里：页面由仓库根的本地服务器提供`, '把作品放在仓库的 films/ 下（beiming new 生成的就是）');
   }
   if (film.route === 'd') {
     const entryFile = path.resolve(film.pathBase, film.entry || 'scene.ts');
     if (!fs.existsSync(entryFile)) {
-      throw new FilmError(EXIT.USAGE, 'entry-missing', `${rel(film.dir)} 下找不到光追场景入口 ${film.entry || 'scene.ts'}`, 'D 路线作品默认以 scene.ts 为入口；用 npm run new -- d <名字> 生成');
+      throw new FilmError(EXIT.USAGE, 'entry-missing', `${rel(film.dir)} 下找不到光追场景入口 ${film.entry || 'scene.ts'}`, 'D 路线作品默认以 scene.ts 为入口；用 beiming new d <名字> 生成');
     }
   }
   // B：原生运行时按真实路径打包 film.tsx，作品目录若是指向仓库外的链接，../../engine/native 就找不到
@@ -314,13 +314,13 @@ async function preflight(ctx) {
   // 联系表与播放页用 Pillow：python:audio 已含；只查 python 时另查一次（find_spec，不导入）
   if (!needs.includes('python:audio') && ctx.pyInfo.ok) {
     try { await rawExec(ctx.python, [...ctx.pythonArgs, '-c', 'import importlib.util,sys; sys.exit(0 if importlib.util.find_spec("PIL") else 1)'], { cwd: ROOT, env: ctx.env, quiet: true, timeoutSec: 30, label: 'Pillow 预检', sweep: false }); }
-    catch { failed.push({ id: 'python.packages', found: `${ctx.pyInfo.source} 缺 Pillow（PIL）`, fix: 'npm run setup' }); }
+    catch { failed.push({ id: 'python.packages', found: `${ctx.pyInfo.source} 缺 Pillow（PIL）`, fix: 'beiming setup' }); }
   }
   if (needs.includes('sh') && !ctx.sh && !failed.some(c => c.id === 'shell.sh')) failed.push({ id: 'shell.sh', found: '没有 POSIX sh', fix: shFix() });
   ctx.preflight = { needs, ms: r.ms, ok: !failed.length, checks: r.checks.map(c => ({ id: c.id, status: c.status, found: c.found ?? null })) };
   if (failed.length) {
     throw new FilmError(EXIT.ENV, 'preflight-failed', `出片前预检不通过（${needs.join('、')}）：${failed.map(c => `${c.id}（${c.found}）`).join('；')}`,
-      [...new Set(failed.map(c => c.fix).filter(Boolean))].join('；') || 'npm run env:doctor 看完整体检');
+      [...new Set(failed.map(c => c.fix).filter(Boolean))].join('；') || 'beiming doctor 看完整体检');
   }
 }
 

@@ -2,7 +2,7 @@
 // 许可全文的 sha256 与清单一致（子集化时随字体复制进作品，许可文本被改过就不能再分发）。决定 D10：字体本体不进 git。
 import fs from 'node:fs';
 import { validateLock } from '../../../fonts/lock.mjs';
-import { sha256 } from '../../../lib/cli.mjs';
+import { sha256 } from '../../../../core/foundation/cli.mjs';
 
 const LOCK = 'fonts/fonts.lock.json';
 

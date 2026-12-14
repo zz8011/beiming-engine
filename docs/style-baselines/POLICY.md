@@ -83,7 +83,7 @@
 
 确定性检查不通过（exit 4）说明 `render(t)` 里有累计状态、没设种子的随机或依赖上一帧的东西：多 worker 分段出片会在段边界跳相位。修好之前出片用 `--workers 1`。静态扫描同时检查 `Math.random`、`Date.now`、`performance.now`、`new Date`、`crypto.getRandomValues`；只用于计时打日志的写法在同一行写 `// determinism-ok: <理由>`，存量登记在 `tools/baseline/determinism-allow.json`（只减不增）。
 
-退出码按附录 C1：0 通过；1 运行失败；2 用法错误；3 环境不满足（没浏览器、软件渲染被拒、平台键不符、本平台没有经审批的基线）；4 不通过（超容差、无法核实、缺帧、清单或集合不合法、审批前提不满足）；5 资源忙；124 超时；130 / 143 中断已清理。两个命令都用命令约定库 `tools/lib/cli.mjs`（[docs/CLI.md](../CLI.md)）：`--help` 无副作用；`--json` 时 stdout 只有一个信封对象（`schemaVersion`、`ok`、`exitCode`、`error.code`、`outputs`、`runJson`、`warnings`、`data`），`runJson` 指向第一份比对报告，人读日志走 stderr；`--quiet` 只关进度日志。
+退出码按附录 C1：0 通过；1 运行失败；2 用法错误；3 环境不满足（没浏览器、软件渲染被拒、平台键不符、本平台没有经审批的基线）；4 不通过（超容差、无法核实、缺帧、清单或集合不合法、审批前提不满足）；5 资源忙；124 超时；130 / 143 中断已清理。两个命令都用命令约定库 `core/foundation/cli.mjs`（[docs/CLI.md](../CLI.md)）：`--help` 无副作用；`--json` 时 stdout 只有一个信封对象（`schemaVersion`、`ok`、`exitCode`、`error.code`、`outputs`、`runJson`、`warnings`、`data`），`runJson` 指向第一份比对报告，人读日志走 stderr；`--quiet` 只关进度日志。
 
 ## 6. 画面有意改了：审批与更新
 

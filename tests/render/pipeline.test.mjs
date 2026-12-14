@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto';
 import fs, { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { run, skip, tmp, segs, FIX, posix, probe, frames, framemd5, miniRepo } from './helpers.mjs';
-import { parseImplicitLabel } from '../../tools/compliance/lib/aigc.mjs';
+import { parseImplicitLabel } from '../../core/foundation/aigc.mjs';
 import { concatChunks } from '../../engine/render/lib/chunks.mjs';
 import { rgbToBt709Yuv420, bt709Yuv420ToRgb } from '../../engine/render/lib/yuv.mjs';
 import { defaultStateFile, ensureDaemon, requestDaemon, CAPTURE_PROTOCOL } from '../../engine/render/daemon.mjs';
@@ -483,7 +483,7 @@ setTimeout(() => process.exit(0), 100000);`);
     assert.deepEqual([again.started, again.pid], [false, fresh.pid], '版本相同的常驻进程照常复用');
   } finally {
     if (fresh) await requestDaemon(fresh, '/stop', {}, { timeoutMs: 5000 }).catch(() => {});
-    try { process.kill(oldPid ?? JSON.parse(readFileSync(stateFile, 'utf8')).pid, 'SIGTERM'); } catch {}
+    try { process.kill(oldPid ?? JSON.parse(readFileSync(stateFile, 'utf8')).pid, 'SIGTERM'); } catch { /* 进程已退出 */ }
     rmSync(dir, { recursive: true, force: true });
   }
 });

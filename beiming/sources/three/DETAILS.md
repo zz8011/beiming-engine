@@ -71,7 +71,7 @@
 
 1. `f` 不是整数、是负数、不小于镜头帧数：`usage.bad-argument`（F23），哪怕查询本身也有问题。
 2. 查询不是普通对象，或者 `kind` 不是字符串：`usage.bad-argument`。
-3. `kind` 不在能力声明里（`intersect`、`contact`，或者契约里没有的名字）：`contract.unsupported-query`（F8）。错对象的 `next` 是替代办法，每项 `{ verb, why }`，和 API 错误信封的 `next` 同一个写法（`verb` 是「方法 /v1/路径」，`{id}` 是片子工作区的编号，帧源不知道、留着占位），所以原样过得了 `beiming/api/envelope.mjs` 的 `fail`（字符串会被它整项滤掉）。`intersect`、`contact` 给两项：先是 `POST /v1/films/{id}/observe/query`，用 `bbox3d` 取两边的包围盒自己判相交（只是近似）；再是 `PUT /v1/films/{id}/film`，把镜头的帧源换成声明了它的（登记表里 `blender`、`core` 的上限含这两种；现在答不答以那个帧源的 `caps().sceneQuery` 为准，写这一段时 `blender` 还一种都没声明）。别的名字给一项：只问声明过的三种。
+3. `kind` 不在能力声明里（`intersect`、`contact`，或者契约里没有的名字）：`contract.unsupported-query`（F8）。错对象的 `next` 是替代办法，每项 `{ verb, why }`，`verb` 沿用已删除的旧 HTTP 接口的路由写法（「方法 /v1/路径」，`{id}` 是片子工作区的编号，帧源不知道、留着占位）。`intersect`、`contact` 给两项：先是 `POST /v1/films/{id}/observe/query`，用 `bbox3d` 取两边的包围盒自己判相交（只是近似）；再是 `PUT /v1/films/{id}/film`，把镜头的帧源换成声明了它的（登记表里 `blender`、`core` 的上限含这两种；现在答不答以那个帧源的 `caps().sceneQuery` 为准，写这一段时 `blender` 还一种都没声明）。别的名字给一项：只问声明过的三种。
 4. 别的写法不对（多了契约外的键、键是取值器或在原型上、`of` 或 `against` 是空的或有一项不合写法、数组的元素不是自有的可枚举数据属性（索引上的取值器、从原型继承来的元素、稀疏的洞、多出来的键；判的时候只读属性描述，取值器一次都不执行）、`tol` 是负数、非数、无穷、显式 `null` 或者不是数）：`usage.bad-argument`。契约第 6 节这几种还没定报什么，这里先都报这个码。
 
 测试：`s7.test.mjs`。实渲 `probe-plane-steps`、`probe-axes-turntable`（第 0、12、24 帧，转台转过的角度不同）和一个 62 个实体、其中 60 个陷在地面以下的夹具（探针镜头 `s7-probe.shot.js`）；`planQuery`、`answerQuery` 另有不起浏览器的两条。一致性套件 `beiming/kernel/conformance/run.mjs` 把三种各问一次、问一次 `intersect`、把 `query` 的帧号传出值域一次。

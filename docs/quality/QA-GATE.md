@@ -9,7 +9,7 @@
 
 | 时机 | 命令（在仓库根目录） | 说明 |
 |---|---|---|
-| 每次终渲之后（必跑） | `node tools/qa/cli.mjs report films/<名>/out/<run-id>/master.mp4` | 跑全部检查组，写 `qa/report.json`、`report.md`、`contact.jpg`；注册后是 `npm run qa -- report …`，`film qa` 也调它 |
+| 每次终渲之后（必跑） | `node tools/qa/cli.mjs report films/<名>/out/<run-id>/master.mp4` | 跑全部检查组，写 `qa/report.json`、`report.md`、`contact.jpg`；注册后是 `beiming qa report …`，`film qa` 也调它 |
 | 只核交付规格 | `node tools/qa/cli.mjs delivery <成片> --film films/<名>` | 最快（10 秒片约 0.5 秒），改了封装、响度、色彩时先跑它 |
 | 只看画面异常 | `node tools/qa/cli.mjs visual <成片>` | 黑场、静帧、闪帧、切点、跳帧、闪烁、露边 |
 | 只看文字 | `node tools/qa/cli.mjs texts --film films/<名>` | 打开作品页面逐帧读 `window.TEXTS`；B 路线原生片没有页面，不适用 |
@@ -43,7 +43,7 @@
 
 ## 3. 期望值从哪来
 
-- **交付档位**：权威表是 `engine/production/profiles.json`（P05 维护，D07）。缺这个文件、缺某个档位或缺字段时，用 `tools/qa/profiles.builtin.json` 的内置值兜底，**报告里逐项写 warn**，说明哪些值来自兜底。内置值与 D07 一致：默认 `web-1080p24`（1920×1080、24 fps、H.264 High、yuv420p、BT.709 有限范围且四项标注齐全、AAC-LC 48 kHz 立体声、−14 LUFS ±1 LU、真峰值 ≤ −1.0 dBTP）；另有 `master-1080p24`、`uhd-2160p24`、`vertical-1080x1920-30`、`broadcast-1080p25`（−23 LUFS ±0.5）、《北冥》专用 `beiming-1040p24`。
+- **交付档位**：权威表是 `engine/production/profiles.json`（P05 维护，D07）。缺这个文件、缺某个档位或缺字段时，用 `engine/render/lib/qa-profiles.builtin.json` 的内置值兜底，**报告里逐项写 warn**，说明哪些值来自兜底。内置值与 D07 一致：默认 `web-1080p24`（1920×1080、24 fps、H.264 High、yuv420p、BT.709 有限范围且四项标注齐全、AAC-LC 48 kHz 立体声、−14 LUFS ±1 LU、真峰值 ≤ −1.0 dBTP）；另有 `master-1080p24`、`uhd-2160p24`、`vertical-1080x1920-30`、`broadcast-1080p25`（−23 LUFS ±0.5）、《北冥》专用 `beiming-1040p24`。
 - **作品描述 film.json**（v2，附录 C6）：帧数、画幅、镜头表（切点）、事件（声画同步）、`aigc`（D11 标识）、`audio.mode`（`none` 时不要求音轨），以及下面的 `qa` 段。
 - 检查代码里不写死数字；阈值都在档位的 `visual`、`texts`、`plates`、`projection`、`sync`、`safeArea` 段，作品可在 film.json 的 `qa` 段按需覆盖（覆盖了什么，报告的「期望」一栏照实写出）。
 
@@ -92,7 +92,7 @@
 | `delivery.loudness` | 硬门 | 对**最终文件**跑 ebur128（BS.1770 门限积分）：档位目标 ± 容差 | 在混音阶段算好增益；封装时别再跑会压动态的 loudnorm（craft/video.md §5.8） |
 | `delivery.true-peak` | 硬门 | 4 倍过采样真峰值 ≤ 档位上限 | AAC 会抬高样本间峰值，混音真峰值留在 −1.5 到 −2 dBTP |
 | `delivery.faststart` | 软项 | 网页档 moov 在 mdat 之前（母版档不要求） | `-movflags +faststart` |
-| `delivery.aigc-label` | 硬门 | film.json 声明 `aigc.contains: true` 时，mp4 的 `comment` 元数据须通过 `tools/compliance/lib/aigc.mjs` 的 `parseImplicitLabel()`（合规的 `AIGC{…}` 隐式标识与人读说明，D11）；没写 `aigc` 字段记注意 | 用 `node tools/compliance/aigc.mjs label` 生成（或封装调用 `ffmpegMetadataArgs()`）写入隐式标识，片尾或说明里也写显式标识（见 [aigc.md](../rights/aigc.md)） |
+| `delivery.aigc-label` | 硬门 | film.json 声明 `aigc.contains: true` 时，mp4 的 `comment` 元数据须通过 `core/foundation/aigc.mjs` 的 `parseImplicitLabel()`（合规的 `AIGC{…}` 隐式标识与人读说明，D11）；没写 `aigc` 字段记注意 | 用 `node tools/compliance/aigc.mjs label` 生成（或封装调用 `ffmpegMetadataArgs()`）写入隐式标识，片尾或说明里也写显式标识（见 [aigc.md](../rights/aigc.md)） |
 
 ### 4.2 visual：画面异常（一次解码，缩到 ≤ 480 宽的亮度流，按标签换算成观众看到的 0–255）
 
@@ -182,7 +182,7 @@
 
 ### 4.8 projection：多视角投射绘制
 
-不看成片，只看绘制贴图时写下的**投射质检记录** `projection.json`（格式是 `engine/look/proj-critic.js` 的 `projectionRecord`）。这份记录由绘制命令 `npm run paint` 写在它的输出目录里，和 `atlas.png`、`provenance.json` 放在一起；绘制命令自己不因为质检不通过而失败，只发一条警告，结论由这里判。`qa report` 默认读运行目录里的 `work/projection.json`，绘制的输出目录不在运行目录里时用 `--projection <绘制输出目录>/projection.json` 指定，或单独跑 `node tools/qa/cli.mjs projection --projection <文件>`。**没有这份记录时整组不执行**，报告的 `skipped` 里写明原因，不假装通过；记录读不出、版本不对、缺字段或判定要用的数不合理（缺失、不是数、溢色数比观测数还多、已绘制比例不在 0 到 1 之间）时按用法错误退出 2，不拿去判。阈值在档位的 `projection` 段，作品可在 film.json 的 `qa.projection` 里按键覆盖。
+不看成片，只看绘制贴图时写下的**投射质检记录** `projection.json`（格式是 `engine/look/proj-critic.js` 的 `projectionRecord`）。这份记录由绘制命令 `beiming paint` 写在它的输出目录里，和 `atlas.png`、`provenance.json` 放在一起；绘制命令自己不因为质检不通过而失败，只发一条警告，结论由这里判。`qa report` 默认读运行目录里的 `work/projection.json`，绘制的输出目录不在运行目录里时用 `--projection <绘制输出目录>/projection.json` 指定，或单独跑 `node tools/qa/cli.mjs projection --projection <文件>`。**没有这份记录时整组不执行**，报告的 `skipped` 里写明原因，不假装通过；记录读不出、版本不对、缺字段或判定要用的数不合理（缺失、不是数、溢色数比观测数还多、已绘制比例不在 0 到 1 之间）时按用法错误退出 2，不拿去判。阈值在档位的 `projection` 段，作品可在 film.json 的 `qa.projection` 里按键覆盖。
 
 | 检查 | 级别 | 判据 | 不通过怎么修 |
 |---|---|---|---|
@@ -218,7 +218,7 @@
 
 ## 7. 2026-11-10 实测（底座 routes-template@c49da14，含 main 62ad28e）
 
-在仓库快照里重建《北冥》（`sh build.sh`）与 A、B、C 三条路线的新建模版片（`npm run new` 后各自的出片入口），逐项跑 QA。结果如实列出，供各路线属主修模版：
+在仓库快照里重建《北冥》（`sh build.sh`）与 A、B、C 三条路线的新建模版片（`beiming new` 后各自的出片入口），逐项跑 QA。结果如实列出，供各路线属主修模版：
 
 | 成片 | delivery | visual | texts | plates | sync |
 |---|---|---|---|---|---|

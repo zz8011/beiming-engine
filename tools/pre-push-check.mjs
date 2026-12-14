@@ -11,8 +11,8 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { classifyCiPaths, routeChanges } from '../tests/ci/ci-filter.mjs';
 import { which } from './env/lib/proc.mjs';
-import { candidates as pyCandidates } from './env/lib/python.mjs';
-import { CliError, defineCommand, isMain, runCli } from './lib/cli.mjs';
+import { candidates as pyCandidates } from '../core/foundation/python.mjs';
+import { CliError, defineCommand, isMain, runCli } from '../core/foundation/cli.mjs';
 import { runRules as runEnvRules } from './repo-check/rules/env/index.mjs';
 
 export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -779,7 +779,13 @@ export function coreRenderSplitJob(root = REPO, base = null) {
 /** 把待检文件分派成要跑的检查（纯函数，便于单测）。每项是 { label, args }（起子进程）、{ label, run }（进程内异步快照检查）、{ label, skipped }（没有可查的，照实说）或 { label, fail }（Fail-Closed）。 */
 export function planChecks({ staged, pushed, deleted = [], stagedBlobs = null, pushedBlobs = null, base, mjs, py, eslintOk, pythonBin, withAffected = false, error = null, root = REPO }) {
   const jobs = [{ label: '架构守卫', args: ['beiming/kernel/guard.mjs'] },
-    { label: 'CI 分流单测', args: ['--test', 'tests/ci/ci-plan.test.mjs', 'tests/ci/shards.test.mjs'], gate: ciPassed }];
+    { label: '文件级环检', args: ['tools/check-file-cycles.mjs'] },
+    { label: 'CI 分流单测', args: ['--test', 'tests/ci/ci-plan.test.mjs', 'tests/ci/shards.test.mjs'], gate: ciPassed },
+    // 四家插件清单与技能的版本锚点、清单里的 MCP 连接只有 beiming mcp connect；版本漂移用 --write 同步
+    { label: '版本与插件清单', args: ['tools/sync-agent-versions.mjs', '--check'] },
+    // 发行包的 files 等于「随处可用」命令的引用闭包；入口链路多 import 了文件就漂移，用 node tools/pack-files.mjs 更新。
+    // 路径拆开写：这一项只沿那几条命令的引用闭包走；整段写出来，CI 分流的引用图会顺着它把整张子命令表（声音、路线等）都算成推送前测试的依赖
+    { label: '发行包清单', args: [['tools', 'pack-files.mjs'].join('/'), '--check'] }];
   if (error) jobs.push({ label: '待检文件', fail: error });
   const isGit = fs.existsSync(path.join(root, '.git'));
   // 变更日志检查：Git 仓库按 index / HEAD 快照判定是否存在被跟踪变更日志（不读工作区），非 Git 目录才看工作区
@@ -843,7 +849,7 @@ export function planChecks({ staged, pushed, deleted = [], stagedBlobs = null, p
   if (!targetPy.length) jobs.push({ label: 'Python 语法检查（py_compile）', skipped: '暂存区与待推送提交都没有 .py，不需要检查' });
   else {
     const pySpec = normalizePython(pythonBin, root);
-    if (!pySpec) jobs.push({ label: `Python 语法检查（待检 .py ${targetPy.length} 个）`, fail: `有 ${targetPy.length} 个待检 .py 但找不到可用 Python 解释器：运行 npm run setup 或设置 BEIMING_PYTHON 后重跑` });
+    if (!pySpec) jobs.push({ label: `Python 语法检查（待检 .py ${targetPy.length} 个）`, fail: `有 ${targetPy.length} 个待检 .py 但找不到可用 Python 解释器：运行 beiming setup 或设置 BEIMING_PYTHON 后重跑` });
     else {
       const pyPrefix = [...pySpec.prefixArgs, '-m', 'py_compile'];
       const prepares = buildSnapshots(stagedPy, pushedPy, targetPy).map(specs => () => {
@@ -1088,7 +1094,7 @@ export async function runChecks(ctx, { budgetMs, t0, deadline, root = REPO, env 
 
 export const command = defineCommand({
   name: 'pre-push-check',
-  summary: '推送前双档硬包：默认快档（架构守卫、CI 分流单测、变更日志、合规扫描、ESLint、Python py_compile、env.vars、core-render 拆仓边界与轨道策略）与 --with-affected 变更域快测档，任一条不过或超预算即失败（Fail-Closed）',
+  summary: '推送前双档硬包：默认快档（架构守卫、文件级环检、CI 分流单测、变更日志、合规扫描、ESLint、Python py_compile、env.vars、core-render 拆仓边界与轨道策略）与 --with-affected 变更域快测档，任一条不过或超预算即失败（Fail-Closed）',
   usage: ['node tools/pre-push-check.mjs [--budget-ms <毫秒>] [--with-affected]', 'npm run check:pre-push [-- --budget-ms <毫秒>] [--with-affected]'],
   description: [`默认快档硬超时 ${DEFAULT_BUDGET_MS}ms，--with-affected 变更域快测档默认 ${DEFAULT_AFFECTED_BUDGET_MS}ms（显式传 --budget-ms 时以用户指定为准）；子进程到预算还没结束连同进程树一并终止并判失败。超过 ${WARN_MS}ms 快轨软告警线只告警（slowWarning），不影响退出码。`,
     '待检文件 = 暂存区（git diff --cached）∪ 待推送提交（基点取上游 @{u}，没有上游时依次尝试 origin/<GITHUB_BASE_REF> 与 origin/main，都没有时只看暂存区）：ESLint / Python py_compile / 合规扫描只读新增、复制、修改、改名（ACMR），env.vars 触发与 --with-affected 分流同时纳入已删除路径（--diff-filter=D）。合规扫描对暂存区走 --staged，对待推送提交枚举 <基点>..HEAD 逐提交 blob 分层扫描并剔除与暂存区完全相同 (file, blobSha) 的冗余条目；变更日志、ESLint、Python py_compile、env.vars 与 core-render 拆仓边界均只检查暂存区 / HEAD 的 Git 快照（不读工作区、不写 __pycache__ 到工作区）。',

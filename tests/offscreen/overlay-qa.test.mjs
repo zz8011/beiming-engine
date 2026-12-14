@@ -10,7 +10,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadGpu } from '../../engine/offscreen/load.mjs';
-import { createHost } from '../../engine/offscreen/host.mjs';
+import { createHost } from '../../core/backends/webgpu/host.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const OFFSCREEN_CLI = path.join(ROOT, 'engine/offscreen/cli.mjs');

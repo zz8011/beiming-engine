@@ -1,6 +1,6 @@
 // 按会话中记录的视角生成贴图溯源，并复用底板的逐图来源校验。
-import { implicitLabel, parseImplicitLabel } from '../../compliance/lib/aigc.mjs';
-import { CliError } from '../../lib/cli.mjs';
+import { implicitLabel, parseImplicitLabel } from '../../../core/foundation/aigc.mjs';
+import { CliError } from '../../../core/foundation/cli.mjs';
 import { SOURCE_KEYS, validateSource } from '../../plates/lib.mjs';
 
 export const PROVENANCE_SCHEMA = 'beiming-paint-provenance/v1';

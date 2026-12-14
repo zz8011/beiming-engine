@@ -102,7 +102,7 @@ D · 北冥光追 · 物理路径追踪｜三维程序化硬表面与 WGSL 材�
 
 ## 20. 自检
 
-新建作品后运行 `npm run film -- build films/{{NAME}}`，核对运行目录 `out/latest` 指向的 `qa/report.json`（72 帧、1920×1080、24/1 CFR、BT.709 `tv`、−14 LUFS ±1、真峰值 ≤ −1.0 dBTP、切点第 36 帧、事件第 12 / 40 帧同步、文字安全区与对比度）。
+新建作品后运行 `beiming film build films/{{NAME}}`，核对运行目录 `out/latest` 指向的 `qa/report.json`（72 帧、1920×1080、24/1 CFR、BT.709 `tv`、−14 LUFS ±1、真峰值 ≤ −1.0 dBTP、切点第 36 帧、事件第 12 / 40 帧同步、文字安全区与对比度）。
 
 ## 21. 审片与返修
 
@@ -112,6 +112,6 @@ D · 北冥光追 · 物理路径追踪｜三维程序化硬表面与 WGSL 材�
 
 ## 22. 状态
 
-- 已输出：□（新建作品后跑 `npm run film -- build films/{{NAME}}` 生成）
+- 已输出：□（新建作品后跑 `beiming film build films/{{NAME}}` 生成）
 - 技术检查：□（以 `out/<run-id>/qa/report.json` exit 0 为准）
 - 用户认可：□（look □ · animatic □ · final □；仅由用户原话经 `film review approve` 生成）

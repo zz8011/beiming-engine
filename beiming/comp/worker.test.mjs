@@ -11,7 +11,6 @@ import process from 'node:process';
 import { createInterface } from 'node:readline';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isRegistered } from '../api/envelope.mjs';
 import { writeExr } from '../../core/comp/exr.mjs';
 import { eventsTable } from '../kernel/eval/index.mjs';
 import { deliverSpec } from '../observe/index.mjs';
@@ -19,6 +18,8 @@ import {
   CompError, DEFAULT_MAX_WAN_BYTES, MASTER_ENCODER_FAMILIES, WORKER_PATH, assertSafeSegment, checkLocalityGuard, deliver, executeCompJob,
   reapWorkerTree, reapWorkerTreeSync, resolveArtifactRef, resolveEncoderProfile, resolveExecutionEncoder, runCompWorkerJob, runCompWorkerJobSync, tools, verifyDeliveryBundle,
 } from './index.mjs';
+// 错误码是否在仓库错误码表登记过（errors.json）
+const isRegistered = (code) => JSON.parse(readFileSync(new URL('../kernel/contracts/errors/errors.json', import.meta.url), 'utf8')).codes.some((c) => c.code === code);
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const LOCK_MIN = JSON.parse(readFileSync(join(HERE, '../kernel/contracts/lock/examples/minimal.json'), 'utf8'));

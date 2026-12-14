@@ -13,7 +13,7 @@
 //   镜像作品（mirror.paths = "repo"，如 films/beiming-10s 描述仓库根的《北冥》样片）：路径（entry、audio.script…）相对仓库根，
 //   页面目录是 entry 所在目录，运行目录默认在 mirror.outDir（《北冥》是 out/beiming）；普通作品都相对作品目录。
 //   ROUTE_INFO   路线 id → { slug, brand, defaultRenderer, renderer, renderers, backend, legacy, aliases }；经 tools/lib/routes.mjs 读取 routes/routes.json
-import { readFilmDocument } from '../../lib/film-json.mjs';
+import { readFilmDocument } from '../../../core/foundation/film-json.mjs';
 import { normalizeRouteEntry, readRegistry } from '../../lib/routes.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -66,17 +66,17 @@ const evenSize = v => isInt(v) && v >= 16 && v % 2 === 0;
 
 function bad(file, problems) {
   return new FilmError(EXIT.CONTRACT, 'film-json-invalid', `${rel(file)} 不能用来出片：${problems.join('；')}`,
-    '按 docs/decisions/2026-11-10-industrial-baseline.md 与附录 C6 改 film.json；完整诊断跑 node tools/film/cli.mjs check <作品目录>');
+    '按 docs/DECISIONS.md 与附录 C6 改 film.json；完整诊断跑 node tools/film/cli.mjs check <作品目录>');
 }
 
 export function loadFilm(dirArg, { page = null } = {}) {
   const dir = path.resolve(dirArg);
   const file = path.join(dir, 'film.json');
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
-    throw new FilmError(EXIT.USAGE, 'film-dir-missing', `作品目录不存在：${dirArg}`, '先 node tools/film/cli.mjs new <a|b|c|d> <名字> 新建，或检查路径（相对当前目录）');
+    throw new FilmError(EXIT.USAGE, 'film-dir-missing', `作品目录不存在：${dirArg}`, '先 beiming new <a|b|c|d> <名字> 新建，或检查路径（相对当前目录）');
   }
   if (!fs.existsSync(file)) {
-    throw new FilmError(EXIT.USAGE, 'film-json-missing', `${rel(dir)} 下没有 film.json，不是作品目录`, '作品目录由 node tools/film/cli.mjs new 生成；《北冥》样片的作品描述在 films/beiming-10s/');
+    throw new FilmError(EXIT.USAGE, 'film-json-missing', `${rel(dir)} 下没有 film.json，不是作品目录`, '作品目录由 beiming new 生成；《北冥》样片的作品描述在 films/beiming-10s/');
   }
   let raw;
   try { raw = readFilmDocument(file, { stripBom: true }).value; } catch (e) { throw bad(file, [`不是合法 JSON（${e.message}）`]); }
@@ -100,7 +100,7 @@ export function parseFilm(raw, { dir, file = path.join(dir, 'film.json'), page =
 
   const title = typeof raw.title === 'string' ? raw.title.trim() : '';
   if (!title) problems.push('title 不能为空');
-  else if (/\{\{[A-Z_]+\}\}/.test(title)) problems.push('title 还是占位符：这是模版目录，先用 node tools/film/cli.mjs new 生成作品再出片');
+  else if (/\{\{[A-Z_]+\}\}/.test(title)) problems.push('title 还是占位符：这是模版目录，先用 beiming new 生成作品再出片');
 
   let fps, frameCount, width, height, profileId = null;
   if (v2) {

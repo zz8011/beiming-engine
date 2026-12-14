@@ -8,13 +8,40 @@
 //   · 可选配置（读不到就按平台默认值的工具路径）经 `readRegisteredEnv()` 只取表内键的原始字符串：不校验、不抛错，未登记键与坏值仍由启动期的 `loadConfig()` 去报。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import os from 'node:os';
+import path from 'node:path';
 import { redactSecrets } from './logger.mjs';
+
+/**
+ * 北冥的数据目录：opts.dataDir（命令行 --data-dir）> opts.homeDir > BEIMING_HOME > 家目录下的 .beiming。
+ * 常驻进程的令牌与锁、八动词的影片、插件登记表 plugins.json 都在这里。
+ */
+export function resolveBeimingHome(opts = {}) {
+  // 未显式注入 env 时继承进程环境（BEIMING_HOME、BEIMING_CWD 已在 ENV_SCHEMA 登记）。
+  const env = opts.env ?? { ...process.env };
+  // 相对路径按使用者敲命令时所在的目录算：beiming 统一入口在仓库根（装包后是包的安装目录）起子进程，敲命令的目录放在 BEIMING_CWD；
+  // 不这样算，相对的 BEIMING_HOME 会落进仓库或包的安装目录。
+  const base = typeof env?.BEIMING_CWD === 'string' && env.BEIMING_CWD.trim() ? env.BEIMING_CWD : process.cwd();
+  if (typeof opts.dataDir === 'string' && opts.dataDir.trim()) return path.resolve(base, opts.dataDir);
+  if (typeof opts.homeDir === 'string' && opts.homeDir.trim()) return path.resolve(base, opts.homeDir);
+  if (typeof env?.BEIMING_HOME === 'string' && env.BEIMING_HOME.trim()) return path.resolve(base, env.BEIMING_HOME);
+  return path.join(os.homedir(), '.beiming');
+}
 
 /**
  * FFmpeg 可执行文件路径（可由 FFMPEG 环境变量覆盖，否则在 PATH 中找 ffmpeg）。
  * 供 packages/audio 等只需一个可执行文件路径的调用方直接取用；键已在 ENV_SCHEMA 登记。
  */
 export const ffmpegPath = (process.env.FFMPEG || '').trim() || 'ffmpeg';
+
+/**
+ * 解析 FFmpeg 与 ffprobe 可执行文件：尊重 FFMPEG / FFPROBE 环境变量，否则使用 PATH 中的名字。
+ * 全仓对这两个变量的解析口径统一收口在此，供 engine / tools / core 共用。
+ */
+export function ffmpegBins(env = process.env) {
+  const pick = (name, fallback) => ((env[name] || '').trim() || fallback);
+  return { ffmpeg: pick('FFMPEG', 'ffmpeg'), ffprobe: pick('FFPROBE', 'ffprobe') };
+}
 
 /** 读取操作系统搜索路径环境变量（兼容 POSIX PATH 与 Windows 大小写无关的 Path / path）。 */
 export function readSystemPathEnv(env = process.env) {
@@ -51,6 +78,10 @@ export function readRegisteredEnv(env = process.env) {
  * @param {{ caseInsensitive?: boolean }} [options]
  * @returns {Record<string, string>}
  */
+// 进程环境本身（不是快照）。命令约定库把它当成交给命令的 ctx.env：Windows 上变量名不分大小写（Path / PATH）的读取只有它做得到，
+// buildChildEnv 拷出来的普通对象做不到。要给子进程备环境仍用 buildChildEnv。
+export const processEnv = () => process.env;
+
 export function buildChildEnv(overrides = {}, base = process.env, { caseInsensitive = process.platform === 'win32' } = {}) {
   const out = {};
   const keyByLower = caseInsensitive ? new Map() : null;
@@ -109,7 +140,7 @@ export const ENV_SCHEMA = Object.freeze([
   str('BEIMING_CORE_RENDER', 'bin'), str('BEIMING_PT_BIN', 'bin'), str('BEIMING_OIDN_LIB', 'bin'), str('CXX', 'bin'),
   str('BEIMING_EVAL_CLAUDE', 'bin'),
   // 目录与工作区
-  str('BEIMING_HOME', 'path'), str('BEIMING_WORKSPACE', 'path'), str('BEIMING_SLOT_DIR', 'path'), str('BEIMING_CORE_LADDER_ROOT', 'path'),
+  str('BEIMING_HOME', 'path'), str('BEIMING_CWD', 'path'), str('BEIMING_WORKSPACE', 'path'), str('BEIMING_SLOT_DIR', 'path'), str('BEIMING_CORE_LADDER_ROOT', 'path'),
   str('BEIMING_SYNTAX_ROOT', 'path'), str('BEIMING_FLOORGATE_BASE', 'path'), str('BEIMING_FONT_CACHE', 'path'),
   str('BEIMING_USAGE_RECEIPT', 'path'), str('BEIMING_OUTPUTS_MANIFEST', 'path'), str('BEIMING_AUDIO_LOCK', 'path'),
   str('BEIMING_VITE_DIR', 'path'), str('BEIMING_PAINT_WORKFLOW', 'path'),
@@ -139,17 +170,14 @@ export const ENV_SCHEMA = Object.freeze([
   list('BEIMING_SFX_ROOT', 'audio'), str('BEIMING_SFX_CACHE', 'audio'), str('BEIMING_SFX_OFFLINE', 'audio'),
   str('BEIMING_SH', 'bin'), str('BEIMING_VENDOR_ROOT', 'path'), str('BEIMING_MACHINES', 'path'),
   str('BEIMING_PRECOMMIT_ALLOW', 'job'), int('BEIMING_PRECOMMIT_GIT_TIMEOUT_MS', 'job'),
-  str('BEIMING_API_URL', 'agent'), str('BEIMING_DIRECTOR_MODEL', 'agent'), str('BEIMING_WORKER_MODEL', 'agent'),
-  str('BEIMING_REVIEW_ENDPOINT', 'agent'), secret('BEIMING_REVIEW_API_KEY', 'agent'), str('BEIMING_REVIEW_MODEL', 'agent'),
-  int('BEIMING_REVIEW_CONCURRENCY', 'agent', { max: 16 }), test('BEIMING_TEST_NETWORK'), test('BEIMING_TEST_FILES'),
+  test('BEIMING_TEST_NETWORK'), test('BEIMING_TEST_FILES'),
   test('BEIMING_TEST_ROOT'), test('BEIMING_TEST_GREP'), test('BEIMING_TEST_SKIP'),
   // 对外服务与作业
-  secret('BEIMING_API_TOKEN', 'job'), secret('B8_HOST_SECRET', 'job'), secret('BM_A13_HOST_TOKEN', 'job'),
+  secret('B8_HOST_SECRET', 'job'), secret('BM_A13_HOST_TOKEN', 'job'),
   str('BEIMING_DSTACK_HOST', 'job'), str('BEIMING_DSTACK_FILM', 'job'), str('BEIMING_DSTACK_GPU', 'job'), str('BEIMING_JOB_INSTANCE', 'job'),
   str('BEIMING_SANDBOX_OCI_RUNTIME', 'job'), str('BEIMING_SANDBOX_OCI_IMAGE', 'job'), str('BEIMING_APP', 'job'),
   bool('BEIMING_RASTER_GATE_STRICT', 'job'),
   // Agent 调用
-  str('BEIMING_AGENT_ENDPOINT', 'agent'), secret('BEIMING_AGENT_API_KEY', 'agent'), str('BEIMING_AGENT_MODEL', 'agent'),
   secret('ANTHROPIC_API_KEY', 'agent'), str('CLAUDE_CONFIG_DIR', 'agent'), str('BEIMING_SKIP_CLAUDE_DOCTOR', 'agent'),
   // 评测与实验
   str('BEIMING_EVAL_ROOT', 'eval'), str('BEIMING_EVAL_HOME', 'eval'), str('BEIMING_REQUIRE', 'eval'),

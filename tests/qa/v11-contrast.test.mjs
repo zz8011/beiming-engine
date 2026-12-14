@@ -12,7 +12,7 @@ import { planFilmChunks } from '../../engine/render/lib/chunks.mjs';
 import { installPageQa, beginPageQaFrame, endPageQaFrame, finishPageQaChunk, mergePageQaChunks } from '../../engine/render/lib/page-qa.mjs';
 import { captureGpuFrame } from '../../engine/render/lib/yuv.mjs';
 import { runTexts, measureContrast } from '../../tools/qa/checks/texts.mjs';
-import { decodePng } from '../../tools/qa/lib/png.mjs';
+import { decodePng } from '../../engine/render/lib/png.mjs';
 import { loadProfiles, resolveProfile } from '../../tools/qa/lib/profiles.mjs';
 
 const width = 320, height = 180, fps = 24, frameCount = 12;

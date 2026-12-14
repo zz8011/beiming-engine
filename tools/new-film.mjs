@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 北冥仓库 · 新建作品：把路线模版复制成 films/<名字>/，替换 {{NAME}} / {{TITLE}}，生成 film.json v2，校验通过后才落盘，打印下一步命令。
 //   node tools/new-film.mjs <路线> <名字> [--title 片名] [--profile 档位] [--backend 后端] [--dry-run] [--check-timeout 秒] [--json]
-//   npm run new -- <路线> <名字> [选项]
+//   beiming new <路线> <名字> [选项]
 // 路线、模版位置、下一步命令都从路线注册表 routes/routes.json 读（tools/lib/routes.mjs）；命令约定见 docs/CLI.md。
 //
 // 做什么（全部先在内存里算好、自检通过，再写进 films/.new-* 暂存目录，校验通过后整体改名；中途失败或被中断不留半个目录）：
@@ -24,11 +24,11 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CliError, defineCommand, isMain, runCli, sha256, suggest } from './lib/cli.mjs';
+import { CliError, defineCommand, isMain, runCli, sha256, suggest } from '../core/foundation/cli.mjs';
 import { expandSteps, filmVars, formatStep, loadRegistry, readRegistry, validateRegistry } from './lib/routes.mjs';
-import { DEFAULT_PROFILE, loadProfiles } from './lib/profiles.mjs';
+import { DEFAULT_PROFILE, loadProfiles } from '../engine/production/profiles.mjs';
 import { filmJsonProblems, findPlaceholders, formatFilmJson, nameProblem, titleProblem } from './lib/filmspec.mjs';
-import { parseFilmDocument } from './lib/film-json.mjs';
+import { parseFilmDocument } from '../core/foundation/film-json.mjs';
 import { applyWebgpuScaffold } from './lib/webgpu-scaffold.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -247,7 +247,7 @@ function buildFilm({ tpl, timing, route, name, title, profile, profileFromOpt, b
 /** 解析作品描述校验器的 --json 输出（附录 C2 信封；结果在 result 或 data 里）。 */
 function parseValidator(r, fromRel, toRel) {
   const fix = s => (typeof s === 'string' ? s.split(fromRel).join(toRel) : s);
-  let env = null;
+  let env;
   try { env = JSON.parse(r.stdout); } catch { env = null; }
   const body = env?.result ?? env?.data ?? null;
   const diagnostics = (Array.isArray(body?.diagnostics) ? body.diagnostics : [])
@@ -494,7 +494,7 @@ async function run(ctx) {
 export const command = defineCommand({
   name: 'new-film',
   summary: '从路线模版新建一部作品：复制 routes/<路线>/template 到 films/<名字>/，生成并校验 film.json v2，打印下一步命令',
-  usage: ['node tools/new-film.mjs <路线> <名字> [--title 片名] [--profile 档位] [--backend 后端] [--dry-run] [--json]', 'npm run new -- <路线> <名字> [选项]'],
+  usage: ['node tools/new-film.mjs <路线> <名字> [--title 片名] [--profile 档位] [--backend 后端] [--dry-run] [--json]', 'beiming new <路线> <名字> [选项]'],
   description: () => {
     const { raw } = readRegistry(ROOT);
     const ok = raw && !validateRegistry(raw).length;
@@ -517,7 +517,7 @@ export const command = defineCommand({
   examples: [
     'node tools/new-film.mjs a dawn-test --title 破晓',
     'node tools/new-film.mjs c ink-note --title 墨记 --dry-run --json',
-    'npm run new -- b buoy --profile web-1080p24',
+    'beiming new b buoy --profile web-1080p24',
   ],
   exitCodes: { 0: '成功', 1: '写盘失败或作品描述校验器自身出错', 2: '用法错误（路线、名字、片名、档位不合法，或目标目录已存在）', 4: '模版、注册表或生成的 film.json 不合格（含校验器 check 不通过）', 124: '校验器超时（--check-timeout，默认 60 秒）', 130: '被 Ctrl+C 中断，已清理', 143: '被终止，已清理' },
   run,

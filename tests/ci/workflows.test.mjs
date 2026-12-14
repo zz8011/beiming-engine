@@ -283,7 +283,7 @@ test('ci.yml：十四个 job 都在（含路径过滤 filter、Rust 内核 rust 
       'unit-node24-a', 'unit-node24-b', 'unit-node24-c',
       'render (golden)', 'render (smoke)', 'render (tests-beiming-a)', 'render (tests-engine-a)', 'render (tests-engine-b)',
       'render (tests-render-env)', 'render (tests-beiming-b)', 'render (tests-beiming-c)',
-      'render (tests-rest-a)', 'render (tests-rest-b)', 'render (tests-audio-a)', 'render (tests-audio-b)', 'render (tests-beiming-api)',
+      'render (tests-rest-a)', 'render (tests-rest-b)', 'render (tests-audio-a)', 'render (tests-audio-b)',
     ], 'UNIT_NODE24_RESULT'],
     ['env-smoke', 'ENV_RESULT', 'RUN_ENV_SMOKE', 'env-smoke', [
       'env-smoke (ubuntu-24.04)', 'env-smoke (macos-26)', 'env-smoke (windows-2025)',
@@ -680,10 +680,10 @@ test('ci.yml：unit-node24 与 render 的各路、golden 和 smoke 并行且互�
   const text = read('.github/workflows/ci.yml');
   const jobs = jobsOf(text);
   const renderLegs = FULL.render;
-  assert.equal(renderLegs.length, 13, 'render 全量 = golden + smoke + 11 路测试分片');
+  assert.equal(renderLegs.length, 12, 'render 全量 = golden + smoke + 10 路测试分片');
   assert.deepEqual(renderLegs.map(l => l.part), [
     'golden', 'smoke', 'tests-beiming-a', 'tests-engine-a', 'tests-engine-b', 'tests-render-env', 'tests-beiming-b', 'tests-beiming-c',
-    'tests-rest-a', 'tests-rest-b', 'tests-audio-a', 'tests-audio-b', 'tests-beiming-api',
+    'tests-rest-a', 'tests-rest-b', 'tests-audio-a', 'tests-audio-b',
   ], 'render 分片必须按实测耗时降序（LPT 置顶）排列并完成 tests-beiming 三分与 tests-rest 二分');
   // unit-node24 与 render 各 --only 分片（含 --extra-only 捎带域）的并集必须恰好等于 render (tests-rest-b) 的 --skip 集合，确保不漏域（新增的域自动落进 --skip 那一片）
   const unit24Only = FULL.unit24.flatMap(l => /^--only ([\w,-]+)$/.exec(l.tests_args)[1].split(','));
@@ -743,7 +743,6 @@ test('ci.yml：unit-node24 与 render 的各路、golden 和 smoke 并行且互�
   assert.match(jobs['smoke-render'], /test "\$FILTER_RESULT" = success/);
   assert.match(jobs['smoke-render'], /test "\$UNIT_NODE24_RESULT" = success/);
   assert.match(jobs['smoke-render'], /test "\$RENDER_RESULT" = success/);
-  assert.match(read('.github/workflows/release.yml'), /name: smoke-render\n\s+path: smoke/);
 });
 
 // render、unit-matrix、windows-paths-matrix 与五个纯轻量汇总门的运行器路由（默认关闭，仓库变量分别一键打开，render 支持 false / true / hybrid 三态）：filter 的 id: runner 步骤与它们的 runs-on 共用这几个常量，改 ci.yml 时一起改
@@ -860,11 +859,11 @@ test('ci.yml：render、unit-matrix 与 windows-paths-matrix 的运行器路由�
   ]) {
     assert.deepEqual(evalRunsOn(RENDER_RUNS_ON_EXPR, 'use_isolated_render', value, matrixRunsOn), want, `use_isolated_render=${JSON.stringify(value)}, matrix.runs_on=${JSON.stringify(matrixRunsOn)} 时 render 应跑在 ${JSON.stringify(want)}`);
   }
-  // 端到端串联 planCi({ full: true, renderRunner }) 与 ci.yml 的 runs-on 表达式：核对 false / true / hybrid 三态全部 13 路
+  // 端到端串联 planCi({ full: true, renderRunner }) 与 ci.yml 的 runs-on 表达式：核对 false / true / hybrid 三态全部 12 路
   const hybridIsoSet = new Set(['golden', 'smoke', 'tests-audio-a', 'tests-beiming-a']);
   for (const mode of ['false', 'true', 'hybrid']) {
     const plan = planCi({ full: true, renderRunner: mode });
-    assert.equal(plan.render.length, 13);
+    assert.equal(plan.render.length, 12);
     let isoCount = 0;
     for (const leg of plan.render) {
       const actual = evalRunsOn(RENDER_RUNS_ON_EXPR, 'use_isolated_render', mode, leg.runs_on);
@@ -872,7 +871,7 @@ test('ci.yml：render、unit-matrix 与 windows-paths-matrix 的运行器路由�
       assert.deepEqual(actual, want, `mode=${mode} 分片 ${leg.part} 应路由到 ${JSON.stringify(want)}`);
       if (Array.isArray(actual)) isoCount++;
     }
-    assert.equal(isoCount, mode === 'true' ? 13 : mode === 'hybrid' ? 4 : 0, `mode=${mode} 自托管路数不符`);
+    assert.equal(isoCount, mode === 'true' ? 12 : mode === 'hybrid' ? 4 : 0, `mode=${mode} 自托管路数不符`);
   }
   for (const [value, want] of [[ISOLATED_WIN_JSON, ISOLATED_WIN_LABELS], [HOSTED_WIN_JSON, HOSTED_WIN_LABELS], ['', HOSTED_WIN_LABELS], [undefined, HOSTED_WIN_LABELS]]) {
     assert.deepEqual(evalRunsOn(WIN_RUNS_ON_EXPR, 'windows_runs_on', value), want, `windows_runs_on=${JSON.stringify(value)} 时 windows-paths-matrix 应跑在 ${JSON.stringify(want)}`);
@@ -1262,7 +1261,7 @@ test('分片不重不漏且按真实媒体依赖划分：windows-paths 十三路
     for (const f of audioPyFiles) assert.equal(seen.has(f), false, `unit-shard (tests-beiming) 不再重复跑 audio Python 测试：${f}`);
     assert.deepEqual(unitShards.find(([p]) => p === 'tests-beiming')?.[1], ['--only', 'beiming,audio', '--kind', 'node']);
     assert.deepEqual(unitShards.find(([p]) => p === 'tests-ci')?.[1], ['--only', 'ci'], 'ci 域单独一片，减轻 tests-rest 尾部压力');
-    assert.deepEqual(unitShards.find(([p]) => p === 'tests-rest-a')?.[1], ['--only', 'engine,beiming-api,offscreen'], 'tests-rest-a 均衡承接 engine/beiming-api/offscreen');
+    assert.deepEqual(unitShards.find(([p]) => p === 'tests-rest-a')?.[1], ['--only', 'engine,offscreen'], 'tests-rest-a 均衡承接 engine/offscreen');
     assert.doesNotMatch(jobs['unit-matrix'], /FFMPEG_URL|beiming-ffmpeg|audio-ffmpeg/, 'unit-matrix 移除重复 FFmpeg 安装步骤');
     const unitParsed = parseYaml(read('.github/workflows/ci.yml'), { strict: true, uniqueKeys: true }).jobs['unit-matrix'];
     const unitFonts = unitParsed.steps.find(s => s.name === '生成测试所需的演示字体');
@@ -1281,13 +1280,13 @@ test('分片不重不漏且按真实媒体依赖划分：windows-paths 十三路
     assert.deepEqual(FULL.unit_gate.split('\n'), unitShards.map(([part]) => `unit-shard (${part})`), 'unit 汇总门全量计划的各路要与 unit-matrix 各片逐项一致');
   }
 
-  // 2) Node 24（unit-node24 三片 + render 十一路测试分片）不重不漏
+  // 2) Node 24（unit-node24 三片 + render 十路测试分片）不重不漏
   assert.deepEqual(FULL.unit24.map(l => l.part), ['unit-node24-a', 'unit-node24-b', 'unit-node24-c']);
   assert.equal(FULL.unit24_gate, 'unit-node24-a\nunit-node24-b\nunit-node24-c');
   assert.match(jobs['unit-node24'], /name: \$\{\{ matrix\.part \}\}/);
   assert.match(jobs['unit-node24'], /fail-fast: false/);
   const renderLegs = renderLegsOf();
-  assert.equal(renderLegs.length, 11, 'render 应有 11 路测试分片');
+  assert.equal(renderLegs.length, 10, 'render 应有 10 路测试分片');
   const node24Legs = [
     ...FULL.unit24.map(l => ({ part: l.part, args: l.tests_args.split(/\s+/), shard: l.shard ?? null, shardDomain: l.shard_domain ?? null, setupBrowser: false, hasFfmpeg: false, requireCaps: ['python'] })),
     ...renderLegs.map(l => ({ ...l, hasFfmpeg: true })),
@@ -1433,17 +1432,55 @@ test('ci.yml：unit (Node 22) 汇总门沿用旧检查名，任一片失败、�
   }
 });
 
-test('release.yml：标签触发、复用 ci.yml、只有建草稿的 job 有写权限，发布由人工点', () => {
+test('release.yml：只能手动触发，默认演练；先复用 ci.yml 跑整套 CI；只有发版 job 有写权限，发包、推送、打标签、建 Release 都跳过演练', () => {
   const text = read('.github/workflows/release.yml'), jobs = jobsOf(text);
-  assert.match(text, /tags: \['v\*'\]/);
+  assert.deepEqual(Object.keys(jobs), ['guard', 'ci', 'release']);
+  assert.doesNotMatch(text, /\n {2}push:|tags:|pull_request/, '只能手动触发');
+  assert.match(text, /workflow_dispatch:/);
+  assert.match(text, /options: \[prerelease, patch, minor, major, current\]/);
+  assert.match(text, /dry_run:\n(?: {8}.*\n)*? {8}default: true/, '默认是演练');
   assert.match(jobs.ci, /uses: \.\/\.github\/workflows\/ci\.yml/);
   assert.match(jobs.ci, /permissions:\n {6}contents: read\n {6}actions: read/, 'release.yml 调用 ci.yml 时需透传只读 actions: read 供汇总门核对矩阵各路');
   assert.match(text, /^permissions:\n {2}contents: read$/m);
   const writers = Object.entries(jobs).filter(([, v]) => /contents: write/.test(v)).map(([k]) => k);
-  assert.deepEqual(writers, ['publish']);
-  assert.match(jobs.publish, /--draft/);
-  assert.doesNotMatch(text, /gh release edit [^\n]*--draft=false/);
-  assert.match(jobs.notes, /changelog\.mjs notes "\$TAG" --package package\.json/);
+  assert.deepEqual(writers, ['release']);
+  assert.match(jobs.release, /needs: ci/);
+  // 选错分支在第一个 job 就失败，不等整套 CI
+  assert.match(jobs.guard, /"\$GITHUB_REF" != "refs\/heads\/main"[\s\S]*exit 2/);
+  assert.match(jobs.ci, /needs: guard/);
+  // 出片冒烟用和 ci.yml 同一个锁定的 FFmpeg（系统软件源的版本不到 D09 的要求）
+  const ci = read('.github/workflows/ci.yml');
+  for (const key of ['FFMPEG_URL', 'FFMPEG_SHA256']) {
+    const pick = (src) => src.match(new RegExp(`^ {2}${key}: (\\S+)$`, 'm'))?.[1];
+    assert.ok(pick(text), `release.yml 缺 ${key}`);
+    assert.equal(pick(text), pick(ci), `release.yml 的 ${key} 要和 ci.yml 一致`);
+  }
+  assert.doesNotMatch(jobs.release, /apt-get install[^\n]*\bffmpeg\b/, '不用系统软件源里的 ffmpeg');
+  // 推了发版提交、发包才失败后用 current 重跑：已切过的段不再切，没有改动不再提交；缺令牌在推送之前就停
+  assert.match(jobs.release, /if ! grep -q "\^## \\\[\$version\\\]" CHANGELOG\.md; then node tests\/ci\/changelog\.mjs cut "\$version"; fi/);
+  assert.match(jobs.release, /if ! git diff --cached --quiet; then git commit -q -m "发布 v\$version"; fi/);
+  const steps = jobs.release.split('\n      - ').slice(1);
+  const tokenAt = steps.findIndex(b => b.includes('缺令牌')), pushAt = steps.findIndex(b => b.includes('git push origin HEAD:main'));
+  assert.ok(tokenAt >= 0 && tokenAt < pushAt, '令牌要在推送之前确认');
+  assert.match(steps[tokenAt], /if: \$\{\{ !inputs\.dry_run \}\}/, '确认令牌这一步演练时跳过');
+  assert.match(steps[tokenAt], /exit 3/);
+  // 发版提交推上主干后主干 CI 要过：切完段之后先跑读仓库实况的两组测试；更新说明超过 Release 正文上限时在对外之前停
+  assert.match(jobs.release, /node --test tests\/ci\/changelog\.test\.mjs tests\/tools\/sync-agent-versions\.test\.mjs/);
+  const notesAt = steps.findIndex(b => b.includes('-gt 120000'));
+  assert.ok(notesAt >= 0 && notesAt < tokenAt, '更新说明长度要在推送和发包之前核对');
+  assert.match(steps[notesAt], /DRY_RUN: \$\{\{ inputs\.dry_run \}\}/);
+  assert.match(steps[notesAt], /if \[ "\$DRY_RUN" = "true" \]; then\n\s+echo "::warning/, '演练时只警告，不挡后面的打包和冒烟');
+  // 会对外生效的步骤全都带 !inputs.dry_run；令牌只经环境变量交给 npm
+  for (const step of ['git push origin HEAD:main', 'npm publish --provenance', 'git push origin "v$VERSION"', 'gh release create']) {
+    const block = jobs.release.split('\n      - ').slice(1).find(b => b.includes(step));
+    assert.ok(block, `缺步骤 ${step}`);
+    assert.match(block, /if: \$\{\{ !inputs\.dry_run \}\}/, `${step} 演练时必须跳过`);
+  }
+  assert.match(jobs.release, /NODE_AUTH_TOKEN: \$\{\{ secrets\.NPM_TOKEN \}\}/);
+  assert.doesNotMatch(text, /echo[^\n]*(?:\$\{?(?:NPM_TOKEN|NODE_AUTH_TOKEN)|secrets\.)/, '不打印令牌的值');
+  assert.match(jobs.release, /npm pkg delete private/);
+  assert.match(jobs.release, /smoke-packed-packages\.mjs --install/);
+  assert.match(jobs.release, /changelog\.mjs notes "v\$VERSION" --package package\.json/);
 });
 
 test('conformance-5090.yml：PR 先过轻量 filter，改到帧源且开了 5090 才排显卡队；夜间一致性（限 10 分钟）→ 夜间重建', () => {
@@ -1901,7 +1938,7 @@ test('ci.yml：Linux Python 整目录缓存按锁文件与平台分键、命中�
   const parsed = parseYaml(read('.github/workflows/ci.yml'), { strict: true, uniqueKeys: true });
   const cacheAction = 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9';
   const venvKey = "venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.version }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock', 'requirements.txt', 'requirements.in') }}";
-  const fontKey = "font-subsets-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('tools/fonts/subset.mjs', 'tools/fonts/lock.mjs', 'tools/fonts/sfnt.mjs', 'tools/lib/film-json.mjs', 'engine/style/fonts.js', 'fonts/fonts.lock.json', 'fonts/licenses/**', 'requirements.lock', 'films/wonderx-m0/**', 'films/wonderx/**') }}";
+  const fontKey = "font-subsets-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('tools/fonts/subset.mjs', 'tools/fonts/lock.mjs', 'tools/fonts/sfnt.mjs', 'core/foundation/film-json.mjs', 'engine/style/fonts.js', 'fonts/fonts.lock.json', 'fonts/licenses/**', 'requirements.lock', 'films/wonderx-m0/**', 'films/wonderx/**') }}";
   const venvScripts = [];
   for (const jobName of ['unit-matrix', 'unit-node24', 'check', 'render']) {
     const steps = parsed.jobs[jobName].steps;
@@ -2519,7 +2556,7 @@ test('ci.yml：fetch-depth 精确白名单——filter / check / render (golden)
   }
   const matrixSpecs = [
     ['unit-matrix', FULL.unit, new Set(['tests-rest-b']), 4],
-    ['render', FULL.render, new Set(['golden', 'tests-rest-b']), 11],
+    ['render', FULL.render, new Set(['golden', 'tests-rest-b']), 10],
     ['windows-paths-matrix', FULL.windows, new Set(['core', 'tests-other']), 12],
   ];
   for (const [jobName, legs, fullParts, shallowCount] of matrixSpecs) {
@@ -2637,7 +2674,7 @@ test('ci.yml：render、env-smoke-matrix 与 windows-paths-matrix 的 Linux/Wind
   assert.match(renderInstall.run, /CI_PREBAKED_FFMPEG_DIR:-\/opt\/ci-cache\/beiming-ffmpeg/, 'render 自托管须优先检测预装 /opt/ci-cache/beiming-ffmpeg');
   assert.match(renderInstall.run, /\[ "\$\{RUNNER_ENVIRONMENT:-\}" = "self-hosted" \] && \[ -f "\$prebaked\/\.sha256" \] && \[ "\$\(tr -d '\[:space:\]' < "\$prebaked\/\.sha256"\)" = "\$FFMPEG_SHA256" \] && \[ -f "\$prebaked\/bin\/ffmpeg" \] && \[ -x "\$prebaked\/bin\/ffmpeg" \] && \[ -f "\$prebaked\/bin\/ffprobe" \] && \[ -x "\$prebaked\/bin\/ffprobe" \]/, 'render 自托管仅在预装 .sha256 精确匹配且 ffmpeg/ffprobe 均为可执行文件时复用');
   assert.match(renderInstall.run, /sha256sum -c -/, 'render 预装缺失或托管缓存未命中时须回退校验 sha256');
-  const renderFontsStep = renderSteps.find(s => s.name === '取锁定的 OFL 字体（= npm run fonts:fetch）');
+  const renderFontsStep = renderSteps.find(s => s.name === '取锁定的 OFL 字体（= beiming fonts fetch）');
   assert.ok(renderFontsStep, 'render 缺少字体获取步骤');
   assert.equal(renderFontsStep.env?.RUNNER_ENVIRONMENT, '${{ runner.environment }}', 'render 字体步骤须经 env 传入 RUNNER_ENVIRONMENT');
   assert.match(renderFontsStep.run, /CI_PREBAKED_FONTS_DIR:-\/opt\/ci-cache\/fonts/, 'render 自托管须优先检测预装 /opt/ci-cache/fonts');
@@ -2943,7 +2980,7 @@ test('conformance-5090.yml：nightly-rebuild 先补齐全量集成测试环境�
 
 test('tools/rtx/runner-container/Dockerfile：5090 运行器镜像要带 python3-venv 与锁定 FFmpeg，且保持 Blender-free', () => {
   const text = read('tools/rtx/runner-container/Dockerfile');
-  assert.match(text, /^\s+python3-venv \\$/m, '没有 python3-venv，npm run setup 的 python3 -m venv 会因缺 ensurepip 失败，Python 测试组只能报 DEPS_MISSING');
+  assert.match(text, /^\s+python3-venv \\$/m, '没有 python3-venv，beiming setup 的 python3 -m venv 会因缺 ensurepip 失败，Python 测试组只能报 DEPS_MISSING');
   const ci = read('.github/workflows/ci.yml');
   const url = /FFMPEG_URL:\s*(\S+)/.exec(ci)?.[1];
   const sha = /FFMPEG_SHA256:\s*([0-9a-f]{64})/.exec(ci)?.[1];
@@ -3110,7 +3147,7 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
   assert.equal(renderPrepStep.env?.GH_TOKEN, '${{ github.token }}', 'render 提取前置步骤须经 env 透传 github.token 供历史 tag 拉取 workflow_sha');
   assert.match(renderPrepStep.run, /git fetch --no-tags --depth=1 origin "\$WORKFLOW_SHA"/, 'render 提取前置步骤须按 WORKFLOW_SHA 浅拉取');
   assert.match(renderPrepStep.run, /git show "\$WORKFLOW_SHA:tools\/ci\/clean-microsoft-apt-sources\.mjs"/, 'render 提取前置步骤须从 WORKFLOW_SHA 提取清理脚本');
-  assert.match(renderPrepStep.run, /git show "\$WORKFLOW_SHA:tools\/lib\/cli\.mjs"/, 'render 提取前置步骤须同步提取 tools/lib/cli.mjs 底座');
+  assert.match(renderPrepStep.run, /for f in cli config logger redact-json; do\n\s*git show "\$WORKFLOW_SHA:core\/foundation\/\$f\.mjs"/, 'render 提取前置步骤须同步提取 core/foundation/cli.mjs 底座及其依赖（config、logger、redact-json）');
   assert.match(renderPrepStep.run, /RUNNER_TEMP/, 'render 提取前置步骤须将提取文件落到 $RUNNER_TEMP');
   assert.doesNotMatch(renderPrepStep.run, /\bnode\b|playwright-core|\bsudo\b/, 'render 持有 GH_TOKEN 的前置提取步骤严禁执行工作树脚本或 Playwright');
 
@@ -3767,10 +3804,11 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
       git(seedRepo, ['tag', 'v0.1.0']);
 
       fs.mkdirSync(path.join(seedRepo, 'tools', 'ci'), { recursive: true });
-      fs.mkdirSync(path.join(seedRepo, 'tools', 'lib'), { recursive: true });
+      fs.mkdirSync(path.join(seedRepo, 'core', 'foundation'), { recursive: true });
       fs.copyFileSync(scriptPath, path.join(seedRepo, 'tools', 'ci', 'clean-microsoft-apt-sources.mjs'));
-      fs.copyFileSync(path.join(REPO, 'tools', 'lib', 'cli.mjs'), path.join(seedRepo, 'tools', 'lib', 'cli.mjs'));
-      git(seedRepo, ['add', 'tools/ci/clean-microsoft-apt-sources.mjs', 'tools/lib/cli.mjs']);
+      const foundation = ['cli', 'config', 'logger', 'redact-json'].map(f => `core/foundation/${f}.mjs`);
+      for (const f of foundation) fs.copyFileSync(path.join(REPO, f), path.join(seedRepo, f));
+      git(seedRepo, ['add', 'tools/ci/clean-microsoft-apt-sources.mjs', ...foundation]);
       git(seedRepo, ['commit', '-m', 'workflow revision with cleanup script']);
       const workflowSha = git(seedRepo, ['rev-parse', 'HEAD']);
       git(seedRepo, ['remote', 'add', 'origin', originBare]);
@@ -3837,7 +3875,7 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
           );
         }
         assert.ok(fs.existsSync(path.join(runnerTemp, 'beiming-apt-clean', 'tools', 'ci', 'clean-microsoft-apt-sources.mjs')), '前置提取步骤应落盘清理脚本到 $RUNNER_TEMP');
-        assert.ok(fs.existsSync(path.join(runnerTemp, 'beiming-apt-clean', 'tools', 'lib', 'cli.mjs')), '前置提取步骤应落盘 cli.mjs 底座到 $RUNNER_TEMP');
+        assert.ok(fs.existsSync(path.join(runnerTemp, 'beiming-apt-clean', 'core', 'foundation', 'cli.mjs')), '前置提取步骤应落盘 cli.mjs 底座到 $RUNNER_TEMP');
         assert.equal(fs.existsSync(pwLog), false, '前置提取步骤不得执行 playwright-core');
 
         // 3c) 无 GH_TOKEN（空串）访问公开匿名远端：覆盖 ci.yml else 分支的匿名回退拉取并成功执行清理脚本
@@ -3866,7 +3904,7 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
             assert.equal(header, '', '匿名回退分支不得发送任何 AUTHORIZATION 认证头');
           }
           assert.ok(fs.existsSync(path.join(runnerTempAnon, 'beiming-apt-clean', 'tools', 'ci', 'clean-microsoft-apt-sources.mjs')), '匿名回退应落盘清理脚本到 $RUNNER_TEMP');
-          assert.ok(fs.existsSync(path.join(runnerTempAnon, 'beiming-apt-clean', 'tools', 'lib', 'cli.mjs')), '匿名回退应落盘 cli.mjs 底座到 $RUNNER_TEMP');
+          assert.ok(fs.existsSync(path.join(runnerTempAnon, 'beiming-apt-clean', 'core', 'foundation', 'cli.mjs')), '匿名回退应落盘 cli.mjs 底座到 $RUNNER_TEMP');
           const anonPwLog = path.join(tmp, 'pw-calls-anon.log');
           const anonPwTokenLog = path.join(tmp, 'pw-token-anon.log');
           const anonPwBin = path.join(oldWorktreeAnon, 'node_modules', '.bin', 'playwright-core');

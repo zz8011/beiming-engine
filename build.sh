@@ -9,7 +9,7 @@
 #   node tools/film/cli.mjs build films/beiming-10s --page films/beiming-10s --out-root out/beiming --profile beiming-1040p24 --audio audio/build.sh，
 #   产物与 run.json、QA 报告在 out/beiming/<run-id>/，再按旧文件名放到 out/（video[_4k].mp4、beiming[_4k].mp4、beiming_web.mp4、
 #   beiming.html、contact_sheet.jpg、mix.wav）。
-# 新作品不要用这个脚本：npm run new -- <a|b|c> <名字> 建作品，再 npm run film -- build films/<名字>。
+# 新作品不要用这个脚本：beiming new <a|b|c> <名字> 建作品，再 beiming film build films/<名字>。
 # 环境变量：WORKERS / WORKERS_4K（并行路数）、PYTHON（装了 requirements.txt 的 Python；不设时按 tools/env/py.mjs 的顺序找，含 .venv）、
 #           BEIMING_ANGLE / BEIMING_CHROME / BEIMING_READY_TIMEOUT。
 # 退出码与统一出片命令相同：0 成功 · 1 运行失败 · 2 用法错误 · 3 缺环境 · 4 契约 / 机器 QA 不通过 · 5 被占用 · 124 超时 · 130/143 中断。

@@ -33,10 +33,10 @@ rename 的 J=0，合并范围是 48–71 样本（0 基），选择第 48、60 �
 `ONETAKE_CHECKOUT` 指向单独检出的上述提交，`BEIMING_PYTHON` 可指向独立研究环境的 Python，其中需有 Playwright Chromium、numpy、Pillow、matplotlib；公开案例的光流另需 OpenCV。北冥母版仍用仓库原来的 `.venv`（设置研究用 `BEIMING_PYTHON` 前出片，或在独立 shell 里执行下方研究命令）。`--keep-frames` 为中心像素的编码前后比较保留 PNG。
 
 ```sh
-npm run env:doctor -- --route c
+beiming doctor --route c
 npm run env:gpu
-npm run film -- plan films/calibration-ring
-npm run film -- build films/calibration-ring --final --workers 1 --out-root films/calibration-ring/out/onetake-recheck
+beiming film plan films/calibration-ring
+beiming film build films/calibration-ring --final --workers 1 --out-root films/calibration-ring/out/onetake-recheck
 
 ot="${ONETAKE_CHECKOUT:?set ONETAKE_CHECKOUT to the separate research checkout}"
 ot_sha=4e024be4c6c696b260f39a35aee6bd56d303b679

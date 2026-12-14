@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { decodePNG, encodePNG } from './png.mjs';
-import { compareImages, judge, diffHeatmap, contactSheet } from './metrics.mjs';
+import { compareImages, judge, diffHeatmap, contactSheet } from '../../../core/verify/pixel.mjs';
 
 export function compareFrames({ ref, cur, tolerance = {}, strict = false, outDir, log = () => {}, maxSheet = 12 }) {
   const R = new Map(ref.frames.map(f => [f.id, f])), C = new Map(cur.frames.map(f => [f.id, f]));

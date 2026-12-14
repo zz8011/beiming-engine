@@ -4,8 +4,8 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { CliError } from '../../tools/lib/cli.mjs';
-import { inRanges, parseFont, parseUnicodeRange } from '../../tools/qa/lib/font.mjs';
+import { CliError } from '../../core/foundation/cli.mjs';
+import { inRanges, parseFont, parseUnicodeRange } from '../../core/foundation/font.mjs';
 import { frameOf, REF_FPS, setFilmFps } from '../core/clock.js';
 import { probe } from '../render/lib/ffmpeg.mjs';
 import { designFit, normalizeTexts } from '../stage/film.js';
@@ -35,7 +35,7 @@ export function assertGlyphCoverage(texts, registeredGlyphSets = []) {
 }
 
 function rejectPost(post) {
-  if (post != null) throw new CliError('contract.c2d-direct-no-post', 'Canvas 2D 直通宿主不支持 post 后期回调', '改走 WebGPU 离屏路径（npm run offscreen -- render）');
+  if (post != null) throw new CliError('contract.c2d-direct-no-post', 'Canvas 2D 直通宿主不支持 post 后期回调', '改走 WebGPU 离屏路径（beiming offscreen render）');
 }
 
 async function explicitFaces(fonts, { baseDir, base, glyphs }) {

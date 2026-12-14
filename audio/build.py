@@ -68,7 +68,7 @@ def main(args, ctx):
     miss = _missing_deps()
     if miss:
         raise _cli.CliError('env.python-deps', f'当前 Python（{sys.executable}）缺 {"、".join(miss)}',
-                            hint='npm run setup（建仓库 .venv），或 pip install -r requirements.txt；指定解释器用 PYTHON=<路径>')
+                            hint='beiming setup（建仓库 .venv），或 pip install -r requirements.txt；指定解释器用 PYTHON=<路径>')
     mix_flags = [f for f, on in (('--score', args.score), ('--accept-stale-score', args.accept_stale_score), ('--real-sfx', args.real_sfx)) if on]
     ctx.log('== 混音（audio/mix.py' + (' ' + ' '.join(mix_flags) if mix_flags else '') + '）')
     rc, _ = _run([sys.executable, os.path.join(HERE, 'mix.py')] + mix_flags, ctx)

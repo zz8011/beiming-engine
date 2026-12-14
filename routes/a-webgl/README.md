@@ -1,6 +1,6 @@
 # A · 北冥风格路线 · WebGL 三渲二
 
-终渲默认自动交付模式：`npm run film -- build films/<名字> --final` 无需 look / animatic 用户原话，机器 QA 照常执行。需要逐步人工审阅时加 `--delivery-mode review`，沿用 look → animatic → final 记录；只有真实成片认可才可写 accepted。
+终渲默认自动交付模式：`beiming film build films/<名字> --final` 无需 look / animatic 用户原话，机器 QA 照常执行。需要逐步人工审阅时加 `--delivery-mode review`，沿用 look → animatic → final 记录；只有真实成片认可才可写 accepted。
 
 > 路线手册。第一次进仓库、要用这条路线做片，读完这一份就能开工；四条路线怎么选见 [routes/README.md](../README.md)。
 > 导演方法、画面规范与五章工艺在 [routes/directing/](../directing/README.md)，这里只写 A 路线怎么落地，不重复它们。
@@ -19,26 +19,26 @@
 第一次在这台机器上做（各一次，在仓库根目录）：
 
 ```sh
-npm ci && npm run setup          # Node 依赖、锁定版本的无头浏览器、Python 环境 .venv（声音与字体子集化都用它）
-npm run env:doctor -- --route a  # 逐项核对；缺什么按它给的命令补
+npm ci && beiming setup          # Node 依赖、锁定版本的无头浏览器、Python 环境 .venv（声音与字体子集化都用它）
+beiming doctor --route a         # 逐项核对；缺什么按它给的命令补
 node tools/fonts/fetch.mjs       # 按 fonts/fonts.lock.json 取完整 OFL 字体（约 24 MB，进 .cache/fonts/，不进 git），逐字节核对 sha256
 ```
 
-做一部片（`npm run film -- <子命令> --help` 看全部参数）：
+做一部片（`beiming film <子命令> --help` 看全部参数）：
 
 ```sh
-npm run new -- a my-film --title 晨渡                     # 模版 → films/my-film/（作品名用小写 ASCII，片名用 --title）
+beiming new a my-film --title 晨渡                        # 模版 → films/my-film/（作品名用小写 ASCII，片名用 --title）
 node tools/fonts/subset.mjs films/my-film                 # 按 film.json 的 texts 生成本片字体子集；缺字直接失败
-npm run film -- check films/my-film                       # 只读检查：作品描述、页面契约、档位、镜头表、闸门
-npm run film -- stills films/my-film                      # 风格关键帧 + 联系表 → 给用户看（look 闸）
-npm run film -- animatic films/my-film                    # 半分辨率动态预演 → 给用户看（animatic 闸）
-npm run film -- build films/my-film --final               # 终渲（默认自动交付，机器 QA 必过；启用 look/animatic 人工前置闸加 --delivery-mode review）
-npm run film -- status films/my-film                      # 任何时候：闸门、最近一次运行、下一步
+beiming film check films/my-film                          # 只读检查：作品描述、页面契约、档位、镜头表、闸门
+beiming film stills films/my-film                         # 风格关键帧 + 联系表 → 给用户看（look 闸）
+beiming film animatic films/my-film                       # 半分辨率动态预演 → 给用户看（animatic 闸）
+beiming film build films/my-film --final                  # 终渲（默认自动交付，机器 QA 必过；启用 look/animatic 人工前置闸加 --delivery-mode review）
+beiming film status films/my-film                         # 任何时候：闸门、最近一次运行、下一步
 ```
 
 模版本身就是一部 8 秒、两个镜头、能直接出片的完整作品（见「参考作品」第一行）。**改片之前先跑一遍原样出片**（工作版与默认自动交付模式的 `--final` 都不查人工前置闸，需要逐步人工审阅时加 `--final --delivery-mode review`），确认环境是好的。
 
-**从定调到交付：三道闸**（决定 D08：look → animatic → final）。默认自动交付模式（`--final`）不拦 look / animatic 人工前置闸，机器 QA 照常执行；需要逐步人工审阅时加 `--final --delivery-mode review`，每道闸都停下来请用户看，用户的原话用 `npm run film -- review approve <闸> films/<名> --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"` 记下。**agent 不得自己批准、不得替用户写原话**；用户说「不用看了」就按原话记豁免（`review waive`）。无论哪种模式，「已交付 / 用户已认可」只能由 final 闸认可后的 run.json（accepted）生成。
+**从定调到交付：三道闸**（决定 D08：look → animatic → final）。默认自动交付模式（`--final`）不拦 look / animatic 人工前置闸，机器 QA 照常执行；需要逐步人工审阅时加 `--final --delivery-mode review`，每道闸都停下来请用户看，用户的原话用 `beiming film review approve <闸> films/<名> --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"` 记下。**agent 不得自己批准、不得替用户写原话**；用户说「不用看了」就按原话记豁免（`review waive`）。无论哪种模式，「已交付 / 用户已认可」只能由 final 闸认可后的 run.json（accepted）生成。
 
 | # | 做什么 | 产物 | 依据 |
 |---|---|---|---|
@@ -55,7 +55,7 @@ npm run film -- status films/my-film                      # 任何时候：闸�
 
 ## 一部作品的目录
 
-`npm run new -- a <名字>` 从 `routes/a-webgl/template/` 复制出：
+`beiming new a <名字>` 从 `routes/a-webgl/template/` 复制出：
 
 ```
 films/<名字>/
@@ -83,7 +83,7 @@ films/<名字>/
 | 三档分档、阴影换色相、边缘光、墨线、笔触、色板锁定 | [toon.md](../directing/craft/toon.md) | `engine/shade/toon.js`、`engine/look/`（`createLook` 串起全部后期） | 模版 `world.js` 的 `MAT`；`films/beiming-10s/src/toon.js`、`films/beiming-10s/src/look.js` |
 | 底板摆位、视差、出血、纹素密度、防纸板感 | [two-five-d.md](../directing/craft/two-five-d.md) | `engine/stage/camera.js`（`placeOnScreen`）、`engine/stage/plates.js`、`engine/stage/dome.js` | 模版 `shots/s1.js`；`films/beiming-10s/src/shotA.js`、`films/beiming-10s/src/shotC.js` |
 | 一拍 n、分层时钟、事件对拍、表演 | [animation.md](../directing/craft/animation.md) | `engine/core/clock.js`（`hold / heldTime / frameOf`）、`engine/paint/`（Canvas 人物） | 模版的渡船、墨线与片名一拍二；`films/beiming-10s/src/girl.js` |
-| 确定性、分辨率、色彩标签、编码、响度、质量门 | [video.md](../directing/craft/video.md) | `npm run film`（`tools/film`）、`npm run qa`（`tools/qa`）、`engine/render/` | 模版的统一出片 |
+| 确定性、分辨率、色彩标签、编码、响度、质量门 | [video.md](../directing/craft/video.md) | `beiming film`（`tools/film`）、`beiming qa`（`tools/qa`）、`engine/render/` | 模版的统一出片 |
 | 材质补丁、形变一致、阴影、后期渲染目标、显存 | [threejs.md](../directing/craft/threejs.md) | `engine/shade/patch.js`、`engine/stage/outline.js` | `films/beiming-10s/src/kun.js` |
 | 程序化造型：放样、山石、植物、器物、散布 | 各模块头注释 | `engine/form/`（`loft`、`rock`、`plants`、`props`、`scatter`） | 模版的峰、松、渡船 |
 | 显示层文字与片名 | [VISUAL-DESIGN §6](../directing/VISUAL-DESIGN.md) | `engine/overlay/text.js`、`engine/overlay/brush.js`（逐笔书写，需笔画骨架）、模版 `title.js`（洇墨题写，任何字）、`engine/overlay/cjk.js`（中文断行、禁则、标点挤压，实验）、`engine/overlay/kinetic.js`（12 个逐字 / 逐碎片动效，实验） | 《北冥》片名 `films/beiming-10s/src/hud.js`；模版片名 |
@@ -123,12 +123,12 @@ films/<名字>/
 
 技术验收由机器判定，审美验收由人判定，两者互不代替（状态三分离：已输出 / 技术检查通过 / 用户认可）。
 
-1. **统一出片与机器 QA**：`npm run film -- build films/<名>` 跑完 QA 全部硬门（规格、BT.709 tv 标注、响度、黑场与闪帧、切点、读字时长与安全区、对比度、缺字、声画对位、底板露边、AIGC 标识）；任何硬门失败退出码 4，逐项见 `out/<运行号>/qa/report.json`。单独复查：`npm run film -- qa films/<名>`。
+1. **统一出片与机器 QA**：`beiming film build films/<名>` 跑完 QA 全部硬门（规格、BT.709 tv 标注、响度、黑场与闪帧、切点、读字时长与安全区、对比度、缺字、声画对位、底板露边、AIGC 标识）；任何硬门失败退出码 4，逐项见 `out/<运行号>/qa/report.json`。单独复查：`beiming film qa films/<名>`。
 2. **字体与画风**：`node tools/fonts/subset.mjs films/<名> --check` 退出码 0；`node tools/repo-check.mjs --only route-a` 无错误（画风、lookPreset、镜头表、字体清单、底板登记）。
 3. **声画对位**：`sound.py` 自己在混音上测每个事件的起音，声音早于画面或晚 1 帧以上退出码 4；输出的 JSON 里 `errFrames` 记下实际误差。
-4. **代理审片**（agent 可做，结论只能写「代理检查通过」，用 `npm run film -- review note` 记）：
+4. **代理审片**（agent 可做，结论只能写「代理检查通过」，用 `beiming film review note` 记）：
    - 联系表与切点 ±3 帧：运行目录里的 `contact.jpg`；
-   - 构图：`npm run film -- stills films/<名> --query guides=1`（三分线、90%/93% 安全区、文字方框）；
+   - 构图：`beiming film stills films/<名> --query guides=1`（三分线、90%/93% 安全区、文字方框）；
    - 剪影：`--query sil=1`，缩到 160 px 宽仍认得出主体；
    - 明度：`ffmpeg -i <帧>.jpg -vf "format=gray,scale=240:-2,gblur=sigma=2" <缩略图>.png`，主体仍是第一落点；
    - 六维自评（风格还原、质感、叙事清楚、镜头与节奏、构图与留白、声画与文字，各 10 分，6 分 = 方向对但粗糙，8 分 = 小修可交付），标尺见 [docs/quality/RUBRIC.md](../../docs/quality/RUBRIC.md)。
@@ -137,7 +137,7 @@ films/<名字>/
 
 ## 边界与常见坑
 
-- **模版不能原地打开**：`routes/a-webgl/template/` 的相对路径按 `films/<名字>/` 的深度写，先 `npm run new` 再渲染。
+- **模版不能原地打开**：`routes/a-webgl/template/` 的相对路径按 `films/<名字>/` 的深度写，先 `beiming new` 再渲染。
 - **没跑子集化就渲染**：页面报「找不到字体清单」并非零退出——先 `node tools/fonts/subset.mjs films/<名>`。缓存里没有原始字体时它提示先跑 `node tools/fonts/fetch.mjs`（要代理时设 `HTTPS_PROXY` 并加 `NODE_USE_ENV_PROXY=1`；内网可把锁定清单里的文件拷进 `.cache/fonts/`，哈希对就行）；Python 缺 fontTools 时退出码 3 并给出安装命令。
 - **浅色字压亮天读不出来**：晨空、日出天大多比中灰亮，白字对比度到不了 3:1（QA 硬门）。模版用墨色题款；要浅色字，就给字找暗的落点（暗水面、山体旁的暗天）或在**场景里**垫一块暗的云影——字自己的光晕、阴影不算背景，QA 照样判不过。
 - **事件帧是结果帧**：画面在事件帧必须已经变了（模版的片名在 `title-in` 那一帧就有第一笔淡墨），声音同帧起音；缓起的声音（铺底、洇墨的沙沙声）量不出起音，要配一下起音清楚的声音（模版的落笔声）。

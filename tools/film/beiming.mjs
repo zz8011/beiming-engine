@@ -12,12 +12,12 @@
 // 机器 QA 门不通过（退出码 4）时，画面与声音是好的，旧文件名照样放好，退出码仍是 4、并说明是哪几项硬门。
 // --4k（--uhd）出的是 3840×2080 的工作版，不是交付件：档位 beiming-1040p24 要 1920×1040，交付 QA 必然不过，所以不跑 QA，
 // 只核对帧数、画幅、帧率与音轨（不符退出码 4）；符合时退出码 0，run.json 记 rendered（作品描述包合入前记 blocked），与旧版 --4k 的 0 一致。
-// 参数与退出码遵守命令约定（tools/lib/cli.mjs，docs/CLI.md）：--help 无副作用、未知参数退出 2、--json 时 stdout 只有一个信封。
+// 参数与退出码遵守命令约定（core/foundation/cli.mjs，docs/CLI.md）：--help 无副作用、未知参数退出 2、--json 时 stdout 只有一个信封。
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { CliError, defineCommand, isMain, runCli, sha256 } from '../lib/cli.mjs';
+import { CliError, defineCommand, isMain, runCli, sha256 } from '../../core/foundation/cli.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const FILM = 'films/beiming-10s';
@@ -31,7 +31,7 @@ export const command = defineCommand({
     `等价于 node tools/film/cli.mjs build ${FILM} --page films/beiming-10s --out-root out/beiming --profile beiming-1040p24 --audio audio/build.sh；`,
     '产物在 out/beiming/<run-id>/（run.json、qa/report.json、联系表、播放页），再按旧文件名放到 out/：',
     '  out/video[_4k].mp4 · out/beiming[_4k].mp4 · out/beiming_web.mp4 · out/beiming.html · out/contact_sheet.jpg · out/mix.wav',
-    '机器 QA 门不通过时旧文件名照样放好，退出码 4（报告在运行目录的 qa/）。新作品不要用这个命令：npm run new，再 npm run film -- build。',
+    '机器 QA 门不通过时旧文件名照样放好，退出码 4（报告在运行目录的 qa/）。新作品不要用这个命令：beiming new，再 beiming film build。',
     '--4k / --uhd：3840×2080 工作版，不是交付件——不跑机器 QA（档位要 1920×1040，交付规格必然不过），只核对帧数、画幅、帧率与音轨；',
     '  符合时退出码 0（run.json 记 rendered，作品描述包合入前记 blocked），不符退出码 4。',
     '环境变量：WORKERS / WORKERS_4K（并行路数，默认 1080p 4 路、4K 8 路；--workers 优先）、PYTHON、BEIMING_ANGLE、BEIMING_CHROME。',

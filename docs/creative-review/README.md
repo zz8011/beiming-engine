@@ -1,7 +1,7 @@
 # 创作闸门与审片
 
 > **解决什么**：一部作品什么时候可以终渲、什么时候可以说「已交付」。答案不靠 agent 自己判断，由三样东西现算：作品描述 `films/<名>/film.json`、审片记录 `films/<名>/review/`、最近一次运行 `films/<名>/out/latest` 指向的 `run.json` 与 `qa/report.json`。
-> **依据**：决策 D08（`docs/decisions/2026-11-10-industrial-baseline.md`）；导演方法的四个关口见 `routes/directing/DIRECTING.md` §1。
+> **依据**：决策 D08（[docs/DECISIONS.md#D08](../DECISIONS.md#D08)）；导演方法的四个关口见 `routes/directing/DIRECTING.md` §1。
 > **实现**：`engine/production/review.js`（记录）、`engine/production/state.js`（状态机与闸门），命令入口 `node engine/production/film.js`。出片编排 `tools/film`（P06）调用同一套库。
 
 同目录还有：[SOP.md](SOP.md)（从需求到交付的生产链总表）、[SCORING-GUIDE.md](SCORING-GUIDE.md)（分数与问题怎么写进记录、送审线、代理审片规程）、[review.template.md](review.template.md)（送审单）、[issue.schema.json](issue.schema.json)（问题条目格式）。评分标尺只有一份：[docs/quality/RUBRIC.md](../quality/RUBRIC.md)（六维锚点、一票否决、机器证据对照）。

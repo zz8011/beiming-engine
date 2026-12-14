@@ -9,10 +9,10 @@ import { parseArgs } from 'node:util';
 import { chromium } from 'playwright-core';
 import { createServer } from '../../../engine/render/lib/server.mjs';
 import { chromeArgs, chromeExecutable, defaultAngle } from '../../../engine/render/lib/gpu.mjs';
-import { loadGpu } from '../../../engine/offscreen/load.mjs';
-import { createHost } from '../../../engine/offscreen/host.mjs';
+import { loadGpu, toOffscreenCliError } from '../../../engine/offscreen/load.mjs';
+import { createHost } from '../../../core/backends/webgpu/host.mjs';
 import { diffRgba, meetsGate } from '../../../engine/offscreen/diff.mjs';
-import { decodePng, encodePng } from '../../../tools/plates/png.mjs';
+import { decodePng, encodePng } from '../../../core/foundation/png.mjs';
 
 const { values: a } = parseArgs({ options: { frames: { type: 'string', default: '0,40,71,72,90,96,120,150,191' }, size: { type: 'string', default: '960x540' }, out: { type: 'string' }, query: { type: 'string', default: '' } } });
 const frames = a.frames.split(',').map(Number), [W, H] = a.size.split('x').map(Number), FPS = 24;
@@ -26,8 +26,9 @@ try {
   host = await createHost({ gpu, width: W, height: H, fps: FPS, query: new URLSearchParams({ msaa: '0', ...extra }).toString() });   // 两边同一个查询串
   srv = createServer({ root: ROOT });
   browser = await chromium.launch({ executablePath: chromeExecutable(), args: chromeArgs(defaultAngle()) });
-} catch (e) {
-  if (String(e.code).startsWith('env.')) { console.error(`对拍不可用：${e.message}`); process.exit(3); }
+} catch (rawErr) {
+  const e = toOffscreenCliError(rawErr);
+  if (String(e?.code).startsWith('env.') || e?.exitCode === 3) { console.error(`对拍不可用：${e.message}`); process.exit(3); }
   throw e;
 }
 let bad = 0;
@@ -49,5 +50,7 @@ try {
     console.log(`帧 ${String(f).padStart(3)}  PSNR ${d.psnr.toFixed(2)} dB  最大差 ${d.maxDelta}  大差像素 ${d.bigPixels}（${(100 * d.bigPixels / d.pixels).toFixed(3)}%）  ${gate.ok ? '通过' : `不过：${gate.reasons.join('；')}`}`);
     if (a.out) for (const [k, px] of [['page', g], ['offscreen', t]]) writeFileSync(`${a.out}/${k}-${f}.png`, encodePng({ width: W, height: H, data: px }));
   }
+} catch (e) {
+  throw toOffscreenCliError(e);
 } finally { host.dispose(); await browser.close().catch(() => {}); await srv.close(); }
 process.exit(bad ? 4 : 0);

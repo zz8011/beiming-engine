@@ -1,11 +1,11 @@
-// route-b.manual-boundary：B 路线手册写明 BNE 释义、仓内源码运行时位置与构建命令、2026-12-07 决定书链接（D21），
+// route-b.manual-boundary：B 路线手册写明 BNE 释义、仓内源码运行时位置与构建命令、决定记录 D21 链接，
 // 以及硬约束：作品必须在 git 工作树里（git archive 导出的目录会被 REFUSED）、锁文件校验与编译产物不入库。
 const MANUAL = 'routes/b-native/README.md';
 const NEED = [
   [/Beiming Native Edition/, 'BNE 的释义「Beiming Native Edition」（D04）'],
   [/packages\/raea/, '仓内运行时源码目录 packages/raea（2026-12-07 决定 D21）'],
   [/node engine\/native\/runtime\.mjs build/, '仓内源码构建命令 node engine/native/runtime.mjs build'],
-  [/docs\/decisions\/2026-12-07-b-route-own-runtime\.md/, '链接 2026-12-07 决定书（docs/decisions/2026-12-07-b-route-own-runtime.md）'],
+  [/docs\/DECISIONS\.md(?:#D21)?/i, '链接决定记录 D21（docs/DECISIONS.md#D21）'],
   [/git 工作树/, '作品必须在 git 工作树里（git archive 导出的目录会被运行时拒绝）'],
 ];
 
@@ -22,10 +22,10 @@ export default {
         level: 'error',
         file: MANUAL,
         message: '「边界与常见坑」一节要写明仓内源码运行时（packages/raea）与锁文件（runtime.lock.json）边界',
-        hint: '在「边界与常见坑」里说明 packages/raea 源码构建、runtime.lock.json 树哈希校验与产物不入库，并链接 docs/decisions/2026-12-07-b-route-own-runtime.md',
+        hint: '在「边界与常见坑」里说明 packages/raea 源码构建、runtime.lock.json 树哈希校验与产物不入库，并链接 docs/DECISIONS.md#D21',
       });
     }
-    if (!out.length) out.push({ level: 'info', message: '手册写明 BNE 释义、仓内源码构建、2026-12-07 决定书链接与 git 工作树约束' });
+    if (!out.length) out.push({ level: 'info', message: '手册写明 BNE 释义、仓内源码构建、决定记录 D21 链接与 git 工作树约束' });
     return out;
   },
 };

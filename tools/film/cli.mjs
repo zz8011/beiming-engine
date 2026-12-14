@@ -1,16 +1,16 @@
 #!/usr/bin/env node
-// 北冥仓库 · 出片编排命令（npm run film -- <子命令>）：一条 Node 命令依据作品描述 film.json 出片，三条路线、三个平台同一套参数。
+// 北冥仓库 · 出片编排命令（beiming film <子命令>）：一条 Node 命令依据作品描述 film.json 出片，三条路线、三个平台同一套参数。
 //   node tools/film/cli.mjs <new|check|plan|stills|animatic|build|mix|assemble|render|qa|review|approve|status> … [--json] [--help]
 //   node tools/film/cli.mjs job-status <作品目录> [任务号] [--events] [--cursor N] [--wait] [--timeout 秒]
 //   node tools/film/cli.mjs job-cancel <作品目录> <任务号>
-// 参数解析、--help、--json 信封与退出码都用命令约定库 tools/lib/cli.mjs（P02，docs/CLI.md）：
+// 参数解析、--help、--json 信封与退出码都用命令约定库 core/foundation/cli.mjs（P02，docs/CLI.md）：
 //   退出码 C1：0 成功 · 1 运行失败 · 2 用法错误 · 3 缺环境 · 4 契约 / 验收 / 闸门不通过 · 5 资源忙 · 124 超时 · 130/143 中断
 //   --json C2：stdout 只输出一个对象 { schemaVersion, ok, exitCode, command, error, outputs[], runJson, warnings[], data }；过程日志一律走 stderr
 //   --help：打印到 stdout、退出码 0、没有任何副作用（不建目录、不启动浏览器或子进程）
 //   运行目录 C4：films/<名>/out/<run-id>/ + latest 指针；run.json C8：每次运行都写（失败、被中断也写）
 // 中断（SIGINT / SIGTERM / SIGHUP）由 lib/session.mjs 处理：结束子进程树、还原旧位置、写好 run.json、放锁，再输出同一格式的信封。
 // 详细说明与对其它工作包的接口：tools/film/README.md。
-import { CliError, EXIT, defineCommand, isMain, runCli } from '../lib/cli.mjs';
+import { CliError, EXIT, defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 import { FilmError, asFilmError } from './lib/exit.mjs';
 import { camel } from './lib/args.mjs';
 import { installSignals, wasSignalled } from './lib/session.mjs';
@@ -73,26 +73,26 @@ const TOP_DESCRIPTION = [
 export const topCommand = defineCommand({
   name: 'film',
   summary: '北冥出片编排：依据作品描述 film.json 出片（三条路线、三个平台同一套参数与退出码）',
-  usage: ['npm run film -- <子命令> [参数]', 'node tools/film/cli.mjs <子命令> [参数]'],
+  usage: ['beiming film <子命令> [参数]', 'node tools/film/cli.mjs <子命令> [参数]'],
   description: TOP_DESCRIPTION,
   positionals: [
     { name: 'subcommand', label: '<子命令>', describe: `${Object.keys(SUBCOMMANDS).join(' / ')} / approve`, required: true },
     { name: 'rest', label: '[参数…]', describe: '子命令自己的参数（见 <子命令> --help）', variadic: true, required: false },
   ],
   examples: [
-    'npm run film -- new c my-film --title 晨渡',
-    'npm run film -- build films/my-film',
-    'npm run film -- build films/my-film --final',
-    'npm run film -- build --help',
+    'beiming film new c my-film --title 晨渡',
+    'beiming film build films/my-film',
+    'beiming film build films/my-film --final',
+    'beiming film build --help',
   ],
   exitCodes: EXIT_CODES,
   run(ctx) {
     const sub = ctx.args.subcommand;
     if (SUBCOMMANDS[sub] || ALIASES[sub]) {
-      throw new CliError('usage.options-before-subcommand', `选项要写在子命令之后：npm run film -- ${sub} … ${process.argv.slice(2).filter(a => a.startsWith('-')).join(' ')}`.trim(), { hint: `例：npm run film -- ${sub} films/<名字> --json` });
+      throw new CliError('usage.options-before-subcommand', `选项要写在子命令之后：beiming film ${sub} … ${process.argv.slice(2).filter(a => a.startsWith('-')).join(' ')}`.trim(), { hint: `例：beiming film ${sub} films/<名字> --json` });
     }
     const near = Object.keys(SUBCOMMANDS).find(k => k.startsWith(String(sub).slice(0, 3)));
-    throw new CliError('usage.unknown-subcommand', `不认识的子命令「${sub}」`, { hint: `${near ? `是不是想写 ${near}？` : ''}可用：${[...Object.keys(SUBCOMMANDS), 'approve'].join(' ')}；npm run film -- --help 看说明` });
+    throw new CliError('usage.unknown-subcommand', `不认识的子命令「${sub}」`, { hint: `${near ? `是不是想写 ${near}？` : ''}可用：${[...Object.keys(SUBCOMMANDS), 'approve'].join(' ')}；beiming film --help 看说明` });
   },
 });
 

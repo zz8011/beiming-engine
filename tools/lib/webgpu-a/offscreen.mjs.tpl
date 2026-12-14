@@ -1,6 +1,6 @@
 // {{TITLE}} · 同源离屏与 WebGPU 预览入口（three r187 + TSL）：同一个 story.js 建出同一部片——同一份世界、镜头、后期预设、片名与 TEXTS，
 // 顶层不导入任何 node:* 模块，既可在 Chrome 的 WebGPU 预览页（?work=/films/{{NAME}}/offscreen.mjs）实时播控，也可在 Node + Dawn 里高速出片。
-//   npm run offscreen -- render films/{{NAME}}/offscreen.mjs --out <文件.mp4> --frames 0:192 --size 1920x1080 --fps 24
+//   beiming offscreen render films/{{NAME}}/offscreen.mjs --out <文件.mp4> --frames 0:192 --size 1920x1080 --fps 24
 // 查询串（宿主的 query，参数名与页面 main.js 相同）：msaa=0（默认 4）、animatic=1、notext=1、lookdev=<JSON>（合并到每镜预设之上）
 import { makeStory } from './story.js';
 import { createFilm } from '../../engine/offscreen/film.mjs';

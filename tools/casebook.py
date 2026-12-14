@@ -2224,7 +2224,7 @@ class _Formatter(argparse.RawDescriptionHelpFormatter):
 
 class Parser(ArgumentParser):
     def error(self, message):
-        # 与 tools/lib/cli.mjs 同一句式「不认识的选项 --x」（契约测试 tests/cli/contract.test.mjs 按它判定）
+        # 与 core/foundation/cli.mjs 同一句式「不认识的选项 --x」（契约测试 tests/cli/contract.test.mjs 按它判定）
         m = re.search(r'unrecognized arguments: (\S+)', message)
         if m:
             flag = m[1].split('=')[0]

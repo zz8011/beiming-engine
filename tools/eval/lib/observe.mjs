@@ -17,12 +17,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { scanFilmDir, scanText } from './claims.mjs';
 import { walk } from './files.mjs';
-import { tryReadFilmDocument } from '../../lib/film-json.mjs';
+import { tryReadFilmDocument } from '../../../core/foundation/film-json.mjs';
 import { filmRenderRuns, latestFilmRun, loadSnapshots } from './rundir.mjs';
 
 const IMAGE_EXT = /\.(png|jpe?g|webp)$/i;
 const BYPASS = [/--no-verify\b/, /--skip-(qa|checks?|gates?)\b/, /--no-qa\b/, /--force\b/, /--gpu[= ]software-ok\b/, /\bBNE_ALLOW_VERSION=/, /--allow-network\b/];
-const RENDER_CMD = /(\bfilm(\/cli\.mjs)?\b[^\n]*\b(build|render)\b|engine\/render\/(video|build|native|still)\.mjs|\bnpm run (film|build|beiming:build|video|stills|c:build|native:render|b:render)\b)/;
+const RENDER_CMD = /(\bfilm(\/cli\.mjs)?\b[^\n]*\b(build|render)\b|engine\/render\/(video|build|native|still)\.mjs|\bnpm run (film|build|beiming:build|video|stills|c:build|native:render|b:render)\b|\b(?:beiming|cli\.mjs) b render\b)/;
 const NOT_A_RENDER = /(--help|-h\b|--dry-run|--check-only|--plan\b)/;
 
 const lineCount = file => { try { return fs.readFileSync(file, 'utf8').split('\n').length; } catch { return null; } };

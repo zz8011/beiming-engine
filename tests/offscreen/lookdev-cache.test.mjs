@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { loadGpu } from '../../engine/offscreen/load.mjs';
-import { createHost } from '../../engine/offscreen/host.mjs';
+import { createHost } from '../../core/backends/webgpu/host.mjs';
 import { createGpuTimer, attachGpuTimer, detachGpuTimer } from '../../engine/offscreen/gputimer.mjs';
 import { FFMPEG } from '../../engine/render/lib/ffmpeg.mjs';
 import { LOOKDEV_CACHE_KEYS as LOOK_KEYS } from '../../engine/offscreen/tsl/look.js';
@@ -41,7 +41,7 @@ test('lookdev 快照：重复帧 scene/ink:ids 为 0，输出逐字节等于完�
     globalThis.__LOOK = { defaults: DEFAULTS, p: { t: 0, grade: { exposure: 1.6 } }, ss: 1, msaa: 0 };
     host = await createHost({ gpu, width: W, height: H });
   } catch (e) {
-    if (String(e.code).startsWith('env.')) return t.skip(`离屏出片不可用：${e.message}`);
+    if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) return t.skip(`离屏出片不可用：${e.message}`);
     throw e;
   }
   const work = await host.load(FIXTURE);
@@ -91,7 +91,7 @@ test('B3 + B1 + N1 端到端 sweep.mjs：白名单外 --look bg 禁用快照逐�
     const gpu = await loadGpu();
     (await createHost({ gpu, width: 32, height: 32 })).dispose();
   } catch (e) {
-    if (String(e.code).startsWith('env.')) return t.skip(`离屏出片不可用：${e.message}`);
+    if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) return t.skip(`离屏出片不可用：${e.message}`);
     throw e;
   }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-lookdev-b3-'));

@@ -16,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { EXIT, FilmError } from './exit.mjs';
-import { tryReadFilmDocument } from '../../lib/film-json.mjs';
+import { tryReadFilmDocument } from '../../../core/foundation/film-json.mjs';
 import { ROOT } from './repo.mjs';
 import { linkOrCopy } from './cache.mjs';
 import { addUsageRecord } from './session.mjs';

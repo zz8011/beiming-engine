@@ -19,7 +19,7 @@ import { hashCardContents, validateCard } from '../../cards/index.mjs';
 import { checkInstanceNames, expandOverlays, implFor, orderPairs, parseCardRef, resolveParams, unfitReason } from '../../cards/runtime.mjs';
 import { caps, DRAFT_MAX_SIZE } from './caps.mjs';
 import { validateKit } from './kit.mjs';
-import { findBlender } from '../../kernel/find-blender.mjs';
+import { findBlender as findBlenderInEnv } from '../../../core/backends/blender/find-blender.mjs';
 import { planProbe, planProbes, withProbeCaps } from '../../host/page/scene-probe-plan.mjs';
 import { measureProbe, probeFrames, withProbeMeta } from '../../host/page/measure.js';
 
@@ -65,8 +65,8 @@ const assetsOf = (input) => [
   ...Object.entries(record(own(input, 'assets')) ? input.assets : {}).map(([alias, ref]) => ({ alias, ref, shot: false })),
 ];
 
-/** 找 Blender：环境变量 BEIMING_BLENDER 写了就只认它；实现位于 kernel/find-blender.mjs，保持既有导出兼容。 */
-export { findBlender };
+/** 找 Blender：环境变量 BEIMING_BLENDER 写了就只认它；委托给 core/backends/blender/find-blender.mjs，保持既有导出兼容。 */
+export const findBlender = (env = process.env, options) => findBlenderInEnv(env, options);
 
 /** 声明过的输出：outputs 里出现并且取值不是 false；lightgroup:<名> 看 lightgroup:* 这个键 */
 export const declared = (c, name) => {

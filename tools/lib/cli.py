@@ -1,4 +1,4 @@
-"""北冥仓库 · 命令约定库（Python 版）：与 tools/lib/cli.mjs 同一套退出码、--json 信封与错误类，给 Python 命令用。
+"""北冥仓库 · 命令约定库（Python 版）：与 core/foundation/cli.mjs 同一套退出码、--json 信封与错误类，给 Python 命令用。
 
 用法（脚本里）：
     import pathlib, sys

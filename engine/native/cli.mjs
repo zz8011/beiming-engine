@@ -1,10 +1,10 @@
 // 北冥引擎 · 原生层 · 命令行公共件：B 路线所有 Node 入口（prepare / sequence / bridge / runtime / 渲染入口）共用的
 // 子进程（流式输出 + 超时 + 进程组清理）、清理登记与日志。参数解析、--help、--json 信封、退出码一律用仓库的命令约定库
-// tools/lib/cli.mjs（docs/CLI.md，附录 C1 / C2），这里只做薄封装，不另造一套。
+// core/foundation/cli.mjs（docs/CLI.md，附录 C1 / C2），这里只做薄封装，不另造一套。
 //
-//   EXIT                      退出码（数值与 tools/lib/cli.mjs 的 EXIT 相同，名字短一些）：0 成功 · 1 运行失败 · 2 用法错误
+//   EXIT                      退出码（数值与 core/foundation/cli.mjs 的 EXIT 相同，名字短一些）：0 成功 · 1 运行失败 · 2 用法错误
 //                             · 3 环境或依赖缺失 · 4 契约 / 验收不通过 · 5 资源忙 · 124 超时 · 130 / 143 收到 SIGINT / SIGTERM（已清理）
-//   fail(exit, name, message, hint)   → tools/lib/cli.mjs 的 CliError，错误码 = <前缀>.<name>（usage / env / contract / busy /
+//   fail(exit, name, message, hint)   → core/foundation/cli.mjs 的 CliError，错误码 = <前缀>.<name>（usage / env / contract / busy /
 //                             timeout / failure，前缀决定退出码）；message 说原因，hint 说下一步怎么做
 //   bind(ctx)                 命令的 run(ctx) 第一行调用：日志与警告转给 ctx（--quiet、--json 信封的 warnings 都照约定走），
 //                             并登记清理——收到 SIGINT / SIGTERM 或抛错时整组终止子进程、执行 onCleanup 登记的清理
@@ -17,7 +17,7 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
-import { CliError, EXIT as LIB_EXIT, defineCommand, envelope, isMain, runCli } from '../../tools/lib/cli.mjs';
+import { CliError, EXIT as LIB_EXIT, defineCommand, envelope, isMain, runCli } from '../../core/foundation/cli.mjs';
 
 export { CliError, defineCommand, envelope, isMain, runCli };
 

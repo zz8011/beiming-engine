@@ -1,6 +1,6 @@
 // 双样本 Welch t 检验加 Benjamini–Hochberg 校正：判两组带噪渲染（每边 K 个独立种子）是否收敛到同一期望。
 import { readFileSync } from 'node:fs';
-import { readExr } from './exr/exr.mjs';
+import { readExr } from '../../core/comp/exr.mjs';
 
 function check(condition, reason) {
   if (!condition) throw new Error(`welch: ${reason}`);

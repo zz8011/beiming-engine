@@ -12,7 +12,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { run } from '../env/lib/proc.mjs';
-import { CliError, usageError } from '../lib/cli.mjs';
+import { CliError, usageError } from '../../core/foundation/cli.mjs';
 import { encodePowerShell, psQuote, shQuote } from '../remote/lib/shell.mjs';
 
 const OS_ALIASES = { win32: 'windows', windows: 'windows', linux: 'linux', posix: 'linux', macos: 'macos', darwin: 'macos' };

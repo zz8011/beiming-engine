@@ -1,4 +1,5 @@
-// 北冥新架构守卫：校验 5 层真 DAG 环检与逆向依赖、目录归属、动态绕过封禁、--release-oss 发版边界、求值核纯度、固定 .tmp / process.env 与单文件 600 行 ratchet。
+// 北冥新架构守卫：校验 5 层真 DAG 环检与逆向依赖（决定 D23 放行旧目录静态引用 core/foundation、core/verify、core/backends/webgpu 三个叶子目录）、
+// 目录归属、动态绕过封禁、--release-oss 发版泄露扫描（本机路径、内网地址、闭源仓名）、求值核纯度、固定 .tmp / process.env 与单文件 600 行 ratchet。
 // 单文件行数 ratchet 仅统计 Git 跟踪的源码文件（git ls-files），软链接一律不计；Git 不可用时报错退出，不回退为目录遍历。
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -13,9 +14,9 @@ const managedRoots = [newRoot, ...dagRoots];
 const legacyRoots = ['engine', 'tools', 'routes', 'films', 'site', 'cases'];
 const archives = new Set(['cases/vendor', 'cases/source']);
 const standalonePackages = new Set(['packages/forma']);
-const nonShippingPackages = new Set(['packages/raea']);
+const vendoredRuntimePackages = new Set(['packages/raea']);
 const isStandalonePackage = (file) => [...standalonePackages].some((pkg) => isWithin(file, pkg));
-const isReleaseNonShipping = (file) => [...nonShippingPackages].some((pkg) => isWithin(file, pkg));
+const isVendoredRuntime = (file) => [...vendoredRuntimePackages].some((pkg) => isWithin(file, pkg));
 const researchRoot = 'packages/forma/research';
 const researchSchemaNames = new Set(['manufacturers', 'papers', 'rag_chunks', 'software']);
 const extensions = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx', '.py']);
@@ -71,11 +72,23 @@ const ALLOWED_LEGACY_STATIC_BOUNDARY = new Map([
   ])],
 ]);
 
+// 决定 D23（docs/DECISIONS.md#D23）：允许旧目录（engine/、tools/ 等）静态引用这三个内核目录。
+// 基础工具（core/foundation）、量测（core/verify）、离屏宿主（core/backends/webgpu）
+// 都是不依赖上层的叶子模块，旧目录与内核两边各留一份才是问题；
+// 旧目录仍禁止引用 beiming/** 及 core/ 其余子目录（core/api、core/kernel、core/jobs、core/backends 除 webgpu 外）。
+const ALLOWED_LEGACY_CORE_DIRS = Object.freeze([
+  'core/foundation',
+  'core/verify',
+  'core/backends/webgpu',
+]);
+
 // 仅允许该夜间回归入口使用纯字面量 import(pathToFileURL(path.join(REPO, '<路径>')).href)。
 const STATIC_REPO_PATH_IMPORT_FILES = new Set(['tools/nightly/rebuild.mjs']);
 
 // 过渡期既有插件/运行时加载器白名单（core/*、packages/*、tools/nightly/* 一律零白名单）。
 const DYNAMIC_IMPORT_LEGACY_ALLOWLIST = new Set([
+  'beiming/api/film-module.mjs', // 八动词出片按路径加载作品模块；路径先被限定在该影片自己的目录内
+  'beiming/api/plugin-load.mjs', // 按 $BEIMING_HOME/plugins.json 加载外部插件入口；先核对入口在插件目录内、摘要等于登记的摘要锁
   'beiming/cards/sweep.mjs',
   'beiming/host/page/runtime.js',
   'beiming/kernel/contracts/validate.mjs',
@@ -92,12 +105,6 @@ const FIXED_TMP_DEBT = Object.freeze({});
 
 // 单文件 ≤ 600 行 ratchet：既有超限老文件只减不增，新文件与 core/* / packages/* 严控 ≤ 600 行。
 const LEGACY_FILE_LINE_LIMITS = Object.freeze({
-  'beiming/api/agents.mjs': 1178,
-  'beiming/api/delegate-roles.mjs': 1421,
-  'beiming/api/pipeline.mjs': 1645,
-  'beiming/api/server.mjs': 830,
-  'beiming/api/shutdown.mjs': 755,
-  'beiming/api/work.mjs': 1791,
   'beiming/cards/_raster/atmosphere/height-fog/raster.mjs': 645,
   'beiming/cards/asset/glb-bridge/index.mjs': 1833,
   'beiming/cards/motion/roll-bank/index.mjs': 651,
@@ -271,7 +278,7 @@ function directoryNames(directory) {
 function* sourceFiles(repoRoot, directory) {
   for (const entry of directoryEntries(path.join(repoRoot, directory))) {
     const file = `${directory}/${entry.name}`;
-    if (entry.isDirectory() && !archives.has(file) && !isReleaseNonShipping(file)) yield* sourceFiles(repoRoot, file);
+    if (entry.isDirectory() && !archives.has(file) && !isVendoredRuntime(file)) yield* sourceFiles(repoRoot, file);
     if (entry.isFile() && extensions.has(path.extname(file))) yield file;
   }
 }
@@ -351,7 +358,7 @@ function trackedManagedSourceFiles(repoRoot, options, addProblem) {
   }
   const hasSymlinkParent = createSymlinkParentChecker(repoRoot);
   return trackedRegularPaths(run.stdout).filter((file) => {
-    if (isStandalonePackage(file) || isReleaseNonShipping(file) || !budgetSourceExtensions.has(path.extname(file))) return false;
+    if (isStandalonePackage(file) || isVendoredRuntime(file) || !budgetSourceExtensions.has(path.extname(file))) return false;
     const slash = file.indexOf('/');
     const relative = slash === -1 ? file : file.slice(slash + 1);
     return !isTestFile(relative) && !hasSymlinkParent(file) && isReadableRegularFile(repoRoot, file);
@@ -1191,7 +1198,7 @@ function pythonCandidates(options) {
 // 一次调用解析全部 .py 文件；返回内置模块名、标准库模块名和每个文件的解析结果，解析失败的文件不在结果中。
 function scanPython(repoRoot, files, options) {
   const empty = { builtin: new Set(), stdlib: new Set(), files: new Map() };
-  const targetFiles = files.filter((file) => !isReleaseNonShipping(file));
+  const targetFiles = files.filter((file) => !isVendoredRuntime(file));
   if (!targetFiles.length || options.python === false) return empty;
   const input = JSON.stringify(targetFiles.map((file) => path.join(repoRoot, file)));
   const fieldConfig = JSON.stringify({
@@ -1625,11 +1632,9 @@ function buildOssRules(extraTerms = []) {
   const tildeHome = new RegExp(`~/(?:Desktop|Documents|Downloads|\\.${'ssh'}|\\.${'aws'}|\\.${'claude'})\\b`, 'g');
   const privateIp = /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})\b/g;
   const internalHost = /(?:(?:https?|wss?|ssh|ftp):\/\/|@)[a-z0-9.-]+\.(?:internal|corp|lan|local|ts\.net|tailscale)\b|\b[a-z0-9-]+\.(?:ts\.net|tailscale)\b/gi;
-  const fslText = new RegExp(`\\b${'FSL'}-1\\.1\\b|${'Functional'} ${'Source'} ${'License'}`, 'gi');
-  const raeaBoundary = new RegExp(String.raw`\b${'RAEA'}_BIN\b|routes/${'b-native'}|engine/${'native'}|examples/${'raea'}|\bpackages/${'raea'}(?=$|[/\\'"\x60\s\]}):;?#<>,])`, 'gu');
   const spdxTag = ['SPDX', 'License', 'Identifier'].join('-');
   const closedRepo = new RegExp(`github\\.com/[^/\\s]+/[^/\\s]*-(?:private|closed|internal|enterprise|commercial)\\b|beiming-(?:private|closed|internal|enterprise|commercial|pro)\\b|${spdxTag}:\\s*(?:LicenseRef-Proprietary|UNLICENSED|Proprietary)|${'PROPRIETARY'} AND ${'CONFIDENTIAL'}`, 'gi');
-  return { unixHome, winDrive, tildeHome, privateIp, internalHost, fslText, raeaBoundary, closedRepo, extraTerms };
+  return { unixHome, winDrive, tildeHome, privateIp, internalHost, closedRepo, extraTerms };
 }
 
 const ossExtensions = new Set([...budgetSourceExtensions, '.json', '.toml', '.yaml', '.yml']);
@@ -1637,55 +1642,24 @@ const ossExtensions = new Set([...budgetSourceExtensions, '.json', '.toml', '.ya
 const RELEASE_SKIP_DIRS = new Set(['target', 'out', 'node_modules', '.venv']);
 
 function researchCitation(file, pattern, rules) {
-  if (pattern === rules.fslText && file === `${researchRoot}/rag/build_rag.py`) {
-    return new RegExp(`"license"\\s*:\\s*"${'FSL'}-1\\.1-MIT"`);
-  }
   const name = path.basename(file, '.schema.json');
   if (pattern === rules.internalHost && researchSchemaNames.has(name) && file === `${researchRoot}/schemas/${name}.schema.json`) {
     const host = name === 'software' ? 'forma' : 'beiming-forma-print';
     return new RegExp(`"\\$id"\\s*:\\s*"https://${host}\\.local/schemas/${name}\\.schema\\.json"`);
   }
 }
-function normalizeSnapshotPath(relative) {
-  const normalized = relative.replaceAll('\\', '/').replace(/\/+$/u, '');
-  if (!normalized || normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) return null;
-  return normalized.split('/').some((s) => !s || s === '.' || s === '..' || s.includes('\0')) ? null : normalized;
-}
-
-function hasSafePath(repoRoot, relative) {
-  const normalized = normalizeSnapshotPath(relative);
-  if (!normalized) return false;
-  const segments = normalized.split('/');
-  let current = repoRoot;
-  for (let i = 0; i < segments.length; i += 1) {
-    current = path.join(current, segments[i]);
-    let stat;
-    try { stat = lstatSync(current); } catch { return false; }
-    if (stat.isSymbolicLink()) return false;
-    if (i < segments.length - 1 ? !stat.isDirectory() : (!stat.isDirectory() && !stat.isFile())) return false;
-  }
-  return true;
-}
-
 function trackedReleaseSnapshot(repoRoot, options) {
   const run = gitLsFiles(repoRoot, options);
   if (!run.error && run.status === 0) {
     const files = [];
-    const listRoots = new Set(['', '.', '..', ...managedRoots]);
-    const trackedPaths = new Set();
     const hasSymlinkParent = createSymlinkParentChecker(repoRoot);
     for (const file of trackedRegularPaths(run.stdout)) {
-      trackedPaths.add(file);
-      let slash = file.indexOf('/');
-      if (slash !== -1) listRoots.add(file.slice(0, slash));
-      for (; slash !== -1; slash = file.indexOf('/', slash + 1)) trackedPaths.add(file.slice(0, slash));
       const directory = managedRoots.find((root) => isWithin(file, root)) ?? (file === 'package.json' ? '.' : null);
-      if (!directory || isReleaseNonShipping(file) || !ossExtensions.has(path.extname(file))) continue;
+      if (!directory || isVendoredRuntime(file) || !ossExtensions.has(path.extname(file))) continue;
       if (isTestFile(directory === '.' ? file : file.slice(directory.length + 1)) || hasSymlinkParent(file)) continue;
       if (isReadableRegularFile(repoRoot, file)) files.push({ directory, file });
     }
-    const hasPath = (relative) => { const n = normalizeSnapshotPath(relative); return n !== null && trackedPaths.has(n); };
-    return { files, listRoots, hasPath };
+    return { files };
   }
   if (run.error || existsSync(path.join(repoRoot, '.git'))) return null;
 
@@ -1697,7 +1671,7 @@ function trackedReleaseSnapshot(repoRoot, options) {
       for (const entry of directoryEntries(path.join(repoRoot, current))) {
         const file = `${current}/${entry.name}`;
         if (entry.isDirectory()) {
-          if (!archives.has(file) && !isReleaseNonShipping(file) && !RELEASE_SKIP_DIRS.has(entry.name)) stack.push(file);
+          if (!archives.has(file) && !isVendoredRuntime(file) && !RELEASE_SKIP_DIRS.has(entry.name)) stack.push(file);
         } else if (entry.isFile() && ossExtensions.has(path.extname(file)) && !isTestFile(file.slice(directory.length + 1))) {
           files.push({ directory, file });
         }
@@ -1705,57 +1679,17 @@ function trackedReleaseSnapshot(repoRoot, options) {
     }
   }
   if (isReadableRegularFile(repoRoot, 'package.json')) files.push({ directory: '.', file: 'package.json' });
-  return {
-    files,
-    listRoots: new Set(['', '.', '..', ...managedRoots, ...directoryNames(repoRoot)]),
-    hasPath: (relative) => hasSafePath(repoRoot, relative),
-  };
+  return { files };
 }
 
 function lineNumberAt(text, offset) { return text.slice(0, offset).split('\n').length; }
-
-function literalPatternFor(file) {
-  const ext = path.extname(file);
-  if (ext === '.json') return /"(?:\\[^\r\n]|[^"\\\r\n])*"/gu;
-  if (ext === '.yaml' || ext === '.yml') return /(?:^|(?<=\s))#[^\r\n]*|"(?:\\[^\r\n]|[^"\\\r\n])*"|(?<![\p{L}\p{N}_])'(?:''|[^'\r\n])*'/gum;
-  if (ext === '.py' || ext === '.toml') return /#[^\r\n]*|"(?:\\[^\r\n]|[^"\\\r\n])*"|(?<![\p{L}\p{N}_])'(?:\\[^\r\n]|[^'\\\r\n])*'/gu;
-  if (jsLikeExtensions.has(ext)) return /\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)|(["`])(?:\\[^\r\n]|(?!\1)[^\\\r\n])*\1|(?<![\p{L}\p{N}_])'(?:\\[^\r\n]|[^'\\\r\n])*'/gu;
-  return /\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[^\r\n]|[^"\\\r\n])*"/gu;
-}
-
-function firstRaeaBoundary(content, pattern, snapshot, file) {
-  const literals = content.matchAll(literalPatternFor(file));
-  let literal;
-  for (const match of content.matchAll(pattern)) {
-    if (!nonShippingPackages.has(match[0])) return match;
-    while (!literal || literal.index + literal[0].length <= match.index) {
-      do { literal = literals.next().value; } while (literal && !/^["'`]/.test(literal[0]));
-      if (!literal) return match;
-    }
-    if (literal.index >= match.index) return match;
-    const offset = match.index - literal.index;
-    if (!/(?:^|,)\s*$|[/\\]$/u.test(literal[0].slice(1, offset))) return match;
-    const tail = literal[0].slice(offset + match[0].length, -1);
-    const sibling = /^,([\p{L}\p{N}._+-]+)(?:\/(?!\/)|\\)([\s\S]+)$/u.exec(tail);
-    if (!sibling) return match;
-    const [, nextRoot, rest] = sibling;
-    if (nextRoot === '.' || nextRoot === '..' || !rest.replaceAll('\\', '').trim() || /[\t:;?#<>&|'"`[\]{}]/u.test(rest.split(',', 1)[0])) return match;
-    if (snapshot.listRoots.has(nextRoot)) {
-      const parts = tail.slice(1).replaceAll('\\', '/').split(',');
-      const next = parts.findIndex((part, index) => index > 0 && snapshot.listRoots.has(part.trimStart().split('/', 1)[0]));
-      const second = (next === -1 ? parts : parts.slice(0, next)).join(',');
-      if (second.split('/').includes('..')) return match;
-      if (!snapshot.hasPath(`${match[0]},${second}`) || snapshot.hasPath(second)) return match;
-    }
-  }
-}
 
 function checkReleaseOss(repoRoot, options, addProblem) {
   const rules = buildOssRules(Array.isArray(options?.forbiddenTerms) ? options.forbiddenTerms.filter(Boolean) : []);
   const snapshot = trackedReleaseSnapshot(repoRoot, options);
   if (!snapshot) return addProblem('oss-snapshot', 'beiming/kernel/guard.mjs', '无法通过 git ls-files 列出跟踪文件，OSS 发版快照不会回退为目录遍历');
   snapshot.files.sort((a, b) => a.file.localeCompare(b.file));
-  for (const { directory, file } of snapshot.files) {
+  for (const { file } of snapshot.files) {
     const content = readFileSync(path.join(repoRoot, file), 'utf8');
     const checks = [
       ['oss-closed-source', rules.closedRepo, 'OSS 发版路径检测到闭源仓名或私有专有许可标识'],
@@ -1764,16 +1698,11 @@ function checkReleaseOss(repoRoot, options, addProblem) {
       ['oss-host-path', rules.tildeHome, 'OSS 发版路径检测到个人家目录敏感路径'],
       ['oss-private-ip', rules.privateIp, 'OSS 发版路径检测到私有内网 IP 地址'],
       ['oss-private-ip', rules.internalHost, 'OSS 发版路径检测到内网主机名'],
-      ['oss-fsl-boundary', rules.fslText, 'OSS 发版路径检测到 FSL 许可或源码混入'],
     ];
-    if (isDagRoot(directory)) {
-      checks.push(['oss-fsl-boundary', rules.raeaBoundary, 'core/* / packages/* 发版路径禁止混入上游 FSL 原生运行时或 B 路线边界引用']);
-    }
     for (const [rule, pattern, label] of checks) {
       pattern.lastIndex = 0;
       const citation = researchCitation(file, pattern, rules);
-      const match = pattern === rules.raeaBoundary ? firstRaeaBoundary(content, pattern, snapshot, file)
-        : pattern.exec(citation ? content.replace(citation, (text) => text.replace(/[^\r\n]/g, ' ')) : content);
+      const match = pattern.exec(citation ? content.replace(citation, (text) => text.replace(/[^\r\n]/g, ' ')) : content);
       if (match) addProblem(rule, file, `${label}（第 ${lineNumberAt(content, match.index)} 行）`);
     }
     for (const term of rules.extraTerms) {
@@ -1799,7 +1728,7 @@ export function checkArchitecture(repoRoot, options = {}) {
   }
   const python = scanPython(
     root,
-    files.filter(({ file }) => file.endsWith('.py') && !isReleaseNonShipping(file)).map(({ file }) => file),
+    files.filter(({ file }) => file.endsWith('.py') && !isVendoredRuntime(file)).map(({ file }) => file),
     options ?? {},
   );
   const componentEdges = new Map();
@@ -1851,7 +1780,8 @@ export function checkArchitecture(repoRoot, options = {}) {
       }
       if (!inManaged && target !== undefined && managedRoots.some((managed) => isWithin(target, managed))) {
         const allowedBoundary = ALLOWED_LEGACY_STATIC_BOUNDARY.get(file);
-        if (!allowedBoundary?.has(target)) {
+        const allowedCoreDir = ALLOWED_LEGACY_CORE_DIRS.some((dir) => isWithin(target, dir));
+        if (!allowedBoundary?.has(target) && !allowedCoreDir) {
           addProblem('no-reverse-import', file, `旧目录引用了 ${target}（${specifier}）`);
         }
       }

@@ -21,7 +21,6 @@ import { createWebGpuRenderBackend } from '../backends/webgpu/backend.mjs';
 import { writeFailureRepro } from './repro-helper.mjs';
 import { resolveSandboxPath, wireValue } from './transport.mjs';
 import { runCli } from './cli.mjs';
-import { createMcpServer } from './mcp.mjs';
 import { createCoreHttpServer } from './http-compat.mjs';
 import { createRenderBackendRegistry, validateRenderBackend } from '../kernel/spi.mjs';
 import { createSqliteJobStore } from '../jobs/index.mjs';
@@ -311,7 +310,7 @@ test('P1-2 复用同一 Buffer 实例绝不因 Buffer.prototype.slice() 别名�
   assert.equal(rendered.frames[4].pixels[0], 4 * 31 + 7);
 });
 
-test('P1-3 HTTP POST /v1/render 与 MCP render 接收含合法 FilmIR.audio 的裸 FilmIR 返回 200 ok:true', async (t) => {
+test('P1-3 HTTP POST /v1/render 接收含合法 FilmIR.audio 的裸 FilmIR 返回 200 ok:true', async (t) => {
   const backendRegistry = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
   const rawFilmIr = baseSpec({ audio: { mode: 'none', loudness: -14 } });
 
@@ -328,19 +327,6 @@ test('P1-3 HTTP POST /v1/render 与 MCP render 接收含合法 FilmIR.audio 的�
   });
   assert.equal(pcmRes.status, 200, JSON.stringify(pcmRes.body));
   assert.equal(pcmRes.body.audio.channels, 2);
-
-  // MCP tools/call render 直接传裸 FilmIR（含 audio:{mode:'none', loudness:-14}）同样成功
-  const mcp = createMcpServer({ backendRegistry });
-  const reply = await mcp.handleMessage({
-    jsonrpc: '2.0',
-    id: 1,
-    method: 'tools/call',
-    params: { name: 'render', arguments: rawFilmIr },
-  });
-  assert.equal(reply.result.isError, undefined);
-  const parsed = JSON.parse(reply.result.content[0].text);
-  assert.equal(parsed.ok, true);
-  assert.equal(parsed.audio, null);
 });
 
 test('P1-4 原型 getter 合法 RenderBackend 类实例跑通 preview() 与 render()', async () => {
@@ -693,20 +679,6 @@ test('P3-1 CLI inspect JSON 同时兼容 body.plan 与 body.spec + P3-2 transpor
   const badChecks = await postJson(base, 'inspect', { target: { frames: [] }, checks: ['unknown_check'] });
   assert.equal(badChecks.status, 400);
   assert.equal(badChecks.body.errors[0].code, 'INVALID_ARGUMENT');
-
-  // P3-2: MCP inspect 同样真实透传 checks
-  const mcp = createMcpServer();
-  const mcpReply = await mcp.handleMessage({
-    jsonrpc: '2.0',
-    id: 2,
-    method: 'tools/call',
-    params: { name: 'inspect', arguments: { target: { frames: [] }, plan: wirePlan, checks: ['beats'] } },
-  });
-  const mcpBody = JSON.parse(mcpReply.result.content[0].text);
-  assert.equal(mcpBody.ok, true);
-  assert.deepEqual(mcpBody.checks, ['beats']);
-  assert.ok(mcpBody.beats);
-  assert.equal(mcpBody.specs, undefined);
 });
 
 test('R4 P1-1 gbrpf32le 线性转 sRGB OETF 归一化（含直测与双镜头 MP4 实测亮度差 <= 4/255）', async (t) => {

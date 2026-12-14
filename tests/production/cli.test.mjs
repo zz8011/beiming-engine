@@ -1,4 +1,4 @@
-// node engine/production/film.js 的命令约定（docs/CLI.md；计划附录 C1 退出码、C2 --json 信封；实现用 tools/lib/cli.mjs）：
+// node engine/production/film.js 的命令约定（docs/CLI.md；计划附录 C1 退出码、C2 --json 信封；实现用 core/foundation/cli.mjs）：
 // --help 输出到 stdout、exit 0、不读写作品；未知参数 exit 2；--json 时 stdout 只有一个信封（结果在 data）；写文件原子、不留临时文件。
 import test from 'node:test';
 import assert from 'node:assert/strict';

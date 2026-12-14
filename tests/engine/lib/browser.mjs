@@ -1,5 +1,5 @@
 // tests/engine 的浏览器夹具（不是测试文件，供 *.test.mjs 引用）：只读静态服务器（仓库根 + 内存里的测试页）+ 无头 Chrome。
-// 与 engine/render/page.mjs 同一套 BEIMING_ANGLE / BEIMING_CHROME；没装 playwright-core 或 headless shell（npm run setup）时
+// 与 engine/render/page.mjs 同一套 BEIMING_ANGLE / BEIMING_CHROME；没装 playwright-core 或 headless shell（beiming setup）时
 // open() 返回 { skip: 原因 }，测试自己 t.skip，不算失败。
 //
 //   const B = await open()                       → { skip } 或 { soft, gpu, page(name, html, o), close() }
@@ -10,6 +10,7 @@
 //       errors     页面报错（pageerror：未捕获的异常与未处理的 Promise 拒绝）逐条记下
 //       result(cond = 'RESULT')  等 window[cond] 出现（或页面报错）后返回它的值；页面报错时抛出带报错原文的 Error
 //   HEAD / TAIL                                 测试页的固定头尾（importmap 指向仓库的 three；模块脚本写在两者之间）
+/* global window, document */ // 只在 page.evaluate 传进浏览器的函数里用
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -58,7 +59,7 @@ export async function open() {
     });
   } catch (e) {
     server.close();
-    return { skip: '无头 Chrome 起不来（先 npm run setup）：' + String(e.message).split('\n')[0] };
+    return { skip: '无头 Chrome 起不来（先 beiming setup）：' + String(e.message).split('\n')[0] };
   }
   const probe = await browser.newPage();
   const gpu = await probe.evaluate(() => {

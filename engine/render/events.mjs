@@ -10,13 +10,13 @@
 //   fps = fpsDeclared ?? timelineFps（旧字段，保留兼容）；contract = window.BEIMING_CONTRACT（缺省 1）
 // 默认写进影片目录本身；--out 换目录（tools/film 写进运行目录，不碰作品源码），--no-events 只探测不写事件表。
 // 事件表由页面在加载时算好（engine/core/tempo.js 的 createEvents），这里不调用 render(t)，不渲帧。
-// 参数、--help（无副作用、不启动浏览器）、--json 信封与退出码按命令约定库 tools/lib/cli.mjs（docs/CLI.md）：
+// 参数、--help（无副作用、不启动浏览器）、--json 信封与退出码按命令约定库 core/foundation/cli.mjs（docs/CLI.md）：
 //   0 成功；1 页面报错（脚本 / 文档 404、未捕获异常、等 READY 超时）；2 用法错误或找不到页面；4 页面契约不满足
 //   （没有 render 函数、DUR 不是有限正数、EV 不是数组）。--json 时 data = { probe, written }。
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CliError, defineCommand, isMain, runCli } from '../../tools/lib/cli.mjs';
+import { CliError, defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const repoRel = p => path.relative(REPO, p).split(path.sep).join('/');   // 信封里的路径：仓库相对、正斜杠（docs/CLI.md 第 2 节）
@@ -130,7 +130,7 @@ export const command = defineCommand({
   usage: ['node engine/render/events.mjs <影片目录> [--size 1920x1040] [--fps <n>] [--gpu <策略>] [--query k=v] [--out <目录>] [--probe <probe.json>] [--no-events] [--json]'],
   description: [
     '打开影片页面、等 window.READY，不调用 render(t)、不渲帧。页面约定见 engine/render/page.mjs 开头（附录 C5）。',
-    '出片时由 npm run film -- build 的 probe 步骤调用（写进运行目录，不碰作品源码）；单独用时默认写进影片目录本身。',
+    '出片时由 beiming film build 的 probe 步骤调用（写进运行目录，不碰作品源码）；单独用时默认写进影片目录本身。',
   ],
   positionals: [{ name: 'dir', label: '<影片目录>', describe: '含 index.html 的页面目录（作品目录，或《北冥》样片的仓库根 .）' }],
   options: {
@@ -165,7 +165,7 @@ export const command = defineCommand({
 
     // 页面服务与浏览器由 page.mjs 提供；动态导入，保证 --help 与用法错误不启动任何东西
     const { openFilm, closeServer, isSoftwareRenderer, CONTRACT_VERSION } = await import('./page.mjs');
-    let film = null, info, gpu = null;
+    let film = null, info, gpu;
     const shut = async () => { await film?.close?.().catch(() => {}); await closeServer().catch(() => {}); };
     ctx.onCleanup(shut);
     try {
@@ -178,7 +178,7 @@ export const command = defineCommand({
       gpu = film.gpu;
       info = await film.page.evaluate(() => {
         const tl = window.TIMELINE || null;
-        let texts0 = null;
+        let texts0;
         try { texts0 = typeof window.TEXTS === 'function' ? (window.TEXTS(0) || []).length : null; } catch { texts0 = 'error'; }
         let kin = null, kinErr = null;
         try {
@@ -319,7 +319,7 @@ export const command = defineCommand({
       // 页面错误、缺文件、等 READY 超时、找不到页面：一行原因 + 退出码（page.mjs 的错误自带建议的退出码）
       await shut();
       const code = Number.isInteger(e?.exitCode) ? e.exitCode : 1;
-      throw new CliError(code === 2 ? 'usage.page' : code === 4 ? 'contract.page' : code === 3 ? 'env.page' : 'failure.page', String(e?.message || e).split('\n')[0], { hint: '先单独打开页面看控制台报错（npm run serve 或浏览器开 index.html）', exitCode: code });
+      throw new CliError(code === 2 ? 'usage.page' : code === 4 ? 'contract.page' : code === 3 ? 'env.page' : 'failure.page', String(e?.message || e).split('\n')[0], { hint: '先单独打开页面看控制台报错（浏览器开 index.html）', exitCode: code });
     }
     await shut();
 

@@ -5,16 +5,16 @@
 //     options   { tolerance?, pixelDiffThreshold?, heatmapPath?（别名 heatmapOut，不得指向输入文件）, heatmapGain?, metrics? }；未知选项、容差键或指标名报错
 //               pixelDiffThreshold（0..1 的有限数，越界、null 等一律报错；也可写在 tolerance 里，校验相同）：逐像素取三通道最大差的整数级数除以 255，超过阈值的像素占比记为
 //               fracAboveThreshold 一行，占比超过 tolerance.pixelDiffMaxRatio（默认 0）即不通过
-//   metrics/pixel.mjs（PSNR、SSIM、maxDiff、fracAbove1/2、容差 judge、热图 diffHeatmap）
-//     与 metrics/perceptual.mjs（seamDeltaE、paletteDeltaE、lineCoverage、grainEnergy），并补 Rec.709 亮度分位差（p05/p50/p95）。
+//   core/verify/pixel.mjs（PSNR、SSIM、maxDiff、fracAbove1/2、容差 judge、热图 diffHeatmap）
+//     与 core/verify/perceptual.mjs（seamDeltaE、paletteDeltaE、lineCoverage、grainEnergy），并补 Rec.709 亮度分位差（p05/p50/p95）。
 //   成功返回 { ok: true, size, identical, pass, rows, heatmap?, truncated }；非法参数返回 { ok: false, error: { code, message } }，不抛异常。
 //   预算：返回值 JSON 严格满足 withinBudget(json, 500)。
 
 import { Buffer } from 'node:buffer';
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
-import { compareImages, diffHeatmap, judge } from './metrics/pixel.mjs';
-import { blockColors, deltaE00, grainEnergy, lineCoverage, median, paletteDeltaE, seamDeltaE } from './metrics/perceptual.mjs';
+import { compareImages, diffHeatmap, judge } from '../../core/verify/pixel.mjs';
+import { blockColors, deltaE00, grainEnergy, lineCoverage, median, paletteDeltaE, seamDeltaE } from '../../core/verify/perceptual.mjs';
 import { fail } from './curves.mjs';
 import { withinBudget } from './query.mjs';
 import { decodePng, encodePng, runFfmpeg } from './sheet.mjs';

@@ -177,7 +177,7 @@ test('V18-5 大片无噪背景加局部带噪前景：确定性单元单列，�
 });
 
 test('V18-6 EXR 字节、路径与帧对象三种输入结果一致；尾块按实际像素数平均', async () => {
-  const { writeExr } = await import('./exr/exr.mjs');
+  const { writeExr } = await import('../../core/comp/exr.mjs');
   const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
@@ -429,7 +429,7 @@ test('V18-15 G_REV-R4 原始样本严格为有限 number（拒 null/字符串/�
 });
 
 test('V18-16 G_REV-R5 杀灭 M33（EXR 选中通道含 Infinity 在统计前抛 RangeError）且防跨阶段 getter 篡改已复制种子组', async () => {
-  const { writeExr } = await import('./exr/exr.mjs');
+  const { writeExr } = await import('../../core/comp/exr.mjs');
   const okExr = writeExr({
     width: 2, height: 1, compression: 2,
     channels: { R: new Float32Array([0.2, 0.4]), 'depth.Z': new Float32Array([5, 6]) },

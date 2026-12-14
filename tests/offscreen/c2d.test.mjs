@@ -20,7 +20,7 @@ function rangeCovers(unicodeRange, codepoint) {
 
 test('registerCanvasFonts：按需加载 C 路线分片毛笔字体（routes/c-style/fonts/fonts.json），坏路径显式抛错', async t => {
   try { await (await import('../../engine/offscreen/canvas.mjs')).loadCanvas(); }
-  catch (e) { if (String(e.code).startsWith('env.')) return t.skip(`离屏 Canvas 不可用：${e.message}`); throw e; }
+  catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) return t.skip(`离屏 Canvas 不可用：${e.message}`); throw e; }
 
   const res = await registerCanvasFonts([
     { family: 'BM Brush Offscreen Test', manifest: 'routes/c-style/fonts/fonts.json' },
@@ -38,10 +38,10 @@ test('createCanvasFilm：C 路线水墨层（canvasFor + multiply）+ 毛笔题�
   let gpu, createHost;
   try {
     gpu = await (await import('../../engine/offscreen/load.mjs')).loadGpu();
-    ({ createHost } = await import('../../engine/offscreen/host.mjs'));
+    ({ createHost } = await import('../../core/backends/webgpu/host.mjs'));
     (await createHost({ gpu, width: 64, height: 64 })).dispose();
     await (await import('../../engine/offscreen/canvas.mjs')).loadCanvas();
-  } catch (e) { if (String(e.code).startsWith('env.')) return t.skip(`离屏环境不可用：${e.message}`); throw e; }
+  } catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) return t.skip(`离屏环境不可用：${e.message}`); throw e; }
 
   const W = 320, H = 180;
   const buildWork = async withPost => {
@@ -106,7 +106,7 @@ test('createCanvasFilm：C 路线水墨层（canvasFor + multiply）+ 毛笔题�
 
 test('createCanvasFilm：每帧隔离 draw 的 2D 状态变更（漏 restore、裁剪与抛错不污染下一帧）', async t => {
   try { await (await import('../../engine/offscreen/canvas.mjs')).loadCanvas(); }
-  catch (e) { if (String(e.code).startsWith('env.')) return t.skip(`离屏 Canvas 不可用：${e.message}`); throw e; }
+  catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) return t.skip(`离屏 Canvas 不可用：${e.message}`); throw e; }
 
   const makeMockEnv = () => {
     const THREE = {

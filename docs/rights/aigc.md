@@ -57,7 +57,7 @@ node tools/compliance/aigc.mjs label --id beiming-10s --run 20261110-160000-abc1
 node tools/compliance/aigc.mjs check films/<名>/out/<run-id>/web.mp4     # 用 ffprobe 读回核对；缺失或不合规退出码 4
 ```
 
-编码器（`engine/render/`、`engine/native/`、`tools/film/`）直接调用 `tools/compliance/lib/aigc.mjs` 的 `ffmpegMetadataArgs()`，把返回的参数数组拼进 ffmpeg 命令（按数组传参，不经过 shell，Windows 与 macOS 一样）。机器 QA 门（`tools/qa/checks/delivery.mjs` 的 `delivery.aigc-label`，见 [QA-GATE.md](../quality/QA-GATE.md)）复用同一个 `parseImplicitLabel()` 判定：film.json 里 `aigc.contains` 为 true 的作品，成片没有合规的隐式标识就不通过（退出码 4）。
+编码器（`engine/render/`、`engine/native/`、`tools/film/`）直接调用 `core/foundation/aigc.mjs` 的 `ffmpegMetadataArgs()`，把返回的参数数组拼进 ffmpeg 命令（按数组传参，不经过 shell，Windows 与 macOS 一样）。机器 QA 门（`tools/qa/checks/delivery.mjs` 的 `delivery.aigc-label`，见 [QA-GATE.md](../quality/QA-GATE.md)）复用同一个 `parseImplicitLabel()` 判定：film.json 里 `aigc.contains` 为 true 的作品，成片没有合规的隐式标识就不通过（退出码 4）。
 
 ## 来源链与 C2PA
 
@@ -72,7 +72,7 @@ node tools/compliance/aigc.mjs check films/<名>/out/<run-id>/web.mp4     # 用 
      ```
 
      不知道的字段写「待补」，不要编。
-- **绘制贴图命令出的贴图**（`npm run paint`）：贴图旁边的 `provenance.json` 就是它的来源记录——写着是不是 AI 生成（`aigc.contains`）、隐式标识的文字，以及每个视角的「来源」（工具、工作流里的模型、日期、提示词、参考图、原图 sha256，格式同上面的底板清单）。贴图用进作品时把这份文件一起保存；`aigc.contains` 为 `true` 的，作品照本页加显式与隐式标识。
+- **绘制贴图命令出的贴图**（`beiming paint`）：贴图旁边的 `provenance.json` 就是它的来源记录——写着是不是 AI 生成（`aigc.contains`）、隐式标识的文字，以及每个视角的「来源」（工具、工作流里的模型、日期、提示词、参考图、原图 sha256，格式同上面的底板清单）。贴图用进作品时把这份文件一起保存；`aigc.contains` 为 `true` 的，作品照本页加显式与隐式标识。
 - 查看现状：`node tools/compliance/aigc.mjs plates`（逐张列出有没有 C2PA、有没有来源记录）。
 
 ## film.json 怎么写

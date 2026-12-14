@@ -21,12 +21,12 @@ const tmp = () => mkdtempSync(join(tmpdir(), 'beiming-offscreen-farm-'));
 
 // 真出片要可选依赖与 GPU，缺了跳过（与 cli.test.mjs 同一口径）
 const probeGpu = spawnSync(process.execPath, ['--input-type=module', '-e',
-  "try { const { loadGpu } = await import('./engine/offscreen/load.mjs'); const { createHost } = await import('./engine/offscreen/host.mjs'); (await createHost({ gpu: await loadGpu(), width: 64, height: 64 })).dispose(); } catch(e) { console.error(e.message); process.exitCode=e.code?.startsWith('env.')?3:1; }"],
+  "try { const { loadGpu } = await import('./engine/offscreen/load.mjs'); const { createHost } = await import('./core/backends/webgpu/host.mjs'); (await createHost({ gpu: await loadGpu(), width: 64, height: 64 })).dispose(); } catch(e) { console.error(e.message); process.exitCode=(e.code?.startsWith('env.')||e.code?.startsWith('ENV_'))?3:1; }"],
 { cwd: ROOT, encoding: 'utf8', timeout: 60000 });
 assert.ok(probeGpu.status === 0 || probeGpu.status === 3, `GPU 探测出现非环境错误：${probeGpu.stderr}`);
 const noGpu = probeGpu.status === 3 && `离屏出片不可用：${probeGpu.stderr.trim()}`;
 const ffmpegOk = spawnSync(FFMPEG(), ['-version'], { stdio: 'ignore' }).status === 0;
-const noEncode = noGpu || (!ffmpegOk && '没有 FFmpeg（npm run setup；CI 的 windows-paths 任务不装）');
+const noEncode = noGpu || (!ffmpegOk && '没有 FFmpeg（beiming setup；CI 的 windows-paths 任务不装）');
 
 // ── planShards：切片规划（纯函数） ──
 
@@ -355,6 +355,7 @@ test('--json 信封不泄漏本机绝对路径：outputs[0].path 为仓库相对
   mkdirSync(join(sb, 'lab'), { recursive: true });
   copyFileSync(join(ROOT, 'tools/offscreen/farm.mjs'), join(sb, 'tools/offscreen/farm.mjs'));
   cpSync(join(ROOT, 'tools/lib'), join(sb, 'tools/lib'), { recursive: true });
+  cpSync(join(ROOT, 'core/foundation'), join(sb, 'core/foundation'), { recursive: true });
   copyFileSync(join(ROOT, 'package.json'), join(sb, 'package.json'));
   writeFileSync(join(sb, 'lab/demo.mjs'), 'export function build() { return { render() {} }; }\n');
 
@@ -362,7 +363,7 @@ test('--json 信封不泄漏本机绝对路径：outputs[0].path 为仓库相对
   const realEncodeUrl = pathToFileURL(join(ROOT, 'engine/offscreen/encode.mjs')).href;
   const realChunksUrl = pathToFileURL(join(ROOT, 'engine/render/lib/chunks.mjs')).href;
   const realFfmpegUrl = pathToFileURL(join(ROOT, 'engine/render/lib/ffmpeg.mjs')).href;
-  const realCliLibUrl = pathToFileURL(join(ROOT, 'tools/lib/cli.mjs')).href;
+  const realCliLibUrl = pathToFileURL(join(ROOT, 'core/foundation/cli.mjs')).href;
 
   writeFileSync(join(sb, 'engine/offscreen/encode.mjs'), `export * from ${JSON.stringify(realEncodeUrl)};\n`);
   writeFileSync(join(sb, 'engine/render/lib/chunks.mjs'), `export * from ${JSON.stringify(realChunksUrl)};\n`);

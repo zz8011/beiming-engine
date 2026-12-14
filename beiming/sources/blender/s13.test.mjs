@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
-import { bakeAssembly, loadBakedAssembly } from './bake.mjs';
+import { bakeAssembly, loadBakedAssembly } from '../../../core/backends/blender/bake.mjs';
 import { findBlender } from './host.mjs';
 
 // Closed, outward-facing triangles of a cuboid in world Y-up coordinates.

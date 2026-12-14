@@ -1,4 +1,4 @@
-// core.scripts：package.json 有 new 与 check:repo；每个脚本用 node / python / sh 直接调用的文件都存在，
+// core.scripts：package.json 有 cli（统一入口 beiming）与 check:repo；每个脚本用 node / python / sh 直接调用的文件都存在，
 // 用 npm run 串起来的别的脚本也都在。脚本名、指向与实现方的总表见 docs/CLI.md（附录 C3）。
 //   - 按 && || ; 切成几段，逐段跟踪 `cd <目录>`（后面的相对路径从那里算，如 test:routes 的 cd tests && node --test ../tools/x）；
 //   - node --test 的每个参数都是测试文件或 glob（如 "engine/**/*.test.mjs"），glob 要至少匹配一个文件；
@@ -53,12 +53,12 @@ export function scriptTargets(cmd) {
 
 export default {
   id: 'core.scripts',
-  title: 'package.json 的脚本都指向存在的文件与脚本，new 与 check:repo 在',
+  title: 'package.json 的脚本都指向存在的文件与脚本，cli 与 check:repo 在',
   run(ctx) {
     if (!ctx.pkg) return [{ level: 'error', file: 'package.json', message: 'package.json 读不出来' }];
     const scripts = ctx.pkg.scripts ?? {};
     const out = [];
-    for (const s of ['new', 'check:repo']) if (!scripts[s]) out.push({ level: 'error', file: 'package.json', message: `scripts 缺少 "${s}"`, hint: '请集成者按 docs/CLI.md 的命令表登记' });
+    for (const s of ['cli', 'check:repo']) if (!scripts[s]) out.push({ level: 'error', file: 'package.json', message: `scripts 缺少 "${s}"`, hint: '请集成者按 docs/CLI.md 的命令表登记' });
     const all = ctx.memo('scripts:all-files', () => ctx.walk('.'));
     for (const [name, cmd] of Object.entries(scripts)) {
       const { files, runs } = scriptTargets(cmd);

@@ -14,7 +14,9 @@
 | 2 | CI 分流单测 | `node --test tests/ci/ci-plan.test.mjs tests/ci/shards.test.mjs` | `pass / fail / skipped`，fail 与 skipped 必须是 0 |
 | 3 | 合规扫描 | `node tools/compliance/scan.mjs --staged`，暂存区与待推送提交各扫一遍 | 末行结论，阻断 0、提示 0 |
 | 4 | 静态检查 | 对待检的 `.mjs` 跑 `eslint`（没有待检 `.mjs` 时不跑；有待检 `.mjs` 却找不到 `eslint` 时判失败，不静默放行） | 退出码 0 |
-| 5 | 轨道策略 | `validateTrackPolicy()` | 0 条错误；策略文件合法、四项硬证据（`allowed_kinds`）互不重复，且 `.orca/bot-tools.json` 不存在 |
+| 5 | 版本与插件清单 | `node tools/sync-agent-versions.mjs --check` | 退出码 0：四家插件清单与技能的版本等于 `package.json`，清单里的 MCP 连接只有 `beiming mcp connect`；版本漂移用 `--write` 同步 |
+| 6 | 发行包清单 | `node tools/pack-files.mjs --check` | 退出码 0：`package.json` 的 `files` 等于「随处可用」命令的引用闭包加 `tools/pack-files.extra.json` 的名单；不一致时跑 `node tools/pack-files.mjs` 更新后一起提交 |
+| 7 | 轨道策略 | `validateTrackPolicy()` | 0 条错误；策略文件合法、四项硬证据（`allowed_kinds`）互不重复，且 `.orca/bot-tools.json` 不存在 |
 
 **待检文件**是暂存区（`git diff --cached --name-only -z --diff-filter=ACMR`）与待推送提交（`git diff --name-only -z --diff-filter=ACMR <基点>...HEAD`）的去重并集，按 `\0` 分隔，中文与空格文件名不受影响。基点自动取上游 `@{u}`，没有上游时取 `origin/main`，都没有时只看暂存区。所以提交之后、推送之前（暂存区已空）合规扫描与 eslint 查的是将要推送的那批文件，不会空检 0 个文件。对待推送提交，硬包在系统临时目录里造一个一次性的 git 目录（`HEAD` 指向基点、索引读入当前 `HEAD` 的树、对象库借用本仓库），让 `--staged` 正好扫到 `<基点>...HEAD` 的内容；不碰工作区与真正的暂存区，跑完即删。
 

@@ -199,7 +199,7 @@ test('Shell：写入受保护区域的各种写法都拒绝', () => {
 
 test('Shell：作品目录、out/、临时目录的写入与只读命令放行', () => {
   for (const cmd of ['mkdir -p films/demo && echo x > films/demo/notes.md', 'rm -rf films/demo/out', 'rm -rf out/casebook/style-02',
-    'node engine/render/still.mjs films/demo --out films/demo/out/s.png', 'npm run new -- c demo --title 演示',
+    'node engine/render/still.mjs films/demo --out films/demo/out/s.png', 'beiming new c demo --title 演示',
     'cp cases/vendor/lemo-opuscar/styles/x/demo/pal.js films/demo/pal.js', 'cat cases/vendor/lemo-opuscar/styles/x/STYLE.md',
     'rg window.render cases/vendor', 'grep -rn READY cases/source | head', 'find cases/vendor -name STYLE.md',
     'find . -name "*.js" -exec grep -l READY {} +', 'python3 tools/casebook.py restore style-02 --out out/casebook',
@@ -255,7 +255,7 @@ test('家目录风格库：读、写、执行都拒绝，库里的 .venv 也没�
     expectDeny(bash(cmd), 'home-style-library', cmd);
   }
   assert.equal(RULES['home-style-runtime'], undefined, '解释器例外的规则已删');
-  assert.match(RULES['home-style-library'].next, /npm run setup/, '下一步要指向仓库自己的环境');
+  assert.match(RULES['home-style-library'].next, /beiming setup/, '下一步要指向仓库自己的环境');
   // 用户在启动前设好的解释器经环境变量传进来：命令里不出现家目录路径，放行
   for (const cmd of ['"$BEIMING_PYTHON" tools/casebook.py check', 'node tools/env/py.mjs tools/casebook.py check', 'npm run setup', 'BEIMING_PYTHON="$BEIMING_PYTHON" npm test']) {
     expectAllow(bash(cmd), cmd);

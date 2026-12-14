@@ -20,7 +20,7 @@
 // 运行目录：普通作品 films/<名>/out/<run-id>/；镜像作品用 film.json 的 mirror.outDir（如 out/beiming/<run-id>/）。
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { FilmError, loadFilm } from './film.js';
+import { FilmError, loadFilm } from './film-core.js';
 import { REPO_ROOT, readJsonFile } from './io.js';
 import { validateRenderResult } from './project.js';
 import { GATES, HUMAN_DECISIONS, buildReview, gateVerdict, readReviews, recordTime, validateReview, writeReview } from './review.js';
@@ -229,10 +229,10 @@ export function filmStatus(target, { loaded = null, deliveryMode = 'automatic' }
 
   const cmd = `node engine/production/film.js review ${L.filmDir === resolve(L.filmDir) ? '<作品>' : L.filmDir}`;
   // 卡住状态往上走的那一步（至多一步）；⛔1 结构确认只记录不阻断，单列为建议，不能当成交付或终渲的前置
-  const nextRequired = deliveryMode !== 'review' && !rendered ? '终渲：npm run film -- build <作品> --final（默认 automatic；机器 QA 照常执行）'
+  const nextRequired = deliveryMode !== 'review' && !rendered ? '终渲：beiming film build <作品> --final（默认 automatic；机器 QA 照常执行）'
     : deliveryMode === 'review' && !lookOk ? `⛔2 风格：出风格帧 / 色彩脚本条给用户看，记录认可：${cmd} --gate look --decision approve --file <风格帧> --quote "<原话>" --source-ref "<出处>"`
     : deliveryMode === 'review' && !animaticOk ? `⛔3 动态预演：按正片时间轴出半分辨率预演给用户看，记录认可：${cmd} --gate animatic --decision approve --file <预演片> --quote "<原话>" --source-ref "<出处>"`
-      : !rendered ? '终渲：npm run film -- render <作品> --final（工具接入前用 engine/render）；run.json 写 kind: "final"、status: "rendered"'
+      : !rendered ? '终渲：beiming film render <作品> --final（工具接入前用 engine/render）；run.json 写 kind: "final"、status: "rendered"'
         : !qaPassed ? '机器 QA：对这次成片跑 tools/qa，报告写到 <run-id>/qa/report.json'
           : !accepted ? `⛔4 成片：把这次的成片给用户全速带声看完，记录认可：${cmd} --gate final --decision approve --file <成片> --quote "<原话>" --source-ref "<出处>"`
             : null;

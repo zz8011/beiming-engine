@@ -383,6 +383,12 @@ test('Surface 1 & 3 interactive invariants: bbox2d SVG, A/B wipe, 6-view turntab
     ctl.stats.lastProbe = { ok: true, status: 200, seq: 9, rev: 1, shotId: 's01', frame: 24, data: { frameUrl: '/stale.webp' } };
     mountProbeSurface(dom.probe, ctl);
     assert.equal(dom.probe.querySelectorAll('.wb-probe-img').length, 0, 'frame 不匹配的 lastProbe 不得渲染');
+    // 试渲被服务端拒绝（如渲染未接通的 503）时，页面显示报错原文，不是只留空白
+    assert.equal(dom.probe.querySelectorAll('.wb-probe-error').length, 0);
+    ctl.stats.lastProbe = { ok: false, status: 503, seq: 10, rev: 1, shotId: 's01', frame: 36, data: { ok: false, error: { code: 'ENV_BACKEND_MISSING', message: '试渲没有可用的实现' } } };
+    mountProbeSurface(dom.probe, ctl);
+    assert.equal(dom.probe.querySelectorAll('.wb-probe-error')[0]?.textContent, 'probe 503 ENV_BACKEND_MISSING: 试渲没有可用的实现');
+    assert.equal(dom.probe.querySelectorAll('.wb-probe-img').length, 0);
     failProbe = true;
     dom.probe.querySelectorAll('.wb-crosshair')[0].dispatch('click', { clientX: 200, clientY: 100 });
     await new Promise((r) => setTimeout(r, 25));

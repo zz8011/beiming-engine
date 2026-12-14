@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
+import { atomicWriteJson } from '../foundation/index.mjs';
 import { CoreError, plainRecord } from '../kernel/errors.mjs';
 import { attachEnvelope, invalid, notFound, trimRefusalKeep } from './errors-helper.mjs';
 
@@ -14,6 +15,21 @@ export const MIME_BY_EXT = Object.freeze({
   '.webp': 'image/webp', '.jpg': 'image/jpeg', '.mp4': 'video/mp4', '.wav': 'audio/wav',
   '.exr': 'application/octet-stream',
 });
+
+/** 八动词的影片文档 → FilmIR：空的 cards 去掉；带内容的卡片目前没有后端执行，明确拒绝，不出一张和文档对不上的图。 */
+export function toFilmIr(doc) {
+  if (!plainRecord(doc) || !Array.isArray(doc.shots)) return doc;
+  return {
+    ...doc,
+    shots: doc.shots.map((shot, i) => {
+      if (!plainRecord(shot) || !Object.hasOwn(shot, 'cards')) return shot;
+      const { cards, ...rest } = shot;
+      if (Array.isArray(cards) && cards.length === 0) return rest;
+      const message = `镜头 ${shot.id ?? i} 带了卡片，目前的后端只按 module 出帧、不执行卡片：把画面写进作品模块，并清空这个镜头的 cards`;
+      throw attachEnvelope(new CoreError({ code: 'CAPABILITY_UNSUPPORTED', path: `/shots/${i}/cards`, received: Array.isArray(cards) ? cards.map((c) => c?.use ?? null) : cards, expected: message, message }));
+    }),
+  };
+}
 
 export const normPath = (p) => String(p ?? '').trim().replace(/\\/g, '/').replace(/\/+/g, '/').replace(/^\/+|\/+$/g, '');
 export const pathsOverlap = (a, b) => {
@@ -190,4 +206,47 @@ export async function serveJailedFile(res, rootDir, relSegments) {
     'cache-control': 'no-cache',
   });
   res.end(body);
+}
+
+const JOB_FILE = /^j_[0-9a-f]{8}$/; // 作业号直接进路径，先卡死格式
+const jobsDir = (dataDir) => path.join(dataDir, 'jobs');
+const ifMissing = (fallback) => (err) => { if (err?.code === 'ENOENT') return fallback; throw err; };
+
+const saveQueues = new Map(); // 文件路径 → 这份作业排在最后的那次落盘
+
+/**
+ * 作业记录落盘（一份作业一个 JSON），守护进程重启后还查得到。没给数据目录时只留在内存里。
+ * 同一份作业的落盘按发起顺序一个个写，内容在发起时定格：先发的“在跑”晚到，也盖不掉后发的“已取消”。
+ */
+export function saveJob(dataDir, job) {
+  if (!dataDir || !job) return Promise.resolve();
+  const file = path.join(jobsDir(dataDir), `${job.id}.json`);
+  const snapshot = structuredClone(job);
+  const write = (saveQueues.get(file) ?? Promise.resolve()).catch(() => {}).then(() => atomicWriteJson(file, snapshot, { mkdir: true }));
+  saveQueues.set(file, write);
+  return write.finally(() => { if (saveQueues.get(file) === write) saveQueues.delete(file); });
+}
+
+/** 读回一份落盘的作业。落盘时还在跑的，读回来时已经没有进程在跑它，如实标成失败。 */
+export async function loadJob(dataDir, jobId) {
+  if (!dataDir || !JOB_FILE.test(String(jobId))) return null;
+  const text = await fs.readFile(path.join(jobsDir(dataDir), `${jobId}.json`), 'utf8').catch(ifMissing(null));
+  if (text === null) return null;
+  let job;
+  try { job = JSON.parse(text); } catch { return null; } // 一份坏文件只当它不存在，不拖垮别的作业和影片指标
+  if (job?.id !== jobId) return null;
+  return job.status === 'running' ? { ...job, status: 'failed', error: '守护进程重启时这个作业还没跑完，已中断，请重新发起' } : job;
+}
+
+/**
+ * 这部片最近一次成功的某类作业；没有就是 null。
+ * shortcut: 每次把 jobs/ 下的文件全读一遍，作业上千时改成按影片建索引。
+ */
+export async function latestSucceededJob(dataDir, memoryJobs, filmId, action) {
+  const names = dataDir ? await fs.readdir(jobsDir(dataDir)).catch(ifMissing([])) : [];
+  const onDisk = (await Promise.all(names.filter((n) => n.endsWith('.json')).map((n) => loadJob(dataDir, n.slice(0, -5))))).filter(Boolean);
+  // 同一份作业内存里的更新：刚成功、落盘还没写完时以内存为准。
+  const all = [...new Map([...onDisk, ...memoryJobs.values()].map((job) => [job.id, job])).values()];
+  return all.filter((j) => j.filmId === filmId && j.action === action && j.status === 'succeeded')
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).at(-1) ?? null;
 }

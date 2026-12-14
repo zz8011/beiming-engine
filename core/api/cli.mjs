@@ -1,4 +1,4 @@
-// 北冥引擎 · 5 动词 CLI 与 MCP 子命令（mcp / mcp v4 / mcp connect）；stdout 只承载结果或 JSON 错误信封。
+// 北冥引擎 · 5 动词 CLI 与八动词 MCP 连接（mcp connect）；stdout 只承载结果或 JSON 错误信封。
 // SPDX-License-Identifier: MIT
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -8,8 +8,12 @@ import { compile, preview, render, inspect, diff } from './verbs.mjs';
 import { CoreError, formatErrorEnvelope } from '../kernel/errors.mjs';
 import { assertPlainObject, exitCodeFor, invalid, newRunId, notFound, wrapCoreError } from './errors-helper.mjs';
 import { wireValue } from './transport.mjs';
+import { toFilmIr } from './server-helpers.mjs';
 
-const HELP = 'beiming <compile|preview|render|inspect|diff|mcp>\n  mcp [connect|v4]  --data-dir <dir>  --input <file|->  --json  --frames <n>  --scale <n>  --out <file>  --help';
+const FLAGS = '--data-dir <dir>  --input <file|->  --json  --frames <n>  --scale <n>  --out <file>  --help';
+const HELP = `node core/api/cli.mjs <compile|preview|render|inspect|diff|mcp>\n  mcp connect  ${FLAGS}`;
+// 直接跑这个文件时不起 MCP：这里没有渲染实现，起了会占住本机常驻进程，之后带渲染的入口连上的就是不能出片的那个。
+const HELP_DIRECT = `node core/api/cli.mjs <compile|preview|render|inspect|diff>\n  ${FLAGS}\n  MCP 不从这里起：用 beiming mcp connect（带渲染实现）`;
 const verbs = { compile, preview, render, inspect, diff };
 const BOOL_FLAGS = new Set(['json', 'help']);
 const VALUE_FLAGS = new Set(['input', 'frames', 'scale', 'out', 'data-dir']);
@@ -121,7 +125,7 @@ async function invoke(verb, args, input, io = {}) {
   };
   if (verb === 'diff') return diff(body.runA ?? body.a, body.runB ?? body.b);
   if (verb === 'inspect') return inspectJsonBody(body, ioOpts);
-  return verbs[verb](body.spec ?? body.plan ?? body, opts);
+  return verbs[verb](toFilmIr(body.spec ?? body.plan ?? body), opts); // 和八动词收同一份文档：空的 cards 放行，带内容的同样拒绝
 }
 
 export async function runCli(argv, io = {}) {
@@ -134,29 +138,21 @@ export async function runCli(argv, io = {}) {
     args = options(argv);
     const verb = args._[0];
     if (args.help) {
-      output.write(args.json ? `${JSON.stringify({ ok: true, help: HELP, verbs: [...Object.keys(verbs), 'mcp'] })}\n` : `${HELP}\n`);
+      const help = io.direct ? HELP_DIRECT : HELP;
+      output.write(args.json ? `${JSON.stringify({ ok: true, help, verbs: [...Object.keys(verbs), ...(io.direct ? [] : ['mcp'])] })}\n` : `${help}\n`);
       return 0;
     }
     if (!verb) {
-      if (args.json) throw invalid('缺少子命令（compile|preview|render|inspect|diff|mcp）', '/verb', null);
-      output.write(`${HELP}\n`);
+      if (args.json) throw invalid(`缺少子命令（compile|preview|render|inspect|diff${io.direct ? '' : '|mcp'}）`, '/verb', null);
+      output.write(`${io.direct ? HELP_DIRECT : HELP}\n`);
       return 2;
     }
     if (verb === 'mcp') {
-      const sub = args._[1];
-      // v4 入口按需加载：5 动词与旧版 mcp 的启动导入图不变。
-      if (sub === 'connect') {
-        const { runMcpConnect } = await import('./mcp-connect.mjs');
-        await runMcpConnect({ input, output, dataDir: args['data-dir'] ?? io.dataDir, ...io.mcpConnect });
-        return 0;
-      }
-      if (sub === 'v4') {
-        const { createV4McpServer, runStdioMcp } = await import('./mcp.mjs');
-        await runStdioMcp({ input, output, server: createV4McpServer({ dataDir: args['data-dir'] ?? io.dataDir, ...io.mcp }) });
-        return 0;
-      }
-      const { runStdioMcp } = await import('./mcp.mjs');
-      await runStdioMcp({ input, output, ...(io.backendRegistry ? { backendRegistry: io.backendRegistry } : {}), ...io.mcp });
+      if (io.direct) throw invalid('beiming mcp connect（直接跑内核命令行没有渲染实现，不起 MCP）', '/verb/mcp', 'mcp');
+      // MCP 只有一种连法：mcp connect（按需加载，5 动词的启动导入图不变）。
+      if (args._[1] !== 'connect') throw invalid('mcp connect', '/verb/mcp', args._[1] ?? null);
+      const { runMcpConnect } = await import('./mcp-connect.mjs');
+      await runMcpConnect({ input, output, dataDir: args['data-dir'] ?? io.dataDir, ...io.mcpConnect });
       return 0;
     }
     if (!Object.hasOwn(verbs, verb)) {
@@ -175,4 +171,4 @@ export async function runCli(argv, io = {}) {
   }
 }
 
-if (isMain()) process.exitCode = await runCli(process.argv.slice(2));
+if (isMain()) process.exitCode = await runCli(process.argv.slice(2), { direct: true });

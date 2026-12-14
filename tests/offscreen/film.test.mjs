@@ -9,11 +9,11 @@ const FIXTURE = fileURLToPath(new URL('./fixtures/film-work.mjs', import.meta.ur
 test('切镜、局部帧号、显示层合成、TEXTS 规范化', { timeout: 120000 }, async t => {
   let gpu, createHost;
   try {
-    ({ createHost } = await import('../../engine/offscreen/host.mjs'));
+    ({ createHost } = await import('../../core/backends/webgpu/host.mjs'));
     gpu = await (await import('../../engine/offscreen/load.mjs')).loadGpu();
     await (await import('../../engine/offscreen/canvas.mjs')).loadCanvas();
     (await createHost({ gpu, width: 64, height: 64 })).dispose();
-  } catch (e) { if (String(e.code).startsWith('env.')) return t.skip(`离屏出片不可用：${e.message}`); throw e; }
+  } catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) return t.skip(`离屏出片不可用：${e.message}`); throw e; }
   const W = 64, H = 36, host = await createHost({ gpu, width: W, height: H, fps: 24 });
   try {
     const work = await host.load(FIXTURE);
@@ -34,11 +34,11 @@ test('切镜、局部帧号、显示层合成、TEXTS 规范化', { timeout: 120
 test('空显示层跳过全幅读取与上传，唯一 1 像素绘制帧不漏画，连续空帧不再清画布', { timeout: 120000 }, async t => {
   let gpu, createHost;
   try {
-    ({ createHost } = await import('../../engine/offscreen/host.mjs'));
+    ({ createHost } = await import('../../core/backends/webgpu/host.mjs'));
     gpu = await (await import('../../engine/offscreen/load.mjs')).loadGpu();
     await (await import('../../engine/offscreen/canvas.mjs')).loadCanvas();
     (await createHost({ gpu, width: 64, height: 64 })).dispose();
-  } catch (e) { if (String(e.code).startsWith('env.')) return t.skip(`离屏出片不可用：${e.message}`); throw e; }
+  } catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) return t.skip(`离屏出片不可用：${e.message}`); throw e; }
   const W = 64, H = 36, host = await createHost({ gpu, width: W, height: H, fps: 24 });
   try {
     const fixture = fileURLToPath(new URL('./fixtures/film-overlay-empty.mjs', import.meta.url));
@@ -58,11 +58,11 @@ test('空显示层跳过全幅读取与上传，唯一 1 像素绘制帧不漏�
 test('draw 画了内容又返回 false：本帧不叠图，下一帧先清画布，不残留', { timeout: 120000 }, async t => {
   let gpu, createHost;
   try {
-    ({ createHost } = await import('../../engine/offscreen/host.mjs'));
+    ({ createHost } = await import('../../core/backends/webgpu/host.mjs'));
     gpu = await (await import('../../engine/offscreen/load.mjs')).loadGpu();
     await (await import('../../engine/offscreen/canvas.mjs')).loadCanvas();
     (await createHost({ gpu, width: 64, height: 64 })).dispose();
-  } catch (e) { if (String(e.code).startsWith('env.')) return t.skip(`离屏出片不可用：${e.message}`); throw e; }
+  } catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) return t.skip(`离屏出片不可用：${e.message}`); throw e; }
   const W = 64, H = 36, host = await createHost({ gpu, width: W, height: H, fps: 24 });
   try {
     const work = await host.load(fileURLToPath(new URL('./fixtures/film-overlay-false.mjs', import.meta.url)));
@@ -80,7 +80,7 @@ test('显示层每帧清屏前重置 2D 状态并隔离 draw 的状态变更：�
   try {
     await (await import('../../engine/offscreen/canvas.mjs')).loadCanvas();
     ({ createFilm } = await import('../../engine/offscreen/film.mjs'));
-  } catch (e) { if (String(e.code).startsWith('env.')) return t.skip(`离屏 Canvas 不可用：${e.message}`); throw e; }
+  } catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) return t.skip(`离屏 Canvas 不可用：${e.message}`); throw e; }
 
   const makeMockEnv = () => {
     const THREE = {

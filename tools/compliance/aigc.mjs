@@ -10,9 +10,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { EXIT, parseCli, runMain, wantsHelp, UsageError, EnvError, FailError } from './lib/cli.mjs';
-import { exitCodeFor } from '../lib/cli.mjs';
+import { exitCodeFor } from '../../core/foundation/cli.mjs';
 import { REPO_ROOT } from './lib/scan.mjs';
-import { EXPLICIT, implicitLabel, ffmpegMetadataArgs, parseImplicitLabel, readMp4Comment, platesProvenance } from './lib/aigc.mjs';
+import { EXPLICIT, implicitLabel, ffmpegMetadataArgs, parseImplicitLabel, readMp4Comment, platesProvenance } from '../../core/foundation/aigc.mjs';
 
 class TimeoutError extends FailError {
   constructor(message, hint = '', code = 'timeout.ffprobe') {
@@ -76,7 +76,7 @@ await runMain('compliance.aigc', async () => {
     const items = [];
     for (const f of rest) {
       const r = readMp4Comment(f);
-      if (r.error && r.error.code === 'env') throw new EnvError(r.error.message, '安装 FFmpeg 7 以上（带 ffprobe），或用 FFPROBE 环境变量指向它；见 npm run env:doctor');
+      if (r.error && r.error.code === 'env') throw new EnvError(r.error.message, '安装 FFmpeg 7 以上（带 ffprobe），或用 FFPROBE 环境变量指向它；见 beiming doctor');
       if (r.error && r.error.code === 'missing') throw new EnvError(r.error.message, '检查路径；成片在 films/<名>/out/<run-id>/ 下');
       if (r.error && r.error.code === 'timeout') throw new TimeoutError(r.error.message, '确认成片未损坏或未卡在慢速存储后重跑，或用 FFPROBE 环境变量指定其他 ffprobe');
       if (r.error) { items.push({ file: f, ok: false, problems: [r.error.message] }); continue; }

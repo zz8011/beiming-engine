@@ -30,7 +30,7 @@
 //   node tools/c-runtime.mjs sy <编号|目录名> [--still 0.5,2] [--video] [--out <目录>]
 //       SY 风格（__seek 契约）：在 out/runtime/sy-<提交前 8 位>/<目录>/ 生成适配页——<base> 指回只读快照，强制 ?render=1，
 //       把 __duration / __fps / __seek 挂成 window.DUR / FPS / render，就绪后置 READY——再用 engine/render 渲静帧或整片
-//   通用：命令约定见 docs/CLI.md（tools/lib/cli.mjs）——--json 时 stdout 只有一个信封对象，结果在 data 里；--help 打印用法、不碰任何文件；
+//   通用：命令约定见 docs/CLI.md（core/foundation/cli.mjs）——--json 时 stdout 只有一个信封对象，结果在 data 里；--help 打印用法、不碰任何文件；
 //         不认识的选项、写给别的子命令的选项都退出 2
 // 退出码（附录 C1）：0 成功；1 运行失败（历史脚本或渲染出错）；2 用法错误；3 环境或依赖缺失；4 核对不通过；5 运行时目录正被占用；
 //         124 超时；130 / 143 收到 SIGINT / SIGTERM（子进程整组已结束）
@@ -40,7 +40,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { CliError, defineCommand, isMain, parseArgs, runCli } from './lib/cli.mjs';
+import { CliError, defineCommand, isMain, parseArgs, runCli } from '../core/foundation/cli.mjs';
 import {
   readVendorLock, resolveVendorPackage, verifyVendorPackage, copyLockedFiles,
   manifestOfFiles, realPathWithAncestor, pathsOverlap, insideDir, sameFsStat,
@@ -411,7 +411,7 @@ function probePython(exe, args = []) {
   if (r.status !== 0 || !r.stdout) return null;
   try { return JSON.parse(r.stdout.trim().split('\n').pop()); } catch { return null; }
 }
-// 解释器：--python 指定的优先；否则用仓库统一的查找顺序（tools/env/py.mjs，与 npm run setup、doctor 一致）
+// 解释器：--python 指定的优先；否则用仓库统一的查找顺序（tools/env/py.mjs，与 beiming setup、doctor 一致）
 async function findPython(explicit, env = process.env) {
   if (explicit) {
     const p = probePython(explicit);
@@ -419,7 +419,7 @@ async function findPython(explicit, env = process.env) {
     return { exe: p.executable, info: p, source: '--python' };
   }
   const r = await resolvePython({ env });
-  if (!r.ok) throw new Fail(3, r.error, r.hint || '在仓库根运行 npm run setup 建 .venv，或用 --python 指定解释器');
+  if (!r.ok) throw new Fail(3, r.error, r.hint || '在仓库根运行 beiming setup 建 .venv，或用 --python 指定解释器');
   const p = probePython(r.cmd, r.args);
   if (!p) throw new Fail(3, `${r.source} 选中的 ${[r.cmd, ...r.args].join(' ')} 运行不了`, '用 node tools/env/py.mjs --which 看选中了哪个；或用 --python 指定解释器');
   return { exe: p.executable, info: p, source: r.source };
@@ -502,7 +502,7 @@ async function setup(o, env) {
   if (py) {
     const miss = missingModules(py.info, o.music);
     if (miss.required.length) throw new Fail(3, `${py.exe}（Python ${py.info.version}，来自 ${py.source}）缺少 ${miss.required.join('、')}`,
-      `在仓库根运行 npm run setup（按锁文件装好仓库 .venv），或换一个装好这些包的解释器（--python），或加 --venv 在运行时目录里建虚拟环境并按上游 requirements 安装（要联网）`);
+      `在仓库根运行 beiming setup（按锁文件装好仓库 .venv），或换一个装好这些包的解释器（--python），或加 --venv 在运行时目录里建虚拟环境并按上游 requirements 安装（要联网）`);
     if (miss.recommended.length) env.warnings.push({ code: 'env.python-recommended', message: `Python 缺少建议的包 ${miss.recommended.join('、')}：用到它们的历史脚本会失败（${miss.recommended.includes('numba') ? '拨弦乐器 pluck.py 要 numba；' : ''}字体子集化要 fontTools）`, hint: '需要时 setup --music 一并检查，或换解释器' });
   }
   const plan = {
@@ -1055,7 +1055,7 @@ async function sy(o, env) {
   return 0;
 }
 
-// ———————————————————————————— 命令行（docs/CLI.md，tools/lib/cli.mjs） ————————————————————————————
+// ———————————————————————————— 命令行（docs/CLI.md，core/foundation/cli.mjs） ————————————————————————————
 // 每个子命令认哪些选项；写给别的子命令的选项按用法错误（退出 2）处理，不悄悄忽略
 const ALLOW = {
   setup: ['python', 'venv', 'music', 'force', 'dry-run', 'out', 'vendor-root'],

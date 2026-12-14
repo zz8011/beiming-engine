@@ -19,7 +19,7 @@
 // 越界、零改动：FAILED / EXPECTED / SAW 并退出 4（契约不通过，docs/CLI.md 第 1 节）；git 执行失败退出 1；用法错误退出 2（fail-closed）。
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { CliError, defineCommand, isMain, runCli, usageError } from './lib/cli.mjs';
+import { CliError, defineCommand, isMain, runCli, usageError } from '../core/foundation/cli.mjs';
 
 const ITEM = /^-\s+(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([^#]*?))\s*(?:#.*)?$/;
 

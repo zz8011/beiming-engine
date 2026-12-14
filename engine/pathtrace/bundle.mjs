@@ -20,8 +20,8 @@ import * as nodeModule from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import { CliError, EXIT_MEANING, defineCommand, isMain, runCli, sha256 } from '../../tools/lib/cli.mjs';
-import { readFilmDocument } from '../../tools/lib/film-json.mjs';
+import { CliError, EXIT_MEANING, defineCommand, isMain, runCli, sha256 } from '../../core/foundation/cli.mjs';
+import { readFilmDocument } from '../../core/foundation/film-json.mjs';
 import { legacyEvents, legacyTimeline, timingOf } from '../production/timeline.js';
 import { resolvePathtrace } from './runtime.mjs';
 
@@ -509,7 +509,7 @@ export async function bundlePathtraceFilm(options = {}) {
   if (!rawFilm) {
     const filmJsonPath = path.join(filmDir, 'film.json');
     if (!fs.existsSync(filmJsonPath)) {
-      throw new CliError('contract.film-missing', '作品目录缺少 film.json', '先运行 npm run new -- d <名字> 生成作品模版');
+      throw new CliError('contract.film-missing', '作品目录缺少 film.json', '先运行 beiming new d <名字> 生成作品模版');
     }
     try {
       rawFilm = readFilmDocument(filmJsonPath).value;

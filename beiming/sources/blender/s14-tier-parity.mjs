@@ -6,7 +6,7 @@ import { bakeAgxLut, SHAPER } from '../../comp/lut/bake-agx.mjs';
 import { escapeFilterValue, runTool, shaperFilter, tools } from '../../comp/stitch.mjs';
 import { clipHighlightRatio } from '../../observe/metrics/energy-rulers.mjs';
 import { lumaPercentile } from '../../observe/metrics/luma-ghost.mjs';
-import { writeExr } from '../../verify/exr/exr.mjs';
+import { writeExr } from '../../../core/comp/exr.mjs';
 import { checkAssertion, evaluateAssertion } from '../../verify/predicates.mjs';
 import { findBlender, SourceError, startSource } from './host.mjs';
 

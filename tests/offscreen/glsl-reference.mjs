@@ -7,7 +7,7 @@ import { Buffer } from 'node:buffer';
 import { fileURLToPath } from 'node:url';
 import { createServer } from '../../engine/render/lib/server.mjs';
 import { chromeArgs, chromeExecutable, defaultAngle } from '../../engine/render/lib/gpu.mjs';
-import { CliError } from '../../tools/lib/cli.mjs';
+import { CliError } from '../../core/foundation/cli.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const PAGE = body => `<!doctype html><html><head><meta charset="utf-8">
@@ -30,7 +30,7 @@ export async function startReference() {
     browser = await chromium.launch({ executablePath: chromeExecutable(), args: chromeArgs(defaultAngle()) });
   } catch (e) {
     await srv.close();
-    throw new CliError('env.browser', `无头浏览器起不来：${String(e?.message ?? e).split('\n')[0]}`, { hint: 'npm run setup' });
+    throw new CliError('env.browser', `无头浏览器起不来：${String(e?.message ?? e).split('\n')[0]}`, { hint: 'beiming setup' });
   }
   return {
     async render(body, args = {}, { timeout = 60000 } = {}) {

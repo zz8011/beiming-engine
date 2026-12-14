@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { loadCardLibrary } from '../../beiming/api/runtime.mjs';
+import { loadCardLibrary } from '../../beiming/cards/library-snapshot.mjs';
 import { listLookPresets, resolveLook, validateStyleLock } from '../../engine/style/index.js';
 
 const names = ['wide', 'actor', 'hero', 'hero-sunrise'];

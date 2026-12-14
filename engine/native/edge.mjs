@@ -18,7 +18,7 @@
 // 结果对同一 FFmpeg 构建是确定的；prepare 把 FFmpeg 版本记进 media/prepared.json。
 import { rename, rm } from 'node:fs/promises';
 import { EXIT, fail, runQuick } from './cli.mjs';
-import { ffmpegBins } from '../../tools/env/lib/ffmpeg.mjs';
+import { ffmpegBins } from '../../core/foundation/config.mjs';
 
 const SIDES = { left: ['X/W', 'Y/H'], right: ['(W-1-X)/W', 'Y/H'], top: ['Y/H', 'X/W'], bottom: ['(H-1-Y)/H', 'X/W'] };
 const FIELDS = [...Object.keys(SIDES), 'jitter', 'lobes', 'seed', 'round', 'center'];

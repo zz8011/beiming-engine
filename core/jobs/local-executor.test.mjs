@@ -139,7 +139,7 @@ test('P0 异常：自动落一键复现包 6 件套并原样抛出原始错误',
   const executor = createLocalExecutor({
     backends: new Map([['mock-a', a.backend], ['mock-b', b.backend]]),
     concurrency: 1,
-    envSnapshot: { BEIMING_API_TOKEN: 'tok_plaintext_must_not_leak', BEIMING_DEBUG: '1' },
+    envSnapshot: { BEIMING_MINIMAX_KEY: 'tok_plaintext_must_not_leak', BEIMING_DEBUG: '1' },
     argv: [process.execPath, 'relative-entry.mjs', '--token', 'fixture-argv-secret', '--api-key=fixture-inline-secret'],
     rootUp: '../..', cwd: '.',
   });
@@ -163,7 +163,7 @@ test('P0 异常：自动落一键复现包 6 件套并原样抛出原始错误',
   }
   assert.match(script, /^#!\/bin\/sh/);
   const env = JSON.parse(await fs.readFile(path.join(reproDir, 'env.json'), 'utf8'));
-  assert.equal(env.env.BEIMING_API_TOKEN, '[已脱敏]');
+  assert.equal(env.env.BEIMING_MINIMAX_KEY, '[已脱敏]');
   for (const name of REPRO_FILES) {
     assert.equal((await fs.readFile(path.join(reproDir, name), 'utf8')).includes('tok_plaintext_must_not_leak'), false, `${name} 不含明文密钥`);
   }
@@ -527,7 +527,7 @@ test('真实进程环境与 CompiledPlan 自有字段落盘，open 的聚合错�
     const executor = createLocalExecutor({ backends: new Map([['cpu', backend]]), envSnapshot: process.env });
     await assert.rejects(executor.execute(plan, { outDir: process.argv[2] }), (err) => err === failure);`;
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', program, new URL('./index.mjs', import.meta.url).href, outDir], {
-    encoding: 'utf8', env: { BEIMING_API_TOKEN: 'fixture-env-value', DEMO: '保留' },
+    encoding: 'utf8', env: { BEIMING_MINIMAX_KEY: 'fixture-env-value', DEMO: '保留' },
   });
   assert.equal(child.status, 0, child.stderr);
   assert.match(child.stderr, /"level":"error".*打开设备失败/);
@@ -544,7 +544,7 @@ test('真实进程环境与 CompiledPlan 自有字段落盘，open 的聚合错�
   assert.deepEqual(ir.pixels, { __typedArray: 'Float32Array', length: 100000, byteLength: 400000 });
   assert.deepEqual(ir.view, { __typedArray: 'DataView', length: 8, byteLength: 8 });
   const { env } = JSON.parse(await read('env.json'));
-  assert.equal(env.BEIMING_API_TOKEN, '[已脱敏]');
+  assert.equal(env.BEIMING_MINIMAX_KEY, '[已脱敏]');
   assert.equal(env.DEMO, '保留');
   const stderr = await read('stderr.tail');
   for (const message of ['首个子错误', '第二个子错误', '子错误根因']) assert.ok(stderr.includes(`Error: ${message}\n    at`));

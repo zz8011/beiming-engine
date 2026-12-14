@@ -1,4 +1,4 @@
-// 交付档位响度解析测试：验证 tools/lib/profiles.mjs 与 engine/render/lib/profiles.mjs
+// 交付档位响度解析测试：验证 engine/production/profiles.mjs 与 engine/render/lib/profiles.mjs
 // 按 engine/render/lib/qa-profiles.mjs 的口径读取 audio.loudness.{integrated,tolerance,truePeak} 及别名，
 // 广播档不再退回默认响度，且仓库其余全部交付档位解析结果保持不变。
 //   node --test tests/render/profiles.test.mjs
@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadProfiles as loadRepoProfiles, PROFILES_PATH } from '../../tools/lib/profiles.mjs';
+import { loadProfiles as loadRepoProfiles, PROFILES_PATH } from '../../engine/production/profiles.mjs';
 import { loadProfiles as loadRenderProfiles, resolveProfile as resolveRenderProfile } from '../../engine/render/lib/profiles.mjs';
 import { loadProfiles as loadQaProfiles, resolveProfile as resolveQaProfile } from '../../engine/render/lib/qa-profiles.mjs';
 
@@ -44,7 +44,7 @@ test('engine/render/lib/profiles.mjs 广播档 broadcast-1080p25：返回 -23 LU
   assert.equal(render.audio.truePeakDbTP, qa.audio.truePeakMaxDbtp);
 });
 
-test('tools/lib/profiles.mjs 广播档 broadcast-1080p25：按 qa-profiles 口径读出 -23 LUFS / -1 dBTP，不再为 null', () => {
+test('engine/production/profiles.mjs 广播档 broadcast-1080p25：按 qa-profiles 口径读出 -23 LUFS / -1 dBTP，不再为 null', () => {
   const repo = loadRepoProfiles(ROOT);
   const qa = resolveQaProfile(loadQaProfiles({ root: ROOT }), 'broadcast-1080p25', null);
 

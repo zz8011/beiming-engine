@@ -10,8 +10,6 @@
 
 ## 在北冥运行
 
-在仓库根目录运行 `npm run serve`，打开 `/films/funtech-visual-ab/`。可拖动帧条，或在地址加 `?case=wave-radial` 直接停到指定镜头。
-
 ```sh
 folder=films/funtech-visual-ab
 node engine/render/video.mjs "$folder" --size 960x540 --workers 4 --chunk 48 --out "$folder/out/w4.mp4" --keep-segments

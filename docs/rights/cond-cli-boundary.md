@@ -16,7 +16,7 @@
 
 ## 允许（我们正在做的）
 
-- 在自己的机器与工作站上调用它整备自己的模型：`npm run b:cond -- run <输入> --out <输出.glb> --pipe '<管线代码>'`，或在 `film.json` 的外部模型条目上写 `condition`，由 `npm run b:prepare` 在拷进 `media/` 之前调用；也可以用 `npm run eval:stress -- --count <个数> --cond-pipe '<管线代码>'` 让同一批生成的网格各过一遍工具，和纯 JS 整备链对照（只在本机跑、结果只记错误码）。
+- 在自己的机器与工作站上调用它整备自己的模型：`npm run b:cond -- run <输入> --out <输出.glb> --pipe '<管线代码>'`，或在 `film.json` 的外部模型条目上写 `condition`，由 `beiming b prepare` 在拷进 `media/` 之前调用；也可以用 `npm run eval:stress -- --count <个数> --cond-pipe '<管线代码>'` 让同一批生成的网格各过一遍工具，和纯 JS 整备链对照（只在本机跑、结果只记错误码）。
 - 交付成片：交付物是用整备后的模型渲染出来的影片文件；所用模型各自保留原来的条款。
 - 读公开的算法论文后自己实现同类功能，按 MIT 发布（不看它的源码）。
 
@@ -40,6 +40,6 @@
 - 条款里没有单列的情形按最保守的理解处理：不做。本页是我们的理解，不是法律意见。
 - 工具的批处理子命令对单个文件是直接写出、不经临时文件的，适配器没有接它；要批量处理就逐个文件调用 `run`。
 - 进程被强行杀掉（比如 Windows 上出片被取消时整组结束进程）来不及清理，输出目录里会留下一个 `.cond-` 开头的临时目录，可以直接删。
-- `npm run film -- build` 的素材准备缓存认工具文件本身：换了 `BNE_COND_BIN` 指向的可执行文件，用了 `condition` 的作品会重新整备。
+- `beiming film build` 的素材准备缓存认工具文件本身：换了 `BNE_COND_BIN` 指向的可执行文件，用了 `condition` 的作品会重新整备。
 
 相关：[rt-boundary.md](rt-boundary.md)（B 路线光追外部后端的边界）、[fsl-boundary.md](fsl-boundary.md)、[授权登记](register.md) 的 R20、[THIRD-PARTY.md](../../THIRD-PARTY.md) 第 1 节。

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// 北冥仓库 · 一键建环境（npm run setup）：npm 依赖 → 锁定版本的无头浏览器 → 仓库内 Python 3.12 虚拟环境 → git 钩子。
-//   npm run setup -- [--dry-run] [--json] [--skip-npm] [--skip-browser] [--skip-python] [--with-deps] [--recreate-venv] [--no-uv] [--python <解释器>] [--venv <目录>] [--no-hooks]
+// 北冥仓库 · 一键建环境（beiming setup）：npm 依赖 → 锁定版本的无头浏览器 → 仓库内 Python 3.12 虚拟环境 → git 钩子。
+//   beiming setup [--dry-run] [--json] [--skip-npm] [--skip-browser] [--skip-python] [--with-deps] [--recreate-venv] [--no-uv] [--python <解释器>] [--venv <目录>] [--no-hooks]
 //
 // 幂等：每一步先判断是否已经满足（npm 依赖与 package-lock.json 一致、headless shell r1243 已装全、.venv 与 requirements.lock 一致），
 // 满足就跳过，所以第二次运行不下载任何东西。
@@ -15,14 +15,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EXIT, CliError, runCli, isMain, log } from './lib/cli.mjs';
 import { run, which, npmInvocation } from './lib/proc.mjs';
-import { ROOT, probePython, venvPython } from './lib/python.mjs';
+import { ROOT, probePython, venvPython } from '../../core/foundation/python.mjs';
 import { sha256 } from './lib/lockfile.mjs';
 import * as C from './lib/checks.mjs';
 
 const HELP = `北冥仓库 · 一键建环境（幂等，可重复运行）
 
 用法：
-  npm run setup -- [选项]
+  beiming setup [选项]
   node tools/env/setup.mjs [选项]
 
 步骤（已满足的自动跳过）：
@@ -45,7 +45,7 @@ const HELP = `北冥仓库 · 一键建环境（幂等，可重复运行）
 
 镜像与离线：PLAYWRIGHT_DOWNLOAD_HOST（浏览器）、UV_DEFAULT_INDEX / PIP_INDEX_URL（PyPI）、npm_config_registry（npm）、
 UV_PYTHON_INSTALL_MIRROR（uv 下载 Python）。详见 docs/ENVIRONMENT.md。
-装完运行 npm run env:doctor 确认。
+装完运行 beiming doctor 确认。
 退出码：0 成功；2 用法错误；3 缺前置条件；1 某一步失败；124 超时；130/143 被中断。`;
 
 const STAMP = '.beiming-setup.json';
@@ -61,10 +61,10 @@ const finishStep = (s, status, detail) => { s.status = status; s.detail = detail
 async function must(s, cmd, args, { timeout, cwd = ROOT, env = process.env, what, shell = false }) {
   log(`   $ ${[cmd, ...args].map(a => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`);
   const r = await run(cmd, args, { cwd, env, timeout, tee: true, group: true, shell });
-  if (r.timedOut) throw Object.assign(new CliError(EXIT.TIMEOUT, 'timeout', `${what}超时（${timeout / 60000} 分钟）`, '检查网络后重跑 npm run setup；已完成的步骤会跳过'), { step: s });
+  if (r.timedOut) throw Object.assign(new CliError(EXIT.TIMEOUT, 'timeout', `${what}超时（${timeout / 60000} 分钟）`, '检查网络后重跑 beiming setup；已完成的步骤会跳过'), { step: s });
   if (r.error || r.code !== 0) {
     throw Object.assign(new CliError(EXIT.FAIL, 'step-failed', `${what}失败（${r.error ? r.error.code || r.error.message : `退出码 ${r.code}`}）：${r.tail.slice(-3).join(' / ')}`,
-      '看上面的输出；网络问题设镜像（见 docs/ENVIRONMENT.md「镜像与离线」）后重跑 npm run setup'), { step: s });
+      '看上面的输出；网络问题设镜像（见 docs/ENVIRONMENT.md「镜像与离线」）后重跑 beiming setup'), { step: s });
   }
   return r;
 }
@@ -85,14 +85,14 @@ async function stepNpm(o, spec) {
     const target = describeSymlinkTarget(nm);
     const reason = fs.existsSync(nm) ? `且与锁文件不一致：${c.found}` : '且目标不存在（断开的符号链接）';
     throw Object.assign(new CliError(EXIT.ENV, 'linked-node-modules', `node_modules 是指向 ${target} 的链接，${reason}`,
-      '在它指向的检出里运行 npm ci，或删掉这个链接后重跑 npm run setup；setup 不会清空别处的 node_modules'), { step: s });
+      '在它指向的检出里运行 npm ci，或删掉这个链接后重跑 beiming setup；setup 不会清空别处的 node_modules'), { step: s });
   }
   if (o['dry-run']) return finishStep(s, 'planned', `npm ci（原因：${c.found}）`);
   const npm = npmInvocation();
   if (!npm) throw Object.assign(new CliError(EXIT.ENV, 'npm-missing', '找不到 npm', C.pf(spec.node.fix)), { step: s });
   await must(s, npm.cmd, [...npm.args, 'ci', '--no-audit', '--no-fund'], { timeout: 15 * 60_000, what: 'npm ci ', shell: npm.shell });
   const again = C.checkNpm(ROOT);
-  if (!again.ok) throw Object.assign(new CliError(EXIT.FAIL, 'step-failed', `npm ci 之后依赖仍不一致：${again.found}`, '删掉 node_modules 后重跑 npm run setup'), { step: s });
+  if (!again.ok) throw Object.assign(new CliError(EXIT.FAIL, 'step-failed', `npm ci 之后依赖仍不一致：${again.found}`, '删掉 node_modules 后重跑 beiming setup'), { step: s });
   finishStep(s, 'done', again.found);
 }
 
@@ -110,7 +110,7 @@ async function stepBrowser(o, spec) {
   if (!fs.existsSync(cli)) throw Object.assign(new CliError(EXIT.ENV, 'playwright-missing', 'node_modules 里没有 playwright-core', '先完成 npm 步骤（不要加 --skip-npm）'), { step: s });
   await must(s, process.execPath, args, { timeout: 20 * 60_000, env, what: '下载无头浏览器' });
   const again = C.checkHeadlessShell(ROOT, spec, env);
-  if (!again.ok) throw Object.assign(new CliError(EXIT.FAIL, 'step-failed', `安装后仍找不到浏览器：${again.found}`, '删掉上面提到的目录后重跑 npm run setup'), { step: s });
+  if (!again.ok) throw Object.assign(new CliError(EXIT.FAIL, 'step-failed', `安装后仍找不到浏览器：${again.found}`, '删掉上面提到的目录后重跑 beiming setup'), { step: s });
   finishStep(s, 'done', again.found);
 }
 
@@ -130,7 +130,7 @@ async function baseInterpreter(o, spec) {
 // 让 git 忽略整个虚拟环境：uv 与 Python 3.13+ 的 venv 会自己写 .gitignore，Python 3.12 的 python -m venv 不写
 function ensureVenvIgnored(venv) {
   const p = path.join(venv, '.gitignore');
-  try { if (!fs.existsSync(p)) fs.writeFileSync(p, '# 由 npm run setup 写入：虚拟环境不进 git\n*\n'); } catch { /* 只读的旧环境 */ }
+  try { if (!fs.existsSync(p)) fs.writeFileSync(p, '# 由 beiming setup 写入：虚拟环境不进 git\n*\n'); } catch { /* 只读的旧环境 */ }
 }
 
 async function venvState(venv, spec, lockSha) {
@@ -173,13 +173,13 @@ async function stepPython(o, spec) {
         ? '且传入了 --recreate-venv'
         : '且与锁文件不一致或不可用';
     throw Object.assign(new CliError(EXIT.ENV, 'linked-venv', `${venvName} 是指向 ${target} 的链接，${reason}；setup 不会改动或删除共享虚拟环境`,
-      '在它指向的主检出里运行 npm run setup，或删掉这个链接后重跑 npm run setup'), { step: s });
+      '在它指向的主检出里运行 beiming setup，或删掉这个链接后重跑 beiming setup'), { step: s });
   }
   const uv = o['no-uv'] ? null : which('uv');
   const base = uv ? null : await baseInterpreter(o, spec);
   if (!uv && !base.cmd) {
     throw Object.assign(new CliError(EXIT.ENV, 'python-missing', `没有 uv，也没有找到 Python ${spec.python.version}（试过：${base.tried.join('；')}）`,
-      `二选一：装 uv（推荐，setup 会自动取 Python ${spec.python.version}）：${C.pf(spec.python.uvFix)}；或装 Python ${spec.python.version}：${C.pf(spec.python.pythonFix)}。装完重跑 npm run setup`), { step: s });
+      `二选一：装 uv（推荐，setup 会自动取 Python ${spec.python.version}）：${C.pf(spec.python.uvFix)}；或装 Python ${spec.python.version}：${C.pf(spec.python.pythonFix)}。装完重跑 beiming setup`), { step: s });
   }
   const recreate = st.exists && (o['recreate-venv'] || !st.versionOk || (!st.probe?.ok));
   if (recreate && !st.ours && !o['recreate-venv']) {
@@ -258,7 +258,7 @@ if (isMain(import.meta.url)) {
       const ran = steps.filter(s => s.status === 'done').map(s => s.id);
       return {
         steps, seconds, dryRun: !!o['dry-run'],
-        human: `${o['dry-run'] ? '演练完成（没有改动任何东西）' : '环境就绪'}：${steps.map(s => `${s.id} ${({ done: '完成', skipped: '跳过', planned: '计划' })[s.status] || s.status}`).join('，')}；用时 ${seconds} 秒。${ran.length || o['dry-run'] ? '' : '（全部已满足，没有下载）'}\n下一步：npm run env:doctor`,
+        human: `${o['dry-run'] ? '演练完成（没有改动任何东西）' : '环境就绪'}：${steps.map(s => `${s.id} ${({ done: '完成', skipped: '跳过', planned: '计划' })[s.status] || s.status}`).join('，')}；用时 ${seconds} 秒。${ran.length || o['dry-run'] ? '' : '（全部已满足，没有下载）'}\n下一步：beiming doctor`,
       };
     },
   });

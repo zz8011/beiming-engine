@@ -11,9 +11,9 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { createHash } from 'node:crypto';
-import { defineCommand, isMain, runCli, usageError } from '../lib/cli.mjs';
-import { loadGpu } from '../../engine/offscreen/load.mjs';
-import { createHost } from '../../engine/offscreen/host.mjs';
+import { defineCommand, isMain, runCli, usageError } from '../../core/foundation/cli.mjs';
+import { loadGpu, loadWorkModule, toOffscreenCliError } from '../../engine/offscreen/load.mjs';
+import { createHost } from '../../core/backends/webgpu/host.mjs';
 import { renderFrames } from '../../engine/offscreen/frames.mjs';
 import { AMF_MASTER_QP, ENCODERS, startEncoder } from '../../engine/offscreen/encode.mjs';
 import { resolveWork, parseSize } from '../../engine/offscreen/cli.mjs';
@@ -33,10 +33,11 @@ export async function runFilms({ gpu, n, file, width, height, fps, frames, infli
   const encoders = [];
   let t0, hashes, adapter;
   try {
-    const first = await createHost({ gpu, width, height, fps });
+    const loadModule = gpu?.loadModule ?? loadWorkModule;
+    const first = await createHost({ gpu, width, height, fps, loadModule });
     hosts.push(first);
     adapter = first.device.adapterInfo;
-    for (let i = 1; i < n; i++) hosts.push(await createHost({ gpu, width, height, fps, device: first.device }));
+    for (let i = 1; i < n; i++) hosts.push(await createHost({ gpu, width, height, fps, device: first.device, loadModule }));
     const works = [];
     for (const h of hosts) works.push(await h.load(file));
     if (encode) {
@@ -53,7 +54,7 @@ export async function runFilms({ gpu, n, file, width, height, fps, frames, infli
     if (encode) await Promise.all(encoders.map(e => e.finish()));
   } catch (e) {
     await Promise.all(encoders.map(x => x.abort().catch(() => {})));
-    throw e;
+    throw toOffscreenCliError(e);
   } finally {
     // 先放掉后建的、共用首个宿主设备的宿主，最后放首个宿主（它的 dispose 会销毁自己建的设备）
     for (let i = hosts.length - 1; i >= 0; i--) {

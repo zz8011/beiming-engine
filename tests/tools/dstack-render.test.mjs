@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { command } from '../../tools/dstack-render.mjs';
-import { parseArgs } from '../../tools/lib/cli.mjs';
+import { parseArgs } from '../../core/foundation/cli.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const IS_WIN = process.platform === 'win32';
@@ -30,6 +30,7 @@ function makeSandbox(t, userCfg = {}) {
 
   fs.copyFileSync(path.join(ROOT, 'tools/dstack-render.mjs'), path.join(repo, 'tools/dstack-render.mjs'));
   fs.cpSync(path.join(ROOT, 'tools/lib'), path.join(repo, 'tools/lib'), { recursive: true });
+  fs.cpSync(path.join(ROOT, 'core/foundation'), path.join(repo, 'core/foundation'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(repo, 'package.json'));
   fs.writeFileSync(path.join(repo, 'films/demo/index.html'), '<!doctype html><title>demo</title>\n');
   fs.writeFileSync(path.join(repo, 'films/demo/film.json'), JSON.stringify({ output: { frameCount: 48, fps: 24 } }));

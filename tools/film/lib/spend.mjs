@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { createExclusive, formatJson, writeJsonAtomic } from '../../../engine/production/io.js';
 import { isoLocal } from '../../../engine/production/review.js';
 import { isAgentName, isPlaceholderQuote, REVIEWER_KINDS, SOURCE_KINDS } from '../../../engine/production/vocab.js';
-import { runCli, sha256 } from '../../lib/cli.mjs';
+import { runCli, sha256 } from '../../../core/foundation/cli.mjs';
 import { stableJson } from '../../paint/lib/session.mjs';
 import { EXIT, FilmError } from './exit.mjs';
 
@@ -115,7 +115,7 @@ export function aigcProblems(filmRaw, aiBackend) {
 
 function assertAigc(filmRaw, aiBackend) {
   const [p] = aigcProblems(filmRaw, aiBackend);
-  if (p) throw new FilmError(EXIT.CONTRACT, 'paint-aigc', p, '在 film.json 写 "aigc": { "contains": true, "kinds": ["visual"], "tools": ["ComfyUI"] }');
+  if (p) throw new FilmError(EXIT.CONTRACT, 'paint-aigc', p, '在 film.json 写 "aigc": { "contains": true, "kinds": ["visual"], "tools": ["ComfyUI"], "note": "<哪些画面是 AI 生成的>" }');
 }
 
 // ───────── 计划

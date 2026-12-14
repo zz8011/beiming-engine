@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { describeNodeParseArgsError, isMain, parseNodeArgs, wantsLiteralHelp } from '../lib/cli.mjs';
+import { describeNodeParseArgsError, isMain, parseNodeArgs, wantsLiteralHelp } from '../../core/foundation/cli.mjs';
 import { realpathWithFallback, relativeReportPath } from './report-path.mjs';
 
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');

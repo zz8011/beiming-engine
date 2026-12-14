@@ -22,16 +22,15 @@ import { miniRepo, run } from './helpers.mjs';
 import { browserOk } from '../ci/browser.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const browserSkip = !browserOk ? '没有 Playwright 浏览器（npm run setup）' : false;
+const browserSkip = !browserOk ? '没有 Playwright 浏览器（beiming setup）' : false;
 
 function createStubEventsRepo() {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-ev-build-')));
   const repo = path.join(base, 'repo');
-  fs.mkdirSync(path.join(repo, 'tools/lib'), { recursive: true });
   fs.mkdirSync(path.join(repo, 'engine/render/lib'), { recursive: true });
   fs.mkdirSync(path.join(repo, 'films/demo'), { recursive: true });
 
-  fs.copyFileSync(path.join(ROOT, 'tools/lib/cli.mjs'), path.join(repo, 'tools/lib/cli.mjs'));
+  fs.cpSync(path.join(ROOT, 'core/foundation'), path.join(repo, 'core/foundation'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'engine/render/events.mjs'), path.join(repo, 'engine/render/events.mjs'));
   fs.copyFileSync(path.join(ROOT, 'engine/render/lib/errors.mjs'), path.join(repo, 'engine/render/lib/errors.mjs'));
   fs.copyFileSync(path.join(ROOT, 'engine/render/lib/gpu.mjs'), path.join(repo, 'engine/render/lib/gpu.mjs'));

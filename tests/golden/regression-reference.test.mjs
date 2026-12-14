@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, brotliDecompressSync } from 'node:zlib';
-import { loadReference, verify } from '../../tools/baseline/regression-reference.mjs';
+import { loadReference, verify } from '../../engine/shade/regression-reference.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const manifestName = 'docs/quality/three-regression-reference.json';
@@ -76,8 +76,8 @@ function fixture(context) {
 test('verify works in a standalone fixture with no engine, Three packages or browser installation', context => {
   const { manifestPath } = fixture(context);
   const standalone = path.resolve(path.dirname(manifestPath), '../..');
-  const cli = 'tools/baseline/regression-reference.mjs';
-  for (const file of [cli, 'tools/lib/cli.mjs']) {
+  const cli = 'engine/shade/regression-reference.mjs';
+  for (const file of [cli]) {
     fs.mkdirSync(path.join(standalone, path.dirname(file)), { recursive: true });
     fs.copyFileSync(path.join(root, file), path.join(standalone, file));
   }

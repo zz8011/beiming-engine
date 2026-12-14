@@ -1,6 +1,6 @@
 # 《北冥》10 秒原生例片（北冥原生 · BNE）
 
-北冥原生 · BNE（Beiming Native Edition）路线的完整示范片：使用仓内 `packages/raea/`（`beiming-raea`）源码构建的原生运行时（[D21](../../docs/decisions/2026-12-07-b-route-own-runtime.md)），三个镜头、骨骼鲲、渡船与尾迹、绘画水面、按镜头摆的云、毛笔片名、事件表驱动的声音。`film.tsx` 只写这 10 秒的编排（从 `beiming-raea` 导入）；镜头、卡片、片名、纸纹、水面 / 尾迹着色器、确定性数学都来自 `engine/native/`；准备与出片用通用入口。路线手册见 [routes/b-native/README.md](../../routes/b-native/README.md)（目录名 `examples/raea/` 保留兼容）。
+北冥原生 · BNE（Beiming Native Edition）路线的完整示范片：使用仓内 `packages/raea/`（`beiming-raea`）源码构建的原生运行时（[D21](../../docs/DECISIONS.md#D21)），三个镜头、骨骼鲲、渡船与尾迹、绘画水面、按镜头摆的云、毛笔片名、事件表驱动的声音。`film.tsx` 只写这 10 秒的编排（从 `beiming-raea` 导入）；镜头、卡片、片名、纸纹、水面 / 尾迹着色器、确定性数学都来自 `engine/native/`；准备与出片用通用入口。路线手册见 [routes/b-native/README.md](../../routes/b-native/README.md)（目录名 `examples/raea/` 保留兼容）。
 
 ## 文件与调用关系
 
@@ -33,7 +33,7 @@ film.tsx + layout.js + media/ → node engine/render/native.mjs examples/raea
 ## 1. 环境
 
 ```sh
-npm run setup                                   # node 依赖、无头 Chromium（资产桥与片名页面）、仓库内 .venv（声音脚本的 numpy / scipy / soundfile / numba）
+beiming setup                                   # node 依赖、无头 Chromium（资产桥与片名页面）、仓库内 .venv（声音脚本的 numpy / scipy / soundfile / numba）
 node engine/native/runtime.mjs build            # 从仓内 packages/raea/ 构建原生运行时到仓外缓存，打印 RAEA_BIN 应设的值（需 Cargo 与 Bun）
 export RAEA_BIN=/absolute/path/to/bin/beiming-raea
 node engine/native/runtime.mjs status           # 源码树与可执行文件 sha256 是否与 engine/native/runtime.lock.json 一致
@@ -44,7 +44,7 @@ Windows PowerShell：`$env:RAEA_BIN = '<runtime-dir>\bin\beiming-raea.exe'`（�
 ## 2. 准备素材
 
 ```sh
-node engine/native/prepare.mjs examples/raea    # = npm run b:prepare -- examples/raea；加 --preview 另存 kun-preview.png
+node engine/native/prepare.mjs examples/raea    # = beiming b prepare examples/raea；加 --preview 另存 kun-preview.png
 ```
 
 产物在 `examples/raea/media/`（不提交）：底板、纸纹、`kun.glb` / `ferry.glb` 与报告、片名逐帧 PNG、`mix.wav`、`prepared.json`（每个产物的 sha256）。资产桥用 Chromium 的软件 GL 做转换与烘焙，不占独显。细节见 [ASSET-BRIDGE.md](ASSET-BRIDGE.md)。
@@ -88,4 +88,4 @@ node engine/render/native.mjs examples/raea                  # 出片
 
 没有真人物表演；鲲的视线 / 高光已烘焙，只有眼睑有动画；城市 / 云是 2.5D 绘画面片；没有 A 路的屏幕 ID 墨线与 Kuwahara。它证明资产与运行路径可迁移、画面达到「方向正确且不粗糙」，不证明 A 路笔触已完整复现。底板由 AI 生成后人工整理，成片 comment 元数据与 `player.html` 标「含 AI 生成画面」。
 
-本目录原创代码遵循仓库 MIT。片名用的马善政字体遵循 [fonts/LICENSE.md](../../fonts/LICENSE.md) 中的 OFL（只在准备阶段渲成 PNG，不随成片分发字体）；影片、底板和艺术资产沿用仓库保留权利的范围。B 路线原生运行时源码位于仓内 `packages/raea/`（`beiming-raea`），经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `RAEA_BIN` 指向，构建产物不提交进 git；逐路径许可标识见 [REUSE.toml](../../REUSE.toml)，目录与锁边界见 [D21](../../docs/decisions/2026-12-07-b-route-own-runtime.md) 与 [docs/rights/fsl-boundary.md](../../docs/rights/fsl-boundary.md)。
+本目录原创代码遵循仓库 MIT。片名用的马善政字体遵循 [fonts/LICENSE.md](../../fonts/LICENSE.md) 中的 OFL（只在准备阶段渲成 PNG，不随成片分发字体）；影片、底板和艺术资产沿用仓库保留权利的范围。B 路线原生运行时源码位于仓内 `packages/raea/`（`beiming-raea`），经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `RAEA_BIN` 指向，构建产物不提交进 git；逐路径许可标识见 [REUSE.toml](../../REUSE.toml)，目录与锁边界见 [D21](../../docs/DECISIONS.md#D21) 与 [docs/rights/fsl-boundary.md](../../docs/rights/fsl-boundary.md)。

@@ -2,11 +2,11 @@
 // 北冥仓库 · 金标准基线：证明一次改动没有把画面改坏。PNG 不进 git（D10），仓库只存每帧像素哈希的清单与审批记录。
 //   node tools/baseline/golden.mjs <capture|compare|update|approve|reference|keyframes|list> [选项]      （--help 看全部）
 // 设计与阈值：docs/style-baselines/POLICY.md；集合定义：tools/baseline/sets.json；清单：tests/golden/<平台键>/manifest.json。
-// 命令约定（参数、--help、--json 信封、退出码、信号收尾）用 tools/lib/cli.mjs（docs/CLI.md）。
+// 命令约定（参数、--help、--json 信封、退出码、信号收尾）用 core/foundation/cli.mjs（docs/CLI.md）。
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defineCommand, runCli, isMain } from '../lib/cli.mjs';
+import { defineCommand, runCli, isMain } from '../../core/foundation/cli.mjs';
 import { CliError, EXIT, usage, log, setQuiet, bindCleanups, echoWarnings, onCleanup, offCleanup, sha256File, sha256, displayPath } from './lib/cli.mjs';
 import { loadSets, setHash, shotOf, pageForSet } from './lib/sets.mjs';
 import { captureSet, captureUsable, assertCaptured } from './lib/capture.mjs';
@@ -17,7 +17,7 @@ import {
   appendApproval, appendApprovals, readManifest, listManifests, listReferences, APPROVALS, PK_RE, REFERENCE_DIR,
 } from './lib/manifest.mjs';
 import { decodePNG, encodePNG } from './lib/png.mjs';
-import { contactSheet, downscale } from './lib/metrics.mjs';
+import { contactSheet, downscale } from '../../core/verify/pixel.mjs';
 import { osKey } from './lib/platform.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -54,7 +54,7 @@ function lock(dir) {
     } catch (e) {
       if (e.code !== 'EEXIST') throw e;
       const pid = Number(fs.readFileSync(f, 'utf8'));
-      let alive = false;
+      let alive;
       try { process.kill(pid, 0); alive = true; } catch { alive = false; }
       if (alive && pid !== process.pid) throw new CliError('busy.cache-lock', `另一个进程（pid ${pid}）正在写 ${rel(dir)}`, { hint: '等它结束再跑；确认它已不存在时删掉同名 .lock 文件', exitCode: EXIT.BUSY });
       fs.rmSync(f, { force: true });

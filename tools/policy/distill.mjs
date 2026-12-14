@@ -3,7 +3,7 @@ import { availableParallelism } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
-import { CliError, defineCommand, runCli, isMain } from '../lib/cli.mjs';
+import { CliError, defineCommand, runCli, isMain } from '../../core/foundation/cli.mjs';
 import { evalInt8Mlp, encodePolicyTable, decodePolicyTable, formatPolicyTables } from '../../engine/form/policy-mlp.js';
 import { processSeed } from './hull-worker.mjs';
 import { trainMlp, forwardFp, quantizeMlp } from './train-mlp.mjs';

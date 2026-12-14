@@ -35,7 +35,7 @@
 //   退出码：0 通过 · 2 用法（缺参数、文件不存在、--expect 不是 JSON）· 4 结构检查不通过
 import { readFile } from 'node:fs/promises';
 import { EXIT, bind, exitWith, fail, log } from '../cli.mjs';
-import { defineCommand, isMain, runCli } from '../../../tools/lib/cli.mjs';
+import { defineCommand, isMain, runCli } from '../../../core/foundation/cli.mjs';
 import { topologyOfParts, edgeStats, countPiercingPairs, checkHull } from './topology.mjs';
 
 class GLBError extends Error {}

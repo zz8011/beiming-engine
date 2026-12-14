@@ -1,0 +1,52 @@
+name: 提需求（功能建议）
+description: 提出新能力、渲染路线改进或工作流优化建议
+title: "[Feature] "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎提出改进建议！提出前可先看仓库里的 `docs/DECISIONS.md` 了解项目愿景与现行架构边界。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解决什么问题或场景
+      description: 描述你现在在做影片、写代码或接入 AI 助手时卡在哪里
+      placeholder: 例如：想在批量预览时只渲某几个镜头并快速比对……
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的做法或能力
+      description: 描述你希望看到的命令、界面、能力或行为
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 涉及范围
+      options:
+        - A · 北冥风格路线（WebGL 三渲二）
+        - B · 北冥原生（BNE）
+        - C · 北冥代码动画风格（86 式）
+        - D · 北冥光追（物理路径追踪）
+        - 统一 CLI（beiming）与 MCP
+        - 声音与混音管线
+        - 机器 QA 与验收流程
+        - 文档与新手上手体验
+        - 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 替代方案或补充参考（可选）
+      description: 你目前如何绕过这个问题，或有哪些参考做法
+    validations:
+      required: false

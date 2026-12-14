@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { CoreError, plainRecord, unsafeKey } from '../kernel/errors.mjs';
+import { validateRenderBackend } from '../kernel/spi.mjs';
 import { isCanonicalBackendId, validateCapsDescriptor } from './caps.mjs';
 
 export const PLUGIN_MANIFEST_FORMAT = 'plugin-manifest/1.0';
@@ -120,4 +121,44 @@ export function validatePluginManifest(raw) {
     executorDigest: raw.executorDigest,
     ...extra,
   });
+}
+
+/** 这一版能装载的插件：只有 render-backend 一类、in-process 一种隔离。 */
+export const LOADABLE_PLUGIN_KIND = 'render-backend';
+export const LOADABLE_ISOLATION = 'in-process';
+
+/**
+ * 清单写的种类或隔离方式这一版还不能装时抛 CAPABILITY_UNSUPPORTED（说清是哪一类、哪种隔离）。
+ * 在完整校验之前调用：audio-provider 这类清单缺本类必填字段时，也先报「这一版不支持」而不是字段错。
+ */
+export function assertLoadablePlugin(raw) {
+  const kind = raw?.kind;
+  const isolation = raw?.isolation ?? LOADABLE_ISOLATION;
+  if (PLUGIN_KINDS.includes(kind) && kind !== LOADABLE_PLUGIN_KIND) {
+    const message = `这一版还不支持装载 ${kind} 类插件，只能装 ${LOADABLE_PLUGIN_KIND}`;
+    throw new CoreError({ code: 'CAPABILITY_UNSUPPORTED', path: '/manifest/kind', expected: LOADABLE_PLUGIN_KIND, received: kind, message });
+  }
+  if (VALID_ISOLATION.includes(isolation) && isolation !== LOADABLE_ISOLATION) {
+    const message = `这一版还不支持 ${isolation} 隔离的插件，只能装 ${LOADABLE_ISOLATION}（和引擎同一进程）`;
+    throw new CoreError({ code: 'CAPABILITY_UNSUPPORTED', path: '/manifest/isolation', expected: LOADABLE_ISOLATION, received: isolation, message });
+  }
+}
+
+/** 核对清单和它交出的后端对得上：清单合规、这一版能装、后端过 SPI 校验、后端标识等于清单的 backendId。返回冻结的清单。 */
+export function checkManifestBackend(manifestRaw, backend) {
+  assertLoadablePlugin(manifestRaw);
+  const manifest = validatePluginManifest(manifestRaw);
+  validateRenderBackend(backend);
+  const backendId = backend.canonicalId ?? backend.id;
+  if (backend.id !== manifest.backendId || backendId !== manifest.backendId) {
+    fail('/backend/id', `与清单 backendId 一致（${manifest.backendId}）`, backend.id);
+  }
+  return manifest;
+}
+
+/** 按清单登记后端：内置后端和外部插件都走这一个函数进登记表。 */
+export function registerManifestBackend(registry, manifestRaw, backend) {
+  const manifest = checkManifestBackend(manifestRaw, backend);
+  registry.register(backend);
+  return manifest;
 }

@@ -9,26 +9,19 @@ import { randomBytes } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { atomicWriteFile, atomicWriteJson } from '../foundation/index.mjs';
+import { resolveBeimingHome } from '../foundation/config.mjs';
 import { CoreError, plainRecord } from '../kernel/errors.mjs';
 import { attachEnvelope, permissionDenied } from './errors-helper.mjs';
 import { createV4McpServer, runStdioMcp } from './mcp.mjs';
 import { tokenMatches } from './server-helpers.mjs';
 import { createV4ControlPlane, createV4HttpHandler } from './server.mjs';
 
-export function resolveBeimingHome(opts = {}) {
-  if (typeof opts.dataDir === 'string' && opts.dataDir.trim()) return path.resolve(opts.dataDir);
-  if (typeof opts.homeDir === 'string' && opts.homeDir.trim()) return path.resolve(opts.homeDir);
-  // 未显式注入 env 时继承进程环境：BEIMING_HOME 已在 config.mjs 的 ENV_SCHEMA 登记，
-  // 故不直读 process.env，而是按同 raea-worker.mjs 的 env 继承约定取环境副本后读取。
-  const env = opts.env ?? { ...process.env };
-  if (typeof env?.BEIMING_HOME === 'string' && env.BEIMING_HOME.trim()) return path.resolve(env.BEIMING_HOME);
-  return path.join(os.homedir(), '.beiming');
-}
+// 数据目录的取法放在 core/foundation/config.mjs：插件登记命令（beiming plugin）也用它，不必牵出接口层。
+export { resolveBeimingHome };
 
 const POSIX = process.platform !== 'win32';
 const REAL_PATH_EXPECTED = 'BEIMING_HOME 目录及 token / daemon.lock / daemon.json 均为真实路径，不得为符号链接';

@@ -9,7 +9,7 @@ import { caps } from '../../sources/three/caps.mjs';
 import { loadContracts } from '../contracts/validate.mjs';
 import { eventsTable, renderingOf } from '../eval/input.mjs';
 import { boundsOf, boxOfIds, centroid, diffLayers, dist, expectedLayers, iou, linearError, predictAccumulation } from './compare.mjs';
-import { observed, readObservation, RNG_RUNS } from './fixtures/observe.js';
+import { observed, readObservation, RNG_RUNS } from '../../../core/kernel/observe.js';
 import { effectiveShutter, linearErrBlocked, metaCheck, shotCheck, sourceCheck, timeCheck } from './records.mjs';
 import { checkInvariant } from './invariants.mjs';
 import { importSpecifiers, renderSourceFiles, scanFiles, scanText, shotFiles, sourceFiles, withImports } from './scan.mjs';

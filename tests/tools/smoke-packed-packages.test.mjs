@@ -1,4 +1,4 @@
-// 打包干跑与离线空白目录 5-MCP 冒烟门禁单测。
+// 打包干跑与离线空白目录八动词 MCP 冒烟门禁单测。
 // 覆盖：CLI 契约、打包白名单/许可真值/泄露纯函数、路径与隔离绕过 Fail-Closed、pack-clean 微型仓库端到端全绿，
 // 以及 Windows npm 命令解析路径与零 shell 回归。
 // SPDX-License-Identifier: MIT
@@ -35,7 +35,7 @@ function mcpSource({ server = EXPECTED_MCP_VERBS, wire = EXPECTED_MCP_VERBS, pre
     prelude,
     `const SERVER = ${JSON.stringify(server.map((name) => ({ name })))};`,
     `const WIRE = ${JSON.stringify(wire.map((name) => ({ name })))};`,
-    'export function createMcpServer() {',
+    'export function createV4McpServer() {',
     '  return {',
     '    tools: SERVER,',
     '    handleMessage: async (msg) => {',
@@ -89,7 +89,7 @@ test('CLI 契约：--help 退出 0；未知选项退出 2 并返回合法 C2 JSO
   assert.equal(env.error.code, 'usage.unknown-option');
 });
 
-test('validatePackedFiles 严厉拦截 cases/films/site/out/.git/raea/非MIT/测试文件与宿主机路径泄露', (t) => {
+test('validatePackedFiles 严厉拦截 cases/films/site/out/.git/raea/非宽松许可/测试文件与宿主机路径泄露', (t) => {
   const forbiddenSamples = [
     'cases/catalog.json',
     'films/du/film.json',
@@ -105,16 +105,19 @@ test('validatePackedFiles 严厉拦截 cases/films/site/out/.git/raea/非MIT/测
   const res = validatePackedFiles(['package.json', MCP_ENTRY, ...forbiddenSamples]);
   assert.equal(res.ok, false);
   assert.equal(res.violations.length, forbiddenSamples.length, JSON.stringify(res.violations, null, 2));
+  // packages/raea 不靠目录名拦，靠 REUSE.toml 登记的源码可得许可
+  assert.equal(res.violations.find((v) => v.file === 'packages/raea/Cargo.toml')?.rule, 'rights-reserved');
 
   const dir = tempBase(t, 'bm-pack-audit-');
   mkdirSync(path.join(dir, 'core'), { recursive: true });
   const fakeHost = `${'/'}Users${'/'}alice${'/'}secret`;
-  const fakeFsl = `${'FSL'}-1.1`;
+  const fakeFsl = `${'FSL'}-1.1-ALv2`;
   writeFileSync(path.join(dir, 'core/leak.mjs'), `export const a = "${fakeHost}"; export const b = "${fakeFsl}";\n`);
   const leakRes = validatePackedFiles(['core/leak.mjs'], { extractPackageDir: dir });
   assert.equal(leakRes.ok, false);
   assert.ok(leakRes.violations.some((v) => v.rule === 'host-path'), JSON.stringify(leakRes.violations));
-  assert.ok(leakRes.violations.some((v) => v.rule === 'non-mit-license'), JSON.stringify(leakRes.violations));
+  // 登记表如实写的标准许可名不算泄露，只有宿主机路径命中
+  assert.deepEqual(leakRes.violations.map((v) => v.rule), ['host-path'], JSON.stringify(leakRes.violations));
 });
 
 test('validatePackedFiles 拒绝非 MIT 的 packages/forma/ 子树进入 MIT 打包审计', () => {
@@ -219,7 +222,7 @@ test('findNodeModulesInAncestors 沿完整祖先链 Fail-Closed 识别 node_modu
 test('负例：微型包引入幻影依赖或打包 cases/ 时 Fail-Closed 拦截并彻底清理临时目录', (t) => {
   const base = tempBase(t, 'bm-pack-neg-');
 
-  const phantomRepo = writeRepo(base, 'phantom', { mcp: "import 'nonexistent-phantom-dep-xyz';\nexport const createMcpServer = () => null;\n" });
+  const phantomRepo = writeRepo(base, 'phantom', { mcp: "import 'nonexistent-phantom-dep-xyz';\nexport const createV4McpServer = () => null;\n" });
   let seenTmpA = null;
   assert.throws(
     () => smokePackedPackages({ root: phantomRepo, smokeModules: [MCP_ENTRY], onTempDir: (d) => { seenTmpA = d; } }),
@@ -238,7 +241,7 @@ test('负例：微型包引入幻影依赖或打包 cases/ 时 Fail-Closed 拦�
   assert.ok(seenTmpB && !existsSync(seenTmpB), '白名单拦截失败后也必须清理 /tmp/bm-smoke-* 目录');
 });
 
-test('正例：pack-clean 微型仓库端到端全绿（显式 smokeModules，零幻影依赖、5 动词 MCP 可引导、临时目录清理）', (t) => {
+test('正例：pack-clean 微型仓库端到端全绿（显式 smokeModules，零幻影依赖、八动词 MCP 可引导、临时目录清理）', (t) => {
   const base = tempBase(t, 'bm-pack-pos-');
   const repo = writeRepo(base, 'explicit');
 
@@ -266,13 +269,13 @@ test('正例：默认 smokeModules（不显式传）下洁净微包含 core/api/
   assert.ok(seenTmp && !existsSync(seenTmp), '成功后也必须清理 /tmp/bm-smoke-* 目录');
 });
 
-test('负例：5-MCP 的 server.tools 或 wire tools/list 重复 / 缺 / 多动词时 Fail-Closed', (t) => {
+test('负例：八动词 MCP 的 server.tools 或 wire tools/list 重复 / 缺 / 多动词时 Fail-Closed', (t) => {
   const base = tempBase(t, 'bm-pack-verbs-');
-  const dup = ['compile', 'compile', 'compile', 'compile', 'compile'];
+  const dup = Array(EXPECTED_MCP_VERBS.length).fill('compile');
   const cases = [
     ['wireDup', { wire: dup }],
     ['serverDup', { server: dup }],
-    ['wireMissing', { wire: EXPECTED_MCP_VERBS.slice(0, 4) }],
+    ['wireMissing', { wire: EXPECTED_MCP_VERBS.slice(0, -1) }],
     ['wireExtra', { wire: [...EXPECTED_MCP_VERBS, 'paint-approve'] }],
   ];
   for (const [name, variant] of cases) {
@@ -316,7 +319,7 @@ test('负例：宿主 NODE_OPTIONS --import 预加载不得穿透隔离冒烟（
     ');',
     '',
   ].join('\n'));
-  const repo = writeRepo(base, 'phantom', { mcp: "import 'nonexistent-phantom-dep-xyz';\nexport const createMcpServer = () => null;\n" });
+  const repo = writeRepo(base, 'phantom', { mcp: "import 'nonexistent-phantom-dep-xyz';\nexport const createV4McpServer = () => null;\n" });
   const saved = process.env.NODE_OPTIONS;
   process.env.NODE_OPTIONS = `--import=${pathToFileURL(preloadPath).href}`;
   try {
@@ -343,22 +346,25 @@ test('validatePackedFiles 双向核对声明清单与落盘文件，非常规文
   }
 });
 
-test('泄露扫描覆盖新增文本类型与无后缀 LICENSE / NOTICE，并拦截 .npmrc', (t) => {
+test('泄露扫描覆盖新增文本类型与无后缀 LICENSE / NOTICE，放行标准许可名，并拦截 .npmrc', (t) => {
   const dir = tempBase(t, 'bm-pack-leak-');
   const ref = ['LicenseRef', 'beiming-source-available'].join('-');
   const allRights = ['LicenseRef', 'AllRightsReserved'].join('-');
   const casebook = ['LicenseRef', 'Casebook-Archive'].join('-');
   const host = `${'/'}home${'/'}alice${'/'}x`;
   const files = {
-    'a.d.ts': ref, 'b.mts': host, 'c.cts': host, 'd.yml': host, 'e.yaml': host, 'f.toml': host,
+    'a.d.ts': host, 'b.mts': host, 'c.cts': host, 'd.yml': host, 'e.yaml': host, 'f.toml': host,
     'g.sh': host, 'h.ps1': host, 'i.py': host, 'j.rs': host, 'k.wgsl': host, 'l.svg': host,
-    'm.ts': ref, 'LICENSE': allRights, 'NOTICE': casebook,
+    'm.ts': host, 'LICENSE': host, 'NOTICE': host,
   };
+  const registry = `${ref} ${allRights} ${casebook} ${'FSL'}-1.1-ALv2`;
+  writeFileSync(path.join(dir, 'routes.json'), registry);
   for (const [name, text] of Object.entries(files)) writeFileSync(path.join(dir, name), text);
-  const res = validatePackedFiles([...Object.keys(files), '.npmrc'], { extractPackageDir: dir });
+  const res = validatePackedFiles([...Object.keys(files), 'routes.json', '.npmrc'], { extractPackageDir: dir });
   for (const name of Object.keys(files)) {
-    assert.ok(res.violations.some((v) => v.file === name && ['host-path', 'reserved-license-ref'].includes(v.rule)), `${name}: ${JSON.stringify(res.violations)}`);
+    assert.ok(res.violations.some((v) => v.file === name && v.rule === 'host-path'), `${name}: ${JSON.stringify(res.violations)}`);
   }
+  assert.equal(res.violations.some((v) => v.file === 'routes.json'), false, JSON.stringify(res.violations));
   assert.ok(res.violations.some((v) => v.file === '.npmrc' && v.rule === 'forbidden-file'), JSON.stringify(res.violations));
 });
 
@@ -443,4 +449,22 @@ test('零 shell / 零裸 npm.cmd 回归：工具源码只经 process.execPath + 
   assert.doesNotMatch(src, /npm\.cmd/i, '工具源码严禁直接引用 npm.cmd');
   assert.match(src, /process\.execPath/, '必须经 process.execPath 启动子进程');
   assert.match(src, /npm-cli\.js/, '必须解析 npm-cli.js 路径');
+});
+
+test('文件头声明了非宽松许可的文件放在默认 MIT 的目录里也拦下，并指出文件；MIT 文件头放行', (t) => {
+  const dir = tempBase(t, 'bm-pack-header-');
+  mkdirSync(path.join(dir, 'core'), { recursive: true });
+  const tag = ['SPDX', 'License', 'Identifier'].join('-');
+  writeFileSync(path.join(dir, 'core/fsl.mjs'), `// ${tag}: ${['LicenseRef', 'FSL', '1.1', 'ALv2'].join('-')}\nexport const a = 1;\n`);
+  writeFileSync(path.join(dir, 'core/arr.py'), `# ${tag}: ${['LicenseRef', 'AllRightsReserved'].join('-')}\n`);
+  writeFileSync(path.join(dir, 'core/ok.mjs'), `// ${tag}: MIT\nexport const b = 1;\n`);
+  const res = validatePackedFiles(['core/fsl.mjs', 'core/arr.py', 'core/ok.mjs'], { extractPackageDir: dir });
+  assert.deepEqual(res.violations.filter((v) => v.rule === 'header-license').map((v) => v.file).sort(), ['core/arr.py', 'core/fsl.mjs'], JSON.stringify(res.violations));
+  assert.equal(res.violations.some((v) => v.file === 'core/ok.mjs'), false);
+});
+
+test('维护者工具与路线目录不许进发行包', () => {
+  for (const rel of ['routes/a-webgl/template/main.js', 'tools/repo-check/rules/x.mjs', 'tools/eval/run.mjs', 'tools/baseline/golden.mjs', 'tools/nightly/x.mjs', 'tools/compliance/scan.mjs', 'tools/ci/x.mjs']) {
+    assert.ok(validatePackedFiles([rel]).violations.some((v) => v.rule === 'forbidden-prefix'), rel);
+  }
 });

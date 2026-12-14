@@ -47,7 +47,7 @@ const BACKEND_BLUEPRINTS = Object.freeze([
     latencyBand: 'tens-of-ms',
     costBand: 'low',
     hardware: 'cpu',
-    builtin: true,
+    builtin: false, // 内核里只有占位，宿主要由运行时注入；没注入时如实报 adapter-required
     aov: [],
     sceneQuery: [],
     envSignals: ['BEIMING_CHROME'],
@@ -212,6 +212,20 @@ const CANNOT_DO = Object.freeze([
     refusalCode: 'CAPABILITY_UNSUPPORTED',
     alternative: '通过 ClusterExecutor / PackProvider SPI 对接自有算力节点或外部资产库。',
   },
+  {
+    id: 'no-agent-self-approve',
+    category: 'human-approval',
+    summary: 'Agent 不能替人通过创作闸门或批准花钱的计划（D08 三道创作闸门、film paint-approve），审批要记录人的原话，MCP 入口不提供审批。',
+    refusalCode: 'AUTH_SCOPE_DENIED',
+    alternative: '把待批内容交给人，由人在本机命令行审批后再继续。',
+  },
+  {
+    id: 'no-internal-archive-reuse',
+    category: 'rights',
+    summary: 'cases/ 里 rights.clearance=internal 的归档与客户素材不能复用到新作品或对外物料。',
+    refusalCode: 'AUTH_SCOPE_DENIED',
+    alternative: '只用授权清楚的素材，或用程序化生成替代。',
+  },
 ]);
 
 const REJECTED_DIRECTIONS = Object.freeze([
@@ -312,7 +326,11 @@ function frozenCopy(value) {
  * 构建 capabilities/1.0 完整能力边界清册。
  * 绝不直读 process.env，绝不回传宿主绝对路径或凭据值。
  */
-export function buildCapabilities({ root = null, env = {}, backends = null, packs = null } = {}) {
+export function buildCapabilities({ root = null, env = {}, backends = null, packs = null, plugins = null } = {}) {
+  // 使用者装的插件（beiming plugin add）：装上的后端已在 backends 里，这里补上名字与状态；装不上的也列出原因。
+  const pluginRows = Array.isArray(plugins) ? plugins.filter((p) => safeId(p?.backendId)) : [];
+  // 两个插件报了同一个后端标识时只有先装上的那个可用：可用的排后面，由它决定这一行的名字
+  const pluginOf = new Map([...pluginRows.filter((p) => p.status !== 'available'), ...pluginRows.filter((p) => p.status === 'available')].map((p) => [p.backendId, p]));
   const registeredBackends = new Set([...collectRegisteredIds(backends)].map(canonicalBackendId).filter(Boolean));
   const registeredPacks = [...collectRegisteredIds(packs)].sort();
   const safeEnv = env && typeof env === 'object' ? env : {};
@@ -338,19 +356,22 @@ export function buildCapabilities({ root = null, env = {}, backends = null, pack
   });
 
   const knownSet = new Set(CANONICAL_BACKEND_IDS);
-  for (const extraId of [...registeredBackends].sort()) {
+  for (const extraId of [...new Set([...registeredBackends, ...pluginOf.keys()])].sort()) {
     if (knownSet.has(extraId)) continue;
+    const plugin = pluginOf.get(extraId);
+    const available = registeredBackends.has(extraId);
     backendRows.push(Object.freeze({
       id: extraId,
       renderMode: extraId.startsWith('ext.') ? 'external' : 'realtime-native',
-      title: `运行时注入后端（${extraId}）`,
+      title: plugin ? `插件 ${plugin.id}@${plugin.version}（${plugin.license}）` : `运行时注入后端（${extraId}）`,
       qualityTier: 'adapter-defined',
       latencyBand: 'adapter-defined',
       costBand: 'mid',
       hardware: 'adapter-defined',
       builtin: false,
-      available: true,
-      status: 'available',
+      available,
+      status: available ? 'available' : (plugin?.status ?? 'adapter-required'),
+      ...(plugin && !available ? { reason: plugin.reason } : {}),
       aov: [],
       sceneQuery: [],
     }));
@@ -370,6 +391,7 @@ export function buildCapabilities({ root = null, env = {}, backends = null, pack
     spendApprovalRequired: frozenCopy(SPEND_APPROVAL_REQUIRED),
     verbs: frozenCopy(CANONICAL_VERBS),
     packProviders: Object.freeze(registeredPacks),
+    ...(Array.isArray(plugins) ? { plugins: frozenCopy(plugins) } : {}),
     runtimeHints: Object.freeze({
       ffmpegConfigured: hasEnvSignal(safeEnv, ['FFMPEG']),
       cudaErbConfigured: hasEnvSignal(safeEnv, ['BEIMING_NVCC']),

@@ -8,7 +8,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadGpu } from '../../engine/offscreen/load.mjs';
-import { createHost } from '../../engine/offscreen/host.mjs';
+import { createHost } from '../../core/backends/webgpu/host.mjs';
 import { loadCanvas } from '../../engine/offscreen/canvas.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -28,7 +28,8 @@ function makeRepoSandbox(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-m7-scaffold-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(dir, 'package.json'));
-  for (const rel of ['routes', 'engine', 'tools']) {
+  // 清单在 tests/render/partial-trees.json
+  for (const rel of JSON.parse(fs.readFileSync(path.join(ROOT, 'tests/render/partial-trees.json'), 'utf8')).filmSandbox) {
     fs.cpSync(path.join(ROOT, rel), path.join(dir, rel), { recursive: true });
   }
   for (const rel of ['node_modules', 'assets', 'media', 'fonts']) {

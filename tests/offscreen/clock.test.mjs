@@ -1,7 +1,7 @@
-// 离屏出片 · 确定性帧时钟（engine/offscreen/clock.mjs）：纯 JS，不需要 GPU。
+// 离屏出片 · 确定性帧时钟（core/backends/webgpu/host-utils.mjs，由 host.mjs 重导出）：纯 JS，不需要 GPU。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createFrameClock } from '../../engine/offscreen/clock.mjs';
+import { createFrameClock } from '../../core/backends/webgpu/host.mjs';
 
 test('tick 调用已登记的回调，各调一次，参数是时刻', () => {
   const c = createFrameClock(), got = [];

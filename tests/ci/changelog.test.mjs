@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseChangelog, releaseNotes, normalizeVersion, compareVersions, TYPES, readFragments, mergeFragments } from './changelog.mjs';
+import { parseChangelog, releaseNotes, normalizeVersion, compareVersions, TYPES, readFragments, mergeFragments, cutRelease } from './changelog.mjs';
 import { CliError, EXIT } from '../../tools/run-tests.mjs';
 import { makeRepo, runNode, REPO } from './helpers.mjs';
 
@@ -108,7 +108,8 @@ test('仓库自己的 CHANGELOG.md 合规，且有 [Unreleased] 与 [1.0.0]（�
   const r = await runNode(TOOL, ['check', '--json']);
   assert.equal(r.code, 0, r.stderr);
   assert.equal(r.json.ok, true);
-  assert.ok(r.json.unreleasedEntries > 0);
+  // 刚发完一版时 [Unreleased] 是空的：发版提交推上主干后这条也要过（发版流水线会在切段之后跑它）
+  assert.ok(Number.isInteger(r.json.unreleasedEntries) && r.json.unreleasedEntries >= 0);
   assert.ok(r.json.versions.some(v => v.version === '1.0.0'));
   const n = await runNode(TOOL, ['notes', 'v1.0', '--json']);
   assert.equal(n.code, 0, n.stderr);
@@ -245,4 +246,16 @@ test('评审补洞：没闭合的代码块与片段里的链接定义报错；[U
   const o = mergeFragments(only, [frag('a.added.md', '- 新\n')]);
   assert.match(o, /- 旧\n- 新\n\n\[Unreleased\]: https:/);
   assert.equal(parseChangelog(o).links.unreleased, 'https://example.com/compare');
+});
+
+test('cut：[Unreleased] 的内容挪到新版本标题下，[Unreleased] 留空，文末比较链接跟着改；版本要比已发布的新', () => {
+  const text = ['# 更新日志', '', '## [Unreleased]', '', '### Added', '- 新东西', '', '## [1.0.0] - 2026-01-01', '', '### Added', '- 旧东西', '',
+    '[Unreleased]: https://example.com/r/compare/v1.0.0...HEAD', '[1.0.0]: https://example.com/r/releases/tag/v1.0.0', ''].join('\n');
+  const cut = cutRelease(text, '1.1.0-alpha.1', '2026-12-14');
+  const parsed = parseChangelog(cut);
+  assert.deepEqual(parsed.errors, []);
+  assert.deepEqual(parsed.sections.map(s => [s.label, s.entries]), [['Unreleased', 0], ['1.1.0-alpha.1', 1], ['1.0.0', 1]]);
+  assert.match(cut, /^\[Unreleased\]: https:\/\/example\.com\/r\/compare\/v1\.1\.0-alpha\.1\.\.\.HEAD$/m);
+  assert.match(cut, /^\[1\.1\.0-alpha\.1\]: https:\/\/example\.com\/r\/compare\/v1\.0\.0\.\.\.v1\.1\.0-alpha\.1$/m);
+  assert.ok(parseChangelog(cutRelease(text, '1.0.0-alpha.2', '2026-12-14')).errors.some(e => /从新到旧/.test(e)), '比已发布的 1.0.0 旧的预发布号过不了结构检查');
 });

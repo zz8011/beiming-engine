@@ -6,7 +6,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { Writable } from 'node:stream';
-import { runCli, sha256 } from '../../tools/lib/cli.mjs';
+import { runCli, sha256 } from '../../core/foundation/cli.mjs';
 import { command, runPaint } from '../../tools/paint/cli.mjs';
 import { createProvider } from '../../tools/paint/lib/provider.mjs';
 import { openSession, sessionKey } from '../../tools/paint/lib/session.mjs';

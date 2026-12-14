@@ -7,7 +7,7 @@
 - `fonts.lock.json` 锁定完整的 OFL 原始字体（Ma Shan Zheng 2.003、Noto Sans SC 2.004、Barlow 1.408 三个字重）：版本、上游提交、下载地址、大小与 sha256、版权行、保留字体名。字体本体不进 git（决定 D10），`node tools/fonts/fetch.mjs` 一次下载到缓存目录 `.cache/fonts/`（或环境变量 `BEIMING_FONT_CACHE`）并逐字节核对。
 - `licenses/` 是每款字体随发布的 OFL 全文（`fonts.lock.json` 里记了它们的 sha256）；子集化时随字体复制进作品目录。
 - `node tools/fonts/subset.mjs films/<名>` 按作品 `film.json` 的 `texts`（画面文字白名单）与 `fonts`（字族 → 锁定字体）离线生成 `films/<名>/fonts/*.woff2` + `fonts.json` 清单；原始字体里没有的字直接失败并列出该字。页面用 `engine/style/fonts.js` 读同一份清单，画字前再核对一遍，缺字就报错，绝不回退系统字体。
-- 子集化用 Python fontTools（`npm run setup` 装好；解释器按 `tools/env/py.mjs` 的统一顺序找，也可设 `BEIMING_PYTHON`）；同样的输入得到逐字节相同的子集（固定 `SOURCE_DATE_EPOCH`）。`fonts.json` 里附逐条文字的覆盖率报告。
+- 子集化用 Python fontTools（`beiming setup` 装好；解释器按 `tools/env/py.mjs` 的统一顺序找，也可设 `BEIMING_PYTHON`）；同样的输入得到逐字节相同的子集（固定 `SOURCE_DATE_EPOCH`）。`fonts.json` 里附逐条文字的覆盖率报告。
 
 ## 《北冥》共用子集的来历
 

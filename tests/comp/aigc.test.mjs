@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { EXPLICIT, implicitLabel, ffmpegMetadataArgs, parseImplicitLabel, hasC2pa, fileHasC2pa, platesProvenance, docClaims } from '../../tools/compliance/lib/aigc.mjs';
+import { EXPLICIT, implicitLabel, ffmpegMetadataArgs, parseImplicitLabel, hasC2pa, fileHasC2pa, platesProvenance, docClaims } from '../../core/foundation/aigc.mjs';
 import { REPO, mkRepo, rm, runCli, parseEnvelope } from './helpers.mjs';
 
 test('隐式标识：生成后能原样解析回来', () => {

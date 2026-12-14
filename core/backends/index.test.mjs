@@ -488,3 +488,31 @@ test('PR95-default-webgpu-capabilities-match：默认宿主 capabilities 按真�
     { aov: [...descriptor.aov], sceneQuery: [...descriptor.sceneQuery] },
   );
 });
+
+test('内置后端走同一份清单：每个内置后端的清单都合规，按清单登记后登记表里的后端和清单一一对应', async () => {
+  const { builtinBackendManifests, registerBuiltinBackends, registerManifestBackend, assertLoadablePlugin } = await import('./index.mjs');
+  const { createRenderBackendRegistry } = await import('../kernel/spi.mjs');
+  const manifests = builtinBackendManifests();
+  assert.deepEqual(manifests.map((m) => m.backendId), [...CANONICAL_BACKEND_IDS]);
+  for (const m of manifests) {
+    assert.deepEqual(validatePluginManifest(JSON.parse(JSON.stringify(m))), m, `${m.id} 的清单过得了 validatePluginManifest`);
+    assert.equal(m.kind, 'render-backend');
+    assert.equal(m.isolation, 'in-process');
+    assert.doesNotThrow(() => assertLoadablePlugin(m));
+    assert.ok(fs.existsSync(new URL(m.entry, new URL('./index.mjs', import.meta.url))), `${m.id} 的入口 ${m.entry} 在 core/backends/ 里`);
+    assert.deepEqual(m.caps, BUILTIN_CAPS_DESCRIPTORS[m.backendId]);
+  }
+  const registry = createRenderBackendRegistry({ builtins: false });
+  const registered = registerBuiltinBackends(registry);
+  assert.deepEqual(registered, manifests);
+  assert.deepEqual(registry.list().map((b) => b.id).sort(), manifests.map((m) => m.backendId).sort());
+  for (const m of manifests) assert.equal(registry.get(m.backendId).canonicalId, m.backendId);
+
+  // 同一个函数拒绝清单和后端对不上、以及这一版不装的种类与隔离方式；被拒的不进登记表。
+  const other = createRenderBackendRegistry({ builtins: false });
+  const webgpu = manifests[0];
+  assert.throws(() => registerManifestBackend(other, { ...webgpu, backendId: 'ext.other', caps: undefined }, createRenderBackend({ id: 'beiming-webgpu' })), (e) => e instanceof CoreError && e.path === '/backend/id');
+  assert.throws(() => registerManifestBackend(other, { ...webgpu, isolation: 'subprocess' }, createRenderBackend({ id: 'beiming-webgpu' })), (e) => e.code === 'CAPABILITY_UNSUPPORTED' && /subprocess/.test(e.message));
+  assert.throws(() => assertLoadablePlugin({ kind: 'audio-provider' }), (e) => e.code === 'CAPABILITY_UNSUPPORTED' && /audio-provider/.test(e.message));
+  assert.equal(other.list().length, 0);
+});

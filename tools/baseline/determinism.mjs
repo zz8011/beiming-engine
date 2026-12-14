@@ -4,17 +4,17 @@
 //   node tools/baseline/determinism.mjs <作品目录> [选项]        例：node tools/baseline/determinism.mjs . --seams --workers 4
 //   node tools/baseline/determinism.mjs --template a|c [选项]    检查路线模版（按 new-film 的规则临时实例化，结束即删）
 //   node tools/baseline/determinism.mjs --scan-only [--path <目录>]…   只做静态扫描
-// 命令约定（参数、--help、--json 信封、退出码、信号收尾）用 tools/lib/cli.mjs（docs/CLI.md）。
-import { readFilmDocument } from '../lib/film-json.mjs';
+// 命令约定（参数、--help、--json 信封、退出码、信号收尾）用 core/foundation/cli.mjs（docs/CLI.md）。
+import { readFilmDocument } from '../../core/foundation/film-json.mjs';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defineCommand, runCli, isMain } from '../lib/cli.mjs';
+import { defineCommand, runCli, isMain } from '../../core/foundation/cli.mjs';
 import { CliError, EXIT, codeFor, usage, log, setQuiet, bindCleanups, echoWarnings, parseSize, sha256File, displayPath } from './lib/cli.mjs';
 import { runWorker, materializeTemplate, noBrowserHint } from './lib/capture.mjs';
 import { decodePNG, encodePNG } from './lib/png.mjs';
-import { compareImages, diffHeatmap } from './lib/metrics.mjs';
+import { compareImages, diffHeatmap } from '../../core/verify/pixel.mjs';
 import { scanFiles, listFiles, defaultTargets, loadAllow } from './lib/scan.mjs';
 import { runId, headCommit, dirtyPixelPaths } from './lib/git.mjs';
 import { osKey, platformKey, deviceSlug } from './lib/platform.mjs';
@@ -344,8 +344,8 @@ function failWorker(r, what) {
 }
 
 async function runOffscreenDeterminism({ dir, label, film, size, fps, W, seed, gpu, opts, outDir }) {
-  const { loadGpu } = await import('../../engine/offscreen/load.mjs');
-  const { createHost } = await import('../../engine/offscreen/host.mjs');
+  const { loadGpu, toOffscreenCliError = (e) => e } = await import('../../engine/offscreen/load.mjs');
+  const { createHost } = await import('../../core/backends/webgpu/host.mjs');
   const { renderFrames } = await import('../../engine/offscreen/frames.mjs');
   const entry = path.join(dir, 'offscreen.mjs');
   const query = opts.query || '';
@@ -353,8 +353,9 @@ async function runOffscreenDeterminism({ dir, label, film, size, fps, W, seed, g
   try {
     loadedGpu = await loadGpu();
     ownerHost = await createHost({ gpu: loadedGpu, width: size[0], height: size[1], fps, query });
-  } catch (e) {
-    const isEnv = String(e?.code || '').startsWith('env.');
+  } catch (rawErr) {
+    const e = toOffscreenCliError(rawErr);
+    const isEnv = String(e?.code || '').startsWith('env.') || e?.exitCode === EXIT.ENV;
     throw new CliError(isEnv ? codeFor(EXIT.ENV, 'offscreen-env') : codeFor(EXIT.FAIL, 'offscreen-init'), `离屏宿主启动失败：${e.message}`, { hint: e.hint || null, exitCode: isEnv ? EXIT.ENV : EXIT.FAIL });
   }
   try {
@@ -461,6 +462,8 @@ async function runOffscreenDeterminism({ dir, label, film, size, fps, W, seed, g
         scanHint: '改成由 f 与固定种子算出；只用于计时的写法在同一行加 // determinism-ok: <理由>',
       },
     });
+  } catch (e) {
+    throw toOffscreenCliError(e);
   } finally {
     ownerHost?.dispose();
   }

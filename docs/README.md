@@ -42,25 +42,27 @@
 | 文档或入口 | 讲什么 |
 |---|---|
 | [核心引擎重构规范](specs/2026-12-06-core-refactor-spec.md) | 5 层严格 DAG 架构（`core/foundation/` → `kernel` → `backends` → `comp`/`jobs` → `api`）、`FilmIR v1`、三大通用插件 SPI 与同构 5 动词接口 |
-| [核心 5 动词入口 core/api](../core/api/cli.mjs) | 同构 `compile / preview / render / inspect / diff` CLI、SDK、HTTP 与 5 工具 stdio MCP（`node core/api/cli.mjs mcp`） |
+| [核心 5 动词入口 core/api](../core/api/cli.mjs) | 同构 `compile / preview / render / inspect / diff` CLI、SDK 与 HTTP |
+| [带渲染的八动词入口](../beiming/api/RENDER.md) | agent 唯一的 MCP 入口 `beiming mcp connect`：八个工具，试渲与出片真出画面，出一部片的四步和目前没接通的部分 |
 | [Agent 参考手册](AGENT_REFERENCE.md) | 面向 agent 的全量指令优先级、四条路线入口、创作闸门、多代理围栏与权利边界参考 |
+| [架构边界索引](architecture/README.md) | 一页一条讲清核心分层、新旧目录边界、agent 控制面、后端与插件、发行包、B 路线运行时、作品与产物、core-render 拆仓 |
 | [core-render 拆仓边界](architecture/core-render-split-boundary.md) | Rust `beiming-core-path`（`core-render`）独立拆分仓的 `Cargo.toml`、源码零 `unwrap` 与集成门禁契约 |
 | [新系统根目录 beiming/](../beiming/README.md) | 12 个一级组件总览、与 `core/` 5 层 DAG 的兼容边界、三条依赖规则与 `guard.mjs` 守门说明 |
-| [制片接口 beiming/api](../beiming/api/README.md) | 给 agent 用的 HTTP 与 stdio MCP 制片服务（23 个路由动词，[OpenAPI](../beiming/api/openapi.json)） |
 | [异步推理 beiming/infer](../beiming/infer/README.md) | 外部推理作业协议、内容寻址缓存、内容锁与用量入账 |
 | [硬表面核心接管记录](../beiming/bench/takeover/hard-surface/README.md) | 2026-12-08 批准硬表面片型默认切至核心帧源（28 天并行对照期至 2027-01-05）与门禁实测读数 |
 | [几何建模内核 packages/forma](../packages/forma/README.md) | 仓内参数化与布尔几何内核（Rust / WASM / CLI / 4 工具 MCP），经 `asset.forma` 卡对接制片系统 |
-| [仓内原生运行时 packages/raea](../packages/raea/README.md) | B 路线仓内原生渲染运行时源码（`beiming-raea`，依据 [D21](decisions/2026-12-07-b-route-own-runtime.md) 本地构建到仓外缓存） |
-| [逐视角贴图绘制 tools/paint](../tools/paint/cli.mjs) | 视角规划、逐视角出图、图集投射、接缝整合与投射质检记录（`npm run paint`） |
-| [DCC 同步 tools/dcc](../tools/dcc/README.md) | 将 GLB 与绘制输出打包为 Blender / Unreal 导入脚本与溯源同步包（`npm run dcc:sync`） |
-| [统一 MCP 命令中枢 tools/mcp/hub.mjs](../tools/mcp/hub.mjs) | 推荐的统一 stdio MCP 入口（`node tools/mcp/hub.mjs`，默认提供 10 个工具，配齐 `BEIMING_API_TOKEN` 或 `--include-api` 自动桥接 33 个工具，严格排除人工花费审批） |
-| [出片与绘制 MCP 入口 tools/mcp](../tools/mcp/server.mjs) | 面向 `tools/film` 的 5 工具 stdio JSON-RPC MCP 入口（向后兼容，不含人工花费审批） |
+| [仓内原生运行时 packages/raea](../packages/raea/README.md) | B 路线仓内原生渲染运行时源码（`beiming-raea`，依据 [D21](DECISIONS.md#D21) 本地构建到仓外缓存） |
+| [逐视角贴图绘制 tools/paint](../tools/paint/cli.mjs) | 视角规划、逐视角出图、图集投射、接缝整合与投射质检记录（`beiming paint`） |
+| [DCC 同步 tools/dcc](../tools/dcc/README.md) | 将 GLB 与绘制输出打包为 Blender / Unreal 导入脚本与溯源同步包（`beiming dcc sync`） |
 
 ## 环境与工作站
 
 | 文档 | 讲什么 |
 |---|---|
-| [能力与边界自查 tools/capabilities.mjs](../tools/capabilities.mjs) | `npm run capabilities`：离线输出本机真实可用能力、明确边界与 MCP 入口（机器读加 `-- --json`，本机回环服务探测加 `-- --probe-loopback`） |
+| [从零搭建到出第一部片](SETUP.md) | 面向新手的七步上手指南：装环境、体检、新建作品、按路线准备、出片验收与接入 MCP |
+| [常见问题](FAQ.md) | 安装、体检、显卡、四条路线常见坑与提交合规报错的排查与解法 |
+| [参与贡献](../CONTRIBUTING.md) | 搭环境、必过检查、提交与 PR 规矩、只读禁区与行为准则 |
+| [能力与边界自查](CLI.md#9-命令清单) | `beiming capabilities`：和 MCP `capabilities` 工具同一份的能力清单（后端可用状态、能做与不能做，机器读加 `--json`）；本机缺什么、回环服务在不在看 `beiming doctor` |
 | [运行环境](ENVIRONMENT.md) | 三平台安装（含 PowerShell 写法）、doctor 与 setup、版本要求、环境变量总表、镜像与离线、存储分层 |
 | [在 RTX 工作站上渲染](RTX工作站.md) | 装环境、让 WebGL 用上独显、渲染器与环境变量对照、从控制机远程出片（[tools/remote](../tools/remote/README.md)） |
 | [验收与 RTX 5090 执行](routes/validation-and-rtx.md) | 交付契约、阶段门槛、共享工作站的占用检查与证据 |
@@ -111,11 +113,7 @@ npm run test:cases       # 案例库工具与相关规则的测试
 | [原生运行时源码与集成](raea/README.md) | B 路线底层：运行时源码对照、10 秒原生实验、集成设计稿 |
 | [命令约定](CLI.md) | 退出码、`--json` 信封、参数规则、全部 npm 脚本的清单与状态 |
 | [迁移核验记录](migrations/R15-sample-relocation.md)、[CLI 参数兼容矩阵](migrations/R12-cli-argv.md) | 《北冥》样片归位逐帧核验与工具侧命令行参数解析兼容矩阵 |
-| [决定书](decisions/2026-11-10-industrial-baseline.md) | D01–D13：四条路线、FSL 边界、命名、交付档位、创作闸门、运行时版本、存储、AI 标识、离屏出片与物理光追 |
-| [核心帧源的源码边界](decisions/2026-11-23-core-source-boundary.md) | D14：核心帧源的路径追踪内核源码进仓库的条件；D13 里源码不进主仓的那一句只管 D 路线 |
-| [Blender 主版本与二进制哈希锁定](decisions/2026-11-30-blender-version-lock.md) | D15：帧源、标准答案机与资产工具统一用 Blender 5.2.3，三个平台的可执行文件哈希登记在 `tools/env/spec.json`，由环境体检核对 |
-| [架构主干、路线边界与工程治理决定](decisions/2026-12-03-architecture-and-boundaries.md) | D16–D20：页面渲染器主干、内核出帧终态、离屏宿主独立维护、Windows 长期支持与合规流程纪律（D18 的 B 路线迁出条款已由 D21 取代） |
-| [B 路线仓内原生运行时与构建锁决定](decisions/2026-12-07-b-route-own-runtime.md) | D21：B 路线保留在主仓内，原生运行时源码置于 `packages/raea/`（`beiming-raea`），经 `runtime.mjs build` 构建到仓外缓存并由 `runtime.lock.json` 锁定 `sourceTree` |
+| [决定记录](DECISIONS.md) | 一页汇总全部现行架构与工程决定（D01–D23，含愿景、agent 自主边界、对应自动检查、重审条件与已废止清单） |
 | [作品站产品说明](../site/PRODUCT.md)、[设计说明](../site/DESIGN.md)、[构建契约](../site/CONTRACT.md) | 作品站给谁看、怎么设计、定稿文案与数字出处、构建器做什么 |
 
 ## 对外名称与上游项目名
@@ -125,7 +123,7 @@ npm run test:cases       # 案例库工具与相关规则的测试
 | 对外名称 | 是什么 | 工程里的目录与命令 |
 |---|---|---|
 | 北冥风格路线 · WebGL 三渲二 | 浏览器里的 WebGL 与 Canvas 2D（或 Node + Dawn 离屏 WebGPU）逐帧出片 | `routes/a-webgl/`、`engine/`、`src/`、`lab/`；后端字段 `three` 或 `webgpu` |
-| 北冥原生 · BNE | 通用原生渲染，由仓内 `packages/raea/`（`beiming-raea`）源码构建到仓外缓存运行（D21） | `routes/b-native/`、`engine/native/`、`packages/raea/`、`npm run b:build-runtime`、`npm run b:render`；兼容保留名 `examples/raea/`、`docs/raea/`、`RAEA_BIN` |
+| 北冥原生 · BNE | 通用原生渲染，由仓内 `packages/raea/`（`beiming-raea`）源码构建到仓外缓存运行（D21） | `routes/b-native/`、`engine/native/`、`packages/raea/`、`beiming b build-runtime`、`beiming b render`；兼容保留名 `examples/raea/`、`docs/raea/`、`RAEA_BIN` |
 | 北冥代码动画风格 · 86 式 | 页面型代码动画的方法库与 C 模版 | `routes/c-style/`；风格库快照在 `cases/vendor/`，来源见 [THIRD-PARTY.md](../THIRD-PARTY.md) |
 | 北冥光追 · 物理路径追踪 | 确定性硬件光追与 Compute BVH 物理三维出片，调用上游开源运行时 ThreeRT（MIT） | `routes/d-pathtrace/`、`engine/pathtrace/`；环境变量 `BEIMING_PT_BIN`，后端字段 `pathtrace` |
 

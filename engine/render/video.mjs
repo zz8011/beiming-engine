@@ -15,13 +15,13 @@
 //   停下其余各块，关掉所有浏览器和 FFmpeg，删掉临时目录 <输出目录>/.segs-*，写 status=failed 的运行记录，以约定的退出码退出。
 //   --resume 时块放在 <输出>.parts/，失败后保留，下次加 --resume 只补渲没完成的块：开渲前先写下这次的参数键（parts.json），
 //   参数、浏览器构建或 GPU 后端变了就整个清空重渲；每块的旁注另记渲它时加载过的文件的内容哈希，文件变了的块重渲。
-// AIGC（D11）：film.json 声明 aigc.contains 时，成片的 comment 元数据写隐式标识（tools/compliance/lib/aigc.mjs）。
+// AIGC（D11）：film.json 声明 aigc.contains 时，成片的 comment 元数据写隐式标识（core/foundation/aigc.mjs）。
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { isMain, runCli } from '../../tools/lib/cli.mjs';
+import { isMain, runCli } from '../../core/foundation/cli.mjs';
 import { openFilm, locateFilm, renderFrame, closeServer, ROOT } from './page.mjs';
 import { RenderError } from './lib/errors.mjs';
 import { renderCommand, pickOptions, parseSize, parseFrames, positiveNumber, resolveCapture, resolveMotionBlur } from './lib/command.mjs';
@@ -46,7 +46,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms).unref());
 export function rendererFingerprint() {
   const h = createHash('sha256');
   const files = ['page.mjs', 'video.mjs', 'shots.mjs', ...fs.readdirSync(path.join(HERE, 'lib')).filter(n => n.endsWith('.mjs')).sort().map(n => `lib/${n}`)];
-  for (const f of files) { try { h.update(f).update(fs.readFileSync(path.join(HERE, f))); } catch {} }
+  for (const f of files) { try { h.update(f).update(fs.readFileSync(path.join(HERE, f))); } catch { /* 缺失文件忽略 */ } }
   return h.digest('hex').slice(0, 16);
 }
 
@@ -452,7 +452,7 @@ async function planMode({ dir, opts, log, signal, w, h, fpsReq, film, intermedia
     const estSeconds = setupSeconds + lanesSeconds + warmSeconds + (frames / lanes) * perLaneFrameMs / 1000 + concatSeconds;
     const needBytes = outBytes * 2;                                  // 块文件 + 拼接后的输出同时在盘上
     let freeBytes = null;
-    try { const st = fs.statfsSync(path.dirname(path.resolve(out))); freeBytes = st.bavail * st.bsize; } catch {}
+    try { const st = fs.statfsSync(path.dirname(path.resolve(out))); freeBytes = st.bavail * st.bsize; } catch { /* 不可读磁盘余量 */ }
     const plan = {
       frames, range: [a, b], fps: FPS, size: [w, h], workers: opts.workers, lanes, chunks: chunks.length, intermediate,
       sampleFramesPerLane: k, setupSeconds: +setupSeconds.toFixed(2), lanesSeconds: +lanesSeconds.toFixed(2), warmSeconds: +warmSeconds.toFixed(2),

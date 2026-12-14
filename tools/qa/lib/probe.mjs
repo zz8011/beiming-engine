@@ -3,18 +3,16 @@
 //   probeFile(file)        → { format, streams, video, audio, audios, raw }；ffprobe 失败抛 QaError('input.unreadable')，
 //                            由调用方记成「容器无法解析」的硬失败（不是用法错误：坏片本身就是验收不通过）
 //   videoPackets(file)     → [{ pts, dts, duration, key }]（v:0，按 PTS 升序）
-//   sha256File(file)       → 十六进制
-//   topLevelBoxes(file)    → [{ type, offset, size }]；只读文件头部的 box 头，不读整个文件
-import fs from 'node:fs';
-import crypto from 'node:crypto';
+//   sha256File / topLevelBoxes 统一复用 core/foundation/media-probe.mjs
 import { run, tool, tail } from './proc.mjs';
 import { QaError, EXIT, usageError } from './cli-kit.mjs';
 import { videoStreamSha256 } from '../../../engine/render/lib/video-stream-hash.mjs';
 import { parseFps } from './profiles.mjs';
+export { sha256File, topLevelBoxes } from '../../../core/foundation/media-probe.mjs';
 
 export async function probeFile(file, { timeoutMs } = {}) {
   const r = await run(tool('ffprobe'), ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file], { timeoutMs });
-  let raw = null;
+  let raw;
   try { raw = JSON.parse(r.stdout.toString('utf8') || 'null'); } catch { raw = null; }
   if (r.code !== 0 || !raw || !raw.format) {
     throw new QaError('input.unreadable', `ffprobe 读不了这个文件：${tail(r.stderr) || '没有输出'}`,
@@ -65,35 +63,6 @@ export async function videoPackets(file, { timeoutMs } = {}) {
   }
   out.sort((a, b) => (a.pts ?? 0) - (b.pts ?? 0));
   return out;
-}
-
-export function sha256File(file) {
-  return new Promise((resolve, reject) => {
-    const h = crypto.createHash('sha256');
-    fs.createReadStream(file).on('error', reject).on('data', d => h.update(d)).on('end', () => resolve(h.digest('hex')));
-  });
-}
-
-export function topLevelBoxes(file, limit = 64) {
-  const fd = fs.openSync(file, 'r');
-  try {
-    const size = fs.fstatSync(fd).size;
-    const out = [];
-    const head = Buffer.alloc(16);
-    let off = 0;
-    while (off + 8 <= size && out.length < limit) {
-      fs.readSync(fd, head, 0, 16, off);
-      let len = head.readUInt32BE(0);
-      const type = head.toString('latin1', 4, 8);
-      if (!/^[\x20-\x7e]{4}$/.test(type)) break;
-      if (len === 1) len = Number(head.readBigUInt64BE(8));
-      else if (len === 0) len = size - off;
-      if (len < 8) break;
-      out.push({ type, offset: off, size: len });
-      off += len;
-    }
-    return out;
-  } finally { fs.closeSync(fd); }
 }
 
 // ffprobe 字段的小工具

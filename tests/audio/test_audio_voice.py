@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""配音、字幕与口型 engine/audio/voice（npm run audio:voice）：一份 dialogue.json → 配音轨、SRT / WebVTT / ASS、texts.json、lips.json。
+"""配音、字幕与口型 engine/audio/voice（beiming audio voice）：一份 dialogue.json → 配音轨、SRT / WebVTT / ASS、texts.json、lips.json。
 
   · 三者同一份时间：每句第一条字幕的起点帧 = texts.json 的起点帧，与配音轨里实测的开口差 ≤ 1 帧；口型提前 1 帧；
   · 第二次构建全部命中缓存，配音轨逐样本相同；--offline 时联网服务缓存没有就退出 3；没有密钥退出 3 且不泄露任何值；

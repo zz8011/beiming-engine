@@ -12,7 +12,7 @@ import { validateWaiver, applyWaivers, collectWaivers } from '../../tools/qa/lib
 import { makeCheck, finding, settle, CHECKS } from '../../tools/qa/lib/checks.mjs';
 import { loadProfiles, resolveProfile } from '../../tools/qa/lib/profiles.mjs';
 import { parseArgs } from '../../tools/qa/lib/cli-kit.mjs';
-import { parseFont, parseUnicodeRange, inRanges } from '../../tools/qa/lib/font.mjs';
+import { parseFont, parseUnicodeRange, inRanges } from '../../core/foundation/font.mjs';
 import { normalizeFilm, loadFilm, findFilm, runDirOf } from '../../tools/qa/lib/film.mjs';
 
 const skip = haveFfmpeg ? false : '没有 FFmpeg ≥ 7（D09），跳过';
@@ -38,7 +38,7 @@ test('用法错误 exit 2：未知参数、缺成片、成片不存在、未知�
     const r = qa(args, { cwd: dir });
     assert.equal(r.code, 2, `${args.join(' ')} → ${r.code} ${r.stderr}`);
     assert.equal(r.env.exitCode, 2);
-    assert.match(r.env.error.code, /^usage\./, '用法错误码是 usage.*（与 tools/lib/cli.mjs 同一套）');
+    assert.match(r.env.error.code, /^usage\./, '用法错误码是 usage.*（与 core/foundation/cli.mjs 同一套）');
     assert.equal(r.env.schemaVersion, 1);
     assert.ok(r.env.error.hint, '要给出下一步提示');
     assert.equal(r.stdout.trim().split('\n').length, 1);

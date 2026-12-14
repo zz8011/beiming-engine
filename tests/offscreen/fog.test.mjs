@@ -43,11 +43,11 @@ test('空气透视雾与墨线 fogFade：透视 / 高度衰减 / 天空 / cutoff
   let ref, gpu, createHost;
   try {
     ({ loadGpu: gpu } = await import('../../engine/offscreen/load.mjs'));
-    ({ createHost } = await import('../../engine/offscreen/host.mjs'));
+    ({ createHost } = await import('../../core/backends/webgpu/host.mjs'));
     gpu = await gpu();
     (await createHost({ gpu, width: 64, height: 64 })).dispose();
     ref = await startReference();
-  } catch (e) { if (String(e.code).startsWith('env.')) return t.skip(`雾对拍不可用：${e.message}`); throw e; }
+  } catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) return t.skip(`雾对拍不可用：${e.message}`); throw e; }
 
   const tsl = async o => {
     globalThis.__LOOK = o;

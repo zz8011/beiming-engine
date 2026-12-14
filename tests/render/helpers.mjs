@@ -1,7 +1,7 @@
 // tests/render 共用的工具：跑渲染脚本并等它退出（超时就杀整组判失败）、记下它的所有子孙进程以便事后确认没有残留、
 // 跳过条件（没有 FFmpeg / 浏览器）、临时目录、迷你仓库（把 engine/render 复制到临时目录，影片放进去，不碰本仓库）。
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +12,7 @@ export const FIX = 'tests/render/fixtures';
 export const posix = process.platform !== 'win32';
 const has = cmd => spawnSync(cmd, ['-version'], { stdio: 'ignore' }).status === 0;
 /** 整组跳过的原因（false = 不跳过） */
-export const skip = !has('ffmpeg') || !has('ffprobe') ? '没有 FFmpeg / ffprobe' : !browserOk ? '没有 Playwright 浏览器（npm run setup）' : false;
+export const skip = !has('ffmpeg') || !has('ffprobe') ? '没有 FFmpeg / ffprobe' : !browserOk ? '没有 Playwright 浏览器（beiming setup）' : false;
 
 export const tmp = (prefix = 'beiming-render-') => mkdtempSync(join(tmpdir(), prefix));
 export const segs = dir => (existsSync(dir) ? readdirSync(dir).filter(n => n.startsWith('.segs-') || n.endsWith('.lock') || n.includes('.partial')) : []);
@@ -61,7 +61,7 @@ export function run(script, args, { env = {}, timeout = 30000, onStart, cwd = RO
         if (!err && out) for (const k of parseDescendants(p.pid, out)) seen.add(k);
       });
     }, 100) : null;
-    const timer = setTimeout(() => { try { process.kill(posix ? -p.pid : p.pid, 'SIGKILL'); } catch {} }, timeout);
+    const timer = setTimeout(() => { try { process.kill(posix ? -p.pid : p.pid, 'SIGKILL'); } catch { /* 已退出或没有权限：忽略 */ } }, timeout);
     onStart?.(p, () => descendants(p.pid));
     p.on('exit', async (code, signal) => {
       exited = true;
@@ -70,7 +70,7 @@ export function run(script, args, { env = {}, timeout = 30000, onStart, cwd = RO
       const ms = Date.now() - t0;
       let leftovers = [];
       for (let i = 0; i < 30; i++) { leftovers = [...seen].filter(alive); if (!leftovers.length) break; await new Promise(r => setTimeout(r, 100)); }
-      for (const k of leftovers) { try { process.kill(k, 'SIGKILL'); } catch {} }
+      for (const k of leftovers) { try { process.kill(k, 'SIGKILL'); } catch { /* 已退出或没有权限：忽略 */ } }
       resolve({ code, signal, stdout, stderr, log: stdout + stderr, ms, leftovers });
     });
   });
@@ -82,8 +82,10 @@ export const frames = file => Number(/nb_read_packets=(\d+)/.exec(probe(file, 's
 export const framemd5 = file => execFileSync('ffmpeg', ['-v', 'error', '-i', file, '-map', '0:v:0', '-f', 'framemd5', '-'], { encoding: 'utf8' })
   .split('\n').filter(l => l && !l.startsWith('#')).map(l => l.split(',').pop().trim());
 
-/** 渲染器运行要用到的仓库目录（迷你仓库照这份清单复制）：渲染器自身、命令约定库、FFmpeg 定位、AIGC 标识 */
-export const RENDERER_DIRS = ['engine/render', 'tools/lib', 'tools/env/lib', 'tools/compliance/lib'];
+/** 各种「只抄一部分仓库」的清单，唯一一份在 partial-trees.json（Python 那几处测试也读它；tests/tools/partial-trees.test.mjs 核对它盖得住引用闭包） */
+export const PARTIAL_TREES = JSON.parse(readFileSync(new URL('./partial-trees.json', import.meta.url), 'utf8'));
+/** 渲染器运行要用到的仓库路径（迷你仓库照这份清单复制）：渲染器自身、交付档位、命令约定库、基础工具、FFmpeg 定位、AIGC 标识 */
+export const RENDERER_DIRS = PARTIAL_TREES.renderer;
 
 /**
  * 迷你仓库：<临时>/repo/ 下复制 RENDERER_DIRS + node_modules（链接到本仓库的）+ films/<名字>（复制夹具）。

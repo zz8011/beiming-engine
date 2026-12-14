@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EXIT, CliError, runCli, isMain, log } from './lib/cli.mjs';
 import { run, which } from './lib/proc.mjs';
-import { ROOT } from './lib/python.mjs';
+import { ROOT } from '../../core/foundation/python.mjs';
 import { parseLock, sha256, normalizeName } from './lib/lockfile.mjs';
 
 const SPEC = JSON.parse(fs.readFileSync(path.join(ROOT, 'tools/env/spec.json'), 'utf8'));
@@ -39,7 +39,7 @@ function header({ inputSha, excludeNewer, uvVersion }) {
     `# targets: ${SPEC.lockTargets.map(t => t.id).join(', ')}`,
     `# exclude-newer: ${excludeNewer}`,
     `# uv: ${uvVersion}`,
-    '# 安装：npm run setup（有 uv：uv pip sync --require-hashes --only-binary :all:；没有 uv：pip install --require-hashes --only-binary :all: -r requirements.lock）',
+    '# 安装：beiming setup（有 uv：uv pip sync --require-hashes --only-binary :all:；没有 uv：pip install --require-hashes --only-binary :all: -r requirements.lock）',
     '',
   ].join('\n');
 }

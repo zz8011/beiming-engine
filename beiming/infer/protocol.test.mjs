@@ -4,10 +4,11 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { counterexample } from '../kernel/contracts/samples.mjs';
-import { isRegistered } from '../api/envelope.mjs';
 import { canonicalJson } from '../jobs/cache.mjs';
 import { digest, makeJob } from './test-support.mjs';
 import { computeInferKey, INFER_USAGE_UNITS, parseCasUri, validateInferJob, validateInferLock, verifyInferLock } from './protocol.mjs';
+// 错误码是否在仓库错误码表登记过（errors.json）
+const isRegistered = (code) => JSON.parse(readFileSync(new URL('../kernel/contracts/errors/errors.json', import.meta.url), 'utf8')).codes.some((c) => c.code === code);
 
 const CONTRACT = new URL('../kernel/contracts/infer/', import.meta.url);
 const readJson = (file) => JSON.parse(readFileSync(new URL(file, CONTRACT), 'utf8'));

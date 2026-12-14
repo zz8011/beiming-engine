@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "title": "引擎工程待办（北冥仓库）",
   "scope": "引擎与工具的工程任务（T 编号）和工业级加固工作包（H 编号，H00–H17 对应 P00–P17，H18 对应 PZ）。做作品不在这里登记：作品由 film.json 与 films/<名>/review/ 记录（D06）。状态以本文件为准；任务卡由 node tools/work-plan.mjs --cards 生成到 docs/routes/work-breakdown.md。",
-  "decisions": "docs/decisions/2026-11-10-industrial-baseline.md",
+  "decisions": "docs/DECISIONS.md",
   "claimTtlDays": 14,
   "newRoots": [
     "films",
@@ -462,7 +462,7 @@
       },
       "dependsOn": [],
       "inputs": [
-        "决定书 docs/decisions/2026-11-10-industrial-baseline.md 的 D04、D09、D10、D13",
+        "决定书 docs/DECISIONS.md 的 D04、D09、D10、D13",
         "上游路径追踪运行时 ThreeRT（meshy-dev/ThreeRT，MIT）外部缓存与预设"
       ],
       "writeScope": ["engine/pathtrace/", "tests/pathtrace/"],
@@ -476,7 +476,7 @@
         {"kind": "file", "ref": "engine/pathtrace/runtime.lock.json"},
         {"kind": "file", "ref": "engine/pathtrace/index.js"},
         {"kind": "command", "ref": "node --test tests/pathtrace/runtime.test.mjs", "note": "2026-11-18 Linux x64：运行时解析、锁校验、打包探测与纯 ESM 场景底座单测全过"},
-        {"kind": "command", "ref": "npm run env:doctor -- --route d", "note": "2026-11-18 Linux x64 + RTX 4070 Laptop GPU（HWRT）：光追运行时 0.1.1-beiming.1 sha256 核对通过，exit 0"}
+        {"kind": "command", "ref": "beiming doctor --route d", "note": "2026-11-18 Linux x64 + RTX 4070 Laptop GPU（HWRT）：光追运行时 0.1.1-beiming.1 sha256 核对通过，exit 0"}
       ],
       "playbook": "docs/routes/pathtrace.md"
     },
@@ -495,7 +495,7 @@
       },
       "dependsOn": ["T25"],
       "inputs": [
-        "决定书 docs/decisions/2026-11-10-industrial-baseline.md 的 D04、D07、D08、D10、D13",
+        "决定书 docs/DECISIONS.md 的 D04、D07、D08、D10、D13",
         "T25 的光追引擎底座与统一出片编排 tools/film/"
       ],
       "writeScope": [
@@ -516,7 +516,7 @@
         {"kind": "file", "ref": "routes/d-pathtrace/README.md"},
         {"kind": "file", "ref": "tools/repo-check/rules/route-d/runtime-and-template.mjs"},
         {"kind": "command", "ref": "node tools/run-tests.mjs --only pathtrace,offscreen,film,cli,production,env,governance,qa", "note": "2026-11-18 Linux x64：8 组测试全部通过"},
-        {"kind": "command", "ref": "npm run new -- d pt-e2e-smoke --title 光追端到端验证 && npm run film -- build films/pt-e2e-smoke", "note": "2026-11-18 Linux x64 + RTX 4070 Laptop GPU：72 帧 1920x1080@24 直通封装 master.mp4，两次 --no-cache 冷渲 SHA-256 逐字节一致，QA 实测 texts.contrast 16.73:1，exit 0"}
+        {"kind": "command", "ref": "beiming new d pt-e2e-smoke --title 光追端到端验证 && beiming film build films/pt-e2e-smoke", "note": "2026-11-18 Linux x64 + RTX 4070 Laptop GPU：72 帧 1920x1080@24 直通封装 master.mp4，两次 --no-cache 冷渲 SHA-256 逐字节一致，QA 实测 texts.contrast 16.73:1，exit 0"}
       ],
       "playbook": "routes/d-pathtrace/README.md"
     },
@@ -535,16 +535,16 @@
         "note": "集成负责人 2026-11-10 续期：加固工作流各包仍在并行开发，原定 11-24 到期赶不上集成；续到 12-15，与合规待修豁免的到期日一致"
       },
       "dependsOn": [],
-      "inputs": ["决定书 docs/decisions/2026-11-10-industrial-baseline.md 的 D01–D11（全部）", "差距 GAP-14（加固差距清单）"],
-      "writeScope": ["docs/decisions", "package.json", "package-lock.json", ".gitignore"],
+      "inputs": ["决定书 docs/DECISIONS.md 的 D01–D11（全部）", "差距 GAP-14（加固差距清单）"],
+      "writeScope": ["docs/DECISIONS.md", "package.json", "package-lock.json", ".gitignore"],
       "outputs": ["D01–D11 决定书；F0、F1、F2 冻结点与合入顺序；package.json、package-lock.json、.gitignore 的登记"],
       "acceptance": [
-        "docs/decisions/D01…D11 各一份，含「决定 / 理由 / 影响的包 / 决定人 / 日期」",
+        "docs/DECISIONS.md 中 D01–D11 各一条，含「决定 / 理由 / 影响的包 / 决定人 / 日期」",
         "F0、F1 时 git merge-base --is-ancestor 验证在建提交均已进入 main",
         "P02·M2 之后：node tools/work-plan.mjs --check --strict --json → ok:true（H 任务同波次写入范围不重叠）"
       ],
       "evidence": [],
-      "playbook": "docs/decisions/2026-11-10-industrial-baseline.md"
+      "playbook": "docs/DECISIONS.md"
     },
     {
       "id": "H01",
@@ -561,7 +561,7 @@
       },
       "dependsOn": [],
       "inputs": [
-        "决定书 docs/decisions/2026-11-10-industrial-baseline.md 的 D02、D03、D04",
+        "决定书 docs/DECISIONS.md 的 D02、D03、D04",
         "差距 COMP-01、GAP-11、COMP-13、COMP-02、COMP-09、GAP-13、COMP-04、COMP-08、COMP-07（加固差距清单）",
         "前置里程碑 P02.M0（按里程碑对接，不等整包完成）"
       ],
@@ -578,7 +578,7 @@
         { "kind": "commit", "ref": "d0dfbb280b7284e3480de4dc951fef8386dd66f1", "note": "集成修复：comp 阻断级发现清零" },
         { "kind": "command", "ref": "node tools/repo-check.mjs --only comp --json", "note": "2026-11-10 集成后 0 error；包状态 ready。仍待：1a 撤下受限 Release 资产要用户授权，licenseInfo 要推送后核对，1c 按 D02 不改写历史，39 个授权字段待用户补，派生文件来源头等 P13、P04、P06 修（待修豁免 12-15 到期）" }
       ],
-      "playbook": "docs/decisions/2026-11-10-industrial-baseline.md"
+      "playbook": "docs/DECISIONS.md"
     },
     {
       "id": "H02",
@@ -595,7 +595,7 @@
       },
       "dependsOn": [],
       "inputs": [
-        "决定书 docs/decisions/2026-11-10-industrial-baseline.md 的 D01、D04、D06",
+        "决定书 docs/DECISIONS.md 的 D01、D04、D06",
         "差距 ENTRY-01、ENTRY-10、ENTRY-03、TOOLS-15、ORCH-11、ORCH-12、ENTRY-13、TOOLS-02、ENTRY-07（加固差距清单）",
         "前置里程碑 F0、P05.M0（按里程碑对接，不等整包完成）"
       ],
@@ -649,7 +649,7 @@
       },
       "dependsOn": [],
       "inputs": [
-        "决定书 docs/decisions/2026-11-10-industrial-baseline.md 的 D01–D11（全部）",
+        "决定书 docs/DECISIONS.md 的 D01–D11（全部）",
         "差距 ENTRY-02、COMP-10、GAP-07、GAP-08（加固差距清单）",
         "前置里程碑 P02.M0（按里程碑对接，不等整包完成）"
       ],
@@ -672,7 +672,7 @@
         "node tools/repo-check.mjs --only agent → 嵌套 AGENTS/CLAUDE/SKILL 文件与白名单一致"
       ],
       "evidence": [],
-      "playbook": "docs/decisions/2026-11-10-industrial-baseline.md"
+      "playbook": "docs/DECISIONS.md"
     },
     {
       "id": "H04",
@@ -690,7 +690,7 @@
       },
       "dependsOn": [],
       "inputs": [
-        "决定书 docs/decisions/2026-11-10-industrial-baseline.md 的 D07、D09",
+        "决定书 docs/DECISIONS.md 的 D07、D09",
         "差距 TOOLS-01、CODE-02、CODE-03、GAP-01、ENV-07、ORCH-09、QUAL-14、TOOLS-07、CODE-05、CODE-08、CODE-13、COMP-14、ENV-15、ENV-05、TOOLS-14、ORCH-06、TOOLS-06、QUAL-03、CODE-06、QUAL-04、QUAL-05、QUAL-06、TOOLS-05、CODE-07、ENV-06、ORCH-05、TOOLS-20、GAP-15、TOOLS-17、CODE-11、GAP-02（加固差距清单）",
         "前置里程碑 P02.M0、P05.M0、P08.G0（按里程碑对接，不等整包完成）"
       ],
@@ -716,7 +716,7 @@
         "R4：--frames 72:120 → 48 帧；镜头缓存命中时 0 帧重渲；中途 kill 后 --resume 的 framemd5 与一次跑完相同；--plan 预测误差 ≤20%"
       ],
       "evidence": [],
-      "playbook": "docs/decisions/2026-11-10-industrial-baseline.md"
+      "playbook": "docs/DECISIONS.md"
     },
     {
       "id": "H05",
@@ -734,7 +734,7 @@
       },
       "dependsOn": [],
       "inputs": [
-        "决定书 docs/decisions/2026-11-10-industrial-baseline.md 的 D01、D07、D08",
+        "决定书 docs/DECISIONS.md 的 D01、D07、D08",
         "差距 ORCH-01、ORCH-03、ORCH-14、ORCH-15、ORCH-02、ORCH-13、QUAL-11、CRAFT-02（加固差距清单）",
         "前置里程碑 P02.M0（按里程碑对接，不等整包完成）"
       ],
@@ -760,7 +760,7 @@
         "临时作品无 animatic 审批时 film render --final → exit 4；approve/waive 后放行并写 review/*.json（含审阅原话与文件 sha256）"
       ],
       "evidence": [],
-      "playbook": "docs/decisions/2026-11-10-industrial-baseline.md"
+      "playbook": "docs/DECISIONS.md"
     },
     {
       "id": "H06",
@@ -778,7 +778,7 @@
       },
       "dependsOn": [],
       "inputs": [
-        "决定书 docs/decisions/2026-11-10-industrial-baseline.md 的 D07、D08",
+        "决定书 docs/DECISIONS.md 的 D07、D08",
         "差距 TOOLS-03、ORCH-10、ENTRY-05、TOOLS-08、TOOLS-19（加固差距清单）",
         "前置里程碑 F0、P02.M0、P04.R1、P05.M0、P07.M0、P10.E1（按里程碑对接，不等整包完成）"
       ],
@@ -792,15 +792,15 @@
         "tests/film",
         "tools/repo-check/rules/film"
       ],
-      "outputs": ["三条路线统一的出片命令 npm run film -- build films/<名>（build、render、mix、qa、approve 等子命令）；build.sh 改为《北冥》兼容壳；运行目录 films/<名>/out/<run-id>/"],
+      "outputs": ["三条路线统一的出片命令 beiming film build films/<名>（build、render、mix、qa、approve 等子命令）；build.sh 改为《北冥》兼容壳；运行目录 films/<名>/out/<run-id>/"],
       "acceptance": [
         "for r in a c：node tools/new-film.mjs $r ci-$r && node tools/film/cli.mjs build films/ci-$r --profile web-1080p24 --json → exit 0，产出 master/web/player/run.json/qa 报告，帧数 = film.json frameCount",
         "sh build.sh（《北冥》兼容壳）在 P04·R3 前 video 中间件 framemd5 与改造前一致；R3 后 PNG 金标准零差异",
         "--from mux 只重跑封装；运行后 $TMPDIR 无新增文件；接触印只含本次运行的帧",
-        "Windows CI（pwsh、无 Git Bash）：npm run film -- build films/ci-c → exit 0"
+        "Windows CI（pwsh、无 Git Bash）：beiming film build films/ci-c → exit 0"
       ],
       "evidence": [],
-      "playbook": "docs/decisions/2026-11-10-industrial-baseline.md"
+      "playbook": "docs/DECISIONS.md"
     },
     {
       "id": "H07",
@@ -817,7 +817,7 @@
       },
       "dependsOn": [],
       "inputs": [
-        "决定书 docs/decisions/2026-11-10-industrial-baseline.md 的 D07",
+        "决定书 docs/DECISIONS.md 的 D07",
         "差距 QUAL-02、ORCH-07、QUAL-08、CRAFT-09、GAP-03、QUAL-07（加固差距清单）",
         "前置里程碑 P02.M0、P05.M0（按里程碑对接，不等整包完成）"
       ],
@@ -833,7 +833,7 @@
         { "kind": "commit", "ref": "0effc4f49c835419a3598919e7a2f3997ef88138", "note": "合并 hard/P07 进集成分支" },
         { "kind": "command", "ref": "node --test \"tests/qa/*.test.mjs\"", "note": "2026-11-10 集成后 52 项全过；包状态 ready。《北冥》跑 qa report 仍按实情 exit 4：AIGC 元数据等 P04、P06，texts 两项要用户批准豁免" }
       ],
-      "playbook": "docs/decisions/2026-11-10-industrial-baseline.md"
+      "playbook": "docs/DECISIONS.md"
     },
     {
       "id": "H08",
@@ -850,7 +850,7 @@
         "note": "集成负责人 2026-11-10 续期：加固工作流各包仍在并行开发，原定 11-24 到期赶不上集成；续到 12-15，与合规待修豁免的到期日一致"
       },
       "dependsOn": [],
-      "inputs": ["决定书 docs/decisions/2026-11-10-industrial-baseline.md 的 D05", "差距 QUAL-01、ENV-02、CRAFT-10、GAP-12、QUAL-10、ORCH-08（加固差距清单）"],
+      "inputs": ["决定书 docs/DECISIONS.md 的 D05", "差距 QUAL-01、ENV-02、CRAFT-10、GAP-12、QUAL-10、ORCH-08（加固差距清单）"],
       "writeScope": ["tools/baseline", "tests/golden", "docs/style-baselines", "media", "tools/repo-check/rules/baseline"],
       "outputs": ["金标准与确定性检查 tools/baseline（golden、determinism）；tests/golden 基线；media/PROVENANCE.json；认可参照与回归金标准分开存放"],
       "acceptance": [
@@ -860,7 +860,7 @@
         "media/PROVENANCE.json 覆盖 media/* 全部文件；D5 决定已执行；docs/style-baselines/POLICY.md 写明同后端 / 跨后端阈值与 --gpu 策略"
       ],
       "evidence": [],
-      "playbook": "docs/decisions/2026-11-10-industrial-baseline.md"
+      "playbook": "docs/DECISIONS.md"
     },
     {
       "id": "H09",
@@ -877,7 +877,7 @@
       },
       "dependsOn": [],
       "inputs": [
-        "决定书 docs/decisions/2026-11-10-industrial-baseline.md 的 D09",
+        "决定书 docs/DECISIONS.md 的 D09",
         "差距 CODE-01、TOOLS-09、QUAL-13、ENTRY-14、CODE-14、CODE-09（加固差距清单）",
         "前置里程碑 P02.M0、P04.R1、P08.G0、P10.E1（按里程碑对接，不等整包完成）"
       ],
@@ -904,7 +904,7 @@
         { "kind": "commit", "ref": "edbd14cef1cff17170943e1951a86d55fa320cef", "note": "合并 hard/P09 进集成分支" },
         { "kind": "command", "ref": "node tools/run-tests.mjs", "note": "2026-11-10 集成后已合入各域全过；包状态 needs-config：CI 还没在 GitHub 上首跑，分支保护、仓库变量与发布标签要用户授权，金标准清单等 P08" }
       ],
-      "playbook": "docs/decisions/2026-11-10-industrial-baseline.md"
+      "playbook": "docs/DECISIONS.md"
     },
     {
       "id": "H10",
@@ -921,7 +921,7 @@
       },
       "dependsOn": [],
       "inputs": [
-        "决定书 docs/decisions/2026-11-10-industrial-baseline.md 的 D09、D10",
+        "决定书 docs/DECISIONS.md 的 D09、D10",
         "差距 ENV-01、TOOLS-04、ENV-11、ENV-12、TOOLS-21、ENV-03、TOOLS-16、CODE-12、ENV-08、TOOLS-10、ENTRY-08、ENV-04、ENTRY-17、ENTRY-09、GAP-06、GAP-09（加固差距清单）",
         "前置里程碑 P02.M0（按里程碑对接，不等整包完成）"
       ],
@@ -952,7 +952,7 @@
         { "kind": "commit", "ref": "53413ec168d23f565614493928959da6d3f92390", "note": "集成修复：登记合入后新读到的环境变量" },
         { "kind": "command", "ref": "node --test \"tests/env/*.test.mjs\"", "note": "2026-11-10 集成后全过，env 规则 0 error；包状态 needs-config：Windows 真机与工作站远程出片未实测，要用户授权或由 CI 的 windows-latest 覆盖" }
       ],
-      "playbook": "docs/decisions/2026-11-10-industrial-baseline.md"
+      "playbook": "docs/DECISIONS.md"
     },
     {
       "id": "H11",
@@ -970,7 +970,7 @@
       },
       "dependsOn": [],
       "inputs": [
-        "决定书 docs/decisions/2026-11-10-industrial-baseline.md 的 D07、D11",
+        "决定书 docs/DECISIONS.md 的 D07、D11",
         "差距 QUAL-09、QUAL-15、CODE-10、GAP-04（加固差距清单）",
         "前置里程碑 F0、P05.M0、P02.M0（按里程碑对接，不等整包完成）"
       ],
@@ -983,7 +983,7 @@
         "M2：node tools/audio/voice.mjs build <dialogue.json> --offline → 配音、SRT/ASS、TEXTS 三者时间差 ≤1 帧；10 分钟合成混音峰值内存 < 1.5 GB"
       ],
       "evidence": [],
-      "playbook": "docs/decisions/2026-11-10-industrial-baseline.md"
+      "playbook": "docs/DECISIONS.md"
     },
     {
       "id": "H12",
@@ -1001,7 +1001,7 @@
       },
       "dependsOn": [],
       "inputs": [
-        "决定书 docs/decisions/2026-11-10-industrial-baseline.md 的 D01、D05、D07、D08",
+        "决定书 docs/DECISIONS.md 的 D01、D05、D07、D08",
         "差距 TOOLS-13、ENV-14、CRAFT-01、CRAFT-05、CRAFT-06、CRAFT-03、CRAFT-08、CRAFT-15、CRAFT-07、CRAFT-04、CRAFT-16（加固差距清单）",
         "前置里程碑 F0、P05.M0、P06、P07.M0、P08.G0（按里程碑对接，不等整包完成）"
       ],
@@ -1032,7 +1032,7 @@
         "A2：pose2d 重做镜头 B 触镜动作，3.50 / 3.58 / 4.00 秒三帧与原版差异在阈值内"
       ],
       "evidence": [],
-      "playbook": "docs/decisions/2026-11-10-industrial-baseline.md"
+      "playbook": "docs/DECISIONS.md"
     },
     {
       "id": "H13",
@@ -1050,7 +1050,7 @@
       },
       "dependsOn": [],
       "inputs": [
-        "决定书 docs/decisions/2026-11-10-industrial-baseline.md 的 D01–D11（全部）",
+        "决定书 docs/DECISIONS.md 的 D01–D11（全部）",
         "差距 ORCH-04、CODE-04、CRAFT-12（加固差距清单）",
         "前置里程碑 P08.G0、P04.R2（按里程碑对接，不等整包完成）"
       ],
@@ -1075,7 +1075,7 @@
         "engine/core/math.js 带 LemoLab 来源头，check:repo 的 comp 规则通过"
       ],
       "evidence": [],
-      "playbook": "docs/decisions/2026-11-10-industrial-baseline.md"
+      "playbook": "docs/DECISIONS.md"
     },
     {
       "id": "H14",
@@ -1093,7 +1093,7 @@
       },
       "dependsOn": [],
       "inputs": [
-        "决定书 docs/decisions/2026-11-10-industrial-baseline.md 的 D03、D04",
+        "决定书 docs/DECISIONS.md 的 D03、D04",
         "差距 CRAFT-14、TOOLS-11、QUAL-12、ENV-09、CODE-16（加固差距清单）",
         "前置里程碑 F0、P04.R2、P05.M0、P07.M0（按里程碑对接，不等整包完成）"
       ],
@@ -1115,7 +1115,7 @@
         "B2：图片卡支持有机软遮罩与 edgePolicy，例片重渲后 qa plates 0 项；配方库 ≥4 类且各附样张"
       ],
       "evidence": [],
-      "playbook": "docs/decisions/2026-11-10-industrial-baseline.md"
+      "playbook": "docs/DECISIONS.md"
     },
     {
       "id": "H15",
@@ -1133,7 +1133,7 @@
       },
       "dependsOn": [],
       "inputs": [
-        "决定书 docs/decisions/2026-11-10-industrial-baseline.md 的 D01",
+        "决定书 docs/DECISIONS.md 的 D01",
         "差距 CRAFT-13、ENTRY-04、COMP-03、TOOLS-12、ENV-10（加固差距清单）",
         "前置里程碑 F0、P16.T1、P11.M1（按里程碑对接，不等整包完成）"
       ],
@@ -1146,7 +1146,7 @@
         "C2：自包含 Lemo 案例与依赖 /core/ 的 Lemo 案例各还原并出片，ffprobe 帧数正确；cases:check 仍 OK"
       ],
       "evidence": [],
-      "playbook": "docs/decisions/2026-11-10-industrial-baseline.md"
+      "playbook": "docs/DECISIONS.md"
     },
     {
       "id": "H16",
@@ -1164,7 +1164,7 @@
       },
       "dependsOn": [],
       "inputs": [
-        "决定书 docs/decisions/2026-11-10-industrial-baseline.md 的 D02",
+        "决定书 docs/DECISIONS.md 的 D02",
         "差距 GAP-05、TOOLS-18、ENV-13、CODE-15、COMP-05、COMP-12、COMP-06、QUAL-16、CRAFT-11、COMP-11、ENTRY-15（加固差距清单）",
         "前置里程碑 P01.1a、P02.M0（按里程碑对接，不等整包完成）"
       ],
@@ -1193,7 +1193,7 @@
         "git grep -c OSSAccessKeyId -- cases → 0；templated 记录无 originalSha256；docs/cases/verification.md:25 改为可复现的命令与结果"
       ],
       "evidence": [],
-      "playbook": "docs/decisions/2026-11-10-industrial-baseline.md"
+      "playbook": "docs/DECISIONS.md"
     },
     {
       "id": "H17",
@@ -1209,7 +1209,7 @@
         "expiresAt": "2026-11-24"
       },
       "dependsOn": [],
-      "inputs": ["决定书 docs/decisions/2026-11-10-industrial-baseline.md 的 D01–D11（全部）", "差距 GAP-10（加固差距清单）", "前置里程碑 G1（按里程碑对接，不等整包完成）"],
+      "inputs": ["决定书 docs/DECISIONS.md 的 D01–D11（全部）", "差距 GAP-10（加固差距清单）", "前置里程碑 G1（按里程碑对接，不等整包完成）"],
       "writeScope": ["evals", "tools/eval", "tests/eval"],
       "outputs": ["evals 题库（DF-A、DF-B、DF-C、DF-M 与安全题 S1–S3）；tools/eval 运行器与评分器；首个基线结果"],
       "acceptance": [
@@ -1221,7 +1221,7 @@
         { "kind": "commit", "ref": "392f776343817e1989ca557c86002904e2d5dbbd", "note": "合并 hard/P17 进集成分支" },
         { "kind": "command", "ref": "node --test \"tests/eval/*.test.mjs\" && node tools/eval/score.mjs --self-test", "note": "2026-11-10 集成后 155 项全过；包状态 needs-config：首个基线 evals/results/<日期>.json 未记录，要等 G1、评测方凭据与家目录之外的评测根" }
       ],
-      "playbook": "docs/decisions/2026-11-10-industrial-baseline.md"
+      "playbook": "docs/DECISIONS.md"
     },
     {
       "id": "H18",
@@ -1231,7 +1231,7 @@
       "status": "planned",
       "dependsOn": ["H00", "H01", "H02", "H03", "H05", "H06", "H10"],
       "inputs": [
-        "决定书 docs/decisions/2026-11-10-industrial-baseline.md 的 D01、D03、D04、D06",
+        "决定书 docs/DECISIONS.md 的 D01、D03、D04、D06",
         "差距 ENTRY-06、ENTRY-12、COMP-15、ENTRY-11（加固差距清单）",
         "前置里程碑 F1、P00、P01.1b、P02.M1、P03、P05.M0、P06、P10.E1（按里程碑对接，不等整包完成）"
       ],
@@ -1239,12 +1239,12 @@
       "outputs": ["README、AGENTS、ROUTES、THIRD-PARTY、docs/README、docs/TRACKS、docs/GLOSSARY 收成跳转页，并承接各包交来的根文档文字"],
       "acceptance": [
         "`git grep -nE '两条路线|双路线|两条创作路线|历史代号' -- README.md AGENTS.md ROUTES.md docs/README.md docs/TRACKS.md` 无输出",
-        "node tools/repo-check.mjs --only core.entry-budget,core.reach,core.links → 通过（AGENTS.md 前 40 行含优先级、三路线表、npm run new、npm run film -- build、npm run check）",
+        "node tools/repo-check.mjs --only core.entry-budget,core.reach,core.links → 通过（AGENTS.md 前 40 行含优先级、三路线表、beiming new、beiming film build、npm run check）",
         "README 无 npx http-server、无行首裸 python、环境变量写法同时给 bash 与 PowerShell、产品名不含 RTX、底板来源与 AIGC 说明如实",
         "THIRD-PARTY.md 含 FSL 边界（fb3f708…、canary.2、2026-10-31 → 2028-10-31）、CC BY 署名、LemoLab 派生说明"
       ],
       "evidence": [],
-      "playbook": "docs/decisions/2026-11-10-industrial-baseline.md"
+      "playbook": "docs/DECISIONS.md"
     }
   ]
 }

@@ -1,4 +1,4 @@
-# 北冥仓库 · 持续集成：每个 PR、每次推 main 都跑；release.yml 打标签发布前整套复用（workflow_call）。
+# 北冥仓库 · 持续集成：每个 PR、每次推 main 都跑；release.yml 发版前整套复用（workflow_call）。
 #   filter         轻量路径分类（仅直接 pull_request 计算三点差异）：纯文档（含 AGENTS.md / README.md / changelog.d/*.md）/ 作品站 PR 跳过 unit-node24 / render / env-smoke-matrix / windows-paths-matrix（docs_or_site_only=true, run_render=false），
 #                  纯 Node 非渲染后端逻辑 PR（core/jobs/、tests/chaos/、tests/invariants/ 等，零触及 engine/beiming/packages/基线/工作流/构建配置）跳过 10 路 render 矩阵（docs_or_site_only=false, run_render=false），仍完整保留 check / unit-matrix / unit-node24 / 对应 windows-paths 分片（core/api/ 承载 FFmpeg 媒体链路，不在此列：改它必跑含 FFmpeg 的 render (tests-rest)），
 #                  仅触及非跨平台文档/许可/作品站静态资源/样式元数据/案例说明的 PR 跳过 windows-paths-matrix（run_windows=false），
@@ -11,7 +11,7 @@
 #                  时只跑受影响的分片（core/* 结合 --tia 静态文件级依赖图精准收窄），且零直达/传递影响金标准 pixelPaths / 冒烟 smokePaths 时跳过 render (golden) / render (smoke)；其余路径（根配置、工作流、共享脚本、未知目录、engine/……）、
 #                  空变更、读不到目标树一律全量（fail-closed）。仓库变量 CI_FULL_ONLY 设为字符串 "true" 时一律全量（同时关闭分流与 Draft 延后，不用回滚代码）。
 #                  另给出运行器路由 use_isolated_render（false / true / hybrid）/ use_isolated_unit（兼容保留，unit-matrix 已固定使用免费零排队的托管 ubuntu-24.04）/ windows_runs_on / light_runs_on（默认关闭，render 留在托管 ubuntu-24.04，
-#                  windows-paths-matrix 留在托管 ["windows-2025"]，五个纯轻量汇总门留在托管 ["ubuntu-24.04"]）：仓库变量 ENABLE_ISOLATED_CI_RUNNERS 设为 "true"（13 路 render 全自托管）或 "hybrid"（4 路无 cc 依赖的 golden/smoke/tests-audio-a/tests-beiming-a 走自托管、其余 9 路含带 cc 的 tests-beiming-b/c、tests-audio-b 与 tests-rest-a/b 走免费托管 ubuntu-24.04），
+#                  windows-paths-matrix 留在托管 ["windows-2025"]，五个纯轻量汇总门留在托管 ["ubuntu-24.04"]）：仓库变量 ENABLE_ISOLATED_CI_RUNNERS 设为 "true"（12 路 render 全自托管）或 "hybrid"（4 路无 cc 依赖的 golden/smoke/tests-audio-a/tests-beiming-a 走自托管、其余 8 路含带 cc 的 tests-beiming-b/c、tests-audio-b 与 tests-rest-a/b 走免费托管 ubuntu-24.04），
 #                  ENABLE_ISOLATED_WIN_CI_RUNNERS 设为 "true"，以及 ENABLE_LIGHT_CI_RUNNER 设为 "true" 时，
 #                  仅直接触发（inputs.from_call 为空）且来源可信时分别路由到隔离自托管运行器 [self-hosted, linux, x64, ci-isolated-cpu]、
 #                  [self-hosted, windows, x64, ci-isolated-win] 与独立轻量自托管运行器 [self-hosted, linux, x64, ci-light-cpu]（仅限五个纯轻量非渲染汇总门 unit/smoke-render/env-smoke/windows-paths/rust-gate，绝不接管 render/windows-paths-matrix/Playwright/FFmpeg 重型作业）：同仓维护者 PR（head 与本仓完全同名、作者是 User 且关联为
@@ -23,7 +23,7 @@
 #   unit-matrix    固定托管 ubuntu-24.04，Node 22、Python 3.12，不装浏览器与 FFmpeg，五片并行（matrix.part，检查名 unit-shard (tests-*)）：
 #                  tests-beiming（--only beiming,audio --kind node，合并原 tests-audio 的 Node 音频单测；Python 3.12 音频文件由 render 与 windows-paths 双平台 100% 覆盖）、
 #                  tests-media（--only env,beiming-bench,film）、tests-ci（--only ci）、
-#                  tests-rest-a（--only engine,beiming-api,offscreen，浅克隆 fetch-depth: 1）、
+#                  tests-rest-a（--only engine,offscreen，浅克隆 fetch-depth: 1）、
 #                  tests-rest-b（--skip 前四片的并集，保留 fetch-depth: 0，新增的域自动落进此片，不会漏）；
 #                  仅 tests-media 与 tests-rest-a/b 生成演示字体子集；各片上传自己的报告 unit-node22-<part>。
 #                  需要浏览器 / FFmpeg 的测试在这里自己跳过，到 render (tests-*) 里跑。矩阵取自 filter.outputs.plan（直接 PR 可只跑其中的分片）。
@@ -47,7 +47,7 @@
 #                  tests-rest-a（film + offscreen + style，浅克隆，留在免费托管）、tests-rest-b（--skip 前面各片与 unit-node24 纯单测域并集，保留 fetch-depth: 0，新增的域自动落进此片，留在免费托管）、tests-audio-a / tests-audio-b（audio:python 按 splitAudioPy 均衡二分，tests-audio-a 捎带 audio:node，含 cc 的 test_cli_signal_state.py 锁定在托管 tests-audio-b）、tests-beiming-api。
 #                  运行器由 filter.outputs.use_isolated_render 决定：默认 GitHub 托管 ubuntu-24.04（apt 缓存 + --with-deps 装浏览器系统依赖），
 #                  路由到自托管隔离容器时无 sudo、不写 /etc/apt：系统共享库由不可变镜像预装，只用 playwright-core 装 headless shell。
-#   smoke-render   汇总 unit-node24 与 render 各路：都通过才绿。检查名与产物名（smoke-render，release.yml 取接触印与静帧）沿用拆分前，
+#   smoke-render   汇总 unit-node24 与 render 各路：都通过才绿。检查名与产物名（smoke-render）沿用拆分前，
 #                  分支保护只需要选它，不会漏掉任何一路。
 #   env-smoke      Linux、macOS、Windows 三平台：按锁文件一键装环境（tools/env/setup.mjs）并跑环境自检（tools/env/doctor.mjs）。
 #   windows-paths-matrix  Windows Server 2025 + PowerShell、去掉 Git Bash，各路并行（matrix.part）：由 filter.outputs.run_windows 门控，
@@ -75,12 +75,12 @@ on:
   workflow_call:
     inputs:
       ref:
-        description: 要检查的提交、分支或标签（release.yml 传入标签）
+        description: 要检查的提交、分支或标签（release.yml 传入 main）
         type: string
         required: false
         default: ''
       stills-size:
-        description: 《北冥》与 lab 静帧的尺寸（release.yml 传 1920x1040 作发布附件）
+        description: 《北冥》与 lab 静帧的尺寸
         type: string
         required: false
         default: '384x208'
@@ -493,7 +493,7 @@ jobs:
           path: |
             films/wonderx-m0/fonts
             films/wonderx/fonts
-          key: font-subsets-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('tools/fonts/subset.mjs', 'tools/fonts/lock.mjs', 'tools/fonts/sfnt.mjs', 'tools/lib/film-json.mjs', 'engine/style/fonts.js', 'fonts/fonts.lock.json', 'fonts/licenses/**', 'requirements.lock', 'films/wonderx-m0/**', 'films/wonderx/**') }}
+          key: font-subsets-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('tools/fonts/subset.mjs', 'tools/fonts/lock.mjs', 'tools/fonts/sfnt.mjs', 'core/foundation/film-json.mjs', 'engine/style/fonts.js', 'fonts/fonts.lock.json', 'fonts/licenses/**', 'requirements.lock', 'films/wonderx-m0/**', 'films/wonderx/**') }}
       - name: 生成测试所需的演示字体
         if: matrix.part == 'tests-media' || matrix.part == 'tests-rest-a' || matrix.part == 'tests-rest-b'
         env:
@@ -812,7 +812,7 @@ jobs:
     name: render (${{ matrix.part }})
     needs: filter
     if: needs.filter.outputs.run_render == 'true' && needs.filter.outputs.is_draft != 'true'
-    # 默认 GitHub 托管 ubuntu-24.04；filter 判定可路由时：true 全部 13 路走隔离自托管容器，hybrid 按每分片 matrix.runs_on 混合并发路由（4 路无 cc 依赖重型走自托管，其余 9 路含 tests-beiming-b/c、tests-audio-b 与 tests-rest-a/b 走免费托管）
+    # 默认 GitHub 托管 ubuntu-24.04；filter 判定可路由时：true 全部 12 路走隔离自托管容器，hybrid 按每分片 matrix.runs_on 混合并发路由（4 路无 cc 依赖重型走自托管，其余 8 路含 tests-beiming-b/c、tests-audio-b 与 tests-rest-a/b 走免费托管）
     runs-on: ${{ needs.filter.outputs.use_isolated_render == 'true' && fromJSON('["self-hosted","linux","x64","ci-isolated-cpu"]') || (needs.filter.outputs.use_isolated_render == 'hybrid' && matrix.runs_on) || 'ubuntu-24.04' }}
     timeout-minutes: 30
     strategy:
@@ -857,7 +857,7 @@ jobs:
           [ -n "${WORKFLOW_SHA:-}" ]
           apt_clean_dir="${RUNNER_TEMP:?}/beiming-apt-clean"
           rm -rf "$apt_clean_dir"
-          mkdir -p "$apt_clean_dir/tools/ci" "$apt_clean_dir/tools/lib"
+          mkdir -p "$apt_clean_dir/tools/ci" "$apt_clean_dir/core/foundation"
           if ! git cat-file -e "${WORKFLOW_SHA}^{commit}" 2>/dev/null; then
             if [ -n "${GH_TOKEN:-}" ]; then
               auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
@@ -870,7 +870,9 @@ jobs:
             fi
           fi
           git show "$WORKFLOW_SHA:tools/ci/clean-microsoft-apt-sources.mjs" > "$apt_clean_dir/tools/ci/clean-microsoft-apt-sources.mjs"
-          git show "$WORKFLOW_SHA:tools/lib/cli.mjs" > "$apt_clean_dir/tools/lib/cli.mjs"
+          for f in cli config logger redact-json; do
+            git show "$WORKFLOW_SHA:core/foundation/$f.mjs" > "$apt_clean_dir/core/foundation/$f.mjs"
+          done
       - name: 验证 checkout 的镜像对象与耗时
         if: steps.git_mirror.outputs.objects != ''
         shell: bash
@@ -976,7 +978,7 @@ jobs:
         with:
           path: .cache/fonts
           key: fonts-${{ hashFiles('fonts/fonts.lock.json') }}
-      - name: 取锁定的 OFL 字体（= npm run fonts:fetch）
+      - name: 取锁定的 OFL 字体（= beiming fonts fetch）
         if: matrix.setup_browser
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
@@ -997,7 +999,7 @@ jobs:
           path: |
             films/wonderx-m0/fonts
             films/wonderx/fonts
-          key: font-subsets-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('tools/fonts/subset.mjs', 'tools/fonts/lock.mjs', 'tools/fonts/sfnt.mjs', 'tools/lib/film-json.mjs', 'engine/style/fonts.js', 'fonts/fonts.lock.json', 'fonts/licenses/**', 'requirements.lock', 'films/wonderx-m0/**', 'films/wonderx/**') }}
+          key: font-subsets-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('tools/fonts/subset.mjs', 'tools/fonts/lock.mjs', 'tools/fonts/sfnt.mjs', 'core/foundation/film-json.mjs', 'engine/style/fonts.js', 'fonts/fonts.lock.json', 'fonts/licenses/**', 'requirements.lock', 'films/wonderx-m0/**', 'films/wonderx/**') }}
       - name: 生成 WonderX 字体子集（缓存命中需验真）
         if: matrix.part == 'tests-rest-a' || matrix.part == 'tests-rest-b' || matrix.part == 'tests-render-env' || matrix.part == 'tests-engine-a' || matrix.part == 'tests-engine-b' || matrix.part == 'tests-beiming-a'
         env:
@@ -1268,7 +1270,7 @@ jobs:
           python-version: '3.12'
       - name: 安装 Node 依赖（按 package-lock.json）
         run: npm ci
-      - name: 一键装环境（= npm run setup）
+      - name: 一键装环境（= beiming setup）
         if: hashFiles('tools/env/setup.mjs') != ''
         run: node tools/env/setup.mjs
       # setup.mjs 不装系统工具：FFmpeg 按环境自检给出的装法装。Linux、Windows 复用与 render 一致的 sha256 锁定缓存（命中跳过下载、仍核对可执行文件），macOS 用 Homebrew
@@ -1329,7 +1331,7 @@ jobs:
           $ver = & $exe.FullName -hide_banner -version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $ver | Select-Object -First 1
-      - name: 环境自检（= npm run env:doctor，A 与 C 路线；B 路线要原生运行时，CI 上没有）
+      - name: 环境自检（= beiming doctor，A 与 C 路线；B 路线要原生运行时，CI 上没有）
         if: hashFiles('tools/env/doctor.mjs') != ''
         run: |
           mkdir -p out/ci

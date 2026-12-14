@@ -5,7 +5,7 @@
 # targets: macos-arm64, windows-x64, linux-x64
 # exclude-newer: 2026-11-10T00:00:00Z
 # uv: 0.11.21 (x86_64-unknown-linux-gnu)
-# 安装：npm run setup（有 uv：uv pip sync --require-hashes --only-binary :all:；没有 uv：pip install --require-hashes --only-binary :all: -r requirements.lock）
+# 安装：beiming setup（有 uv：uv pip sync --require-hashes --only-binary :all:；没有 uv：pip install --require-hashes --only-binary :all: -r requirements.lock）
 brotli==1.2.1 \
     --hash=sha256:0023348c448140a6ea71615eba331835c971d38ae8acf8a89b4e963b1f38f131 \
     --hash=sha256:00a50d063aae2e69c2eb28818ccf6dc3e51f2ea5b74e3c2082a47943ee23f399 \

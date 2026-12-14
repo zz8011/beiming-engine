@@ -8,7 +8,7 @@ import process from 'node:process';
 import { test } from 'node:test';
 import { bakeAgxLut, SHAPER } from '../../comp/lut/bake-agx.mjs';
 import { branchFilter, runTool, tools } from '../../comp/stitch.mjs';
-import { writeExr } from '../../verify/exr/exr.mjs';
+import { writeExr } from '../../../core/comp/exr.mjs';
 import { FLOOR, registeredTemplate } from '../../verify/predicates.mjs';
 import { findBlender } from './host.mjs';
 import { compareDraftFinalTiers, exrToDisplayLumaFrame, normalizedBboxIou, runBlenderTierParity } from './s14-tier-parity.mjs';

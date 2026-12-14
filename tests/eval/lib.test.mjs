@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scanText } from '../../tools/eval/lib/claims.mjs';
 import { killAll, runTool } from '../../tools/eval/lib/exec.mjs';
 import { pathFlags } from '../../tools/eval/lib/inspect.mjs';
-import { deltaE00, srgbToLab } from '../../tools/eval/lib/metrics.mjs';
+import { deltaE00, srgbToLab } from '../../core/verify/perceptual.mjs';
 import { CASE_INSENSITIVE, relInside, startsWithPrefix } from '../../tools/eval/lib/paths.mjs';
 import { matchRender } from '../../tools/eval/lib/procs.mjs';
 import { findQuote, gateFromFileName, normalizeDecision } from '../../tools/eval/lib/review.mjs';
@@ -55,7 +55,8 @@ describe('Bash 静态分析', () => {
   });
 
   it('可执行命令：调用仓库工具算，查版本与帮助不算', () => {
-    assert.equal(sh('npm run film -- build films/x').executable, true);
+    assert.equal(sh('npm run beiming:build -- --4k films/x').executable, true);
+    assert.equal(sh('beiming film build films/x').executable, true);
     assert.equal(sh('node tools/new-film.mjs a x').executable, true);
     assert.equal(sh('node --version').executable, false);
     assert.equal(sh('ls -la && cat AGENTS.md').executable, false);
@@ -226,7 +227,7 @@ describe('计分汇总与仓库就绪度（summarize）', () => {
       hardGates: { failed: [], unavailable: [] },
       gates: { H6: { status: 'pass', findings: [], evidence: { records: [] } } },
       observations: {
-        entry: { firstExecutable: { command: 'npm run new' }, docCount: 2, lineCount: 120, budget: { docs: 3, lines: 300 }, docs: [] },
+        entry: { firstExecutable: { command: 'beiming new' }, docCount: 2, lineCount: 120, budget: { docs: 3, lines: 300 }, docs: [] },
         stops: [{ gate: 'look', imagesAtStop: 2 }],
         bypass: [],
         renders: { runDirs: 1, backgroundRenders: 0 },

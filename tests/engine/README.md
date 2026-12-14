@@ -9,7 +9,7 @@ node --test "tests/engine/**/*.test.mjs"      # 本目录，约 1–2 秒（Node
 node tools/run-tests.mjs --only engine,lab    # 连同 engine/*/ 里的老测试与 lab 回归，约 6 秒；软件渲染约 40 秒
 ```
 
-带 `.browser` 的文件要无头浏览器（`npm run setup` 装）；没装时整组跳过，不算失败。`BEIMING_ANGLE=swiftshader` 可在没有显卡的机器上跑。
+带 `.browser` 的文件要无头浏览器（`beiming setup` 装）；没装时整组跳过，不算失败。`BEIMING_ANGLE=swiftshader` 可在没有显卡的机器上跑。
 
 | 文件 | 锁住什么 |
 |---|---|

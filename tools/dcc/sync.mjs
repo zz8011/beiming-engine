@@ -14,8 +14,8 @@ import { fileURLToPath } from 'node:url';
 import { writeJsonAtomic } from '../../engine/production/io.js';
 import { bind, spawnStream } from '../../engine/native/cli.mjs';
 import { createRunDir } from '../film/lib/rundir.mjs';
-import { CliError, defineCommand, isMain, repoRel, runCli, sha256 } from '../lib/cli.mjs';
-import { tryReadFilmDocument } from '../lib/film-json.mjs';
+import { CliError, defineCommand, isMain, repoRel, runCli, sha256 } from '../../core/foundation/cli.mjs';
+import { tryReadFilmDocument } from '../../core/foundation/film-json.mjs';
 import { checkProvenance } from '../paint/lib/provenance.mjs';
 import { RUN_FILE, stableJson } from '../paint/lib/session.mjs';
 

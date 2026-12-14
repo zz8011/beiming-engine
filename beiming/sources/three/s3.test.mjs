@@ -21,7 +21,7 @@ import { verifySampledBboxes } from '../../verify/l2.mjs';
 import { caps } from './caps.mjs';
 import { FADE, FPS, FRAMES, INK, LEAD, PAPER, RECTS, SCENES, SIZE, TAIL } from './s3-18-1.shot.js';
 import { declarationReadings } from './s3-probe.shot.js';
-import { checkElements, createTwoDStage, rectToPlane, STAGE } from './two-d.js';
+import { checkElements, createTwoDStage, rectToPlane, STAGE } from '../../cards/two-d/stage.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const coded = (code) => (err) => { assert.equal(err.code, code, err.message); return true; };
@@ -303,7 +303,7 @@ test('裸页面直接加载舞台也不改写全局 Proxy，声明校验在页�
   await page.goto(server.origin);
   await page.addScriptTag({ type: 'module', content: `
     const beforeProxy = globalThis.Proxy, beforeRevocable = globalThis.Proxy.revocable;
-    import('/beiming/sources/three/two-d.js').then(async ({ createTwoDStage }) => {
+    import('/beiming/cards/two-d/stage.js').then(async ({ createTwoDStage }) => {
       const { declarationReadings } = await import('/beiming/sources/three/s3-probe.shot.js');
       const THREE = await import('three');
       const ctx = { size: [320, 160], THREE };

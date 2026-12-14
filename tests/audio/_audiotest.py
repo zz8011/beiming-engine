@@ -23,6 +23,19 @@ from engine.audio.mixing import loudness_to  # noqa: E402
 SKIP = shutil.ignore_patterns('stems', 'check', 'samples', '__pycache__', 'test_*.py', 'out')
 
 
+def copy_renderer_tree(dst):
+    """mux.sh 转交的渲染器要带的路径：和 tests/render/helpers.mjs 读同一份清单（tests/render/partial-trees.json）"""
+    with open(os.path.join(ROOT, 'tests', 'render', 'partial-trees.json'), encoding='utf-8') as f:
+        paths = json.load(f)['renderer']
+    for rel in paths:
+        src, to = os.path.join(ROOT, *rel.split('/')), os.path.join(dst, *rel.split('/'))
+        if os.path.isdir(src):
+            shutil.copytree(src, to, ignore=SKIP, dirs_exist_ok=True)
+        else:
+            os.makedirs(os.path.dirname(to), exist_ok=True)
+            shutil.copy(src, to)
+
+
 def env(**extra):
     e = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUTF8='1', PYTHONDONTWRITEBYTECODE='1')
     e['PYTHONPATH'] = os.pathsep.join([ROOT] + [p for p in os.environ.get('PYTHONPATH', '').split(os.pathsep) if p])
@@ -104,9 +117,9 @@ def sound_tree(dst):
     os.makedirs(os.path.join(dst, 'engine', 'render'), exist_ok=True)
     shutil.copytree(os.path.join(ROOT, 'engine', 'audio'), os.path.join(dst, 'engine', 'audio'), ignore=SKIP)
     shutil.copy(os.path.join(ROOT, 'engine', 'render', 'mux.sh'), os.path.join(dst, 'engine', 'render'))
-    # 目录清单同 tests/render/helpers.mjs 的 RENDERER_DIRS（tools/env/lib 随 tools/env 整拷）
-    for d in (('engine', 'render', 'lib'), ('tools', 'compliance', 'lib'), ('tools', 'lib'), ('tools', 'env'), ('tools', 'audio')):
-        shutil.copytree(os.path.join(ROOT, *d), os.path.join(dst, *d), ignore=SKIP)
+    copy_renderer_tree(dst)
+    for d in (('tools', 'env'), ('tools', 'audio')):
+        shutil.copytree(os.path.join(ROOT, *d), os.path.join(dst, *d), ignore=SKIP, dirs_exist_ok=True)
     with open(os.path.join(dst, 'package.json'), 'w', encoding='utf-8') as f:
         f.write('{"name": "beiming-sound-tree", "private": true, "type": "module"}\n')
     return dst

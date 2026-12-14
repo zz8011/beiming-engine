@@ -42,11 +42,11 @@ async function setup(t) {
   let ref, gpu, createHost;
   try {
     ({ loadGpu: gpu } = await import('../../engine/offscreen/load.mjs'));
-    ({ createHost } = await import('../../engine/offscreen/host.mjs'));
+    ({ createHost } = await import('../../core/backends/webgpu/host.mjs'));
     gpu = await gpu();
     (await createHost({ gpu, width: 64, height: 64 })).dispose(); // 适配器在这里才会拿，拿不到要在 try 里被跳过
     ref = await startReference();
-  } catch (e) { if (String(e.code).startsWith('env.')) { t.skip(`Kuwahara 对拍不可用：${e.message}`); return null; } throw e; }
+  } catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) { t.skip(`Kuwahara 对拍不可用：${e.message}`); return null; } throw e; }
   const tsl = async o => {
     globalThis.__KUWA = o;
     const host = await createHost({ gpu, width: W, height: H });
@@ -93,10 +93,10 @@ test('深度换半径：TSL 对 GLSL 过质量门（近处 3 → 远处 8，过�
 test('深度约定：pass() 的 WebGPU 深度纹理经 perspectiveDepthToViewZ 换回的视距等于真实距离（10、60）', { timeout: 60000 }, async t => {
   let gpu, createHost;
   try {
-    ({ createHost } = await import('../../engine/offscreen/host.mjs'));
+    ({ createHost } = await import('../../core/backends/webgpu/host.mjs'));
     gpu = await (await import('../../engine/offscreen/load.mjs')).loadGpu();
     (await createHost({ gpu, width: 64, height: 64 })).dispose();
-  } catch (e) { if (String(e.code).startsWith('env.')) return t.skip(`深度约定检查不可用：${e.message}`); throw e; }
+  } catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) return t.skip(`深度约定检查不可用：${e.message}`); throw e; }
   const srgb = l => Math.round(255 * (l <= 0.0031308 ? 12.92 * l : 1.055 * l ** (1 / 2.4) - 0.055));
   for (const z of [10, 60]) {
     globalThis.__DEPTH_Z = z;

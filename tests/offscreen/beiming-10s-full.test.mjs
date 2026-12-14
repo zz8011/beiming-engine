@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import * as THREE from 'three/webgpu';
 import * as TSL from 'three/tsl';
 import { listRegisteredFonts, loadCanvas } from '../../engine/offscreen/canvas.mjs';
-import { createHost } from '../../engine/offscreen/host.mjs';
+import { createHost } from '../../core/backends/webgpu/host.mjs';
 import { loadGpu } from '../../engine/offscreen/load.mjs';
 import { designFit, shotTable } from '../../engine/stage/film.js';
 import { buildShots } from '../../films/beiming-10s/offscreen/shots.mjs';
@@ -21,7 +21,7 @@ async function initialize(context, gpu = false) {
     await loadCanvas();
     return gpu ? await createHost({ gpu: await loadGpu(), width, height, fps }) : true;
   } catch (error) {
-    if (error.code !== 'env.offscreen-deps' && !(gpu && error.code === 'env.webgpu-unavailable')) throw error;
+    if (error.code !== 'env.offscreen-deps' && !(gpu && (error.code === 'env.webgpu-unavailable' || error.code === 'ENV_BACKEND_UNAVAILABLE'))) throw error;
     context.skip(error.message);
     return null;
   }

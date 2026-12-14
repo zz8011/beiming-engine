@@ -9,7 +9,6 @@ import process from 'node:process';
 import test from 'node:test';
 import * as coreBake from '../../../core/backends/blender/bake.mjs';
 import * as cardBake from '../../cards/assembly/dsl/bake.mjs';
-import * as sourceBake from './bake.mjs';
 
 const { bakeAssembly, evaluate, loadBakedAssembly } = coreBake;
 
@@ -48,13 +47,11 @@ const sampleRecipe = {
   steps: [{ op: 'slide', target: 'pad', onto: 'floor', dir: [0, -1, 0] }],
 };
 
-test('两处 beiming 薄重导出与 core/backends/blender/bake.mjs 指向同一实现', () => {
+test('assembly.dsl 卡入口与 core/backends/blender/bake.mjs 指向同一实现', () => {
   assert.equal(evaluate, bakeAssembly);
   assert.equal(cardBake.bakeAssembly, bakeAssembly);
   assert.equal(cardBake.evaluate, bakeAssembly);
   assert.equal(cardBake.loadBakedAssembly, loadBakedAssembly);
-  assert.equal(sourceBake.bakeAssembly, bakeAssembly);
-  assert.equal(sourceBake.loadBakedAssembly, loadBakedAssembly);
 });
 
 test('bakeAssembly 与 loadBakedAssembly 支持离线 Python 求解并原子落盘', async (t) => {

@@ -11,11 +11,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { CliError, defineCommand, isMain, runCli, usageError } from '../lib/cli.mjs';
+import { CliError, defineCommand, isMain, runCli, usageError } from '../../core/foundation/cli.mjs';
 import { createServer } from '../../engine/render/lib/server.mjs';
 import { chromeArgs, chromeExecutable, defaultAngle } from '../../engine/render/lib/gpu.mjs';
-import { loadGpu } from '../../engine/offscreen/load.mjs';
-import { createHost } from '../../engine/offscreen/host.mjs';
+import { loadGpu, toOffscreenCliError } from '../../engine/offscreen/load.mjs';
+import { createHost } from '../../core/backends/webgpu/host.mjs';
 import { resolveWork, parseSize } from '../../engine/offscreen/cli.mjs';
 import { diffRgba, meetsGate } from '../../engine/offscreen/diff.mjs';
 
@@ -123,7 +123,7 @@ async function previewFrames({ rel, width, height, fps, frames, query, ctx }) {
     } catch (e) {
       // 没装浏览器是环境问题（CI 的 windows-paths 任务就不装），退出码 3，其余启动错误原样抛
       if (/Executable doesn't exist|browserType\.launch/i.test(String(e?.message ?? e))) {
-        throw new CliError('env.browser', `无头浏览器起不来：${String(e?.message ?? e).split('\n')[0]}`, { hint: 'npm run setup（或 npx playwright-core install chromium-headless-shell）；BEIMING_CHROME 可指定浏览器', cause: e });
+        throw new CliError('env.browser', `无头浏览器起不来：${String(e?.message ?? e).split('\n')[0]}`, { hint: 'beiming setup（或 npx playwright-core install chromium-headless-shell）；BEIMING_CHROME 可指定浏览器', cause: e });
       }
       throw e;
     }
@@ -172,7 +172,9 @@ export const command = defineCommand({
     const fps = ctx.opts.fps, query = ctx.opts.query || '', gate = { minPsnr: ctx.opts['min-psnr'], maxBigFraction: ctx.opts['max-big'] };
     const rel = path.relative(ROOT, file).split(path.sep).join('/');
 
-    const host = await createHost({ gpu: await loadGpu(), width, height, fps, query });
+    let host;
+    try { host = await createHost({ gpu: await loadGpu(), width, height, fps, query }); }
+    catch (e) { throw toOffscreenCliError(e); }
     const info = host.device.adapterInfo ?? {};
     const adapter = { vendor: info.vendor ?? null, architecture: info.architecture ?? null, description: info.description ?? null };
     const dawnSoft = /swiftshader|llvmpipe|lavapipe|microsoft basic render|\bwarp\b/i.test(`${adapter.vendor} ${adapter.description}`);
@@ -184,7 +186,7 @@ export const command = defineCommand({
     try {
       const work = await host.load(file);
       for (const f of frames) offscreen.push(Buffer.from(await host.renderFrame(work, f)));
-    } finally { host.dispose(); }
+    } catch (e) { throw toOffscreenCliError(e); } finally { host.dispose(); }
 
     const preview = await previewFrames({ rel, width, height, fps, frames, query, ctx });
     const rows = frames.map((f, i) => {

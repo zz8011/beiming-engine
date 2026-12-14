@@ -7,7 +7,7 @@ import { builtinModules } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as acorn from 'acorn';
-import { defineCommand, EXIT, isMain, runCli } from './lib/cli.mjs';
+import { defineCommand, EXIT, isMain, runCli } from '../core/foundation/cli.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const NODE_BUILTINS = new Set(builtinModules.flatMap(name => (name.startsWith('node:') ? [name, name.slice(5)] : [name, `node:${name}`])));
@@ -113,7 +113,7 @@ export function isWithin(relPath, prefix, caseInsensitive = false) {
   return a === b || a.startsWith(`${b}/`);
 }
 
-function resolveLocalModule(root, fromRel, specifier) {
+export function resolveLocalModule(root, fromRel, specifier) {
   const fromAbs = path.join(root, fromRel);
   let baseAbs;
   try {

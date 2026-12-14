@@ -289,7 +289,7 @@ function guardCapabilityBoundary(_prevDoc, candidateDoc, _ops, ctx) {
     const backend = shotBackendId(shot);
     const capEntry = backend ? backendMap.get(backend) : null;
     if (backend && capEntry && capEntry.available === false) {
-      return refuse('ENV_BACKEND_UNAVAILABLE', 'capability-boundary', `shots/${shotKey}/backend`, `后端 "${backend}" 当前不可用：${capEntry.missingReason ?? '未挂载或环境缺失'}`, {
+      return refuse('ENV_BACKEND_UNAVAILABLE', 'capability-boundary', `shots/${shotKey}/backend`, `后端 "${backend}" 当前不可用：${capEntry.reason ?? capEntry.missingReason ?? '未挂载或环境缺失'}`, {
         capabilityId: capEntry.id, received: backend, readings: { backend }, alternatives: availableBackends.length ? availableBackends.map((b) => `改用在线后端 ${b}`) : ['运行 beiming doctor 检查环境'],
       });
     }

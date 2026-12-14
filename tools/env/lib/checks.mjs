@@ -9,11 +9,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { run, which } from './proc.mjs';
-import { resolvePython, pythonEnv, venvPython } from './python.mjs';
+import { resolveBeimingHome } from '../../../core/foundation/config.mjs';
+import { resolvePython, pythonEnv, venvPython } from '../../../core/foundation/python.mjs';
 import { parseLock, pinsFor } from './lockfile.mjs';
 import { probeFfmpeg, missingComponents, ffmpegBins } from './ffmpeg.mjs';
 import { headlessShell, resolveAngle, probeGpu, classifyRenderer, nvidiaSmi } from './browser.mjs';
 import { findSh, shFix } from './sh.mjs';
+import { probeLoopbackEndpoint } from './loopback.mjs';
 
 export const loadSpec = root => JSON.parse(fs.readFileSync(path.join(root, 'tools/env/spec.json'), 'utf8'));
 export const pf = (map, platform = process.platform) => (map ? map[platform] || map.linux || null : null);
@@ -99,7 +101,7 @@ export function checkHeadlessShell(root, spec, env = process.env) {
     return mk('browser.headless-shell', '渲染用的浏览器', {
       status: exists ? 'warn' : 'fail', found: `BEIMING_CHROME=${chrome}${exists ? '' : '（文件不存在）'}`,
       expected: `锁定的 ${spec.playwright.browser} ${spec.playwright.browserVersion}`,
-      fix: exists ? '交付渲染前取消 BEIMING_CHROME，改用锁定的浏览器（npm run setup 安装）' : '改正 BEIMING_CHROME 的路径，或取消它（用锁定的浏览器）',
+      fix: exists ? '交付渲染前取消 BEIMING_CHROME，改用锁定的浏览器（beiming setup 安装）' : '改正 BEIMING_CHROME 的路径，或取消它（用锁定的浏览器）',
       detail: exists ? '指定了别的浏览器：系统 Chrome 会自动升级，跨机器的像素一致性与金标准比对都不再成立' : null,
       data: { lockedInstalled: hs.installed, lockedDir: hs.dir },
     });
@@ -107,7 +109,7 @@ export function checkHeadlessShell(root, spec, env = process.env) {
   return mk('browser.headless-shell', '锁定的无头浏览器', {
     status: hs.installed ? 'pass' : 'fail', found: hs.installed ? hs.executable : hs.reason,
     expected: `${spec.playwright.browser} r${spec.playwright.revision}（${spec.playwright.browserVersion}）`,
-    fix: hs.installed ? null : 'npm run setup（只装锁定版本；内网或国内网络先设 PLAYWRIGHT_DOWNLOAD_HOST 指向镜像）',
+    fix: hs.installed ? null : 'beiming setup（只装锁定版本；内网或国内网络先设 PLAYWRIGHT_DOWNLOAD_HOST 指向镜像）',
     detail: hs.installed ? null : '不要按 Playwright 横幅提示执行 npx playwright install：那会拉取别的 Playwright 版本与全部浏览器',
     data: { dir: hs.dir },
   });
@@ -127,7 +129,7 @@ export async function checkGpu(root, spec, { env = process.env, gpuMode = 'softw
     detail: nv.ok ? `NVIDIA：${nv.gpus.map(g => `${g.name}（驱动 ${g.driver}，占用 ${g.util}%）`).join('；')}` : null }));
   const p = await probeGpu({ root, angle: a.angle, chrome: env.BEIMING_CHROME });
   if (!p.ok) {
-    out.push(mk('browser.launch', '浏览器启动与 WebGL', { status: 'fail', found: p.error, fix: /没装/.test(p.error) ? 'npm run setup' : `换一个 ANGLE 后端再试（${process.platform === 'darwin' ? 'metal' : 'vulkan / d3d11 / gl'}），或运行 node tools/rtx/gpucheck.mjs 逐个后端对比`,
+    out.push(mk('browser.launch', '浏览器启动与 WebGL', { status: 'fail', found: p.error, fix: /没装/.test(p.error) ? 'beiming setup' : `换一个 ANGLE 后端再试（${process.platform === 'darwin' ? 'metal' : 'vulkan / d3d11 / gl'}），或运行 node tools/rtx/gpucheck.mjs 逐个后端对比`,
       detail: `用与 engine/render/page.mjs 相同的启动参数（--use-angle=${a.angle}）` }));
     return out;
   }
@@ -220,7 +222,7 @@ function setupPrereq(spec, env) {
   if (which('uv', { env })) return { needUv: false };
   const names = process.platform === 'win32' ? [] : [`python${spec.python.version}`];
   if (names.some(n => which(n, { env }))) return { needUv: false };
-  return { needUv: true, fix: `${pf(spec.python.uvFix)}，再运行 npm run setup（uv 会自动取 Python ${spec.python.version}）` };
+  return { needUv: true, fix: `${pf(spec.python.uvFix)}，再运行 beiming setup（uv 会自动取 Python ${spec.python.version}）` };
 }
 
 export async function checkPython(root, spec, { env = process.env, imports = true } = {}) {
@@ -229,7 +231,7 @@ export async function checkPython(root, spec, { env = process.env, imports = tru
   if (!py.ok) {
     const pre = py.source ? { needUv: false } : setupPrereq(spec, env);
     out.push(mk('python.interpreter', 'Python 解释器', { status: 'fail', found: py.error, expected: `Python ${spec.python.version}（仓库内 .venv）`,
-      fix: pre.needUv ? pre.fix : py.source ? py.hint : `npm run setup（${py.hint}）`, data: { source: py.source || null, needUv: pre.needUv } }));
+      fix: pre.needUv ? pre.fix : py.source ? py.hint : `beiming setup（${py.hint}）`, data: { source: py.source || null, needUv: pre.needUv } }));
     return { checks: out, py };
   }
   const want = spec.python.version.split('.').map(Number);
@@ -240,9 +242,9 @@ export async function checkPython(root, spec, { env = process.env, imports = tru
   out.push(mk('python.interpreter', 'Python 解释器', {
     status: verOk ? (overridden ? 'warn' : 'pass') : 'fail', found: `${py.versionString}，来自 ${py.source}：${py.executable}`,
     expected: `Python ${spec.python.version}.x（锁文件只覆盖 ${spec.python.version}）`,
-    fix: !verOk ? (py.source === '.venv' ? '删掉 .venv 后重跑 npm run setup'
-      : ['BEIMING_PYTHON', 'BEIMING_PY', 'PYTHON'].includes(py.source) ? `取消 ${py.source}（或改指 Python ${spec.python.version}），再运行 npm run setup`
-        : (pre.needUv ? pre.fix : 'npm run setup（在仓库内建 Python 3.12 的 .venv，之后所有工具自动用它）')) : overridden ? `取消 ${py.source}，让工具用仓库的 .venv` : null,
+    fix: !verOk ? (py.source === '.venv' ? '删掉 .venv 后重跑 beiming setup'
+      : ['BEIMING_PYTHON', 'BEIMING_PY', 'PYTHON'].includes(py.source) ? `取消 ${py.source}（或改指 Python ${spec.python.version}），再运行 beiming setup`
+        : (pre.needUv ? pre.fix : 'beiming setup（在仓库内建 Python 3.12 的 .venv，之后所有工具自动用它）')) : overridden ? `取消 ${py.source}，让工具用仓库的 .venv` : null,
     detail: overridden ? `${py.source} 覆盖了仓库的 .venv（node-gyp 等工具也会设 PYTHON）` : !verOk && py.source !== '.venv' ? `系统里的 Python ${py.versionString} 不是 ${spec.python.version}；仓库只按 ${spec.python.version} 锁定依赖` : null,
     data: { source: py.source, executable: py.executable, venv: py.prefix !== py.basePrefix, needUv: !verOk && pre.needUv },
   }));
@@ -263,7 +265,7 @@ export async function checkPython(root, spec, { env = process.env, imports = tru
   let res = null;
   try { res = JSON.parse(r.stdout.trim().split('\n').pop()); } catch { /* 下面报错 */ }
   if (!res) {
-    out.push(mk('python.packages', 'Python 依赖（requirements.lock）', { status: 'fail', found: `检查脚本失败：${r.timedOut ? '超时' : (r.stderr || '').trim().split('\n').pop() || `退出码 ${r.code}`}`, fix: 'npm run setup' }));
+    out.push(mk('python.packages', 'Python 依赖（requirements.lock）', { status: 'fail', found: `检查脚本失败：${r.timedOut ? '超时' : (r.stderr || '').trim().split('\n').pop() || `退出码 ${r.code}`}`, fix: 'beiming setup' }));
     return { checks: out, py };
   }
   const wrong = pins.filter(p => res.installed[p.name] !== p.version).map(p => `${p.name} ${res.installed[p.name] || '缺失'}（锁定 ${p.version}）`);
@@ -273,7 +275,7 @@ export async function checkPython(root, spec, { env = process.env, imports = tru
     status: wrong.length || failedImports.length ? 'fail' : 'pass',
     found: wrong.length || failedImports.length ? [...wrong, ...failedImports].join('；') : `${pins.length} 个包与锁文件一致；${spec.python.imports.join('、')} 可导入（${slow.toFixed(1)} 秒）`,
     expected: `${pins.length} 个包按 ${spec.python.lock} 安装`,
-    fix: wrong.length || failedImports.length ? (py.source === '.venv' ? 'npm run setup' : `npm run setup，并取消 ${py.source}（让工具用 .venv）`) : null,
+    fix: wrong.length || failedImports.length ? (py.source === '.venv' ? 'beiming setup' : `beiming setup，并取消 ${py.source}（让工具用 .venv）`) : null,
     detail: slow > spec.python.slowImportSeconds ? `首次导入用了 ${slow.toFixed(0)} 秒：新环境第一次加载原生库就是这么慢（macOS 上实测 40–80 秒），再跑一次会降到 1–2 秒` : null,
   }));
   for (const o of spec.python.optional) {
@@ -524,7 +526,7 @@ export async function checkRaea(root, spec, { env = process.env, required = true
 // ── C 路线 ──
 export async function checkCases(root, env = process.env, { required = true } = {}) {
   const py = await resolvePython({ env, root });
-  if (!py.ok) return mk('cases.snapshot', 'C 路线案例库与风格库快照', { status: 'fail', required, found: py.error, fix: 'npm run setup' });
+  if (!py.ok) return mk('cases.snapshot', 'C 路线案例库与风格库快照', { status: 'fail', required, found: py.error, fix: 'beiming setup' });
   const r = await run(py.cmd, [...py.args, path.join(root, 'tools', 'casebook.py'), 'check'], { cwd: root, env: pythonEnv(env, { root }), timeout: 180_000 });
   const msg = (r.stdout + r.stderr).trim().split('\n').pop() || '';
   return mk('cases.snapshot', 'C 路线案例库与风格库快照', { status: r.code === 0 ? 'pass' : 'fail', required, found: msg.slice(0, 300),
@@ -811,6 +813,50 @@ export async function checkBlender(root, spec, { env = process.env, required = f
     detail: null,
     data: mkData({ version, path: real, sha256: digest, verified: true }),
   });
+}
+
+// ── 凭据目录、环境变量取值、本机回环服务 ──
+// 凭据目录：beiming mcp connect 的常驻进程把令牌放在这里。组和其他人不许有任何权限，也不许是符号链接（会被顺着链接挪走）。
+export function checkCredentialPerms(env = process.env, { home = os.homedir(), platform = process.platform } = {}) {
+  // 相对的 BEIMING_HOME 和 beiming mcp connect、beiming plugin 同一个算法（按敲命令的目录）
+  const dir = env.BEIMING_HOME?.trim() ? resolveBeimingHome({ env }) : path.join(home, '.beiming');
+  return [
+    permCheck('perm.home', '凭据目录权限', dir, 0o700, platform),
+    permCheck('perm.token', '令牌文件权限', path.join(dir, 'token'), 0o600, platform),
+  ];
+}
+
+function permCheck(id, title, p, want, platform) {
+  const expected = want.toString(8).padStart(4, '0');
+  if (platform === 'win32') return mk(id, title, { status: 'skip', required: false, found: 'Windows 不用 POSIX 权限位', expected });
+  let st;
+  try { st = fs.lstatSync(p); } catch (e) {
+    if (e?.code === 'ENOENT') return mk(id, title, { status: 'info', found: `还没有（${p}）`, expected, detail: '第一次 beiming mcp connect 时按这个权限建' });
+    return mk(id, title, { status: 'fail', found: `读不了 ${p}：${e?.message ?? e}`, expected, fix: `检查 ${p} 能否读取` });
+  }
+  if (st.isSymbolicLink()) return mk(id, title, { status: 'fail', found: `${p} 是符号链接`, expected: `${expected} 的真实路径`, fix: `删掉符号链接 ${p}，下次 beiming mcp connect 会重建` });
+  const mode = (st.mode & 0o777).toString(8).padStart(4, '0');
+  if (st.mode & 0o077) return mk(id, title, { status: 'fail', found: `${p} 权限 ${mode}，组和其他人也能访问`, expected, fix: `chmod ${want.toString(8)} ${p}` });
+  return mk(id, title, { status: 'pass', found: `${p} 权限 ${mode}`, expected });
+}
+
+// 本机回环服务：只探 127.0.0.1 / [::1]，800ms 总时限，不发令牌。可选服务，没在听只作提示。
+const DEFAULT_COMFY_URL = 'http://127.0.0.1:8188';
+
+export async function checkLoopback(env = process.env, { probeHttp = null } = {}) {
+  const comfyUrl = env.BEIMING_PAINT_LOCAL_URL?.trim() ? env.BEIMING_PAINT_LOCAL_URL : env.COMFY_URL;
+  const comfy = await probeLoopbackEndpoint(comfyUrl, { defaultUrl: DEFAULT_COMFY_URL, pathname: '/system_stats', probeHttp });
+  return [
+    loopbackCheck('loopback.comfyui', '本机 ComfyUI（多视角贴图用，可选）', comfy, 'BEIMING_PAINT_LOCAL_URL',
+      '要本机贴图时先启动 ComfyUI；不用它就设 BEIMING_PAINT_BACKEND=procedural 走程序化贴图'),
+  ];
+}
+
+function loopbackCheck(id, title, p, envName, startFix) {
+  const data = { probed: p.probed, reachable: p.reachable, endpoint: p.endpoint, statusCode: p.statusCode };
+  if (!p.probed) return mk(id, title, { status: 'info', required: false, found: `${envName} 不是本机回环地址（${p.skipped}），没有探测`, data });
+  if (!p.reachable) return mk(id, title, { status: 'info', required: false, found: `${p.endpoint} 没有服务在听`, fix: startFix, data });
+  return mk(id, title, { status: 'pass', required: false, found: `${p.endpoint} 在线（HTTP ${p.statusCode}）`, data });
 }
 
 export { venvPython, os };

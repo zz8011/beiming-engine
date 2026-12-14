@@ -16,8 +16,8 @@ import { buildAtlasGuide } from '../../engine/paint/atlas-project.js';
 import { launchBrowser, resolveAngle } from '../../engine/render/lib/gpu.mjs';
 import { createServer } from '../../engine/render/lib/server.mjs';
 import { planObjectViews } from '../../engine/stage/view-plan.js';
-import { runCli } from '../../tools/lib/cli.mjs';
-import { decodePng } from '../../tools/lib/png.mjs';
+import { runCli } from '../../core/foundation/cli.mjs';
+import { decodePng } from '../../core/foundation/png.mjs';
 import { command } from '../../tools/paint/cli.mjs';
 import { proceduralPaint } from '../../tools/paint/lib/provider.mjs';
 import { browserOk } from '../ci/browser.mjs';
@@ -60,7 +60,7 @@ async function runCommand(t, glb, extra = []) {
   return { code, envelope: JSON.parse(stdout), stderr, out };
 }
 
-test('绘制页面', { skip: !browserOk && '没有可用的无头浏览器（npm run setup）' }, async t => {
+test('绘制页面', { skip: !browserOk && '没有可用的无头浏览器（beiming setup）' }, async t => {
   const browser = await launchBrowser({ angle: resolveAngle().angle });
   const server = createServer({ root: ROOT });
   const { url } = await server.listen(0);

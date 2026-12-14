@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""声音 QA 门 engine/audio/qa.py（npm run audio:qa）：按 film.json 判定混音，硬项不达标退出 4，报告是附录 C8 的结构。
+"""声音 QA 门 engine/audio/qa.py（beiming audio qa）：按 film.json 判定混音，硬项不达标退出 4，报告是附录 C8 的结构。
 响度在哪一步定：film.json 写了 audio.targetLUFS → 声音脚本自己母带（查响度、真峰值）；没写 → 封装时线性增益（查峰值余量）。
 
 合格的合成混音通过；单声道、截短、过载（整体 +6 dB）、切点爆音、直流、反相六类坏样本都判不通过（退出码 4），并指出是哪一项；

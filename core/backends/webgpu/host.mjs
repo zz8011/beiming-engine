@@ -4,13 +4,17 @@
 // 做法参考 pascalorg/editor@470a4857:packages/viewer/src/lib/texture-node-guard.ts:27-44
 
 // 统一 WebGPU/TSL 无头离屏宿主（Node + Dawn WebGPU）：
-// 1. 吸收 engine/offscreen/host.mjs 帧时钟、对齐读回池与 RenderTarget 生命周期管理；
+// 1. 统一帧时钟、RGBA8 对齐读回池、GPU 侧 BT.709 YUV420p 打包与 RenderTarget 生命周期管理；
 // 2. 内置三重稳定性防护：installEngineEmptyDrawGuard、installTextureNodeNullGuard、15s 超时 + 强制 releaseDevice；
-// 3. 承载 probeOffscreenGpu / compareHostFrames / linearRgbaToUint8，作为统一离屏实验宿主的唯一实现。
+// 3. 承载 probeOffscreenGpu / compareHostFrames / linearRgbaToUint8，作为统一离屏宿主的唯一实现。
 
 import { clearTimeout, setTimeout } from 'node:timers';
 import { CoreError } from '../../kernel/errors.mjs';
 import { createPostProcessingResources } from './tsl/resources.mjs';
+import { compareHostFrames, createFrameClock, createRgbaReader, linearRgbaToUint8 } from './host-utils.mjs';
+import { createYuvPacker, rgbaToYuv420pCpu } from './yuv.mjs';
+
+export { compareHostFrames, createFrameClock, createRgbaReader, createYuvPacker, linearRgbaToUint8, rgbaToYuv420pCpu };
 
 export const DEVICE_REQUEST_TIMEOUT_MS = 15_000;
 
@@ -29,29 +33,6 @@ function backendUnavailable(message, received = 'beiming-webgpu') {
 
 function badArgument(message, path = '/', received = null) {
   return new CoreError({ code: 'INVALID_VALUE', path, received, expected: message });
-}
-
-/** 确定性帧时钟：构造 WebGPURenderer 时替换 globalThis.self 动画循环上下文。 */
-export function createFrameClock() {
-  let now = 0, rafId = 1;
-  const callbacks = new Map();
-  const self = {
-    performance: { now: () => now },
-    requestAnimationFrame(fn) { const id = rafId++; callbacks.set(id, fn); return id; },
-    cancelAnimationFrame(id) { callbacks.delete(id); },
-    addEventListener() {},
-    removeEventListener() {},
-  };
-  return {
-    self,
-    now: () => now,
-    tick(ms) {
-      now = ms;
-      const pending = [...callbacks.values()];
-      callbacks.clear();
-      for (const fn of pending) fn(now);
-    },
-  };
 }
 
 /** 安全释放 GPUDevice（幂等、忽略二次销毁异常）。 */
@@ -253,128 +234,9 @@ export async function probeOffscreenGpu({ loader = null } = {}) {
   }
 }
 
-/** 将线性光 Float32Array RGBA（[0..1]）或 Uint8Array / Uint8ClampedArray 转为 8-bit RGBA Uint8Array。 */
-export function linearRgbaToUint8(data) {
-  if (data instanceof Uint8Array) return data;
-  if (data instanceof Uint8ClampedArray) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-  if (!(data instanceof Float32Array)) {
-    throw badArgument('像素缓冲区必须是 Uint8Array、Uint8ClampedArray 或 Float32Array', '/data', typeof data);
-  }
-  const out = new Uint8Array(data.length);
-  for (let i = 0; i < data.length; i++) {
-    const v = data[i];
-    const clamped = v <= 0 || Number.isNaN(v) ? 0 : v >= 1 ? 1 : v;
-    out[i] = Math.round(clamped * 255);
-  }
-  return out;
-}
-
-const COMPARE_OPT_KEYS = new Set(['width', 'height', 'minPsnr', 'maxDiff5Ratio']);
-
-/** 双宿主像素对拍比较器：计算 RGB PSNR（dB）与单通道差值 > 5 的像素占比。 */
-export function compareHostFrames(pageRgba, offscreenRgba, opts = {}) {
-  if (opts === null || typeof opts !== 'object' || Array.isArray(opts)) {
-    throw badArgument('compareHostFrames 的 opts 必须是普通对象', '/opts', opts);
-  }
-  for (const k of Object.keys(opts)) {
-    if (!COMPARE_OPT_KEYS.has(k)) throw badArgument(`compareHostFrames 的 opts 不认识键 ${k}`, `/opts/${k}`, k);
-  }
-  const { width, height, minPsnr = 50, maxDiff5Ratio = 0.001 } = opts;
-  if (!Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
-    throw badArgument(`width 与 height 必须是正整数，给的是 ${String(width)}×${String(height)}`, '/opts/width', width);
-  }
-  if (typeof minPsnr !== 'number' || !Number.isFinite(minPsnr) || minPsnr <= 0) {
-    throw badArgument('minPsnr 必须是大于 0 的有限数', '/opts/minPsnr', minPsnr);
-  }
-  if (typeof maxDiff5Ratio !== 'number' || !Number.isFinite(maxDiff5Ratio) || maxDiff5Ratio < 0 || maxDiff5Ratio > 1) {
-    throw badArgument('maxDiff5Ratio 必须是 [0, 1] 内的有限数', '/opts/maxDiff5Ratio', maxDiff5Ratio);
-  }
-  const p8 = linearRgbaToUint8(pageRgba);
-  const o8 = linearRgbaToUint8(offscreenRgba);
-  const pixelCount = width * height;
-  const expectedLength = pixelCount * 4;
-  if (p8.length !== expectedLength || o8.length !== expectedLength) {
-    throw badArgument(`RGBA 缓冲区长度必须等于 ${expectedLength}`, '/pixels', [p8.length, o8.length]);
-  }
-  let sqErrorSum = 0;
-  let diffOver5Count = 0;
-  let maxChannelDiff = 0;
-  for (let i = 0; i < pixelCount; i++) {
-    const base = i * 4;
-    const dr = Math.abs(p8[base] - o8[base]);
-    const dg = Math.abs(p8[base + 1] - o8[base + 1]);
-    const db = Math.abs(p8[base + 2] - o8[base + 2]);
-    const m = Math.max(dr, dg, db);
-    if (m > maxChannelDiff) maxChannelDiff = m;
-    if (m > 5) diffOver5Count++;
-    sqErrorSum += dr * dr + dg * dg + db * db;
-  }
-  const mse = sqErrorSum / (pixelCount * 3);
-  const psnrDb = mse === 0 ? Infinity : 10 * Math.log10((255 * 255) / mse);
-  const diffOver5Ratio = diffOver5Count / pixelCount;
-  return {
-    ok: psnrDb >= minPsnr && diffOver5Ratio <= maxDiff5Ratio,
-    psnrDb,
-    diffOver5Count,
-    diffOver5Ratio,
-    maxChannelDiff,
-  };
-}
-
-/** 256 字节行对齐的 RGBA8 读回缓冲池（提交拷贝后立即释放目标供下一帧渲染）。 */
-export function createRgbaReader({ device, width, height }) {
-  const rowBytes = width * 4;
-  const bytesPerRow = Math.ceil(rowBytes / 256) * 256;
-  const bufferSize = bytesPerRow * height;
-  const aligned = bytesPerRow === rowBytes;
-  const free = [];
-  let disposed = false;
-
-  return {
-    async readTexture(texture) {
-      if (disposed) throw new Error('RgbaReader 已释放');
-      const staging = free.pop() ?? device.createBuffer({
-        size: bufferSize,
-        usage: globalThis.GPUBufferUsage.COPY_DST | globalThis.GPUBufferUsage.MAP_READ,
-      });
-      let reusable = false;
-      try {
-        const encoder = device.createCommandEncoder();
-        encoder.copyTextureToBuffer({ texture }, { buffer: staging, bytesPerRow }, { width, height, depthOrArrayLayers: 1 });
-        device.queue.submit([encoder.finish()]);
-        await staging.mapAsync(globalThis.GPUMapMode.READ);
-        let pixels;
-        try {
-          const mapped = new Uint8Array(staging.getMappedRange());
-          if (aligned) {
-            pixels = mapped.slice();
-          } else {
-            pixels = new Uint8Array(rowBytes * height);
-            for (let row = 0; row < height; row++) {
-              const offset = row * bytesPerRow;
-              pixels.set(mapped.subarray(offset, offset + rowBytes), row * rowBytes);
-            }
-          }
-        } finally {
-          staging.unmap();
-        }
-        reusable = true;
-        return pixels;
-      } finally {
-        if (!reusable || disposed) staging.destroy();
-        else free.push(staging);
-      }
-    },
-    dispose() {
-      disposed = true;
-      while (free.length) free.pop().destroy();
-    },
-  };
-}
-
 /**
  * 统一 WebGPU/TSL 无头离屏宿主：
- * 集成三重稳定性防护、PostProcessingResources LIFO 释放与 Fail-Closed ENV_BACKEND_UNAVAILABLE。
+ * 集成三重稳定性防护、PostProcessingResources LIFO 释放、GPU 侧 YUV420p 打包与 Fail-Closed ENV_BACKEND_UNAVAILABLE。
  */
 export async function createHost({
   gpu = null,
@@ -485,6 +347,7 @@ export async function createHost({
 
   const works = [];
   let rgbaReader = null;
+  let yuvPacker = null;
   const defaultReadback = renderer.readRenderTargetPixelsAsync;
   const pipeline = (node) => {
     const p = new THREE.RenderPipeline(renderer, node);
@@ -503,10 +366,24 @@ export async function createHost({
       && globalThis.GPUMapMode
       && (!gpuTex.format || gpuTex.format === 'rgba8unorm' || gpuTex.format === 'rgba8unorm-srgb')
     ) {
-      rgbaReader ??= resources.track(createRgbaReader({ device: renderer.backend.device, width, height }), 'rgba-reader');
+      rgbaReader ??= resources.track(createRgbaReader({ device: renderer.backend.device ?? device, width, height }), 'rgba-reader');
       return rgbaReader.readTexture(gpuTex).then((px) => { check(); return px; });
     }
     return renderer.readRenderTargetPixelsAsync(rt, 0, 0, width, height).then((px) => { check(); return px; });
+  };
+
+  const readYuv = (rt) => {
+    yuvPacker ??= resources.track(createYuvPacker({ device: renderer.backend.device ?? device, width, height }), 'yuv-packer');
+    const gpuTex = renderer.backend?.get?.(rt.texture)?.texture;
+    if (!gpuTex) {
+      throw new CoreError({
+        code: 'INTERNAL_BUG',
+        path: '/gpu',
+        received: 'no-texture',
+        expected: '渲染目标未分配 GPU 纹理（作品 render(f) 没有向目标绘制任何内容）',
+      });
+    }
+    return yuvPacker.packTexture(gpuTex).then((px) => { check(); return px; });
   };
 
   return {
@@ -520,23 +397,25 @@ export async function createHost({
     pipeline,
     resources,
     isFaulted: () => Boolean(fault),
-    async load(entry) {
+    async load(entry, opts = {}) {
       let mod = entry;
       if (typeof entry === 'string') {
-        if (typeof loadModule !== 'function') {
-          throw badArgument('字符串模块路径需要通过 loadModule 注入加载器，或直接传入 { build } 模块对象', '/module', entry);
+        const loader = loadModule ?? resolvedGpu?.loadModule;
+        if (typeof loader !== 'function') {
+          throw badArgument('字符串模块路径需要通过 loadModule 或 gpu.loadModule 注入加载器，或直接传入 { build } 模块对象', '/module', entry);
         }
-        mod = await loadModule(entry);
+        mod = await loader(entry, opts);
       } else if (typeof entry === 'function') {
         mod = { build: entry };
       }
       if (typeof mod?.build !== 'function') {
-        throw new TypeError('离屏作品模块必须导出 build(ctx) 函数');
+        throw new TypeError(`${typeof entry === 'string' ? entry : '离屏作品模块'} 没有导出 build(ctx) 函数`);
       }
       const work = await mod.build({
         THREE, TSL, renderer, width, height, fps, pipeline, query: new URLSearchParams(query),
       });
       if (typeof work?.render !== 'function') throw new TypeError('build() 必须返回包含 render(f) 的作品对象');
+      Object.defineProperty(work, '__module', { value: mod, configurable: true });
       works.push(work);
       return work;
     },
@@ -557,9 +436,21 @@ export async function createHost({
       work.render(f);
       return readRgba(rt);
     },
-    readFrame(work) {
+    renderFrameYuv(work, f) {
+      check();
+      clock.tick((f * 1000) / fps);
+      const rt = targetFor(work);
+      renderer.setRenderTarget(rt);
+      work.render(f);
+      return readYuv(rt);
+    },
+    readFrame(work, format = 'rgba') {
+      const resolvedFormat = format ?? 'rgba';
+      if (resolvedFormat !== 'rgba' && resolvedFormat !== 'yuv420p') {
+        throw badArgument(`readFrame 只支持 rgba 或 yuv420p，收到 ${String(format)}`, '/format', format);
+      }
       const rt = stepped.get(work) ?? targetFor(work);
-      return readRgba(rt);
+      return resolvedFormat === 'yuv420p' ? readYuv(rt) : readRgba(rt);
     },
     async dispose() {
       let firstErr;

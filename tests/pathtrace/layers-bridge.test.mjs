@@ -22,7 +22,7 @@ import {
 } from '../../engine/pathtrace/layers-bridge.mjs';
 import { decodeLayerPng, decodeLayerPngSync } from '../../engine/offscreen/io.mjs';
 import { decodePng as tslDecodePng, loadLayers as tslLoadLayers } from '../../engine/offscreen/tsl/layers.js';
-import { readPngInfo } from '../../tools/lib/png.mjs';
+import { readPngInfo } from '../../core/foundation/png.mjs';
 
 const sha256File = filePath => crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
 

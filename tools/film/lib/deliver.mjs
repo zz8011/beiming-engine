@@ -3,7 +3,7 @@
 //            步骤 meta（同步写入 run.json 的 steps[].meta）记下来源画面源与母版指纹：from、fromSha256、master、
 //            masterSha256（label 写隐式 AIGC 标识前的母版容器哈希）、masterVideoStreamSha256（母版视频码流哈希，跨无损写标识不变）
 //   label    film.json 的 aigc.contains = true 时，给 master.mp4 与 web.mp4 写隐式 AIGC 标识（mp4 comment，决定 D11）：
-//            字符串由 tools/compliance/lib/aigc.mjs 的 ffmpegMetadataArgs 生成（ProduceID = <作品 id>@<run-id>），只改容器元数据，
+//            字符串由 core/foundation/aigc.mjs 的 ffmpegMetadataArgs 生成（ProduceID = <作品 id>@<run-id>），只改容器元数据，
 //            码流逐位不变；写完读回核对，run.json 的 aigc 记下写入的 comment
 //   poster   本次运行的海报帧（film.json 的 poster / posterFrame，缺省片长 60% 处）→ poster.jpg
 //   contact  联系表：概览（约每 1–2 秒一格，含片尾帧）+ 每个切点前 3 后 3 帧的逐帧条；标帧号、时间码、镜头号与切点 → contact.jpg
@@ -17,7 +17,7 @@ import path from 'node:path';
 import { ROOT } from './repo.mjs';
 import { resolveRenderer } from './spec.mjs';
 import { runQa } from './qa.mjs';
-import { ffmpegMetadataArgs, parseImplicitLabel, EXPLICIT } from '../../compliance/lib/aigc.mjs';
+import { ffmpegMetadataArgs, parseImplicitLabel, EXPLICIT } from '../../../core/foundation/aigc.mjs';
 
 const CONTACT = path.join(ROOT, 'tools/contact_sheet.py');
 const PLAYER = path.join(ROOT, 'tools/make_html.py');
@@ -78,7 +78,7 @@ export const label = {
       const parsed = parseImplicitLabel(got);
       if (got !== L.comment || !parsed.ok) ctx.fail(1, 'aigc-label', `${path.basename(f)} 的隐式 AIGC 标识没写进去或读回不一致：${parsed.problems.join('；') || '内容不同'}`, '检查 FFmpeg 版本（≥ 7）；看 logs/label.log');
     }
-    ctx.aigc = { contains: true, comment: L.comment, kinds: L.kinds, tools: L.tools, files: files.map(f => ctx.rel(f)), by: 'tools/compliance/lib/aigc.mjs ffmpegMetadataArgs' };
+    ctx.aigc = { contains: true, comment: L.comment, kinds: L.kinds, tools: L.tools, files: files.map(f => ctx.rel(f)), by: 'core/foundation/aigc.mjs ffmpegMetadataArgs' };
     return { files: files.map(f => path.basename(f)), comment: L.comment };
   },
 };

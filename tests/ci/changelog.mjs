@@ -200,6 +200,22 @@ export function mergeFragments(text, fragments) {
   return lines.join('\n');
 }
 
+// 发版：把 [Unreleased] 的全部内容挪到新的 ## [版本] - 日期 下（[Unreleased] 留空），文末比较链接跟着改
+export function cutRelease(text, version, date) {
+  const v = normalizeVersion(version);
+  if (!v) throw new CliError(EXIT.USAGE, 'usage.bad-value', `版本「${version}」不是 X.Y.Z 或 X.Y.Z-预发布号`);
+  const lines = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
+  const u = lines.findIndex(l => /^## \[unreleased\]/i.test(l));
+  if (u < 0) throw new CliError(EXIT.CONTRACT, 'CHANGELOG_INVALID', '没有 ## [Unreleased]，无从发版');
+  lines.splice(u + 1, 0, '', `## [${v}] - ${date}`);
+  const link = lines.findIndex(l => /^\[unreleased\]:\s*\S+\/compare\/\S+\.\.\.HEAD\s*$/i.test(l));
+  if (link >= 0) {
+    const [, base, prev] = /^\[[^\]]+\]:\s*(\S+)\/compare\/(\S+)\.\.\.HEAD/.exec(lines[link]);
+    lines.splice(link, 1, `[Unreleased]: ${base}/compare/v${v}...HEAD`, `[${v}]: ${base}/compare/${prev}...v${v}`);
+  }
+  return lines.join('\n');
+}
+
 // 取某一版的 Release 说明正文
 export function releaseNotes(parsed, { tag = null, unreleased = false, footer = '' } = {}) {
   let sec;
@@ -232,10 +248,12 @@ export const HELP = `北冥仓库 · 更新日志工具
       node tests/ci/changelog.mjs notes <标签> [--file CHANGELOG.md] [--package package.json] [--footer 文件] [--out 文件] [--json]
       node tests/ci/changelog.mjs notes --unreleased [--out 文件]
       node tests/ci/changelog.mjs collect [--dry-run] [--file CHANGELOG.md] [--json]
+      node tests/ci/changelog.mjs cut <版本> [--file CHANGELOG.md] [--json]
 
   check              校验结构（Keep a Changelog 1.1.0、语义化版本、从新到旧、分类关键字）与 changelog.d/ 的片段
   collect            发版前把 changelog.d/ 的片段并进 [Unreleased] 对应分类并删掉片段；--dry-run 只打印合并结果
   notes <标签>       取出该版本的段落作为 Release 说明；v1.0 这类短标签按 1.0.0 匹配
+  cut <版本>         发版：把 [Unreleased] 的内容挪到 ## [版本] - 今天 下，改文末比较链接（先 collect）
   --package <文件>   同时核对 package.json 的 version 与标签一致（发布时用）
   --footer <文件>    在说明末尾附加一段（例如上游署名区块）；文件不存在就报错
   --out <文件>       写到文件（默认打印到 stdout）
@@ -261,8 +279,9 @@ export function main(argv = process.argv.slice(2)) {
     opts = parseArgs(argv, SPEC, { positional: 2 });
     if (opts.help) { process.stdout.write(HELP + '\n'); return EXIT.OK; }
     const [cmd, tag] = opts._;
-    if (!['check', 'notes', 'collect'].includes(cmd)) throw new CliError(EXIT.USAGE, cmd ? 'usage.unknown-command' : 'usage.missing-argument', cmd ? `不认识的子命令「${cmd}」` : '缺子命令', '用 check、notes 或 collect；--help 查看用法');
-    if (cmd !== 'notes' && tag) throw new CliError(EXIT.USAGE, 'usage.bad-value', `${cmd} 不带位置参数（多了「${tag}」）`);
+    if (!['check', 'notes', 'collect', 'cut'].includes(cmd)) throw new CliError(EXIT.USAGE, cmd ? 'usage.unknown-command' : 'usage.missing-argument', cmd ? `不认识的子命令「${cmd}」` : '缺子命令', '用 check、notes、collect 或 cut；--help 查看用法');
+    if (cmd === 'cut' && !tag) throw new CliError(EXIT.USAGE, 'usage.missing-argument', 'cut 要给版本号，例如 cut 1.0.0-alpha.2');
+    if (cmd !== 'notes' && cmd !== 'cut' && tag) throw new CliError(EXIT.USAGE, 'usage.bad-value', `${cmd} 不带位置参数（多了「${tag}」）`);
     if (cmd !== 'collect' && opts['dry-run']) throw new CliError(EXIT.USAGE, 'usage.bad-value', '--dry-run 只用于 collect');
     if (cmd === 'notes' && !tag === !opts.unreleased) throw new CliError(EXIT.USAGE, 'usage.bad-value', 'notes 要给一个标签，或者 --unreleased（二选一）');
     const file = path.resolve(opts.file || path.join(ROOT, 'CHANGELOG.md'));
@@ -304,6 +323,15 @@ export function main(argv = process.argv.slice(2)) {
       for (const f of collected) fs.rmSync(path.join(fragDir, f));
       process.stderr.write(`  ✓ ${collected.length} 个片段已并进 ${path.basename(file)} 的 [Unreleased] 并删除\n`);
       return finish(EXIT.OK, { collected, outputs: [{ path: file, sha256: crypto.createHash('sha256').update(merged).digest('hex'), kind: 'changelog' }] });
+    }
+    if (cmd === 'cut') {
+      if (fragments.length) throw new CliError(EXIT.CONTRACT, 'CHANGELOG_FRAGMENTS_LEFT', `${FRAGMENT_DIR}/ 还有 ${fragments.length} 个片段没并入`, '先跑 node tests/ci/changelog.mjs collect');
+      const cut = cutRelease(source, tag, new Date().toISOString().slice(0, 10));
+      const check = parseChangelog(cut);
+      if (check.errors.length) throw new CliError(EXIT.CONTRACT, 'CHANGELOG_INVALID', `发版后结构不合规：${check.errors[0]}`);
+      fs.writeFileSync(file, cut);
+      process.stderr.write(`  ✓ [Unreleased] 已挪到 [${normalizeVersion(tag)}] 下\n`);
+      return finish(EXIT.OK, { version: normalizeVersion(tag) });
     }
     if (opts.unreleased && fragments.length) parsed = parseChangelog(mergeFragments(source, fragments));
     // notes

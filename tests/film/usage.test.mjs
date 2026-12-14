@@ -23,7 +23,7 @@ import { nativeSteps, nativeStills, raeaInfo } from '../../tools/film/lib/native
 import { preflight as envPreflight } from '../../tools/env/preflight.mjs';
 import { browserOk } from '../ci/browser.mjs';
 import { ROOT, CLI, runCli, makeWork, cleanupTestRoot, hasTool, removeLink } from './helpers.mjs';
-import { repoVenvDir } from '../../tools/env/lib/python.mjs';
+import { repoVenvDir } from '../../core/foundation/python.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const IS_WIN = process.platform === 'win32';
@@ -626,7 +626,7 @@ test('原生 B 路线（native-steps.mjs）：登记 native/run.json 与多批�
 });
 
 const hasOffscreenGpu = spawnSync(process.execPath, ['--input-type=module', '-e',
-  "try { const { loadGpu } = await import('./engine/offscreen/load.mjs'); const { createHost } = await import('./engine/offscreen/host.mjs'); await (await createHost({ gpu: await loadGpu(), width: 64, height: 64 })).dispose(); } catch(e) { process.exitCode=1; }"],
+  "try { const { loadGpu } = await import('./engine/offscreen/load.mjs'); const { createHost } = await import('./core/backends/webgpu/host.mjs'); await (await createHost({ gpu: await loadGpu(), width: 64, height: 64 })).dispose(); } catch(e) { process.exitCode=1; }"],
 { cwd: ROOT, stdio: 'ignore', timeout: 60000 }).status === 0;
 const basePf = await envPreflight(['ffmpeg', 'python'], { env: process.env });
 const pyExe = process.env.BEIMING_PYTHON || basePf.checks.find(c => c.id === 'python.interpreter')?.found?.split('（')[0] || 'python3';
@@ -695,7 +695,8 @@ test('端到端 film stills / film build（--renderer offscreen）：正常报 c
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-film-off-'));
     sockDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-film-offsock-'));
     fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(sandbox, 'package.json'));
-    for (const rel of ['routes', 'engine', 'tools']) {
+    // 清单在 tests/render/partial-trees.json（tools/new-film.mjs 等要引 core/ 下的文件）
+    for (const rel of JSON.parse(fs.readFileSync(path.join(ROOT, 'tests/render/partial-trees.json'), 'utf8')).filmSandbox) {
       fs.cpSync(path.join(ROOT, rel), path.join(sandbox, rel), { recursive: true, filter: src => !src.includes('__pycache__') });
     }
     for (const rel of sandboxLinks) {

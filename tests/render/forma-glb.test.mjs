@@ -102,7 +102,7 @@ after(async () => {
   await closeServer().catch(() => {});
 });
 
-test('forma 出的 GLB 能进真实渲染管线并画出可见帧', { skip: browserOk ? false : '没有 Playwright 浏览器（npm run setup）' }, async () => {
+test('forma 出的 GLB 能进真实渲染管线并画出可见帧', { skip: browserOk ? false : '没有 Playwright 浏览器（beiming setup）' }, async () => {
 
   // 一、几何先出得来（这条不过就没必要开浏览器）
   const obs = await evaluate(PART);

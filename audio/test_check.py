@@ -18,6 +18,19 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 SKIP = shutil.ignore_patterns('stems', 'check', 'samples', '__pycache__', 'test_*.py')
+
+
+def copy_renderer_tree(dst):
+    """mux.sh 转交的渲染器要带的路径：和 tests/render/helpers.mjs 读同一份清单（tests/render/partial-trees.json）"""
+    with open(os.path.join(ROOT, 'tests', 'render', 'partial-trees.json'), encoding='utf-8') as f:
+        paths = json.load(f)['renderer']
+    for rel in paths:
+        src, to = os.path.join(ROOT, *rel.split('/')), os.path.join(dst, *rel.split('/'))
+        if os.path.isdir(src):
+            shutil.copytree(src, to, ignore=SKIP, dirs_exist_ok=True)
+        else:
+            os.makedirs(os.path.dirname(to), exist_ok=True)
+            shutil.copy(src, to)
 FFMPEG, FFPROBE = shutil.which('ffmpeg'), shutil.which('ffprobe')
 
 
@@ -30,9 +43,8 @@ class TestCheckWhenMuxCannotRun(unittest.TestCase):
         os.makedirs(os.path.join(cls.td, 'engine', 'render'))
         shutil.copytree(os.path.join(ROOT, 'engine', 'audio'), os.path.join(cls.td, 'engine', 'audio'), ignore=SKIP)
         shutil.copy(os.path.join(ROOT, 'engine', 'render', 'mux.sh'), os.path.join(cls.td, 'engine', 'render'))
-        # mux.sh 是 node engine/render/lib/mux.mjs 的薄壳（P04）：连同它 import 的几处一起拷，目录清单与 tests/render/helpers.mjs 的 RENDERER_DIRS 相同
-        for d in (('engine', 'render', 'lib'), ('tools', 'lib'), ('tools', 'env', 'lib'), ('tools', 'compliance', 'lib')):
-            shutil.copytree(os.path.join(ROOT, *d), os.path.join(cls.td, *d), ignore=SKIP, dirs_exist_ok=True)
+        # mux.sh 是 node engine/render/lib/mux.mjs 的薄壳（P04）：连同它 import 的几处一起拷
+        copy_renderer_tree(cls.td)
         cls.env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
         r = subprocess.run([sys.executable, os.path.join(cls.td, 'audio', 'mix.py')], cwd=cls.td, env=cls.env,
                            capture_output=True, encoding='utf-8', errors='replace')
@@ -215,8 +227,8 @@ class TestOrchestratedAudioIsolation(unittest.TestCase):
         shutil.copytree(os.path.join(ROOT, 'engine', 'audio'), os.path.join(td, 'engine', 'audio'), ignore=SKIP)
         os.makedirs(os.path.join(td, 'engine', 'render'), exist_ok=True)
         shutil.copy(os.path.join(ROOT, 'engine', 'render', 'mux.sh'), os.path.join(td, 'engine', 'render'))
-        for d in (('engine', 'render', 'lib'), ('tools', 'compliance', 'lib'), ('tools', 'lib'), ('tools', 'env')):
-            shutil.copytree(os.path.join(ROOT, *d), os.path.join(td, *d), ignore=SKIP)
+        copy_renderer_tree(td)
+        shutil.copytree(os.path.join(ROOT, 'tools', 'env'), os.path.join(td, 'tools', 'env'), ignore=SKIP, dirs_exist_ok=True)
         with open(os.path.join(td, 'package.json'), 'w', encoding='utf-8') as f:
             f.write('{"name": "beiming-orch-iso", "private": true, "type": "module"}\n')
         sentinels = {

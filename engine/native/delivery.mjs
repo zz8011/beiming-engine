@@ -1,7 +1,7 @@
 // 北冥引擎 · 原生层 · 交付：交付档位、响度测量与增益、母版 / 网页版的 FFmpeg 参数。原生入口（engine/render/native.mjs）调用；
 // 纯函数部分（档位、解析、增益规划、参数拼装）不碰文件，可单测。
 //
-// 交付档位（docs/decisions/2026-11-10-industrial-baseline.md D07；P05 的 engine/production/profiles.json 落地后改读那里）
+// 交付档位（docs/DECISIONS.md#D07；P05 的 engine/production/profiles.json 落地后改读那里）
 //   PROFILES[名] = { width, height, fps, video: { codec, profile, level, pixFmt, crf, maxrate, bufsize },
 //                    color: { primaries, transfer, matrix, range }, audio: { rate, channels, kbps, lufs, tol, tpMax }, web: bool }
 //   resolveProfile(spec, override) → { name, source, ...档位 }   film.json 指定 > 命令行 --profile > 按尺寸与帧率推断；
@@ -14,14 +14,14 @@
 //   judgeLoudness(m, audio)        成片复测：积分响度在目标 ± 容差内、真峰值不高于上限 → { ok, problems }
 // 编码参数（不经 sh / mux.sh，Windows PowerShell 直接可用）
 //   metadataArgs({ title, aigc, producer, produceId })  成片元数据：title；film.json 的 aigc.contains 为真时按仓库统一写法写隐式标识
-//                                   （tools/compliance/lib/aigc.mjs 的 ffmpegMetadataArgs：comment = AIGC{…} 含 AI 生成画面，
+//                                   （core/foundation/aigc.mjs 的 ffmpegMetadataArgs：comment = AIGC{…} 含 AI 生成画面，
 //                                   GB 45438 文件元数据写法，决定 D11；显式标识写在作品说明与 player.html 里）
 //   masterArgs({ video, pcm, gainDb, out, audio, meta })   母版：原生视频轨逐位复制 + 混音 PCM 增益后编 AAC
 //   webArgs({ master, pcm, gainDb, out, p, sourceColor, meta })   网页版：由母版视频编 H.264 High、yuv420p、BT.709 有限范围并写全
 //                                   四个色彩标签、GOP = 2 秒、faststart；声音从 PCM 直接编（不做 AAC 转 AAC）
 //   colorFilter(sourceColor)       母版已是 BT.709 tv 时不做转换；是全范围 / BT.601 时用 colorspace 滤镜一次转到 BT.709 tv
 //                                   （4:2:0 上比 scale 单步更准，见 routes/directing/craft/video.md §4.5）
-import { EXPLICIT, ffmpegMetadataArgs } from '../../tools/compliance/lib/aigc.mjs';
+import { EXPLICIT, ffmpegMetadataArgs } from '../../core/foundation/aigc.mjs';
 
 export const PROFILES = Object.freeze({
   'web-1080p24': { width: 1920, height: 1080, fps: 24, web: true },

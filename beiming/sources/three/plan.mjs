@@ -2,7 +2,7 @@
 // 纯函数，不碰渲染器，页面和 node 两边都引用。交不出的请求一律报带错误码的错，不少交、不换一种交。
 import { checkInstanceNames, expandOverlays, implFor, parseCardRef, unfitReason } from '../../cards/runtime.mjs';
 import { renderingOf, SHOT_INPUT_EXAM } from '../../kernel/eval/input.mjs';
-import { shutterSubs } from '../../kernel/eval/time.mjs';
+import { shutterSubs } from '../../../core/kernel/time.mjs';
 import { resolveThreeHost, SourceError } from './hosts.mjs';
 
 export { resolveThreeHost, SourceError };
@@ -197,7 +197,7 @@ const QUERY_KEYS = ['kind', 'of', 'against', 'tol'];
 // 实体名，或者「前缀.*」（帧源接口契约 5.5）；和 scene-query.schema.json 的 target 是同一个式子
 const TARGET = /^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*(\.\*)?$/;
 // 没声明的查询报错时带的替代办法：intersect、contact 在登记表里是别的帧源的事，这里只交得出包围盒。
-// 每项 { verb, why } 照 API 错误信封的 next 写（beiming/api/envelope.mjs 只留 verb 是「方法 /v1/路径」的项，字符串会被整项滤掉）；
+// 每项 { verb, why }，verb 写成「方法 /v1/路径」（沿用已删除的旧 HTTP 接口的路由写法）；
 // {id} 是片子工作区的编号，帧源不知道，和接口清单里的写法一样留着占位。信封挤的时候只留第一项，所以不用换帧源的办法排前面
 const QUERY_NEXT = (caps, kind) => (['intersect', 'contact'].includes(kind)
   ? [

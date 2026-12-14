@@ -47,7 +47,7 @@ function assertFormaDevOnlyLock(lock) {
   assert.notEqual(formaTarget?.dev, false);
 }
 
-test('package.json files 白名单与依赖声明无悬挂 file: 引用，且不误打入 packages/forma 或 packages/raea', () => {
+test('package.json files 白名单与依赖声明无悬挂 file: 引用，且不误打入 packages/forma', () => {
   const pkg = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const lock = JSON.parse(readFileSync(path.join(ROOT, 'package-lock.json'), 'utf8'));
 
@@ -79,9 +79,11 @@ test('package.json files 白名单与依赖声明无悬挂 file: 引用，且不
     1,
   );
 
-  assert.ok(packedSet.has('core/backends/blender/bake.mjs'), '打包清单应包含 core/backends/blender/bake.mjs');
+  // 包里只带随处可用命令的引用闭包（tools/pack-files.mjs）：烘焙入口只有仓库检出里的命令用，不进包；Blender 子进程按目录加载的 .py 由名单带上
+  assert.ok(packedSet.has('core/api/mcp-connect.mjs'), '打包清单应包含 mcp connect 入口');
   assert.ok(packedSet.has('beiming/sources/blender/bake.py'), '打包清单应包含 beiming/sources/blender/bake.py');
-  assert.equal(packedPaths.some((p) => p.startsWith('packages/forma/') || p.startsWith('packages/raea/')), false);
+  assert.equal(packedSet.has('core/backends/blender/bake.mjs'), false, '烘焙入口只在仓库检出里用，不进包');
+  assert.equal(packedPaths.some((p) => p.startsWith('packages/forma/')), false);
   const audit = validatePackedFiles(packedPaths);
   assert.equal(audit.ok, true, JSON.stringify(audit.violations));
 });

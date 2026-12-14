@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { createOrder, expandOverlays, implFor, mergeEntities, mergeMeta, orderPairs, parseCardRef, resolveParams } from '../../cards/runtime.mjs';
 import { renderingOf } from '../../kernel/eval/input.mjs';
 import { stream, streamName } from '../../kernel/eval/rng.mjs';
-import { globalFrame } from '../../kernel/eval/time.mjs';
+import { globalFrame } from '../../../core/kernel/time.mjs';
 import { caps } from '../../sources/three/caps.mjs';
 import { planOpen } from '../../sources/three/plan.mjs';
 import { createThreeSource } from '../../sources/three/source.js';

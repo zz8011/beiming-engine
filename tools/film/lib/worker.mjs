@@ -11,7 +11,7 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { acquireLock, alive } from '../../../engine/render/lib/lock.mjs';
-import { defineCommand, isMain, runCli } from '../../lib/cli.mjs';
+import { defineCommand, isMain, runCli } from '../../../core/foundation/cli.mjs';
 import { entry, openInside, pinJobDir, processStart, readInside, resolveTaskModule, writeInside } from './jobs.mjs';
 import { killAll } from './proc.mjs';
 

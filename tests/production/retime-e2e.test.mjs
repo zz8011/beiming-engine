@@ -2,7 +2,7 @@
 // 真的用渲染器（engine/render/video.mjs）出片、用机器 QA（tools/qa visual）检出切点，切点跟着 film.json 走；
 // QA 期望（film.js expect）同步变化；拿旧成片对新的 film.json 核对，切点检查不通过（说明检查不是摆设）。
 // 夹具页面 tests/production/fixtures/retime/index.html 只用 engine/production/timeline.js 的 pageTiming 读时间。
-// 需要 FFmpeg 与 Playwright 的无头浏览器（npm run setup）；缺了整组跳过。
+// 需要 FFmpeg 与 Playwright 的无头浏览器（beiming setup）；缺了整组跳过。
 // 夹具复制到仓库的 out/p05-e2e-*（渲染器只认仓库内的影片目录，页面服务拒绝点开头的路径段，所以目录名不带点；out/ 被 .gitignore 忽略），测试结束删除。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,7 +13,7 @@ import { browserOk } from '../ci/browser.mjs';
 import { REPO, runFilm } from './helpers.mjs';
 
 const has = cmd => spawnSync(cmd, ['-version'], { stdio: 'ignore', timeout: 10_000 }).status === 0;   // 同步子进程一律限时（阻塞事件循环，用例超时打断不了）
-const skip = !has('ffmpeg') || !has('ffprobe') ? '没有 FFmpeg / ffprobe' : !browserOk ? '没有 Playwright 浏览器（npm run setup）' : false;
+const skip = !has('ffmpeg') || !has('ffprobe') ? '没有 FFmpeg / ffprobe' : !browserOk ? '没有 Playwright 浏览器（beiming setup）' : false;
 
 const node = (args, opts = {}) => spawnSync(process.execPath, args, { cwd: REPO, encoding: 'utf8', timeout: 240_000, ...opts });
 

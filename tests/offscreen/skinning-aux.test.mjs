@@ -7,7 +7,7 @@ import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { loadGpu } from '../../engine/offscreen/load.mjs';
-import { createHost } from '../../engine/offscreen/host.mjs';
+import { createHost } from '../../core/backends/webgpu/host.mjs';
 import { createIdPass } from '../../engine/offscreen/tsl/idpass.js';
 import { toonKind, makeToonShared, useR170Shadow } from '../../engine/offscreen/tsl/toon.js';
 import { RASTER_GATES } from '../../beiming/verify/raster-gate.mjs';
@@ -20,7 +20,7 @@ before(async () => {
     gpu = await loadGpu();
     host = await createHost({ gpu, width: W, height: H });
   } catch (e) {
-    if (!e.code?.startsWith('env.')) throw e;
+    if (!e.code?.startsWith('env.') && !e.code?.startsWith('ENV_')) throw e;
     why = String(e.message).split('\n')[0];
   }
 });

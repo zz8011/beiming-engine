@@ -23,24 +23,24 @@ export const newSpec = {
 
 export const NEW_DOC = {
   summary: '新建作品：转调 node tools/new-film.mjs（把 routes/<路线>/template 复制到 films/<名字>/ 并生成 film.json v2）',
-  usage: ['npm run film -- new <a|b|c|d> <名字> [--title 片名] [--profile 档位] [--backend 后端] [--dry-run] [--json]'],
+  usage: ['beiming film new <a|b|c|d> <名字> [--title 片名] [--profile 档位] [--backend 后端] [--dry-run] [--json]'],
   description: [
     '之后的顺序：',
-    '  npm run film -- check    films/<名字>         只读检查',
-    '  npm run film -- stills   films/<名字>         风格关键帧 → 用户看 → review approve look',
-    '  npm run film -- animatic films/<名字>         动态预演 → 用户看 → review approve animatic',
-    '  npm run film -- build    films/<名字> --final 终渲 → 用户看 → review approve final',
+    '  beiming film check    films/<名字>         只读检查',
+    '  beiming film stills   films/<名字>         风格关键帧 → 用户看 → review approve look',
+    '  beiming film animatic films/<名字>         动态预演 → 用户看 → review approve animatic',
+    '  beiming film build    films/<名字> --final 终渲 → 用户看 → review approve final',
   ],
-  examples: ['npm run film -- new c my-film --title 晨渡'],
+  examples: ['beiming film new c my-film --title 晨渡'],
   exitCodes: { 0: '成功', 2: '用法错误（含目标已存在）', 3: '缺环境', 4: '模版或作品描述不合格' },
 };
 
 export function nextCommands(dir) {
   return [
-    `npm run film -- check ${dir}`,
-    `npm run film -- stills ${dir}`,
-    `npm run film -- animatic ${dir}`,
-    `npm run film -- build ${dir} --final`,
+    `beiming film check ${dir}`,
+    `beiming film stills ${dir}`,
+    `beiming film animatic ${dir}`,
+    `beiming film build ${dir} --final`,
   ];
 }
 

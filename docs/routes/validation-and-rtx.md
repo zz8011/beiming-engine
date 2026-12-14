@@ -2,7 +2,7 @@
 
 > 读者：做验收、在共享 5090 上出片的人｜状态：验收手册（编写时只做只读检查，没有重跑 5090）｜依据：北冥 `21ed1b1`，RAEA 源码 `fb3f708`，运行包 `0.1.0-canary.2`
 >
-> **2026-11-10 起统一口径**：交付规格以 [D07 交付档位](../decisions/2026-11-10-industrial-baseline.md)为准（默认 `web-1080p24`，《北冥》样片 `beiming-1040p24`；数值见 `node tools/qa/cli.mjs profiles`）；技术验收（S5）由机器 QA 门判定：`node tools/qa/cli.mjs report <成片>`，硬门不通过 exit 4，说明见 [docs/quality/QA-GATE.md](../quality/QA-GATE.md)；评分口径见 [docs/quality/RUBRIC.md](../quality/RUBRIC.md)；已知问题见 [docs/quality/known-issues.json](../quality/known-issues.json)。本页其余部分保留为 5090 工作站的执行与取证手册；与 D07、QA 门冲突时以它们为准。A、B、C 三条路线（D01）共用这套验收：C 与 A 共用页面渲染器，按 A 的页面检查执行。
+> **2026-11-10 起统一口径**：交付规格以 [D07 交付档位](../DECISIONS.md#D07)为准（默认 `web-1080p24`，《北冥》样片 `beiming-1040p24`；数值见 `node tools/qa/cli.mjs profiles`）；技术验收（S5）由机器 QA 门判定：`node tools/qa/cli.mjs report <成片>`，硬门不通过 exit 4，说明见 [docs/quality/QA-GATE.md](../quality/QA-GATE.md)；评分口径见 [docs/quality/RUBRIC.md](../quality/RUBRIC.md)；已知问题见 [docs/quality/known-issues.json](../quality/known-issues.json)。本页其余部分保留为 5090 工作站的执行与取证手册；与 D07、QA 门冲突时以它们为准。A、B、C 三条路线（D01）共用这套验收：C 与 A 共用页面渲染器，按 A 的页面检查执行。
 
 本页把[路线选择](../../routes/README.md)落实到输入、执行证据、失败定位和交付门槛。适用组合是 `beiming + three`、`raea + raea`，以及尚需风格适配的 `beiming + raea`。路线决定视觉目标，实际后端、设备和编码器另行记录。
 
@@ -50,15 +50,15 @@
 | 阶段 | 必要输入 | 检查/执行入口 | 本地输出记录 | 通过条件 |
 |---|---|---|---|---|
 | S0 范围与版本 | T00…任务、路线、项目模板、镜头表、工作区状态 | `git rev-parse HEAD`、`git status --short`；第 4 节包版本与哈希检查 | `source.txt`、项目配置副本、运行包哈希、已改文件清单 | 写入范围明确；源码提交与未提交改动均记录；模板与实际入口参数一致 |
-| S1 输入与资产 | 资产版本、原生例片输入或 Three 自有场景 | 原生例片 `npm run b:prepare -- examples/raea`；已有 GLB 用独立结构检查命令；第 4 节重算哈希 | `prepared.json`、`kun-report.json`、母带、准备日志 | 所有必需输入齐全且哈希一致；GLB 结构与回读断言通过；新人物另有姿态/接触证据 |
-| S2 目标机就绪 | 包版本、SDK、ffmpeg/ffprobe、共享机当前占用 | `npm run b:preflight -- examples/raea`；第 4 节 ComfyUI、进程、显存/利用率连续采样 | `preflight.log`、`queue-before.json`、GPU/进程快照、占用说明 | 版本正确；设备可确认；无排队/运行冲突；未知占用先定位，不按空闲处理 |
+| S1 输入与资产 | 资产版本、原生例片输入或 Three 自有场景 | 原生例片 `beiming b prepare examples/raea`；已有 GLB 用独立结构检查命令；第 4 节重算哈希 | `prepared.json`、`kun-report.json`、母带、准备日志 | 所有必需输入齐全且哈希一致；GLB 结构与回读断言通过；新人物另有姿态/接触证据 |
+| S2 目标机就绪 | 包版本、SDK、ffmpeg/ffprobe、共享机当前占用 | `beiming b preflight examples/raea`；第 4 节 ComfyUI、进程、显存/利用率连续采样 | `preflight.log`、`queue-before.json`、GPU/进程快照、占用说明 | 版本正确；设备可确认；无排队/运行冲突；未知占用先定位，不按空闲处理 |
 | S3 小样与重渲 | 完整种子、切点、关键动作帧、`evaluation` 类型 | 第 5 节单帧/乱序/顺序测试；相同内容无损帧比较 | PNG、请求序列→全局帧映射、差分、状态摘要 | 先满足状态与帧重现，再开放分段；画面包含所需动作、材质与字体 |
-| S4 完整输出 | S0–S3 证据、已确认独占时段 | Three 指定单 worker 起跑；原生 `npm run b:render -- examples/raea`，关闭导出缓存 | 原生视频、最终音画文件、stdout/stderr、`render.json`、`technical.json` | 进程成功退出且无未处置渲染错误；输出清单与当前输入对应 |
+| S4 完整输出 | S0–S3 证据、已确认独占时段 | Three 指定单 worker 起跑；原生 `beiming b render examples/raea`，关闭导出缓存 | 原生视频、最终音画文件、stdout/stderr、`render.json`、`technical.json` | 进程成功退出且无未处置渲染错误；输出清单与当前输入对应 |
 | S5 技术验收 | 最终交付文件、作品描述 film.json、原始日志 | `node tools/qa/cli.mjs report <成片> --film films/<名>`（第 7 节；工作站上另可跑手工命令交叉核对） | `qa/report.json`、`report.md`、`contact.jpg`（报告含文件 SHA256、每项实测与期望） | exit 0（硬门全过）；「注意」项逐条复核并在 review 里写结论；豁免只能由用户批准（D08） |
 | S6 视觉与声音验收 | 整片、原始关键帧、参考图、事件表 | 第 8 节人工全片观看、带声播放、切点逐帧及风格对照 | `review.md`、失败帧/事件、复核人和日期 | 技术和创作分别签认；原生路线按自身目标，北冥路线必须保留风格对照 |
 | S7 性能与复现归档 | 已通过质量检查的同内容输入；空闲窗口 | 第 6 节分项运行；检查实际 adapter 和编码统计 | `performance.json`、负载记录、第 9 节复现记录 | 只对同质量、无竞争且无缓存命中的样本比较；缺失项留空，不能填 0 |
 
-S1 的 `npm run b:prepare -- examples/raea` 虽默认用 SwiftShader 做浏览器资产烘焙，仍会启动浏览器并生成文件；**本次文档任务未执行它**。已有资产可先只读检查：
+S1 的 `beiming b prepare examples/raea` 虽默认用 SwiftShader 做浏览器资产烘焙，仍会启动浏览器并生成文件；**本次文档任务未执行它**。已有资产可先只读检查：
 
 ```sh
 node examples/raea/tools/export-kun-validate.mjs examples/raea/media/kun.glb
@@ -98,7 +98,7 @@ node --version
 if ($LASTEXITCODE -ne 0) { throw 'FFmpeg 不可用' }
 & $ffprobe -version
 if ($LASTEXITCODE -ne 0) { throw 'ffprobe 不可用' }
-npm run b:preflight -- examples/raea
+beiming b preflight examples/raea
 if ($LASTEXITCODE -ne 0) { throw '原生例片预检失败' }
 ```
 
@@ -148,7 +148,7 @@ Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name |
 $env:WGPU_BACKEND = 'vulkan'
 $env:RAEA_EXPORT_CACHE = '0'
 $watch = [System.Diagnostics.Stopwatch]::StartNew()
-npm run b:render -- examples/raea
+beiming b render examples/raea
 $renderExit = $LASTEXITCODE
 $watch.Stop()
 @{ exitCode=$renderExit; wallSeconds=$watch.Elapsed.TotalSeconds } |

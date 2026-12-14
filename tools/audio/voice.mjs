@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// 北冥仓库 · 配音、字幕与口型（npm run audio:voice）：dialogue.json → 配音轨 voice.wav、字幕 subtitles.srt / .vtt / .ass、
+// 北冥仓库 · 配音、字幕与口型（beiming audio voice）：dialogue.json → 配音轨 voice.wav、字幕 subtitles.srt / .vtt / .ass、
 // texts.json（window.TEXTS 的数据，排版用 engine/audio/voice/texts.mjs）、lips.json（口型）、onsets.json（开口时刻，cuecheck 可读）。
 // 实现在 engine/audio/voice（python -m engine.audio.voice）；这里只做命令约定和选解释器（tools/env/py.mjs）。
 //   node tools/audio/voice.mjs build films/<名> [--offline] [--provider synthetic] [--json]
 //   node tools/audio/voice.mjs check films/<名>/dialogue.json
 //   node tools/audio/voice.mjs providers
-import { isMain, runCli } from '../lib/cli.mjs';
+import { isMain, runCli } from '../../core/foundation/cli.mjs';
 import { pythonCommand } from './lib/front.mjs';
 
 export const command = pythonCommand({

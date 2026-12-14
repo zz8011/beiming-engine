@@ -1,4 +1,4 @@
-// tools/lib/cli.mjs 的单元测试：严格解析、帮助无副作用、--json 信封、错误码与退出码、信号清理。
+// core/foundation/cli.mjs 的单元测试：严格解析、帮助无副作用、--json 信封、错误码与退出码、信号清理。
 //   node --test tests/cli/cli-lib.test.mjs
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { CliError, EXIT, defineCommand, envelope, exitCodeFor, formatHelp, parseArgs, runCli, suggest } from '../../tools/lib/cli.mjs';
+import { CliError, EXIT, defineCommand, envelope, exitCodeFor, formatHelp, parseArgs, runCli, suggest } from '../../core/foundation/cli.mjs';
 import { Fail as CRuntimeFail } from '../../tools/c-runtime.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -59,6 +59,15 @@ test('退出码常量与附录 C1 一致', () => {
   assert.equal(new CliError('timeout', '裸码').exitCode, 1);
   assert.equal(new CliError('usage.x', 'm', '直接给提示').hint, '直接给提示');
   assert.equal(new CliError('usage.x', 'm', { hint: '对象写法' }).hint, '对象写法');
+});
+
+test('runCli 不给 io.env 时，命令拿到的 ctx.env 是进程环境本身，不是快照', async () => {
+  // Windows 上变量名不分大小写（Path / PATH）的读取只有 process.env 做得到；换成拷贝会让只按大写读的命令读不到。
+  let seen = null;
+  const cmd = defineCommand({ name: 'env-probe', summary: '看 ctx.env', usage: ['env-probe'], run: ctx => { seen = ctx.env; } });
+  const sink = { write: () => true };
+  assert.equal(await runCli(cmd, [], { stdout: sink, stderr: sink, signals: false, setExitCode: false }), 0);
+  assert.equal(seen, process.env);
 });
 
 test('runCli 按 auth. 与点分 timeout. 前缀映射退出码', async () => {
@@ -274,7 +283,7 @@ test('SIGTERM：先执行清理再以 143 退出，--json 时照样输出信封'
   const script = path.join(dir, 'sig.mjs');
   fs.writeFileSync(script, `
 import fs from 'node:fs';
-import { defineCommand, runCli } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'tools/lib/cli.mjs')).href)};
+import { defineCommand, runCli } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'core/foundation/cli.mjs')).href)};
 const cmd = defineCommand({ name: 'sig', summary: 's', run: async ctx => {
   fs.writeFileSync(${JSON.stringify(marker)}, 'x');
   ctx.onCleanup(() => fs.rmSync(${JSON.stringify(marker)}, { force: true }));
@@ -309,7 +318,7 @@ test('信号的清理杀掉了 run() 等着的子进程：run() 随后报错也�
   const script = path.join(dir, 'race.mjs');
   fs.writeFileSync(script, `
 import { spawn } from 'node:child_process';
-import { CliError, defineCommand, runCli } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'tools/lib/cli.mjs')).href)};
+import { CliError, defineCommand, runCli } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'core/foundation/cli.mjs')).href)};
 const cmd = defineCommand({ name: 'race', summary: 's', run: async ctx => {
   ctx.onCleanup(() => new Promise(r => setTimeout(r, 400)));   // 后登记的先执行：先杀子进程，再在这里慢慢收尾，子进程的退出恰好落在收尾期间
   const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: 'ignore' });
@@ -380,10 +389,10 @@ test('BEIMING_OUTPUTS_MANIFEST：runCli 原子写出独立完整产物清单（�
 });
 
 test('repoRel：仓库根返回 "."、不把 "..foo" 误判越界、跨平台统一正斜杠', async () => {
-  const { repoRel } = await import('../../tools/lib/cli.mjs');
+  const { repoRel } = await import('../../core/foundation/cli.mjs');
   assert.equal(typeof repoRel, 'function');
   assert.equal(repoRel(ROOT, ROOT), '.');
-  assert.equal(repoRel(ROOT, path.join(ROOT, 'tools', 'lib', 'cli.mjs')), 'tools/lib/cli.mjs');
+  assert.equal(repoRel(ROOT, path.join(ROOT, 'core', 'foundation', 'cli.mjs')), 'core/foundation/cli.mjs');
   assert.equal(repoRel(ROOT, path.join(ROOT, '..foo')), '..foo');
   assert.equal(repoRel(ROOT, path.join(ROOT, '..foo', 'bar.txt')), '..foo/bar.txt');
   const outside = path.resolve(ROOT, '..', 'outside-repo-sibling', 'x.txt');

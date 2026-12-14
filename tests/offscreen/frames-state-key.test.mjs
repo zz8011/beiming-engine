@@ -47,7 +47,7 @@ test('S2：经由 createFilm().work({ stateKey }) 透传，命中复用时跳过
   let host;
   try {
     const { loadGpu } = await import('../../engine/offscreen/load.mjs');
-    const { createHost } = await import('../../engine/offscreen/host.mjs');
+    const { createHost } = await import('../../core/backends/webgpu/host.mjs');
     const { createFilm } = await import('../../engine/offscreen/film.mjs');
     const { createLook } = await import('../../engine/offscreen/tsl/look.js');
     await (await import('../../engine/offscreen/canvas.mjs')).loadCanvas();
@@ -94,7 +94,7 @@ test('S2：经由 createFilm().work({ stateKey }) 透传，命中复用时跳过
     assert.deepEqual(seenFull, [0, 1, 2, 3, 4, 5]);
     for (let f = 0; f < 6; f++) assert.ok(reusedPx[f].equals(fullPx[f]), `第 ${f} 帧 YUV 逐字节相同`);
   } catch (e) {
-    if (String(e.code).startsWith('env.')) return t.skip(`离屏不可用：${e.message}`);
+    if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) return t.skip(`离屏不可用：${e.message}`);
     throw e;
   } finally {
     host?.dispose();
@@ -105,7 +105,7 @@ test('真实 GPU + x264：stateKey 复用与逐帧重渲的 YUV、MP4 全部逐�
   let host, tmp;
   try {
     const { loadGpu } = await import('../../engine/offscreen/load.mjs');
-    const { createHost } = await import('../../engine/offscreen/host.mjs');
+    const { createHost } = await import('../../core/backends/webgpu/host.mjs');
     const { startEncoder } = await import('../../engine/offscreen/encode.mjs');
     const gpu = await loadGpu();
     host = await createHost({ gpu, width: 64, height: 36 });
@@ -125,7 +125,7 @@ test('真实 GPU + x264：stateKey 复用与逐帧重渲的 YUV、MP4 全部逐�
     for (let f = 0; f < full.frames.length; f++) assert.ok(reused.frames[f].equals(full.frames[f]), `第 ${f} 帧 YUV 逐字节相同`);
     assert.ok(reused.mp4.equals(full.mp4), 'MP4 码流逐字节相同');
   } catch (e) {
-    if (String(e.code).startsWith('env.')) return t.skip(`GPU / FFmpeg 不可用：${e.message}`);
+    if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) return t.skip(`GPU / FFmpeg 不可用：${e.message}`);
     throw e;
   } finally {
     host?.dispose();

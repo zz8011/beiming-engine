@@ -1,13 +1,10 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { MessageChannel, Worker, isMainThread, workerData } from 'node:worker_threads';
-import { issueAccountToken, revokeToken, verifyToken, listTokens } from '../../beiming/api/auth.mjs';
-import { createStore } from '../../beiming/api/store.mjs';
-import { createWork } from '../../beiming/api/work.mjs';
 import { createFsJobStore, createLocalPullQueue } from '../../beiming/jobs/interfaces.mjs';
 import { createPullLeaseClient, createPullLeaseServer } from '../../beiming/jobs/pull-lease.mjs';
 
@@ -15,7 +12,6 @@ const count = 20;
 const film = 'f_001';
 
 async function writeRevision({ dir, writer, port }) {
-  const api = createStore(dir);
   const records = createFsJobStore(join(dir, 'records'));
   let rev = (await records.getFilm(film)).rev;
   const go = once(port, 'message');
@@ -33,24 +29,15 @@ async function writeRevision({ dir, writer, port }) {
       rev = err.latestRev;
     }
   }
-  api.ledger(film, { step: 'revision', rev, writer });
-  api.updateMeta(film, meta => { meta.writers.push(writer); });
-  const name = `worker-${writer}`;
-  const token = issueAccountToken(dir, { name });
-  const revoked = issueAccountToken(dir, { name: `revoke-${writer}` });
-  assert.ok(revokeToken(dir, revoked));
-  port.postMessage({ rev, writer, conflicts, token, revoked });
+  port.postMessage({ rev, writer, conflicts });
   port.close();
 }
 
 if (!isMainThread) {
   await writeRevision(workerData);
-} else test('INV-05 并发 CAS、真实账本与迟到租约提交', { timeout: 120_000 }, async t => {
+} else test('INV-05 并发 CAS 与迟到租约提交', { timeout: 120_000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'inv-05-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const api = createStore(dir);
-  const work = createWork({ store: api });
-  api.writeMeta(film, { writers: [] });
   const records = createFsJobStore(join(dir, 'records'));
   await records.createFilm({ id: film, film: { writers: [] } });
   const indices = Array.from({ length: count }, (_, index) => index);
@@ -65,38 +52,13 @@ if (!isMainThread) {
     assert.ok(ready.every(([message]) => message === 'ready'));
     const done = workers.map(actor => actor.receive().then(([result]) => result));
     for (const { port } of workers) port.postMessage('go');
-    const delegateJobs = indices.map(writer => work.submitDelegate(film, async () => ({ status: 'succeeded', writer })));
-    await Promise.all(delegateJobs.map(job => work.wait(film, job, 30)));
-    for (const [writer, job] of delegateJobs.entries()) assert.equal(work.view(film, job).outcome.data.writer, writer);
     const results = await Promise.all(done);
     const final = await records.getFilm(film);
     assert.equal(final.rev, count + 1);
     assert.equal(new Set(final.film.writers).size, count);
     assert.equal(results.filter(result => result.conflicts > 0).length, count - 1);
-    for (const { writer, rev, token, revoked } of results) {
-      assert.equal(final.film.writers[rev - 2], writer);
-      assert.deepEqual(verifyToken(dir, token), { kind: 'account', name: `worker-${writer}` });
-      assert.equal(verifyToken(dir, revoked), null);
-    }
-    assert.equal(listTokens(dir).length, count);
-    assert.equal(new Set(api.readMeta(film).writers).size, count);
+    for (const { writer, rev } of results) assert.equal(final.film.writers[rev - 2], writer);
   } finally { await Promise.all(workers.map(({ worker, port }) => { port.close(); return worker.terminate(); })); }
-
-  const ledger = join(dir, 'meta', `${film}.ledger.jsonl`);
-  const bytes = readFileSync(ledger, 'utf8');
-  const lines = bytes.split('\n');
-  assert.equal(lines.pop(), '');
-  const rows = lines.map(line => JSON.parse(line));
-  assert.deepEqual(rows.map(row => row.seq), Array.from({ length: count * 2 }, (_, index) => index + 1));
-  assert.deepEqual(rows.filter(row => row.step === 'revision').map(row => row.rev).sort((a, b) => a - b), indices.map(index => index + 2));
-  assert.equal(new Set(rows.filter(row => row.step === 'job.delegate').map(row => row.job)).size, count);
-
-  const workspace = api.workspace(film);
-  const originals = { 'film.json': '{"rev":2}\n', 'film.lock': 'original lock\n', rev: '2\n', 'shots/intro.js': 'original shot\n' };
-  for (const [name, text] of Object.entries(originals)) writeFileSync(workspace.resolve(name), text);
-  assert.throws(() => api.commit(film, {}, 3, { expectedRev: 1, files: { 'shots/intro.js': 'changed' } }),
-    { status: 409, code: 'busy.rev-conflict', data: { latestRev: 2 } });
-  for (const [name, text] of Object.entries(originals)) assert.equal(readFileSync(workspace.resolve(name), 'utf8'), text);
 
   let now = 100;
   const root = join(dir, 'leases');
@@ -125,9 +87,8 @@ if (!isMainThread) {
   const committed = readFileSync(queueFile);
   await late();
   assert.deepEqual(readFileSync(queueFile), committed);
-  assert.equal(readFileSync(ledger, 'utf8'), bytes);
   assert.deepEqual(readdirSync(dir, { recursive: true }).filter(name => name.endsWith('.tmp')), []);
-  for (const file of ['beiming/api/auth.mjs', 'core/foundation/atomic-fs.mjs', 'core/foundation/sqlite-runtime.mjs']) {
+  for (const file of ['core/foundation/atomic-fs.mjs', 'core/foundation/sqlite-runtime.mjs']) {
     assert.doesNotMatch(readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8'), /Atomics\.wait/, file);
   }
 });

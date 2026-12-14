@@ -1,12 +1,12 @@
 # C 路线 · 北冥代码动画风格 · 86 式
 
-终渲默认自动交付模式：`npm run film -- build films/<名字> --final` 无需 look / animatic 用户原话，机器 QA 照常执行。需要逐步人工审阅时加 `--delivery-mode review`，沿用 look → animatic → final 记录；只有真实成片认可才可写 accepted。
+终渲默认自动交付模式：`beiming film build films/<名字> --final` 无需 look / animatic 用户原话，机器 QA 照常执行。需要逐步人工审阅时加 `--delivery-mode review`，沿用 look → animatic → final 记录；只有真实成片认可才可写 accepted。
 
 写给第一次进仓库的 agent：读完这一页，就能用 C 模版出一部片、从 86 式里挑风格，或者复刻一部历史作品。命令都在仓库根目录执行，路径都相对仓库根。
 
 ## 这条路线是什么
 
-- **定义**：C 是"页面型代码动画的方法库，外加可直接出片的 C 模版"。它和 A 共用页面渲染器 `engine/render`，不是第三个 GPU 后端。复刻历史作品是 C 的一个子流程。新片按需求在 A、B、C 三条路线里选（[决定 D01](../../docs/decisions/2026-11-10-industrial-baseline.md)）。
+- **定义**：C 是"页面型代码动画的方法库，外加可直接出片的 C 模版"。它和 A 共用页面渲染器 `engine/render`，不是第三个 GPU 后端。复刻历史作品是 C 的一个子流程。新片按需求在 A、B、C 三条路线里选（[决定 D01](../../docs/DECISIONS.md#D01)）。
 - **一部作品 = 一个网页 + 一份 film.json + 一个声音脚本。** 画面在 `index.html` 里画，多数用 Canvas 2D，也可以用 SVG、DOM/CSS，个别风格用 WebGL。`render(t)` 能画出任意时刻，无头 Chrome 逐帧截图，再由 FFmpeg 编码。C 路线没有统一着色器，每种风格自己实现画法。
 - **一条时间线驱动一切。** 片长、速度、拍号和画面打点只写在 `film.json` 里。页面导出的事件表同时驱动拟音、配乐打点和拍点核对，声音与画面靠同一组数字对齐。
 - **86 式是索引，不是我们原创的画法。** 它们来自两套第三方 MIT 风格库的固定快照，都只读：Lemo 66 种（`cases/vendor/lemo-opuscar`，lemo-opuscar@bebbbe1），SY 20 种（`cases/vendor/sy-style-100`，sy-style-100@e41dee3）。Lemo 的 66 种我们各做过一部风格实验，历史源码在 `cases/source/`。完整索引见 [STYLES.md](STYLES.md)。
@@ -24,16 +24,16 @@
 C 模版默认 8 秒、24 fps、1920×1080、有声。竖屏新建时加 `--profile vertical-1080x1920-30`，模版会自动换成竖屏构图。
 
 ```bash
-npm run setup                                          # 首次运行：装 Node 依赖、无头浏览器，并按锁文件建仓库 .venv
-npm run new -- c my-film --title 墨线                   # 复制模版到 films/my-film，生成 film.json v2，并打印下一步
-npm run film -- stills films/my-film                   # 关键帧 + 联系表，给用户定画风（look 闸）
-npm run film -- build films/my-film                    # 出片：事件表 → 混音 → 拍点核对 → 逐帧 → 封装（−14 LUFS）→ 海报 → 机器 QA，产物在 out/<run-id>/
-npm run film -- qa films/my-film                       # 补跑/重跑机器 QA（默认读取 out/latest 指针指向的 out/<run-id>/master.mp4）
+beiming setup                                          # 首次运行：装 Node 依赖、无头浏览器，并按锁文件建仓库 .venv
+beiming new c my-film --title 墨线                      # 复制模版到 films/my-film，生成 film.json v2，并打印下一步
+beiming film stills films/my-film                      # 关键帧 + 联系表，给用户定画风（look 闸）
+beiming film build films/my-film                       # 出片：事件表 → 混音 → 拍点核对 → 逐帧 → 封装（−14 LUFS）→ 海报 → 机器 QA，产物在 out/<run-id>/
+beiming film qa films/my-film                          # 补跑/重跑机器 QA（默认读取 out/latest 指针指向的 out/<run-id>/master.mp4）
 ```
 
-- **Python**：统一出片命令 `npm run film -- build` 会经 `node tools/env/py.mjs` 自动选用仓库 `.venv` 里的 Python，无需手动设 `BEIMING_PY`。独立运行 `mix.py` 时执行 `node tools/env/py.mjs films/<名字>/mix.py`；若仍使用兼容旧入口 `engine/render/build.mjs`，可先运行 `node tools/env/py.mjs --which` 查看解释器路径。
+- **Python**：统一出片命令 `beiming film build` 会经 `node tools/env/py.mjs` 自动选用仓库 `.venv` 里的 Python，无需手动设 `BEIMING_PY`。独立运行 `mix.py` 时执行 `node tools/env/py.mjs films/<名字>/mix.py`；若仍使用兼容旧入口 `engine/render/build.mjs`，可先运行 `node tools/env/py.mjs --which` 查看解释器路径。
 - **片名字体**：模版自带马善政毛笔楷书的全部简体字（GB 2312 的 6763 个汉字，见 [fonts/](fonts/README.md)），页面只下载片名用到的那几片。片名里有繁体字或生僻字时，渲染日志会报 `[字体缺字]`，QA 的 `texts.glyphs` 不会通过。解决办法：把含这些字的 OFL 字体放进作品的 `fonts/` 目录，登记到 `film.js` 的 `FONTS` 最前面；或者改用简体字。
-- **只要声音和拍点核对、不渲画面**：`npm run film -- build films/my-film --to cuecheck`（兼容旧入口 `engine/render/build.mjs --skip-video` 也等价转调至此）。
+- **只要声音和拍点核对、不渲画面**：`beiming film build films/my-film --to cuecheck`（兼容旧入口 `engine/render/build.mjs --skip-video` 也等价转调至此）。
 - **三道闸**（D08）：先过 look（关键帧），再过 animatic（完整的低成本片：C 的短片完整出一遍只要十几秒），都拿到用户认可后才终渲。具体做法见 [routes/README.md](../README.md)「一部作品怎么做」第 4 步。
 - **改哪里**：模版每一处示范了哪条工艺，见 [template/README.md](template/README.md)。
 
@@ -101,7 +101,7 @@ films/<名字>/
 - `engine/render/events.mjs` → 把 `window.EV` 写成 `events.json`、`window.TIMELINE` 写成 `timeline.json`
 - `engine/audio/cues.py` → 读这两张表；`Tempo`；`Onsets` 登记"哪个音对哪个打点"；`dispatch` 按事件类型分派拟音；`write` 落盘（PCM 24 位） → `template/mix.py`
 - `engine/audio/cuecheck.py` → 算出每个打点离整帧、离 1/grid 拍网格（`cuecheck.grid`：2 是八分，4 是十六分）、离时间线、离登记的音乐起音各差多少毫秒，可以查静默段，超差时退出码非零
-- `npm run film -- build`（兼容旧入口 `engine/render/build.mjs` 亦转调至此）→ 一条命令：事件表 → mix.py → 拍点核对 → 逐帧 → 封装 → 海报 → 机器 QA，产物写在 `out/<run-id>/master.mp4`（由 `out/latest` 指针定位）
+- `beiming film build`（兼容旧入口 `engine/render/build.mjs` 亦转调至此）→ 一条命令：事件表 → mix.py → 拍点核对 → 逐帧 → 封装 → 海报 → 机器 QA，产物写在 `out/<run-id>/master.mp4`（由 `out/latest` 指针定位）
 - `tools/qa/cli.mjs` → 机器 QA 门：交付规格、BT.709 色彩、响度、黑场与静帧、文字（越界、安全区、停留时长、对比度、缺字）、声画同步；硬门不过时退出码 4
 
 **共享引擎里 C 直接用到的**
@@ -176,11 +176,11 @@ films/<名字>/
 
 ## 验收
 
-1. `npm run film -- build films/<名字>` 退出码 0，按 `out/latest` 指针定位本次运行目录 `films/<名字>/out/<run-id>/`，其中的 `master.mp4` 与 `run.json`（画幅、帧数、48 kHz 立体声音轨）与 `film.json` 一致。
+1. `beiming film build films/<名字>` 退出码 0，按 `out/latest` 指针定位本次运行目录 `films/<名字>/out/<run-id>/`，其中的 `master.mp4` 与 `run.json`（画幅、帧数、48 kHz 立体声音轨）与 `film.json` 一致。
 2. 拍点核对步骤通过（日志在 `out/<run-id>/logs/cuecheck.log`，最大偏差 ≤ 0.5 ms）。
 3. 渲染日志（`out/<run-id>/logs/`）里没有 `[字体缺字]`、`[页面错误]`。
-4. 构建末尾自动跑完机器 QA 门；补跑或复核用 `npm run film -- qa films/<名字>` 退出码 0（"机器检查通过"），报告在 `out/<run-id>/qa/`。
-5. 看片：用 `npm run film -- stills films/<名字>`（或 `still.mjs`）渲 3–5 个打点前后的时刻；完整看一遍带声音的成片。"代理检查通过"不等于用户认可。
+4. 构建末尾自动跑完机器 QA 门；补跑或复核用 `beiming film qa films/<名字>` 退出码 0（"机器检查通过"），报告在 `out/<run-id>/qa/`。
+5. 看片：用 `beiming film stills films/<名字>`（或 `still.mjs`）渲 3–5 个打点前后的时刻；完整看一遍带声音的成片。"代理检查通过"不等于用户认可。
 6. 确定性：同一 `--workers` 渲两次，`ffmpeg -i films/<名字>/out/<run-id>/master.mp4 -f framemd5 -` 逐帧一致；`still.mjs` 乱序渲同一时刻得到同一张图。
 7. 改了 C 的工具、索引或模版：跑 `node tools/c-styles.mjs --check`、`node tools/run-tests.mjs --only c-style`、`node tools/repo-check.mjs --only route-c`、`node tools/env/py.mjs tools/casebook.py check`。
 8. 状态分开写：已出片、技术检查通过、人工认可是三件事。

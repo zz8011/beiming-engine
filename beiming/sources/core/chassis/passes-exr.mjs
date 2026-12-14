@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 北冥 · 出层目录转多层 EXR：`render-pack --passes 目录` 出的通道声明 passes.json 加逐通道文件（.f32、.u32），照输出通道
 // 契约的名字（通道名.分量名：color.R、depth.Z、objectId.id、objectId.coverage、normal.X…）写成一个单部件扫描线 EXR，
-// 用 beiming/verify/exr/exr.mjs 的 writeExr 写、readExr 读回，逐通道逐字节比；通道名逐个过 isPassChannel。
+// 用 core/comp/exr.mjs 的 writeExr 写、readExr 读回，逐通道逐字节比；通道名逐个过 isPassChannel。
 //   node beiming/sources/core/chassis/passes-exr.mjs <出层目录> --width W --height H [-o frame.exr] [--zip]
 // 层文件没有文件头，所以画面尺寸要给。文件名照 core-render 的写法（帧源接口契约 3.3）：一个通道的分量类型都相同时是「通道名.类型」；不同时第一个分量在
 // 「通道名.类型」，其余分量各在「通道名.分量名.类型」（objectId 的 id 在 objectId.u32、coverage 在 objectId.coverage.f32）。
@@ -13,7 +13,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { isPassChannel, readExr, writeExr } from '../../../verify/exr/exr.mjs';
+import { isPassChannel, readExr, writeExr } from '../../../../core/comp/exr.mjs';
 
 const TYPED = { f32: Float32Array, u32: Uint32Array };
 

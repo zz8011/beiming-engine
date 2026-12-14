@@ -16,13 +16,14 @@
 // 时限：单帧 render(t) 超过 BEIMING_FRAME_TIMEOUT 秒（默认 300，与 engine/render/video.mjs 同一个变量）、ffmpeg 拼网格超过
 //   60 秒 + 每张 2 秒、ffmpeg -version 与 git 超过 30 秒都算超时：结束子进程、关浏览器，退出码 124。
 // 退出码：0 成功；2 用法错误；3 缺 ffmpeg 或浏览器；1 页面报错或渲染失败；124 超时（附录 C1）。--json 输出附录 C2 信封。
+/* global window */ // 只在 page.evaluate 传进浏览器的函数里用
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { CliError, defineCommand, isMain, runCli } from '../lib/cli.mjs';
-import { tryReadFilmDocument } from '../lib/film-json.mjs';
+import { CliError, defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
+import { tryReadFilmDocument } from '../../core/foundation/film-json.mjs';
 import { ffmpegBins } from '../env/lib/ffmpeg.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -151,7 +152,7 @@ export const command = defineCommand({
     const FF = ffmpegBins(ctx.env).ffmpeg;
     const frameMs = (Number(ctx.env.BEIMING_FRAME_TIMEOUT) > 0 ? Number(ctx.env.BEIMING_FRAME_TIMEOUT) : 300) * 1e3;
     const ff = runFF(FF, ['-version'], 30e3, '-version ');
-    if (ff.error || ff.status !== 0) throw new CliError('env.no-ffmpeg', `找不到 ffmpeg（拼网格要用；试的是 ${FF}）`, '装 FFmpeg ≥ 7 并放进 PATH，或设 FFMPEG 为完整路径（npm run env:doctor 会检查）');
+    if (ff.error || ff.status !== 0) throw new CliError('env.no-ffmpeg', `找不到 ffmpeg（拼网格要用；试的是 ${FF}）`, '装 FFmpeg ≥ 7 并放进 PATH，或设 FFMPEG 为完整路径（beiming doctor 会检查）');
 
     const outDir = opts.out ? path.resolve(opts.out) : defaultOutDir;
     fs.mkdirSync(outDir, { recursive: true });
@@ -167,12 +168,13 @@ export const command = defineCommand({
     });
 
     if (useOffscreen) {
-      const { loadGpu } = await import('../../engine/offscreen/load.mjs');
-      const { createHost } = await import('../../engine/offscreen/host.mjs');
-      const { encodePng } = await import('../plates/png.mjs');
+      const { loadGpu, loadWorkModule, toOffscreenCliError } = await import('../../engine/offscreen/load.mjs');
+      const { createHost } = await import('../../core/backends/webgpu/host.mjs');
+      const { encodePng } = await import('../../core/foundation/png.mjs');
       const fps = filmJson?.output?.fps ?? filmJson?.fps ?? 24;
       const entry = path.join(dir, 'offscreen.mjs');
       const gpu = await loadGpu();
+      const loadModule = gpu?.loadModule ?? loadWorkModule;
       let ownerHost = null, curHost = null;
       const undo = ctx.onCleanup(() => {
         globalThis.__LOOKDEV = null;
@@ -182,11 +184,11 @@ export const command = defineCommand({
       });
       const cacheEligible = canCacheLookdev(axes);
       try {
-        ownerHost = await createHost({ gpu, width: 16, height: 16, fps });
+        ownerHost = await createHost({ gpu, width: 16, height: 16, fps, loadModule });
         // --q 分组策略：按完整 query 字符串分组，每组新建独立 host 与作品实例，天然隔离快照；
         // 组内按「外层时刻 t、内层参数格 i」遍历，使多时刻 sweep 的同一时刻相邻格也能命中 WP5 中间层快照，产物命名与 cells/outputs 顺序保持不变。
         for (const [query, idxs] of groups) {
-          curHost = await createHost({ gpu, width: w, height: h, fps, device: ownerHost.device, query });
+          curHost = await createHost({ gpu, width: w, height: h, fps, device: ownerHost.device, query, loadModule });
           const work = await curHost.load(entry);
           const lookdevs = new Map();
           const shotsByCell = new Map();
@@ -221,6 +223,8 @@ export const command = defineCommand({
           curHost.dispose();
           curHost = null;
         }
+      } catch (e) {
+        throw toOffscreenCliError(e);
       } finally {
         globalThis.__LOOKDEV = null;
         globalThis.__OFFSCREEN_LOOKDEV_CACHE = null;
@@ -238,10 +242,10 @@ export const command = defineCommand({
           for (const i of idxs) {
             const lookdev = {};
             for (const a of combos[i]) if (a.kind === 'look') setPath(lookdev, a.key, a.v);
-            await film.page.evaluate(ld => { window.__LOOKDEV = Object.keys(ld).length ? ld : null; }, lookdev);
+            await film.page.evaluate(ld => { globalThis.__LOOKDEV = Object.keys(ld).length ? ld : null; }, lookdev);
             const shots = [];
             for (const t of times) {
-              await withTimeout(Promise.race([film.page.evaluate(async t => { await window.render(t); }, t), film.failed]), frameMs, `第 ${i + 1} 格 t=${t} 超过 ${frameMs / 1000} 秒没画完`);
+              await withTimeout(Promise.race([film.page.evaluate(async t => { await globalThis.render(t); }, t), film.failed]), frameMs, `第 ${i + 1} 格 t=${t} 超过 ${frameMs / 1000} 秒没画完`);
               film.check();
               const file = path.join(outDir, `cell-${String(i).padStart(3, '0')}-t${t}.png`);
               const buf = await film.page.screenshot({ type: 'png' });

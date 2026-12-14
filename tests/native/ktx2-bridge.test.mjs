@@ -14,7 +14,7 @@ import { browserOk } from '../ci/browser.mjs';
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const MODULE = 'tests/native/fixtures/textured-parts.mjs';
 const EXT = 'KHR_texture_basisu';
-const browser = { skip: !browserOk && '没有可用的无头浏览器（npm run setup）', timeout: 300000 };
+const browser = { skip: !browserOk && '没有可用的无头浏览器（beiming setup）', timeout: 300000 };
 const temp = async t => { const d = await mkdtemp(join(tmpdir(), 'bm-ktx2-')); t.after(() => rm(d, { recursive: true, force: true })); return d; };
 const jsonOf = glb => JSON.parse(glb.subarray(20, 20 + glb.readUInt32LE(12)).toString());
 const run = (asset, dir) => exportModels([asset], { baseDir: root, outDir: dir, timeoutMs: 240000, log: () => {} });

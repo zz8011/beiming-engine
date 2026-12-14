@@ -1,6 +1,7 @@
 // three 页面镜头：把 overlay.anchored 的直通 RGBA 画进透明画布，实体坐标只来自当前三维帧的 meta。
+/* global ImageData */
 import { create } from '../cards/two-d/overlay-anchored/index.mjs';
-import { createTwoDStage } from '../sources/three/two-d.js';
+import { createTwoDStage } from '../cards/two-d/stage.js';
 
 export function createFrameOverlay({ size, frames }, meta, params) {
   if (!Array.isArray(meta) || meta.length !== frames || frames < 1) {

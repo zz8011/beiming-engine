@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { startSource } from '../../host/page/host.mjs';
 import { placeAnchors } from '../../host/page/measure.js';
 import { shotInput } from '../../kernel/eval/input.mjs';
-import { readExr } from '../../verify/exr/exr.mjs';
+import { readExr } from '../../../core/comp/exr.mjs';
 import { coverage2x, float16ToFloat32 } from './source.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));

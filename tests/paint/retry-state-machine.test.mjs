@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CliError } from '../../tools/lib/cli.mjs';
+import { CliError } from '../../core/foundation/cli.mjs';
 import { runPaint } from '../../tools/paint/cli.mjs';
 import { createProvider } from '../../tools/paint/lib/provider.mjs';
 import { openSession } from '../../tools/paint/lib/session.mjs';

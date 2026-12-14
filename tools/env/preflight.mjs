@@ -13,7 +13,7 @@
 // 退出码：0 满足；3 不满足；2 用法错误。
 import { EXIT, CliError, runCli, isMain, usageError } from './lib/cli.mjs';
 import { run } from './lib/proc.mjs';
-import { ROOT, resolvePython, pythonEnv } from './lib/python.mjs';
+import { ROOT, resolvePython, pythonEnv } from '../../core/foundation/python.mjs';
 import * as C from './lib/checks.mjs';
 
 export const NEEDS = ['node', 'npm', 'browser', 'ffmpeg', 'python', 'python:audio', 'sh', 'raea', 'pathtrace', 'disk'];
@@ -27,15 +27,15 @@ const HELP = `北冥仓库 · 开工前快速预检（约 1 秒，不启动浏�
   python:audio  解释器为 Python 3.12，且 numpy / scipy / soundfile / soxr 都找得到
 例：node tools/env/preflight.mjs --need browser,ffmpeg,python:audio
 
-完整体检（启动浏览器、核对锁文件、导入模块）用 npm run env:doctor。
+完整体检（启动浏览器、核对锁文件、导入模块）用 beiming doctor。
 退出码：0 满足；3 不满足（每项附修复命令）；2 用法错误。`;
 
 async function pythonAudio(spec, env) {
   const py = await resolvePython({ env, root: ROOT, want: spec.python.version });
-  if (!py.ok) return C.mk('python.interpreter', 'Python 解释器', { status: 'fail', found: py.error, fix: `npm run setup（${py.hint}）` });
+  if (!py.ok) return C.mk('python.interpreter', 'Python 解释器', { status: 'fail', found: py.error, fix: `beiming setup（${py.hint}）` });
   const [maj, min] = spec.python.version.split('.').map(Number);
   if (py.version[0] !== maj || py.version[1] !== min) {
-    return C.mk('python.interpreter', 'Python 解释器', { status: 'fail', found: `${py.versionString}（${py.source}）`, expected: spec.python.version, fix: 'npm run setup（在仓库内建 Python 3.12 的 .venv）' });
+    return C.mk('python.interpreter', 'Python 解释器', { status: 'fail', found: `${py.versionString}（${py.source}）`, expected: spec.python.version, fix: 'beiming setup（在仓库内建 Python 3.12 的 .venv）' });
   }
   const mods = [...new Set(spec.python.imports.map(m => m.split('.')[0]))];
   const code = `import importlib.util as u, json; print(json.dumps({m: u.find_spec(m) is not None for m in ${JSON.stringify(mods)}}))`;
@@ -44,7 +44,7 @@ async function pythonAudio(spec, env) {
   try { found = JSON.parse(r.stdout.trim()); } catch { /* 下面按缺失处理 */ }
   const miss = mods.filter(m => !found[m]);
   return C.mk('python.packages', 'Python 声音依赖', { status: miss.length ? 'fail' : 'pass', found: miss.length ? `${py.source} 缺 ${miss.join('、')}` : `${py.source}：${mods.join('、')} 齐全`,
-    fix: miss.length ? 'npm run setup' : null });
+    fix: miss.length ? 'beiming setup' : null });
 }
 
 export async function preflight(needs, { env = process.env } = {}) {

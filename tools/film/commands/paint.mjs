@@ -53,7 +53,7 @@ export const paintStatusSpec = { positionals: [film], options: {} };
 
 export const PAINT_PLAN_DOC = {
   summary: '只读地算出绘制贴图要出几张图、花多少钱，存成计划',
-  usage: ['npm run film -- paint-plan <作品目录> <模型.glb> [--backend procedural|comfyui] [--workflow 文件] [绘制选项…] [--budget-usd 美元] [--json]'],
+  usage: ['beiming film paint-plan <作品目录> <模型.glb> [--backend procedural|comfyui] [--workflow 文件] [绘制选项…] [--budget-usd 美元] [--json]'],
   description: [
     '两次干跑绘制命令（不联系出图服务、不起浏览器），按后端报的单价算估算，计划存到 <作品>/out/paint-plans/<计划号>.json。',
     '估算为 0 的计划直接 film paint-act；大于 0 的先由人批准（film paint-approve）。环境变量里的 BEIMING_PAINT_*、COMFY_URL 不算数，只认命令行选项。',
@@ -62,13 +62,13 @@ export const PAINT_PLAN_DOC = {
 };
 export const PAINT_APPROVE_DOC = {
   summary: '把人批准花钱的原话记成审批单（approvals/spend-<日期>.json）',
-  usage: ['npm run film -- paint-approve <作品目录> <计划号> --max-spend-usd <美元> --quote "<原话>" --source "<出处>" [--source-kind 种类] [--said-at ISO 时间] [--approver 名字] [--json]'],
+  usage: ['beiming film paint-approve <作品目录> <计划号> --max-spend-usd <美元> --quote "<原话>" --source "<出处>" [--source-kind 种类] [--said-at ISO 时间] [--approver 名字] [--json]'],
   description: ['只记人的原话，agent 不能自己批；额度不能低于计划估算，也不能超过剩余预算。审批单随作品提交，只增不改，每张只用一次。'],
   exitCodes: { 0: '已记审批单', 2: '用法错误（没有这份计划、缺原话或出处）', 4: '审批单不合格或超预算' },
 };
 export const PAINT_ACT_DOC = {
   summary: '核对计划与审批后，在后台任务里绘制贴图',
-  usage: ['npm run film -- paint-act <作品目录> <计划号> [--approval spend-<日期>.json] [--json]'],
+  usage: ['beiming film paint-act <作品目录> <计划号> [--approval spend-<日期>.json] [--json]'],
   description: [
     '先重新干跑核对计划还有效、审批单合格、额度和预算够，再启动后台任务并立刻返回任务号；用 film job-status <作品> <任务号> --wait 等结果。',
     '后台任务最多只出核对时算出的张数（不超过计划），到了上限就停；花费按实际向出图后端发出的请求数结算，失败和被取消的那次也算。',
@@ -77,7 +77,7 @@ export const PAINT_ACT_DOC = {
 };
 export const PAINT_STATUS_DOC = {
   summary: '只读列出绘制计划、审批、花费、后台任务和绘制会话',
-  usage: ['npm run film -- paint-status <作品目录> [--json]'],
+  usage: ['beiming film paint-status <作品目录> [--json]'],
   exitCodes: { 0: '查询成功', 2: '用法错误', 4: '成败记忆或台账读不出来' },
 };
 

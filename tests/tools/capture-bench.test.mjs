@@ -16,10 +16,9 @@ function makeSandbox(t, { scenario }) {
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
 
   fs.mkdirSync(path.join(base, 'tools', 'rtx'), { recursive: true });
-  fs.mkdirSync(path.join(base, 'tools', 'lib'), { recursive: true });
   fs.mkdirSync(path.join(base, 'engine', 'render', 'lib'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'tools/rtx/capture-bench.mjs'), path.join(base, 'tools/rtx/capture-bench.mjs'));
-  fs.copyFileSync(path.join(ROOT, 'tools/lib/cli.mjs'), path.join(base, 'tools/lib/cli.mjs'));
+  fs.cpSync(path.join(ROOT, 'core/foundation'), path.join(base, 'core/foundation'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(base, 'package.json'));
   fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(base, 'node_modules'), IS_WIN ? 'junction' : 'dir');
 
@@ -174,10 +173,9 @@ test('lane WebSocket 推帧异常时，关闭页面连接与 WSS、终止 FFmpeg
     }
   });
   fs.mkdirSync(path.join(base2, 'tools', 'rtx'), { recursive: true });
-  fs.mkdirSync(path.join(base2, 'tools', 'lib'), { recursive: true });
   fs.mkdirSync(path.join(base2, 'engine', 'render', 'lib'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'tools/rtx/capture-bench.mjs'), path.join(base2, 'tools/rtx/capture-bench.mjs'));
-  fs.copyFileSync(path.join(ROOT, 'tools/lib/cli.mjs'), path.join(base2, 'tools/lib/cli.mjs'));
+  fs.cpSync(path.join(ROOT, 'core/foundation'), path.join(base2, 'core/foundation'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(base2, 'package.json'));
   fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(base2, 'node_modules'), 'dir');
 

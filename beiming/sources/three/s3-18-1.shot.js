@@ -3,7 +3,7 @@
 // 时间全用整数帧：每场开头留 LEAD 帧才出第一块字幕，最后一块字幕在场尾前 TAIL 帧收掉，场尾 FADE 帧淡出到纸色。
 // 字体是仓库锁定的子集 fonts/NotoSansSC-var.woff2（OFL，许可见 fonts/LICENSE.md），不靠系统字体；它只有几十个字，文案只能用这些字：
 // 换文案要先核对子集里有没有那个字，没有的字浏览器会悄悄换成系统字体。只有文字用墨色 INK，图形都用亮色（测试靠这个分出文字的墨迹）。
-import { createTwoDStage, STAGE } from './two-d.js';
+import { createTwoDStage, STAGE } from '../../cards/two-d/stage.js';
 
 export const SIZE = [1920, 1080], FPS = '30/1', FRAMES = 180;
 export const PAPER = STAGE.paper, INK = '#1E1B18';

@@ -15,7 +15,7 @@ export default {
     }
     for (const d of filmDirs(ctx)) {
       const f = `${d}/build.sh`;
-      if (ctx.exists(f) && ctx.inScope(f)) out.push({ level: 'warn', file: f, message: '作品自带的 build.sh 绕过了统一出片命令（运行目录、run.json、闸门、机器 QA）', hint: `改用 npm run film -- build ${d}` });
+      if (ctx.exists(f) && ctx.inScope(f)) out.push({ level: 'warn', file: f, message: '作品自带的 build.sh 绕过了统一出片命令（运行目录、run.json、闸门、机器 QA）', hint: `改用 beiming film build ${d}` });
     }
     return out;
   },

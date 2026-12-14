@@ -1,0 +1,88 @@
+name: 报问题（Bug）
+description: 报告命令报错、画面或声音异常、环境体检失败
+title: "[Bug] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈问题！提交前建议先看仓库里的 `docs/FAQ.md` 与 `docs/SETUP.md`。
+        如果涉及安全漏洞或凭据泄露，请勿在此公开发帖，改按仓库里的 `SECURITY.md` 提报安全通告。
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: 问题现象
+      description: 用一两句话说清遇到了什么问题
+      placeholder: 例如：执行 beiming film build films/my-film 时在视频封装阶段报错退出 4
+    validations:
+      required: true
+
+  - type: dropdown
+    id: route
+    attributes:
+      label: 涉及路线或模块
+      options:
+        - A · 北冥风格路线（WebGL 三渲二）
+        - B · 北冥原生（BNE）
+        - C · 北冥代码动画风格（86 式）
+        - D · 北冥光追（物理路径追踪）
+        - 统一 CLI（beiming）或 MCP
+        - 环境搭建与体检（setup / doctor）
+        - 音频与混音管线
+        - 文档或仓库检查
+        - 其他
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统
+      options:
+        - macOS（Apple Silicon / arm64）
+        - macOS（Intel / x64）
+        - Windows x64
+        - Linux x64
+        - 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 按顺序写出可复现的完整命令与操作
+      placeholder: |
+        1. beiming new a my-film --title 测试
+        2. beiming film build films/my-film
+        3. 出现报错……
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: 预期结果与实际结果
+      description: 预期应该发生什么，实际发生了什么
+    validations:
+      required: true
+
+  - type: textarea
+    id: doctor_json
+    attributes:
+      label: beiming doctor --json 输出
+      description: 在仓库根目录运行 `beiming doctor --json`（未 npm link 时用 `node tools/cli.mjs doctor --json`），把完整 JSON 贴在这里；提交前请确认未包含私密令牌
+      render: json
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 报错输出或日志摘录（可选）
+      description: 贴出终端关键报错或 `films/<名字>/out/<run-id>/logs/` 中的相关片段
+      render: shell
+    validations:
+      required: false
