@@ -15,7 +15,7 @@
 //               darkCount, darkRatio, clipCount, clipRatio, neutralLeakCount, violations }
 //
 //   evaluateNeutralConsistency(rgba, width, height, opts?)
-//     强制 mode = 'neutral' 的便捷门禁入口（校验每像素通道两两差 <= neutralTol；
+//     强制 mode = 'neutral' 的便捷门禁入口（校验每像素 RGB 两两差 <= neutralTol；
 //     8-bit 缓冲在整数域算字节差再除 255，避免浮点舍入在单字节容限上误拒）。
 //
 // 门禁灵感源自 gokayfem/glsl-studies@fbd8580b（MIT 许可）：tools/webgl.py 与 prompt.md；
@@ -112,7 +112,9 @@ export function evaluateFrameHealth(rgba, width, height, opts) {
       const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
       if (luma < cfg.darkLumaThreshold) darkCount++;
       if (Math.max(r, g, b) >= clipThresh) clipCount++;
-      if (cfg.mode === 'neutral' && Math.max(Math.abs(r - g), Math.abs(g - b)) > cfg.neutralTol) {
+      // 通道两两取差而不是只看相邻对：RGB 单调排列时相邻差都在容差内
+      // 但 r 与 b 的跨度可能超容差（Codex 行评 #4920519025）。
+      if (cfg.mode === 'neutral' && Math.max(Math.abs(r - g), Math.abs(g - b), Math.abs(r - b)) > cfg.neutralTol) {
         neutralLeakCount++;
       }
     }

@@ -210,6 +210,18 @@ test('回归：8-bit 中性灰差值在整数域比较，单字节容差不被�
   );
 });
 
+test('回归：Float32 中性灰校验覆盖 R-B 跨度，单调 RGB 不得绕过容差（PR #249 Codex #4920519025）', () => {
+  countCase();
+  // [0.5, 0.509, 0.518]：相邻差 <= 0.01 但 |r-b| = 0.018 > 0.01，必须报漏色；
+  // 旧实现只看 |r-g| 与 |g-b|，会误放行。
+  const res = evaluateNeutralConsistency(new Float32Array([0.5, 0.509, 0.518, 1.0]), 1, 1, { neutralTol: 0.01 });
+  assert.equal(res.pass, false);
+  assert.equal(res.neutralLeakCount, 1);
+  assert.ok(res.violations.some(v => v.code === 'frame-gate.neutral-color-leak'));
+  // 容差确实覆盖 R-B 跨度时仍须通过。
+  assert.equal(evaluateNeutralConsistency(new Float32Array([0.5, 0.509, 0.518, 1.0]), 1, 1, { neutralTol: 0.02 }).pass, true);
+});
+
 test('Fail-Closed：非法尺寸、不支持缓冲类型、截断长度与非法选项均抛显式错误码', () => {
   countCase();
   assert.throws(
