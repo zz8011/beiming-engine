@@ -2,16 +2,15 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import {
-  LICENSE, REPO_ROOT, ROUTE_PROFILES, SIDECAR_SUFFIX, cachePathOf, listLookdevLightingPresets, loadPolyhavenLock,
+  LICENSE, REPO_ROOT, ROUTE_PROFILES, cachePathOf, listLookdevLightingPresets, loadPolyhavenLock,
   lockFilesOf, resolveCacheDir, resolvePolyhavenAsset, safeRelPath, selectRouteAssetProfile, validatePolyhavenLock, verifyCachedAsset,
 } from './polyhaven.mjs';
-import { COLOR_KEYS, downloadFile, formatLock, main, pickColorKey, syncAsset } from '../../tools/assets/polyhaven.mjs';
 
 const CLI = path.join(REPO_ROOT, 'tools', 'assets', 'polyhaven.mjs');
 const lock = loadPolyhavenLock();
@@ -22,7 +21,28 @@ const md5 = b => createHash('md5').update(b).digest('hex');
 const sha256 = b => createHash('sha256').update(b).digest('hex');
 const bytes = Buffer.from('#?RADIANCE\nbeiming polyhaven offline fixture\n'.repeat(64));
 const fixture = { id: 'test_fixture', type: 'hdri', map: 'hdri', res: '1k', fmt: 'hdr', path: 'hdris/test_fixture/test_fixture_1k.hdr', url: 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/test_fixture_1k.hdr', size: bytes.length, md5: md5(bytes) };
-const okFetch = body => async () => new Response(body);
+function runToolScript(body) {
+  const cliUrl = pathToFileURL(CLI).href;
+  const engUrl = pathToFileURL(path.join(REPO_ROOT, 'engine', 'assets', 'polyhaven.mjs')).href;
+  const script = [
+    "import assert from 'node:assert/strict';",
+    "import { createHash } from 'node:crypto';",
+    "import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';",
+    "import path from 'node:path';",
+    `import * as T from ${JSON.stringify(cliUrl)};`,
+    `import * as E from ${JSON.stringify(engUrl)};`,
+    body,
+  ].join('\n');
+  const r = spawnSync(process.execPath, ['--input-type=module'], {
+    cwd: REPO_ROOT,
+    input: script,
+    encoding: 'utf8',
+    timeout: 60_000,
+    env: process.env,
+  });
+  assert.equal(r.status, 0, `工具子进程失败 (exit=${r.status}, err=${r.error?.message ?? 'none'}):\n${r.stderr}\n${r.stdout}`);
+  return r;
+}
 
 test('真实锁清单：样本分母达标且全部合规（0 样本直接 FAIL）', () => {
   const v = validatePolyhavenLock(lock);
@@ -138,52 +158,65 @@ test('LookDev 基准光棚预设组可查询并带白平衡 / EV 上限', () => 
   assert.deepEqual(new Set(presets.find(p => p.name === 'outdoor-day-night').hdris.map(h => h.category)).has('night'), true);
 });
 
-test('下载：MD5 对上才落盘并写 SHA-256 溯源凭证；篡改字节 / 凭证 / 传输都被识破', async () => {
+test('下载：MD5 对上才落盘并写 SHA-256 溯源凭证；篡改字节 / 凭证 / 传输都被识破', () => {
   const cacheDir = path.join(tmp, 'cache-dl');
-  const r = await downloadFile(fixture, { cacheDir, fetchFn: okFetch(bytes), now: () => '2026-12-15T00:00:00Z' });
-  assert.equal(r.status, 'downloaded');
-  const abs = path.join(cacheDir, ...fixture.path.split('/'));
-  const proof = JSON.parse(readFileSync(abs + SIDECAR_SUFFIX, 'utf8'));
-  assert.equal(proof.sha256, sha256(bytes));
-  assert.equal(proof.license, LICENSE);
-  assert.equal((await verifyCachedAsset(fixture, { cacheDir, strict: true })).status, 'ok');
-  assert.equal((await downloadFile(fixture, { cacheDir, fetchFn: () => { throw new Error('不该再联网'); } })).status, 'cached');
-
-  const tampered = Buffer.from(bytes); tampered[3] ^= 0xff;
-  writeFileSync(abs, tampered);
-  assert.equal((await verifyCachedAsset(fixture, { cacheDir })).status, 'md5-mismatch');
-  writeFileSync(abs, bytes);
-  writeFileSync(abs + SIDECAR_SUFFIX, JSON.stringify({ ...proof, sha256: '0'.repeat(64) }));
-  assert.equal((await verifyCachedAsset(fixture, { cacheDir })).status, 'sha256-mismatch');
-  rmSync(abs + SIDECAR_SUFFIX);
-  assert.equal((await verifyCachedAsset(fixture, { cacheDir })).status, 'no-sidecar');
-  assert.equal((await verifyCachedAsset(fixture, { cacheDir, strict: true })).ok, false);
-  writeFileSync(abs, bytes.subarray(1));
-  assert.equal((await verifyCachedAsset(fixture, { cacheDir })).status, 'size-mismatch');
-
   const evilDir = path.join(tmp, 'cache-evil');
-  await assert.rejects(downloadFile(fixture, { cacheDir: evilDir, fetchFn: okFetch(tampered) }), { code: 'contract.polyhaven-checksum' });
-  const dir = path.join(evilDir, 'hdris', 'test_fixture');
-  assert.deepEqual(readdirSync(dir), [], '校验失败不留半成品与成品');
+  runToolScript(`
+    const bytes = Buffer.from(${JSON.stringify(bytes.toString('base64'))}, 'base64');
+    const fixture = ${JSON.stringify(fixture)};
+    const sha256 = b => createHash('sha256').update(b).digest('hex');
+    const okFetch = body => async () => new Response(body);
+    const cacheDir = ${JSON.stringify(cacheDir)};
+    const evilDir = ${JSON.stringify(evilDir)};
+    const r = await T.downloadFile(fixture, { cacheDir, fetchFn: okFetch(bytes), now: () => '2026-12-15T00:00:00Z' });
+    assert.equal(r.status, 'downloaded');
+    const abs = path.join(cacheDir, ...fixture.path.split('/'));
+    const proof = JSON.parse(readFileSync(abs + E.SIDECAR_SUFFIX, 'utf8'));
+    assert.equal(proof.sha256, sha256(bytes));
+    assert.equal(proof.license, E.LICENSE);
+    assert.equal((await E.verifyCachedAsset(fixture, { cacheDir, strict: true })).status, 'ok');
+    assert.equal((await T.downloadFile(fixture, { cacheDir, fetchFn: () => { throw new Error('不该再联网'); } })).status, 'cached');
+
+    const tampered = Buffer.from(bytes); tampered[3] ^= 0xff;
+    writeFileSync(abs, tampered);
+    assert.equal((await E.verifyCachedAsset(fixture, { cacheDir })).status, 'md5-mismatch');
+    writeFileSync(abs, bytes);
+    writeFileSync(abs + E.SIDECAR_SUFFIX, JSON.stringify({ ...proof, sha256: '0'.repeat(64) }));
+    assert.equal((await E.verifyCachedAsset(fixture, { cacheDir })).status, 'sha256-mismatch');
+    rmSync(abs + E.SIDECAR_SUFFIX);
+    assert.equal((await E.verifyCachedAsset(fixture, { cacheDir })).status, 'no-sidecar');
+    assert.equal((await E.verifyCachedAsset(fixture, { cacheDir, strict: true })).ok, false);
+    writeFileSync(abs, bytes.subarray(1));
+    assert.equal((await E.verifyCachedAsset(fixture, { cacheDir })).status, 'size-mismatch');
+
+    await assert.rejects(T.downloadFile(fixture, { cacheDir: evilDir, fetchFn: okFetch(tampered) }), { code: 'contract.polyhaven-checksum' });
+    const dir = path.join(evilDir, 'hdris', 'test_fixture');
+    assert.deepEqual(readdirSync(dir), [], '校验失败不留半成品与成品');
+  `);
 });
 
-test('并发下载同一未缓存资产：各写独占临时文件，全部成功、内容一致、不留半成品', async () => {
+test('并发下载同一未缓存资产：各写独占临时文件，全部成功、内容一致、不留半成品', () => {
   const cacheDir = path.join(tmp, 'cache-concurrent');
-  // 分块、带延迟地吐字节，确保两次下载的写盘与改名交错发生
-  const slowFetch = async () => new Response(new ReadableStream({
-    async start(ctrl) {
-      for (let i = 0; i < bytes.length; i += 256) { await new Promise(r => setTimeout(r, 2)); ctrl.enqueue(bytes.subarray(i, i + 256)); }
-      ctrl.close();
-    },
-  }));
-  const runs = await Promise.allSettled([1, 2, 3].map(() => downloadFile(fixture, { cacheDir, fetchFn: slowFetch })));
-  assert.deepEqual(runs.map(r => r.status), ['fulfilled', 'fulfilled', 'fulfilled'], runs.map(r => r.reason?.message).join(' / '));
-  assert.ok(runs.every(r => r.value.status === 'downloaded' && r.value.sha256 === sha256(bytes)));
-  const abs = path.join(cacheDir, ...fixture.path.split('/'));
-  assert.deepEqual(readFileSync(abs), bytes);
-  assert.equal(JSON.parse(readFileSync(abs + SIDECAR_SUFFIX, 'utf8')).sha256, sha256(bytes));
-  assert.deepEqual(readdirSync(path.dirname(abs)).sort(), [path.basename(abs), path.basename(abs) + SIDECAR_SUFFIX].sort(), '不留 .part 临时文件');
-  assert.equal((await verifyCachedAsset(fixture, { cacheDir, strict: true })).status, 'ok');
+  runToolScript(`
+    const bytes = Buffer.from(${JSON.stringify(bytes.toString('base64'))}, 'base64');
+    const fixture = ${JSON.stringify(fixture)};
+    const sha256 = b => createHash('sha256').update(b).digest('hex');
+    const cacheDir = ${JSON.stringify(cacheDir)};
+    const slowFetch = async () => new Response(new ReadableStream({
+      async start(ctrl) {
+        for (let i = 0; i < bytes.length; i += 256) { await new Promise(r => setTimeout(r, 2)); ctrl.enqueue(bytes.subarray(i, i + 256)); }
+        ctrl.close();
+      },
+    }));
+    const runs = await Promise.allSettled([1, 2, 3].map(() => T.downloadFile(fixture, { cacheDir, fetchFn: slowFetch })));
+    assert.deepEqual(runs.map(r => r.status), ['fulfilled', 'fulfilled', 'fulfilled'], runs.map(r => r.reason?.message).join(' / '));
+    assert.ok(runs.every(r => r.value.status === 'downloaded' && r.value.sha256 === sha256(bytes)));
+    const abs = path.join(cacheDir, ...fixture.path.split('/'));
+    assert.deepEqual(readFileSync(abs), bytes);
+    assert.equal(JSON.parse(readFileSync(abs + E.SIDECAR_SUFFIX, 'utf8')).sha256, sha256(bytes));
+    assert.deepEqual(readdirSync(path.dirname(abs)).sort(), [path.basename(abs), path.basename(abs) + E.SIDECAR_SUFFIX].sort(), '不留 .part 临时文件');
+    assert.equal((await E.verifyCachedAsset(fixture, { cacheDir, strict: true })).status, 'ok');
+  `);
 });
 
 test('全部 PBR 材质都有底色贴图；上游 col_1 / coll1 / col1 等变体键与 glTF include 回退都识别', () => {
@@ -195,14 +228,16 @@ test('全部 PBR 材质都有底色贴图；上游 col_1 / coll1 / col1 等变�
   for (const id of ['fabric_pattern_07', 'leather_red_02', 'book_pattern']) {
     for (const route of ['a', 'c', 'd']) assert.ok(resolvePolyhavenAsset(lock, id, { route }).files.some(f => f.map === 'diff'), `${id} 在 ${route} 路线缺底色`);
   }
-  assert.equal(pickColorKey({ Diffuse: {}, col_1: {}, nor_gl: {} }), 'Diffuse');
-  assert.equal(pickColorKey({ col_2: {}, col_1: {}, col_03: {} }), 'col_1');
-  assert.equal(pickColorKey({ coll2: {}, coll1: {} }), 'coll1');
-  assert.equal(pickColorKey({ col2: {}, page: {}, col1: {} }), 'col1');
-  assert.equal(pickColorKey({ ALBEDO: {} }), 'ALBEDO');
-  assert.equal(pickColorKey({ col_a: {}, col_b: {}, gltf: { '1k': { gltf: { include: { 'textures/x_col_b_1k.jpg': {} } } } } }), 'col_b');
-  assert.equal(pickColorKey({ nor_gl: {}, arm: {} }), null);
-  assert.ok(COLOR_KEYS.includes('Diffuse'));
+  runToolScript(`
+    assert.equal(T.pickColorKey({ Diffuse: {}, col_1: {}, nor_gl: {} }), 'Diffuse');
+    assert.equal(T.pickColorKey({ col_2: {}, col_1: {}, col_03: {} }), 'col_1');
+    assert.equal(T.pickColorKey({ coll2: {}, coll1: {} }), 'coll1');
+    assert.equal(T.pickColorKey({ col2: {}, page: {}, col1: {} }), 'col1');
+    assert.equal(T.pickColorKey({ ALBEDO: {} }), 'ALBEDO');
+    assert.equal(T.pickColorKey({ col_a: {}, col_b: {}, gltf: { '1k': { gltf: { include: { 'textures/x_col_b_1k.jpg': {} } } } } }), 'col_b');
+    assert.equal(T.pickColorKey({ nor_gl: {}, arm: {} }), null);
+    assert.ok(T.COLOR_KEYS.includes('Diffuse'));
+  `);
 });
 
 test('兼容 cc0-assets/polyhaven 旧布局（<id>/<include 路径>）', async () => {
@@ -216,22 +251,25 @@ test('兼容 cc0-assets/polyhaven 旧布局（<id>/<include 路径>）', async (
   assert.equal(v.status, 'no-sidecar');
 });
 
-test('sync-lock：按上游 /info 与 /files 重建条目（注入 fetch），排版后可原样读回', async () => {
-  const api = {
-    'https://api.polyhaven.com/info/demo_sky': { type: 0, name: 'Demo Sky', authors: { B: 'All', A: 'All' }, whitebalance: 5600, evs_cap: 14, files_hash: 'h' },
-    'https://api.polyhaven.com/files/demo_sky': { hdri: { '1k': { hdr: { url: 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/demo_sky_1k.hdr', size: 10, md5: 'a'.repeat(32) } }, '16k': { exr: { url: 'https://dl.polyhaven.org/x/demo_sky_16k.exr', size: 1, md5: 'b'.repeat(32) } } }, tonemapped: {} },
-  };
-  const fetchFn = async url => (api[url] ? new Response(JSON.stringify(api[url])) : new Response('nope', { status: 404 }));
-  const a = await syncAsset('demo_sky', { type: 'hdri', category: 'puresky' }, { fetchFn });
-  assert.deepEqual(a.authors, ['A', 'B']);
-  assert.equal(a.whitebalance, 5600);
-  assert.deepEqual(a.files.map(f => `${f.res}/${f.fmt}`), ['1k/hdr'], '只收 1k–8k，16k 不进锁');
-  await assert.rejects(syncAsset('demo_sky', { type: 'texture', category: 'wood' }, { fetchFn }), { code: 'contract.polyhaven-type' });
-  await assert.rejects(syncAsset('missing', { type: 'hdri', category: 'x' }, { fetchFn }), { code: 'contract.polyhaven-upstream-missing' });
-  const text = formatLock(lock);
-  assert.deepEqual(JSON.parse(text), lock);
-  assert.equal(text, readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'polyhaven.lock.json'), 'utf8'), '锁文件须是 sync-lock 的规范排版');
-  assert.equal(lockFilesOf(lock, 'tea_set_01').length > lock.assets.tea_set_01.files.length, true);
+test('sync-lock：按上游 /info 与 /files 重建条目（注入 fetch），排版后可原样读回', () => {
+  runToolScript(`
+    const lock = E.loadPolyhavenLock();
+    const api = {
+      'https://api.polyhaven.com/info/demo_sky': { type: 0, name: 'Demo Sky', authors: { B: 'All', A: 'All' }, whitebalance: 5600, evs_cap: 14, files_hash: 'h' },
+      'https://api.polyhaven.com/files/demo_sky': { hdri: { '1k': { hdr: { url: 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/demo_sky_1k.hdr', size: 10, md5: 'a'.repeat(32) } }, '16k': { exr: { url: 'https://dl.polyhaven.org/x/demo_sky_16k.exr', size: 1, md5: 'b'.repeat(32) } } }, tonemapped: {} },
+    };
+    const fetchFn = async url => (api[url] ? new Response(JSON.stringify(api[url])) : new Response('nope', { status: 404 }));
+    const a = await T.syncAsset('demo_sky', { type: 'hdri', category: 'puresky' }, { fetchFn });
+    assert.deepEqual(a.authors, ['A', 'B']);
+    assert.equal(a.whitebalance, 5600);
+    assert.deepEqual(a.files.map(f => f.res + '/' + f.fmt), ['1k/hdr'], '只收 1k–8k，16k 不进锁');
+    await assert.rejects(T.syncAsset('demo_sky', { type: 'texture', category: 'wood' }, { fetchFn }), { code: 'contract.polyhaven-type' });
+    await assert.rejects(T.syncAsset('missing', { type: 'hdri', category: 'x' }, { fetchFn }), { code: 'contract.polyhaven-upstream-missing' });
+    const text = T.formatLock(lock);
+    assert.deepEqual(JSON.parse(text), lock);
+    assert.equal(text, readFileSync(E.LOCK_FILE, 'utf8'), '锁文件须是 sync-lock 的规范排版');
+    assert.equal(E.lockFilesOf(lock, 'tea_set_01').length > lock.assets.tea_set_01.files.length, true);
+  `);
 });
 
 function cli(args, env = {}) {
@@ -273,16 +311,88 @@ test('CLI --json 协议：list / verify 退出 0；超档位退出 4；用法错
   assert.match(help.stdout, /退出码/);
 });
 
-test('CLI search：只返回 CC0，标出已在锁里的资产（注入 fetch，进程内跑）', async () => {
-  const assets = { studio_small_09: { name: 'Studio Small 09', tags: ['studio'], download_count: 9 }, studio_new_99: { name: 'Studio New', tags: ['studio'], download_count: 5 }, studio_paid: { name: 'Studio Paid', license: 'CC-BY-4.0', tags: ['studio'] }, forest: { name: 'Forest', tags: ['tree'] } };
-  globalThis.__BEIMING_POLYHAVEN_FETCH__ = async url => { assert.match(url, /assets\?type=hdris$/); return new Response(JSON.stringify(assets)); };
-  let out = '';
-  try {
-    const code = await main(['search', '--type', 'hdri', '--query', 'STUDIO', '--json'], { stdout: { write: s => { out += s; } }, stderr: { write: () => {} }, setExitCode: false, signals: false });
+test('CLI search：只返回 CC0，标出已在锁里的资产（注入 fetch，子进程跑）', () => {
+  const r = runToolScript(`
+    const assets = { studio_small_09: { name: 'Studio Small 09', tags: ['studio'], download_count: 9 }, studio_new_99: { name: 'Studio New', tags: ['studio'], download_count: 5 }, studio_paid: { name: 'Studio Paid', license: 'CC-BY-4.0', tags: ['studio'] }, forest: { name: 'Forest', tags: ['tree'] } };
+    globalThis.__BEIMING_POLYHAVEN_FETCH__ = async url => { assert.match(url, /assets\\?type=hdris$/); return new Response(JSON.stringify(assets)); };
+    let out = '';
+    const code = await T.main(['search', '--type', 'hdri', '--query', 'STUDIO', '--json'], { stdout: { write: s => { out += s; } }, stderr: { write: () => {} }, setExitCode: false, signals: false });
     assert.equal(code, 0);
-  } finally { delete globalThis.__BEIMING_POLYHAVEN_FETCH__; }
-  const env = JSON.parse(out);
-  assert.deepEqual(env.data.results.map(r => [r.id, r.inLock, r.license]), [['studio_small_09', true, 'CC0-1.0'], ['studio_new_99', false, 'CC0-1.0']]);
+    const env = JSON.parse(out);
+    assert.deepEqual(env.data.results.map(r => [r.id, r.inLock, r.license]), [['studio_small_09', true, 'CC0-1.0'], ['studio_new_99', false, 'CC0-1.0']]);
+  `);
+  assert.equal(r.status, 0);
+});
+
+test('CLI fetch --json：outputs[].path 与 BEIMING_OUTPUTS_MANIFEST 指向真实落盘缓存文件（不用虚构前缀）', () => {
+  const cacheDir = path.join(tmp, 'cache-fetch-outputs');
+  const manifestPath = path.join(tmp, 'fetch-outputs-manifest.json');
+  const hdr = lock.assets.studio_small_09.files.find(f => f.res === '1k' && f.fmt === 'hdr');
+  assert.ok(hdr);
+
+  const r = runToolScript(`
+    const bytes = Buffer.from(${JSON.stringify(bytes.toString('base64'))}, 'base64');
+    const testLock = E.loadPolyhavenLock();
+    const hdr = testLock.assets.studio_small_09.files.find(f => f.res === '1k' && f.fmt === 'hdr');
+    hdr.size = bytes.length;
+    hdr.md5 = createHash('md5').update(bytes).digest('hex');
+    globalThis.__BEIMING_POLYHAVEN_LOCK__ = testLock;
+    globalThis.__BEIMING_POLYHAVEN_FETCH__ = async url => {
+      assert.equal(url, hdr.url);
+      return new Response(bytes);
+    };
+    let out = '';
+    const code = await T.main(
+      ['fetch', '--id', 'studio_small_09', '--route', 'a', '--res', '1k', '--cache-dir', ${JSON.stringify(cacheDir)}, '--json'],
+      {
+        stdout: { write: s => { out += s; } },
+        stderr: { write: () => {} },
+        env: { ...process.env, BEIMING_OUTPUTS_MANIFEST: ${JSON.stringify(manifestPath)} },
+        setExitCode: false,
+        signals: false,
+      },
+    );
+    assert.equal(code, 0);
+    process.stdout.write(out);
+  `);
+
+  const envl = JSON.parse(r.stdout);
+  assert.equal(envl.ok, true);
+  assert.ok(envl.outputs.length >= 1, 'fetch 下载后 outputs 至少应有 1 条记录');
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  assert.deepEqual(manifest.outputs, envl.outputs);
+
+  let verifiedOutputs = 0;
+  for (const output of envl.outputs) {
+    assert.equal(output.path.startsWith('polyhaven-cache/'), false, `禁止虚构路径前缀：${output.path}`);
+    assert.ok(existsSync(output.path), `outputs[].path 不存在于磁盘：${output.path}`);
+    const content = readFileSync(output.path);
+    assert.deepEqual(content, bytes);
+    assert.equal(sha256(content), output.sha256);
+    assert.equal(path.resolve(output.path), path.join(cacheDir, 'hdris', 'studio_small_09', path.basename(hdr.url)));
+    verifiedOutputs++;
+  }
+  console.log(`# polyhaven fetch outputs 实测：verifiedOutputs=${verifiedOutputs}`);
+  assert.ok(verifiedOutputs >= 1);
+
+  const rCached = runToolScript(`
+    const bytes = Buffer.from(${JSON.stringify(bytes.toString('base64'))}, 'base64');
+    const testLock = E.loadPolyhavenLock();
+    const hdr = testLock.assets.studio_small_09.files.find(f => f.res === '1k' && f.fmt === 'hdr');
+    hdr.size = bytes.length;
+    hdr.md5 = createHash('md5').update(bytes).digest('hex');
+    globalThis.__BEIMING_POLYHAVEN_LOCK__ = testLock;
+    globalThis.__BEIMING_POLYHAVEN_FETCH__ = async () => { throw new Error('已在缓存时不该再联网'); };
+    let out = '';
+    const code = await T.main(
+      ['fetch', '--id', 'studio_small_09', '--route', 'a', '--res', '1k', '--cache-dir', ${JSON.stringify(cacheDir)}, '--json'],
+      { stdout: { write: s => { out += s; } }, stderr: { write: () => {} }, setExitCode: false, signals: false },
+    );
+    assert.equal(code, 0);
+    process.stdout.write(out);
+  `);
+  const envl2 = JSON.parse(rCached.stdout);
+  assert.deepEqual(envl2.outputs, []);
 });
 
 test('路线档位表本身：A/C 上限 2k，D 上限 8k，三条路线都有默认值', () => {

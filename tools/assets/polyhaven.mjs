@@ -14,11 +14,11 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Readable, Transform } from 'node:stream';
 import {
-  BUNDLE_FORMATS, LICENSE, LOCK_FILE, PolyhavenError, RESOLUTIONS, ROUTE_PROFILES, SCHEMA, SIDECAR_SUFFIX, TYPES,
+  BUNDLE_FORMATS, LICENSE, LOCK_FILE, PolyhavenError, REPO_ROOT, RESOLUTIONS, ROUTE_PROFILES, SCHEMA, SIDECAR_SUFFIX, TYPES,
   listLookdevLightingPresets, loadPolyhavenLock, locateCached, lockFilesOf, resolveCacheDir, resolvePolyhavenAsset,
   validatePolyhavenLock, verifyCachedAsset,
 } from '../../engine/assets/polyhaven.mjs';
-import { CliError, defineCommand, isMain, runCli, suggest } from '../lib/cli.mjs';
+import { CliError, defineCommand, isMain, repoRel, runCli, suggest } from '../../core/foundation/cli.mjs';
 
 export const API_BASE = 'https://api.polyhaven.com';
 const API_TYPE = { hdri: 'hdris', texture: 'textures', model: 'models' };
@@ -49,7 +49,7 @@ const SYNC_MAPS = {
 /** 库里的 PolyhavenError → 命令约定的 CliError（前缀决定退出码）。 */
 const toCli = e => (e instanceof PolyhavenError ? new CliError(e.code, e.message, { hint: e.hint, data: e.data }) : e);
 const guard = fn => async ctx => { try { return await fn(ctx); } catch (e) { throw toCli(e); } };
-const loadLock = () => loadPolyhavenLock({ file: LOCK_FILE });
+const loadLock = () => globalThis.__BEIMING_POLYHAVEN_LOCK__ ?? loadPolyhavenLock({ file: LOCK_FILE });
 const fetchImpl = () => globalThis.__BEIMING_POLYHAVEN_FETCH__ ?? globalThis.fetch;
 
 async function getJson(url, fetchFn = fetchImpl()) {
@@ -219,7 +219,9 @@ const fetchCmd = defineCommand({
       ctx.log.info(`取 ${f.path}（${(f.size / 1048576).toFixed(1)} MiB）`);
       results.push(await downloadFile(f, { cacheDir }));
     }
-    const outputs = results.filter(r => r.status === 'downloaded').map(r => ({ path: `polyhaven-cache/${r.path}`, sha256: r.sha256, kind: 'polyhaven-asset' }));
+    const outputs = results
+      .filter(r => r.status === 'downloaded')
+      .map(r => ({ path: repoRel(REPO_ROOT, path.join(cacheDir, ...r.path.split('/'))), sha256: r.sha256, kind: 'polyhaven-asset' }));
     ctx.out(`完成：下载 ${outputs.length} 个，已在缓存 ${results.length - outputs.length} 个`);
     return { outputs, data: { dryRun: false, route: ctx.opts.route, files: results, bytes } };
   }),
