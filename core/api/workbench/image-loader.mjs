@@ -18,6 +18,7 @@ export function createAuthImageLoader({
     ? maxCacheEntries
     : DEFAULT_MAX_IMAGE_CACHE_ENTRIES;
   const cache = new Map(), inFlight = new Map(), controllers = new Set(), pinned = new Set();
+  const bindTokens = new WeakMap(); // 每个 <img> 的递增绑定代次，防止乱序异步回包覆盖更新的画面
   let disposed = false;
 
   function resolveProtectedUrl(rawUrl) {
@@ -78,47 +79,71 @@ export function createAuthImageLoader({
   }
 
   function bindImage(img, rawUrl, rev) {
-    if (!img || !rawUrl) return Promise.resolve(null);
+    if (!img || !rawUrl || disposed) return Promise.resolve(null);
+    const token = (bindTokens.get(img) ?? 0) + 1;
+    bindTokens.set(img, token);
     const targetUrl = resolveProtectedUrl(rawUrl);
     if (!targetUrl || typeof fetchImpl !== 'function' || typeof URLImpl?.createObjectURL !== 'function') {
+      if (disposed || bindTokens.get(img) !== token) return Promise.resolve(null);
       img.src = rawUrl;
       return Promise.resolve(rawUrl);
     }
     const key = cacheKeyFor(targetUrl, rev);
     const cached = cache.get(key);
     if (cached) {
+      if (disposed || bindTokens.get(img) !== token) return Promise.resolve(null);
       cache.delete(key);
       cache.set(key, cached);
       img.src = cached;
       return Promise.resolve(cached);
     }
-    let pending = inFlight.get(key);
-    if (!pending) {
+    let entry = inFlight.get(key);
+    if (!entry) {
       const ac = typeof AbortControllerImpl === 'function' ? new AbortControllerImpl() : null;
       if (ac) controllers.add(ac);
-      pending = Promise.resolve()
+      const waiters = new Set();
+      const promise = Promise.resolve()
         .then(() => fetchImpl(targetUrl, { headers: { authorization: `Bearer ${cleanToken}` }, ...(ac ? { signal: ac.signal } : {}) }))
         .then(async (res) => {
           const blob = res?.ok && !disposed && typeof res.blob === 'function' ? await res.blob() : null;
           if (!blob || disposed) return null;
           const objUrl = URLImpl.createObjectURL(blob);
+          // 全部等待该请求的 <img> 均已切到更新代次：直接丢弃并释放 objectURL，不入缓存。
+          const hasCurrent = [...waiters].some((w) => bindTokens.get(w.img) === w.token);
+          if (!hasCurrent || disposed) {
+            revokeUrl(objUrl);
+            return null;
+          }
           pinned.add(objUrl);
           setCacheEntry(key, objUrl);
           return objUrl;
         })
         .catch(() => null)
         .finally(() => { inFlight.delete(key); if (ac) controllers.delete(ac); });
-      inFlight.set(key, pending);
+      entry = { promise, waiters, assignedCount: 0 };
+      inFlight.set(key, entry);
     }
+    const waiter = { img, token };
+    entry.waiters.add(waiter);
     if (img.dataset) img.dataset.authSrc = targetUrl;
-    return pending.then((objUrl) => {
-      if (objUrl && !disposed) img.src = objUrl;
-      if (objUrl) {
-        pinned.delete(objUrl);
-        // 绑定结算后异步补淘汰：不在绑定同 tick revoke 刚绑上的 URL（此时 img 可能尚未读 blob）。
-        if (cache.size > cacheLimit) schedule(evictOverLimit);
+    return entry.promise.then((objUrl) => {
+      entry.waiters.delete(waiter);
+      const isCurrent = !disposed && bindTokens.get(img) === token;
+      if (objUrl && isCurrent) {
+        img.src = objUrl;
+        entry.assignedCount += 1;
       }
-      return objUrl;
+      if (objUrl && entry.waiters.size === 0) {
+        pinned.delete(objUrl);
+        if (entry.assignedCount === 0 && cache.get(key) === objUrl) {
+          cache.delete(key);
+          revokeUrl(objUrl);
+        } else if (cache.size > cacheLimit) {
+          // 绑定结算后异步补淘汰：不在绑定同 tick revoke 刚绑上的 URL（此时 img 可能尚未读 blob）。
+          schedule(evictOverLimit);
+        }
+      }
+      return isCurrent ? objUrl : null;
     });
   }
 

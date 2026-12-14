@@ -15,6 +15,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { atomicWriteFile, atomicWriteJson } from '../foundation/index.mjs';
 import { resolveBeimingHome } from '../foundation/config.mjs';
 import { CoreError, plainRecord } from '../kernel/errors.mjs';
+import { RUN_ACTIONS } from './contract.mjs';
 import { attachEnvelope, permissionDenied } from './errors-helper.mjs';
 import { createV4McpServer, runStdioMcp } from './mcp.mjs';
 import { tokenMatches } from './server-helpers.mjs';
@@ -292,15 +293,40 @@ function createLoopbackDaemonServer(opts = {}) {
   return server;
 }
 
+function summarizeDaemonCapabilities(serverOpts = {}) {
+  const probe = typeof serverOpts?.probeRenderer === 'function';
+  const run = typeof serverOpts?.runHandler === 'function';
+  const runActions = run
+    ? (Array.isArray(serverOpts?.runActions) ? [...new Set(serverOpts.runActions.map(String))].sort() : [...RUN_ACTIONS].sort())
+    : [];
+  const backends = typeof serverOpts?.backends?.list === 'function'
+    ? [...new Set(serverOpts.backends.list().map((b) => String(b.id)))].sort()
+    : [];
+  return { probe, run, runActions, backends };
+}
+
+function daemonMatchesRequirements(existingCaps, requiredCaps) {
+  const have = plainRecord(existingCaps) ? existingCaps : {};
+  if (requiredCaps.probe && have.probe !== true) return false;
+  if (requiredCaps.run && have.run !== true) return false;
+  const haveActions = Array.isArray(have.runActions) ? have.runActions : [];
+  if (requiredCaps.runActions.some((action) => !haveActions.includes(action))) return false;
+  const haveBackends = Array.isArray(have.backends) ? have.backends : [];
+  if (requiredCaps.backends.some((backend) => !haveBackends.includes(backend))) return false;
+  return true;
+}
+
 export async function connectSingletonDaemon(opts = {}) {
   const homeDir = resolveBeimingHome(opts);
   await ensureSecureHome(homeDir);
   const lockPath = path.join(homeDir, 'daemon.lock');
   const statePath = path.join(homeDir, 'daemon.json');
+  const requiredCaps = summarizeDaemonCapabilities(opts.serverOpts);
 
   let server = null;
   let state;
   let startedBySelf = false;
+  let isolated = false;
   let token;
   let tokenPath;
   const release = await acquireFileLock(lockPath);
@@ -308,7 +334,8 @@ export async function connectSingletonDaemon(opts = {}) {
     // 令牌读取/生成在锁临界区内：并发冷启只会有一个进程生成令牌并落盘，其余进程读到同一份。
     ({ token, tokenPath } = await readOrCreateToken(homeDir));
     const existing = await readDaemonState(statePath);
-    if (isLoopbackDaemonUrl(existing?.url) && existing?.pid && isPidAlive(existing.pid) && await probeDaemonHealth(existing.url)) {
+    const existingAlive = isLoopbackDaemonUrl(existing?.url) && existing?.pid && isPidAlive(existing.pid) && await probeDaemonHealth(existing.url);
+    if (existingAlive && daemonMatchesRequirements(existing?.capabilities, requiredCaps)) {
       state = { ...existing, refCount: Math.max(1, Number(existing.refCount) || 0) + 1 };
       await atomicWriteJson(statePath, state, { mkdir: true, mode: 0o600 });
     } else {
@@ -316,11 +343,16 @@ export async function connectSingletonDaemon(opts = {}) {
       await listenLoopback(server);
       const { port } = server.address();
       const url = `http://127.0.0.1:${port}`;
-      state = { pid: process.pid, host: '127.0.0.1', port, url, refCount: 1, startedAt: new Date().toISOString() };
+      state = { pid: process.pid, host: '127.0.0.1', port, url, refCount: 1, capabilities: requiredCaps, startedAt: new Date().toISOString() };
       startedBySelf = true;
-      await atomicWriteJson(statePath, state, { mkdir: true, mode: 0o600 });
+      if (existingAlive) {
+        // 已有活守护进程但缺少所需渲染能力：启动独立回环实例且不覆盖原 daemon.json，互不干扰。
+        isolated = true;
+      } else {
+        await atomicWriteJson(statePath, state, { mkdir: true, mode: 0o600 });
+      }
     }
-    if (POSIX) await fs.chmod(statePath, 0o600);
+    if (!isolated && POSIX) await fs.chmod(statePath, 0o600);
   } catch (error) {
     // 启动途中失败（如状态写盘被拒）：先收掉本进程刚拉起的监听，再把错误原样抛出，不留孤儿句柄。
     await closeServer(server);
@@ -351,6 +383,10 @@ export async function connectSingletonDaemon(opts = {}) {
   async function disconnect() {
     if (disconnected) return { refCount: 0, closed: false };
     disconnected = true;
+    if (isolated) {
+      const closed = server?.listening ? await closeServer(server) : false;
+      return { refCount: 0, closed };
+    }
     let nextRef;
     let closed = false;
     try {
@@ -387,6 +423,8 @@ export async function connectSingletonDaemon(opts = {}) {
     port: state.port,
     refCount: state.refCount,
     startedBySelf,
+    isolated,
+    capabilities: state.capabilities,
     server,
     disconnect,
   });

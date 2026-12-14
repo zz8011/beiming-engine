@@ -658,3 +658,79 @@ test('inspectLock 遇 ENOENT 归类 missing 并携带 O_NOFOLLOW；JSON 损坏�
     assert.deepEqual((await fs.readdir(base)).sort(), ['daemon.lock'], '读不到的活锁不得被回收，也不残留 .reclaim / .tmp');
   }
 });
+
+test('P1-6: 同目录已有未装配渲染的普通守护进程时，带渲染能力的连接器不误复用而是启动独立实例，兼容时照常共享', async (t) => {
+  const { dir: homeDir } = await tmpDir(t, 'beiming-caps-compat-');
+  const plain = await connectSingletonDaemon({ homeDir, serverOpts: { logSink: { write() {} } } });
+  let rendered = null;
+  try {
+    assert.equal(plain.startedBySelf, true);
+    assert.equal(plain.isolated, false);
+
+    // 同目录再连一个带 probeRenderer/runHandler 的连接器：不能复用无渲染能力的 plain 进程
+    rendered = await connectSingletonDaemon({
+      homeDir,
+      serverOpts: {
+        logSink: { write() {} },
+        probeRenderer: async () => ({ format: 'png', width: 2, height: 2, flat: false, dataUrl: 'data:image/png;base64,ok' }),
+        runHandler: async () => ({ ok: true }),
+        runActions: ['render'],
+      },
+    });
+    assert.notEqual(rendered.url, plain.url, '带渲染能力的连接器不得误复用无渲染能力的普通守护进程');
+    assert.equal(rendered.startedBySelf, true);
+    assert.equal(rendered.isolated, true);
+
+    // 验证 rendered 端口真能试渲，而非报 ENV_BACKEND_MISSING
+    const headers = { 'content-type': 'application/json', authorization: `Bearer ${rendered.token}` };
+    const opened = await fetch(`${rendered.url}/v1/films`, { method: 'POST', headers, body: JSON.stringify({ id: 'capfilm' }) });
+    assert.equal(opened.status, 201);
+    const probed = await fetch(`${rendered.url}/v1/films/capfilm/probe`, { method: 'POST', headers, body: JSON.stringify({ shotId: 's01', frame: 0 }) });
+    assert.equal(probed.status, 200);
+    assert.equal((await probed.json()).preview.dataUrl, 'data:image/png;base64,ok');
+
+    // 原普通 daemon 的 daemon.json 不被覆盖；独立实例断开后原 daemon 仍存活
+    const stateBefore = JSON.parse(await fs.readFile(path.join(homeDir, 'daemon.json'), 'utf8'));
+    assert.equal(stateBefore.url, plain.url);
+    assert.equal(stateBefore.refCount, 1);
+    assert.equal((await rendered.disconnect()).closed, true);
+    assert.equal((await fetch(`${plain.url}/v1/health`)).ok, true);
+  } finally {
+    await rendered?.disconnect();
+    await plain.disconnect();
+  }
+
+  // 反向兼容：先起带渲染的守护进程，后续同类带渲染连接与普通连接均可正常复用同一单例
+  const r1 = await connectSingletonDaemon({
+    homeDir,
+    serverOpts: {
+      logSink: { write() {} },
+      probeRenderer: async () => ({ ok: true }),
+      runHandler: async () => ({ ok: true }),
+      runActions: ['render'],
+    },
+  });
+  let r2 = null;
+  let p2 = null;
+  try {
+    r2 = await connectSingletonDaemon({
+      homeDir,
+      serverOpts: {
+        logSink: { write() {} },
+        probeRenderer: async () => ({ ok: true }),
+        runHandler: async () => ({ ok: true }),
+        runActions: ['render'],
+      },
+    });
+    p2 = await connectSingletonDaemon({ homeDir, serverOpts: { logSink: { write() {} } } });
+    assert.equal(r2.url, r1.url);
+    assert.equal(r2.startedBySelf, false);
+    assert.equal(p2.url, r1.url);
+    assert.equal(p2.startedBySelf, false);
+    assert.equal(p2.refCount, 3);
+  } finally {
+    await p2?.disconnect();
+    await r2?.disconnect();
+    await r1.disconnect();
+  }
+});

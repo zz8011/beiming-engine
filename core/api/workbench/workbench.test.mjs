@@ -1826,3 +1826,104 @@ test('顶栏：后台停了时把能动手的地方冻住（含记录里的跳�
   assert.equal(inputs[0].readOnly, false);
   assert.equal(byId['wb-down'].hidden, true);
 });
+
+test('P1-3: 播放首帧后调用 app.dispose()，帧间等待与空闲定时器不再复活，后续零 /probe 请求', async () => {
+  const { doc } = makeApprovalDomStub();
+  const root = doc.createElement('div');
+  const s1 = doc.createElement('section'); s1.id = 'surface-frames';
+  const s2 = doc.createElement('section'); s2.id = 'surface-events';
+  const s3 = doc.createElement('section'); s3.id = 'surface-probe';
+  root.append(s1, s2, s3);
+  const byId = { '#surface-frames': s1, '#surface-events': s2, '#surface-probe': s3 };
+  root.querySelector = (sel) => byId[sel] ?? null;
+  const probeCalls = [];
+  const fetchImpl = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : {};
+    probeCalls.push({ url, body });
+    return okJson({ rev: 1, preview: { dataUrl: `data:image/png;base64,f${body.frame ?? 0}` } });
+  };
+  const app = createWorkbenchApp({
+    rootEl: root,
+    filmId: 'f1',
+    baseUrl: 'http://127.0.0.1:1',
+    fps: 24,
+    shotRanges: new Map([['s01', [0, 24]]]),
+    fetchImpl,
+  });
+  // 先完成一次手动试渲（允许时间条后台补小图），随后点播放进入首帧+帧间等待
+  await app.probeController.dispatchProbe();
+  const playBtn = s3.querySelectorAll('.wb-reel-play')[0];
+  assert.ok(playBtn, '时间条播放按钮应已挂载');
+  playBtn.listeners.click[0]();
+  await new Promise((r) => setTimeout(r, 52));
+  app.dispose();
+  const afterDispose = probeCalls.length;
+  // 等过 THUMB_IDLE_MS（300ms）与帧间隔：确认没有任何定时复活发出的 maxWidth=160 小图或其他试渲请求
+  await new Promise((r) => setTimeout(r, 450));
+  assert.equal(probeCalls.length, afterDispose, `dispose() 后不得再发任何 /probe 请求，多发出：${JSON.stringify(probeCalls.slice(afterDispose))}`);
+});
+
+test('P1-4: 复用 imgMain 快速切换帧时乱序回包按代次丢弃并释放过期 objectURL，画面与标签不错位', async () => {
+  const created = [], revoked = [];
+  let seq = 0;
+  class FakeURL extends URL {
+    static createObjectURL(blob) { const u = `blob:order-${seq++}-${blob.tag}`; created.push(u); return u; }
+    static revokeObjectURL(u) { revoked.push(u); }
+  }
+  const gates = new Map();
+  const fetchImpl = (url) => new Promise((resolve) => {
+    const tag = new URL(url).pathname.split('/').pop();
+    gates.set(tag, () => resolve({ ok: true, blob: async () => ({ tag }) }));
+  });
+  const loader = createAuthImageLoader({ token: 'tok', baseUrl: 'https://api.example.com', fetchImpl, URLImpl: FakeURL });
+  const { doc } = makeApprovalDomStub();
+  const root = doc.createElement('div');
+  const state = createFramesState({ filmId: 'f1', rev: 1 });
+  ingestFrameReady(state, { shotId: 's01', frame: 0, rev: 1, passes: { beauty: '/v1/films/f1/artifacts/f0.png' } });
+  ingestFrameReady(state, { shotId: 's01', frame: 1, rev: 1, passes: { beauty: '/v1/films/f1/artifacts/f1.png' } });
+  const view = mountFramesSurface(root, state, { bindImage: loader.bindImage });
+  const imgMain = root.querySelectorAll('.wb-stage-img')[0];
+
+  // 先选第 0 帧（慢回），立刻切到第 1 帧（快回）
+  state.selectedShotId = 's01'; state.selectedFrame = 0; view.render();
+  await new Promise((r) => setTimeout(r, 0));
+  state.selectedShotId = 's01'; state.selectedFrame = 1; view.render();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(gates.has('f0.png') && gates.has('f1.png'), '两帧请求均已发出');
+
+  // 第 1 帧先回来 -> imgMain 展示 f1
+  gates.get('f1.png')();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.match(imgMain.src, /^blob:order-\d+-f1\.png$/);
+  const currentSrc = imgMain.src;
+
+  // 第 0 帧迟到 -> 必须被代次校验丢弃且立刻 revokeObjectURL，不得覆盖 imgMain
+  gates.get('f0.png')();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(imgMain.src, currentSrc, '乱序迟到的第 0 帧不得覆盖当前第 1 帧画面');
+  assert.ok(revoked.some((u) => u.endsWith('-f0.png')), `过期 objectURL 必须被 revokeObjectURL 释放，实际 revoked=${JSON.stringify(revoked)}`);
+  assert.ok(![...loader.cache.values()].some((u) => u.endsWith('-f0.png')), '过期响应不得写入缓存');
+
+  // 慢异步回包被同步非受保护地址（data:）或缓存命中抢先时，同样按代次丢弃并释放
+  const img2 = { dataset: {}, src: '' };
+  const pSlow = loader.bindImage(img2, '/v1/films/f1/artifacts/f2.png', 1);
+  await new Promise((r) => setTimeout(r, 0));
+  await loader.bindImage(img2, 'data:image/png;base64,sync', 1);
+  assert.equal(img2.src, 'data:image/png;base64,sync');
+  gates.get('f2.png')();
+  assert.equal(await pSlow, null);
+  assert.equal(img2.src, 'data:image/png;base64,sync', '慢回包不得覆盖后到的同步赋值');
+  assert.ok(revoked.some((u) => u.endsWith('-f2.png')), '被同步赋值取代的异步回包也须释放 objectURL');
+
+  const img3 = { dataset: {}, src: '' };
+  const pSlow3 = loader.bindImage(img3, '/v1/films/f1/artifacts/f3.png', 1);
+  await new Promise((r) => setTimeout(r, 0));
+  await loader.bindImage(img3, '/v1/films/f1/artifacts/f1.png', 1); // 命中缓存
+  assert.equal(img3.src, currentSrc);
+  gates.get('f3.png')();
+  assert.equal(await pSlow3, null);
+  assert.equal(img3.src, currentSrc, '慢回包不得覆盖后到的缓存命中');
+  assert.ok(revoked.some((u) => u.endsWith('-f3.png')), '被缓存命中取代的异步回包也须释放 objectURL');
+
+  loader.dispose();
+});

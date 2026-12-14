@@ -186,3 +186,28 @@ test('小图：版本变了，旧图先留着并标成旧的；新版本的要�
   await server.answerNext();
   assert.deepEqual(loader.get(0), { url: 'data:r2f0', stale: false });
 });
+
+test('P1-3: createScrubber.dispose() 取消帧间等待定时器且不再触发 onIdle；createThumbLoader.dispose() 后不再续发', async () => {
+  const shown = [];
+  let idleCalls = 0;
+  const scrubber = createScrubber({
+    show: async (frame) => { shown.push(frame); return true; },
+    onIdle: () => { idleCalls += 1; },
+  });
+  scrubber.play({ from: 0, lo: 0, hi: 24, fps: 24 });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(shown.length, 1);
+  scrubber.dispose();
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(idleCalls, 0, 'dispose 后帧间等待结束不得再回调 onIdle');
+  assert.equal(shown.length, 1, 'dispose 后不得继续渲染后续帧');
+
+  const server = thumbServer();
+  const loader = createThumbLoader({ filmId: 'f1', fetchImpl: server.fetchImpl });
+  loader.set(1, CELLS);
+  loader.dispose();
+  loader.retry();
+  loader.resume();
+  await tick();
+  assert.equal(server.calls.length, 0, 'dispose 后 thumbLoader 不得再发任何试渲请求');
+});

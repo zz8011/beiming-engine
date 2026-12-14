@@ -165,7 +165,7 @@ async function dispatchInProcess(plane, name, args, principal, opts) {
     // 事件审计的 actor 取自已校验 principal，不信任工具参数自报，agent 无法把提交伪装成人类。
     return plane.commitFilm(filmId, { ...args, actor: principal.actor }, principal);
   }
-  if (name === 'job') return args.op === 'cancel' ? plane.cancelJob(args.jobId) : plane.getJob(args.jobId);
+  if (name === 'job') return args.op === 'cancel' ? plane.cancelJob(args.jobId) : (typeof plane.getJobAsync === 'function' ? plane.getJobAsync(args.jobId) : plane.getJob(args.jobId));
   throw invalid('已知 v4 动词', '/name', name);
 }
 

@@ -57,13 +57,14 @@ export function playFrameAt({ from, lo, hi, fps, elapsedMs }) {
 export function createScrubber({
   show,
   now = () => globalThis.performance.now(),
-  wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
+  wait = null,
   onIdle,
 } = {}) {
   let wanted = null;   // 拖动：最新要看的那一帧
   let session = null;  // 播放：{ from, lo, hi, fps, t0, last }
   let running = false;
-  let skipWait = null; // 正在等的那一帧：调一下就不等它了
+  let disposed = false;
+  let skipWait = null; // 正在等的那一帧或帧间计时器：调一下就不等它了
 
   // 等这一帧出来；中途被插队就不等了（给出 undefined），路上那一张由下一次试渲自己顶掉。
   const shown = (frame) => new Promise((resolve) => {
@@ -71,11 +72,31 @@ export function createScrubber({
     Promise.resolve(show(frame)).catch(() => false).then(resolve);
   }).finally(() => { skipWait = null; });
 
+  // 帧间等待：支持被 stop() / dispose() 立即取消并清理底层定时器，避免销毁后定时器复活回调 onIdle。
+  const pause = (ms) => new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer != null) { clearTimeout(timer); timer = null; }
+      if (skipWait === finish) skipWait = null;
+      resolve();
+    };
+    skipWait = finish;
+    if (typeof wait === 'function') {
+      Promise.resolve(wait(ms)).catch(() => {}).then(finish);
+    } else {
+      timer = setTimeout(finish, ms);
+      timer?.unref?.();
+    }
+  });
+
   async function drain() {
-    if (running) return;
+    if (running || disposed) return;
     running = true;
     try {
-      for (;;) {
+      while (!disposed) {
         if (wanted != null) {
           const frame = wanted;
           wanted = null;
@@ -87,7 +108,7 @@ export function createScrubber({
           if (frame === current.last) {
             // 渲得比片子的帧率还快：等到下一帧的时刻再渲。
             const nextAt = ((Math.floor((elapsedMs * current.fps) / 1000) + 1) * 1000) / current.fps;
-            await wait(Math.max(1, nextAt - elapsedMs));
+            await pause(Math.max(1, nextAt - elapsedMs));
           } else {
             current.last = frame;
             if ((await shown(frame)) === false && session === current) session = null;
@@ -96,15 +117,16 @@ export function createScrubber({
       }
     } finally {
       running = false;
-      onIdle?.();
+      if (!disposed) onIdle?.();
     }
   }
 
   return {
-    get playing() { return session != null; },
-    get busy() { return running; },
+    get playing() { return !disposed && session != null; },
+    get busy() { return !disposed && running; },
     /** 去看这一帧。上一帧还没渲完时只记下最新的这一个；now 是说这一帧人明确要看，不等路上那一张。 */
     seek(frame, { now: jump = false } = {}) {
+      if (disposed) return;
       session = null;
       wanted = frame;
       if (jump) skipWait?.();
@@ -112,12 +134,19 @@ export function createScrubber({
     },
     /** 从 from 起在 [lo, hi) 里循环播放。 */
     play({ from, lo, hi, fps }) {
+      if (disposed) return;
       wanted = null;
       session = { from, lo, hi, fps: fps > 0 ? fps : 24, t0: now(), last: null };
       skipWait?.();
       void drain();
     },
     stop() {
+      session = null;
+      wanted = null;
+      skipWait?.();
+    },
+    dispose() {
+      disposed = true;
       session = null;
       wanted = null;
       skipWait?.();
@@ -148,14 +177,15 @@ export function createThumbLoader({
   let running = false;
   let halted = true;
   let stalled = false;
+  let disposed = false;
 
   const missing = () => cells.find((cell) => kept.get(cell.frame)?.rev !== rev) ?? null;
 
   async function fill() {
-    if (running || typeof fetchImpl !== 'function') return;
+    if (running || disposed || typeof fetchImpl !== 'function') return;
     running = true;
     try {
-      for (let cell = missing(); cell && !halted && !stalled; cell = missing()) {
+      for (let cell = missing(); cell && !disposed && !halted && !stalled; cell = missing()) {
         const askedRev = rev;
         const controller = typeof AbortControllerImpl === 'function' ? new AbortControllerImpl() : null;
         inFlight = controller;
@@ -168,7 +198,7 @@ export function createThumbLoader({
           });
           const body = res.ok ? await res.json() : null;
           const url = body?.frameUrl ?? body?.preview?.frameUrl ?? body?.preview?.url ?? body?.preview?.dataUrl ?? null;
-          if (controller?.signal?.aborted) break;
+          if (disposed || controller?.signal?.aborted) break;
           if (!url) { stalled = true; break; }
           kept.delete(cell.frame);
           kept.set(cell.frame, { url, rev: askedRev });
@@ -176,10 +206,10 @@ export function createThumbLoader({
             if (kept.size <= MAX_KEPT_THUMBS) break;
             kept.delete(frame);
           }
-          onChange?.();
+          if (!disposed) onChange?.();
         } catch {
           // 被叫停的不算失败，下次接着要这一张；别的（没连上、回的不是 JSON）就此打住。
-          if (!controller?.signal?.aborted) stalled = true;
+          if (!disposed && !controller?.signal?.aborted) stalled = true;
           break;
         } finally {
           if (inFlight === controller) inFlight = null;
@@ -188,7 +218,7 @@ export function createThumbLoader({
     } finally {
       running = false;
       // 刚被叫停又马上被叫接着补：这一轮是被掐断的那张带出来的，重新起一轮。
-      if (!halted && !stalled && missing()) void fill();
+      if (!disposed && !halted && !stalled && missing()) void fill();
     }
   }
 
@@ -196,6 +226,7 @@ export function createThumbLoader({
     get running() { return running; },
     /** 现在是哪个版本、要补哪几格。 */
     set(nextRev, nextCells) {
+      if (disposed) return;
       rev = nextRev;
       cells = nextCells;
     },
@@ -205,16 +236,23 @@ export function createThumbLoader({
       return hit ? { url: hit.url, stale: hit.rev !== rev } : null;
     },
     /** 还有没有要补的（上回有一张没要到、还没人说再试时，算没有）。 */
-    get hasWork() { return !stalled && missing() != null; },
+    get hasWork() { return !disposed && !stalled && missing() != null; },
     /** 上回有一张没要到：现在可以再试了。 */
-    retry() { stalled = false; },
+    retry() { if (!disposed) stalled = false; },
     /** 接着补。 */
     resume() {
+      if (disposed) return;
       halted = false;
       void fill();
     },
     /** 让路：正在要的那一张也不要了。 */
     stop() {
+      halted = true;
+      inFlight?.abort();
+    },
+    /** 永久停用：销毁后不再允许任何恢复或续发请求。 */
+    dispose() {
+      disposed = true;
       halted = true;
       inFlight?.abort();
     },

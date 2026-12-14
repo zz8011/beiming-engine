@@ -77,7 +77,8 @@ function options(args) {
 }
 
 function inspectJsonBody(body, ioOpts) {
-  const spec = body.spec ?? body.plan ?? body.options?.spec;
+  const rawSpec = body.spec ?? body.plan ?? body.options?.spec;
+  const spec = rawSpec !== undefined && !(rawSpec && typeof rawSpec === 'object' && Object.hasOwn(rawSpec, 'lockHash')) ? toFilmIr(rawSpec) : rawSpec;
   const checks = body.checks ?? body.options?.checks;
   return inspect(body.target ?? body, {
     ...(spec !== undefined ? { spec } : {}),

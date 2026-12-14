@@ -60,11 +60,12 @@ export function mountStripSurface(doc, controller, opts = {}) {
   let seenProbe = null;
   let allowed = null;    // { rev, shotId }：人在哪个版本、哪个镜头上试渲成功过——只在背后补这个镜头、这个版本的小图
   let idleTimer = null;
+  let disposed = false;
 
   const loader = createThumbLoader({
     filmId: opts.filmId, baseUrl: opts.baseUrl, token: opts.token,
     fetchImpl: opts.fetchImpl, AbortControllerImpl: opts.AbortControllerImpl,
-    onChange: () => render(),
+    onChange: () => { if (!disposed) render(); },
   });
 
   // 手上有没提交的改动时，拖动、播放、键盘都不出当前镜头：出了镜头改动就丢了。
@@ -95,6 +96,7 @@ export function mountStripSurface(doc, controller, opts = {}) {
   }
 
   function show(frame) {
+    if (disposed) return false;
     const { overlay } = controller;
     const target = clamp(frame);
     // 放着放着手上有了改动：收回到当前镜头里接着放。
@@ -106,12 +108,13 @@ export function mountStripSurface(doc, controller, opts = {}) {
     if (low) overlay.maxWidth = Math.min(natural, SCRUB_MAX_WIDTH);
     const sent = controller.dispatchProbe();
     overlay.maxWidth = natural;
-    return sent.then((res) => res?.aborted === true || res?.ok !== false, () => false);
+    return sent.then((res) => !disposed && (res?.aborted === true || res?.ok !== false), () => false);
   }
 
   const scrubber = createScrubber({
     show,
     onIdle: () => {
+      if (disposed) return;
       aim = null;
       if (!dragging) {
         low = false;
@@ -123,12 +126,14 @@ export function mountStripSurface(doc, controller, opts = {}) {
 
   // now：人停下来明确要看的这一帧（点一下、按键、松手），不等路上那一张。
   function seek(frame, now = true) {
+    if (disposed) return;
     aim = frame;
     scrubber.seek(frame, { now });
     render();
   }
   // 停下来了：之前按小尺寸要的，补一张和画框一样清楚的。
   function settle() {
+    if (disposed) return;
     const wasLow = low;
     low = false;
     // 先把版面放开、让画框量好自己现在多宽，补的那一张才和画框一样清楚。
@@ -138,6 +143,7 @@ export function mountStripSurface(doc, controller, opts = {}) {
     render();
   }
   function startPlay() {
+    if (disposed) return;
     const { start, end } = reach();
     goLive();
     aim = null;
@@ -145,11 +151,11 @@ export function mountStripSurface(doc, controller, opts = {}) {
     render();
   }
   function stopPlay() {
-    if (!scrubber.playing) return;
+    if (disposed || !scrubber.playing) return;
     scrubber.stop();
     settle();
   }
-  playBtn.addEventListener('click', () => (scrubber.playing ? stopPlay() : startPlay()));
+  playBtn.addEventListener('click', () => { if (!disposed) (scrubber.playing ? stopPlay() : startPlay()); });
 
   const ratioOf = (ev) => {
     const rect = track.getBoundingClientRect?.();
@@ -157,6 +163,7 @@ export function mountStripSurface(doc, controller, opts = {}) {
   };
   // 真要换帧了：鼠标按下，或者手指点了一下、横着拖开了。
   function engage(ev) {
+    if (disposed) return;
     const frame = frameAtRatio(span, ratioOf(ev));
     const shot = shotAt(span, frame);
     const { overlay } = controller;
@@ -176,16 +183,17 @@ export function mountStripSurface(doc, controller, opts = {}) {
   }
   function release() {
     touch = null;
-    if (!dragging) return;
+    if (disposed || !dragging) return;
     dragging = false;
     settle();
   }
   track.addEventListener('pointerdown', (ev) => {
-    if (ev.button > 0 || opts.down?.() === true) return;
+    if (disposed || ev.button > 0 || opts.down?.() === true) return;
     if (ev.pointerType === 'touch') touch = { x: ev.clientX ?? 0 };
     else engage(ev);
   });
   track.addEventListener('pointermove', (ev) => {
+    if (disposed) return;
     if (ev.pointerType !== 'touch') {
       // 悬着的时候一根细线跟手，线头写着会落到哪一帧。
       const ratio = Math.min(1, Math.max(0, ratioOf(ev)));
@@ -208,7 +216,7 @@ export function mountStripSurface(doc, controller, opts = {}) {
   track.addEventListener('pointerenter', (ev) => setFlag(track, 'hover', ev.pointerType !== 'touch'));
   track.addEventListener('pointerleave', () => setFlag(track, 'hover', false));
   track.addEventListener('keydown', (ev) => {
-    if (opts.down?.() === true) return;
+    if (disposed || opts.down?.() === true) return;
     const { start, end } = reach();
     const at = aim ?? controller.overlay.frame;
     const to = {
@@ -248,6 +256,7 @@ export function mountStripSurface(doc, controller, opts = {}) {
   }
 
   function render() {
+    if (disposed) return;
     const { overlay, stats } = controller;
     const down = opts.down?.() === true;
     if (down && (scrubber.playing || dragging)) {
@@ -306,27 +315,32 @@ export function mountStripSurface(doc, controller, opts = {}) {
       // 到点再看一眼：改参数只重画试渲那一块，这里可能还不知道人已经换了镜头或者又有一次试渲在等着发。
       idleTimer = setTimeout(() => {
         idleTimer = null;
-        if (allowed?.shotId === controller.overlay.shotId && !stats.pending && !stats.probing) loader.resume();
+        if (!disposed && allowed?.shotId === controller.overlay.shotId && !stats.pending && !stats.probing) loader.resume();
       }, THUMB_IDLE_MS);
       idleTimer?.unref?.();
     }
   }
 
-  const resizeWatch = typeof globalThis.ResizeObserver === 'function' ? new globalThis.ResizeObserver(() => render()) : null;
+  const resizeWatch = typeof globalThis.ResizeObserver === 'function' ? new globalThis.ResizeObserver(() => { if (!disposed) render(); }) : null;
   resizeWatch?.observe(track);
   render();
 
   return {
     el: root,
     /** 正在拖、正在放、或者有一帧还在路上：这时试渲画面留着旧图垫底，不压暗、不提示。 */
-    get streaming() { return dragging || scrubber.busy || scrubber.playing; },
+    get streaming() { return !disposed && (dragging || scrubber.busy || scrubber.playing); },
     render,
     dispose() {
+      disposed = true;
       resizeWatch?.disconnect();
       if (idleTimer != null) clearTimeout(idleTimer);
       idleTimer = null;
-      scrubber.stop();
-      loader.stop();
+      dragging = false;
+      touch = null;
+      low = false;
+      scrubber.dispose();
+      loader.dispose();
+      holdLayout(false);
     },
   };
 }

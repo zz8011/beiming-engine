@@ -250,3 +250,44 @@ export async function latestSucceededJob(dataDir, memoryJobs, filmId, action) {
   return all.filter((j) => j.filmId === filmId && j.action === action && j.status === 'succeeded')
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).at(-1) ?? null;
 }
+
+/** Approval Decision-Status Reconciliation：钩子只改 decision / status 其一时同步另一方；矛盾时以钩子改动的一方为准（originalDecision 是本步对账前的基准 decision）；任一脱离词表即 Fail-Closed。 */
+export function reconcileApprovalDecisionStatus(record, originalDecision) {
+  const statusOf = { approve: 'approved', reject: 'rejected' };
+  const status = Object.hasOwn(statusOf, record.decision) ? statusOf[record.decision] : null;
+  const decision = record.status === 'approved' ? 'approve' : (record.status === 'rejected' ? 'reject' : null);
+  if (!status || !decision) throw new TypeError('审批 decision/status 必须取 approve|reject 与 approved|rejected');
+  if (status !== record.status) {
+    if (record.decision === originalDecision) record.decision = decision;
+    else record.status = status;
+  }
+}
+
+// 重启水合的旁路回填：approvals/spend-*.json 与 events.ndjson 只收普通文件（symlink 一律跳过），
+// 审批结构须等价于人类有效签署，否则不授予任何权限（Fail-Closed）。
+export async function hydrateSidecars(filmDir, filmId) {
+  const approvals = new Map();
+  const events = [];
+  const missing = (err) => { if (err?.code === 'ENOENT') return null; throw err; };
+  const parseJson = (text) => { try { return JSON.parse(text); } catch { return null; } };
+  const dir = path.join(filmDir, 'approvals');
+  const dirStat = await fs.lstat(dir).catch(missing);
+  if (dirStat?.isDirectory()) {
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      if (!entry.isFile() || !/^spend-.+\.json$/.test(entry.name)) continue;
+      const rec = await fs.readFile(path.join(dir, entry.name), 'utf8').then(parseJson, () => null);
+      if (!plainRecord(rec) || rec.filmId !== filmId || typeof rec.approvalId !== 'string' || !rec.approvalId || typeof rec.kind !== 'string' || !rec.kind || rec.decision !== 'approve' || rec.status !== 'approved' || rec.signedBy !== 'human' || rec.actor === 'agent' || typeof rec.quote !== 'string' || !rec.quote.trim() || typeof rec.reviewer !== 'string' || !rec.reviewer.trim()) continue;
+      const prev = approvals.get(rec.kind);
+      if (!prev || String(rec.signedAt) >= String(prev.signedAt)) approvals.set(rec.kind, rec);
+    }
+  }
+  const logPath = path.join(filmDir, 'events.ndjson');
+  const logStat = await fs.lstat(logPath).catch(missing);
+  if (logStat?.isFile()) {
+    for (const line of (await fs.readFile(logPath, 'utf8')).split('\n')) {
+      const evt = parseJson(line);
+      if (plainRecord(evt) && evt.format === 'workbench/events/1.0' && evt.filmId === filmId && Number.isSafeInteger(evt.seq) && evt.seq > (events.at(-1)?.seq ?? 0)) events.push(evt);
+    }
+  }
+  return { approvals, events };
+}

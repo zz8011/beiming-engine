@@ -6,7 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { setImmediate as nextTurn, setTimeout as sleep } from 'node:timers/promises';
 import { createV4ControlPlane, createV4HttpServer } from './server.mjs';
-import { saveJob, serveJailedFile } from './server-helpers.mjs';
+import { createV4McpServer } from './mcp.mjs';
+import { saveJob, serveJailedFile, toFilmIr } from './server-helpers.mjs';
+import { compile as compileVerb } from './verbs.mjs';
+import { registerBuiltinBackends } from '../backends/index.mjs';
 import { createRenderBackendRegistry } from '../kernel/spi.mjs';
 import { constants } from 'node:fs';
 
@@ -143,26 +146,26 @@ test('作业落盘：重启后查得到；落盘时还在跑的读回来算失�
   assert.equal((await plane.inspectFilm('f')).render, null, '还没出过片');
   const run = await plane.runAction('f', { action: 'render' });
   const cold = createV4ControlPlane(opts);
-  assert.deepEqual((await cold.getJob(run.jobId)).job, (await plane.getJob(run.jobId)).job);
+  assert.deepEqual((await cold.getJobAsync(run.jobId)).job, plane.getJob(run.jobId).job);
   const metrics = await cold.inspectFilm('f');
   assert.deepEqual([metrics.render.jobId, metrics.render.current, metrics.render.frames], [run.jobId, true, 2]);
   await cold.commitFilm('f', { ops: [{ op: 'set', path: 'seed', value: 9 }] });
   assert.equal((await cold.inspectFilm('f')).render.current, false, '文档改了以后，旧成片标成不是当前版本');
 
   await fs.writeFile(path.join(dataDir, 'jobs', 'j_0000abcd.json'), JSON.stringify({ id: 'j_0000abcd', filmId: 'f', action: 'render', status: 'running', createdAt: '2026-01-01T00:00:00.000Z' }));
-  const { job } = await createV4ControlPlane(opts).getJob('j_0000abcd');
+  const { job } = await createV4ControlPlane(opts).getJobAsync('j_0000abcd');
   assert.equal(job.status, 'failed');
   assert.match(job.error, /重启/);
   await fs.writeFile(path.join(dataDir, 'escape.json'), '{"id":"x","status":"succeeded"}');
-  await assert.rejects(cold.getJob('../escape'), (err) => err.code === 'NOT_FOUND');
+  await assert.rejects(cold.getJobAsync('../escape'), (err) => err.code === 'NOT_FOUND');
 
   // 重启后去“取消”一份早已成功的作业：状态不变，成片记录还在（没读过影片的新进程也一样）。
   const later = createV4ControlPlane(opts);
   assert.equal((await later.cancelJob(run.jobId)).status, 'succeeded');
-  assert.equal((await createV4ControlPlane(opts).getJob(run.jobId)).job.status, 'succeeded');
+  assert.equal((await createV4ControlPlane(opts).getJobAsync(run.jobId)).job.status, 'succeeded');
   // 一份写坏的作业文件只当它不存在，别的影片指标照常能查。
   await fs.writeFile(path.join(dataDir, 'jobs', 'j_0000dead.json'), '{"id":"j_0000dead","stat');
-  await assert.rejects(later.getJob('j_0000dead'), (err) => err.code === 'NOT_FOUND');
+  await assert.rejects(later.getJobAsync('j_0000dead'), (err) => err.code === 'NOT_FOUND');
   assert.equal((await later.inspectFilm('f')).render.jobId, run.jobId);
 });
 
@@ -201,4 +204,96 @@ test('网页后端在内核里只有占位：没登记宿主时能力清单报�
   const status = async (opts) => (await createV4ControlPlane(opts).capabilities()).backends.find((b) => b.id === 'beiming-page').status;
   assert.equal(await status({}), 'adapter-required');
   assert.equal(await status({ backends }), 'available');
+});
+
+test('P1-1: cancelJob 在影片未水合时仍显式落盘，终态作业不被覆盖且跨重启保持一致', async (t) => {
+  const dataDir = await directory(t);
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const plane = createV4ControlPlane({
+    backends,
+    dataDir,
+    async runHandler(ctx) {
+      entered.resolve(ctx);
+      await release.promise;
+      return { frames: 2 };
+    },
+  });
+  await plane.compileOpen({ id: 'f', spec });
+  const pending = plane.runAction('f', { action: 'render', wait: 0 });
+  const ctx = await entered.promise;
+  try {
+    // 模拟影片尚未水合（films.get('f') 为空，emitEvent 会直接返回 null）：取消仍须显式写盘。
+    plane.films.delete('f');
+    const base = await serve(t, { controlPlane: plane });
+    const res = await fetch(`${base}/v1/jobs/${ctx.jobId}`, { method: 'DELETE' });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { ok: true, jobId: ctx.jobId, status: 'cancelled' });
+  } finally {
+    release.resolve();
+    await pending;
+  }
+  const cold = createV4ControlPlane({ backends, dataDir });
+  assert.equal((await cold.getJobAsync(ctx.jobId)).job.status, 'cancelled', '重启后仍须读到 cancelled，不得退回 running/failed');
+
+  // 终态（succeeded）在冷启动未水合影片时收到 DELETE：状态不变且重启后仍为 succeeded。
+  const donePlane = createV4ControlPlane({ backends, dataDir, runHandler: () => ({ frames: 2 }) });
+  await donePlane.compileOpen({ id: 'f_done', spec });
+  const doneRun = await donePlane.runAction('f_done', { action: 'render' });
+  const coldBase = await serve(t, { backends, dataDir });
+  const cancelRes = await fetch(`${coldBase}/v1/jobs/${doneRun.jobId}`, { method: 'DELETE' });
+  assert.deepEqual(await cancelRes.json(), { ok: true, jobId: doneRun.jobId, status: 'succeeded' });
+  const afterRes = await fetch(`${coldBase}/v1/jobs/${doneRun.jobId}`);
+  assert.equal((await afterRes.json()).job.status, 'succeeded');
+});
+
+test('P1-2: 公开 SDK plane.getJob(id) 保持同步签名，冷启动读盘走 getJobAsync 与 HTTP/MCP', async (t) => {
+  const dataDir = await directory(t);
+  const plane = createV4ControlPlane({ backends, dataDir, runHandler: () => ({ frames: 2 }) });
+  await plane.compileOpen({ id: 'f', spec });
+  const run = await plane.runAction('f', { action: 'render' });
+  const syncRes = plane.getJob(run.jobId);
+  assert.equal(syncRes instanceof Promise, false, 'plane.getJob(id) 必须同步返回对象，而非 Promise');
+  assert.equal(syncRes.ok, true);
+  assert.equal(syncRes.job.status, 'succeeded');
+  assert.throws(() => plane.getJob('j_00000000'), { code: 'NOT_FOUND' }, '不存在的作业同步抛 NOT_FOUND');
+
+  // 冷启动实例：内存未命中时同步 getJob 抛 NOT_FOUND，异步 getJobAsync / HTTP / MCP 均可从磁盘读回。
+  const cold = createV4ControlPlane({ backends, dataDir });
+  assert.throws(() => cold.getJob(run.jobId), { code: 'NOT_FOUND' });
+  assert.equal((await cold.getJobAsync(run.jobId)).job.status, 'succeeded');
+  const base = await serve(t, { controlPlane: cold });
+  const httpRes = await fetch(`${base}/v1/jobs/${run.jobId}`);
+  assert.equal((await httpRes.json()).job.status, 'succeeded');
+  const mcp = createV4McpServer({ controlPlane: createV4ControlPlane({ backends, dataDir }) });
+  const rpc = await mcp.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'job', arguments: { jobId: run.jobId } } });
+  assert.equal(JSON.parse(rpc.result.content[0].text).job.status, 'succeeded');
+});
+
+test('P1-7: 不带 spec 的 compileOpen({id}) 建默认片并渲染后，lockHash 与 metrics.render.current 跨重启一致', async (t) => {
+  const dataDir = await directory(t);
+  const webgpuBackends = createRenderBackendRegistry({ builtins: false });
+  registerBuiltinBackends(webgpuBackends, { only: ['beiming-webgpu'] });
+  const opts = {
+    backends: webgpuBackends,
+    dataDir,
+    // 与 beiming/api/render-runtime.mjs 一致：从影片文档实编得出 plan.lockHash
+    runHandler: ({ film }) => ({ lockHash: compileVerb(toFilmIr(film.doc), { backendRegistry: webgpuBackends }).plan.lockHash, frames: 24 }),
+  };
+  const plane = createV4ControlPlane(opts);
+  const opened = await plane.compileOpen({ id: 'def1' });
+  assert.match(opened.lockHash ?? '', /^sha256:/, '默认建片也须经 compileWorkspace 编译出 lockHash');
+  assert.equal((await plane.compileRead('def1', { view: 'lock' })).lockHash, opened.lockHash);
+
+  const run = await plane.runAction('def1', { action: 'render' });
+  assert.equal(run.status, 'succeeded');
+  const before = await plane.inspectFilm('def1', { kind: 'metrics' });
+  assert.equal(before.render.current, true, '重启前 metrics.render.current 必须为 true');
+
+  const cold = createV4ControlPlane(opts);
+  assert.equal((await cold.compileRead('def1', { view: 'lock' })).lockHash, opened.lockHash, '重启前后 lockHash 必须一致');
+  const after = await cold.inspectFilm('def1', { kind: 'metrics' });
+  assert.equal(after.render.current, true, '重启后 metrics.render.current 同样为 true，不得翻转');
+
+  await cold.commitFilm('def1', { ops: [{ op: 'set', path: 'seed', value: 7 }] });
+  assert.equal((await cold.inspectFilm('def1', { kind: 'metrics' })).render.current, false, '改片后旧成片应标为非当前');
 });

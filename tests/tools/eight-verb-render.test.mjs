@@ -1,13 +1,14 @@
 // 八动词渲染装配的测试：作品模块路径限定、没接通的动作、以及（有显卡和 ffmpeg 时）经 MCP 与经命令行真出片的逐帧对比。
 // SPDX-License-Identifier: MIT
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createV4McpServer } from '../../core/api/mcp.mjs';
+import { connectSingletonDaemon } from '../../core/api/mcp-connect.mjs';
 import { probeOffscreenGpu } from '../../core/backends/webgpu/host.mjs';
 import { decodePng } from '../../beiming/observe/sheet.mjs';
 import { resolveFilmModule } from '../../beiming/api/film-module.mjs';
@@ -201,4 +202,98 @@ test('说明文档里的最小作品模块照抄能出图：beiming/api/RENDER.m
   const probe = await call('probe', { filmId: 'demo', shotId: 's01', frame: 6 });
   assert.equal(probe.ok, true, JSON.stringify(probe.error));
   assert.equal(probe.preview.flat, false, '照抄示例要画得出东西');
+});
+
+test('P1-5: 含空 cards: [] 的同份影片走八动词与直连 render-cli（compile/inspect）均成功且 lockHash 一致，非空 cards 两端同拒', async (t) => {
+  const { dataDir, filmDir, call } = await workspace(t);
+  const docWithEmptyCards = { ...SPEC, id: 'cards-empty', shots: [{ ...SHOT, cards: [] }] };
+  const opened = await call('compile', { op: 'open', id: 'cards-empty', spec: docWithEmptyCards });
+  assert.equal(opened.ok, true, JSON.stringify(opened));
+  assert.match(opened.lockHash ?? '', /^sha256:/);
+
+  const specPath = path.join(filmDir, 'cards-empty.json');
+  await fs.writeFile(specPath, JSON.stringify(docWithEmptyCards));
+  const env = { ...process.env, BEIMING_HOME: dataDir };
+
+  const compiled = spawnSync(process.execPath, [ENTRY, 'compile', '--input', specPath, '--json'], { env, encoding: 'utf8', windowsHide: true });
+  assert.equal(compiled.status, 0, compiled.stderr || compiled.stdout);
+  assert.equal(JSON.parse(compiled.stdout).lockHash, opened.lockHash, '直连 render-cli 与八动词的 lockHash 必须一致');
+
+  const inspectInput = path.join(filmDir, 'inspect-cards-empty.json');
+  await fs.writeFile(inspectInput, JSON.stringify({ target: { frames: [] }, spec: docWithEmptyCards }));
+  const inspected = spawnSync(process.execPath, [ENTRY, 'inspect', '--input', inspectInput, '--json'], { env, encoding: 'utf8', windowsHide: true });
+  assert.equal(inspected.status, 0, inspected.stderr || inspected.stdout);
+  assert.equal(JSON.parse(inspected.stdout).ok, true);
+
+  // 非空 cards 两端均明确报 CAPABILITY_UNSUPPORTED
+  const nonEmptyPath = path.join(filmDir, 'cards-nonempty.json');
+  await fs.writeFile(nonEmptyPath, JSON.stringify({ ...SPEC, id: 'cards-nonempty', shots: [{ ...SHOT, cards: [{ use: 'demo/card' }] }] }));
+  const badCli = spawnSync(process.execPath, [ENTRY, 'compile', '--input', nonEmptyPath, '--json'], { env, encoding: 'utf8', windowsHide: true });
+  assert.notEqual(badCli.status, 0);
+  assert.equal(JSON.parse(badCli.stdout).errors[0].code, 'CAPABILITY_UNSUPPORTED');
+});
+
+test('P1-6 双进程: 同 dataDir 先起普通 daemon，再由 render-cli mcp connect 连接不误复用且不报 ENV_BACKEND_MISSING', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-p1-6-dual-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+
+  // 进程 1：未装配渲染的普通守护进程占用 dataDir
+  const plain = await connectSingletonDaemon({ homeDir: dataDir, serverOpts: { logSink: { write() {} } } });
+  try {
+    // 进程 2：真实启动 render-cli.mjs mcp connect --data-dir <dataDir>
+    const child = spawn(process.execPath, [ENTRY, 'mcp', 'connect', '--data-dir', dataDir], {
+      env: { ...process.env, BEIMING_HOME: dataDir },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    let stderr = '';
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+
+    const responses = new Map();
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += chunk;
+      const lines = buf.split('\n');
+      buf = lines.pop();
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        const waiter = responses.get(msg.id);
+        if (waiter) { responses.delete(msg.id); waiter(msg); }
+      }
+    });
+    const rpc = (id, method, params) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`RPC ${id} (${method}) timeout; stderr=${stderr}`)), 15_000);
+      responses.set(id, (msg) => { clearTimeout(timer); resolve(msg); });
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    });
+
+    try {
+      const init = await rpc(1, 'initialize', {});
+      assert.equal(init.result.serverInfo.name, 'beiming-v4');
+      const opened = await rpc(2, 'tools/call', { name: 'compile', arguments: { op: 'open', id: 'dual', spec: { ...SPEC, shots: [{ ...SHOT, cards: [] }] } } });
+      assert.equal(JSON.parse(opened.result.content[0].text).ok, true);
+      const probed = await rpc(3, 'tools/call', { name: 'probe', arguments: { filmId: 'dual', shotId: 's01', frame: 0 } });
+      const body = JSON.parse(probed.result.content[0].text);
+      // 真实进入 probeRenderer 后因未放 s01.mjs 报 INVALID_ARGUMENT，绝不报 ENV_BACKEND_MISSING
+      assert.notEqual(body.error?.code, 'ENV_BACKEND_MISSING', `误复用了普通 daemon：${JSON.stringify(body)}`);
+      assert.equal(body.error?.code, 'INVALID_ARGUMENT', JSON.stringify(body));
+      assert.match(body.error?.message ?? '', /films\/dual\//);
+    } finally {
+      child.stdin.end();
+      const killTimer = setTimeout(() => { if (child.exitCode === null) child.kill('SIGKILL'); }, 3000);
+      killTimer.unref?.();
+      await new Promise((resolve) => (child.exitCode !== null ? resolve() : child.once('exit', resolve)));
+      clearTimeout(killTimer);
+    }
+    assert.equal(child.exitCode, 0, stderr);
+
+    // 原普通 daemon 仍健在且 daemon.json 未被破坏
+    const state = JSON.parse(await fs.readFile(path.join(dataDir, 'daemon.json'), 'utf8'));
+    assert.equal(state.url, plain.url);
+    assert.equal(state.refCount, 1);
+    assert.equal((await fetch(`${plain.url}/v1/health`)).ok, true);
+  } finally {
+    await plain.disconnect();
+  }
 });
