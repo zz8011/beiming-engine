@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import process from 'node:process';
 import path from 'node:path';
-import { CliError, defineCommand, isMain, runCli, usageError } from '../../tools/lib/cli.mjs';
+import { CliError, defineCommand, isMain, runCli, usageError } from '../../core/foundation/cli.mjs';
 import { checkUsageTargetSafety, createGpuMeter, resolveCanonicalPath, writeUsageFile, writeUsageReceipt } from '../render/lib/usage.mjs';
 import { loadGpu, loadWorkModule, toOffscreenCliError } from './load.mjs';
 import { createHost } from '../../core/backends/webgpu/host.mjs';

@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { CliError, defineCommand, isMain, runCli } from '../../../tools/lib/cli.mjs';
+import { CliError, defineCommand, isMain, runCli } from '../../../core/foundation/cli.mjs';
 import { parseFont } from '../../../core/foundation/font.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));

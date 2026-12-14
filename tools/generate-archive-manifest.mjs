@@ -10,7 +10,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSy
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { CliError, defineCommand, EXIT, isMain, runCli } from './lib/cli.mjs';
+import { CliError, defineCommand, EXIT, isMain, runCli } from '../core/foundation/cli.mjs';
 
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const DEFAULT_MANIFEST_REL = 'docs/archive-manifest.json';

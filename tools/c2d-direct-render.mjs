@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseFrameRange, parseSize } from '../engine/offscreen/args.mjs';
 import { loadCanvas } from '../engine/offscreen/canvas.mjs';
 import { createDirectCanvasFilm, renderCanvasDirect, withStrictFontConstruction } from '../engine/offscreen/c2d-direct.mjs';
-import { CliError, defineCommand, isMain, runCli, usageError } from './lib/cli.mjs';
+import { CliError, defineCommand, isMain, runCli, usageError } from '../core/foundation/cli.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const PRESETS = ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow', 'placebo'];

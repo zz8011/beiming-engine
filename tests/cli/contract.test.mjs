@@ -1,5 +1,5 @@
 // 命令约定的契约测试（docs/CLI.md、附录 C1–C3）：遍历 package.json 的每个脚本与统一入口 beiming 的每个子命令（tools/cli.mjs 转去的入口）——
-//   已接入命令约定库（目标文件用下面 CLI_KITS 里登记的库：tools/lib/cli.mjs 的 runCli，或各包合入前自带、已与它对齐的外壳；
+//   已接入命令约定库（目标文件用下面 CLI_KITS 里登记的库：core/foundation/cli.mjs 的 runCli，或各包合入前自带、已与它对齐的外壳；
 //   Python 用 tools/lib/cli.py 的 run）的：
 //     · 加 --help：退出 0，帮助打到 stdout（含「用法」与「退出码」），不产生任何文件改动；
 //     · 加 --no-such-flag：退出 2；
@@ -33,10 +33,9 @@ export const KNOWN_EXCEPTIONS = Object.freeze({
   'cases:restore': ['P16 案例库', '经 tools/env/py.mjs 启动，契约测试认不出这种包装；tools/casebook.py 本身已接入 cli.py（--help、未知参数退出 2、--json 信封）'],
   'cases:index': ['P16 案例库', '同 cases:restore'],
   'cases:rights': ['P16 案例库', '同 cases:restore'],
-  'beiming capabilities': ['接口（beiming/api）', 'beiming/api/render-cli.mjs 自带参数解析（--help 退出 0、--json），没接 tools/lib/cli.mjs：未知参数退出 2，但提示文字与 --json 信封和本页约定不同'],
+  'beiming capabilities': ['接口（beiming/api）', 'beiming/api/render-cli.mjs 自带参数解析（--help 退出 0、--json），没接 core/foundation/cli.mjs：未知参数退出 2，但提示文字与 --json 信封和本页约定不同'],
   'beiming mcp connect': ['接口（beiming/api）', '同 beiming capabilities；mcp connect 是 stdio 长连接，stdout 只走 JSON-RPC，不套命令信封'],
   'beiming audio sfx': ['声音（商用音效库）', '经 tools/env/py.mjs 启动，契约测试认不出这种包装；tools/sfx_library.py 已用 engine/audio/_cli 的 run（未知参数退出 2、--json 信封），帮助页还没有「用法」「退出码」两段'],
-  'audio:sfx': ['声音（商用音效库）', '同 beiming audio sfx：只读区的技能还在教这条旧写法，脚本暂留（见 docs/CLI.md 第 11 组）'],
   'site:build': ['作品站会话', 'tools/build-showcase.py：会重建 out/site（作品站维护）'],
   'site:deps': ['作品站会话', 'npm ci --prefix site：会重建 site/node_modules，参数由 npm 解释（作品站维护）'],
   'site:qa': ['作品站会话', 'tools/site-qa.mjs：-h / --help 合规，--json 信封未接入（作品站维护）'],
@@ -56,12 +55,12 @@ export function parseScript(cmd) {
 }
 
 /**
- * 实现了 docs/CLI.md 第 1–4 节的 Node 命令约定库 → 它的入口函数。tools/lib/cli.mjs（P02）是正式实现；其余是各包合入前自带的外壳，
- * 错误码（usage.unknown-option 等）、信封（schemaVersion 1）与它对齐，改用 tools/lib/cli.mjs 之后从这里删掉。
+ * 实现了 docs/CLI.md 第 1–4 节的 Node 命令约定库 → 它的入口函数。core/foundation/cli.mjs（P02）是正式实现；其余是各包合入前自带的外壳，
+ * 错误码（usage.unknown-option 等）、信封（schemaVersion 1）与它对齐，改用 core/foundation/cli.mjs 之后从这里删掉。
  * 用到这里的库的脚本一律逐个验证：库的实现走样，所有用它的脚本都会在这里失败。
  */
 export const CLI_KITS = Object.freeze({
-  'tools/lib/cli.mjs': 'runCli',
+  'core/foundation/cli.mjs': 'runCli',
   'beiming/kernel/cli.mjs': 'runCli',         // beiming/ 不许引用 tools/，同一份约定库在这里（beiming plugin 用它）
   'tools/env/lib/cli.mjs': 'runCli',          // P10 环境与远程
   'tools/eval/lib/cli.mjs': 'runCli',         // P17 评测
@@ -133,7 +132,7 @@ function runScript(s, extra) {
 
 test('package.json 的每个脚本与 beiming 的每个子命令：要么已接入命令约定库，要么登记为已知例外（写明属主包）', () => {
   const unclassified = plan.filter(s => !s.compliant && !s.exception).map(s => `${s.name}（${s.cmd}）`);
-  assert.deepEqual(unclassified, [], '新脚本用 tools/lib/cli.mjs（或 cli.py）写；暂时做不到就在 KNOWN_EXCEPTIONS 登记属主与原因');
+  assert.deepEqual(unclassified, [], '新脚本用 core/foundation/cli.mjs（或 cli.py）写；暂时做不到就在 KNOWN_EXCEPTIONS 登记属主与原因');
   for (const name of ['beiming new', 'check:repo']) assert.ok(plan.find(s => s.name === name)?.compliant, `${name} 必须已接入`);
   const stale = Object.keys(KNOWN_EXCEPTIONS).filter(n => !plan.some(s => s.name === n && !s.compliant));
   if (stale.length) console.log(`# 已知例外里这些脚本已改名、删除或接入：${stale.join('、')}（从 KNOWN_EXCEPTIONS 删掉）`);

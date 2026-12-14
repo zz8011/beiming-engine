@@ -7,7 +7,7 @@
 // 退出码：0 没有错误；4 有规范错误；2 用法错误；1 规则自身出错。
 // 框架在 tools/repo-check/core/（加载器、上下文、报告、限期豁免），规则在 tools/repo-check/rules/<域>/；
 // 写规则见 tools/repo-check/core/README.md。
-import { isMain, runCli } from './lib/cli.mjs';
+import { isMain, runCli } from '../core/foundation/cli.mjs';
 import { command } from './repo-check/core/index.mjs';
 
 export { command };

@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { CliError, defineCommand, isMain, runCli, usageError } from '../lib/cli.mjs';
+import { CliError, defineCommand, isMain, runCli, usageError } from '../../core/foundation/cli.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const FILES = ['engine/look/proj-gate.js', 'engine/look/proj-critic.js', 'engine/look/proj-validate.js'];

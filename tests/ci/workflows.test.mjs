@@ -3147,7 +3147,7 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
   assert.equal(renderPrepStep.env?.GH_TOKEN, '${{ github.token }}', 'render 提取前置步骤须经 env 透传 github.token 供历史 tag 拉取 workflow_sha');
   assert.match(renderPrepStep.run, /git fetch --no-tags --depth=1 origin "\$WORKFLOW_SHA"/, 'render 提取前置步骤须按 WORKFLOW_SHA 浅拉取');
   assert.match(renderPrepStep.run, /git show "\$WORKFLOW_SHA:tools\/ci\/clean-microsoft-apt-sources\.mjs"/, 'render 提取前置步骤须从 WORKFLOW_SHA 提取清理脚本');
-  assert.match(renderPrepStep.run, /git show "\$WORKFLOW_SHA:tools\/lib\/cli\.mjs"/, 'render 提取前置步骤须同步提取 tools/lib/cli.mjs 底座');
+  assert.match(renderPrepStep.run, /for f in cli config logger redact-json; do\n\s*git show "\$WORKFLOW_SHA:core\/foundation\/\$f\.mjs"/, 'render 提取前置步骤须同步提取 core/foundation/cli.mjs 底座及其依赖（config、logger、redact-json）');
   assert.match(renderPrepStep.run, /RUNNER_TEMP/, 'render 提取前置步骤须将提取文件落到 $RUNNER_TEMP');
   assert.doesNotMatch(renderPrepStep.run, /\bnode\b|playwright-core|\bsudo\b/, 'render 持有 GH_TOKEN 的前置提取步骤严禁执行工作树脚本或 Playwright');
 
@@ -3804,10 +3804,11 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
       git(seedRepo, ['tag', 'v0.1.0']);
 
       fs.mkdirSync(path.join(seedRepo, 'tools', 'ci'), { recursive: true });
-      fs.mkdirSync(path.join(seedRepo, 'tools', 'lib'), { recursive: true });
+      fs.mkdirSync(path.join(seedRepo, 'core', 'foundation'), { recursive: true });
       fs.copyFileSync(scriptPath, path.join(seedRepo, 'tools', 'ci', 'clean-microsoft-apt-sources.mjs'));
-      fs.copyFileSync(path.join(REPO, 'tools', 'lib', 'cli.mjs'), path.join(seedRepo, 'tools', 'lib', 'cli.mjs'));
-      git(seedRepo, ['add', 'tools/ci/clean-microsoft-apt-sources.mjs', 'tools/lib/cli.mjs']);
+      const foundation = ['cli', 'config', 'logger', 'redact-json'].map(f => `core/foundation/${f}.mjs`);
+      for (const f of foundation) fs.copyFileSync(path.join(REPO, f), path.join(seedRepo, f));
+      git(seedRepo, ['add', 'tools/ci/clean-microsoft-apt-sources.mjs', ...foundation]);
       git(seedRepo, ['commit', '-m', 'workflow revision with cleanup script']);
       const workflowSha = git(seedRepo, ['rev-parse', 'HEAD']);
       git(seedRepo, ['remote', 'add', 'origin', originBare]);
@@ -3874,7 +3875,7 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
           );
         }
         assert.ok(fs.existsSync(path.join(runnerTemp, 'beiming-apt-clean', 'tools', 'ci', 'clean-microsoft-apt-sources.mjs')), '前置提取步骤应落盘清理脚本到 $RUNNER_TEMP');
-        assert.ok(fs.existsSync(path.join(runnerTemp, 'beiming-apt-clean', 'tools', 'lib', 'cli.mjs')), '前置提取步骤应落盘 cli.mjs 底座到 $RUNNER_TEMP');
+        assert.ok(fs.existsSync(path.join(runnerTemp, 'beiming-apt-clean', 'core', 'foundation', 'cli.mjs')), '前置提取步骤应落盘 cli.mjs 底座到 $RUNNER_TEMP');
         assert.equal(fs.existsSync(pwLog), false, '前置提取步骤不得执行 playwright-core');
 
         // 3c) 无 GH_TOKEN（空串）访问公开匿名远端：覆盖 ci.yml else 分支的匿名回退拉取并成功执行清理脚本
@@ -3903,7 +3904,7 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
             assert.equal(header, '', '匿名回退分支不得发送任何 AUTHORIZATION 认证头');
           }
           assert.ok(fs.existsSync(path.join(runnerTempAnon, 'beiming-apt-clean', 'tools', 'ci', 'clean-microsoft-apt-sources.mjs')), '匿名回退应落盘清理脚本到 $RUNNER_TEMP');
-          assert.ok(fs.existsSync(path.join(runnerTempAnon, 'beiming-apt-clean', 'tools', 'lib', 'cli.mjs')), '匿名回退应落盘 cli.mjs 底座到 $RUNNER_TEMP');
+          assert.ok(fs.existsSync(path.join(runnerTempAnon, 'beiming-apt-clean', 'core', 'foundation', 'cli.mjs')), '匿名回退应落盘 cli.mjs 底座到 $RUNNER_TEMP');
           const anonPwLog = path.join(tmp, 'pw-calls-anon.log');
           const anonPwTokenLog = path.join(tmp, 'pw-token-anon.log');
           const anonPwBin = path.join(oldWorktreeAnon, 'node_modules', '.bin', 'playwright-core');

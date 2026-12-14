@@ -1,4 +1,4 @@
-// EXP-PR18-P2-3：beiming/bench/index.mjs 复用共享 isMain（beiming/kernel/cli.mjs，与 tools/lib/cli.mjs 同一份实现）。
+// EXP-PR18-P2-3：beiming/bench/index.mjs 复用共享 isMain（beiming/kernel/cli.mjs，与 core/foundation/cli.mjs 同一份实现）。
 // 手写的 `new URL('file://' + process.argv[1])` 在经符号链接或含 # / % 的路径直接运行时认不出自己，
 // 入口会静默什么都不做（stdout 为空）却仍然退出 0；共享 isMain 按 realpath 比较，三种形态都必须照常输出。
 import assert from 'node:assert/strict';

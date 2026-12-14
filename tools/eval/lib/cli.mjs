@@ -11,12 +11,12 @@
 //   EXIT、EvalError、usageError(msg, hint, code)、envError(code, msg, hint)、contractError(code, msg, hint)
 //   parseArgs(argv, spec) → { opts, positionals, help }
 //   runCli({ command, spec | subcommands, handler }) —— handler(parsed, ctx) 返回 { exitCode?, data?, text?, error? }
-// 用法错误的码与 tools/lib/cli.mjs 同名（docs/CLI.md 第 4 节）：usage.unknown-option（「不认识的选项 --xxx」）、
+// 用法错误的码与 core/foundation/cli.mjs 同名（docs/CLI.md 第 4 节）：usage.unknown-option（「不认识的选项 --xxx」）、
 // usage.missing-value、usage.bad-value、usage.missing-argument、usage.extra-argument；信封带 schemaVersion 1。
 // P02 的命令约定库（tools/lib）合入后，本文件改为对它的薄封装，对外行为不变。
 // 还没对齐的：各命令自己的错误码（run-missing、env-missing 等）仍是扁平写法，C2 要求按退出码加 usage. / env. 前缀，改造时一并换。
 
-import { EXIT as BASE_EXIT, commandEnvelope, isMain, scanArgv, wantsLiteralHelp } from '../../lib/cli.mjs';
+import { EXIT as BASE_EXIT, commandEnvelope, isMain, scanArgv, wantsLiteralHelp } from '../../../core/foundation/cli.mjs';
 
 export { isMain };
 

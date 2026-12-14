@@ -37,8 +37,8 @@
 // 在 GitHub Actions 里（GITHUB_ACTIONS=true）另写失败注解和 $GITHUB_STEP_SUMMARY 汇总表。
 //
 // 本文件同时导出一组命令约定的小工具（参数解析、退出码、--json 信封、带超时与进程树清理的子进程），供 tools/check-all.mjs
-// 与 tests/ci/ 下的脚本复用。P02 的 tools/lib/cli.mjs 合入后，这些工具改为从那里导入，行为保持附录 C1/C2 不变。
-import { CliError as BaseCliError, EXIT as BASE_EXIT, commandEnvelope, isMain, scanArgv } from './lib/cli.mjs';
+// 与 tests/ci/ 下的脚本复用。P02 的 core/foundation/cli.mjs 合入后，这些工具改为从那里导入，行为保持附录 C1/C2 不变。
+import { CliError as BaseCliError, EXIT as BASE_EXIT, commandEnvelope, isMain, scanArgv } from '../core/foundation/cli.mjs';
 
 export { isMain };
 import { candidates as envPythonCandidates, pythonEnv as envPythonEnv } from '../core/foundation/python.mjs';
@@ -68,7 +68,7 @@ export class CliError extends BaseCliError {
 // 严格解析参数。spec = { 名字: { type: 'bool' | 'string' | 'list' | 'multi' | 'int', short?: 'h' } }；
 // list 可重复、可逗号分隔；multi 可重复、不按逗号拆（值本身可能带逗号，例如测试名）。
 // 未知参数、缺值、类型不对一律抛 CliError(2)。positional 为允许的位置参数个数上限（默认 0）。
-// 用法错误的码与 tools/lib/cli.mjs 同名（docs/CLI.md 第 4 节）：usage.unknown-option（「不认识的选项 --xxx」）、
+// 用法错误的码与 core/foundation/cli.mjs 同名（docs/CLI.md 第 4 节）：usage.unknown-option（「不认识的选项 --xxx」）、
 // usage.missing-value、usage.bad-value、usage.extra-argument；各命令自己的用法错误用 usageError(message, hint, code)。
 export function parseArgs(argv, spec, { positional = 0 } = {}) {
   const out = { _: [] };

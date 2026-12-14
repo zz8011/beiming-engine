@@ -5,7 +5,7 @@
 //   node tools/audio/music.mjs guide films/<名> [--out <guide.wav>] [--key D] [--scale major] [--bpm 96]
 //   node tools/audio/music.mjs build films/<名> [--provider acestep|suno|guide] [--model v6] [--negative-style <词>] [--ssh <ssh-alias>] [--offline] [--json]
 //   node tools/audio/music.mjs probe [--provider acestep|suno] [--endpoint https://example.invalid | --ssh <ssh-alias>]
-import { isMain, runCli } from '../lib/cli.mjs';
+import { isMain, runCli } from '../../core/foundation/cli.mjs';
 import { pythonCommand } from './lib/front.mjs';
 
 const strOpt = (arg, describe, extra) => (extra ? { type: 'string', arg, describe, ...extra } : { type: 'string', arg, describe });

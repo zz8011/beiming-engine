@@ -2,7 +2,7 @@
 
 > 一条 Node 命令依据作品描述 `film.json` 出片：四条路线、三个平台同一套参数、同一套退出码与运行记录。新作品一律用它出片；
 > 《北冥》10 秒样片的 `npm run beiming:build`（`sh build.sh` 是它的兼容壳）也只是它的一层包装。
-> 入口：`beiming film <子命令>`，等价 `node tools/film/cli.mjs <子命令>`。参数、`--help`、`--json` 与退出码遵守 [docs/CLI.md](../../docs/CLI.md)（实现是 `tools/lib/cli.mjs`）。
+> 入口：`beiming film <子命令>`，等价 `node tools/film/cli.mjs <子命令>`。参数、`--help`、`--json` 与退出码遵守 [docs/CLI.md](../../docs/CLI.md)（实现是 `core/foundation/cli.mjs`）。
 
 ## 1. 做一部片的顺序
 
@@ -204,7 +204,7 @@ films/<名>/out/
 
 | 包 | 用法 |
 |---|---|
-| 命令约定库 `tools/lib/cli.mjs`、`cli.py` | 全部子命令的参数、帮助、信封、退出码；`lib/exit.mjs` 的 FilmError 继承 CliError；`contact_sheet.py`、`make_html.py` 用 `cli.py` 的严格解析器 |
+| 命令约定库 `core/foundation/cli.mjs`、`cli.py` | 全部子命令的参数、帮助、信封、退出码；`lib/exit.mjs` 的 FilmError 继承 CliError；`contact_sheet.py`、`make_html.py` 用 `cli.py` 的严格解析器 |
 | 环境 `tools/env/` | `preflight.mjs` 开工前预检；`core/foundation/python.mjs` 找 Python；`core/foundation/config.mjs` 的 `ffmpegBins`；`lib/sh.mjs` 找 sh |
 | 机器 QA `tools/qa/cli.mjs` | `report` 子命令（§4）；`film qa` 补跑 |
 | 合规 `core/foundation/aigc.mjs` | `ffmpegMetadataArgs` 写隐式标识 |

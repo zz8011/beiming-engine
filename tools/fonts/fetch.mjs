@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { CliError, defineCommand, isMain, runCli } from '../lib/cli.mjs';
+import { CliError, defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 import { loadLock, cacheDir, cacheLabel, cacheStatus, fontById } from './lock.mjs';
 
 const PROXY_HINT = '要走代理时设 HTTPS_PROXY 并加 NODE_USE_ENV_PROXY=1（Node 内置 fetch 只在这时读代理变量）；内网可把清单里的文件拷进缓存目录后跑 --check';
@@ -23,7 +23,7 @@ async function download(url, part, timeoutMs, onCleanup) {
     return { sha256: h.digest('hex'), bytes: n };
   } catch (e) {
     const cause = e?.cause?.code || e?.cause?.message;
-    throw new Error(`${e?.name === 'AbortError' ? (ac.signal.reason?.message || '超时') : e.message}${cause ? `（${cause}）` : ''}`);
+    throw new Error(`${e?.name === 'AbortError' ? (ac.signal.reason?.message || '超时') : e.message}${cause ? `（${cause}）` : ''}`, { cause: e });
   } finally { clearTimeout(timer); undo(); }
 }
 

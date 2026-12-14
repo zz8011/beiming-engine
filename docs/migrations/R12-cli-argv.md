@@ -1,8 +1,8 @@
 # R12 · 合规与环境工具的参数解析兼容矩阵
 
-以提交 `490e76db` 的实际命令与调用者为基线。合规、环境命令继续用 Node 的严格 `parseArgs` 读取选项，共用解析错误的归类和中文消息，以及查找原样帮助标志的逻辑。两个外壳各自生成提示、错误对象、输出和退出码。共用函数位于现有的 [`tools/lib/cli.mjs`](../../tools/lib/cli.mjs)，该路径已纳入页面视频的依赖指纹。
+以提交 `490e76db` 的实际命令与调用者为基线。合规、环境命令继续用 Node 的严格 `parseArgs` 读取选项，共用解析错误的归类和中文消息，以及查找原样帮助标志的逻辑。两个外壳各自生成提示、错误对象、输出和退出码。共用函数位于现有的 [`core/foundation/cli.mjs`](../../core/foundation/cli.mjs)，该路径已纳入页面视频的依赖指纹。
 
-| 输入 | 合规外壳 | 环境外壳 | 通用 `tools/lib/cli.mjs` |
+| 输入 | 合规外壳 | 环境外壳 | 通用 `core/foundation/cli.mjs` |
 | --- | --- | --- | --- |
 | 短选项 | 声明 `-h` 为 `--help` 的别名。Node 允许 `-hh`，但这不会触发帮助预检 | 没有声明短选项，原样 `-h` 由帮助预检处理 | 根据声明识别布尔型短选项，预检也有 `--version` |
 | 省略选项 | 各调用者自己提供默认值，Node 的 `values` 省略未出现的键 | 同左。远端 `compare` 按实际出现的键检查允许选项 | 布尔选项默认 `false`、列表默认 `[]`，其余填声明的默认值或 `null` |
@@ -27,9 +27,9 @@ macOS arm64 上，Node 24.13.1 与 25.6.0 分别在基线实现及改动后运�
 1. **`film.json` 原始读取器计数 = 1（[`core/foundation/film-json.mjs`](../../core/foundation/film-json.mjs)）**
    - 新增容错读取辅助 `tryParseFilmDocument`、`tryReadFilmDocument`、`tryReadFilmDocumentAsync`（保留 BOM 剥离开关与 `null` JSON 区分能力，不改变各入口既有报错码与退出码）。
    - 收口其余 16 处散读点：`engine/native/bridge/export.mjs`、`engine/pathtrace/bundle.mjs`、`engine/assets/manifest.js`、`engine/production/cli.js`、`engine/render/lib/preview.mjs`、`tools/compliance/lib/scan.mjs`、`tools/dstack-render.mjs`、`tools/eval/lib/{materials,observe,rundir}.mjs`、`tools/film/lib/pathtrace-steps.mjs`（含 `film.effective.json`）、`tools/lookdev/sweep.mjs`、`tools/nightly/rebuild.mjs`、`tools/offscreen/farm.mjs`、`tools/standalone/build.mjs`、`tools/repo-check/rules/qa/index.mjs`。
-2. **工具侧 CLI 底座计数 = 1（[`tools/lib/cli.mjs`](../../tools/lib/cli.mjs)）**
-   - 在 `tools/lib/cli.mjs` 内集中封装 `parseNodeArgs`（唯一 `node:util` `parseArgs` 入口）、`hasFlagBeforeDelimiter` 与跨平台（含 Windows 大小写不敏感与目录联接）`isMain`。
-   - `tools/compliance/lib/cli.mjs`、`tools/env/lib/cli.mjs`、`tools/rtx/capture-bench.mjs` 全部改为经 `tools/lib/cli.mjs` 调用 `parseNodeArgs`、`commandEnvelope`、`EXIT` 与 `isMain`；`tools/site-qa.mjs`、`tools/nightly/rebuild.mjs`、`tools/repo-check/rules/qa/index.mjs` 改为经 `scanArgv`、`wantsLiteralHelp`、`commandEnvelope`、`isMain` 解析与输出；`tools/run-tests.mjs`、`tools/qa/cli.mjs`、`tools/eval/{lib/cli,gates,run,score}.mjs` 同步去除重复的 `isMain` 与前置标志扫描逻辑。
+2. **工具侧 CLI 底座计数 = 1（[`core/foundation/cli.mjs`](../../core/foundation/cli.mjs)）**
+   - 在 `core/foundation/cli.mjs` 内集中封装 `parseNodeArgs`（唯一 `node:util` `parseArgs` 入口）、`hasFlagBeforeDelimiter` 与跨平台（含 Windows 大小写不敏感与目录联接）`isMain`。
+   - `tools/compliance/lib/cli.mjs`、`tools/env/lib/cli.mjs`、`tools/rtx/capture-bench.mjs` 全部改为经 `core/foundation/cli.mjs` 调用 `parseNodeArgs`、`commandEnvelope`、`EXIT` 与 `isMain`；`tools/site-qa.mjs`、`tools/nightly/rebuild.mjs`、`tools/repo-check/rules/qa/index.mjs` 改为经 `scanArgv`、`wantsLiteralHelp`、`commandEnvelope`、`isMain` 解析与输出；`tools/run-tests.mjs`、`tools/qa/cli.mjs`、`tools/eval/{lib/cli,gates,run,score}.mjs` 同步去除重复的 `isMain` 与前置标志扫描逻辑。
    - 既有命令的 CLI 标志、退出码与人读 stdout/stderr 语义维持兼容；各独立入口的 JSON 输出明细如下：
      - `tools/repo-check/rules/qa/index.mjs --json`：经 `commandEnvelope` 保留全部原有字段（`ok`、`exitCode`、`command`、`error`、`outputs`、`runJson`、字符串数组 `warnings`、`result`），补充 `schemaVersion: 1`。
      - `tools/nightly/rebuild.mjs --json`：参数解析期错误经 `commandEnvelope` 输出 `schemaVersion: 1`、`outputs`、`runJson`、`warnings` 并保留原有 `format`、`ok`、`pass`、`exitCode`、`command`、`error`；运行期错误（含超上限帧数）仍沿用 `failReport` 结构且在退出码 2 时不覆写已有 `report.json`。

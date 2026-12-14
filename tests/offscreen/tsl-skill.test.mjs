@@ -53,10 +53,10 @@ test('parseModule 能识别 import * as X 与默认加命名空间导入', (t) =
 test('tsl-skill-index --check 在索引文件缺失时退出 4 并返回 contract.stale', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tsl-missing-index-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  fs.mkdirSync(path.join(dir, 'tools/lib'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'tools'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'engine/offscreen/tsl'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'tools/tsl-skill-index.mjs'), path.join(dir, 'tools/tsl-skill-index.mjs'));
-  fs.copyFileSync(path.join(ROOT, 'tools/lib/cli.mjs'), path.join(dir, 'tools/lib/cli.mjs'));
+  fs.cpSync(path.join(ROOT, 'core/foundation'), path.join(dir, 'core/foundation'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'engine/offscreen/tsl/sample.js'), '// 北冥引擎 · 离屏出片 · 样例\nexport const x = 1;\n', 'utf8');
 
   const r = spawnSync(process.execPath, [path.join(dir, 'tools/tsl-skill-index.mjs'), '--check', '--json'], { encoding: 'utf8' });

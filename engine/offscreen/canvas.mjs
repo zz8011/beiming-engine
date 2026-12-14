@@ -9,7 +9,7 @@
 // 字形光栅化（Skia 对 Chrome）两边不保证逐像素相同，文字框（measureText）与读字、安全区检查不受影响；实测差距见 docs/offscreen/README.md。
 import { readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { CliError } from '../../tools/lib/cli.mjs';
+import { CliError } from '../../core/foundation/cli.mjs';
 import { parseFontsManifest, fontsOf, GlyphError } from '../style/fonts.js';
 
 let mod = null;

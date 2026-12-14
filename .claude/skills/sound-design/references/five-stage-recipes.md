@@ -40,7 +40,7 @@ spot = spotting.spot_from_kinematics(kin, prominence=0.16, min_gap_s=0.12, min_v
 # spot -> {'fps', 'dur', 'cuts', 'shots', 'holds', 'motion_peaks', 'actors': {actor_id: {'spans', 'pan_points', 'screen_ratio', 'impulses', 'segments', ...}}}
 ```
 
-### 0.2 通用算法电影作曲内核与零跑调 Suno `v6` / ACE-Step 1.5 Cover 配乐管线（`npm run audio:music` · `engine.audio.composer` · `engine.audio.music_gen`）
+### 0.2 通用算法电影作曲内核与零跑调 Suno `v6` / ACE-Step 1.5 Cover 配乐管线（`beiming audio music` · `engine.audio.composer` · `engine.audio.music_gen`）
 
 - **内置常量表（`composer` & `music_gen`）**：
   - `composer.COMPOSER_STYLES = ('cinematic_orchestral', 'chinese_chamber', 'anime_nostalgic', 'hitech_minimal', 'ink_poetic', 'playful_folk')`（`music_gen.COMPOSER_STYLES` 同名导出）
@@ -62,23 +62,23 @@ spot = spotting.spot_from_kinematics(kin, prominence=0.16, min_gap_s=0.12, min_v
 
 ```sh
 # 1a. 探测本地 Suno MCP（调用 initialize + account-usage，返回 allowed_models / credits_remaining / plan）
-npm run audio:music -- probe --provider suno --json
+beiming audio music probe --provider suno --json
 
 # 1b. 探测 ACE-Step 1.5 远端服务（按 --endpoint -> BEIMING_ACESTEP_URL -> --ssh 临时端口转发解析，退出零残留清理）
-npm run audio:music -- probe --provider acestep --ssh <ssh-alias> --json
+beiming audio music probe --provider acestep --ssh <ssh-alias> --json
 
 # 2. 输出确定性 100% 440Hz 立体声算法作曲导引轨 + 标准 SMF Type-1 多轨 MIDI（DP 四声部平滑连接、单主题动机变形、-28dBFS 泛音呼吸 + 弱起引子）
-npm run audio:music -- guide films/<名字> --style chinese_chamber --key D --scale pentatonic --bpm 96 \
+beiming audio music guide films/<名字> --style chinese_chamber --key D --scale pentatonic --bpm 96 \
   --out films/<名字>/out/guide.wav --midi-out films/<名字>/out/guide.mid
 
 # 3a. 一键由导引轨生成 Suno v6 Cover 纯器乐配乐（--pad-tail 4.0 延续终章主和弦余韵防提前淡出，返回后自动经 align_cover_pitch_locked 做 0.0 cents 零跑调对齐并精裁回 N(dur) @ 48 kHz PCM_24）
-npm run audio:music -- build films/<名字> --provider suno --model v6 --style chinese_chamber --pad-tail 4.0 \
+beiming audio music build films/<名字> --provider suno --model v6 --style chinese_chamber --pad-tail 4.0 \
   --prompt "Chinese traditional chamber ensemble, virtuoso solo guzheng and bamboo flute dizi, studio acoustic recording" \
   --negative-style "vocals, singing, choir, synthesizer, edm, distortion" \
   --cover-strength 0.68 --seed 2026 --out films/<名字>/music_cover.wav --json
 
 # 3b. 一键由导引轨生成 ACE-Step 1.5 Cover 配乐（自动 0.0 cents 锁相拍点对齐、48 kHz PCM_24 精确对齐片长、SHA-256 缓存、输出 D11 aigc 描述符）
-npm run audio:music -- build films/<名字> --provider acestep --style cinematic_orchestral --pad-tail 4.0 --ssh <ssh-alias> \
+beiming audio music build films/<名字> --provider acestep --style cinematic_orchestral --pad-tail 4.0 --ssh <ssh-alias> \
   --prompt "Cinematic Chinese orchestral score, warm cello intro, soaring dizi finale, 96 BPM" \
   --cover-strength 0.45 --seed 2026 --out films/<名字>/music_cover.wav --json
 ```
@@ -107,10 +107,10 @@ npm run audio:music -- build films/<名字> --provider acestep --style cinematic
 
 ```sh
 # BYO 多根目录配置、增量 FTS5 扫盘与检索（零私有静态索引入仓；含 `|` 的 `--root` 须整体加引号防被 Bash/PowerShell 拆作管道）
-npm run audio:sfx -- init-config --root "local=/path/to/your-sfx|byo-commercial"
-npm run audio:sfx -- scan --json
-npm run audio:sfx -- status --json
-npm run audio:sfx -- search "金属 机关" --norm-cat mechanical --dur-max 3 --json
+beiming audio sfx init-config --root "local=/path/to/your-sfx|byo-commercial"
+beiming audio sfx scan --json
+beiming audio sfx status --json
+beiming audio sfx search "金属 机关" --norm-cat mechanical --dur-max 3 --json
 ```
 
 ```python
@@ -523,22 +523,20 @@ qa_report = qa.build_report(checks, film=film_spec, wav=mix_path, fail_on_warn=T
 assert qa_report["ok"], qa_report["summary"]
 ```
 
-### 交付前必跑校验与本地实时带声调片命令
+### 交付前必跑校验命令
 
 ```sh
 # 机器混音门禁（响度、真峰值、单声道相关、逐 100ms 窗左右平衡 audio.balance、切点跳变、频段分布、对白清晰度 audio.dialogue、分轨掩蔽 audio.masking）
-npm run audio:qa -- --film films/<名字>
+beiming audio qa --film films/<名字>
 
 # 声画拍点对齐核对（P-Center 锚点与整数结果帧偏差）
 npm run audio:cuecheck -- films/<名字>
 
 # 统一出片默认按 (mix -> cuecheck) || video/pathtrace 并行调度并启用 mix@3 缓存键隔离；故障排查时切回串行：
-BEIMING_PIPELINE_SERIAL=1 npm run film -- build films/<名字>
+BEIMING_PIPELINE_SERIAL=1 beiming film build films/<名字>
 
-# 本地 WebAudio 相位锁定带声分轨调片工作台（只监听 127.0.0.1；--no-preview 可关闭注入）：
-# 浏览器打开 http://127.0.0.1:8080/films/<名字>/?preview=1（根样片为 http://127.0.0.1:8080/?preview=1）
-# 支持 Space 播放/暂停、←/→ 逐帧步进、[/] 跳镜头切点、L 循环、amb/fx/foley/music/vo/ui 分轨实时 Mute/Solo 与「↻ 重混声音」免刷新热重载
-node engine/render/serve.mjs [--port 8080] [--root <目录>] [--no-preview] [--json]   # 即 npm run serve
+# 看画面与声画对位：独立的预览服务命令（serve.mjs）和 ?preview=1 调片工作台已退役，
+# 改用八动词的工作台（beiming mcp connect 起的本机服务自带，见 beiming/api/RENDER.md）
 ```
 
 ---

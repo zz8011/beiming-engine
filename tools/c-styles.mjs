@@ -4,7 +4,7 @@
 //   node tools/c-styles.mjs --check         只核对：两个文件是否与快照、案例目录一致；数据本身有矛盾也报（不写文件）
 //   node tools/c-styles.mjs find <关键词…> [--tech canvas2d|webgl|svg|dom] [--contract render|seek] [--made] [--top 5]
 //                                           按题材 / 名称 / 画面描述打分排序，给出候选（关键词中英文都行，多个词取并集打分）
-//   通用：命令约定见 docs/CLI.md（tools/lib/cli.mjs）——--json 时 stdout 只有一个信封对象，结果在 data 里；--help 打印用法、不碰任何文件；
+//   通用：命令约定见 docs/CLI.md（core/foundation/cli.mjs）——--json 时 stdout 只有一个信封对象，结果在 data 里；--help 打印用法、不碰任何文件；
 //         不认识的选项退出 2 并提示最像的写法
 // 退出码（附录 C1）：0 成功；2 用法错误；3 缺数据源（快照或目录不在）；4 核对不通过（文件过期或数据矛盾）。
 //
@@ -22,7 +22,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CliError, defineCommand, isMain, runCli, sha256 } from './lib/cli.mjs';
+import { CliError, defineCommand, isMain, runCli, sha256 } from '../core/foundation/cli.mjs';
 import {
   readVendorLock, resolveVendorPackage, resolveSafeFileInRoot, readVerifiedVendorFile, VENDOR_ENV,
 } from './lib/vendor.mjs';
@@ -409,7 +409,7 @@ export function find(styles, words, { tech = null, contract = null, made = false
   return rows.slice(0, top);
 }
 
-// ———————————————————————————— 命令行（docs/CLI.md，tools/lib/cli.mjs） ————————————————————————————
+// ———————————————————————————— 命令行（docs/CLI.md，core/foundation/cli.mjs） ————————————————————————————
 const FIND_ONLY = ['tech', 'contract', 'made', 'top'];
 
 export const command = defineCommand({

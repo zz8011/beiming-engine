@@ -1,5 +1,5 @@
 // 北冥引擎 · engine/production/film.js 的命令行（film.js 被直接运行时加载；库调用方不需要它）。
-// 命令约定用治理骨架的 tools/lib/cli.mjs（docs/CLI.md，附录 C1–C2）：
+// 命令约定用治理骨架的 core/foundation/cli.mjs（docs/CLI.md，附录 C1–C2）：
 //   - 每个子命令严格解析：未知选项、缺参数、非法数值、多余的位置参数一律退出 2，并给「是不是想写 --xxx」；
 //   - -h / --help 打印到 stdout、退出 0、不读写任何作品文件；
 //   - --json 时 stdout 只有一个信封 { schemaVersion, ok, exitCode, command, error, outputs, runJson, warnings, data }，
@@ -9,7 +9,7 @@
 // 面向用户的统一入口是 tools/film（beiming film …，出片编排包）；这里是库自己的入口，给检查、调试与编排调用。
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { CliError, defineCommand, runCli, suggest } from '../../tools/lib/cli.mjs';
+import { CliError, defineCommand, runCli, suggest } from '../../core/foundation/cli.mjs';
 import { tryReadFilmDocument } from '../../core/foundation/film-json.mjs';
 import {
   FilmError, assertValidFilm, filmSummary, loadFilm, loadProfiles, migrateV2, qaExpectations, retime, upgradeFilm, validateFilm, writeFilmJson,

@@ -7,7 +7,7 @@ import { readFilmDocument } from '../../core/foundation/film-json.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { CliError, defineCommand, isMain, runCli, sha256 } from '../lib/cli.mjs';
+import { CliError, defineCommand, isMain, runCli, sha256 } from '../../core/foundation/cli.mjs';
 import { ROOT, rel, loadLock, cacheDir, cacheLabel, fontById, findFontPython, licenseText, sha256File } from './lock.mjs';
 import { fontInfo } from './sfnt.mjs';
 import { codepointsOf, unicodeRange } from '../../engine/style/fonts.js';

@@ -857,7 +857,7 @@ jobs:
           [ -n "${WORKFLOW_SHA:-}" ]
           apt_clean_dir="${RUNNER_TEMP:?}/beiming-apt-clean"
           rm -rf "$apt_clean_dir"
-          mkdir -p "$apt_clean_dir/tools/ci" "$apt_clean_dir/tools/lib"
+          mkdir -p "$apt_clean_dir/tools/ci" "$apt_clean_dir/core/foundation"
           if ! git cat-file -e "${WORKFLOW_SHA}^{commit}" 2>/dev/null; then
             if [ -n "${GH_TOKEN:-}" ]; then
               auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
@@ -870,7 +870,9 @@ jobs:
             fi
           fi
           git show "$WORKFLOW_SHA:tools/ci/clean-microsoft-apt-sources.mjs" > "$apt_clean_dir/tools/ci/clean-microsoft-apt-sources.mjs"
-          git show "$WORKFLOW_SHA:tools/lib/cli.mjs" > "$apt_clean_dir/tools/lib/cli.mjs"
+          for f in cli config logger redact-json; do
+            git show "$WORKFLOW_SHA:core/foundation/$f.mjs" > "$apt_clean_dir/core/foundation/$f.mjs"
+          done
       - name: 验证 checkout 的镜像对象与耗时
         if: steps.git_mirror.outputs.objects != ''
         shell: bash

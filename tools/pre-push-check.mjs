@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { classifyCiPaths, routeChanges } from '../tests/ci/ci-filter.mjs';
 import { which } from './env/lib/proc.mjs';
 import { candidates as pyCandidates } from '../core/foundation/python.mjs';
-import { CliError, defineCommand, isMain, runCli } from './lib/cli.mjs';
+import { CliError, defineCommand, isMain, runCli } from '../core/foundation/cli.mjs';
 import { runRules as runEnvRules } from './repo-check/rules/env/index.mjs';
 
 export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

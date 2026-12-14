@@ -4,7 +4,7 @@
 
 ## 启用与停用
 
-`npm run setup` 会在**本仓库**执行 `git config core.hooksPath .githooks`（`npm run setup -- --no-hooks` 跳过）；不改全局或系统级 git 配置。也可以自己启用：
+`beiming setup` 会在**本仓库**执行 `git config core.hooksPath .githooks`（`beiming setup --no-hooks` 跳过）；不改全局或系统级 git 配置。也可以自己启用：
 
 ```sh
 git config core.hooksPath .githooks          # 启用（macOS、Linux、Windows PowerShell 写法相同）

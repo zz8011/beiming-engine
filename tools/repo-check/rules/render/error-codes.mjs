@@ -1,8 +1,8 @@
 // render.error-codes：渲染器代码里抛出的每个错误码都写进 engine/render/README.md「错误码」表，表里的退出码与前缀一致，
-// 表里的码在代码（渲染器或命令约定库 tools/lib/cli.mjs）里确实存在。编排器按错误码细分失败（docs/CLI.md 第 4 节），
+// 表里的码在代码（渲染器或命令约定库 core/foundation/cli.mjs）里确实存在。编排器按错误码细分失败（docs/CLI.md 第 4 节），
 // 表与代码一不一致，agent 就会照着过时的码去分支（计划书 P04·R1、M06）。
 import { README, CODE_RE, ownFiles, codesIn } from './_shared.mjs';
-import { exitCodeFor } from '../../../lib/cli.mjs';
+import { exitCodeFor } from '../../../../core/foundation/cli.mjs';
 
 const SECTION = /^##\s+\d*\.?\s*错误码/;
 
@@ -30,7 +30,7 @@ export default {
     const doc = documentedCodes(ctx.read(README));
     if (!doc.size) return [{ level: 'error', file: README, message: 'README 里没有「错误码」一节的表格', hint: '加一节「## 9. 错误码」，表头 | 错误码 | 退出码 | 什么时候 | 下一步 |' }];
     const used = codesIn(ctx, ownFiles(ctx));
-    const lib = ctx.exists('tools/lib/cli.mjs') ? codesIn(ctx, ['tools/lib/cli.mjs']) : new Map();
+    const lib = ctx.exists('core/foundation/cli.mjs') ? codesIn(ctx, ['core/foundation/cli.mjs']) : new Map();
     const out = [];
     for (const [code, where] of used) {
       if (doc.has(code)) continue;
@@ -38,7 +38,7 @@ export default {
     }
     for (const [code, { line, exit }] of doc) {
       const want = String(exitCodeFor(code));
-      const exits = exit.split(/[\/、,，\s]+/).filter(Boolean);
+      const exits = exit.split(/[/、,，\s]+/).filter(Boolean);
       const okExit = code.startsWith('signal.') ? exits.includes(String(exitCodeFor(code))) || /130/.test(exit) : exits.includes(want);
       if (!okExit) out.push({ level: 'error', file: README, line, message: `错误码 ${code} 的退出码写成 ${exit}，按前缀应是 ${want}`, hint: '退出码由错误码前缀决定（docs/CLI.md 第 4 节）：改表，或改错误码的前缀', excerpt: code });
       if (!used.has(code) && !lib.has(code) && !code.startsWith('signal.')) {

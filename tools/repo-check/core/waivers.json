@@ -4,66 +4,10 @@
   "waivers": [
     {
       "rule": "core.links",
-      "file": ".claude/hooks/README.md",
-      "match": "docs/decisions/",
-      "owner": "护栏维护者",
-      "reason": "gov/4-docs 合并决定记录到 docs/DECISIONS.md；.claude/ 属只读禁区不得在本分支改写，后续由有权限维护者同步链接后删除本豁免"
-    },
-    {
-      "rule": "core.links",
-      "file": "THIRD-PARTY.md",
-      "match": "docs/decisions/",
-      "owner": "合规维护者",
-      "reason": "gov/4-docs 合并决定记录到 docs/DECISIONS.md；THIRD-PARTY.md 属只读禁区不得在本分支改写，后续同步链接后删除本豁免"
-    },
-    {
-      "rule": "core.links",
       "file": "CHANGELOG.md",
       "match": "beiming/api/DETAILS.md",
       "owner": "发版维护者",
       "reason": "gov/batch2 删除旧 HTTP 接口时删掉了 beiming/api/DETAILS.md；CHANGELOG.md 已发布条目只读不改写，发版整理更新日志时去掉这两处链接后删除本豁免"
-    },
-    {
-      "rule": "agent.skills",
-      "file": ".claude/skills/beiming-film/SKILL.md",
-      "match": "docs/decisions",
-      "owner": "护栏维护者",
-      "reason": "gov/4-docs 合并决定记录到 docs/DECISIONS.md；.claude/ 属只读禁区不得在本分支改写，后续由有权限维护者同步引用后删除本豁免"
-    },
-    {
-      "rule": "core.decisions",
-      "file": ".claude/hooks/README.md",
-      "match": "docs/decisions/",
-      "owner": "护栏维护者",
-      "reason": "gov/4-docs 合并决定记录到 docs/DECISIONS.md；.claude/ 属只读禁区不得在本分支改写，后续由有权限维护者同步链接后删除本豁免"
-    },
-    {
-      "rule": "core.decisions",
-      "file": ".claude/skills/beiming-film/SKILL.md",
-      "match": "docs/decisions/",
-      "owner": "护栏维护者",
-      "reason": "gov/4-docs 合并决定记录到 docs/DECISIONS.md；.claude/ 属只读禁区不得在本分支改写，后续由有权限维护者同步引用后删除本豁免"
-    },
-    {
-      "rule": "core.decisions",
-      "file": "THIRD-PARTY.md",
-      "match": "docs/decisions/",
-      "owner": "合规维护者",
-      "reason": "gov/4-docs 合并决定记录到 docs/DECISIONS.md；THIRD-PARTY.md 属只读禁区不得在本分支改写，后续同步链接后删除本豁免"
-    },
-    {
-      "rule": "agent.readonly-commands",
-      "file": ".claude/skills/sound-design/SKILL.md",
-      "match": "npm run serve",
-      "owner": "护栏维护者",
-      "reason": "存量欠账：serve 脚本在这条检查加上之前就已退役（预览壳 engine/render/serve.mjs 已删），技能里这一句没跟着改；.claude/ 属只读禁区，由有权限的维护者删掉这一句后删除本豁免"
-    },
-    {
-      "rule": "agent.readonly-commands",
-      "file": ".claude/skills/sound-design/references/five-stage-recipes.md",
-      "match": "npm run serve",
-      "owner": "护栏维护者",
-      "reason": "存量欠账：serve 脚本在这条检查加上之前就已退役（预览壳 engine/render/serve.mjs 已删），技能里这一句没跟着改；.claude/ 属只读禁区，由有权限的维护者删掉这一句后删除本豁免"
     }
   ]
 }

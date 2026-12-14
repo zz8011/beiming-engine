@@ -14,7 +14,7 @@
 | `beiming/` | `core/`、`packages/` | 允许（兼容与薄包装，组件间不得成环） |
 | `beiming/` | 旧目录 | 禁止 |
 | 旧目录（`engine/`、`tools/`、`routes/`、`films/`、`site/`、`cases/`） | `core/`、`packages/`、`beiming/` | 默认禁止；仅放行下面两类白名单 |
-| `engine/` | `tools/` | 只允许引用 `tools/lib/cli.mjs`，边数只减不增（当前读数见 `tools/check-file-cycles.mjs` 输出） |
+| `engine/` | `tools/` | 禁止（上限 0；命令约定库已搬到 `core/foundation/cli.mjs`，由 `tools/check-file-cycles.mjs` 守着） |
 
 - **D23 放行的三个 `core/` 叶子目录**（见 [DECISIONS.md#D23](../DECISIONS.md#D23)）：旧目录允许直接引用 `core/foundation`、`core/verify`、`core/backends/webgpu`，避免重复维护基础工具、验收和 WebGPU 后端。
 - **唯一旧静态边界豁免**：`tools/nightly/rebuild.mjs` 允许静态引用 `beiming/` 下指定核验与归档模块（具体名单见 `guard.mjs` 的 `ALLOWED_LEGACY_STATIC_BOUNDARY`）。
@@ -35,6 +35,6 @@
 
 ## 已知的缺口
 
-- `beiming/kernel/guard.mjs` 仍保留历史债务名单：`LEGACY_FILE_LINE_LIMITS`（含 `guard.mjs` 自身）、`DYNAMIC_IMPORT_LEGACY_ALLOWLIST` 及 `tools/nightly/rebuild.mjs` 静态豁免；`tools/check-file-cycles.mjs` 仍保留 `engine -> tools/lib/cli.mjs` 存量边与 `engine/` 动态加载存量名单（具体数量见两脚本源码与输出）。
+- `beiming/kernel/guard.mjs` 仍保留历史债务名单：`LEGACY_FILE_LINE_LIMITS`（含 `guard.mjs` 自身）、`DYNAMIC_IMPORT_LEGACY_ALLOWLIST` 及 `tools/nightly/rebuild.mjs` 静态豁免；`tools/check-file-cycles.mjs` 的 `engine -> tools` 存量边已清零，仍保留 `engine/` 动态加载存量名单（具体数量见两脚本源码与输出）。
 - `guard.mjs` 命令行解析了 `--standalone` 参数并传给 `checkArchitecture()`，但函数体内未读取该参数，实际不生效。
 - `src/`、`lab/`、`examples/` 不在 `guard.mjs` 的 `legacyRoots` 列表中，其对 `core/` 或 `beiming/` 的反向引用不被 `guard.mjs` 拦截（仅由 `tools/check-file-cycles.mjs` 查循环依赖）。

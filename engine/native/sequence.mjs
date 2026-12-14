@@ -30,7 +30,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EXIT, bind, exitWith, fail, log, onCleanup, offCleanup, runQuick } from './cli.mjs';
-import { defineCommand, isMain, runCli } from '../../tools/lib/cli.mjs';
+import { defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 import { ffmpegBins } from '../../core/foundation/config.mjs';
 
 const MAX = 8192;

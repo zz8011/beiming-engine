@@ -6,7 +6,7 @@
 //   node tools/audio/foundry.mjs gen --jobs <请求.json> --dry-run
 //   node tools/audio/foundry.mjs serve [--idle-timeout 300]     （stdin 每行一个 JSON 请求，stdout 每行一个 JSON 回应）
 //   node tools/audio/foundry.mjs probe [--ssh <ssh-alias>]
-import { isMain, runCli } from '../lib/cli.mjs';
+import { isMain, runCli } from '../../core/foundation/cli.mjs';
 import { pythonCommand } from './lib/front.mjs';
 
 const str = (arg, describe) => ({ type: 'string', arg, describe });

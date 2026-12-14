@@ -1,5 +1,5 @@
-// 北冥引擎 · 渲染命令的外壳（still / video / shots / mux 共用）：在仓库命令约定库 tools/lib/cli.mjs（docs/CLI.md）之上，
-// 补渲染器需要的三件事——收尾、日志与参数校验。命令的声明、严格解析、--help、--json 信封与退出码都交给 tools/lib/cli.mjs。
+// 北冥引擎 · 渲染命令的外壳（still / video / shots / mux 共用）：在仓库命令约定库 core/foundation/cli.mjs（docs/CLI.md）之上，
+// 补渲染器需要的三件事——收尾、日志与参数校验。命令的声明、严格解析、--help、--json 信封与退出码都交给 core/foundation/cli.mjs。
 //
 //   renderCommand(spec, main)   → defineCommand(...)：spec 与 defineCommand 相同（name、summary、usage、positionals、options、examples）；
 //                                 main(c) 收到 c = { opts, args, ctx, log, life, signal, setRunJson }，返回 { outputs?, data? }；
@@ -13,9 +13,9 @@
 //   renderLog(ctx, { progress })   stderr 日志：info（--quiet 时不打）、warn（同时收进信封与 run.json 的 warnings）、error、
 //                                 progress（--progress ndjson 时 stderr 每行一个 JSON 事件，便于调度器解析；none 时不打）
 //   parseSize / parseFrames / positiveNumber   参数取值的校验（用法错误 → usage.bad-value，退出码 2）
-//   RENDER_OPTIONS              still / video / shots 共用的选项声明（tools/lib/cli.mjs 的写法）
+//   RENDER_OPTIONS              still / video / shots 共用的选项声明（core/foundation/cli.mjs 的写法）
 //   pickOptions(names)          从 RENDER_OPTIONS 里挑几项
-import { defineCommand } from '../../../tools/lib/cli.mjs';
+import { defineCommand } from '../../../core/foundation/cli.mjs';
 import { RenderError, CliError, RENDER_EXIT_CODES, EXIT, describeError } from './errors.mjs';
 import { GPU_POLICIES } from './gpu.mjs';
 
@@ -114,7 +114,7 @@ export const pickOptions = names => Object.fromEntries(names.map(n => [n, RENDER
 export function renderLog(ctx, { progress = 'text' } = {}) {
   const warnings = [];
   const ndjson = progress === 'ndjson';
-  const write = s => { try { process.stderr.write(s); } catch {} };
+  const write = s => { try { process.stderr.write(s); } catch { /* stderr 已关闭 */ } };
   const event = obj => write(JSON.stringify(obj) + '\n');
   return {
     warnings,
@@ -152,7 +152,7 @@ export class Lifecycle {
     this.finals = [];
     this.down = null;
     this.log = log;
-    const kill = () => { for (const p of this.procs) { try { p.kill('SIGKILL'); } catch {} } };
+    const kill = () => { for (const p of this.procs) { try { p.kill('SIGKILL'); } catch { /* 已结束 */ } } };
     this.killAll = kill;
     const onSignal = (sig, code, label = sig) => () => {
       if (this.signalled) {

@@ -1,6 +1,6 @@
 ---
 name: beiming-film
-description: 在北冥仓库（本仓库）里做动画、短片、样片、宣传片、MV、片头或任何风格化渲染时先用它——三渲二、2.5D、水墨、水彩、油画、浮世绘、像素、白板讲解等任意风格，three.js / WebGL / Canvas / 原生 GPU / 物理路径追踪都算。入口流程：按 routes/README.md 选 A/B/C/D 路线 → npm run new 建 films/<名字>/ → 照路线手册与 routes/directing/ 的导演方法推进（终渲默认 automatic 自动交付，人工审片加 --delivery-mode review 过结构 → look → animatic → final 确认关口）→ 验收。在本仓库里它优先于全局安装的视频、动画或风格库 skill。
+description: 在北冥仓库（本仓库）里做动画、短片、样片、宣传片、MV、片头或任何风格化渲染时先用它——三渲二、2.5D、水墨、水彩、油画、浮世绘、像素、白板讲解等任意风格，three.js / WebGL / Canvas / 原生 GPU / 物理路径追踪都算。入口流程：按 routes/README.md 选 A/B/C/D 路线 → beiming new 建 films/<名字>/ → 照路线手册与 routes/directing/ 的导演方法推进（终渲默认 automatic 自动交付，人工审片加 --delivery-mode review 过结构 → look → animatic → final 确认关口）→ 验收。在本仓库里它优先于全局安装的视频、动画或风格库 skill。
 metadata:
   internal: true
   packageVersion: "1.0.0"
@@ -10,7 +10,7 @@ metadata:
 
 # 在北冥仓库里做一部片
 
-这页是入口，不是手册：细节以仓库文档为准，冲突时按根目录 `AGENTS.md` 的「指令优先级」处理（用户 > `AGENTS.md` > `routes/<路线>/README.md` > 其他文档，`docs/decisions/` 的决定覆盖旧说法）。
+这页是入口，不是手册：细节以仓库文档为准，冲突时按根目录 `AGENTS.md` 的「指令优先级」处理（用户 > `AGENTS.md` > `routes/<路线>/README.md` > 其他文档，`docs/DECISIONS.md` 的决定覆盖旧说法）。
 
 ## 三条红线
 
@@ -26,10 +26,10 @@ metadata:
 
 **2 读路线手册**　`routes/<a-webgl|b-native|c-style|d-pathtrace>/README.md` 先读「这条路线是什么」「最快上手」「边界与常见坑」，动手前再读「契约」「验收」。
 
-**3 建作品**　在仓库根目录：
+**3 建作品**　在仓库根目录（没有 `npm link` 时把 `beiming` 写成 `node tools/cli.mjs`）：
 
 ```sh
-npm run new -- <a|b|c|d> <名字> --title <片名>    # 等价：node tools/new-film.mjs <a|b|c|d> <名字> --title <片名>
+beiming new <a|b|c|d> <名字> --title <片名>    # 等价：node tools/new-film.mjs <a|b|c|d> <名字> --title <片名>
 ```
 
 名字用小写字母、数字、连字符。生成后只改 `films/<名字>/`。
@@ -53,9 +53,9 @@ npm run new -- <a|b|c|d> <名字> --title <片名>    # 等价：node tools/new-
 - 构图别默认居中；主体与背景要有明度分离；字幕与片名不压主体，留出安全区；片名不贴主体。
 - 质感要像材料本身（纸纹是纸纤维而不是大理石色斑，墨线有起收笔），不要滤镜堆叠和塑料感。
 - 字体子集必须覆盖片中每个字，缺字会静默回落系统字体；读字时长按 `routes/directing/DIRECTING.md` 步骤 9 的公式。字幕已烧入画面时，若另行导出外挂字幕，须区分文件名（如 `subtitles_zh.srt`，不与 `<片名>.mp4` 同名防播放器双层叠显）。
-- 声音：先读仓库内置技能 `.claude/skills/sound-design/SKILL.md`，走实录优先流程——用 `npm run audio:sfx` 建/搜本地 BYO FTS5 音效库，经 `engine/audio/resolve_sfx.py`（默认 `real_first` / 可选 `gpu_bne_first`）准备期原子落盘 `films/<名字>/audio.lock.json`，渲染期由 `BEIMING_AUDIO_LOCK` 严格 Fail-Closed 读锁并走 `(mix→cuecheck) || video` 并行混音；叙事动作要有声，至少两处真静默；封装时不要再做一次 loudnorm。
+- 声音：先读仓库内置技能 `.claude/skills/sound-design/SKILL.md`，走实录优先流程——用 `beiming audio sfx` 建/搜本地 BYO FTS5 音效库，经 `engine/audio/resolve_sfx.py`（默认 `real_first` / 可选 `gpu_bne_first`）准备期原子落盘 `films/<名字>/audio.lock.json`，渲染期由 `BEIMING_AUDIO_LOCK` 严格 Fail-Closed 读锁并走 `(mix→cuecheck) || video` 并行混音；叙事动作要有声，至少两处真静默；封装时不要再做一次 loudnorm。
 - 借风格库、33 式同化工艺库（`routes/directing/craft/styles/README.md`）或 C 路线示例的方法时，不借它示例片的故事、镜头和时间线；交稿前按 `routes/directing/DIRECTING.md` 步骤 10 做防模板化「七项对照」（结构、开场、招牌镜头、运镜路径、配乐形状、结尾、视觉系统，至少 4 项不同）；成片里不出现第三方风格库的署名或水印。
 
-**6 出片与验收**　出片命令以所选路线手册的「最快上手」「验收」两节为准（`npm run film -- --help` 能运行时优先用统一入口）。终渲后先过机器 QA 门 `node tools/qa/cli.mjs report <成片>`，exit 0 才能写「代理检查通过」；再用 `beiming-review` skill 做代理审片与闸门记录。声音与检查脚本要带 numpy、numba 的 Python：先 `npm run setup` 建仓库的 `.venv`，或用 `BEIMING_PYTHON` 环境变量指定已有解释器（`node tools/env/py.mjs` 按这个顺序找），不要假定系统 `python3` 装齐了包；环境不全先跑 `npm run env:doctor`。
+**6 出片与验收**　出片命令以所选路线手册的「最快上手」「验收」两节为准（`beiming film --help` 能运行时优先用统一入口）。终渲后先过机器 QA 门 `node tools/qa/cli.mjs report <成片>`，exit 0 才能写「代理检查通过」；再用 `beiming-review` skill 做代理审片与闸门记录。声音与检查脚本要带 numpy、numba 的 Python：先 `beiming setup` 建仓库的 `.venv`，或用 `BEIMING_PYTHON` 环境变量指定已有解释器（`node tools/env/py.mjs` 按这个顺序找），不要假定系统 `python3` 装齐了包；环境不全先跑 `beiming doctor`。
 
 **7 汇报**　写清：路线与理由、实际改动的文件、跑过的命令与关键输出原文、产物路径、三种状态分开写（已输出 / 技术检查通过 / 用户认可）、已知问题与豁免。用到的字体（OFL）、风格来源（`路径@固定提交` 与 MIT 署名）、AI 生成素材（片尾或说明写「含 AI 生成画面」）写进作品的 CREDITS。不提交、不推送，除非用户要求；提交时只按文件名 `git add`，不用 `-A`、`.`。

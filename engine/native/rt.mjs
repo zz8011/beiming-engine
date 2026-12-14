@@ -26,7 +26,7 @@ import { homedir, tmpdir, userInfo } from 'node:os';
 import { basename, dirname, join, parse, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EXIT, bind, exitWith, fail, log, runQuick, sha256File, spawnStream, warn } from './cli.mjs';
-import { defineCommand, isMain, runCli } from '../../tools/lib/cli.mjs';
+import { defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 import { platformKey } from './runtime.mjs';
 
 export const LOCK_PATH = join(dirname(fileURLToPath(import.meta.url)), 'rt.lock.json');

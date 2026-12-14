@@ -21,7 +21,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defineCommand, isMain, runCli } from '../../tools/lib/cli.mjs';
+import { defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 import { validateGLB } from './bridge/validate.mjs';
 import { EXIT, bind, exitWith, fail, log, offCleanup, onCleanup, runQuick, sha256File, spawnStream, warn } from './cli.mjs';
 import { platformKey } from './runtime.mjs';

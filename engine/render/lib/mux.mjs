@@ -26,7 +26,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isMain, runCli } from '../../../tools/lib/cli.mjs';
+import { isMain, runCli } from '../../../core/foundation/cli.mjs';
 import { ffmpegMetadataArgs, EXPLICIT } from '../../../core/foundation/aigc.mjs';
 import { RenderError } from './errors.mjs';
 import { renderCommand, positiveNumber } from './command.mjs';

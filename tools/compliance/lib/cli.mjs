@@ -1,15 +1,15 @@
 // 北冥仓库 · 合规工具的命令行约定：严格参数解析、退出码（计划书附录 C1）、--json 信封（附录 C2）。
 // 接口：EXIT（退出码常量）、UsageError / EnvError / FailError（带退出码的错误）、
 //       parseCli(argv, spec) → { values, positionals }，未知参数抛 UsageError（退出码 2）；
-//       用法错误的码与 tools/lib/cli.mjs 同名（docs/CLI.md 第 4 节）：usage.unknown-option（「不认识的选项 --xxx」）、
+//       用法错误的码与 core/foundation/cli.mjs 同名（docs/CLI.md 第 4 节）：usage.unknown-option（「不认识的选项 --xxx」）、
 //       usage.missing-value、usage.bad-value、usage.extra-argument；
 //       envelope({ command, exitCode, error, outputs, warnings, result }) → 附录 C2 的对象（schemaVersion 1）；
 //       runMain(command, fn, { json }) 统一收尾：--json 时 stdout 只输出一个对象，人读日志走 stderr。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
-import { EXIT as BASE_EXIT, commandEnvelope, describeNodeParseArgsError, parseNodeArgs } from '../../lib/cli.mjs';
+import { EXIT as BASE_EXIT, commandEnvelope, describeNodeParseArgsError, parseNodeArgs } from '../../../core/foundation/cli.mjs';
 
-export { wantsLiteralHelp as wantsHelp } from '../../lib/cli.mjs';
+export { wantsLiteralHelp as wantsHelp } from '../../../core/foundation/cli.mjs';
 
 const { FAILURE, ENVIRONMENT, ...COMMON_EXIT } = BASE_EXIT;
 export const EXIT = Object.freeze({ ...COMMON_EXIT, FAIL: FAILURE, ENV: ENVIRONMENT });

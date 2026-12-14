@@ -32,7 +32,7 @@ export { hashSdkTree };
 import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { EXIT, bind, exitWith, fail, log, offCleanup, onCleanup, runQuick, spawnStream, warn } from './cli.mjs';
-import { defineCommand, isMain, runCli } from '../../tools/lib/cli.mjs';
+import { defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, '../..');

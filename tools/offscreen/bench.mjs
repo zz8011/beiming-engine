@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { createHash } from 'node:crypto';
-import { defineCommand, isMain, runCli, usageError } from '../lib/cli.mjs';
+import { defineCommand, isMain, runCli, usageError } from '../../core/foundation/cli.mjs';
 import { loadGpu, loadWorkModule, toOffscreenCliError } from '../../engine/offscreen/load.mjs';
 import { createHost } from '../../core/backends/webgpu/host.mjs';
 import { renderFrames } from '../../engine/offscreen/frames.mjs';

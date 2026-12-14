@@ -21,7 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { defineCommand, isMain, runCli } from '../../tools/lib/cli.mjs';
+import { defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 import { resolveDaemonTarget } from '../offscreen/daemon.mjs';
 import { MASTER_CQ, startEncodeProbe } from '../offscreen/encode.mjs';
 
@@ -674,7 +674,7 @@ const PAGE_VIDEO_FILES = [
     'record', 'server', 'slots', 'yuv', 'analysis-size', 'page-probe', 'page-qa', 'plate-edges', 'png',
     'qa-error', 'qa-process', 'qa-profiles', 'text-samples', 'video-stream-hash', 'visual-telemetry'].map(name => `lib/${name}.mjs`),
   'lib/qa-profiles.builtin.json', '../production/profiles.json', '../production/timeline.js',
-  '../../tools/lib/cli.mjs', '../production/profiles.mjs', '../../core/foundation/config.mjs',
+  '../../core/foundation/cli.mjs', '../production/profiles.mjs', '../../core/foundation/config.mjs',
   '../../tools/env/lib/proc.mjs', '../../tools/env/lib/cli.mjs', '../../core/foundation/aigc.mjs',
 ];
 
@@ -827,7 +827,7 @@ export function pageSteps({ kind = 'build' } = {}) {
 export const PAGE_STEP_IDS = { build: ['probe', 'mix', 'cuecheck', 'video', 'mux'], animatic: ['probe', 'mix', 'video', 'preview'] };
 
 // 旧入口（保留一个版本）：转调统一出片命令；--skip-video 等价于 --to cuecheck。
-// 参数、--help、--json 与退出码按命令约定库（tools/lib/cli.mjs）；退出码就是统一出片命令的退出码。
+// 参数、--help、--json 与退出码按命令约定库（core/foundation/cli.mjs）；退出码就是统一出片命令的退出码。
 export const legacyCommand = defineCommand({
   name: 'c:build',
   summary: '旧入口：已并入统一出片命令 beiming film build（本命令转调它，保留一个版本）',

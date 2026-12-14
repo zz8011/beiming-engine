@@ -11,7 +11,7 @@
 //   - SIGINT / SIGTERM：依次执行 ctx.onCleanup 登记的清理，再以 130 / 143 退出（--json 时照样输出信封）。
 //
 // 用法：
-//   import { defineCommand, runCli, CliError, EXIT } from './lib/cli.mjs';
+//   import { defineCommand, runCli, CliError, EXIT } from '../core/foundation/cli.mjs';   // 从 tools/ 下的命令引用
 //   const cmd = defineCommand({ name: 'new-film', summary: '…', usage: ['node tools/new-film.mjs <路线> <名字> [选项]'],
 //     positionals: [{ name: 'route', label: '<路线>', describe: '…', required: true }],
 //     options: { title: { type: 'string', arg: '<标题>', describe: '…' }, 'dry-run': { type: 'boolean', describe: '…' } },
@@ -24,6 +24,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync,
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs as nodeParseArgs } from 'node:util';
+import { buildChildEnv } from './config.mjs';
 
 export const OUTPUTS_MANIFEST_ENV = 'BEIMING_OUTPUTS_MANIFEST';
 
@@ -427,7 +428,7 @@ function writeOutputsManifestFile(file, body) {
  */
 export async function runCli(cmd, argv = process.argv.slice(2), io = {}) {
   const stdout = io.stdout ?? process.stdout, stderr = io.stderr ?? process.stderr;
-  const env = io.env ?? process.env;
+  const env = io.env ?? buildChildEnv();
   const signals = io.signals ?? true;
   const g = scanGlobals(argv);
   let jsonMode = g.json;

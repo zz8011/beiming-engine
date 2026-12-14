@@ -16,7 +16,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 // SPDX-FileCopyrightText: 2026 LemoLab
-import { isMain, runCli } from '../lib/cli.mjs';
+import { isMain, runCli } from '../../core/foundation/cli.mjs';
 import { RenderError } from '../../engine/render/lib/errors.mjs';
 import { renderCommand } from '../../engine/render/lib/command.mjs';
 import { launchBrowser, resolveAngle, validAngles, isSoftwareRenderer, chromeExecutable, chromeArgs } from '../../engine/render/lib/gpu.mjs';

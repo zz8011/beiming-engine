@@ -1,0 +1,2 @@
+- 命令约定库从 `tools/lib/cli.mjs` 搬到 `core/foundation/cli.mjs`，原位置不留转发；自己写的脚本要是从旧路径引用它，改成新路径。用法和退出码不变。
+- 声音技能里教的独立预览服务（`npm run serve`）早已退役，技能里改成指向八动词工作台（`beiming mcp connect` 起的本机服务自带）。

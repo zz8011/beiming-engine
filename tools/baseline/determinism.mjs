@@ -4,13 +4,13 @@
 //   node tools/baseline/determinism.mjs <作品目录> [选项]        例：node tools/baseline/determinism.mjs . --seams --workers 4
 //   node tools/baseline/determinism.mjs --template a|c [选项]    检查路线模版（按 new-film 的规则临时实例化，结束即删）
 //   node tools/baseline/determinism.mjs --scan-only [--path <目录>]…   只做静态扫描
-// 命令约定（参数、--help、--json 信封、退出码、信号收尾）用 tools/lib/cli.mjs（docs/CLI.md）。
+// 命令约定（参数、--help、--json 信封、退出码、信号收尾）用 core/foundation/cli.mjs（docs/CLI.md）。
 import { readFilmDocument } from '../../core/foundation/film-json.mjs';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defineCommand, runCli, isMain } from '../lib/cli.mjs';
+import { defineCommand, runCli, isMain } from '../../core/foundation/cli.mjs';
 import { CliError, EXIT, codeFor, usage, log, setQuiet, bindCleanups, echoWarnings, parseSize, sha256File, displayPath } from './lib/cli.mjs';
 import { runWorker, materializeTemplate, noBrowserHint } from './lib/capture.mjs';
 import { decodePNG, encodePNG } from './lib/png.mjs';

@@ -30,7 +30,7 @@ import { EXIT, FilmError, asFilmError } from './exit.mjs';
 import { ROOT, rel, gitInfo, toolVersions, findPython, hashTree, hashJson, fileHash, sha256File } from './repo.mjs';
 import { preflight as envPreflight } from '../../env/preflight.mjs';
 import { USAGE_RECEIPT_ENV, writeUsageReceipt } from '../../../engine/render/lib/usage.mjs';
-import { OUTPUTS_MANIFEST_ENV } from '../../lib/cli.mjs';
+import { OUTPUTS_MANIFEST_ENV } from '../../../core/foundation/cli.mjs';
 import { fontsCheck } from './fonts.mjs';
 import { pythonEnv } from '../../../core/foundation/python.mjs';
 import { findSh, shFix } from '../../env/lib/sh.mjs';

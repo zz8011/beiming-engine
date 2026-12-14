@@ -1,7 +1,7 @@
 // 北冥仓库 · 从子命令的参数声明生成对象输入、校验规则和命令行参数。
 import fs from 'node:fs';
 import path from 'node:path';
-import { CliError, repoRel } from './cli.mjs';
+import { CliError, repoRel } from '../../core/foundation/cli.mjs';
 import { camel } from '../film/lib/args.mjs';
 
 export class SchemaError extends CliError {

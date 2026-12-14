@@ -7,7 +7,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exitWith } from '../../../engine/native/cli.mjs';
 import { command as prepare } from '../../../engine/native/prepare.mjs';
-import { defineCommand, isMain, runCli } from '../../../tools/lib/cli.mjs';
+import { defineCommand, isMain, runCli } from '../../../core/foundation/cli.mjs';
 
 const EXAMPLE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const GLOBAL = new Set(['json', 'quiet', 'help', 'version']);
