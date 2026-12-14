@@ -1642,6 +1642,7 @@ test('时间条小图：只在人自己的试渲成功之后、只补人所在�
   assert.equal(h.thumbs.length, inShot('s01').length, '不在背后重取');
   assert.ok(inShot('s01').every((c) => 'stale' in c.dataset));
   // 人去了 s02，在版本 2 上试渲成功：补 s02 的，s01 的旧图留着（还是旧的）
+  Object.assign(h.ctl.overlay, { shotId: 's02', frame: 30 });
   h.ctl.stats.lastProbe = { ok: true, rev: 2, shotId: 's02', frame: 30, data: { rev: 2 } };
   h.view.render();
   await idle();
@@ -1656,6 +1657,31 @@ test('时间条小图：只在人自己的试渲成功之后、只补人所在�
   h.view.render();
   await idle();
   assert.equal(h.thumbs.length, cells.length, '试渲在途时不要图');
+  h.view.dispose();
+});
+
+test('时间条小图：人离开了那个镜头就不再补它的（哪怕新镜头那一张没渲出来）；回来了接着补', async () => {
+  const h = stripHarness();
+  const idle = () => new Promise((r) => setTimeout(r, 420));
+  // 人在 s01 试渲成功，还没等到空闲就换到了 s02；s02 那一张没渲出来（没有新的成功结果）
+  h.ctl.stats.lastProbe = { ok: true, rev: 1, shotId: 's01', frame: 0, data: { rev: 1 } };
+  h.view.render();
+  h.ctl.overlay.shotId = 's02';
+  h.ctl.overlay.frame = 30;
+  h.view.render();
+  await idle();
+  assert.equal(h.thumbs.length, 0, '人已经不在 s01：不在背后去要 s01 的图（代理可能正在 s01 上跑试渲，会被顶掉）');
+  // 画面被带到别的镜头（比如代理出了一帧）时也一样：空闲定时器已经排上了，到点也不发
+  h.ctl.overlay.shotId = 's01';
+  h.view.render();
+  h.ctl.overlay.shotId = 's02';
+  await idle();
+  assert.equal(h.thumbs.length, 0, '定时器到点时人已经不在那个镜头，不发');
+  // 回到 s01：接着补
+  h.ctl.overlay.shotId = 's01';
+  h.view.render();
+  await idle();
+  assert.ok(h.thumbs.length > 0 && h.thumbs.every((b) => b.shotId === 's01'));
   h.view.dispose();
 });
 
