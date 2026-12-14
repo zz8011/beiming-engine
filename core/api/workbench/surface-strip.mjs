@@ -114,6 +114,7 @@ export function createScrubber({
     play({ from, lo, hi, fps }) {
       wanted = null;
       session = { from, lo, hi, fps: fps > 0 ? fps : 24, t0: now(), last: null };
+      skipWait?.();
       void drain();
     },
     stop() {

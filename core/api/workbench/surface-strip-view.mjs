@@ -269,9 +269,11 @@ export function mountStripSurface(doc, controller, opts = {}) {
         loader.retry();
       }
     }
-    // shortcut: 在背后只补人所在的那个镜头——控制面的试渲是同一个镜头里后到的顶掉先到的，页面去要别的镜头的图会把代理正在那边跑的试渲顶掉；
-    // 控制面给这类请求一个不参与顶替的办法之后，去掉这个 filter，整条一次补齐。
-    loader.set(rev, cells.map(({ frame }) => ({ shotId: shotAt(span, frame).id, frame })).filter((cell) => cell.shotId === allowed?.shotId));
+    // shortcut: 在背后只补人现在所在、又刚在上面试渲成功过的那个镜头——控制面的试渲是同一个镜头里后到的顶掉先到的，
+    // 页面去要别的镜头的图会把代理正在那边跑的试渲顶掉。人一离开这个镜头就停（哪怕新镜头那一张没渲出来）。
+    // 控制面给这类请求一个不参与顶替的办法之后，去掉 here 这层限制，整条一次补齐。
+    const here = allowed?.shotId === overlay.shotId ? overlay.shotId : null;
+    loader.set(rev, here == null ? [] : cells.map(({ frame }) => ({ shotId: shotAt(span, frame).id, frame })).filter((cell) => cell.shotId === here));
 
     const at = aim ?? overlay.frame;
     cells.forEach((cell, i) => {
@@ -297,11 +299,11 @@ export function mountStripSurface(doc, controller, opts = {}) {
     // 小图排在所有别的事后面：页面自己的试渲、拖动、播放一开始就让路；闲下来一会儿才接着补。
     // 只在人自己的试渲成功之后补那个版本的：别人改出新版本时不在背后连着要图。
     const quiet = !down && !dragging && !scrubber.busy && !stats.pending && !stats.probing;
-    if (!quiet || allowed?.rev !== rev) {
+    if (!quiet || here == null || allowed.rev !== rev) {
       loader.stop();
       if (idleTimer != null) { clearTimeout(idleTimer); idleTimer = null; }
     } else if (idleTimer == null && !loader.running && loader.hasWork) {
-      idleTimer = setTimeout(() => { idleTimer = null; loader.resume(); }, THUMB_IDLE_MS);
+      idleTimer = setTimeout(() => { idleTimer = null; if (allowed?.shotId === controller.overlay.shotId) loader.resume(); }, THUMB_IDLE_MS);
       idleTimer?.unref?.();
     }
   }
