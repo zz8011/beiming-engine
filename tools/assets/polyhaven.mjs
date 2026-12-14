@@ -5,9 +5,9 @@
 //   node tools/assets/polyhaven.mjs fetch (--id <id> | --preset <名>) [--route a|c|d] [--res 1k|2k|4k|8k] [--fmt <格式>] [--cache-dir <目录>] [--dry-run] [--json]
 //   node tools/assets/polyhaven.mjs verify [--cache-dir <目录>] [--strict] [--json]
 //   node tools/assets/polyhaven.mjs sync-lock [--write] [--json]
-// 下载先写 <文件>.part，边下边算 MD5 + SHA-256；字节数或 MD5 与锁文件（上游真实值）不符就删掉并退出 4，对上了才改名并写 <文件>.sha256.json 溯源凭证。
+// 下载先写本次调用独占的 <文件>.part.<pid>.<uuid>，边下边算 MD5 + SHA-256；字节数或 MD5 与锁文件（上游真实值）不符就删掉并退出 4，对上了才原子改名并写 <文件>.sha256.json 溯源凭证。
 // 退出码（docs/CLI.md）：0 成功；1 运行失败；2 用法错误；3 网络不可用；4 锁文件不合规、非 CC0、超出路线档位、校验不符。
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -24,11 +24,23 @@ export const API_BASE = 'https://api.polyhaven.com';
 const API_TYPE = { hdri: 'hdris', texture: 'textures', model: 'models' };
 const API_TYPE_CODE = { 0: 'hdri', 1: 'texture', 2: 'model' };
 const SYNC_RES = { hdri: RESOLUTIONS, texture: ['1k', '2k', '4k'], model: ['1k', '2k', '4k'] };
-// sync-lock 从上游 /files 里收哪些变体：HDRI 收 hdr+exr；材质收 diff/nor_gl/arm 的 jpg+exr 与三种 DCC 包；模型只收 DCC 包（贴图在 include 里）。
+// 上游材质的底色通道键名不统一：多数叫 Diffuse，多配色材质叫 col_1 / coll1 / col1 等（取第 1 套配色）。按顺序、不分大小写取第一个存在的。
+export const COLOR_KEYS = Object.freeze(['Diffuse', 'diff', 'albedo', 'BaseColor', 'base_color', 'col_1', 'col_01', 'coll1', 'col1', 'col']);
+
+/** 选出上游 /files 里作为底色贴图的键；名单都不中时，取 glTF 包 include 实际引用的那张色彩贴图（上游自己选定的底色）。 */
+export function pickColorKey(files) {
+  const byLower = new Map(Object.keys(files ?? {}).map(k => [k.toLowerCase(), k]));
+  for (const k of COLOR_KEYS) if (byLower.has(k.toLowerCase())) return byLower.get(k.toLowerCase());
+  const included = Object.values(files?.gltf ?? {}).flatMap(r => Object.values(r ?? {})).flatMap(f => Object.keys(f?.include ?? {})).map(p => p.toLowerCase());
+  return Object.keys(files ?? {}).find(k => /^(col|diff|albedo|base)/i.test(k) && included.some(p => p.includes(`_${k.toLowerCase()}_`))) ?? null;
+}
+
+// sync-lock 从上游 /files 里收哪些变体：HDRI 收 hdr+exr；材质收底色(diff)/nor_gl/arm 的 jpg+exr 与三种 DCC 包；模型只收 DCC 包（贴图在 include 里）。
+// key 为函数时按上游实际键名动态选取。
 const SYNC_MAPS = {
   hdri: [{ key: 'hdri', map: 'hdri', fmts: ['hdr', 'exr'] }],
   texture: [
-    { key: 'Diffuse', map: 'diff', fmts: ['jpg', 'exr'] }, { key: 'nor_gl', map: 'nor_gl', fmts: ['jpg', 'exr'] }, { key: 'arm', map: 'arm', fmts: ['jpg', 'exr'] },
+    { key: pickColorKey, map: 'diff', fmts: ['jpg', 'exr'] }, { key: 'nor_gl', map: 'nor_gl', fmts: ['jpg', 'exr'] }, { key: 'arm', map: 'arm', fmts: ['jpg', 'exr'] },
     { key: 'gltf', map: 'gltf', fmts: ['gltf'] }, { key: 'blend', map: 'blend', fmts: ['blend'] }, { key: 'mtlx', map: 'mtlx', fmts: ['mtlx'] },
   ],
   model: [{ key: 'gltf', map: 'gltf', fmts: ['gltf'] }, { key: 'blend', map: 'blend', fmts: ['blend'] }, { key: 'usd', map: 'usd', fmts: ['usd'] }],
@@ -57,7 +69,15 @@ function expandTargets(lock, { id, preset }) {
   return [...(p.hdris ?? []), ...(p.textures ?? []), ...(p.models ?? [])];
 }
 
-/** 下载一个文件到缓存：.part → 校验字节数 + MD5 → 改名 → 写 .sha256.json。已在且校验通过就跳过。 */
+// 每次调用独占的临时名（pid + 随机 UUID）：并发拉同一资产时各写各的，谁先改名都是同一份校验过的字节，也不会删掉别人的半成品。
+const uniqueTemp = target => `${target}.part.${process.pid}.${randomUUID()}`;
+
+async function writeAtomic(target, text) {
+  const tmp = uniqueTemp(target);
+  try { await writeFile(tmp, text); await rename(tmp, target); } finally { await rm(tmp, { force: true }); }
+}
+
+/** 下载一个文件到缓存：独占临时文件 → 校验字节数 + MD5 → 原子改名 → 原子写 .sha256.json。已在且校验通过就跳过。 */
 export async function downloadFile(file, { cacheDir, fetchFn = fetchImpl(), now = () => new Date().toISOString() }) {
   const abs = path.join(cacheDir, ...file.path.split('/'));
   const existing = locateCached(cacheDir, file);
@@ -66,7 +86,7 @@ export async function downloadFile(file, { cacheDir, fetchFn = fetchImpl(), now 
     if (v.ok) return { path: file.path, status: 'cached', sha256: v.sha256 };
   }
   await mkdir(path.dirname(abs), { recursive: true });
-  const part = `${abs}.part`;
+  const part = uniqueTemp(abs);
   const md5 = createHash('md5'), sha = createHash('sha256');
   let size = 0;
   try {
@@ -81,7 +101,7 @@ export async function downloadFile(file, { cacheDir, fetchFn = fetchImpl(), now 
     }
     await rename(part, abs);
     const proof = { schema: `${SCHEMA}#proof`, id: file.id, path: file.path, url: file.url, license: LICENSE, size: got.size, md5: got.md5, sha256: got.sha256, fetchedAt: now() };
-    await writeFile(`${abs}${SIDECAR_SUFFIX}`, JSON.stringify(proof, null, 2) + '\n');
+    await writeAtomic(`${abs}${SIDECAR_SUFFIX}`, JSON.stringify(proof, null, 2) + '\n');
     return { path: file.path, status: 'downloaded', sha256: got.sha256 };
   } finally {
     await rm(part, { force: true });
@@ -95,8 +115,10 @@ export async function syncAsset(id, prev, { fetchFn = fetchImpl(), base = API_BA
   if (upstreamType !== prev.type) throw new CliError('contract.polyhaven-type', `${id} 在锁里登记为 ${prev.type}，上游是 ${upstreamType}`, { hint: '改正锁文件里的 type' });
   const out = [];
   for (const rule of SYNC_MAPS[prev.type]) {
+    const key = typeof rule.key === 'function' ? rule.key(files) : rule.key;
+    if (!key) continue;
     for (const res of SYNC_RES[prev.type]) for (const fmt of rule.fmts) {
-      const f = files[rule.key]?.[res]?.[fmt];
+      const f = files[key]?.[res]?.[fmt];
       if (!f) continue;
       const entry = { map: rule.map, res, fmt, url: f.url, size: f.size, md5: f.md5 };
       if (BUNDLE_FORMATS.includes(rule.map) && f.include) entry.include = Object.entries(f.include).sort(([a], [b]) => a.localeCompare(b)).map(([p, x]) => ({ path: p, url: x.url, size: x.size, md5: x.md5 }));

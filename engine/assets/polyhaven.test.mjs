@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -11,7 +11,7 @@ import {
   LICENSE, REPO_ROOT, ROUTE_PROFILES, SIDECAR_SUFFIX, cachePathOf, listLookdevLightingPresets, loadPolyhavenLock,
   lockFilesOf, resolveCacheDir, resolvePolyhavenAsset, safeRelPath, selectRouteAssetProfile, validatePolyhavenLock, verifyCachedAsset,
 } from './polyhaven.mjs';
-import { downloadFile, formatLock, main, syncAsset } from '../../tools/assets/polyhaven.mjs';
+import { COLOR_KEYS, downloadFile, formatLock, main, pickColorKey, syncAsset } from '../../tools/assets/polyhaven.mjs';
 
 const CLI = path.join(REPO_ROOT, 'tools', 'assets', 'polyhaven.mjs');
 const lock = loadPolyhavenLock();
@@ -67,6 +67,35 @@ test('路径穿越：include 路径、上游文件名、资产 id、缓存目录
   assert.equal(cachePathOf({ id: 'x', type: 'hdri' }, { url: 'https://dl.polyhaven.org/file/..', map: 'hdri' }), null);
   assert.throws(() => resolveCacheDir({ cacheDir: path.join(REPO_ROOT, 'films', 'x') }), { code: 'usage.polyhaven-cache-in-repo' });
   assert.throws(() => resolveCacheDir({ cacheDir: REPO_ROOT }), { code: 'usage.polyhaven-cache-in-repo' });
+});
+
+test('缓存目录按规范路径 + 路径分量判定：仓内 ..cache 目录与指向仓库的符号链接都 Fail-Closed', () => {
+  // `..cache` 是仓库里的普通目录名，不是上级目录；字符串前缀判断会把它误当成仓外
+  for (const p of [path.join(REPO_ROOT, '..cache'), path.join(REPO_ROOT, '..cache', 'polyhaven'), path.join(REPO_ROOT, '...')]) {
+    assert.throws(() => resolveCacheDir({ cacheDir: p }), { code: 'usage.polyhaven-cache-in-repo' }, p);
+  }
+  assert.throws(() => resolveCacheDir({ env: { BEIMING_CC0_CACHE_DIR: path.join(REPO_ROOT, '..cache') } }), { code: 'usage.polyhaven-cache-in-repo' });
+  // 仓外、名字只是共享前缀的兄弟目录照常放行
+  const sibling = `${REPO_ROOT}..cache`;
+  assert.equal(resolveCacheDir({ cacheDir: sibling }), sibling);
+  // 仓外符号链接（Windows 用 junction，免管理员权限）指回仓库：规范化后在仓内，拒绝；尚未创建的子目录也一样
+  const links = path.join(tmp, 'links');
+  mkdirSync(links, { recursive: true });
+  const toRepo = path.join(links, 'to-repo');
+  const toFilms = path.join(links, 'to-films');
+  symlinkSync(REPO_ROOT, toRepo, process.platform === 'win32' ? 'junction' : 'dir');
+  symlinkSync(path.join(REPO_ROOT, 'films'), toFilms, process.platform === 'win32' ? 'junction' : 'dir');
+  for (const p of [toRepo, path.join(toRepo, 'cache'), path.join(toFilms, 'not-yet', 'polyhaven')]) {
+    assert.throws(() => resolveCacheDir({ cacheDir: p }), { code: 'usage.polyhaven-cache-in-repo' }, p);
+  }
+  // 仓库根自己经符号链接传入，实际仓内路径同样拒绝
+  assert.throws(() => resolveCacheDir({ cacheDir: path.join(REPO_ROOT, 'out'), root: toRepo }), { code: 'usage.polyhaven-cache-in-repo' });
+  // 悬空链接解不开，无法证明不指向仓库，拒绝
+  if (process.platform !== 'win32') {
+    const dangling = path.join(links, 'dangling');
+    symlinkSync(path.join(links, 'missing-target'), dangling);
+    assert.throws(() => resolveCacheDir({ cacheDir: path.join(dangling, 'x') }), { code: 'usage.polyhaven-cache-unresolvable' });
+  }
 });
 
 test('缓存目录解析：显式 > BEIMING_POLYHAVEN_CACHE_DIR > BEIMING_CC0_CACHE_DIR/polyhaven > ~/.cache/beiming/polyhaven', () => {
@@ -136,6 +165,44 @@ test('下载：MD5 对上才落盘并写 SHA-256 溯源凭证；篡改字节 / �
   await assert.rejects(downloadFile(fixture, { cacheDir: evilDir, fetchFn: okFetch(tampered) }), { code: 'contract.polyhaven-checksum' });
   const dir = path.join(evilDir, 'hdris', 'test_fixture');
   assert.deepEqual(readdirSync(dir), [], '校验失败不留半成品与成品');
+});
+
+test('并发下载同一未缓存资产：各写独占临时文件，全部成功、内容一致、不留半成品', async () => {
+  const cacheDir = path.join(tmp, 'cache-concurrent');
+  // 分块、带延迟地吐字节，确保两次下载的写盘与改名交错发生
+  const slowFetch = async () => new Response(new ReadableStream({
+    async start(ctrl) {
+      for (let i = 0; i < bytes.length; i += 256) { await new Promise(r => setTimeout(r, 2)); ctrl.enqueue(bytes.subarray(i, i + 256)); }
+      ctrl.close();
+    },
+  }));
+  const runs = await Promise.allSettled([1, 2, 3].map(() => downloadFile(fixture, { cacheDir, fetchFn: slowFetch })));
+  assert.deepEqual(runs.map(r => r.status), ['fulfilled', 'fulfilled', 'fulfilled'], runs.map(r => r.reason?.message).join(' / '));
+  assert.ok(runs.every(r => r.value.status === 'downloaded' && r.value.sha256 === sha256(bytes)));
+  const abs = path.join(cacheDir, ...fixture.path.split('/'));
+  assert.deepEqual(readFileSync(abs), bytes);
+  assert.equal(JSON.parse(readFileSync(abs + SIDECAR_SUFFIX, 'utf8')).sha256, sha256(bytes));
+  assert.deepEqual(readdirSync(path.dirname(abs)).sort(), [path.basename(abs), path.basename(abs) + SIDECAR_SUFFIX].sort(), '不留 .part 临时文件');
+  assert.equal((await verifyCachedAsset(fixture, { cacheDir, strict: true })).status, 'ok');
+});
+
+test('全部 PBR 材质都有底色贴图；上游 col_1 / coll1 / col1 等变体键与 glTF include 回退都识别', () => {
+  const textures = Object.entries(lock.assets).filter(([, a]) => a.type === 'texture');
+  const withColor = textures.filter(([, a]) => a.files.some(f => f.map === 'diff' && f.url && f.size > 0));
+  console.log(`# polyhaven 底色覆盖：texturesWithColor=${withColor.length}/${textures.length}`);
+  assert.ok(textures.length >= 15, `textures=${textures.length}`);
+  assert.deepEqual(textures.filter(t => !withColor.includes(t)).map(([id]) => id), []);
+  for (const id of ['fabric_pattern_07', 'leather_red_02', 'book_pattern']) {
+    for (const route of ['a', 'c', 'd']) assert.ok(resolvePolyhavenAsset(lock, id, { route }).files.some(f => f.map === 'diff'), `${id} 在 ${route} 路线缺底色`);
+  }
+  assert.equal(pickColorKey({ Diffuse: {}, col_1: {}, nor_gl: {} }), 'Diffuse');
+  assert.equal(pickColorKey({ col_2: {}, col_1: {}, col_03: {} }), 'col_1');
+  assert.equal(pickColorKey({ coll2: {}, coll1: {} }), 'coll1');
+  assert.equal(pickColorKey({ col2: {}, page: {}, col1: {} }), 'col1');
+  assert.equal(pickColorKey({ ALBEDO: {} }), 'ALBEDO');
+  assert.equal(pickColorKey({ col_a: {}, col_b: {}, gltf: { '1k': { gltf: { include: { 'textures/x_col_b_1k.jpg': {} } } } } }), 'col_b');
+  assert.equal(pickColorKey({ nor_gl: {}, arm: {} }), null);
+  assert.ok(COLOR_KEYS.includes('Diffuse'));
 });
 
 test('兼容 cc0-assets/polyhaven 旧布局（<id>/<include 路径>）', async () => {

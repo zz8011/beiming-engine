@@ -10,7 +10,7 @@
 //   resolveCacheDir({ cacheDir, env, root })     → 仓外缓存目录（拒绝落在仓库工作区里）
 //   verifyCachedAsset(file, { cacheDir })        → 缓存文件的字节数 / MD5 / SHA-256 溯源凭证核对
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -217,12 +217,41 @@ export function listLookdevLightingPresets(lock) {
   }));
 }
 
-/** 缓存目录：显式参数 > BEIMING_POLYHAVEN_CACHE_DIR > BEIMING_CC0_CACHE_DIR/polyhaven（兼容 cc0-assets 目录） > ~/.cache/beiming/polyhaven。落在仓库工作区里直接拒绝。 */
+/**
+ * 规范化路径：最近一个已存在的祖先目录取 realpath（解开符号链接 / junction / 8.3 短名），再拼回尚不存在的路径段。
+ * 已存在却解不开的条目（悬空链接、无权限）直接抛错：解不开就无法证明它不指向仓库，Fail-Closed。
+ */
+function canonicalPath(p) {
+  let cur = path.resolve(p);
+  const rest = [];
+  for (;;) {
+    let present = true;
+    try { lstatSync(cur); } catch { present = false; }
+    if (present) break;
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    rest.unshift(path.basename(cur));
+    cur = parent;
+  }
+  let real;
+  try { real = realpathSync.native(cur); } catch (e) {
+    throw new PolyhavenError('usage.polyhaven-cache-unresolvable', `缓存目录无法规范化（${e.code ?? e.message}），拒绝`, { hint: '检查 --cache-dir 路径上是否有悬空符号链接或无权限的目录' });
+  }
+  return path.join(real, ...rest);
+}
+
+/** 按路径分量判断 child 是否在 parent 之内（含相等）；`..cache` 这种以两个点开头的普通目录名不算越界。 */
+function isInside(parent, child) {
+  const rel = path.relative(parent, child);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+/** 缓存目录：显式参数 > BEIMING_POLYHAVEN_CACHE_DIR > BEIMING_CC0_CACHE_DIR/polyhaven（兼容 cc0-assets 目录） > ~/.cache/beiming/polyhaven。规范化后落在仓库工作区里直接拒绝。 */
 export function resolveCacheDir({ cacheDir = null, env = process.env, root = REPO_ROOT, home = os.homedir() } = {}) {
   const raw = cacheDir || env.BEIMING_POLYHAVEN_CACHE_DIR || (env.BEIMING_CC0_CACHE_DIR ? path.join(env.BEIMING_CC0_CACHE_DIR, 'polyhaven') : path.join(home, '.cache', 'beiming', 'polyhaven'));
   const abs = path.resolve(raw);
-  const rel = path.relative(path.resolve(root), abs);
-  if (!rel || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+  // 字面路径与规范路径都要在仓库外：前者挡住尚未创建的仓内路径，后者挡住经符号链接绕回仓库的路径
+  if (isInside(path.resolve(root), abs) || isInside(canonicalPath(root), canonicalPath(abs))) {
     throw new PolyhavenError('usage.polyhaven-cache-in-repo', '缓存目录落在仓库工作区里，拒绝（大二进制不进 git，D10）', { hint: '把 --cache-dir / BEIMING_POLYHAVEN_CACHE_DIR 指到仓库外，例如 ~/.cache/beiming/polyhaven' });
   }
   return abs;
