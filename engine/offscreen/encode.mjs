@@ -78,7 +78,19 @@ export const ffmpegEncoderName = encoder => encoder === 'x264' ? 'libx264' : `h2
 const VAAPI_ARGS = ['-c:v', 'h264_vaapi', '-rc_mode', 'CQP', '-qp', String(VAAPI_MASTER_QP), '-profile:v', H264_PROFILE];
 const VIDEOTOOLBOX_ARGS = ['-c:v', 'h264_videotoolbox', '-allow_sw', '0', '-q:v', String(VIDEOTOOLBOX_MASTER_Q), '-profile:v', H264_PROFILE];
 
-function vaapiDevices() {
+const VAAPI_DEVICE_RE = /^\/dev\/dri\/renderD\d+$/;
+export function resolvePinnedVaapiDevice(env = process.env) {
+  const raw = env?.BEIMING_VAAPI_DEVICE;
+  if (raw == null || raw === '') return null;
+  if (typeof raw !== 'string' || !VAAPI_DEVICE_RE.test(raw)) {
+    throw usageError('bad-value', `BEIMING_VAAPI_DEVICE 必须匹配 /^\\/dev\\/dri\\/renderD\\d+$/，收到「${raw}」`, '留空自动探测，或指定如 /dev/dri/renderD128');
+  }
+  return raw;
+}
+
+export function vaapiDevices(env = process.env) {
+  const pinned = resolvePinnedVaapiDevice(env);
+  if (pinned) return [pinned];
   try {
     return fs.readdirSync('/dev/dri').filter(name => /^renderD\d+$/.test(name))
       .sort((left, right) => Number(left.slice(7)) - Number(right.slice(7)))
@@ -97,11 +109,12 @@ function probeFrame(bin, args, signal) {
   });
 }
 
-function createEncoderProbe(video, { devices = () => [null], syncTimeout = 10000, syncBudget = syncTimeout } = {}) {
+function createEncoderProbe(video, { devices = () => [null], syncTimeout = 10000, syncBudget = syncTimeout, cacheKey = bin => bin } = {}) {
   const cache = new Map();
   function entry(bin) {
-    if (!cache.has(bin)) cache.set(bin, { devices: devices() });
-    return cache.get(bin);
+    const key = cacheKey(bin);
+    if (!cache.has(key)) cache.set(key, { devices: devices() });
+    return cache.get(key);
   }
   const args = device => [
     '-nostdin', '-v', 'error', '-abort_on', 'empty_output', ...(device ? ['-vaapi_device', device] : []),
@@ -164,7 +177,7 @@ function createEncoderProbe(video, { devices = () => [null], syncTimeout = 10000
     return new Promise((resolve, reject) => {
       const cancel = () => {
         if (--cached.consumers > 0) return reject(signal.reason);
-        cache.delete(bin);
+        cache.delete(cacheKey(bin));
         cached.controller.abort();
       };
       signal.addEventListener('abort', cancel, { once: true });
@@ -183,7 +196,10 @@ function createEncoderProbe(video, { devices = () => [null], syncTimeout = 10000
 
 const nvencProber = createEncoderProbe(['-c:v', 'h264_nvenc']);
 const amfProber = createEncoderProbe(['-c:v', 'h264_amf']);
-const vaapiProber = createEncoderProbe(VAAPI_ARGS, { devices: vaapiDevices, syncTimeout: 750, syncBudget: 2000 });
+const vaapiProber = createEncoderProbe(VAAPI_ARGS, {
+  devices: vaapiDevices, syncTimeout: 750, syncBudget: 2000,
+  cacheKey: bin => `${bin}\0${resolvePinnedVaapiDevice() ?? ''}`,
+});
 const videotoolboxProber = createEncoderProbe(VIDEOTOOLBOX_ARGS);
 const x264Prober = createEncoderProbe(['-c:v', 'libx264']);
 const unavailableProbe = Promise.resolve(false);
@@ -456,7 +472,7 @@ export function encoderArgs({ width, height, fps, out, crf = 14, preset = 'mediu
   const mux = timescale != null && !nullOut ? ['-video_track_timescale', String(timescale)] : [];
   if (shardFrames != null) mux.push('-movie_timescale', String(timescale), '-movflags', '+faststart', '-f', 'mp4');
   const upload = encoder === 'vaapi' && nullOut !== 'receive';
-  const device = upload ? vaapiDevice ?? vaapiProber.deviceForEncode(FFMPEG()) : null;
+  const device = upload ? vaapiDevice ?? resolvePinnedVaapiDevice() ?? vaapiProber.deviceForEncode(FFMPEG()) : null;
   const isYuv = pixFmt === 'yuv420p';
   const filter = isYuv ? COLOR.yuv420 : COLOR.png;
   const input = [
