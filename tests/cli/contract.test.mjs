@@ -34,6 +34,7 @@ export const KNOWN_EXCEPTIONS = Object.freeze({
   'cases:index': ['P16 案例库', '同 cases:restore'],
   'cases:rights': ['P16 案例库', '同 cases:restore'],
   'beiming capabilities': ['接口（beiming/api）', 'beiming/api/render-cli.mjs 自带参数解析（--help 退出 0、--json），没接 core/foundation/cli.mjs：未知参数退出 2，但提示文字与 --json 信封和本页约定不同'],
+  'beiming content': ['工具（tools）', '转发器：除 --help 外参数原样交给主仓的 npm 内容包 beiming-engine，命令信封、未知参数与退出码由内容包自己的命令约定库给出'],
   'beiming mcp connect': ['接口（beiming/api）', '同 beiming capabilities；mcp connect 是 stdio 长连接，stdout 只走 JSON-RPC，不套命令信封'],
   'beiming audio sfx': ['声音（商用音效库）', '经 tools/env/py.mjs 启动，契约测试认不出这种包装；tools/sfx_library.py 已用 engine/audio/_cli 的 run（未知参数退出 2、--json 信封），帮助页还没有「用法」「退出码」两段'],
   'site:build': ['作品站会话', 'tools/build-showcase.py：会重建 out/site（作品站维护）'],
