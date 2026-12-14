@@ -1590,6 +1590,43 @@ test('CAS-2: expectedDigest 失配 → 409 CONFLICT_REV，零落盘零事件零 
   assert.equal((await reqJson(baseUrl, 'GET', '/v1/films/f_cas2')).body.rev, 1, '两次冲突后 rev 仍为 1');
 });
 
+test('CAS-2b: 大写前缀/大小写混合摘要与 expectedDigest 等价放行（Case-Insensitive Prefix Normalization）', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-v4-cas-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const { baseUrl, close } = await startServer({ dataDir });
+  t.after(close);
+  await reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_cas2b', spec: CAS_SPEC() });
+  const read = await reqJson(baseUrl, 'GET', '/v1/films/f_cas2b');
+  assert.equal(read.status, 200);
+  const bareHex = read.body.docDigest.slice('sha256:'.length);
+
+  // 大写前缀 + 大写 hex：isDigestHex64 放行、digestHex64 必须同样剥离并规范小写
+  const upper = await reqJson(baseUrl, 'PUT', '/v1/films/f_cas2b/film', {
+    expectedDigest: `SHA256:${bareHex.toUpperCase()}`, ops: [{ op: 'set', path: 'shots/s01/module', value: 'cas2b-upper.mjs' }],
+  });
+  assert.equal(upper.status, 200, '大写 SHA256: 前缀必须被等价接受');
+  assert.equal(upper.body.rev, 2);
+
+  // 大写前缀 + 小写 hex 同样放行（rev 已变，先取新摘要）
+  const read2 = await reqJson(baseUrl, 'GET', '/v1/films/f_cas2b');
+  const bare2 = read2.body.docDigest.slice('sha256:'.length);
+  const mixed = await reqJson(baseUrl, 'PUT', '/v1/films/f_cas2b/film', {
+    expectedDigest: `Sha256:${bare2}`, ops: [{ op: 'set', path: 'shots/s01/module', value: 'cas2b-mixed.mjs' }],
+  });
+  assert.equal(mixed.status, 200, '混合大小写前缀必须被等价接受');
+  assert.equal(mixed.body.rev, 3);
+
+  // 错的大写摘要必须 409 CONFLICT_REV
+  const staleHex = 'a'.repeat(64);
+  const bad = await reqJson(baseUrl, 'PUT', '/v1/films/f_cas2b/film', {
+    expectedDigest: `SHA256:${staleHex.toUpperCase()}`, ops: [{ op: 'set', path: 'shots/s01/module', value: 'cas2b-bad.mjs' }],
+  });
+  assert.equal(bad.status, 409);
+  assert.equal(bad.body.error.code, 'CONFLICT_REV');
+  const after = await reqJson(baseUrl, 'GET', '/v1/films/f_cas2b');
+  assert.equal(after.body.rev, 3, '大写失配摘要冲突不涨 rev');
+});
+
 test('CAS-3: expectedRev 严格模式 — 命中 200；过期、未来、非法值全部 409/4xx 拒绝', async (t) => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-v4-cas-'));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
@@ -1654,11 +1691,11 @@ test('CAS-5: 并发 CAS 恰好一个成功，败者 409 且不丢胜者的编辑
 
 // 派单硬验收：对照源码里真实注册的 CAS 用例名清单打印分母，0 样本判 FAIL。
 // 清单条目必须逐字对应三个测试文件里的 test 名；条目数不符说明清单漂移，断言会红。
-// CAS_SAMPLES：CAS-1..5 内部可独立成立的正/负向 HTTP 样本条数，逐条对应用例内断言：
-// CAS-1 命中摘要放行 1；CAS-2 摘要失配 409 1；CAS-3 过期/未来/非整数/非数字/命中 5；CAS-4 未来+六种非法 baseRev 7；CAS-5 并发恰好一个成功 1。
-const CAS_SAMPLES = 15;
+// CAS_SAMPLES：CAS-1..5 与 CAS-2b 内部可独立成立的正/负向 HTTP 样本条数，逐条对应用例内断言：
+// CAS-1 命中摘要放行 1；CAS-2 摘要失配 409 1；CAS-2b 大写前缀等价放行×2 + 大写失配 409 = 3；CAS-3 过期/未来/非整数/非数字/命中 5；CAS-4 未来+六种非法 baseRev 7；CAS-5 并发恰好一个成功 1。
+const CAS_SAMPLES = 18;
 test('CAS 用例分母自检：三个文件合计不少于 10 个 CAS 样本', () => {
-  const registered = ['CAS-1', 'CAS-2', 'CAS-3', 'CAS-4', 'CAS-5', 'CAS 摘要', 'CAS 导入', 'CAS-集成'];
+  const registered = ['CAS-1', 'CAS-2', 'CAS-2b', 'CAS-3', 'CAS-4', 'CAS-5', 'CAS 摘要', 'CAS 导入', 'CAS-集成'];
   const N = registered.length + CAS_SAMPLES;
   console.error(`# cas_cases=${N}`);
   assert.ok(N >= 10, `cas_cases=${N} < 10：CAS 用例样本不足`);

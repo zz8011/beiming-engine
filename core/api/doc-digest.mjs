@@ -26,7 +26,8 @@ export function computeFilmDocDigest(doc) {
 
 // 客户端既可直接回传 GET 下发的带前缀摘要，也可只带 64 位 hex；两种写法等价。
 export const isDigestHex64 = (v) => typeof v === 'string' && new RegExp(`^(${FILM_DIGEST_PREFIX})?[0-9a-f]{64}$`, 'i').test(v);
-export const digestHex64 = (v) => (typeof v === 'string' && v.startsWith(FILM_DIGEST_PREFIX) ? v.slice(FILM_DIGEST_PREFIX.length) : v);
+// 前缀剥离必须与 isDigestHex64 的 /i 口径一致：'SHA256:'/'Sha256:' 同样放行，并统一规范成小写 hex。
+export const digestHex64 = (v) => (typeof v === 'string' ? v.replace(/^sha256:/i, '').toLowerCase() : v);
 
 // CAS 失败必须带齐 expected/received 两侧值，客户端才能区分「过期基线」与「文档漂移」。
 export const casConflict = (field, expected, actual) => attachEnvelope(new CoreError({

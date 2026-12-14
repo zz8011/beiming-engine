@@ -400,3 +400,39 @@ test('CAS 导入：expectedRev / expectedDigest 命中放行，失配结构化�
   const legacy = st.importFromText(JSON.stringify({ annotations: [], edits: [] }), { mode: 'replace' });
   assert.equal(legacy.ok, true);
 });
+
+test('CAS 显式语义：导出文档的 stateDigest 不再隐式充当导入前置条件（Explicit CAS Precondition）', () => {
+  // stA 有 1 条批注；导出文档默认携带 stateDigest = stA.digest
+  const stA = createReviewState({ filmId: 'cas_explicit_a', storage: memStorage() });
+  stA.addAnnotation({ shotId: 's01', frame: 3, x: 0.2, y: 0.3, note: '原单' });
+  const text = JSON.stringify(stA.exportDocument({ film: { baseRev: 1 } }));
+
+  // 空工作台导入同一份文本（不传任何 CAS 选项）必须成功——stateDigest 与空表摘要必然失配，
+  // 修复前回退逻辑会把它隐式当成前置条件，误报 CONFLICT_REV。
+  const stEmpty = createReviewState({ filmId: 'cas_explicit_b', storage: memStorage() });
+  const intoEmpty = stEmpty.importFromText(text);
+  assert.equal(intoEmpty.ok, true, '空工作台无 CAS 选项导入必须成功');
+  assert.equal(stEmpty.count, 1);
+  assert.equal(stEmpty.annotations[0].note, '原单');
+
+  // 不同状态的 stB（已有自己的批注）同样放行
+  const stB = createReviewState({ filmId: 'cas_explicit_c', storage: memStorage() });
+  stB.addAnnotation({ shotId: 's02', frame: 9, x: 0.7, y: 0.7, note: '他单' });
+  const intoB = stB.importFromText(text, { mode: 'merge' });
+  assert.equal(intoB.ok, true, '不同状态工作台无 CAS 选项导入必须成功');
+  assert.equal(stB.count, 2);
+
+  // 显式传错 expectedDigest 依然返 CONFLICT_REV，且零状态修改
+  const snapBefore = JSON.stringify({ annotations: stB.annotations, edits: stB.edits });
+  const bad = stB.importFromText(text, { mode: 'replace', expectedDigest: 'deadbeefdeadbeef' });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.code, 'CONFLICT_REV');
+  assert.equal(bad.expectedDigest, 'deadbeefdeadbeef');
+  assert.equal(bad.actualDigest, stB.digest);
+  assert.equal(JSON.stringify({ annotations: stB.annotations, edits: stB.edits }), snapBefore, '冲突后零状态修改');
+
+  // 显式传对 stB 自己的摘要则放行
+  const good = stB.importFromText(text, { mode: 'replace', expectedDigest: stB.digest });
+  assert.equal(good.ok, true, '显式传对当前工作台摘要必须放行');
+  assert.equal(stB.annotations[0].note, '原单');
+});

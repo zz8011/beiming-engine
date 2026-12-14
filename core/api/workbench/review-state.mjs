@@ -377,11 +377,11 @@ export function createReviewState({ filmId = '', storage = defaultStorage(), now
       actualDigest: field === 'expectedDigest' ? actual : computeReviewDigest({ annotations, edits }),
     };
   };
-  // 可选 CAS：expected* 只在显式传入时才校验；命中即返回结构化冲突，绝不触碰当前状态与撤销快照。
-  const checkCas = (opts = {}, doc = {}) => {
-    const expectedDigest = opts.expectedDigest ?? doc.stateDigest;
+  // 可选 CAS：expected* 只在调用方显式传入时才校验；命中即返回结构化冲突，绝不触碰当前状态与撤销快照。
+  // doc.stateDigest 只是文档内容摘要的透出，绝不隐式充当目标工作台的前置条件，否则跨工作台/跨影片导入必误报冲突。
+  const checkCas = (opts = {}) => {
     if (opts.expectedRev != null && opts.expectedRev !== annotations.length + edits.length) return casReject('expectedRev', opts.expectedRev, annotations.length + edits.length);
-    if (expectedDigest != null && expectedDigest !== computeReviewDigest({ annotations, edits })) return casReject('expectedDigest', expectedDigest, computeReviewDigest({ annotations, edits }));
+    if (opts.expectedDigest != null && opts.expectedDigest !== computeReviewDigest({ annotations, edits })) return casReject('expectedDigest', opts.expectedDigest, computeReviewDigest({ annotations, edits }));
     return null;
   };
 
@@ -475,7 +475,7 @@ export function createReviewState({ filmId = '', storage = defaultStorage(), now
       if (mode !== 'replace' && mode !== 'merge') return { ok: false, error: `不支持的导入模式：${String(mode)}` };
       const res = parseReviewImport(rawText, { span });
       if (!res.ok) return res;
-      const conflict = checkCas({ expectedRev, expectedDigest }, res);
+      const conflict = checkCas({ expectedRev, expectedDigest });
       if (conflict) return conflict;
       if (mode === 'replace') {
         undoSnapshot = snapshot();
