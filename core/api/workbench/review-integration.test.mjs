@@ -680,3 +680,41 @@ test('回归-3：「重排镜头」芯片在试渲回包时不重建、输入法
   assert.equal(dom.probe.querySelector('.wb-ann-pop').hidden, true, '关闭标点模式时必须收起已展开的气泡');
   app.dispose();
 });
+test('CAS-集成：导入冲突在 app 层保持结构化 CONFLICT_REV 且零状态修改', () => {
+  const dom = makeFullDom();
+  const app = createWorkbenchApp({
+    rootEl: dom.root,
+    filmId: 'f_cas_int',
+    initialShotId: 's01',
+    cardsByShot: { s01: CAM_CARD },
+    shotRanges: new Map([['s01', [0, 24]]]),
+    fetchImpl: async () => okJson({ ok: true, rev: 1, preview: { dataUrl: 'data:x' } }),
+    setTimeoutImpl: () => 0,
+    clearTimeoutImpl: () => {},
+  });
+
+  app.reviewState.addAnnotation({ shotId: 's01', frame: 4, x: 0.3, y: 0.3, note: '原单' });
+  const digest = app.reviewState.digest;
+  const snapshotBefore = JSON.stringify({ annotations: app.reviewState.annotations, edits: app.reviewState.edits });
+
+  const conflict = app.reviewState.importFromText(JSON.stringify({
+    schema: 'beiming.workbench-review/1',
+    annotations: [{ frame: 10, kind: 'point', x: 0.5, y: 0.5, note: '迟到批注' }],
+    edits: [],
+  }), { mode: 'replace', expectedDigest: 'ffffffffffffffff' });
+  assert.equal(conflict.ok, false);
+  assert.equal(conflict.code, 'CONFLICT_REV');
+  assert.equal(conflict.expectedDigest, 'ffffffffffffffff');
+  assert.equal(conflict.actualDigest, digest);
+  assert.match(conflict.error, /CAS 校验失败/, 'UI 侧可直接展示 error 文案');
+  assert.equal(JSON.stringify({ annotations: app.reviewState.annotations, edits: app.reviewState.edits }), snapshotBefore, '冲突零状态修改');
+
+  const okImport = app.reviewState.importFromText(JSON.stringify({
+    schema: 'beiming.workbench-review/1',
+    annotations: [{ frame: 10, kind: 'point', x: 0.5, y: 0.5, note: '迟到批注' }],
+    edits: [],
+  }), { mode: 'replace', expectedDigest: digest });
+  assert.equal(okImport.ok, true, '摘要命中放行');
+  assert.equal(app.reviewState.annotations.length, 1);
+  app.dispose();
+});

@@ -1,0 +1,3 @@
+- `PUT /v1/films/:id/film` 新增 CAS 乐观锁：请求可带 `expectedRev`（严格等于当前 rev）与 `expectedDigest`（文档摘要），任一失配返回 `CONFLICT_REV`（409）且零落盘、零事件、零 rev 增长；`GET /v1/films/:id` 与提交响应附带键序无关的确定性 `docDigest`。
+- 修复 baseRev 边界缺陷：显式 `baseRev` 指向未来版本、非整数或小于 1 时明确拒绝，不再被静默替换后接受。
+- workbench 修改单新增纯浏览器侧确定性摘要 `computeReviewDigest`（零 Node 导入），导出文档默认携带 `stateDigest`、导入文档原样透出；`importFromText` 支持可选 `{ expectedRev, expectedDigest }`，失配返回结构化冲突且不修改当前状态。

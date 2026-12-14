@@ -7,6 +7,7 @@ import {
   REVIEW_SCHEMA,
   REVIEW_CATEGORIES,
   clampUnit,
+  computeReviewDigest,
   buildReviewDocument,
   formatReviewForChat,
   parseReviewImport,
@@ -340,4 +341,98 @@ test('存储持久化、配额异常容错、清空一步撤回、替换/合并�
   st1.dispose();
   st1.addAnnotation({ shotId: 's01', frame: 1, x: 0.1, y: 0.1, note: '静默' });
   assert.equal(calls, beforeDispose);
+});
+test('CAS 摘要：computeReviewDigest 纯 JS 确定性、键序无关、随内容变化，导出文档默认携带', () => {
+  const st = createReviewState({ filmId: 'cas_dig', storage: memStorage() });
+  st.addAnnotation({ shotId: 's01', frame: 1, x: 0.2, y: 0.3, note: '偏色' });
+  st.addSplit({ shotId: 's01', atFrame: 4 });
+  const d1 = st.digest;
+  assert.match(d1, /^[0-9a-f]{16}$/, '纯 JS 摘要为 16 位 hex（两段 FNV-1a 32 位拼接）');
+  assert.equal(d1, computeReviewDigest({ annotations: st.annotations, edits: st.edits }), '与纯函数一致');
+  // 键序无关：同样条目换个键序必须得到同一摘要（键集合相同，只换插入顺序）
+  const a = st.annotations[0];
+  const shuffled = Object.fromEntries(Object.entries(a).reverse());
+  assert.deepEqual(Object.keys(shuffled).sort(), Object.keys(a).sort(), '自检：仅键序不同');
+  assert.equal(computeReviewDigest({ annotations: [shuffled], edits: [] }), computeReviewDigest({ annotations: [a], edits: [] }));
+  const dBefore = d1;
+  st.addAnnotation({ shotId: 's01', frame: 2, x: 0.5, y: 0.5, note: '再改' });
+  assert.notEqual(st.digest, dBefore, '内容变化摘要必须变化');
+  // 导出默认携带 stateDigest；显式 null 去掉；导入文档原样透出
+  const doc = st.exportDocument({ film: { baseRev: 3 } });
+  assert.equal(doc.film.baseRev, 3);
+  assert.equal(doc.stateDigest, st.digest, '导出文档默认带 stateDigest');
+  assert.equal(buildReviewDocument({ annotations: [], edits: [], stateDigest: null }).stateDigest, undefined, '显式 null 不携带');
+  const parsed = parseReviewImport(JSON.stringify(doc));
+  assert.equal(parsed.baseRev, 3, 'parseReviewImport 透出 baseRev');
+  assert.equal(parsed.stateDigest, st.digest, 'parseReviewImport 透出 stateDigest');
+});
+
+test('CAS 导入：expectedRev / expectedDigest 命中放行，失配结构化冲突且零状态修改', () => {
+  const st = createReviewState({ filmId: 'cas_imp', storage: memStorage() });
+  st.addAnnotation({ shotId: 's01', frame: 1, x: 0.2, y: 0.3, note: '原单' });
+  const snapshotBefore = JSON.stringify({ annotations: st.annotations, edits: st.edits });
+  const digest = st.digest;
+  const countBefore = st.annotations.length + st.edits.length;
+
+  // 失配 expectedDigest：结构化冲突，绝不改状态
+  const badDigest = st.importFromText(JSON.stringify({ annotations: [], edits: [] }), { mode: 'replace', expectedDigest: 'deadbeefdeadbeef' });
+  assert.equal(badDigest.ok, false);
+  assert.equal(badDigest.code, 'CONFLICT_REV');
+  assert.equal(badDigest.expectedDigest, 'deadbeefdeadbeef');
+  assert.equal(badDigest.actualDigest, digest);
+  assert.match(badDigest.error, /CAS 校验失败/);
+  assert.equal(st.annotations.length, 1, '冲突后状态不动');
+  assert.equal(JSON.stringify({ annotations: st.annotations, edits: st.edits }), snapshotBefore, '零状态修改');
+
+  // 失配 expectedRev（工作簿条目计数）：同样结构化冲突
+  const badRev = st.importFromText(JSON.stringify({ annotations: [], edits: [] }), { mode: 'replace', expectedRev: 99 });
+  assert.equal(badRev.ok, false);
+  assert.equal(badRev.code, 'CONFLICT_REV');
+  assert.equal(badRev.expectedRev, 99);
+  assert.equal(badRev.actualRev, countBefore);
+
+  // 双命中：放行 replace
+  const good = st.importFromText(JSON.stringify({ annotations: [{ id: 'n9', shotId: 's01', frame: 2, x: 0.5, y: 0.5, note: '新单' }], edits: [] }), { mode: 'replace', expectedRev: countBefore, expectedDigest: digest });
+  assert.equal(good.ok, true);
+  assert.equal(st.annotations.length, 1);
+  assert.equal(st.annotations[0].id, 'n9');
+  // 不传 CAS 选项的旧调用方完全不受影响
+  const legacy = st.importFromText(JSON.stringify({ annotations: [], edits: [] }), { mode: 'replace' });
+  assert.equal(legacy.ok, true);
+});
+
+test('CAS 显式语义：导出文档的 stateDigest 不再隐式充当导入前置条件（Explicit CAS Precondition）', () => {
+  // stA 有 1 条批注；导出文档默认携带 stateDigest = stA.digest
+  const stA = createReviewState({ filmId: 'cas_explicit_a', storage: memStorage() });
+  stA.addAnnotation({ shotId: 's01', frame: 3, x: 0.2, y: 0.3, note: '原单' });
+  const text = JSON.stringify(stA.exportDocument({ film: { baseRev: 1 } }));
+
+  // 空工作台导入同一份文本（不传任何 CAS 选项）必须成功——stateDigest 与空表摘要必然失配，
+  // 修复前回退逻辑会把它隐式当成前置条件，误报 CONFLICT_REV。
+  const stEmpty = createReviewState({ filmId: 'cas_explicit_b', storage: memStorage() });
+  const intoEmpty = stEmpty.importFromText(text);
+  assert.equal(intoEmpty.ok, true, '空工作台无 CAS 选项导入必须成功');
+  assert.equal(stEmpty.count, 1);
+  assert.equal(stEmpty.annotations[0].note, '原单');
+
+  // 不同状态的 stB（已有自己的批注）同样放行
+  const stB = createReviewState({ filmId: 'cas_explicit_c', storage: memStorage() });
+  stB.addAnnotation({ shotId: 's02', frame: 9, x: 0.7, y: 0.7, note: '他单' });
+  const intoB = stB.importFromText(text, { mode: 'merge' });
+  assert.equal(intoB.ok, true, '不同状态工作台无 CAS 选项导入必须成功');
+  assert.equal(stB.count, 2);
+
+  // 显式传错 expectedDigest 依然返 CONFLICT_REV，且零状态修改
+  const snapBefore = JSON.stringify({ annotations: stB.annotations, edits: stB.edits });
+  const bad = stB.importFromText(text, { mode: 'replace', expectedDigest: 'deadbeefdeadbeef' });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.code, 'CONFLICT_REV');
+  assert.equal(bad.expectedDigest, 'deadbeefdeadbeef');
+  assert.equal(bad.actualDigest, stB.digest);
+  assert.equal(JSON.stringify({ annotations: stB.annotations, edits: stB.edits }), snapBefore, '冲突后零状态修改');
+
+  // 显式传对 stB 自己的摘要则放行
+  const good = stB.importFromText(text, { mode: 'replace', expectedDigest: stB.digest });
+  assert.equal(good.ok, true, '显式传对当前工作台摘要必须放行');
+  assert.equal(stB.annotations[0].note, '原单');
 });

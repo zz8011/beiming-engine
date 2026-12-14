@@ -18,6 +18,37 @@ const cleanStr = (v) => (typeof v === 'string' ? v.trim() : '');
 const toFinite = (v) => ((typeof v === 'number' || (typeof v === 'string' && v.trim() !== '')) && Number.isFinite(Number(v)) ? Number(v) : null);
 const toInt = (v) => { const n = toFinite(v); return n === null ? null : Math.trunc(n); };
 
+// 纯浏览器侧的确定性摘要：canonical JSON（对象键升序、数组保序）+ FNV-1a 32 位两段拼接。
+// 这里禁 import node:crypto，摘要只要求「同内容必同值、键序无关」，不要求密码学强度。
+const FNV_OFFSET = 0x811c9dc5;
+const FNV_PRIME = 0x01000193;
+function fnv32(str) {
+  let h = FNV_OFFSET;
+  for (let i = 0; i < str.length; i += 1) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, FNV_PRIME) >>> 0;
+  }
+  return h >>> 0;
+}
+const fnvHex = (str) => {
+  const h = fnv32(str).toString(16).padStart(8, '0');
+  return `${h}${fnv32(`${h}:${str}`).toString(16).padStart(8, '0')}`;
+};
+const canonicalReviewJson = (value) => {
+  const walk = (v) => {
+    if (Array.isArray(v)) return v.map(walk);
+    if (isPlain(v)) return Object.fromEntries(Object.entries(v).filter(([, val]) => val !== undefined).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, val]) => [k, walk(val)]));
+    return v;
+  };
+  return JSON.stringify(walk(value));
+};
+export function computeReviewDigest(state = {}) {
+  return fnvHex(canonicalReviewJson({
+    annotations: Array.isArray(state.annotations) ? state.annotations : [],
+    edits: Array.isArray(state.edits) ? state.edits : [],
+  }));
+}
+
 export function clampUnit(v) {
   const n = toFinite(v);
   if (n === null) return null;
@@ -173,7 +204,7 @@ function formatSummary(annotations, edits, pendingParamOps) {
   return lines.length ? lines.join('\n') : '暂无修改意见';
 }
 
-export function buildReviewDocument({ film = {}, shots = [], annotations = [], edits = [], pendingParamOps = [], exportedAt } = {}) {
+export function buildReviewDocument({ film = {}, shots = [], annotations = [], edits = [], pendingParamOps = [], exportedAt, stateDigest } = {}) {
   const cleanShots = (Array.isArray(shots) ? shots : [])
     .filter((s) => isPlain(s) && cleanStr(s.id))
     .map((s) => ({ id: s.id.trim(), start: toInt(s.start ?? s.in) ?? 0, end: toInt(s.end ?? s.out) ?? 0 }))
@@ -198,6 +229,8 @@ export function buildReviewDocument({ film = {}, shots = [], annotations = [], e
     },
     shots: cleanShots, annotations: sortedAnns, edits: sortedEdits, pendingParamOps: ops,
     summary: formatSummary(sortedAnns, sortedEdits, ops),
+    // 可选 CAS 摘要：只覆盖 annotations + edits，pendingParamOps 不进摘要。
+    ...(stateDigest != null ? { stateDigest } : {}),
   };
 }
 
@@ -274,6 +307,9 @@ export function parseReviewImport(rawText, { span } = {}) {
     ok: true,
     annotations: collectNormalized(root.annotations, normalizeAnnotation, 'n', ctx),
     edits: dedupeEdits(collectNormalized(root.edits, normalizeEdit, 'e', ctx)),
+    // 文档自带 baseRev / stateDigest 原样透出，供 importFromText 做可选 CAS 校验。
+    ...(root.film && isPlain(root.film) && root.film.baseRev != null ? { baseRev: toInt(root.film.baseRev) } : {}),
+    ...(root.stateDigest != null ? { stateDigest: root.stateDigest } : {}),
     warnings,
   };
 }
@@ -330,6 +366,24 @@ export function createReviewState({ filmId = '', storage = defaultStorage(), now
     }
   };
   const snapshot = () => ({ annotations: annotations.map(cloneAnn), edits: edits.map(cloneEdit) });
+  // 冲突对象始终带齐 { expectedRev, actualRev, expectedDigest, actualDigest } 四元组（派单契约），只填失配的那一对。
+  const casReject = (field, expected, actual) => {
+    const rev = annotations.length + edits.length;
+    return {
+      ok: false, code: 'CONFLICT_REV', field,
+      error: `CAS 校验失败：${field} 期望 ${String(expected)}，当前实际为 ${String(actual)}；修改单未被写入。`,
+      expectedRev: field === 'expectedRev' ? expected : rev, actualRev: field === 'expectedRev' ? actual : rev,
+      expectedDigest: field === 'expectedDigest' ? expected : computeReviewDigest({ annotations, edits }),
+      actualDigest: field === 'expectedDigest' ? actual : computeReviewDigest({ annotations, edits }),
+    };
+  };
+  // 可选 CAS：expected* 只在调用方显式传入时才校验；命中即返回结构化冲突，绝不触碰当前状态与撤销快照。
+  // doc.stateDigest 只是文档内容摘要的透出，绝不隐式充当目标工作台的前置条件，否则跨工作台/跨影片导入必误报冲突。
+  const checkCas = (opts = {}) => {
+    if (opts.expectedRev != null && opts.expectedRev !== annotations.length + edits.length) return casReject('expectedRev', opts.expectedRev, annotations.length + edits.length);
+    if (opts.expectedDigest != null && opts.expectedDigest !== computeReviewDigest({ annotations, edits })) return casReject('expectedDigest', opts.expectedDigest, computeReviewDigest({ annotations, edits }));
+    return null;
+  };
 
   if (store && typeof store.getItem === 'function') {
     try {
@@ -416,10 +470,13 @@ export function createReviewState({ filmId = '', storage = defaultStorage(), now
       undoSnapshot = null; syncCounters(); commit();
       return true;
     },
-    importFromText(rawText, { mode = 'replace', span } = {}) {
+    get digest() { return computeReviewDigest({ annotations, edits }); },
+    importFromText(rawText, { mode = 'replace', span, expectedRev, expectedDigest } = {}) {
       if (mode !== 'replace' && mode !== 'merge') return { ok: false, error: `不支持的导入模式：${String(mode)}` };
       const res = parseReviewImport(rawText, { span });
       if (!res.ok) return res;
+      const conflict = checkCas({ expectedRev, expectedDigest });
+      if (conflict) return conflict;
       if (mode === 'replace') {
         undoSnapshot = snapshot();
         annotations = res.annotations.map(cloneAnn); edits = res.edits.map(cloneEdit);
@@ -433,7 +490,9 @@ export function createReviewState({ filmId = '', storage = defaultStorage(), now
     },
     exportDocument(ctx = {}) {
       const film = isPlain(ctx?.film) ? { ...ctx.film, id: ctx.film.id ?? filmId } : { id: filmId };
-      return buildReviewDocument({ ...ctx, film, exportedAt: ctx?.exportedAt ?? new Date(now()).toISOString(), annotations, edits });
+      // 导出默认携带 CAS 摘要；显式传 stateDigest: null 可去掉（老调用方不读该字段）。
+      const withDigest = Object.hasOwn(ctx, 'stateDigest') ? ctx : { ...ctx, stateDigest: computeReviewDigest({ annotations, edits }) };
+      return buildReviewDocument({ ...withDigest, film, exportedAt: ctx?.exportedAt ?? new Date(now()).toISOString(), annotations, edits });
     },
     dispose() { listener = null; },
   };
