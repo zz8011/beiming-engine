@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { CliError } from './cli.mjs';
+import { CliError } from '../../core/foundation/cli.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const VENDOR_ENV = 'BEIMING_VENDOR_ROOT';

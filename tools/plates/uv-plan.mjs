@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { makeMesh } from '../../engine/form/bvh.js';
 import { atlasMetrics, auditUvHealth, joinRectStrips, packMultiPageUv, repackWeightedUv,
   splitOversizedIslands, unwrapPreservingSeams } from '../../engine/form/uv.js';
-import { CliError, defineCommand, isMain, repoRel, runCli, sha256 } from '../lib/cli.mjs';
+import { CliError, defineCommand, isMain, repoRel, runCli, sha256 } from '../../core/foundation/cli.mjs';
 
 function readInput(file) {
   try {

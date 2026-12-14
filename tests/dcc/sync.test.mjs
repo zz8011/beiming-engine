@@ -9,7 +9,7 @@ import { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { implicitLabel } from '../../core/foundation/aigc.mjs';
 import { command } from '../../tools/dcc/sync.mjs';
-import { runCli, sha256 } from '../../tools/lib/cli.mjs';
+import { runCli, sha256 } from '../../core/foundation/cli.mjs';
 import { runPaint } from '../../tools/paint/cli.mjs';
 import { createProvider } from '../../tools/paint/lib/provider.mjs';
 import { openSession, sessionKey } from '../../tools/paint/lib/session.mjs';

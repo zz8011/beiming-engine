@@ -58,7 +58,7 @@ function miniRepo() {
   // 取真实长路径：Windows runner 的临时目录是 8.3 短名（带 ~，例如 RUNNER~1），而机器档案的 root 不许出现 ~
   const base = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'beiming-remote-test-'));
   const repo = path.join(base, 'repo');
-  for (const rel of ['tools/remote/cli.mjs', 'tools/remote/agent.mjs', 'tools/remote/lib/compare.mjs', 'tools/remote/lib/profiles.mjs', 'tools/remote/lib/shell.mjs', 'tools/remote/lib/transport.mjs', 'tools/env/lib/cli.mjs', 'tools/lib/cli.mjs']) {
+  for (const rel of ['tools/remote/cli.mjs', 'tools/remote/agent.mjs', 'tools/remote/lib/compare.mjs', 'tools/remote/lib/profiles.mjs', 'tools/remote/lib/shell.mjs', 'tools/remote/lib/transport.mjs', 'tools/env/lib/cli.mjs', 'core/foundation/cli.mjs', 'core/foundation/config.mjs', 'core/foundation/logger.mjs', 'core/foundation/redact-json.mjs']) {
     fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
     fs.copyFileSync(path.join(ROOT, rel), path.join(repo, rel));
   }
@@ -1130,7 +1130,7 @@ test('端到端：命令回报 data.cost（含 0 显卡秒的缓存复用与非�
 test('端到端（stdout 超 1 MiB 截断与独立定长回执）：截断且无回执必进待补账；有回执即使信封截断仍精确入账；渲染命令缺回执或未定稿必进待补账', async () => {
   const m = miniRepo();
   try {
-    // 1) 8,000 张静帧产物（同 tools/lib/cli.mjs 的缩进 JSON，约 1.6 MiB）撑爆 stdout 尾部 1 MiB，截断 JSON 信封且没有写独立回执 → 即使退出 0 也绝不能判 complete
+    // 1) 8,000 张静帧产物（同 core/foundation/cli.mjs 的缩进 JSON，约 1.6 MiB）撑爆 stdout 尾部 1 MiB，截断 JSON 信封且没有写独立回执 → 即使退出 0 也绝不能判 complete
     const bigNoReceipt = `const outs = Array.from({length: 8000}, (_, i) => ({path: 'films/demo/out/stills/f' + String(i).padStart(6, '0') + '.png', sha256: 'a'.repeat(64), kind: 'still'}));
       process.stdout.write(JSON.stringify({schemaVersion:1,ok:true,exitCode:0,command:'offscreen stills',error:null,outputs:outs,runJson:null,warnings:[],data:{cost:{gpuSeconds:4.5,renderedFrames:8000}}}, null, 2) + '\\n');`;
     const rTrunc = cli(m, ['run', ...local(m), '--no-setup', '--json', '--', 'node', '-e', bigNoReceipt]);

@@ -840,33 +840,22 @@ function permCheck(id, title, p, want, platform) {
   return mk(id, title, { status: 'pass', found: `${p} 权限 ${mode}`, expected });
 }
 
-// 本机回环服务：只探 127.0.0.1 / [::1]，800ms 总时限，不发令牌。两项都是可选服务，没在听只作提示。
+// 本机回环服务：只探 127.0.0.1 / [::1]，800ms 总时限，不发令牌。可选服务，没在听只作提示。
 const DEFAULT_COMFY_URL = 'http://127.0.0.1:8188';
-const DEFAULT_API_URL = 'http://127.0.0.1:8080';
-const isBeimingApi = (statusCode, json) => {
-  if (!json || typeof json !== 'object') return false;
-  if (json.format === 'envelope/0.1') return [200, 401, 403].includes(statusCode);
-  return statusCode === 200 && json.ok === true && Array.isArray(json.verbs);
-};
 
 export async function checkLoopback(env = process.env, { probeHttp = null } = {}) {
   const comfyUrl = env.BEIMING_PAINT_LOCAL_URL?.trim() ? env.BEIMING_PAINT_LOCAL_URL : env.COMFY_URL;
-  const [comfy, api] = await Promise.all([
-    probeLoopbackEndpoint(comfyUrl, { defaultUrl: DEFAULT_COMFY_URL, pathname: '/system_stats', probeHttp }),
-    probeLoopbackEndpoint(env.BEIMING_API_URL, { defaultUrl: DEFAULT_API_URL, pathname: '/v1/guide', probeHttp, identify: isBeimingApi }),
-  ]);
+  const comfy = await probeLoopbackEndpoint(comfyUrl, { defaultUrl: DEFAULT_COMFY_URL, pathname: '/system_stats', probeHttp });
   return [
     loopbackCheck('loopback.comfyui', '本机 ComfyUI（多视角贴图用，可选）', comfy, 'BEIMING_PAINT_LOCAL_URL',
       '要本机贴图时先启动 ComfyUI；不用它就设 BEIMING_PAINT_BACKEND=procedural 走程序化贴图'),
-    loopbackCheck('loopback.api', '本机北冥 API 服务（可选）', api, 'BEIMING_API_URL', '要用时运行 node beiming/api/cli.mjs serve'),
   ];
 }
 
 function loopbackCheck(id, title, p, envName, startFix) {
-  const data = { probed: p.probed, reachable: p.reachable, endpoint: p.endpoint, statusCode: p.statusCode, ...('identified' in p ? { identified: p.identified } : {}) };
+  const data = { probed: p.probed, reachable: p.reachable, endpoint: p.endpoint, statusCode: p.statusCode };
   if (!p.probed) return mk(id, title, { status: 'info', required: false, found: `${envName} 不是本机回环地址（${p.skipped}），没有探测`, data });
   if (!p.reachable) return mk(id, title, { status: 'info', required: false, found: `${p.endpoint} 没有服务在听`, fix: startFix, data });
-  if (p.identified === false) return mk(id, title, { status: 'warn', required: false, found: `${p.endpoint} 有服务在听（HTTP ${p.statusCode}），但不是北冥 API`, fix: `换一个端口起北冥 API，并把 ${envName} 指过去`, data });
   return mk(id, title, { status: 'pass', required: false, found: `${p.endpoint} 在线（HTTP ${p.statusCode}）`, data });
 }
 

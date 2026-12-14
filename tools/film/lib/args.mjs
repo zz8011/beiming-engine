@@ -11,7 +11,7 @@
 //     },
 //   }
 // 写法：--k v 与 --k=v 都认；bool 选项不带值；"--" 之后全部当位置参数。opts 的键去掉前导 "--" 并转成驼峰（--no-cache → noCache）。
-import { scanArgv } from '../../lib/cli.mjs';
+import { scanArgv } from '../../../core/foundation/cli.mjs';
 import { usage } from './exit.mjs';
 
 export const camel = k => k.replace(/^--/, '').replace(/-([a-z0-9])/g, (_, c) => c.toUpperCase());

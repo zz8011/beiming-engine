@@ -116,7 +116,7 @@ test('零宿主路径与密钥泄漏：传入敏感 root 与 env 绝不出现在
     env: {
       BEIMING_PT_BIN: `${sentinelPath}/pt-bin`,
       BEIMING_BLENDER: `${sentinelPath}/blender`,
-      BEIMING_API_TOKEN: sentinelToken,
+      BEIMING_MINIMAX_KEY: sentinelToken,
       FFMPEG: `${sentinelPath}/ffmpeg`,
     },
   });

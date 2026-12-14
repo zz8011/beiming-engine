@@ -17,7 +17,7 @@ import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { isMain, runCli } from '../../tools/lib/cli.mjs';
+import { isMain, runCli } from '../../core/foundation/cli.mjs';
 import { openFilm, locateFilm, renderFrame, closeServer, ROOT } from './page.mjs';
 import { RenderError, describeError } from './lib/errors.mjs';
 import { renderCommand, pickOptions, parseSize, positiveNumber } from './lib/command.mjs';
@@ -90,7 +90,7 @@ export function requestDaemon(state, routePath, body = null, { timeoutMs = 18000
         }
       });
     });
-    const onAbort = () => { try { req.destroy(); } catch {} reject(signal.reason); };
+    const onAbort = () => { try { req.destroy(); } catch { /* 连接已断 */ } reject(signal.reason); };
     signal?.addEventListener('abort', onAbort, { once: true });
     req.on('timeout', () => {
       req.destroy();
@@ -109,7 +109,7 @@ async function probeDaemon(stateFile) {
   const st = readState(stateFile);
   if (!st || !st.pid || !st.port || !st.token) return null;
   if (!alive(st.pid)) {
-    try { fs.rmSync(stateFile, { force: true }); } catch {}
+    try { fs.rmSync(stateFile, { force: true }); } catch { /* 状态文件删不掉就留着，下次探测再清 */ }
     return null;
   }
   try {
@@ -214,18 +214,18 @@ async function main({ opts, args, log, life, signal }) {
   if (action === 'stop') {
     const st = readState(stateFile);
     if (!st || !alive(st.pid)) {
-      try { fs.rmSync(stateFile, { force: true }); } catch {}
+      try { fs.rmSync(stateFile, { force: true }); } catch { /* 状态文件删不掉就留着，下次探测再清 */ }
       log.info('常驻渲染守护进程本来就没在跑');
       return { data: { stopped: false, wasRunning: false } };
     }
     try {
       await requestDaemon(st, '/stop', {}, { timeoutMs: 5000 });
     } catch {
-      try { process.kill(st.pid, 'SIGTERM'); } catch {}
+      try { process.kill(st.pid, 'SIGTERM'); } catch { /* 进程已退出 */ }
     }
     const end = Date.now() + 5000;
     while (Date.now() < end && alive(st.pid)) await sleep(50);
-    try { fs.rmSync(stateFile, { force: true }); } catch {}
+    try { fs.rmSync(stateFile, { force: true }); } catch { /* 状态文件删不掉就留着，下次探测再清 */ }
     log.info(`已停止常驻渲染守护进程（PID ${st.pid}）`);
     return { data: { stopped: true, pid: st.pid } };
   }
@@ -269,7 +269,7 @@ async function runServeLoop({ opts, args, stateFile, log, life, signal }) {
   life.defer(() => {
     const st = readState(stateFile);
     if (st?.pid === process.pid) {
-      try { fs.rmSync(stateFile, { force: true }); } catch {}
+      try { fs.rmSync(stateFile, { force: true }); } catch { /* 状态文件删不掉就留着，下次探测再清 */ }
     }
   });
 

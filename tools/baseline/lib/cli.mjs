@@ -1,9 +1,9 @@
 // 北冥仓库 · 基线工具的命令约定小工具。参数解析、--help、--json 信封、退出码、信号收尾一律由 P02 的命令约定库
-// tools/lib/cli.mjs（docs/CLI.md，附录 C1/C2）负责：golden.mjs 与 determinism.mjs 用它的 defineCommand + runCli。
+// core/foundation/cli.mjs（docs/CLI.md，附录 C1/C2）负责：golden.mjs 与 determinism.mjs 用它的 defineCommand + runCli。
 // 本文件只补基线工具自己要的几样：
 //
-//   EXIT                      附录 C1 退出码（tools/lib/cli.mjs 的 EXIT，另加 FAIL = 1、ENV = 3 两个短名）
-//   CliError(code, message, { hint, exitCode })   就是 tools/lib/cli.mjs 的 CliError；code 带前缀（usage. env. contract. busy.）
+//   EXIT                      附录 C1 退出码（core/foundation/cli.mjs 的 EXIT，另加 FAIL = 1、ENV = 3 两个短名）
+//   CliError(code, message, { hint, exitCode })   就是 core/foundation/cli.mjs 的 CliError；code 带前缀（usage. env. contract. busy.）
 //   codeFor(exitCode, name)   给子进程报上来的短错误名补前缀：codeFor(3, 'no-browser') → 'env.no-browser'
 //   usage(message, hint)      用法错误（exit 2）
 //   log(...)                  人读日志，走 stderr；setQuiet(true) 后不打（--quiet）
@@ -17,7 +17,7 @@
 //   sha256File(file) / sha256(data)
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { EXIT as BASE_EXIT, CliError, repoRel } from '../../lib/cli.mjs';
+import { EXIT as BASE_EXIT, CliError, repoRel } from '../../../core/foundation/cli.mjs';
 
 export { CliError };
 export const EXIT = Object.freeze({ ...BASE_EXIT, FAIL: BASE_EXIT.FAILURE, ENV: BASE_EXIT.ENVIRONMENT });

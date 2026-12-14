@@ -1,1 +1,0 @@
-- 将完全相同的两组指标模块（`beiming/observe/metrics/pixel.mjs` 与 `tools/baseline/lib/metrics.mjs`、`beiming/observe/metrics/perceptual.mjs` 与 `tools/eval/lib/metrics.mjs`）合并为 `core/verify/pixel.mjs` 与 `core/verify/perceptual.mjs`，删除旧副本并让全部调用方直接引用。

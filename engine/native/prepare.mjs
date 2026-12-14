@@ -31,7 +31,7 @@ import { existsSync } from 'node:fs';
 import { dirname, resolve, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EXIT, bind, exitWith, fail, log, runQuick, sha256File, spawnStream } from './cli.mjs';
-import { defineCommand, isMain, runCli } from '../../tools/lib/cli.mjs';
+import { defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 import { ffmpegBins } from '../../core/foundation/config.mjs';
 import { pythonEnv, resolvePython } from '../../core/foundation/python.mjs';
 import { readFilmSpec, hashAsset } from './film.mjs';

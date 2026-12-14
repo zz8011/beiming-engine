@@ -754,7 +754,7 @@ function decideSkill(input) {
   if (!name.startsWith(REPO_SKILL_PREFIX) && VIDEO_SKILL_HINT.test(name)) {
     return {
       decision: 'allow',
-      context: `提醒：在北冥仓库里做动画、短片或风格化渲染，默认用仓库自带的 beiming-film skill（routes/README.md 选 A/B/C 路线，npm run new 建 films/<名字>/，过 look → animatic → final 闸门）。全局 skill「${name}」只在用户点名时使用，产出仍然只写 films/<名字>/，不写 cases/vendor/、cases/source/、src/。`,
+      context: `提醒：在北冥仓库里做动画、短片或风格化渲染，默认用仓库自带的 beiming-film skill（routes/README.md 选 A/B/C 路线，beiming new 建 films/<名字>/，过 look → animatic → final 闸门）。全局 skill「${name}」只在用户点名时使用，产出仍然只写 films/<名字>/，不写 cases/vendor/、cases/source/、src/。`,
     };
   }
   return ALLOW;

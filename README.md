@@ -35,10 +35,10 @@
 
 | 今天能用 | 还做不到 |
 |---|---|
-| 检出仓库后用 `beiming` 一个命令做片：四条出片路线、声音、自动质检 | npm 包还没发布，目前只能从仓库检出使用 |
+| `npm install -g beiming-engine` 装好就能体检本机、把北冥接到 agent 上 | 装包后不能新建作品和出片，这些要检出仓库 |
+| 检出仓库后用 `beiming` 一个命令做片：四条出片路线、声音、自动质检 | B 路线要先在本机编译运行时，D 路线要另备路径追踪运行时 |
 | agent 经 `beiming mcp connect` 的八个工具建工作区、试渲一帧、出整片 | 这条连接只接通了出片；验收、交付、审片等动作还没接上（[逐项清单](beiming/api/RENDER.md)） |
-| 不用显卡就能跑的三维建模内核，本机多视角贴图绘制 | B 路线要先在本机编译运行时，D 路线要另备路径追踪运行时 |
-| 全部在本机或自建 CI 上离线运行 | 不提供云端托管，也不是拖拽式的剪辑或建模软件 |
+| 不用显卡就能跑的三维建模内核，本机多视角贴图绘制；全部在本机或自建 CI 上离线运行 | 不提供云端托管，也不是拖拽式的剪辑或建模软件 |
 
 <a href="https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/gt3rs-v6-2026.12"><img src="site/data/posters/gt3rs-provoke-v6.jpg" width="100%" alt="《挑衅 · 九千转》（PROVOKE: 9,000 RPM）v6 纯原生 3D 样片终章画面：雨夜高架上重刹减速穿过原生渲染的 BEIMING-ENGINE 钢桁架门架。点击打开 GitHub Release 观看与下载"></a>
 
@@ -46,19 +46,30 @@
 
 ## 四条上手路
 
-四条路都从同一步开始：让本机有 `beiming` 命令。需要 Node.js >= 22（推荐 24，见 `.nvmrc`）、FFmpeg >= 7（带 libx264）和 Python 3.12，各平台的装法见 [docs/SETUP.md](docs/SETUP.md)。
+四条路都从同一步开始：让本机有 `beiming` 命令。需要 Node.js >= 22（推荐 24，见 `.nvmrc`）和 FFmpeg >= 7（带 libx264），各平台的装法见 [docs/SETUP.md](docs/SETUP.md)。
+
+只想接到 agent 上（第 1 条路），装 npm 包就够：
+
+```sh
+npm install -g beiming-engine
+beiming doctor    # 只读体检：缺什么，逐条给出修复命令
+```
+
+装包后能用的是 `beiming doctor`、`beiming capabilities`、`beiming mcp connect`、`beiming mcp setup` 和 `beiming plugin`；其余命令会提示去仓库检出里用。
+
+自己做片、建模、重建样片（第 2、3、4 条路）要检出仓库，另需 Python 3.12：
 
 ```sh
 git clone https://github.com/zz8011/beiming-engine && cd beiming-engine
 npm ci
 npm link          # 之后在任何目录都能用 beiming
 beiming setup     # 装无头浏览器和仓库里的 Python 环境
-beiming doctor    # 只读体检：缺什么，逐条给出修复命令
+beiming doctor
 ```
 
 ### 1. 接到你的 agent 上
 
-装插件会带上三个技能（[做一部片](skills/beiming-film/SKILL.md)、[三维建模](skills/beiming-model/SKILL.md)、[写着色器](skills/beiming-tsl/SKILL.md)）和一条连接；只想要连接就用右边一列。两种装法连的都是 `beiming mcp connect`。
+装插件会带上三个技能（[做一部片](skills/beiming-film/SKILL.md)、[三维建模](skills/beiming-model/SKILL.md)、[写着色器](skills/beiming-tsl/SKILL.md)）和一条连接；只想要连接就用右边一列。两种装法连的都是 `beiming mcp connect`，所以都要先让本机有 `beiming` 命令。
 
 | 工具 | 装插件 | 只登记连接 |
 |---|---|---|
@@ -156,7 +167,7 @@ routes/     四条出片路线：总指引、四份手册与模版、导演方�
 films/      作品目录（由 beiming new 生成；films/<名字>/out/ 不提交）
 engine/     画面引擎九层，加作品描述、离屏宿主、B 与 D 路线的出片入口
 packages/   仓内子包：音频母带 audio/、三维建模内核 forma/、B 路线运行时源码 raea/
-beiming/    制片子系统与旧入口的兼容层
+beiming/    旧中间层里还在用的部分：卡库、帧源、契约与守卫，加八个工具的渲染接线和插件登记
 tools/      beiming 命令的各个子命令，以及质检、规范检查、合规、评测等维护工具
 skills/     随插件分发的三个公开技能
 site/       作品站源码，构建输出至 out/site/

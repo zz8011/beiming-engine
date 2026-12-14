@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { commandEnvelope, isMain, scanArgv } from '../lib/cli.mjs';
+import { commandEnvelope, isMain, scanArgv } from '../../core/foundation/cli.mjs';
 import { CONTENT_RULES } from '../compliance/lib/patterns.mjs';
 import { readFilmDocument } from '../../core/foundation/film-json.mjs';
 import {

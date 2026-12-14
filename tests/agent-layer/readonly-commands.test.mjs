@@ -35,17 +35,17 @@ const check = dir => {
 test('只读区写着的 npm 脚本不在 package.json 里就报错；脚本在就通过', () => {
   const files = {
     'package.json': JSON.stringify({ scripts: { setup: 'x', new: 'y' } }),
-    '.claude/skills/demo/SKILL.md': '先 `npm run new -- c demo`，再 `npm run film -- build films/demo`。\n',
+    '.claude/skills/demo/SKILL.md': '先 `npm run new -- c demo`，再 `npm run film -- build films/demo`。\n省掉 npm run 的也查：`audio:music -- build films/demo`；`git checkout -- a.txt` 不是脚本。\n',
     '.claude/hooks/lib/decide.mjs': "const next = '用 npm run setup 建环境';\n",
     '.githooks/pre-commit': '#!/bin/sh\necho "先跑 npm run setup"\n',
     'docs/guide.md': '只读区以外：`npm run gone` 归 core.doc-commands 管。\n',
   };
   const bad = check(repo(files));
   assert.equal(bad.status, 4);
-  assert.deepEqual(bad.findings.map(f => [f.file, f.line, f.excerpt]), [['.claude/skills/demo/SKILL.md', 1, 'npm run film']]);
+  assert.deepEqual(bad.findings.map(f => [f.file, f.line, f.excerpt]), [['.claude/skills/demo/SKILL.md', 1, 'npm run film'], ['.claude/skills/demo/SKILL.md', 2, 'audio:music --']]);
   assert.match(bad.findings[0].message, /package\.json 里没有这条脚本/);
   assert.match(bad.findings[0].hint ?? '', /留在 package\.json 里/);
 
-  files['package.json'] = JSON.stringify({ scripts: { setup: 'x', new: 'y', film: 'z' } });
+  files['package.json'] = JSON.stringify({ scripts: { setup: 'x', new: 'y', film: 'z', 'audio:music': 'm' } });
   assert.deepEqual(check(repo(files)), { status: 0, findings: [] });
 });

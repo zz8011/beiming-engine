@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { command } from '../../tools/dstack-render.mjs';
-import { parseArgs } from '../../tools/lib/cli.mjs';
+import { parseArgs } from '../../core/foundation/cli.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const IS_WIN = process.platform === 'win32';

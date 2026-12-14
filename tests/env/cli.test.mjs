@@ -32,7 +32,7 @@ test('--help：每个命令 exit 0、说明写到 stdout、不改动仓库里的
   if (before !== null) assert.equal(state(), before, '--help 改动了仓库（出现了新文件或改动）');
 });
 
-test('不认识的参数：exit 2；加 --json 时 stdout 只有一个信封对象（与 tools/lib/cli.mjs 同一套错误码）', () => {
+test('不认识的参数：exit 2；加 --json 时 stdout 只有一个信封对象（与 core/foundation/cli.mjs 同一套错误码）', () => {
   for (const cli of CLIS) {
     const r = node([cli, '--no-such-flag']);
     assert.equal(r.status, 2, `${cli} --no-such-flag 退出码 ${r.status}`);

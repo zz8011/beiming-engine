@@ -12,17 +12,6 @@ const loadSpec = () => JSON.parse(fs.readFileSync(path.join(ROOT, 'tools/env/spe
 const loadDoc = () => fs.readFileSync(path.join(ROOT, 'docs/ENVIRONMENT.md'), 'utf8');
 
 const PROD_BEIMING_VARS = [
-  'BEIMING_API_URL',
-  'BEIMING_API_TOKEN',
-  'BEIMING_AGENT_ENDPOINT',
-  'BEIMING_AGENT_API_KEY',
-  'BEIMING_AGENT_MODEL',
-  'BEIMING_DIRECTOR_MODEL',
-  'BEIMING_WORKER_MODEL',
-  'BEIMING_REVIEW_ENDPOINT',
-  'BEIMING_REVIEW_API_KEY',
-  'BEIMING_REVIEW_MODEL',
-  'BEIMING_REVIEW_CONCURRENCY',
   'BEIMING_DENY_READ_DIRS',
   'BEIMING_APP',
   'BEIMING_CORE_RENDER',
@@ -54,20 +43,20 @@ test('checkEnvVars：已登记的生产 BEIMING_* 变量不再误报拼错、敏
   for (const k of PROD_BEIMING_VARS) {
     assert.ok(ok.data.set.includes(k), `env.vars 应记录生效变量 ${k}`);
   }
-  for (const secret of ['BEIMING_API_TOKEN', 'BEIMING_AGENT_API_KEY', 'BEIMING_REVIEW_API_KEY', 'BEIMING_MINIMAX_KEY']) {
+  for (const secret of ['BEIMING_MINIMAX_KEY']) {
     assert.match(ok.found, new RegExp(`${secret}=（已隐藏）`), `${secret} 必须隐藏原值`);
     assert.doesNotMatch(ok.found, new RegExp(`${secret}=val-`), `${secret} 不得明文回显`);
   }
 
   const bad = checkEnvVars(spec, {
-    BEIMING_API_TOKN: 'x',
+    BEIMING_MINIMAX_KY: 'x',
     BEIMING_CORE_BTCH: '4',
     BNE_NOT_EXIST: '1',
     RAEA_NOT_EXIST: '1',
   });
   assert.equal(bad.status, 'warn');
-  assert.deepEqual(bad.data.unknown.sort(), ['BEIMING_API_TOKN', 'BEIMING_CORE_BTCH', 'BNE_NOT_EXIST', 'RAEA_NOT_EXIST']);
-  assert.match(bad.fix, /BEIMING_API_TOKN（是不是 .*BEIMING_API_TOKEN/);
+  assert.deepEqual(bad.data.unknown.sort(), ['BEIMING_CORE_BTCH', 'BEIMING_MINIMAX_KY', 'BNE_NOT_EXIST', 'RAEA_NOT_EXIST']);
+  assert.match(bad.fix, /BEIMING_MINIMAX_KY（是不是 .*BEIMING_MINIMAX_KEY/);
   assert.match(bad.fix, /BEIMING_CORE_BTCH（是不是 .*BEIMING_CORE_BATCH/);
 });
 
@@ -133,8 +122,6 @@ def f():
 test('env.vars 规则：扫描范围覆盖 beiming/、.githooks/ 与 .rs，拦住未登记变量且本仓零报错零告警', async () => {
   const reads = scanEnvReads(createContext(ROOT));
   for (const [name, expectedFile] of [
-    ['BEIMING_DIRECTOR_MODEL', 'beiming/api/server.mjs'],
-    ['BEIMING_REVIEW_CONCURRENCY', 'beiming/api/agents.mjs'],
     ['BEIMING_CORE_BATCH', 'beiming/sources/core/path/src/gpu.rs'],
     ['BEIMING_CORE_FILM_DUMP', 'beiming/sources/core/path/src/gpu.rs'],
     ['THREERT_UNIFORM_TABLES', 'beiming/sources/core/path/src/gpu.rs'],

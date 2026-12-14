@@ -12,12 +12,12 @@
 // 机器 QA 门不通过（退出码 4）时，画面与声音是好的，旧文件名照样放好，退出码仍是 4、并说明是哪几项硬门。
 // --4k（--uhd）出的是 3840×2080 的工作版，不是交付件：档位 beiming-1040p24 要 1920×1040，交付 QA 必然不过，所以不跑 QA，
 // 只核对帧数、画幅、帧率与音轨（不符退出码 4）；符合时退出码 0，run.json 记 rendered（作品描述包合入前记 blocked），与旧版 --4k 的 0 一致。
-// 参数与退出码遵守命令约定（tools/lib/cli.mjs，docs/CLI.md）：--help 无副作用、未知参数退出 2、--json 时 stdout 只有一个信封。
+// 参数与退出码遵守命令约定（core/foundation/cli.mjs，docs/CLI.md）：--help 无副作用、未知参数退出 2、--json 时 stdout 只有一个信封。
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { CliError, defineCommand, isMain, runCli, sha256 } from '../lib/cli.mjs';
+import { CliError, defineCommand, isMain, runCli, sha256 } from '../../core/foundation/cli.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const FILM = 'films/beiming-10s';

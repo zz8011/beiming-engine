@@ -59,4 +59,4 @@ node --test "beiming/jobs/*.test.mjs"       # 全部
 node --test beiming/jobs/remote.test.mjs    # 单跑一份：jobs、ledger、cache、sandbox、watchdog、remote
 ```
 
-这里是作业层的缓存核；API 的 `render`、`verify` 与 `deliver` 路径已通过 `beiming/api/work.mjs` 与 `pipeline.mjs` 接入，键构造与复用细则见 [API 细则](../api/DETAILS.md)。
+这里是作业层的缓存核。

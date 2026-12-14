@@ -35,10 +35,10 @@ Beiming writes a film as code: geometry, lighting, cameras, typography and the m
 
 | Works today | Not yet |
 |---|---|
-| From a repo checkout, one `beiming` command makes films: four render routes, audio, automated QA | The npm package is not published yet; for now it runs from a checkout only |
+| `npm install -g beiming-engine` is enough to check your machine and connect Beiming to an agent | The installed package cannot create or render film projects; that needs a checkout |
+| From a repo checkout, one `beiming` command makes films: four render routes, audio, automated QA | Route B needs its runtime compiled locally first; route D needs a separate path-tracing runtime |
 | Agents use the eight tools behind `beiming mcp connect` to open a workspace, probe a frame and render a full film | Only rendering is wired through this entry; verify, deliver, review and the other actions are not ([itemized list](beiming/api/RENDER.md)) |
-| A 3D modeling kernel that runs without a GPU, and local multi-view texture painting | Route B needs its runtime compiled locally first; route D needs a separate path-tracing runtime |
-| Everything runs offline on your workstation or self-hosted CI | No cloud hosting, and not a drag-and-drop editor or modeling app |
+| A 3D modeling kernel that runs without a GPU, and local multi-view texture painting; everything runs offline on your workstation or self-hosted CI | No cloud hosting, and not a drag-and-drop editor or modeling app |
 
 <a href="https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/gt3rs-v6-2026.12"><img src="site/data/posters/gt3rs-provoke-v6.jpg" width="100%" alt="Finale frame of the PROVOKE: 9,000 RPM v6 pure-native 3D sample: heavy braking on a rain-slick overpass under a natively rendered BEIMING-ENGINE steel gantry. Click to watch and download on GitHub Release"></a>
 
@@ -46,19 +46,30 @@ Beiming writes a film as code: geometry, lighting, cameras, typography and the m
 
 ## Four Ways to Start
 
-All four begin with the same step: get the `beiming` command on your machine. You need Node.js >= 22 (24 recommended, see `.nvmrc`), FFmpeg >= 7 (with libx264) and Python 3.12; per-platform setup is in [docs/SETUP.md](docs/SETUP.md).
+All four begin with the same step: get the `beiming` command on your machine. You need Node.js >= 22 (24 recommended, see `.nvmrc`) and FFmpeg >= 7 (with libx264); per-platform setup is in [docs/SETUP.md](docs/SETUP.md).
+
+If you only want to connect it to an agent (way 1), the npm package is enough:
+
+```sh
+npm install -g beiming-engine
+beiming doctor    # read-only check: lists what is missing with the exact fix command
+```
+
+The installed package provides `beiming doctor`, `beiming capabilities`, `beiming mcp connect`, `beiming mcp setup` and `beiming plugin`; every other command tells you to run it from a checkout.
+
+Making films, modeling and rebuilding the samples (ways 2, 3 and 4) need a checkout, plus Python 3.12:
 
 ```sh
 git clone https://github.com/zz8011/beiming-engine && cd beiming-engine
 npm ci
 npm link          # beiming now works from any directory
 beiming setup     # install the headless browser and the in-repo Python environment
-beiming doctor    # read-only check: lists what is missing with the exact fix command
+beiming doctor
 ```
 
 ### 1. Connect it to your agent
 
-Installing the plugin brings three skills ([make a film](skills/beiming-film/SKILL.md), [3D modeling](skills/beiming-model/SKILL.md), [writing shaders](skills/beiming-tsl/SKILL.md)) and one connection; use the right-hand column if you only want the connection. Both connect to `beiming mcp connect`.
+Installing the plugin brings three skills ([make a film](skills/beiming-film/SKILL.md), [3D modeling](skills/beiming-model/SKILL.md), [writing shaders](skills/beiming-tsl/SKILL.md)) and one connection; use the right-hand column if you only want the connection. Both connect to `beiming mcp connect`, so both need the `beiming` command on your machine first.
 
 | Tool | Install the plugin | Register the connection only |
 |---|---|---|
@@ -156,7 +167,7 @@ routes/     the four render routes: guide, four manuals and templates, directing
 films/      film folders (created by beiming new; films/<name>/out/ is not committed)
 engine/     the nine picture-engine layers, plus film description, offscreen host and the route B / D render entries
 packages/   in-repo packages: audio mastering audio/, 3D modeling kernel forma/, route B runtime source raea/
-beiming/    the production subsystem and the compatibility layer for older entries
+beiming/    the parts of the older middle layer still in use: cards, frame sources, contracts and guards, plus the render wiring and plugin registry behind the eight tools
 tools/      the beiming subcommands, plus QA, repo checks, compliance, evals and other maintenance tools
 skills/     the three public skills shipped with the plugin
 site/       showcase site source, built into out/site/

@@ -1,1 +1,0 @@
-- README 首屏以下重写（中英文同步）：先讲这是什么、今天能用什么和还做不到什么，再给四条上手路（接到 agent、命令行做片、三维建模与贴图、看成片）。Claude Code 和 Codex 装插件的命令改成两家工具真实接受的写法（`claude plugin marketplace add` 加 `claude plugin install beiming@beiming`；`codex plugin marketplace add` 加 `codex plugin add beiming@beiming`）。

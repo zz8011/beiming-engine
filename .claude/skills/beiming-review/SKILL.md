@@ -3,7 +3,7 @@ name: beiming-review
 description: 在北冥仓库（本仓库）里审片、验收、做交付前检查时用它：先跑机器 QA 门（交付规格、BT.709 色彩、响度与真峰值、黑场静帧闪帧、切点、文字安全区与停留、底板露边、声画同步），再做代理审片与闸门记录，分清"代理检查通过"和"用户已认可"。用户问"能交付吗""帮我检查成片""出联系表""QA 一下""审一下片"时触发。
 metadata:
   internal: true
-  packageVersion: "1.0.0"
+  packageVersion: "1.0.1"
   contractVersion: "contract/4.0"
   capabilitiesFormat: "capabilities/1.0"
 ---
@@ -20,7 +20,7 @@ metadata:
 终渲之后、交给人看之前，在仓库根目录：
 
 ```sh
-node tools/qa/cli.mjs report films/<名字>/out/<运行目录>/master.mp4      # 同 npm run qa -- report …
+node tools/qa/cli.mjs report films/<名字>/out/<运行目录>/master.mp4      # 同 beiming qa report …
 ```
 
 - 退出码：0 硬门全过（可以有「注意」）；4 硬门不通过；3 环境缺失（FFmpeg ≥ 7、无头浏览器）；2 用法错误；1 运行失败。**只有 exit 0 才能写「代理检查通过」**。
@@ -52,7 +52,7 @@ QA 门管得到的是规格与异常；构图、表演、节奏、质感要逐�
 
 ## 3. 闸门与状态记录
 
-- look、animatic、final 每道闸都要有记录：版本、日期、审片人、**用户原话**。仓库的作品工具提供审批或豁免命令时（看 `npm run film -- --help`），用它写记录；没有时写进 `films/<名字>/TREATMENT.md` 的 §21「审片与返修」和 §22「状态」。
+- look、animatic、final 每道闸都要有记录：版本、日期、审片人、**用户原话**。仓库的作品工具提供审批或豁免命令时（看 `beiming film --help`），用它写记录；没有时写进 `films/<名字>/TREATMENT.md` 的 §21「审片与返修」和 §22「状态」。
 - 跳过某道闸只能凭用户原话，逐字引用并写明出处（哪一轮、哪条消息）；agent 不能自己批准。
 - 返修表六列：意见原话｜根因｜改法｜是否动拍点｜改了哪个文件｜复测数字。返修后回改阐述里所有受影响的表，再跑一次 QA 门。
 - 三种状态分开写，各附证据：**已输出**（文件在哪）、**代理检查通过**（QA 门 exit 0 与报告路径）、**用户认可**（谁、哪天、原话）。只有用户确实认可后才能写「已交付」「用户已认可」。

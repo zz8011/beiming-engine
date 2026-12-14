@@ -11,7 +11,7 @@
 | [comp](comp/README.md)、[observe](observe/README.md)、[verify](verify/README.md) | 合成、感知、验收 |
 | [cards](cards/README.md) | 技术卡（含 `asset.forma`） |
 | [calib](calib/README.md)、[bench](bench/README.md) | 校准场景与回归入口 |
-| [api](api/README.md)、[jobs](jobs/README.md)、[infer](infer/README.md) | 协议、作业与异步推理 |
+| [api](api/README.md)、[jobs](jobs/README.md)、[infer](infer/README.md) | 八动词的渲染接线与插件登记、作业、异步推理 |
 
 一级组件（共 12 个）由[目录归属表](kernel/contracts/ownership/ownership.json)登记。每个组件的 `README.md` 随实现更新，入口预算为 1500 token，按 UTF-8 字节数除以 3.5 向上取整。CI 通过 `npm run check` 执行这项检查，本地可单跑 `npm run check:repo -- --only core.component-docs`。
 

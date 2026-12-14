@@ -23,7 +23,7 @@ import { parseVideoStreamSha256, videoStreamSha256 } from '../../engine/render/l
 import { hashJson } from '../../tools/film/lib/repo.mjs';
 import { spawnSync } from 'node:child_process';
 import { parseImplicitLabel } from '../../core/foundation/aigc.mjs';
-import { exitCodeFor } from '../../tools/lib/cli.mjs';
+import { exitCodeFor } from '../../core/foundation/cli.mjs';
 
 const throwsCode = (fn, code) => assert.throws(fn, e => e instanceof RenderError && e.code === code && e.exitCode === exitCodeFor(code), `应抛 ${code}`);
 

@@ -107,7 +107,7 @@ node engine/render/video.mjs films/x                          # 出到 films/x/o
 
 ### 显卡秒的口径
 
-全仓库只有这一处定义，代码在 `lib/usage.mjs`；出片管线（`beiming/api` 的帧源 render 调用）、逐帧渲染器（页面、离屏、原生、光追）与出片编排都按它计，作业系统的账本据此记 `gpuSeconds`。
+全仓库只有这一处定义，代码在 `lib/usage.mjs`；逐帧渲染器（页面、离屏、原生、光追）与出片编排都按它计，作业系统的账本据此记 `gpuSeconds`。
 
 - **从哪一刻到哪一刻**：每一路每一帧，从这一帧的页面质检初始化做完、开始渲（定位到这一时刻、画、时间超采样的各个子帧）起，到这一帧的像素读回主机内存那一刻止，单调时钟计。中途的页面质检采样与补丁守卫检查扣掉；读回之后的补丁检查、解码、哈希都不算。
   - **页面静帧（`still.mjs`）**：同 `video.mjs`，单路计每张从开始渲到像素读回主机内存（扣掉补丁守卫检查，不含写盘、哈希与 `--texts`）。
@@ -143,7 +143,7 @@ node engine/render/video.mjs films/x                          # 出到 films/x/o
 
 ## 9. 错误码
 
-`--json` 信封与运行记录里的 `error.code` 是稳定标识，前缀决定退出码（`tools/lib/cli.mjs`）。编排器按退出码分支，按错误码细分；不要解析报错文字。`npm run check:repo` 的 `render.error-codes` 核对本表与代码一致。
+`--json` 信封与运行记录里的 `error.code` 是稳定标识，前缀决定退出码（`core/foundation/cli.mjs`）。编排器按退出码分支，按错误码细分；不要解析报错文字。`npm run check:repo` 的 `render.error-codes` 核对本表与代码一致。
 
 | 错误码 | 退出码 | 什么时候 | 下一步 |
 |---|---|---|---|

@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import { isMain } from '../lib/cli.mjs';
+import { isMain } from '../../core/foundation/cli.mjs';
 
 export const DEFAULT_APT_SOURCES_DIR = '/etc/apt/sources.list.d';
 export const ACTIVE_SOURCE_RE = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:list|sources)$/;

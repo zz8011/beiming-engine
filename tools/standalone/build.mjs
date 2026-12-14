@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { CliError, defineCommand, isMain, runCli } from '../lib/cli.mjs';
+import { CliError, defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 import { readFilmDocumentAsync } from '../../core/foundation/film-json.mjs';
 import { loadLock } from '../fonts/lock.mjs';
 import { checkExisting, plan, readFilm } from '../fonts/subset.mjs';

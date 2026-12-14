@@ -5,7 +5,7 @@
 //   node tools/audio/voice.mjs build films/<名> [--offline] [--provider synthetic] [--json]
 //   node tools/audio/voice.mjs check films/<名>/dialogue.json
 //   node tools/audio/voice.mjs providers
-import { isMain, runCli } from '../lib/cli.mjs';
+import { isMain, runCli } from '../../core/foundation/cli.mjs';
 import { pythonCommand } from './lib/front.mjs';
 
 export const command = pythonCommand({

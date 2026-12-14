@@ -28,15 +28,15 @@ function leg(part, { only, skip, extra_args, extra_only, ...extra } = {}) {
 //   - tests-media 跑 env / beiming-bench / film；
 //   - tests-ci 单独把 ci 域拆出来；
 //   - 原 tests-rest（实测 457s）按 LPT 均衡拆为两片：
-//     * tests-rest-a 跑 engine / beiming-api / offscreen（约 224s，浅克隆 fetch-depth: 1）；
+//     * tests-rest-a 跑 engine / offscreen（约 224s，浅克隆 fetch-depth: 1）；
 //     * tests-rest-b 兜底其余各域（约 233s，保留 --skip 兜底与 fetch-depth: 0 覆盖 tools/golden）；
 //   - Python 3.12 音频文件仍由 render (tests-audio-a/b) 与 windows-paths (tests-audio-py-a/b/c) 双平台 100% 覆盖。
 export const UNIT_LEGS = [
   leg('tests-beiming', { only: ['beiming', 'audio'], extra_args: '--kind node' }),
   leg('tests-media', { only: ['env', 'beiming-bench', 'film'] }),
   leg('tests-ci', { only: ['ci'] }),
-  leg('tests-rest-a', { only: ['engine', 'beiming-api', 'offscreen'] }),
-  leg('tests-rest-b', { skip: ['beiming', 'audio', 'env', 'beiming-bench', 'film', 'ci', 'engine', 'beiming-api', 'offscreen'] }),
+  leg('tests-rest-a', { only: ['engine', 'offscreen'] }),
+  leg('tests-rest-b', { skip: ['beiming', 'audio', 'env', 'beiming-bench', 'film', 'ci', 'engine', 'offscreen'] }),
 ];
 
 // Run 49094980266：ci 独占 251s（pre-push-snapshot 244s + pre-push-policy 203s 同机争抢），其余 13 域合计 103s。
@@ -63,15 +63,14 @@ export const RENDER_LEGS = [
   leg('tests-beiming-b', { only: ['beiming'], shard: 'b', shard_domain: 'beiming', ...HEAVY }),
   leg('tests-beiming-c', { only: ['beiming'], shard: 'c', shard_domain: 'beiming', ...HEAVY }),
   leg('tests-rest-a', { only: ['film', 'offscreen', 'style'], ...HEAVY }),
-  leg('tests-rest-b', { skip: ['beiming', 'beiming-api', 'audio', 'engine', 'qa', 'render', 'env', ...new Set(UNIT24_LEGS.flatMap(l => l.domains)), 'film', 'offscreen', 'style'], ...HEAVY }),
+  leg('tests-rest-b', { skip: ['beiming', 'audio', 'engine', 'qa', 'render', 'env', ...new Set(UNIT24_LEGS.flatMap(l => l.domains)), 'film', 'offscreen', 'style'], ...HEAVY }),
   leg('tests-audio-a', { only: ['audio'], shard: 'a', shard_domain: 'audio', ...HEAVY }),
   leg('tests-audio-b', { only: ['audio'], extra_args: '--kind python', shard: 'b', shard_domain: 'audio', ...HEAVY }),
-  leg('tests-beiming-api', { only: ['beiming-api'], ...HEAVY }),
 ];
 
-// render 矩阵的运行器路由常量：默认托管 ubuntu-24.04；ENABLE_ISOLATED_CI_RUNNERS=true 时全部 13 路走隔离自托管容器；
+// render 矩阵的运行器路由常量：默认托管 ubuntu-24.04；ENABLE_ISOLATED_CI_RUNNERS=true 时全部 12 路走隔离自托管容器；
 // ENABLE_ISOLATED_CI_RUNNERS=hybrid 时仅将 4 路无 cc 依赖且吃浏览器/FFmpeg 预装缓存的作业路由到自托管容器，
-// 其余 9 路（含带 cc 依赖的 tests-beiming-b/c、tests-audio-b 与 tests-rest-a/b）留在免费托管 ubuntu-24.04，实现混合并发零降质。
+// 其余 8 路（含带 cc 依赖的 tests-beiming-b/c、tests-audio-b 与 tests-rest-a/b）留在免费托管 ubuntu-24.04，实现混合并发零降质。
 export const RENDER_HOSTED_RUNS_ON = 'ubuntu-24.04';
 export const RENDER_ISOLATED_RUNS_ON = Object.freeze(['self-hosted', 'linux', 'x64', 'ci-isolated-cpu']);
 export const RENDER_HYBRID_ISOLATED_PARTS = Object.freeze(['golden', 'smoke', 'tests-audio-a', 'tests-beiming-a']);
@@ -96,8 +95,8 @@ export const WINDOWS_LEGS = [
   // Run 49094980266 实测配平：120.0+54.2+28.9+13.6+9.0+5.6=231.3s vs 103.7+85.1+39.4=228.2s。
   winLeg('tests-core-media-a', { only: ['engine', 'cli', 'comp', 'render', 'style', 'site'] }),
   winLeg('tests-core-media-b', { only: ['env', 'c-style', 'film'] }),
-  winLeg('tests-api-prod', { only: ['beiming-api', 'production', 'qa', 'governance', 'invariants', 'native', 'lab', 'assets', 'packages', 'pathtrace', 'routes', 'audio'], extra_args: '--kind node' }),
-  winLeg('tests-other', { skip: ['audio', 'beiming', 'offscreen', 'beiming-bench', 'agent-layer', 'engine', 'film', 'render', 'env', 'cli', 'c-style', 'comp', 'style', 'site', 'beiming-api', 'production', 'qa', 'governance', 'invariants', 'native', 'lab', 'assets', 'packages', 'pathtrace', 'routes', 'ci'] }),
+  winLeg('tests-api-prod', { only: ['production', 'qa', 'governance', 'invariants', 'native', 'lab', 'assets', 'packages', 'pathtrace', 'routes', 'audio'], extra_args: '--kind node' }),
+  winLeg('tests-other', { skip: ['audio', 'beiming', 'offscreen', 'beiming-bench', 'agent-layer', 'engine', 'film', 'render', 'env', 'cli', 'c-style', 'comp', 'style', 'site', 'production', 'qa', 'governance', 'invariants', 'native', 'lab', 'assets', 'packages', 'pathtrace', 'routes', 'ci'] }),
   winLeg('tests-bench', { only: ['beiming-bench', 'agent-layer'] }),
 ];
 
@@ -250,11 +249,11 @@ export function splitBeiming(files) {
 }
 
 // 只改测试文件时只跑它所在的域与分片，前提是没有别的域（或 beiming 另一片）的测试把它当数据读。下面两类改到一律全量：
-// 源码目录里的自检（*selftest.test.mjs：beiming/kernel、beiming/api 的测试会读它们），以及 tests/ci/run-tests.test.mjs / shards.mjs 按路径点名的几个测试文件。
+// 源码目录里的自检（*selftest.test.mjs：beiming/kernel 的测试会读它们），以及 tests/ci/run-tests.test.mjs / shards.mjs 按路径点名的几个测试文件。
 // ci-plan.test.mjs 按仓库真实的引用图核对：出现新的「被别的域读的测试文件」就红
 export const DISCOVERED_TEST_RE = /(?:^|\/)(?:[^/]*\.test\.(?:mjs|js|cjs)|test_[^/]*\.py)$/i;
 export const TEST_ALWAYS_FULL_RE = /selftest\.test\.mjs$/i;
-export const TESTS_READ_BY_OTHERS = ['beiming/api/api.test.mjs', 'beiming/cards/m1a-cards.test.mjs', 'beiming/jobs/safety.test.mjs', 'engine/audio/test_audio.py', 'engine/look/look.test.mjs', 'engine/look/r187-look-regression.test.mjs', 'lab/regress.test.mjs', 'tests/audio/test_audio_stream.py', 'tests/audio/test_cli_signal_state.py'];
+export const TESTS_READ_BY_OTHERS = ['beiming/cards/m1a-cards.test.mjs', 'beiming/jobs/safety.test.mjs', 'engine/audio/test_audio.py', 'engine/look/look.test.mjs', 'engine/look/r187-look-regression.test.mjs', 'lab/regress.test.mjs', 'tests/audio/test_audio_stream.py', 'tests/audio/test_cli_signal_state.py'];
 
 // 目录扫描根（readdirSync directory scan）：beiming/kernel/conformance/scan.mjs 的 renderSourceFiles() 按目录遍历这 4 个根（含子目录）下的 .js / .mjs，
 // beiming/cards/m1a-cards.test.mjs（a 片）与 beiming/kernel/conformance/conformance.test.mjs（b 片）把扫到的文件当数据读；静态 import 图里没有从这两个
@@ -326,7 +325,7 @@ export function isSmokePath(p) {
 // 不在表里的代码路径一律全量：根配置、工作流、共享脚本、tests/ 下的非测试文件、未知目录，以及 engine/ 整个目录——有跨引用或不确定就 Fail-Closed。
 // engine/ 不进表有两个原因：页面在浏览器里加载这些模块，引用图看不到；engine/audio/ 还被出片链以 python -m engine.audio.voice / engine.audio.qa 调用，
 // tests/native、tests/offscreen、tests/style、beiming/jobs 的测试都会跑到它（ci-plan.test.mjs 按引用图算出来 12 个域）。
-const BEIMING_CORE_DOMAINS = ['beiming', 'beiming-api', 'beiming-bench', 'chaos', 'ci', 'cli', 'env', 'film', 'invariants', 'offscreen', 'style', 'tools'];
+const BEIMING_CORE_DOMAINS = ['beiming', 'beiming-bench', 'chaos', 'ci', 'cli', 'env', 'film', 'invariants', 'offscreen', 'style', 'tools'];
 const ROUTE_COMMON_DOMAINS = ['assets', 'audio', 'beiming', 'c-style', 'ci', 'cli', 'env', 'film', 'governance', 'offscreen', 'production', 'qa', 'render', 'routes', 'style', 'tools'];
 export const ROUTABLE = {
   'core/api/index/': { domains: ['beiming', 'ci', 'cli', 'core', 'evals', 'tools'], halves: ['b'], golden: false, smoke: false, fileTia: true },
@@ -336,29 +335,29 @@ export const ROUTABLE = {
   // 目录级设 golden: true、smoke: true 作为未传 tiaGraph 或回落目录级时的 Fail-Closed 保守上界；
   // 传入 tiaGraph 且命中文件级 TIA 收窄时，由 ci-filter.mjs 按 pixelClosure / smokeClosure 精确判定单个文件是否触发 golden / smoke。
   'core/backends/webgpu/tsl/': { domains: ['beiming', 'c-style', 'ci', 'cli', 'core', 'env', 'film', 'golden', 'native', 'offscreen', 'production', 'qa', 'render', 'style', 'tools'], golden: true, smoke: true, fileTia: true },
-  'core/backends/': { domains: ['beiming', 'beiming-api', 'c-style', 'ci', 'cli', 'core', 'env', 'film', 'golden', 'invariants', 'native', 'offscreen', 'production', 'qa', 'render', 'style', 'tools'], golden: true, smoke: true, fileTia: true },
-  'core/comp/': { domains: ['beiming', 'beiming-api', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'invariants', 'offscreen', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
+  'core/backends/': { domains: ['beiming', 'c-style', 'ci', 'cli', 'core', 'env', 'film', 'golden', 'invariants', 'native', 'offscreen', 'production', 'qa', 'render', 'style', 'tools'], golden: true, smoke: true, fileTia: true },
+  'core/comp/': { domains: ['beiming', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'invariants', 'offscreen', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
   // 决定 D23（docs/DECISIONS.md#D23）放行旧目录（engine/、tools/、routes/）静态引用 core/foundation/；
   // 目录级设 golden: true、smoke: true 作为未传 tiaGraph 或回落目录级时的 Fail-Closed 保守上界；
   // 传入 tiaGraph 且命中文件级 TIA 收窄时，仅位于 pixelClosure / smokeClosure 的出片链路文件触发 golden / smoke，其余独立工具文件不占用自托管槽位。
   'core/foundation/': {
     domains: [
-      'agent-layer', 'assets', 'audio', 'beiming', 'beiming-api', 'c-style', 'chaos', 'ci', 'cli', 'comp', 'core', 'dcc',
+      'agent-layer', 'assets', 'audio', 'beiming', 'c-style', 'chaos', 'ci', 'cli', 'comp', 'core', 'dcc',
       'engine', 'env', 'evals', 'film', 'golden', 'governance', 'invariants', 'native', 'offscreen', 'packages',
       'paint', 'pathtrace', 'production', 'qa', 'render', 'routes', 'site', 'style', 'tools',
     ],
     golden: true, smoke: true, fileTia: true,
   },
   'core/jobs/': { domains: ['beiming', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'invariants', 'tools'], halves: ['b'], golden: false, smoke: false, fileTia: true },
-  'core/kernel/': { domains: ['beiming', 'beiming-api', 'c-style', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'golden', 'invariants', 'native', 'offscreen', 'production', 'qa', 'render', 'style', 'tools'], golden: true, smoke: true, fileTia: true },
-  'core/media/': { domains: ['beiming', 'beiming-api', 'chaos', 'ci', 'core', 'env', 'film', 'invariants', 'offscreen', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
-  'packages/audio/': { domains: ['audio', 'beiming', 'beiming-api', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'invariants', 'offscreen', 'packages', 'style', 'tools'], golden: false, smoke: false },
+  'core/kernel/': { domains: ['beiming', 'c-style', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'golden', 'invariants', 'native', 'offscreen', 'production', 'qa', 'render', 'style', 'tools'], golden: true, smoke: true, fileTia: true },
+  'core/media/': { domains: ['beiming', 'chaos', 'ci', 'core', 'env', 'film', 'invariants', 'offscreen', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
+  'packages/audio/': { domains: ['audio', 'beiming', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'invariants', 'offscreen', 'packages', 'style', 'tools'], golden: false, smoke: false },
   'audio/': { domains: ['audio', 'cli', 'env', 'film', 'production', 'render', 'tools'], golden: true, smoke: true },
-  'beiming/api/': { domains: ['beiming', 'beiming-api', 'ci', 'cli', 'env', 'film', 'invariants', 'style', 'tools'], golden: false, smoke: false },
+  'beiming/api/': { domains: ['beiming', 'ci', 'cli', 'env', 'film', 'invariants', 'style', 'tools'], golden: false, smoke: false },
   'beiming/jobs/': { domains: BEIMING_CORE_DOMAINS, golden: false, smoke: false },
   'beiming/calib/': { domains: ['beiming', 'beiming-bench', 'ci'], golden: false, smoke: false },
   'beiming/infer/': { domains: ['beiming'], halves: ['b'], golden: false, smoke: false },
-  'beiming/bench/': { domains: ['beiming', 'beiming-api', 'beiming-bench', 'ci', 'cli', 'offscreen', 'tools'], halves: ['b', 'c'], golden: false, smoke: false },
+  'beiming/bench/': { domains: ['beiming', 'beiming-bench', 'ci', 'cli', 'offscreen', 'tools'], halves: ['b', 'c'], golden: false, smoke: false },
   // （render：tests/render/forma-glb.test.mjs 引用 asset.forma 卡）
   'beiming/cards/': { domains: [...BEIMING_CORE_DOMAINS, 'render'].sort(), golden: false, smoke: false },
   // （engine：tests/engine/toon-core-parity.test.mjs 拿核心底盘的 toon.mjs 与 engine/shade/toon.js 对）

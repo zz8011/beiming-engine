@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto';
 import { parseGlb, packGlb, checkInput, readAccessor, rebuild, QUANT_EXT, quantizeGlb } from './quantize.mjs';
 import { validateGLBBuffer } from './validate.mjs';
 import { EXIT, fail, bind, exitWith, log, onCleanup, offCleanup } from '../cli.mjs';
-import { defineCommand, runCli, isMain } from '../../../tools/lib/cli.mjs';
+import { defineCommand, runCli, isMain } from '../../../core/foundation/cli.mjs';
 
 export const lodName = (to, k) => to.replace(/\.glb$/i, '.lod' + k + '.glb');
 // 简化前后的面数与目标，按网格数据算（同一网格被多个节点引用只算一次，所以和按场景算的 triangles 可以不同）。

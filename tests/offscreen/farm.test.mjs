@@ -363,7 +363,7 @@ test('--json 信封不泄漏本机绝对路径：outputs[0].path 为仓库相对
   const realEncodeUrl = pathToFileURL(join(ROOT, 'engine/offscreen/encode.mjs')).href;
   const realChunksUrl = pathToFileURL(join(ROOT, 'engine/render/lib/chunks.mjs')).href;
   const realFfmpegUrl = pathToFileURL(join(ROOT, 'engine/render/lib/ffmpeg.mjs')).href;
-  const realCliLibUrl = pathToFileURL(join(ROOT, 'tools/lib/cli.mjs')).href;
+  const realCliLibUrl = pathToFileURL(join(ROOT, 'core/foundation/cli.mjs')).href;
 
   writeFileSync(join(sb, 'engine/offscreen/encode.mjs'), `export * from ${JSON.stringify(realEncodeUrl)};\n`);
   writeFileSync(join(sb, 'engine/render/lib/chunks.mjs'), `export * from ${JSON.stringify(realChunksUrl)};\n`);

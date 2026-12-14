@@ -8,7 +8,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EXIT, bind, exitWith, fail } from '../../../engine/native/cli.mjs';
 import { exportModels } from '../../../engine/native/bridge/export.mjs';
-import { defineCommand, isMain, runCli } from '../../../tools/lib/cli.mjs';
+import { defineCommand, isMain, runCli } from '../../../core/foundation/cli.mjs';
 
 const project = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 

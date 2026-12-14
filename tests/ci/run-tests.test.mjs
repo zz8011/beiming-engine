@@ -55,7 +55,7 @@ test('未知参数 exit 2；--json 时 stdout 是唯一一个信封对象', asyn
   assert.equal(j.json.schemaVersion, 1);
   assert.equal(j.json.ok, false);
   assert.equal(j.json.exitCode, 2);
-  assert.equal(j.json.error.code, 'usage.unknown-option', '与 tools/lib/cli.mjs 同一套用法错误码');
+  assert.equal(j.json.error.code, 'usage.unknown-option', '与 core/foundation/cli.mjs 同一套用法错误码');
 });
 
 test('--json 且 GITHUB_ACTIONS=true：fail / env / skip 三种状态都触发注解时 stdout 仍只有那一个可解析的 JSON 信封', async t => {
@@ -185,7 +185,7 @@ test('domainOf / inScope：路径规则', () => {
   assert.equal(domainOf('tests/render/a.test.mjs'), 'render');
   assert.equal(domainOf('tests/a.test.mjs'), 'root');
   assert.equal(domainOf('engine/audio/test_audio.py'), 'audio');
-  assert.equal(domainOf('beiming/api/api.test.mjs'), 'beiming-api');
+  assert.equal(domainOf('beiming/api/x.test.mjs'), 'beiming');
   assert.equal(domainOf('beiming/bench/exam.test.mjs'), 'beiming-bench');
   assert.equal(domainOf('beiming/cards/m1a-cards.test.mjs'), 'beiming');
   assert.equal(domainOf('engine/look/look.test.mjs'), 'engine');

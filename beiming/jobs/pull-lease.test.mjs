@@ -1,5 +1,5 @@
 // pull-lease/0.1 无状态拉取租约协议测试：端到端调度、节点失联与断点续传故障恢复、服务重启恢复、Bearer 鉴权、413/404/405/500、超时与无挂起句柄。
-// 绝不导入 beiming/api/*；所有 server / socket / 临时目录均在 t.after 中干净关闭。
+// 所有 server / socket / 临时目录均在 t.after 中干净关闭。
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';

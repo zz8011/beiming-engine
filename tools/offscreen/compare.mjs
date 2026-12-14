@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { CliError, defineCommand, isMain, runCli, usageError } from '../lib/cli.mjs';
+import { CliError, defineCommand, isMain, runCli, usageError } from '../../core/foundation/cli.mjs';
 import { createServer } from '../../engine/render/lib/server.mjs';
 import { chromeArgs, chromeExecutable, defaultAngle } from '../../engine/render/lib/gpu.mjs';
 import { loadGpu, toOffscreenCliError } from '../../engine/offscreen/load.mjs';

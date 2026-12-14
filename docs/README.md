@@ -48,7 +48,6 @@
 | [架构边界索引](architecture/README.md) | 一页一条讲清核心分层、新旧目录边界、agent 控制面、后端与插件、发行包、B 路线运行时、作品与产物、core-render 拆仓 |
 | [core-render 拆仓边界](architecture/core-render-split-boundary.md) | Rust `beiming-core-path`（`core-render`）独立拆分仓的 `Cargo.toml`、源码零 `unwrap` 与集成门禁契约 |
 | [新系统根目录 beiming/](../beiming/README.md) | 12 个一级组件总览、与 `core/` 5 层 DAG 的兼容边界、三条依赖规则与 `guard.mjs` 守门说明 |
-| [制片接口 beiming/api](../beiming/api/README.md) | 给 agent 用的 HTTP 制片服务与命令行薄壳（23 个路由动词，[OpenAPI](../beiming/api/openapi.json)） |
 | [异步推理 beiming/infer](../beiming/infer/README.md) | 外部推理作业协议、内容寻址缓存、内容锁与用量入账 |
 | [硬表面核心接管记录](../beiming/bench/takeover/hard-surface/README.md) | 2026-12-08 批准硬表面片型默认切至核心帧源（28 天并行对照期至 2027-01-05）与门禁实测读数 |
 | [几何建模内核 packages/forma](../packages/forma/README.md) | 仓内参数化与布尔几何内核（Rust / WASM / CLI / 4 工具 MCP），经 `asset.forma` 卡对接制片系统 |

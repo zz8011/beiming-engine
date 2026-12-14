@@ -185,8 +185,7 @@ test('inline pattern literals in non-test sources take the linear fast path', t 
     if (NOT_PRODUCT_SOURCE.test(file)) continue;
     for (const source of inlinePatterns(readFileSync(join(repoRoot, file), 'utf8'))) hits.push({ file, source });
   }
-  assert.ok(hits.length > 0, '枚举不到内联 pattern 字面量');
-  assert.ok(hits.some(hit => hit.source === '^[A-Za-z0-9_-]+\\.(glb|stl)$'), 'API 契约的资产文件名 pattern 应在枚举范围内');
+  // 旧 HTTP 契约删除后产品源码里可以没有内联 pattern；枚举器本身由下面「审计覆盖引号键…」一条守着
   const bounded = hits.filter(hit => patternRoute(hit.source) !== 'linear');
   assert.deepEqual(bounded, [], `以下内联 pattern 仍会进 100ms vm：\n${bounded.map(hit => `  ${hit.file} ${hit.source}`).join('\n')}`);
   const calls = t.mock.method(Script.prototype, 'runInContext');

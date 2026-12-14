@@ -11,7 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CliError, EXIT, defineCommand, isMain, runCli } from './lib/cli.mjs';
+import { CliError, EXIT, defineCommand, isMain, runCli } from '../core/foundation/cli.mjs';
 
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 

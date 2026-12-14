@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CliError, defineCommand, EXIT, isMain, runCli } from './lib/cli.mjs';
+import { CliError, defineCommand, EXIT, isMain, runCli } from '../core/foundation/cli.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const DEFAULT_ROOTS = Object.freeze(['packages/forma', 'beiming/sources/core/path/src']);

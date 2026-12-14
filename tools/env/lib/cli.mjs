@@ -10,14 +10,14 @@
 //   runCli({command, help, options, maxPositionals, run, onInterrupt})
 //       --help / -h：把 help 打到 stdout，exit 0，不执行 run（无副作用）
 //       未知参数：exit 2；--json 时 stdout 只有一个信封对象，人读的日志走 stderr
-//       参数解析的错误与 tools/lib/cli.mjs 同名：usage.unknown-option（「不认识的选项 --xxx」）、usage.missing-value、
+//       参数解析的错误与 core/foundation/cli.mjs 同名：usage.unknown-option（「不认识的选项 --xxx」）、usage.missing-value、
 //       usage.bad-value、usage.extra-argument（tests/cli/contract.test.mjs 按这套口径逐个验证 package.json 里的脚本）
 //       run(values, positionals, ctx) 返回 {exitCode?, error?, warnings?, outputs?, ...extra}；抛 CliError 按其退出码结束
 //       onInterrupt(sig)：收到 SIGINT/SIGTERM 后、清理之前调用，返回 {message?, ...extra}，extra 并进中断信封（例如 runJson），
 //       message 换掉中断的错误说明；它自己负责限时。之后 run 再返回的结果不再输出
 //
 // 还没对齐的：各命令自己的错误码（如 env-check-failed）仍是扁平写法，C2 要求点分前缀，改造时一并换。
-import { EXIT as BASE_EXIT, commandEnvelope, describeNodeParseArgsError, isMain, parseNodeArgs, wantsLiteralHelp } from '../../lib/cli.mjs';
+import { EXIT as BASE_EXIT, commandEnvelope, describeNodeParseArgsError, isMain, parseNodeArgs, wantsLiteralHelp } from '../../../core/foundation/cli.mjs';
 
 export { isMain };
 

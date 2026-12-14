@@ -3,7 +3,7 @@
 //   o = f·|T⊥|/D + f·tan|Δ转角| − a·(1 − 1/m)，再加羽化宽度 e 与安全余量 s = max(0.25·o, 16)；拉镜（m < 1）时扩张项变成 + a·(1/m − 1)
 //   f = (H/2)/tan(fov/2)（竖直视场）；m = D/(D − Tz)；a = 画框边到扩张中心的距离（左右 W/2，上下 H/2，沿视轴推拉）
 // 只适用于层面正对相机、转角较小；有滚转、大角度摇镜时改用逐帧投影四角的数值方法（或改用穹顶）。
-import { CliError, defineCommand, isMain, runCli } from '../lib/cli.mjs';
+import { CliError, defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 
 export function bleed({ D, fov, tx = 0, ty = 0, tz = 0, pan = 0, tilt = 0, feather = 0, W = 1920, H = 1080 }) {
   if (!(D > 0)) throw new RangeError(`D 须为正数，收到 ${D}`);

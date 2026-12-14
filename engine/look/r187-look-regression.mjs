@@ -42,7 +42,7 @@ import { Buffer } from 'node:buffer';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { isMain } from '../../tools/lib/cli.mjs';
+import { isMain } from '../../core/foundation/cli.mjs';
 import { loadReference } from '../shade/regression-reference.mjs';
 import { createServer } from '../render/lib/server.mjs';
 import { launchBrowser, defaultAngle, isSoftwareRenderer } from '../render/lib/gpu.mjs';

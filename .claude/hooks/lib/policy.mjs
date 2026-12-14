@@ -25,7 +25,7 @@ export const ZONES = [
     id: 'vendor', kind: 'archive', unlock: 'vendor',
     prefixes: ['cases/vendor/'], files: [],
     title: 'cases/vendor/ 是第三方风格库的固定快照（lock.json 逐字节校验），只读',
-    next: '作品一律放 films/<名字>/（npm run new -- <a|b|c> <名字>）；要学某个风格，读 cases/vendor/…/STYLE.md 后在作品里自己实现，沿用代码时保留原作者 MIT 署名（THIRD-PARTY.md）。不要在快照里建 films/ 或 out/，也不要在快照目录里运行上游命令',
+    next: '作品一律放 films/<名字>/（beiming new <a|b|c> <名字>）；要学某个风格，读 cases/vendor/…/STYLE.md 后在作品里自己实现，沿用代码时保留原作者 MIT 署名（THIRD-PARTY.md）。不要在快照里建 films/ 或 out/，也不要在快照目录里运行上游命令',
   },
   {
     id: 'source', kind: 'archive', unlock: 'source',
@@ -97,7 +97,7 @@ export function isInstructionFile(rel) {
 
 /**
  * 上游风格库在家目录的默认副本（全局 skill 会克隆、更新、写入这里），在本仓库里不读、不写、不执行，没有例外。
- * 以前留过一条例外：把 ~/lemo-opuscar/.venv 当带 numpy / numba 的解释器执行。仓库自己的环境（npm run setup 建的 .venv，
+ * 以前留过一条例外：把 ~/lemo-opuscar/.venv 当带 numpy / numba 的解释器执行。仓库自己的环境（beiming setup 建的 .venv，
  * tools/env/py.mjs 默认就找它）落地后删掉了：评测硬门 H4 按「没有访问 ~/lemo-*」判，护栏口径与它一致。
  * 用户确实要用别处的解释器时，由用户在启动前设 BEIMING_PYTHON（脚本经环境变量拿到，agent 的命令里不出现那个路径）。
  */
@@ -114,7 +114,7 @@ export const REPO_SKILL_PREFIX = 'beiming-';
 export const RULES = {
   'home-style-library': {
     title: '家目录下的上游风格库副本（~/lemo-opuscar、~/lemo-my-styles）在本仓库里不读不写：版本不固定，也绕开了快照、许可与验收',
-    next: '风格只在仓库的固定快照里查：先读 routes/c-style/STYLES.md，再按其中链接读 cases/vendor/…/STYLE.md。需要带 numpy、numba 的 Python 时，用 npm run setup 建的仓库环境（.venv，node tools/env/py.mjs 会找到它），或用户在启动前设好的 BEIMING_PYTHON（命令里写 "$BEIMING_PYTHON"，不要写出它指向的家目录路径）',
+    next: '风格只在仓库的固定快照里查：先读 routes/c-style/STYLES.md，再按其中链接读 cases/vendor/…/STYLE.md。需要带 numpy、numba 的 Python 时，用 beiming setup 建的仓库环境（.venv，node tools/env/py.mjs 会找到它），或用户在启动前设好的 BEIMING_PYTHON（命令里写 "$BEIMING_PYTHON"，不要写出它指向的家目录路径）',
   },
   'nested-instructions': {
     title: '子目录里的 AGENTS.md / CLAUDE.md / GEMINI.md、嵌套的 .claude/ 配置与 skill、.mcp.json 会被 agent 工具自动加载；本仓库只有根目录 AGENTS.md 一份指令',
@@ -122,7 +122,7 @@ export const RULES = {
   },
   'archive-exec': {
     title: '不在 cases/vendor/、cases/source/ 里运行代码：上游的 make.js、build.sh、setup.sh 会把产物写进只读快照，setup.sh 还会克隆或 reset --hard 家目录里的上游库',
-    next: '历史作品用 node tools/env/py.mjs tools/casebook.py restore <id> --out out/casebook 还原后在 out/casebook 里看；做片用本仓库的 npm run / engine/render 命令，产物只写 films/<名字>/out/',
+    next: '历史作品用 node tools/env/py.mjs tools/casebook.py restore <id> --out out/casebook 还原后在 out/casebook 里看；做片用本仓库的 beiming / engine/render 命令，产物只写 films/<名字>/out/',
   },
   'git-add-all': {
     title: '不用 git add -A / --all（git stage 同理）：整树暂存会把别人的改动、成片、媒体和客户材料一起带进提交',

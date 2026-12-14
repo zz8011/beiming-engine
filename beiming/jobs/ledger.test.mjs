@@ -397,9 +397,9 @@ test('A15-9 旧 API 账本兼容读取：作业行映射成六维，请求流水
   const file = join(tempDir(t, 'legacy'), 'film.ledger.jsonl');
   const modern = jobs.appendJobLedger(join(tempDir(t, 'modern'), 'ledger.jsonl'), { ...baseRow, gpuSeconds: 2, tokensByTier: { opus: 5 } });
   const lines = [
-    // beiming/api/server.mjs 的请求流水行
+    // 旧 HTTP 接口的请求流水行
     { seq: 1, step: 'render', ok: true, wallMs: 12, gpuSeconds: 0, tokens: 600, modelTokens: 0, frames: 0 },
-    // beiming/api/work.mjs 的作业终态行
+    // 旧 HTTP 接口的作业终态行
     { seq: 2, step: 'job.render', job: 'job-1', rev: 3, status: 'failed', ok: false, wallMs: 1200, gpuSeconds: 1.25, tokens: 0, modelTokens: 90, frames: 4 },
     // 同一个文件里的钩子行：带作业号但不是终态
     { seq: 3, step: 'harvest-hook', job: 'job-1', rev: 3, ok: true, wallMs: 0, gpuSeconds: 0, tokens: 0, modelTokens: 0, frames: 0 },

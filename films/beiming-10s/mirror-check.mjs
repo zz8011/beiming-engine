@@ -19,7 +19,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CliError, defineCommand, isMain, runCli } from '../../tools/lib/cli.mjs';
+import { CliError, defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_ROOT = resolve(HERE, '../..');
@@ -370,7 +370,7 @@ export function checkMirror(film, texts, { root = DEFAULT_ROOT, assetRoot = root
   return { ok: !diagnostics.some(x => x.level === 'error'), diagnostics, expected: exp, values: v };
 }
 
-// ───────────────────────── 命令行（tools/lib/cli.mjs：docs/CLI.md 的约定） ─────────────────────────
+// ───────────────────────── 命令行（core/foundation/cli.mjs：docs/CLI.md 的约定） ─────────────────────────
 
 export const command = defineCommand({
   name: 'mirror-check',

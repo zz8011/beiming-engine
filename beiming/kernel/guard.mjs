@@ -105,12 +105,6 @@ const FIXED_TMP_DEBT = Object.freeze({});
 
 // 单文件 ≤ 600 行 ratchet：既有超限老文件只减不增，新文件与 core/* / packages/* 严控 ≤ 600 行。
 const LEGACY_FILE_LINE_LIMITS = Object.freeze({
-  'beiming/api/agents.mjs': 1178,
-  'beiming/api/delegate-roles.mjs': 1421,
-  'beiming/api/pipeline.mjs': 1645,
-  'beiming/api/server.mjs': 830,
-  'beiming/api/shutdown.mjs': 755,
-  'beiming/api/work.mjs': 1791,
   'beiming/cards/_raster/atmosphere/height-fog/raster.mjs': 645,
   'beiming/cards/asset/glb-bridge/index.mjs': 1833,
   'beiming/cards/motion/roll-bank/index.mjs': 651,

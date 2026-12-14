@@ -10,13 +10,13 @@
 //   fps = fpsDeclared ?? timelineFps（旧字段，保留兼容）；contract = window.BEIMING_CONTRACT（缺省 1）
 // 默认写进影片目录本身；--out 换目录（tools/film 写进运行目录，不碰作品源码），--no-events 只探测不写事件表。
 // 事件表由页面在加载时算好（engine/core/tempo.js 的 createEvents），这里不调用 render(t)，不渲帧。
-// 参数、--help（无副作用、不启动浏览器）、--json 信封与退出码按命令约定库 tools/lib/cli.mjs（docs/CLI.md）：
+// 参数、--help（无副作用、不启动浏览器）、--json 信封与退出码按命令约定库 core/foundation/cli.mjs（docs/CLI.md）：
 //   0 成功；1 页面报错（脚本 / 文档 404、未捕获异常、等 READY 超时）；2 用法错误或找不到页面；4 页面契约不满足
 //   （没有 render 函数、DUR 不是有限正数、EV 不是数组）。--json 时 data = { probe, written }。
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CliError, defineCommand, isMain, runCli } from '../../tools/lib/cli.mjs';
+import { CliError, defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const repoRel = p => path.relative(REPO, p).split(path.sep).join('/');   // 信封里的路径：仓库相对、正斜杠（docs/CLI.md 第 2 节）

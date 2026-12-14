@@ -1,9 +1,0 @@
-- 不兼容：给使用者的命令统一成一个写法 `beiming <子命令>`，原来的 27 条 `npm run …` 命令里删掉了 20 条；另外 7 条（`new`、`film`、`qa`、`env:doctor`、`audio:sfx`、`audio:music`、`audio:qa`）暂时还能用，因为仓库里给 agent 的技能和守卫提示还在教这种写法，等它们改完再删。以前怎么做的事，现在照样能做，只是换个写法；敲错时会提示正确的写法（例如敲 `beiming audio:sfx` 会提示 `beiming audio sfx`）。在仓库里第一次用先运行一次 `npm link`，之后直接敲 `beiming`；不想这样做，就把 `beiming` 换成 `node tools/cli.mjs`。`beiming --help` 一屏列出全部命令。新旧写法对照（旧写法里的 `--` 去掉，后面的参数照抄）：
-  - 新建作品、出片、检查：`npm run new -- …` → `beiming new …`；`npm run film -- …` → `beiming film …`；`npm run qa -- …` → `beiming qa …`；`npm run env:doctor` → `beiming doctor`；`npm run setup` → `beiming setup`（旧写法也还能用）
-  - 贴图与离屏：`npm run paint -- …` → `beiming paint …`；`npm run dcc:sync` → `beiming dcc sync`；`npm run offscreen -- …` → `beiming offscreen …`
-  - 声音：`npm run audio:build` / `audio:qa` / `audio:voice` / `audio:music` / `audio:sfx` → `beiming audio build` / `qa` / `voice` / `music` / `sfx`
-  - A 路线字体与底板：`npm run fonts:fetch` / `fonts:subset` → `beiming fonts fetch` / `subset`；`npm run plates:check` / `plates:bleed` / `plates:uv-plan` → `beiming plates check` / `bleed` / `uv-plan`
-  - B 路线：`npm run b:preflight` / `b:render` / `b:prepare` / `b:runtime` / `b:build-runtime` → `beiming b preflight` / `render` / `prepare` / `runtime` / `build-runtime`
-  - C 路线：`npm run c:styles` / `c:setup` / `c:runtime` → `beiming c styles` / `setup` / `runtime`；`npm run c:build` 是早就停用的旧入口，改用 `beiming film build`；`npm run c:events`（导出声画事件表）是出片流程里的一步，`beiming film build` 会自己做，单独要用时写 `node engine/render/events.mjs <影片目录>`
-  - 其余 `npm run` 命令（测试、仓库检查、评测、案例库、作品站等开发和维护用的）不变。
-- 新增仓库检查 `agent.readonly-commands`：只读区（`.claude/`、`.githooks/`）里还写着的 `npm run <脚本>`，`package.json` 里必须留着；要删脚本，先由有权限的人把只读区改成新写法。

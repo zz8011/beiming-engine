@@ -12,7 +12,7 @@
 //   文件：*.test.{mjs,js,cjs} 是 Node 测试，test_*.py 是 Python unittest。
 //   范围：git 跟踪的文件加上未跟踪、未被忽略的文件（不是 git 检出时遍历目录）。
 //   不发现：cases/、films/、packages/forma/、packages/raea/ 目录（packages/forma 与 packages/raea 是独立包，测试用包自己的命令跑；packages/audio 归 packages 域）；任何一级名为 fixtures、__fixtures__、node_modules、out、__pycache__ 或以点开头的目录。
-//   域：tests/<域>/… → <域>；engine/audio/… → audio（与 audio/、tests/audio/ 同属声音链路）；beiming/api/… → beiming-api；beiming/bench/… → beiming-bench；其余按第一级目录
+//   域：tests/<域>/… → <域>；engine/audio/… → audio（与 audio/、tests/audio/ 同属声音链路）；beiming/bench/… → beiming-bench；其余按第一级目录
 //       （engine、lab、audio、tools…），根目录下的文件 → root。同名的 tests/<域>/ 与同名目录里的测试合成一个域。
 // 每个域的 Node 测试由一个 `node --test` 进程运行，Python 测试默认由一个解释器进程运行（加 `--parallel` 或 `--py-workers <n>` 时，
 // 多文件 Python 域按文件分片并发执行，受 `suite.json` 的 `concurrency` 约束）；域之间顺序执行。
@@ -37,8 +37,8 @@
 // 在 GitHub Actions 里（GITHUB_ACTIONS=true）另写失败注解和 $GITHUB_STEP_SUMMARY 汇总表。
 //
 // 本文件同时导出一组命令约定的小工具（参数解析、退出码、--json 信封、带超时与进程树清理的子进程），供 tools/check-all.mjs
-// 与 tests/ci/ 下的脚本复用。P02 的 tools/lib/cli.mjs 合入后，这些工具改为从那里导入，行为保持附录 C1/C2 不变。
-import { CliError as BaseCliError, EXIT as BASE_EXIT, commandEnvelope, isMain, scanArgv } from './lib/cli.mjs';
+// 与 tests/ci/ 下的脚本复用。P02 的 core/foundation/cli.mjs 合入后，这些工具改为从那里导入，行为保持附录 C1/C2 不变。
+import { CliError as BaseCliError, EXIT as BASE_EXIT, commandEnvelope, isMain, scanArgv } from '../core/foundation/cli.mjs';
 
 export { isMain };
 import { candidates as envPythonCandidates, pythonEnv as envPythonEnv } from '../core/foundation/python.mjs';
@@ -68,7 +68,7 @@ export class CliError extends BaseCliError {
 // 严格解析参数。spec = { 名字: { type: 'bool' | 'string' | 'list' | 'multi' | 'int', short?: 'h' } }；
 // list 可重复、可逗号分隔；multi 可重复、不按逗号拆（值本身可能带逗号，例如测试名）。
 // 未知参数、缺值、类型不对一律抛 CliError(2)。positional 为允许的位置参数个数上限（默认 0）。
-// 用法错误的码与 tools/lib/cli.mjs 同名（docs/CLI.md 第 4 节）：usage.unknown-option（「不认识的选项 --xxx」）、
+// 用法错误的码与 core/foundation/cli.mjs 同名（docs/CLI.md 第 4 节）：usage.unknown-option（「不认识的选项 --xxx」）、
 // usage.missing-value、usage.bad-value、usage.extra-argument；各命令自己的用法错误用 usageError(message, hint, code)。
 export function parseArgs(argv, spec, { positional = 0 } = {}) {
   const out = { _: [] };
@@ -535,7 +535,6 @@ export function domainOf(rel) {
   if (parts.length === 1) return 'root';
   if (parts[0] === 'tests') return parts.length > 2 ? parts[1] : 'root';
   if (parts[0] === 'engine' && parts[1] === 'audio') return 'audio';
-  if (parts[0] === 'beiming' && parts[1] === 'api') return 'beiming-api';
   if (parts[0] === 'beiming' && parts[1] === 'bench') return 'beiming-bench';
   return parts[0];
 }

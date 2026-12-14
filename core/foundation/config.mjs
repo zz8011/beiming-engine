@@ -78,6 +78,10 @@ export function readRegisteredEnv(env = process.env) {
  * @param {{ caseInsensitive?: boolean }} [options]
  * @returns {Record<string, string>}
  */
+// 进程环境本身（不是快照）。命令约定库把它当成交给命令的 ctx.env：Windows 上变量名不分大小写（Path / PATH）的读取只有它做得到，
+// buildChildEnv 拷出来的普通对象做不到。要给子进程备环境仍用 buildChildEnv。
+export const processEnv = () => process.env;
+
 export function buildChildEnv(overrides = {}, base = process.env, { caseInsensitive = process.platform === 'win32' } = {}) {
   const out = {};
   const keyByLower = caseInsensitive ? new Map() : null;
@@ -165,17 +169,14 @@ export const ENV_SCHEMA = Object.freeze([
   list('BEIMING_SFX_ROOT', 'audio'), str('BEIMING_SFX_CACHE', 'audio'), str('BEIMING_SFX_OFFLINE', 'audio'),
   str('BEIMING_SH', 'bin'), str('BEIMING_VENDOR_ROOT', 'path'), str('BEIMING_MACHINES', 'path'),
   str('BEIMING_PRECOMMIT_ALLOW', 'job'), int('BEIMING_PRECOMMIT_GIT_TIMEOUT_MS', 'job'),
-  str('BEIMING_API_URL', 'agent'), str('BEIMING_DIRECTOR_MODEL', 'agent'), str('BEIMING_WORKER_MODEL', 'agent'),
-  str('BEIMING_REVIEW_ENDPOINT', 'agent'), secret('BEIMING_REVIEW_API_KEY', 'agent'), str('BEIMING_REVIEW_MODEL', 'agent'),
-  int('BEIMING_REVIEW_CONCURRENCY', 'agent', { max: 16 }), test('BEIMING_TEST_NETWORK'), test('BEIMING_TEST_FILES'),
+  test('BEIMING_TEST_NETWORK'), test('BEIMING_TEST_FILES'),
   test('BEIMING_TEST_ROOT'), test('BEIMING_TEST_GREP'), test('BEIMING_TEST_SKIP'),
   // 对外服务与作业
-  secret('BEIMING_API_TOKEN', 'job'), secret('B8_HOST_SECRET', 'job'), secret('BM_A13_HOST_TOKEN', 'job'),
+  secret('B8_HOST_SECRET', 'job'), secret('BM_A13_HOST_TOKEN', 'job'),
   str('BEIMING_DSTACK_HOST', 'job'), str('BEIMING_DSTACK_FILM', 'job'), str('BEIMING_DSTACK_GPU', 'job'), str('BEIMING_JOB_INSTANCE', 'job'),
   str('BEIMING_SANDBOX_OCI_RUNTIME', 'job'), str('BEIMING_SANDBOX_OCI_IMAGE', 'job'), str('BEIMING_APP', 'job'),
   bool('BEIMING_RASTER_GATE_STRICT', 'job'),
   // Agent 调用
-  str('BEIMING_AGENT_ENDPOINT', 'agent'), secret('BEIMING_AGENT_API_KEY', 'agent'), str('BEIMING_AGENT_MODEL', 'agent'),
   secret('ANTHROPIC_API_KEY', 'agent'), str('CLAUDE_CONFIG_DIR', 'agent'), str('BEIMING_SKIP_CLAUDE_DOCTOR', 'agent'),
   // 评测与实验
   str('BEIMING_EVAL_ROOT', 'eval'), str('BEIMING_EVAL_HOME', 'eval'), str('BEIMING_REQUIRE', 'eval'),

@@ -1,4 +1,4 @@
-// B 路线命令约定（docs/CLI.md、附录 C1/C2）：每个入口都用 tools/lib/cli.mjs——--help 退出 0、输出到 stdout、不产生任何文件；
+// B 路线命令约定（docs/CLI.md、附录 C1/C2）：每个入口都用 core/foundation/cli.mjs——--help 退出 0、输出到 stdout、不产生任何文件；
 // 未知参数 exit 2；--json 时 stdout 只有一个 C2 信封；缺原生运行时的预检 exit 3，stderr 一行原因 + 一行下一步（验收 B1）。不启动 GPU。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -51,7 +51,7 @@ test('副作用记录钩子负对照：能抓到本进程写文件与经子进�
 for (const entry of ENTRIES) {
   test(`${entry}：用命令约定库；--help 退出 0、写 stdout、不产生文件`, t => {
     const src = readFileSync(new URL(`../../${entry}`, import.meta.url), 'utf8');
-    assert.match(src, /tools\/lib\/cli\.mjs['"]/, '入口直接 import tools/lib/cli.mjs（P02 契约测试按这个认）');
+    assert.match(src, /core\/foundation\/cli\.mjs['"]/, '入口直接 import core/foundation/cli.mjs（P02 契约测试按这个认）');
     assert.match(src, /\brunCli\(/);
     const { env, writes } = withWriteSpy(t);
     const r = run([entry, '--help'], env);

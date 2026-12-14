@@ -15,7 +15,7 @@ beiming doctor --route a
 
 - `npm link` 让 `beiming` 命令可用，只需一次；不想链接就把下面的 `beiming` 换成 `node tools/cli.mjs`。
 - `beiming setup` 建好全部依赖：npm 包、锁定版本的无头浏览器、仓库内的 Python 3.12 虚拟环境 `.venv`。它是幂等的，第二次运行不下载任何东西。
-- `beiming doctor` 只读体检。每一项给出「修复」命令，必需项不合格时退出码 3；照着修完再跑，直到退出码 0。`--route a|b|c|d` 只看某条路线需要的项。它也核对环境变量取值是否合规（`env.config`，和 core 启动时同一张登记表）、凭据目录 `~/.beiming` 与令牌文件的权限（`perm.home`、`perm.token`），并探测本机回环上的 ComfyUI 与北冥 API 服务（`loopback.*`，可选，`--quick` 不探测）。
+- `beiming doctor` 只读体检。每一项给出「修复」命令，必需项不合格时退出码 3；照着修完再跑，直到退出码 0。`--route a|b|c|d` 只看某条路线需要的项。它也核对环境变量取值是否合规（`env.config`，和 core 启动时同一张登记表）、凭据目录 `~/.beiming` 与令牌文件的权限（`perm.home`、`perm.token`），并探测本机回环上的 ComfyUI（`loopback.*`，可选，`--quick` 不探测）。
 - 脚本注册之前，直接运行同一个文件：`node tools/env/setup.mjs`、`node tools/env/doctor.mjs`。
 
 新环境第一次跑 setup 大约 3 分钟：2026-11-10 在 macOS arm64 的全新克隆上实测 2 分 58 秒，其中下载浏览器 60 秒，Python 依赖下载 45 秒，加上第一次导入 70 秒（见「第一次为什么慢」）。第二次运行 0.8 秒，什么都不下载。doctor 第一次约 4 秒（含一次浏览器冷启动），之后约 2 秒。
@@ -238,18 +238,7 @@ doctor 的 `env.vars` 一项会列出当前生效的变量，并提示 `BEIMING_
 | `BEIMING_BLENDER` | Blender（帧源 / 标准答案机 / 资产工具） | 指定 Blender 5.2.3 可执行文件的完整路径；版本与 sha256 按 `tools/env/spec.json` 的 `blender` 段核对 | macOS 优先 `/Applications/Blender.app/Contents/MacOS/Blender`，再找 PATH 里的 `blender`；Linux / Windows 找 PATH 里的 `blender` |
 | `BLENDER_BIN` | Blender（帧源 / 标准答案机 / 资产工具） | 装配烘焙工具（`core/backends/blender/bake.mjs`）兼容读取的 Blender 可执行路径别名，优先透传为 `BEIMING_BLENDER` | 不设（未设时回退到 `BEIMING_BLENDER` 与系统查找） |
 | `BEIMING_WORLD_ENV_SIZE` | Blender（帧源 / 标准答案机 / 资产工具） | Blender 场景包导出器（`beiming/sources/blender/export_pack.py`）烘焙连线程序化/HDRI 世界环境贴图的默认等距分辨率（如 `1024x512`）；`job.worldEnvSize` 优先 | `1024x512` |
-| `BEIMING_HOME` | 北冥 API 与代理（`beiming/api`） | 北冥的数据目录：`beiming mcp connect` 常驻进程的令牌、锁、状态文件，以及插件登记表 `plugins.json`（`beiming plugin`，见 [PLUGINS.md](PLUGINS.md)）；要求 0700；`beiming doctor` 核对它和令牌文件的权限 | `~/.beiming` |
-| `BEIMING_API_URL` | 北冥 API 与代理（`beiming/api`） | 北冥 API 命令行薄壳默认连接的服务地址；`--url` 优先 | `http://127.0.0.1:8080` |
-| `BEIMING_API_TOKEN` | 北冥 API 与代理（`beiming/api`） | 北冥 API 命令行薄壳的鉴权令牌；`--token` 优先 | 不设 |
-| `BEIMING_AGENT_ENDPOINT` | 北冥 API 与代理（`beiming/api`） | 北冥 API 委托模式与代理循环调用的模型接口地址 | 不设 |
-| `BEIMING_AGENT_API_KEY` | 北冥 API 与代理（`beiming/api`） | 北冥 API 委托模式与代理循环调用的模型接口密钥 | 不设 |
-| `BEIMING_AGENT_MODEL` | 北冥 API 与代理（`beiming/api`） | 北冥 API 委托模式与代理循环使用的默认模型名 | 不设 |
-| `BEIMING_DIRECTOR_MODEL` | 北冥 API 与代理（`beiming/api`） | 北冥 API 委托模式中导演角色专用模型名；未设时回退到 `BEIMING_AGENT_MODEL` | 同 `BEIMING_AGENT_MODEL` |
-| `BEIMING_WORKER_MODEL` | 北冥 API 与代理（`beiming/api`） | 北冥 API 委托模式中镜头工角色专用模型名；未设时回退到 `BEIMING_AGENT_MODEL` | 同 `BEIMING_AGENT_MODEL` |
-| `BEIMING_REVIEW_ENDPOINT` | 北冥 API 与代理（`beiming/api`） | 北冥 API 异族视觉审片客户端的模型接口地址；与 `BEIMING_REVIEW_API_KEY`、`BEIMING_REVIEW_MODEL` 齐备时启用 | 不设（未齐备时审片记 `not-run`） |
-| `BEIMING_REVIEW_API_KEY` | 北冥 API 与代理（`beiming/api`） | 北冥 API 异族视觉审片客户端的模型接口密钥 | 不设 |
-| `BEIMING_REVIEW_MODEL` | 北冥 API 与代理（`beiming/api`） | 北冥 API 异族视觉审片客户端使用的模型名 | 不设 |
-| `BEIMING_REVIEW_CONCURRENCY` | 北冥 API 与代理（`beiming/api`） | 北冥 API 异族视觉审片投票并发数上限（`1..16` 的安全整数；非法值抛参数错误） | `1` |
+| `BEIMING_HOME` | 八动词入口与插件（`beiming/api`） | 北冥的数据目录：`beiming mcp connect` 常驻进程的令牌、锁、状态文件，以及插件登记表 `plugins.json`（`beiming plugin`，见 [PLUGINS.md](PLUGINS.md)）；要求 0700；`beiming doctor` 核对它和令牌文件的权限 | `~/.beiming` |
 | `BEIMING_DENY_READ_DIRS` | 北冥沙箱与基准（`beiming/bench`、`beiming/jobs`） | 基准评测隔离执行时额外禁止读取的目录列表（按系统路径分隔符分隔） | 不设 |
 | `BEIMING_APP` | 北冥沙箱与基准（`beiming/bench`、`beiming/jobs`） | 沙箱执行层（`beiming/jobs/sandbox.mjs`）注入给受隔离进程的只读引擎目录路径，供隔离核验读取（不要手动设） | 由沙箱层设置（容器内为 `/app`） |
 | `BEIMING_CORE_RENDER` | 北冥核心光追内核（`beiming/sources/core`） | 核心路径追踪渲染程序 `core-render` 可执行文件的完整路径；未设时查找 `chassis/build.mjs` 按当前源码编好的版本 | 不设（按源码哈希查找已编译程序） |

@@ -36,12 +36,12 @@
 //   124 git 子进程超时（默认 60 秒，BEIMING_PRECOMMIT_GIT_TIMEOUT_MS=<毫秒> 可调）。
 // 临时放行：BEIMING_PRECOMMIT_ALLOW=<id,…>，只对这一次命令生效，只能由用户本人在 Claude Code 之外的终端里设置：
 //   检测到 CLAUDECODE=1（Claude Code 的工具运行的命令都带它）时忽略放行并提示；agent 护栏也拒绝 agent 设置这个变量。
-// 启用：npm run setup 会在本仓库设 git config core.hooksPath .githooks（只作用于本仓库，--no-hooks 跳过）；也可以自己执行这条命令。
+// 启用：beiming setup 会在本仓库设 git config core.hooksPath .githooks（只作用于本仓库，--no-hooks 跳过）；也可以自己执行这条命令。
 // 不改全局或系统级 git 配置。只读：不改任何文件。
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { CliError, defineCommand, isMain, runCli } from '../tools/lib/cli.mjs';
+import { CliError, defineCommand, isMain, runCli } from '../core/foundation/cli.mjs';
 import { isInstructionFile } from '../.claude/hooks/lib/policy.mjs';
 
 const ALLOW_ENV = 'BEIMING_PRECOMMIT_ALLOW';
@@ -356,7 +356,7 @@ function runTool(root, script, args, { register }) {
       clearTimeout(timer);
       unregister();
       let json = null;
-      try { json = JSON.parse(stdout); } catch { json = null; }
+      try { json = JSON.parse(stdout); } catch { /* 输出不是 JSON，json 保持 null */ }
       resolve({ code, signal, timedOut, stdout, stderr, json });
     });
   });
@@ -571,7 +571,7 @@ export const command = defineCommand({
     '  路径上、没点名工作区路径）照常阻断。',
     `临时放行：${ALLOW_ENV}=<id,…>，只对这一次命令生效，只能由用户本人在 Claude Code 之外的终端里设置（CLAUDECODE=1 时不生效）。`,
     `git 子进程超时默认 ${GIT_TIMEOUT_MS / 1000} 秒（退出 124），${GIT_TIMEOUT_ENV}=<毫秒> 可调。`,
-    '启用：npm run setup 会在本仓库执行 git config core.hooksPath .githooks（只作用于本仓库，setup --no-hooks 跳过）；停用：git config --unset core.hooksPath。',
+    '启用：beiming setup 会在本仓库执行 git config core.hooksPath .githooks（只作用于本仓库，setup --no-hooks 跳过）；停用：git config --unset core.hooksPath。',
     'git commit --no-verify 会跳过全部检查，只应由人本人在确认误报时使用。',
   ],
   options: {

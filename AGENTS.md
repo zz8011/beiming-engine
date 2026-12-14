@@ -12,7 +12,7 @@
 |---|---|
 | `core/` | 新内核：`foundation` 基础工具、`kernel` 纯函数、`media` 色彩与几何、`backends` 渲染后端、`comp` 合成、`jobs` 作业、`verify` 验收、`api` 给 agent 的八个工具（各层谁能引用谁见 [docs/architecture/](docs/architecture/README.md)） |
 | `engine/`、`tools/`、`routes/` | 四条路线的出片链、命令行工具、路线手册与模版 |
-| `beiming/` | 旧入口，只改兼容适配 |
+| `beiming/` | 旧中间层里还在用的部分（卡库、帧源、契约与守卫），只改兼容适配 |
 | `packages/` | `audio` 声音、`forma` 建模、`raea` B 路线运行时源码 |
 | `skills/` | 公开技能 |
 | `films/<名字>/` | 作品，唯一可写的产物区 |

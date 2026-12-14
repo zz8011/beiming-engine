@@ -4,7 +4,7 @@
 // 用法见 engine/audio/bne/README.md）；这里只做命令约定和选解释器（tools/env/py.mjs）。
 //   node tools/audio/bne.mjs --in <包.bne> --out <出.wav> [--seed N] [--no-shape] [--json]
 //   node tools/audio/bne.mjs --tex <纹理.bne> --evt <事件.bne> --out <出.wav> [--seed N] [--no-shape] [--json]
-import { isMain, runCli } from '../lib/cli.mjs';
+import { isMain, runCli } from '../../core/foundation/cli.mjs';
 import { pythonCommand } from './lib/front.mjs';
 
 export const command = pythonCommand({

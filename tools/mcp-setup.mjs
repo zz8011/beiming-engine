@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import { CliError, EXIT_MEANING, defineCommand, isMain, runCli } from './lib/cli.mjs';
+import { CliError, EXIT_MEANING, defineCommand, isMain, runCli } from '../core/foundation/cli.mjs';
 
 export const SERVER = 'beiming';
 export const CONNECT = Object.freeze({ command: 'beiming', args: ['mcp', 'connect'] });

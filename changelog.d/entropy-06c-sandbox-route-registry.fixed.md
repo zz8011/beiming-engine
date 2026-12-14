@@ -1,1 +1,0 @@
-- 补齐 12 处测试沙盒夹具（`precommit`、`repo-check`、`c-style/rules`、`dstack-render`、`new-film`、`standalone`、`render-pipeline`、`render/helpers`、`golden/cli`、`offscreen/farm`、`webgpu-scaffold`、`template-determinism`）对 `core/foundation` 与 `engine/production/route-registry.mjs` 的复制，修复第二轮模块拆分与下沉后的测试沙盒缺文件报错。
