@@ -402,3 +402,91 @@ test('路线档位表本身：A/C 上限 2k，D 上限 8k，三条路线都有�
   assert.equal(ROUTE_PROFILES.d.maxRes, '8k');
   assert.ok(ROUTE_PROFILES.d.bundles.includes('usd') && ROUTE_PROFILES.d.bundles.includes('mtlx'));
 });
+
+test('P1-1 负向：file.fmt/file.map 白名单与 cacheDir 防穿越守卫均 Fail-Closed', async () => {
+  const outsideDir = path.join(tmp, 'p1-outside');
+  mkdirSync(outsideDir, { recursive: true });
+  const outsideFile = path.join(outsideDir, 'evil.gltf');
+  writeFileSync(outsideFile, bytes);
+
+  const cacheDir = path.join(tmp, 'p1-cache');
+  mkdirSync(path.join(cacheDir, 'models', 'tea_set_01'), { recursive: true });
+
+  const posixBad = { map: 'gltf', res: '1k', fmt: '../../../p1-outside', url: 'https://dl.polyhaven.org/file/ph-assets/Models/gltf/1k/evil.gltf', size: bytes.length, md5: md5(bytes) };
+  const winBad = { map: 'gltf', res: '1k', fmt: '..\\..\\..\\p1-outside', url: 'https://dl.polyhaven.org/file/ph-assets/Models/gltf/1k/evil.gltf', size: bytes.length, md5: md5(bytes) };
+  const nullByteBad = { map: 'gltf/evil', res: '1k', fmt: 'gltf\0', url: 'https://dl.polyhaven.org/file/ph-assets/Models/gltf/1k/evil.gltf', size: bytes.length, md5: md5(bytes) };
+
+  const l = clone();
+  l.assets.tea_set_01.files = [posixBad, winBad, nullByteBad];
+  const v = validatePolyhavenLock(l);
+  assert.equal(v.ok, false);
+  assert.ok(v.errors.some(e => e.includes('tea_set_01.files[0].fmt')));
+  assert.ok(v.errors.some(e => e.includes('tea_set_01.files[1].fmt')));
+  assert.ok(v.errors.some(e => e.includes('tea_set_01.files[2].map')));
+  assert.ok(v.errors.some(e => e.includes('tea_set_01.files[2].fmt')));
+
+  for (const entry of [posixBad, winBad, nullByteBad]) {
+    assert.equal(cachePathOf({ id: 'tea_set_01', type: 'model' }, entry), null);
+  }
+  assert.throws(() => lockFilesOf(l, 'tea_set_01'), { code: 'contract.polyhaven-path' });
+
+  for (const badPath of ['models/tea_set_01/../../../p1-outside/evil.gltf', 'models/tea_set_01/..\\..\\..\\p1-outside/evil.gltf']) {
+    await assert.rejects(
+      verifyCachedAsset({ ...fixture, id: 'tea_set_01', path: badPath }, { cacheDir }),
+      { code: 'contract.polyhaven-path' },
+    );
+  }
+
+  if (process.platform !== 'win32') {
+    const linkPath = path.join(cacheDir, 'models', 'tea_set_01', 'escaped.gltf');
+    symlinkSync(outsideFile, linkPath);
+    await assert.rejects(
+      verifyCachedAsset({ ...fixture, id: 'tea_set_01', path: 'models/tea_set_01/escaped.gltf' }, { cacheDir }),
+      { code: 'contract.polyhaven-path' },
+    );
+  }
+
+  runToolScript(`
+    const cacheDir = ${JSON.stringify(cacheDir)};
+    const badFile = { id: 'tea_set_01', type: 'model', map: 'gltf', res: '1k', fmt: '../../../p1-outside', path: 'models/tea_set_01/../../../p1-outside/evil.gltf', url: 'https://dl.polyhaven.org/file/ph-assets/Models/gltf/1k/evil.gltf', size: 16, md5: 'a'.repeat(32) };
+    await assert.rejects(T.downloadFile(badFile, { cacheDir, fetchFn: async () => { throw new Error('越界路径不该联网'); } }), { code: 'contract.polyhaven-path', exitCode: 4 });
+    await assert.rejects(T.downloadFile({ ...badFile, path: 'models/tea_set_01/..\\\\..\\\\..\\\\p1-outside/evil.gltf' }, { cacheDir, fetchFn: async () => { throw new Error('越界路径不该联网'); } }), { code: 'contract.polyhaven-path', exitCode: 4 });
+  `);
+});
+
+test('P1-2 负向：syncAsset / sync-lock 遇上游非 CC0 许可（CC-BY-4.0 / "" / null）一律退出码 4 拒收且不写入 CC0-1.0', () => {
+  const beforeLock = readFileSync(path.join(REPO_ROOT, 'engine', 'assets', 'polyhaven.lock.json'), 'utf8');
+  runToolScript(`
+    const baseFiles = { hdri: { '1k': { hdr: { url: 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/demo_sky_1k.hdr', size: 10, md5: 'a'.repeat(32) } } } };
+    for (const badLicense of ['CC-BY-4.0', '', null, 123]) {
+      const api = {
+        'https://api.polyhaven.com/info/demo_sky': { type: 0, name: 'Demo Sky', license: badLicense, authors: { A: 'All' }, whitebalance: 5600, evs_cap: 14, files_hash: 'h' },
+        'https://api.polyhaven.com/files/demo_sky': baseFiles,
+      };
+      const fetchFn = async url => (api[url] ? new Response(JSON.stringify(api[url])) : new Response('nope', { status: 404 }));
+      await assert.rejects(
+        T.syncAsset('demo_sky', { type: 'hdri', category: 'puresky' }, { fetchFn }),
+        err => err.code === 'contract.polyhaven-license' && err.exitCode === 4,
+      );
+    }
+
+    globalThis.__BEIMING_POLYHAVEN_FETCH__ = async url => {
+      if (url.includes('/info/')) return new Response(JSON.stringify({ type: 0, name: 'Bad License', license: 'CC-BY-4.0', authors: { A: 'All' } }));
+      if (url.includes('/files/')) return new Response(JSON.stringify(baseFiles));
+      return new Response('nope', { status: 404 });
+    };
+    let out = '';
+    const code = await T.main(['sync-lock', '--write', '--json'], {
+      stdout: { write: s => { out += s; } },
+      stderr: { write: () => {} },
+      setExitCode: false,
+      signals: false,
+    });
+    assert.equal(code, 4);
+    const env = JSON.parse(out);
+    assert.equal(env.ok, false);
+    assert.equal(env.error.code, 'contract.polyhaven-license');
+  `);
+  const afterLock = readFileSync(path.join(REPO_ROOT, 'engine', 'assets', 'polyhaven.lock.json'), 'utf8');
+  assert.equal(afterLock, beforeLock);
+});

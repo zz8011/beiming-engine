@@ -15,8 +15,8 @@ import { pipeline } from 'node:stream/promises';
 import { Readable, Transform } from 'node:stream';
 import {
   BUNDLE_FORMATS, LICENSE, LOCK_FILE, PolyhavenError, REPO_ROOT, RESOLUTIONS, ROUTE_PROFILES, SCHEMA, SIDECAR_SUFFIX, TYPES,
-  listLookdevLightingPresets, loadPolyhavenLock, locateCached, lockFilesOf, resolveCacheDir, resolvePolyhavenAsset,
-  validatePolyhavenLock, verifyCachedAsset,
+  listLookdevLightingPresets, loadPolyhavenLock, locateCached, lockFilesOf, resolveCacheDir, resolveCacheFilePath,
+  resolvePolyhavenAsset, validatePolyhavenLock, verifyCachedAsset,
 } from '../../engine/assets/polyhaven.mjs';
 import { CliError, defineCommand, isMain, repoRel, runCli, suggest } from '../../core/foundation/cli.mjs';
 
@@ -79,13 +79,23 @@ async function writeAtomic(target, text) {
 
 /** 下载一个文件到缓存：独占临时文件 → 校验字节数 + MD5 → 原子改名 → 原子写 .sha256.json。已在且校验通过就跳过。 */
 export async function downloadFile(file, { cacheDir, fetchFn = fetchImpl(), now = () => new Date().toISOString() }) {
-  const abs = path.join(cacheDir, ...file.path.split('/'));
+  let abs;
+  try {
+    abs = resolveCacheFilePath(cacheDir, file?.path);
+  } catch (e) {
+    throw toCli(e);
+  }
   const existing = locateCached(cacheDir, file);
   if (existing && !existing.legacy) {
     const v = await verifyCachedAsset(file, { cacheDir, strict: true });
     if (v.ok) return { path: file.path, status: 'cached', sha256: v.sha256 };
   }
   await mkdir(path.dirname(abs), { recursive: true });
+  try {
+    abs = resolveCacheFilePath(cacheDir, file.path);
+  } catch (e) {
+    throw toCli(e);
+  }
   const part = uniqueTemp(abs);
   const md5 = createHash('md5'), sha = createHash('sha256');
   let size = 0;
@@ -111,6 +121,9 @@ export async function downloadFile(file, { cacheDir, fetchFn = fetchImpl(), now 
 /** 从上游 /info 与 /files 重建一个资产的锁条目（保留人工登记的 type / category）。 */
 export async function syncAsset(id, prev, { fetchFn = fetchImpl(), base = API_BASE } = {}) {
   const [info, files] = await Promise.all([getJson(`${base}/info/${id}`, fetchFn), getJson(`${base}/files/${id}`, fetchFn)]);
+  if (info?.license !== undefined && info.license !== LICENSE) {
+    throw new CliError('contract.polyhaven-license', `${id} 上游许可是 ${JSON.stringify(info.license)}，只收 ${LICENSE}`, { hint: `移出锁文件或只保留 ${LICENSE} 资产` });
+  }
   const upstreamType = API_TYPE_CODE[info.type];
   if (upstreamType !== prev.type) throw new CliError('contract.polyhaven-type', `${id} 在锁里登记为 ${prev.type}，上游是 ${upstreamType}`, { hint: '改正锁文件里的 type' });
   const out = [];

@@ -25,6 +25,7 @@ export const TYPES = Object.freeze(['hdri', 'texture', 'model']);
 export const TYPE_DIR = Object.freeze({ hdri: 'hdris', texture: 'textures', model: 'models' });
 export const RESOLUTIONS = Object.freeze(['1k', '2k', '4k', '8k']);
 export const BUNDLE_FORMATS = Object.freeze(['gltf', 'blend', 'usd', 'mtlx']);
+export const FILE_FORMATS = Object.freeze(['exr', 'hdr', 'jpg', 'png', 'gltf', 'blend', 'usd', 'fbx', 'mtlx']);
 export const SIDECAR_SUFFIX = '.sha256.json';
 const RES_RANK = Object.freeze({ '1k': 1, '2k': 2, '4k': 4, '8k': 8 });
 const ID_RE = /^[a-z0-9][a-z0-9_]*$/;
@@ -63,12 +64,15 @@ const urlBasename = url => safeRelPath(decodeURIComponent(String(url).split('/')
 
 /** 文件在缓存目录里的相对路径（唯一权威定义）：单文件 <类>/<id>/<上游文件名>；DCC 包 <类>/<id>/<格式>-<分辨率>/<文件名>，include 相对它放。 */
 export function cachePathOf(asset, file, include = null) {
-  const base = urlBasename(file.url);
-  if (!ID_RE.test(asset.id) || !base) return null;
-  const dir = BUNDLE_FORMATS.includes(file.map) ? `${TYPE_DIR[asset.type]}/${asset.id}/${file.fmt}-${file.res}` : `${TYPE_DIR[asset.type]}/${asset.id}`;
-  if (!include) return `${dir}/${base}`;
+  const typeDir = TYPE_DIR[asset?.type];
+  const base = urlBasename(file?.url);
+  if (!typeDir || !ID_RE.test(asset?.id ?? '') || !base) return null;
+  if (typeof file?.map !== 'string' || !ID_RE.test(file.map)) return null;
+  if (!RESOLUTIONS.includes(file?.res) || !FILE_FORMATS.includes(file?.fmt)) return null;
+  const dir = BUNDLE_FORMATS.includes(file.map) ? `${typeDir}/${asset.id}/${file.fmt}-${file.res}` : `${typeDir}/${asset.id}`;
+  if (!include) return safeRelPath(`${dir}/${base}`);
   const rel = safeRelPath(include.path);
-  return rel ? `${dir}/${rel}` : null;
+  return rel ? safeRelPath(`${dir}/${rel}`) : null;
 }
 
 function checkFile(errs, where, f) {
@@ -103,11 +107,14 @@ export function validatePolyhavenLock(lock) {
     a.files.forEach((f, i) => {
       const w = `${at}.files[${i}]`;
       checkFile(errors, w, f);
+      if (typeof f?.map !== 'string' || !ID_RE.test(f.map)) errors.push(`${w}.map 须为安全贴图或包键名`);
       if (!RESOLUTIONS.includes(f?.res)) errors.push(`${w}.res 须为 ${RESOLUTIONS.join(' / ')}`);
+      if (!FILE_FORMATS.includes(f?.fmt)) errors.push(`${w}.fmt 须为 ${FILE_FORMATS.join(' / ')}`);
       const key = `${f?.map}/${f?.res}/${f?.fmt}`;
       if (keys.has(key)) errors.push(`${w}：${key} 重复`);
       keys.add(key);
-      if (!cachePathOf({ id, type: a.type }, f ?? {})) errors.push(`${w}：上游文件名不安全（路径穿越或非法字符）`);
+      const rel = cachePathOf({ id, type: a.type }, f ?? {});
+      if (!rel || !safeRelPath(rel)) errors.push(`${w}：上游文件名不安全（路径穿越或非法字符）`);
       if (f?.include !== undefined) {
         if (!Array.isArray(f.include)) errors.push(`${w}.include 须为数组`);
         else f.include.forEach((inc, j) => {
@@ -241,9 +248,26 @@ function canonicalPath(p) {
 }
 
 /** 按路径分量判断 child 是否在 parent 之内（含相等）；`..cache` 这种以两个点开头的普通目录名不算越界。 */
-function isInside(parent, child) {
+export function isInside(parent, child) {
   const rel = path.relative(parent, child);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+/** 解析并校验缓存内文件路径：相对路径须过 safeRelPath，且字面路径与规范路径都必须落在 cacheDir 内（防穿越与符号链接逃逸）。 */
+export function resolveCacheFilePath(cacheDir, rel) {
+  if (typeof cacheDir !== 'string' || !cacheDir) {
+    throw new PolyhavenError('usage.polyhaven-cache-unresolvable', '缓存目录不能为空');
+  }
+  const safe = safeRelPath(rel);
+  if (!safe) {
+    throw new PolyhavenError('contract.polyhaven-path', `缓存文件路径不安全（路径穿越或非法字符）：${JSON.stringify(rel)}`);
+  }
+  const rootAbs = path.resolve(cacheDir);
+  const abs = path.join(rootAbs, ...safe.split('/'));
+  if (!isInside(rootAbs, abs) || !isInside(canonicalPath(rootAbs), canonicalPath(abs))) {
+    throw new PolyhavenError('contract.polyhaven-path', `缓存文件路径越出 cacheDir，拒绝访问：${JSON.stringify(rel)}`);
+  }
+  return abs;
 }
 
 /** 缓存目录：显式参数 > BEIMING_POLYHAVEN_CACHE_DIR > BEIMING_CC0_CACHE_DIR/polyhaven（兼容 cc0-assets 目录） > ~/.cache/beiming/polyhaven。规范化后落在仓库工作区里直接拒绝。 */
@@ -259,12 +283,19 @@ export function resolveCacheDir({ cacheDir = null, env = process.env, root = REP
 
 /** 缓存里实际存在的位置：先按标准布局找，再兼容 cc0-assets/polyhaven 旧布局（<id>/<文件名>、<id>/<include 路径>、根目录平铺）。 */
 export function locateCached(cacheDir, file) {
-  const parts = file.path.split('/');
+  const filePath = safeRelPath(file?.path);
+  if (!filePath) {
+    throw new PolyhavenError('contract.polyhaven-path', `缓存文件路径不安全（路径穿越或非法字符）：${JSON.stringify(file?.path)}`);
+  }
+  if (file.includePath !== undefined && !safeRelPath(file.includePath)) {
+    throw new PolyhavenError('contract.polyhaven-path', `缓存 include 路径不安全（路径穿越或非法字符）：${JSON.stringify(file.includePath)}`);
+  }
+  const parts = filePath.split('/');
   const base = parts.at(-1);
-  const cands = [file.path, `${file.id}/${file.includePath ?? base}`, base];
-  for (const c of cands) {
-    const abs = path.join(cacheDir, ...c.split('/'));
-    if (existsSync(abs) && statSync(abs).isFile()) return { abs, rel: c, legacy: c !== file.path };
+  const cands = [filePath, ...(file.id !== undefined ? [`${file.id}/${file.includePath ?? base}`] : []), base];
+  const resolved = cands.map(rel => ({ rel, abs: resolveCacheFilePath(cacheDir, rel) }));
+  for (const { rel, abs } of resolved) {
+    if (existsSync(abs) && statSync(abs).isFile()) return { abs, rel, legacy: rel !== filePath };
   }
   return null;
 }
