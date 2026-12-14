@@ -35,7 +35,7 @@ Beiming writes a film as code: geometry, lighting, cameras, typography and the m
 
 | Works today | Not yet |
 |---|---|
-| `npm install -g beiming-engine` is enough to check your machine and connect Beiming to an agent | The installed package cannot create or render film projects; that needs a checkout |
+| `npm install -g beiming-engine-server` is enough to check your machine and connect Beiming to an agent | The installed package cannot create or render film projects; that needs a checkout |
 | From a repo checkout, one `beiming` command makes films: four render routes, audio, automated QA | Route B needs its runtime compiled locally first; route D needs a separate path-tracing runtime |
 | Agents use the eight tools behind `beiming mcp connect` to open a workspace, probe a frame and render a full film | Only rendering is wired through this entry; verify, deliver, review and the other actions are not ([itemized list](beiming/api/RENDER.md)) |
 | A 3D modeling kernel that runs without a GPU, and local multi-view texture painting; everything runs offline on your workstation or self-hosted CI | No cloud hosting, and not a drag-and-drop editor or modeling app |
@@ -51,7 +51,7 @@ All four begin with the same step: get the `beiming` command on your machine. Yo
 If you only want to connect it to an agent (way 1), the npm package is enough:
 
 ```sh
-npm install -g beiming-engine
+npm install -g beiming-engine-server
 beiming doctor    # read-only check: lists what is missing with the exact fix command
 ```
 

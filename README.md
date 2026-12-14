@@ -35,7 +35,7 @@
 
 | 今天能用 | 还做不到 |
 |---|---|
-| `npm install -g beiming-engine` 装好就能体检本机、把北冥接到 agent 上 | 装包后不能新建作品和出片，这些要检出仓库 |
+| `npm install -g beiming-engine-server` 装好就能体检本机、把北冥接到 agent 上 | 装包后不能新建作品和出片，这些要检出仓库 |
 | 检出仓库后用 `beiming` 一个命令做片：四条出片路线、声音、自动质检 | B 路线要先在本机编译运行时，D 路线要另备路径追踪运行时 |
 | agent 经 `beiming mcp connect` 的八个工具建工作区、试渲一帧、出整片 | 这条连接只接通了出片；验收、交付、审片等动作还没接上（[逐项清单](beiming/api/RENDER.md)） |
 | 不用显卡就能跑的三维建模内核，本机多视角贴图绘制；全部在本机或自建 CI 上离线运行 | 不提供云端托管，也不是拖拽式的剪辑或建模软件 |
@@ -51,7 +51,7 @@
 只想接到 agent 上（第 1 条路），装 npm 包就够：
 
 ```sh
-npm install -g beiming-engine
+npm install -g beiming-engine-server
 beiming doctor    # 只读体检：缺什么，逐条给出修复命令
 ```
 

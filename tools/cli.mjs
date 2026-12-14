@@ -74,6 +74,8 @@ export const COMMANDS = {
     remove: { where: 'anywhere', file: 'beiming/api/plugin-cli.mjs', args: ['remove'], doc: '去掉登记（不删插件目录里的文件）' },
   } },
   smoke:         { where: 'checkout', file: 'tools/smoke-packed-packages.mjs',  doc: '发行包干跑 + 空白目录冒烟门禁' },
+  content:       { where: 'anywhere', file: 'tools/content-index.mjs',          doc: '到主仓的 npm 内容包 beiming-engine 里找和取风格、卡、手册、路线模版（find <关键词…> / get <编号> --to <空目录>）',
+    help: '用法：beiming content find <关键词…> [--kind style|card|manual|template|case|film] [--top 8]\n      beiming content get <编号> --to <空目录>\n\n到主仓的 npm 内容包 beiming-engine 里找和取风格、卡、手册、路线模版；参数原样转给内容包。\n内容包随引擎包一起装上。案例与影片只在主仓里，搜得到、取不到。\n' },
 };
 
 /** 每条能执行的命令：[写法, 表项]；组展开成「组 动作」。 */
@@ -120,7 +122,7 @@ const TOP_DESCRIPTION = [
 export const topCommand = defineCommand({
   name: 'beiming',
   summary: '北冥引擎统一命令行：环境体检、能力清单、出片与 MCP',
-  usage: ['beiming <子命令> [参数]', 'npx beiming-engine <子命令> [参数]'],
+  usage: ['beiming <子命令> [参数]', 'npx beiming-engine-server <子命令> [参数]'],
   description: TOP_DESCRIPTION,
   positionals: [
     { name: 'subcommand', label: '<子命令>', describe: Object.keys(COMMANDS).join(' / '), required: false },

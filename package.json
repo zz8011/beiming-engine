@@ -1,5 +1,5 @@
 {
-  "name": "beiming-engine",
+  "name": "beiming-engine-server",
   "version": "1.0.1",
   "description": "北冥引擎：代码即影片的三渲二 + 2.5D 风格化渲染管线",
   "private": true,
@@ -166,6 +166,7 @@
     "skills/beiming-tsl/references/subject-routing.md",
     "skills/beiming-tsl/references/workflow-and-debugging.md",
     "tools/cli.mjs",
+    "tools/content-index.mjs",
     "tools/env/doctor.mjs",
     "tools/env/lib/browser.mjs",
     "tools/env/lib/checks.mjs",
@@ -269,6 +270,7 @@
     "site:qa": "node tools/site-qa.mjs"
   },
   "dependencies": {
+    "beiming-engine": "^1.0.0",
     "three": "0.187.0"
   },
   "devDependencies": {
