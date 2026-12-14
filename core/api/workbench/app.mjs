@@ -11,10 +11,14 @@ import { mountEventsSurface } from './surface-events-view.mjs';
 import { PROBE_DEBOUNCE_MS, applyCommittedOpsToCards, createProbeController } from './surface-probe.mjs';
 import { mountProbeSurface } from './surface-probe-view.mjs';
 import { DEFAULT_MAX_IMAGE_CACHE_ENTRIES, createAuthImageLoader } from './image-loader.mjs';
-import { filmSpan, parseFps } from './surface-strip.mjs';
+import { filmSpan, parseFps, shotAt } from './surface-strip.mjs';
 import { mountStripSurface } from './surface-strip-view.mjs';
+import { createReviewState } from './review-state.mjs';
+import { mountReviewSurface } from './surface-review-view.mjs';
 
 export { rebaseOverlay, dedupeOverlayOps, PROBE_DEBOUNCE_MS, createAuthImageLoader };
+
+const isEditableTarget = (n) => Boolean(n && (/^(INPUT|TEXTAREA|SELECT)$/i.test(String(n.tagName ?? '')) || n.isContentEditable === true));
 
 const FRAMES_RENDER_EVENTS = new Set([
   'frame.ready',
@@ -47,7 +51,12 @@ export function layoutFromFilm(body) {
       shotRanges.set(shot.id, [shot.in, shot.out]);
     }
   }
-  return { aspect: width > 0 && height > 0 ? width / height : null, shotRanges, fps: parseFps(doc.output?.fps) ?? undefined };
+  return {
+    aspect: width > 0 && height > 0 ? width / height : null,
+    size: width > 0 && height > 0 ? [width, height] : null,
+    shotRanges,
+    fps: parseFps(doc.output?.fps) ?? undefined,
+  };
 }
 
 /**
@@ -66,7 +75,11 @@ export function createWorkbenchApp({
   cardsByShot = null,
   initialSelectedShotId = null,
   aspect = null,      // 画面宽高比（宽 / 高）；不给就等第一张画面到了再定
+  size = null,        // 影片输出尺寸 [宽, 高]（修改单导出用）
   shotRanges = null,  // Map：镜头号 → 整片帧号 [起, 止)；不给就不限帧号
+  storage,            // 修改单持久化存储（默认浏览器 localStorage）
+  clipboardImpl,
+  downloadImpl,
   debounceMs = PROBE_DEBOUNCE_MS,
   fetchImpl = globalThis.fetch,
   EventSourceImpl = globalThis.EventSource,
@@ -100,21 +113,19 @@ export function createWorkbenchApp({
   const rangeOf = (shotId) => (shotRanges instanceof Map ? shotRanges.get(shotId) ?? null : null);
   const shotList = () => [...new Set([...(shotRanges instanceof Map ? shotRanges.keys() : []), ...shotCards.keys()])];
 
-  let framesView = null;
-  let eventsView = null;
-  let probeView = null;
-  let stripView = null;
-  let framesRoot = null;
-  let probeRoot = null;
-  let topBar = null;
-  let sseHandle = null;
+  let framesView = null, eventsView = null, probeView = null, stripView = null, reviewView = null;
+  let framesRoot = null, probeRoot = null, topBar = null, sseHandle = null, offGlobalKey = null;
   let link = 'wait'; // wait 正在连 / on 连上了 / failed 一次都没连上 / lost 连上过又断了 / down 连着几次连不上，当后台停了
   let misses = 0;
 
+  const span = filmSpan(shotRanges);
   const currentRev = () => Math.max(framesState.rev, eventsState.rev);
   const renderTop = () => topBar?.render({ rev: currentRev(), link, dirty: dedupeOverlayOps(probeController.overlay.ops).length });
   // 后台停了时顶栏最后画：它负责把能动手的地方冻住，要排在别的块重画之后，新画出来的节点才冻得住。
-  const renderProbe = () => { probeView?.render(); stripView?.render(); if (link === 'down') renderTop(); };
+  const renderProbe = () => { probeView?.render(); stripView?.render(); reviewView?.render(); if (link === 'down') renderTop(); };
+  const renderReview = () => { reviewView?.render(); framesView?.render(); probeView?.render(); stripView?.render(); if (link === 'down') renderTop(); };
+  const resolvedStorage = storage !== undefined ? storage : (typeof globalThis.window !== 'undefined' ? undefined : null);
+  const reviewState = createReviewState({ filmId, ...(resolvedStorage !== undefined ? { storage: resolvedStorage } : {}), onChange: renderReview });
 
   // 帧这一块从没有到有（或反过来）时版面会变：试渲的画面从原来的位置滑到新位置，而不是跳过去。
   function renderFrames() {
@@ -167,10 +178,11 @@ export function createWorkbenchApp({
 
   // 所有换帧、换镜头都走这里。先算出这一次最后落到哪个镜头，再问要不要丢改动；人说不换就返回 false，什么都不动。
   function selectFrame({ shotId, frame }) {
-    const targetShotId = shotId != null ? String(shotId) : (framesState.selectedShotId ?? resolvedInitialShotId);
+    const rawShot = shotId != null ? String(shotId).trim() : '';
+    const targetShotId = rawShot || (framesState.selectedShotId ?? resolvedInitialShotId);
     if (!mayLeaveShot(targetShotId)) return false;
     const cleanFrame = Math.max(0, Math.trunc(Number(frame) || 0));
-    if (shotId != null) framesState.selectedShotId = targetShotId;
+    if (rawShot) framesState.selectedShotId = targetShotId;
     framesState.selectedFrame = cleanFrame;
     framesState.hasSelectedFrame = true;
     audioMixer.seekFrame(cleanFrame);
@@ -280,108 +292,114 @@ export function createWorkbenchApp({
     });
   }
 
+  const highlightAnnotation = (id) => { if (id) { probeView?.highlightAnnotation?.(id); framesView?.highlightAnnotation?.(id); } };
+  const jumpReview = (target) => {
+    if (!target || link === 'down') return false;
+    const shotId = target.shotId || (span && Number.isInteger(target.frame) ? shotAt(span, target.frame).id : null) || framesState.selectedShotId || resolvedInitialShotId;
+    const frame = target.frame ?? rangeOf(shotId)?.[0] ?? 0;
+    if (selectFrame({ shotId, frame }) === false) return false;
+    probeController.scheduleProbe().catch(() => {});
+    renderProbe();
+    return true;
+  };
+  const exportContext = () => ({
+    film: { id: filmId, baseRev: currentRev(), fps, size, totalFrames: span ? span.hi - span.lo : 0 },
+    shots: span ? span.shots : [],
+    pendingParamOps: dedupeOverlayOps(probeController.overlay.ops),
+    span,
+  });
+
   if (rootEl) {
-    topBar = mountTopBar(rootEl.ownerDocument ?? globalThis.document, filmId);
+    const doc = rootEl.ownerDocument ?? globalThis.document;
+    topBar = mountTopBar(doc, filmId);
     renderTop();
     const s1 = rootEl.querySelector?.('#surface-frames') ?? null;
     const s2 = rootEl.querySelector?.('#surface-events') ?? null;
     const s3 = rootEl.querySelector?.('#surface-probe') ?? null;
+    const s4 = rootEl.querySelector?.('#surface-review') ?? null;
     framesRoot = s1;
     probeRoot = s3;
     if (s1) {
       framesView = mountFramesSurface(s1, framesState, {
-        bindImage: imageLoader.bindImage,
-        onSelectFrame: probeAfter(selectFrame),
-        // EXP-PR205-P2-1：把 submitApproval 的真实 Promise 结果回传视图层；
-        // submitApproval 自身已把异常折叠为 { ok:false }，此处 catch 仅兜底防御。
+        bindImage: imageLoader.bindImage, aspect, reviewState, onSelectFrame: probeAfter(selectFrame),
+        // EXP-PR205-P2-1：把 submitApproval 的真实 Promise 结果回传视图层；submitApproval 自身已折叠异常，此处 catch 仅兜底。
         onSubmitApproval: (p) => submitApproval(p).catch((err) => ({ ok: false, status: 0, error: err?.message ?? String(err) })),
       });
     }
-    if (s2) {
-      eventsView = mountEventsSurface(s2, eventsState, {
-        onJumpToFrame: probeAfter(jumpToQaTarget),
-      });
-    }
+    if (s2) eventsView = mountEventsSurface(s2, eventsState, { onJumpToFrame: probeAfter(jumpToQaTarget) });
     if (s3) {
-      stripView = mountStripSurface(rootEl.ownerDocument ?? globalThis.document, probeController, {
-        span: filmSpan(shotRanges), fps, aspect, filmId, baseUrl, token, fetchImpl, AbortControllerImpl,
-        bindImage: imageLoader.bindImage,
-        rev: currentRev,
-        down: () => link === 'down',
-        onSelectFrame: selectFrame,
-        refit: () => probeView?.refit?.(),
+      stripView = mountStripSurface(doc, probeController, {
+        span, fps, aspect, filmId, baseUrl, token, fetchImpl, AbortControllerImpl,
+        bindImage: imageLoader.bindImage, reviewState, rev: currentRev, down: () => link === 'down',
+        onSelectFrame: selectFrame, onSelectAnnotation: highlightAnnotation, refit: () => probeView?.refit?.(),
       });
       probeView = mountProbeSurface(s3, probeController, {
-        bindImage: imageLoader.bindImage,
-        aspect,
-        shots: shotList,
-        rangeOf,
-        strip: stripView.el,
-        streaming: () => stripView.streaming,
-        rev: currentRev,
+        bindImage: imageLoader.bindImage, aspect, shots: shotList, rangeOf, strip: stripView.el,
+        streaming: () => stripView.streaming, rev: currentRev, down: () => link === 'down', reviewState,
         onSelectFrame: selectFrame,
-        // 提交的结果都落在 stats 上由页面显示：冲突在 lastConflict，别的失败（含请求没发出去）在 lastCommitError。
         onCommitClick: () => commitProbe().catch((err) => {
           probeController.stats.lastCommitError = { ok: false, status: 0, message: err?.message ?? String(err) };
         }),
       });
     }
+    if (s4) {
+      reviewView = mountReviewSurface(s4, {
+        reviewState, getExportContext: exportContext, onJump: jumpReview, onSelectAnnotation: highlightAnnotation,
+        ...(clipboardImpl !== undefined ? { clipboardImpl } : {}),
+        ...(downloadImpl !== undefined ? { downloadImpl } : {}),
+        setTimeoutImpl, clearTimeoutImpl,
+      });
+    }
+    if (probeView && typeof doc?.addEventListener === 'function') {
+      const onGlobalKey = (ev) => {
+        if (!ev || ev.defaultPrevented || ev.isComposing || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+        if (link === 'down' || (ev.key !== 'm' && ev.key !== 'M')) return;
+        if (isEditableTarget(ev.target) || isEditableTarget(doc.activeElement)) return;
+        ev.preventDefault?.();
+        probeView.setAnnotating?.(!probeView.annotating);
+      };
+      doc.addEventListener('keydown', onGlobalKey);
+      offGlobalKey = () => doc.removeEventListener?.('keydown', onGlobalKey);
+    }
   }
 
+  const syncLinkViews = () => { eventsView?.render(); probeView?.render(); stripView?.render(); reviewView?.render(); renderTop(); };
+
   return {
-    framesState,
-    eventsState,
-    audioMixer,
-    probeController,
-    imageLoader,
-    get cards() {
-      return probeController.cards;
-    },
-    handleEvent,
-    selectFrame,
-    jumpToQaTarget,
-    submitApproval,
-    commitProbe,
+    framesState, eventsState, reviewState, audioMixer, probeController, imageLoader,
+    get cards() { return probeController.cards; },
+    get annotating() { return Boolean(probeView?.annotating); },
+    setAnnotating(on) { probeView?.setAnnotating?.(on); },
+    handleEvent, selectFrame, jumpToQaTarget, submitApproval, commitProbe,
     connect({ since = eventsState.lastEventId } = {}) {
       sseHandle?.close();
       sseHandle = connectEventsStream({
-        baseUrl,
-        filmId,
-        since,
-        lastEventId: eventsState.lastEventId,
-        token,
-        fetchImpl,
-        EventSourceImpl,
-        AbortControllerImpl,
-        setTimeoutImpl,
-        clearTimeoutImpl,
+        baseUrl, filmId, since, lastEventId: eventsState.lastEventId, token,
+        fetchImpl, EventSourceImpl, AbortControllerImpl, setTimeoutImpl, clearTimeoutImpl,
         onOpen: () => {
-          eventsState.connected = true;
-          misses = 0;
-          link = 'on';
+          eventsState.connected = true; misses = 0; link = 'on';
           noteLink(eventsState, true, Date.now());
-          eventsView?.render();
-          stripView?.render();
-          renderTop();
+          syncLinkViews();
         },
         onError: (err) => {
           eventsState.connected = false;
           ({ link, misses } = linkAfterError({ link, misses }, err));
           noteLink(eventsState, false, Date.now(), link === 'down');
-          eventsView?.render();
-          stripView?.render();
-          renderTop();
+          syncLinkViews();
         },
         onEvent: handleEvent,
       });
       return sseHandle;
     },
     dispose() {
-      sseHandle?.close();
-      sseHandle = null;
+      offGlobalKey?.(); offGlobalKey = null;
+      sseHandle?.close(); sseHandle = null;
       probeController.dispose();
       stripView?.dispose();
       probeView?.dispose?.();
+      framesView?.dispose?.();
+      reviewView?.dispose?.();
+      reviewState.dispose();
       audioMixer.dispose();
       imageLoader.dispose();
     },

@@ -75,13 +75,14 @@ button { touch-action: manipulation; }
 .wb-link > span:not(:empty) { animation: wb-fade var(--t2) var(--ease); }
 
 /* ---------- 骨架 ----------
-   六行：后台停了 / 待批的事 / 两块画面 / 整片时间条 / 各自的操作 / 记录。
+   七行：后台停了 / 待批的事 / 两块画面 / 整片时间条 / 各自的操作 / 修改单 / 记录。
    帧和试渲两块自己不占格子（display: contents），让里面的画面和操作直接对齐到同一行，两块画面永远同高。 */
 .wb {
-  display: grid; min-height: 0;
+  display: grid; min-height: 0; overflow-y: auto; overflow-x: hidden;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  /* --under-h：时间条正在连着换帧时，页面把「各自的操作」那一行的高度按住，免得画面跟着各个镜头参数的多少变大小 */
-  grid-template-rows: auto auto minmax(0, 1fr) auto var(--under-h, auto) auto;
+  /* --under-h：时间条正在连着换帧时，页面把「各自的操作」那一行的高度按住，免得画面跟着各个镜头参数的多少变大小；
+     画面行保底高度防止修改单展开 JSON/导入或停机横幅叠加时画框坍塌并与时间条重叠 */
+  grid-template-rows: auto auto minmax(clamp(280px, 34vh, 380px), 1fr) auto var(--under-h, max-content) max-content auto;
 }
 #surface-frames, #surface-probe { display: contents; }
 .wb-down { grid-area: 1 / 1 / 2 / -1; }
@@ -91,7 +92,8 @@ button { touch-action: manipulation; }
 #surface-probe > .wb-stage { grid-area: 3 / 2; border-left: 1px solid var(--line); }
 #surface-probe > .wb-reel { grid-area: 4 / 1 / 5 / -1; }
 #surface-probe > .wb-under { grid-area: 5 / 2; border-left: 1px solid var(--line); }
-#surface-events { grid-area: 6 / 1 / 7 / -1; }
+#surface-review { grid-area: 6 / 1 / 7 / -1; }
+#surface-events { grid-area: 7 / 1 / 8 / -1; }
 /* 还没有任何一帧：帧这一块不占地方，试渲用整宽 */
 #surface-frames[data-empty] > .wb-stage,
 #surface-frames[data-empty] > .wb-under { display: none; }
@@ -138,7 +140,7 @@ button { touch-action: manipulation; }
 .wb-at-bl { left: 0; top: 100%; height: 30px; padding: 7px 0 0 1px; overflow: visible; }
 .wb-at-br { right: 0; top: 100%; height: 30px; padding: 7px 1px 0 0; gap: 7px; }
 .wb-at-sep { color: var(--fg-5); margin: 0 -3px; }
-.wb-at-tl > span:last-child { margin-left: -4px; }
+.wb-at-tl > .wb-frame-end { margin-left: -4px; }
 
 /* 读数就是控件：左上角的镜头和帧号可以直接改 */
 .wb-ch {
@@ -211,9 +213,14 @@ button { touch-action: manipulation; }
 .wb-reel-play { min-width: 2.2em; margin-top: 2px; font-size: 12px; text-align: left; color: var(--fg-2); }
 .wb-reel-play:disabled { color: var(--fg-5); cursor: default; }
 .wb-reel-track { position: relative; min-width: 0; cursor: ew-resize; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
-.wb-reel-shots { display: flex; height: 15px; font: 10px/14px var(--mono); color: var(--fg-4); }
-.wb-reel-shots > span { flex: 1 0 0; min-width: 0; overflow: hidden; white-space: nowrap; padding-left: 5px; border-left: 1px solid var(--fg-5); transition: color var(--t2) var(--ease); }
-.wb-reel-shots > span[data-on] { color: var(--fg-1); }
+.wb-reel-shots { position: relative; height: 16px; font: 10px/15px var(--mono); color: var(--fg-4); }
+.wb-reel-shot-labels { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.wb-reel-shot {
+  position: absolute; top: 0; bottom: 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  padding-left: 5px; border-left: 1px solid var(--fg-5); transition: color var(--t2) var(--ease);
+}
+.wb-reel-shot[data-on] { color: var(--fg-1); }
+.wb-reel-shot[data-compact] { padding-left: 0; }
 .wb-reel-cells { display: flex; gap: 1px; }
 .wb-reel-cell { flex: 1 0 0; min-width: 0; overflow: hidden; pointer-events: none; font: 10px/14px var(--mono); font-variant-numeric: tabular-nums slashed-zero; color: var(--fg-5); }
 .wb-reel-cell > span { display: block; padding: 2px 0 0 1px; transition: color var(--t1) var(--ease); }
@@ -224,13 +231,13 @@ button { touch-action: manipulation; }
 /* 版本变了、这张还是旧版本的样子：压暗，等新的补上 */
 .wb-reel-cell[data-stale] img { opacity: 0.3; }
 /* 现在这一帧的竖线，和指针悬着时跟手的那一根：都用画面的反色画，直接到位，不带缓动 */
-.wb-reel-head, .wb-reel-ghost { position: absolute; top: 11px; left: 0; width: 1px; height: 50px; margin-left: -0.5px; background: #fff; mix-blend-mode: difference; pointer-events: none; }
-.wb-reel-ghost { top: 15px; height: 46px; opacity: 0; transition: opacity var(--t1) var(--ease); }
+.wb-reel-head, .wb-reel-ghost { position: absolute; top: 12px; left: 0; width: 1px; height: 50px; margin-left: -0.5px; background: #fff; mix-blend-mode: difference; pointer-events: none; z-index: 3; }
+.wb-reel-ghost { top: 16px; height: 46px; opacity: 0; transition: opacity var(--t1) var(--ease); }
 .wb-reel-ghost::after { content: attr(data-f); position: absolute; left: 4px; top: 2px; font: 10px/12px var(--mono); color: #fff; }
 .wb-reel-track[data-hover] > .wb-reel-ghost { opacity: 0.55; }
 
 /* ---------- 画面下方：动手的地方 ---------- */
-.wb-under { min-width: 0; min-height: 0; max-height: 34vh; overflow: auto; background: var(--panel); border-top: 1px solid var(--line); }
+.wb-under { min-width: 0; min-height: 0; max-height: 30vh; overflow: auto; background: var(--panel); border-top: 1px solid var(--line); }
 /* 下面没东西时不留一条线；但旁边那一块有东西时，这边跟着补齐成同一条带子 */
 .wb-under:empty { border-top-width: 0; }
 .wb:has(.wb-under:not(:empty)) .wb-under:empty { border-top-width: 1px; }
@@ -364,11 +371,14 @@ button { touch-action: manipulation; }
 @media (max-width: 860px) {
   body { display: block; height: auto; min-height: 100dvh; overflow: auto; }
   .wb-top { position: sticky; top: 0; z-index: 2; background: var(--frame); }
-  .wb { display: block; }
+  .wb { display: block; overflow: visible; }
   #surface-frames, #surface-probe { display: block; }
   #surface-frames[data-empty] { display: block; }
   /* 画面按屏宽撑满，高度跟着宽高比走；竖幅的片子封顶在屏高的六成 */
-  .wb-stage { container-type: inline-size; display: block; padding: 28px 14px 46px; border-left: 0 !important; }
+  .wb-stage { container-type: inline-size; display: block; padding: 38px 14px 46px; border-left: 0 !important; }
+  .wb-at-tr { max-width: 44%; }
+  .wb-ann-tog { min-width: 36px; min-height: 36px; padding: 0 6px; margin-block: -10px; display: inline-flex; align-items: center; justify-content: center; }
+  #surface-review { max-height: none; overflow: visible; }
   .wb-stage:has(> .wb-view > .wb-at-bl:empty):has(> .wb-view > .wb-at-br:empty),
   .wb-stage:not(:has(.wb-at-bl)):has(> .wb-view > .wb-at-br:empty) { padding-bottom: 14px; }
   .wb-view { width: min(100cqw, calc(60dvh * var(--ar, 1.7778))); margin: 0 auto; }

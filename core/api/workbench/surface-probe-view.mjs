@@ -4,6 +4,7 @@
 import { normalizePath } from './rebase.mjs';
 import { T_MOMENT, elFactory, pad4, play, setChildren, setFlag, setText } from './dom.mjs';
 import { findCrosshairCard } from './surface-probe.mjs';
+import { mountAnnotationOverlay } from './overlay-annotate.mjs';
 
 const noop = () => {};
 // 试渲比这个时长还快就不提示「试渲中」：热着的时候一帧几十毫秒，每次都压暗画面反而看不清在调什么。
@@ -44,7 +45,9 @@ const formatParam = (value) => (Array.isArray(value) ? JSON.stringify(value) : S
  */
 export function mountProbeSurface(rootEl, controller, opts = {}) {
   const doc = rootEl?.ownerDocument ?? globalThis.document;
-  if (!rootEl || !doc) return { render() {} };
+  if (!rootEl || !doc) {
+    return { render() {}, refit() {}, setAnnotating() {}, highlightAnnotation() {}, get annotating() { return false; }, dispose() {} };
+  }
   // 表单卡片与 controller 同源；controller 尚无卡片时以 opts.cards 初始化。
   if (opts.cards !== undefined && !(controller.cards?.length > 0) && typeof controller.setCards === 'function') {
     controller.setCards(opts.cards);
@@ -87,7 +90,15 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
   frameNo.inputMode = 'numeric';
   frameNo.autocomplete = 'off';
   frameNo.setAttribute('aria-label', '帧号');
-  const frameEnd = el('span');
+  const frameEnd = el('span', 'wb-frame-end');
+  const hasReview = Boolean(opts.reviewState);
+  let annotating = hasReview && opts.initialAnnotating !== false;
+  let lastFailed = false;
+  const annBtn = hasReview ? button('wb-tog wb-ann-tog', '标记') : null;
+  if (annBtn) {
+    annBtn.setAttribute('aria-pressed', String(annotating));
+    annBtn.title = '标记模式：点击标点或拖框；按 M 切回构图准星';
+  }
   // 右上：在哪个版本上改了几处。左下：重渲这一帧。右下：现在怎样。
   const atRev = el('div', 'wb-at wb-at-tr');
   const atAct = el('div', 'wb-at wb-at-bl');
@@ -119,6 +130,38 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
   let undo = null;            // 刚放弃的那批改动，可以撤回一次
   let committing = false;
   let dragging = false;
+
+  const annOverlay = hasReview ? mountAnnotationOverlay(view, img, {
+    reviewState: opts.reviewState,
+    getContext: () => {
+      const { overlay } = controller;
+      const range = rangeOf(overlay.shotId);
+      return {
+        shotId: overlay.shotId ?? '',
+        frame: overlay.frame ?? 0,
+        localFrame: range ? Math.max(0, overlay.frame - range[0]) : undefined,
+        rev: Number(opts.rev?.() ?? overlay.baseRev),
+        pendingOps: overlay.ops.length > 0 ? overlay.ops : undefined,
+      };
+    },
+    isEnabled: () => !lastFailed && (annotating || opts.down?.() === true),
+    onCreated: opts.onAnnotationCreated,
+    onSelected: opts.onAnnotationSelected,
+  }) : null;
+
+  function setAnnotating(on) {
+    if (!annOverlay) return;
+    const next = Boolean(on);
+    if (next === annotating) return;
+    annotating = next;
+    if (annotating) {
+      dragging = false;
+      setFlag(crosshair, 'aiming', false);
+    }
+    opts.onAnnotatingChange?.(annotating);
+    render();
+  }
+  annBtn?.addEventListener('click', () => setAnnotating(!annotating));
 
   function setAspect(ratio) {
     if (Number.isFinite(ratio) && ratio > 0) view.style?.setProperty?.('--ar', String(Number(ratio.toFixed(4))));
@@ -211,9 +254,10 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
       ?.promise?.catch(noop);
     render();
   }
-  crosshair.addEventListener('pointerenter', () => setFlag(crosshair, 'aiming', true));
+  crosshair.addEventListener('pointerenter', () => { if (!annotating) setFlag(crosshair, 'aiming', true); });
   crosshair.addEventListener('pointerleave', () => setFlag(crosshair, 'aiming', false));
   crosshair.addEventListener('pointermove', (ev) => {
+    if (annotating) return;
     // 瞄准线直接跟手：只改 transform，不走过渡。
     const { dx, dy } = offsetOf(ev);
     if (aim.style) aim.style.transform = `rotate(${Math.atan2(dy, dx)}rad) scaleX(${Math.hypot(dx, dy)})`;
@@ -221,6 +265,7 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
     if (dragging) aimAt(ev);
   });
   crosshair.addEventListener('pointerdown', (ev) => {
+    if (annotating) return;
     dragging = true;
     crosshair.setPointerCapture?.(ev.pointerId);
   });
@@ -228,6 +273,7 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
   crosshair.addEventListener('pointerup', stopDrag);
   crosshair.addEventListener('pointercancel', stopDrag);
   crosshair.addEventListener('click', (ev) => {
+    if (annotating) return;
     aimAt(ev);
     // 落点一圈扩散：这一下点在了哪。
     const { dx, dy } = offsetOf(ev);
@@ -352,9 +398,14 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
     // 提示「试渲中」：渲得慢了才提示；画框里什么都没有时立刻提示（免得像没反应）。画框里摆着上一次的报错时不算空，重试得快就不闪这一下。
     const notice = busy && !streaming && (slow || (!showImg && !failed));
 
+    lastFailed = failed;
     setFlag(view, 'busy', notice);
     setFlag(view, 'error', failed);
-    setFlag(view, 'aimable', Boolean(findCrosshairCard(cards)));
+    setFlag(view, 'aimable', !annotating && Boolean(findCrosshairCard(cards)));
+    if (annBtn) {
+      annBtn.setAttribute('aria-pressed', String(annotating));
+      annBtn.title = annotating ? '标记模式：点击标点或拖框；按 M 切回构图准星' : '准星构图模式：点击或拖拽调镜头；按 M 切回标记';
+    }
 
     // 左上：镜头 · 帧号
     const shots = typeof opts.shots === 'function' ? opts.shots() : [];
@@ -374,7 +425,7 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
     if (doc.activeElement !== frameNo) frameNo.value = pad4(overlay.frame);
     const range = rangeOf(overlay.shotId);
     if (range) setText(frameEnd, `/ ${pad4(range[1] - 1)}`);
-    setChildren(atShot, [pickable ? shotSel : shotText, sep, frameNo, ...(range ? [frameEnd] : [])]);
+    setChildren(atShot, [pickable ? shotSel : shotText, sep, frameNo, ...(range ? [frameEnd] : []), ...(annBtn ? [annBtn] : [])]);
 
     // 右上：有没提交的改动时，说清是在哪个版本上改了几处（没改动时就是顶栏那个版本，不重复写）。
     // 别人改出了新版本、这张画面还是旧版本渲的：说出来，免得把旧画面当成现在的。
@@ -403,8 +454,10 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
     setChildren(atState, stateLine ? (dot ? [stateDot, stateText] : [stateText]) : []);
 
     setChildren(view, [
-      ...(showImg ? [img] : []), veil, ...(failed ? [errorBox] : []), crosshair, scan, atShot, atRev, atAct, atState,
+      ...(showImg ? [img] : []), veil, ...(failed ? [errorBox] : []), crosshair,
+      ...(annOverlay ? [annOverlay.el] : []), scan, atShot, atRev, atAct, atState,
     ]);
+    annOverlay?.render();
 
     // 参数：镜头或卡片换了才重建，否则只更新值和「改过」的短线
     const sig = `${overlay.shotId}\n${cards.map((card) => `${card.as}\t${card.use}\t${Object.entries(card.params ?? {}).map(([k, v]) => `${k}:${Array.isArray(v) ? 'array' : typeof v}`).join(',')}`).join('\n')}`;
@@ -429,5 +482,12 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
   }
 
   render();
-  return { render, refit: fitWidth, dispose() { resizeWatch?.disconnect(); trackWorking(false); } };
+  return {
+    render,
+    refit: fitWidth,
+    get annotating() { return annotating; },
+    setAnnotating,
+    highlightAnnotation(id) { annOverlay?.highlight(id); },
+    dispose() { resizeWatch?.disconnect(); trackWorking(false); annOverlay?.dispose(); },
+  };
 }

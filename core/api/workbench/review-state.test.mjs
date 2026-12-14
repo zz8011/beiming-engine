@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: MIT
+// 修改单状态、归一化、导入导出、原型污染防护与存储容错单元测试。
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  REVIEW_SCHEMA,
+  REVIEW_CATEGORIES,
+  clampUnit,
+  buildReviewDocument,
+  formatReviewForChat,
+  parseReviewImport,
+  createReviewState,
+} from './review-state.mjs';
+
+function memStorage(initial = {}) {
+  const map = new Map(Object.entries(initial));
+  return {
+    map,
+    getItem(k) { return map.has(k) ? map.get(k) : null; },
+    setItem(k, v) { map.set(k, String(v)); },
+  };
+}
+
+test('常量导出：schema 与 6 个中文分类冻结不可改', () => {
+  assert.equal(REVIEW_SCHEMA, 'beiming.workbench-review/1');
+  assert.deepEqual(REVIEW_CATEGORIES, ['构图', '光影', '动作', '字幕', '声音', '其他']);
+  assert.equal(Object.isFrozen(REVIEW_CATEGORIES), true);
+});
+
+test('clampUnit：裁剪到 [0,1] 并保留 4 位小数，非法输入返回 null', () => {
+  assert.equal(clampUnit(0), 0);
+  assert.equal(clampUnit(1), 1);
+  assert.equal(clampUnit(-0.25), 0);
+  assert.equal(clampUnit(1.75), 1);
+  assert.equal(Object.is(clampUnit(-0), 0), true);
+  assert.equal(clampUnit(0.12345), 0.1235);
+  assert.equal(clampUnit(0.12344), 0.1234);
+  assert.equal(clampUnit('0.5'), 0.5);
+  for (const bad of [NaN, Infinity, -Infinity, null, undefined, '', '   ', 'abc', true, false, {}, [], Symbol('x')]) {
+    assert.equal(clampUnit(bad), null, `应拒绝 ${String(bad)}`);
+  }
+});
+
+test('画面批注增改删：点/框归一化、过小框退化为点、空意见拒绝与防御性拷贝', () => {
+  let clock = 1000;
+  let changes = 0;
+  const st = createReviewState({ filmId: 'f1', storage: null, now: () => (clock += 10), onChange: () => { changes += 1; } });
+
+  assert.equal(st.addAnnotation({ shotId: 's01', frame: 10, kind: 'point', x: 0.5, y: 0.5, note: '   ' }), null);
+  assert.equal(st.addAnnotation({ shotId: 's01', frame: 10, kind: 'point', x: NaN, y: 0.5, note: '无效坐标' }), null);
+  assert.equal(st.addAnnotation({ shotId: 's01', frame: -1, kind: 'point', x: 0.5, y: 0.5, note: '负帧' }), null);
+  assert.equal(st.count, 0);
+  assert.equal(changes, 0);
+
+  const a1 = st.addAnnotation({
+    shotId: 's01', frame: 18, localFrame: 6, kind: 'point', x: 0.62346, y: -0.2,
+    category: '构图', note: '  人物偏右  ', rev: 3, pendingOps: [{ op: 'set', path: 'shots/s01/yaw', value: 12 }],
+  });
+  assert.equal(a1.id, 'n1');
+  assert.equal(a1.kind, 'point');
+  assert.equal(a1.x, 0.6235);
+  assert.equal(a1.y, 0);
+  assert.equal(a1.note, '人物偏右');
+  assert.equal(Object.hasOwn(a1, 'w'), false);
+  assert.equal(Object.hasOwn(a1, 'h'), false);
+  assert.equal(a1.localFrame, 6);
+  assert.equal(a1.rev, 3);
+  assert.deepEqual(a1.pendingOps, [{ op: 'set', path: 'shots/s01/yaw', value: 12 }]);
+
+  // 过小框（w < 0.005 或 h < 0.005）退化为 point 且不带 w/h
+  const tinyBox = st.addAnnotation({ shotId: 's01', frame: 20, kind: 'box', x: 0.3, y: 0.4, w: 0.004, h: 0.2, category: '未知类', note: '极小框' });
+  assert.equal(tinyBox.id, 'n2');
+  assert.equal(tinyBox.kind, 'point');
+  assert.equal(tinyBox.category, '其他');
+  assert.equal(Object.hasOwn(tinyBox, 'w'), false);
+  assert.equal(Object.hasOwn(tinyBox, 'h'), false);
+
+  // 合法框且超画幅裁剪
+  const box = st.addAnnotation({ shotId: 's02', frame: 30, kind: 'box', x: 0.8, y: 0.7, w: 0.5, h: 0.5, category: '光影', note: '暗部提亮' });
+  assert.equal(box.kind, 'box');
+  assert.equal(box.w, 0.2);
+  assert.equal(box.h, 0.3);
+
+  // 更新：空 note 拒绝，合法更新成功，缩太小退化为点
+  assert.equal(st.updateAnnotation('n3', { note: '   ' }), null);
+  assert.equal(st.updateAnnotation('nope', { note: '不存在' }), null);
+  const upd1 = st.updateAnnotation('n3', { note: '高光压一点', category: '动作', x: 0.2, y: 0.2, w: 0.3, h: 0.4 });
+  assert.equal(upd1.note, '高光压一点');
+  assert.equal(upd1.category, '动作');
+  assert.equal(upd1.kind, 'box');
+  const upd2 = st.updateAnnotation('n3', { w: 0.001, h: 0.2 });
+  assert.equal(upd2.kind, 'point');
+  assert.equal(Object.hasOwn(upd2, 'w'), false);
+
+  // 防御性拷贝
+  const list = st.annotations;
+  list[0].note = '篡改';
+  assert.equal(st.annotations[0].note, '人物偏右');
+
+  assert.equal(st.removeAnnotation('n2'), true);
+  assert.equal(st.removeAnnotation('n2'), false);
+  assert.equal(st.count, 2);
+});
+
+test('剪辑调整：切分去重、选区交换归一化、调长归零自动删、重排还原自动删', () => {
+  let clock = 2000;
+  let changes = 0;
+  const st = createReviewState({ filmId: 'f1', storage: null, now: () => (clock += 5), onChange: () => { changes += 1; } });
+
+  // split 同帧去重并更新备注；省略 note 时保留旧备注
+  const sp1 = st.addSplit({ shotId: 's01', atFrame: 12, localFrame: 12, note: '在此切开' });
+  assert.equal(sp1.id, 'e1');
+  const sp2 = st.addSplit({ shotId: 's01', atFrame: 12, note: '改为转场切点' });
+  assert.equal(sp2.id, 'e1');
+  assert.equal(sp2.note, '改为转场切点');
+  assert.equal(st.edits.length, 1);
+  const sp3 = st.addSplit({ shotId: 's01', atFrame: 12 });
+  assert.equal(sp3.note, '改为转场切点');
+
+  // cut_range & range_note 自动交换 start > end，相等或空说明拒绝
+  assert.equal(st.addCutRange({ startFrame: 20, endFrame: 20 }), null);
+  const cut = st.addCutRange({ startFrame: 40, endFrame: 24, note: '去掉停顿' });
+  assert.equal(cut.startFrame, 24);
+  assert.equal(cut.endFrame, 40);
+
+  assert.equal(st.addRangeNote({ startFrame: 5, endFrame: 15, note: '  ' }), null);
+  const rn = st.addRangeNote({ startFrame: 18, endFrame: 8, category: '字幕', note: '这里字幕太快' });
+  assert.equal(rn.startFrame, 8);
+  assert.equal(rn.endFrame, 18);
+  assert.equal(rn.category, '字幕');
+
+  // setTrim：按 (shotId, edge) 覆盖更新，delta === 0 自动删除
+  const c0 = changes;
+  assert.equal(st.setTrim({ shotId: 's01', edge: 'end', fromFrame: 24, toFrame: 24 }), null);
+  assert.equal(changes, c0, '不存在调长时归零不触发多余 onChange');
+  assert.equal(st.setTrim({ shotId: 's01', edge: 'middle', fromFrame: 10, toFrame: 20 }), null);
+
+  const tr1 = st.setTrim({ shotId: 's01', edge: 'end', fromFrame: 24, toFrame: 30, note: '多留 6 帧' });
+  assert.equal(tr1.deltaFrames, 6);
+  const tr2 = st.setTrim({ shotId: 's01', edge: 'end', fromFrame: 24, toFrame: 18 });
+  assert.equal(tr2.id, tr1.id);
+  assert.equal(tr2.deltaFrames, -6);
+  assert.equal(tr2.note, '多留 6 帧');
+  const trStart = st.setTrim({ shotId: 's01', edge: 'start', fromFrame: 0, toFrame: 4 });
+  assert.equal(trStart.edge, 'start');
+  assert.equal(st.edits.filter((e) => e.type === 'trim').length, 2);
+  // 归零自动删除 (s01, end)，保留 (s01, start)
+  assert.equal(st.setTrim({ shotId: 's01', edge: 'end', fromFrame: 24, toFrame: 24 }), null);
+  assert.equal(st.edits.filter((e) => e.type === 'trim').length, 1);
+
+  // setReorder：单例覆盖，回到原序自动删除
+  assert.equal(st.setReorder({ fromOrder: ['s01', 's02'], toOrder: ['s01', 's02'] }), null);
+  const ro1 = st.setReorder({ fromOrder: ['s01', 's02', 's03'], toOrder: ['s02', 's01', 's03'], note: '先出特写' });
+  assert.equal(ro1.type, 'reorder');
+  const ro2 = st.setReorder({ fromOrder: ['s01', 's02', 's03'], toOrder: ['s03', 's02', 's01'] });
+  assert.equal(ro2.id, ro1.id);
+  assert.deepEqual(ro2.toOrder, ['s03', 's02', 's01']);
+  assert.equal(st.setReorder({ fromOrder: ['s01', 's02', 's03'], toOrder: ['s01', 's02', 's03'] }), null);
+  assert.equal(st.edits.filter((e) => e.type === 'reorder').length, 0);
+
+  // updateEdit & removeEdit
+  assert.equal(st.updateEdit(rn.id, { note: '   ' }), null, 'range_note 不允许改为空');
+  const rnUpd = st.updateEdit(rn.id, { note: '字幕延后半秒', category: '声音' });
+  assert.equal(rnUpd.note, '字幕延后半秒');
+  assert.equal(rnUpd.category, '声音');
+  assert.equal(st.updateEdit(cut.id, { note: '' }).note, '');
+  assert.equal(st.removeEdit(cut.id), true);
+  assert.equal(st.removeEdit(cut.id), false);
+});
+
+test('buildReviewDocument 与 formatReviewForChat：确定性排序、中文摘要与聊天代码块往返', () => {
+  const doc = buildReviewDocument({
+    film: { id: 'demo', baseRev: 5, fps: 24, size: [1920, 1080] },
+    shots: [{ id: 's01', start: 0, end: 24 }, { id: 's02', start: 24, end: 48 }],
+    exportedAt: '2026-12-15T00:00:00.000Z',
+    annotations: [
+      { id: 'n2', shotId: 's02', frame: 30, kind: 'box', x: 0.1, y: 0.2, w: 0.3, h: 0.4, category: '光影', note: '暗了', createdAt: 100 },
+      { id: 'n3', shotId: 's01', frame: 10, kind: 'point', x: 0.5, y: 0.5, category: '构图', note: '第二条', createdAt: 200 },
+      { id: 'n1', shotId: 's01', frame: 10, kind: 'point', x: 0.4, y: 0.4, category: '构图', note: '第一条', createdAt: 100 },
+    ],
+    edits: [
+      { id: 'e4', type: 'reorder', fromOrder: ['s01', 's02'], toOrder: ['s02', 's01'], note: '对调', createdAt: 10 },
+      { id: 'e3', type: 'trim', shotId: 's01', edge: 'end', fromFrame: 24, toFrame: 18, deltaFrames: -6, note: '', createdAt: 20 },
+      { id: 'e2', type: 'cut_range', startFrame: 12, endFrame: 20, note: '删拖沓', createdAt: 30 },
+      { id: 'e1', type: 'split', shotId: 's01', atFrame: 12, note: '切开', createdAt: 40 },
+    ],
+    pendingParamOps: [{ op: 'set', path: 'shots/s01/camera/yawDeg', value: -5 }],
+  });
+
+  assert.equal(doc.schema, REVIEW_SCHEMA);
+  assert.equal(doc.exportedAt, '2026-12-15T00:00:00.000Z');
+  assert.deepEqual(doc.film, { id: 'demo', baseRev: 5, fps: 24, size: [1920, 1080], totalFrames: 48 });
+  assert.deepEqual(doc.annotations.map((a) => a.id), ['n1', 'n3', 'n2'], '按 frame 升序再 createdAt 升序');
+  assert.deepEqual(doc.edits.map((e) => e.id), ['e1', 'e2', 'e3', 'e4'], 'edits 确定性排序，reorder 排末尾');
+  assert.match(doc.summary, /画面批注（3 条）/);
+  assert.match(doc.summary, /剪辑调整（4 条）/);
+  assert.match(doc.summary, /未提交参数改动（1 处）/);
+
+  const chatText = formatReviewForChat(doc, { includeSummary: true });
+  assert.match(chatText, /^以下是我对影片「demo」（版本 5）的修改意见（共 3 条画面批注、4 条剪辑调整、1 处未提交参数改动）：/);
+  assert.match(chatText, /```json\n\{[\s\S]*\}\n```$/);
+
+  const rawJson = formatReviewForChat(doc, { includeSummary: false });
+  assert.equal(rawJson, JSON.stringify(doc, null, 2));
+
+  // 聊天文本直接粘贴回 parseReviewImport，无损往返
+  const roundTrip = parseReviewImport(chatText, { span: { lo: 0, hi: 48 } });
+  assert.equal(roundTrip.ok, true);
+  assert.deepEqual(roundTrip.warnings, []);
+  assert.equal(roundTrip.annotations.length, 3);
+  assert.equal(roundTrip.edits.length, 4);
+  assert.equal(roundTrip.annotations[2].kind, 'box');
+  assert.equal(roundTrip.edits[2].deltaFrames, -6);
+});
+
+test('parseReviewImport：围栏提取、裸对象兼容、裁剪告警与原型污染严防', () => {
+  // 1. 严防 __proto__ / constructor / prototype（顶层与深层）
+  const attacks = [
+    '{"schema":"beiming.workbench-review/1","__proto__":{"polluted":true},"annotations":[]}',
+    '{"annotations":[{"shotId":"s01","frame":1,"x":0.5,"y":0.5,"note":"ok","__proto__":{"polluted":true}}]}',
+    '{"constructor":{"prototype":{"polluted":true}},"annotations":[]}',
+    '{"edits":[{"type":"split","atFrame":5,"prototype":{"polluted":true}}]}',
+    '{"annotations":[{"shotId":"s01","frame":1,"x":0.5,"y":0.5,"note":"ok","pendingOps":[{"path":"a","value":{"constructor":1}}]}]}',
+  ];
+  for (const payload of attacks) {
+    const res = parseReviewImport(payload);
+    assert.equal(res.ok, false, `必须拒绝：${payload}`);
+    assert.match(res.error, /非法键名/);
+  }
+  assert.equal(({}).polluted, undefined);
+
+  // 2. 非法格式与错误 schema
+  assert.equal(parseReviewImport('   ').ok, false);
+  assert.equal(parseReviewImport('[]').ok, false);
+  assert.equal(parseReviewImport('{"schema":"other/9","annotations":[]}').ok, false);
+  assert.equal(parseReviewImport('{"foo":1}').ok, false);
+  assert.equal(parseReviewImport('{"annotations":"bad"}').ok, false);
+
+  // 3. 裸 { annotations, edits } + 多代码块提取 + 越界裁剪与警告
+  const pasted = [
+    '先贴一段普通说明：',
+    '```',
+    '不是 json',
+    '```',
+    '真正的修改单如下：',
+    '```json',
+    JSON.stringify({
+      annotations: [
+        { shotId: 's01', frame: 99, kind: 'box', x: 1.5, y: -0.3, w: 0.002, h: 0.4, category: '怪类', note: '越界且过小' },
+        { shotId: 's01', frame: 5, kind: 'point', x: 0.5, y: 0.5, note: '' },
+      ],
+      edits: [
+        { type: 'split', atFrame: 80, shotId: 's02' },
+        { type: 'cut_range', startFrame: 50, endFrame: 20 },
+        { type: 'trim', shotId: 's01', edge: 'end', fromFrame: 24, toFrame: 24 },
+        { type: 'reorder', fromOrder: ['s01'], toOrder: ['s01'] },
+        { type: 'unknown_op', foo: 1 },
+      ],
+    }),
+    '```',
+  ].join('\n');
+
+  const res = parseReviewImport(pasted, { span: { lo: 0, hi: 48 } });
+  assert.equal(res.ok, true);
+  assert.equal(res.annotations.length, 1);
+  assert.equal(res.annotations[0].frame, 47);
+  assert.equal(res.annotations[0].x, 1);
+  assert.equal(res.annotations[0].y, 0);
+  assert.equal(res.annotations[0].kind, 'point', '过小框转为点');
+  assert.equal(res.annotations[0].category, '其他');
+  assert.equal(res.edits.length, 2);
+  assert.equal(res.edits[0].atFrame, 47);
+  assert.equal(res.edits[1].startFrame, 20);
+  assert.equal(res.edits[1].endFrame, 48);
+  assert.ok(res.warnings.length >= 6);
+});
+
+test('存储持久化、配额异常容错、清空一步撤回、替换/合并导入与 dispose', () => {
+  const backing = memStorage();
+  let clock = 5000;
+  let calls = 0;
+  const st1 = createReviewState({ filmId: 'filmA', storage: backing, now: () => (clock += 1), onChange: () => { calls += 1; } });
+
+  st1.addAnnotation({ shotId: 's01', frame: 5, x: 0.2, y: 0.3, category: '构图', note: '第一条' });
+  st1.addSplit({ shotId: 's01', atFrame: 12, note: '切分' });
+  assert.equal(backing.map.has('beiming.wb.review.v1:filmA'), true);
+  assert.equal(st1.lastStorageError, '');
+
+  // 重新实例化同片号，自动加载且 ID 计数器不撞车
+  const st2 = createReviewState({ filmId: 'filmA', storage: backing, now: () => (clock += 1) });
+  assert.equal(st2.count, 2);
+  const a2 = st2.addAnnotation({ shotId: 's01', frame: 6, x: 0.4, y: 0.4, note: '第二条' });
+  assert.equal(a2.id, 'n2');
+
+  // clearAll & undoClear
+  assert.equal(st2.canUndoClear, false);
+  assert.equal(st2.clearAll(), true);
+  assert.equal(st2.count, 0);
+  assert.equal(st2.canUndoClear, true);
+  assert.equal(st2.clearAll(), false, '空表再清不覆盖已有撤销快照');
+  assert.equal(st2.canUndoClear, true);
+  assert.equal(st2.undoClear(), true);
+  assert.equal(st2.count, 3);
+  assert.equal(st2.canUndoClear, false);
+  assert.equal(st2.undoClear(), false);
+
+  // importFromText：replace 保存撤回快照，merge 避让重复 ID
+  const exported = formatReviewForChat(st2.exportDocument({ film: { baseRev: 2 } }));
+  const rep = st2.importFromText(JSON.stringify({ annotations: [{ id: 'n1', shotId: 's02', frame: 1, x: 0.1, y: 0.1, note: '新单' }], edits: [] }), { mode: 'replace' });
+  assert.equal(rep.ok, true);
+  assert.equal(st2.count, 1);
+  assert.equal(st2.canUndoClear, true);
+  assert.equal(st2.undoClear(), true);
+  assert.equal(st2.count, 3);
+
+  const merged = st2.importFromText(exported, { mode: 'merge' });
+  assert.equal(merged.ok, true);
+  assert.equal(st2.annotations.length, 4, '合并保留既有并避让重复 ID');
+  assert.equal(new Set(st2.annotations.map((a) => a.id)).size, 4);
+  assert.equal(st2.edits.length, 1, '同帧切分合并去重');
+  assert.equal(st2.importFromText(exported, { mode: 'bad' }).ok, false);
+
+  // 配额满 / 隐私模式报错不崩并记录 lastStorageError
+  let failWrite = true;
+  const flakyStorage = {
+    getItem() { throw new Error('SecurityError: blocked'); },
+    setItem() { if (failWrite) throw new Error('QuotaExceededError'); },
+  };
+  const st3 = createReviewState({ filmId: 'priv', storage: flakyStorage });
+  assert.match(st3.lastStorageError, /SecurityError/);
+  assert.ok(st3.addAnnotation({ shotId: 's01', frame: 0, x: 0.5, y: 0.5, note: '内存照常可用' }));
+  assert.match(st3.lastStorageError, /QuotaExceededError/);
+  failWrite = false;
+  st3.addSplit({ shotId: 's01', atFrame: 4 });
+  assert.equal(st3.lastStorageError, '', '恢复可写后清空错误');
+
+  // dispose 后不再触发 onChange
+  const beforeDispose = calls;
+  st1.dispose();
+  st1.addAnnotation({ shotId: 's01', frame: 1, x: 0.1, y: 0.1, note: '静默' });
+  assert.equal(calls, beforeDispose);
+});
