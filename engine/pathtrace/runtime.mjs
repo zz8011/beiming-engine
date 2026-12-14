@@ -27,7 +27,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { CliError, EXIT, EXIT_MEANING, defineCommand, isMain, runCli, sha256, suggest, usageError } from '../../tools/lib/cli.mjs';
+import { CliError, EXIT, EXIT_MEANING, defineCommand, isMain, runCli, sha256, suggest, usageError } from '../../core/foundation/cli.mjs';
 
 export const LOCK_PATH = fileURLToPath(new URL('./runtime.lock.json', import.meta.url));
 const REPO_ROOT = path.resolve(path.dirname(LOCK_PATH), '..', '..');

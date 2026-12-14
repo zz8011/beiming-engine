@@ -185,7 +185,7 @@ test('toOffscreenCliError 与五处离屏调用方：显卡中途出错映射为
   fs.mkdirSync(path.join(sb, 'core/backends/webgpu'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'engine/offscreen/frames.mjs'), path.join(sb, 'engine/offscreen/frames.mjs'));
   fs.writeFileSync(path.join(sb, 'engine/offscreen/load.mjs'), [
-    "import { CliError } from '../../tools/lib/cli.mjs';",
+    "import { CliError } from '../../core/foundation/cli.mjs';",
     'export async function loadGpu() { return {}; }',
     'export async function loadWorkModule() { return { build: () => ({ dur: 1, render() {} }) }; }',
     "export function toOffscreenCliError(e) { if (e?.name === 'CoreError') return new CliError('failure.gpu', e.message, { exitCode: 1 }); return e; }",

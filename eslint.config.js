@@ -3,7 +3,7 @@
 // 规则：@eslint/js 的 recommended + no-empty 强阻断（含禁止空 catch {}），未使用变量为警告。
 // 运行环境按目录区分：
 //   浏览器端  engine/ 各层、src/、lab/、routes/*/template/、site/ 的页面脚本、films/
-//   Node 端   core/、packages/、beiming/、tools/、tests/、各处的 *.test.*、engine/render/、engine/native/ 与 engine/offscreen/ 的 .mjs 入口脚本、examples/raea/tools/、site/dev/ 的脚本、*.config.*、
+//   Node 端   core/、packages/、beiming/、tools/、tests/、.claude/hooks/、.githooks/、各处的 *.test.*、engine/render/、engine/native/ 与 engine/offscreen/ 的 .mjs 入口脚本、examples/raea/tools/、site/dev/ 的脚本、*.config.*、
 //             作品目录里的 tools/*.mjs（离屏对拍之类）
 //   两种都给  会把回调交给 page.evaluate 在页面里执行的 Node 脚本：engine/render、engine/native/bridge、tools/site-qa.mjs、tools/rtx、tools/offscreen/compare.mjs、tests/offscreen/glsl-reference.mjs、
 //             site/dev、examples/raea/tools、作品目录里的 tools/*.mjs、beiming/host/page、core/backends/page，以及在测试里搭页面的 *.test.*
@@ -29,7 +29,7 @@ const BROWSER_ONLY = [
 const NODE = [
   'core/**/*.{js,mjs,cjs}', 'packages/**/*.{js,mjs,cjs}', 'beiming/**/*.{js,mjs,cjs}',
   'tools/**/*.{js,mjs,cjs}', 'tests/**/*.{js,mjs,cjs}', '**/*.test.{js,mjs,cjs}', 'engine/render/**/*.mjs', 'engine/native/**/*.mjs', 'engine/offscreen/*.mjs',
-  'examples/raea/tools/*.mjs', 'site/dev/**/*.mjs', '*.config.{js,mjs,cjs}', 'films/*/tools/*.mjs',
+  'examples/raea/tools/*.mjs', 'site/dev/**/*.mjs', '*.config.{js,mjs,cjs}', 'films/*/tools/*.mjs', '.claude/hooks/**/*.mjs', '.githooks/*.mjs',
   'beiming/**/*.mjs', // 北冥的服务端与工具代码：Node 自带的全局名（process、Buffer、fetch、AbortSignal）直接可用；在浏览器里跑的文件都是 .js，不在这里
 ];
 const DRIVES_BROWSER = [

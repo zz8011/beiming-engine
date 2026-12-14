@@ -13,7 +13,7 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { CliError, EXIT, EXIT_MEANING, defineCommand, formatHelp, isMain, runCli } from './lib/cli.mjs';
+import { CliError, EXIT, EXIT_MEANING, defineCommand, formatHelp, isMain, runCli } from '../core/foundation/cli.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 

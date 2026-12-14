@@ -1,13 +1,13 @@
-// 北冥仓库 · 出片编排 · 退出码与错误类型（加固计划附录 C1），建在命令约定库 tools/lib/cli.mjs（P02）之上。
-// 所有子命令只用这里的码；报错一律抛 FilmError，由 tools/lib/cli.mjs 的 runCli 统一落成 stderr 两行中文 + --json 信封。
+// 北冥仓库 · 出片编排 · 退出码与错误类型（加固计划附录 C1），建在命令约定库 core/foundation/cli.mjs（P02）之上。
+// 所有子命令只用这里的码；报错一律抛 FilmError，由 core/foundation/cli.mjs 的 runCli 统一落成 stderr 两行中文 + --json 信封。
 //   EXIT.OK 0 成功 · RUN 1 运行失败 · USAGE 2 用法错误 · ENV 3 环境或依赖缺失 · CONTRACT 4 契约/验收/闸门不通过
 //   BUSY 5 资源忙（作品锁） · TIMEOUT 124 超时 · SIGINT 130 / SIGTERM 143 收到中断且已清理
-//   （RUN、ENV 是本目录沿用的短名，分别等于 tools/lib/cli.mjs 的 FAILURE、ENVIRONMENT）
+//   （RUN、ENV 是本目录沿用的短名，分别等于 core/foundation/cli.mjs 的 FAILURE、ENVIRONMENT）
 //   new FilmError(exitCode, code, message, hint?, details?)
 //     code    机器可读的短名（如 'gate-blocked'、'qa-failed'）；写进信封时按退出码补上 docs/CLI.md 第 4 节的前缀：
 //             2 → usage.*、3 → env.*、4 → contract.*、5 → busy.*、124 → timeout.*、130/143 → signal.*、其余 → failure.*
 //     message 一句话说清原因；hint 一句话说清下一步怎么做
-import { CliError, EXIT as BASE, EXIT_MEANING } from '../../lib/cli.mjs';
+import { CliError, EXIT as BASE, EXIT_MEANING } from '../../../core/foundation/cli.mjs';
 
 export const EXIT = Object.freeze({ ...BASE, RUN: BASE.FAILURE, ENV: BASE.ENVIRONMENT });
 export { EXIT_MEANING };

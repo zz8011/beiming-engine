@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 北冥引擎 · 原生渲染入口（北冥原生 · BNE，仓内 packages/raea 原生运行时）：任何 route = "b" 的作品目录都用它
-// 预检、出草图帧和出片。命令约定（参数、--help、--json 信封、退出码）用 tools/lib/cli.mjs，见 docs/CLI.md。
+// 预检、出草图帧和出片。命令约定（参数、--help、--json 信封、退出码）用 core/foundation/cli.mjs，见 docs/CLI.md。
 //   node engine/render/native.mjs <作品目录> [--check-only | --at 0,36,71 | --frame N] [选项]，--help 看全部选项
 //
 // 步骤（任一步失败立即停止，按附录 C1 的退出码退出，运行目录里留下 run.json 与日志）
@@ -33,7 +33,7 @@ import { cpus, release, totalmem } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CliError, EXIT, bind, cleanupAll, exitWith, fail, getWarnings, log, onCleanup, offCleanup, runQuick, sha256File, spawnStream, warn } from '../native/cli.mjs';
-import { defineCommand, isMain, OUTPUTS_MANIFEST_ENV, runCli } from '../../tools/lib/cli.mjs';
+import { defineCommand, isMain, OUTPUTS_MANIFEST_ENV, runCli } from '../../core/foundation/cli.mjs';
 import { ffmpegBins } from '../../core/foundation/config.mjs';
 import { parseVersion as parseFfmpegVersion } from '../../core/foundation/ffmpeg.mjs';
 import { declaredAssets, hashAsset, readFilmSpec, referencedAssets, sourceFiles } from '../native/film.mjs';

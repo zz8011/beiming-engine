@@ -2,11 +2,11 @@
 // 北冥仓库 · 金标准基线：证明一次改动没有把画面改坏。PNG 不进 git（D10），仓库只存每帧像素哈希的清单与审批记录。
 //   node tools/baseline/golden.mjs <capture|compare|update|approve|reference|keyframes|list> [选项]      （--help 看全部）
 // 设计与阈值：docs/style-baselines/POLICY.md；集合定义：tools/baseline/sets.json；清单：tests/golden/<平台键>/manifest.json。
-// 命令约定（参数、--help、--json 信封、退出码、信号收尾）用 tools/lib/cli.mjs（docs/CLI.md）。
+// 命令约定（参数、--help、--json 信封、退出码、信号收尾）用 core/foundation/cli.mjs（docs/CLI.md）。
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defineCommand, runCli, isMain } from '../lib/cli.mjs';
+import { defineCommand, runCli, isMain } from '../../core/foundation/cli.mjs';
 import { CliError, EXIT, usage, log, setQuiet, bindCleanups, echoWarnings, onCleanup, offCleanup, sha256File, sha256, displayPath } from './lib/cli.mjs';
 import { loadSets, setHash, shotOf, pageForSet } from './lib/sets.mjs';
 import { captureSet, captureUsable, assertCaptured } from './lib/capture.mjs';

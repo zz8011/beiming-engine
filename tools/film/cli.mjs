@@ -3,14 +3,14 @@
 //   node tools/film/cli.mjs <new|check|plan|stills|animatic|build|mix|assemble|render|qa|review|approve|status> … [--json] [--help]
 //   node tools/film/cli.mjs job-status <作品目录> [任务号] [--events] [--cursor N] [--wait] [--timeout 秒]
 //   node tools/film/cli.mjs job-cancel <作品目录> <任务号>
-// 参数解析、--help、--json 信封与退出码都用命令约定库 tools/lib/cli.mjs（P02，docs/CLI.md）：
+// 参数解析、--help、--json 信封与退出码都用命令约定库 core/foundation/cli.mjs（P02，docs/CLI.md）：
 //   退出码 C1：0 成功 · 1 运行失败 · 2 用法错误 · 3 缺环境 · 4 契约 / 验收 / 闸门不通过 · 5 资源忙 · 124 超时 · 130/143 中断
 //   --json C2：stdout 只输出一个对象 { schemaVersion, ok, exitCode, command, error, outputs[], runJson, warnings[], data }；过程日志一律走 stderr
 //   --help：打印到 stdout、退出码 0、没有任何副作用（不建目录、不启动浏览器或子进程）
 //   运行目录 C4：films/<名>/out/<run-id>/ + latest 指针；run.json C8：每次运行都写（失败、被中断也写）
 // 中断（SIGINT / SIGTERM / SIGHUP）由 lib/session.mjs 处理：结束子进程树、还原旧位置、写好 run.json、放锁，再输出同一格式的信封。
 // 详细说明与对其它工作包的接口：tools/film/README.md。
-import { CliError, EXIT, defineCommand, isMain, runCli } from '../lib/cli.mjs';
+import { CliError, EXIT, defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 import { FilmError, asFilmError } from './lib/exit.mjs';
 import { camel } from './lib/args.mjs';
 import { installSignals, wasSignalled } from './lib/session.mjs';

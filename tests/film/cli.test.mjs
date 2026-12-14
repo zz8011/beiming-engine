@@ -1,5 +1,5 @@
 // 出片命令的契约测试（不渲染、不启动浏览器，几秒）：node --test tests/film/cli.test.mjs
-//   附录 C1 退出码、C2 --json 信封（命令约定库 tools/lib/cli.mjs：stdout 只有一个对象，带 schemaVersion）、--help 无副作用；
+//   附录 C1 退出码、C2 --json 信封（命令约定库 core/foundation/cli.mjs：stdout 只有一个对象，带 schemaVersion）、--help 无副作用；
 //   闸门（D08）在不渲染的前提下就拒绝终渲；审片记录的格式与作品描述包 engine/production/review.js 一致。
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';

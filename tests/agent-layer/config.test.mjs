@@ -140,7 +140,7 @@ test('仓库 skill：头信息、中文触发词、入口流程与红线', () =>
   const film = read('.claude/skills/beiming-film/SKILL.md');
   const desc = film.match(/^description: (.+)$/m)[1];
   for (const w of ['动画', '短片', '风格', '三渲二', '2.5D', '水彩', '渲染']) assert.ok(desc.includes(w), `beiming-film 的描述缺触发词「${w}」`);
-  for (const must of ['routes/README.md', 'npm run new', 'routes/directing/', 'films/<名字>/', 'look', 'animatic', 'final',
+  for (const must of ['routes/README.md', 'beiming new', 'routes/directing/', 'films/<名字>/', 'look', 'animatic', 'final',
     'cases/vendor/', 'lemo-opuscar', '~/lemo-my-styles', '上游资料', 'routes/c-style/STYLES.md', '用户原话']) {
     assert.ok(film.includes(must), `beiming-film 正文缺「${must}」`);
   }

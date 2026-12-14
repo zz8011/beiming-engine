@@ -143,7 +143,7 @@ node engine/render/video.mjs films/x                          # 出到 films/x/o
 
 ## 9. 错误码
 
-`--json` 信封与运行记录里的 `error.code` 是稳定标识，前缀决定退出码（`tools/lib/cli.mjs`）。编排器按退出码分支，按错误码细分；不要解析报错文字。`npm run check:repo` 的 `render.error-codes` 核对本表与代码一致。
+`--json` 信封与运行记录里的 `error.code` 是稳定标识，前缀决定退出码（`core/foundation/cli.mjs`）。编排器按退出码分支，按错误码细分；不要解析报错文字。`npm run check:repo` 的 `render.error-codes` 核对本表与代码一致。
 
 | 错误码 | 退出码 | 什么时候 | 下一步 |
 |---|---|---|---|

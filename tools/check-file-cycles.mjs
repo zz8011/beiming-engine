@@ -10,17 +10,17 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import * as acorn from 'acorn';
-import { defineCommand, EXIT, isMain, runCli } from './lib/cli.mjs';
+import { defineCommand, EXIT, isMain, runCli } from '../core/foundation/cli.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // engine/ -> tools/ 精确边与只减不增上限（ratchet）：
 // 仅允许指向 ALLOWED_ENGINE_TO_TOOLS_TARGETS 中的具体目标，防止删一条旧边再偷换一条新边绕过计数；
-// 非 CLI 反向边已全部清零，仅余 34 条指向 tools/lib/cli.mjs（待 CLI 搬迁进 core/foundation/ 后归零）。
+// 命令约定库已搬进 core/foundation/cli.mjs，engine/ -> tools/ 的边全部清零：上限 0，不许再有任何目标。
 // 跨目录路径按段拼接，避免 tests/ci/tia-graph.mjs 将清单项误判为静态读取依赖边。
 const seg = (...parts) => parts.join('/');
-export const MAX_ENGINE_TO_TOOLS_EDGES = 34;
-export const ALLOWED_ENGINE_TO_TOOLS_TARGETS = Object.freeze([seg('tools', 'lib', 'cli.mjs')]);
+export const MAX_ENGINE_TO_TOOLS_EDGES = 0;
+export const ALLOWED_ENGINE_TO_TOOLS_TARGETS = Object.freeze([]);
 
 // engine/ 现存非字面量动态 import(expr) / require(expr) / createRequire 的只减不增清单（文件 → 现存次数）：
 // 禁止在 engine/ 新增任何非字面量动态加载或 createRequire，防止绕过静态 engine -> tools 依赖边界检查。

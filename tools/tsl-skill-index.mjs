@@ -3,12 +3,12 @@
 // 生成 skills/beiming-tsl/references/library-index.md（不要手改那份文件）。
 //   node tools/tsl-skill-index.mjs            重新生成索引
 //   node tools/tsl-skill-index.mjs --check    只核对：索引与源码漂移时退出 4（CI 与 tests/offscreen/tsl-skill.test.mjs 用）
-// 命令约定见 docs/CLI.md（tools/lib/cli.mjs）——--json 时 stdout 只有一个信封对象；--help 打印用法、不碰任何文件。
+// 命令约定见 docs/CLI.md（core/foundation/cli.mjs）——--json 时 stdout 只有一个信封对象；--help 打印用法、不碰任何文件。
 // 解析只用正则扫源码文本，不 import 模块（那些文件要宿主注入 THREE / TSL 才能求值），跨平台用 node:path。
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CliError, defineCommand, isMain, runCli } from './lib/cli.mjs';
+import { CliError, defineCommand, isMain, runCli } from '../core/foundation/cli.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC_DIR = path.join(ROOT, 'engine/offscreen/tsl');

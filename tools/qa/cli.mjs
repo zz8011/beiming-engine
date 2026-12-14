@@ -18,7 +18,7 @@
 // --help：只打印用法，不读文件、不起进程。阈值与豁免的写法见 docs/quality/QA-GATE.md。
 import fs from 'node:fs';
 import path from 'node:path';
-import { hasFlagBeforeDelimiter } from '../lib/cli.mjs';
+import { hasFlagBeforeDelimiter } from '../../core/foundation/cli.mjs';
 import { EXIT, QaError, usageError, parseArgs, envelope, log, installSignalHandlers, runCleanups } from './lib/cli-kit.mjs';
 import { loadProfiles, resolveProfile, REPO_ROOT } from './lib/profiles.mjs';
 import { findFilm, loadFilm, loadEvents, runDirOf, repoRootOf } from './lib/film.mjs';

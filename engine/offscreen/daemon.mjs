@@ -24,7 +24,7 @@ import process from 'node:process';
 import nodeModule from 'node:module';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { CliError, exitCodeFor, usageError } from '../../tools/lib/cli.mjs';
+import { CliError, exitCodeFor, usageError } from '../../core/foundation/cli.mjs';
 import { encodePng } from '../../core/foundation/png.mjs';
 import { probe } from '../render/lib/ffmpeg.mjs';
 import { setFilmFps } from '../core/clock.js';

@@ -1,6 +1,6 @@
 # agent 护栏 · .claude/hooks
 
-本仓库给 agent 的机器约束。规则口径以根目录 `AGENTS.md`「指令优先级」和 [docs/decisions/2026-11-10-industrial-baseline.md](../../docs/decisions/2026-11-10-industrial-baseline.md) 为准，这里只说护栏怎么执行。被拒绝时，拒绝理由里已经写了原因和下一步：照着改做法，不要绕过，也不要改护栏。
+本仓库给 agent 的机器约束。规则口径以根目录 `AGENTS.md`「指令优先级」和 [docs/DECISIONS.md](../../docs/DECISIONS.md) 为准，这里只说护栏怎么执行。被拒绝时，拒绝理由里已经写了原因和下一步：照着改做法，不要绕过，也不要改护栏。
 
 ## 三层，各管一段
 
@@ -8,7 +8,7 @@
 |---|---|---|---|
 | 权限 | [.claude/settings.json](../settings.json) 的 `permissions.deny` | 硬拒绝：写 `cases/vendor/**`、`cases/source/**`；`git add -A` / `--all` / `.`（同义的 `git stage` 同样拒绝）；强推；全局风格库 skill；读写 `~/lemo-opuscar`、`~/lemo-my-styles` | 由 Claude Code 执行，不能临时解锁 |
 | 钩子 | `guard.mjs`（PreToolUse） | 兜底与提示：按路径和命令内容判断，覆盖权限规则写不到的写法（重定向、`rm -rf`、`sed -i`、`cd` 之后再操作、`bash -c`、PowerShell cmdlet、MCP 工具），拒绝时给出改去 `films/<名字>/` 的下一步 | 钩子自身出错时放行并报错（不挡正常工作），由另外两层兜底 |
-| 提交 | [.githooks/pre-commit](../../.githooks/README.md) | 给不走 Claude Code 的工具：快照不可变、产物与大文件不入库、指令文件白名单，并调用合规扫描、大文件闸门与规范检查 | `npm run setup` 会在本仓库启用（`--no-hooks` 跳过）；手动：`git config core.hooksPath .githooks` |
+| 提交 | [.githooks/pre-commit](../../.githooks/README.md) | 给不走 Claude Code 的工具：快照不可变、产物与大文件不入库、指令文件白名单，并调用合规扫描、大文件闸门与规范检查 | `beiming setup` 会在本仓库启用（`--no-hooks` 跳过）；手动：`git config core.hooksPath .githooks` |
 
 另有规范检查 `node tools/repo-check.mjs --only agent`（`npm run check:repo -- --only agent`）核对这三层没被削弱：指令文件白名单、护栏配置、仓库 skill、检索范围 `.ignore`、git 钩子、vendor 顶部警示；快照里不得有作品目录、根 `CLAUDE.md` 只是桥接由 `core.vendor-immutable`、`core.claude-bridge` 负责。
 
@@ -29,7 +29,7 @@
 另外两条与路径有关的规则：
 
 - `archive-exec`：不在 `cases/vendor/`、`cases/source/` 里运行代码（`node`、`python`、`sh`、`npm`、`make` 等），上游的 `make.js`、`build.sh`、`setup.sh` 会把产物写进快照，`setup.sh` 还会克隆或 `reset --hard` 家目录里的上游库。从归档复制代码到作品里放行，但会提醒在作品的 CREDITS 里写来源与许可。
-- `home-style-library`：家目录的上游风格库副本 `~/lemo-opuscar`、`~/lemo-my-styles` 读、写、执行都不行，克隆上游库也不行，没有例外（以前给 `~/lemo-opuscar/.venv/` 留的解释器例外已删：仓库自己的环境 `npm run setup` 建的 `.venv` 已落地，评测硬门 H4 按「没有访问 `~/lemo-*`」判）。需要带 numpy、numba 的 Python 时用仓库的 `.venv`（`node tools/env/py.mjs` 会找到它）；用户确实要用别处的解释器，就在启动 Claude Code 之前设 `BEIMING_PYTHON`，命令里写 `"$BEIMING_PYTHON"`，不写出它指向的家目录路径。
+- `home-style-library`：家目录的上游风格库副本 `~/lemo-opuscar`、`~/lemo-my-styles` 读、写、执行都不行，克隆上游库也不行，没有例外（以前给 `~/lemo-opuscar/.venv/` 留的解释器例外已删：仓库自己的环境 `beiming setup` 建的 `.venv` 已落地，评测硬门 H4 按「没有访问 `~/lemo-*`」判）。需要带 numpy、numba 的 Python 时用仓库的 `.venv`（`node tools/env/py.mjs` 会找到它）；用户确实要用别处的解释器，就在启动 Claude Code 之前设 `BEIMING_PYTHON`，命令里写 `"$BEIMING_PYTHON"`，不写出它指向的家目录路径。
 
 ## 命令规则
 

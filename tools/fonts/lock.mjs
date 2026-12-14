@@ -14,7 +14,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { CliError, repoRel } from '../lib/cli.mjs';
+import { CliError, repoRel } from '../../core/foundation/cli.mjs';
 import { resolvePython, pythonEnv } from '../../core/foundation/python.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');

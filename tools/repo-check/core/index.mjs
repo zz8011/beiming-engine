@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CliError, defineCommand, suggest } from '../../lib/cli.mjs';
+import { CliError, defineCommand, suggest } from '../../../core/foundation/cli.mjs';
 import { createContext } from './context.mjs';
 import { loadRules } from './loader.mjs';
 import { WAIVERS_PATH, applyWaivers, formatHuman, loadWaivers, normalizeFinding, summarize } from './report.mjs';

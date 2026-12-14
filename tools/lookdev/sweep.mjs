@@ -22,7 +22,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { CliError, defineCommand, isMain, runCli } from '../lib/cli.mjs';
+import { CliError, defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 import { tryReadFilmDocument } from '../../core/foundation/film-json.mjs';
 import { ffmpegBins } from '../env/lib/ffmpeg.mjs';
 

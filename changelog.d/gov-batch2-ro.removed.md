@@ -1,0 +1,1 @@
+- 不兼容：`npm run new`、`npm run film`、`npm run qa`、`npm run env:doctor`、`npm run audio:sfx`、`npm run audio:music`、`npm run audio:qa` 这 7 条旧写法删掉了，改敲 `beiming new`、`beiming film`、`beiming qa`、`beiming doctor`、`beiming audio sfx`、`beiming audio music`、`beiming audio qa`（参数照旧；没有 `npm link` 时把 `beiming` 写成 `node tools/cli.mjs`）。仓库自带给 agent 的技能、守卫提示和提交钩子的提示也都改成了新写法，`npm run setup` 照样能用。

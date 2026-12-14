@@ -1,4 +1,4 @@
-// 北冥仓库 · 声音命令的 Node 入口（npm run audio:* 都经这里）：参数按命令约定库 tools/lib/cli.mjs 严格解析，--help 不起 Python、
+// 北冥仓库 · 声音命令的 Node 入口（npm run audio:* 都经这里）：参数按命令约定库 core/foundation/cli.mjs 严格解析，--help 不起 Python、
 // 不读任何文件；真正的活交给 Python（engine/audio 的模块或 audio/ 下的脚本），解释器由 tools/env/py.mjs 选（三个平台同一个）。
 //
 //   pythonCommand({ name, summary, usage, description, examples, exitCodes, positionals, options, module | script, cwd, stdin })
@@ -13,12 +13,12 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CliError, EXIT, defineCommand } from '../../lib/cli.mjs';
+import { CliError, EXIT, defineCommand } from '../../../core/foundation/cli.mjs';
 import { pythonEnv, resolvePython } from '../../env/py.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const GLOBAL = new Set(['json', 'quiet', 'help', 'version']);
-// tools/lib/cli.mjs 给每个 onCleanup 的总上限是 5000ms：
+// core/foundation/cli.mjs 给每个 onCleanup 的总上限是 5000ms：
 // 整个清理共享单一截止时间（4800ms），先留 3200ms 给子进程优雅收尾，超时后校验进程身份再先杀子孙、仍不退再 SIGKILL 全树并等待退出。
 const CLEANUP_BUDGET_MS = 4800;
 const CLEANUP_TERM_GRACE_MS = 3200;

@@ -1,6 +1,6 @@
 # 命令约定与命令清单
 
-读者｜写命令、调命令、编排命令的人与 agent　状态｜生效（附录 C1–C3 的冻结稿）　实现｜[tools/lib/cli.mjs](../tools/lib/cli.mjs)、[tools/lib/cli.py](../tools/lib/cli.py)　契约测试｜`node --test tests/cli tests/governance`
+读者｜写命令、调命令、编排命令的人与 agent　状态｜生效（附录 C1–C3 的冻结稿）　实现｜[core/foundation/cli.mjs](../core/foundation/cli.mjs)、[tools/lib/cli.py](../tools/lib/cli.py)　契约测试｜`node --test tests/cli tests/governance`
 
 仓库里每个命令都按本页的同一套规则接参数、报错、退出、输出机器可读结果。新命令一律用 `tools/lib/` 的命令约定库写（用法见 [tools/lib/README.md](../tools/lib/README.md)）；老命令在第 9 节的清单里逐个改造，改造前它们的 `--help` 可能有副作用，先看清单再调。
 
@@ -102,7 +102,7 @@
 
 ## 9. 命令清单
 
-状态：**已接入**＝遵守本页全部约定，契约测试 `tests/cli/contract.test.mjs` 自动识别并逐个验证 `--help`、未知参数与 `--json`。识别规则：目标文件调用 `tools/lib/cli.mjs` 的 `runCli`（或 `cli.py` 的 `run`），或调用契约测试 `CLI_KITS` 里登记的各包自带外壳（`tools/env/lib/cli.mjs`、`tools/eval/lib/cli.mjs`、`tools/compliance/lib/cli.mjs`、`tools/qa/lib/cli-kit.mjs`、`tools/run-tests.mjs`；错误码与信封已与 `tools/lib/cli.mjs` 对齐，改用它之后从 `CLI_KITS` 删掉）。**待改造**＝命令已有，但 `--help` 或未知参数的行为还不合规，在契约测试的已知例外表里登记属主与原因，**不执行**。**例外（不适用）**＝设计上就不是本页意义上的命令（参数原样交给别的程序），同样登记在已知例外表里。**在建**＝附录 C3 已分配、尚未合入。`package.json` 里既没接入、也没登记为例外的脚本会让契约测试失败。
+状态：**已接入**＝遵守本页全部约定，契约测试 `tests/cli/contract.test.mjs` 自动识别并逐个验证 `--help`、未知参数与 `--json`。识别规则：目标文件调用 `core/foundation/cli.mjs` 的 `runCli`（或 `cli.py` 的 `run`），或调用契约测试 `CLI_KITS` 里登记的各包自带外壳（`tools/env/lib/cli.mjs`、`tools/eval/lib/cli.mjs`、`tools/compliance/lib/cli.mjs`、`tools/qa/lib/cli-kit.mjs`、`tools/run-tests.mjs`；错误码与信封已与 `core/foundation/cli.mjs` 对齐，改用它之后从 `CLI_KITS` 删掉）。**待改造**＝命令已有，但 `--help` 或未知参数的行为还不合规，在契约测试的已知例外表里登记属主与原因，**不执行**。**例外（不适用）**＝设计上就不是本页意义上的命令（参数原样交给别的程序），同样登记在已知例外表里。**在建**＝附录 C3 已分配、尚未合入。`package.json` 里既没接入、也没登记为例外的脚本会让契约测试失败。
 
 ### 9.1 `beiming` 子命令
 
@@ -148,7 +148,7 @@
 | `beiming smoke` | `tools/smoke-packed-packages.mjs` | 发行 | 已接入：发行包干跑 + 空白目录冒烟门禁；`--install` 再把包装进临时目录，按使用者的用法跑体检、能力清单、装包拒绝与经 `beiming mcp connect` 真出一段片（没有显卡或 ffmpeg 时标成跳过） |
 
 ### 9.2 npm 脚本
-`package.json` 的 94 个脚本按以下 11 组连续排列：前 10 组只给开发和维护用，第 11 组是只读区（`.claude/` 的技能与守卫提示）还在教人敲的 7 条旧写法，等只读区改成 `beiming` 写法后删；面向使用者的命令已改走 9.1 的 `beiming <子命令>`（2026-12 从 npm 脚本挪过去 27 条，旧写法与新写法的对照见 `changelog.d/beiming-subcommands.changed.md`）。旧预览壳 `serve`、`site:serve` 已随 Stage 3 统一工作台切换退役：
+`package.json` 的 87 个脚本按以下 10 组连续排列，只给开发和维护用；面向使用者的命令已改走 9.1 的 `beiming <子命令>`（2026-12 从 npm 脚本挪过去 27 条，旧写法与新写法的对照见 `changelog.d/beiming-subcommands.changed.md`）。旧预览壳 `serve`、`site:serve` 已随 Stage 3 统一工作台切换退役：
 
 | 分组 | 数量 | 常用入口 |
 |---|---|---|
@@ -162,14 +162,13 @@
 | 8. 声音（高级与内部工具） | 5 | `audio:cuecheck`、`audio:erb`、`audio:bne`、`audio:foundry`、`audio:samples` |
 | 9. 质量检查、合规、CI 与测试 | 26 | `check`、`check:repo`、`check:pre-push`、`comp:scan`、`test`、`lint` |
 | 10. 评测、案例库与作品站 | 22 | `eval:bank`、`eval:selftest`、`cases:list`、`cases:restore`、`site:build`、`site:deps` |
-| 11. 只读区还在用的旧写法（待删） | 7 | `new`、`film`、`qa`、`env:doctor`、`audio:sfx`、`audio:music`、`audio:qa` |
 
 stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC）：agent 只用 `beiming mcp connect`（八个工具，连本机常驻进程；`beiming mcp` 不带动作只列出 `connect`、`setup` 两个动作）；建模包另有自己的入口 `node packages/forma/bin/beiming-forma-mcp.mjs`。新的 MCP 入口不许加，由 `agent.mcp-entries` 检查守着。
 
 | npm 脚本 | 指向 | 属主 | 状态 |
 |---|---|---|---|
 | `cli` | `tools/cli.mjs` | 治理骨架 | 已接入：统一命令行入口 `beiming`（见 9.1）；`npm run cli -- <子命令>` 等价于 `beiming <子命令>` |
-| `setup` | `tools/env/setup.mjs` | 环境 | 已接入；使用者写 `beiming setup`，脚本留着是因为只读区 `.githooks/` 的提示里写的是 `npm run setup` |
+| `setup` | `tools/env/setup.mjs` | 环境 | 已接入；使用者写 `beiming setup`，脚本留着是因为 `requirements.in`、`THIRD-PARTY.md` 与 `cases/vendor/` 快照的说明里写的是 `npm run setup` |
 | `check:repo` | `tools/repo-check.mjs` | 治理骨架 | 已接入 |
 | `check:fence` | `tools/check-fence.mjs` | 治理骨架 | 已接入（改动围栏硬门禁：自 `--base` 以来已提交、未提交、未跟踪的改动都要在 `--fence` 内、`--forbidden` 外；围栏越界、碰 forbidden、围栏没填或契约写法不对、零改动、有 assume-unchanged / skip-worktree 隐藏改动退出 4，git 执行失败退出 1；不接进 `check`，PR 作者自检用） |
 | `check:pre-push` | `tools/pre-push-check.mjs` | 治理骨架 | 已接入（推送前硬包：架构守卫、CI 分流单测、版本与插件清单（`tools/sync-agent-versions.mjs --check`：四家插件清单与技能的版本等于 `package.json`，清单里的 MCP 连接只有 `beiming mcp connect`；版本漂移用 `--write` 同步）、发行包清单（`tools/pack-files.mjs --check`：`package.json` 的 `files` 等于「随处可用」命令的引用闭包，漂移时跑 `node tools/pack-files.mjs` 更新）、合规扫描（暂存区与待推送提交各扫一遍）、待检 `.mjs` 的 eslint、轨道策略并行跑，任一条不过、子进程超预算被终止或总耗时超预算退出 4；硬超时默认 `--budget-ms 15000`，总耗时超过 3000ms 快轨软告警线只记 `slowWarning`、不影响退出码；有待检 `.mjs` 却找不到 eslint 时判失败；CI 分流单测的 `skipped` 必须是 0；规范见 [dev-pre-push-and-gpu-smoke.md](dev-pre-push-and-gpu-smoke.md)） |
@@ -201,7 +200,6 @@ stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC
 | `test:env`、`test:qa`、`test:comp`、`test:eval` | `node --test "tests/<域>/*.test.mjs"` | 各域属主 | 例外（不适用）：参数由 Node 的测试运行器解释；总入口 `npm test` 已接入 |
 | `cases:list`、`cases:check`、`cases:restore`、`cases:index`、`cases:rights` | `tools/casebook.py` 经 `tools/env/py.mjs` | 案例库 | `casebook.py` 已接入 `cli.py`；经 `py.mjs` 启动的写法契约测试还认不出，登记为已知例外 |
 | `site:build`、`site:deps`、`site:qa` | `tools/build-showcase.py`、`npm ci --prefix site`、`tools/site-qa.mjs` | 作品站会话 | 待改造（作品站维护）：`site:build` 会重建 `out/site`，`site:deps` 会重建 `site/node_modules` 且参数由 npm 解释，`site:qa` 的 `--json` 信封未接入 |
-| `new`、`film`、`qa`、`env:doctor`、`audio:sfx`、`audio:music`、`audio:qa` | 同 `beiming new`、`film`、`qa`、`doctor`、`audio sfx`、`audio music`、`audio qa` | 治理骨架 | 待删：使用者写 `beiming …`。脚本留着是因为只读区 `.claude/` 的技能和守卫提示里写的还是 `npm run …`（检查 `agent.readonly-commands` 守着，不许先删脚本） |
 | `forma:build`、`forma:build:wasm`、`build:wasm`、`forma:test`、`forma:smoke` | `cargo build`（原生命令行程序）、`packages/forma` 的 `build:wasm` 与 `test`、`tests/forma/smoke.mjs` | forma 几何内核 | 例外（不适用）：前四个把参数交给 cargo 或 `packages/forma` 自己的 npm 脚本（`build:wasm` 与 `forma:build:wasm` 相同，供照抄 `packages/forma/CONTRIBUTING.md` 的命令），`forma:smoke` 是 node:test 测试文件；构建需要 Rust 工具链，WASM 产物已入库，日常调用不需要构建 |
 
 属主与原因以 `tests/cli/contract.test.mjs` 的 `KNOWN_EXCEPTIONS` 为准；表里没有、`package.json` 里新加的脚本会让契约测试失败；脚本总数与分组数量对不上 `package.json` 时 `core.cli-registry` 检查报错。

@@ -12,7 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { defineCommand, runCli, isMain, CliError } from '../../../tools/lib/cli.mjs';
+import { defineCommand, runCli, isMain, CliError } from '../../../core/foundation/cli.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 export const SNAPSHOT = path.join(ROOT, 'tests/engine/api-snapshot.json');

@@ -5,7 +5,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { CliError, defineCommand, isMain, repoRel, runCli } from '../lib/cli.mjs';
+import { CliError, defineCommand, isMain, repoRel, runCli } from '../../core/foundation/cli.mjs';
 import { checkPlates, loadProfiles } from './lib.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');

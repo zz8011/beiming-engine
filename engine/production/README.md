@@ -14,7 +14,7 @@
 | `routes.js` | 路线注册表（`routes/routes.json`，缺省内置 a / b / c / d） |
 | `vocab.js` | 审片、评分与问题条目的取值表（叶子模块） |
 | `io.js` | 原子写、独占新建、sha256、JSON 读取与稳定排版 |
-| `cli.js` | `film.js` 的命令行实现（命令约定用 `tools/lib/cli.mjs`，见 `docs/CLI.md`） |
+| `cli.js` | `film.js` 的命令行实现（命令约定用 `core/foundation/cli.mjs`，见 `docs/CLI.md`） |
 
 共享资产（造型、角色、底板、字体）的 id 与 sha256 在 `engine/assets/manifest.js`；闸门与审片的操作说明在 `docs/creative-review/`。
 
@@ -129,6 +129,6 @@ node engine/production/film.js <子命令> [参数] [--json]
   profiles                                                   列出交付档位
 ```
 
-命令约定用 `tools/lib/cli.mjs`（[docs/CLI.md](../../docs/CLI.md)）。退出码（附录 C1）：0 成功；1 运行失败；2 用法错误或找不到文件；3 环境缺失（`validate-result` 有 QA 报告要判、检出里却没有 `tools/qa`）；4 契约 / 闸门不通过；130 / 143 收到中断信号（已删掉未写完的临时文件）。`--json` 时 stdout 只有一个信封 `{ schemaVersion, ok, exitCode, command, error: { code, message, hint } | null, outputs, runJson, warnings: [{ code, message, hint }], data }`，命令的结果在 `data`（`check` 的诊断在 `data.diagnostics`）；错误码带退出码前缀（`usage.*`、`env.*`、`contract.*`、`failure.*`）。未知选项与未知子命令给「是不是想写」的建议；`--help` 输出到 stdout、exit 0、不读写作品文件。写文件一律原子写（同目录临时文件 + rename）。
+命令约定用 `core/foundation/cli.mjs`（[docs/CLI.md](../../docs/CLI.md)）。退出码（附录 C1）：0 成功；1 运行失败；2 用法错误或找不到文件；3 环境缺失（`validate-result` 有 QA 报告要判、检出里却没有 `tools/qa`）；4 契约 / 闸门不通过；130 / 143 收到中断信号（已删掉未写完的临时文件）。`--json` 时 stdout 只有一个信封 `{ schemaVersion, ok, exitCode, command, error: { code, message, hint } | null, outputs, runJson, warnings: [{ code, message, hint }], data }`，命令的结果在 `data`（`check` 的诊断在 `data.diagnostics`）；错误码带退出码前缀（`usage.*`、`env.*`、`contract.*`、`failure.*`）。未知选项与未知子命令给「是不是想写」的建议；`--help` 输出到 stdout、exit 0、不读写作品文件。写文件一律原子写（同目录临时文件 + rename）。
 
 测试：`node --test "tests/production/**/*.test.mjs" "tests/assets/**/*.test.mjs"`（Node 22 起支持 glob；直接给目录名不会展开）。

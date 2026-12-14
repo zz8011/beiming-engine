@@ -14,7 +14,7 @@
 //   浏览器关掉后写定稿 final: true）；成功时信封的 data.cost 是同一个数。--daemon 时量不到，定稿标 unmetered、信封不带 cost。
 import fs from 'node:fs';
 import path from 'node:path';
-import { isMain, runCli } from '../../tools/lib/cli.mjs';
+import { isMain, runCli } from '../../core/foundation/cli.mjs';
 import { openFilm, locateFilm, renderFrame, closeServer, readyTimeoutMs as defaultReadyTimeoutMs, frameTimeoutMs as defaultFrameTimeoutMs, ROOT } from './page.mjs';
 import { parseTime, rangeTimes } from './args.mjs';
 import { RenderError } from './lib/errors.mjs';

@@ -3,7 +3,7 @@
 // 这里只做命令约定（严格参数、--help 不起 Python、--json 只出一个信封）和选解释器（tools/env/py.mjs，三个平台同一个）。
 //   node tools/audio/build.mjs [--score] [--accept-stale-score] [--no-strict] [--json]
 // 退出码（附录 C1）：0 通过；2 用法；3 缺依赖或缺输入；4 门禁不通过或配乐缓存与输入不一致；1 运行失败；130 / 143 被中断。
-import { isMain, runCli } from '../lib/cli.mjs';
+import { isMain, runCli } from '../../core/foundation/cli.mjs';
 import { pythonCommand } from './lib/front.mjs';
 
 export const command = pythonCommand({

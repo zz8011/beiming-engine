@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 
-import { CliError, defineCommand, isMain, runCli } from '../../../tools/lib/cli.mjs';
+import { CliError, defineCommand, isMain, runCli } from '../../../core/foundation/cli.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_LOCK = path.join(HERE, 'bundle.lock.json');

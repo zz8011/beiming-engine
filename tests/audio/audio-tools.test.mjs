@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { parseArgs, runCli } from '../../tools/lib/cli.mjs';
+import { parseArgs, runCli } from '../../core/foundation/cli.mjs';
 import { toPythonArgv } from '../../tools/audio/lib/front.mjs';
 import { command as qaCommand } from '../../tools/audio/qa.mjs';
 import { command as fetchCommand } from '../../tools/audio/fetch-samples.mjs';

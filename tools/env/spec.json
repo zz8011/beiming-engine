@@ -409,7 +409,7 @@
       "purpose": "远端派发代理传给仓库命令行的独立完整产物清单文件路径（原子写入信封 outputs 列表，防止海量静帧撑爆 stdout 尾部缓冲导致产物无法核验；由工具设置，不要手动设）",
       "default": "不设",
       "readBy": [
-        "tools/lib/cli.mjs",
+        "core/foundation/cli.mjs",
         "tools/remote/agent.mjs"
       ]
     },
@@ -1701,7 +1701,7 @@
       "purpose": "设 1 时，命令遇到内部错误（failure.internal，退出 1）在 stderr 打印堆栈；平时只打印一句原因与下一步",
       "default": "不设",
       "readBy": [
-        "tools/lib/cli.mjs",
+        "core/foundation/cli.mjs",
         "tools/lib/cli.py",
         "tools/compliance/lib/cli.mjs",
         "tools/eval/lib/cli.mjs"

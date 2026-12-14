@@ -8,7 +8,7 @@ import {
   buildRouteAliases, isRepoPath, normalizeRouteEntry, normalizeRouteRenderers,
   readRegistry, resolveRouteToken, validateRegistry, validateSteps,
 } from '../../engine/production/route-registry.mjs';
-import { CliError } from './cli.mjs';
+import { CliError } from '../../core/foundation/cli.mjs';
 
 export {
   REGISTRY_PATH, STAGES, STEP_VARS, UPSTREAM_NAME_RE,

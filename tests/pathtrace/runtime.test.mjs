@@ -12,7 +12,7 @@ import { Writable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 
-import { runCli, sha256 } from '../../tools/lib/cli.mjs';
+import { runCli, sha256 } from '../../core/foundation/cli.mjs';
 import * as pathtraceRuntime from '../../engine/pathtrace/runtime.mjs';
 import {
   LOCK_PATH,

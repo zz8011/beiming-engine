@@ -11,7 +11,7 @@ import { main } from '../../tools/film/cli.mjs';
 import { listJobs, waitJob } from '../../tools/film/lib/jobs.mjs';
 import { checkPaintOutputs, paintTask } from '../../tools/film/lib/paint-task.mjs';
 import { createPlan, readMemory, reserveLedger } from '../../tools/film/lib/spend.mjs';
-import { sha256 } from '../../tools/lib/cli.mjs';
+import { sha256 } from '../../core/foundation/cli.mjs';
 import { runPaint } from '../../tools/paint/cli.mjs';
 import { createProvider } from '../../tools/paint/lib/provider.mjs';
 import { openSession } from '../../tools/paint/lib/session.mjs';

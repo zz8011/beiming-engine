@@ -4,7 +4,7 @@
 //   node tools/audio/qa.mjs --film films/<名> [--wav <混音>] [--report <报告>] [--json]
 //   node tools/audio/qa.mjs --wav out/mix.wav --profile web-1080p24 --frames 240 --fps 24
 // 成片（最终 AAC）的响度、声画同步另由 tools/qa（beiming qa delivery / sync）判；这里判的是封装前的混音。
-import { isMain, runCli } from '../lib/cli.mjs';
+import { isMain, runCli } from '../../core/foundation/cli.mjs';
 import { pythonCommand } from './lib/front.mjs';
 
 const str = (arg, describe) => ({ type: 'string', arg, describe });

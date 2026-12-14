@@ -30,7 +30,7 @@
 //   node tools/c-runtime.mjs sy <编号|目录名> [--still 0.5,2] [--video] [--out <目录>]
 //       SY 风格（__seek 契约）：在 out/runtime/sy-<提交前 8 位>/<目录>/ 生成适配页——<base> 指回只读快照，强制 ?render=1，
 //       把 __duration / __fps / __seek 挂成 window.DUR / FPS / render，就绪后置 READY——再用 engine/render 渲静帧或整片
-//   通用：命令约定见 docs/CLI.md（tools/lib/cli.mjs）——--json 时 stdout 只有一个信封对象，结果在 data 里；--help 打印用法、不碰任何文件；
+//   通用：命令约定见 docs/CLI.md（core/foundation/cli.mjs）——--json 时 stdout 只有一个信封对象，结果在 data 里；--help 打印用法、不碰任何文件；
 //         不认识的选项、写给别的子命令的选项都退出 2
 // 退出码（附录 C1）：0 成功；1 运行失败（历史脚本或渲染出错）；2 用法错误；3 环境或依赖缺失；4 核对不通过；5 运行时目录正被占用；
 //         124 超时；130 / 143 收到 SIGINT / SIGTERM（子进程整组已结束）
@@ -40,7 +40,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { CliError, defineCommand, isMain, parseArgs, runCli } from './lib/cli.mjs';
+import { CliError, defineCommand, isMain, parseArgs, runCli } from '../core/foundation/cli.mjs';
 import {
   readVendorLock, resolveVendorPackage, verifyVendorPackage, copyLockedFiles,
   manifestOfFiles, realPathWithAncestor, pathsOverlap, insideDir, sameFsStat,
@@ -1055,7 +1055,7 @@ async function sy(o, env) {
   return 0;
 }
 
-// ———————————————————————————— 命令行（docs/CLI.md，tools/lib/cli.mjs） ————————————————————————————
+// ———————————————————————————— 命令行（docs/CLI.md，core/foundation/cli.mjs） ————————————————————————————
 // 每个子命令认哪些选项；写给别的子命令的选项按用法错误（退出 2）处理，不悄悄忽略
 const ALLOW = {
   setup: ['python', 'venv', 'music', 'force', 'dry-run', 'out', 'vendor-root'],

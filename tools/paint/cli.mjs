@@ -23,7 +23,7 @@ import { buildAtlasGuide, projectView, viewCamera } from '../../engine/paint/atl
 import { consolidateAtlasViews, consolidationWriteback } from '../../engine/paint/consolidate.js';
 import { refineAtlas } from '../../engine/paint/uv-refine.js';
 import { planObjectViews } from '../../engine/stage/view-plan.js';
-import { CliError, defineCommand, isMain, repoRel, runCli, sha256 } from '../lib/cli.mjs';
+import { CliError, defineCommand, isMain, repoRel, runCli, sha256 } from '../../core/foundation/cli.mjs';
 import { encodePng } from '../../core/foundation/png.mjs';
 import { buildProvenance, checkProvenance } from './lib/provenance.mjs';
 import { BACKENDS, createProvider, DEFAULT_LOCAL_URL, resolveLocalUrl } from './lib/provider.mjs';

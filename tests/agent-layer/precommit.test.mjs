@@ -26,7 +26,7 @@ test.after(cleanup);
 process.once('exit', cleanup);          // 同一进程跑整个目录时的兜底
 
 const HAS_GIT = spawnSync('git', ['--version'], { encoding: 'utf8' }).status === 0;
-const NEEDED = ['.githooks/pre-commit', '.githooks/pre-commit.mjs', 'tools/lib/cli.mjs', 'core/foundation/film-json.mjs',
+const NEEDED = ['.githooks/pre-commit', '.githooks/pre-commit.mjs', 'core/foundation/cli.mjs', 'core/foundation/film-json.mjs',
   'tools/repo-check/rules/agent/instruction-files.json', '.claude/hooks/lib/policy.mjs'];
 const TOOL_DIRS = ['tools/env', 'tools/compliance', 'core/foundation'];    // P10 大文件闸门与 env 规则的库、P01 合规扫描与基础层依赖
 const TOOL_FILES = ['tools/repo-check/rules/env/index.mjs'];              // P10 env 规则的命令行入口（env.eol）

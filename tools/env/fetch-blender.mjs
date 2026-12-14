@@ -37,7 +37,7 @@ async function fileSha256(p) {
 
 /**
  * 取 Blender 并核对。spec 是 spec.json 的 blender 段；baseUrl 缺省为官方发行目录。
- * 返回 { bin, reused }；失败抛 CliError（code 的前缀照 tools/lib/cli.mjs 的错误码与退出码对应）。
+ * 返回 { bin, reused }；失败抛 CliError（code 的前缀照 core/foundation/cli.mjs 的错误码与退出码对应）。
  */
 export async function fetchBlender({ dir, spec, baseUrl, platform = process.platform, arch = os.arch(), log = stderrLog }) {
   const key = `${platform}-${arch}`;

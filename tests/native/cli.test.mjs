@@ -1,4 +1,4 @@
-// B 路线命令行公共件（engine/native/cli.mjs）：在仓库命令约定库 tools/lib/cli.mjs 之上的薄封装——
+// B 路线命令行公共件（engine/native/cli.mjs）：在仓库命令约定库 core/foundation/cli.mjs 之上的薄封装——
 // 退出码数值一致、fail() 的错误码前缀决定退出码、入口判断（经符号链接调用，审查 R06）、子进程超时（124）与找不到程序（3）、
 // 信号中断时整组终止子进程并清理（130）。不启动 GPU、不需要原生运行时。
 import test from 'node:test';
@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CliError, EXIT, fail, runQuick, spawnStream } from '../../engine/native/cli.mjs';
-import { EXIT as LIB_EXIT, exitCodeFor } from '../../tools/lib/cli.mjs';
+import { EXIT as LIB_EXIT, exitCodeFor } from '../../core/foundation/cli.mjs';
 // 有超时后返回的墙钟上界（< 10 秒）：不和别的测试同时跑，在所有并发测试之后单独跑（tools/run-tests.mjs 的串行阶段）
 export const BEIMING_TEST_SERIAL = '超时后返回的墙钟上界（< 10 秒）';
 
@@ -78,7 +78,7 @@ test('SIGINT：命令整组终止子进程、执行登记的清理，以 130 退
     writeFileSync(script, `
 import { writeFileSync } from 'node:fs';
 import { bind, exitWith, onCleanup, spawnStream } from ${JSON.stringify(new URL('../../engine/native/cli.mjs', import.meta.url).href)};
-import { defineCommand, runCli } from ${JSON.stringify(new URL('../../tools/lib/cli.mjs', import.meta.url).href)};
+import { defineCommand, runCli } from ${JSON.stringify(new URL('../../core/foundation/cli.mjs', import.meta.url).href)};
 const command = defineCommand({ name: 'sig-test', summary: '测试', async run(ctx) {
   bind(ctx);
   onCleanup(() => writeFileSync(${JSON.stringify(marker)}, 'ok'));

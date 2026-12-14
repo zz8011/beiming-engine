@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { exitCodeFor } from '../../tools/lib/cli.mjs';
+import { exitCodeFor } from '../../core/foundation/cli.mjs';
 import { encodePng } from '../../core/foundation/png.mjs';
 import { pythonEnv, resolvePython } from '../../tools/env/py.mjs';
 import { PREVIEW_CACHE_LIMIT, resolveBlender } from '../../tools/blender-farm/cli.mjs';
@@ -323,7 +323,7 @@ function makeSandbox(t) {
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const repo = path.join(base, 'repo');
   const xdgDir = path.join(base, 'xdg');
-  for (const rel of ['tools/lib/cli.mjs', 'core/foundation/png.mjs', 'tools/env/lib/proc.mjs', 'tools/env/lib/cli.mjs', 'tools/remote/lib/shell.mjs', 'tools/blender-farm/cli.mjs', 'tools/blender-farm/plan.mjs']) {
+  for (const rel of ['core/foundation/cli.mjs', 'core/foundation/config.mjs', 'core/foundation/logger.mjs', 'core/foundation/redact-json.mjs', 'core/foundation/png.mjs', 'tools/env/lib/proc.mjs', 'tools/env/lib/cli.mjs', 'tools/remote/lib/shell.mjs', 'tools/blender-farm/cli.mjs', 'tools/blender-farm/plan.mjs']) {
     fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
     fs.copyFileSync(path.join(ROOT, rel), path.join(repo, rel));
   }

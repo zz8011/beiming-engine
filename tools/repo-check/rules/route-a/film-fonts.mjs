@@ -3,7 +3,7 @@
 // 这里在提交前就拦下（审计 TOOLS-13 / ENV-14；QA 的 texts.glyphs 在渲出的画面上复查）。
 import fs from 'node:fs';
 import { parseFontsManifest, missingChars } from '../../../../engine/style/fonts.js';
-import { sha256 } from '../../../lib/cli.mjs';
+import { sha256 } from '../../../../core/foundation/cli.mjs';
 import { aFilms, touched, hasPlaceholder } from './_shared.mjs';
 
 const LOCK = 'fonts/fonts.lock.json';

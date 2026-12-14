@@ -10,7 +10,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { headerInfo, licenseIds, parseReuseToml } from './compliance/lib/reuse.mjs';
-import { CliError, defineCommand, EXIT, isMain, runCli } from './lib/cli.mjs';
+import { CliError, defineCommand, EXIT, isMain, runCli } from '../core/foundation/cli.mjs';
 
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 

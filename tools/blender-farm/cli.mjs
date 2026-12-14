@@ -3,7 +3,7 @@
 //   node tools/blender-farm/cli.mjs plan --from 0 --to 240 --fleet <fleet.json> [--check-guards] [--overlap 0] [--scene-script <路径> --out-dir <目录>] [--json]
 //   node tools/blender-farm/cli.mjs validate-contract --config <contract.json> [--json]
 //   node tools/blender-farm/cli.mjs check-seams --frames-dir <目录> --manifest <清单.json> [--blender <路径>] [--json]
-// 参数解析、--help、--json 信封与退出码都用命令约定库 tools/lib/cli.mjs（docs/CLI.md）：
+// 参数解析、--help、--json 信封与退出码都用命令约定库 core/foundation/cli.mjs（docs/CLI.md）：
 //   退出码：0 成功 · 1 运行失败（Blender 降噪失败）· 2 用法错误 · 3 缺环境（起不了 Blender、缺 PNG 预览）· 4 契约不通过（硬契约违约、跨端接缝闪跳、缺帧）
 //          · 5 全部节点都在忙（busy.fleet-empty）· 124 Blender 超时 · 130 / 143 中断
 //   --json：stdout 只输出一个对象 { schemaVersion, ok, exitCode, command, error, outputs[], runJson, warnings[], data }，日志走 stderr；
@@ -13,7 +13,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CliError, EXIT, defineCommand, isMain, repoRel, runCli, sha256, suggest } from '../lib/cli.mjs';
+import { CliError, EXIT, defineCommand, isMain, repoRel, runCli, sha256, suggest } from '../../core/foundation/cli.mjs';
 import { decodePng } from '../../core/foundation/png.mjs';
 import { killAll, run, which } from '../env/lib/proc.mjs';
 import {

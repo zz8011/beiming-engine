@@ -11,7 +11,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
-import { isMain } from '../lib/cli.mjs';
+import { isMain } from '../../core/foundation/cli.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '../..');
@@ -1056,7 +1056,7 @@ export {
 };
 
 // 只有作为入口脚本执行时才跑 main；被单测 import 时不启动浏览器与 ffmpeg。
-// 复用 tools/lib/cli.mjs 的 isMain：按真实路径比较，经符号链接 / /tmp 别名调用也认得出。
+// 复用 core/foundation/cli.mjs 的 isMain：按真实路径比较，经符号链接 / /tmp 别名调用也认得出。
 if (isMain(import.meta.url)) {
   main().catch((err) => {
     process.stderr.write(`${err.stack || err.message || err}\n`);

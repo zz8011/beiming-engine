@@ -16,7 +16,7 @@
 // 退出码：0 成功 · 2 用法错误或记录文件不存在 · 4 记录格式不对，或（--strict）复评与记录不一致。
 
 import { readFile } from 'node:fs/promises';
-import { CliError, defineCommand, isMain, runCli } from '../lib/cli.mjs';
+import { CliError, defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 import { redactLocalPaths } from './lib/paths.mjs';
 
 export const TRIALS_SCHEMA = 'beiming.ablation-trials/1';

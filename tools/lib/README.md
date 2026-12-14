@@ -1,10 +1,10 @@
 # tools/lib · 命令约定库
 
-给仓库里所有新命令用的共用件。约定本身（退出码、`--json` 信封、参数规则、错误码）写在 [docs/CLI.md](../../docs/CLI.md)，这里只说怎么用。
+给仓库里所有新命令用的共用件（Node 版命令约定库在 [core/foundation/cli.mjs](../../core/foundation/cli.mjs)，Python 版 `cli.py` 在本目录）。约定本身（退出码、`--json` 信封、参数规则、错误码）写在 [docs/CLI.md](../../docs/CLI.md)，这里只说怎么用。
 
 | 文件 | 用途 |
 |---|---|
-| `cli.mjs` | Node 命令：声明参数与选项、严格解析、`--help` 无副作用、`--json` 信封、退出码常量 `EXIT`、错误类 `CliError`、信号清理 |
+| [`core/foundation/cli.mjs`](../../core/foundation/cli.mjs) | Node 命令：声明参数与选项、严格解析、`--help` 无副作用、`--json` 信封、退出码常量 `EXIT`、错误类 `CliError`、信号清理 |
 | `cli.py` | Python 命令：同一套退出码、信封与错误类；`ArgumentParser` 是 argparse 的严格版（中文报错、不接受缩写） |
 | `routes.mjs` | 路线注册表 `routes/routes.json` 的唯一读取口：校验、按 id 或别名找路线、展开下一步命令 |
 | `profiles.mjs` | 交付档位：读 `engine/production/profiles.json`（作品描述包的正式写法 `video` / `audio.loudness` / `default`），没有时用 D07 的兜底表 |
@@ -15,7 +15,7 @@
 ```js
 #!/usr/bin/env node
 // 北冥仓库 · 某某命令：一句话说明做什么（docs/CLI.md 的约定）。
-import { CliError, defineCommand, isMain, runCli } from './lib/cli.mjs';
+import { CliError, defineCommand, isMain, runCli } from '../core/foundation/cli.mjs';
 
 export const command = defineCommand({
   name: 'thing',

@@ -1,16 +1,16 @@
 // 北冥 QA · 命令行底座：退出码（附录 C1）、严格参数解析、--json 信封（附录 C2）、子进程与清理登记、信号处理。
-// P02 的 tools/lib/cli.mjs 合入后，本文件只保留 QA 专用的部分，其余改为从那里导入（见 docs/quality/QA-GATE.md「接口」）。
+// P02 的 core/foundation/cli.mjs 合入后，本文件只保留 QA 专用的部分，其余改为从那里导入（见 docs/quality/QA-GATE.md「接口」）。
 //
 //   EXIT                         退出码枚举：0 成功 / 1 运行失败 / 2 用法 / 3 环境 / 4 验收不通过 / 5 资源忙 / 124 超时 / 130、143 信号
 //   QaError(code, message, { hint, exitCode })   带机器码与下一步提示的错误；cli.mjs 把它变成信封里的 error
 //   parseArgs(argv, spec)        严格解析：未知参数、缺值、多余位置参数都抛用法错误（exit 2）
 //   envelope(fields)             组装 { schemaVersion: 1, ok, exitCode, command, error, outputs, runJson, warnings, result }
-//   用法错误的码与 tools/lib/cli.mjs 同名（docs/CLI.md 第 4 节）：usage.unknown-option（「不认识的选项 --xxx」）、
+//   用法错误的码与 core/foundation/cli.mjs 同名（docs/CLI.md 第 4 节）：usage.unknown-option（「不认识的选项 --xxx」）、
 //   usage.missing-value、usage.bad-value、usage.missing-argument、usage.extra-argument
 //   onCleanup(fn) / trackChild(cp) / runCleanups()   登记清理动作与子进程；退出、出错、收到信号时统一清理
 //   installSignalHandlers(opts)  SIGINT → 清理后 exit 130；SIGTERM → 清理后 exit 143（--json 时写出终止信封）
 //   log(...)                     供人阅读的日志，一律写 stderr
-import { commandEnvelope, scanArgv } from '../../lib/cli.mjs';
+import { commandEnvelope, scanArgv } from '../../../core/foundation/cli.mjs';
 import { QaError, EXIT } from '../../../engine/render/lib/qa-error.mjs';
 import { killChildren } from '../../../engine/render/lib/qa-process.mjs';
 export { QaError, EXIT };

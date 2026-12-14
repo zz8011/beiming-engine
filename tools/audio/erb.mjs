@@ -3,7 +3,7 @@
 // 否则走 CPU。实现在 engine/audio/erb/（CPU 参考实现 core.py、GPU 内核 erb_cuda.cu、用法见 engine/audio/erb/README.md）；
 // 这里只做命令约定和选解释器（tools/env/py.mjs）。
 //   node tools/audio/erb.mjs <录音> --out <目录> [--n 8] [--vary 1] [--exact 8] [--seed 0] [--device auto|gpu|cpu] [--json]
-import { isMain, runCli } from '../lib/cli.mjs';
+import { isMain, runCli } from '../../core/foundation/cli.mjs';
 import { pythonCommand } from './lib/front.mjs';
 
 const num = (arg, describe) => ({ type: 'number', arg, describe });

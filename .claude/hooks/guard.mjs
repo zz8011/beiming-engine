@@ -10,7 +10,7 @@
 //   钩子模式（由 .claude/settings.json 调用，不带参数）：stdin 读 PreToolUse 事件 JSON，stdout 写判定 JSON，退出码 0；
 //     放行时不输出；内部出错时 stderr 报错、退出码 1（Claude Code 视为非阻断错误，照常执行）。只依赖 lib/，不依赖 tools/。
 //   人工查询（带参数时）：node .claude/hooks/guard.mjs --explain --tool <Write|Bash|PowerShell|Read|Skill> (--path P | --command C | --skill S | --input 事件.json) [--cwd D] [--json]
-//     按 docs/CLI.md 的命令约定（tools/lib/cli.mjs）：退出码 0 放行、4 会被拒绝、2 用法错误；--json 输出一个信封，data.decision 是判定。
+//     按 docs/CLI.md 的命令约定（core/foundation/cli.mjs）：退出码 0 放行、4 会被拒绝、2 用法错误；--json 输出一个信封，data.decision 是判定。
 //   node .claude/hooks/guard.mjs --help
 // 临时解锁：由用户设置 BEIMING_GUARD_UNLOCK=<区域 id,…>（见 .claude/hooks/README.md）。
 // 日志：拒绝与附提醒的判定追加到 out/agent-guard/guard.jsonl（BEIMING_GUARD_LOG=off 关闭、=<路径> 改写），
@@ -97,11 +97,11 @@ async function hookMode() {
 
 // ───────────────────────── 人工查询（命令约定库） ─────────────────────────
 
-/** 带一个文本值的选项（tools/lib/cli.mjs 的声明格式）。 */
+/** 带一个文本值的选项（core/foundation/cli.mjs 的声明格式）。 */
 const textOption = (arg, describe, example) => ({ type: 'string', arg, describe, ...(example ? { example } : {}) });
 
 async function explainCli(argv) {
-  const { CliError, defineCommand, runCli } = await import(pathToFileURL(path.join(HERE, '..', '..', 'tools', 'lib', 'cli.mjs')).href);
+  const { CliError, defineCommand, runCli } = await import(pathToFileURL(path.join(HERE, '..', '..', 'core', 'foundation', 'cli.mjs')).href);
   const command = defineCommand({
     name: 'agent-guard',
     summary: '北冥仓库 agent 护栏的人工查询：给一次工具调用，说出会放行还是拒绝、为什么、下一步（不写日志、不改文件）',

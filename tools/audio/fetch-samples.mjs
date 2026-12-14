@@ -11,7 +11,7 @@ import { createWriteStream, existsSync, rmSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CliError, defineCommand, isMain, repoRel, runCli } from '../lib/cli.mjs';
+import { CliError, defineCommand, isMain, repoRel, runCli } from '../../core/foundation/cli.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const MANIFEST = path.join(ROOT, 'engine', 'audio', 'samples.json');

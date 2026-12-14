@@ -1,4 +1,4 @@
-// 北冥引擎 · 渲染器的错误与退出码：在仓库命令约定库（tools/lib/cli.mjs，docs/CLI.md 第 1、4 节）之上加渲染器自己的错误码表。
+// 北冥引擎 · 渲染器的错误与退出码：在仓库命令约定库（core/foundation/cli.mjs，docs/CLI.md 第 1、4 节）之上加渲染器自己的错误码表。
 // 错误码是点分的稳定标识，前缀决定退出码（与 CliError 相同）：usage.* → 2、env.* → 3、contract.* → 4、busy.* → 5、
 // timeout.* → 124、signal.sigint / signal.sigterm → 130 / 143，其余（failure.*）→ 1。完整的码表与含义见
 // engine/render/README.md「错误码」（repo-check 规则 render.error-codes 核对两边一致）。
@@ -6,9 +6,9 @@
 //   RenderError(code, message, { hint, exitCode, detail, data })   可预期的失败；是 CliError 的子类，命令外壳据此出信封与退出码
 //   renderUsage(code, message, hint)                                 usage.<code> 的简写
 //   describeError(e) → { code, message, hint, exitCode }            任意异常 → 写进 run.json 与信封的形状（未预期的记为 failure.internal）
-//   EXIT / EXIT_MEANING                                              退出码常量（转自 tools/lib/cli.mjs）
+//   EXIT / EXIT_MEANING                                              退出码常量（转自 core/foundation/cli.mjs）
 //   RENDER_EXIT_CODES                                                渲染命令 --help 里列出的退出码
-import { CliError, EXIT, EXIT_MEANING, exitCodeFor } from '../../../tools/lib/cli.mjs';
+import { CliError, EXIT, EXIT_MEANING, exitCodeFor } from '../../../core/foundation/cli.mjs';
 
 export { CliError, EXIT, EXIT_MEANING, exitCodeFor };
 
