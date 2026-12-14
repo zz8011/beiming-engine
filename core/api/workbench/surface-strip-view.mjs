@@ -303,7 +303,11 @@ export function mountStripSurface(doc, controller, opts = {}) {
       loader.stop();
       if (idleTimer != null) { clearTimeout(idleTimer); idleTimer = null; }
     } else if (idleTimer == null && !loader.running && loader.hasWork) {
-      idleTimer = setTimeout(() => { idleTimer = null; if (allowed?.shotId === controller.overlay.shotId) loader.resume(); }, THUMB_IDLE_MS);
+      // 到点再看一眼：改参数只重画试渲那一块，这里可能还不知道人已经换了镜头或者又有一次试渲在等着发。
+      idleTimer = setTimeout(() => {
+        idleTimer = null;
+        if (allowed?.shotId === controller.overlay.shotId && !stats.pending && !stats.probing) loader.resume();
+      }, THUMB_IDLE_MS);
       idleTimer?.unref?.();
     }
   }
