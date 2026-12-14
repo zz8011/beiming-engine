@@ -1502,7 +1502,7 @@ test('参数行：换了镜头之后，旧镜头输入框补发的 change 不记
 // ---------- 整片时间条、后台停了 ----------
 
 // 时间条页面用的控制器替身：只记下被要求换到哪、渲了哪一帧按多宽。
-function stripHarness({ ops = [], rev = 1, onSelect = null } = {}) {
+function stripHarness({ ops = [], rev = 1, onSelect = null, bindImage = null, fetchImpl = null } = {}) {
   const { doc } = makeApprovalDomStub();
   const sent = [];
   const selected = [];
@@ -1516,7 +1516,8 @@ function stripHarness({ ops = [], rev = 1, onSelect = null } = {}) {
   const view = mountStripSurface(doc, ctl, {
     span: filmSpan(new Map([['s01', [0, 24]], ['s02', [24, 48]]])), fps: 24, aspect: 16 / 9, filmId: 'f1',
     rev: () => state.rev, down: () => state.down,
-    fetchImpl: async (_url, init) => { thumbs.push(JSON.parse(init.body)); return { ok: true, json: async () => ({ preview: { dataUrl: 'data:x' } }) }; },
+    ...(bindImage ? { bindImage } : {}),
+    fetchImpl: fetchImpl ?? (async (_url, init) => { thumbs.push(JSON.parse(init.body)); return { ok: true, json: async () => ({ preview: { dataUrl: 'data:x' } }) }; }),
     onSelectFrame: (target) => {
       selected.push(target);
       if (onSelect?.(target) === false) return false;
@@ -1688,6 +1689,63 @@ test('时间条小图：人离开了那个镜头就不再补它的（哪怕新�
   h.view.render();
   await idle();
   assert.ok(h.thumbs.length > 0 && h.thumbs.every((b) => b.shotId === 's01'));
+  h.view.dispose();
+});
+
+test('时间条小图：跨版本返回相同 URL 时按 url+rev 重绑并透传小图实际 rev（旧图垫底不误传新 rev）', async () => {
+  const binds = [];
+  const thumbReqs = [];
+  const h = stripHarness({
+    bindImage: (img, url, rev) => { binds.push({ img, url, rev }); img.src = `${url}@rev=${rev}`; },
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      thumbReqs.push(body);
+      // 跨版本返回完全相同的受保护路径，复现稳定 URL 场景
+      return { ok: true, json: async () => ({ preview: { frameUrl: `/v1/films/f1/artifacts/${body.shotId}_f${body.frame}.png` } }) };
+    },
+  });
+  const idle = () => new Promise((r) => setTimeout(r, 420));
+  const cells = () => h.view.el.querySelectorAll('.wb-reel-cell');
+  const s01Cells = () => cells().filter((c) => Number(c.children[1].textContent) < 24);
+
+  // rev 1：手动试渲成功后补齐 s01 小图，全部绑定到 rev=1
+  h.ctl.stats.lastProbe = { ok: true, rev: 1, shotId: 's01', frame: 0, data: { rev: 1 } };
+  h.view.render();
+  await idle();
+  const s01Count = s01Cells().length;
+  assert.ok(s01Count > 0);
+  assert.equal(binds.length, s01Count);
+  assert.ok(binds.every((b) => b.rev === 1));
+  assert.ok(s01Cells().every((c) => 'has' in c.dataset && !('stale' in c.dataset)));
+
+  // 切到 rev 2 但未触发新版本补图：不重复绑定，且标为 stale；
+  // 即使发生格子重建，垫底的旧缓存小图也必须用其自身实际版本 thumb.rev=1 绑定，不得误传新版本 2
+  h.state.rev = 2;
+  h.view.render();
+  assert.equal(binds.length, s01Count, '仅 rev 变化而旧图仍为 rev=1 时不应重复绑定');
+  assert.ok(s01Cells().every((c) => 'stale' in c.dataset));
+
+  h.track.clientWidth = 240; // 改变格数触发 buildCells 重建，但缓存里第 0 帧仍是 rev=1
+  h.view.render();
+  const rebuildBinds = binds.slice(s01Count);
+  assert.ok(rebuildBinds.length > 0, '重建格子后命中旧缓存的小图应重新绑定');
+  assert.ok(rebuildBinds.every((b) => b.rev === 1), '垫底旧图重绑时必须透传 thumb.rev=1 而非当前 rev=2');
+
+  // 恢复默认宽度并手动试渲 rev 2：即使服务端返回完全相同的 URL，所有 s01 格子也必须重新绑定到 rev=2
+  h.track.clientWidth = 0;
+  h.ctl.stats.lastProbe = { ok: true, rev: 2, shotId: 's01', frame: 0, data: { rev: 2 } };
+  const beforeRev2Refresh = binds.length;
+  h.view.render();
+  await idle();
+  const rev2Binds = binds.slice(beforeRev2Refresh).filter((b) => b.rev === 2);
+  assert.equal(rev2Binds.length, s01Count, '跨 rev 同 URL 刷新后，每个 s01 小图格子都必须以 rev=2 重新绑定');
+  assert.ok(s01Cells().every((c) => 'has' in c.dataset && !('stale' in c.dataset)));
+  assert.ok(s01Cells().every((c) => c.querySelectorAll('img')[0].src.endsWith('@rev=2')));
+
+  // 同版本同 URL 再次 render 不得重复绑定
+  const afterRev2 = binds.length;
+  h.view.render();
+  assert.equal(binds.length, afterRev2);
   h.view.dispose();
 });
 

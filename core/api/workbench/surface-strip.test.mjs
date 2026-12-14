@@ -125,7 +125,7 @@ test('小图：按格子顺序一次只要一张，要的是已提交版本的�
   await server.answerNext();
   await server.answerNext();
   assert.deepEqual(server.calls.map((c) => c.body.frame), [0, 12, 24]);
-  assert.deepEqual(loader.get(12), { url: 'data:r3f12', stale: false });
+  assert.deepEqual(loader.get(12), { url: 'data:r3f12', rev: 3, stale: false });
   assert.equal(changed, 3);
   assert.equal(loader.hasWork, false);
   assert.equal(loader.running, false);
@@ -177,14 +177,31 @@ test('小图：版本变了，旧图先留着并标成旧的；新版本的要�
   loader.resume();
   await tick();
   await server.answerNext();
-  assert.deepEqual(loader.get(0), { url: 'data:r1f0', stale: false });
+  assert.deepEqual(loader.get(0), { url: 'data:r1f0', rev: 1, stale: false });
   loader.set(2, CELLS.slice(0, 1));
-  assert.deepEqual(loader.get(0), { url: 'data:r1f0', stale: true });
+  assert.deepEqual(loader.get(0), { url: 'data:r1f0', rev: 1, stale: true });
   assert.equal(loader.hasWork, true);
   loader.resume();
   await tick();
   await server.answerNext();
-  assert.deepEqual(loader.get(0), { url: 'data:r2f0', stale: false });
+  assert.deepEqual(loader.get(0), { url: 'data:r2f0', rev: 2, stale: false });
+});
+
+test('小图：跨版本返回相同受保护 URL 时，get(frame) 仍准确暴露实际缓存版本 rev', async () => {
+  const stableUrl = '/v1/films/f1/artifacts/s01_0000.png';
+  const loader = createThumbLoader({
+    filmId: 'f1',
+    fetchImpl: async () => ({ ok: true, json: async () => ({ preview: { frameUrl: stableUrl } }) }),
+  });
+  loader.set(1, CELLS.slice(0, 1));
+  loader.resume();
+  await tick();
+  assert.deepEqual(loader.get(0), { url: stableUrl, rev: 1, stale: false });
+  loader.set(2, CELLS.slice(0, 1));
+  assert.deepEqual(loader.get(0), { url: stableUrl, rev: 1, stale: true }, '新版本尚未取回前，rev 保持旧图版本 1');
+  loader.resume();
+  await tick();
+  assert.deepEqual(loader.get(0), { url: stableUrl, rev: 2, stale: false }, '新版本取回后即使 URL 不变，rev 也更新为 2');
 });
 
 test('P1-3: createScrubber.dispose() 取消帧间等待定时器且不再触发 onIdle；createThumbLoader.dispose() 后不再续发', async () => {

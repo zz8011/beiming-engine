@@ -233,63 +233,50 @@ test('P1-5: 含空 cards: [] 的同份影片走八动词与直连 render-cli（c
   assert.equal(JSON.parse(badCli.stdout).errors[0].code, 'CAPABILITY_UNSUPPORTED');
 });
 
-test('P1-6 双进程: 同 dataDir 先起普通 daemon，再由 render-cli mcp connect 连接不误复用且不报 ENV_BACKEND_MISSING', async (t) => {
+test('P1-6 双进程: 同 dataDir 先起普通 daemon，再由 render-cli mcp connect 连接时 Fail-Closed 非 0 退出并报 CAPABILITY_UNSUPPORTED', async (t) => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-p1-6-dual-'));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
 
   // 进程 1：未装配渲染的普通守护进程占用 dataDir
   const plain = await connectSingletonDaemon({ homeDir: dataDir, serverOpts: { logSink: { write() {} } } });
+  const statePath = path.join(dataDir, 'daemon.json');
   try {
-    // 进程 2：真实启动 render-cli.mjs mcp connect --data-dir <dataDir>
+    const rawBefore = await fs.readFile(statePath, 'utf8');
+
+    // 进程 2：必须异步 spawn（严禁 spawnSync 阻塞父进程事件循环，否则父进程内 plain HTTP daemon 无法响应 /v1/health）
     const child = spawn(process.execPath, [ENTRY, 'mcp', 'connect', '--data-dir', dataDir], {
       env: { ...process.env, BEIMING_HOME: dataDir },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
+    let stdout = '';
     let stderr = '';
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
     child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.stdin.end();
 
-    const responses = new Map();
-    let buf = '';
-    child.stdout.on('data', (chunk) => {
-      buf += chunk;
-      const lines = buf.split('\n');
-      buf = lines.pop();
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        const msg = JSON.parse(line);
-        const waiter = responses.get(msg.id);
-        if (waiter) { responses.delete(msg.id); waiter(msg); }
-      }
-    });
-    const rpc = (id, method, params) => new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`RPC ${id} (${method}) timeout; stderr=${stderr}`)), 15_000);
-      responses.set(id, (msg) => { clearTimeout(timer); resolve(msg); });
-      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    const exitCode = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (child.exitCode === null) child.kill('SIGKILL');
+        reject(new Error(`render-cli mcp connect 未在 15s 内 Fail-Closed 退出；stdout=${stdout} stderr=${stderr}`));
+      }, 15_000);
+      timer.unref?.();
+      child.once('error', (err) => { clearTimeout(timer); reject(err); });
+      child.once('close', (code) => { clearTimeout(timer); resolve(code); });
     });
 
-    try {
-      const init = await rpc(1, 'initialize', {});
-      assert.equal(init.result.serverInfo.name, 'beiming-v4');
-      const opened = await rpc(2, 'tools/call', { name: 'compile', arguments: { op: 'open', id: 'dual', spec: { ...SPEC, shots: [{ ...SHOT, cards: [] }] } } });
-      assert.equal(JSON.parse(opened.result.content[0].text).ok, true);
-      const probed = await rpc(3, 'tools/call', { name: 'probe', arguments: { filmId: 'dual', shotId: 's01', frame: 0 } });
-      const body = JSON.parse(probed.result.content[0].text);
-      // 真实进入 probeRenderer 后因未放 s01.mjs 报 INVALID_ARGUMENT，绝不报 ENV_BACKEND_MISSING
-      assert.notEqual(body.error?.code, 'ENV_BACKEND_MISSING', `误复用了普通 daemon：${JSON.stringify(body)}`);
-      assert.equal(body.error?.code, 'INVALID_ARGUMENT', JSON.stringify(body));
-      assert.match(body.error?.message ?? '', /films\/dual\//);
-    } finally {
-      child.stdin.end();
-      const killTimer = setTimeout(() => { if (child.exitCode === null) child.kill('SIGKILL'); }, 3000);
-      killTimer.unref?.();
-      await new Promise((resolve) => (child.exitCode !== null ? resolve() : child.once('exit', resolve)));
-      clearTimeout(killTimer);
-    }
-    assert.equal(child.exitCode, 0, stderr);
+    assert.notEqual(exitCode, 0, `期望非 0 退出；stdout=${stdout} stderr=${stderr}`);
+    assert.equal(exitCode, 4, `CAPABILITY_UNSUPPORTED 规范退出码为 4；stderr=${stderr}`);
+    const envelope = JSON.parse(stderr.trim());
+    assert.equal(envelope.ok, false);
+    assert.equal(envelope.errors[0]?.code, 'CAPABILITY_UNSUPPORTED', stderr);
+    assert.match(envelope.errors[0]?.message ?? '', /probe/);
+    assert.match(envelope.errors[0]?.message ?? '', /停止旧守护进程/);
 
-    // 原普通 daemon 仍健在且 daemon.json 未被破坏
-    const state = JSON.parse(await fs.readFile(path.join(dataDir, 'daemon.json'), 'utf8'));
+    // 原普通 daemon 仍健在且 daemon.json 未被篡改
+    const rawAfter = await fs.readFile(statePath, 'utf8');
+    assert.equal(rawAfter, rawBefore, 'Fail-Closed 拒连后不得修改 daemon.json');
+    const state = JSON.parse(rawAfter);
     assert.equal(state.url, plain.url);
     assert.equal(state.refCount, 1);
     assert.equal((await fetch(`${plain.url}/v1/health`)).ok, true);

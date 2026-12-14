@@ -230,10 +230,10 @@ export function createThumbLoader({
       rev = nextRev;
       cells = nextCells;
     },
-    /** 这一帧的小图：{ url, stale }；stale 是说它还是旧版本的样子。没有就是 null。 */
+    /** 这一帧的小图：{ url, rev, stale }；stale 是说它还是旧版本的样子。没有就是 null。 */
     get(frame) {
       const hit = kept.get(frame);
-      return hit ? { url: hit.url, stale: hit.rev !== rev } : null;
+      return hit ? { url: hit.url, rev: hit.rev, stale: hit.rev !== rev } : null;
     },
     /** 还有没有要补的（上回有一张没要到、还没人说再试时，算没有）。 */
     get hasWork() { return !disposed && !stalled && missing() != null; },

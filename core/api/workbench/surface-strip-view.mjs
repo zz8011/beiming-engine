@@ -50,7 +50,7 @@ export function mountStripSurface(doc, controller, opts = {}) {
   track.append(shotsRow, cellsRow, head, ghost);
   root.append(playBtn, track);
 
-  let cells = [];        // [{ frame, node, img, url }]
+  let cells = [];        // [{ frame, node, img, boundKey }]
   let builtFor = 0;
   let dragging = false;
   let touch = null;      // 手指按下了、还没定是拖还是翻页
@@ -243,7 +243,7 @@ export function mountStripSurface(doc, controller, opts = {}) {
       img.draggable = false;
       pic.append(img);
       node.append(pic, el('span', '', pad4(frame)));
-      return { frame, node, img, url: null };
+      return { frame, node, img, boundKey: null };
     });
     setChildren(cellsRow, cells.map((cell) => cell.node));
   }
@@ -287,9 +287,12 @@ export function mountStripSurface(doc, controller, opts = {}) {
     const at = aim ?? overlay.frame;
     cells.forEach((cell, i) => {
       const thumb = loader.get(cell.frame);
-      if (thumb && thumb.url !== cell.url) {
-        cell.url = thumb.url;
-        bindImg(cell.img, thumb.url, rev);
+      if (thumb) {
+        const boundKey = `${thumb.url}\n${thumb.rev}`;
+        if (boundKey !== cell.boundKey) {
+          cell.boundKey = boundKey;
+          bindImg(cell.img, thumb.url, thumb.rev);
+        }
       }
       setFlag(cell.node, 'has', Boolean(thumb));
       setFlag(cell.node, 'stale', Boolean(thumb?.stale));
