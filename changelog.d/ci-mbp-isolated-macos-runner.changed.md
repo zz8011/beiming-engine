@@ -1,1 +1,0 @@
-- 为 `.github/workflows/ci.yml` 的 `env-smoke-matrix` 接入默认关闭、fail-closed 的隔离自托管 macOS ARM64 runner 路由开关 `ENABLE_ISOLATED_MACOS_CI_RUNNER`（`macos_runs_on`），并在 `安装 FFmpeg（macOS）` 步骤预检 `ffmpeg` 与 `ffprobe`，缺失时再执行 `brew install ffmpeg`，不影响 `env-smoke (macos-26)` 检查名与产物结构。
