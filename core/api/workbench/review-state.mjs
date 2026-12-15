@@ -18,22 +18,115 @@ const cleanStr = (v) => (typeof v === 'string' ? v.trim() : '');
 const toFinite = (v) => ((typeof v === 'number' || (typeof v === 'string' && v.trim() !== '')) && Number.isFinite(Number(v)) ? Number(v) : null);
 const toInt = (v) => { const n = toFinite(v); return n === null ? null : Math.trunc(n); };
 
-// 纯浏览器侧的确定性摘要：canonical JSON（对象键升序、数组保序）+ FNV-1a 32 位两段拼接。
-// 这里禁 import node:crypto，摘要只要求「同内容必同值、键序无关」，不要求密码学强度。
-const FNV_OFFSET = 0x811c9dc5;
-const FNV_PRIME = 0x01000193;
-function fnv32(str) {
-  let h = FNV_OFFSET;
+// 纯浏览器侧的确定性摘要：canonical JSON（对象键升序、数组保序）+ 同构纯 JS SHA-256（FIPS 180-4）。
+// 零 node:* 导入以保持 workbench-spa 纯浏览器闭包；与 core/api/doc-digest.mjs 的 computeFilmDocDigest 输出比特级一致。
+export const REVIEW_DIGEST_PREFIX = 'sha256:';
+const isDigestHex64 = (v) => typeof v === 'string' && /^(?:sha256:)?[0-9a-f]{64}$/i.test(v);
+const digestHex64 = (v) => (typeof v === 'string' ? v.replace(/^sha256:/i, '').toLowerCase() : v);
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+const SHA256_H0 = new Uint32Array([
+  0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+  0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+]);
+const UTF8_ENCODER = typeof TextEncoder === 'function' ? new TextEncoder() : null;
+const rotr32 = (x, n) => (x >>> n) | (x << (32 - n));
+
+function encodeUtf8(str) {
+  if (UTF8_ENCODER) return UTF8_ENCODER.encode(str);
+  const out = [];
   for (let i = 0; i < str.length; i += 1) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, FNV_PRIME) >>> 0;
+    let code = str.charCodeAt(i);
+    if (code < 0x80) {
+      out.push(code);
+    } else if (code < 0x800) {
+      out.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+        code = 0x10000 + (((code - 0xd800) << 10) | (next - 0xdc00));
+        out.push(0xf0 | (code >> 18), 0x80 | ((code >> 12) & 0x3f), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+      } else {
+        out.push(0xef, 0xbf, 0xbd);
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out.push(0xef, 0xbf, 0xbd);
+    } else {
+      out.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+    }
   }
-  return h >>> 0;
+  return new Uint8Array(out);
 }
-const fnvHex = (str) => {
-  const h = fnv32(str).toString(16).padStart(8, '0');
-  return `${h}${fnv32(`${h}:${str}`).toString(16).padStart(8, '0')}`;
-};
+
+function sha256Hex(str) {
+  const bytes = encodeUtf8(str);
+  const msgLen = bytes.length;
+  const paddedLen = Math.ceil((msgLen + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(bytes);
+  padded[msgLen] = 0x80;
+  const hiBits = Math.floor(msgLen / 0x20000000);
+  const loBits = (msgLen * 8) >>> 0;
+  padded[paddedLen - 8] = (hiBits >>> 24) & 0xff;
+  padded[paddedLen - 7] = (hiBits >>> 16) & 0xff;
+  padded[paddedLen - 6] = (hiBits >>> 8) & 0xff;
+  padded[paddedLen - 5] = hiBits & 0xff;
+  padded[paddedLen - 4] = (loBits >>> 24) & 0xff;
+  padded[paddedLen - 3] = (loBits >>> 16) & 0xff;
+  padded[paddedLen - 2] = (loBits >>> 8) & 0xff;
+  padded[paddedLen - 1] = loBits & 0xff;
+
+  const h = new Uint32Array(SHA256_H0);
+  const w = new Uint32Array(64);
+  for (let off = 0; off < paddedLen; off += 64) {
+    for (let i = 0; i < 16; i += 1) {
+      const j = off + i * 4;
+      w[i] = ((padded[j] << 24) | (padded[j + 1] << 16) | (padded[j + 2] << 8) | padded[j + 3]) >>> 0;
+    }
+    for (let i = 16; i < 64; i += 1) {
+      const s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let [a, b, c, d, e, f, g, hh] = h;
+    for (let i = 0; i < 64; i += 1) {
+      const s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (hh + s1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (s0 + maj) >>> 0;
+      hh = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+    h[0] = (h[0] + a) >>> 0;
+    h[1] = (h[1] + b) >>> 0;
+    h[2] = (h[2] + c) >>> 0;
+    h[3] = (h[3] + d) >>> 0;
+    h[4] = (h[4] + e) >>> 0;
+    h[5] = (h[5] + f) >>> 0;
+    h[6] = (h[6] + g) >>> 0;
+    h[7] = (h[7] + hh) >>> 0;
+  }
+  return Array.from(h, (word) => word.toString(16).padStart(8, '0')).join('');
+}
+
 const canonicalReviewJson = (value) => {
   const walk = (v) => {
     if (Array.isArray(v)) return v.map(walk);
@@ -43,10 +136,10 @@ const canonicalReviewJson = (value) => {
   return JSON.stringify(walk(value));
 };
 export function computeReviewDigest(state = {}) {
-  return fnvHex(canonicalReviewJson({
-    annotations: Array.isArray(state.annotations) ? state.annotations : [],
-    edits: Array.isArray(state.edits) ? state.edits : [],
-  }));
+  return `${REVIEW_DIGEST_PREFIX}${sha256Hex(canonicalReviewJson({
+    annotations: Array.isArray(state?.annotations) ? state.annotations : [],
+    edits: Array.isArray(state?.edits) ? state.edits : [],
+  }))}`;
 }
 
 export function clampUnit(v) {
@@ -381,7 +474,11 @@ export function createReviewState({ filmId = '', storage = defaultStorage(), now
   // doc.stateDigest 只是文档内容摘要的透出，绝不隐式充当目标工作台的前置条件，否则跨工作台/跨影片导入必误报冲突。
   const checkCas = (opts = {}) => {
     if (opts.expectedRev != null && opts.expectedRev !== annotations.length + edits.length) return casReject('expectedRev', opts.expectedRev, annotations.length + edits.length);
-    if (opts.expectedDigest != null && opts.expectedDigest !== computeReviewDigest({ annotations, edits })) return casReject('expectedDigest', opts.expectedDigest, computeReviewDigest({ annotations, edits }));
+    if (opts.expectedDigest != null) {
+      const actual = computeReviewDigest({ annotations, edits });
+      const matches = isDigestHex64(opts.expectedDigest) && digestHex64(opts.expectedDigest) === digestHex64(actual);
+      if (!matches) return casReject('expectedDigest', opts.expectedDigest, actual);
+    }
     return null;
   };
 

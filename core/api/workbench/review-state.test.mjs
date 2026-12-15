@@ -3,9 +3,12 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { canonicalJsonStringify, computeFilmDocDigest } from '../doc-digest.mjs';
 import {
   REVIEW_SCHEMA,
   REVIEW_CATEGORIES,
+  REVIEW_DIGEST_PREFIX,
   clampUnit,
   computeReviewDigest,
   buildReviewDocument,
@@ -342,13 +345,24 @@ test('存储持久化、配额异常容错、清空一步撤回、替换/合并�
   st1.addAnnotation({ shotId: 's01', frame: 1, x: 0.1, y: 0.1, note: '静默' });
   assert.equal(calls, beforeDispose);
 });
-test('CAS 摘要：computeReviewDigest 纯 JS 确定性、键序无关、随内容变化，导出文档默认携带', () => {
+test('CAS 摘要：computeReviewDigest 同构 SHA-256 与 doc-digest / WebCrypto 比特一致，导出文档默认携带', async () => {
   const st = createReviewState({ filmId: 'cas_dig', storage: memStorage() });
   st.addAnnotation({ shotId: 's01', frame: 1, x: 0.2, y: 0.3, note: '偏色' });
   st.addSplit({ shotId: 's01', atFrame: 4 });
   const d1 = st.digest;
-  assert.match(d1, /^[0-9a-f]{16}$/, '纯 JS 摘要为 16 位 hex（两段 FNV-1a 32 位拼接）');
-  assert.equal(d1, computeReviewDigest({ annotations: st.annotations, edits: st.edits }), '与纯函数一致');
+  assert.match(d1, /^sha256:[0-9a-f]{64}$/, '摘要为规范 sha256:<64位小写hex>');
+  assert.equal(REVIEW_DIGEST_PREFIX, 'sha256:');
+  const payload = { annotations: st.annotations, edits: st.edits };
+  assert.equal(d1, computeReviewDigest(payload), '与纯函数一致');
+  assert.equal(d1, computeFilmDocDigest(payload), '与 core/api/doc-digest.mjs 100% 比特一致');
+
+  const subtleBuf = await globalThis.crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(canonicalJsonStringify(payload)),
+  );
+  const subtleDigest = `sha256:${Array.from(new Uint8Array(subtleBuf), (b) => b.toString(16).padStart(2, '0')).join('')}`;
+  assert.equal(d1, subtleDigest, '与 WebCrypto crypto.subtle.digest("SHA-256") 100% 比特一致');
+
   // 键序无关：同样条目换个键序必须得到同一摘要（键集合相同，只换插入顺序）
   const a = st.annotations[0];
   const shuffled = Object.fromEntries(Object.entries(a).reverse());
@@ -365,6 +379,101 @@ test('CAS 摘要：computeReviewDigest 纯 JS 确定性、键序无关、随内�
   const parsed = parseReviewImport(JSON.stringify(doc));
   assert.equal(parsed.baseRev, 3, 'parseReviewImport 透出 baseRev');
   assert.equal(parsed.stateDigest, st.digest, 'parseReviewImport 透出 stateDigest');
+});
+
+test('SHA-256 跨端同构与负向边界：空对象、中文/Emoji UTF-8、多块边界、嵌套键乱序与微小变更抗碰撞', async () => {
+  // 1. 空状态与默认参数
+  const emptyCanonical = { annotations: [], edits: [] };
+  const emptyDigest = computeReviewDigest({});
+  assert.equal(emptyDigest, computeReviewDigest(undefined));
+  assert.equal(emptyDigest, computeReviewDigest(null));
+  assert.equal(emptyDigest, computeFilmDocDigest(emptyCanonical));
+  assert.equal(
+    emptyDigest,
+    `sha256:${createHash('sha256').update(canonicalJsonStringify(emptyCanonical)).digest('hex')}`,
+  );
+
+  // 2. 中文、Emoji（4 字节 UTF-8 代理对）、多块消息长度（跨越 55/56/64/65 字节边界）与嵌套键乱序 + undefined 剔除
+  const nestedA = {
+    annotations: [
+      {
+        id: 'n1',
+        shotId: 's01',
+        frame: 12,
+        kind: 'box',
+        x: 0.125,
+        y: 0.25,
+        w: 0.3,
+        h: 0.4,
+        category: '光影',
+        note: '北冥🎬中文多字节与长文本填充—校验 SHA-256 分块填充边界 0123456789abcdef',
+        pendingOps: [
+          { op: 'set', path: 'shots/s01/look', value: { z: 2, a: 1, nested: { b: '乙', a: '甲', skip: undefined } } },
+        ],
+        extraUndefined: undefined,
+      },
+    ],
+    edits: [
+      { id: 'e1', type: 'range_note', startFrame: 0, endFrame: 24, category: '构图', note: '反光✨压暗' },
+    ],
+  };
+  const nestedB = {
+    edits: [
+      { note: '反光✨压暗', category: '构图', endFrame: 24, startFrame: 0, type: 'range_note', id: 'e1' },
+    ],
+    annotations: [
+      {
+        pendingOps: [
+          { value: { nested: { a: '甲', b: '乙' }, a: 1, z: 2 }, path: 'shots/s01/look', op: 'set' },
+        ],
+        note: '北冥🎬中文多字节与长文本填充—校验 SHA-256 分块填充边界 0123456789abcdef',
+        category: '光影',
+        h: 0.4,
+        w: 0.3,
+        y: 0.25,
+        x: 0.125,
+        kind: 'box',
+        frame: 12,
+        shotId: 's01',
+        id: 'n1',
+      },
+    ],
+  };
+  const digestA = computeReviewDigest(nestedA);
+  const digestB = computeReviewDigest(nestedB);
+  assert.equal(digestA, digestB, '深层嵌套键乱序与 undefined 剔除后摘要必须完全一致');
+  assert.equal(digestA, computeFilmDocDigest(nestedA), '与 doc-digest.mjs 比特一致');
+  const subtleHash = await globalThis.crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(canonicalJsonStringify(nestedA)),
+  );
+  const subtleHex = Array.from(new Uint8Array(subtleHash), (b) => b.toString(16).padStart(2, '0')).join('');
+  assert.equal(digestA, `sha256:${subtleHex}`, '与 WebCrypto SHA-256 比特一致');
+
+  // 3. 微小变更抗碰撞（1 个字段数字/字符微调必须产出完全不同的摘要）
+  const mutatedNote = structuredClone(nestedA);
+  mutatedNote.annotations[0].note = `${mutatedNote.annotations[0].note} `;
+  assert.notEqual(computeReviewDigest(mutatedNote), digestA);
+  const mutatedCoord = structuredClone(nestedA);
+  mutatedCoord.annotations[0].x = 0.1251;
+  assert.notEqual(computeReviewDigest(mutatedCoord), digestA);
+
+  // 4. CAS expectedDigest 同时兼容带前缀 sha256:<64hex>、裸 <64hex> 与大小写规范化，非法/错摘要严格拒写
+  const st = createReviewState({ filmId: 'cas_sha_compat', storage: memStorage() });
+  st.addAnnotation({ shotId: 's01', frame: 3, x: 0.4, y: 0.4, note: '原单' });
+  const bareHex = st.digest.slice('sha256:'.length);
+  const wrongSha = `sha256:${'0'.repeat(64)}`;
+  const failWrong = st.importFromText(JSON.stringify({ annotations: [], edits: [] }), { mode: 'replace', expectedDigest: wrongSha });
+  assert.equal(failWrong.ok, false);
+  assert.equal(failWrong.code, 'CONFLICT_REV');
+  assert.equal(st.count, 1);
+
+  const okBare = st.importFromText(
+    JSON.stringify({ annotations: [{ id: 'n2', shotId: 's01', frame: 4, x: 0.5, y: 0.5, note: '裸hex命中' }], edits: [] }),
+    { mode: 'replace', expectedDigest: bareHex.toUpperCase() },
+  );
+  assert.equal(okBare.ok, true, '裸 64 位 hex（含大写）与 sha256: 前缀等价');
+  assert.equal(st.annotations[0].note, '裸hex命中');
 });
 
 test('CAS 导入：expectedRev / expectedDigest 命中放行，失配结构化冲突且零状态修改', () => {

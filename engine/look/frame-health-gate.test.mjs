@@ -6,6 +6,9 @@ import {
   DEFAULT_MAX_DARK_RATIO,
   DEFAULT_CLIP_THRESHOLD,
   DEFAULT_MAX_CLIP_RATIO,
+  DEFAULT_PROFILE,
+  FRAME_HEALTH_PROFILES,
+  resolveFrameHealthProfile,
   evaluateFrameHealth,
   evaluateNeutralConsistency,
 } from './frame-health-gate.js';
@@ -248,4 +251,159 @@ test('Fail-Closed：非法尺寸、不支持缓冲类型、截断长度与非法
     () => evaluateFrameHealth(new Float32Array(16), 2, 2, { maxDarkRatio: 1.5 }),
     err => err.code === 'frame-gate.invalid-options',
   );
+  for (const badProfile of ['hdr', 'unknown', '', null, 42]) {
+    assert.throws(
+      () => evaluateFrameHealth(new Float32Array(16), 2, 2, { profile: badProfile }),
+      err => err.code === 'frame-gate.invalid-options',
+      `expected fail-closed invalid-options for profile=${String(badProfile)}`,
+    );
+    assert.throws(
+      () => resolveFrameHealthProfile(badProfile),
+      err => err.code === 'frame-gate.invalid-options',
+    );
+  }
+});
+
+test('Profile-Aware 三档预算正对照：sdr-ui / cinematic-lowkey / agx-hdr 正常帧分档判定', () => {
+  countCase();
+  assert.equal(DEFAULT_PROFILE, 'sdr-ui');
+  assert.deepEqual(Object.keys(FRAME_HEALTH_PROFILES), ['sdr-ui', 'cinematic-lowkey', 'agx-hdr']);
+
+  // 1. sdr-ui 默认与显式传 profile: 'sdr-ui' 完全一致
+  const sdrOk = makeFloatFrame(10, 10, 0.22, 0.38, 0.51, 1.0);
+  const resImplicit = evaluateFrameHealth(sdrOk, 10, 10);
+  const resExplicit = evaluateFrameHealth(sdrOk, 10, 10, { profile: 'sdr-ui' });
+  assert.equal(resImplicit.profile, 'sdr-ui');
+  assert.deepEqual(resExplicit, resImplicit);
+
+  // 2. cinematic-lowkey 暗调电影帧：60% 暗部（luma = 0.008 < 4/255）+ 40% 受光主体（0.22~0.48）
+  //    在 sdr-ui 触发 dead-black-ratio（0.60 > 0.02），在 cinematic-lowkey 通过（0.60 <= 0.75 且动态范围充足）
+  const lowkeyF32 = makeFloatFrame(10, 10, 0.008, 0.008, 0.008, 1.0);
+  for (let p = 0; p < 40; p++) {
+    const t = p / 39;
+    lowkeyF32[p * 4] = 0.15 + 0.35 * t;
+    lowkeyF32[p * 4 + 1] = 0.14 + 0.30 * t;
+    lowkeyF32[p * 4 + 2] = 0.18 + 0.25 * t;
+  }
+  const lowkeyInSdr = evaluateFrameHealth(lowkeyF32, 10, 10, { profile: 'sdr-ui' });
+  assert.equal(lowkeyInSdr.pass, false);
+  assert.ok(lowkeyInSdr.violations.some(v => v.code === 'frame-gate.dead-black-ratio'));
+
+  const lowkeyPass = evaluateFrameHealth(lowkeyF32, 10, 10, { profile: 'cinematic-lowkey' });
+  assert.equal(lowkeyPass.pass, true);
+  assert.equal(lowkeyPass.profile, 'cinematic-lowkey');
+  assert.ok(lowkeyPass.lumaStddev >= 0.01);
+
+  // Uint8 暗调电影帧同样支持
+  const lowkeyU8 = makeU8Frame(10, 10, 2, 2, 2, 255);
+  for (let p = 0; p < 40; p++) {
+    lowkeyU8[p * 4] = 90;
+    lowkeyU8[p * 4 + 1] = 100;
+    lowkeyU8[p * 4 + 2] = 110;
+  }
+  assert.equal(evaluateFrameHealth(lowkeyU8, 10, 10, { profile: 'sdr-ui' }).pass, false);
+  assert.equal(evaluateFrameHealth(lowkeyU8, 10, 10, { profile: 'cinematic-lowkey' }).pass, true);
+
+  // 3. agx-hdr 逆光/镜面高光帧：15% 镜面高光（1.35 / 255）+ 10% 暗部阴影 + 75% 中间调
+  //    在 sdr-ui 触发 clip-ratio 与 dead-black-ratio，在 agx-hdr 通过（0.15 <= 0.25 且 0.10 <= 0.15）
+  const agxF32 = makeFloatFrame(10, 10, 0.28, 0.32, 0.36, 1.0);
+  for (let p = 0; p < 15; p++) {
+    agxF32[p * 4] = 1.35;
+    agxF32[p * 4 + 1] = 1.15;
+    agxF32[p * 4 + 2] = 0.95;
+  }
+  for (let p = 15; p < 25; p++) {
+    agxF32[p * 4] = 0.008;
+    agxF32[p * 4 + 1] = 0.008;
+    agxF32[p * 4 + 2] = 0.008;
+  }
+  const agxInSdr = evaluateFrameHealth(agxF32, 10, 10, { profile: 'sdr-ui' });
+  assert.equal(agxInSdr.pass, false);
+  assert.ok(agxInSdr.violations.some(v => v.code === 'frame-gate.clip-ratio'));
+  assert.ok(agxInSdr.violations.some(v => v.code === 'frame-gate.dead-black-ratio'));
+
+  const agxPass = evaluateFrameHealth(agxF32, 10, 10, { profile: 'agx-hdr' });
+  assert.equal(agxPass.pass, true);
+  assert.equal(agxPass.profile, 'agx-hdr');
+
+  const agxU8 = makeU8Frame(10, 10, 96, 112, 128, 255);
+  for (let p = 0; p < 15; p++) {
+    agxU8[p * 4] = 255;
+    agxU8[p * 4 + 1] = 248;
+    agxU8[p * 4 + 2] = 230;
+  }
+  assert.equal(evaluateFrameHealth(agxU8, 10, 10, { profile: 'sdr-ui' }).pass, false);
+  assert.equal(evaluateFrameHealth(agxU8, 10, 10, { profile: 'agx-hdr' }).pass, true);
+});
+
+test('反事实崩坏帧：全黑、全白、纯色低熵、NaN/负通道异常与大面积截断在对应/全档位均被硬拦截', () => {
+  countCase();
+  const profiles = ['sdr-ui', 'cinematic-lowkey', 'agx-hdr'];
+
+  const fullBlackF32 = makeFloatFrame(8, 8, 0, 0, 0, 1);
+  const fullBlackU8 = makeU8Frame(8, 8, 0, 0, 0, 255);
+  const fullWhiteF32 = makeFloatFrame(8, 8, 1, 1, 1, 1);
+  const fullWhiteU8 = makeU8Frame(8, 8, 255, 255, 255, 255);
+  const nanFrame = makeFloatFrame(8, 8, 0.2, 0.3, 0.4, 1);
+  nanFrame[0] = Number.NaN;
+  const negChannelFrame = makeFloatFrame(8, 8, 0.3, 0.5, 0.6, 1);
+  negChannelFrame[4] = -0.25;
+
+  for (const profile of profiles) {
+    const bF32 = evaluateFrameHealth(fullBlackF32, 8, 8, { profile });
+    assert.equal(bF32.pass, false, `${profile} must reject full-black Float32`);
+    assert.ok(bF32.violations.some(v => v.code === 'frame-gate.dead-black-ratio'));
+
+    const bU8 = evaluateFrameHealth(fullBlackU8, 8, 8, { profile });
+    assert.equal(bU8.pass, false, `${profile} must reject full-black Uint8`);
+    assert.ok(bU8.violations.some(v => v.code === 'frame-gate.dead-black-ratio'));
+
+    const wF32 = evaluateFrameHealth(fullWhiteF32, 8, 8, { profile });
+    assert.equal(wF32.pass, false, `${profile} must reject full-white Float32`);
+    assert.ok(wF32.violations.some(v => v.code === 'frame-gate.clip-ratio'));
+
+    const wU8 = evaluateFrameHealth(fullWhiteU8, 8, 8, { profile });
+    assert.equal(wU8.pass, false, `${profile} must reject full-white Uint8`);
+    assert.ok(wU8.violations.some(v => v.code === 'frame-gate.clip-ratio'));
+
+    const nanRes = evaluateFrameHealth(nanFrame, 8, 8, { profile });
+    assert.equal(nanRes.pass, false, `${profile} must reject NaN`);
+    assert.ok(nanRes.violations.some(v => v.code === 'frame-gate.non-finite'));
+
+    const negRes = evaluateFrameHealth(negChannelFrame, 8, 8, { profile });
+    assert.equal(negRes.pass, false, `${profile} must reject negative channel`);
+    assert.ok(negRes.violations.some(v => v.code === 'frame-gate.negative-channel'));
+  }
+
+  // 纯色低熵死屏：cinematic-lowkey 与 agx-hdr 默认硬拦截；sdr-ui 开启方差/动态范围预算同样拦截
+  const flatMid = makeFloatFrame(8, 8, 0.25, 0.25, 0.25, 1);
+  for (const profile of ['cinematic-lowkey', 'agx-hdr']) {
+    const flatRes = evaluateFrameHealth(flatMid, 8, 8, { profile });
+    assert.equal(flatRes.pass, false, `${profile} must reject flat low-entropy frame`);
+    assert.ok(flatRes.violations.some(v => v.code === 'frame-gate.low-dynamic-range'));
+  }
+  assert.equal(
+    evaluateFrameHealth(flatMid, 8, 8, { profile: 'sdr-ui', minLumaStddev: 0.01 }).pass,
+    false,
+    'sdr-ui with minLumaStddev rejects flat low-entropy frame',
+  );
+
+  // cinematic-lowkey 仍硬拦截近黑动态范围坍塌与超 75% 暗部占比
+  const collapsedLowkey = makeFloatFrame(10, 10, 0.002, 0.002, 0.002, 1);
+  for (let p = 0; p < 15; p++) collapsedLowkey[p * 4] = 0.004;
+  const lowkeyCollapsed = evaluateFrameHealth(collapsedLowkey, 10, 10, { profile: 'cinematic-lowkey' });
+  assert.equal(lowkeyCollapsed.pass, false);
+  assert.ok(lowkeyCollapsed.violations.some(v => v.code === 'frame-gate.dead-black-ratio'));
+  assert.ok(lowkeyCollapsed.violations.some(v => v.code === 'frame-gate.low-dynamic-range'));
+
+  // agx-hdr 仍硬拦截大面积高光截断崩坏（60% >= 0.999）
+  const blownAgx = makeFloatFrame(10, 10, 0.35, 0.35, 0.35, 1);
+  for (let p = 0; p < 60; p++) {
+    blownAgx[p * 4] = 1.0;
+    blownAgx[p * 4 + 1] = 1.0;
+    blownAgx[p * 4 + 2] = 1.0;
+  }
+  const agxBlown = evaluateFrameHealth(blownAgx, 10, 10, { profile: 'agx-hdr' });
+  assert.equal(agxBlown.pass, false);
+  assert.ok(agxBlown.violations.some(v => v.code === 'frame-gate.clip-ratio'));
 });

@@ -4,22 +4,26 @@
 //   evaluateFrameHealth(rgba, width, height, opts?)
 //     rgba    Float32Array | Uint8Array | Uint8ClampedArray（长度必须精确等于 width * height * 4）
 //     opts    {
+//               profile = 'sdr-ui' | 'cinematic-lowkey' | 'agx-hdr',
 //               mode = 'color' | 'neutral',
-//               maxDarkRatio = 0.02,
-//               maxClipRatio = 0.01,
-//               darkLumaThreshold = 4 / 255,
-//               clipThreshold = 0.999,
+//               maxDarkRatio,
+//               maxClipRatio,
+//               darkLumaThreshold,
+//               clipThreshold,
+//               minLumaStddev,
+//               minLumaRange,
 //               neutralTol = 0,
 //             }
-//     返回    { pass, format, width, height, totalPixels, nonFiniteCount,
-//               darkCount, darkRatio, clipCount, clipRatio, neutralLeakCount, violations }
+//     返回    { pass, profile, format, width, height, totalPixels, nonFiniteCount,
+//               negativeChannelCount, darkCount, darkRatio, clipCount, clipRatio,
+//               neutralLeakCount, lumaMin, lumaMax, lumaRange, lumaStddev, violations }
 //
 //   evaluateNeutralConsistency(rgba, width, height, opts?)
 //     强制 mode = 'neutral' 的便捷门禁入口（校验每像素 RGB 两两差 <= neutralTol；
 //     8-bit 缓冲在整数域算字节差再除 255，避免浮点舍入在单字节容限上误拒）。
 //
 // 门禁灵感源自 gokayfem/glsl-studies@fbd8580b（MIT 许可）：tools/webgl.py 与 prompt.md；
-// 独立以纯 JavaScript 实现，非法尺寸、非支持缓冲、长度不匹配或无效门限配置一律 Fail-Closed 抛带错误码的 Error。
+// 独立以纯 JavaScript 实现，非法尺寸、非支持缓冲、长度不匹配、未知 profile 或无效门限配置一律 Fail-Closed 抛带错误码的 Error。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 // SPDX-FileCopyrightText: 2026 gokayfem (glsl-studies@fbd8580b, MIT)
@@ -30,11 +34,53 @@ export const DEFAULT_CLIP_THRESHOLD = 0.999;
 export const DEFAULT_CLIP_U8_THRESHOLD = 255;
 export const DEFAULT_MAX_CLIP_RATIO = 0.01;
 export const DEFAULT_NEUTRAL_TOL = 0;
+export const DEFAULT_PROFILE = 'sdr-ui';
+
+// 三档预算策略：
+// - sdr-ui（默认）：100% 保持历史默认阈值与判定语义，不破坏任何既有调用方与单测；
+// - cinematic-lowkey：放宽暗调/夜景电影画面的暗部占比（0.75），同时强制方差/动态范围下限，硬拦截死黑/低熵死屏；
+// - agx-hdr：放宽 AgX HDR / 逆光画面的镜面高光与暗部阴影占比（0.25 / 0.15），同时硬拦截大面积过曝截断与低熵死屏。
+export const FRAME_HEALTH_PROFILES = Object.freeze({
+  'sdr-ui': Object.freeze({
+    maxDarkRatio: DEFAULT_MAX_DARK_RATIO,
+    maxClipRatio: DEFAULT_MAX_CLIP_RATIO,
+    darkLumaThreshold: DEFAULT_DARK_LUMA_THRESHOLD,
+    clipThreshold: null,
+    minLumaStddev: 0,
+    minLumaRange: 0,
+    neutralTol: DEFAULT_NEUTRAL_TOL,
+  }),
+  'cinematic-lowkey': Object.freeze({
+    maxDarkRatio: 0.75,
+    maxClipRatio: DEFAULT_MAX_CLIP_RATIO,
+    darkLumaThreshold: DEFAULT_DARK_LUMA_THRESHOLD,
+    clipThreshold: null,
+    minLumaStddev: 0.01,
+    minLumaRange: 0.04,
+    neutralTol: DEFAULT_NEUTRAL_TOL,
+  }),
+  'agx-hdr': Object.freeze({
+    maxDarkRatio: 0.15,
+    maxClipRatio: 0.25,
+    darkLumaThreshold: DEFAULT_DARK_LUMA_THRESHOLD,
+    clipThreshold: null,
+    minLumaStddev: 0.01,
+    minLumaRange: 0.04,
+    neutralTol: DEFAULT_NEUTRAL_TOL,
+  }),
+});
 
 function gateError(code, message) {
   const err = new Error(`${code}: ${message}`);
   err.code = code;
   return err;
+}
+
+export function resolveFrameHealthProfile(profile = DEFAULT_PROFILE) {
+  if (typeof profile !== 'string' || !Object.hasOwn(FRAME_HEALTH_PROFILES, profile)) {
+    throw gateError('frame-gate.invalid-options', `unsupported profile: ${String(profile)}`);
+  }
+  return FRAME_HEALTH_PROFILES[profile];
 }
 
 function validateNonNegNumber(value, name, max = Infinity) {
@@ -58,19 +104,25 @@ function resolveOptions(opts) {
     throw gateError('frame-gate.invalid-options', 'opts must be a plain object');
   }
   const o = opts ?? {};
+  const profile = o.profile === undefined ? DEFAULT_PROFILE : o.profile;
+  const budget = resolveFrameHealthProfile(profile);
   const mode = o.mode ?? 'color';
   if (mode !== 'color' && mode !== 'neutral') {
     throw gateError('frame-gate.invalid-options', `unsupported mode: ${String(mode)}`);
   }
   return {
+    profile,
     mode,
-    maxDarkRatio: validateNonNegNumber(o.maxDarkRatio ?? DEFAULT_MAX_DARK_RATIO, 'maxDarkRatio', 1),
-    maxClipRatio: validateNonNegNumber(o.maxClipRatio ?? DEFAULT_MAX_CLIP_RATIO, 'maxClipRatio', 1),
-    darkLumaThreshold: validateNonNegNumber(o.darkLumaThreshold ?? DEFAULT_DARK_LUMA_THRESHOLD, 'darkLumaThreshold'),
+    maxDarkRatio: validateNonNegNumber(o.maxDarkRatio ?? budget.maxDarkRatio, 'maxDarkRatio', 1),
+    maxClipRatio: validateNonNegNumber(o.maxClipRatio ?? budget.maxClipRatio, 'maxClipRatio', 1),
+    darkLumaThreshold: validateNonNegNumber(o.darkLumaThreshold ?? budget.darkLumaThreshold, 'darkLumaThreshold'),
     clipThreshold: o.clipThreshold === undefined
-      ? null
+      ? budget.clipThreshold
       : validateNonNegNumber(o.clipThreshold, 'clipThreshold'),
-    neutralTol: validateNonNegNumber(o.neutralTol ?? DEFAULT_NEUTRAL_TOL, 'neutralTol'),
+    minLumaStddev: validateNonNegNumber(o.minLumaStddev ?? budget.minLumaStddev, 'minLumaStddev'),
+    minLumaRange: validateNonNegNumber(o.minLumaRange ?? budget.minLumaRange, 'minLumaRange'),
+    neutralTol: validateNonNegNumber(o.neutralTol ?? budget.neutralTol, 'neutralTol'),
+    explicitDynamicRange: o.minLumaStddev !== undefined || o.minLumaRange !== undefined,
   };
 }
 
@@ -95,9 +147,24 @@ export function evaluateFrameHealth(rgba, width, height, opts) {
   const clipU8Thresh = cfg.clipThreshold === null ? DEFAULT_CLIP_U8_THRESHOLD : cfg.clipThreshold * 255;
 
   let nonFiniteCount = 0;
+  let negativeChannelCount = 0;
   let darkCount = 0;
   let clipCount = 0;
   let neutralLeakCount = 0;
+  let finitePixels = 0;
+  let lumaMin = Infinity;
+  let lumaMax = -Infinity;
+  let lumaMean = 0;
+  let lumaM2 = 0;
+
+  const recordLuma = (luma) => {
+    finitePixels++;
+    if (luma < lumaMin) lumaMin = luma;
+    if (luma > lumaMax) lumaMax = luma;
+    const delta = luma - lumaMean;
+    lumaMean += delta / finitePixels;
+    lumaM2 += delta * (luma - lumaMean);
+  };
 
   if (format === 'float32') {
     for (let i = 0; i < expectedLength; i += 4) {
@@ -109,7 +176,9 @@ export function evaluateFrameHealth(rgba, width, height, opts) {
         nonFiniteCount++;
         continue;
       }
+      if (r < 0 || g < 0 || b < 0 || a < 0) negativeChannelCount++;
       const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      recordLuma(luma);
       if (luma < cfg.darkLumaThreshold) darkCount++;
       if (Math.max(r, g, b) >= clipThresh) clipCount++;
       // 通道两两取差而不是只看相邻对：RGB 单调排列时相邻差都在容差内
@@ -127,6 +196,7 @@ export function evaluateFrameHealth(rgba, width, height, opts) {
       const g = g8 / 255;
       const b = b8 / 255;
       const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      recordLuma(luma);
       if (luma < cfg.darkLumaThreshold) darkCount++;
       if (Math.max(r8, g8, b8) >= clipU8Thresh) clipCount++;
       // 中性灰差值先在 8-bit 整数域取绝对差再一次性除 255：逐通道先除会引入
@@ -141,6 +211,11 @@ export function evaluateFrameHealth(rgba, width, height, opts) {
 
   const darkRatio = darkCount / totalPixels;
   const clipRatio = clipCount / totalPixels;
+  const hasFinite = finitePixels > 0;
+  const safeLumaMin = hasFinite ? lumaMin : 0;
+  const safeLumaMax = hasFinite ? lumaMax : 0;
+  const lumaRange = hasFinite ? safeLumaMax - safeLumaMin : 0;
+  const lumaStddev = finitePixels > 1 ? Math.sqrt(lumaM2 / finitePixels) : 0;
   const violations = [];
 
   if (nonFiniteCount > 0) {
@@ -148,6 +223,14 @@ export function evaluateFrameHealth(rgba, width, height, opts) {
       code: 'frame-gate.non-finite',
       message: `detected ${nonFiniteCount} non-finite pixels (NaN/Infinity)`,
       actual: nonFiniteCount,
+      limit: 0,
+    });
+  }
+  if (negativeChannelCount > 0) {
+    violations.push({
+      code: 'frame-gate.negative-channel',
+      message: `detected ${negativeChannelCount} pixels with negative channel values`,
+      actual: negativeChannelCount,
       limit: 0,
     });
   }
@@ -167,6 +250,23 @@ export function evaluateFrameHealth(rgba, width, height, opts) {
       limit: cfg.maxClipRatio,
     });
   }
+  if (totalPixels > 1 && hasFinite && (cfg.mode === 'color' || cfg.explicitDynamicRange)) {
+    if (cfg.minLumaStddev > 0 && lumaStddev < cfg.minLumaStddev) {
+      violations.push({
+        code: 'frame-gate.low-dynamic-range',
+        message: `luma stddev ${lumaStddev.toFixed(6)} below minLumaStddev ${cfg.minLumaStddev}`,
+        actual: lumaStddev,
+        limit: cfg.minLumaStddev,
+      });
+    } else if (cfg.minLumaRange > 0 && lumaRange < cfg.minLumaRange) {
+      violations.push({
+        code: 'frame-gate.low-dynamic-range',
+        message: `luma range ${lumaRange.toFixed(6)} below minLumaRange ${cfg.minLumaRange}`,
+        actual: lumaRange,
+        limit: cfg.minLumaRange,
+      });
+    }
+  }
   if (cfg.mode === 'neutral' && neutralLeakCount > 0) {
     violations.push({
       code: 'frame-gate.neutral-color-leak',
@@ -178,16 +278,22 @@ export function evaluateFrameHealth(rgba, width, height, opts) {
 
   return {
     pass: violations.length === 0,
+    profile: cfg.profile,
     format,
     width,
     height,
     totalPixels,
     nonFiniteCount,
+    negativeChannelCount,
     darkCount,
     darkRatio,
     clipCount,
     clipRatio,
     neutralLeakCount,
+    lumaMin: safeLumaMin,
+    lumaMax: safeLumaMax,
+    lumaRange,
+    lumaStddev,
     violations,
   };
 }
