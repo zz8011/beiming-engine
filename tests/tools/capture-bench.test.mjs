@@ -13,7 +13,8 @@ const IS_WIN = process.platform === 'win32';
 
 function makeSandbox(t, { scenario }) {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-capbench-test-')));
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const pidDir = path.join(base, 'ffmpeg-pids');
+  t.after(() => cleanupSandbox(base, pidDir));
 
   fs.mkdirSync(path.join(base, 'tools', 'rtx'), { recursive: true });
   fs.mkdirSync(path.join(base, 'engine', 'render', 'lib'), { recursive: true });
@@ -23,7 +24,6 @@ function makeSandbox(t, { scenario }) {
   fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(base, 'node_modules'), IS_WIN ? 'junction' : 'dir');
 
   const logFile = path.join(base, 'events.jsonl');
-  const pidDir = path.join(base, 'ffmpeg-pids');
   const fakeFf = path.join(base, 'fake-ffmpeg.cjs');
 
   if (!IS_WIN) {
@@ -148,6 +148,13 @@ function readPids(pidDir) {
   return pids;
 }
 
+function cleanupSandbox(base, pidDir) {
+  for (const pid of readPids(pidDir)) {
+    try { process.kill(pid, 'SIGKILL'); } catch { /* 已退出 */ }
+  }
+  fs.rmSync(base, { recursive: true, force: true });
+}
+
 function assertNonZeroExit(r, label) {
   assert.equal(r.error, undefined, `${label} 子进程执行出错：${r.error?.message}\nstderr:\n${r.stderr}`);
   assert.equal(r.signal, null, `${label} 子进程被信号中断（${r.signal}）\nstderr:\n${r.stderr}`);
@@ -175,11 +182,6 @@ test('并发打开多路浏览器中途失败时，已打开的浏览器全部�
 
 test('lane 截图取帧异常时，FFmpeg 子进程被终止且浏览器全部关闭', { skip: IS_WIN ? 'Windows 不支持直接 spawn 脚本作为 FFmpeg' : false }, t => {
   const sb = makeSandbox(t, { scenario: 'lane-png-fail' });
-  t.after(() => {
-    for (const pid of readPids(sb.pidDir)) {
-      try { process.kill(pid, 'SIGKILL'); } catch { /* 已退出 */ }
-    }
-  });
   const r = spawnSync(process.execPath, [
     path.join(sb.base, 'tools/rtx/capture-bench.mjs'), '.',
     '--out', path.join(sb.base, 'out'), '--frames', '4', '--reps', '1', '--lanes', '1', '--single', 'png',
@@ -198,14 +200,9 @@ test('lane 截图取帧异常时，FFmpeg 子进程被终止且浏览器全部�
 
 test('lane WebSocket 推帧异常时，关闭页面连接与 WSS、终止 FFmpeg 并关闭浏览器', { skip: IS_WIN ? 'Windows 不支持直接 spawn 脚本作为 FFmpeg' : false }, t => {
   const base2 = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-capbench-ws-')));
-  t.after(() => fs.rmSync(base2, { recursive: true, force: true }));
   const pidDir2 = path.join(base2, 'ws-ffmpeg-pids');
   const logFile2 = path.join(base2, 'ws-events.jsonl');
-  t.after(() => {
-    for (const pid of readPids(pidDir2)) {
-      try { process.kill(pid, 'SIGKILL'); } catch { /* 已退出 */ }
-    }
-  });
+  t.after(() => cleanupSandbox(base2, pidDir2));
   fs.mkdirSync(path.join(base2, 'tools', 'rtx'), { recursive: true });
   fs.mkdirSync(path.join(base2, 'engine', 'render', 'lib'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'tools/rtx/capture-bench.mjs'), path.join(base2, 'tools/rtx/capture-bench.mjs'));
