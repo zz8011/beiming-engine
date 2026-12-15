@@ -126,24 +126,25 @@ export async function killTreeWin32(pid, {
   const snap = takeSnapshot();
   const rootStart = expectedStart ?? snap?.get(pid)?.start ?? null;
   const descendants = snap ? winDescendants(snap, pid, rootStart) : new Map();
-  const treeExited = r => {
+  const treeExited = (r, after = takeSnapshot()) => {
     if (r?.error) return false;
     if (r?.status === 0 || r?.status === 128) return true;
-    if (!snap) return false;
-    const after = takeSnapshot();
-    if (!after) return false;
-    // 同时核对终止前登记的后代与根进程在初始快照后新派生的后代，任一同实例存活即未清干净。
-    const candidates = new Map(winDescendants(after, pid, rootStart));
-    for (const [dPid, dStart] of descendants) candidates.set(dPid, dStart);
-    for (const [dPid, dStart] of candidates) if (!instanceGone(after.get(dPid), dStart)) return false;
+    if (!snap || !after) return false;
+    // 后置快照中仍能沿父子链追溯到的进程（已排除陈旧 PPID 链）均为存活后代；原登记后代须确认 PID 消失或双边时刻非空且换主。
+    if (winDescendants(after, pid, rootStart).size > 0) return false;
+    for (const [dPid, dStart] of descendants) if (!instanceGone(after.get(dPid), dStart)) return false;
     return true;
   };
   for (let attempt = 0; attempt < 2; attempt++) {
     const rem = remaining();
     if (rem <= 0) return { count: 1, exited: false };
     if (attempt === 1) {
-      // 首轮后根进程可能已退出且 PID 被无关进程复用：无法证实仍是同一实例时绝不补杀
-      if (!sameInstance(rootStart, takeSnapshot()?.get(pid)?.start)) return { count: 1, exited: false };
+      // 首轮后根进程可能已退出且 PID 被无关进程复用：无法证实仍是同一实例时绝不补杀；
+      // 根进程在快照期间已退出且消失时，直接用该快照核实整棵树退出，不误报 false。
+      const retrySnap = takeSnapshot();
+      if (!sameInstance(rootStart, retrySnap?.get(pid)?.start)) {
+        return { count: 1, exited: (!isAlive(pid) || Boolean(retrySnap && !retrySnap.has(pid))) && treeExited(r, retrySnap) };
+      }
     }
     const timeout = remaining();
     if (timeout <= 0) return { count: 1, exited: false };
