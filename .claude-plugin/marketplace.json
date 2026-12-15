@@ -5,14 +5,14 @@
   },
   "metadata": {
     "description": "北冥引擎的插件市场：只有一个插件，就是这个仓库本身。",
-    "version": "2.0.0"
+    "version": "2.0.1"
   },
   "plugins": [
     {
       "name": "beiming",
       "source": "./",
       "description": "做片、三维建模与写着色器三个技能，加上 beiming mcp connect 的 MCP 连接。",
-      "version": "2.0.0"
+      "version": "2.0.1"
     }
   ]
 }
