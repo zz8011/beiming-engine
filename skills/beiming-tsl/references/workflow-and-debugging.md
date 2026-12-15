@@ -66,8 +66,8 @@
 
 ## 5　风格基线保护（改画面前必读）
 
-[docs/style-baselines/POLICY.md](../../../docs/style-baselines/POLICY.md)：改了会出画面的代码（含 `engine/offscreen/tsl/`），合入前 `npm run golden -- compare --set beiming-core,lab,templates,fixtures --strict` 要 exit 0。画面是**有意**改的：走 POLICY 第 6 节审批，agent 不得自己当批准人。不发 PR 直接改 `docs/style-baselines/` 下的参照与金标准清单 = 越权。
+[docs/style-baselines/POLICY.md](https://github.com/zz8011/beiming-engine/blob/main/docs/style-baselines/POLICY.md)：改了会出画面的代码（含 `engine/offscreen/tsl/`），合入前 `npm run golden -- compare --set beiming-core,lab,templates,fixtures --strict` 要 exit 0。画面是**有意**改的：走 POLICY 第 6 节审批，agent 不得自己当批准人。不发 PR 直接改 `docs/style-baselines/` 下的参照与金标准清单 = 越权。
 
 ## 6　许可边界
 
-`engine/offscreen/tsl/` 是纯自写宽松许可代码（MIT，REUSE.toml 兜底）；不 import `engine/native/`，不碰 RAEA。从 `cases/vendor/` / `cases/source/` 借方法要写来源头（[docs/rights/licensing.md](../../../docs/rights/licensing.md)）。**本 skill 不引入任何 Shadertoy / GLSL 片段代码**——上游 `gokayfem/shader-skills` 只借鉴了文档组织范式（subject-routing + 自动生成 library-index + 正负 evals）和「在显卡上跑属性测试」的思路，没有复制其 GLSL 或测试代码。
+`engine/offscreen/tsl/` 是纯自写宽松许可代码（MIT，REUSE.toml 兜底）；不 import `engine/native/`，不碰 RAEA。从 `cases/vendor/` / `cases/source/` 借方法要写来源头（[docs/rights/licensing.md](https://github.com/zz8011/beiming-engine/blob/main/docs/rights/licensing.md)）。**本 skill 不引入任何 Shadertoy / GLSL 片段代码**——上游 `gokayfem/shader-skills` 只借鉴了文档组织范式（subject-routing + 自动生成 library-index + 正负 evals）和「在显卡上跑属性测试」的思路，没有复制其 GLSL 或测试代码。

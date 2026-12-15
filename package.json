@@ -288,13 +288,13 @@
     "acorn": "8.19.0",
     "beiming-forma-3d": "file:packages/forma",
     "eslint": "10.15.0",
-    "globals": "17.14.0"
+    "globals": "17.14.0",
+    "uWebSockets.js": "https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/e0f56ebb4b349017f006e14d1cd29052f2a7121d"
   },
   "optionalDependencies": {
     "@napi-rs/canvas": "1.1.1",
     "bufferutil": "4.2.0",
     "playwright-core": "1.63.0",
-    "uWebSockets.js": "https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/e0f56ebb4b349017f006e14d1cd29052f2a7121d",
     "webgpu": "0.6.2"
   }
 }

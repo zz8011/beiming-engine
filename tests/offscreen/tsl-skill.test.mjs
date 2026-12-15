@@ -69,6 +69,7 @@ test('tsl-skill-index --check 在索引文件缺失时退出 4 并返回 contrac
 
 // ── 2. 文档引用的仓内路径存在 ─────────────────────────────────
 const REPO_PREFIX = /^(engine|tests|films|tools|docs|lab|routes|skills|assets|cases\/entries)\//;
+const REPO_GITHUB_PREFIX = /^https:\/\/github\.com\/zz8011\/beiming-engine\/(?:blob|tree)\/main\//;
 const isRepoFileRef = s => !/[<>{}$*]/.test(s) && REPO_PREFIX.test(s) && /\.(js|mjs|cjs|json|md|html|toml|png|jpg|txt)$/.test(s);
 
 test('SKILL 与 references 里引用的仓内路径都存在', () => {
@@ -81,6 +82,11 @@ test('SKILL 与 references 里引用的仓内路径都存在', () => {
     for (const m of text.matchAll(/\]\(([^)#\s]+)\)/g)) refs.add(m[1]);          // markdown 链接目标
     for (const m of text.matchAll(/`([^`\n]+)`/g)) refs.add(m[1].trim());       // 反引号里的路径
     for (const ref of refs) {
+      if (REPO_GITHUB_PREFIX.test(ref)) {
+        const repoRel = ref.replace(REPO_GITHUB_PREFIX, '').split(/[?#]/)[0].replace(/\/+$/, '');
+        if (!fs.existsSync(path.join(ROOT, repoRel))) missing.push(`${rel} → ${ref}`);
+        continue;
+      }
       const clean = ref.replace(/^[./]+/, '').split(/[?#]/)[0];
       const base = ref.startsWith('./') || ref.startsWith('../') ? path.resolve(dir, ref.split(/[?#]/)[0]) : null;
       const cand = base ?? path.join(ROOT, clean);
@@ -92,9 +98,10 @@ test('SKILL 与 references 里引用的仓内路径都存在', () => {
   assert.deepEqual(missing, [], '文档引用了不存在的仓内路径');
 });
 
-test('library-index.md 链接的模块路径都存在', () => {
+test('library-index.md 链接的模块路径都存在（且不含越出包的相对死链）', () => {
   const text = fs.readFileSync(path.join(SKILL, 'references/library-index.md'), 'utf8');
-  const links = [...text.matchAll(/\]\((\.\.\/)+([^\s)]+)\)/g)].map(m => m[2]);
+  assert.equal([...text.matchAll(/\]\((\.\.\/)+/g)].length, 0, 'library-index.md 不应含越出包的 ../ 相对链接');
+  const links = [...text.matchAll(/\]\(https:\/\/github\.com\/zz8011\/beiming-engine\/blob\/main\/([^\s)]+)\)/g)].map(m => m[1]);
   assert.ok(links.length >= mods.length, '索引表链接数量异常');
   for (const l of links) assert.ok(fs.existsSync(path.join(ROOT, l)), `索引链接失效：${l}`);
 });

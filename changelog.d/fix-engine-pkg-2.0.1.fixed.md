@@ -1,0 +1,5 @@
+- 修复 `beiming doctor` 在全局装包状态下因缺少 `package-lock.json` 导致 `browser.launch` 恒定误跳过的问题：`checkNpm` 与 `doctor` 均前置识别装包态并跳过锁文件检查，仅在依赖与浏览器就绪时触发浏览器探测。
+- 修复 `beiming doctor` 在本地依赖 hoisting / pnpm 布局下误报 `offscreen.deps` 与 `playwright.core` 未装的问题：改为沿 `createRequire` 向上解析模块版本与路径（兼容隐藏 `./package.json` 导出的 `three`），并在装包态跳过 `repo.writable` / `git.eol`、修正 `raea.runtime` 与 `audio.samples` 指向不存在仓内脚本的提示。
+- 将未随 npm 发行包引用的 `uWebSockets.js`（约 90 MB）从 `optionalDependencies` 移至仓库 `devDependencies`，减少 `beiming-engine-server` 装包体积且不影响仓内页面帧宿主测试。
+- 修复打包进 npm 发行包的 `README.md`（同步 `README.en.md`）与 `skills/` 参考文档中指向未入包仓库文件的相对死链，改指 GitHub 仓库对应 `blob/main` 或 `tree/main` 地址，并同步更新 `tools/tsl-skill-index.mjs` 生成器。
+- 修正 `beiming mcp setup --help` 的用法与示例文案为 `beiming mcp setup ...`。

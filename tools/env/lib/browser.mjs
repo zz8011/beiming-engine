@@ -14,13 +14,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromeArgs, resolveAngle as resolveGpuAngle, validAngles } from '../../../engine/render/lib/gpu.mjs';
-import { run, which } from './proc.mjs';
+import { resolvePackageJson, run, which } from './proc.mjs';
 
 export { chromeArgs };
 
 export function browsersDir(env = process.env, platform = process.platform, root) {
   const p = env.PLAYWRIGHT_BROWSERS_PATH;
-  if (p === '0') return path.join(root, 'node_modules', 'playwright-core', '.local-browsers');
+  if (p === '0') {
+    const pj = root ? resolvePackageJson(root, 'playwright-core') : null;
+    return path.join(pj ? path.dirname(pj) : path.join(root, 'node_modules', 'playwright-core'), '.local-browsers');
+  }
   if (p) return path.resolve(p);
   if (platform === 'win32') return path.join(env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'ms-playwright');
   if (platform === 'darwin') return path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright');
@@ -76,7 +79,9 @@ export async function probeGpu({ root, angle, chrome, timeout = 45_000 }) {
   const t0 = Date.now();
   let pw;
   try {
-    pw = await import(pathToFileURL(path.join(root, 'node_modules', 'playwright-core', 'index.mjs')).href);
+    const pj = resolvePackageJson(root, 'playwright-core');
+    const entry = pj ? path.join(path.dirname(pj), 'index.mjs') : path.join(root, 'node_modules', 'playwright-core', 'index.mjs');
+    pw = await import(pathToFileURL(entry).href);
   } catch (e) {
     return { ok: false, error: `加载 playwright-core 失败（${e.code || e.message}）`, ms: Date.now() - t0 };
   }
@@ -86,7 +91,7 @@ export async function probeGpu({ root, angle, chrome, timeout = 45_000 }) {
     browser = await pw.chromium.launch({ executablePath: chrome || undefined, args, timeout: Math.max(5_000, timeout - 5_000) });
     const page = await browser.newPage({ viewport: { width: 64, height: 64 } });
     const info = await page.evaluate(() => {
-      const c = document.createElement('canvas');
+      const c = globalThis.document.createElement('canvas');
       const g = c.getContext('webgl2');
       if (!g) return { webgl2: false };
       const e = g.getExtension('WEBGL_debug_renderer_info');

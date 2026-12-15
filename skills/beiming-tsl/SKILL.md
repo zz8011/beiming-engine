@@ -41,4 +41,4 @@ metadata:
 ## 维护
 
 - 源码改了：`node tools/tsl-skill-index.mjs` 重新生成 library-index.md，`npm run tsl:index:check`（或 `npm test -- --only offscreen` 里的 tsl-skill 测试）拦漂移。
-- 本 skill 的正负触发用例在 [evals/](evals/)：改触发边界（SKILL.md 的 description 或「触发边界」节）时同步改用例；`tests/offscreen/tsl-skill.test.mjs` 校验用例结构完备。
+- 本 skill 的正负触发用例在 [evals/](https://github.com/zz8011/beiming-engine/tree/main/skills/beiming-tsl/evals)：改触发边界（SKILL.md 的 description 或「触发边界」节）时同步改用例；`tests/offscreen/tsl-skill.test.mjs` 校验用例结构完备。

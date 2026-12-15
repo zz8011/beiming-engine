@@ -29,9 +29,15 @@ function commands(md) {
 }
 
 // 两版互相指向对方的那个链接不算。
+const SWITCHER_URLS = new Set([
+  'README.md',
+  'README.en.md',
+  'https://github.com/zz8011/beiming-engine/blob/main/README.md',
+  'https://github.com/zz8011/beiming-engine/blob/main/README.en.md',
+]);
 function targets(md) {
   const found = [...md.matchAll(/\]\(([^)\s]+)\)/g), ...md.matchAll(/(?:href|src|srcset)="([^"]+)"/g)].map(m => m[1]);
-  return [...new Set(found)].filter(t => t !== 'README.md' && t !== 'README.en.md').sort();
+  return [...new Set(found)].filter(t => !SWITCHER_URLS.has(t)).sort();
 }
 
 // 2D、3D 是词不是数量，英文版会多写几处；紧跟汉字的数字是英文版里引用的中文原名（「86 式」），译名里已有一份。都先去掉再比。
@@ -42,8 +48,8 @@ const onlyIn = (a, b) => { const rest = [...b]; return a.filter(x => { const i =
 const diff = (a, b) => ({ 只在中文版: onlyIn(a, b), 只在英文版: onlyIn(b, a) });
 
 test('两版首页互相给出语言切换链接', () => {
-  assert.match(zh, /\[English\]\(README\.en\.md\)/, 'README.md 顶部要有指向 README.en.md 的链接');
-  assert.match(en, /\[简体中文\]\(README\.md\)/, 'README.en.md 顶部要有指向 README.md 的链接');
+  assert.match(zh, /\[English\]\((?:https:\/\/github\.com\/zz8011\/beiming-engine\/blob\/main\/)?README\.en\.md\)/, 'README.md 顶部要有指向 README.en.md 的链接');
+  assert.match(en, /\[简体中文\]\((?:https:\/\/github\.com\/zz8011\/beiming-engine\/blob\/main\/)?README\.md\)/, 'README.en.md 顶部要有指向 README.md 的链接');
 });
 
 test('两版首页代码块里的命令逐行相同', () => {

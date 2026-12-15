@@ -10,8 +10,51 @@
 //   killAll()                        结束所有仍在运行的子进程（cli.mjs 的清理阶段调用）
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { onCleanup } from './cli.mjs';
+
+/** 根目录落在 node_modules 之内即为从 npm 装出来的包（而非仓库检出）。 */
+export const isInstalledPackage = root => Boolean(root)
+  && (String(root).split(/[\\/]/).includes('node_modules') || path.resolve(root).split(path.sep).includes('node_modules'));
+
+/** 从 root 起沿 Node 模块解析链向上定位依赖包的 package.json（支持 hoisting、pnpm 与隐藏 ./package.json 的 exports）。 */
+export function resolvePackageJson(root, name) {
+  if (!root || !name) return null;
+  const absRoot = path.resolve(root);
+  const req = createRequire(path.join(absRoot, 'package.json'));
+  try {
+    return req.resolve(`${name}/package.json`);
+  } catch (e) {
+    if (e?.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') return null;
+  }
+  try {
+    let dir = path.dirname(req.resolve(name));
+    for (;;) {
+      const pj = path.join(dir, 'package.json');
+      if (fs.existsSync(pj)) {
+        try { if (JSON.parse(fs.readFileSync(pj, 'utf8')).name === name) return pj; } catch { /* 继续向上 */ }
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  } catch { /* ESM-only 包无 require 入口时走祖先 node_modules 回退 */ }
+  const parts = name.split('/');
+  const starts = [absRoot];
+  try { const real = fs.realpathSync(absRoot); if (real !== absRoot) starts.push(real); } catch { /* 用字面路径 */ }
+  for (const start of starts) {
+    let dir = start;
+    for (;;) {
+      const pj = path.join(dir, 'node_modules', ...parts, 'package.json');
+      if (fs.existsSync(pj)) return pj;
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+  return null;
+}
 
 const live = new Set();
 onCleanup(() => killAll());

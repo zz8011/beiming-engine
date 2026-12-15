@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { run, which } from './proc.mjs';
+import { isInstalledPackage, resolvePackageJson, run, which } from './proc.mjs';
 import { resolveBeimingHome } from '../../../core/foundation/config.mjs';
 import { resolvePython, pythonEnv, venvPython } from '../../../core/foundation/python.mjs';
 import { parseLock, pinsFor } from './lockfile.mjs';
@@ -48,6 +48,13 @@ export function checkNode(spec) {
 }
 
 export function checkNpm(root) {
+  if (isInstalledPackage(root)) {
+    return mk('npm.lock', 'npm 依赖与锁文件', {
+      status: 'skip',
+      required: false,
+      found: '装包状态下不检查：npm 包不含 package-lock.json',
+    });
+  }
   const pkg = readJson(path.join(root, 'package.json'));
   const lockPath = path.join(root, 'package-lock.json');
   if (!fs.existsSync(lockPath)) return mk('npm.lock', 'npm 依赖与锁文件', { status: 'fail', found: '没有 package-lock.json', fix: '从仓库恢复 package-lock.json（git checkout -- package-lock.json）' });
@@ -79,12 +86,14 @@ export function checkNpm(root) {
 }
 
 export function checkPlaywright(root, spec) {
-  const pj = path.join(root, 'node_modules', spec.playwright.package, 'package.json');
+  const pj = resolvePackageJson(root, spec.playwright.package);
   let v = null, rev = null;
-  try {
-    v = readJson(pj).version;
-    rev = readJson(path.join(path.dirname(pj), 'browsers.json')).browsers.find(b => b.name === spec.playwright.browser)?.revision;
-  } catch { /* 没装 */ }
+  if (pj) {
+    try {
+      v = readJson(pj).version;
+      rev = readJson(path.join(path.dirname(pj), 'browsers.json')).browsers.find(b => b.name === spec.playwright.browser)?.revision;
+    } catch { /* 没装 */ }
+  }
   const ok = v === spec.playwright.version && rev === spec.playwright.revision;
   return mk('playwright.core', 'playwright-core 版本', {
     status: ok ? 'pass' : 'fail', found: v ? `${v}（${spec.playwright.browser} r${rev}）` : '没装',
@@ -287,6 +296,7 @@ export async function checkPython(root, spec, { env = process.env, imports = tru
 
 // ── 仓库与磁盘 ──
 export async function checkGitEol(root) {
+  if (isInstalledPackage(root)) return mk('git.eol', '工作区换行', { status: 'skip', required: false, found: '装包状态下不检查：不是仓库检出' });
   const attrs = fs.existsSync(path.join(root, '.gitattributes'));
   const r = await run('git', ['-c', 'core.quotepath=off', 'ls-files', '--eol', '-z'], { cwd: root, timeout: 30_000 });
   if (r.error || r.code !== 0) return mk('git.eol', '工作区换行', { status: 'skip', required: false, found: '不是 git 检出（或没有 git），跳过' });
@@ -319,6 +329,13 @@ export function checkDisk(root, spec) {
 }
 
 export function checkWritable(root) {
+  if (isInstalledPackage(root)) {
+    return mk('repo.writable', '仓库目录可写', {
+      status: 'skip',
+      required: false,
+      found: '装包状态下不检查：运行时不写入包安装目录',
+    });
+  }
   let ok = true;
   try { fs.accessSync(root, fs.constants.W_OK); } catch { ok = false; }
   return mk('repo.writable', '仓库目录可写', { status: ok ? 'pass' : 'fail', found: root, fix: ok ? null : '换到有写权限的位置检出仓库' });
@@ -404,18 +421,24 @@ export function checkOffscreenDeps(root) {
   const found = [], missing = [];
   for (const name of names) {
     const wantVer = deps[name];
-    let got;
-    try { got = readJson(path.join(root, 'node_modules', name, 'package.json')).version; } catch { got = null; }
+    let got = null;
+    const pj = resolvePackageJson(root, name);
+    if (pj) {
+      try { got = readJson(pj).version; } catch { got = null; }
+    }
     if (got === wantVer) found.push(`${name}@${got}`);
     else missing.push(`${name} ${got || '未装'}（期望 ${wantVer}）`);
   }
   const ok = missing.length === 0 && found.length === names.length;
+  const installed = isInstalledPackage(root);
   return mk('offscreen.deps', '离屏出片依赖（WebGPU / Dawn / Skia）', {
     status: ok ? 'pass' : 'info',
     required: false,
     found: ok ? found.join('、') : `未完整安装：${missing.join('；')}`,
     expected: names.map(n => `${n}（${deps[n]}）`).join('、'),
-    fix: ok ? null : '需要离屏出片（D12）时运行：npm install --include=optional --ignore-scripts',
+    fix: ok ? null : (installed
+      ? '需要离屏出片时重新安装 beiming-engine-server（保留 optionalDependencies，勿加 --omit=optional）'
+      : '需要离屏出片（D12）时运行：npm install --include=optional --ignore-scripts'),
   });
 }
 
@@ -455,9 +478,13 @@ export async function checkOffscreenGpu(root, { env = process.env, quick = false
   })];
 }
 
-export function checkSamples(env = process.env) {
+export function checkSamples(env = process.env, { installed = false } = {}) {
   const s = env.BEIMING_SAMPLES;
-  if (!s) return mk('audio.samples', '配乐采样库（可选）', { status: 'info', required: false, found: '未设 BEIMING_SAMPLES：配乐用 audio/score_cache.npz 缓存', detail: '只有 sh audio/build.sh --score 重渲配乐才需要' });
+  if (!s) {
+    return mk('audio.samples', '配乐采样库（可选）', installed
+      ? { status: 'info', required: false, found: '未设 BEIMING_SAMPLES（仅在仓库检出中重渲配乐时需要）', detail: '需要配乐采样库时请在仓库检出中配置并设置环境变量 BEIMING_SAMPLES' }
+      : { status: 'info', required: false, found: '未设 BEIMING_SAMPLES：配乐用 audio/score_cache.npz 缓存', detail: '只有 sh audio/build.sh --score 重渲配乐才需要' });
+  }
   const ok = fs.existsSync(s) && fs.statSync(s).isDirectory();
   return mk('audio.samples', '配乐采样库（可选）', { status: ok ? 'pass' : 'warn', required: false, found: s, fix: ok ? null : '改正 BEIMING_SAMPLES 指向采样库目录，或取消它' });
 }
@@ -474,19 +501,30 @@ export function raeaValidatedVersion(root, spec) {
 
 export async function checkRaea(root, spec, { env = process.env, required = true, sourceTree, lock } = {}) {
   const want = raeaValidatedVersion(root, spec);
+  const installed = isInstalledPackage(root);
   const buildCmd = spec.raea?.buildCommand || 'node engine/native/runtime.mjs build';
+  const installedFix = '需在仓库检出中运行 beiming b build-runtime 构建原生运行时，再设置环境变量 RAEA_BIN 指向生成的可执行文件';
   const bin = env.RAEA_BIN;
-  const base = { required, expected: `仓内构建的原生运行时 ${want}（按 engine/native/runtime.lock.json 核对源码树与 sha256）` };
+  const base = { required, expected: installed ? `外部构建的 B 路线原生运行时 ${want}（经环境变量 RAEA_BIN 指定）` : `仓内构建的原生运行时 ${want}（按 engine/native/runtime.lock.json 核对源码树与 sha256）` };
   if (!bin) {
     return mk('raea.runtime', 'B 路线原生运行时', {
       ...base,
       status: required ? 'fail' : 'info',
       found: '没有设 RAEA_BIN',
-      fix: `${buildCmd}（构建完成后按提示设置 RAEA_BIN）`,
+      fix: installed ? installedFix : `${buildCmd}（构建完成后按提示设置 RAEA_BIN）`,
+    });
+  }
+  const rtModFile = path.join(root, 'engine/native/runtime.mjs');
+  if (installed && !fs.existsSync(rtModFile)) {
+    const exists = fs.existsSync(bin);
+    return mk('raea.runtime', 'B 路线原生运行时', {
+      ...base,
+      status: exists ? 'info' : 'fail',
+      found: exists ? `${bin}（可执行文件存在；装包状态下不含 runtime.lock.json，无法核对源码树与 sha256）` : `RAEA_BIN=${bin} 不存在`,
+      fix: exists ? null : `改正 RAEA_BIN 指向已构建的可执行文件，或${installedFix}`,
     });
   }
   try {
-    const rtModFile = path.join(root, 'engine/native/runtime.mjs');
     const { resolveRuntime } = await import(pathToFileURL(rtModFile).href);
     const rt = await resolveRuntime({ env, cwd: root, root, lock, sourceTree });
     if (rt.version !== want) {
@@ -859,4 +897,4 @@ function loopbackCheck(id, title, p, envName, startFix) {
   return mk(id, title, { status: 'pass', required: false, found: `${p.endpoint} 在线（HTTP ${p.statusCode}）`, data });
 }
 
-export { venvPython, os };
+export { isInstalledPackage, resolvePackageJson, venvPython, os };

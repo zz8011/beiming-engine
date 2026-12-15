@@ -78,7 +78,11 @@ test('--yes 但本机没有这家工具：退出码 3，给出手动写法；工
   assert.equal(calls().length, 1);
 });
 
-test('用法：不认识的工具、--yes 与 --print 同时给，退出码 2', () => {
+test('用法：--help 显示 beiming mcp setup 用法而非内部脚本路径；不认识的工具、--yes 与 --print 同时给，退出码 2', () => {
+  const help = run(ENTRY, ['mcp', 'setup', '--help']);
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /beiming mcp setup <claude\|codex\|cursor\|gemini>/);
+  assert.doesNotMatch(help.stdout, /node tools\/mcp-setup\.mjs/);
   assert.equal(run(SETUP, ['vscode']).status, 2);
   assert.equal(run(SETUP, ['claude', '--yes', '--print']).status, 2);
   assert.equal(run(SETUP, []).status, 2);
