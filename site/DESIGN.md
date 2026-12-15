@@ -1,5 +1,14 @@
 # 北冥作品站 · 设计说明（DESIGN）
 
+> Entity: org:wonderx
+> Last Updated: 2026-12-16
+> Design Read & Three Dials (from design-taste):
+> - **Design Read**: 一页从黄昏纸上走到入夜的实时渲染叙事网站, 先以暖色天空与实时游动的青绿仙山鲲建立"代码即影片"的第一印象, 再以纸上拆层与暗底接触印样凸显 131 部成片画质。
+> - `DESIGN_VARIANCE`: `7` (编辑式非对称首屏、左 5 右 7 固定拆层叙事与紧密平铺的 16:9 接触印样画廊, 拒绝千篇一律的均等卡片网格)
+> - `MOTION_INTENSITY`: `8` (<= 1.8s 首屏开场与笔顺写字、ScrollTrigger 5 屏拆层 scrub、180ms 悬停短循环与 Flip 原地放映台, 并配完整 `prefers-reduced-motion: reduce` 静态降级)
+> - `VISUAL_DENSITY`: `4` (篇章之间使用 `--space-9`/`--space-10` 宽松呼吸节奏, 作品区接触印样收紧为 2–4px 胶片拼缝)
+> - **Color Mode Policy**: 按滚动篇章自动切换多主题 (`[data-theme="dusk"]` -> `paper` -> `night`, 令牌见 `site/css/tokens.css`), 不设人工明暗切换开关; 严禁纯 `#000` / `#fff`, 所有中性色带紫调。
+
 方向：**A「黄昏纸上」**（用户 2026-11-09 选定）。本文件是定稿，实现时按本文执行；要偏离必须在汇报里写明理由。
 
 ## 1. 概念：一页从黄昏走到入夜
@@ -133,3 +142,12 @@
 - 首屏可交互时间：桌面 ≤ 2.5 秒（海报先到）；除视频外首次加载总量 ≤ 2.5 MB（three.js 最小化版约 0.7 MB，必须异步加载，不阻塞首屏文字与海报）。
 - 实时画面：MacBook（M 系列）1440×900 下中位帧率 ≥ 50；桌面像素比上限 1.5（1 倍屏也往上超采样，补到画布实际像素约 2160×1350 为止，墨线才不成阶梯）；帧时间持续高于 22 ms 时自动降低像素比，稳定后再试着升回来；降到最低档仍连续约 3 秒低于 15 fps 就交回海报；离开视口或标签页隐藏时停止渲染。阶梯与阈值见 CONTRACT 第 2 节。
 - 手机：390×844 无横向滚动；鲲用更低的细分（lod 0.3），像素比上限 1.5（不超过设备像素比）；实在跑不动就停在海报。
+
+## 9. Verification Gate (Required Before Merge)
+
+所有涉及 `site/` 的前端改动合并前必须全部通过以下 4 项门禁：
+
+1. **Static Design Preflight**: 运行 `node ~/.agents/skills/design-taste/scripts/preflight.mjs` (若目标环境存在该脚本) 检查 `site/`, 要求 `HARD` 违规为 `0`; 同时通过本地站点构建与巡检 (`npm run site:qa` / `node tools/site-qa.mjs`) 及 `npm run check:pre-push`。
+2. **Visual Evidence**: 采集 `desktop:1280x800,mobile:390x844` 双视口实机截图, 核验 `#hero`、`#engine`、`#works`、`#method` 四篇章主题切换、毛笔标题与接触印样无错位遮挡。
+3. **Browser Runtime Cleanliness**: 浏览器端实测 `console.error = 0`、`pageerror = 0`、静态资源与海报/字体请求 `404 = 0`。
+4. **Mobile Overflow & Accessibility Check**: `390x844` 移动端视口横向溢出为 `0` (`scrollWidth <= innerWidth`), 键盘焦点 `--lamp` 2px 外描边可见且 `prefers-reduced-motion: reduce` 静态降级正常。

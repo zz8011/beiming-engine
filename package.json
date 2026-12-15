@@ -72,6 +72,7 @@
     "core/api/stream-sink.mjs",
     "core/api/transport.mjs",
     "core/api/verbs.mjs",
+    "core/api/workbench/DESIGN.md",
     "core/api/workbench/app.mjs",
     "core/api/workbench/dom.mjs",
     "core/api/workbench/image-loader.mjs",
