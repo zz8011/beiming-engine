@@ -375,11 +375,11 @@ test('Windows 分支：taskkill 退出码 1/255 竞态下核实根与后代全�
       : new Map([[4242, { ppid: 1, start: 1000 }], [4243, { ppid: 4242, start: 1200 }]])),
   });
   assert.deepEqual(reusedChild, { count: 1, exited: false }, '原后代退出后同号被新后代复用时不得掩盖新实例存活');
-  let vanishCalls = 0, vanishSnaps = 0;
+  let vanishSnaps = 0;
   const vanished = await killTreeWin32(4242, {
     forceWaitMs: 30,
-    taskkill: () => { vanishCalls++; return { status: 1 }; },
-    isAlive: () => vanishCalls === 0 && vanishSnaps < 2,
+    taskkill: () => ({ status: 1 }),
+    isAlive: () => vanishSnaps < 2,
     snapshot: () => (++vanishSnaps < 2 ? new Map([[4242, { ppid: 1, start: 1000 }]]) : new Map()),
   });
   assert.deepEqual(vanished, { count: 1, exited: true }, '补杀前快照确认根与后代均已退出时不得误报 false');

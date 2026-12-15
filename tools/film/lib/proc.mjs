@@ -135,6 +135,7 @@ export async function killTreeWin32(pid, {
     for (const [dPid, dStart] of descendants) if (!instanceGone(after.get(dPid), dStart)) return false;
     return true;
   };
+  let lastResult = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     const rem = remaining();
     if (rem <= 0) return { count: 1, exited: false };
@@ -143,12 +144,13 @@ export async function killTreeWin32(pid, {
       // 根进程在快照期间已退出且消失时，直接用该快照核实整棵树退出，不误报 false。
       const retrySnap = takeSnapshot();
       if (!sameInstance(rootStart, retrySnap?.get(pid)?.start)) {
-        return { count: 1, exited: (!isAlive(pid) || Boolean(retrySnap && !retrySnap.has(pid))) && treeExited(r, retrySnap) };
+        return { count: 1, exited: (!isAlive(pid) || Boolean(retrySnap && !retrySnap.has(pid))) && treeExited(lastResult, retrySnap) };
       }
     }
     const timeout = remaining();
     if (timeout <= 0) return { count: 1, exited: false };
     const r = taskkill(Math.max(1, Math.floor(timeout)));
+    lastResult = r;
     const waitUntil = Math.min(deadline, now() + forceWaitMs);
     while (isAlive(pid) && now() < waitUntil) await sleep(Math.min(50, waitUntil - now()));
     if (!isAlive(pid)) return { count: 1, exited: treeExited(r) };
