@@ -1,1 +1,0 @@
-- Poly Haven 外置 CC0-1.0 资产接入：`engine/assets/polyhaven.lock.json` 锁定 24 张标准 HDRI、15 套 PBR 材质、6 个模型与 3 组 LookDev 光棚预设的上游地址、字节数与 MD5；`npm run assets:polyhaven -- list|search|fetch|verify|sync-lock` 按 A/C（≤2k）与 D（≤8k）路线档位按需拉到仓外缓存，校验 MD5 并写 SHA-256 溯源凭证，二进制不进 git。

@@ -9,9 +9,11 @@
 
 ## [Unreleased]
 
-## [1.0.1] - 2026-12-14
+## [2.0.0] - 2026-12-15
 
-这一版起，北冥可以用 npm 安装：`npm install -g beiming-engine-server`，装好后命令叫 `beiming`。装包后能用的是把北冥接到 AI 助手上的这几条：`beiming doctor`、`beiming capabilities`、`beiming mcp connect`、`beiming mcp setup`，以及 `beiming plugin add`、`beiming plugin list`、`beiming plugin remove`。自己用命令行新建作品、出片、做声音和贴图，仍要在克隆下来的仓库里用；装包状态下敲这些命令会直接提示去仓库里用，不会把作品写进包的安装目录。
+这一版起，北冥可以用 npm 安装：`npm install -g beiming-engine-server`，装好后命令叫 `beiming`。装包后能用的是把北冥接到 AI 助手上的这几条：`beiming doctor`、`beiming capabilities`、`beiming mcp connect`、`beiming mcp setup`、`beiming content find|get`，以及 `beiming plugin add`、`beiming plugin list`、`beiming plugin remove`。自己用命令行新建作品、出片、做声音和贴图，仍要在克隆下来的仓库里用；装包状态下敲这些命令会直接提示去仓库里用，不会把作品写进包的安装目录。
+
+北冥自研的风格、卡、手册和路线模版在单独的内容包 `beiming-engine` 里，装引擎时会作为依赖一起装上（2.0.0 起的版本）；引擎包和内容包都从 2.0.0 起步。照旧文档写 `npm install -g beiming-engine` 的，装到的只是内容包，没有 `beiming` 命令。
 
 相对 1.0.0 有几处不兼容改动，都在句首标了「不兼容」并写了要改什么，升级前请先看。
 
@@ -33,6 +35,11 @@
 - Blender 卡库新增 M3 T14 五张硬表面卡，提供着色倒角、AO 缝隙勾线、电镀流光、倒角与开槽原语和超椭圆放样，并附 Cycles 实渲对照。
 - 用 Blender 出帧的能力：后台常驻渲染、骨骼角色、渲染前检查穿模和悬空零件；在 macOS、Linux、Windows 上锁定 Blender 5.2.3，`beiming doctor` 会核对版本。
 - 案例库查询与还原（`npm run cases:list`、`cases:check`、`cases:restore`）、本地作品站构建（`npm run site:build`），以及上手指南 `docs/SETUP.md`、常见问题 `docs/FAQ.md`、决定记录 `docs/DECISIONS.md` 和英文首页 `README.en.md`。
+- 找和取北冥自研内容：命令行用 `beiming content find <关键词>` 搜风格、卡、手册和路线模版，`beiming content get <编号> --to <空目录>` 取到本地；通过 `beiming mcp connect` 接进来的 AI 助手，用 `index` 工具的 `content` 分类也能搜到、看到详情，`capabilities` 会写明内容包是否装上、版本和各类数量。内容包缺失或读不出来时，这两个工具照常工作，并写明原因。
+- 工作台可以在画面上点标记、框选，在时间条上切分、选区、循环播放、拖动镜头边沿改长短；下方的修改单汇总所有标记和剪辑意见，可以复制、导出和导入。
+- 提交影片文档时可以带上“我改的是哪一版”，别人已经先改过时会明确报冲突，不会覆盖别人的改动。
+- 外部免费资产：`npm run assets:polyhaven` 可以按需下载、校验 Poly Haven 上一批 CC0 授权的环境光、材质和模型，清单里锁定了每个文件的大小和校验值。
+- 免浏览器出片新增抗闪烁和风吹形变的着色模块，以及检查画面亮度和色彩是否异常的自动检查。
 
 ### Changed
 
@@ -46,6 +53,8 @@
 - 成片的色彩标记改为通用的高清视频标准，解决在常见播放器里偏色的问题；默认交付档位 `web-1080p24` 的响度校正为适合网页播放的标准。重新出片即可生效。
 - 多处提速，画面不变：声音混音和画面渲染并行，只改画面时复用音频缓存；免浏览器出片的墨线和笔触更快；光追在大量重复零件的场景下占用的显存和内存明显下降。
 - `beiming mcp connect --data-dir` 和 `beiming capabilities --data-dir` 填相对路径时，按敲命令时所在的目录算。
+- 工作台重做了版面：上面并排两块画面（已经出的帧和带改动的试渲），下面是一条整片时间条和一行带时间的记录；手机宽度下单列可用，后台停掉、断线重连、画面版本落后时都有明确提示。
+- 发版前多了一项检查：把源码打成真实安装包后跑同样的命令，核对结果和直接在仓库里跑一致。macOS 的自动检查可以改到自托管机器上跑（默认不开）。
 
 ### Removed
 
@@ -78,6 +87,6 @@
 - 声音 `audio/`：程序化音效、采样配乐、混音与自检。
 - 支持任意分辨率的原生渲染，RTX 工作站走 Vulkan 后端。Release 附 1920×1040 成片 `beiming.mp4` 和原生 3840×2080 成片 `beiming_4k.mp4`。
 
-[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v1.0.1...HEAD
-[1.0.1]: https://github.com/zz8011/beiming-engine/compare/v1.0...v1.0.1
+[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/zz8011/beiming-engine/compare/v1.0...v2.0.0
 [1.0.0]: https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/v1.0

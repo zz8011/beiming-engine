@@ -1,1 +1,0 @@
-- 新增 WebGPU TSL 像素足迹带限、解析雅可比风场形变与 Beer-Lambert 透射率截断模块（`engine/offscreen/tsl/footprint.js`）以及线性 Rec.709 帧健康与中性灰一致门禁模块（`engine/look/frame-health-gate.js`），并同步更新 `beiming-tsl` 模块索引与第三方归属记录，对现有作品画面与混音无影响。

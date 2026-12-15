@@ -1,1 +1,0 @@
-- 引擎的 npm 包名改为 `beiming-engine-server`（命令仍叫 `beiming`）：`beiming-engine` 这个名字给主仓的内容包。还没发过 npm，已有安装不受影响；照旧文档写 `npm install -g beiming-engine` 的，装到的是内容包。
