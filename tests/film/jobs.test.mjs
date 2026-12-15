@@ -359,6 +359,14 @@ test('Windows 分支：taskkill 退出码 1/255 竞态下核实根与后代全�
       : new Map([[4242, { ppid: 1, start: 1000 }], [4244, { ppid: 4242, start: 1200 }]])),
   });
   assert.deepEqual(newborn, { count: 1, exited: false }, '初始快照后新派生的存活后代也必须检出');
+  let staleCalls = 0, staleSnaps = 0;
+  const staleLink = await killTreeWin32(4242, {
+    taskkill: () => { staleCalls++; return { status: 1 }; }, isAlive: () => staleCalls === 0,
+    snapshot: () => (++staleSnaps === 1
+      ? new Map([[4242, { ppid: 1, start: 10000 }], [4243, { ppid: 4242, start: 1100 }]])
+      : new Map([[4243, { ppid: 4242, start: 1100 }]])),
+  });
+  assert.deepEqual(staleLink, { count: 1, exited: true }, '启动早于根实例的陈旧 PPID 进程不是本实例后代，不得误判未退出');
 });
 
 test('Windows 分支：实钟小数毫秒与剩余预算归一化为正整数超时，耗尽后不再起子进程', async () => {
