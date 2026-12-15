@@ -67,18 +67,24 @@ function myGroup() {
   return ownGroup;
 }
 
+// Windows 上 taskkill /T 枚举子进程期间目标进程自行退出时会返回 1/255（而非 128），退出码不能当存活判据；
+// 唯一权威判据是目标进程确已不在。首轮 taskkill 未成功且进程仍存活时补一轮，仍不退出才返回 false。
+export async function killTreeWin32(pid, { forceWaitMs = 2000, taskkill = () => spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 15000 }), isAlive = alive } = {}) {
+  if (!pid || !isAlive(pid)) return { count: 0, exited: true };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const r = taskkill();
+    const until = performance.now() + forceWaitMs;
+    while (isAlive(pid) && performance.now() < until) await new Promise(r => setTimeout(r, 50));
+    if (!isAlive(pid)) return { count: 1, exited: true };
+    if (!r?.error && (r?.status === 0 || r?.status === 128)) break;
+  }
+  return { count: 1, exited: false };
+}
+
 // 结束 pid 为根的整棵进程树（含被 Playwright 放进独立进程组的浏览器）；返回 { count, exited }（exited 为 true 表示整棵树确已退出）
 export async function killTree(pid, { graceMs = 2500, forceWaitMs = 2000 } = {}) {
   if (!pid) return { count: 0, exited: true };
-  if (WIN) {
-    if (!alive(pid)) return { count: 0, exited: true };
-    const r = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', timeout: 15000 });
-    // taskkill 退出码 0（已结束）或 128（进程已不存在）才算成功，再复核目标进程确已不在
-    const ok = !r.error && (r.status === 0 || r.status === 128);
-    const until = performance.now() + forceWaitMs;
-    while (alive(pid) && performance.now() < until) await new Promise(r => setTimeout(r, 50));
-    return { count: 1, exited: ok && !alive(pid) };
-  }
+  if (WIN) return killTreeWin32(pid, { forceWaitMs });
   const mine = myGroup();
   const { procs, groups } = treeOf(pid, mine);
   const send = sig => {

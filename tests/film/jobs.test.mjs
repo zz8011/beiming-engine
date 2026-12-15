@@ -10,7 +10,7 @@ import { alive } from '../../engine/render/lib/lock.mjs';
 import { FilmError } from '../../tools/film/lib/exit.mjs';
 import { cancelJob, jobsRoot, listJobs, processStart, readEvents, readJob, resumeJob, startJob, waitJob, writeInside } from '../../tools/film/lib/jobs.mjs';
 import { runWorker } from '../../tools/film/lib/worker.mjs';
-import { killTree } from '../../tools/film/lib/proc.mjs';
+import { killTree, killTreeWin32 } from '../../tools/film/lib/proc.mjs';
 import { runCli } from './helpers.mjs';
 
 export const BEIMING_TEST_SERIAL = '起后台工作进程并等它的状态变化';
@@ -305,6 +305,74 @@ test('任务结束时它起的子进程一并结束，之后才放锁', async t 
   const { pid } = readEvents(w.film, j.jobId).events[0].data;
   w.track({ pid });
   assert.equal(alive(pid), false);
+});
+
+test('目标进程已先自行退出后再调用 killTree 直接确认退出', async () => {
+  const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+  await new Promise(resolve => child.once('exit', resolve));
+  assert.equal(alive(child.pid), false);
+  assert.deepEqual(await killTree(child.pid), { count: 0, exited: true });
+});
+
+test('存活进程树调用 killTree 后父进程与孙进程都退出', async t => {
+  const script = 'const { spawn } = require("child_process"); const c = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }); console.log(c.pid); setInterval(() => {}, 1000);';
+  const parent = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'ignore'], detached: process.platform !== 'win32', windowsHide: true });
+  let grandchildPid = null;
+  t.after(async () => {
+    if (alive(parent.pid)) await killTree(parent.pid);
+    if (grandchildPid && alive(grandchildPid)) await killTree(grandchildPid);
+  });
+  grandchildPid = await new Promise((resolve, reject) => {
+    parent.stdout.once('data', d => resolve(Number(String(d).trim())));
+    parent.once('error', reject);
+  });
+  assert.equal(alive(parent.pid), true);
+  assert.equal(alive(grandchildPid), true);
+  assert.equal((await killTree(parent.pid)).exited, true);
+  assert.equal(alive(parent.pid), false);
+  assert.equal(alive(grandchildPid), false);
+});
+
+test('Windows 分支：taskkill 期间目标自行退出（退出码 1/255）不误报 exited: false', async () => {
+  for (const status of [1, 255]) {
+    let calls = 0;
+    const res = await killTreeWin32(4242, {
+      forceWaitMs: 100,
+      taskkill: () => { calls++; return { status, error: null }; },
+      isAlive: () => calls === 0,
+    });
+    assert.deepEqual(res, { count: 1, exited: true });
+    assert.equal(calls, 1);
+  }
+});
+
+test('Windows 分支：首轮失败且进程仍存活时补杀；杀不死时严格返回 exited: false', async () => {
+  let calls = 0;
+  const killed = await killTreeWin32(4242, {
+    forceWaitMs: 80,
+    taskkill: () => ({ status: ++calls === 1 ? 1 : 0 }),
+    isAlive: () => calls < 2,
+  });
+  assert.deepEqual(killed, { count: 1, exited: true });
+  assert.equal(calls, 2);
+
+  let stuckCalls = 0;
+  const stuck = await killTreeWin32(4242, {
+    forceWaitMs: 60,
+    taskkill: () => { stuckCalls++; return { status: 1 }; },
+    isAlive: () => true,
+  });
+  assert.deepEqual(stuck, { count: 1, exited: false });
+  assert.equal(stuckCalls, 2);
+
+  let notFoundCalls = 0;
+  const alreadyGone = await killTreeWin32(4242, {
+    forceWaitMs: 60,
+    taskkill: () => { notFoundCalls++; return { status: 128 }; },
+    isAlive: () => false,
+  });
+  assert.deepEqual(alreadyGone, { count: 0, exited: true });
+  assert.equal(notFoundCalls, 0);
 });
 
 test('上一次尝试留下的半行事件不挡住后面的事件', async t => {
