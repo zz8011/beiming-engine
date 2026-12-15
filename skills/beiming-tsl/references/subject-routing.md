@@ -6,21 +6,21 @@
 
 | 诉求（用户口径） | 主题 | 模块 · 导出 | 仓内示例 / 测试 |
 |---|---|---|---|
-| 接整条 A 风格后期管线、改组合顺序 | `look-pipeline` | [look.js](../../../engine/offscreen/tsl/look.js)：`createLook`、`LOOKDEV_CACHE_KEYS` | `films/chendu/offscreen.mjs`、`films/du/offscreen.mjs`、`tests/offscreen/look.test.mjs` |
-| 屏幕空间手绘墨线、勾边 | `ink-outline` | [ink.js](../../../engine/offscreen/tsl/ink.js)：`createInk`、`boilSeed`、`inkTilePad` | `tests/offscreen/ink.test.mjs`、`ink-fast.test.mjs`、`mrt.test.mjs` |
-| 哪些物体描边 / 挡线 / 逐实例 | `id-pass` | [idpass.js](../../../engine/offscreen/tsl/idpass.js)：`createIdPass` | `tests/offscreen/idpass.test.mjs`、`mrt.test.mjs` |
-| Kuwahara 颜料笔触、远景大笔触 | `kuwahara-brush` | [kuwahara.js](../../../engine/offscreen/tsl/kuwahara.js)：`kuwahara`、`kuwaharaTaps` | `tests/offscreen/kuwahara.test.mjs`、`kuwahara-fast.test.mjs` |
-| 三档卡通分阶、边缘光、阴影 | `toon-bands` | [toon.js](../../../engine/offscreen/tsl/toon.js)：`toonKind`、`makeToonShared`、`setToonShared`、`useR170Shadow`、`toonNoise` | `films/chendu/world.js`、`tests/offscreen/toon.test.mjs` |
-| 锈斑、藻斑、壁画风化、表面噪波 | `surface-texture` | [surface.js](../../../engine/offscreen/tsl/surface.js)：`patchLayer`、`muralLayer`；[noise.js](../../../engine/offscreen/tsl/noise.js)：`noise` | `tests/offscreen/toon.test.mjs` |
-| 纸纹、宣纸画布、颗粒 | `paper-grain` | [paper.js](../../../engine/offscreen/tsl/paper.js)：`createPaper`、`canvasPaper`、`paperAnchor` | `tests/offscreen/paper.test.mjs`、`paper-debug.test.mjs` |
-| 空气透视雾、远景大气 | `fog-atmosphere` | [fog.js](../../../engine/offscreen/tsl/fog.js)：`createFog`、`fogUniforms`、`setFog`、`fogNodes` | `tests/offscreen/fog.test.mjs` |
-| 辉光、灯点光晕 | `bloom-glow` | [bloom.js](../../../engine/offscreen/tsl/bloom.js)：`createBloom` | `tests/offscreen/look.test.mjs` |
-| 曝光、白平衡、lift/gamma/gain | `color-grade` | [grade.js](../../../engine/offscreen/tsl/grade.js)：`createGrade` | `tests/offscreen/look.test.mjs` |
-| 底板 PNG、多层视差、裁片、辉光面片 | `plates-composite` | [plates.js](../../../engine/offscreen/tsl/plates.js)：`createPlates`（`plate`、`cropPlate`、`cutoutPlane`、`glowSprite`、`canvasLayer`…） | `films/chendu/offscreen.mjs`、`tests/offscreen/plates.test.mjs` |
-| 诊断视图（id/depth/edge/line…） | `debug-views` | [debug.js](../../../engine/offscreen/tsl/debug.js)：`createDebugView`、`DEBUG_VIEWS` | `tests/offscreen/paper-debug.test.mjs` |
-| 外部渲染器分层图 → 北冥画风 | `layer-look` | [layers.js](../../../engine/offscreen/tsl/layers.js)：`createLayerLook`、`loadLayers`、`decodePng` | `tests/offscreen/layers.test.mjs` |
+| 接整条 A 风格后期管线、改组合顺序 | `look-pipeline` | [look.js](https://github.com/zz8011/beiming-engine/blob/main/engine/offscreen/tsl/look.js)：`createLook`、`LOOKDEV_CACHE_KEYS` | `films/chendu/offscreen.mjs`、`films/du/offscreen.mjs`、`tests/offscreen/look.test.mjs` |
+| 屏幕空间手绘墨线、勾边 | `ink-outline` | [ink.js](https://github.com/zz8011/beiming-engine/blob/main/engine/offscreen/tsl/ink.js)：`createInk`、`boilSeed`、`inkTilePad` | `tests/offscreen/ink.test.mjs`、`ink-fast.test.mjs`、`mrt.test.mjs` |
+| 哪些物体描边 / 挡线 / 逐实例 | `id-pass` | [idpass.js](https://github.com/zz8011/beiming-engine/blob/main/engine/offscreen/tsl/idpass.js)：`createIdPass` | `tests/offscreen/idpass.test.mjs`、`mrt.test.mjs` |
+| Kuwahara 颜料笔触、远景大笔触 | `kuwahara-brush` | [kuwahara.js](https://github.com/zz8011/beiming-engine/blob/main/engine/offscreen/tsl/kuwahara.js)：`kuwahara`、`kuwaharaTaps` | `tests/offscreen/kuwahara.test.mjs`、`kuwahara-fast.test.mjs` |
+| 三档卡通分阶、边缘光、阴影 | `toon-bands` | [toon.js](https://github.com/zz8011/beiming-engine/blob/main/engine/offscreen/tsl/toon.js)：`toonKind`、`makeToonShared`、`setToonShared`、`useR170Shadow`、`toonNoise` | `films/chendu/world.js`、`tests/offscreen/toon.test.mjs` |
+| 锈斑、藻斑、壁画风化、表面噪波 | `surface-texture` | [surface.js](https://github.com/zz8011/beiming-engine/blob/main/engine/offscreen/tsl/surface.js)：`patchLayer`、`muralLayer`；[noise.js](https://github.com/zz8011/beiming-engine/blob/main/engine/offscreen/tsl/noise.js)：`noise` | `tests/offscreen/toon.test.mjs` |
+| 纸纹、宣纸画布、颗粒 | `paper-grain` | [paper.js](https://github.com/zz8011/beiming-engine/blob/main/engine/offscreen/tsl/paper.js)：`createPaper`、`canvasPaper`、`paperAnchor` | `tests/offscreen/paper.test.mjs`、`paper-debug.test.mjs` |
+| 空气透视雾、远景大气 | `fog-atmosphere` | [fog.js](https://github.com/zz8011/beiming-engine/blob/main/engine/offscreen/tsl/fog.js)：`createFog`、`fogUniforms`、`setFog`、`fogNodes` | `tests/offscreen/fog.test.mjs` |
+| 辉光、灯点光晕 | `bloom-glow` | [bloom.js](https://github.com/zz8011/beiming-engine/blob/main/engine/offscreen/tsl/bloom.js)：`createBloom` | `tests/offscreen/look.test.mjs` |
+| 曝光、白平衡、lift/gamma/gain | `color-grade` | [grade.js](https://github.com/zz8011/beiming-engine/blob/main/engine/offscreen/tsl/grade.js)：`createGrade` | `tests/offscreen/look.test.mjs` |
+| 底板 PNG、多层视差、裁片、辉光面片 | `plates-composite` | [plates.js](https://github.com/zz8011/beiming-engine/blob/main/engine/offscreen/tsl/plates.js)：`createPlates`（`plate`、`cropPlate`、`cutoutPlane`、`glowSprite`、`canvasLayer`…） | `films/chendu/offscreen.mjs`、`tests/offscreen/plates.test.mjs` |
+| 诊断视图（id/depth/edge/line…） | `debug-views` | [debug.js](https://github.com/zz8011/beiming-engine/blob/main/engine/offscreen/tsl/debug.js)：`createDebugView`、`DEBUG_VIEWS` | `tests/offscreen/paper-debug.test.mjs` |
+| 外部渲染器分层图 → 北冥画风 | `layer-look` | [layers.js](https://github.com/zz8011/beiming-engine/blob/main/engine/offscreen/tsl/layers.js)：`createLayerLook`、`loadLayers`、`decodePng` | `tests/offscreen/layers.test.mjs` |
 
-底座（写新 pass 时用）：[pass.js](../../../engine/offscreen/tsl/pass.js) 的 `createFullscreen` / `glCoord`、[color.js](../../../engine/offscreen/tsl/color.js) 的 `toColor` / `linVec` / `srgbVec` / `vec3Of`。
+底座（写新 pass 时用）：[pass.js](https://github.com/zz8011/beiming-engine/blob/main/engine/offscreen/tsl/pass.js) 的 `createFullscreen` / `glCoord`、[color.js](https://github.com/zz8011/beiming-engine/blob/main/engine/offscreen/tsl/color.js) 的 `toColor` / `linVec` / `srgbVec` / `vec3Of`。
 
 ## look-pipeline　整条后期管线
 

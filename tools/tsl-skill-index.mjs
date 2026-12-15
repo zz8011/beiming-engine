@@ -15,6 +15,7 @@ const SRC_DIR = path.join(ROOT, 'engine/offscreen/tsl');
 const OUT_FILE = path.join(ROOT, 'skills/beiming-tsl/references/library-index.md');
 const PREFIX = '// 北冥引擎 · 离屏出片 · ';
 const OUT_REL = 'skills/beiming-tsl/references/library-index.md';
+const REPO_BLOB_BASE = 'https://github.com/zz8011/beiming-engine/blob/main';
 
 const repoRel = p => path.relative(ROOT, p).split(path.sep).join('/');
 const resolveDep = (fromFile, spec) => {
@@ -71,7 +72,7 @@ export function renderIndex(mods) {
   for (const m of mods) {
     const syms = m.exports.map(e => `\`${e.name}\`${e.kind === 're-export' ? '（转出口）' : ''}`).join('、') || '—';
     const deps = m.deps.map(d => `\`${d}\``).join('、') || '—';
-    lines.push(`| [\`${m.file}\`](../../../${m.file}) | ${syms} | ${deps} | ${m.summary} |`);
+    lines.push(`| [\`${m.file}\`](${REPO_BLOB_BASE}/${m.file}) | ${syms} | ${deps} | ${m.summary} |`);
   }
   lines.push('');
   return lines.join('\n');

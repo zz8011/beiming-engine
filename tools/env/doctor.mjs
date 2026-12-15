@@ -48,11 +48,17 @@ export async function doctor({ routes = [], gpuMode = 'software-ok', quick = fal
   const spec = C.loadSpec(root);
   const want = r => routes.length === 0 || routes.includes(r);
   const needWebgl = routes.length === 0 || routes.includes('a') || routes.includes('b');
+  // 从 npm 装的包（入口在某个 node_modules 之内）里没有锁文件、浏览器、Python 环境、字体和案例库：这几项只对仓库检出有意义。
+  // 装包状态前置判定：npm.lock 直接跳过、不阻断 browser.launch，后续不合格的仓库检出项也标成不检查。
+  const installed = C.isInstalledPackage(root);
   const t0 = Date.now();
-  const sync = [C.checkNode(spec), C.checkNpm(root), C.checkPlaywright(root, spec), C.checkHeadlessShell(root, spec, env)];
+  const npmCheck = C.checkNpm(root);
+  const pwCheck = C.checkPlaywright(root, spec);
+  const hsCheck = C.checkHeadlessShell(root, spec, env);
+  const sync = [C.checkNode(spec), npmCheck, pwCheck, hsCheck];
   const offDeps = want('a') || want('c') ? C.checkOffscreenDeps(root) : null;
   if (offDeps) sync.push(offDeps);
-  const browserReady = sync[1].ok && sync[2].ok && sync[3].ok;
+  const browserReady = (installed || npmCheck.ok) && pwCheck.ok && hsCheck.ok;
   const tasks = [
     quick || !browserReady
       ? Promise.resolve([C.mk('browser.launch', '浏览器启动与 WebGL', { status: 'skip', required: false, found: quick ? '--quick：没有启动浏览器' : '前面的依赖或浏览器没装好，先修它们' })])
@@ -62,7 +68,11 @@ export async function doctor({ routes = [], gpuMode = 'software-ok', quick = fal
     C.checkPython(root, spec, { env, imports: !quick }).then(r => r.checks),
     Promise.resolve(C.checkFonts(root, spec)),
     C.checkGitEol(root).then(c => [c]),
-    want('c') && !quick ? C.checkCases(root, env, { required: routes.includes('c') }).then(c => [c]) : Promise.resolve([]),
+    want('c') && !quick
+      ? (installed
+        ? Promise.resolve([C.mk('cases.snapshot', 'C 路线案例库与风格库快照', { status: 'skip', required: false, found: '装包状态下不检查：按四条路线做片要用仓库检出' })])
+        : C.checkCases(root, env, { required: routes.includes('c') }).then(c => [c]))
+      : Promise.resolve([]),
     C.checkRaea(root, spec, { env, required: routes.includes('b') }).then(c => (want('b') ? [c] : [])),
     C.checkPathtrace(root, spec, { env, required: routes.includes('d') }).then(c => (want('d') ? [c] : [])),
     C.checkBlender(root, spec, { env, required: Boolean(blenderRequired) }).then(c => [c]),
@@ -70,10 +80,7 @@ export async function doctor({ routes = [], gpuMode = 'software-ok', quick = fal
     quick ? Promise.resolve([]) : C.checkLoopback(env),
   ];
   const parallel = (await Promise.all(tasks)).flat();
-  // 从 npm 装的包（入口在某个 node_modules 之内）里没有锁文件、浏览器、Python 环境、字体和案例库：这几项只对仓库检出有意义。
-  // 装包状态下不合格的标成不检查：照它们的修法（beiming setup、git checkout）在包里做不了，报出来只会让人以为装坏了。
-  const installed = root.split(path.sep).includes('node_modules');
-  const checks = [...sync, ...parallel, C.checkSh(spec, root), C.checkDisk(root, spec), C.checkWritable(root), C.checkSamples(env), C.checkEnvVars(spec, env), ...C.checkCredentialPerms(env)]
+  const checks = [...sync, ...parallel, C.checkSh(spec, root), C.checkDisk(root, spec), C.checkWritable(root), C.checkSamples(env, { installed }), C.checkEnvVars(spec, env), ...C.checkCredentialPerms(env)]
     .map(c => (installed && CHECKOUT_ONLY.has(c.id) && c.status === 'fail'
       ? C.mk(c.id, c.title, { status: 'skip', required: false, found: '装包状态下不检查：按四条路线做片要用仓库检出' }) : c));
   const failedRequired = checks.filter(c => c.status === 'fail' && c.required);

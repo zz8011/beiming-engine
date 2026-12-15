@@ -127,7 +127,7 @@ Release 说明末尾用这一句（作品站页脚已有同义文字）。仓库
 
 Skia Canvas 仅在仓库外做过 C 模版对照实验（MIT），没有加入产品依赖，也没有复制其代码。
 
-页面帧宿主可选用 `uWebSockets.js` 20.67.0 的原生 HTTP 接收器。npm 锁定上游提交 `e0f56ebb4b349017f006e14d1cd29052f2a7121d` 与归档完整性。包采用 Apache-2.0，版权署名与许可证随上游包保留。当前平台没有对应绑定时由 Node HTTP 接收帧。
+仓库内页面帧宿主可选用 `uWebSockets.js` 20.67.0 的原生 HTTP 接收器（仅列于仓库 `devDependencies`，不随 npm 发行包安装）。npm 锁定上游提交 `e0f56ebb4b349017f006e14d1cd29052f2a7121d` 与归档完整性。包采用 Apache-2.0，版权署名与许可证随上游包保留。当前平台没有对应绑定时由 Node HTTP 接收帧。
 
 Node HTTP 回退接收器可选用 `bufferutil` 4.2.0，在写入目标缓冲时解开 WebSocket 掩码。该包使用 MIT 许可证，版权署名与许可证随 npm 包保留。
 

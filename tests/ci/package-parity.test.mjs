@@ -468,6 +468,66 @@ parityTest('tarball 复现性：解包后的 package.json 与源码声明的 nam
   }
 });
 
+// ---------- 用例 12：optionalDependencies 不含零引用的 uWebSockets.js ----------
+
+parityTest('依赖瘦身：uWebSockets.js 不在 optionalDependencies，核心离屏与浏览器可选依赖保留', () => {
+  const opt = ctx.rootPkg.optionalDependencies ?? {};
+  assert.equal('uWebSockets.js' in opt, false, '发行包 optionalDependencies 不应包含零引用的 uWebSockets.js');
+  for (const keep of ['@napi-rs/canvas', 'bufferutil', 'playwright-core', 'webgpu']) {
+    assert.ok(keep in opt, `optionalDependencies 应保留 ${keep}`);
+  }
+  assert.ok('uWebSockets.js' in (PKG.devDependencies ?? {}), '仓库 devDependencies 应保留 uWebSockets.js 供仓内页面帧宿主测试');
+});
+
+// ---------- 用例 13：发行包内 README.md / skills/ 与源码 README.en.md 零相对死链 ----------
+
+function collectRelativeDocLinks(text) {
+  const out = [];
+  const lines = text.split(/\r?\n/);
+  let inFence = false;
+  const mdRe = /!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
+  const htmlRe = /(?:href|src)="([^"]+)"/g;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*```/.test(line)) { inFence = !inFence; continue; }
+    if (inFence) continue;
+    for (const m of [...line.matchAll(mdRe), ...line.matchAll(htmlRe)]) {
+      const raw = m[1].trim();
+      if (!raw || /^(?:https?:|mailto:|#)/i.test(raw)) continue;
+      out.push({ line: i + 1, raw });
+    }
+  }
+  return out;
+}
+
+parityTest('文档链接卫生：发行包内 README.md、skills/**/*.md 与 README.en.md 无指向未入包路径的相对死链', () => {
+  const { pkgDir } = ctx;
+  const packedFiles = new Set(ctx.declaredPaths.map(p => String(p).replaceAll('\\', '/')));
+  const docEntries = [
+    { rel: 'README.md', text: readFileSync(path.join(pkgDir, 'README.md'), 'utf8') },
+    ...ctx.declaredPaths
+      .map(p => String(p).replaceAll('\\', '/'))
+      .filter(p => p.startsWith('skills/') && p.endsWith('.md'))
+      .map(rel => ({ rel, text: readFileSync(path.join(pkgDir, rel), 'utf8') })),
+  ];
+  if (existsSync(path.join(ROOT, 'README.en.md'))) {
+    docEntries.push({ rel: 'README.en.md', text: readFileSync(path.join(ROOT, 'README.en.md'), 'utf8') });
+  }
+  const dead = [];
+  for (const { rel, text } of docEntries) {
+    const base = path.posix.dirname(rel);
+    for (const { line, raw } of collectRelativeDocLinks(text)) {
+      const target = raw.split('#')[0].split('?')[0];
+      if (!target) continue;
+      const joined = target.startsWith('/') ? path.posix.normalize(target.slice(1)) : path.posix.normalize(path.posix.join(base, target));
+      if (joined.startsWith('..')) { dead.push(`${rel}:${line} -> ${raw}（越出包根）`); continue; }
+      const clean = joined.replace(/\/$/, '');
+      if (!packedFiles.has(clean)) dead.push(`${rel}:${line} -> ${raw}（未入包：${clean}）`);
+    }
+  }
+  assert.deepEqual(dead, [], `发行包文档存在指向未入包路径的相对死链：\n${dead.join('\n')}`);
+});
+
 // ---------- 收口：比对分母下界 ----------
 
 test('比对分母：parity_cases 至少 8（0 样本判 FAIL）', () => {

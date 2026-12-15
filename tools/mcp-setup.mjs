@@ -69,7 +69,7 @@ const quote = a => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, "'\\''"
 export const command = defineCommand({
   name: 'mcp-setup',
   summary: '把 MCP 连接 beiming mcp connect 登记到 Claude Code、Codex、Cursor 或 Gemini 命令行',
-  usage: ['node tools/mcp-setup.mjs <claude|codex|cursor|gemini> [--yes | --print] [--dir <目录>]'],
+  usage: ['beiming mcp setup <claude|codex|cursor|gemini> [--yes | --print] [--dir <目录>]'],
   description: [
     '默认只打印将要执行的命令（claude、codex、gemini）或将要写进 .cursor/mcp.json 的内容（cursor），不改任何配置；加 --yes 才真的执行。',
     'claude、gemini 登记到本用户（--scope user），codex 本来就登记在本用户；三家都是调用它们自己的登记命令。本机没装那家工具时退出码 3，并给出手动写法。',
@@ -83,9 +83,9 @@ export const command = defineCommand({
   },
   exitCodes: { ...EXIT_MEANING, 3: '本机没装这家工具（已给出手动写法）', 4: '.cursor/mcp.json 不是合法 JSON，没有改它' },
   examples: [
-    'node tools/mcp-setup.mjs claude',
-    'node tools/mcp-setup.mjs claude --yes',
-    'node tools/mcp-setup.mjs cursor --dir ~/my-project --yes',
+    'beiming mcp setup claude',
+    'beiming mcp setup claude --yes',
+    'beiming mcp setup cursor --dir ~/my-project --yes',
   ],
   run(ctx) {
     const tool = String(ctx.args.tool).toLowerCase();
