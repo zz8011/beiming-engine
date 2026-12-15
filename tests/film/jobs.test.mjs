@@ -351,6 +351,37 @@ test('Windows 分支：taskkill 退出码 1/255 竞态下核实根与后代全�
     snapshot: () => new Map([[4242, { ppid: 1, start: 1000 }]]),
   });
   assert.deepEqual(leaf, { count: 1, exited: true });
+  let bornCalls = 0, bornSnaps = 0;
+  const newborn = await killTreeWin32(4242, {
+    taskkill: () => { bornCalls++; return { status: 1 }; }, isAlive: () => bornCalls === 0,
+    snapshot: () => (++bornSnaps === 1
+      ? new Map([[4242, { ppid: 1, start: 1000 }]])
+      : new Map([[4242, { ppid: 1, start: 1000 }], [4244, { ppid: 4242, start: 1200 }]])),
+  });
+  assert.deepEqual(newborn, { count: 1, exited: false }, '初始快照后新派生的存活后代也必须检出');
+});
+
+test('Windows 分支：实钟小数毫秒与剩余预算归一化为正整数超时，耗尽后不再起子进程', async () => {
+  let calls = 0;
+  const checkTimeout = t => { assert.ok(Number.isInteger(t) && t >= 1, `timeout 必须是正整数，实收 ${t}`); };
+  const res = await killTreeWin32(4242, {
+    forceWaitMs: 40,
+    taskkill: t => { checkTimeout(t); return { status: ++calls === 1 ? 1 : 0 }; },
+    isAlive: () => calls < 2,
+    snapshot: t => { checkTimeout(t); return new Map([[4242, { ppid: 1, start: 1000 }]]); },
+  });
+  assert.deepEqual(res, { count: 1, exited: true });
+  assert.equal(calls, 2);
+
+  let clock = 0.2, spawned = 0;
+  const exhausted = await killTreeWin32(4242, {
+    taskkillTimeoutMs: 0.4, forceWaitMs: 0.4, now: () => clock,
+    taskkill: () => { spawned++; return { status: 1 }; },
+    isAlive: () => true,
+    snapshot: () => { clock += 1; return new Map([[4242, { ppid: 1, start: 1000 }]]); },
+  });
+  assert.deepEqual(exhausted, { count: 1, exited: false });
+  assert.equal(spawned, 0);
 });
 
 test('Windows 分支：taskkill 工具报错或根死孙活时一律 fail-closed 返回 exited: false', async () => {
@@ -377,6 +408,25 @@ test('Windows 分支：taskkill 工具报错或根死孙活时一律 fail-closed
     taskkill: () => { unknownCalls++; return { status: 1 }; }, isAlive: () => unknownCalls === 0, snapshot: () => (++snaps === 1 ? tree : null),
   });
   assert.deepEqual(unknown, { count: 1, exited: false }, '无法核实后代退出时不得放行');
+
+  for (const [beforeStart, afterStart] of [[null, null], [null, 1100], [1100, null]]) {
+    let n = 0, c = 0;
+    const nullStart = await killTreeWin32(4242, {
+      taskkill: () => { c++; return { status: 1 }; }, isAlive: () => c === 0,
+      snapshot: () => (++n === 1
+        ? new Map([[4242, { ppid: 1, start: 1000 }], [4243, { ppid: 4242, start: beforeStart }]])
+        : new Map([[4242, { ppid: 1, start: 1000 }], [4243, { ppid: 4242, start: afterStart }]])),
+    });
+    assert.deepEqual(nullStart, { count: 1, exited: false }, `start ${beforeStart}→${afterStart} 仍在快照中不得误判已退`);
+  }
+  let goneSnaps = 0, goneCalls = 0;
+  const nullGone = await killTreeWin32(4242, {
+    taskkill: () => { goneCalls++; return { status: 1 }; }, isAlive: () => goneCalls === 0,
+    snapshot: () => (++goneSnaps === 1
+      ? new Map([[4242, { ppid: 1, start: 1000 }], [4243, { ppid: 4242, start: null }]])
+      : new Map([[4242, { ppid: 1, start: 1000 }]])),
+  });
+  assert.deepEqual(nullGone, { count: 1, exited: true }, 'start 缺失的后代确已不在后置快照中可判退出');
 });
 
 test('Windows 分支：两轮补杀共享单调截止预算，首轮耗尽预算后绝不启动第二轮', async () => {
@@ -394,16 +444,18 @@ test('Windows 分支：两轮补杀共享单调截止预算，首轮耗尽预算
 });
 
 test('Windows 分支：首轮后 20ms PID 被新进程复用时第二轮 taskkill 0 次调用', async () => {
-  let clock = 0, calls = 0;
-  const res = await killTreeWin32(4242, {
-    forceWaitMs: 200, now: () => clock,
-    taskkill: () => { calls++; return { status: 1 }; },
-    isAlive: () => true, // 原进程 A 退出后 PID 立即被进程 B 占用，探测恒为真
-    snapshot: () => new Map([[4242, { ppid: 1, start: clock < 20 ? 1000 : 9000 }]]),
-    sleep: async () => { clock += 20; },
-  });
-  assert.deepEqual(res, { count: 1, exited: false });
-  assert.equal(calls, 1, '进程身份已变化时严禁补杀无关进程 B');
+  for (const reusedStart of [9000, 1100]) {
+    let clock = 0, calls = 0;
+    const res = await killTreeWin32(4242, {
+      forceWaitMs: 200, now: () => clock,
+      taskkill: () => { calls++; return { status: 1 }; },
+      isAlive: () => true, // 原进程 A 退出后 PID 立即被进程 B 占用，探测恒为真
+      snapshot: () => new Map([[4242, { ppid: 1, start: clock < 20 ? 1000 : reusedStart }]]),
+      sleep: async () => { clock += 20; },
+    });
+    assert.deepEqual(res, { count: 1, exited: false });
+    assert.equal(calls, 1, `启动时刻差 ${reusedStart - 1000}ms 的复用进程 B 严禁补杀`);
+  }
 });
 
 test('Windows 分支：首轮失败且同实例仍存活时补杀；杀不死时严格返回 exited: false', async () => {

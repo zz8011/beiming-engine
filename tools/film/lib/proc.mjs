@@ -67,7 +67,14 @@ function myGroup() {
   return ownGroup;
 }
 
-const sameStart = (a, b) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 2000;
+const sameInstance = (a, b) => Number.isFinite(a) && Number.isFinite(b) && a === b;
+
+// 同一 PID 仍在后置快照时，只有双边都有启动时刻且精确不等（确认已换主）才算原实例已退；
+// 任一侧启动时刻缺失则无法证实原实例已退出，fail-closed 视为仍存活。
+const instanceGone = (row, prevStart) => {
+  if (!row) return true;
+  return Number.isFinite(prevStart) && Number.isFinite(row.start) ? row.start !== prevStart : false;
+};
 
 // Windows 进程表快照：PID → { ppid, start }（启动时刻取 Unix 毫秒）。查不到返回 null，调用方按无法证实身份/整树退出 fail-closed。
 function winProcessSnapshot(timeoutMs) {
@@ -106,7 +113,11 @@ export async function killTreeWin32(pid, {
   if (!pid || !isAlive(pid)) return { count: 0, exited: true };
   const deadline = now() + taskkillTimeoutMs + forceWaitMs;
   const remaining = () => deadline - now();
-  const takeSnapshot = () => snapshot(Math.min(3000, Math.max(1, remaining())));
+  // Node 子进程超时要求无符号整数：performance.now() 的小数毫秒必须向下取整，且剩余预算耗尽后不再起子进程。
+  const takeSnapshot = () => {
+    const rem = remaining();
+    return rem <= 0 ? null : snapshot(Math.max(1, Math.min(3000, Math.floor(rem))));
+  };
   const snap = takeSnapshot();
   const rootStart = expectedStart ?? snap?.get(pid)?.start ?? null;
   const descendants = snap ? winDescendants(snap, pid) : new Map();
@@ -114,18 +125,24 @@ export async function killTreeWin32(pid, {
     if (r?.error) return false;
     if (r?.status === 0 || r?.status === 128) return true;
     if (!snap) return false;
-    if (descendants.size === 0) return true;
     const after = takeSnapshot();
-    return Boolean(after) && ![...descendants].some(([dPid, dStart]) => sameStart(after.get(dPid)?.start, dStart));
+    if (!after) return false;
+    // 同时核对终止前登记的后代与根进程在初始快照后新派生的后代，任一同实例存活即未清干净。
+    const candidates = new Map(winDescendants(after, pid));
+    for (const [dPid, dStart] of descendants) candidates.set(dPid, dStart);
+    for (const [dPid, dStart] of candidates) if (!instanceGone(after.get(dPid), dStart)) return false;
+    return true;
   };
   for (let attempt = 0; attempt < 2; attempt++) {
-    if (remaining() <= 0) return { count: 1, exited: false };
+    const rem = remaining();
+    if (rem <= 0) return { count: 1, exited: false };
     if (attempt === 1) {
       // 首轮后根进程可能已退出且 PID 被无关进程复用：无法证实仍是同一实例时绝不补杀
-      if (!sameStart(rootStart, takeSnapshot()?.get(pid)?.start)) return { count: 1, exited: false };
-      if (remaining() <= 0) return { count: 1, exited: false };
+      if (!sameInstance(rootStart, takeSnapshot()?.get(pid)?.start)) return { count: 1, exited: false };
     }
-    const r = taskkill(remaining());
+    const timeout = remaining();
+    if (timeout <= 0) return { count: 1, exited: false };
+    const r = taskkill(Math.max(1, Math.floor(timeout)));
     const waitUntil = Math.min(deadline, now() + forceWaitMs);
     while (isAlive(pid) && now() < waitUntil) await sleep(Math.min(50, waitUntil - now()));
     if (!isAlive(pid)) return { count: 1, exited: treeExited(r) };
