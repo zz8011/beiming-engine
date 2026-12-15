@@ -1,10 +1,10 @@
 # DESIGN.md: 北冥工作台 (Beiming Workbench)
 
-> Entity: org:wonderx
+> Scope: beiming-engine (Standalone Public Repo)
 > Last Updated: 2026-12-16
 > Scope: `core/api/workbench/` (`index.html`, `styles.css`, `styles-review.css`, `app.mjs` 及各 Surface 视图模块)
 
-## 1. Design Read & Dials (from design-taste)
+## 1. Design Read & Dials
 
 - **Design Read**: 面向导演与制片本地审片、试渲调参的零框架、零彩度暗色工程台面: 左右双画框实时对齐已出帧与试渲帧, 下方以整片时间条与修改单承接帧级反馈, 界面本身不带色相以免干扰画面色彩判断。
 - **DESIGN_VARIANCE**: `2` (低方差功能布局: 桌面端 `> 860px` 采用固定双栏画框 + 跨栏时间条/修改单/事件日志的 7 行网格, 通过 `--under-h` 锁定参数区高度防止换帧跳动; `#surface-frames[data-empty]` 时试渲画框自动撑满 `1 / -1`。)
@@ -135,7 +135,7 @@
 - 严禁使用渐变文字 (`background-clip: text`)、玻璃拟态 (`backdrop-filter`)、阴影悬浮卡片、卡片左侧粗彩条或均等三栏 KPI 大数字卡。
 - 严禁在界面中加入品牌装饰彩、霓虹发光或高饱和度色块 (`界面不带颜色`)。
 - 严禁使用 `transition: all` 或容器级 `scale(0)` 弹出动效, 严禁把纯 `#000`/`#fff` 作为表面或文本推荐令牌。
-- **全局隔离禁令**: 严禁把北冥工作台的「暗色零彩度工程风」写死为本仓 `site/` 或其它仓库/主体 B 项目的全局铁律。
+- **全局隔离禁令**: 严禁把北冥工作台的「暗色零彩度工程风」写死为本仓 `site/` 或其它独立项目的全局铁律。
 
 ---
 
@@ -143,7 +143,7 @@
 
 所有涉及 `core/api/workbench/` 的前端改动合并前必须全部通过以下 4 项门禁:
 
-1. **Static Design Preflight**: 运行 `node ~/.agents/skills/design-taste/scripts/preflight.mjs` (若目标环境存在该脚本) 检查 `core/api/workbench/`, 要求 `HARD` 违规为 `0`; 同时通过 `npm run check:pre-push` 与 `node --test core/api/workbench/*.test.mjs`。
-2. **Visual Evidence**: 使用 `visual-evidence` 采集 `desktop:1280x800,mobile:390x844` 双视口实机截图, 人工/多模态核验双画框对齐、时间条与修改单无遮挡重叠。
-3. **Browser Runtime Cleanliness**: 浏览器端实测 `console.error = 0`、`pageerror = 0`、静态资源与接口请求 `404 = 0`。
+1. **Repository & Workbench Tests**: 通过 `npm run check:pre-push`、`node tools/repo-check.mjs` 与 `node --test core/api/workbench/*.test.mjs` (均 exit 0)。
+2. **Dual-Viewport Layout Check**: 在桌面 (`1280x800`) 与移动 (`390x844`) 双视口实机渲染下核验双画框对齐、时间条与修改单无遮挡重叠。
+3. **Browser Runtime Cleanliness**: 浏览器端实测 `console.error = 0`、`pageerror = 0`、静态资源与接口请求 HTTP `404 = 0`。
 4. **Mobile Overflow & Touch Check**: `390x844` 移动端视口横向溢出为 `0` (`scrollWidth <= innerWidth`), 修改单与批注浮层不截断、不超出屏幕边界。

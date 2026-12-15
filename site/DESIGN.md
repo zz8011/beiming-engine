@@ -1,8 +1,8 @@
 # 北冥作品站 · 设计说明（DESIGN）
 
-> Entity: org:wonderx
+> Scope: beiming-engine (Standalone Public Repo)
 > Last Updated: 2026-12-16
-> Design Read & Three Dials (from design-taste):
+> Design Read & Three Dials:
 > - **Design Read**: 一页从黄昏纸上走到入夜的实时渲染叙事网站, 先以暖色天空与实时游动的青绿仙山鲲建立"代码即影片"的第一印象, 再以纸上拆层与暗底接触印样凸显 131 部成片画质。
 > - `DESIGN_VARIANCE`: `7` (编辑式非对称首屏、左 5 右 7 固定拆层叙事与紧密平铺的 16:9 接触印样画廊, 拒绝千篇一律的均等卡片网格)
 > - `MOTION_INTENSITY`: `8` (<= 1.8s 首屏开场与笔顺写字、ScrollTrigger 5 屏拆层 scrub、180ms 悬停短循环与 Flip 原地放映台, 并配完整 `prefers-reduced-motion: reduce` 静态降级)
@@ -147,7 +147,7 @@
 
 所有涉及 `site/` 的前端改动合并前必须全部通过以下 4 项门禁：
 
-1. **Static Design Preflight**: 运行 `node ~/.agents/skills/design-taste/scripts/preflight.mjs` (若目标环境存在该脚本) 检查 `site/`, 要求 `HARD` 违规为 `0`; 同时通过本地站点构建与巡检 (`npm run site:qa` / `node tools/site-qa.mjs`) 及 `npm run check:pre-push`。
-2. **Visual Evidence**: 采集 `desktop:1280x800,mobile:390x844` 双视口实机截图, 核验 `#hero`、`#engine`、`#works`、`#method` 四篇章主题切换、毛笔标题与接触印样无错位遮挡。
-3. **Browser Runtime Cleanliness**: 浏览器端实测 `console.error = 0`、`pageerror = 0`、静态资源与海报/字体请求 `404 = 0`。
+1. **Repository & Site QA Checks**: 通过本地站点巡检 `npm run site:qa`、`node tools/repo-check.mjs` 及 `npm run check:pre-push` (均 exit 0)。
+2. **Dual-Viewport Layout Check**: 在桌面 (`1280x800`) 与移动 (`390x844`) 双视口实机渲染下核验 `#hero`、`#engine`、`#works`、`#method` 四篇章主题切换、毛笔标题与接触印样无错位遮挡。
+3. **Browser Runtime Cleanliness**: 浏览器端实测 `console.error = 0`、`pageerror = 0`、静态资源与海报/字体请求 HTTP `404 = 0`。
 4. **Mobile Overflow & Accessibility Check**: `390x844` 移动端视口横向溢出为 `0` (`scrollWidth <= innerWidth`), 键盘焦点 `--lamp` 2px 外描边可见且 `prefers-reduced-motion: reduce` 静态降级正常。
