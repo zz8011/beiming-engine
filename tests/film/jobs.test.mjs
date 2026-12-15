@@ -10,7 +10,7 @@ import { alive } from '../../engine/render/lib/lock.mjs';
 import { FilmError } from '../../tools/film/lib/exit.mjs';
 import { cancelJob, jobsRoot, listJobs, processStart, readEvents, readJob, resumeJob, startJob, waitJob, writeInside } from '../../tools/film/lib/jobs.mjs';
 import { runWorker } from '../../tools/film/lib/worker.mjs';
-import { killTree } from '../../tools/film/lib/proc.mjs';
+import { killTree, killTreeWin32 } from '../../tools/film/lib/proc.mjs';
 import { runCli } from './helpers.mjs';
 
 export const BEIMING_TEST_SERIAL = '起后台工作进程并等它的状态变化';
@@ -305,6 +305,225 @@ test('任务结束时它起的子进程一并结束，之后才放锁', async t 
   const { pid } = readEvents(w.film, j.jobId).events[0].data;
   w.track({ pid });
   assert.equal(alive(pid), false);
+});
+
+test('目标进程已先自行退出后再调用 killTree 直接确认退出', async () => {
+  const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+  await new Promise(resolve => child.once('exit', resolve));
+  assert.equal(alive(child.pid), false);
+  assert.deepEqual(await killTree(child.pid), { count: 0, exited: true });
+});
+
+test('存活进程树调用 killTree 后父进程与孙进程都退出', async t => {
+  const script = 'const { spawn } = require("child_process"); const c = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }); console.log(c.pid); setInterval(() => {}, 1000);';
+  const parent = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'ignore'], detached: process.platform !== 'win32', windowsHide: true });
+  let grandchildPid = null;
+  t.after(async () => {
+    if (alive(parent.pid)) await killTree(parent.pid);
+    if (grandchildPid && alive(grandchildPid)) await killTree(grandchildPid);
+  });
+  grandchildPid = await new Promise((resolve, reject) => {
+    parent.stdout.once('data', d => resolve(Number(String(d).trim())));
+    parent.once('error', reject);
+  });
+  assert.equal(alive(parent.pid), true);
+  assert.equal(alive(grandchildPid), true);
+  assert.equal((await killTree(parent.pid)).exited, true);
+  assert.equal(alive(parent.pid), false);
+  assert.equal(alive(grandchildPid), false);
+});
+
+test('Windows 分支：taskkill 退出码 1/255 竞态下核实根与后代全退才判 exited: true', async () => {
+  const table = new Map([[4242, { ppid: 1, start: 1000 }], [4243, { ppid: 4242, start: 1100 }]]);
+  for (const status of [1, 255]) {
+    let calls = 0, snaps = 0;
+    const res = await killTreeWin32(4242, {
+      taskkill: () => { calls++; return { status, error: null }; },
+      isAlive: () => calls === 0,
+      snapshot: () => (snaps++ === 0 ? table : new Map()),
+    });
+    assert.deepEqual(res, { count: 1, exited: true });
+    assert.equal(calls, 1);
+  }
+  let leafCalls = 0;
+  const leaf = await killTreeWin32(4242, {
+    taskkill: () => { leafCalls++; return { status: 1 }; }, isAlive: () => leafCalls === 0,
+    snapshot: () => new Map([[4242, { ppid: 1, start: 1000 }]]),
+  });
+  assert.deepEqual(leaf, { count: 1, exited: true });
+  let bornCalls = 0, bornSnaps = 0;
+  const newborn = await killTreeWin32(4242, {
+    taskkill: () => { bornCalls++; return { status: 1 }; }, isAlive: () => bornCalls === 0,
+    snapshot: () => (++bornSnaps === 1
+      ? new Map([[4242, { ppid: 1, start: 1000 }]])
+      : new Map([[4242, { ppid: 1, start: 1000 }], [4244, { ppid: 4242, start: 1200 }]])),
+  });
+  assert.deepEqual(newborn, { count: 1, exited: false }, '初始快照后新派生的存活后代也必须检出');
+  let staleCalls = 0, staleSnaps = 0;
+  const staleLink = await killTreeWin32(4242, {
+    taskkill: () => { staleCalls++; return { status: 1 }; }, isAlive: () => staleCalls === 0,
+    snapshot: () => (++staleSnaps === 1
+      ? new Map([[4242, { ppid: 1, start: 10000 }], [4243, { ppid: 4242, start: 1100 }]])
+      : new Map([[4243, { ppid: 4242, start: 1100 }]])),
+  });
+  assert.deepEqual(staleLink, { count: 1, exited: true }, '启动早于根实例的陈旧 PPID 进程不是本实例后代，不得误判未退出');
+  let reuseChildCalls = 0, reuseChildSnaps = 0;
+  const reusedChild = await killTreeWin32(4242, {
+    taskkill: () => { reuseChildCalls++; return { status: 1 }; }, isAlive: () => reuseChildCalls === 0,
+    snapshot: () => (++reuseChildSnaps === 1
+      ? new Map([[4242, { ppid: 1, start: 1000 }], [4243, { ppid: 4242, start: 1100 }]])
+      : new Map([[4242, { ppid: 1, start: 1000 }], [4243, { ppid: 4242, start: 1200 }]])),
+  });
+  assert.deepEqual(reusedChild, { count: 1, exited: false }, '原后代退出后同号被新后代复用时不得掩盖新实例存活');
+  let vanishSnaps = 0;
+  const vanished = await killTreeWin32(4242, {
+    forceWaitMs: 30,
+    taskkill: () => ({ status: 1 }),
+    isAlive: () => vanishSnaps < 2,
+    snapshot: () => (++vanishSnaps < 2 ? new Map([[4242, { ppid: 1, start: 1000 }]]) : new Map()),
+  });
+  assert.deepEqual(vanished, { count: 1, exited: true }, '补杀前快照确认根与后代均已退出时不得误报 false');
+});
+
+test('Windows 分支：根与子进程均退出后仍能跨快照检出新生孤儿孙进程', async () => {
+  const root = process.pid + 1, child = root + 1;
+  const before = new Map([[root, { ppid: 1, start: 1000 }], [child, { ppid: root, start: 1100 }]]);
+  for (const [status, start, reusedAt, exited] of [
+    [1, 1200, null, false], [255, null, null, false], [1, 1099, null, true],
+    [255, 1200, 1300, false], [1, 1300, 1300, true],
+  ]) {
+    const after = new Map([[child + 1, { ppid: child, start }]]);
+    if (reusedAt !== null) after.set(child, { ppid: 1, start: reusedAt });
+    let alive = true;
+    const result = await killTreeWin32(root, {
+      taskkill: () => { alive = false; return { status }; }, isAlive: () => alive,
+      snapshot: () => alive ? before : after,
+    });
+    assert.deepEqual(result, { count: 1, exited }, `status=${status} start=${start} reusedAt=${reusedAt}`);
+  }
+});
+
+test('Windows 分支：实钟小数毫秒与剩余预算归一化为正整数超时，耗尽后不再起子进程', async () => {
+  let calls = 0;
+  const checkTimeout = t => { assert.ok(Number.isInteger(t) && t >= 1, `timeout 必须是正整数，实收 ${t}`); };
+  const res = await killTreeWin32(4242, {
+    forceWaitMs: 40,
+    taskkill: t => { checkTimeout(t); return { status: ++calls === 1 ? 1 : 0 }; },
+    isAlive: () => calls < 2,
+    snapshot: t => { checkTimeout(t); return new Map([[4242, { ppid: 1, start: 1000 }]]); },
+  });
+  assert.deepEqual(res, { count: 1, exited: true });
+  assert.equal(calls, 2);
+
+  let clock = 0.2, spawned = 0;
+  const exhausted = await killTreeWin32(4242, {
+    taskkillTimeoutMs: 0.4, forceWaitMs: 0.4, now: () => clock,
+    taskkill: () => { spawned++; return { status: 1 }; },
+    isAlive: () => true,
+    snapshot: () => { clock += 1; return new Map([[4242, { ppid: 1, start: 1000 }]]); },
+  });
+  assert.deepEqual(exhausted, { count: 1, exited: false });
+  assert.equal(spawned, 0);
+});
+
+test('Windows 分支：taskkill 工具报错或根死孙活时一律 fail-closed 返回 exited: false', async () => {
+  for (const code of ['ETIMEDOUT', 'ENOENT']) {
+    let calls = 0;
+    const res = await killTreeWin32(4242, {
+      taskkill: () => { calls++; return { status: null, error: Object.assign(new Error(code), { code }) }; },
+      isAlive: () => calls === 0,
+      snapshot: () => new Map([[4242, { ppid: 1, start: 1000 }]]),
+    });
+    assert.deepEqual(res, { count: 1, exited: false });
+    assert.equal(calls, 1);
+  }
+  const tree = new Map([[4242, { ppid: 1, start: 1000 }], [4243, { ppid: 4242, start: 1100 }]]);
+  for (const status of [1, 5, 255]) {
+    let calls = 0;
+    const left = await killTreeWin32(4242, {
+      taskkill: () => { calls++; return { status }; }, isAlive: () => calls === 0, snapshot: () => tree,
+    });
+    assert.deepEqual(left, { count: 1, exited: false }, `status=${status} 仍有存活后代`);
+  }
+  let snaps = 0, unknownCalls = 0;
+  const unknown = await killTreeWin32(4242, {
+    taskkill: () => { unknownCalls++; return { status: 1 }; }, isAlive: () => unknownCalls === 0, snapshot: () => (++snaps === 1 ? tree : null),
+  });
+  assert.deepEqual(unknown, { count: 1, exited: false }, '无法核实后代退出时不得放行');
+
+  for (const [beforeStart, afterStart] of [[null, null], [null, 1100], [1100, null]]) {
+    let n = 0, c = 0;
+    const nullStart = await killTreeWin32(4242, {
+      taskkill: () => { c++; return { status: 1 }; }, isAlive: () => c === 0,
+      snapshot: () => (++n === 1
+        ? new Map([[4242, { ppid: 1, start: 1000 }], [4243, { ppid: 4242, start: beforeStart }]])
+        : new Map([[4242, { ppid: 1, start: 1000 }], [4243, { ppid: 4242, start: afterStart }]])),
+    });
+    assert.deepEqual(nullStart, { count: 1, exited: false }, `start ${beforeStart}→${afterStart} 仍在快照中不得误判已退`);
+  }
+  let goneSnaps = 0, goneCalls = 0;
+  const nullGone = await killTreeWin32(4242, {
+    taskkill: () => { goneCalls++; return { status: 1 }; }, isAlive: () => goneCalls === 0,
+    snapshot: () => (++goneSnaps === 1
+      ? new Map([[4242, { ppid: 1, start: 1000 }], [4243, { ppid: 4242, start: null }]])
+      : new Map([[4242, { ppid: 1, start: 1000 }]])),
+  });
+  assert.deepEqual(nullGone, { count: 1, exited: true }, 'start 缺失的后代确已不在后置快照中可判退出');
+});
+
+test('Windows 分支：两轮补杀共享单调截止预算，首轮耗尽预算后绝不启动第二轮', async () => {
+  let clock = 0, calls = 0;
+  const res = await killTreeWin32(4242, {
+    taskkillTimeoutMs: 15000, forceWaitMs: 2000, now: () => clock,
+    taskkill: timeout => { calls++; assert.ok(timeout <= 17000); clock += 17000; return { status: 1 }; },
+    isAlive: () => true,
+    snapshot: () => new Map([[4242, { ppid: 1, start: 1000 }]]),
+    sleep: async ms => { clock += ms; },
+  });
+  assert.deepEqual(res, { count: 1, exited: false });
+  assert.equal(calls, 1);
+  assert.ok(clock <= 17000);
+});
+
+test('Windows 分支：首轮后 20ms PID 被新进程复用时第二轮 taskkill 0 次调用', async () => {
+  for (const reusedStart of [9000, 1100]) {
+    let clock = 0, calls = 0;
+    const res = await killTreeWin32(4242, {
+      forceWaitMs: 200, now: () => clock,
+      taskkill: () => { calls++; return { status: 1 }; },
+      isAlive: () => true, // 原进程 A 退出后 PID 立即被进程 B 占用，探测恒为真
+      snapshot: () => new Map([[4242, { ppid: 1, start: clock < 20 ? 1000 : reusedStart }]]),
+      sleep: async () => { clock += 20; },
+    });
+    assert.deepEqual(res, { count: 1, exited: false });
+    assert.equal(calls, 1, `启动时刻差 ${reusedStart - 1000}ms 的复用进程 B 严禁补杀`);
+  }
+});
+
+test('Windows 分支：首轮失败且同实例仍存活时补杀；杀不死时严格返回 exited: false', async () => {
+  const snap = () => new Map([[4242, { ppid: 1, start: 1000 }]]);
+  let calls = 0;
+  const killed = await killTreeWin32(4242, {
+    forceWaitMs: 80, taskkill: () => ({ status: ++calls === 1 ? 1 : 0 }),
+    isAlive: () => calls < 2, snapshot: snap,
+  });
+  assert.deepEqual(killed, { count: 1, exited: true });
+  assert.equal(calls, 2);
+
+  let stuckCalls = 0;
+  const stuck = await killTreeWin32(4242, {
+    forceWaitMs: 60, taskkill: () => { stuckCalls++; return { status: 1 }; },
+    isAlive: () => true, snapshot: snap,
+  });
+  assert.deepEqual(stuck, { count: 1, exited: false });
+  assert.equal(stuckCalls, 2);
+
+  let notFoundCalls = 0;
+  const alreadyGone = await killTreeWin32(4242, {
+    taskkill: () => { notFoundCalls++; return { status: 128 }; }, isAlive: () => false, snapshot: snap,
+  });
+  assert.deepEqual(alreadyGone, { count: 0, exited: true });
+  assert.equal(notFoundCalls, 0);
 });
 
 test('上一次尝试留下的半行事件不挡住后面的事件', async t => {

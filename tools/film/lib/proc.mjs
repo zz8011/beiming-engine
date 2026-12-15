@@ -67,18 +67,104 @@ function myGroup() {
   return ownGroup;
 }
 
+const sameInstance = (a, b) => Number.isFinite(a) && Number.isFinite(b) && a === b;
+
+// 同一 PID 仍在后置快照时，只有双边都有启动时刻且精确不等（确认已换主）才算原实例已退；
+// 任一侧启动时刻缺失则无法证实原实例已退出，fail-closed 视为仍存活。
+const instanceGone = (row, prevStart) => {
+  if (!row) return true;
+  return Number.isFinite(prevStart) && Number.isFinite(row.start) ? row.start !== prevStart : false;
+};
+
+// Windows 进程表快照：PID → { ppid, start }（启动时刻取 Unix 毫秒）。查不到返回 null，调用方按无法证实身份/整树退出 fail-closed。
+function winProcessSnapshot(timeoutMs) {
+  const script = '[Console]::OutputEncoding=[Text.Encoding]::UTF8;'
+    + '@(Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object @{n="pid";e={[int]$_.ProcessId}},@{n="ppid";e={[int]$_.ParentProcessId}},@{n="start";e={if ($_.CreationDate) {[DateTimeOffset]::new($_.CreationDate.ToUniversalTime()).ToUnixTimeMilliseconds()} else {$null}}})'
+    + '|ConvertTo-Json -Compress';
+  try {
+    const raw = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      encoding: 'utf8', timeout: timeoutMs, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, maxBuffer: 8 * 1024 * 1024,
+    });
+    const parsed = JSON.parse(raw.trim() || '[]');
+    const rows = Array.isArray(parsed) ? parsed : [parsed];
+    return new Map(rows.filter(r => Number.isInteger(r?.pid) && Number.isInteger(r?.ppid)).map(r => [r.pid, { ppid: r.ppid, start: r.start }]));
+  } catch { return null; }
+}
+
+// Windows 上 PID 会被复用，已退父进程的旧 PID 仍挂在无关进程的 ppid 上：子进程启动时刻早于父实例时属于陈旧 PPID 链，不算本实例后代。
+function winDescendants(table, rootPid, rootStart = null, extraSeeds = []) {
+  const found = new Map(), queue = [[rootPid, table.get(rootPid)?.start ?? rootStart], ...extraSeeds];
+  while (queue.length) {
+    const [cur, curStart] = queue.shift();
+    const owner = table.get(cur);
+    const reusedAt = owner && instanceGone(owner, curStart) ? owner.start : null;
+    for (const [pid, row] of table) {
+      if (pid !== process.pid && pid !== rootPid && row.ppid === cur && !found.has(pid)) {
+        if (Number.isFinite(curStart) && Number.isFinite(row.start) && row.start < curStart) continue;
+        if (reusedAt !== null && Number.isFinite(row.start) && row.start >= reusedAt) continue;
+        found.set(pid, row.start); queue.push([pid, row.start]);
+      }
+    }
+  }
+  return found;
+}
+
+// Windows 上 taskkill /T 枚举子进程期间目标进程自行退出时会返回 1/255（而非 128），不能只看根进程不在就判整树退出：
+// 工具报错（ETIMEDOUT/ENOENT）一律 fail-closed；非 0/128 退出码须核实终止前快照里的后代全部退出；
+// 补杀前须核验根进程启动时刻未变（防 PID 复用误杀无关进程）；全程共用同一个单调截止点，总预算不超 taskkillTimeoutMs + forceWaitMs。
+export async function killTreeWin32(pid, {
+  forceWaitMs = 2000, taskkillTimeoutMs = 15000, expectedStart = null, now = () => performance.now(),
+  taskkill = timeout => spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout }),
+  isAlive = alive, snapshot = winProcessSnapshot, sleep = ms => new Promise(r => setTimeout(r, ms)),
+} = {}) {
+  if (!pid || !isAlive(pid)) return { count: 0, exited: true };
+  const deadline = now() + taskkillTimeoutMs + forceWaitMs;
+  const remaining = () => deadline - now();
+  // Node 子进程超时要求无符号整数：performance.now() 的小数毫秒必须向下取整，且剩余预算耗尽后不再起子进程。
+  const takeSnapshot = () => {
+    const rem = remaining();
+    return rem <= 0 ? null : snapshot(Math.max(1, Math.min(3000, Math.floor(rem))));
+  };
+  const snap = takeSnapshot();
+  const rootStart = expectedStart ?? snap?.get(pid)?.start ?? null;
+  const descendants = snap ? winDescendants(snap, pid, rootStart) : new Map();
+  const treeExited = (r, after = takeSnapshot()) => {
+    if (r?.error) return false;
+    if (r?.status === 0 || r?.status === 128) return true;
+    if (!snap || !after) return false;
+    // 后置快照中仍能沿父子链追溯到的进程（已排除陈旧 PPID 链）均为存活后代；原登记后代须确认 PID 消失或双边时刻非空且换主。
+    if (winDescendants(after, pid, rootStart, descendants).size > 0) return false;
+    for (const [dPid, dStart] of descendants) if (!instanceGone(after.get(dPid), dStart)) return false;
+    return true;
+  };
+  let lastResult = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const rem = remaining();
+    if (rem <= 0) return { count: 1, exited: false };
+    if (attempt === 1) {
+      // 首轮后根进程可能已退出且 PID 被无关进程复用：无法证实仍是同一实例时绝不补杀；
+      // 根进程在快照期间已退出且消失时，直接用该快照核实整棵树退出，不误报 false。
+      const retrySnap = takeSnapshot();
+      if (!sameInstance(rootStart, retrySnap?.get(pid)?.start)) {
+        return { count: 1, exited: (!isAlive(pid) || Boolean(retrySnap && !retrySnap.has(pid))) && treeExited(lastResult, retrySnap) };
+      }
+    }
+    const timeout = remaining();
+    if (timeout <= 0) return { count: 1, exited: false };
+    const r = taskkill(Math.max(1, Math.floor(timeout)));
+    lastResult = r;
+    const waitUntil = Math.min(deadline, now() + forceWaitMs);
+    while (isAlive(pid) && now() < waitUntil) await sleep(Math.min(50, waitUntil - now()));
+    if (!isAlive(pid)) return { count: 1, exited: treeExited(r) };
+    if (r?.error || r?.status === 0 || r?.status === 128) break;
+  }
+  return { count: 1, exited: false };
+}
+
 // 结束 pid 为根的整棵进程树（含被 Playwright 放进独立进程组的浏览器）；返回 { count, exited }（exited 为 true 表示整棵树确已退出）
 export async function killTree(pid, { graceMs = 2500, forceWaitMs = 2000 } = {}) {
   if (!pid) return { count: 0, exited: true };
-  if (WIN) {
-    if (!alive(pid)) return { count: 0, exited: true };
-    const r = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', timeout: 15000 });
-    // taskkill 退出码 0（已结束）或 128（进程已不存在）才算成功，再复核目标进程确已不在
-    const ok = !r.error && (r.status === 0 || r.status === 128);
-    const until = performance.now() + forceWaitMs;
-    while (alive(pid) && performance.now() < until) await new Promise(r => setTimeout(r, 50));
-    return { count: 1, exited: ok && !alive(pid) };
-  }
+  if (WIN) return killTreeWin32(pid, { forceWaitMs });
   const mine = myGroup();
   const { procs, groups } = treeOf(pid, mine);
   const send = sig => {
