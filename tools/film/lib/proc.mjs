@@ -67,16 +67,69 @@ function myGroup() {
   return ownGroup;
 }
 
-// Windows 上 taskkill /T 枚举子进程期间目标进程自行退出时会返回 1/255（而非 128），退出码不能当存活判据；
-// 唯一权威判据是目标进程确已不在。首轮 taskkill 未成功且进程仍存活时补一轮，仍不退出才返回 false。
-export async function killTreeWin32(pid, { forceWaitMs = 2000, taskkill = () => spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 15000 }), isAlive = alive } = {}) {
+const sameStart = (a, b) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 2000;
+
+// Windows 进程表快照：PID → { ppid, start }（启动时刻取 Unix 毫秒）。查不到返回 null，调用方按无法证实身份/整树退出 fail-closed。
+function winProcessSnapshot(timeoutMs) {
+  const script = '[Console]::OutputEncoding=[Text.Encoding]::UTF8;'
+    + '@(Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object @{n="pid";e={[int]$_.ProcessId}},@{n="ppid";e={[int]$_.ParentProcessId}},@{n="start";e={if ($_.CreationDate) {[DateTimeOffset]::new($_.CreationDate.ToUniversalTime()).ToUnixTimeMilliseconds()} else {$null}}})'
+    + '|ConvertTo-Json -Compress';
+  try {
+    const raw = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      encoding: 'utf8', timeout: timeoutMs, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, maxBuffer: 8 * 1024 * 1024,
+    });
+    const parsed = JSON.parse(raw.trim() || '[]');
+    const rows = Array.isArray(parsed) ? parsed : [parsed];
+    return new Map(rows.filter(r => Number.isInteger(r?.pid) && Number.isInteger(r?.ppid)).map(r => [r.pid, { ppid: r.ppid, start: r.start }]));
+  } catch { return null; }
+}
+
+function winDescendants(table, rootPid) {
+  const found = new Map(), queue = [rootPid];
+  while (queue.length) {
+    const cur = queue.shift();
+    for (const [pid, row] of table) {
+      if (pid !== process.pid && pid !== rootPid && row.ppid === cur && !found.has(pid)) { found.set(pid, row.start); queue.push(pid); }
+    }
+  }
+  return found;
+}
+
+// Windows 上 taskkill /T 枚举子进程期间目标进程自行退出时会返回 1/255（而非 128），不能只看根进程不在就判整树退出：
+// 工具报错（ETIMEDOUT/ENOENT）一律 fail-closed；非 0/128 退出码须核实终止前快照里的后代全部退出；
+// 补杀前须核验根进程启动时刻未变（防 PID 复用误杀无关进程）；全程共用同一个单调截止点，总预算不超 taskkillTimeoutMs + forceWaitMs。
+export async function killTreeWin32(pid, {
+  forceWaitMs = 2000, taskkillTimeoutMs = 15000, expectedStart = null, now = () => performance.now(),
+  taskkill = timeout => spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout }),
+  isAlive = alive, snapshot = winProcessSnapshot, sleep = ms => new Promise(r => setTimeout(r, ms)),
+} = {}) {
   if (!pid || !isAlive(pid)) return { count: 0, exited: true };
+  const deadline = now() + taskkillTimeoutMs + forceWaitMs;
+  const remaining = () => deadline - now();
+  const takeSnapshot = () => snapshot(Math.min(3000, Math.max(1, remaining())));
+  const snap = takeSnapshot();
+  const rootStart = expectedStart ?? snap?.get(pid)?.start ?? null;
+  const descendants = snap ? winDescendants(snap, pid) : new Map();
+  const treeExited = r => {
+    if (r?.error) return false;
+    if (r?.status === 0 || r?.status === 128) return true;
+    if (!snap) return false;
+    if (descendants.size === 0) return true;
+    const after = takeSnapshot();
+    return Boolean(after) && ![...descendants].some(([dPid, dStart]) => sameStart(after.get(dPid)?.start, dStart));
+  };
   for (let attempt = 0; attempt < 2; attempt++) {
-    const r = taskkill();
-    const until = performance.now() + forceWaitMs;
-    while (isAlive(pid) && performance.now() < until) await new Promise(r => setTimeout(r, 50));
-    if (!isAlive(pid)) return { count: 1, exited: true };
-    if (!r?.error && (r?.status === 0 || r?.status === 128)) break;
+    if (remaining() <= 0) return { count: 1, exited: false };
+    if (attempt === 1) {
+      // 首轮后根进程可能已退出且 PID 被无关进程复用：无法证实仍是同一实例时绝不补杀
+      if (!sameStart(rootStart, takeSnapshot()?.get(pid)?.start)) return { count: 1, exited: false };
+      if (remaining() <= 0) return { count: 1, exited: false };
+    }
+    const r = taskkill(remaining());
+    const waitUntil = Math.min(deadline, now() + forceWaitMs);
+    while (isAlive(pid) && now() < waitUntil) await sleep(Math.min(50, waitUntil - now()));
+    if (!isAlive(pid)) return { count: 1, exited: treeExited(r) };
+    if (r?.error || r?.status === 0 || r?.status === 128) break;
   }
   return { count: 1, exited: false };
 }
