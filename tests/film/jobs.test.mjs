@@ -385,6 +385,24 @@ test('Windows 分支：taskkill 退出码 1/255 竞态下核实根与后代全�
   assert.deepEqual(vanished, { count: 1, exited: true }, '补杀前快照确认根与后代均已退出时不得误报 false');
 });
 
+test('Windows 分支：根与子进程均退出后仍能跨快照检出新生孤儿孙进程', async () => {
+  const root = process.pid + 1, child = root + 1;
+  const before = new Map([[root, { ppid: 1, start: 1000 }], [child, { ppid: root, start: 1100 }]]);
+  for (const [status, start, reusedAt, exited] of [
+    [1, 1200, null, false], [255, null, null, false], [1, 1099, null, true],
+    [255, 1200, 1300, false], [1, 1300, 1300, true],
+  ]) {
+    const after = new Map([[child + 1, { ppid: child, start }]]);
+    if (reusedAt !== null) after.set(child, { ppid: 1, start: reusedAt });
+    let alive = true;
+    const result = await killTreeWin32(root, {
+      taskkill: () => { alive = false; return { status }; }, isAlive: () => alive,
+      snapshot: () => alive ? before : after,
+    });
+    assert.deepEqual(result, { count: 1, exited }, `status=${status} start=${start} reusedAt=${reusedAt}`);
+  }
+});
+
 test('Windows 分支：实钟小数毫秒与剩余预算归一化为正整数超时，耗尽后不再起子进程', async () => {
   let calls = 0;
   const checkTimeout = t => { assert.ok(Number.isInteger(t) && t >= 1, `timeout 必须是正整数，实收 ${t}`); };

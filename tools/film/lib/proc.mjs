@@ -92,15 +92,17 @@ function winProcessSnapshot(timeoutMs) {
 }
 
 // Windows 上 PID 会被复用，已退父进程的旧 PID 仍挂在无关进程的 ppid 上：子进程启动时刻早于父实例时属于陈旧 PPID 链，不算本实例后代。
-function winDescendants(table, rootPid, rootStart = null) {
-  const found = new Map(), queue = [rootPid];
+function winDescendants(table, rootPid, rootStart = null, extraSeeds = []) {
+  const found = new Map(), queue = [[rootPid, table.get(rootPid)?.start ?? rootStart], ...extraSeeds];
   while (queue.length) {
-    const cur = queue.shift();
-    const curStart = cur === rootPid ? (table.get(cur)?.start ?? rootStart) : found.get(cur);
+    const [cur, curStart] = queue.shift();
+    const owner = table.get(cur);
+    const reusedAt = owner && instanceGone(owner, curStart) ? owner.start : null;
     for (const [pid, row] of table) {
       if (pid !== process.pid && pid !== rootPid && row.ppid === cur && !found.has(pid)) {
         if (Number.isFinite(curStart) && Number.isFinite(row.start) && row.start < curStart) continue;
-        found.set(pid, row.start); queue.push(pid);
+        if (reusedAt !== null && Number.isFinite(row.start) && row.start >= reusedAt) continue;
+        found.set(pid, row.start); queue.push([pid, row.start]);
       }
     }
   }
@@ -131,7 +133,7 @@ export async function killTreeWin32(pid, {
     if (r?.status === 0 || r?.status === 128) return true;
     if (!snap || !after) return false;
     // 后置快照中仍能沿父子链追溯到的进程（已排除陈旧 PPID 链）均为存活后代；原登记后代须确认 PID 消失或双边时刻非空且换主。
-    if (winDescendants(after, pid, rootStart).size > 0) return false;
+    if (winDescendants(after, pid, rootStart, descendants).size > 0) return false;
     for (const [dPid, dStart] of descendants) if (!instanceGone(after.get(dPid), dStart)) return false;
     return true;
   };
