@@ -144,6 +144,7 @@ export const ENV_SCHEMA = Object.freeze([
   str('BEIMING_SYNTAX_ROOT', 'path'), str('BEIMING_FLOORGATE_BASE', 'path'), str('BEIMING_FONT_CACHE', 'path'),
   str('BEIMING_USAGE_RECEIPT', 'path'), str('BEIMING_OUTPUTS_MANIFEST', 'path'), str('BEIMING_AUDIO_LOCK', 'path'),
   str('BEIMING_VITE_DIR', 'path'), str('BEIMING_PAINT_WORKFLOW', 'path'),
+  str('BEIMING_POLYHAVEN_CACHE_DIR', 'path'), str('BEIMING_CC0_CACHE_DIR', 'path'),
   list('BEIMING_DENY_READ_DIRS', 'path'),
   // 渲染
   str('BEIMING_ANGLE', 'render', { enum: ['swiftshader', 'metal', 'vulkan', 'd3d11', 'd3d9', 'gl', 'gles', 'default', 'd3d12', 'opengl', 'auto', ''] }),

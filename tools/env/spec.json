@@ -627,6 +627,24 @@
       ]
     },
     {
+      "name": "BEIMING_POLYHAVEN_CACHE_DIR",
+      "group": "资产",
+      "purpose": "Poly Haven CC0 资产缓存目录（assets:polyhaven fetch 下载到这里）；必须在仓库外，--cache-dir 可覆盖",
+      "default": "不设时用 BEIMING_CC0_CACHE_DIR/polyhaven，再不设用 ~/.cache/beiming/polyhaven",
+      "readBy": [
+        "engine/assets/polyhaven.mjs"
+      ]
+    },
+    {
+      "name": "BEIMING_CC0_CACHE_DIR",
+      "group": "资产",
+      "purpose": "仓外 CC0 资产根目录（兼容 cc0-assets/ 布局），Poly Haven 取它下面的 polyhaven/",
+      "default": "不设",
+      "readBy": [
+        "engine/assets/polyhaven.mjs"
+      ]
+    },
+    {
       "name": "BEIMING_CJK_FONT",
       "group": "声音",
       "purpose": "声音自检图（engine/audio/scope.py）用的中文字体文件；找不到系统中文字体时设它",

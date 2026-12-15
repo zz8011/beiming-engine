@@ -182,6 +182,8 @@ doctor 的 `env.vars` 一项会列出当前生效的变量，并提示 `BEIMING_
 | `PYTHONUTF8` | Python | py.mjs 固定设为 1 | 由工具设置 |
 | `PYTHONIOENCODING` | Python | py.mjs 固定设为 utf-8，覆盖外部的 gbk 等设置 | 由工具设置 |
 | `BEIMING_SAMPLES` | 声音 | CC0 采样库目录；只有重渲配乐（`sh audio/build.sh --score`）需要 | 不设，用 `audio/score_cache.npz` |
+| `BEIMING_POLYHAVEN_CACHE_DIR` | 资产 | Poly Haven CC0 资产缓存目录（`npm run assets:polyhaven -- fetch` 下载到这里）；必须在仓库外，`--cache-dir` 可覆盖 | 不设时用 `BEIMING_CC0_CACHE_DIR/polyhaven`，再不设用 `~/.cache/beiming/polyhaven` |
+| `BEIMING_CC0_CACHE_DIR` | 资产 | 仓外 CC0 资产根目录（兼容 `cc0-assets/` 布局），Poly Haven 取它下面的 `polyhaven/` | 不设 |
 | `BEIMING_CJK_FONT` | 声音 | 声音自检图（`engine/audio/scope.py`）用的中文字体文件；找不到系统中文字体时设它 | 按 macOS、Windows（`%WINDIR%\Fonts`）、Linux 的常见位置查找 |
 | `BEIMING_MIX_READY_FILE` | 声音 | 测试就绪信号：`audio/mix.py` 顶层导入与信号处理器就位后向该路径落一个就绪文件（`tests/audio/test_audio_beiming.py` 的中断测试用），不要手动设 | 不设（正常构建不受影响） |
 | `BEIMING_AUDIO_OUT` | 声音 | 统一出片传给作品声音脚本的输出 wav 路径（`out/<运行号>/audio/mix.wav`），不要手动设 | 由统一出片设置；单独跑 `sound.py` / `mix.py` 时写 `films/<名>/out/mix.wav` |
