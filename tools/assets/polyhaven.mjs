@@ -72,9 +72,17 @@ function expandTargets(lock, { id, preset }) {
 // 每次调用独占的临时名（pid + 随机 UUID）：并发拉同一资产时各写各的，谁先改名都是同一份校验过的字节，也不会删掉别人的半成品。
 const uniqueTemp = target => `${target}.part.${process.pid}.${randomUUID()}`;
 
-async function writeAtomic(target, text) {
+// Windows 上目标正被并发的另一份改名或读取时，rename 会报 EPERM / EACCES / EBUSY；那份已经落好且内容相同，就认它。
+const RENAME_RACE = new Set(['EPERM', 'EACCES', 'EBUSY']);
+async function commitRename(src, dst, sameAs) {
+  try { await rename(src, dst); } catch (e) {
+    if (!RENAME_RACE.has(e.code) || !(await sameAs(dst).catch(() => false))) throw e;
+  }
+}
+
+async function writeAtomic(target, text, sameAs) {
   const tmp = uniqueTemp(target);
-  try { await writeFile(tmp, text); await rename(tmp, target); } finally { await rm(tmp, { force: true }); }
+  try { await writeFile(tmp, text); await commitRename(tmp, target, sameAs); } finally { await rm(tmp, { force: true }); }
 }
 
 /** 下载一个文件到缓存：独占临时文件 → 校验字节数 + MD5 → 原子改名 → 原子写 .sha256.json。已在且校验通过就跳过。 */
@@ -109,9 +117,12 @@ export async function downloadFile(file, { cacheDir, fetchFn = fetchImpl(), now 
     if (got.size !== file.size || got.md5 !== file.md5) {
       throw new CliError('contract.polyhaven-checksum', `${file.path} 与锁文件不符（字节 ${got.size}/${file.size}，MD5 ${got.md5}/${file.md5}）`, { hint: '上游换过文件时先 sync-lock 核对；否则可能是传输被篡改，已删除半成品' });
     }
-    await rename(part, abs);
+    await commitRename(part, abs, async p => {
+      const b = await readFile(p);
+      return b.length === file.size && createHash('md5').update(b).digest('hex') === file.md5;
+    });
     const proof = { schema: `${SCHEMA}#proof`, id: file.id, path: file.path, url: file.url, license: LICENSE, size: got.size, md5: got.md5, sha256: got.sha256, fetchedAt: now() };
-    await writeAtomic(`${abs}${SIDECAR_SUFFIX}`, JSON.stringify(proof, null, 2) + '\n');
+    await writeAtomic(`${abs}${SIDECAR_SUFFIX}`, JSON.stringify(proof, null, 2) + '\n', async p => JSON.parse(await readFile(p, 'utf8')).sha256 === got.sha256);
     return { path: file.path, status: 'downloaded', sha256: got.sha256 };
   } finally {
     await rm(part, { force: true });
