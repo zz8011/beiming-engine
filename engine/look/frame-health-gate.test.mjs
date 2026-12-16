@@ -465,6 +465,40 @@ test('BE-PR257-P2-2：单像素帧显式 minLumaStddev/minLumaRange 强制拦截
   assert.ok(neutralExplicitFloor.violations.some(v => v.code === 'frame-gate.low-dynamic-range'));
 });
 
+test('BE-PR259-P1-1：单像素下 minLumaRange 与 minLumaStddev 显式开关独立，不连带激活另一项档位默认下限', () => {
+  countCase();
+  const onePx = new Float32Array([0.5, 0.5, 0.5, 1]);
+
+  // 仅显式传一项为 0 时，另一项未显式传入的 profile 默认下限在单像素下继续跳过
+  const agxZeroRange = evaluateFrameHealth(onePx, 1, 1, { profile: 'agx-hdr', minLumaRange: 0 });
+  assert.equal(agxZeroRange.pass, true);
+  assert.deepEqual(agxZeroRange.violations, []);
+
+  const lowkeyZeroStddev = evaluateFrameHealth(onePx, 1, 1, { profile: 'cinematic-lowkey', minLumaStddev: 0 });
+  assert.equal(lowkeyZeroStddev.pass, true);
+  assert.deepEqual(lowkeyZeroStddev.violations, []);
+
+  // 单像素显式 minLumaRange > 0：精确断言命中 minLumaRange，而非另一项默认 minLumaStddev=0.01
+  const explicitRange = evaluateFrameHealth(onePx, 1, 1, { profile: 'agx-hdr', minLumaRange: 0.04 });
+  assert.equal(explicitRange.pass, false);
+  assert.deepEqual(explicitRange.violations, [{
+    code: 'frame-gate.low-dynamic-range',
+    message: 'luma range 0.000000 below minLumaRange 0.04',
+    actual: 0,
+    limit: 0.04,
+  }]);
+
+  // 单像素显式 minLumaStddev > 0：精确断言命中 minLumaStddev，而非另一项默认 minLumaRange=0.04
+  const explicitStddev = evaluateFrameHealth(onePx, 1, 1, { profile: 'cinematic-lowkey', minLumaStddev: 0.02 });
+  assert.equal(explicitStddev.pass, false);
+  assert.deepEqual(explicitStddev.violations, [{
+    code: 'frame-gate.low-dynamic-range',
+    message: 'luma stddev 0.000000 below minLumaStddev 0.02',
+    actual: 0,
+    limit: 0.02,
+  }]);
+});
+
 test('BE-PR257-P2-3：resolveOptions 仅读取自有 profile 属性，继承原型属性不得覆盖默认 sdr-ui', () => {
   countCase();
   const frame = makeFloatFrame(4, 4, 0.25, 0.35, 0.45, 1.0);

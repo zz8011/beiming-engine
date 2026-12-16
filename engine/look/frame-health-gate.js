@@ -171,7 +171,8 @@ function resolveOptions(opts) {
     allowNegativeChannels: rawAllowNegative === undefined
       ? budget.allowNegativeChannels
       : validateBoolean(rawAllowNegative, 'allowNegativeChannels'),
-    explicitDynamicRange: rawMinLumaStddev !== undefined || rawMinLumaRange !== undefined,
+    hasExplicitMinLumaStddev: rawMinLumaStddev !== undefined,
+    hasExplicitMinLumaRange: rawMinLumaRange !== undefined,
   };
 }
 
@@ -303,16 +304,17 @@ export function evaluateFrameHealth(rgba, width, height, opts) {
     });
   }
   // 档位默认的动态范围下限在单像素与 neutral 模式（均匀中性灰参考块天然零方差）下跳过；
-  // 调用方显式指定 minLumaStddev / minLumaRange 时则不论单像素或 neutral 模式均强制生效。
-  if (hasFinite && (cfg.explicitDynamicRange || (totalPixels > 1 && cfg.mode === 'color'))) {
-    if (cfg.minLumaStddev > 0 && lumaStddev < cfg.minLumaStddev) {
+  // 调用方显式指定 minLumaStddev / minLumaRange 时，仅对应项不论单像素或 neutral 模式均强制生效。
+  const checkProfileDynamicRange = hasFinite && totalPixels > 1 && cfg.mode === 'color';
+  if (hasFinite) {
+    if ((cfg.hasExplicitMinLumaStddev || checkProfileDynamicRange) && cfg.minLumaStddev > 0 && lumaStddev < cfg.minLumaStddev) {
       violations.push({
         code: 'frame-gate.low-dynamic-range',
         message: `luma stddev ${lumaStddev.toFixed(6)} below minLumaStddev ${cfg.minLumaStddev}`,
         actual: lumaStddev,
         limit: cfg.minLumaStddev,
       });
-    } else if (cfg.minLumaRange > 0 && lumaRange < cfg.minLumaRange) {
+    } else if ((cfg.hasExplicitMinLumaRange || checkProfileDynamicRange) && cfg.minLumaRange > 0 && lumaRange < cfg.minLumaRange) {
       violations.push({
         code: 'frame-gate.low-dynamic-range',
         message: `luma range ${lumaRange.toFixed(6)} below minLumaRange ${cfg.minLumaRange}`,
