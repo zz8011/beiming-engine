@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { resolveContentBin, runContent } from '../../tools/content-index.mjs';
+import { main, resolveContentBin, runContent } from '../../tools/content-index.mjs';
 
 const CLI = fileURLToPath(new URL('../../tools/cli.mjs', import.meta.url));
 
@@ -47,4 +47,83 @@ test('内容包写在引擎包的依赖里，本仓库装好后找得到', () =>
 test('beiming content 是装包后也能用的子命令', () => {
   const r = spawnSync(process.execPath, [CLI, '--help'], { encoding: 'utf8' });
   assert.match(r.stdout, /content/);
+});
+
+test('BE-PR242-P2-1：内容包 package.json 损坏时 resolveContentBin 返回 null 且 main() 干净退出 3', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-content-corrupt-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const pkgDir = path.join(dir, 'node_modules', 'beiming-engine');
+  fs.mkdirSync(pkgDir, { recursive: true });
+  fs.writeFileSync(path.join(pkgDir, 'package.json'), '{broken json', 'utf8');
+
+  const from = pathToFileURL(path.join(dir, 'x.mjs'));
+  assert.equal(resolveContentBin(from), null);
+
+  let errText = '';
+  const code = main(['find', 'ink'], {
+    from,
+    stdio: 'pipe',
+    stdout: { write: () => {} },
+    stderr: { write: s => { errText += s; } },
+  });
+  assert.equal(code, 3);
+  assert.match(errText, /env\.missing-content/);
+});
+
+test('BE-PR242-P2-2：main() 缺包退出 3，正常/非零退出码原样传播，status 为 null 时回退退出 1', (t) => {
+  // 1. 缺包 -> exit 3
+  let missingErr = '';
+  const missCode = main(['find', 'ink'], {
+    from: pathToFileURL(path.join(os.tmpdir(), 'beiming-no-such-content-dir', 'x.mjs')),
+    stdio: 'pipe',
+    stdout: { write: () => {} },
+    stderr: { write: s => { missingErr += s; } },
+  });
+  assert.equal(missCode, 3);
+  assert.match(missingErr, /env\.missing-content/);
+
+  // 2. 子进程非零退出码原样传播
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-content-exit-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const pkgDir = path.join(dir, 'node_modules', 'beiming-engine');
+  fs.mkdirSync(path.join(pkgDir, 'tools'), { recursive: true });
+  fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({
+    name: 'beiming-engine',
+    bin: { 'beiming-engine': 'tools/exit7.mjs' },
+  }));
+  fs.writeFileSync(path.join(pkgDir, 'tools', 'exit7.mjs'), 'process.exit(7);\n');
+  const exit7Code = main(['find', 'ink'], {
+    from: pathToFileURL(path.join(dir, 'x.mjs')),
+    stdio: 'pipe',
+    stdout: { write: () => {} },
+    stderr: { write: () => {} },
+  });
+  assert.equal(exit7Code, 7);
+
+  // 3. status === null（如被信号终止）时回退退出 1（status ?? 1）
+  const signalCode = main(['find', 'ink'], {
+    run: () => ({ status: null, signal: 'SIGTERM' }),
+    stdout: { write: () => {} },
+    stderr: { write: () => {} },
+  });
+  assert.equal(signalCode, 1);
+});
+
+test('BE-PR242-P2-3：resolveContentBin 与 runContent 支持字符串形态 pkg.bin', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-content-strbin-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const pkgDir = path.join(dir, 'node_modules', 'beiming-engine');
+  fs.mkdirSync(path.join(pkgDir, 'tools'), { recursive: true });
+  fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({
+    name: 'beiming-engine',
+    bin: 'tools/content-str.mjs',
+  }));
+  const expectedBin = path.join(pkgDir, 'tools', 'content-str.mjs');
+  fs.writeFileSync(expectedBin, 'console.log(JSON.stringify({ ok: true, args: process.argv.slice(2) }));\n');
+
+  const from = pathToFileURL(path.join(dir, 'x.mjs'));
+  assert.equal(fs.realpathSync(resolveContentBin(from)), fs.realpathSync(expectedBin));
+  const r = runContent(['find', 'style'], { from, stdio: 'pipe' });
+  assert.equal(r.status, 0, String(r.stderr));
+  assert.deepEqual(JSON.parse(String(r.stdout)), { ok: true, args: ['find', 'style'] });
 });

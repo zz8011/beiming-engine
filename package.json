@@ -182,6 +182,7 @@
     "tools/env/lib/ffmpeg.mjs",
     "tools/env/lib/lockfile.mjs",
     "tools/env/lib/loopback.mjs",
+    "tools/env/lib/pkg.mjs",
     "tools/env/lib/proc.mjs",
     "tools/env/lib/sh.mjs",
     "tools/env/spec.json",
