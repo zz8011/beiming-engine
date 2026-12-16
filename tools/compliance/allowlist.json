@@ -57,17 +57,6 @@
       "added": "2026-11-10"
     },
     {
-      "rule": "comp.private-network",
-      "path": "tools/test_casebook.py",
-      "match": "RO…@192",
-      "kind": "pending",
-      "reason": "同上一条：同一行的 SSH 目标写了真实工作站地址",
-      "owner": "P16",
-      "added": "2026-11-10",
-      "expires": "2026-12-15",
-      "ref": "P01 汇报 cross_package_requests：P16 tools/test_casebook.py"
-    },
-    {
       "rule": "comp.provenance",
       "path": "engine/audio/dsp.py",
       "match": "data-physical/demo/mix.py",
