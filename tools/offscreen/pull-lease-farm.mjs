@@ -353,11 +353,17 @@ async function readJsonBody(req, maxBytes = DEFAULT_MAX_BODY) {
   return parsed;
 }
 
+const checkSegment = (value, what) => {
+  if (typeof value !== 'string' || !SEGMENT.test(value)) {
+    throw new PullLeaseError('usage.bad-argument', `${what} 只能含字母、数字、下划线或连字符，长度 1 到 128。`, { status: 400 });
+  }
+  return value;
+};
+
 const decodeSeg = (raw, what) => {
   let s;
   try { s = decodeURIComponent(raw); } catch { throw new PullLeaseError('usage.bad-argument', `${what} 编码非法。`, { status: 400 }); }
-  if (!SEGMENT.test(s)) throw new PullLeaseError('usage.bad-argument', `${what} 格式非法。`, { status: 400 });
-  return s;
+  return checkSegment(s, what);
 };
 
 /** 协调器 HTTP 服务：实现 pull-lease/0.1 全部路由，加 /farm/v0.1/artifacts/:shardId 与 /farm/v0.1/status。 */
@@ -468,10 +474,10 @@ export function createFarmPullLeaseClient({ baseUrl, authToken = null, workerId 
     baseUrl: origin,
     enqueue: (env) => req('POST', '/enqueue', env),
     claim: ({ workerId: id, pools, lanes, caps = [], localityGroup, leaseMs, signal } = {}) => req('POST', '/claim', { workerId: id ?? workerId, pools, lanes, caps, localityGroup, ...(leaseMs !== undefined ? { leaseMs } : {}) }, { signal }),
-    heartbeat: (leaseId, { progress, partialArtifacts = [], extendMs, signal } = {}) => req('POST', `/leases/${decodeSeg(leaseId, 'leaseId')}/heartbeat`, { partialArtifacts, ...(progress !== undefined ? { progress } : {}), ...(extendMs !== undefined ? { extendMs } : {}) }, { signal }),
-    complete: (leaseId, outcome = {}, { signal } = {}) => req('POST', `/leases/${decodeSeg(leaseId, 'leaseId')}/complete`, { outcome }, { signal }),
-    fail: (leaseId, error, { retryable = false } = {}) => req('POST', `/leases/${decodeSeg(leaseId, 'leaseId')}/fail`, { error: describeError(error), retryable: Boolean(retryable) }),
-    getJob: (jobId) => req('GET', `/jobs/${decodeSeg(jobId, 'jobId')}`),
+    heartbeat: (leaseId, { progress, partialArtifacts = [], extendMs, signal } = {}) => req('POST', `/leases/${checkSegment(leaseId, 'leaseId')}/heartbeat`, { partialArtifacts, ...(progress !== undefined ? { progress } : {}), ...(extendMs !== undefined ? { extendMs } : {}) }, { signal }),
+    complete: (leaseId, outcome = {}, { signal } = {}) => req('POST', `/leases/${checkSegment(leaseId, 'leaseId')}/complete`, { outcome }, { signal }),
+    fail: (leaseId, error, { retryable = false } = {}) => req('POST', `/leases/${checkSegment(leaseId, 'leaseId')}/fail`, { error: describeError(error), retryable: Boolean(retryable) }),
+    getJob: (jobId) => req('GET', `/jobs/${checkSegment(jobId, 'jobId')}`),
   });
 }
 
@@ -530,9 +536,10 @@ export async function schedulePullLeaseShards({
 }
 
 function uploadFileHttp({ url, authToken, leaseId, sha256, filePath, timeoutMs = 60_000, signal }) {
+  const validLeaseId = checkSegment(leaseId, 'leaseId');
   return new Promise((resolve, reject) => {
     const parsed = new URL(url), mod = parsed.protocol === 'https:' ? https : http;
-    const headers = { 'content-type': 'video/mp4', 'content-length': String(fs.statSync(filePath).size), 'x-lease-id': leaseId, 'x-shard-sha256': sha256, ...(authToken ? { authorization: `Bearer ${authToken}` } : {}) };
+    const headers = { 'content-type': 'video/mp4', 'content-length': String(fs.statSync(filePath).size), 'x-lease-id': validLeaseId, 'x-shard-sha256': sha256, ...(authToken ? { authorization: `Bearer ${authToken}` } : {}) };
     const read = fs.createReadStream(filePath);
     let settled = false;
     const finish = (err, val) => { if (settled) return; settled = true; read.destroy(); if (err) { req.destroy(); reject(err); } else resolve(val); };
@@ -650,8 +657,7 @@ export async function runPullLeaseWorker({
         await sleep(pollMs, signal); continue;
       }
       idleSince = null;
-      if (typeof lease.leaseId !== 'string') throw new PullLeaseError('usage.bad-argument', 'leaseId 必须是非空字符串。', { status: 400 });
-      decodeSeg(lease.leaseId, 'leaseId');
+      checkSegment(lease.leaseId, 'leaseId');
       const payload = lease.envelope?.payload ?? {}, shardId = assertShardId(payload.shardId || `shard-${pad(payload.from)}-${pad(payload.to)}`);
       const outFile = path.join(scratchDir, `${shardId}-${lease.attempt}.mp4`);
       const hbAbort = new AbortController();
@@ -767,7 +773,7 @@ export async function runPullLeaseWorker({
         if (String(err?.code || '').startsWith('env.') || quarantined || failureLimitReached) break;
       } finally {
         leaseFinished = true;
-        if (budgetExceeded || leaseLost || signal?.aborted) hbAbort.abort();
+        hbAbort.abort();
         if (hbTimer) { clearTimeout(hbTimer); hbTimer = null; }
         if (deadlineTimer) { clearTimeout(deadlineTimer); deadlineTimer = null; }
         if (budgetTimer) { clearTimeout(budgetTimer); budgetTimer = null; }

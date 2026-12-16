@@ -55,6 +55,16 @@ let reqSeq = 0;
 // 排除分两类：① 仓库根共享目录——仅当解析路径位于 ROOT 之下且相对 ROOT 的首段命中才算共享，仓库外作品自带的 ./src/
 // 或恰好叫 src/tools/engine 的祖先目录不参与此判定；② node_modules——任意层级一律排除，防第三方包重复加载。
 const SHARED_ROOT_DIRS = new Set(['engine', 'tools', 'src', 'cases', 'core']);   // 只比对 ROOT 下相对路径的首段
+const JS_DEP_EXTS = new Set(['.mjs', '.js', '.cjs']);
+const REL_IMPORT_RE = /(?:from\s+|import\s*\(\s*|import\s+)['"](\.\.?\/[^'"?#]+)(?:[?#][^'"]*)?['"]/g;
+
+function isSharedModulePath(filePath) {
+  const repoRelPath = path.relative(ROOT, filePath);   // 仓库外为绝对路径或 ../ 开头
+  // 仓库根共享目录只看相对 ROOT 的首段：作品自带 ./src/ 或路径里恰有同名祖先目录时照常透传
+  const inSharedRootDir = !repoRelPath.startsWith('..') && !path.isAbsolute(repoRelPath)
+    && SHARED_ROOT_DIRS.has(repoRelPath.split(path.sep)[0]);
+  return inSharedRootDir || filePath.split(path.sep).includes('node_modules');
+}
 
 // --film-root 指到仓库外时，经 registerTrustedWorkRoot 登记受控作品根（调用方已校验过目录），其内作品的本地相对子模块同样透传 ?v
 const trustedWorkRoots = [];
@@ -63,7 +73,7 @@ export function registerTrustedWorkRoot(dir) {
   if (!trustedWorkRoots.includes(real)) trustedWorkRoots.push(real);
 }
 
-/** 为仓库内带 ?v=<sig> 的热重载入口，向作品侧的本地相对子模块透传同一版本参数（共享模块与已登记的仓库外受控作品根除外），避免陈旧子模块缓存 */
+/** 为仓库内及已登记的仓库外受控作品根下带 ?v=<sig> 的热重载入口，向作品侧的本地相对子模块透传同一版本参数（仓库根共享目录与 node_modules 除外），避免陈旧子模块缓存 */
 export function installHotReloadHook() {
   if (hotReloadHookInstalled) return;
   hotReloadHookInstalled = true;
@@ -80,11 +90,7 @@ export function installHotReloadHook() {
         const child = new URL(res.url);
         if (child.searchParams.has('v')) return res;
         const childPath = fileURLToPath(child);
-        const repoRelPath = path.relative(ROOT, childPath);   // 仓库外为绝对路径或 ../ 开头
-        // 仓库根共享目录只看相对 ROOT 的首段：作品自带 ./src/ 或路径里恰有同名祖先目录时照常透传
-        const inSharedRootDir = !repoRelPath.startsWith('..') && !path.isAbsolute(repoRelPath)
-          && SHARED_ROOT_DIRS.has(repoRelPath.split(path.sep)[0]);
-        const shared = inSharedRootDir || childPath.split(path.sep).includes('node_modules');
+        const shared = isSharedModulePath(childPath);
         const inRoot = childPath.startsWith(ROOT + path.sep) || trustedWorkRoots.some(r => childPath.startsWith(r + path.sep));
         if (inRoot && !shared) {
           child.searchParams.set('v', v);
@@ -235,19 +241,25 @@ export function computeWorkSignature(workFile) {
     };
     walk(filmRoot);
   } else {
-    addFile(abs);
-    // 非 films/ 独立模块：补充统计源码里直接引用的相对路径文件
-    try {
-      const src = fs.readFileSync(abs, 'utf8');
-      const dir = path.dirname(abs);
-      const re = /(?:from\s+|import\s*\(\s*)['"](\.\.?\/[^'"]+)['"]/g;
-      const seen = new Set([abs]);
+    // 非 films/ 独立模块与外部受控作品根：递归扫描相对路径传递依赖（按已访集合防循环引用）
+    const seen = new Set([abs]);
+    const queue = [abs];
+    while (queue.length) {
+      const cur = queue.shift();
+      addFile(cur);
+      if (!JS_DEP_EXTS.has(path.extname(cur).toLowerCase())) continue;
+      let src;
+      try { src = fs.readFileSync(cur, 'utf8'); } catch { continue; }
+      const dir = path.dirname(cur);
+      const re = new RegExp(REL_IMPORT_RE.source, 'g');
       let m;
       while ((m = re.exec(src)) !== null) {
         const dep = path.resolve(dir, m[1]);
-        if (!seen.has(dep)) { seen.add(dep); addFile(dep); }
+        if (seen.has(dep) || isSharedModulePath(dep)) continue;
+        seen.add(dep);
+        queue.push(dep);
       }
-    } catch { /* 读失败由后续加载报出 */ }
+    }
   }
 
   entries.sort();

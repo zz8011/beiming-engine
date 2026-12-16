@@ -79,7 +79,10 @@ function assertUsagePathSafe(usageFile, a, opts, cwd) {
 
 /** 校验参数（只读文件系统，不执行作品）；返回解析好的值，有问题抛用法错误 */
 export function resolveArgs({ sub, work, extra = [] }, opts, cwd = process.cwd()) {
-  if (!['render', 'stills', 'probe', 'profile', 'batch', 'daemon'].includes(sub)) throw usageError('bad-subcommand', `未知子命令 ${sub}`, '可用：render、stills、probe、profile、batch、daemon');
+  if (sub === 'pool-ipc') {
+    throw usageError('bad-value', 'pool-ipc 必须作为首个子命令调用，且仅支持 --film-root、--out-root、--encoder', '用法：node engine/offscreen/cli.mjs pool-ipc [--film-root <作品根目录>] [--out-root <输出根目录>] [--encoder <名字>]');
+  }
+  if (!['render', 'stills', 'probe', 'profile', 'batch', 'daemon'].includes(sub)) throw usageError('bad-subcommand', `未知子命令 ${sub}`, '可用：render、stills、probe、profile、batch、daemon、pool-ipc');
   if (sub === 'daemon') {
     const items = [work, ...extra].filter(Boolean);
     if (items.length) throw usageError('extra-argument', `daemon 不接受多余位置参数：${items.map(x => `「${x}」`).join(' ')}`, '用法：node engine/offscreen/cli.mjs daemon [--socket <路径>] [--idle-timeout 600] [--max-cached-works 4] [--action start|status|stop]');
@@ -599,11 +602,20 @@ async function coldRun({ ctx, a, jobParams, t0, gpuMeter, writeUsage, emitReceip
 
 if (isMain(import.meta.url)) {
   if (process.argv[2] === 'pool-ipc') {
-    const { runPoolIpc } = await import('./pool-ipc.mjs');
-    try { await runPoolIpc(); }
-    catch (error) {
-      process.stderr.write(`${error.message}\n`);
-      process.exitCode = 1;
+    const poolArgs = process.argv.slice(3);
+    const dd = poolArgs.indexOf('--');
+    const beforeDd = dd >= 0 ? poolArgs.slice(0, dd) : poolArgs;
+    if (beforeDd.includes('--help') || beforeDd.includes('-h')) {
+      runCli(command);
+    } else {
+      const { runPoolIpc } = await import('./pool-ipc.mjs');
+      try { await runPoolIpc(poolArgs); }
+      catch (error) {
+        process.stderr.write(`${error.message}\n`);
+        process.exitCode = error instanceof CliError
+          ? error.exitCode
+          : (String(error?.code || '').startsWith('ERR_PARSE_ARGS_') ? 2 : 1);
+      }
     }
   } else runCli(command);
 }

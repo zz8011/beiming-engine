@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import {
-  linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync,
+  existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { FFMPEG } from '../../engine/render/lib/ffmpeg.mjs';
+import { computeWorkSignature } from '../../engine/offscreen/daemon.mjs';
+import { absolutePath } from '../../engine/offscreen/pool-ipc.mjs';
+import { FFMPEG, FFPROBE } from '../../engine/render/lib/ffmpeg.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const cli = ['engine/offscreen/cli.mjs', 'pool-ipc'];
@@ -374,16 +376,18 @@ test('外部根路径含 src 祖先目录、仓库根 films 下作品自带 ./sr
     `src 祖先目录下的外部根 fps=30 被误排除：${stderr}`);
   assert.deepEqual(readFileSync(replies[1].outPath), Buffer.alloc(12, 24),
     `src 祖先目录下的外部根 fps=24 被误排除：${stderr}`);
-  // 仓库根 films/ 下建临时作品，30→24 连发；跑完即删，不入库
-  const repoFilm = join(repoFilmRoot, `w3-s3-shared-seg-${process.pid}`);
-  mkdirSync(repoFilm, { recursive: true });
+  // 仓库根 films/ 下建独占临时作品（含 ./src/ 相对导入），30→24 连发；跑完即删，不入库
+  const repoFilm = mkdtempSync(join(repoFilmRoot, 'w3-s3-shared-seg-'));
   try {
-    writeFileSync(join(repoFilm, 'offscreen.mjs'), `
+    mkdirSync(join(repoFilm, 'src'), { recursive: true });
+    writeFileSync(join(repoFilm, 'src', 'timing.mjs'), `
       import { filmFps } from ${clockUrl};
-      const loaded = filmFps();
+      export const capturedFps = filmFps();
+    `);
+    writeFileSync(join(repoFilm, 'offscreen.mjs'), `
+      import { capturedFps } from './src/timing.mjs';
       export function build() {
-        const built = filmFps();
-        return { render: () => Buffer.from([loaded, built, filmFps()]) };
+        return { render: () => Buffer.from([capturedFps]) };
       }
     `);
     const repoPlan = (id, fps) => ({ ...plan(id, fps), filmDir: repoFilm });
@@ -392,9 +396,9 @@ test('外部根路径含 src 祖先目录、仓库根 films 下作品自带 ./sr
     assert.equal(repoReplies[0].ok, true, repoReplies[0].message);
     assert.equal(repoReplies[1].ok, true, repoReplies[1].message);
     assert.deepEqual(readFileSync(repoReplies[0].outPath), Buffer.alloc(12, 30),
-      `仓库 films 作品 fps=30 捕获错误：${repoErr}`);
+      `仓库 films 作品 ./src/ 相对导入 fps=30 捕获错误：${repoErr}`);
     assert.deepEqual(readFileSync(repoReplies[1].outPath), Buffer.alloc(12, 24),
-      `仓库 films 作品 fps=24 捕获错误（滞留旧模块缓存）：${repoErr}`);
+      `仓库 films 作品 ./src/ 相对导入 fps=24 捕获错误（滞留旧模块缓存）：${repoErr}`);
   } finally {
     rmSync(repoFilm, { recursive: true, force: true });
   }
@@ -414,19 +418,15 @@ test('仓库根 engine 共享段与任意层级 node_modules 仍排除 ?v，收�
   mkdirSync(dep, { recursive: true });
   writeFileSync(join(dep, 'child.mjs'), 'console.log("child", new URL(import.meta.url).searchParams.get("v"));\n');
   writeFileSync(join(dep, 'index.mjs'), 'import "./child.mjs";\n');
-  // 仓库根共享段夹具：ROOT/engine/ 下放一对相对导入，首段命中即排除（跑完即删，不入库）。
-  // ROOT/src/ 不建盘上夹具：src/ 是金标准样片目录（护栏只读），其排除语义由 films-local 对照用例
-  // 与 daemon.mjs 的 SHARED_ROOT_DIRS 首段比对共同覆盖。
-  const engineProbe = join(root, 'engine', 'w3s3-probe');
-  mkdirSync(engineProbe, { recursive: true });
-  writeFileSync(join(engineProbe, 'child.mjs'), 'console.log("child", new URL(import.meta.url).searchParams.get("v"));\n');
-  writeFileSync(join(engineProbe, 'index.mjs'), 'import "./child.mjs";\n');
-  // 仓库内作品区对照夹具：films/ 下首段不在共享表，?v 必须透传
-  const filmProbe = join(root, 'films', 'w3s3-probe');
-  mkdirSync(filmProbe, { recursive: true });
-  writeFileSync(join(filmProbe, 'child.mjs'), 'console.log("child", new URL(import.meta.url).searchParams.get("v"));\n');
-  writeFileSync(join(filmProbe, 'index.mjs'), 'import "./child.mjs";\n');
+  // 仓库根共享段与作品区对照夹具均用 mkdtempSync 独占建目录，避免并行测试复用冲突或误删已有目录
+  const engineProbe = mkdtempSync(join(root, 'engine', 'w3s3-probe-'));
+  let filmProbe;
   try {
+    writeFileSync(join(engineProbe, 'child.mjs'), 'console.log("child", new URL(import.meta.url).searchParams.get("v"));\n');
+    writeFileSync(join(engineProbe, 'index.mjs'), 'import "./child.mjs";\n');
+    filmProbe = mkdtempSync(join(root, 'films', 'w3s3-probe-'));
+    writeFileSync(join(filmProbe, 'child.mjs'), 'console.log("child", new URL(import.meta.url).searchParams.get("v"));\n');
+    writeFileSync(join(filmProbe, 'index.mjs'), 'import "./child.mjs";\n');
     const daemonUrl = new URL('../../engine/offscreen/daemon.mjs', import.meta.url).href;
     const child = spawnSync(process.execPath, ['--input-type=module', '--eval', `
       import { pathToFileURL } from 'node:url';
@@ -458,7 +458,7 @@ test('仓库根 engine 共享段与任意层级 node_modules 仍排除 ?v，收�
     assert.equal(observed['films-local'], 'sig-30', `仓库内作品区子模块未透传 ?v：${child.stderr}`);
   } finally {
     rmSync(engineProbe, { recursive: true, force: true });
-    rmSync(filmProbe, { recursive: true, force: true });
+    if (filmProbe) rmSync(filmProbe, { recursive: true, force: true });
   }
   context.diagnostic('排除两处保持、作品区透传 3/3');
 });
@@ -507,4 +507,201 @@ test('CLI 在 stdin 保持打开时响应 shutdown 并以 0 退出', { timeout: 
   child.stdin.write('{"id":"done","op":"shutdown"}\n');
   assert.equal((await closed)[0], 0, stderr);
   assert.deepEqual(JSON.parse(stdout), { id: 'done', ok: true, stopping: true });
+});
+
+test('pool-ipc 透传 encode.gop 到编码器，冲突 gop 显式拒单', context => {
+  const { flags, plan, outRoot } = fixture(context);
+  // NVENC 显式 gop=1 在编码参数校验阶段直接拒绝，返回 contract.invalid-plan
+  const nvencReject = run([...host, ...flags.slice(0, -1), 'nvenc'], [{
+    ...plan, id: 'nvenc-gop1', op: 'render_frame', startFrame: 0, endFrame: 1,
+    outPath: join(outRoot, 'nvenc-gop1.mp4'), encode: { ...plan.encode, gop: 1 },
+  }]).replies[0];
+  assert.equal(nvencReject.ok, false);
+  assert.equal(nvencReject.code, 'contract.invalid-plan');
+
+  if (noFfmpeg) return context.diagnostic('无 FFmpeg，已验 NVENC gop=1 拒单');
+  // 6 帧分段指定 gop=2：真实 x264 编出关键帧应落在第 0、2、4 帧；若 gop 被静默忽略而改用 shardFrames=6，则仅第 0 帧为关键帧
+  const gopPlan = {
+    ...plan, id: 'gop2', startFrame: 0, endFrame: 6,
+    outPath: join(outRoot, 'gop2.mp4'),
+    encode: { ...plan.encode, gop: 2 },
+  };
+  const { replies: [reply] } = run([...host, ...flags], [gopPlan]);
+  checkSuccess(reply, gopPlan);
+  const { packets } = JSON.parse(execFileSync(FFPROBE(), [
+    '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=flags', '-of', 'json', gopPlan.outPath,
+  ], { encoding: 'utf8' }));
+  assert.equal(packets.length, 6);
+  const keyIndices = packets.map((p, i) => (p.flags?.includes('K') ? i : -1)).filter(i => i >= 0);
+  assert.deepEqual(keyIndices, [0, 2, 4], `gop=2 应在第 0/2/4 帧出关键帧，实得 ${JSON.stringify(keyIndices)}`);
+});
+
+test('pool-ipc --help 对齐 runCli 退出 0，用法参数错误退出 2，拒绝 Windows 盘符相对与 UNC 路径', context => {
+  const { flags, plan } = fixture(context);
+  for (const helpFlag of ['--help', '-h']) {
+    const r = spawnSync(process.execPath, [...cli, helpFlag], { cwd: root, encoding: 'utf8', timeout: 15000 });
+    assert.equal(r.status, 0, `${helpFlag}: ${r.stderr}`);
+    assert.match(r.stdout, /pool-ipc/);
+  }
+  for (const badArgs of [
+    ['--unknown-flag'],
+    ['--encoder', 'vp9'],
+    ['--film-root', 'relative/path'],
+    ['--out-root', '//server/share/out'],
+    ['extra-positional'],
+  ]) {
+    const r = spawnSync(process.execPath, [...cli, ...badArgs], { cwd: root, encoding: 'utf8', timeout: 15000 });
+    assert.equal(r.status, 2, `${badArgs.join(' ')} 应退出 2，实得 ${r.status}: ${r.stderr}`);
+  }
+  const wrongOrder = spawnSync(process.execPath, ['engine/offscreen/cli.mjs', '--json', 'pool-ipc'], { cwd: root, encoding: 'utf8', timeout: 15000 });
+  assert.equal(wrongOrder.status, 2, wrongOrder.stderr);
+
+  // 跨平台校验：显式拒绝 Windows 盘符相对路径与 UNC / 设备路径
+  const winDrive = 'C:';
+  const winAbs = [winDrive, 'work', 'a.mp4'].join('\\');
+  const winDev = `\\\\?\\${[winDrive, 'a.mp4'].join('\\')}`;
+  for (const badWin of [`${winDrive}foo`, `c:foo\\bar`, '\\foo\\bar', '/foo/bar', '\\\\server\\share\\a.mp4', '//server/share/a.mp4', winDev]) {
+    assert.throws(() => absolutePath(badWin, 'win32'), { code: 'contract.invalid-plan' }, `win32 应拒绝 ${badWin}`);
+  }
+  assert.equal(absolutePath(winAbs, 'win32'), winAbs);
+  for (const badPosix of ['//server/share/a.mp4', '\\\\server\\share\\a.mp4', 'C:foo', '\\foo']) {
+    assert.throws(() => absolutePath(badPosix, 'linux'), { code: 'contract.invalid-plan' }, `linux 应拒绝 ${badPosix}`);
+  }
+  assert.equal(absolutePath('/tmp/a.mp4', 'linux'), '/tmp/a.mp4');
+
+  // 实时 IPC 请求同样拒绝 UNC 与 Windows 盘符相对路径
+  const badPathReqs = [
+    { ...plan, id: 'unc-1', outPath: '//server/share/a.mp4' },
+    { ...plan, id: 'unc-2', outPath: '\\\\server\\share\\a.mp4' },
+    { ...plan, id: 'drive-rel', filmDir: 'C:films\\sample' },
+  ];
+  const { replies } = run([...cli, ...flags], badPathReqs);
+  for (const reply of replies) assert.equal(reply.code, 'contract.invalid-plan', JSON.stringify(reply));
+});
+
+test('空闲态与渲染态收到 SIGTERM 统一以 0 优雅退出并释放资源、清理半成品', {
+  skip: process.platform === 'win32' && '需要 POSIX 信号', timeout: 15000,
+}, async context => {
+  const { flags, plan, outRoot } = fixture(context);
+
+  // 1) 空闲态：完成一次 ping 后阻塞在 stdin，收到 SIGTERM 退出码 0
+  const idleChild = spawn(process.execPath, [...host, ...flags], { cwd: root, stdio: 'pipe' });
+  context.after(() => { if (idleChild.exitCode === null) idleChild.kill('SIGKILL'); });
+  let idleOut = '', idleErr = '';
+  idleChild.stdout.on('data', c => { idleOut += c; });
+  idleChild.stderr.on('data', c => { idleErr += c; });
+  const idleExit = once(idleChild, 'exit');
+  idleChild.stdin.write('{"id":"p1","op":"ping"}\n');
+  while (!idleOut.includes('\n')) await once(idleChild.stdout, 'data');
+  assert.equal(JSON.parse(idleOut.trim()).ok, true);
+  idleChild.kill('SIGTERM');
+  const [idleCode, idleSig] = await idleExit;
+  assert.equal(idleCode, 0, `空闲态 SIGTERM 应退出 0，实得 ${idleCode} / ${idleSig}: ${idleErr}`);
+  assert.equal(idleSig, null);
+
+  // 2) 渲染态：在途渲染收到 SIGTERM 立即中止、释放作品与设备、不留半成品、退出码 0
+  const slowHost = ['--input-type=module', '--eval', `
+    import { runPoolIpc } from './engine/offscreen/pool-ipc.mjs';
+    await runPoolIpc(process.argv.slice(1), {
+      loadGpuFn: async () => ({}),
+      requestDeviceFn: async () => ({ destroy() { console.log('device destroyed'); } }),
+      createHostFn: async () => ({
+        async load() { return {}; },
+        renderFrameYuv() {
+          console.log('render entered');
+          return new Promise(() => {});
+        },
+        async dispose() { console.log('work disposed'); },
+      }),
+    });
+  `, '--', ...flags];
+  const renderChild = spawn(process.execPath, slowHost, { cwd: root, stdio: 'pipe' });
+  context.after(() => { if (renderChild.exitCode === null) renderChild.kill('SIGKILL'); });
+  let renderErr = '';
+  let renderTermSent = false;
+  const renderExit = once(renderChild, 'exit');
+  renderChild.stderr.on('data', c => {
+    renderErr += c;
+    if (!renderTermSent && renderErr.includes('render entered')) {
+      renderTermSent = true;
+      renderChild.kill('SIGTERM');
+    }
+  });
+  const renderOut = join(outRoot, 'aborted.yuv');
+  renderChild.stdin.write(`${JSON.stringify({ ...plan, id: 'r1', op: 'render_frame', endFrame: 2, outputMode: 'yuv420p_file', outPath: renderOut })}\n`);
+  const [renderCode, renderSig] = await renderExit;
+  assert.equal(renderCode, 0, `渲染态 SIGTERM 应退出 0，实得 ${renderCode} / ${renderSig}: ${renderErr}`);
+  assert.equal(renderSig, null);
+  assert.match(renderErr, /work disposed\s+device destroyed/);
+  assert.equal(existsSync(renderOut), false, '被 SIGTERM 中止的渲染不得落盘目标文件');
+  assert.deepEqual(readdirSync(outRoot), [], '被 SIGTERM 中止的渲染不得残留半成品');
+});
+
+test('外部 --film-root 缓存签名递归覆盖 2 跳传递依赖（含循环引用），同 fps 改叶子即热失效重载', { timeout: 15000 }, async context => {
+  const dir = mkdtempSync(join(tmpdir(), 'beiming-pool-transitive-'));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const films = join(dir, 'films');
+  const filmDir = join(films, 'sample');
+  const srcDir = join(filmDir, 'src');
+  const outRoot = join(dir, 'output');
+  mkdirSync(srcDir, { recursive: true });
+  mkdirSync(outRoot);
+  const leafFile = join(srcDir, 'leaf.mjs');
+  writeFileSync(leafFile, 'export const val = 31;\n');
+  // 构造循环引用 mid <-> cycle，验证签名递归扫描防环不死循环
+  writeFileSync(join(srcDir, 'cycle.mjs'), 'import { tag } from "./mid.mjs";\nexport const getCycleTag = () => tag;\n');
+  writeFileSync(join(srcDir, 'mid.mjs'), 'import { val } from "./leaf.mjs";\nimport "./cycle.mjs";\nexport const tag = "mid";\nexport const readVal = () => val;\n');
+  const entryFile = join(filmDir, 'offscreen.mjs');
+  writeFileSync(entryFile, 'import { readVal } from "./src/mid.mjs";\nexport function build() { return { render: () => Buffer.from([readVal()]) }; }\n');
+
+  const sigBefore = computeWorkSignature(entryFile);
+  const child = spawn(process.execPath, [...host, '--film-root', films, '--out-root', outRoot, '--encoder', 'x264'], { cwd: root, stdio: 'pipe' });
+  context.after(() => { if (child.exitCode === null) child.kill('SIGKILL'); });
+  let stderr = '';
+  child.stderr.on('data', c => { stderr += c; });
+  let pendingLine = '';
+  const nextReply = () => new Promise((resolve, reject) => {
+    const tryConsume = () => {
+      const idx = pendingLine.indexOf('\n');
+      if (idx < 0) return false;
+      const line = pendingLine.slice(0, idx);
+      pendingLine = pendingLine.slice(idx + 1);
+      resolve(JSON.parse(line));
+      return true;
+    };
+    if (tryConsume()) return;
+    const onData = c => {
+      pendingLine += c;
+      if (tryConsume()) { child.stdout.off('data', onData); child.off('exit', onExit); }
+    };
+    const onExit = code => { child.stdout.off('data', onData); reject(new Error(`子进程提前退出 ${code}: ${stderr}`)); };
+    child.stdout.on('data', onData);
+    child.once('exit', onExit);
+  });
+
+  const makeReq = id => ({
+    id, op: 'render_frame', filmDir, shotId: 'S1', startFrame: 0, endFrame: 1, fps: 24,
+    width: 4, height: 2, outputMode: 'yuv420p_file', outPath: join(outRoot, `${id}.yuv`),
+  });
+  child.stdin.write(`${JSON.stringify(makeReq('r1'))}\n`);
+  const r1 = await nextReply();
+  assert.equal(r1.ok, true, r1.message);
+  assert.deepEqual(readFileSync(r1.outPath), Buffer.alloc(12, 31));
+
+  // 修改 2 跳叶子文件（改变内容与字节数），同 fps=24 再发请求必须刷新签名并重载新值
+  writeFileSync(leafFile, 'export const val = 55; // updated leaf\n');
+  const sigAfter = computeWorkSignature(entryFile);
+  assert.notEqual(sigAfter, sigBefore, '修改 2 跳叶子文件必须改变 computeWorkSignature 签名');
+
+  child.stdin.write(`${JSON.stringify(makeReq('r2'))}\n`);
+  const r2 = await nextReply();
+  assert.equal(r2.ok, true, r2.message);
+  assert.deepEqual(readFileSync(r2.outPath), Buffer.alloc(12, 55), `同 fps 改 2 跳叶子未刷新缓存：${stderr}`);
+  assert.equal(stderr.match(/work loaded/g)?.length, 2, '2 跳叶子变更后应重新加载作品');
+
+  const closed = once(child, 'close');
+  child.stdin.write('{"id":"stop","op":"shutdown"}\n');
+  const stop = await nextReply();
+  assert.equal(stop.stopping, true);
+  assert.equal((await closed)[0], 0, stderr);
 });
