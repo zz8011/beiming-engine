@@ -407,7 +407,10 @@ export async function main(argv = process.argv.slice(2)) {
   const kindLabel = kind === 'python' ? 'Python' : 'Node';
   const totalFiles = mine.length + extraViews.reduce((a, v) => a + v.files.length, 0);
   process.stdout.write(`${table(['域', '类型', '文件', '测试', '通过', '失败', '跳过', '耗时'], [[extras.length ? `${opts.domain}+${extras.join('+')}` : opts.domain, `${kindLabel}（${opts.part} 片${opts['with-node'] ? '+Node' : extras.length ? '，含捎带域' : ''}）`, String(totalFiles), r.counts.tests, r.counts.pass, r.counts.fail, r.counts.skipped, `${(r.durationMs / 1000).toFixed(1)}s`]])}\n`);
-  const rerun = isAudioPy ? `node tests/ci/shard-tests.mjs --domain audio --kind python --part ${opts.part}${opts['with-node'] ? ' --with-node' : ''}` : `node tests/ci/shard-tests.mjs --domain ${opts.domain} --part ${opts.part}${extras.length ? ` --extra-only ${extras.join(',')}` : ''}`;
+  const winFlag = opts.windows ? ' --windows' : '';
+  const rerun = isAudioPy
+    ? `node tests/ci/shard-tests.mjs${winFlag} --domain audio --kind python --part ${opts.part}${opts['with-node'] ? ' --with-node' : ''}`
+    : `node tests/ci/shard-tests.mjs${winFlag} --domain ${opts.domain} --part ${opts.part}${extras.length ? ` --extra-only ${extras.join(',')}` : ''}`;
   const error = exitCode === EXIT.OK ? null : new CliError(
     exitCode,
     status === 'env' ? 'DEPS_MISSING' : status === 'timeout' ? 'TIMEOUT' : 'TESTS_FAILED',

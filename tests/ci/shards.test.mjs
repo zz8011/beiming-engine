@@ -298,7 +298,10 @@ test('shard-tests.mjs：在夹具仓库上真跑——只跑本片的文件，�
   assert.deepEqual(JSON.parse(fs.readFileSync(report('b'), 'utf8')).suites[0].files, ['beiming/observe/b.test.mjs'], 'b 片只跑 b 片的文件');
   const c = await shard('c', 'c');
   assert.equal(c.code, 1, 'c 片的测试失败，退出码要是 1');
-  assert.deepEqual(JSON.parse(fs.readFileSync(report('c'), 'utf8')).suites[0].files, ['beiming/jobs/c.test.mjs'], 'c 片只跑 c 片的文件');
+  const repC = JSON.parse(fs.readFileSync(report('c'), 'utf8'));
+  assert.deepEqual(repC.suites[0].files, ['beiming/jobs/c.test.mjs'], 'c 片只跑 c 片的文件');
+  assert.match(repC.error?.hint || '', /node tests\/ci\/shard-tests\.mjs --domain beiming --part c\b/);
+  assert.doesNotMatch(repC.error?.hint || '', /--windows/, '非 --windows 模式重跑提示不应附带 --windows');
   const bad = [await shard('d', 'd'), ...await Promise.all([['--part', 'a'], ['--domain', 'audio', '--part', 'a'], ['--bogus'], ['--part', 'a', '--require', 'no-such-cap']].map(args => runNode(path.join(REPO, 'tests/ci/shard-tests.mjs'), ['--root', root, ...args])))];
   assert.deepEqual(bad.map(r => r.code), [2, 2, 2, 2, 2], bad.map(r => r.stderr).join('\n'));
   assert.equal((await runNode(path.join(REPO, 'tests/ci/shard-tests.mjs'), ['--help'])).code, 0);
@@ -586,4 +589,167 @@ test('shard-tests.mjs：suite.configError、suite.config.requires 与 resolvePyt
   assert.equal(repPy.error?.code, 'PYTHON_MISSING');
   assert.match(pyRes.stderr, /no-such-python-496/);
   assert.match(repPy.error?.message || '', /no-such-python-496/);
+});
+
+test('shard-tests.mjs（ci:node，非 --windows）：在夹具仓库上按 splitCi 真跑 a / b 两片，另一片失败不影响本片，支持串行标记与非 node 套件 Fail-Closed', async t => {
+  const { root, cleanup } = makeRepo({
+    'tests/ci/pre-push-snapshot.test.mjs': PASS('ci a 片重文件'),
+    'tests/ci/pre-push-policy.test.mjs': FAIL('ci b 片重文件故意失败'),
+    'tests/ci/run-tests.test.mjs': PASS('ci b 片次重文件'),
+    'tests/ci/alpha.test.mjs': `export const BEIMING_TEST_SERIAL = 'ci 串行独占';\n${PASS('ci a 片串行')}`,
+  });
+  t.after(cleanup);
+  const allCiFiles = [
+    'tests/ci/alpha.test.mjs',
+    'tests/ci/pre-push-policy.test.mjs',
+    'tests/ci/pre-push-snapshot.test.mjs',
+    'tests/ci/run-tests.test.mjs',
+  ];
+  const expected = splitCi(allCiFiles);
+  assert.ok(expected.a.includes('tests/ci/pre-push-snapshot.test.mjs') && expected.a.includes('tests/ci/alpha.test.mjs'));
+  assert.ok(expected.b.includes('tests/ci/pre-push-policy.test.mjs') && expected.b.includes('tests/ci/run-tests.test.mjs'));
+
+  const report = name => path.join(root, 'out', `${name}.json`);
+  const runCi = (part, name, extra = []) => runNode(
+    path.join(REPO, 'tests/ci/shard-tests.mjs'),
+    ['--root', root, '--domain', 'ci', '--part', part, '--report', report(name), ...extra],
+  );
+
+  const a = await runCi('a', 'ci-a');
+  assert.equal(a.code, 0, a.stderr);
+  const repA = JSON.parse(fs.readFileSync(report('ci-a'), 'utf8'));
+  assert.equal(repA.suites[0].id, 'ci:node[a]');
+  assert.deepEqual(repA.suites[0].files, expected.a, 'ci a 片应与 splitCi.a 逐项一致');
+  assert.match(a.stderr, /ci a 片 串行阶段（Node，1 个文件，不与其他测试同时跑）/);
+
+  const b = await runCi('b', 'ci-b');
+  assert.equal(b.code, 1, 'ci b 片有失败，退出码应为 1');
+  const repB = JSON.parse(fs.readFileSync(report('ci-b'), 'utf8'));
+  assert.equal(repB.suites[0].id, 'ci:node[b]');
+  assert.deepEqual(repB.suites[0].files, expected.b, 'ci b 片应与 splitCi.b 逐项一致');
+  assert.match(repB.error?.hint || '', /node tests\/ci\/shard-tests\.mjs --domain ci --part b\b/);
+  assert.doesNotMatch(repB.error?.hint || '', /--windows/, '非 --windows 下 ci 重跑提示不得含 --windows');
+
+  // 非法参数：非 --windows 下 ci 仅支持 a / b 与 node 类型
+  const bad = await Promise.all([
+    runCi('c', 'ci-c'),
+    runCi('a', 'ci-py', ['--kind', 'python']),
+  ]);
+  assert.deepEqual(bad.map(r => r.code), [2, 2], bad.map(r => r.stderr).join('\n'));
+
+  // 发现 ci:python 时 Fail-Closed 退出 4，不静默漏跑
+  const withPy = makeRepo({
+    'tests/ci/pre-push-snapshot.test.mjs': PASS('ci a 片'),
+    'tests/ci/test_ci_py.py': 'import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): self.assertTrue(True)\n',
+  });
+  t.after(withPy.cleanup);
+  const pyErr = await runNode(path.join(REPO, 'tests/ci/shard-tests.mjs'), ['--root', withPy.root, '--domain', 'ci', '--part', 'a']);
+  assert.equal(pyErr.code, 4, `发现 ci:python 时应退出码 4，实际 ${pyErr.code}：${pyErr.stderr}`);
+  assert.match(pyErr.stderr, /ci:python/);
+});
+
+test('shard-tests.mjs（--windows）：端到端夹具真跑覆盖 audio 三片（含 part c）、ci 与 beiming（按 splitWindows 非 render 三分）、拒绝 engine，且失败重跑提示透传 --windows', async t => {
+  const pyOk = name => `import unittest\nclass T(unittest.TestCase):\n    def test_${name}(self): self.assertTrue(True)\n`;
+  const pyFail = name => `import unittest\nclass T(unittest.TestCase):\n    def test_${name}(self): self.fail('${name} 故意失败')\n`;
+  const pyEnv = fixturePyEnv();
+
+  // 1) --windows --domain audio：缺省 kind 自动判 python，a 独占 test_audio_stream.py，b / c 覆盖其余文件，part c 失败重跑提示含 --windows
+  const audioRepo = makeRepo({
+    'tests/audio/test_audio_stream.py': pyOk('stream'),
+    'tests/audio/test_b1.py': pyOk('b1'),
+    'tests/audio/test_c1.py': pyFail('c1'),
+  });
+  t.after(audioRepo.cleanup);
+  const audioAll = ['tests/audio/test_audio_stream.py', 'tests/audio/test_b1.py', 'tests/audio/test_c1.py'];
+  const audioSplit = splitWindows('audio', audioAll);
+  assert.deepEqual(audioSplit, {
+    a: ['tests/audio/test_audio_stream.py'],
+    b: ['tests/audio/test_b1.py'],
+    c: ['tests/audio/test_c1.py'],
+  });
+  const runWinAudio = (part, name, extra = []) => runNode(
+    path.join(REPO, 'tests/ci/shard-tests.mjs'),
+    ['--root', audioRepo.root, '--windows', '--domain', 'audio', '--part', part, '--report', path.join(audioRepo.root, 'out', `${name}.json`), ...extra],
+    { env: pyEnv },
+  );
+  const wa = await runWinAudio('a', 'win-audio-a');
+  assert.equal(wa.code, 0, wa.stderr);
+  const repWa = JSON.parse(fs.readFileSync(path.join(audioRepo.root, 'out', 'win-audio-a.json'), 'utf8'));
+  assert.equal(repWa.suites[0].id, 'audio:python[a]');
+  assert.deepEqual(repWa.suites[0].files, ['tests/audio/test_audio_stream.py']);
+
+  const wb = await runWinAudio('b', 'win-audio-b');
+  assert.equal(wb.code, 0, wb.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(audioRepo.root, 'out', 'win-audio-b.json'), 'utf8')).suites[0].files, ['tests/audio/test_b1.py']);
+
+  const wc = await runWinAudio('c', 'win-audio-c');
+  assert.equal(wc.code, 1, 'Windows audio part c 故意失败，退出码应为 1');
+  const repWc = JSON.parse(fs.readFileSync(path.join(audioRepo.root, 'out', 'win-audio-c.json'), 'utf8'));
+  assert.equal(repWc.suites[0].id, 'audio:python[c]');
+  assert.deepEqual(repWc.suites[0].files, ['tests/audio/test_c1.py']);
+  assert.match(repWc.error?.hint || '', /node tests\/ci\/shard-tests\.mjs --windows --domain audio --kind python --part c\b/, 'Windows audio c 片失败重跑提示必须保留 --windows');
+
+  const badWinAudio = await Promise.all([
+    runWinAudio('d', 'win-audio-d'),
+    runWinAudio('a', 'win-audio-node', ['--kind', 'node']),
+  ]);
+  assert.deepEqual(badWinAudio.map(r => r.code), [2, 2], badWinAudio.map(r => r.stderr).join('\n'));
+
+  // 2) --windows --domain ci：按 splitWindows 二分，b 片失败重跑提示保留 --windows，part c 退出码 2
+  const ciRepo = makeRepo({
+    'tests/ci/pre-push-snapshot.test.mjs': PASS('win ci a'),
+    'tests/ci/pre-push-policy.test.mjs': FAIL('win ci b 故意失败'),
+  });
+  t.after(ciRepo.cleanup);
+  const runWinCi = (part, name) => runNode(
+    path.join(REPO, 'tests/ci/shard-tests.mjs'),
+    ['--root', ciRepo.root, '--windows', '--domain', 'ci', '--part', part, '--report', path.join(ciRepo.root, 'out', `${name}.json`)],
+  );
+  const wciA = await runWinCi('a', 'win-ci-a');
+  assert.equal(wciA.code, 0, wciA.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(ciRepo.root, 'out', 'win-ci-a.json'), 'utf8')).suites[0].files, ['tests/ci/pre-push-snapshot.test.mjs']);
+  const wciB = await runWinCi('b', 'win-ci-b');
+  assert.equal(wciB.code, 1, 'Windows ci b 片失败退出码应为 1');
+  const repWciB = JSON.parse(fs.readFileSync(path.join(ciRepo.root, 'out', 'win-ci-b.json'), 'utf8'));
+  assert.deepEqual(repWciB.suites[0].files, ['tests/ci/pre-push-policy.test.mjs']);
+  assert.match(repWciB.error?.hint || '', /node tests\/ci\/shard-tests\.mjs --windows --domain ci --part b\b/, 'Windows ci 失败重跑提示必须保留 --windows');
+  assert.equal((await runWinCi('c', 'win-ci-c')).code, 2, 'Windows ci 仅支持 a / b 两片');
+
+  // 3) --windows --domain beiming：按 splitWindows 二分（jobs 归 a、cards+observe 归 b，与 render 三分不同），part c 退出码 2，失败重跑提示保留 --windows
+  const bmRepo = makeRepo({
+    'beiming/jobs/j.test.mjs': FAIL('win beiming a 故意失败'),
+    'beiming/observe/o.test.mjs': PASS('win beiming b observe'),
+    'beiming/cards/c.test.mjs': PASS('win beiming b cards'),
+  });
+  t.after(bmRepo.cleanup);
+  const bmSplit = splitWindows('beiming', ['beiming/jobs/j.test.mjs', 'beiming/observe/o.test.mjs', 'beiming/cards/c.test.mjs']);
+  assert.deepEqual(bmSplit, {
+    a: ['beiming/jobs/j.test.mjs'],
+    b: ['beiming/cards/c.test.mjs', 'beiming/observe/o.test.mjs'],
+  });
+  const runWinBm = (part, name) => runNode(
+    path.join(REPO, 'tests/ci/shard-tests.mjs'),
+    ['--root', bmRepo.root, '--windows', '--domain', 'beiming', '--part', part, '--report', path.join(bmRepo.root, 'out', `${name}.json`)],
+  );
+  const wbmA = await runWinBm('a', 'win-bm-a');
+  assert.equal(wbmA.code, 1, 'Windows beiming a 片失败退出码应为 1');
+  const repWbmA = JSON.parse(fs.readFileSync(path.join(bmRepo.root, 'out', 'win-bm-a.json'), 'utf8'));
+  assert.deepEqual(repWbmA.suites[0].files, ['beiming/jobs/j.test.mjs'], 'Windows beiming 必须走 splitWindows 而非 render 的 splitBeiming');
+  assert.match(repWbmA.error?.hint || '', /node tests\/ci\/shard-tests\.mjs --windows --domain beiming --part a\b/, 'Windows beiming 失败重跑提示必须保留 --windows');
+  const wbmB = await runWinBm('b', 'win-bm-b');
+  assert.equal(wbmB.code, 0, wbmB.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(bmRepo.root, 'out', 'win-bm-b.json'), 'utf8')).suites[0].files, ['beiming/cards/c.test.mjs', 'beiming/observe/o.test.mjs']);
+  assert.equal((await runWinBm('c', 'win-bm-c')).code, 2, 'Windows beiming 仅支持 a / b 两片');
+
+  // 4) --windows --domain engine：非法域必须 Fail-Closed 退出码 2
+  const engRepo = makeRepo({
+    'tests/engine/e1.test.mjs': PASS('e1'),
+    'tests/engine/e2.test.mjs': PASS('e2'),
+  });
+  t.after(engRepo.cleanup);
+  const wEng = await runNode(
+    path.join(REPO, 'tests/ci/shard-tests.mjs'),
+    ['--root', engRepo.root, '--windows', '--domain', 'engine', '--part', 'a'],
+  );
+  assert.equal(wEng.code, 2, `--windows 下不支持 engine 域分片，应退出 2，实际 ${wEng.code}：${wEng.stderr}`);
 });

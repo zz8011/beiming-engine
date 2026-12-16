@@ -685,8 +685,97 @@ test('renderRuns：golden 拒绝缩进续行、失败重试、跨 job 重复与�
   assert.throws(() => renderRuns(valid.replace("'golden'", "'golden' && false")), /golden 步骤条件/);
 });
 
+function assertUnitNode24Steps(unit24) {
+  assert.ok(unit24 && typeof unit24 === 'object', 'ci.yml 缺少 unit-node24 job');
+  assert.equal(unit24.name, '${{ matrix.part }}', 'unit-node24 名称必须透传 matrix.part');
+  assert.equal(unit24.strategy?.['fail-fast'], false, 'unit-node24 必须设置 fail-fast: false');
+  assert.equal(
+    unit24.strategy?.matrix?.include,
+    "${{ fromJSON(needs.filter.outputs.plan || '{}').unit24 }}",
+    'unit-node24 矩阵必须来自 filter.outputs.plan.unit24',
+  );
+  const steps = unit24.steps ?? [];
+  const runTestsSteps = steps.filter(s => typeof s.run === 'string' && s.run.includes('tools/run-tests.mjs'));
+  const shardSteps = steps.filter(s => typeof s.run === 'string' && s.run.includes('tests/ci/shard-tests.mjs'));
+  assert.equal(runTestsSteps.length, 1, 'unit-node24 必须恰有一步 tools/run-tests.mjs');
+  assert.equal(shardSteps.length, 1, 'unit-node24 必须恰有一步 tests/ci/shard-tests.mjs');
+
+  const [runStep] = runTestsSteps;
+  const [shardStep] = shardSteps;
+  assert.equal(runStep.if, '!matrix.shard', 'unit-node24 非分片步骤必须以 !matrix.shard 与分片步骤严格互斥');
+  assert.equal(shardStep.if, 'matrix.shard', 'unit-node24 分片步骤必须以 matrix.shard 门控');
+  assert.equal(runStep.env?.BEIMING_PY, '${{ steps.venv.outputs.python-path }}', 'unit-node24 非分片步骤必须注入验真后的 BEIMING_PY');
+  assert.equal(shardStep.env?.BEIMING_PY, '${{ steps.venv.outputs.python-path }}', 'unit-node24 分片步骤必须注入验真后的 BEIMING_PY');
+  assert.equal(shardStep.env?.SHARD, '${{ matrix.shard }}', 'unit-node24 分片步骤 env.SHARD 必须透传 matrix.shard，严禁硬编码');
+  assert.equal(shardStep.env?.SHARD_DOMAIN, '${{ matrix.shard_domain }}', 'unit-node24 分片步骤 env.SHARD_DOMAIN 必须透传 matrix.shard_domain，严禁硬编码');
+
+  const norm = s => String(s ?? '').trim().replace(/\s+/g, ' ');
+  assert.equal(
+    norm(runStep.run),
+    'node tools/run-tests.mjs --parallel --timeout 900 --require python ${{ matrix.tests_args }} --report out/ci/${{ matrix.part }}.json',
+    'unit-node24 非分片命令必须透传 matrix.tests_args 与 matrix.part',
+  );
+  assert.equal(
+    norm(shardStep.run),
+    'node tests/ci/shard-tests.mjs --domain "$SHARD_DOMAIN" --part "$SHARD" --timeout 900 --require python --report out/ci/${{ matrix.part }}.json',
+    'unit-node24 分片命令必须透传 "$SHARD_DOMAIN" / "$SHARD" / matrix.part 且不得携带 --windows 或硬编码分片',
+  );
+
+  const upload = steps.find(s => String(s.uses ?? '').startsWith('actions/upload-artifact@'));
+  assert.ok(upload, 'unit-node24 必须上传测试报告产物');
+  assert.equal(upload.with?.name, '${{ matrix.part }}', 'unit-node24 产物名必须按 matrix.part 隔离');
+}
+
+test('assertUnitNode24Steps：拦截 unit-node24 硬编码 SHARD/SHARD_DOMAIN、缺失互斥 if、重复步骤与误传 --windows', () => {
+  const realJob = parseYaml(read('.github/workflows/ci.yml'), { strict: true, uniqueKeys: true }).jobs['unit-node24'];
+  assertUnitNode24Steps(realJob);
+
+  const clone = () => structuredClone(realJob);
+  // 1) 硬编码 env.SHARD
+  {
+    const j = clone();
+    j.steps.find(s => s.run?.includes('shard-tests.mjs')).env.SHARD = 'a';
+    assert.throws(() => assertUnitNode24Steps(j), /SHARD/);
+  }
+  // 2) 命令行硬编码 --part a（绕过 $SHARD）
+  {
+    const j = clone();
+    const s = j.steps.find(x => x.run?.includes('shard-tests.mjs'));
+    s.run = s.run.replace('--part "$SHARD"', '--part a');
+    assert.throws(() => assertUnitNode24Steps(j), /分片命令/);
+  }
+  // 3) 命令行硬编码 --domain ci（绕过 $SHARD_DOMAIN）
+  {
+    const j = clone();
+    const s = j.steps.find(x => x.run?.includes('shard-tests.mjs'));
+    s.run = s.run.replace('--domain "$SHARD_DOMAIN"', '--domain ci');
+    assert.throws(() => assertUnitNode24Steps(j), /分片命令/);
+  }
+  // 4) 缺失或放宽互斥 if
+  {
+    const j = clone();
+    delete j.steps.find(x => x.run?.includes('run-tests.mjs')).if;
+    assert.throws(() => assertUnitNode24Steps(j), /互斥/);
+  }
+  // 5) 误加 --windows
+  {
+    const j = clone();
+    const s = j.steps.find(x => x.run?.includes('shard-tests.mjs'));
+    s.run = s.run.replace('shard-tests.mjs', 'shard-tests.mjs --windows');
+    assert.throws(() => assertUnitNode24Steps(j), /--windows/);
+  }
+  // 6) 缺失 SHARD_DOMAIN
+  {
+    const j = clone();
+    delete j.steps.find(x => x.run?.includes('shard-tests.mjs')).env.SHARD_DOMAIN;
+    assert.throws(() => assertUnitNode24Steps(j), /SHARD_DOMAIN/);
+  }
+});
+
 test('ci.yml：unit-node24 与 render 的各路、golden 和 smoke 并行且互不拖累（LPT 耗时降序置顶）；smoke-render 汇总各路，release.yml 要的产物名只由 smoke 一路上传', () => {
   const text = read('.github/workflows/ci.yml');
+  const parsed = parseYaml(text, { strict: true, uniqueKeys: true });
+  assertUnitNode24Steps(parsed.jobs['unit-node24']);
   const jobs = jobsOf(text);
   const renderLegs = FULL.render;
   assert.equal(renderLegs.length, 12, 'render 全量 = golden + smoke + 10 路测试分片');
@@ -1309,8 +1398,7 @@ test('分片不重不漏且按真实媒体依赖划分：windows-paths 十三路
   // 2) Node 24（unit-node24 三片 + render 十路测试分片）不重不漏
   assert.deepEqual(FULL.unit24.map(l => l.part), ['unit-node24-a', 'unit-node24-b', 'unit-node24-c']);
   assert.equal(FULL.unit24_gate, 'unit-node24-a\nunit-node24-b\nunit-node24-c');
-  assert.match(jobs['unit-node24'], /name: \$\{\{ matrix\.part \}\}/);
-  assert.match(jobs['unit-node24'], /fail-fast: false/);
+  assertUnitNode24Steps(parseYaml(read('.github/workflows/ci.yml'), { strict: true, uniqueKeys: true }).jobs['unit-node24']);
   const renderLegs = renderLegsOf();
   assert.equal(renderLegs.length, 10, 'render 应有 10 路测试分片');
   const node24Legs = [
@@ -1960,6 +2048,129 @@ test('ci.yml：自托管路径跳过全部云端缓存读写，托管路径保�
   }
 });
 
+const VENV_VERIFY_CODE = 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numpy, PIL, scipy, soundfile, soxr';
+
+// 按自托管 / 托管命中验真 / 托管重建 / 托管重建后二次验真四段拆分 Linux prepare.run，禁止跨分支正则逃逸
+function assertLinuxVenvPrepareRun(runText, jobName) {
+  const text = String(runText ?? '');
+  assert.doesNotMatch(text, /--no-verify-hashes/, `${jobName} 严禁放宽哈希校验`);
+  const top = /^([\s\S]*?)^if \[ "\$RUNNER_ENVIRONMENT" = "self-hosted" \]; then\n([\s\S]*?)^else\n([\s\S]*?)^fi\n([\s\S]*)$/m.exec(text);
+  assert.ok(top, `${jobName} prepare.run 必须按 self-hosted / hosted 顶层 if/else 结构分段`);
+  const [, preamble, selfHostedBlock, hostedBlock, tailBlock] = top;
+
+  assert.match(preamble, /venv="\$RUNNER_TEMP\/\.venv-ci"/, `${jobName} 虚拟环境路径必须指向 $RUNNER_TEMP/.venv-ci`);
+  assert.match(preamble, /py="\$venv\/bin\/python"/, `${jobName} 虚拟环境解释器路径必须指向 $venv/bin/python`);
+
+  // 段 1：自托管分支
+  assert.match(selfHostedBlock, /^\s*py="\$SETUP_PY"\s*$/m, `${jobName} 自托管分支须保持 setup-python 解释器`);
+  assert.match(selfHostedBlock, /if \[ -f requirements\.lock \]; then "\$py" -m pip install --require-hashes -r requirements\.lock/, `${jobName} 自托管分支锁文件须强制 --require-hashes`);
+  assert.match(selfHostedBlock, /else "\$py" -m pip install -r requirements\.txt; fi/, `${jobName} 自托管分支无锁文件须回退 requirements.txt`);
+
+  // 段 2 / 3 / 4：托管分支拆分为命中验真、重建、重建后二次验真三段独立断言
+  const hosted = /^([\s\S]*?)^ {2}if \[ "\$VENV_CACHE_HIT" = "true" \]; then\n([\s\S]*?)^ {2}fi\n {2}if \[ "\$valid" != "true" \]; then\n([\s\S]*?)^ {2}fi\n([\s\S]*)$/m.exec(hostedBlock);
+  assert.ok(hosted, `${jobName} 托管分支必须清晰拆分为命中验真 / 重建 / 重建后二次验真三段`);
+  const [, hostedInit, hitVerifyBlock, rebuildBlock, postVerifyBlock] = hosted;
+
+  assert.match(hostedInit, /^\s*valid=false\s*$/m, `${jobName} 托管分支须默认 valid=false（Fail-Closed）`);
+
+  // 段 2：命中验真段
+  const verifyLit = VENV_VERIFY_CODE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  assert.match(hitVerifyBlock, new RegExp(`\\[ -x "\\$py" \\] && "\\$py" -I -c '${verifyLit}'`), `${jobName} 命中段必须独立验真解释器与全部核心锁定包`);
+  assert.match(hitVerifyBlock, /^\s*valid=true\s*$/m, `${jobName} 命中验真通过后才置 valid=true`);
+  assert.match(hitVerifyBlock, /::warning::Python 虚拟环境缓存缺失或不可用/, `${jobName} 命中验真失败须告警重建`);
+
+  // 段 3：重建段（进一步拆分 requirements.lock 与 requirements.txt 两段，防止无 uv 回退漏 --require-hashes 被自托管段掩盖）
+  assert.match(rebuildBlock, /^\s*rm -rf "\$venv"\s*$/m, `${jobName} 重建段必须先清空残缺 .venv-ci`);
+  assert.match(rebuildBlock, /^\s*"\$SETUP_PY" -m venv "\$venv"\s*$/m, `${jobName} 重建段必须由 $SETUP_PY 重建 venv`);
+  const rebuildSplit = /if \[ -f requirements\.lock \]; then\n([\s\S]*?)^\s*else\n([\s\S]*?)^\s*fi\s*$/m.exec(rebuildBlock);
+  assert.ok(rebuildSplit, `${jobName} 重建段必须区分 requirements.lock 与 requirements.txt`);
+  const [, lockBlock, txtBlock] = rebuildSplit;
+  assert.match(lockBlock, /command -v uv >\/dev\/null 2>&1; then uv pip install --python "\$py" --require-hashes -r requirements\.lock/, `${jobName} 重建段有 uv 且有锁文件须走 uv --require-hashes`);
+  assert.match(lockBlock, /else "\$py" -m pip install --require-hashes -r requirements\.lock; fi/, `${jobName} 重建段无 uv 回退 pip 必须独立保留 --require-hashes`);
+  assert.match(txtBlock, /command -v uv >\/dev\/null 2>&1; then uv pip install --python "\$py" -r requirements\.txt/, `${jobName} 重建段无锁文件有 uv 须回退 requirements.txt`);
+  assert.match(txtBlock, /else "\$py" -m pip install -r requirements\.txt; fi/, `${jobName} 重建段无锁文件无 uv 须回退 pip requirements.txt`);
+
+  // 段 4：重建后二次验真段（严格位于 rebuildBlock 之外）
+  assert.match(postVerifyBlock, new RegExp(`"\\$py" -I -c '${verifyLit}'`), `${jobName} 重建后必须独立执行二次 import 验真`);
+
+  // 收尾输出
+  assert.match(tailBlock, /echo "python-path=\$py" >> "\$GITHUB_OUTPUT"/, `${jobName} 末尾必须输出 python-path`);
+}
+
+// 按自托管 / 托管命中验真 / 托管重建 / 托管重建后二次验真四段拆分 Windows prepare.run，禁止跨分支正则逃逸
+function assertWindowsVenvPrepareRun(runText) {
+  const text = String(runText ?? '');
+  assert.doesNotMatch(text, /--no-verify-hashes/, 'windows-paths-matrix 严禁放宽哈希校验');
+  const top = /^([\s\S]*?)^if \(\$env:RUNNER_ENVIRONMENT -eq 'self-hosted'\) \{\n([\s\S]*?)^\} else \{\n([\s\S]*?)^\}\n([\s\S]*)$/m.exec(text);
+  assert.ok(top, 'windows-paths-matrix prepare.run 必须按 self-hosted / hosted 顶层 if/else 结构分段');
+  const [, preamble, selfHostedBlock, hostedBlock, tailBlock] = top;
+
+  assert.match(preamble, /\$ErrorActionPreference\s*=\s*'Stop'/);
+  assert.match(preamble, /\$venv\s*=\s*Join-Path\s+\$env:RUNNER_TEMP\s+'\.venv-ci'/);
+  assert.match(preamble, /\$py\s*=\s*Join-Path\s+\$venv\s+'Scripts\\python\.exe'/);
+  const verifyLit = VENV_VERIFY_CODE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  assert.match(preamble, new RegExp(`\\$verifyCode\\s*=\\s*'${verifyLit}'`), 'windows-paths-matrix $verifyCode 必须验真 Python 3.12 与全部核心锁定包');
+
+  // 段 1：自托管分支
+  assert.match(selfHostedBlock, /^\s*\$py\s*=\s*\$env:SETUP_PY\s*$/m, 'windows-paths-matrix 自托管分支须保持 setup-python 解释器');
+  assert.match(selfHostedBlock, /if \(Test-Path -LiteralPath 'requirements\.lock'\) \{ & \$py -m pip install --require-hashes -r requirements\.lock \}/, 'windows-paths-matrix 自托管分支锁文件须强制 --require-hashes');
+  assert.match(selfHostedBlock, /else \{ & \$py -m pip install -r requirements\.txt \}/, 'windows-paths-matrix 自托管分支无锁文件须回退 requirements.txt');
+  assert.match(selfHostedBlock, /if \(\$LASTEXITCODE -ne 0\) \{ exit \$LASTEXITCODE \}/, 'windows-paths-matrix 自托管分支安装失败必须按 $LASTEXITCODE 非零退出');
+
+  // 段 2 / 3 / 4：托管分支拆分为命中验真、重建、重建后二次验真三段
+  const hosted = /^([\s\S]*?)^ {2}if \(\$env:VENV_CACHE_HIT -eq 'true'\) \{\n([\s\S]*?)^ {2}\}\n {2}if \(-not \$valid\) \{\n([\s\S]*?)^ {2}\}\n([\s\S]*)$/m.exec(hostedBlock);
+  assert.ok(hosted, 'windows-paths-matrix 托管分支必须清晰拆分为命中验真 / 重建 / 重建后二次验真三段');
+  const [, hostedInit, hitVerifyBlock, rebuildBlock, postVerifyBlock] = hosted;
+
+  assert.match(hostedInit, /^\s*\$valid\s*=\s*\$false\s*$/m, 'windows-paths-matrix 托管分支须默认 $valid = $false（Fail-Closed）');
+
+  // 段 2：命中验真段
+  assert.match(hitVerifyBlock, /Test-Path -LiteralPath \$py -PathType Leaf/, 'windows-paths-matrix 命中段须确认 $py 为常规文件');
+  assert.match(hitVerifyBlock, /& \$py -I -c \$verifyCode/, 'windows-paths-matrix 命中段必须独立执行 & $py -I -c $verifyCode 验真');
+  assert.match(hitVerifyBlock, /if \(\$LASTEXITCODE -eq 0\) \{ \$valid = \$true \}/, 'windows-paths-matrix 命中验真返回 0 才置 $valid = $true');
+  assert.match(hitVerifyBlock, /::warning::Python 虚拟环境缓存缺失或不可用/, 'windows-paths-matrix 命中验真失败须告警重建');
+
+  // 段 3：重建段（进一步拆分 requirements.lock 与 requirements.txt 两段）
+  assert.match(rebuildBlock, /Remove-Item -LiteralPath \$venv -Recurse -Force/, 'windows-paths-matrix 重建段必须先清空残缺 .venv-ci');
+  assert.match(rebuildBlock, /& \$env:SETUP_PY -m venv \$venv\n\s+if \(\$LASTEXITCODE -ne 0\) \{ exit \$LASTEXITCODE \}/, 'windows-paths-matrix 重建段必须用 $env:SETUP_PY 建 venv 并核对 $LASTEXITCODE');
+  const rebuildSplit = /if \(Test-Path -LiteralPath 'requirements\.lock'\) \{\n([\s\S]*?)^\s*\} else \{\n([\s\S]*?)^\s*\}\n\s*if \(\$LASTEXITCODE -ne 0\) \{ exit \$LASTEXITCODE \}/m.exec(rebuildBlock);
+  assert.ok(rebuildSplit, 'windows-paths-matrix 重建段必须区分 requirements.lock 与 requirements.txt 并在安装后校验 $LASTEXITCODE');
+  const [, lockBlock, txtBlock] = rebuildSplit;
+  assert.match(lockBlock, /Get-Command uv -ErrorAction SilentlyContinue\) \{ uv pip install --python \$py --require-hashes -r requirements\.lock \}/, 'windows-paths-matrix 重建段有 uv 且有锁文件须走 uv --require-hashes');
+  assert.match(lockBlock, /else \{ & \$py -m pip install --require-hashes -r requirements\.lock \}/, 'windows-paths-matrix 重建段无 uv 回退 pip 必须独立保留 --require-hashes');
+  assert.match(txtBlock, /Get-Command uv -ErrorAction SilentlyContinue\) \{ uv pip install --python \$py -r requirements\.txt \}/, 'windows-paths-matrix 重建段无锁文件有 uv 须回退 requirements.txt');
+  assert.match(txtBlock, /else \{ & \$py -m pip install -r requirements\.txt \}/, 'windows-paths-matrix 重建段无锁文件无 uv 须回退 pip requirements.txt');
+
+  // 段 4：重建后二次验真段（严格位于 rebuildBlock 之外）
+  assert.match(postVerifyBlock, /\$global:LASTEXITCODE\s*=\s*0\n\s*& \$py -I -c \$verifyCode\n\s*if \(\$LASTEXITCODE -ne 0\) \{ exit \$LASTEXITCODE \}/, 'windows-paths-matrix 重建后必须独立执行二次 import 验真并校验 $LASTEXITCODE');
+
+  // 收尾输出
+  assert.match(tailBlock, /"python-path=\$py"\s*\|\s*Out-File\s+-FilePath\s+\$env:GITHUB_OUTPUT\s+-Encoding\s+utf8\s+-Append/);
+}
+
+test('assertLinuxVenvPrepareRun / assertWindowsVenvPrepareRun：三段拆分反变异自检（删命中验真 / 删重建后二次验真 / 托管无 uv 漏 --require-hashes 均必红）', () => {
+  const parsed = parseYaml(read('.github/workflows/ci.yml'), { strict: true, uniqueKeys: true });
+  const linuxRun = parsed.jobs['unit-matrix'].steps.find(s => s.id === 'venv').run;
+  const winRun = parsed.jobs['windows-paths-matrix'].steps.find(s => s.id === 'venv').run;
+  assertLinuxVenvPrepareRun(linuxRun, 'unit-matrix');
+  assertWindowsVenvPrepareRun(winRun);
+
+  // Linux 反变异：1) 删命中验真 2) 删重建后二次验真 3) 托管无 uv 回退删 --require-hashes
+  assert.throws(() => assertLinuxVenvPrepareRun(linuxRun.replace(`&& "$py" -I -c '${VENV_VERIFY_CODE}'`, '&& true'), 'mut-hit'), /命中段/);
+  const linuxLastVerify = linuxRun.lastIndexOf(`"$py" -I -c '${VENV_VERIFY_CODE}'`);
+  assert.throws(() => assertLinuxVenvPrepareRun(`${linuxRun.slice(0, linuxLastVerify)}true${linuxRun.slice(linuxLastVerify + `"$py" -I -c '${VENV_VERIFY_CODE}'`.length)}`, 'mut-post'), /二次 import 验真/);
+  const linuxNoUvIdx = linuxRun.lastIndexOf('else "$py" -m pip install --require-hashes -r requirements.lock; fi');
+  assert.throws(() => assertLinuxVenvPrepareRun(`${linuxRun.slice(0, linuxNoUvIdx)}else "$py" -m pip install -r requirements.lock; fi${linuxRun.slice(linuxNoUvIdx + 'else "$py" -m pip install --require-hashes -r requirements.lock; fi'.length)}`, 'mut-hash'), /无 uv 回退 pip/);
+
+  // Windows 反变异：1) 删命中验真 2) 删重建后二次验真 3) 托管无 uv 回退删 --require-hashes
+  const winFirstVerify = winRun.indexOf('& $py -I -c $verifyCode');
+  assert.throws(() => assertWindowsVenvPrepareRun(`${winRun.slice(0, winFirstVerify)}# removed${winRun.slice(winFirstVerify + '& $py -I -c $verifyCode'.length)}`), /命中段/);
+  const winLastVerify = winRun.lastIndexOf('& $py -I -c $verifyCode');
+  assert.throws(() => assertWindowsVenvPrepareRun(`${winRun.slice(0, winLastVerify)}# removed${winRun.slice(winLastVerify + '& $py -I -c $verifyCode'.length)}`), /二次 import 验真/);
+  const winNoUvIdx = winRun.lastIndexOf('else { & $py -m pip install --require-hashes -r requirements.lock }');
+  assert.throws(() => assertWindowsVenvPrepareRun(`${winRun.slice(0, winNoUvIdx)}else { & $py -m pip install -r requirements.lock }${winRun.slice(winNoUvIdx + 'else { & $py -m pip install --require-hashes -r requirements.lock }'.length)}`), /无 uv 回退 pip/);
+});
+
 test('ci.yml：Linux Python 整目录缓存按锁文件与平台分键、命中先验真且失败清空重装；WonderX 字体子集按全部输入分键并 Fail-Closed 复核', () => {
   const parsed = parseYaml(read('.github/workflows/ci.yml'), { strict: true, uniqueKeys: true });
   const cacheAction = 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9';
@@ -1988,13 +2199,7 @@ test('ci.yml：Linux Python 整目录缓存按锁文件与平台分键、命中�
     assert.doesNotMatch(cache.with?.key, /env\.ImageVersion/, `${jobName} 缓存键不得再用恒为空的 env.ImageVersion 表达式`);
     assert.match(cache.with?.key, /hashFiles\('requirements\.lock', 'requirements\.txt', 'requirements\.in'\)/, `${jobName} 缺 requirements.lock 时仍须按 requirements.txt / requirements.in 分键`);
     assert.equal(prepare.env?.VENV_CACHE_HIT, '${{ steps.venv_cache.outputs.cache-hit }}');
-    assert.match(prepare.run, /\[ "\$VENV_CACHE_HIT" = "true" \]/);
-    assert.match(prepare.run, /\[ -x "\$py" \] && "\$py" -I -c 'import sys; assert sys\.version_info\[:2\] == \(3, 12\); import brotli, fontTools, numpy, PIL, scipy, soundfile, soxr'/, `${jobName} 命中后必须验真解释器与全部核心锁定包`);
-    assert.match(prepare.run, /rm -rf "\$venv"[\s\S]*"\$SETUP_PY" -m venv "\$venv"/, `${jobName} 残缺缓存必须清空重建`);
-    assert.match(prepare.run, /uv pip install --python "\$py" --require-hashes -r requirements\.lock/);
-    assert.match(prepare.run, /"\$py" -m pip install --require-hashes -r requirements\.lock/);
-    assert.match(prepare.run, /if \[ "\$RUNNER_ENVIRONMENT" = "self-hosted" \]; then\n\s+py="\$SETUP_PY"\n\s+if \[ -f requirements\.lock \]; then "\$py" -m pip install --require-hashes -r requirements\.lock/, `${jobName} 自托管分支须保持 setup-python 解释器与哈希安装`);
-    assert.match(prepare.run, /echo "python-path=\$py" >> "\$GITHUB_OUTPUT"/);
+    assertLinuxVenvPrepareRun(prepare.run, jobName);
     for (const step of steps.filter(s => s.env?.BEIMING_PY)) assert.equal(step.env.BEIMING_PY, '${{ steps.venv.outputs.python-path }}', `${jobName} 后续步骤必须使用验真后的虚拟环境`);
     venvScripts.push(prepare.run);
     if (process.platform !== 'win32') {
@@ -2028,13 +2233,7 @@ test('ci.yml：Linux Python 整目录缓存按锁文件与平台分键、命中�
     assert.equal(prepare.env?.SETUP_PY, '${{ steps.py.outputs.python-path }}');
     assert.equal(prepare.env?.VENV_CACHE_HIT, '${{ steps.venv_cache.outputs.cache-hit }}');
     assert.equal(prepare.env?.RUNNER_ENVIRONMENT, '${{ runner.environment }}');
-    assert.match(prepare.run, /\$venv\s*=\s*Join-Path\s+\$env:RUNNER_TEMP\s+'\.venv-ci'/);
-    assert.match(prepare.run, /\$py\s*=\s*Join-Path\s+\$venv\s+'Scripts\\python\.exe'/);
-    assert.match(prepare.run, /import sys; assert sys\.version_info\[:2\] == \(3, 12\); import brotli, fontTools, numpy, PIL, scipy, soundfile, soxr/, 'windows-paths-matrix 命中后与重建后必须验真 Python 3.12 与全部核心锁定包');
-    assert.match(prepare.run, /\$env:VENV_CACHE_HIT\s+-eq\s+'true'[\s\S]*Test-Path\s+-LiteralPath\s+\$py\s+-PathType\s+Leaf[\s\S]*&\s*\$py\s+-I\s+-c\s+\$verifyCode/, 'windows-paths-matrix 缓存命中须执行 fail-closed import 验真');
-    assert.match(prepare.run, /Remove-Item\s+-LiteralPath\s+\$venv\s+-Recurse\s+-Force[\s\S]*&\s*\$env:SETUP_PY\s+-m\s+venv\s+\$venv/, 'windows-paths-matrix 验真失败或未命中时必须清空并冷装重建 .venv-ci');
-    assert.match(prepare.run, /if\s*\(\$env:RUNNER_ENVIRONMENT\s+-eq\s+'self-hosted'\)\s*\{[\s\S]*\$py\s*=\s*\$env:SETUP_PY[\s\S]*&\s*\$py\s+-m\s+pip\s+install\s+--require-hashes\s+-r\s+requirements\.lock/, 'windows-paths-matrix 自托管分支须保持 setup-python 解释器与哈希安装');
-    assert.match(prepare.run, /"python-path=\$py"\s*\|\s*Out-File\s+-FilePath\s+\$env:GITHUB_OUTPUT\s+-Encoding\s+utf8\s+-Append/);
+    assertWindowsVenvPrepareRun(prepare.run);
     for (const step of steps.filter(s => s.env?.BEIMING_PY)) {
       assert.equal(step.env.BEIMING_PY, '${{ steps.venv.outputs.python-path }}', `windows-paths-matrix 后续步骤（${step.name}）必须使用验真后的 .venv-ci 解释器`);
     }
@@ -2295,6 +2494,208 @@ test('ci.yml：Linux Python 虚拟环境与 WonderX 字体子集缓存守卫在�
       fs.writeFileSync(path.join(ctrl, 'films_wonderx.fail'), '9');
       const r = runStep(fontRun, { cwd: ws, env });
       assert.notEqual(r.status, 0, '生成后复核仍失败必须让步骤失败');
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('ci.yml：Windows Python .venv-ci 缓存守卫在 win32 pwsh 隔离临时目录里实跑（暖命中 / .broken 重建 / 无 uv 回退 pip / 缺锁回退 / 自托管分支 / 重建后验真失败 Fail-Closed）', () => {
+  if (process.platform !== 'win32') return;   // 实跑依赖 Windows pwsh 与原生 PE shim（windows-paths-matrix 真跑；非 win32 由上方三段静态+反变异守卫覆盖）
+  const parsed = parseYaml(read('.github/workflows/ci.yml'), { strict: true, uniqueKeys: true });
+  const venvRun = parsed.jobs['windows-paths-matrix'].steps.find(s => s.id === 'venv')?.run;
+  assert.ok(venvRun, 'windows-paths-matrix 缺 id: venv 步骤');
+
+  const sysRoot = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
+  const csc = ['Framework64', 'Framework']
+    .map(dir => path.win32.join(sysRoot, 'Microsoft.NET', dir, 'v4.0.30319', 'csc.exe'))
+    .find(p => fs.existsSync(p));
+  assert.ok(csc, 'Windows 测试环境缺少 .NET Framework 4 csc.exe，无法编译原生 python.exe / uv.exe shim');
+
+  const pwshLookup = spawnSync('where.exe', ['pwsh'], { encoding: 'utf8' });
+  const pwshExe = pwshLookup.status === 0
+    ? pwshLookup.stdout.split(/\r?\n/).map(s => s.trim()).find(Boolean)
+    : 'pwsh';
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-ci-win-venv-'));
+  try {
+    const shimBin = path.join(tmp, 'bin');
+    fs.mkdirSync(shimBin, { recursive: true });
+    const ps1Path = path.join(tmp, 'prepare-venv.ps1');
+    fs.writeFileSync(ps1Path, venvRun, 'utf8');
+
+    const pyCs = path.join(tmp, 'mock-python.cs');
+    const pyShim = path.join(tmp, 'mock-python.exe');
+    fs.writeFileSync(pyCs, [
+      'using System;',
+      'using System.IO;',
+      'using System.Reflection;',
+      'class MockPy {',
+      '  static int Main(string[] args) {',
+      '    string self = Assembly.GetExecutingAssembly().Location;',
+      '    string log = Environment.GetEnvironmentVariable("BM_SHIM_LOG");',
+      '    if (args.Length >= 3 && args[0] == "-m" && args[1] == "venv") {',
+      '      string scripts = Path.Combine(args[2], "Scripts");',
+      '      Directory.CreateDirectory(scripts);',
+      '      File.Copy(self, Path.Combine(scripts, "python.exe"), true);',
+      '      return 0;',
+      '    }',
+      '    if (args.Length >= 2 && args[0] == "-m" && args[1] == "pip") {',
+      '      string rest = string.Join(" ", args, 2, args.Length - 2);',
+      '      if (!string.IsNullOrEmpty(log)) File.AppendAllText(log, "pip " + rest + "\\n");',
+      '      return 0;',
+      '    }',
+      '    if (args.Length >= 3 && args[0] == "-I" && args[1] == "-c") {',
+      '      if (Environment.GetEnvironmentVariable("BM_SHIM_FAIL_VERIFY") == "1") return 1;',
+      '      string scriptsDir = Path.GetDirectoryName(self);',
+      '      string venvDir = string.IsNullOrEmpty(scriptsDir) ? "" : Path.GetDirectoryName(scriptsDir);',
+      '      if (!string.IsNullOrEmpty(venvDir) && File.Exists(Path.Combine(venvDir, ".broken"))) return 1;',
+      '      if (!string.IsNullOrEmpty(log)) File.AppendAllText(log, "verify\\n");',
+      '      return 0;',
+      '    }',
+      '    Console.Error.WriteLine("unexpected python args: " + string.Join(" ", args));',
+      '    return 9;',
+      '  }',
+      '}',
+      '',
+    ].join('\n'), 'utf8');
+    const compPy = spawnSync(csc, ['/nologo', '/target:exe', `/out:${pyShim}`, pyCs], { encoding: 'utf8' });
+    assert.equal(compPy.status, 0, `编译 mock-python.exe 失败：${compPy.stdout}${compPy.stderr}`);
+
+    const uvCs = path.join(tmp, 'mock-uv.cs');
+    const uvShim = path.join(shimBin, 'uv.exe');
+    const uvBackup = path.join(tmp, 'mock-uv.exe');
+    fs.writeFileSync(uvCs, [
+      'using System;',
+      'using System.IO;',
+      'class MockUv {',
+      '  static int Main(string[] args) {',
+      '    string log = Environment.GetEnvironmentVariable("BM_SHIM_LOG");',
+      '    if (!string.IsNullOrEmpty(log)) File.AppendAllText(log, "uv " + string.Join(" ", args) + "\\n");',
+      '    return 0;',
+      '  }',
+      '}',
+      '',
+    ].join('\n'), 'utf8');
+    const compUv = spawnSync(csc, ['/nologo', '/target:exe', `/out:${uvBackup}`, uvCs], { encoding: 'utf8' });
+    assert.equal(compUv.status, 0, `编译 mock-uv.exe 失败：${compUv.stdout}${compUv.stderr}`);
+    fs.copyFileSync(uvBackup, uvShim);
+
+    // 剔除宿主机 PATH 中含 uv 可执行文件的目录，并按大小写无关去除原 PATH 键避免重复注入
+    const baseWinEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toLowerCase() !== 'path'));
+    const strippedPath = (process.env.PATH || process.env.Path || '')
+      .split(path.delimiter)
+      .filter(Boolean)
+      .filter(dir => !['uv.exe', 'uv.cmd', 'uv.bat', 'uv.ps1'].some(bin => {
+        try { return fs.existsSync(path.join(dir, bin)); } catch { return false; }
+      }))
+      .join(path.delimiter);
+    const runPwsh = ({ cwd, env }) => spawnSync(pwshExe, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', ps1Path], {
+      cwd,
+      encoding: 'utf8',
+      env: { ...baseWinEnv, PATH: `${shimBin}${path.delimiter}${strippedPath}`, ...env },
+    });
+    const readLines = file => fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').split('\n').filter(Boolean);
+    const mkWs = name => {
+      const ws = path.join(tmp, name);
+      fs.mkdirSync(ws, { recursive: true });
+      fs.writeFileSync(path.join(ws, 'requirements.lock'), '# lock\n');
+      fs.writeFileSync(path.join(ws, 'requirements.txt'), '-r requirements.in\n');
+      return ws;
+    };
+    const venvEnv = (ws, extra = {}) => {
+      const runnerTemp = path.join(ws, 'runner-temp');
+      fs.mkdirSync(runnerTemp, { recursive: true });
+      const log = path.join(ws, 'calls.log');
+      const out = path.join(ws, 'github-output');
+      fs.writeFileSync(log, '');
+      fs.writeFileSync(out, '');
+      return {
+        runnerTemp, log, out,
+        env: {
+          SETUP_PY: pyShim, RUNNER_TEMP: runnerTemp, GITHUB_OUTPUT: out,
+          BM_SHIM_LOG: log, VENV_CACHE_HIT: 'false', RUNNER_ENVIRONMENT: 'github-hosted', ...extra,
+        },
+      };
+    };
+    const venvOf = runnerTemp => path.join(runnerTemp, '.venv-ci');
+
+    // W1 暖命中：已验真的虚拟环境原样复用，不清空也不重装
+    {
+      const ws = mkWs('win-warm'), { runnerTemp, log, out, env } = venvEnv(ws, { VENV_CACHE_HIT: 'true' });
+      const py = path.join(venvOf(runnerTemp), 'Scripts', 'python.exe');
+      fs.mkdirSync(path.dirname(py), { recursive: true });
+      fs.copyFileSync(pyShim, py);
+      const sentinel = path.join(venvOf(runnerTemp), 'warm-sentinel');
+      fs.writeFileSync(sentinel, 'warm\n');
+      const r = runPwsh({ cwd: ws, env });
+      assert.equal(r.status, 0, `Windows 暖命中应成功：${r.stdout}${r.stderr}`);
+      const calls = readLines(log);
+      assert.deepEqual(calls, ['verify', 'verify'], 'Windows 暖命中只允许命中验真与收口验真，不得触发 pip/uv 安装');
+      assert.equal(fs.existsSync(sentinel), true, 'Windows 暖命中不得清空已验真的虚拟环境');
+      assert.ok(readLines(out).includes(`python-path=${py}`), `GITHUB_OUTPUT 应写入 python-path=${py}`);
+    }
+
+    // W2 残缺缓存（.broken）：验真不过必须告警、清空重建并按锁文件哈希安装（有 uv 走 uv），重建后再二次验真
+    {
+      const ws = mkWs('win-broken'), { runnerTemp, log, out, env } = venvEnv(ws, { VENV_CACHE_HIT: 'true' });
+      const py = path.join(venvOf(runnerTemp), 'Scripts', 'python.exe');
+      fs.mkdirSync(path.dirname(py), { recursive: true });
+      fs.copyFileSync(pyShim, py);
+      const sentinel = path.join(venvOf(runnerTemp), 'stale-sentinel');
+      fs.writeFileSync(sentinel, 'stale\n');
+      fs.writeFileSync(path.join(venvOf(runnerTemp), '.broken'), 'x');
+      const r = runPwsh({ cwd: ws, env });
+      assert.equal(r.status, 0, `Windows 残缺重建应成功：${r.stdout}${r.stderr}`);
+      assert.match(r.stdout + r.stderr, /::warning::Python 虚拟环境缓存缺失或不可用/);
+      assert.equal(fs.existsSync(sentinel), false, 'Windows 残缺缓存必须先清空再重建');
+      const calls = readLines(log);
+      assert.equal(calls.length, 2, `残缺重建应为「uv 安装 → 二次验真」两步，实际：${calls.join(' | ')}`);
+      assert.match(calls[0], /^uv pip install --python .* --require-hashes -r requirements\.lock$/, '有 uv 时按锁文件哈希装');
+      assert.equal(calls[1], 'verify', '重建后必须执行二次 import 验真');
+      assert.ok(readLines(out).includes(`python-path=${py}`));
+    }
+
+    // W3 无 uv 回退 pip：保持 --require-hashes 安装并做二次验真
+    {
+      const ws = mkWs('win-pip'), { log, env } = venvEnv(ws, { VENV_CACHE_HIT: 'false' });
+      fs.rmSync(uvShim, { force: true });
+      const r = runPwsh({ cwd: ws, env });
+      assert.equal(r.status, 0, `Windows 无 uv 回退 pip 应成功：${r.stdout}${r.stderr}`);
+      assert.deepEqual(readLines(log), [
+        'pip install --require-hashes -r requirements.lock',
+        'verify',
+      ], '无 uv 时必须退回 pip --require-hashes 并执行二次验真');
+      fs.copyFileSync(uvBackup, uvShim);
+    }
+
+    // W4 缺 requirements.lock：退回 requirements.txt
+    {
+      const ws = mkWs('win-nolock'), { log, env } = venvEnv(ws, { VENV_CACHE_HIT: 'false' });
+      fs.rmSync(path.join(ws, 'requirements.lock'));
+      const r = runPwsh({ cwd: ws, env });
+      assert.equal(r.status, 0, `Windows 无锁文件应成功：${r.stdout}${r.stderr}`);
+      const calls = readLines(log);
+      assert.equal(calls.length, 2);
+      assert.match(calls[0], /^uv pip install --python .* -r requirements\.txt$/);
+      assert.equal(calls[1], 'verify');
+    }
+
+    // W5 自托管分支：直接用 SETUP_PY 哈希安装，绝不碰 runner.temp/.venv-ci
+    {
+      const ws = mkWs('win-selfhosted'), { runnerTemp, log, out, env } = venvEnv(ws, { RUNNER_ENVIRONMENT: 'self-hosted', VENV_CACHE_HIT: 'true' });
+      const r = runPwsh({ cwd: ws, env });
+      assert.equal(r.status, 0, `Windows 自托管分支应成功：${r.stdout}${r.stderr}`);
+      assert.equal(fs.existsSync(venvOf(runnerTemp)), false, 'Windows 自托管不得创建 .venv-ci');
+      assert.deepEqual(readLines(log), ['pip install --require-hashes -r requirements.lock']);
+      assert.ok(readLines(out).includes(`python-path=${pyShim}`));
+    }
+
+    // W6 重建后二次验真失败：必须 Fail-Closed 非零退出
+    {
+      const ws = mkWs('win-postverify-fail'), { env } = venvEnv(ws, { VENV_CACHE_HIT: 'false', BM_SHIM_FAIL_VERIFY: '1' });
+      const r = runPwsh({ cwd: ws, env });
+      assert.notEqual(r.status, 0, 'Windows 重建后二次验真失败必须非零退出');
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -3017,12 +3418,7 @@ test('ci.yml：windows-paths-matrix 托管机在 checkout 前排除 Windows Defe
   const pyInstall = steps[pyInstallIdx];
   assert.equal(pyInstall.id, 'venv', 'Windows Python 依赖安装步骤应为 id: venv');
   assert.equal(pyInstall.env?.SETUP_PY, '${{ steps.py.outputs.python-path }}', 'Windows .venv-ci 准备必须经 env 传入 SETUP_PY');
-  assert.match(pyInstall.run, /Get-Command\s+uv\s+-ErrorAction\s+SilentlyContinue/, '优先检测预装 uv');
-  assert.match(pyInstall.run, /uv\s+pip\s+install\s+--python\s+\$py\s+--require-hashes\s+-r\s+requirements\.lock/, '有 requirements.lock 且有 uv 时必须走 uv pip install --require-hashes');
-  assert.match(pyInstall.run, /uv\s+pip\s+install\s+--python\s+\$py\s+-r\s+requirements\.txt/, '无 requirements.lock 且有 uv 时回退 requirements.txt');
-  assert.match(pyInstall.run, /&\s*\$py\s+-m\s+pip\s+install\s+--require-hashes\s+-r\s+requirements\.lock/, '无 uv 时必须回退 $py -m pip install --require-hashes');
-  assert.match(pyInstall.run, /if\s*\(\$LASTEXITCODE\s+-ne\s+0\)\s*\{\s*exit\s+\$LASTEXITCODE\s*\}/, '安装失败必须严格按 $LASTEXITCODE 非零退出');
-  assert.doesNotMatch(pyInstall.run, /--no-verify-hashes/, '严禁放宽哈希校验');
+  assertWindowsVenvPrepareRun(pyInstall.run);
 
   assert.ok(fontCacheIdx > checkoutIdx && fontCacheIdx < fontFetchIdx, '字体缓存须位于 checkout 之后、tools/fonts/fetch.mjs 之前');
 
