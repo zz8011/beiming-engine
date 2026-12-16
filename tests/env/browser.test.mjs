@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromeArgs, rendererArgs, classifyRenderer, resolveAngle, headlessShell, browsersDir } from '../../tools/env/lib/browser.mjs';
+import { isInstalledPackage, resolvePackageJson } from '../../tools/env/lib/pkg.mjs';
 import { chromeArgs as gpuChromeArgs, platformDefaultAngle, resolveAngle as gpuResolveAngle, validAngles } from '../../engine/render/lib/gpu.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -94,7 +95,9 @@ test('headlessShell：按 Playwright 的目录约定判断装没装全（目录�
   try {
     const env = { PLAYWRIGHT_BROWSERS_PATH: base };
     assert.equal(browsersDir(env, 'linux', ROOT), path.resolve(base));
-    assert.equal(browsersDir({ PLAYWRIGHT_BROWSERS_PATH: '0' }, 'linux', ROOT), path.join(ROOT, 'node_modules', 'playwright-core', '.local-browsers'));
+    const pwDir = path.join(ROOT, 'node_modules', 'playwright-core');
+    const expectedPwDir = fs.existsSync(pwDir) ? fs.realpathSync(pwDir) : pwDir;
+    assert.equal(browsersDir({ PLAYWRIGHT_BROWSERS_PATH: '0' }, 'linux', ROOT), path.join(expectedPwDir, '.local-browsers'));
     let r = headlessShell({ root: ROOT, spec: SPEC, env, platform: 'linux' });
     assert.equal(r.installed, false);
     assert.match(r.reason, /没有/);
@@ -123,4 +126,59 @@ test('spec.json 的锁定版本与 node_modules 里的 playwright-core 及其 br
   assert.equal(b.browserVersion, SPEC.playwright.browserVersion);
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.dependencies?.[SPEC.playwright.package] ?? pkg.optionalDependencies?.[SPEC.playwright.package], SPEC.playwright.version);
+});
+
+test('BE-PR254-P2-1/2/4：tools/env/lib/pkg.mjs 支持符号链接 root 与共享符号链接 node_modules worktree', (t) => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-pkg-symlink-')));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+
+  // 1. 符号链接 root 指向实际安装目录，依赖被提升到真实祖先 node_modules（含普通包、隐藏 ./package.json 包、ESM-only 包）
+  const realBase = path.join(base, 'real-install');
+  const realNm = path.join(realBase, 'node_modules');
+  const realPkgRoot = path.join(realNm, 'beiming-engine-server');
+  fs.mkdirSync(realPkgRoot, { recursive: true });
+  fs.writeFileSync(path.join(realPkgRoot, 'package.json'), JSON.stringify({ name: 'beiming-engine-server', version: '2.0.1' }));
+
+  const pwPkgDir = path.join(realNm, 'playwright-core');
+  fs.mkdirSync(pwPkgDir, { recursive: true });
+  fs.writeFileSync(path.join(pwPkgDir, 'package.json'), JSON.stringify({ name: 'playwright-core', version: '1.63.0' }));
+
+  const hiddenPkgDir = path.join(realNm, 'three');
+  fs.mkdirSync(path.join(hiddenPkgDir, 'build'), { recursive: true });
+  fs.writeFileSync(path.join(hiddenPkgDir, 'package.json'), JSON.stringify({
+    name: 'three',
+    version: '0.187.0',
+    exports: { '.': { require: './build/three.cjs' } },
+  }));
+  fs.writeFileSync(path.join(hiddenPkgDir, 'build', 'three.cjs'), 'module.exports = {};\n');
+
+  const esmOnlyDir = path.join(realNm, 'esm-hidden-pkg');
+  fs.mkdirSync(esmOnlyDir, { recursive: true });
+  fs.writeFileSync(path.join(esmOnlyDir, 'package.json'), JSON.stringify({
+    name: 'esm-hidden-pkg',
+    type: 'module',
+    exports: { '.': { import: './index.mjs' } },
+  }));
+  fs.writeFileSync(path.join(esmOnlyDir, 'index.mjs'), 'export default 1;\n');
+
+  const symlinkRoot = path.join(base, 'linked-root');
+  fs.symlinkSync(realPkgRoot, symlinkRoot, linkType);
+
+  assert.equal(resolvePackageJson(symlinkRoot, 'playwright-core'), path.join(pwPkgDir, 'package.json'));
+  assert.equal(resolvePackageJson(symlinkRoot, 'three'), path.join(hiddenPkgDir, 'package.json'));
+  assert.equal(resolvePackageJson(symlinkRoot, 'esm-hidden-pkg'), path.join(esmOnlyDir, 'package.json'));
+  assert.equal(resolvePackageJson(symlinkRoot, 'no-such-pkg-xyz'), null);
+  assert.equal(isInstalledPackage(realPkgRoot), true);
+  assert.equal(isInstalledPackage(base), false);
+
+  // 2. 共享符号链接 node_modules 的 worktree 下，browsersDir(PLAYWRIGHT_BROWSERS_PATH=0) 与 realpathSync 对齐
+  const worktree = path.join(base, 'worktree');
+  fs.mkdirSync(worktree, { recursive: true });
+  fs.writeFileSync(path.join(worktree, 'package.json'), JSON.stringify({ name: 'wt' }));
+  fs.symlinkSync(realNm, path.join(worktree, 'node_modules'), linkType);
+  assert.equal(
+    browsersDir({ PLAYWRIGHT_BROWSERS_PATH: '0' }, 'linux', worktree),
+    path.join(fs.realpathSync(path.join(worktree, 'node_modules', 'playwright-core')), '.local-browsers'),
+  );
 });

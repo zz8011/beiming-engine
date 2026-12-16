@@ -9,13 +9,16 @@ import { isMain } from '../core/foundation/cli.mjs';
 
 export const CONTENT_PACKAGE = 'beiming-engine';
 
-// 返回已装内容包的命令入口；没装返回 null。from：从哪个文件的位置往上找 node_modules。
+// 返回已装内容包的命令入口；没装或 package.json 损坏返回 null。from：从哪个文件的位置往上找 node_modules。
 export function resolveContentBin(from = import.meta.url) {
-  let pkgFile;
-  try { pkgFile = createRequire(from).resolve(`${CONTENT_PACKAGE}/package.json`); } catch { return null; }
-  const pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8'));
-  const rel = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.[CONTENT_PACKAGE];
-  return rel ? path.join(path.dirname(pkgFile), rel) : null;
+  try {
+    const pkgFile = createRequire(from).resolve(`${CONTENT_PACKAGE}/package.json`);
+    const pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8'));
+    const rel = typeof pkg?.bin === 'string' ? pkg.bin : pkg?.bin?.[CONTENT_PACKAGE];
+    return typeof rel === 'string' && rel ? path.join(path.dirname(pkgFile), rel) : null;
+  } catch {
+    return null;
+  }
 }
 
 // 跑内容包的命令，返回 spawnSync 的结果。from / env / stdio 给测试换。
@@ -35,14 +38,17 @@ const HELP = `用法：node tools/content-index.mjs find <关键词…> [--kind 
 内容包随引擎包一起装上。案例与影片只在主仓里，搜得到、取不到。
 `;
 
-function main(argv) {
-  if (!argv.length || argv[0] === '--help' || argv[0] === '-h') { process.stdout.write(HELP); return 0; }
-  const run = runContent(argv);
-  if (run.error) {
-    process.stderr.write(`错误[env.missing-content]：跑不起内容包（${run.error.message}）\n提示：重装引擎包（npm install -g beiming-engine-server），仓库检出里跑 npm ci\n`);
+export function main(
+  argv,
+  { from = import.meta.url, env = process.env, stdio = 'inherit', stdout = process.stdout, stderr = process.stderr, run = runContent } = {},
+) {
+  if (!argv.length || argv[0] === '--help' || argv[0] === '-h') { stdout.write(HELP); return 0; }
+  const res = run(argv, { from, env, stdio });
+  if (res.error) {
+    stderr.write(`错误[env.missing-content]：跑不起内容包（${res.error.message}）\n提示：重装引擎包（npm install -g beiming-engine-server），仓库检出里跑 npm ci\n`);
     return 3;
   }
-  return run.status ?? 1;
+  return res.status ?? 1;
 }
 
 if (isMain(import.meta.url)) {

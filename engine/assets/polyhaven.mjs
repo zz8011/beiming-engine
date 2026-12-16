@@ -60,7 +60,13 @@ export function safeRelPath(p) {
   return parts.every(s => SEGMENT_RE.test(s) && s !== '..' && s !== '.') ? parts.join('/') : null;
 }
 
-const urlBasename = url => safeRelPath(decodeURIComponent(String(url).split('/').pop() || ''));
+function urlBasename(url) {
+  try {
+    return safeRelPath(decodeURIComponent(String(url).split('/').pop() || ''));
+  } catch {
+    return null;
+  }
+}
 
 /** 文件在缓存目录里的相对路径（唯一权威定义）：单文件 <类>/<id>/<上游文件名>；DCC 包 <类>/<id>/<格式>-<分辨率>/<文件名>，include 相对它放。 */
 export function cachePathOf(asset, file, include = null) {

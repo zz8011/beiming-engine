@@ -149,10 +149,13 @@ function readPids(pidDir) {
 }
 
 function cleanupSandbox(base, pidDir) {
-  for (const pid of readPids(pidDir)) {
-    try { process.kill(pid, 'SIGKILL'); } catch { /* 已退出 */ }
+  try {
+    for (const pid of readPids(pidDir)) {
+      try { process.kill(pid, 'SIGKILL'); } catch { /* 已退出 */ }
+    }
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
   }
-  fs.rmSync(base, { recursive: true, force: true });
 }
 
 function assertNonZeroExit(r, label) {
@@ -290,4 +293,12 @@ export async function closeServer() { log({ type: 'close-server' }); }
     events.filter(e => e.type === 'open').map(e => e.id),
     `异常后所有浏览器均应关闭：${JSON.stringify(events)}`,
   );
+});
+
+test('BE-PR251-P2-1：cleanupSandbox 内 readPids 抛出读取异常时，finally 仍保证删除临时沙盒目录', () => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-capbench-cleanup-')));
+  const badPidDir = path.join(base, 'not-a-dir');
+  fs.writeFileSync(badPidDir, 'corrupt', 'utf8');
+  assert.throws(() => cleanupSandbox(base, badPidDir), { code: 'ENOTDIR' });
+  assert.equal(fs.existsSync(base), false, '即使 readPids 抛错，finally 也必须清理 base 临时目录');
 });

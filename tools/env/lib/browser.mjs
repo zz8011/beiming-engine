@@ -14,7 +14,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromeArgs, resolveAngle as resolveGpuAngle, validAngles } from '../../../engine/render/lib/gpu.mjs';
-import { resolvePackageJson, run, which } from './proc.mjs';
+import { resolvePackageJson } from './pkg.mjs';
+import { run, which } from './proc.mjs';
 
 export { chromeArgs };
 

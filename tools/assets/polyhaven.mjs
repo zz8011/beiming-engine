@@ -15,12 +15,14 @@ import { pipeline } from 'node:stream/promises';
 import { Readable, Transform } from 'node:stream';
 import {
   BUNDLE_FORMATS, LICENSE, LOCK_FILE, PolyhavenError, REPO_ROOT, RESOLUTIONS, ROUTE_PROFILES, SCHEMA, SIDECAR_SUFFIX, TYPES,
-  listLookdevLightingPresets, loadPolyhavenLock, locateCached, lockFilesOf, resolveCacheDir, resolveCacheFilePath,
+  hashFile, listLookdevLightingPresets, loadPolyhavenLock, locateCached, lockFilesOf, resolveCacheDir, resolveCacheFilePath,
   resolvePolyhavenAsset, validatePolyhavenLock, verifyCachedAsset,
 } from '../../engine/assets/polyhaven.mjs';
 import { CliError, defineCommand, isMain, repoRel, runCli, suggest } from '../../core/foundation/cli.mjs';
 
 export const API_BASE = 'https://api.polyhaven.com';
+export const DEFAULT_JSON_TIMEOUT_MS = 30_000;
+export const DEFAULT_DOWNLOAD_TIMEOUT_MS = 300_000;
 const API_TYPE = { hdri: 'hdris', texture: 'textures', model: 'models' };
 const API_TYPE_CODE = { 0: 'hdri', 1: 'texture', 2: 'model' };
 const SYNC_RES = { hdri: RESOLUTIONS, texture: ['1k', '2k', '4k'], model: ['1k', '2k', '4k'] };
@@ -52,13 +54,21 @@ const guard = fn => async ctx => { try { return await fn(ctx); } catch (e) { thr
 const loadLock = () => globalThis.__BEIMING_POLYHAVEN_LOCK__ ?? loadPolyhavenLock({ file: LOCK_FILE });
 const fetchImpl = () => globalThis.__BEIMING_POLYHAVEN_FETCH__ ?? globalThis.fetch;
 
-async function getJson(url, fetchFn = fetchImpl()) {
+async function getJson(url, fetchFn = fetchImpl(), { timeoutMs = DEFAULT_JSON_TIMEOUT_MS } = {}) {
+  const signal = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
   let r;
-  try { r = await fetchFn(url, { headers: { 'user-agent': 'beiming-engine/polyhaven-cli' } }); } catch (e) {
-    throw new CliError('env.network', `连不上 ${new URL(url).host}：${e.message}`, { hint: '检查网络或代理；离线时 list / verify 照常可用' });
+  try {
+    r = await fetchFn(url, { headers: { 'user-agent': 'beiming-engine/polyhaven-cli' }, signal });
+  } catch (e) {
+    const host = (() => { try { return new URL(url).host; } catch { return String(url); } })();
+    throw new CliError('env.network', `连不上 ${host}：${e.message}`, { hint: '检查网络或代理；离线时 list / verify 照常可用' });
   }
   if (!r.ok) throw new CliError(r.status === 404 ? 'contract.polyhaven-upstream-missing' : 'env.network', `${url} 返回 HTTP ${r.status}`, { hint: r.status === 404 ? '上游没有这个资产 id，检查锁文件拼写' : '稍后重试' });
-  return r.json();
+  try {
+    return await r.json();
+  } catch (e) {
+    throw new CliError('env.network', `读取 ${url} 响应失败：${e.message}`, { hint: '稍后重试' });
+  }
 }
 
 function expandTargets(lock, { id, preset }) {
@@ -74,29 +84,39 @@ const uniqueTemp = target => `${target}.part.${process.pid}.${randomUUID()}`;
 
 // Windows 上目标正被并发的另一份改名或读取时，rename 会报 EPERM / EACCES / EBUSY；那份已经落好且内容相同，就认它。
 const RENAME_RACE = new Set(['EPERM', 'EACCES', 'EBUSY']);
-async function commitRename(src, dst, sameAs) {
-  try { await rename(src, dst); } catch (e) {
-    if (!RENAME_RACE.has(e.code) || !(await sameAs(dst).catch(() => false))) throw e;
+export async function commitRename(src, dst, sameAs, renameFn = rename) {
+  try { await renameFn(src, dst); } catch (e) {
+    if (!RENAME_RACE.has(e?.code) || !(await sameAs(dst).catch(() => false))) throw e;
   }
 }
 
-async function writeAtomic(target, text, sameAs) {
+async function writeAtomic(target, text, sameAs, renameFn = rename) {
   const tmp = uniqueTemp(target);
-  try { await writeFile(tmp, text); await commitRename(tmp, target, sameAs); } finally { await rm(tmp, { force: true }); }
+  try { await writeFile(tmp, text); await commitRename(tmp, target, sameAs, renameFn); } finally { await rm(tmp, { force: true }); }
 }
 
 /** 下载一个文件到缓存：独占临时文件 → 校验字节数 + MD5 → 原子改名 → 原子写 .sha256.json。已在且校验通过就跳过。 */
-export async function downloadFile(file, { cacheDir, fetchFn = fetchImpl(), now = () => new Date().toISOString() }) {
+export async function downloadFile(file, {
+  cacheDir,
+  fetchFn = fetchImpl(),
+  now = () => new Date().toISOString(),
+  timeoutMs = DEFAULT_DOWNLOAD_TIMEOUT_MS,
+  renameFn = rename,
+}) {
   let abs;
+  let existing;
   try {
     abs = resolveCacheFilePath(cacheDir, file?.path);
+    existing = locateCached(cacheDir, file);
+    if (existing && !existing.legacy) {
+      const v = await verifyCachedAsset(file, { cacheDir, strict: true });
+      if (v.ok) return { path: file.path, status: 'cached', sha256: v.sha256 };
+    }
   } catch (e) {
     throw toCli(e);
   }
-  const existing = locateCached(cacheDir, file);
-  if (existing && !existing.legacy) {
-    const v = await verifyCachedAsset(file, { cacheDir, strict: true });
-    if (v.ok) return { path: file.path, status: 'cached', sha256: v.sha256 };
+  if (!Number.isInteger(file?.size) || file.size <= 0) {
+    throw new CliError('contract.polyhaven-checksum', `${file?.path ?? '(unknown)'} 锁文件字节数非法：${JSON.stringify(file?.size)}`, { hint: '用 sync-lock 核对锁文件' });
   }
   await mkdir(path.dirname(abs), { recursive: true });
   try {
@@ -107,22 +127,49 @@ export async function downloadFile(file, { cacheDir, fetchFn = fetchImpl(), now 
   const part = uniqueTemp(abs);
   const md5 = createHash('md5'), sha = createHash('sha256');
   let size = 0;
+  const signal = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
   try {
     let r;
-    try { r = await fetchFn(file.url); } catch (e) { throw new CliError('env.network', `下载 ${file.path} 失败：${e.message}`, { hint: '检查网络后重跑，已完成的文件会跳过' }); }
+    try { r = await fetchFn(file.url, { signal }); } catch (e) { throw new CliError('env.network', `下载 ${file.path} 失败：${e.message}`, { hint: '检查网络后重跑，已完成的文件会跳过' }); }
     if (!r.ok || !r.body) throw new CliError('env.network', `下载 ${file.path} 返回 HTTP ${r.status}`, { hint: '稍后重试' });
-    const tap = new Transform({ transform(chunk, _enc, cb) { md5.update(chunk); sha.update(chunk); size += chunk.length; cb(null, chunk); } });
-    await pipeline(Readable.fromWeb(r.body), tap, createWriteStream(part));
+    const tap = new Transform({
+      transform(chunk, _enc, cb) {
+        size += chunk.length;
+        if (size > file.size) {
+          cb(new CliError(
+            'contract.polyhaven-checksum',
+            `${file.path} 响应流超出锁文件大小（已读 ${size} > 锁定 ${file.size} 字节），已中止写入`,
+            { hint: '上游换过文件时先 sync-lock 核对；否则可能是传输被篡改，已删除半成品' },
+          ));
+          return;
+        }
+        md5.update(chunk);
+        sha.update(chunk);
+        cb(null, chunk);
+      },
+    });
+    try {
+      await pipeline(Readable.fromWeb(r.body), tap, createWriteStream(part), { signal });
+    } catch (e) {
+      if (e instanceof CliError) throw e;
+      if (signal?.aborted || e?.name === 'AbortError' || e?.name === 'TimeoutError' || e?.code === 'ABORT_ERR') {
+        throw new CliError('env.network', `下载 ${file.path} 超时或中断：${e.message}`, { hint: '检查网络后重跑，已完成的文件会跳过' });
+      }
+      throw e;
+    }
     const got = { size, md5: md5.digest('hex'), sha256: sha.digest('hex') };
     if (got.size !== file.size || got.md5 !== file.md5) {
       throw new CliError('contract.polyhaven-checksum', `${file.path} 与锁文件不符（字节 ${got.size}/${file.size}，MD5 ${got.md5}/${file.md5}）`, { hint: '上游换过文件时先 sync-lock 核对；否则可能是传输被篡改，已删除半成品' });
     }
     await commitRename(part, abs, async p => {
-      const b = await readFile(p);
-      return b.length === file.size && createHash('md5').update(b).digest('hex') === file.md5;
-    });
+      const h = await hashFile(p);
+      return h.size === file.size && h.md5 === file.md5 && h.sha256 === got.sha256;
+    }, renameFn);
     const proof = { schema: `${SCHEMA}#proof`, id: file.id, path: file.path, url: file.url, license: LICENSE, size: got.size, md5: got.md5, sha256: got.sha256, fetchedAt: now() };
-    await writeAtomic(`${abs}${SIDECAR_SUFFIX}`, JSON.stringify(proof, null, 2) + '\n', async p => JSON.parse(await readFile(p, 'utf8')).sha256 === got.sha256);
+    await writeAtomic(`${abs}${SIDECAR_SUFFIX}`, JSON.stringify(proof, null, 2) + '\n', async p => {
+      const existingProof = JSON.parse(await readFile(p, 'utf8'));
+      return existingProof?.sha256 === got.sha256 && existingProof?.md5 === got.md5;
+    }, renameFn);
     return { path: file.path, status: 'downloaded', sha256: got.sha256 };
   } finally {
     await rm(part, { force: true });
@@ -130,8 +177,11 @@ export async function downloadFile(file, { cacheDir, fetchFn = fetchImpl(), now 
 }
 
 /** 从上游 /info 与 /files 重建一个资产的锁条目（保留人工登记的 type / category）。 */
-export async function syncAsset(id, prev, { fetchFn = fetchImpl(), base = API_BASE } = {}) {
-  const [info, files] = await Promise.all([getJson(`${base}/info/${id}`, fetchFn), getJson(`${base}/files/${id}`, fetchFn)]);
+export async function syncAsset(id, prev, { fetchFn = fetchImpl(), base = API_BASE, timeoutMs = DEFAULT_JSON_TIMEOUT_MS } = {}) {
+  const [info, files] = await Promise.all([
+    getJson(`${base}/info/${id}`, fetchFn, { timeoutMs }),
+    getJson(`${base}/files/${id}`, fetchFn, { timeoutMs }),
+  ]);
   if (info?.license !== undefined && info.license !== LICENSE) {
     throw new CliError('contract.polyhaven-license', `${id} 上游许可是 ${JSON.stringify(info.license)}，只收 ${LICENSE}`, { hint: `移出锁文件或只保留 ${LICENSE} 资产` });
   }

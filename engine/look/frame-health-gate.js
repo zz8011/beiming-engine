@@ -13,6 +13,7 @@
 //               minLumaStddev,
 //               minLumaRange,
 //               neutralTol = 0,
+//               allowNegativeChannels = false,
 //             }
 //     返回    { pass, profile, format, width, height, totalPixels, nonFiniteCount,
 //               negativeChannelCount, darkCount, darkRatio, clipCount, clipRatio,
@@ -20,7 +21,9 @@
 //
 //   evaluateNeutralConsistency(rgba, width, height, opts?)
 //     强制 mode = 'neutral' 的便捷门禁入口（校验每像素 RGB 两两差 <= neutralTol；
-//     8-bit 缓冲在整数域算字节差再除 255，避免浮点舍入在单字节容限上误拒）。
+//     8-bit 缓冲在整数域算字节差再除 255，避免浮点舍入在单字节容限上误拒；
+//     neutral 模式下跳过档位默认 minLumaStddev/minLumaRange 下限，避免合法均匀中性灰参考块被误拒，
+//     但调用方显式传入 minLumaStddev/minLumaRange 时仍严格生效）。
 //
 // 门禁灵感源自 gokayfem/glsl-studies@fbd8580b（MIT 许可）：tools/webgl.py 与 prompt.md；
 // 独立以纯 JavaScript 实现，非法尺寸、非支持缓冲、长度不匹配、未知 profile 或无效门限配置一律 Fail-Closed 抛带错误码的 Error。
@@ -37,9 +40,13 @@ export const DEFAULT_NEUTRAL_TOL = 0;
 export const DEFAULT_PROFILE = 'sdr-ui';
 
 // 三档预算策略：
-// - sdr-ui（默认）：100% 保持历史默认阈值与判定语义，不破坏任何既有调用方与单测；
+// - sdr-ui（默认）：保持历史暗部/高光/中性灰默认阈值与 minLumaStddev=0 / minLumaRange=0 判定；
+//   所有档位对 Float32 负通道默认 Fail-Closed（allowNegativeChannels = false，拦截损坏/异常负辐射或负 Alpha），
+//   若调用方处理合法带负值的广色域或有符号缓冲，可显式传 allowNegativeChannels: true 放行（negativeChannelCount 仍照实统计）；
 // - cinematic-lowkey：放宽暗调/夜景电影画面的暗部占比（0.75），同时强制方差/动态范围下限，硬拦截死黑/低熵死屏；
 // - agx-hdr：放宽 AgX HDR / 逆光画面的镜面高光与暗部阴影占比（0.25 / 0.15），同时硬拦截大面积过曝截断与低熵死屏。
+// 注：neutral 模式下仅跳过档位默认的 minLumaStddev / minLumaRange 下限（均匀中性灰参考帧天然低方差），
+// 显式传入 minLumaStddev / minLumaRange 时不论 mode 或单像素尺寸均强制校验。
 export const FRAME_HEALTH_PROFILES = Object.freeze({
   'sdr-ui': Object.freeze({
     maxDarkRatio: DEFAULT_MAX_DARK_RATIO,
@@ -49,6 +56,7 @@ export const FRAME_HEALTH_PROFILES = Object.freeze({
     minLumaStddev: 0,
     minLumaRange: 0,
     neutralTol: DEFAULT_NEUTRAL_TOL,
+    allowNegativeChannels: false,
   }),
   'cinematic-lowkey': Object.freeze({
     maxDarkRatio: 0.75,
@@ -58,6 +66,7 @@ export const FRAME_HEALTH_PROFILES = Object.freeze({
     minLumaStddev: 0.01,
     minLumaRange: 0.04,
     neutralTol: DEFAULT_NEUTRAL_TOL,
+    allowNegativeChannels: false,
   }),
   'agx-hdr': Object.freeze({
     maxDarkRatio: 0.15,
@@ -67,6 +76,7 @@ export const FRAME_HEALTH_PROFILES = Object.freeze({
     minLumaStddev: 0.01,
     minLumaRange: 0.04,
     neutralTol: DEFAULT_NEUTRAL_TOL,
+    allowNegativeChannels: false,
   }),
 });
 
@@ -76,9 +86,28 @@ function gateError(code, message) {
   return err;
 }
 
+function formatInvalidValue(value) {
+  if (typeof value === 'symbol') return value.toString();
+  if (typeof value === 'string') return JSON.stringify(value);
+  if (
+    value === null
+    || value === undefined
+    || typeof value === 'number'
+    || typeof value === 'boolean'
+    || typeof value === 'bigint'
+  ) {
+    return String(value);
+  }
+  try {
+    return String(value);
+  } catch {
+    return Object.prototype.toString.call(value);
+  }
+}
+
 export function resolveFrameHealthProfile(profile = DEFAULT_PROFILE) {
   if (typeof profile !== 'string' || !Object.hasOwn(FRAME_HEALTH_PROFILES, profile)) {
-    throw gateError('frame-gate.invalid-options', `unsupported profile: ${String(profile)}`);
+    throw gateError('frame-gate.invalid-options', `unsupported profile: ${formatInvalidValue(profile)}`);
   }
   return FRAME_HEALTH_PROFILES[profile];
 }
@@ -88,6 +117,17 @@ function validateNonNegNumber(value, name, max = Infinity) {
     throw gateError('frame-gate.invalid-options', `${name} must be a finite number in [0, ${max}]`);
   }
   return value;
+}
+
+function validateBoolean(value, name) {
+  if (typeof value !== 'boolean') {
+    throw gateError('frame-gate.invalid-options', `${name} must be a boolean`);
+  }
+  return value;
+}
+
+function ownOption(obj, key) {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
 }
 
 function resolveFormat(rgba) {
@@ -104,31 +144,44 @@ function resolveOptions(opts) {
     throw gateError('frame-gate.invalid-options', 'opts must be a plain object');
   }
   const o = opts ?? {};
-  const profile = o.profile === undefined ? DEFAULT_PROFILE : o.profile;
+  const rawProfile = ownOption(o, 'profile');
+  const profile = rawProfile === undefined ? DEFAULT_PROFILE : rawProfile;
   const budget = resolveFrameHealthProfile(profile);
-  const mode = o.mode ?? 'color';
+  const rawMode = ownOption(o, 'mode');
+  const mode = rawMode ?? 'color';
   if (mode !== 'color' && mode !== 'neutral') {
-    throw gateError('frame-gate.invalid-options', `unsupported mode: ${String(mode)}`);
+    throw gateError('frame-gate.invalid-options', `unsupported mode: ${formatInvalidValue(mode)}`);
   }
+  const rawClipThreshold = ownOption(o, 'clipThreshold');
+  const rawMinLumaStddev = ownOption(o, 'minLumaStddev');
+  const rawMinLumaRange = ownOption(o, 'minLumaRange');
+  const rawAllowNegative = ownOption(o, 'allowNegativeChannels');
   return {
     profile,
     mode,
-    maxDarkRatio: validateNonNegNumber(o.maxDarkRatio ?? budget.maxDarkRatio, 'maxDarkRatio', 1),
-    maxClipRatio: validateNonNegNumber(o.maxClipRatio ?? budget.maxClipRatio, 'maxClipRatio', 1),
-    darkLumaThreshold: validateNonNegNumber(o.darkLumaThreshold ?? budget.darkLumaThreshold, 'darkLumaThreshold'),
-    clipThreshold: o.clipThreshold === undefined
+    maxDarkRatio: validateNonNegNumber(ownOption(o, 'maxDarkRatio') ?? budget.maxDarkRatio, 'maxDarkRatio', 1),
+    maxClipRatio: validateNonNegNumber(ownOption(o, 'maxClipRatio') ?? budget.maxClipRatio, 'maxClipRatio', 1),
+    darkLumaThreshold: validateNonNegNumber(ownOption(o, 'darkLumaThreshold') ?? budget.darkLumaThreshold, 'darkLumaThreshold'),
+    clipThreshold: rawClipThreshold === undefined
       ? budget.clipThreshold
-      : validateNonNegNumber(o.clipThreshold, 'clipThreshold'),
-    minLumaStddev: validateNonNegNumber(o.minLumaStddev ?? budget.minLumaStddev, 'minLumaStddev'),
-    minLumaRange: validateNonNegNumber(o.minLumaRange ?? budget.minLumaRange, 'minLumaRange'),
-    neutralTol: validateNonNegNumber(o.neutralTol ?? budget.neutralTol, 'neutralTol'),
-    explicitDynamicRange: o.minLumaStddev !== undefined || o.minLumaRange !== undefined,
+      : validateNonNegNumber(rawClipThreshold, 'clipThreshold'),
+    minLumaStddev: validateNonNegNumber(rawMinLumaStddev ?? budget.minLumaStddev, 'minLumaStddev'),
+    minLumaRange: validateNonNegNumber(rawMinLumaRange ?? budget.minLumaRange, 'minLumaRange'),
+    neutralTol: validateNonNegNumber(ownOption(o, 'neutralTol') ?? budget.neutralTol, 'neutralTol'),
+    allowNegativeChannels: rawAllowNegative === undefined
+      ? budget.allowNegativeChannels
+      : validateBoolean(rawAllowNegative, 'allowNegativeChannels'),
+    hasExplicitMinLumaStddev: rawMinLumaStddev !== undefined,
+    hasExplicitMinLumaRange: rawMinLumaRange !== undefined,
   };
 }
 
 export function evaluateFrameHealth(rgba, width, height, opts) {
   if (!Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
-    throw gateError('frame-gate.invalid-dimensions', `width and height must be positive integers (got ${width}x${height})`);
+    throw gateError(
+      'frame-gate.invalid-dimensions',
+      `width and height must be positive integers (got ${formatInvalidValue(width)}x${formatInvalidValue(height)})`,
+    );
   }
   const totalPixels = width * height;
   const expectedLength = totalPixels * 4;
@@ -226,7 +279,7 @@ export function evaluateFrameHealth(rgba, width, height, opts) {
       limit: 0,
     });
   }
-  if (negativeChannelCount > 0) {
+  if (!cfg.allowNegativeChannels && negativeChannelCount > 0) {
     violations.push({
       code: 'frame-gate.negative-channel',
       message: `detected ${negativeChannelCount} pixels with negative channel values`,
@@ -250,15 +303,18 @@ export function evaluateFrameHealth(rgba, width, height, opts) {
       limit: cfg.maxClipRatio,
     });
   }
-  if (totalPixels > 1 && hasFinite && (cfg.mode === 'color' || cfg.explicitDynamicRange)) {
-    if (cfg.minLumaStddev > 0 && lumaStddev < cfg.minLumaStddev) {
+  // 档位默认的动态范围下限在单像素与 neutral 模式（均匀中性灰参考块天然零方差）下跳过；
+  // 调用方显式指定 minLumaStddev / minLumaRange 时，仅对应项不论单像素或 neutral 模式均强制生效。
+  const checkProfileDynamicRange = hasFinite && totalPixels > 1 && cfg.mode === 'color';
+  if (hasFinite) {
+    if ((cfg.hasExplicitMinLumaStddev || checkProfileDynamicRange) && cfg.minLumaStddev > 0 && lumaStddev < cfg.minLumaStddev) {
       violations.push({
         code: 'frame-gate.low-dynamic-range',
         message: `luma stddev ${lumaStddev.toFixed(6)} below minLumaStddev ${cfg.minLumaStddev}`,
         actual: lumaStddev,
         limit: cfg.minLumaStddev,
       });
-    } else if (cfg.minLumaRange > 0 && lumaRange < cfg.minLumaRange) {
+    } else if ((cfg.hasExplicitMinLumaRange || checkProfileDynamicRange) && cfg.minLumaRange > 0 && lumaRange < cfg.minLumaRange) {
       violations.push({
         code: 'frame-gate.low-dynamic-range',
         message: `luma range ${lumaRange.toFixed(6)} below minLumaRange ${cfg.minLumaRange}`,

@@ -407,3 +407,144 @@ test('反事实崩坏帧：全黑、全白、纯色低熵、NaN/负通道异常�
   assert.equal(agxBlown.pass, false);
   assert.ok(agxBlown.violations.some(v => v.code === 'frame-gate.clip-ratio'));
 });
+
+test('BE-PR257-P2-1：Float32 负通道默认 Fail-Closed，allowNegativeChannels 开关控制放行与统计', () => {
+  countCase();
+  const negFrame = makeFloatFrame(4, 4, 0.3, 0.4, 0.5, 1.0);
+  negFrame[0] = -0.05; // 负 R（广色域/有符号辐射样本）
+  negFrame[7] = -0.1;  // 负 A
+
+  // 默认关闭（含 sdr-ui）：拦截并计数
+  const blockedDefault = evaluateFrameHealth(negFrame, 4, 4);
+  assert.equal(blockedDefault.pass, false);
+  assert.equal(blockedDefault.negativeChannelCount, 2);
+  assert.ok(blockedDefault.violations.some(v => v.code === 'frame-gate.negative-channel'));
+
+  // 显式 false：同样拦截
+  const blockedExplicit = evaluateFrameHealth(negFrame, 4, 4, { allowNegativeChannels: false });
+  assert.equal(blockedExplicit.pass, false);
+  assert.ok(blockedExplicit.violations.some(v => v.code === 'frame-gate.negative-channel'));
+
+  // 显式 true：跳过 frame-gate.negative-channel，但 negativeChannelCount 仍如实统计
+  const allowed = evaluateFrameHealth(negFrame, 4, 4, { allowNegativeChannels: true });
+  assert.equal(allowed.pass, true);
+  assert.equal(allowed.negativeChannelCount, 2);
+  assert.deepEqual(allowed.violations, []);
+
+  // 非 boolean 的 allowNegativeChannels 走统一错误码 Fail-Closed
+  for (const badFlag of ['true', 1, 0, null, {}]) {
+    assert.throws(
+      () => evaluateFrameHealth(negFrame, 4, 4, { allowNegativeChannels: badFlag }),
+      err => err.code === 'frame-gate.invalid-options',
+    );
+  }
+});
+
+test('BE-PR257-P2-2：单像素帧显式 minLumaStddev/minLumaRange 强制拦截；neutral 模式跳过档位默认下限', () => {
+  countCase();
+  const onePx = new Float32Array([0.5, 0.5, 0.5, 1.0]);
+
+  const explicitStd = evaluateFrameHealth(onePx, 1, 1, { minLumaStddev: 0.01 });
+  assert.equal(explicitStd.pass, false);
+  assert.equal(explicitStd.lumaStddev, 0);
+  assert.ok(explicitStd.violations.some(v => v.code === 'frame-gate.low-dynamic-range'));
+
+  const explicitRange = evaluateFrameHealth(onePx, 1, 1, { minLumaRange: 0.04 });
+  assert.equal(explicitRange.pass, false);
+  assert.equal(explicitRange.lumaRange, 0);
+  assert.ok(explicitRange.violations.some(v => v.code === 'frame-gate.low-dynamic-range'));
+
+  // neutral 模式下跳过档位默认动态范围下限（均匀中性灰参考块通过），显式指定时仍拦截
+  const neutralPatch = makeFloatFrame(4, 4, 0.25, 0.25, 0.25, 1.0);
+  const neutralDefaultFloor = evaluateNeutralConsistency(neutralPatch, 4, 4, { profile: 'cinematic-lowkey' });
+  assert.equal(neutralDefaultFloor.pass, true);
+  assert.deepEqual(neutralDefaultFloor.violations, []);
+
+  const neutralExplicitFloor = evaluateNeutralConsistency(neutralPatch, 4, 4, { profile: 'cinematic-lowkey', minLumaRange: 0.04 });
+  assert.equal(neutralExplicitFloor.pass, false);
+  assert.ok(neutralExplicitFloor.violations.some(v => v.code === 'frame-gate.low-dynamic-range'));
+});
+
+test('BE-PR259-P1-1：单像素下 minLumaRange 与 minLumaStddev 显式开关独立，不连带激活另一项档位默认下限', () => {
+  countCase();
+  const onePx = new Float32Array([0.5, 0.5, 0.5, 1]);
+
+  // 仅显式传一项为 0 时，另一项未显式传入的 profile 默认下限在单像素下继续跳过
+  const agxZeroRange = evaluateFrameHealth(onePx, 1, 1, { profile: 'agx-hdr', minLumaRange: 0 });
+  assert.equal(agxZeroRange.pass, true);
+  assert.deepEqual(agxZeroRange.violations, []);
+
+  const lowkeyZeroStddev = evaluateFrameHealth(onePx, 1, 1, { profile: 'cinematic-lowkey', minLumaStddev: 0 });
+  assert.equal(lowkeyZeroStddev.pass, true);
+  assert.deepEqual(lowkeyZeroStddev.violations, []);
+
+  // 单像素显式 minLumaRange > 0：精确断言命中 minLumaRange，而非另一项默认 minLumaStddev=0.01
+  const explicitRange = evaluateFrameHealth(onePx, 1, 1, { profile: 'agx-hdr', minLumaRange: 0.04 });
+  assert.equal(explicitRange.pass, false);
+  assert.deepEqual(explicitRange.violations, [{
+    code: 'frame-gate.low-dynamic-range',
+    message: 'luma range 0.000000 below minLumaRange 0.04',
+    actual: 0,
+    limit: 0.04,
+  }]);
+
+  // 单像素显式 minLumaStddev > 0：精确断言命中 minLumaStddev，而非另一项默认 minLumaRange=0.04
+  const explicitStddev = evaluateFrameHealth(onePx, 1, 1, { profile: 'cinematic-lowkey', minLumaStddev: 0.02 });
+  assert.equal(explicitStddev.pass, false);
+  assert.deepEqual(explicitStddev.violations, [{
+    code: 'frame-gate.low-dynamic-range',
+    message: 'luma stddev 0.000000 below minLumaStddev 0.02',
+    actual: 0,
+    limit: 0.02,
+  }]);
+});
+
+test('BE-PR257-P2-3：resolveOptions 仅读取自有 profile 属性，继承原型属性不得覆盖默认 sdr-ui', () => {
+  countCase();
+  const frame = makeFloatFrame(4, 4, 0.25, 0.35, 0.45, 1.0);
+  const inheritedProfile = Object.create({ profile: 'cinematic-lowkey' });
+  const resInherited = evaluateFrameHealth(frame, 4, 4, inheritedProfile);
+  assert.equal(resInherited.profile, 'sdr-ui');
+  assert.equal(resInherited.pass, true);
+
+  const inheritedBadProfile = Object.create({ profile: 'non-existent-proto-profile', allowNegativeChannels: 'bad' });
+  const resBadInherited = evaluateFrameHealth(frame, 4, 4, inheritedBadProfile);
+  assert.equal(resBadInherited.profile, 'sdr-ui');
+  assert.equal(resBadInherited.pass, true);
+
+  // 自有非法 profile 仍须 Fail-Closed
+  const ownBad = Object.assign(Object.create({ profile: 'sdr-ui' }), { profile: 'unknown-own' });
+  assert.throws(
+    () => evaluateFrameHealth(frame, 4, 4, ownBad),
+    err => err.code === 'frame-gate.invalid-options',
+  );
+});
+
+test('BE-PR257-P2-4：不可字符串化的非法 profile/mode/尺寸始终抛带错误码的 Error（不泄裸 TypeError）', () => {
+  countCase();
+  const frame = makeFloatFrame(2, 2, 0.3, 0.4, 0.5, 1.0);
+  const unstringifiables = [
+    { toString: 0 },
+    Object.create(null),
+    { toString() { throw new Error('boom'); } },
+    Symbol('bad-profile'),
+  ];
+  for (const bad of unstringifiables) {
+    assert.throws(
+      () => resolveFrameHealthProfile(bad),
+      err => err.code === 'frame-gate.invalid-options' && !(err instanceof TypeError),
+    );
+    assert.throws(
+      () => evaluateFrameHealth(frame, 2, 2, { profile: bad }),
+      err => err.code === 'frame-gate.invalid-options' && !(err instanceof TypeError),
+    );
+    assert.throws(
+      () => evaluateFrameHealth(frame, 2, 2, { mode: bad }),
+      err => err.code === 'frame-gate.invalid-options' && !(err instanceof TypeError),
+    );
+    assert.throws(
+      () => evaluateFrameHealth(frame, bad, 2),
+      err => err.code === 'frame-gate.invalid-dimensions' && !(err instanceof TypeError),
+    );
+  }
+});

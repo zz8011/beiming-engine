@@ -490,3 +490,215 @@ test('P1-2 负向：syncAsset / sync-lock 遇上游非 CC0 许可（CC-BY-4.0 / 
   const afterLock = readFileSync(path.join(REPO_ROOT, 'engine', 'assets', 'polyhaven.lock.json'), 'utf8');
   assert.equal(afterLock, beforeLock);
 });
+
+test('EXP-PR250-P2-1：直调 downloadFile 遇 file.id / includePath 越界经 toCli 抛带 exitCode=4 的 CliError', () => {
+  const cacheDir = path.join(tmp, 'cache-p2-1');
+  runToolScript(`
+    const fixture = ${JSON.stringify(fixture)};
+    const cacheDir = ${JSON.stringify(cacheDir)};
+    const noNet = async () => { throw new Error('越界路径不该联网'); };
+    await assert.rejects(
+      T.downloadFile({ ...fixture, id: '../evil' }, { cacheDir, fetchFn: noNet }),
+      err => err.code === 'contract.polyhaven-path' && err.exitCode === 4,
+    );
+    await assert.rejects(
+      T.downloadFile({ ...fixture, includePath: '../../evil.jpg' }, { cacheDir, fetchFn: noNet }),
+      err => err.code === 'contract.polyhaven-path' && err.exitCode === 4,
+    );
+  `);
+});
+
+test('EXP-PR250-P2-2：畸形 % 编码返回 contract 退出 4；getJson/downloadFile 支持 AbortSignal.timeout 与流式超限截断', () => {
+  // 1. 畸形 % 编码不抛 URIError（避免退出 1），按不安全文件名报 contract 错（退出 4）
+  for (const badUrl of ['https://dl.polyhaven.org/file/%E0%A4%A', 'https://dl.polyhaven.org/file/%ZZ.hdr']) {
+    assert.equal(
+      cachePathOf({ id: 'lebombo', type: 'hdri' }, { map: 'hdri', res: '1k', fmt: 'hdr', url: badUrl }),
+      null,
+      badUrl,
+    );
+  }
+  const badLock = clone();
+  badLock.assets.lebombo.files[0].url = 'https://dl.polyhaven.org/file/%E0%A4%A';
+  const v = validatePolyhavenLock(badLock);
+  assert.equal(v.ok, false);
+  assert.ok(v.errors.some(e => e.includes('lebombo.files[0]：上游文件名不安全')));
+
+  const cacheDir = path.join(tmp, 'cache-p2-2');
+  runToolScript(`
+    const bytes = Buffer.from(${JSON.stringify(bytes.toString('base64'))}, 'base64');
+    const fixture = ${JSON.stringify(fixture)};
+    const cacheDir = ${JSON.stringify(cacheDir)};
+
+    // CLI 面对含畸形 % 编码的锁文件必须退出 4（contract.polyhaven-path / contract.polyhaven-lock），而非抛 URIError 退出 1
+    const badLock = E.loadPolyhavenLock();
+    badLock.assets.lebombo.files[0].url = 'https://dl.polyhaven.org/file/%E0%A4%A';
+    const badLockFile = path.join(cacheDir, 'bad-percent.lock.json');
+    mkdirSync(cacheDir, { recursive: true });
+    writeFileSync(badLockFile, JSON.stringify(badLock));
+    assert.throws(() => E.loadPolyhavenLock({ file: badLockFile }), { code: 'contract.polyhaven-lock' });
+
+    globalThis.__BEIMING_POLYHAVEN_LOCK__ = badLock;
+    let out = '';
+    const code = await T.main(
+      ['fetch', '--id', 'lebombo', '--route', 'a', '--res', badLock.assets.lebombo.files[0].res, '--fmt', badLock.assets.lebombo.files[0].fmt, '--dry-run', '--cache-dir', path.join(cacheDir, 'dry'), '--json'],
+      {
+        stdout: { write: s => { out += s; } },
+        stderr: { write: () => {} },
+        setExitCode: false,
+        signals: false,
+      },
+    );
+    assert.equal(code, 4);
+    assert.equal(JSON.parse(out).error.code, 'contract.polyhaven-path');
+
+    // 2. getJson（via syncAsset）传 AbortSignal 并在超时后报 env.network (exitCode 3)
+    let sawJsonSignal = false;
+    const hangingFetch = (_url, init) => new Promise((_resolve, reject) => {
+      sawJsonSignal = init?.signal instanceof AbortSignal;
+      // 模拟挂起的真实 socket（保持事件循环存活直到 AbortSignal.timeout 触发）
+      const keepAlive = setTimeout(() => {}, 10_000);
+      init?.signal?.addEventListener('abort', () => { clearTimeout(keepAlive); reject(init.signal.reason); }, { once: true });
+    });
+    await assert.rejects(
+      T.syncAsset('demo_sky', { type: 'hdri', category: 'puresky' }, { fetchFn: hangingFetch, timeoutMs: 30 }),
+      err => err.code === 'env.network' && err.exitCode === 3,
+    );
+    assert.equal(sawJsonSignal, true, 'getJson 必须向 fetch 传 AbortSignal');
+
+    // 3. downloadFile 响应流挂起超时报 env.network (exitCode 3) 且清理 .part
+    let sawDlSignal = false;
+    const hangingBodyFetch = async (_url, init) => {
+      sawDlSignal = init?.signal instanceof AbortSignal;
+      let keepAlive;
+      return new Response(new ReadableStream({
+        start(ctrl) {
+          keepAlive = setTimeout(() => {}, 10_000);
+          ctrl.enqueue(bytes.subarray(0, 16));
+        },
+        cancel() {
+          clearTimeout(keepAlive);
+        },
+      }));
+    };
+    await assert.rejects(
+      T.downloadFile(fixture, { cacheDir: path.join(cacheDir, 'timeout'), fetchFn: hangingBodyFetch, timeoutMs: 40 }),
+      err => err.code === 'env.network' && err.exitCode === 3,
+    );
+    assert.equal(sawDlSignal, true, 'downloadFile 必须向 fetch 传 AbortSignal');
+    assert.deepEqual(readdirSync(path.join(cacheDir, 'timeout', 'hdris', 'test_fixture')), [], '超时中断后不留 .part');
+
+    // 4. downloadFile 流式大小截断：响应流超锁文件 size 立即中止，不消费整条超大流也不留文件
+    let pulledChunks = 0;
+    const oversizedFetch = async () => new Response(new ReadableStream({
+      pull(ctrl) {
+        pulledChunks++;
+        if (pulledChunks > 200) { ctrl.close(); return; }
+        ctrl.enqueue(Buffer.alloc(1024, 0x41));
+      },
+    }));
+    await assert.rejects(
+      T.downloadFile(fixture, { cacheDir: path.join(cacheDir, 'oversize'), fetchFn: oversizedFetch }),
+      err => err.code === 'contract.polyhaven-checksum' && err.exitCode === 4,
+    );
+    assert.ok(pulledChunks < 20, '超限响应流须在超额首个 chunk 即截断，实际拉取 chunk=' + pulledChunks);
+    assert.deepEqual(readdirSync(path.join(cacheDir, 'oversize', 'hdris', 'test_fixture')), [], '超限中止后不留 .part 或成品');
+  `);
+});
+
+test('BE-PR253-P2-1/2/3：commitRename 竞态 EPERM/EACCES/EBUSY 与 downloadFile 流式 hashFile / sidecar md5+sha256 校验', () => {
+  const cacheDir = path.join(tmp, 'cache-p2-race');
+  runToolScript(`
+    const bytes = Buffer.from(${JSON.stringify(bytes.toString('base64'))}, 'base64');
+    const fixture = ${JSON.stringify(fixture)};
+    const sha256 = b => createHash('sha256').update(b).digest('hex');
+    const cacheDir = ${JSON.stringify(cacheDir)};
+    const makeErr = code => Object.assign(new Error('mock ' + code), { code });
+
+    // 1. 直接测 commitRename：EPERM / EACCES / EBUSY 一致放行、篡改/缺失 Fail-Closed；非竞态错误直接透传
+    const unitDir = path.join(cacheDir, 'unit');
+    mkdirSync(unitDir, { recursive: true });
+    for (const code of ['EPERM', 'EACCES', 'EBUSY']) {
+      const src = path.join(unitDir, 'src-' + code);
+      const dst = path.join(unitDir, 'dst-' + code);
+      writeFileSync(src, bytes);
+      writeFileSync(dst, bytes);
+      await T.commitRename(src, dst, async p => readFileSync(p).equals(bytes), async () => { throw makeErr(code); });
+
+      // 篡改目标 -> Fail-Closed
+      await assert.rejects(
+        T.commitRename(src, dst, async () => false, async () => { throw makeErr(code); }),
+        err => err.code === code,
+      );
+      // 缺失目标（sameAs 抛 ENOENT）-> Fail-Closed
+      await assert.rejects(
+        T.commitRename(src, path.join(unitDir, 'missing-' + code), async p => readFileSync(p).equals(bytes), async () => { throw makeErr(code); }),
+        err => err.code === code,
+      );
+    }
+    // 非竞态错误（ENOSPC / EXDEV）即使 sameAs 返回 true 也必须直接透传，不得吞错
+    for (const code of ['ENOSPC', 'EXDEV']) {
+      let calledSameAs = false;
+      await assert.rejects(
+        T.commitRename('a', 'b', async () => { calledSameAs = true; return true; }, async () => { throw makeErr(code); }),
+        err => err.code === code,
+      );
+      assert.equal(calledSameAs, false, code + ' 不应调用 sameAs');
+    }
+
+    // 2. downloadFile 端到端：资产文件 rename 遇 EBUSY，目标一致经 hashFile 放行，篡改目标 Fail-Closed
+    const okFetch = async () => new Response(bytes);
+    const raceOkDir = path.join(cacheDir, 'dl-race-ok');
+    const absOk = path.join(raceOkDir, ...fixture.path.split('/'));
+    mkdirSync(path.dirname(absOk), { recursive: true });
+    const resOk = await T.downloadFile(fixture, {
+      cacheDir: raceOkDir,
+      fetchFn: okFetch,
+      renameFn: async (src, dst) => {
+        if (dst === absOk) {
+          writeFileSync(dst, bytes);
+          throw makeErr('EBUSY');
+        }
+        // sidecar 也模拟 EACCES 且已有完全一致（sha256 + md5）的凭证
+        writeFileSync(dst, JSON.stringify({ sha256: sha256(bytes), md5: fixture.md5 }) + '\\n');
+        throw makeErr('EACCES');
+      },
+    });
+    assert.equal(resOk.status, 'downloaded');
+    assert.equal(resOk.sha256, sha256(bytes));
+
+    // 资产文件 rename 遇 EPERM 但目标内容被篡改 -> Fail-Closed
+    const raceBadAssetDir = path.join(cacheDir, 'dl-race-bad-asset');
+    const absBad = path.join(raceBadAssetDir, ...fixture.path.split('/'));
+    const tampered = Buffer.from(bytes); tampered[0] ^= 0xff;
+    await assert.rejects(
+      T.downloadFile(fixture, {
+        cacheDir: raceBadAssetDir,
+        fetchFn: okFetch,
+        renameFn: async (_src, dst) => {
+          writeFileSync(dst, tampered);
+          throw makeErr('EPERM');
+        },
+      }),
+      err => err.code === 'EPERM',
+    );
+
+    // BE-PR253-P2-2：sidecar rename 遇 EACCES，已有凭证 sha256 相同但 md5 不符 -> Fail-Closed
+    const raceBadSidecarDir = path.join(cacheDir, 'dl-race-bad-sidecar');
+    const absSidecar = path.join(raceBadSidecarDir, ...fixture.path.split('/')) + E.SIDECAR_SUFFIX;
+    await assert.rejects(
+      T.downloadFile(fixture, {
+        cacheDir: raceBadSidecarDir,
+        fetchFn: okFetch,
+        renameFn: async (src, dst) => {
+          if (dst === absSidecar) {
+            writeFileSync(dst, JSON.stringify({ sha256: sha256(bytes), md5: '0'.repeat(32) }) + '\\n');
+            throw makeErr('EACCES');
+          }
+          // 资产文件正常落盘
+          writeFileSync(dst, readFileSync(src));
+        },
+      }),
+      err => err.code === 'EACCES',
+    );
+  `);
+});
