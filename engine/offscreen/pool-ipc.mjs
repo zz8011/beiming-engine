@@ -8,6 +8,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, TextDecoder } from 'node:util';
+import { usageError } from '../../core/foundation/cli.mjs';
 import { sha256File } from '../../core/foundation/media-probe.mjs';
 import { createGpuRuntime, registerTrustedWorkRoot, MAX_LINE_BYTES } from './daemon.mjs';
 import {
@@ -25,11 +26,23 @@ const DEFAULT_FILMS = fileURLToPath(new URL('../../films/', import.meta.url));
 const fail = (message, code = INVALID) => { throw Object.assign(new Error(message), { code }); };
 const positiveInt = value => Number.isSafeInteger(value) && value > 0 && value <= 0x7fffffff;
 
-function absolutePath(value) {
-  if (typeof value !== 'string' || !path.isAbsolute(value) || value.includes('\0') || value.split(/[\\/]/).includes('..')) {
-    fail('路径必须为绝对路径，且不得包含 NUL 或 ..');
+const UNC_OR_DEVICE_RE = /^[\\/]{2}/;
+const WIN_DRIVE_ABS_RE = /^[a-zA-Z]:[\\/]/;
+const WIN_DRIVE_REL_RE = /^[a-zA-Z]:(?![\\/])/;
+
+export function absolutePath(value, platform = process.platform) {
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  if (
+    typeof value !== 'string'
+    || value.includes('\0')
+    || UNC_OR_DEVICE_RE.test(value)
+    || WIN_DRIVE_REL_RE.test(value)
+    || (platform === 'win32' ? !WIN_DRIVE_ABS_RE.test(value) : !pathApi.isAbsolute(value))
+    || value.split(/[\\/]/).includes('..')
+  ) {
+    fail('路径必须为绝对路径，且不得包含 NUL、..、Windows 盘符相对路径或 UNC 路径');
   }
-  return path.resolve(value);
+  return platform === process.platform ? path.resolve(value) : pathApi.resolve(value);
 }
 
 function trustedRoot(value, output = false) {
@@ -93,13 +106,14 @@ function renderPlan(request, options) {
     if (encode?.codec !== 'h264' || encode.pixFmt !== 'yuv420p' || encode.bf !== 0) fail('分段必须为 h264、yuv420p、bf=0');
     if (encode.gop !== undefined && !positiveInt(encode.gop)) fail('gop 必须为正整数');
   }
+  const gop = encode?.gop;
   const timescale = chunkTimescale(fps, encode?.timescale);
   const filmDir = checkedPath(request.filmDir, filmRoot);
   const file = checkedPath(path.join(filmDir, 'offscreen.mjs'), filmRoot);
   if (!fs.statSync(filmDir, { throwIfNoEntry: false })?.isDirectory()) fail('filmDir 不存在');
   if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) fail('作品缺少 offscreen.mjs', UNSUPPORTED);
   const out = checkedOutput(request.outPath, options, file);
-  return { file, out, width, height, fps, startFrame, endFrame, shardFrames, timescale, query: new URLSearchParams({ shotId }).toString() };
+  return { file, out, width, height, fps, startFrame, endFrame, shardFrames, gop, timescale, query: new URLSearchParams({ shotId }).toString() };
 }
 
 function* frameNumbers({ startFrame, endFrame }) {
@@ -114,9 +128,9 @@ async function renderI420({ params, host, work }) {
 
 async function render(runtime, request, plan, options, signal) {
   const started = process.hrtime.bigint();
-  const { width, height, fps, shardFrames, timescale, out } = plan;
+  const { width, height, fps, shardFrames, gop, timescale, out } = plan;
   const mp4 = request.outputMode === 'mp4_chunk';
-  const encoder = mp4 ? await resolveChunkEncoder({ width, height, encoder: options.encoder }) : null;
+  const encoder = mp4 ? await resolveChunkEncoder({ width, height, encoder: options.encoder, signal }) : null;
   signal.throwIfAborted();
   const dir = path.dirname(out);
   const partial = path.join(dir, `.${randomUUID()}.partial`);
@@ -127,7 +141,7 @@ async function render(runtime, request, plan, options, signal) {
   try {
     if (mp4) {
       await handle.close();
-      sink = startEncoder({ width, height, fps, out: partial, encoder, shardFrames, timescale, signal });
+      sink = startEncoder({ width, height, fps, out: partial, encoder, shardFrames, gop, timescale, signal });
     }
     const frameBytes = width * height * 3 / 2;
     const onFrame = async (frame, pixels) => {
@@ -215,29 +229,49 @@ async function respond(line, runtime, options, signal) {
 }
 
 export async function runPoolIpc(args = process.argv.slice(3), gpuOptions = {}) {
-  const { values } = parseArgs({ args, options: {
-    'film-root': { type: 'string', default: DEFAULT_FILMS },
-    'out-root': { type: 'string' },
-    encoder: { type: 'string', default: 'auto' },
-  } });
-  const filmRoot = trustedRoot(values['film-root']);
-  const outRoot = trustedRoot(values['out-root'], true);
+  let values;
+  try {
+    ({ values } = parseArgs({ args, options: {
+      'film-root': { type: 'string', default: DEFAULT_FILMS },
+      'out-root': { type: 'string' },
+      encoder: { type: 'string', default: 'auto' },
+    } }));
+  } catch (error) {
+    throw usageError('bad-value', error.message, '用法：node engine/offscreen/cli.mjs pool-ipc [--film-root <作品根目录>] [--out-root <输出根目录>] [--encoder <名字>]');
+  }
+  let filmRoot, outRoot;
+  try {
+    filmRoot = trustedRoot(values['film-root']);
+    outRoot = trustedRoot(values['out-root'], true);
+  } catch (error) {
+    if (error?.code === INVALID) throw usageError('bad-value', error.message, '请传入合法的绝对目录路径');
+    throw error;
+  }
   const options = { filmRoot, outRoot, encoder: values.encoder };
-  if (!CHUNK_ENCODER_CHOICES.includes(options.encoder)) fail(`--encoder 只能是 ${CHUNK_ENCODER_CHOICES.join('、')}`);
+  if (!CHUNK_ENCODER_CHOICES.includes(options.encoder)) {
+    throw usageError('bad-value', `--encoder 只能是 ${CHUNK_ENCODER_CHOICES.join('、')}`, null);
+  }
   registerTrustedWorkRoot(filmRoot.real);   // 先登记再建运行时：仓库外作品根的本地相对子模块也要透传 ?v，换 fps 等参数重新加载时不留陈旧模块缓存
   const runtime = createGpuRuntime({ ...gpuOptions, workRoot: filmRoot.real, execJobFn: renderI420 });
   const controller = new AbortController();
   let unblockWrite;
+  let stoppedBySignal = false;
+  const onStdinError = () => {};
   const stop = () => {
     controller.abort();
     process.stdin.destroy();
     unblockWrite?.();
   };
+  const onSignal = () => {
+    stoppedBySignal = true;
+    stop();
+  };
   const write = process.stdout.write;
   process.stdout.write = process.stderr.write.bind(process.stderr);
+  process.stdin.on('error', onStdinError);
   process.stdout.on('error', stop);
-  process.on('SIGINT', stop);
-  process.on('SIGTERM', stop);
+  process.on('SIGINT', onSignal);
+  process.on('SIGTERM', onSignal);
   try {
     for await (const line of lines(process.stdin)) {
       const response = await respond(line, runtime, options, controller.signal);
@@ -258,13 +292,16 @@ export async function runPoolIpc(args = process.argv.slice(3), gpuOptions = {}) 
       if (response.stopping || controller.signal.aborted) break;
     }
   } catch (error) {
-    if (!controller.signal.aborted || error.code !== 'ERR_STREAM_PREMATURE_CLOSE') throw error;
+    const abortedStream = error?.code === 'ERR_STREAM_PREMATURE_CLOSE' || error?.code === 'ABORT_ERR' || error?.name === 'AbortError';
+    if (!controller.signal.aborted || !abortedStream) throw error;
   } finally {
     await runtime.dispose();
     process.stdout.write = write;
+    process.stdin.off('error', onStdinError);
     process.stdout.off('error', stop);
-    process.off('SIGINT', stop);
-    process.off('SIGTERM', stop);
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
   }
+  if (stoppedBySignal) process.exitCode = 0;
   if (unblockWrite) process.exit(process.exitCode ?? 0);
 }

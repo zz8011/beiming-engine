@@ -561,7 +561,9 @@ test('P2 回归：延迟心跳在切片完成后返回不再重装 deadlineTimer
     const body = chunks.length ? Buffer.concat(chunks) : undefined;
     if (req.url?.includes('/heartbeat')) {
       markHbStarted();
+      res.once('close', hbResponded);
       await releaseHbP;
+      if (res.destroyed || res.closed || res.writableEnded) { hbResponded(); return; }
       const payload = JSON.stringify({ format: 'pull-lease/0.1', ok: true, data: { leaseId: 'late', expiresAt: Date.now() + 60_000 } }) + '\n';
       res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) });
       res.end(payload, hbResponded);
@@ -715,7 +717,7 @@ test('P2 回归（墙钟预算）：maxWallMs 预算定时器不可被心跳续�
     queueDir: path.join(dir, 'q'), casDir: path.join(dir, 'cas'),
     clock: () => det.clock.now, defaultLeaseMs: LEASE_MS, maxAttempts: 1, onReap: (ev) => reaped.push(ev),
   });
-  t.after(() => server.close().catch(() => {}));
+  t.after(() => server.close());
   const enq = await server.queue.enqueue({
     idempotencyKey: 'wall-budget-1', pool: 'offscreen', lane: 'render', capsRequired: ['webgpu'], localityGroup: 'local', maxWallMs: WALL_BUDGET_MS, maxAttempts: 1,
     payload: { ...stubPayload(), shardIndex: 0, shardId: 'shard-000000-000004', from: 0, to: 4 },
@@ -790,7 +792,7 @@ test('P0 回归（预算触发与心跳竞态）：maxWallMs 到期时不得误�
       queueDir: path.join(dir, 'q'), casDir: path.join(dir, 'cas'),
       clock: () => det.clock.now, defaultLeaseMs: leaseMs, maxAttempts: 1,
     });
-    t.after(() => server.close().catch(() => {}));
+    t.after(() => server.close());
     const enq = await server.queue.enqueue({
       idempotencyKey: key, pool: 'offscreen', lane: 'render', capsRequired: ['webgpu'], localityGroup: 'local', maxWallMs: wallBudgetMs, maxAttempts: 1,
       payload: { ...stubPayload(), shardIndex: 0, shardId: 'shard-000000-000004', from: 0, to: 4 },
@@ -861,7 +863,7 @@ test('P0 回归（预算触发与心跳竞态）：maxWallMs 到期时不得误�
         hbGate.resolve();
         await det.withRealWatchdog(hbDoneP, 10_000, '放行后在途心跳应正常完成续租');
         assert.equal(hbInFlight, 0);
-        det.clock.now += 7_000; // 跨过旧 expiresAt（4_010_000），仍在续租后的 4_014_000 之内
+        det.advance(7_000); // 跨过旧 expiresAt（4_010_000）并驱动定时器回调，仍在续租后的 4_014_000 之内
         releaseCleanup();
       },
     });
@@ -885,16 +887,199 @@ test('P0 回归（预算触发与心跳竞态）：maxWallMs 到期时不得误�
       det.advance(3_000);
       await det.withRealWatchdog(teardownHbDoneP, 10_000, '触顶时应补发一次有界收尾续租');
       assert.equal(hbCount, 2);
-      det.clock.now += 7_500; // 跨过旧 expiresAt（5_015_000），仍在续租后的 5_018_000 之内
+      det.advance(7_500); // 跨过旧 expiresAt（5_015_000）并驱动定时器回调，仍在续租后的 5_018_000 之内
       releaseCleanup();
     },
   });
 });
 
+test('辅助守卫回归：onOuterAbort 中止 hbAbort、completing 阻断收尾续租、finally 无条件中止在途心跳', async (t) => {
+  // 守卫 1：外部中止触发 onOuterAbort 时，在执行器尚未退入 finally 之前即应中止 hbAbort
+  {
+    const dir = mkTmp();
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const det = installDeterministicClock(t, {
+      startNow: 7_000_000,
+      wrapFetch: async (url, init, doHttp) => {
+        if (/\/pull-lease\/v0\.1\/leases\/[^/]+\/heartbeat$/.test(url)) {
+          hbSignal = init?.signal ?? null;
+          markHbStarted();
+          return await new Promise((resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new Error('hb aborted')), { once: true });
+            hbGate.promise.then(() => doHttp(url, init).then(resolve, reject));
+          });
+        }
+        return doHttp(url, init);
+      },
+    });
+    const server = await createPullLeaseFarmServer({
+      queueDir: path.join(dir, 'q'), casDir: path.join(dir, 'cas'),
+      clock: () => det.clock.now, defaultLeaseMs: 10_000, maxAttempts: 1,
+    });
+    t.after(() => server.close());
+    await server.queue.enqueue({
+      idempotencyKey: 'guard-outer-abort', pool: 'offscreen', lane: 'render', capsRequired: ['webgpu'], localityGroup: 'local', maxWallMs: 30_000, maxAttempts: 1,
+      payload: { ...stubPayload(), shardIndex: 0, shardId: 'shard-000000-000004', from: 0, to: 4 },
+    });
+    let hbSignal = null, markExec = null, markHbStarted = null;
+    const execP = new Promise((r) => { markExec = r; });
+    const hbStartedP = new Promise((r) => { markHbStarted = r; });
+    const hbGate = Promise.withResolvers();
+    const execRelease = Promise.withResolvers();
+    const outerAc = new AbortController();
+    const wp = runPullLeaseWorker({
+      baseUrl: server.url, authToken: server.authToken, workerId: 'node-guard-1',
+      leaseMs: 10_000, heartbeatMs: 3_000, pollMs: 20, idleExitMs: 500, signal: outerAc.signal,
+      executor: async () => {
+        markExec();
+        // 故意先挂住执行器不退入 finally，单独验证 onOuterAbort 直接中止 hbAbort
+        await execRelease.promise;
+        throw Object.assign(new Error('aborted'), { code: 'busy.lease-expired' });
+      },
+    });
+    try {
+      await det.withRealWatchdog(execP, 10_000, 'worker 应进入执行器');
+      det.advance(3_000);
+      await det.withRealWatchdog(hbStartedP, 10_000, '心跳应进入在途态');
+      assert.equal(hbSignal?.aborted, false);
+      outerAc.abort();
+      assert.equal(hbSignal?.aborted, true, 'onOuterAbort 必须在执行器进入 finally 之前立即中止 hbAbort');
+      execRelease.resolve();
+      await det.withRealWatchdog(wp, 10_000, '放行执行器后 worker 应优雅退出');
+      assert.equal(det.getMockTimersOutstanding(), 0);
+    } finally {
+      outerAc.abort();
+      hbGate.resolve();
+      execRelease.resolve();
+      await Promise.allSettled([wp]);
+      det.restoreMocks();
+    }
+  }
+
+  // 守卫 2：进入 completing=true 后触及 maxWallMs，renewForBudgetTeardown 不得再发续租心跳
+  {
+    const dir = mkTmp();
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    let hbCalls = 0, markCompleting = null;
+    const completingP = new Promise((r) => { markCompleting = r; });
+    const completeGate = Promise.withResolvers();
+    const det = installDeterministicClock(t, {
+      startNow: 7_500_000,
+      wrapFetch: async (url, init, doHttp) => {
+        if (/\/pull-lease\/v0\.1\/leases\/[^/]+\/heartbeat$/.test(url)) {
+          hbCalls++;
+          return doHttp(url, init);
+        }
+        if (/\/pull-lease\/v0\.1\/leases\/[^/]+\/complete$/.test(url)) {
+          markCompleting();
+          await completeGate.promise;
+          return doHttp(url, init);
+        }
+        return doHttp(url, init);
+      },
+    });
+    const server = await createPullLeaseFarmServer({
+      queueDir: path.join(dir, 'q'), casDir: path.join(dir, 'cas'),
+      clock: () => det.clock.now, defaultLeaseMs: 10_000, maxAttempts: 1,
+    });
+    t.after(() => server.close());
+    await server.queue.enqueue({
+      idempotencyKey: 'guard-completing', pool: 'offscreen', lane: 'render', capsRequired: ['webgpu'], localityGroup: 'local', maxWallMs: 4_000, maxAttempts: 1,
+      payload: { ...stubPayload(), shardIndex: 0, shardId: 'shard-000000-000004', from: 0, to: 4 },
+    });
+    const teardown = new AbortController();
+    const wp = runPullLeaseWorker({
+      baseUrl: server.url, authToken: server.authToken, workerId: 'node-guard-2',
+      leaseMs: 10_000, heartbeatMs: 6_000, pollMs: 20, idleExitMs: 500, maxConsecutiveFailures: 1, signal: teardown.signal,
+      executor: fakeExecutor(),
+    });
+    try {
+      await det.withRealWatchdog(completingP, 10_000, 'worker 应进入 /complete 请求阶段');
+      assert.equal(hbCalls, 0);
+      det.advance(4_000);
+      assert.equal(hbCalls, 0, 'completing=true 时 budgetTimer 不得触发 renewForBudgetTeardown 补发心跳');
+      completeGate.resolve();
+      await det.withRealWatchdog(wp, 10_000, 'worker 应在预算触顶后收尾退出');
+      assert.equal(hbCalls, 0);
+      assert.equal(det.getMockTimersOutstanding(), 0);
+    } finally {
+      teardown.abort();
+      completeGate.resolve();
+      await Promise.allSettled([wp]);
+      det.restoreMocks();
+    }
+  }
+
+  // 守卫 3：正常 complete 与非预算 fail 结束租约时，finally 必须无条件调用 hbAbort.abort() 中止慢心跳
+  for (const mode of ['complete', 'non-budget-fail']) {
+    const dir = mkTmp();
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    let hbSignal = null, markHbStarted = null, markExecEntered = null;
+    const hbStartedP = new Promise((r) => { markHbStarted = r; });
+    const execEnteredP = new Promise((r) => { markExecEntered = r; });
+    const execFinishGate = Promise.withResolvers();
+    const det = installDeterministicClock(t, {
+      startNow: 8_000_000,
+      wrapFetch: async (url, init, doHttp) => {
+        if (/\/pull-lease\/v0\.1\/leases\/[^/]+\/heartbeat$/.test(url)) {
+          hbSignal = init?.signal ?? null;
+          markHbStarted();
+          return await new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new Error('hb aborted by finally')), { once: true });
+          });
+        }
+        return doHttp(url, init);
+      },
+    });
+    const server = await createPullLeaseFarmServer({
+      queueDir: path.join(dir, 'q'), casDir: path.join(dir, 'cas'),
+      clock: () => det.clock.now, defaultLeaseMs: 10_000, maxAttempts: 1,
+    });
+    t.after(() => server.close());
+    await server.queue.enqueue({
+      idempotencyKey: `guard-finally-${mode}`, pool: 'offscreen', lane: 'render', capsRequired: ['webgpu'], localityGroup: 'local', maxWallMs: 30_000, maxAttempts: 1,
+      payload: { ...stubPayload(), shardIndex: 0, shardId: 'shard-000000-000004', from: 0, to: 4 },
+    });
+    const teardown = new AbortController();
+    let markLeaseSettled = null;
+    const leaseSettledP = new Promise((r) => { markLeaseSettled = r; });
+    const wp = runPullLeaseWorker({
+      baseUrl: server.url, authToken: server.authToken, workerId: `node-guard-3-${mode}`,
+      leaseMs: 10_000, heartbeatMs: 3_000, pollMs: 20, idleExitMs: 500, maxConsecutiveFailures: 1, signal: teardown.signal,
+      onEvent: (ev) => { if (ev.type === 'completed' || ev.type === 'failed') markLeaseSettled(); },
+      executor: async (payload, ctx) => {
+        markExecEntered();
+        await execFinishGate.promise;
+        if (mode === 'non-budget-fail') throw Object.assign(new Error('normal render error'), { code: 'failure.source-worker' });
+        return fakeExecutor()(payload, ctx);
+      },
+    });
+    try {
+      await det.withRealWatchdog(execEnteredP, 10_000, `${mode} worker 应进入执行器`);
+      det.advance(3_000);
+      await det.withRealWatchdog(hbStartedP, 10_000, `${mode} 心跳应挂起在途`);
+      assert.equal(hbSignal?.aborted, false);
+      execFinishGate.resolve();
+      await det.withRealWatchdog(leaseSettledP, 10_000, `${mode} 租约应完成结算`);
+      // 等待微任务让 finally 执行完毕
+      await Promise.resolve();
+      assert.equal(hbSignal?.aborted, true, `${mode} 结束租约时 finally 必须无条件中止在途慢心跳`);
+      teardown.abort();
+      await det.withRealWatchdog(wp, 10_000, `${mode} worker 应干净退出`);
+      assert.equal(det.getMockTimersOutstanding(), 0);
+    } finally {
+      teardown.abort();
+      execFinishGate.resolve();
+      await Promise.allSettled([wp]);
+      det.restoreMocks();
+    }
+  }
+});
+
 test('P1 回归（非法 leaseId 与收尾心跳同步异常防御）：claim 入口即拒非法 leaseId，且同步抛错不阻断 leaseAbort.abort 或崩进程', async (t) => {
   const timeoutsBefore = process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
-  // 1) /claim 返回非法 leaseId（'%' / ''）时，worker 入口立即 Fail-Closed 拒接，不启动执行器
-  for (const badId of ['%', '']) {
+  // 1) /claim 返回非法 leaseId（含 %2D 编码别名、'%'、''）时，worker 入口按原始 SEGMENT 校验立即 Fail-Closed 拒接，不启动执行器或上传
+  for (const badId of ['lease%2D1', 'a%2Fb', '%', '']) {
     let executorCalled = false;
     const srv = http.createServer(async (req, res) => {
       req.resume();
@@ -922,8 +1107,8 @@ test('P1 回归（非法 leaseId 与收尾心跳同步异常防御）：claim �
 
   // 2) budgetTimer 内 client.heartbeat 同步抛错时，try/catch 兜底不触发 uncaughtException 且不阻断 leaseAbort.abort
   const det = installDeterministicClock(t, { startNow: 6_000_000 });
-  const origDecode = globalThis.decodeURIComponent;
-  let decodeHits = 0, claimed = false, failCalled = false, aborted = false, markExecEntered = null;
+  const origRegExpTest = RegExp.prototype.test;
+  let segChecks = 0, claimed = false, failCalled = false, aborted = false, markExecEntered = null;
   const execEnteredP = new Promise((r) => { markExecEntered = r; });
   const srv = http.createServer((req, res) => {
     req.resume();
@@ -945,9 +1130,9 @@ test('P1 回归（非法 leaseId 与收尾心跳同步异常防御）：claim �
   const teardown = new AbortController();
   let wp = null;
   try {
-    globalThis.decodeURIComponent = (s) => {
-      if (s === 'sync-throw-lease-id' && ++decodeHits === 2) throw new URIError('injected sync heartbeat decode failure');
-      return origDecode(s);
+    RegExp.prototype.test = function (s) {
+      if (s === 'sync-throw-lease-id' && ++segChecks === 2) throw new Error('injected sync heartbeat segment failure');
+      return origRegExpTest.call(this, s);
     };
     wp = runPullLeaseWorker({
       baseUrl: `http://127.0.0.1:${srv.address().port}`, workerId: 'w-sync',
@@ -971,7 +1156,7 @@ test('P1 回归（非法 leaseId 与收尾心跳同步异常防御）：claim �
     assert.equal(sum.lastError?.code, 'timeout.budget');
     assert.ok(timeoutsAfter <= timeoutsBefore, `不得残留活跃 Timeout：before=${timeoutsBefore}, after=${timeoutsAfter}`);
   } finally {
-    globalThis.decodeURIComponent = origDecode;
+    RegExp.prototype.test = origRegExpTest;
     process.removeListener('uncaughtException', onUncaught);
     teardown.abort();
     await Promise.allSettled([wp]);

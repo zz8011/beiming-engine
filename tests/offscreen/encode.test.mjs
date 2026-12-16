@@ -320,13 +320,25 @@ for (const [encoder, available] of [['vaapi', probeVaapiAsync], ['videotoolbox',
     const rgb = [232, 91, 32];
     const files = [];
     const options = { encoder, width, height, fps, gop, stitchable: true };
-    assert.throws(() => startEncoder({ ...options, out: join(dir, 'invalid.mp4'), timescale: 1 }), { code: 'usage.bad-value' });
+    let invalidStream;
+    try {
+      assert.throws(() => {
+        invalidStream = startEncoder({ ...options, out: join(dir, 'invalid.mp4'), timescale: 1 });
+      }, { code: 'usage.bad-value' });
+    } finally {
+      await invalidStream?.abort();
+    }
     for (const pixFmt of ['rgba', 'yuv420p']) {
       const out = join(dir, `${pixFmt}.mp4`);
       const stream = startEncoder({ ...options, pixFmt, out, timescale: 12288 });
-      const frames = pixFmt === 'rgba' ? Array(gop).fill(solid(width, height, rgb)) : gradientYuv(width, height, gop);
-      for (const frame of frames) await stream.write(frame);
-      await stream.finish();
+      try {
+        const frames = pixFmt === 'rgba' ? Array(gop).fill(solid(width, height, rgb)) : gradientYuv(width, height, gop);
+        for (const frame of frames) await stream.write(frame);
+        await stream.finish();
+      } catch (err) {
+        await stream.abort();
+        throw err;
+      }
       files.push(out);
     }
     const luma = execFileSync(FFMPEG(), ['-v', 'error', '-i', files[0], '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-'])[0];
@@ -608,6 +620,88 @@ test('mp4_chunk 硬编参数覆盖四路，单帧 NVENC 禁止 GOP=1 和 B 帧',
   for (const bad of [{ shardFrames: 0 }, { stitchable: true }, { timescale: 1 }, { pixFmt: 'rgba' }]) {
     assert.throws(() => encoderArgs({ ...chunk, shardFrames: 1, ...bad }), { code: 'usage.bad-value' });
   }
+  // 显式 gop 在 MP4 分段模式下透传到 -g / -keyint_min，NVENC gop=1 显式拒绝
+  for (const encoder of ['x264', 'nvenc', 'amf', 'vaapi', 'videotoolbox']) {
+    const withGop = encoderArgs({ ...chunk, encoder, vaapiDevice: 'picked-node', shardFrames: 4, gop: 60, out: 'shard.mp4' });
+    assert.equal(argValue(withGop, '-g'), '60', encoder);
+    assert.equal(argValue(withGop, '-keyint_min'), '60', encoder);
+  }
+  const x264Gop1 = encoderArgs({ ...chunk, encoder: 'x264', shardFrames: 1, gop: 1, out: 'shard.mp4' });
+  assert.equal(argValue(x264Gop1, '-g'), '1');
+  assert.equal(argValue(x264Gop1, '-keyint_min'), '1');
+  assert.throws(() => encoderArgs({ ...chunk, encoder: 'nvenc', shardFrames: 1, gop: 1, out: 'shard.mp4' }), { code: 'usage.bad-value' });
+  assert.throws(() => encoderArgs({ ...chunk, encoder: 'x264', shardFrames: 4, gop: 0x80000000, out: 'shard.mp4' }), { code: 'usage.bad-value' });
+});
+
+test('startEncoder：非法时间基校验失败时不残留 FFmpeg 进程，兜底清理安全', async context => {
+  const dir = tmp();
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  let invalidStream;
+  try {
+    assert.throws(() => {
+      invalidStream = startEncoder({ width: 160, height: 96, fps: 24, out: join(dir, 'invalid.mp4'), stitchable: true, timescale: 1 });
+    }, { code: 'usage.bad-value' });
+  } finally {
+    await invalidStream?.abort();
+  }
+  assert.equal(invalidStream, undefined);
+});
+
+test('verifyMp4Chunk：伪 ffprobe 覆盖首帧非 K、PTS 跳变、DTS 错位与包数不符四类负测', { skip: !posix && '需要 POSIX 可执行脚本' }, async context => {
+  const dir = tmp();
+  const prevFfprobe = process.env.FFPROBE;
+  const prevPayload = process.env.FAKE_FFPROBE_JSON;
+  context.after(() => {
+    if (prevFfprobe === undefined) delete process.env.FFPROBE; else process.env.FFPROBE = prevFfprobe;
+    if (prevPayload === undefined) delete process.env.FAKE_FFPROBE_JSON; else process.env.FAKE_FFPROBE_JSON = prevPayload;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const fakeMp4 = join(dir, 'fake.mp4');
+  writeFileSync(fakeMp4, Buffer.from([0, 0, 0, 8, ...Buffer.from('moov'), 0, 0, 0, 8, ...Buffer.from('mdat')]));
+  const fakeProbe = join(dir, 'ffprobe');
+  writeFileSync(fakeProbe, '#!/bin/sh\nprintf "%s" "$FAKE_FFPROBE_JSON"\n', { mode: 0o755 });
+  process.env.FFPROBE = fakeProbe;
+
+  const opts = { width: 160, height: 96, fps: 30, timescale: 90000, shardFrames: 3 };
+  const baseStream = {
+    codec_name: 'h264', pix_fmt: 'yuv420p', width: 160, height: 96,
+    avg_frame_rate: '30/1', time_base: '1/90000', has_b_frames: 0, start_time: '0.000000', nb_read_frames: '3',
+  };
+  const validPackets = [
+    { pts: 0, dts: 0, flags: 'K_' },
+    { pts: 3000, dts: 3000, flags: '__' },
+    { pts: 6000, dts: 6000, flags: '__' },
+  ];
+  process.env.FAKE_FFPROBE_JSON = JSON.stringify({ streams: [baseStream], packets: validPackets });
+  await verifyMp4Chunk(fakeMp4, opts);
+
+  // 首帧非关键帧（PTS/DTS 均连续同步，仅隔离首帧 K 标志校验）
+  process.env.FAKE_FFPROBE_JSON = JSON.stringify({
+    streams: [baseStream],
+    packets: [{ pts: 0, dts: 0, flags: '__' }, validPackets[1], validPackets[2]],
+  });
+  await assert.rejects(verifyMp4Chunk(fakeMp4, opts), /关键帧/);
+
+  // PTS 跳变（pts === dts，仅隔离单调步进校验）
+  process.env.FAKE_FFPROBE_JSON = JSON.stringify({
+    streams: [baseStream],
+    packets: [validPackets[0], { pts: 4500, dts: 4500, flags: '__' }, validPackets[2]],
+  });
+  await assert.rejects(verifyMp4Chunk(fakeMp4, opts), /PTS\/DTS/);
+
+  // DTS 错位（pts 精确对齐步进，仅隔离 pts === dts 校验）
+  process.env.FAKE_FFPROBE_JSON = JSON.stringify({
+    streams: [baseStream],
+    packets: [validPackets[0], { pts: 3000, dts: 2999, flags: '__' }, validPackets[2]],
+  });
+  await assert.rejects(verifyMp4Chunk(fakeMp4, opts), /PTS\/DTS/);
+
+  // 包数量与 shardFrames 不符
+  process.env.FAKE_FFPROBE_JSON = JSON.stringify({
+    streams: [baseStream],
+    packets: validPackets.slice(0, 2),
+  });
+  await assert.rejects(verifyMp4Chunk(fakeMp4, opts), /PTS\/DTS|关键帧/);
 });
 
 function checkChunk(file, expectedFrames) {
@@ -725,7 +819,12 @@ test('startEncoder：中止忽略 SIGTERM 的进程，等到实际退出再删�
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
     assert.equal(existsSync(out), false);
     await finishing;
-    assert.throws(() => startEncoder(options), { name: 'AbortError' });
+    let leaked;
+    try {
+      assert.throws(() => { leaked = startEncoder(options); }, { name: 'AbortError' });
+    } finally {
+      await leaked?.abort();
+    }
   } finally {
     await encoder?.abort();
     if (previous === undefined) delete process.env.FFMPEG; else process.env.FFMPEG = previous;
@@ -790,4 +889,63 @@ test('BEIMING_VAAPI_DEVICE：合法钉选锁定设备、非法值 Fail-Closed、
     assert.throws(() => vaapiDevices(), { code: 'usage.bad-value' }, bad);
     assert.throws(() => encoderArgs({ encoder: 'vaapi', width: 256, height: 256, fps: 24, out: 'o.mp4' }), { code: 'usage.bad-value' }, bad);
   }
+});
+
+test('probeVaapiAsync：在途修改 BEIMING_VAAPI_DEVICE 后取消只删原始键，非法值不阻断 controller.abort', { skip: process.platform !== 'linux' }, async context => {
+  const prevDev = process.env.BEIMING_VAAPI_DEVICE;
+  context.after(() => {
+    if (prevDev === undefined) delete process.env.BEIMING_VAAPI_DEVICE; else process.env.BEIMING_VAAPI_DEVICE = prevDev;
+    context.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const spawned = [];
+  context.mock.method(childProcess, 'spawn', (bin, args, { signal }) => {
+    const child = new EventEmitter();
+    spawned.push({ bin, device: argValue(args, '-vaapi_device'), child, signal });
+    return child;
+  });
+  syncBuiltinESMExports();
+
+  // 场景 1：探测 renderD128 在途时切换环境变量到 renderD129 并取消，不得误删 renderD129 的已缓存条目，且必须清理 renderD128 原键
+  const binA = 'ffmpeg-vaapi-cancel-switch';
+  process.env.BEIMING_VAAPI_DEVICE = '/dev/dri/renderD129';
+  const p129 = probeVaapiAsync(binA);
+  assert.equal(spawned.length, 1);
+  spawned[0].child.emit('close', 0);
+  assert.equal(await p129, true);
+
+  process.env.BEIMING_VAAPI_DEVICE = '/dev/dri/renderD128';
+  const ac1 = new AbortController();
+  const p128 = assert.rejects(probeVaapiAsync(binA, { signal: ac1.signal }), { name: 'AbortError' });
+  assert.equal(spawned.length, 2);
+  assert.equal(spawned[1].device, '/dev/dri/renderD128');
+
+  process.env.BEIMING_VAAPI_DEVICE = '/dev/dri/renderD129';
+  ac1.abort();
+  assert.equal(spawned[1].signal.aborted, true, '必须中止原 renderD128 探测子进程');
+  spawned[1].child.emit('close', null);
+  await p128;
+
+  // renderD129 的缓存结果未被误删（不重新 spawn）
+  assert.equal(await probeVaapiAsync(binA), true);
+  assert.equal(spawned.length, 2, 'renderD129 缓存不应被 renderD128 取消误删');
+
+  // 切回 renderD128 应重新发起探测（证明原键已正确删除）
+  process.env.BEIMING_VAAPI_DEVICE = '/dev/dri/renderD128';
+  const retry128 = probeVaapiAsync(binA);
+  assert.equal(spawned.length, 3, 'renderD128 原始键被取消后应允许重新探测');
+  spawned[2].child.emit('close', 0);
+  assert.equal(await retry128, true);
+
+  // 场景 2：在途把 BEIMING_VAAPI_DEVICE 改为非法值后取消，cancel 不得抛 usage.bad-value，仍须触发 controller.abort
+  const binB = 'ffmpeg-vaapi-cancel-invalid';
+  process.env.BEIMING_VAAPI_DEVICE = '/dev/dri/renderD128';
+  const ac2 = new AbortController();
+  const pInvalid = assert.rejects(probeVaapiAsync(binB, { signal: ac2.signal }), { name: 'AbortError' });
+  assert.equal(spawned.length, 4);
+  process.env.BEIMING_VAAPI_DEVICE = 'not-a-valid-dri-node';
+  assert.doesNotThrow(() => ac2.abort());
+  assert.equal(spawned[3].signal.aborted, true, '环境变量非法时仍须触发 controller.abort');
+  spawned[3].child.emit('close', null);
+  await pInvalid;
 });

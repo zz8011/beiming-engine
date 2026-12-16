@@ -111,11 +111,12 @@ function probeFrame(bin, args, signal) {
 
 function createEncoderProbe(video, { devices = () => [null], syncTimeout = 10000, syncBudget = syncTimeout, cacheKey = bin => bin } = {}) {
   const cache = new Map();
-  function entry(bin) {
+  function entryWithKey(bin) {
     const key = cacheKey(bin);
     if (!cache.has(key)) cache.set(key, { devices: devices() });
-    return cache.get(key);
+    return { key, cached: cache.get(key) };
   }
+  const entry = bin => entryWithKey(bin).cached;
   const args = device => [
     '-nostdin', '-v', 'error', '-abort_on', 'empty_output', ...(device ? ['-vaapi_device', device] : []),
     '-f', 'lavfi', '-i', 'color=s=256x256', '-frames:v', '1',
@@ -165,7 +166,7 @@ function createEncoderProbe(video, { devices = () => [null], syncTimeout = 10000
   }
   const asyncProbe = (bin = FFMPEG(), { signal } = {}) => {
     if (signal?.aborted) return Promise.reject(signal.reason);
-    const cached = entry(bin);
+    const { key, cached } = entryWithKey(bin);
     if (cached.available != null) return cached.pending ??= Promise.resolve(cached.available);
     if (!cached.pending) {
       cached.controller = new AbortController();
@@ -177,7 +178,7 @@ function createEncoderProbe(video, { devices = () => [null], syncTimeout = 10000
     return new Promise((resolve, reject) => {
       const cancel = () => {
         if (--cached.consumers > 0) return reject(signal.reason);
-        cache.delete(cacheKey(bin));
+        if (cache.get(key) === cached) cache.delete(key);
         cached.controller.abort();
       };
       signal.addEventListener('abort', cancel, { once: true });
@@ -233,8 +234,8 @@ export async function chunkEncoderStatus() {
   return Object.fromEntries(await Promise.all(codecs.map(async hw => [ffmpegEncoderName(hw.name), await hw.probeAsync()])));
 }
 
-export async function resolveChunkEncoder({ width, height, encoder = 'auto' }) {
-  return (await resolveEncodeAsync({ mode: 'fast', width, height, encoder })).encoder;
+export async function resolveChunkEncoder({ width, height, encoder = 'auto', signal } = {}) {
+  return (await resolveEncodeAsync({ mode: 'fast', width, height, encoder, signal })).encoder;
 }
 
 export function chunkTimescale(fps, timescale = fps * 1000) {
@@ -448,7 +449,13 @@ export function encoderArgs({ width, height, fps, out, crf = 14, preset = 'mediu
       throw new CliError('usage.bad-value', 'MP4 分段需要正整数帧数、yuv420p 输入，不能与 stitchable 或 nullOut 混用');
     }
     timescale = chunkTimescale(fps, timescale ?? undefined);
-    const keyint = String(Math.max(2, shardFrames));
+    if (gop != null && gop > 0x7fffffff) {
+      throw new CliError('usage.bad-value', `--gop 必须为 1..2147483647 的整数，收到「${gop}」`, { hint: '切片拼接时各段统一的关键帧间隔（-g）' });
+    }
+    if (gop === 1 && encoder === 'nvenc') {
+      throw new CliError('usage.bad-value', 'NVENC MP4 分段不支持 gop=1', { hint: '请省略 gop 或使用 ≥ 2 的整数' });
+    }
+    const keyint = String(gop ?? Math.max(2, shardFrames));
     video.push('-g', keyint, '-keyint_min', keyint, '-bf', '0');
   } else if (stitchable) {
     const keyint = String(gop ?? 240);
