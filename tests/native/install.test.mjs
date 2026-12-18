@@ -570,7 +570,7 @@ test('Windows tarBin 选择 System32\\tar.exe、zip 遇 tar ENOENT 回退 PowerS
   writeFileSync(join(mockWinRoot, 'System32', 'tar.exe'), '');
   assert.equal(tarBin('win32', { SystemRoot: mockWinRoot }), win32.join(mockWinRoot, 'System32', 'tar.exe'));
   assert.equal(tarBin('win32', { SystemRoot: 'D:\\Windows' }, () => true), 'D:\\Windows\\System32\\tar.exe');
-  assert.equal(tarBin('win32', { SystemRoot: 'D:\\MissingWin' }, () => false), 'tar');
+  assert.equal(tarBin('win32', { SystemRoot: 'D:\\Windows' }, () => false), 'tar');
   assert.equal(tarBin('win32', {}, () => true), 'C:\\Windows\\System32\\tar.exe');
   assert.equal(tarBin('darwin', {}), 'tar');
   assert.equal(tarBin('linux', {}), 'tar');
