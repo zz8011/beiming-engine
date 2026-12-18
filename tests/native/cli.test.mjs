@@ -36,7 +36,7 @@ test('isMain：经符号链接调用的入口照样执行（审查 R06）', { sk
   try {
     const link = join(dir, 'repo');
     symlinkSync(realpathSync(ROOT), link, 'dir');
-    for (const entry of ['engine/native/bridge/validate.mjs', 'examples/raea/tools/export-kun-validate.mjs']) {
+    for (const entry of ['engine/native/bridge/validate.mjs', 'examples/r3d/tools/export-kun-validate.mjs']) {
       const r = spawnSync(process.execPath, [join(link, entry), join(dir, 'nope.glb')], { encoding: 'utf8', timeout: 30000 });
       assert.equal(r.status, EXIT.USAGE, `${entry} 经链接调用应真正执行并因文件不存在 exit 2，实际 ${r.status}：${r.stderr}`);
       assert.match(r.stderr, /读不了/);

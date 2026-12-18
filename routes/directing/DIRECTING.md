@@ -2,7 +2,7 @@
 
 > **解决什么**：把一个需求导成一部能交付、能复核的风格化动画短片。本文规定导演工作的十步：每一步交什么、怎样算过、常见错在哪、仓库里哪件作品可以照着看，以及 A／B／C 三条路线在哪几步做法不同。
 > **按什么顺序用**：先对照 §2 的能力边界，再照 §1 的十步（加一道动态预演）走，上一步的产出物齐了再进下一步；标 ⛔ 的四个关口要拿到用户确认才往下做。小样怎么减负见 [README](README.md)"按规模选路径"。阐述按 [templates/TREATMENT.md](templates/TREATMENT.md) 写；画风规则按 [VISUAL-DESIGN.md](VISUAL-DESIGN.md)；"在本仓库里怎么做到"查 [craft/](craft/README.md)；时间、事件、声音的数据格式见 [PRODUCTION-SPEC.md](PRODUCTION-SPEC.md)；每一步的好例子和反例集中在 [EXEMPLARS.md](EXEMPLARS.md)。
-> **适用**：A 北冥风格路线 · WebGL 三渲二、B 北冥原生路线 · BNE、C 北冥代码动画风格 · 86 式。路径里的 `raea` 是上游项目名（内部目录沿用），`cases/vendor` 是第三方快照目录，都只用来定位文件，不是对外名称（`AGENTS.md:3`）。
+> **适用**：A 北冥风格路线 · WebGL 三渲二、B 北冥原生路线 · BNE、C 北冥代码动画风格 · 86 式。路径里的 `r3d` 是上游项目名（内部目录沿用），`cases/vendor` 是第三方快照目录，都只用来定位文件，不是对外名称（`AGENTS.md:3`）。
 
 ## 0. 读前须知
 
@@ -58,14 +58,14 @@
 
 | 步骤 | A 北冥风格路线 · WebGL 三渲二 | B 北冥原生路线 · BNE | C 北冥代码动画风格 · 86 式 |
 |---|---|---|---|
-| 1 接需求 | 延续《北冥》画风或要精确控制色阶、阴影、轮廓时选它；先读 `docs/作品.md` 与 `src/`（`AGENTS.md:21`） | 用户明确要原生、或作品不依赖北冥美术规则时选它；先读 `examples/raea/README.md`、`docs/raea/architecture.md`（`AGENTS.md:22`） | 方法资料层，不是第三套后端；取方法，新片落回 A 或 B 执行（`docs/TRACKS.md:43`）。先在 `cases/INDEX.md`、`cases/catalog.json` 找相近案例（`AGENTS.md:55`），再读该风格的 `$甲/styles/<风格>/STYLE.md` |
+| 1 接需求 | 延续《北冥》画风或要精确控制色阶、阴影、轮廓时选它；先读 `docs/作品.md` 与 `src/`（`AGENTS.md:21`） | 用户明确要原生、或作品不依赖北冥美术规则时选它；先读 `examples/r3d/README.md`、`docs/r3d/architecture.md`（`AGENTS.md:22`） | 方法资料层，不是第三套后端；取方法，新片落回 A 或 B 执行（`docs/TRACKS.md:43`）。先在 `cases/INDEX.md`、`cases/catalog.json` 找相近案例（`AGENTS.md:55`），再读该风格的 `$甲/styles/<风格>/STYLE.md` |
 | 2 找对标 | 对标不能与 `docs/作品.md` 的定调冲突 | 同通则 | 对标是"这部片的"，不是"这种风格的"；风格默认参考在 `STYLE.md` 首行，不能整张照搬 |
 | 4 写阐述 | 同模板 | 同模板；镜头表另存一份 `film.board` | 写完三候选才打开该风格的 `DEMO.md` 和示例代码；阐述要有"与示例片对照"一节（`$甲/AGENTS.md:34`） |
 | 5 证明画风 | 与 `media/shot_*.jpg` 基准同帧对照；按灰模→反照率→分档→边缘光→底板→笔触的顺序（`docs/routes/beiming-style.md:140-147`）；画风变体要成为有记录的风格版本（`:175`） | `style.baseline` 可以为空；把北冥画风搬到原生后端时必须声明迁移状态 design-only／partial／verified（`engine/production/project.js:27,235-248`）；GLB 不带屏幕墨线和后期（`AGENTS.md:39`），样片里靠墨线承担的明度分离要重新核对；材质按视觉目标改写成原生材质，不机械照搬同名参数（`docs/routes/beiming-style.md:184`） | 风格不变量来自该风格的 `STYLE.md`；本片改了哪些写进 style-lock。改风格按"可放心改／改了会变性格／不能改"三组判断（`$甲/MY-STYLES.md:55-59`）。落到 A 路线时先关掉北冥默认后期，再逐道加回（[craft/README.md §6](craft/README.md) 对照表） |
-| 6 镜头设计 | 定调：固定或缓推，不变焦、不甩、不斜；城市长焦、海面广角（`docs/作品.md:69-72`）。运镜种类少是北冥的取舍，不是缺陷。2.5D 按屏幕像素加深度摆面片（[craft/two-five-d.md](craft/two-five-d.md)） | 卡片按世界坐标和宽度摆（`docs/routes/archive/raea-native.md:42`）；天空要能随相机旋转（two-five-d §6） | 镜头写成相机关键帧数据；标注与相机共用一个 world→screen 函数 |
-| 7 节奏 | 共享层已提供 `engine/production/timeline.js`（`beatGrid` / `pageTiming`）与 `engine/core/tempo.js`（`createTempo` / `createTempoFromFrames`、`window.EV`）；独立卡片库条目占位卡：只读过，尚未接入渲染待晋升；现样片是画面主导 | Composition 以整数帧为准（`examples/raea/film.tsx:105`）；声音时刻硬编码在 `tools/sound.py`，没有事件导出 | 83 部 historical-render 里，时间轴、`events.json`、cuecheck 三者齐全的有 69 部（`cases/catalog.json` 文件清单统计），可以借写法；借代码前先查 catalog 的 `upstream` 字段，再与 vendor 逐行对照；沿用 `$甲` 代码时保留原作者的版权与许可声明（`THIRD-PARTY.md:36`；SOURCES §3） |
-| 8 声音 | `audio/cues.json` → `audio/mix.py` → `audio/check.py`；封装时不要再做 loudnorm（[craft/video.md §5.8](craft/video.md)）；交付门槛见步骤 8 | `examples/raea/tools/prepare.mjs:34-42` 两遍 loudnorm，没检查是否走线性 | 混音按 `events.json` 放拟音 |
-| 9 字幕 | 显示层是不经后期的最上层画布；页面通过 `window.TEXTS` 上报文字与方框，`tools/qa/checks/texts.mjs`（`beiming qa texts`）已自动检查画内、安全区、停留时长、对比度、cmap 缺字与中文断行（独立卡核对文字可读时长、检查文字安全区在卡片库仍为只读占位卡） | 原生运行时自带检查（`docs/raea/experiment-qa.json`）；字幕要在目标层级上（`docs/routes/archive/raea-native.md:54`） | 有读字时长检查器（`$甲/core/render/readcheck.mjs`），但直接拿去查 A 片会 404（[craft/video.md §6](craft/video.md)） |
+| 6 镜头设计 | 定调：固定或缓推，不变焦、不甩、不斜；城市长焦、海面广角（`docs/作品.md:69-72`）。运镜种类少是北冥的取舍，不是缺陷。2.5D 按屏幕像素加深度摆面片（[craft/two-five-d.md](craft/two-five-d.md)） | 卡片按世界坐标和宽度摆（`docs/routes/archive/r3d-native.md:42`）；天空要能随相机旋转（two-five-d §6） | 镜头写成相机关键帧数据；标注与相机共用一个 world→screen 函数 |
+| 7 节奏 | 共享层已提供 `engine/production/timeline.js`（`beatGrid` / `pageTiming`）与 `engine/core/tempo.js`（`createTempo` / `createTempoFromFrames`、`window.EV`）；独立卡片库条目占位卡：只读过，尚未接入渲染待晋升；现样片是画面主导 | Composition 以整数帧为准（`examples/r3d/film.tsx:105`）；声音时刻硬编码在 `tools/sound.py`，没有事件导出 | 83 部 historical-render 里，时间轴、`events.json`、cuecheck 三者齐全的有 69 部（`cases/catalog.json` 文件清单统计），可以借写法；借代码前先查 catalog 的 `upstream` 字段，再与 vendor 逐行对照；沿用 `$甲` 代码时保留原作者的版权与许可声明（`THIRD-PARTY.md:36`；SOURCES §3） |
+| 8 声音 | `audio/cues.json` → `audio/mix.py` → `audio/check.py`；封装时不要再做 loudnorm（[craft/video.md §5.8](craft/video.md)）；交付门槛见步骤 8 | `examples/r3d/tools/prepare.mjs:34-42` 两遍 loudnorm，没检查是否走线性 | 混音按 `events.json` 放拟音 |
+| 9 字幕 | 显示层是不经后期的最上层画布；页面通过 `window.TEXTS` 上报文字与方框，`tools/qa/checks/texts.mjs`（`beiming qa texts`）已自动检查画内、安全区、停留时长、对比度、cmap 缺字与中文断行（独立卡核对文字可读时长、检查文字安全区在卡片库仍为只读占位卡） | 原生运行时自带检查（`docs/r3d/experiment-qa.json`）；字幕要在目标层级上（`docs/routes/archive/r3d-native.md:54`） | 有读字时长检查器（`$甲/core/render/readcheck.mjs`），但直接拿去查 A 片会 404（[craft/video.md §6](craft/video.md)） |
 | 10 审片 | 证据只算 A 的 | 实际设备、图形后端、编码器分别记录（`docs/TRACKS.md:28`）；墨线、笔触、后期只验本作品承诺的效果，不拿北冥风格当默认门槛（`docs/routes/validation-and-rtx.md` 第 8 节） | 历史成片的编码参数不等于被认可的交付规格 |
 
 证据分路线：A 的 WebGL 数据、B 的原生设备与编码器、C 的历史成片，三者不互相引用为对方成绩（`docs/TRACKS.md:56`）。
@@ -222,7 +222,7 @@
 
 **仓库范例**：`style-41-paper-popup/TREATMENT.md:29`（位置／目标／视场／光圈／焦点五元组关键帧，换一组就是硬切）；`style-43-lowpoly-island/TREATMENT.md:28-39`（正交视锥高、俯角、方位全写成数）；`style-72-transit-map/TREATMENT.md:50-56`（倾角、每格像素、光圈）；`style-10-paper-lantern/TREATMENT.md:31-43`（一镜到底按"段"拆）；`ppt-jianlong/jianlong/ARCH.md:122-125`（段落交接帧完全一致，并排两张静帧自检）。
 
-**路线差异**：A 的"海面段广角"在 10 秒样片里没有对应镜头（规划缺口，暂缺对应样片镜头）。B 的例片镜头表是 `examples/raea/film.board`（时间｜画面｜摄影｜声音｜目的），没有帧区间。
+**路线差异**：A 的"海面段广角"在 10 秒样片里没有对应镜头（规划缺口，暂缺对应样片镜头）。B 的例片镜头表是 `examples/r3d/film.board`（时间｜画面｜摄影｜声音｜目的），没有帧区间。
 
 ### 步骤 7 · 节奏与拍点网格
 

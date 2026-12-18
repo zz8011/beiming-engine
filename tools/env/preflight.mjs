@@ -6,7 +6,7 @@
 //   import { preflight, assertPreflight } from '../env/preflight.mjs';
 //   const r = await preflight(['browser', 'ffmpeg', 'python:audio']);   // → {ok, ms, checks:[…], failed:[…]}
 //   await assertPreflight(['browser', 'ffmpeg', 'python:audio']);      // 不满足时抛 CliError（exitCode 3，hint = 第一条修复命令）
-// 可选项：node、npm、browser、ffmpeg、python、python:audio、sh、raea、disk
+// 可选项：node、npm、browser、ffmpeg、python、python:audio、sh、r3d、disk
 //   python:audio = python + numpy / scipy / soundfile / soxr 能找到（importlib.util.find_spec，不真正导入）
 //
 // 命令行：node tools/env/preflight.mjs --need browser,ffmpeg,python:audio [--json]
@@ -16,7 +16,7 @@ import { run } from './lib/proc.mjs';
 import { ROOT, resolvePython, pythonEnv } from '../../core/foundation/python.mjs';
 import * as C from './lib/checks.mjs';
 
-export const NEEDS = ['node', 'npm', 'browser', 'ffmpeg', 'python', 'python:audio', 'sh', 'raea', 'pathtrace', 'disk'];
+export const NEEDS = ['node', 'npm', 'browser', 'ffmpeg', 'python', 'python:audio', 'sh', 'r3d', 'pathtrace', 'disk'];
 
 const HELP = `北冥仓库 · 开工前快速预检（约 1 秒，不启动浏览器、不导入 Python 模块）
 
@@ -61,7 +61,7 @@ export async function preflight(needs, { env = process.env } = {}) {
     if (n === 'python') jobs.push(C.checkPython(ROOT, spec, { env, imports: false }).then(r => r.checks));
     if (n === 'python:audio') jobs.push(pythonAudio(spec, env));
     if (n === 'sh') jobs.push(C.checkSh(spec, ROOT));
-    if (n === 'raea') jobs.push(C.checkRaea(ROOT, spec, { env, required: true }));
+    if (n === 'r3d') jobs.push(C.checkR3d(ROOT, spec, { env, required: true }));
     if (n === 'pathtrace') jobs.push(C.checkPathtrace(ROOT, spec, { env, required: true }));
     if (n === 'disk') jobs.push(C.checkDisk(ROOT, spec));
   }

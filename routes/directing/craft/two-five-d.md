@@ -5,7 +5,7 @@
 > 解决什么：让手绘底板和三维物体在同一个镜头里有可信的纵深——摆位、视差、出血、分辨率、alpha、光向一致，不露边、不像纸板。着色见 [toon.md](toon.md)，节拍见 [animation.md](animation.md)，贴图色彩空间与透明排序的 three 细节见 [threejs.md](threejs.md)，分辨率标定与出片见 [video.md](video.md)。
 > 怎么用：§1 原理 → §2 给出图的人的底板规格（含任务单 §2.8）→ §3 镜头语法（含运动模糊）→ §4 防纸板感（含投影贴图、景深）→ §5 失败模式表。
 > 标注与术语统一见 [README](README.md)：【仓库实证】（含·复算／·渲染／·实测／·文档／·代码）、【通用工艺】、【推断】、【待实现】（正文中对应能力已链接至只读占位卡，均尚未接入渲染）。`$甲`、`$乙`、`<研究工作区>` 三个路径缩写的展开见本章「出处与许可」与 README。基线 `origin/main 3b97946`，只读检出。
-> 核算环境：本机 macOS，无头 Chrome（`engine/render/page.mjs:48` 默认 ANGLE Metal）。渲了 1920×1040 和 3840×2080 两种尺寸的静帧；**没有**在 5090 或 Windows 上重跑，**没有**运行原生后端。B 路线的结论只来自源码、文档和仓库里的历史联系图 `docs/raea/media/experiment-contact.jpg`。
+> 核算环境：本机 macOS，无头 Chrome（`engine/render/page.mjs:48` 默认 ANGLE Metal）。渲了 1920×1040 和 3840×2080 两种尺寸的静帧；**没有**在 5090 或 Windows 上重跑，**没有**运行原生后端。B 路线的结论只来自源码、文档和仓库里的历史联系图 `docs/r3d/media/experiment-contact.jpg`。
 > 本章另用两个子标注：【仓库实证·复算】＝用仓库镜头的真实参数调用仓库原函数算出的数；【仓库实证·渲染】＝用 `engine/render/still.mjs` 渲出静帧后人工查看（命令见附录 B）。
 
 ---
@@ -253,7 +253,7 @@ o = f·|T⊥|/D + f·tan|Δ转角| − a·(1 − 1/m)
 
 **A 路线全程直通。**【仓库实证】three 的贴图缺省 `premultiplyAlpha=false`（node_modules/three/src/textures/Texture.js:61），材质缺省 `premultipliedAlpha=false`（node_modules/three/src/materials/Material.js:83），cutoutPlane 的彩色层也显式写了 false（plates.js:80）。
 
-**B 路线不要预乘。**【仓库实证】原生端的图片卡在生成 mip 链时，会在线性空间里把直通 alpha 预乘一次，所以**输入不能预先预乘**（docs/routes/archive/raea-native.md:294）。
+**B 路线不要预乘。**【仓库实证】原生端的图片卡在生成 mip 链时，会在线性空间里把直通 alpha 预乘一次，所以**输入不能预先预乘**（docs/routes/archive/r3d-native.md:294）。
 
 **四方连续的边是不透明的。**【仓库实证·复算】mist_low 左右两列的 alpha 是 255，这样横向平铺才无缝：首末两列的平均差 1.74，中间相邻列的平均差 0.38（8 位色阶）。代价是：用它做一条**在画内结束**的条带时，端头是一道硬切口。见 §5 第 1 行的 veil。
 
@@ -391,7 +391,7 @@ o = f·|T⊥|/D + f·tan|Δ转角| − a·(1 − 1/m)
 | A 雾江（城市） | 16° | 29.1° | ≈85 mm | src/shotA.js:19 |
 | B 她 | 30° | 52.6° | ≈45 mm | src/shotB.js:13 |
 | C 鲲现（仰望） | 31° | 54.2° | ≈43 mm | src/shotC.js:23 |
-| B 路线例片三段 | 40° / 34° / 42° | 67.8° / 58.9° / 70.6° | ≈33 / 39 / 31 mm | examples/raea/film.tsx:68-70 |
+| B 路线例片三段 | 40° / 34° / 42° | 67.8° / 58.9° / 70.6° | ≈33 / 39 / 31 mm | examples/r3d/film.tsx:68-70 |
 
 "城市段长焦"落在镜头 A。"海面段广角"在 10 秒样片里**没有对应镜头**（规划缺口，暂缺对应样片镜头）。
 
@@ -491,7 +491,7 @@ o = f·|T⊥|/D + f·tan|Δ转角| − a·(1 − 1/m)
 
 - 【复算】三秒内，外滩根部（D=520）相对江面卡片会滑移约 30–38 px（三个采样点的位移矢量长度）；渡船所在的深度（928 m）相对江面会滑移约 9–11 px。
 - 仓库用近雾 mist2 盖住外滩根部，渡船自己也在运动，所以这两处滑移都看不出来。
-- 规则：一层如果横跨很大的深度范围（地面、水面），就要拆成不同 D 的几条，或者改用真正的水平面。plates.json:348 也写了"作地面时可在着色器里按 y 做透视压缩"——这一点（占位卡：只读过，尚未接入渲染）。B 路线的江面就是一张真正的三维水平面（examples/raea/film.tsx:86）。
+- 规则：一层如果横跨很大的深度范围（地面、水面），就要拆成不同 D 的几条，或者改用真正的水平面。plates.json:348 也写了"作地面时可在着色器里按 y 做透视压缩"——这一点（占位卡：只读过，尚未接入渲染）。B 路线的江面就是一张真正的三维水平面（examples/r3d/film.tsx:86）。
 - 【通用工艺】另一种通行做法是**投影贴图**（camera projection）：把画好的底板从起始机位投到简单的代理几何上（地面平面、楼体的长方体），相机移动时透视自然正确。three 里的做法是自定义着色器按 t0 相机的投影矩阵算 UV（占位卡：只读过，尚未接入渲染）。适用条件：相机位移远小于到代理几何的距离；代理的背面没有画面内容，转过去就露馅。
 
 **尺度与深度的关系。**【仓库实证·复算】天际线底板里，上海中心画在屏幕上约 576 px 高。如果按 D=1500 m 去理解，它对应的实际高度只有 233 m（真实高度约 632 m）；按真实高度反推，这张画的比例相当于 4.06 km 外。也就是说，这一层的视差按 1.5 km 给，画的大小却是 4 km 外的样子。好在相机只横移 4 m，两种距离算出的视差只差约 6 px，看不出来。【通用工艺】一旦三维物体要在楼群之间穿插（比如鲲从两栋楼之间游过），就必须按物理尺度重新摆 D，否则遮挡关系和大小会互相矛盾。鲲约 590–600 m 长（src/shotC.js:214 的标记点：吻部 x=300，尾部 x=−290；docs/作品.md:30）。
@@ -512,14 +512,14 @@ o = f·|T⊥|/D + f·tan|Δ转角| − a·(1 − 1/m)
 
 | # | 失败模式 | 典型症状 | 根因 | 仓库现状与修法（证据） | 待实现或建议 |
 |---|---|---|---|---|---|
-| 1 | **露边：截断边或条带端头进画** | 画面里出现竖直的软边或硬切口，云团或雾带"被刀切过" | 原图被画幅截断的边，或四方连续条带的端头，落在画内 | **A 路线原片就有。**【仓库实证·复算 + 渲染】镜头 A 的 veil（mist_low 条带）左端在 x=500 硬切，它所在的雾带区域在 y≈280–383（src/shotA.js:31-33），而 mist_low 的端列 alpha 是 255；clouds_front_a 的截断左边在 x≈485，上边在 y≈75（src/shotA.js:29），羽化只有 45–75 px。用 `?dbg=scene` 渲 t=0 的静帧，能看到一块淡色矩形端头和一条竖直的分界。**B 路线**：docs/raea/experiment.md:49 记录了"仍可见绘画云片的截断竖边"，仓库里的联系图下排两格清楚可见。【推断·复算】假设 ImagePlane 朝 +Z、fov 是竖直视场，第 3 段（t≥6）左云片的左边会落在 x≈388–427（1920 宽）、y≈124–646，与图一致（film.tsx:70, 92）。现有修法只是在登记表里提示"尽量放到画外"（plates.json:176, 206, 314），并在验收里要求"最大相机运动处"检查（validation-and-rtx.md:320, 333） | 原样片未修。建议：① 条带端头放到不透明物体下面，或者延长到画外；② 给条带加只沿横向的端头羽化（cropPlate 的椭圆软边会让四边一起淡，而且它不读贴图 offset，plates.js:61-63，滚动时需要改成平移 rect）；③ 对截断边做外扩重绘或补画，让它能放到画外。自动逐帧投影露边与纹素密度检查已接入 `tools/qa/checks/plates.mjs`（`plates.straight-fade`、`plates.density`）及 `visual.edge-clear` / `visual.edge-line`；卡片库中以下条目仍**仅有占位卡（只读过，尚未接入渲染）：条带端头遮挡与画外延长、条带端头的横向羽化、截断边外扩补画、逐帧投影检查底板露边** |
+| 1 | **露边：截断边或条带端头进画** | 画面里出现竖直的软边或硬切口，云团或雾带"被刀切过" | 原图被画幅截断的边，或四方连续条带的端头，落在画内 | **A 路线原片就有。**【仓库实证·复算 + 渲染】镜头 A 的 veil（mist_low 条带）左端在 x=500 硬切，它所在的雾带区域在 y≈280–383（src/shotA.js:31-33），而 mist_low 的端列 alpha 是 255；clouds_front_a 的截断左边在 x≈485，上边在 y≈75（src/shotA.js:29），羽化只有 45–75 px。用 `?dbg=scene` 渲 t=0 的静帧，能看到一块淡色矩形端头和一条竖直的分界。**B 路线**：docs/r3d/experiment.md:49 记录了"仍可见绘画云片的截断竖边"，仓库里的联系图下排两格清楚可见。【推断·复算】假设 ImagePlane 朝 +Z、fov 是竖直视场，第 3 段（t≥6）左云片的左边会落在 x≈388–427（1920 宽）、y≈124–646，与图一致（film.tsx:70, 92）。现有修法只是在登记表里提示"尽量放到画外"（plates.json:176, 206, 314），并在验收里要求"最大相机运动处"检查（validation-and-rtx.md:320, 333） | 原样片未修。建议：① 条带端头放到不透明物体下面，或者延长到画外；② 给条带加只沿横向的端头羽化（cropPlate 的椭圆软边会让四边一起淡，而且它不读贴图 offset，plates.js:61-63，滚动时需要改成平移 rect）；③ 对截断边做外扩重绘或补画，让它能放到画外。自动逐帧投影露边与纹素密度检查已接入 `tools/qa/checks/plates.mjs`（`plates.straight-fade`、`plates.density`）及 `visual.edge-clear` / `visual.edge-line`；卡片库中以下条目仍**仅有占位卡（只读过，尚未接入渲染）：条带端头遮挡与画外延长、条带端头的横向羽化、截断边外扩补画、逐帧投影检查底板露边** |
 | 2 | **平面底板摇镜时露边、变形** | 摇镜几度后，天空的边缘或透视变形出现 | 摇镜时平移 f·tanΔψ 和所有层一样（没有视差），平面底板却会因透视变成梯形 | 【仓库实证】摇、仰用穹顶（dome.js:1-3；src/shotC.js:43-52）。【复算】镜头 C 全程无空洞。B 路线用"二维背景页 + 三维分层"绕开了天空露边（film.tsx:74-75；experiment.md:32） | 平面底板的摇镜预算按 §2.1 留出：f·tan(摇角) ≤ 出血 |
 | 3 | **接缝** | 拼接处有色差或线，平铺有周期性接缝，水天线上露缝，倒影对不上位 | 拼接、四方连续、上下两层相接处没有处理 | 【仓库实证】上下天空先拼好成 sky_tall，带 64 px 交叉过渡（plates.json:81）；【复算】接缝前后颜色连续（sky_dawn 顶边 #4d63ba，sky_zenith 底边 #4f63bd）。mist_low 只开 S 向重复（plates.json:375；plates.js:42），【复算】首末列差 1.74，相邻列差 0.38。江面上沿压在天际线水岸线上方一点，再用雾盖住接缝（src/shotA.js:35, 41）。倒影的顶边对齐水岸线（src/shotA.js:39；plates.json:271-275）。穹顶接缝：水岸线在仰角 0°，江面上沿在 0.25°，再由雾穹顶盖住（src/shotC.js:49-52） | 条带的平铺接缝仍有轻微差异（约是相邻列差的 4.6 倍），慢速滚动时可能看出来；需要时可在边缘做交叉过渡 |
 | 4 | **比例不一致** | 楼变矮胖，天空被拉伸，三维物体与画中城市的大小打架 | 摆放尺寸与贴图宽高比不一致；画出来的尺度和摆放深度不一致 | 【仓库实证】不给 hpx 时按贴图宽高比自动算（plates.js:36；camera.js:33）；雾带用 `tileRepeat` 保持不变形（plates.js:46；src/shotA.js:33, 42, 46）。江面 2400×1150 与贴图的 2:1 有约 4% 的横向拉伸（src/shotA.js:36）。**B 路线**：天际线卡片设成 180×30，即 6:1，而原图是 2:1（film.tsx:85）——如果 height 按缩放理解，会纵向压扁到 1/3；联系图里的楼群明显矮胖。天空 img 设成 2040×1105，与原图 2:1 相比，按 CSS 默认的拉伸填充会纵向拉伸 8%（film.tsx:74），原生页面层是否完全按 CSS 默认处理没有实测。尺度与深度的不一致见 §4.2 | 原生端要核实 ImagePlane 的 height 语义；修正参数让 width/height 等于原图比例 |
 | 5 | **视差方向或大小错误** | 远景跟着镜头"粘住"，或者朝反方向漂；近景滑移；遮挡关系和视差互相矛盾 | 二维层没有跟随相机旋转；用了错误的相机去摆；D 和 renderOrder 不同序；按元数据做假视差 | 【仓库实证】面片用 t0 机位或克隆相机来摆（src/shotA.js:25；src/shotC.js:61-62, 73-74）；穹顶跟随相机位置、随世界转动（src/shotC.js:159）；二维系数法的方向正确，背景推 30%（src/shotB.js:34）。**B 路线**【复算】：页面层天空只是每秒左漂 2 px（film.tsx:74），而三段机位的水平朝向依次是 −17.1°→−12.5°、+29.4°→+42.4°、+37.5°→+36.9°（film.tsx:68-70，按 lookAt 复算）。第 2 段相机向左摇了约 13°，无穷远的天空应该向右移约 f·tan13° ≈ 390 px，但页面天空只向左动了 5 px；第 3 段俯角加大 3.2°，天空应该上移约 76 px，实际没动。plates.json 的"视差"字段与实际 1/D 不符（§2.7） | B 路线的天空改用随相机旋转的穹顶或天空盒，或者按相机的水平角、仰角给页面层加偏移。一律以 D 定视差，弃用"视差"字段 |
 | 6 | **远景闪烁** | 远处细节逐帧闪烁、爬动 | 缩小时混叠；远处的细小几何；有意的抖动被误当成毛病 | 【仓库实证】三线性 mipmap 加 8 倍各向异性（plates.js:22）；透明区填色防止 mip 黑边（plates.json:4, 7）；远景鲲用低细节版本（`lod 0.42`，src/shotA.js:59）；主场景 4 倍 MSAA，墨线用 2 倍超采样（src/main.js:24；index.js:11-12）；远处墨线变细变淡（src/shotA.js:60, 147）。**以下是有意的抖动，不要当成故障**：墨线每秒 12 拍"沸腾"（src/look.js:27），倒影一拍二横抖（src/shotA.js:99-100），颗粒每帧换种子（compose.js:42-47） | 运动模糊、时间抗锯齿均仅有占位卡（相机运动的子帧模糊、时间抗锯齿，均只读过，尚未接入渲染）。快摇时注意 §3.3 的速度上限 |
-| 7 | **mip 模糊、放大发虚** | 底板发软，云边、剪影变糊 | ρ < 1 被放大；非等比缩放让 mip 层按压得更狠的那个轴来选；看不到各向异性设置 | 【仓库实证·复算】4K 下，镜头 A 的 sky、river 约 0.72–0.75，镜头 C 的各穹顶 0.42–0.79（§2.2）；渲染对照显示 4K 的云边并不比 1080 放大更清楚。雾带用 tileRepeat 保持等比缩小。**B 路线**的 ImagePlane 没有公开采样器属性，没法设各向异性（docs/routes/archive/raea-native.md:297）；天际线卡片如果被压扁 3 倍，纵向会多缩小 3 倍 | 按 §2.2 的表重新出 4K 图；不要对底板做非等比缩放 |
-| 8 | **透明黑边、雾里出现矩形** | 云边有一圈黑线或白线；开雾后看出卡片的矩形 | 透明区 RGB 没填；重复预乘；雾按卡片几何或深度去算 | 【仓库实证】A：直通 alpha 加透明区填色（§2.3），底板不吃雾（plates.js:30），屏幕空间雾关闭。B：雾会暴露透明底板的矩形边缘，所以关掉了距离雾，空气透视改由画来表达（experiment.md:31；film.tsx:81）；输入不要预乘（docs/routes/archive/raea-native.md:294） | B 端预乘、雾、遮罩的处理顺序要单独测（experiment.md:31 已列为后续工作） |
+| 7 | **mip 模糊、放大发虚** | 底板发软，云边、剪影变糊 | ρ < 1 被放大；非等比缩放让 mip 层按压得更狠的那个轴来选；看不到各向异性设置 | 【仓库实证·复算】4K 下，镜头 A 的 sky、river 约 0.72–0.75，镜头 C 的各穹顶 0.42–0.79（§2.2）；渲染对照显示 4K 的云边并不比 1080 放大更清楚。雾带用 tileRepeat 保持等比缩小。**B 路线**的 ImagePlane 没有公开采样器属性，没法设各向异性（docs/routes/archive/r3d-native.md:297）；天际线卡片如果被压扁 3 倍，纵向会多缩小 3 倍 | 按 §2.2 的表重新出 4K 图；不要对底板做非等比缩放 |
+| 8 | **透明黑边、雾里出现矩形** | 云边有一圈黑线或白线；开雾后看出卡片的矩形 | 透明区 RGB 没填；重复预乘；雾按卡片几何或深度去算 | 【仓库实证】A：直通 alpha 加透明区填色（§2.3），底板不吃雾（plates.js:30），屏幕空间雾关闭。B：雾会暴露透明底板的矩形边缘，所以关掉了距离雾，空气透视改由画来表达（experiment.md:31；film.tsx:81）；输入不要预乘（docs/routes/archive/r3d-native.md:294） | B 端预乘、雾、遮罩的处理顺序要单独测（experiment.md:31 已列为后续工作） |
 | 9 | **纸纹尺度随分辨率变化** | 4K 下纸纹颗粒相对画面小了一半 | 外部纸纹按输出像素 1:1 平铺，不乘 K | 【仓库实证】compose.js:34；paper.js:71-72；src/look.js:45 | 需要两种分辨率观感一致时，令 paper.scale = K。自动跟随（占位卡：只读过，尚未接入渲染） |
 | 10 | **底板被二次处理** | 底板发灰、发闷，颜色和画稿差得远 | 底板吃了场景雾或色调映射 | 【仓库实证】plateMat 设了 `fog:false, toneMapped:false`（plates.js:30），渲染器不做色调映射（film.js:25）。但调色对所有层都生效（§2.4） | 自写的底板材质也必须带上这两个开关 |
 
@@ -527,7 +527,7 @@ o = f·|T⊥|/D + f·tan|Δ转角| − a·(1 − 1/m)
 
 ## 6 迁到 B 北冥原生路线 · BNE 时的差异
 
-【仓库实证】例片的结构（examples/raea/film.tsx）：
+【仓库实证】例片的结构（examples/r3d/film.tsx）：
 
 - 最底下是二维页面层的天空 `<img>`，每秒左漂 2 px（:74）；
 - 上面是 `Canvas3D layered`（:75）；
@@ -539,13 +539,13 @@ o = f·|T⊥|/D + f·tan|Δ转角| − a·(1 − 1/m)
 
 迁移要点：
 
-1. **不要照搬 A 路线的 placeOnScreen 思路**。原生端用世界坐标和宽度来摆卡片（docs/routes/archive/raea-native.md:42：宽度是场景单位，高度默认随图片比例）。所以应先在 A 路线里确定每层的屏幕矩形和 D，再换算成世界坐标和宽度，并核对宽高比（§5 第 4 行）。
+1. **不要照搬 A 路线的 placeOnScreen 思路**。原生端用世界坐标和宽度来摆卡片（docs/routes/archive/r3d-native.md:42：宽度是场景单位，高度默认随图片比例）。所以应先在 A 路线里确定每层的屏幕矩形和 D，再换算成世界坐标和宽度，并核对宽高比（§5 第 4 行）。
 2. **天空要能跟随相机旋转**。把天空放在页面层只能解决露边，解决不了旋转视差（§5 第 5 行）。原生端用天空球或穹顶是否可行，要在目标版本上实测，本章没有验证。
-3. **alpha**：输入直通 alpha、透明区填色；不要预乘（docs/routes/archive/raea-native.md:294）。
-4. **采样**：ImagePlane 没有公开采样器（docs/routes/archive/raea-native.md:297），没法像 A 路线那样设各向异性，所以更要避免非等比缩放和 ρ < 1。
-5. **雾**：例片关掉了距离雾。要恢复空气透视，只能在画面上表达，或者等预乘、雾、遮罩的处理顺序验证之后再开（docs/raea/experiment.md:31）。
-6. **笔触按深度变化**：A 路线靠 cutoutPlane 的深度遮罩加 Kuwahara；原生端没有对等实现。"原版墨线和 Kuwahara 与此实现视觉等价"属于未验证项（docs/raea/experiment.md:40；docs/raea/integration.md:154, 162）。
-7. **验收**：前后层要有真实视差；近机位、远机位都不能露出图片的矩形边；字幕要在目标层级上（docs/routes/archive/raea-native.md:54）。底板与 alpha 一项，要在"最大相机运动处"检查（docs/routes/validation-and-rtx.md:320）。
+3. **alpha**：输入直通 alpha、透明区填色；不要预乘（docs/routes/archive/r3d-native.md:294）。
+4. **采样**：ImagePlane 没有公开采样器（docs/routes/archive/r3d-native.md:297），没法像 A 路线那样设各向异性，所以更要避免非等比缩放和 ρ < 1。
+5. **雾**：例片关掉了距离雾。要恢复空气透视，只能在画面上表达，或者等预乘、雾、遮罩的处理顺序验证之后再开（docs/r3d/experiment.md:31）。
+6. **笔触按深度变化**：A 路线靠 cutoutPlane 的深度遮罩加 Kuwahara；原生端没有对等实现。"原版墨线和 Kuwahara 与此实现视觉等价"属于未验证项（docs/r3d/experiment.md:40；docs/r3d/integration.md:154, 162）。
+7. **验收**：前后层要有真实视差；近机位、远机位都不能露出图片的矩形边；字幕要在目标层级上（docs/routes/archive/r3d-native.md:54）。底板与 alpha 一项，要在"最大相机运动处"检查（docs/routes/validation-and-rtx.md:320）。
 
 ---
 
@@ -615,17 +615,17 @@ o = f·|T⊥|/D + f·tan|Δ转角| − a·(1 − 1/m)
 - docs/作品.md:30, 43-51, 55-63, 67-72, 76-84
 - docs/渲染与4K.md:9, 62-66
 - docs/TRACKS.md:43
-- docs/raea/experiment.md:31, 32, 40, 49
-- docs/raea/integration.md:154, 162
-- docs/raea/architecture.md:189
-- docs/routes/archive/raea-native.md:42, 54, 294, 297
+- docs/r3d/experiment.md:31, 32, 40, 49
+- docs/r3d/integration.md:154, 162
+- docs/r3d/architecture.md:189
+- docs/routes/archive/r3d-native.md:42, 54, 294, 297
 - docs/routes/validation-and-rtx.md:320, 333
 - docs/routes/contracts.md:139
 
 **B 路线例片与联系图**
 
-- examples/raea/film.tsx:68-70, 74, 75, 81, 84-93, 85, 86, 98-100
-- docs/raea/media/experiment-contact.jpg（下排两格）
+- examples/r3d/film.tsx:68-70, 74, 75, 81, 84-93, 85, 86, 98-100
+- docs/r3d/media/experiment-contact.jpg（下排两格）
 
 **运行环境与版本**
 
@@ -678,6 +678,6 @@ node engine/render/still.mjs . 0 7.5 --size 3840x2080 --query nohud=1 --out <输
 
 - **路径缩写**：`$甲` = `cases/vendor/lemo-opuscar`（风格库甲，固定提交 `bebbbe1a`，MIT，LemoLab）；`$乙` = `cases/vendor/sy-style-100`（风格库乙，固定提交 `e41dee31`，MIT，肖雄 XIAOXIONG）；`<研究工作区>` = 研究期的临时目录，未入库（说明见 [README](README.md) §8）。快照只读，许可与署名不得删改（`AGENTS.md:51,56`；`THIRD-PARTY.md:32-38`）。
 
-- 底板来源：按 plates.json:3 的登记，由 Midjourney V8 与 GPT Image 2.5 生成，共用同一张风格参考图（assets/ref/sky_test.png），再经人工整理。北冥的影片、`assets` 下的底板、`media` 下的展示图都保留所有权利，代码许可并不授权直接使用这些素材（docs/raea/architecture.md:189）。
+- 底板来源：按 plates.json:3 的登记，由 Midjourney V8 与 GPT Image 2.5 生成，共用同一张风格参考图（assets/ref/sky_test.png），再经人工整理。北冥的影片、`assets` 下的底板、`media` 下的展示图都保留所有权利，代码许可并不授权直接使用这些素材（docs/r3d/architecture.md:189）。
 - 引擎依赖 three@0.170.0（package.json:26，MIT 许可）。本章引用其源码行号，只是为了说明渲染排序、雾公式和贴图缺省值。
 - §3.3 与 §7 引用的 C 路线做法里，有几项来自第三方风格库甲（MIT，LemoLab）：`cases/vendor/lemo-opuscar/styles/archive-lighttable/STYLE.md:77`、`styles/paper-lantern/STYLE.md:88` 的原生招式，`styles/hologram-hud/demo/film.js:112-121` 与 `styles/desktop-flythrough/demo/src/main.js` 的运动模糊代码，在出现处注明；其余是对本仓库源码与文档的分析。借用这些代码时保留原版权与许可声明（`THIRD-PARTY.md:36`）。

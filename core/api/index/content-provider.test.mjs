@@ -131,7 +131,7 @@ test('验收 4：带 root 建仓内索引时，不带过滤原有 72 张技术�
     { q: '拟音 音效 锁定', expectAny: ['asset:resolve-sfx-lock', 'audio.event-mix'] },
     { q: '响度母带', expectAny: ['audio.master', 'prior:audio-lufs-truepeak'] },
     { q: '网格修复 四边重拓扑', expectAny: ['asset:hullyeah-retopo-uv'] },
-    { q: 'Forma 水密实体', expectAny: ['asset.forma', 'asset:forma-manifold-prop'] },
+    { q: 'beiming-for3D 水密实体', expectAny: ['asset.for3d', 'asset:for3d-manifold-prop'] },
     { q: '多视图绘制 KTX2', expectAny: ['asset:potemkin-pbr-atlas'] },
     { q: '动态排版片头 10s', expectAny: ['recipe:kinetic-title-10s', 'overlay.title'] },
     // 10 英文查询
@@ -142,7 +142,7 @@ test('验收 4：带 root 建仓内索引时，不带过滤原有 72 张技术�
     { q: 'foley sfx resolve lock', expectAny: ['asset:resolve-sfx-lock', 'audio.event-mix'] },
     { q: 'lufs loudness master', expectAny: ['audio.master', 'prior:audio-lufs-truepeak'] },
     { q: 'hullyeah quad retopo uv', expectAny: ['asset:hullyeah-retopo-uv'] },
-    { q: 'forma manifold cad glb', expectAny: ['asset.forma', 'asset:forma-manifold-prop'] },
+    { q: 'for3d manifold cad glb', expectAny: ['asset.for3d', 'asset:for3d-manifold-prop'] },
     { q: 'potemkin ktx2 pbr paint', expectAny: ['asset:potemkin-pbr-atlas'] },
     { q: 'volumetric light shaft', expectAny: ['post.volumetric', 'recipe:multi-pass-vfx-teaser-12s'] },
   ];

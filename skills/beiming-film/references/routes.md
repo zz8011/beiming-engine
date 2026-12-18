@@ -27,7 +27,7 @@ beiming film build films/my-film --final
 
 **B**
 ```sh
-beiming b build-runtime                   # 第一次：构建原生运行时到仓库外缓存，按它打印的值设 RAEA_BIN
+beiming b build-runtime                   # 第一次：构建原生运行时到仓库外缓存，按它打印的值设 R3D_BIN
 beiming new b my-film --title 我的片子
 beiming b prepare films/my-film           # 素材（底板、模型、声音）准备进作品的 media/
 beiming b preflight films/my-film         # 只预检，不启动 GPU

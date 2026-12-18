@@ -1,0 +1,17 @@
+[package]
+name = "beiming-r3d-sys-facetrack"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "A take's face track for <Video framing=\"face\">: where the largest face's eyes are through the take, sampled by beiming-r3d-perceive and kept as TAKE.faces.json beside it"
+
+[dependencies]
+# the media backend clips decode with (media_backend)
+beiming-r3d-sys-frame = { path = "../frame" }
+# beiming-r3d-perceive, which finds the eyes
+beiming-r3d-io-assets = { path = "../../io/assets" }
+beiming-r3d-io-media = { path = "../../io/media", default-features = false, features = ["soft-audio", "apple"] }
+# a sample made small and written as a PNG for beiming-r3d-perceive
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde_json = "1"

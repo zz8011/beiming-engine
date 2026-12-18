@@ -1,0 +1,14 @@
+[package]
+name = "beiming-for3d-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency WebAssembly core for beiming-for3D (Node.js, Deno, Bun, and browsers)"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+beiming-for3d-core = { path = "../beiming-for3d-core" }
+beiming-for3d-lang = { path = "../beiming-for3d-lang" }
+serde_json = "1"

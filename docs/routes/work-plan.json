@@ -40,17 +40,17 @@
       "ownerRole": "集成负责人",
       "status": "done",
       "dependsOn": [],
-      "inputs": ["现有 Three 样片与 RAEA 10 秒实验"],
-      "writeScope": ["docs/raea/"],
+      "inputs": ["现有 Three 样片与 R3D 10 秒实验"],
+      "writeScope": ["docs/r3d/"],
       "outputs": ["固定提交源码对照和历史运行证据"],
       "acceptance": ["明确源码阅读、实跑验证和未完成能力"],
       "evidence": [
-        { "kind": "file", "ref": "docs/raea/architecture.md" },
-        { "kind": "file", "ref": "docs/raea/experiment-qa.json" },
-        { "kind": "file", "ref": "docs/raea/publication-validation.json" },
+        { "kind": "file", "ref": "docs/r3d/architecture.md" },
+        { "kind": "file", "ref": "docs/r3d/experiment-qa.json" },
+        { "kind": "file", "ref": "docs/r3d/publication-validation.json" },
         { "kind": "commit", "ref": "b529852e3188cb82e2982fb88d2fa6ffc3b5b49b", "note": "源码对照" }
       ],
-      "playbook": "docs/raea/README.md"
+      "playbook": "docs/r3d/README.md"
     },
     {
       "id": "T01",
@@ -62,7 +62,7 @@
       "inputs": ["docs/routes/contracts.md", "docs/routes/templates/project-*.json 与 docs/routes/templates/render-result.json"],
       "writeScope": ["engine/production/project.js", "tests/production/project.test.mjs"],
       "outputs": ["字段校验与路径解析函数", "版本不匹配/无效路径诊断"],
-      "acceptance": ["两条路线均可记录；不强制 RAEA 使用 FrameState", "拒绝越界路径和不完整输出定义", "不把计划 GPU 字段写成已执行 GPU"],
+      "acceptance": ["两条路线均可记录；不强制 R3D 使用 FrameState", "拒绝越界路径和不完整输出定义", "不把计划 GPU 字段写成已执行 GPU"],
       "evidence": [
         { "kind": "file", "ref": "engine/production/project.js" },
         { "kind": "file", "ref": "tests/production/project.test.mjs" },
@@ -176,18 +176,18 @@
     },
     {
       "id": "T09",
-      "title": "RAEA 独立新作品目录与基础场景",
+      "title": "R3D 独立新作品目录与基础场景",
       "route": "b",
       "ownerRole": "原生场景工程师",
       "status": "superseded",
       "superseded": { "by": ["H14"], "reason": "engine/native 通用原生层（6e1e4be）已实现独立作品目录与基础场景，由 B 路线包维护（D06）" },
       "dependsOn": ["T00"],
-      "inputs": ["examples/raea 已跑通例片", "固定 RAEA runtime 与 SDK"],
-      "writeScope": ["examples/raea-starter/"],
+      "inputs": ["examples/r3d 已跑通例片", "固定 R3D runtime 与 SDK"],
+      "writeScope": ["examples/r3d-starter/"],
       "outputs": ["不依赖原片鲲和底板的最小原生项目", "独立 TSX/资源/声音/输出目录"],
       "acceptance": ["能创建自己的视觉目标与素材", "不必等待北冥 FrameState", "明确 Composition 和脚本中时长/尺寸所有来源"],
       "evidence": [],
-      "playbook": "docs/routes/raea-native.md"
+      "playbook": "docs/routes/r3d-native.md"
     },
     {
       "id": "T10",
@@ -201,7 +201,7 @@
       "outputs": ["相机/透明/雾/字体/阴影的最小夹具", "每项截图和运行状态"],
       "acceptance": ["能区分层级排序、深度与 alpha 错误", "字体在目标平台实际显示", "缺失资源或 shader 错误不能靠输出文件存在判成功"],
       "evidence": [],
-      "playbook": "docs/routes/raea-native.md"
+      "playbook": "docs/routes/r3d-native.md"
     },
     {
       "id": "T11",
@@ -210,12 +210,12 @@
       "ownerRole": "WESL 材质工程师",
       "status": "planned",
       "dependsOn": ["T10"],
-      "inputs": ["ToonMaterial/ShaderMesh/FramePass", "RAEA 源码已核对的绑定限制"],
+      "inputs": ["ToonMaterial/ShaderMesh/FramePass", "R3D 源码已核对的绑定限制"],
       "writeScope": ["tests/native/fixtures/materials/"],
       "outputs": ["反照率/光照/轮廓/全屏 pass 逐层演示", "原生自由画风示例"],
       "acceptance": ["明确纹理和 uniform 的输入语义", "材质、后期、compute 三个扩展点不混用", "不要求采用北冥原版后期"],
       "evidence": [],
-      "playbook": "docs/routes/raea-native.md"
+      "playbook": "docs/routes/r3d-native.md"
     },
     {
       "id": "T12",
@@ -229,22 +229,22 @@
       "outputs": ["手脚接触、视线、动作混合的4–6秒片段", "绑定与动作重定向记录"],
       "acceptance": ["角色与动作资产真实存在", "手脚接触和目标空间转换稳定", "不拿鲲眨眼替代真人物表演验证"],
       "evidence": [],
-      "playbook": "docs/routes/raea-native.md"
+      "playbook": "docs/routes/r3d-native.md"
     },
     {
       "id": "T13",
-      "title": "RAEA 项目级运行包装与参数解耦",
+      "title": "R3D 项目级运行包装与参数解耦",
       "route": "b",
       "ownerRole": "原生运行工程师",
       "status": "superseded",
       "superseded": { "by": ["H14"], "reason": "engine/native 与 engine/render/native.mjs（6e1e4be）已是项目级运行包装，由 B 路线包维护（D06）" },
       "dependsOn": ["T09", "T01"],
-      "inputs": ["现有入口 examples/raea/tools/render.mjs 与 examples/raea/tools/prepare.mjs", "项目记录契约 docs/routes/contracts.md"],
-      "writeScope": ["engine/backends/raea/run.mjs", "tests/backends/raea/"],
+      "inputs": ["现有入口 examples/r3d/tools/render.mjs 与 examples/r3d/tools/prepare.mjs", "项目记录契约 docs/routes/contracts.md"],
+      "writeScope": ["engine/backends/r3d/run.mjs", "tests/backends/r3d/"],
       "outputs": ["独立项目入口/尺寸/帧数/音频配置", "一致的结果记录与失败退出"],
       "acceptance": ["摆脱固定10秒/固定media清单", "不影响现有10秒示例", "实际 runtime、图形和编码路径分别记录"],
       "evidence": [],
-      "playbook": "docs/routes/raea-native.md"
+      "playbook": "docs/routes/r3d-native.md"
     },
     {
       "id": "T14",
@@ -331,7 +331,7 @@
       "outputs": ["30秒独立风格原生作品", "可重建项目记录"],
       "acceptance": ["不被北冥模板或固定10秒限制", "动作和场景能力真实出现在画面", "工程可在记录的目标机复现"],
       "evidence": [],
-      "playbook": "docs/routes/raea-native.md"
+      "playbook": "docs/routes/r3d-native.md"
     },
     {
       "id": "T20",
@@ -411,7 +411,7 @@
         "expiresAt": "2026-11-26"
       },
       "dependsOn": [],
-      "inputs": ["外部光追渲染器 0.5.1 的命令行与分层输出（许可边界 docs/rights/rt-boundary.md）", "鲲的 GLB（examples/raea/media/kun.glb）"],
+      "inputs": ["外部光追渲染器 0.5.1 的命令行与分层输出（许可边界 docs/rights/rt-boundary.md）", "鲲的 GLB（examples/r3d/media/kun.glb）"],
       "writeScope": ["engine/native/rt.mjs", "engine/native/rt.lock.json", "engine/look/layers.js", "lab/rt_look.js", "tests/native/rt.test.mjs"],
       "outputs": ["npm run b:rt -- status | render；锁定记录；分层风格化 createLayerLook；自测页 ?test=rt_look"],
       "acceptance": ["node --test tests/native/rt.test.mjs 全过（假可执行文件：版本、缺失、产物核对）", "用真机渲出的鲲分层出一张风格化静帧：有墨线、色阶、纸纹，光追阴影的形状保留"],
@@ -1100,17 +1100,17 @@
       "writeScope": [
         "engine/native",
         "engine/render/native.mjs",
-        "examples/raea",
+        "examples/r3d",
         "routes/b-native",
-        "docs/routes/raea-native.md",
-        "docs/raea",
+        "docs/routes/r3d-native.md",
+        "docs/r3d",
         "tests/native",
         "tools/repo-check/rules/route-b"
       ],
-      "outputs": ["native.mjs 退出码与报错对齐附录 C1；草图帧过 GPU 守卫；raea check 结果并入运行记录；runtime.lock 各平台哈希；手册写明 BNE 定义与 FSL 边界；画面配方库"],
+      "outputs": ["native.mjs 退出码与报错对齐附录 C1；草图帧过 GPU 守卫；r3d check 结果并入运行记录；runtime.lock 各平台哈希；手册写明 BNE 定义与 FSL 边界；画面配方库"],
       "acceptance": [
-        "B1：env -u RAEA_BIN node engine/render/native.mjs films/ci-b --check-only → 一行中文指引，exit 3",
-        "B1：--at 0,72 草图帧受 GPU 守卫约束；master 运行产出 run.json + raea check 结果且 P0/P1 = 0；视频默认 copy 封装、终版音频复测响度",
+        "B1：env -u R3D_BIN node engine/render/native.mjs films/ci-b --check-only → 一行中文指引，exit 3",
+        "B1：--at 0,72 草图帧受 GPU 守卫约束；master 运行产出 run.json + r3d check 结果且 P0/P1 = 0；视频默认 copy 封装、终版音频复测响度",
         "B1：git grep -nE '\\b240\\b|-t 10|native-10s' -- routes/b-native/template engine/render/native.mjs 无输出；engine/native/runtime.lock.json 含各平台 sha256",
         "B2：图片卡支持有机软遮罩与 edgePolicy，例片重渲后 qa plates 0 项；配方库 ≥4 类且各附样张"
       ],

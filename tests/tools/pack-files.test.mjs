@@ -79,6 +79,6 @@ test('实仓：package.json 的 files 与闭包一致；随处可用命令的入
   assert.equal(r.status, 0, r.stdout || r.stderr);
   const files = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).files;
   for (const entry of anywhereRoots()) assert.ok(files.includes(entry), entry);
-  const forbidden = /^(?:cases|films|site|tests|evals|routes|packages\/raea|packages\/forma|tools\/(?:repo-check|eval|baseline|nightly|compliance|ci))\//;
+  const forbidden = /^(?:cases|films|site|tests|evals|routes|packages\/r3d|packages\/for3d\/(?!bin\/|lib\/|wasm\/|grammar\/)|tools\/(?:repo-check|eval|baseline|nightly|compliance|ci))\//;
   assert.deepEqual(files.filter((f) => forbidden.test(f)), []);
 });

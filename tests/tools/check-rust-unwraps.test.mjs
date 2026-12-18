@@ -338,9 +338,9 @@ test('P2-3 Fail-Closed：--root / --roots 指向不存在或非目录路径时�
 
   // --roots 中某个目录不存在（或不是目录）
   const scanDir = path.join(dir, 'repo');
-  fs.mkdirSync(path.join(scanDir, 'packages/forma/crates/demo/src'), { recursive: true });
-  fs.writeFileSync(path.join(scanDir, 'packages/forma/crates/demo/src/lib.rs'), 'pub fn ok(x: Option<i32>) -> i32 { x.unwrap_or(0) }\n', 'utf8');
-  assert.throws(() => scanRustUnwraps({ root: scanDir, roots: ['packages/forma', 'missing-dir'] }), /不存在/);
+  fs.mkdirSync(path.join(scanDir, 'packages/for3d/crates/demo/src'), { recursive: true });
+  fs.writeFileSync(path.join(scanDir, 'packages/for3d/crates/demo/src/lib.rs'), 'pub fn ok(x: Option<i32>) -> i32 { x.unwrap_or(0) }\n', 'utf8');
+  assert.throws(() => scanRustUnwraps({ root: scanDir, roots: ['packages/for3d', 'missing-dir'] }), /不存在/);
 
   // CLI 契约：不存在的 --root 非零退出（usage.bad-root → 2），绝不静默返回 0
   const cli = spawnSync(process.execPath, [CLI, '--root', missing, '--zero', '--json'], { cwd: ROOT, encoding: 'utf8' });
@@ -356,11 +356,11 @@ test('P2-4 Fail-Closed：baseline 条目值必须为有限非负整数，拒绝�
     fs.mkdirSync(path.dirname(abs), { recursive: true });
     fs.writeFileSync(abs, content, 'utf8');
   };
-  write('packages/forma/crates/demo/src/lib.rs', 'pub fn f(x: Option<i32>) -> i32 { x.unwrap() }\n');
+  write('packages/for3d/crates/demo/src/lib.rs', 'pub fn f(x: Option<i32>) -> i32 { x.unwrap() }\n');
   write('beiming/sources/core/path/src/ok.rs', 'pub fn g(x: Option<i32>) -> i32 { x.unwrap_or(0) }\n');
 
   for (const bad of ['2', NaN, -1, 1.5, { n: 1 }, Infinity]) {
-    const baseline = { files: { 'packages/forma/crates/demo/src/lib.rs': bad } };
+    const baseline = { files: { 'packages/for3d/crates/demo/src/lib.rs': bad } };
     assert.throws(() => scanRustUnwraps({ root: dir, baseline }), /非负整数/);
   }
 
@@ -379,17 +379,17 @@ test('目录过滤、--zero 与 --baseline 只减不增门禁（含过期基线�
     fs.writeFileSync(abs, content, 'utf8');
   };
 
-  write('packages/forma/crates/demo/src/lib.rs', 'pub fn f(x: Option<i32>) -> i32 { x.unwrap() }\n');
-  write('packages/forma/crates/demo/tests/integration.rs', 'fn t() { Some(1).unwrap(); }\n');
-  write('packages/forma/crates/demo/benches/bench.rs', 'fn b() { Some(1).unwrap(); }\n');
-  write('packages/forma/crates/demo/examples/ex.rs', 'fn e() { Some(1).unwrap(); }\n');
+  write('packages/for3d/crates/demo/src/lib.rs', 'pub fn f(x: Option<i32>) -> i32 { x.unwrap() }\n');
+  write('packages/for3d/crates/demo/tests/integration.rs', 'fn t() { Some(1).unwrap(); }\n');
+  write('packages/for3d/crates/demo/benches/bench.rs', 'fn b() { Some(1).unwrap(); }\n');
+  write('packages/for3d/crates/demo/examples/ex.rs', 'fn e() { Some(1).unwrap(); }\n');
   write('beiming/sources/core/path/src/ok.rs', 'pub fn g(x: Option<i32>) -> i32 { x.unwrap_or(0) }\n');
 
   const scan = scanRustUnwraps({ root: dir });
   assert.equal(scan.ok, true);
   assert.equal(scan.totalFiles, 2);
   assert.equal(scan.totalUnwraps, 1);
-  assert.deepEqual(Object.keys(scan.byFile), ['packages/forma/crates/demo/src/lib.rs']);
+  assert.deepEqual(Object.keys(scan.byFile), ['packages/for3d/crates/demo/src/lib.rs']);
 
   // --zero 门禁：存在 1 处生产 .unwrap() 必退 4
   const zeroScan = scanRustUnwraps({ root: dir, zero: true });
@@ -397,17 +397,17 @@ test('目录过滤、--zero 与 --baseline 只减不增门禁（含过期基线�
   assert.equal(zeroScan.violations[0].kind, 'nonzero-unwrap');
 
   // 基线匹配 -> 通过
-  const exactBaseline = { files: { 'packages/forma/crates/demo/src/lib.rs': 1 } };
+  const exactBaseline = { files: { 'packages/for3d/crates/demo/src/lib.rs': 1 } };
   assert.equal(scanRustUnwraps({ root: dir, baseline: exactBaseline }).ok, true);
 
   // 基线超限 -> 失败
-  const lowerBaseline = { files: { 'packages/forma/crates/demo/src/lib.rs': 0 } };
+  const lowerBaseline = { files: { 'packages/for3d/crates/demo/src/lib.rs': 0 } };
   const exceeded = scanRustUnwraps({ root: dir, baseline: lowerBaseline });
   assert.equal(exceeded.ok, false);
   assert.equal(exceeded.violations[0].kind, 'baseline-exceeded');
 
   // 基线过期 -> 失败
-  const staleBaseline = { files: { 'packages/forma/crates/demo/src/lib.rs': 2 } };
+  const staleBaseline = { files: { 'packages/for3d/crates/demo/src/lib.rs': 2 } };
   const stale = scanRustUnwraps({ root: dir, baseline: staleBaseline });
   assert.equal(stale.ok, false);
   assert.equal(stale.violations[0].kind, 'stale-baseline');
@@ -431,8 +431,8 @@ test('CLI 契约：--help 与 --zero --json 门禁（合规 fixture 退 0，违�
 
   // 合规 fixture：生产路径无 .unwrap()，tests/ 被跳过 → 门禁退 0。
   // 默认扫描根之一 beiming/sources/core/path/src 也必须存在（Fail-Closed：根目录缺失会报错），此处建空目录。
-  write('packages/forma/crates/demo/src/lib.rs', 'pub fn ok(x: Option<i32>) -> i32 { x.unwrap_or(0) }\n');
-  write('packages/forma/crates/demo/tests/skip.rs', 'fn t() { Some(1).unwrap(); }\n');
+  write('packages/for3d/crates/demo/src/lib.rs', 'pub fn ok(x: Option<i32>) -> i32 { x.unwrap_or(0) }\n');
+  write('packages/for3d/crates/demo/tests/skip.rs', 'fn t() { Some(1).unwrap(); }\n');
   fs.mkdirSync(path.join(dir, 'beiming/sources/core/path/src'), { recursive: true });
   const zero = spawnSync(process.execPath, [CLI, '--root', dir, '--zero', '--json'], { cwd: ROOT, encoding: 'utf8' });
   assert.equal(zero.status, 0, zero.stdout + zero.stderr);
@@ -443,7 +443,7 @@ test('CLI 契约：--help 与 --zero --json 门禁（合规 fixture 退 0，违�
   assert.equal(env.data.totalUnwraps, 0);
 
   // 违规 fixture：生产路径出现 .unwrap() → --zero 门禁退 4（CLI Exit Contract）
-  write('packages/forma/crates/demo/src/lib.rs', 'pub fn bad(x: Option<i32>) -> i32 { x.unwrap() }\n');
+  write('packages/for3d/crates/demo/src/lib.rs', 'pub fn bad(x: Option<i32>) -> i32 { x.unwrap() }\n');
   const bad = spawnSync(process.execPath, [CLI, '--root', dir, '--zero', '--json'], { cwd: ROOT, encoding: 'utf8' });
   assert.equal(bad.status, 4, bad.stdout + bad.stderr);
   const badEnv = JSON.parse(bad.stdout);

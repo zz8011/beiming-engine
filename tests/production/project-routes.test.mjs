@@ -1,4 +1,4 @@
-// ProjectSpec 接受注册表路线（a / b / c，旧值 beiming / raea 作别名），与 film.json v2 互相映射；
+// ProjectSpec 接受注册表路线（a / b / c，旧值 beiming / r3d 作别名），与 film.json v2 互相映射；
 // RenderResult 的评审条目（附录 C8 的 reviews[]）与严格口径。原有 T01 测试见 project.test.mjs，这里只测新增规则。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,13 +15,13 @@ const spec = over => Object.assign(template('project-beiming.json'), over);
 
 test('路线：注册表 id 是规范值，旧值与目录名都是别名；未知路线列出合法取值', () => {
   assert.deepEqual(ROUTES, ['a', 'b', 'c', 'd']);
-  assert.deepEqual(LEGACY_ROUTES, { beiming: 'a', raea: 'b' });
+  assert.deepEqual(LEGACY_ROUTES, { beiming: 'a', r3d: 'b' });
   for (const route of ['a', 'beiming', 'a-webgl', 'A']) assert.deepEqual(validateProjectSpec(spec({ route })).diagnostics, [], route);
   const bad = validateProjectSpec(spec({ route: 'z' }));
   assert.deepEqual(codes(bad), ['route-invalid']);
   assert.match(bad.diagnostics[0].message, /a \/ b \/ c \/ d/);
   assert.match(bad.diagnostics[0].message, /beiming（= a）/);
-  assert.deepEqual(canonicalRoute({ route: 'raea', backend: 'raea' }), { routeId: 'b', backend: 'native', routeAlias: true });
+  assert.deepEqual(canonicalRoute({ route: 'r3d', backend: 'r3d' }), { routeId: 'b', backend: 'native', routeAlias: true });
   assert.equal(resolveRoute('C-Style').id, 'c');
   assert.equal(resolveRoute('d-pathtrace').id, 'd');
   assert.equal(resolveRoute('pathtrace').id, 'd');
@@ -49,11 +49,11 @@ test('内置三条与注册表 routes/routes.json 一致（退路不会和注册
   }
 });
 
-test('后端按路线校验：b 只能 native（旧写法 raea），c 是页面型后端，a 搬到原生要声明迁移', () => {
-  const raea = template('project-raea.json');
-  assert.deepEqual(validateProjectSpec(raea).diagnostics, []);
-  assert.deepEqual(validateProjectSpec({ ...raea, route: 'b', backend: 'native' }).diagnostics, []);
-  assert.deepEqual(codes(validateProjectSpec({ ...raea, route: 'b', backend: 'canvas' })), ['backend-route-unsupported']);
+test('后端按路线校验：b 只能 native（旧写法 r3d），c 是页面型后端，a 搬到原生要声明迁移', () => {
+  const r3d = template('project-r3d.json');
+  assert.deepEqual(validateProjectSpec(r3d).diagnostics, []);
+  assert.deepEqual(validateProjectSpec({ ...r3d, route: 'b', backend: 'native' }).diagnostics, []);
+  assert.deepEqual(codes(validateProjectSpec({ ...r3d, route: 'b', backend: 'canvas' })), ['backend-route-unsupported']);
   const c = spec({ route: 'c', backend: 'canvas', style: { id: 'c-ink', version: 'v1', baseline: null } });
   assert.deepEqual(validateProjectSpec(c).diagnostics, []);
   const cThree = spec({ route: 'c', backend: 'three' });
@@ -63,8 +63,8 @@ test('后端按路线校验：b 只能 native（旧写法 raea），c 是页面�
   assert.deepEqual(codes(validateProjectSpec(spec({ backend: 'vulkan' }))), ['backend-invalid']);
   const migrate = spec({ backend: 'native', runtime: { package: '0.1.0', sourceCommit: 'x' } });
   assert.deepEqual(codes(validateProjectSpec(migrate)), ['style-migration-required']);
-  // 原生后端必须记录运行时版本（不论写 native 还是 raea）
-  assert.ok(codes(validateProjectSpec({ ...raea, backend: 'native', runtime: { sourceSnapshot: 'x' } })).includes('runtime-incomplete'));
+  // 原生后端必须记录运行时版本（不论写 native 还是 r3d）
+  assert.ok(codes(validateProjectSpec({ ...r3d, backend: 'native', runtime: { sourceSnapshot: 'x' } })).includes('runtime-incomplete'));
 });
 
 test('自定义注册表：options.registry 覆盖内置三条', () => {
@@ -106,9 +106,9 @@ test('film.json v2 ⇄ ProjectSpec：四条路线都能互相映射，映射结�
   assert.deepEqual(r.diagnostics, []);
   assert.equal(r.spec.output.outputDir, 'out/beiming/');
   assert.equal(r.spec.entry, 'films/beiming-10s/index.html');
-  // 旧模版（route beiming / raea）也能转成 film.json 骨架
+  // 旧模版（route beiming / r3d）也能转成 film.json 骨架
   assert.equal(fromProjectSpec(template('project-beiming.json')).film.route, 'a');
-  assert.equal(fromProjectSpec(template('project-raea.json')).film.route, 'b');
+  assert.equal(fromProjectSpec(template('project-r3d.json')).film.route, 'b');
 });
 
 // RenderResult：已执行、技术通过的结果
@@ -140,7 +140,7 @@ test('评审条目：AI 只能 comment；只有 AI 评审时 accepted 被拒；�
   assert.ok(codes(validateRenderResult(passed({ creativeAcceptance: { status: 'ai-reviewed', reviews: [{ ...ai, scores: { beauty: 9 } }] } }))).includes('creative-review-scores'));
   assert.ok(codes(validateRenderResult(passed({ creativeAcceptance: { status: 'ai-reviewed', reviews: [{ ...ai, vetoes: ['ugly'] }] } }))).includes('creative-review-vetoes'));
   assert.ok(codes(validateRenderResult(passed({ creativeAcceptance: { status: 'ai-reviewed', reviews: [human].map(h => ({ ...h, decision: 'comment' })) } }))).includes('creative-status-inconsistent'));
-  assert.ok(codes(validateRenderResult(passed({ route: 'raea-native' }))).includes('result-route-invalid'));
+  assert.ok(codes(validateRenderResult(passed({ route: 'r3d-native' }))).includes('result-route-invalid'));
 });
 
 test('严格口径（运行记录）：旧形状的 accepted 不再通过；技术验收要指向 QA 报告', () => {

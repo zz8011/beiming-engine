@@ -1,0 +1,117 @@
+[package]
+name = "beiming-r3d-cli"
+version = "0.1.0"
+edition = "2024"
+description = "beiming-r3d, the engine's command line: render, play, guide, song, add ... (src/lib.rs), and beiming-r3d-bevy-sdk, the plugin build. The agent shell's half of the same command is this folder's @beiming-r3d/cli (src/index.ts)"
+license = "FSL-1.1-ALv2"
+
+# one `beiming-r3d` (docs/sdk.feature S1e): this binary, and @beiming-r3d/cli in the agent's shell. beiming-r3d-runtime-react's features are its own;
+# a build with Bevy plugins names them through this crate's bevy-plugins feature (tools/bevy-plugins.sh)
+[[bin]]
+name = "beiming-r3d"
+path = "src/main.rs"
+
+# the plugin build (tools/bevy-plugins.sh build DIR, which names every declared plugin's feature): a build without them
+# (a plain or --workspace `cargo build --release`) leaves it out rather than writing a plugin-free beiming-r3d-bevy-sdk over
+# the plugin build in target/release, which the bench harnesses run (bench/bevy-ts live-plugin lost avian so, 10-22)
+[[bin]]
+name = "beiming-r3d-bevy-sdk"
+path = "src/bin/beiming-r3d-bevy-sdk.rs"
+required-features = ["bevy-plugins"]
+
+[dependencies]
+dunce = "1"
+beiming-r3d-runtime-plugins = { path = "../../runtime/plugins" }
+beiming-r3d-io-home = { path = "../../io/home" }
+# the schemas of what an agent writes (brief.ts, script.ts, taste.ts, plan.ts): beiming-r3d context reads specs against them
+beiming-r3d-core-brief = { path = "../../core/brief" }
+# `beiming-r3d workspace` and `beiming-r3d project` (docs/projects.feature PJ1-PJ4)
+beiming-r3d-app-workspace = { path = "../../apps/workspace" }
+# beiming-r3d-runtime-react's defaults
+beiming-r3d-runtime-react = { path = "../../runtime/react", default-features = false, features = ["h264", "av1", "scripts", "modules", "network", "ml"] }
+# `beiming-r3d make wear bake`: beiming-r3d/wear's bake from a shell (docs/wear.feature WR4)
+beiming-r3d-runtime-wear = { path = "../../runtime/wear" }
+# the sound of its renders and plays: <Seedling> samples and speech (beiming-r3d-runtime-sound's features)
+beiming-r3d-runtime-sound = { path = "../../runtime/sound", features = ["seedling", "ml"] }
+beiming-r3d-runtime-export = { path = "../../runtime/export" }
+# a bake finds the bundle's functions (beiming-r3d-modules), so an edit re-bakes only the frames it changed
+beiming-r3d-runtime-bake = { path = "../../runtime/bake", features = ["modules"] }
+beiming-r3d-runtime-live = { path = "../../runtime/live" }
+beiming-r3d-core-alloc = { path = "../../core/alloc" }
+beiming-r3d-render = { path = "../../engine/render", default-features = false }
+beiming-r3d-native = { path = "../../engine/native", default-features = false, features = ["modules"] }
+beiming-r3d-io-trace = { path = "../../io/trace" }
+beiming-r3d-io-media = { path = "../../io/media", default-features = false, features = ["apple"] }
+# npm packages for a project (`beiming-r3d add|remove|install`): beiming-r3d's own package manager
+beiming-r3d-io-npm = { path = "../../io/npm" }
+# the agent's sandbox (WASI tools on Wasmtime/Pulley) as wsx.* native calls
+wsx = { path = "../../engine/sandbox/wsx" }
+serde = "1"
+serde_json = "1"
+# `beiming-r3d neural` (docs/raytracing.feature RT2)
+beiming-r3d-neural = { path = "../neural" }
+# `beiming-r3d light check` (docs/realism.feature LT1)
+beiming-r3d-light = { path = "../light" }
+# `beiming-r3d bench denoise`: each denoiser against its converged truth (docs/denoise.feature DN0)
+beiming-r3d-denoise-bench = { path = "../render/denoise/bench" }
+# `beiming-r3d fix`: a problem looked up in beiming-r3d's own fixes and the library of community ones the release ships
+beiming-r3d-sys-fixes = { path = "../../systems/fixes" }
+regex = "1"
+# the app crates' verbs: `beiming-r3d check`, `beiming-r3d ci`, and the local tools' (sao, tokensynth, setup-audio, sounds, splat)
+beiming-r3d-app-check = { path = "../../apps/check" }
+beiming-r3d-app-direction = { path = "../../apps/direction" }
+# `beiming-r3d notes`: a person's notes as files the work is held to (docs/direction.feature DR5)
+beiming-r3d-app-notes = { path = "../../apps/notes" }
+# `beiming-r3d fingerprint`: axes with small heads over on-device encoders, and the service that keeps them loaded (docs/fingerprint.feature FP3a)
+beiming-r3d-app-fingerprint = { path = "../../apps/fingerprint" }
+# `beiming-r3d index`: every picture on a folder or a drive searchable by words, embedded on the Neural Engine (docs/index.feature IX13)
+beiming-r3d-sys-index = { path = "../../systems/index" }
+beiming-r3d-app-sound = { path = "../../apps/sound" }
+beiming-r3d-app-ci = { path = "../../apps/ci" }
+beiming-r3d-app-tools = { path = "../../apps/tools" }
+beiming-r3d-app-engines = { path = "../../apps/engines" }
+# beiming-r3d make solid info|view: a solid file measured and pictured
+beiming-r3d-app-solid = { path = "../../apps/solid" }
+# beiming-r3d judge: review sheets judged by clef-omni
+beiming-r3d-app-judge = { path = "../../apps/judge" }
+# beiming-r3d scene lint|explain|light|stage (docs/stage-guards.feature)
+beiming-r3d-app-scene = { path = "../../apps/scene" }
+beiming-r3d-app-voice = { path = "../../apps/voice" }
+beiming-r3d-app-ask = { path = "../../apps/ask" }
+# beiming-r3d make bake light (docs/bake.feature)
+beiming-r3d-app-lightbake = { path = "../../apps/lightbake" }
+beiming-r3d-app-make = { path = "../../apps/make" }
+# beiming-r3d goal's verbs (goal/), and what a refused render changed (refused/): crates of their own (the size limit)
+beiming-r3d-cli-goal = { path = "goal" }
+beiming-r3d-cli-refused = { path = "refused" }
+beiming-r3d-app-media = { path = "../../apps/media" }
+# `beiming-r3d app run|check|bundle` and `beiming-r3d rune` on either target (docs/targets.feature T0b)
+beiming-r3d-app-targets = { path = "../../apps/targets" }
+beiming-r3d-app-game = { path = "../../apps/game" }
+# `beiming-r3d playable`: a game as a playable ad for each network (docs/playables.feature PA13)
+beiming-r3d-app-playable = { path = "../../apps/playable" }
+beiming-r3d-app-capcut = { path = "../../apps/capcut" }
+beiming-r3d-app-layers = { path = "../../apps/layers" }
+beiming-r3d-app-play = { path = "../../apps/play", features = ["ml"] }
+beiming-r3d-bevy-plugins = { path = "../../engine/bevy-plugins", optional = true }
+# beiming-r3d-bevy-sdk's reflection of the plugin build's App: the type registry, a one-camera program, the animation type
+bevy = { version = "=0.20.0", default-features = false }
+beiming-r3d-core-program = { path = "../../core/program" }
+beiming-r3d-core-animate = { path = "../../core/animate" }
+
+# the plugin catalog in the macOS build (docs/nobuild.feature NB4a): every plugin compiled in, added to an App only when
+# its project chooses it. Windows and Linux follow once their builders have built and checked it (tools/nobuild.sh catalog)
+[target.'cfg(target_os = "macos")'.dependencies]
+beiming-r3d-bevy-plugins = { path = "../../engine/bevy-plugins", features = ["catalog"] }
+beiming-r3d-runtime-react = { path = "../../runtime/react", default-features = false, features = ["bevy-plugins"] }
+
+[features]
+# Bevy plugins compiled in (beiming-r3d-bevy-plugins), as tools/bevy-plugins.sh names them: bevy-plugins,beiming-r3d-bevy-plugins/avian,...
+bevy-plugins = ["dep:beiming-r3d-bevy-plugins", "beiming-r3d-runtime-react/bevy-plugins"]
+# every plugin engine/bevy-plugins declares but those it leaves out of its catalog, each added to an App only when its
+# project chooses it (beiming-r3d_runtime_plugins::choose, docs/nobuild.feature NB4a)
+catalog = ["bevy-plugins", "beiming-r3d-bevy-plugins/catalog"]
+
+[package.metadata.cargo-shear]
+# depended on only to turn their features on (beiming-r3d-runtime-bake's modules, beiming-r3d-runtime-sound's seedling and ml)
+ignored = ["beiming-r3d-runtime-bake", "beiming-r3d-runtime-sound"]

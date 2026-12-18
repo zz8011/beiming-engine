@@ -1,9 +1,11 @@
-# 北冥仓库 · 发版（只能手动触发）：Actions → release → 分支选 main → Run workflow，选「升哪一档」和「只演练」（默认演练）。
-# guard：选的不是 main 就在这里失败，不用等整套 CI 跑完。
-# ci：整套 CI 复用 ci.yml，在 main 当前提交上跑（发版提交只改版本号与更新日志）。
-# release：升版本号（同步插件清单与技能、并入更新日志片段、把 [Unreleased] 挪到新版本下）→ 版本相关检查 → 打包 → 打包冒烟（装进空目录、经 mcp connect 真出片）
-# →（不是演练时）推发版提交到 main → 临时去掉 private、npm publish --provenance（预发布用 next 标签，正式版用 latest）→ 打标签 → 建 Release 附更新说明。
-# 演练走到发包前一步为止：提交只留在这台运行器上，不推送；把将要发布的文件清单和体积写进运行摘要。
+# 北冥仓库 · 发版（只能手动触发）：Actions → release → 分支选 main → Run workflow，选「升哪一档」「只演练」（默认演练）和「强制重编原生运行时」。
+# guard：选的不是 main 就在这里失败，同时判定是否需要重编三平台原生运行时（packages/r3d 源码树变化、发版清单未就绪或勾选 rebuild_r3d）以及 macOS 运行器路由。
+# ci：整套 CI 复用 ci.yml，在 main 当前提交上跑（发版提交只改版本号、发版校验和清单与更新日志）。
+# build-for3d-wasm：在托管 ubuntu-24.04 上编出并校验 packages/for3d/wasm/beiming-for3d.wasm（随主包分发并附到 Release）。
+# build-r3d：仅在 need_r3d_build == 'true' 时并行构建三平台（darwin-arm64 / linux-x64 / win32-x64）原生运行时预编译归档（.tar.zst / .tar.gz / .zip）并输出元数据。
+# release：合入新编 beiming-for3D WASM 与三平台发版清单（runtime-release.json + SHA256SUMS）→ 升版本号（同步插件清单与技能、并入更新日志片段、把 [Unreleased] 挪到新版本下）→ 版本相关检查 → 打包 → 打包冒烟（装进空目录、经 mcp connect 真出片）
+# →（不是演练时）推发版提交到 main → 打标签、建 Draft Release 并上传全部预编译归档 + WASM + SHA256SUMS → 核对资产后发布 Release（--draft=false）→ 最后临时去掉 private、npm publish --provenance（杜绝 postinstall 404 竞态窗口）。
+# 演练走到发包前一步为止：提交只留在这台运行器上，不推送；把将要发布的文件清单、体积与 SHA256SUMS 写进运行摘要。
 # 推发版提交之前先确认令牌在；推上去之后发包才失败的，修好后选 current 重跑：更新日志已有这一版就不再切段，没有新改动就不再提交。
 # 令牌只从仓库密钥 NPM_TOKEN 读，不打印。维护者说明（第一次发版前要准备什么、发错了怎么撤）见 docs/RELEASING.md。
 name: release
@@ -20,6 +22,10 @@ on:
         description: 只演练（不推送、不发包、不打标签、不建 Release）
         type: boolean
         default: true
+      rebuild_r3d:
+        description: 强制重编三平台原生运行时（默认按 packages/r3d 源码树与清单自动判定）
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,9 +41,13 @@ concurrency:
 
 jobs:
   guard:
-    name: 只从 main 发
+    name: 只从 main 发与构建判定
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      source_tree: ${{ steps.r3d.outputs.source_tree }}
+      need_r3d_build: ${{ steps.r3d.outputs.need_r3d_build }}
+      macos_runs_on: ${{ steps.runner.outputs.macos_runs_on }}
     steps:
       - name: 只从 main 发
         run: |
@@ -45,6 +55,29 @@ jobs:
             echo "::error title=只从 main 发::现在选的是 $GITHUB_REF；在 Run workflow 里把分支选成 main"
             exit 2
           fi
+      - name: 判定 macOS 原生构建运行器（默认托管 macos-26）
+        id: runner
+        env:
+          ENABLE_ISOLATED_MACOS_CI_RUNNER: ${{ vars.ENABLE_ISOLATED_MACOS_CI_RUNNER }}
+        run: |
+          set -euo pipefail
+          macos_runs_on='["macos-26"]'
+          if [ "$ENABLE_ISOLATED_MACOS_CI_RUNNER" = "true" ]; then
+            macos_runs_on='["self-hosted","macOS","ARM64","ci-isolated-macos"]'
+          fi
+          echo "macos_runs_on=$macos_runs_on" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+      - name: 判定是否需要重编三平台原生运行时
+        id: r3d
+        env:
+          REBUILD_R3D: ${{ inputs.rebuild_r3d }}
+        run: |
+          set -euo pipefail
+          node tools/ci/package-native-release.mjs check-needed --rebuild-r3d "$REBUILD_R3D" --github-output "$GITHUB_OUTPUT"
 
   ci:
     name: ci
@@ -56,13 +89,156 @@ jobs:
     with:
       ref: main
 
+  build-for3d-wasm:
+    name: 构建 beiming-for3D WASM
+    needs: guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - name: 复用 Rust 编译缓存
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: packages/for3d -> target
+          prefix-key: for3d-wasm
+      - name: 准备 wasm32 工具链与 binaryen
+        run: |
+          set -euo pipefail
+          rustup target add wasm32-unknown-unknown
+          node tools/ci/clean-microsoft-apt-sources.mjs --sudo
+          sudo apt-get update -q
+          sudo apt-get install -y -q binaryen
+      - name: 编译并校验 beiming-for3D WASM 与烟测
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          npm run for3d:build:wasm
+          npm run for3d:test
+          node tests/for3d/smoke.mjs
+          ls -lh packages/for3d/wasm/beiming-for3d.wasm
+      - name: 上传 beiming-for3D WASM 产物
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: for3d-wasm
+          path: packages/for3d/wasm/beiming-for3d.wasm
+          if-no-files-found: error
+          retention-days: 7
+
+  build-r3d:
+    name: 构建原生运行时（${{ matrix.platform }}）
+    needs: guard
+    if: needs.guard.outputs.need_r3d_build == 'true'
+    runs-on: ${{ fromJSON(matrix.runs_on) }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: darwin-arm64
+            runs_on: ${{ needs.guard.outputs.macos_runs_on || '["macos-26"]' }}
+          - platform: linux-x64
+            runs_on: '["ubuntu-24.04"]'
+          - platform: win32-x64
+            runs_on: '["windows-2025"]'
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TARGET_DIR: ${{ runner.temp }}/r3d-target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: ${{ runner.environment != 'self-hosted' && 'npm' || '' }}
+          package-manager-cache: ${{ runner.environment != 'self-hosted' }}
+      - name: 复用 Rust 编译缓存（仅托管运行器，与 --target-dir 对齐）
+        if: runner.environment != 'self-hosted'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: packages/r3d -> ${{ runner.temp }}/r3d-target
+          prefix-key: r3d-${{ matrix.platform }}
+      - name: 清理磁盘并安装 Linux 原生编译依赖
+        if: matrix.platform == 'linux-x64' && runner.environment != 'self-hosted'
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          node tools/ci/clean-microsoft-apt-sources.mjs --sudo
+          sudo apt-get update -q
+          DEBIAN_FRONTEND=noninteractive sudo apt-get install -y -q --no-install-recommends \
+            build-essential pkg-config cmake ninja-build nasm clang libclang-dev lld zstd \
+            libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev libx11-dev libxi-dev \
+            libxcursor-dev libxrandr-dev libvulkan-dev libssl-dev libfontconfig-dev
+      - name: 准备 Bun（>= 1.4，仅用于构建期预装 SDK 依赖）
+        run: |
+          set -euo pipefail
+          need_bun=true
+          if command -v bun >/dev/null 2>&1; then
+            ver=$(bun --version || echo "0.0.0")
+            major=${ver%%.*}
+            rest=${ver#*.}
+            minor=${rest%%.*}
+            if [ "${major:-0}" -gt 1 ] || { [ "${major:-0}" -eq 1 ] && [ "${minor:-0}" -ge 4 ]; }; then
+              need_bun=false
+              echo "已就绪 bun $ver"
+            fi
+          fi
+          if [ "$need_bun" = "true" ]; then
+            if [ "${{ matrix.platform }}" = "win32-x64" ]; then
+              powershell.exe -NoProfile -NonInteractive -Command "irm bun.sh/install.ps1 | iex"
+              echo "$USERPROFILE\\.bun\\bin" >> "$GITHUB_PATH"
+            else
+              curl -fsSL https://bun.sh/install | bash
+              echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+            fi
+          fi
+      - name: 构建并打包原生运行时归档（--profile dist）
+        run: |
+          set -euo pipefail
+          node tools/ci/package-native-release.mjs pack \
+            --platform "${{ matrix.platform }}" \
+            --profile dist \
+            --dest "$RUNNER_TEMP/r3d-stage" \
+            --target-dir "$CARGO_TARGET_DIR" \
+            --out-dir out/r3d-dist
+          ls -lh out/r3d-dist
+      - name: 上传平台原生运行时归档与元数据
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: r3d-dist-${{ matrix.platform }}
+          path: out/r3d-dist/*
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     name: 发版（${{ inputs.bump }}，${{ inputs.dry_run && '演练' || '正式' }}）
-    needs: ci
+    needs: [guard, ci, build-for3d-wasm, build-r3d]
+    if: >-
+      !cancelled() &&
+      needs.guard.result == 'success' &&
+      needs.ci.result == 'success' &&
+      needs.build-for3d-wasm.result == 'success' &&
+      (needs.build-r3d.result == 'success' || (needs.guard.outputs.need_r3d_build == 'false' && needs.build-r3d.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
-      contents: write   # 推发版提交、打标签、建 Release
+      contents: write   # 推发版提交、打标签、建 Release 与上传预编译资产
       id-token: write   # npm publish --provenance 的来源证明
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,6 +253,7 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --ignore-scripts
+          node tools/ci/clean-microsoft-apt-sources.mjs --sudo
           sudo apt-get update -q
           sudo apt-get install -y -q mesa-vulkan-drivers
           dir="$HOME/.cache/beiming-ffmpeg"
@@ -86,10 +263,22 @@ jobs:
           tar -xJf "$RUNNER_TEMP/ffmpeg.tar.xz" -C "$dir" --strip-components=1
           test -x "$dir/bin/ffmpeg" && test -x "$dir/bin/ffprobe"
           echo "$dir/bin" >> "$GITHUB_PATH"
-      - name: 升版本号，并入更新日志，提交到本机
+      - name: 下载 beiming-for3D WASM 产物
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: for3d-wasm
+          path: packages/for3d/wasm
+      - name: 下载三平台原生运行时产物
+        if: needs.guard.outputs.need_r3d_build == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: r3d-dist-*
+          path: out/release/r3d-dist
+      - name: 升版本号，汇总发版校验和清单与更新日志，提交到本机
         id: version
         env:
           BUMP: ${{ inputs.bump }}
+          NEED_R3D_BUILD: ${{ needs.guard.outputs.need_r3d_build }}
         run: |
           set -euo pipefail
           if [ "$BUMP" != "current" ]; then npm version "$BUMP" --preid alpha --no-git-tag-version >/dev/null; fi
@@ -98,6 +287,24 @@ jobs:
             echo "::error title=版本已发过::标签 v$version 已经存在；换一档再发"
             exit 4
           fi
+          if [ "$NEED_R3D_BUILD" = "true" ]; then
+            node tools/ci/package-native-release.mjs assemble \
+              --meta-dir out/release/r3d-dist \
+              --release-tag "v$version" \
+              --repo "$GITHUB_REPOSITORY" \
+              --manifest engine/native/runtime-release.json \
+              --assets-dir out/release/assets \
+              --extra-file "packages/for3d/wasm/beiming-for3d.wasm:beiming-for3d-v$version.wasm" \
+              --sha256sums out/release/assets/SHA256SUMS
+          else
+            node tools/ci/package-native-release.mjs assemble \
+              --skip-r3d \
+              --manifest engine/native/runtime-release.json \
+              --assets-dir out/release/assets \
+              --extra-file "packages/for3d/wasm/beiming-for3d.wasm:beiming-for3d-v$version.wasm" \
+              --sha256sums out/release/assets/SHA256SUMS
+          fi
+          (cd out/release/assets && sha256sum -c SHA256SUMS)
           node tools/sync-agent-versions.mjs --write
           node tests/ci/changelog.mjs collect
           # 上一次推了发版提交、发包才失败时，用 current 重跑：这一版的段已经切过，不再切
@@ -110,7 +317,14 @@ jobs:
           if ! git diff --cached --quiet; then git commit -q -m "发布 v$version"; fi
           if [[ "$version" == *-* ]]; then dist=next; else dist=latest; fi
           { echo "version=$version"; echo "dist=$dist"; } >> "$GITHUB_OUTPUT"
-          echo "### 要发的版本：v$version（npm 标签 $dist）" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "### 要发的版本：v$version（npm 标签 $dist）"
+            echo
+            echo "#### Release 预编译资产 SHA256SUMS"
+            echo '```'
+            cat out/release/assets/SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: 版本相关检查（整套 CI 已由 ci 在 main 上跑过）
         run: |
           set -euo pipefail
@@ -119,7 +333,7 @@ jobs:
           node tests/ci/changelog.mjs check
           node tools/sync-agent-versions.mjs --check
           node tools/pack-files.mjs --check
-          # 发版提交推上主干后主干的 CI 还要过：对着切完段、升完版本号的样子，先把读仓库实况的两组测试跑一遍
+          # 发版提交推上主干后主干 CI 还要过：对着切完段、升完版本号的样子，先把读仓库实况的两组测试跑一遍
           node --test tests/ci/changelog.test.mjs tests/tools/sync-agent-versions.test.mjs
       - name: 生成这一版的更新说明
         env:
@@ -176,18 +390,7 @@ jobs:
       - name: 推发版提交到 main
         if: ${{ !inputs.dry_run }}
         run: git push origin HEAD:main
-      - name: 发到 npm
-        if: ${{ !inputs.dry_run }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          DIST: ${{ steps.version.outputs.dist }}
-        run: |
-          set -euo pipefail
-          # 仓库里保留 private: true 防止在本机误发；只在这台运行器上临时去掉
-          npm pkg delete private
-          npm publish --provenance --access public --tag "$DIST" --ignore-scripts
-          git checkout -- package.json
-      - name: 打标签，建 Release
+      - name: 打标签，建 Draft Release 并上传预编译资产与 SHA256SUMS，校验后转正式发布
         if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -197,7 +400,26 @@ jobs:
           set -euo pipefail
           git tag "v$VERSION"
           git push origin "v$VERSION"
-          args=(--repo "$GITHUB_REPOSITORY" --verify-tag --title "北冥引擎 v$VERSION" --notes-file out/release/notes.md)
+          shopt -s nullglob
+          assets=(out/release/assets/*)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "::error title=缺少发布资产::out/release/assets/ 为空，拒绝建 Release"
+            exit 4
+          fi
+          args=(--repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "北冥引擎 v$VERSION" --notes-file out/release/notes.md)
           if [ "$DIST" = next ]; then args+=(--prerelease); fi
-          gh release create "v$VERSION" "${args[@]}"
+          gh release create "v$VERSION" "${assets[@]}" "${args[@]}"
+          gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false
+      - name: 发到 npm（Release 资产已就绪，杜绝 postinstall 404 竞态）
+        if: ${{ !inputs.dry_run }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+          DIST: ${{ steps.version.outputs.dist }}
+        run: |
+          set -euo pipefail
+          # 仓库里保留 private: true 防止在本机误发；只在这台运行器上临时去掉
+          npm pkg delete private
+          npm publish --provenance --access public --tag "$DIST" --ignore-scripts
+          git checkout -- package.json
           echo "已发布 v$VERSION：npm 标签 $DIST，Release https://github.com/$GITHUB_REPOSITORY/releases/tag/v$VERSION" >> "$GITHUB_STEP_SUMMARY"

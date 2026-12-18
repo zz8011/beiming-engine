@@ -23,20 +23,20 @@ const clone = value => structuredClone(value);
 const codes = result => result.diagnostics.map(d => d.code);
 
 const beimingTemplate = () => readTemplate('project-beiming.json');
-const raeaTemplate = () => readTemplate('project-raea.json');
+const raeaTemplate = () => readTemplate('project-r3d.json');
 const resultTemplate = () => readTemplate('render-result.json');
 
-test('两条路线的项目模板都能通过契约校验，且 RAEA 不被强制要求 FrameState', () => {
+test('两条路线的项目模板都能通过契约校验，且 R3D 不被强制要求 FrameState', () => {
   const beiming = validateProjectSpec(beimingTemplate(), { root: repoRoot });
   assert.deepEqual(beiming.diagnostics, []);
-  const raea = validateProjectSpec(raeaTemplate(), { root: repoRoot });
-  assert.deepEqual(raea.diagnostics, []);
+  const r3d = validateProjectSpec(raeaTemplate(), { root: repoRoot });
+  assert.deepEqual(r3d.diagnostics, []);
   assert.equal(Object.hasOwn(raeaTemplate(), 'frameState'), false);
 });
 
 test('checkFiles 模式能核对真实入口文件存在', () => {
   assert.equal(validateProjectSpec(beimingTemplate(), { root: repoRoot, checkFiles: true }).ok, true);
-  // 原生模板资产清单由 beiming b prepare examples/raea 生成。清单存在就通过，否则只报告缺少清单。
+  // 原生模板资产清单由 beiming b prepare examples/r3d 生成。清单存在就通过，否则只报告缺少清单。
   const raeaManifest = existsSync(join(repoRoot, raeaTemplate().assets.manifest));
   assert.deepEqual(codes(validateProjectSpec(raeaTemplate(), { root: repoRoot, checkFiles: true })), raeaManifest ? [] : ['assets-manifest-missing']);
   const missing = clone(beimingTemplate());
@@ -96,11 +96,11 @@ test('loadProjectSpec 默认按仓库根解析，模板可直接 checkFiles', ()
   const beiming = loadProjectSpec(join(repoRoot, 'docs/routes/templates/project-beiming.json'), { checkFiles: true });
   assert.equal(beiming.root, REPO_ROOT);
   assert.equal(resolve(beiming.root), resolve(repoRoot));
-  const raea = join(repoRoot, 'docs/routes/templates/project-raea.json');
+  const r3d = join(repoRoot, 'docs/routes/templates/project-r3d.json');
   if (existsSync(join(repoRoot, raeaTemplate().assets.manifest))) {
-    assert.equal(loadProjectSpec(raea, { checkFiles: true }).root, REPO_ROOT);
+    assert.equal(loadProjectSpec(r3d, { checkFiles: true }).root, REPO_ROOT);
   } else {
-    assert.throws(() => loadProjectSpec(raea, { checkFiles: true }), e => e instanceof ContractError && codes(e).join() === 'assets-manifest-missing');
+    assert.throws(() => loadProjectSpec(r3d, { checkFiles: true }), e => e instanceof ContractError && codes(e).join() === 'assets-manifest-missing');
   }
 });
 
@@ -136,9 +136,9 @@ test('未知 schemaVersion 拒绝自动解释', () => {
   assert.deepEqual(codes(validateProjectSpec(spec)), ['schema-version-missing']);
 });
 
-test('路线与后端分别校验，beiming + raea 必须声明风格迁移状态', () => {
+test('路线与后端分别校验，beiming + r3d 必须声明风格迁移状态', () => {
   const spec = clone(beimingTemplate());
-  spec.backend = 'raea';
+  spec.backend = 'r3d';
   spec.runtime.package = '0.1.4';
   assert.ok(codes(validateProjectSpec(spec)).includes('style-migration-required'));
 
@@ -164,14 +164,14 @@ test('拒绝越界路径与非法路径写法', () => {
   out.output.outputDir = '../delivery/';
   assert.ok(codes(validateProjectSpec(out)).includes('path-escape'));
 
-  assert.deepEqual(normalizeRelativePath('examples/raea/film.tsx'), { ok: true, segments: ['examples', 'raea', 'film.tsx'], path: 'examples/raea/film.tsx', isDirectory: false });
+  assert.deepEqual(normalizeRelativePath('examples/r3d/film.tsx'), { ok: true, segments: ['examples', 'r3d', 'film.tsx'], path: 'examples/r3d/film.tsx', isDirectory: false });
   assert.equal(normalizeRelativePath('out/').isDirectory, true);
   assert.equal(normalizeRelativePath('out/').path, 'out');
 });
 
 test('resolveProjectPath 返回根内路径并拒绝穿出根目录', () => {
-  const resolved = resolveProjectPath(repoRoot, 'examples/raea/film.tsx', { kind: 'entry' });
-  assert.equal(resolved.relative, 'examples/raea/film.tsx');
+  const resolved = resolveProjectPath(repoRoot, 'examples/r3d/film.tsx', { kind: 'entry' });
+  assert.equal(resolved.relative, 'examples/r3d/film.tsx');
   assert.ok(resolved.absolute.endsWith('film.tsx'));
   assert.throws(() => resolveProjectPath(repoRoot, '../escape.txt'), ContractError);
   assert.throws(() => resolveProjectPath(repoRoot, 'C:/abs.txt'), ContractError);
@@ -233,7 +233,7 @@ test('ProjectSpec 不能把计划 GPU 写成已执行证据', () => {
   assert.deepEqual(planned.planned, { target: 'windows-rtx', graphicsBackend: 'ANGLE-vulkan' });
 
   const referenced = clone(beimingTemplate());
-  referenced.execution.evidence = { file: 'docs/raea/publication-validation.json' };
+  referenced.execution.evidence = { file: 'docs/r3d/publication-validation.json' };
   assert.equal(executionStatus(referenced).state, 'evidence-referenced');
 });
 

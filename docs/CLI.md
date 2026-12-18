@@ -52,7 +52,7 @@
 - **长选项**用小写 kebab-case；`--name value` 与 `--name=value` 都行。开关不带值（`--dry-run`），也接受 `--dry-run=true|false`。只有 `-h` 有短写。
 - **严格**：未知选项、选项缺值、非法数值、取值不在范围、多余或缺少的位置参数，一律退出 2，并给「是不是想写 --xxx」的建议。不接受选项缩写（`--jso` 不是 `--json`）。
 - **统一词汇**（有这个意思的命令都用这些名字）：`--out <目录>`、`--size WxH`、`--fps N`、`--frame N`、`--frames a:b[:step]`（整数帧，含头不含尾）、`--workers N`、`--profile <档位>`、`--json`、`--dry-run`、`--force`、`--quiet`、`-h/--help`、`--version`。
-- **环境变量只作默认值**：每个都有同名选项可以覆盖；新变量统一用 `BEIMING_` 前缀。已有的 `PYTHON`、`BEIMING_PY`、`RAEA_BIN`、`FFMPEG` 保留。
+- **环境变量只作默认值**：每个都有同名选项可以覆盖；新变量统一用 `BEIMING_` 前缀。已有的 `PYTHON`、`BEIMING_PY`、`R3D_BIN`、`FFMPEG` 保留。
 - **有副作用的命令**提供 `--dry-run`：只报告将要做什么，不写盘。
 
 ## 4. 错误
@@ -108,7 +108,7 @@
 
 使用者只记 `beiming <子命令>`（`package.json` 的 `bin`，入口 `tools/cli.mjs`）。在仓库里用先 `npm link` 一次；不想链接就写 `node tools/cli.mjs <子命令>`。`beiming --help` 一屏列全；带「动作」的是组（如 `beiming audio sfx`），`beiming <组>` 列出这一组的动作。子命令只是转发：参数、`--help`、`--json` 与退出码都是目标入口自己的，子进程的退出码和信号原样带回。契约测试对每个子命令的入口照第 1–4 节逐个验证；这张表和 `tools/cli.mjs` 不一致时 `core.cli-registry` 检查报错。
 
-**装包后能用哪几条**：`tools/cli.mjs` 子命令表里每一项都标了 `where`：`anywhere`（随处可用：`doctor`、`capabilities`、`content`、`mcp connect`、`mcp setup`、`plugin add|list|remove`）或 `checkout`（要在仓库检出里用）。从 npm 装的 `beiming`（入口在某个 `node_modules` 之内）敲 `checkout` 的命令不起子进程、退出码 3，提示改用仓库检出；仓库检出里（含 `npm link`）照常转发。发行包只带 `anywhere` 命令的引用闭包（`node tools/pack-files.mjs` 生成，见 [RELEASING.md](RELEASING.md)），改了标记重跑一次即可。
+**装包后能用哪几条**：`tools/cli.mjs` 子命令表里每一项都标了 `where`：`anywhere`（随处可用：`doctor`、`capabilities`、`for3d`、`install r3d`、`content`、`mcp connect`、`mcp setup`、`plugin add|list|remove`）或 `checkout`（要在仓库检出里用）。从 npm 装的 `beiming`（入口在某个 `node_modules` 之内）敲 `checkout` 的命令不起子进程、退出码 3，提示改用仓库检出；仓库检出里（含 `npm link`）照常转发。发行包只带 `anywhere` 命令的引用闭包（`node tools/pack-files.mjs` 生成，见 [RELEASING.md](RELEASING.md)），改了标记重跑一次即可。
 
 | 子命令 | 入口 | 属主 | 状态 |
 |---|---|---|---|
@@ -131,31 +131,33 @@
 | `beiming plates bleed` | `tools/plates/bleed.mjs` | A 路线 | 已接入 |
 | `beiming plates uv-plan` | `tools/plates/uv-plan.mjs` | 贴图规划 | 已接入（实验）：给网格的贴图坐标做体检，健康的片保留、有问题的重展，把相邻的长条面拼成条带，按权重分配贴图密度，过大的片切块，排进 1、4 或 16 页；通过重叠、翻面、越界三项验收，并逐面核对切块前后面积守恒后写出 `uv-plan.json`（不过就退出 4、不写文件）。输出的 `uv-plan.json` 就是输入文件时报 `usage.out-is-input`（退出 2），加了 `--force` 也不覆盖。`--json` 的 `data` 有 `health`、`unwrap`、`strips`、`weighted`、`split`、`pages`、`grid`、`islands`、`gain`、`fill`、`fingerprint`、`metrics`；用法 `beiming plates uv-plan <网格.json> --out <目录> [--pages 1\|4\|16] [--unwrap auto\|always\|never] [--dry-run] [--force] [--json]` |
 | `beiming dcc sync` | `tools/dcc/sync.mjs` | 绘制贴图 | 已接入（实验）：把绘制好的模型和贴图整理成 Blender / Unreal 导入脚本包，写在作品的 `out/<运行>/dcc/`；缺省只写文件、不起任何外部程序，`--live blender` 用 `BEIMING_DCC_BLENDER_BIN` 指定的本机 Blender 无头导入一遍并存出 `scene.blend`（[说明](../tools/dcc/README.md)） |
-| `beiming b preflight` | `engine/render/native.mjs --check-only` | B 路线 | 已接入：只做预检，不出片；例片可传 `examples/raea` 作为作品目录 |
+| `beiming b preflight` | `engine/render/native.mjs --check-only` | B 路线 | 已接入：只做预检，不出片；例片可传 `examples/r3d` 作为作品目录 |
 | `beiming b render` | `engine/render/native.mjs` | B 路线 | 已接入 |
 | `beiming b prepare` | `engine/native/prepare.mjs` | B 路线 | 已接入 |
 | `beiming b runtime` | `engine/native/runtime.mjs` | B 路线 | 已接入 |
-| `beiming b build-runtime` | `engine/native/runtime.mjs build` | B 路线 | 已接入：从仓内 `packages/raea/` 构建运行时到仓外缓存 |
+| `beiming b build-runtime` | `engine/native/runtime.mjs build` | B 路线 | 已接入：从仓内 `packages/r3d/` 构建运行时到仓外缓存 |
 | `beiming c styles` | `tools/c-styles.mjs` | C 路线 | 已接入 |
 | `beiming c setup` | `tools/c-runtime.mjs setup` | C 路线 | 已接入 |
 | `beiming c runtime` | `tools/c-runtime.mjs` | C 路线 | 已接入 |
 | `beiming check` | `tools/check-all.mjs` | 测试与 CI | 已接入：全仓闸门自检（同 npm 脚本 `check`） |
+| `beiming for3d` | `packages/for3d/bin/beiming-for3d.mjs` | 三维建模 | 随主包内置分发的无头三维建模 CLI 与 MCP 入口（`eval`、`spec`、`mcp` 等，参数按调用方工作目录原样转发，零 Rust 工具链依赖）；契约测试登记为已知例外 |
+| `beiming install r3d` | `engine/native/install.mjs` | B 路线 | 已接入：从 GitHub Releases、镜像（`BEIMING_R3D_MIRROR` / `--mirror`）或离线归档（`--from`）拉取、核验四项 SHA-256 并原子安装 B 路线预编译原生运行时（`beiming-r3d`）到默认缓存（`<缓存>/beiming/r3d/<版本>/<平台>/`）；支持 `--dry-run`、`--force`、`--format`、`--postinstall`、`--json` |
 | `beiming content` | `tools/content-index.mjs` | 内容 | 已接入：参数原样转给主仓的 npm 内容包 `beiming-engine`（`find <关键词…>`、`get <编号> --to <空目录>`）；内容包是引擎包的依赖，一起装上 |
 | `beiming mcp connect` | `beiming/api/render-cli.mjs mcp connect` | 接口 | 八个工具，连本机常驻进程（`index` 支持 `card / recipe / asset / capability / prior / content` 六个命名空间，其中 `content` 索引 npm 内容包 `beiming-engine` 的风格、卡、手册与路线模版）；契约测试登记为已知例外（stdio 长连接，不套命令信封） |
-| `beiming mcp setup` | `tools/mcp-setup.mjs` | 接口 | 已接入：`beiming mcp setup <claude\|codex\|cursor\|gemini>` 把 `beiming mcp connect` 登记到这家工具。默认只打印将执行的命令或将写的内容，`--yes` 才执行，`--print` 只打印；claude、codex、gemini 调它们自己的 `mcp add`（claude、gemini 登记到本用户），本机没装退出码 3 并给出手动写法；cursor 写当前目录（或 `--dir`）的 `.cursor/mcp.json`，已有文件就合并、别的条目保留，文件不是合法 JSON 退出码 4、不改它 |
+| `beiming mcp setup` | `tools/mcp-setup.mjs` | 接口 | 已接入：`beiming mcp setup <claude\|codex\|cursor\|gemini>` 一次性把主引擎 `beiming`（`beiming mcp connect`）与内置建模 `beiming-for3d`（`beiming for3d mcp`）两条 MCP 连接登记到这家工具。默认只打印将执行的命令或将写的内容，`--yes` 才执行，`--print` 只打印；claude、codex、gemini 调它们自己的 `mcp add`（claude、gemini 登记到本用户），本机没装退出码 3 并给出手动写法；cursor 写当前目录（或 `--dir`）的 `.cursor/mcp.json`，已有文件就合并、别的条目保留，文件不是合法 JSON 退出码 4、不改它 |
 | `beiming plugin add` | `beiming/api/plugin-cli.mjs add` | 插件 | 已接入：`beiming plugin add <目录>` 读目录里的 `plugin.json`，核对清单（`plugin-manifest/1.0`）、种类与隔离方式（这一版只装 `render-backend` + `in-process`，别的报不支持、退出码 4）、入口文件摘要与清单摘要锁（对不上退出码 4），通过后写进 `$BEIMING_HOME/plugins.json`；相对路径按 `BEIMING_CWD` 算，目录不在退出码 2；写法见 [PLUGINS.md](PLUGINS.md) |
 | `beiming plugin list` | `beiming/api/plugin-cli.mjs list` | 插件 | 已接入：已登记的插件和状态（可用、摘要变了、目录不见了、种类暂不支持、清单不合规），`--json` 给机器 |
 | `beiming plugin remove` | `beiming/api/plugin-cli.mjs remove` | 插件 | 已接入：`beiming plugin remove <id>` 去掉登记，不删插件目录里的文件；没登记过退出码 2 |
 | `beiming smoke` | `tools/smoke-packed-packages.mjs` | 发行 | 已接入：发行包干跑 + 空白目录冒烟门禁；`--install` 再把包装进临时目录，按使用者的用法跑体检、能力清单、装包拒绝与经 `beiming mcp connect` 真出一段片（没有显卡或 ffmpeg 时标成跳过） |
 
 ### 9.2 npm 脚本
-`package.json` 的 90 个脚本按以下 10 组连续排列，只给开发和维护用；面向使用者的命令已改走 9.1 的 `beiming <子命令>`（2026-12 从 npm 脚本挪过去 27 条，各子命令对应的入口文件见 9.1 的表）。旧预览壳 `serve`、`site:serve` 已随 Stage 3 统一工作台切换退役：
+`package.json` 的 91 个脚本按以下 10 组连续排列，只给开发和维护用；面向使用者的命令已改走 9.1 的 `beiming <子命令>`（2026-12 从 npm 脚本挪过去 27 条，各子命令对应的入口文件见 9.1 的表）。旧预览壳 `serve`、`site:serve` 已随 Stage 3 统一工作台切换退役：
 
 | 分组 | 数量 | 常用入口 |
 |---|---|---|
-| 1. 能力自查、装机与环境 | 9 | `cli`、`setup`、`env:preflight`、`env:gpu`、`remote`、`standalone:build` |
+| 1. 能力自查、装机与环境 | 10 | `cli`、`postinstall`、`setup`、`env:preflight`、`env:gpu`、`remote`、`standalone:build` |
 | 2. 出片编排与金标准渲染 | 6 | `beiming:build`、`stills`、`video`、`video:4k`、`golden`、`determinism` |
-| 3. 3D 几何与 Forma | 6 | `forma:smoke`、`forma:test`、`forma:build:wasm`、`policy:distill` |
+| 3. 3D 几何与 beiming-for3D | 6 | `for3d:smoke`、`for3d:test`、`for3d:build:wasm`、`policy:distill` |
 | 4. WebGPU 离屏与 TSL 管线 | 5 | `offscreen:compare`、`offscreen:bench`、`offscreen:farm`、`tsl:index:check` |
 | 5. A 路线（Lookdev 与资产） | 3 | `lookdev:sweep`、`assets:polyhaven`、`assets:polyhaven:verify` |
 | 6. B 路线（光追后端、网格整备与桥接） | 5 | `b:rt`、`b:cond`、`native:bridge`、`native:batch`、`native:sequence` |
@@ -164,11 +166,12 @@
 | 9. 质量检查、合规、CI 与测试 | 27 | `check`、`check:repo`、`check:pre-push`、`comp:scan`、`test`、`test:parity`、`lint` |
 | 10. 评测、案例库与作品站 | 22 | `eval:bank`、`eval:selftest`、`cases:list`、`cases:restore`、`site:build`、`site:deps` |
 
-stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC）：agent 只用 `beiming mcp connect`（八个工具，连本机常驻进程；`beiming mcp` 不带动作只列出 `connect`、`setup` 两个动作）；建模包另有自己的入口 `node packages/forma/bin/beiming-forma-mcp.mjs`。新的 MCP 入口不许加，由 `agent.mcp-entries` 检查守着。
+stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC）：agent 只用 `beiming mcp connect`（八个工具，连本机常驻进程；`beiming mcp` 不带动作只列出 `connect`、`setup` 两个动作）与内置建模入口 `beiming for3d mcp`（四个工具，对应 `packages/for3d/bin/beiming-for3d-mcp.mjs`）。新的 MCP 入口不许加，由 `agent.mcp-entries` 检查守着。
 
 | npm 脚本 | 指向 | 属主 | 状态 |
 |---|---|---|---|
 | `cli` | `tools/cli.mjs` | 治理骨架 | 已接入：统一命令行入口 `beiming`（见 9.1）；`npm run cli -- <子命令>` 等价于 `beiming <子命令>` |
+| `postinstall` | `engine/native/install.mjs --postinstall` | B 路线 | 已接入：npm 生命周期钩子，静默拉取并校验当前平台预编译原生运行时（`beiming-r3d`）到默认缓存；遇 `CI` / `BEIMING_SKIP_R3D_INSTALL=1` / 离线 / 校验或下载失败均安全退出 0，不阻断主包安装 |
 | `setup` | `tools/env/setup.mjs` | 环境 | 已接入；使用者写 `beiming setup`，脚本留着是因为 `requirements.in`、`THIRD-PARTY.md` 与 `cases/vendor/` 快照的说明里写的是 `npm run setup` |
 | `check:repo` | `tools/repo-check.mjs` | 治理骨架 | 已接入 |
 | `check:fence` | `tools/check-fence.mjs` | 治理骨架 | 已接入（改动围栏硬门禁：自 `--base` 以来已提交、未提交、未跟踪的改动都要在 `--fence` 内、`--forbidden` 外；围栏越界、碰 forbidden、围栏没填或契约写法不对、零改动、有 assume-unchanged / skip-worktree 隐藏改动退出 4，git 执行失败退出 1；不接进 `check`，PR 作者自检用） |
@@ -203,7 +206,7 @@ stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC
 | `test:env`、`test:qa`、`test:comp`、`test:eval` | `node --test "tests/<域>/*.test.mjs"` | 各域属主 | 例外（不适用）：参数由 Node 的测试运行器解释；总入口 `npm test` 已接入 |
 | `cases:list`、`cases:check`、`cases:restore`、`cases:index`、`cases:rights` | `tools/casebook.py` 经 `tools/env/py.mjs` | 案例库 | `casebook.py` 已接入 `cli.py`；经 `py.mjs` 启动的写法契约测试还认不出，登记为已知例外 |
 | `site:build`、`site:deps`、`site:qa` | `tools/build-showcase.py`、`npm ci --prefix site`、`tools/site-qa.mjs` | 作品站会话 | 待改造（作品站维护）：`site:build` 会重建 `out/site`，`site:deps` 会重建 `site/node_modules` 且参数由 npm 解释，`site:qa` 的 `--json` 信封未接入 |
-| `forma:build`、`forma:build:wasm`、`build:wasm`、`forma:test`、`forma:smoke` | `cargo build`（原生命令行程序）、`packages/forma` 的 `build:wasm` 与 `test`、`tests/forma/smoke.mjs` | forma 几何内核 | 例外（不适用）：前四个把参数交给 cargo 或 `packages/forma` 自己的 npm 脚本（`build:wasm` 与 `forma:build:wasm` 相同，供照抄 `packages/forma/CONTRIBUTING.md` 的命令），`forma:smoke` 是 node:test 测试文件；构建需要 Rust 工具链，WASM 产物已入库，日常调用不需要构建 |
+| `for3d:build`、`for3d:build:wasm`、`build:wasm`、`for3d:test`、`for3d:smoke` | `cargo build`（原生命令行程序）、`packages/for3d` 的 `build:wasm` 与 `test`、`tests/for3d/smoke.mjs` | for3d 几何内核 | 例外（不适用）：前四个把参数交给 cargo 或 `packages/for3d` 自己的 npm 脚本（`build:wasm` 与 `for3d:build:wasm` 相同，供照抄 `packages/for3d/CONTRIBUTING.md` 的命令），`for3d:smoke` 是 node:test 测试文件；构建需要 Rust 工具链，WASM 产物已入库，日常调用不需要构建 |
 
 属主与原因以 `tests/cli/contract.test.mjs` 的 `KNOWN_EXCEPTIONS` 为准；表里没有、`package.json` 里新加的脚本会让契约测试失败；脚本总数与分组数量对不上 `package.json` 时 `core.cli-registry` 检查报错。
 
@@ -219,7 +222,7 @@ stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC
 | `routes[].slug` | 目录名：`routes/<slug>/` |
 | `routes[].brand`、`label` | 对外品牌名（D04、D13），不带 RTX、不用上游项目名 |
 | `routes[].summary`、`chooseWhen` | 一句话定位与适用场景（与 `routes/README.md` 一致） |
-| `routes[].aliases`、`legacyId` | 旧名与目录名（`beiming`、`raea`、`a-webgl`、`d-pathtrace`……）：命令接受并提示改写；`legacyId` 是工程计划 v1 与 ProjectSpec 用过的旧路线名（C、D 没有，写 `null`） |
+| `routes[].aliases`、`legacyId` | 旧名与目录名（`beiming`、`r3d`、`a-webgl`、`d-pathtrace`……）：命令接受并提示改写；`legacyId` 是工程计划 v1 与 ProjectSpec 用过的旧路线名（C、D 没有，写 `null`） |
 | `routes[].backend`、`backends` | film.json 的 `backend` 默认值与允许值，与 `engine/production/film.js` 同口径：A `three`（也可 `webgpu`）；B `native`；C `canvas`（也可 `svg`、`dom`、`three`、`webgl`、`webgpu`）；D `pathtrace` |
 | `routes[].renderer` | 用到的渲染器 id（或渲染器数组） |
 | `routes[].upstream` | 上游项目：名字、仓库、许可、固定版本、是否随仓库分发、使用边界（D03、D04、D13） |

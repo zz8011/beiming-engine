@@ -22,7 +22,7 @@
 
 ## 由哪个检查守着
 
-- `agent.mcp-entries`：运行 `node tools/repo-check.mjs --only agent.mcp-entries`（`npm run check:pre-push` 包含），校验 `.mcp.json` 与插件清单只指向 `beiming mcp connect`（及 `packages/forma` 建模 MCP），违规退出 4。
+- `agent.mcp-entries`：运行 `node tools/repo-check.mjs --only agent.mcp-entries`（`npm run check:pre-push` 包含），校验 `.mcp.json` 与插件清单只指向 `beiming mcp connect`（及 `packages/for3d` 建模 MCP），违规退出 4。
 - `tools/sync-agent-versions.mjs --check`（`npm run check:pre-push` 包含）：校验 agent 插件清单版本与 `package.json` 一致。
 - `beiming/kernel/guard.mjs` 与 `core/api` 单测（`node --test "core/api/*.test.mjs"`）：守住 `core/api` 不反引 `beiming/`，以及 8 动词契约、人类审批门禁、退役路由拒绝和单实例常驻行为。
 

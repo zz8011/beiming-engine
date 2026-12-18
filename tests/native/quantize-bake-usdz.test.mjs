@@ -375,7 +375,7 @@ test('辅助接口处理字节切片、行内偏移、无视图访问器与未�
   assert.deepEqual(parseGlb(packGlb(json, empty.bin)), { json, bin: Buffer.alloc(0) });
 });
 
-const example = fileURLToPath(new URL('../../examples/raea/', import.meta.url));
+const example = fileURLToPath(new URL('../../examples/r3d/', import.meta.url));
 const validateEntry = fileURLToPath(new URL('../../engine/native/bridge/validate.mjs', import.meta.url));
 
 async function checkCli(dir, output) {

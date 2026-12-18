@@ -276,7 +276,7 @@ export const command = defineCommand({
     timeout: { type: 'number', arg: '<秒>', min: 1, describe: '整批导出的超时（默认 900）' },
   },
   exitCodes: { 0: '成功', 1: '导出 / 回读失败', 2: '用法错误', 3: '缺浏览器或依赖', 4: '结构检查不通过', 124: '超时', 130: '中断（已清理）' },
-  examples: ['node engine/native/bridge/export.mjs films/my-film', 'node engine/native/bridge/export.mjs examples/raea --only ferry.glb'],
+  examples: ['node engine/native/bridge/export.mjs films/my-film', 'node engine/native/bridge/export.mjs examples/r3d --only ferry.glb'],
   async run(ctx) {
     bind(ctx);
     const a = ctx.opts;

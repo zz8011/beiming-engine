@@ -1,11 +1,11 @@
 // B 路线仓内源码运行时构建与锁定（engine/native/runtime.mjs）：
-//   · 锁文件 schemaVersion 2 绑定 packages/raea 的 40 位 git tree 哈希（无上游下载字段、无 fetch、无 BNE_ALLOW_VERSION）；
+//   · 锁文件 schemaVersion 2 绑定 packages/r3d 的 40 位 git tree 哈希（无上游下载字段、无 fetch、无 BNE_ALLOW_VERSION）；
 //   · computeSourceTree 计算精确 git tree 哈希（遵守 .gitignore、检出未提交改动）；
-//   · resolveRuntime 严格校验：缺失 RAEA_BIN、文件不存在/不可执行、相对路径解析、源码树漂移（source-drift）、
+//   · resolveRuntime 严格校验：缺失 R3D_BIN、文件不存在/不可执行、相对路径解析、源码树漂移（source-drift）、
 //     构建清单缺失/过期（runtime-stale）、版本不符（runtime-version，不受 BNE_ALLOW_VERSION 绕过）、
 //     可执行文件或动态库被篡改 1 字节（runtime-hash）、主题样式表 theme.css 缺失 / 清单缺 themeSha256 / 被篡改（runtime-hash）全部 exit 3；
 //   · buildRuntime 端到端（模拟 cargo / bun）：复制 sdk 时安全跳过 node_modules 与 bench/（含失效符号链接）、
-//     只在仓外暂存目录执行 bun install、不碰仓库内 packages/raea/、支持 --update-lock、
+//     只在仓外暂存目录执行 bun install、不碰仓库内 packages/r3d/、支持 --update-lock、
 //     非空非本工具构建的 --dest 拒绝覆盖（exit 2）、构建失败不留半成品临时目录。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -46,8 +46,8 @@ function makeFakeBuiltRuntime({
   const dir = mkdtempSync(join(tmpdir(), 'bne-rt-'));
   const prefix = join(dir, 'rt');
   const binDir = join(prefix, 'bin');
-  const shareDir = join(prefix, 'share', 'beiming_raea');
-  const sdkDir = join(shareDir, 'sdk', 'raea', 'src');
+  const shareDir = join(prefix, 'share', 'beiming_r3d');
+  const sdkDir = join(shareDir, 'sdk', 'r3d', 'src');
   mkdirSync(binDir, { recursive: true });
   mkdirSync(sdkDir, { recursive: true });
   writeFileSync(join(sdkDir, 'index.ts'), 'export const ok = true;\n');
@@ -65,7 +65,7 @@ function makeFakeBuiltRuntime({
     bundleSha = sha(readFileSync(libFile));
   }
   writeFileSync(join(shareDir, 'VERSION'), `${version}\n`);
-  // 运行时启动要读取的主题样式表：与 build 的安装布局一致放在 share/beiming_raea/engine/cli/template/theme.css
+  // 运行时启动要读取的主题样式表：与 build 的安装布局一致放在 share/beiming_r3d/engine/cli/template/theme.css
   const themeFile = join(shareDir, THEME_ASSET);
   const themeSha = sha(themeBody);
   if (withTheme) {
@@ -74,11 +74,11 @@ function makeFakeBuiltRuntime({
   }
   const manifest = {
     schemaVersion: 2,
-    sourceDir: 'packages/raea',
+    sourceDir: 'packages/r3d',
     sourceTree,
     version,
     platform: platformKey(),
-    binaryName: 'beiming-raea',
+    binaryName: 'beiming-r3d',
     bundleLibName: withBundle ? bundleLibName() : null,
     binarySha256: binSha,
     bundleSha256: bundleSha,
@@ -93,24 +93,24 @@ function makeFakeBuiltRuntime({
 
 const lockFor = ({ sourceTree = 'a'.repeat(40), version = '0.1.0-checkout' } = {}) => ({
   schemaVersion: 2,
-  sourceDir: 'packages/raea',
-  binaryName: 'beiming-raea',
+  sourceDir: 'packages/r3d',
+  binaryName: 'beiming-r3d',
   version,
   sourceTree,
 });
 
-test('锁文件：schemaVersion 2 绑定仓内 packages/raea 源码树哈希，无上游下载与许可字段', async () => {
+test('锁文件：schemaVersion 2 绑定仓内 packages/r3d 源码树哈希，无上游下载与许可字段', async () => {
   const lock = await loadLock();
   assert.equal(lock.schemaVersion, 2);
-  assert.equal(lock.sourceDir, 'packages/raea');
-  assert.equal(lock.binaryName, 'beiming-raea');
+  assert.equal(lock.sourceDir, 'packages/r3d');
+  assert.equal(lock.binaryName, 'beiming-r3d');
   assert.equal(lock.version, '0.1.0-checkout');
   assert.match(lock.sourceTree, /^[0-9a-f]{40}$/);
   for (const forbidden of ['downloadBase', 'releaseUrl', 'license', 'licenseUrl', 'platforms']) {
     assert.equal(Object.prototype.hasOwnProperty.call(lock, forbidden), false, `锁文件不应再含 ${forbidden}`);
   }
   const liveTree = await computeSourceTree(REPO_ROOT, lock.sourceDir);
-  assert.equal(liveTree, lock.sourceTree, 'packages/raea 实时 git tree 哈希应与 runtime.lock.json 一致');
+  assert.equal(liveTree, lock.sourceTree, 'packages/r3d 实时 git tree 哈希应与 runtime.lock.json 一致');
 });
 
 test('platformKey', () => {
@@ -125,66 +125,66 @@ test('computeSourceTree：计算 git tree 哈希、忽略 target/ 与 node_modul
     spawnSync('git', ['init', '-q'], { cwd: repo, timeout: 30000 });
     spawnSync('git', ['config', 'user.name', 'Test'], { cwd: repo, timeout: 10000 });
     spawnSync('git', ['config', 'user.email', 'test@example.invalid'], { cwd: repo, timeout: 10000 });
-    mkdirSync(join(repo, 'packages/raea/src'), { recursive: true });
-    writeFileSync(join(repo, 'packages/raea/.gitignore'), 'target/\nnode_modules/\n');
-    writeFileSync(join(repo, 'packages/raea/Cargo.toml'), '[workspace]\n');
-    writeFileSync(join(repo, 'packages/raea/src/lib.rs'), 'pub fn v() -> u32 { 1 }\n');
-    writeFileSync(join(repo, 'packages/raea/tool.sh'), '#!/bin/sh\necho ok\n');
-    chmodSync(join(repo, 'packages/raea/tool.sh'), 0o755);
+    mkdirSync(join(repo, 'packages/r3d/src'), { recursive: true });
+    writeFileSync(join(repo, 'packages/r3d/.gitignore'), 'target/\nnode_modules/\n');
+    writeFileSync(join(repo, 'packages/r3d/Cargo.toml'), '[workspace]\n');
+    writeFileSync(join(repo, 'packages/r3d/src/lib.rs'), 'pub fn v() -> u32 { 1 }\n');
+    writeFileSync(join(repo, 'packages/r3d/tool.sh'), '#!/bin/sh\necho ok\n');
+    chmodSync(join(repo, 'packages/r3d/tool.sh'), 0o755);
     // 被忽略目录里的文件不得影响树哈希
-    mkdirSync(join(repo, 'packages/raea/target/release'), { recursive: true });
-    writeFileSync(join(repo, 'packages/raea/target/release/tmp'), 'ignored');
-    mkdirSync(join(repo, 'packages/raea/node_modules/x'), { recursive: true });
-    writeFileSync(join(repo, 'packages/raea/node_modules/x/index.js'), 'ignored');
+    mkdirSync(join(repo, 'packages/r3d/target/release'), { recursive: true });
+    writeFileSync(join(repo, 'packages/r3d/target/release/tmp'), 'ignored');
+    mkdirSync(join(repo, 'packages/r3d/node_modules/x'), { recursive: true });
+    writeFileSync(join(repo, 'packages/r3d/node_modules/x/index.js'), 'ignored');
 
-    const beforeCommit = await computeSourceTree(repo, 'packages/raea');
+    const beforeCommit = await computeSourceTree(repo, 'packages/r3d');
     assert.match(beforeCommit, /^[0-9a-f]{40}$/);
 
-    spawnSync('git', ['add', '--', 'packages/raea'], { cwd: repo, timeout: 30000 });
+    spawnSync('git', ['add', '--', 'packages/r3d'], { cwd: repo, timeout: 30000 });
     spawnSync('git', ['commit', '-q', '-m', 'init'], { cwd: repo, timeout: 30000 });
-    const headTree = spawnSync('git', ['rev-parse', 'HEAD:packages/raea'], { cwd: repo, encoding: 'utf8', timeout: 10000 }).stdout.trim();
-    assert.equal(beforeCommit, headTree, '提交前临时索引计算的树哈希必须与提交后的 HEAD:packages/raea 完全一致');
-    assert.equal(await computeSourceTree(repo, 'packages/raea'), headTree);
+    const headTree = spawnSync('git', ['rev-parse', 'HEAD:packages/r3d'], { cwd: repo, encoding: 'utf8', timeout: 10000 }).stdout.trim();
+    assert.equal(beforeCommit, headTree, '提交前临时索引计算的树哈希必须与提交后的 HEAD:packages/r3d 完全一致');
+    assert.equal(await computeSourceTree(repo, 'packages/r3d'), headTree);
 
     // 模拟 Windows（core.filemode=false 且本地失去 +x）：即使强制走临时索引路径，也必须保留 HEAD 中的 100755 模式位
     spawnSync('git', ['config', 'core.filemode', 'false'], { cwd: repo, timeout: 10000 });
-    chmodSync(join(repo, 'packages/raea/tool.sh'), 0o644);
-    assert.equal(await computeSourceTree(repo, 'packages/raea'), headTree, 'core.filemode=false 下不得因缺少 +x 产生树哈希漂移');
+    chmodSync(join(repo, 'packages/r3d/tool.sh'), 0o644);
+    assert.equal(await computeSourceTree(repo, 'packages/r3d'), headTree, 'core.filemode=false 下不得因缺少 +x 产生树哈希漂移');
 
     // 改 1 字节源码必须立即得到不同树哈希
-    writeFileSync(join(repo, 'packages/raea/src/lib.rs'), 'pub fn v() -> u32 { 2 }\n');
-    const afterEdit = await computeSourceTree(repo, 'packages/raea');
+    writeFileSync(join(repo, 'packages/r3d/src/lib.rs'), 'pub fn v() -> u32 { 2 }\n');
+    const afterEdit = await computeSourceTree(repo, 'packages/r3d');
     assert.match(afterEdit, /^[0-9a-f]{40}$/);
     assert.notEqual(afterEdit, headTree, '未提交的源码改动必须改变 sourceTree');
     // 改回原内容后必须恢复与 HEAD 一致（即使 core.filemode=false 且工作区文件无 +x）
-    writeFileSync(join(repo, 'packages/raea/src/lib.rs'), 'pub fn v() -> u32 { 1 }\n');
-    assert.equal(await computeSourceTree(repo, 'packages/raea'), headTree);
+    writeFileSync(join(repo, 'packages/r3d/src/lib.rs'), 'pub fn v() -> u32 { 1 }\n');
+    assert.equal(await computeSourceTree(repo, 'packages/r3d'), headTree);
     // 删除文件也必须被检出（git add --all）
-    rmSync(join(repo, 'packages/raea/src/lib.rs'));
-    const afterDelete = await computeSourceTree(repo, 'packages/raea');
+    rmSync(join(repo, 'packages/r3d/src/lib.rs'));
+    const afterDelete = await computeSourceTree(repo, 'packages/r3d');
     assert.notEqual(afterDelete, headTree, '未提交的文件删除必须改变 sourceTree');
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
 });
 
-test('resolveRuntime：缺失 RAEA_BIN / 文件不存在 → exit 3，提示新构建命令且不提 fetch', async () => {
+test('resolveRuntime：缺失 R3D_BIN / 文件不存在 → exit 3，提示新构建命令且不提 fetch', async () => {
   await assert.rejects(
     resolveRuntime({ env: {}, lock: lockFor(), sourceTree: 'a'.repeat(40) }),
     e => e.exitCode === EXIT.ENV && e.code === 'env.no-runtime' && /runtime\.mjs build/.test(e.hint) && !/fetch|--accept-license/.test(e.hint),
   );
   await assert.rejects(
-    resolveRuntime({ env: { RAEA_BIN: '/no/such/beiming-raea' }, lock: lockFor(), sourceTree: 'a'.repeat(40) }),
+    resolveRuntime({ env: { R3D_BIN: '/no/such/beiming-r3d' }, lock: lockFor(), sourceTree: 'a'.repeat(40) }),
     e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime',
   );
 });
 
-test('resolveRuntime：相对路径 RAEA_BIN 按调用者 cwd 解析成绝对路径并全量校验通过', async () => {
+test('resolveRuntime：相对路径 R3D_BIN 按调用者 cwd 解析成绝对路径并全量校验通过', async () => {
   const tree = 'b'.repeat(40);
   const f = makeFakeBuiltRuntime({ sourceTree: tree });
   try {
     const relBin = join('rt', 'bin', binaryFileName());
-    const r = await resolveRuntime({ env: { RAEA_BIN: relBin }, cwd: f.dir, lock: lockFor({ sourceTree: tree }), sourceTree: tree });
+    const r = await resolveRuntime({ env: { R3D_BIN: relBin }, cwd: f.dir, lock: lockFor({ sourceTree: tree }), sourceTree: tree });
     assert.equal(r.exe, f.exe);
     assert.equal(r.verified, true);
     assert.equal(r.sourceTree, tree);
@@ -203,12 +203,12 @@ test('resolveRuntime：主题样式表 fail-closed——旧缓存缺 theme.css�
   const manifestBody = readFileSync(f.manifestPath, 'utf8');
   const themeBody = readFileSync(f.themeFile, 'utf8');
   const check = () => assert.rejects(
-    resolveRuntime({ env: { RAEA_BIN: f.exe }, lock: lockFor({ sourceTree: tree }), sourceTree: tree }),
+    resolveRuntime({ env: { R3D_BIN: f.exe }, lock: lockFor({ sourceTree: tree }), sourceTree: tree }),
     e => e.exitCode === EXIT.ENV && e.code === 'env.runtime-hash' && /runtime\.mjs build/.test(e.hint),
   );
   try {
     // 基线：主题齐全时通过并回报 themeSha256（拒收用例必须相对一个能通过的夹具，否则「全部拒绝」毫无意义）
-    const ok = await resolveRuntime({ env: { RAEA_BIN: f.exe }, lock: lockFor({ sourceTree: tree }), sourceTree: tree });
+    const ok = await resolveRuntime({ env: { R3D_BIN: f.exe }, lock: lockFor({ sourceTree: tree }), sourceTree: tree });
     assert.equal(ok.themeSha256, f.themeSha);
 
     // ① 旧缓存：安装目录里没有 theme.css（旧版本 build 没有暂存它）
@@ -237,7 +237,7 @@ test('resolveRuntime：主题样式表 fail-closed——旧缓存缺 theme.css�
     writeFileSync(f.themeFile, themeBody);
 
     // 恢复后再次通过：证明上面每一步拒收的都是主题本身，而不是夹具已经坏掉
-    const again = await resolveRuntime({ env: { RAEA_BIN: f.exe }, lock: lockFor({ sourceTree: tree }), sourceTree: tree });
+    const again = await resolveRuntime({ env: { R3D_BIN: f.exe }, lock: lockFor({ sourceTree: tree }), sourceTree: tree });
     assert.equal(again.themeSha256, f.themeSha);
   } finally {
     rmSync(f.dir, { recursive: true, force: true });
@@ -251,7 +251,7 @@ test('命令行：status 遇到主题被篡改的运行时 → exit 3（env.runt
     writeFileSync(f.themeFile, ':root { --brand: tampered; }\n');
     const st = spawnSync(process.execPath, [ENTRY, 'status'], {
       encoding: 'utf8',
-      env: { ...process.env, RAEA_BIN: f.exe },
+      env: { ...process.env, R3D_BIN: f.exe },
       cwd: REPO_ROOT,
       timeout: 60000,
     });
@@ -270,25 +270,25 @@ test('resolveRuntime：源码树漂移、构建过期、缺清单、版本不符
   try {
     // 1. 源码树漂移（live !== lock.sourceTree）
     await assert.rejects(
-      resolveRuntime({ env: { RAEA_BIN: f.exe }, lock: lockFor({ sourceTree: tree }), sourceTree: otherTree }),
+      resolveRuntime({ env: { R3D_BIN: f.exe }, lock: lockFor({ sourceTree: tree }), sourceTree: otherTree }),
       e => e.exitCode === EXIT.ENV && e.code === 'env.source-drift' && /--update-lock/.test(e.hint),
     );
     // 2. 运行时过期（lock 已更新到 otherTree，但构建清单仍是旧 tree）
     await assert.rejects(
-      resolveRuntime({ env: { RAEA_BIN: f.exe }, lock: lockFor({ sourceTree: otherTree }), sourceTree: otherTree }),
+      resolveRuntime({ env: { R3D_BIN: f.exe }, lock: lockFor({ sourceTree: otherTree }), sourceTree: otherTree }),
       e => e.exitCode === EXIT.ENV && e.code === 'env.runtime-stale' && /runtime\.mjs build/.test(e.hint),
     );
     // 3. 版本不符且 BNE_ALLOW_VERSION 不再放行
-    writeFileSync(join(f.prefix, 'share', 'beiming_raea', 'VERSION'), '9.9.9\n');
+    writeFileSync(join(f.prefix, 'share', 'beiming_r3d', 'VERSION'), '9.9.9\n');
     await assert.rejects(
-      resolveRuntime({ env: { RAEA_BIN: f.exe, BNE_ALLOW_VERSION: '9.9.9' }, lock: lockFor({ sourceTree: tree }), sourceTree: tree }),
+      resolveRuntime({ env: { R3D_BIN: f.exe, BNE_ALLOW_VERSION: '9.9.9' }, lock: lockFor({ sourceTree: tree }), sourceTree: tree }),
       e => e.exitCode === EXIT.ENV && e.code === 'env.runtime-version',
     );
-    writeFileSync(join(f.prefix, 'share', 'beiming_raea', 'VERSION'), '0.1.0-checkout\n');
+    writeFileSync(join(f.prefix, 'share', 'beiming_r3d', 'VERSION'), '0.1.0-checkout\n');
     // 4. 动态库篡改 1 字节
     writeFileSync(f.libFile, 'tampered-bundle-lib');
     await assert.rejects(
-      resolveRuntime({ env: { RAEA_BIN: f.exe }, lock: lockFor({ sourceTree: tree }), sourceTree: tree }),
+      resolveRuntime({ env: { R3D_BIN: f.exe }, lock: lockFor({ sourceTree: tree }), sourceTree: tree }),
       e => e.exitCode === EXIT.ENV && e.code === 'env.runtime-hash',
     );
     writeFileSync(f.libFile, 'fake-bundle-lib');
@@ -296,13 +296,13 @@ test('resolveRuntime：源码树漂移、构建过期、缺清单、版本不符
     writeFileSync(f.exe, '#!/bin/sh\necho tampered\n');
     chmodSync(f.exe, 0o755);
     await assert.rejects(
-      resolveRuntime({ env: { RAEA_BIN: f.exe }, lock: lockFor({ sourceTree: tree }), sourceTree: tree }),
+      resolveRuntime({ env: { R3D_BIN: f.exe }, lock: lockFor({ sourceTree: tree }), sourceTree: tree }),
       e => e.exitCode === EXIT.ENV && e.code === 'env.runtime-hash',
     );
     // 6. 缺 .beiming-runtime.json
     rmSync(join(f.prefix, INSTALL_MARK));
     await assert.rejects(
-      resolveRuntime({ env: { RAEA_BIN: f.exe }, lock: lockFor({ sourceTree: tree }), sourceTree: tree }),
+      resolveRuntime({ env: { R3D_BIN: f.exe }, lock: lockFor({ sourceTree: tree }), sourceTree: tree }),
       e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime',
     );
   } finally {
@@ -310,9 +310,9 @@ test('resolveRuntime：源码树漂移、构建过期、缺清单、版本不符
   }
 });
 
-test('命令行：已移除 fetch（exit 2）；status 未设 RAEA_BIN（exit 3，两行 stderr）；hash 报告实时源码树', () => {
+test('命令行：已移除 fetch（exit 2）；status 未设 R3D_BIN（exit 3，两行 stderr）；hash 报告实时源码树', () => {
   const env = { ...process.env };
-  delete env.RAEA_BIN;
+  delete env.R3D_BIN;
   const oldFetch = spawnSync(process.execPath, [ENTRY, 'fetch', '--json'], { encoding: 'utf8', env, timeout: 30000 });
   assert.equal(oldFetch.status, EXIT.USAGE);
   assert.equal(JSON.parse(oldFetch.stdout).error.code, 'usage.bad-subcommand');
@@ -334,27 +334,27 @@ test('命令行：已移除 fetch（exit 2）；status 未设 RAEA_BIN（exit 3�
 function makeMiniRepo(work) {
   const repo = join(work, 'repo');
   mkdirSync(join(repo, 'engine/native'), { recursive: true });
-  mkdirSync(join(repo, 'packages/raea/sdk/raea/src'), { recursive: true });
-  mkdirSync(join(repo, 'packages/raea/sdk/react/js'), { recursive: true });
-  mkdirSync(join(repo, 'packages/raea/sdk/react/tw'), { recursive: true });
-  writeFileSync(join(repo, 'packages/raea/Cargo.toml'), '[workspace]\n');
-  writeFileSync(join(repo, 'packages/raea/Cargo.lock'), '# lock\n');
-  writeFileSync(join(repo, 'packages/raea/sdk/raea/package.json'), '{"name":"beiming-raea"}\n');
-  writeFileSync(join(repo, 'packages/raea/sdk/raea/src/index.ts'), 'export const v = 1;\n');
-  writeFileSync(join(repo, 'packages/raea/sdk/react/js/package.json'), '{"name":"react-js"}\n');
-  writeFileSync(join(repo, 'packages/raea/sdk/react/tw/package.json'), '{"name":"react-tw"}\n');
-  mkdirSync(join(repo, 'packages/raea/engine/cli/template'), { recursive: true });
-  writeFileSync(join(repo, 'packages/raea/engine/cli/template/theme.css'), ':root { --brand: red; }');
+  mkdirSync(join(repo, 'packages/r3d/sdk/r3d/src'), { recursive: true });
+  mkdirSync(join(repo, 'packages/r3d/sdk/react/js'), { recursive: true });
+  mkdirSync(join(repo, 'packages/r3d/sdk/react/tw'), { recursive: true });
+  writeFileSync(join(repo, 'packages/r3d/Cargo.toml'), '[workspace]\n');
+  writeFileSync(join(repo, 'packages/r3d/Cargo.lock'), '# lock\n');
+  writeFileSync(join(repo, 'packages/r3d/sdk/r3d/package.json'), '{"name":"beiming-r3d"}\n');
+  writeFileSync(join(repo, 'packages/r3d/sdk/r3d/src/index.ts'), 'export const v = 1;\n');
+  writeFileSync(join(repo, 'packages/r3d/sdk/react/js/package.json'), '{"name":"react-js"}\n');
+  writeFileSync(join(repo, 'packages/r3d/sdk/react/tw/package.json'), '{"name":"react-tw"}\n');
+  mkdirSync(join(repo, 'packages/r3d/engine/cli/template'), { recursive: true });
+  writeFileSync(join(repo, 'packages/r3d/engine/cli/template/theme.css'), ':root { --brand: red; }');
   spawnSync('git', ['init', '-q'], { cwd: repo, timeout: 30000 });
   spawnSync('git', ['config', 'user.name', 'Test'], { cwd: repo, timeout: 10000 });
   spawnSync('git', ['config', 'user.email', 'test@example.invalid'], { cwd: repo, timeout: 10000 });
-  spawnSync('git', ['add', '--', 'packages/raea'], { cwd: repo, timeout: 30000 });
+  spawnSync('git', ['add', '--', 'packages/r3d'], { cwd: repo, timeout: 30000 });
   spawnSync('git', ['commit', '-q', '-m', 'init'], { cwd: repo, timeout: 30000 });
-  const tree = spawnSync('git', ['rev-parse', 'HEAD:packages/raea'], { cwd: repo, encoding: 'utf8', timeout: 10000 }).stdout.trim();
+  const tree = spawnSync('git', ['rev-parse', 'HEAD:packages/r3d'], { cwd: repo, encoding: 'utf8', timeout: 10000 }).stdout.trim();
   writeFileSync(join(repo, 'engine/native/runtime.lock.json'), JSON.stringify({
     schemaVersion: 2,
-    sourceDir: 'packages/raea',
-    binaryName: 'beiming-raea',
+    sourceDir: 'packages/r3d',
+    binaryName: 'beiming-r3d',
     version: '0.1.0-checkout',
     sourceTree: tree,
   }, null, 2) + '\n');
@@ -390,7 +390,7 @@ test('替换安全：默认缓存目录保护、符号链接拒绝、替换前�
 
     // 1. 省略 --dest，但自定义缓存目录下对应路径已有非本工具文件 → 必须 exit 2，绝不误删
     const fakeCache = join(work, 'xdg-cache');
-    const defaultDest = join(fakeCache, 'beiming', 'raea', tree, platKey);
+    const defaultDest = join(fakeCache, 'beiming', 'r3d', tree, platKey);
     mkdirSync(defaultDest, { recursive: true });
     writeFileSync(join(defaultDest, 'USER.txt'), 'preserve-me');
     const cacheEnv = process.platform === 'win32'
@@ -532,7 +532,7 @@ test('仓外落点与 cargo --locked：拒绝仓内 dest/targetDir、传递 --lo
 
     // 3. 构建期间仓内源码变化（例如 Cargo.lock 被改写）→ 必须报 source-drift
     const driftSpawn = async (cmd, args, opts) => {
-      if (cmd === 'cargo') writeFileSync(join(repo, 'packages/raea/Cargo.lock'), '# mutated during build\n');
+      if (cmd === 'cargo') writeFileSync(join(repo, 'packages/r3d/Cargo.lock'), '# mutated during build\n');
       return mockSpawn(cmd, args, opts);
     };
     await assert.rejects(
@@ -545,7 +545,7 @@ test('仓外落点与 cargo --locked：拒绝仓内 dest/targetDir、传递 --lo
   }
 });
 
-test('SDK / 动态库强校验与环境剥离：禁止缺动态库、防 bundleSha256:null 与 SDK 篡改、清 BEIMING_RAEA_*', async () => {
+test('SDK / 动态库强校验与环境剥离：禁止缺动态库、防 bundleSha256:null 与 SDK 篡改、清 BEIMING_R3D_*', async () => {
   const work = mkdtempSync(join(tmpdir(), 'bne-sdk-'));
   try {
     const { repo } = makeMiniRepo(work);
@@ -572,17 +572,17 @@ test('SDK / 动态库强校验与环境剥离：禁止缺动态库、防 bundleS
       }
       throw new Error(`unexpected ${cmd}`);
     };
-    const poisonedEnv = { ...process.env, BEIMING_RAEA_BUNDLE_SKIP: '1', BEIMING_RAEA_HOME: '/evil/home' };
+    const poisonedEnv = { ...process.env, BEIMING_R3D_BUNDLE_SKIP: '1', BEIMING_R3D_HOME: '/evil/home' };
 
-    // 1. 缺配套动态库必须失败，且 cargo 环境已剥离 BEIMING_RAEA_BUNDLE_SKIP / BEIMING_RAEA_HOME
+    // 1. 缺配套动态库必须失败，且 cargo 环境已剥离 BEIMING_R3D_BUNDLE_SKIP / BEIMING_R3D_HOME
     await assert.rejects(
       buildRuntime({ root: repo, dest: destDir, targetDir, env: poisonedEnv, run: mockRun, spawnFn: noLibSpawn }),
       e => e.exitCode === EXIT.FAIL && e.code === 'failure.cargo-output',
     );
-    assert.equal(seenCargoEnv?.BEIMING_RAEA_BUNDLE_SKIP, undefined, 'cargo build 必须剥离 BEIMING_RAEA_BUNDLE_SKIP');
-    assert.equal(seenCargoEnv?.BEIMING_RAEA_HOME, undefined, 'cargo build 必须剥离 BEIMING_RAEA_HOME');
+    assert.equal(seenCargoEnv?.BEIMING_R3D_BUNDLE_SKIP, undefined, 'cargo build 必须剥离 BEIMING_R3D_BUNDLE_SKIP');
+    assert.equal(seenCargoEnv?.BEIMING_R3D_HOME, undefined, 'cargo build 必须剥离 BEIMING_R3D_HOME');
 
-    // 2. 完整构建后：--version 探针必须剥离 BEIMING_RAEA_HOME 且设 BEIMING_RAEA_NO_TREE=1
+    // 2. 完整构建后：--version 探针必须剥离 BEIMING_R3D_HOME 且设 BEIMING_R3D_NO_TREE=1
     const okSpawn = async (cmd, args, opts) => {
       if (cmd === 'cargo') {
         const relOut = join(targetDir, 'release');
@@ -598,19 +598,19 @@ test('SDK / 动态库强校验与环境剥离：禁止缺动态库、防 bundleS
       throw new Error(`unexpected ${cmd}`);
     };
     const res = await buildRuntime({ root: repo, dest: destDir, targetDir, env: poisonedEnv, run: mockRun, spawnFn: okSpawn });
-    assert.equal(seenProbeEnv?.BEIMING_RAEA_HOME, undefined, '--version 探针必须剥离 BEIMING_RAEA_HOME');
-    assert.equal(seenProbeEnv?.BEIMING_RAEA_NO_TREE, '1', '--version 探针必须设置 BEIMING_RAEA_NO_TREE=1');
+    assert.equal(seenProbeEnv?.BEIMING_R3D_HOME, undefined, '--version 探针必须剥离 BEIMING_R3D_HOME');
+    assert.equal(seenProbeEnv?.BEIMING_R3D_NO_TREE, '1', '--version 探针必须设置 BEIMING_R3D_NO_TREE=1');
 
     // 3. node_modules 改动不影响 SDK 哈希校验
-    writeFileSync(join(destDir, 'share/beiming_raea/sdk/raea/node_modules/extra.js'), 'ok');
-    const okRt = await resolveRuntime({ env: { RAEA_BIN: res.exe }, root: repo });
+    writeFileSync(join(destDir, 'share/beiming_r3d/sdk/r3d/node_modules/extra.js'), 'ok');
+    const okRt = await resolveRuntime({ env: { R3D_BIN: res.exe }, root: repo });
     assert.equal(okRt.verified, true);
 
-    // 4. 篡改 share/beiming_raea/sdk/ 内 1 字节源文件 → 必须 exit 3（env.runtime-hash）
-    const sdkFile = join(destDir, 'share/beiming_raea/sdk/raea/src/index.ts');
+    // 4. 篡改 share/beiming_r3d/sdk/ 内 1 字节源文件 → 必须 exit 3（env.runtime-hash）
+    const sdkFile = join(destDir, 'share/beiming_r3d/sdk/r3d/src/index.ts');
     writeFileSync(sdkFile, 'export const v = 999;\n');
     await assert.rejects(
-      resolveRuntime({ env: { RAEA_BIN: res.exe }, root: repo }),
+      resolveRuntime({ env: { R3D_BIN: res.exe }, root: repo }),
       e => e.exitCode === EXIT.ENV && e.code === 'env.runtime-hash',
     );
     writeFileSync(sdkFile, 'export const v = 1;\n');
@@ -620,12 +620,12 @@ test('SDK / 动态库强校验与环境剥离：禁止缺动态库、防 bundleS
     const origManifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
     writeFileSync(manifestPath, JSON.stringify({ ...origManifest, bundleSha256: null, bundleLibName: null }, null, 2));
     await assert.rejects(
-      resolveRuntime({ env: { RAEA_BIN: res.exe }, root: repo }),
+      resolveRuntime({ env: { R3D_BIN: res.exe }, root: repo }),
       e => e.exitCode === EXIT.ENV && e.code === 'env.runtime-hash',
     );
     writeFileSync(manifestPath, JSON.stringify({ ...origManifest, bundleLibName: '../evil.dylib' }, null, 2));
     await assert.rejects(
-      resolveRuntime({ env: { RAEA_BIN: res.exe }, root: repo }),
+      resolveRuntime({ env: { R3D_BIN: res.exe }, root: repo }),
       e => e.exitCode === EXIT.ENV && e.code === 'env.runtime-hash',
     );
   } finally {
@@ -654,10 +654,10 @@ test('GIT_* 环境剥离：GIT_DIR / GIT_WORK_TREE 污染不影响 sourceTree �
       GIT_INDEX_FILE: join(other, '.git', 'index'),
     };
     // 1. 快路径（干净工作树）在 GIT_* 污染下仍返回 repoA 真实树哈希
-    assert.equal(await computeSourceTree(repoA, 'packages/raea', { env: pollutedGitEnv }), treeA);
+    assert.equal(await computeSourceTree(repoA, 'packages/r3d', { env: pollutedGitEnv }), treeA);
     // 2. 临时索引路径（有未提交改动）在 GIT_* 污染下仍能精确检出 repoA 改动
-    writeFileSync(join(repoA, 'packages/raea/sdk/raea/src/index.ts'), 'export const v = 2;\n');
-    const dirtyHash = await computeSourceTree(repoA, 'packages/raea', { env: pollutedGitEnv });
+    writeFileSync(join(repoA, 'packages/r3d/sdk/r3d/src/index.ts'), 'export const v = 2;\n');
+    const dirtyHash = await computeSourceTree(repoA, 'packages/r3d', { env: pollutedGitEnv });
     assert.match(dirtyHash, /^[0-9a-f]{40}$/);
     assert.notEqual(dirtyHash, treeA);
   } finally {

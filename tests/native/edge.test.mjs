@@ -59,7 +59,7 @@ test('round：圆形收边让淡出起点沿边按抛物线往里收；round = 0
 
 test('例片的云堤（QA-B-001）：烘过圆形收边后，QA 门的找边检测不再报直线淡出', { skip: !hasFFmpeg && '本机没有 FFmpeg' }, async () => {
   const { analyzePlate } = await import('../../engine/render/lib/plate-edges.mjs');
-  const film = JSON.parse(readFileSync(new URL('../../examples/raea/film.json', import.meta.url), 'utf8'));
+  const film = JSON.parse(readFileSync(new URL('../../examples/r3d/film.json', import.meta.url), 'utf8'));
   const im = film.native.images.find(i => i.to === 'clouds_back.png');
   assert.ok(im.edge?.round >= 0.5 && im.edge.left >= 0.15 && im.edge.right >= 0.15, '云堤两端要烘圆形收边');
   const src = fileURLToPath(new URL('../../assets/plates/clouds_back.png', import.meta.url));

@@ -1,6 +1,6 @@
 ---
 name: beiming-model
-description: 用北冥引擎的建模包 Forma 做三维模型时用它：水密的道具、机械零件、齿轮、外壳、支架、管路、布尔切削，导出 .glb / .step / .3mf / .stl / .obj，出四视角预览图或带尺寸的线稿，再把模型放进北冥短片里贴图、出片。讲清建模包自己的 MCP 入口怎么接、eval / inspect / tx / export 四个工具各做什么、怎么和做片流程衔接。做整部片走 beiming-film；改 TSL 着色走 beiming-tsl；人物雕刻、写实扫描、Blender 手工建模、二维插画不触发。
+description: 用北冥引擎的建模包 beiming-for3D 做三维模型时用它：水密的道具、机械零件、齿轮、外壳、支架、管路、布尔切削，导出 .glb / .step / .3mf / .stl / .obj，出四视角预览图或带尺寸的线稿，再把模型放进北冥短片里贴图、出片。讲清建模包自己的 MCP 入口怎么接、eval / inspect / tx / export 四个工具各做什么、怎么和做片流程衔接。做整部片走 beiming-film；改 TSL 着色走 beiming-tsl；人物雕刻、写实扫描、Blender 手工建模、二维插画不触发。
 metadata:
   internal: false
   packageVersion: "2.0.1"
@@ -10,7 +10,7 @@ metadata:
 
 # 用北冥建三维模型
 
-建模包 Forma 是纯 Rust / WASM 的无头多面体建模内核：写一段声明式的管线代码（Forma-Pipe），几毫秒算出**严格水密**的实体（不水密就自动回滚），不需要显卡。适合硬表面道具和机械件；不适合人物、有机雕刻、写实扫描。
+建模包 beiming-for3D 是纯 Rust / WASM 的无头多面体建模内核：写一段声明式的管线代码（for3D-Pipe），几毫秒算出**严格水密**的实体（不水密就自动回滚），不需要显卡。适合硬表面道具和机械件；不适合人物、有机雕刻、写实扫描。
 
 细节按需读：
 
@@ -20,14 +20,14 @@ metadata:
 
 ## 两个 MCP，各管各的
 
-- **建模**：建模包自己的入口，四个工具 `eval`、`inspect`、`tx`、`export`。它**不在** `beiming mcp connect` 的八个工具里，要另外登记一条（[connect.md](references/connect.md)）。
+- **建模**：`beiming for3d mcp`（服务名 `beiming-for3d`），四个工具 `eval`、`inspect`、`tx`、`export`。已随主包内置，跑一次 `beiming mcp setup <工具> --yes` 会与 `beiming` 一并登记（[connect.md](references/connect.md)）。
 - **做片与找风格/卡**：`beiming mcp connect`，八个工具；需要给模型配短片风格、工艺卡或手册时，先用 `index` 工具搜 `content` 命名空间（`namespaces: ["content"]`），取到本地用 `beiming content get <编号> --to <空目录>`；做片流程见 beiming-film 技能。
 
 ## 四个工具
 
 | 工具 | 做什么 |
 |---|---|
-| `eval` | 执行一段 Forma-Pipe（默认 `strict: true`：出错或不水密自动回滚），返回每个零件的体检：`WT=ok`（水密）、`NM=0`（无非流形边）、包围盒、体积、亏格 |
+| `eval` | 执行一段 for3D-Pipe（默认 `strict: true`：出错或不水密自动回滚），返回每个零件的体检：`WT=ok`（水密）、`NM=0`（无非流形边）、包围盒、体积、亏格 |
 | `inspect` | 不改场景，读当前状态；`topic` 取 `deform`、`curves`、`uv`、`remesh`、`scene` 的进阶语法说明；`part` 看单个零件 |
 | `tx` | 场景快照：`checkpoint`、`rollback`、`undo`、`reset` |
 | `export` | 导出 `.glb`、`.step`、`.3mf`、`.stl`、`.obj`、`.svg`、`.png`（四视角预览）；`scene: true` 导出全部命名零件 |

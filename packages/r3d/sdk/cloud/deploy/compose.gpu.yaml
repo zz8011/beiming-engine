@@ -1,0 +1,20 @@
+# An NVIDIA GPU for beiming-r3d's renders (docs/cloud.feature CL9), on top of compose.yaml:
+#
+#   docker compose -f compose.yaml -f compose.gpu.yaml up -d
+#
+# The host needs NVIDIA's driver and the NVIDIA Container Toolkit. beiming-r3d renders through Vulkan, so the container asks
+# for the graphics capability too ("all" below): the toolkit then mounts NVIDIA's Vulkan driver and its ICD file, and
+# beiming-r3d's Vulkan picks the GPU over Mesa's llvmpipe. `docker compose exec beiming-r3d nvidia-smi` shows the GPU the container
+# sees, and beiming-r3d's process on it while a render runs.
+services:
+  beiming-r3d:
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: all
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

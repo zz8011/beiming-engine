@@ -1,5 +1,5 @@
 // 北冥引擎 · 原生层 · 资产桥（浏览器端）：把 engine/form 搭出来的几何整理成可移植的 GLB 网格。
-// 由 examples/raea/tools/export-kun-browser.mjs 抽出，算式不变；与具体生物无关的部分都在这里。
+// 由 examples/r3d/tools/export-kun-browser.mjs 抽出，算式不变；与具体生物无关的部分都在这里。
 //
 //   triangles(g)                    三角面数
 //   cleanGeometry(g)                只留 position / normal / uv / color / skinIndex / skinWeight，清掉分组

@@ -17,7 +17,7 @@ import { loadFilm, shotsAt } from '../lib/spec.mjs';
 import { fontsCheck } from '../lib/fonts.mjs';
 import { resolveProfile, framesAt } from '../lib/profiles.mjs';
 import { exec } from '../lib/proc.mjs';
-import { raeaInfo } from '../lib/native-steps.mjs';
+import { r3dInfo } from '../lib/native-steps.mjs';
 import { envelope } from '../lib/output.mjs';
 import { onInterrupt } from '../lib/session.mjs';
 
@@ -38,7 +38,7 @@ export const CHECK_DOC = {
     '  3. 编排视图  路线、档位、帧数、切点、闸门要求',
   ],
   examples: ['beiming film check films/my-film'],
-  exitCodes: { 0: '全部通过', 2: '用法错误', 3: '缺环境（校验器、浏览器、RAEA_BIN…）', 4: '契约不满足', 124: '超时', 130: '收到 SIGINT，已清理', 143: '收到 SIGTERM，已清理' },
+  exitCodes: { 0: '全部通过', 2: '用法错误', 3: '缺环境（校验器、浏览器、R3D_BIN…）', 4: '契约不满足', 124: '超时', 130: '收到 SIGINT，已清理', 143: '收到 SIGTERM，已清理' },
 };
 
 const P05 = path.join(ROOT, 'engine/production/film.js');
@@ -85,13 +85,13 @@ export async function checkCommand(opts, positionals) {
   const fonts = fontsCheck(film);
   if (fonts) add('fonts', fonts.ok ? 'pass' : fonts.exitCode === EXIT.CONTRACT ? 'fail' : 'env', fonts.message, fonts.ok ? {} : { hint: fonts.hint });
   if (film.route === 'b') {
-    const r = raeaInfo();
-    if (!r.ok) add('native', 'env', r.reason === 'unset' ? '没有设 RAEA_BIN：需要先从仓内 packages/raea 构建 B 路线原生运行时' : `RAEA_BIN 不可用（${r.reason}）`, { hint: '先运行 node engine/native/runtime.mjs build（或 beiming b build-runtime），再按输出设置 RAEA_BIN' });
+    const r = r3dInfo();
+    if (!r.ok) add('native', 'env', r.reason === 'unset' ? '没有设 R3D_BIN：需要先从仓内 packages/r3d 构建 B 路线原生运行时' : `R3D_BIN 不可用（${r.reason}）`, { hint: '先运行 node engine/native/runtime.mjs build（或 beiming b build-runtime），再按输出设置 R3D_BIN' });
     else {
       try {
         const res = await exec(process.execPath, [path.join(ROOT, 'engine/render/native.mjs'), film.dir, '--check-only'], { cwd: ROOT, quiet: true, timeoutSec: 120, okCodes: [0, 1, 2, 3], label: 'native.mjs --check-only', sweep: false });
         const line = (res.stdout + res.stderr).trim().split('\n').filter(Boolean).slice(-1)[0] || '';
-        add('native', res.code === 0 ? 'pass' : /media\/ 缺少/.test(res.stderr) ? 'fail' : 'env', res.code === 0 ? `原生预检通过（RAEA ${r.version}）` : `原生预检不通过：${line}`, res.code !== 0 && /media\/ 缺少/.test(res.stderr) ? { hint: `先准备素材：node engine/native/prepare.mjs ${film.relDir}（film build 会自动做）` } : {});
+        add('native', res.code === 0 ? 'pass' : /media\/ 缺少/.test(res.stderr) ? 'fail' : 'env', res.code === 0 ? `原生预检通过（R3D ${r.version}）` : `原生预检不通过：${line}`, res.code !== 0 && /media\/ 缺少/.test(res.stderr) ? { hint: `先准备素材：node engine/native/prepare.mjs ${film.relDir}（film build 会自动做）` } : {});
       } catch (e) { add('native', 'env', e.message); }
     }
   } else if (film.route === 'd') {

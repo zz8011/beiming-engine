@@ -16,7 +16,7 @@
       "category": "surface-minimality",
       "title": "tools/list exposes 0 approval tools, 0 retired routes, and 0 HTTP-only endpoints",
       "kind": "mcp-list-forbid",
-      "forbiddenNames": ["paint-approve", "paint_approve", "film_paint_approve", "film-approval", "approve-spend", "guide", "cards-search", "forma_eval", "workbench-ui", "film-events", "film-artifacts"]
+      "forbiddenNames": ["paint-approve", "paint_approve", "film_paint_approve", "film-approval", "approve-spend", "guide", "cards-search", "for3d_eval", "workbench-ui", "film-events", "film-artifacts"]
     },
     {
       "id": "MCP-03",
@@ -61,11 +61,11 @@
     {
       "id": "MCP-07",
       "category": "retired-migration",
-      "title": "Retired legacy forma_eval returns 1-line migration hint pointing to the forma package entry with isError=true",
+      "title": "Retired legacy for3d_eval returns 1-line migration hint pointing to the for3d package entry with isError=true",
       "kind": "mcp-call-retired",
-      "tool": "forma_eval",
+      "tool": "for3d_eval",
       "arguments": { "filmId": "demo" },
-      "expectedTargetVerb": "packages/forma"
+      "expectedTargetVerb": "packages/for3d"
     },
     {
       "id": "MCP-08",

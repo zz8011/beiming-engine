@@ -1,0 +1,20 @@
+[package]
+name = "beiming-r3d-app-workspace"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "`beiming-r3d workspace` and `beiming-r3d project`: a workspace's folders and projects, each change a commit"
+
+[dependencies]
+dunce = "1"
+beiming-r3d-io-home = { path = "../../io/home" }
+# git, which a workspace is: the PATH's, else on Windows the app's or beiming-r3d's own (beiming-r3d_io_assets::git)
+beiming-r3d-io-assets = { path = "../../io/assets" }
+serde_json = "1"
+# a project's compositions and components read from their source (docs/projects.feature PJ8)
+beiming-r3d-app-registry = { path = "registry" }
+# the project's record of what renders and checks found, which beiming-r3d goal next reads (docs/direction.feature DR3)
+beiming-r3d-core-facts = { path = "../../core/facts" }
+# a command's words (its arguments that aren't flags or their values), read as beiming-r3d check reads them
+beiming-r3d-app-check = { path = "../check" }

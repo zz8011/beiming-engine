@@ -1,0 +1,12 @@
+{
+  "name": "@beiming-r3d/cli",
+  "license": "FSL-1.1-ALv2",
+  "private": true,
+  "description": "beiming-r3d: the agent's one command for editing video as a React + TypeScript project, inside @beiming-r3d/shell",
+  "type": "module",
+  "main": "src/index.ts",
+  "scripts": {
+    "pack": "bun tools/pack.ts",
+    "test": "bun test conformance"
+  }
+}

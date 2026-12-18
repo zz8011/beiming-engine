@@ -206,7 +206,7 @@ export const CONTRACT_VERBS = Object.freeze([
       action: { type: 'string', enum: [...RUN_ACTIONS], description: '作业动作类型（严禁包含任何审批动作）' },
       tier: { type: 'string', enum: ['proxy', 'draft', 'lookdev', 'final'] },
       wait: { type: 'integer', minimum: 0, maximum: 120, description: '长轮询等待秒数' },
-      sub: { type: 'string', description: '细分子动作（如 forma-eval / paint-plan）' },
+      sub: { type: 'string', description: '细分子动作（如 for3d-eval / paint-plan）' },
       params: { type: 'object', description: '动作附加参数对象' },
     }, ['filmId', 'action']),
   }),
@@ -380,7 +380,7 @@ export const RETIRED_ROUTES = Object.freeze(Object.fromEntries([
   retired('film_paint_act', 'legacy-film', 'beiming film paint-act', {}, '已退役工具 "film_paint_act"：请用命令行 beiming film paint-act（只执行人已批准的计划）'),
   retired('film_paint_status', 'legacy-film', 'beiming film paint-status', {}, '已退役工具 "film_paint_status"：请用命令行 beiming film paint-status'),
   // 旧建模工具：留在建模包自己的入口
-  ...['eval', 'inspect', 'tx', 'export'].map((tool) => retired(`forma_${tool}`, 'legacy-forma', 'packages/forma', {}, `已退役工具 "forma_${tool}"：建模工具留在建模包 packages/forma 自己的入口，在那里调 ${tool}（接法见 packages/forma/docs/agent-setup.md）`)),
+  ...['eval', 'inspect', 'tx', 'export'].map((tool) => retired(`for3d_${tool}`, 'legacy-for3d', 'packages/for3d', {}, `已退役工具 "for3d_${tool}"：建模工具留在建模包 packages/for3d 自己的入口，在那里调 ${tool}（接法见 packages/for3d/docs/agent-setup.md）`)),
 ].map((entry) => [entry.legacyName, entry])));
 
 /**

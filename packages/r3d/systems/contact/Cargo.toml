@@ -1,0 +1,22 @@
+[package]
+name = "beiming-r3d-sys-contact"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "Where a 3D scene's parts meet, from their geometry: what each rests on, and the parts that float, sink or clip"
+
+[dependencies]
+beiming-r3d-io-trace = { path = "../../io/trace" }
+beiming-r3d-core-scene = { path = "../../core/scene" }
+beiming-r3d-core-shape = { path = "../../core/shape" }
+# the Blender step a model calls for (an unloadable format, triangles over budget for its distance): docs/blender.feature
+beiming-r3d-core-meshcheck = { path = "../../core/meshcheck" }
+# a glTF model's triangles, box and seat facing (scene.bounds, scene.facing)
+beiming-r3d-core-modelbox = { path = "../../core/modelbox" }
+# faces in one plane over each other (z-fighting), between parts and inside one model (MK8)
+beiming-r3d-core-zfight = { path = "../../core/zfight" }
+# its results as Findings (docs/direction.feature DR3)
+beiming-r3d-core-facts = { path = "../../core/facts" }
+bevy = { version = "=0.20.0", default-features = false, features = ["std"] }
+serde_json = "1"

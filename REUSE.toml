@@ -16,7 +16,7 @@ SPDX-License-Identifier = "MIT"
 # ── 《北冥》与新作品的画面、底板、声音与展示图：保留所有权利 ──
 # 作品工程（films/<名>/）里的代码按 MIT；画面、底板与声音素材保留权利。渲染产物不入库（D10）。
 [[annotations]]
-path = ["assets/**", "media/**", "site/assets/**", "docs/raea/media/**", "audio/score_cache.npz",
+path = ["assets/**", "media/**", "site/assets/**", "docs/r3d/media/**", "audio/score_cache.npz",
         "films/**/*.png", "films/**/*.jpg", "films/**/*.jpeg", "films/**/*.webp", "films/**/*.gif", "films/**/*.avif",
         "films/**/*.exr", "films/**/*.hdr", "films/**/*.mp4", "films/**/*.mov", "films/**/*.webm",
         "films/**/*.wav", "films/**/*.mp3", "films/**/*.flac", "films/**/*.m4a", "films/**/*.ogg",
@@ -67,7 +67,7 @@ SPDX-License-Identifier = "OFL-1.1"
 
 # B 路线例片把片名字体（马善政楷书「北冥」子集）内嵌为 data URL：代码 MIT，内嵌字体数据 OFL
 [[annotations]]
-path = "examples/raea/title-font.ts"
+path = "examples/r3d/title-font.ts"
 precedence = "closest"
 SPDX-FileCopyrightText = ["2026 北冥引擎 Beiming Engine", "2018 The MaShanZheng Project Authors (https://github.com/googlefonts/mashanzheng)"]
 SPDX-License-Identifier = "MIT AND OFL-1.1"
@@ -186,31 +186,43 @@ precedence = "closest"
 SPDX-FileCopyrightText = "2026 北冥引擎 Beiming Engine"
 SPDX-License-Identifier = "MIT"
 
-# ── packages/forma：beiming-forma 子系统（Rust 几何内核 / 管道语言 / CLI / MCP / 打印切片 / WASM）──
-# 该子系统从 beiming-forma 仓库并入，保留它自己的许可标识，不并入本仓库根的 MIT：
-# 原文见 packages/forma/LICENSE（beiming-engine Source Available License）。
+# ── packages/for3d：beiming-for3d 子系统（Rust 几何内核 / 管道语言 / CLI / MCP / 打印切片 / WASM）──
+# 该子系统从 beiming-for3d 仓库并入，保留它自己的许可标识，不并入本仓库根的 MIT：
+# 原文见 packages/for3d/LICENSE（beiming-engine Source Available License）。
 # 权利人与本仓库相同（项目所有者），无第三方权属；许可证标识走 LicenseRef 形式，
 # 不改写原文、不重新许可（REUSE 规范 3.3 的 custom license 写法）。
-# 详见 docs/rights/forma-merge.md。
+# 详见 docs/rights/for3d-merge.md。
 [[annotations]]
-path = "packages/forma/**"
+path = "packages/for3d/**"
 precedence = "closest"
 SPDX-FileCopyrightText = "2024-2026 beiming"
 SPDX-License-Identifier = "LicenseRef-beiming-source-available"
 
 # 许可与声明原文按上游原样保留，署名义务优先
 [[annotations]]
-path = ["packages/forma/LICENSE", "packages/forma/CONTRIBUTING.md", "packages/forma/README.md"]
+path = ["packages/for3d/LICENSE", "packages/for3d/CONTRIBUTING.md", "packages/for3d/README.md"]
 precedence = "closest"
 SPDX-FileCopyrightText = "2024-2026 beiming"
 SPDX-License-Identifier = "LicenseRef-beiming-source-available"
 
-# ── packages/raea：B 路线（北冥原生 · BNE）仓内源码运行时 beiming-raea ──
-# 依据 docs/DECISIONS.md#D21（D21），该子树沿用 packages/forma 先例的自定义标识，
-# 不并入本仓库根的 MIT；使用 override 以避免 packages/raea/vendor/** 中第三方文档/着色器的不完整或带反引号
+# 随 beiming-engine-server 主包内置分发的 beiming-for3D WASM 运行时、JS/CLI/MCP 入口与语法文件（同项目所有者，以 MIT 随主包分发；Rust 源码目录 crates/ 仍保留上面的 Source Available 标识且不进 npm 包；WASM 内静态链接的第三方 Rust 依赖见 THIRD-PARTY.md 第 17 节）
+[[annotations]]
+path = [
+  "packages/for3d/bin/**",
+  "packages/for3d/lib/**",
+  "packages/for3d/grammar/**",
+  "packages/for3d/wasm/**",
+]
+precedence = "closest"
+SPDX-FileCopyrightText = "2024-2026 beiming"
+SPDX-License-Identifier = "MIT"
+
+# ── packages/r3d：B 路线（北冥原生 · BNE）仓内源码运行时 beiming-r3d ──
+# 依据 docs/DECISIONS.md#D21（D21），该子树沿用 packages/for3d 先例的自定义标识，
+# 不并入本仓库根的 MIT；使用 override 以避免 packages/r3d/vendor/** 中第三方文档/着色器的不完整或带反引号
 # SPDX 片段触发误报（各子目录原有 LICENSE* 与 NOTICE 原样保留）。
 [[annotations]]
-path = "packages/raea/**"
+path = "packages/r3d/**"
 precedence = "override"
 SPDX-FileCopyrightText = "2024-2026 beiming"
 SPDX-License-Identifier = "LicenseRef-beiming-source-available"

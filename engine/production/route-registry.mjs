@@ -167,7 +167,7 @@ export function validateRegistry(raw, { root } = {}) {
       else if (!file && !has(`${v}/film.json`)) out.push({ path: `${p}.${k}`, message: `${v}/film.json 不存在` });
     }
     if (!Array.isArray(r.aliases) || !r.aliases.every(a => typeof a === 'string' && SLUG_RE.test(a))) out.push({ path: `${p}.aliases`, message: '要写成小写 slug 的数组（旧路线名、目录名）' });
-    if (!('legacyId' in r)) out.push({ path: `${p}.legacyId`, message: '要写旧路线名（工程计划 v1 与 ProjectSpec 用的 beiming / raea），没有就写 null' });
+    if (!('legacyId' in r)) out.push({ path: `${p}.legacyId`, message: '要写旧路线名（工程计划 v1 与 ProjectSpec 用的 beiming / r3d），没有就写 null' });
     else if (r.legacyId !== null && !(typeof r.legacyId === 'string' && Array.isArray(r.aliases) && r.aliases.includes(r.legacyId))) out.push({ path: `${p}.legacyId`, message: `legacyId ${JSON.stringify(r.legacyId)} 要么是 null，要么同时列在 aliases 里` });
     if (!Array.isArray(r.backends) || !r.backends.length || !r.backends.every(x => typeof x === 'string' && SLUG_RE.test(x))) out.push({ path: `${p}.backends`, message: '要写成非空数组：film.json 的 backend 允许的取值（与 engine/production/film.js 一致）' });
     else if (isStr(r.backend) && !r.backends.includes(r.backend)) out.push({ path: `${p}.backend`, message: `默认 backend ${JSON.stringify(r.backend)} 不在 backends 里` });

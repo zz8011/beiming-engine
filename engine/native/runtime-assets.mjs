@@ -4,7 +4,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync } from '
 import { dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 
-// 随安装目录分发、运行时按 BEIMING_RAEA_HOME 读取的主题样式表（相对 share/beiming_raea/）；
+// 随安装目录分发、运行时按 BEIMING_R3D_HOME 读取的主题样式表（相对 share/beiming_r3d/）；
 // build 把它的 sha256 写进构建清单的 themeSha256，resolveRuntime 按清单核对，缺文件、缺字段或内容不符一律拒收。
 export const THEME_ASSET = 'engine/cli/template/theme.css';
 
@@ -37,7 +37,7 @@ export function hashSdkTree(sdkDir) {
   return h.digest('hex');
 }
 
-// 复制 packages/raea/sdk/ 到暂存目录 share/beiming_raea/sdk/：跳过 node_modules 与 bench/（后者含示例符号链接，运行时不读取），
+// 复制 packages/r3d/sdk/ 到暂存目录 share/beiming_r3d/sdk/：跳过 node_modules 与 bench/（后者含示例符号链接，运行时不读取），
 // 遇到其它符号链接时不跟随解引用，避免失效链接触发 ENOENT，也不在仓库内执行 bun install。
 async function copySdkTree(srcDir, dstDir) {
   await mkdir(dstDir, { recursive: true });

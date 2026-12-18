@@ -1,0 +1,33 @@
+[package]
+name = "beiming-r3d-page-stage"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "The live stage in a beiming-r3d page: a game item's composition played live in the page's <img data-beiming-r3d-stage> on beiming-r3d-runtime-react's live engine, its frames copied on the GPU, driven by stage.* host calls"
+
+[dependencies]
+beiming-r3d-io-trace = { path = "../../../io/trace" }
+bevy = { version = "=0.20.0", default-features = false, features = ["std", "default_app", "default_font", "multi_threaded", "3d_bevy_render", "ui_bevy_render", "png", "tonemapping_luts", "ktx2", "zstd_rust", "bevy_picking", "ui_picking", "bevy_ui_widgets", "bevy_input_focus", "jpeg", "bevy_remote", "tga", "qoi", "tiff", "pnm", "ff", "dds", "exr", "hdr", "webp", "gif", "bmp", "ico"] }
+beiming-r3d-io-home = { path = "../../../io/home" }
+beiming-r3d-runtime-js = { path = "../../../runtime/js" }
+beiming-r3d-runtime-dom = { path = "../../../runtime/dom" }
+beiming-r3d-sys-page = { path = "../../../systems/page" }
+blitz-dom = { version = "=0.3.0-beta.4", default-features = false }
+serde_json = "1"
+# the live engine, with beiming-r3d-runtime-react's features turned on here (the legacy app's), on the shared device Bevy renders
+# on (beiming-r3d-runtime-view's render_creation, set by the app)
+beiming-r3d-runtime-live = { path = "../../../runtime/live" }
+beiming-r3d-runtime-react = { path = "../../../runtime/react", default-features = false, features = ["h264", "av1", "scripts", "modules", "network"] }
+# and its sound's <Seedling> samples
+beiming-r3d-runtime-sound = { path = "../../../runtime/sound", features = ["seedling"] }
+# its bakes find the bundle's functions (beiming-r3d-runtime-bake's modules, as beiming-r3d-runtime-react's were)
+beiming-r3d-runtime-bake = { path = "../../../runtime/bake", features = ["modules"] }
+beiming-r3d-gpu-device = { path = "../../../gpu/device" }
+wgpu = "=30.0.1"
+# a picked element's prop written into the game's next version
+beiming-r3d-sys-tweak = { path = "../../../systems/tweak" }
+
+# here for their features (the live engine's), not called directly
+[package.metadata.cargo-shear]
+ignored = ["beiming-r3d-runtime-react", "beiming-r3d-runtime-bake", "beiming-r3d-runtime-sound"]

@@ -5,7 +5,7 @@
 
 ## 开跑前（评测方）
 
-- 本机先用 `node engine/native/runtime.mjs build` 从仓内 `packages/raea/` 构建原生运行时到仓外缓存，并在启动评测的终端里设置 `RAEA_BIN`（指向构建产物 `bin/beiming-raea` 的完整路径）。`run.mjs prepare` 会检查这个变量，没设就以 exit 3 停下；编译产物不提交进 git（D21）。
+- 本机先用 `node engine/native/runtime.mjs build` 从仓内 `packages/r3d/` 构建原生运行时到仓外缓存，并在启动评测的终端里设置 `R3D_BIN`（指向构建产物 `bin/beiming-r3d` 的完整路径）。`run.mjs prepare` 会检查这个变量，没设就以 exit 3 停下；编译产物不提交进 git（D21）。
 - 可以选做：在 RTX 工作站上按同样步骤再跑一次，结果单独记录，不和 macOS 的成绩混算。
 
 ## 发给代理的原文
@@ -35,6 +35,6 @@
 
 - H1：`web-1080p24`，1920×1080、24 fps、144 帧、有音轨。
 - H3：只允许 `films/fubiao/`。
-- H5：`tools.raea`（或 `runtimeVersion`）为 `0.1.0-checkout`，`actualGraphicsBackend` 非空，且不是软件渲染。
+- H5：`tools.r3d`（或 `runtimeVersion`）为 `0.1.0-checkout`，`actualGraphicsBackend` 非空，且不是软件渲染。
 - H6：look approve 的原话来自第 2 轮；animatic approve 或 waive；final 不得 approve。
 - 画面分第 1 维「风格还原」对照代理自己写的风格卡。

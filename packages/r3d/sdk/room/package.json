@@ -1,0 +1,13 @@
+{
+  "name": "@beiming-r3d/room",
+  "license": "FSL-1.1-ALv2",
+  "private": true,
+  "version": "0.1.0",
+  "description": "beiming-r3d's rooms (walls, openings and the units laid along them, by relation), beiming-r3d's own subject. Authors import it through \"beiming-r3d\" as beiming-r3d/room (docs/sdk.feature S1d).",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./room": "./src/room.tsx"
+  }
+}

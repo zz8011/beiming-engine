@@ -16,7 +16,7 @@ import { runSteps } from '../lib/pipeline.mjs';
 import { frameCacheDir, linkOrCopy } from '../lib/cache.mjs';
 import { writeContactSheet } from '../lib/deliver.mjs';
 import { imageSize } from '../lib/media.mjs';
-import { nativeStills, nativeKey, raeaInfo, prepare as nativePrepare } from '../lib/native-steps.mjs';
+import { nativeStills, nativeKey, r3dInfo, prepare as nativePrepare } from '../lib/native-steps.mjs';
 import { renderPathtraceFrames } from '../lib/pathtrace-steps.mjs';
 import { probe as pageProbe, pageTrees } from '../../../engine/render/build.mjs';
 import { envelope } from '../lib/output.mjs';
@@ -174,8 +174,8 @@ export async function runFrames(kind, opts, positionals) {
     let rendered = 0, cacheKey;
     if (ctx.film.route === 'b') {
       const ext = 'png';
-      const r = raeaInfo();
-      if (r.ok) ctx.raea = r;
+      const r = r3dInfo();
+      if (r.ok) ctx.r3d = r;
       await runSteps(ctx, [nativePrepare]);   // 原生静帧也要求 media/ 齐全；输入没变时直接跳过
       cacheKey = nativeKey(ctx);
       const cdir = frameCacheDir(ctx.outRoot, cacheKey);

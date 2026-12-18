@@ -1,0 +1,18 @@
+[package]
+name = "beiming-r3d-io-gen"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "Generation flows: made.app's models at provider cost, ComfyUI workflows read and written, and the runner that routes each step to made, fal, Replicate, OpenRouter, Modal, a ComfyUI server or a local model"
+
+[dependencies]
+dunce = "1"
+beiming-r3d-io-gen-comfy = { path = "../gen-comfy" }
+beiming-r3d-io-gen-core = { path = "../gen-core" }
+beiming-r3d-io-home = { path = "../home" }
+# a generated model measured and fitted after its step (beiming-r3d gen check)
+beiming-r3d-io-gen-fit = { path = "../gen-fit" }
+serde_json = "1"
+# image.crop, image.scale, image.stitch, run here (native.rs)
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }

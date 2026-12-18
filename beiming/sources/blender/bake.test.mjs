@@ -204,7 +204,7 @@ sys.exit(subprocess.call([${JSON.stringify(pyAbs)}, '-B', driver, *rest]))
 });
 
 const HOST_KEYS_LOWER = new Set([
-  'beiming_raea_bin',
+  'beiming_r3d_bin',
   'beiming_python',
   'beiming_py',
   'python',
@@ -238,7 +238,7 @@ test('P1-1B：宿主机有未登记的 BEIMING_* 变量时，显式 BEIMING_PYTH
   const cases = [['BEIMING_PYTHON', 'python'], ['BLENDER_BIN', 'blender'], ['BEIMING_BLENDER', 'blender'], ['BEIMING_BLENDER', 'auto']];
   assert.ok(cases.length > 0, '样本数为 0 时判失败');
   for (const [key, engine] of cases) {
-    await withHostEnv({ BEIMING_RAEA_BIN: '/nonexistent/raea', [key]: failing }, async () => {
+    await withHostEnv({ BEIMING_R3D_BIN: '/nonexistent/r3d', [key]: failing }, async () => {
       await assert.rejects(
         () => bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine }),
         (error) => {
@@ -256,7 +256,7 @@ test('P1-1B：PATH 上没有 Python 时，共存未登记变量下显式 BEIMING
   const pyAbs = fixturePython();
   const dir = await mkdtemp(join(tmpdir(), 'core-bake-unknown-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const baked = await withHostEnv({ PATH: dir, BEIMING_RAEA_BIN: '/nonexistent/raea', BEIMING_PYTHON: pyAbs }, () =>
+  const baked = await withHostEnv({ PATH: dir, BEIMING_R3D_BIN: '/nonexistent/r3d', BEIMING_PYTHON: pyAbs }, () =>
     bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'python' }));
   assert.deepEqual(baked.parts.pad.matrix4x4.slice(0, 3).map((r) => r[3]), [0, -0.125, 0]);
 });
@@ -282,7 +282,7 @@ test('P1-1B：未设显式路径时，共存未登记变量下仍保留 PATH 发
   const prevPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
   if (process.platform === 'darwin') Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
   try {
-    await withHostEnv({ PATH: dir, BEIMING_RAEA_BIN: '/nonexistent/raea' }, async () => {
+    await withHostEnv({ PATH: dir, BEIMING_R3D_BIN: '/nonexistent/r3d' }, async () => {
       await assert.rejects(
         () => bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'blender' }),
         (error) => {

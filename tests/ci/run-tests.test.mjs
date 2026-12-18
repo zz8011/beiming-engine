@@ -30,10 +30,10 @@ const passRepo = () => makeRepo({
   'cases/old/test.js': BOOM,                                // 历史作品自带的测试：不跑
   'cases/old/x.test.mjs': BOOM,
   'films/demo/z.test.mjs': BOOM,
-  'packages/forma/l.test.mjs': BOOM,                         // 并入的独立包：用包自己的命令跑
-  'packages/forma/tests/test_l.py': FAIL_PY,
-  'packages/raea/r.test.mjs': BOOM,
-  'packages/raea/tests/test_r.py': FAIL_PY,
+  'packages/for3d/l.test.mjs': BOOM,                         // 并入的独立包：用包自己的命令跑
+  'packages/for3d/tests/test_l.py': FAIL_PY,
+  'packages/r3d/r.test.mjs': BOOM,
+  'packages/r3d/tests/test_r.py': FAIL_PY,
   'node_modules/pkg/q.test.mjs': BOOM,
 });
 
@@ -93,7 +93,7 @@ test('--json 且 GITHUB_ACTIONS=true：fail / env / skip 三种状态都触发�
   assert.match(help.stderr, /用法：node tools\/run-tests\.mjs/);
 });
 
-test('发现：跳过 cases/、films/、packages/forma/、fixtures/、node_modules/ 与点开头的目录', async t => {
+test('发现：跳过 cases/、films/、packages/for3d/、fixtures/、node_modules/ 与点开头的目录', async t => {
   const { root, cleanup } = passRepo();
   t.after(cleanup);
   const suites = discover(root);
@@ -193,7 +193,7 @@ test('domainOf / inScope：路径规则', () => {
   assert.equal(domainOf('packages/audio/sample.test.mjs'), 'packages');
   assert.equal(domainOf('x.test.mjs'), 'root');
   for (const yes of ['engine/a.test.cjs', 'audio/test_x.py', 'site/js/a.test.js', 'packages/audio/sample.test.mjs']) assert.ok(inScope(yes), yes);
-  for (const no of ['cases/a/x.test.mjs', 'films/f/x.test.mjs', 'packages/forma/x.test.mjs', 'packages/raea/x.test.mjs', 'tests/a/fixtures/x.test.mjs', 'a/node_modules/b/x.test.mjs', 'a/out/x.test.mjs',
+  for (const no of ['cases/a/x.test.mjs', 'films/f/x.test.mjs', 'packages/for3d/x.test.mjs', 'packages/r3d/x.test.mjs', 'tests/a/fixtures/x.test.mjs', 'a/node_modules/b/x.test.mjs', 'a/out/x.test.mjs',
     '.github/x.test.mjs', 'tests/a/test.js', 'tests/a/x.mjs', 'tests/a/testx.py', 'tests/a/x_test.py']) assert.ok(!inScope(no), no);
 });
 

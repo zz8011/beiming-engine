@@ -1,0 +1,16 @@
+[package]
+name = "beiming-r3d-runtime-review"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "render --review's tiles and sheets: each fixed camera rendered by a child beiming-r3d in colour and in clay, stitched into two sheets, with cameras.json and review.json"
+
+[dependencies]
+# the views, a tile's width and the arguments a tile's render takes
+beiming-r3d-core-review = { path = "../../core/review" }
+beiming-r3d-core-facts = { path = "../../core/facts" }
+# each colour tile's exposure
+beiming-r3d-sys-light-meter = { path = "../../systems/light-meter" }
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde_json = "1"

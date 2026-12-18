@@ -32,7 +32,7 @@
 |---|---|---|
 | `schema` | 是 | 固定 `beiming.style-lock/1` |
 | `styleId`、`version` | 是 | 稳定 ID 与版本号；改 `newVersionWhen` 列出的任何一项就升版本 |
-| `route` | 是 | `beiming` 或 `raea`（与 ProjectSpec 一致）；C 路线方法落回 A 或 B 执行，填执行所在的路线 |
+| `route` | 是 | `beiming` 或 `r3d`（与 ProjectSpec 一致）；C 路线方法落回 A 或 B 执行，填执行所在的路线 |
 | `derivedFrom` | 否 | 派生自哪个 `id@version`；从零建写 null |
 | `sourceCommit` | 是 | 写这份锁定时仓库的提交 |
 | `status.output` | 是 | `none`／`rendered` |

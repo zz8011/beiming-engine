@@ -20,7 +20,7 @@
 | 路线 | 一句话定位 | 手册 |
 |---|---|---|
 | **A · 北冥风格路线 · WebGL 三渲二** | 北冥画风的确定性三渲二：程序化造型、三档卡通着色、屏幕空间墨线、Kuwahara 笔触与底板视差 | [`routes/a-webgl/README.md`](../routes/a-webgl/README.md) |
-| **B · 北冥原生 · BNE** | 通用原生渲染（render anything），可复用北冥资产，但不要求北冥画风；由仓内 `packages/raea/`（`beiming-raea`）源码构建到仓外缓存运行（D21） | [`routes/b-native/README.md`](../routes/b-native/README.md) |
+| **B · 北冥原生 · BNE** | 通用原生渲染（render anything），可复用北冥资产，但不要求北冥画风；由仓内 `packages/r3d/`（`beiming-r3d`）源码构建到仓外缓存运行（D21） | [`routes/b-native/README.md`](../routes/b-native/README.md) |
 | **C · 北冥代码动画风格 · 86 式** | 页面型代码动画的方法库，外加可直接出片的 C 模版；与 A 共用页面渲染器 | [`routes/c-style/README.md`](../routes/c-style/README.md) |
 | **D · 北冥光追 · 物理路径追踪** | 基于硬件光追与 Compute BVH 回退的确定性物理三维渲染：全局光照、面光源软阴影、拉丝金属与体积特效 | [`routes/d-pathtrace/README.md`](../routes/d-pathtrace/README.md) |
 
@@ -75,11 +75,11 @@
 
 ## 8. 权利与许可
 
-- **B 路线运行时边界**（D21）：原生运行时源码位于仓内 `packages/raea/`（`beiming-raea`，上游 RAEA 的 FSL-1.1-ALv2 许可），经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `RAEA_BIN` 指向，编译产物与 `target/` 永不入库；`engine/native/runtime.lock.json` 锁定 `sourceTree` 哈希，预检不匹配时退出码 3 拒绝。保留上游许可文本与署名义务。全文见 [`docs/rights/fsl-boundary.md`](rights/fsl-boundary.md) 与 [D21](DECISIONS.md#D21)。
+- **B 路线运行时边界**（D21）：原生运行时源码位于仓内 `packages/r3d/`（`beiming-r3d`，上游 RAEA 的 FSL-1.1-ALv2 许可），经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `R3D_BIN` 指向，编译产物与 `target/` 永不入库；`engine/native/runtime.lock.json` 锁定 `sourceTree` 哈希，预检不匹配时退出码 3 拒绝。保留上游许可文本与署名义务。全文见 [`docs/rights/fsl-boundary.md`](rights/fsl-boundary.md) 与 [D21](DECISIONS.md#D21)。
 - 第三方与客户素材（客户 IP、客户提供的材料、参考图）只用于登记过的作品，要用到新地方先问用户（[授权登记](rights/register.md)）；授权信息不知道就写「待补」，不编造。
 - 从 `cases/vendor/` 或 `cases/source/` 借代码，文件头写来源头（[`docs/rights/licensing.md`](rights/licensing.md)）；许可证与署名（`LICENSE`、`LICENSES/`、`cases/vendor/` 里的）不删不改。含 AI 生成内容就做标识（[`docs/rights/aigc.md`](rights/aigc.md)）。
 - 提交前跑 `npm run comp:scan -- --staged`；凭据、本机路径、内网地址、个人邮箱不入库，提交用 noreply 邮箱。
 
 ## 9. 命名
 
-对外只用四条路线的品牌名：北冥风格路线 · WebGL 三渲二、北冥原生 · BNE（Beiming Native Edition，不表示自研运行时）、北冥代码动画风格 · 86 式、北冥光追 · 物理路径追踪；产品名不带 RTX。上游项目名（RAEA、ThreeRT、两套风格库名）只在技术说明、署名与许可说明里如实写。内部目录 `examples/raea/`、`docs/raea/` 和环境变量 `RAEA_BIN` 沿用上游项目名，不是对外名称。详见 [`docs/GLOSSARY.md`](GLOSSARY.md)。
+对外只用四条路线的品牌名：北冥风格路线 · WebGL 三渲二、北冥原生 · BNE（Beiming Native Edition，不表示自研运行时）、北冥代码动画风格 · 86 式、北冥光追 · 物理路径追踪；产品名不带 RTX。上游项目名（RAEA、ThreeRT、两套风格库名）只在技术说明、署名与许可说明里如实写。内部目录 `examples/r3d/`、`docs/r3d/` 和环境变量 `R3D_BIN` 沿用上游项目名，不是对外名称。详见 [`docs/GLOSSARY.md`](GLOSSARY.md)。

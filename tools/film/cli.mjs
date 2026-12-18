@@ -16,7 +16,7 @@ import { camel } from './lib/args.mjs';
 import { installSignals, wasSignalled } from './lib/session.mjs';
 
 const EXIT_CODES = {
-  0: '成功', 1: '运行失败', 2: '用法错误', 3: '缺环境（ffmpeg、Python 包、浏览器、RAEA_BIN、BEIMING_PT_BIN、软件渲染）',
+  0: '成功', 1: '运行失败', 2: '用法错误', 3: '缺环境（ffmpeg、Python 包、浏览器、R3D_BIN、BEIMING_PT_BIN、软件渲染）',
   4: '契约 / QA / 闸门不通过', 5: '作品正被另一次运行占用', 124: '超时', 130: '收到 SIGINT，已清理', 143: '收到 SIGTERM，已清理',
 };
 

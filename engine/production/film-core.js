@@ -19,7 +19,7 @@
 //   intentionalRanges(film)                                            qa.intentional 与 qa 段里的同义旧列表（qa.holds / blackouts / flashes）合成的刻意画面表
 //   loadProfiles() / getProfile(id) / matchProfile({ width, height, fps }) / ffprobeExpect(id)
 //   loadRouteRegistry() / resolveRoute(value)                          路线注册表（routes/routes.json 存在时读它，否则用内置三条；实现在 routes.js）
-//   toProjectSpec(film, opts) / fromProjectSpec(spec)                  与 engine/production/project.js 的 ProjectSpec v1 互相映射（路线 a / b / c，旧值 beiming / raea 作别名）
+//   toProjectSpec(film, opts) / fromProjectSpec(spec)                  与 engine/production/project.js 的 ProjectSpec v1 互相映射（路线 a / b / c，旧值 beiming / r3d 作别名）
 //   formatFilmJson / writeFilmJson                                     稳定排版、原子写
 // 路径一律相对"路径基准"：普通作品是作品目录；镜像作品（mirror.paths = "repo"，如 films/beiming-10s）是仓库根。
 import { readFilmDocument } from '../../core/foundation/film-json.mjs';
@@ -1266,11 +1266,11 @@ export function toProjectSpec(film, { runtime = null, execution = null, outputDi
   return { spec, diagnostics };
 }
 
-/** ProjectSpec v1 → film v2 的骨架（单镜头、无事件；credits / aigc 需要补）。路线接受 a / b / c / d 与旧值 beiming / raea。 */
+/** ProjectSpec v1 → film v2 的骨架（单镜头、无事件；credits / aigc 需要补）。路线接受 a / b / c / d 与旧值 beiming / r3d。 */
 export function fromProjectSpec(spec, { profiles = loadProfiles() } = {}) {
   const diagnostics = [];
   const { routeId: route, backend } = canonicalRoute(spec ?? {});
-  if (!route) diagnostics.push({ level: 'error', code: 'projectspec-route-unknown', path: 'route', message: `不认识的 ProjectSpec 路线 ${JSON.stringify(spec?.route)}`, hint: '路线写 a / b / c / d（旧值 beiming、raea）' });
+  if (!route) diagnostics.push({ level: 'error', code: 'projectspec-route-unknown', path: 'route', message: `不认识的 ProjectSpec 路线 ${JSON.stringify(spec?.route)}`, hint: '路线写 a / b / c / d（旧值 beiming、r3d）' });
   if (route === 'a' && backend === 'native') {
     diagnostics.push({ level: 'error', code: 'projectspec-migration', path: 'backend', message: 'A 风格的原生迁移（route a + backend native）在 film.json 里是 B 路线作品：route 改 b，style 写北冥风格并在 notes 里说明迁移状态', hint: '' });
   }

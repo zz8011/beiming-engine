@@ -1,6 +1,6 @@
 // 北冥仓库 · agent.cli-self-name 规则测试（node --test tests/agent-layer/cli-self-name.test.mjs）
 // 测什么：tools/cli.mjs 以外的命令帮助一自称 beiming（用法行 `beiming <…>`、`用法：beiming`、name: 'beiming'）就报错并指出该怎么改；
-//         统一入口本身、指向真实子命令的提示、beiming-raea 这类别的名字、注释和测试不算；经命令行 --only 接线时退出码 4 / 0。
+//         统一入口本身、指向真实子命令的提示、beiming-r3d 这类别的名字、注释和测试不算；经命令行 --only 接线时退出码 4 / 0。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -37,7 +37,7 @@ test('tools/cli.mjs 以外自称 beiming 的帮助报错并说明怎么改；撤
     [OWNER]: "export const c = defineCommand({ name: 'beiming', usage: ['beiming <子命令> [参数]'] });\n",
     'src/guard.mjs': "const alt = ['运行 beiming doctor 检查环境'];\n",
     'tests/ci/smoke.mjs': "const HELP = 'beiming <x>';\n",
-    'src/raea.mjs': "const u = 'usage: beiming-raea render EDIT.tsx'; const o = '--size-beiming <WxH>';\n",
+    'src/r3d.mjs': "const u = 'usage: beiming-r3d render EDIT.tsx'; const o = '--size-beiming <WxH>';\n",
     'src/notes.mjs': '// 以前这里写过 beiming <compile|render>\n',
   });
   assert.deepEqual(check(dir), { status: 0, findings: [] });

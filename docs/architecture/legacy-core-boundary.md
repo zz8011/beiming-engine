@@ -10,7 +10,7 @@
 
 | 发起方 | 目标 | 规则 |
 |---|---|---|
-| `core/`、`packages/`（不含 `forma`、`raea`） | `beiming/` 或旧目录 | 禁止 |
+| `core/`、`packages/`（不含 `for3d`、`r3d`） | `beiming/` 或旧目录 | 禁止 |
 | `beiming/` | `core/`、`packages/` | 允许（兼容与薄包装，组件间不得成环） |
 | `beiming/` | 旧目录 | 禁止 |
 | 旧目录（`engine/`、`tools/`、`routes/`、`films/`、`site/`、`cases/`） | `core/`、`packages/`、`beiming/` | 默认禁止；仅放行下面两类白名单 |

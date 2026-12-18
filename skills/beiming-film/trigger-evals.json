@@ -43,7 +43,7 @@
       "reason": "只改 TSL 离屏着色，归 beiming-tsl"
     },
     {
-      "id": "film-neg-forma-part",
+      "id": "film-neg-for3d-part",
       "shouldTrigger": false,
       "locale": "zh",
       "prompt": "给我建一个带四个安装孔的法兰板，导出 STEP 给工程师",

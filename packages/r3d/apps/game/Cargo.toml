@@ -1,0 +1,37 @@
+[package]
+name = "beiming-r3d-app-game"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "An exported game: `beiming-r3d export-game` packages it, and `beiming-r3d-game` (its player) plays it"
+
+# the exported game's player (sdk/react/docs/game-export.md): built only when asked for, with beiming-r3d-runtime-react's defaults off
+#   cargo build --profile game -p beiming-r3d-app-game --bin beiming-r3d-game --features player
+[[bin]]
+name = "beiming-r3d-game"
+path = "src/bin/beiming-r3d-game.rs"
+required-features = ["player"]
+
+[features]
+player = []
+# app screens (`<Screen app>`) in the player too (export-game checks the player it ships has them)
+surfaces = ["beiming-r3d-runtime-react/surfaces"]
+
+[dependencies]
+dunce = "1"
+beiming-r3d-runtime-react = { path = "../../runtime/react", default-features = false }
+beiming-r3d-runtime-page = { path = "../../runtime/page" }
+beiming-r3d-runtime-export = { path = "../../runtime/export" }
+beiming-r3d-runtime-live = { path = "../../runtime/live" }
+# its switches (env_on)
+beiming-r3d-io-home = { path = "../../io/home" }
+serde_json = "1"
+winit = "=0.30.13"
+beiming-r3d-gpu-device = { path = "../../gpu/device" }
+beiming-r3d-io-media = { path = "../../io/media", default-features = false }
+beiming-r3d-io-net = { path = "../../io/net" }
+regex = "1"
+base64 = "0.22"
+# a packaged file's name from its source path (xxHash3)
+twox-hash = { version = "2", default-features = false, features = ["xxhash3_64"] }

@@ -68,8 +68,8 @@ test('一次解析出全部键：类型正确、未设置的取默认值、结�
   assert.equal(config.get('FFMPEG'), '/usr/bin/ffmpeg');
   assert.equal(config.get('BEIMING_FRAME_TIMEOUT'), 1500);
   assert.equal(config.get('BEIMING_DEBUG'), true);
-  assert.equal(config.get('BEIMING_RAEA_AUDIO_MUTE'), true);
-  assert.equal(loadConfig({ BEIMING_RAEA_AUDIO_MUTE: '0' }).get('BEIMING_RAEA_AUDIO_MUTE'), false);
+  assert.equal(config.get('BEIMING_R3D_AUDIO_MUTE'), true);
+  assert.equal(loadConfig({ BEIMING_R3D_AUDIO_MUTE: '0' }).get('BEIMING_R3D_AUDIO_MUTE'), false);
   assert.equal(config.get('BEIMING_GPU'), 'software-ok');
   assert.equal(config.get('RENDER_SLOTS'), 4);
   assert.deepEqual(config.get('BEIMING_DENY_READ_DIRS'), [' a ', 'b']);
@@ -156,7 +156,7 @@ test('公开的环境键与 spec.json 双向一致，内部运行时与测试夹
     BEIMING_C13_SOURCE BEIMING_CORE_PACK_ONLY_BIN BEIMING_L15_TRUTH_DIR BEIMING_L16_TRUTH_DIR BEIMING_L17_TRUTH_DIR
     BEIMING_03B_EVENTS BEIMING_03B_SOUND_SCRIPT`.trim().split(/\s+/));
   const ours = /^(BEIMING_|BM_)/;
-  assert.ok(!ENV_KEYS.includes(['RAEA', 'BIN'].join('_')));
+  assert.ok(!ENV_KEYS.includes(['R3D', 'BIN'].join('_')));
   assert.deepEqual(ENV_KEYS.filter((key) => ours.test(key) && !internal.has(key)).sort(),
     spec.envVars.map(({ name }) => name).filter((key) => ours.test(key)).sort());
   for (const angle of ['default', 'gl', 'gles', 'd3d9', ' METAL ']) {
@@ -256,13 +256,13 @@ test('readSystemPathEnv 仅提取大小写无关的 PATH/Path 键，不泄漏其
 
 test('readRegisteredEnv 只写入表内有值的键且不抛错：未登记键与坏值都不连带清空其它键，也不覆写 PATH / Path', () => {
   const env = {
-    BEIMING_PYTHON: '/opt/venv/bin/python3', BLENDER_BIN: '', BEIMING_RAEA_BIN: '/nonexistent/raea', BEIMING_FRAME_TIMEOUT: 'soon',
+    BEIMING_PYTHON: '/opt/venv/bin/python3', BLENDER_BIN: '', BEIMING_R3D_BIN: '/nonexistent/r3d', BEIMING_FRAME_TIMEOUT: 'soon',
     PATH: '/usr/bin', Path: 'win-bin', path: 'extra-bin', HOME: '/home/someone',
   };
   const raw = readRegisteredEnv(env);
   assert.deepEqual(raw, { BEIMING_PYTHON: '/opt/venv/bin/python3', BEIMING_FRAME_TIMEOUT: 'soon' }, '只出现已设置且非空的表内键，坏值原样给、不校验');
   assert.equal(raw.BEIMING_PYTHON, '/opt/venv/bin/python3', '未登记键与坏值共存时，显式配置的键原样保留');
-  for (const key of ['BLENDER_BIN', 'BEIMING_RAEA_BIN', 'PATH', 'Path', 'path', 'HOME']) {
+  for (const key of ['BLENDER_BIN', 'BEIMING_R3D_BIN', 'PATH', 'Path', 'path', 'HOME']) {
     assert.equal(Object.hasOwn(raw, key), false, `${key} 不得作为键出现`);
   }
   assert.ok(Object.isFrozen(raw));
@@ -270,7 +270,7 @@ test('readRegisteredEnv 只写入表内有值的键且不抛错：未登记键�
   assert.deepEqual(readRegisteredEnv({ BEIMING_BLENDER: '/opt/blender', BLENDER_BIN: '/opt/blender-legacy' }),
     { BEIMING_BLENDER: '/opt/blender', BLENDER_BIN: '/opt/blender-legacy' });
   assert.throws(() => loadConfig(env), (err) => err.errors.map((e) => `${e.code} ${e.key}`).join() ===
-    'ENV_BAD_VALUE BEIMING_FRAME_TIMEOUT,ENV_UNKNOWN_KEY BEIMING_RAEA_BIN', '整表校验仍由 loadConfig 报全');
+    'ENV_BAD_VALUE BEIMING_FRAME_TIMEOUT,ENV_UNKNOWN_KEY BEIMING_R3D_BIN', '整表校验仍由 loadConfig 报全');
   const valid = { BEIMING_PYTHON: '/opt/venv/bin/python3', BEIMING_DEBUG: '1', RENDER_SLOTS: '4', BM_TEST_NODE_EXTRA: 'Bearer sample' };
   const { raw: strict } = loadConfig(valid);
   assert.deepEqual(readRegisteredEnv(valid), Object.fromEntries(Object.entries(strict).filter(([, value]) => value !== null)), '有值键与 loadConfig().raw 逐键相等');

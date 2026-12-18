@@ -1,0 +1,12 @@
+[package]
+name = "beiming-r3d-sys-fixes"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "`beiming-r3d fix`: a problem looked up in beiming-r3d's own fixes (sdk/guides/fixes/r3d.tsv) and a library of problem -> fix entries from permissively licensed skills and docs (a SQLite FTS5 file the release ships)"
+
+[dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }
+# where an install keeps its files (share/beiming-r3d) and its models
+beiming-r3d-io-home = { path = "../../io/home" }

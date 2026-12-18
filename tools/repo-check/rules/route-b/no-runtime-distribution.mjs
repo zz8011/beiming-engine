@@ -1,9 +1,9 @@
 // route-b.no-runtime-distribution：仓库不提交编译出的原生运行时二进制，也不在 B 路线编排/工具目录里夹带 Rust / WESL / WGSL 源文件（决定 D21）：
-//   · git 不跟踪编译产物（raea、beiming-raea、raea-perceive、libraea*、libbeiming_raea* 以及 .dylib/.so/.dll 动态库）；
-//   · B 路线业务目录（engine/native、routes/b-native、examples/raea）里没有 .rs / .wesl / .wgsl 文件——运行时源码统一放在 packages/raea/，
+//   · git 不跟踪编译产物（r3d、beiming-r3d、r3d-perceive、libraea*、libbeiming_r3d* 以及 .dylib/.so/.dll 动态库）；
+//   · B 路线业务目录（engine/native、routes/b-native、examples/r3d）里没有 .rs / .wesl / .wgsl 文件——运行时源码统一放在 packages/r3d/，
 //     作品侧着色器以字符串写在我方的 .ts 里（见 engine/native/surface.ts）。
-const BINARY = /(^|\/)(raea|beiming-raea|raea-perceive)(\.exe)?$|(^|\/)lib(raea|beiming_raea)[^/]*$|\.(dylib|so|dll)$/i;
-const SOURCE_DIRS = ['engine/native', 'routes/b-native', 'examples/raea'];
+const BINARY = /(^|\/)(r3d|beiming-r3d|r3d-perceive)(\.exe)?$|(^|\/)lib(r3d|beiming_r3d)[^/]*$|\.(dylib|so|dll)$/i;
+const SOURCE_DIRS = ['engine/native', 'routes/b-native', 'examples/r3d'];
 
 export default {
   id: 'route-b.no-runtime-distribution',
@@ -16,7 +16,7 @@ export default {
     for (const d of SOURCE_DIRS) {
       for (const f of ctx.walk(d)) {
         if (/\/(media|delivery)\//.test(`/${f}`)) continue;
-        if (/\.(rs|wesl|wgsl)$/i.test(f)) out.push({ level: 'error', file: f, message: 'B 路线业务目录里出现 Rust / WESL / WGSL 源文件（运行时源码应统一位于 packages/raea/）', hint: '运行时 Rust / WESL 源码请放在 packages/raea/；作品侧着色器写成 .ts 里的字符串（见 engine/native/surface.ts），改完后用 node engine/native/runtime.mjs build 重建' });
+        if (/\.(rs|wesl|wgsl)$/i.test(f)) out.push({ level: 'error', file: f, message: 'B 路线业务目录里出现 Rust / WESL / WGSL 源文件（运行时源码应统一位于 packages/r3d/）', hint: '运行时 Rust / WESL 源码请放在 packages/r3d/；作品侧着色器写成 .ts 里的字符串（见 engine/native/surface.ts），改完后用 node engine/native/runtime.mjs build 重建' });
       }
     }
     if (!out.length) out.push({ level: 'info', message: `${g.ok ? 'git 跟踪的' : '目录里的'}文件里没有运行时编译二进制，B 路线业务目录里没有散落的 Rust / WESL / WGSL 文件` });

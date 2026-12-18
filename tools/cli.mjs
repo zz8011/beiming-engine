@@ -76,6 +76,10 @@ export const COMMANDS = {
   smoke:         { where: 'checkout', file: 'tools/smoke-packed-packages.mjs',  doc: '发行包干跑 + 空白目录冒烟门禁' },
   content:       { where: 'anywhere', file: 'tools/content-index.mjs',          doc: '到主仓的 npm 内容包 beiming-engine 里找和取风格、卡、手册、路线模版（find <关键词…> / get <编号> --to <空目录>）',
     help: '用法：beiming content find <关键词…> [--kind style|card|manual|template|case|film] [--top 8]\n      beiming content get <编号> --to <空目录>\n\n到主仓的 npm 内容包 beiming-engine 里找和取风格、卡、手册、路线模版；参数原样转给内容包。\n内容包随引擎包一起装上。案例与影片只在主仓里，搜得到、取不到。\n' },
+  for3d:         { where: 'anywhere', cwd: 'caller', file: 'packages/for3d/bin/beiming-for3d.mjs', doc: '内置 beiming-for3D WASM 三维建模（eval / render / draw / spec / mcp）' },
+  install: { doc: '拉取并校验预编译运行时（不依赖仓库检出）', group: {
+    r3d: { where: 'anywhere', cwd: 'caller', file: 'engine/native/install.mjs', doc: '下载并按 SHA-256 核验 B 路线预编译原生运行时（beiming-r3d）' },
+  } },
 };
 
 /** 每条能执行的命令：[写法, 表项]；组展开成「组 动作」。 */
@@ -160,10 +164,11 @@ export function spawnTarget(entry, rest, io) {
   const argv = [...(entry.args ?? []), ...rest];
   const child = spawn(process.execPath, [target, ...argv], {
     stdio: 'inherit',
-    cwd: ROOT,
-    // 子进程在仓库根跑；BEIMING_CWD 留下使用者敲命令时所在的目录（beiming mcp setup cursor 写那里的 .cursor/mcp.json）。
+    cwd: entry.cwd === 'caller' ? (io?.cwd ?? process.cwd()) : ROOT,
+    // 默认子进程在仓库根跑；标了 cwd: 'caller' 的命令（如 for3d、install r3d）直接在使用者当前目录跑；
+    // BEIMING_CWD 始终留下使用者敲命令时所在的目录（beiming mcp setup cursor 写那里的 .cursor/mcp.json）。
     // 放在后面：环境里带着的旧值不算数，否则会写到别的项目里去
-    env: { ...(io?.env ?? process.env), BEIMING_CWD: process.cwd() },
+    env: { ...(io?.env ?? process.env), BEIMING_CWD: io?.cwd ?? process.cwd() },
   });
   const forward = (signal) => { try { child.kill(signal); } catch { /* 已退出 */ } };
   process.on('SIGINT', forward);

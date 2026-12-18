@@ -67,7 +67,7 @@ three 只在 `requestAnimationFrame` 回调里推进节点帧号，场景 pass �
 
 页面与离屏共用根目录 `dependencies` 中的 `three@0.187.0`。离屏宿主从同一个包的 `three/webgpu` 和 `three/tsl` 入口加载 `THREE` 和 `TSL`。上表中只有 `webgpu` 属于 `optionalDependencies`，缺少它时 Node 离屏出片会提示安装方法并以退出码 3 退出。在仓库根目录运行 `npm ci --include=optional --ignore-scripts` 可按锁文件装齐依赖。
 
-`webgpu` 包解压后约 131 MiB（五个平台的 `dawn.node` 都在包里）。链路上没有 RAEA 与 vork，也不 import `engine/native/`：以后若做「客户提交作品描述与参数、系统自动出片」的线上服务，这条链路不受它们的许可限制。
+`webgpu` 包解压后约 131 MiB（五个平台的 `dawn.node` 都在包里）。链路上没有 R3D 与 vork，也不 import `engine/native/`：以后若做「客户提交作品描述与参数、系统自动出片」的线上服务，这条链路不受它们的许可限制。
 
 ## 3. 单卡并发与读回
 
@@ -87,7 +87,7 @@ three 只在 `requestAnimationFrame` 回调里推进节点帧号，场景 pass �
 ## 5. 与现有链路的关系
 
 - 路线仍是 A、B、C 三条（D12）。`routes/routes.json` 的 `renderers` 已登记第三项 `offscreen`，A、C 的 `backends` 已加入 `webgpu`、`renderer` 已加入 `offscreen`；作品 `film.json` 写 `"backend": "webgpu"` 时，`beiming film build|animatic` 默认走 `offscreen`（仍可用 `--renderer page` 切回页面渲染器）。
-- 「原生」在仓库里专指 B 路线与 RAEA（`backend: native`、`engine/native/`）；离屏出片不叫原生。
+- 「原生」在仓库里专指 B 路线与 R3D（`backend: native`、`engine/native/`）；离屏出片不叫原生。
 - 机器 QA 的文字检查靠探 Canvas 2D 的 `fillText`，WebGPU 画的字查不到；接进出片链时，作品要照页面约定给出 `TEXTS`。
 
 ## 6. 第一个里程碑

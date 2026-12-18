@@ -35,8 +35,8 @@ Beiming writes a film as code: geometry, lighting, cameras, typography and the m
 
 | Works today | Not yet |
 |---|---|
-| `npm install -g beiming-engine-server` is enough to check your machine and connect Beiming to an agent | The installed package cannot create or render film projects; that needs a checkout |
-| From a repo checkout, one `beiming` command makes films: four render routes, audio, automated QA | Route B needs its runtime compiled locally first; route D needs a separate path-tracing runtime |
+| `npm install -g beiming-engine-server` is enough to check your machine, run the built-in headless 3D modeler (`beiming for3d`), fetch the precompiled route B native runtime and connect Beiming to an agent | The installed package cannot scaffold repo film folders; that needs a checkout |
+| From a repo checkout, one `beiming` command makes films: four render routes, audio, automated QA | Route B needs `beiming install r3d` for its precompiled package (or a local build); route D needs a separate path-tracing runtime |
 | Agents use the eight tools behind `beiming mcp connect` to open a workspace, probe a frame and render a full film | Only rendering is wired through this entry; verify, deliver, review and the other actions are not ([itemized list](https://github.com/zz8011/beiming-engine/blob/main/beiming/api/RENDER.md)) |
 | A 3D modeling kernel that runs without a GPU, and local multi-view texture painting; everything runs offline on your workstation or self-hosted CI | No cloud hosting, and not a drag-and-drop editor or modeling app |
 
@@ -55,7 +55,7 @@ npm install -g beiming-engine-server
 beiming doctor    # read-only check: lists what is missing with the exact fix command
 ```
 
-The installed package provides `beiming doctor`, `beiming capabilities`, `beiming mcp connect`, `beiming mcp setup` and `beiming plugin`; every other command tells you to run it from a checkout.
+The installed package provides `beiming doctor`, `beiming capabilities`, `beiming for3d`, `beiming install r3d`, `beiming content`, `beiming mcp connect`, `beiming mcp setup` and `beiming plugin`; `postinstall` automatically fetches the precompiled route B native runtime for your platform (offline or mirror errors never block installation and can be retried with `beiming install r3d`); every other command tells you to run it from a checkout.
 
 Making films, modeling and rebuilding the samples (ways 2, 3 and 4) need a checkout, plus Python 3.12:
 
@@ -80,7 +80,7 @@ Installing the plugin brings three skills ([make a film](skills/beiming-film/SKI
 
 Without `--yes`, `beiming mcp setup <tool>` only prints what it would do and changes nothing. Installing the plugin currently copies the whole repository (about 440 MB).
 
-Once connected the agent has eight tools: `capabilities`, `index`, `compile`, `probe`, `run`, `inspect`, `diff`, `job`. A film goes `compile` (submit the film document), `probe` (render one frame), `run` (render the film), `job` (check progress); the exact calls and what is not wired yet are in [beiming/api/RENDER.md](https://github.com/zz8011/beiming-engine/blob/main/beiming/api/RENDER.md). The 4 modeling tools live at the modeling package's own entry: `node packages/forma/bin/beiming-forma-mcp.mjs`.
+Once connected the agent has eight engine tools (`capabilities`, `index`, `compile`, `probe`, `run`, `inspect`, `diff`, `job`), and `beiming mcp setup <tool>` also registers the built-in 3D modeling MCP (`beiming for3d mcp`, 4 tools). A film goes `compile` (submit the film document), `probe` (render one frame), `run` (render the film), `job` (check progress); the exact calls and what is not wired yet are in [beiming/api/RENDER.md](https://github.com/zz8011/beiming-engine/blob/main/beiming/api/RENDER.md).
 
 Render backends written by others install as plugins with no change to Beiming's code: `beiming plugin add <dir>`; once installed they show up in the capability list and can render. The format and a minimal example are in [docs/PLUGINS.md](https://github.com/zz8011/beiming-engine/blob/main/docs/PLUGINS.md); this version loads render backends only.
 
@@ -99,8 +99,8 @@ Film folders are created under the repository's `films/`, so this path runs insi
 ### 3. 3D modeling and textures
 
 ```sh
-npm run forma:smoke                              # verify the in-repo 3D modeling kernel (Rust/WASM, no GPU)
-node packages/forma/bin/beiming-forma.mjs spec   # print the modeling pipeline syntax
+npm run for3d:smoke                              # verify the in-repo 3D modeling kernel (Rust/WASM, no GPU)
+beiming for3d spec                               # print the built-in 3D modeling pipeline syntax (works from npm install)
 beiming paint --help                             # local multi-view texture painting
 beiming film paint-plan --help                   # in-film paint plans, approval and background runs
 beiming dcc sync --help                          # export sync bundles for Blender / Unreal (experimental)
@@ -129,7 +129,7 @@ npm run cases:restore -- style-02-watercolor --source-only # restore one record'
 | Route | Role | Manual |
 |---|---|---|
 | **A · Beiming Style · WebGL Cel-Shading** | Deterministic Beiming cel-shading: procedural geometry, three-band toon lighting, screen-space ink outlines, Kuwahara brushwork and plate parallax (optional `--renderer offscreen` WebGPU) | [routes/a-webgl](https://github.com/zz8011/beiming-engine/blob/main/routes/a-webgl/README.md) |
-| **B · Beiming Native Edition (BNE)** | General native rendering ("render anything") that can reuse Beiming assets without requiring the Beiming look; written as a TSX composition and rendered frame by frame by the native GPU runtime built out-of-repo from `packages/raea/` | [routes/b-native](https://github.com/zz8011/beiming-engine/blob/main/routes/b-native/README.md) |
+| **B · Beiming Native Edition (BNE)** | General native rendering ("render anything") that can reuse Beiming assets without requiring the Beiming look; written as a TSX composition and rendered frame by frame by the native GPU runtime built out-of-repo from `packages/r3d/` | [routes/b-native](https://github.com/zz8011/beiming-engine/blob/main/routes/b-native/README.md) |
 | **C · Beiming Code-Animation Styles · 86 Styles** | Method library for page-based code animation plus the C template (including 33 executable craft-style cards); shares the page or offscreen renderer with A rather than adding another GPU backend | [routes/c-style](https://github.com/zz8011/beiming-engine/blob/main/routes/c-style/README.md) |
 | **D · Beiming Ray Tracing · Physical Path Tracing** | Deterministic physically based 3D rendering: global illumination, area-light soft shadows, brushed metal and volumetric effects via an external MIT path-tracing runtime (`BEIMING_PT_BIN`) | [routes/d-pathtrace](https://github.com/zz8011/beiming-engine/blob/main/routes/d-pathtrace/README.md) |
 
@@ -166,7 +166,7 @@ core/       the new core: foundation, film-document compiler, render backends, c
 routes/     the four render routes: guide, four manuals and templates, directing method
 films/      film folders (created by beiming new; films/<name>/out/ is not committed)
 engine/     the nine picture-engine layers, plus film description, offscreen host and the route B / D render entries
-packages/   in-repo packages: audio mastering audio/, 3D modeling kernel forma/, route B runtime source raea/
+packages/   in-repo packages: audio mastering audio/, 3D modeling kernel for3d/, route B runtime source r3d/
 beiming/    the parts of the older middle layer still in use: cards, frame sources, contracts and guards, plus the render wiring and plugin registry behind the eight tools
 tools/      the beiming subcommands, plus QA, repo checks, compliance, evals and other maintenance tools
 skills/     the three public skills shipped with the plugin
@@ -195,8 +195,8 @@ Every PR runs `.github/workflows/ci.yml` (unit tests, repo conventions, GPU-free
 ## Rights & Licences
 
 - The repository's own code is released under [MIT](LICENSE). Third-party code, fonts and audio sample licences are listed item by item in [THIRD-PARTY.md](THIRD-PARTY.md).
-- Beiming Native Edition (BNE) builds its native runtime from in-repo `packages/raea/` (`beiming-raea`) into an out-of-repo cache directory via `beiming b build-runtime`, pointed to by `RAEA_BIN`; compiled artifacts are never committed to git (see [REUSE.toml](https://github.com/zz8011/beiming-engine/blob/main/REUSE.toml), [D21](https://github.com/zz8011/beiming-engine/blob/main/docs/DECISIONS.md#D21) and [docs/rights/fsl-boundary.md](https://github.com/zz8011/beiming-engine/blob/main/docs/rights/fsl-boundary.md)).
-- Licence boundaries and build notes for the in-repo 3D modeling package `packages/forma/` are documented in [packages/forma/README.md](https://github.com/zz8011/beiming-engine/blob/main/packages/forma/README.md) and [REUSE.toml](https://github.com/zz8011/beiming-engine/blob/main/REUSE.toml).
+- Beiming Native Edition (BNE) builds its native runtime from in-repo `packages/r3d/` (`beiming-r3d`) into an out-of-repo cache directory via `beiming b build-runtime`, pointed to by `R3D_BIN`; compiled artifacts are never committed to git (see [REUSE.toml](https://github.com/zz8011/beiming-engine/blob/main/REUSE.toml), [D21](https://github.com/zz8011/beiming-engine/blob/main/docs/DECISIONS.md#D21) and [docs/rights/fsl-boundary.md](https://github.com/zz8011/beiming-engine/blob/main/docs/rights/fsl-boundary.md)).
+- Licence boundaries and build notes for the in-repo 3D modeling package `packages/for3d/` are documented in [packages/for3d/README.md](https://github.com/zz8011/beiming-engine/blob/main/packages/for3d/README.md) and [REUSE.toml](https://github.com/zz8011/beiming-engine/blob/main/REUSE.toml).
 - Beiming Ray Tracing · Physical Path Tracing calls the third-party open-source path-tracing runtime ThreeRT (meshy-dev/ThreeRT, MIT), whose runtime package is not distributed with this repository. The path-tracing kernel of the new system's core frame source derives from ThreeRT (MIT, copyright Meshy LLC) and Blender Cycles (BSD-3-Clause and Apache-2.0, copyright the authors named in each file header).
 - The *Beiming* sample registers only 13 image plates (AI-generated then cleaned by hand; provenance in [assets/plates/plates.json](https://github.com/zz8011/beiming-engine/blob/main/assets/plates/plates.json)) and a code-arranged CC0 sample score ([audio/CREDITS](https://github.com/zz8011/beiming-engine/blob/main/audio/CREDITS)); works containing AI-generated content are labelled per [docs/rights/aigc.md](https://github.com/zz8011/beiming-engine/blob/main/docs/rights/aigc.md).
 - Each archived case tracks technical status, user acceptance and rights independently. Internal client and IP assets are not restored by default and must not be reused in new works or external materials ([rights register](https://github.com/zz8011/beiming-engine/blob/main/docs/rights/register.md)).

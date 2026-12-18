@@ -1,0 +1,22 @@
+[package]
+name = "beiming-r3d-runtime-wear"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "beiming-r3d/wear's bake as a native call (wear.bake) and a verb (beiming-r3d make wear bake): a .glb's cause maps made once in the composition's asset store"
+
+[dependencies]
+# the native-call registry
+beiming-r3d-native = { path = "../../engine/native", default-features = false }
+# the composition's asset store, where a bake is kept
+beiming-r3d-io-assets = { path = "../../io/assets" }
+# a bake's time counted as made on first use, not as settling
+beiming-r3d-sys-bake = { path = "../../systems/bake" }
+# the bake itself (docs/wear.feature WR1-WR3, WR9)
+beiming-r3d-sys-weathering = { path = "../../systems/weathering" }
+serde_json = "1"
+
+[dev-dependencies]
+# a small wall and floor written as a .glb for the tests
+beiming-r3d-sys-glb = { path = "../../systems/glb" }

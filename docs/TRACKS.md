@@ -20,14 +20,14 @@
 
 | 项 | 内容 |
 |---|---|
-| 执行面 | 仓内 `packages/raea/`（`beiming-raea`，Rust + Bevy，原生 GPU）源码构建的运行时（`0.1.0-checkout`）；经 `node engine/native/runtime.mjs build` 输出到仓外缓存并由 `RAEA_BIN` 指向；编码器按实际记录 |
-| 代码入口 | `packages/raea/`（仓内原生运行时与 SDK 源码）、`engine/native/`（TSX 组件库、准备阶段、资产桥、交付、构建锁脚本）、`engine/render/native.mjs`（唯一出片入口）、`routes/b-native/template/`；`examples/raea/` 是《北冥》10 秒例片 |
-| 命令 | `beiming b build-runtime`（`node engine/native/runtime.mjs build`）构建运行时；`beiming film build films/<名字>` 出片；底层 `beiming b prepare`、`beiming b preflight`、`beiming b render`；`engine/native/runtime.lock.json` 锁定 `packages/raea` 的 `sourceTree` git 树哈希，`beiming b runtime status` / `hash` 核对 |
+| 执行面 | 仓内 `packages/r3d/`（`beiming-r3d`，Rust + Bevy，原生 GPU）源码构建的运行时（`0.1.0-checkout`）；经 `node engine/native/runtime.mjs build` 输出到仓外缓存并由 `R3D_BIN` 指向；编码器按实际记录 |
+| 代码入口 | `packages/r3d/`（仓内原生运行时与 SDK 源码）、`engine/native/`（TSX 组件库、准备阶段、资产桥、交付、构建锁脚本）、`engine/render/native.mjs`（唯一出片入口）、`routes/b-native/template/`；`examples/r3d/` 是《北冥》10 秒例片 |
+| 命令 | `beiming b build-runtime`（`node engine/native/runtime.mjs build`）构建运行时；`beiming film build films/<名字>` 出片；底层 `beiming b prepare`、`beiming b preflight`、`beiming b render`；`engine/native/runtime.lock.json` 锁定 `packages/r3d` 的 `sourceTree` git 树哈希，`beiming b runtime status` / `hash` 核对 |
 | 资产桥 | 程序化造型 → GLB（几何、顶点色、骨骼或 morph 动画）→ 原生场景；外部 GLB、图片、视频、A / C 的页面作品也能进同一个场景 |
 | 已实现 | 仓内源码构建与源码树哈希锁；模版与例片出片；资产转换与回读验证 |
 | 验收 | 实际设备、图形后端、编码路径分别记录；不能用 WebGL 的 Vulkan 记录代替原生 GPU 证据 |
 | 未完成 | A 路线墨线、Kuwahara、卡通材质的原生等价；人物表演；Windows / 5090 上用新入口重跑（工程待办 T08、T10–T12） |
-| 归属与边界 | 依据 [D21](DECISIONS.md#D21) 与 [D22](DECISIONS.md#D22)（取代 D18 迁出条款与 D03 对应限制），B 路线保留在主仓内并随产品发布，原生运行时源码置于 `packages/raea/`，编译产物落仓外缓存永不入库，逐路径许可标识见 [REUSE.toml](../REUSE.toml)，目录与构建边界见 [fsl-boundary.md](rights/fsl-boundary.md) 与 [THIRD-PARTY](../THIRD-PARTY.md)。目录 `packages/raea/`、`examples/raea/`、`docs/raea/` 与环境变量 `RAEA_BIN` 为兼容保留名，不是对外名称；TSX 作品统一 `import … from 'beiming-raea'` |
+| 归属与边界 | 依据 [D21](DECISIONS.md#D21) 与 [D22](DECISIONS.md#D22)（取代 D18 迁出条款与 D03 对应限制），B 路线保留在主仓内并随产品发布，原生运行时源码置于 `packages/r3d/`，编译产物落仓外缓存永不入库，逐路径许可标识见 [REUSE.toml](../REUSE.toml)，目录与构建边界见 [fsl-boundary.md](rights/fsl-boundary.md) 与 [THIRD-PARTY](../THIRD-PARTY.md)。目录 `packages/r3d/`、`examples/r3d/`、`docs/r3d/` 与环境变量 `R3D_BIN` 为兼容保留名，不是对外名称；TSX 作品统一 `import … from 'beiming-r3d'` |
 
 ## C · 北冥代码动画风格 · 86 式
 

@@ -1,0 +1,19 @@
+[package]
+name = "beiming-r3d-app-media"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "`beiming-r3d media|ffmpeg|ffprobe`: the agent's media work on beiming-r3d-media (probe, stills, sheets, audio, loudness, motion, cuts, freezes, proxies, trims, concats), ffmpeg's command lines read as those verbs, and an HTML page's render and shots"
+
+[dependencies]
+beiming-r3d-sys-frame = { path = "../../systems/frame" }
+beiming-r3d-io-home = { path = "../../io/home" }
+beiming-r3d-render = { path = "../../engine/render", default-features = false, features = ["native"] }
+# renders to files: RenderOpts, render, render_fed, render_file
+beiming-r3d-runtime-encode = { path = "../../runtime/encode" }
+beiming-r3d-io-media = { path = "../../io/media", default-features = false }
+beiming-r3d-page = { path = "../../engine/page" }
+serde_json = "1"
+# a model's lower levels of detail (lod.rs): the simplifier Bevy's meshlets use
+meshopt = "0.6.2"

@@ -1,0 +1,33 @@
+{
+  "name": "@beiming-r3d/r3f",
+  "license": "FSL-1.1-ALv2",
+  "private": true,
+  "version": "0.1.0",
+  "description": "React Three Fiber both ways (docs/r3f.feature): <R3F> draws an R3F scene with beiming-r3d, <BeimingR3d> and the three.js host (src/three) draw beiming-r3d's 3D in R3F or any three.js app, loadShapes meshes beiming-r3d's solids for them (tools/shape-wasm.sh).",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./three": "./src/three/index.ts",
+    "./export": "./src/export/index.ts"
+  },
+  "//": "In a project, three and @react-three/fiber are its own (beiming-r3d add three@0.185.0 @react-three/fiber@9.8.2): the bundler resolves them from the project, so a scene and beiming-r3d share one copy. Here, for the package's tests and tsc, React is the SDK's own (sdk/r3d), linked; sdk/playable's bundler resolves three to its own copy, so a playable carries one.",
+  "peerDependencies": {
+    "@react-three/fiber": ">=9.0.0",
+    "three": ">=0.180.0"
+  },
+  "devDependencies": {
+    "@react-three/drei": "10.7.9",
+    "@react-three/fiber": "9.8.2",
+    "@react-three/postprocessing": "3.2.2",
+    "@types/bun": "1.4.3",
+    "@types/react-dom": "19.2.0",
+    "@types/three": "0.185.0",
+    "lettra": "0.3.0",
+    "postprocessing": "6.39.5",
+    "react": "file:../r3d/node_modules/react",
+    "react-dom": "file:../r3d/node_modules/react-dom",
+    "scheduler": "file:../r3d/node_modules/scheduler",
+    "three": "0.185.0"
+  }
+}

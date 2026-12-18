@@ -188,15 +188,18 @@ test('篡改 SKILL.md internal 标志或 trigger-evals.json 版本时退出 4 �
   assert.ok(env.data.drifts.some((d) => d.file === 'skills/public-demo/SKILL.md' && d.field === 'metadata.internal'), 'metadata.internal 篡改必须被精确报出');
 });
 
-test('四家插件清单：版本改错退出 4，--write 从 package.json 同步回来；连接命令不是 beiming mcp connect 退出 4', (t) => {
+test('四家插件清单：版本改错退出 4，--write 从 package.json 同步回来；连接命令须且仅含 beiming 与 beiming-for3d 两条规范入口', (t) => {
   const { dir, write } = makeFixtureRepo(t);
   const connect = { command: 'beiming', args: ['mcp', 'connect'] };
-  write('.claude-plugin/plugin.json', JSON.stringify({ name: 'beiming', version: '1.0.0', mcpServers: { beiming: connect } }, null, 2));
+  const for3d = { command: 'beiming', args: ['for3d', 'mcp'] };
+  const servers = { beiming: connect, 'beiming-for3d': for3d };
+  const portableServers = { beiming: { type: 'stdio', ...connect }, 'beiming-for3d': { type: 'stdio', ...for3d } };
+  write('.claude-plugin/plugin.json', JSON.stringify({ name: 'beiming', version: '1.0.0', mcpServers: servers }, null, 2));
   write('.claude-plugin/marketplace.json', JSON.stringify({ name: 'beiming', owner: { name: 'x' }, metadata: { version: '1.0.0' }, plugins: [{ name: 'beiming', source: './', version: '1.0.0' }] }, null, 2));
   write('plugin.json', JSON.stringify({ name: 'beiming', version: '1.0.0' }, null, 2));
-  write('mcp.json', JSON.stringify({ mcpServers: { beiming: { type: 'stdio', ...connect } } }, null, 2));
-  write('.cursor-plugin/plugin.json', JSON.stringify({ name: 'beiming', version: '1.0.0', mcpServers: { beiming: connect } }, null, 2));
-  write('gemini-extension.json', JSON.stringify({ name: 'beiming', version: '1.0.0', mcpServers: { beiming: connect } }, null, 2));
+  write('mcp.json', JSON.stringify({ mcpServers: portableServers }, null, 2));
+  write('.cursor-plugin/plugin.json', JSON.stringify({ name: 'beiming', version: '1.0.0', mcpServers: servers }, null, 2));
+  write('gemini-extension.json', JSON.stringify({ name: 'beiming', version: '1.0.0', mcpServers: servers }, null, 2));
   const codexMarket = (version) => JSON.stringify({ name: 'beiming', plugins: [{ name: 'beiming', source: './', version }] }, null, 2);
   write('.agents/plugins/marketplace.json', codexMarket('1.0.0'));
   assert.equal(checkAgentVersions(dir).ok, true, JSON.stringify(checkAgentVersions(dir).drifts));
@@ -205,7 +208,7 @@ test('四家插件清单：版本改错退出 4，--write 从 package.json 同�
   assert.ok(checkAgentVersions(dir).drifts.some((d) => d.file === '.agents/plugins/marketplace.json' && d.field === 'plugins.0.version'));
   write('.agents/plugins/marketplace.json', codexMarket('1.0.0'));
 
-  write('gemini-extension.json', JSON.stringify({ name: 'beiming', version: '0.9.0', mcpServers: { beiming: connect } }, null, 2));
+  write('gemini-extension.json', JSON.stringify({ name: 'beiming', version: '0.9.0', mcpServers: servers }, null, 2));
   write('.claude-plugin/marketplace.json', JSON.stringify({ name: 'beiming', owner: { name: 'x' }, metadata: { version: '1.0.0' }, plugins: [{ name: 'beiming', source: './', version: '0.1.0' }] }, null, 2));
   const bad = runTool(['--check', '--json', '--root', dir]);
   assert.equal(bad.status, 4);
@@ -219,11 +222,16 @@ test('四家插件清单：版本改错退出 4，--write 从 package.json 同�
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'gemini-extension.json'), 'utf8')).version, '1.0.0');
 
   for (const wrong of [{ command: 'node', args: ['core/api/cli.mjs', 'mcp', 'connect'] }, { command: 'beiming', args: ['mcp'] }, { ...connect, env: { X: '1' } }]) {
-    write('.cursor-plugin/plugin.json', JSON.stringify({ name: 'beiming', version: '1.0.0', mcpServers: { beiming: wrong } }, null, 2));
+    write('.cursor-plugin/plugin.json', JSON.stringify({ name: 'beiming', version: '1.0.0', mcpServers: { beiming: wrong, 'beiming-for3d': for3d } }, null, 2));
     const res = runTool(['--write', '--json', '--root', dir]);
     assert.equal(res.status, 4, JSON.stringify(wrong));
     assert.ok(JSON.parse(res.stdout).data.drifts.some((d) => d.file === '.cursor-plugin/plugin.json' && d.field === 'mcpServers.beiming'));
   }
+  // 缺少 beiming-for3d 或多出未登记服务名都必须报漂移
+  write('.cursor-plugin/plugin.json', JSON.stringify({ name: 'beiming', version: '1.0.0', mcpServers: { beiming: connect } }, null, 2));
+  assert.ok(checkAgentVersions(dir).drifts.some((d) => d.file === '.cursor-plugin/plugin.json' && d.field === 'mcpServers.beiming-for3d'), '缺 beiming-for3d 必报');
+  write('.cursor-plugin/plugin.json', JSON.stringify({ name: 'beiming', version: '1.0.0', mcpServers: { ...servers, extra: for3d } }, null, 2));
+  assert.ok(checkAgentVersions(dir).drifts.some((d) => d.file === '.cursor-plugin/plugin.json' && d.field === 'mcpServers.extra'), '未登记条目名必报');
   write('.cursor-plugin/plugin.json', JSON.stringify({ name: 'beiming', version: '1.0.0' }, null, 2));
   assert.ok(checkAgentVersions(dir).drifts.some((d) => d.file === '.cursor-plugin/plugin.json' && d.field === 'mcpServers'), '没写连接也报');
 });

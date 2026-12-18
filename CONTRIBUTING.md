@@ -49,8 +49,8 @@ beiming capabilities
   - 作品改动只写 `films/<名字>/`；渲染与编译产物只放 `films/<名字>/out/` 或仓外缓存，永不提交进 git。
   - 超过 5 MiB 的二进制资产不进 git（历史存量记在 `LARGE-FILES.allow` 且只减不增）。
 - **原生与路径追踪源码边界（[D13](docs/DECISIONS.md#D13)、[D14](docs/DECISIONS.md#D14)、[D21](docs/DECISIONS.md#D21)、[D22](docs/DECISIONS.md#D22)）**：
-  - B 路线原生运行时源码在 `packages/raea/`，经 `node engine/native/runtime.mjs build` 编到仓外缓存并由 `RAEA_BIN` 指向，编译产物与 `target/` 永不入库；修改 `packages/raea/` 后须同步更新 `engine/native/runtime.lock.json`。
-  - `engine/native/`、`routes/b-native/`、`examples/raea/` 以及 D 路线的 `engine/pathtrace/`、`routes/d-pathtrace/` 不放 `.rs` / `.wesl` / `.wgsl` 源文件或运行时二进制。
+  - B 路线原生运行时源码在 `packages/r3d/`，经 `node engine/native/runtime.mjs build` 编到仓外缓存并由 `R3D_BIN` 指向，编译产物与 `target/` 永不入库；修改 `packages/r3d/` 后须同步更新 `engine/native/runtime.lock.json`。
+  - `engine/native/`、`routes/b-native/`、`examples/r3d/` 以及 D 路线的 `engine/pathtrace/`、`routes/d-pathtrace/` 不放 `.rs` / `.wesl` / `.wgsl` 源文件或运行时二进制。
   - 自研路径追踪核心源码统一放在 `beiming/sources/core/path/`。
 - **人工审批边界（[D08](docs/DECISIONS.md#D08)）**：
   - 创作闸门放行、机器 QA 豁免、画面金标准有意变更审批以及涉及花钱的贴图审批（`paint-approve`），必须由人工确认并附原话与出处，AI 助手不得自行批准。

@@ -15,13 +15,13 @@ const HIDDEN_CARD_KINDS = new Set(['mechanism']);
 const HIGH_STATUS_LEVELS = new Set(['reproduced', 'measured', 'shipped']);
 
 const ALL_CANONICAL_BACKENDS = Object.freeze([
-  'beiming-webgpu', 'beiming-page', 'beiming-raea', 'beiming-pt', 'beiming-vork', 'beiming-core-pt', 'ext.blender',
+  'beiming-webgpu', 'beiming-page', 'beiming-r3d', 'beiming-pt', 'beiming-vork', 'beiming-core-pt', 'ext.blender',
 ]);
 
 const LIVES_IN_BACKEND_MAP = new Map([
   [`source${':'}three`, ['beiming-webgpu', 'beiming-page']],
   [`source${':'}blender`, ['ext.blender']],
-  ['comp', ['beiming-webgpu', 'beiming-page', 'beiming-raea', 'ext.blender']],
+  ['comp', ['beiming-webgpu', 'beiming-page', 'beiming-r3d', 'ext.blender']],
   ['bake', ['ext.blender', 'beiming-webgpu']],
   ['data', [...ALL_CANONICAL_BACKENDS]],
 ]);
@@ -48,24 +48,24 @@ export const BUILTIN_RECIPES = Object.freeze([
   ),
   builtEntry(
     'recipe:hero-prop-turntable-12s', 'recipe',
-    '硬表面道具环绕转台 12s / Hero Prop Forma+HullYeah Turntable 12s',
-    '12 秒工业硬表面道具展示短片：Forma 水密实体 -> HullYeah 拓扑 UV -> 摄影棚布光 + 环绕转台运镜 + 分屏标注。',
+    '硬表面道具环绕转台 12s / Hero Prop beiming-for3D+HullYeah Turntable 12s',
+    '12 秒工业硬表面道具展示短片：beiming-for3D 水密实体 -> HullYeah 拓扑 UV -> 摄影棚布光 + 环绕转台运镜 + 分屏标注。',
     ['beiming-webgpu', 'ext.blender'], 'mid',
     ['需要柔体布料解算或有机人物面部微表情'],
-    ['recipe', 'prop', 'turntable', 'forma', 'hullyeah', 'orbit', 'studio', '道具', '转台', '环绕', '硬表面'],
+    ['recipe', 'prop', 'turntable', 'for3d', 'hullyeah', 'orbit', 'studio', '道具', '转台', '环绕', '硬表面'],
     ['展示参数化 CAD 机械件、装备道具或工业设计多视角转台'],
     {
-      params: { durationSec: 12, fps: 24, orbitTurns: 1, keyLightIntensity: 1.4, cards: ['asset.forma', 'asset.glb-bridge', 'camera.orbit', 'light.studio', 'overlay.anchored'] },
-      blueprint: { irVersion: '1.0', seed: 0, output: { size: [1920, 1080], fps: '24/1', frames: 288 }, shots: [{ id: 'turntable', in: 0, out: 288, backend: 'webgpu', module: 'asset.forma.mjs', colorRef: 'srgb' }] },
+      params: { durationSec: 12, fps: 24, orbitTurns: 1, keyLightIntensity: 1.4, cards: ['asset.for3d', 'asset.glb-bridge', 'camera.orbit', 'light.studio', 'overlay.anchored'] },
+      blueprint: { irVersion: '1.0', seed: 0, output: { size: [1920, 1080], fps: '24/1', frames: 288 }, shots: [{ id: 'turntable', in: 0, out: 288, backend: 'webgpu', module: 'asset.for3d.mjs', colorRef: 'srgb' }] },
       pitfalls: ['循环转台切勿重复首尾同一角度帧', '缺失零件需先通过 asset.bbox-proxy 核验包围盒让位'],
-      examples: ['forma.build -> hullyeah.prep -> compile -> preview -> render'],
+      examples: ['for3d.build -> hullyeah.prep -> compile -> preview -> render'],
     },
   ),
   builtEntry(
     'recipe:stylized-ink-voyage-15s', 'recipe',
     '水墨风格化镜头短片 15s / Stylized Ink & Height-Fog Voyage 15s',
     '15 秒三镜连贯风格化短片：解析指数高度雾 + AO 缝隙墨线勾边 + 细线像素守恒 + 样条运镜 + ACES 终混调色。',
-    ['beiming-webgpu', 'beiming-raea'], 'mid',
+    ['beiming-webgpu', 'beiming-r3d'], 'mid',
     ['追求照片级物理全局光照路径追踪'],
     ['recipe', 'stylized', 'ink', 'fog', 'spline', 'voyage', '水墨', '风格化', '高度雾', '墨线', '样条运镜'],
     ['制作国风/赛璐珞/概念短片、需要清晰墨线轮廓与层次雾气'],
@@ -125,17 +125,17 @@ export const BUILTIN_RECIPES = Object.freeze([
 
 export const BUILTIN_ASSETS = Object.freeze([
   builtEntry(
-    'asset:forma-manifold-prop', 'asset',
-    'Forma 参数化水密实体道具管道 (#505)',
-    '通过 Forma-Pipe 声明式代码构建水密 3D CAD 实体，一键导出 GLB/STEP/STL/3MF 与四视图工程蓝图。',
+    'asset:for3d-manifold-prop', 'asset',
+    'beiming-for3D 参数化水密实体道具管道 (#505)',
+    '通过 for3D-Pipe 声明式代码构建水密 3D CAD 实体，一键导出 GLB/STEP/STL/3MF 与四视图工程蓝图。',
     ['beiming-webgpu', 'ext.blender'], 'low', ['需要雕刻级有机生物角色模型'],
-    ['asset', 'forma', 'manifold', 'cad', 'glb', 'step', 'stl', '水密', '建模', '实体', '参数化'],
+    ['asset', 'for3d', 'manifold', 'cad', 'glb', 'step', 'stl', '水密', '建模', '实体', '参数化'],
     ['以代码精确生成工业道具、机械装配或几何结构件'],
     {
       params: { format: 'glb', units: 'meters', watertight: true, previewViews: 4 },
-      blueprint: { tool: 'forma', output: ['prop.glb', 'prop.step', 'four-view.png'] },
+      blueprint: { tool: 'for3d', output: ['prop.glb', 'prop.step', 'four-view.png'] },
       pitfalls: ['必须验证右手 Y 向上米制坐标系', '导出后通过 glb-bridge 校验节点命名'],
-      examples: ['asset.forma@1 -> asset.glb-bridge@1'],
+      examples: ['asset.for3d@1 -> asset.glb-bridge@1'],
     },
   ),
   builtEntry(
@@ -187,7 +187,7 @@ export const BUILTIN_PRIORS = Object.freeze([
     'prior:ink-edge-clarity', 'prior',
     '墨线轮廓清晰度与细线能量守恒先验',
     '风格化镜头中保持主轮廓线宽 1.2-2.0px，远距细丝必须启用像素覆盖率守恒淡出以杜绝摩尔纹与闪断。',
-    ['beiming-webgpu', 'beiming-raea'], 'low', ['纯写实无描边照片风格'],
+    ['beiming-webgpu', 'beiming-r3d'], 'low', ['纯写实无描边照片风格'],
     ['prior', 'ink', 'outline', 'thinline', 'lod', '墨线', '细线', '抗锯齿', '摩尔纹'],
     ['配置墨线渲染、线框工程图或细长几何镜头'],
     {

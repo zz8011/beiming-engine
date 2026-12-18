@@ -1,0 +1,24 @@
+[package]
+name = "beiming-r3d-app-ask"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "beiming-r3d ask: questions about a piece's picture and sound, prepared from what beiming-r3d knows of it, asked of clef in parallel from the person's plan, and every answer kept"
+
+[dependencies]
+# the question format and the standard sets; the one clef client, routed to the person's plan first (docs/ask.feature)
+beiming-r3d-core-ask = { path = "../../core/ask" }
+beiming-r3d-io-clef = { path = "../../io/clef" }
+beiming-r3d-io-home = { path = "../../io/home" }
+# the fingerprint's AUC, quantile and gates, so a question is calibrated as an axis is (AK7)
+beiming-r3d-sys-fingerprint = { path = "../../systems/fingerprint" }
+# today's date for a calibration
+beiming-r3d-io-trace = { path = "../../io/trace" }
+dunce = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+beiming-r3d-io-assets = { path = "../../io/assets" }

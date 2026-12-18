@@ -8,7 +8,7 @@
 // films/<名>/review/ 记录；这里只管引擎与工具的工程任务（T 编号）和加固工作包（H 编号）。
 //
 // 计划 schemaVersion 2（v1 照样能读）：
-//   task.route      注册表 id（a / b / c，见 routes/routes.json）或 shared；旧名 beiming / raea 等按别名认，v2 里会提示改写
+//   task.route      注册表 id（a / b / c，见 routes/routes.json）或 shared；旧名 beiming / r3d 等按别名认，v2 里会提示改写
 //   task.status     planned | in-progress | blocked | done | superseded
 //   task.claim      { by, session, baseCommit, startedAt, expiresAt?, note? }：in-progress 与 blocked 必须有；过了到期日（默认开工后
 //                   claimTtlDays 天）算认领过期；续期时改 expiresAt，并在 note 写明谁、哪天、为什么续
@@ -525,7 +525,7 @@ export const command = defineCommand({
   options: {
     check: { type: 'boolean', describe: '检查计划（默认动作）：结构、依赖、认领与过期、证据与指引路径、写入范围冲突' },
     ready: { type: 'boolean', describe: '列出依赖已满足、可以领取的任务，以及待前置、在办与冲突' },
-    route: { type: 'string', arg: '<路线>', describe: '只看这条路线和 shared 的任务：a / b / c / d / shared（旧名 beiming、raea 等也认）', example: 'c' },
+    route: { type: 'string', arg: '<路线>', describe: '只看这条路线和 shared 的任务：a / b / c / d / shared（旧名 beiming、r3d 等也认）', example: 'c' },
     strict: { type: 'boolean', describe: '可领取任务之间（含与在办任务）的写入范围重叠、输入里写错的路径也算错误' },
     'verify-diff': { type: 'string', arg: '<任务>', describe: '核对基线以来（含未提交、未跟踪）的改动是否都在该任务的写入范围里', example: 'H02' },
     base: { type: 'string', arg: '<提交>', describe: '--verify-diff 的基线；不给时用任务认领记录里的 baseCommit', example: 'main' },

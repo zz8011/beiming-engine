@@ -1,6 +1,6 @@
 // agent.cli-self-name：把自己叫作 beiming 命令的帮助只许一处——统一入口 tools/cli.mjs（package.json 的 bin）。
 // 别的命令行自称 beiming 会让 agent 照着敲出一条不存在的子命令。判定口径（.mjs / .js / .cjs，注释行不算）：
-//   用法行里的 `beiming <…>`（前面紧挨的不能是字母、数字、. / -，排除 beiming-raea、--size-beiming 这类）、
+//   用法行里的 `beiming <…>`（前面紧挨的不能是字母、数字、. / -，排除 beiming-r3d、--size-beiming 这类）、
 //   `用法：beiming`，以及 defineCommand 的 name: 'beiming'。
 // 指向真实子命令的提示（「运行 beiming doctor」）不带 <、也不是用法行，不算。测试（*.test.* 与 tests/）和只读归档不看。
 import { finding, readCommitted, repoFiles } from './_shared.mjs';

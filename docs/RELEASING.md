@@ -9,9 +9,11 @@
 | 装包后能用 | 做什么 |
 |---|---|
 | `beiming doctor` | 体检本机缺什么。装包状态下，几项只在仓库检出里才有的检查（锁文件、仓内 Python、仓内字体等）标成「不检查」，不算不合格 |
-| `beiming capabilities` | 能做什么、不能做什么，和 MCP 的 capabilities 工具同一份 |
+| `beiming capabilities` | 能做什么、不能做什么，和 MCP 的 capabilities 工具同一份（含内置 beiming-for3D 建模状态与已验证的预编译原生运行时状态） |
+| `beiming for3d` | 随主包内置分发的无头三维建模 CLI 与 MCP（`beiming for3d eval` / `spec` / `mcp`），基于内置 MIT WASM，零 Rust 工具链与显卡依赖 |
+| `beiming install r3d` | 从 GitHub Releases、镜像（`BEIMING_R3D_MIRROR` / `--mirror`）或本地归档（`--from`）拉取、核验四项 SHA-256 并原子安装 B 路线预编译原生运行时（`beiming-r3d`）到默认缓存；主包 `postinstall` 也会自动尝试静默安装（失败不阻断装包） |
 | `beiming mcp connect` | 给 agent 工具起的连接，八个工具，能试渲、能出片；数据默认在家目录的 `.beiming`，`--data-dir` 或 `BEIMING_HOME` 可换 |
-| `beiming mcp setup` | 把上面这条连接登记到 Claude Code、Codex、Cursor、Gemini CLI |
+| `beiming mcp setup` | 一次性把主引擎 `beiming`（`beiming mcp connect`）与内置建模 `beiming-for3d`（`beiming for3d mcp`）登记到 Claude Code、Codex、Cursor、Gemini CLI |
 | `beiming content find` / `get` | 到主仓的内容包 `beiming-engine` 里找和取风格、卡、手册、路线模版；内容包是引擎包的依赖，一起装上 |
 | `beiming plugin add` / `list` / `remove` | 登记别人写的渲染后端插件，写法见仓库的 `docs/PLUGINS.md` |
 
@@ -38,26 +40,30 @@
    - `prerelease`：预发布号加一，例如 `1.0.0` → `1.0.1-alpha.0`，`1.0.1-alpha.0` → `1.0.1-alpha.1`；
    - `patch` / `minor` / `major`：补丁、次版本、主版本，例如从 `1.0.1-alpha.1` 选 `patch` 得到 `1.0.1`；
    - `current`：不升，直接发 `package.json` 里现在的版本（第一次发 `2.0.0` 用这个；上一次跑到一半失败、版本号已经升过时也用这个）。
-4. **只演练**：默认勾着。先演练一次，看运行摘要里的版本号、更新说明、文件清单和体积都对，再取消勾选正式跑一次。
-5. 点 **Run workflow**。
+4. **只演练**：默认勾着。先演练一次，看运行摘要里的版本号、更新说明、文件清单、体积和 `SHA256SUMS` 都对，再取消勾选正式跑一次。
+5. **强制重编原生运行时（`rebuild_r3d`）**：默认关闭。`guard` 会按 `packages/r3d` 源码树与 `engine/native/runtime-release.json` 自动判定：源码树变化或三平台校验和未就绪时自动触发 `build-r3d`，已就绪且源码未变时直接复用上一版 Release 的预编译包；需要强行重编（例如升级工具链）时再勾上。
+6. 点 **Run workflow**。
 
 每一步会发生什么：
 
 | 步骤 | 演练 | 正式 |
 |---|---|---|
+| guard：校验分支为 `main`，判定 `need_r3d_build` 与 macOS 运行器路由（`ENABLE_ISOLATED_MACOS_CI_RUNNER`） | 跑 | 跑 |
 | ci：复用 `ci.yml` 在 main 当前提交上跑整套 CI | 跑 | 跑 |
-| 升版本号：改 `package.json`、同步插件清单与技能里的版本、`changelog.d/` 的片段并进更新日志、把 [Unreleased] 挪到新版本标题下，在运行器上提交「发布 vX」。选 `current` 且更新日志里已有这一版、没有新片段时，这一步什么都不改、不提交 | 跑（只在运行器上） | 跑 |
+| build-for3d-wasm：在托管 `ubuntu-24.04` 上编译并烟测 `packages/for3d/wasm/beiming-for3d.wasm` | 跑 | 跑 |
+| build-r3d：仅在 `need_r3d_build == 'true'` 时并行构建三平台（`darwin-arm64` / `linux-x64` / `win32-x64`）`--profile dist` 预编译归档（`.tar.zst` / `.tar.gz` / `.zip`）与元数据 | 按判定跑 | 按判定跑 |
+| 汇总发版清单与升版本号：合入新编 beiming-for3D WASM，生成/校验 `engine/native/runtime-release.json` 与 `SHA256SUMS`，改 `package.json`、同步插件清单与技能里的版本、`changelog.d/` 的片段并进更新日志、把 [Unreleased] 挪到新版本标题下，在运行器上提交「发布 vX」。选 `current` 且更新日志里已有这一版、没有新片段时，不重复切段、不重复提交 | 跑（只在运行器上） | 跑 |
 | 版本相关检查：仓库规范、架构守卫、更新日志结构、版本一致、发行包清单 | 跑 | 跑 |
 | 生成这一版的更新说明，写进运行摘要 | 跑 | 跑 |
 | 打包，把文件清单和体积写进运行摘要 | 跑 | 跑 |
-| 打包冒烟：装进空目录，体检、能力清单、确认装包状态下拒绝 `new`、经 `beiming mcp connect` 真出一段 12 帧小片并用 ffprobe 读回 | 跑 | 跑 |
+| 打包冒烟：装进空目录，体检、能力清单、双条目 `mcp setup`、`for3d --version`、`install r3d --dry-run`、确认装包状态下拒绝 `new`、经 `beiming mcp connect` 真出一段 12 帧小片并用 ffprobe 读回 | 跑 | 跑 |
 | 推发版提交到 main | 不跑 | 跑 |
-| 临时去掉 `private`，`npm publish --provenance`；预发布版本用 npm 标签 `next`，正式版用 `latest` | 不跑 | 跑 |
-| 打 `vX` 标签并推送，建 Release（正文是更新日志里这一版的段落；预发布版标成 Pre-release） | 不跑 | 跑 |
+| 打 `vX` 标签并推送，先建 Draft Release 上传三平台原生运行时归档、`beiming-for3d-vX.wasm` 与 `SHA256SUMS`，再 `gh release edit --draft=false` 转正式公开（预发布版标成 Pre-release） | 不跑 | 跑 |
+| 临时去掉 `private`，`npm publish --provenance`（此时 GitHub Release 资产已公开就绪，杜绝 `postinstall` 404 竞态）；预发布版本用 npm 标签 `next`，正式版用 `latest` | 不跑 | 跑 |
 
 仓库里的 `package.json` 一直保留 `"private": true`，防止有人在自己电脑上误发；只有流水线在发包前临时去掉，去掉的改动不提交。
 
-打包冒烟要显卡（WebGPU）和 ffmpeg。运行器上缺的时候，出片几步会标成「跳过」，跳过不算通过，流水线到这里就失败、不发布。流水线会装软件 Vulkan（`mesa-vulkan-drivers`）给 WebGPU 用，这条路**还没有在 GitHub 上演练过**；第一次演练如果卡在这里，要换成带显卡的自托管运行器，或者另外商量。
+打包冒烟要显卡（WebGPU）和 ffmpeg。运行器上缺的时候，出片几步会标成「跳过」，跳过不算通过，流水线到这里就失败、不发布。流水线在托管 `ubuntu-24.04` 上安装软件 Vulkan（`mesa-vulkan-drivers`）给 WebGPU 使用；若某次镜像更新导致软件 Vulkan 不可用，需核查驱动或切换到带显卡的运行器。
 
 本机可以先跑同一套打包冒烟（会从 npm 源下载包声明的依赖）：
 

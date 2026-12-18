@@ -6,8 +6,8 @@
  * - 计划字段（runtime / output / execution）与实测字段严格分离；
  *   实测 GPU、编码器、哈希只能写进 RenderResult，不能塞进 ProjectSpec。
  * - 路线取自路线注册表（routes/routes.json，缺省用 engine/production/routes.js 的内置三条）：
- *   规范值 a / b / c；旧值 beiming（= a）、raea（= b）与目录名 a-webgl / b-native / c-style 都作别名接受。
- *   后端按路线校验：a 用 three；b 用 native（旧写法 raea）；c 用 canvas / svg / dom / three / webgl；
+ *   规范值 a / b / c；旧值 beiming（= a）、r3d（= b）与目录名 a-webgl / b-native / c-style 都作别名接受。
+ *   后端按路线校验：a 用 three；b 用 native（旧写法 r3d）；c 用 canvas / svg / dom / three / webgl；
  *   a 的风格搬到原生执行（a + native）必须声明风格迁移状态。B 路线不要求 FrameState。
  * - 作品描述的正式载体是 film.json v2（engine/production/film.js）；ProjectSpec 是它的执行侧投影，
  *   两者用 film.js 的 toProjectSpec / fromProjectSpec 互相映射。
@@ -34,7 +34,7 @@ const INITIAL_ROUTES = initialRoutes();
 export const ROUTES = Object.freeze(INITIAL_ROUTES.map(r => r.id));
 /** ProjectSpec v1 的旧路线名 → 注册表 id。 */
 export const LEGACY_ROUTES = Object.freeze(Object.fromEntries(INITIAL_ROUTES.filter(r => r.legacyId).map(r => [r.legacyId, r.id])));
-/** 路线注册表里出现的全部后端，加上旧写法 raea（= native）。 */
+/** 路线注册表里出现的全部后端，加上旧写法 r3d（= native）。 */
 export const BACKENDS = Object.freeze([...new Set([...INITIAL_ROUTES.flatMap(r => r.backends ?? []), ...Object.keys(BACKEND_ALIASES)])]);
 export const STYLE_MIGRATION_STATES = Object.freeze(['design-only', 'partial', 'verified']);
 /** 各路线的默认后端（来自路线注册表，与 film.js 同口径）。 */
@@ -76,7 +76,7 @@ export function executionStatus(spec) {
 }
 
 /**
- * 路线与后端的规范值：route 取注册表 id（别名 beiming / raea / a-webgl… 换成 a / b / c），backend 的旧写法 raea 换成 native。
+ * 路线与后端的规范值：route 取注册表 id（别名 beiming / r3d / a-webgl… 换成 a / b / c），backend 的旧写法 r3d 换成 native。
  * 认不出时对应字段为 null，不抛错。
  * @param {{ route?: unknown, backend?: unknown }} spec
  * @param {{ registry?: object }} [options]
@@ -108,7 +108,7 @@ function checkRouteAndBackend(spec, options, push) {
     const migrating = r.id === 'a' && backend === 'native';
     if (!allowed.includes(backend) && !migrating) {
       const hint = r.id === 'b' ? '；要用 Three 执行请走 a 路线' : '';
-      push('backend-route-unsupported', 'backend', `${r.route.brand ?? r.id} 的 backend 只能是 ${allowed.join(' / ')}${r.id === 'b' ? '（旧写法 raea）' : ''}，收到 ${spec.backend}${hint}`);
+      push('backend-route-unsupported', 'backend', `${r.route.brand ?? r.id} 的 backend 只能是 ${allowed.join(' / ')}${r.id === 'b' ? '（旧写法 r3d）' : ''}，收到 ${spec.backend}${hint}`);
     }
   }
   return { routeId: r?.id ?? null, backend: known.includes(spec.backend) ? backend : null };
@@ -181,15 +181,15 @@ export function validateProjectSpec(spec, options = {}) {
   // 5. 运行时版本：按后端要求必备字段，并单独记录源码版本。
   const runtime = spec.runtime;
   if (!isPlainObject(runtime)) {
-    push('runtime-incomplete', 'runtime', 'runtime 必须是对象，记录 Three/浏览器或 RAEA 包版本');
+    push('runtime-incomplete', 'runtime', 'runtime 必须是对象，记录 Three/浏览器或 R3D 包版本');
   } else {
     if (backend === 'three' && !isNonEmptyString(runtime.three)) push('runtime-incomplete', 'runtime.three', 'Three 后端必须记录 runtime.three 版本');
-    if (backend === 'native' && !isNonEmptyString(runtime.package)) push('runtime-incomplete', 'runtime.package', '原生后端必须记录原生运行时的版本 runtime.package（RAEA 运行时包版本）');
+    if (backend === 'native' && !isNonEmptyString(runtime.package)) push('runtime-incomplete', 'runtime.package', '原生后端必须记录原生运行时的版本 runtime.package（R3D 运行时包版本）');
     const commit = runtime.sourceCommit ?? runtime.sourceSnapshot;
     if (!isNonEmptyString(commit)) push('runtime-incomplete', 'runtime.sourceCommit', '必须记录源码提交（sourceCommit 或 sourceSnapshot）');
   }
 
-  // 6. 风格：北冥路线必须有基准；beiming+raea 必须声明迁移状态。
+  // 6. 风格：北冥路线必须有基准；beiming+r3d 必须声明迁移状态。
   const style = spec.style;
   if (!isPlainObject(style)) {
     push('style-incomplete', 'style', 'style 必须是对象，至少包含 id 与 version');
@@ -210,7 +210,7 @@ export function validateProjectSpec(spec, options = {}) {
     if (routeId === 'a' && backend === 'native') {
       const migration = style.migration;
       if (!isPlainObject(migration)) {
-        push('style-migration-required', 'style.migration', '北冥风格（a）搬到原生执行（native，旧写法 raea）必须用 style.migration 标明风格迁移状态，不能默认等价');
+        push('style-migration-required', 'style.migration', '北冥风格（a）搬到原生执行（native，旧写法 r3d）必须用 style.migration 标明风格迁移状态，不能默认等价');
       } else {
         if (!STYLE_MIGRATION_STATES.includes(migration.state)) push('style-migration-invalid', 'style.migration.state', `迁移状态必须是 ${STYLE_MIGRATION_STATES.join(' / ')}`);
         if (!Array.isArray(migration.evidence) || migration.evidence.some(v => !isNonEmptyString(v))) {

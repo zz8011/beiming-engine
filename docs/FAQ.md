@@ -120,16 +120,16 @@
 - **解决**：所有逐帧变化的共享 uniform 须在每帧全量写入（例如经 `setToon` 统一写全），确保任意帧单独、乱序渲染结果逐字节一致。
 
 ### 18. B 路线：预检或 `beiming doctor --route b` 退出码 3
-- **原因**：常见有三类——① 未设置 `RAEA_BIN` 或指向的文件失效；② 修改了 `packages/raea/` 源码，但 `engine/native/runtime.lock.json` 的 `sourceTree` 或已编译运行时的 `.beiming-runtime.json` 哈希与当前工作树不一致；③ 在 `git archive` 导出目录或仓库外拷贝中运行（B 路线要求作品位于 git 工作树内）。
-- **解决**：确认目录是 `git clone` / `git worktree` 检出，按 [D21](DECISIONS.md#D21) 重建并设置 `RAEA_BIN`：
+- **原因**：常见有三类——① 未设置 `R3D_BIN` 或指向的文件失效；② 修改了 `packages/r3d/` 源码，但 `engine/native/runtime.lock.json` 的 `sourceTree` 或已编译运行时的 `.beiming-runtime.json` 哈希与当前工作树不一致；③ 在 `git archive` 导出目录或仓库外拷贝中运行（B 路线要求作品位于 git 工作树内）。
+- **解决**：确认目录是 `git clone` / `git worktree` 检出，按 [D21](DECISIONS.md#D21) 重建并设置 `R3D_BIN`：
   ```bash
-  node engine/native/runtime.mjs build              # 若改过 packages/raea 源码，加 --update-lock
-  export RAEA_BIN=<build 输出的可执行文件完整路径>
+  node engine/native/runtime.mjs build              # 若改过 packages/r3d 源码，加 --update-lock
+  export R3D_BIN=<build 输出的可执行文件完整路径>
   beiming doctor --route b
   ```
   ```powershell
-  node engine/native/runtime.mjs build              # 若改过 packages/raea 源码，加 --update-lock
-  $env:RAEA_BIN = '<build 输出的可执行文件完整路径>'
+  node engine/native/runtime.mjs build              # 若改过 packages/r3d 源码，加 --update-lock
+  $env:R3D_BIN = '<build 输出的可执行文件完整路径>'
   beiming doctor --route b
   ```
 

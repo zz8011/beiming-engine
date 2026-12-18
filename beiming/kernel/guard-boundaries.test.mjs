@@ -18,16 +18,16 @@ function writeFixtures(root, fixtures) {
 test('独立包保留通用架构检查，研究资料逐项扫描发版边界', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'beiming-boundaries-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const research = 'packages/forma/research';
+  const research = 'packages/for3d/research';
   const schema = `${research}/schemas/software.schema.json`;
-  const script = 'packages/forma/module.mjs';
+  const script = 'packages/for3d/module.mjs';
   const { $id } = JSON.parse(readFileSync(new URL(`../../${schema}`, import.meta.url), 'utf8'));
   writeFixtures(root, {
     [schema]: JSON.stringify({ $id }, null, 2),
     [`${research}/extra.json`]: JSON.stringify({ path: '/home/example/private' }),
     [script]: "import '../../engine/legacy.mjs'; loadRepoModule('legacy'); export const temp = (f) => `${f}.tmp`;",
     'engine/legacy.mjs': '',
-    'packages/raea/local.py': 'raise ValueError()',
+    'packages/r3d/local.py': 'raise ValueError()',
   });
   const check = () => checkArchitecture(root, { releaseOss: true, python: false });
   const { problems, scannedFiles } = check();
@@ -48,23 +48,23 @@ test('独立包保留通用架构检查，研究资料逐项扫描发版边界',
 test('Python 扫描前置跳过仓内原生运行时包，同时保留独立包 Python 架构导入检查', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'beiming-py-boundaries-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const formaPy = 'packages/forma/tool.py';
-  const raeaPy = 'packages/raea/local.py';
+  const for3dPy = 'packages/for3d/tool.py';
+  const raeaPy = 'packages/r3d/local.py';
   writeFixtures(root, {
     'engine/legacy.py': 'VALUE = 1\n',
-    [formaPy]: 'from engine import legacy\n',
+    [for3dPy]: 'from engine import legacy\n',
     [raeaPy]: 'from engine import legacy\n',
   });
   const result = checkArchitecture(root, { releaseOss: false });
   assert.equal(result.scannedFiles, 2);
-  assert.ok(result.problems.some((p) => p.file === formaPy && p.rule === 'no-legacy-import'));
+  assert.ok(result.problems.some((p) => p.file === for3dPy && p.rule === 'no-legacy-import'));
   assert.ok(!result.problems.some((p) => p.file === raeaPy));
 });
 
 test('researchCitation 兼容紧凑与带空白 JSON 且仍拦截多余内网域名', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'beiming-citation-compact-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const research = 'packages/forma/research';
+  const research = 'packages/for3d/research';
   const softwareSchema = `${research}/schemas/software.schema.json`;
   const papersSchema = `${research}/schemas/papers.schema.json`;
   const softwareId = JSON.parse(readFileSync(new URL(`../../${softwareSchema}`, import.meta.url), 'utf8')).$id;
@@ -129,7 +129,7 @@ test('决定 D23：旧目录仅放行 core/foundation、core/verify、core/backe
   }
 });
 
-test('真实仓库 packages/forma 与 core 在 release-oss 下零违规', () => {
+test('真实仓库 packages/for3d 与 core 在 release-oss 下零违规', () => {
   const result = checkArchitecture(REPO_ROOT, { releaseOss: true });
   assert.equal(result.ok, true, JSON.stringify(result.problems, null, 2));
   assert.ok(result.scannedFiles > 0, '真实仓库扫描文件数应大于 0');

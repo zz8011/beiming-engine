@@ -39,7 +39,7 @@ export const ENGINE_DYNAMIC_LOAD_ALLOWLIST = Object.freeze({
 });
 
 const JS_EXT_RE = /\.(?:mjs|cjs|js)$/;
-const SKIP_PREFIX_RE = /^(?:cases\/(?:vendor|source)\/|packages\/raea\/|node_modules\/|out\/|_site\/|_previews\/|films\/[^/]+\/out\/)/;
+const SKIP_PREFIX_RE = /^(?:cases\/(?:vendor|source)\/|packages\/r3d\/|node_modules\/|out\/|_site\/|_previews\/|films\/[^/]+\/out\/)/;
 const SKIP_PATH_RE = /(?:^|\/)(?:fixtures|__fixtures__)(?:\/|$)|\.min\.js$/;
 const WALK_SKIP_DIRS = new Set(['.git', 'node_modules', 'out', '_site', '_previews', '.venv']);
 const RESOLVE_EXTS = ['', '.mjs', '.js', '.cjs', '/index.mjs', '/index.js', '/index.cjs'];

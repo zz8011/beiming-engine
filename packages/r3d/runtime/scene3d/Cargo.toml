@@ -1,0 +1,34 @@
+[package]
+name = "beiming-r3d-runtime-scene3d"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "The 3D kinds beiming-r3d's 3D SDK writes, drawn with Bevy: meshes, lights, the camera and its post-processing, fog volumes and glTF models, moved frame by frame from the rows"
+
+[dependencies]
+beiming-r3d-io-trace = { path = "../../io/trace" }
+beiming-r3d-sys-frame = { path = "../../systems/frame" }
+beiming-r3d-sys-material = { path = "../../systems/material" }
+beiming-r3d-sys-toon = { path = "../../systems/toon" }
+beiming-r3d-sys-framepass = { path = "../../systems/framepass" }
+beiming-r3d-sys-compute = { path = "../../systems/compute" }
+beiming-r3d-sys-sampler = { path = "../../systems/sampler" }
+beiming-r3d-sys-shader = { path = "../../systems/shader" }
+# an <Instances>' copies: a mesh's or a model's parts at each placement, sharing their material handles
+beiming-r3d-sys-copies = { path = "../../systems/copies" }
+# equal parts share one mesh and material, let go once no part holds them
+beiming-r3d-sys-share = { path = "../../systems/share" }
+beiming-r3d-sys-fog = { path = "../../systems/fog" }
+beiming-r3d-sys-fog-half = { path = "../../systems/fog-half" }
+beiming-r3d-sys-post = { path = "../../systems/post" }
+beiming-r3d-sys-look = { path = "../../systems/look" }
+beiming-r3d-runtime-plugins = { path = "../plugins" }
+beiming-r3d-core-program = { path = "../../core/program" }
+bevy = { version = "=0.20.0", default-features = false, features = ["std", "default_app", "default_font", "multi_threaded", "3d_bevy_render", "ui_bevy_render", "png", "jpeg", "tonemapping_luts", "ktx2", "zstd_rust", "smaa_luts", "area_light_luts", "bevy_gilrs"] }
+serde_json = "1"
+
+[features]
+# soft shadows (PCSS: a light's softShadow in beiming-r3d/3d), native only: Bevy 0.20's PCSS samples depth maps with a
+# filtering sampler, which WebGPU refuses, so a browser build (beiming-r3d-web) goes without and its shadows are filtered (PCF)
+pcss = ["bevy/experimental_pbr_pcss"]

@@ -11,7 +11,7 @@ import { CANONICAL_BACKEND_IDS, getBuiltinCapsDescriptor, isCanonicalBackendId }
 import { createIpcJsonlBackend } from './ipc-jsonl.mjs';
 import { createPathtraceBackend } from './pathtrace.mjs';
 import { PLUGIN_MANIFEST_FORMAT, registerManifestBackend, validatePluginManifest } from './plugin-manifest.mjs';
-import { createRaeaBackend } from './raea.mjs';
+import { createR3dBackend } from './r3d.mjs';
 import { createWebGpuRenderBackend } from './webgpu/backend.mjs';
 import { openDefaultWebGpuHost } from './webgpu/host.mjs';
 
@@ -26,7 +26,7 @@ export {
   assertLoadablePlugin, checkManifestBackend, registerManifestBackend, validatePluginManifest,
 } from './plugin-manifest.mjs';
 export { DEFAULT_IPC_TIMEOUT_MS, createIpcJsonlBackend, createIpcJsonlClient, decodeIpcFramePacket } from './ipc-jsonl.mjs';
-export { computeDirectorySha256, createRaeaBackend, resolveRaeaBinary, verifyRaeaD21Lock } from './raea.mjs';
+export { computeDirectorySha256, createR3dBackend, resolveR3dBinary, verifyR3dD21Lock } from './r3d.mjs';
 export { PATHTRACE_BACKEND_ENV_KEYS, createPathtraceBackend, resolvePathtraceBinary } from './pathtrace.mjs';
 export { BLENDER_ENV_KEYS, createBlenderBackend, resolveBlenderBinary } from './blender.mjs';
 export { createWebGpuRenderBackend, isCompiledShotPlan, parseFpsNumber } from './webgpu/backend.mjs';
@@ -49,8 +49,8 @@ export const BACKEND_ALIAS_MAP = Object.freeze({
   'raster-tsl': 'beiming-webgpu',
   page: 'beiming-page',
   'legacy-page': 'beiming-page',
-  raea: 'beiming-raea',
-  'ext.raea': 'beiming-raea',
+  r3d: 'beiming-r3d',
+  'ext.r3d': 'beiming-r3d',
   pathtrace: 'beiming-pt',
   'ext.pt': 'beiming-pt',
   core: 'beiming-core-pt',
@@ -58,7 +58,7 @@ export const BACKEND_ALIAS_MAP = Object.freeze({
   blender: 'ext.blender',
   'beiming-webgpu': 'beiming-webgpu',
   'beiming-page': 'beiming-page',
-  'beiming-raea': 'beiming-raea',
+  'beiming-r3d': 'beiming-r3d',
   'beiming-pt': 'beiming-pt',
   'beiming-vork': 'beiming-vork',
   'beiming-core-pt': 'beiming-core-pt',
@@ -144,7 +144,7 @@ function createDefaultWebGpu(canonicalId, options) {
 // 声明式后端适配工厂表（零 source/id === 硬编码分支，覆盖 7 个内置规范后端）。
 const ADAPTER_FACTORIES = Object.freeze({
   'beiming-webgpu': (id, opts) => createDefaultWebGpu(id, opts),
-  'beiming-raea': (_id, opts) => createRaeaBackend(opts),
+  'beiming-r3d': (_id, opts) => createR3dBackend(opts),
   'beiming-pt': (id, opts) => createPathtraceBackend({ ...opts, id }),
   'beiming-vork': (id, opts) => createPathtraceBackend({ ...opts, id }),
   'beiming-core-pt': (id, opts) => createPathtraceBackend({ ...opts, id }),
@@ -157,7 +157,7 @@ const ADAPTER_FACTORIES = Object.freeze({
  * - beiming-webgpu 默认绑定统一 WebGPU/TSL 离屏宿主，缺 WebGPU 时 Fail-Closed 抛 ENV_BACKEND_UNAVAILABLE；
  *   默认宿主 capabilities 按其真实实现收窄（仅 color pixels，无 aov / sceneQuery）；字符串 module 必须由调用方
  *   显式注入 loadModule，缺省即 Fail-Fast（requireInjectedLoadModule）；
- * - beiming-raea / beiming-pt / beiming-vork / beiming-core-pt / ext.blender 经薄 ipc-jsonl 适配器接入，缺二进制或 D21 锁失配 Fail-Closed；
+ * - beiming-r3d / beiming-pt / beiming-vork / beiming-core-pt / ext.blender 经薄 ipc-jsonl 适配器接入，缺二进制或 D21 锁失配 Fail-Closed；
  * - 自定义后缀后端（beiming-* / ext.*）提供 command 时返回 ipc-jsonl 适配器；
  * - 其余（beiming-page、未提供 command 的自定义后缀）返回缺宿主占位描述符，open() 抛 ENV_BACKEND_MISSING。
  */
@@ -189,7 +189,7 @@ export function createRenderBackend(options = {}) {
 const BUILTIN_ENTRIES = Object.freeze({
   'beiming-webgpu': 'webgpu/backend.mjs',
   'beiming-page': 'index.mjs',
-  'beiming-raea': 'raea.mjs',
+  'beiming-r3d': 'r3d.mjs',
   'beiming-pt': 'pathtrace.mjs',
   'beiming-vork': 'pathtrace.mjs',
   'beiming-core-pt': 'pathtrace.mjs',

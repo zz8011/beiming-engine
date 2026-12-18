@@ -539,7 +539,7 @@ test('createBackendAdapter 只接受已声明的后端', () => {
   assert.equal(createBackendAdapter('three').backend, 'three');
   assert.equal(createBackendAdapter('offscreen-webgpu').backend, 'offscreen-webgpu');
   assert.equal(createBackendAdapter('three').sceneScale, 1);
-  assert.throws(() => createBackendAdapter('raea'), /未声明的后端/);
+  assert.throws(() => createBackendAdapter('r3d'), /未声明的后端/);
   assert.throws(() => createBackendAdapter(undefined), /未声明的后端/);
   assert.throws(() => createBackendAdapter('three', { sceneScale: -1 }), /sceneScale/);
 });

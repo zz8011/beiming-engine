@@ -100,7 +100,7 @@ films/<名>/out/
 | 预演 | A、C：`probe → mix → video → preview → label → contact → player`；B：`prepare → preflight → native(draft) → label → contact → player`；D：`preflight → bundle → mix → pathtrace(preview) → preview → label → contact → player` | 同上 |
 
 - 页面型（与离屏切换）步骤定义在 `engine/render/build.mjs`，B 的在 `tools/film/lib/native-steps.mjs`，D 的在 `tools/film/lib/pathtrace-steps.mjs`，四条路线共用的交付步骤（网页版、AIGC 标识、海报、联系表、播放页、QA）在 `tools/film/lib/deliver.mjs`。
-- **开工前预检**：建运行目录后、渲染第一帧之前调 `tools/env/preflight.mjs`（约 1 秒，不启动浏览器）：全部要 ffmpeg、python（另查 Pillow）、browser；A / C 出片有声时要 sh（`mux.sh`）；要跑声音脚本、拍点核对或 B 的素材准备时要 `python:audio`；B 要 `raea`。缺什么一次说清，退出码 3。
+- **开工前预检**：建运行目录后、渲染第一帧之前调 `tools/env/preflight.mjs`（约 1 秒，不启动浏览器）：全部要 ffmpeg、python（另查 Pillow）、browser；A / C 出片有声时要 sh（`mux.sh`）；要跑声音脚本、拍点核对或 B 的素材准备时要 `python:audio`；B 要 `r3d`。缺什么一次说清，退出码 3。
 - **缓存**：带输入哈希的步骤（mix、cuecheck、video、mux、web、prepare、native）输入没变就复用。video 的键包括作品目录、页面会 import 的 engine 层（core、form、shade、stage、look、paint、overlay、assets）、fonts、assets、src、渲染器文件、传给 video.mjs 的参数、Playwright 与浏览器版本、`BEIMING_ANGLE`、平台。`--no-cache` 全部重跑；`--from X` 从 X 起强制重跑，X 之前带哈希的步骤必须能复用（否则用法错误并说明是哪一步）。
 - **页面帧率**：video.mjs 按 `window.FPS`（没声明按 24）量化一拍二 / 一拍三。与档位帧率不同时，终渲退出码 4；工作版告警并加 `--any-fps`。
 - **软件渲染**：WebGL 落到 SwiftShader / llvmpipe / WARP 时，`--gpu required`（默认）退出码 3；`--gpu any` 或 `software-ok`（CI 冒烟）放行并在 run.json 记 `softwareFallback`。
@@ -125,7 +125,7 @@ films/<名>/out/
 
 | 字段 | film.json v2 | 说明 |
 |---|---|---|
-| 路线 | `route` | a / b / c / d；旧名 beiming、raea 按别名处理并告警 |
+| 路线 | `route` | a / b / c / d；旧名 beiming、r3d 按别名处理并告警 |
 | 片名 | `title` | 还是 `{{TITLE}}` 占位符时拒绝（那是模版目录） |
 | 时间与画幅 | `output.{profile,width,height,fps,frameCount}` | 时长由 `frameCount / fps` 得出 |
 | 交付档位 | `output.profile` | `--profile` 覆盖；终渲必须是明确档位（D07）；定义取 `engine/production/profiles.json`，缺时用与 D07 一致的内置表并告警 |
@@ -145,7 +145,7 @@ films/<名>/out/
 
 ## 6. 运行记录与闸门记录
 
-**run.json**（附录 C8，写之前用 `engine/production/project.js` 的 `validateRenderResult` 按 strict 口径自检）：`schemaVersion`、`kind`（作品描述包的运行类别：`final` 终渲 · `preview` 工作版出片 · `animatic` · `still` 静帧与帧段）、`job`（编排器的子命令类别）、`final`、`status`、`outcome`、`projectId`、`shotId`、`route`、`backend`、`sourceCommit`、`dirty`、`argv`、`rerun`（从仓库根照抄就能重跑的命令）、`tools{node,playwright,browser,ffmpeg,python,raea?}`、`preflight`、`actualDevice`、`actualGraphicsBackend`、`actualEncoder`、`softwareFallback`、`profile`、`expected`、`filmEffective{path,sha256,from,fromSha256,profile,changes}`、`deliverable`、`output{path,sha256,width,height,fps,frames,pixFmt,color,audio}`、`outputs[{path,sha256,kind}]`、`frameHashes`、`timing`、`steps[]`、`technicalAcceptance{status,evidence,report,by,summary,skipped,failed}`、`specCheck`、`creativeAcceptance{status,reviews[],events[],styleComparison[]}`、`gates`、`waivers`、`aigc`、`warnings[]`、`legacyRestored[]`、`repoTouched[]`、`validation`、`error`。
+**run.json**（附录 C8，写之前用 `engine/production/project.js` 的 `validateRenderResult` 按 strict 口径自检）：`schemaVersion`、`kind`（作品描述包的运行类别：`final` 终渲 · `preview` 工作版出片 · `animatic` · `still` 静帧与帧段）、`job`（编排器的子命令类别）、`final`、`status`、`outcome`、`projectId`、`shotId`、`route`、`backend`、`sourceCommit`、`dirty`、`argv`、`rerun`（从仓库根照抄就能重跑的命令）、`tools{node,playwright,browser,ffmpeg,python,r3d?}`、`preflight`、`actualDevice`、`actualGraphicsBackend`、`actualEncoder`、`softwareFallback`、`profile`、`expected`、`filmEffective{path,sha256,from,fromSha256,profile,changes}`、`deliverable`、`output{path,sha256,width,height,fps,frames,pixFmt,color,audio}`、`outputs[{path,sha256,kind}]`、`frameHashes`、`timing`、`steps[]`、`technicalAcceptance{status,evidence,report,by,summary,skipped,failed}`、`specCheck`、`creativeAcceptance{status,reviews[],events[],styleComparison[]}`、`gates`、`waivers`、`aigc`、`warnings[]`、`legacyRestored[]`、`repoTouched[]`、`validation`、`error`。
 
 | status | 含义 |
 |---|---|
@@ -173,7 +173,7 @@ films/<名>/out/
 
 ## 7. 退出码与 --json（附录 C1、C2）
 
-`0` 成功 · `1` 运行失败 · `2` 用法错误 · `3` 环境或依赖缺失（ffmpeg、Python 包、浏览器、RAEA_BIN、软件渲染、QA 缺环境）· `4` 契约 / QA / 闸门不通过 · `5` 作品被占用 · `124` 超时（单步超时或连续无输出的看门狗，已结束整棵进程树）· `130` / `143` 收到 SIGINT / SIGTERM（已结束子进程、还原旧位置、写好 run.json、放锁）。
+`0` 成功 · `1` 运行失败 · `2` 用法错误 · `3` 环境或依赖缺失（ffmpeg、Python 包、浏览器、R3D_BIN、软件渲染、QA 缺环境）· `4` 契约 / QA / 闸门不通过 · `5` 作品被占用 · `124` 超时（单步超时或连续无输出的看门狗，已结束整棵进程树）· `130` / `143` 收到 SIGINT / SIGTERM（已结束子进程、还原旧位置、写好 run.json、放锁）。
 
 `--json` 时 stdout 只有一个对象 `{ schemaVersion: 1, ok, exitCode, command, error: {code, message, hint} | null, outputs: [{path, sha256, kind}], runJson, warnings[], data }`，过程日志全部走 stderr。`error.code` 的前缀与退出码对应（`usage.` 2、`env.` 3、`contract.` 4、`busy.` 5、`timeout.` 124、`signal.` 130 / 143、其余 1）。build 的 `outputs` 列出成片、网页版、播放页、联系表、QA 报告与 run.json（仓库相对路径、带 sha256，`tools/remote` 据此取回并核对）；`data` 有 `runId`、`runDir`、`status`、`technicalAcceptance`、`steps`；接了逐帧计量的命令另有 `cost: { gpuSeconds, renderedFrames }`，是这一轮实际花的显卡秒（口径见 [engine/render/README.md](../../engine/render/README.md)「显卡秒的口径」）。哪些命令接了计量只登记在 `lib/session.mjs` 的 `METERED_COMMANDS`：`build`、`animatic`、`stills`、`render`（覆盖页面型、离屏、原生 B、光追 D 全部路线）；它们没走到逐帧渲染或复用缓存时报 0，渲染器走常驻守护进程、缺少逐帧分段计时、未写出定稿、累计数值溢出（`usage-overflow`）或强杀后子进程树未确认退出时一律省略 `cost` 并附 `costGap`（经远程工具派发时据此标不完整、进待补账）。多批次或分段渲染里只要有部分批次已定稿、另一批次失败或未定稿，编排器仍将整轮标为不完整并省略 `cost`，同时把已核验批次小计与逐批明细保留在 `run.json` 的 `usage`、`--json` 信封的 `data.partialCost` / `data.usageRecords` 以及 `BEIMING_USAGE_RECEIPT` 中，供待补账复核。不渲帧的命令（`mix`、`assemble`、`qa`、`check` 等）既不带 `cost` 也不带 `costGap`。
 
@@ -187,7 +187,7 @@ films/<名>/out/
 | `FFMPEG` / `FFPROBE` | 指定 FFmpeg（≥ 7，带 libx264、aac、ebur128）；与 `tools/env/lib/ffmpeg.mjs` 同口径 |
 | `BEIMING_SH` | 过渡期的 POSIX sh（`mux.sh`、`.sh` 声音脚本）；Windows 上自动找 Git for Windows 的 `bin\sh.exe` |
 | `BEIMING_ANGLE` / `BEIMING_CHROME` / `BEIMING_READY_TIMEOUT` / `BEIMING_FRAME_TIMEOUT` | 页面渲染器的 GPU 后端、浏览器、等就绪与单帧上限（见 `engine/render/page.mjs`） |
-| `RAEA_BIN` | B 路线仓内 `packages/raea/`（`beiming-raea`）构建到仓外缓存的原生运行时可执行文件（D21）；没设时 B 的命令退出码 3 并提示运行 `node engine/native/runtime.mjs build` |
+| `R3D_BIN` | B 路线仓内 `packages/r3d/`（`beiming-r3d`）构建到仓外缓存的原生运行时可执行文件（D21）；没设时 B 的命令退出码 3 并提示运行 `node engine/native/runtime.mjs build` |
 | `BEIMING_PT_BIN` | D 路线路径追踪运行时 `threert-render` 可执行文件（默认查找 `~/.cache/beiming/pathtrace/<版本>/bin/threert-render`，D13） |
 | `BEIMING_CJK_FONT` | 联系表标注用的中文字体文件（与声音自检图共用这一个设置）；不设时找系统里同时含中文与拉丁字母的字体 |
 | `BEIMING_DEBUG=1` | 编排器自身的内部错误（退出码 1、`failure.internal`）另在 stderr 打印堆栈 |
@@ -220,7 +220,7 @@ films/<名>/out/
 
 ```sh
 node --test tests/film/lib.test.mjs tests/film/cli.test.mjs tests/film/rules.test.mjs   # 秒级：参数、运行目录、缓存、档位、闸门记录、命令契约、规范检查
-node tests/film/e2e-run.mjs                                                            # 真渲染：A / C（设了 RAEA_BIN 再加 B）按 G1 命令出片、复用、帧段缓存、终渲与认可、中断清理
+node tests/film/e2e-run.mjs                                                            # 真渲染：A / C（设了 R3D_BIN 再加 B）按 G1 命令出片、复用、帧段缓存、终渲与认可、中断清理
 node tools/repo-check.mjs --only film                                                  # 出片相关的仓库规范检查
 ```
 

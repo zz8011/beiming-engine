@@ -1,0 +1,15 @@
+[package]
+name = "beiming-r3d-rune-page"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "The native target's page (docs/targets.feature): beiming-r3d's op wire kept as a tree, drawn as Rune elements, with input and events back to the app"
+
+[dependencies]
+rune.workspace = true
+rune-kit.workspace = true
+beiming-r3d-core-wire = { path = "../../../core/wire" }
+beiming-r3d-rune-style = { path = "../style" }
+beiming-r3d-rune-media = { path = "../media" }
+serde_json = "1"

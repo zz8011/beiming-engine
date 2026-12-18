@@ -1,0 +1,13 @@
+{
+  "name": "@beiming-r3d/shell",
+  "license": "FSL-1.1-ALv2",
+  "private": true,
+  "description": "The agent's shell: just-bash (Apache-2.0) on beiming-r3d's V8, with a beiming-r3d filesystem and beiming-r3d's commands as native calls",
+  "type": "module",
+  "dependencies": {
+    "just-bash": "3.6.0"
+  },
+  "overrides": {
+    "undici": "7.30.1"
+  }
+}

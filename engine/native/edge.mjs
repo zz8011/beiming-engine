@@ -1,6 +1,6 @@
 // 北冥引擎 · 原生层 · 底板边缘策略（edgePolicy）：给透明底板的截断边加「有机软边」或「圆形收边」，在准备阶段烘进 PNG 的 alpha。
 // 原因：绘画底板常在画幅处被截断（左 / 右 / 上 / 下一条直边，或沿直线做了线性淡出），原生图片卡不能像 A 路那样在着色器里裁切，
-// 镜头一动截断边进画就是一道竖直的刀口（docs/raea/experiment.md、QA-B-001）。规矩（routes/directing/craft/two-five-d.md §2.1）：
+// 镜头一动截断边进画就是一道竖直的刀口（docs/r3d/experiment.md、QA-B-001）。规矩（routes/directing/craft/two-five-d.md §2.1）：
 // 截断边在整段运动里留在画外；软边只是安全网。确实要在画内结束的远景云堤，把端头烘成「圆形收边」（round）：淡出线沿边弯成
 // 圆弧、再叠低频起伏，读起来是云自己收住，而不是刀切——相当于 A 路 engine/stage/plates.js 的 cropPlate 椭圆软边，只作用在截断的那一侧。
 //

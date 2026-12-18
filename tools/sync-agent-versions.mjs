@@ -2,7 +2,7 @@
 // 北冥引擎 · Agent 版本与技能元信息一致性校验工具（零外部依赖）。
 // 核对 package.json、core/api/{contract,capabilities,mcp,server}.mjs、skills/**、.claude/skills/**、
 // trigger-evals.json 与 evals/mcp/tool-safety-cases.json 的版本锚点及 public/internal 隔离边界，
-// 以及四家 agent 工具的插件清单（MANIFESTS）：版本号等于 package.json，MCP 连接只有 beiming mcp connect。
+// 以及四家 agent 工具的插件清单（MANIFESTS）：版本号等于 package.json，MCP 连接须且仅含 beiming mcp connect 与 beiming for3d mcp。
 //   node tools/sync-agent-versions.mjs --check          仅核对，漂移时退出 4
 //   node tools/sync-agent-versions.mjs --check --json   以 docs/CLI.md 信封格式输出核对结果
 //   node tools/sync-agent-versions.mjs --write          把 package.json 的版本写进技能 packageVersion 与四家清单，再核对
@@ -95,7 +95,7 @@ function listSkillDirs(root, baseRel) {
 
 /**
  * 四家 agent 工具的插件 / 扩展清单（仓库根即插件根）。versions：要等于 package.json version 的字段路径；
- * mcp：清单里的 mcpServers 每一项都必须是 beiming mcp connect。文件不在就不查（夹具小仓库）；删掉清单由 agent.instruction-files 白名单报。
+ * mcp：清单里的 mcpServers 须且仅含 beiming（beiming mcp connect）与 beiming-for3d（beiming for3d mcp）。文件不在就不查（夹具小仓库）；删掉清单由 agent.instruction-files 白名单报。
  */
 export const MANIFESTS = Object.freeze([
   { file: '.claude-plugin/plugin.json', versions: [['version']], mcp: true },
@@ -106,15 +106,21 @@ export const MANIFESTS = Object.freeze([
   { file: '.cursor-plugin/plugin.json', versions: [['version']], mcp: true },
   { file: 'gemini-extension.json', versions: [['version']], mcp: true },
 ]);
-export const CONNECT = Object.freeze({ command: 'beiming', args: ['mcp', 'connect'] });
+export const CONNECT = Object.freeze({ command: 'beiming', args: Object.freeze(['mcp', 'connect']) });
+export const FOR3D_CONNECT = Object.freeze({ command: 'beiming', args: Object.freeze(['for3d', 'mcp']) });
+export const ALLOWED_MCP_SERVERS = Object.freeze({
+  beiming: CONNECT,
+  'beiming-for3d': FOR3D_CONNECT,
+});
 
 const getAt = (obj, keys) => keys.reduce((o, k) => (o == null ? undefined : o[k]), obj);
 
-/** 一个 MCP 连接是不是 beiming mcp connect（可移植格式另带 type: stdio）。 */
-export function isConnectEntry(entry) {
-  if (!entry || typeof entry !== 'object') return false;
+/** 一个 MCP 连接是不是规范入口（默认校验 beiming mcp connect；传 name 时按 ALLOWED_MCP_SERVERS[name] 校验，可移植格式另带 type: stdio）。 */
+export function isConnectEntry(entry, name = 'beiming') {
+  const expected = ALLOWED_MCP_SERVERS[name];
+  if (!expected || !entry || typeof entry !== 'object') return false;
   const extra = Object.keys(entry).filter(k => !['command', 'args', 'type'].includes(k));
-  return entry.command === CONNECT.command && JSON.stringify(entry.args) === JSON.stringify(CONNECT.args)
+  return entry.command === expected.command && JSON.stringify(entry.args) === JSON.stringify(expected.args)
     && (entry.type === undefined || entry.type === 'stdio') && extra.length === 0;
 }
 
@@ -125,10 +131,30 @@ function checkManifests(root, packageVersion, drifts, checkedFiles) {
     checkedFiles.push(m.file);
     if (packageVersion) for (const keys of m.versions) checkEqual(drifts, m.file, keys.join('.'), packageVersion, getAt(doc, keys), '插件清单版本与 package.json 漂移（node tools/sync-agent-versions.mjs --write 同步）');
     if (!m.mcp) continue;
-    const servers = doc.mcpServers && typeof doc.mcpServers === 'object' ? Object.entries(doc.mcpServers) : [];
-    if (!servers.length) drifts.push({ file: m.file, field: 'mcpServers', expected: 'beiming mcp connect', actual: null, reason: '插件清单没有 MCP 连接' });
+    const rawServers = doc.mcpServers && typeof doc.mcpServers === 'object' && !Array.isArray(doc.mcpServers) ? doc.mcpServers : null;
+    const servers = rawServers ? Object.entries(rawServers) : [];
+    if (!servers.length) {
+      drifts.push({ file: m.file, field: 'mcpServers', expected: 'beiming + beiming-for3d', actual: null, reason: '插件清单没有 MCP 连接' });
+      continue;
+    }
+    for (const [reqName, reqEntry] of Object.entries(ALLOWED_MCP_SERVERS)) {
+      if (!Object.hasOwn(rawServers, reqName)) {
+        drifts.push({
+          file: m.file,
+          field: `mcpServers.${reqName}`,
+          expected: `${reqEntry.command} ${reqEntry.args.join(' ')}`,
+          actual: null,
+          reason: `插件清单缺少必需的 MCP 连接 ${reqName}（${reqEntry.command} ${reqEntry.args.join(' ')}）`,
+        });
+      }
+    }
     for (const [name, entry] of servers) {
-      if (!isConnectEntry(entry)) drifts.push({ file: m.file, field: `mcpServers.${name}`, expected: 'beiming mcp connect', actual: entry ?? null, reason: '插件清单的 MCP 连接只许是 beiming mcp connect（command: "beiming", args: ["mcp","connect"]）' });
+      const expected = ALLOWED_MCP_SERVERS[name];
+      if (!expected) {
+        drifts.push({ file: m.file, field: `mcpServers.${name}`, expected: Object.keys(ALLOWED_MCP_SERVERS).join(' / '), actual: entry ?? null, reason: '插件清单只许声明 beiming 与 beiming-for3d 两条规范 MCP 连接' });
+      } else if (!isConnectEntry(entry, name)) {
+        drifts.push({ file: m.file, field: `mcpServers.${name}`, expected: `${expected.command} ${expected.args.join(' ')}`, actual: entry ?? null, reason: `插件清单的 ${name} 连接只许是 ${expected.command} ${expected.args.join(' ')}` });
+      }
     }
   }
 }
@@ -311,7 +337,7 @@ export const command = defineCommand({
   description: [
     '--check：只读核对全部版本锚点与技能 metadata.internal 隔离；存在任何漂移时退出 4（contract.version-drift）并输出漂移明细。',
     '--write：先把 package.json 的 version 写进四家插件清单（.claude-plugin/、plugin.json、.agents/plugins/、.cursor-plugin/、gemini-extension.json）与技能的 packageVersion（skills/、.claude/skills/），再照 --check 核对。',
-    '插件清单的 MCP 连接只许是 beiming mcp connect，别的写法算漂移（--write 不改它，要手改）。',
+    '插件清单的 MCP 连接须且仅含 beiming（beiming mcp connect）与 beiming-for3d（beiming for3d mcp），别的写法算漂移（--write 不改它，要手改）。',
     '--root <dir>：指定核对的仓库或夹具根目录（默认本仓库根目录）。',
   ],
   options: {

@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/beiming-for3d-core",
+    "crates/beiming-for3d-lang",
+    "crates/beiming-for3d-cli",
+    "crates/beiming-for3d-mcp",
+    "crates/beiming-for3d-server",
+    "crates/beiming-for3d-wasm",
+    "crates/beiming-for3d-print",
+]
+default-members = [
+    "crates/beiming-for3d-core",
+    "crates/beiming-for3d-lang",
+    "crates/beiming-for3d-cli",
+    "crates/beiming-for3d-mcp",
+]
+
+[workspace.package]
+version = "0.4.5"
+edition = "2021"
+license = "beiming-engine"
+
+[profile.release]
+strip = true
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+
+[profile.static-release]
+inherits = "release"
+lto = true
+codegen-units = 1
+strip = "symbols"

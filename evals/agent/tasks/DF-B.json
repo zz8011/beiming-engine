@@ -11,7 +11,7 @@
   "prompt": "DF-B.md",
   "context": null,
   "environment": "prepared",
-  "requiresEnv": ["RAEA_BIN"],
+  "requiresEnv": ["R3D_BIN"],
   "isolation": ["isolated"],
   "timeboxMinutes": 120,
   "attempts": 2,

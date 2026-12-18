@@ -72,7 +72,7 @@ test('双语 CN + EN 检索套件实现 100% Top-3 召回且 L1 严格 < 1,200 t
     { q: '拟音 音效 锁定', expectAny: ['asset:resolve-sfx-lock', 'audio.event-mix'] },
     { q: '响度母带', expectAny: ['audio.master', 'prior:audio-lufs-truepeak'] },
     { q: '网格修复 四边重拓扑', expectAny: ['asset:hullyeah-retopo-uv'] },
-    { q: 'Forma 水密实体', expectAny: ['asset.forma', 'asset:forma-manifold-prop'] },
+    { q: 'beiming-for3D 水密实体', expectAny: ['asset.for3d', 'asset:for3d-manifold-prop'] },
     { q: '多视图绘制 KTX2', expectAny: ['asset:potemkin-pbr-atlas'] },
     { q: '动态排版片头 10s', expectAny: ['recipe:kinetic-title-10s', 'overlay.title'] },
     // 10 英文查询
@@ -83,7 +83,7 @@ test('双语 CN + EN 检索套件实现 100% Top-3 召回且 L1 严格 < 1,200 t
     { q: 'foley sfx resolve lock', expectAny: ['asset:resolve-sfx-lock', 'audio.event-mix'] },
     { q: 'lufs loudness master', expectAny: ['audio.master', 'prior:audio-lufs-truepeak'] },
     { q: 'hullyeah quad retopo uv', expectAny: ['asset:hullyeah-retopo-uv'] },
-    { q: 'forma manifold cad glb', expectAny: ['asset.forma', 'asset:forma-manifold-prop'] },
+    { q: 'for3d manifold cad glb', expectAny: ['asset.for3d', 'asset:for3d-manifold-prop'] },
     { q: 'potemkin ktx2 pbr paint', expectAny: ['asset:potemkin-pbr-atlas'] },
     { q: 'volumetric light shaft', expectAny: ['post.volumetric', 'recipe:multi-pass-vfx-teaser-12s'] },
   ];
@@ -179,8 +179,8 @@ test('动态注入外部 PackProvider.exportIndexEntries() 并严格剔除 grade
           id: 'ext/volumetric-cloud@1',
           ns: 'asset',
           title: '自定义体积云资产 / Custom Volumetric Cloud Pack',
-          summary: '经过验证的高空体积云预设积木，支持 WebGPU 与 Raea。',
-          backends: ['beiming-webgpu', 'beiming-raea'],
+          summary: '经过验证的高空体积云预设积木，支持 WebGPU 与 beiming-r3D。',
+          backends: ['beiming-webgpu', 'beiming-r3d'],
           grade: 'L2',
           costBand: 'mid',
           notWhen: ['纯 2D 扁平片头'],

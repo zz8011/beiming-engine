@@ -21,7 +21,7 @@ export const DEFAULT_POLICIES = Object.freeze([
     forbidNode: true,
     allowNodeBuiltins: [],
     forbidPackages: [/^three(?:$|[/-])/i, /^@?playwright(?:$|[/-])/i],
-    forbidPaths: ['core/backends', 'core/comp', 'core/jobs', 'core/api', 'core/media/geom', 'packages/raea'],
+    forbidPaths: ['core/backends', 'core/comp', 'core/jobs', 'core/api', 'core/media/geom', 'packages/r3d'],
   },
   {
     id: 'kernel-film-ir',
@@ -31,7 +31,7 @@ export const DEFAULT_POLICIES = Object.freeze([
     // core/kernel/film-ir.mjs 与 spi.mjs 仅使用 node:crypto 计算确定性 SHA-256 锁哈希，禁止其它所有 Node 宿主 API。
     allowNodeBuiltins: ['node:crypto'],
     forbidPackages: [/^three(?:$|[/-])/i, /^@?playwright(?:$|[/-])/i],
-    forbidPaths: ['core/backends', 'core/comp', 'core/jobs', 'core/api', 'core/media/geom', 'packages/raea'],
+    forbidPaths: ['core/backends', 'core/comp', 'core/jobs', 'core/api', 'core/media/geom', 'packages/r3d'],
   },
   {
     id: 'media-geom-pure',

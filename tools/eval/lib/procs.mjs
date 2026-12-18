@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { EvalError, EXIT } from './cli.mjs';
 
-export const RENDER_PROCESS_NAMES = Object.freeze(['chrome-headless-shell', 'headless_shell', 'chrome_crashpad_handler', 'ffmpeg', 'ffprobe', 'raea']);
+export const RENDER_PROCESS_NAMES = Object.freeze(['chrome-headless-shell', 'headless_shell', 'chrome_crashpad_handler', 'ffmpeg', 'ffprobe', 'r3d']);
 
 export function listProcesses() {
   let res;

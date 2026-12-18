@@ -1,6 +1,6 @@
 # 代码渲染视频工程
 
-> 范围：把"代码画出的每一帧"可靠地变成可交付的视频文件。主体是 **A 北冥风格路线 · WebGL 三渲二**（`engine/render`、`build.sh`、`audio/`）；**B 北冥原生路线 · BNE** 只覆盖包装、封装与交付检查（`examples/raea/tools/`）；**C 北冥代码动画风格 · 86 式** 不是第三套渲染后端（`docs/TRACKS.md:43`），本章只把它的历史出片链路和快照里可借鉴的工程实现当参照。
+> 范围：把"代码画出的每一帧"可靠地变成可交付的视频文件。主体是 **A 北冥风格路线 · WebGL 三渲二**（`engine/render`、`build.sh`、`audio/`）；**B 北冥原生路线 · BNE** 只覆盖包装、封装与交付检查（`examples/r3d/tools/`）；**C 北冥代码动画风格 · 86 式** 不是第三套渲染后端（`docs/TRACKS.md:43`），本章只把它的历史出片链路和快照里可借鉴的工程实现当参照。
 > 解决什么：确定性、分辨率无关、色彩管线、编码封装、声音响度、质量门、性能与故障。页面内的色彩空间以 [threejs.md §2](threejs.md) 为准，动画时钟以 [animation.md](animation.md) 为准，底板的纹素密度以 [two-five-d.md §2.2](two-five-d.md) 为准。
 > 怎么用：先读 §0 一页结论；出片按 §9 的顺序；质检命令在 §6；排查用 §8。
 > 标注与术语统一见 [README](README.md)：【仓库实证】（含·复算／·渲染／·实测／·文档／·代码）、【通用工艺】、【推断】、【待实现】（正文中对应能力已链接至只读占位卡，均尚未接入渲染）。`$甲`、`$乙`、`<研究工作区>` 三个路径缩写的展开见本章「出处与许可」与 README。基线 `origin/main 3b97946`，只读检出。
@@ -40,7 +40,7 @@ build.sh 第 5 步      两遍 9 Mbps → 网页版 → tools/make_html.py → �
 
 ### 1.2 B 北冥原生路线 · BNE
 
-重构前例片的 `examples/raea/tools/prepare.mjs`（复制底板、导出模型、生成声音并两遍线性 loudnorm 成 `media/mix.wav`，`prepare.mjs:34-42`）→ `examples/raea/tools/render.mjs`（查 ComfyUI 队列与 `nvidia-smi` 占用 → 原生运行时 `render film.tsx --quality master` → `-c:v copy` + AAC 320k + `-t 10` 封装 → ffprobe 合约断言 → `delivery/technical.json`，`render.mjs:45-70`）。画面像素路径在原生运行时内部：GPU 合成后转 NV12/P010、CPU 读回再编码，不经过逐帧图片（`docs/raea/architecture.md:18-19,91`）。本次 **未实跑** B 路线渲染（本机未配置运行时可执行文件路径）。
+重构前例片的 `examples/r3d/tools/prepare.mjs`（复制底板、导出模型、生成声音并两遍线性 loudnorm 成 `media/mix.wav`，`prepare.mjs:34-42`）→ `examples/r3d/tools/render.mjs`（查 ComfyUI 队列与 `nvidia-smi` 占用 → 原生运行时 `render film.tsx --quality master` → `-c:v copy` + AAC 320k + `-t 10` 封装 → ffprobe 合约断言 → `delivery/technical.json`，`render.mjs:45-70`）。画面像素路径在原生运行时内部：GPU 合成后转 NV12/P010、CPU 读回再编码，不经过逐帧图片（`docs/r3d/architecture.md:18-19,91`）。本次 **未实跑** B 路线渲染（本机未配置运行时可执行文件路径）。
 
 ### 1.3 C 北冥代码动画风格 · 86 式
 
@@ -66,7 +66,7 @@ C 是"方法与案例资料层"，新片的执行落回 A 或 B（`docs/TRACKS.m
 ### 2.3 随机必须带种子
 
 - 引擎提供整数哈希 `hashi` 与 Mulberry32 `mulberry`（`engine/core/math.js:19-31`），着色器里用 PCG 整数哈希（`engine/look/glsl.js:9-17`），颗粒和纸纹都只吃整数种子（`engine/look/compose.js:43-44`、`engine/look/paper.js:25-29`）。【仓库实证】
-- 隐患：单纯形噪声工厂的默认随机源是 `Math.random`（`engine/core/noise.js:28,50`）。本次逐个检查调用点，`src/` 里全部传了 `mulberry(固定种子)`（例 `src/girl.js:82-85`、`src/kun.js:149-150`），所以现片不受影响；但新镜头漏传种子时不会报错，每个 worker 会得到不同的噪声场，分段处会跳。源码对照里也点过这一条（`docs/raea/architecture.md:32`）。【仓库实证】修法：把种子改成必填参数。【推断】
+- 隐患：单纯形噪声工厂的默认随机源是 `Math.random`（`engine/core/noise.js:28,50`）。本次逐个检查调用点，`src/` 里全部传了 `mulberry(固定种子)`（例 `src/girl.js:82-85`、`src/kun.js:149-150`），所以现片不受影响；但新镜头漏传种子时不会报错，每个 worker 会得到不同的噪声场，分段处会跳。源码对照里也点过这一条（`docs/r3d/architecture.md:32`）。【仓库实证】修法：把种子改成必填参数。【推断】
 - 声音同样确定：`engine/audio/dsp.py:2`、`audio/mix.py:11`。本次把混音跑了两遍，`out/mix.wav` 的 sha256 都是 `aebcb955…`。【仓库实证】
 
 ### 2.4 墙钟不进画面
@@ -305,7 +305,7 @@ C 是"方法与案例资料层"，新片的执行落回 A 或 B（`docs/TRACKS.m
 4. 网页版音频从 PCM 混音直接编码，不要 AAC 转 AAC。
 5. 10 秒左右的短片，除积分响度和真峰值外，另报最大短期响度（3 s）和最大瞬时响度（400 ms）：积分响度受门限和片尾测量影响大（上表 0.9 LU 的偏差就是例子），LRA 对 10 秒片段的参考价值也有限。`ebur128` 的逐行输出里有 M（瞬时）、S（短期）两列，取最大值即可【通用工艺】。
 
-**B 路线**：`prepare.mjs:34-42` 同样两遍线性 loudnorm，但没有检查第二遍是否真的走了线性；`render.mjs:64` 封装 AAC 320k 并用 `-t 10` 截断。入库后的复核记录是 −14.02 LUFS / −3.06 dBTP（`docs/raea/publication-validation.json`）。
+**B 路线**：`prepare.mjs:34-42` 同样两遍线性 loudnorm，但没有检查第二遍是否真的走了线性；`render.mjs:64` 封装 AAC 320k 并用 `-t 10` 截断。入库后的复核记录是 −14.02 LUFS / −3.06 dBTP（`docs/r3d/publication-validation.json`）。
 
 ---
 
@@ -323,7 +323,7 @@ C 是"方法与案例资料层"，新片的执行落回 A 或 B（`docs/TRACKS.m
 | 切点核对 | 无 | — | — | `scene>0.25` 检出 3.0 秒、5.0 秒两处（分数 0.456），与镜头表一致（`src/main.js:40`） | `visual.cuts` 已按镜头表 ±1 帧核对；卡片库独立卡占位卡（只读过，尚未接入渲染） |
 | 响度 | 混音 WAV 有完整自检（`audio/check.py`）；最终文件只打印（`mux.sh:27`） | 准备阶段归一；记录 −14.02 | 封装后偏离 ±1 LU 或峰值高于 −1 dB 时告警（`$甲/core/render/mux.sh:95-98`） | −14.9 LUFS / −2.4 dBTP | `delivery.loudness` / `delivery.true-peak` 已对最终文件判定 |
 | 联系表 | `build.sh:20-21` + `tools/contact_sheet.py` | 历史记录里人工看过 4 fps 联系表 | `core/render/sheet.py` | 21 张样张拼图正常（`<研究工作区>/video-run/contact_sheet.jpg`） | `tools/qa/cli.mjs report` 与 `beiming/observe/sheet.mjs` 已自动出 `contact.jpg` |
-| 文字可读时长 / 安全区 | 样片仅提供 `window.TEXTS`（`film.js:49`、`src/hud.js:362`），`build.sh` 未接检查 | 原生运行时自带检查（`docs/raea/experiment-qa.json` 的 `raea_check`） | 有可读时长检查（`$甲/core/render/readcheck.mjs:1-9`） | 直接拿快照的检查器跑 A 成片：服务根不同，`/node_modules/three` 返回 404，不能直接用 | `tools/qa/checks/texts.mjs` 已读 `window.TEXTS` 检查安全区/停留/对比/cmap；卡片库独立卡：核对文字可读时长、检查文字安全区（均只读过，尚未接入渲染） |
+| 文字可读时长 / 安全区 | 样片仅提供 `window.TEXTS`（`film.js:49`、`src/hud.js:362`），`build.sh` 未接检查 | 原生运行时自带检查（`docs/r3d/experiment-qa.json` 的 `r3d_check`） | 有可读时长检查（`$甲/core/render/readcheck.mjs:1-9`） | 直接拿快照的检查器跑 A 成片：服务根不同，`/node_modules/three` 返回 404，不能直接用 | `tools/qa/checks/texts.mjs` 已读 `window.TEXTS` 检查安全区/停留/对比/cmap；卡片库独立卡：核对文字可读时长、检查文字安全区（均只读过，尚未接入渲染） |
 | 软件渲染 | 只告警（`page.mjs:89`） | 渲染前 `nvidia-smi` 占用 >10% 拒跑（`render.mjs:52-53`），这是占用检查，不是软件渲染检查 | 同样只告警；注释写明新版无头浏览器在 macOS 上 `gl` 会回退软件渲染（`$甲/core/render/browser.mjs:3,9-19`） | 见 7.2 | 契约规定任务要求 5090 时软件回退不能算完成（`docs/routes/contracts.md:151`）；自动判失败（占位卡：只读过，尚未接入渲染） |
 | 渲染记录 | 模板 `docs/routes/templates/render-result.json`、校验函数 `engine/production/project.js:371` | `delivery/technical.json` 写 sha256 与 probe | — | — | 渲染器不消费契约（`project.js:10-11`），占位卡（只读过，尚未接入渲染）自动填写 |
 | 人工审片 | 必须看整片（`AGENTS.md:38`）；已输出、技术通过、人工认可是三件事（`docs/TRACKS.md:57`） | 同左 | 交付前清单（`$甲/DIRECTOR.md:113-119`，§11） | 本次只看了联系表，**没有替代整片审看** | — |
@@ -465,7 +465,7 @@ C 路线快照里已有对应实现，可以作为补强 A 路线的参照（MIT
 
 - **风格库甲** = `cases/vendor/lemo-opuscar`：MIT（LemoLab），固定提交 `bebbbe1aa92a3cb4bb6f83500e61b23a17d1aa00`（`THIRD-PARTY.md:10`）。本章引用了它的 `core/render/video.mjs`、`core/render/mux.sh`、`core/render/readcheck.mjs`、`core/render/slot.mjs`、`TECHNIQUE.md` §6/§8、`DIRECTOR.md` §11，均为转述，没有复制代码。快照不得就地修改（`AGENTS.md:56`）；移植时保留派生说明与许可（`THIRD-PARTY.md:36`）。
 - **风格库乙** = `cases/vendor/sy-style-100`：许可见 `THIRD-PARTY.md:9` 与其目录内 LICENSE。本章没有引用它的代码。
-- **原生运行时** = 仓内 `packages/raea/`（`beiming-raea`），经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `RAEA_BIN` 指向，`engine/native/runtime.lock.json` 锁定源码树哈希与版本 `0.1.0-checkout`（[D21](../../../docs/DECISIONS.md#D21)、`THIRD-PARTY.md` 第 1、7 节；本文早期对比数据保留原测试记录）。
+- **原生运行时** = 仓内 `packages/r3d/`（`beiming-r3d`），经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `R3D_BIN` 指向，`engine/native/runtime.lock.json` 锁定源码树哈希与版本 `0.1.0-checkout`（[D21](../../../docs/DECISIONS.md#D21)、`THIRD-PARTY.md` 第 1、7 节；本文早期对比数据保留原测试记录）。
 - **本次实跑的工具链**：Chrome Headless Shell 153.0.8010.12（Playwright 1.63.0，浏览器修订号 1243），three 0.170.0，FFmpeg 8.0.1（Homebrew，libx264），Node 24.13.1，Python 3.12（numpy 2.5.3、scipy 1.18.1、soundfile 0.14.0、numba 0.67.0、Pillow 12.3.0；借用本机另一个项目的虚拟环境，只读使用）。
 
 ---

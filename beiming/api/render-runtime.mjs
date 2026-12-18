@@ -9,7 +9,8 @@ import { attachEnvelope, invalid } from '../../core/api/errors-helper.mjs';
 import { toFilmIr } from '../../core/api/server-helpers.mjs';
 import { resolveSandboxPath } from '../../core/api/transport.mjs';
 import { compile, preview, render } from '../../core/api/verbs.mjs';
-import { registerBuiltinBackends, registerManifestBackend } from '../../core/backends/index.mjs';
+import { registerBuiltinBackends, registerManifestBackend, verifyR3dD21Lock } from '../../core/backends/index.mjs';
+import { processEnv } from '../../core/foundation/config.mjs';
 import { CoreError } from '../../core/kernel/errors.mjs';
 import { createRenderBackendRegistry } from '../../core/kernel/spi.mjs';
 import { encodePng } from '../observe/sheet.mjs';
@@ -19,13 +20,43 @@ import { loadPlugins } from './plugins.mjs';
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 const unsupported = (message, at, received) => attachEnvelope(new CoreError({ code: 'CAPABILITY_UNSUPPORTED', path: at, received, expected: message, message }));
 
-// 内置后端只登记真能出帧的；文档点了别的后端在编译时就报没有登记，不留一调就缺宿主的占位。
-const BUILTIN_BACKENDS = Object.freeze(['beiming-webgpu']);
+// 内置后端只登记真能出帧的；首项固定为 beiming-webgpu。beiming-r3d 仅在已安装通过校验的发版缓存或有效 R3D_BIN 时自动纳入。
+export const BUILTIN_BACKENDS = Object.freeze(['beiming-webgpu']);
+const R3D_LOCK_PATH = 'engine/native/runtime.lock.json';
+const R3D_ENV_KEYS = Object.freeze(['BEIMING_R3D_BIN', 'R3D_BIN']);
 
-/** 出片用的后端登记表：内置后端和装上了的插件（loadPlugins 的结果）都按清单登记。 */
-export function filmBackends(filmDir, plugins = []) {
+function isR3dAvailable({ env = processEnv(), repoRoot, lockPath = R3D_LOCK_PATH, cacheDirs } = {}) {
+  try {
+    verifyR3dD21Lock({
+      env,
+      ...(repoRoot ? { repoRoot } : {}),
+      lockPath,
+      binaryEnvKeys: R3D_ENV_KEYS,
+      ...(cacheDirs ? { cacheDirs } : {}),
+      requireBinary: true,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 出片用的后端登记表：内置后端（beiming-webgpu，及已验真的 beiming-r3d）和装上了的插件（loadPlugins 的结果）都按清单登记。 */
+export function filmBackends(filmDir, plugins = [], opts = {}) {
+  const env = opts.env ?? processEnv();
   const registry = createRenderBackendRegistry({ builtins: false });
   registerBuiltinBackends(registry, { only: BUILTIN_BACKENDS, loadModule: (modulePath) => loadFilmModule(filmDir, modulePath) });
+  if (isR3dAvailable({ ...opts, env })) {
+    registerBuiltinBackends(registry, {
+      only: ['beiming-r3d'],
+      env,
+      ...(opts.repoRoot ? { repoRoot: opts.repoRoot } : {}),
+      lockPath: opts.lockPath ?? R3D_LOCK_PATH,
+      binaryEnvKeys: R3D_ENV_KEYS,
+      ...(opts.cacheDirs ? { cacheDirs: opts.cacheDirs } : {}),
+      ...(filmDir ? { workDir: filmDir } : {}),
+    });
+  }
   for (const plugin of plugins) if (plugin.backend) registerManifestBackend(registry, plugin.manifest, plugin.backend);
   return registry;
 }

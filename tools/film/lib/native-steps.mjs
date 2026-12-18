@@ -5,7 +5,7 @@
 //              声音按 BS.1770 线性增益编 AAC）；网页版、AIGC 标识、联系表、机器 QA 由编排器的交付步骤统一做。
 //              预演用 --quality draft 出 animatic.mp4。实测设备、图形后端、编码器取 native/run.json。
 // B 的画幅与帧率来自 film.json（native.mjs 与 film.tsx 都读它），档位不一致时拒绝（退出码 4），不偷偷改画面尺寸。
-// 仓内源码运行时由 node engine/native/runtime.mjs build 构建到仓库外缓存：RAEA_BIN 未设或过期时一行中文指引 + 退出码 3。
+// 仓内源码运行时由 node engine/native/runtime.mjs build 构建到仓库外缓存：R3D_BIN 未设或过期时一行中文指引 + 退出码 3。
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT } from './repo.mjs';
@@ -16,8 +16,8 @@ const PREPARE = path.join(ROOT, 'engine/native/prepare.mjs');
 const LOCK_FILE = path.join(ROOT, 'engine/native/runtime.lock.json');
 const FILM_EXCLUDE = ['out', 'review', 'events.json', 'timeline.json'];
 
-export function raeaInfo({ env = process.env, lockFile = LOCK_FILE, cwd = ROOT } = {}) {
-  const rawBin = env.RAEA_BIN;
+export function r3dInfo({ env = process.env, lockFile = LOCK_FILE, cwd = ROOT } = {}) {
+  const rawBin = env.R3D_BIN;
   if (!rawBin) return { ok: false, reason: 'unset' };
   const bin = path.resolve(cwd, rawBin);
   if (!fs.existsSync(bin)) return { ok: false, reason: 'missing', bin };
@@ -25,7 +25,7 @@ export function raeaInfo({ env = process.env, lockFile = LOCK_FILE, cwd = ROOT }
   try { real = fs.realpathSync(bin); } catch { /* 用 bin */ }
   const prefix = path.resolve(path.dirname(real), '..');
   let version = null;
-  try { version = fs.readFileSync(path.join(prefix, 'share/beiming_raea/VERSION'), 'utf8').trim(); } catch { /* 下面报 */ }
+  try { version = fs.readFileSync(path.join(prefix, 'share/beiming_r3d/VERSION'), 'utf8').trim(); } catch { /* 下面报 */ }
   if (!version) return { ok: false, reason: 'no-version', bin };
   const meta = readJson(path.join(prefix, '.beiming-runtime.json'));
   if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return { ok: false, reason: 'no-manifest', bin, version };
@@ -42,23 +42,23 @@ export function raeaInfo({ env = process.env, lockFile = LOCK_FILE, cwd = ROOT }
 }
 
 export function requireRaea(ctx) {
-  const r = raeaInfo({ env: ctx.env || process.env });
+  const r = r3dInfo({ env: ctx.env || process.env });
   if (r.ok) return r;
   const why = r.reason === 'unset'
-    ? '没有设 RAEA_BIN'
+    ? '没有设 R3D_BIN'
     : r.reason === 'missing'
-      ? `RAEA_BIN 指向的文件不存在：${r.bin}`
+      ? `R3D_BIN 指向的文件不存在：${r.bin}`
       : r.reason === 'no-version'
-        ? `RAEA_BIN 构建目录缺少 share/beiming_raea/VERSION：${r.bin}`
+        ? `R3D_BIN 构建目录缺少 share/beiming_r3d/VERSION：${r.bin}`
         : r.reason === 'no-manifest'
-          ? `RAEA_BIN 构建目录缺少 .beiming-runtime.json：${r.bin}`
+          ? `R3D_BIN 构建目录缺少 .beiming-runtime.json：${r.bin}`
           : r.reason === 'bad-lock'
             ? 'engine/native/runtime.lock.json 缺失或格式非法'
             : r.reason === 'version-mismatch'
-              ? `RAEA_BIN 版本是 ${r.version}，runtime.lock.json 锁定为 ${r.expectedVersion}`
-              : `RAEA_BIN 源码树 ${r.sourceTree || '缺失'} 与 runtime.lock.json（${r.expectedSourceTree}）不一致（已过期）`;
-  ctx.fail(3, 'raea-missing', `B 路线原生运行时不可用（${why}）`,
-    '先从仓内源码构建：node engine/native/runtime.mjs build（或 beiming b build-runtime），再按输出设置 RAEA_BIN（macOS / Linux：`export RAEA_BIN="<路径>"`；PowerShell：`$env:RAEA_BIN = "<路径>"`）');
+              ? `R3D_BIN 版本是 ${r.version}，runtime.lock.json 锁定为 ${r.expectedVersion}`
+              : `R3D_BIN 源码树 ${r.sourceTree || '缺失'} 与 runtime.lock.json（${r.expectedSourceTree}）不一致（已过期）`;
+  ctx.fail(3, 'r3d-missing', `B 路线原生运行时不可用（${why}）`,
+    '先从仓内源码构建：node engine/native/runtime.mjs build（或 beiming b build-runtime），再按输出设置 R3D_BIN（macOS / Linux：`export R3D_BIN="<路径>"`；PowerShell：`$env:R3D_BIN = "<路径>"`）');
 }
 
 // 从运行时日志里认出实际设备、图形后端与编码器（日志没写的不猜，写 null）
@@ -114,10 +114,10 @@ export const prepare = {
 const preflight = {
   id: 'preflight', title: '原生预检（native.mjs --check-only）',
   async run(ctx) {
-    const raea = requireRaea(ctx);
+    const r3d = requireRaea(ctx);
     const r = await ctx.exec(process.execPath, [NATIVE, ctx.film.dir, '--check-only'], { label: '原生预检', env: ctx.env, timeoutSec: 120, quiet: true });
-    ctx.raea = raea;
-    return { runtime: `RAEA ${raea.version}`, said: r.stdout.trim().split('\n').slice(-1)[0] || null };
+    ctx.r3d = r3d;
+    return { runtime: `R3D ${r3d.version}`, said: r.stdout.trim().split('\n').slice(-1)[0] || null };
   },
 };
 
@@ -128,8 +128,8 @@ function nativeStep({ kind }) {
     id: 'native', title: draft ? '原生预演（--quality draft）' : '原生渲染与母版（native.mjs）',
     key: ctx => ctx.hashJson({
       step: `native@2:${kind}`, film: ctx.hashTree(ctx.film.dir, { exclude: FILM_EXCLUDE }), native: ctx.hashTree(path.join(ROOT, 'engine/native')),
-      entry: ctx.fileHash(NATIVE), quality: draft ? 'draft' : 'master', raea: (ctx.raea || {}).version || null, sourceTree: (ctx.raea || {}).sourceTree || null,
-      binarySha256: (ctx.raea || {}).binarySha256 || null,
+      entry: ctx.fileHash(NATIVE), quality: draft ? 'draft' : 'master', r3d: (ctx.r3d || {}).version || null, sourceTree: (ctx.r3d || {}).sourceTree || null,
+      binarySha256: (ctx.r3d || {}).binarySha256 || null,
       backend: process.env.WGPU_BACKEND || null, platform: `${process.platform}-${process.arch}`,
     }),
     outputs: () => ({ [draft ? 'animatic' : 'master']: outName, technical: 'native/run.json', manifest: 'native/render.json' }),
@@ -149,7 +149,7 @@ function nativeStep({ kind }) {
       const dev = { device: rec.actualDevice || null, backend: rec.actualGraphicsBackend || null, encoder: rec.encoders?.master || null };
       ctx.nativeDevice = dev;
       ctx.gpu = dev.device;
-      return { gpu: dev.device, device: dev, renderSeconds: rec.timing?.render ?? null, checks: rec.checks ?? null, runtime: rec.tools?.raea ?? null };
+      return { gpu: dev.device, device: dev, renderSeconds: rec.timing?.render ?? null, checks: rec.checks ?? null, runtime: rec.tools?.r3d ?? null };
     },
   };
 }
@@ -187,8 +187,8 @@ export async function nativeStills(ctx, frames, destDir) {
 }
 
 export function nativeKey(ctx) {
-  const rt = raeaInfo({ env: ctx.env || process.env });
-  return ctx.hashJson({ step: 'native-stills@1', film: ctx.hashTree(ctx.film.dir, { exclude: FILM_EXCLUDE }), native: ctx.hashTree(path.join(ROOT, 'engine/native')), entry: ctx.fileHash(NATIVE), raea: rt.version || null, sourceTree: rt.sourceTree || null, binarySha256: rt.binarySha256 || null, platform: `${process.platform}-${process.arch}` });
+  const rt = r3dInfo({ env: ctx.env || process.env });
+  return ctx.hashJson({ step: 'native-stills@1', film: ctx.hashTree(ctx.film.dir, { exclude: FILM_EXCLUDE }), native: ctx.hashTree(path.join(ROOT, 'engine/native')), entry: ctx.fileHash(NATIVE), r3d: rt.version || null, sourceTree: rt.sourceTree || null, binarySha256: rt.binarySha256 || null, platform: `${process.platform}-${process.arch}` });
 }
 
 function readJson(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } }

@@ -1,0 +1,30 @@
+[package]
+name = "beiming-r3d-bridge-bench"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "The Blitz-Bevy bridge's bench (run.sh): its examples, each a Bevy program that checks one of the bridge's claims (B3 H1-H11)"
+
+[dev-dependencies]
+dunce = "1"
+beiming-r3d-io-home = { path = "../../io/home" }
+beiming-r3d-runtime-react = { path = "../../runtime/react" }
+beiming-r3d-runtime-page = { path = "../../runtime/page" }
+beiming-r3d-runtime-dom = { path = "../../runtime/dom" }
+beiming-r3d-runtime-twins = { path = "../../runtime/twins" }
+beiming-r3d-runtime-input = { path = "../../runtime/input" }
+beiming-r3d-render = { path = "../../engine/render", default-features = false, features = ["native"] }
+beiming-r3d-page = { path = "../../engine/page" }
+beiming-r3d-sys-page = { path = "../../systems/page" }
+beiming-r3d-sys-fonts = { path = "../../systems/fonts" }
+beiming-r3d-sys-image = { path = "../../systems/image" }
+beiming-r3d-core-wire = { path = "../../core/wire" }
+beiming-r3d-runtime-js = { path = "../../runtime/js" }
+bevy = { version = "=0.20.0", default-features = false, features = ["std", "default_app"] }
+image = { version = "0.25", default-features = false, features = ["png", "hdr"] }
+serde_json = "1"
+# plain_page --window: a window of its own, handed to Bevy by its raw handles (no bevy_winit, so bevy builds as before)
+winit = "=0.30.13"
+# the counting allocator (twin_cost: a frame's allocations)
+beiming-r3d-core-alloc = { path = "../../core/alloc" }

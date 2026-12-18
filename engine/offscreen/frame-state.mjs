@@ -1,5 +1,5 @@
 // 北冥引擎 · 离屏出片 · 跨后端最小帧状态采样器（frame-state/0.1）。
-// 契约出处：docs/raea/integration.md「单帧流程建议」与 docs/routes/work-breakdown.md 的 T03/T04。
+// 契约出处：docs/r3d/integration.md「单帧流程建议」与 docs/routes/work-breakdown.md 的 T03/T04。
 // 这里只做纯函数：整数帧 → 镜头（半开区间 [startFrame, endFrame)）→ FrameContext → FrameState → 规范 JSON + SHA-256。
 // 不读系统时钟、不用随机数、不引入任何 npm 依赖；动作与相机求值由调用方的 sampler 提供，
 // 后端适配（Three / 离屏 WebGPU）只读 FrameState 并把尺度换算留在适配器层，不回写上游状态。

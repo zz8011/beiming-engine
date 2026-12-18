@@ -747,7 +747,7 @@ test('PR62-COREPT-SHOTIN-LOCALFRAME（帧区间别名）：LocalExecutor 规范�
   }
 });
 
-test('PR62-RAEA-LEADER-EXIT-GROUPSIG（core-pt 同源修法）：serve leader 先退出后免疫 SIGTERM 的同组孙进程仍被组级 SIGKILL 补收', async (t) => {
+test('PR62-R3D-LEADER-EXIT-GROUPSIG（core-pt 同源修法）：serve leader 先退出后免疫 SIGTERM 的同组孙进程仍被组级 SIGKILL 补收', async (t) => {
   if (process.platform === 'win32') { t.skip('依赖 POSIX 进程组信号'); return; }
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-core-pt-groupsig-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));

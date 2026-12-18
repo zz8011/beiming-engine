@@ -195,7 +195,7 @@ describe('路径与进程', () => {
       { pid: 1, command: '/opt/pw/chrome-headless-shell --headless' },
       { pid: 2, command: 'C:\\tools\\ffmpeg.exe -i a.mp4 b.mp4' },
       { pid: 3, command: 'grep ffmpeg log.txt' },
-      { pid: 4, command: 'node /x/raea render' },
+      { pid: 4, command: 'node /x/r3d render' },
       { pid: 5, command: '/usr/bin/python3 tools/sound.py' },
     ]).map(p => p.pid);
     assert.deepEqual(hits, [1, 2, 4]);

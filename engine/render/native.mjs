@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// 北冥引擎 · 原生渲染入口（北冥原生 · BNE，仓内 packages/raea 原生运行时）：任何 route = "b" 的作品目录都用它
+// 北冥引擎 · 原生渲染入口（北冥原生 · BNE，仓内 packages/r3d 原生运行时）：任何 route = "b" 的作品目录都用它
 // 预检、出草图帧和出片。命令约定（参数、--help、--json 信封、退出码）用 core/foundation/cli.mjs，见 docs/CLI.md。
 //   node engine/render/native.mjs <作品目录> [--check-only | --at 0,36,71 | --frame N] [选项]，--help 看全部选项
 //
 // 步骤（任一步失败立即停止，按附录 C1 的退出码退出，运行目录里留下 run.json 与日志）
-//   1 预检     film.json（v1 / v2）→ 交付档位；RAEA_BIN 解析成绝对路径，按 engine/native/runtime.lock.json 核对 packages/raea
+//   1 预检     film.json（v1 / v2）→ 交付档位；R3D_BIN 解析成绝对路径，按 engine/native/runtime.lock.json 核对 packages/r3d
 //              源码树哈希、构建清单 .beiming-runtime.json、VERSION 与可执行文件 sha256；
 //              作品要在 git 工作树里（运行时按工作树认「项目目录」，git archive 导出的目录会被拒绝）；
 //              FFmpeg / ffprobe（要 libx264、aac、ebur128、colorspace）；film.json 声明的素材与源码里 staticFile / 'media/x' 字面量
@@ -12,7 +12,7 @@
 //              --check-only 到此为止，不启动 GPU（只跑一次运行时的 --help，确认它能启动）。
 //   2 GPU 守卫 复用 lib/slots.mjs：ComfyUI 队列（COMFY_URL）有任务、nvidia-smi 利用率超限或空闲显存不足 → exit 5；查不到队列只记录（--require-idle-check 时也 exit 5）。
 //              草图帧（--at / --frame）同样要过这一关；从不终止别人的进程。
-//   3 原生渲染 beiming-raea render（流式转发日志、超时 exit 124，默认静音与关闭中间帧 goal 检查）；日志里出现 ERROR 一律判失败。
+//   3 原生渲染 beiming-r3d render（流式转发日志、超时 exit 124，默认静音与关闭中间帧 goal 检查）；日志里出现 ERROR 一律判失败。
 //   4 母版     原生视频轨逐位复制 + 混音 PCM 按 BS.1770 实测线性增益编 AAC 48 kHz → master.mp4（母版不二次有损）；
 //   5 网页版   由母版编码 H.264 High / yuv420p / BT.709 有限范围（四个色彩标签写全）+ AAC 48 kHz → web.mp4（交付档位见
 //              engine/native/delivery.mjs，默认 D07 的 web-1080p24）；两份成片都对最终 AAC 复测响度与真峰值，超了自动减增益重编。
@@ -26,7 +26,7 @@
 //       run-id = YYYYMMDD-HHMMSS-<短提交>[-dirty]；<作品>/out/latest 是写着最近一次成功 run-id 的指针文件。草图帧在 <run>/stills/f<帧号>.png。
 //       编排器（beiming film）用 --run-dir <目录> 指定运行目录、--json 读信封里的 outputs 与 runJson。运行目录建好之后的失败
 //       （QA 门不通过、成片检查 P0 / P1、编码失败、中断）信封里照样有 runJson 与已经产出的文件（含 render.log），按 kind 取用。
-// 环境变量：RAEA_BIN（必需）、FFMPEG、FFPROBE、WGPU_BACKEND（Windows 默认 vulkan）、COMFY_URL、BEIMING_RAEA_AUDIO_MUTE（默认 1）、BEIMING_RAEA_GOAL_RENDER（默认 0）。超时用 --timeout（秒）。
+// 环境变量：R3D_BIN（可选，未设时自动发现默认缓存中的预编译运行时）、FFMPEG、FFPROBE、WGPU_BACKEND（Windows 默认 vulkan）、COMFY_URL、BEIMING_R3D_AUDIO_MUTE（默认 1）、BEIMING_R3D_GOAL_RENDER（默认 0）。超时用 --timeout（秒）。
 import { mkdir, readFile, rename, rm, writeFile, readdir } from 'node:fs/promises';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { cpus, release, totalmem } from 'node:os';
@@ -45,7 +45,7 @@ import { USAGE_RECEIPT_ENV, writeUsageReceipt } from './lib/usage.mjs';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 // 已验证的原生运行时版本：与 engine/native/runtime.lock.json 的 version 相同（tests/native 核对两处一致）；
-// tools/env/spec.json 的 raea.versionSource 按正则读这一行（env:doctor、env:preflight 用）。
+// tools/env/spec.json 的 r3d.versionSource 按正则读这一行（env:doctor、env:preflight 用）。
 export const VALIDATED = '0.1.0-checkout';
 const BIN = () => ffmpegBins(process.env);
 const posix = p => p.split(sep).join('/');
@@ -121,7 +121,7 @@ function checkWorktree(dir) {
   let r;
   try { r = runQuick('git', ['-C', dir, 'rev-parse', '--show-toplevel'], { env: cleanGitEnv(process.env), timeoutMs: 10000, label: 'git' }); }
   catch (e) { if (e.exitCode === EXIT.ENV) throw fail(EXIT.ENV, 'git', '找不到 git：原生运行时要求作品在 git 工作树里', '装好 git 并放进 PATH'); throw e; }
-  if (r.status !== 0) throw fail(EXIT.ENV, 'not-worktree', `作品目录不在 git 工作树里（${repoRel(dir)}）：原生运行时会以「outside raea's home and the project's folder」拒绝渲染`, '在仓库的 git 检出里做作品（films/<名字>/）；git archive 导出的目录先 git init 再用');
+  if (r.status !== 0) throw fail(EXIT.ENV, 'not-worktree', `作品目录不在 git 工作树里（${repoRel(dir)}）：原生运行时会以「outside r3d's home and the project's folder」拒绝渲染`, '在仓库的 git 检出里做作品（films/<名字>/）；git archive 导出的目录先 git init 再用');
 }
 
 async function checkAssets(spec) {
@@ -243,7 +243,7 @@ export function runtimeExecutable(rt) {
   return real;
 }
 
-export async function raeaRender(rt, spec, args, { label, logFile, timeoutMs, env, onStats = null, spawnFn = spawnStream }) {
+export async function r3dRender(rt, spec, args, { label, logFile, timeoutMs, env, onStats = null, spawnFn = spawnStream }) {
   const errors = [];
   let errorTail = 0, stats = null, applied = null, sysinfo = null, backendSeen = null, encoderSeen = null, softwareSeen = false;
   const r = await spawnFn(runtimeExecutable(rt), args, {
@@ -262,7 +262,7 @@ export async function raeaRender(rt, spec, args, { label, logFile, timeoutMs, en
           }
         } catch { /* 不是统计行 */ }
       }
-      if (/\bERROR\b/.test(l) || /^beiming_raea(?:\s+render)?:\s*(?:error\b|[1-9]\d*\s+errors?\b)/i.test(trimmed)) { errors.push(trimmed); errorTail = 8; log(`  │ ${l}`); return; }
+      if (/\bERROR\b/.test(l) || /^beiming_r3d(?:\s+render)?:\s*(?:error\b|[1-9]\d*\s+errors?\b)/i.test(trimmed)) { errors.push(trimmed); errorTail = 8; log(`  │ ${l}`); return; }
       if (errorTail > 0 && trimmed) { errors[errors.length - 1] += `\n${trimmed}`; errorTail--; return; }
       if (/^APPLIED\b/.test(l)) { applied = trimmed; log(`  │ ${trimmed}`); }
       if (/REFUSED/.test(l)) log(`  │ ${trimmed}`);
@@ -353,8 +353,8 @@ export const command = defineCommand({
     '不带选项时：预检 → GPU 守卫 → 原生渲染 → 母版 master.mp4（原生视频轨逐位复制）+ 网页版 web.mp4（D07 交付档）',
     '→ 逐帧哈希、联系表、播放页 → 运行时自带的成片检查（floor）→ 机器 QA 门；产物在 <作品>/out/<run-id>/，out/latest 指向最近一次成功的运行。',
     `交付档位：${Object.keys(D.PROFILES).join(' / ')}（默认取 film.json，没有就按尺寸与帧率推断）。`,
-    '环境变量：RAEA_BIN（必需，先运行 node engine/native/runtime.mjs build 从仓内 packages/raea 构建）、FFMPEG、FFPROBE、',
-    'WGPU_BACKEND（Windows 默认 vulkan）、COMFY_URL、BEIMING_RAEA_AUDIO_MUTE（默认 1）、BEIMING_RAEA_GOAL_RENDER（默认 0）。作品要在 git 工作树里。',
+    '环境变量：R3D_BIN（必需，先运行 node engine/native/runtime.mjs build 从仓内 packages/r3d 构建）、FFMPEG、FFPROBE、',
+    'WGPU_BACKEND（Windows 默认 vulkan）、COMFY_URL、BEIMING_R3D_AUDIO_MUTE（默认 1）、BEIMING_R3D_GOAL_RENDER（默认 0）。作品要在 git 工作树里。',
   ],
   positionals: [{ name: 'film', label: '<作品目录>', describe: 'films/<名字>（film.json 的 route 是 "b"）' }],
   options: {
@@ -366,7 +366,7 @@ export const command = defineCommand({
     'no-web': { type: 'boolean', describe: '只出母版，不出网页版' },
     'skip-check': { type: 'boolean', describe: '不跑运行时自带的成片检查（run.json 记 not-run）' },
     'skip-qa': { type: 'boolean', describe: '不跑机器 QA 门：run.json 的 status 记 rendered，交给编排器或 beiming qa 判定' },
-    lint: { type: 'boolean', describe: '渲染前跑 raea scene lint（只记录，不判失败）' },
+    lint: { type: 'boolean', describe: '渲染前跑 r3d scene lint（只记录，不判失败）' },
     'require-idle-check': { type: 'boolean', describe: '查不到 ComfyUI 队列时也拒绝渲染（exit 5）' },
     'max-gpu-util': { type: 'number', arg: '<0-100>', min: 0, describe: 'GPU 守卫的 NVIDIA 占用率上限（%，默认取 BEIMING_GPU_BUSY_UTIL 或 10）' },
     'run-id': { type: 'string', arg: '<id>', describe: '指定运行目录名（<作品>/out/<id>/）' },
@@ -417,14 +417,15 @@ async function run(ctx) {
   const tools = { node: process.version, ...(await ffmpegInfo()) };
   const assets = await checkAssets(spec);
   timing.preflight = now() - t;
-  const runtime = { version: rt.version, platform: rt.platform, sourceTree: rt.sourceTree, binarySha256: rt.binarySha256, bundleSha256: rt.bundleSha256, verified: rt.verified };
+  const runtime = { version: rt.version, platform: rt.platform, installMode: rt.installMode ?? 'source', sourceTree: rt.sourceTree, binarySha256: rt.binarySha256, bundleSha256: rt.bundleSha256, verified: rt.verified };
   // 准备阶段（资产桥、序列帧、声音脚本）用过的工具版本记在 prepared.json，一并写进 run.json
   for (const k of ['python', 'playwright', 'browser', 'three']) if (assets.prepared?.tools?.[k]) tools[k] = `${assets.prepared.tools[k]}（准备阶段）`;
-  log(`预检通过：运行时 ${rt.version}（${rt.platform}，源码树 ${rt.sourceTree.slice(0, 12)}… 与锁一致），${Object.keys(assets.hashes).length} 个素材与 prepared.json 一致，交付档位 ${p.name}（${p.source}）`);
+  const rtDesc = rt.installMode === 'release' ? '发版安装校验通过' : `源码树 ${rt.sourceTree.slice(0, 12)}… 与锁一致`;
+  log(`预检通过：运行时 ${rt.version}（${rt.platform}，${rtDesc}），${Object.keys(assets.hashes).length} 个素材与 prepared.json 一致，交付档位 ${p.name}（${p.source}）`);
   if (a['check-only']) {
     let help;
-    try { help = runQuick(runtimeExecutable(rt), ['--help'], { env: runtimeExecEnv(process.env, { BEIMING_RAEA_AUDIO_MUTE: process.env.BEIMING_RAEA_AUDIO_MUTE ?? '1' }), timeoutMs: 30000, label: '原生运行时' }); }
-    catch (e) { if (e.exitCode === EXIT.TIMEOUT) throw e; throw fail(EXIT.ENV, 'runtime-exec', `原生运行时无法启动：${e.message}`, '检查执行权限，或重新构建：node engine/native/runtime.mjs build'); }
+    try { help = runQuick(runtimeExecutable(rt), ['--help'], { env: runtimeExecEnv(process.env, { BEIMING_R3D_AUDIO_MUTE: process.env.BEIMING_R3D_AUDIO_MUTE ?? '1' }), timeoutMs: 30000, label: '原生运行时' }); }
+    catch (e) { if (e.exitCode === EXIT.TIMEOUT) throw e; throw fail(EXIT.ENV, 'runtime-exec', `原生运行时无法启动：${e.message}`, '检查执行权限，或重新安装/构建：node engine/native/install.mjs 或 node engine/native/runtime.mjs build'); }
     if (help.status !== 0 && !/usage/i.test(help.stdout + help.stderr)) throw fail(EXIT.ENV, 'runtime-exec', `原生运行时无法启动（退出码 ${help.status}）：${(help.stderr || help.stdout).trim().slice(0, 200)}`);
     log('只做了预检，没有启动 GPU 渲染。');
     return { data: { runtime, profile: p.name, frames: spec.frames, assets: assets.hashes } };
@@ -437,15 +438,15 @@ async function run(ctx) {
   const rel = f => posix(relative(spec.dir, join(runDir, f)));
   const env = runtimeExecEnv(process.env);
   if (process.platform === 'win32' && !env.WGPU_BACKEND) env.WGPU_BACKEND = 'vulkan';
-  if (env.BEIMING_RAEA_AUDIO_MUTE === undefined) env.BEIMING_RAEA_AUDIO_MUTE = '1';
-  if (env.BEIMING_RAEA_GOAL_RENDER === undefined) env.BEIMING_RAEA_GOAL_RENDER = '0';
+  if (env.BEIMING_R3D_AUDIO_MUTE === undefined) env.BEIMING_R3D_AUDIO_MUTE = '1';
+  if (env.BEIMING_R3D_GOAL_RENDER === undefined) env.BEIMING_R3D_GOAL_RENDER = '0';
   const gpus = gpuNames();
   const record = {
     schemaVersion: 1, kind: stillFrames ? 'stills' : 'render-run', command: 'native', status: 'running',
     projectId: spec.id, shotId: 'film', route: 'b', backend: 'native',
     runId, runDir: repoRel(runDir), startedAt: new Date().toISOString(), finishedAt: null,
     sourceCommit: git.commit, dirty: git.dirty, argv: process.argv.slice(1).map(x => (x.startsWith(ROOT) ? repoRel(x) : x)),
-    tools: { ...tools, raea: rt.version },
+    tools: { ...tools, r3d: rt.version },
     runtime,
     host: { platform: process.platform, arch: process.arch, release: release(), cpus: cpus().length, memGB: +(totalmem() / 2 ** 30).toFixed(1) },
     device: { gpu: gpus, system: null },
@@ -465,7 +466,7 @@ async function run(ctx) {
   for (const f of await sourceFiles(spec.dir)) record.inputs.sources[f] = await sha256File(join(spec.dir, f));
   const runJsonPath = join(runDir, 'run.json');
   ctx.setRunJson?.(repoRel(runJsonPath));
-  // 不向子进程（raea / qa / ffmpeg）透传独立计量回执与产物清单环境变量：由本入口统一写定稿
+  // 不向子进程（r3d / qa / ffmpeg）透传独立计量回执与产物清单环境变量：由本入口统一写定稿
   delete env[USAGE_RECEIPT_ENV];
   delete env[OUTPUTS_MANIFEST_ENV];
   const emitReceipt = u => writeUsageReceipt({
@@ -477,7 +478,7 @@ async function run(ctx) {
   // 父进程经 IPC 发 { type: 'stop' }（Windows 上不能靠信号让对方收尾）：按 SIGTERM 触发同一套清理与定稿
   const onIpc = m => { if (m?.type === 'stop') process.emit('SIGTERM', 'SIGTERM'); };
   if (process.send) { process.on('message', onIpc); process.channel?.unref(); }
-  // 渲染阶段状态：before（未启 raea，0 帧）| running（raea 运行中，中断/失败拿不准真实显卡秒）| done（raea 已返回统计或确认缺分段统计）
+  // 渲染阶段状态：before（未启 r3d，0 帧）| running（r3d 运行中，中断/失败拿不准真实显卡秒）| done（r3d 已返回统计或确认缺分段统计）
   let renderState = 'before', measuredUsage = null;
   const onStats = s => {
     const u = nativeUsageFromStats(s);
@@ -520,7 +521,7 @@ async function run(ctx) {
 
   try {
     if (a.lint) {
-      const l = runQuick(runtimeExecutable(rt), ['scene', 'lint', spec.native.entry, '--json'], { cwd: spec.dir, env, timeoutMs: 120000, label: 'raea scene lint' });
+      const l = runQuick(runtimeExecutable(rt), ['scene', 'lint', spec.native.entry, '--json'], { cwd: spec.dir, env, timeoutMs: 120000, label: 'r3d scene lint' });
       try { record.checks.sceneLint = JSON.parse(l.stdout); } catch { record.checks.sceneLint = { raw: (l.stdout || l.stderr).slice(0, 4000) }; }
       log('scene lint 结果已记入 run.json（只记录，不判失败）');
     }
@@ -536,7 +537,7 @@ async function run(ctx) {
         : ['render', spec.native.entry, '--at', stillFrames.join(','), '-o', `${rel('stills')}/`];
       log(`原生草图帧：${stillFrames.join(', ')}（${spec.width}×${spec.height}）`);
       renderState = 'running';
-      const r = await raeaRender(rt, spec, args, { label: '原生草图帧', logFile: join(runDir, 'render.log'), timeoutMs, env, onStats });
+      const r = await r3dRender(rt, spec, args, { label: '原生草图帧', logFile: join(runDir, 'render.log'), timeoutMs, env, onStats });
       measuredUsage = nativeUsageFromStats(r.stats) ?? { gpuSeconds: null, renderedFrames: null, unmetered: 'native-no-frame-timings' };
       renderState = 'done';
       if (stillFrames.length > 1) {
@@ -563,11 +564,11 @@ async function run(ctx) {
     parts.push(native);
     log(`原生渲染：${spec.width}×${spec.height} ${spec.fps}fps ${spec.frames} 帧，质量 ${quality}，后端 ${env.WGPU_BACKEND || '运行时默认'}`);
     renderState = 'running';
-    const r = await raeaRender(rt, spec, ['render', spec.native.entry, '-o', rel('native.mp4'), '--quality', quality, '--manifest', rel('render.json')],
+    const r = await r3dRender(rt, spec, ['render', spec.native.entry, '-o', rel('native.mp4'), '--quality', quality, '--manifest', rel('render.json')],
       { label: '原生渲染', logFile: join(runDir, 'render.log'), timeoutMs, env, onStats });
     measuredUsage = nativeUsageFromStats(r.stats) ?? { gpuSeconds: null, renderedFrames: null, unmetered: 'native-no-frame-timings' };
     renderState = 'done';
-    // raea 已返回有效统计、即将进入母版封装：先落盘一份 final:false 的已核验快照，防止后续阶段被强制强杀丢失显卡秒
+    // r3d 已返回有效统计、即将进入母版封装：先落盘一份 final:false 的已核验快照，防止后续阶段被强制强杀丢失显卡秒
     if (!measuredUsage.unmetered && Number.isFinite(measuredUsage.gpuSeconds)) {
       emitReceipt({ final: false, partialCost: { gpuSeconds: measuredUsage.gpuSeconds, renderedFrames: measuredUsage.renderedFrames } });
     }
@@ -649,21 +650,21 @@ async function run(ctx) {
     if (!a['skip-check']) {
       const out = join(runDir, 'check.json');
       const c = await spawnStream(runtimeExecutable(rt), ['floor', rel(deliver.endsWith('web.mp4') ? 'web.mp4' : 'master.mp4'), '--manifest', rel('render.json'), '-o', rel('check.json')],
-        { cwd: spec.dir, env, timeoutMs: 1000 * (120 + spec.frames), quiet: true, label: 'raea floor' });
+        { cwd: spec.dir, env, timeoutMs: 1000 * (120 + spec.frames), quiet: true, label: 'r3d floor' });
       let check = null;
       try { check = JSON.parse(await readFile(out, 'utf8')); } catch { /* 下面判 */ }
-      if (!check) throw fail(EXIT.FAIL, 'raea-check', `运行时成片检查（floor）没有写出结果（退出码 ${c.code}）：${c.stderr.replace(ANSI, '').trim().split('\n').slice(-2).join(' ')}`);
+      if (!check) throw fail(EXIT.FAIL, 'r3d-check', `运行时成片检查（floor）没有写出结果（退出码 ${c.code}）：${c.stderr.replace(ANSI, '').trim().split('\n').slice(-2).join(' ')}`);
       const issues = check.findings || check.issues || [];
       const rank = i => String(i?.level ?? i?.p ?? i?.severity ?? i?.rank ?? (JSON.stringify(i).match(/\b(?:error|warn|note|P[0-3])\b/) || [''])[0]);
       const severe = issues.filter(i => /^(?:error|P[01])$/i.test(rank(i)));
-      record.checks.raeaCheck = { ran: true, exitCode: c.code, ok: c.code === 0 && severe.length === 0, file: repoRel(out), passed: check.passed || [], issues };
+      record.checks.r3dCheck = { ran: true, exitCode: c.code, ok: c.code === 0 && severe.length === 0, file: repoRel(out), passed: check.passed || [], issues };
       for (const l of (check.passed || [])) log(`  ✓ ${l}`);
       const whereOf = i => i?.frames !== undefined
         ? `（帧 ${Array.isArray(i.frames) ? i.frames.join('–') : i.frames}）`
         : i?.at !== undefined ? `（${Number(i.at).toFixed(2)} 秒）` : '';
       for (const i of issues) log(`  ${/^(?:error|P[01])$/i.test(rank(i)) ? '✗' : '!'} [${rank(i) || '?'}] ${i?.says ?? JSON.stringify(i)}${whereOf(i)}`);
-      if (c.code !== 0 || severe.length) throw fail(EXIT.CONTRACT, 'raea-check', `运行时自带的成片检查发现严重问题 ${severe.length || '（退出码 1）'} 项`, `看 ${repoRel(out)} 与 ${repoRel(join(runDir, 'contact.jpg'))}，修好后重渲`);
-    } else record.checks.raeaCheck = { ran: false, status: 'not-run' };
+      if (c.code !== 0 || severe.length) throw fail(EXIT.CONTRACT, 'r3d-check', `运行时自带的成片检查发现严重问题 ${severe.length || '（退出码 1）'} 项`, `看 ${repoRel(out)} 与 ${repoRel(join(runDir, 'contact.jpg'))}，修好后重渲`);
+    } else record.checks.r3dCheck = { ran: false, status: 'not-run' };
     timing.evidence = now() - t;
     const evidence = ['check.json', 'framemd5.txt', 'contact.jpg'].filter(f => existsSync(join(runDir, f))).map(f => repoRel(join(runDir, f)));
 
@@ -736,7 +737,7 @@ async function run(ctx) {
 }
 
 // 运行目录里已有的产物（成功与失败同一份清单，按 kind 取用；母版与网页版的哈希取自 run.json，避免再读一遍大文件）
-const OUTPUT_KINDS = [['master', 'master.mp4'], ['web', 'web.mp4'], ['run-json', 'run.json'], ['raea-check', 'check.json'], ['qa-report', 'qa/report.json'],
+const OUTPUT_KINDS = [['master', 'master.mp4'], ['web', 'web.mp4'], ['run-json', 'run.json'], ['r3d-check', 'check.json'], ['qa-report', 'qa/report.json'],
   ['contact-sheet', 'contact.jpg'], ['player', 'player.html'], ['log', 'render.log']];
 async function runOutputs(runDir, record) {
   const outputs = [];

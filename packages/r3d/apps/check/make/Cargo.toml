@@ -1,0 +1,16 @@
+[package]
+name = "beiming-r3d-app-check-make"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "`beiming-r3d hook`'s Stop gate for a `make` job (docs/goal.feature MK36): an agent can't end its turn until `beiming-r3d goal check --at done` passes"
+
+[dependencies]
+serde_json = "1"
+# brief.ts found as beiming-r3d finds a project (plain paths on Windows)
+dunce = "1"
+# the project's folder (record.rs `up`)
+beiming-r3d-core-facts = { path = "../../../core/facts" }
+# the guard's counts, under the home folder
+beiming-r3d-io-home = { path = "../../../io/home" }

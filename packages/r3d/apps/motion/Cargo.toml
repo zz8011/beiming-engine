@@ -1,0 +1,18 @@
+[package]
+name = "beiming-r3d-app-motion"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "`beiming-r3d make motion` and `beiming-r3d setup motion`: body motion made by Kimodo on this machine, on MLX on a Mac, on PyTorch elsewhere"
+
+[dependencies]
+# a take's joints as vectors (score.rs)
+glam = "0.33"
+# beiming-r3d's models folder, where the models and the PyTorch environment go
+beiming-r3d-io-home = { path = "../../io/home" }
+serde_json = "1"
+# the verbs' flags read as a render reads its own
+beiming-r3d-runtime-bundle = { path = "../../runtime/bundle" }
+# Kimodo on MLX on a Mac, on PyTorch elsewhere (beiming-r3d-sys-kimodo's torch.rs, plain Rust that runs the environment it makes)
+beiming-r3d-sys-kimodo = { path = "../../systems/kimodo" }

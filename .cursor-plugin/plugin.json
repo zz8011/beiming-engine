@@ -1,7 +1,7 @@
 {
   "name": "beiming",
   "version": "2.0.1",
-  "description": "北冥引擎：代码即影片。带做片、三维建模与写着色器三个技能，MCP 连接走 beiming mcp connect（八个工具）。",
+  "description": "北冥引擎：代码即影片。带做片、三维建模与写着色器三个技能，MCP 连接走 beiming mcp connect（八个工具）与 beiming for3d mcp（四个建模工具）。",
   "author": {
     "name": "北冥引擎 Beiming Engine Contributors"
   },
@@ -13,6 +13,13 @@
       "args": [
         "mcp",
         "connect"
+      ]
+    },
+    "beiming-for3d": {
+      "command": "beiming",
+      "args": [
+        "for3d",
+        "mcp"
       ]
     }
   }

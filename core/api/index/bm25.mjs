@@ -27,8 +27,8 @@ const BACKEND_ALIAS_NORM = Object.freeze(Object.assign(Object.create(null), {
   'raster-tsl': 'beiming-webgpu',
   page: 'beiming-page',
   'legacy-page': 'beiming-page',
-  raea: 'beiming-raea',
-  'ext.raea': 'beiming-raea',
+  r3d: 'beiming-r3d',
+  'ext.r3d': 'beiming-r3d',
   pathtrace: 'beiming-pt',
   'ext.pt': 'beiming-pt',
   core: 'beiming-core-pt',
@@ -293,7 +293,7 @@ export function createBm25Index(documents = [], { k1 = 1.5, b = 0.75 } = {}) {
         removedValue: trimmed,
         wouldMatch: facetsOnlyCount > 0 ? facetsOnlyCount : totalDocs,
         suggestion: facetsOnlyCount > 0
-          ? `未找到与 "${trimmed}" 匹配的词项；可改用领域词（如 fog/ink/camera/audio/forma/recipe）或浏览当前分面下 ${facetsOnlyCount} 条候选`
+          ? `未找到与 "${trimmed}" 匹配的词项；可改用领域词（如 fog/ink/camera/audio/for3d/recipe）或浏览当前分面下 ${facetsOnlyCount} 条候选`
           : `未找到与 "${trimmed}" 匹配的条目；可清空筛选后在 ${totalDocs} 条能力/配方/卡项中检索`,
       });
     }

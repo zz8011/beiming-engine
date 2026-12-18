@@ -11,7 +11,7 @@
   "sourceCommit": null,
   "dirty": null,
   "argv": [],
-  "tools": { "node": null, "playwright": null, "browser": null, "ffmpeg": null, "python": null, "raea": null },
+  "tools": { "node": null, "playwright": null, "browser": null, "ffmpeg": null, "python": null, "r3d": null },
   "actualDevice": null,
   "actualGraphicsBackend": null,
   "actualEncoder": null,

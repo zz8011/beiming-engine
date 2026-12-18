@@ -35,8 +35,8 @@
 
 | 今天能用 | 还做不到 |
 |---|---|
-| `npm install -g beiming-engine-server` 装好就能体检本机、把北冥接到 agent 上 | 装包后不能新建作品和出片，这些要检出仓库 |
-| 检出仓库后用 `beiming` 一个命令做片：四条出片路线、声音、自动质检 | B 路线要先在本机编译运行时，D 路线要另备路径追踪运行时 |
+| `npm install -g beiming-engine-server` 装好就能体检本机、内置无头三维建模（`beiming for3d`）、拉取 B 路线预编译原生运行时并把北冥接到 agent 上 | 装包后不能新建作品工程目录，这些要检出仓库 |
+| 检出仓库后用 `beiming` 一个命令做片：四条出片路线、声音、自动质检 | B 路线需运行 `beiming install r3d` 装预编译包（或本机编译），D 路线要另备路径追踪运行时 |
 | agent 经 `beiming mcp connect` 的八个工具建工作区、试渲一帧、出整片 | 这条连接只接通了出片；验收、交付、审片等动作还没接上（[逐项清单](https://github.com/zz8011/beiming-engine/blob/main/beiming/api/RENDER.md)） |
 | 不用显卡就能跑的三维建模内核，本机多视角贴图绘制；全部在本机或自建 CI 上离线运行 | 不提供云端托管，也不是拖拽式的剪辑或建模软件 |
 
@@ -55,7 +55,7 @@ npm install -g beiming-engine-server
 beiming doctor    # 只读体检：缺什么，逐条给出修复命令
 ```
 
-装包后能用的是 `beiming doctor`、`beiming capabilities`、`beiming mcp connect`、`beiming mcp setup` 和 `beiming plugin`；其余命令会提示去仓库检出里用。
+装包后能用的是 `beiming doctor`、`beiming capabilities`、`beiming for3d`、`beiming install r3d`、`beiming content`、`beiming mcp connect`、`beiming mcp setup` 和 `beiming plugin`；装包时 `postinstall` 会自动尝试拉取当前平台的 B 路线预编译原生运行时（失败或离线不阻断安装，可随时补跑 `beiming install r3d`）；其余命令会提示去仓库检出里用。
 
 自己做片、建模、重建样片（第 2、3、4 条路）要检出仓库，另需 Python 3.12：
 
@@ -80,7 +80,7 @@ beiming doctor
 
 `beiming mcp setup <工具>` 不加 `--yes` 只打印将要做的事，不改任何配置。装插件目前会把整个仓库复制一份（约 440 MB）。
 
-接上之后 agent 有八个工具：`capabilities`、`index`、`compile`、`probe`、`run`、`inspect`、`diff`、`job`。出一部片的顺序是 `compile` 交影片文档，`probe` 试渲一帧，`run` 出整片，`job` 查进度；每一步的写法和目前没接通的部分见 [beiming/api/RENDER.md](https://github.com/zz8011/beiming-engine/blob/main/beiming/api/RENDER.md)。建模的 4 个工具在建模包自己的入口：`node packages/forma/bin/beiming-forma-mcp.mjs`。
+接上之后 agent 有八个引擎工具（`capabilities`、`index`、`compile`、`probe`、`run`、`inspect`、`diff`、`job`），且 `beiming mcp setup <工具>` 会一并登记内置三维建模 MCP（`beiming for3d mcp`，含 4 个工具）。出一部片的顺序是 `compile` 交影片文档，`probe` 试渲一帧，`run` 出整片，`job` 查进度；每一步的写法和目前没接通的部分见 [beiming/api/RENDER.md](https://github.com/zz8011/beiming-engine/blob/main/beiming/api/RENDER.md)。
 
 别人写的渲染后端可以当插件装上，不用改北冥的代码：`beiming plugin add <目录>`，装上后在能力清单里看得到，也能用它出片。写法和一个最小示例见 [docs/PLUGINS.md](https://github.com/zz8011/beiming-engine/blob/main/docs/PLUGINS.md)；这一版只装渲染后端这一类。
 
@@ -99,8 +99,8 @@ beiming film build films/my-film --final     # 终渲并跑自动质检
 ### 3. 三维建模与贴图
 
 ```sh
-npm run forma:smoke                              # 验证仓库里的三维建模内核（Rust/WASM，不用显卡）
-node packages/forma/bin/beiming-forma.mjs spec   # 看建模管线的语法说明
+npm run for3d:smoke                              # 验证仓库里的三维建模内核（Rust/WASM，不用显卡）
+beiming for3d spec                               # 看内置三维建模管线的语法说明（装包即用）
 beiming paint --help                             # 本机多视角贴图绘制
 beiming film paint-plan --help                   # 作品里的绘制计划、审批与后台执行
 beiming dcc sync --help                          # 导出给 Blender / Unreal 的同步包（实验）
@@ -129,7 +129,7 @@ npm run cases:restore -- style-02-watercolor --source-only # 还原一条归档�
 | 路线 | 定位 | 手册 |
 |---|---|---|
 | **A · 北冥风格路线 · WebGL 三渲二** | 北冥画风的确定性三渲二：程序化造型、三档卡通着色、屏幕空间墨线、Kuwahara 笔触与底板视差（新片可选 `--renderer offscreen` 离屏 WebGPU） | [routes/a-webgl](https://github.com/zz8011/beiming-engine/blob/main/routes/a-webgl/README.md) |
-| **B · 北冥原生 · BNE** | 通用原生渲染（render anything），可复用北冥资产而不限北冥画风；作品写成 TSX 编排文件，由仓内 `packages/raea/` 构建到仓外缓存的原生 GPU 运行时逐帧渲出 | [routes/b-native](https://github.com/zz8011/beiming-engine/blob/main/routes/b-native/README.md) |
+| **B · 北冥原生 · BNE** | 通用原生渲染（render anything），可复用北冥资产而不限北冥画风；作品写成 TSX 编排文件，由仓内 `packages/r3d/` 构建到仓外缓存的原生 GPU 运行时逐帧渲出 | [routes/b-native](https://github.com/zz8011/beiming-engine/blob/main/routes/b-native/README.md) |
 | **C · 北冥代码动画风格 · 86 式** | 页面型代码动画的方法库与 C 模版（含 33 式可执行工艺风格卡）；与 A 共用页面或离屏渲染器，不是另一个 GPU 后端 | [routes/c-style](https://github.com/zz8011/beiming-engine/blob/main/routes/c-style/README.md) |
 | **D · 北冥光追 · 物理路径追踪** | 确定性的物理三维渲染：全局光照、面光源软阴影、拉丝金属与体积特效，调用外部 MIT 路径追踪运行时（`BEIMING_PT_BIN`） | [routes/d-pathtrace](https://github.com/zz8011/beiming-engine/blob/main/routes/d-pathtrace/README.md) |
 
@@ -166,7 +166,7 @@ core/       新内核：基础层、影片文档编译、渲染后端、合成�
 routes/     四条出片路线：总指引、四份手册与模版、导演方法
 films/      作品目录（由 beiming new 生成；films/<名字>/out/ 不提交）
 engine/     画面引擎九层，加作品描述、离屏宿主、B 与 D 路线的出片入口
-packages/   仓内子包：音频母带 audio/、三维建模内核 forma/、B 路线运行时源码 raea/
+packages/   仓内子包：音频母带 audio/、三维建模内核 for3d/、B 路线运行时源码 r3d/
 beiming/    旧中间层里还在用的部分：卡库、帧源、契约与守卫，加八个工具的渲染接线和插件登记
 tools/      beiming 命令的各个子命令，以及质检、规范检查、合规、评测等维护工具
 skills/     随插件分发的三个公开技能
@@ -195,8 +195,8 @@ npm run comp:scan        # 扫描凭据、本机路径与许可边界
 ## 权利与许可
 
 - 仓库自有代码以 [MIT](LICENSE) 发布。第三方代码、字体与采样的来源和许可逐项列在 [THIRD-PARTY.md](THIRD-PARTY.md)。
-- 北冥原生 · BNE 的原生运行时源码位于仓内 `packages/raea/`（`beiming-raea`），经 `beiming b build-runtime` 构建到仓外缓存目录并由 `RAEA_BIN` 指向，编译产物不提交进 git（见 [REUSE.toml](https://github.com/zz8011/beiming-engine/blob/main/REUSE.toml)、[D21](https://github.com/zz8011/beiming-engine/blob/main/docs/DECISIONS.md#D21) 与 [docs/rights/fsl-boundary.md](https://github.com/zz8011/beiming-engine/blob/main/docs/rights/fsl-boundary.md)）。
-- 仓内 3D 建模子包 `packages/forma/` 的许可边界与构建说明见 [packages/forma/README.md](https://github.com/zz8011/beiming-engine/blob/main/packages/forma/README.md) 与 [REUSE.toml](https://github.com/zz8011/beiming-engine/blob/main/REUSE.toml)。
+- 北冥原生 · BNE 的原生运行时源码位于仓内 `packages/r3d/`（`beiming-r3d`），经 `beiming b build-runtime` 构建到仓外缓存目录并由 `R3D_BIN` 指向，编译产物不提交进 git（见 [REUSE.toml](https://github.com/zz8011/beiming-engine/blob/main/REUSE.toml)、[D21](https://github.com/zz8011/beiming-engine/blob/main/docs/DECISIONS.md#D21) 与 [docs/rights/fsl-boundary.md](https://github.com/zz8011/beiming-engine/blob/main/docs/rights/fsl-boundary.md)）。
+- 仓内 3D 建模子包 `packages/for3d/` 的许可边界与构建说明见 [packages/for3d/README.md](https://github.com/zz8011/beiming-engine/blob/main/packages/for3d/README.md) 与 [REUSE.toml](https://github.com/zz8011/beiming-engine/blob/main/REUSE.toml)。
 - 北冥光追 · 物理路径追踪调用第三方开源路径追踪运行时 ThreeRT（meshy-dev/ThreeRT，MIT），运行包不随仓库分发。新系统核心帧源的路径追踪内核派生自 ThreeRT（MIT，版权归 Meshy LLC）与 Blender Cycles（BSD-3-Clause 与 Apache-2.0，版权归各文件头注明的作者）。
 - 《北冥》样片登记的图像素材只有 13 张底板（AI 生成后人工整理，来源见 [assets/plates/plates.json](https://github.com/zz8011/beiming-engine/blob/main/assets/plates/plates.json)），配乐采用 CC0 采样乐器代码编排（见 [audio/CREDITS](https://github.com/zz8011/beiming-engine/blob/main/audio/CREDITS)）；含 AI 生成内容的作品按 [docs/rights/aigc.md](https://github.com/zz8011/beiming-engine/blob/main/docs/rights/aigc.md) 标识。
 - 归档案例的技术状态、用户认可与权利状态相互独立，客户与 IP 相关内部素材默认不还原，不得用于新作品或对外物料（[授权登记](https://github.com/zz8011/beiming-engine/blob/main/docs/rights/register.md)）。

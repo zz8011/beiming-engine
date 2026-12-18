@@ -24,21 +24,21 @@ const sha = buf => createHash('sha256').update(buf).digest('hex');
 
 function setup({ git = true } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'bne-pre-'));
-  const rt = join(root, 'rt', 'raea');
+  const rt = join(root, 'rt', 'r3d');
   mkdirSync(join(rt, 'bin'), { recursive: true });
-  mkdirSync(join(rt, 'share', 'beiming_raea', 'sdk', 'raea', 'src'), { recursive: true });
-  writeFileSync(join(rt, 'share', 'beiming_raea', 'sdk', 'raea', 'src', 'index.ts'), 'export const ok = true;\n');
+  mkdirSync(join(rt, 'share', 'beiming_r3d', 'sdk', 'r3d', 'src'), { recursive: true });
+  writeFileSync(join(rt, 'share', 'beiming_r3d', 'sdk', 'r3d', 'src', 'index.ts'), 'export const ok = true;\n');
   const themeBody = ':root { --brand: red; }\n';
-  mkdirSync(join(rt, 'share', 'beiming_raea', 'engine', 'cli', 'template'), { recursive: true });
-  writeFileSync(join(rt, 'share', 'beiming_raea', 'engine', 'cli', 'template', 'theme.css'), themeBody);
-  const exe = join(rt, 'bin', process.platform === 'win32' ? 'beiming-raea.cmd' : 'beiming-raea');
+  mkdirSync(join(rt, 'share', 'beiming_r3d', 'engine', 'cli', 'template'), { recursive: true });
+  writeFileSync(join(rt, 'share', 'beiming_r3d', 'engine', 'cli', 'template', 'theme.css'), themeBody);
+  const exe = join(rt, 'bin', process.platform === 'win32' ? 'beiming-r3d.cmd' : 'beiming-r3d');
   // 假运行时：render 子命令睡 30 秒（模拟长渲染，供中断测试），其余打印 usage
   writeFileSync(exe, process.platform === 'win32' ? '@echo usage\r\n' : '#!/bin/sh\nif [ "$1" = render ]; then echo "$$" > "$BNE_TEST_PIDFILE"; exec sleep 30; fi\necho usage\n');
   chmodSync(exe, 0o755);
   const libFile = join(rt, 'bin', bundleLibName());
   writeFileSync(libFile, 'fake-bundle');
   chmodSync(libFile, 0o755);
-  writeFileSync(join(rt, 'share', 'beiming_raea', 'VERSION'), `${LOCK.version}\n`);
+  writeFileSync(join(rt, 'share', 'beiming_r3d', 'VERSION'), `${LOCK.version}\n`);
   writeFileSync(join(rt, INSTALL_MARK), JSON.stringify({
     schemaVersion: 2,
     sourceDir: LOCK.sourceDir,
@@ -49,7 +49,7 @@ function setup({ git = true } = {}) {
     bundleLibName: bundleLibName(),
     binarySha256: sha(readFileSync(exe)),
     bundleSha256: sha(readFileSync(libFile)),
-    sdkSha256: hashSdkTree(join(rt, 'share', 'beiming_raea', 'sdk')),
+    sdkSha256: hashSdkTree(join(rt, 'share', 'beiming_r3d', 'sdk')),
     themeSha256: sha(themeBody),
     builtAt: '2026-12-07T00:00:00.000Z',
   }, null, 2) + '\n');
@@ -57,12 +57,12 @@ function setup({ git = true } = {}) {
   mkdirSync(join(film, 'media'), { recursive: true });
   const native = { entry: 'film.tsx', images: [{ to: 'sky.png', from: 'sky-src.png' }] };
   writeFileSync(join(film, 'film.json'), JSON.stringify({ route: 'b', title: '预检', dur: 1, fps: 24, size: [1920, 1080], native }));
-  writeFileSync(join(film, 'film.tsx'), "import { staticFile } from 'beiming-raea';\nexport const sky = staticFile('sky.png');\n");
+  writeFileSync(join(film, 'film.tsx'), "import { staticFile } from 'beiming-r3d';\nexport const sky = staticFile('sky.png');\n");
   writeFileSync(join(film, 'media', 'sky.png'), 'not really a png');
   const prepared = { schemaVersion: 1, assets: { 'sky.png': sha(Buffer.from('not really a png')) }, specs: { images: specHash(native, 'images'), models: specHash(native, 'models'), sequences: specHash(native, 'sequences'), audio: specHash(native, 'audio') } };
   writeFileSync(join(film, 'media', 'prepared.json'), JSON.stringify(prepared));
   if (git) spawnSync('git', ['init', '-q'], { cwd: root, timeout: 30000 });
-  const env = { ...process.env, RAEA_BIN: exe };
+  const env = { ...process.env, R3D_BIN: exe };
   const run = () => spawnSync(process.execPath, [ENTRY, film, '--check-only', '--json'], { encoding: 'utf8', env, timeout: 60000 });
   return { root, film, run, env };
 }
