@@ -12,6 +12,7 @@ import { clearTimeout, setTimeout } from 'node:timers';
 import { CoreError } from '../../kernel/errors.mjs';
 import { createPostProcessingResources } from './tsl/resources.mjs';
 import { compareHostFrames, createFrameClock, createRgbaReader, linearRgbaToUint8 } from './host-utils.mjs';
+import { collectFrameTelemetry } from './telemetry.mjs';
 import { createYuvPacker, rgbaToYuv420pCpu } from './yuv.mjs';
 
 export { compareHostFrames, createFrameClock, createRgbaReader, createYuvPacker, linearRgbaToUint8, rgbaToYuv420pCpu };
@@ -348,6 +349,15 @@ export async function createHost({
   const works = [];
   let rgbaReader = null;
   let yuvPacker = null;
+  let auxTarget = null;
+  const ensureAuxTarget = () => {
+    auxTarget ??= resources.track(new THREE.RenderTarget(
+      Math.max(1, Math.round(width / 4)),
+      Math.max(1, Math.round(height / 4)),
+      { type: THREE.FloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter },
+    ), 'aux-rt');
+    return auxTarget;
+  };
   const defaultReadback = renderer.readRenderTargetPixelsAsync;
   const pipeline = (node) => {
     const p = new THREE.RenderPipeline(renderer, node);
@@ -428,13 +438,39 @@ export async function createHost({
       check();
       stepped.set(work, rt);
     },
-    renderFrame(work, f) {
+    renderFrame(work, f, opts = null) {
       check();
       clock.tick((f * 1000) / fps);
       const rt = targetFor(work);
       renderer.setRenderTarget(rt);
       work.render(f);
-      return readRgba(rt);
+      const wantInspect = opts?.inspect === true;
+      const wantAov = Array.isArray(opts?.aov) && opts.aov.length > 0;
+      if (!wantInspect && !wantAov) return readRgba(rt);
+      return readRgba(rt).then(async (pixels) => {
+        const result = await collectFrameTelemetry({
+          THREE,
+          TSL,
+          renderer,
+          work,
+          frame: f,
+          width,
+          height,
+          pixels,
+          aov: wantAov ? opts.aov : [],
+          getAuxTarget: ensureAuxTarget,
+        });
+        check();
+        return {
+          pixels,
+          width,
+          height,
+          colorSpace: 'srgb',
+          format: 'rgba8',
+          layers: result.layers,
+          meta: result.meta,
+        };
+      });
     },
     renderFrameYuv(work, f) {
       check();

@@ -15,6 +15,7 @@ import { createRenderBackendRegistry } from '../../core/kernel/spi.mjs';
 import { encodePng } from '../observe/sheet.mjs';
 import { loadFilmModule, resolveFilmModule } from './film-module.mjs';
 import { loadPlugins } from './plugins.mjs';
+import { buildProbeMeta } from './probe-telemetry.mjs';
 
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 const unsupported = (message, at, received) => attachEnvelope(new CoreError({ code: 'CAPABILITY_UNSUPPORTED', path: at, received, expected: message, message }));
@@ -70,7 +71,7 @@ export async function probeRenderer({ filmDir, shotId, channel = 'beauty', frame
   if (!Number.isFinite(maxWidth) || maxWidth < 2) throw invalid('maxWidth 至少为 2', '/maxWidth', maxWidth);
   // 目标宽取不超过 maxWidth 的偶数（编码要求偶数边长），高按比例。
   const targetWidth = Math.max(2, 2 * Math.floor(Math.min(maxWidth, plan.output.size[0]) / 2));
-  const { frames: [shotFrame] } = await preview(plan, { backends, at: [frame], scale: targetWidth / plan.output.size[0], signal });
+  const { frames: [shotFrame] } = await preview(plan, { backends, at: [frame], scale: targetWidth / plan.output.size[0], signal, inspect: true });
   const { width, height, pixels, format } = shotFrame;
   if (format !== 'rgba8') throw unsupported('试渲目前只出 8 位 sRGB 画面（镜头 colorRef 用 srgb）', '/colorRef', format);
   const rgb = Buffer.alloc(width * height * 3);
@@ -79,8 +80,9 @@ export async function probeRenderer({ filmDir, shotId, channel = 'beauty', frame
     rgb[o] = pixels[i]; rgb[o + 1] = pixels[i + 1]; rgb[o + 2] = pixels[i + 2];
     if (flat && (pixels[i] !== pixels[0] || pixels[i + 1] !== pixels[1] || pixels[i + 2] !== pixels[2])) flat = false;
   }
+  const meta = buildProbeMeta({ width, height, pixels, flat, telemetry: shotFrame.telemetry });
   // flat：整张图一个颜色。作品模块没画东西、相机对着空处时就是这样，调用方可以直接据此判空。
-  return { format: 'png', width, height, channel, shotId, frame, sha256: shotFrame.sha256, flat, dataUrl: `data:image/png;base64,${encodePng({ width, height, rgb }).toString('base64')}` };
+  return { format: 'png', width, height, channel, shotId, frame, sha256: shotFrame.sha256, flat, dataUrl: `data:image/png;base64,${encodePng({ width, height, rgb }).toString('base64')}`, meta };
 }
 
 /** 能力清单里的插件一行：不带本机目录（能力清单不回传宿主路径）。 */

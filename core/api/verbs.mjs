@@ -78,11 +78,17 @@ export async function preview(planOrSpec, opts = {}) {
     if (!Number.isFinite(scale) || scale <= 0 || scale > 1) {
       throw invalid('scale 必须在 (0,1] 内', '/scale', scale);
     }
+    if (opts.inspect !== undefined && typeof opts.inspect !== 'boolean') {
+      throw invalid('inspect 必须是布尔值', '/inspect', opts.inspect);
+    }
+    if (opts.aov !== undefined && !(Array.isArray(opts.aov) && opts.aov.every((x) => typeof x === 'string'))) {
+      throw invalid('aov 必须是字符串数组', '/aov', opts.aov);
+    }
     const scaledSize = plan.output.size.map((n) => Math.max(2, 2 * Math.round((n * scale) / 2)));
     const scaledBase = { ...plan, output: { ...plan.output, size: scaledSize } };
     const previewLockHash = computeIrLockHash({ ...scaledBase, previewFrames: frames, previewScale: scale });
     const scaled = Object.freeze({ ...scaledBase, lockHash: previewLockHash });
-    const result = await captureRun(scaled, { ...opts, runId: id }, { selected: frames, keepPixels: true });
+    const result = await captureRun(scaled, { ...opts, runId: id }, { selected: frames, keepPixels: true, inspect: opts.inspect === true, aov: opts.aov });
     return {
       ok: true,
       runId: result.id,

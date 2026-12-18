@@ -550,3 +550,32 @@ test('EXP-PR43-R2 离屏宿主按 dispose/close 所有权单次释放 work，避
   assert.equal(hostCloseCalls, 1);
   assert.deepEqual(closeOrder, ['work-dispose', 'host-close']);
 });
+
+test('P1 离屏会话透传 opts.inspect 并将空间体检 meta 完整挂在 FramePacket.telemetry.spatial 上', async () => {
+  const seenOpts = [];
+  const spatialMeta = {
+    tier: 'spatial', frame: 2, size: [1, 1],
+    entities: [{ id: 1, name: 'hero', role: 'hero', bbox2d: [0, 0, 1, 1], pxArea: 1, visible: 1 }],
+    texts: [{ id: 't0', text: '北冥', bbox2d: [0, 0, 1, 1], outside: false }],
+    probes: { groundY: 0, belowGround: [], nearClip: [] }, warnings: [],
+  };
+  const backend = createWebGpuRenderBackend({
+    openOffscreenHost: async () => ({
+      async load() { return { dispose() {} }; },
+      async renderFrame(_work, frame, opts) {
+        seenOpts.push({ frame, opts });
+        return opts?.inspect
+          ? { width: 1, height: 1, colorSpace: 'srgb', format: 'rgba8', pixels: new Uint8Array([200, 200, 200, 255]), layers: {}, meta: spatialMeta }
+          : new Uint8Array([10, 20, 30, 255]);
+      },
+      async dispose() {},
+    }),
+  });
+  const session = await backend.open({ output: { size: [1, 1], fps: 24 }, module: 'm.mjs' });
+  try {
+    assert.equal((await session.renderFrame(1)).telemetry, undefined);
+    const inspected = await session.renderFrame(2, { inspect: true });
+    assert.equal(seenOpts[1].opts.inspect, true);
+    assert.deepEqual(inspected.telemetry, { entities: spatialMeta.entities, texts: spatialMeta.texts, luma: null, spatial: spatialMeta });
+  } finally { await session.close(); }
+});
