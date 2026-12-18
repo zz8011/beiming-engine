@@ -45,13 +45,13 @@ export function supportsNodeZstd() {
   return typeof zlib.createZstdDecompress === 'function';
 }
 
-export function tarBin(platform = process.platform, env = process.env) {
+export function tarBin(platform = process.platform, env = process.env, exists = existsSync) {
   if (platform !== 'win32') return 'tar';
   const sysRoot = (typeof env?.SystemRoot === 'string' && env.SystemRoot.trim())
     || (typeof env?.SYSTEMROOT === 'string' && env.SYSTEMROOT.trim())
     || 'C:\\Windows';
   const sysTar = win32.join(sysRoot, 'System32', 'tar.exe');
-  if (process.platform === 'win32' && !existsSync(sysTar)) return 'tar';
+  if ((exists !== existsSync || process.platform === 'win32') && !exists(sysTar)) return 'tar';
   return sysTar;
 }
 

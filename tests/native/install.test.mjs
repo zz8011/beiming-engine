@@ -8,7 +8,7 @@ import http from 'node:http';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, win32 } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { deflateSync, gzipSync, zstdCompressSync } from 'node:zlib';
@@ -563,8 +563,15 @@ test('--postinstall 永不阻断主包安装（跳过变量 / CI / pending-ci / 
 });
 
 test('Windows tarBin 选择 System32\\tar.exe、zip 遇 tar ENOENT 回退 PowerShell 与 HTTPS→HTTP 降级重定向守卫', async (t) => {
-  assert.equal(tarBin('win32', { SystemRoot: 'D:\\Windows' }), 'D:\\Windows\\System32\\tar.exe');
-  assert.equal(tarBin('win32', {}), 'C:\\Windows\\System32\\tar.exe');
+  const work = mkdtempSync(join(tmpdir(), 'bne-win-zip-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const mockWinRoot = join(work, 'mock-win');
+  mkdirSync(join(mockWinRoot, 'System32'), { recursive: true });
+  writeFileSync(join(mockWinRoot, 'System32', 'tar.exe'), '');
+  assert.equal(tarBin('win32', { SystemRoot: mockWinRoot }), win32.join(mockWinRoot, 'System32', 'tar.exe'));
+  assert.equal(tarBin('win32', { SystemRoot: 'D:\\Windows' }, () => true), 'D:\\Windows\\System32\\tar.exe');
+  assert.equal(tarBin('win32', { SystemRoot: 'D:\\MissingWin' }, () => false), 'tar');
+  assert.equal(tarBin('win32', {}, () => true), 'C:\\Windows\\System32\\tar.exe');
   assert.equal(tarBin('darwin', {}), 'tar');
   assert.equal(tarBin('linux', {}), 'tar');
 
@@ -577,8 +584,6 @@ test('Windows tarBin 选择 System32\\tar.exe、zip 遇 tar ENOENT 回退 PowerS
   assert.doesNotThrow(() => assertSafeRedirect(new URL('https://localhost/a.tar.zst'), new URL('http://127.0.0.1:8080/a.tar.zst')));
 
   // 模拟 win32 上 zip 解包时 tar 抛 ENOENT → 必须正确回退调用 powershell Expand-Archive
-  const work = mkdtempSync(join(tmpdir(), 'bne-win-zip-'));
-  t.after(() => rmSync(work, { recursive: true, force: true }));
   const version = '0.1.0-win-test';
   const sourceTree = 'b'.repeat(40);
   const fakeZip = join(work, 'beiming-r3d-0.1.0-win-test-win32-x64.zip');
