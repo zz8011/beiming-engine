@@ -191,7 +191,7 @@ export function createLocalExecutor(opts = {}) {
       session = await ctx.backends.get(backend).open(shotPlan, signal);
       for (let frame = startFrame; frame < endFrame; frame += 1) {
         signal.throwIfAborted();
-        const packet = await session.renderFrame(frame, { aov: ctx.aov });
+        const packet = await session.renderFrame(frame, ctx.inspect ? { aov: ctx.aov, inspect: true } : { aov: ctx.aov });
         signal.throwIfAborted();
         frames.push(Object.freeze({ shotId, frame, backend, hash: hashPixels(packet, frame), width: packet.width, height: packet.height }));
         ctx.done += 1;
@@ -273,7 +273,7 @@ export function createLocalExecutor(opts = {}) {
   }
 
   async function execute(plan, execOpts = {}) {
-    const { outDir, signal, onProgress } = execOpts;
+    const { outDir, signal, onProgress, aov, inspect } = execOpts;
     if (typeof outDir !== 'string' || !outDir.trim()) throw new TypeError('execute: outDir 必须是非空字符串');
     const shots = normalizeShots(plan);
     const planId = plan.id ?? plan.lockHash;
@@ -295,7 +295,7 @@ export function createLocalExecutor(opts = {}) {
       plan, shots: new Map(shots.map((shot) => [shot.id, shot])), store, log, onProgress,
       controller, external: signal, signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
       fail(err) { failures.push(err); controller.abort(err); },
-      aov: plan.aov ?? plan.delivery?.aov ?? [], backendIds, backends: selectedBackends,
+      aov: aov ?? plan.aov ?? plan.delivery?.aov ?? [], inspect: Boolean(inspect ?? plan.inspect), backendIds, backends: selectedBackends,
       deviceClasses: [...new Set([...selectedBackends.values()].map((backend) => backend.deviceClass))],
       total: shots.reduce((sum, shot) => sum + shot.end - shot.start, 0), done: 0, closed: 0, results: [], trace: [],
     };

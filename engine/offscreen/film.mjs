@@ -69,6 +69,7 @@ export async function createFilm({ THREE, TSL, renderer, pipeline, width: W, hei
     const pipe = draw ? vec4(sRGBTransferEOTF(mix(look.node.rgb, ov.rgb, ov.a.mul(overlayOn))), 1) : look.output;
     const post = pipeline(pipe);
     let dirty = false;   // 画布上可能有上一帧画的内容（与「这帧叠不叠图」分开跟踪）
+    const workTexts = f => (texts ? normalizeTexts(texts(Math.min(f / rate, dur - 1e-6))) : []);
     return {
       dur,
       depthBuffer: false,   // 宿主只接收全屏合成；场景深度保存在 look 的内部目标。
@@ -114,7 +115,19 @@ export async function createFilm({ THREE, TSL, renderer, pipeline, width: W, hei
         markGpu(renderer, 'compose');
         post.render();
       },
-      texts: f => (texts ? normalizeTexts(texts(Math.min(f / rate, dur - 1e-6))) : []),
+      texts: workTexts,
+      inspect(f) {
+        const t = Math.min(f / rate, dur - 1e-6);
+        const { entry } = table.at(t, frameOf(t, rate));
+        const S = entry.shot;
+        return {
+          scene: S.scene,
+          camera: S.camera,
+          entities: S.entities ?? null,
+          texts: workTexts(f),
+          groundY: S.groundY === undefined ? 0 : S.groundY,
+        };
+      },
       dispose() {
         look.dispose();
         overlayCache?.clear();

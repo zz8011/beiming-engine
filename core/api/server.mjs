@@ -271,17 +271,17 @@ export function createV4ControlPlane(opts = {}) {
     film.probeInFlight.set(shotId, ac);
     const started = performance.now();
     try {
-      const ops = Array.isArray(body.ops) ? body.ops : [];
-      const rev = film.rev;
+      const ops = Array.isArray(body.ops) ? body.ops : [], rev = film.rev;
       const previewDoc = ops.length ? applyPatchTransaction(film.doc, ops).doc : film.doc;
       const rendered = await opts.probeRenderer({ filmId, filmDir: filmDirOf(filmId), shotId, channel: body.channel ?? 'beauty', frame: body.frame ?? 0, tier: body.tier ?? 'proxy', maxWidth: body.maxWidth ?? 960, doc: previewDoc, signal: ac.signal });
+      const { meta: probeMeta, ...previewRest } = plainRecord(rendered) && plainRecord(rendered.meta) ? rendered : { meta: null };
       film.ledger.probes += 1;
       return {
         format: 'probe/0.1', ok: true, overlayId: body.overlayId ?? `ovl_${randomBytes(3).toString('hex')}`,
         filmId, baseRev: body.baseRev ?? rev, rev, shotId, frame: body.frame ?? 0, tier: body.tier ?? 'proxy',
-        meta: { format: 'meta/0.1', rev, transient: true, diskWrites: 0 },
+        meta: { ...(probeMeta ?? {}), format: 'meta/0.1', rev, transient: true, diskWrites: 0 },
         receipt: { format: 'shot-render-receipt/1.0', shotId, rev, timingMs: { wallTotalMs: Number((performance.now() - started).toFixed(2)) } },
-        preview: rendered,
+        preview: probeMeta ? previewRest : rendered,
       };
     } finally {
       if (film.probeInFlight.get(shotId) === ac) film.probeInFlight.delete(shotId);

@@ -2,7 +2,7 @@
 // 改动文件强阻断入口：node tools/repo-check/lint-changed.mjs（缺 node_modules / eslint 时显式退出码 3，绝不静默返回 0）。
 // 规则：@eslint/js 的 recommended + no-empty 强阻断（含禁止空 catch {}），未使用变量为警告。
 // 运行环境按目录区分：
-//   浏览器端  engine/ 各层、src/、lab/、routes/*/template/、site/ 的页面脚本、films/
+//   浏览器端  engine/ 各层、src/、lab/、routes/*/template/、site/ 的页面脚本、films/、examples/r3d/title/
 //   Node 端   core/、packages/、beiming/、tools/、tests/、.claude/hooks/、.githooks/、各处的 *.test.*、engine/render/、engine/native/ 与 engine/offscreen/ 的 .mjs 入口脚本、examples/r3d/tools/、site/dev/ 的脚本、*.config.*、
 //             作品目录里的 tools/*.mjs（离屏对拍之类）
 //   两种都给  会把回调交给 page.evaluate 在页面里执行的 Node 脚本：engine/render、engine/native/bridge、tools/site-qa.mjs、tools/rtx、tools/offscreen/compare.mjs、tests/offscreen/glsl-reference.mjs、
@@ -19,7 +19,7 @@ const REPO_ROOT = path.dirname(fileURLToPath(import.meta.url));
 
 const BROWSER = [
   'engine/**/*.{js,mjs}', 'src/**/*.js', 'lab/**/*.js', 'routes/**/template/**/*.js', 'site/**/*.js', 'films/**/*.js',
-  'beiming/sources/three/**/*.js',
+  'examples/r3d/title/*.js', 'beiming/sources/three/**/*.js',
 ];
 // 纯浏览器脚本：虽然落在 beiming/** 下，但只在页面里跑，绝不能拿到 Node 全局（process / Buffer / require）。
 // NODE 块必须显式忽略它们，否则后面的 NODE 覆盖会盖掉 BROWSER 的浏览器全局。

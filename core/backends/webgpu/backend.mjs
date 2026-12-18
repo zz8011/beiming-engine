@@ -336,11 +336,14 @@ function wrapOffscreenSession(host, work, { width, height, run, close }) {
       }
       const outWidth = raw.width ?? width;
       const outHeight = raw.height ?? height;
+      const hasSpatial = raw.meta && typeof raw.meta === 'object'
+        && (opts.inspect === true || typeof raw.meta.tier === 'string' || raw.meta.probes !== undefined || raw.meta.warnings !== undefined);
       const telemetry = raw.meta && typeof raw.meta === 'object'
         ? {
           entities: raw.meta.entities ?? [],
           texts: raw.meta.texts ?? [],
           luma: raw.meta.stats?.luma ?? raw.meta.luma ?? null,
+          ...(hasSpatial ? { spatial: raw.meta } : {}),
         }
         : undefined;
       const { format, colorSpace, pixels } = convertOffscreenFrame(raw, opts, outWidth, outHeight);

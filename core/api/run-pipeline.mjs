@@ -267,7 +267,7 @@ export async function loadDeclaredTracks(plan, opts) {
  * - LocalExecutor 使用独立临时目录作为内部兜底，绝不在 process.cwd() 创建 ./runs/。
  * - 支持通过 opts.executor 或 opts.createExecutor 注入外部（异构集群）执行器；外部执行器直接带回的帧与 renderFrame 帧走同一入队/有序投递路径。
  */
-export async function captureRun(plan, opts, { selected = null, keepPixels = false, onOrderedPacket = null, onAbort = null } = {}) {
+export async function captureRun(plan, opts, { selected = null, keepPixels = false, onOrderedPacket = null, onAbort = null, inspect = false, aov = undefined } = {}) {
   const registry = registryFor(opts);
   const ownStore = !opts.jobStore;
   const store = opts.jobStore ?? await createSqliteJobStore(':memory:');
@@ -346,7 +346,7 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
     const ownedPixels = cloneTypedPixels(packet.pixels);
     const ownedPacket = { ...packet, pixels: ownedPixels };
     summaries.set(packet.frame, keepPixels
-      ? { frame: packet.frame, width: packet.width, height: packet.height, colorSpace: packet.colorSpace, format: packet.format, pixels: cloneTypedPixels(ownedPixels), sha256, meta }
+      ? { frame: packet.frame, width: packet.width, height: packet.height, colorSpace: packet.colorSpace, format: packet.format, pixels: cloneTypedPixels(ownedPixels), sha256, meta, telemetry: packet.telemetry ?? null, ...(packet.aux?.size ? { aux: packet.aux } : {}) }
       : { frame: packet.frame, width: packet.width, height: packet.height, colorSpace: packet.colorSpace, format: packet.format, sha256, meta });
     pendingByFrame.set(packet.frame, ownedPacket);
     deliveryChain = deliveryChain.then(async () => {
@@ -487,6 +487,8 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
         signal: opts.signal,
         backends,
         selectedFrames: selected ?? null,
+        ...(aov !== undefined ? { aov } : {}),
+        ...(inspect ? { inspect: true } : {}),
         onShardReady: isStreaming ? handleShardReady : undefined,
       },
     );

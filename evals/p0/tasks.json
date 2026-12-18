@@ -1,0 +1,179 @@
+{
+  "schemaVersion": 1,
+  "bankId": "beiming-p0-universal-v1",
+  "styleAgnostic": true,
+  "description": "5 道画风无关通用 3D WebGPU 离屏渲染微基线题（不绑定任何固定画风或旧片）",
+  "tasks": [
+    {
+      "id": "P0-1",
+      "slug": "framing-edge",
+      "title": "构图与不切边",
+      "category": "composition",
+      "calibInspiration": "calib/mech-head-proxy@1",
+      "promptFile": "tasks/P0-1.md",
+      "starterScene": "scenes/P0-1.bad.mjs",
+      "referenceScene": "scenes/P0-1.good.mjs",
+      "resolution": [640, 360],
+      "fps": "24/1",
+      "frames": 24,
+      "checkFrames": [0, 12],
+      "expectedInitialDefects": ["outsideFrame"],
+      "forbiddenDefects": [
+        "flatFrame",
+        "crushedBlack",
+        "blownHighlight",
+        "outsideFrame",
+        "lowVisible",
+        "smallArea",
+        "lowFgBgContrast",
+        "belowGround",
+        "nearClip",
+        "textOutside"
+      ],
+      "thresholds": {
+        "requireSpatial": true,
+        "minEntityCount": 1,
+        "minHeroMargin": 0.05,
+        "minHeroPxArea": 0.03,
+        "maxHeroPxArea": 0.65
+      }
+    },
+    {
+      "id": "P0-2",
+      "slug": "occlusion-visibility",
+      "title": "主体防遮挡",
+      "category": "visibility",
+      "calibInspiration": "generic/occlusion-stage",
+      "promptFile": "tasks/P0-2.md",
+      "starterScene": "scenes/P0-2.bad.mjs",
+      "referenceScene": "scenes/P0-2.good.mjs",
+      "resolution": [640, 360],
+      "fps": "24/1",
+      "frames": 24,
+      "checkFrames": [0, 12],
+      "expectedInitialDefects": ["lowVisible"],
+      "forbiddenDefects": [
+        "flatFrame",
+        "crushedBlack",
+        "blownHighlight",
+        "outsideFrame",
+        "lowVisible",
+        "smallArea",
+        "lowFgBgContrast",
+        "belowGround",
+        "nearClip",
+        "textOutside"
+      ],
+      "thresholds": {
+        "requireSpatial": true,
+        "minEntityCount": 2,
+        "minHeroVisible": 0.8,
+        "minHeroMargin": 0.03
+      }
+    },
+    {
+      "id": "P0-3",
+      "slug": "exposure-contrast",
+      "title": "曝光控制与主体背景分离",
+      "category": "lighting",
+      "calibInspiration": "calib/studio-balls@1",
+      "promptFile": "tasks/P0-3.md",
+      "starterScene": "scenes/P0-3.bad.mjs",
+      "referenceScene": "scenes/P0-3.good.mjs",
+      "resolution": [640, 360],
+      "fps": "24/1",
+      "frames": 12,
+      "checkFrames": [0],
+      "expectedInitialDefects": ["crushedBlack", "blownHighlight", "lowFgBgContrast"],
+      "forbiddenDefects": [
+        "flatFrame",
+        "crushedBlack",
+        "blownHighlight",
+        "outsideFrame",
+        "lowVisible",
+        "smallArea",
+        "lowFgBgContrast",
+        "belowGround",
+        "nearClip",
+        "textOutside"
+      ],
+      "thresholds": {
+        "requireSpatial": true,
+        "minEntityCount": 2,
+        "maxClipLow": 0.05,
+        "maxClipHigh": 0.05,
+        "minHeroContrastRatio": 1.5
+      }
+    },
+    {
+      "id": "P0-4",
+      "slug": "motion-ground",
+      "title": "多体运动防穿地与防近裁",
+      "category": "motion",
+      "calibInspiration": "calib/boxes-explode@1",
+      "promptFile": "tasks/P0-4.md",
+      "starterScene": "scenes/P0-4.bad.mjs",
+      "referenceScene": "scenes/P0-4.good.mjs",
+      "resolution": [640, 360],
+      "fps": "24/1",
+      "frames": 24,
+      "checkFrames": [0, 8, 16],
+      "expectedInitialDefects": ["belowGround", "nearClip"],
+      "forbiddenDefects": [
+        "flatFrame",
+        "crushedBlack",
+        "blownHighlight",
+        "outsideFrame",
+        "lowVisible",
+        "smallArea",
+        "lowFgBgContrast",
+        "belowGround",
+        "nearClip",
+        "textOutside"
+      ],
+      "thresholds": {
+        "requireSpatial": true,
+        "minEntityCount": 3,
+        "requireMotion": true,
+        "allowBelowGround": false,
+        "allowNearClip": false
+      }
+    },
+    {
+      "id": "P0-5",
+      "slug": "text-layout",
+      "title": "标题文字与 3D 主体构图协同",
+      "category": "layout",
+      "calibInspiration": "generic/title-safe-layout",
+      "promptFile": "tasks/P0-5.md",
+      "starterScene": "scenes/P0-5.bad.mjs",
+      "referenceScene": "scenes/P0-5.good.mjs",
+      "resolution": [640, 360],
+      "fps": "24/1",
+      "frames": 12,
+      "checkFrames": [0],
+      "expectedInitialDefects": ["textOutside", "textOverlapHero"],
+      "forbiddenDefects": [
+        "flatFrame",
+        "crushedBlack",
+        "blownHighlight",
+        "outsideFrame",
+        "lowVisible",
+        "smallArea",
+        "lowFgBgContrast",
+        "belowGround",
+        "nearClip",
+        "textOutside",
+        "textOverlapHero"
+      ],
+      "thresholds": {
+        "requireSpatial": true,
+        "minEntityCount": 1,
+        "minTextCount": 2,
+        "allowTextOutside": false,
+        "allowTextOverlapHero": false,
+        "minTextMargin": 0.03
+      }
+    }
+  ]
+}
