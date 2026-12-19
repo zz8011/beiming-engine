@@ -1624,8 +1624,10 @@ test('release.yml：只能手动触发，默认演练；先复用 ci.yml 与双�
   assert.match(jobs['build-r3d'], /CARGO_TARGET_DIR: \$\{\{ runner\.temp \}\}\/r3d-target/);
   assert.match(jobs['build-r3d'], /workspaces: packages\/r3d -> \$\{\{ steps\.prep\.outputs\.rust_cache_target \}\}/);
   assert.doesNotMatch(jobs['build-r3d'], /workspaces: packages\/r3d -> \$\{\{ runner\.temp \}\}/, 'Swatinem/rust-cache 内部使用 path.join，禁止向 workspaces 传入绝对路径');
-  assert.match(jobs['build-r3d'], /prefix-key: r3d-v2-\$\{\{ matrix\.platform \}\}/);
+  assert.match(jobs['build-r3d'], /prefix-key: \$\{\{ matrix\.platform == 'darwin-arm64' && 'r3d-v3' \|\| 'r3d-v2' \}\}-\$\{\{ matrix\.platform \}\}/);
   assert.match(jobs['build-r3d'], /cache-on-failure: true/);
+  assert.match(jobs['build-r3d'], /CARGO_PROFILE_DIST_DEBUG=0/);
+  assert.match(jobs['build-r3d'], /CARGO_PROFILE_DIST_LTO=false/);
   assert.match(jobs['build-r3d'], /cargo build --release --locked --lib[\s\S]*--manifest-path engine\/bundle\/Cargo\.toml/);
   assert.match(jobs['build-r3d'], /--target-dir "\$CARGO_TARGET_DIR"/);
   const releaseDoc = parseYaml(text, { strict: true, uniqueKeys: true });

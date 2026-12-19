@@ -1,0 +1,1 @@
+- 修复 `.github/workflows/release.yml` 中 `darwin-arm64` 在 7 GB 内存托管 `macos-26` 运行器上最终链接与 `dsymutil` 因 thin-LTO + DWARF 触发 38 分钟以上 swap 抖动超时的问题（仅对 `darwin-arm64` 设 `CARGO_PROFILE_DIST_DEBUG=0`、`CARGO_PROFILE_DIST_LTO=false` 并升级其缓存键 `r3d-v3-darwin-arm64`，保留 `linux-x64` / `win32-x64` 现有热缓存与 `link-jit.sh` 的 `strip -x` / `jit.entitlements` 签名校验）。

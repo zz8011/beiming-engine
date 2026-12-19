@@ -181,7 +181,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: packages/r3d -> ${{ steps.prep.outputs.rust_cache_target }}
-          prefix-key: r3d-v2-${{ matrix.platform }}
+          prefix-key: ${{ matrix.platform == 'darwin-arm64' && 'r3d-v3' || 'r3d-v2' }}-${{ matrix.platform }}
           cache-on-failure: true
       - name: 清理磁盘并安装 Linux 原生编译依赖
         if: matrix.platform == 'linux-x64' && runner.environment != 'self-hosted'
@@ -214,10 +214,17 @@ jobs:
       - name: 构建并打包原生运行时归档（--profile dist）
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/r3d-target
+          TARGET_PLATFORM: ${{ matrix.platform }}
         run: |
           set -euo pipefail
+          if [ "$TARGET_PLATFORM" = "darwin-arm64" ]; then
+            # 托管 macos-26 仅 7 GB 内存，dist 的 thin-LTO + line-tables-only DWARF 会在最终链接与 dsymutil 阶段触发 38m+ swap 抖动；
+            # release.yml 不分发 .dSYM，关闭 darwin-arm64 的 dist DWARF 与 thin-LTO（仍保留 link-jit.sh 的 strip -x 与 jit.entitlements 签名）
+            export CARGO_PROFILE_DIST_DEBUG=0
+            export CARGO_PROFILE_DIST_LTO=false
+          fi
           node tools/ci/package-native-release.mjs pack \
-            --platform "${{ matrix.platform }}" \
+            --platform "$TARGET_PLATFORM" \
             --profile dist \
             --dest "$RUNNER_TEMP/r3d-stage" \
             --target-dir "$CARGO_TARGET_DIR" \
