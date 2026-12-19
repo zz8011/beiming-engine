@@ -285,6 +285,9 @@ export async function runSubprocess(cmd, args = [], opts = {}) {
     } catch (err) {
       state.settled = true;
       if (!child) return spawnError(err);
+      // 先用句柄同步终止直接子进程：Windows 的 taskkill 是另起的进程，启动这段时间里子进程照常运行；
+      // 紧随其后的整树清理负责孙进程（此刻子进程刚起，尚未有机会派生）。
+      child.kill('SIGKILL');
       const killed = child.pid ? killProcessTree(child.pid, { graceful: false, graceMs }) : Promise.resolve();
       killed.finally(cleanup).then(() => reject(err), (cause) =>
         reject(new AggregateError([err, cause], '子进程初始化及进程树清理失败', { cause: err })));
