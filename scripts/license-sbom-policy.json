@@ -51,16 +51,46 @@
     "inria-3dgs"
   ],
   "verifiedPythonLicenses": {
-    "brotli": { "version": "1.2.1", "license": "MIT" },
-    "cffi": { "version": "2.1.1", "license": "MIT-0" },
-    "fonttools": { "version": "4.68.0", "license": "MIT" },
-    "numpy": { "version": "2.5.4", "license": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0" },
-    "pillow": { "version": "13.0.0", "license": "MIT-CMU" },
-    "pycparser": { "version": "3.12", "license": "BSD-3-Clause" },
-    "ruff": { "version": "0.17.5", "license": "MIT" },
-    "scipy": { "version": "1.18.1", "license": "BSD-3-Clause" },
-    "soundfile": { "version": "0.14.0", "license": "BSD-3-Clause" },
-    "typing-extensions": { "version": "4.16.0", "license": "PSF-2.0" }
+    "brotli": {
+      "version": "1.2.1",
+      "license": "MIT"
+    },
+    "cffi": {
+      "version": "2.1.1",
+      "license": "MIT-0"
+    },
+    "fonttools": {
+      "version": "4.68.0",
+      "license": "MIT"
+    },
+    "numpy": {
+      "version": "2.5.4",
+      "license": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0"
+    },
+    "pillow": {
+      "version": "13.0.0",
+      "license": "MIT-CMU"
+    },
+    "pycparser": {
+      "version": "3.12",
+      "license": "BSD-3-Clause"
+    },
+    "ruff": {
+      "version": "0.17.5",
+      "license": "MIT"
+    },
+    "scipy": {
+      "version": "1.18.1",
+      "license": "BSD-3-Clause"
+    },
+    "soundfile": {
+      "version": "0.14.0",
+      "license": "BSD-3-Clause"
+    },
+    "typing-extensions": {
+      "version": "4.16.0",
+      "license": "PSF-2.0"
+    }
   },
   "reviewedExceptions": [
     {
@@ -92,12 +122,6 @@
       "reason": "First-party package label declared in packages/for3d/package.json."
     },
     {
-      "ecosystem": "npm",
-      "namePrefix": "packages/r3d/",
-      "license": "FSL-1.1-ALv2",
-      "reason": "Pre-existing packages/r3d SDK subtree governed by docs/rights/fsl-boundary.md."
-    },
-    {
       "ecosystem": "cargo",
       "name": "for3d",
       "version": "0.4.5",
@@ -112,21 +136,2355 @@
     },
     {
       "ecosystem": "cargo",
-      "namePrefix": "packages/r3d/",
+      "name": "beiming-for3d-cli",
+      "version": "0.4.5",
+      "license": "beiming-engine",
+      "path": "packages/for3d/crates/beiming-for3d-cli/Cargo.toml",
+      "sha256": "4c370568d8ea783840af1159caf93d500cc317353f6e83767ec7b262c7e0a118",
+      "reason": "First-party packages/for3d workspace member inheriting license = \"beiming-engine\" from packages/for3d/Cargo.toml."
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-for3d-core",
+      "version": "0.4.5",
+      "license": "beiming-engine",
+      "path": "packages/for3d/crates/beiming-for3d-core/Cargo.toml",
+      "sha256": "79e63663009ee6c1c7f8d29e734d3ad74b833e357f85b23f798302410e129f1e",
+      "reason": "First-party packages/for3d workspace member inheriting license = \"beiming-engine\" from packages/for3d/Cargo.toml."
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-for3d-lang",
+      "version": "0.4.5",
+      "license": "beiming-engine",
+      "path": "packages/for3d/crates/beiming-for3d-lang/Cargo.toml",
+      "sha256": "50bd4e805c82d79baad5af60c9a1413b248efaf89c5802d2dae67a92943b6317",
+      "reason": "First-party packages/for3d workspace member inheriting license = \"beiming-engine\" from packages/for3d/Cargo.toml."
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-for3d-mcp",
+      "version": "0.4.5",
+      "license": "beiming-engine",
+      "path": "packages/for3d/crates/beiming-for3d-mcp/Cargo.toml",
+      "sha256": "83e9b21295feaddb5a40bab141cf0636dc4eb2fef8a89e4827d4d65cf109ee8d",
+      "reason": "First-party packages/for3d workspace member inheriting license = \"beiming-engine\" from packages/for3d/Cargo.toml."
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-for3d-print",
+      "version": "0.4.2",
+      "license": "beiming-engine",
+      "path": "packages/for3d/crates/beiming-for3d-print/Cargo.toml",
+      "sha256": "b9c031327b08b93d48b02cdaf95667bde18c07ffc378984be1be1005d5d7fe82",
+      "reason": "First-party packages/for3d workspace member inheriting license = \"beiming-engine\" from packages/for3d/Cargo.toml."
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-for3d-server",
+      "version": "0.4.5",
+      "license": "beiming-engine",
+      "path": "packages/for3d/crates/beiming-for3d-server/Cargo.toml",
+      "sha256": "594a39a940a2502bfebb35505d51b2a9d4e4fe14fed3447913a290670ac6cee0",
+      "reason": "First-party packages/for3d workspace member inheriting license = \"beiming-engine\" from packages/for3d/Cargo.toml."
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-for3d-wasm",
+      "version": "0.4.5",
+      "license": "beiming-engine",
+      "path": "packages/for3d/crates/beiming-for3d-wasm/Cargo.toml",
+      "sha256": "b54fcdb0eb8a8d9a1f72f99e5d45e2ccba58bc1fd47204b791ab6bfe16754a01",
+      "reason": "First-party packages/for3d workspace member inheriting license = \"beiming-engine\" from packages/for3d/Cargo.toml."
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/cli",
+      "version": "0.0.0",
       "license": "FSL-1.1-ALv2",
-      "reason": "Pre-existing packages/r3d source subtree governed by docs/rights/fsl-boundary.md."
+      "path": "packages/r3d/engine/cli/package.json",
+      "sha256": "d1e41390cefe4e9d0f986702e550d4c7ac1fecf7cdfe8d0b65444b023c141f71"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/app",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/app/package.json",
+      "sha256": "cf31078f86536d82bb7d6d6ac44b9449cfde865f076820462c8faa1189203c21"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/asset",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/asset/package.json",
+      "sha256": "192b063ec2c807602aa258b5096236e227d13944fd984b827dd515563048d1c6"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/audio",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/audio/package.json",
+      "sha256": "6a03599467589c747a01b76006232382a11845ce4bfc4fdfe7641793fcbdd9fa"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/blender",
+      "version": "0.1.1",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/blender/package.json",
+      "sha256": "e6fb978ad62fe5a77adf74047e8c0fbbf8b2b998a11dab7e4fb6f01f6e85c948"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/character",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/character/package.json",
+      "sha256": "682f20642ff075b469a81749e3caa89f033e0528ae95f30b26e28e8ee485e5dc"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/cloud",
+      "version": "0.1.1",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/cloud/package.json",
+      "sha256": "b235530a4d5f94cd24e18552604881543ce25f1b4c1cc09924560fd383002b18"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/dev_tools",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/dev_tools/package.json",
+      "sha256": "700099ac6d9e50c39573c6f878df52ddfbb9684c8fac9dc392f2791a4ca49437"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/goal",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/goal/package.json",
+      "sha256": "671dfca892b8883b417812e7e8382347dbda7f4e29feee08061b41b1b64d308b"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/godot",
+      "version": "0.1.1",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/godot/package.json",
+      "sha256": "ee1c9d97a70834a409ede11ab46d3b33751568e323466946d80cf587e283348a"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/math",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/math/package.json",
+      "sha256": "b21c922a1abef0450a2e2e905b3a3b4710cedf63f4cd18f6fc776059089b35e3"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/ml",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/ml/package.json",
+      "sha256": "0f43a0a867a219be6bc37fd426ed5cd2bf7a8f3603cf3ba39738aa897db04bad"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/modelling",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/modelling/package.json",
+      "sha256": "622d52923458e3f5a16b217b5edb3dc6b9f963736b4bd89c3d75c714041711e6"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/physics",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/physics/package.json",
+      "sha256": "3d6b761c53fe513d18da7b83b26295fd654a0ecfe2fc4da9abb44753230e41c7"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/playable",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/playable/package.json",
+      "sha256": "62ed1d483049f507339ef3166111b1f7a0bb2796c352e45e0d930773721c011d"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/plugins",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/plugins/package.json",
+      "sha256": "6d636a5af806d3177082da1037f0b2b82e776b844c9f4a00905665911174d22c"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "beiming-r3d",
+      "version": "0.3.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/r3d/package.json",
+      "sha256": "e7ec27265186072ae164d33ef7597f9e92465e2ffd87dcb2cee4a6563f91019a"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/r3f",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/r3f/package.json",
+      "sha256": "333ace8dd5a21ce227787a05b6f48f721e00d9803ffaf4d5a4c7cdb7083873fc"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/render",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/render/package.json",
+      "sha256": "975ff580c2d99ced3065990e4583da01dba612e32736e509395c1eddf319417d"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/room",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/room/package.json",
+      "sha256": "499ce5101f3c1ee8f3a9bedbfc4b869c4bccde069693f89a4b08c15e352041bf"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/shell",
+      "version": "0.0.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/shell/package.json",
+      "sha256": "5040b721209c806cd2ba7469e40384d171b98ce22edb768ff3f31950fb1abd77"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/story",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/story/package.json",
+      "sha256": "0f7dcaaf6afc17551cbb740e2a867b2abf5d2ce91187a0053d0dbadf4efed1e6"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/task",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/task/package.json",
+      "sha256": "31cc1cfa85243319638ca7aecf066a97f90a12981eef15331e451518dd9e6833"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/timeline",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/timeline/package.json",
+      "sha256": "7dbcb83438aae757a248480fe09ecb64b2ba3c9a1d9e5b72ff72e9200c4dbe98"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/ui",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/ui/package.json",
+      "sha256": "f0768cc0d9a254939fd6a6786c37ecb699b8f88c42bfabc6158df163819b941e"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/ui-parity",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/ui/parity/package.json",
+      "sha256": "0b8f02309991f41b0dbd690e9b62ca78ff39020eefab723c27b5a6f49ec0ed4c"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/video",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/video/package.json",
+      "sha256": "6eedb3a270f50f0fbb37d111f5b40eafde9e61d53308a46d0fb9aad622192802"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/wear",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/wear/package.json",
+      "sha256": "c12f619d4c3d2ee5a582c49aa1648c7459ff24295322716808f27b026eb06cd5"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@beiming-r3d/web",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/web/package.json",
+      "sha256": "819da02727277d105daedfa076961262966d893df7c3c9d7f389579495930176"
     },
     {
       "ecosystem": "cargo",
-      "namePrefix": "packages/r3d/",
-      "license": "FSL-1.1-ALv2 AND OFL-1.1",
-      "reason": "Pre-existing packages/r3d fonts/media crate governed by docs/rights/fsl-boundary.md and SIL OFL 1.1."
+      "name": "beiming-r3d-app-ask",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/ask/Cargo.toml",
+      "sha256": "7c243e7f1743e0a00692b1b243974e3468dc38abf43b9b9dc2ed1ccad7bcb925"
     },
     {
       "ecosystem": "cargo",
-      "namePrefix": "packages/r3d/",
+      "name": "beiming-r3d-app-capcut",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/capcut/Cargo.toml",
+      "sha256": "55ad2191916139100e38da5b0f03b50639deef25879bec908d1707e0d4e6852c"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-check",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/check/Cargo.toml",
+      "sha256": "88e95a3153b2e86b78f1f21d4940a231048f7169f85a4307df45801d517bb2b0"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-check-cause",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/check/cause/Cargo.toml",
+      "sha256": "57e770b570bd0363705c1706a2d994c330df48e273f20be359ca1d8b493df163"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-check-flash",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/check/flash/Cargo.toml",
+      "sha256": "6bbd04e13bdbd1ed95c215dca0abe2be9175fb4a906d7f39b20fb31ba8de2a9e"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-check-inbox",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/check/inbox/Cargo.toml",
+      "sha256": "71b192e9df32192a50a39bc427f9ed7cac5273d3b62dd7da6fca5e85c1e8e702"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-check-make",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/check/make/Cargo.toml",
+      "sha256": "d878c51f036031034ff75b2bf953cba384be8e3c535b9d14e2023a55d71d9720"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-check-read",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/check/read/Cargo.toml",
+      "sha256": "7cb4ad8b1c6249e209f7ddf91c5f38b123fcdb34df88b494ecd96cb87a027f89"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-check-text",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/check/text/Cargo.toml",
+      "sha256": "aafdc2a8a8fb66cc0250bf5e8c1d571c3e91335445d2bc695bbac2f00a45fa8d"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-ci",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/ci/Cargo.toml",
+      "sha256": "b4e3953c88f33fb036cad647572411b083e4bf095894224f11cc36bbc56d198f"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-direction",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/direction/Cargo.toml",
+      "sha256": "8682ae4cfb613f4c21fcd677c9268e40bda05d6a6875071e868611ead541d68c"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-double",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/double/Cargo.toml",
+      "sha256": "4cca3539bfc246a22d19dd8f5e462b01a9c20ac93c6d48bced4443293f527ca8"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-engines",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/engines/Cargo.toml",
+      "sha256": "a8fce81ff7208cec791d043b003ac9eb290bcb1a8e60a6a7cbd71200eee8dcae"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-fingerprint",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/fingerprint/Cargo.toml",
+      "sha256": "4e752b446023521bc4938cce8a36cf9646f1e70ae7f2954633202302d39046b3"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-game",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/game/Cargo.toml",
+      "sha256": "d3570a575103f388b84f735506f9ac5738ce4e08394941215f5caf496358c136"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-interchange",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/interchange/Cargo.toml",
+      "sha256": "905d280e4fb22c4a0af513868cf750b920cbfe4499afa3350a7619b7794f2187"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-judge",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/judge/Cargo.toml",
+      "sha256": "a2b8a55555f2bb288c8303a248c90d4bfc422c8f380f1a6b52111724eef42af0"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-layers",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/layers/Cargo.toml",
+      "sha256": "6219353c90ee0ef817380c5cc66bbb6178e1457cd9eb878ab22f16f75b96e7cf"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-lightbake",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/lightbake/Cargo.toml",
+      "sha256": "af333cc2b9755782e463fad3dcbad55af9f41cdc78c5b5b0459a92c279b9cbbb"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-make",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/make/Cargo.toml",
+      "sha256": "ffc2658e0fb9402a328846988713b2220db7abdf808a0761145b3efbef69084c"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-media",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/media/Cargo.toml",
+      "sha256": "142ad011f926bb5a8369e5d615f8cc1d227be975018721e5bad6e74cb68a28ab"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-motion",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/motion/Cargo.toml",
+      "sha256": "bd6abbcf6abc87833196f87489e96fea7ad406fb1d097be61d65343183174ca2"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-notes",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/notes/Cargo.toml",
+      "sha256": "3c6504690e9db7c6670cd80e654a4c3baaf07c510aa7205c3a3b38e5a71549a8"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-play",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/play/Cargo.toml",
+      "sha256": "04084d393b329ca56fa0e73510389fd55fc2cbefd20b7a5ed5ad149ffe21665b"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-playable",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/playable/Cargo.toml",
+      "sha256": "e1ff2481eaa13cff4486d10b19aac5d14955653ef75e3cecc256c4b48888555d"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-scene",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/scene/Cargo.toml",
+      "sha256": "11bcaf34dbd97df3b6366ce53606895c5a791efb0d4551979e32758e3382198b"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-solid",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/solid/Cargo.toml",
+      "sha256": "ab601606b0a5a8f0ff085863185827d31d5403d8c23d041dc3739ce87c8240bb"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-sound",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/sound/Cargo.toml",
+      "sha256": "5803b46887e1e48c386d7ed74d5f3a43e142ac2dd298a7732ab8b19030553245"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-targets",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/targets/Cargo.toml",
+      "sha256": "4b40462994090ce744d4a7e0600f0977399025eec941a6c1551df3c7cf782115"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-tools",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/tools/Cargo.toml",
+      "sha256": "b15d6cc743f57f88ef3dccbf2daed1a1cf4fcb5879220e2865f11429e15ee192"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-voice",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/voice/Cargo.toml",
+      "sha256": "a569016ad8696d80275fa7d5f47d111ef181aec430e2bda13fa014c52eaaa479"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-workspace",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/workspace/Cargo.toml",
+      "sha256": "3e2355682c34bd5ae113a61fbe0fc0fb36e6ac8482f3d37f991db0de27a3c8cc"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-app-registry",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/apps/workspace/registry/Cargo.toml",
+      "sha256": "7f7cb611853afbf0f4ad78ae5619603e15b8cf8cb26324f4a9ca00c270d83b6a"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-bevy-parity",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/bench/bevy-parity/Cargo.toml",
+      "sha256": "aed8de3d73a0324311e05073f0b4bbc99a5563f7a6d484601310bf4b9e0a1dd2"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-bridge-bench",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/bench/bridge/Cargo.toml",
+      "sha256": "d6971e7d7ee692eb9544565ede9a7dfefbbb18e9b7454680a181bb26d0cf2813"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-bench-swatch",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/bench/bridge/swatch/Cargo.toml",
+      "sha256": "28fb42fbdd5e7546a3d1cb2ec55ec9099e89ca9710189077edb122d8fe7fa4e0"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-lightbench",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/bench/lightbench/Cargo.toml",
+      "sha256": "8e75a28f481843c5ef78d609576d3a8b728b50c1953ce93299bf8207d78c933f"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-rerender-ios",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/bench/rerender/ios/Cargo.toml",
+      "sha256": "9427794da3f450d5c4afef5a5382437e119fecf8d0503d768bbb48b42638bfeb"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-core-alloc",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/core/alloc/Cargo.toml",
+      "sha256": "02d8727a82138eefa4d8d77aca49aa2c3b0af92324927fd6b18da920cffb4705"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-core-ask",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/core/ask/Cargo.toml",
+      "sha256": "2cd88bd5329e21294d40d343e479026c29b6cd338d4c0a797127373052a7b1ed"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-core-brief",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/core/brief/Cargo.toml",
+      "sha256": "c54f4843a14421ebc8caec69eef2b7ab0733c4ac319baf4f1b9875972eb42e5f"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-core-calls",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/core/calls/Cargo.toml",
+      "sha256": "4919466eff43bc3b9c511b01311501a7420216b7d436ff930342d577cef49536"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-core-facts",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/core/facts/Cargo.toml",
+      "sha256": "43ad2e5eb231a9658f5987ee85eb5df2fec618b1b22559d2555c31ed3afdb01b"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-core-fonts",
+      "version": "0.1.0",
       "license": "OFL-1.1 AND FSL-1.1-ALv2",
-      "reason": "Pre-existing packages/r3d fonts/media crate governed by docs/rights/fsl-boundary.md and SIL OFL 1.1."
+      "path": "packages/r3d/core/fonts/Cargo.toml",
+      "sha256": "6099e29cae5868e7ad2f8e7902e0575e3baa00158de03eb07d00ce79e63723df"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-core-grow",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/core/grow/Cargo.toml",
+      "sha256": "54f83b86d50efe76e5cb78469072fdee5cf9ce7a3ac2c0d35dc84da635d61ee7"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-core-k",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/core/k/Cargo.toml",
+      "sha256": "b5a8c55319d1da4afcec6105e6322fce23a16527447a79b963c7f4a094549a9b"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-core-meshcheck",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/core/meshcheck/Cargo.toml",
+      "sha256": "b0fb5379dffb2dff9b1ab4ec803e6c5b8531b12c6d91911219c886639c1e6869"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-core-modelbox",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/core/modelbox/Cargo.toml",
+      "sha256": "f01b743805ff8e93c80a69074d0f4f66a584a4a323a4c770d3a7267d7c719bc4"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-core-place",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/core/place/Cargo.toml",
+      "sha256": "361d75368912c36340936bf7830c7784ab1ebd98f000439a988c1035e9ade488"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-core-program",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/core/program/Cargo.toml",
+      "sha256": "3fd6296dcfad05be61a41ccaedf1575a5470207c0e16ccea12fff6403caa6634"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-core-review",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/core/review/Cargo.toml",
+      "sha256": "7585b521eaad0a203e5b4a24007179a150502f0479519c181cf9eaf1c9a726a9"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-core-scene",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/core/scene/Cargo.toml",
+      "sha256": "edb92e559b5eeac60c83ef540424e6d979bb4fe8620faadedd6e13c701de697f"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-core-sdf",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/core/sdf/Cargo.toml",
+      "sha256": "01d8668908744556bc4a084a3b97ff7d357fcf342af574cbfb4470c196ca1233"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-core-shape",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/core/shape/Cargo.toml",
+      "sha256": "1fc7259b6b4fcb449d6a3e0fd8a83746a46084a190d79ac62ff3a7ffef015980"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-core-solidinfo",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/core/solidinfo/Cargo.toml",
+      "sha256": "446ece84ad9ffe7c329c6fde3144d37005b95924c9337ced94158509e1ac9d5d"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-core-tables",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/core/tables/Cargo.toml",
+      "sha256": "5f5d38da03794ad934a4c0a2de6742726f5706b1119d0de4a76ff28eb6fa87f7"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-core-wire",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/core/wire/Cargo.toml",
+      "sha256": "8ce793588bd16e082cd25d6ae3ec8ce14ae787084b84d09c5907381f27a11c5c"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-core-zfight",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/core/zfight/Cargo.toml",
+      "sha256": "5a714e194b1c189ab5571885d158caad27b6dd4e57933432bfb66cac31ed6cfa"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-bevy-adapters",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/bevy-adapters/Cargo.toml",
+      "sha256": "0a5720571d902ec077d8c441a39c0f4a7541cd07494d7b9e5166be7ce95cbf06"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-bevy-calls",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/bevy-calls/Cargo.toml",
+      "sha256": "38466bc334a9f9bb4e4df6039b5ad51c9bf988ac5157b7cc463f3ac32ef28f67"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-bevy-plugins",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/bevy-plugins/Cargo.toml",
+      "sha256": "3d63399ba58853da7f75df6c5005c7492d37a991748d2497af93d7c7b12284d9"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-bevy-world",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/bevy-world/Cargo.toml",
+      "sha256": "fc486417163b2827221b72f592a650efd8671e714b1246492af490a67b3d5389"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-bundle",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/bundle/Cargo.toml",
+      "sha256": "0ebde7e3db0965703ba705f37c445864aaecf76155d5cfaa335b624d63cb9b42"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-cli",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/cli/Cargo.toml",
+      "sha256": "5ba2bc17668c48744edf14a1dbe2a6e27c87b397c4fcb341bac543e1b4b07ac8"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-cli-goal",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/cli/goal/Cargo.toml",
+      "sha256": "308cf0291d7d3ebfbd1257bf8320ef625e88b6c3e39ff8c6a95e252fdd1da684"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-cli-refused",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/cli/refused/Cargo.toml",
+      "sha256": "e4eb3e5bb3b4545e4c149d445f7ea63fad78a517f4ed2e336d9658a74a67aad5"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-light",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/light/Cargo.toml",
+      "sha256": "2a343e8bfa538246395d6e87561b6a3aef559668e20aabc506918b4a94ee6f79"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-modules",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/modules/Cargo.toml",
+      "sha256": "f56687239ef7a66d5fe94b0f5408e840b2ab207c6c182859420f734ab721c975"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-native",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/native/Cargo.toml",
+      "sha256": "2379a3b8071136d6e5e95830bf7f115241398add99d11c50ebde18a0630c5803"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-neural",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/neural/Cargo.toml",
+      "sha256": "df77e109ca6acc863854be734a0ff262eeadb4724ff1489599ddfded1dd10e33"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-page",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/page/Cargo.toml",
+      "sha256": "ced7eeeb249628b68e82f0df3292ff862537f0c79543d24d64e4a97f4058655d"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-page-ax",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/page/ax/Cargo.toml",
+      "sha256": "e363a71272383f308613f530849c573eaeef617f5941036205a87131fbe8876d"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-page-host",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/page/host/Cargo.toml",
+      "sha256": "bdb87f56ec426cfd7fb656fe3135cc34202bc7af35e0cb267a89738cd0fe384a"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-page-sound",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/page/sound/Cargo.toml",
+      "sha256": "a65fec5a69a54d10757e1524ce88de8a02dc1630cba0ce40736ddfe37909b92c"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-page-stage",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/page/stage/Cargo.toml",
+      "sha256": "27a906d9942ed1f50f2ca2bbbba0bc8889af28a7e0f46c2b6cac917c75adee0a"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-page-window",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/page/window/Cargo.toml",
+      "sha256": "bde14a56577a8f089baa8715ccb650f057c917dfc195a6c00c2cf4513cc3953c"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-render",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/render/Cargo.toml",
+      "sha256": "d781348de9939919fc710c84d73e367ffd08260a6afeeacf3a9728213a48fea1"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-denoise-bench",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/render/denoise/bench/Cargo.toml",
+      "sha256": "29cd3c573211068e870c2479023e70c40d02a1d731a4d772dcf76600dfaf48f0"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-render-plugins",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/render/plugins/Cargo.toml",
+      "sha256": "8db63429ae925af1ac47c82346b3d2b6acf9ac0bd96f1b8bb8092b14e8944988"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-render-raytrace",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/render/raytrace/Cargo.toml",
+      "sha256": "610f0b8a36f56ff199790df0c96006aa3de7f421d571341902981ffb8b82d736"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-rune-host",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/rune/Cargo.toml",
+      "sha256": "9a76ff360e802e0d121065bd2338712e0f10eecab39e5fef9efc4e5bf3428437"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-rune-bevy",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/rune/bevy/Cargo.toml",
+      "sha256": "136d7da66cbb9520324d2812e1b1911a25e3aeedff9c430633f2dbd817e89e8e"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-rune-js",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/rune/js/Cargo.toml",
+      "sha256": "cfd44f87e5d635f1ddfb38ee7238f1eda35966ce756016934d0e81c50bae4dbd"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-rune-layer",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/rune/layer/Cargo.toml",
+      "sha256": "2c0833c79f9af6501d6f918b6ae31266a69dee625ce0801da5c8d48a9a993d4c"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-rune-look",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/rune/look/Cargo.toml",
+      "sha256": "93b67d15e8d5fd9ba8237a5ecbec1433b0aff4c34a0d95d63084dd2f32cc6e29"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-rune-media",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2 AND OFL-1.1",
+      "path": "packages/r3d/engine/rune/media/Cargo.toml",
+      "sha256": "37ac096927c71e5211a4ba3ab4f9f516626d2772c7cc9017f955f1f1c79b74cb"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-rune-page",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/rune/page/Cargo.toml",
+      "sha256": "be3df264bed5e6ca026d45e5502197ef43a7cb265127fe1481d115b621039331"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-rune-slots",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/rune/slots/Cargo.toml",
+      "sha256": "8627e2bfaa5a557417b22d265e89ff42651a9cad7adf564690aebfdfa38f7095"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-rune-style",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/rune/style/Cargo.toml",
+      "sha256": "54fdd661960df58aa45314d985b26c4262fb9cea21c78c9c764155109f848f0c"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-shape-web",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/shape-web/Cargo.toml",
+      "sha256": "04ffb3b7aab25b405e8c3c5834cb393906a00d207e5671edc57a2e62ea96fd1b"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-web",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/engine/web/Cargo.toml",
+      "sha256": "887b666974c0a5b9e3efa613901d3c9c2d1640dd9888353e63efe2d1e3d01e26"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-gpu-device",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/gpu/device/Cargo.toml",
+      "sha256": "4b6d3431c1a4df6f62bf73acc6fb29c19e60afd2ad3bc9d39653e6422c127112"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-io-alpha",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/io/alpha/Cargo.toml",
+      "sha256": "80a3e1874a0ba452c0fa9ddb762ad74292dba7730190bfa7aa912db268ef8659"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-io-apple-coding",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/io/apple-coding/Cargo.toml",
+      "sha256": "e85b811ca7614e512174c26e60824065da4c03062be858c888192ef79f8eed9a"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-io-apple",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/io/apple/Cargo.toml",
+      "sha256": "0ff4fe33c4e15984aba86ff810545305985b4ef5849d1af629167885342489e8"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-io-assets",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/io/assets/Cargo.toml",
+      "sha256": "47e94941875804f9cf180eb4a12e90b73c1f9d9e4446b13dd84acc4d28efb4a9"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-io-av1",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/io/av1/Cargo.toml",
+      "sha256": "16e5135ccf2e1fca62d0e828f4f6269870a1d3bef838c3d7bafcacbc638883f1"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-io-capcut",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/io/capcut/Cargo.toml",
+      "sha256": "596269f6cea0f6cb9cffd9abcb91c0b1c7766ecf015499b47ba11c663c318ac2"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-io-clef",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/io/clef/Cargo.toml",
+      "sha256": "3bfa0790959fe4a401c56fbb564e424e7255321e12d680f4ea49a92730575074"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-io-codec",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/io/codec/Cargo.toml",
+      "sha256": "67467e12f270aea416a735667ad68758032c53decc8732a0dccec2fae8eb781a"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-io-ffmpeg",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/io/ffmpeg/Cargo.toml",
+      "sha256": "ff963dce4634d9d1140205f1251af76155027018f7f3860e8278f2f360d13e79"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-io-gen-comfy",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/io/gen-comfy/Cargo.toml",
+      "sha256": "d1313093b7f93803f70ce1ba03af34d024270cfc18e4a3273ce8d994f71dad0d"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-io-gen-core",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/io/gen-core/Cargo.toml",
+      "sha256": "fa69f6e94efcb24bf7ec875afb8d22dd56e9fe03a445348e7df634db88767cca"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-io-gen-fit",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/io/gen-fit/Cargo.toml",
+      "sha256": "3315a101a35c5746669da71975233146ff3d19cedb3d1b88a3100dfc181fb7f4"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-io-gen",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/io/gen/Cargo.toml",
+      "sha256": "e5f96ae5e70aed2285328e4be273f611b819656232f02f8e05b33f35593440e9"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-io-home",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/io/home/Cargo.toml",
+      "sha256": "a7f6767eae73196de32bf67987f3996d178d42214ea898095d00b951abee87fc"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-io-media",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/io/media/Cargo.toml",
+      "sha256": "2a31bc4c4d558b4ae6f7816a2eb03ac45198fc19a4c5b2c744cbfbdc11b00eca"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-io-net",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/io/net/Cargo.toml",
+      "sha256": "cbd8c0428458f01d4d9b861980f03ae95d61edc840d83688585c797419fe9ee8"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-io-net-calls",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/io/net/calls/Cargo.toml",
+      "sha256": "1e83ce68c996a4cde0bb9a68c3e1f2559acf13b154309523ee9183bbbf21c9ee"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-io-npm",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/io/npm/Cargo.toml",
+      "sha256": "291dfb925b7cede0ca8a596f42e30d999bb7fdce3768713b80ed38f9eaec42fd"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-io-os",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/io/os/Cargo.toml",
+      "sha256": "318c9429470135b7e383d77e9ab9c6e9369c46278f5fdfe1a38f8b153e1121ee"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-io-shell",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/io/shell/Cargo.toml",
+      "sha256": "8cb34094a75a2e73533e244d3476cdff00a15edac74cb53a2389567173c1d258"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-io-soft",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/io/soft/Cargo.toml",
+      "sha256": "77d2f8dfd45b0843e408a766b9ab5f9775272114f102fa8a6ff5534d8219289d"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-io-trace",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/io/trace/Cargo.toml",
+      "sha256": "fe3f301e65fcba84d3133b88f288c6335f0dad2a145f7afb4b2379dd6d6fbd9c"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-appscreen",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/appscreen/Cargo.toml",
+      "sha256": "a50a5fcbbbe9435badc0a0ef1509ffb1e553f65a431a61e015788990bfeb02d8"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-bake",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/bake/Cargo.toml",
+      "sha256": "3247c04b739e8677e2c4ca885bc3ca90374ddf5f8a50d4dd5b0fb9ff9ca26cd1"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-bundle",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/bundle/Cargo.toml",
+      "sha256": "ba775c901248d054fe37029defeec4581bb803d0fc9191abe37eb2455737fe37"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-bundle-lib",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/bundle/lib/Cargo.toml",
+      "sha256": "ea76299aa8f30cabdd74fd7d4bd5d4db79603f54c1f9a26505c37c8bed5b1b2a"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-calls",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/calls/Cargo.toml",
+      "sha256": "48300b50d238ed60436ffaa47f898e4b90abc6d363209c2e4526747f0f5f4795"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-canvas",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/canvas/Cargo.toml",
+      "sha256": "4e915d41139484b608ac7b1e41f6a1dea225b703be5947c46792bfc2a491ffa1"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-cssurls",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/cssurls/Cargo.toml",
+      "sha256": "5df559531242422445af3ac22361f8161f7cb1f8d0cd25e47e03af80c37362fc"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-dom",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/dom/Cargo.toml",
+      "sha256": "345bc25b3fa797dd9de3b1652106739c13b9f4f7ac183a56bc73a207ea7fa481"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-dom-media",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/dom/media/Cargo.toml",
+      "sha256": "f4ee3c950bb0142b8519ca0f9f71edbe25a6acec14002fc17c3d1598fa9a61eb"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-ecs",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/ecs/Cargo.toml",
+      "sha256": "71133b265b9a4c1cfeefd72d30894a17bf209ad20aba241351d0a9add90ed55d"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-edit",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/edit/Cargo.toml",
+      "sha256": "e966ec6792ea690be127445dfbe05e56f9fc711b8fa8a16f8afd2d137ba3e0fe"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-encode",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/encode/Cargo.toml",
+      "sha256": "81c05cc130a532253852b1e05d4f1809e1cdc35ba3d4e1f1362bb3e73b364bd7"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-endchecks",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/endchecks/Cargo.toml",
+      "sha256": "9dcd4490a02bf773bd4a678c85704f05a5f6578aa20e863092e22c1ebd012df7"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-export",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/export/Cargo.toml",
+      "sha256": "944539f1c3bcf3ebfaf427edce7aa1a2d7eb8e1a4d8f2886d2ca4eea9a53fc00"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-gpuframe",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/gpuframe/Cargo.toml",
+      "sha256": "a811dc6f6598e6b4b945434c85f221a5aab2fc8311842162e0b52fca39a36009"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-input",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/input/Cargo.toml",
+      "sha256": "4921ccdf4a045119a8b3dda591fe982d4e22842ba1b95a23bbc4738a5c9291d3"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-js",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/js/Cargo.toml",
+      "sha256": "62f2db1b8ab75355a88d5ef5a0a627c9ae59acb6efc07e1c15e0112cb8af3ca7"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-jsengine",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/jsengine/Cargo.toml",
+      "sha256": "db81ec0fa45130dd6695cb1bc4b7b5500c6b04cdc23291d3520841ccd2928142"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-kinds",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/kinds/Cargo.toml",
+      "sha256": "a52b49849c7a3f613d83b5e4f8e1418f5b9946d613827a3d8b78cffbb1685ffa"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-live",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/live/Cargo.toml",
+      "sha256": "b377a4f438836b38a93346a8b9d154b7d7c2b30dcfcbed3cd7239cf1416f9500"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-lod-plan",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/lod-plan/Cargo.toml",
+      "sha256": "cff5661407d95c3865b888b75ae641558e751d1c9892157f8cdd9e773410b869"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-look",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/look/Cargo.toml",
+      "sha256": "fb11cc12ab77301eb3c5782573b0cf37b364a486fba1d02dd21fe8aeda6585c9"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-page",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/page/Cargo.toml",
+      "sha256": "dd43db41e30ef4b5f3be6b321abfbb407207ccff91e4ba465f0ec81ce6acdbcc"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-pagestore",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/pagestore/Cargo.toml",
+      "sha256": "41727a4ddb136309e106cf70baadb3e646506d179a9adb619f76fe76289694b0"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-pid",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/pid/Cargo.toml",
+      "sha256": "17102286528f5dfe12ce14439a1b12348578b2967baf84076cde0d927365d9ec"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-plugins",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/plugins/Cargo.toml",
+      "sha256": "bb720f5b3577b431f750e5919176984a7bc92f53f3942053bad51707cba444a6"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-react",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/react/Cargo.toml",
+      "sha256": "4820a7f1668c1d7af354addee968956a29eea48c86dcc3a60baa10191e2b584c"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-review",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/review/Cargo.toml",
+      "sha256": "637599f2b31e0f73ce8d91422c2ef59485fe3172413cb35363c8364378ddbb4f"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-scene",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/scene/Cargo.toml",
+      "sha256": "c7249ef1d4c054def5314510b56384a995ac4cfe5ce48327d601d84aeed824a8"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-scene2d",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/scene2d/Cargo.toml",
+      "sha256": "361377b4241a78def613dcd2edc4760ffb0bc84db098988eedafb6a135c1ec6b"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-scene3d",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/scene3d/Cargo.toml",
+      "sha256": "08212875c5f0e04d3a9a4539fe0bf526f3d8056ae3d819b93122f212ff7fef59"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-segments",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/segments/Cargo.toml",
+      "sha256": "deab790f0b7f85de55dcc4464d6606404715d0e2f570788e457de803c981f5f7"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-shared",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/shared/Cargo.toml",
+      "sha256": "7bef91a31d8251167fe2976adcaee0a596f912abca5a4f46bf0e1c0cfa938712"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-shots",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/shots/Cargo.toml",
+      "sha256": "0d1adc1e1f2b61ee6879acd06d2c46a884dacb5dc8f33d345b4a40f6f7c779d2"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-sound",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/sound/Cargo.toml",
+      "sha256": "209324e41b1555bca0649f5ebb13a208fdbab14a50d928202fbc0ad2cba3bdc1"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-track",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/track/Cargo.toml",
+      "sha256": "5cd01a1733c7d294bac088894481d6c5b01b97098f844cfcc169be82c17b90ab"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-twins",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/twins/Cargo.toml",
+      "sha256": "65c9dc3b632bad355691f0dee05d25d27e20268457337d18a1860a47caf9b70e"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-view",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/view/Cargo.toml",
+      "sha256": "95211aa86219329d98a18fb20cf504214c5000d13d550f18259b55d93a03192e"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-wear",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/wear/Cargo.toml",
+      "sha256": "f2c1f2747826c05dd486f88cf13e16378b12f701a74cbc2f86dcda33d3b54970"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-runtime-world",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/runtime/world/Cargo.toml",
+      "sha256": "71304233c2e874b2ccecb85296dd6b77d8539d17015573557f06f17974a618c1"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "conformance",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/ui/conformance/Cargo.toml",
+      "sha256": "ba7430e411110cdb9b50b436b02983d1b64dbd4b1ef4fbe56ac82dcb86040ac9"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "conformance-fake",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/ui/conformance/fake/Cargo.toml",
+      "sha256": "8c25fbc1cf9f5747312d9a3f42ab2d5a58ad4b2243497a4d4abec9bedda06dc6"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "ui-parity",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/ui/parity/Cargo.toml",
+      "sha256": "dad55f13942ae489769cb22b6f21cbcb017469643d5ca486ca2e3a4603cc14fe"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "ui-parity-compare",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/sdk/ui/parity/compare/Cargo.toml",
+      "sha256": "af831b2bfef5ae22a54f5547eb88a5f25573ceb5eed44834a5c373e25a304588"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-a11y",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/a11y/Cargo.toml",
+      "sha256": "62d5263707c27eaa111f0f843a095d4cdd3949ba3e957b64b7cc20b04d36ca43"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-atlas",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/atlas/Cargo.toml",
+      "sha256": "6b016d3a402853890e3d4404e2f9b1e90702bae24f317450c77dfd99e3496e3a"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-bake",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/bake/Cargo.toml",
+      "sha256": "d1912a5110bfff289158fc26a982b6639381262edaa992ada7df1b7ea737c24d"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-body",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/body/Cargo.toml",
+      "sha256": "bebbe52fe3b97394950ea030da1f2eb78bd7327e19c99f76f6f1a056854bc16d"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-canvas",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/canvas/Cargo.toml",
+      "sha256": "41d9b75c714ae5a5e56a7c61da2658a117ac5baf42f42e1cf354446f0746e645"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-columns",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/columns/Cargo.toml",
+      "sha256": "587f084b2c49ad49f8118cfe73290a97d566f78f9d4f4b462fc9baa88db4a64f"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-compose",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/compose/Cargo.toml",
+      "sha256": "20a75c422893de462efaba8b86db875b86e3f4b8e46ac4e49ef4bd1bbee6b053"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-compute",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/compute/Cargo.toml",
+      "sha256": "1f31de5b2aeed99f6a56320e944fa15ceab03cf6bc34c26bc9779c710699d98c"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-contact",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/contact/Cargo.toml",
+      "sha256": "7bfa7df3916715190c1f255c1943308d699b127f9a600493f3461a2772e7a914"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-copies",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/copies/Cargo.toml",
+      "sha256": "2867b8a4164d1129670b862d023a4217fa68ae467f2d83ae10cdcdaafdb2791c"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-damage",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/damage/Cargo.toml",
+      "sha256": "12c2a818cab82f725c097079e335a5e9ceab8d529c5df89333729901e94ceaf9"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-engine-shaders",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/engine-shaders/Cargo.toml",
+      "sha256": "e1643f9e315fe089aa9731f439912331dc671f3a185ae9030ee2c1eaed733640"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-environment",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/environment/Cargo.toml",
+      "sha256": "6dcd66ae9c87590917d2b05fdde04b18ac9760885fb5aecc6ad7b5e3a8de8365"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-exposure",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/exposure/Cargo.toml",
+      "sha256": "d10cea2d76dfefaf2ba736e05fc1e15b8b97f6e69fdfc37aed86db46f6062609"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-facetrack",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/facetrack/Cargo.toml",
+      "sha256": "938a5add3b376e20224d93e4bb4ce5bbc9804b659b0464c1c866b44e11cc31d1"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-filters",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/filters/Cargo.toml",
+      "sha256": "7f6a05331ecc8ba57c564897d6e4c0a67be7fc13b5b20bab06a4c420f8b7f85e"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-fingerprint-things",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/fingerprint-things/Cargo.toml",
+      "sha256": "e9aa6a1a91d2b15ab81c19439d95fdccbf5fd3c45e1e3ceaf93fae323e6f80f3"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-fingerprint-use",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/fingerprint-use/Cargo.toml",
+      "sha256": "c76f57a4ea6ef81599cbc430af2245c67c75120dadd437a4cc509ea6458dfa0c"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-fingerprint",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/fingerprint/Cargo.toml",
+      "sha256": "9276eedec7f99955ca0cec665a0996386a101ebd85a1ae55238623ed545fdb4d"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-fixes",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/fixes/Cargo.toml",
+      "sha256": "b266824640a00a806d4d4fe86b20a0fa0bec921f262058421cfd40f975e66093"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-fog-half",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/fog-half/Cargo.toml",
+      "sha256": "a2a749b8bde8aebc04b1c95bad67ce0b17efc0a5b1dde1e9ac348e557bc3385a"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-fog",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/fog/Cargo.toml",
+      "sha256": "3e2449a7e68225a508be18b5ea08c645bc1d6fdfd81a3c85ccd8edb23941d28a"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-foliage",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/foliage/Cargo.toml",
+      "sha256": "ae308b9c1df32d2cf6ecb5e3bd6bfb1874ca3569f741d6b1bcc0974c9cfdeefc"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-fonts",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/fonts/Cargo.toml",
+      "sha256": "52e1cb0d0e6880f0635cd7872407b5e4ac22e14da13f37ce404aca4993fcfd7d"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-footage",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/footage/Cargo.toml",
+      "sha256": "55a90760f8bfa39b1744c6c48132e08ccd0f98a78ad6c29ebfffba5e5a5e2cfd"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-frame",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/frame/Cargo.toml",
+      "sha256": "c2bb2f71733be408d5d6ea330eab92455b952ecdb10c1c845fc57b925e46a32e"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-framepass",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/framepass/Cargo.toml",
+      "sha256": "fb1787335f1622f1e1c38003f2a9378e22772cf800d2eb3c4dde4ca0355e5792"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-gi",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/gi/Cargo.toml",
+      "sha256": "8db068624e01b0b2bf6342f17aef21f831977e8634887f0f17e8d9ca7fce3767"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-glb",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/glb/Cargo.toml",
+      "sha256": "1ae0eab3ae6fe567c90e33d14a87184cd656d05dd08c3a04cf87b9c541a6df82"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-grab",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/grab/Cargo.toml",
+      "sha256": "ba95f55cd6d473b5cc146bbdf1e77f2c7d6ec809103400fe6803f4af0708548f"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-grass",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/grass/Cargo.toml",
+      "sha256": "3e7f0c62f2ca5c40828732c607ad3756b78fe80162f722312736321b1ff70401"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-grid",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/grid/Cargo.toml",
+      "sha256": "2b9f325acecf72b167580e687840ae125fa87b739820502aca0c4dcce4860f68"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-hold",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/hold/Cargo.toml",
+      "sha256": "df18a69493706f547ae815fa6c050bf2dc4c4f26ac51b83ffd394d255e308c8f"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-image",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/image/Cargo.toml",
+      "sha256": "5bd59236f7cd1546c4448dbbad982f671e97e452b0d23278d00b882f0c02577e"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-index",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/index/Cargo.toml",
+      "sha256": "a27c45934731ef2e78c8495cb13c8ad4553a731efbf7c0b8b130e2b2908e4389"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-k",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/k/Cargo.toml",
+      "sha256": "253330d8ef3b52df67fb074b6ea1406ee537fde26a0db0000ef69c605b037cd4"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-kimodo",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/kimodo/Cargo.toml",
+      "sha256": "99a0f5c76a483b0da9e61c98d81832de5c9d1c43cb23fb13bae942dad0c6cfb7"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-layers",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/layers/Cargo.toml",
+      "sha256": "aace48b3fb547e93330a4710282ad7dcb8489457c44e0ed8c5ff60947710eb23"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-layout",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/layout/Cargo.toml",
+      "sha256": "ca2386b1660e6b9299119b9e6a62424c01f2334f08bedede1533b6f5f137ca75"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-light-meter",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/light-meter/Cargo.toml",
+      "sha256": "87223e4ffa74d68579c2392404adfc49460a09f04b5cd7d447fc28a9ba53c432"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-lightbake",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/lightbake/Cargo.toml",
+      "sha256": "11ae5d80bb8e6b5ec472b07367a9626eeac02e2498a7b491b3afbaa69e2ca069"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-lod",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/lod/Cargo.toml",
+      "sha256": "4d8f2f7663a113b5e1bde6f6bd2eab78d4efb83b2234c701e8480ce868b51c1d"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-look",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/look/Cargo.toml",
+      "sha256": "76c26b742fbf0cbef79ce5bdc16c7ca214511c7d98b6ffc2883a7c80961367d3"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-matchmove",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/matchmove/Cargo.toml",
+      "sha256": "cd258999e9628934f5fb61b8ce28c3084e4ceb58215f44af94dc5f059692611d"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-material",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/material/Cargo.toml",
+      "sha256": "f17dc3423043d885bb3e2daf1bfc17d834ff104f5d1c737bcbe7377657a95c96"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-measure",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/measure/Cargo.toml",
+      "sha256": "c2312ee4343cda079390d1f8d2b1e282b31a1c34a69fb58e31d6ae067624130c"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-memtally",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/memtally/Cargo.toml",
+      "sha256": "0ae3bd62d3e1f312ceaac4ff548cb0d2255b8111a09d03dfdfcca49103822afb"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-mesh",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/mesh/Cargo.toml",
+      "sha256": "6e8bbecb64f9d89be861f9f03386546307fd0f3f26144722956b4cbdf8880244"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-meshseq",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/meshseq/Cargo.toml",
+      "sha256": "84c5019667816e1438d0c8c23a03a3e8043d4803b819aab601888f874be83df6"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-mix",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/mix/Cargo.toml",
+      "sha256": "79b219a6c35ca2e0b5e630f576a26e3bc089ae0557f8db09b41834e8b1b94e71"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-mix-device",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/mix/device/Cargo.toml",
+      "sha256": "abd88e2aa710edb23ebd7d6eda72d707102b34f51235b0896205475b23eef3fe"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-mix-level",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/mix/level/Cargo.toml",
+      "sha256": "6c87df47b3240e6f26e7ebedde7d7bdea5387d2fd90314d36ce0053f68cc4776"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-ml",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/ml/Cargo.toml",
+      "sha256": "cac6fabbc5587ec39adc92f48ce6ab53168bbdce2c5a8e0e3260c12cfc59970e"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-mlx",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/mlx/Cargo.toml",
+      "sha256": "28639b883ed9debf50b8acdd9e307ac85ace90ded59551515dde1aae34f12c42"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-motionfaults",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/motionfaults/Cargo.toml",
+      "sha256": "0a5960ed6e9100281839af623cfa551a14009e69a64e2071254256bd0b0a0fc8"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-notice",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/notice/Cargo.toml",
+      "sha256": "7d8ff227d29e13d823bc5bf11288cfb0f05bf02dce77a56d07d4dcc447853b15"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-page-net",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/page-net/Cargo.toml",
+      "sha256": "68963c7f3df6481355f63bbd2ab28f81a300af30ea6b12c87120f9eed02308ba"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-page-ops",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/page-ops/Cargo.toml",
+      "sha256": "f725efa71c3d8a453294afba4c721335f0b842bc71c7f09306988c682a467a17"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-page",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/page/Cargo.toml",
+      "sha256": "14c6bffd66f62962ddcc12c445e6755d127dc826d3452e664276997dc934b414"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-parity",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/parity/Cargo.toml",
+      "sha256": "cfc808bd3f4fe1c08cba595624c54a31dedbe4e4dc912373a962139ba3872220"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-perceive",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/perceive/Cargo.toml",
+      "sha256": "18047b5ea90d6b38466aefc30d6fb470c742f16a65bb8c996739ddd1e49fb64e"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-phase",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/phase/Cargo.toml",
+      "sha256": "13b19efc859381ca7e8809de5792dfd67e436e8f34027df3aa4c408c74528591"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-post",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/post/Cargo.toml",
+      "sha256": "072c2ccf621234d09b593b647eedc6436580e089791da768a29c7b2dff964289"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-procmat",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/procmat/Cargo.toml",
+      "sha256": "f082f37a1b34c31c2cda758ea8aec52223677c4bb04a1d8b218a9d2eac783a3a"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-rendermap",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/rendermap/Cargo.toml",
+      "sha256": "e239e56400646eab85e4c28eca3c7ffbe3039739cb11a4edcde4cd91403d8b93"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-rt",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/rt/Cargo.toml",
+      "sha256": "eb03d51e3f825e98b8481f28bfa23756bd27bd917871d92d9f403bfcb4f325b0"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-runoff",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/runoff/Cargo.toml",
+      "sha256": "190bf99e1e46117fa278634eb539c2529ecb81f83bf70ceba5e34388da0e229f"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-sampler",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/sampler/Cargo.toml",
+      "sha256": "aaf07711ef50e09dc996ac0db1100dd2ed598448cb532bf3e0acbe6eeae6836d"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-screen",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/screen/Cargo.toml",
+      "sha256": "2b161442edca47e0c2a94f3e27ec0a14405cd89f70ae955053628964b21c0dfc"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-shader",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/shader/Cargo.toml",
+      "sha256": "844018a0ea82702b20ea0684b3eaef83f40fb16987e7cae98042dade0536c936"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-shader-wgsl",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/shader/wgsl/Cargo.toml",
+      "sha256": "066278154580ead0d15f639fc713826e9fabaa5a2ed76e5c5ffb055e2a140c73"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-share",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/share/Cargo.toml",
+      "sha256": "2ecfec54f295c2a676c50dc9cb0d2f6809631f830129ed6a2e0aebd89adfce59"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-shots",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/shots/Cargo.toml",
+      "sha256": "f3cab29d1db0e57826f8865f14a929afa84394c89fedc08385e67a04ea904719"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-song",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/song/Cargo.toml",
+      "sha256": "c7faaf9547f355736f7f32e57eccb2433f49e812dd87004c0bc7bd1a9f50c317"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-speech",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/speech/Cargo.toml",
+      "sha256": "ee98159de8f017982b2d5c3a715e641e24aa23abb0c44c3fb659e5b513e98f3f"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-splat",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/splat/Cargo.toml",
+      "sha256": "06be4e585ede9987ac9a38269c28397dfa9115a81e63f86e9c1fc588150addfe"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-sprite",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/sprite/Cargo.toml",
+      "sha256": "9c84ef8f5077964c4c5c876125d23e40957e6c5de5710ac4e09fe0a8557232ab"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-stage",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/stage/Cargo.toml",
+      "sha256": "c6964d5e94e0021feac2d0eb0e7a73bfc9e1f37ed1b781061cba082c9e304cbc"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-text3d",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/text3d/Cargo.toml",
+      "sha256": "2980a43bed582ec1221140798b4882f961425e89a14ea83aa318d7bc80b9f210"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-three-shader",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/three-shader/Cargo.toml",
+      "sha256": "7f1539e18e05ed72d4bc10e8af153cff0660ea983d9007c683bf97e44ab96cff"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-tone",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/tone/Cargo.toml",
+      "sha256": "b4c9829874dbd0e9ac7b5f352e8c29023e23c6967322aed9c9cbda91819a1039"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-toon",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/toon/Cargo.toml",
+      "sha256": "9ff3a2b112cd003f9a5c1eab730113383763af0d1ca2b148e0da58f544e3e92d"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-touch",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/touch/Cargo.toml",
+      "sha256": "2718f8a33ab6e783d25ed7c8dbca8e8ae16d879e904dcf1a3176dea43f53f52f"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-tweak",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/tweak/Cargo.toml",
+      "sha256": "42f1cbaa1f0d9cceb01c94b33e1288c6113d15a4b9cfbf877d95661717f8fc16"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-viewbox",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/viewbox/Cargo.toml",
+      "sha256": "3c03ab196e11dc1607c6ceda4177c98b449618839084778c781221e3f7bd29d4"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-vision",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/vision/Cargo.toml",
+      "sha256": "420a6014b8475a92a90a522264a894cacdec90ebd62aecf8fabbaa6e31c6500a"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-volume",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/volume/Cargo.toml",
+      "sha256": "6595ab6ec73fb05b305cd15481874ab323511a5c5416be68330e531de508b29c"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sys-weathering",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/systems/weathering/Cargo.toml",
+      "sha256": "27fe5d2c306aed4942fbcae9bf6ecfa43b312b57c4b29f5b130349a5498f07dd"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "bevy-glsl",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/tools/bevy-glsl/Cargo.toml",
+      "sha256": "b296a19a10626e807137fdb15dcde7f58050f50d576c0bd5863988c857da3eb9"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-hands-audit",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/tools/hands-audit/Cargo.toml",
+      "sha256": "00c2f799ff3ae40da2635f560351f2f7fd3ea15990b70774bb4cbe306dd293fa"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-perceive",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/tools/perceive/Cargo.toml",
+      "sha256": "ef17031f819162172bc3b117c552a6296bd6ded4b8f20bd364a4c78f144c0408"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-r3d-sdk-props",
+      "version": "0.1.0",
+      "license": "FSL-1.1-ALv2",
+      "path": "packages/r3d/tools/sdk-props/Cargo.toml",
+      "sha256": "045af162b70a557c0a8c2969c5543cae18a8a0923deabc459ff3157102a9458a"
+    }
+  ],
+  "unlinkedNpmManifestExceptions": [
+    {
+      "path": "packages/r3d/runtime/jsengine/js/intl/package.json",
+      "sha256": "5acab6930ba56d04f19a112e293cf229c43a79b3265a28d89daa5d8a0819276c",
+      "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; all declared dependencies audited (MIT/Apache-2.0/Zlib/MPL-2.0, zero GPL/AGPL/LGPL/FSL); hash-pinned so any modification fails closed."
+    },
+    {
+      "path": "packages/r3d/sdk/cloud/deploy/cloudflare/package.json",
+      "sha256": "0b817ed338fecdefbb85a97812b9c263f8d7eb1db99f429a0b69a0304a88c81c",
+      "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; all declared dependencies audited (MIT/Apache-2.0/Zlib/MPL-2.0, zero GPL/AGPL/LGPL/FSL); hash-pinned so any modification fails closed."
+    },
+    {
+      "path": "packages/r3d/sdk/playable/package.json",
+      "sha256": "62ed1d483049f507339ef3166111b1f7a0bb2796c352e45e0d930773721c011d",
+      "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; all declared dependencies audited (MIT/Apache-2.0/Zlib/MPL-2.0, zero GPL/AGPL/LGPL/FSL); hash-pinned so any modification fails closed."
+    },
+    {
+      "path": "packages/r3d/sdk/r3d/package.json",
+      "sha256": "e7ec27265186072ae164d33ef7597f9e92465e2ffd87dcb2cee4a6563f91019a",
+      "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; all declared dependencies audited (MIT/Apache-2.0/Zlib/MPL-2.0, zero GPL/AGPL/LGPL/FSL); hash-pinned so any modification fails closed."
+    },
+    {
+      "path": "packages/r3d/sdk/r3f/package.json",
+      "sha256": "333ace8dd5a21ce227787a05b6f48f721e00d9803ffaf4d5a4c7cdb7083873fc",
+      "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; all declared dependencies audited (MIT/Apache-2.0/Zlib/MPL-2.0, zero GPL/AGPL/LGPL/FSL); hash-pinned so any modification fails closed."
+    },
+    {
+      "path": "packages/r3d/sdk/react/js/package.json",
+      "sha256": "4a508f64fcdbf72ffc148732e1cb44d17d125ff899b87752edb7777a6549e179",
+      "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; all declared dependencies audited (MIT/Apache-2.0/Zlib/MPL-2.0, zero GPL/AGPL/LGPL/FSL); hash-pinned so any modification fails closed."
+    },
+    {
+      "path": "packages/r3d/sdk/react/tw/package.json",
+      "sha256": "ebb76527b9761864bf1bd7305f5748c3c76329771320ac3883f18d0f7fde1ce5",
+      "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; all declared dependencies audited (MIT/Apache-2.0/Zlib/MPL-2.0, zero GPL/AGPL/LGPL/FSL); hash-pinned so any modification fails closed."
+    },
+    {
+      "path": "packages/r3d/sdk/shell/package.json",
+      "sha256": "5040b721209c806cd2ba7469e40384d171b98ce22edb768ff3f31950fb1abd77",
+      "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; all declared dependencies audited (MIT/Apache-2.0/Zlib/MPL-2.0, zero GPL/AGPL/LGPL/FSL); hash-pinned so any modification fails closed."
+    },
+    {
+      "path": "packages/r3d/sdk/timeline/package.json",
+      "sha256": "7dbcb83438aae757a248480fe09ecb64b2ba3c9a1d9e5b72ff72e9200c4dbe98",
+      "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; all declared dependencies audited (MIT/Apache-2.0/Zlib/MPL-2.0, zero GPL/AGPL/LGPL/FSL); hash-pinned so any modification fails closed."
+    },
+    {
+      "path": "packages/r3d/sdk/ui/parity/package.json",
+      "sha256": "0b8f02309991f41b0dbd690e9b62ca78ff39020eefab723c27b5a6f49ec0ed4c",
+      "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; all declared dependencies audited (MIT/Apache-2.0/Zlib/MPL-2.0, zero GPL/AGPL/LGPL/FSL); hash-pinned so any modification fails closed."
+    },
+    {
+      "path": "packages/r3d/sdk/web/package.json",
+      "sha256": "819da02727277d105daedfa076961262966d893df7c3c9d7f389579495930176",
+      "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; all declared dependencies audited (MIT/Apache-2.0/Zlib/MPL-2.0, zero GPL/AGPL/LGPL/FSL); hash-pinned so any modification fails closed."
     }
   ],
   "unlinkedCargoManifestExceptions": [
@@ -136,7 +2494,78 @@
       "reason": "Pre-existing unlinked vendored MIT crate (Adobe trustmark 0.4.0) listed in packages/r3d/vendor/vendor.toml; hash-pinned so any modification fails closed."
     }
   ],
+  "reviewedUnlicensedCargoCrates": [
+    {
+      "path": "packages/r3d/engine/sandbox/rtools/Cargo.toml",
+      "name": "rtools",
+      "version": "0.1.0",
+      "sha256": "3128827820aaab9044fe134353dfc0e8375712c32d35216e62cc2b0a670e78f7",
+      "reason": "Pre-existing packages/r3d owned crate (rtools) missing Cargo.toml license field; clarified by exact hash in deny.toml [[licenses.clarify]] and hash-pinned here."
+    },
+    {
+      "path": "packages/r3d/engine/sandbox/wsx/Cargo.toml",
+      "name": "wsx",
+      "version": "0.1.0",
+      "sha256": "8fc13d4c4ee2fe336ac7d88384ea051290539c05b66b117435176629883c76cd",
+      "reason": "Pre-existing packages/r3d owned crate (wsx) missing Cargo.toml license field; clarified by exact hash in deny.toml [[licenses.clarify]] and hash-pinned here."
+    }
+  ],
   "fslBoundaryExceptions": [
+    {
+      "name": "beiming-r3d-app-targets",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate explicitly pinned in deny.toml [[licenses.exceptions]] (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-cli",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate explicitly pinned in deny.toml [[licenses.exceptions]] (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-cli-goal",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate explicitly pinned in deny.toml [[licenses.exceptions]] (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-cli-refused",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate explicitly pinned in deny.toml [[licenses.exceptions]] (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-npm",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate explicitly pinned in deny.toml [[licenses.exceptions]] (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-native",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate explicitly pinned in deny.toml [[licenses.exceptions]] (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-cssurls",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate explicitly pinned in deny.toml [[licenses.exceptions]] (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-pagestore",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate explicitly pinned in deny.toml [[licenses.exceptions]] (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-pid",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate explicitly pinned in deny.toml [[licenses.exceptions]] (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-react",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate explicitly pinned in deny.toml [[licenses.exceptions]] (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-track",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate explicitly pinned in deny.toml [[licenses.exceptions]] (docs/rights/fsl-boundary.md)."
+    },
     {
       "name": "rtools",
       "version": "0.1.0",

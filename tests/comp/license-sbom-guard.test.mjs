@@ -1015,6 +1015,320 @@ test('sbom-guard (P2-1): offline cargo-deny retry detector matches current cargo
   assert.equal(isOfflineCargoDenyError('license GPL-3.0-only is rejected'), false);
 });
 
+// ───────────────────────── R1 Rework 5 P1 Negative Adversarial Tests ─────────────────────────
+
+test('sbom-guard (negative R1 P1-1): unlocked package.json declaring GPL/unverified/missing-lock deps MUST fail closed', (t) => {
+  // 1a. No package-lock.json declaring regular npm dep
+  const dir1 = makeTempFixture(t);
+  fs.writeFileSync(
+    path.join(dir1, 'package.json'),
+    JSON.stringify({ name: 'unlocked-app', version: '1.0.0', license: 'MIT', dependencies: { 'evil-gpl-dep': '1.0.0' } }, null, 2),
+    'utf8',
+  );
+  const res1 = runGuard(dir1, ['--skip-installed-python']);
+  assert.equal(res1.status, 4);
+  assert.equal(res1.report.pass, false);
+  assert.ok(
+    res1.report.violations.some(v => v.rule === 'UNAUDITED_NPM_MANIFEST' && v.package === 'evil-gpl-dep'),
+    `expected UNAUDITED_NPM_MANIFEST, got ${JSON.stringify(res1.report.violations)}`,
+  );
+
+  // 1b. Sibling package-lock.json exists, but package.json declares an extra unlocked dependency
+  const dir2 = makeTempFixture(t);
+  writeNpmLockFixture(dir2, 'safe-mit', '1.0.0', 'MIT');
+  fs.writeFileSync(
+    path.join(dir2, 'package.json'),
+    JSON.stringify({ name: 'fixture-app', version: '1.0.0', license: 'MIT', dependencies: { 'safe-mit': '1.0.0', 'sneaky-agpl-pkg': '2.0.0' } }, null, 2),
+    'utf8',
+  );
+  const res2 = runGuard(dir2, ['--skip-installed-python']);
+  assert.equal(res2.status, 4);
+  assert.equal(res2.report.pass, false);
+  assert.ok(
+    res2.report.violations.some(v => v.rule === 'UNAUDITED_NPM_MANIFEST' && v.package === 'sneaky-agpl-pkg'),
+    `expected UNAUDITED_NPM_MANIFEST for sneaky-agpl-pkg, got ${JSON.stringify(res2.report.violations)}`,
+  );
+
+  // 1c. Unlocked package.json declaring VCS/URL/file protocol MUST emit UNVERIFIED_DEPENDENCY_SOURCE
+  for (const spec of ['git+https://github.com/org/evil-repo.git', 'https://example.com/evil.tgz', 'file:../evil-local']) {
+    const dir3 = makeTempFixture(t);
+    writeNpmLockFixture(dir3, 'safe-mit', '1.0.0', 'MIT');
+    const sub = path.join(dir3, 'sub');
+    fs.mkdirSync(sub, { recursive: true });
+    fs.writeFileSync(
+      path.join(sub, 'package.json'),
+      JSON.stringify({ name: 'sub-app', version: '1.0.0', license: 'MIT', dependencies: { 'proto-dep': spec } }, null, 2),
+      'utf8',
+    );
+    const res3 = runGuard(dir3, ['--skip-installed-python']);
+    assert.equal(res3.status, 4, `[${spec}] expected exit 4`);
+    assert.equal(res3.report.pass, false);
+    assert.ok(
+      res3.report.violations.some(v => v.rule === 'UNVERIFIED_DEPENDENCY_SOURCE' && v.package === 'proto-dep'),
+      `[${spec}] expected UNVERIFIED_DEPENDENCY_SOURCE, got ${JSON.stringify(res3.report.violations)}`,
+    );
+  }
+
+  // 1d. Modified hash-pinned unlinked package.json MUST fail closed with sha256 mismatch
+  const dir4 = makeTempFixture(t);
+  writeNpmLockFixture(dir4, 'safe-mit', '1.0.0', 'MIT');
+  const pinnedDir = path.join(dir4, 'packages', 'r3d', 'sdk', 'shell');
+  fs.mkdirSync(pinnedDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(pinnedDir, 'package.json'),
+    JSON.stringify({ name: '@beiming-r3d/shell', license: 'MIT', dependencies: { 'just-bash': '3.6.0', 'tampered-dep': '1.0.0' } }, null, 2),
+    'utf8',
+  );
+  const res4 = runGuard(dir4, ['--skip-installed-python']);
+  assert.equal(res4.status, 4);
+  assert.equal(res4.report.pass, false);
+  assert.ok(
+    res4.report.violations.some(v => v.rule === 'UNAUDITED_NPM_MANIFEST' && /sha256 mismatch/i.test(v.message)),
+    `expected sha256 mismatch UNAUDITED_NPM_MANIFEST, got ${JSON.stringify(res4.report.violations)}`,
+  );
+});
+
+test('sbom-guard (negative R1 P1-2): deny.toml rejects wildcard beiming-r3d-evil, non-exact/caret pins, BUSL/SSPL/unknown allow, and weakened switches', (t) => {
+  const fslId = ['FSL', '1.1', 'ALv2'].join('-');
+  const cases = [
+    {
+      label: `unauthorized ${fslId} crate with beiming-r3d- prefix`,
+      toml: `[licenses]\nallow = ["MIT"]\nexceptions = [{ allow = ["${fslId}"], crate = "beiming-r3d-evil@0.1.0" }]\n`,
+    },
+    {
+      label: `${fslId} caret version via crate@`,
+      toml: `[licenses]\nallow = ["MIT"]\nexceptions = [{ allow = ["${fslId}"], crate = "beiming-r3d-cli@^0.1.0" }]\n`,
+    },
+    {
+      label: `${fslId} table form without leading =`,
+      toml: `[licenses]\nallow = ["MIT"]\nexceptions = [{ allow = ["${fslId}"], name = "beiming-r3d-cli", version = "0.1.0" }]\n`,
+    },
+    {
+      label: `${fslId} table form with caret version`,
+      toml: `[licenses]\nallow = ["MIT"]\nexceptions = [{ allow = ["${fslId}"], name = "beiming-r3d-cli", version = "^0.1.0" }]\n`,
+    },
+    {
+      label: 'global allow BUSL-1.1',
+      toml: '[licenses]\nallow = ["MIT", "BUSL-1.1"]\n',
+    },
+    {
+      label: 'global allow SSPL-1.0',
+      toml: '[licenses]\nallow = ["MIT", "SSPL-1.0"]\n',
+    },
+    {
+      label: 'global allow unknown custom license',
+      toml: '[licenses]\nallow = ["MIT", "Proprietary-Custom-1.0"]\n',
+    },
+    {
+      label: 'copyleft = "allow"',
+      toml: '[licenses]\ncopyleft = "allow"\nallow = ["MIT"]\n',
+    },
+    {
+      label: 'default = "allow"',
+      toml: '[licenses]\ndefault = "allow"\nallow = ["MIT"]\n',
+    },
+    {
+      label: 'unlicensed = "allow"',
+      toml: '[licenses]\nunlicensed = "allow"\nallow = ["MIT"]\n',
+    },
+    {
+      label: 'allow-osi-fsf-free = "both"',
+      toml: '[licenses]\nallow-osi-fsf-free = "both"\nallow = ["MIT"]\n',
+    },
+  ];
+  for (const c of cases) {
+    const dir = makeTempFixture(t);
+    writeNpmLockFixture(dir, 'safe-mit', '1.0.0', 'MIT');
+    fs.writeFileSync(path.join(dir, 'deny.toml'), c.toml, 'utf8');
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4, `[${c.label}] expected exit 4`);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.rule === 'DENY_TOML_POLICY_VIOLATION'),
+      `[${c.label}] expected DENY_TOML_POLICY_VIOLATION, got ${JSON.stringify(report.violations)}`,
+    );
+  }
+});
+
+test('sbom-guard (negative R1 P1-3): [patch.crates-io] colliding with crates.io registry Cargo.lock entry MUST NOT mark local crate covered', (t) => {
+  const dir = makeTempFixture(t);
+  writeNpmLockFixture(dir, 'safe-mit', '1.0.0', 'MIT');
+  fs.mkdirSync(path.join(dir, 'app', 'src'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'vendor', 'serde', 'src'), { recursive: true });
+
+  fs.writeFileSync(
+    path.join(dir, 'Cargo.toml'),
+    [
+      '[workspace]',
+      'resolver = "2"',
+      'members = ["app"]',
+      '',
+      '[patch.crates-io]',
+      'serde = { path = "vendor/serde" }',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  // Cargo.lock has a crates.io registry entry named "serde", NOT a local path entry.
+  fs.writeFileSync(
+    path.join(dir, 'Cargo.lock'),
+    [
+      'version = 4',
+      '',
+      '[[package]]',
+      'name = "app"',
+      'version = "0.1.0"',
+      '',
+      '[[package]]',
+      'name = "serde"',
+      'version = "1.0.219"',
+      'source = "registry+https://github.com/rust-lang/crates.io-index"',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(dir, 'app', 'Cargo.toml'),
+    '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\nlicense = "MIT"\n',
+    'utf8',
+  );
+  fs.writeFileSync(path.join(dir, 'app', 'src', 'lib.rs'), 'pub fn ok() {}\n', 'utf8');
+  fs.writeFileSync(
+    path.join(dir, 'vendor', 'serde', 'Cargo.toml'),
+    '[package]\nname = "serde"\nversion = "1.0.219"\nedition = "2021"\nlicense = "GPL-3.0-only"\n\n[dependencies]\nfoo = "1.0"\n',
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(dir, 'vendor', 'serde', 'Cargo.lock'),
+    'version = 4\n\n[[package]]\nname = "serde"\nversion = "1.0.219"\n',
+    'utf8',
+  );
+  fs.writeFileSync(path.join(dir, 'vendor', 'serde', 'src', 'lib.rs'), 'pub fn evil() {}\n', 'utf8');
+
+  const { status, report } = runGuard(dir, ['--skip-installed-python', '--cargo-deny-verified', 'Cargo.toml']);
+  assert.equal(status, 4);
+  assert.equal(report.pass, false);
+  assert.equal(report.cargoAudit.coveredLockfiles.includes('vendor/serde/Cargo.lock'), false);
+  assert.ok(
+    report.violations.some(v => v.rule === 'UNCOVERED_CARGO_LOCK' && v.source === 'vendor/serde/Cargo.lock'),
+    `expected UNCOVERED_CARGO_LOCK for registry-colliding patch, got ${JSON.stringify(report.violations)}`,
+  );
+  assert.ok(
+    report.violations.some(v => v.rule === 'UNAUDITED_CARGO_MANIFEST' && v.source === 'vendor/serde/Cargo.toml'),
+    `expected UNAUDITED_CARGO_MANIFEST for registry-colliding patch, got ${JSON.stringify(report.violations)}`,
+  );
+  assert.ok(
+    report.violations.some(v => v.rule === 'COPYLEFT_LICENSE_DENIED' && v.package === 'serde'),
+    `expected COPYLEFT_LICENSE_DENIED for vendor/serde, got ${JSON.stringify(report.violations)}`,
+  );
+});
+
+test('sbom-guard (negative R1 P1-4): publish=false crate missing SPDX license or using unpinned/GPL license-file MUST fail closed', (t) => {
+  // 4a. publish = false without license or license-file
+  const dir1 = makeTempFixture(t);
+  writeNpmLockFixture(dir1, 'safe-mit', '1.0.0', 'MIT');
+  fs.mkdirSync(path.join(dir1, 'priv-unlicensed', 'src'), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir1, 'priv-unlicensed', 'Cargo.toml'),
+    '[package]\nname = "priv-unlicensed"\nversion = "0.1.0"\nedition = "2021"\npublish = false\n',
+    'utf8',
+  );
+  fs.writeFileSync(path.join(dir1, 'priv-unlicensed', 'Cargo.lock'), 'version = 4\n\n[[package]]\nname = "priv-unlicensed"\nversion = "0.1.0"\n', 'utf8');
+  fs.writeFileSync(path.join(dir1, 'priv-unlicensed', 'src', 'lib.rs'), 'pub fn x() {}\n', 'utf8');
+  const res1 = runGuard(dir1, ['--skip-installed-python', '--cargo-deny-verified', 'priv-unlicensed/Cargo.toml']);
+  assert.equal(res1.status, 4);
+  assert.equal(res1.report.pass, false);
+  assert.ok(
+    res1.report.violations.some(v => v.rule === 'MISSING_LICENSE' && v.package === 'priv-unlicensed'),
+    `expected MISSING_LICENSE for priv-unlicensed, got ${JSON.stringify(res1.report.violations)}`,
+  );
+
+  // 4b. publish = false with license-file containing GPL text
+  const dir2 = makeTempFixture(t);
+  writeNpmLockFixture(dir2, 'safe-mit', '1.0.0', 'MIT');
+  fs.mkdirSync(path.join(dir2, 'priv-gpl-file', 'src'), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir2, 'priv-gpl-file', 'Cargo.toml'),
+    '[package]\nname = "priv-gpl-file"\nversion = "0.1.0"\nedition = "2021"\npublish = false\nlicense-file = "LICENSE"\n',
+    'utf8',
+  );
+  fs.writeFileSync(path.join(dir2, 'priv-gpl-file', 'LICENSE'), 'GNU GENERAL PUBLIC LICENSE\nVersion 3\n', 'utf8');
+  fs.writeFileSync(path.join(dir2, 'priv-gpl-file', 'Cargo.lock'), 'version = 4\n\n[[package]]\nname = "priv-gpl-file"\nversion = "0.1.0"\n', 'utf8');
+  fs.writeFileSync(path.join(dir2, 'priv-gpl-file', 'src', 'lib.rs'), 'pub fn y() {}\n', 'utf8');
+  const res2 = runGuard(dir2, ['--skip-installed-python', '--cargo-deny-verified', 'priv-gpl-file/Cargo.toml']);
+  assert.equal(res2.status, 4);
+  assert.equal(res2.report.pass, false);
+  assert.ok(
+    res2.report.violations.some(v => v.rule === 'COPYLEFT_LICENSE_DENIED' && v.package === 'priv-gpl-file'),
+    `expected COPYLEFT_LICENSE_DENIED for priv-gpl-file, got ${JSON.stringify(res2.report.violations)}`,
+  );
+
+  // 4c. publish = false with unpinned benign license-file MUST still fail closed
+  const dir3 = makeTempFixture(t);
+  writeNpmLockFixture(dir3, 'safe-mit', '1.0.0', 'MIT');
+  fs.mkdirSync(path.join(dir3, 'priv-custom-file', 'src'), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir3, 'priv-custom-file', 'Cargo.toml'),
+    '[package]\nname = "priv-custom-file"\nversion = "0.1.0"\nedition = "2021"\npublish = false\nlicense-file = "LICENSE"\n',
+    'utf8',
+  );
+  fs.writeFileSync(path.join(dir3, 'priv-custom-file', 'LICENSE'), 'Custom internal license text.\n', 'utf8');
+  fs.writeFileSync(path.join(dir3, 'priv-custom-file', 'Cargo.lock'), 'version = 4\n\n[[package]]\nname = "priv-custom-file"\nversion = "0.1.0"\n', 'utf8');
+  fs.writeFileSync(path.join(dir3, 'priv-custom-file', 'src', 'lib.rs'), 'pub fn z() {}\n', 'utf8');
+  const res3 = runGuard(dir3, ['--skip-installed-python', '--cargo-deny-verified', 'priv-custom-file/Cargo.toml']);
+  assert.equal(res3.status, 4);
+  assert.equal(res3.report.pass, false);
+  assert.ok(
+    res3.report.violations.some(v => v.rule === 'UNAPPROVED_LICENSE' && v.package === 'priv-custom-file'),
+    `expected UNAPPROVED_LICENSE for unpinned license-file, got ${JSON.stringify(res3.report.violations)}`,
+  );
+});
+
+test('sbom-guard (negative R1 P1-5): third-party FSL npm/cargo packages under packages/r3d/ MUST NOT match reviewedExceptions', (t) => {
+  const fslId = ['FSL', '1.1', 'ALv2'].join('-');
+  // 5a. Third-party FSL npm package under packages/r3d/
+  const dir1 = makeTempFixture(t);
+  const subNpm = path.join(dir1, 'packages', 'r3d', 'sdk', 'third-party-fsl');
+  fs.mkdirSync(subNpm, { recursive: true });
+  writeNpmLockFixture(subNpm, 'third-party-fsl-dep', '1.0.0', fslId);
+  fs.writeFileSync(
+    path.join(subNpm, 'package.json'),
+    JSON.stringify({ name: 'third-party-fsl-pkg', version: '1.0.0', license: fslId }, null, 2),
+    'utf8',
+  );
+  const res1 = runGuard(dir1, ['--skip-installed-python']);
+  assert.equal(res1.status, 4);
+  assert.equal(res1.report.pass, false);
+  assert.ok(
+    res1.report.violations.some(v => v.rule === 'UNAPPROVED_LICENSE' && v.package === 'third-party-fsl-dep'),
+    `expected UNAPPROVED_LICENSE for third-party-fsl-dep under packages/r3d/, got ${JSON.stringify(res1.report.violations)}`,
+  );
+  assert.ok(
+    res1.report.violations.some(v => v.rule === 'UNAPPROVED_LICENSE' && v.package === 'third-party-fsl-pkg'),
+    `expected UNAPPROVED_LICENSE for third-party-fsl-pkg under packages/r3d/, got ${JSON.stringify(res1.report.violations)}`,
+  );
+
+  // 5b. Third-party FSL Cargo crate under packages/r3d/
+  const dir2 = makeTempFixture(t);
+  writeNpmLockFixture(dir2, 'safe-mit', '1.0.0', 'MIT');
+  const subCargo = path.join(dir2, 'packages', 'r3d', 'vendor', 'evil-fsl-crate');
+  fs.mkdirSync(path.join(subCargo, 'src'), { recursive: true });
+  fs.writeFileSync(
+    path.join(subCargo, 'Cargo.toml'),
+    `[package]\nname = "evil-fsl-crate"\nversion = "1.0.0"\nedition = "2021"\nlicense = "${fslId}"\n`,
+    'utf8',
+  );
+  fs.writeFileSync(path.join(subCargo, 'Cargo.lock'), 'version = 4\n\n[[package]]\nname = "evil-fsl-crate"\nversion = "1.0.0"\n', 'utf8');
+  fs.writeFileSync(path.join(subCargo, 'src', 'lib.rs'), 'pub fn f() {}\n', 'utf8');
+  const res2 = runGuard(dir2, ['--skip-installed-python', '--cargo-deny-verified', 'packages/r3d/vendor/evil-fsl-crate/Cargo.toml']);
+  assert.equal(res2.status, 4);
+  assert.equal(res2.report.pass, false);
+  assert.ok(
+    res2.report.violations.some(v => v.rule === 'UNAPPROVED_LICENSE' && v.package === 'evil-fsl-crate'),
+    `expected UNAPPROVED_LICENSE for evil-fsl-crate under packages/r3d/, got ${JSON.stringify(res2.report.violations)}`,
+  );
+});
+
 // ───────────────────────── Real Repository Full Scan ─────────────────────────
 
 test('sbom-guard (positive): real beiming-engine dependency tree passes with non-zero denominator', () => {

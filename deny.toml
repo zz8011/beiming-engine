@@ -112,6 +112,7 @@ version = "=0.1.0"
 expression = "FSL-1.1-ALv2"
 license-files = [{ path = "Cargo.toml", hash = 0x07cd3d39 }]
 
+# publish = false crate 仍由 scripts/license-sbom-guard.mjs 逐一核验 SPDX license、license-file 与缺省白名单哈希。
 [licenses.private]
 ignore = true
 

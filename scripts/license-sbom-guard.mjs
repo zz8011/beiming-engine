@@ -20,6 +20,8 @@ import {
   loadPolicy,
   normalizePkgName,
   toPosix,
+  hasSymlinkComponent,
+  sha256LfNormalized,
 } from './sbom/common.mjs';
 import {
   collectCargoPackages,
@@ -196,6 +198,37 @@ export function scanRepositoryLicenses(options = {}) {
     if (p.isInstalledMetadata) installedPyMap.set(normalizePkgName(p.name), p);
   }
   const verifiedPy = policy.verifiedPythonLicenses || {};
+  const unlinkedNpmExceptions = Array.isArray(policy.unlinkedNpmManifestExceptions)
+    ? policy.unlinkedNpmManifestExceptions
+    : [];
+  const reviewedUnlicensedCargo = Array.isArray(policy.reviewedUnlicensedCargoCrates)
+    ? policy.reviewedUnlicensedCargoCrates
+    : [];
+  const recordedUnlinkedNpm = new Set();
+
+  // Build workspace.package metadata lookup so members with `license.workspace = true` inherit correctly.
+  const cargoWorkspaceMetaByDir = new Map();
+  for (const p of cargoPkgs) {
+    if (!p.isManifestRoot || !p.hasWorkspaceTable) continue;
+    const dir = path.posix.dirname(toPosix(p.source));
+    cargoWorkspaceMetaByDir.set(dir, {
+      license: p.workspacePackageLicense || null,
+      licenseFile: p.workspacePackageLicenseFile || null,
+      version: p.workspacePackageVersion || null,
+    });
+  }
+  const findAncestorWorkspaceMeta = (rel) => {
+    let cur = path.posix.dirname(toPosix(rel));
+    while (true) {
+      if (cargoWorkspaceMetaByDir.has(cur)) return cargoWorkspaceMetaByDir.get(cur);
+      if (cur === '.' || cur === '/' || cur === '') break;
+      const next = path.posix.dirname(cur);
+      if (next === cur) break;
+      cur = next;
+    }
+    return null;
+  };
+  const COPYLEFT_TEXT_RE = /GNU\s+(?:AFFERO\s+|LESSER\s+|LIBRARY\s+)?GENERAL\s+PUBLIC\s+LICENSE/i;
 
   for (const pkg of allPkgs) {
     byEcosystem[pkg.ecosystem] = (byEcosystem[pkg.ecosystem] || 0) + 1;
@@ -225,6 +258,61 @@ export function scanRepositoryLicenses(options = {}) {
         source: pkg.source,
         keyword: bannedKw,
         message: `package "${pkg.name}" matches banned non-commercial keyword "${bannedKw}"`,
+      });
+      continue;
+    }
+
+    // Fail-closed check for npm declared dependencies in package.json (no silent isDeclaredOnly skip).
+    if (pkg.ecosystem === 'npm' && pkg.isDeclaredOnly) {
+      if (pkg.hasLockEntry) {
+        continue;
+      }
+      const srcPosix = toPosix(pkg.source);
+      const pinnedNpmEx = unlinkedNpmExceptions.find(ex =>
+        ex && toPosix(ex.path) === srcPosix
+        && typeof ex.sha256 === 'string'
+        && ex.sha256.trim().toLowerCase() === String(pkg.manifestSha256 || '').toLowerCase(),
+      );
+      if (pinnedNpmEx) {
+        if (!recordedUnlinkedNpm.has(srcPosix)) {
+          recordedUnlinkedNpm.add(srcPosix);
+          reviewedExceptions.push({
+            ecosystem: 'npm',
+            package: srcPosix,
+            version: 'unlinked-manifest',
+            license: 'sha256-pinned',
+            source: srcPosix,
+            reason: pinnedNpmEx.reason,
+          });
+        }
+        continue;
+      }
+      if (pkg.isUnverifiedSource) {
+        violations.push({
+          rule: 'UNVERIFIED_DEPENDENCY_SOURCE',
+          ecosystem: 'npm',
+          package: pkg.name,
+          version: pkg.version,
+          license: '',
+          source: srcPosix,
+          message: `npm:${pkg.name} uses an unverified VCS/URL/file source ("${pkg.rawUrl || pkg.version}") in unlocked or unpinned "${srcPosix}"`,
+        });
+        continue;
+      }
+      const pathMatch = unlinkedNpmExceptions.find(ex => ex && toPosix(ex.path) === srcPosix);
+      const detail = pathMatch
+        ? ` (pinned sha256 mismatch: expected ${pathMatch.sha256}, got ${pkg.manifestSha256})`
+        : (pkg.hasSiblingLock
+          ? ' (declared dependency missing from sibling package-lock.json)'
+          : ' (no sibling package-lock.json)');
+      violations.push({
+        rule: 'UNAUDITED_NPM_MANIFEST',
+        ecosystem: 'npm',
+        package: pkg.name,
+        version: pkg.version,
+        license: '',
+        source: srcPosix,
+        message: `npm:${pkg.name}@${pkg.version} declared in "${srcPosix}" is not covered by a sibling package-lock.json entry${detail}`,
       });
       continue;
     }
@@ -339,6 +427,92 @@ export function scanRepositoryLicenses(options = {}) {
           license: '',
           source: resolvedPkg.source,
           message: `python:${resolvedPkg.name}@${resolvedPkg.version} has no verified license metadata (not installed, not in verifiedPythonLicenses or reviewedExceptions)`,
+        });
+        continue;
+      }
+    }
+
+    // Resolve `license.workspace = true` and enforce Cargo [package] manifests missing SPDX license or using license-file.
+    if (resolvedPkg.ecosystem === 'cargo' && resolvedPkg.isManifestRoot) {
+      if ((resolvedPkg.hasWorkspaceLicense && !resolvedPkg.hasLicenseField)
+        || (resolvedPkg.hasWorkspaceLicenseFile && !resolvedPkg.packageLicenseFile)) {
+        const wsMeta = findAncestorWorkspaceMeta(resolvedPkg.source);
+        if (wsMeta) {
+          resolvedPkg = {
+            ...resolvedPkg,
+            license: resolvedPkg.hasLicenseField ? resolvedPkg.license : (wsMeta.license || ''),
+            hasLicenseField: resolvedPkg.hasLicenseField || Boolean(wsMeta.license),
+            packageLicenseFile: resolvedPkg.packageLicenseFile || wsMeta.licenseFile || null,
+            version: (!resolvedPkg.version || resolvedPkg.version === 'workspace') && wsMeta.version
+              ? wsMeta.version
+              : resolvedPkg.version,
+          };
+        }
+      }
+
+      if (resolvedPkg.hasPackageTable && (!resolvedPkg.hasLicenseField || resolvedPkg.packageLicenseFile)) {
+        const srcPosix = toPosix(resolvedPkg.source);
+        let actualLicFileSha = null;
+        if (resolvedPkg.packageLicenseFile) {
+          const licTarget = path.resolve(absRoot, path.dirname(srcPosix), resolvedPkg.packageLicenseFile);
+          const check = hasSymlinkComponent(absRoot, licTarget);
+          if (!check.ok) {
+            violations.push({
+              rule: check.isSymlink || /escapes/.test(check.reason) ? 'SYMLINK_MANIFEST_DENIED' : 'MISSING_LICENSE',
+              ecosystem: 'cargo',
+              package: resolvedPkg.name,
+              version: resolvedPkg.version,
+              license: `license-file:${resolvedPkg.packageLicenseFile}`,
+              source: srcPosix,
+              message: `cargo:${resolvedPkg.name}@${resolvedPkg.version} license-file "${resolvedPkg.packageLicenseFile}" failed check: ${check.reason}`,
+            });
+            continue;
+          }
+          const licText = fs.readFileSync(licTarget, 'utf8');
+          actualLicFileSha = sha256LfNormalized(licText);
+          if (COPYLEFT_TEXT_RE.test(licText)) {
+            violations.push({
+              rule: 'COPYLEFT_LICENSE_DENIED',
+              ecosystem: 'cargo',
+              package: resolvedPkg.name,
+              version: resolvedPkg.version,
+              license: `license-file:${resolvedPkg.packageLicenseFile}`,
+              source: srcPosix,
+              message: `cargo:${resolvedPkg.name}@${resolvedPkg.version} license-file "${resolvedPkg.packageLicenseFile}" contains copyleft GPL/LGPL/AGPL license text`,
+            });
+            continue;
+          }
+        }
+        const pinnedCargoEx = reviewedUnlicensedCargo.find(ex =>
+          ex && toPosix(ex.path) === srcPosix
+          && typeof ex.sha256 === 'string'
+          && ex.sha256.trim().toLowerCase() === String(resolvedPkg.manifestSha256 || '').toLowerCase()
+          && (!ex.licenseFileSha256 || (actualLicFileSha && ex.licenseFileSha256.trim().toLowerCase() === actualLicFileSha)),
+        );
+        if (pinnedCargoEx) {
+          evaluatedLicenseCount++;
+          reviewedExceptions.push({
+            ecosystem: 'cargo',
+            package: resolvedPkg.name,
+            version: resolvedPkg.version,
+            license: resolvedPkg.packageLicenseFile ? `license-file:${resolvedPkg.packageLicenseFile}` : '(missing-license-pinned)',
+            source: srcPosix,
+            reason: pinnedCargoEx.reason,
+          });
+          continue;
+        }
+        const pathMatch = reviewedUnlicensedCargo.find(ex => ex && toPosix(ex.path) === srcPosix);
+        const detail = pathMatch
+          ? ` (pinned sha256 mismatch: expected ${pathMatch.sha256}, got ${resolvedPkg.manifestSha256})`
+          : '';
+        violations.push({
+          rule: resolvedPkg.packageLicenseFile ? 'UNAPPROVED_LICENSE' : 'MISSING_LICENSE',
+          ecosystem: 'cargo',
+          package: resolvedPkg.name,
+          version: resolvedPkg.version,
+          license: resolvedPkg.packageLicenseFile ? `license-file:${resolvedPkg.packageLicenseFile}` : '',
+          source: srcPosix,
+          message: `cargo:${resolvedPkg.name}@${resolvedPkg.version} (publish=${resolvedPkg.packagePublish === false ? 'false' : 'default'}) ${resolvedPkg.packageLicenseFile ? `uses unpinned license-file "${resolvedPkg.packageLicenseFile}"` : 'is missing SPDX license metadata'}${detail}`,
         });
         continue;
       }

@@ -53,6 +53,14 @@ export function parseCargoTomlMeta(text, rel) {
       packageName: null,
       packageVersion: null,
       packageLicense: null,
+      packageLicenseFile: null,
+      packagePublish: undefined,
+      hasPackageTable: false,
+      hasWorkspaceLicense: false,
+      hasWorkspaceLicenseFile: false,
+      workspacePackageLicense: null,
+      workspacePackageLicenseFile: null,
+      workspacePackageVersion: null,
       declaredDeps: [],
     };
   }
@@ -141,12 +149,23 @@ export function parseCargoTomlMeta(text, rel) {
   const pkgObj = isPlainObject(data.package) ? data.package : null;
   const wsPkgObj = isPlainObject(wsObj?.package) ? wsObj.package : null;
   const packageName = typeof pkgObj?.name === 'string' ? pkgObj.name : null;
+  const hasWorkspaceVersion = isPlainObject(pkgObj?.version) && pkgObj.version.workspace === true;
   const packageVersion = typeof pkgObj?.version === 'string'
     ? pkgObj.version
-    : (typeof wsPkgObj?.version === 'string' ? wsPkgObj.version : null);
+    : ((hasWorkspaceVersion || !pkgObj) && typeof wsPkgObj?.version === 'string' ? wsPkgObj.version : null);
+  const hasWorkspaceLicense = isPlainObject(pkgObj?.license) && pkgObj.license.workspace === true;
   const packageLicense = typeof pkgObj?.license === 'string'
     ? pkgObj.license
-    : (typeof wsPkgObj?.license === 'string' ? wsPkgObj.license : null);
+    : ((hasWorkspaceLicense || !pkgObj) && typeof wsPkgObj?.license === 'string' ? wsPkgObj.license : null);
+  const hasWorkspaceLicenseFile = isPlainObject(pkgObj?.['license-file']) && pkgObj['license-file'].workspace === true;
+  const packageLicenseFile = typeof pkgObj?.['license-file'] === 'string'
+    ? pkgObj['license-file']
+    : ((hasWorkspaceLicenseFile || !pkgObj) && typeof wsPkgObj?.['license-file'] === 'string' ? wsPkgObj['license-file'] : null);
+  const packagePublish = pkgObj ? pkgObj.publish : undefined;
+  const hasPackageTable = Boolean(pkgObj);
+  const workspacePackageLicense = typeof wsPkgObj?.license === 'string' ? wsPkgObj.license : null;
+  const workspacePackageLicenseFile = typeof wsPkgObj?.['license-file'] === 'string' ? wsPkgObj['license-file'] : null;
+  const workspacePackageVersion = typeof wsPkgObj?.version === 'string' ? wsPkgObj.version : null;
 
   const dedupe = (arr) => [...new Set(arr)];
   const seenPatch = new Set();
@@ -172,6 +191,14 @@ export function parseCargoTomlMeta(text, rel) {
     packageName,
     packageVersion,
     packageLicense,
+    packageLicenseFile,
+    packagePublish,
+    hasPackageTable,
+    hasWorkspaceLicense,
+    hasWorkspaceLicenseFile,
+    workspacePackageLicense,
+    workspacePackageLicenseFile,
+    workspacePackageVersion,
     declaredDeps,
   };
 }
@@ -234,14 +261,36 @@ function findNearestAncestorWorkspace(dir, wsDirsSet) {
   return null;
 }
 
-function parseCargoLockPackageNames(text) {
-  const names = new Set();
+// Extract only local path [[package]] entries (no `source = ...`) keyed by crate name.
+// Registry (`source = "registry+..."`) and git (`source = "git+..."`) entries are excluded so
+// unused local [patch.*] or localDepPaths can never collide with crates.io packages by bare name.
+function parseCargoLockLocalPackages(text) {
+  const byName = new Map();
   const blocks = String(text || '').split(/^\[\[package\]\]\s*$/m).slice(1);
   for (const block of blocks) {
     const nameM = /^name\s*=\s*"([^"]+)"/m.exec(block);
-    if (nameM) names.add(nameM[1]);
+    if (!nameM) continue;
+    if (/^source\s*=/m.test(block)) continue;
+    const verM = /^version\s*=\s*"([^"]+)"/m.exec(block);
+    const name = nameM[1];
+    if (!byName.has(name)) byName.set(name, []);
+    byName.get(name).push({
+      name,
+      version: verM ? verM[1] : null,
+    });
   }
-  return names;
+  return byName;
+}
+
+function hasLocalLockMatch(localLockByName, targetInfo, expectedName = null) {
+  if (!targetInfo) return false;
+  const crateName = expectedName || targetInfo.packageName;
+  if (!crateName || targetInfo.packageName !== crateName) return false;
+  const entries = localLockByName.get(crateName) || [];
+  if (entries.length === 0) return false;
+  const ver = targetInfo.packageVersion;
+  if (!ver || ver === 'workspace') return true;
+  return entries.some(entry => entry.version === ver);
 }
 
 export function discoverCargoWorkspaces(absRoot, files, policy = undefined) {
@@ -259,14 +308,14 @@ export function discoverCargoWorkspaces(absRoot, files, policy = undefined) {
 
   const tomlByRel = new Map();
   const tomlByDir = new Map();
-  const lockPkgNamesByDir = new Map();
+  const lockPkgsByDir = new Map();
   const errors = [];
 
   for (const lockRel of lockFiles) {
     const lockDir = path.posix.dirname(lockRel);
     try {
       const lockText = fs.readFileSync(path.join(absRoot, lockRel), 'utf8');
-      lockPkgNamesByDir.set(lockDir, parseCargoLockPackageNames(lockText));
+      lockPkgsByDir.set(lockDir, parseCargoLockLocalPackages(lockText));
     } catch (err) {
       errors.push({
         rule: 'MANIFEST_PARSE_ERROR',
@@ -344,7 +393,7 @@ export function discoverCargoWorkspaces(absRoot, files, policy = undefined) {
   for (const wsRel of requiredSet) {
     const wsInfo = tomlByRel.get(wsRel);
     if (!wsInfo) continue;
-    const wsLockPkgNames = lockPkgNamesByDir.get(wsInfo.dir) || new Set();
+    const wsLockPkgsByName = lockPkgsByDir.get(wsInfo.dir) || new Map();
     const covered = new Set();
     const queue = [wsInfo.dir];
     covered.add(wsInfo.dir);
@@ -372,14 +421,22 @@ export function discoverCargoWorkspaces(absRoot, files, policy = undefined) {
       allCoveredDirs.add(curDir);
       const curInfo = tomlByDir.get(curDir);
       if (!curInfo) continue;
-      // Only mark [patch.*] target as covered when its crate name actually appears in the parent workspace Cargo.lock.
+      // Only mark local [patch.*] and localDepPaths targets as covered when Cargo.lock contains a local
+      // (no `source =`) entry matching the target crate's name (and concrete version).
       for (const patch of curInfo.patchEntries) {
-        if (patch.crateName && wsLockPkgNames.has(patch.crateName)) {
-          enqueueDir(resolveRelDir(curDir, patch.path));
+        if (!patch.crateName) continue;
+        const targetDir = resolveRelDir(curDir, patch.path);
+        const targetInfo = tomlByDir.get(targetDir);
+        if (hasLocalLockMatch(wsLockPkgsByName, targetInfo, patch.crateName)) {
+          enqueueDir(targetDir);
         }
       }
       for (const p of curInfo.localDepPaths) {
-        enqueueDir(resolveRelDir(curDir, p));
+        const targetDir = resolveRelDir(curDir, p);
+        const targetInfo = tomlByDir.get(targetDir);
+        if (hasLocalLockMatch(wsLockPkgsByName, targetInfo)) {
+          enqueueDir(targetDir);
+        }
       }
     }
 
@@ -463,8 +520,9 @@ export function parseCargoToml(text, rel) {
     }];
   }
   const pkgs = [];
+  const manifestSha256 = sha256LfNormalized(text);
   const dirBase = path.posix.basename(path.posix.dirname(meta.rel));
-  if (meta.packageLicense || meta.packageName) {
+  if (meta.hasPackageTable || meta.packageLicense || meta.packageName) {
     pkgs.push({
       ecosystem: 'cargo',
       name: meta.packageName || (dirBase === '.' ? 'cargo-workspace' : dirBase),
@@ -473,6 +531,16 @@ export function parseCargoToml(text, rel) {
       source: rel,
       hasLicenseField: Boolean(meta.packageLicense),
       isManifestRoot: true,
+      hasPackageTable: meta.hasPackageTable,
+      hasWorkspaceTable: meta.hasWorkspaceTable,
+      hasWorkspaceLicense: meta.hasWorkspaceLicense,
+      hasWorkspaceLicenseFile: meta.hasWorkspaceLicenseFile,
+      workspacePackageLicense: meta.workspacePackageLicense,
+      workspacePackageLicenseFile: meta.workspacePackageLicenseFile,
+      workspacePackageVersion: meta.workspacePackageVersion,
+      packagePublish: meta.packagePublish,
+      packageLicenseFile: meta.packageLicenseFile,
+      manifestSha256,
     });
   }
   for (const dep of meta.declaredDeps) {

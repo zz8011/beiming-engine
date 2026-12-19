@@ -40,13 +40,19 @@ export function isAllowedTerm(term, policy, { isDevOrVendored = false } = {}) {
 export function matchesReviewedException(pkg, policy) {
   const normName = normalizePkgName(pkg.name);
   const normLic = String(pkg.license || '').trim().toLowerCase();
+  const srcPosix = toPosix(pkg.source);
   for (const ex of policy.reviewedExceptions || []) {
     if (ex.ecosystem && ex.ecosystem !== pkg.ecosystem) continue;
     if (ex.license && ex.license.trim().toLowerCase() !== normLic) continue;
     if (ex.version && String(pkg.version || '') !== String(ex.version)) continue;
+    if (ex.path && toPosix(ex.path) !== srcPosix) continue;
+    if (ex.sha256) {
+      if (!pkg.manifestSha256 || String(pkg.manifestSha256).toLowerCase() !== String(ex.sha256).trim().toLowerCase()) {
+        continue;
+      }
+    }
     if (ex.name && normalizePkgName(ex.name) !== normName) continue;
-    if (ex.namePrefix && !toPosix(pkg.source).startsWith(ex.namePrefix)) continue;
-    if (ex.name || ex.namePrefix) return ex;
+    if (ex.name || (ex.path && ex.sha256)) return ex;
   }
   return null;
 }
