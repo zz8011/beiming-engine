@@ -21,6 +21,7 @@ pub struct UvStats {
     pub max_stretch: f64,
     pub inverted_tris: usize,
     pub texel_cv: f64,
+    pub texel_density_ratio: f64,
 }
 
 /// Precomputed per-mesh geometry & face adjacency shared across feature extraction,
@@ -652,19 +653,19 @@ fn solve_chart_lscm(mesh: &PolyMesh, faces: &[usize]) -> Chart {
         }
 
         // Fold-safe local-global 2D ARAP isometric relaxation (from `hullyeah`):
-        // Only runs on doubly-curved charts with noticeable texel-density variation (`cv > 0.08`),
+        // Only runs on doubly-curved charts with noticeable texel-density variation (`cv > 0.05`),
         // and only accepted when it improves `texel_cv` without degrading conformal stretch or folds.
         if best_bad == 0 && tris.len() >= 2 && tris.len() <= 8000 && area_3d > 1e-12 {
             let (lscm_str, lscm_cv) = chart_uv_distortion(mesh, &local_to_global, &tris, &uvs);
-            if lscm_cv > 0.08 {
+            if lscm_cv > 0.05 {
                 let mut arap_uvs = uvs.clone();
-                if relax_chart_arap(mesh, &local_to_global, &tris, &mut arap_uvs, area_3d, 5) {
+                if relax_chart_arap(mesh, &local_to_global, &tris, &mut arap_uvs, area_3d, 10) {
                     let (arap_bad, _) =
                         count_bad_uv_tris(mesh, faces, &face_local_verts, &arap_uvs, area_3d);
                     if arap_bad == 0 {
                         let (arap_str, arap_cv) =
                             chart_uv_distortion(mesh, &local_to_global, &tris, &arap_uvs);
-                        if arap_cv < lscm_cv * 0.95 && arap_str <= lscm_str + 0.004 {
+                        if arap_cv < lscm_cv * 0.95 && arap_str <= lscm_str + 0.008 {
                             uvs = arap_uvs;
                         }
                     }
@@ -1774,8 +1775,13 @@ fn unwrap_lscm_inner(
     let mut density_sq_sum = 0.0f64;
     let mut density_w_sum = 0.0f64;
 
+    let mut density_min = f64::INFINITY;
+    let mut density_max = 0.0f64;
+
     for (ci, chart) in charts.iter().enumerate() {
         let (ox, oy, rot) = best_pack[ci];
+        let mut chart_a3 = 0.0f64;
+        let mut chart_a2 = 0.0f64;
         let mut packed_uv: Vec<[f32; 2]> = Vec::with_capacity(chart.uvs.len());
         for &[u, v] in &chart.uvs {
             let (ru, rv) = match rot {
@@ -1808,6 +1814,8 @@ fn unwrap_lscm_inner(
                 let vc = mesh.verts[mesh.faces[fi].verts[cc]];
                 let a3 = 0.5 * (vb - va).cross(vc - va).len();
                 if a3 > 1e-12 && uv_a > 1e-12 {
+                    chart_a3 += a3;
+                    chart_a2 += uv_a;
                     let rho = (uv_a / a3).sqrt();
                     density_sum += a3 * rho;
                     density_sq_sum += a3 * rho * rho;
@@ -1829,6 +1837,11 @@ fn unwrap_lscm_inner(
             }
             mesh.faces[fi].uvs = face_uvs;
         }
+        if chart_a3 > 1e-10 && chart_a2 > 1e-12 {
+            let rho = (chart_a2 / chart_a3).sqrt();
+            density_min = density_min.min(rho);
+            density_max = density_max.max(rho);
+        }
     }
 
     let texel_cv = if density_w_sum > 1e-12 && density_sum > 1e-12 {
@@ -1838,6 +1851,11 @@ fn unwrap_lscm_inner(
     } else {
         0.0
     };
+    let texel_density_ratio = if density_min.is_finite() && density_min > 1e-12 && density_max > 0.0 {
+        density_max / density_min
+    } else {
+        1.0
+    };
 
     Ok(UvStats {
         charts: charts.len(),
@@ -1846,5 +1864,413 @@ fn unwrap_lscm_inner(
         max_stretch,
         inverted_tris,
         texel_cv,
+        texel_density_ratio,
     })
+}
+
+/// Estimate the area-weighted mean texel density (in UV units per model unit)
+/// of faces that already carry UVs within material group `gid`.
+/// Returns `1.0` when no UV-bearing faces exist in the group.
+pub(crate) fn estimate_group_texel_density(
+    mesh: &PolyMesh,
+    gid: usize,
+    num_groups: usize,
+) -> f64 {
+    let has_mats = !mesh.materials.is_empty();
+    let mut num = 0.0f64;
+    let mut den = 0.0f64;
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        let fgid = if has_mats && num_groups > 0 {
+            (f.mat_id as usize).min(num_groups - 1)
+        } else {
+            0
+        };
+        if fgid != gid || f.uvs.len() != f.verts.len() {
+            continue;
+        }
+        for [ca, cb, cc] in mesh.triangulate_face_corners(fi) {
+            let va = mesh.verts[f.verts[ca]];
+            let vb = mesh.verts[f.verts[cb]];
+            let vc = mesh.verts[f.verts[cc]];
+            let a3 = 0.5 * (vb - va).cross(vc - va).len();
+            let ua = f.uvs[ca];
+            let ub = f.uvs[cb];
+            let uc = f.uvs[cc];
+            if !ua[0].is_finite()
+                || !ua[1].is_finite()
+                || !ub[0].is_finite()
+                || !ub[1].is_finite()
+                || !uc[0].is_finite()
+                || !uc[1].is_finite()
+            {
+                continue;
+            }
+            let a2 = 0.5
+                * ((ub[0] - ua[0]) as f64 * (uc[1] - ua[1]) as f64
+                    - (uc[0] - ua[0]) as f64 * (ub[1] - ua[1]) as f64)
+                    .abs();
+            if a3 > 1e-12 && a2 > 1e-12 {
+                num += (a2 * a3).sqrt();
+                den += a3;
+            }
+        }
+    }
+    if den > 1e-12 && num > 1e-12 {
+        num / den
+    } else {
+        1.0
+    }
+}
+
+/// Compute UV quality and texel-density balance metrics for existing face UVs on `mesh`.
+pub fn compute_mesh_uv_stats(mesh: &PolyMesh) -> UvStats {
+    let mut total_uv_area = 0.0f64;
+    let mut stretch_sum = 0.0f64;
+    let mut max_stretch = 1.0f64;
+    let mut tri_cnt = 0usize;
+    let mut inverted_tris = 0usize;
+    let mut density_sum = 0.0f64;
+    let mut density_sq_sum = 0.0f64;
+    let mut density_w_sum = 0.0f64;
+    let mut density_min = f64::INFINITY;
+    let mut density_max = 0.0f64;
+    let mut uv_faces = 0usize;
+
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        if f.uvs.len() != f.verts.len() {
+            continue;
+        }
+        uv_faces += 1;
+        let mut fa3 = 0.0f64;
+        let mut fa2 = 0.0f64;
+        for [ca, cb, cc] in mesh.triangulate_face_corners(fi) {
+            let ua = f.uvs[ca];
+            let ub = f.uvs[cb];
+            let uc = f.uvs[cc];
+            let signed_a = 0.5
+                * ((ub[0] - ua[0]) as f64 * (uc[1] - ua[1]) as f64
+                    - (uc[0] - ua[0]) as f64 * (ub[1] - ua[1]) as f64);
+            if signed_a < -1e-10 {
+                inverted_tris += 1;
+            }
+            let uv_a = signed_a.abs();
+            total_uv_area += uv_a;
+            let va = mesh.verts[f.verts[ca]];
+            let vb = mesh.verts[f.verts[cb]];
+            let vc = mesh.verts[f.verts[cc]];
+            let a3 = 0.5 * (vb - va).cross(vc - va).len();
+            if a3 > 1e-12 && uv_a > 1e-12 {
+                fa3 += a3;
+                fa2 += uv_a;
+                let rho = (uv_a / a3).sqrt();
+                density_sum += a3 * rho;
+                density_sq_sum += a3 * rho * rho;
+                density_w_sum += a3;
+                let e1_3 = (vb - va).len_sq();
+                let e2_3 = (vc - va).len_sq();
+                let e3_3 = (vc - vb).len_sq();
+                let e1_2 = ((ub[0] - ua[0]) as f64).powi(2) + ((ub[1] - ua[1]) as f64).powi(2);
+                let e2_2 = ((uc[0] - ua[0]) as f64).powi(2) + ((uc[1] - ua[1]) as f64).powi(2);
+                let e3_2 = ((uc[0] - ub[0]) as f64).powi(2) + ((uc[1] - ub[1]) as f64).powi(2);
+                let q3 = (e1_3 + e2_3 + e3_3) / (4.0 * 3.0f64.sqrt() * a3);
+                let q2 = (e1_2 + e2_2 + e3_2) / (4.0 * 3.0f64.sqrt() * uv_a);
+                let ratio = (q2 / q3.max(1e-9)).max(q3 / q2.max(1e-9)).clamp(1.0, 20.0);
+                stretch_sum += ratio;
+                max_stretch = max_stretch.max(ratio);
+                tri_cnt += 1;
+            }
+        }
+        if fa3 > 1e-10 && fa2 > 1e-12 {
+            let rho = (fa2 / fa3).sqrt();
+            density_min = density_min.min(rho);
+            density_max = density_max.max(rho);
+        }
+    }
+
+    let texel_cv = if density_w_sum > 1e-12 && density_sum > 1e-12 {
+        let mean_rho = density_sum / density_w_sum;
+        let var_rho = (density_sq_sum / density_w_sum - mean_rho * mean_rho).max(0.0);
+        var_rho.sqrt() / mean_rho
+    } else {
+        0.0
+    };
+    let texel_density_ratio = if density_min.is_finite() && density_min > 1e-12 && density_max > 0.0 {
+        density_max / density_min
+    } else {
+        1.0
+    };
+
+    UvStats {
+        charts: uv_faces,
+        utilization: total_uv_area.clamp(0.0, 1.0),
+        mean_stretch: if tri_cnt > 0 { stretch_sum / (tri_cnt as f64) } else { 1.0 },
+        max_stretch,
+        inverted_tris,
+        texel_cv,
+        texel_density_ratio,
+    }
+}
+
+/// Equalize texel density across all UV-bearing faces/islands on `mesh` by scaling each
+/// connected UV island so its area-weighted density `sqrt(uv_area / area_3d)` matches the
+/// global area-weighted mean, then repacking cleanly into `[0, 1]^2`.
+pub fn balance_texel_density(mesh: &mut PolyMesh, margin: f32) -> Result<UvStats, String> {
+    if mesh.faces.is_empty() || mesh.verts.is_empty() {
+        return Err("balance_uv: empty mesh".into());
+    }
+    let any_uv = mesh.faces.iter().any(|f| f.uvs.len() == f.verts.len());
+    if !any_uv {
+        return unwrap_triplanar_balanced(mesh, margin);
+    }
+
+    // Group faces into connected UV islands (two faces share an island only if they share a 3D
+    // edge AND matching UV coordinates across that edge).
+    let adj = mesh.build_adjacency();
+    let nf = mesh.faces.len();
+    let mut nbrs: Vec<Vec<usize>> = vec![Vec::new(); nf];
+    for inc in adj.edge_faces.values() {
+        if inc.len() == 2 {
+            let (fa, fb) = (inc[0], inc[1]);
+            let f0 = &mesh.faces[fa];
+            let f1 = &mesh.faces[fb];
+            if f0.uvs.len() != f0.verts.len() || f1.uvs.len() != f1.verts.len() {
+                continue;
+            }
+            let mut shared = 0usize;
+            for (i, &va) in f0.verts.iter().enumerate() {
+                if let Some(j) = f1.verts.iter().position(|&vb| vb == va) {
+                    let du = (f0.uvs[i][0] - f1.uvs[j][0]).abs();
+                    let dv = (f0.uvs[i][1] - f1.uvs[j][1]).abs();
+                    if du < 1e-4 && dv < 1e-4 {
+                        shared += 1;
+                    }
+                }
+            }
+            if shared >= 2 {
+                nbrs[fa].push(fb);
+                nbrs[fb].push(fa);
+            }
+        }
+    }
+
+    let mut seen = vec![false; nf];
+    let mut islands: Vec<Vec<usize>> = Vec::new();
+    let mut q = VecDeque::new();
+    for start in 0..nf {
+        if seen[start] || mesh.faces[start].uvs.len() != mesh.faces[start].verts.len() {
+            continue;
+        }
+        seen[start] = true;
+        q.push_back(start);
+        let mut island = Vec::new();
+        while let Some(fi) = q.pop_front() {
+            island.push(fi);
+            for &nb in &nbrs[fi] {
+                if !seen[nb] {
+                    seen[nb] = true;
+                    q.push_back(nb);
+                }
+            }
+        }
+        islands.push(island);
+    }
+
+    // Rescale every island to unit world texel density (uv_area == area_3d) at its origin
+    struct IslandBox {
+        faces: Vec<usize>,
+        local_uvs: Vec<Vec<[f64; 2]>>,
+        w: f64,
+        h: f64,
+    }
+    let mut boxes: Vec<IslandBox> = Vec::with_capacity(islands.len());
+    for island in islands {
+        let mut a3_sum = 0.0f64;
+        let mut a2_sum = 0.0f64;
+        let mut min_u = f64::INFINITY;
+        let mut min_v = f64::INFINITY;
+        let mut max_u = f64::NEG_INFINITY;
+        let mut max_v = f64::NEG_INFINITY;
+        for &fi in &island {
+            let f = &mesh.faces[fi];
+            for &uv in &f.uvs {
+                let u = uv[0] as f64;
+                let v = uv[1] as f64;
+                min_u = min_u.min(u);
+                min_v = min_v.min(v);
+                max_u = max_u.max(u);
+                max_v = max_v.max(v);
+            }
+            for [ca, cb, cc] in mesh.triangulate_face_corners(fi) {
+                let va = mesh.verts[f.verts[ca]];
+                let vb = mesh.verts[f.verts[cb]];
+                let vc = mesh.verts[f.verts[cc]];
+                a3_sum += 0.5 * (vb - va).cross(vc - va).len();
+                let ua = f.uvs[ca];
+                let ub = f.uvs[cb];
+                let uc = f.uvs[cc];
+                a2_sum += 0.5
+                    * ((ub[0] - ua[0]) as f64 * (uc[1] - ua[1]) as f64
+                        - (uc[0] - ua[0]) as f64 * (ub[1] - ua[1]) as f64)
+                        .abs();
+            }
+        }
+        let scale = if a2_sum > 1e-12 && a3_sum > 1e-12 {
+            (a3_sum / a2_sum).sqrt()
+        } else {
+            1.0
+        };
+        let mut local_uvs = Vec::with_capacity(island.len());
+        for &fi in &island {
+            let f = &mesh.faces[fi];
+            let luv: Vec<[f64; 2]> = f
+                .uvs
+                .iter()
+                .map(|uv| [(uv[0] as f64 - min_u) * scale, (uv[1] as f64 - min_v) * scale])
+                .collect();
+            local_uvs.push(luv);
+        }
+        let w = ((max_u - min_u) * scale).max(1e-5);
+        let h = ((max_v - min_v) * scale).max(1e-5);
+        boxes.push(IslandBox {
+            faces: island,
+            local_uvs,
+            w,
+            h,
+        });
+    }
+
+    // Pack balanced islands into [0, 1]^2 using MaxRects
+    let sizes: Vec<(f64, f64)> = boxes.iter().map(|b| (b.w, b.h)).collect();
+    let policy = UV_POLICY_ARMS[0];
+    let total_rect_area: f64 = sizes.iter().map(|(w, h)| w * h).sum();
+    let max_dim: f64 = sizes.iter().map(|(w, h)| w.max(*h)).fold(0.0, f64::max);
+    let mut m_frac = if margin.is_finite() {
+        (margin as f64).clamp(0.0, 0.05)
+    } else {
+        0.0
+    };
+    if !sizes.is_empty() && m_frac > 0.0 {
+        m_frac = m_frac.min((0.45 / sizes.len() as f64).sqrt());
+    }
+    let mut lo = total_rect_area.sqrt().max(max_dim) * 0.96;
+    let mut hi = (total_rect_area.sqrt() * 2.5).max(max_dim * 2.0) + 1e-4;
+    let mut grow = 0usize;
+    while try_pack_maxrects(&sizes, hi, hi * m_frac, &policy).is_none() {
+        hi *= 1.5;
+        grow += 1;
+        if !hi.is_finite() || grow >= 64 {
+            m_frac = 0.0;
+            hi = sizes.iter().map(|(w, h)| w.max(*h)).sum::<f64>().max(1e-3) * 1.1;
+            break;
+        }
+    }
+    let mut pack = try_pack_maxrects(&sizes, hi + hi * m_frac, hi * m_frac, &policy).unwrap_or_else(|| {
+        let mut x = 0.0;
+        let mut out = Vec::with_capacity(sizes.len());
+        for &(w, _) in &sizes {
+            out.push((x, 0.0, false));
+            x += w;
+        }
+        hi = x.max(max_dim).max(1e-4);
+        out
+    });
+    let mut best_bin = hi;
+    for _ in 0..16 {
+        let mid = 0.5 * (lo + hi);
+        let pad = mid * m_frac;
+        if let Some(p) = try_pack_maxrects(&sizes, mid + pad, pad, &policy) {
+            let ok = p.iter().enumerate().all(|(i, &(x, y, rot))| {
+                let (w, h) = if rot { (sizes[i].1, sizes[i].0) } else { sizes[i] };
+                let nx = x - pad * 0.5;
+                let ny = y - pad * 0.5;
+                nx >= -1e-9 && ny >= -1e-9 && nx + w <= mid + 1e-6 && ny + h <= mid + 1e-6
+            });
+            if ok {
+                pack = p
+                    .into_iter()
+                    .map(|(x, y, rot)| ((x - pad * 0.5).max(0.0), (y - pad * 0.5).max(0.0), rot))
+                    .collect();
+                best_bin = mid;
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        } else {
+            lo = mid;
+        }
+    }
+    let inv_bin = 1.0 / best_bin.max(1e-9);
+    for (bi, b) in boxes.iter().enumerate() {
+        let (ox, oy, rot) = pack[bi];
+        for (lfi, &fi) in b.faces.iter().enumerate() {
+            let out_uvs: Vec<[f32; 2]> = b.local_uvs[lfi]
+                .iter()
+                .map(|&[u, v]| {
+                    let (ru, rv) = if rot { (v, b.w - u) } else { (u, v) };
+                    [
+                        ((ox + ru) * inv_bin).clamp(0.0, 1.0) as f32,
+                        ((oy + rv) * inv_bin).clamp(0.0, 1.0) as f32,
+                    ]
+                })
+                .collect();
+            mesh.faces[fi].uvs = out_uvs;
+        }
+    }
+    let mut stats = compute_mesh_uv_stats(mesh);
+    stats.charts = boxes.len();
+    Ok(stats)
+}
+
+/// Generate balanced triplanar box-projection UVs grouped into connected same-axis islands
+/// with strictly uniform world-space texel density, packed into `[0, 1]^2`.
+pub fn unwrap_triplanar_balanced(mesh: &mut PolyMesh, margin: f32) -> Result<UvStats, String> {
+    if mesh.faces.is_empty() || mesh.verts.is_empty() {
+        return Err("unwrap_triplanar: empty mesh".into());
+    }
+    // Project every face onto its dominant signed axis plane with exact world-space scale (ratio=1.0).
+    for fi in 0..mesh.faces.len() {
+        let n = mesh.face_normal(fi);
+        let ax = n.x.abs();
+        let ay = n.y.abs();
+        let az = n.z.abs();
+        let axis = if az >= ax && az >= ay {
+            2u8
+        } else if ax >= ay {
+            0u8
+        } else {
+            1u8
+        };
+        let uvs: Vec<[f32; 2]> = mesh.faces[fi]
+            .verts
+            .iter()
+            .map(|&vi| {
+                let p = mesh.verts[vi];
+                match axis {
+                    2 => {
+                        if n.z >= 0.0 {
+                            [p.x as f32, p.y as f32]
+                        } else {
+                            [p.x as f32, (-p.y) as f32]
+                        }
+                    }
+                    0 => {
+                        if n.x >= 0.0 {
+                            [p.y as f32, p.z as f32]
+                        } else {
+                            [(-p.y) as f32, p.z as f32]
+                        }
+                    }
+                    _ => {
+                        if n.y >= 0.0 {
+                            [(-p.x) as f32, p.z as f32]
+                        } else {
+                            [p.x as f32, p.z as f32]
+                        }
+                    }
+                }
+            })
+            .collect();
+        mesh.faces[fi].uvs = uvs;
+    }
+    balance_texel_density(mesh, margin)
 }

@@ -367,7 +367,7 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "nurbs" | "bspline" => 3,
         "clearance" | "section" => 2,
         "features" | "facts" => 1,
-        "checkpoint" | "rollback" | "del" | "remove" | "units" | "unit" => 1,
+        "checkpoint" | "rollback" | "del" | "remove" | "units" | "unit" | "detail" | "crease_angle" => 1,
         "undo" => 0,
         "box" => 3,
         "cyl" | "cylinder" | "prism" => 4,
@@ -395,6 +395,7 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
     Some(match op_name {
         "add" | "union" | "cut" | "sub" | "diff" | "intersect" => 1,
         "bevel" => 3,
+        "micro_bevel" | "microBevel" => 3,
         "shell" | "extrude" | "subsurf" | "subdiv" => 2,
         "inset" => 3,
         "move" | "translate" | "rot" | "rotate" | "scale" => 3,
@@ -407,7 +408,8 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
         "pattern_linear" | "array" | "pattern_radial" | "radial" => 3,
         "decimate" | "lod" | "remesh" | "group" => 1,
         "flat" => 0,
-        "smooth" | "unwrap" | "uv" => 2,
+        "smooth" | "unwrap" | "uv" | "balance_uv" => 2,
+        "crease_angle" => 1,
         "solidify" | "deform" | "bisect" => 3,
         _ => return None,
     })
@@ -428,15 +430,15 @@ fn check_positional_count(n: usize, max: Option<usize>, allowed_kw: Option<&[&st
 const CALL_NAMES: &[&str] = &[
     "box", "cyl", "cylinder", "prism", "cone", "frustum", "sphere", "torus", "revolve", "arc_tube", "tube", "extrude2d",
     "pipe", "hollow_cyl", "loft", "sheet", "thread", "helix", "sweep", "text3d", "text", "gear", "load", "import", "bezier", "nurbs",
-    "bspline", "clearance", "section", "features", "facts", "checkpoint", "rollback", "undo", "units", "unit", "del", "remove", "group", "inst", "instance", "sqrt", "sin",
+    "bspline", "clearance", "section", "features", "facts", "checkpoint", "rollback", "undo", "units", "unit", "detail", "crease_angle", "del", "remove", "group", "inst", "instance", "sqrt", "sin",
     "cos", "tan", "asin", "acos", "atan", "atan2", "abs", "deg", "rad",
 ];
 
 const PIPE_OP_NAMES: &[&str] = &[
-    "add", "union", "cut", "sub", "diff", "intersect", "bevel", "shell", "extrude", "inset", "subsurf",
+    "add", "union", "cut", "sub", "diff", "intersect", "bevel", "micro_bevel", "microBevel", "shell", "extrude", "inset", "subsurf",
     "subdiv", "move", "translate", "rot", "rotate", "scale", "align_z0", "align", "on", "place_on", "mat", "material",
-    "color", "mirror", "pattern_linear", "array", "pattern_radial", "radial", "decimate", "lod", "smooth", "flat",
-    "solidify", "deform", "unwrap", "uv", "remesh", "bisect", "group",
+    "color", "mirror", "pattern_linear", "array", "pattern_radial", "radial", "decimate", "lod", "smooth", "flat", "crease_angle",
+    "solidify", "deform", "unwrap", "uv", "balance_uv", "remesh", "bisect", "group",
 ];
 
 /// " — did you mean 'x'?" for the closest known name, plus the full list of accepted names.
@@ -505,8 +507,8 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
     Some(match name {
         "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "abs" | "deg" | "rad" => &["x"],
         "atan2" => &["y", "x"],
-        "bezier" => &["points", "pts", "segs", "segments"],
-        "nurbs" | "bspline" => &["points", "pts", "degree", "deg", "segs", "segments", "weights"],
+        "bezier" => &["points", "pts", "segs", "segments", "detail"],
+        "nurbs" | "bspline" => &["points", "pts", "degree", "deg", "segs", "segments", "weights", "detail"],
         "clearance" => &["a", "b"],
         "section" => &["part", "p", "z"],
         "features" | "facts" => &["part", "p"],
@@ -514,21 +516,23 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "group" => &["path", "name", "parts", "children"],
         "inst" | "instance" => &["part", "mesh", "proto", "at", "pos", "rot", "rotate", "scale", "group", "parent", "name"],
         "units" | "unit" => &["name", "unit"],
+        "detail" => &["tier", "level", "name", "detail"],
+        "crease_angle" => &["angle", "deg"],
         "undo" => &[],
         "box" => &["sx", "x", "w", "width", "sy", "y", "d", "depth", "sz", "z", "h", "height", "rot", "rotate", "at", "center", "z0"],
-        "cyl" | "cylinder" | "prism" => &["r", "radius", "h", "height", "len", "length", "segs", "segments", "sides", "axis", "rot", "rotate", "at", "center", "z0"],
-        "cone" | "frustum" => &["r0", "r_bot", "r_bottom", "r1", "r_top", "h", "height", "segs", "segments", "axis", "rot", "rotate", "at", "center", "z0"],
-        "sphere" => &["r", "radius", "segs", "segments", "rot", "rotate", "at", "center", "z0"],
-        "torus" => &["R", "major", "r", "minor", "segs", "segments", "rot", "rotate", "at", "center", "z0"],
-        "revolve" => &["profile", "points", "pts", "segs", "segments", "rot", "rotate", "at", "center", "z0"],
-        "arc_tube" => &["center", "at", "rx", "r_x", "rz", "r_z", "start", "start_deg", "a0", "end", "end_deg", "a1", "r", "tube_r", "radius", "segs", "segments", "arc_segs", "rot", "rotate", "z0"],
-        "tube" => &["points", "pts", "r", "radius", "segs", "segments", "closed", "rot", "rotate", "at", "center", "z0"],
+        "cyl" | "cylinder" | "prism" => &["r", "radius", "h", "height", "len", "length", "segs", "segments", "sides", "axis", "detail", "rot", "rotate", "at", "center", "z0"],
+        "cone" | "frustum" => &["r0", "r_bot", "r_bottom", "r1", "r_top", "h", "height", "segs", "segments", "axis", "detail", "rot", "rotate", "at", "center", "z0"],
+        "sphere" => &["r", "radius", "segs", "segments", "detail", "rot", "rotate", "at", "center", "z0"],
+        "torus" => &["R", "major", "r", "minor", "segs", "segments", "detail", "rot", "rotate", "at", "center", "z0"],
+        "revolve" => &["profile", "points", "pts", "segs", "segments", "detail", "rot", "rotate", "at", "center", "z0"],
+        "arc_tube" => &["center", "at", "rx", "r_x", "rz", "r_z", "start", "start_deg", "a0", "end", "end_deg", "a1", "r", "tube_r", "radius", "segs", "segments", "arc_segs", "detail", "rot", "rotate", "z0"],
+        "tube" => &["points", "pts", "r", "radius", "segs", "segments", "closed", "detail", "rot", "rotate", "at", "center", "z0"],
         "extrude2d" => &["points", "pts", "z0", "z1", "holes", "rot", "rotate", "at", "center"],
-        "pipe" | "hollow_cyl" => &["r_out", "ro", "outer", "r", "r_in", "ri", "inner", "h", "height", "len", "length", "segs", "segments", "axis", "rot", "rotate", "at", "center", "z0"],
-        "loft" => &["sections", "profiles", "segs", "segments", "thickness", "t", "wall", "align", "rot", "rotate", "at", "center", "z0"],
+        "pipe" | "hollow_cyl" => &["r_out", "ro", "outer", "r", "r_in", "ri", "inner", "h", "height", "len", "length", "segs", "segments", "axis", "detail", "rot", "rotate", "at", "center", "z0"],
+        "loft" => &["sections", "profiles", "segs", "segments", "thickness", "t", "wall", "align", "detail", "rot", "rotate", "at", "center", "z0"],
         "sheet" => &["rows", "grid", "points", "pts", "thickness", "t", "wall", "wrap_u", "closed", "rot", "rotate", "at", "center", "z0"],
-        "thread" | "helix" => &["r_minor", "r_min", "r_in", "r0", "r", "r_major", "r_maj", "r_out", "r1", "pitch", "p", "turns", "n", "segs", "segments", "rot", "rotate", "at", "center", "z0"],
-        "sweep" => &["profile", "path", "closed", "scale_end", "taper", "twist", "twist_deg", "rot", "rotate", "at", "center", "z0"],
+        "thread" | "helix" => &["r_minor", "r_min", "r_in", "r0", "r", "r_major", "r_maj", "r_out", "r1", "pitch", "p", "turns", "n", "segs", "segments", "detail", "rot", "rotate", "at", "center", "z0"],
+        "sweep" => &["profile", "path", "closed", "scale_end", "taper", "twist", "twist_deg", "detail", "rot", "rotate", "at", "center", "z0"],
         "text3d" | "text" => &["text", "size", "h", "height", "depth", "d", "t", "rot", "rotate", "at", "center", "z0"],
         "gear" => &["teeth", "z", "n", "module", "m", "h", "height", "pressure_angle", "pa", "bore", "bore_r", "rot", "rotate", "at", "center", "z0"],
         "load" | "import" => &["path", "file", "yup", "rot", "rotate", "at", "center", "z0"],
@@ -539,7 +543,8 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
 fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
     Some(match op_name {
         "add" | "union" | "cut" | "sub" | "diff" | "intersect" => &["other", "at"],
-        "bevel" => &["edges", "w", "width", "r", "radius", "segs", "segments"],
+        "bevel" => &["edges", "w", "width", "r", "radius", "segs", "segments", "detail"],
+        "micro_bevel" | "microBevel" => &["r", "radius", "w", "width", "angle", "min_deg", "segs", "segments"],
         "shell" => &["t", "thickness", "wall", "open_top"],
         "extrude" => &["faces", "dist", "d"],
         "inset" => &["faces", "amt", "amount", "depth"],
@@ -571,9 +576,11 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "pattern_radial" | "radial" => &["count", "n", "r", "radius", "axis", "union"],
         "decimate" | "lod" => &["ratio", "faces", "target_faces"],
         "smooth" => &["angle", "weighted"],
+        "crease_angle" => &["angle", "deg"],
         "solidify" => &["t", "thickness", "offset", "open_top"],
         "deform" => &["mode", "axis", "path", "corners", "angle", "factor", "subdivs"],
-        "unwrap" | "uv" => &["angle", "margin"],
+        "unwrap" | "uv" => &["angle", "margin", "mode", "balance"],
+        "balance_uv" => &["margin"],
         "remesh" => &["voxel_size", "size"],
         "bisect" => &["normal", "offset", "clear_inner"],
         "group" => &["path", "name"],
@@ -1354,6 +1361,16 @@ impl<'a> Parser<'a> {
         let get_num = |idx: usize, key: &str, def: Option<f64>| -> Result<f64, String> {
             get_num_any(idx, &[key], def)
         };
+        let has_explicit_num = |idx: usize, keys: &[&str]| -> bool {
+            idx < pos.len() || keys.iter().any(|k| kw.contains_key(*k))
+        };
+        let local_detail = match kw.get("detail") {
+            Some(v) => Some(
+                beiming_for3d_core::DetailTier::parse(v.as_str(&ctx)?)
+                    .map_err(|e| format!("{ctx}: {e}"))?,
+            ),
+            None => self.scene.detail_tier,
+        };
 
         // Math helpers & spatial inspection queries
         match name {
@@ -1375,7 +1392,8 @@ impl<'a> Parser<'a> {
             "bezier" => {
                 let ctrl = kw.get("points").or_else(|| kw.get("pts")).or_else(|| pos.first())
                     .ok_or(format!("{ctx}: missing control points"))?.as_vec3_list(&ctx)?;
-                let segs = whole_count(get_num_any(1, &["segs", "segments"], Some(24.0))?, &ctx)?;
+                let default_segs = local_detail.map_or(24.0, |t| t.curve_segments(&ctrl) as f64);
+                let segs = whole_count(get_num_any(1, &["segs", "segments"], Some(default_segs))?, &ctx)?;
                 warn_if_clamped(self.scene, "bezier", "segs", segs, 4, 128);
                 let pts = beiming_for3d_core::curves::eval_bezier_3d(&ctrl, segs).map_err(|e| format!("{ctx}: {e}"))?;
                 return Ok(Val::List(pts.into_iter().map(|p| Val::List(vec![Val::Num(p.x), Val::Num(p.y), Val::Num(p.z)])).collect()));
@@ -1384,7 +1402,8 @@ impl<'a> Parser<'a> {
                 let ctrl = kw.get("points").or_else(|| kw.get("pts")).or_else(|| pos.first())
                     .ok_or(format!("{ctx}: missing control points"))?.as_vec3_list(&ctx)?;
                 let degree = whole_count(get_num_any(1, &["degree", "deg"], Some(3.0))?, &ctx)?;
-                let segs = whole_count(get_num_any(2, &["segs", "segments"], Some(32.0))?, &ctx)?;
+                let default_segs = local_detail.map_or(32.0, |t| t.curve_segments(&ctrl) as f64);
+                let segs = whole_count(get_num_any(2, &["segs", "segments"], Some(default_segs))?, &ctx)?;
                 warn_if_clamped(self.scene, "nurbs", "segs", segs, 4, 128);
                 let weights: Option<Vec<f64>> = kw.get("weights").map(|v| match v {
                     Val::List(items) => items.iter().map(|it| it.as_num(&ctx)).collect::<Result<Vec<_>, _>>(),
@@ -1469,6 +1488,35 @@ impl<'a> Parser<'a> {
             "units" | "unit" => {
                 let name = pos.first().or_else(|| kw.get("unit")).or_else(|| kw.get("name")).ok_or(format!("{ctx}: missing unit name (m, cm, mm, um, in, ft)"))?.as_str(&ctx)?;
                 self.scene.unit = beiming_for3d_core::Unit::parse(name).map_err(|e| format!("{ctx}: {e}"))?;
+                return Ok(Val::Bool(true));
+            }
+            "detail" => {
+                let name = pos
+                    .first()
+                    .or_else(|| kw.get("tier"))
+                    .or_else(|| kw.get("level"))
+                    .or_else(|| kw.get("name"))
+                    .or_else(|| kw.get("detail"))
+                    .ok_or(format!("{ctx}: missing detail tier (draft, hero, macro)"))?
+                    .as_str(&ctx)?;
+                self.scene.detail_tier = Some(
+                    beiming_for3d_core::DetailTier::parse(name)
+                        .map_err(|e| format!("{ctx}: {e}"))?,
+                );
+                return Ok(Val::Bool(true));
+            }
+            "crease_angle" => {
+                let deg = pos
+                    .first()
+                    .or_else(|| kw.get("angle"))
+                    .or_else(|| kw.get("deg"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(beiming_for3d_core::mesh::DEFAULT_SMOOTH_ANGLE_DEG);
+                if !deg.is_finite() || !(0.0..=180.0).contains(&deg) {
+                    return Err(format!("{ctx}: crease_angle must be in 0..=180 degrees (got {deg})"));
+                }
+                self.scene.crease_angle_deg = Some(deg);
                 return Ok(Val::Bool(true));
             }
             "undo" => {
@@ -1629,13 +1677,13 @@ impl<'a> Parser<'a> {
                 return Ok(Val::Num(added as f64));
             }
             // Functional call equivalents of pipeline ops: e.g. cut(base, cyl(...)), bevel(nut, top_rim, 0.1)
-            "add" | "union" | "cut" | "sub" | "diff" | "intersect" | "bevel" | "shell"
+            "add" | "union" | "cut" | "sub" | "diff" | "intersect" | "bevel" | "micro_bevel" | "microBevel" | "shell"
             | "extrude" | "inset" | "subsurf" | "subdiv" | "move" | "translate" | "rot"
             | "rotate" | "scale" | "align_z0" | "align" | "on" | "place_on" | "mirror"
             | "pattern_linear" | "pattern_radial" | "array" | "radial"
             | "mat" | "material" | "color"
             | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform"
-            | "unwrap" | "uv" | "remesh" | "bisect" => {
+            | "unwrap" | "uv" | "balance_uv" | "remesh" | "bisect" => {
                 if pos.is_empty() {
                     return Err(format!("{ctx}: requires target mesh as first argument (or use `mesh | {name}(...)`)"));
                 }
@@ -1664,7 +1712,8 @@ impl<'a> Parser<'a> {
                 if !r.is_finite() || !h.is_finite() || r <= 1e-9 || h <= 1e-9 {
                     return Err(format!("{ctx}: cyl requires positive radius and height (r={r}, h={h})"));
                 }
-                let segs = whole_count(get_num_any(2, &["segs", "segments", "sides"], Some(32.0))?, &ctx)?;
+                let default_segs = local_detail.map_or(32.0, |t| t.circle_segments(r, 3, 128) as f64);
+                let segs = whole_count(get_num_any(2, &["segs", "segments", "sides"], Some(default_segs))?, &ctx)?;
                 warn_if_clamped(self.scene, "cyl", "segs", segs, 3, 128);
                 let mut m = beiming_for3d_core::primitives::make_cylinder(r, h, segs, op_id);
                 let axis = kw
@@ -1686,7 +1735,8 @@ impl<'a> Parser<'a> {
                 if !h.is_finite() || h <= 1e-9 || !r0.is_finite() || !r1.is_finite() || r0 < 0.0 || r1 < 0.0 || r0.max(r1) <= 1e-9 {
                     return Err(format!("{ctx}: cone requires positive height and at least one positive radius (r0={r0}, r1={r1}, h={h})"));
                 }
-                let segs = whole_count(get_num_any(3, &["segs", "segments"], Some(32.0))?, &ctx)?;
+                let default_segs = local_detail.map_or(32.0, |t| t.circle_segments(r0.max(r1), 3, 128) as f64);
+                let segs = whole_count(get_num_any(3, &["segs", "segments"], Some(default_segs))?, &ctx)?;
                 warn_if_clamped(self.scene, "cone", "segs", segs, 3, 128);
                 let mut m = beiming_for3d_core::primitives::make_cone(r0, r1, h, segs, op_id);
                 if let Some(ax) = kw.get("axis").and_then(|v| v.as_str(&ctx).ok()) {
@@ -1703,9 +1753,16 @@ impl<'a> Parser<'a> {
                 if !r.is_finite() || r <= 1e-9 {
                     return Err(format!("{ctx}: sphere requires positive radius (r={r})"));
                 }
-                let segs = whole_count(get_num_any(1, &["segs", "segments"], Some(32.0))?, &ctx)?;
-                warn_if_clamped(self.scene, "sphere", "segs", segs, 4, 96);
-                beiming_for3d_core::primitives::make_sphere(r, segs, (segs / 2).max(12), op_id)
+                let (u_segs, v_segs) = if has_explicit_num(1, &["segs", "segments"]) {
+                    let segs = whole_count(get_num_any(1, &["segs", "segments"], Some(32.0))?, &ctx)?;
+                    warn_if_clamped(self.scene, "sphere", "segs", segs, 4, 96);
+                    (segs, (segs / 2).max(12))
+                } else if let Some(t) = local_detail {
+                    t.sphere_segments(r)
+                } else {
+                    (32, 16)
+                };
+                beiming_for3d_core::primitives::make_sphere(r, u_segs, v_segs, op_id)
             }
             "torus" => {
                 let maj = get_num_any(0, &["R", "major"], None)?;
@@ -1713,9 +1770,16 @@ impl<'a> Parser<'a> {
                 if !maj.is_finite() || !min.is_finite() || maj <= 1e-9 || min <= 1e-9 {
                     return Err(format!("{ctx}: torus requires positive major and minor radii (R={maj}, r={min})"));
                 }
-                let segs = whole_count(get_num_any(2, &["segs", "segments"], Some(32.0))?, &ctx)?;
-                warn_if_clamped(self.scene, "torus", "segs", segs, 6, 96);
-                beiming_for3d_core::primitives::make_torus(maj, min, segs, (segs / 2).max(12), op_id)
+                let (maj_s, min_s) = if has_explicit_num(2, &["segs", "segments"]) {
+                    let segs = whole_count(get_num_any(2, &["segs", "segments"], Some(32.0))?, &ctx)?;
+                    warn_if_clamped(self.scene, "torus", "segs", segs, 6, 96);
+                    (segs, (segs / 2).max(12))
+                } else if let Some(t) = local_detail {
+                    t.torus_segments(maj, min)
+                } else {
+                    (32, 16)
+                };
+                beiming_for3d_core::primitives::make_torus(maj, min, maj_s, min_s, op_id)
             }
             "revolve" => {
                 let prof_val = kw
@@ -1725,7 +1789,8 @@ impl<'a> Parser<'a> {
                     .or_else(|| pos.first())
                     .ok_or(format!("{ctx}: missing profile list"))?;
                 let prof = prof_val.as_vec2_list(&ctx)?;
-                let segs = whole_count(get_num_any(1, &["segs", "segments"], Some(32.0))?, &ctx)?;
+                let default_segs = local_detail.map_or(32.0, |t| t.revolve_segments(&prof) as f64);
+                let segs = whole_count(get_num_any(1, &["segs", "segments"], Some(default_segs))?, &ctx)?;
                 warn_if_clamped(self.scene, "revolve", "segs", segs, 6, 128);
                 beiming_for3d_core::primitives::make_revolve(&prof, segs, op_id).map_err(|e| format!("{ctx}: {e}"))?
             }
@@ -1740,9 +1805,11 @@ impl<'a> Parser<'a> {
                 let start = get_num_any(3, &["start", "start_deg", "a0"], Some(-90.0))?;
                 let end = get_num_any(4, &["end", "end_deg", "a1"], Some(90.0))?;
                 let r = get_num_any(5, &["r", "tube_r", "radius"], Some(0.08))?;
-                let segs = whole_count(get_num_any(6, &["segs", "segments", "arc_segs"], Some(16.0))?, &ctx)?;
+                let default_segs = local_detail.map_or(16.0, |t| t.arc_segments(rx, rz, end - start) as f64);
+                let segs = whole_count(get_num_any(6, &["segs", "segments", "arc_segs"], Some(default_segs))?, &ctx)?;
+                let ring_segs = local_detail.map_or(12, |t| t.tube_ring_segments(r));
                 warn_if_clamped(self.scene, "arc_tube", "segs", segs, 4, 128);
-                beiming_for3d_core::primitives::make_arc_tube(center, rx, rz, start, end, r, segs, 12, op_id)
+                beiming_for3d_core::primitives::make_arc_tube(center, rx, rz, start, end, r, segs, ring_segs, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?
             }
             "tube" => {
@@ -1753,7 +1820,8 @@ impl<'a> Parser<'a> {
                     .ok_or(format!("{ctx}: missing points"))?
                     .as_vec3_list(&ctx)?;
                 let r = get_num_any(1, &["r", "radius"], Some(0.08))?;
-                let segs = whole_count(get_num_any(2, &["segs", "segments"], Some(12.0))?, &ctx)?;
+                let default_segs = local_detail.map_or(12.0, |t| t.tube_ring_segments(r) as f64);
+                let segs = whole_count(get_num_any(2, &["segs", "segments"], Some(default_segs))?, &ctx)?;
                 warn_if_clamped(self.scene, "tube", "segs", segs, 6, 64);
                 let closed = kw.get("closed").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false);
                 beiming_for3d_core::primitives::make_tube(&pts, r, segs, closed, op_id).map_err(|e| format!("{ctx}: {e}"))?
@@ -1787,7 +1855,8 @@ impl<'a> Parser<'a> {
                 let r_out = get_num_any(0, &["r_out", "ro", "outer", "r"], None)?;
                 let r_in = get_num_any(1, &["r_in", "ri", "inner"], None)?;
                 let h = get_num_any(2, &["h", "height", "len", "length"], None)?;
-                let segs = whole_count(get_num_any(3, &["segs", "segments"], Some(32.0))?, &ctx)?;
+                let default_segs = local_detail.map_or(32.0, |t| t.circle_segments(r_out, 6, 128) as f64);
+                let segs = whole_count(get_num_any(3, &["segs", "segments"], Some(default_segs))?, &ctx)?;
                 warn_if_clamped(self.scene, "pipe", "segs", segs, 6, 128);
                 let mut m = beiming_for3d_core::primitives::make_pipe(r_out, r_in, h, segs, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?;
@@ -1825,7 +1894,8 @@ impl<'a> Parser<'a> {
                 } else {
                     return Err(format!("{ctx}: sections must be a list"));
                 }
-                let segs = whole_count(get_num_any(1, &["segs", "segments"], Some(24.0))?, &ctx)?;
+                let default_segs = local_detail.map_or(24.0, |t| t.loft_segments(&sections) as f64);
+                let segs = whole_count(get_num_any(1, &["segs", "segments"], Some(default_segs))?, &ctx)?;
                 let thickness = get_num_any(2, &["thickness", "t", "wall"], Some(0.0))?;
                 let align = kw
                     .get("align")
@@ -1868,7 +1938,8 @@ impl<'a> Parser<'a> {
                 let r_maj = get_num_any(1, &["r_major", "r_maj", "r_out", "r1"], Some(r_min * 1.15))?;
                 let pitch = get_num_any(2, &["pitch", "p"], Some(r_min * 0.3))?;
                 let turns = get_num_any(3, &["turns", "n"], Some(4.0))?;
-                let segs = whole_count(get_num_any(4, &["segs", "segments"], Some(28.0))?, &ctx)?;
+                let default_segs = local_detail.map_or(28.0, |t| t.circle_segments(r_maj, 12, 96) as f64);
+                let segs = whole_count(get_num_any(4, &["segs", "segments"], Some(default_segs))?, &ctx)?;
                 warn_if_clamped(self.scene, "thread", "segs", segs, 12, 96);
                 beiming_for3d_core::primitives::make_thread(r_min, r_maj, pitch, turns, segs, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?
@@ -1879,11 +1950,15 @@ impl<'a> Parser<'a> {
                     .or_else(|| pos.first())
                     .ok_or(format!("{ctx}: missing 2D profile"))?
                     .as_vec2_list(&ctx)?;
-                let path = kw
+                let raw_path = kw
                     .get("path")
                     .or_else(|| pos.get(1))
                     .ok_or(format!("{ctx}: missing 3D path"))?
                     .as_vec3_list(&ctx)?;
+                let path = match local_detail {
+                    Some(t) => beiming_for3d_core::detail::refine_sweep_path_for_tier(&raw_path, t),
+                    None => raw_path,
+                };
                 let closed = kw.get("closed").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false);
                 let scale_end = kw.get("scale_end").or_else(|| kw.get("taper")).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(1.0);
                 let twist_deg = kw.get("twist").or_else(|| kw.get("twist_deg")).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0);
@@ -2077,6 +2152,44 @@ impl<'a> Parser<'a> {
                     .or_else(|| pos.get(1))
                     .ok_or(format!("{ctx}: missing width"))?
                     .as_num(&ctx)?;
+                let default_segs = match kw.get("detail") {
+                    Some(v) => beiming_for3d_core::DetailTier::parse(v.as_str(&ctx)?)
+                        .map_err(|e| format!("{ctx}: {e}"))?
+                        .fillet_segments() as f64,
+                    None => self.scene.detail_tier.map_or(1.0, |t| t.fillet_segments() as f64),
+                };
+                let segs = whole_count(
+                    kw.get("segs")
+                        .or_else(|| kw.get("segments"))
+                        .or_else(|| pos.get(2))
+                        .map(|v| v.as_num(&ctx))
+                        .transpose()?
+                        .unwrap_or(default_segs),
+                    &ctx,
+                )?;
+                let (out, warn) = beiming_for3d_core::ops::bevel_edges_with_warning(&mesh, &sel, w, segs, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?;
+                if let Some(msg) = warn {
+                    self.scene.push_warning(msg);
+                }
+                Ok(out)
+            }
+            "micro_bevel" | "microBevel" => {
+                let radius = kw
+                    .get("r")
+                    .or_else(|| kw.get("radius"))
+                    .or_else(|| kw.get("w"))
+                    .or_else(|| kw.get("width"))
+                    .or_else(|| pos.first())
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?;
+                let min_deg = kw
+                    .get("angle")
+                    .or_else(|| kw.get("min_deg"))
+                    .or_else(|| pos.get(1))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(beiming_for3d_core::mesh::DEFAULT_SMOOTH_ANGLE_DEG);
                 let segs = whole_count(
                     kw.get("segs")
                         .or_else(|| kw.get("segments"))
@@ -2086,8 +2199,10 @@ impl<'a> Parser<'a> {
                         .unwrap_or(1.0),
                     &ctx,
                 )?;
-                let (out, warn) = beiming_for3d_core::ops::bevel_edges_with_warning(&mesh, &sel, w, segs, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))?;
+                let (out, warn) = beiming_for3d_core::ops::micro_bevel_with_angle(
+                    &mesh, radius, min_deg, segs, op_id,
+                )
+                .map_err(|e| format!("{ctx}: {e}"))?;
                 if let Some(msg) = warn {
                     self.scene.push_warning(msg);
                 }
@@ -2211,64 +2326,52 @@ impl<'a> Parser<'a> {
             }
             "mat" | "material" => {
                 let mname = kw.get("name").or_else(|| pos.first()).map(|v| v.as_str(&ctx)).transpose()?.unwrap_or("mat").to_string();
-                let mut rgba = if let Some(cv) = kw.get("color").or_else(|| pos.get(1)) {
-                    cv.as_rgba(&ctx)?
-                } else {
-                    [0.78, 0.80, 0.84, 1.0]
-                };
-                let metallic = kw.get("metallic").or_else(|| kw.get("m")).or_else(|| pos.get(2)).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0) as f32;
-                let roughness = kw.get("roughness").or_else(|| kw.get("r")).or_else(|| pos.get(3)).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.5) as f32;
-                if let Some(av) = kw.get("alpha").or_else(|| kw.get("opacity")).or_else(|| kw.get("a")).or_else(|| pos.get(4)) {
-                    rgba[3] = av.as_num(&ctx)? as f32;
+                let preset = beiming_for3d_core::Material::semantic_preset(&mname);
+                let mut mat = preset.clone().unwrap_or_else(|| beiming_for3d_core::Material {
+                    name: mname.clone(),
+                    roughness: 0.5,
+                    ..Default::default()
+                });
+                mat.name = mname;
+                if let Some(cv) = kw.get("color").or_else(|| pos.get(1)) {
+                    let c = cv.as_rgba(&ctx)?;
+                    mat.color = [
+                        c[0].clamp(0.0, 1.0),
+                        c[1].clamp(0.0, 1.0),
+                        c[2].clamp(0.0, 1.0),
+                        c[3].clamp(0.0, 1.0),
+                    ];
                 }
-                rgba = [
-                    rgba[0].clamp(0.0, 1.0),
-                    rgba[1].clamp(0.0, 1.0),
-                    rgba[2].clamp(0.0, 1.0),
-                    rgba[3].clamp(0.0, 1.0),
-                ];
-                let emissive = if let Some(ev) = kw.get("emissive") {
+                if let Some(mv) = kw.get("metallic").or_else(|| kw.get("m")).or_else(|| pos.get(2)) {
+                    mat.metallic = (mv.as_num(&ctx)? as f32).clamp(0.0, 1.0);
+                }
+                if let Some(rv) = kw.get("roughness").or_else(|| kw.get("r")).or_else(|| pos.get(3)) {
+                    mat.roughness = (rv.as_num(&ctx)? as f32).clamp(0.0, 1.0);
+                }
+                if let Some(av) = kw.get("alpha").or_else(|| kw.get("opacity")).or_else(|| kw.get("a")).or_else(|| pos.get(4)) {
+                    mat.color[3] = (av.as_num(&ctx)? as f32).clamp(0.0, 1.0);
+                }
+                if let Some(ev) = kw.get("emissive") {
                     let v = ev.as_vec3(&ctx)?;
-                    [
+                    mat.emissive = [
                         (v.x as f32).clamp(0.0, 1.0),
                         (v.y as f32).clamp(0.0, 1.0),
                         (v.z as f32).clamp(0.0, 1.0),
-                    ]
-                } else {
-                    [0.0, 0.0, 0.0]
-                };
-                let emissive_strength = kw
-                    .get("emissive_strength")
-                    .map(|v| v.as_num(&ctx))
-                    .transpose()?
-                    .unwrap_or(1.0) as f32;
-                let transmission = kw
-                    .get("transmission")
-                    .map(|v| v.as_num(&ctx))
-                    .transpose()?
-                    .unwrap_or(0.0) as f32;
-                let ior = kw
-                    .get("ior")
-                    .map(|v| v.as_num(&ctx))
-                    .transpose()?
-                    .unwrap_or(1.5) as f32;
-                let double_sided = kw
-                    .get("double_sided")
-                    .map(|v| v.as_bool(&ctx))
-                    .transpose()?
-                    .unwrap_or(false);
+                    ];
+                }
+                if let Some(esv) = kw.get("emissive_strength") {
+                    mat.emissive_strength = (esv.as_num(&ctx)? as f32).max(0.0);
+                }
+                if let Some(tv) = kw.get("transmission") {
+                    mat.transmission = (tv.as_num(&ctx)? as f32).clamp(0.0, 1.0);
+                }
+                if let Some(iv) = kw.get("ior") {
+                    mat.ior = (iv.as_num(&ctx)? as f32).clamp(1.0, 3.0);
+                }
+                if let Some(dv) = kw.get("double_sided") {
+                    mat.double_sided = dv.as_bool(&ctx)?;
+                }
                 let tag_filter = kw.get("faces").or_else(|| kw.get("tag")).map(|v| v.as_str(&ctx)).transpose()?;
-                let mat = beiming_for3d_core::Material {
-                    name: mname,
-                    color: rgba,
-                    metallic: metallic.clamp(0.0, 1.0),
-                    roughness: roughness.clamp(0.0, 1.0),
-                    emissive,
-                    emissive_strength: emissive_strength.max(0.0),
-                    transmission: transmission.clamp(0.0, 1.0),
-                    ior: ior.clamp(1.0, 3.0),
-                    double_sided,
-                };
                 mesh.assign_material(mat, tag_filter);
                 Ok(mesh)
             }
@@ -2345,6 +2448,15 @@ impl<'a> Parser<'a> {
                 mesh.weighted_normals = weighted;
                 Ok(mesh)
             }
+            "crease_angle" => {
+                let angle = kw.get("angle").or_else(|| kw.get("deg")).or_else(|| pos.first()).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(beiming_for3d_core::mesh::DEFAULT_SMOOTH_ANGLE_DEG);
+                if !angle.is_finite() || !(0.0..=180.0).contains(&angle) {
+                    return Err(format!("{ctx}: crease_angle must be in 0..=180 degrees (got {angle})"));
+                }
+                mesh.smooth_angle_deg = Some(angle);
+                mesh.weighted_normals = true;
+                Ok(mesh)
+            }
             "flat" => {
                 mesh.smooth_angle_deg = None;
                 mesh.weighted_normals = false;
@@ -2390,10 +2502,44 @@ impl<'a> Parser<'a> {
             "unwrap" | "uv" => {
                 let angle = kw.get("angle").or_else(|| pos.first()).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(45.0);
                 let margin = kw.get("margin").or_else(|| pos.get(1)).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.01) as f32;
-                let stats = beiming_for3d_core::uv::unwrap_lscm(&mut mesh, angle, margin).map_err(|e| format!("{ctx}: {e}"))?;
+                let mode = kw.get("mode").map(|v| v.as_str(&ctx)).transpose()?.unwrap_or("lscm");
+                let balance = kw.get("balance").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false);
+                let stats = if mode.eq_ignore_ascii_case("triplanar") {
+                    beiming_for3d_core::uv::unwrap_triplanar_balanced(&mut mesh, margin)
+                        .map_err(|e| format!("{ctx}: {e}"))?
+                } else {
+                    let s = beiming_for3d_core::uv::unwrap_lscm(&mut mesh, angle, margin)
+                        .map_err(|e| format!("{ctx}: {e}"))?;
+                    if balance {
+                        beiming_for3d_core::uv::balance_texel_density(&mut mesh, margin)
+                            .map_err(|e| format!("{ctx}: {e}"))?
+                    } else {
+                        s
+                    }
+                };
                 self.scene.push_note(format!(
-                    "uv: charts={} util={:.1}% stretch={:.3} inv={}",
-                    stats.charts, stats.utilization * 100.0, stats.mean_stretch, stats.inverted_tris
+                    "uv: charts={} util={:.1}% stretch={:.3} inv={} texel_cv={:.3} ratio={:.2}",
+                    stats.charts,
+                    stats.utilization * 100.0,
+                    stats.mean_stretch,
+                    stats.inverted_tris,
+                    stats.texel_cv,
+                    stats.texel_density_ratio
+                ));
+                Ok(mesh)
+            }
+            "balance_uv" => {
+                let margin = kw.get("margin").or_else(|| pos.first()).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.01) as f32;
+                let stats = beiming_for3d_core::uv::balance_texel_density(&mut mesh, margin)
+                    .map_err(|e| format!("{ctx}: {e}"))?;
+                self.scene.push_note(format!(
+                    "uv: charts={} util={:.1}% stretch={:.3} inv={} texel_cv={:.3} ratio={:.2}",
+                    stats.charts,
+                    stats.utilization * 100.0,
+                    stats.mean_stretch,
+                    stats.inverted_tris,
+                    stats.texel_cv,
+                    stats.texel_density_ratio
                 ));
                 Ok(mesh)
             }

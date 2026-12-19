@@ -48,8 +48,8 @@ fn issue_84_strict_invariant_failure_exits_with_code_3() {
     let (code_syn, _, _) = run_for3d(&["eval", "--strict", "-"], "a = box(1,\n");
     assert_eq!(code_syn, 1, "syntax error must still exit 1");
 
-    // 5. Unknown flag still exits 2
-    let (code_flag, _, _) = run_for3d(&["eval", "--bogus-flag"], "a = box(1,1,1)\n");
+    // 5. Unknown flag still exits 2 (pass empty stdin to avoid EPIPE race when exiting on arg parse)
+    let (code_flag, _, _) = run_for3d(&["eval", "--bogus-flag"], "");
     assert_eq!(code_flag, 2, "unknown flag must still exit 2");
 
     // 6. Valid solid exits 0
