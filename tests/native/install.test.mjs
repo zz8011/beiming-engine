@@ -5,8 +5,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, win32 } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -26,6 +27,7 @@ import {
   assertSafeRedirect,
   assertSafeTarGzFile,
   assertSafeZipFile,
+  assertStagingNoEscape,
   buildPowerShellExpandInvocation,
   defaultReleaseDest,
   installRuntime,
@@ -94,6 +96,62 @@ function makeTarEntry(name, { typeflag = '0', content = Buffer.alloc(0), linknam
 
 function makeTarArchive(entries) {
   return Buffer.concat([...entries.map(e => makeTarEntry(e.name, e)), Buffer.alloc(1024, 0)]);
+}
+
+/** 构造单条 PAX 扩展记录（"<len> <key>=<value>\n"）。 */
+function makePaxRecord(key, value) {
+  const body = Buffer.from(` ${key}=${value}\n`, 'utf8');
+  let len = body.length + 1;
+  while (String(len).length + body.length !== len) {
+    len = String(len).length + body.length;
+  }
+  return Buffer.concat([Buffer.from(String(len), 'ascii'), body]);
+}
+
+/** 构造可精细控制 magic / typeByte / size / prefix 的原始 512 字节 tar 头（供安全负向回归测试使用）。 */
+function makeRawTarHeader({
+  name = '',
+  typeByte = '0',
+  size = 0,
+  linkname = '',
+  magic = 'ustar\0',
+  version = '00',
+  prefix = '',
+} = {}) {
+  const hdr = Buffer.alloc(512, 0);
+  if (name) hdr.write(name, 0, 100, 'utf8');
+  const tb = typeof typeByte === 'number' ? typeByte : typeByte.charCodeAt(0);
+  hdr.write(tb === '5'.charCodeAt(0) ? '0000755\0' : '0000644\0', 100, 'ascii');
+  hdr.write('0000000\0', 108, 'ascii');
+  hdr.write('0000000\0', 116, 'ascii');
+  hdr.write(`${size.toString(8).padStart(11, '0')}\0`, 124, 'ascii');
+  hdr.write(`${Math.floor(Date.now() / 1000).toString(8).padStart(11, '0')}\0`, 136, 'ascii');
+  hdr.fill(0x20, 148, 156);
+  hdr[156] = tb;
+  if (linkname) hdr.write(linkname, 157, 100, 'utf8');
+  if (magic) Buffer.from(magic, 'ascii').copy(hdr, 257);
+  if (version) Buffer.from(version, 'ascii').copy(hdr, 263);
+  if (prefix) hdr.write(prefix, 345, 155, 'utf8');
+  let sum = 0;
+  for (let i = 0; i < 512; i++) sum += hdr[i];
+  hdr.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 'ascii');
+  return hdr;
+}
+
+/** 将数据按 512 字节块零填充。 */
+function padTarData(buf) {
+  const raw = Buffer.isBuffer(buf) ? buf : Buffer.from(buf, 'utf8');
+  if (raw.length === 0) return Buffer.alloc(0);
+  const padded = Buffer.alloc(Math.ceil(raw.length / 512) * 512, 0);
+  raw.copy(padded);
+  return padded;
+}
+
+/** 构造 PAX 'x'/'g' 扩展头条目。 */
+function makePaxHeaderEntry(typeFlag, records, name = 'PaxHeader/entry') {
+  const payload = Buffer.concat(records.map(([k, v]) => makePaxRecord(k, v)));
+  const hdr = makeRawTarHeader({ name, typeByte: typeFlag, size: payload.length });
+  return Buffer.concat([hdr, padTarData(payload)]);
 }
 
 /** 构造最小合法 ZIP32 归档（STORE 无压缩，含完整 LFH / CD / EOCD，支持自定义属性模拟 symlink/reparse point）。 */
@@ -1010,6 +1068,257 @@ test('归档解包前安全门：tar 符号链接/硬链接逃逸、zip 路径�
   assert.equal(decodedPs.includes('\u2019'), false);
   assert.equal(capturedPs.env.PS_ZIP_ARCHIVE_PATH, trickyZip);
   assert.ok(capturedPs.env.PS_ZIP_DEST_PATH.includes("o'ne \u2018;calc\u2019 dir"), '含单引号与智能单引号的解压路径应原样经环境变量传递');
+});
+
+test('Tar 解析安全门负向回归（R2 P1-1/P1-2）：目录头夹带、PAX GNU.sparse、oldgnu/ustar prefix 绕过与 staging 非常规文件拒收', async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'bne-tar-r2-sec-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const syn = buildSyntheticRelease(join(work, 'base'));
+  const outsideDir = join(work, 'outside');
+  mkdirSync(outsideDir, { recursive: true });
+
+  const makeManifestFor = (formatKey, archivePath) => {
+    const m = structuredClone(syn.manifest);
+    m.platforms[syn.relPlat].archives[formatKey] = {
+      file: `sec.${formatKey}`,
+      sha256: sha(readFileSync(archivePath)),
+    };
+    return m;
+  };
+
+  let tarInvocations = 0;
+  const spyRun = () => {
+    tarInvocations++;
+    throw new Error('预检拒收后绝不得调用外部 tar 解包');
+  };
+
+  const assertTarGzRejectedEndToEnd = async (label, rawTarBuf) => {
+    const gzPath = join(work, `${label}.tar.gz`);
+    writeFileSync(gzPath, gzipSync(rawTarBuf));
+    await assert.rejects(
+      assertSafeTarGzFile(gzPath),
+      e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+      `${label}：assertSafeTarGzFile 必须以 contract.archive-path 拒收`,
+    );
+    const beforeCalls = tarInvocations;
+    await assert.rejects(
+      installRuntime({
+        manifest: makeManifestFor('gz', gzPath),
+        from: gzPath,
+        dest: join(work, `dest-spy-${label}`),
+        format: 'gz',
+        run: spyRun,
+      }),
+      e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+      `${label}：installRuntime(spy) 必须在解包前拒收`,
+    );
+    assert.equal(tarInvocations, beforeCalls, `${label}：被拒收后不得调用外部 tar`);
+    // 真实 GNU tar 路径同样必须在解包前拒收，零绕过
+    await assert.rejects(
+      installRuntime({
+        manifest: makeManifestFor('gz', gzPath),
+        from: gzPath,
+        dest: join(work, `dest-real-${label}`),
+        format: 'gz',
+      }),
+      e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+      `${label}：真实 tar 路径必须以 contract.archive-path 拒收`,
+    );
+    if (supportsNodeZstd() && typeof zstdCompressSync === 'function') {
+      const zstPath = join(work, `${label}.tar.zst`);
+      writeFileSync(zstPath, zstdCompressSync(rawTarBuf));
+      await assert.rejects(
+        installRuntime({
+          manifest: makeManifestFor('zst', zstPath),
+          from: zstPath,
+          dest: join(work, `dest-zst-${label}`),
+          format: 'zst',
+          run: spyRun,
+        }),
+        e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+        `${label}：tar.zst 路径必须在解包前拒收`,
+      );
+      assert.equal(tarInvocations, beforeCalls, `${label}：tar.zst 拒收后不得调用外部 tar`);
+    }
+  };
+
+  // ① typeflag='5' + ustar 非零 size=1024 夹带逃逸 symlink / FIFO / ../pwned.txt → 解包前拒收且 staging 外零落盘
+  const smuggledTraversal = Buffer.concat([
+    makeRawTarHeader({ name: '../pwned.txt', typeByte: '0', size: 6 }),
+    padTarData('pwned\n'),
+  ]);
+  assert.equal(smuggledTraversal.length, 1024);
+  const dirSmuggleTraversal = Buffer.concat([
+    makeRawTarHeader({ name: 'dir/', typeByte: '5', size: 1024 }),
+    smuggledTraversal,
+    Buffer.alloc(1024, 0),
+  ]);
+  await assertTarGzRejectedEndToEnd('p1-1-dir-ustar-traversal', dirSmuggleTraversal);
+  assert.equal(existsSync(join(work, 'pwned.txt')), false, '夹带的 ../pwned.txt 不得在 staging 外落盘');
+
+  const smuggledSymlinkAndFifo = Buffer.concat([
+    makeRawTarHeader({ name: 'escape', typeByte: '2', size: 0, linkname: outsideDir }),
+    makeRawTarHeader({ name: 'evil-fifo', typeByte: '6', size: 0 }),
+  ]);
+  assert.equal(smuggledSymlinkAndFifo.length, 1024);
+  const dirSmuggleSymlinkFifo = Buffer.concat([
+    makeRawTarHeader({ name: 'dir/', typeByte: '5', size: 1024 }),
+    smuggledSymlinkAndFifo,
+    makeRawTarHeader({ name: 'escape/pwned.txt', typeByte: '0', size: 6 }),
+    padTarData('pwned\n'),
+    Buffer.alloc(1024, 0),
+  ]);
+  await assertTarGzRejectedEndToEnd('p1-1-dir-ustar-symlink-fifo', dirSmuggleSymlinkFifo);
+  assert.equal(existsSync(join(outsideDir, 'pwned.txt')), false, '夹带的 symlink 逃逸文件不得落盘到 staging 外');
+
+  // ② typeflag='5' + PAX 'x'/'g' size=1024 及旧 V7 typeByte=0 尾斜杠目录非零 size → 全部拒收
+  const dirPaxXSize = Buffer.concat([
+    makePaxHeaderEntry('x', [['size', '1024']]),
+    makeRawTarHeader({ name: 'dir/', typeByte: '5', size: 0 }),
+    smuggledTraversal,
+    Buffer.alloc(1024, 0),
+  ]);
+  await assertTarGzRejectedEndToEnd('p1-1-dir-pax-x-size', dirPaxXSize);
+
+  const dirPaxGSize = Buffer.concat([
+    makePaxHeaderEntry('g', [['size', '1024']]),
+    makeRawTarHeader({ name: 'dir/', typeByte: '5', size: 0 }),
+    smuggledTraversal,
+    Buffer.alloc(1024, 0),
+  ]);
+  await assertTarGzRejectedEndToEnd('p1-1-dir-pax-g-size', dirPaxGSize);
+
+  const v7DirNonZero = Buffer.concat([
+    makeRawTarHeader({ name: 'v7dir/', typeByte: 0, size: 1024, magic: '', version: '' }),
+    smuggledTraversal,
+    Buffer.alloc(1024, 0),
+  ]);
+  await assertTarGzRejectedEndToEnd('p1-1-v7-dir-nonzero-size', v7DirNonZero);
+
+  const v7DirPaxSize = Buffer.concat([
+    makePaxHeaderEntry('x', [['path', 'v7paxdir/'], ['size', '1024']]),
+    makeRawTarHeader({ name: 'v7paxdir', typeByte: 0, size: 0, magic: '', version: '' }),
+    smuggledTraversal,
+    Buffer.alloc(1024, 0),
+  ]);
+  await assertTarGzRejectedEndToEnd('p1-1-v7-dir-pax-size', v7DirPaxSize);
+  assert.equal(existsSync(join(work, 'pwned.txt')), false, 'PAX/V7 目录夹带不得产生外部文件');
+
+  // ③ PAX 'x'/'g' 含 GNU.sparse.name=../evil.txt 与 Windows 盘符路径（及任意 GNU.sparse.*）→ 全部拒收
+  const winDriveEvil = ['C:', 'evil.txt'].join('/');
+  const safeFileEntry = Buffer.concat([
+    makeRawTarHeader({ name: 'safe.txt', typeByte: '0', size: 5 }),
+    padTarData('hello'),
+  ]);
+  for (const [tag, paxType, key, val] of [
+    ['pax-x-sparse-traversal', 'x', 'GNU.sparse.name', '../evil.txt'],
+    ['pax-g-sparse-traversal', 'g', 'GNU.sparse.name', '../evil.txt'],
+    ['pax-x-sparse-win-drive', 'x', 'GNU.sparse.name', winDriveEvil],
+    ['pax-g-sparse-win-drive', 'g', 'GNU.sparse.name', winDriveEvil],
+    ['pax-x-sparse-major', 'x', 'GNU.sparse.major', '1'],
+  ]) {
+    const sparseTar = Buffer.concat([
+      makePaxHeaderEntry(paxType, [[key, val]]),
+      safeFileEntry,
+      Buffer.alloc(1024, 0),
+    ]);
+    await assertTarGzRejectedEndToEnd(`p1-2-${tag}`, sparseTar);
+  }
+  assert.equal(existsSync(join(work, 'evil.txt')), false, 'PAX GNU.sparse 注入不得在 staging 外落盘');
+
+  // ④ oldgnu 'ustar  \0' + rawName=Windows 盘符路径 / '/tmp/evil.txt' + bytes 345..500 'safe\0' → 拒收
+  for (const [tag, badName] of [
+    ['oldgnu-win-drive', winDriveEvil],
+    ['oldgnu-abs-path', '/tmp/evil.txt'],
+  ]) {
+    const hdr = makeRawTarHeader({
+      name: badName,
+      typeByte: '0',
+      size: 5,
+      magic: 'ustar  \0',
+      version: '',
+      prefix: 'safe',
+    });
+    assert.equal(hdr[262], 0x20, 'oldgnu magic 第 6 字节应为 0x20 空格');
+    assert.equal(hdr.subarray(345, 350).toString('ascii'), 'safe\0', 'bytes 345..500 应填入伪装 safe\\0');
+    const oldgnuTar = Buffer.concat([hdr, padTarData('evil\n'), Buffer.alloc(1024, 0)]);
+    await assertTarGzRejectedEndToEnd(`p1-2-${tag}`, oldgnuTar);
+  }
+
+  // ⑤ 合法 POSIX 'ustar\0' 配 prefix='safe' + rawName=Windows 盘符路径（与 '/tmp/evil.txt'）→ 亦必须拒收
+  for (const [tag, badRawName] of [
+    ['ustar-prefix-win-drive', winDriveEvil],
+    ['ustar-prefix-abs-path', '/tmp/evil.txt'],
+  ]) {
+    const hdr = makeRawTarHeader({
+      name: badRawName,
+      typeByte: '0',
+      size: 5,
+      magic: 'ustar\0',
+      version: '00',
+      prefix: 'safe',
+    });
+    assert.equal(hdr[262], 0x00, 'POSIX ustar magic 第 6 字节应为 0x00');
+    const ustarSmuggle = Buffer.concat([hdr, padTarData('evil\n'), Buffer.alloc(1024, 0)]);
+    await assertTarGzRejectedEndToEnd(`p1-2-${tag}`, ustarSmuggle);
+  }
+
+  // 正向对照：合法 POSIX 'ustar\0' 配安全 prefix + 安全 rawName + 零大小目录条目必须通过预检
+  const validUstarTar = Buffer.concat([
+    makeRawTarHeader({ name: 'share/', typeByte: '5', size: 0, magic: 'ustar\0', version: '00' }),
+    makeRawTarHeader({ name: 'VERSION', typeByte: '0', size: 6, magic: 'ustar\0', version: '00', prefix: 'share/beiming_r3d' }),
+    padTarData('0.1.0\n'),
+    Buffer.alloc(1024, 0),
+  ]);
+  const validUstarGz = join(work, 'valid-ustar-prefix.tar.gz');
+  writeFileSync(validUstarGz, gzipSync(validUstarTar));
+  await assert.doesNotReject(assertSafeTarGzFile(validUstarGz));
+
+  // ⑥ assertStagingNoEscape 收紧验证：仅允许普通文件与目录，显式拒绝任意 symlink（含指向目录内）及 FIFO / socket
+  const cleanStage = join(work, 'stage-clean');
+  mkdirSync(join(cleanStage, 'bin'), { recursive: true });
+  writeFileSync(join(cleanStage, 'bin', 'ok.txt'), 'ok\n');
+  await assert.doesNotReject(assertStagingNoEscape(cleanStage));
+
+  if (process.platform !== 'win32') {
+    const inRootSymStage = join(work, 'stage-inroot-symlink');
+    mkdirSync(join(inRootSymStage, 'bin'), { recursive: true });
+    writeFileSync(join(inRootSymStage, 'bin', 'target.txt'), 'ok\n');
+    symlinkSync(join(inRootSymStage, 'bin', 'target.txt'), join(inRootSymStage, 'bin', 'link.txt'));
+    await assert.rejects(
+      assertStagingNoEscape(inRootSymStage),
+      e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+      'assertStagingNoEscape 必须拒绝 staging 内的符号链接',
+    );
+
+    const fifoStage = join(work, 'stage-fifo');
+    mkdirSync(fifoStage, { recursive: true });
+    const mkfifoRes = spawnSync('mkfifo', [join(fifoStage, 'pipe')], { encoding: 'utf8', timeout: 10000 });
+    assert.equal(mkfifoRes.status, 0, `mkfifo 失败：${mkfifoRes.stderr}`);
+    await assert.rejects(
+      assertStagingNoEscape(fifoStage),
+      e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+      'assertStagingNoEscape 必须拒绝 FIFO 命名管道',
+    );
+
+    const sockStage = join(work, 'stage-sock');
+    mkdirSync(sockStage, { recursive: true });
+    const sockPath = join(sockStage, 'ipc.sock');
+    const sockServer = net.createServer();
+    await new Promise((resolve, reject) => {
+      sockServer.once('error', reject);
+      sockServer.listen(sockPath, resolve);
+    });
+    try {
+      await assert.rejects(
+        assertStagingNoEscape(sockStage),
+        e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+        'assertStagingNoEscape 必须拒绝 Unix domain socket',
+      );
+    } finally {
+      await new Promise(resolve => sockServer.close(resolve));
+    }
+  }
 });
 
 test('装包态无 packages/r3d、无 .git、无 R3D_BIN：resolveRuntime + core/backends/r3d + r3d-worker 端到端全自动发现与防篡改', async (t) => {

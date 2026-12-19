@@ -352,6 +352,9 @@ function parsePaxRecords(buf, archiveLabel) {
     if (key === 'linkpath') {
       throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 包含禁止的链接扩展头（PAX linkpath）`);
     }
+    if (key.startsWith('GNU.sparse.')) {
+      throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 包含禁止的稀疏文件扩展头（PAX ${key}）`);
+    }
     if (key === 'path') {
       out.path = val;
     } else if (key === 'size') {
@@ -447,6 +450,15 @@ function createStreamReader(iterable) {
   return { readExact, skipExact };
 }
 
+function isPosixUstarMagic(hdr) {
+  return hdr[257] === 0x75
+    && hdr[258] === 0x73
+    && hdr[259] === 0x74
+    && hdr[260] === 0x61
+    && hdr[261] === 0x72
+    && hdr[262] === 0x00;
+}
+
 async function assertSafeTarStream(stream, archiveLabel) {
   const reader = createStreamReader(stream);
   let zeroBlocks = 0;
@@ -489,8 +501,8 @@ async function assertSafeTarStream(stream, archiveLabel) {
     }
 
     const rawName = readTarCString(hdr, 0, 100);
-    const magic = hdr.subarray(257, 262).toString('ascii');
-    const prefix = magic === 'ustar' ? readTarCString(hdr, 345, 500) : '';
+    // 仅精确匹配 POSIX 6 字节 magic "ustar\0" 才读取 prefix（bytes 345..500），绝不把 GNU oldgnu "ustar  \0" 误判为 POSIX ustar
+    const prefix = isPosixUstarMagic(hdr) ? readTarCString(hdr, 345, 500) : '';
     const baseName = prefix ? `${prefix}/${rawName}` : rawName;
     const linkName = readTarCString(hdr, 157, 257);
 
@@ -551,6 +563,20 @@ async function assertSafeTarStream(stream, archiveLabel) {
       throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 常规条目携带禁止的链接目标：${effectivePath}`);
     }
 
+    // Tar 目录条目（typeflag '5' 或旧 V7/常规条目以 '/' 结尾）必须零大小，防止跳过被 GNU tar 当作后续头的夹带内容
+    const isDirEntry = typeFlag === '5'
+      || ((typeByte === 0 || typeFlag === '0') && (rawName.endsWith('/') || baseName.endsWith('/') || effectivePath.endsWith('/')));
+    if (isDirEntry && (headerSize !== 0 || effectiveSize !== 0)) {
+      throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 目录条目携带禁止的非零大小：${effectivePath}`);
+    }
+
+    // 即使在合法 POSIX "ustar\0" 下也先独立校验 rawName 与非空 prefix，防止 prefix 拼接掩盖绝对路径或 Windows 盘符
+    if (rawName.length > 0) {
+      assertSafeArchiveEntryPath(rawName, archiveLabel);
+    }
+    if (prefix.length > 0) {
+      assertSafeArchiveEntryPath(prefix, archiveLabel);
+    }
     assertSafeArchiveEntryPath(effectivePath, archiveLabel);
 
     const paddedSize = effectiveSize === 0 ? 0 : effectiveSize + ((512 - (effectiveSize % 512)) % 512);
@@ -792,7 +818,7 @@ export function buildPowerShellExpandInvocation(archivePath, stagingDir, env = p
   };
 }
 
-async function assertStagingNoEscape(stagingDir) {
+export async function assertStagingNoEscape(stagingDir) {
   const realRoot = await realpath(stagingDir);
   const walk = async (cur) => {
     const entries = await readdir(cur, { withFileTypes: true });
@@ -800,17 +826,17 @@ async function assertStagingNoEscape(stagingDir) {
       const full = join(cur, ent.name);
       const st = await lstat(full);
       if (st.isSymbolicLink()) {
-        let target;
-        try {
-          target = await realpath(full);
-        } catch {
-          throw fail(EXIT.CONTRACT, 'archive-path', `解压目录包含悬空符号链接：${relative(stagingDir, full)}`);
-        }
-        const rel = relative(realRoot, target);
-        if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
-          throw fail(EXIT.CONTRACT, 'archive-path', `解压目录包含越界符号链接：${relative(stagingDir, full)}`);
-        }
-      } else if (st.isDirectory()) {
+        throw fail(EXIT.CONTRACT, 'archive-path', `解压目录包含禁止的符号链接：${relative(stagingDir, full)}`);
+      }
+      if (!st.isFile() && !st.isDirectory()) {
+        throw fail(EXIT.CONTRACT, 'archive-path', `解压目录包含禁止的非常规文件条目：${relative(stagingDir, full)}`);
+      }
+      const realFull = await realpath(full);
+      const rel = relative(realRoot, realFull);
+      if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+        throw fail(EXIT.CONTRACT, 'archive-path', `解压目录包含越界条目：${relative(stagingDir, full)}`);
+      }
+      if (st.isDirectory()) {
         await walk(full);
       }
     }
