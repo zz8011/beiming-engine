@@ -14,6 +14,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { comparePep440 } from '../../scripts/license-sbom-guard.mjs';
+import { isOfflineCargoDenyError } from '../../scripts/sbom/cargo-audit.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(THIS_DIR, '..', '..');
@@ -1004,6 +1005,14 @@ test('sbom-guard (negative P1-4): deny.toml global FSL/GPL allow or unauthorized
       `[${c.label}] expected DENY_TOML_POLICY_VIOLATION, got ${JSON.stringify(report.violations)}`,
     );
   }
+});
+
+test('sbom-guard (P2-1): offline cargo-deny retry detector matches current cargo error phrasings', () => {
+  assert.equal(isOfflineCargoDenyError('attempting to make an HTTP request, but --offline was specified'), true);
+  assert.equal(isOfflineCargoDenyError("you're using offline mode (--offline)"), true);
+  assert.equal(isOfflineCargoDenyError('you are in the offline mode'), true);
+  assert.equal(isOfflineCargoDenyError('offline mode (via `--offline`)'), true);
+  assert.equal(isOfflineCargoDenyError('license GPL-3.0-only is rejected'), false);
 });
 
 // ───────────────────────── Real Repository Full Scan ─────────────────────────

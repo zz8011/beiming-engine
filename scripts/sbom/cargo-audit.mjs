@@ -515,6 +515,12 @@ export function findCargoDenyBin() {
   return null;
 }
 
+const OFFLINE_CARGO_DENY_RE = /you are in the offline mode|you're using offline mode \(--offline\)|offline mode \(via `--offline`\)|attempting to make an HTTP request, but --offline was specified/i;
+
+export function isOfflineCargoDenyError(output) {
+  return OFFLINE_CARGO_DENY_RE.test(String(output || ''));
+}
+
 export function runCargoDenyForWorkspace(cargoDenyBin, absManifest, denyToml, { offlineOnly = false } = {}) {
   const lockPath = path.join(path.dirname(absManifest), 'Cargo.lock');
   const hadLock = fs.existsSync(lockPath);
@@ -530,7 +536,7 @@ export function runCargoDenyForWorkspace(cargoDenyBin, absManifest, denyToml, { 
     if (
       !offlineOnly
       && r.status !== 0
-      && /you are in the offline mode|you're using offline mode \(--offline\)|offline mode \(via `--offline`\)/i.test(combined)
+      && isOfflineCargoDenyError(combined)
     ) {
       r = spawnSync(cargoDenyBin, baseArgs, {
         encoding: 'utf8',
