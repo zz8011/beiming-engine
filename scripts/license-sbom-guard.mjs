@@ -1,0 +1,533 @@
+#!/usr/bin/env node
+// 北冥公仓统一许可证 SBOM 红灯门禁扫描器（MIT，零外部依赖）。
+// 入口门面：实际审计职责拆分至 scripts/sbom/*.mjs。
+// 退出码：0 通过；4 命中红灯违规或 0 样本；2 用法错误；1 内部错误。
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+
+import fs from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
+import { pathToFileURL } from 'node:url';
+import {
+  DEFAULT_POLICY_PATH,
+  EXIT_FAIL,
+  EXIT_OK,
+  EXIT_USAGE,
+  IN_FILE_RE,
+  REQ_LOCK_FILE_RE,
+  SCRIPTS_DIR,
+  loadPolicy,
+  normalizePkgName,
+  toPosix,
+} from './sbom/common.mjs';
+import {
+  collectCargoPackages,
+  discoverCargoWorkspaces,
+  findCargoDenyBin,
+  runCargoDenyForWorkspace,
+} from './sbom/cargo-audit.mjs';
+import { auditDenyToml } from './sbom/deny-toml-audit.mjs';
+import { walkRepoFiles } from './sbom/fs-walk.mjs';
+import { collectNpmPackages } from './sbom/js-audit.mjs';
+import {
+  evaluateLicenseExpression,
+  findExceptionVersionDrift,
+  matchBannedKeyword,
+  matchesReviewedException,
+} from './sbom/policy-eval.mjs';
+import {
+  collectPythonPackages,
+  comparePep440,
+  parsePythonRequirementSpec,
+  satisfiesAllSpecifiers,
+  satisfiesSpecifier,
+} from './sbom/python-audit.mjs';
+
+export {
+  comparePep440,
+  discoverCargoWorkspaces,
+  findCargoDenyBin,
+  loadPolicy,
+  parsePythonRequirementSpec,
+  satisfiesAllSpecifiers,
+  satisfiesSpecifier,
+};
+
+export function scanRepositoryLicenses(options = {}) {
+  const {
+    root = process.cwd(),
+    policyPath = DEFAULT_POLICY_PATH,
+    pythonSitePackages = null,
+    skipInstalledPython = false,
+    cargoDenyVerified = null,
+    cargoDenyOffline = false,
+  } = options;
+
+  const absRoot = path.resolve(root);
+  const policy = loadPolicy(policyPath);
+  const walkResult = walkRepoFiles(absRoot, { policy });
+  const files = walkResult.files;
+
+  const violations = [...walkResult.violations];
+  const reviewedExceptions = [];
+  const licenseDistribution = {};
+  const byEcosystem = { npm: 0, cargo: 0, python: 0 };
+  let evaluatedLicenseCount = 0;
+
+  // Enforce global FSL/GPL/LGPL/AGPL boundary on repository deny.toml when present.
+  const denyAudit = auditDenyToml(absRoot, policy);
+  violations.push(...denyAudit.violations);
+
+  const npmPkgs = collectNpmPackages(absRoot, files);
+  const cargoPkgs = collectCargoPackages(absRoot, files);
+  const pyResult = collectPythonPackages(absRoot, files, { pythonSitePackages, skipInstalledPython });
+  const allPkgs = [...npmPkgs, ...cargoPkgs, ...pyResult.pkgs];
+
+  // Build per-directory map of exact-pinned packages from requirements*.lock files.
+  const lockExactPinsByDir = new Map();
+  for (const p of pyResult.pkgs) {
+    if (!p.isDeclaredOnly || p.parseError || p.isUnverifiedSource || !p.isExactVersion) continue;
+    const base = path.posix.basename(toPosix(p.source));
+    if (!REQ_LOCK_FILE_RE.test(base)) continue;
+    const dir = path.posix.dirname(toPosix(p.source));
+    if (!lockExactPinsByDir.has(dir)) lockExactPinsByDir.set(dir, new Map());
+    const dirMap = lockExactPinsByDir.get(dir);
+    const norm = normalizePkgName(p.name);
+    if (!dirMap.has(norm)) dirMap.set(norm, new Set());
+    dirMap.get(norm).add(String(p.version));
+  }
+
+  const cargoLockEntryCounts = new Map();
+  for (const p of cargoPkgs) {
+    if (!p.isLockEntry) continue;
+    const lockRel = toPosix(p.source);
+    cargoLockEntryCounts.set(lockRel, (cargoLockEntryCounts.get(lockRel) || 0) + 1);
+  }
+
+  const cargoDiscovery = discoverCargoWorkspaces(absRoot, files, policy);
+  for (const err of cargoDiscovery.errors) {
+    violations.push({
+      rule: err.rule,
+      ecosystem: 'cargo',
+      package: err.source,
+      version: 'unknown',
+      license: '',
+      source: err.source,
+      message: err.message,
+    });
+  }
+
+  const verifiedWorkspaces = [];
+  let cargoAuditMode = 'none';
+  if (cargoDiscovery.requiredWorkspaces.length > 0) {
+    if (cargoDenyVerified !== null && cargoDenyVerified !== undefined) {
+      cargoAuditMode = 'external-verified';
+      const verifiedInput = Array.isArray(cargoDenyVerified)
+        ? cargoDenyVerified
+        : String(cargoDenyVerified).split(',');
+      const verifiedSet = new Set(
+        verifiedInput
+          .map(s => toPosix(s).trim().replace(/^\.\//, ''))
+          .filter(Boolean),
+      );
+      for (const wsRel of cargoDiscovery.requiredWorkspaces) {
+        if (verifiedSet.has(wsRel)) {
+          verifiedWorkspaces.push(wsRel);
+          const wsDir = path.posix.dirname(wsRel);
+          const lockRel = wsDir === '.' ? 'Cargo.lock' : `${wsDir}/Cargo.lock`;
+          evaluatedLicenseCount += cargoLockEntryCounts.get(lockRel) || 0;
+        } else {
+          violations.push({
+            rule: 'UNAUDITED_CARGO_WORKSPACE',
+            ecosystem: 'cargo',
+            package: wsRel,
+            version: 'workspace',
+            license: '',
+            source: wsRel,
+            message: `required Cargo workspace "${wsRel}" was not included in --cargo-deny-verified`,
+          });
+        }
+      }
+    } else {
+      const cargoDenyBin = findCargoDenyBin();
+      if (!cargoDenyBin) {
+        cargoAuditMode = 'unavailable';
+        violations.push({
+          rule: 'CARGO_DENY_UNAVAILABLE',
+          ecosystem: 'cargo',
+          package: '(cargo-deny)',
+          version: '',
+          license: '',
+          source: absRoot,
+          message: `cargo-deny is required to audit ${cargoDiscovery.requiredWorkspaces.length} Cargo workspace(s) (${cargoDiscovery.requiredWorkspaces.join(', ')}) but was not found in PATH or ~/.local/bin`,
+        });
+      } else {
+        cargoAuditMode = 'cargo-deny';
+        const repoDenyToml = path.join(absRoot, 'deny.toml');
+        const denyToml = fs.existsSync(repoDenyToml) ? repoDenyToml : path.resolve(SCRIPTS_DIR, '..', 'deny.toml');
+        for (const wsRel of cargoDiscovery.requiredWorkspaces) {
+          const absManifest = path.join(absRoot, wsRel);
+          const res = runCargoDenyForWorkspace(cargoDenyBin, absManifest, denyToml, { offlineOnly: cargoDenyOffline });
+          if (res.ok) {
+            verifiedWorkspaces.push(wsRel);
+            const wsDir = path.posix.dirname(wsRel);
+            const lockRel = wsDir === '.' ? 'Cargo.lock' : `${wsDir}/Cargo.lock`;
+            evaluatedLicenseCount += cargoLockEntryCounts.get(lockRel) || 0;
+          } else {
+            const detail = res.error ? res.error : res.output.slice(0, 600);
+            violations.push({
+              rule: 'CARGO_DENY_FAILED',
+              ecosystem: 'cargo',
+              package: wsRel,
+              version: 'workspace',
+              license: '',
+              source: wsRel,
+              message: `cargo-deny failed for "${wsRel}" (exit=${res.status}): ${detail}`,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  const installedPyMap = new Map();
+  for (const p of pyResult.pkgs) {
+    if (p.isInstalledMetadata) installedPyMap.set(normalizePkgName(p.name), p);
+  }
+  const verifiedPy = policy.verifiedPythonLicenses || {};
+
+  for (const pkg of allPkgs) {
+    byEcosystem[pkg.ecosystem] = (byEcosystem[pkg.ecosystem] || 0) + 1;
+
+    if (pkg.parseError) {
+      violations.push({
+        rule: pkg.violationRule || 'MANIFEST_PARSE_ERROR',
+        ecosystem: pkg.ecosystem,
+        package: pkg.name,
+        version: pkg.version,
+        license: '',
+        source: pkg.source,
+        message: pkg.violationRule ? pkg.parseError : `failed to parse manifest: ${pkg.parseError}`,
+      });
+      continue;
+    }
+
+    const bannedKw = matchBannedKeyword(pkg.name, policy)
+      || (pkg.rawUrl ? matchBannedKeyword(pkg.rawUrl, policy) : null);
+    if (bannedKw) {
+      violations.push({
+        rule: 'BANNED_NONCOMMERCIAL_PACKAGE',
+        ecosystem: pkg.ecosystem,
+        package: pkg.name,
+        version: pkg.version,
+        license: pkg.license || '',
+        source: pkg.source,
+        keyword: bannedKw,
+        message: `package "${pkg.name}" matches banned non-commercial keyword "${bannedKw}"`,
+      });
+      continue;
+    }
+
+    if (pkg.isUnverifiedSource) {
+      violations.push({
+        rule: 'UNVERIFIED_DEPENDENCY_SOURCE',
+        ecosystem: pkg.ecosystem,
+        package: pkg.name,
+        version: pkg.version,
+        license: pkg.license || '',
+        source: pkg.source,
+        message: `${pkg.ecosystem}:${pkg.name} uses an unverified VCS/URL/editable source ("${pkg.rawUrl || pkg.version}")`,
+      });
+      continue;
+    }
+
+    const driftedEx = findExceptionVersionDrift(pkg, policy);
+    if (driftedEx) {
+      violations.push({
+        rule: 'UNREVIEWED_EXCEPTION_VERSION_DRIFT',
+        ecosystem: pkg.ecosystem,
+        package: pkg.name,
+        version: pkg.version,
+        license: pkg.license || driftedEx.license || '',
+        source: pkg.source,
+        message: `${pkg.ecosystem}:${pkg.name}@${pkg.version} drifts from reviewed pinned version ${driftedEx.version} (${driftedEx.license})`,
+      });
+      continue;
+    }
+
+    let resolvedPkg = pkg;
+    if (pkg.ecosystem === 'python' && pkg.isDeclaredOnly && !pkg.hasLicenseField) {
+      const normName = normalizePkgName(pkg.name);
+
+      if (!pkg.isExactVersion) {
+        const srcPosix = toPosix(pkg.source);
+        const srcBase = path.posix.basename(srcPosix);
+        const srcDir = path.posix.dirname(srcPosix);
+        const lockedVersions = IN_FILE_RE.test(srcBase)
+          ? lockExactPinsByDir.get(srcDir)?.get(normName)
+          : null;
+        const matchingLockedVer = lockedVersions
+          ? [...lockedVersions].find(lv => satisfiesAllSpecifiers(lv, pkg.specifiers))
+          : null;
+
+        if (!matchingLockedVer) {
+          violations.push({
+            rule: 'UNREVIEWED_NON_EXACT_VERSION',
+            ecosystem: pkg.ecosystem,
+            package: pkg.name,
+            version: pkg.version,
+            license: '',
+            source: pkg.source,
+            message: `python:${pkg.name} uses non-exact or unpinned specifier "${pkg.version}" without a satisfying same-directory requirements*.lock exact pin`,
+          });
+          continue;
+        }
+
+        resolvedPkg = {
+          ...pkg,
+          version: matchingLockedVer,
+          isExactVersion: true,
+          inheritedFromLock: true,
+        };
+
+        const inheritedDrift = findExceptionVersionDrift(resolvedPkg, policy);
+        if (inheritedDrift) {
+          violations.push({
+            rule: 'UNREVIEWED_EXCEPTION_VERSION_DRIFT',
+            ecosystem: resolvedPkg.ecosystem,
+            package: resolvedPkg.name,
+            version: resolvedPkg.version,
+            license: resolvedPkg.license || inheritedDrift.license || '',
+            source: resolvedPkg.source,
+            message: `${resolvedPkg.ecosystem}:${resolvedPkg.name}@${resolvedPkg.version} drifts from reviewed pinned version ${inheritedDrift.version} (${inheritedDrift.license})`,
+          });
+          continue;
+        }
+      }
+
+      const installed = installedPyMap.get(normName);
+      if (installed && String(installed.version) === String(resolvedPkg.version)) {
+        continue;
+      }
+      const exMatch = (policy.reviewedExceptions || []).find(ex =>
+        ex.ecosystem === 'python'
+        && ex.name && normalizePkgName(ex.name) === normName
+        && (!ex.version || String(resolvedPkg.version) === String(ex.version)),
+      );
+      if (exMatch) {
+        evaluatedLicenseCount++;
+        reviewedExceptions.push({
+          ecosystem: resolvedPkg.ecosystem,
+          package: resolvedPkg.name,
+          version: resolvedPkg.version,
+          license: exMatch.license,
+          source: resolvedPkg.source,
+          reason: exMatch.reason,
+        });
+        continue;
+      }
+      const verified = verifiedPy[normName];
+      if (verified && String(verified.version) === String(resolvedPkg.version)) {
+        resolvedPkg = { ...resolvedPkg, license: verified.license, hasLicenseField: true, isDeclaredOnly: false };
+      } else {
+        violations.push({
+          rule: 'UNVERIFIED_DEPENDENCY_LICENSE',
+          ecosystem: resolvedPkg.ecosystem,
+          package: resolvedPkg.name,
+          version: resolvedPkg.version,
+          license: '',
+          source: resolvedPkg.source,
+          message: `python:${resolvedPkg.name}@${resolvedPkg.version} has no verified license metadata (not installed, not in verifiedPythonLicenses or reviewedExceptions)`,
+        });
+        continue;
+      }
+    }
+
+    const licKey = resolvedPkg.license ? resolvedPkg.license : '(undeclared)';
+    if (!resolvedPkg.isDeclaredOnly) {
+      licenseDistribution[licKey] = (licenseDistribution[licKey] || 0) + 1;
+    }
+
+    const shouldRequireLicense = !resolvedPkg.isDeclaredOnly && !resolvedPkg.isLockEntry && !resolvedPkg.isManifestRoot;
+    if (!resolvedPkg.hasLicenseField && !shouldRequireLicense) {
+      continue;
+    }
+    if (!resolvedPkg.hasLicenseField && resolvedPkg.isManifestRoot) {
+      continue;
+    }
+
+    evaluatedLicenseCount++;
+
+    const exception = matchesReviewedException(resolvedPkg, policy);
+    if (exception) {
+      reviewedExceptions.push({
+        ecosystem: resolvedPkg.ecosystem,
+        package: resolvedPkg.name,
+        version: resolvedPkg.version,
+        license: resolvedPkg.license,
+        source: resolvedPkg.source,
+        reason: exception.reason,
+      });
+      continue;
+    }
+
+    const isDevOrVendored = Boolean(resolvedPkg.isDev) || toPosix(resolvedPkg.source).includes('/vendor/');
+    const verdict = evaluateLicenseExpression(resolvedPkg.license, policy, { isDevOrVendored });
+    if (verdict.status === 'allowed') continue;
+
+    violations.push({
+      rule: verdict.status === 'denied-copyleft'
+        ? 'COPYLEFT_LICENSE_DENIED'
+        : (verdict.status === 'missing' ? 'MISSING_LICENSE' : 'UNAPPROVED_LICENSE'),
+      ecosystem: resolvedPkg.ecosystem,
+      package: resolvedPkg.name,
+      version: resolvedPkg.version,
+      license: resolvedPkg.license || '',
+      source: resolvedPkg.source,
+      message: `${resolvedPkg.ecosystem}:${resolvedPkg.name}@${resolvedPkg.version} — ${verdict.reason}`,
+    });
+  }
+
+  if (evaluatedLicenseCount === 0) {
+    violations.push({
+      rule: 'ZERO_PACKAGES_SCANNED',
+      ecosystem: 'all',
+      package: '(none)',
+      version: '',
+      license: '',
+      source: absRoot,
+      message: `scan evaluated 0 package licenses (totalPackages=${allPkgs.length}) — fail-closed to prevent fake green`,
+    });
+  }
+
+  const pass = violations.length === 0;
+  return {
+    schemaVersion: 1,
+    gate: 'license-sbom-guard',
+    scannedAt: new Date().toISOString(),
+    root: absRoot,
+    totalPackages: allPkgs.length,
+    evaluatedLicenseCount,
+    byEcosystem,
+    sources: {
+      denyTomlPresent: denyAudit.present,
+      pythonMetadata: pyResult.metaInfo,
+    },
+    cargoAudit: {
+      requiredWorkspaces: cargoDiscovery.requiredWorkspaces,
+      coveredLockfiles: cargoDiscovery.coveredLockfiles,
+      verifiedWorkspaces,
+      mode: cargoAuditMode,
+    },
+    licenseDistribution,
+    reviewedExceptions,
+    violations,
+    pass,
+    exitCode: pass ? EXIT_OK : EXIT_FAIL,
+  };
+}
+
+function getArgValue(args, flag) {
+  const i = args.indexOf(flag);
+  if (i < 0) return null;
+  return args[i + 1] ?? null;
+}
+
+function main(argv) {
+  const args = argv.slice(2);
+  if (args.includes('--help') || args.includes('-h')) {
+    process.stdout.write([
+      'Usage: node scripts/license-sbom-guard.mjs [options]',
+      '  --root <dir>                    Repository root to scan (default: cwd)',
+      '  --policy <file>                 Policy JSON path (default: scripts/license-sbom-policy.json)',
+      '  --python-site-packages <dir>    Scan .dist-info/.egg-info metadata in a specific dir',
+      '  --skip-installed-python         Do not invoke .venv python importlib.metadata',
+      '  --list-cargo-workspaces         Print discovered standalone Cargo workspace manifests (one per line) and exit',
+      '  --cargo-deny-verified <paths>   Comma-separated Cargo manifests already verified by cargo-deny',
+      '  --cargo-deny-offline            Do not retry cargo-deny without --offline',
+      '  --json                          Print machine-readable SBOM JSON to stdout',
+      '  --out <file>                    Write SBOM JSON summary to file',
+    ].join('\n') + '\n');
+    return EXIT_OK;
+  }
+
+  const root = getArgValue(args, '--root') || process.cwd();
+  const policyPath = getArgValue(args, '--policy') || DEFAULT_POLICY_PATH;
+  const pythonSitePackages = getArgValue(args, '--python-site-packages');
+  const outFile = getArgValue(args, '--out');
+  const jsonOut = args.includes('--json');
+  const skipInstalledPython = args.includes('--skip-installed-python');
+  const listCargoWorkspaces = args.includes('--list-cargo-workspaces');
+  const cargoDenyOffline = args.includes('--cargo-deny-offline');
+  const cargoDenyVerified = args.includes('--cargo-deny-verified')
+    ? (getArgValue(args, '--cargo-deny-verified') ?? '')
+    : null;
+
+  if (!fs.existsSync(root)) {
+    process.stderr.write(`Error: root directory does not exist: ${root}\n`);
+    return EXIT_USAGE;
+  }
+
+  if (listCargoWorkspaces) {
+    const absRoot = path.resolve(root);
+    const policy = loadPolicy(policyPath);
+    const walkResult = walkRepoFiles(absRoot, { policy });
+    if (walkResult.violations.length > 0) {
+      for (const v of walkResult.violations) {
+        process.stderr.write(`Error [${v.rule}] ${v.source}: ${v.message}\n`);
+      }
+      return EXIT_FAIL;
+    }
+    const discovery = discoverCargoWorkspaces(absRoot, walkResult.files, policy);
+    if (discovery.errors.length > 0 || discovery.requiredWorkspaces.length === 0) {
+      if (discovery.errors.length === 0) {
+        process.stderr.write(`Error: no Cargo workspaces discovered under ${absRoot}\n`);
+      } else {
+        for (const err of discovery.errors) {
+          process.stderr.write(`Error [${err.rule}] ${err.source}: ${err.message}\n`);
+        }
+      }
+      return EXIT_FAIL;
+    }
+    for (const ws of discovery.requiredWorkspaces) {
+      process.stdout.write(`${ws}\n`);
+    }
+    return EXIT_OK;
+  }
+
+  const report = scanRepositoryLicenses({
+    root,
+    policyPath,
+    pythonSitePackages,
+    skipInstalledPython,
+    cargoDenyVerified,
+    cargoDenyOffline,
+  });
+
+  const jsonText = `${JSON.stringify(report, null, 2)}\n`;
+  if (outFile) {
+    fs.mkdirSync(path.dirname(path.resolve(outFile)), { recursive: true });
+    fs.writeFileSync(path.resolve(outFile), jsonText, 'utf8');
+  }
+
+  if (jsonOut) {
+    process.stdout.write(jsonText);
+  } else {
+    process.stdout.write(
+      `[license-sbom-guard] ${report.pass ? 'PASS' : 'FAIL'} ` +
+      `total=${report.totalPackages} evaluated=${report.evaluatedLicenseCount} ` +
+      `(npm=${report.byEcosystem.npm}, cargo=${report.byEcosystem.cargo}, python=${report.byEcosystem.python}) ` +
+      `cargoWorkspaces=${report.cargoAudit.verifiedWorkspaces.length}/${report.cargoAudit.requiredWorkspaces.length} ` +
+      `exceptions=${report.reviewedExceptions.length} violations=${report.violations.length}\n`,
+    );
+    for (const v of report.violations) {
+      process.stdout.write(`  - [${v.rule}] ${v.ecosystem}:${v.package}@${v.version} (${v.source}): ${v.message}\n`);
+    }
+  }
+  return report.exitCode;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  process.exitCode = main(process.argv);
+}

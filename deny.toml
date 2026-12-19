@@ -1,0 +1,135 @@
+# 北冥公仓（zz8011/beiming-engine）cargo-deny 许可证与黑名单红灯门禁配置
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+#
+# 说明：
+# - 仅放行 A 档宽松 SPDX 白名单（TOST-1.0 暂不在 cargo-deny 0.22 内置 SPDX 表中，由 scripts/license-sbom-guard.mjs 一并校验）。
+# - 显式拒绝任何 GPL / LGPL / AGPL 及非商用雷区 crate（nvdiffrast / nvdiffrec / smplx / smpl / gvhmr / meshanything / partpacker / inria-3dgs）。
+# - packages/r3d 内部 crate 许可边界见 docs/rights/fsl-boundary.md，packages/for3d 内部 workspace 标记为 "beiming-engine"。
+
+[graph]
+all-features = false
+no-default-features = false
+
+[licenses]
+confidence-threshold = 0.8
+allow = [
+  "MIT",
+  "MIT-0",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "CC0-1.0",
+  "Zlib",
+  "Unicode-3.0",
+  "0BSD",
+  "Unlicense",
+  "BSL-1.0",
+  "MPL-2.0",
+  "CC-BY-4.0",
+  "OFL-1.1",
+]
+exceptions = [
+  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-cli" },
+  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-core" },
+  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-lang" },
+  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-mcp" },
+  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-print" },
+  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-server" },
+  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-wasm" },
+  # packages/r3d 自有 crate（见 docs/rights/fsl-boundary.md），仅精确绑定 crate@version，不进全局 allow。
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-targets@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-cli@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-cli-goal@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-cli-refused@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-io-npm@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-native@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-cssurls@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-pagestore@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-pid@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-react@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-track@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "rtools@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "wsx@0.1.0" },
+  # 精确锁版本的第三方宽松许可证例外（禁止放入全局 allow）。
+  { allow = ["Ubuntu-font-1.0"], crate = "epaint_default_fonts@0.36.2" },
+  { allow = ["NCSA"], crate = "libfuzzer-sys@0.4.13" },
+  { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs@1.0.11" },
+  { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots@0.26.11" },
+  { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots@1.0.11" },
+]
+
+# packages/for3d 内部 7 个 workspace crate 使用 packages/for3d/LICENSE（hash=0xab6687f9），
+# 仅精确绑定这 7 个自有 crate，不放宽任何第三方 GPL/LGPL/AGPL 阻断。
+[[licenses.clarify]]
+crate = "beiming-for3d-cli"
+expression = "LicenseRef-beiming-engine"
+license-files = [{ path = "../../LICENSE", hash = 0xab6687f9 }]
+
+[[licenses.clarify]]
+crate = "beiming-for3d-core"
+expression = "LicenseRef-beiming-engine"
+license-files = [{ path = "../../LICENSE", hash = 0xab6687f9 }]
+
+[[licenses.clarify]]
+crate = "beiming-for3d-lang"
+expression = "LicenseRef-beiming-engine"
+license-files = [{ path = "../../LICENSE", hash = 0xab6687f9 }]
+
+[[licenses.clarify]]
+crate = "beiming-for3d-mcp"
+expression = "LicenseRef-beiming-engine"
+license-files = [{ path = "../../LICENSE", hash = 0xab6687f9 }]
+
+[[licenses.clarify]]
+crate = "beiming-for3d-print"
+expression = "LicenseRef-beiming-engine"
+license-files = [{ path = "../../LICENSE", hash = 0xab6687f9 }]
+
+[[licenses.clarify]]
+crate = "beiming-for3d-server"
+expression = "LicenseRef-beiming-engine"
+license-files = [{ path = "../../LICENSE", hash = 0xab6687f9 }]
+
+[[licenses.clarify]]
+crate = "beiming-for3d-wasm"
+expression = "LicenseRef-beiming-engine"
+license-files = [{ path = "../../LICENSE", hash = 0xab6687f9 }]
+
+# packages/r3d/engine/sandbox 下的 2 个自有 crate 暂缺 Cargo.toml license 字段，
+# 按精确版本 =0.1.0 与 Cargo.toml 哈希绑定到 FSL-1.1-ALv2（仅精确例外，不进全局 allow）。
+[[licenses.clarify]]
+name = "rtools"
+version = "=0.1.0"
+expression = "FSL-1.1-ALv2"
+license-files = [{ path = "Cargo.toml", hash = 0x7bbd1a9e }]
+
+[[licenses.clarify]]
+name = "wsx"
+version = "=0.1.0"
+expression = "FSL-1.1-ALv2"
+license-files = [{ path = "Cargo.toml", hash = 0x07cd3d39 }]
+
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "allow"
+deny = [
+  { crate = "nvdiffrast", reason = "Non-commercial research license (NVIDIA Source Code License) — banned in public repo" },
+  { crate = "nvdiffrec", reason = "Non-commercial research license (NVIDIA Source Code License) — banned in public repo" },
+  { crate = "smplx", reason = "Non-commercial body model license — banned in public repo" },
+  { crate = "smpl", reason = "Non-commercial body model license — banned in public repo" },
+  { crate = "gvhmr", reason = "Non-commercial research license — banned in public repo" },
+  { crate = "meshanything", reason = "Non-commercial research license — banned in public repo" },
+  { crate = "partpacker", reason = "Non-commercial research license — banned in public repo" },
+  { crate = "inria-3dgs", reason = "Non-commercial 3D Gaussian Splatting license — banned in public repo" },
+]
+
+[sources]
+unknown-registry = "warn"
+unknown-git = "warn"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

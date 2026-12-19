@@ -570,6 +570,15 @@
       "reason": "技能同步脚本注释说明默认工作区目录约定，不是本机隐私路径",
       "owner": "r3d",
       "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.fsl-boundary",
+      "path": "deny.toml",
+      "match": "1.1-ALv2",
+      "kind": "false-positive",
+      "reason": "根 cargo-deny 门禁配置仅按精确 crate@version 钉死 packages/r3d 自有 crate（11 个 beiming-r3d-* 与 rtools/wsx）的 SPDX 许可例外（见 docs/rights/fsl-boundary.md），不进全局 allow，不含任何 FSL 许可正文或源码",
+      "owner": "P0-3",
+      "added": "2026-12-20"
     }
   ]
 }

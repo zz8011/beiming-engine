@@ -1,0 +1,168 @@
+{
+  "schemaVersion": 1,
+  "allowedSpdx": [
+    "MIT",
+    "MIT-0",
+    "MIT-CMU",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSD 3-Clause License",
+    "ISC",
+    "CC0-1.0",
+    "Zlib",
+    "TOST-1.0",
+    "Unicode-3.0",
+    "0BSD",
+    "Unlicense",
+    "BSL-1.0",
+    "PSF-2.0",
+    "Python-2.0",
+    "BlueOak-1.0.0",
+    "CC-BY-4.0",
+    "OFL-1.1"
+  ],
+  "allowedWeakCopyleftInDevOrVendored": [
+    "MPL-2.0"
+  ],
+  "copyleftDenyPrefixes": [
+    "GPL-",
+    "GPLv",
+    "AGPL-",
+    "AGPLv",
+    "LGPL-",
+    "LGPLv"
+  ],
+  "copyleftDenyExact": [
+    "GPL",
+    "AGPL",
+    "LGPL"
+  ],
+  "bannedPackageKeywords": [
+    "nvdiffrast",
+    "nvdiffrec",
+    "smplx",
+    "smpl",
+    "gvhmr",
+    "meshanything",
+    "partpacker",
+    "inria-3dgs"
+  ],
+  "verifiedPythonLicenses": {
+    "brotli": { "version": "1.2.1", "license": "MIT" },
+    "cffi": { "version": "2.1.1", "license": "MIT-0" },
+    "fonttools": { "version": "4.68.0", "license": "MIT" },
+    "numpy": { "version": "2.5.4", "license": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0" },
+    "pillow": { "version": "13.0.0", "license": "MIT-CMU" },
+    "pycparser": { "version": "3.12", "license": "BSD-3-Clause" },
+    "ruff": { "version": "0.17.5", "license": "MIT" },
+    "scipy": { "version": "1.18.1", "license": "BSD-3-Clause" },
+    "soundfile": { "version": "0.14.0", "license": "BSD-3-Clause" },
+    "typing-extensions": { "version": "4.16.0", "license": "PSF-2.0" }
+  },
+  "reviewedExceptions": [
+    {
+      "ecosystem": "python",
+      "name": "soxr",
+      "version": "1.1.0",
+      "license": "LGPL-2.1-or-later",
+      "reason": "Pre-existing Python audio resampling wheel in requirements.in/requirements.lock; dynamically imported only. Any version change or LGPL-3.0/static LGPL fails closed."
+    },
+    {
+      "ecosystem": "npm",
+      "name": "gsap",
+      "version": "3.15.1",
+      "license": "Standard 'no charge' license: https://gsap.com/standard-license.",
+      "reason": "Pre-existing site/ build dependency documented in THIRD-PARTY.md section 6."
+    },
+    {
+      "ecosystem": "npm",
+      "name": "beiming-engine",
+      "version": "2.0.0",
+      "license": "SEE LICENSE IN THIRD-PARTY.md",
+      "reason": "First-party companion content package (THIRD-PARTY.md)."
+    },
+    {
+      "ecosystem": "npm",
+      "name": "beiming-for3d",
+      "version": "0.4.5",
+      "license": "beiming-engine",
+      "reason": "First-party package label declared in packages/for3d/package.json."
+    },
+    {
+      "ecosystem": "npm",
+      "namePrefix": "packages/r3d/",
+      "license": "FSL-1.1-ALv2",
+      "reason": "Pre-existing packages/r3d SDK subtree governed by docs/rights/fsl-boundary.md."
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "for3d",
+      "version": "0.4.5",
+      "license": "beiming-engine",
+      "reason": "First-party workspace root label declared in packages/for3d/Cargo.toml."
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-for3d",
+      "license": "beiming-engine",
+      "reason": "First-party workspace root label declared in packages/for3d/Cargo.toml."
+    },
+    {
+      "ecosystem": "cargo",
+      "namePrefix": "packages/r3d/",
+      "license": "FSL-1.1-ALv2",
+      "reason": "Pre-existing packages/r3d source subtree governed by docs/rights/fsl-boundary.md."
+    },
+    {
+      "ecosystem": "cargo",
+      "namePrefix": "packages/r3d/",
+      "license": "FSL-1.1-ALv2 AND OFL-1.1",
+      "reason": "Pre-existing packages/r3d fonts/media crate governed by docs/rights/fsl-boundary.md and SIL OFL 1.1."
+    },
+    {
+      "ecosystem": "cargo",
+      "namePrefix": "packages/r3d/",
+      "license": "OFL-1.1 AND FSL-1.1-ALv2",
+      "reason": "Pre-existing packages/r3d fonts/media crate governed by docs/rights/fsl-boundary.md and SIL OFL 1.1."
+    }
+  ],
+  "unlinkedCargoManifestExceptions": [
+    {
+      "path": "packages/r3d/vendor/trustmark/Cargo.toml",
+      "sha256": "73e89bdaa69eb02954278c4abbcfa58e3ed872b54821cd6c1df10f4a718a66fd",
+      "reason": "Pre-existing unlinked vendored MIT crate (Adobe trustmark 0.4.0) listed in packages/r3d/vendor/vendor.toml; hash-pinned so any modification fails closed."
+    }
+  ],
+  "fslBoundaryExceptions": [
+    {
+      "name": "rtools",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d/engine/sandbox/rtools owned crate pinned by Cargo.toml hash in deny.toml [[licenses.clarify]]."
+    },
+    {
+      "name": "wsx",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d/engine/sandbox/wsx owned crate pinned by Cargo.toml hash in deny.toml [[licenses.clarify]]."
+    }
+  ],
+  "allowedRepoSymlinks": [
+    {
+      "path": "packages/r3d/sdk/r3d/bench/bevy/passes/media",
+      "target": "../../../../../examples/character/media",
+      "reason": "Pre-existing non-manifest asset symlink in packages/r3d benchmark fixture; never traversed."
+    },
+    {
+      "path": "packages/r3d/sdk/react/bench/games/seedling/assets",
+      "target": "../pong/assets",
+      "reason": "Pre-existing non-manifest audio/media asset symlink in packages/r3d benchmark fixture; never traversed."
+    },
+    {
+      "path": "packages/r3d/sdk/react/bench/games/seedling/pong",
+      "target": "../pong",
+      "reason": "Pre-existing non-manifest game fixture symlink in packages/r3d benchmark fixture; never traversed."
+    }
+  ]
+}
