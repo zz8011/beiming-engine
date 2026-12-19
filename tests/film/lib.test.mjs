@@ -315,7 +315,7 @@ test('底座接线：错误码按退出码补前缀；AIGC 标识参数；预检
   const { prefixed } = await import('../../tools/film/lib/exit.mjs');
   assert.equal(prefixed(2, 'film-dir-missing'), 'usage.film-dir-missing');
   assert.equal(prefixed(4, 'gate-blocked'), 'contract.gate-blocked');
-  assert.equal(prefixed(3, 'raea-missing'), 'env.raea-missing');
+  assert.equal(prefixed(3, 'r3d-missing'), 'env.r3d-missing');
   assert.equal(prefixed(5, 'film-busy'), 'busy.film-busy');
   assert.equal(prefixed(124, 'stalled'), 'timeout.stalled');
   assert.equal(prefixed(130, 'interrupted'), 'signal.sigint');
@@ -347,12 +347,12 @@ test('底座接线：错误码按退出码补前缀；AIGC 标识参数；预检
   const a = preflightNeeds(fctx('a', 'build', { mode: 'script', path: 'x/sound.py' }));
   for (const n of ['ffmpeg', 'python', 'browser', 'python:audio']) assert.ok(a.includes(n), `A 出片要 ${n}`);
   assert.equal(a.includes('sh'), !muxNode, '没有 Node 封装时才要 sh');
-  assert.ok(!a.includes('raea'));
+  assert.ok(!a.includes('r3d'));
   const st = preflightNeeds(fctx('c', 'stills', { mode: 'script', path: 'x/mix.py' }));
   assert.ok(!st.includes('python:audio') && !st.includes('sh'), '静帧不跑声音、不封装');
   assert.ok(preflightNeeds(fctx('a', 'build', { mode: 'script', path: 'audio/build.sh' })).includes('sh'), '.sh 声音脚本要 sh');
   const b = preflightNeeds(fctx('b', 'build', { mode: 'native' }));
-  assert.ok(b.includes('raea') && b.includes('python:audio'));
+  assert.ok(b.includes('r3d') && b.includes('python:audio'));
 
   const { qaArgs } = await import('../../tools/film/lib/qa.mjs');
   const q = qaArgs({ master: '/r/master.mp4', film: { dir: '/f' }, profile: { id: 'web-1080p24' }, runDir: '/r', pageDir: '/f' });

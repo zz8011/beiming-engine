@@ -5,7 +5,7 @@
 ## 0. 执行总则、口径修订与红线
 
 1. **只读禁动区**：严禁修改 `cases/vendor/`、`cases/source/`、`films/beiming-10s/src/`、`LICENSES/`、`THIRD-PARTY.md`、`.claude/`、`.githooks/`。
-2. **许可隔离（D21）**：开源主干保持纯 MIT；基于上游 FSL-1.1-ALv2 的 B 路线运行时留在仓内 `packages/raea/`，仓外构建、编译产物不入库，许可与署名按 D21 与 `docs/rights/fsl-boundary.md` 执行。
+2. **许可隔离（D21）**：开源主干保持纯 MIT；基于上游 FSL-1.1-ALv2 的 B 路线运行时留在仓内 `packages/r3d/`，仓外构建、编译产物不入库，许可与署名按 D21 与 `docs/rights/fsl-boundary.md` 执行。
 3. **D16 / D19 实验分支口径修订与 WebGPU 平滑切换硬闸门**：
    - 本重构分支（`exp/arch-refactor`）经负责人 2026-12-06 审定，修订 D16（过渡期 `three` 宿主锁定 `page`）与 D19（拆仓延后至硬表面双盲接管后）的推进顺序，仅作用于重构分支、不触碰原主干。
    - **WebGPU 扶正前置硬闸门**：将 `page`（Playwright）降级为 `optionalDependencies` 之前，`core/backends/webgpu/`（Node + Dawn）必须先补齐 AOV 辅助层（`depth` / `normal` / `objectId`）与 `sceneQuery` 能力，并通过 **Linux / macOS / Windows+AMD 三端烟测 + 与 `page` 双宿主像素对拍（PSNR ≥ 50 dB 且单通道差 > 5/255 占比 ≤ 0.1%）**。未过该闸门前，`page` 宿主保持全功能可用，严禁提前拆残导致图文排版与既有片型断档。

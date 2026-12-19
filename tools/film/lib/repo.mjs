@@ -2,7 +2,7 @@
 //   ROOT                       仓库根（由本文件位置推出，不依赖当前目录）
 //   rel(p) / abs(r)            绝对路径 ↔ 仓库相对路径（一律用 / 分隔，跨平台可比）
 //   gitInfo()                  { commit, short, dirty }；不是 git 检出时三者都是 null（run-id 用 nogit）
-//   toolVersions(opts)         { node, playwright, browser, ffmpeg, python?, raea? }，写进 run.json 的 tools
+//   toolVersions(opts)         { node, playwright, browser, ffmpeg, python?, r3d? }，写进 run.json 的 tools
 //   sha256File(p) / hashTree(dir, { exclude }) / hashJson(v)   内容哈希；hashTree 按相对路径排序，跨机器稳定
 //   findPython(env)            选 Python：统一走 tools/env/py.mjs 的查找顺序（BEIMING_PYTHON → BEIMING_PY → PYTHON → .venv → python3 → python → py -3.12）
 //                              → { ok, cmd, args, executable, versionString, source, error, hint }；Windows 上没有 python3 也找得到
@@ -80,7 +80,7 @@ export function hashTree(dir, { exclude = [] } = {}) {
 
 let versionsCache = null;
 const firstLine = s => String(s || '').split('\n').map(l => l.trim()).find(Boolean) || null;
-export function toolVersions({ python = null, raea = null } = {}) {   // python：findPython 的结果
+export function toolVersions({ python = null, r3d = null } = {}) {   // python：findPython 的结果
   if (!versionsCache) {
     const v = { node: process.version, playwright: null, browser: null, ffmpeg: null };
     try { v.playwright = JSON.parse(fs.readFileSync(path.join(ROOT, 'node_modules/playwright-core/package.json'), 'utf8')).version; } catch { /* 未安装 */ }
@@ -93,7 +93,7 @@ export function toolVersions({ python = null, raea = null } = {}) {   // python�
   }
   const out = { ...versionsCache };
   if (python?.ok) out.python = `Python ${python.versionString}`;
-  if (raea) out.raea = raea;
+  if (r3d) out.r3d = r3d;
   return out;
 }
 

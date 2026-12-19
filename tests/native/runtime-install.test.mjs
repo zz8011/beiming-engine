@@ -28,7 +28,7 @@ import {
   sha256RegularFile,
 } from '../../engine/native/runtime.mjs';
 import { THEME_ASSET } from '../../engine/native/runtime-assets.mjs';
-import { raeaRender, runtimeExecutable } from '../../engine/render/native.mjs';
+import { r3dRender, runtimeExecutable } from '../../engine/render/native.mjs';
 import { EXIT } from '../../engine/native/cli.mjs';
 
 const ENTRY = fileURLToPath(new URL('../../engine/native/runtime.mjs', import.meta.url));
@@ -37,27 +37,27 @@ const sha = buf => createHash('sha256').update(buf).digest('hex');
 test('assertReplaceable 与 buildRuntime：非空非标记目录拒绝覆盖（exit 2）；端到端模拟构建跳过失效链接并在仓外跑 bun install', async () => {
   const work = mkdtempSync(join(tmpdir(), 'bne-build-'));
   try {
-    // 构造小型临时 git 仓库，含 packages/raea/Cargo.toml、sdk/{raea,react/js,react/tw} 及一条指向不存在路径的失效符号链接
+    // 构造小型临时 git 仓库，含 packages/r3d/Cargo.toml、sdk/{r3d,react/js,react/tw} 及一条指向不存在路径的失效符号链接
     const repo = join(work, 'repo');
     mkdirSync(join(repo, 'engine/native'), { recursive: true });
-    mkdirSync(join(repo, 'packages/raea/sdk/raea/bench/bevy/passes'), { recursive: true });
-    mkdirSync(join(repo, 'packages/raea/sdk/react/js'), { recursive: true });
-    mkdirSync(join(repo, 'packages/raea/sdk/react/tw'), { recursive: true });
-    writeFileSync(join(repo, 'packages/raea/Cargo.toml'), '[workspace]\n');
-    writeFileSync(join(repo, 'packages/raea/sdk/tsconfig.base.json'), '{"compilerOptions":{}}\n');
-    writeFileSync(join(repo, 'packages/raea/sdk/raea/package.json'), '{"name":"beiming-raea"}\n');
-    writeFileSync(join(repo, 'packages/raea/sdk/react/js/package.json'), '{"name":"react-js"}\n');
-    writeFileSync(join(repo, 'packages/raea/sdk/react/tw/package.json'), '{"name":"react-tw"}\n');
+    mkdirSync(join(repo, 'packages/r3d/sdk/r3d/bench/bevy/passes'), { recursive: true });
+    mkdirSync(join(repo, 'packages/r3d/sdk/react/js'), { recursive: true });
+    mkdirSync(join(repo, 'packages/r3d/sdk/react/tw'), { recursive: true });
+    writeFileSync(join(repo, 'packages/r3d/Cargo.toml'), '[workspace]\n');
+    writeFileSync(join(repo, 'packages/r3d/sdk/tsconfig.base.json'), '{"compilerOptions":{}}\n');
+    writeFileSync(join(repo, 'packages/r3d/sdk/r3d/package.json'), '{"name":"beiming-r3d"}\n');
+    writeFileSync(join(repo, 'packages/r3d/sdk/react/js/package.json'), '{"name":"react-js"}\n');
+    writeFileSync(join(repo, 'packages/r3d/sdk/react/tw/package.json'), '{"name":"react-tw"}\n');
     if (process.platform !== 'win32') {
-      symlinkSync('../../../../../no/such/media', join(repo, 'packages/raea/sdk/raea/bench/bevy/passes/media'));
+      symlinkSync('../../../../../no/such/media', join(repo, 'packages/r3d/sdk/r3d/bench/bevy/passes/media'));
     }
-    mkdirSync(join(repo, 'packages/raea/engine/cli/template'), { recursive: true });
-    writeFileSync(join(repo, 'packages/raea/engine/cli/template/theme.css'), ':root { --brand: red; }');
+    mkdirSync(join(repo, 'packages/r3d/engine/cli/template'), { recursive: true });
+    writeFileSync(join(repo, 'packages/r3d/engine/cli/template/theme.css'), ':root { --brand: red; }');
     spawnSync('git', ['init', '-q'], { cwd: repo, timeout: 30000 });
     writeFileSync(join(repo, 'engine/native/runtime.lock.json'), JSON.stringify({
       schemaVersion: 2,
-      sourceDir: 'packages/raea',
-      binaryName: 'beiming-raea',
+      sourceDir: 'packages/r3d',
+      binaryName: 'beiming-r3d',
       version: '0.1.0-checkout',
       sourceTree: '0'.repeat(40),
     }, null, 2) + '\n');
@@ -81,7 +81,7 @@ test('assertReplaceable 与 buildRuntime：非空非标记目录拒绝覆盖（e
     };
     const mockSpawn = async (cmd, args, opts) => {
       if (cmd === 'cargo') {
-        assert.equal(opts.cwd, join(repo, 'packages/raea'));
+        assert.equal(opts.cwd, join(repo, 'packages/r3d'));
         assert.ok(args.includes('--no-default-features'));
         const relOut = join(targetDir, 'release');
         mkdirSync(relOut, { recursive: true });
@@ -91,7 +91,7 @@ test('assertReplaceable 与 buildRuntime：非空非标记目录拒绝覆盖（e
       }
       if (cmd === 'bun') {
         assert.deepEqual(args, ['install', '--frozen-lockfile'], 'bun install 要按 bun.lock 原样安装，不得改写锁');
-        assert.equal(opts.cwd.startsWith(repo), false, '绝不能在仓内 packages/raea/ 运行 bun install');
+        assert.equal(opts.cwd.startsWith(repo), false, '绝不能在仓内 packages/r3d/ 运行 bun install');
         bunCalls.push(opts.cwd);
         mkdirSync(join(opts.cwd, 'node_modules'), { recursive: true });
         return { code: 0, signal: null, stdout: '', stderr: '' };
@@ -114,7 +114,7 @@ test('assertReplaceable 与 buildRuntime：非空非标记目录拒绝覆盖（e
       if (cmd === 'cargo') cargoBuilds++;
       return mockSpawn(cmd, args, opts);
     };
-    const srcTheme = join(repo, 'packages/raea/engine/cli/template/theme.css');
+    const srcTheme = join(repo, 'packages/r3d/engine/cli/template/theme.css');
     const srcThemeBody = readFileSync(srcTheme, 'utf8');
     const missingTheme = () => assert.rejects(
       buildRuntime({ root: repo, dest: destDir, targetDir, run: mockRun, spawnFn: countingSpawn }),
@@ -138,7 +138,7 @@ test('assertReplaceable 与 buildRuntime：非空非标记目录拒绝覆盖（e
       spawnFn: mockSpawn,
     });
 
-    const installedTheme = join(destDir, 'share/beiming_raea/engine/cli/template/theme.css');
+    const installedTheme = join(destDir, 'share/beiming_r3d/engine/cli/template/theme.css');
     assert.equal(readFileSync(installedTheme, 'utf8'), ':root { --brand: red; }');
     const themeSha = createHash('sha256').update(readFileSync(installedTheme)).digest('hex');
     assert.equal(res.themeSha256, themeSha, 'build 结果要回报暂存后主题样式表的 sha256');
@@ -147,16 +147,16 @@ test('assertReplaceable 与 buildRuntime：非空非标记目录拒绝覆盖（e
     assert.equal(JSON.parse(manifestBody).themeSha256, themeSha, '构建清单要记录 themeSha256');
     assert.equal(res.lockUpdated, true);
     assert.equal(res.version, '0.1.0-checkout');
-    assert.equal(bunCalls.length, 3, '应在暂存目录的 raea、react/js、react/tw 各执行一次 bun install');
-    assert.equal(existsSync(join(repo, 'packages/raea/sdk/raea/node_modules')), false, '仓库内 packages/raea 不得被写入 node_modules');
-    assert.equal(existsSync(join(destDir, 'share/beiming_raea/sdk/raea/bench')), false, '复制 SDK 时跳过 bench/（避免失效链接）');
+    assert.equal(bunCalls.length, 3, '应在暂存目录的 r3d、react/js、react/tw 各执行一次 bun install');
+    assert.equal(existsSync(join(repo, 'packages/r3d/sdk/r3d/node_modules')), false, '仓库内 packages/r3d 不得被写入 node_modules');
+    assert.equal(existsSync(join(destDir, 'share/beiming_r3d/sdk/r3d/bench')), false, '复制 SDK 时跳过 bench/（避免失效链接）');
     assert.equal(existsSync(join(destDir, INSTALL_MARK)), true);
     assert.equal(readdirSync(work).some(f => f.includes('.part-')), false, '成功后不得残留 .part 临时目录');
 
     // 刷新后的锁文件与构建产物可以直接通过 resolveRuntime 校验
     const updatedLock = JSON.parse(readFileSync(join(repo, 'engine/native/runtime.lock.json'), 'utf8'));
     assert.equal(updatedLock.sourceTree, res.sourceTree);
-    const verified = await resolveRuntime({ env: { RAEA_BIN: res.exe }, root: repo });
+    const verified = await resolveRuntime({ env: { R3D_BIN: res.exe }, root: repo });
     assert.equal(verified.verified, true);
     assert.equal(verified.binarySha256, res.binarySha256);
     assert.equal(verified.bundleSha256, res.bundleSha256);
@@ -165,7 +165,7 @@ test('assertReplaceable 与 buildRuntime：非空非标记目录拒绝覆盖（e
 
     // 装好之后主题缺文件 / 被篡改，或清单缺 themeSha256（旧清单）→ resolveRuntime 一律拒收（exit 3，env.runtime-hash）
     const rejectsTheme = () => assert.rejects(
-      resolveRuntime({ env: { RAEA_BIN: res.exe }, root: repo }),
+      resolveRuntime({ env: { R3D_BIN: res.exe }, root: repo }),
       e => e.exitCode === EXIT.ENV && e.code === 'env.runtime-hash',
     );
     rmSync(installedTheme);
@@ -181,7 +181,7 @@ test('assertReplaceable 与 buildRuntime：非空非标记目录拒绝覆盖（e
     writeFileSync(manifestFile, JSON.stringify(legacyMeta, null, 2) + '\n');
     await rejectsTheme();
     writeFileSync(manifestFile, manifestBody);
-    assert.equal((await resolveRuntime({ env: { RAEA_BIN: res.exe }, root: repo })).themeSha256, themeSha, '恢复后必须重新通过校验');
+    assert.equal((await resolveRuntime({ env: { R3D_BIN: res.exe }, root: repo })).themeSha256, themeSha, '恢复后必须重新通过校验');
 
     // 已有构建目录在后续 bun install 失败时必须保持原样且不残留 .part 目录
     const failSpawn = async (cmd, args, opts) => {
@@ -204,8 +204,8 @@ test('assertReplaceable 与 buildRuntime：非空非标记目录拒绝覆盖（e
 function makeInstalledRuntime(work, { sourceTree = 'a'.repeat(40), version = '0.1.0-checkout' } = {}) {
   const prefix = join(work, 'rt');
   const binDir = join(prefix, 'bin');
-  const shareDir = join(prefix, 'share', 'beiming_raea');
-  const sdkSrc = join(shareDir, 'sdk', 'raea', 'src');
+  const shareDir = join(prefix, 'share', 'beiming_r3d');
+  const sdkSrc = join(shareDir, 'sdk', 'r3d', 'src');
   mkdirSync(binDir, { recursive: true });
   mkdirSync(sdkSrc, { recursive: true });
   writeFileSync(join(sdkSrc, 'index.ts'), 'export const ok = true;\n');
@@ -220,11 +220,11 @@ function makeInstalledRuntime(work, { sourceTree = 'a'.repeat(40), version = '0.
   writeFileSync(themeFile, ':root { --brand: red; }\n');
   const manifest = {
     schemaVersion: 2,
-    sourceDir: 'packages/raea',
+    sourceDir: 'packages/r3d',
     sourceTree,
     version,
     platform: platformKey(),
-    binaryName: 'beiming-raea',
+    binaryName: 'beiming-r3d',
     bundleLibName: bundleLibName(),
     binarySha256: sha(readFileSync(exe)),
     bundleSha256: sha(readFileSync(libFile)),
@@ -235,7 +235,7 @@ function makeInstalledRuntime(work, { sourceTree = 'a'.repeat(40), version = '0.
   const manifestBody = JSON.stringify(manifest, null, 2) + '\n';
   const manifestPath = join(prefix, INSTALL_MARK);
   writeFileSync(manifestPath, manifestBody);
-  const lock = { schemaVersion: 2, sourceDir: 'packages/raea', binaryName: 'beiming-raea', version, sourceTree };
+  const lock = { schemaVersion: 2, sourceDir: 'packages/r3d', binaryName: 'beiming-r3d', version, sourceTree };
   return { prefix, exe, libFile, themeFile, themeBody: ':root { --brand: red; }\n', manifest, manifestBody, manifestPath, lock };
 }
 
@@ -243,7 +243,7 @@ test('哈希守卫：只给普通文件算 sha256（管道 / 目录 / 设备 / �
   const work = mkdtempSync(join(tmpdir(), 'bne-hash-'));
   try {
     const f = makeInstalledRuntime(work);
-    const resolve = (env = { RAEA_BIN: f.exe }) => resolveRuntime({ env, lock: f.lock, sourceTree: f.manifest.sourceTree });
+    const resolve = (env = { R3D_BIN: f.exe }) => resolveRuntime({ env, lock: f.lock, sourceTree: f.manifest.sourceTree });
     const runtimeHashRejected = note => assert.rejects(resolve(), e => e.exitCode === EXIT.ENV && e.code === 'env.runtime-hash', note);
 
     // 基线：必须相对一个能通过的夹具，否则「全部拒收」毫无意义
@@ -292,9 +292,9 @@ test('哈希守卫：只给普通文件算 sha256（管道 / 目录 / 设备 / �
       // 单独目录再搭一套：命令行 status 用仓库真实锁文件核对，夹具的源码树哈希与版本必须与锁一致
       const liveLock = await loadLock();
       const s = makeInstalledRuntime(join(work, 'live'), { sourceTree: liveLock.sourceTree, version: liveLock.version });
-      const versionFile = join(s.prefix, 'share', 'beiming_raea', 'VERSION');
+      const versionFile = join(s.prefix, 'share', 'beiming_r3d', 'VERSION');
       const twinVersion = join(work, 'twin-VERSION');
-      const resolveS = () => resolveRuntime({ env: { RAEA_BIN: s.exe }, lock: s.lock, sourceTree: s.manifest.sourceTree });
+      const resolveS = () => resolveRuntime({ env: { R3D_BIN: s.exe }, lock: s.lock, sourceTree: s.manifest.sourceTree });
       const versionBody = readFileSync(versionFile);
       writeFileSync(twinVersion, versionBody);
       rmSync(versionFile);
@@ -303,7 +303,7 @@ test('哈希守卫：只给普通文件算 sha256（管道 / 目录 / 设备 / �
       assert.equal(existsSync(twinVersion), true, '拒收符号链接不得动它指向的文件');
       for (const args of [['status'], ['status', '--json']]) {
         const bad = spawnSync(process.execPath, [ENTRY, ...args], {
-          encoding: 'utf8', env: { ...process.env, RAEA_BIN: s.exe }, cwd: REPO_ROOT, timeout: 60000,
+          encoding: 'utf8', env: { ...process.env, R3D_BIN: s.exe }, cwd: REPO_ROOT, timeout: 60000,
         });
         assert.equal(bad.status, EXIT.ENV, `${args.join(' ')}：${bad.stderr}`);
         assert.match(bad.stderr, /^错误\[env\.bad-runtime\]/m);
@@ -324,13 +324,13 @@ test('哈希守卫：只给普通文件算 sha256（管道 / 目录 / 设备 / �
       assert.equal(restored.verified, true, 'VERSION 恢复成普通文件后必须重新通过校验');
       assert.equal(restored.versionSha256, sha(versionBody), 'VERSION 哈希来自 resolveRuntime 的同一次受检读取');
 
-      // RAEA_BIN 本身指向管道：不能卡住，按 env.bad-runtime 拒绝
+      // R3D_BIN 本身指向管道：不能卡住，按 env.bad-runtime 拒绝
       const fifoBin = join(dirname(f.exe), 'pipe-bin');
       execFileSync('mkfifo', ['-m', '755', fifoBin]);
-      await assert.rejects(resolve({ RAEA_BIN: fifoBin }), e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime');
+      await assert.rejects(resolve({ R3D_BIN: fifoBin }), e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime');
       // hash 子命令顺带打印的哈希走同一套守卫：规范的 env.bad-runtime（exit 3），不是裸 Error
       const hashed = spawnSync(process.execPath, [ENTRY, 'hash'], {
-        encoding: 'utf8', env: { ...process.env, RAEA_BIN: fifoBin }, cwd: REPO_ROOT, timeout: 60000,
+        encoding: 'utf8', env: { ...process.env, R3D_BIN: fifoBin }, cwd: REPO_ROOT, timeout: 60000,
       });
       assert.equal(hashed.status, EXIT.ENV, hashed.stderr);
       assert.match(hashed.stderr, /^错误\[env\.bad-runtime\]/m);
@@ -356,7 +356,7 @@ test('哈希守卫：只给普通文件算 sha256（管道 / 目录 / 设备 / �
     const g = makeInstalledRuntime(work, { sourceTree: lock.sourceTree, version: lock.version });
     writeFileSync(g.manifestPath, JSON.stringify({ ...g.manifest, themeSha256: { toString: 5 } }, null, 2) + '\n');
     const st = spawnSync(process.execPath, [ENTRY, 'status'], {
-      encoding: 'utf8', env: { ...process.env, RAEA_BIN: g.exe }, cwd: REPO_ROOT, timeout: 60000,
+      encoding: 'utf8', env: { ...process.env, R3D_BIN: g.exe }, cwd: REPO_ROOT, timeout: 60000,
     });
     assert.equal(st.status, EXIT.ENV, st.stderr);
     assert.match(st.stderr, /^错误\[env\.runtime-hash\].*toString/m);
@@ -371,7 +371,7 @@ test('有界文本读取与悬空符号链接 Fail-Closed：超限 VERSION 拒�
   try {
     const liveLock = await loadLock();
     const f = makeInstalledRuntime(work, { sourceTree: liveLock.sourceTree, version: liveLock.version });
-    const versionFile = join(f.prefix, 'share', 'beiming_raea', 'VERSION');
+    const versionFile = join(f.prefix, 'share', 'beiming_r3d', 'VERSION');
     const origVersion = readFileSync(versionFile);
 
     // 1. readRegularTextFile 边界：恰好等于上限通过，超出 1 字节 Fail-Closed 拒收，非法 maxBytes 抛 RangeError
@@ -391,16 +391,16 @@ test('有界文本读取与悬空符号链接 Fail-Closed：超限 VERSION 拒�
     // 2. VERSION 超过字节上限时，resolveRuntime 与 status --json 均按 env.bad-runtime（exit 3）拒收，恢复后重新通过
     writeFileSync(versionFile, Buffer.alloc(MAX_TEXT_FILE_BYTES + 1, 0x20));
     await assert.rejects(
-      resolveRuntime({ env: { RAEA_BIN: f.exe }, lock: f.lock, sourceTree: f.manifest.sourceTree }),
+      resolveRuntime({ env: { R3D_BIN: f.exe }, lock: f.lock, sourceTree: f.manifest.sourceTree }),
       e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime',
     );
     const bigStatus = spawnSync(process.execPath, [ENTRY, 'status', '--json'], {
-      encoding: 'utf8', env: { ...process.env, RAEA_BIN: f.exe }, cwd: REPO_ROOT, timeout: 60000,
+      encoding: 'utf8', env: { ...process.env, R3D_BIN: f.exe }, cwd: REPO_ROOT, timeout: 60000,
     });
     assert.equal(bigStatus.status, EXIT.ENV, bigStatus.stderr);
     assert.equal(JSON.parse(bigStatus.stdout).error.code, 'env.bad-runtime');
     writeFileSync(versionFile, origVersion);
-    assert.equal((await resolveRuntime({ env: { RAEA_BIN: f.exe }, lock: f.lock, sourceTree: f.manifest.sourceTree })).verified, true);
+    assert.equal((await resolveRuntime({ env: { R3D_BIN: f.exe }, lock: f.lock, sourceTree: f.manifest.sourceTree })).verified, true);
 
     // 3. hashOptionalRuntimeFile 跨平台确定性断言：ENOENT 返回 null，符号链接与非 ENOENT 错误均按 env.bad-runtime 拒收
     assert.equal(
@@ -425,7 +425,7 @@ test('有界文本读取与悬空符号链接 Fail-Closed：超限 VERSION 拒�
     // 4. hash 子命令端到端：VERSION 真实缺失返回 versionSha256: null；换成悬空符号链接时必须 exit 3（env.bad-runtime）
     rmSync(versionFile);
     const missingHash = spawnSync(process.execPath, [ENTRY, 'hash', '--json'], {
-      encoding: 'utf8', env: { ...process.env, RAEA_BIN: f.exe }, cwd: REPO_ROOT, timeout: 60000,
+      encoding: 'utf8', env: { ...process.env, R3D_BIN: f.exe }, cwd: REPO_ROOT, timeout: 60000,
     });
     assert.equal(missingHash.status, 0, missingHash.stderr);
     const missingPayload = JSON.parse(missingHash.stdout);
@@ -442,7 +442,7 @@ test('有界文本读取与悬空符号链接 Fail-Closed：超限 VERSION 拒�
     if (createdDangling) {
       assert.equal(existsSync(versionFile), false, '悬空符号链接下 existsSync 为 false，必须靠 lstat 检出');
       const danglingHash = spawnSync(process.execPath, [ENTRY, 'hash', '--json'], {
-        encoding: 'utf8', env: { ...process.env, RAEA_BIN: f.exe }, cwd: REPO_ROOT, timeout: 60000,
+        encoding: 'utf8', env: { ...process.env, R3D_BIN: f.exe }, cwd: REPO_ROOT, timeout: 60000,
       });
       assert.equal(danglingHash.status, EXIT.ENV, danglingHash.stderr);
       assert.match(danglingHash.stderr, /^错误\[env\.bad-runtime\]/m);
@@ -452,7 +452,7 @@ test('有界文本读取与悬空符号链接 Fail-Closed：超限 VERSION 拒�
 
     writeFileSync(versionFile, origVersion);
     const okHash = spawnSync(process.execPath, [ENTRY, 'hash', '--json'], {
-      encoding: 'utf8', env: { ...process.env, RAEA_BIN: f.exe }, cwd: REPO_ROOT, timeout: 60000,
+      encoding: 'utf8', env: { ...process.env, R3D_BIN: f.exe }, cwd: REPO_ROOT, timeout: 60000,
     });
     assert.equal(okHash.status, 0, okHash.stderr);
     assert.equal(JSON.parse(okHash.stdout).data.versionSha256, sha(origVersion));
@@ -461,7 +461,7 @@ test('有界文本读取与悬空符号链接 Fail-Closed：超限 VERSION 拒�
   }
 });
 
-test('raeaRender 执行目标绑定 rt.real 且 RAEA_BIN 符号链接策略统一 Fail-Closed', async () => {
+test('r3dRender 执行目标绑定 rt.real 且 R3D_BIN 符号链接策略统一 Fail-Closed', async () => {
   const work = mkdtempSync(join(tmpdir(), 'bne-real-'));
   try {
     const realBin = join(work, 'managed', 'bin', binaryFileName());
@@ -477,10 +477,10 @@ test('raeaRender 执行目标绑定 rt.real 且 RAEA_BIN 符号链接策略统�
       seenBins.push(bin);
       return { code: 0, signal: null, stdout: '', stderr: '' };
     };
-    await raeaRender({ exe: linkBin, real: realBin }, { dir: work }, ['render', 'film.tsx'], {
+    await r3dRender({ exe: linkBin, real: realBin }, { dir: work }, ['render', 'film.tsx'], {
       label: 'mock-real', logFile: join(work, 'r1.log'), timeoutMs: 5000, env: {}, spawnFn: mockSpawn,
     });
-    await assert.rejects(raeaRender({ exe: '/bin/echo' }, { dir: work }, ['render', 'film.tsx'], {
+    await assert.rejects(r3dRender({ exe: '/bin/echo' }, { dir: work }, ['render', 'film.tsx'], {
       label: 'mock-missing-real', logFile: join(work, 'r2.log'), timeoutMs: 5000, env: {}, spawnFn: mockSpawn,
     }), badRuntime);
     assert.deepEqual(seenBins, [realBin]);
@@ -491,39 +491,39 @@ test('raeaRender 执行目标绑定 rt.real 且 RAEA_BIN 符号链接策略统�
       const f = makeInstalledRuntime(work, { sourceTree: liveLock.sourceTree, version: liveLock.version });
       const canonExe = realpathSync(f.exe);
 
-      const validLink = join(work, 'raea-valid-link');
+      const validLink = join(work, 'r3d-valid-link');
       symlinkSync(f.exe, validLink);
-      const resolved = await resolveRuntime({ env: { RAEA_BIN: validLink }, lock: f.lock, sourceTree: f.manifest.sourceTree });
+      const resolved = await resolveRuntime({ env: { R3D_BIN: validLink }, lock: f.lock, sourceTree: f.manifest.sourceTree });
       assert.equal(resolved.verified, true);
       assert.equal(resolved.exe, validLink);
       assert.equal(resolved.real, canonExe);
       assert.equal(runtimeExecutable(resolved), canonExe);
 
       const validHash = spawnSync(process.execPath, [ENTRY, 'hash', '--json'], {
-        encoding: 'utf8', env: { ...process.env, RAEA_BIN: validLink }, cwd: REPO_ROOT, timeout: 60000,
+        encoding: 'utf8', env: { ...process.env, R3D_BIN: validLink }, cwd: REPO_ROOT, timeout: 60000,
       });
       assert.equal(validHash.status, 0, validHash.stderr);
       const validHashData = JSON.parse(validHash.stdout).data;
       assert.equal(validHashData.real, canonExe);
       assert.equal(validHashData.binarySha256, f.manifest.binarySha256);
 
-      const danglingLink = join(work, 'raea-dangling');
+      const danglingLink = join(work, 'r3d-dangling');
       symlinkSync(join(work, 'no-such-target'), danglingLink);
-      const loopA = join(work, 'raea-loop-a');
-      const loopB = join(work, 'raea-loop-b');
+      const loopA = join(work, 'r3d-loop-a');
+      const loopB = join(work, 'r3d-loop-b');
       symlinkSync(loopB, loopA);
       symlinkSync(loopA, loopB);
-      const dirLink = join(work, 'raea-dir-link');
+      const dirLink = join(work, 'r3d-dir-link');
       symlinkSync(work, dirLink);
 
       for (const badBin of [danglingLink, loopA, dirLink, work]) {
         await assert.rejects(
-          resolveRuntime({ env: { RAEA_BIN: badBin }, lock: f.lock, sourceTree: f.manifest.sourceTree }),
+          resolveRuntime({ env: { R3D_BIN: badBin }, lock: f.lock, sourceTree: f.manifest.sourceTree }),
           e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime',
           `resolveRuntime 必须拒绝 ${badBin}`,
         );
         const badHash = spawnSync(process.execPath, [ENTRY, 'hash', '--json'], {
-          encoding: 'utf8', env: { ...process.env, RAEA_BIN: badBin }, cwd: REPO_ROOT, timeout: 60000,
+          encoding: 'utf8', env: { ...process.env, R3D_BIN: badBin }, cwd: REPO_ROOT, timeout: 60000,
         });
         assert.equal(badHash.status, EXIT.ENV, `hash 必须拒绝 ${badBin}：${badHash.stderr}`);
         assert.equal(JSON.parse(badHash.stdout).error.code, 'env.bad-runtime');
@@ -538,7 +538,7 @@ test('raeaRender 执行目标绑定 rt.real 且 RAEA_BIN 符号链接策略统�
       const escapedLink = join(dirname(f.exe), 'escaped-link');
       symlinkSync(outsideBin, escapedLink);
       await assert.rejects(
-        resolveRuntime({ env: { RAEA_BIN: escapedLink }, lock: f.lock, sourceTree: f.manifest.sourceTree }),
+        resolveRuntime({ env: { R3D_BIN: escapedLink }, lock: f.lock, sourceTree: f.manifest.sourceTree }),
         e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime',
       );
     }

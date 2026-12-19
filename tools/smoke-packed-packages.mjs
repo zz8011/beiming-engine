@@ -35,7 +35,18 @@ export const FORBIDDEN_PACK_PREFIXES = Object.freeze([
   '.cache/',
   '.claude/',
   '.orca/',
-  'packages/forma/',
+  // beiming-for3D 仅允许打包已归 MIT 的运行时四目录（bin / lib / wasm / grammar），其余源码与研究目录一律拦截
+  'packages/for3d/crates/',
+  'packages/for3d/tests/',
+  'packages/for3d/bench/',
+  'packages/for3d/research/',
+  'packages/for3d/assets/',
+  'packages/for3d/docs/',
+  'packages/for3d/notebooks/',
+  'packages/for3d/contribute/',
+  'packages/for3d/sandbox/',
+  'packages/for3d/scripts/',
+  'packages/for3d/target/',
   'tests/',
   'evals/',
   'lab/',
@@ -626,9 +637,23 @@ export async function installSmoke({ tgzPath, packageName, npmCliJs, baseDir }) 
   try { listed = JSON.parse(pluginList.stdout); } catch { /* 下面判失败 */ }
   step('beiming plugin list --json 跑完', pluginList.status === 0 && Array.isArray(listed?.data?.plugins), { exitCode: pluginList.status, stderr: pluginList.stderr.trim().slice(-300) });
 
-  // --help 在入口就返回，验不到命令自己的代码；再走一条真干活但只打印的：mcp setup 不带 --yes
+  // --help 在入口就返回，验不到命令自己的代码；再走几条真干活但无副作用的：mcp setup 预演双条目、内置 for3d 与 install r3d 干跑
   const setup = beiming(['mcp', 'setup', 'claude']);
-  step('beiming mcp setup claude 只打印要执行的命令', setup.status === 0 && /claude mcp add .*beiming mcp connect/.test(setup.stdout), { exitCode: setup.status, stderr: setup.stderr.trim().slice(-300) });
+  step(
+    'beiming mcp setup claude 只打印要执行的双条目命令',
+    setup.status === 0 && /claude mcp add .*beiming mcp connect/.test(setup.stdout) && /claude mcp add .*beiming for3d mcp/.test(setup.stdout),
+    { exitCode: setup.status, stderr: setup.stderr.trim().slice(-300) },
+  );
+  const for3dVer = beiming(['for3d', '--version']);
+  step('beiming for3d --version 跑完', for3dVer.status === 0 && /beiming-for3d\s+\d+\.\d+/.test(for3dVer.stdout), { exitCode: for3dVer.status, stdout: for3dVer.stdout.trim(), stderr: for3dVer.stderr.trim().slice(-300) });
+  const installDry = beiming(['install', 'r3d', '--dry-run', '--json']);
+  let installPlan = null;
+  try { installPlan = JSON.parse(installDry.stdout); } catch { /* 下面判失败 */ }
+  step(
+    'beiming install r3d --dry-run --json 跑完',
+    installDry.status === 0 && installPlan?.ok === true && ['dry-run', 'pending-release', 'cached'].includes(installPlan?.data?.status) && installPlan?.data?.dryRun === true,
+    { exitCode: installDry.status, status: installPlan?.data?.status, stderr: installDry.stderr.trim().slice(-300) },
+  );
 
   const refused = beiming(['new', 'a', 'smoke']);
   step('beiming new a smoke 被拒绝', refused.status === 3 && /仓库检出/.test(refused.stderr) && /beiming doctor/.test(refused.stderr), { exitCode: refused.status, stderr: refused.stderr.trim() });

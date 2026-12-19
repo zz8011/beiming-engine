@@ -11,7 +11,7 @@
 //   c        new-film c → film build --size 320x180（统一出片入口：事件 → 混音 → 拍点 → 逐帧 → 封装 → 海报）→ 核对成片与海报
 //   b        new-film b → engine/native/prepare.mjs（资产桥导出 GLB、底板、声音；不需要原生运行时）→ 声明的素材齐全、
 //            prepared.json 的哈希与文件一致；再准备一遍，两次产物逐字节相同（资产桥的确定性）
-//   b-render 只在设了 RAEA_BIN（由 node engine/native/runtime.mjs build 从仓内 packages/raea 构建）时运行：film build 按模版原尺寸出片并核对（B 没有小画幅工作版）；没设就跳过
+//   b-render 只在设了 R3D_BIN（由 node engine/native/runtime.mjs build 从仓内 packages/r3d 构建）时运行：film build 按模版原尺寸出片并核对（B 没有小画幅工作版）；没设就跳过
 //   d-render 只在本机安装了 D 路线光追运行时缓存（或设了 BEIMING_PT_BIN）且 GPU 探测可用时运行：new-film d → film build --size 384x216 → 核对成片与中段静帧；无运行时或无 GPU 时跳过
 //   beiming  《北冥》1.5 / 4.0 / 7.6 秒与 lab 自测页 look 的静帧（默认 384x208）→ 不是黑屏、不是纯色
 //   golden   tools/baseline/golden.mjs（P08）：tests/golden/<平台键>/manifest.json 在就 compare，缺失时默认跳过（显式传 --golden capture 才采集并把结果放进 --out）
@@ -82,7 +82,7 @@ export const HELP = `北冥仓库 · 无 GPU 冒烟出片（CI smoke-render）
   -h, --help              显示本说明
 
 环境：CI 上设 BEIMING_ANGLE=swiftshader；需要 playwright-core 的 chromium-headless-shell、FFmpeg（ffmpeg + ffprobe）、POSIX sh、
-      装了 requirements 的 Python。b-render 另要 RAEA_BIN（没有就跳过）；d-render 另要光追运行时缓存或 BEIMING_PT_BIN 及可用 GPU（没有就跳过）。
+      装了 requirements 的 Python。b-render 另要 R3D_BIN（没有就跳过）；d-render 另要光追运行时缓存或 BEIMING_PT_BIN 及可用 GPU（没有就跳过）。
 退出码：0 通过；1 失败；2 用法错误；3 环境缺失；4 金标准不一致；124 超时；130/143 被中断`;
 
 const sha256 = f => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
@@ -367,9 +367,9 @@ function planOf(id, ctx) {
     case 'c': return [`node tools/new-film.mjs c ${film('c').slice(6)} --title 冒烟试映`, `node tools/film/cli.mjs build ${film('c')} --size ${ctx.sizeC.join('x')} --gpu software-ok`, `核对 ${film('c')}/out/<run-id>/master.mp4 与 poster.jpg`];
     case 'b': return [`node tools/new-film.mjs b ${film('b').slice(6)} --title 冒烟试映`, `PYTHON=<python> node engine/native/prepare.mjs ${film('b')}`,
       `核对 ${film('b')}/media/ 的素材与 prepared.json，再准备一遍比对哈希`];
-    case 'b-render': return process.env.RAEA_BIN
-      ? [`RAEA_BIN=${process.env.RAEA_BIN} node tools/film/cli.mjs build ${film('b')} --gpu software-ok`, '核对成片规格']
-      : ['跳过：没有设 RAEA_BIN（需先运行 node engine/native/runtime.mjs build 从仓内源码构建）'];
+    case 'b-render': return process.env.R3D_BIN
+      ? [`R3D_BIN=${process.env.R3D_BIN} node tools/film/cli.mjs build ${film('b')} --gpu software-ok`, '核对成片规格']
+      : ['跳过：没有设 R3D_BIN（需先运行 node engine/native/runtime.mjs build 从仓内源码构建）'];
     case 'd-render':
       if ((process.env.BEIMING_ANGLE || '').toLowerCase() === 'swiftshader' && !process.env.BEIMING_PT_BIN) {
         return ['跳过：软件渲染模式（BEIMING_ANGLE=swiftshader）且未设 BEIMING_PT_BIN'];
@@ -560,12 +560,12 @@ const RUNNERS = {
     ctx.bFilm = f;
   },
 
-  // 只在本机已构建原生运行时（RAEA_BIN）时跑：按模版原尺寸出片，按与 A、C 相同的规格核对。仓内 packages/raea 编译产物不入库（D21），CI 上未设 RAEA_BIN 时自动跳过。
+  // 只在本机已构建原生运行时（R3D_BIN）时跑：按模版原尺寸出片，按与 A、C 相同的规格核对。仓内 packages/r3d 编译产物不入库（D21），CI 上未设 R3D_BIN 时自动跳过。
   async 'b-render'(ph, ctx) {
-    const bin = process.env.RAEA_BIN;
+    const bin = process.env.R3D_BIN;
     if (!bin || !fs.existsSync(bin)) {
       ph.status = 'skip';
-      ph.reason = bin ? `RAEA_BIN 指向的 ${bin} 不存在` : '没有设 RAEA_BIN（需先运行 node engine/native/runtime.mjs build 从仓内源码构建）：B 路线只核对到素材准备';
+      ph.reason = bin ? `R3D_BIN 指向的 ${bin} 不存在` : '没有设 R3D_BIN（需先运行 node engine/native/runtime.mjs build 从仓内源码构建）：B 路线只核对到素材准备';
       ph.log(`  · ${ph.reason}\n`);
       return;
     }
@@ -577,7 +577,7 @@ const RUNNERS = {
     // B 的画幅只来自 film.json，而 film.json 必须声明交付档位：没有合法的小画幅工作版，按模版原尺寸出（4.5 秒，GPU 上约 20 秒）
     const film = JSON.parse(fs.readFileSync(path.join(f.dir, 'film.json'), 'utf8'));
     const [w, h] = [film.output?.width ?? film.size[0], film.output?.height ?? film.size[1]];
-    const r = await filmBuild(ph, ctx, f, w, h, { RAEA_BIN: bin });
+    const r = await filmBuild(ph, ctx, f, w, h, { R3D_BIN: bin });
     if (!r) return;
     const o = film.output || {};
     const frames = o.frameCount ?? Math.round(film.dur * film.fps), fps = o.fps ?? film.fps;

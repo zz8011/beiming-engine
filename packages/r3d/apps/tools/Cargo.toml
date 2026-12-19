@@ -1,0 +1,21 @@
+[package]
+name = "beiming-r3d-app-tools"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "The `beiming-r3d` verbs that run beiming-r3d's model tools: sao, tokensynth, setup-audio, sounds, splat, song and gen"
+
+[dependencies]
+dunce = "1"
+beiming-r3d-io-assets = { path = "../../io/assets" }
+# generation flows: made.app, fal, Replicate, OpenRouter, Modal, ComfyUI (`beiming-r3d gen`)
+beiming-r3d-io-gen = { path = "../../io/gen" }
+beiming-r3d-io-home = { path = "../../io/home" }
+beiming-r3d-io-media = { path = "../../io/media", default-features = false }
+serde_json = "1"
+# the verbs' flags read as a render reads its own
+beiming-r3d-runtime-bundle = { path = "../../runtime/bundle" }
+beiming-r3d-runtime-export = { path = "../../runtime/export" }
+# `beiming-r3d make motion` and `beiming-r3d setup motion` (apps/motion), still reached as tools::motion
+beiming-r3d-app-motion = { path = "../motion" }

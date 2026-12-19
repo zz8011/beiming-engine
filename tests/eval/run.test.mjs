@@ -33,7 +33,7 @@ after(() => { if (ROOT) fs.rmSync(ROOT, { recursive: true, force: true, maxRetri
 /** 子进程环境：去掉会话与评测相关的变量，避免评测机的设置混进测试。 */
 function env(extra = {}) {
   const e = { ...process.env };
-  for (const k of ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CONFIG_DIR', 'BEIMING_EVAL_ROOT', 'BEIMING_EVAL_CLAUDE', 'RAEA_BIN', 'EVAL_STUB_CLAUDE', 'EVAL_STUB_NO_ISOLATION']) delete e[k];
+  for (const k of ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CONFIG_DIR', 'BEIMING_EVAL_ROOT', 'BEIMING_EVAL_CLAUDE', 'R3D_BIN', 'EVAL_STUB_CLAUDE', 'EVAL_STUB_NO_ISOLATION']) delete e[k];
   return { ...e, ...extra };
 }
 
@@ -291,11 +291,11 @@ describe('prepare 的拒绝条件', () => {
     assert.match(ok.stderr, /对照组/);
   });
 
-  it('DF-B 没设 RAEA_BIN → exit 3，说明怎么设', () => {
+  it('DF-B 没设 R3D_BIN → exit 3，说明怎么设', () => {
     const r = prepare('DF-B');
     assert.equal(r.status, 3);
     assert.equal(r.envelope.error.code, 'env-missing');
-    assert.match(r.envelope.error.hint, /RAEA_BIN/);
+    assert.match(r.envelope.error.hint, /R3D_BIN/);
   });
 
   it('预置命令失败 → 报 seed-failed，并删掉半截运行目录', () => {

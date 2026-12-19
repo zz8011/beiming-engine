@@ -2,11 +2,20 @@
 // 零 process.env 直读、零宿主路径泄漏、零 BIM 实体词、零非 OSS 商业依赖。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import fs from 'node:fs';
 import { inspectContentPack } from './index/content-provider.mjs';
 import { estimateTokens } from './index/tokenizer.mjs';
 
 export const CAPABILITIES_FORMAT = 'capabilities/1.0';
 export const ROUTER_TOKEN_LIMIT = 1500;
+
+const FOR3D_REQUIRED_ASSETS = Object.freeze([
+  new URL('../../packages/for3d/wasm/beiming-for3d.wasm', import.meta.url),
+  new URL('../../packages/for3d/bin/beiming-for3d.mjs', import.meta.url),
+  new URL('../../packages/for3d/bin/beiming-for3d-mcp.mjs', import.meta.url),
+]);
+const FOR3D_TOOLS = Object.freeze(['eval', 'inspect', 'tx', 'export']);
+const FOR3D_FORMATS = Object.freeze(['glb', 'step', '3mf', 'stl', 'obj', 'svg', 'png']);
 
 export const RENDER_MODES = Object.freeze([
   'stylized-raster',
@@ -18,7 +27,7 @@ export const RENDER_MODES = Object.freeze([
 export const CANONICAL_BACKEND_IDS = Object.freeze([
   'beiming-webgpu',
   'beiming-page',
-  'beiming-raea',
+  'beiming-r3d',
   'beiming-pt',
   'beiming-vork',
   'beiming-core-pt',
@@ -54,7 +63,7 @@ const BACKEND_BLUEPRINTS = Object.freeze([
     envSignals: ['BEIMING_CHROME'],
   },
   {
-    id: 'beiming-raea',
+    id: 'beiming-r3d',
     renderMode: 'realtime-native',
     title: '自研实时原生光栅引擎（外部 SPI 适配器）',
     qualityTier: 'production',
@@ -64,7 +73,7 @@ const BACKEND_BLUEPRINTS = Object.freeze([
     builtin: false,
     aov: ['depth', 'normal', 'objectId'],
     sceneQuery: ['bbox3d', 'anchor'],
-    envSignals: ['BEIMING_RAEA_GOAL_RENDER'],
+    envSignals: ['BEIMING_R3D_GOAL_RENDER'],
   },
   {
     id: 'beiming-pt',
@@ -143,8 +152,8 @@ const DOMAINS = Object.freeze([
   {
     id: 'geometry3d',
     title: '参数化 3D 几何制作与网格整备',
-    summary: 'Forma-Pipe 水密实体 CAD（#505）、HullYeah 网格修复/四边重拓扑/UV 展开/物理碰撞体（#514）与 GLB/STL 零件桥。',
-    keyCapabilities: ['forma-manifold-cad', 'hullyeah-repair-retopo-uv', 'glb-stl-bridge', 'bbox-proxy'],
+    summary: 'for3D-Pipe 水密实体 CAD（#505）、HullYeah 网格修复/四边重拓扑/UV 展开/物理碰撞体（#514）与 GLB/STL 零件桥。',
+    keyCapabilities: ['for3d-manifold-cad', 'hullyeah-repair-retopo-uv', 'glb-stl-bridge', 'bbox-proxy'],
   },
   {
     id: 'paint-dcc',
@@ -167,9 +176,9 @@ const DOMAINS = Object.freeze([
 ]);
 
 const CAN_DO = Object.freeze([
-  { id: 'short-film-10-15s', domain: 'render', summary: '按 FilmIR 确定性编译并无头渲染 10-15s 代码动画短片（乱序帧逐位一致）', qualityTier: 'L2', latencyBand: 'sec-to-min', costBand: 'low', backends: ['beiming-webgpu', 'beiming-page', 'beiming-raea', 'beiming-pt', 'ext.blender'] },
-  { id: 'stylized-ink-fog-post', domain: 'render', summary: '解析高度雾、AO 墨线勾边、四级线性泛光、体积光柱与 ACES 终混调色链', qualityTier: 'L2', latencyBand: 'ms-per-frame', costBand: 'low', backends: ['beiming-webgpu', 'beiming-raea'] },
-  { id: 'forma-cad-solid', domain: 'geometry3d', summary: 'Forma-Pipe 生成水密参数化 3D 实体，导出 GLB/STEP/STL/3MF 与四视图蓝图', qualityTier: 'L2', latencyBand: 'sub-sec', costBand: 'low', backends: ['beiming-webgpu', 'ext.blender'] },
+  { id: 'short-film-10-15s', domain: 'render', summary: '按 FilmIR 确定性编译并无头渲染 10-15s 代码动画短片（乱序帧逐位一致）', qualityTier: 'L2', latencyBand: 'sec-to-min', costBand: 'low', backends: ['beiming-webgpu', 'beiming-page', 'beiming-r3d', 'beiming-pt', 'ext.blender'] },
+  { id: 'stylized-ink-fog-post', domain: 'render', summary: '解析高度雾、AO 墨线勾边、四级线性泛光、体积光柱与 ACES 终混调色链', qualityTier: 'L2', latencyBand: 'ms-per-frame', costBand: 'low', backends: ['beiming-webgpu', 'beiming-r3d'] },
+  { id: 'for3d-cad-solid', domain: 'geometry3d', summary: 'for3D-Pipe 生成水密参数化 3D 实体，导出 GLB/STEP/STL/3MF 与四视图蓝图', qualityTier: 'L2', latencyBand: 'sub-sec', costBand: 'low', backends: ['beiming-webgpu', 'ext.blender'] },
   { id: 'hullyeah-mesh-prep', domain: 'geometry3d', summary: 'HullYeah 网格水密修复、四边重拓扑、自动 UV 打包与凸包物理碰撞体生成', qualityTier: 'L2', latencyBand: 'sec', costBand: 'mid', backends: ['beiming-webgpu', 'ext.blender'] },
   { id: 'potemkin-paint-qa', domain: 'paint-dcc', summary: 'Potemkin3D 多视图绘制、本征 PBR 分解、KTX2 贴图集与投影一致性 Critic 核验', qualityTier: 'L2', latencyBand: 'tens-of-sec', costBand: 'mid', backends: ['beiming-webgpu', 'ext.blender'] },
   { id: 'audio-5tier-master', domain: 'audio', summary: '5 层音频管线（resolve_sfx、audio-lock、鼓组、ERB/CUDA 拟音）+ 帧级采样对齐与 -14 LUFS 母带', qualityTier: 'L2', latencyBand: 'sub-sec', costBand: 'low', backends: ['beiming-webgpu', 'beiming-page', 'ext.blender'] },
@@ -197,7 +206,7 @@ const CANNOT_DO = Object.freeze([
     category: 'determinism',
     summary: '不做无帧级来源证明的黑盒文生视频拼接，也不承诺不可复现的随机视频流。',
     refusalCode: 'CAPABILITY_UNSUPPORTED',
-    alternative: '以 FilmIR + 确定性卡与可复现资产（Forma/GLB/音频锁）驱动逐帧渲染。',
+    alternative: '以 FilmIR + 确定性卡与可复现资产（beiming-for3D/GLB/音频锁）驱动逐帧渲染。',
   },
   {
     id: 'no-unapproved-paid-aigc',
@@ -280,7 +289,7 @@ function safeId(value) {
 // null-prototype + Object.hasOwn 查表，杜绝 'constructor'/'toString' 经原型链命中。
 const BACKEND_ALIAS_NORM = Object.freeze(Object.assign(Object.create(null), {
   webgpu: 'beiming-webgpu', three: 'beiming-webgpu', 'raster-tsl': 'beiming-webgpu',
-  page: 'beiming-page', 'legacy-page': 'beiming-page', raea: 'beiming-raea', 'ext.raea': 'beiming-raea',
+  page: 'beiming-page', 'legacy-page': 'beiming-page', r3d: 'beiming-r3d', 'ext.r3d': 'beiming-r3d',
   pathtrace: 'beiming-pt', 'ext.pt': 'beiming-pt', core: 'beiming-core-pt', vork: 'beiming-vork', 'ext.vork': 'beiming-vork',
   blender: 'ext.blender',
 }));
@@ -323,11 +332,38 @@ function frozenCopy(value) {
   return value;
 }
 
+/** 检测随主包内置的 beiming-for3D WASM 建模运行时（wasm + CLI + MCP 入口）是否齐全，绝不返回宿主机路径。 */
+export function inspectFor3d({ statSync = fs.statSync } = {}) {
+  let ready = true;
+  for (const target of FOR3D_REQUIRED_ASSETS) {
+    try {
+      const st = statSync(target, { throwIfNoEntry: false });
+      if (!st?.isFile() || !(st.size > 0)) {
+        ready = false;
+        break;
+      }
+    } catch {
+      ready = false;
+      break;
+    }
+  }
+  return Object.freeze({
+    bundled: ready,
+    available: ready,
+    status: ready ? '就绪' : '未内置',
+    runtime: 'wasm',
+    cli: 'beiming for3d',
+    mcp: 'beiming for3d mcp',
+    tools: FOR3D_TOOLS,
+    formats: FOR3D_FORMATS,
+  });
+}
+
 /**
  * 构建 capabilities/1.0 完整能力边界清册。
  * 绝不直读 process.env，绝不回传宿主绝对路径或凭据值。
  */
-export function buildCapabilities({ root = null, env = {}, backends = null, packs = null, plugins = null, contentPack = undefined } = {}) {
+export function buildCapabilities({ root = null, env = {}, backends = null, packs = null, plugins = null, contentPack = undefined, for3d = undefined } = {}) {
   // 使用者装的插件（beiming plugin add）：装上的后端已在 backends 里，这里补上名字与状态；装不上的也列出原因。
   const pluginRows = Array.isArray(plugins) ? plugins.filter((p) => safeId(p?.backendId)) : [];
   // 两个插件报了同一个后端标识时只有先装上的那个可用：可用的排后面，由它决定这一行的名字
@@ -379,6 +415,7 @@ export function buildCapabilities({ root = null, env = {}, backends = null, pack
   }
 
   const resolvedContentPack = contentPack !== undefined ? contentPack : inspectContentPack();
+  const resolvedFor3d = for3d !== undefined ? for3d : inspectFor3d();
 
   return Object.freeze({
     format: CAPABILITIES_FORMAT,
@@ -395,6 +432,7 @@ export function buildCapabilities({ root = null, env = {}, backends = null, pack
     verbs: frozenCopy(CANONICAL_VERBS),
     packProviders: Object.freeze(registeredPacks),
     ...(resolvedContentPack ? { contentPack: frozenCopy(resolvedContentPack) } : {}),
+    ...(resolvedFor3d ? { for3d: frozenCopy(resolvedFor3d) } : {}),
     ...(Array.isArray(plugins) ? { plugins: frozenCopy(plugins) } : {}),
     runtimeHints: Object.freeze({
       ffmpegConfigured: hasEnvSignal(safeEnv, ['FFMPEG']),
@@ -438,6 +476,14 @@ export function buildCapabilitiesRouter(capsInput = null) {
     recipes: STANDARD_RECIPES,
     packProviders: [...caps.packProviders],
     ...(caps.contentPack ? { contentPack: frozenCopy(caps.contentPack) } : {}),
+    ...(caps.for3d ? {
+      for3d: Object.freeze({
+        available: Boolean(caps.for3d.available),
+        runtime: caps.for3d.runtime,
+        cli: caps.for3d.cli,
+        mcp: caps.for3d.mcp,
+      }),
+    } : {}),
     nextStep: 'index.search(query, { ns, backends, costBand }) -> index.get(id, { sections }) -> compile -> probe -> run -> inspect',
   };
 

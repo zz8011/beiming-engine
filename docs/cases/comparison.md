@@ -10,7 +10,7 @@
 |---|---|---|---|
 | [sy-style-100](https://github.com/xiaoxiong20xx-code/sy-style-100/tree/e41dee31a5c05dffa12b2f241378e648d2a22df6) | `e41dee31a5c05dffa12b2f241378e648d2a22df6` | 20 种风格；首期 20、第二期 20、行业 60，共 100 个示例 | 完整源码快照收入 cases/vendor；运行时独立，北冥不另造一套同功能播放器 |
 | [lemo-opuscar](https://github.com/lemomo-ai/lemo-opuscar/tree/bebbbe1aa92a3cb4bb6f83500e61b23a17d1aa00) | `bebbbe1aa92a3cb4bb6f83500e61b23a17d1aa00` | 66 个实际风格目录；另有 `_template`，不计入风格数 | 完整的 66 种风格、导演/技术文档、demo、core 和工具收入 cases/vendor |
-| 北冥引擎 | 本批归档基于 `02762fe` | 风格化 Three 主线、RAEA 独立实验、真实项目与案例库 | 创作入口、项目资产、渲染和验收；原片源码保持不变 |
+| 北冥引擎 | 本批归档基于 `02762fe` | 风格化 Three 主线、R3D 独立实验、真实项目与案例库 | 创作入口、项目资产、渲染和验收；原片源码保持不变 |
 
 2026-11-07 归档时，本机的 lemo 库与当时远端快照的 HEAD 相同。两套外部仓库的 tracked Git blob ID 交集为 **0**（331 与 2478 个文件条目）；这是字节级核对，不证明不存在相近算法或改写。完整外部示例索引见 [references.json](../../cases/references.json)。本机 66 部风格实验是另一组项目，不能把它们与 lemo 的 66 部官方 demo 加成“132 种画风”。
 
@@ -69,4 +69,4 @@
 
 先从 [案例目录](../../cases/INDEX.md) 找“叙事任务+视觉方法”最接近的一部，读它的 `TREATMENT/方案`、入口与版本记录，再还原项目。只取已经验证的组件；跨工程依赖和原有输出路径要先核对。
 
-延续北冥画风，遵守 [北冥手册](../routes/README.md) 的风格锁定；直接走北冥原生路线，按原生路线手册制作。PPT 转片则先使用 [PPT 流程](ppt-animation.md) 的提取、分层、时间轴与声画方法。历史案例库不新增第三个 GPU 后端，也不代表所有旧工程已经迁移为北冥或 RAEA API。
+延续北冥画风，遵守 [北冥手册](../routes/README.md) 的风格锁定；直接走北冥原生路线，按原生路线手册制作。PPT 转片则先使用 [PPT 流程](ppt-animation.md) 的提取、分层、时间轴与声画方法。历史案例库不新增第三个 GPU 后端，也不代表所有旧工程已经迁移为北冥或 R3D API。

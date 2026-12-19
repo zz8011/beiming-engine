@@ -24,7 +24,7 @@
       "id": "model-pos-prop-to-film",
       "shouldTrigger": true,
       "locale": "zh",
-      "prompt": "用 Forma 做一个灯笼道具导出 glb，再放进北冥原生路线的短片里",
+      "prompt": "用 beiming-for3D 做一个灯笼道具导出 glb，再放进北冥原生路线的短片里",
       "reason": "建模后衔接 B 路线出片"
     },
     {

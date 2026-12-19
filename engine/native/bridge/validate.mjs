@@ -4,7 +4,7 @@
 // bufferView 落在 buffer 内、访问器落在自己的 bufferView 内（不是整个 BIN 块）、分量类型合法、浮点值有限；
 // 索引越界、蒙皮权重和、关节号越界、逆绑定矩阵数与关节数一致、内嵌纹理、PBR 材质、
 // 动画名 / 时长 / 严格递增时间 / 首尾一致（循环片段）。缺必需属性时给出带名字的说明，不抛 TypeError。
-// 由 examples/raea/tools/export-kun-validate.mjs 通用化而来。
+// 由 examples/r3d/tools/export-kun-validate.mjs 通用化而来。
 //
 //   validateGLB(path, expect) → 结构摘要 { bytes, megabytes, sceneTriangles, vertices, nodes, materials, embeddedTextures,
 //                                           skinnedMeshes, morphMeshes, jointCount, extensionsUsed, animations, meshBreakdown, accessorsChecked,

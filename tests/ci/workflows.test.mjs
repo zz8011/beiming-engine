@@ -1546,22 +1546,45 @@ test('ci.yml：unit (Node 22) 汇总门沿用旧检查名，任一片失败、�
   }
 });
 
-test('release.yml：只能手动触发，默认演练；先复用 ci.yml 跑整套 CI；只有发版 job 有写权限，发包、推送、打标签、建 Release 都跳过演练', () => {
+test('release.yml：只能手动触发，默认演练；先复用 ci.yml 与双构建 job（beiming-for3D WASM + 三平台原生运行时），只有发版 job 有写权限，先建 Draft Release 上传资产与 SHA256SUMS 转正式后再发 npm', async () => {
   const text = read('.github/workflows/release.yml'), jobs = jobsOf(text);
-  assert.deepEqual(Object.keys(jobs), ['guard', 'ci', 'release']);
+  assert.deepEqual(Object.keys(jobs), ['guard', 'ci', 'build-for3d-wasm', 'build-r3d', 'release']);
   assert.doesNotMatch(text, /\n {2}push:|tags:|pull_request/, '只能手动触发');
   assert.match(text, /workflow_dispatch:/);
   assert.match(text, /options: \[prerelease, patch, minor, major, current\]/);
   assert.match(text, /dry_run:\n(?: {8}.*\n)*? {8}default: true/, '默认是演练');
+  assert.match(text, /rebuild_r3d:\n(?: {8}.*\n)*? {8}default: false/, '支持强制重编原生运行时，默认按源码树与清单自动判定');
   assert.match(jobs.ci, /uses: \.\/\.github\/workflows\/ci\.yml/);
   assert.match(jobs.ci, /permissions:\n {6}contents: read\n {6}actions: read/, 'release.yml 调用 ci.yml 时需透传只读 actions: read 供汇总门核对矩阵各路');
   assert.match(text, /^permissions:\n {2}contents: read$/m);
   const writers = Object.entries(jobs).filter(([, v]) => /contents: write/.test(v)).map(([k]) => k);
   assert.deepEqual(writers, ['release']);
-  assert.match(jobs.release, /needs: ci/);
-  // 选错分支在第一个 job 就失败，不等整套 CI
+  // 选错分支在第一个 job 就失败，不等整套 CI；guard 同时判定 need_r3d_build 与 macOS 运行器路由
   assert.match(jobs.guard, /"\$GITHUB_REF" != "refs\/heads\/main"[\s\S]*exit 2/);
+  assert.match(jobs.guard, /ENABLE_ISOLATED_MACOS_CI_RUNNER/);
+  assert.match(jobs.guard, /node tools\/ci\/package-native-release\.mjs check-needed/);
   assert.match(jobs.ci, /needs: guard/);
+  // beiming-for3D WASM 独立构建与烟测
+  assert.match(jobs['build-for3d-wasm'], /needs: guard/);
+  assert.match(jobs['build-for3d-wasm'], /npm run for3d:build:wasm/);
+  assert.match(jobs['build-for3d-wasm'], /npm run for3d:test/);
+  assert.match(jobs['build-for3d-wasm'], /node tests\/for3d\/smoke\.mjs/);
+  assert.match(jobs['build-for3d-wasm'], /name: for3d-wasm/);
+  // 三平台原生运行时构建矩阵（darwin-arm64 / linux-x64 / win32-x64）
+  assert.match(jobs['build-r3d'], /needs: guard/);
+  assert.match(jobs['build-r3d'], /if: needs\.guard\.outputs\.need_r3d_build == 'true'/);
+  for (const plat of ['darwin-arm64', 'linux-x64', 'win32-x64']) {
+    assert.match(jobs['build-r3d'], new RegExp(`platform: ${plat}`), `build-r3d 缺少平台 ${plat}`);
+  }
+  assert.match(jobs['build-r3d'], /node tools\/ci\/package-native-release\.mjs pack/);
+  assert.match(jobs['build-r3d'], /--profile dist/);
+  assert.match(jobs['build-r3d'], /CARGO_TARGET_DIR: \$\{\{ runner\.temp \}\}\/r3d-target/);
+  assert.match(jobs['build-r3d'], /workspaces: packages\/r3d -> \$\{\{ runner\.temp \}\}\/r3d-target/);
+  assert.match(jobs['build-r3d'], /--target-dir "\$CARGO_TARGET_DIR"/);
+  // release 汇总依赖四路；build-r3d 在 need_r3d_build == 'false' 时允许 skipped
+  assert.match(jobs.release, /needs: \[guard, ci, build-for3d-wasm, build-r3d\]/);
+  assert.match(jobs.release, /!cancelled\(\)/);
+  assert.match(jobs.release, /needs\.guard\.outputs\.need_r3d_build == 'false' && needs\.build-r3d\.result == 'skipped'/);
   // 出片冒烟用和 ci.yml 同一个锁定的 FFmpeg（系统软件源的版本不到 D09 的要求）
   const ci = read('.github/workflows/ci.yml');
   for (const key of ['FFMPEG_URL', 'FFMPEG_SHA256']) {
@@ -1573,9 +1596,17 @@ test('release.yml：只能手动触发，默认演练；先复用 ci.yml 跑整�
   // 推了发版提交、发包才失败后用 current 重跑：已切过的段不再切，没有改动不再提交；缺令牌在推送之前就停
   assert.match(jobs.release, /if ! grep -q "\^## \\\[\$version\\\]" CHANGELOG\.md; then node tests\/ci\/changelog\.mjs cut "\$version"; fi/);
   assert.match(jobs.release, /if ! git diff --cached --quiet; then git commit -q -m "发布 v\$version"; fi/);
+  assert.match(jobs.release, /node tools\/ci\/package-native-release\.mjs assemble/);
+  assert.match(jobs.release, /sha256sum -c SHA256SUMS/);
   const steps = jobs.release.split('\n      - ').slice(1);
-  const tokenAt = steps.findIndex(b => b.includes('缺令牌')), pushAt = steps.findIndex(b => b.includes('git push origin HEAD:main'));
+  const tokenAt = steps.findIndex(b => b.includes('缺令牌'));
+  const pushAt = steps.findIndex(b => b.includes('git push origin HEAD:main'));
+  const releaseAt = steps.findIndex(b => b.includes('gh release create'));
+  const publishAt = steps.findIndex(b => b.includes('npm publish --provenance'));
   assert.ok(tokenAt >= 0 && tokenAt < pushAt, '令牌要在推送之前确认');
+  assert.ok(pushAt < releaseAt && releaseAt < publishAt, '必须先建 Draft Release 上传资产并转正式（--draft=false），再 npm publish 杜绝 postinstall 404 竞态');
+  assert.match(steps[releaseAt], /--draft\b/, '建 Release 必须先以 --draft 上传全部资产');
+  assert.match(steps[releaseAt], /gh release edit "v\$VERSION"[^\n]*--draft=false/, '资产上传完成后再将 Release 转为正式公开');
   assert.match(steps[tokenAt], /if: \$\{\{ !inputs\.dry_run \}\}/, '确认令牌这一步演练时跳过');
   assert.match(steps[tokenAt], /exit 3/);
   // 发版提交推上主干后主干 CI 要过：切完段之后先跑读仓库实况的两组测试；更新说明超过 Release 正文上限时在对外之前停
@@ -1585,7 +1616,7 @@ test('release.yml：只能手动触发，默认演练；先复用 ci.yml 跑整�
   assert.match(steps[notesAt], /DRY_RUN: \$\{\{ inputs\.dry_run \}\}/);
   assert.match(steps[notesAt], /if \[ "\$DRY_RUN" = "true" \]; then\n\s+echo "::warning/, '演练时只警告，不挡后面的打包和冒烟');
   // 会对外生效的步骤全都带 !inputs.dry_run；令牌只经环境变量交给 npm
-  for (const step of ['git push origin HEAD:main', 'npm publish --provenance', 'git push origin "v$VERSION"', 'gh release create']) {
+  for (const step of ['git push origin HEAD:main', 'npm publish --provenance', 'git push origin "v$VERSION"', 'gh release create', 'gh release edit']) {
     const block = jobs.release.split('\n      - ').slice(1).find(b => b.includes(step));
     assert.ok(block, `缺步骤 ${step}`);
     assert.match(block, /if: \$\{\{ !inputs\.dry_run \}\}/, `${step} 演练时必须跳过`);
@@ -1595,6 +1626,134 @@ test('release.yml：只能手动触发，默认演练；先复用 ci.yml 跑整�
   assert.match(jobs.release, /npm pkg delete private/);
   assert.match(jobs.release, /smoke-packed-packages\.mjs --install/);
   assert.match(jobs.release, /changelog\.mjs notes "v\$VERSION" --package package\.json/);
+
+  // 行为验证：tools/ci/package-native-release.mjs 的 pack → assemble → check-needed → SHA256SUMS 端到端闭环
+  const pkgHelper = await import('../../tools/ci/package-native-release.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-native-rel-'));
+  try {
+    const lock = JSON.parse(read('engine/native/runtime.lock.json'));
+    const metaRoot = path.join(tmp, 'meta');
+    const assetsDir = path.join(tmp, 'assets');
+    const sumsPath = path.join(assetsDir, 'SHA256SUMS');
+    const manifestCopy = path.join(tmp, 'runtime-release.json');
+    fs.copyFileSync(path.join(REPO, 'engine/native/runtime-release.json'), manifestCopy);
+    const platBins = [
+      ['darwin-arm64', 'beiming-r3d', 'libbeiming_r3d_bundle.dylib'],
+      ['linux-x64', 'beiming-r3d', 'libbeiming_r3d_bundle.so'],
+      ['win32-x64', 'beiming-r3d.exe', 'beiming_r3d_bundle.dll'],
+    ];
+    for (const [plat, binName, libName] of platBins) {
+      const stage = path.join(tmp, `stage-${plat}`);
+      fs.mkdirSync(path.join(stage, 'bin'), { recursive: true });
+      fs.mkdirSync(path.join(stage, 'share', 'beiming_r3d', 'sdk', 'r3d', 'node_modules', 'typescript'), { recursive: true });
+      fs.mkdirSync(path.join(stage, 'share', 'beiming_r3d', 'sdk', 'react', 'js', 'src'), { recursive: true });
+      fs.mkdirSync(path.join(stage, 'share', 'beiming_r3d', 'engine', 'cli', 'template'), { recursive: true });
+      fs.writeFileSync(path.join(stage, 'bin', binName), `fake-bin-${plat}\n`);
+      fs.writeFileSync(path.join(stage, 'bin', libName), `fake-lib-${plat}\n`);
+      if (plat === 'win32-x64') fs.writeFileSync(path.join(stage, 'bin', 'beiming-r3d.pdb'), 'debug-symbols');
+      fs.writeFileSync(path.join(stage, 'share', 'beiming_r3d', 'VERSION'), `${lock.version}\n`);
+      fs.writeFileSync(path.join(stage, 'share', 'beiming_r3d', 'sdk', 'r3d', 'node_modules', 'typescript', 'big.js'), 'prune-me');
+      fs.writeFileSync(path.join(stage, 'share', 'beiming_r3d', 'sdk', 'react', 'js', 'src', 'entry.tsx'), 'export {};\n');
+      fs.writeFileSync(path.join(stage, 'share', 'beiming_r3d', 'engine', 'cli', 'template', 'theme.css'), 'body{}\n');
+      fs.writeFileSync(path.join(stage, '.beiming-runtime.json'), JSON.stringify({ sourceTree: lock.sourceTree, binaryName: lock.binaryName, sourceDir: lock.sourceDir }));
+      const outPlatDir = path.join(metaRoot, `r3d-dist-${plat}`);
+      const packed = await pkgHelper.packNativeRelease({
+        root: REPO,
+        outDir: outPlatDir,
+        platform: plat,
+        fromDir: stage,
+        skipStrip: true,
+      });
+      assert.equal(packed.meta.platform, plat);
+      assert.ok(packed.meta.archives.zst.sha256 && packed.meta.archives.gz.sha256);
+      const zstHead = fs.readFileSync(path.join(outPlatDir, packed.meta.archives.zst.file)).subarray(0, 4).toString('hex');
+      assert.equal(zstHead, '28b52ffd', `${plat} .tar.zst 须具合法 ZSTD 魔数`);
+      if (plat === 'win32-x64') {
+        assert.ok(packed.meta.archives.zip.sha256);
+        const zipPath = path.join(outPlatDir, packed.meta.archives.zip.file);
+        const zipHead = fs.readFileSync(zipPath).subarray(0, 4).toString('hex');
+        assert.equal(zipHead, '504b0304', 'win32-x64 .zip 前 4 字节必须是合法 ZIP 魔数 504b0304（防 GNU tar 静默产出伪 zip）');
+        assert.equal(pkgHelper.hasZipMagic(zipPath), true);
+      }
+    }
+    // 回归 B3：PATH 无 zstd 时，hasProgram 捕获 ENOENT 并回退到 Node 内置 zlib.createZstdCompress 成功产出合法 .tar.zst
+    const darwinStage = path.join(tmp, 'stage-darwin-arm64');
+    const noZstdOut = path.join(tmp, 'no-zstd-out');
+    const realTar = process.platform !== 'win32' ? ['/usr/bin/tar', '/bin/tar'].find(p => fs.existsSync(p)) : null;
+    let noZstdEnv = { ...process.env };
+    if (realTar) {
+      const noZstdBin = path.join(tmp, 'no-zstd-bin');
+      fs.mkdirSync(noZstdBin, { recursive: true });
+      fs.symlinkSync(realTar, path.join(noZstdBin, 'tar'));
+      noZstdEnv = { ...process.env, PATH: noZstdBin };
+    }
+    const noZstdPacked = await pkgHelper.packNativeRelease({
+      root: REPO,
+      outDir: noZstdOut,
+      platform: 'darwin-arm64',
+      fromDir: darwinStage,
+      skipStrip: true,
+      env: noZstdEnv,
+      ...(realTar ? {} : {
+        run: (cmd, args, opts) => {
+          if (cmd === 'zstd') throw Object.assign(new Error('找不到 zstd'), { code: 'ENOENT' });
+          return spawnSync(cmd, args, { ...opts, encoding: 'utf8' });
+        },
+      }),
+    });
+    const noZstdFile = path.join(noZstdOut, noZstdPacked.meta.archives.zst.file);
+    assert.equal(fs.readFileSync(noZstdFile).subarray(0, 4).toString('hex'), '28b52ffd', '无 zstd PATH 下应回退 Node 内置 zstd 产出合法 .tar.zst');
+
+    // 回归 B4：Windows 优先选用 System32\tar.exe；tar -a 静默写出非 ZIP 魔数时必须删掉伪文件并回退 Compress-Archive
+    const mockWinRoot = path.join(tmp, 'mock-win');
+    fs.mkdirSync(path.join(mockWinRoot, 'System32'), { recursive: true });
+    const mockWinTar = path.join(mockWinRoot, 'System32', 'tar.exe');
+    fs.writeFileSync(mockWinTar, 'stub');
+    assert.equal(pkgHelper.tarBin('win32', { SystemRoot: mockWinRoot }), mockWinTar, 'win32 应优先解析 System32\\tar.exe');
+    const fallbackZip = path.join(tmp, 'fallback.zip');
+    const seenCmds = [];
+    pkgHelper.createZipArchive(darwinStage, fallbackZip, (cmd, args) => {
+      seenCmds.push(cmd);
+      if (cmd.endsWith('tar.exe') || cmd === 'tar') {
+        const outIdx = args.indexOf('-cf') + 1;
+        fs.writeFileSync(args[outIdx], Buffer.from('not-a-zip-tar-header'));
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      if (cmd === 'powershell') {
+        fs.writeFileSync(fallbackZip, Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]));
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: 'unexpected' };
+    }, 'win32', { SystemRoot: mockWinRoot });
+    assert.deepEqual(seenCmds, [mockWinTar, 'powershell'], 'GNU tar 静默产出非 ZIP 时必须丢弃并回退 Compress-Archive');
+    assert.equal(pkgHelper.hasZipMagic(fallbackZip), true);
+    const fakeWasm = path.join(tmp, 'beiming-for3d.wasm');
+    fs.writeFileSync(fakeWasm, Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]));
+    const assembled = await pkgHelper.assembleReleaseManifest({
+      root: REPO,
+      metaDir: metaRoot,
+      releaseTag: 'v2.1.0',
+      repo: 'zz8011/beiming-engine',
+      manifestPath: manifestCopy,
+      lockPath: path.join(REPO, 'engine/native/runtime.lock.json'),
+      assetsDir,
+      sha256sumsPath: sumsPath,
+      extraFiles: [`${fakeWasm}:beiming-for3d-v2.1.0.wasm`],
+    });
+    assert.equal(assembled.releaseTag, 'v2.1.0');
+    assert.equal(assembled.assets.length, 8, '三平台 7 个归档（2+2+3）+ 1 个 beiming-for3D WASM 共 8 项资产');
+    const updatedManifest = JSON.parse(fs.readFileSync(manifestCopy, 'utf8'));
+    assert.equal(pkgHelper.isReleaseManifestReady(updatedManifest, lock.sourceTree), true);
+    const checkNoRebuild = await pkgHelper.checkBuildNeeded({ root: REPO, manifestPath: manifestCopy, rebuild: false });
+    assert.equal(checkNoRebuild.needBuild, false, '三平台已就绪且 sourceTree 匹配时默认跳过重编');
+    const checkForce = await pkgHelper.checkBuildNeeded({ root: REPO, manifestPath: manifestCopy, rebuild: true });
+    assert.equal(checkForce.needBuild, true, '显式 rebuild_r3d=true 时强制重编');
+    const sumsLines = fs.readFileSync(sumsPath, 'utf8').trim().split('\n');
+    assert.equal(sumsLines.length, 8);
+    assert.ok(sumsLines.some(l => l.endsWith('  beiming-for3d-v2.1.0.wasm')));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test('conformance-5090.yml：PR 先过轻量 filter，改到帧源且开了 5090 才排显卡队；夜间一致性（限 10 分钟）→ 夜间重建', () => {

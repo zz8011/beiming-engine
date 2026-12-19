@@ -30,6 +30,9 @@ export function formatCapabilities(caps) {
       lines.push('', `[内容包] ${cp.package}（${cp.status}${cp.reason ? `：${cp.reason}` : ''}；安装：${cp.installHint ?? 'npm install -g beiming-engine-server'}）`);
     }
   }
+  if (caps.for3d) {
+    lines.push('', `[三维建模] beiming-for3D（${caps.for3d.status}；${caps.for3d.runtime}；CLI：${caps.for3d.cli}；MCP：${caps.for3d.mcp}）`);
+  }
   lines.push('', '[能做]');
   for (const c of caps.canDo) lines.push(`  - ${c.id}：${c.summary}`);
   lines.push('', '[不能做]');

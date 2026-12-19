@@ -1,0 +1,14 @@
+{
+  "name": "beiming-r3d",
+  "owner": { "name": "beiming-r3d", "url": "https://beiming-r3d.io" },
+  "metadata": {
+    "description": "beiming-r3d's plugin for Claude, from the skills/ folder of beiming/beiming-r3d-skills: the beiming-r3d skill and its hooks."
+  },
+  "plugins": [
+    {
+      "name": "beiming-r3d",
+      "source": { "source": "git-subdir", "url": "https://github.com/beiming/beiming-r3d-skills.git", "path": "skills" },
+      "description": "Make video, motion graphics, games and 3D scenes with beiming-r3d, the Render Anything Engine: the beiming-r3d skill, and hooks that run beiming-r3d's quick check on a composition after it's saved and show media in the beiming-r3d app instead of the Mac's viewer."
+    }
+  ]
+}

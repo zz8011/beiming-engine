@@ -8,7 +8,7 @@
 |---|---|---|---|---|---|
 | [xiaoxiong20xx-code/sy-style-100](https://github.com/xiaoxiong20xx-code/sy-style-100) | `e41dee31a5c05dffa12b2f241378e648d2a22df6` | MIT（XIAOXIONG） | `cases/vendor/sy-style-100/`（331 个跟踪文件，原样） | 20 风格 / 100 示例、lib、渲染与声音工具；画风参照 | 保留版权声明与 MIT 许可（`docs/rights/third-party-notices/XIAOXIONG-MIT.txt`） |
 | [lemomo-ai/lemo-opuscar](https://github.com/lemomo-ai/lemo-opuscar) | `bebbbe1aa92a3cb4bb6f83500e61b23a17d1aa00` | 代码 MIT（LemoLab）；例片与静帧 CC BY 4.0 | `cases/vendor/lemo-opuscar/`（2478 个跟踪文件，原样） | 66 风格、demo、core、导演与技术文档；历史 66 部风格实验的方法来源 | 保留版权声明与 MIT 许可（`docs/rights/third-party-notices/LemoLab-MIT.txt`）；例片与静帧按 CC BY 4.0 署名 LemoLab；本仓库主体的派生代码见第 8 节 |
-| `packages/raea/`（`beiming-raea`，B 路线仓内原生运行时） | 源码树哈希锁在 `engine/native/runtime.lock.json`（`sourceTree`）；`docs/raea/` 历史源码对照固定提交 `fb3f70844e03cc40185e3a06c394060d26c5cd38` 仅作历史研究记录 | 逐路径许可标识见 [REUSE.toml](REUSE.toml) | 源码位于仓内 `packages/raea/`（[D21](docs/DECISIONS.md#D21)）；编译产物经 `node engine/native/runtime.mjs build` 输出到仓库外缓存目录并由 `RAEA_BIN` 指向，不提交进 git；自有的调用层在 `engine/native/` 与 `examples/raea/` | B 路线（北冥原生 · BNE）的原生运行时 | 编译产物与 `target/` 缓存永不提交进 git；`engine/native/`、`routes/b-native/`、`examples/raea/` 不放 `.rs` / `.wesl` / `.wgsl` 文件；源码改动须同步更新 `engine/native/runtime.lock.json`；边界见第 7 节、[D21](docs/DECISIONS.md#D21) 与 [docs/rights/fsl-boundary.md](docs/rights/fsl-boundary.md) |
+| `packages/r3d/`（`beiming-r3D` / `beiming-r3d`，B 路线仓内原生运行时） | 源码树哈希锁在 `engine/native/runtime.lock.json`（`sourceTree`）；`docs/r3d/` 历史源码对照固定提交 `fb3f70844e03cc40185e3a06c394060d26c5cd38` 仅作历史研究记录 | 逐路径许可标识见 [REUSE.toml](REUSE.toml) | 源码位于仓内 `packages/r3d/`（[D21](docs/DECISIONS.md#D21)）；编译产物经 `node engine/native/runtime.mjs build` 输出到仓库外缓存目录并由 `R3D_BIN` 指向，不提交进 git；自有的调用层在 `engine/native/` 与 `examples/r3d/` | B 路线（北冥原生 · BNE）的原生运行时 | 编译产物与 `target/` 缓存永不提交进 git；`engine/native/`、`routes/b-native/`、`examples/r3d/` 不放 `.rs` / `.wesl` / `.wgsl` 文件；源码改动须同步更新 `engine/native/runtime.lock.json`；边界见第 7 节、[D21](docs/DECISIONS.md#D21) 与 [docs/rights/fsl-boundary.md](docs/rights/fsl-boundary.md) |
 | [voyager-so/vork](https://github.com/voyager-so/vork) | 运行发行版 0.5.1（2026-11-11 发布；`--version` 报的短提交 `626653ebf900`） | vork Preview License（上游自定义的预览许可，不是开源许可；版权人 Nullframe, Inc.） | **渲染器不随本仓库分发**，仓库也不含它的源码、着色器与文档原文；仓库只有自有的调用代码与锁定记录（`engine/native/rt.mjs`、`engine/native/rt.lock.json`）和自有的分层风格化（`engine/look/layers.js`） | B 路线（北冥原生 · BNE）的光追外部后端 rt，实验阶段：出写实光照的分层图，北冥做风格化 | 单独取得官方发行包并核对 sha256；只作内部制作层与学术研究，不分发、不复制其代码、不做对外渲染服务；许可只覆盖这一版，升级前重读新版本的许可；边界见 [docs/rights/rt-boundary.md](docs/rights/rt-boundary.md) |
 | beiming-hullyeah（工具自报的名字；没有公开发行页） | 运行版本 0.4.0（来源提交 `edf53bb`） | beiming-hull Source Available License（工具自带的源码可见许可，不是 MIT / Apache；版权声明 Copyright (c) 2024-2026 beiming） | **工具不随本仓库分发**，仓库也不含它的源码、二进制与 `.wasm`；仓库只有自有的调用代码与锁定记录（`engine/native/cond-cli.mjs`、`engine/native/cond-cli.lock.json`） | B 路线（北冥原生 · BNE）的外置网格整备工具 cond，实验阶段：`b:prepare` 在外部模型进 `media/` 之前可选地调用它整备 | 从取得许可的源码自行构建后用 `BNE_COND_BIN` 指向；不分发、不复制其代码；升级前重读新版本的许可；边界见 [docs/rights/cond-cli-boundary.md](docs/rights/cond-cli-boundary.md)，授权登记 R20 |
 | [meshy-dev/ThreeRT](https://github.com/meshy-dev/ThreeRT) | 短提交 `c946cc9`（完整 40 位提交与三平台二进制 `sha256` 锁在 `engine/pathtrace/runtime.lock.json`，运行包版本 `0.1.1-beiming.1`） | MIT（2026 Meshy LLC；若运行包开启 `--features oidn` 则动态链接 Intel Open Image Denoise，Apache-2.0） | D 路线：**可执行文件不进本仓库 git，`engine/pathtrace/` 与 `routes/d-pathtrace/` 两个目录内不放 Rust / WESL / WGSL 源码**（D10、D13），运行包存放在仓库外本地缓存 `~/.cache/beiming/pathtrace/` 或由 `BEIMING_PT_BIN` 指向，这两个目录仅含自有的 MIT 调用与场景封装层。核心帧源：路径追踪内核从同一固定提交分叉、只留离线渲染一路，源码在 `beiming/sources/core/path/`（上游许可全文 `LICENSE-upstream.txt`，来源说明 `PROVENANCE.md`），源码边界见[核心帧源的源码边界](docs/DECISIONS.md#D14)（D14）；编出的程序与构建缓存不进 git；跑测试时 `beiming/sources/core/chassis/build.mjs` 仍按同一固定提交把上游取到被忽略的 `out/chassis/`，只用它的场景打包工具与自带的测试脚本 | D 路线（北冥光追 · 物理路径追踪）的原生 wgpu 硬件光追与 Compute BVH 运行时；核心帧源路径追踪内核的分叉起点 | 保留上游 MIT 版权与许可声明（核心帧源的分叉源码随附许可全文，每个源文件注明来源与改过，见第 8 节）；分发含 OIDN 的预编译运行包时一并附 Apache-2.0 许可与 NOTICE；遵守 D04 命名规则，不用上游项目名作我方产品名、路线名或目录名（登记见 [docs/rights/register.md](docs/rights/register.md) R15） |
@@ -19,7 +19,7 @@
 |---|---|---|
 | `engine/`、`src/`、`lab/`、`tools/`、`routes/`、`site/` 等自有代码 | MIT | 见根 [LICENSE](LICENSE)；文件头标注第三方版权的派生文件按上游许可（目前都是 MIT），见第 8 节与 [docs/rights/licensing.md](docs/rights/licensing.md) |
 | 《北冥》影片、底板、展示图（含作品站 `site/assets/` 的海报与静帧） | 保留所有权利 | 不因仓库开源而变更；绘画底板由 AI 生成（Midjourney V8 / GPT Image 2.5）后人工整理。含 AI 生成内容的画面、配音与配乐按所在作品的权利，标识办法见 [docs/rights/aigc.md](docs/rights/aigc.md) |
-| 字体 | SIL OFL 1.1 | 仓库字体见 [fonts/LICENSE.md](fonts/LICENSE.md)；C 模版片名字体见第 11 节；原生例片内嵌字体见 [examples/raea/README.md](examples/raea/README.md)；作品站字体见第 6 节 |
+| 字体 | SIL OFL 1.1 | 仓库字体见 [fonts/LICENSE.md](fonts/LICENSE.md)；C 模版片名字体见第 11 节；原生例片内嵌字体见 [examples/r3d/README.md](examples/r3d/README.md)；作品站字体见第 6 节 |
 | 历史 PPT 影片、发布会影片、配音、生成音乐、原画与素材包 | 原项目权利范围 | 仅作展示与学习参考，归档不额外授予商业复用权 |
 | Three.js 等随片依赖 | MIT | 见 `docs/rights/third-party-notices/three-MIT.txt` 与各工程原有声明 |
 
@@ -69,11 +69,11 @@ node tools/env/py.mjs -m unittest discover -s tools -p test_casebook.py
 
 <a id="7-fsl-使用边界b-路线--北冥原生--bne"></a>
 
-依据[B 路线仓内原生运行时源码构建与源码树哈希锁](docs/DECISIONS.md#D21)（D21），B 路线（北冥原生 · BNE）保留在主仓内，原生运行时源码置于 `packages/raea/`（`beiming-raea`），取代此前通过外部 0.1.4 发行包下载取得运行时的做法（D03 对应限制及 D18 迁出条款均已由 D21 取代）。
+依据[B 路线仓内原生运行时源码构建与源码树哈希锁](docs/DECISIONS.md#D21)（D21），B 路线（北冥原生 · BNE）保留在主仓内，原生运行时源码置于 `packages/r3d/`（`beiming-r3D` / `beiming-r3d`），取代此前通过外部 0.1.4 发行包下载取得运行时的做法（D03 对应限制及 D18 迁出条款均已由 D21 取代）。
 
-- 运行时通过 `node engine/native/runtime.mjs build` 从 `packages/raea/` 构建到仓库外缓存目录（含 `bin/beiming-raea`、`bin/libbeiming_raea_bundle.*` 与暂存的 `share/beiming_raea/sdk/`），由 `RAEA_BIN` 指向，编译产物永不提交进 git。
-- `engine/native/runtime.lock.json` 锁定 `packages/raea` 的 git 树哈希（`sourceTree`），预检不匹配时以退出码 3 拒绝执行。
-- `packages/raea/**` 的逐路径许可标识见 [REUSE.toml](REUSE.toml)；详细工程与边界记录见 [docs/DECISIONS.md#D21](docs/DECISIONS.md#D21) 与 [docs/rights/fsl-boundary.md](docs/rights/fsl-boundary.md)。
+- 运行时通过 `node engine/native/runtime.mjs build` 从 `packages/r3d/` 构建到仓库外缓存目录（含 `bin/beiming-r3d`、`bin/libbeiming_r3d_bundle.*` 与暂存的 `share/beiming_r3d/sdk/`），由 `R3D_BIN` 指向，编译产物永不提交进 git。
+- `engine/native/runtime.lock.json` 锁定 `packages/r3d` 的 git 树哈希（`sourceTree`），预检不匹配时以退出码 3 拒绝执行。
+- `packages/r3d/**` 的逐路径许可标识见 [REUSE.toml](REUSE.toml)；详细工程与边界记录见 [docs/DECISIONS.md#D21](docs/DECISIONS.md#D21) 与 [docs/rights/fsl-boundary.md](docs/rights/fsl-boundary.md)。
 
 ## 8. 派生代码（LemoLab MIT）
 
@@ -101,7 +101,7 @@ node tools/env/py.mjs -m unittest discover -s tools -p test_casebook.py
 
 Release 说明末尾用这一句（作品站页脚已有同义文字）。仓库首页 README 的「权利与许可」一节只写其中运行时与内核的三句；画法库的来源与许可不在首页复述，以本文件第 1、8 节为准：
 
-> 北冥原生 · BNE 使用仓内源码构建的原生运行时（`packages/raea/`，`beiming-raea`，逐路径许可标识见 REUSE.toml，构建产物落仓外缓存不入库）。北冥光追 · 物理路径追踪调用第三方开源路径追踪运行时 ThreeRT（meshy-dev/ThreeRT，MIT）。核心帧源的路径追踪内核派生自 ThreeRT（MIT，版权人 Meshy LLC）与 Blender Cycles（BSD-3-Clause 与 Apache-2.0，版权人见各文件头）。北冥代码动画风格的画法库部分来自 MIT 开源项目 lemo-opuscar（LemoLab）与 sy-style-100（肖雄 XIAOXIONG），版权与许可原样保留。
+> 北冥原生 · BNE 使用仓内源码构建的原生运行时（`packages/r3d/`，`beiming-r3D`，逐路径许可标识见 REUSE.toml，构建产物落仓外缓存不入库）。北冥光追 · 物理路径追踪调用第三方开源路径追踪运行时 ThreeRT（meshy-dev/ThreeRT，MIT）。核心帧源的路径追踪内核派生自 ThreeRT（MIT，版权人 Meshy LLC）与 Blender Cycles（BSD-3-Clause 与 Apache-2.0，版权人见各文件头）。北冥代码动画风格的画法库部分来自 MIT 开源项目 lemo-opuscar（LemoLab）与 sy-style-100（肖雄 XIAOXIONG），版权与许可原样保留。
 
 ## 10. CC BY 署名
 
@@ -176,5 +176,22 @@ Node HTTP 回退接收器可选用 `bufferutil` 4.2.0，在写入目标缓冲时
 | `luminance_compensation_bt2020.cube`、`AgX_Base_sRGB.cube`（同一目录的 `luts/`） | 同上（逐文件 sha256 见 `view-chain-lock.json` 的 `chain`） | 待补（文件头只写用途） | 算子链里的两张三维表，ffmpeg `lut3d` 四面体插值执行。义务同上 |
 
 - 许可补齐之前，不对外分发这些文件或从它们派生的算子文件；成片里只有用它们算出的像素。
+
+## 17. 内置三维建模 WASM 内核（`packages/for3d/wasm/beiming-for3d.wasm`）的静态依赖
+
+`beiming-engine-server` 主包内置了自研无头三维建模运行时 `beiming-for3D`（`packages/for3d/{bin,lib,grammar,wasm}`，权利人与本仓库相同，以 MIT 随主包分发；`packages/for3d/crates/**` 源码不进 npm 包）。其中 `packages/for3d/wasm/beiming-for3d.wasm` 由 `beiming-for3d-wasm`（`packages/for3d/Cargo.lock`）静态编译，包含以下 8 个第三方运行时 Rust crate（全部为宽松开源许可，无 GPL/AGPL/NC 依赖）：
+
+| 依赖 crate | 锁定版本（`packages/for3d/Cargo.lock`） | 实际许可 | 用途与义务 |
+|---|---|---|---|
+| `serde` | `1.0.229` | MIT OR Apache-2.0 | 序列化/反序列化框架；按 MIT 选用，随主包保留 `LICENSES/MIT.txt` |
+| `serde_core` | `1.0.229` | MIT OR Apache-2.0 | `serde` 核心 trait 定义；同上 |
+| `serde_json` | `1.0.154` | MIT OR Apache-2.0 | 场景观测与导出的 JSON 编解码；同上 |
+| `smallvec` | `1.16.6` | MIT OR Apache-2.0 | 几何运算内联小数组容器；同上 |
+| `thiserror` | `2.0.21` | MIT OR Apache-2.0 | 几何与语法错误类型定义；同上 |
+| `itoa` | `1.0.19` | MIT OR Apache-2.0 | 整数格式化（`serde_json` 依赖）；同上 |
+| `memchr` | `2.8.3` | Unlicense OR MIT | 字节扫描（`serde_json` 依赖）；同上 |
+| `zmij` | `1.0.23` | MIT | 浮点数格式化（`serde_json` 依赖）；同上 |
+
+- 另有 6 个仅在编译期执行的过程宏 crate（`proc-macro2` 1.0.107、`quote` 1.0.47、`syn` 3.0.10、`serde_derive` 1.0.229、`thiserror-impl` 2.0.21、`unicode-ident` 1.0.27，均为宽松开源许可），不静态链接进 `beiming-for3d.wasm`。
 
 <!-- REUSE-IgnoreEnd -->

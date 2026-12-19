@@ -2,7 +2,7 @@
 // 全程零网络、零工作区污染——`npm pack --ignore-scripts` 把当前源码打成真实 tarball 解到临时目录，
 // 逐项比对「源码直跑」与「发行包直跑」的退出码、JSON 信封与 stderr 规范；另审计发行包
 // （bin/exports 指向的文件真实存在、白名单/REUSE 审计、不含敏感文件）。
-// 比对分母打印为 parity_cases=N（须精确等于全部双侧比对用例数 EXPECTED_PARITY_CASES=8，0 样本或删减用例均判 FAIL）。
+// 比对分母打印为 parity_cases=N（须精确等于全部双侧比对用例数 EXPECTED_PARITY_CASES=11，0 样本或删减用例均判 FAIL）。
 //
 // 三个环境事实，决定了下面为什么这样写（都是实测结论，改动前先复核）：
 // - npm 11 的 `npm pack --json` 在 npm 10 的 `{id, name, …}` 信封外面又套了一层
@@ -28,10 +28,10 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 const PKG = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const CONTENT_PKG = PKG.dependencies?.['beiming-engine'];
 
-// 双侧比对分母（精准锁死 EXPECTED_PARITY_CASES = 8）：仅由双侧「源码 vs 发行包」parityTest 在真实执行通过后累加；
+// 双侧比对分母（精准锁死 EXPECTED_PARITY_CASES = 11）：仅由双侧「源码 vs 发行包」parityTest 在真实执行通过后累加；
 // 单侧发行包审计/卫生/隔离用例使用普通 test()，不占用 parityCases 席位，避免删减双侧用例逃逸。
 // 用 --test-name-pattern 过滤掉这些用例、删减任一双侧用例、或 before() 失败时，末尾精确等值断言必红。
-const EXPECTED_PARITY_CASES = 8;
+const EXPECTED_PARITY_CASES = 11;
 let parityCases = 0;
 function parityTest(name, fn) {
   test(name, async (t) => {
@@ -42,14 +42,14 @@ function parityTest(name, fn) {
 
 // ---------- 隔离环境（smoke-packed-packages.mjs 的本地函数不导出，照它的口径自带小副本） ----------
 
-// 剥掉 NODE_OPTIONS 与 BEIMING_HOME（大小写无关）并清空 NODE_PATH 再解析 npm-cli.js 路径：
-// 防止外层注入的 loader/路径解析选项或宿主机 ~/.beiming/plugins.json 把隔离核验带偏
+// 剥掉 NODE_OPTIONS、BEIMING_HOME 与宿主机 R3D 环境变量（大小写无关）并清空 NODE_PATH 再解析 npm-cli.js 路径：
+// 防止外层注入的 loader/路径解析选项、宿主机 ~/.beiming/plugins.json 或本地 R3D_BIN 把隔离核验带偏
 // （与 tools/smoke-packed-packages.mjs 的 buildIsolatedEnv 同口径）。
 function isolatedEnv() {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) {
     const lower = k.toLowerCase();
-    if (lower === 'node_options' || lower === 'beiming_home') continue;
+    if (lower === 'node_options' || lower === 'beiming_home' || lower === 'r3d_bin' || lower === 'beiming_r3d_bin' || lower === 'xdg_cache_home' || lower === 'localappdata') continue;
     env[k] = v;
   }
   env.NODE_PATH = '';
@@ -241,13 +241,14 @@ test.before(async () => {
     const runtimeDir = path.join(tmpRoot, 'runtime');
     const projDir = path.join(tmpRoot, 'proj');
     const homeDir = path.join(tmpRoot, 'beiming-home');
-    for (const d of [packDir, extractDir, runtimeDir, projDir, homeDir]) {
+    const cacheDir = path.join(tmpRoot, 'cache');
+    for (const d of [packDir, extractDir, runtimeDir, projDir, homeDir, cacheDir]) {
       // mkdtemp 出来的父目录存在，但子目录要先建：npm pack 的 --pack-destination 必须已存在，否则 enoent。
       mkdirSync(d, { recursive: true });
     }
     const env = isolatedEnv();
-    // 源码侧与发行包侧共享同一个隔离空 BEIMING_HOME，杜绝 capabilities --json 读宿主机 ~/.beiming/plugins.json。
-    const cleanEnv = { ...env, BEIMING_HOME: homeDir };
+    // 源码侧与发行包侧共享同一个隔离空 BEIMING_HOME 与缓存目录，杜绝读到宿主机 plugins.json 或 R3D 缓存。
+    const cleanEnv = { ...env, BEIMING_HOME: homeDir, XDG_CACHE_HOME: cacheDir, LOCALAPPDATA: cacheDir };
     delete cleanEnv.npm_execpath;
     const pack = run(process.execPath, [npmCli, 'pack', '--json', '--ignore-scripts', '--pack-destination', packDir],
       { cwd: ROOT, env: cleanEnv, timeoutMs: 180_000 });
@@ -384,9 +385,10 @@ parityTest('capabilities --json：两侧 stdout JSON 全量一致（结构、能
   const value = parseJsonOutput(src, '源码侧').value;
   // capabilities --json 直接输出能力对象（不是 run 信封）：schema 版本在 format 键，能力键集合逐一对齐。
   assert.equal(value.format, 'capabilities/1.0', `schema 版本应为 capabilities/1.0，实际 ${value.format}`);
-  for (const key of ['product', 'renderModes', 'backends', 'domains', 'canDo', 'cannotDo', 'verbs', 'contentPack']) {
+  for (const key of ['product', 'renderModes', 'backends', 'domains', 'canDo', 'cannotDo', 'verbs', 'contentPack', 'for3d']) {
     assert.ok(key in value, `能力对象应含 ${key} 键`);
   }
+  assert.equal(value.for3d?.available, true, '内置 beiming-for3D WASM 应在源码与发行包两侧均报告就绪');
   assert.equal(value.contentPack.installed, ctx.contentPackSynced,
     `contentPack.installed 应与离线同步状态一致（期望 ${ctx.contentPackSynced}，实际 ${value.contentPack.installed}）`);
   assert.ok(Array.isArray(value.backends) && value.backends.length > 0, 'backends 应为非空数组');
@@ -556,6 +558,41 @@ test('文档链接卫生：发行包内 README.md、skills/**/*.md 与 README.en
     }
   }
   assert.deepEqual(dead, [], `发行包文档存在指向未入包路径的相对死链：\n${dead.join('\n')}`);
+});
+
+// ---------- 用例 14：内置 beiming-for3D CLI 两侧等价（--version 与 spec） ----------
+
+parityTest('内置 beiming-for3D CLI：beiming for3d --version 两侧退出码 0 且输出一致', () => {
+  const src = runCli(ROOT, ['for3d', '--version']);
+  const art = runCli(ctx.runPkgDir, ['for3d', '--version']);
+  assertTextParity(src, art, 'beiming for3d --version');
+  assert.equal(src.code, 0, `源码侧 for3d --version 应退出 0，实际 ${src.code}：${src.stderr}`);
+  assert.match(src.stdout, /^beiming-for3d \d+\.\d+/);
+});
+
+// ---------- 用例 15：R3D 预编译安装器干跑两侧等价（--dry-run --json） ----------
+
+parityTest('R3D 安装器干跑：beiming install r3d --dry-run --json 两侧退出码 0 且信封一致', () => {
+  const src = runCli(ROOT, ['install', 'r3d', '--dry-run', '--json']);
+  const art = runCli(ctx.runPkgDir, ['install', 'r3d', '--dry-run', '--json']);
+  assertEnvelopeParity(src, art, 'beiming install r3d --dry-run --json');
+  const env = parseJsonOutput(src, 'beiming install r3d --dry-run --json（源码）').value;
+  assert.equal(env.ok, true);
+  assert.ok(['dry-run', 'pending-release'].includes(env.data?.status), `dry-run 状态应为 dry-run 或 pending-release，实际 ${env.data?.status}`);
+  assert.equal(env.data?.dryRun, true);
+  assert.ok(typeof env.data?.platform === 'string' && env.data.platform.length > 0);
+  assert.ok(typeof env.data?.version === 'string' && env.data.version.length > 0);
+});
+
+// ---------- 用例 16：MCP 双条目登记预演两侧等价（beiming + beiming-for3d） ----------
+
+parityTest('MCP 双条目预演：beiming mcp setup claude 两侧退出码 0 且同时列出 beiming 与 beiming-for3d', () => {
+  const src = runCli(ROOT, ['mcp', 'setup', 'claude']);
+  const art = runCli(ctx.runPkgDir, ['mcp', 'setup', 'claude']);
+  assertTextParity(src, art, 'beiming mcp setup claude');
+  assert.equal(src.code, 0, `源码侧 mcp setup claude 应退出 0，实际 ${src.code}：${src.stderr}`);
+  assert.match(src.stdout, /claude mcp add .*beiming mcp connect/);
+  assert.match(src.stdout, /claude mcp add .*beiming for3d mcp/);
 });
 
 // ---------- 自检：信封比对器反变异守卫（单侧辅助测试，不计入 parityCases） ----------

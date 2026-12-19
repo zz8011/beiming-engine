@@ -38,16 +38,16 @@ test('本仓库：B 路线规则没有错误；仓内源码树锁与入口版本
   assert.match(findings.find(f => f.rule === 'route-b.runtime-lock').message, new RegExp(`仓内源码树 ${lock.sourceTree.slice(0, 12)} 已锁定`));
 });
 
-test('锁里 sourceTree 与 packages/raea 实时树哈希不一致时：route-b.runtime-lock 判失败', () => {
+test('锁里 sourceTree 与 packages/r3d 实时树哈希不一致时：route-b.runtime-lock 判失败', () => {
   const root = mkdtempSync(join(tmpdir(), 'bne-lock-'));
   try {
     const lock = JSON.parse(readFileSync(join(ROOT, 'engine/native/runtime.lock.json'), 'utf8'));
     lock.sourceTree = 'f'.repeat(40);
     mkdirSync(join(root, 'engine/native'), { recursive: true });
     mkdirSync(join(root, 'engine/render'), { recursive: true });
-    mkdirSync(join(root, 'packages/raea'), { recursive: true });
+    mkdirSync(join(root, 'packages/r3d'), { recursive: true });
     writeFileSync(join(root, 'package.json'), '{"name":"t","private":true}');
-    writeFileSync(join(root, 'packages/raea/Cargo.toml'), '[workspace]\n');
+    writeFileSync(join(root, 'packages/r3d/Cargo.toml'), '[workspace]\n');
     writeFileSync(join(root, 'engine/native/runtime.lock.json'), JSON.stringify(lock));
     writeFileSync(join(root, 'engine/render/native.mjs'), `export const VALIDATED = '${lock.version}';\n`);
     spawnSync('git', ['init', '-q'], { cwd: root, timeout: 30000 });
@@ -84,7 +84,7 @@ test('反例：写死契约、锁文件残缺、辅助模块越界 import、缺 
     put('engine/render/native.mjs', "#!/usr/bin/env node\n// 入口\nconst a = ['-t 10'];\nexport const VALIDATED = '9.9.9';\n");
     put('engine/native/runtime.lock.json', JSON.stringify({ schemaVersion: 1, version: '0.1.0', downloadBase: 'https://example.invalid/' }));
     put('engine/native/x.mjs', "import { spawnSync } from 'node:child_process';\nspawnSync('ffmpeg', []);\n");
-    put('engine/native/bin/beiming-raea', 'binary');
+    put('engine/native/bin/beiming-r3d', 'binary');
     put('routes/b-native/README.md', '# B\n\n## 边界与常见坑\n\n- 没写仓内源码构建说明\n');
     spawnSync('git', ['init', '-q'], { cwd: root, timeout: 30000 });
     spawnSync('git', ['add', '-A'], { cwd: root, timeout: 30000 });

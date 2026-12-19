@@ -30,7 +30,7 @@ const without = (obj, key) => {
 const EXPECTED_CAPS = {
   'beiming-webgpu': ['stylized-raster', 'gpu', 'in-process'],
   'beiming-page': ['stylized-raster', 'cpu', 'binary-channel'],
-  'beiming-raea': ['realtime-native', 'gpu', 'ipc-jsonl'],
+  'beiming-r3d': ['realtime-native', 'gpu', 'ipc-jsonl'],
   'beiming-pt': ['pathtrace', 'gpu', 'ipc-jsonl'],
   'beiming-vork': ['pathtrace', 'gpu', 'ipc-jsonl'],
   'beiming-core-pt': ['pathtrace', 'gpu', 'ipc-jsonl'],

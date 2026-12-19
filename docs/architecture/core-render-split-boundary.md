@@ -12,7 +12,7 @@
 - **生产依赖禁项**：`[dependencies]`、`[dependencies.<名>]`、`[build-dependencies]` 及 `[target.<条件>.dependencies]` / `[target.<条件>.build-dependencies]` 禁止直接、非可选地引入 `rquickjs`、`base64`、`web-time`（含 `package = "..."` 重命名）；`[dev-dependencies]` 不算生产依赖。
 - **禁止仓外路径与继承**：全部依赖表（含 dev 依赖）以及 `[patch.*]`、`[replace]` 的 `path` 禁止 POSIX 绝对路径、Windows 盘符或 UNC 路径、主目录路径及任何含 `..` 的父目录逃逸；禁止 `workspace = true` 继承与指向仓外的符号链接。
 - **源码零非测试 `unwrap`**：`src/**/*.rs` 生产代码禁止 `.unwrap(`（含空白与换行）及 `Option::` / `Result::` 的 UFCS `unwrap` 调用（`unwrap_or` 等不拦）；仅 `#[cfg(test)]`、`#[test]`、`#![cfg(test)]` 作用域允许（标在字段、`match` 分支或 `use` 上时仅作用到对应 `,` / `;` 为止）。
-- **与 B 路线的分离**：依 [DECISIONS.md#D21](../DECISIONS.md#D21)，B 路线仓内原生运行时位于 `packages/raea/` 并仓外构建，不与本目录混用。
+- **与 B 路线的分离**：依 [DECISIONS.md#D21](../DECISIONS.md#D21)，B 路线仓内原生运行时位于 `packages/r3d/` 并仓外构建，不与本目录混用。
 
 ## 由哪个检查守着
 

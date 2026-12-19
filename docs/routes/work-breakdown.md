@@ -126,12 +126,12 @@ flowchart LR
 
 - 路线：`shared`；角色：集成负责人；状态：`done`。
 - 依赖：无。
-- 输入：现有 Three 样片与 RAEA 10 秒实验。
-- 写入范围：`docs/raea/`。
+- 输入：现有 Three 样片与 R3D 10 秒实验。
+- 写入范围：`docs/r3d/`。
 - 交付：固定提交源码对照和历史运行证据。
 - 验收：明确源码阅读、实跑验证和未完成能力。
-- 证据：`docs/raea/architecture.md`；`docs/raea/experiment-qa.json`；`docs/raea/publication-validation.json`；提交 `b529852`（源码对照）。
-- 详细指引：[README.md](../raea/README.md)。
+- 证据：`docs/r3d/architecture.md`；`docs/r3d/experiment-qa.json`；`docs/r3d/publication-validation.json`；提交 `b529852`（源码对照）。
+- 详细指引：[README.md](../r3d/README.md)。
 
 ### T01 · 项目记录与结果契约的最小实现
 
@@ -140,7 +140,7 @@ flowchart LR
 - 输入：docs/routes/contracts.md；docs/routes/templates/project-*.json 与 docs/routes/templates/render-result.json。
 - 写入范围：`engine/production/project.js`、`tests/production/project.test.mjs`。
 - 交付：字段校验与路径解析函数；版本不匹配/无效路径诊断。
-- 验收：两条路线均可记录；不强制 RAEA 使用 FrameState；拒绝越界路径和不完整输出定义；不把计划 GPU 字段写成已执行 GPU。
+- 验收：两条路线均可记录；不强制 R3D 使用 FrameState；拒绝越界路径和不完整输出定义；不把计划 GPU 字段写成已执行 GPU。
 - 证据：`engine/production/project.js`；`tests/production/project.test.mjs`；`node --test tests/production/project.test.mjs`（c16f0b7 时 13 项通过，62ad28e 后为 20 项）；提交 `c16f0b7`（实现；校验器当时只在测试中被调用，渲染器不读项目记录）。
 - 详细指引：[contracts.md](contracts.md)。
 
@@ -219,16 +219,16 @@ flowchart LR
 - 验收：不把 GLSL 字符串直接当 WESL；每项等价与不等价有关键帧证据；ID 墨线/Kuwahara 未实现时明确标缺。
 - 详细指引：[beiming-style.md](beiming-style.md)。
 
-### T09 · RAEA 独立新作品目录与基础场景
+### T09 · R3D 独立新作品目录与基础场景
 
 - 路线：`b`；角色：原生场景工程师；状态：`superseded`。
 - 取代：由 H14 取代；engine/native 通用原生层（6e1e4be）已实现独立作品目录与基础场景，由 B 路线包维护（D06）。
 - 依赖：T00。
-- 输入：examples/raea 已跑通例片；固定 RAEA runtime 与 SDK。
-- 写入范围：`examples/raea-starter/`。
+- 输入：examples/r3d 已跑通例片；固定 R3D runtime 与 SDK。
+- 写入范围：`examples/r3d-starter/`。
 - 交付：不依赖原片鲲和底板的最小原生项目；独立 TSX/资源/声音/输出目录。
 - 验收：能创建自己的视觉目标与素材；不必等待北冥 FrameState；明确 Composition 和脚本中时长/尺寸所有来源。
-- 详细指引：[raea-native.md](raea-native.md)。
+- 详细指引：[r3d-native.md](r3d-native.md)。
 
 ### T10 · 原生二维三维合成能力夹具
 
@@ -238,17 +238,17 @@ flowchart LR
 - 写入范围：`tests/native/fixtures/layers/`。
 - 交付：相机/透明/雾/字体/阴影的最小夹具；每项截图和运行状态。
 - 验收：能区分层级排序、深度与 alpha 错误；字体在目标平台实际显示；缺失资源或 shader 错误不能靠输出文件存在判成功。
-- 详细指引：[raea-native.md](raea-native.md)。
+- 详细指引：[r3d-native.md](r3d-native.md)。
 
 ### T11 · 原生材质与后期扩展夹具
 
 - 路线：`b`；角色：WESL 材质工程师；状态：`planned`。
 - 依赖：T10。
-- 输入：ToonMaterial/ShaderMesh/FramePass；RAEA 源码已核对的绑定限制。
+- 输入：ToonMaterial/ShaderMesh/FramePass；R3D 源码已核对的绑定限制。
 - 写入范围：`tests/native/fixtures/materials/`。
 - 交付：反照率/光照/轮廓/全屏 pass 逐层演示；原生自由画风示例。
 - 验收：明确纹理和 uniform 的输入语义；材质、后期、compute 三个扩展点不混用；不要求采用北冥原版后期。
-- 详细指引：[raea-native.md](raea-native.md)。
+- 详细指引：[r3d-native.md](r3d-native.md)。
 
 ### T12 · 原生运行时上的骨骼角色与目标约束事件
 
@@ -258,18 +258,18 @@ flowchart LR
 - 写入范围：`tests/native/fixtures/character/`。
 - 交付：手脚接触、视线、动作混合的4–6秒片段；绑定与动作重定向记录。
 - 验收：角色与动作资产真实存在；手脚接触和目标空间转换稳定；不拿鲲眨眼替代真人物表演验证。
-- 详细指引：[raea-native.md](raea-native.md)。
+- 详细指引：[r3d-native.md](r3d-native.md)。
 
-### T13 · RAEA 项目级运行包装与参数解耦
+### T13 · R3D 项目级运行包装与参数解耦
 
 - 路线：`b`；角色：原生运行工程师；状态：`superseded`。
 - 取代：由 H14 取代；engine/native 与 engine/render/native.mjs（6e1e4be）已是项目级运行包装，由 B 路线包维护（D06）。
 - 依赖：T09、T01。
-- 输入：现有入口 examples/raea/tools/render.mjs 与 examples/raea/tools/prepare.mjs；项目记录契约 docs/routes/contracts.md。
-- 写入范围：`engine/backends/raea/run.mjs`、`tests/backends/raea/`。
+- 输入：现有入口 examples/r3d/tools/render.mjs 与 examples/r3d/tools/prepare.mjs；项目记录契约 docs/routes/contracts.md。
+- 写入范围：`engine/backends/r3d/run.mjs`、`tests/backends/r3d/`。
 - 交付：独立项目入口/尺寸/帧数/音频配置；一致的结果记录与失败退出。
 - 验收：摆脱固定10秒/固定media清单；不影响现有10秒示例；实际 runtime、图形和编码路径分别记录。
-- 详细指引：[raea-native.md](raea-native.md)。
+- 详细指引：[r3d-native.md](r3d-native.md)。
 
 ### T14 · 共享5090工作台互斥与运行证据
 
@@ -332,7 +332,7 @@ flowchart LR
 - 写入范围：`films/native-sequence-30s/`。
 - 交付：30秒独立风格原生作品；可重建项目记录。
 - 验收：不被北冥模板或固定10秒限制；动作和场景能力真实出现在画面；工程可在记录的目标机复现。
-- 详细指引：[raea-native.md](raea-native.md)。
+- 详细指引：[r3d-native.md](r3d-native.md)。
 
 ### T20 · 三路线发布与 agent 入口更新
 
@@ -373,7 +373,7 @@ flowchart LR
 - 路线：`b`；角色：原生路线集成负责人；状态：`done`。
 - 认领：集成负责人（多代理会话）；会话 `feat/cjk-kinetic-rt`；基线 `847a242`；2026-11-12 起，2026-11-26 到期。
 - 依赖：无。
-- 输入：外部光追渲染器 0.5.1 的命令行与分层输出（许可边界 docs/rights/rt-boundary.md）；鲲的 GLB（examples/raea/media/kun.glb）。
+- 输入：外部光追渲染器 0.5.1 的命令行与分层输出（许可边界 docs/rights/rt-boundary.md）；鲲的 GLB（examples/r3d/media/kun.glb）。
 - 写入范围：`engine/native/rt.mjs`、`engine/native/rt.lock.json`、`engine/look/layers.js`、`lab/rt_look.js`、`tests/native/rt.test.mjs`。
 - 交付：npm run b:rt -- status | render；锁定记录；分层风格化 createLayerLook；自测页 ?test=rt_look。
 - 验收：node --test tests/native/rt.test.mjs 全过（假可执行文件：版本、缺失、产物核对）；用真机渲出的鲲分层出一张风格化静帧：有墨线、色阶、纸纹，光追阴影的形状保留。
@@ -581,9 +581,9 @@ flowchart LR
 - 认领：P14 属主代理（加固工作流）；会话 `hard/P14`；基线 `c49da14`；2026-11-10 起，2026-12-15 到期（集成负责人 2026-11-10 续期：加固工作流各包仍在并行开发，原定 11-24 到期赶不上集成；续到 12-15，与合规待修豁免的到期日一致）。
 - 依赖：无。
 - 输入：决定书 docs/DECISIONS.md 的 D03、D04；差距 CRAFT-14、TOOLS-11、QUAL-12、ENV-09、CODE-16（加固差距清单）；前置里程碑 F0、P04.R2、P05.M0、P07.M0（按里程碑对接，不等整包完成）。
-- 写入范围：`engine/native`、`engine/render/native.mjs`、`examples/raea`、`routes/b-native`、`docs/routes/raea-native.md`、`docs/raea`、`tests/native`、`tools/repo-check/rules/route-b`。
-- 交付：native.mjs 退出码与报错对齐附录 C1；草图帧过 GPU 守卫；raea check 结果并入运行记录；runtime.lock 各平台哈希；手册写明 BNE 定义与 FSL 边界；画面配方库。
-- 验收：B1：env -u RAEA_BIN node engine/render/native.mjs films/ci-b --check-only → 一行中文指引，exit 3；B1：--at 0,72 草图帧受 GPU 守卫约束；master 运行产出 run.json + raea check 结果且 P0/P1 = 0；视频默认 copy 封装、终版音频复测响度；B1：git grep -nE '\b240\b|-t 10|native-10s' -- routes/b-native/template engine/render/native.mjs 无输出；engine/native/runtime.lock.json 含各平台 sha256；B2：图片卡支持有机软遮罩与 edgePolicy，例片重渲后 qa plates 0 项；配方库 ≥4 类且各附样张。
+- 写入范围：`engine/native`、`engine/render/native.mjs`、`examples/r3d`、`routes/b-native`、`docs/routes/r3d-native.md`、`docs/r3d`、`tests/native`、`tools/repo-check/rules/route-b`。
+- 交付：native.mjs 退出码与报错对齐附录 C1；草图帧过 GPU 守卫；r3d check 结果并入运行记录；runtime.lock 各平台哈希；手册写明 BNE 定义与 FSL 边界；画面配方库。
+- 验收：B1：env -u R3D_BIN node engine/render/native.mjs films/ci-b --check-only → 一行中文指引，exit 3；B1：--at 0,72 草图帧受 GPU 守卫约束；master 运行产出 run.json + r3d check 结果且 P0/P1 = 0；视频默认 copy 封装、终版音频复测响度；B1：git grep -nE '\b240\b|-t 10|native-10s' -- routes/b-native/template engine/render/native.mjs 无输出；engine/native/runtime.lock.json 含各平台 sha256；B2：图片卡支持有机软遮罩与 edgePolicy，例片重渲后 qa plates 0 项；配方库 ≥4 类且各附样张。
 - 详细指引：[DECISIONS.md](../DECISIONS.md)。
 
 ### H15 · P15 C 路线：手册、86 式风格索引与历史复刻运行时

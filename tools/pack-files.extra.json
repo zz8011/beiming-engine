@@ -5,7 +5,7 @@
     { "path": "core/api/workbench/*", "why": "mcp connect 起的常驻进程按目录提供工作台网页（core/api/server.mjs 的 DEFAULT_WORKBENCH_DIR）" },
     { "path": "core/backends/blender-worker.mjs", "why": "Blender 后端起子进程跑的脚本（core/backends/blender.mjs 的 BLENDER_WORKER_PATH）" },
     { "path": "beiming/sources/blender/*.py", "why": "blender-worker.mjs 交给 Blender 跑的 worker.py，它再按文件名加载同目录的其他 .py" },
-    { "path": "core/backends/raea-worker.mjs", "why": "B 路线后端起子进程跑的桥接脚本（core/backends/raea.mjs 的 RAEA_WORKER_PATH）" },
+    { "path": "core/backends/r3d-worker.mjs", "why": "B 路线后端起子进程跑的桥接脚本（core/backends/r3d.mjs 的 R3D_WORKER_PATH）" },
     { "path": "core/backends/core-pt-worker.mjs", "why": "光追后端起子进程跑的脚本（core/backends/pathtrace.mjs 的 CORE_PT_WORKER_PATH）" },
     { "path": "core/backends/pathtrace-worker.mjs", "why": "光追后端起子进程跑的脚本（core/backends/pathtrace.mjs 的 PATHTRACE_WORKER_PATH）" },
     { "path": "skills/*/SKILL.md", "why": "公开技能正文，给 agent 工具读（插件清单的 skills 指向 ./skills/）" },
@@ -17,6 +17,9 @@
     { "path": ".agents/plugins/marketplace.json", "why": "Codex 插件市场清单" },
     { "path": ".cursor-plugin/plugin.json", "why": "Cursor 插件清单" },
     { "path": "gemini-extension.json", "why": "Gemini CLI 扩展清单" },
+    { "path": "packages/for3d/grammar/beiming-for3d_pipe.gbnf", "why": "内置 beiming-for3D WASM 的 for3D-Pipe 约束文法（beiming for3d spec --gbnf 与受限解码用）" },
+    { "path": "engine/native/runtime.lock.json", "why": "B 路线原生运行时版本与源码树锁（beiming-r3d 后端与 doctor 校验用）" },
+    { "path": "engine/native/runtime-release.json", "why": "B 路线预编译原生运行时三平台发版 SHA-256 锁清单（postinstall 与 beiming install r3d 读取）" },
     { "path": "LICENSES/MIT.txt", "why": "包内代码的许可全文" },
     { "path": "THIRD-PARTY.md", "why": "第三方署名与许可说明" }
   ]

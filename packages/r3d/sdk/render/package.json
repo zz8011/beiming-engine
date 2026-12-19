@@ -1,0 +1,44 @@
+{
+  "name": "@beiming-r3d/render",
+  "license": "FSL-1.1-ALv2",
+  "private": true,
+  "version": "0.1.0",
+  "description": "beiming-r3d's 3D drawing (meshes, cameras, lights, materials, post-processing), as bevy_render, bevy_pbr, bevy_light and bevy_camera are Bevy's. Authors import it through \"beiming-r3d\" (docs/sdk.feature S1d).",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./daylight": "./src/daylight.tsx",
+    "./bevy3d": "./src/bevy3d.tsx",
+    "./paint": "./src/paint.tsx",
+    "./matchmove": "./src/matchmove.tsx",
+    "./scene": "./src/scene.tsx",
+    "./solid": "./src/solid.ts",
+    "./pick": "./src/pick.ts",
+    "./splat": "./src/splat.tsx",
+    "./3d": "./src/3d.tsx",
+    "./three": "./src/three.tsx",
+    "./plugin": "./src/plugin.ts",
+    "./screen": "./src/screen.tsx",
+    "./bevy-own": "./src/bevy-own.gen.tsx",
+    "./feathers": "./src/feathers.ts",
+    "./camera/path": "./src/camera/path.ts",
+    "./camera/moves": "./src/camera/moves.ts",
+    "./3d/clock": "./src/3d/clock.ts",
+    "./3d/line": "./src/3d/line.tsx",
+    "./3d/label": "./src/3d/label.tsx",
+    "./3d/grades": "./src/3d/grades.ts"
+  },
+  "beiming-r3d": {
+    "plugins": {
+      "render": {
+        "crate": "beiming-r3d-render",
+        "beiming-r3d": true,
+        "types": [
+          "beiming-r3d_render::"
+        ],
+        "note": "BeimingR3dPlugins: beiming-r3d's looks, fog, fire, splats, screens, outlines and passes (engine/render/src/engine/beiming-r3d_plugins.rs), in every Engine"
+      }
+    }
+  }
+}

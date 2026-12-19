@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const a = process.argv.slice(2);
 if (a.includes('--help') || a.includes('-h')) {
-  console.log('用法：node tests/film/e2e-run.mjs [--keep]\n  真渲染的出片端到端测试（A / C；设了 RAEA_BIN 再加 B）。需要 ffmpeg、装了 requirements.txt 的 PYTHON、Playwright headless shell。');
+  console.log('用法：node tests/film/e2e-run.mjs [--keep]\n  真渲染的出片端到端测试（A / C；设了 R3D_BIN 再加 B）。需要 ffmpeg、装了 requirements.txt 的 PYTHON、Playwright headless shell。');
   process.exit(0);
 }
 const bad = a.filter(x => x !== '--keep');

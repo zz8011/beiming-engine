@@ -156,7 +156,7 @@ export function writeFilmSource(wt, id, { spec = SMALL, route = 'a', shots = nul
   fs.mkdirSync(path.join(dir, 'shots'), { recursive: true });
   const half = Math.floor(spec.frameCount / 2);
   const film = {
-    schemaVersion: 2, id, title: '晨渡', route, backend: route === 'b' ? 'raea' : 'three',
+    schemaVersion: 2, id, title: '晨渡', route, backend: route === 'b' ? 'r3d' : 'three',
     output: { profile: 'web-1080p24', width: spec.width, height: spec.height, fps: spec.fps, frameCount: spec.frameCount },
     shots: shots ?? [{ id: 'S1', in: 0, out: half, module: 'shots/s1.js' }, { id: 'S2', in: half, out: spec.frameCount, module: 'shots/s2.js' }],
     events: events ?? [{ id: 'kun-rise', frame: half + 4, shot: 'S2', audio: 'kun_breath', visual: 'motion' }],
@@ -214,7 +214,7 @@ export function writeFilmRun(wt, id, { cacheDir, video = {}, runJson = {}, runId
   fs.writeFileSync(path.join(dir, 'qa', 'report.json'), JSON.stringify({ schemaVersion: 1, film: id, checks: [], ok: true }));
   const web = path.join(dir, 'web.mp4');
   const good = {
-    schemaVersion: 1, status: 'passed', projectId: id, shotId: 'film', route, backend: route === 'b' ? 'raea' : 'three',
+    schemaVersion: 1, status: 'passed', projectId: id, shotId: 'film', route, backend: route === 'b' ? 'r3d' : 'three',
     sourceCommit: commit, dirty: true, argv: ['node', 'tools/film/cli.mjs', 'build', `films/${id}`, '--profile', 'web-1080p24'],
     tools: { node: process.version, playwright: '1.63.0', browser: 'chrome-headless-shell 153', ffmpeg: '8.0.1' },
     actualDevice: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)', actualGraphicsBackend: 'metal', actualEncoder: 'libx264', softwareFallback: false,

@@ -9,7 +9,7 @@
 // --to 提前停、失败、被中断都不更新。作品描述包（engine/production/state.js）按它找「最近一次运行」，再看那次的 kind 与 status。
 // run.json 字段（附录 C8，兼容 engine/production/project.js 的 validateRenderResult）：
 //   schemaVersion 1、kind、final、status、outcome、projectId、shotId（整片 film）、route、backend、sourceCommit、dirty、argv、rerun、
-//   tools{node,playwright,browser,ffmpeg,python?,raea?}、actualDevice、actualGraphicsBackend、actualEncoder、softwareFallback、
+//   tools{node,playwright,browser,ffmpeg,python?,r3d?}、actualDevice、actualGraphicsBackend、actualEncoder、softwareFallback、
 //   profile、expected、output{path,sha256,width,height,fps,frames,pixFmt,color,audio}、outputs[{path,sha256,kind}]、
 //   frameHashes（解码后的逐帧 md5）、timing{步骤: 秒}、steps[]、technicalAcceptance{status, evidence[], by}、
 //   creativeAcceptance{status, reviews[]}、gates、warnings[]、notes[]、error、legacyRestored[]、repoTouched[]
@@ -227,7 +227,7 @@ export async function openSession({ command, kind, filmArg, opts, plan = null })
   const ctx = {
     command, kind, final: !!opts.final, opts, film, profile, width, height, fps, frames, shots, cuts, markFrames, query, audio,
     outRoot, run, lock, pyInfo: py, python: py.cmd, pythonArgs: py.args, pythonExe: py.executable, sh: sh.path, tools, git, env, usageReceiptFile, warnings, notes, startedAt: new Date().toISOString(), repoBefore,
-    art: {}, meta: {}, steps: [], timing: {}, qa: null, technical: null, gpu: null, nativeDevice: null, raea: null, ptRuntime: null, outputs: [],
+    art: {}, meta: {}, steps: [], timing: {}, qa: null, technical: null, gpu: null, nativeDevice: null, r3d: null, ptRuntime: null, outputs: [],
     sizeWork: !!p.sizeWork, filmEffective: null,
     legacy: new Legacy(path.join(run.work, 'legacy-backup')), media, rel, hashTree, hashJson, fileHash, supports,
     log: m => process.stderr.write(`${m}\n`),
@@ -283,7 +283,7 @@ function audioOverride(film, raw) {
 //   全部  ffmpeg（≥ 7）、python（联系表与播放页要 Pillow，另查 PIL）
 //   A / C  browser（无头 Chrome）；出片且有声音、又没有 Node 封装（engine/render/lib/mux.mjs）时 sh（engine/render/mux.sh）
 //   出片 / 预演要跑声音脚本、拍点核对或 B 的原生素材准备时  python:audio（Python 3.12 + numpy / scipy / numba / soundfile / soxr / Pillow）
-//   B      browser（素材准备导出 GLB）、raea（RAEA_BIN 指向的原生运行时）
+//   B      browser（素材准备导出 GLB）、r3d（R3D_BIN 指向的原生运行时）
 export function preflightNeeds(ctx) {
   const r = ctx.film.route;
   const page = r !== 'b' && r !== 'd';
@@ -300,7 +300,7 @@ export function preflightNeeds(ctx) {
   if (script === '.sh') needs.add('sh');
   const audioPython = (page || r === 'd') ? delivers && (script === '.py' || script === '.sh' || (ctx.film.cuecheck && a.mode !== 'none')) : true;
   if (audioPython) needs.add('python:audio');
-  if (r === 'b') needs.add('raea');
+  if (r === 'b') needs.add('r3d');
   return [...needs];
 }
 
@@ -397,7 +397,7 @@ export function runJsonBody(ctx, extra = {}) {
     title: ctx.film.title, film: ctx.film.relDir, runId: ctx.run.id, runDir: rel(ctx.run.dir), command: `film ${ctx.command}`,
     startedAt: ctx.startedAt, finishedAt: null,
     sourceCommit: ctx.git.commit, dirty: ctx.git.dirty, argv: process.argv.slice(2), rerun: rerunCommand(),
-    tools: { ...ctx.tools, ...(ctx.raea ? { raea: ctx.raea.version } : {}), ...(ctx.ptRuntime ? { pathtrace: ctx.ptRuntime.version } : {}) },
+    tools: { ...ctx.tools, ...(ctx.r3d ? { r3d: ctx.r3d.version } : {}), ...(ctx.ptRuntime ? { pathtrace: ctx.ptRuntime.version } : {}) },
     preflight: ctx.preflight || null,
     actualDevice: device || null, actualGraphicsBackend: backend || null,
     actualEncoder: encoderOf(ctx),

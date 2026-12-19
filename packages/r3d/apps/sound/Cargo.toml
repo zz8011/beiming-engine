@@ -1,0 +1,14 @@
+[package]
+name = "beiming-r3d-app-sound"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "A render's sound alone (`beiming-r3d render EDIT.tsx -o OUT.wav`, no frames drawn) and a video's sound written beside it from the same pass (`--audio OUT.wav`)"
+
+[dependencies]
+dunce = "1"
+beiming-r3d-runtime-export = { path = "../../runtime/export" }
+beiming-r3d-runtime-bundle = { path = "../../runtime/bundle" }
+beiming-r3d-sys-mix = { path = "../../systems/mix" }
+beiming-r3d-io-media = { path = "../../io/media", default-features = false }

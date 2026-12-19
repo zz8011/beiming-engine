@@ -20,7 +20,7 @@
 // 纯数据与纯函数：不碰画布、不读时钟；同一份输入永远得到同一份参数。
 
 const HERE = new URL('./', import.meta.url);
-const IS_NODE = typeof window === 'undefined' && typeof process !== 'undefined' && !!(process.versions && process.versions.node);
+const IS_NODE = typeof window === 'undefined' && typeof globalThis.process !== 'undefined' && !!(globalThis.process.versions && globalThis.process.versions.node);
 
 export class StyleError extends Error {
   constructor(code, message, hint = '') { super(hint ? `${message}（${hint}）` : message); this.name = 'StyleError'; this.code = code; this.hint = hint; }
@@ -57,7 +57,7 @@ export const styleKey = r => `${r.id}@v${r.version}`;
 
 // ── 读文件：Node 同步（process.getBuiltinModule，Node ≥ 22.3），浏览器 fetch ──
 function nodeFs() {
-  const get = IS_NODE && process.getBuiltinModule;
+  const get = IS_NODE && globalThis.process.getBuiltinModule;
   if (!get) throw new StyleError('no-sync-io', '同步读注册表只能在 Node ≥ 22.3 里用', '浏览器里用 await loadRegistry() / loadStyle()');
   return { fs: get('node:fs'), url: get('node:url') };
 }
@@ -224,7 +224,7 @@ export function validateStyleLock(doc) {
   if (doc.schema !== 'beiming.style-lock/1') p.push(`schema 应为 beiming.style-lock/1，现在是 ${JSON.stringify(doc.schema)}`);
   if (!new RegExp(`^${SLUG}$`).test(doc.styleId || '')) p.push('styleId 应为小写字母、数字、连字符');
   if (!/^v\d+(\.\d+)?$/.test(doc.version || '')) p.push('version 应为 v1、v1.1 这样的写法');
-  if (!['a', 'b', 'c', 'd', 'beiming', 'raea'].includes(doc.route)) p.push(`route 应为 a / b / c / d，现在是 ${JSON.stringify(doc.route)}`);
+  if (!['a', 'b', 'c', 'd', 'beiming', 'r3d'].includes(doc.route)) p.push(`route 应为 a / b / c / d，现在是 ${JSON.stringify(doc.route)}`);
   if (typeof doc.sourceCommit !== 'string' || !doc.sourceCommit) p.push('sourceCommit 必填');
   const st = doc.status || {};
   if (!['none', 'rendered'].includes(st.output)) p.push('status.output 应为 none / rendered');

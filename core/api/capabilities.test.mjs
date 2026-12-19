@@ -9,6 +9,7 @@ import {
   CANONICAL_BACKEND_IDS,
   canonicalBackendId,
   CAPABILITIES_FORMAT,
+  inspectFor3d,
   RENDER_MODES,
   ROUTER_TOKEN_LIMIT,
 } from './capabilities.mjs';
@@ -170,4 +171,32 @@ test('EXP-PR59-P2-3: 250 个注入后端时 Router 仍 < 1,500 tok，完整清�
   assert.ok(heavyTokens < ROUTER_TOKEN_LIMIT, `Router(250 backends + 250 packs) 超预算: ${heavyTokens}`);
   assert.ok(heavyRouter.packProvidersOmitted > 0, 'packProviders 应触发兜底裁剪');
   assert.equal(heavyRouter.packProvidersOmitted + heavyRouter.packProviders.length, 250, 'packProviders 数量守恒');
+});
+
+test('inspectFor3d 与 capabilities.for3d 汇报内置 beiming-for3D WASM 就绪状态、零宿主路径泄漏且深冻结', () => {
+  const ready = inspectFor3d();
+  assert.equal(ready.bundled, true);
+  assert.equal(ready.available, true);
+  assert.equal(ready.status, '就绪');
+  assert.equal(ready.runtime, 'wasm');
+  assert.equal(ready.cli, 'beiming for3d');
+  assert.equal(ready.mcp, 'beiming for3d mcp');
+  assert.deepEqual([...ready.tools], ['eval', 'inspect', 'tx', 'export']);
+  assert.throws(() => { ready.tools.push('x'); }, TypeError);
+
+  const missing = inspectFor3d({ statSync: () => undefined });
+  assert.equal(missing.bundled, false);
+  assert.equal(missing.available, false);
+  assert.equal(missing.status, '未内置');
+
+  const caps = buildCapabilities({ root: '/opt/secret-host/repo' });
+  assert.equal(caps.for3d.available, true);
+  assert.equal(caps.for3d.mcp, 'beiming for3d mcp');
+  assert.throws(() => { caps.for3d.available = false; }, TypeError);
+
+  const router = buildCapabilitiesRouter(caps);
+  assert.deepEqual(router.for3d, { available: true, runtime: 'wasm', cli: 'beiming for3d', mcp: 'beiming for3d mcp' });
+  assert.ok(estimateTokens(JSON.stringify(router)) < ROUTER_TOKEN_LIMIT, '加入 for3d 后 Router 仍须 < 1,500 tok');
+  assert.equal(JSON.stringify({ caps, router }).includes('/Users/'), false, 'for3d 探针不得泄漏宿主机路径');
+  assert.equal(JSON.stringify({ caps, router }).includes('/opt/secret-host'), false, '不得泄漏传入 root 路径');
 });

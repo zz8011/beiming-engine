@@ -13,10 +13,10 @@ const FS_SPY_URL = pathToFileURL(join(ROOT, 'tests/film/fixtures/fs-write-spy.mj
 const ENTRIES = [
   'engine/render/native.mjs', 'engine/native/prepare.mjs', 'engine/native/sequence.mjs', 'engine/native/runtime.mjs',
   'engine/native/bridge/export.mjs', 'engine/native/bridge/validate.mjs', 'engine/native/bridge/batch.mjs',
-  'examples/raea/tools/prepare.mjs', 'examples/raea/tools/render.mjs', 'examples/raea/tools/export-kun.mjs', 'examples/raea/tools/export-kun-validate.mjs',
+  'examples/r3d/tools/prepare.mjs', 'examples/r3d/tools/render.mjs', 'examples/r3d/tools/export-kun.mjs', 'examples/r3d/tools/export-kun-validate.mjs',
 ];
 const run = (args, env = process.env) => spawnSync(process.execPath, args, { cwd: ROOT, encoding: 'utf8', env, timeout: 60000 });
-const noRuntime = () => { const env = { ...process.env }; delete env.RAEA_BIN; return env; };
+const noRuntime = () => { const env = { ...process.env }; delete env.R3D_BIN; return env; };
 // 只核对本次 --help 调用自己做了什么：预加载钩子记录每一次文件系统写操作与每一次起子进程，
 // 不看整仓 git status 前后差（并发跑别的测试时会在 films/、out/ 建临时目录，会被误算成这里产生的副作用）
 function withWriteSpy(t, baseEnv = noRuntime()) {
@@ -72,13 +72,13 @@ for (const entry of ENTRIES) {
   });
 }
 
-test('验收 B1：不设 RAEA_BIN 时预检 exit 3，stderr 是一行原因加一行下一步（不打堆栈）', () => {
+test('验收 B1：不设 R3D_BIN 时预检 exit 3，stderr 是一行原因加一行下一步（不打堆栈）', () => {
   const r = run(['engine/render/native.mjs', 'routes/b-native/template', '--check-only'], noRuntime());
   assert.equal(r.status, 3, r.stderr);
   const lines = r.stderr.trim().split('\n');
   assert.equal(lines.length, 2, r.stderr);
-  assert.match(lines[0], /^错误\[env\.no-runtime\]：.*RAEA_BIN/);
-  assert.match(lines[1], /^提示：.*runtime\.mjs build.*RAEA_BIN/);
+  assert.match(lines[0], /^错误\[env\.no-runtime\]：.*R3D_BIN/);
+  assert.match(lines[1], /^提示：.*runtime\.mjs build.*R3D_BIN/);
   const j = JSON.parse(run(['engine/render/native.mjs', 'routes/b-native/template', '--check-only', '--json'], noRuntime()).stdout);
   assert.equal(j.exitCode, 3);
   assert.equal(j.error.code, 'env.no-runtime');
@@ -87,7 +87,7 @@ test('验收 B1：不设 RAEA_BIN 时预检 exit 3，stderr 是一行原因加�
 
 test('参数自相矛盾、越界、已停用的写法都是用法错误（exit 2），在启动任何东西之前', () => {
   for (const args of [['--at', '0', '--frame', '1'], ['--quality', 'ultra'], ['--at', '9999'], ['--at', '1,x'], ['--timeout', '-1'], ['--out', 'x.mp4'], ['--mux', 'mux.sh'], ['--profile', 'nope']]) {
-    const r = run(['engine/render/native.mjs', 'routes/b-native/template', ...args], { ...noRuntime(), RAEA_BIN: '/no/such/raea' });
+    const r = run(['engine/render/native.mjs', 'routes/b-native/template', ...args], { ...noRuntime(), R3D_BIN: '/no/such/r3d' });
     assert.equal(r.status, 2, `${args.join(' ')} → ${r.status}：${r.stderr}`);
   }
 });
@@ -101,7 +101,7 @@ test('native.mjs 登记的 VALIDATED 与 runtime.lock.json 的版本一致（too
   const { VALIDATED } = await import('../../engine/render/native.mjs');
   const lock = JSON.parse(readFileSync(new URL('../../engine/native/runtime.lock.json', import.meta.url), 'utf8'));
   assert.equal(VALIDATED, lock.version);
-  const spec = JSON.parse(readFileSync(new URL('../../tools/env/spec.json', import.meta.url), 'utf8')).raea;
+  const spec = JSON.parse(readFileSync(new URL('../../tools/env/spec.json', import.meta.url), 'utf8')).r3d;
   const src = readFileSync(new URL(`../../${spec.versionSource}`, import.meta.url), 'utf8');
   assert.equal(new RegExp(spec.versionPattern).exec(src)?.[1], lock.version, 'env:doctor 按 spec.json 的正则读到的版本要等于锁里的版本');
 });

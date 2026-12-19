@@ -95,7 +95,7 @@ test('RETIRED_ROUTES covers all 32 legacy verbs, never enters buildToolDefinitio
   const retiredSearch = resolveRetiredRoute('cards-search');
   assert.equal(retiredSearch?.retired, true);
   assert.equal(retiredSearch?.targetVerb, 'index');
-  assert.equal(resolveRetiredRoute('forma_eval')?.targetVerb, 'packages/forma');
+  assert.equal(resolveRetiredRoute('for3d_eval')?.targetVerb, 'packages/for3d');
   assert.equal(resolveRetiredRoute('film_job_status')?.targetVerb, 'beiming film job-status');
   assert.equal(resolveRetiredRoute('compile'), null);
 });
@@ -160,5 +160,5 @@ test('EXP-PR55-R2-P2-1: resolveRetiredRoute 对 constructor/__proto__/prototype 
   assert.equal(Object.hasOwn(RETIRED_ROUTES, 'constructor'), false);
   assert.equal(Object.hasOwn(RETIRED_ROUTES, '__proto__'), false);
   // 合法退役名不受影响
-  assert.equal(resolveRetiredRoute('forma_eval')?.targetVerb, 'packages/forma');
+  assert.equal(resolveRetiredRoute('for3d_eval')?.targetVerb, 'packages/for3d');
 });

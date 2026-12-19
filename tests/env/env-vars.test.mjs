@@ -52,10 +52,10 @@ test('checkEnvVars：已登记的生产 BEIMING_* 变量不再误报拼错、敏
     BEIMING_MINIMAX_KY: 'x',
     BEIMING_CORE_BTCH: '4',
     BNE_NOT_EXIST: '1',
-    RAEA_NOT_EXIST: '1',
+    R3D_NOT_EXIST: '1',
   });
   assert.equal(bad.status, 'warn');
-  assert.deepEqual(bad.data.unknown.sort(), ['BEIMING_CORE_BTCH', 'BEIMING_MINIMAX_KY', 'BNE_NOT_EXIST', 'RAEA_NOT_EXIST']);
+  assert.deepEqual(bad.data.unknown.sort(), ['BEIMING_CORE_BTCH', 'BEIMING_MINIMAX_KY', 'BNE_NOT_EXIST', 'R3D_NOT_EXIST']);
   assert.match(bad.fix, /BEIMING_MINIMAX_KY（是不是 .*BEIMING_MINIMAX_KEY/);
   assert.match(bad.fix, /BEIMING_CORE_BTCH（是不是 .*BEIMING_CORE_BATCH/);
 });

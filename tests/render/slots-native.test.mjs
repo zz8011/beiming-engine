@@ -82,7 +82,7 @@ function makeFakeNvidiaDir({ name = 'NVIDIA RTX 5090', util = 5, used = 23000, t
 }
 
 // 假原生运行时：--at / --frame 写空占位 PNG（无声、不启 GPU），其余打 usage
-const FAKE_RAEA = `#!/bin/sh
+const FAKE_R3D = `#!/bin/sh
 cmd="$1"; shift
 out=""
 while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2;; *) shift;; esac; done
@@ -100,20 +100,20 @@ esac
 
 function setupNativeFilm() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-native-gpu-'));
-  const rt = path.join(root, 'rt', 'raea');
+  const rt = path.join(root, 'rt', 'r3d');
   fs.mkdirSync(path.join(rt, 'bin'), { recursive: true });
-  fs.mkdirSync(path.join(rt, 'share', 'beiming_raea', 'sdk', 'raea', 'src'), { recursive: true });
-  fs.writeFileSync(path.join(rt, 'share', 'beiming_raea', 'sdk', 'raea', 'src', 'index.ts'), 'export const ok = true;\n');
+  fs.mkdirSync(path.join(rt, 'share', 'beiming_r3d', 'sdk', 'r3d', 'src'), { recursive: true });
+  fs.writeFileSync(path.join(rt, 'share', 'beiming_r3d', 'sdk', 'r3d', 'src', 'index.ts'), 'export const ok = true;\n');
   const themeBody = ':root { --brand: red; }\n';
-  fs.mkdirSync(path.join(rt, 'share', 'beiming_raea', 'engine', 'cli', 'template'), { recursive: true });
-  fs.writeFileSync(path.join(rt, 'share', 'beiming_raea', 'engine', 'cli', 'template', 'theme.css'), themeBody);
-  const exe = path.join(rt, 'bin', 'beiming-raea');
-  fs.writeFileSync(exe, FAKE_RAEA);
+  fs.mkdirSync(path.join(rt, 'share', 'beiming_r3d', 'engine', 'cli', 'template'), { recursive: true });
+  fs.writeFileSync(path.join(rt, 'share', 'beiming_r3d', 'engine', 'cli', 'template', 'theme.css'), themeBody);
+  const exe = path.join(rt, 'bin', 'beiming-r3d');
+  fs.writeFileSync(exe, FAKE_R3D);
   fs.chmodSync(exe, 0o755);
   const libFile = path.join(rt, 'bin', bundleLibName());
   fs.writeFileSync(libFile, 'fake-bundle');
   fs.chmodSync(libFile, 0o755);
-  fs.writeFileSync(joinPath(rt, 'share', 'beiming_raea', 'VERSION'), `${LOCK.version}\n`);
+  fs.writeFileSync(joinPath(rt, 'share', 'beiming_r3d', 'VERSION'), `${LOCK.version}\n`);
   fs.writeFileSync(joinPath(rt, INSTALL_MARK), JSON.stringify({
     schemaVersion: 2,
     sourceDir: LOCK.sourceDir,
@@ -124,7 +124,7 @@ function setupNativeFilm() {
     bundleLibName: bundleLibName(),
     binarySha256: sha(fs.readFileSync(exe)),
     bundleSha256: sha(fs.readFileSync(libFile)),
-    sdkSha256: hashSdkTree(path.join(rt, 'share', 'beiming_raea', 'sdk')),
+    sdkSha256: hashSdkTree(path.join(rt, 'share', 'beiming_r3d', 'sdk')),
     themeSha256: sha(themeBody),
     builtAt: '2026-12-07T00:00:00.000Z',
   }, null, 2) + '\n');
@@ -132,7 +132,7 @@ function setupNativeFilm() {
   fs.mkdirSync(path.join(film, 'media'), { recursive: true });
   const native = { entry: 'film.tsx', images: [{ to: 'sky.png', from: 'sky-src.png' }] };
   fs.writeFileSync(path.join(film, 'film.json'), JSON.stringify({ route: 'b', title: '守卫测试', dur: 1, fps: 24, size: [1920, 1080], native }));
-  fs.writeFileSync(path.join(film, 'film.tsx'), "import { staticFile } from 'beiming-raea';\nexport const sky = staticFile('sky.png');\n");
+  fs.writeFileSync(path.join(film, 'film.tsx'), "import { staticFile } from 'beiming-r3d';\nexport const sky = staticFile('sky.png');\n");
   fs.writeFileSync(path.join(film, 'media', 'sky.png'), 'placeholder');
   const specs = Object.fromEntries(['images', 'models', 'sequences', 'audio'].map(k => [k, specHash(native, k)]));
   fs.writeFileSync(path.join(film, 'media', 'prepared.json'), JSON.stringify({
@@ -141,7 +141,7 @@ function setupNativeFilm() {
     specs,
   }));
   spawnSync('git', ['init', '-q'], { cwd: root, timeout: 30000 });
-  const env = { ...process.env, RAEA_BIN: exe, FFMPEG: ff };
+  const env = { ...process.env, R3D_BIN: exe, FFMPEG: ff };
   return { root, film, env };
 }
 

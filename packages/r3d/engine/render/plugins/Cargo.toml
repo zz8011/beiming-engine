@@ -1,0 +1,42 @@
+[package]
+name = "beiming-r3d-render-plugins"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "beiming-r3d's Engine as Bevy plugins (docs/sdk.feature S6a): BeimingR3dPlugins, each module's install as a Plugin in Engine::new's order, so any Bevy App can draw beiming-r3d's looks"
+
+[dependencies]
+beiming-r3d-core-program = { path = "../../../core/program" }
+beiming-r3d-runtime-plugins = { path = "../../../runtime/plugins" }
+beiming-r3d-runtime-scene3d = { path = "../../../runtime/scene3d" }
+beiming-r3d-sys-compose = { path = "../../../systems/compose" }
+beiming-r3d-sys-environment = { path = "../../../systems/environment" }
+beiming-r3d-sys-fog = { path = "../../../systems/fog" }
+beiming-r3d-sys-fog-half = { path = "../../../systems/fog-half" }
+beiming-r3d-sys-frame = { path = "../../../systems/frame" }
+beiming-r3d-sys-grid = { path = "../../../systems/grid" }
+beiming-r3d-sys-look = { path = "../../../systems/look" }
+beiming-r3d-sys-material = { path = "../../../systems/material" }
+beiming-r3d-sys-meshseq = { path = "../../../systems/meshseq" }
+beiming-r3d-sys-post = { path = "../../../systems/post" }
+beiming-r3d-sys-screen = { path = "../../../systems/screen" }
+beiming-r3d-sys-shader = { path = "../../../systems/shader" }
+beiming-r3d-sys-splat = { path = "../../../systems/splat" }
+beiming-r3d-sys-sprite = { path = "../../../systems/sprite" }
+beiming-r3d-sys-text3d = { path = "../../../systems/text3d" }
+beiming-r3d-sys-toon = { path = "../../../systems/toon" }
+beiming-r3d-sys-volume = { path = "../../../systems/volume" }
+beiming-r3d-sys-procmat = { path = "../../../systems/procmat" }
+beiming-r3d-sys-rt = { path = "../../../systems/rt" }
+beiming-r3d-sys-gi = { path = "../../../systems/gi" }
+beiming-r3d-sys-grass = { path = "../../../systems/grass" }
+beiming-r3d-sys-lod = { path = "../../../systems/lod" }
+beiming-r3d-sys-three-shader = { path = "../../../systems/three-shader" }
+beiming-r3d-sys-framepass = { path = "../../../systems/framepass" }
+beiming-r3d-sys-compute = { path = "../../../systems/compute" }
+beiming-r3d-sys-phase = { path = "../../../systems/phase" }
+beiming-r3d-sys-parity = { path = "../../../systems/parity" }
+beiming-r3d-sys-rendermap = { path = "../../../systems/rendermap" }
+beiming-r3d-sys-sampler = { path = "../../../systems/sampler" }
+bevy = { version = "=0.20.0", default-features = false, features = ["std", "default_app", "3d_bevy_render"] }

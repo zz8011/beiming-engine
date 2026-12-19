@@ -1,0 +1,351 @@
+# Each crate of ours and its layer (docs/overhaul.md, "Layers"). tools/layers.sh reads this file. A dependency may
+# point down to a lower layer. Within a layer, it may point sideways only where the layer allows it: core, io,
+# gpu, runtime, apps and tools do; systems don't, except to a crate listed under [facility]. Vendored crates sit
+# below everything. A crate missing from this file fails the check: give every new crate its layer here.
+# The order, lowest first: core io gpu systems runtime sdk apps tools
+
+[crates]
+beiming-r3d-core-program = "core"
+beiming-r3d-core-tables = "core"
+beiming-r3d-core-scene = "core"
+beiming-r3d-core-shape = "core"
+beiming-r3d-core-meshcheck = "core"
+beiming-r3d-core-sdf = "core"
+beiming-r3d-core-grow = "core"
+beiming-r3d-core-review = "core"
+beiming-r3d-core-zfight = "core"
+beiming-r3d-core-modelbox = "core"
+beiming-r3d-core-facts = "core"
+beiming-r3d-core-solidinfo = "core"
+beiming-r3d-core-place = "core"
+beiming-r3d-shape-web = "runtime"
+beiming-r3d-web = "runtime"
+beiming-r3d-core-wire = "core"
+beiming-r3d-core-alloc = "core"
+beiming-r3d-io-net = "io"
+beiming-r3d-io-net-calls = "io"
+beiming-r3d-io-os = "io"
+# beiming-r3d's own build: the CLI with the signer installed (private)
+beiming-r3d-io-trace = "io"
+beiming-r3d-io-media = "io"
+beiming-r3d-io-assets = "io"
+beiming-r3d-io-clef = "io"
+beiming-r3d-io-gen = "io"
+beiming-r3d-io-gen-comfy = "io"
+beiming-r3d-io-gen-core = "io"
+beiming-r3d-io-gen-fit = "io"
+beiming-r3d-io-home = "io"
+beiming-r3d-io-codec = "io"
+beiming-r3d-io-soft = "io"
+beiming-r3d-io-av1 = "io"
+beiming-r3d-io-ffmpeg = "io"
+beiming-r3d-io-apple = "io"
+beiming-r3d-io-apple-coding = "io"
+beiming-r3d-io-alpha = "io"
+beiming-r3d-io-capcut = "io"
+beiming-r3d-io-shell = "io"
+beiming-r3d-core-animate = "core"
+beiming-r3d-core-ease = "core"
+beiming-r3d-core-fonts = "core"
+beiming-r3d-sys-animate = "systems"
+beiming-r3d-gpu-device = "gpu"
+beiming-r3d-core-k = "core"
+beiming-r3d-core-calls = "core"
+beiming-r3d-core-brief = "core"
+beiming-r3d-core-ask = "core"
+beiming-r3d-sys-k = "systems"
+beiming-r3d-sys-mix = "systems"
+beiming-r3d-sys-mix-level = "systems"
+beiming-r3d-sys-mix-device = "systems"
+beiming-r3d-sys-tone = "systems"
+beiming-r3d-seedling = "systems"
+beiming-r3d-sys-ml = "systems"
+# MLX on Apple silicon, beside beiming-r3d-sys-ml's ONNX Runtime (empty on other systems)
+beiming-r3d-sys-mlx = "systems"
+# Kimodo's text to SOMA motion on MLX (beiming-r3d motion; docs/character.feature CH15c)
+beiming-r3d-sys-kimodo = "systems"
+beiming-r3d-sys-speech = "systems"
+beiming-r3d-sys-layout = "systems"
+beiming-r3d-sys-vision = "systems"
+# Index's fast pass (docs/index.feature): pictures embedded on the Neural Engine, searched by words
+beiming-r3d-sys-index = "systems"
+# beiming-r3d fix: beiming-r3d's own fixes and the community library (SQLite FTS5), looked up by symptom
+beiming-r3d-sys-fixes = "systems"
+# Fingerprint (docs/fingerprint.feature): the columns its heads read, and the heads
+beiming-r3d-sys-columns = "systems"
+beiming-r3d-sys-fingerprint = "systems"
+beiming-r3d-sys-fingerprint-use = "systems"
+beiming-r3d-sys-fingerprint-things = "systems"
+beiming-r3d-sys-song = "systems"
+beiming-r3d-sys-perceive = "systems"
+beiming-r3d-sys-footage = "systems"
+beiming-r3d-perceive = "tools"
+beiming-r3d-bridge-bench = "tools"
+beiming-r3d-bevy-parity = "tools"  # Bevy's own examples with the parity probe (docs/control.feature FC0a)
+beiming-r3d-lightbench = "tools"  # LightBench (bench/lightbench): a test renderer on Bevy alone, proving lighting before it moves into beiming-r3d
+beiming-r3d-rerender-ios = "tools"  # RR0's film on the iPhone (bench/rerender/ios): a static library the bench app calls
+beiming-r3d-sys-parity = "systems"  # the parity probe, in beiming-r3d's App and the examples'
+beiming-r3d-bench-swatch = "systems"  # a Blitz widget fixture (bench/bridge/swatch) the plugin catalog declares: a leaf on vendored crates, so a runtime crate may build it in
+beiming-r3d-render = "runtime"
+beiming-r3d-render-raytrace = "runtime"
+beiming-r3d-render-plugins = "runtime"
+beiming-r3d-runtime-ecs = "runtime"
+beiming-r3d-runtime-kinds = "runtime"
+# `beiming-r3d light check`: beiming-r3dlism's measures (docs/realism.feature LT1)
+beiming-r3d-light = "runtime"
+# `beiming-r3d bench denoise`: each denoiser against its converged truth (docs/denoise.feature DN0), on beiming-r3d light's runner
+beiming-r3d-denoise-bench = "runtime"
+beiming-r3d-bevy-plugins = "runtime"
+beiming-r3d-bevy-calls = "runtime"
+beiming-r3d-bevy-adapters = "runtime"
+wsx = "systems"
+beiming-r3d-native = "runtime"
+beiming-r3d-modules = "runtime"
+beiming-r3d-io-npm = "io"
+beiming-r3d-bevy-world = "runtime"
+beiming-r3d-runtime-js = "runtime"
+beiming-r3d-runtime-jsengine = "runtime"
+beiming-r3d-sys-a11y = "systems"
+beiming-r3d-sys-bake = "systems"
+beiming-r3d-sys-contact = "systems"
+beiming-r3d-sys-notice = "systems"  # beiming-r3d scene faults: whether a viewer would notice a lint finding
+beiming-r3d-sys-motionfaults = "systems"  # beiming-r3d scene faults --clip: faults that only show in motion
+beiming-r3d-sys-light-meter = "systems"
+beiming-r3d-sys-stage = "systems"  # SG10-SG14: 3D type that reads, parts that don't snap, a camera that settles, a composed frame
+beiming-r3d-sys-measure = "systems"
+beiming-r3d-sys-canvas = "systems"
+beiming-r3d-sys-tweak = "systems"
+beiming-r3d-sys-filters = "systems"
+beiming-r3d-sys-weathering = "systems"
+beiming-r3d-sys-atlas = "systems"
+beiming-r3d-sys-runoff = "systems"
+beiming-r3d-sys-touch = "systems"
+beiming-r3d-sys-exposure = "systems"
+beiming-r3d-sys-damage = "systems"
+beiming-r3d-sys-glb = "systems"
+beiming-r3d-sys-procmat = "systems"
+beiming-r3d-sys-grass = "systems"
+beiming-r3d-sys-page = "systems"
+beiming-r3d-sys-page-net = "systems"
+beiming-r3d-sys-page-ops = "systems"
+beiming-r3d-sys-frame = "systems"
+# a take's face track (TAKE.faces.json), for <Video framing="face">
+beiming-r3d-sys-facetrack = "systems"
+beiming-r3d-sys-shots = "systems"
+beiming-r3d-sys-hold = "systems"
+beiming-r3d-sys-body = "systems"
+beiming-r3d-sys-grab = "systems"
+beiming-r3d-sys-splat = "systems"
+beiming-r3d-sys-sprite = "systems"
+beiming-r3d-sys-rt = "systems"
+beiming-r3d-sys-memtally = "systems"  # RM0: what each App holds in meshes and images, CPU and GPU, at each mark (docs/render-memory.feature)
+beiming-r3d-sys-gi = "systems"
+beiming-r3d-sys-engine-shaders = "systems"
+beiming-r3d-sys-lod = "systems"
+beiming-r3d-sys-foliage = "systems"
+beiming-r3d-sys-text3d = "systems"
+beiming-r3d-runtime-gpuframe = "runtime"
+beiming-r3d-runtime-scene3d = "runtime"
+beiming-r3d-sys-screen = "systems"
+beiming-r3d-sys-matchmove = "systems"
+beiming-r3d-sys-grid = "systems"
+beiming-r3d-sys-viewbox = "systems"
+beiming-r3d-sys-rendermap = "systems"
+beiming-r3d-sys-meshseq = "systems"
+beiming-r3d-sys-environment = "systems"
+beiming-r3d-sys-look = "systems"
+beiming-r3d-sys-compose = "systems"
+beiming-r3d-sys-material = "systems"
+beiming-r3d-sys-toon = "systems"
+beiming-r3d-sys-mesh = "systems"
+beiming-r3d-sys-layers = "systems"
+beiming-r3d-sys-framepass = "systems"
+beiming-r3d-sys-compute = "systems"
+beiming-r3d-sys-phase = "systems"
+beiming-r3d-sys-sampler = "systems"
+beiming-r3d-sys-shader = "systems"
+beiming-r3d-sys-shader-wgsl = "systems"
+beiming-r3d-sys-copies = "systems"
+# equal parts share one mesh and material, let go once no part holds them (runtime/scene3d re-exports it)
+beiming-r3d-sys-share = "systems"
+beiming-r3d-sys-three-shader = "systems"
+beiming-r3d-sys-post = "systems"
+beiming-r3d-sys-fog = "systems"
+beiming-r3d-sys-fog-half = "systems"
+beiming-r3d-sys-volume = "systems"
+beiming-r3d-sys-fonts = "systems"
+beiming-r3d-sys-image = "systems"
+beiming-r3d-runtime-twins = "runtime"
+beiming-r3d-runtime-dom = "runtime"
+beiming-r3d-runtime-dom-media = "runtime"
+beiming-r3d-runtime-edit = "runtime"
+beiming-r3d-runtime-input = "runtime"
+beiming-r3d-runtime-bake = "runtime"
+beiming-r3d-runtime-bundle = "runtime"
+beiming-r3d-runtime-bundle-lib = "runtime"
+beiming-r3d-runtime-calls = "runtime"
+beiming-r3d-runtime-shots = "runtime"
+beiming-r3d-runtime-segments = "runtime"
+beiming-r3d-runtime-canvas = "runtime"
+beiming-r3d-runtime-wear = "runtime"
+beiming-r3d-runtime-export = "runtime"
+beiming-r3d-runtime-pagestore = "runtime"
+# render --review's tiles and sheets (beiming-r3d-runtime-export measures and places the cameras)
+beiming-r3d-runtime-review = "runtime"
+beiming-r3d-runtime-cssurls = "runtime"
+beiming-r3d-runtime-pid = "runtime"
+beiming-r3d-runtime-page = "runtime"
+beiming-r3d-runtime-appscreen = "runtime"
+beiming-r3d-runtime-sound = "runtime"
+beiming-r3d-runtime-view = "runtime"
+beiming-r3d-runtime-world = "runtime"
+beiming-r3d-runtime-encode = "runtime"
+beiming-r3d-runtime-endchecks = "runtime"
+beiming-r3d-runtime-lod-plan = "runtime"  # MK21: a part planned far or as a grey box that a shot shows closer than its plan
+beiming-r3d-runtime-plugins = "runtime"
+beiming-r3d-runtime-live = "runtime"
+beiming-r3d-runtime-look = "runtime"
+beiming-r3d-runtime-scene = "runtime"
+beiming-r3d-runtime-scene2d = "runtime"
+beiming-r3d-runtime-shared = "runtime"
+beiming-r3d-page = "runtime"
+beiming-r3d-app-check = "apps"
+beiming-r3d-app-check-cause = "apps"
+beiming-r3d-app-check-flash = "apps"
+beiming-r3d-app-check-inbox = "apps"
+beiming-r3d-app-check-make = "apps"
+beiming-r3d-app-check-read = "apps"
+beiming-r3d-app-check-text = "apps"
+beiming-r3d-app-direction = "apps"
+beiming-r3d-app-notes = "apps"
+# `beiming-r3d fingerprint`: its verbs and the resident service that keeps the encoders loaded
+beiming-r3d-app-fingerprint = "apps"
+beiming-r3d-app-sound = "apps"
+beiming-r3d-app-ci = "apps"
+beiming-r3d-app-tools = "apps"
+beiming-r3d-app-motion = "apps"
+beiming-r3d-app-engines = "apps"
+beiming-r3d-app-interchange = "apps"
+beiming-r3d-app-judge = "apps"
+beiming-r3d-app-make = "apps"
+beiming-r3d-app-scene = "apps"  # beiming-r3d scene lint|explain|light|stage
+beiming-r3d-app-voice = "apps"  # beiming-r3d voice: speech to speech on this computer, as lines of JSON
+beiming-r3d-app-ask = "apps"
+beiming-r3d-app-lightbake = "apps"  # beiming-r3d make bake light (docs/bake.feature)
+beiming-r3d-sys-lightbake = "systems"  # light baked over beiming-r3d/wear's atlas on beiming-r3d's ray tracer (docs/bake.feature)
+beiming-r3d-app-double = "apps"
+beiming-r3d-app-solid = "apps"
+beiming-r3d-app-media = "apps"
+beiming-r3d-app-targets = "apps"
+beiming-r3d-app-game = "apps"
+beiming-r3d-app-capcut = "apps"
+beiming-r3d-app-layers = "apps"
+beiming-r3d-app-play = "apps"
+beiming-r3d-app-playable = "apps"
+beiming-r3d-page-host = "runtime"
+beiming-r3d-rune-host = "runtime"
+beiming-r3d-rune-page = "runtime"
+beiming-r3d-rune-media = "runtime"
+beiming-r3d-rune-look = "runtime"
+beiming-r3d-rune-style = "runtime"
+beiming-r3d-rune-js = "runtime"
+beiming-r3d-rune-bevy = "runtime"
+beiming-r3d-rune-layer = "runtime"
+beiming-r3d-rune-slots = "runtime"
+beiming-r3d-page-stage = "runtime"
+beiming-r3d-page-window = "runtime"
+beiming-r3d-page-ax = "runtime"
+beiming-r3d-page-sound = "runtime"
+beiming-r3d-runtime-react = "runtime"
+beiming-r3d-runtime-track = "runtime"
+beiming-r3d-cli = "apps"
+beiming-r3d-cli-goal = "apps"  # beiming-r3d goal's verbs in the command line
+beiming-r3d-cli-refused = "apps"  # what a refused render changed
+beiming-r3d-neural = "runtime"
+beiming-r3d-app-registry = "apps"
+beiming-r3d-app-workspace = "apps"
+beiming-r3d-bundle = "apps"
+beiming-r3d-sdk-props = "tools"
+conformance = "tools"
+ui-parity = "tools"
+ui-parity-compare = "tools"
+conformance-fake = "tools"
+rtools = "tools"
+skillcheck = "tools"
+seetool = "tools"
+beiming-r3d-hands-audit = "tools"
+bevy-glsl = "tools"  # Bevy's PBR shaders as WebGL2 GLSL for a playable's light host (docs/playables.feature PA11)
+
+# systems that hold only a facility another system may build on (docs/overhaul.md: the mixer graph, ONNX sessions,
+# Vision requests, K kernels on the GPU)
+[facility]
+# the frame's rows every pass reads (FrameRows, the edit, the clock, row helpers)
+beiming-r3d-sys-frame = true
+# cuts between cameras: the frames that start a shot and the last cut drawn (beiming-r3d-sys-frame re-exports it)
+beiming-r3d-sys-shots = true
+# the layer pass's keys, table, raster and NAME.layers (beiming-r3d-sys-frame records the 3D through it)
+beiming-r3d-sys-layers = true
+# a row's standard material and its maps (meshseq builds its mesh's on it)
+beiming-r3d-sys-material = true
+# a row's mesh from JSON, Bevy's primitives by name (materials and reflected Mesh handles build on it)
+beiming-r3d-sys-mesh = true
+# the character's rig, poses, forward kinematics, IK and joint limits (what the hands do with things builds on it)
+beiming-r3d-sys-body = true
+# how a texture is read (materials, shaders and models set it the same way)
+beiming-r3d-sys-sampler = true
+# a shader's inputs, accessors and registration (surface shaders and frame passes share them)
+beiming-r3d-sys-shader = true
+# a WGSL source read as text: uniform and storage layouts, bindings renumbered (beiming-r3d-sys-shader builds on it)
+beiming-r3d-sys-shader-wgsl = true
+# the pass mask (looks and the paint look read which pass drew each pixel)
+beiming-r3d-sys-compose = true
+# ink outlines (the frame's look sets its camera's)
+beiming-r3d-sys-post = true
+# the froxel grid and glass fogged through it (looks and greybox surfaces keep a mesh's fog copy)
+beiming-r3d-sys-fog = true
+# simulated volumes (a fire row with a sim is one)
+beiming-r3d-sys-volume = true
+# the scene's ray tracing (the traced-light pass reads its scene)
+beiming-r3d-sys-rt = true
+beiming-r3d-sys-mix = true
+# the mix before the master: dialogue at one level, room tone at the joins (the mix masters what it gives)
+beiming-r3d-sys-mix-level = true
+# the mixer's output: the device stream live play runs in, followed when the system's output changes
+beiming-r3d-sys-mix-device = true
+beiming-r3d-sys-tone = true
+beiming-r3d-sys-ml = true
+beiming-r3d-sys-mlx = true
+beiming-r3d-sys-layout = true
+beiming-r3d-sys-vision = true
+# a file's encoder columns (Fingerprint's heads read them)
+beiming-r3d-sys-columns = true
+# a fingerprint's taxonomy, evidence and heads (beiming-r3d-sys-fingerprint-use scores, compares and picks with them)
+beiming-r3d-sys-fingerprint = true
+# grow, profile and the heads' readings over a file (beiming-r3d-sys-fingerprint-things reads things on them)
+beiming-r3d-sys-fingerprint-use = true
+beiming-r3d-sys-song = true
+beiming-r3d-sys-k = true
+beiming-r3d-sys-procmat = true
+# trees grown by species as meshes: crowns, leaves, bark and roots (the city's tree LODs build on them)
+beiming-r3d-sys-foliage = true
+beiming-r3d-sys-canvas = true
+beiming-r3d-sys-filters = true
+beiming-r3d-sys-page = true
+# a page's loads (beiming-r3d-sys-page's net)
+beiming-r3d-sys-page-net = true
+# the op wire applied to a page (beiming-r3d-sys-page's ops)
+beiming-r3d-sys-page-ops = true
+beiming-r3d-sys-fonts = true
+beiming-r3d-sys-image = true
+# rain's run-off over a model's surfaces (the weathering bake builds its flow and stains on it)
+beiming-r3d-sys-runoff = true
+# where hands, feet and wheels wear a model, and where things belong (the weathering bake's touch and spots)
+beiming-r3d-sys-touch = true
+# what a model is exposed to through the year: the sun by date, driven snow, where blown things settle (the weathering bake's causes3)
+beiming-r3d-sys-exposure = true
+# where a building breaks: cracks from its openings' corners, how readily a coat comes off, debris under the losses (the weathering bake's causes3 a and debris)
+beiming-r3d-sys-damage = true
+# a .glb read as JSON and bytes and written back (the weathering bake reads and rewrites models through it)
+beiming-r3d-sys-glb = true
+# the atlas beiming-r3d's bakes share: charts, packing, each texel's point (the cause maps and the light bake lie over it)
+beiming-r3d-sys-atlas = true

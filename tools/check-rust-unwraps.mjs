@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 北冥仓库 · 统一口径 Rust 生产代码 .unwrap() 扫描器（零外部依赖、词法 + 花括号深度感知）：
-// 扫描 packages/forma 与 beiming/sources/core/path/src 的 Rust 源码，严格跳过：
+// 扫描 packages/for3d 与 beiming/sources/core/path/src 的 Rust 源码，严格跳过：
 //   - tests/、benches/、examples/、target/、research/ 目录；
 //   - // 行注释、可嵌套 /* ... */ 块注释、普通字符串、原始字符串 r"..."/r#"..."#/br#"..."#、字符字面量（保留生命周期 'a）；
 //   - #[cfg(test)] 及其复合条件 #[cfg(all(..., test, ...))] 修饰的整个 mod/fn/impl/item 块；
@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { CliError, defineCommand, EXIT, isMain, runCli } from '../core/foundation/cli.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const DEFAULT_ROOTS = Object.freeze(['packages/forma', 'beiming/sources/core/path/src']);
+export const DEFAULT_ROOTS = Object.freeze(['packages/for3d', 'beiming/sources/core/path/src']);
 const SKIP_DIRS = new Set(['tests', 'benches', 'examples', 'target', 'research', 'node_modules', '.git']);
 
 const toPosix = rel => rel.split(path.sep).join('/');
@@ -428,9 +428,9 @@ function collectRustFiles(absRoot, scanRootRel) {
 }
 
 function crateLabelFor(relPath) {
-  const formaCrate = /^packages\/forma\/crates\/([^/]+)\//.exec(relPath);
-  if (formaCrate) return `packages/forma/crates/${formaCrate[1]}`;
-  if (relPath.startsWith('packages/forma/')) return 'packages/forma';
+  const for3dCrate = /^packages\/for3d\/crates\/([^/]+)\//.exec(relPath);
+  if (for3dCrate) return `packages/for3d/crates/${for3dCrate[1]}`;
+  if (relPath.startsWith('packages/for3d/')) return 'packages/for3d';
   if (relPath.startsWith('beiming/sources/core/path/src/')) return 'beiming/sources/core/path';
   const parts = relPath.split('/');
   return parts.slice(0, Math.min(2, parts.length - 1)).join('/') || '.';
@@ -482,11 +482,11 @@ export function scanRustUnwraps({ root = ROOT, roots = DEFAULT_ROOTS, baseline =
 
   if (baseline != null) {
     if (typeof baseline !== 'object' || Array.isArray(baseline)) {
-      throw new CliError('usage.bad-baseline', '--baseline 内容须为对象（{ files: { 文件: 非负整数 } }）', '例：{ "files": { "packages/forma/crates/demo/src/lib.rs": 3 } }');
+      throw new CliError('usage.bad-baseline', '--baseline 内容须为对象（{ files: { 文件: 非负整数 } }）', '例：{ "files": { "packages/for3d/crates/demo/src/lib.rs": 3 } }');
     }
     const allowedMap = baseline.files && typeof baseline.files === 'object' && !Array.isArray(baseline.files) ? baseline.files : baseline;
     if (typeof allowedMap !== 'object' || Array.isArray(allowedMap)) {
-      throw new CliError('usage.bad-baseline', '--baseline 的 files 字段须为对象（{ 文件: 非负整数 }）', '例：{ "files": { "packages/forma/crates/demo/src/lib.rs": 3 } }');
+      throw new CliError('usage.bad-baseline', '--baseline 的 files 字段须为对象（{ 文件: 非负整数 }）', '例：{ "files": { "packages/for3d/crates/demo/src/lib.rs": 3 } }');
     }
     for (const [file, allowed] of Object.entries(allowedMap)) {
       if (!Number.isInteger(allowed) || allowed < 0) {
@@ -551,7 +551,7 @@ function formatHuman(result) {
 
 const command = defineCommand({
   name: 'check-rust-unwraps',
-  summary: '统一口径统计 packages/forma 与 beiming/sources/core/path/src 的 Rust 生产 .unwrap()（跳过 #[cfg(test)] 与 tests/benches/examples）',
+  summary: '统一口径统计 packages/for3d 与 beiming/sources/core/path/src 的 Rust 生产 .unwrap()（跳过 #[cfg(test)] 与 tests/benches/examples）',
   usage: ['node tools/check-rust-unwraps.mjs [--roots <目录,…>] [--baseline <基线.json>] [--zero] [--json]'],
   options: {
     root: { type: 'string', arg: '<仓库根>', describe: '指定仓库根目录（默认当前仓库）' },

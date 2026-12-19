@@ -41,7 +41,7 @@ const BARREL_EXPORTS = [
   ['./caps.mjs', ['BACKEND_ID_RE', 'BUILTIN_CAPS_DESCRIPTORS', 'CANONICAL_BACKEND_IDS', 'CAPS_FORMAT', 'VALID_DETERMINISM', 'VALID_PIXEL_FORMATS', 'VALID_RENDER_MODES', 'VALID_TRANSPORTS', 'createCapsDescriptor', 'getBuiltinCapsDescriptor', 'validateCapsDescriptor']],
   ['./plugin-manifest.mjs', ['PLUGIN_KINDS', 'PLUGIN_MANIFEST_FORMAT', 'VALID_ISOLATION', 'validatePluginManifest']],
   ['./ipc-jsonl.mjs', ['DEFAULT_IPC_TIMEOUT_MS', 'createIpcJsonlBackend', 'createIpcJsonlClient', 'decodeIpcFramePacket']],
-  ['./raea.mjs', ['computeDirectorySha256', 'createRaeaBackend', 'resolveRaeaBinary', 'verifyRaeaD21Lock']],
+  ['./r3d.mjs', ['computeDirectorySha256', 'createR3dBackend', 'resolveR3dBinary', 'verifyR3dD21Lock']],
   ['./pathtrace.mjs', ['PATHTRACE_BACKEND_ENV_KEYS', 'createPathtraceBackend', 'resolvePathtraceBinary']],
   ['./blender.mjs', ['BLENDER_ENV_KEYS', 'createBlenderBackend', 'resolveBlenderBinary']],
   ['./webgpu/backend.mjs', ['createWebGpuRenderBackend', 'isCompiledShotPlan', 'parseFpsNumber']],
@@ -57,8 +57,8 @@ test('BACKEND_ALIAS_MAP 与 resolveBackendAlias 覆盖全部别名与幂等规�
     ['raster-tsl', 'beiming-webgpu'],
     ['page', 'beiming-page'],
     ['legacy-page', 'beiming-page'],
-    ['raea', 'beiming-raea'],
-    ['ext.raea', 'beiming-raea'],
+    ['r3d', 'beiming-r3d'],
+    ['ext.r3d', 'beiming-r3d'],
     ['pathtrace', 'beiming-pt'],
     ['ext.pt', 'beiming-pt'],
     ['core', 'beiming-core-pt'],
@@ -66,7 +66,7 @@ test('BACKEND_ALIAS_MAP 与 resolveBackendAlias 覆盖全部别名与幂等规�
     ['blender', 'ext.blender'],
     ['beiming-webgpu', 'beiming-webgpu'],
     ['beiming-page', 'beiming-page'],
-    ['beiming-raea', 'beiming-raea'],
+    ['beiming-r3d', 'beiming-r3d'],
     ['beiming-pt', 'beiming-pt'],
     ['beiming-vork', 'beiming-vork'],
     ['beiming-core-pt', 'beiming-core-pt'],
@@ -218,7 +218,7 @@ test('createCoreRenderBackend 与 default 导出指向同一入口', () => {
 });
 
 test('Unified Backends Registry：7 个内置规范后端幂等解析、持有 caps/1.0 描述符并产出合法 RenderBackend', () => {
-  assert.deepEqual([...CANONICAL_BACKEND_IDS], ['beiming-webgpu', 'beiming-page', 'beiming-raea', 'beiming-pt', 'beiming-vork', 'beiming-core-pt', 'ext.blender']);
+  assert.deepEqual([...CANONICAL_BACKEND_IDS], ['beiming-webgpu', 'beiming-page', 'beiming-r3d', 'beiming-pt', 'beiming-vork', 'beiming-core-pt', 'ext.blender']);
   for (const id of CANONICAL_BACKEND_IDS) {
     const descriptor = BUILTIN_CAPS_DESCRIPTORS[id];
     assert.equal(descriptor.backendId, id);
@@ -237,7 +237,7 @@ test('Unified Backends Registry：7 个内置规范后端幂等解析、持有 c
 test('createRenderBackend 接入全部 8 类规范后端并在缺二进制/锁失配时 Fail-Closed 抛 ENV_BACKEND_UNAVAILABLE (exitCode=3)', async () => {
   // [规范 ID, 失败时的 CoreError.path, expected 提示片段]：提示逐后端不同，证明请求确实到达各自适配器而非统一占位描述符。
   const unreachable = [
-    ['beiming-raea', '/raea/runtimeLock', 'lockPath'],
+    ['beiming-r3d', '/r3d/runtimeLock', 'lockPath'],
     ['beiming-pt', '/backend', 'BEIMING_PT_BIN'],
     ['beiming-vork', '/backend', 'BEIMING_VORK_BIN'],
     ['beiming-core-pt', '/backend', 'BEIMING_CORE_RENDER'],

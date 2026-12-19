@@ -1,0 +1,13 @@
+{
+  "name": "@beiming-r3d/physics",
+  "license": "FSL-1.1-ALv2",
+  "private": true,
+  "version": "0.1.0",
+  "description": "beiming-r3d's physics (bodies, colliders and joints on the engine's solver), beiming-r3d's own subject. Authors import it through \"beiming-r3d\" as beiming-r3d/physics (docs/sdk.feature S1d).",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./physics": "./src/physics.tsx"
+  }
+}

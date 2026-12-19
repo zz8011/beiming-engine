@@ -130,7 +130,7 @@ test('Windows CI 安全跳过白名单：纯文档、许可文本、REUSE、作�
     'docs/style-baselines/beiming-original@v1/darwin-metal.json',
     'docs/rights/register.json',
     'docs/quality/known-issues.json',
-    'docs/raea/media/experiment-contact.jpg',
+    'docs/r3d/media/experiment-contact.jpg',
     'routes/directing/DIRECTING.md',
     'routes/directing/craft/animation.md',
     'routes/directing/craft/styles/catalog.json',

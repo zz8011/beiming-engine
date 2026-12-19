@@ -311,7 +311,7 @@ test('整批时限到了就拒绝并终止工作线程，不看任务快慢', as
 });
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const example = join(root,'examples','raea');
+const example = join(root,'examples','r3d');
 const entry = join(root,'engine','native','bridge','batch.mjs');
 async function temp(t) {
   const dir = await mkdtemp(join(tmpdir(),'batch-glb-'));

@@ -89,7 +89,7 @@ test('CLI 契约：--help 退出 0；未知选项退出 2 并返回合法 C2 JSO
   assert.equal(env.error.code, 'usage.unknown-option');
 });
 
-test('validatePackedFiles 严厉拦截 cases/films/site/out/.git/raea/非宽松许可/测试文件与宿主机路径泄露', (t) => {
+test('validatePackedFiles 严厉拦截 cases/films/site/out/.git/r3d/非宽松许可/测试文件与宿主机路径泄露', (t) => {
   const forbiddenSamples = [
     'cases/catalog.json',
     'films/du/film.json',
@@ -97,7 +97,7 @@ test('validatePackedFiles 严厉拦截 cases/films/site/out/.git/raea/非宽松�
     'out/video.mp4',
     '.git/HEAD',
     '.kb/notes.md',
-    'packages/raea/Cargo.toml',
+    'packages/r3d/Cargo.toml',
     'LICENSES/LicenseRef-AllRightsReserved.txt',
     'core/kernel/sample.test.mjs',
     'core/kernel/__bench__/perf.bench.mjs',
@@ -105,8 +105,8 @@ test('validatePackedFiles 严厉拦截 cases/films/site/out/.git/raea/非宽松�
   const res = validatePackedFiles(['package.json', MCP_ENTRY, ...forbiddenSamples]);
   assert.equal(res.ok, false);
   assert.equal(res.violations.length, forbiddenSamples.length, JSON.stringify(res.violations, null, 2));
-  // packages/raea 不靠目录名拦，靠 REUSE.toml 登记的源码可得许可
-  assert.equal(res.violations.find((v) => v.file === 'packages/raea/Cargo.toml')?.rule, 'rights-reserved');
+  // packages/r3d 不靠目录名拦，靠 REUSE.toml 登记的源码可得许可
+  assert.equal(res.violations.find((v) => v.file === 'packages/r3d/Cargo.toml')?.rule, 'rights-reserved');
 
   const dir = tempBase(t, 'bm-pack-audit-');
   mkdirSync(path.join(dir, 'core'), { recursive: true });
@@ -120,14 +120,30 @@ test('validatePackedFiles 严厉拦截 cases/films/site/out/.git/raea/非宽松�
   assert.deepEqual(leakRes.violations.map((v) => v.rule), ['host-path'], JSON.stringify(leakRes.violations));
 });
 
-test('validatePackedFiles 拒绝非 MIT 的 packages/forma/ 子树进入 MIT 打包审计', () => {
-  const res = validatePackedFiles(['package.json', MCP_ENTRY, 'packages/forma/package.json', 'packages/forma/LICENSE']);
+test('validatePackedFiles 放行已归 MIT 的 beiming-for3D 运行时四目录，拦截 crates/tests 与非 MIT 顶层文件', () => {
+  const allowed = validatePackedFiles([
+    'package.json',
+    MCP_ENTRY,
+    'packages/for3d/bin/beiming-for3d.mjs',
+    'packages/for3d/lib/index.mjs',
+    'packages/for3d/wasm/beiming-for3d.wasm',
+    'packages/for3d/grammar/beiming-for3d_pipe.gbnf',
+  ]);
+  assert.equal(allowed.ok, true, JSON.stringify(allowed.violations, null, 2));
+
+  const res = validatePackedFiles([
+    'package.json',
+    MCP_ENTRY,
+    'packages/for3d/crates/beiming-for3d-core/src/lib.rs',
+    'packages/for3d/tests/npm_smoke.mjs',
+    'packages/for3d/package.json',
+    'packages/for3d/LICENSE',
+  ]);
   assert.equal(res.ok, false);
-  assert.ok(res.violations.length > 0, JSON.stringify(res.violations, null, 2));
-  for (const v of res.violations) {
-    assert.equal(v.rule, 'forbidden-prefix', JSON.stringify(v));
-    assert.match(v.file, /^packages\/forma\//, JSON.stringify(v));
-  }
+  assert.equal(res.violations.find((v) => v.file === 'packages/for3d/crates/beiming-for3d-core/src/lib.rs')?.rule, 'forbidden-prefix');
+  assert.equal(res.violations.find((v) => v.file === 'packages/for3d/tests/npm_smoke.mjs')?.rule, 'forbidden-prefix');
+  assert.equal(res.violations.find((v) => v.file === 'packages/for3d/package.json')?.rule, 'rights-reserved');
+  assert.equal(res.violations.find((v) => v.file === 'packages/for3d/LICENSE')?.rule, 'rights-reserved');
 });
 
 test('validatePackedFiles 以 REUSE.toml 为单源真值：保留权利 / 源码可得 / 归档路径全部拦截，MIT 例外放行', (t) => {
@@ -152,9 +168,9 @@ test('validatePackedFiles 以 REUSE.toml 为单源真值：保留权利 / 源码
     'assets/plates/paper.png',
     'MEDIA/clip.mp4',
     'ASSETS/plates/paper.png',
-    'Docs/Raea/Media/a.png',
+    'Docs/R3d/Media/a.png',
     'media/clip.mp4',
-    'docs/raea/media/a.png',
+    'docs/r3d/media/a.png',
     'docs/cases/gt3rs-provoke-v6/images/a.jpg',
   ]) {
     assert.ok(validatePackedFiles([sample]).violations.some((v) => v.rule === 'rights-reserved'), sample);
@@ -183,10 +199,10 @@ test('validatePackedFiles 拒绝对抗路径：NUL、盘符、绝对路径、空
     'core/.git/config',
     'CORE/.GIT/config',
     'CASES/catalog.json',
-    'Packages/Forma/package.json',
+    'Packages/For3d/package.json',
     '.NPMRC',
     'cases./foo.txt',
-    'packages/forma /x.js',
+    'packages/for3d /x.js',
     '.npmrc.',
     '',
     null,

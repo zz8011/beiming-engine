@@ -1,0 +1,1901 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+// B 路线预编译运行时自动拉取（engine/native/install.mjs）、发版清单校验、默认缓存零 R3D_BIN 自动发现与后端端到端测试。
+// 全程使用 127.0.0.1 本地 HTTP 镜像与独立临时缓存目录，零外网依赖，测试结束自动清理所有临时文件。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import net from 'node:net';
+import { createHash } from 'node:crypto';
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, win32 } from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { deflateSync, gzipSync, zstdCompressSync } from 'node:zlib';
+import {
+  INSTALL_MARK,
+  binaryFileName,
+  buildRuntime,
+  bundleLibName,
+  hashSdkTree,
+  platformKey,
+  resolveRuntime,
+} from '../../engine/native/runtime.mjs';
+import {
+  RELEASE_MANIFEST_PATH,
+  assertSafeRedirect,
+  assertSafeTarGzFile,
+  assertSafeZipFile,
+  assertStagingNoEscape,
+  buildPowerShellExpandInvocation,
+  defaultReleaseDest,
+  extractTarGzFile,
+  extractTarZstFile,
+  installRuntime,
+  loadReleaseManifest,
+  releasePlatformKey,
+  supportsNodeZstd,
+  tarBin,
+} from '../../engine/native/install.mjs';
+import { THEME_ASSET } from '../../engine/native/runtime-assets.mjs';
+import { EXIT } from '../../engine/native/cli.mjs';
+import { createR3dBackend, verifyR3dD21Lock } from '../../core/backends/r3d.mjs';
+
+const INSTALL_CLI = fileURLToPath(new URL('../../engine/native/install.mjs', import.meta.url));
+const LOCK = JSON.parse(readFileSync(new URL('../../engine/native/runtime.lock.json', import.meta.url), 'utf8'));
+const sha = buf => createHash('sha256').update(buf).digest('hex');
+
+function cacheEnvFor(cacheDir, extra = {}) {
+  const base = { PATH: process.env.PATH };
+  if (process.platform === 'win32') {
+    return { ...base, LOCALAPPDATA: cacheDir, USERPROFILE: cacheDir, ...extra };
+  }
+  return { ...base, XDG_CACHE_HOME: cacheDir, HOME: cacheDir, ...extra };
+}
+
+const ZIP_CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function zipCrc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = ZIP_CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/** 构造标准 ustar tar 条目（支持普通文件 '0'、目录 '5'、硬链接 '1'、符号链接 '2'）。 */
+function makeTarEntry(name, { typeflag = '0', content = Buffer.alloc(0), linkname = '' } = {}) {
+  const body = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
+  const hdr = Buffer.alloc(512, 0);
+  hdr.write(name, 0, 100, 'utf8');
+  hdr.write(typeflag === '5' ? '0000755\0' : '0000644\0', 100, 'ascii');
+  hdr.write('0000000\0', 108, 'ascii');
+  hdr.write('0000000\0', 116, 'ascii');
+  const dataLen = (typeflag === '0' || typeflag === '\0') ? body.length : 0;
+  hdr.write(`${dataLen.toString(8).padStart(11, '0')}\0`, 124, 'ascii');
+  hdr.write(`${Math.floor(Date.now() / 1000).toString(8).padStart(11, '0')}\0`, 136, 'ascii');
+  hdr.fill(0x20, 148, 156);
+  hdr[156] = typeflag.charCodeAt(0);
+  if (linkname) hdr.write(linkname, 157, 100, 'utf8');
+  hdr.write('ustar\0', 257, 'ascii');
+  hdr.write('00', 263, 'ascii');
+  let sum = 0;
+  for (let i = 0; i < 512; i++) sum += hdr[i];
+  hdr.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 'ascii');
+  if (dataLen === 0) return hdr;
+  const paddedLen = Math.ceil(dataLen / 512) * 512;
+  const dataBlock = Buffer.alloc(paddedLen, 0);
+  body.copy(dataBlock);
+  return Buffer.concat([hdr, dataBlock]);
+}
+
+function makeTarArchive(entries) {
+  return Buffer.concat([...entries.map(e => makeTarEntry(e.name, e)), Buffer.alloc(1024, 0)]);
+}
+
+/** 构造单条 PAX 扩展记录（"<len> <key>=<value>\n"）。 */
+function makePaxRecord(key, value) {
+  const body = Buffer.from(` ${key}=${value}\n`, 'utf8');
+  let len = body.length + 1;
+  while (String(len).length + body.length !== len) {
+    len = String(len).length + body.length;
+  }
+  return Buffer.concat([Buffer.from(String(len), 'ascii'), body]);
+}
+
+/** 构造可精细控制 magic / typeByte / size / rawSize / mode / prefix 的原始 512 字节 tar 头（供安全负向回归测试使用）。 */
+function makeRawTarHeader({
+  name = '',
+  typeByte = '0',
+  size = 0,
+  rawSize = null,
+  mode = null,
+  linkname = '',
+  magic = 'ustar\0',
+  version = '00',
+  prefix = '',
+} = {}) {
+  const hdr = Buffer.alloc(512, 0);
+  if (name) hdr.write(name, 0, 100, 'utf8');
+  const tb = typeof typeByte === 'number' ? typeByte : typeByte.charCodeAt(0);
+  const modeVal = mode ?? (tb === '5'.charCodeAt(0) ? 0o755 : 0o644);
+  hdr.write(`${modeVal.toString(8).padStart(7, '0')}\0`, 100, 'ascii');
+  hdr.write('0000000\0', 108, 'ascii');
+  hdr.write('0000000\0', 116, 'ascii');
+  if (rawSize) {
+    rawSize.copy(hdr, 124, 0, Math.min(rawSize.length, 12));
+  } else {
+    hdr.write(`${size.toString(8).padStart(11, '0')}\0`, 124, 'ascii');
+  }
+  hdr.write(`${Math.floor(Date.now() / 1000).toString(8).padStart(11, '0')}\0`, 136, 'ascii');
+  hdr.fill(0x20, 148, 156);
+  hdr[156] = tb;
+  if (linkname) hdr.write(linkname, 157, 100, 'utf8');
+  if (magic) Buffer.from(magic, 'ascii').copy(hdr, 257);
+  if (version) Buffer.from(version, 'ascii').copy(hdr, 263);
+  if (prefix) hdr.write(prefix, 345, 155, 'utf8');
+  let sum = 0;
+  for (let i = 0; i < 512; i++) sum += hdr[i];
+  hdr.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 'ascii');
+  return hdr;
+}
+
+/** 将数据按 512 字节块零填充。 */
+function padTarData(buf) {
+  const raw = Buffer.isBuffer(buf) ? buf : Buffer.from(buf, 'utf8');
+  if (raw.length === 0) return Buffer.alloc(0);
+  const padded = Buffer.alloc(Math.ceil(raw.length / 512) * 512, 0);
+  raw.copy(padded);
+  return padded;
+}
+
+/** 构造 PAX 'x'/'g' 扩展头条目。 */
+function makePaxHeaderEntry(typeFlag, records, name = 'PaxHeader/entry') {
+  const payload = Buffer.concat(records.map(([k, v]) => makePaxRecord(k, v)));
+  const hdr = makeRawTarHeader({ name, typeByte: typeFlag, size: payload.length });
+  return Buffer.concat([hdr, padTarData(payload)]);
+}
+
+/** 构造最小合法 ZIP32 归档（STORE 无压缩，含完整 LFH / CD / EOCD，支持自定义属性模拟 symlink/reparse point）。 */
+function makeZipArchive(entries) {
+  const localParts = [];
+  const cdParts = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, 'utf8');
+    const dataBuf = Buffer.isBuffer(entry.content) ? entry.content : Buffer.from(entry.content || '', 'utf8');
+    const crc = zipCrc32(dataBuf);
+    const versionMadeBy = entry.versionMadeBy ?? 20;
+    const externalAttr = entry.externalAttr ?? 0;
+
+    const lfh = Buffer.alloc(30);
+    lfh.writeUInt32LE(0x04034b50, 0);
+    lfh.writeUInt16LE(20, 4);
+    lfh.writeUInt16LE(0x0800, 6);
+    lfh.writeUInt16LE(0, 8);
+    lfh.writeUInt32LE(crc, 14);
+    lfh.writeUInt32LE(dataBuf.length, 18);
+    lfh.writeUInt32LE(dataBuf.length, 22);
+    lfh.writeUInt16LE(nameBuf.length, 26);
+    lfh.writeUInt16LE(0, 28);
+
+    const cd = Buffer.alloc(46);
+    cd.writeUInt32LE(0x02014b50, 0);
+    cd.writeUInt16LE(versionMadeBy, 4);
+    cd.writeUInt16LE(20, 6);
+    cd.writeUInt16LE(0x0800, 8);
+    cd.writeUInt16LE(0, 10);
+    cd.writeUInt32LE(crc, 16);
+    cd.writeUInt32LE(dataBuf.length, 20);
+    cd.writeUInt32LE(dataBuf.length, 24);
+    cd.writeUInt16LE(nameBuf.length, 28);
+    cd.writeUInt16LE(0, 30);
+    cd.writeUInt16LE(0, 32);
+    cd.writeUInt16LE(0, 34);
+    cd.writeUInt16LE(0, 36);
+    cd.writeUInt32LE(externalAttr >>> 0, 38);
+    cd.writeUInt32LE(offset, 42);
+
+    localParts.push(lfh, nameBuf, dataBuf);
+    cdParts.push(cd, nameBuf);
+    offset += lfh.length + nameBuf.length + dataBuf.length;
+  }
+  const cdBuf = Buffer.concat(cdParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+  return Buffer.concat([...localParts, cdBuf, eocd]);
+}
+
+/** 构造最小合法 2x2 RGBA PNG（供模拟 beiming-r3d render 写出真实像素帧）。 */
+function makeTinyPng(r, g, b, a = 255) {
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    crcTable[n] = c >>> 0;
+  }
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const typeBuf = Buffer.from(type, 'ascii');
+    const lenBuf = Buffer.alloc(4);
+    lenBuf.writeUInt32BE(data.length, 0);
+    const crcBuf = Buffer.alloc(4);
+    crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+    return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(2, 0);
+  ihdr.writeUInt32BE(2, 4);
+  ihdr[8] = 8; // bitDepth
+  ihdr[9] = 6; // RGBA
+  const row = Buffer.from([0, r, g, b, a, r, g, b, a]);
+  const idat = deflateSync(Buffer.concat([row, row]));
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', idat),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+/** 生成一个可执行的模拟 beiming-r3d（支持 --version、--help、render <entry> -o <out> --frame N，并记录 cwd）。 */
+function makeStubBinaryContent(version, pngBase64) {
+  if (process.platform === 'win32') {
+    return `@echo ${version}\r\n`;
+  }
+  return [
+    '#!/usr/bin/env node',
+    "const fs = require('node:fs');",
+    "const path = require('node:path');",
+    'const args = process.argv.slice(2);',
+    `if (args[0] === '--version') { process.stdout.write(${JSON.stringify(`${version}\n`)}); process.exit(0); }`,
+    `if (args[0] === '--help') { process.stdout.write('usage: beiming-r3d\\n'); process.exit(0); }`,
+    "if (args[0] === 'render') {",
+    '  const entry = args[1];',
+    "  const outIdx = args.indexOf('-o');",
+    '  const outFile = outIdx >= 0 ? args[outIdx + 1] : null;',
+    '  if (!entry || !fs.existsSync(path.resolve(process.cwd(), entry))) {',
+    "    process.stderr.write('missing entry in cwd: ' + process.cwd() + ' -> ' + String(entry) + '\\n');",
+    '    process.exit(2);',
+    '  }',
+    `  fs.writeFileSync(outFile, Buffer.from(${JSON.stringify(pngBase64)}, 'base64'));`,
+    '  process.exit(0);',
+    '}',
+    "process.stdout.write('usage: beiming-r3d\\n');",
+    '',
+  ].join('\n');
+}
+
+/**
+ * 打包真实 .tar.gz 与（Node 支持时）.tar.zst 合成运行时压缩包，并返回对应 release manifest 对象。
+ */
+function buildSyntheticRelease(workDir, {
+  version = '0.1.0-test',
+  sourceTree = 'a'.repeat(40),
+  releaseTag = 'r3d-v0.1.0-test',
+  releaseBase = 'http://127.0.0.1:1/unused',
+  tamperInnerBinary = false,
+} = {}) {
+  const relPlat = releasePlatformKey();
+  const binName = binaryFileName('beiming-r3d');
+  const libName = bundleLibName();
+  const srcRoot = join(workDir, 'payload');
+  const binDir = join(srcRoot, 'bin');
+  const shareDir = join(srcRoot, 'share', 'beiming_r3d');
+  const sdkSrcDir = join(shareDir, 'sdk', 'r3d', 'src');
+  const themeFile = join(shareDir, THEME_ASSET);
+
+  mkdirSync(binDir, { recursive: true });
+  mkdirSync(sdkSrcDir, { recursive: true });
+  mkdirSync(dirname(themeFile), { recursive: true });
+
+  const pngBuf = makeTinyPng(12, 34, 56, 255);
+  const binFile = join(binDir, binName);
+  const binBody = makeStubBinaryContent(version, pngBuf.toString('base64'));
+  writeFileSync(binFile, binBody, { mode: 0o755 });
+  chmodSync(binFile, 0o755);
+
+  const libFile = join(binDir, libName);
+  writeFileSync(libFile, `fake-bundle-${version}\n`, { mode: 0o755 });
+  chmodSync(libFile, 0o755);
+
+  writeFileSync(join(shareDir, 'VERSION'), `${version}\n`);
+  writeFileSync(join(sdkSrcDir, 'index.ts'), 'export const raeaTestSdk = true;\n');
+  writeFileSync(themeFile, ':root { --brand: #112233; }\n');
+
+  const expectedBinarySha = sha(readFileSync(binFile));
+  const expectedBundleSha = sha(readFileSync(libFile));
+  const expectedSdkSha = hashSdkTree(join(shareDir, 'sdk'));
+  const expectedThemeSha = sha(readFileSync(themeFile));
+
+  if (tamperInnerBinary) {
+    // 打包前改写二进制 1 字节，使压缩包哈希仍对得上，但解压后的二进制哈希与 manifest 声明不符
+    writeFileSync(binFile, `${binBody}\n// tampered\n`, { mode: 0o755 });
+    chmodSync(binFile, 0o755);
+  }
+
+  const distDir = join(workDir, 'archives');
+  mkdirSync(distDir, { recursive: true });
+  const gzName = `beiming-r3d-${version}-${relPlat}.tar.gz`;
+  const gzPath = join(distDir, gzName);
+  const tarGz = spawnSync('tar', ['-czf', gzPath, '-C', srcRoot, 'bin', 'share'], { encoding: 'utf8', timeout: 30000 });
+  assert.equal(tarGz.status, 0, `创建 tar.gz 失败：${tarGz.stderr}`);
+  const gzSha = sha(readFileSync(gzPath));
+
+  const archives = { gz: { file: gzName, sha256: gzSha } };
+  let zstName = null;
+  let zstPath = null;
+  if (supportsNodeZstd() && typeof zstdCompressSync === 'function') {
+    const rawTar = join(distDir, `beiming-r3d-${version}-${relPlat}.tar`);
+    const tarPlain = spawnSync('tar', ['-cf', rawTar, '-C', srcRoot, 'bin', 'share'], { encoding: 'utf8', timeout: 30000 });
+    assert.equal(tarPlain.status, 0, `创建 tar 失败：${tarPlain.stderr}`);
+    zstName = `beiming-r3d-${version}-${relPlat}.tar.zst`;
+    zstPath = join(distDir, zstName);
+    writeFileSync(zstPath, zstdCompressSync(readFileSync(rawTar)));
+    rmSync(rawTar, { force: true });
+    archives.zst = { file: zstName, sha256: sha(readFileSync(zstPath)) };
+  }
+
+  const manifest = {
+    schemaVersion: 1,
+    binaryName: 'beiming-r3d',
+    version,
+    releaseTag,
+    sourceTree,
+    releaseBase,
+    platforms: {
+      [relPlat]: {
+        platformDir: platformKey(),
+        binaryName: binName,
+        bundleLibName: libName,
+        status: 'ready',
+        binarySha256: expectedBinarySha,
+        bundleSha256: expectedBundleSha,
+        sdkSha256: expectedSdkSha,
+        themeSha256: expectedThemeSha,
+        archives,
+      },
+    },
+  };
+  const manifestPath = join(workDir, 'runtime-release.json');
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+  return {
+    relPlat,
+    manifest,
+    manifestPath,
+    distDir,
+    gzName,
+    gzPath,
+    zstName,
+    zstPath,
+    expectedBinarySha,
+    expectedBundleSha,
+    expectedSdkSha,
+    expectedThemeSha,
+  };
+}
+
+function runInstallCliAsync(args, env, timeoutMs = 30000) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [INSTALL_CLI, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error(`install CLI 超时（${timeoutMs}ms）：${stderr}`));
+    }, timeoutMs);
+    timer.unref?.();
+    child.stdout.on('data', d => { stdout += d.toString('utf8'); });
+    child.stderr.on('data', d => { stderr += d.toString('utf8'); });
+    child.on('error', e => { clearTimeout(timer); reject(e); });
+    child.on('close', (status, signal) => { clearTimeout(timer); resolve({ status, signal, stdout, stderr }); });
+  });
+}
+
+/** 启动本地 127.0.0.1 HTTP 镜像服务器，记录每个路径请求次数并支持自定义状态码/字节篡改。 */
+async function startMirrorServer(filesByName, { statusOverride = null, tamperName = null } = {}) {
+  const hits = [];
+  const server = http.createServer((req, res) => {
+    const name = decodeURIComponent((req.url || '/').replace(/^\/+/, ''));
+    hits.push(name);
+    if (statusOverride) {
+      res.writeHead(statusOverride, { 'content-type': 'text/plain', connection: 'close' });
+      res.end('mirror failure');
+      return;
+    }
+    const filePath = filesByName[name];
+    if (!filePath || !existsSync(filePath)) {
+      res.writeHead(404, { 'content-type': 'text/plain', connection: 'close' });
+      res.end('not found');
+      return;
+    }
+    let body = readFileSync(filePath);
+    if (tamperName && name === tamperName) {
+      body = Buffer.from(body);
+      body[body.length - 1] ^= 0x01; // 精确篡改 1 字节
+    }
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': body.length, connection: 'close' });
+    res.end(body);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  return {
+    url: `http://127.0.0.1:${port}`,
+    hits,
+    close: () => new Promise((resolve) => {
+      server.closeAllConnections?.();
+      server.close(resolve);
+    }),
+  };
+}
+
+test('仓内 runtime-release.json schema 合法并与 runtime.lock.json 同步（兼容 pending-ci 与 ready 双态）', async () => {
+  const HEX64 = /^[0-9a-f]{64}$/;
+  const m = await loadReleaseManifest(RELEASE_MANIFEST_PATH);
+  assert.equal(m.schemaVersion, 1);
+  assert.equal(m.binaryName, LOCK.binaryName);
+  assert.equal(m.version, LOCK.version);
+  assert.equal(m.sourceTree, LOCK.sourceTree);
+  for (const key of ['darwin-arm64', 'linux-x64', 'win32-x64']) {
+    const entry = m.platforms[key];
+    assert.ok(entry, `缺少平台条目 ${key}`);
+    assert.ok(entry.status === 'pending-ci' || entry.status === 'ready', `平台 ${key} 状态非法：${entry.status}`);
+    assert.ok(entry.archives?.zst?.file?.endsWith('.tar.zst'));
+    assert.ok(entry.archives?.gz?.file?.endsWith('.tar.gz'));
+    if (entry.status === 'pending-ci') {
+      assert.equal(entry.binarySha256, null);
+      assert.equal(entry.bundleSha256, null);
+      assert.equal(entry.archives.zst.sha256, null);
+      assert.equal(entry.archives.gz.sha256, null);
+      if (entry.archives.zip) assert.equal(entry.archives.zip.sha256, null);
+    } else {
+      assert.match(String(entry.binarySha256 || ''), HEX64, `${key} binarySha256 应为 64 位 hex`);
+      assert.match(String(entry.bundleSha256 || ''), HEX64, `${key} bundleSha256 应为 64 位 hex`);
+      assert.match(String(entry.archives.zst.sha256 || ''), HEX64, `${key} zst sha256 应为 64 位 hex`);
+      assert.match(String(entry.archives.gz.sha256 || ''), HEX64, `${key} gz sha256 应为 64 位 hex`);
+      if (entry.archives.zip) {
+        assert.match(String(entry.archives.zip.sha256 || ''), HEX64, `${key} zip sha256 应为 64 位 hex`);
+      }
+    }
+  }
+});
+
+test('本地 HTTP 镜像拉取（优先 .tar.zst + 回退 .tar.gz）+ SHA-256 校验 + 幂等缓存命中 + BEIMING_R3D_MIRROR', async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'bne-install-http-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const syn = buildSyntheticRelease(work);
+  const files = { [syn.gzName]: syn.gzPath };
+  if (syn.zstName) files[syn.zstName] = syn.zstPath;
+  const mirror = await startMirrorServer(files);
+  t.after(() => mirror.close());
+
+  const cacheDir = join(work, 'cache');
+  const env = cacheEnvFor(cacheDir, { BEIMING_R3D_MIRROR: mirror.url });
+
+  // 1. 首次拉取（走 BEIMING_R3D_MIRROR，Node >= 22.15 应优先拉取 .tar.zst）
+  const first = await installRuntime({ manifestPath: syn.manifestPath, env });
+  assert.equal(first.status, 'installed');
+  assert.equal(first.installed, true);
+  assert.equal(first.cached, false);
+  assert.equal(first.installMode, 'release');
+  assert.equal(first.format, syn.zstName ? 'zst' : 'gz');
+  assert.equal(mirror.hits.length, 1);
+  assert.equal(mirror.hits[0], syn.zstName || syn.gzName);
+
+  const expectedDest = defaultReleaseDest(syn.manifest.version, { env });
+  assert.equal(first.dest, expectedDest);
+  assert.equal(existsSync(first.exe), true);
+  const meta = JSON.parse(readFileSync(join(expectedDest, INSTALL_MARK), 'utf8'));
+  assert.equal(meta.installMode, 'release');
+  assert.equal(meta.binarySha256, syn.expectedBinarySha);
+  assert.equal(meta.bundleSha256, syn.expectedBundleSha);
+  assert.equal(meta.sdkSha256, syn.expectedSdkSha);
+  assert.equal(meta.themeSha256, syn.expectedThemeSha);
+  assert.equal(readdirSync(dirname(expectedDest)).some(f => f.includes('.install-') || f.includes('.old-')), false);
+
+  // 2. 二次执行：缓存已存在且校验通过，零重复下载
+  const second = await installRuntime({ manifestPath: syn.manifestPath, env });
+  assert.equal(second.status, 'cached');
+  assert.equal(second.cached, true);
+  assert.equal(second.installed, true);
+  assert.equal(mirror.hits.length, 1, '命中有效缓存时不得重复请求 HTTP 镜像');
+
+  // 3. 指定 --format gz 与 --force：走 .tar.gz 回退路径并强制覆盖
+  const forcedGz = await installRuntime({ manifestPath: syn.manifestPath, env, format: 'gz', force: true });
+  assert.equal(forcedGz.status, 'installed');
+  assert.equal(forcedGz.format, 'gz');
+  assert.equal(mirror.hits.length, 2);
+  assert.equal(mirror.hits[1], syn.gzName);
+});
+
+test('离线 --from、--dry-run、--json 单信封与 --help 零副作用', async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'bne-install-cli-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const syn = buildSyntheticRelease(work);
+  const cacheDir = join(work, 'cache');
+  const env = cacheEnvFor(cacheDir);
+
+  // --help 零副作用
+  const helpRes = spawnSync(process.execPath, [INSTALL_CLI, '--help'], { encoding: 'utf8', env, timeout: 30000 });
+  assert.equal(helpRes.status, 0, helpRes.stderr);
+  assert.match(helpRes.stdout, /--postinstall/);
+  assert.equal(existsSync(cacheDir), false, '--help 不得写入缓存目录');
+
+  // --dry-run --json 返回单个 JSON 信封且不落盘
+  const dryRes = spawnSync(
+    process.execPath,
+    [INSTALL_CLI, '--release-manifest', syn.manifestPath, '--from', syn.gzPath, '--dry-run', '--json'],
+    { encoding: 'utf8', env, timeout: 30000 },
+  );
+  assert.equal(dryRes.status, 0, dryRes.stderr);
+  const dryEnv = JSON.parse(dryRes.stdout);
+  assert.equal(dryEnv.ok, true);
+  assert.equal(dryEnv.data.status, 'dry-run');
+  assert.equal(dryEnv.data.dryRun, true);
+  assert.equal(existsSync(cacheDir), false, '--dry-run 不得写入缓存目录');
+
+  // --from 离线安装 --json
+  const fromRes = spawnSync(
+    process.execPath,
+    [INSTALL_CLI, '--release-manifest', syn.manifestPath, '--from', syn.gzPath, '--json'],
+    { encoding: 'utf8', env, timeout: 30000 },
+  );
+  assert.equal(fromRes.status, 0, fromRes.stderr);
+  const fromEnv = JSON.parse(fromRes.stdout);
+  assert.equal(fromEnv.ok, true);
+  assert.equal(fromEnv.data.status, 'installed');
+  assert.equal(existsSync(fromEnv.data.exe), true);
+});
+
+test('1 字节篡改 Fail-Closed（exit 4 且清理临时目录无残留）：archive 篡改与内嵌 binary 篡改', async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'bne-install-tamper-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+
+  // 场景 A：HTTP 镜像下发的 archive 被篡改 1 字节 → exit 4 + 零残留
+  const synA = buildSyntheticRelease(join(work, 'case-a'));
+  const mirrorA = await startMirrorServer({ [synA.gzName]: synA.gzPath }, { tamperName: synA.gzName });
+  t.after(() => mirrorA.close());
+  const cacheA = join(work, 'cache-a');
+  const envA = cacheEnvFor(cacheA, { BEIMING_R3D_MIRROR: mirrorA.url });
+  const resA = await runInstallCliAsync(
+    ['--release-manifest', synA.manifestPath, '--format', 'gz', '--json'],
+    envA,
+  );
+  assert.equal(resA.status, EXIT.CONTRACT, `篡改压缩包必须 exit 4，实际 ${resA.status}：${resA.stdout} ${resA.stderr}`);
+  const envJsonA = JSON.parse(resA.stdout);
+  assert.equal(envJsonA.error.code, 'contract.archive-hash');
+  const destA = defaultReleaseDest(synA.manifest.version, { env: envA });
+  assert.equal(existsSync(destA), false, '压缩包哈希不符不得落盘目标目录');
+  if (existsSync(dirname(destA))) {
+    assert.deepEqual(readdirSync(dirname(destA)), [], '失败后不得残留任何临时目录');
+  }
+
+  // 场景 B：压缩包 SHA-256 匹配，但内部 binary 被篡改 1 字节 → exit 4 + 零残留
+  const synB = buildSyntheticRelease(join(work, 'case-b'), { tamperInnerBinary: true });
+  const cacheB = join(work, 'cache-b');
+  const envB = cacheEnvFor(cacheB);
+  const resB = await runInstallCliAsync(
+    ['--release-manifest', synB.manifestPath, '--from', synB.gzPath, '--json'],
+    envB,
+  );
+  assert.equal(resB.status, EXIT.CONTRACT, `篡改内部二进制必须 exit 4，实际 ${resB.status}：${resB.stdout} ${resB.stderr}`);
+  const envJsonB = JSON.parse(resB.stdout);
+  assert.equal(envJsonB.error.code, 'contract.runtime-hash');
+  const destB = defaultReleaseDest(synB.manifest.version, { env: envB });
+  assert.equal(existsSync(destB), false, '内部二进制哈希不符不得落盘目标目录');
+  if (existsSync(dirname(destB))) {
+    assert.deepEqual(readdirSync(dirname(destB)), [], '失败后不得残留任何临时目录');
+  }
+
+  // 场景 C：归档包含路径穿越条目 ../escape.txt → 解包前即拦截（exit 4 contract.archive-path），绝不写出目录外
+  const evilTarPath = join(work, 'evil.tar.gz');
+  const payloadBytes = Buffer.from('pwned\n', 'utf8');
+  const hdr = Buffer.alloc(512, 0);
+  hdr.write('../escape.txt', 0, 'utf8');
+  hdr.write('0000644\0', 100, 'ascii');
+  hdr.write('0000000\0', 108, 'ascii');
+  hdr.write('0000000\0', 116, 'ascii');
+  hdr.write(`${payloadBytes.length.toString(8).padStart(11, '0')}\0`, 124, 'ascii');
+  hdr.write(`${Math.floor(Date.now() / 1000).toString(8).padStart(11, '0')}\0`, 136, 'ascii');
+  hdr.fill(0x20, 148, 156);
+  hdr[156] = '0'.charCodeAt(0);
+  hdr.write('ustar\0', 257, 'ascii');
+  hdr.write('00', 263, 'ascii');
+  let sum = 0;
+  for (let i = 0; i < 512; i++) sum += hdr[i];
+  hdr.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 'ascii');
+  const dataBlock = Buffer.alloc(512, 0);
+  payloadBytes.copy(dataBlock);
+  const evilTarBuf = Buffer.concat([hdr, dataBlock, Buffer.alloc(1024, 0)]);
+  writeFileSync(evilTarPath, gzipSync(evilTarBuf));
+  const evilSha = sha(readFileSync(evilTarPath));
+  const evilManifest = structuredClone(synA.manifest);
+  evilManifest.platforms[synA.relPlat].archives.gz.sha256 = evilSha;
+  const evilManifestPath = join(work, 'evil-manifest.json');
+  writeFileSync(evilManifestPath, JSON.stringify(evilManifest, null, 2));
+  const cacheC = join(work, 'cache-c');
+  const envC = cacheEnvFor(cacheC);
+  const resC = await runInstallCliAsync(
+    ['--release-manifest', evilManifestPath, '--from', evilTarPath, '--json'],
+    envC,
+  );
+  assert.equal(resC.status, EXIT.CONTRACT, `路径穿越归档必须 exit 4，实际 ${resC.status}：${resC.stdout} ${resC.stderr}`);
+  assert.equal(JSON.parse(resC.stdout).error.code, 'contract.archive-path');
+  assert.equal(existsSync(join(work, 'escape.txt')), false, '路径穿越文件不得落盘');
+  const destC = defaultReleaseDest(evilManifest.version, { env: envC });
+  if (existsSync(dirname(destC))) {
+    assert.deepEqual(readdirSync(dirname(destC)), [], '路径穿越失败后不得残留任何临时目录');
+  }
+});
+
+test('--postinstall 永不阻断主包安装（跳过变量 / CI / pending-ci / 镜像 500 / 只读缓存 / 非法镜像 / 落盘异常均 exit 0）', async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'bne-install-post-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const syn = buildSyntheticRelease(work);
+  const okMirror = await startMirrorServer({ [syn.gzName]: syn.gzPath });
+  t.after(() => okMirror.close());
+  const failMirror = await startMirrorServer({}, { statusOverride: 500 });
+  t.after(() => failMirror.close());
+
+  const runPost = async (args, extraEnv, customCacheDir = null) => {
+    const cacheDir = customCacheDir ?? mkdtempSync(join(work, 'c-'));
+    const env = cacheEnvFor(cacheDir, extraEnv);
+    const r = await runInstallCliAsync(['--postinstall', ...args], env);
+    return { r, cacheDir };
+  };
+
+  // 1. BEIMING_SKIP_R3D_INSTALL=1
+  const skip = await runPost(['--release-manifest', syn.manifestPath, '--json'], { BEIMING_SKIP_R3D_INSTALL: '1', BEIMING_R3D_MIRROR: failMirror.url });
+  assert.equal(skip.r.status, 0, skip.r.stderr);
+  assert.equal(JSON.parse(skip.r.stdout).data.status, 'skipped');
+  assert.equal(JSON.parse(skip.r.stdout).data.reason, 'skip-env');
+  assert.equal(failMirror.hits.length, 0);
+
+  // 2. CI=1
+  const ci = await runPost(['--release-manifest', syn.manifestPath, '--json'], { CI: '1', BEIMING_R3D_MIRROR: failMirror.url });
+  assert.equal(ci.r.status, 0, ci.r.stderr);
+  assert.equal(JSON.parse(ci.r.stdout).data.reason, 'ci-env');
+  assert.equal(failMirror.hits.length, 0);
+
+  // 3. 临时 pending-ci 清单（与仓内实时清单解耦，零外网访问）
+  const pendingManifest = structuredClone(syn.manifest);
+  const pendingEntry = pendingManifest.platforms[syn.relPlat];
+  pendingEntry.status = 'pending-ci';
+  pendingEntry.binarySha256 = null;
+  pendingEntry.bundleSha256 = null;
+  for (const fmt of Object.keys(pendingEntry.archives)) pendingEntry.archives[fmt].sha256 = null;
+  const pendingManifestPath = join(work, 'pending-release.json');
+  writeFileSync(pendingManifestPath, JSON.stringify(pendingManifest, null, 2) + '\n');
+  const pending = await runPost(['--release-manifest', pendingManifestPath, '--json'], {});
+  assert.equal(pending.r.status, 0, pending.r.stderr);
+  assert.equal(JSON.parse(pending.r.stdout).data.reason, 'pending-release');
+
+  // 4. HTTP 500 镜像不可用：仍 exit 0 且无临时目录残留
+  const bad = await runPost(['--release-manifest', syn.manifestPath, '--format', 'gz', '--json'], { BEIMING_R3D_MIRROR: failMirror.url });
+  assert.equal(bad.r.status, 0, bad.r.stderr);
+  const badData = JSON.parse(bad.r.stdout).data;
+  assert.equal(badData.status, 'skipped');
+  assert.equal(badData.reason, 'download-failed');
+  assert.equal(existsSync(join(bad.cacheDir, 'beiming', 'r3d', syn.manifest.version, syn.relPlat)), false);
+
+  // 5. 只读缓存目录（chmod 0555）：不得以 EACCES 退出 1 阻断 npm install
+  if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+    const roCache = join(work, 'ro-cache');
+    mkdirSync(roCache, { recursive: true });
+    chmodSync(roCache, 0o555);
+    t.after(() => { try { chmodSync(roCache, 0o755); } catch { /* ignore */ } });
+    const ro = await runPost(['--release-manifest', syn.manifestPath, '--format', 'gz', '--json'], { BEIMING_R3D_MIRROR: okMirror.url }, roCache);
+    assert.equal(ro.r.status, 0, `只读缓存 --postinstall 必须 exit 0，实际 ${ro.r.status}：${ro.r.stdout} ${ro.r.stderr}`);
+    const roData = JSON.parse(ro.r.stdout).data;
+    assert.equal(roData.status, 'skipped');
+    assert.equal(roData.reason, 'cache-unwritable');
+  }
+
+  // 6. 非法 BEIMING_R3D_MIRROR=ftp://...：不得以 usage.bad-url 退出 2 阻断 npm install
+  const badUrl = await runPost(['--release-manifest', syn.manifestPath, '--format', 'gz', '--json'], { BEIMING_R3D_MIRROR: 'ftp://bad.mirror/r3d' });
+  assert.equal(badUrl.r.status, 0, `非法镜像 --postinstall 必须 exit 0，实际 ${badUrl.r.status}：${badUrl.r.stdout} ${badUrl.r.stderr}`);
+  const badUrlData = JSON.parse(badUrl.r.stdout).data;
+  assert.equal(badUrlData.status, 'skipped');
+  assert.equal(badUrlData.reason, 'invalid-mirror');
+
+  // 7. 落盘 rename 抛 EBUSY：--postinstall 返回 skipped 且无临时目录残留
+  const busyCache = join(work, 'busy-cache');
+  const busyEnv = cacheEnvFor(busyCache);
+  const busyRes = await installRuntime({
+    manifestPath: syn.manifestPath,
+    from: syn.gzPath,
+    env: busyEnv,
+    postinstall: true,
+    renameFn: async () => { throw Object.assign(new Error('EBUSY simulated'), { code: 'EBUSY' }); },
+  });
+  assert.equal(busyRes.status, 'skipped');
+  assert.equal(busyRes.installed, false);
+  const busyDest = defaultReleaseDest(syn.manifest.version, { env: busyEnv });
+  assert.equal(existsSync(busyDest), false);
+  if (existsSync(dirname(busyDest))) {
+    assert.deepEqual(readdirSync(dirname(busyDest)), [], '落盘异常后不得残留临时目录');
+  }
+});
+
+test('Windows tarBin 选择 System32\\tar.exe、zip 遇 tar ENOENT 回退 PowerShell 与 HTTPS→HTTP 降级重定向守卫', async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'bne-win-zip-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const mockWinRoot = join(work, 'mock-win');
+  mkdirSync(join(mockWinRoot, 'System32'), { recursive: true });
+  writeFileSync(join(mockWinRoot, 'System32', 'tar.exe'), '');
+  assert.equal(tarBin('win32', { SystemRoot: mockWinRoot }), win32.join(mockWinRoot, 'System32', 'tar.exe'));
+  assert.equal(tarBin('win32', { SystemRoot: 'D:\\Windows' }, () => true), 'D:\\Windows\\System32\\tar.exe');
+  assert.equal(tarBin('win32', { SystemRoot: 'D:\\Windows' }, () => false), 'tar');
+  assert.equal(tarBin('win32', {}, () => true), 'C:\\Windows\\System32\\tar.exe');
+  assert.equal(tarBin('darwin', {}), 'tar');
+  assert.equal(tarBin('linux', {}), 'tar');
+
+  // 非 loopback HTTPS → HTTP 降级重定向必须拒绝；HTTPS → HTTPS 与本机 loopback 允许
+  assert.throws(
+    () => assertSafeRedirect(new URL('https://github.com/a.tar.zst'), new URL('http://evil.example.com/a.tar.zst')),
+    /HTTPS→HTTP/,
+  );
+  assert.doesNotThrow(() => assertSafeRedirect(new URL('https://github.com/a.tar.zst'), new URL('https://objects.githubusercontent.com/a.tar.zst')));
+  assert.doesNotThrow(() => assertSafeRedirect(new URL('https://localhost/a.tar.zst'), new URL('http://127.0.0.1:8080/a.tar.zst')));
+
+  // 模拟 win32 上 zip 解包时 tar 抛 ENOENT → 必须正确回退调用 powershell Expand-Archive（经 -EncodedCommand + 环境变量传参）
+  const version = '0.1.0-win-test';
+  const sourceTree = 'b'.repeat(40);
+  const fakeBinBody = 'win-binary-content';
+  const fakeLibBody = 'win-dll-content';
+  const fakeThemeBody = ':root { --win: 1; }\n';
+  const fakeZip = join(work, 'beiming-r3d-0.1.0-win-test-win32-x64.zip');
+  writeFileSync(fakeZip, makeZipArchive([
+    { name: 'bin/beiming-r3d.exe', content: fakeBinBody },
+    { name: 'bin/beiming_r3d_bundle.dll', content: fakeLibBody },
+    { name: 'share/beiming_r3d/VERSION', content: `${version}\n` },
+    { name: 'share/beiming_r3d/sdk/r3d/src/index.ts', content: 'export const win = true;\n' },
+    { name: `share/beiming_r3d/${THEME_ASSET}`, content: fakeThemeBody },
+  ]));
+  const fakeSdkStage = join(work, 'sdk-ref');
+  mkdirSync(join(fakeSdkStage, 'r3d', 'src'), { recursive: true });
+  writeFileSync(join(fakeSdkStage, 'r3d', 'src', 'index.ts'), 'export const win = true;\n');
+  const expectedSdkSha = hashSdkTree(fakeSdkStage);
+
+  const manifest = {
+    schemaVersion: 1,
+    binaryName: 'beiming-r3d',
+    version,
+    releaseTag: 'r3d-v0.1.0-win-test',
+    sourceTree,
+    releaseBase: 'http://127.0.0.1:1/unused',
+    platforms: {
+      'win32-x64': {
+        platformDir: 'windows-x64',
+        binaryName: 'beiming-r3d.exe',
+        bundleLibName: 'beiming_r3d_bundle.dll',
+        status: 'ready',
+        binarySha256: sha(Buffer.from(fakeBinBody)),
+        bundleSha256: sha(Buffer.from(fakeLibBody)),
+        sdkSha256: expectedSdkSha,
+        themeSha256: sha(Buffer.from(fakeThemeBody)),
+        archives: {
+          zip: { file: 'beiming-r3d-0.1.0-win-test-win32-x64.zip', sha256: sha(readFileSync(fakeZip)) },
+        },
+      },
+    },
+  };
+
+  const invoked = [];
+  const mockRun = (cmd, args, opts) => {
+    invoked.push({ cmd, args, opts });
+    if (cmd.toLowerCase().endsWith('tar.exe') || cmd === 'tar') {
+      throw Object.assign(new Error(`找不到 tar（${cmd}）`), { code: 'env.missing-program', exitCode: EXIT.ENV });
+    }
+    if (cmd === 'powershell') {
+      assert.equal(args.includes('-Command'), false, 'PowerShell 回退禁止使用 -Command 拼接路径');
+      const encIdx = args.indexOf('-EncodedCommand');
+      assert.ok(encIdx >= 0 && args[encIdx + 1], `应通过 -EncodedCommand 调用 PowerShell：${JSON.stringify(args)}`);
+      const decoded = Buffer.from(args[encIdx + 1], 'base64').toString('utf16le');
+      assert.match(decoded, /Expand-Archive\s+-LiteralPath\s+\$env:PS_ZIP_ARCHIVE_PATH\s+-DestinationPath\s+\$env:PS_ZIP_DEST_PATH\s+-Force/);
+      assert.equal(opts?.env?.PS_ZIP_ARCHIVE_PATH, fakeZip);
+      const stageDir = opts?.env?.PS_ZIP_DEST_PATH;
+      assert.ok(stageDir, '应通过 PS_ZIP_DEST_PATH 环境变量传递解压目标目录');
+      mkdirSync(join(stageDir, 'bin'), { recursive: true });
+      mkdirSync(join(stageDir, 'share', 'beiming_r3d', 'sdk', 'r3d', 'src'), { recursive: true });
+      mkdirSync(dirname(join(stageDir, 'share', 'beiming_r3d', THEME_ASSET)), { recursive: true });
+      writeFileSync(join(stageDir, 'bin', 'beiming-r3d.exe'), fakeBinBody);
+      writeFileSync(join(stageDir, 'bin', 'beiming_r3d_bundle.dll'), fakeLibBody);
+      writeFileSync(join(stageDir, 'share', 'beiming_r3d', 'VERSION'), `${version}\n`);
+      writeFileSync(join(stageDir, 'share', 'beiming_r3d', 'sdk', 'r3d', 'src', 'index.ts'), 'export const win = true;\n');
+      writeFileSync(join(stageDir, 'share', 'beiming_r3d', THEME_ASSET), fakeThemeBody);
+      return { status: 0, stdout: '', stderr: '' };
+    }
+    throw new Error(`unexpected cmd ${cmd}`);
+  };
+
+  const outDest = join(work, 'win-dest');
+  const res = await installRuntime({
+    manifest,
+    from: fakeZip,
+    dest: outDest,
+    platform: 'win32',
+    arch: 'x64',
+    format: 'zip',
+    env: { SystemRoot: 'C:\\Windows' },
+    run: mockRun,
+  });
+  assert.equal(res.status, 'installed');
+  assert.equal(invoked[0].cmd, 'C:\\Windows\\System32\\tar.exe', 'win32 应优先尝试 System32\\tar.exe');
+  assert.equal(invoked[1].cmd, 'powershell', 'tar 抛 ENOENT 后应回退到 powershell Expand-Archive');
+});
+
+test('归档解包前安全门：tar 符号链接/硬链接逃逸、zip 路径穿越/链接与 PowerShell 智能单引号防注入回归', async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'bne-install-sec-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const syn = buildSyntheticRelease(join(work, 'base'));
+  const outsideDir = join(work, 'outside');
+  mkdirSync(outsideDir, { recursive: true });
+
+  const makeManifestForArchive = (formatKey, archivePath, { relPlat = syn.relPlat } = {}) => {
+    const m = structuredClone(syn.manifest);
+    if (!m.platforms[relPlat]) {
+      m.platforms[relPlat] = structuredClone(m.platforms[syn.relPlat]);
+    }
+    m.platforms[relPlat].archives[formatKey] = {
+      file: `evil.${formatKey}`,
+      sha256: sha(readFileSync(archivePath)),
+    };
+    return m;
+  };
+
+  // 1. tar.gz 含符号链接逃逸（先建 symlink 指向 staging 外目录，再经该 symlink 写文件）→ 在 tar -xzf 执行前即拦截，零外部落盘
+  const symlinkTarBuf = makeTarArchive([
+    { name: 'escape', typeflag: '2', linkname: outsideDir },
+    { name: 'escape/pwned.txt', typeflag: '0', content: 'pwned-via-symlink\n' },
+  ]);
+  const symlinkTarGz = join(work, 'symlink-escape.tar.gz');
+  writeFileSync(symlinkTarGz, gzipSync(symlinkTarBuf));
+  await assert.rejects(
+    assertSafeTarGzFile(symlinkTarGz),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+  );
+  let tarInvocations = 0;
+  const spyRun = () => {
+    tarInvocations++;
+    throw new Error('不应在预检拒绝后调用外部解压进程');
+  };
+  await assert.rejects(
+    installRuntime({
+      manifest: makeManifestForArchive('gz', symlinkTarGz),
+      from: symlinkTarGz,
+      dest: join(work, 'dest-symlink-spy'),
+      format: 'gz',
+      run: spyRun,
+    }),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+  );
+  assert.equal(tarInvocations, 0, 'tar.gz 含 symlink 时绝不能调用 tar 解包');
+  // 真实 runQuick 路径也必须在解压前拒绝且不向 outsideDir 落盘
+  await assert.rejects(
+    installRuntime({
+      manifest: makeManifestForArchive('gz', symlinkTarGz),
+      from: symlinkTarGz,
+      dest: join(work, 'dest-symlink-real'),
+      format: 'gz',
+    }),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+  );
+  assert.equal(existsSync(join(outsideDir, 'pwned.txt')), false, 'symlink 逃逸文件绝不得落盘到 staging 外');
+
+  // 2. tar.gz 含硬链接 → 在 tar -xzf 执行前即拦截
+  const hardlinkTarBuf = makeTarArchive([
+    { name: 'bin/hl', typeflag: '1', linkname: 'bin/target' },
+  ]);
+  const hardlinkTarGz = join(work, 'hardlink-escape.tar.gz');
+  writeFileSync(hardlinkTarGz, gzipSync(hardlinkTarBuf));
+  await assert.rejects(
+    installRuntime({
+      manifest: makeManifestForArchive('gz', hardlinkTarGz),
+      from: hardlinkTarGz,
+      dest: join(work, 'dest-hardlink'),
+      format: 'gz',
+      run: spyRun,
+    }),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+  );
+  assert.equal(tarInvocations, 0, 'tar.gz 含 hardlink 时绝不能调用 tar 解包');
+
+  // 3. tar.zst 含符号链接 → 解压出 tar 后、调用 tar -xf 前即拦截
+  if (supportsNodeZstd() && typeof zstdCompressSync === 'function') {
+    const symlinkTarZst = join(work, 'symlink-escape.tar.zst');
+    writeFileSync(symlinkTarZst, zstdCompressSync(symlinkTarBuf));
+    await assert.rejects(
+      installRuntime({
+        manifest: makeManifestForArchive('zst', symlinkTarZst),
+        from: symlinkTarZst,
+        dest: join(work, 'dest-zst-symlink'),
+        format: 'zst',
+        run: spyRun,
+      }),
+      e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+    );
+    assert.equal(tarInvocations, 0, 'tar.zst 含 symlink 时绝不能调用 tar 解包');
+  }
+
+  // 4. zip 含 ../ 越界条目 → 在 tar / PowerShell Expand-Archive 执行前即拦截
+  const traversalZip = join(work, 'traversal.zip');
+  writeFileSync(traversalZip, makeZipArchive([
+    { name: '../escape.txt', content: 'pwned-via-zip\n' },
+  ]));
+  await assert.rejects(
+    assertSafeZipFile(traversalZip),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+  );
+  await assert.rejects(
+    installRuntime({
+      manifest: makeManifestForArchive('zip', traversalZip, { relPlat: 'win32-x64' }),
+      from: traversalZip,
+      dest: join(work, 'dest-zip-traversal'),
+      platform: 'win32',
+      arch: 'x64',
+      format: 'zip',
+      run: spyRun,
+    }),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+  );
+  assert.equal(tarInvocations, 0, 'zip 含 ../ 越界条目时绝不能调用 tar 或 PowerShell');
+  assert.equal(existsSync(join(work, 'escape.txt')), false, 'zip 越界文件绝不得落盘');
+
+  // 5. zip 含 Unix 符号链接或 Windows 重解析点 → 解包前即拦截
+  const symlinkZip = join(work, 'symlink.zip');
+  writeFileSync(symlinkZip, makeZipArchive([
+    { name: 'escape', content: outsideDir, versionMadeBy: (3 << 8) | 20, externalAttr: (0o120777 << 16) >>> 0 },
+  ]));
+  await assert.rejects(
+    installRuntime({
+      manifest: makeManifestForArchive('zip', symlinkZip, { relPlat: 'win32-x64' }),
+      from: symlinkZip,
+      dest: join(work, 'dest-zip-symlink'),
+      platform: 'win32',
+      arch: 'x64',
+      format: 'zip',
+      run: spyRun,
+    }),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+  );
+  const reparseZip = join(work, 'reparse.zip');
+  writeFileSync(reparseZip, makeZipArchive([
+    { name: 'escape', content: '', versionMadeBy: 20, externalAttr: 0x0400 },
+  ]));
+  await assert.rejects(
+    assertSafeZipFile(reparseZip),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+  );
+  assert.equal(tarInvocations, 0, 'zip 含链接/重解析点时绝不能调用 tar 或 PowerShell');
+
+  // 6. Windows PowerShell 路径含 ASCII 单引号 ' 及 Unicode 智能单引号 U+2018/U+2019 → 经 -EncodedCommand + 环境变量安全传参，零注入
+  const trickyDir = join(work, "o'ne \u2018;calc\u2019 dir");
+  mkdirSync(trickyDir, { recursive: true });
+  const version = '0.1.0-ps-quote';
+  const fakeBinBody = 'ps-quote-bin';
+  const fakeLibBody = 'ps-quote-dll';
+  const fakeThemeBody = ':root { --q: 1; }\n';
+  const trickyZip = join(trickyDir, "r3d's \u2018quoted\u2019.zip");
+  writeFileSync(trickyZip, makeZipArchive([
+    { name: 'bin/beiming-r3d.exe', content: fakeBinBody },
+    { name: 'bin/beiming_r3d_bundle.dll', content: fakeLibBody },
+    { name: 'share/beiming_r3d/VERSION', content: `${version}\n` },
+    { name: 'share/beiming_r3d/sdk/r3d/src/index.ts', content: 'export const q = true;\n' },
+    { name: `share/beiming_r3d/${THEME_ASSET}`, content: fakeThemeBody },
+  ]));
+  const trickyDest = join(trickyDir, "dest's \u2018;Write-Output PWNED\u2019");
+  const sdkRef = join(work, 'ps-quote-sdk');
+  mkdirSync(join(sdkRef, 'r3d', 'src'), { recursive: true });
+  writeFileSync(join(sdkRef, 'r3d', 'src', 'index.ts'), 'export const q = true;\n');
+
+  const directInv = buildPowerShellExpandInvocation(trickyZip, trickyDest, { SystemRoot: 'C:\\Windows' });
+  assert.equal(directInv.args.includes('-Command'), false);
+  const directDecoded = Buffer.from(directInv.args[directInv.args.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le');
+  for (const forbidden of ["'", '\u2018', '\u2019', 'calc', 'PWNED', trickyZip, trickyDest]) {
+    assert.equal(directDecoded.includes(forbidden), false, `PowerShell 脚本不得拼入危险字符或路径片段：${forbidden}`);
+    assert.equal(directInv.args.some(a => a.includes(forbidden)), false, `PowerShell 参数数组不得含未隔离路径：${forbidden}`);
+  }
+  assert.equal(directInv.env.PS_ZIP_ARCHIVE_PATH, trickyZip);
+  assert.equal(directInv.env.PS_ZIP_DEST_PATH, trickyDest);
+
+  const psManifest = {
+    schemaVersion: 1,
+    binaryName: 'beiming-r3d',
+    version,
+    releaseTag: 'r3d-v0.1.0-ps-quote',
+    sourceTree: 'c'.repeat(40),
+    releaseBase: 'http://127.0.0.1:1/unused',
+    platforms: {
+      'win32-x64': {
+        platformDir: 'windows-x64',
+        binaryName: 'beiming-r3d.exe',
+        bundleLibName: 'beiming_r3d_bundle.dll',
+        status: 'ready',
+        binarySha256: sha(Buffer.from(fakeBinBody)),
+        bundleSha256: sha(Buffer.from(fakeLibBody)),
+        sdkSha256: hashSdkTree(sdkRef),
+        themeSha256: sha(Buffer.from(fakeThemeBody)),
+        archives: { zip: { file: 'r3d.zip', sha256: sha(readFileSync(trickyZip)) } },
+      },
+    },
+  };
+  let capturedPs = null;
+  const mockQuoteRun = (cmd, args, opts) => {
+    if (cmd.toLowerCase().endsWith('tar.exe') || cmd === 'tar') {
+      throw Object.assign(new Error('missing tar'), { code: 'env.missing-program', exitCode: EXIT.ENV });
+    }
+    if (cmd === 'powershell') {
+      capturedPs = { args, env: opts?.env };
+      const stageDir = opts?.env?.PS_ZIP_DEST_PATH;
+      mkdirSync(join(stageDir, 'bin'), { recursive: true });
+      mkdirSync(join(stageDir, 'share', 'beiming_r3d', 'sdk', 'r3d', 'src'), { recursive: true });
+      mkdirSync(dirname(join(stageDir, 'share', 'beiming_r3d', THEME_ASSET)), { recursive: true });
+      writeFileSync(join(stageDir, 'bin', 'beiming-r3d.exe'), fakeBinBody);
+      writeFileSync(join(stageDir, 'bin', 'beiming_r3d_bundle.dll'), fakeLibBody);
+      writeFileSync(join(stageDir, 'share', 'beiming_r3d', 'VERSION'), `${version}\n`);
+      writeFileSync(join(stageDir, 'share', 'beiming_r3d', 'sdk', 'r3d', 'src', 'index.ts'), 'export const q = true;\n');
+      writeFileSync(join(stageDir, 'share', 'beiming_r3d', THEME_ASSET), fakeThemeBody);
+      return { status: 0, stdout: '', stderr: '' };
+    }
+    throw new Error(`unexpected cmd ${cmd}`);
+  };
+  const psRes = await installRuntime({
+    manifest: psManifest,
+    from: trickyZip,
+    dest: trickyDest,
+    platform: 'win32',
+    arch: 'x64',
+    format: 'zip',
+    env: { SystemRoot: 'C:\\Windows' },
+    run: mockQuoteRun,
+  });
+  assert.equal(psRes.status, 'installed');
+  assert.ok(capturedPs, '应走 PowerShell 回退解压');
+  assert.equal(capturedPs.args.includes('-Command'), false);
+  const decodedPs = Buffer.from(capturedPs.args[capturedPs.args.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le');
+  assert.equal(decodedPs.includes("'"), false);
+  assert.equal(decodedPs.includes('\u2018'), false);
+  assert.equal(decodedPs.includes('\u2019'), false);
+  assert.equal(capturedPs.env.PS_ZIP_ARCHIVE_PATH, trickyZip);
+  assert.ok(capturedPs.env.PS_ZIP_DEST_PATH.includes("o'ne \u2018;calc\u2019 dir"), '含单引号与智能单引号的解压路径应原样经环境变量传递');
+});
+
+test('Tar 解析安全门负向回归（R2 P1-1/P1-2）：目录头夹带、PAX GNU.sparse、oldgnu/ustar prefix 绕过与 staging 非常规文件拒收', async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'bne-tar-r2-sec-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const syn = buildSyntheticRelease(join(work, 'base'));
+  const outsideDir = join(work, 'outside');
+  mkdirSync(outsideDir, { recursive: true });
+
+  const makeManifestFor = (formatKey, archivePath) => {
+    const m = structuredClone(syn.manifest);
+    m.platforms[syn.relPlat].archives[formatKey] = {
+      file: `sec.${formatKey}`,
+      sha256: sha(readFileSync(archivePath)),
+    };
+    return m;
+  };
+
+  let tarInvocations = 0;
+  const spyRun = () => {
+    tarInvocations++;
+    throw new Error('预检拒收后绝不得调用外部 tar 解包');
+  };
+
+  const assertTarGzRejectedEndToEnd = async (label, rawTarBuf) => {
+    const gzPath = join(work, `${label}.tar.gz`);
+    writeFileSync(gzPath, gzipSync(rawTarBuf));
+    await assert.rejects(
+      assertSafeTarGzFile(gzPath),
+      e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+      `${label}：assertSafeTarGzFile 必须以 contract.archive-path 拒收`,
+    );
+    const beforeCalls = tarInvocations;
+    await assert.rejects(
+      installRuntime({
+        manifest: makeManifestFor('gz', gzPath),
+        from: gzPath,
+        dest: join(work, `dest-spy-${label}`),
+        format: 'gz',
+        run: spyRun,
+      }),
+      e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+      `${label}：installRuntime(spy) 必须在解包前拒收`,
+    );
+    assert.equal(tarInvocations, beforeCalls, `${label}：被拒收后不得调用外部 tar`);
+    // 真实 GNU tar 路径同样必须在解包前拒收，零绕过
+    await assert.rejects(
+      installRuntime({
+        manifest: makeManifestFor('gz', gzPath),
+        from: gzPath,
+        dest: join(work, `dest-real-${label}`),
+        format: 'gz',
+      }),
+      e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+      `${label}：真实 tar 路径必须以 contract.archive-path 拒收`,
+    );
+    if (supportsNodeZstd() && typeof zstdCompressSync === 'function') {
+      const zstPath = join(work, `${label}.tar.zst`);
+      writeFileSync(zstPath, zstdCompressSync(rawTarBuf));
+      await assert.rejects(
+        installRuntime({
+          manifest: makeManifestFor('zst', zstPath),
+          from: zstPath,
+          dest: join(work, `dest-zst-${label}`),
+          format: 'zst',
+          run: spyRun,
+        }),
+        e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+        `${label}：tar.zst 路径必须在解包前拒收`,
+      );
+      assert.equal(tarInvocations, beforeCalls, `${label}：tar.zst 拒收后不得调用外部 tar`);
+    }
+  };
+
+  // ① typeflag='5' + ustar 非零 size=1024 夹带逃逸 symlink / FIFO / ../pwned.txt → 解包前拒收且 staging 外零落盘
+  const smuggledTraversal = Buffer.concat([
+    makeRawTarHeader({ name: '../pwned.txt', typeByte: '0', size: 6 }),
+    padTarData('pwned\n'),
+  ]);
+  assert.equal(smuggledTraversal.length, 1024);
+  const dirSmuggleTraversal = Buffer.concat([
+    makeRawTarHeader({ name: 'dir/', typeByte: '5', size: 1024 }),
+    smuggledTraversal,
+    Buffer.alloc(1024, 0),
+  ]);
+  await assertTarGzRejectedEndToEnd('p1-1-dir-ustar-traversal', dirSmuggleTraversal);
+  assert.equal(existsSync(join(work, 'pwned.txt')), false, '夹带的 ../pwned.txt 不得在 staging 外落盘');
+
+  const smuggledSymlinkAndFifo = Buffer.concat([
+    makeRawTarHeader({ name: 'escape', typeByte: '2', size: 0, linkname: outsideDir }),
+    makeRawTarHeader({ name: 'evil-fifo', typeByte: '6', size: 0 }),
+  ]);
+  assert.equal(smuggledSymlinkAndFifo.length, 1024);
+  const dirSmuggleSymlinkFifo = Buffer.concat([
+    makeRawTarHeader({ name: 'dir/', typeByte: '5', size: 1024 }),
+    smuggledSymlinkAndFifo,
+    makeRawTarHeader({ name: 'escape/pwned.txt', typeByte: '0', size: 6 }),
+    padTarData('pwned\n'),
+    Buffer.alloc(1024, 0),
+  ]);
+  await assertTarGzRejectedEndToEnd('p1-1-dir-ustar-symlink-fifo', dirSmuggleSymlinkFifo);
+  assert.equal(existsSync(join(outsideDir, 'pwned.txt')), false, '夹带的 symlink 逃逸文件不得落盘到 staging 外');
+
+  // ② typeflag='5' + PAX 'x'/'g' size=1024 及旧 V7 typeByte=0 尾斜杠目录非零 size → 全部拒收
+  const dirPaxXSize = Buffer.concat([
+    makePaxHeaderEntry('x', [['size', '1024']]),
+    makeRawTarHeader({ name: 'dir/', typeByte: '5', size: 0 }),
+    smuggledTraversal,
+    Buffer.alloc(1024, 0),
+  ]);
+  await assertTarGzRejectedEndToEnd('p1-1-dir-pax-x-size', dirPaxXSize);
+
+  const dirPaxGSize = Buffer.concat([
+    makePaxHeaderEntry('g', [['size', '1024']]),
+    makeRawTarHeader({ name: 'dir/', typeByte: '5', size: 0 }),
+    smuggledTraversal,
+    Buffer.alloc(1024, 0),
+  ]);
+  await assertTarGzRejectedEndToEnd('p1-1-dir-pax-g-size', dirPaxGSize);
+
+  const v7DirNonZero = Buffer.concat([
+    makeRawTarHeader({ name: 'v7dir/', typeByte: 0, size: 1024, magic: '', version: '' }),
+    smuggledTraversal,
+    Buffer.alloc(1024, 0),
+  ]);
+  await assertTarGzRejectedEndToEnd('p1-1-v7-dir-nonzero-size', v7DirNonZero);
+
+  const v7DirPaxSize = Buffer.concat([
+    makePaxHeaderEntry('x', [['path', 'v7paxdir/'], ['size', '1024']]),
+    makeRawTarHeader({ name: 'v7paxdir', typeByte: 0, size: 0, magic: '', version: '' }),
+    smuggledTraversal,
+    Buffer.alloc(1024, 0),
+  ]);
+  await assertTarGzRejectedEndToEnd('p1-1-v7-dir-pax-size', v7DirPaxSize);
+  assert.equal(existsSync(join(work, 'pwned.txt')), false, 'PAX/V7 目录夹带不得产生外部文件');
+
+  // ③ PAX 'x'/'g' 含 GNU.sparse.name=../evil.txt 与 Windows 盘符路径（及任意 GNU.sparse.*）→ 全部拒收
+  const winDriveEvil = ['C:', 'evil.txt'].join('/');
+  const safeFileEntry = Buffer.concat([
+    makeRawTarHeader({ name: 'safe.txt', typeByte: '0', size: 5 }),
+    padTarData('hello'),
+  ]);
+  for (const [tag, paxType, key, val] of [
+    ['pax-x-sparse-traversal', 'x', 'GNU.sparse.name', '../evil.txt'],
+    ['pax-g-sparse-traversal', 'g', 'GNU.sparse.name', '../evil.txt'],
+    ['pax-x-sparse-win-drive', 'x', 'GNU.sparse.name', winDriveEvil],
+    ['pax-g-sparse-win-drive', 'g', 'GNU.sparse.name', winDriveEvil],
+    ['pax-x-sparse-major', 'x', 'GNU.sparse.major', '1'],
+  ]) {
+    const sparseTar = Buffer.concat([
+      makePaxHeaderEntry(paxType, [[key, val]]),
+      safeFileEntry,
+      Buffer.alloc(1024, 0),
+    ]);
+    await assertTarGzRejectedEndToEnd(`p1-2-${tag}`, sparseTar);
+  }
+  assert.equal(existsSync(join(work, 'evil.txt')), false, 'PAX GNU.sparse 注入不得在 staging 外落盘');
+
+  // ④ oldgnu 'ustar  \0' + rawName=Windows 盘符路径 / '/tmp/evil.txt' + bytes 345..500 'safe\0' → 拒收
+  for (const [tag, badName] of [
+    ['oldgnu-win-drive', winDriveEvil],
+    ['oldgnu-abs-path', '/tmp/evil.txt'],
+  ]) {
+    const hdr = makeRawTarHeader({
+      name: badName,
+      typeByte: '0',
+      size: 5,
+      magic: 'ustar  \0',
+      version: '',
+      prefix: 'safe',
+    });
+    assert.equal(hdr[262], 0x20, 'oldgnu magic 第 6 字节应为 0x20 空格');
+    assert.equal(hdr.subarray(345, 350).toString('ascii'), 'safe\0', 'bytes 345..500 应填入伪装 safe\\0');
+    const oldgnuTar = Buffer.concat([hdr, padTarData('evil\n'), Buffer.alloc(1024, 0)]);
+    await assertTarGzRejectedEndToEnd(`p1-2-${tag}`, oldgnuTar);
+  }
+
+  // ⑤ 合法 POSIX 'ustar\0' 配 prefix='safe' + rawName=Windows 盘符路径（与 '/tmp/evil.txt'）→ 亦必须拒收
+  for (const [tag, badRawName] of [
+    ['ustar-prefix-win-drive', winDriveEvil],
+    ['ustar-prefix-abs-path', '/tmp/evil.txt'],
+  ]) {
+    const hdr = makeRawTarHeader({
+      name: badRawName,
+      typeByte: '0',
+      size: 5,
+      magic: 'ustar\0',
+      version: '00',
+      prefix: 'safe',
+    });
+    assert.equal(hdr[262], 0x00, 'POSIX ustar magic 第 6 字节应为 0x00');
+    const ustarSmuggle = Buffer.concat([hdr, padTarData('evil\n'), Buffer.alloc(1024, 0)]);
+    await assertTarGzRejectedEndToEnd(`p1-2-${tag}`, ustarSmuggle);
+  }
+
+  // 正向对照：合法 POSIX 'ustar\0' 配安全 prefix + 安全 rawName + 零大小目录条目必须通过预检
+  const validUstarTar = Buffer.concat([
+    makeRawTarHeader({ name: 'share/', typeByte: '5', size: 0, magic: 'ustar\0', version: '00' }),
+    makeRawTarHeader({ name: 'VERSION', typeByte: '0', size: 6, magic: 'ustar\0', version: '00', prefix: 'share/beiming_r3d' }),
+    padTarData('0.1.0\n'),
+    Buffer.alloc(1024, 0),
+  ]);
+  const validUstarGz = join(work, 'valid-ustar-prefix.tar.gz');
+  writeFileSync(validUstarGz, gzipSync(validUstarTar));
+  await assert.doesNotReject(assertSafeTarGzFile(validUstarGz));
+
+  // ⑥ assertStagingNoEscape 收紧验证：仅允许普通文件与目录，显式拒绝任意 symlink（含指向目录内）及 FIFO / socket
+  const cleanStage = join(work, 'stage-clean');
+  mkdirSync(join(cleanStage, 'bin'), { recursive: true });
+  writeFileSync(join(cleanStage, 'bin', 'ok.txt'), 'ok\n');
+  await assert.doesNotReject(assertStagingNoEscape(cleanStage));
+
+  if (process.platform !== 'win32') {
+    const inRootSymStage = join(work, 'stage-inroot-symlink');
+    mkdirSync(join(inRootSymStage, 'bin'), { recursive: true });
+    writeFileSync(join(inRootSymStage, 'bin', 'target.txt'), 'ok\n');
+    symlinkSync(join(inRootSymStage, 'bin', 'target.txt'), join(inRootSymStage, 'bin', 'link.txt'));
+    await assert.rejects(
+      assertStagingNoEscape(inRootSymStage),
+      e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+      'assertStagingNoEscape 必须拒绝 staging 内的符号链接',
+    );
+
+    const fifoStage = join(work, 'stage-fifo');
+    mkdirSync(fifoStage, { recursive: true });
+    const mkfifoRes = spawnSync('mkfifo', [join(fifoStage, 'pipe')], { encoding: 'utf8', timeout: 10000 });
+    assert.equal(mkfifoRes.status, 0, `mkfifo 失败：${mkfifoRes.stderr}`);
+    await assert.rejects(
+      assertStagingNoEscape(fifoStage),
+      e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+      'assertStagingNoEscape 必须拒绝 FIFO 命名管道',
+    );
+
+    const sockStage = join(work, 'stage-sock');
+    mkdirSync(sockStage, { recursive: true });
+    const sockPath = join(sockStage, 'ipc.sock');
+    const sockServer = net.createServer();
+    await new Promise((resolve, reject) => {
+      sockServer.once('error', reject);
+      sockServer.listen(sockPath, resolve);
+    });
+    try {
+      await assert.rejects(
+        assertStagingNoEscape(sockStage),
+        e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+        'assertStagingNoEscape 必须拒绝 Unix domain socket',
+      );
+    } finally {
+      await new Promise(resolve => sockServer.close(resolve));
+    }
+
+    const hardlinkStage = join(work, 'stage-hardlink');
+    mkdirSync(join(hardlinkStage, 'bin'), { recursive: true });
+    writeFileSync(join(hardlinkStage, 'bin', 'orig.txt'), 'ok\n');
+    linkSync(join(hardlinkStage, 'bin', 'orig.txt'), join(hardlinkStage, 'bin', 'hard.txt'));
+    await assert.rejects(
+      assertStagingNoEscape(hardlinkStage),
+      e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+      'assertStagingNoEscape 必须拒绝硬链接（nlink > 1）',
+    );
+  }
+});
+
+test('单解析器纯 Node Tar 解包（R4 根治）：零外部 tar 调用、POSIX 可执行位保留与 R3 P1 全部负向向量回归', async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'bne-pure-node-tar-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const syn = buildSyntheticRelease(join(work, 'base'));
+  const outsideDir = join(work, 'outside');
+  mkdirSync(outsideDir, { recursive: true });
+
+  const makeManifestFor = (formatKey, archivePath) => {
+    const m = structuredClone(syn.manifest);
+    m.platforms[syn.relPlat].archives[formatKey] = {
+      file: `r4.${formatKey}`,
+      sha256: sha(readFileSync(archivePath)),
+    };
+    return m;
+  };
+
+  let externalCmdCalls = 0;
+  const forbidExternalRun = (cmd, args) => {
+    externalCmdCalls++;
+    throw new Error(`纯 Node tar 解包路径禁止调用外部命令：${cmd} ${JSON.stringify(args)}`);
+  };
+
+  // A. 端到端安装 .tar.gz（以及 Node 支持时的 .tar.zst）全程零外部 tar 调用，且保留 POSIX 可执行位
+  const gzDest = join(work, 'dest-pure-gz');
+  const gzInstalled = await installRuntime({
+    manifest: syn.manifest,
+    from: syn.gzPath,
+    dest: gzDest,
+    format: 'gz',
+    run: forbidExternalRun,
+  });
+  assert.equal(gzInstalled.status, 'installed');
+  assert.equal(externalCmdCalls, 0, '.tar.gz 解包全程必须零外部 tar 调用');
+  if (process.platform !== 'win32') {
+    assert.equal(lstatSync(gzInstalled.exe).mode & 0o777, 0o755, 'beiming-r3d 二进制必须具备 0755 可执行权限');
+  }
+  if (syn.zstPath) {
+    const zstDest = join(work, 'dest-pure-zst');
+    const zstInstalled = await installRuntime({
+      manifest: syn.manifest,
+      from: syn.zstPath,
+      dest: zstDest,
+      format: 'zst',
+      run: forbidExternalRun,
+    });
+    assert.equal(zstInstalled.status, 'installed');
+    assert.equal(externalCmdCalls, 0, '.tar.zst 解包全程必须零外部 tar 调用');
+    if (process.platform !== 'win32') {
+      assert.equal(lstatSync(zstInstalled.exe).mode & 0o777, 0o755, '.tar.zst 解出的 beiming-r3d 必须具备 0755 可执行权限');
+    }
+  }
+
+  // 直接调用 extractTarGzFile 验证按 tar header mode 精确保留可执行位并剥离 setuid/world-writable
+  const permTar = Buffer.concat([
+    makeRawTarHeader({ name: 'bin/', typeByte: '5', size: 0, mode: 0o755 }),
+    makeRawTarHeader({ name: 'bin/beiming-r3d', typeByte: '0', size: 12, mode: 0o4755 }),
+    padTarData('#!/bin/sh\n:\n'),
+    makeRawTarHeader({ name: 'share/', typeByte: '5', size: 0, mode: 0o755 }),
+    makeRawTarHeader({ name: 'share/VERSION', typeByte: '0', size: 6, mode: 0o666 }),
+    padTarData('0.1.0\n'),
+    Buffer.alloc(1024, 0),
+  ]);
+  const permGz = join(work, 'perm-check.tar.gz');
+  writeFileSync(permGz, gzipSync(permTar));
+  const permStage = join(work, 'stage-perm');
+  await extractTarGzFile(permGz, permStage);
+  assert.equal(readFileSync(join(permStage, 'bin', 'beiming-r3d'), 'utf8'), '#!/bin/sh\n:\n');
+  assert.equal(readFileSync(join(permStage, 'share', 'VERSION'), 'utf8'), '0.1.0\n');
+  if (process.platform !== 'win32') {
+    assert.equal(lstatSync(join(permStage, 'bin', 'beiming-r3d')).mode & 0o7777, 0o755, '可执行文件应保留 0755 且剥离 setuid 位');
+    assert.equal(lstatSync(join(permStage, 'share', 'VERSION')).mode & 0o7777, 0o644, '非可执行文件应为 0644 且剥离 world-writable 位');
+  }
+
+  const assertRejectedTarGz = async (label, rawTarBuf, expectedCode) => {
+    const gzPath = join(work, `${label}.tar.gz`);
+    writeFileSync(gzPath, gzipSync(rawTarBuf));
+    const checkErr = e => e.exitCode === EXIT.CONTRACT && (expectedCode ? e.code === expectedCode : true);
+    await assert.rejects(assertSafeTarGzFile(gzPath), checkErr, `${label}：assertSafeTarGzFile 必须拒收`);
+    await assert.rejects(
+      extractTarGzFile(gzPath, join(work, `stage-${label}`)),
+      checkErr,
+      `${label}：extractTarGzFile 必须拒收`,
+    );
+    await assert.rejects(
+      installRuntime({
+        manifest: makeManifestFor('gz', gzPath),
+        from: gzPath,
+        dest: join(work, `dest-${label}`),
+        format: 'gz',
+        run: forbidExternalRun,
+      }),
+      checkErr,
+      `${label}：installRuntime 必须拒收`,
+    );
+    assert.equal(externalCmdCalls, 0, `${label}：绝不得调用外部 tar`);
+  };
+
+  // ① 连续两条 PAX 'x'（首条 size=1536 次条 path=safe.txt）夹带恶意头 → 拒收
+  const smuggledSymlink = Buffer.concat([
+    makeRawTarHeader({ name: 'escape', typeByte: '2', size: 0, linkname: outsideDir }),
+    makeRawTarHeader({ name: 'escape/pwned.txt', typeByte: '0', size: 6 }),
+    padTarData('pwned\n'),
+  ]);
+  assert.equal(smuggledSymlink.length, 1536);
+  const doublePaxX = Buffer.concat([
+    makePaxHeaderEntry('x', [['size', '1536']], 'PaxHeader/first'),
+    makePaxHeaderEntry('x', [['path', 'safe.txt']], 'PaxHeader/second'),
+    makeRawTarHeader({ name: 'placeholder.txt', typeByte: '0', size: 0 }),
+    smuggledSymlink,
+    Buffer.alloc(1024, 0),
+  ]);
+  await assertRejectedTarGz('r3-double-pax-x', doublePaxX, 'contract.archive-path');
+  assert.equal(existsSync(join(outsideDir, 'pwned.txt')), false, '双 PAX x 夹带 symlink 不得落盘');
+
+  // 混用 PAX 'x' 与 GNU 'L' → 拒收
+  const longNamePayload = Buffer.from('share/long.txt\0', 'utf8');
+  const mixPaxAndGnuL = Buffer.concat([
+    makePaxHeaderEntry('x', [['path', 'share/from-pax.txt']]),
+    makeRawTarHeader({ name: '././@LongLink', typeByte: 'L', size: longNamePayload.length }),
+    padTarData(longNamePayload),
+    makeRawTarHeader({ name: 'fallback.txt', typeByte: '0', size: 3 }),
+    padTarData('ok\n'),
+    Buffer.alloc(1024, 0),
+  ]);
+  await assertRejectedTarGz('r3-mix-pax-x-gnu-l', mixPaxAndGnuL, 'contract.archive-path');
+
+  // ② PAX 'g' 带 size=1024 / path → 拒收；仅带无关 comment 的 PAX 'g' 正向放行
+  const paxGSize = Buffer.concat([
+    makePaxHeaderEntry('g', [['size', '1024']], 'PaxHeader/global'),
+    makeRawTarHeader({ name: 'safe.txt', typeByte: '0', size: 0 }),
+    Buffer.alloc(1024, 0),
+    Buffer.alloc(1024, 0),
+  ]);
+  await assertRejectedTarGz('r3-pax-g-size', paxGSize, 'contract.archive-path');
+
+  const paxGPath = Buffer.concat([
+    makePaxHeaderEntry('g', [['path', '../evil.txt']], 'PaxHeader/global-path'),
+    makeRawTarHeader({ name: 'safe.txt', typeByte: '0', size: 3 }),
+    padTarData('ok\n'),
+    Buffer.alloc(1024, 0),
+  ]);
+  await assertRejectedTarGz('r3-pax-g-path', paxGPath, 'contract.archive-path');
+
+  const benignPaxG = Buffer.concat([
+    makePaxHeaderEntry('g', [['comment', '0123456789abcdef']], 'pax_global_header'),
+    makeRawTarHeader({ name: 'ok.txt', typeByte: '0', size: 3 }),
+    padTarData('ok\n'),
+    Buffer.alloc(1024, 0),
+  ]);
+  const benignPaxGGz = join(work, 'benign-pax-g.tar.gz');
+  writeFileSync(benignPaxGGz, gzipSync(benignPaxG));
+  const benignPaxGStage = join(work, 'stage-benign-pax-g');
+  await assert.doesNotReject(extractTarGzFile(benignPaxGGz, benignPaxGStage));
+  assert.equal(readFileSync(join(benignPaxGStage, 'ok.txt'), 'utf8'), 'ok\n');
+
+  // ③ size 字段含 UTF-8 NBSP 0xC2 0xA0（0002000\xc2\xa0\0）及全空格 size → 拒收
+  const nbspSizeBytes = Buffer.concat([Buffer.from('0002000', 'ascii'), Buffer.from([0xc2, 0xa0, 0x00])]);
+  const nbspTar = Buffer.concat([
+    makeRawTarHeader({ name: 'nbsp.txt', typeByte: '0', rawSize: nbspSizeBytes }),
+    Buffer.alloc(1024, 0x41),
+    Buffer.alloc(1024, 0),
+  ]);
+  await assertRejectedTarGz('r3-octal-nbsp', nbspTar, 'contract.archive-extract');
+
+  const spaceOnlySize = Buffer.alloc(12, 0x20);
+  const spaceSizeTar = Buffer.concat([
+    makeRawTarHeader({ name: 'spaces.txt', typeByte: '0', rawSize: spaceOnlySize }),
+    Buffer.alloc(1024, 0),
+  ]);
+  await assertRejectedTarGz('r3-octal-all-spaces', spaceSizeTar, 'contract.archive-extract');
+
+  // ④ typeFlag='5' + headerSize=1024 + PAX size=0 → 拒收
+  const dirHeaderNonZeroPaxZero = Buffer.concat([
+    makePaxHeaderEntry('x', [['size', '0']]),
+    makeRawTarHeader({ name: 'dir/', typeByte: '5', size: 1024 }),
+    makeRawTarHeader({ name: '../pwned.txt', typeByte: '0', size: 6 }),
+    padTarData('pwned\n'),
+    Buffer.alloc(1024, 0),
+  ]);
+  await assertRejectedTarGz('r3-dir-header-1024-pax-0', dirHeaderNonZeroPaxZero, 'contract.archive-path');
+  assert.equal(existsSync(join(work, 'pwned.txt')), false);
+
+  // ⑤ 合法 oldgnu 'ustar  \0' 正向对照通过，恶意 oldgnu + PAX GNU.sparse.name 被拒
+  const validOldGnuTar = Buffer.concat([
+    makeRawTarHeader({ name: 'bin/', typeByte: '5', size: 0, magic: 'ustar  \0', version: '' }),
+    makeRawTarHeader({ name: 'bin/hello.txt', typeByte: '0', size: 6, magic: 'ustar  \0', version: '', mode: 0o644 }),
+    padTarData('hello\n'),
+    Buffer.alloc(1024, 0),
+  ]);
+  const validOldGnuGz = join(work, 'valid-oldgnu.tar.gz');
+  writeFileSync(validOldGnuGz, gzipSync(validOldGnuTar));
+  await assert.doesNotReject(assertSafeTarGzFile(validOldGnuGz));
+  const oldGnuStage = join(work, 'stage-valid-oldgnu');
+  await assert.doesNotReject(extractTarGzFile(validOldGnuGz, oldGnuStage));
+  assert.equal(readFileSync(join(oldGnuStage, 'bin', 'hello.txt'), 'utf8'), 'hello\n');
+
+  const evilOldGnuSparse = Buffer.concat([
+    makePaxHeaderEntry('x', [['GNU.sparse.name', '../evil-oldgnu.txt']]),
+    makeRawTarHeader({ name: 'safe.txt', typeByte: '0', size: 5, magic: 'ustar  \0', version: '' }),
+    padTarData('evil\n'),
+    Buffer.alloc(1024, 0),
+  ]);
+  await assertRejectedTarGz('r3-oldgnu-pax-sparse', evilOldGnuSparse, 'contract.archive-path');
+
+  // ⑥ 重复文件条目覆写（含 ./ 别名）被拒
+  const duplicateFileTar = Buffer.concat([
+    makeRawTarHeader({ name: 'bin/dup.txt', typeByte: '0', size: 4 }),
+    padTarData('one\n'),
+    makeRawTarHeader({ name: 'bin/dup.txt', typeByte: '0', size: 4 }),
+    padTarData('two\n'),
+    Buffer.alloc(1024, 0),
+  ]);
+  await assertRejectedTarGz('r4-duplicate-file', duplicateFileTar, 'contract.archive-path');
+
+  const duplicateAliasTar = Buffer.concat([
+    makeRawTarHeader({ name: 'bin/dup.txt', typeByte: '0', size: 4 }),
+    padTarData('one\n'),
+    makeRawTarHeader({ name: './bin/dup.txt', typeByte: '0', size: 4 }),
+    padTarData('two\n'),
+    Buffer.alloc(1024, 0),
+  ]);
+  await assertRejectedTarGz('r4-duplicate-alias-file', duplicateAliasTar, 'contract.archive-path');
+
+  // ⑦ 多段拼接 gzip 流被严格拒绝（绝不解析第二段）
+  const concatGzPath = join(work, 'concat-multi-member.tar.gz');
+  const part1 = gzipSync(Buffer.concat([
+    makeRawTarHeader({ name: 'ok.txt', typeByte: '0', size: 3 }),
+    padTarData('ok\n'),
+    Buffer.alloc(1024, 0),
+  ]));
+  const part2 = gzipSync(Buffer.concat([
+    makeRawTarHeader({ name: 'second.txt', typeByte: '0', size: 4 }),
+    padTarData('bad\n'),
+    Buffer.alloc(1024, 0),
+  ]));
+  writeFileSync(concatGzPath, Buffer.concat([part1, part2]));
+  await assert.rejects(
+    assertSafeTarGzFile(concatGzPath),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-extract',
+    '多段拼接 gzip 流必须被 assertSafeTarGzFile 拒绝',
+  );
+  await assert.rejects(
+    extractTarGzFile(concatGzPath, join(work, 'stage-concat-gz')),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-extract',
+    '多段拼接 gzip 流必须被 extractTarGzFile 拒绝',
+  );
+
+  // ⑧ 反斜杠、控制字符与防炸弹上限（条目数 / 总字节数）与已有 symlink 祖先拦截
+  const backslashTar = Buffer.concat([
+    makeRawTarHeader({ name: 'bin\\evil.txt', typeByte: '0', size: 3 }),
+    padTarData('no\n'),
+    Buffer.alloc(1024, 0),
+  ]);
+  await assertRejectedTarGz('r4-backslash-path', backslashTar, 'contract.archive-path');
+
+  const ctrlCharTar = Buffer.concat([
+    makeRawTarHeader({ name: 'bin/bad\x1bname.txt', typeByte: '0', size: 3 }),
+    padTarData('no\n'),
+    Buffer.alloc(1024, 0),
+  ]);
+  await assertRejectedTarGz('r4-ctrl-char-path', ctrlCharTar, 'contract.archive-path');
+
+  await assert.rejects(
+    extractTarGzFile(permGz, join(work, 'stage-limit-entries'), 'perm-check.tar.gz', { maxEntries: 2 }),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-extract',
+    '超出 maxEntries 上限必须拒收',
+  );
+  await assert.rejects(
+    extractTarGzFile(permGz, join(work, 'stage-limit-bytes'), 'perm-check.tar.gz', { maxTotalBytes: 8 }),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-extract',
+    '超出 maxTotalBytes 上限必须拒收',
+  );
+
+  if (process.platform !== 'win32') {
+    const preSymStage = join(work, 'stage-pre-symlink');
+    mkdirSync(preSymStage, { recursive: true });
+    symlinkSync(outsideDir, join(preSymStage, 'bin'));
+    await assert.rejects(
+      extractTarGzFile(permGz, preSymStage),
+      e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+      '目标目录已有 symlink 祖先时必须拒收且不得穿透写入',
+    );
+    assert.equal(existsSync(join(outsideDir, 'beiming-r3d')), false, '绝不得透过预置 symlink 祖先向外部写文件');
+  }
+});
+
+test('损坏 gzip/zstd 流错误监听竞态回归：嵌套 stagingDir 解压稳定抛 EXIT.CONTRACT 且 postinstall 安全跳过零残留', async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'bne-corrupt-stream-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+
+  const uncaught = [];
+  const onUncaught = (err) => uncaught.push(err);
+  process.on('uncaughtException', onUncaught);
+  t.after(() => process.off('uncaughtException', onUncaught));
+
+  // 合法 RFC 1952 gzip 头（10 字节）+ 非法 deflate 块（0xff 触发 Z_DATA_ERROR: invalid block type）+ 8 字节尾
+  const badGzPath = join(work, 'corrupt.tar.gz');
+  const badGzBuf = Buffer.concat([
+    Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03]),
+    Buffer.alloc(8, 0xff),
+    Buffer.alloc(8, 0x00),
+  ]);
+  writeFileSync(badGzPath, badGzBuf);
+
+  const relPlat = releasePlatformKey();
+  const makeCorruptManifest = (format, filePath) => ({
+    schemaVersion: 1,
+    binaryName: 'beiming-r3d',
+    version: '0.1.0-corrupt-test',
+    releaseTag: 'r3d-v0.1.0-corrupt-test',
+    sourceTree: 'c'.repeat(40),
+    releaseBase: 'http://127.0.0.1:1/unused',
+    platforms: {
+      [relPlat]: {
+        platformDir: platformKey(),
+        binaryName: binaryFileName('beiming-r3d'),
+        bundleLibName: bundleLibName(),
+        status: 'ready',
+        binarySha256: '0'.repeat(64),
+        bundleSha256: '0'.repeat(64),
+        sdkSha256: '0'.repeat(64),
+        themeSha256: '0'.repeat(64),
+        archives: {
+          [format]: { file: `corrupt.${format === 'zst' ? 'tar.zst' : 'tar.gz'}`, sha256: sha(readFileSync(filePath)) },
+        },
+      },
+    },
+  });
+
+  const forbidExternalRun = () => {
+    throw new Error('损坏 gzip/zstd 流回归路径不得调用外部 tar 命令');
+  };
+
+  // ① 直接解压损坏 gzip 到全新嵌套 stagingDir，连续 5 轮均稳定抛 EXIT.CONTRACT
+  for (let i = 0; i < 5; i++) {
+    const nestedStage = join(work, `gz-stage-${i}`, 'a', 'b', 'c');
+    await assert.rejects(
+      extractTarGzFile(badGzPath, nestedStage),
+      e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-extract',
+      `损坏 gzip 第 ${i + 1} 轮应稳定抛出 EXIT.CONTRACT`,
+    );
+  }
+
+  // 隔离 CI / BEIMING_SKIP_R3D_INSTALL 等宿主环境变量，确保在 GitHub Actions 下也能走入真实解包失败路径
+  const cleanEnv = cacheEnvFor(join(work, 'cache'));
+
+  // ② 经公开入口 installRuntime({ postinstall: true }) 对损坏 gzip 连跑 5 轮，均安全跳过且无临时目录残留
+  const gzManifest = makeCorruptManifest('gz', badGzPath);
+  for (let i = 0; i < 5; i++) {
+    const dest = join(work, `gz-post-${i}`, 'r3d');
+    const res = await installRuntime({
+      manifest: gzManifest,
+      from: badGzPath,
+      dest,
+      format: 'gz',
+      postinstall: true,
+      env: cleanEnv,
+      run: forbidExternalRun,
+    });
+    assert.equal(res.status, 'skipped', `gzip postinstall 第 ${i + 1} 轮应安全跳过`);
+    assert.equal(res.reason, 'extract-failed');
+    assert.equal(res.installed, false);
+    assert.equal(res.postinstall, true);
+    assert.equal(existsSync(dest), false);
+    assert.deepEqual(readdirSync(dirname(dest)), [], `gzip postinstall 第 ${i + 1} 轮不得残留临时目录`);
+  }
+
+  // Node 支持内置 zstd 时同步必测损坏 zstd（非法帧头触发 ZSTD_error_prefix_unknown）
+  if (supportsNodeZstd()) {
+    const badZstPath = join(work, 'corrupt.tar.zst');
+    writeFileSync(badZstPath, Buffer.from([0xde, 0xad, 0xbe, 0xef, 0x00, 0x00, 0x00, 0x00]));
+
+    for (let i = 0; i < 5; i++) {
+      const nestedStage = join(work, `zst-stage-${i}`, 'a', 'b', 'c');
+      await assert.rejects(
+        extractTarZstFile(badZstPath, nestedStage),
+        e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-extract',
+        `损坏 zstd 第 ${i + 1} 轮应稳定抛出 EXIT.CONTRACT`,
+      );
+    }
+
+    const zstManifest = makeCorruptManifest('zst', badZstPath);
+    for (let i = 0; i < 5; i++) {
+      const dest = join(work, `zst-post-${i}`, 'r3d');
+      const res = await installRuntime({
+        manifest: zstManifest,
+        from: badZstPath,
+        dest,
+        format: 'zst',
+        postinstall: true,
+        env: cleanEnv,
+        run: forbidExternalRun,
+      });
+      assert.equal(res.status, 'skipped', `zstd postinstall 第 ${i + 1} 轮应安全跳过`);
+      assert.equal(res.reason, 'extract-failed');
+      assert.equal(res.installed, false);
+      assert.equal(res.postinstall, true);
+      assert.equal(existsSync(dest), false);
+      assert.deepEqual(readdirSync(dirname(dest)), [], `zstd postinstall 第 ${i + 1} 轮不得残留临时目录`);
+    }
+  }
+
+  assert.deepEqual(uncaught, [], `不应触发任何 Unhandled 'error' event：${uncaught.map(e => e?.message || e).join('; ')}`);
+});
+
+test('装包态无 packages/r3d、无 .git、无 R3D_BIN：resolveRuntime + core/backends/r3d + r3d-worker 端到端全自动发现与防篡改', async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'bne-installed-pkg-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const syn = buildSyntheticRelease(work);
+
+  // 构造模拟 npm 装包根目录：只有 engine/native/runtime.lock.json 与 runtime-release.json，没有 packages/r3d、没有 .git
+  const fakePkgRoot = join(work, 'node_modules', 'beiming-engine-server');
+  mkdirSync(join(fakePkgRoot, 'engine', 'native'), { recursive: true });
+  writeFileSync(join(fakePkgRoot, 'engine', 'native', 'runtime.lock.json'), JSON.stringify({
+    schemaVersion: 2,
+    sourceDir: 'packages/r3d',
+    binaryName: 'beiming-r3d',
+    version: syn.manifest.version,
+    sourceTree: syn.manifest.sourceTree,
+  }, null, 2) + '\n');
+  writeFileSync(join(fakePkgRoot, 'engine', 'native', 'runtime-release.json'), readFileSync(syn.manifestPath, 'utf8'));
+
+  const cacheDir = join(work, 'cache');
+  const env = cacheEnvFor(cacheDir);
+  const installed = await installRuntime({ manifestPath: syn.manifestPath, from: syn.gzPath, env });
+  assert.equal(installed.status, 'installed');
+
+  // 1. resolveRuntime 不传 R3D_BIN、无 packages/r3d 源码树 → 自动发现并校验通过
+  const rt = await resolveRuntime({ env, root: fakePkgRoot });
+  assert.equal(rt.verified, true);
+  assert.equal(rt.installMode, 'release');
+  assert.equal(rt.exe, installed.exe);
+  assert.equal(rt.binarySha256, syn.expectedBinarySha);
+  assert.equal(rt.bundleSha256, syn.expectedBundleSha);
+
+  // 2. verifyR3dD21Lock 不传 binaryPath / R3D_BIN / BEIMING_R3D_BIN、无 packages/r3d → 自动发现并校验通过
+  const verified = verifyR3dD21Lock({
+    env,
+    repoRoot: fakePkgRoot,
+    lockPath: 'engine/native/runtime.lock.json',
+    requireBinary: true,
+  });
+  assert.equal(verified.ok, true);
+  assert.equal(verified.installMode, 'release');
+  assert.equal(verified.binaryPath, installed.exe);
+  assert.equal(verified.binarySha256, syn.expectedBinarySha);
+
+  // 3. createR3dBackend + r3d-worker.mjs 端到端（含 workDir 相对 entry 解析）
+  if (process.platform !== 'win32') {
+    const filmDir = join(work, 'my-film');
+    mkdirSync(filmDir, { recursive: true });
+    writeFileSync(join(filmDir, 'scene.tsx'), 'export default () => null;\n');
+    const backend = createR3dBackend({
+      env,
+      repoRoot: fakePkgRoot,
+      lockPath: 'engine/native/runtime.lock.json',
+      workDir: filmDir,
+    });
+    const session = await backend.open({ entry: 'scene.tsx', width: 2, height: 2 });
+    try {
+      const probe = await session.probe({ frame: 0 });
+      assert.equal(probe.ok, true);
+      assert.equal(probe.version, syn.manifest.version);
+      const frame = await session.renderFrame(0, {});
+      assert.equal(frame.width, 2);
+      assert.equal(frame.height, 2);
+      assert.equal(frame.pixels[0], 12);
+      assert.equal(frame.pixels[1], 34);
+      assert.equal(frame.pixels[2], 56);
+      assert.equal(frame.pixels[3], 255);
+    } finally {
+      await session.close();
+    }
+  }
+
+  // 4. 篡改缓存内二进制 1 字节 → resolveRuntime 与 verifyR3dD21Lock 双双 Fail-Closed
+  const origBin = readFileSync(installed.exe);
+  writeFileSync(installed.exe, Buffer.concat([origBin, Buffer.from('\n// bitflip\n')]), { mode: 0o755 });
+  await assert.rejects(
+    resolveRuntime({ env, root: fakePkgRoot }),
+    e => e.exitCode === EXIT.ENV && e.code === 'env.runtime-hash',
+  );
+  assert.throws(
+    () => verifyR3dD21Lock({ env, repoRoot: fakePkgRoot, lockPath: 'engine/native/runtime.lock.json', requireBinary: true }),
+    e => e.code === 'ENV_BACKEND_UNAVAILABLE',
+  );
+  // 还原后恢复通过
+  writeFileSync(installed.exe, origBin, { mode: 0o755 });
+  chmodSync(installed.exe, 0o755);
+  assert.equal((await resolveRuntime({ env, root: fakePkgRoot })).verified, true);
+});
+
+test('buildRuntime --profile dist：向 cargo 传递 --profile dist --locked 并从 target/dist 收集产物', async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'bne-dist-profile-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const repo = join(work, 'repo');
+  mkdirSync(join(repo, 'engine/native'), { recursive: true });
+  mkdirSync(join(repo, 'packages/r3d/sdk/r3d/src'), { recursive: true });
+  mkdirSync(join(repo, 'packages/r3d/engine/cli/template'), { recursive: true });
+  writeFileSync(join(repo, 'packages/r3d/Cargo.toml'), '[workspace]\n');
+  writeFileSync(join(repo, 'packages/r3d/sdk/r3d/package.json'), '{"name":"beiming-r3d"}\n');
+  writeFileSync(join(repo, 'packages/r3d/sdk/r3d/src/index.ts'), 'export const v = 1;\n');
+  writeFileSync(join(repo, 'packages/r3d/engine/cli/template/theme.css'), ':root {}\n');
+  spawnSync('git', ['init', '-q'], { cwd: repo, timeout: 30000 });
+  spawnSync('git', ['config', 'user.name', 'Test'], { cwd: repo, timeout: 10000 });
+  spawnSync('git', ['config', 'user.email', 'test@example.invalid'], { cwd: repo, timeout: 10000 });
+  spawnSync('git', ['add', '--', 'packages/r3d'], { cwd: repo, timeout: 30000 });
+  spawnSync('git', ['commit', '-q', '-m', 'init'], { cwd: repo, timeout: 30000 });
+  const tree = spawnSync('git', ['rev-parse', 'HEAD:packages/r3d'], { cwd: repo, encoding: 'utf8', timeout: 10000 }).stdout.trim();
+  writeFileSync(join(repo, 'engine/native/runtime.lock.json'), JSON.stringify({
+    schemaVersion: 2,
+    sourceDir: 'packages/r3d',
+    binaryName: 'beiming-r3d',
+    version: '0.1.0-checkout',
+    sourceTree: tree,
+  }, null, 2) + '\n');
+
+  const targetDir = join(work, 'cargo-target');
+  const destDir = join(work, 'dist-out');
+  let capturedCargoArgs = null;
+  const mockRun = (cmd, args, opts) => {
+    if (cmd === 'cargo') return { status: 0, stdout: 'cargo 1.0.0\n', stderr: '' };
+    if (cmd === 'bun') return { status: 0, stdout: '1.4.5\n', stderr: '' };
+    if (cmd.endsWith(binaryFileName())) return { status: 0, stdout: '0.1.0-checkout\n', stderr: '' };
+    return spawnSync(cmd, args, { ...opts, encoding: 'utf8' });
+  };
+  const mockSpawn = async (cmd, args, opts) => {
+    if (cmd === 'cargo') {
+      capturedCargoArgs = args;
+      const distOut = join(targetDir, 'dist');
+      mkdirSync(distOut, { recursive: true });
+      writeFileSync(join(distOut, binaryFileName()), '#!/bin/sh\necho 0.1.0-checkout\n');
+      writeFileSync(join(distOut, bundleLibName()), 'dist-bundle');
+      return { code: 0, signal: null, stdout: '', stderr: '' };
+    }
+    if (cmd === 'bun') {
+      mkdirSync(join(opts.cwd, 'node_modules'), { recursive: true });
+      return { code: 0, signal: null, stdout: '', stderr: '' };
+    }
+    throw new Error(`unexpected ${cmd}`);
+  };
+
+  const res = await buildRuntime({ root: repo, dest: destDir, targetDir, profile: 'dist', run: mockRun, spawnFn: mockSpawn });
+  assert.ok(capturedCargoArgs?.includes('--profile'), `应传 --profile：${JSON.stringify(capturedCargoArgs)}`);
+  assert.equal(capturedCargoArgs[capturedCargoArgs.indexOf('--profile') + 1], 'dist');
+  assert.ok(capturedCargoArgs?.includes('--locked'));
+  assert.equal(res.profile, 'dist');
+  assert.equal(existsSync(res.exe), true);
+});
+
+test('core/backends/r3d：兼容 process.env 等非标准原型环境对象（不因 plainRecord 假阴性漏掉默认缓存或 R3D_BIN）', async () => {
+  const { defaultR3dCacheDirs, resolveR3dBinary } = await import('../../core/backends/r3d.mjs');
+  class ExoticEnv {}
+  const exotic = Object.assign(new ExoticEnv(), { XDG_CACHE_HOME: '/tmp/bm-exotic-cache', R3D_BIN: '/tmp/bm-exotic-bin' });
+  assert.equal(resolveR3dBinary(exotic, ['BEIMING_R3D_BIN', 'R3D_BIN']), '/tmp/bm-exotic-bin');
+  const dirs = defaultR3dCacheDirs({ env: exotic, version: '0.1.0-checkout', platform: 'darwin', arch: 'arm64' });
+  assert.ok(dirs.length >= 1 && dirs[0].includes('bm-exotic-cache'), `应返回缓存候选目录：${JSON.stringify(dirs)}`);
+  assert.ok(defaultR3dCacheDirs({ env: process.env, version: '0.1.0-checkout' }).length >= 1, '直接传 process.env 也能解析默认缓存目录');
+});

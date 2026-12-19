@@ -8,6 +8,14 @@
         "mcp",
         "connect"
       ]
+    },
+    "beiming-for3d": {
+      "type": "stdio",
+      "command": "beiming",
+      "args": [
+        "for3d",
+        "mcp"
+      ]
     }
   }
 }

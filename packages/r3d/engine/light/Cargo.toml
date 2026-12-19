@@ -1,0 +1,19 @@
+[package]
+name = "beiming-r3d-light"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "beiming-r3d light check: each scene on each light path against its path-traced reference, in stops (docs/realism.feature LT1)"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde_json = "1"
+# the CLI's flag reader and result type
+beiming-r3d-runtime-bundle = { path = "../../runtime/bundle" }
+# the home folder on every OS (HOME, then USERPROFILE)
+beiming-r3d-io-home = { path = "../../io/home" }
+# a held frame's findings kept in its project's record, where beiming-r3d check and beiming-r3d findings read them
+beiming-r3d-core-facts = { path = "../../core/facts" }
+# the record's UTC stamp, as beiming-r3d render's
+beiming-r3d-io-trace = { path = "../../io/trace" }

@@ -1,8 +1,0 @@
-{
-  "bevy": "0.20",
-  "plugins": {
-    "audio": {
-      "beiming-raea": true
-    }
-  }
-}

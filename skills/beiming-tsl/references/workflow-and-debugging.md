@@ -70,4 +70,4 @@
 
 ## 6　许可边界
 
-`engine/offscreen/tsl/` 是纯自写宽松许可代码（MIT，REUSE.toml 兜底）；不 import `engine/native/`，不碰 RAEA。从 `cases/vendor/` / `cases/source/` 借方法要写来源头（[docs/rights/licensing.md](https://github.com/zz8011/beiming-engine/blob/main/docs/rights/licensing.md)）。**本 skill 不引入任何 Shadertoy / GLSL 片段代码**——上游 `gokayfem/shader-skills` 只借鉴了文档组织范式（subject-routing + 自动生成 library-index + 正负 evals）和「在显卡上跑属性测试」的思路，没有复制其 GLSL 或测试代码。
+`engine/offscreen/tsl/` 是纯自写宽松许可代码（MIT，REUSE.toml 兜底）；不 import `engine/native/`，不碰 R3D。从 `cases/vendor/` / `cases/source/` 借方法要写来源头（[docs/rights/licensing.md](https://github.com/zz8011/beiming-engine/blob/main/docs/rights/licensing.md)）。**本 skill 不引入任何 Shadertoy / GLSL 片段代码**——上游 `gokayfem/shader-skills` 只借鉴了文档组织范式（subject-routing + 自动生成 library-index + 正负 evals）和「在显卡上跑属性测试」的思路，没有复制其 GLSL 或测试代码。

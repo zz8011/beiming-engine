@@ -1,0 +1,22 @@
+[package]
+name = "beiming-r3d-app-lightbake"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "beiming-r3d make bake light: bounce light baked into lightmaps on beiming-r3d's own ray tracer, and the bar it is held to against Cycles (docs/bake.feature)"
+
+[dependencies]
+# the frames' distance in stops, as beiming-r3d light check measures it (LT1)
+beiming-r3d-light = { path = "../../engine/light" }
+# the CLI's flag reader and result type
+beiming-r3d-runtime-bundle = { path = "../../runtime/bundle" }
+# beiming-r3d's own files (the test set, the Blender library scripts) and the home folder
+beiming-r3d-io-home = { path = "../../io/home" }
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[target.'cfg(unix)'.dependencies]
+# wait4: a step's peak memory
+libc = "0.2"

@@ -13,7 +13,7 @@
 - **events.json 72 份**：顶层都是 `{dur, ev}`，`ev[]` 里每条 `{t:秒, type, …自由参数}`，由页面的 `window.EV` 导出（导出工具与格式来自 `$甲/core/render/events.mjs:9-10`），混音和核对脚本只读 `['ev']`（例：`cases/source/style-15-woodcut/tools/cuecheck.py:6`）。没有 schema、版本和 fps 字段，fps 只能从 build.sh 反推。每部作品的 `type` 词表 4–76 种。同名异义：`f` 在 `style-27`、`style-29` 是帧号，在 `ppt-jianlong` 是基频 Hz；`gain` 在 `ppt-jianlong` 是 dB，在 `style-03`、`style-21` 是线性值。只有 11 份带 `id`；15 份把速度或网格写成 `ev` 里的头记录。8,707 个 `t` 中 56% 距帧格不到 0.5 ms；`dur` 有 68 份恰好等于整数帧/fps，4 份不是（§12.2）。
 - **timeline.json 35 份、timeline.js 71 个**：键名全大写、全小写、混用三种并存；"分段"有 SECS、secs、SEC、sec、SECTIONS、sections、SCENES、segments、BARS 九种写法；命中点大多是"拍位置表＋秒表"两张并存（`HIT`／`T`、`KB`／`K`……）；小节与拍的编号 0 起和 1 起并存。
 - **A 样片**：镜头表只有起点秒（`src/main.js:40`）；显示层时刻在 `src/hud.js:49-57`，又被 `src/main.js:31` 改写；声音表在 `audio/cues.json` 里再写一遍，帧号可以是小数。三处靠人工同步，已经出现描述漂移（[craft/animation.md §5.3](craft/animation.md)）。
-- **B 例片**：镜头表在 `examples/raea/film.board`（Markdown），帧数在 `examples/raea/film.tsx:105`，声音时刻硬编码在 `examples/raea/tools/sound.py:27-40`，三处互不引用。
+- **B 例片**：镜头表在 `examples/r3d/film.board`（Markdown），帧数在 `examples/r3d/film.tsx:105`，声音时刻硬编码在 `examples/r3d/tools/sound.py:27-40`，三处互不引用。
 - **契约**：ProjectSpec 没有任何时间轴、事件、配音或字幕字段；`docs/routes/work-plan.json` 的 T00–T20 里也没有这一项。
 
 ## 1. 原则
@@ -334,7 +334,7 @@ console.log('缺文件', r({ ...t, assets: { ...t.assets, manifest: 'nope/none.j
 
 ### 12.4 B 例片
 
-`examples/raea/film.board` 的三行 → `shots`：0–3.5 s、3.5–6 s、6–10 s 换成 `[0,84)`、`[84,144)`、`[144,240)`；Composition 的 `fps=24`、`durationInFrames=240`（`examples/raea/film.tsx:105`）→ `timebase`；鲲的一拍三 `q=Math.floor(f/3)*3/24`（`film.tsx:66`）→ `tracks[{id:"kun", step:3}]` 加 `actorClockOrigin: {kun: 0}`；`tools/sound.py` 里汽笛 0.45 s、鲲鸣 3.7 s、和弦 5.9 s、铃声 6.35/7.15/8.1 s（`sound.py:27,32,39-40`）→ 先补对应的画面事件，再让声音按 `ev` 引用。原生运行时不读这些文件，迁移只用于记录和核对。
+`examples/r3d/film.board` 的三行 → `shots`：0–3.5 s、3.5–6 s、6–10 s 换成 `[0,84)`、`[84,144)`、`[144,240)`；Composition 的 `fps=24`、`durationInFrames=240`（`examples/r3d/film.tsx:105`）→ `timebase`；鲲的一拍三 `q=Math.floor(f/3)*3/24`（`film.tsx:66`）→ `tracks[{id:"kun", step:3}]` 加 `actorClockOrigin: {kun: 0}`；`tools/sound.py` 里汽笛 0.45 s、鲲鸣 3.7 s、和弦 5.9 s、铃声 6.35/7.15/8.1 s（`sound.py:27,32,39-40`）→ 先补对应的画面事件，再让声音按 `ev` 引用。原生运行时不读这些文件，迁移只用于记录和核对。
 
 ### 12.5 PPT 旁白驱动片
 
@@ -357,7 +357,7 @@ console.log('缺文件', r({ ...t, assets: { ...t.assets, manifest: 'nope/none.j
 | `execution` | 只写计划；实测进 RenderResult（`engine/production/project.js:281-285`） |
 | 新增 `production` | §2 |
 
-**C 路线怎么表示**：`route` 现在只接受 `beiming` 和 `raea`（`engine/production/project.js:17`），填 C 路线的值会返回 `route-invalid`（【仓库实证·实测】，复跑命令见 §2）。按 `docs/TRACKS.md:43`"C 取方法，落回 A 或 B 执行"，本稿建议新作品的 `route` 仍填 A 或 B，用 `production.methodRefs` 记录借了哪些 86 式方法，校验器拒绝把 rejected 的案例当正面引用。历史 86 式作品的复现条件继续由 `cases/catalog.json` 的 `requirements` 承载。若要让 C 成为第三个 route，需要新增枚举值，以及一个不等同于 `three` 的浏览器页面后端——这要用户或集成负责人拍板。
+**C 路线怎么表示**：`route` 现在只接受 `beiming` 和 `r3d`（`engine/production/project.js:17`），填 C 路线的值会返回 `route-invalid`（【仓库实证·实测】，复跑命令见 §2）。按 `docs/TRACKS.md:43`"C 取方法，落回 A 或 B 执行"，本稿建议新作品的 `route` 仍填 A 或 B，用 `production.methodRefs` 记录借了哪些 86 式方法，校验器拒绝把 rejected 的案例当正面引用。历史 86 式作品的复现条件继续由 `cases/catalog.json` 的 `requirements` 承载。若要让 C 成为第三个 route，需要新增枚举值，以及一个不等同于 `three` 的浏览器页面后端——这要用户或集成负责人拍板。
 
 **校验器要扩的地方**（占位卡：阐述规格与时间轴一致性校验，只读过，尚未接入渲染）：`production` 下所有路径和 `style.lock` 也调用 `normalizeRelativePath`（`project.js:61`）防越界；`checkFiles` 覆盖 `production` 下的文件、`assets.manifest` 和 `style.baseline`；`methodRefs` 里 `catalogStatus` 为 rejected 的报错；把 `tests/production` 接进 npm 脚本（现在 `package.json` 只有 `test:routes` 和 `test:cases`）；在 `docs/routes/work-plan.json` 新增"时间轴、事件、配音、字幕契约"任务。
 

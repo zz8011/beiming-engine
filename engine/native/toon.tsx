@@ -1,7 +1,7 @@
 // 北冥引擎 · 原生层 · 卡通材质与程序化物体：原生 ToonMaterial 的参数组织、整模型的分材质覆盖、带材质的基本体。
 //
 // 与 A 路（engine/shade/toon.js）的关系：两套算法不同（A 是 three 着色器补丁的三色分档 + 双羽化 + 屏幕 ID 墨线，
-// 原生是 Bevy 的分档 toon + rim + 描边，见 docs/raea/architecture.md），数值不能照搬。这里只对应**颜色语义**：
+// 原生是 Bevy 的分档 toon + rim + 描边，见 docs/r3d/architecture.md），数值不能照搬。这里只对应**颜色语义**：
 // 基色、阴影色、边缘光色、墨线色；强度与宽度由作品自己给，不做假的数值换算。
 //
 //   toonFromShade(shade, extra)   engine/shade 风格的参数对象 { color, shade1|shade2, rimColor, inkColor } → 原生 ToonMaterial 参数
@@ -14,10 +14,10 @@
 //                                 （覆盖时 GLB 的 baseColorTexture 与 COLOR_0 仍然生效；不要给带贴图的部位写 base_color）
 //                                 其余属性（animation / time / loop / position / rotation / scale / name）原样交给 Model
 
-import { Transform, Quat } from 'beiming-raea/transform';
-import { Mesh3d, Cuboid } from 'beiming-raea/mesh';
-import { ToonMaterial } from 'beiming-raea/pbr';
-import { Model } from 'beiming-raea/3d';
+import { Transform, Quat } from 'beiming-r3d/transform';
+import { Mesh3d, Cuboid } from 'beiming-r3d/mesh';
+import { ToonMaterial } from 'beiming-r3d/pbr';
+import { Model } from 'beiming-r3d/3d';
 
 export type Vec3 = number[];
 export type ToonProps = Record<string, unknown>;

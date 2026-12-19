@@ -1,0 +1,56 @@
+[package]
+name = "beiming-r3d-runtime-export"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "A composition rendered to frames and files: React stepped frame by frame, its pages, 3D and sound made into one beiming-r3d-render program; and its commits baked by frame"
+
+[dependencies]
+beiming-r3d-io-trace = { path = "../../io/trace" }
+dunce = "1"
+beiming-r3d-runtime-view = { path = "../view" }
+beiming-r3d-io-assets = { path = "../../io/assets" }
+beiming-r3d-runtime-react = { path = "../../runtime/react", default-features = false }
+beiming-r3d-runtime-page = { path = "../page" }
+beiming-r3d-runtime-sound = { path = "../sound", default-features = false }
+beiming-r3d-runtime-bake = { path = "../bake" }
+beiming-r3d-render = { path = "../../engine/render", default-features = false, features = ["native", "raytracing"] }
+# a GPU that stopped drawing fails the render (gpu::said)
+beiming-r3d-sys-frame = { path = "../../systems/frame" }
+# the draws a render takes of each frame (<Pathtracer samples>)
+beiming-r3d-sys-rt = { path = "../../systems/rt" }
+# renders to files: RenderOpts, render, render_fed
+beiming-r3d-runtime-encode = { path = "../encode" }
+beiming-r3d-page = { path = "../../engine/page" }
+beiming-r3d-sys-page = { path = "../../systems/page" }
+beiming-r3d-sys-layers = { path = "../../systems/layers" }
+beiming-r3d-gpu-device = { path = "../../gpu/device" }
+beiming-r3d-io-net = { path = "../../io/net" }
+beiming-r3d-io-media = { path = "../../io/media", default-features = false, features = ["soft-audio", "apple"] }
+# render -o OUT.mov --alpha: the transparent movie (docs/capcut.feature CC1)
+beiming-r3d-io-alpha = { path = "../../io/alpha" }
+beiming-r3d-core-program = { path = "../../core/program" }
+beiming-r3d-core-scene = { path = "../../core/scene" }
+beiming-r3d-runtime-scene = { path = "../scene" }
+beiming-r3d-sys-contact = { path = "../../systems/contact" }
+# the staging checks a render runs at its end (docs/stage-guards.feature SG10-SG14)
+beiming-r3d-sys-stage = { path = "../../systems/stage" }
+# the end checks as the frames come (SG4a)
+beiming-r3d-runtime-endchecks = { path = "../endchecks" }
+# a render's findings, in one shape (docs/direction.feature DR3)
+beiming-r3d-core-facts = { path = "../../core/facts" }
+beiming-r3d-sys-light-meter = { path = "../../systems/light-meter" }
+# --clay: every standard surface grey (its clay switch)
+beiming-r3d-runtime-scene3d = { path = "../scene3d" }
+# --review: the fixed cameras
+beiming-r3d-core-review = { path = "../../core/review" }
+# render --review's tiles and sheets
+beiming-r3d-runtime-review = { path = "../review" }
+beiming-r3d-sys-mix = { path = "../../systems/mix" }
+bevy = { version = "=0.20.0", default-features = false, features = ["std", "default_app"] }
+image = { version = "0.25", default-features = false, features = ["png", "hdr"] }
+serde_json = "1"
+# the frames' pages written as assets, on workers
+beiming-r3d-runtime-pagestore = { path = "../../runtime/pagestore" }
+wgpu = "=30.0.1"

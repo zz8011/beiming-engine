@@ -52,7 +52,7 @@ test('注册表合格，四条路线按 D01 / D04 / D12 / D13 登记', () => {
   assert.ok(reg.renderers.offscreen, 'renderers 表登记 offscreen（D12）');
   assert.ok(reg.renderers.pathtrace, 'renderers 表登记 pathtrace（D13）');
   assert.doesNotMatch(JSON.stringify(reg.renderers.offscreen), /原生/, '离屏出片不叫「原生」（D04、D12）');
-  assert.deepEqual(reg.routes.map(r => r.legacyId), ['beiming', 'raea', null, null], '计划 M1 的 legacyId');
+  assert.deepEqual(reg.routes.map(r => r.legacyId), ['beiming', 'r3d', null, null], '计划 M1 的 legacyId');
   assert.deepEqual(reg.routes.map(r => r.backend), ['three', 'native', 'canvas', 'pathtrace'], 'backend 默认值与 engine/production/film.js 同口径');
   for (const r of reg.routes) assert.ok(r.backends.includes(r.backend), r.id);
   assert.deepEqual(reg.get('a').backends, ['three', 'webgpu']);
@@ -64,7 +64,7 @@ test('id 与别名都能找到路线；旧名是别名；找不到返回 null', 
   const reg = loadRegistry(ROOT);
   assert.equal(reg.resolve('a').via, 'id');
   assert.equal(reg.resolve('beiming').route.id, 'a');
-  assert.equal(reg.resolve('RAEA').route.id, 'b');
+  assert.equal(reg.resolve('R3D').route.id, 'b');
   assert.equal(reg.resolve('c-style').route.id, 'c');
   assert.equal(reg.resolve('d-pathtrace').route.id, 'd');
   assert.equal(reg.resolve('pathtrace').route.id, 'd');
@@ -79,7 +79,7 @@ test('注册表校验能抓出常见错误', () => {
   bad.routes[2].renderers = ['gpu3'];
   bad.routes[0].next[0].run = 'node x.mjs';
   bad.routes[0].next[1].run = ['node', '{nope}'];
-  bad.routes[1].backend = 'raea';
+  bad.routes[1].backend = 'r3d';
   bad.routes[2].legacyId = 'style';
   delete bad.routes[0].legacyId;
   const msgs = validateRegistry(bad, { root: ROOT }).map(d => `${d.path} ${d.message}`).join('\n');
@@ -97,8 +97,8 @@ test('下一步命令：B 的 prepare 在第一步；变量展开；POSIX 与 Po
   assert.equal(formatStep(a[0], { platform: 'linux' }).command, 'node engine/render/still.mjs films/t8 0 1.5 2.958 --size 1920x1080 --out films/t8/out/stills');
   const nix = formatStep(b[1], { platform: 'darwin' }).notes.join('\n');
   const win = formatStep(b[1], { platform: 'win32' }).notes.join('\n');
-  assert.match(nix, /export RAEA_BIN=/);
-  assert.match(win, /\$env:RAEA_BIN = /);
+  assert.match(nix, /export R3D_BIN=/);
+  assert.match(win, /\$env:R3D_BIN = /);
   assert.match(formatStep(a[1], { platform: 'win32' }).notes.join('\n'), /Git Bash/);
   for (const r of reg.routes) assert.deepEqual(validateSteps(r.next), [], r.id);
 });

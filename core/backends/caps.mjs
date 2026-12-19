@@ -11,7 +11,7 @@ export const VALID_DETERMINISM = Object.freeze(['hash-cross-machine', 'hash-same
 export const CANONICAL_BACKEND_IDS = Object.freeze([
   'beiming-webgpu',
   'beiming-page',
-  'beiming-raea',
+  'beiming-r3d',
   'beiming-pt',
   'beiming-vork',
   'beiming-core-pt',
@@ -129,7 +129,7 @@ export const BUILTIN_CAPS_DESCRIPTORS = Object.freeze({
     sceneQuery: ['bbox2d'],
     maxResolution: [3840, 2160],
   }),
-  'beiming-raea': builtin('beiming-raea', 'realtime-native', 'gpu', 'ipc-jsonl', {
+  'beiming-r3d': builtin('beiming-r3d', 'realtime-native', 'gpu', 'ipc-jsonl', {
     formats: ['rgba8', 'rgba16f'],
     aov: ['depth', 'normal', 'objectId'],
     sceneQuery: ['bbox3d', 'anchor'],

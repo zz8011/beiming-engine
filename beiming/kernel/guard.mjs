@@ -13,11 +13,11 @@ const dagRoots = ['core', 'packages'];
 const managedRoots = [newRoot, ...dagRoots];
 const legacyRoots = ['engine', 'tools', 'routes', 'films', 'site', 'cases'];
 const archives = new Set(['cases/vendor', 'cases/source']);
-const standalonePackages = new Set(['packages/forma']);
-const vendoredRuntimePackages = new Set(['packages/raea']);
+const standalonePackages = new Set(['packages/for3d']);
+const vendoredRuntimePackages = new Set(['packages/r3d']);
 const isStandalonePackage = (file) => [...standalonePackages].some((pkg) => isWithin(file, pkg));
 const isVendoredRuntime = (file) => [...vendoredRuntimePackages].some((pkg) => isWithin(file, pkg));
-const researchRoot = 'packages/forma/research';
+const researchRoot = 'packages/for3d/research';
 const researchSchemaNames = new Set(['manufacturers', 'papers', 'rag_chunks', 'software']);
 const extensions = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx', '.py']);
 const jsLikeExtensions = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx']);
@@ -1644,7 +1644,7 @@ const RELEASE_SKIP_DIRS = new Set(['target', 'out', 'node_modules', '.venv']);
 function researchCitation(file, pattern, rules) {
   const name = path.basename(file, '.schema.json');
   if (pattern === rules.internalHost && researchSchemaNames.has(name) && file === `${researchRoot}/schemas/${name}.schema.json`) {
-    const host = name === 'software' ? 'forma' : 'beiming-forma-print';
+    const host = name === 'software' ? 'for3d' : 'beiming-for3d-print';
     return new RegExp(`"\\$id"\\s*:\\s*"https://${host}\\.local/schemas/${name}\\.schema\\.json"`);
   }
 }

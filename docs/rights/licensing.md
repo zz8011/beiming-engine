@@ -10,11 +10,11 @@
 
 1. **MIT 覆盖本项目原创的代码、文档与配置**：`engine/`、`src/`、`lab/`、`tools/`、`tests/`、`routes/`、`films/` 里的作品工程代码、`examples/`、`audio/` 的脚本、`docs/`、`site/` 的代码与文字、构建脚本与根目录配置。版权人见下文「权利人」。
 2. **例外：文件头标注了第三方版权的文件。** 这些文件里改写自上游的部分仍按上游的许可（目前都是 MIT），版权归上游作者，必须保留其版权声明；本项目只对自己写的部分持有版权。判断方法：文件头某一行同时有版权字样与上游权利人（如 `LemoLab`、`肖雄 XIAOXIONG`），或有 `@provenance` 标记。已知的派生文件见下文「已登记的派生文件」。
-3. **保留所有权利**：《北冥》影片、底板与纸纹（`assets/`）、样片与展示图（`media/`）、作品站的画面（`site/assets/`）、实验联系表（`docs/raea/media/`）、配乐渲染缓存（`audio/score_cache.npz`）、新作品工程里的画面与声音素材（`films/**` 下的图片、视频、音频）、历史作品的海报与截图（`cases/previews/`、`site/data/posters/`）。条款见 [LicenseRef-AllRightsReserved](../../LICENSES/LicenseRef-AllRightsReserved.txt)。其中含 AI 生成内容的，标识办法见 [aigc.md](aigc.md)。
-4. **字体**：SIL OFL 1.1（`fonts/*.woff2`、B 路线例片内嵌的片名字体 `examples/raea/title-font.ts`，该文件的代码部分仍是 MIT）。字体说明见 [fonts/LICENSE.md](../../fonts/LICENSE.md)。
+3. **保留所有权利**：《北冥》影片、底板与纸纹（`assets/`）、样片与展示图（`media/`）、作品站的画面（`site/assets/`）、实验联系表（`docs/r3d/media/`）、配乐渲染缓存（`audio/score_cache.npz`）、新作品工程里的画面与声音素材（`films/**` 下的图片、视频、音频）、历史作品的海报与截图（`cases/previews/`、`site/data/posters/`）。条款见 [LicenseRef-AllRightsReserved](../../LICENSES/LicenseRef-AllRightsReserved.txt)。其中含 AI 生成内容的，标识办法见 [aigc.md](aigc.md)。
+4. **字体**：SIL OFL 1.1（`fonts/*.woff2`、B 路线例片内嵌的片名字体 `examples/r3d/title-font.ts`，该文件的代码部分仍是 MIT）。字体说明见 [fonts/LICENSE.md](../../fonts/LICENSE.md)。
 5. **历史案例归档** `cases/source/`：不统一改为 MIT，条款见 [LicenseRef-Casebook-Archive](../../LICENSES/LicenseRef-Casebook-Archive.txt)；其中的客户与第三方素材见 [register.md](register.md)。
 6. **第三方风格库快照** `cases/vendor/`：原样收录，按上游许可（lemo-opuscar：代码 MIT、例片与静帧 CC BY 4.0；sy-style-100：MIT），见 [THIRD-PARTY.md](../../THIRD-PARTY.md)。
-7. **B 路线原生运行时（`packages/raea/`）**：源码位于仓内 `packages/raea/`（`beiming-raea`），逐路径许可标识见根目录 [REUSE.toml](../../REUSE.toml)；构建与目录边界见 [D21](../DECISIONS.md#D21) 与 [fsl-boundary.md](fsl-boundary.md)。
+7. **B 路线原生运行时（`packages/r3d/`）**：源码位于仓内 `packages/r3d/`（`beiming-r3d`），逐路径许可标识见根目录 [REUSE.toml](../../REUSE.toml)；构建与目录边界见 [D21](../DECISIONS.md#D21) 与 [fsl-boundary.md](fsl-boundary.md)。
 
 ## 权利人
 

@@ -6,7 +6,7 @@
 //     period  一次起伏的秒数；动作首尾相接，原生端按 period 循环播放
 // 动作只改子节点的位置 / 旋转——根节点由原生场景摆放，不记动作；动作公式在 motion.js（纯函数，film.tsx 也用它）。
 // 只 import three 与同目录的 motion.js：放在任何深度的目录都能被资产桥加载（routes/b-native/recipes 直接引用这一份）。
-// 要用 engine/form 的件（放样、散布、弯曲…）就按作品目录的深度写相对路径，例子见 src/ferry.js 与 examples/raea 的鲲。
+// 要用 engine/form 的件（放样、散布、弯曲…）就按作品目录的深度写相对路径，例子见 src/ferry.js 与 examples/r3d 的鲲。
 import * as THREE from 'three';
 import { idle, LAMP_HEIGHT } from './motion.js';
 

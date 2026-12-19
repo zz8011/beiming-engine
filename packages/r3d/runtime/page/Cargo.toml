@@ -1,0 +1,32 @@
+[package]
+name = "beiming-r3d-runtime-page"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "A composition's page in Bevy: React's elements laid out and painted on Blitz (BevyPage, WorldPagePlugin), its app screens and a take's face track, and BeimingR3dPlugin, beiming-r3d in any Bevy App"
+
+[dependencies]
+beiming-r3d-runtime-view = { path = "../view" }
+beiming-r3d-runtime-appscreen = { path = "../appscreen" }
+# a take's face track, for <Video framing="face">
+beiming-r3d-sys-facetrack = { path = "../../systems/facetrack" }
+beiming-r3d-io-net = { path = "../../io/net" }
+beiming-r3d-io-home = { path = "../../io/home" }
+beiming-r3d-runtime-react = { path = "../../runtime/react", default-features = false }
+beiming-r3d-render = { path = "../../engine/render", default-features = false, features = ["native"] }
+# a <Screen> panel in Bevy's picking (world_input.rs)
+beiming-r3d-sys-screen = { path = "../../systems/screen" }
+beiming-r3d-page = { path = "../../engine/page" }
+beiming-r3d-sys-shader = { path = "../../systems/shader" }
+beiming-r3d-core-scene = { path = "../../core/scene" }
+beiming-r3d-sys-page = { path = "../../systems/page" }
+beiming-r3d-sys-fonts = { path = "../../systems/fonts" }
+beiming-r3d-sys-image = { path = "../../systems/image" }
+beiming-r3d-runtime-twins = { path = "../twins" }
+beiming-r3d-runtime-input = { path = "../input" }
+beiming-r3d-core-wire = { path = "../../core/wire" }
+bevy = { version = "=0.20.0", default-features = false, features = ["std", "default_app"] }
+serde_json = "1"
+base64 = "0.22"
+wgpu = "=30.0.1"

@@ -1,0 +1,24 @@
+[package]
+name = "beiming-r3d-app-solid"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "beiming-r3d make solid info and beiming-r3d make solid view: a solid file run, its parts measured (beiming-r3d-core-solidinfo), and its review sheets in colour and clay"
+
+[dependencies]
+dunce = "1"
+beiming-r3d-core-solidinfo = { path = "../../core/solidinfo" }
+# what solid info finds, as beiming-r3d's one Finding (docs/direction.feature DR3)
+beiming-r3d-core-facts = { path = "../../core/facts" }
+serde_json = "1"
+# --set's and the CLI's flags, read as the bundler reads them
+beiming-r3d-runtime-bundle = { path = "../../runtime/bundle" }
+# `beiming-r3d judge`, dispatched with `beiming-r3d make solid` (verb())
+beiming-r3d-app-judge = { path = "../judge" }
+beiming-r3d-app-ask = { path = "../ask" }
+# a scene, kit or shot held to its plan (docs/goal.feature)
+beiming-r3d-app-make = { path = "../make" }
+# `beiming-r3d make solid export`: the solid built, written as .glb and read back (core/shape), named and coloured (core/meshcheck)
+beiming-r3d-core-shape = { path = "../../core/shape" }
+beiming-r3d-core-meshcheck = { path = "../../core/meshcheck" }

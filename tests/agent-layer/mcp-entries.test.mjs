@@ -32,7 +32,7 @@ const check = dir => {
 
 test('名单外新加起服务的代码报错并指向 beiming mcp connect；撤掉后通过', () => {
   const dir = repo({
-    'packages/forma/bin/beiming-forma-mcp.mjs': "if (method === 'tools/list') return list();\n",
+    'packages/for3d/bin/beiming-for3d-mcp.mjs': "if (method === 'tools/list') return list();\n",
     'tests/fake.test.mjs': "if (msg.method === 'tools/list') return 1;\n",
     'tools/notes.mjs': '// 以前这里 runStdioMcp({ server }) 起过服务\n',
   });

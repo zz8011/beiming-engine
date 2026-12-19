@@ -9,7 +9,7 @@
 2. **原文引用**：本规范没有直接引用第三方原文。研究稿里有过五处短引或近似原文（`$甲/styles/cel-anime-80s/STYLE.md:10`、`$甲/TECHNIQUE.md:67` 两句英文；`$乙/AGENTS.md:14` 一句中文；`$甲/styles/woodcut/STYLE.md:10` 一句的中译；`$乙` 同一句的变体），定稿时都改写成了转述，并保留文件与行号。
 3. **代码**：规范里的代码片段是本仓库自写的建议写法，没有复制第三方代码；其中 `timeline.js` 的"段＋拍"结构沿用 `$甲/TECHNIQUE.md` §3 的写法。工艺手册提到风格库甲渲染核心里的工程防护（输出锁、残留清理、信号处理、静音处理、BT.709 开关、读字检查），只作对照。**C 路线历史作品里有逐字来自 `$甲` 示例的代码**（见 §3），借用它们等于借用 `$甲` 的代码：保留 LemoLab 的版权与 MIT 许可声明和派生说明（`THIRD-PARTY.md:36`）。
 4. **画面**：没有嵌入第三方示例影片或剧照。风格库甲的示例影片与剧照是 CC BY 4.0，日后引用要署名 LemoLab、附该仓库链接与许可链接，并注明改动（`$甲/README.md:387`）。
-5. **命名**：第三方风格库名、作者名只出现在各文件的「出处与许可」段落和本文；正文用 `$甲`、`$乙`。对外名称遵守 `AGENTS.md:3`：北冥风格路线 · WebGL 三渲二、北冥原生路线 · BNE、北冥代码动画风格 · 86 式；`raea` 是上游项目名（内部目录沿用），`cases/vendor` 是第三方快照目录，都只用于定位文件。作品站生成器把这些名字与第三方库名列为页面禁用词（`tools/build-showcase.py:88`）。入库前用 `python3 tools/check_directing_docs.py <规范目录>`（随本规范提交，见 [README](README.md)）检查命名与路径。
+5. **命名**：第三方风格库名、作者名只出现在各文件的「出处与许可」段落和本文；正文用 `$甲`、`$乙`。对外名称遵守 `AGENTS.md:3`：北冥风格路线 · WebGL 三渲二、北冥原生路线 · BNE、北冥代码动画风格 · 86 式；`r3d` 是上游项目名（内部目录沿用），`cases/vendor` 是第三方快照目录，都只用于定位文件。作品站生成器把这些名字与第三方库名列为页面禁用词（`tools/build-showcase.py:88`）。入库前用 `python3 tools/check_directing_docs.py <规范目录>`（随本规范提交，见 [README](README.md)）检查命名与路径。
 6. **快照只读**：不就地修改 `cases/vendor/`；不删改 `LICENSE`、`LICENSES/` 与 vendor 目录内的许可文件和署名（`AGENTS.md:51,56`；`THIRD-PARTY.md:32-38`）。
 7. **随仓库分发**：本规范包含对 MIT 文档的改编。随本仓库分发时，`docs/rights/third-party-notices/LemoLab-MIT.txt` 与 `cases/vendor/lemo-opuscar/LICENSE` 已在仓库里；把本规范单独拿出去发布时，必须附上该 MIT 许可全文和 LemoLab 的版权行。
 
@@ -22,10 +22,10 @@
 | `$乙` 风格库乙 | `cases/vendor/sy-style-100` | xiaoxiong20xx-code/sy-style-100 `e41dee31a5c05dffa12b2f241378e648d2a22df6` | MIT，Copyright (c) 2026 肖雄 XIAOXIONG | `cases/vendor/sy-style-100/LICENSE`（`vol2/LICENSE` 相同）；`docs/rights/third-party-notices/XIAOXIONG-MIT.txt` | 保留版权与许可声明；作者另外请求转载或二次分发时保留作者署名（`$乙/README.md:23`）；示例画面里带作者署名，`make.js brand` 命令可替换，但不覆盖 `industry/` 下的 6 个文件 |
 | three.js | `node_modules/three`（不进 git） | 根依赖 `three@0.187.0`（`package.json:143`、`package-lock.json:1269-1274`） | MIT | `docs/rights/third-party-notices/three-MIT.txt`、`THIRD-PARTY.md:124` | 保留声明 |
 | playwright-core | `node_modules` | 1.63.0（`package-lock.json:16-20`） | Apache-2.0 | 随包 | 渲染脚本驱动无头浏览器用 |
-| 原生运行时 | `packages/raea/`（编译产物落仓外缓存） | 源码树哈希锁在 `engine/native/runtime.lock.json`（`version: 0.1.0-checkout`），构建命令 `node engine/native/runtime.mjs build`；历史对照见 `docs/raea/architecture.md` | 逐路径标识见 `REUSE.toml`（`THIRD-PARTY.md` 第 1、7 节） | `REUSE.toml` | 编译产物不提交进 git，经 `RAEA_BIN` 指向仓外缓存目录；工程与目录边界见 `docs/DECISIONS.md#D21`（D21）与 `docs/rights/fsl-boundary.md` |
+| 原生运行时 | `packages/r3d/`（编译产物落仓外缓存） | 源码树哈希锁在 `engine/native/runtime.lock.json`（`version: 0.1.0-checkout`），构建命令 `node engine/native/runtime.mjs build`；历史对照见 `docs/r3d/architecture.md` | 逐路径标识见 `REUSE.toml`（`THIRD-PARTY.md` 第 1、7 节） | `REUSE.toml` | 编译产物不提交进 git，经 `R3D_BIN` 指向仓外缓存目录；工程与目录边界见 `docs/DECISIONS.md#D21`（D21）与 `docs/rights/fsl-boundary.md` |
 | 字体（A 路线） | `fonts/` | Barlow、Noto Sans SC、Ma Shan Zheng 的子集（`src/hud.js:32-42`） | SIL OFL 1.1 | `fonts/LICENSE.md`（含 OFL 1.1 全文与各字体版权行） | 按用字子集化、本地托管；不单独出售字体 |
 | 字体（C 路线案例） | 各案例 `fonts/` | 各案例自带 | 多为 SIL OFL 1.1 | 各案例 `fonts/OFL-*.txt` 或 `fonts/LICENSE.md`（例 `cases/source/style-18-art-deco/fonts/OFL-zcoolxiaowei.txt`） | 借用前核对该案例的许可文件 |
-| 底板生成工具 | — | Midjourney V8、GPT Image 2.5（`assets/plates/plates.json:3`；`docs/作品.md:94`） | 各工具服务条款 | — | 《北冥》影片、底板、展示图保留所有权利，代码许可不授权直接使用（`THIRD-PARTY.md:18`；`docs/raea/architecture.md:189`） |
+| 底板生成工具 | — | Midjourney V8、GPT Image 2.5（`assets/plates/plates.json:3`；`docs/作品.md:94`） | 各工具服务条款 | — | 《北冥》影片、底板、展示图保留所有权利，代码许可不授权直接使用（`THIRD-PARTY.md:18`；`docs/r3d/architecture.md:189`） |
 
 ## 2. 本规范改编或转述的第三方方法
 

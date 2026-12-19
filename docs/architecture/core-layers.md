@@ -22,7 +22,7 @@
 
 - `core/` 与 `packages/` 根目录不放散落源码文件，`core/` 下不得新建未登记子目录。
 - `core/*` 与非独立 `packages/*` 禁止引用 `beiming/` 或旧目录，禁止直接读 `process.env`（`core/foundation/config.mjs` 除外），禁止动态 `import(expr)` 绕过，禁止硬编码 `.tmp`，单文件上限 600 行。
-- `packages/forma`（独立几何内核）与 `packages/raea`（B 路线仓内运行时源码）独立于上述 DAG 扫描。
+- `packages/for3d`（独立几何内核）与 `packages/r3d`（B 路线仓内运行时源码）独立于上述 DAG 扫描。
 - 四个纯模块/浏览器入口（`beiming/kernel/eval/index.mjs`、`core/kernel/film-ir.mjs`、`core/media/geom/index.mjs`、`core/api/workbench/app.mjs`）必须零 Node 内置依赖（`film-ir.mjs` 仅许 `node:crypto`）且零重型渲染库依赖。
 
 ## 由哪个检查守着

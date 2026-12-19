@@ -5,7 +5,7 @@
 //     缺 webgpu 时抛 CliError('env.offscreen-deps')（退出码 3）。
 //   configureShaderCacheEnv(env?, opts?) → { enabled, dir, nvidiaPath, mesaPath, reason }
 //     纯配置函数：必须在 import('webgpu') 触发 Vulkan/GL 驱动加载前调用；目录不可写时静默降级，不阻断渲染。
-// 这条链路只用宽松许可组件：不 import engine/native/，不读 RAEA_BIN、BNE_RT_BIN（决定 D12）。
+// 这条链路只用宽松许可组件：不 import engine/native/，不读 R3D_BIN、BNE_RT_BIN（决定 D12）。
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';

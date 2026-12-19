@@ -42,7 +42,7 @@
 
 | 字段 | 规则 |
 |---|---|
-| `route` / `backend` | 注册表 id：`a`（`three` / `webgpu`）、`b`（`native`）、`c`（`canvas` / `svg` / `dom` / `three` / `webgl` / `webgpu`）、`d`（`pathtrace`）。别名 beiming、raea、a-webgl、d-pathtrace、pathtrace… 能读，但提示改成规范值 |
+| `route` / `backend` | 注册表 id：`a`（`three` / `webgpu`）、`b`（`native`）、`c`（`canvas` / `svg` / `dom` / `three` / `webgl` / `webgpu`）、`d`（`pathtrace`）。别名 beiming、r3d、a-webgl、d-pathtrace、pathtrace… 能读，但提示改成规范值 |
 | `output` | `profile` 必填，宽、高、帧率必须等于档位；`frameCount` 是时长的唯一来源。新作品默认 `web-1080p24`；`beiming-1040p24` 只给《北冥》样片 |
 | `shots` | 半开区间 `[in, out)`，首尾相接，正好覆盖 `[0, frameCount)`；切点要落在本镜各轨道一拍 n 的公倍数帧（`tracks[].step`、`actorClockOrigin`），否则提示 `cut-off-step`。作品必填；模版可以不写（`new-film` 生成作品时补整片一个镜头 `S1`，`check --template` 按同一口径读） |
 | `events` | `frame` 是结果帧（看见或听见的那一帧），必须落在 `shot` 里；`end` 不含；写了 `beat` 就必须与 `frame` 同源（第 b 拍所在帧取 floor）；声音写 `audio`（声音表的 cue id：英文字母、数字和 `. _ : -`，如 `bell.glass`；中文说明写进 `visual` / `desc`）。`sync` 与机器 QA 同口径：不写 = 起音对结果帧的硬门，`lip` 口型类可晚 2 帧，`soft` 缓起类超出只记注意，`none` 不查（铺底、渐入） |
@@ -111,7 +111,7 @@
 
 ## 5. 与 ProjectSpec 的关系
 
-ProjectSpec（`project.js`，契约见 `docs/routes/contracts.md`）是执行侧的投影：`toProjectSpec(film, { runtime, execution, filmDir })` 把作品描述换成 ProjectSpec（路线写注册表 id，路径换成仓库相对），`fromProjectSpec(spec)` 反过来生成 film.json 骨架。ProjectSpec 的 `route` 接受 a / b / c / d 与旧值 beiming / raea；a 的风格搬到原生执行（a + native）要声明风格迁移状态。
+ProjectSpec（`project.js`，契约见 `docs/routes/contracts.md`）是执行侧的投影：`toProjectSpec(film, { runtime, execution, filmDir })` 把作品描述换成 ProjectSpec（路线写注册表 id，路径换成仓库相对），`fromProjectSpec(spec)` 反过来生成 film.json 骨架。ProjectSpec 的 `route` 接受 a / b / c / d 与旧值 beiming / r3d；a 的风格搬到原生执行（a + native）要声明风格迁移状态。
 
 ## 6. 命令行
 

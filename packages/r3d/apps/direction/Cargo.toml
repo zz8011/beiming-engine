@@ -1,0 +1,31 @@
+[package]
+name = "beiming-r3d-app-direction"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "How beiming-r3d takes direction (docs/direction.feature): `beiming-r3d world`, a composition's frame as one world of facts, queried across media"
+
+[dependencies]
+dunce = "1"
+beiming-r3d-io-home = { path = "../../io/home" }
+beiming-r3d-runtime-world = { path = "../../runtime/world" }
+beiming-r3d-runtime-bundle = { path = "../../runtime/bundle" }
+beiming-r3d-core-facts = { path = "../../core/facts" }
+# a render's record named by when it was (UTC)
+beiming-r3d-io-trace = { path = "../../io/trace" }
+# frame purity (SG9): the video's frames decoded, the stills read
+beiming-r3d-io-media = { path = "../../io/media", default-features = false, features = ["apple", "soft"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde_json = "1"
+# `beiming-r3d check PROJECT | EDIT.tsx` (DR4): the taste files' rules, the floor on a composition's newest render, the
+# project's compositions
+beiming-r3d-core-brief = { path = "../../core/brief" }
+beiming-r3d-app-check = { path = "../check" }
+# the check's text rules, held to a video render's manifest as it ends
+beiming-r3d-app-check-text = { path = "../check/text" }
+beiming-r3d-app-registry = { path = "../workspace/registry" }
+# the project's notes, whose asks' checks beiming-r3d check runs beside its rules (DR6)
+beiming-r3d-app-notes = { path = "../notes" }
+# a TS check's run printing nothing to the terminal (its ECHO)
+beiming-r3d-runtime-react = { path = "../../runtime/react", default-features = false }

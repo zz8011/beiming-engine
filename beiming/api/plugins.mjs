@@ -52,7 +52,7 @@ async function writePluginsFile(home, plugins) {
 
 /** 北冥自带后端的名字（不管这台机器上接没接通）插件都不能用：否则能冒充自带后端，把能力清单里那一行点亮。 */
 function reservedBackendId(backendId) {
-  // 先按后端工厂的别名表归一：ext.raea、ext.pt、ext.vork 这类是自带后端的别名，登记时会落到自带后端那一行
+  // 先按后端工厂的别名表归一：ext.r3d、ext.pt、ext.vork 这类是自带后端的别名，登记时会落到自带后端那一行
   let canonical = backendId;
   try { canonical = resolveBackendAlias(backendId); } catch { /* 名字本身不合规由清单校验报 */ }
   if (!CANONICAL_BACKEND_IDS.includes(canonical)) return null;

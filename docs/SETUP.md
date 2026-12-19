@@ -98,15 +98,15 @@ beiming new c my-film --title 晨渡      # 路线可选 a / b / c / d；作品�
   beiming fonts fetch                     # 本机首次执行一次
   beiming fonts subset films/my-film      # 作品改了文字时重跑
   ```
-- **B 路线（北冥原生 · BNE）**：先安装 Rust 工具链与 Bun（1.4 及以上）——Rust 从 **rustup**（`https://rustup.rs`）安装，Bun 从 **Bun 官网**（`https://bun.sh`）安装（macOS 首次构建若缺 Metal 工具链需先执行 `xcodebuild -downloadComponent MetalToolchain`）；装完可运行 `cargo --version` 与 `bun --version` 确认两者均在 `PATH` 中。随后将仓内 `packages/raea/` 编译到仓外缓存并配置 `RAEA_BIN`（编译产物不入库，见 [D21](DECISIONS.md#D21)），完成后用 `beiming doctor --route b` 确认体检通过（退出码 `0`）：
+- **B 路线（北冥原生 · BNE）**：先安装 Rust 工具链与 Bun（1.4 及以上）——Rust 从 **rustup**（`https://rustup.rs`）安装，Bun 从 **Bun 官网**（`https://bun.sh`）安装（macOS 首次构建若缺 Metal 工具链需先执行 `xcodebuild -downloadComponent MetalToolchain`）；装完可运行 `cargo --version` 与 `bun --version` 确认两者均在 `PATH` 中。随后将仓内 `packages/r3d/` 编译到仓外缓存并配置 `R3D_BIN`（编译产物不入库，见 [D21](DECISIONS.md#D21)），完成后用 `beiming doctor --route b` 确认体检通过（退出码 `0`）：
   ```bash
   node engine/native/runtime.mjs build
-  export RAEA_BIN=<上一步输出的可执行文件完整路径>
+  export R3D_BIN=<上一步输出的可执行文件完整路径>
   beiming doctor --route b
   ```
   ```powershell
   node engine/native/runtime.mjs build
-  $env:RAEA_BIN = '<上一步输出的可执行文件完整路径>'
+  $env:R3D_BIN = '<上一步输出的可执行文件完整路径>'
   beiming doctor --route b
   ```
 - **D 路线（物理路径追踪）**：这条路线的运行时目前不随仓库提供，没有它时 `beiming doctor --route d` 会报缺，其余三条路线不受影响。若本机已有锁定版本的路径追踪运行时，将其放入本地缓存或设置 `BEIMING_PT_BIN` 后运行 `beiming doctor --route d` 核对（详见 [D 路线手册](../routes/d-pathtrace/README.md)）：

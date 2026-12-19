@@ -1,0 +1,17 @@
+{
+  "name": "@beiming-r3d/goal",
+  "license": "FSL-1.1-ALv2",
+  "private": true,
+  "version": "0.1.0",
+  "description": "beiming-r3d's goals (docs/goal.feature): the brief's `goal`, one or several in order (a workflow), each a cut(), shot(), kit(), scene() or rules() preset with its rules; beiming-r3d's rule packs as beiming-r3d/check checks; `beiming-r3d goal check` at four moments (edit, render, publish, done); `beiming-r3d goal tasks`, the brief's plan read and written back; and the registration rule (every beiming-r3d file reached from brief.ts). Runs on beiming-r3d's own engine with Node's core, and under node on a box.",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./run": "./src/run.ts",
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "test": "bun test test"
+  }
+}

@@ -144,7 +144,7 @@ export function validateRenderResult(result, options = {}) {
   if (!RESULT_STATUSES.includes(result.status)) push('result-status-invalid', 'status', `status 必须是 ${RESULT_STATUSES.join(' / ')}`);
   if (isNonEmptyString(result.route)) {
     const registry = registryFor(options, push);
-    if (!resolveRoute(result.route, registry)) push('result-route-invalid', 'route', `route 必须是路线注册表里的值：${registry.routes.map(x => x.id).join(' / ')}（旧值 beiming、raea 仍可用），收到 ${result.route}`);
+    if (!resolveRoute(result.route, registry)) push('result-route-invalid', 'route', `route 必须是路线注册表里的值：${registry.routes.map(x => x.id).join(' / ')}（旧值 beiming、r3d 仍可用），收到 ${result.route}`);
   }
 
   const technical = result.technicalAcceptance ?? {};

@@ -2,7 +2,7 @@
 //   1. 全局装包态（无 package-lock.json）时 npm.lock 跳过且不阻断 browser.launch；
 //   2. 本地 hoisting 布局下 offscreen.deps（含不导出 ./package.json 的 three）、playwright.core、
 //      PLAYWRIGHT_BROWSERS_PATH=0 与 probeGpu 均能向上解析到上层 node_modules；
-//   3. 装包态下 repo.writable（含只读全局目录）与 git.eol 跳过，raea.runtime / audio.samples 不提示包内不存在的仓库脚本。
+//   3. 装包态下 repo.writable（含只读全局目录）与 git.eol 跳过，r3d.runtime / audio.samples 不提示包内不存在的仓库脚本。
 //   node --test tests/env/doctor-installed.test.mjs
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -17,7 +17,7 @@ import {
   checkNpm,
   checkOffscreenDeps,
   checkPlaywright,
-  checkRaea,
+  checkR3d,
   checkSamples,
   checkWritable,
   loadSpec,
@@ -171,7 +171,7 @@ test('P1-2a：本地 hoisting 布局下 offscreen.deps（含 three）、playwrig
   assert.equal(byId['browser.launch'].status, 'pass', `hoisting 下 browser.launch 应经上层 playwright-core 跑通：${JSON.stringify(byId['browser.launch'])}`);
 });
 
-test('P1-2b/c：装包态下 repo.writable（含只读目录）与 git.eol 跳过，raea.runtime 与 audio.samples 不提示不存在的仓内脚本', async (t) => {
+test('P1-2b/c：装包态下 repo.writable（含只读目录）与 git.eol 跳过，r3d.runtime 与 audio.samples 不提示不存在的仓内脚本', async (t) => {
   const { pkgRoot, env } = makeInstalledPkgFixture(t, { hoisted: false });
   if (process.platform !== 'win32') fs.chmodSync(pkgRoot, 0o555);
 
@@ -184,10 +184,11 @@ test('P1-2b/c：装包态下 repo.writable（含只读目录）与 git.eol 跳�
   const eol = await checkGitEol(pkgRoot);
   assert.equal(eol.status, 'skip');
 
-  const raea = await checkRaea(pkgRoot, SPEC, { env: {}, required: false });
-  assert.equal(raea.status, 'info');
-  assert.doesNotMatch(raea.fix ?? '', /engine\/native\/runtime\.mjs/);
-  assert.match(raea.fix ?? '', /仓库检出|RAEA_BIN/);
+  const r3d = await checkR3d(pkgRoot, SPEC, { env: {}, required: false });
+  assert.equal(r3d.status, 'info');
+  assert.doesNotMatch(r3d.fix ?? '', /engine\/native\/runtime\.mjs/);
+  assert.match(r3d.fix ?? '', /beiming install r3d/);
+  assert.match(r3d.fix ?? '', /R3D_BIN/);
 
   const samples = checkSamples({}, { installed: true });
   assert.equal(samples.status, 'info');
@@ -196,6 +197,6 @@ test('P1-2b/c：装包态下 repo.writable（含只读目录）与 git.eol 跳�
   const report = await doctor({ root: pkgRoot, env, quick: true });
   const byId = Object.fromEntries(report.checks.map((c) => [c.id, c]));
   assert.equal(byId['repo.writable'].status, 'skip');
-  assert.doesNotMatch(byId['raea.runtime'].fix ?? '', /engine\/native\/runtime\.mjs/);
+  assert.doesNotMatch(byId['r3d.runtime'].fix ?? '', /engine\/native\/runtime\.mjs/);
   assert.doesNotMatch(`${byId['audio.samples'].found ?? ''} ${byId['audio.samples'].detail ?? ''}`, /audio\/build\.sh|score_cache\.npz/);
 });

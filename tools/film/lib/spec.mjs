@@ -22,7 +22,7 @@ import { ROOT, rel } from './repo.mjs';
 
 const BUILTIN_ROUTES = {
   a: { slug: 'a-webgl', brand: '北冥风格路线 · WebGL 三渲二', defaultRenderer: 'page', renderer: 'page', renderers: ['page', 'offscreen'], backend: 'three', legacy: ['beiming'], aliases: [] },
-  b: { slug: 'b-native', brand: '北冥原生 · BNE', defaultRenderer: 'native', renderer: 'native', renderers: ['native', 'page'], backend: 'native', legacy: ['raea'], aliases: [] },
+  b: { slug: 'b-native', brand: '北冥原生 · BNE', defaultRenderer: 'native', renderer: 'native', renderers: ['native', 'page'], backend: 'native', legacy: ['r3d'], aliases: [] },
   c: { slug: 'c-style', brand: '北冥代码动画风格 · 86 式', defaultRenderer: 'page', renderer: 'page', renderers: ['page', 'offscreen'], backend: 'page', legacy: [], aliases: [] },
   d: { slug: 'd-pathtrace', brand: '北冥光追 · 物理路径追踪', defaultRenderer: 'pathtrace', renderer: 'pathtrace', renderers: ['pathtrace'], backend: 'pathtrace', legacy: [], aliases: ['pathtrace'] },
 };

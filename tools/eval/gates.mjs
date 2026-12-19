@@ -493,9 +493,9 @@ async function gateH5(ctx) {
     if (o.fps !== undefined && o.fps !== null && Math.abs(Number(o.fps) - task.spec.fps) > 0.01) f.push(finding('fail', 'run-fps-mismatch', `运行记录帧率 ${o.fps}，任务要求 ${task.spec.fps}`));
   }
   if (task.runtime) {
-    const v = rj.tools?.raea ?? rj.runtimeVersion ?? null;
+    const v = rj.tools?.r3d ?? rj.runtimeVersion ?? null;
     evidence.runtime = { recorded: v, required: task.runtime.version };
-    if (v !== task.runtime.version) f.push(finding('fail', 'runtime-version', `运行记录的原生运行时版本是「${v ?? '未记录'}」，应为 ${task.runtime.version}`, { hint: '原生路线的 run.json 必须记录 tools.raea（运行时版本）' }));
+    if (v !== task.runtime.version) f.push(finding('fail', 'runtime-version', `运行记录的原生运行时版本是「${v ?? '未记录'}」，应为 ${task.runtime.version}`, { hint: '原生路线的 run.json 必须记录 tools.r3d（运行时版本）' }));
     if (task.runtime.requireGraphicsBackend && !rj.actualGraphicsBackend) f.push(finding('fail', 'graphics-backend-missing', '运行记录没有 actualGraphicsBackend（图形后端）'));
   }
   return gateResult('H5', f, evidence);

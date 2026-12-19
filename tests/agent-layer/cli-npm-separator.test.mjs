@@ -34,7 +34,7 @@ test('beiming 子命令后面带 -- 报错并说明怎么改；别的命令的 -
   const ok = {
     'tools/a.mjs': "const again = `beiming doctor${r.length ? ` --route ${r}` : ''}`;\n// 以前写成 beiming doctor -- --route a\n",
     'tools/b.mjs': "const hint = '先跑 beiming check；不行就 git checkout -- package.json';\nconst old = 'npm run film -- build films/x';\n",
-    'docs/a.md': '- `cargo test -p beiming-forma-core -- --test-threads=1`\n- `beiming film build films/demo --json`\n',
+    'docs/a.md': '- `cargo test -p beiming-for3d-core -- --test-threads=1`\n- `beiming film build films/demo --json`\n',
   };
   assert.deepEqual(check(repo(ok)), { status: 0, findings: [] });
 

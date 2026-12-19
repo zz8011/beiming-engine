@@ -1,0 +1,42 @@
+{
+  "name": "@beiming-r3d/character",
+  "license": "FSL-1.1-ALv2",
+  "private": true,
+  "version": "0.1.0",
+  "description": "beiming-r3d's characters, which Bevy has no crate for: clips, motion matching and its database, styles, effects, feet, grasping, items and things, courses and lint. Until 3d, character, codecs and room move, it reaches them through the umbrella (beiming-r3d/3d ...). Authors import it through \"beiming-r3d\" (docs/sdk.feature S1d).",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./clip": "./src/clip.ts",
+    "./course": "./src/course.ts",
+    "./effects": "./src/effects.ts",
+    "./feet": "./src/feet.ts",
+    "./grasp": "./src/grasp.ts",
+    "./items": "./src/items.ts",
+    "./lint": "./src/lint.ts",
+    "./matching": "./src/matching.ts",
+    "./clips": "./src/clips.ts",
+    "./clips-bun": "./src/clips-bun.ts",
+    "./style": "./src/style.ts",
+    "./things": "./src/things.ts",
+    "./character": "./src/character.tsx",
+    "./ragdoll": "./src/ragdoll.ts",
+    "./take": "./src/take.ts",
+    "./soma": "./src/soma.ts",
+    "./plugin": "./src/plugin.ts"
+  },
+  "peerDependencies": { "react": "19.2.0" },
+  "beiming-r3d": {
+    "plugins": {
+      "character": {
+        "crate": "beiming-r3d-runtime-plugins",
+        "beiming-r3d": true,
+        "types": [
+          "beiming-r3d_runtime_plugins::character::"
+        ],
+        "note": "the one motion engine as an App system (docs/sdk.feature S6e): a CharacterGoal moves its entity, its CharacterPose written each frame by @beiming-r3d/character/plugin's CharacterPlugin"
+      }
+    }
+  }
+}

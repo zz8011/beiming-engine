@@ -23,8 +23,8 @@
 
 ## 全局约束
 
-- 路线仍是 A、B、C 三条；本里程碑**不登记**路线注册表、不进 `beiming film`；不 import `engine/native/`，不读 `RAEA_BIN`、`BNE_RT_BIN`。
-- 「原生」专指 B 路线与 RAEA；新代码、文档、命令里不把离屏出片叫原生。
+- 路线仍是 A、B、C 三条；本里程碑**不登记**路线注册表、不进 `beiming film`；不 import `engine/native/`，不读 `R3D_BIN`、`BNE_RT_BIN`。
+- 「原生」专指 B 路线与 R3D；新代码、文档、命令里不把离屏出片叫原生。
 - 作品模块不 `import ... from 'three'`；时间只从整数帧号 `f` 来；不用 `Math.random`、`Date.now`、`performance.now`（计时代码除外，放在宿主与工具里）。
 - `three` 仍锁 `0.170.0`；新依赖只放 `optionalDependencies`，缺了退出码 3（`env.offscreen-deps`），不影响现有链路。
 - `engine/` 下每个代码模块开头要有中文注释块（做什么 + 接口），`core.engine-heads` 检查。

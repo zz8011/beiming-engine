@@ -1,4 +1,4 @@
-// B 路线画面版式核对（逐帧投影，不启动 GPU）：模版 routes/b-native/template 与例片 examples/raea。
+// B 路线画面版式核对（逐帧投影，不启动 GPU）：模版 routes/b-native/template 与例片 examples/r3d。
 // 判据来自 routes/directing（VISUAL-DESIGN 安全区与读字、craft/two-five-d.md §2.1 截断边硬规矩、§5 露边与比例）：
 //   · 片名 / 字幕在安全区里（左右各 ≥ 5% 画宽，上下各 ≥ 120/1080 画高），与主体的屏幕框不重叠；
 //   · 绘画卡片被画幅截断的竖边（左 / 右）每一帧都在画外；上 / 下截断边若进画，film.json 必须给这条边烘了有机软边；
@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as V from '../../engine/native/view.js';
 import { layout as templateLayout } from '../../routes/b-native/template/layout.js';
-import { layout as exampleLayout, titleBox, ASPECT } from '../../examples/raea/layout.js';
+import { layout as exampleLayout, titleBox, ASPECT } from '../../examples/r3d/layout.js';
 
 const json = p => JSON.parse(readFileSync(new URL(p, import.meta.url), 'utf8'));
 const safe = (W, H) => ({ x0: 0.05 * W, x1: 0.95 * W, y0: (120 / 1080) * H, y1: H - (120 / 1080) * H });
@@ -48,7 +48,7 @@ for (const [W, H] of [[1920, 1080], [3840, 2160]]) {
 
 for (const [W, H] of [[1920, 1040], [3840, 2080]]) {
   test(`例片 ${W}×${H}：截断竖边在画外、上下截断边有软边、天空盖满且等比、片名在安全区且不压鲲`, () => {
-    const film = json('../../examples/raea/film.json');
+    const film = json('../../examples/r3d/film.json');
     const { width, height, fps: FPS, frameCount: frames } = film.output;
     assert.deepEqual([width, height, FPS, frames], [1920, 1040, 24, 240]);
     const L = exampleLayout({ W, H, FPS, frames, cuts: film.shots.map(s => s.out) }, V), S = safe(W, H);
@@ -87,7 +87,7 @@ for (const [W, H] of [[1920, 1040], [3840, 2080]]) {
 }
 
 test('例片：镜头表只在 film.json 一处，版式的切点读它，与默认机位表一致', () => {
-  const film = json('../../examples/raea/film.json');
+  const film = json('../../examples/r3d/film.json');
   const { width: W, height: H, fps: FPS, frameCount: frames } = film.output;
   assert.deepEqual(film.shots.map(s => [s.in, s.out]), [[0, 84], [84, 144], [144, frames]]);
   for (let i = 1; i < film.shots.length; i++) assert.equal(film.shots[i].in, film.shots[i - 1].out, '镜头首尾相接');
@@ -98,11 +98,11 @@ test('例片：镜头表只在 film.json 一处，版式的切点读它，与默
 });
 
 test('例片：事件帧号在片长内；缓起的声音标 sync: soft；声音脚本与片名页面读同一份 film.json', () => {
-  const film = json('../../examples/raea/film.json');
+  const film = json('../../examples/r3d/film.json');
   const { width: W, height: H, fps: FPS, frameCount: frames } = film.output;
   for (const e of film.events) assert.ok(Number.isInteger(e.frame) && e.frame >= 0 && e.frame < frames, e.id);
   assert.deepEqual(film.events.filter(e => e.sync === 'soft').map(e => e.id), ['horn', 'kun-call', 'chord'], '船笛、鲲鸣、和弦是缓起的声音，QA 的声画同步只给软项');
-  const sound = readFileSync(new URL('../../examples/raea/tools/sound.py', import.meta.url), 'utf8');
+  const sound = readFileSync(new URL('../../examples/r3d/tools/sound.py', import.meta.url), 'utf8');
   for (const id of ['horn', 'kun-call', 'blink', 'chord', 'title']) assert.ok(sound.includes(`EV['${id}']`), `sound.py 没用事件 ${id}`);
   // 眨眼铃对上眼睑完全闭合：Swim 片段 6.625 秒，一拍三，片段时间 = (q + 2) mod 10
   const L = exampleLayout({ W, H, FPS, frames }, V);
@@ -110,7 +110,7 @@ test('例片：事件帧号在片长内；缓起的声音标 sync: soft；声音
 });
 
 test('例片：鲲整个按一拍三走（位置、姿态、片段时间同一个时钟，审查 R07）', () => {
-  const film = json('../../examples/raea/film.json');
+  const film = json('../../examples/r3d/film.json');
   const { width: W, height: H, fps: FPS, frameCount: frames } = film.output;
   const L = exampleLayout({ W, H, FPS, frames }, V);
   for (let f = 0; f < frames; f += 3) {

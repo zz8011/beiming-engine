@@ -7,7 +7,7 @@
 //   builtinRegistry()                    只用内置四条（注册表文件缺失或损坏时的退路，或测试用）
 //   resolveRoute(value, registry?)       任意写法 → { id, alias: 是否写成了别名, route } | null（大小写不敏感）
 //   routeIds(registry?)                  ['a', 'b', 'c', 'd']
-//   BACKEND_ALIASES                      后端别名：raea → native（ProjectSpec v1 的旧写法）
+//   BACKEND_ALIASES                      后端别名：r3d → native（ProjectSpec v1 的旧写法）
 // 注册表文件读不出或结构不对时抛 RouteRegistryError（exitCode 1：仓库自带的文件坏了，不是用户输入的问题）。
 import { REPO_ROOT } from './io.js';
 import {
@@ -26,10 +26,10 @@ export const BUILTIN_ROUTES = Object.freeze([
     manual: 'routes/a-webgl/README.md', aliases: Object.freeze(['a-webgl', 'beiming']),
   }),
   Object.freeze({
-    id: 'b', slug: 'b-native', brand: '北冥原生 · BNE', legacyId: 'raea',
+    id: 'b', slug: 'b-native', brand: '北冥原生 · BNE', legacyId: 'r3d',
     backend: 'native', backends: Object.freeze(['native']),
     defaultRenderer: 'native', renderer: 'native', renderers: Object.freeze(['native', 'page']),
-    manual: 'routes/b-native/README.md', aliases: Object.freeze(['b-native', 'raea']),
+    manual: 'routes/b-native/README.md', aliases: Object.freeze(['b-native', 'r3d']),
   }),
   Object.freeze({
     id: 'c', slug: 'c-style', brand: '北冥代码动画风格 · 86 式', legacyId: null,
@@ -45,8 +45,8 @@ export const BUILTIN_ROUTES = Object.freeze([
   }),
 ]);
 
-/** 后端的旧写法：ProjectSpec v1 把原生执行写成 raea。 */
-export const BACKEND_ALIASES = Object.freeze({ raea: 'native' });
+/** 后端的旧写法：ProjectSpec v1 把原生执行写成 r3d。 */
+export const BACKEND_ALIASES = Object.freeze({ r3d: 'native' });
 
 export class RouteRegistryError extends Error {
   constructor(message) {

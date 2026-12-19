@@ -1,6 +1,6 @@
 // 北冥引擎 · 原生层 · 资产桥（浏览器端）：把 engine/shade 卡通材质的**反照率钩子**烘成贴图 / 顶点色。
 // 只烘固有色（斑纹、腹白、眼睛纹样、表面层），不烘视角相关的卡通光照与墨线——光照交给原生端的 ToonMaterial。
-// 由 examples/raea/tools/export-kun-browser.mjs 原样抽出，算式不变（鲲的 GLB 逐字节一致即以此为前提）。
+// 由 examples/r3d/tools/export-kun-browser.mjs 原样抽出，算式不变（鲲的 GLB 逐字节一致即以此为前提）。
 //
 //   bakeMaterial(source, pointMode, w, h)        生成烘焙用 ShaderMaterial：source 是 engine/shade 的卡通材质（读 userData.toon /
 //                                               userData.toonOpts 的 fragmentPars / fragmentAlbedo 钩子与 surface.js 的表面层）

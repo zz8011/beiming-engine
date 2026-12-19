@@ -8,7 +8,7 @@
 //   按当前 ANGLE 设置启动一次浏览器，报告 WebGL 实际用的 GPU（识别软件渲染与「有独显却落到核显」）；
 //   FFmpeg ≥ 7 及 libx264、aac、loudnorm、ebur128 等组件；Python 3.12 解释器与 requirements.lock 一致、核心模块可导入；
 //   字体；sh（仍有 sh 入口时）；工作区换行；磁盘空间；生效的环境变量（拼错的会提示）；
-//   --route b：RAEA_BIN、packages/raea 源码树锁、share/beiming_raea/VERSION 与构建清单 sha256；--route c：案例库与风格库快照（casebook check）；
+//   --route b：R3D_BIN、packages/r3d 源码树锁、share/beiming_r3d/VERSION 与构建清单 sha256；--route c：案例库与风格库快照（casebook check）；
 //   Blender 运行时（blender.runtime）：核对 Blender 5.2.3 主版本锁与平台可执行文件 sha256（未安装仅作提示，不阻断 CI）。
 //   环境变量取值按 core 的登记表校验（env.config）；凭据目录与令牌文件的权限（perm.home、perm.token）；
 //   本机回环上的 ComfyUI 在不在（loopback.*，可选服务，--quick 不探测）。
@@ -73,7 +73,7 @@ export async function doctor({ routes = [], gpuMode = 'software-ok', quick = fal
         ? Promise.resolve([C.mk('cases.snapshot', 'C 路线案例库与风格库快照', { status: 'skip', required: false, found: '装包状态下不检查：按四条路线做片要用仓库检出' })])
         : C.checkCases(root, env, { required: routes.includes('c') }).then(c => [c]))
       : Promise.resolve([]),
-    C.checkRaea(root, spec, { env, required: routes.includes('b') }).then(c => (want('b') ? [c] : [])),
+    C.checkR3d(root, spec, { env, required: routes.includes('b') }).then(c => (want('b') ? [c] : [])),
     C.checkPathtrace(root, spec, { env, required: routes.includes('d') }).then(c => (want('d') ? [c] : [])),
     C.checkBlender(root, spec, { env, required: Boolean(blenderRequired) }).then(c => [c]),
     checkEnvConfig(root, env).then(c => [c]),

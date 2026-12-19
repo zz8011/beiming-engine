@@ -1,5 +1,5 @@
 // core.route-ids：路线 id 只能取注册表 routes/routes.json 里的值。
-//   - films/*/film.json 的 route 必须是注册表 id（a / b / c），旧名（beiming、raea、目录名）也不行；
+//   - films/*/film.json 的 route 必须是注册表 id（a / b / c），旧名（beiming、r3d、目录名）也不行；
 //   - 机器层的硬编码清单（engine/production/project.js 导出的 ROUTES）只能含 id、别名或 shared。
 // 模版 film.json 的 route 由 core.templates 按各自路线核对。
 import path from 'node:path';

@@ -168,8 +168,8 @@ test('清单种类写成 audio-provider 或隔离写成 subprocess：plugin add 
 });
 
 test('插件用北冥自带后端的名字或别名（哪怕这台机器没接通那个后端）：plugin add 拒收；手改登记表绕过去，启动时也不装，能力清单里那一行不会被点亮', async (t) => {
-  // ext.raea 是自带后端 beiming-raea 在后端工厂里的别名：不拦的话登记时会落到自带后端那一行
-  for (const [backendId, builtinRow, message] of [['ext.blender', 'ext.blender', /ext\.blender 是北冥自带后端的名字/], ['ext.raea', 'beiming-raea', /ext\.raea 是北冥自带后端 beiming-raea 的别名/]]) {
+  // ext.r3d 是自带后端 beiming-r3d 在后端工厂里的别名：不拦的话登记时会落到自带后端那一行
+  for (const [backendId, builtinRow, message] of [['ext.blender', 'ext.blender', /ext\.blender 是北冥自带后端的名字/], ['ext.r3d', 'beiming-r3d', /ext\.r3d 是北冥自带后端 beiming-r3d 的别名/]]) {
     const home = await tempDir(t, 'beiming-plugin-reserved-');
     const dir = await copyExample(t);
     const manifestPath = path.join(dir, 'plugin.json');

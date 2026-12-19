@@ -22,7 +22,7 @@
 ## 由哪个检查守着
 
 - `tools/pack-files.mjs --check`：运行 `node tools/pack-files.mjs --check`（`npm run check:pre-push` 包含），若 `package.json` 的 `files` 漂移或存在未声明第三方依赖，退出 4 并列出增删差异。
-- `tools/smoke-packed-packages.mjs`：运行 `node tools/smoke-packed-packages.mjs`（加 `--install` 做隔离安装冒烟），校验 `npm pack` 产物不含禁止前缀或目录（如 `packages/raea`、`cases/`、`films/`、`tests/`）、全部符合 `REUSE.toml` 宽松许可白名单（`MIT`、`OFL-1.1`、`CC0-1.0`、`CC-BY-4.0`）、无敏感泄漏、无符号链接，且装包后 8 动词 MCP 链路可跑通。
+- `tools/smoke-packed-packages.mjs`：运行 `node tools/smoke-packed-packages.mjs`（加 `--install` 做隔离安装冒烟），校验 `npm pack` 产物不含禁止前缀或目录（如 `packages/r3d`、`cases/`、`films/`、`tests/`）、全部符合 `REUSE.toml` 宽松许可白名单（`MIT`、`OFL-1.1`、`CC0-1.0`、`CC-BY-4.0`）、无敏感泄漏、无符号链接，且装包后 8 动词 MCP 链路可跑通。
 - `tools/sync-agent-versions.mjs --check`（`npm run check:pre-push` 包含）与 `node beiming/kernel/guard.mjs --release-oss`。
 
 ## 改之前先看

@@ -1,0 +1,14 @@
+{
+  "name": "@beiming-r3d/asset",
+  "license": "FSL-1.1-ALv2",
+  "private": true,
+  "version": "0.1.0",
+  "description": "beiming-r3d's assets (bevy_asset): generated assets as values, and the glTF writer. Authors import it through \"beiming-r3d\" as beiming-r3d/asset (docs/sdk.feature S1d).",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./assets": "./src/assets.ts",
+    "./glb": "./src/glb.ts"
+  }
+}

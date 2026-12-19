@@ -7,9 +7,9 @@
 //                                 片名「逐字落定」：每个字晚 stagger 秒起动，在 settle 秒里从下方 rise（em）处、略放大、字距略松
 //                                 的状态缓出落到位，墨晕（文字阴影）随之收紧；全部落定后可选一道细线从左向右写出（rule）。
 //                                 until / fadeOut 给出退场。适合任何文字；要书法笔顺，用 A 路页面经 sequences 渲成逐帧 PNG
-//                                 再用 layers.tsx 的 <FrameSequence>（examples/raea 的做法）。
+//                                 再用 layers.tsx 的 <FrameSequence>（examples/r3d 的做法）。
 //                                 版式自己保证：落在安全区内（左右各 ≥ 5% 画宽、上下 ≥ 120/1080 画高），与主体不重叠，
-//                                 与背后像素的明度对比 ≥ 3:1（raea check 会查；模版用 view.js 投影在 Node 里先核对）
+//                                 与背后像素的明度对比 ≥ 3:1（r3d check 会查；模版用 view.js 投影在 Node 里先核对）
 //   <TitleCard text t at fade style />  旧接口：t ≥ at 时线性淡入（只做淡入，不再推荐给片名用）
 //   <Caption text t from until fadeIn? fadeOut? bottom? scale? style? />
 //                                 字幕条：[from, until) 显示，底部居中；默认离底边 150·scale 像素（让开平台界面区）、

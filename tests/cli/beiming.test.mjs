@@ -124,9 +124,22 @@ test('入口收到的 SIGINT / SIGTERM 转给子进程，按信号带回退出�
 });
 
 // ── 装包状态：只放行「随处可用」的命令；判断经 io.installed 注入，不用真装 ──
-test('子命令表每一项都标了 where；随处可用的只有体检、能力清单、MCP 两个动作、插件三个动作和内容索引', () => {
+test('子命令表每一项都标了 where；随处可用的包含体检、能力清单、MCP、插件、内容索引、beiming-for3D 建模与运行时安装', () => {
   for (const [name, entry] of commandEntries()) assert.ok(['anywhere', 'checkout'].includes(entry.where), `${name} 没标 where（anywhere 或 checkout）`);
-  assert.deepEqual(anywhereCommands(), ['doctor', 'capabilities', 'mcp connect', 'mcp setup', 'plugin add', 'plugin list', 'plugin remove', 'content']);
+  assert.deepEqual(anywhereCommands(), ['doctor', 'capabilities', 'mcp connect', 'mcp setup', 'plugin add', 'plugin list', 'plugin remove', 'content', 'for3d', 'install r3d']);
+});
+
+test('cwd: caller 标记的子命令（beiming for3d / install r3d）直接在使用者当前目录运行，不落进包目录', () => {
+  const cwd = fs.mkdtempSync(path.join(TMP, 'caller-cwd-'));
+  const r = spawnSync(process.execPath, [CLI, 'for3d', 'eval', '--strict', '--out', 'cube.glb'], {
+    cwd,
+    input: 'p = box(1, 1, 1)\n',
+    encoding: 'utf8',
+    timeout: 60_000,
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(fs.existsSync(path.join(cwd, 'cube.glb')), '输出文件应落在使用者当前目录');
+  assert.equal(fs.existsSync(path.join(ROOT, 'cube.glb')), false, '输出文件不应落进仓库根或安装包目录');
 });
 
 test('isInstalledPackage：入口在 node_modules 之内才算装包状态', () => {

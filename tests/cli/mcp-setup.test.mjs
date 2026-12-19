@@ -1,8 +1,8 @@
 // beiming mcp setup（tools/mcp-setup.mjs）的测试：不碰本机真的 claude / codex / gemini / Cursor 配置。
-//   · 不带 --yes 只打印将执行的命令，退出码 0，假工具一次都没被调用；
-//   · --yes 时用 PATH 里的假 claude、codex、gemini（临时目录里的小脚本，把收到的参数记进日志），断言参数正确；
-//   · 本机没有那家工具：退出码 3，给出手动写法；工具自己失败：不报成功；
-//   · cursor 在临时目录里写 .cursor/mcp.json：已有别的条目时不丢，旧的 beiming 条目换成 beiming mcp connect，坏 JSON 不动。
+//   · 不带 --yes 只打印将执行的两条登记命令（beiming 与 beiming-for3d），退出码 0，假工具一次都没被调用；
+//   · --yes 时用 PATH 里的假 claude、codex、gemini（临时目录里的小脚本，把收到的参数记进日志），断言两条登记参数正确；
+//   · 本机没有那家工具：退出码 3，给出双条目手动写法；工具自己失败：不报成功；
+//   · cursor 在临时目录里写 .cursor/mcp.json：已有别的条目时不丢，beiming 与 beiming-for3d 一并写入且幂等，坏 JSON 不动。
 //   node --test tests/cli/mcp-setup.test.mjs
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { COMMANDS, findOnPath } from '../../tools/mcp-setup.mjs';
+import { COMMANDS, SERVERS, findOnPath } from '../../tools/mcp-setup.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SETUP = path.join(ROOT, 'tools', 'mcp-setup.mjs');
@@ -34,11 +34,14 @@ const run = (file, args, { bin = BIN, cwd = TMP, env = {} } = {}) => {
 };
 const posix = process.platform === 'win32' ? '假工具是 sh 脚本' : false;
 
-test('不带 --yes：打印将执行的命令，退出码 0，不调用任何工具', { skip: posix }, () => {
+test('不带 --yes：打印将执行的两条命令，退出码 0，不调用任何工具', { skip: posix }, () => {
+  assert.deepEqual(SERVERS.map((s) => s.name), ['beiming', 'beiming-for3d']);
   for (const tool of ['claude', 'codex', 'gemini']) {
     const r = run(ENTRY, ['mcp', 'setup', tool]);
     assert.equal(r.status, 0, r.stderr);
-    assert.ok(r.stdout.includes(COMMANDS[tool].join(' ')), r.stdout);
+    for (const argv of COMMANDS[tool]) {
+      assert.ok(r.stdout.includes(argv.join(' ')), `${tool} 缺少 ${argv.join(' ')}：\n${r.stdout}`);
+    }
     assert.match(r.stdout, /--yes/);
     assert.deepEqual(calls(), [], `${tool} 不该被调用`);
   }
@@ -46,32 +49,52 @@ test('不带 --yes：打印将执行的命令，退出码 0，不调用任何工
   assert.equal(p.status, 0);
   assert.doesNotMatch(p.stdout, /--yes/);
   const j = run(SETUP, ['codex', '--json']);
-  assert.deepEqual(JSON.parse(j.stdout).data, { tool: 'codex', command: ['codex', 'mcp', 'add', 'beiming', '--', 'beiming', 'mcp', 'connect'], applied: false });
+  assert.deepEqual(JSON.parse(j.stdout).data, {
+    tool: 'codex',
+    servers: ['beiming', 'beiming-for3d'],
+    commands: [
+      ['codex', 'mcp', 'add', 'beiming', '--', 'beiming', 'mcp', 'connect'],
+      ['codex', 'mcp', 'add', 'beiming-for3d', '--', 'beiming', 'for3d', 'mcp'],
+    ],
+    applied: false,
+  });
   assert.deepEqual(calls(), []);
 });
 
-test('--yes：用各家自己的登记命令和正确的参数', { skip: posix }, () => {
+test('--yes：用各家自己的登记命令依次登记 beiming 与 beiming-for3d', { skip: posix }, () => {
   const want = {
-    claude: 'claude [mcp] [add] [--scope] [user] [beiming] [--] [beiming] [mcp] [connect]',
-    codex: 'codex [mcp] [add] [beiming] [--] [beiming] [mcp] [connect]',
-    gemini: 'gemini [mcp] [add] [--scope] [user] [beiming] [beiming] [mcp] [connect]',
+    claude: [
+      'claude [mcp] [add] [--scope] [user] [beiming] [--] [beiming] [mcp] [connect]',
+      'claude [mcp] [add] [--scope] [user] [beiming-for3d] [--] [beiming] [for3d] [mcp]',
+    ],
+    codex: [
+      'codex [mcp] [add] [beiming] [--] [beiming] [mcp] [connect]',
+      'codex [mcp] [add] [beiming-for3d] [--] [beiming] [for3d] [mcp]',
+    ],
+    gemini: [
+      'gemini [mcp] [add] [--scope] [user] [beiming] [beiming] [mcp] [connect]',
+      'gemini [mcp] [add] [--scope] [user] [beiming-for3d] [beiming] [for3d] [mcp]',
+    ],
   };
-  for (const [tool, line] of Object.entries(want)) {
+  for (const [tool, lines] of Object.entries(want)) {
     const r = run(ENTRY, ['mcp', 'setup', tool, '--yes']);
     assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(calls(), [line]);
+    assert.deepEqual(calls(), lines);
     assert.match(r.stdout, /已登记/);
+    assert.match(r.stdout, /beiming-for3d/);
   }
 });
 
-test('--yes 但本机没有这家工具：退出码 3，给出手动写法；工具自己失败：不报成功', { skip: posix }, () => {
+test('--yes 但本机没有这家工具：退出码 3，给出双条目手动写法；工具自己失败：不报成功', { skip: posix }, () => {
   const missing = run(SETUP, ['codex', '--yes'], { bin: EMPTY });
   assert.equal(missing.status, 3, missing.stderr);
   assert.match(missing.stderr, /找不到 codex/);
   assert.match(missing.stderr, /\[mcp_servers\.beiming\]/);
+  assert.match(missing.stderr, /\[mcp_servers\.beiming-for3d\]/);
   const gm = run(SETUP, ['gemini', '--yes'], { bin: EMPTY });
   assert.equal(gm.status, 3);
   assert.match(gm.stderr, /"command": "beiming"/);
+  assert.match(gm.stderr, /"beiming-for3d"/);
   const failed = run(SETUP, ['claude', '--yes'], { env: { FAKE_EXIT: '1' } });
   assert.notEqual(failed.status, 0);
   assert.doesNotMatch(failed.stdout, /已登记/);
@@ -88,12 +111,13 @@ test('用法：--help 显示 beiming mcp setup 用法而非内部脚本路径；
   assert.equal(run(SETUP, []).status, 2);
 });
 
-test('cursor：默认只打印；--yes 合并进 .cursor/mcp.json，别的条目不丢；坏 JSON 不动', () => {
+test('cursor：默认只打印；--yes 合并进 .cursor/mcp.json，同时写入 beiming 与 beiming-for3d 且幂等；别的条目不丢；坏 JSON 不动', () => {
   const proj = fs.mkdtempSync(path.join(TMP, 'proj-'));
   const file = path.join(proj, '.cursor', 'mcp.json');
   const dry = run(SETUP, ['cursor', '--dir', proj]);
   assert.equal(dry.status, 0, dry.stderr);
   assert.match(dry.stdout, /新建/);
+  assert.match(dry.stdout, /beiming-for3d/);
   assert.equal(fs.existsSync(file), false, '不带 --yes 不写文件');
 
   fs.mkdirSync(path.dirname(file));
@@ -105,6 +129,7 @@ test('cursor：默认只打印；--yes 合并进 .cursor/mcp.json，别的条目
   assert.deepEqual(doc.mcpServers.other, other);
   assert.equal(doc.extra, true);
   assert.deepEqual(doc.mcpServers.beiming, { command: 'beiming', args: ['mcp', 'connect'] });
+  assert.deepEqual(doc.mcpServers['beiming-for3d'], { command: 'beiming', args: ['for3d', 'mcp'] });
   const again = run(SETUP, ['cursor', '--yes', '--dir', proj]);
   assert.match(again.stdout, /没有改动/);
 
@@ -124,7 +149,9 @@ test('cursor：默认只打印；--yes 合并进 .cursor/mcp.json，别的条目
   fs.writeFileSync(path.join(blank, '.cursor', 'mcp.json'), '  \n');
   const filled = run(SETUP, ['cursor', '--yes', '--dir', blank]);
   assert.equal(filled.status, 0, filled.stderr);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(blank, '.cursor', 'mcp.json'), 'utf8')).mcpServers.beiming, { command: 'beiming', args: ['mcp', 'connect'] });
+  const blankServers = JSON.parse(fs.readFileSync(path.join(blank, '.cursor', 'mcp.json'), 'utf8')).mcpServers;
+  assert.deepEqual(blankServers.beiming, { command: 'beiming', args: ['mcp', 'connect'] });
+  assert.deepEqual(blankServers['beiming-for3d'], { command: 'beiming', args: ['for3d', 'mcp'] });
   assert.deepEqual(fs.readdirSync(path.join(blank, '.cursor')), ['mcp.json'], '不留临时文件');
 
   // --dir 指到不存在的目录、或用在别的工具上：用法错误，什么都不写
@@ -157,6 +184,6 @@ test('cursor --yes：.cursor/mcp.json 是符号链接时写它指向的文件，
   const r = run(SETUP, ['cursor', '--yes', '--dir', proj]);
   assert.equal(r.status, 0, r.stderr);
   assert.ok(fs.lstatSync(path.join(proj, '.cursor', 'mcp.json')).isSymbolicLink(), '链接被换成了普通文件');
-  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(proj, 'real.json'), 'utf8')).mcpServers).sort(), ['beiming', 'other']);
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(proj, 'real.json'), 'utf8')).mcpServers).sort(), ['beiming', 'beiming-for3d', 'other']);
   assert.deepEqual(fs.readdirSync(proj).sort(), ['.cursor', 'real.json'], '留下了临时文件');
 });

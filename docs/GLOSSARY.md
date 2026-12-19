@@ -9,7 +9,7 @@
 | 词 | 是什么 | 对外 | 出处 |
 |---|---|---|---|
 | 北冥风格路线 · WebGL 三渲二（A） | A 路线：北冥画风的确定性三渲二，无头 Chrome 的 WebGL 逐帧出片 | 可以 | [A 手册](../routes/a-webgl/README.md) |
-| 北冥原生 · BNE（B） | B 路线：通用原生渲染（render anything），可以复用北冥资产，但不要求北冥画风；由仓内 `packages/raea/`（`beiming-raea`）源码构建运行（D21） | 可以；产品名不带 RTX | [B 手册](../routes/b-native/README.md) |
+| 北冥原生 · BNE（B） | B 路线：通用原生渲染（render anything），可以复用北冥资产，但不要求北冥画风；由仓内 `packages/r3d/`（`beiming-r3d`）源码构建运行（D21） | 可以；产品名不带 RTX | [B 手册](../routes/b-native/README.md) |
 | BNE | Beiming Native Edition，「北冥原生」的英文缩写 | 可以（只作 B 路线名的一部分） | [D21](DECISIONS.md#D21) |
 | 北冥代码动画风格 · 86 式（C） | C 路线：页面型代码动画的方法库，外加可直接出片的 C 模版；与 A 共用页面/离屏渲染器，不是第三个 GPU 后端 | 可以 | [C 手册](../routes/c-style/README.md) |
 | 北冥光追 · 物理路径追踪（D） | D 路线：基于硬件光追与 Compute BVH 回退的确定性物理三维出片路线（MIT，商业可用） | 可以；产品名不带 RTX，技术说明写「基于 ThreeRT 路径追踪运行时（MIT）」 | [D 手册](../routes/d-pathtrace/README.md) |
@@ -18,9 +18,9 @@
 | ThreeRT | 上游路径追踪运行时（meshy-dev/ThreeRT，MIT）。D 路线调用它的运行包，运行包不随仓库提交，由 `BEIMING_PT_BIN` 或本地缓存指向；核心帧源的路径追踪内核是它一个固定提交的分叉，源码在 `beiming/sources/core/path/`（D14） | 限定 | [THIRD-PARTY.md](../THIRD-PARTY.md) |
 | Lemo / lemo-opuscar | 第三方风格库（LemoLab，MIT），快照在 `cases/vendor/lemo-opuscar`，固定提交 `bebbbe1`；66 种风格 | 限定 | [THIRD-PARTY.md](../THIRD-PARTY.md) |
 | SY / sy-style-100 | 第三方风格库（肖雄 XIAOXIONG，MIT），快照在 `cases/vendor/sy-style-100`，固定提交 `e41dee3`；20 种风格 | 限定 | [THIRD-PARTY.md](../THIRD-PARTY.md) |
-| RAEA / `beiming-raea` | B 路线原生运行时源码位于仓内 `packages/raea/`（`beiming-raea`），经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `RAEA_BIN` 指向（D21）；早期文档中的 `RAEA` 指代其历史外部运行时阶段 | 限定 | [D21](DECISIONS.md#D21) |
-| 上游项目名（内部目录沿用） | `packages/raea/`、`examples/raea/`、`docs/raea/`、`RAEA_BIN` 这类保留兼容名的内部目录和变量（旧文档里的旧称已停用） | 内部 | [agent 参考「命名」](AGENT_REFERENCE.md#9-命名) |
-| `0.1.0-checkout` / `sourceTree`（历史曾用 `v0.1.4`） | `engine/native/runtime.lock.json`（`schemaVersion: 2`）锁定 `packages/raea` 的 40 位 git 树哈希（`sourceTree`）与版本 `0.1.0-checkout`；历史实验记录里的 `v0.1.4` / `canary.2` 仅指早期外部发行包 | 内部 | [THIRD-PARTY.md 第 7 节](../THIRD-PARTY.md#7-fsl-使用边界b-路线--北冥原生--bne) |
+| R3D / `beiming-r3d` | B 路线原生运行时源码位于仓内 `packages/r3d/`（`beiming-r3d`），经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `R3D_BIN` 指向（D21）；早期文档中的 `R3D` 指代其历史外部运行时阶段 | 限定 | [D21](DECISIONS.md#D21) |
+| 上游项目名（内部目录沿用） | `packages/r3d/`、`examples/r3d/`、`docs/r3d/`、`R3D_BIN` 这类保留兼容名的内部目录和变量（旧文档里的旧称已停用） | 内部 | [agent 参考「命名」](AGENT_REFERENCE.md#9-命名) |
+| `0.1.0-checkout` / `sourceTree`（历史曾用 `v0.1.4`） | `engine/native/runtime.lock.json`（`schemaVersion: 2`）锁定 `packages/r3d` 的 40 位 git 树哈希（`sourceTree`）与版本 `0.1.0-checkout`；历史实验记录里的 `v0.1.4` / `canary.2` 仅指早期外部发行包 | 内部 | [THIRD-PARTY.md 第 7 节](../THIRD-PARTY.md#7-fsl-使用边界b-路线--北冥原生--bne) |
 | FSL-1.1-ALv2 | Functional Source License 1.1：每个版本发布满两年后转为 Apache-2.0，在此之前排除「竞争性使用」 | 限定 | [fsl-boundary.md](rights/fsl-boundary.md) |
 | RTX 工作站、shared5090 | 执行环境，不是路线名或产品名；shared5090 是共享 RTX 5090 工作站的执行目标名称，不是仓库自带的调度服务 | 内部 | [RTX工作站.md](RTX工作站.md)、[validation-and-rtx.md](routes/validation-and-rtx.md) |
 
@@ -82,5 +82,5 @@
 | D14 | 核心帧源的源码边界：路径追踪内核从 ThreeRT 固定提交分叉后的源码放在 `beiming/sources/core/path/`，进 git | 内部 | [决定记录 D14](DECISIONS.md#D14) |
 | D15 | Blender 主版本与二进制哈希锁：帧源、标准答案机与资产工具统一用 Blender 5.2.3，三个平台的可执行文件 sha256 登记在 `tools/env/spec.json` | 内部 | [决定记录 D15](DECISIONS.md#D15) |
 | D16–D20 | 架构主干、内核出帧终态、离屏宿主独立维护、Windows 长期支持与合规流程纪律（D18 的 B 路线迁出条款已由 D21 取代） | 内部 | [决定记录 D16–D20](DECISIONS.md#D16) |
-| D21 | B 路线保留在主仓内，原生运行时源码置于 `packages/raea/`（`beiming-raea`），经 `runtime.mjs build` 构建到仓外缓存并由 `runtime.lock.json` 锁定 `sourceTree` | 内部 | [决定记录 D21](DECISIONS.md#D21) |
+| D21 | B 路线保留在主仓内，原生运行时源码置于 `packages/r3d/`（`beiming-r3d`），经 `runtime.mjs build` 构建到仓外缓存并由 `runtime.lock.json` 锁定 `sourceTree` | 内部 | [决定记录 D21](DECISIONS.md#D21) |
 | D22 | B 路线随产品发布，桥接代码随发行包，原生运行时源码按 D21 仓外构建不入库，上游许可与署名照 `docs/rights/` 执行 | 内部 | [决定记录 D22](DECISIONS.md#D22) |

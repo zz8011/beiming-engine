@@ -48,7 +48,7 @@ test('仓库底板：clouds_back 左右、clouds_front_a 左、clouds_front_b �
 });
 
 test('B 路线例片（只有 film.json 的 native.images，没有页面）：静态报出三张云片的直线淡出，密度记不适用', { skip: haveFfmpeg ? false : '没有 FFmpeg' }, () => {
-  const r = qa(['plates', '--film', path.join(ROOT, 'examples/raea')]);
+  const r = qa(['plates', '--film', path.join(ROOT, 'examples/r3d')]);
   assert.equal(r.code, 0, r.stderr);
   const targets = new Set(check(r.env, 'plates.straight-fade').findings.map(f => f.target));
   for (const n of ['clouds_back', 'clouds_front_a', 'clouds_front_b']) assert.ok(targets.has(n), `${n} 没报`);

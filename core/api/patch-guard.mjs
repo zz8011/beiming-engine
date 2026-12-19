@@ -22,8 +22,8 @@ const COMPILER_DERIVED_SET = new Set(COMPILER_DERIVED_FIELDS);
 const ASSET_REF_RE = /^asset:[a-z0-9][a-z0-9._-]*(?:@[1-9]\d*)?$/i;
 // livesIn 执行域标签 -> canonical backend IDs，与 core/api/index/compiler.mjs 的 LIVES_IN_BACKEND_MAP 同源。
 const LIVES_IN_BACKEND_MAP = new Map([
-  ['data', ['beiming-webgpu', 'beiming-page', 'beiming-raea', 'beiming-pt', 'beiming-vork', 'beiming-core-pt', 'ext.blender']],
-  ['comp', ['beiming-webgpu', 'beiming-page', 'beiming-raea', 'ext.blender']],
+  ['data', ['beiming-webgpu', 'beiming-page', 'beiming-r3d', 'beiming-pt', 'beiming-vork', 'beiming-core-pt', 'ext.blender']],
+  ['comp', ['beiming-webgpu', 'beiming-page', 'beiming-r3d', 'ext.blender']],
   ['bake', ['ext.blender', 'beiming-webgpu']],
   ['source:three', ['beiming-webgpu', 'beiming-page']],
   ['source:blender', ['ext.blender']],

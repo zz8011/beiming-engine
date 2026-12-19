@@ -30,7 +30,7 @@ const tmp = prefix => mkdtempSync(join(tmpdir(), prefix));
 // ───── 结构与依赖（v1 计划照样能读） ─────
 
 test('只有依赖全部 done 才可领取；按路线筛选时带上 shared；旧名与注册表 id 等价', () => {
-  const p = plan([task('C00', { status: 'done', evidence: ['commit'] }), task('A01', { route: 'beiming', dependsOn: ['C00'] }), task('R01', { route: 'raea' }), task('A02', { dependsOn: ['A01'] }), task('C02', { status: 'blocked', blocker: 'missing asset' })]);
+  const p = plan([task('C00', { status: 'done', evidence: ['commit'] }), task('A01', { route: 'beiming', dependsOn: ['C00'] }), task('R01', { route: 'r3d' }), task('A02', { dependsOn: ['A01'] }), task('C02', { status: 'blocked', blocker: 'missing asset' })]);
   assert.deepEqual(inspectPlan(p, 'beiming').ready.map(t => t.id), ['A01']);
   assert.deepEqual(inspectPlan(p, 'a').ready.map(t => t.id), ['A01'], '注册表 id a = 旧名 beiming');
   assert.deepEqual(inspectPlan(p, 'b-native').ready.map(t => t.id), ['R01'], '目录名也是别名');
@@ -63,7 +63,7 @@ test('结构坏掉的计划与未知路线：未知路线是用法错误并列�
   assert.throws(() => inspectPlan(plan([task('C01', { route: 'style' })])), e => e.code === 'contract.plan' && /路线 "style" 不认识/.test(e.message));
 });
 test('别的路线的在办任务照样挡住重叠的可领取任务', () => {
-  const p = plan([task('A01', { route: 'beiming', writeScope: ['README.md'] }), task('R01', { route: 'raea', status: 'in-progress', writeScope: ['**'] })]);
+  const p = plan([task('A01', { route: 'beiming', writeScope: ['README.md'] }), task('R01', { route: 'r3d', status: 'in-progress', writeScope: ['**'] })]);
   const result = inspectPlan(p, 'beiming');
   assert.deepEqual(result.conflicts[0].tasks, ['A01', 'R01']);
   assert.deepEqual(result.conflicts[0].statuses, ['planned', 'in-progress']);
@@ -77,13 +77,13 @@ test('不规范的写法会藏住冲突，一律拒绝', () => {
   assert.deepEqual(validatePlan(plan([task('A01', { writeScope: ['engine/style/', 'engine/style/**', '**'] })])), []);
 });
 test('两个在办任务互相重叠是错误', () => {
-  const p = plan([task('A01', { route: 'beiming', status: 'in-progress', writeScope: ['README.md'] }), task('R01', { route: 'raea', status: 'in-progress', writeScope: ['README.md'] })]);
+  const p = plan([task('A01', { route: 'beiming', status: 'in-progress', writeScope: ['README.md'] }), task('R01', { route: 'r3d', status: 'in-progress', writeScope: ['README.md'] })]);
   const c = inspectPlan(p, 'beiming').conflicts[0];
   assert.deepEqual(c.tasks, ['A01', 'R01']);
   assert.equal(c.level, 'error');
 });
 test('按路线筛选时照样说明跨路线的未完成依赖与阻塞原因', () => {
-  const p = plan([task('A01', { route: 'beiming', dependsOn: ['R01'] }), task('R01', { route: 'raea' }), task('C01', { status: 'blocked', blocker: 'missing asset' })]);
+  const p = plan([task('A01', { route: 'beiming', dependsOn: ['R01'] }), task('R01', { route: 'r3d' }), task('C01', { status: 'blocked', blocker: 'missing asset' })]);
   const r = inspectPlan(p, 'beiming');
   assert.deepEqual(r.ready, []);
   assert.deepEqual(r.waiting[0].dependencies, [{ id: 'R01', route: 'b', status: 'planned', title: 'R01' }]);
@@ -96,7 +96,7 @@ test('Mac / Windows 共用工作区时大小写与 Unicode 等价名仍算冲突
   }
 });
 test('blocked 不释放写入范围，必须写清阻塞原因', () => {
-  const p = plan([task('A01', { writeScope: ['README.md'] }), task('R01', { route: 'raea', status: 'blocked', blocker: 'awaiting asset', writeScope: ['README.md'] })]);
+  const p = plan([task('A01', { writeScope: ['README.md'] }), task('R01', { route: 'r3d', status: 'blocked', blocker: 'awaiting asset', writeScope: ['README.md'] })]);
   assert.deepEqual(inspectPlan(p, 'beiming').conflicts[0].statuses, ['planned', 'blocked']);
   for (const blocker of [' ', 1, {}]) assert.match(validatePlan(plan([task('C01', { status: 'blocked', blocker })])).join(), /非空的 blocker/);
 });
@@ -104,7 +104,7 @@ test('blocked 不释放写入范围，必须写清阻塞原因', () => {
 // ───── v2：认领、取代、证据对象 ─────
 
 test('v2：在办任务必须有认领记录；认领格式要对；planned 带认领要提示；旧路线名要提示改写', () => {
-  const d = diagnosePlan(plan2([task('A01', { status: 'in-progress' }), task('A02', { status: 'blocked', blocker: 'x', claim: { by: '', session: 's', baseCommit: 'zz', startedAt: '昨天' } }), task('A03', { claim: claim() }), task('A04', { route: 'raea' })]));
+  const d = diagnosePlan(plan2([task('A01', { status: 'in-progress' }), task('A02', { status: 'blocked', blocker: 'x', claim: { by: '', session: 's', baseCommit: 'zz', startedAt: '昨天' } }), task('A03', { claim: claim() }), task('A04', { route: 'r3d' })]));
   const msgs = d.errors.map(e => e.message).join('\n');
   assert.match(msgs, /A01：in-progress 必须写 claim/);
   assert.match(msgs, /A02：claim 格式不对（by、baseCommit（7–40 位提交号）、startedAt（ISO 日期））/);
@@ -243,7 +243,7 @@ test('本仓库计划：v2、--strict 合格；登记 19 个加固工作包；T0
   assert.ok(!byId.get('T18').dependsOn.includes('T04'));
   assert.ok(!byId.get('T20').dependsOn.includes('T17'));
   assert.ok(p.tasks.every(t => ['a', 'b', 'c', 'd', 'shared'].includes(t.route)), 'route 只用注册表 id 或 shared');
-  assert.match(byId.get('T13').inputs.join(), /examples\/raea\/tools\/render\.mjs/, 'R87：路径写完整');
+  assert.match(byId.get('T13').inputs.join(), /examples\/r3d\/tools\/render\.mjs/, 'R87：路径写完整');
   assert.doesNotMatch(p.scope, /除\s*T00.*待实现/, 'R82：scope 不再写死状态');
 });
 test('work-breakdown.md 的依赖总览与任务卡和 JSON 逐字一致（node tools/work-plan.mjs --cards 生成）', () => {
@@ -262,7 +262,7 @@ test('任务卡生成能抓住漂移：范围、状态、证据、指引任一�
   const base = formatCards(plan2([t]));
   assert.match(base, /- 证据：`docs\/y\/a\.md`；`node --test tests\/a\.test\.mjs`（3 项通过）；提交 `c16f0b7`。/);
   assert.match(base, /- 详细指引：\[beiming-style\.md\]\(beiming-style\.md\)。/);
-  const variants = [{ writeScope: ['lab/x/'] }, { status: 'planned' }, { evidence: t.evidence.slice(1) }, { playbook: 'docs/routes/raea-native.md' }, { acceptance: ['verified', 'extra'] }];
+  const variants = [{ writeScope: ['lab/x/'] }, { status: 'planned' }, { evidence: t.evidence.slice(1) }, { playbook: 'docs/routes/r3d-native.md' }, { acceptance: ['verified', 'extra'] }];
   for (const v of variants) assert.notEqual(formatCards(plan2([{ ...t, ...v }])), base, JSON.stringify(v));
 });
 

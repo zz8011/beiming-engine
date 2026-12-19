@@ -491,56 +491,62 @@ export function checkSamples(env = process.env, { installed = false } = {}) {
 }
 
 // ── B 路线 ──
-export function raeaValidatedVersion(root, spec) {
+export function r3dValidatedVersion(root, spec) {
   try {
-    const src = fs.readFileSync(path.join(root, spec.raea.versionSource), 'utf8');
-    const m = new RegExp(spec.raea.versionPattern).exec(src);
+    const src = fs.readFileSync(path.join(root, spec.r3d.versionSource), 'utf8');
+    const m = new RegExp(spec.r3d.versionPattern).exec(src);
     if (m) return m[1];
   } catch { /* 用备用值 */ }
-  return spec.raea.fallbackVersion;
+  return spec.r3d.fallbackVersion;
 }
 
-export async function checkRaea(root, spec, { env = process.env, required = true, sourceTree, lock } = {}) {
-  const want = raeaValidatedVersion(root, spec);
+export async function checkR3d(root, spec, { env = process.env, required = true, sourceTree, lock } = {}) {
+  const want = r3dValidatedVersion(root, spec);
   const installed = isInstalledPackage(root);
-  const buildCmd = spec.raea?.buildCommand || 'node engine/native/runtime.mjs build';
-  const installedFix = '需在仓库检出中运行 beiming b build-runtime 构建原生运行时，再设置环境变量 RAEA_BIN 指向生成的可执行文件';
-  const bin = env.RAEA_BIN;
-  const base = { required, expected: installed ? `外部构建的 B 路线原生运行时 ${want}（经环境变量 RAEA_BIN 指定）` : `仓内构建的原生运行时 ${want}（按 engine/native/runtime.lock.json 核对源码树与 sha256）` };
-  if (!bin) {
-    return mk('raea.runtime', 'B 路线原生运行时', {
-      ...base,
-      status: required ? 'fail' : 'info',
-      found: '没有设 RAEA_BIN',
-      fix: installed ? installedFix : `${buildCmd}（构建完成后按提示设置 RAEA_BIN）`,
-    });
-  }
+  const buildCmd = spec.r3d?.buildCommand || 'node engine/native/runtime.mjs build';
+  const installedFix = '运行 beiming install r3d 拉取并校验预编译原生运行时，或设置环境变量 R3D_BIN 指向已有可执行文件';
+  const bin = env.R3D_BIN;
+  const base = {
+    required,
+    expected: installed
+      ? `已安装的 B 路线原生运行时 ${want}（默认缓存或环境变量 R3D_BIN，按发版清单核对 sha256）`
+      : `原生运行时 ${want}（仓内构建或 beiming install r3d 发版缓存，按锁清单核对 sha256）`,
+  };
   const rtModFile = path.join(root, 'engine/native/runtime.mjs');
-  if (installed && !fs.existsSync(rtModFile)) {
+  if (!fs.existsSync(rtModFile)) {
+    if (!bin) {
+      return mk('r3d.runtime', 'B 路线原生运行时', {
+        ...base,
+        status: required ? 'fail' : 'info',
+        found: '未安装（未设 R3D_BIN 且缺少发版清单校验模块）',
+        fix: installed ? installedFix : `${buildCmd}（构建完成后按提示设置 R3D_BIN）`,
+      });
+    }
     const exists = fs.existsSync(bin);
-    return mk('raea.runtime', 'B 路线原生运行时', {
+    return mk('r3d.runtime', 'B 路线原生运行时', {
       ...base,
       status: exists ? 'info' : 'fail',
-      found: exists ? `${bin}（可执行文件存在；装包状态下不含 runtime.lock.json，无法核对源码树与 sha256）` : `RAEA_BIN=${bin} 不存在`,
-      fix: exists ? null : `改正 RAEA_BIN 指向已构建的可执行文件，或${installedFix}`,
+      found: exists ? `${bin}（可执行文件存在；缺少校验模块，无法核对 sha256）` : `R3D_BIN=${bin} 不存在`,
+      fix: exists ? null : `改正 R3D_BIN 指向已构建的可执行文件，或${installedFix}`,
     });
   }
   try {
     const { resolveRuntime } = await import(pathToFileURL(rtModFile).href);
     const rt = await resolveRuntime({ env, cwd: root, root, lock, sourceTree });
     if (rt.version !== want) {
-      return mk('raea.runtime', 'B 路线原生运行时', {
+      return mk('r3d.runtime', 'B 路线原生运行时', {
         ...base,
         status: 'fail',
         found: `${rt.version}（engine/render/native.mjs 登记为 ${want}）`,
-        fix: `${buildCmd} --update-lock，并同步核对 engine/render/native.mjs 的 VALIDATED`,
-        data: { version: rt.version, path: rt.real, sha256: rt.binarySha256, sourceTree: rt.sourceTree, platformKey: rt.platform },
+        fix: installed ? installedFix : `${buildCmd} --update-lock，并同步核对 engine/render/native.mjs 的 VALIDATED`,
+        data: { version: rt.version, path: rt.real, sha256: rt.binarySha256, sourceTree: rt.sourceTree, platformKey: rt.platform, installMode: rt.installMode ?? 'source' },
       });
     }
-    return mk('raea.runtime', 'B 路线原生运行时', {
+    const modeLabel = rt.installMode === 'release' ? '发版缓存' : `源码树 ${rt.sourceTree.slice(0, 12)}…`;
+    return mk('r3d.runtime', 'B 路线原生运行时', {
       ...base,
       status: 'pass',
-      found: `${rt.version}（${rt.real}，源码树 ${rt.sourceTree.slice(0, 12)}…，sha256 ${rt.binarySha256.slice(0, 16)}…）`,
+      found: `${rt.version}（${rt.real}，${modeLabel}，sha256 ${rt.binarySha256.slice(0, 16)}…）`,
       data: {
         version: rt.version,
         path: rt.real,
@@ -548,15 +554,25 @@ export async function checkRaea(root, spec, { env = process.env, required = true
         bundleSha256: rt.bundleSha256,
         sourceTree: rt.sourceTree,
         platformKey: rt.platform,
+        installMode: rt.installMode ?? 'source',
         verified: rt.verified,
       },
     });
   } catch (e) {
-    return mk('raea.runtime', 'B 路线原生运行时', {
+    if (!bin && e?.code === 'env.no-runtime') {
+      return mk('r3d.runtime', 'B 路线原生运行时', {
+        ...base,
+        status: required ? 'fail' : 'info',
+        found: '未安装（未设 R3D_BIN，默认缓存中也未找到已校验的发版运行时）',
+        fix: installed ? installedFix : `运行 beiming install r3d 拉取预编译运行时，或 ${buildCmd} 从仓内源码构建`,
+        data: { code: e.code },
+      });
+    }
+    return mk('r3d.runtime', 'B 路线原生运行时', {
       ...base,
       status: 'fail',
       found: e?.message || 'B 路线原生运行时核对失败',
-      fix: e?.hint || buildCmd,
+      fix: installed ? installedFix : (e?.hint || buildCmd),
       data: { code: e?.code || null },
     });
   }

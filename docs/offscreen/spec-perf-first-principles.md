@@ -39,7 +39,7 @@ $$T_{\text{total}} = T_{\text{固定启动}} + \frac{N_{\text{帧}} \times \max\
 ## 2. 架构红线与全局约束
 
 1. **守住 D12 同源架构**：绝不为追逐 < 10% 的宿主 JS 开销而另起独立的 C++/Rust 渲染引擎。作品模块 `build(ctx) → { render(f) }` 仍须在 Chrome WebGPU 与 Node + Dawn 上零分叉运行。仅允许在**无作品侵入的底层输出通道**（见 WP4）评估极薄原生桥接。
-2. **严守许可与边界（D03 / D12）**：不引入 `engine/native/`、RAEA、vork；新增依赖仅限宽松许可（MIT / BSD / Apache-2.0），放 `optionalDependencies` 并登记 `THIRD-PARTY.md`。文档、代码与 CLI 中**不把离屏出片称为「原生」**，对外命名不带 RTX。
+2. **严守许可与边界（D03 / D12）**：不引入 `engine/native/`、R3D、vork；新增依赖仅限宽松许可（MIT / BSD / Apache-2.0），放 `optionalDependencies` 并登记 `THIRD-PARTY.md`。文档、代码与 CLI 中**不把离屏出片称为「原生」**，对外命名不带 RTX。
 3. **确定性不可破坏**：同一提交、同一机器、同一参数下，单跑、流水线（不同 `inflight`）、乱序单帧、常驻复用与多机切片合并的结果必须严格确定（像素级或码流级，按各工作包验收条款界定）。
 4. **遵循仓库契约**：新命令使用 `core/foundation/cli.mjs` 的 `defineCommand` / `runCli`（支持 `--help`、`--json` 信封与统一退出码）；`engine/` 下新模块带中文头注释；所有新增能力先写失败测试（红）再实现（绿），含变异检查。
 

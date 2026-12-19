@@ -1,0 +1,87 @@
+{
+  "name": "beiming-for3d",
+  "version": "0.4.5",
+  "description": "beiming-for3D — Lightweight pure-Rust headless 3D polyhedral modeling engine built for AI agents — CLI, ~0.8 MB WASM library, and MCP server.",
+  "license": "beiming-engine",
+  "author": "beiming",
+  "type": "module",
+  "main": "./lib/index.mjs",
+  "types": "./lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "workerd": "./lib/workerd.mjs",
+      "edge-light": "./lib/edge.mjs",
+      "fastly": "./lib/edge.mjs",
+      "browser": "./lib/edge.mjs",
+      "node": "./lib/index.mjs",
+      "default": "./lib/index.mjs"
+    },
+    "./edge": {
+      "types": "./lib/index.d.ts",
+      "import": "./lib/edge.mjs"
+    },
+    "./workerd": {
+      "types": "./lib/index.d.ts",
+      "import": "./lib/workerd.mjs"
+    },
+    "./beiming-for3d.wasm": {
+      "types": "./lib/wasm.d.ts",
+      "default": "./wasm/beiming-for3d.wasm"
+    },
+    "./wasm": {
+      "types": "./lib/wasm.d.ts",
+      "default": "./wasm/beiming-for3d.wasm"
+    },
+    "./wasm/beiming-for3d.wasm": "./wasm/beiming-for3d.wasm"
+  },
+  "bin": {
+    "beiming-for3d": "bin/beiming-for3d.mjs",
+    "beiming-for3d-mcp": "bin/beiming-for3d-mcp.mjs"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "docs/",
+    "wasm/beiming-for3d.wasm",
+    "grammar/beiming-for3d_pipe.gbnf",
+    "SKILL.md",
+    "AGENTS.md",
+    "llms.txt",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build:wasm": "RUSTFLAGS=\"--remap-path-prefix=$HOME=/home\" cargo build --locked --profile wasm-release --target wasm32-unknown-unknown -p beiming-for3d-wasm && mkdir -p wasm && cp target/wasm32-unknown-unknown/wasm-release/beiming_for3d_wasm.wasm wasm/beiming-for3d.wasm && (command -v wasm-opt >/dev/null 2>&1 && wasm-opt -Oz --enable-bulk-memory --enable-sign-ext --enable-mutable-globals --enable-nontrapping-float-to-int wasm/beiming-for3d.wasm -o wasm/beiming-for3d.wasm || true)",
+    "test": "node tests/npm_smoke.mjs"
+  },
+  "keywords": [
+    "3d",
+    "cad",
+    "brep",
+    "csg",
+    "blender",
+    "mcp",
+    "ai-agents",
+    "llm",
+    "glb",
+    "step",
+    "3mf",
+    "stl",
+    "wasm",
+    "rust",
+    "for3d"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JuHaoLi/beiming-for3d.git"
+  },
+  "homepage": "https://github.com/JuHaoLi/beiming-for3d#readme",
+  "bugs": {
+    "url": "https://github.com/JuHaoLi/beiming-for3d/issues"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {}
+}

@@ -48,7 +48,7 @@
 <a id="D04"></a>
 ### D04 · 路线品牌名与上游署名口径
 
-- **决定**：对外只使用四条路线品牌名（北冥风格路线 · WebGL 三渲二、北冥原生 · BNE、北冥代码动画风格 · 86 式、北冥光追 · 物理路径追踪），产品名不带 `RTX`；BNE 为「北冥原生」的英文缩写（Beiming Native Edition），不暗示自研运行时；上游项目名（RAEA、ThreeRT、两套风格库名）只在技术说明、署名区块与许可说明里如实出现，不得作为我方产品名或新目录名，「历史代号」一词改称「上游项目名（内部目录沿用）」（`packages/raea/`、`examples/raea/`、`docs/raea/` 与环境变量 `RAEA_BIN` 作内部兼容名保留）。
+- **决定**：对外只使用四条路线品牌名（北冥风格路线 · WebGL 三渲二、北冥原生 · BNE、北冥代码动画风格 · 86 式、北冥光追 · 物理路径追踪），产品名不带 `RTX`；BNE 为「北冥原生」的英文缩写（Beiming Native Edition），不暗示自研运行时；上游项目名（RAEA、ThreeRT、两套风格库名）只在技术说明、署名区块与许可说明里如实出现，不得作为我方产品名或新目录名，「历史代号」一词改称「上游项目名（内部目录沿用）」（仓内现行目录与变量统一为 `packages/r3d/`、`examples/r3d/`、`docs/r3d/` 与 `R3D_BIN`）。
 - **原因**：对外保持清晰一致的产品命名并避免误导自研与上游边界，同时如实履行上游署名义务且不破坏存量脚本路径。
 - **由哪个检查守着**：`core.terms`、`core.upstream-names`、`core.registry`、`route-b.manual-boundary`（运行 `node tools/repo-check.mjs --only core.terms,core.upstream-names,core.registry,route-b.manual-boundary`）。
 - **何时重审**：新增或合并对外路线、路线品牌改名，或彻底退役旧内部兼容目录名与环境变量时（集成者决定，2026-11-10）。
@@ -112,7 +112,7 @@
 <a id="D12"></a>
 ### D12 · 免浏览器离屏出片链路
 
-- **决定**：提供基于 Node + Dawn / `webgpu` 与 `three.js`（`WebGPURenderer` + TSL；`three` 与 `webgpu` 锁定版本见 `package.json`）的免浏览器离屏出片链路：作品写成作品模块，在 Chrome 的 WebGPU 里预览、在 Node + Dawn 里离屏出片（经 D18 修订后定位为核心光栅路线与页面作品通用离屏宿主），旧作品与 86 式风格库照旧走页面渲染器（D01 对它们不变）；离屏出片不叫「原生」（「原生」专指 B 路线与 RAEA）；全链路只用宽松许可组件，不依赖 `engine/native/`、RAEA 与 vork；实验阶段不进 `beiming film` 出片链，须通过质量门再登记（在 `routes/routes.json` 中为 A、C 的 `backend` 增列 `webgpu`、`renderers` 增列第三项 `offscreen`，设计与门槛见 [docs/offscreen/README.md](offscreen/README.md)）。
+- **决定**：提供基于 Node + Dawn / `webgpu` 与 `three.js`（`WebGPURenderer` + TSL；`three` 与 `webgpu` 锁定版本见 `package.json`）的免浏览器离屏出片链路：作品写成作品模块，在 Chrome 的 WebGPU 里预览、在 Node + Dawn 里离屏出片（经 D18 修订后定位为核心光栅路线与页面作品通用离屏宿主），旧作品与 86 式风格库照旧走页面渲染器（D01 对它们不变）；离屏出片不叫「原生」（「原生」专指 B 路线与 beiming-r3D）；全链路只用宽松许可组件，不依赖 `engine/native/`、beiming-r3D 与 vork；实验阶段不进 `beiming film` 出片链，须通过质量门再登记（在 `routes/routes.json` 中为 A、C 的 `backend` 增列 `webgpu`、`renderers` 增列第三项 `offscreen`，设计与门槛见 [docs/offscreen/README.md](offscreen/README.md)）。
 - **原因**：摆脱无头浏览器的跨端驱动差异与截图开销，为光栅与页面作品提供高性能、许可干净且统一的离屏宿主。
 - **由哪个检查守着**：`core.registry`（运行 `node tools/repo-check.mjs --only core.registry`）、`beiming/kernel/guard.mjs`（运行 `node beiming/kernel/guard.mjs`）、`beiming doctor` 的 `offscreen.deps` 与 `offscreen.gpu` 项，以及离屏单测（运行 `node tools/run-tests.mjs --only offscreen`）。
 - **何时重审**：WebGPU / Dawn 跨平台支持发生重大变化，或浏览器页面渲染器退出主线时（用户决定，2026-11-17；改动前须先问用户）。
@@ -184,9 +184,9 @@
 <a id="D21"></a>
 ### D21 · B 路线仓内原生运行时源码构建与源码树哈希锁
 
-- **决定**：B 路线（北冥原生 · BNE）继续保留在主仓内，不迁出为独立外部插件壳、不拆分为独立源码仓库；原生运行时源码置于仓内 `packages/raea/`（`beiming-raea`），移除 `runtime.mjs fetch --accept-license` 外部下载流程以及 B 路线原生运行时的 `BNE_ALLOW_VERSION` 放行开关（`BNE_ALLOW_VERSION` 仅继续供实验性外置工具 `rt` 与 `cond` 使用）；经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `RAEA_BIN` 指向（编译产物、动态库、`target/` 缓存与安装目录永不入库，SDK 依赖安装只在仓外暂存副本中执行，不在仓内 `packages/raea/` 生成 `node_modules` 或改写锁文件）；`engine/native/runtime.lock.json`（`schemaVersion: 2`）锁定 `sourceDir`、`binaryName`、版本号（具体版本号见该文件）与 `packages/raea` 的 40 位 git 树哈希（`sourceTree`），预检逐项核对 `RAEA_BIN`、实时 `sourceTree`、`.beiming-runtime.json`、`VERSION` 与可执行文件及动态库 SHA-256，任一项缺失/不匹配或作品不在 git 工作树内（如 `git archive` 导出目录）一律退出码 3 拒绝；`engine/native/`、`routes/b-native/`、`examples/raea/` 不放 `.rs` / `.wesl` / `.wgsl`，TSX 统一从 `beiming-raea` 导入、不再使用旧包名 `raea`。
+- **决定**：B 路线（北冥原生 · BNE）继续保留在主仓内，不迁出为独立外部插件壳、不拆分为独立源码仓库；原生运行时源码置于仓内 `packages/r3d/`（`beiming-r3d`），移除 `runtime.mjs fetch --accept-license` 外部下载流程以及 B 路线原生运行时的 `BNE_ALLOW_VERSION` 放行开关（`BNE_ALLOW_VERSION` 仅继续供实验性外置工具 `rt` 与 `cond` 使用）；经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `R3D_BIN` 指向（编译产物、动态库、`target/` 缓存与安装目录永不入库，SDK 依赖安装只在仓外暂存副本中执行，不在仓内 `packages/r3d/` 生成 `node_modules` 或改写锁文件）；`engine/native/runtime.lock.json`（`schemaVersion: 2`）锁定 `sourceDir`、`binaryName`、版本号（具体版本号见该文件）与 `packages/r3d` 的 40 位 git 树哈希（`sourceTree`），预检逐项核对 `R3D_BIN`、实时 `sourceTree`、`.beiming-runtime.json`、`VERSION` 与可执行文件及动态库 SHA-256，任一项缺失/不匹配或作品不在 git 工作树内（如 `git archive` 导出目录）一律退出码 3 拒绝；`engine/native/`、`routes/b-native/`、`examples/r3d/` 不放 `.rs` / `.wesl` / `.wgsl`，TSX 统一从 `beiming-r3d` 导入。
 - **原因**：消除外部发行包下载依赖与版本漂移，靠源码树哈希锁保证运行时二进制与当前源码逐位一致，同时保持 MIT 业务目录与仓内原生源码树的物理隔离。
-- **由哪个检查守着**：`route-b.runtime-lock`、`route-b.no-runtime-distribution`、`route-b.manual-boundary`、`comp.fsl-boundary`、`comp.reuse`（运行 `node tools/repo-check.mjs --only route-b.runtime-lock,route-b.no-runtime-distribution,route-b.manual-boundary,comp.fsl-boundary,comp.reuse`），本机预检跑 `beiming doctor --route b`（`raea.runtime` 项）与 `beiming b preflight`，单测跑 `node --test tests/native/repo-rules.test.mjs tests/env/raea.test.mjs`。
+- **由哪个检查守着**：`route-b.runtime-lock`、`route-b.no-runtime-distribution`、`route-b.manual-boundary`、`comp.fsl-boundary`、`comp.reuse`（运行 `node tools/repo-check.mjs --only route-b.runtime-lock,route-b.no-runtime-distribution,route-b.manual-boundary,comp.fsl-boundary,comp.reuse`），本机预检跑 `beiming doctor --route b`（`r3d.runtime` 项）与 `beiming b preflight`，单测跑 `node --test tests/native/repo-rules.test.mjs tests/env/r3d.test.mjs`。
 - **何时重审**：仓内原生运行时升级大版本、变更构建落盘机制，或未来调整 B 路线在主仓中的组织形态时（用户决定，2026-12-07；改动前须先问用户）。
 
 <a id="D22"></a>

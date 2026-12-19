@@ -8,7 +8,7 @@
 
 1. **第三方与客户素材只用于登记过的作品。** 上美影 IP、乐奇客户材料、参考图等已由用户声明获得授权（2026-11-10），但授权范围等字段还「待补」；要用到新作品、模版、作品站新页面或其他对外物料，先问用户并在 [register.json](register.json) 写明范围。
 2. **从上游借代码要写来源头。** 照抄、改名、改写都算；写法见 [licensing.md](licensing.md)「派生代码的来源头」。
-3. **B 路线原生运行时位于仓内 `packages/raea/`（D21）**：源码在 `packages/raea/`（`beiming-raea`），经 `node engine/native/runtime.mjs build` 构建到仓外缓存目录并由 `RAEA_BIN` 指向，编译产物永不入库，锁文件 `engine/native/runtime.lock.json` 核对源码树哈希（[D21](../DECISIONS.md#D21)、[fsl-boundary.md](fsl-boundary.md)）。
+3. **B 路线原生运行时位于仓内 `packages/r3d/`（D21）**：源码在 `packages/r3d/`（`beiming-r3d`），经 `node engine/native/runtime.mjs build` 构建到仓外缓存目录并由 `R3D_BIN` 指向，编译产物永不入库，锁文件 `engine/native/runtime.lock.json` 核对源码树哈希（[D21](../DECISIONS.md#D21)、[fsl-boundary.md](fsl-boundary.md)）。
 4. **含 AI 生成内容就做标识**：片尾与说明写「含 AI 生成画面」等固定文字，成片 comment 写隐式标识，派生底板记来源链（[aigc.md](aigc.md)）。
 5. **不入库**：凭据与令牌、`.env`、私钥与证书、本机绝对路径、内网地址与工作站主机名、个人邮箱、带签名的下载链接。提交前跑 `node tools/compliance/scan.mjs --staged`。
 6. **提交身份用 GitHub noreply 邮箱**（带账号数字 ID 的正式写法，见决定文档「补充约定」）。

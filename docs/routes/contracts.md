@@ -64,11 +64,11 @@ B 路线的原生入口（`film.tsx`）不走页面约定：帧数、尺寸由 f
 | 项目与交付信息 | 必需 | 必需 | 相同字段语义，可各自保存 |
 | 资产身份与版本 | 必需 | 必需 | 相对路径、哈希、单位、坐标轴、clip 名 |
 | 镜头/帧状态 | 统一求值用于跨后端适配 | 可直接 TSX；无需先做统一 IR | 只有跨后端或多人协作时再采用 FrameState |
-| 材质和后期 | 风格规范映射到不同实现 | 自由采用 RAEA 材质和 WESL | 分享视觉目标，分别保存后端数值 |
-| 动作 | 二维姿态或三维 clip/目标约束 | RAEA 原生角色与动画能力 | 可共享 clip、世界目标与动作事件 |
+| 材质和后期 | 风格规范映射到不同实现 | 自由采用 R3D 材质和 WESL | 分享视觉目标，分别保存后端数值 |
+| 动作 | 二维姿态或三维 clip/目标约束 | R3D 原生角色与动画能力 | 可共享 clip、世界目标与动作事件 |
 | GPU 与编码 | 浏览器/未来原生适配 | 原生运行时 | 统一记录实际执行证据 |
 
-北冥原生路线（B）必须保留直接使用原生运行时 SDK 的空间。C 路线（北冥代码动画风格 · 86 式）与 A 共用页面渲染器，只共享作品描述、页面约定与交付记录（决策 D01）。统一层第一版只表达已有北冥镜头需要的内容，不尝试把所有 RAEA 功能重新封装一遍。
+北冥原生路线（B）必须保留直接使用原生运行时 SDK 的空间。C 路线（北冥代码动画风格 · 86 式）与 A 共用页面渲染器，只共享作品描述、页面约定与交付记录（决策 D01）。统一层第一版只表达已有北冥镜头需要的内容，不尝试把所有 R3D 功能重新封装一遍。
 
 ```mermaid
 flowchart TD
@@ -79,27 +79,27 @@ flowchart TD
   F --> T[Three 兼容适配：待实现]
   F --> N[北冥原生风格适配：待实现]
   T --> W[Three.js + Canvas 2D 现有执行器]
-  N --> R[RAEA 原生运行时]
+  N --> R[R3D 原生运行时]
   B --> X[直接 TSX + SDK + 自有视觉目标]
   X --> R
   W --> Q[统一交付记录与技术/创作验收]
   R --> Q
 ```
 
-这是目标编排图。当前 Three 影片仍直接由 `src/main.js` 调用镜头；现有 RAEA 例片直接运行 TSX。图中的统一状态与两类适配器要按任务卡逐步建立。共享的是资产身份和交付语义，不要求两条路线使用同一种场景描述。
+这是目标编排图。当前 Three 影片仍直接由 `src/main.js` 调用镜头；现有 R3D 例片直接运行 TSX。图中的统一状态与两类适配器要按任务卡逐步建立。共享的是资产身份和交付语义，不要求两条路线使用同一种场景描述。
 
 ## 2. ProjectSpec
 
-模板：[北冥风格路线项目](templates/project-beiming.json)、[北冥原生路线项目（已归档）](archive/project-raea.json)（[templates/project-raea.json](templates/project-raea.json) 暂留作生产层测试兼容镜像）。作品描述 film.json 与 ProjectSpec 互转：`toProjectSpec(film, { runtime, execution, filmDir })` / `fromProjectSpec(spec)`（`engine/production/film.js`）。
+模板：[北冥风格路线项目](templates/project-beiming.json)、[北冥原生路线项目（已归档）](archive/project-r3d.json)（[templates/project-r3d.json](templates/project-r3d.json) 暂留作生产层测试兼容镜像）。作品描述 film.json 与 ProjectSpec 互转：`toProjectSpec(film, { runtime, execution, filmDir })` / `fromProjectSpec(spec)`（`engine/production/film.js`）。
 
 | 字段 | 类型/约束 | 含义与校验 |
 |---|---|---|
 | `schemaVersion` | 整数，起始 1 | 配置结构版本；未知版本拒绝自动解释 |
 | `projectId` | 稳定字符串 | 与临时输出名分离；用于镜头和资产记录 |
-| `route` | 路线注册表 id：`a` / `b` / `c` / `d`（旧值 `beiming` = a、`raea` = b，目录名 `a-webgl` / `b-native` / `c-style` / `d-pathtrace` 也认） | 创作路线，不从后端倒推；注册表 `routes/routes.json`，缺省内置四条 |
-| `backend` | a：`three` / `webgpu`；b：`native`（旧写法 `raea`）；c：`canvas` / `svg` / `dom` / `three` / `webgl` / `webgpu`；d：`pathtrace` | 当前执行路径；a 的风格搬到原生执行（a + native）需标明风格迁移状态 |
+| `route` | 路线注册表 id：`a` / `b` / `c` / `d`（旧值 `beiming` = a、`r3d` = b，目录名 `a-webgl` / `b-native` / `c-style` / `d-pathtrace` 也认） | 创作路线，不从后端倒推；注册表 `routes/routes.json`，缺省内置四条 |
+| `backend` | a：`three` / `webgpu`；b：`native`（旧写法 `r3d`）；c：`canvas` / `svg` / `dom` / `three` / `webgl` / `webgpu`；d：`pathtrace` | 当前执行路径；a 的风格搬到原生执行（a + native）需标明风格迁移状态 |
 | `entry` | 仓库相对文件路径 | A / C 为作品目录的 `index.html`（离屏为 `offscreen.mjs`），B 为原生入口 TSX，D 为光追场景入口 `scene.ts` |
-| `runtime` | 版本对象 | Three/浏览器或 RAEA 包版本；另记源码提交 |
+| `runtime` | 版本对象 | Three/浏览器或 R3D 包版本；另记源码提交 |
 | `output` | 宽高、fps、frameCount | 时间总长由整数帧推导；H.264 yuv420p 的宽高为偶数 |
 | `style` | id/version/baseline | 北冥风格路线需基准；北冥原生路线可独立定义目标 |
 | `assets` | 资产清单位置 | 初期清单也可内嵌；不能只记录文件名不记内容版本 |
@@ -153,7 +153,7 @@ type FrameState = {
 
 第一版不允许 `THREE.Object3D`、React element、纹理句柄或 GPU buffer 出现在 FrameState 中。通过资产 ID 查找已加载资源。它可以序列化为 JSON，逐帧落盘或按纯函数采样。
 
-世界用米、Y 向上；各模型的原始前向通过资产清单转换。相机采用明确的垂直 FOV 弧度。Three 的 FOV 度数和 RAEA 相机弧度由适配器转换。旧鲲长约 600、导出鲲名义长 30m，比例不能隐含在镜头曲线中。
+世界用米、Y 向上；各模型的原始前向通过资产清单转换。相机采用明确的垂直 FOV 弧度。Three 的 FOV 度数和 R3D 相机弧度由适配器转换。旧鲲长约 600、导出鲲名义长 30m，比例不能隐含在镜头曲线中。
 
 二维布局用设计画幅坐标，输出分辨率单独记录。归一化 UV、屏幕像素、世界米三种坐标不得混用。颜色记录十六进制 sRGB 或注明线性 RGB 的三元组，进入 shader 时只转换一次。
 
@@ -220,7 +220,7 @@ Three 适配器先包装现有镜头，不直接改写其全局 `update(t,f)` �
 | `kind` | `final`（终渲）/ `animatic`（动态预演）/ `preview` / `still`；状态机只把 `final` 算作终渲 |
 | `status` | `not-run` → `running` → `rendered`（出片完成、待技术验收，渲染器写）→ `passed`（技术验收通过，QA 判定后写）→ `accepted`（创作验收也通过）；`failed` / `blocked` |
 | `projectId`、`shotId`（整片写 `film`）、`route`、`backend` | 身份；`route` 取注册表 id |
-| `sourceCommit`、`dirty`、`argv`、`tools{node, playwright, browser, ffmpeg, python?, raea?}` | 来源与工具版本 |
+| `sourceCommit`、`dirty`、`argv`、`tools{node, playwright, browser, ffmpeg, python?, r3d?}` | 来源与工具版本 |
 | `actualDevice`、`actualGraphicsBackend`、`actualEncoder`、`softwareFallback` | 实际执行证据（rendered / passed / accepted 必填前三项） |
 | `output{path, sha256, width, height, fps, frames, pixFmt, color}`、`frameHashes`、`timing{阶段: 秒}` | 产物与耗时 |
 | `technicalAcceptance{status, evidence[]}` | 渲染器只写 `not-run`；`passed` 必须指向一份可解析、`ok: true` 的 QA 报告（`tools/qa` 写的仓库相对路径，或相对运行目录的 `qa/report.json`） |

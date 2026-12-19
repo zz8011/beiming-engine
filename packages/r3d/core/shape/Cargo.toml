@@ -1,0 +1,20 @@
+[package]
+name = "beiming-r3d-core-shape"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "3D shapes as CSG expressions, built into solids"
+
+[dependencies]
+# CSG in pure Rust (a port of Manifold 3.5, Apache-2.0)
+manifold-rust = "0.16.0"
+# glyph outlines for text3d, from beiming-r3d-core-fonts' bundled faces
+skrifa = "0.44"
+beiming-r3d-core-fonts = { path = "../fonts" }
+serde_json = "1"
+# content names for kept BufferMesh text (buffer.rs kept_buffer)
+blake3 = "1.8"
+# blended distance fields and generators (trees, lofts, terrain, rosettes), meshed then closed into solids
+beiming-r3d-core-sdf = { path = "../sdf" }
+beiming-r3d-core-grow = { path = "../grow" }

@@ -1,0 +1,71 @@
+[package]
+name = "beiming-r3d-page-host"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "A headless host for one beiming-r3d page: a bundle mounted on a Blitz page at a window's size, driven and read over the Bevy Remote Protocol and MCP (page.input, page.ui, page.frame_png, page.state, page.a11y), for the benches"
+
+[lib]
+name = "beiming_r3d_page_host"
+path = "src/lib.rs"
+
+[[bin]]
+name = "beiming-r3d-page-host"
+path = "src/main.rs"
+
+[features]
+# the page on QuickJS (beiming-r3d-runtime-js's portable engine) in place of JavaScriptCore
+portable = ["beiming-r3d-runtime-js/portable"]
+# beiming-r3d's window on screen (--window: the desktop app, docs/app.feature AP5/AP6); the benches and tests stay headless
+window = ["bevy/bevy_winit", "dep:beiming-r3d-runtime-plugins", "beiming-r3d-page-window/window", "beiming-r3d-page-ax/window"]
+
+[dependencies]
+beiming-r3d-io-trace = { path = "../../../io/trace" }
+# the window as an image the UI camera draws, picking's pointer input, the remote protocol, and every image format the
+# page decodes (beiming-r3d-page's IMAGE_DECODER decodes through bevy_image): the legacy app's list, which the benches ran on
+bevy = { version = "=0.20.0", default-features = false, features = ["std", "default_app", "default_font", "multi_threaded", "3d_bevy_render", "ui_bevy_render", "png", "tonemapping_luts", "ktx2", "zstd_rust", "bevy_picking", "ui_picking", "bevy_ui_widgets", "bevy_input_focus", "jpeg", "bevy_remote", "tga", "qoi", "tiff", "pnm", "ff", "dds", "exr", "hdr", "webp", "gif", "bmp", "ico"] }
+beiming-r3d-runtime-js = { path = "../../../runtime/js" }
+# the page's accessibility: the `a11y` method's records, and the window's tree
+beiming-r3d-page-ax = { path = "../ax" }
+beiming-r3d-page = { path = ".." }
+# the desktop window: --chrome and the native calls (clipboard, links, notifications, the dock badge, beiming-r3d:// links)
+beiming-r3d-page-window = { path = "../window" }
+beiming-r3d-sys-page = { path = "../../../systems/page" }
+# headless, the system calls are scripted (docs/targets.feature T2d)
+beiming-r3d-io-os = { path = "../../../io/os" }
+# beiming-r3d's settings file (~/.beiming-r3d/env): the window's perf switches, set where the app's window has no shell (main.rs)
+beiming-r3d-io-home = { path = "../../../io/home" }
+beiming-r3d-sys-fonts = { path = "../../../systems/fonts" }
+beiming-r3d-runtime-dom = { path = "../../../runtime/dom" }
+beiming-r3d-runtime-input = { path = "../../../runtime/input" }
+# the page's video and audio decoded by the platform (VideoToolbox, AudioToolbox through AVFoundation), as the legacy app
+# had them: beiming-r3d-page and beiming-r3d-runtime-js take beiming-r3d-io-media without a backend, and only this feature gives them one
+beiming-r3d-io-media = { path = "../../../io/media", default-features = false, features = ["apple"] }
+blitz-traits = "=0.3.0-beta.4"
+blitz-dom = { version = "=0.3.0-beta.4", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde_json = "1"
+# the live stage: <img data-beiming-r3d-stage> (beiming-r3d-page-stage)
+beiming-r3d-page-stage = { path = "../stage" }
+# a page's interaction sounds: sound.fire (beiming-r3d-page-sound, docs/hardware.feature HW0)
+beiming-r3d-page-sound = { path = "../sound" }
+# Rune layers in the page: what's under a data-beiming-r3d-renderer="rune" element drawn by Rune on this device (T6c)
+beiming-r3d-rune-slots = { path = "../../rune/slots" }
+# the window build turns bevy_winit on for every Bevy app in the process; the stage's engine is told to leave it out (main.rs)
+beiming-r3d-runtime-plugins = { path = "../../../runtime/plugins", optional = true }
+beiming-r3d-runtime-view = { path = "../../../runtime/view" }
+tiny_http = "0.12"
+base64 = "0.22"
+
+# beiming-r3d-io-media is here for its feature (the platform decoders beiming-r3d-page and beiming-r3d-runtime-js use), not called directly
+[package.metadata.cargo-shear]
+ignored = ["beiming-r3d-io-media"]
+
+[dev-dependencies]
+# T2b and T2d: the recorded net and system calls (tests/net_calls.rs)
+beiming-r3d-io-net-calls = { path = "../../../io/net/calls", features = ["serve"] }
+beiming-r3d-io-os = { path = "../../../io/os", features = ["recorded"] }
+# a page's field pasted into (src/shell.rs's test)
+blitz-html = "=0.3.0-beta.4"
+keyboard-types = "0.8"

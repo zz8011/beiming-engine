@@ -1,0 +1,22 @@
+[package]
+name = "beiming-r3d-app-playable"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "`beiming-r3d playable`: a beiming-r3d game exported as a playable ad, one page or ZIP per ad network (docs/playables.feature)"
+
+[dependencies]
+dunce = "1"
+# the game and sdk/playable's host bundled into one page by beiming-r3d's own bundler (Rolldown, in process)
+beiming-r3d-runtime-bundle = { path = "../../runtime/bundle" }
+# where beiming-r3d's files are: an install's share/beiming-r3d, else this checkout
+beiming-r3d-io-home = { path = "../../io/home" }
+regex = "1"
+serde_json = "1"
+# the faces the native page draws with (core/fonts), inlined in the page under the families the game names (PA8)
+beiming-r3d-core-fonts = { path = "../../core/fonts" }
+# a game's generated sounds made at export, as a render makes them, and FFmpeg to compress them (PA6)
+beiming-r3d-io-assets = { path = "../../io/assets" }
+base64 = "0.22"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }

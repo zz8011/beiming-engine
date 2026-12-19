@@ -9,23 +9,55 @@ import { attachEnvelope, invalid } from '../../core/api/errors-helper.mjs';
 import { toFilmIr } from '../../core/api/server-helpers.mjs';
 import { resolveSandboxPath } from '../../core/api/transport.mjs';
 import { compile, preview, render } from '../../core/api/verbs.mjs';
-import { registerBuiltinBackends, registerManifestBackend } from '../../core/backends/index.mjs';
+import { registerBuiltinBackends, registerManifestBackend, verifyR3dD21Lock } from '../../core/backends/index.mjs';
+import { processEnv } from '../../core/foundation/config.mjs';
 import { CoreError } from '../../core/kernel/errors.mjs';
 import { createRenderBackendRegistry } from '../../core/kernel/spi.mjs';
 import { encodePng } from '../observe/sheet.mjs';
 import { loadFilmModule, resolveFilmModule } from './film-module.mjs';
 import { loadPlugins } from './plugins.mjs';
+import { buildProbeMeta } from './probe-telemetry.mjs';
 
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 const unsupported = (message, at, received) => attachEnvelope(new CoreError({ code: 'CAPABILITY_UNSUPPORTED', path: at, received, expected: message, message }));
 
-// 内置后端只登记真能出帧的；文档点了别的后端在编译时就报没有登记，不留一调就缺宿主的占位。
-const BUILTIN_BACKENDS = Object.freeze(['beiming-webgpu']);
+// 内置后端只登记真能出帧的；首项固定为 beiming-webgpu。beiming-r3d 仅在已安装通过校验的发版缓存或有效 R3D_BIN 时自动纳入。
+export const BUILTIN_BACKENDS = Object.freeze(['beiming-webgpu']);
+const R3D_LOCK_PATH = 'engine/native/runtime.lock.json';
+const R3D_ENV_KEYS = Object.freeze(['BEIMING_R3D_BIN', 'R3D_BIN']);
 
-/** 出片用的后端登记表：内置后端和装上了的插件（loadPlugins 的结果）都按清单登记。 */
-export function filmBackends(filmDir, plugins = []) {
+function isR3dAvailable({ env = processEnv(), repoRoot, lockPath = R3D_LOCK_PATH, cacheDirs } = {}) {
+  try {
+    verifyR3dD21Lock({
+      env,
+      ...(repoRoot ? { repoRoot } : {}),
+      lockPath,
+      binaryEnvKeys: R3D_ENV_KEYS,
+      ...(cacheDirs ? { cacheDirs } : {}),
+      requireBinary: true,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 出片用的后端登记表：内置后端（beiming-webgpu，及已验真的 beiming-r3d）和装上了的插件（loadPlugins 的结果）都按清单登记。 */
+export function filmBackends(filmDir, plugins = [], opts = {}) {
+  const env = opts.env ?? processEnv();
   const registry = createRenderBackendRegistry({ builtins: false });
   registerBuiltinBackends(registry, { only: BUILTIN_BACKENDS, loadModule: (modulePath) => loadFilmModule(filmDir, modulePath) });
+  if (isR3dAvailable({ ...opts, env })) {
+    registerBuiltinBackends(registry, {
+      only: ['beiming-r3d'],
+      env,
+      ...(opts.repoRoot ? { repoRoot: opts.repoRoot } : {}),
+      lockPath: opts.lockPath ?? R3D_LOCK_PATH,
+      binaryEnvKeys: R3D_ENV_KEYS,
+      ...(opts.cacheDirs ? { cacheDirs: opts.cacheDirs } : {}),
+      ...(filmDir ? { workDir: filmDir } : {}),
+    });
+  }
   for (const plugin of plugins) if (plugin.backend) registerManifestBackend(registry, plugin.manifest, plugin.backend);
   return registry;
 }
@@ -70,7 +102,7 @@ export async function probeRenderer({ filmDir, shotId, channel = 'beauty', frame
   if (!Number.isFinite(maxWidth) || maxWidth < 2) throw invalid('maxWidth 至少为 2', '/maxWidth', maxWidth);
   // 目标宽取不超过 maxWidth 的偶数（编码要求偶数边长），高按比例。
   const targetWidth = Math.max(2, 2 * Math.floor(Math.min(maxWidth, plan.output.size[0]) / 2));
-  const { frames: [shotFrame] } = await preview(plan, { backends, at: [frame], scale: targetWidth / plan.output.size[0], signal });
+  const { frames: [shotFrame] } = await preview(plan, { backends, at: [frame], scale: targetWidth / plan.output.size[0], signal, inspect: true });
   const { width, height, pixels, format } = shotFrame;
   if (format !== 'rgba8') throw unsupported('试渲目前只出 8 位 sRGB 画面（镜头 colorRef 用 srgb）', '/colorRef', format);
   const rgb = Buffer.alloc(width * height * 3);
@@ -79,8 +111,9 @@ export async function probeRenderer({ filmDir, shotId, channel = 'beauty', frame
     rgb[o] = pixels[i]; rgb[o + 1] = pixels[i + 1]; rgb[o + 2] = pixels[i + 2];
     if (flat && (pixels[i] !== pixels[0] || pixels[i + 1] !== pixels[1] || pixels[i + 2] !== pixels[2])) flat = false;
   }
+  const meta = buildProbeMeta({ width, height, pixels, flat, telemetry: shotFrame.telemetry });
   // flat：整张图一个颜色。作品模块没画东西、相机对着空处时就是这样，调用方可以直接据此判空。
-  return { format: 'png', width, height, channel, shotId, frame, sha256: shotFrame.sha256, flat, dataUrl: `data:image/png;base64,${encodePng({ width, height, rgb }).toString('base64')}` };
+  return { format: 'png', width, height, channel, shotId, frame, sha256: shotFrame.sha256, flat, dataUrl: `data:image/png;base64,${encodePng({ width, height, rgb }).toString('base64')}`, meta };
 }
 
 /** 能力清单里的插件一行：不带本机目录（能力清单不回传宿主路径）。 */

@@ -19,7 +19,7 @@
     "beiming/cards": {
       "baselineLines": 18451,
       "maxLines": 45500,
-      "reason": "将 33 张同化风格工艺卡升级为 data 与 comp 双端可执行卡，并新增共享纯像素与画布原语库 beiming/cards/_style-lib，预留 10% 裕量；并入 forma 几何内核后新增 asset.forma 卡（WASM 与命令行两条通道，约 310 行）"
+      "reason": "将 33 张同化风格工艺卡升级为 data 与 comp 双端可执行卡，并新增共享纯像素与画布原语库 beiming/cards/_style-lib，预留 10% 裕量；并入 for3d 几何内核后新增 asset.for3d 卡（WASM 与命令行两条通道，约 310 行）"
     },
     "beiming/comp": {
       "baselineLines": 3208,
