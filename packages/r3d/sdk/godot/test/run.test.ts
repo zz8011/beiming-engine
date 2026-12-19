@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const beiming_r3d = process.env.BEIMING_R3D_BIN ?? join(import.meta.dir, "../../../target/release/beiming-r3d");
-const has = existsSync(beiming-r3d) && Bun.spawnSync([beiming-r3d, "setup", "godot", "--check"]).exitCode === 0;
+const has = existsSync(beiming_r3d) && Bun.spawnSync([beiming_r3d, "setup", "godot", "--check"]).exitCode === 0;
 const run = (script: string, ...args: string[]) => {
-  const p = Bun.spawnSync([beiming-r3d, "godot", "run", join(import.meta.dir, "scripts", script), "--timeout", "60", ...args]);
+  const p = Bun.spawnSync([beiming_r3d, "godot", "run", join(import.meta.dir, "scripts", script), "--timeout", "60", ...args]);
   return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() };
 };
 
@@ -33,7 +33,7 @@ describe.skipIf(!has)("beiming-r3d godot run", () => {
     expect(r.out + r.err).toContain("exit 7");
   });
   test("--timeout stops Godot", () => {
-    const p = Bun.spawnSync([beiming-r3d, "godot", "run", join(import.meta.dir, "scripts", "loop.ts"), "--timeout", "0.01"]);
+    const p = Bun.spawnSync([beiming_r3d, "godot", "run", join(import.meta.dir, "scripts", "loop.ts"), "--timeout", "0.01"]);
     expect(p.exitCode).not.toBe(0);
   });
   test("a callback that throws stops the run, its error printed", () => {
@@ -45,7 +45,7 @@ describe.skipIf(!has)("beiming-r3d godot run", () => {
     expect(Date.now() - t).toBeLessThan(30_000);
   });
   test("resolve() names a path where beiming-r3d ran", () => {
-    const p = Bun.spawnSync([beiming-r3d, "godot", "run", join(import.meta.dir, "scripts", "paths.ts"), "--timeout", "60"], { cwd: join(import.meta.dir, "scripts") });
+    const p = Bun.spawnSync([beiming_r3d, "godot", "run", join(import.meta.dir, "scripts", "paths.ts"), "--timeout", "60"], { cwd: join(import.meta.dir, "scripts") });
     expect(p.exitCode).toBe(0);
     expect(p.stdout.toString()).toContain("PASS paths: read");
   });

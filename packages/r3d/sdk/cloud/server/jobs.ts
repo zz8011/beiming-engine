@@ -77,7 +77,7 @@ export function start(args: string[], tar: Buffer, beiming_r3d: string, env: Nod
     j.log.push(l)
     for (const w of j.wake.splice(0)) w()
   }
-  const child = spawn(beiming-r3d, args, { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] })
+  const child = spawn(beiming_r3d, args, { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] })
   child.stdout.setEncoding("utf8").on("data", (out: string) => push({ out }))
   child.stderr.setEncoding("utf8").on("data", (err: string) => push({ err }))
   child.on("error", (e) => push({ err: String(e) }))

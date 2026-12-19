@@ -1601,10 +1601,11 @@ test('release.yml：只能手动触发，默认演练；先复用 ci.yml 与双�
   assert.match(text, /^permissions:\n {2}contents: read$/m);
   const writers = Object.entries(jobs).filter(([, v]) => /contents: write/.test(v)).map(([k]) => k);
   assert.deepEqual(writers, ['release']);
-  // 选错分支在第一个 job 就失败，不等整套 CI；guard 同时判定 need_r3d_build 与 macOS 运行器路由
+  // 选错分支在第一个 job 就失败，不等整套 CI；guard 同时判定 need_r3d_build
   assert.match(jobs.guard, /"\$GITHUB_REF" != "refs\/heads\/main"[\s\S]*exit 2/);
-  assert.match(jobs.guard, /ENABLE_ISOLATED_MACOS_CI_RUNNER/);
   assert.match(jobs.guard, /node tools\/ci\/package-native-release\.mjs check-needed/);
+  assert.match(jobs['build-r3d'], /platform: darwin-arm64\n\s+runs_on: '\["macos-26"\]'/);
+  assert.match(jobs['build-r3d'], /xcodebuild -downloadComponent MetalToolchain/);
   assert.match(jobs.ci, /needs: guard/);
   // beiming-for3D WASM 独立构建与烟测
   assert.match(jobs['build-for3d-wasm'], /needs: guard/);

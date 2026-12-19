@@ -10,7 +10,7 @@ if (!url || !token) throw new Error("usage: node test/live.ts URL TOKEN [AGENT]"
 const cloud = new BeimingR3dCloud({ url, token })
 const dir = `live-${Date.now().toString(36)}`
 const h = await cloud.health()
-console.log(`beiming-r3d ${h.beiming-r3d}, agent ${agent ?? h.agent}, workspace ${h.workspace}`)
+console.log(`beiming-r3d ${h.beiming_r3d}, agent ${agent ?? h.agent}, workspace ${h.workspace}`)
 
 const t0 = performance.now()
 const s = await cloud.session({ agent, cwd: dir })

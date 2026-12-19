@@ -1,5 +1,5 @@
 # 北冥仓库 · 发版（只能手动触发）：Actions → release → 分支选 main → Run workflow，选「升哪一档」「只演练」（默认演练）和「强制重编原生运行时」。
-# guard：选的不是 main 就在这里失败，同时判定是否需要重编三平台原生运行时（packages/r3d 源码树变化、发版清单未就绪或勾选 rebuild_r3d）以及 macOS 运行器路由。
+# guard：选的不是 main 就在这里失败，同时判定是否需要重编三平台原生运行时（packages/r3d 源码树变化、发版清单未就绪或勾选 rebuild_r3d）。
 # ci：整套 CI 复用 ci.yml，在 main 当前提交上跑（发版提交只改版本号、发版校验和清单与更新日志）。
 # build-for3d-wasm：在托管 ubuntu-24.04 上编出并校验 packages/for3d/wasm/beiming-for3d.wasm（随主包分发并附到 Release）。
 # build-r3d：仅在 need_r3d_build == 'true' 时并行构建三平台（darwin-arm64 / linux-x64 / win32-x64）原生运行时预编译归档（.tar.zst / .tar.gz / .zip）并输出元数据。
@@ -47,7 +47,6 @@ jobs:
     outputs:
       source_tree: ${{ steps.r3d.outputs.source_tree }}
       need_r3d_build: ${{ steps.r3d.outputs.need_r3d_build }}
-      macos_runs_on: ${{ steps.runner.outputs.macos_runs_on }}
     steps:
       - name: 只从 main 发
         run: |
@@ -55,17 +54,6 @@ jobs:
             echo "::error title=只从 main 发::现在选的是 $GITHUB_REF；在 Run workflow 里把分支选成 main"
             exit 2
           fi
-      - name: 判定 macOS 原生构建运行器（默认托管 macos-26）
-        id: runner
-        env:
-          ENABLE_ISOLATED_MACOS_CI_RUNNER: ${{ vars.ENABLE_ISOLATED_MACOS_CI_RUNNER }}
-        run: |
-          set -euo pipefail
-          macos_runs_on='["macos-26"]'
-          if [ "$ENABLE_ISOLATED_MACOS_CI_RUNNER" = "true" ]; then
-            macos_runs_on='["self-hosted","macOS","ARM64","ci-isolated-macos"]'
-          fi
-          echo "macos_runs_on=$macos_runs_on" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
@@ -147,7 +135,7 @@ jobs:
       matrix:
         include:
           - platform: darwin-arm64
-            runs_on: ${{ needs.guard.outputs.macos_runs_on || '["macos-26"]' }}
+            runs_on: '["macos-26"]'
           - platform: linux-x64
             runs_on: '["ubuntu-24.04"]'
           - platform: win32-x64
@@ -166,6 +154,23 @@ jobs:
           node-version: '24'
           cache: ${{ runner.environment != 'self-hosted' && 'npm' || '' }}
           package-manager-cache: ${{ runner.environment != 'self-hosted' }}
+      - name: 预暖 Rust 工具链与 macOS Metal 组件
+        run: |
+          set -euo pipefail
+          if ! command -v cargo >/dev/null 2>&1 && [ -d "$HOME/.cargo/bin" ]; then
+            export PATH="$HOME/.cargo/bin:$PATH"
+            if command -v cygpath >/dev/null 2>&1; then
+              cygpath -w "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            else
+              echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            fi
+          fi
+          (cd packages/r3d && rustc --version && cargo --version)
+          if [ "${{ matrix.platform }}" = "darwin-arm64" ]; then
+            if ! xcrun -sdk macosx metal --version >/dev/null 2>&1; then
+              xcodebuild -downloadComponent MetalToolchain
+            fi
+          fi
       - name: 复用 Rust 编译缓存（仅托管运行器，与 --target-dir 对齐）
         if: runner.environment != 'self-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

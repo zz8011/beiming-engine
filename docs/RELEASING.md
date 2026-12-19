@@ -48,7 +48,7 @@
 
 | 步骤 | 演练 | 正式 |
 |---|---|---|
-| guard：校验分支为 `main`，判定 `need_r3d_build` 与 macOS 运行器路由（`ENABLE_ISOLATED_MACOS_CI_RUNNER`） | 跑 | 跑 |
+| guard：校验分支为 `main`，判定 `need_r3d_build` | 跑 | 跑 |
 | ci：复用 `ci.yml` 在 main 当前提交上跑整套 CI | 跑 | 跑 |
 | build-for3d-wasm：在托管 `ubuntu-24.04` 上编译并烟测 `packages/for3d/wasm/beiming-for3d.wasm` | 跑 | 跑 |
 | build-r3d：仅在 `need_r3d_build == 'true'` 时并行构建三平台（`darwin-arm64` / `linux-x64` / `win32-x64`）`--profile dist` 预编译归档（`.tar.zst` / `.tar.gz` / `.zip`）与元数据 | 按判定跑 | 按判定跑 |

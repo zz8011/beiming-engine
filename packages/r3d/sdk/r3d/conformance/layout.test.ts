@@ -64,8 +64,8 @@ describe("the engine's name", () => {
   test('"beiming-r3d" is the prelude and "beiming-r3d/<module>" each module (tsconfig paths here; both bundlers alike)', async () => {
     const beiming_r3d = (await import("beiming-r3d")) as Record<string, unknown>;
     const prelude = (await import("../src/prelude")) as Record<string, unknown>;
-    expect(Object.keys(beiming-r3d).sort()).toEqual(Object.keys(prelude).sort());
-    for (const [k, v] of Object.entries(prelude)) expect(beiming-r3d[k]).toBe(v);
+    expect(Object.keys(beiming_r3d).sort()).toEqual(Object.keys(prelude).sort());
+    for (const [k, v] of Object.entries(prelude)) expect(beiming_r3d[k]).toBe(v);
     for (const sub of BEVY.filter((s) => s !== "prelude")) {
       const a = (await import(`beiming-r3d/${sub}`)) as Record<string, unknown>;
       const b = (await import(fileOf(sub))) as Record<string, unknown>;
