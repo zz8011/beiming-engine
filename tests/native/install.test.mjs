@@ -31,6 +31,7 @@ import {
   buildPowerShellExpandInvocation,
   defaultReleaseDest,
   extractTarGzFile,
+  extractTarZstFile,
   installRuntime,
   loadReleaseManifest,
   releasePlatformKey,
@@ -1623,6 +1624,120 @@ test('单解析器纯 Node Tar 解包（R4 根治）：零外部 tar 调用、PO
     );
     assert.equal(existsSync(join(outsideDir, 'beiming-r3d')), false, '绝不得透过预置 symlink 祖先向外部写文件');
   }
+});
+
+test('损坏 gzip/zstd 流错误监听竞态回归：嵌套 stagingDir 解压稳定抛 EXIT.CONTRACT 且 postinstall 安全跳过零残留', async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'bne-corrupt-stream-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+
+  const uncaught = [];
+  const onUncaught = (err) => uncaught.push(err);
+  process.on('uncaughtException', onUncaught);
+  t.after(() => process.off('uncaughtException', onUncaught));
+
+  // 合法 RFC 1952 gzip 头（10 字节）+ 非法 deflate 块（0xff 触发 Z_DATA_ERROR: invalid block type）+ 8 字节尾
+  const badGzPath = join(work, 'corrupt.tar.gz');
+  const badGzBuf = Buffer.concat([
+    Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03]),
+    Buffer.alloc(8, 0xff),
+    Buffer.alloc(8, 0x00),
+  ]);
+  writeFileSync(badGzPath, badGzBuf);
+
+  const relPlat = releasePlatformKey();
+  const makeCorruptManifest = (format, filePath) => ({
+    schemaVersion: 1,
+    binaryName: 'beiming-r3d',
+    version: '0.1.0-corrupt-test',
+    releaseTag: 'r3d-v0.1.0-corrupt-test',
+    sourceTree: 'c'.repeat(40),
+    releaseBase: 'http://127.0.0.1:1/unused',
+    platforms: {
+      [relPlat]: {
+        platformDir: platformKey(),
+        binaryName: binaryFileName('beiming-r3d'),
+        bundleLibName: bundleLibName(),
+        status: 'ready',
+        binarySha256: '0'.repeat(64),
+        bundleSha256: '0'.repeat(64),
+        sdkSha256: '0'.repeat(64),
+        themeSha256: '0'.repeat(64),
+        archives: {
+          [format]: { file: `corrupt.${format === 'zst' ? 'tar.zst' : 'tar.gz'}`, sha256: sha(readFileSync(filePath)) },
+        },
+      },
+    },
+  });
+
+  const forbidExternalRun = () => {
+    throw new Error('损坏 gzip/zstd 流回归路径不得调用外部 tar 命令');
+  };
+
+  // ① 直接解压损坏 gzip 到全新嵌套 stagingDir，连续 5 轮均稳定抛 EXIT.CONTRACT
+  for (let i = 0; i < 5; i++) {
+    const nestedStage = join(work, `gz-stage-${i}`, 'a', 'b', 'c');
+    await assert.rejects(
+      extractTarGzFile(badGzPath, nestedStage),
+      e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-extract',
+      `损坏 gzip 第 ${i + 1} 轮应稳定抛出 EXIT.CONTRACT`,
+    );
+  }
+
+  // ② 经公开入口 installRuntime({ postinstall: true }) 对损坏 gzip 连跑 5 轮，均安全跳过且无临时目录残留
+  const gzManifest = makeCorruptManifest('gz', badGzPath);
+  for (let i = 0; i < 5; i++) {
+    const dest = join(work, `gz-post-${i}`, 'r3d');
+    const res = await installRuntime({
+      manifest: gzManifest,
+      from: badGzPath,
+      dest,
+      format: 'gz',
+      postinstall: true,
+      run: forbidExternalRun,
+    });
+    assert.equal(res.status, 'skipped', `gzip postinstall 第 ${i + 1} 轮应安全跳过`);
+    assert.equal(res.reason, 'extract-failed');
+    assert.equal(res.installed, false);
+    assert.equal(res.postinstall, true);
+    assert.equal(existsSync(dest), false);
+    assert.deepEqual(readdirSync(dirname(dest)), [], `gzip postinstall 第 ${i + 1} 轮不得残留临时目录`);
+  }
+
+  // Node 支持内置 zstd 时同步必测损坏 zstd（非法帧头触发 ZSTD_error_prefix_unknown）
+  if (supportsNodeZstd()) {
+    const badZstPath = join(work, 'corrupt.tar.zst');
+    writeFileSync(badZstPath, Buffer.from([0xde, 0xad, 0xbe, 0xef, 0x00, 0x00, 0x00, 0x00]));
+
+    for (let i = 0; i < 5; i++) {
+      const nestedStage = join(work, `zst-stage-${i}`, 'a', 'b', 'c');
+      await assert.rejects(
+        extractTarZstFile(badZstPath, nestedStage),
+        e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-extract',
+        `损坏 zstd 第 ${i + 1} 轮应稳定抛出 EXIT.CONTRACT`,
+      );
+    }
+
+    const zstManifest = makeCorruptManifest('zst', badZstPath);
+    for (let i = 0; i < 5; i++) {
+      const dest = join(work, `zst-post-${i}`, 'r3d');
+      const res = await installRuntime({
+        manifest: zstManifest,
+        from: badZstPath,
+        dest,
+        format: 'zst',
+        postinstall: true,
+        run: forbidExternalRun,
+      });
+      assert.equal(res.status, 'skipped', `zstd postinstall 第 ${i + 1} 轮应安全跳过`);
+      assert.equal(res.reason, 'extract-failed');
+      assert.equal(res.installed, false);
+      assert.equal(res.postinstall, true);
+      assert.equal(existsSync(dest), false);
+      assert.deepEqual(readdirSync(dirname(dest)), [], `zstd postinstall 第 ${i + 1} 轮不得残留临时目录`);
+    }
+  }
+
+  assert.deepEqual(uncaught, [], `不应触发任何 Unhandled 'error' event：${uncaught.map(e => e?.message || e).join('; ')}`);
 });
 
 test('装包态无 packages/r3d、无 .git、无 R3D_BIN：resolveRuntime + core/backends/r3d + r3d-worker 端到端全自动发现与防篡改', async (t) => {

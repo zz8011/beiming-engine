@@ -601,13 +601,14 @@ async function writeAllToHandle(fh, chunk) {
 
 async function processTarStream(stream, archiveLabel, {
   stagingDir = null,
+  realStagingRoot: providedRealStagingRoot = null,
   platform = process.platform,
   maxEntries = MAX_TAR_ENTRIES,
   maxTotalBytes = MAX_TAR_TOTAL_BYTES,
   maxStreamBytes = MAX_TAR_STREAM_BYTES,
 } = {}) {
-  let realStagingRoot = null;
-  if (stagingDir) {
+  let realStagingRoot = providedRealStagingRoot;
+  if (stagingDir && !realStagingRoot) {
     await mkdir(stagingDir, { recursive: true });
     realStagingRoot = await realpath(stagingDir);
   }
@@ -943,14 +944,29 @@ async function runSingleMemberTarGz(gzPath, archiveLabel, options = {}) {
   try {
     const { size: fileSize } = await fh.stat();
     const headerLen = await parseSingleMemberGzipHeader(fh, fileSize, archiveLabel);
+    let realStagingRoot = options.realStagingRoot ?? null;
+    if (options.stagingDir && !realStagingRoot) {
+      await mkdir(options.stagingDir, { recursive: true });
+      realStagingRoot = await realpath(options.stagingDir);
+    }
+    let streamError = null;
+    const onStreamError = (err) => {
+      if (err && !streamError) streamError = err;
+    };
     src = createReadStream(gzPath, { start: headerLen });
     inflate = zlib.createInflateRaw();
-    src.on('error', err => inflate.destroy(err));
+    // 必须先于 pipe 与任何 await 同步绑定 error 监听，避免损坏流在消费者挂上前崩溃进程
+    src.on('error', (err) => {
+      onStreamError(err);
+      if (!inflate.destroyed) inflate.destroy(err);
+    });
+    inflate.on('error', onStreamError);
     src.pipe(inflate);
 
     let crc = 0;
     let rawUncompressedBytes = 0;
     async function* monitoredTarStream() {
+      if (streamError) throw streamError;
       for await (const chunk of inflate) {
         rawUncompressedBytes += chunk.length;
         if (rawUncompressedBytes > maxStreamBytes) {
@@ -959,9 +975,11 @@ async function runSingleMemberTarGz(gzPath, archiveLabel, options = {}) {
         crc = crc32Update(chunk, crc);
         yield chunk;
       }
+      if (streamError) throw streamError;
     }
 
-    await processTarStream(monitoredTarStream(), archiveLabel, options);
+    await processTarStream(monitoredTarStream(), archiveLabel, { ...options, realStagingRoot });
+    if (streamError) throw streamError;
 
     // 严格拒绝多段拼接 gzip 流或尾随垃圾字节：单段成员必须在 headerLen + deflateBytes + 8 字节处精确到达 EOF
     const trailerOffset = headerLen + inflate.bytesWritten;
@@ -1013,19 +1031,36 @@ export async function extractTarZstFile(zstPath, stagingDir, archiveLabel = base
   if (!supportsNodeZstd()) {
     throw fail(EXIT.ENV, 'no-zstd', '当前 Node.js 不支持内置 zstd 解压（需要 Node >= 22.15）', '升级 Node.js 或使用 --format gz');
   }
-  const src = createReadStream(zstPath);
-  const zstd = zlib.createZstdDecompress();
-  src.on('error', err => zstd.destroy(err));
-  src.pipe(zstd);
+  let src = null;
+  let zstd = null;
   try {
-    await processTarStream(zstd, archiveLabel, { ...options, stagingDir });
+    let realStagingRoot = options.realStagingRoot ?? null;
+    if (stagingDir && !realStagingRoot) {
+      await mkdir(stagingDir, { recursive: true });
+      realStagingRoot = await realpath(stagingDir);
+    }
+    let streamError = null;
+    const onStreamError = (err) => {
+      if (err && !streamError) streamError = err;
+    };
+    src = createReadStream(zstPath);
+    zstd = zlib.createZstdDecompress();
+    // 必须先于 pipe 与任何 await 同步绑定 error 监听，避免损坏流在消费者挂上前崩溃进程
+    src.on('error', (err) => {
+      onStreamError(err);
+      if (!zstd.destroyed) zstd.destroy(err);
+    });
+    zstd.on('error', onStreamError);
+    src.pipe(zstd);
+    await processTarStream(zstd, archiveLabel, { ...options, stagingDir, realStagingRoot });
+    if (streamError) throw streamError;
   } catch (e) {
     if (e?.exitCode === EXIT.CONTRACT) throw e;
     throw fail(EXIT.CONTRACT, 'archive-extract', `zstd 解压失败（${archiveLabel}）：${e?.message || e}`);
   } finally {
-    src.unpipe(zstd);
-    src.destroy();
-    zstd.destroy();
+    if (src && zstd) src.unpipe(zstd);
+    src?.destroy();
+    zstd?.destroy();
   }
 }
 
