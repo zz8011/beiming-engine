@@ -1,0 +1,120 @@
+{
+  "schemaVersion": 1,
+  "allowedSpdx": [
+    "MIT",
+    "MIT-0",
+    "MIT-CMU",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSD 3-Clause License",
+    "ISC",
+    "CC0-1.0",
+    "Zlib",
+    "TOST-1.0",
+    "Unicode-3.0",
+    "0BSD",
+    "Unlicense",
+    "BSL-1.0",
+    "PSF-2.0",
+    "Python-2.0",
+    "BlueOak-1.0.0",
+    "CC-BY-4.0",
+    "OFL-1.1"
+  ],
+  "allowedWeakCopyleftInDevOrVendored": [
+    "MPL-2.0"
+  ],
+  "copyleftDenyPrefixes": [
+    "GPL-",
+    "GPLv",
+    "AGPL-",
+    "AGPLv",
+    "LGPL-",
+    "LGPLv"
+  ],
+  "copyleftDenyExact": [
+    "GPL",
+    "AGPL",
+    "LGPL"
+  ],
+  "bannedPackageKeywords": [
+    "nvdiffrast",
+    "nvdiffrec",
+    "smplx",
+    "smpl",
+    "gvhmr",
+    "meshanything",
+    "partpacker",
+    "inria-3dgs"
+  ],
+  "reviewedExceptions": [
+    {
+      "ecosystem": "python",
+      "name": "soxr",
+      "version": "1.1.0",
+      "license": "LGPL-2.1-or-later",
+      "reason": "Pre-existing Python audio resampling wheel in requirements.in/requirements.lock; dynamically imported only. Any version change or LGPL-3.0/static LGPL fails closed."
+    },
+    {
+      "ecosystem": "npm",
+      "name": "gsap",
+      "version": "3.15.1",
+      "license": "Standard 'no charge' license: https://gsap.com/standard-license.",
+      "reason": "Pre-existing site/ build dependency documented in THIRD-PARTY.md section 6."
+    },
+    {
+      "ecosystem": "npm",
+      "name": "beiming-engine",
+      "version": "2.0.0",
+      "license": "SEE LICENSE IN THIRD-PARTY.md",
+      "reason": "First-party companion content package (THIRD-PARTY.md)."
+    },
+    {
+      "ecosystem": "npm",
+      "name": "beiming-for3d",
+      "version": "0.4.5",
+      "license": "beiming-engine",
+      "reason": "First-party package label declared in packages/for3d/package.json."
+    },
+    {
+      "ecosystem": "npm",
+      "namePrefix": "packages/r3d/",
+      "license": "FSL-1.1-ALv2",
+      "reason": "Pre-existing packages/r3d SDK subtree governed by docs/rights/fsl-boundary.md."
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "for3d",
+      "version": "0.4.5",
+      "license": "beiming-engine",
+      "reason": "First-party workspace root label declared in packages/for3d/Cargo.toml."
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "beiming-for3d",
+      "license": "beiming-engine",
+      "reason": "First-party workspace root label declared in packages/for3d/Cargo.toml."
+    },
+    {
+      "ecosystem": "cargo",
+      "namePrefix": "packages/r3d/",
+      "license": "FSL-1.1-ALv2",
+      "reason": "Pre-existing packages/r3d source subtree governed by docs/rights/fsl-boundary.md."
+    },
+    {
+      "ecosystem": "cargo",
+      "namePrefix": "packages/r3d/",
+      "license": "FSL-1.1-ALv2 AND OFL-1.1",
+      "reason": "Pre-existing packages/r3d fonts/media crate governed by docs/rights/fsl-boundary.md and SIL OFL 1.1."
+    },
+    {
+      "ecosystem": "cargo",
+      "namePrefix": "packages/r3d/",
+      "license": "OFL-1.1 AND FSL-1.1-ALv2",
+      "reason": "Pre-existing packages/r3d fonts/media crate governed by docs/rights/fsl-boundary.md and SIL OFL 1.1."
+    }
+  ]
+}

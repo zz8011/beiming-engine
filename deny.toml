@@ -1,0 +1,55 @@
+# 北冥公仓（zz8011/beiming-engine）cargo-deny 许可证与黑名单红灯门禁配置
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+#
+# 说明：
+# - 仅放行 A 档宽松 SPDX 白名单（TOST-1.0 暂不在 cargo-deny 0.22 内置 SPDX 表中，由 scripts/license-sbom-guard.mjs 一并校验）。
+# - 显式拒绝任何 GPL / LGPL / AGPL 及非商用雷区 crate（nvdiffrast / nvdiffrec / smplx / smpl / gvhmr / meshanything / partpacker / inria-3dgs）。
+# - packages/r3d 内部 crate 许可边界见 docs/rights/fsl-boundary.md，packages/for3d 内部 workspace 标记为 "beiming-engine"。
+
+[graph]
+all-features = false
+no-default-features = false
+
+[licenses]
+confidence-threshold = 0.8
+allow = [
+  "MIT",
+  "MIT-0",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "CC0-1.0",
+  "Zlib",
+  "Unicode-3.0",
+  "0BSD",
+  "Unlicense",
+  "BSL-1.0",
+  "MPL-2.0",
+  "CC-BY-4.0",
+  "OFL-1.1",
+]
+
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "allow"
+deny = [
+  { crate = "nvdiffrast", reason = "Non-commercial research license (NVIDIA Source Code License) — banned in public repo" },
+  { crate = "nvdiffrec", reason = "Non-commercial research license (NVIDIA Source Code License) — banned in public repo" },
+  { crate = "smplx", reason = "Non-commercial body model license — banned in public repo" },
+  { crate = "smpl", reason = "Non-commercial body model license — banned in public repo" },
+  { crate = "gvhmr", reason = "Non-commercial research license — banned in public repo" },
+  { crate = "meshanything", reason = "Non-commercial research license — banned in public repo" },
+  { crate = "partpacker", reason = "Non-commercial research license — banned in public repo" },
+  { crate = "inria-3dgs", reason = "Non-commercial 3D Gaussian Splatting license — banned in public repo" },
+]
+
+[sources]
+unknown-registry = "warn"
+unknown-git = "warn"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

@@ -1,0 +1,47 @@
+# 北冥公仓 · 许可证 SBOM 红灯门禁与 A 档确定性校验原语 CI
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+name: license-sbom-gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: license-sbom-gate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  gates-and-sbom:
+    name: license-sbom-and-aesthetic-gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Run 3 deterministic A-tier gates tests (Manifold / glTF / EXR + negative fail-closed)
+        run: node --test packages/aesthetic-gates/gates.test.mjs
+      - name: Run license SBOM negative fail-closed self-tests
+        run: node --test tests/comp/license-sbom-guard.test.mjs
+      - name: Run full repository license SBOM scan
+        run: node scripts/license-sbom-guard.mjs --root . --json --out out/ci/sbom-summary.json
+      - name: Upload SBOM summary JSON
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: license-sbom-summary
+          path: out/ci/sbom-summary.json
+          if-no-files-found: warn
+          retention-days: 14

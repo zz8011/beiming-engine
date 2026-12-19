@@ -1,0 +1,2 @@
+- 新增 A 档确定性校验原语包 `packages/aesthetic-gates/`（`manifold-gate` 流形/边界/绕序校验与可选 `manifold-3d` 修复接口、`gltf-gate` GLB/glTF 2.0 不变量与 `gltf_validator` 联动校验、`exr-exposure-gate` 32-bit float 线性 EXR 曝光直方图门禁）及正向/负向必红单测 `packages/aesthetic-gates/gates.test.mjs`。
+- 新增公仓许可证 SBOM 红灯门禁配置 `deny.toml`、统一扫描器 `scripts/license-sbom-guard.mjs`（策略 `scripts/license-sbom-policy.json`）、负向必红单测 `tests/comp/license-sbom-guard.test.mjs` 与独立 CI 工作流 `.github/workflows/license-sbom-gate.yml`；对现有依赖树零修改，现有非 A 档豁免项（`soxr==1.1.0`、`gsap@3.15.1`、`beiming-engine@2.0.0` 等）在 SBOM JSON 中显式透明列示。

@@ -1,0 +1,20 @@
+{
+  "name": "@beiming/aesthetic-gates",
+  "version": "0.1.0",
+  "description": "Deterministic A-tier aesthetic & geometry validation gates (Manifold/topology, glTF 2.0/GLB, 32-bit linear EXR exposure) — MIT, zero GPL",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": "./index.mjs",
+    "./manifold": "./manifold-gate.mjs",
+    "./gltf": "./gltf-gate.mjs",
+    "./exr": "./exr-exposure-gate.mjs"
+  },
+  "scripts": {
+    "test": "node --test gates.test.mjs"
+  }
+}
