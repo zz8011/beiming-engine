@@ -85,7 +85,8 @@ export function parseCargoTomlMeta(text, rel) {
       hasDependencies = true;
       let depLicense = '';
       if (isPlainObject(depVal)) {
-        if (includeLocalPaths && typeof depVal.path === 'string' && depVal.path.trim()) {
+        const isOptional = depVal.optional === true;
+        if (includeLocalPaths && !isOptional && typeof depVal.path === 'string' && depVal.path.trim()) {
           localDepPaths.push(depVal.path.trim());
         }
         if (typeof depVal.license === 'string') {
@@ -122,7 +123,8 @@ export function parseCargoTomlMeta(text, rel) {
       if (isPlainObject(tbl)) {
         hasDependencies = true;
         const isWorkspaceDepSubtable = segments[0] === 'workspace' && segments[1] === 'dependencies';
-        if (!isWorkspaceDepSubtable && typeof tbl.path === 'string' && tbl.path.trim()) {
+        const isOptional = tbl.optional === true;
+        if (!isWorkspaceDepSubtable && !isOptional && typeof tbl.path === 'string' && tbl.path.trim()) {
           localDepPaths.push(tbl.path.trim());
         }
       }
@@ -486,6 +488,8 @@ export function discoverCargoWorkspaces(absRoot, files, policy = undefined) {
   };
 }
 
+const OFFICIAL_CARGO_REGISTRY = 'registry+https://github.com/rust-lang/crates.io-index';
+
 export function parseCargoLock(text, rel) {
   const pkgs = [];
   const blocks = text.split(/^\[\[package\]\]\s*$/m).slice(1);
@@ -493,7 +497,10 @@ export function parseCargoLock(text, rel) {
     const nameM = /^name\s*=\s*"([^"]+)"/m.exec(block);
     const verM = /^version\s*=\s*"([^"]+)"/m.exec(block);
     const licM = /^license\s*=\s*"([^"]+)"/m.exec(block);
+    const srcM = /^source\s*=\s*"([^"]+)"/m.exec(block);
     if (!nameM) continue;
+    const lockSource = srcM ? srcM[1].trim() : null;
+    const isUnverifiedSource = Boolean(lockSource && lockSource !== OFFICIAL_CARGO_REGISTRY);
     pkgs.push({
       ecosystem: 'cargo',
       name: nameM[1],
@@ -502,6 +509,10 @@ export function parseCargoLock(text, rel) {
       source: rel,
       hasLicenseField: Boolean(licM),
       isLockEntry: true,
+      lockSource,
+      isGitSource: Boolean(lockSource && lockSource.startsWith('git+')),
+      isUnverifiedSource,
+      rawUrl: isUnverifiedSource ? lockSource : null,
     });
   }
   return pkgs;
@@ -594,23 +605,21 @@ export function runCargoDenyForWorkspace(cargoDenyBin, absManifest, denyToml, { 
   const hadLock = fs.existsSync(lockPath);
   const originalLockBuf = hadLock ? fs.readFileSync(lockPath) : null;
   try {
-    const baseArgs = ['--manifest-path', absManifest, '--config', denyToml, 'check', 'bans', 'licenses'];
-    let r = spawnSync(cargoDenyBin, ['--offline', ...baseArgs], {
+    const baseArgs = ['--manifest-path', absManifest, '--config', denyToml, 'check', 'bans', 'licenses', 'sources'];
+    const spawnOpts = {
       encoding: 'utf8',
       timeout: CARGO_DENY_TIMEOUT_MS,
+      maxBuffer: 20 * 1024 * 1024,
       windowsHide: true,
-    });
+    };
+    let r = spawnSync(cargoDenyBin, ['--offline', ...baseArgs], spawnOpts);
     let combined = `${r.stdout || ''}\n${r.stderr || ''}`;
     if (
       !offlineOnly
       && r.status !== 0
       && isOfflineCargoDenyError(combined)
     ) {
-      r = spawnSync(cargoDenyBin, baseArgs, {
-        encoding: 'utf8',
-        timeout: CARGO_DENY_TIMEOUT_MS,
-        windowsHide: true,
-      });
+      r = spawnSync(cargoDenyBin, baseArgs, spawnOpts);
       combined = `${r.stdout || ''}\n${r.stderr || ''}`;
     }
     return {

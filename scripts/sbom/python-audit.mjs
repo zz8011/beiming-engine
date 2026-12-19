@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import { URL } from 'node:url';
 import {
   REQ_FILE_RE,
   hasSymlinkComponent,
@@ -292,13 +293,37 @@ export function satisfiesAllSpecifiers(version, specs) {
   return specs.every(spec => satisfiesSpecifier(version, spec));
 }
 
-const SAFE_PIP_DIRECTIVE_RE = /^(?:(?:-i|--index-url|--extra-index-url|--trusted-host|--only-binary|--no-binary|--use-feature|--config-settings)(?:\s+|=)\S+|--no-index|--prefer-binary|--require-hashes|--pre|--no-deps)$/i;
+const SAFE_PIP_DIRECTIVE_RE = /^(?:(?:--only-binary|--no-binary|--use-feature|--config-settings)(?:\s+|=)\S+|--no-index|--prefer-binary|--require-hashes|--pre|--no-deps)$/i;
+const INDEX_URL_RE = /^(?:(?:--index-url|--extra-index-url)(?:\s+|=)|-i(?:\s+|=|(?=https?:|file:)))(.+)$/i;
+const TRUSTED_HOST_RE = /^--trusted-host(?:\s+|=)(.+)$/i;
 const REQ_INCLUDE_RE = /^(?:-r|--requirement|-c|--constraint)(?:\s+|=)(.+)$/i;
-const FIND_LINKS_RE = /^(?:-f|--find-links)(?:\s+|=)(.+)$/i;
+const FIND_LINKS_RE = /^(?:--find-links(?:\s+|=)|-f(?:\s+|=|(?=[./~]|https?:|file:)))(.+)$/i;
 const REMOTE_URL_RE = /^(?:(?:git|hg|svn|bzr)\+|(?:https?|file):\/\/)/i;
 const EDITABLE_RE = /^(?:-e|--editable)(?:\s+|=)(.+)$/i;
 const DIRECT_URL_RE = /^(?:(?:git|hg|svn|bzr)\+|(?:https?|file):\/\/|\.{1,2}\/|\/)/i;
 const ARCHIVE_TARGET_RE = /\.(?:whl|tar\.gz|tar\.bz2|tgz|zip)(?:[#?].*)?$/i;
+
+const OFFICIAL_PYPI_SIMPLE_URLS = new Set([
+  'https://pypi.org/simple',
+  'https://pypi.org/simple/',
+  'https://pypi.python.org/simple',
+  'https://pypi.python.org/simple/',
+]);
+
+function isOfficialPyPiIndexUrl(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || /\s/.test(trimmed)) return false;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'https:' || u.port || u.username || u.password || u.search || u.hash) {
+      return false;
+    }
+    const canonical = `https://${u.hostname.toLowerCase()}${u.pathname}`;
+    return OFFICIAL_PYPI_SIMPLE_URLS.has(canonical);
+  } catch {
+    return false;
+  }
+}
 
 function stripPipComment(line) {
   for (let i = 0; i < line.length; i++) {
@@ -370,10 +395,10 @@ export function parseRequirementsFile(text, rel, context = null) {
 
     if (SAFE_PIP_DIRECTIVE_RE.test(cleaned)) continue;
 
-    const findLinksM = FIND_LINKS_RE.exec(cleaned);
-    if (findLinksM) {
-      const target = findLinksM[1].trim().replace(/^(['"])(.*)\1$/, '$2');
-      if (REMOTE_URL_RE.test(target)) {
+    const indexUrlM = INDEX_URL_RE.exec(cleaned);
+    if (indexUrlM) {
+      const target = indexUrlM[1].trim().replace(/^(['"])(.*)\1$/, '$2');
+      if (!isOfficialPyPiIndexUrl(target)) {
         pkgs.push({
           ecosystem: 'python',
           name: extractNameFromUrlOrPath(target),
@@ -388,6 +413,44 @@ export function parseRequirementsFile(text, rel, context = null) {
           isDeclaredOnly: true,
         });
       }
+      continue;
+    }
+
+    const trustedHostM = TRUSTED_HOST_RE.exec(cleaned);
+    if (trustedHostM) {
+      const target = trustedHostM[1].trim().replace(/^(['"])(.*)\1$/, '$2');
+      pkgs.push({
+        ecosystem: 'python',
+        name: target || '--trusted-host',
+        version: target || '--trusted-host',
+        specifiers: [],
+        isExactVersion: false,
+        isUnverifiedSource: true,
+        rawUrl: target || cleaned,
+        license: '',
+        source: posixRel,
+        hasLicenseField: false,
+        isDeclaredOnly: true,
+      });
+      continue;
+    }
+
+    const findLinksM = FIND_LINKS_RE.exec(cleaned);
+    if (findLinksM) {
+      const target = findLinksM[1].trim().replace(/^(['"])(.*)\1$/, '$2');
+      pkgs.push({
+        ecosystem: 'python',
+        name: extractNameFromUrlOrPath(target),
+        version: target,
+        specifiers: [],
+        isExactVersion: false,
+        isUnverifiedSource: true,
+        rawUrl: target,
+        license: '',
+        source: posixRel,
+        hasLicenseField: false,
+        isDeclaredOnly: true,
+      });
       continue;
     }
 

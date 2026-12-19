@@ -201,10 +201,52 @@ export function scanRepositoryLicenses(options = {}) {
   const unlinkedNpmExceptions = Array.isArray(policy.unlinkedNpmManifestExceptions)
     ? policy.unlinkedNpmManifestExceptions
     : [];
+  const reviewedNpmNonRegistrySources = Array.isArray(policy.reviewedNpmNonRegistrySources)
+    ? policy.reviewedNpmNonRegistrySources
+    : [];
+  const allowedNpmLockLinks = Array.isArray(policy.allowedNpmLockLinks)
+    ? policy.allowedNpmLockLinks
+    : [];
+  const reviewedCargoGitSources = Array.isArray(policy.reviewedCargoGitSources)
+    ? policy.reviewedCargoGitSources
+    : [];
   const reviewedUnlicensedCargo = Array.isArray(policy.reviewedUnlicensedCargoCrates)
     ? policy.reviewedUnlicensedCargoCrates
     : [];
   const recordedUnlinkedNpm = new Set();
+
+  const findPinnedNpmLockSource = (srcPosix, name, version, resolved) =>
+    reviewedNpmNonRegistrySources.find(ex =>
+      ex
+      && toPosix(ex.path) === srcPosix
+      && ex.name === name
+      && String(ex.version || '') === String(version || '')
+      && typeof ex.resolved === 'string'
+      && ex.resolved === resolved,
+    );
+  const findPinnedNpmDeclaredSource = (srcPosix, name, spec) =>
+    reviewedNpmNonRegistrySources.find(ex =>
+      ex
+      && toPosix(ex.path) === srcPosix
+      && ex.name === name
+      && typeof ex.spec === 'string'
+      && ex.spec === spec,
+    );
+  const findAllowedNpmLockLink = (srcPosix, name, resolved) =>
+    allowedNpmLockLinks.find(ex =>
+      ex
+      && toPosix(ex.path) === srcPosix
+      && ex.name === name
+      && (!ex.resolved || ex.resolved === resolved),
+    );
+  const findPinnedCargoGitSource = (name, version, sourceUrl) =>
+    reviewedCargoGitSources.find(ex =>
+      ex
+      && ex.name === name
+      && String(ex.version || '') === String(version || '')
+      && typeof ex.source === 'string'
+      && ex.source === sourceUrl,
+    );
 
   // Build workspace.package metadata lookup so members with `license.workspace = true` inherit correctly.
   const cargoWorkspaceMetaByDir = new Map();
@@ -247,6 +289,7 @@ export function scanRepositoryLicenses(options = {}) {
     }
 
     const bannedKw = matchBannedKeyword(pkg.name, policy)
+      || (pkg.aliasedTargetName ? matchBannedKeyword(pkg.aliasedTargetName, policy) : null)
       || (pkg.rawUrl ? matchBannedKeyword(pkg.rawUrl, policy) : null);
     if (bannedKw) {
       violations.push({
@@ -263,47 +306,153 @@ export function scanRepositoryLicenses(options = {}) {
     }
 
     // Fail-closed check for npm declared dependencies in package.json (no silent isDeclaredOnly skip).
+    // Always evaluate unverified VCS/URL/shorthand/alias specs and spec/lock consistency BEFORE accepting lock coverage.
     if (pkg.ecosystem === 'npm' && pkg.isDeclaredOnly) {
-      if (pkg.hasLockEntry) {
-        continue;
-      }
       const srcPosix = toPosix(pkg.source);
-      const pinnedNpmEx = unlinkedNpmExceptions.find(ex =>
-        ex && toPosix(ex.path) === srcPosix
-        && typeof ex.sha256 === 'string'
-        && ex.sha256.trim().toLowerCase() === String(pkg.manifestSha256 || '').toLowerCase(),
-      );
-      if (pinnedNpmEx) {
-        if (!recordedUnlinkedNpm.has(srcPosix)) {
-          recordedUnlinkedNpm.add(srcPosix);
-          reviewedExceptions.push({
+      if (!pkg.hasSiblingLock) {
+        const pinnedNpmEx = unlinkedNpmExceptions.find(ex =>
+          ex && toPosix(ex.path) === srcPosix
+          && typeof ex.sha256 === 'string'
+          && ex.sha256.trim().toLowerCase() === String(pkg.manifestSha256 || '').toLowerCase(),
+        );
+        if (pinnedNpmEx) {
+          if (!recordedUnlinkedNpm.has(srcPosix)) {
+            recordedUnlinkedNpm.add(srcPosix);
+            reviewedExceptions.push({
+              ecosystem: 'npm',
+              package: srcPosix,
+              version: 'unlinked-manifest',
+              license: 'sha256-pinned',
+              source: srcPosix,
+              reason: pinnedNpmEx.reason,
+            });
+          }
+          continue;
+        }
+      }
+
+      if (pkg.isUnverifiedSource) {
+        const pinnedDeclared = findPinnedNpmDeclaredSource(srcPosix, pkg.name, pkg.version);
+        if (!pinnedDeclared) {
+          violations.push({
+            rule: 'UNVERIFIED_DEPENDENCY_SOURCE',
             ecosystem: 'npm',
-            package: srcPosix,
-            version: 'unlinked-manifest',
-            license: 'sha256-pinned',
+            package: pkg.name,
+            version: pkg.version,
+            license: '',
             source: srcPosix,
-            reason: pinnedNpmEx.reason,
+            message: `npm:${pkg.name} uses an unverified VCS/URL/shorthand/alias/file source ("${pkg.rawUrl || pkg.version}") in "${srcPosix}"`,
           });
+          continue;
+        }
+        if (!pkg.hasLockEntry || !pkg.topLockEntry) {
+          violations.push({
+            rule: 'UNAUDITED_NPM_MANIFEST',
+            ecosystem: 'npm',
+            package: pkg.name,
+            version: pkg.version,
+            license: '',
+            source: srcPosix,
+            message: `npm:${pkg.name}@${pkg.version} pinned non-registry spec in "${srcPosix}" has no top-level entry in sibling package-lock.json`,
+          });
+          continue;
+        }
+        if (
+          pkg.topLockEntry.link
+          || pkg.topLockEntry.isAliasInLock
+          || (pinnedDeclared.resolved && pkg.topLockEntry.resolved !== pinnedDeclared.resolved)
+        ) {
+          violations.push({
+            rule: 'UNVERIFIED_DEPENDENCY_SOURCE',
+            ecosystem: 'npm',
+            package: pkg.name,
+            version: pkg.version,
+            license: '',
+            source: srcPosix,
+            message: `npm:${pkg.name} declared spec "${pkg.version}" in "${srcPosix}" mismatches sibling package-lock.json source ("${pkg.topLockEntry.resolved || 'missing'}")`,
+          });
+          continue;
+        }
+      }
+
+      if (pkg.hasLockEntry && pkg.topLockEntry) {
+        if (pkg.topLockEntry.link && !findAllowedNpmLockLink(pkg.topLockEntry.source, pkg.name, pkg.topLockEntry.resolved)) {
+          violations.push({
+            rule: 'UNVERIFIED_DEPENDENCY_SOURCE',
+            ecosystem: 'npm',
+            package: pkg.name,
+            version: pkg.version,
+            license: '',
+            source: srcPosix,
+            message: `npm:${pkg.name} in "${srcPosix}" resolves to an unverified package-lock.json link entry ("${pkg.topLockEntry.resolved || pkg.name}")`,
+          });
+          continue;
+        }
+        if (pkg.topLockEntry.isAliasInLock) {
+          violations.push({
+            rule: 'UNVERIFIED_DEPENDENCY_SOURCE',
+            ecosystem: 'npm',
+            package: pkg.name,
+            version: pkg.version,
+            license: '',
+            source: srcPosix,
+            message: `npm:${pkg.name} in "${srcPosix}" is aliased to "${pkg.topLockEntry.entryName}" in sibling package-lock.json`,
+          });
+          continue;
+        }
+        if (pkg.rootLockSpec !== null && pkg.rootLockSpec !== pkg.version) {
+          violations.push({
+            rule: 'NPM_LOCK_SPEC_MISMATCH',
+            ecosystem: 'npm',
+            package: pkg.name,
+            version: pkg.version,
+            license: '',
+            source: srcPosix,
+            message: `npm:${pkg.name} spec "${pkg.version}" in "${srcPosix}" disagrees with sibling package-lock.json root spec "${pkg.rootLockSpec}"`,
+          });
+          continue;
+        }
+        if (pkg.isExactSemver && pkg.topLockEntry.version && pkg.topLockEntry.version !== pkg.version) {
+          violations.push({
+            rule: 'NPM_LOCK_SPEC_MISMATCH',
+            ecosystem: 'npm',
+            package: pkg.name,
+            version: pkg.version,
+            license: '',
+            source: srcPosix,
+            message: `npm:${pkg.name} exact spec "${pkg.version}" in "${srcPosix}" disagrees with sibling package-lock.json locked version "${pkg.topLockEntry.version}"`,
+          });
+          continue;
+        }
+        if (
+          !pkg.isUnverifiedSource
+          && pkg.topLockEntry.isUnverifiedSource
+          && !findPinnedNpmLockSource(
+            pkg.topLockEntry.source,
+            pkg.topLockEntry.name,
+            pkg.topLockEntry.version,
+            pkg.topLockEntry.resolved,
+          )
+        ) {
+          violations.push({
+            rule: 'UNVERIFIED_DEPENDENCY_SOURCE',
+            ecosystem: 'npm',
+            package: pkg.name,
+            version: pkg.version,
+            license: '',
+            source: srcPosix,
+            message: `npm:${pkg.name} declared in "${srcPosix}" resolves to an unverified non-official registry source ("${pkg.topLockEntry.rawUrl || pkg.topLockEntry.resolved}")`,
+          });
+          continue;
         }
         continue;
       }
-      if (pkg.isUnverifiedSource) {
-        violations.push({
-          rule: 'UNVERIFIED_DEPENDENCY_SOURCE',
-          ecosystem: 'npm',
-          package: pkg.name,
-          version: pkg.version,
-          license: '',
-          source: srcPosix,
-          message: `npm:${pkg.name} uses an unverified VCS/URL/file source ("${pkg.rawUrl || pkg.version}") in unlocked or unpinned "${srcPosix}"`,
-        });
-        continue;
-      }
+
       const pathMatch = unlinkedNpmExceptions.find(ex => ex && toPosix(ex.path) === srcPosix);
       const detail = pathMatch
         ? ` (pinned sha256 mismatch: expected ${pathMatch.sha256}, got ${pkg.manifestSha256})`
         : (pkg.hasSiblingLock
-          ? ' (declared dependency missing from sibling package-lock.json)'
+          ? ' (declared dependency missing from sibling package-lock.json top-level entries)'
           : ' (no sibling package-lock.json)');
       violations.push({
         rule: 'UNAUDITED_NPM_MANIFEST',
@@ -318,16 +467,29 @@ export function scanRepositoryLicenses(options = {}) {
     }
 
     if (pkg.isUnverifiedSource) {
-      violations.push({
-        rule: 'UNVERIFIED_DEPENDENCY_SOURCE',
-        ecosystem: pkg.ecosystem,
-        package: pkg.name,
-        version: pkg.version,
-        license: pkg.license || '',
-        source: pkg.source,
-        message: `${pkg.ecosystem}:${pkg.name} uses an unverified VCS/URL/editable source ("${pkg.rawUrl || pkg.version}")`,
-      });
-      continue;
+      let sourcePinned = false;
+      if (pkg.ecosystem === 'npm' && pkg.isLockEntry) {
+        const srcPosix = toPosix(pkg.source);
+        if (pkg.isLockLink) {
+          sourcePinned = Boolean(findAllowedNpmLockLink(srcPosix, pkg.name, pkg.lockResolved));
+        } else if (!pkg.isAliasInLock) {
+          sourcePinned = Boolean(findPinnedNpmLockSource(srcPosix, pkg.name, pkg.version, pkg.lockResolved));
+        }
+      } else if (pkg.ecosystem === 'cargo' && pkg.isLockEntry && pkg.isGitSource) {
+        sourcePinned = Boolean(findPinnedCargoGitSource(pkg.name, pkg.version, pkg.rawUrl));
+      }
+      if (!sourcePinned) {
+        violations.push({
+          rule: 'UNVERIFIED_DEPENDENCY_SOURCE',
+          ecosystem: pkg.ecosystem,
+          package: pkg.name,
+          version: pkg.version,
+          license: pkg.license || '',
+          source: pkg.source,
+          message: `${pkg.ecosystem}:${pkg.name} uses an unverified VCS/URL/link/non-registry source ("${pkg.rawUrl || pkg.version}")`,
+        });
+        continue;
+      }
     }
 
     const driftedEx = findExceptionVersionDrift(pkg, policy);

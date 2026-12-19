@@ -4,15 +4,68 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { URL } from 'node:url';
 import { sha256LfNormalized, toPosix } from './common.mjs';
 
-const UNVERIFIED_NPM_SPEC_RE = /^(?:git\+|git:\/\/|github:|gitlab:|bitbucket:|gist:|https?:\/\/|ssh:\/\/|file:|link:|portal:|tar\+)/i;
+const UNVERIFIED_NPM_PROTOCOL_RE = /^(?:git\+|git:\/\/|github:|gitlab:|bitbucket:|gist:|https?:\/\/|ssh:\/\/|file:|link:|portal:|tar\+|\.{1,2}\/|\/|~\/)/i;
+const GITHUB_SHORTHAND_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:#[^\s]+)?$/;
+const NPM_ALIAS_RE = /^npm:(@[^/@\s]+\/[^/@\s]+|[^/@\s]+)(?:@(.+))?$/i;
+const EXACT_SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+export function isOfficialNpmRegistryUrl(raw, expectedPkgName = null) {
+  const s = String(raw || '').trim();
+  if (!s) return false;
+  let u;
+  try {
+    u = new URL(s);
+  } catch {
+    return false;
+  }
+  if (
+    u.protocol !== 'https:'
+    || u.hostname.toLowerCase() !== 'registry.npmjs.org'
+    || u.port
+    || u.username
+    || u.password
+  ) {
+    return false;
+  }
+  if (expectedPkgName) {
+    let decodedPath;
+    try {
+      decodedPath = decodeURIComponent(u.pathname);
+    } catch {
+      return false;
+    }
+    if (!decodedPath.startsWith(`/${expectedPkgName}/-/`)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function classifyDeclaredNpmSpec(specStr) {
+  const isNpmAlias = /^npm:/i.test(specStr);
+  const aliasM = isNpmAlias ? NPM_ALIAS_RE.exec(specStr) : null;
+  const aliasedTargetName = aliasM ? aliasM[1] : null;
+  const isGithubShorthand = GITHUB_SHORTHAND_RE.test(specStr);
+  const isProtocolSpec = UNVERIFIED_NPM_PROTOCOL_RE.test(specStr);
+  const isUnverifiedSource = isNpmAlias || isGithubShorthand || isProtocolSpec;
+  return {
+    isNpmAlias,
+    aliasedTargetName,
+    isGithubShorthand,
+    isUnverifiedSource,
+    isExactSemver: EXACT_SEMVER_RE.test(specStr),
+  };
+}
 
 export function collectNpmPackages(root, files) {
   const pkgs = [];
   const lockFiles = files.filter(f => path.basename(f) === 'package-lock.json');
   const pkgFiles = files.filter(f => path.basename(f) === 'package.json');
-  const lockNamesByDir = new Map();
+  const topLevelLockByDir = new Map();
+  const rootLockDeclaredByDir = new Map();
 
   for (const rel of lockFiles) {
     const posixRel = toPosix(rel);
@@ -25,42 +78,128 @@ export function collectNpmPackages(root, files) {
       pkgs.push({ ecosystem: 'npm', name: posixRel, version: '0', license: '', source: posixRel, parseError: err.message });
       continue;
     }
-    if (!lockNamesByDir.has(lockDir)) {
-      lockNamesByDir.set(lockDir, new Set());
+    if (!topLevelLockByDir.has(lockDir)) {
+      topLevelLockByDir.set(lockDir, new Map());
     }
-    const lockedNames = lockNamesByDir.get(lockDir);
+    const topLevelMap = topLevelLockByDir.get(lockDir);
+
     if (data && typeof data.packages === 'object') {
+      const rootEntry = data.packages[''];
+      if (rootEntry && typeof rootEntry === 'object') {
+        rootLockDeclaredByDir.set(lockDir, {
+          dependencies: rootEntry.dependencies && typeof rootEntry.dependencies === 'object' ? rootEntry.dependencies : null,
+          devDependencies: rootEntry.devDependencies && typeof rootEntry.devDependencies === 'object' ? rootEntry.devDependencies : null,
+          optionalDependencies: rootEntry.optionalDependencies && typeof rootEntry.optionalDependencies === 'object' ? rootEntry.optionalDependencies : null,
+        });
+      }
+
       for (const [key, entry] of Object.entries(data.packages)) {
         if (!key || !entry || typeof entry !== 'object') continue;
-        const name = entry.name || key.replace(/^.*node_modules\//, '');
-        lockedNames.add(name);
+        const isNodeModulesEntry = /(?:^|\/)node_modules\//.test(key);
+        const installName = key.replace(/^.*node_modules\//, '');
+        const entryName = typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : null;
+        const name = entryName || installName;
+        const isAliasInLock = Boolean(entryName && isNodeModulesEntry && entryName !== installName);
+        const isLink = entry.link === true;
+        const resolved = typeof entry.resolved === 'string' ? entry.resolved.trim() : '';
+
+        let isUnverifiedSource = false;
+        let rawUrl = null;
+        if (isLink) {
+          isUnverifiedSource = true;
+          rawUrl = resolved ? `link:${resolved}` : `link:${key}`;
+        } else if (isAliasInLock) {
+          isUnverifiedSource = true;
+          rawUrl = resolved || `npm:${entryName}@${entry.version || 'unknown'}`;
+        } else if (resolved && !isOfficialNpmRegistryUrl(resolved, name)) {
+          isUnverifiedSource = true;
+          rawUrl = resolved;
+        }
+
+        const topM = /^node_modules\/(@[^/]+\/[^/]+|[^/]+)$/.exec(key);
+        if (topM) {
+          topLevelMap.set(topM[1], {
+            installName: topM[1],
+            entryName,
+            name,
+            version: entry.version || 'unknown',
+            resolved: resolved || null,
+            link: isLink,
+            isAliasInLock,
+            isUnverifiedSource,
+            rawUrl,
+            source: posixRel,
+          });
+        }
+
         pkgs.push({
           ecosystem: 'npm',
           name,
+          installName,
+          aliasedTargetName: isAliasInLock ? entryName : null,
           version: entry.version || 'unknown',
           license: typeof entry.license === 'string' ? entry.license : (entry.license?.type || ''),
           source: posixRel,
           isDev: Boolean(entry.dev),
           hasLicenseField: entry.license !== undefined,
+          isLockEntry: true,
+          lockResolved: resolved || null,
+          isLockLink: isLink,
+          isAliasInLock,
+          isUnverifiedSource,
+          rawUrl,
         });
       }
     } else if (data && typeof data.dependencies === 'object') {
-      const walkDeps = (deps) => {
+      const walkDeps = (deps, isTopLevel) => {
         for (const [name, entry] of Object.entries(deps || {})) {
-          lockedNames.add(name);
+          const ver = typeof entry?.version === 'string' ? entry.version.trim() : 'unknown';
+          const resolved = typeof entry?.resolved === 'string' ? entry.resolved.trim() : '';
+          const verSpecInfo = classifyDeclaredNpmSpec(ver);
+          let isUnverifiedSource = false;
+          let rawUrl = null;
+          if (verSpecInfo.isUnverifiedSource) {
+            isUnverifiedSource = true;
+            rawUrl = ver;
+          } else if (resolved && !isOfficialNpmRegistryUrl(resolved, name)) {
+            isUnverifiedSource = true;
+            rawUrl = resolved;
+          }
+          if (isTopLevel) {
+            topLevelMap.set(name, {
+              installName: name,
+              entryName: null,
+              name,
+              version: ver,
+              resolved: resolved || null,
+              link: false,
+              isAliasInLock: verSpecInfo.isNpmAlias,
+              isUnverifiedSource,
+              rawUrl,
+              source: posixRel,
+            });
+          }
           pkgs.push({
             ecosystem: 'npm',
             name,
-            version: entry?.version || 'unknown',
+            installName: name,
+            aliasedTargetName: verSpecInfo.aliasedTargetName,
+            version: ver,
             license: typeof entry?.license === 'string' ? entry.license : '',
             source: posixRel,
             isDev: Boolean(entry?.dev),
             hasLicenseField: entry?.license !== undefined,
+            isLockEntry: true,
+            lockResolved: resolved || null,
+            isLockLink: false,
+            isAliasInLock: verSpecInfo.isNpmAlias,
+            isUnverifiedSource,
+            rawUrl,
           });
-          if (entry?.dependencies) walkDeps(entry.dependencies);
+          if (entry?.dependencies) walkDeps(entry.dependencies, false);
         }
       };
-      walkDeps(data.dependencies);
+      walkDeps(data.dependencies, true);
     }
   }
 
@@ -78,7 +217,9 @@ export function collectNpmPackages(root, files) {
       continue;
     }
     const manifestSha256 = sha256LfNormalized(raw);
-    const lockedNames = lockNamesByDir.get(pkgDir) || null;
+    const topLevelMap = topLevelLockByDir.get(pkgDir) || null;
+    const rootLockDeclared = rootLockDeclaredByDir.get(pkgDir) || null;
+
     if (data && data.name) {
       pkgs.push({
         ecosystem: 'npm',
@@ -97,21 +238,33 @@ export function collectNpmPackages(root, files) {
       if (!map || typeof map !== 'object') continue;
       for (const [depName, depSpec] of Object.entries(map)) {
         const specStr = String(depSpec || 'declared').trim();
-        const isUnverifiedSource = UNVERIFIED_NPM_SPEC_RE.test(specStr);
+        const specInfo = classifyDeclaredNpmSpec(specStr);
+        const topLockEntry = topLevelMap ? (topLevelMap.get(depName) || null) : null;
+        const rawRootLockSpec = rootLockDeclared?.[field]?.[depName];
+        const rootLockSpec = rawRootLockSpec !== undefined && rawRootLockSpec !== null
+          ? String(rawRootLockSpec).trim()
+          : null;
         pkgs.push({
           ecosystem: 'npm',
           name: depName,
+          aliasedTargetName: specInfo.aliasedTargetName,
           version: specStr,
           license: '',
           source: posixRel,
+          depField: field,
           isDev: field === 'devDependencies',
           hasLicenseField: false,
           isDeclaredOnly: true,
-          isUnverifiedSource,
-          rawUrl: isUnverifiedSource ? specStr : null,
+          isNpmAlias: specInfo.isNpmAlias,
+          isGithubShorthand: specInfo.isGithubShorthand,
+          isExactSemver: specInfo.isExactSemver,
+          isUnverifiedSource: specInfo.isUnverifiedSource,
+          rawUrl: specInfo.isUnverifiedSource ? specStr : null,
           manifestSha256,
-          hasSiblingLock: lockedNames !== null,
-          hasLockEntry: Boolean(lockedNames && lockedNames.has(depName)),
+          hasSiblingLock: topLevelMap !== null,
+          hasLockEntry: Boolean(topLockEntry),
+          topLockEntry,
+          rootLockSpec,
         });
       }
     }

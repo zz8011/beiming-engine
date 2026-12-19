@@ -1,4 +1,4 @@
-# 北冥公仓（zz8011/beiming-engine）cargo-deny 许可证与黑名单红灯门禁配置
+# 北冥公仓（zz8011/beiming-engine）cargo-deny 许可证、黑名单与来源红灯门禁配置
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 #
@@ -6,9 +6,10 @@
 # - 仅放行 A 档宽松 SPDX 白名单（TOST-1.0 暂不在 cargo-deny 0.22 内置 SPDX 表中，由 scripts/license-sbom-guard.mjs 一并校验）。
 # - 显式拒绝任何 GPL / LGPL / AGPL 及非商用雷区 crate（nvdiffrast / nvdiffrec / smplx / smpl / gvhmr / meshanything / partpacker / inria-3dgs）。
 # - packages/r3d 内部 crate 许可边界见 docs/rights/fsl-boundary.md，packages/for3d 内部 workspace 标记为 "beiming-engine"。
+# - [graph].all-features = true、[licenses.private].ignore = false、[sources].unknown-git/unknown-registry = "deny" 均由 scripts/sbom/deny-toml-audit.mjs 强校验。
 
 [graph]
-all-features = false
+all-features = true
 no-default-features = false
 
 [licenses]
@@ -32,26 +33,266 @@ allow = [
   "OFL-1.1",
 ]
 exceptions = [
-  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-cli" },
-  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-core" },
-  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-lang" },
-  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-mcp" },
-  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-print" },
-  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-server" },
-  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-wasm" },
-  # packages/r3d 自有 crate（见 docs/rights/fsl-boundary.md），仅精确绑定 crate@version，不进全局 allow。
+  # packages/for3d 自有 workspace crate（精确锁版本）。
+  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-cli@0.4.5" },
+  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-core@0.4.5" },
+  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-lang@0.4.5" },
+  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-mcp@0.4.5" },
+  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-print@0.4.2" },
+  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-server@0.4.5" },
+  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-wasm@0.4.5" },
+  # packages/r3d 自有 crate（见 docs/rights/fsl-boundary.md），全部精确绑定 crate@version，不进全局 allow。
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-ask@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-capcut@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-check@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-check-cause@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-check-flash@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-check-inbox@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-check-make@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-check-read@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-check-text@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-ci@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-direction@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-double@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-engines@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-fingerprint@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-game@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-interchange@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-judge@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-layers@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-lightbake@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-make@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-media@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-motion@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-notes@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-play@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-playable@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-registry@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-scene@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-solid@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-sound@0.1.0" },
   { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-targets@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-tools@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-voice@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-workspace@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-bench-swatch@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-bevy-adapters@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-bevy-calls@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-bevy-parity@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-bevy-plugins@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-bevy-world@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-bridge-bench@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-bundle@0.1.0" },
   { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-cli@0.1.0" },
   { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-cli-goal@0.1.0" },
   { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-cli-refused@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-core-alloc@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-core-ask@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-core-brief@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-core-calls@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-core-facts@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-core-fonts@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-core-grow@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-core-k@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-core-meshcheck@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-core-modelbox@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-core-place@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-core-program@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-core-review@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-core-scene@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-core-sdf@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-core-shape@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-core-solidinfo@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-core-tables@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-core-wire@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-core-zfight@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-denoise-bench@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-gpu-device@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-hands-audit@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-io-alpha@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-io-apple@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-io-apple-coding@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-io-assets@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-io-av1@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-io-capcut@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-io-clef@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-io-codec@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-io-ffmpeg@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-io-gen@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-io-gen-comfy@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-io-gen-core@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-io-gen-fit@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-io-home@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-io-media@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-io-net@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-io-net-calls@0.1.0" },
   { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-io-npm@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-io-os@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-io-shell@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-io-soft@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-io-trace@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-light@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-lightbench@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-modules@0.1.0" },
   { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-native@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-neural@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-page@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-page-ax@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-page-host@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-page-sound@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-page-stage@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-page-window@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-perceive@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-render@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-render-plugins@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-render-raytrace@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-rerender-ios@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-rune-bevy@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-rune-host@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-rune-js@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-rune-layer@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-rune-look@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-rune-media@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-rune-page@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-rune-slots@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-rune-style@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-appscreen@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-bake@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-bundle@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-bundle-lib@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-calls@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-canvas@0.1.0" },
   { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-cssurls@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-dom@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-dom-media@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-ecs@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-edit@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-encode@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-endchecks@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-export@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-gpuframe@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-input@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-js@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-jsengine@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-kinds@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-live@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-lod-plan@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-look@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-page@0.1.0" },
   { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-pagestore@0.1.0" },
   { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-pid@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-plugins@0.1.0" },
   { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-react@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-review@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-scene@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-scene2d@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-scene3d@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-segments@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-shared@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-shots@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-sound@0.1.0" },
   { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-track@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-twins@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-view@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-wear@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-world@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sdk-props@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-shape-web@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-a11y@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-atlas@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-bake@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-body@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-canvas@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-columns@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-compose@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-compute@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-contact@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-copies@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-damage@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-engine-shaders@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-environment@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-exposure@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-facetrack@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-filters@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-fingerprint@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-fingerprint-things@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-fingerprint-use@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-fixes@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-fog@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-fog-half@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-foliage@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-fonts@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-footage@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-frame@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-framepass@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-gi@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-glb@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-grab@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-grass@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-grid@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-hold@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-image@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-index@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-k@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-kimodo@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-layers@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-layout@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-light-meter@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-lightbake@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-lod@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-look@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-matchmove@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-material@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-measure@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-memtally@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-mesh@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-meshseq@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-mix@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-mix-device@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-mix-level@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-ml@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-mlx@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-motionfaults@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-notice@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-page@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-page-net@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-page-ops@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-parity@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-perceive@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-phase@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-post@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-procmat@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-rendermap@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-rt@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-runoff@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-sampler@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-screen@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-shader@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-shader-wgsl@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-share@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-shots@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-song@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-speech@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-splat@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-sprite@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-stage@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-text3d@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-three-shader@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-tone@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-toon@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-touch@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-tweak@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-viewbox@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-vision@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-volume@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-sys-weathering@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-web@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "bevy-glsl@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "conformance@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "conformance-fake@0.1.0" },
   { allow = ["FSL-1.1-ALv2"], crate = "rtools@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "ui-parity@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "ui-parity-compare@0.1.0" },
   { allow = ["FSL-1.1-ALv2"], crate = "wsx@0.1.0" },
   # 精确锁版本的第三方宽松许可证例外（禁止放入全局 allow）。
   { allow = ["Ubuntu-font-1.0"], crate = "epaint_default_fonts@0.36.2" },
@@ -62,39 +303,46 @@ exceptions = [
 ]
 
 # packages/for3d 内部 7 个 workspace crate 使用 packages/for3d/LICENSE（hash=0xab6687f9），
-# 仅精确绑定这 7 个自有 crate，不放宽任何第三方 GPL/LGPL/AGPL 阻断。
+# 按精确版本与 LICENSE 哈希绑定，不放宽任何第三方 GPL/LGPL/AGPL 阻断。
 [[licenses.clarify]]
-crate = "beiming-for3d-cli"
+name = "beiming-for3d-cli"
+version = "=0.4.5"
 expression = "LicenseRef-beiming-engine"
 license-files = [{ path = "../../LICENSE", hash = 0xab6687f9 }]
 
 [[licenses.clarify]]
-crate = "beiming-for3d-core"
+name = "beiming-for3d-core"
+version = "=0.4.5"
 expression = "LicenseRef-beiming-engine"
 license-files = [{ path = "../../LICENSE", hash = 0xab6687f9 }]
 
 [[licenses.clarify]]
-crate = "beiming-for3d-lang"
+name = "beiming-for3d-lang"
+version = "=0.4.5"
 expression = "LicenseRef-beiming-engine"
 license-files = [{ path = "../../LICENSE", hash = 0xab6687f9 }]
 
 [[licenses.clarify]]
-crate = "beiming-for3d-mcp"
+name = "beiming-for3d-mcp"
+version = "=0.4.5"
 expression = "LicenseRef-beiming-engine"
 license-files = [{ path = "../../LICENSE", hash = 0xab6687f9 }]
 
 [[licenses.clarify]]
-crate = "beiming-for3d-print"
+name = "beiming-for3d-print"
+version = "=0.4.2"
 expression = "LicenseRef-beiming-engine"
 license-files = [{ path = "../../LICENSE", hash = 0xab6687f9 }]
 
 [[licenses.clarify]]
-crate = "beiming-for3d-server"
+name = "beiming-for3d-server"
+version = "=0.4.5"
 expression = "LicenseRef-beiming-engine"
 license-files = [{ path = "../../LICENSE", hash = 0xab6687f9 }]
 
 [[licenses.clarify]]
-crate = "beiming-for3d-wasm"
+name = "beiming-for3d-wasm"
+version = "=0.4.5"
 expression = "LicenseRef-beiming-engine"
 license-files = [{ path = "../../LICENSE", hash = 0xab6687f9 }]
 
@@ -112,9 +360,9 @@ version = "=0.1.0"
 expression = "FSL-1.1-ALv2"
 license-files = [{ path = "Cargo.toml", hash = 0x07cd3d39 }]
 
-# publish = false crate 仍由 scripts/license-sbom-guard.mjs 逐一核验 SPDX license、license-file 与缺省白名单哈希。
+# publish = false crate 同样由 cargo-deny 与 scripts/license-sbom-guard.mjs 双重审计，禁止 ignore = true。
 [licenses.private]
-ignore = true
+ignore = false
 
 [bans]
 multiple-versions = "allow"
@@ -131,6 +379,12 @@ deny = [
 ]
 
 [sources]
-unknown-registry = "warn"
-unknown-git = "warn"
+unknown-registry = "deny"
+unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = [
+  "https://github.com/djeedai/bevy_tweening",
+  "https://github.com/Rikorose/DeepFilterNet",
+  "https://github.com/memorysafety/rav1d",
+  "https://github.com/anomalyco/rune",
+]

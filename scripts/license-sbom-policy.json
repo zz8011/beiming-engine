@@ -2512,64 +2512,1259 @@
   ],
   "fslBoundaryExceptions": [
     {
+      "name": "beiming-r3d-app-ask",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/ask/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-capcut",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/capcut/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-check",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/check/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-check-cause",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/check/cause/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-check-flash",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/check/flash/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-check-inbox",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/check/inbox/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-check-make",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/check/make/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-check-read",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/check/read/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-check-text",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/check/text/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-ci",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/ci/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-direction",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/direction/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-double",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/double/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-engines",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/engines/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-fingerprint",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/fingerprint/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-game",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/game/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-interchange",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/interchange/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-judge",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/judge/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-layers",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/layers/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-lightbake",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/lightbake/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-make",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/make/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-media",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/media/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-motion",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/motion/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-notes",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/notes/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-play",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/play/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-playable",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/playable/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-registry",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/workspace/registry/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-scene",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/scene/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-solid",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/solid/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-sound",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/sound/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
       "name": "beiming-r3d-app-targets",
       "version": "0.1.0",
-      "reason": "Pre-existing packages/r3d owned crate explicitly pinned in deny.toml [[licenses.exceptions]] (docs/rights/fsl-boundary.md)."
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/targets/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-tools",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/tools/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-voice",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/voice/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-workspace",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/workspace/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-bench-swatch",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/bench/bridge/swatch/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-bevy-adapters",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/bevy-adapters/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-bevy-calls",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/bevy-calls/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-bevy-parity",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/bench/bevy-parity/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-bevy-plugins",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/bevy-plugins/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-bevy-world",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/bevy-world/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-bridge-bench",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/bench/bridge/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-bundle",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/bundle/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
     },
     {
       "name": "beiming-r3d-cli",
       "version": "0.1.0",
-      "reason": "Pre-existing packages/r3d owned crate explicitly pinned in deny.toml [[licenses.exceptions]] (docs/rights/fsl-boundary.md)."
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/cli/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
     },
     {
       "name": "beiming-r3d-cli-goal",
       "version": "0.1.0",
-      "reason": "Pre-existing packages/r3d owned crate explicitly pinned in deny.toml [[licenses.exceptions]] (docs/rights/fsl-boundary.md)."
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/cli/goal/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
     },
     {
       "name": "beiming-r3d-cli-refused",
       "version": "0.1.0",
-      "reason": "Pre-existing packages/r3d owned crate explicitly pinned in deny.toml [[licenses.exceptions]] (docs/rights/fsl-boundary.md)."
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/cli/refused/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-alloc",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/alloc/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-ask",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/ask/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-brief",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/brief/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-calls",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/calls/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-facts",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/facts/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-fonts",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/fonts/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-grow",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/grow/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-k",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/k/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-meshcheck",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/meshcheck/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-modelbox",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/modelbox/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-place",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/place/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-program",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/program/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-review",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/review/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-scene",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/scene/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-sdf",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/sdf/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-shape",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/shape/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-solidinfo",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/solidinfo/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-tables",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/tables/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-wire",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/wire/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-zfight",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/zfight/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-denoise-bench",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/render/denoise/bench/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-gpu-device",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/gpu/device/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-hands-audit",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/tools/hands-audit/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-alpha",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/alpha/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-apple",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/apple/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-apple-coding",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/apple-coding/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-assets",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/assets/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-av1",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/av1/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-capcut",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/capcut/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-clef",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/clef/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-codec",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/codec/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-ffmpeg",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/ffmpeg/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-gen",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/gen/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-gen-comfy",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/gen-comfy/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-gen-core",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/gen-core/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-gen-fit",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/gen-fit/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-home",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/home/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-media",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/media/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-net",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/net/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-net-calls",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/net/calls/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
     },
     {
       "name": "beiming-r3d-io-npm",
       "version": "0.1.0",
-      "reason": "Pre-existing packages/r3d owned crate explicitly pinned in deny.toml [[licenses.exceptions]] (docs/rights/fsl-boundary.md)."
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/npm/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-os",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/os/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-shell",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/shell/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-soft",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/soft/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-trace",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/trace/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-light",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/light/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-lightbench",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/bench/lightbench/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-modules",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/modules/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
     },
     {
       "name": "beiming-r3d-native",
       "version": "0.1.0",
-      "reason": "Pre-existing packages/r3d owned crate explicitly pinned in deny.toml [[licenses.exceptions]] (docs/rights/fsl-boundary.md)."
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/native/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-neural",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/neural/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-page",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/page/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-page-ax",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/page/ax/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-page-host",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/page/host/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-page-sound",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/page/sound/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-page-stage",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/page/stage/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-page-window",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/page/window/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-perceive",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/tools/perceive/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-render",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/render/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-render-plugins",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/render/plugins/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-render-raytrace",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/render/raytrace/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-rerender-ios",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/bench/rerender/ios/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-rune-bevy",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/rune/bevy/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-rune-host",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/rune/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-rune-js",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/rune/js/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-rune-layer",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/rune/layer/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-rune-look",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/rune/look/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-rune-media",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/rune/media/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-rune-page",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/rune/page/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-rune-slots",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/rune/slots/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-rune-style",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/rune/style/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-appscreen",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/appscreen/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-bake",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/bake/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-bundle",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/bundle/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-bundle-lib",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/bundle/lib/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-calls",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/calls/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-canvas",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/canvas/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
     },
     {
       "name": "beiming-r3d-runtime-cssurls",
       "version": "0.1.0",
-      "reason": "Pre-existing packages/r3d owned crate explicitly pinned in deny.toml [[licenses.exceptions]] (docs/rights/fsl-boundary.md)."
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/cssurls/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-dom",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/dom/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-dom-media",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/dom/media/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-ecs",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/ecs/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-edit",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/edit/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-encode",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/encode/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-endchecks",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/endchecks/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-export",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/export/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-gpuframe",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/gpuframe/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-input",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/input/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-js",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/js/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-jsengine",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/jsengine/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-kinds",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/kinds/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-live",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/live/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-lod-plan",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/lod-plan/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-look",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/look/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-page",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/page/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
     },
     {
       "name": "beiming-r3d-runtime-pagestore",
       "version": "0.1.0",
-      "reason": "Pre-existing packages/r3d owned crate explicitly pinned in deny.toml [[licenses.exceptions]] (docs/rights/fsl-boundary.md)."
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/pagestore/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
     },
     {
       "name": "beiming-r3d-runtime-pid",
       "version": "0.1.0",
-      "reason": "Pre-existing packages/r3d owned crate explicitly pinned in deny.toml [[licenses.exceptions]] (docs/rights/fsl-boundary.md)."
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/pid/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-plugins",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/plugins/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
     },
     {
       "name": "beiming-r3d-runtime-react",
       "version": "0.1.0",
-      "reason": "Pre-existing packages/r3d owned crate explicitly pinned in deny.toml [[licenses.exceptions]] (docs/rights/fsl-boundary.md)."
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/react/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-review",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/review/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-scene",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/scene/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-scene2d",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/scene2d/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-scene3d",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/scene3d/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-segments",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/segments/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-shared",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/shared/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-shots",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/shots/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-sound",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/sound/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
     },
     {
       "name": "beiming-r3d-runtime-track",
       "version": "0.1.0",
-      "reason": "Pre-existing packages/r3d owned crate explicitly pinned in deny.toml [[licenses.exceptions]] (docs/rights/fsl-boundary.md)."
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/track/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-twins",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/twins/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-view",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/view/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-wear",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/wear/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-world",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/world/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sdk-props",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/tools/sdk-props/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-shape-web",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/shape-web/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-a11y",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/a11y/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-atlas",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/atlas/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-bake",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/bake/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-body",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/body/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-canvas",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/canvas/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-columns",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/columns/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-compose",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/compose/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-compute",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/compute/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-contact",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/contact/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-copies",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/copies/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-damage",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/damage/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-engine-shaders",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/engine-shaders/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-environment",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/environment/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-exposure",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/exposure/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-facetrack",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/facetrack/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-filters",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/filters/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-fingerprint",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/fingerprint/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-fingerprint-things",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/fingerprint-things/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-fingerprint-use",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/fingerprint-use/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-fixes",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/fixes/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-fog",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/fog/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-fog-half",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/fog-half/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-foliage",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/foliage/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-fonts",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/fonts/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-footage",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/footage/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-frame",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/frame/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-framepass",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/framepass/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-gi",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/gi/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-glb",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/glb/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-grab",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/grab/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-grass",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/grass/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-grid",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/grid/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-hold",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/hold/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-image",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/image/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-index",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/index/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-k",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/k/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-kimodo",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/kimodo/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-layers",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/layers/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-layout",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/layout/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-light-meter",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/light-meter/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-lightbake",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/lightbake/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-lod",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/lod/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-look",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/look/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-matchmove",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/matchmove/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-material",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/material/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-measure",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/measure/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-memtally",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/memtally/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-mesh",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/mesh/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-meshseq",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/meshseq/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-mix",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/mix/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-mix-device",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/mix/device/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-mix-level",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/mix/level/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-ml",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/ml/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-mlx",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/mlx/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-motionfaults",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/motionfaults/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-notice",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/notice/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-page",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/page/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-page-net",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/page-net/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-page-ops",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/page-ops/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-parity",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/parity/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-perceive",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/perceive/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-phase",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/phase/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-post",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/post/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-procmat",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/procmat/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-rendermap",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/rendermap/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-rt",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/rt/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-runoff",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/runoff/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-sampler",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/sampler/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-screen",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/screen/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-shader",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/shader/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-shader-wgsl",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/shader/wgsl/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-share",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/share/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-shots",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/shots/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-song",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/song/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-speech",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/speech/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-splat",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/splat/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-sprite",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/sprite/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-stage",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/stage/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-text3d",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/text3d/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-three-shader",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/three-shader/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-tone",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/tone/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-toon",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/toon/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-touch",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/touch/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-tweak",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/tweak/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-viewbox",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/viewbox/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-vision",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/vision/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-volume",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/volume/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-weathering",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/weathering/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-web",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/web/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "bevy-glsl",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/tools/bevy-glsl/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "conformance",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/sdk/ui/conformance/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "conformance-fake",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/sdk/ui/conformance/fake/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
     },
     {
       "name": "rtools",
       "version": "0.1.0",
       "reason": "Pre-existing packages/r3d/engine/sandbox/rtools owned crate pinned by Cargo.toml hash in deny.toml [[licenses.clarify]]."
+    },
+    {
+      "name": "ui-parity",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/sdk/ui/parity/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "ui-parity-compare",
+      "version": "0.1.0",
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/sdk/ui/parity/compare/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
     },
     {
       "name": "wsx",
@@ -2592,6 +3787,2381 @@
       "path": "packages/r3d/sdk/react/bench/games/seedling/pong",
       "target": "../pong",
       "reason": "Pre-existing non-manifest game fixture symlink in packages/r3d benchmark fixture; never traversed."
+    }
+  ],
+  "denyTomlAllowedGitSources": [
+    "https://github.com/djeedai/bevy_tweening",
+    "https://github.com/Rikorose/DeepFilterNet",
+    "https://github.com/memorysafety/rav1d",
+    "https://github.com/anomalyco/rune"
+  ],
+  "denyTomlExceptions": [
+    {
+      "name": "beiming-for3d-cli",
+      "version": "0.4.5",
+      "allow": [
+        "LicenseRef-beiming-engine"
+      ],
+      "reason": "First-party packages/for3d workspace crate clarified to LicenseRef-beiming-engine."
+    },
+    {
+      "name": "beiming-for3d-core",
+      "version": "0.4.5",
+      "allow": [
+        "LicenseRef-beiming-engine"
+      ],
+      "reason": "First-party packages/for3d workspace crate clarified to LicenseRef-beiming-engine."
+    },
+    {
+      "name": "beiming-for3d-lang",
+      "version": "0.4.5",
+      "allow": [
+        "LicenseRef-beiming-engine"
+      ],
+      "reason": "First-party packages/for3d workspace crate clarified to LicenseRef-beiming-engine."
+    },
+    {
+      "name": "beiming-for3d-mcp",
+      "version": "0.4.5",
+      "allow": [
+        "LicenseRef-beiming-engine"
+      ],
+      "reason": "First-party packages/for3d workspace crate clarified to LicenseRef-beiming-engine."
+    },
+    {
+      "name": "beiming-for3d-print",
+      "version": "0.4.2",
+      "allow": [
+        "LicenseRef-beiming-engine"
+      ],
+      "reason": "First-party packages/for3d workspace crate clarified to LicenseRef-beiming-engine."
+    },
+    {
+      "name": "beiming-for3d-server",
+      "version": "0.4.5",
+      "allow": [
+        "LicenseRef-beiming-engine"
+      ],
+      "reason": "First-party packages/for3d workspace crate clarified to LicenseRef-beiming-engine."
+    },
+    {
+      "name": "beiming-for3d-wasm",
+      "version": "0.4.5",
+      "allow": [
+        "LicenseRef-beiming-engine"
+      ],
+      "reason": "First-party packages/for3d workspace crate clarified to LicenseRef-beiming-engine."
+    },
+    {
+      "name": "beiming-r3d-app-ask",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/ask/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-capcut",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/capcut/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-check",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/check/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-check-cause",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/check/cause/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-check-flash",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/check/flash/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-check-inbox",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/check/inbox/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-check-make",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/check/make/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-check-read",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/check/read/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-check-text",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/check/text/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-ci",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/ci/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-direction",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/direction/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-double",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/double/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-engines",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/engines/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-fingerprint",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/fingerprint/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-game",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/game/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-interchange",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/interchange/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-judge",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/judge/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-layers",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/layers/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-lightbake",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/lightbake/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-make",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/make/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-media",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/media/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-motion",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/motion/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-notes",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/notes/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-play",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/play/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-playable",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/playable/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-registry",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/workspace/registry/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-scene",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/scene/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-solid",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/solid/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-sound",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/sound/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-targets",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/targets/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-tools",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/tools/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-voice",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/voice/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-app-workspace",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/apps/workspace/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-bench-swatch",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/bench/bridge/swatch/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-bevy-adapters",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/bevy-adapters/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-bevy-calls",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/bevy-calls/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-bevy-parity",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/bench/bevy-parity/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-bevy-plugins",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/bevy-plugins/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-bevy-world",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/bevy-world/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-bridge-bench",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/bench/bridge/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-bundle",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/bundle/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-cli",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/cli/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-cli-goal",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/cli/goal/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-cli-refused",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/cli/refused/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-alloc",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/alloc/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-ask",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/ask/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-brief",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/brief/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-calls",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/calls/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-facts",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/facts/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-fonts",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/fonts/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-grow",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/grow/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-k",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/k/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-meshcheck",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/meshcheck/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-modelbox",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/modelbox/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-place",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/place/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-program",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/program/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-review",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/review/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-scene",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/scene/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-sdf",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/sdf/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-shape",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/shape/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-solidinfo",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/solidinfo/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-tables",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/tables/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-wire",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/wire/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-core-zfight",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/core/zfight/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-denoise-bench",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/render/denoise/bench/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-gpu-device",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/gpu/device/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-hands-audit",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/tools/hands-audit/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-alpha",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/alpha/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-apple",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/apple/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-apple-coding",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/apple-coding/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-assets",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/assets/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-av1",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/av1/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-capcut",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/capcut/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-clef",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/clef/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-codec",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/codec/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-ffmpeg",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/ffmpeg/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-gen",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/gen/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-gen-comfy",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/gen-comfy/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-gen-core",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/gen-core/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-gen-fit",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/gen-fit/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-home",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/home/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-media",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/media/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-net",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/net/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-net-calls",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/net/calls/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-npm",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/npm/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-os",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/os/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-shell",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/shell/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-soft",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/soft/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-io-trace",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/io/trace/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-light",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/light/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-lightbench",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/bench/lightbench/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-modules",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/modules/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-native",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/native/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-neural",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/neural/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-page",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/page/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-page-ax",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/page/ax/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-page-host",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/page/host/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-page-sound",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/page/sound/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-page-stage",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/page/stage/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-page-window",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/page/window/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-perceive",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/tools/perceive/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-render",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/render/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-render-plugins",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/render/plugins/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-render-raytrace",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/render/raytrace/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-rerender-ios",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/bench/rerender/ios/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-rune-bevy",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/rune/bevy/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-rune-host",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/rune/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-rune-js",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/rune/js/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-rune-layer",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/rune/layer/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-rune-look",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/rune/look/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-rune-media",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/rune/media/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-rune-page",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/rune/page/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-rune-slots",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/rune/slots/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-rune-style",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/rune/style/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-appscreen",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/appscreen/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-bake",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/bake/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-bundle",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/bundle/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-bundle-lib",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/bundle/lib/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-calls",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/calls/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-canvas",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/canvas/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-cssurls",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/cssurls/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-dom",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/dom/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-dom-media",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/dom/media/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-ecs",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/ecs/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-edit",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/edit/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-encode",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/encode/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-endchecks",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/endchecks/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-export",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/export/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-gpuframe",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/gpuframe/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-input",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/input/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-js",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/js/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-jsengine",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/jsengine/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-kinds",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/kinds/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-live",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/live/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-lod-plan",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/lod-plan/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-look",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/look/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-page",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/page/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-pagestore",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/pagestore/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-pid",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/pid/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-plugins",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/plugins/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-react",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/react/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-review",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/review/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-scene",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/scene/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-scene2d",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/scene2d/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-scene3d",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/scene3d/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-segments",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/segments/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-shared",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/shared/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-shots",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/shots/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-sound",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/sound/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-track",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/track/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-twins",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/twins/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-view",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/view/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-wear",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/wear/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-runtime-world",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/runtime/world/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sdk-props",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/tools/sdk-props/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-shape-web",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/shape-web/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-a11y",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/a11y/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-atlas",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/atlas/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-bake",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/bake/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-body",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/body/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-canvas",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/canvas/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-columns",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/columns/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-compose",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/compose/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-compute",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/compute/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-contact",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/contact/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-copies",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/copies/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-damage",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/damage/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-engine-shaders",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/engine-shaders/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-environment",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/environment/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-exposure",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/exposure/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-facetrack",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/facetrack/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-filters",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/filters/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-fingerprint",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/fingerprint/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-fingerprint-things",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/fingerprint-things/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-fingerprint-use",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/fingerprint-use/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-fixes",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/fixes/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-fog",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/fog/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-fog-half",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/fog-half/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-foliage",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/foliage/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-fonts",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/fonts/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-footage",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/footage/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-frame",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/frame/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-framepass",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/framepass/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-gi",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/gi/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-glb",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/glb/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-grab",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/grab/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-grass",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/grass/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-grid",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/grid/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-hold",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/hold/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-image",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/image/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-index",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/index/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-k",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/k/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-kimodo",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/kimodo/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-layers",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/layers/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-layout",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/layout/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-light-meter",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/light-meter/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-lightbake",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/lightbake/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-lod",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/lod/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-look",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/look/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-matchmove",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/matchmove/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-material",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/material/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-measure",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/measure/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-memtally",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/memtally/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-mesh",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/mesh/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-meshseq",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/meshseq/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-mix",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/mix/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-mix-device",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/mix/device/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-mix-level",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/mix/level/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-ml",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/ml/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-mlx",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/mlx/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-motionfaults",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/motionfaults/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-notice",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/notice/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-page",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/page/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-page-net",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/page-net/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-page-ops",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/page-ops/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-parity",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/parity/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-perceive",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/perceive/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-phase",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/phase/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-post",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/post/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-procmat",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/procmat/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-rendermap",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/rendermap/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-rt",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/rt/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-runoff",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/runoff/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-sampler",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/sampler/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-screen",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/screen/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-shader",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/shader/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-shader-wgsl",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/shader/wgsl/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-share",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/share/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-shots",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/shots/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-song",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/song/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-speech",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/speech/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-splat",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/splat/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-sprite",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/sprite/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-stage",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/stage/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-text3d",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/text3d/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-three-shader",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/three-shader/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-tone",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/tone/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-toon",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/toon/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-touch",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/touch/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-tweak",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/tweak/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-viewbox",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/viewbox/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-vision",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/vision/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-volume",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/volume/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-sys-weathering",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/systems/weathering/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "beiming-r3d-web",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/engine/web/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "bevy-glsl",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/tools/bevy-glsl/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "conformance",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/sdk/ui/conformance/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "conformance-fake",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/sdk/ui/conformance/fake/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "rtools",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d/engine/sandbox/rtools owned crate pinned by Cargo.toml hash in deny.toml [[licenses.clarify]]."
+    },
+    {
+      "name": "ui-parity",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/sdk/ui/parity/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "ui-parity-compare",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d owned crate (packages/r3d/sdk/ui/parity/compare/Cargo.toml) pinned in deny.toml (docs/rights/fsl-boundary.md)."
+    },
+    {
+      "name": "wsx",
+      "version": "0.1.0",
+      "allow": [
+        "FSL-1.1-ALv2"
+      ],
+      "reason": "Pre-existing packages/r3d/engine/sandbox/wsx owned crate pinned by Cargo.toml hash in deny.toml [[licenses.clarify]]."
+    },
+    {
+      "name": "epaint_default_fonts",
+      "version": "0.36.2",
+      "allow": [
+        "Ubuntu-font-1.0"
+      ],
+      "reason": "Exact-pinned third-party permissive font license exception in deny.toml."
+    },
+    {
+      "name": "libfuzzer-sys",
+      "version": "0.4.13",
+      "allow": [
+        "NCSA"
+      ],
+      "reason": "Exact-pinned third-party permissive NCSA license exception in deny.toml."
+    },
+    {
+      "name": "webpki-root-certs",
+      "version": "1.0.11",
+      "allow": [
+        "CDLA-Permissive-2.0"
+      ],
+      "reason": "Exact-pinned third-party permissive CDLA-Permissive-2.0 license exception in deny.toml."
+    },
+    {
+      "name": "webpki-roots",
+      "version": "0.26.11",
+      "allow": [
+        "CDLA-Permissive-2.0"
+      ],
+      "reason": "Exact-pinned third-party permissive CDLA-Permissive-2.0 license exception in deny.toml."
+    },
+    {
+      "name": "webpki-roots",
+      "version": "1.0.11",
+      "allow": [
+        "CDLA-Permissive-2.0"
+      ],
+      "reason": "Exact-pinned third-party permissive CDLA-Permissive-2.0 license exception in deny.toml."
+    }
+  ],
+  "denyTomlClarify": [
+    {
+      "name": "beiming-for3d-cli",
+      "version": "0.4.5",
+      "expression": "LicenseRef-beiming-engine",
+      "licenseFiles": [
+        {
+          "path": "../../LICENSE",
+          "hash": "0xab6687f9"
+        }
+      ],
+      "reason": "First-party packages/for3d workspace crate clarified against packages/for3d/LICENSE."
+    },
+    {
+      "name": "beiming-for3d-core",
+      "version": "0.4.5",
+      "expression": "LicenseRef-beiming-engine",
+      "licenseFiles": [
+        {
+          "path": "../../LICENSE",
+          "hash": "0xab6687f9"
+        }
+      ],
+      "reason": "First-party packages/for3d workspace crate clarified against packages/for3d/LICENSE."
+    },
+    {
+      "name": "beiming-for3d-lang",
+      "version": "0.4.5",
+      "expression": "LicenseRef-beiming-engine",
+      "licenseFiles": [
+        {
+          "path": "../../LICENSE",
+          "hash": "0xab6687f9"
+        }
+      ],
+      "reason": "First-party packages/for3d workspace crate clarified against packages/for3d/LICENSE."
+    },
+    {
+      "name": "beiming-for3d-mcp",
+      "version": "0.4.5",
+      "expression": "LicenseRef-beiming-engine",
+      "licenseFiles": [
+        {
+          "path": "../../LICENSE",
+          "hash": "0xab6687f9"
+        }
+      ],
+      "reason": "First-party packages/for3d workspace crate clarified against packages/for3d/LICENSE."
+    },
+    {
+      "name": "beiming-for3d-print",
+      "version": "0.4.2",
+      "expression": "LicenseRef-beiming-engine",
+      "licenseFiles": [
+        {
+          "path": "../../LICENSE",
+          "hash": "0xab6687f9"
+        }
+      ],
+      "reason": "First-party packages/for3d workspace crate clarified against packages/for3d/LICENSE."
+    },
+    {
+      "name": "beiming-for3d-server",
+      "version": "0.4.5",
+      "expression": "LicenseRef-beiming-engine",
+      "licenseFiles": [
+        {
+          "path": "../../LICENSE",
+          "hash": "0xab6687f9"
+        }
+      ],
+      "reason": "First-party packages/for3d workspace crate clarified against packages/for3d/LICENSE."
+    },
+    {
+      "name": "beiming-for3d-wasm",
+      "version": "0.4.5",
+      "expression": "LicenseRef-beiming-engine",
+      "licenseFiles": [
+        {
+          "path": "../../LICENSE",
+          "hash": "0xab6687f9"
+        }
+      ],
+      "reason": "First-party packages/for3d workspace crate clarified against packages/for3d/LICENSE."
+    },
+    {
+      "name": "rtools",
+      "version": "0.1.0",
+      "expression": "FSL-1.1-ALv2",
+      "licenseFiles": [
+        {
+          "path": "Cargo.toml",
+          "hash": "0x7bbd1a9e"
+        }
+      ],
+      "reason": "First-party packages/r3d/engine/sandbox/rtools crate pinned by exact Cargo.toml hash."
+    },
+    {
+      "name": "wsx",
+      "version": "0.1.0",
+      "expression": "FSL-1.1-ALv2",
+      "licenseFiles": [
+        {
+          "path": "Cargo.toml",
+          "hash": "0x07cd3d39"
+        }
+      ],
+      "reason": "First-party packages/r3d/engine/sandbox/wsx crate pinned by exact Cargo.toml hash."
+    }
+  ],
+  "reviewedNpmNonRegistrySources": [
+    {
+      "path": "package-lock.json",
+      "name": "@napi-rs/canvas",
+      "version": "1.1.1",
+      "resolved": "https://registry.npmmirror.com/@napi-rs/canvas/-/canvas-1.1.1.tgz",
+      "reason": "Pre-existing MIT @napi-rs/canvas optionalDependency resolved via npmmirror in root package-lock.json; exact URL and version pinned."
+    },
+    {
+      "path": "package-lock.json",
+      "name": "@napi-rs/canvas-android-arm64",
+      "version": "1.1.1",
+      "resolved": "https://registry.npmmirror.com/@napi-rs/canvas-android-arm64/-/canvas-android-arm64-1.1.1.tgz",
+      "reason": "Pre-existing MIT @napi-rs/canvas optionalDependency resolved via npmmirror in root package-lock.json; exact URL and version pinned."
+    },
+    {
+      "path": "package-lock.json",
+      "name": "@napi-rs/canvas-darwin-arm64",
+      "version": "1.1.1",
+      "resolved": "https://registry.npmmirror.com/@napi-rs/canvas-darwin-arm64/-/canvas-darwin-arm64-1.1.1.tgz",
+      "reason": "Pre-existing MIT @napi-rs/canvas optionalDependency resolved via npmmirror in root package-lock.json; exact URL and version pinned."
+    },
+    {
+      "path": "package-lock.json",
+      "name": "@napi-rs/canvas-darwin-x64",
+      "version": "1.1.1",
+      "resolved": "https://registry.npmmirror.com/@napi-rs/canvas-darwin-x64/-/canvas-darwin-x64-1.1.1.tgz",
+      "reason": "Pre-existing MIT @napi-rs/canvas optionalDependency resolved via npmmirror in root package-lock.json; exact URL and version pinned."
+    },
+    {
+      "path": "package-lock.json",
+      "name": "@napi-rs/canvas-linux-arm-gnueabihf",
+      "version": "1.1.1",
+      "resolved": "https://registry.npmmirror.com/@napi-rs/canvas-linux-arm-gnueabihf/-/canvas-linux-arm-gnueabihf-1.1.1.tgz",
+      "reason": "Pre-existing MIT @napi-rs/canvas optionalDependency resolved via npmmirror in root package-lock.json; exact URL and version pinned."
+    },
+    {
+      "path": "package-lock.json",
+      "name": "@napi-rs/canvas-linux-arm64-gnu",
+      "version": "1.1.1",
+      "resolved": "https://registry.npmmirror.com/@napi-rs/canvas-linux-arm64-gnu/-/canvas-linux-arm64-gnu-1.1.1.tgz",
+      "reason": "Pre-existing MIT @napi-rs/canvas optionalDependency resolved via npmmirror in root package-lock.json; exact URL and version pinned."
+    },
+    {
+      "path": "package-lock.json",
+      "name": "@napi-rs/canvas-linux-arm64-musl",
+      "version": "1.1.1",
+      "resolved": "https://registry.npmmirror.com/@napi-rs/canvas-linux-arm64-musl/-/canvas-linux-arm64-musl-1.1.1.tgz",
+      "reason": "Pre-existing MIT @napi-rs/canvas optionalDependency resolved via npmmirror in root package-lock.json; exact URL and version pinned."
+    },
+    {
+      "path": "package-lock.json",
+      "name": "@napi-rs/canvas-linux-riscv64-gnu",
+      "version": "1.1.1",
+      "resolved": "https://registry.npmmirror.com/@napi-rs/canvas-linux-riscv64-gnu/-/canvas-linux-riscv64-gnu-1.1.1.tgz",
+      "reason": "Pre-existing MIT @napi-rs/canvas optionalDependency resolved via npmmirror in root package-lock.json; exact URL and version pinned."
+    },
+    {
+      "path": "package-lock.json",
+      "name": "@napi-rs/canvas-linux-x64-gnu",
+      "version": "1.1.1",
+      "resolved": "https://registry.npmmirror.com/@napi-rs/canvas-linux-x64-gnu/-/canvas-linux-x64-gnu-1.1.1.tgz",
+      "reason": "Pre-existing MIT @napi-rs/canvas optionalDependency resolved via npmmirror in root package-lock.json; exact URL and version pinned."
+    },
+    {
+      "path": "package-lock.json",
+      "name": "@napi-rs/canvas-linux-x64-musl",
+      "version": "1.1.1",
+      "resolved": "https://registry.npmmirror.com/@napi-rs/canvas-linux-x64-musl/-/canvas-linux-x64-musl-1.1.1.tgz",
+      "reason": "Pre-existing MIT @napi-rs/canvas optionalDependency resolved via npmmirror in root package-lock.json; exact URL and version pinned."
+    },
+    {
+      "path": "package-lock.json",
+      "name": "@napi-rs/canvas-win32-arm64-msvc",
+      "version": "1.1.1",
+      "resolved": "https://registry.npmmirror.com/@napi-rs/canvas-win32-arm64-msvc/-/canvas-win32-arm64-msvc-1.1.1.tgz",
+      "reason": "Pre-existing MIT @napi-rs/canvas optionalDependency resolved via npmmirror in root package-lock.json; exact URL and version pinned."
+    },
+    {
+      "path": "package-lock.json",
+      "name": "@napi-rs/canvas-win32-x64-msvc",
+      "version": "1.1.1",
+      "resolved": "https://registry.npmmirror.com/@napi-rs/canvas-win32-x64-msvc/-/canvas-win32-x64-msvc-1.1.1.tgz",
+      "reason": "Pre-existing MIT @napi-rs/canvas optionalDependency resolved via npmmirror in root package-lock.json; exact URL and version pinned."
+    },
+    {
+      "path": "package-lock.json",
+      "name": "uWebSockets.js",
+      "version": "20.67.0",
+      "resolved": "https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/e0f56ebb4b349017f006e14d1cd29052f2a7121d",
+      "reason": "Pre-existing Apache-2.0 devDependency pinned by exact GitHub commit tarball in root package-lock.json."
+    },
+    {
+      "path": "package.json",
+      "name": "uWebSockets.js",
+      "spec": "https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/e0f56ebb4b349017f006e14d1cd29052f2a7121d",
+      "resolved": "https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/e0f56ebb4b349017f006e14d1cd29052f2a7121d",
+      "reason": "Pre-existing Apache-2.0 devDependency pinned by exact GitHub commit tarball in root package.json."
+    }
+  ],
+  "allowedNpmLockLinks": [],
+  "reviewedCargoGitSources": [
+    {
+      "name": "bevy_tweening",
+      "version": "0.16.0",
+      "source": "git+https://github.com/djeedai/bevy_tweening?rev=2341b0c3e4d18cc11825ba2d7cd6c5f6f41f4152#2341b0c3e4d18cc11825ba2d7cd6c5f6f41f4152",
+      "reason": "Pre-existing permissive git dependency in packages/r3d/Cargo.lock verified by cargo-deny; exact name+version+rev pinned."
+    },
+    {
+      "name": "deep_filter",
+      "version": "0.5.6",
+      "source": "git+https://github.com/Rikorose/DeepFilterNet?tag=v0.5.6#978576aa8400552a4ce9730838c635aa30db5e61",
+      "reason": "Pre-existing permissive git dependency in packages/r3d/Cargo.lock verified by cargo-deny; exact name+version+rev pinned."
+    },
+    {
+      "name": "rav1d",
+      "version": "1.1.0",
+      "source": "git+https://github.com/memorysafety/rav1d?tag=v1.1.0#782dab2135ea64a057c097088a13eb8ed3cc3320",
+      "reason": "Pre-existing permissive git dependency in packages/r3d/Cargo.lock verified by cargo-deny; exact name+version+rev pinned."
+    },
+    {
+      "name": "rune",
+      "version": "0.0.1",
+      "source": "git+https://github.com/anomalyco/rune?rev=7ead7d63fcf6f9dd9669385a8b90e2ae80015d7b#7ead7d63fcf6f9dd9669385a8b90e2ae80015d7b",
+      "reason": "Pre-existing permissive git dependency in packages/r3d/Cargo.lock verified by cargo-deny; exact name+version+rev pinned."
+    },
+    {
+      "name": "rune-kit",
+      "version": "0.0.1",
+      "source": "git+https://github.com/anomalyco/rune?rev=7ead7d63fcf6f9dd9669385a8b90e2ae80015d7b#7ead7d63fcf6f9dd9669385a8b90e2ae80015d7b",
+      "reason": "Pre-existing permissive git dependency in packages/r3d/Cargo.lock verified by cargo-deny; exact name+version+rev pinned."
+    },
+    {
+      "name": "rune-motion",
+      "version": "0.1.0",
+      "source": "git+https://github.com/anomalyco/rune?rev=7ead7d63fcf6f9dd9669385a8b90e2ae80015d7b#7ead7d63fcf6f9dd9669385a8b90e2ae80015d7b",
+      "reason": "Pre-existing permissive git dependency in packages/r3d/Cargo.lock verified by cargo-deny; exact name+version+rev pinned."
+    },
+    {
+      "name": "rune-staging",
+      "version": "0.0.1",
+      "source": "git+https://github.com/anomalyco/rune?rev=7ead7d63fcf6f9dd9669385a8b90e2ae80015d7b#7ead7d63fcf6f9dd9669385a8b90e2ae80015d7b",
+      "reason": "Pre-existing permissive git dependency in packages/r3d/Cargo.lock verified by cargo-deny; exact name+version+rev pinned."
     }
   ]
 }

@@ -1329,6 +1329,463 @@ test('sbom-guard (negative R1 P1-5): third-party FSL npm/cargo packages under pa
   );
 });
 
+// ───────────────────────── R2 Deep 5 P1 Negative Adversarial Tests ─────────────────────────
+
+function makeValidBaselineDenyToml() {
+  return [
+    '[graph]',
+    'all-features = true',
+    'no-default-features = false',
+    '',
+    '[licenses]',
+    'confidence-threshold = 0.8',
+    'allow = ["MIT", "Apache-2.0"]',
+    'exceptions = [',
+    '  { allow = ["Ubuntu-font-1.0"], crate = "epaint_default_fonts@0.36.2" },',
+    ']',
+    '',
+    '[licenses.private]',
+    'ignore = false',
+    '',
+    '[sources]',
+    'unknown-registry = "deny"',
+    'unknown-git = "deny"',
+    'allow-registry = ["https://github.com/rust-lang/crates.io-index"]',
+    '',
+  ].join('\n');
+}
+
+test('sbom-guard (negative R2 P1-1a): package-lock.json non-official resolved URL or link:true MUST fail closed', (t) => {
+  const cases = [
+    {
+      label: 'unofficial resolved registry URL',
+      entry: { version: '1.0.0', license: 'MIT', resolved: 'https://evil.example/safe-mit/-/safe-mit-1.0.0.tgz' },
+    },
+    {
+      label: 'userinfo spoofed registry.npmjs.org URL',
+      entry: { version: '1.0.0', license: 'MIT', resolved: 'https://registry.npmjs.org@evil.example/safe-mit/-/safe-mit-1.0.0.tgz' },
+    },
+    {
+      label: 'mismatched package tarball path on registry.npmjs.org',
+      entry: { version: '1.0.0', license: 'MIT', resolved: 'https://registry.npmjs.org/evil-gpl/-/evil-gpl-1.0.0.tgz' },
+    },
+    {
+      label: 'unverified link: true entry',
+      entry: { version: '1.0.0', license: 'MIT', resolved: 'packages/sneaky-local', link: true },
+    },
+  ];
+  for (const c of cases) {
+    const dir = makeTempFixture(t);
+    const lock = {
+      name: 'fixture-app',
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'fixture-app', version: '1.0.0', dependencies: { 'safe-mit': '1.0.0' } },
+        'node_modules/safe-mit': c.entry,
+      },
+    };
+    fs.writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify(lock, null, 2), 'utf8');
+    fs.writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'fixture-app', version: '1.0.0', license: 'MIT', dependencies: { 'safe-mit': '1.0.0' } }, null, 2),
+      'utf8',
+    );
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4, `[${c.label}] expected exit 4`);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.rule === 'UNVERIFIED_DEPENDENCY_SOURCE' && v.package === 'safe-mit'),
+      `[${c.label}] expected UNVERIFIED_DEPENDENCY_SOURCE for safe-mit, got ${JSON.stringify(report.violations)}`,
+    );
+  }
+});
+
+test('sbom-guard (negative R2 P1-1b): package.json owner/repo shorthand or npm: alias MUST fail closed even with lock entry', (t) => {
+  const unverifiedSpecs = [
+    { label: 'GitHub shorthand owner/repo', spec: 'evil-org/gpl-lib' },
+    { label: 'GitHub shorthand owner/repo#ref', spec: 'evil-org/gpl-lib#v1.2.3' },
+    { label: 'github: protocol', spec: 'github:evil-org/gpl-lib#main' },
+    { label: 'gitlab: protocol', spec: 'gitlab:evil-org/gpl-lib' },
+    { label: 'bitbucket: protocol', spec: 'bitbucket:evil-org/gpl-lib' },
+    { label: 'npm: alias protocol', spec: 'npm:evil-gpl-pkg@1.0.0' },
+    { label: 'scoped npm: alias protocol', spec: 'npm:@evil/gpl-pkg@^1.0.0' },
+  ];
+  for (const c of unverifiedSpecs) {
+    const dir = makeTempFixture(t);
+    const lock = {
+      name: 'fixture-app',
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'fixture-app', version: '1.0.0', dependencies: { 'masked-dep': c.spec } },
+        'node_modules/masked-dep': {
+          version: '1.0.0',
+          license: 'MIT',
+          resolved: 'https://registry.npmjs.org/masked-dep/-/masked-dep-1.0.0.tgz',
+        },
+      },
+    };
+    fs.writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify(lock, null, 2), 'utf8');
+    fs.writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'fixture-app', version: '1.0.0', license: 'MIT', dependencies: { 'masked-dep': c.spec } }, null, 2),
+      'utf8',
+    );
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4, `[${c.label}] expected exit 4`);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.rule === 'UNVERIFIED_DEPENDENCY_SOURCE' && v.package === 'masked-dep'),
+      `[${c.label}] expected UNVERIFIED_DEPENDENCY_SOURCE for masked-dep, got ${JSON.stringify(report.violations)}`,
+    );
+  }
+
+  // Banned keyword hidden behind npm: alias MUST hit BANNED_NONCOMMERCIAL_PACKAGE even with a fake MIT lock entry
+  const bannedDir = makeTempFixture(t);
+  writeNpmLockFixture(bannedDir, 'innocent-alias', '1.0.0', 'MIT');
+  fs.writeFileSync(
+    path.join(bannedDir, 'package.json'),
+    JSON.stringify({ name: 'fixture-app', version: '1.0.0', license: 'MIT', dependencies: { 'innocent-alias': 'npm:nvdiffrast@1.0.0' } }, null, 2),
+    'utf8',
+  );
+  const bannedRes = runGuard(bannedDir, ['--skip-installed-python']);
+  assert.equal(bannedRes.status, 4);
+  assert.equal(bannedRes.report.pass, false);
+  assert.ok(
+    bannedRes.report.violations.some(v => v.rule === 'BANNED_NONCOMMERCIAL_PACKAGE' && v.package === 'innocent-alias'),
+    `expected BANNED_NONCOMMERCIAL_PACKAGE for npm:nvdiffrast alias, got ${JSON.stringify(bannedRes.report.violations)}`,
+  );
+});
+
+test('sbom-guard (negative R2 P1-1c): package.json spec vs package-lock.json mismatch MUST fail closed', (t) => {
+  // 1. Exact semver version mismatch between package.json and top-level lock entry
+  const dir1 = makeTempFixture(t);
+  const lock1 = {
+    name: 'fixture-app',
+    lockfileVersion: 3,
+    packages: {
+      '': { name: 'fixture-app', version: '1.0.0' },
+      'node_modules/safe-mit': {
+        version: '2.0.0',
+        license: 'MIT',
+        resolved: 'https://registry.npmjs.org/safe-mit/-/safe-mit-2.0.0.tgz',
+      },
+    },
+  };
+  fs.writeFileSync(path.join(dir1, 'package-lock.json'), JSON.stringify(lock1, null, 2), 'utf8');
+  fs.writeFileSync(
+    path.join(dir1, 'package.json'),
+    JSON.stringify({ name: 'fixture-app', version: '1.0.0', license: 'MIT', dependencies: { 'safe-mit': '1.0.0' } }, null, 2),
+    'utf8',
+  );
+  const res1 = runGuard(dir1, ['--skip-installed-python']);
+  assert.equal(res1.status, 4);
+  assert.equal(res1.report.pass, false);
+  assert.ok(
+    res1.report.violations.some(v => v.rule === 'NPM_LOCK_SPEC_MISMATCH' && v.package === 'safe-mit'),
+    `expected NPM_LOCK_SPEC_MISMATCH, got ${JSON.stringify(res1.report.violations)}`,
+  );
+
+  // 2. package-lock.json root packages[""].dependencies disagrees with package.json spec
+  const dir2 = makeTempFixture(t);
+  const lock2 = {
+    name: 'fixture-app',
+    lockfileVersion: 3,
+    packages: {
+      '': { name: 'fixture-app', version: '1.0.0', dependencies: { 'safe-mit': '^1.0.0' } },
+      'node_modules/safe-mit': {
+        version: '1.5.0',
+        license: 'MIT',
+        resolved: 'https://registry.npmjs.org/safe-mit/-/safe-mit-1.5.0.tgz',
+      },
+    },
+  };
+  fs.writeFileSync(path.join(dir2, 'package-lock.json'), JSON.stringify(lock2, null, 2), 'utf8');
+  fs.writeFileSync(
+    path.join(dir2, 'package.json'),
+    JSON.stringify({ name: 'fixture-app', version: '1.0.0', license: 'MIT', dependencies: { 'safe-mit': '^2.0.0' } }, null, 2),
+    'utf8',
+  );
+  const res2 = runGuard(dir2, ['--skip-installed-python']);
+  assert.equal(res2.status, 4);
+  assert.equal(res2.report.pass, false);
+  assert.ok(
+    res2.report.violations.some(v => v.rule === 'NPM_LOCK_SPEC_MISMATCH' && v.package === 'safe-mit'),
+    `expected NPM_LOCK_SPEC_MISMATCH for rootLockSpec drift, got ${JSON.stringify(res2.report.violations)}`,
+  );
+
+  // 3. package-lock.json secretly aliases node_modules/safe-mit to name: "evil-pkg"
+  const dir3 = makeTempFixture(t);
+  const lock3 = {
+    name: 'fixture-app',
+    lockfileVersion: 3,
+    packages: {
+      '': { name: 'fixture-app', version: '1.0.0', dependencies: { 'safe-mit': '1.0.0' } },
+      'node_modules/safe-mit': {
+        name: 'evil-pkg',
+        version: '1.0.0',
+        license: 'MIT',
+        resolved: 'https://registry.npmjs.org/evil-pkg/-/evil-pkg-1.0.0.tgz',
+      },
+    },
+  };
+  fs.writeFileSync(path.join(dir3, 'package-lock.json'), JSON.stringify(lock3, null, 2), 'utf8');
+  fs.writeFileSync(
+    path.join(dir3, 'package.json'),
+    JSON.stringify({ name: 'fixture-app', version: '1.0.0', license: 'MIT', dependencies: { 'safe-mit': '1.0.0' } }, null, 2),
+    'utf8',
+  );
+  const res3 = runGuard(dir3, ['--skip-installed-python']);
+  assert.equal(res3.status, 4);
+  assert.equal(res3.report.pass, false);
+  assert.ok(
+    res3.report.violations.some(v => v.rule === 'UNVERIFIED_DEPENDENCY_SOURCE' && (v.package === 'safe-mit' || v.package === 'evil-pkg')),
+    `expected UNVERIFIED_DEPENDENCY_SOURCE for secret lock alias, got ${JSON.stringify(res3.report.violations)}`,
+  );
+});
+
+test('sbom-guard (negative R2 P1-2): optional=true local path Cargo dep MUST NOT be marked covered, and deny.toml [graph] MUST enforce all-features', (t) => {
+  // 2a. Both inline and subtable optional=true local path dependencies MUST NOT cover nested Cargo.lock
+  for (const style of ['inline', 'subtable']) {
+    const dir = makeTempFixture(t);
+    writeNpmLockFixture(dir, 'safe-mit', '1.0.0', 'MIT');
+    fs.mkdirSync(path.join(dir, 'app', 'src'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'opt-crate', 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'Cargo.toml'), '[workspace]\nresolver = "2"\nmembers = ["app"]\n', 'utf8');
+    // Even if opt-crate appears in parent Cargo.lock, optional = true MUST NOT grant coverage to opt-crate/Cargo.lock.
+    fs.writeFileSync(
+      path.join(dir, 'Cargo.lock'),
+      'version = 4\n\n[[package]]\nname = "app"\nversion = "0.1.0"\n\n[[package]]\nname = "opt-crate"\nversion = "0.1.0"\n',
+      'utf8',
+    );
+    const depBlock = style === 'inline'
+      ? '[dependencies]\nopt-crate = { path = "../opt-crate", optional = true }\n'
+      : '[dependencies.opt-crate]\npath = "../opt-crate"\noptional = true\n';
+    fs.writeFileSync(
+      path.join(dir, 'app', 'Cargo.toml'),
+      `[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\nlicense = "MIT"\n\n${depBlock}`,
+      'utf8',
+    );
+    fs.writeFileSync(path.join(dir, 'app', 'src', 'lib.rs'), 'pub fn ok() {}\n', 'utf8');
+    fs.writeFileSync(
+      path.join(dir, 'opt-crate', 'Cargo.toml'),
+      '[package]\nname = "opt-crate"\nversion = "0.1.0"\nedition = "2021"\nlicense = "MIT"\n\n[dependencies]\nevil-gpl = "1.0"\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(dir, 'opt-crate', 'Cargo.lock'),
+      'version = 4\n\n[[package]]\nname = "opt-crate"\nversion = "0.1.0"\n\n[[package]]\nname = "evil-gpl"\nversion = "1.0.0"\nlicense = "GPL-3.0-only"\n',
+      'utf8',
+    );
+    fs.writeFileSync(path.join(dir, 'opt-crate', 'src', 'lib.rs'), 'pub fn bad() {}\n', 'utf8');
+
+    const { status, report } = runGuard(dir, ['--skip-installed-python', '--cargo-deny-verified', 'Cargo.toml']);
+    assert.equal(status, 4, `[${style}] expected exit 4`);
+    assert.equal(report.pass, false);
+    assert.equal(report.cargoAudit.coveredLockfiles.includes('opt-crate/Cargo.lock'), false);
+    assert.ok(
+      report.violations.some(v => v.rule === 'UNCOVERED_CARGO_LOCK' && v.source === 'opt-crate/Cargo.lock'),
+      `[${style}] expected UNCOVERED_CARGO_LOCK for optional local path, got ${JSON.stringify(report.violations)}`,
+    );
+    assert.ok(
+      report.violations.some(v => v.rule === 'UNAUDITED_CARGO_MANIFEST' && v.source === 'opt-crate/Cargo.toml'),
+      `[${style}] expected UNAUDITED_CARGO_MANIFEST for optional local path, got ${JSON.stringify(report.violations)}`,
+    );
+  }
+
+  // 2b. Baseline valid deny.toml passes; mutating [graph] fails closed
+  const baseDir = makeTempFixture(t);
+  writeNpmLockFixture(baseDir, 'safe-mit', '1.0.0', 'MIT');
+  fs.writeFileSync(path.join(baseDir, 'deny.toml'), makeValidBaselineDenyToml(), 'utf8');
+  const baseRes = runGuard(baseDir, ['--skip-installed-python']);
+  assert.equal(baseRes.status, 0, `valid baseline deny.toml should pass, got ${JSON.stringify(baseRes.report.violations)}`);
+
+  const graphCases = [
+    { label: 'all-features = false', toml: makeValidBaselineDenyToml().replace('all-features = true', 'all-features = false') },
+    { label: 'all-features omitted', toml: makeValidBaselineDenyToml().replace('all-features = true\n', '') },
+    { label: 'no-default-features = true', toml: makeValidBaselineDenyToml().replace('no-default-features = false', 'no-default-features = true') },
+    { label: '[graph] section missing', toml: makeValidBaselineDenyToml().replace(/\[graph\][\s\S]*?\n\n/, '') },
+  ];
+  for (const c of graphCases) {
+    const dir = makeTempFixture(t);
+    writeNpmLockFixture(dir, 'safe-mit', '1.0.0', 'MIT');
+    fs.writeFileSync(path.join(dir, 'deny.toml'), c.toml, 'utf8');
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4, `[${c.label}] expected exit 4`);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.rule === 'DENY_TOML_POLICY_VIOLATION' && /graph/i.test(v.package)),
+      `[${c.label}] expected [graph] DENY_TOML_POLICY_VIOLATION, got ${JSON.stringify(report.violations)}`,
+    );
+  }
+});
+
+test('sbom-guard (negative R2 P1-3): deny.toml [sources]/[licenses.private] weakening and unpinned Cargo.lock git+ MUST fail closed', (t) => {
+  // 3a. deny.toml [sources] and [licenses.private] mutations
+  const denyCases = [
+    { label: 'unknown-git = "allow"', toml: makeValidBaselineDenyToml().replace('unknown-git = "deny"', 'unknown-git = "allow"') },
+    { label: 'unknown-git = "warn"', toml: makeValidBaselineDenyToml().replace('unknown-git = "deny"', 'unknown-git = "warn"') },
+    { label: 'unknown-registry = "warn"', toml: makeValidBaselineDenyToml().replace('unknown-registry = "deny"', 'unknown-registry = "warn"') },
+    { label: 'unlisted allow-git URL', toml: `${makeValidBaselineDenyToml()}allow-git = ["https://github.com/evil-org/sneaky-crate"]\n` },
+    { label: 'wildcard allow-org', toml: `${makeValidBaselineDenyToml()}\n[sources.allow-org]\ngithub = ["evil-org"]\n` },
+    { label: '[licenses.private] ignore = true', toml: makeValidBaselineDenyToml().replace('ignore = false', 'ignore = true') },
+  ];
+  for (const c of denyCases) {
+    const dir = makeTempFixture(t);
+    writeNpmLockFixture(dir, 'safe-mit', '1.0.0', 'MIT');
+    fs.writeFileSync(path.join(dir, 'deny.toml'), c.toml, 'utf8');
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4, `[${c.label}] expected exit 4`);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.rule === 'DENY_TOML_POLICY_VIOLATION'),
+      `[${c.label}] expected DENY_TOML_POLICY_VIOLATION, got ${JSON.stringify(report.violations)}`,
+    );
+  }
+
+  // 3b. Unpinned Cargo.lock git+ source, drifted rev on existing git crate, and non-official registry source
+  const lockCases = [
+    {
+      label: 'unpinned git+ source',
+      name: 'sneaky-git-crate',
+      version: '0.1.0',
+      source: 'git+https://github.com/evil-org/sneaky-git-crate?rev=deadbeef#deadbeef',
+    },
+    {
+      label: 'drifted rev on previously pinned bevy_tweening',
+      name: 'bevy_tweening',
+      version: '0.16.0',
+      source: 'git+https://github.com/djeedai/bevy_tweening?rev=0000000000000000000000000000000000000000#0000000000000000000000000000000000000000',
+    },
+    {
+      label: 'unofficial Cargo registry source',
+      name: 'alt-reg-crate',
+      version: '0.1.0',
+      source: 'registry+https://evil-registry.example/index',
+    },
+  ];
+  for (const c of lockCases) {
+    const dir = makeTempFixture(t);
+    writeNpmLockFixture(dir, 'safe-mit', '1.0.0', 'MIT');
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'Cargo.toml'), '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\nlicense = "MIT"\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'src', 'lib.rs'), 'pub fn ok() {}\n', 'utf8');
+    fs.writeFileSync(
+      path.join(dir, 'Cargo.lock'),
+      `version = 4\n\n[[package]]\nname = "app"\nversion = "0.1.0"\n\n[[package]]\nname = "${c.name}"\nversion = "${c.version}"\nsource = "${c.source}"\n`,
+      'utf8',
+    );
+    const { status, report } = runGuard(dir, ['--skip-installed-python', '--cargo-deny-verified', 'Cargo.toml']);
+    assert.equal(status, 4, `[${c.label}] expected exit 4`);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.rule === 'UNVERIFIED_DEPENDENCY_SOURCE' && v.package === c.name),
+      `[${c.label}] expected UNVERIFIED_DEPENDENCY_SOURCE for ${c.name}, got ${JSON.stringify(report.violations)}`,
+    );
+  }
+});
+
+test('sbom-guard (negative R2 P1-4): deny.toml unlisted exceptions, tampered clarify, and low confidence-threshold MUST fail closed', (t) => {
+  const fslId = ['FSL', '1.1', 'ALv2'].join('-');
+  const cases = [
+    {
+      label: 'unlisted non-FSL exception',
+      toml: makeValidBaselineDenyToml().replace(
+        '{ allow = ["Ubuntu-font-1.0"], crate = "epaint_default_fonts@0.36.2" },',
+        '{ allow = ["Ubuntu-font-1.0"], crate = "epaint_default_fonts@0.36.2" },\n  { allow = ["MIT"], crate = "sneaky-crate@1.0.0" },',
+      ),
+    },
+    {
+      label: 'extra license sneaked into pinned exception allow list',
+      toml: makeValidBaselineDenyToml().replace(
+        '{ allow = ["Ubuntu-font-1.0"], crate = "epaint_default_fonts@0.36.2" },',
+        '{ allow = ["Ubuntu-font-1.0", "MIT"], crate = "epaint_default_fonts@0.36.2" },',
+      ),
+    },
+    {
+      label: 'tampered [[licenses.clarify]] expression (relabelling rtools to MIT)',
+      toml: `${makeValidBaselineDenyToml()}\n[[licenses.clarify]]\nname = "rtools"\nversion = "=0.1.0"\nexpression = "MIT"\nlicense-files = [{ path = "Cargo.toml", hash = 0x7bbd1a9e }]\n`,
+    },
+    {
+      label: 'tampered [[licenses.clarify]] license-files hash',
+      toml: `${makeValidBaselineDenyToml()}\n[[licenses.clarify]]\nname = "rtools"\nversion = "=0.1.0"\nexpression = "${fslId}"\nlicense-files = [{ path = "Cargo.toml", hash = 0xdeadbeef }]\n`,
+    },
+    {
+      label: 'unlisted [[licenses.clarify]] relabelling arbitrary crate to MIT',
+      toml: `${makeValidBaselineDenyToml()}\n[[licenses.clarify]]\nname = "evil-gpl-crate"\nversion = "=1.0.0"\nexpression = "MIT"\nlicense-files = [{ path = "LICENSE", hash = 0x12345678 }]\n`,
+    },
+    {
+      label: 'confidence-threshold lowered to 0.2',
+      toml: makeValidBaselineDenyToml().replace('confidence-threshold = 0.8', 'confidence-threshold = 0.2'),
+    },
+    {
+      label: 'confidence-threshold lowered to 0.79',
+      toml: makeValidBaselineDenyToml().replace('confidence-threshold = 0.8', 'confidence-threshold = 0.79'),
+    },
+  ];
+  for (const c of cases) {
+    const dir = makeTempFixture(t);
+    writeNpmLockFixture(dir, 'safe-mit', '1.0.0', 'MIT');
+    fs.writeFileSync(path.join(dir, 'deny.toml'), c.toml, 'utf8');
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4, `[${c.label}] expected exit 4`);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.rule === 'DENY_TOML_POLICY_VIOLATION'),
+      `[${c.label}] expected DENY_TOML_POLICY_VIOLATION, got ${JSON.stringify(report.violations)}`,
+    );
+  }
+});
+
+test('sbom-guard (negative R2 P1-5): requirements.txt unofficial index URLs, --trusted-host, and -f/--find-links MUST fail closed', (t) => {
+  const blockedDirectives = [
+    '--extra-index-url https://evil.example/simple',
+    '--extra-index-url=https://evil.example/simple',
+    '--index-url http://mirror.example/simple',
+    '-i http://mirror.example/simple',
+    '--index-url https://pypi.org.evil.com/simple',
+    '--trusted-host evil.example',
+    '--trusted-host=pypi.org',
+    '-f ./wheels',
+    '--find-links ./wheels',
+    '--find-links=https://evil.example/wheels/',
+  ];
+  for (const directive of blockedDirectives) {
+    const dir = makeTempFixture(t);
+    fs.writeFileSync(path.join(dir, 'requirements.txt'), `${directive}\nnumpy==2.5.4\n`, 'utf8');
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4, `[${directive}] expected exit 4`);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.rule === 'UNVERIFIED_DEPENDENCY_SOURCE'),
+      `[${directive}] expected UNVERIFIED_DEPENDENCY_SOURCE, got ${JSON.stringify(report.violations)}`,
+    );
+  }
+
+  // Banned keyword inside --extra-index-url MUST hit BANNED_NONCOMMERCIAL_PACKAGE
+  const bannedDir = makeTempFixture(t);
+  fs.writeFileSync(
+    path.join(bannedDir, 'requirements.txt'),
+    '--extra-index-url https://evil.example/nvdiffrast/simple\nnumpy==2.5.4\n',
+    'utf8',
+  );
+  const bannedRes = runGuard(bannedDir, ['--skip-installed-python']);
+  assert.equal(bannedRes.status, 4);
+  assert.equal(bannedRes.report.pass, false);
+  assert.ok(
+    bannedRes.report.violations.some(v => v.rule === 'BANNED_NONCOMMERCIAL_PACKAGE'),
+    `expected BANNED_NONCOMMERCIAL_PACKAGE for banned keyword in --extra-index-url, got ${JSON.stringify(bannedRes.report.violations)}`,
+  );
+
+  // Official PyPI simple URL MUST still pass
+  for (const official of ['--index-url https://pypi.org/simple', '--index-url=https://pypi.org/simple/', '-i https://pypi.python.org/simple/']) {
+    const okDir = makeTempFixture(t);
+    fs.writeFileSync(path.join(okDir, 'requirements.txt'), `${official}\nnumpy==2.5.4\n`, 'utf8');
+    const okRes = runGuard(okDir, ['--skip-installed-python']);
+    assert.equal(okRes.status, 0, `[${official}] expected exit 0, got ${JSON.stringify(okRes.report.violations)}`);
+    assert.equal(okRes.report.pass, true);
+  }
+});
+
 // ───────────────────────── Real Repository Full Scan ─────────────────────────
 
 test('sbom-guard (positive): real beiming-engine dependency tree passes with non-zero denominator', () => {
