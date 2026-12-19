@@ -1,0 +1,1 @@
+- 修复 `.github/workflows/release.yml` 中 `Swatinem/rust-cache` 对 `workspaces` 使用 `path.join` 导致传绝对路径 `${{ runner.temp }}/r3d-target` 时三平台 `target/` 缓存完全失效的根因（改为动态计算相对路径并升缓存前缀 `r3d-v2-`），并将 `beiming-r3d-bundle` 动态库预编译拆出主构建 60 分钟计时，使 `darwin-arm64` / `win32-x64` 在保留原有 90m/60m CI 超时规范下稳定通过。

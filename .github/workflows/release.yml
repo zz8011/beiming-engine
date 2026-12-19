@@ -155,6 +155,7 @@ jobs:
           cache: ${{ runner.environment != 'self-hosted' && 'npm' || '' }}
           package-manager-cache: ${{ runner.environment != 'self-hosted' }}
       - name: 预暖 Rust 工具链与 macOS Metal 组件
+        id: prep
         run: |
           set -euo pipefail
           if ! command -v cargo >/dev/null 2>&1 && [ -d "$HOME/.cargo/bin" ]; then
@@ -171,12 +172,16 @@ jobs:
               xcodebuild -downloadComponent MetalToolchain
             fi
           fi
+          # Swatinem/rust-cache 内部对 `workspace -> target` 使用 path.join(root, target)，传绝对路径会拼出无效目录；
+          # 这里动态计算 packages/r3d 到 $RUNNER_TEMP/r3d-target 的相对路径，确保三平台真正缓存 target/dist 与 beiming_r3d-bundle
+          cache_target=$(node -e 'const p = require("node:path"); process.stdout.write(p.relative(p.resolve("packages/r3d"), p.join(process.env.RUNNER_TEMP, "r3d-target")).replace(/\\/g, "/"))')
+          echo "rust_cache_target=$cache_target" >> "$GITHUB_OUTPUT"
       - name: 复用 Rust 编译缓存（仅托管运行器，与 --target-dir 对齐）
         if: runner.environment != 'self-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: packages/r3d -> ${{ runner.temp }}/r3d-target
-          prefix-key: r3d-${{ matrix.platform }}
+          workspaces: packages/r3d -> ${{ steps.prep.outputs.rust_cache_target }}
+          prefix-key: r3d-v2-${{ matrix.platform }}
           cache-on-failure: true
       - name: 清理磁盘并安装 Linux 原生编译依赖
         if: matrix.platform == 'linux-x64' && runner.environment != 'self-hosted'
@@ -193,6 +198,19 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: '1.4.5'
+      - name: 预编译 beiming-r3d-bundle 动态库（拆分出主构建 60m 计时）
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/r3d-target
+        run: |
+          set -euo pipefail
+          BUNDLE_TARGET="$CARGO_TARGET_DIR/beiming_r3d-bundle"
+          (
+            cd packages/r3d
+            unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR
+            cargo build --release --locked --lib \
+              --manifest-path engine/bundle/Cargo.toml \
+              --target-dir "$BUNDLE_TARGET"
+          )
       - name: 构建并打包原生运行时归档（--profile dist）
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/r3d-target
