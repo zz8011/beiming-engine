@@ -1622,7 +1622,11 @@ test('release.yml：只能手动触发，默认演练；先复用 ci.yml 与双�
   assert.match(jobs['build-r3d'], /node tools\/ci\/package-native-release\.mjs pack/);
   assert.match(jobs['build-r3d'], /--profile dist/);
   assert.match(jobs['build-r3d'], /CARGO_TARGET_DIR: \$\{\{ runner\.temp \}\}\/r3d-target/);
-  assert.match(jobs['build-r3d'], /workspaces: packages\/r3d -> \$\{\{ runner\.temp \}\}\/r3d-target/);
+  assert.match(jobs['build-r3d'], /workspaces: packages\/r3d -> \$\{\{ steps\.prep\.outputs\.rust_cache_target \}\}/);
+  assert.doesNotMatch(jobs['build-r3d'], /workspaces: packages\/r3d -> \$\{\{ runner\.temp \}\}/, 'Swatinem/rust-cache 内部使用 path.join，禁止向 workspaces 传入绝对路径');
+  assert.match(jobs['build-r3d'], /prefix-key: r3d-v2-\$\{\{ matrix\.platform \}\}/);
+  assert.match(jobs['build-r3d'], /cache-on-failure: true/);
+  assert.match(jobs['build-r3d'], /cargo build --release --locked --lib[\s\S]*--manifest-path engine\/bundle\/Cargo\.toml/);
   assert.match(jobs['build-r3d'], /--target-dir "\$CARGO_TARGET_DIR"/);
   const releaseDoc = parseYaml(text, { strict: true, uniqueKeys: true });
   assert.equal(releaseDoc.jobs['build-r3d'].env, undefined, 'build-r3d 作业级 env 不得定义引用 runner.temp 的 CARGO_TARGET_DIR');
