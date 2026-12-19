@@ -6,12 +6,11 @@
 // 环境变量：BEIMING_R3D_MIRROR（镜像基址覆写）、BEIMING_SKIP_R3D_INSTALL（设为 1/true 时 postinstall 自动跳过）。
 // 退出码：0 成功（或 --postinstall 降级跳过）· 2 用法错误 · 3 环境/网络/发版清单未就绪 · 4 归档或文件校验/路径安全不通过。
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync } from 'node:fs';
+import { constants as fsConstants, createReadStream, createWriteStream, existsSync } from 'node:fs';
 import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
-import { pipeline } from 'node:stream/promises';
 import * as zlib from 'node:zlib';
 import { defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 import { EXIT, bind, exitWith, fail, log, offCleanup, onCleanup, runQuick, sha256File } from './cli.mjs';
@@ -250,18 +249,53 @@ function downloadWithSha256(url, destFile, { timeoutMs = DEFAULT_TIMEOUT_MS, red
 }
 
 const MAX_TAR_META_BYTES = 1024 * 1024;
+const MAX_TAR_ENTRIES = 10_000;
+const MAX_TAR_TOTAL_BYTES = 1024 * 1024 * 1024;
+const MAX_TAR_STREAM_BYTES = MAX_TAR_TOTAL_BYTES + MAX_TAR_ENTRIES * 1024 + 16 * 1024 * 1024;
 const MAX_ZIP_CD_BYTES = 64 * 1024 * 1024;
+const OPEN_NEW_FILE_FLAGS = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0);
 const PS_EXPAND_ARCHIVE_SCRIPT = 'Expand-Archive -LiteralPath $env:PS_ZIP_ARCHIVE_PATH -DestinationPath $env:PS_ZIP_DEST_PATH -Force';
 const PS_EXPAND_ARCHIVE_ENCODED = Buffer.from(PS_EXPAND_ARCHIVE_SCRIPT, 'utf16le').toString('base64');
 
-function assertSafeArchiveEntryPath(rawEntry, archiveLabel) {
+let crc32FallbackTable = null;
+function crc32Update(buf, prev = 0) {
+  if (typeof zlib.crc32 === 'function') {
+    return zlib.crc32(buf, prev >>> 0) >>> 0;
+  }
+  if (!crc32FallbackTable) {
+    crc32FallbackTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      crc32FallbackTable[n] = c >>> 0;
+    }
+  }
+  let c = ((prev >>> 0) ^ 0xffffffff) >>> 0;
+  for (let i = 0; i < buf.length; i++) {
+    c = crc32FallbackTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function hasAsciiControlChar(str) {
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function assertSafeArchiveEntryPath(rawEntry, archiveLabel, { rejectBackslash = true } = {}) {
   if (typeof rawEntry !== 'string' || rawEntry.length === 0) {
     throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 包含空路径条目`);
   }
-  if (rawEntry.includes('\0')) {
-    throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 包含非法空字符路径条目`);
+  if (hasAsciiControlChar(rawEntry)) {
+    throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 包含非法控制字符路径条目`);
   }
-  const norm = rawEntry.replace(/\\/g, '/');
+  if (rejectBackslash && rawEntry.includes('\\')) {
+    throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 包含禁止的反斜杠路径条目：${rawEntry}`);
+  }
+  const norm = rejectBackslash ? rawEntry : rawEntry.replace(/\\/g, '/');
   if (norm.startsWith('/') || /^[A-Za-z]:/.test(norm)) {
     throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 包含绝对路径条目：${rawEntry}`);
   }
@@ -269,12 +303,28 @@ function assertSafeArchiveEntryPath(rawEntry, archiveLabel) {
   if (segs.includes('..')) {
     throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 包含路径穿越条目：${rawEntry}`);
   }
+  if (segs.some(seg => /^[A-Za-z]:/.test(seg))) {
+    throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 包含禁止的 Windows 盘符路径段：${rawEntry}`);
+  }
+}
+
+function normalizeTarEntrySegments(rawPath, archiveLabel) {
+  assertSafeArchiveEntryPath(rawPath, archiveLabel, { rejectBackslash: true });
+  const segs = [];
+  for (const seg of rawPath.split('/')) {
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') {
+      throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 包含路径穿越条目：${rawPath}`);
+    }
+    segs.push(seg);
+  }
+  return segs;
 }
 
 function assertSafeArchiveEntries(listing, archiveLabel) {
   const lines = String(listing || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
   for (const rawEntry of lines) {
-    assertSafeArchiveEntryPath(rawEntry, archiveLabel);
+    assertSafeArchiveEntryPath(rawEntry, archiveLabel, { rejectBackslash: false });
   }
 }
 
@@ -285,14 +335,30 @@ function readTarCString(buf, start, end) {
 }
 
 function parseTarOctal(buf, start, end, { allowEmpty = false } = {}) {
-  const raw = readTarCString(buf, start, end).trim();
-  if (!raw) {
-    if (allowEmpty) return 0;
-    return null;
+  // 严格按原始 ASCII 字节校验（仅允许 0x20、'0'..'7' 与尾随 0x00/0x20），绝不用 String.prototype.trim() 剥离 Unicode 空白符（如 NBSP）
+  if (!(buf instanceof Uint8Array) || start < 0 || end > buf.length || start >= end) return null;
+  let allZero = true;
+  for (let i = start; i < end; i++) {
+    if (buf[i] !== 0) { allZero = false; break; }
   }
-  if (!/^[0-7]+$/.test(raw)) return null;
-  const val = Number.parseInt(raw, 8);
-  return Number.isSafeInteger(val) && val >= 0 ? val : null;
+  if (allZero) return allowEmpty ? 0 : null;
+
+  let i = start;
+  while (i < end && buf[i] === 0x20) i++;
+  const digitStart = i;
+  let val = 0;
+  while (i < end && buf[i] >= 0x30 && buf[i] <= 0x37) {
+    val = val * 8 + (buf[i] - 0x30);
+    if (!Number.isSafeInteger(val)) return null;
+    i++;
+  }
+  if (i === digitStart) return null;
+  while (i < end) {
+    const b = buf[i];
+    if (b !== 0x00 && b !== 0x20) return null;
+    i++;
+  }
+  return val;
 }
 
 function parseTarSize(hdr) {
@@ -323,7 +389,7 @@ function verifyTarChecksum(hdr) {
   return stored === unsignedSum || stored === signedSum;
 }
 
-function parsePaxRecords(buf, archiveLabel) {
+function parsePaxRecords(buf, archiveLabel, { isGlobal = false } = {}) {
   const out = {};
   let offset = 0;
   while (offset < buf.length) {
@@ -332,7 +398,7 @@ function parsePaxRecords(buf, archiveLabel) {
       throw fail(EXIT.CONTRACT, 'archive-extract', `归档 ${archiveLabel} 包含损坏的 PAX 扩展头`);
     }
     const lenStr = buf.subarray(offset, sp).toString('ascii');
-    if (!/^\d+$/.test(lenStr)) {
+    if (!/^[0-9]+$/.test(lenStr)) {
       throw fail(EXIT.CONTRACT, 'archive-extract', `归档 ${archiveLabel} 的 PAX 记录长度非法`);
     }
     const recLen = Number.parseInt(lenStr, 10);
@@ -355,10 +421,19 @@ function parsePaxRecords(buf, archiveLabel) {
     if (key.startsWith('GNU.sparse.')) {
       throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 包含禁止的稀疏文件扩展头（PAX ${key}）`);
     }
+    if (isGlobal && (key === 'size' || key === 'path')) {
+      throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 的 PAX 全局扩展头包含禁止的 ${key} 字段`);
+    }
     if (key === 'path') {
+      if (Object.hasOwn(out, 'path')) {
+        throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 的 PAX 扩展头重复定义 path`);
+      }
       out.path = val;
     } else if (key === 'size') {
-      if (!/^\d+$/.test(val)) {
+      if (Object.hasOwn(out, 'size')) {
+        throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 的 PAX 扩展头重复定义 size`);
+      }
+      if (!/^[0-9]+$/.test(val)) {
         throw fail(EXIT.CONTRACT, 'archive-extract', `归档 ${archiveLabel} 的 PAX size 非法`);
       }
       const parsed = Number.parseInt(val, 10);
@@ -372,11 +447,12 @@ function parsePaxRecords(buf, archiveLabel) {
   return out;
 }
 
-function createStreamReader(iterable) {
+function createStreamReader(iterable, { maxStreamBytes = MAX_TAR_STREAM_BYTES, archiveLabel = 'archive' } = {}) {
   const iter = iterable[Symbol.asyncIterator]();
   const queue = [];
   let headOffset = 0;
   let buffered = 0;
+  let totalRead = 0;
   let ended = false;
 
   async function fillTo(minBytes) {
@@ -387,6 +463,10 @@ function createStreamReader(iterable) {
         break;
       }
       if (value && value.length > 0) {
+        totalRead += value.length;
+        if (totalRead > maxStreamBytes) {
+          throw fail(EXIT.CONTRACT, 'archive-extract', `归档 ${archiveLabel} 解压流超出大小上限（>${maxStreamBytes} 字节）`);
+        }
         queue.push(value);
         buffered += value.length;
       }
@@ -447,7 +527,30 @@ function createStreamReader(iterable) {
     return true;
   }
 
-  return { readExact, skipExact };
+  async function copyExact(n, onChunk) {
+    let left = n;
+    while (left > 0) {
+      if (buffered === 0) {
+        await fillTo(1);
+        if (buffered === 0) return false;
+      }
+      const cur = queue[0];
+      const avail = cur.length - headOffset;
+      const take = Math.min(avail, left);
+      const slice = cur.subarray(headOffset, headOffset + take);
+      headOffset += take;
+      buffered -= take;
+      left -= take;
+      if (headOffset === cur.length) {
+        queue.shift();
+        headOffset = 0;
+      }
+      await onChunk(slice);
+    }
+    return true;
+  }
+
+  return { readExact, skipExact, copyExact };
 }
 
 function isPosixUstarMagic(hdr) {
@@ -459,13 +562,62 @@ function isPosixUstarMagic(hdr) {
     && hdr[262] === 0x00;
 }
 
-async function assertSafeTarStream(stream, archiveLabel) {
-  const reader = createStreamReader(stream);
+async function ensureSafeDir(stagingDir, realStagingRoot, dirSegs, archiveLabel) {
+  let cur = stagingDir;
+  for (const seg of dirSegs) {
+    cur = join(cur, seg);
+    let st = null;
+    try {
+      st = await lstat(cur);
+    } catch (e) {
+      if (e?.code !== 'ENOENT') throw e;
+    }
+    if (!st) {
+      await mkdir(cur, { mode: 0o755 });
+      st = await lstat(cur);
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 目标路径祖先不是普通目录：${dirSegs.join('/')}`);
+    }
+    const realCur = await realpath(cur);
+    const rel = relative(realStagingRoot, realCur);
+    if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+      throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 目标目录越界：${dirSegs.join('/')}`);
+    }
+  }
+  return cur;
+}
+
+async function writeAllToHandle(fh, chunk) {
+  let off = 0;
+  while (off < chunk.length) {
+    const { bytesWritten } = await fh.write(chunk, off, chunk.length - off);
+    if (bytesWritten <= 0) {
+      throw new Error('写入解压文件返回 0 字节');
+    }
+    off += bytesWritten;
+  }
+}
+
+async function processTarStream(stream, archiveLabel, {
+  stagingDir = null,
+  platform = process.platform,
+  maxEntries = MAX_TAR_ENTRIES,
+  maxTotalBytes = MAX_TAR_TOTAL_BYTES,
+  maxStreamBytes = MAX_TAR_STREAM_BYTES,
+} = {}) {
+  let realStagingRoot = null;
+  if (stagingDir) {
+    await mkdir(stagingDir, { recursive: true });
+    realStagingRoot = await realpath(stagingDir);
+  }
+  const reader = createStreamReader(stream, { maxStreamBytes, archiveLabel });
+  const seenPaths = new Map();
   let zeroBlocks = 0;
   let entryCount = 0;
+  let totalExtractedBytes = 0;
   let pendingLongName = null;
   let pendingPax = null;
-  const globalPax = {};
 
   while (true) {
     const hdr = await reader.readExact(512, { allowCleanEof: true });
@@ -499,6 +651,10 @@ async function assertSafeTarStream(stream, archiveLabel) {
     if (headerSize === null) {
       throw fail(EXIT.CONTRACT, 'archive-extract', `归档 ${archiveLabel} tar 条目大小字段非法`);
     }
+    const headerMode = parseTarOctal(hdr, 100, 108, { allowEmpty: true });
+    if (headerMode === null) {
+      throw fail(EXIT.CONTRACT, 'archive-extract', `归档 ${archiveLabel} tar 条目权限字段非法`);
+    }
 
     const rawName = readTarCString(hdr, 0, 100);
     // 仅精确匹配 POSIX 6 字节 magic "ustar\0" 才读取 prefix（bytes 345..500），绝不把 GNU oldgnu "ustar  \0" 误判为 POSIX ustar
@@ -506,7 +662,13 @@ async function assertSafeTarStream(stream, archiveLabel) {
     const baseName = prefix ? `${prefix}/${rawName}` : rawName;
     const linkName = readTarCString(hdr, 157, 257);
 
-    if (typeFlag === 'x' || typeFlag === 'g') {
+    if (typeFlag === 'x') {
+      if (pendingPax !== null) {
+        throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 同一条目包含多条待生效 PAX 'x' 扩展头`);
+      }
+      if (pendingLongName !== null) {
+        throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 禁止混用 PAX 'x' 与 GNU 'L' 扩展头`);
+      }
       if (headerSize > MAX_TAR_META_BYTES) {
         throw fail(EXIT.CONTRACT, 'archive-extract', `归档 ${archiveLabel} 的 PAX 扩展头超出大小上限`);
       }
@@ -516,18 +678,37 @@ async function assertSafeTarStream(stream, archiveLabel) {
       if (pad > 0 && !(await reader.skipExact(pad))) {
         throw fail(EXIT.CONTRACT, 'archive-extract', `归档 ${archiveLabel} 的 PAX 填充字节被截断`);
       }
-      const parsed = parsePaxRecords(meta, archiveLabel);
-      if (typeFlag === 'x') {
-        pendingPax = { ...(pendingPax || {}), ...parsed };
-      } else {
-        Object.assign(globalPax, parsed);
+      pendingPax = parsePaxRecords(meta, archiveLabel, { isGlobal: false });
+      continue;
+    }
+
+    if (typeFlag === 'g') {
+      if (pendingPax !== null || pendingLongName !== null) {
+        throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 在待生效扩展头与目标条目之间夹带 PAX 'g' 全局头`);
       }
+      if (headerSize > MAX_TAR_META_BYTES) {
+        throw fail(EXIT.CONTRACT, 'archive-extract', `归档 ${archiveLabel} 的 PAX 全局扩展头超出大小上限`);
+      }
+      const meta = await reader.readExact(headerSize);
+      if (!meta) throw fail(EXIT.CONTRACT, 'archive-extract', `归档 ${archiveLabel} 的 PAX 全局扩展头被截断`);
+      const pad = (512 - (headerSize % 512)) % 512;
+      if (pad > 0 && !(await reader.skipExact(pad))) {
+        throw fail(EXIT.CONTRACT, 'archive-extract', `归档 ${archiveLabel} 的 PAX 全局扩展头填充字节被截断`);
+      }
+      // 全局头禁止携带 size/path/linkpath/GNU.sparse.*，其余无关元数据（如 git archive comment）安全忽略
+      parsePaxRecords(meta, archiveLabel, { isGlobal: true });
       continue;
     }
 
     if (typeFlag === 'L') {
-      if (headerSize > MAX_TAR_META_BYTES) {
-        throw fail(EXIT.CONTRACT, 'archive-extract', `归档 ${archiveLabel} 的 GNU LongName 头超出大小上限`);
+      if (pendingLongName !== null) {
+        throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 同一条目包含多条待生效 GNU 'L' 扩展头`);
+      }
+      if (pendingPax !== null) {
+        throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 禁止混用 PAX 'x' 与 GNU 'L' 扩展头`);
+      }
+      if (headerSize <= 0 || headerSize > MAX_TAR_META_BYTES) {
+        throw fail(EXIT.CONTRACT, 'archive-extract', `归档 ${archiveLabel} 的 GNU LongName 头大小非法`);
       }
       const nameBuf = await reader.readExact(headerSize);
       if (!nameBuf) throw fail(EXIT.CONTRACT, 'archive-extract', `归档 ${archiveLabel} 的 GNU LongName 被截断`);
@@ -537,7 +718,11 @@ async function assertSafeTarStream(stream, archiveLabel) {
       }
       let end = nameBuf.length;
       while (end > 0 && nameBuf[end - 1] === 0) end--;
-      pendingLongName = nameBuf.subarray(0, end).toString('utf8');
+      const longName = nameBuf.subarray(0, end).toString('utf8');
+      if (!longName) {
+        throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 包含空的 GNU LongName 路径`);
+      }
+      pendingLongName = longName;
       continue;
     }
 
@@ -545,8 +730,8 @@ async function assertSafeTarStream(stream, archiveLabel) {
       throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 包含禁止的链接条目（GNU LongLink）`);
     }
 
-    const effectivePath = pendingPax?.path ?? pendingLongName ?? globalPax.path ?? baseName;
-    const effectiveSize = pendingPax?.size ?? globalPax.size ?? headerSize;
+    const effectivePath = pendingPax?.path ?? pendingLongName ?? baseName;
+    const effectiveSize = pendingPax?.size ?? headerSize;
     pendingLongName = null;
     pendingPax = null;
 
@@ -563,26 +748,101 @@ async function assertSafeTarStream(stream, archiveLabel) {
       throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 常规条目携带禁止的链接目标：${effectivePath}`);
     }
 
-    // Tar 目录条目（typeflag '5' 或旧 V7/常规条目以 '/' 结尾）必须零大小，防止跳过被 GNU tar 当作后续头的夹带内容
+    // Tar 目录条目（typeflag '5' 或旧 V7/常规条目以 '/' 结尾）必须零大小，防止夹带隐藏内容
     const isDirEntry = typeFlag === '5'
       || ((typeByte === 0 || typeFlag === '0') && (rawName.endsWith('/') || baseName.endsWith('/') || effectivePath.endsWith('/')));
     if (isDirEntry && (headerSize !== 0 || effectiveSize !== 0)) {
       throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 目录条目携带禁止的非零大小：${effectivePath}`);
     }
 
-    // 即使在合法 POSIX "ustar\0" 下也先独立校验 rawName 与非空 prefix，防止 prefix 拼接掩盖绝对路径或 Windows 盘符
+    // 独立校验 rawName、prefix 与合成路径，防止拼接掩盖绝对路径、反斜杠、Windows 盘符或控制字符
     if (rawName.length > 0) {
-      assertSafeArchiveEntryPath(rawName, archiveLabel);
+      assertSafeArchiveEntryPath(rawName, archiveLabel, { rejectBackslash: true });
     }
     if (prefix.length > 0) {
-      assertSafeArchiveEntryPath(prefix, archiveLabel);
+      assertSafeArchiveEntryPath(prefix, archiveLabel, { rejectBackslash: true });
     }
-    assertSafeArchiveEntryPath(effectivePath, archiveLabel);
+    const segs = normalizeTarEntrySegments(effectivePath, archiveLabel);
 
-    const paddedSize = effectiveSize === 0 ? 0 : effectiveSize + ((512 - (effectiveSize % 512)) % 512);
-    if (paddedSize > 0 && !(await reader.skipExact(paddedSize))) {
-      throw fail(EXIT.CONTRACT, 'archive-extract', `归档 ${archiveLabel} 数据块被截断：${effectivePath}`);
+    if (entryCount + 1 > maxEntries) {
+      throw fail(EXIT.CONTRACT, 'archive-extract', `归档 ${archiveLabel} 条目数超出上限（>${maxEntries}）`);
     }
+    if (totalExtractedBytes + effectiveSize > maxTotalBytes) {
+      throw fail(EXIT.CONTRACT, 'archive-extract', `归档 ${archiveLabel} 解压总字节数超出上限（>${maxTotalBytes}）`);
+    }
+
+    // 检查祖先目录不能与已落盘普通文件冲突
+    for (let i = 1; i < segs.length; i++) {
+      const ancKey = segs.slice(0, i).join('/');
+      if (seenPaths.get(ancKey) === 'file') {
+        throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 路径祖先与已有普通文件冲突：${effectivePath}`);
+      }
+      seenPaths.set(ancKey, 'dir');
+    }
+
+    const normKey = segs.join('/');
+    if (isDirEntry) {
+      if (normKey.length > 0) {
+        if (seenPaths.get(normKey) === 'file') {
+          throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 目录条目与已有普通文件冲突：${effectivePath}`);
+        }
+        seenPaths.set(normKey, 'dir');
+        if (stagingDir) {
+          await ensureSafeDir(stagingDir, realStagingRoot, segs, archiveLabel);
+        }
+      }
+    } else {
+      if (segs.length === 0) {
+        throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 文件路径无效：${effectivePath}`);
+      }
+      if (seenPaths.has(normKey)) {
+        throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 包含重复或冲突的文件路径条目：${effectivePath}`);
+      }
+      seenPaths.set(normKey, 'file');
+
+      const pad = (512 - (effectiveSize % 512)) % 512;
+      if (stagingDir) {
+        const parentDir = await ensureSafeDir(stagingDir, realStagingRoot, segs.slice(0, -1), archiveLabel);
+        const targetPath = join(parentDir, segs[segs.length - 1]);
+        const relTarget = relative(stagingDir, targetPath);
+        if (relTarget === '..' || relTarget.startsWith(`..${sep}`) || isAbsolute(relTarget)) {
+          throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 目标文件越界：${effectivePath}`);
+        }
+        const fileMode = (headerMode & 0o111) ? 0o755 : 0o644;
+        let fh;
+        try {
+          fh = await open(targetPath, OPEN_NEW_FILE_FLAGS, fileMode);
+        } catch (e) {
+          if (e?.code === 'EEXIST' || e?.code === 'ELOOP' || e?.code === 'EISDIR') {
+            throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 目标文件已存在或为非法链接（拒绝覆写）：${effectivePath}`);
+          }
+          throw e;
+        }
+        try {
+          if (effectiveSize > 0) {
+            const ok = await reader.copyExact(effectiveSize, chunk => writeAllToHandle(fh, chunk));
+            if (!ok) {
+              throw fail(EXIT.CONTRACT, 'archive-extract', `归档 ${archiveLabel} 数据块被截断：${effectivePath}`);
+            }
+          }
+          if (platform !== 'win32') {
+            await fh.chmod(fileMode);
+          }
+        } finally {
+          await fh.close();
+        }
+        if (pad > 0 && !(await reader.skipExact(pad))) {
+          throw fail(EXIT.CONTRACT, 'archive-extract', `归档 ${archiveLabel} 数据填充块被截断：${effectivePath}`);
+        }
+      } else {
+        const paddedSize = effectiveSize === 0 ? 0 : effectiveSize + pad;
+        if (paddedSize > 0 && !(await reader.skipExact(paddedSize))) {
+          throw fail(EXIT.CONTRACT, 'archive-extract', `归档 ${archiveLabel} 数据块被截断：${effectivePath}`);
+        }
+      }
+    }
+
+    totalExtractedBytes += effectiveSize;
     entryCount++;
   }
 
@@ -594,10 +854,145 @@ async function assertSafeTarStream(stream, archiveLabel) {
   }
 }
 
+async function readGzipExactAt(fh, position, length, archiveLabel) {
+  const buf = Buffer.allocUnsafe(length);
+  let total = 0;
+  while (total < length) {
+    const { bytesRead } = await fh.read(buf, total, length - total, position + total);
+    if (bytesRead === 0) {
+      throw fail(EXIT.CONTRACT, 'archive-extract', `gzip 归档读取越界或被截断（${archiveLabel}）`);
+    }
+    total += bytesRead;
+  }
+  return buf;
+}
+
+async function parseSingleMemberGzipHeader(fh, fileSize, archiveLabel) {
+  if (fileSize < 18) {
+    throw fail(EXIT.CONTRACT, 'archive-extract', `无效的 gzip 归档（${archiveLabel}）：文件长度不足`);
+  }
+  const fixed = await readGzipExactAt(fh, 0, 10, archiveLabel);
+  if (fixed[0] !== 0x1f || fixed[1] !== 0x8b || fixed[2] !== 0x08) {
+    throw fail(EXIT.CONTRACT, 'archive-extract', `无效的 gzip 归档头部（${archiveLabel}）`);
+  }
+  const flg = fixed[3];
+  if ((flg & 0xe0) !== 0) {
+    throw fail(EXIT.CONTRACT, 'archive-extract', `gzip 归档包含非法保留标志位（${archiveLabel}）`);
+  }
+  const headerChunks = [fixed];
+  let pos = 10;
+  const maxHeaderEnd = Math.min(fileSize - 8, MAX_TAR_META_BYTES);
+
+  const readCStringField = async () => {
+    while (pos < maxHeaderEnd) {
+      const want = Math.min(256, maxHeaderEnd - pos);
+      const chunk = await readGzipExactAt(fh, pos, want, archiveLabel);
+      const nul = chunk.indexOf(0);
+      if (nul >= 0) {
+        headerChunks.push(chunk.subarray(0, nul + 1));
+        pos += nul + 1;
+        return;
+      }
+      headerChunks.push(chunk);
+      pos += chunk.length;
+    }
+    throw fail(EXIT.CONTRACT, 'archive-extract', `gzip 归档头部字符串字段未终止或超限（${archiveLabel}）`);
+  };
+
+  if ((flg & 0x04) !== 0) {
+    if (pos + 2 > maxHeaderEnd) {
+      throw fail(EXIT.CONTRACT, 'archive-extract', `gzip 归档 FEXTRA 头部被截断（${archiveLabel}）`);
+    }
+    const xlenBuf = await readGzipExactAt(fh, pos, 2, archiveLabel);
+    const xlen = xlenBuf.readUInt16LE(0);
+    headerChunks.push(xlenBuf);
+    pos += 2;
+    if (pos + xlen > maxHeaderEnd) {
+      throw fail(EXIT.CONTRACT, 'archive-extract', `gzip 归档 FEXTRA 载荷越界（${archiveLabel}）`);
+    }
+    if (xlen > 0) {
+      headerChunks.push(await readGzipExactAt(fh, pos, xlen, archiveLabel));
+      pos += xlen;
+    }
+  }
+  if ((flg & 0x08) !== 0) await readCStringField();
+  if ((flg & 0x10) !== 0) await readCStringField();
+  if ((flg & 0x02) !== 0) {
+    if (pos + 2 > fileSize - 8) {
+      throw fail(EXIT.CONTRACT, 'archive-extract', `gzip 归档 FHCRC 头部被截断（${archiveLabel}）`);
+    }
+    const crcBuf = await readGzipExactAt(fh, pos, 2, archiveLabel);
+    const expectedCrc16 = crcBuf.readUInt16LE(0);
+    const actualCrc16 = crc32Update(Buffer.concat(headerChunks)) & 0xffff;
+    if (actualCrc16 !== expectedCrc16) {
+      throw fail(EXIT.CONTRACT, 'archive-extract', `gzip 归档头部 CRC16 校验失败（${archiveLabel}）`);
+    }
+    pos += 2;
+  }
+  if (pos + 8 > fileSize) {
+    throw fail(EXIT.CONTRACT, 'archive-extract', `gzip 归档长度不足（${archiveLabel}）`);
+  }
+  return pos;
+}
+
+async function runSingleMemberTarGz(gzPath, archiveLabel, options = {}) {
+  const maxStreamBytes = options.maxStreamBytes ?? MAX_TAR_STREAM_BYTES;
+  const fh = await open(gzPath, 'r');
+  let src = null;
+  let inflate = null;
+  try {
+    const { size: fileSize } = await fh.stat();
+    const headerLen = await parseSingleMemberGzipHeader(fh, fileSize, archiveLabel);
+    src = createReadStream(gzPath, { start: headerLen });
+    inflate = zlib.createInflateRaw();
+    src.on('error', err => inflate.destroy(err));
+    src.pipe(inflate);
+
+    let crc = 0;
+    let rawUncompressedBytes = 0;
+    async function* monitoredTarStream() {
+      for await (const chunk of inflate) {
+        rawUncompressedBytes += chunk.length;
+        if (rawUncompressedBytes > maxStreamBytes) {
+          throw fail(EXIT.CONTRACT, 'archive-extract', `归档 ${archiveLabel} 解压流超出大小上限（>${maxStreamBytes} 字节）`);
+        }
+        crc = crc32Update(chunk, crc);
+        yield chunk;
+      }
+    }
+
+    await processTarStream(monitoredTarStream(), archiveLabel, options);
+
+    // 严格拒绝多段拼接 gzip 流或尾随垃圾字节：单段成员必须在 headerLen + deflateBytes + 8 字节处精确到达 EOF
+    const trailerOffset = headerLen + inflate.bytesWritten;
+    if (trailerOffset + 8 > fileSize) {
+      throw fail(EXIT.CONTRACT, 'archive-extract', `gzip 归档尾部被截断（${archiveLabel}）`);
+    }
+    if (trailerOffset + 8 < fileSize) {
+      throw fail(EXIT.CONTRACT, 'archive-extract', `归档 ${archiveLabel} 包含禁止的多段拼接 gzip 流或尾随数据`);
+    }
+    const trailer = await readGzipExactAt(fh, trailerOffset, 8, archiveLabel);
+    const expectedCrc = trailer.readUInt32LE(0);
+    const expectedIsize = trailer.readUInt32LE(4);
+    const actualIsize = Number(BigInt(rawUncompressedBytes) & 0xffffffffn);
+    if ((crc >>> 0) !== expectedCrc || actualIsize !== expectedIsize) {
+      throw fail(EXIT.CONTRACT, 'archive-extract', `gzip 归档完整性校验失败（CRC32/ISIZE 不匹配：${archiveLabel}）`);
+    }
+  } catch (e) {
+    if (e?.exitCode === EXIT.CONTRACT) throw e;
+    throw fail(EXIT.CONTRACT, 'archive-extract', `无法解析 tar.gz 归档（${archiveLabel}）：${e?.message || e}`);
+  } finally {
+    if (src && inflate) src.unpipe(inflate);
+    src?.destroy();
+    inflate?.destroy();
+    await fh.close();
+  }
+}
+
 export async function assertSafeTarFile(tarPath, archiveLabel = basename(tarPath)) {
   const src = createReadStream(tarPath);
   try {
-    await assertSafeTarStream(src, archiveLabel);
+    await processTarStream(src, archiveLabel, { stagingDir: null });
   } catch (e) {
     if (e?.exitCode === EXIT.CONTRACT) throw e;
     throw fail(EXIT.CONTRACT, 'archive-extract', `无法校验 tar 归档（${archiveLabel}）：${e?.message || e}`);
@@ -606,20 +1001,31 @@ export async function assertSafeTarFile(tarPath, archiveLabel = basename(tarPath
   }
 }
 
-export async function assertSafeTarGzFile(gzPath, archiveLabel = basename(gzPath)) {
-  const src = createReadStream(gzPath);
-  const gunzip = zlib.createGunzip();
-  src.on('error', err => gunzip.destroy(err));
-  src.pipe(gunzip);
+export async function assertSafeTarGzFile(gzPath, archiveLabel = basename(gzPath), options = {}) {
+  await runSingleMemberTarGz(gzPath, archiveLabel, { ...options, stagingDir: null });
+}
+
+export async function extractTarGzFile(gzPath, stagingDir, archiveLabel = basename(gzPath), options = {}) {
+  await runSingleMemberTarGz(gzPath, archiveLabel, { ...options, stagingDir });
+}
+
+export async function extractTarZstFile(zstPath, stagingDir, archiveLabel = basename(zstPath), options = {}) {
+  if (!supportsNodeZstd()) {
+    throw fail(EXIT.ENV, 'no-zstd', '当前 Node.js 不支持内置 zstd 解压（需要 Node >= 22.15）', '升级 Node.js 或使用 --format gz');
+  }
+  const src = createReadStream(zstPath);
+  const zstd = zlib.createZstdDecompress();
+  src.on('error', err => zstd.destroy(err));
+  src.pipe(zstd);
   try {
-    await assertSafeTarStream(gunzip, archiveLabel);
+    await processTarStream(zstd, archiveLabel, { ...options, stagingDir });
   } catch (e) {
     if (e?.exitCode === EXIT.CONTRACT) throw e;
-    throw fail(EXIT.CONTRACT, 'archive-extract', `无法校验 tar.gz 归档（${archiveLabel}）：${e?.message || e}`);
+    throw fail(EXIT.CONTRACT, 'archive-extract', `zstd 解压失败（${archiveLabel}）：${e?.message || e}`);
   } finally {
-    src.unpipe(gunzip);
+    src.unpipe(zstd);
     src.destroy();
-    gunzip.destroy();
+    zstd.destroy();
   }
 }
 
@@ -755,7 +1161,7 @@ export async function assertSafeZipFile(zipPath, archiveLabel = basename(zipPath
           }
         } else if (headerId === 0x7075 && dataSize >= 5) {
           const unicodePath = data.subarray(5).toString('utf8');
-          assertSafeArchiveEntryPath(unicodePath, archiveLabel);
+          assertSafeArchiveEntryPath(unicodePath, archiveLabel, { rejectBackslash: false });
         }
         epos += 4 + dataSize;
       }
@@ -775,7 +1181,7 @@ export async function assertSafeZipFile(zipPath, archiveLabel = basename(zipPath
         throw fail(EXIT.CONTRACT, 'archive-path', `归档 ${archiveLabel} 包含禁止的链接/重解析点条目：${entryName}`);
       }
 
-      assertSafeArchiveEntryPath(entryName, archiveLabel);
+      assertSafeArchiveEntryPath(entryName, archiveLabel, { rejectBackslash: false });
 
       if (localHeaderOffset < 0 || localHeaderOffset + 30 > cdOffset) {
         throw fail(EXIT.CONTRACT, 'archive-extract', `zip 本地文件头偏移越界（${archiveLabel}）：${entryName}`);
@@ -831,6 +1237,9 @@ export async function assertStagingNoEscape(stagingDir) {
       if (!st.isFile() && !st.isDirectory()) {
         throw fail(EXIT.CONTRACT, 'archive-path', `解压目录包含禁止的非常规文件条目：${relative(stagingDir, full)}`);
       }
+      if (st.isFile() && st.nlink > 1) {
+        throw fail(EXIT.CONTRACT, 'archive-path', `解压目录包含禁止的硬链接条目：${relative(stagingDir, full)}`);
+      }
       const realFull = await realpath(full);
       const rel = relative(realRoot, realFull);
       if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
@@ -844,36 +1253,15 @@ export async function assertStagingNoEscape(stagingDir) {
   await walk(stagingDir);
 }
 
-async function extractArchive(archivePath, format, stagingDir, workDir, { run = runQuick, platform = process.platform, env = process.env } = {}) {
+async function extractArchive(archivePath, format, stagingDir, _workDir, { run = runQuick, platform = process.platform, env = process.env } = {}) {
   await mkdir(stagingDir, { recursive: true });
   const label = basename(archivePath);
-  const tar = tarBin(platform, env);
   if (format === 'zst') {
-    if (!supportsNodeZstd()) {
-      throw fail(EXIT.ENV, 'no-zstd', '当前 Node.js 不支持内置 zstd 解压（需要 Node >= 22.15）', '升级 Node.js 或使用 --format gz');
-    }
-    const rawTar = join(workDir, 'payload.tar');
-    try {
-      await pipeline(createReadStream(archivePath), zlib.createZstdDecompress(), createWriteStream(rawTar));
-    } catch (e) {
-      throw fail(EXIT.CONTRACT, 'archive-extract', `zstd 解压失败（${label}）：${e?.message || e}`);
-    }
-    try {
-      await assertSafeTarFile(rawTar, label);
-      const ext = run(tar, ['-xf', rawTar, '-C', stagingDir], { timeoutMs: 180_000, label: 'tar -xf' });
-      if (ext.status !== 0) {
-        throw fail(EXIT.CONTRACT, 'archive-extract', `tar 解包失败（${label}）：${(ext.stderr || ext.stdout || '').trim()}`);
-      }
-    } finally {
-      await rm(rawTar, { force: true }).catch(() => {});
-    }
+    await extractTarZstFile(archivePath, stagingDir, label, { platform });
   } else if (format === 'gz') {
-    await assertSafeTarGzFile(archivePath, label);
-    const ext = run(tar, ['-xzf', archivePath, '-C', stagingDir], { timeoutMs: 180_000, label: 'tar -xzf' });
-    if (ext.status !== 0) {
-      throw fail(EXIT.CONTRACT, 'archive-extract', `tar 解包失败（${label}）：${(ext.stderr || ext.stdout || '').trim()}`);
-    }
+    await extractTarGzFile(archivePath, stagingDir, label, { platform });
   } else if (format === 'zip') {
+    const tar = tarBin(platform, env);
     await assertSafeZipFile(archivePath, label);
     let list = null;
     try {
