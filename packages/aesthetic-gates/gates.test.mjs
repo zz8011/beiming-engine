@@ -8,12 +8,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 import {
   checkExrExposure,
+  checkMeshFile,
   checkMeshManifold,
   detectGltfValidator,
+  parseGltfToMesh,
   parseObjToMesh,
   repairMeshWithManifold,
   validateGltfBuffer,
@@ -338,4 +341,263 @@ test('exr-exposure-gate CLI (negative): overexposed EXR file exits non-zero (4) 
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ───────────────────── 4. R1 P1 Regression Tests ─────────────────────
+
+function makeExrHeaderBytes(width, height, compression) {
+  const parts = [];
+  const pushU32 = v => { const b = Buffer.allocUnsafe(4); b.writeUInt32LE(v >>> 0, 0); parts.push(b); };
+  const pushAttr = (name, type, payload) => {
+    parts.push(Buffer.from(`${name}\0`, 'ascii'));
+    parts.push(Buffer.from(`${type}\0`, 'ascii'));
+    pushU32(payload.byteLength);
+    parts.push(payload);
+  };
+  pushU32(20000630);
+  pushU32(2);
+  const chChunks = [];
+  for (const chName of ['A', 'B', 'G', 'R']) {
+    const ch = Buffer.alloc(chName.length + 1 + 16);
+    ch.write(`${chName}\0`, 0, 'ascii');
+    const o = chName.length + 1;
+    ch.writeInt32LE(2, o); // FLOAT
+    ch.writeUInt8(0, o + 4);
+    ch.writeInt32LE(1, o + 8);
+    ch.writeInt32LE(1, o + 12);
+    chChunks.push(ch);
+  }
+  chChunks.push(Buffer.from([0]));
+  pushAttr('channels', 'chlist', Buffer.concat(chChunks));
+  pushAttr('compression', 'compression', Buffer.from([compression]));
+  const dw = Buffer.allocUnsafe(16);
+  dw.writeInt32LE(0, 0);
+  dw.writeInt32LE(0, 4);
+  dw.writeInt32LE(width - 1, 8);
+  dw.writeInt32LE(height - 1, 12);
+  pushAttr('dataWindow', 'box2i', dw);
+  pushAttr('displayWindow', 'box2i', Buffer.from(dw));
+  parts.push(Buffer.from([0]));
+  return Buffer.concat(parts);
+}
+
+function getExrOffsetTableStart(buf) {
+  let offset = 8;
+  while (offset < buf.byteLength) {
+    if (buf[offset] === 0) return offset + 1;
+    offset = buf.indexOf(0, offset) + 1;
+    offset = buf.indexOf(0, offset) + 1;
+    const size = buf.readUInt32LE(offset);
+    offset += 4 + size;
+  }
+  throw new Error('header terminator not found');
+}
+
+test('P1-1 (negative): external buffer path traversal, schemes, directory, non-regular file, and oversized file fail closed', () => {
+  const root = makeTempDir('bm-p1-1-');
+  try {
+    const sub = path.join(root, 'asset');
+    fs.mkdirSync(sub);
+    fs.writeFileSync(path.join(root, 'outside.bin'), Buffer.alloc(64));
+    const oversizedPath = path.join(sub, 'huge.bin');
+    const hugeFd = fs.openSync(oversizedPath, 'w');
+    fs.ftruncateSync(hugeFd, 256 * 1024 * 1024 + 1);
+    fs.closeSync(hugeFd);
+
+    const badUris = [
+      '../outside.bin',
+      '/etc/passwd',
+      'file:///etc/passwd',
+      '.',
+      'huge.bin',
+    ];
+    if (fs.existsSync('/dev/zero')) {
+      const linkZero = path.join(sub, 'zero_link.bin');
+      fs.symlinkSync('/dev/zero', linkZero);
+      badUris.push('zero_link.bin');
+    }
+    const fifoPath = path.join(sub, 'pipe.bin');
+    const mkfifo = spawnSync('mkfifo', [fifoPath], { encoding: 'utf8' });
+    if (mkfifo.status === 0) {
+      badUris.push('pipe.bin');
+    }
+
+    for (const uri of badUris) {
+      const gltf = JSON.stringify({
+        asset: { version: '2.0' },
+        buffers: [{ byteLength: 36, uri }],
+        bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: 36 }],
+        accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' }],
+        meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+      });
+      const gltfPath = path.join(sub, 'bad.gltf');
+      fs.writeFileSync(gltfPath, gltf, 'utf8');
+
+      const gltfRes = validateGltfFile(gltfPath, { useExternal: false });
+      assert.equal(gltfRes.pass, false, `gltf-gate MUST reject uri=${uri}`);
+      assert.ok(gltfRes.numErrors >= 1, `gltf-gate MUST emit error for uri=${uri}`);
+
+      assert.throws(() => checkMeshFile(gltfPath), `manifold-gate MUST reject uri=${uri}`);
+    }
+
+    // Positive control: valid local relative .bin passes gltf-gate
+    const okPositions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+    fs.writeFileSync(path.join(sub, 'ok.bin'), Buffer.from(okPositions.buffer));
+    const okGltfPath = path.join(sub, 'ok.gltf');
+    fs.writeFileSync(okGltfPath, JSON.stringify({
+      asset: { version: '2.0' },
+      buffers: [{ byteLength: 36, uri: 'ok.bin' }],
+      bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: 36 }],
+      accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+    }), 'utf8');
+    const okRes = validateGltfFile(okGltfPath, { useExternal: false });
+    assert.equal(okRes.pass, true, JSON.stringify(okRes.errors));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('P1-2 (negative): EXR zip bomb, excessive dimensions, tampered yCoord, and duplicate offset table fail closed', () => {
+  // 1. Excessive dimensions (> 67_108_864 pixels)
+  const hugeHeader = makeExrHeaderBytes(10000, 10000, 0);
+  assert.throws(() => checkExrExposure(hugeHeader), /exceed max allowed/);
+
+  // 2. ZIPS zip bomb (decompressed > expectedSize while packedSize < expectedSize)
+  const zw = 8, zh = 1;
+  const expectedZips = zw * 4 * 4; // 128 bytes
+  const bombZipsPayload = zlib.deflateSync(Buffer.alloc(expectedZips + 64, 0));
+  assert.ok(bombZipsPayload.byteLength < expectedZips);
+  const zipsHdr = makeExrHeaderBytes(zw, zh, 2);
+  const zipsOff = Buffer.alloc(8);
+  zipsOff.writeBigUInt64LE(BigInt(zipsHdr.byteLength + 8), 0);
+  const zipsBlkHdr = Buffer.alloc(8);
+  zipsBlkHdr.writeInt32LE(0, 0);
+  zipsBlkHdr.writeUInt32LE(bombZipsPayload.byteLength, 4);
+  const zipsBomb = Buffer.concat([zipsHdr, zipsOff, zipsBlkHdr, bombZipsPayload]);
+  assert.throws(() => checkExrExposure(zipsBomb));
+
+  // 3. ZIP (16-line) zip bomb
+  const expectedZip = 8 * 16 * 4 * 4; // 2048 bytes
+  const bombZipPayload = zlib.deflateSync(Buffer.alloc(expectedZip + 256, 0));
+  assert.ok(bombZipPayload.byteLength < expectedZip);
+  const zipHdr = makeExrHeaderBytes(8, 16, 3);
+  const zipOff = Buffer.alloc(8);
+  zipOff.writeBigUInt64LE(BigInt(zipHdr.byteLength + 8), 0);
+  const zipBlkHdr = Buffer.alloc(8);
+  zipBlkHdr.writeInt32LE(0, 0);
+  zipBlkHdr.writeUInt32LE(bombZipPayload.byteLength, 4);
+  const zipBomb = Buffer.concat([zipHdr, zipOff, zipBlkHdr, bombZipPayload]);
+  assert.throws(() => checkExrExposure(zipBomb));
+
+  // 4. Overexposed EXR tampered with yCoord = 9999 and INT_MAX
+  const overExr = makeSolidExr(4, 4, 4.0, 4.0, 4.0);
+  assert.equal(checkExrExposure(overExr).pass, false);
+  const tableStart = getExrOffsetTableStart(overExr);
+  for (const badY of [9999, 2147483647]) {
+    const tampered = Buffer.from(overExr);
+    const firstChunkPos = Number(tampered.readBigUInt64LE(tableStart));
+    tampered.writeInt32LE(badY, firstChunkPos);
+    assert.throws(() => checkExrExposure(tampered), /out of dataWindow/);
+  }
+
+  // 5. Overexposed row hidden by duplicating balanced row offset in offset table
+  const w = 4, h = 4;
+  const rgba = new Float32Array(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    const v = y === 0 ? 0.18 : 4.5;
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      rgba[i] = v; rgba[i + 1] = v; rgba[i + 2] = v; rgba[i + 3] = 1.0;
+    }
+  }
+  const mixedExr = writeExrFloat32(w, h, rgba);
+  const mixedTableStart = getExrOffsetTableStart(mixedExr);
+  const row0Offset = mixedTableStart;
+  const row0Pos = mixedExr.readBigUInt64LE(row0Offset);
+  for (let y = 1; y < h; y++) {
+    mixedExr.writeBigUInt64LE(row0Pos, mixedTableStart + y * 8);
+  }
+  assert.throws(() => checkExrExposure(mixedExr), /duplicate EXR scanline chunk offset/);
+});
+
+test('P1-3 (negative): multi-primitive out-of-bounds index pointing into next primitive and non-TRIANGLES mode fail closed', () => {
+  // prim[0] has 3 vertices [0,1,2] and index 3 which previously aliased to prim[1]'s vertex 0
+  const p0Verts = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]); // 36 bytes
+  const p1Verts = new Float32Array([0, 0, 1, 1, 0, 1, 0, 1, 1]); // 36 bytes
+  const p0Idx = new Uint16Array([0, 1, 3]); // 6 bytes; index 3 is out of bounds for prim[0]
+  const p1Idx = new Uint16Array([0, 1, 2]); // 6 bytes
+  const bin = Buffer.concat([
+    Buffer.from(p0Verts.buffer),
+    Buffer.from(p1Verts.buffer),
+    Buffer.from(p0Idx.buffer),
+    Buffer.from(p1Idx.buffer),
+  ]);
+  const gltf = {
+    asset: { version: '2.0' },
+    buffers: [{ byteLength: bin.byteLength }],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: 36 },
+      { buffer: 0, byteOffset: 36, byteLength: 36 },
+      { buffer: 0, byteOffset: 72, byteLength: 6 },
+      { buffer: 0, byteOffset: 78, byteLength: 6 },
+    ],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' },
+      { bufferView: 1, componentType: 5126, count: 3, type: 'VEC3' },
+      { bufferView: 2, componentType: 5123, count: 3, type: 'SCALAR' },
+      { bufferView: 3, componentType: 5123, count: 3, type: 'SCALAR' },
+    ],
+    meshes: [{
+      primitives: [
+        { attributes: { POSITION: 0 }, indices: 2 },
+        { attributes: { POSITION: 1 }, indices: 3 },
+      ],
+    }],
+  };
+  const parsed = parseGltfToMesh(gltf, [bin]);
+  const res = checkMeshManifold(parsed);
+  assert.equal(res.pass, false);
+  assert.ok(res.outOfBoundsIndices > 0, `expected outOfBoundsIndices > 0, got ${res.outOfBoundsIndices}`);
+  assert.ok(res.violations.some(v => v.code === 'OUT_OF_BOUNDS_INDEX'));
+
+  // Non-TRIANGLES mode (LINES=1) MUST be rejected
+  const lineGltf = structuredClone(gltf);
+  lineGltf.meshes[0].primitives[0].mode = 1;
+  assert.throws(() => parseGltfToMesh(lineGltf, [bin]), /TRIANGLES/);
+
+  // bufferView exceeding buffer bounds MUST be rejected
+  const oobBvGltf = structuredClone(gltf);
+  oobBvGltf.bufferViews[0].byteLength = 999;
+  assert.throws(() => parseGltfToMesh(oobBvGltf, [bin]), /exceeds backing buffer bounds/);
+});
+
+test('P1-4 (negative): GLB v2 with BIN chunk and buffers[1] missing uri MUST FAIL with MISSING_BUFFER_URI', () => {
+  const binChunkRaw = Buffer.alloc(16, 0);
+  const gltf = {
+    asset: { version: '2.0' },
+    buffers: [
+      { byteLength: 16 },
+      { byteLength: 16 }, // buffers[1] missing uri
+    ],
+  };
+  let jsonBuf = Buffer.from(JSON.stringify(gltf), 'utf8');
+  const pad = (4 - (jsonBuf.byteLength % 4)) % 4;
+  if (pad > 0) jsonBuf = Buffer.concat([jsonBuf, Buffer.alloc(pad, 0x20)]);
+  const totalLen = 12 + 8 + jsonBuf.byteLength + 8 + binChunkRaw.byteLength;
+  const header = Buffer.alloc(12);
+  header.writeUInt32LE(0x46546c67, 0);
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(totalLen, 8);
+  const jsonHdr = Buffer.alloc(8);
+  jsonHdr.writeUInt32LE(jsonBuf.byteLength, 0);
+  jsonHdr.writeUInt32LE(0x4e4f534a, 4);
+  const binHdr = Buffer.alloc(8);
+  binHdr.writeUInt32LE(binChunkRaw.byteLength, 0);
+  binHdr.writeUInt32LE(0x004e4942, 4);
+  const glb = Buffer.concat([header, jsonHdr, jsonBuf, binHdr, binChunkRaw]);
+
+  const res = validateGltfBuffer(glb, { format: 'glb' });
+  assert.equal(res.pass, false);
+  assert.ok(res.errors.some(e => e.code === 'MISSING_BUFFER_URI' && e.pointer === '/buffers/1/uri'));
 });

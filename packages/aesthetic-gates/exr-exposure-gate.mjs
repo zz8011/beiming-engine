@@ -28,6 +28,7 @@ const COMP_ZIP = 3;
 const PIXEL_UINT = 0;
 const PIXEL_HALF = 1;
 const PIXEL_FLOAT = 2;
+const MAX_EXR_PIXELS = 67_108_864; // 8192 x 8192
 
 function pixelTypeBytes(pt) {
   if (pt === PIXEL_HALF) return 2;
@@ -216,8 +217,15 @@ export function parseExrBuffer(input) {
   const yMax = dw.readInt32LE(12);
   const width = xMax - xMin + 1;
   const height = yMax - yMin + 1;
-  if (width <= 0 || height <= 0) {
+  if (
+    !Number.isSafeInteger(width) || !Number.isSafeInteger(height) ||
+    width <= 0 || height <= 0
+  ) {
     throw new Error(`invalid EXR dataWindow dimensions ${width}x${height}`);
+  }
+  const totalPixels = width * height;
+  if (!Number.isSafeInteger(totalPixels) || totalPixels > MAX_EXR_PIXELS) {
+    throw new Error(`EXR dimensions ${width}x${height} (${totalPixels} pixels) exceed max allowed (${MAX_EXR_PIXELS})`);
   }
 
   const chBuf = attrs.channels.value;
@@ -237,15 +245,21 @@ export function parseExrBuffer(input) {
 
   const linesPerBlock = compression === COMP_ZIP ? 16 : 1;
   const chunkCount = Math.ceil(height / linesPerBlock);
-  if (offset + chunkCount * 8 > buf.byteLength) {
+  const offsetTableEnd = offset + chunkCount * 8;
+  if (offsetTableEnd > buf.byteLength) {
     throw new Error('EXR scanline offset table truncated');
   }
   const offsets = [];
+  const seenOffsets = new Set();
   for (let i = 0; i < chunkCount; i++) {
     const pos = Number(buf.readBigUInt64LE(offset + i * 8));
-    if (!Number.isSafeInteger(pos) || pos < 0 || pos + 8 > buf.byteLength) {
+    if (!Number.isSafeInteger(pos) || pos < offsetTableEnd || pos + 8 > buf.byteLength) {
       throw new Error(`invalid EXR scanline chunk offset ${pos} at chunk ${i}`);
     }
+    if (seenOffsets.has(pos)) {
+      throw new Error(`duplicate EXR scanline chunk offset ${pos} at chunk ${i}`);
+    }
+    seenOffsets.add(pos);
     offsets.push(pos);
   }
 
@@ -256,7 +270,10 @@ export function parseExrBuffer(input) {
   const bIdx = chIndex.has('B') ? chIndex.get('B') : rIdx;
   if (rIdx === null) throw new Error('EXR file contains neither RGB nor Y luminance channel');
 
-  const rgb = new Float32Array(width * height * 3);
+  const rgb = new Float32Array(totalPixels * 3);
+  const seenYCoords = new Set();
+  const coveredRows = new Uint8Array(height);
+  let coveredRowCount = 0;
   for (let ci = 0; ci < chunkCount; ci++) {
     const start = offsets[ci];
     const yCoord = buf.readInt32LE(start);
@@ -265,20 +282,51 @@ export function parseExrBuffer(input) {
     if (dataStart + packedSize > buf.byteLength) {
       throw new Error(`truncated EXR scanline block ${ci}`);
     }
-    const rowCount = Math.min(linesPerBlock, height - (yCoord - yMin));
+    if (yCoord < yMin || yCoord > yMax) {
+      throw new Error(`EXR scanline block ${ci} yCoord ${yCoord} out of dataWindow [${yMin}, ${yMax}]`);
+    }
+    const relY = yCoord - yMin;
+    if (relY % linesPerBlock !== 0) {
+      throw new Error(`EXR scanline block ${ci} yCoord ${yCoord} not aligned to block step ${linesPerBlock}`);
+    }
+    if (seenYCoords.has(yCoord)) {
+      throw new Error(`duplicate EXR scanline block yCoord ${yCoord} at chunk ${ci}`);
+    }
+    seenYCoords.add(yCoord);
+    const rowCount = Math.min(linesPerBlock, height - relY);
     const expectedSize = rowCount * width * bytesPerPixel;
+    if (!Number.isSafeInteger(expectedSize) || expectedSize <= 0) {
+      throw new Error(`invalid EXR expected block size ${expectedSize} at chunk ${ci}`);
+    }
     let raw = buf.subarray(dataStart, dataStart + packedSize);
     if (compression === COMP_ZIPS || compression === COMP_ZIP) {
-      if (packedSize < expectedSize) {
-        raw = undoExrPredictor(zlib.inflateSync(raw));
+      if (packedSize > expectedSize) {
+        throw new Error(`EXR compressed block ${ci} packedSize (${packedSize}) exceeds expectedSize (${expectedSize})`);
       }
+      if (packedSize < expectedSize) {
+        const inflated = zlib.inflateSync(raw, { maxOutputLength: expectedSize });
+        if (inflated.byteLength !== expectedSize) {
+          throw new Error(`decompressed EXR block ${ci} size mismatch (${inflated.byteLength} !== ${expectedSize})`);
+        }
+        raw = undoExrPredictor(inflated);
+      }
+    } else if (packedSize !== expectedSize) {
+      throw new Error(`uncompressed EXR block ${ci} size mismatch (${packedSize} !== ${expectedSize})`);
     }
-    if (raw.byteLength < expectedSize) {
-      throw new Error(`decompressed EXR block ${ci} shorter than expected (${raw.byteLength} < ${expectedSize})`);
+    if (raw.byteLength !== expectedSize) {
+      throw new Error(`EXR block ${ci} decoded size mismatch (${raw.byteLength} !== ${expectedSize})`);
     }
     let pos = 0;
     for (let ry = 0; ry < rowCount; ry++) {
-      const dstY = (yCoord - yMin) + ry;
+      const dstY = relY + ry;
+      if (dstY < 0 || dstY >= height) {
+        throw new Error(`EXR scanline row ${dstY} out of bounds [0, ${height})`);
+      }
+      if (coveredRows[dstY] !== 0) {
+        throw new Error(`duplicate EXR scanline row ${dstY}`);
+      }
+      coveredRows[dstY] = 1;
+      coveredRowCount++;
       const channelPlanes = [];
       for (const ch of channels) {
         const vals = new Float32Array(width);
@@ -290,15 +338,16 @@ export function parseExrBuffer(input) {
         }
         channelPlanes.push(vals);
       }
-      if (dstY >= 0 && dstY < height) {
-        for (let x = 0; x < width; x++) {
-          const out = (dstY * width + x) * 3;
-          rgb[out] = channelPlanes[rIdx][x];
-          rgb[out + 1] = channelPlanes[gIdx][x];
-          rgb[out + 2] = channelPlanes[bIdx][x];
-        }
+      for (let x = 0; x < width; x++) {
+        const out = (dstY * width + x) * 3;
+        rgb[out] = channelPlanes[rIdx][x];
+        rgb[out + 1] = channelPlanes[gIdx][x];
+        rgb[out + 2] = channelPlanes[bIdx][x];
       }
     }
+  }
+  if (coveredRowCount !== height) {
+    throw new Error(`EXR scanlines incomplete: covered ${coveredRowCount} of ${height} rows`);
   }
 
   return { width, height, compression, channels: channels.map(c => c.name), rgb };

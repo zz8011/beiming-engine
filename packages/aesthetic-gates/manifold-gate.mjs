@@ -14,6 +14,7 @@ import { pathToFileURL } from 'node:url';
 const EXIT_OK = 0;
 const EXIT_FAIL = 4;
 const EXIT_USAGE = 2;
+const MAX_EXTERNAL_BUFFER_BYTES = 256 * 1024 * 1024; // 256 MiB
 
 function hasCli(cmd) {
   const r = spawnSync(cmd, ['--help'], { encoding: 'utf8', timeout: 5000, windowsHide: true });
@@ -309,6 +310,78 @@ function readDataUriBuffer(uri) {
   return Buffer.from(m[1], 'base64');
 }
 
+function readSafeExternalBuffer(baseDir, uri, declaredByteLength) {
+  if (typeof uri !== 'string' || !uri.length) {
+    throw new Error('glTF buffer uri must be a non-empty string');
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(uri)) {
+    throw new Error(`disallowed URI scheme in external buffer uri: ${uri.slice(0, 64)}`);
+  }
+  let decoded;
+  try {
+    decoded = decodeURIComponent(uri);
+  } catch {
+    throw new Error('glTF buffer uri contains invalid percent-encoding');
+  }
+  if (decoded.includes('\0')) {
+    throw new Error('glTF buffer uri contains null byte');
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(decoded)) {
+    throw new Error(`disallowed URI scheme in decoded buffer uri: ${decoded.slice(0, 64)}`);
+  }
+  if (
+    path.isAbsolute(uri) ||
+    path.isAbsolute(decoded) ||
+    decoded.startsWith('/') ||
+    decoded.startsWith('\\') ||
+    /^[a-zA-Z]:[\\/]/.test(decoded)
+  ) {
+    throw new Error(`absolute path is not allowed in external buffer uri: ${uri.slice(0, 64)}`);
+  }
+  if (decoded.split(/[\\/]+/).includes('..')) {
+    throw new Error(`path traversal ("..") is not allowed in external buffer uri: ${uri.slice(0, 64)}`);
+  }
+  if (declaredByteLength !== undefined && (!Number.isSafeInteger(declaredByteLength) || declaredByteLength < 0 || declaredByteLength > MAX_EXTERNAL_BUFFER_BYTES)) {
+    throw new Error(`invalid or excessive buffer byteLength: ${JSON.stringify(declaredByteLength)}`);
+  }
+  const realBase = fs.realpathSync(baseDir);
+  const resolved = path.resolve(baseDir, decoded);
+  const realResolved = fs.realpathSync(resolved);
+  const basePrefix = realBase.endsWith(path.sep) ? realBase : realBase + path.sep;
+  if (realResolved === realBase || !realResolved.startsWith(basePrefix)) {
+    throw new Error(`external buffer path escapes base directory: ${uri.slice(0, 64)}`);
+  }
+  const st = fs.statSync(realResolved);
+  if (!st.isFile()) {
+    throw new Error(`external buffer path is not a regular file: ${uri.slice(0, 64)}`);
+  }
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0);
+  const fd = fs.openSync(realResolved, flags);
+  try {
+    const fst = fs.fstatSync(fd);
+    if (!fst.isFile()) {
+      throw new Error(`external buffer path is not a regular file: ${uri.slice(0, 64)}`);
+    }
+    if (fst.size > MAX_EXTERNAL_BUFFER_BYTES) {
+      throw new Error(`external buffer file size (${fst.size}) exceeds max allowed (${MAX_EXTERNAL_BUFFER_BYTES})`);
+    }
+    if (declaredByteLength !== undefined && fst.size < declaredByteLength) {
+      throw new Error(`external buffer file size (${fst.size}) is smaller than declared byteLength (${declaredByteLength})`);
+    }
+    const readLen = declaredByteLength !== undefined ? declaredByteLength : fst.size;
+    const out = Buffer.allocUnsafe(readLen);
+    let total = 0;
+    while (total < readLen) {
+      const n = fs.readSync(fd, out, total, readLen - total, total);
+      if (n <= 0) throw new Error(`external buffer truncated while reading (${total} < ${readLen})`);
+      total += n;
+    }
+    return out;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function componentReader(buf, byteOffset, componentType) {
   switch (componentType) {
     case 5120: return buf.readInt8(byteOffset);
@@ -338,14 +411,33 @@ export function parseGltfToMesh(json, buffers) {
   const tris = [];
   for (const mesh of json.meshes || []) {
     for (const prim of mesh.primitives || []) {
+      if (prim.mode !== undefined && prim.mode !== 4) {
+        throw new Error(`unsupported glTF primitive mode ${prim.mode} (only TRIANGLES=4 is allowed)`);
+      }
       const posIdx = prim.attributes?.POSITION;
       if (!Number.isInteger(posIdx)) continue;
       const acc = json.accessors?.[posIdx];
       const bv = json.bufferViews?.[acc?.bufferView];
       const bin = buffers[bv?.buffer];
       if (!acc || !bv || !bin) throw new Error('glTF POSITION accessor references missing bufferView/buffer');
+      if (!Number.isSafeInteger(acc.count) || acc.count < 0) {
+        throw new Error(`invalid glTF POSITION accessor count: ${JSON.stringify(acc.count)}`);
+      }
+      const bvOffset = bv.byteOffset ?? 0;
+      const bvLen = bv.byteLength;
+      const accOffset = acc.byteOffset ?? 0;
+      if (!Number.isSafeInteger(bvOffset) || bvOffset < 0 || !Number.isSafeInteger(bvLen) || bvLen < 0 || bvOffset + bvLen > bin.byteLength) {
+        throw new Error('glTF POSITION bufferView exceeds backing buffer bounds');
+      }
+      if (!Number.isSafeInteger(accOffset) || accOffset < 0) {
+        throw new Error('glTF POSITION accessor byteOffset is invalid');
+      }
       const stride = bv.byteStride || 12;
-      const base = (bv.byteOffset || 0) + (acc.byteOffset || 0);
+      if (stride < 12) throw new Error(`glTF POSITION bufferView byteStride (${stride}) is smaller than 12 bytes`);
+      if (acc.count > 0 && accOffset + (acc.count - 1) * stride + 12 > bvLen) {
+        throw new Error('glTF POSITION accessor exceeds bufferView bounds');
+      }
+      const base = bvOffset + accOffset;
       const vOffset = verts.length / 3;
       for (let i = 0; i < acc.count; i++) {
         const off = base + i * stride;
@@ -356,11 +448,32 @@ export function parseGltfToMesh(json, buffers) {
         const idxBv = json.bufferViews?.[idxAcc?.bufferView];
         const idxBin = buffers[idxBv?.buffer];
         if (!idxAcc || !idxBv || !idxBin) throw new Error('glTF indices accessor references missing bufferView/buffer');
+        if (!Number.isSafeInteger(idxAcc.count) || idxAcc.count < 0) {
+          throw new Error(`invalid glTF indices accessor count: ${JSON.stringify(idxAcc.count)}`);
+        }
+        const idxBvOffset = idxBv.byteOffset ?? 0;
+        const idxBvLen = idxBv.byteLength;
+        const idxAccOffset = idxAcc.byteOffset ?? 0;
+        if (!Number.isSafeInteger(idxBvOffset) || idxBvOffset < 0 || !Number.isSafeInteger(idxBvLen) || idxBvLen < 0 || idxBvOffset + idxBvLen > idxBin.byteLength) {
+          throw new Error('glTF indices bufferView exceeds backing buffer bounds');
+        }
+        if (!Number.isSafeInteger(idxAccOffset) || idxAccOffset < 0) {
+          throw new Error('glTF indices accessor byteOffset is invalid');
+        }
         const cSize = componentSize(idxAcc.componentType);
         const iStride = idxBv.byteStride || cSize;
-        const iBase = (idxBv.byteOffset || 0) + (idxAcc.byteOffset || 0);
+        if (iStride < cSize) throw new Error(`glTF indices bufferView byteStride (${iStride}) is smaller than component size (${cSize})`);
+        if (idxAcc.count > 0 && idxAccOffset + (idxAcc.count - 1) * iStride + cSize > idxBvLen) {
+          throw new Error('glTF indices accessor exceeds bufferView bounds');
+        }
+        const iBase = idxBvOffset + idxAccOffset;
         for (let i = 0; i < idxAcc.count; i++) {
-          tris.push(vOffset + componentReader(idxBin, iBase + i * iStride, idxAcc.componentType));
+          const rawIdx = componentReader(idxBin, iBase + i * iStride, idxAcc.componentType);
+          if (!Number.isInteger(rawIdx) || rawIdx < 0 || rawIdx >= acc.count) {
+            tris.push(-1);
+          } else {
+            tris.push(vOffset + rawIdx);
+          }
         }
       } else {
         for (let i = 0; i < acc.count; i++) tris.push(vOffset + i);
@@ -410,9 +523,9 @@ export function checkMeshFile(filePath, options = {}) {
     const json = JSON.parse(fs.readFileSync(abs, 'utf8'));
     const dir = path.dirname(abs);
     const buffers = (json.buffers || []).map(b => {
-      if (!b.uri) throw new Error('glTF buffer missing uri');
-      if (b.uri.startsWith('data:')) return readDataUriBuffer(b.uri);
-      return fs.readFileSync(path.resolve(dir, b.uri));
+      if (!b || !b.uri) throw new Error('glTF buffer missing uri');
+      if (/^data:/i.test(b.uri)) return readDataUriBuffer(b.uri);
+      return readSafeExternalBuffer(dir, b.uri, b.byteLength);
     });
     mesh = parseGltfToMesh(json, buffers);
   } else {

@@ -14,6 +14,7 @@ import { pathToFileURL } from 'node:url';
 const EXIT_OK = 0;
 const EXIT_FAIL = 4;
 const EXIT_USAGE = 2;
+const MAX_EXTERNAL_BUFFER_BYTES = 256 * 1024 * 1024; // 256 MiB
 
 const GLB_MAGIC = 0x46546c67; // "glTF"
 const CHUNK_JSON = 0x4e4f534a; // "JSON"
@@ -53,6 +54,37 @@ export function detectGltfValidator() {
 
 function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+function validateExternalBufferUri(uri) {
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(uri)) {
+    return { ok: false, code: 'UNSAFE_BUFFER_URI', message: `disallowed URI scheme in external buffer uri: ${uri.slice(0, 64)}` };
+  }
+  let decoded;
+  try {
+    decoded = decodeURIComponent(uri);
+  } catch {
+    return { ok: false, code: 'INVALID_BUFFER_URI', message: 'buffer uri contains invalid percent-encoding' };
+  }
+  if (decoded.includes('\0')) {
+    return { ok: false, code: 'UNSAFE_BUFFER_URI', message: 'buffer uri contains null byte' };
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(decoded)) {
+    return { ok: false, code: 'UNSAFE_BUFFER_URI', message: `disallowed URI scheme in decoded buffer uri: ${decoded.slice(0, 64)}` };
+  }
+  if (
+    path.isAbsolute(uri) ||
+    path.isAbsolute(decoded) ||
+    decoded.startsWith('/') ||
+    decoded.startsWith('\\') ||
+    /^[a-zA-Z]:[\\/]/.test(decoded)
+  ) {
+    return { ok: false, code: 'UNSAFE_BUFFER_URI', message: `absolute path is not allowed in external buffer uri: ${uri.slice(0, 64)}` };
+  }
+  if (decoded.split(/[\\/]+/).includes('..')) {
+    return { ok: false, code: 'UNSAFE_BUFFER_URI', message: `path traversal ("..") is not allowed in external buffer uri: ${uri.slice(0, 64)}` };
+  }
+  return { ok: true, decoded };
 }
 
 function decodeDataUriLength(uri) {
@@ -104,21 +136,55 @@ function validateJsonInvariants(gltf, { binChunkLength = null, baseDir = null } 
         if (b.uri !== undefined) {
           if (typeof b.uri !== 'string' || !b.uri.length) {
             pushErr('INVALID_BUFFER_URI', `${ptr}/uri`, 'buffer uri must be a non-empty string');
-          } else if (b.uri.startsWith('data:')) {
+          } else if (/^data:/i.test(b.uri)) {
             const actualLen = decodeDataUriLength(b.uri);
             if (actualLen === null) {
               pushErr('INVALID_DATA_URI', `${ptr}/uri`, 'buffer data URI is not valid base64');
             } else if (Number.isSafeInteger(b.byteLength) && actualLen < b.byteLength) {
               pushErr('BUFFER_DATA_TRUNCATED', `${ptr}/byteLength`, `data URI decodes to ${actualLen} bytes, less than declared byteLength ${b.byteLength}`);
             }
-          } else if (baseDir && !/^[a-z]+:\/\//i.test(b.uri)) {
-            const resolved = path.resolve(baseDir, b.uri);
-            if (!fs.existsSync(resolved)) {
-              pushErr('MISSING_EXTERNAL_BUFFER', `${ptr}/uri`, `referenced buffer file does not exist: ${b.uri}`);
-            } else {
-              const size = fs.statSync(resolved).size;
-              if (Number.isSafeInteger(b.byteLength) && size < b.byteLength) {
-                pushErr('BUFFER_FILE_TRUNCATED', `${ptr}/byteLength`, `buffer file size (${size}) is smaller than declared byteLength (${b.byteLength})`);
+          } else {
+            const uriCheck = validateExternalBufferUri(b.uri);
+            if (!uriCheck.ok) {
+              pushErr(uriCheck.code, `${ptr}/uri`, uriCheck.message);
+            } else if (baseDir) {
+              const resolved = path.resolve(baseDir, uriCheck.decoded);
+              let realBase = null;
+              let realResolved = null;
+              try {
+                realBase = fs.realpathSync(baseDir);
+                realResolved = fs.realpathSync(resolved);
+              } catch {
+                pushErr('MISSING_EXTERNAL_BUFFER', `${ptr}/uri`, `referenced buffer file does not exist: ${b.uri}`);
+              }
+              if (realBase !== null && realResolved !== null) {
+                const basePrefix = realBase.endsWith(path.sep) ? realBase : realBase + path.sep;
+                if (realResolved === realBase || !realResolved.startsWith(basePrefix)) {
+                  pushErr('UNSAFE_BUFFER_URI', `${ptr}/uri`, `external buffer path escapes base directory: ${b.uri}`);
+                } else {
+                  let fd = null;
+                  try {
+                    const st = fs.statSync(realResolved);
+                    if (!st.isFile()) {
+                      pushErr('INVALID_EXTERNAL_BUFFER', `${ptr}/uri`, `referenced buffer path is not a regular file: ${b.uri}`);
+                    } else {
+                      const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0);
+                      fd = fs.openSync(realResolved, flags);
+                      const fst = fs.fstatSync(fd);
+                      if (!fst.isFile()) {
+                        pushErr('INVALID_EXTERNAL_BUFFER', `${ptr}/uri`, `referenced buffer path is not a regular file: ${b.uri}`);
+                      } else if (fst.size > MAX_EXTERNAL_BUFFER_BYTES) {
+                        pushErr('BUFFER_FILE_TOO_LARGE', `${ptr}/byteLength`, `buffer file size (${fst.size}) exceeds max allowed (${MAX_EXTERNAL_BUFFER_BYTES})`);
+                      } else if (Number.isSafeInteger(b.byteLength) && fst.size < b.byteLength) {
+                        pushErr('BUFFER_FILE_TRUNCATED', `${ptr}/byteLength`, `buffer file size (${fst.size}) is smaller than declared byteLength (${b.byteLength})`);
+                      }
+                    }
+                  } catch (err) {
+                    pushErr('MISSING_EXTERNAL_BUFFER', `${ptr}/uri`, `failed to inspect buffer file: ${err.message}`);
+                  } finally {
+                    if (fd !== null) fs.closeSync(fd);
+                  }
+                }
               }
             }
           }
@@ -126,8 +192,8 @@ function validateJsonInvariants(gltf, { binChunkLength = null, baseDir = null } 
           if (Number.isSafeInteger(b.byteLength) && b.byteLength > binChunkLength) {
             pushErr('GLB_BUFFER_OVERFLOW', `${ptr}/byteLength`, `buffer[0].byteLength (${b.byteLength}) exceeds GLB BIN chunk length (${binChunkLength})`);
           }
-        } else if (binChunkLength === null) {
-          pushErr('MISSING_BUFFER_URI', `${ptr}/uri`, 'non-GLB buffer must declare a "uri"');
+        } else {
+          pushErr('MISSING_BUFFER_URI', `${ptr}/uri`, i >= 1 && binChunkLength !== null ? `GLB buffer[${i}] must declare a "uri" (only buffer[0] may omit uri)` : 'non-GLB buffer must declare a "uri"');
         }
         buffers.push(b);
       }
