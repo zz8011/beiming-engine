@@ -74,17 +74,22 @@ pub(crate) fn files_read(expr: &str) -> Vec<u8> {
 }
 
 const MAGIC: &[u8; 16] = b"beiming_r3d_tri1";
+const HEADER_LEN: usize = MAGIC.len() + 8;
 
 /// The mesh kept at `p`: None when there is none or it isn't whole (a write that was cut short).
 pub fn read(p: &std::path::Path) -> Option<Tris> {
     let b = std::fs::read(p).ok()?;
-    let n = u64::from_le_bytes(b.get(8..16)?.try_into().ok()?) as usize;
-    if &b[..16] != MAGIC || b.len() != 16 + n * 24 {
+    if b.len() < HEADER_LEN || &b[..MAGIC.len()] != MAGIC {
+        return None;
+    }
+    let n = usize::try_from(u64::from_le_bytes(b.get(MAGIC.len()..HEADER_LEN)?.try_into().ok()?)).ok()?;
+    let expected_len = n.checked_mul(24).and_then(|v| v.checked_add(HEADER_LEN))?;
+    if b.len() != expected_len {
         return None;
     }
     let f = |at: usize| f32::from_le_bytes(b[at..at + 4].try_into().unwrap());
     let run = |from: usize| (0..n).map(|i| [f(from + i * 12), f(from + i * 12 + 4), f(from + i * 12 + 8)]).collect::<Vec<_>>();
-    Some(Tris { positions: run(16), normals: run(16 + n * 12) })
+    Some(Tris { positions: run(HEADER_LEN), normals: run(HEADER_LEN + n * 12) })
 }
 
 /// `t` kept at `p`, written beside it and moved into place so a reader never sees half of it. Failing is fine: the
@@ -93,7 +98,7 @@ pub fn write(p: &std::path::Path, t: &Tris) {
     if t.positions.len() != t.normals.len() {
         return;
     }
-    let mut b = Vec::with_capacity(16 + t.positions.len() * 24);
+    let mut b = Vec::with_capacity(HEADER_LEN + t.positions.len() * 24);
     b.extend_from_slice(MAGIC);
     b.extend_from_slice(&(t.positions.len() as u64).to_le_bytes());
     for v in t.positions.iter().chain(&t.normals) {
@@ -105,5 +110,87 @@ pub fn write(p: &std::path::Path, t: &Tris) {
     let part = dir.join(format!(".{}.{}.part", p.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
     if std::fs::create_dir_all(dir).is_ok() && std::fs::write(&part, b).is_ok() && std::fs::rename(&part, p).is_err() {
         let _ = std::fs::remove_file(&part);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("beiming_r3d-shape-kept-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn roundtrip_writes_24_byte_header_and_exact_payload() {
+        let dir = temp_dir("roundtrip");
+        let p = dir.join("mesh.tris");
+        let mesh = Tris {
+            positions: vec![[1.0, -2.5, 3.25], [0.0, 0.5, -1.0], [4.0, 5.0, 6.0]],
+            normals: vec![[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+        };
+        write(&p, &mesh);
+        let raw = std::fs::read(&p).unwrap();
+        assert_eq!(raw.len(), HEADER_LEN + mesh.positions.len() * 24);
+        assert_eq!(&raw[..MAGIC.len()], MAGIC);
+        assert_eq!(u64::from_le_bytes(raw[MAGIC.len()..HEADER_LEN].try_into().unwrap()), 3);
+
+        let back = read(&p).unwrap();
+        assert_eq!(back.positions, mesh.positions);
+        assert_eq!(back.normals, mesh.normals);
+
+        let empty = Tris { positions: vec![], normals: vec![] };
+        write(&p, &empty);
+        assert_eq!(std::fs::read(&p).unwrap().len(), HEADER_LEN);
+        let back_empty = read(&p).unwrap();
+        assert!(back_empty.positions.is_empty() && back_empty.normals.is_empty());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn malformed_headers_and_overflow_counts_return_none_without_panic() {
+        let dir = temp_dir("malformed");
+        let p = dir.join("bad.tris");
+
+        for len in [0usize, 8, MAGIC.len(), HEADER_LEN - 1] {
+            let mut bytes = vec![0u8; len];
+            let copy = len.min(MAGIC.len());
+            bytes[..copy].copy_from_slice(&MAGIC[..copy]);
+            std::fs::write(&p, &bytes).unwrap();
+            assert!(read(&p).is_none(), "expected None for truncated header of len {len}");
+        }
+
+        let mut bad_magic = Vec::with_capacity(HEADER_LEN);
+        bad_magic.extend_from_slice(b"wrong_magic_tri1");
+        bad_magic.extend_from_slice(&0u64.to_le_bytes());
+        std::fs::write(&p, &bad_magic).unwrap();
+        assert!(read(&p).is_none());
+
+        let mut trailing = Vec::with_capacity(HEADER_LEN + 1);
+        trailing.extend_from_slice(MAGIC);
+        trailing.extend_from_slice(&0u64.to_le_bytes());
+        trailing.push(0);
+        std::fs::write(&p, &trailing).unwrap();
+        assert!(read(&p).is_none());
+
+        let overflow_counts = [
+            u64::MAX,
+            (usize::MAX / 24 + 1) as u64,
+            (usize::MAX / 24) as u64,
+            1_000_000,
+        ];
+        for n in overflow_counts {
+            let mut bytes = Vec::with_capacity(HEADER_LEN);
+            bytes.extend_from_slice(MAGIC);
+            bytes.extend_from_slice(&n.to_le_bytes());
+            std::fs::write(&p, &bytes).unwrap();
+            assert!(read(&p).is_none(), "expected None for malformed vertex count {n}");
+        }
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
