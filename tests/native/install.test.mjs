@@ -24,6 +24,9 @@ import {
 import {
   RELEASE_MANIFEST_PATH,
   assertSafeRedirect,
+  assertSafeTarGzFile,
+  assertSafeZipFile,
+  buildPowerShellExpandInvocation,
   defaultReleaseDest,
   installRuntime,
   loadReleaseManifest,
@@ -45,6 +48,109 @@ function cacheEnvFor(cacheDir, extra = {}) {
     return { ...base, LOCALAPPDATA: cacheDir, USERPROFILE: cacheDir, ...extra };
   }
   return { ...base, XDG_CACHE_HOME: cacheDir, HOME: cacheDir, ...extra };
+}
+
+const ZIP_CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function zipCrc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = ZIP_CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/** 构造标准 ustar tar 条目（支持普通文件 '0'、目录 '5'、硬链接 '1'、符号链接 '2'）。 */
+function makeTarEntry(name, { typeflag = '0', content = Buffer.alloc(0), linkname = '' } = {}) {
+  const body = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
+  const hdr = Buffer.alloc(512, 0);
+  hdr.write(name, 0, 100, 'utf8');
+  hdr.write(typeflag === '5' ? '0000755\0' : '0000644\0', 100, 'ascii');
+  hdr.write('0000000\0', 108, 'ascii');
+  hdr.write('0000000\0', 116, 'ascii');
+  const dataLen = (typeflag === '0' || typeflag === '\0') ? body.length : 0;
+  hdr.write(`${dataLen.toString(8).padStart(11, '0')}\0`, 124, 'ascii');
+  hdr.write(`${Math.floor(Date.now() / 1000).toString(8).padStart(11, '0')}\0`, 136, 'ascii');
+  hdr.fill(0x20, 148, 156);
+  hdr[156] = typeflag.charCodeAt(0);
+  if (linkname) hdr.write(linkname, 157, 100, 'utf8');
+  hdr.write('ustar\0', 257, 'ascii');
+  hdr.write('00', 263, 'ascii');
+  let sum = 0;
+  for (let i = 0; i < 512; i++) sum += hdr[i];
+  hdr.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 'ascii');
+  if (dataLen === 0) return hdr;
+  const paddedLen = Math.ceil(dataLen / 512) * 512;
+  const dataBlock = Buffer.alloc(paddedLen, 0);
+  body.copy(dataBlock);
+  return Buffer.concat([hdr, dataBlock]);
+}
+
+function makeTarArchive(entries) {
+  return Buffer.concat([...entries.map(e => makeTarEntry(e.name, e)), Buffer.alloc(1024, 0)]);
+}
+
+/** 构造最小合法 ZIP32 归档（STORE 无压缩，含完整 LFH / CD / EOCD，支持自定义属性模拟 symlink/reparse point）。 */
+function makeZipArchive(entries) {
+  const localParts = [];
+  const cdParts = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, 'utf8');
+    const dataBuf = Buffer.isBuffer(entry.content) ? entry.content : Buffer.from(entry.content || '', 'utf8');
+    const crc = zipCrc32(dataBuf);
+    const versionMadeBy = entry.versionMadeBy ?? 20;
+    const externalAttr = entry.externalAttr ?? 0;
+
+    const lfh = Buffer.alloc(30);
+    lfh.writeUInt32LE(0x04034b50, 0);
+    lfh.writeUInt16LE(20, 4);
+    lfh.writeUInt16LE(0x0800, 6);
+    lfh.writeUInt16LE(0, 8);
+    lfh.writeUInt32LE(crc, 14);
+    lfh.writeUInt32LE(dataBuf.length, 18);
+    lfh.writeUInt32LE(dataBuf.length, 22);
+    lfh.writeUInt16LE(nameBuf.length, 26);
+    lfh.writeUInt16LE(0, 28);
+
+    const cd = Buffer.alloc(46);
+    cd.writeUInt32LE(0x02014b50, 0);
+    cd.writeUInt16LE(versionMadeBy, 4);
+    cd.writeUInt16LE(20, 6);
+    cd.writeUInt16LE(0x0800, 8);
+    cd.writeUInt16LE(0, 10);
+    cd.writeUInt32LE(crc, 16);
+    cd.writeUInt32LE(dataBuf.length, 20);
+    cd.writeUInt32LE(dataBuf.length, 24);
+    cd.writeUInt16LE(nameBuf.length, 28);
+    cd.writeUInt16LE(0, 30);
+    cd.writeUInt16LE(0, 32);
+    cd.writeUInt16LE(0, 34);
+    cd.writeUInt16LE(0, 36);
+    cd.writeUInt32LE(externalAttr >>> 0, 38);
+    cd.writeUInt32LE(offset, 42);
+
+    localParts.push(lfh, nameBuf, dataBuf);
+    cdParts.push(cd, nameBuf);
+    offset += lfh.length + nameBuf.length + dataBuf.length;
+  }
+  const cdBuf = Buffer.concat(cdParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+  return Buffer.concat([...localParts, cdBuf, eocd]);
 }
 
 /** 构造最小合法 2x2 RGBA PNG（供模拟 beiming-r3d render 写出真实像素帧）。 */
@@ -583,14 +689,20 @@ test('Windows tarBin 选择 System32\\tar.exe、zip 遇 tar ENOENT 回退 PowerS
   assert.doesNotThrow(() => assertSafeRedirect(new URL('https://github.com/a.tar.zst'), new URL('https://objects.githubusercontent.com/a.tar.zst')));
   assert.doesNotThrow(() => assertSafeRedirect(new URL('https://localhost/a.tar.zst'), new URL('http://127.0.0.1:8080/a.tar.zst')));
 
-  // 模拟 win32 上 zip 解包时 tar 抛 ENOENT → 必须正确回退调用 powershell Expand-Archive
+  // 模拟 win32 上 zip 解包时 tar 抛 ENOENT → 必须正确回退调用 powershell Expand-Archive（经 -EncodedCommand + 环境变量传参）
   const version = '0.1.0-win-test';
   const sourceTree = 'b'.repeat(40);
-  const fakeZip = join(work, 'beiming-r3d-0.1.0-win-test-win32-x64.zip');
-  writeFileSync(fakeZip, 'PK\x03\x04fake-zip-payload');
   const fakeBinBody = 'win-binary-content';
   const fakeLibBody = 'win-dll-content';
   const fakeThemeBody = ':root { --win: 1; }\n';
+  const fakeZip = join(work, 'beiming-r3d-0.1.0-win-test-win32-x64.zip');
+  writeFileSync(fakeZip, makeZipArchive([
+    { name: 'bin/beiming-r3d.exe', content: fakeBinBody },
+    { name: 'bin/beiming_r3d_bundle.dll', content: fakeLibBody },
+    { name: 'share/beiming_r3d/VERSION', content: `${version}\n` },
+    { name: 'share/beiming_r3d/sdk/r3d/src/index.ts', content: 'export const win = true;\n' },
+    { name: `share/beiming_r3d/${THEME_ASSET}`, content: fakeThemeBody },
+  ]));
   const fakeSdkStage = join(work, 'sdk-ref');
   mkdirSync(join(fakeSdkStage, 'r3d', 'src'), { recursive: true });
   writeFileSync(join(fakeSdkStage, 'r3d', 'src', 'index.ts'), 'export const win = true;\n');
@@ -621,15 +733,20 @@ test('Windows tarBin 选择 System32\\tar.exe、zip 遇 tar ENOENT 回退 PowerS
   };
 
   const invoked = [];
-  const mockRun = (cmd, args) => {
-    invoked.push({ cmd, args });
+  const mockRun = (cmd, args, opts) => {
+    invoked.push({ cmd, args, opts });
     if (cmd.toLowerCase().endsWith('tar.exe') || cmd === 'tar') {
       throw Object.assign(new Error(`找不到 tar（${cmd}）`), { code: 'env.missing-program', exitCode: EXIT.ENV });
     }
     if (cmd === 'powershell') {
-      const m = /-DestinationPath '([^']+)'/.exec(args[args.length - 1] || '');
-      assert.ok(m, `Expand-Archive 应传 DestinationPath：${JSON.stringify(args)}`);
-      const stageDir = m[1].replace(/''/g, "'");
+      assert.equal(args.includes('-Command'), false, 'PowerShell 回退禁止使用 -Command 拼接路径');
+      const encIdx = args.indexOf('-EncodedCommand');
+      assert.ok(encIdx >= 0 && args[encIdx + 1], `应通过 -EncodedCommand 调用 PowerShell：${JSON.stringify(args)}`);
+      const decoded = Buffer.from(args[encIdx + 1], 'base64').toString('utf16le');
+      assert.match(decoded, /Expand-Archive\s+-LiteralPath\s+\$env:PS_ZIP_ARCHIVE_PATH\s+-DestinationPath\s+\$env:PS_ZIP_DEST_PATH\s+-Force/);
+      assert.equal(opts?.env?.PS_ZIP_ARCHIVE_PATH, fakeZip);
+      const stageDir = opts?.env?.PS_ZIP_DEST_PATH;
+      assert.ok(stageDir, '应通过 PS_ZIP_DEST_PATH 环境变量传递解压目标目录');
       mkdirSync(join(stageDir, 'bin'), { recursive: true });
       mkdirSync(join(stageDir, 'share', 'beiming_r3d', 'sdk', 'r3d', 'src'), { recursive: true });
       mkdirSync(dirname(join(stageDir, 'share', 'beiming_r3d', THEME_ASSET)), { recursive: true });
@@ -657,6 +774,242 @@ test('Windows tarBin 选择 System32\\tar.exe、zip 遇 tar ENOENT 回退 PowerS
   assert.equal(res.status, 'installed');
   assert.equal(invoked[0].cmd, 'C:\\Windows\\System32\\tar.exe', 'win32 应优先尝试 System32\\tar.exe');
   assert.equal(invoked[1].cmd, 'powershell', 'tar 抛 ENOENT 后应回退到 powershell Expand-Archive');
+});
+
+test('归档解包前安全门：tar 符号链接/硬链接逃逸、zip 路径穿越/链接与 PowerShell 智能单引号防注入回归', async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'bne-install-sec-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const syn = buildSyntheticRelease(join(work, 'base'));
+  const outsideDir = join(work, 'outside');
+  mkdirSync(outsideDir, { recursive: true });
+
+  const makeManifestForArchive = (formatKey, archivePath, { relPlat = syn.relPlat } = {}) => {
+    const m = structuredClone(syn.manifest);
+    if (!m.platforms[relPlat]) {
+      m.platforms[relPlat] = structuredClone(m.platforms[syn.relPlat]);
+    }
+    m.platforms[relPlat].archives[formatKey] = {
+      file: `evil.${formatKey}`,
+      sha256: sha(readFileSync(archivePath)),
+    };
+    return m;
+  };
+
+  // 1. tar.gz 含符号链接逃逸（先建 symlink 指向 staging 外目录，再经该 symlink 写文件）→ 在 tar -xzf 执行前即拦截，零外部落盘
+  const symlinkTarBuf = makeTarArchive([
+    { name: 'escape', typeflag: '2', linkname: outsideDir },
+    { name: 'escape/pwned.txt', typeflag: '0', content: 'pwned-via-symlink\n' },
+  ]);
+  const symlinkTarGz = join(work, 'symlink-escape.tar.gz');
+  writeFileSync(symlinkTarGz, gzipSync(symlinkTarBuf));
+  await assert.rejects(
+    assertSafeTarGzFile(symlinkTarGz),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+  );
+  let tarInvocations = 0;
+  const spyRun = () => {
+    tarInvocations++;
+    throw new Error('不应在预检拒绝后调用外部解压进程');
+  };
+  await assert.rejects(
+    installRuntime({
+      manifest: makeManifestForArchive('gz', symlinkTarGz),
+      from: symlinkTarGz,
+      dest: join(work, 'dest-symlink-spy'),
+      format: 'gz',
+      run: spyRun,
+    }),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+  );
+  assert.equal(tarInvocations, 0, 'tar.gz 含 symlink 时绝不能调用 tar 解包');
+  // 真实 runQuick 路径也必须在解压前拒绝且不向 outsideDir 落盘
+  await assert.rejects(
+    installRuntime({
+      manifest: makeManifestForArchive('gz', symlinkTarGz),
+      from: symlinkTarGz,
+      dest: join(work, 'dest-symlink-real'),
+      format: 'gz',
+    }),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+  );
+  assert.equal(existsSync(join(outsideDir, 'pwned.txt')), false, 'symlink 逃逸文件绝不得落盘到 staging 外');
+
+  // 2. tar.gz 含硬链接 → 在 tar -xzf 执行前即拦截
+  const hardlinkTarBuf = makeTarArchive([
+    { name: 'bin/hl', typeflag: '1', linkname: 'bin/target' },
+  ]);
+  const hardlinkTarGz = join(work, 'hardlink-escape.tar.gz');
+  writeFileSync(hardlinkTarGz, gzipSync(hardlinkTarBuf));
+  await assert.rejects(
+    installRuntime({
+      manifest: makeManifestForArchive('gz', hardlinkTarGz),
+      from: hardlinkTarGz,
+      dest: join(work, 'dest-hardlink'),
+      format: 'gz',
+      run: spyRun,
+    }),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+  );
+  assert.equal(tarInvocations, 0, 'tar.gz 含 hardlink 时绝不能调用 tar 解包');
+
+  // 3. tar.zst 含符号链接 → 解压出 tar 后、调用 tar -xf 前即拦截
+  if (supportsNodeZstd() && typeof zstdCompressSync === 'function') {
+    const symlinkTarZst = join(work, 'symlink-escape.tar.zst');
+    writeFileSync(symlinkTarZst, zstdCompressSync(symlinkTarBuf));
+    await assert.rejects(
+      installRuntime({
+        manifest: makeManifestForArchive('zst', symlinkTarZst),
+        from: symlinkTarZst,
+        dest: join(work, 'dest-zst-symlink'),
+        format: 'zst',
+        run: spyRun,
+      }),
+      e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+    );
+    assert.equal(tarInvocations, 0, 'tar.zst 含 symlink 时绝不能调用 tar 解包');
+  }
+
+  // 4. zip 含 ../ 越界条目 → 在 tar / PowerShell Expand-Archive 执行前即拦截
+  const traversalZip = join(work, 'traversal.zip');
+  writeFileSync(traversalZip, makeZipArchive([
+    { name: '../escape.txt', content: 'pwned-via-zip\n' },
+  ]));
+  await assert.rejects(
+    assertSafeZipFile(traversalZip),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+  );
+  await assert.rejects(
+    installRuntime({
+      manifest: makeManifestForArchive('zip', traversalZip, { relPlat: 'win32-x64' }),
+      from: traversalZip,
+      dest: join(work, 'dest-zip-traversal'),
+      platform: 'win32',
+      arch: 'x64',
+      format: 'zip',
+      run: spyRun,
+    }),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+  );
+  assert.equal(tarInvocations, 0, 'zip 含 ../ 越界条目时绝不能调用 tar 或 PowerShell');
+  assert.equal(existsSync(join(work, 'escape.txt')), false, 'zip 越界文件绝不得落盘');
+
+  // 5. zip 含 Unix 符号链接或 Windows 重解析点 → 解包前即拦截
+  const symlinkZip = join(work, 'symlink.zip');
+  writeFileSync(symlinkZip, makeZipArchive([
+    { name: 'escape', content: outsideDir, versionMadeBy: (3 << 8) | 20, externalAttr: (0o120777 << 16) >>> 0 },
+  ]));
+  await assert.rejects(
+    installRuntime({
+      manifest: makeManifestForArchive('zip', symlinkZip, { relPlat: 'win32-x64' }),
+      from: symlinkZip,
+      dest: join(work, 'dest-zip-symlink'),
+      platform: 'win32',
+      arch: 'x64',
+      format: 'zip',
+      run: spyRun,
+    }),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+  );
+  const reparseZip = join(work, 'reparse.zip');
+  writeFileSync(reparseZip, makeZipArchive([
+    { name: 'escape', content: '', versionMadeBy: 20, externalAttr: 0x0400 },
+  ]));
+  await assert.rejects(
+    assertSafeZipFile(reparseZip),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path',
+  );
+  assert.equal(tarInvocations, 0, 'zip 含链接/重解析点时绝不能调用 tar 或 PowerShell');
+
+  // 6. Windows PowerShell 路径含 ASCII 单引号 ' 及 Unicode 智能单引号 U+2018/U+2019 → 经 -EncodedCommand + 环境变量安全传参，零注入
+  const trickyDir = join(work, "o'ne \u2018;calc\u2019 dir");
+  mkdirSync(trickyDir, { recursive: true });
+  const version = '0.1.0-ps-quote';
+  const fakeBinBody = 'ps-quote-bin';
+  const fakeLibBody = 'ps-quote-dll';
+  const fakeThemeBody = ':root { --q: 1; }\n';
+  const trickyZip = join(trickyDir, "r3d's \u2018quoted\u2019.zip");
+  writeFileSync(trickyZip, makeZipArchive([
+    { name: 'bin/beiming-r3d.exe', content: fakeBinBody },
+    { name: 'bin/beiming_r3d_bundle.dll', content: fakeLibBody },
+    { name: 'share/beiming_r3d/VERSION', content: `${version}\n` },
+    { name: 'share/beiming_r3d/sdk/r3d/src/index.ts', content: 'export const q = true;\n' },
+    { name: `share/beiming_r3d/${THEME_ASSET}`, content: fakeThemeBody },
+  ]));
+  const trickyDest = join(trickyDir, "dest's \u2018;Write-Output PWNED\u2019");
+  const sdkRef = join(work, 'ps-quote-sdk');
+  mkdirSync(join(sdkRef, 'r3d', 'src'), { recursive: true });
+  writeFileSync(join(sdkRef, 'r3d', 'src', 'index.ts'), 'export const q = true;\n');
+
+  const directInv = buildPowerShellExpandInvocation(trickyZip, trickyDest, { SystemRoot: 'C:\\Windows' });
+  assert.equal(directInv.args.includes('-Command'), false);
+  const directDecoded = Buffer.from(directInv.args[directInv.args.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le');
+  for (const forbidden of ["'", '\u2018', '\u2019', 'calc', 'PWNED', trickyZip, trickyDest]) {
+    assert.equal(directDecoded.includes(forbidden), false, `PowerShell 脚本不得拼入危险字符或路径片段：${forbidden}`);
+    assert.equal(directInv.args.some(a => a.includes(forbidden)), false, `PowerShell 参数数组不得含未隔离路径：${forbidden}`);
+  }
+  assert.equal(directInv.env.PS_ZIP_ARCHIVE_PATH, trickyZip);
+  assert.equal(directInv.env.PS_ZIP_DEST_PATH, trickyDest);
+
+  const psManifest = {
+    schemaVersion: 1,
+    binaryName: 'beiming-r3d',
+    version,
+    releaseTag: 'r3d-v0.1.0-ps-quote',
+    sourceTree: 'c'.repeat(40),
+    releaseBase: 'http://127.0.0.1:1/unused',
+    platforms: {
+      'win32-x64': {
+        platformDir: 'windows-x64',
+        binaryName: 'beiming-r3d.exe',
+        bundleLibName: 'beiming_r3d_bundle.dll',
+        status: 'ready',
+        binarySha256: sha(Buffer.from(fakeBinBody)),
+        bundleSha256: sha(Buffer.from(fakeLibBody)),
+        sdkSha256: hashSdkTree(sdkRef),
+        themeSha256: sha(Buffer.from(fakeThemeBody)),
+        archives: { zip: { file: 'r3d.zip', sha256: sha(readFileSync(trickyZip)) } },
+      },
+    },
+  };
+  let capturedPs = null;
+  const mockQuoteRun = (cmd, args, opts) => {
+    if (cmd.toLowerCase().endsWith('tar.exe') || cmd === 'tar') {
+      throw Object.assign(new Error('missing tar'), { code: 'env.missing-program', exitCode: EXIT.ENV });
+    }
+    if (cmd === 'powershell') {
+      capturedPs = { args, env: opts?.env };
+      const stageDir = opts?.env?.PS_ZIP_DEST_PATH;
+      mkdirSync(join(stageDir, 'bin'), { recursive: true });
+      mkdirSync(join(stageDir, 'share', 'beiming_r3d', 'sdk', 'r3d', 'src'), { recursive: true });
+      mkdirSync(dirname(join(stageDir, 'share', 'beiming_r3d', THEME_ASSET)), { recursive: true });
+      writeFileSync(join(stageDir, 'bin', 'beiming-r3d.exe'), fakeBinBody);
+      writeFileSync(join(stageDir, 'bin', 'beiming_r3d_bundle.dll'), fakeLibBody);
+      writeFileSync(join(stageDir, 'share', 'beiming_r3d', 'VERSION'), `${version}\n`);
+      writeFileSync(join(stageDir, 'share', 'beiming_r3d', 'sdk', 'r3d', 'src', 'index.ts'), 'export const q = true;\n');
+      writeFileSync(join(stageDir, 'share', 'beiming_r3d', THEME_ASSET), fakeThemeBody);
+      return { status: 0, stdout: '', stderr: '' };
+    }
+    throw new Error(`unexpected cmd ${cmd}`);
+  };
+  const psRes = await installRuntime({
+    manifest: psManifest,
+    from: trickyZip,
+    dest: trickyDest,
+    platform: 'win32',
+    arch: 'x64',
+    format: 'zip',
+    env: { SystemRoot: 'C:\\Windows' },
+    run: mockQuoteRun,
+  });
+  assert.equal(psRes.status, 'installed');
+  assert.ok(capturedPs, '应走 PowerShell 回退解压');
+  assert.equal(capturedPs.args.includes('-Command'), false);
+  const decodedPs = Buffer.from(capturedPs.args[capturedPs.args.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le');
+  assert.equal(decodedPs.includes("'"), false);
+  assert.equal(decodedPs.includes('\u2018'), false);
+  assert.equal(decodedPs.includes('\u2019'), false);
+  assert.equal(capturedPs.env.PS_ZIP_ARCHIVE_PATH, trickyZip);
+  assert.ok(capturedPs.env.PS_ZIP_DEST_PATH.includes("o'ne \u2018;calc\u2019 dir"), '含单引号与智能单引号的解压路径应原样经环境变量传递');
 });
 
 test('装包态无 packages/r3d、无 .git、无 R3D_BIN：resolveRuntime + core/backends/r3d + r3d-worker 端到端全自动发现与防篡改', async (t) => {
