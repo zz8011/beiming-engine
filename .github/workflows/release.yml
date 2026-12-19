@@ -127,7 +127,7 @@ jobs:
     needs: guard
     if: needs.guard.outputs.need_r3d_build == 'true'
     runs-on: ${{ fromJSON(matrix.runs_on) }}
-    timeout-minutes: 120
+    timeout-minutes: 90
     permissions:
       contents: read
     strategy:

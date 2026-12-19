@@ -1,1 +1,1 @@
-- 修复 Windows MSVC 下 `packages/r3d/engine/cli/build.rs` 链接参数 bin 名称回归（`beiming_r3d` → `beiming-r3d`），并将原生运行时 `--profile dist` 冷编译超时放宽至 105 分钟（`release.yml` 作业时限 120 分钟并启用 `cache-on-failure: true`），避免 3 核托管 `macos-26` 在最终链接与 `dsymutil` 阶段于 60 分钟被提前终止。
+- 修复 Windows MSVC 下 `packages/r3d/engine/cli/build.rs` 链接参数 bin 名称回归（`beiming_r3d` → `beiming-r3d`），并为 `release.yml` 原生运行时构建启用 `cache-on-failure: true` 以在构建失败时保留 Rust 编译缓存。

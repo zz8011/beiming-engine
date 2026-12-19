@@ -698,7 +698,7 @@ export async function buildRuntime({
   const buildRes = await spawnFn('cargo', ['build', ...cargoProfileArgs, '--locked', '-p', 'beiming-r3d-cli', '--no-default-features', '--target-dir', resolvedTargetDir], {
     cwd: sourceRoot,
     env: cargoEnv,
-    timeoutMs: 105 * 60 * 1000,
+    timeoutMs: 60 * 60 * 1000,
     label: 'cargo build beiming-r3d-cli',
   });
   if (buildRes.code !== 0) {
