@@ -155,8 +155,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      CARGO_TARGET_DIR: ${{ runner.temp }}/r3d-target
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -190,6 +188,8 @@ jobs:
         with:
           bun-version: '1.4.5'
       - name: 构建并打包原生运行时归档（--profile dist）
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/r3d-target
         run: |
           set -euo pipefail
           node tools/ci/package-native-release.mjs pack \

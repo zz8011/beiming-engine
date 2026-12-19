@@ -194,6 +194,48 @@ test('工作流里状态检查函数（cancelled / always / success / failure）
   assert.deepEqual(bad, [], `GitHub Actions 状态检查函数禁止出现在非 if: 表达式中：\n${bad.join('\n')}`);
 });
 
+// 扫描工作流顶层 env: 与各作业级 jobs.<id>.env: 中非法引用 runner 上下文的 ${{ ... }} 表达式
+// （GitHub Actions 仅允许在 steps[*] 级上下文引用 runner.*，写入顶层或 job 级 env 会导致整个工作流解析失败）
+function scanTopOrJobEnvRunnerCtx(text, rel) {
+  const doc = parseYaml(text, { strict: true, uniqueKeys: true });
+  const scopes = [];
+  if (doc?.env && typeof doc.env === 'object' && !Array.isArray(doc.env)) scopes.push(['env', doc.env]);
+  if (doc?.jobs && typeof doc.jobs === 'object' && !Array.isArray(doc.jobs)) {
+    for (const [jobId, job] of Object.entries(doc.jobs)) {
+      if (job?.env && typeof job.env === 'object' && !Array.isArray(job.env)) {
+        scopes.push([`jobs.${jobId}.env`, job.env]);
+      }
+    }
+  }
+  const bad = [];
+  const runnerCtxRe = /(?<![.\w-])runner(?![\w-])/i;
+  for (const [scope, envObj] of scopes) {
+    for (const [key, val] of Object.entries(envObj)) {
+      if (typeof val !== 'string') continue;
+      for (const expr of val.matchAll(/\$\{\{([\s\S]*?)\}\}/g)) {
+        const withoutQuotes = expr[1].replace(/'(?:''|[^'])*'/g, "''");
+        if (runnerCtxRe.test(withoutQuotes)) {
+          bad.push(`${rel} ${scope}.${key}: ${expr[0].replace(/\s+/g, ' ')}`);
+        }
+      }
+    }
+  }
+  return bad;
+}
+
+test('工作流顶层 env: 与作业级 jobs.<id>.env: 禁止引用 runner 上下文（仅允许在 steps[*] 内引用 runner.*）', () => {
+  // 守卫自检：顶层 env / 作业级 env（含跨行块标量与下标访问）必被拦截；step 级 env 与非 runner 上下文正常放行
+  assert.equal(scanTopOrJobEnvRunnerCtx('env:\n  BAD: ${{ runner.temp }}/x\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ok\n', 'synthetic.yml').length, 1);
+  assert.equal(scanTopOrJobEnvRunnerCtx('jobs:\n  build-r3d:\n    runs-on: ubuntu-24.04\n    env:\n      CARGO_TARGET_DIR: ${{ runner.temp }}/r3d-target\n    steps:\n      - run: echo ok\n', 'synthetic.yml').length, 1);
+  assert.equal(scanTopOrJobEnvRunnerCtx('jobs:\n  a:\n    runs-on: ubuntu-24.04\n    env:\n      MULTI: |\n        ${{\n          runner[\'os\']\n        }}\n    steps:\n      - run: echo ok\n', 'synthetic.yml').length, 1);
+  assert.equal(scanTopOrJobEnvRunnerCtx('jobs:\n  a:\n    runs-on: ubuntu-24.04\n    env:\n      OK_NEEDS: ${{ needs.guard.outputs.runner }}\n      OK_LITERAL: ${{ \'runner.temp\' }}\n    steps:\n      - env:\n          CARGO_TARGET_DIR: ${{ runner.temp }}/r3d-target\n        run: echo ok\n', 'synthetic.yml').length, 0);
+  const wfDir = path.join(REPO, '.github/workflows');
+  const files = fs.readdirSync(wfDir).filter(f => f.endsWith('.yml') || f.endsWith('.yaml')).sort();
+  assert.ok(files.length >= 3, '应扫描到至少 3 个工作流文件');
+  const bad = files.flatMap(name => scanTopOrJobEnvRunnerCtx(read(`.github/workflows/${name}`), `.github/workflows/${name}`));
+  assert.deepEqual(bad, [], `GitHub Actions 顶层 env 与作业级 jobs.<id>.env 禁止引用 runner 上下文：\n${bad.join('\n')}`);
+});
+
 test('ci.yml：check 对 PR / push 变更文件执行 lint-changed 强阻断，禁止删除或 continue-on-error 吞红', () => {
   const text = read('.github/workflows/ci.yml');
   const jobs = jobsOf(text);
@@ -1581,6 +1623,10 @@ test('release.yml：只能手动触发，默认演练；先复用 ci.yml 与双�
   assert.match(jobs['build-r3d'], /CARGO_TARGET_DIR: \$\{\{ runner\.temp \}\}\/r3d-target/);
   assert.match(jobs['build-r3d'], /workspaces: packages\/r3d -> \$\{\{ runner\.temp \}\}\/r3d-target/);
   assert.match(jobs['build-r3d'], /--target-dir "\$CARGO_TARGET_DIR"/);
+  const releaseDoc = parseYaml(text, { strict: true, uniqueKeys: true });
+  assert.equal(releaseDoc.jobs['build-r3d'].env, undefined, 'build-r3d 作业级 env 不得定义引用 runner.temp 的 CARGO_TARGET_DIR');
+  const packStep = releaseDoc.jobs['build-r3d'].steps.find(s => typeof s.run === 'string' && s.run.includes('package-native-release.mjs pack'));
+  assert.equal(packStep?.env?.CARGO_TARGET_DIR, '${{ runner.temp }}/r3d-target', 'CARGO_TARGET_DIR 必须下沉到打包步骤的 step 级 env');
   // release 汇总依赖四路；build-r3d 在 need_r3d_build == 'false' 时允许 skipped
   assert.match(jobs.release, /needs: \[guard, ci, build-for3d-wasm, build-r3d\]/);
   assert.match(jobs.release, /!cancelled\(\)/);
