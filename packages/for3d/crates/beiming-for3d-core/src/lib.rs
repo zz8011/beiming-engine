@@ -13,6 +13,7 @@
 pub mod boolean;
 pub mod curves;
 pub mod deform;
+pub mod detail;
 pub mod export;
 pub mod features;
 pub mod import;
@@ -31,9 +32,10 @@ pub mod units;
 pub mod uv;
 pub mod uv_policy;
 
+pub use detail::DetailTier;
 pub use features::{CylindricalFeature, MeshFeatures, PlanarRegion, WallThicknessReport};
 pub use invariants::{LintFinding, LintOptions, LintReport, LintSeverity, MeshInvariants};
-pub use mesh::{Face, LineageId, Material, PolyMesh};
+pub use mesh::{Face, LineageId, Material, PolyMesh, SEMANTIC_MATERIAL_SLOTS};
 pub use scene::{Observation, Scene, SceneError};
 pub use selector::{EdgeSelector, FaceSelector};
 pub use spatial::{ClearanceReport, ContactKind, PartContact, SectionReport};

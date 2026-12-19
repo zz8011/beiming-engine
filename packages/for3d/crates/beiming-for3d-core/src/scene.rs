@@ -2,7 +2,8 @@
 //! automatic topological invariant checks, and a compact (~100-token) LLM observation channel.
 
 use crate::boolean::{boolean_op, BoolOp, OverlapCheck};
-use crate::export::export_mesh_with_unit;
+use crate::detail::DetailTier;
+use crate::export::export_mesh_with_options;
 use crate::features::{extract_features, MeshFeatures};
 use crate::instancing::{GlbSceneOptions, SceneExportNode, Trs};
 use crate::invariants::MeshInvariants;
@@ -109,6 +110,8 @@ struct SceneSnapshot {
     last_modified: Option<String>,
     op_counter: u32,
     unit: Unit,
+    detail_tier: Option<DetailTier>,
+    crease_angle_deg: Option<f64>,
 }
 
 /// Full transactional savepoint for `eval_script`, isolated from `undo_stack` and `snapshots`
@@ -146,6 +149,12 @@ pub struct Scene {
     last_exported_rev: Option<u64>,
     /// Length unit of model coordinates (default metre); declared/converted by unit-aware exporters.
     pub unit: Unit,
+    /// Optional scene-wide adaptive tessellation tier (`draft` / `hero` / `macro`).
+    /// `None` keeps legacy default segment counts for backward compatibility.
+    pub detail_tier: Option<DetailTier>,
+    /// Optional scene-wide crease-angle override (degrees, `0..=180`) for GLB split normals.
+    /// `None` respects each mesh's `smooth_angle_deg` (default `35.0` deg).
+    pub crease_angle_deg: Option<f64>,
     pub strict_manifold: bool,
     pub allow_fs_import: bool,
     pub fs_import_root: Option<std::path::PathBuf>,
@@ -177,6 +186,8 @@ impl Scene {
             last_rendered_rev: None,
             last_exported_rev: None,
             unit: Unit::default(),
+            detail_tier: None,
+            crease_angle_deg: None,
             strict_manifold: false,
             allow_fs_import: true,
             fs_import_root: None,
@@ -441,13 +452,17 @@ impl Scene {
     /// Export `mesh` (typically from [`Scene::merged_mesh`]) to in-memory bytes by extension,
     /// using this scene's model unit.
     pub fn export_mesh_bytes(&self, mesh: &PolyMesh, ext: &str) -> Result<Vec<u8>, String> {
-        crate::export::export_mesh_bytes_with_unit(mesh, ext, self.unit)
+        crate::export::export_mesh_bytes_with_options(mesh, ext, self.unit, self.crease_angle_deg)
     }
 
     /// Export ALL named scene parts and lightweight instances as a hierarchical glTF 2.0 `.glb`
     /// with automatic O(V) structural/geometric deduplication.
     pub fn export_scene_glb_bytes(&self, yup: bool) -> Result<Vec<u8>, SceneError> {
-        let opts = GlbSceneOptions { yup, ..Default::default() };
+        let opts = GlbSceneOptions {
+            yup,
+            crease_angle_deg: self.crease_angle_deg,
+            ..Default::default()
+        };
         self.export_scene_glb_bytes_with_options(opts)
     }
 
@@ -614,6 +629,8 @@ impl Scene {
             last_modified: self.last_modified.clone(),
             op_counter: self.op_counter,
             unit: self.unit,
+            detail_tier: self.detail_tier,
+            crease_angle_deg: self.crease_angle_deg,
         }
     }
 
@@ -649,6 +666,8 @@ impl Scene {
         self.op_counter = tx.pre_snapshot.op_counter;
         self.revision = tx.pre_revision;
         self.unit = tx.pre_snapshot.unit;
+        self.detail_tier = tx.pre_snapshot.detail_tier;
+        self.crease_angle_deg = tx.pre_snapshot.crease_angle_deg;
         self.snapshots = tx.snapshots;
         self.undo_stack = tx.undo_stack;
         self.query_notes.clear();
@@ -692,6 +711,8 @@ impl Scene {
         self.op_counter = snap.op_counter;
         self.revision += 1;
         self.unit = snap.unit;
+        self.detail_tier = snap.detail_tier;
+        self.crease_angle_deg = snap.crease_angle_deg;
         self.query_notes.clear();
         self.eval_warnings.clear();
         Ok(())
@@ -707,6 +728,8 @@ impl Scene {
         self.op_counter = snap.op_counter;
         self.revision += 1;
         self.unit = snap.unit;
+        self.detail_tier = snap.detail_tier;
+        self.crease_angle_deg = snap.crease_angle_deg;
         self.query_notes.clear();
         self.eval_warnings.clear();
         Ok(())
@@ -1130,6 +1153,17 @@ impl Scene {
         self.set_part(target, res)
     }
 
+    /// Apply a safe subtle micro-bevel to all un-beveled sharp edges (`>= 35 deg`) on `target`.
+    pub fn micro_bevel(&mut self, target: &str, radius: Option<f64>) -> Result<MeshInvariants, SceneError> {
+        let m = Arc::clone(self.get_part(target)?);
+        let op = self.next_op();
+        let (res, warn) = ops::micro_bevel(&m, radius, op).map_err(SceneError::OpFailed)?;
+        if let Some(msg) = warn {
+            self.push_warning(msg);
+        }
+        self.set_part(target, res)
+    }
+
     pub fn subsurf(&mut self, target: &str, levels: usize) -> Result<MeshInvariants, SceneError> {
         let m = Arc::clone(self.get_part(target)?);
         let op = self.next_op();
@@ -1251,15 +1285,18 @@ impl Scene {
                 .parts
                 .get(p)
                 .ok_or_else(|| SceneError::UnknownPart(p.to_string(), self.part_list_str()))?;
-            export_mesh_with_unit(&entry.mesh, path, self.unit).map_err(SceneError::OpFailed)?;
+            export_mesh_with_options(&entry.mesh, path, self.unit, self.crease_angle_deg)
+                .map_err(SceneError::OpFailed)?;
             return Ok(entry.inv.clone());
         }
         if let Some(entry) = self.last_part_name().and_then(|last| self.parts.get(last)) {
-            export_mesh_with_unit(&entry.mesh, path, self.unit).map_err(SceneError::OpFailed)?;
+            export_mesh_with_options(&entry.mesh, path, self.unit, self.crease_angle_deg)
+                .map_err(SceneError::OpFailed)?;
             return Ok(entry.inv.clone());
         }
         let mesh = self.merged_scene_mesh()?;
-        export_mesh_with_unit(&mesh, path, self.unit).map_err(SceneError::OpFailed)?;
+        export_mesh_with_options(&mesh, path, self.unit, self.crease_angle_deg)
+            .map_err(SceneError::OpFailed)?;
         Ok(MeshInvariants::compute(&mesh))
     }
 
@@ -1379,11 +1416,22 @@ impl Scene {
         } else {
             format!(" insts={}", self.total_instance_count())
         };
+        let detail_suffix = match self.detail_tier {
+            Some(t) => format!(" detail={}", t.as_str()),
+            None => String::new(),
+        };
+        let crease_suffix = match self.crease_angle_deg {
+            Some(deg) => format!(" crease={deg:.1}"),
+            None => String::new(),
+        };
         lines[0] = if self.unit == Unit::default() {
-            format!("{status} [{elapsed_ms:.2}ms] parts={}{inst_suffix}", self.parts.len())
+            format!(
+                "{status} [{elapsed_ms:.2}ms] parts={}{inst_suffix}{detail_suffix}{crease_suffix}",
+                self.parts.len()
+            )
         } else {
             format!(
-                "{status} [{elapsed_ms:.2}ms] parts={}{inst_suffix} unit={}",
+                "{status} [{elapsed_ms:.2}ms] parts={}{inst_suffix} unit={}{detail_suffix}{crease_suffix}",
                 self.parts.len(),
                 self.unit
             )

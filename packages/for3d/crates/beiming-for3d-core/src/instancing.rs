@@ -723,8 +723,8 @@ pub enum ScenePackStrategy {
     GpuInstanceSpatialCells = 3,
 }
 
-/// Export options controlling glTF 2.0 scene packaging & instancing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Export options controlling glTF 2.0 scene packaging, instancing, and shading normals.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GlbSceneOptions {
     /// Convert Z-up model coordinates to glTF Y-up (default `true`).
     pub yup: bool,
@@ -735,6 +735,9 @@ pub struct GlbSceneOptions {
     pub gpu_instancing: bool,
     /// Force per-instance named glTF nodes (prevents collapsing into GPU batches).
     pub preserve_node_names: bool,
+    /// Optional global crease-angle override (degrees, `0..=180`) for split shading normals.
+    /// `None` respects each mesh's `smooth_angle_deg` (which defaults to `35.0` deg).
+    pub crease_angle_deg: Option<f64>,
 }
 
 impl Default for GlbSceneOptions {
@@ -744,6 +747,7 @@ impl Default for GlbSceneOptions {
             deduplicate: true,
             gpu_instancing: false,
             preserve_node_names: false,
+            crease_angle_deg: None,
         }
     }
 }
@@ -756,6 +760,7 @@ impl GlbSceneOptions {
             deduplicate: true,
             gpu_instancing: true,
             preserve_node_names: false,
+            crease_angle_deg: None,
         }
     }
 }

@@ -1306,7 +1306,8 @@ fn bevel_general_polyhedron(
                 quad.pop();
             }
             if quad.len() >= 3 {
-                out.add_face(quad, op_id, Some("bevel"));
+                let bfi = out.add_face(quad, op_id, Some("bevel"));
+                out.faces[bfi].mat_id = mesh.faces[f0].mat_id;
             }
         }
     }
@@ -1348,13 +1349,150 @@ fn bevel_general_polyhedron(
         corners.sort_by(|a, b| a.0.total_cmp(&b.0));
         let poly: SmallVec<[usize; 4]> = corners.into_iter().map(|(_, vi)| vi).collect();
         if poly.len() >= 3 {
-            out.add_face(poly, op_id, Some("bevel_corner"));
+            let cfi = out.add_face(poly, op_id, Some("bevel_corner"));
+            out.faces[cfi].mat_id = mesh.faces[inc[0]].mat_id;
         }
     }
 
     out.weld_and_clean(1e-6);
     out.ensure_outward_winding();
     Ok((out, min_clamped_w))
+}
+
+/// Compute a safe, subtle automatic micro-bevel radius for outer sharp edges (>= `min_deg`).
+/// Returns `0.0` when the mesh has no sharp edges or degenerate bounding box.
+pub fn auto_micro_bevel_radius(mesh: &PolyMesh, min_deg: f64) -> f64 {
+    let bb = mesh.aabb();
+    if !bb.is_valid() {
+        return 0.0;
+    }
+    let diag = bb.size().len();
+    if !diag.is_finite() || diag <= 1e-9 {
+        return 0.0;
+    }
+    let sel = EdgeSelector::Sharp {
+        min_deg: min_deg.clamp(1.0, 179.0),
+    };
+    let edges = sel.select(mesh);
+    if edges.is_empty() {
+        return 0.0;
+    }
+    let mut lengths: Vec<f64> = edges
+        .iter()
+        .filter_map(|&(u, v)| {
+            let l = (mesh.verts[v] - mesh.verts[u]).len();
+            if l.is_finite() && l > 1e-6 {
+                Some(l)
+            } else {
+                None
+            }
+        })
+        .collect();
+    if lengths.is_empty() {
+        return 0.0;
+    }
+    lengths.sort_by(|a, b| a.total_cmp(b));
+    let ref_len = lengths[lengths.len() / 10];
+    let raw = (ref_len * 0.03).min(diag * 0.008);
+    let safe_max = (lengths[0] * 0.22).min(diag * 0.05);
+    let floor = (diag * 0.001).min(safe_max);
+    raw.clamp(floor, safe_max)
+}
+
+/// Apply a subtle real micro-bevel to all un-beveled sharp edges (`>= 35 deg`).
+/// Safely clamps overly large radii to prevent self-intersection and returns the mesh
+/// unchanged when no sharp edges exist.
+pub fn micro_bevel(
+    mesh: &PolyMesh,
+    radius: Option<f64>,
+    op_id: u32,
+) -> Result<(PolyMesh, Option<String>), String> {
+    micro_bevel_with_angle(
+        mesh,
+        radius,
+        crate::mesh::DEFAULT_SMOOTH_ANGLE_DEG,
+        1,
+        op_id,
+    )
+}
+
+/// Apply a real micro-bevel to sharp edges whose dihedral angle is `>= min_deg`.
+/// Automatically derives a safe radius when `radius` is `None`, and clamps user-supplied
+/// radii against local edge lengths and mesh bounding diagonal to keep solids watertight.
+pub fn micro_bevel_with_angle(
+    mesh: &PolyMesh,
+    radius: Option<f64>,
+    min_deg: f64,
+    segments: usize,
+    op_id: u32,
+) -> Result<(PolyMesh, Option<String>), String> {
+    if mesh.faces.is_empty() || mesh.verts.is_empty() {
+        return Ok((mesh.clone(), None));
+    }
+    let min_deg = if min_deg.is_finite() {
+        min_deg.clamp(1.0, 179.0)
+    } else {
+        crate::mesh::DEFAULT_SMOOTH_ANGLE_DEG
+    };
+    let sel = EdgeSelector::Sharp { min_deg };
+    let edges = sel.select(mesh);
+    if edges.is_empty() {
+        return Ok((mesh.clone(), None));
+    }
+    let bb = mesh.aabb();
+    let diag = bb.size().len();
+    if !diag.is_finite() || diag <= 1e-9 {
+        return Ok((mesh.clone(), None));
+    }
+    let mut min_sel_len = f64::INFINITY;
+    for &(u, v) in &edges {
+        let l = (mesh.verts[v] - mesh.verts[u]).len();
+        if l.is_finite() && l > 1e-6 && l < min_sel_len {
+            min_sel_len = l;
+        }
+    }
+    if !min_sel_len.is_finite() {
+        return Ok((mesh.clone(), None));
+    }
+    let safe_max = (min_sel_len * 0.22).min(diag * 0.05);
+    let mut warnings: Vec<String> = Vec::new();
+    let req_r = match radius {
+        Some(r) => {
+            if !r.is_finite() || r < 0.0 {
+                return Err(format!("micro_bevel: radius must be finite and >= 0 (got {r})"));
+            }
+            if r <= 1e-7 {
+                return Ok((mesh.clone(), None));
+            }
+            r
+        }
+        None => auto_micro_bevel_radius(mesh, min_deg),
+    };
+    let eff_r = if req_r > safe_max && safe_max > 1e-7 {
+        warnings.push(format!(
+            "micro_bevel: radius={req_r:.5} clamped to {safe_max:.5} to preserve manifold safety"
+        ));
+        safe_max
+    } else {
+        req_r
+    };
+    if eff_r <= 1e-7 {
+        return Ok((mesh.clone(), None));
+    }
+    let segs = segments.clamp(1, 8);
+    let (mut out, bev_warn) = bevel_edges_with_warning(mesh, &sel, eff_r, segs, op_id)?;
+    if let Some(w) = bev_warn {
+        warnings.push(w);
+    }
+    if out.smooth_angle_deg.is_none() {
+        out.smooth_angle_deg = Some(crate::mesh::DEFAULT_SMOOTH_ANGLE_DEG);
+    }
+    let warn_opt = if warnings.is_empty() {
+        None
+    } else {
+        Some(warnings.join("; "))
+    };
+    Ok((out, warn_opt))
 }
 
 /// Exact Catmull-Clark subdivision (`levels` iterations) on closed manifold polyhedral meshes.

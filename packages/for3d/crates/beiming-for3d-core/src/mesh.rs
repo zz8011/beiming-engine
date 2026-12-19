@@ -59,7 +59,88 @@ impl Default for Material {
     }
 }
 
+/// Standard semantic PBR material slot names emitted cleanly in glTF 2.0 exports.
+pub const SEMANTIC_MATERIAL_SLOTS: [&str; 5] = [
+    "anodized_metal",
+    "brushed_steel",
+    "frosted_glass",
+    "matte_ceramic",
+    "emissive_accent",
+];
+
 impl Material {
+    /// True when `name` matches one of the 5 standard semantic PBR material slots.
+    #[inline]
+    pub fn is_semantic_slot(name: &str) -> bool {
+        let lower = name.trim().to_ascii_lowercase();
+        SEMANTIC_MATERIAL_SLOTS.iter().any(|&s| s == lower)
+    }
+
+    /// Return the built-in PBR preset for a standard semantic material slot name.
+    ///
+    /// Colors are display sRGB `[r, g, b]` + linear `alpha` (converted to linear RGB
+    /// on glTF 2.0 export).
+    pub fn semantic_preset(slot: &str) -> Option<Self> {
+        match slot.trim().to_ascii_lowercase().as_str() {
+            "anodized_metal" => Some(Self {
+                name: "anodized_metal".into(),
+                color: [0.22, 0.28, 0.36, 1.0],
+                metallic: 0.90,
+                roughness: 0.28,
+                emissive: [0.0, 0.0, 0.0],
+                emissive_strength: 1.0,
+                transmission: 0.0,
+                ior: 1.5,
+                double_sided: false,
+            }),
+            "brushed_steel" => Some(Self {
+                name: "brushed_steel".into(),
+                color: [0.76, 0.78, 0.81, 1.0],
+                metallic: 0.95,
+                roughness: 0.32,
+                emissive: [0.0, 0.0, 0.0],
+                emissive_strength: 1.0,
+                transmission: 0.0,
+                ior: 1.5,
+                double_sided: false,
+            }),
+            "frosted_glass" => Some(Self {
+                name: "frosted_glass".into(),
+                color: [0.88, 0.93, 0.96, 0.45],
+                metallic: 0.0,
+                roughness: 0.38,
+                emissive: [0.0, 0.0, 0.0],
+                emissive_strength: 1.0,
+                transmission: 0.78,
+                ior: 1.5,
+                double_sided: true,
+            }),
+            "matte_ceramic" => Some(Self {
+                name: "matte_ceramic".into(),
+                color: [0.90, 0.88, 0.84, 1.0],
+                metallic: 0.0,
+                roughness: 0.78,
+                emissive: [0.0, 0.0, 0.0],
+                emissive_strength: 1.0,
+                transmission: 0.0,
+                ior: 1.5,
+                double_sided: false,
+            }),
+            "emissive_accent" => Some(Self {
+                name: "emissive_accent".into(),
+                color: [0.12, 0.14, 0.18, 1.0],
+                metallic: 0.15,
+                roughness: 0.35,
+                emissive: [0.35, 0.78, 1.0],
+                emissive_strength: 3.0,
+                transmission: 0.0,
+                ior: 1.5,
+                double_sided: false,
+            }),
+            _ => None,
+        }
+    }
+
     /// True when the material uses alpha blending (`color[3] < 1.0`).
     #[inline]
     pub fn is_alpha_blended(&self) -> bool {
@@ -172,19 +253,28 @@ impl PolyMesh {
     /// When `smooth_angle_deg` is `None`, returns flat face normals with guaranteed unit-length
     /// fallback from incident non-degenerate faces on collinear/micro-sliver faces.
     pub fn compute_corner_normals(&self) -> Vec<Vec<Vec3>> {
+        self.compute_corner_normals_with_crease(self.smooth_angle_deg)
+    }
+
+    /// Compute per-face-corner shading normals using an explicit crease angle threshold in degrees
+    /// (`None` = flat shading; `Some(deg)` splits adjacent faces whose normal angle exceeds `deg`
+    /// and area+angle-weight-averages faces within `deg`).
+    pub fn compute_corner_normals_with_crease(
+        &self,
+        crease_angle_deg: Option<f64>,
+    ) -> Vec<Vec<Vec3>> {
         let nf = self.faces.len();
         let face_n: Vec<Vec3> = (0..nf).map(|fi| self.face_normal(fi)).collect();
         let any_degen = face_n.iter().any(|n| n.len_sq() <= 1e-18);
 
-        if self.smooth_angle_deg.is_none() && !any_degen {
+        if crease_angle_deg.is_none() && !any_degen {
             return (0..nf)
                 .map(|fi| vec![face_n[fi]; self.faces[fi].verts.len()])
                 .collect();
         }
 
-        let cos_thresh = self
-            .smooth_angle_deg
-            .map(|deg| deg.clamp(0.0, 180.0).to_radians().cos());
+        let cos_thresh =
+            crease_angle_deg.map(|deg| deg.clamp(0.0, 180.0).to_radians().cos());
         let face_area: Vec<f64> = if self.weighted_normals || any_degen {
             (0..nf).map(|fi| self.face_area(fi).max(1e-12)).collect()
         } else {

@@ -109,6 +109,9 @@ fn build_gltf_material(
     if !mat_exts.is_empty() {
         obj["extensions"] = serde_json::Value::Object(mat_exts);
     }
+    if Material::is_semantic_slot(&mat.name) {
+        obj["extras"] = serde_json::json!({ "semantic_slot": mat.name.trim().to_ascii_lowercase() });
+    }
     obj
 }
 
@@ -127,19 +130,32 @@ fn gltf_material_dedup_key(mat: &Material) -> String {
     )
 }
 
-/// Compute deterministic triplanar box UV coordinates for vertex `p` on a face with normal `n`.
+/// Compute deterministic triplanar box UV coordinates for vertex `p` on a face with normal `n`,
+/// scaled by `uv_scale` to match surrounding UV texel density.
 #[inline]
-fn triplanar_uv(p: Vec3, n: Vec3) -> [f32; 2] {
+fn triplanar_uv_scaled(p: Vec3, n: Vec3, uv_scale: f64) -> [f32; 2] {
     let ax = n.x.abs();
     let ay = n.y.abs();
     let az = n.z.abs();
     if az >= ax && az >= ay {
-        [p.x as f32, p.y as f32]
+        [(p.x * uv_scale) as f32, (p.y * uv_scale) as f32]
     } else if ax >= ay {
-        [p.y as f32, p.z as f32]
+        [(p.y * uv_scale) as f32, (p.z * uv_scale) as f32]
     } else {
-        [p.x as f32, p.z as f32]
+        [(p.x * uv_scale) as f32, (p.z * uv_scale) as f32]
     }
+}
+
+fn collect_semantic_slots_for_prims(mesh: &PolyMesh, prims: &[PackedGlbPrim]) -> Vec<String> {
+    let mut slots: BTreeSet<String> = BTreeSet::new();
+    for p in prims {
+        if let Some(mat) = mesh.materials.get(p.gid) {
+            if Material::is_semantic_slot(&mat.name) {
+                slots.insert(mat.name.trim().to_ascii_lowercase());
+            }
+        }
+    }
+    slots.into_iter().collect()
 }
 
 #[inline]
@@ -180,7 +196,13 @@ struct PackedGlbPrim {
 /// Build per-material-group compacted, unconditionally welded triangle primitives with
 /// strictly unit-length normals for compact, engine-clean glTF 2.0 export.
 /// Positions are scaled by `scale` (`unit.meters_per_unit()`) to glTF metres.
-fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbPrim> {
+/// When `crease_override` is `Some(deg_opt)`, it overrides `mesh.smooth_angle_deg` without mutating the mesh.
+fn pack_glb_primitives(
+    mesh: &PolyMesh,
+    yup: bool,
+    scale: f64,
+    crease_override: Option<Option<f64>>,
+) -> Vec<PackedGlbPrim> {
     use std::collections::HashMap;
     let pos_quant = 1e6 / scale.min(1.0).max(1e-12);
     let conv = |p: Vec3| -> [f32; 3] {
@@ -200,7 +222,20 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
             group_has_uvs[gid] = true;
         }
     }
-    let corner_normals = mesh.compute_corner_normals();
+    let safe_scale = scale.max(1e-12);
+    let group_tri_uv_scale: Vec<f64> = (0..num_groups)
+        .map(|gid| {
+            if group_has_uvs[gid] {
+                crate::uv::estimate_group_texel_density(mesh, gid, num_groups) / safe_scale
+            } else {
+                1.0
+            }
+        })
+        .collect();
+    let corner_normals = match crease_override {
+        Some(c) => mesh.compute_corner_normals_with_crease(c),
+        None => mesh.compute_corner_normals(),
+    };
 
     type WeldKey = ([i64; 3], [i64; 3], [u32; 2]);
     struct GroupBuilder {
@@ -265,7 +300,7 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
                             if u[1].is_finite() { u[1] } else { 0.0 },
                         ]
                     } else {
-                        triplanar_uv(v, proj_n)
+                        triplanar_uv_scaled(v, proj_n, group_tri_uv_scale[gid])
                     };
                     Some(uv)
                 } else {
@@ -337,11 +372,25 @@ pub fn write_glb_bytes(mesh: &PolyMesh, yup: bool) -> Result<Vec<u8>, String> {
 /// Serialize a PolyMesh to binary glTF 2.0 (.glb) bytes. glTF positions are defined in metres,
 /// so vertex positions are scaled from `unit` to metres (normals are unaffected).
 pub fn write_glb_bytes_with_unit(mesh: &PolyMesh, yup: bool, unit: Unit) -> Result<Vec<u8>, String> {
+    write_glb_bytes_with_crease(mesh, yup, unit, None)
+}
+
+/// Serialize a PolyMesh to binary glTF 2.0 (.glb) bytes with an optional crease-angle override
+/// (in degrees, `0..=180`). When `crease_angle_deg` is `None`, respects `mesh.smooth_angle_deg`
+/// (which defaults to `35.0` deg).
+pub fn write_glb_bytes_with_crease(
+    mesh: &PolyMesh,
+    yup: bool,
+    unit: Unit,
+    crease_angle_deg: Option<f64>,
+) -> Result<Vec<u8>, String> {
     let has_mats = !mesh.materials.is_empty();
-    let prims = pack_glb_primitives(mesh, yup, unit.meters_per_unit());
+    let crease_override = crease_angle_deg.map(|deg| Some(deg.clamp(0.0, 180.0)));
+    let prims = pack_glb_primitives(mesh, yup, unit.meters_per_unit(), crease_override);
     if prims.is_empty() {
         return Err("cannot export empty mesh to GLB".into());
     }
+    let semantic_slots = collect_semantic_slots_for_prims(mesh, &prims);
 
     let est_bytes: usize = prims
         .iter()
@@ -490,10 +539,20 @@ pub fn write_glb_bytes_with_unit(mesh: &PolyMesh, yup: bool, unit: Unit) -> Resu
     };
 
     let yup_flag = if yup { "true" } else { "false" };
+    let semantic_extras_json = if semantic_slots.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#","extras":{{"semantic_material_slots":{}}}"#,
+            serde_json::json!(semantic_slots)
+        )
+    };
     let mut json_bytes = format!(
-        r#"{{"asset":{{"version":"2.0","generator":"for3d-core 0.4","extras":{{"for3d_yup":{}}}}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0,"name":"for3d_mesh"}}],"meshes":[{{"name":"for3d_mesh","primitives":[{}]}}]{}{},"buffers":[{{"byteLength":{}}}],"bufferViews":[{}],"accessors":[{}]}}"#,
+        r#"{{"asset":{{"version":"2.0","generator":"for3d-core 0.4","extras":{{"for3d_yup":{}}}}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0,"name":"for3d_mesh"{}}}],"meshes":[{{"name":"for3d_mesh","primitives":[{}]{}}}]{}{},"buffers":[{{"byteLength":{}}}],"bufferViews":[{}],"accessors":[{}]}}"#,
         yup_flag,
+        semantic_extras_json,
         prims_json,
+        semantic_extras_json,
         mats_json,
         exts_json,
         bin.len(),
@@ -612,19 +671,24 @@ pub fn write_scene_glb_bytes_with_options(
     let mut used_extensions: BTreeSet<&'static str> = BTreeSet::new();
     let mut gltf_meshes: Vec<serde_json::Value> = Vec::new();
     let mut proto_to_gltf_mesh: Vec<Option<usize>> = vec![None; prototypes.len()];
+    let mut proto_semantic_slots: Vec<Vec<String>> = vec![Vec::new(); prototypes.len()];
 
     let mut proto_clusters: Vec<Vec<usize>> = vec![Vec::new(); prototypes.len()];
     for (ii, inst) in instances.iter().enumerate() {
         proto_clusters[inst.proto_idx].push(ii);
     }
 
+    let crease_override = opts
+        .crease_angle_deg
+        .map(|deg| Some(deg.clamp(0.0, 180.0)));
     for (pi, arc_mesh) in prototypes.iter().enumerate() {
         let mesh = arc_mesh.as_ref();
         let has_mats = !mesh.materials.is_empty();
-        let packed = pack_glb_primitives(mesh, opts.yup, k);
+        let packed = pack_glb_primitives(mesh, opts.yup, k, crease_override);
         if packed.is_empty() {
             continue;
         }
+        let sem_slots = collect_semantic_slots_for_prims(mesh, &packed);
 
         let mut prims: Vec<serde_json::Value> = Vec::with_capacity(packed.len());
         for p in &packed {
@@ -692,7 +756,12 @@ pub fn write_scene_glb_bytes_with_options(
             .map(|&ii| instances[ii].name)
             .unwrap_or("mesh");
         let mid = gltf_meshes.len();
-        gltf_meshes.push(serde_json::json!({"name": mesh_name, "primitives": prims}));
+        let mut mesh_obj = serde_json::json!({"name": mesh_name, "primitives": prims});
+        if !sem_slots.is_empty() {
+            mesh_obj["extras"] = serde_json::json!({ "semantic_material_slots": sem_slots });
+        }
+        gltf_meshes.push(mesh_obj);
+        proto_semantic_slots[pi] = sem_slots;
         proto_to_gltf_mesh[pi] = Some(mid);
     }
 
@@ -831,8 +900,14 @@ pub fn write_scene_glb_bytes_with_options(
         match strat {
             ScenePackStrategy::Standalone | ScenePackStrategy::DataInstance => {
                 let gtrs = inst.trs.to_gltf_space(opts.yup, k);
+                let mut node_obj = emit_trs_node(inst.name, mesh_idx, gtrs);
+                if !proto_semantic_slots[inst.proto_idx].is_empty() {
+                    node_obj["extras"] = serde_json::json!({
+                        "semantic_material_slots": proto_semantic_slots[inst.proto_idx]
+                    });
+                }
                 push_child_node(
-                    emit_trs_node(inst.name, mesh_idx, gtrs),
+                    node_obj,
                     inst.group,
                     &mut gltf_nodes,
                     &mut root_node_indices,
@@ -1024,7 +1099,18 @@ pub fn write_glb(mesh: &PolyMesh, path: &Path, yup: bool) -> Result<(), String> 
 
 /// Write a `.glb` file, scaling positions from `unit` to glTF metres.
 pub fn write_glb_with_unit(mesh: &PolyMesh, path: &Path, yup: bool, unit: Unit) -> Result<(), String> {
-    let bytes = write_glb_bytes_with_unit(mesh, yup, unit)?;
+    write_glb_with_crease(mesh, path, yup, unit, None)
+}
+
+/// Write a `.glb` file with an optional crease-angle override (degrees, `0..=180`).
+pub fn write_glb_with_crease(
+    mesh: &PolyMesh,
+    path: &Path,
+    yup: bool,
+    unit: Unit,
+    crease_angle_deg: Option<f64>,
+) -> Result<(), String> {
+    let bytes = write_glb_bytes_with_crease(mesh, yup, unit, crease_angle_deg)?;
     let f = File::create(path).map_err(|e| format!("create {}: {e}", path.display()))?;
     let mut w = BufWriter::new(f);
     w.write_all(&bytes).map_err(|e| e.to_string())?;
@@ -1616,8 +1702,18 @@ pub fn export_mesh_bytes(mesh: &PolyMesh, ext: &str) -> Result<Vec<u8>, String> 
 /// - `glb`: glTF is defined in metres, so positions are scaled from `unit` to metres.
 /// - `obj` / `stl`: no unit field exists; coordinates are written in model units (slicers read STL as mm).
 pub fn export_mesh_bytes_with_unit(mesh: &PolyMesh, ext: &str, unit: Unit) -> Result<Vec<u8>, String> {
+    export_mesh_bytes_with_options(mesh, ext, unit, None)
+}
+
+/// Export by extension string with optional GLB crease-angle override (degrees, `0..=180`).
+pub fn export_mesh_bytes_with_options(
+    mesh: &PolyMesh,
+    ext: &str,
+    unit: Unit,
+    crease_angle_deg: Option<f64>,
+) -> Result<Vec<u8>, String> {
     match ext.trim_start_matches('.').to_lowercase().as_str() {
-        "glb" => write_glb_bytes_with_unit(mesh, true, unit),
+        "glb" => write_glb_bytes_with_crease(mesh, true, unit, crease_angle_deg),
         "obj" => write_obj_bytes(mesh),
         "stl" => write_stl_binary_bytes(mesh),
         "3mf" => write_3mf_bytes_with_unit(mesh, unit),
@@ -1779,13 +1875,23 @@ pub fn export_mesh(mesh: &PolyMesh, path: &Path) -> Result<(), String> {
 /// Export by extension (.glb, .obj, .stl, .3mf, .step, .stp, and .blend on native)
 /// for a model authored in `unit` (see [`export_mesh_bytes_with_unit`] for per-format behaviour).
 pub fn export_mesh_with_unit(mesh: &PolyMesh, path: &Path, unit: Unit) -> Result<(), String> {
+    export_mesh_with_options(mesh, path, unit, None)
+}
+
+/// Export by extension with optional GLB crease-angle override (degrees, `0..=180`).
+pub fn export_mesh_with_options(
+    mesh: &PolyMesh,
+    path: &Path,
+    unit: Unit,
+    crease_angle_deg: Option<f64>,
+) -> Result<(), String> {
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
         .map(|s| s.to_lowercase())
         .unwrap_or_default();
     match ext.as_str() {
-        "glb" => write_glb_with_unit(mesh, path, true, unit),
+        "glb" => write_glb_with_crease(mesh, path, true, unit, crease_angle_deg),
         "obj" => write_obj(mesh, path),
         "stl" => write_stl_binary(mesh, path),
         "3mf" => write_3mf_with_unit(mesh, path, unit),

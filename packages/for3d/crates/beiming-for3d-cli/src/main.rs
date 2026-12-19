@@ -8,7 +8,7 @@
 //!   beiming-for3d spec [--dialect pipe|compact] [--topic TOPIC] [--gbnf]
 //!   beiming-for3d version | --version | -V
 
-use beiming_for3d_core::{LintOptions, MeshInvariants, Scene, Unit};
+use beiming_for3d_core::{DetailTier, LintOptions, MeshInvariants, Scene, Unit};
 use beiming_for3d_lang::{
     eval_script, is_invariant_violation_err, spec_topic, Dialect, SPEC_COMPACT, SPEC_PIPE,
     SPEC_PIPE_GBNF,
@@ -24,7 +24,7 @@ fn print_help() {
         "beiming-for3d {VERSION} — pure-Rust headless 3D polyhedral modeling engine for AI agents\n\
          \n\
          USAGE:\n\
-           beiming-for3d eval [--scene] [--out FILE] [--render PNG] [--view VIEW] [--size 512] [--draw SVG] [--unit UNIT] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--critique] [--raw-box] [--json] [--dialect pipe|compact] [file|-]\n\
+           beiming-for3d eval [--scene] [--out FILE] [--render PNG] [--view VIEW] [--size 512] [--draw SVG] [--unit UNIT] [--detail TIER] [--crease-angle DEG] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--critique] [--raw-box] [--json] [--dialect pipe|compact] [file|-]\n\\
            beiming-for3d lint [--unit UNIT] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--raw-box] [--json] [--dialect pipe|compact] [file|-]\n\
            beiming-for3d render [--scene] [--no-fs] [--allow-import-dir DIR] [--size 512] [--view quad|front|back|right|left|top|iso] --out preview.png [file|-]\n\
            beiming-for3d draw [--scene] [--no-fs] [--allow-import-dir DIR] --out blueprint.svg [file|-]\n\
@@ -42,6 +42,8 @@ fn print_help() {
            --size PX             Preview PNG size in pixels (default: 512)\n\
            --draw SVG            Emit 3-view orthographic blueprint SVG (combine with --scene for full assembly)\n\
            --unit, -u UNIT       Model unit: m|cm|mm|um|in|ft (default: m)\n\
+           --detail TIER         Adaptive tessellation tier: draft|hero|macro\n\
+           --crease-angle DEG    GLB split-normal crease angle in 0..=180 deg (default: 35)\n\
            --strict/--no-strict  Enforce watertight manifold geometry (default: --strict)\n\
            --critique            Run deterministic craftsmanship lint & assembly contact checks\n\
            --json                Emit machine-readable JSON observation to stdout\n\
@@ -240,6 +242,8 @@ fn main() {
     let is_draw_cmd = args[0] == "draw";
     let mut dialect = Dialect::Pipe;
     let mut unit: Option<Unit> = None;
+    let mut detail_tier: Option<DetailTier> = None;
+    let mut crease_angle_deg: Option<f64> = None;
     let mut strict = true;
     let mut allow_fs_import = true;
     let mut fs_import_root: Option<PathBuf> = None;
@@ -277,6 +281,36 @@ fn main() {
                     eprintln!("ERR: {e}");
                     process::exit(2);
                 }));
+                i += 2;
+            }
+            "--detail" => {
+                if i + 1 >= args.len() {
+                    eprintln!("ERR: --detail requires value (draft|hero|macro)");
+                    process::exit(2);
+                }
+                detail_tier = Some(DetailTier::parse(&args[i + 1]).unwrap_or_else(|e| {
+                    eprintln!("ERR: {e}");
+                    process::exit(2);
+                }));
+                i += 2;
+            }
+            "--crease-angle" => {
+                if i + 1 >= args.len() {
+                    eprintln!("ERR: --crease-angle requires degrees in 0..=180");
+                    process::exit(2);
+                }
+                let deg: f64 = args[i + 1].parse().unwrap_or_else(|_| {
+                    eprintln!(
+                        "ERR: invalid --crease-angle '{}': expected finite degrees in 0..=180",
+                        args[i + 1]
+                    );
+                    process::exit(2);
+                });
+                if !deg.is_finite() || !(0.0..=180.0).contains(&deg) {
+                    eprintln!("ERR: --crease-angle must be in 0..=180 degrees (got {deg})");
+                    process::exit(2);
+                }
+                crease_angle_deg = Some(deg);
                 i += 2;
             }
             "--out" | "-o" => {
@@ -412,6 +446,12 @@ fn main() {
     scene.fs_import_root = fs_import_root;
     if let Some(u) = unit {
         scene.unit = u;
+    }
+    if let Some(tier) = detail_tier {
+        scene.detail_tier = Some(tier);
+    }
+    if let Some(deg) = crease_angle_deg {
+        scene.crease_angle_deg = Some(deg);
     }
 
     match eval_script(&mut scene, dialect, &src) {
