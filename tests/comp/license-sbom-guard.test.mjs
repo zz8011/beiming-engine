@@ -139,7 +139,115 @@ test('sbom-guard (negative): unreviewed version bump of pinned soxr exception (9
     const { status, report } = runGuard(dir, ['--python-site-packages', site]);
     assert.equal(status, 4);
     assert.equal(report.pass, false);
-    assert.ok(report.violations.some(v => v.package === 'soxr' && v.rule === 'COPYLEFT_LICENSE_DENIED'));
+    assert.ok(report.violations.some(v => v.package === 'soxr' && v.rule === 'UNREVIEWED_EXCEPTION_VERSION_DRIFT'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sbom-guard (negative): requirements.lock soxr==9.9.9 drift MUST fail closed', () => {
+  const dir = makeTempFixture();
+  try {
+    fs.writeFileSync(path.join(dir, 'requirements.lock'), 'soxr==9.9.9\n', 'utf8');
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4);
+    assert.equal(report.pass, false);
+    assert.ok(report.violations.some(v => v.package === 'soxr' && v.rule === 'UNREVIEWED_EXCEPTION_VERSION_DRIFT'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sbom-guard (negative): unverified PyQt5==5.15.11 in requirements.txt MUST fail closed', () => {
+  const dir = makeTempFixture();
+  try {
+    fs.writeFileSync(path.join(dir, 'requirements.txt'), 'PyQt5==5.15.11\n', 'utf8');
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4);
+    assert.equal(report.pass, false);
+    assert.ok(report.violations.some(v => v.package === 'PyQt5' && v.rule === 'UNVERIFIED_DEPENDENCY_LICENSE'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sbom-guard (negative): PEP 503 variants inria_3dgs and inria.3dgs MUST hit blacklist', () => {
+  for (const variant of ['inria_3dgs', 'inria.3dgs']) {
+    const dir = makeTempFixture();
+    try {
+      fs.writeFileSync(path.join(dir, 'requirements.txt'), `${variant}==1.0\n`, 'utf8');
+      const { status, report } = runGuard(dir, ['--skip-installed-python']);
+      assert.equal(status, 4);
+      assert.equal(report.pass, false);
+      assert.ok(
+        report.violations.some(v => v.package === variant && v.rule === 'BANNED_NONCOMMERCIAL_PACKAGE'),
+        `expected violation naming ${variant}, got ${JSON.stringify(report.violations)}`,
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('sbom-guard (negative): Cargo.lock with GPL crate license and cargo-deny GPL fixture MUST fail closed', () => {
+  const dir = makeTempFixture();
+  try {
+    fs.writeFileSync(
+      path.join(dir, 'Cargo.lock'),
+      '[[package]]\nname = "evil-gpl"\nversion = "0.1.0"\nlicense = "GPL-3.0"\n',
+      'utf8',
+    );
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4);
+    assert.equal(report.pass, false);
+    assert.ok(report.violations.some(v => v.package === 'evil-gpl' && v.rule === 'COPYLEFT_LICENSE_DENIED'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // Real cargo-deny check against a minimal GPL-3.0 crate fixture
+  // (strictly required in license-sbom-gate.yml via REQUIRE_CARGO_DENY=1 and whenever cargo-deny is installed)
+  const denyBin = spawnSync('cargo-deny', ['--version'], { encoding: 'utf8' });
+  if (process.env.REQUIRE_CARGO_DENY === '1') {
+    assert.equal(denyBin.status, 0, 'cargo-deny must be available when REQUIRE_CARGO_DENY=1');
+  }
+  if (denyBin.status === 0) {
+    const cargoDir = makeTempFixture();
+    try {
+      fs.mkdirSync(path.join(cargoDir, 'src'), { recursive: true });
+      fs.writeFileSync(
+        path.join(cargoDir, 'Cargo.toml'),
+        '[package]\nname = "evil-gpl-crate"\nversion = "0.1.0"\nedition = "2021"\nlicense = "GPL-3.0-only"\n',
+        'utf8',
+      );
+      fs.writeFileSync(path.join(cargoDir, 'src', 'lib.rs'), 'pub fn x() {}\n', 'utf8');
+      const r = spawnSync(
+        'cargo-deny',
+        ['--offline', '--manifest-path', path.join(cargoDir, 'Cargo.toml'), '--config', path.join(REPO_ROOT, 'deny.toml'), 'check', 'bans', 'licenses'],
+        { encoding: 'utf8', timeout: 30000 },
+      );
+      assert.notEqual(r.status, 0, `expected cargo-deny to reject GPL-3.0-only crate, stdout=${r.stdout}\nstderr=${r.stderr}`);
+      assert.match(`${r.stdout}\n${r.stderr}`, /evil-gpl-crate/);
+    } finally {
+      fs.rmSync(cargoDir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('sbom-guard (negative): license-less Cargo.lock only (0 evaluated licenses) MUST trigger ZERO_PACKAGES_SCANNED', () => {
+  const dir = makeTempFixture();
+  try {
+    fs.writeFileSync(
+      path.join(dir, 'Cargo.lock'),
+      '[[package]]\nname = "serde"\nversion = "1.0.219"\n',
+      'utf8',
+    );
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4);
+    assert.equal(report.pass, false);
+    assert.equal(report.totalPackages, 1);
+    assert.equal(report.evaluatedLicenseCount, 0);
+    assert.ok(report.violations.some(v => v.rule === 'ZERO_PACKAGES_SCANNED'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -152,6 +260,7 @@ test('sbom-guard (negative): zero-sample empty repo MUST fail closed', () => {
     assert.equal(status, 4);
     assert.equal(report.pass, false);
     assert.equal(report.totalPackages, 0);
+    assert.equal(report.evaluatedLicenseCount, 0);
     assert.ok(report.violations.some(v => v.rule === 'ZERO_PACKAGES_SCANNED'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -165,6 +274,7 @@ test('sbom-guard (positive): real beiming-engine dependency tree passes with non
   assert.equal(status, 0, JSON.stringify(report.violations, null, 2));
   assert.equal(report.pass, true);
   assert.ok(report.totalPackages > 100, `expected >100 scanned packages, got ${report.totalPackages}`);
+  assert.ok(report.evaluatedLicenseCount > 100, `expected >100 evaluated licenses, got ${report.evaluatedLicenseCount}`);
   assert.equal(report.sources.denyTomlPresent, true);
   assert.ok(report.byEcosystem.npm > 0);
   assert.ok(report.byEcosystem.cargo > 0);

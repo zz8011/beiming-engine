@@ -43,7 +43,7 @@ export function loadPolicy(policyPath = DEFAULT_POLICY_PATH) {
 }
 
 function normalizePkgName(name) {
-  return String(name || '').trim().toLowerCase();
+  return String(name || '').trim().toLowerCase().replace(/[-_.]+/g, '-');
 }
 
 function walkRepoFiles(root, rel = '', acc = []) {
@@ -114,14 +114,33 @@ function matchesReviewedException(pkg, policy) {
   return null;
 }
 
+function isConcreteVersion(version) {
+  const v = String(version || '').trim();
+  return Boolean(v) && !['unknown', 'declared', 'workspace'].includes(v) && !/^[<>^~*=!]/.test(v);
+}
+
+function findExceptionVersionDrift(pkg, policy) {
+  if (pkg.isExactVersion === false || !isConcreteVersion(pkg.version)) return null;
+  const normName = normalizePkgName(pkg.name);
+  for (const ex of policy.reviewedExceptions || []) {
+    if (ex.ecosystem && ex.ecosystem !== pkg.ecosystem) continue;
+    if (!ex.name || !ex.version) continue;
+    if (normalizePkgName(ex.name) !== normName) continue;
+    if (String(pkg.version) !== String(ex.version)) {
+      return ex;
+    }
+  }
+  return null;
+}
+
 function matchBannedKeyword(name, policy) {
-  const lower = normalizePkgName(name);
+  const normalized = normalizePkgName(name);
   for (const kw of policy.bannedPackageKeywords || []) {
-    const k = kw.toLowerCase();
-    // Exact or boundary-separated match (e.g. "smpl", "smplx", "nvdiffrast-torch", "@org/smplx")
+    const k = normalizePkgName(kw);
+    // Exact or boundary-separated PEP 503 normalized match (catches inria_3dgs / inria.3dgs / inria-3dgs)
     const escaped = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const re = new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i');
-    if (re.test(lower)) return kw;
+    if (re.test(normalized)) return kw;
   }
   return null;
 }
@@ -348,6 +367,7 @@ function parseRequirementsFile(text, rel) {
       ecosystem: 'python',
       name: m[1],
       version: m[3] || 'declared',
+      isExactVersion: m[2] === '==' || m[2] === '===',
       license: licM ? licM[1].trim() : '',
       source: rel,
       hasLicenseField: Boolean(licM),
@@ -568,6 +588,13 @@ export function scanRepositoryLicenses(options = {}) {
   const reviewedExceptions = [];
   const licenseDistribution = {};
   const byEcosystem = { npm: 0, cargo: 0, python: 0 };
+  let evaluatedLicenseCount = 0;
+
+  const installedPyMap = new Map();
+  for (const p of pyResult.pkgs) {
+    if (p.isInstalledMetadata) installedPyMap.set(normalizePkgName(p.name), p);
+  }
+  const verifiedPy = policy.verifiedPythonLicenses || {};
 
   for (const pkg of allPkgs) {
     byEcosystem[pkg.ecosystem] = (byEcosystem[pkg.ecosystem] || 0) + 1;
@@ -585,7 +612,7 @@ export function scanRepositoryLicenses(options = {}) {
       continue;
     }
 
-    // 1. Always enforce non-commercial package keyword blacklist (even for declared-only entries)
+    // 1. Always enforce non-commercial package keyword blacklist (PEP 503 normalized, even for declared-only entries)
     const bannedKw = matchBannedKeyword(pkg.name, policy);
     if (bannedKw) {
       violations.push({
@@ -601,55 +628,112 @@ export function scanRepositoryLicenses(options = {}) {
       continue;
     }
 
-    // 2. License distribution & evaluation for packages carrying license metadata
-    const licKey = pkg.license ? pkg.license : '(undeclared)';
-    if (!pkg.isDeclaredOnly) {
-      licenseDistribution[licKey] = (licenseDistribution[licKey] || 0) + 1;
-    }
-
-    // Declared-only entries without license string & Cargo.lock entries without inline license
-    // are checked against blacklist above; license expression evaluation runs whenever a license field exists
-    // (or for npm lockfile entries / installed python metadata where missing license is suspicious).
-    const shouldRequireLicense = !pkg.isDeclaredOnly && !pkg.isLockEntry && !pkg.isManifestRoot;
-    if (!pkg.hasLicenseField && !shouldRequireLicense) {
-      continue;
-    }
-    if (!pkg.hasLicenseField && pkg.isManifestRoot) {
-      continue;
-    }
-
-    const exception = matchesReviewedException(pkg, policy);
-    if (exception) {
-      reviewedExceptions.push({
+    // 2. Always fail closed on version drift for pinned reviewedExceptions BEFORE any skip branch
+    const driftedEx = findExceptionVersionDrift(pkg, policy);
+    if (driftedEx) {
+      violations.push({
+        rule: 'UNREVIEWED_EXCEPTION_VERSION_DRIFT',
         ecosystem: pkg.ecosystem,
         package: pkg.name,
         version: pkg.version,
-        license: pkg.license,
+        license: pkg.license || driftedEx.license || '',
         source: pkg.source,
+        message: `${pkg.ecosystem}:${pkg.name}@${pkg.version} drifts from reviewed pinned version ${driftedEx.version} (${driftedEx.license})`,
+      });
+      continue;
+    }
+
+    // 3. Static Python requirements/pyproject without inline license: resolve against installed metadata,
+    //    exact pinned reviewedExceptions, or policy.verifiedPythonLicenses; fail closed on unknown packages.
+    let resolvedPkg = pkg;
+    if (pkg.ecosystem === 'python' && pkg.isDeclaredOnly && !pkg.hasLicenseField) {
+      const normName = normalizePkgName(pkg.name);
+      const installed = installedPyMap.get(normName);
+      if (installed && (!pkg.isExactVersion || String(installed.version) === String(pkg.version))) {
+        continue;
+      }
+      const exMatch = (policy.reviewedExceptions || []).find(ex =>
+        ex.ecosystem === 'python' &&
+        ex.name && normalizePkgName(ex.name) === normName &&
+        (!ex.version || !pkg.isExactVersion || String(pkg.version) === String(ex.version)),
+      );
+      if (exMatch) {
+        evaluatedLicenseCount++;
+        reviewedExceptions.push({
+          ecosystem: pkg.ecosystem,
+          package: pkg.name,
+          version: pkg.version,
+          license: exMatch.license,
+          source: pkg.source,
+          reason: exMatch.reason,
+        });
+        continue;
+      }
+      const verified = verifiedPy[normName];
+      if (verified && (!pkg.isExactVersion || String(verified.version) === String(pkg.version))) {
+        resolvedPkg = { ...pkg, license: verified.license, hasLicenseField: true, isDeclaredOnly: false };
+      } else {
+        violations.push({
+          rule: 'UNVERIFIED_DEPENDENCY_LICENSE',
+          ecosystem: pkg.ecosystem,
+          package: pkg.name,
+          version: pkg.version,
+          license: '',
+          source: pkg.source,
+          message: `python:${pkg.name}@${pkg.version} has no verified license metadata (not installed, not in verifiedPythonLicenses or reviewedExceptions)`,
+        });
+        continue;
+      }
+    }
+
+    // 4. License distribution & evaluation for packages carrying license metadata
+    const licKey = resolvedPkg.license ? resolvedPkg.license : '(undeclared)';
+    if (!resolvedPkg.isDeclaredOnly) {
+      licenseDistribution[licKey] = (licenseDistribution[licKey] || 0) + 1;
+    }
+
+    const shouldRequireLicense = !resolvedPkg.isDeclaredOnly && !resolvedPkg.isLockEntry && !resolvedPkg.isManifestRoot;
+    if (!resolvedPkg.hasLicenseField && !shouldRequireLicense) {
+      continue;
+    }
+    if (!resolvedPkg.hasLicenseField && resolvedPkg.isManifestRoot) {
+      continue;
+    }
+
+    evaluatedLicenseCount++;
+
+    const exception = matchesReviewedException(resolvedPkg, policy);
+    if (exception) {
+      reviewedExceptions.push({
+        ecosystem: resolvedPkg.ecosystem,
+        package: resolvedPkg.name,
+        version: resolvedPkg.version,
+        license: resolvedPkg.license,
+        source: resolvedPkg.source,
         reason: exception.reason,
       });
       continue;
     }
 
-    const isDevOrVendored = Boolean(pkg.isDev) || String(pkg.source || '').includes('/vendor/');
-    const verdict = evaluateLicenseExpression(pkg.license, policy, { isDevOrVendored });
+    const isDevOrVendored = Boolean(resolvedPkg.isDev) || String(resolvedPkg.source || '').includes('/vendor/');
+    const verdict = evaluateLicenseExpression(resolvedPkg.license, policy, { isDevOrVendored });
     if (verdict.status === 'allowed') continue;
 
     violations.push({
       rule: verdict.status === 'denied-copyleft'
         ? 'COPYLEFT_LICENSE_DENIED'
         : (verdict.status === 'missing' ? 'MISSING_LICENSE' : 'UNAPPROVED_LICENSE'),
-      ecosystem: pkg.ecosystem,
-      package: pkg.name,
-      version: pkg.version,
-      license: pkg.license || '',
-      source: pkg.source,
-      message: `${pkg.ecosystem}:${pkg.name}@${pkg.version} — ${verdict.reason}`,
+      ecosystem: resolvedPkg.ecosystem,
+      package: resolvedPkg.name,
+      version: resolvedPkg.version,
+      license: resolvedPkg.license || '',
+      source: resolvedPkg.source,
+      message: `${resolvedPkg.ecosystem}:${resolvedPkg.name}@${resolvedPkg.version} — ${verdict.reason}`,
     });
   }
 
-  // Fail-closed on zero-sample scan
-  if (allPkgs.length === 0) {
+  // Fail-closed when zero packages actually had their licenses evaluated
+  if (evaluatedLicenseCount === 0) {
     violations.push({
       rule: 'ZERO_PACKAGES_SCANNED',
       ecosystem: 'all',
@@ -657,7 +741,7 @@ export function scanRepositoryLicenses(options = {}) {
       version: '',
       license: '',
       source: absRoot,
-      message: 'scan discovered 0 packages across npm/cargo/python — fail-closed to prevent fake green',
+      message: `scan evaluated 0 package licenses (totalPackages=${allPkgs.length}) — fail-closed to prevent fake green`,
     });
   }
 
@@ -668,6 +752,7 @@ export function scanRepositoryLicenses(options = {}) {
     scannedAt: new Date().toISOString(),
     root: absRoot,
     totalPackages: allPkgs.length,
+    evaluatedLicenseCount,
     byEcosystem,
     sources: {
       denyTomlPresent: fs.existsSync(path.join(absRoot, 'deny.toml')),
@@ -732,7 +817,8 @@ function main(argv) {
   } else {
     process.stdout.write(
       `[license-sbom-guard] ${report.pass ? 'PASS' : 'FAIL'} ` +
-      `total=${report.totalPackages} (npm=${report.byEcosystem.npm}, cargo=${report.byEcosystem.cargo}, python=${report.byEcosystem.python}) ` +
+      `total=${report.totalPackages} evaluated=${report.evaluatedLicenseCount} ` +
+      `(npm=${report.byEcosystem.npm}, cargo=${report.byEcosystem.cargo}, python=${report.byEcosystem.python}) ` +
       `exceptions=${report.reviewedExceptions.length} violations=${report.violations.length}\n`,
     );
     for (const v of report.violations) {

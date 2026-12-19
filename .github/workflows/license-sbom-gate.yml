@@ -31,9 +31,29 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+      - name: Install pinned cargo-deny 0.22.3 (SHA-256 verified)
+        run: |
+          set -euo pipefail
+          URL="https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz"
+          SHA256="f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c"
+          TMPDIR="$(mktemp -d)"
+          curl -fsSL "$URL" -o "$TMPDIR/cargo-deny.tar.gz"
+          echo "$SHA256  $TMPDIR/cargo-deny.tar.gz" | sha256sum -c -
+          tar -xzf "$TMPDIR/cargo-deny.tar.gz" -C "$TMPDIR" --strip-components=1
+          mkdir -p "$HOME/.local/bin"
+          install -m 0755 "$TMPDIR/cargo-deny" "$HOME/.local/bin/cargo-deny"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/cargo-deny" --version
+      - name: Run cargo-deny bans and licenses gate on Rust workspaces
+        run: |
+          set -euo pipefail
+          cargo-deny --manifest-path packages/for3d/Cargo.toml --config deny.toml check bans licenses
+          cargo-deny --manifest-path beiming/sources/core/path/Cargo.toml --config deny.toml check bans licenses
       - name: Run 3 deterministic A-tier gates tests (Manifold / glTF / EXR + negative fail-closed)
         run: node --test packages/aesthetic-gates/gates.test.mjs
       - name: Run license SBOM negative fail-closed self-tests
+        env:
+          REQUIRE_CARGO_DENY: '1'
         run: node --test tests/comp/license-sbom-guard.test.mjs
       - name: Run full repository license SBOM scan
         run: node scripts/license-sbom-guard.mjs --root . --json --out out/ci/sbom-summary.json

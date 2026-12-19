@@ -31,6 +31,52 @@ allow = [
   "CC-BY-4.0",
   "OFL-1.1",
 ]
+exceptions = [
+  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-cli" },
+  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-core" },
+  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-lang" },
+  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-mcp" },
+  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-print" },
+  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-server" },
+  { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-wasm" },
+]
+
+# packages/for3d 内部 7 个 workspace crate 使用 packages/for3d/LICENSE（hash=0xab6687f9），
+# 仅精确绑定这 7 个自有 crate，不放宽任何第三方 GPL/LGPL/AGPL 阻断。
+[[licenses.clarify]]
+crate = "beiming-for3d-cli"
+expression = "LicenseRef-beiming-engine"
+license-files = [{ path = "../../LICENSE", hash = 0xab6687f9 }]
+
+[[licenses.clarify]]
+crate = "beiming-for3d-core"
+expression = "LicenseRef-beiming-engine"
+license-files = [{ path = "../../LICENSE", hash = 0xab6687f9 }]
+
+[[licenses.clarify]]
+crate = "beiming-for3d-lang"
+expression = "LicenseRef-beiming-engine"
+license-files = [{ path = "../../LICENSE", hash = 0xab6687f9 }]
+
+[[licenses.clarify]]
+crate = "beiming-for3d-mcp"
+expression = "LicenseRef-beiming-engine"
+license-files = [{ path = "../../LICENSE", hash = 0xab6687f9 }]
+
+[[licenses.clarify]]
+crate = "beiming-for3d-print"
+expression = "LicenseRef-beiming-engine"
+license-files = [{ path = "../../LICENSE", hash = 0xab6687f9 }]
+
+[[licenses.clarify]]
+crate = "beiming-for3d-server"
+expression = "LicenseRef-beiming-engine"
+license-files = [{ path = "../../LICENSE", hash = 0xab6687f9 }]
+
+[[licenses.clarify]]
+crate = "beiming-for3d-wasm"
+expression = "LicenseRef-beiming-engine"
+license-files = [{ path = "../../LICENSE", hash = 0xab6687f9 }]
 
 [licenses.private]
 ignore = true
