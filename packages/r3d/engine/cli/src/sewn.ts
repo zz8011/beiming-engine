@@ -24,7 +24,7 @@ const tail = (r: { stdout?: string; stderr?: string }) => `${r.stdout ?? ""}${r.
 
 /** tools/garments: in BEIMING_R3D_HOME, beside a release's bin/beiming-r3d (share/beiming-r3d/tools), or in the tree a built beiming-r3d is in */
 function tools(beiming_r3d: string, env: Env): string {
-  const bin = dirname(realpathSync(beiming-r3d));
+  const bin = dirname(realpathSync(beiming_r3d));
   const found = [env.BEIMING_R3D_HOME && join(env.BEIMING_R3D_HOME, "tools/garments"), join(bin, "../share/beiming-r3d/tools/garments"), join(bin, "../../tools/garments")].find((p) => p && existsSync(join(p, "sew.sh")));
   if (!found) throw new Error(`no tools/garments/sew.sh beside ${bin} (a release keeps it in share/beiming-r3d/tools/garments)`);
   return found;
@@ -32,7 +32,7 @@ function tools(beiming_r3d: string, env: Env): string {
 
 /** What sewing runs on, set up the first time; `made` says what was fetched or built */
 function setup(beiming_r3d: string, env: Env, models: string, body: string): { env: Env; model: string | undefined; made: string[] } {
-  const dir = join(models, "garments"), made: string[] = [], t = tools(beiming-r3d, env);
+  const dir = join(models, "garments"), made: string[] = [], t = tools(beiming_r3d, env);
   const gc = env.GARMENTCODE ?? join(dir, "GarmentCode"), py = env.GARMENT_PY ?? join(dir, "venv/bin/python");
   if (!existsSync(join(gc, "assets/design_params/t-shirt.yaml"))) {
     mkdirSync(dir, { recursive: true });
@@ -66,24 +66,24 @@ function setup(beiming_r3d: string, env: Env, models: string, body: string): { e
     made.push(`measured SOMA's body as a distance grid for the drape: ${sdf}`);
   }
   const model = env.GARMENT_MODEL ?? join(dir, "garment-words.npz");
-  return { env: { ...env, GARMENTCODE: gc, GARMENT_PY: py, GARMENT_SDF: sdf, SOMA_BODY: join(body, "body.glb"), BEIMING_R3D_BIN: beiming_r3d, PATH: `${dirname(realpathSync(beiming-r3d))}:${env.PATH ?? ""}` }, model: existsSync(model) ? model : undefined, made };
+  return { env: { ...env, GARMENTCODE: gc, GARMENT_PY: py, GARMENT_SDF: sdf, SOMA_BODY: join(body, "body.glb"), BEIMING_R3D_BIN: beiming_r3d, PATH: `${dirname(realpathSync(beiming_r3d))}:${env.PATH ?? ""}` }, model: existsSync(model) ? model : undefined, made };
 }
 
 /** every setting of a design: its path, its value in the plain base, what it may be */
 export function settings(beiming_r3d: string, env: Env, models: string, body: string): { said: string } {
-  const s = setup(beiming-r3d, env, models, body), r = run(s.env.GARMENT_PY!, ["-I", join(tools(beiming-r3d, env), "design.py"), join(s.env.GARMENTCODE!, "assets/design_params/t-shirt.yaml")]);
+  const s = setup(beiming_r3d, env, models, body), r = run(s.env.GARMENT_PY!, ["-I", join(tools(beiming_r3d, env), "design.py"), join(s.env.GARMENTCODE!, "assets/design_params/t-shirt.yaml")]);
   if (r.status !== 0) throw new Error(tail(r));
   return { said: [...s.made, "A sewn garment's settings, as the plain base has them (beiming-r3d make clothes make NAME --plain --set PATH=VALUE,...):", r.stdout.trim()].join("\n") + "\n" };
 }
 
 /** One sewn garment made in the project: assets/clothes/NAME.json and assets/clothes/NAME/ */
 export function sew(beiming_r3d: string, cwd: string, env: Env, models: string, body: string, a: { name: string; words?: string; set?: string[]; plain?: boolean; colour?: string; layer?: number }): { said: string } {
-  const s = setup(beiming-r3d, env, models, body), clothes = join(cwd, "assets/clothes"), own = join(clothes, a.name), file = join(clothes, `${a.name}.json`);
+  const s = setup(beiming_r3d, env, models, body), clothes = join(cwd, "assets/clothes"), own = join(clothes, a.name), file = join(clothes, `${a.name}.json`);
   const plain = a.plain || !a.words;
   if (!plain && !s.model) throw new Error(`no words model here yet (${join(models, "garments/garment-words.npz")}): make it from the plain base, beiming-r3d make clothes make ${a.name} --plain --set PATH=VALUE,... (beiming-r3d make clothes settings lists the settings)`);
   mkdirSync(clothes, { recursive: true });
   const args = [clothes, a.name, a.words ?? "", ...(plain ? ["--plain"] : []), ...(a.set ?? []).flatMap((x) => ["--set", x]), ...(a.colour ? ["--colour", a.colour] : [])];
-  const r = run("bash", [join(tools(beiming-r3d, env), "sew.sh"), ...args], { ...s.env, ...(s.model ? { GARMENT_MODEL: s.model } : {}) });
+  const r = run("bash", [join(tools(beiming_r3d, env), "sew.sh"), ...args], { ...s.env, ...(s.model ? { GARMENT_MODEL: s.model } : {}) });
   const lines = `${r.stdout ?? ""}`.split("\n").filter((l) => l.startsWith("sew: ")).map((l) => l.slice(5));
   if (r.status !== 0 || !existsSync(join(own, `${a.name}.glb`))) {
     const why = `${r.stderr ?? ""}`.split("\n").filter((l) => l.startsWith("sew: FAILED") || l.startsWith("design: ")).map((l) => l.replace(/^(sew: FAILED |design: )/, "")).join("; ");
@@ -112,7 +112,7 @@ export function wearSewn(beiming_r3d: string, cwd: string, env: Env, out: string
   });
   // in the sewing environment's Python (tools/garments/hide_under_np.py), no Blender (sheet3d plan I1)
   const home = env.HOME ?? "", py = env.GARMENT_PY ?? join(process.platform === "win32" && env.LOCALAPPDATA ? join(env.LOCALAPPDATA, "beiming-r3d", "models") : join(home, ".local/share/beiming-r3d-models"), "garments/venv/bin/python");
-  const body = join(out, "body.glb"), r = run(py, ["-I", join(tools(beiming-r3d, env), "hide_under_np.py"), body, body, ...glbs], env);
+  const body = join(out, "body.glb"), r = run(py, ["-I", join(tools(beiming_r3d, env), "hide_under_np.py"), body, body, ...glbs], env);
   const said = `${r.stdout ?? ""}${r.stderr ?? ""}`.split("\n").filter((l) => l.startsWith("hide_under: ")).map((l) => `the body under ${files.length > 1 ? "the sewn garments" : "the sewn garment"}: ${l.slice(12)}`);
   if (r.status !== 0 || !said.length) throw new Error(`couldn't leave out the skin under the sewn garments: ${tail(r)}`);
   return [...glbs.map((g) => `wore ${relative(cwd, g)}`), ...said];

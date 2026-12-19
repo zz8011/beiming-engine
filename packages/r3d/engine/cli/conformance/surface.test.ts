@@ -12,13 +12,13 @@ const here = join(import.meta.dir, "..");
 const beiming_r3d = join(here, "../..");
 // the native beiming-r3d the verbs run (src/native.ts calls it for `beiming-r3d media ...`) and whose help is the list: BEIMING_R3D_BIN, else
 // this checkout's build, else the one on PATH (said, since it may be someone else's build)
-const built = join(beiming-r3d, "target/release/beiming-r3d");
+const built = join(beiming_r3d, "target/release/beiming-r3d");
 const bin = process.env.BEIMING_R3D_BIN ?? (existsSync(built) ? built : "beiming-r3d");
 if (bin === "beiming-r3d") console.warn(`surface: no ${built}; testing the beiming-r3d on PATH`);
 const binPath = bin.includes("/") ? bin : (spawnSync("which", [bin], { encoding: "utf8" }).stdout ?? "").trim();
 // the checkout the binary was built in (target/release/beiming-r3d), else this one: an L1 export has no history of its own
 const ownCheckout = existsSync(binPath) ? join(dirname(realpathSync(binPath)), "../..") : "";
-const checkout = ownCheckout && existsSync(join(ownCheckout, "engine/cli/src/cli.rs")) ? ownCheckout : beiming-r3d;
+const checkout = ownCheckout && existsSync(join(ownCheckout, "engine/cli/src/cli.rs")) ? ownCheckout : beiming_r3d;
 /** by when each help source (engine/cli's command line and the usage consts it prints) had its committed content, in ms; the binary is
  *  current if it was built after all of them. Two bounds, the earlier taken: the last commit's author time touching it
  *  (landing rebases a commit, which renews its commit time but not that), and, when the file matches HEAD, its mtime (a
@@ -46,7 +46,7 @@ const help = missing || stale ? "" : (spawnSync(bin, ["help"], { encoding: "utf8
 /** the commands it lists: each `beiming-r3d NAME` (and the `| NAME` forms: add | remove | install) */
 const listed = new Set([...help.matchAll(/beiming-r3d ([a-z][\w-]*)/g), ...help.matchAll(/\| ([a-z][\w-]*) /g)].map((m) => m[1]).concat("help"));
 /** the verbs the native beiming-r3d hands to this shell (engine/cli verbs.rs SHELL), and the cases the shell's handler has */
-const shellVerbs = JSON.parse(/const SHELL: &\[&str\] = &(\[[^\]]*\]);/.exec(readFileSync(join(beiming-r3d, "engine/cli/src/verbs.rs"), "utf8"))![1]) as string[];
+const shellVerbs = JSON.parse(/const SHELL: &\[&str\] = &(\[[^\]]*\]);/.exec(readFileSync(join(beiming_r3d, "engine/cli/src/verbs.rs"), "utf8"))![1]) as string[];
 const handled = new Set([...cli.matchAll(/case "(\w+)":/g)].map((m) => m[1]).filter((c) => c !== "--help" && c !== "help"));
 
 /** the hand-written text under dir: a skill's reference/ is the help itself, written by tools/skills.sh gen, and beiming-r3d-skills'
@@ -80,13 +80,13 @@ describe("beiming-r3d's surface", () => {
   });
 
   test.skipIf(missing || stale)("every `beiming-r3d <command>` in the agent's context exists", () => {
-    const sources = [...files(join(beiming-r3d, "sdk/guides")), ...files(join(beiming-r3d, "skills/skills")), ...(existsSync(join(beiming-r3d, "sdk/skills")) ? files(join(beiming-r3d, "sdk/skills")) : []), "AGENTS.md (cli NOTES)"];
+    const sources = [...files(join(beiming_r3d, "sdk/guides")), ...files(join(beiming_r3d, "skills/skills")), ...(existsSync(join(beiming_r3d, "sdk/skills")) ? files(join(beiming_r3d, "sdk/skills")) : []), "AGENTS.md (cli NOTES)"];
     const bad: string[] = [];
     for (const src of sources) {
       const text = src.startsWith("AGENTS.md") ? /const NOTES = `([\s\S]*?)`;/.exec(cli)![1] : readFileSync(src, "utf8");
-      for (const m of text.matchAll(/`beiming-r3d ([a-z][\w-]*)/g)) if (!listed.has(m[1])) bad.push(`${src.replace(beiming-r3d + "/", "")}: beiming-r3d ${m[1]}`);
+      for (const m of text.matchAll(/`beiming-r3d ([a-z][\w-]*)/g)) if (!listed.has(m[1])) bad.push(`${src.replace(beiming_r3d + "/", "")}: beiming-r3d ${m[1]}`);
       // render's --at takes frame numbers (cut's and frame's take seconds)
-      for (const m of text.matchAll(/beiming-r3d render [^\n`]*?--at ([^\s`\\]+)/g)) if (!/^(\d+|[A-Z]+)(,(\d+|[A-Z]+))*$/.test(m[1])) bad.push(`${src.replace(beiming-r3d + "/", "")}: beiming-r3d render --at ${m[1]} (frame numbers)`);
+      for (const m of text.matchAll(/beiming-r3d render [^\n`]*?--at ([^\s`\\]+)/g)) if (!/^(\d+|[A-Z]+)(,(\d+|[A-Z]+))*$/.test(m[1])) bad.push(`${src.replace(beiming_r3d + "/", "")}: beiming-r3d render --at ${m[1]} (frame numbers)`);
     }
     expect(bad).toEqual([]);
   });
@@ -94,10 +94,10 @@ describe("beiming-r3d's surface", () => {
   test("every guide the agent's context names, `beiming-r3d guide NAME` (or craft) finds", () => {
     // the native guide()'s rule (engine/cli/src/guide.rs): coverage (docs/sdk-coverage.md), its aliases, then
     // craft/NAME.md, modes/, verbs/, motion/
-    const craft = join(beiming-r3d, "sdk/guides/craft");
+    const craft = join(beiming_r3d, "sdk/guides/craft");
     const alias: Record<string, string> = { craft: "floor", router: "ROUTER" };
     const found = (n: string) =>
-      (n === "coverage" && existsSync(join(beiming-r3d, "docs/sdk-coverage.md"))) ||
+      (n === "coverage" && existsSync(join(beiming_r3d, "docs/sdk-coverage.md"))) ||
       ["", "modes/", "verbs/", "motion/"].some((d) => {
         try {
           return lstatSync(join(craft, `${d}${alias[n] ?? n}.md`)).isFile();
@@ -105,10 +105,10 @@ describe("beiming-r3d's surface", () => {
           return false;
         }
       });
-    const host = join(beiming-r3d, "apps/app/host");
+    const host = join(beiming_r3d, "apps/app/host");
     const sources = [
-      ...files(join(beiming-r3d, "sdk/guides")),
-      ...files(join(beiming-r3d, "skills/skills")), ...(existsSync(join(beiming-r3d, "sdk/skills")) ? files(join(beiming-r3d, "sdk/skills")) : []),
+      ...files(join(beiming_r3d, "sdk/guides")),
+      ...files(join(beiming_r3d, "skills/skills")), ...(existsSync(join(beiming_r3d, "sdk/skills")) ? files(join(beiming_r3d, "sdk/skills")) : []),
       // the feed's prompts (apps/app is a submodule: an export without it checks the rest)
       ...(existsSync(host) ? readdirSync(host) : []).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts")).map((f) => join(host, f)),
       "AGENTS.md (cli NOTES)",
@@ -118,7 +118,7 @@ describe("beiming-r3d's surface", () => {
     for (const src of sources) {
       const text = src.startsWith("AGENTS.md") ? /const NOTES = `([\s\S]*?)`;/.exec(cli)![1] : src.startsWith("beiming-r3d help") ? help : readFileSync(src, "utf8");
       const named = [...text.matchAll(/beiming-r3d (?:guide|craft) ([a-z0-9][\w/-]*)/g), ...text.matchAll(/\["guide", "([\w/-]+)"/g)].map((m) => m[1]);
-      for (const n of named) if (!/[A-Z]/.test(n) && !found(n)) bad.push(`${src.replace(beiming-r3d + "/", "")}: ${n}`);
+      for (const n of named) if (!/[A-Z]/.test(n) && !found(n)) bad.push(`${src.replace(beiming_r3d + "/", "")}: ${n}`);
     }
     expect(bad).toEqual([]);
   });
@@ -257,7 +257,7 @@ ${Array.from({ length: 40 }, (_, i) => `.u${i} { margin: ${i}px; }`).join("\n")}
 
   // a stock talking take (fixtures/CREDITS.md): the face branch of frame and perception.json. The footage fixtures are
   // the maintainers' (tools/public-first/private.paths), so a checkout without them skips this
-  test.skipIf(!existsSync(join(beiming-r3d, "engine/media/fixtures")))("beiming-r3d frame and beiming-r3d cut find the face in a talking take", () => {
+  test.skipIf(!existsSync(join(beiming_r3d, "engine/media/fixtures")))("beiming-r3d frame and beiming-r3d cut find the face in a talking take", () => {
     const dir = mkdtempSync(join(tmpdir(), "beiming-r3d-face-"));
     const run = (...a: string[]) => spawnSync("bun", [join(here, "src/native.ts"), bin, ...a], { cwd: dir, encoding: "utf8" });
     try {

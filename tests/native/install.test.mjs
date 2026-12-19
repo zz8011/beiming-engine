@@ -334,9 +334,10 @@ function buildSyntheticRelease(workDir, {
 
   const distDir = join(workDir, 'archives');
   mkdirSync(distDir, { recursive: true });
+  const tarEnv = { ...process.env, COPYFILE_DISABLE: '1' };
   const gzName = `beiming-r3d-${version}-${relPlat}.tar.gz`;
   const gzPath = join(distDir, gzName);
-  const tarGz = spawnSync('tar', ['-czf', gzPath, '-C', srcRoot, 'bin', 'share'], { encoding: 'utf8', timeout: 30000 });
+  const tarGz = spawnSync('tar', ['-czf', gzPath, '-C', srcRoot, 'bin', 'share'], { encoding: 'utf8', env: tarEnv, timeout: 30000 });
   assert.equal(tarGz.status, 0, `创建 tar.gz 失败：${tarGz.stderr}`);
   const gzSha = sha(readFileSync(gzPath));
 
@@ -345,7 +346,7 @@ function buildSyntheticRelease(workDir, {
   let zstPath = null;
   if (supportsNodeZstd() && typeof zstdCompressSync === 'function') {
     const rawTar = join(distDir, `beiming-r3d-${version}-${relPlat}.tar`);
-    const tarPlain = spawnSync('tar', ['-cf', rawTar, '-C', srcRoot, 'bin', 'share'], { encoding: 'utf8', timeout: 30000 });
+    const tarPlain = spawnSync('tar', ['-cf', rawTar, '-C', srcRoot, 'bin', 'share'], { encoding: 'utf8', env: tarEnv, timeout: 30000 });
     assert.equal(tarPlain.status, 0, `创建 tar 失败：${tarPlain.stderr}`);
     zstName = `beiming-r3d-${version}-${relPlat}.tar.zst`;
     zstPath = join(distDir, zstName);

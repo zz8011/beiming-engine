@@ -20,7 +20,7 @@ export type Got = { item: Item; licence: string; files: Record<string, string> }
 
 /** The library's folder: in BEIMING_R3D_HOME, beside a release's bin/beiming-r3d (share/beiming-r3d), or in the tree a built beiming-r3d is in */
 function home(beiming_r3d: string, env: Record<string, string | undefined>): string | undefined {
-  const bin = dirname(realpathSync(beiming-r3d));
+  const bin = dirname(realpathSync(beiming_r3d));
   const rel = "sdk/r3d/library/components";
   return [env.BEIMING_R3D_HOME && join(env.BEIMING_R3D_HOME, rel), join(bin, "../share/beiming-r3d", rel), join(bin, "../..", rel)].find((p) => p && existsSync(join(p, "catalog.json")));
 }
@@ -31,7 +31,7 @@ export const found = (items: Item[], want: string) => items.find((i) => i.name =
 /** Host op "components": {op: "list"} is every item, {op: "get", name} one item with its files' text (by its path in
  *  the library, which is its path under components/). No library beside this beiming-r3d: an empty list, and no item. */
 export function componentsHost(beiming_r3d: string, env: Record<string, string | undefined>, a: Record<string, unknown>): Item[] | Got | null {
-  const dir = home(beiming-r3d, env);
+  const dir = home(beiming_r3d, env);
   if (!dir) return a.op === "get" ? null : [];
   const cat = JSON.parse(readFileSync(join(dir, "catalog.json"), "utf8")) as Catalog;
   if (a.op !== "get") return cat.items;

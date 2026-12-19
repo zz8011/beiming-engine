@@ -3,7 +3,7 @@
   "binaryName": "beiming-r3d",
   "version": "0.1.0-checkout",
   "releaseTag": "r3d-v0.1.0",
-  "sourceTree": "eacfae3bb00b06e79791c6e849cba9a057735681",
+  "sourceTree": "913adaa908d25c28dbbefc35b3d60a0caae7f7a5",
   "releaseBase": "https://github.com/zz8011/beiming-engine/releases/download/r3d-v0.1.0",
   "platforms": {
     "darwin-arm64": {

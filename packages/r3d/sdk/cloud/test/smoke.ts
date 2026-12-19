@@ -40,9 +40,9 @@ let workspace = ""
 await check("health", async () => {
   const h = await cloud.health()
   workspace = h.workspace
-  expect(/^\d+\.\d+\.\d+/.test(h.beiming_r3d), `beiming-r3d ${h.beiming-r3d}`)
+  expect(/^\d+\.\d+\.\d+/.test(h.beiming_r3d), `beiming-r3d ${h.beiming_r3d}`)
   expect(h.device && (h.device.renders === "gpu" || h.device.renders === "cpu") && h.device.name, `device ${JSON.stringify(h.device)}`)
-  return `${h.beiming-r3d}, agent ${h.agent}, installed ${h.agents.map((a) => `${a.id} ${a.version}`).join(", ") || "none"}, ${h.workspace}, renders on ${h.device.renders} (${h.device.name})`
+  return `${h.beiming_r3d}, agent ${h.agent}, installed ${h.agents.map((a) => `${a.id} ${a.version}`).join(", ") || "none"}, ${h.workspace}, renders on ${h.device.renders} (${h.device.name})`
 })
 await check("files round trip", async () => {
   await cloud.write("smoke/a/b.txt", "hello cloud")

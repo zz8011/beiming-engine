@@ -15,12 +15,12 @@ export type LightKind = "DirectionalLight" | "PointLight" | "SpotLight" | "Ambie
 /** a beiming-r3d light's intensity as three.js's for the same light on screen */
 export function toThree(kind: LightKind, beiming_r3d: number, area = 1): number {
   switch (kind) {
-    case "DirectionalLight": return beiming-r3d * LUX * EXPOSURE;
+    case "DirectionalLight": return beiming_r3d * LUX * EXPOSURE;
     case "PointLight":
-    case "SpotLight": return (beiming-r3d * LUMENS * EXPOSURE) / (4 * Math.PI);
+    case "SpotLight": return (beiming_r3d * LUMENS * EXPOSURE) / (4 * Math.PI);
     // three's RectAreaLight is luminance (nits) over its face: its flux is intensity × area × π
-    case "RectAreaLight": return (beiming-r3d * LUMENS * EXPOSURE) / (Math.PI * area);
-    default: return beiming-r3d * AMBIENT * EXPOSURE * Math.PI;
+    case "RectAreaLight": return (beiming_r3d * LUMENS * EXPOSURE) / (Math.PI * area);
+    default: return beiming_r3d * AMBIENT * EXPOSURE * Math.PI;
   }
 }
 

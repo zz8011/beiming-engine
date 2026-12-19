@@ -25,7 +25,7 @@ const modelsDir = (env: Env) => (process.platform === "win32" && env.LOCALAPPDAT
 
 /** A script of tools/clothes: in BEIMING_R3D_HOME, beside a release's bin/beiming-r3d (share/beiming-r3d/tools), or in the tree a built beiming-r3d is in */
 function tool(beiming_r3d: string, env: Env, file: string): string {
-  const bin = dirname(realpathSync(beiming-r3d));
+  const bin = dirname(realpathSync(beiming_r3d));
   const found = [env.BEIMING_R3D_HOME && join(env.BEIMING_R3D_HOME, "tools/clothes", file), join(bin, "../share/beiming-r3d/tools/clothes", file), join(bin, "../../tools/clothes", file)].find((p) => p && existsSync(p));
   if (!found) throw new Error(`no tools/clothes/${file} beside ${bin} (a release keeps it in share/beiming-r3d/tools/clothes)`);
   return found;
@@ -33,7 +33,7 @@ function tool(beiming_r3d: string, env: Env, file: string): string {
 
 /** A tools/clothes script in a windowless Blender (`beiming-r3d blender run`); the lines it says for beiming-r3d ("clothes: ...") */
 function blender(beiming_r3d: string, env: Env, file: string, args: string[]): string[] {
-  const r = spawnSync(beiming-r3d, ["blender", "run", tool(beiming-r3d, env, file), ...args], { encoding: "utf8", maxBuffer: 256 << 20 });
+  const r = spawnSync(beiming_r3d, ["blender", "run", tool(beiming_r3d, env, file), ...args], { encoding: "utf8", maxBuffer: 256 << 20 });
   const all = `${r.stdout ?? ""}${r.stderr ?? ""}`;
   if (r.status !== 0) throw new Error(`tools/clothes/${file} failed in Blender:\n${all.trim().split("\n").slice(-12).join("\n")}`);
   return all.split("\n").filter((l) => l.startsWith("clothes: ")).map((l) => l.slice(9));
@@ -65,7 +65,7 @@ function somaX(dir: string): { rig: string; shapes: string } {
 function soma(beiming_r3d: string, env: Env): { rig: string; body: string; made: string[] } {
   const dir = join(modelsDir(env), "soma"), x = somaX(dir), made: string[] = [];
   const body = join(dir, "body");
-  if (!["body.glb", "skeleton.json", "joint.glb"].every((f) => existsSync(join(body, f)))) made.push(...blender(beiming-r3d, env, "body.py", [x.rig, x.shapes, body]));
+  if (!["body.glb", "skeleton.json", "joint.glb"].every((f) => existsSync(join(body, f)))) made.push(...blender(beiming_r3d, env, "body.py", [x.rig, x.shapes, body]));
   return { rig: x.rig, body, made };
 }
 
@@ -83,10 +83,10 @@ function cover(beiming_r3d: string, cwd: string, env: Env, a: { name: string; pa
   const clothes = join(cwd, "assets/clothes"), file = join(clothes, `${a.name}.json`), under = a.over ? join(clothes, `${a.over}.json`) : undefined;
   if (under && !existsSync(under)) throw new Error(`no garment ${a.over} (assets/clothes/${a.over}.json): beiming-r3d make clothes lists the ones made`);
   if (a.over === a.name) throw new Error("a garment can't be laid over itself");
-  const s = soma(beiming-r3d, env);
+  const s = soma(beiming_r3d, env);
   mkdirSync(clothes, { recursive: true });
   const hard = a.hard ? ["--hard", ...(a.hard.sole !== undefined ? ["--sole", String(a.hard.sole)] : []), ...(a.hard.soleColour ? ["--sole-colour", a.hard.soleColour] : []), ...(a.hard.panels?.length ? ["--panels", a.hard.panels.join(",")] : [])] : [];
-  const said = python(beiming-r3d, env, "garment_np.py", ["cover", join(s.body, "body.glb"), s.rig, file, a.parts, a.colour, String(a.stand), ...(under ? [under] : []), ...hard]);
+  const said = python(beiming_r3d, env, "garment_np.py", ["cover", join(s.body, "body.glb"), s.rig, file, a.parts, a.colour, String(a.stand), ...(under ? [under] : []), ...hard]);
   if (!existsSync(file)) throw new Error("no garment was written");
   return { said: [...s.made, ...said, `${relative(cwd, file)}. beiming-r3d make clothes wear assets/characters/NAME ${a.over ? `${a.over} ` : ""}${a.name} puts it on SOMA's body.`].join("\n") + "\n" };
 }
@@ -99,11 +99,11 @@ function wear(beiming_r3d: string, cwd: string, env: Env, a: { out: string; garm
   const sewn = files.filter((f) => readGarment(f).kind === "sewn"), onSkin = files.filter((f) => !sewn.includes(f));
   const layers = onSkin.map((f) => readGarment(f).layer);
   if (layers.some((l, k) => k > 0 && l < layers[k - 1])) throw new Error(`put the garments innermost first (their layers are ${layers.join(", ")})`);
-  const s = soma(beiming-r3d, env), body = a.body ? at(a.body) : s.body, out = at(a.out);
+  const s = soma(beiming_r3d, env), body = a.body ? at(a.body) : s.body, out = at(a.out);
   if (!existsSync(join(body, "body.glb"))) throw new Error(`${a.body}: not a body folder (no body.glb)`);
   mkdirSync(out, { recursive: true });
-  const said = blender(beiming-r3d, env, "garment.py", ["wear", join(body, "body.glb"), s.rig, out, ...onSkin]);
-  if (sewn.length) said.push(...wearSewn(beiming-r3d, cwd, env, out, sewn));
+  const said = blender(beiming_r3d, env, "garment.py", ["wear", join(body, "body.glb"), s.rig, out, ...onSkin]);
+  if (sewn.length) said.push(...wearSewn(beiming_r3d, cwd, env, out, sewn));
   // the dressed body is a body folder of its own: its skeleton, its joints' stand-in and a headless body's collar
   for (const f of ["skeleton.json", "joint.glb", "collar.json"]) if (existsSync(join(body, f))) copyFileSync(join(body, f), join(out, f));
   // a head that joins the body at the collar: the body's skin graded to the head's (grade.ts)
@@ -125,17 +125,17 @@ export function clothesHost(beiming_r3d: string, cwd: string, env: Env, a: Recor
     case "list":
       return list(cwd);
     case "settings": {
-      const s = soma(beiming-r3d, env), r = settings(beiming-r3d, env, modelsDir(env), s.body);
+      const s = soma(beiming_r3d, env), r = settings(beiming_r3d, env, modelsDir(env), s.body);
       return { said: [...s.made, r.said].join("\n") };
     }
     case "make": {
-      const s = soma(beiming-r3d, env), r = sew(beiming-r3d, cwd, env, modelsDir(env), s.body, a as Parameters<typeof sew>[5]);
+      const s = soma(beiming_r3d, env), r = sew(beiming_r3d, cwd, env, modelsDir(env), s.body, a as Parameters<typeof sew>[5]);
       return { said: [...s.made, r.said].join("\n") };
     }
     case "cover":
-      return cover(beiming-r3d, cwd, env, a as Parameters<typeof cover>[3]);
+      return cover(beiming_r3d, cwd, env, a as Parameters<typeof cover>[3]);
     case "wear":
-      return wear(beiming-r3d, cwd, env, a as Parameters<typeof wear>[3]);
+      return wear(beiming_r3d, cwd, env, a as Parameters<typeof wear>[3]);
     default:
       throw new Error(`beiming-r3d make clothes: no step ${String(a.op)}`);
   }

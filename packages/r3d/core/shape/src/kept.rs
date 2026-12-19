@@ -73,7 +73,7 @@ pub(crate) fn files_read(expr: &str) -> Vec<u8> {
     out
 }
 
-const MAGIC: &[u8; 16] = b"beiming_r3dtri1";
+const MAGIC: &[u8; 16] = b"beiming_r3d_tri1";
 
 /// The mesh kept at `p`: None when there is none or it isn't whole (a write that was cut short).
 pub fn read(p: &std::path::Path) -> Option<Tris> {
