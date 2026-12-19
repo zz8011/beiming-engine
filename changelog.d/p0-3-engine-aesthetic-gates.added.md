@@ -1,0 +1,2 @@
+- 新增 A 档确定性校验原语包 `packages/aesthetic-gates/`（`@beiming/aesthetic-gates`，MIT，零 GPL 依赖），提供 Manifold 流形拓扑校验、glTF 2.0/GLB 结构校验与 32 位线性 EXR 曝光校验三项原语（P0-3A，拆自 #269）。
+- 配套统一入口 `packages/aesthetic-gates/index.mjs` 与单元及负向必红测试 `packages/aesthetic-gates/gates.test.mjs`，不改变现有渲染画面、混音或公开接口。
