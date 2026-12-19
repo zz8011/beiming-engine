@@ -1683,6 +1683,9 @@ test('损坏 gzip/zstd 流错误监听竞态回归：嵌套 stagingDir 解压稳
     );
   }
 
+  // 隔离 CI / BEIMING_SKIP_R3D_INSTALL 等宿主环境变量，确保在 GitHub Actions 下也能走入真实解包失败路径
+  const cleanEnv = cacheEnvFor(join(work, 'cache'));
+
   // ② 经公开入口 installRuntime({ postinstall: true }) 对损坏 gzip 连跑 5 轮，均安全跳过且无临时目录残留
   const gzManifest = makeCorruptManifest('gz', badGzPath);
   for (let i = 0; i < 5; i++) {
@@ -1693,6 +1696,7 @@ test('损坏 gzip/zstd 流错误监听竞态回归：嵌套 stagingDir 解压稳
       dest,
       format: 'gz',
       postinstall: true,
+      env: cleanEnv,
       run: forbidExternalRun,
     });
     assert.equal(res.status, 'skipped', `gzip postinstall 第 ${i + 1} 轮应安全跳过`);
@@ -1726,6 +1730,7 @@ test('损坏 gzip/zstd 流错误监听竞态回归：嵌套 stagingDir 解压稳
         dest,
         format: 'zst',
         postinstall: true,
+        env: cleanEnv,
         run: forbidExternalRun,
       });
       assert.equal(res.status, 'skipped', `zstd postinstall 第 ${i + 1} 轮应安全跳过`);
