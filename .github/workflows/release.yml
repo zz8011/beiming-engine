@@ -177,6 +177,7 @@ jobs:
         with:
           workspaces: packages/r3d -> ${{ runner.temp }}/r3d-target
           prefix-key: r3d-${{ matrix.platform }}
+          cache-on-failure: true
       - name: 清理磁盘并安装 Linux 原生编译依赖
         if: matrix.platform == 'linux-x64' && runner.environment != 'self-hosted'
         run: |

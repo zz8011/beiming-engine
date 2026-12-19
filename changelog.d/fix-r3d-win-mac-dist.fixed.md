@@ -1,0 +1,1 @@
+- 修复 Windows MSVC 下 `packages/r3d/engine/cli/build.rs` 链接参数 bin 名称回归（`beiming_r3d` → `beiming-r3d`），并为 `release.yml` 原生运行时构建启用 `cache-on-failure: true` 以在构建失败时保留 Rust 编译缓存。
