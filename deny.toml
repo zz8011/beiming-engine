@@ -39,6 +39,26 @@ exceptions = [
   { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-print" },
   { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-server" },
   { allow = ["LicenseRef-beiming-engine"], crate = "beiming-for3d-wasm" },
+  # packages/r3d 自有 crate（见 docs/rights/fsl-boundary.md），仅精确绑定 crate@version，不进全局 allow。
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-app-targets@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-cli@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-cli-goal@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-cli-refused@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-io-npm@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-native@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-cssurls@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-pagestore@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-pid@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-react@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "beiming-r3d-runtime-track@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "rtools@0.1.0" },
+  { allow = ["FSL-1.1-ALv2"], crate = "wsx@0.1.0" },
+  # 精确锁版本的第三方宽松许可证例外（禁止放入全局 allow）。
+  { allow = ["Ubuntu-font-1.0"], crate = "epaint_default_fonts@0.36.2" },
+  { allow = ["NCSA"], crate = "libfuzzer-sys@0.4.13" },
+  { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs@1.0.11" },
+  { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots@0.26.11" },
+  { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots@1.0.11" },
 ]
 
 # packages/for3d 内部 7 个 workspace crate 使用 packages/for3d/LICENSE（hash=0xab6687f9），
@@ -77,6 +97,20 @@ license-files = [{ path = "../../LICENSE", hash = 0xab6687f9 }]
 crate = "beiming-for3d-wasm"
 expression = "LicenseRef-beiming-engine"
 license-files = [{ path = "../../LICENSE", hash = 0xab6687f9 }]
+
+# packages/r3d/engine/sandbox 下的 2 个自有 crate 暂缺 Cargo.toml license 字段，
+# 按精确版本 =0.1.0 与 Cargo.toml 哈希绑定到 FSL-1.1-ALv2（仅精确例外，不进全局 allow）。
+[[licenses.clarify]]
+name = "rtools"
+version = "=0.1.0"
+expression = "FSL-1.1-ALv2"
+license-files = [{ path = "Cargo.toml", hash = 0x7bbd1a9e }]
+
+[[licenses.clarify]]
+name = "wsx"
+version = "=0.1.0"
+expression = "FSL-1.1-ALv2"
+license-files = [{ path = "Cargo.toml", hash = 0x07cd3d39 }]
 
 [licenses.private]
 ignore = true

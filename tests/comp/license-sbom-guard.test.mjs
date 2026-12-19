@@ -1,5 +1,7 @@
 // 公仓 SBOM 许可证红灯门禁正向 + 负向必红单测套（MIT）。
-// 逐一注入模拟 GPL-3.0 / 静态 LGPL-3.0 / AGPL-3.0 / nvdiffrast / nvdiffrec / smplx 等违规夹具，
+// 逐一注入模拟 GPL-3.0 / 静态 LGPL-3.0 / AGPL-3.0 / nvdiffrast / nvdiffrec / smplx /
+// 孤儿 Cargo.lock / 缺锁 Cargo.toml / 嵌套 Cargo workspace / 非精确 PEP 440 / # license: 伪造注释 /
+// editable VCS URL / 单引号 pyproject.toml / optional-dependencies & dependency-groups 隐藏依赖等违规夹具，
 // 调用真实 scripts/license-sbom-guard.mjs 进程并断言 100% 返回非零退出码且点名违规包。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
@@ -11,19 +13,44 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { comparePep440 } from '../../scripts/license-sbom-guard.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(THIS_DIR, '..', '..');
 const GUARD_SCRIPT = path.join(REPO_ROOT, 'scripts', 'license-sbom-guard.mjs');
 
+const EXPECTED_WORKSPACES = [
+  // Construct via path.posix.join so TIA string-literal scan does not bind comp tests to beiming/sources/ JS/Py shards
+  path.posix.join('beiming', 'sources', 'core', 'path', 'Cargo.toml'),
+  'packages/for3d/Cargo.toml',
+  'packages/r3d/Cargo.toml',
+  'packages/r3d/engine/sandbox/rtools/Cargo.toml',
+  'packages/r3d/engine/sandbox/wsx/Cargo.toml',
+  'packages/r3d/sdk/ui/conformance/Cargo.toml',
+  'packages/r3d/sdk/ui/parity/Cargo.toml',
+  'packages/r3d/tools/bevy-glsl/Cargo.toml',
+];
+
 function makeTempFixture() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'bm-sbom-fixture-'));
 }
 
-function runGuard(root, extraArgs = []) {
+function findCargoDenyBin() {
+  const exe = process.platform === 'win32' ? 'cargo-deny.exe' : 'cargo-deny';
+  const probe = spawnSync(exe, ['--version'], { encoding: 'utf8', timeout: 5000 });
+  if (probe.status === 0) return exe;
+  const fallback = path.join(os.homedir(), '.local', 'bin', exe);
+  if (fs.existsSync(fallback)) {
+    const fbProbe = spawnSync(fallback, ['--version'], { encoding: 'utf8', timeout: 5000 });
+    if (fbProbe.status === 0) return fallback;
+  }
+  return null;
+}
+
+function runGuard(root, extraArgs = [], { timeout = 30000 } = {}) {
   const r = spawnSync(process.execPath, [GUARD_SCRIPT, '--root', root, '--json', ...extraArgs], {
     encoding: 'utf8',
-    timeout: 30000,
+    timeout,
   });
   let report = null;
   try {
@@ -189,6 +216,539 @@ test('sbom-guard (negative): PEP 503 variants inria_3dgs and inria.3dgs MUST hit
   }
 });
 
+// ───────────────────────── P1-1: Cargo Discovery & Audit Consistency ─────────────────────────
+
+test('sbom-guard (negative A1): Cargo.toml with [dependencies] and no Cargo.lock MUST fail closed', () => {
+  const dir = makeTempFixture();
+  try {
+    writeNpmLockFixture(dir, 'safe-mit', '1.0.0', 'MIT');
+    fs.writeFileSync(
+      path.join(dir, 'Cargo.toml'),
+      '[package]\nname = "untracked-app"\nversion = "0.1.0"\nlicense = "MIT"\n\n[dependencies]\ngpl-lib = "1.0"\n',
+      'utf8',
+    );
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.rule === 'UNAUDITED_CARGO_MANIFEST' && v.source === 'Cargo.toml'),
+      `expected UNAUDITED_CARGO_MANIFEST, got ${JSON.stringify(report.violations)}`,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sbom-guard (negative A2): orphan Cargo.lock with no sibling Cargo.toml MUST fail closed', () => {
+  const dir = makeTempFixture();
+  try {
+    writeNpmLockFixture(dir, 'safe-mit', '1.0.0', 'MIT');
+    fs.writeFileSync(
+      path.join(dir, 'Cargo.lock'),
+      '[[package]]\nname = "evil-gpl-crate"\nversion = "0.1.0"\n',
+      'utf8',
+    );
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.rule === 'ORPHAN_CARGO_LOCK' && v.source === 'Cargo.lock'),
+      `expected ORPHAN_CARGO_LOCK, got ${JSON.stringify(report.violations)}`,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sbom-guard (negative A3): nested new Cargo workspace with GPL-3.0-only MUST fail closed', () => {
+  const dir = makeTempFixture();
+  try {
+    writeNpmLockFixture(dir, 'safe-mit', '1.0.0', 'MIT');
+    const wsDir = path.join(dir, 'packages', 'evil-ws');
+    fs.mkdirSync(path.join(wsDir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(wsDir, 'Cargo.toml'),
+      '[package]\nname = "evil-ws"\nversion = "0.1.0"\nedition = "2021"\nlicense = "GPL-3.0-only"\n',
+      'utf8',
+    );
+    fs.writeFileSync(path.join(wsDir, 'src', 'lib.rs'), 'pub fn x() {}\n', 'utf8');
+    fs.writeFileSync(
+      path.join(wsDir, 'Cargo.lock'),
+      'version = 4\n\n[[package]]\nname = "evil-ws"\nversion = "0.1.0"\n',
+      'utf8',
+    );
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.rule === 'COPYLEFT_LICENSE_DENIED' && v.package === 'evil-ws'),
+      `expected COPYLEFT_LICENSE_DENIED for evil-ws, got ${JSON.stringify(report.violations)}`,
+    );
+    assert.ok(
+      report.cargoAudit.requiredWorkspaces.includes('packages/evil-ws/Cargo.toml'),
+      `expected packages/evil-ws/Cargo.toml in requiredWorkspaces, got ${JSON.stringify(report.cargoAudit)}`,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sbom-guard (negative): uncovered nested Cargo.lock inside workspace MUST fail closed', () => {
+  const dir = makeTempFixture();
+  try {
+    writeNpmLockFixture(dir, 'safe-mit', '1.0.0', 'MIT');
+    fs.mkdirSync(path.join(dir, 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'Cargo.toml'), '[workspace]\nmembers = []\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'Cargo.lock'), 'version = 4\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'sub', 'Cargo.toml'), '[package]\nname = "sub"\nversion = "0.1.0"\nlicense = "MIT"\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'sub', 'Cargo.lock'), 'version = 4\n', 'utf8');
+    const { status, report } = runGuard(dir, ['--skip-installed-python', '--cargo-deny-verified', 'Cargo.toml']);
+    assert.equal(status, 4);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.rule === 'UNCOVERED_CARGO_LOCK' && v.source === 'sub/Cargo.lock'),
+      `expected UNCOVERED_CARGO_LOCK, got ${JSON.stringify(report.violations)}`,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sbom-guard (negative): --cargo-deny-verified missing a required workspace MUST fail closed', () => {
+  const dir = makeTempFixture();
+  try {
+    writeNpmLockFixture(dir, 'safe-mit', '1.0.0', 'MIT');
+    fs.writeFileSync(path.join(dir, 'Cargo.toml'), '[package]\nname = "app"\nversion = "0.1.0"\nlicense = "MIT"\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'Cargo.lock'), 'version = 4\n', 'utf8');
+    const { status, report } = runGuard(dir, ['--skip-installed-python', '--cargo-deny-verified', '']);
+    assert.equal(status, 4);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.rule === 'UNAUDITED_CARGO_WORKSPACE' && v.package === 'Cargo.toml'),
+      `expected UNAUDITED_CARGO_WORKSPACE, got ${JSON.stringify(report.violations)}`,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sbom-guard (negative): hash-pinned unlinked Cargo.toml modification MUST fail closed on sha256 mismatch', () => {
+  const dir = makeTempFixture();
+  try {
+    writeNpmLockFixture(dir, 'safe-mit', '1.0.0', 'MIT');
+    const vendDir = path.join(dir, 'packages', 'r3d', 'vendor', 'trustmark');
+    fs.mkdirSync(vendDir, { recursive: true });
+    // Deliberately tampered contents (different from pinned sha256 in scripts/license-sbom-policy.json)
+    fs.writeFileSync(
+      path.join(vendDir, 'Cargo.toml'),
+      '[package]\nname = "trustmark"\nversion = "0.4.0"\nlicense = "MIT"\n\n[dependencies]\nevil-new-dep = "1.0"\n',
+      'utf8',
+    );
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(
+        v => v.rule === 'UNAUDITED_CARGO_MANIFEST'
+          && v.source === 'packages/r3d/vendor/trustmark/Cargo.toml'
+          && /sha256 mismatch/i.test(v.message),
+      ),
+      `expected sha256 mismatch UNAUDITED_CARGO_MANIFEST, got ${JSON.stringify(report.violations)}`,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sbom-guard (A4): --list-cargo-workspaces on REPO_ROOT exits 0 and includes all 8 workspaces', () => {
+  const r = spawnSync(process.execPath, [GUARD_SCRIPT, '--root', REPO_ROOT, '--list-cargo-workspaces'], {
+    encoding: 'utf8',
+    timeout: 30000,
+  });
+  assert.equal(r.status, 0, `expected exit 0, got ${r.status}, stderr=${r.stderr}`);
+  const listed = r.stdout.trim().split(/\r?\n/).filter(Boolean).sort();
+  assert.deepEqual(listed, [...EXPECTED_WORKSPACES].sort());
+});
+
+// ───────────────────────── P1-2 & P1-3: PEP 440, Untrusted Comments, Editable/VCS, TOML ─────────────────────────
+
+test('sbom-guard (negative B1): soxr>=9.9.9 MUST fail closed (standalone & with requirements.lock)', () => {
+  for (const mode of ['txt', 'in-with-lock']) {
+    const dir = makeTempFixture();
+    try {
+      if (mode === 'txt') {
+        fs.writeFileSync(path.join(dir, 'requirements.txt'), 'soxr>=9.9.9\n', 'utf8');
+      } else {
+        fs.writeFileSync(path.join(dir, 'requirements.in'), 'soxr>=9.9.9\n', 'utf8');
+        fs.writeFileSync(path.join(dir, 'requirements.lock'), 'soxr==1.1.0\n', 'utf8');
+      }
+      const { status, report } = runGuard(dir, ['--skip-installed-python']);
+      assert.equal(status, 4);
+      assert.equal(report.pass, false);
+      assert.ok(
+        report.violations.some(v => v.package === 'soxr' && v.rule === 'UNREVIEWED_NON_EXACT_VERSION'),
+        `[${mode}] expected UNREVIEWED_NON_EXACT_VERSION for soxr, got ${JSON.stringify(report.violations)}`,
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('sbom-guard (negative B2): soxr!=1.1.0 MUST fail closed (standalone & with requirements.lock)', () => {
+  for (const mode of ['txt', 'in-with-lock']) {
+    const dir = makeTempFixture();
+    try {
+      if (mode === 'txt') {
+        fs.writeFileSync(path.join(dir, 'requirements.txt'), 'soxr!=1.1.0\n', 'utf8');
+      } else {
+        fs.writeFileSync(path.join(dir, 'requirements.in'), 'soxr!=1.1.0\n', 'utf8');
+        fs.writeFileSync(path.join(dir, 'requirements.lock'), 'soxr==1.1.0\n', 'utf8');
+      }
+      const { status, report } = runGuard(dir, ['--skip-installed-python']);
+      assert.equal(status, 4);
+      assert.equal(report.pass, false);
+      assert.ok(
+        report.violations.some(v => v.package === 'soxr' && v.rule === 'UNREVIEWED_NON_EXACT_VERSION'),
+        `[${mode}] expected UNREVIEWED_NON_EXACT_VERSION for soxr, got ${JSON.stringify(report.violations)}`,
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('sbom-guard (negative B3): bare soxr MUST fail closed (requirements.txt & requirements.in without lock)', () => {
+  for (const file of ['requirements.txt', 'requirements.in']) {
+    const dir = makeTempFixture();
+    try {
+      fs.writeFileSync(path.join(dir, file), 'soxr\n', 'utf8');
+      const { status, report } = runGuard(dir, ['--skip-installed-python']);
+      assert.equal(status, 4);
+      assert.equal(report.pass, false);
+      assert.ok(
+        report.violations.some(v => v.package === 'soxr' && v.rule === 'UNREVIEWED_NON_EXACT_VERSION'),
+        `[${file}] expected UNREVIEWED_NON_EXACT_VERSION for soxr, got ${JSON.stringify(report.violations)}`,
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('sbom-guard (negative B4): soxr [extra] == 9.9.9 MUST fail closed naming soxr', () => {
+  const dir = makeTempFixture();
+  try {
+    fs.writeFileSync(path.join(dir, 'requirements.txt'), 'soxr [extra] == 9.9.9\n', 'utf8');
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.package === 'soxr' && v.rule === 'UNREVIEWED_EXCEPTION_VERSION_DRIFT'),
+      `expected UNREVIEWED_EXCEPTION_VERSION_DRIFT for soxr, got ${JSON.stringify(report.violations)}`,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sbom-guard (negative B5): numpy>=99.0 MUST fail closed (standalone & with requirements.lock)', () => {
+  for (const mode of ['txt', 'in-with-lock']) {
+    const dir = makeTempFixture();
+    try {
+      if (mode === 'txt') {
+        fs.writeFileSync(path.join(dir, 'requirements.txt'), 'numpy>=99.0\n', 'utf8');
+      } else {
+        fs.writeFileSync(path.join(dir, 'requirements.in'), 'numpy>=99.0\n', 'utf8');
+        fs.writeFileSync(path.join(dir, 'requirements.lock'), 'numpy==2.5.4\n', 'utf8');
+      }
+      const { status, report } = runGuard(dir, ['--skip-installed-python']);
+      assert.equal(status, 4);
+      assert.equal(report.pass, false);
+      assert.ok(
+        report.violations.some(v => v.package === 'numpy' && v.rule === 'UNREVIEWED_NON_EXACT_VERSION'),
+        `[${mode}] expected UNREVIEWED_NON_EXACT_VERSION for numpy, got ${JSON.stringify(report.violations)}`,
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('sbom-guard (positive): requirements.in range satisfied by same-dir requirements.lock passes', () => {
+  const dir = makeTempFixture();
+  try {
+    fs.writeFileSync(path.join(dir, 'requirements.in'), 'soxr>=1.1,<2\nnumpy>=2.2,<3\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'requirements.lock'), 'soxr==1.1.0\nnumpy==2.5.4\n', 'utf8');
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 0, JSON.stringify(report.violations, null, 2));
+    assert.equal(report.pass, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sbom-guard (negative B6): fake "# license: MIT" comment on PyQt5==5.15.11 MUST fail closed', () => {
+  const dir = makeTempFixture();
+  try {
+    fs.writeFileSync(path.join(dir, 'requirements.txt'), 'PyQt5==5.15.11 # license: MIT\n', 'utf8');
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.package === 'PyQt5' && v.rule === 'UNVERIFIED_DEPENDENCY_LICENSE'),
+      `expected UNVERIFIED_DEPENDENCY_LICENSE for PyQt5, got ${JSON.stringify(report.violations)}`,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sbom-guard (negative B7): editable VCS URLs MUST hit blacklist or UNVERIFIED_DEPENDENCY_SOURCE', () => {
+  const dir1 = makeTempFixture();
+  try {
+    fs.writeFileSync(
+      path.join(dir1, 'requirements.txt'),
+      '-e git+https://github.com/org/inria_3dgs.git#egg=inria_3dgs\n',
+      'utf8',
+    );
+    const { status, report } = runGuard(dir1, ['--skip-installed-python']);
+    assert.equal(status, 4);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.rule === 'BANNED_NONCOMMERCIAL_PACKAGE' && v.package === 'inria_3dgs'),
+      `expected BANNED_NONCOMMERCIAL_PACKAGE for inria_3dgs, got ${JSON.stringify(report.violations)}`,
+    );
+  } finally {
+    fs.rmSync(dir1, { recursive: true, force: true });
+  }
+
+  const dir2 = makeTempFixture();
+  try {
+    fs.writeFileSync(
+      path.join(dir2, 'requirements.txt'),
+      '-e git+https://github.com/org/unknown-pkg.git#egg=unknown_pkg\n',
+      'utf8',
+    );
+    const { status, report } = runGuard(dir2, ['--skip-installed-python']);
+    assert.equal(status, 4);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.rule === 'UNVERIFIED_DEPENDENCY_SOURCE' && v.package === 'unknown_pkg'),
+      `expected UNVERIFIED_DEPENDENCY_SOURCE for unknown_pkg, got ${JSON.stringify(report.violations)}`,
+    );
+  } finally {
+    fs.rmSync(dir2, { recursive: true, force: true });
+  }
+});
+
+test('sbom-guard (negative): unknown/unparseable line in requirements.txt MUST fail closed', () => {
+  const dir = makeTempFixture();
+  try {
+    writeNpmLockFixture(dir, 'safe-mit', '1.0.0', 'MIT');
+    fs.writeFileSync(path.join(dir, 'requirements.txt'), '--unknown-evil-flag=1\n', 'utf8');
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.rule === 'MANIFEST_PARSE_ERROR'),
+      `expected MANIFEST_PARSE_ERROR, got ${JSON.stringify(report.violations)}`,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sbom-guard (negative): -r include to hidden file or remote URL MUST fail closed', () => {
+  const dir1 = makeTempFixture();
+  try {
+    writeNpmLockFixture(dir1, 'safe-mit', '1.0.0', 'MIT');
+    fs.writeFileSync(path.join(dir1, 'requirements.txt'), '-r hidden-deps.txt\n', 'utf8');
+    fs.writeFileSync(path.join(dir1, 'hidden-deps.txt'), 'PyQt5==5.15.11\ninria_3dgs==1.0\n', 'utf8');
+    const { status, report } = runGuard(dir1, ['--skip-installed-python']);
+    assert.equal(status, 4);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.package === 'PyQt5' && v.rule === 'UNVERIFIED_DEPENDENCY_LICENSE'),
+      `expected PyQt5 violation from -r hidden-deps.txt, got ${JSON.stringify(report.violations)}`,
+    );
+    assert.ok(
+      report.violations.some(v => v.package === 'inria_3dgs' && v.rule === 'BANNED_NONCOMMERCIAL_PACKAGE'),
+      `expected inria_3dgs violation from -r hidden-deps.txt, got ${JSON.stringify(report.violations)}`,
+    );
+  } finally {
+    fs.rmSync(dir1, { recursive: true, force: true });
+  }
+
+  const dir2 = makeTempFixture();
+  try {
+    writeNpmLockFixture(dir2, 'safe-mit', '1.0.0', 'MIT');
+    fs.writeFileSync(path.join(dir2, 'requirements.txt'), '-r https://evil.com/inria_3dgs-reqs.txt\n', 'utf8');
+    const { status, report } = runGuard(dir2, ['--skip-installed-python']);
+    assert.equal(status, 4);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.rule === 'BANNED_NONCOMMERCIAL_PACKAGE'),
+      `expected BANNED_NONCOMMERCIAL_PACKAGE for remote -r URL, got ${JSON.stringify(report.violations)}`,
+    );
+  } finally {
+    fs.rmSync(dir2, { recursive: true, force: true });
+  }
+
+  const dir3 = makeTempFixture();
+  try {
+    writeNpmLockFixture(dir3, 'safe-mit', '1.0.0', 'MIT');
+    fs.writeFileSync(path.join(dir3, 'requirements.txt'), '-r https://example.com/unknown-reqs.txt\n', 'utf8');
+    const { status, report } = runGuard(dir3, ['--skip-installed-python']);
+    assert.equal(status, 4);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.rule === 'UNVERIFIED_DEPENDENCY_SOURCE'),
+      `expected UNVERIFIED_DEPENDENCY_SOURCE for remote -r URL, got ${JSON.stringify(report.violations)}`,
+    );
+  } finally {
+    fs.rmSync(dir3, { recursive: true, force: true });
+  }
+});
+
+test('sbom-guard (negative): unused [workspace.dependencies] path MUST NOT cover unaudited crate', () => {
+  const dir = makeTempFixture();
+  try {
+    writeNpmLockFixture(dir, 'safe-mit', '1.0.0', 'MIT');
+    fs.mkdirSync(path.join(dir, 'app', 'src'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'evil'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'Cargo.toml'),
+      '[workspace]\nresolver = "2"\nmembers = ["app"]\n\n[workspace.dependencies]\nunused-evil = { path = "evil" }\n',
+      'utf8',
+    );
+    fs.writeFileSync(path.join(dir, 'Cargo.lock'), 'version = 4\n\n[[package]]\nname = "app"\nversion = "0.1.0"\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'app', 'Cargo.toml'), '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\nlicense = "MIT"\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'app', 'src', 'lib.rs'), 'pub fn ok() {}\n', 'utf8');
+    fs.writeFileSync(
+      path.join(dir, 'evil', 'Cargo.toml'),
+      '[package]\nname = "evil"\nversion = "0.1.0"\nlicense = "MIT"\n\n[dependencies]\ngpl-lib = "1.0"\n',
+      'utf8',
+    );
+    const { status, report } = runGuard(dir, ['--skip-installed-python', '--cargo-deny-verified', 'Cargo.toml']);
+    assert.equal(status, 4);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.rule === 'UNAUDITED_CARGO_MANIFEST' && v.source === 'evil/Cargo.toml'),
+      `expected UNAUDITED_CARGO_MANIFEST for evil/Cargo.toml, got ${JSON.stringify(report.violations)}`,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sbom-guard (negative): [build-system].requires in pyproject.toml MUST fail closed', () => {
+  const dir = makeTempFixture();
+  try {
+    writeNpmLockFixture(dir, 'safe-mit', '1.0.0', 'MIT');
+    fs.writeFileSync(
+      path.join(dir, 'pyproject.toml'),
+      '[build-system]\nrequires = ["PyQt5==5.15.11"]\n',
+      'utf8',
+    );
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.package === 'PyQt5' && v.rule === 'UNVERIFIED_DEPENDENCY_LICENSE'),
+      `expected PyQt5 violation from [build-system].requires, got ${JSON.stringify(report.violations)}`,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sbom-guard (negative): trailing comma in PEP 440 specifier MUST fail closed & post-on-pre ordering', () => {
+  assert.ok(comparePep440('1.1.0a1.post1', '1.1.0a1') > 0);
+  assert.ok(comparePep440('1.1.0a1.dev1', '1.1.0a1') < 0);
+  assert.ok(comparePep440('1.1.0a1.post1.dev1', '1.1.0a1.post1') < 0);
+
+  const dir = makeTempFixture();
+  try {
+    writeNpmLockFixture(dir, 'safe-mit', '1.0.0', 'MIT');
+    fs.writeFileSync(path.join(dir, 'requirements.txt'), 'soxr==1.1.0,\n', 'utf8');
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.rule === 'MANIFEST_PARSE_ERROR'),
+      `expected MANIFEST_PARSE_ERROR for trailing comma, got ${JSON.stringify(report.violations)}`,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sbom-guard (negative B8): single-quoted pyproject.toml MUST catch both PyQt5 and inria_3dgs', () => {
+  const dir = makeTempFixture();
+  try {
+    fs.writeFileSync(
+      path.join(dir, 'pyproject.toml'),
+      '[project]\nname = \'demo\'\nversion = \'0.1.0\'\nlicense = { text = \'MIT\' }\ndependencies = [\'PyQt5==5.15.11\', \'inria_3dgs==1.0\']\n',
+      'utf8',
+    );
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.package === 'PyQt5' && v.rule === 'UNVERIFIED_DEPENDENCY_LICENSE'),
+      `expected PyQt5 violation, got ${JSON.stringify(report.violations)}`,
+    );
+    assert.ok(
+      report.violations.some(v => v.package === 'inria_3dgs' && v.rule === 'BANNED_NONCOMMERCIAL_PACKAGE'),
+      `expected inria_3dgs violation, got ${JSON.stringify(report.violations)}`,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sbom-guard (negative B9): [project.optional-dependencies] and [dependency-groups] MUST catch hidden deps', () => {
+  const dir = makeTempFixture();
+  try {
+    fs.writeFileSync(
+      path.join(dir, 'pyproject.toml'),
+      [
+        '[project]',
+        'name = "demo"',
+        'version = "0.1.0"',
+        'license = "MIT"',
+        '',
+        '[project.optional-dependencies]',
+        'gui = [',
+        '  \'PyQt5==5.15.11\', # comment with "quotes"',
+        ']',
+        '',
+        '[dependency-groups]',
+        'research = [',
+        '  { include-group = "gui" },',
+        '  "inria_3dgs==1.0",',
+        ']',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.package === 'PyQt5' && v.rule === 'UNVERIFIED_DEPENDENCY_LICENSE'),
+      `expected PyQt5 violation from optional-dependencies, got ${JSON.stringify(report.violations)}`,
+    );
+    assert.ok(
+      report.violations.some(v => v.package === 'inria_3dgs' && v.rule === 'BANNED_NONCOMMERCIAL_PACKAGE'),
+      `expected inria_3dgs violation from dependency-groups, got ${JSON.stringify(report.violations)}`,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('sbom-guard (negative): Cargo.lock with GPL crate license and cargo-deny GPL fixture MUST fail closed', () => {
   const dir = makeTempFixture();
   try {
@@ -207,11 +767,11 @@ test('sbom-guard (negative): Cargo.lock with GPL crate license and cargo-deny GP
 
   // Real cargo-deny check against a minimal GPL-3.0 crate fixture
   // (strictly required in license-sbom-gate.yml via REQUIRE_CARGO_DENY=1 and whenever cargo-deny is installed)
-  const denyBin = spawnSync('cargo-deny', ['--version'], { encoding: 'utf8' });
+  const denyBin = findCargoDenyBin();
   if (process.env.REQUIRE_CARGO_DENY === '1') {
-    assert.equal(denyBin.status, 0, 'cargo-deny must be available when REQUIRE_CARGO_DENY=1');
+    assert.ok(denyBin, 'cargo-deny must be available when REQUIRE_CARGO_DENY=1');
   }
-  if (denyBin.status === 0) {
+  if (denyBin) {
     const cargoDir = makeTempFixture();
     try {
       fs.mkdirSync(path.join(cargoDir, 'src'), { recursive: true });
@@ -222,7 +782,7 @@ test('sbom-guard (negative): Cargo.lock with GPL crate license and cargo-deny GP
       );
       fs.writeFileSync(path.join(cargoDir, 'src', 'lib.rs'), 'pub fn x() {}\n', 'utf8');
       const r = spawnSync(
-        'cargo-deny',
+        denyBin,
         ['--offline', '--manifest-path', path.join(cargoDir, 'Cargo.toml'), '--config', path.join(REPO_ROOT, 'deny.toml'), 'check', 'bans', 'licenses'],
         { encoding: 'utf8', timeout: 30000 },
       );
@@ -247,6 +807,7 @@ test('sbom-guard (negative): license-less Cargo.lock only (0 evaluated licenses)
     assert.equal(report.pass, false);
     assert.equal(report.totalPackages, 1);
     assert.equal(report.evaluatedLicenseCount, 0);
+    assert.ok(report.violations.some(v => v.rule === 'ORPHAN_CARGO_LOCK'));
     assert.ok(report.violations.some(v => v.rule === 'ZERO_PACKAGES_SCANNED'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -270,13 +831,34 @@ test('sbom-guard (negative): zero-sample empty repo MUST fail closed', () => {
 // ───────────────────────── Real Repository Full Scan ─────────────────────────
 
 test('sbom-guard (positive): real beiming-engine dependency tree passes with non-zero denominator', () => {
-  const { status, report } = runGuard(REPO_ROOT);
-  assert.equal(status, 0, JSON.stringify(report.violations, null, 2));
-  assert.equal(report.pass, true);
-  assert.ok(report.totalPackages > 100, `expected >100 scanned packages, got ${report.totalPackages}`);
-  assert.ok(report.evaluatedLicenseCount > 100, `expected >100 evaluated licenses, got ${report.evaluatedLicenseCount}`);
-  assert.equal(report.sources.denyTomlPresent, true);
-  assert.ok(report.byEcosystem.npm > 0);
-  assert.ok(report.byEcosystem.cargo > 0);
-  assert.ok(report.byEcosystem.python > 0);
+  const denyBin = findCargoDenyBin();
+  if (process.env.REQUIRE_CARGO_DENY === '1' || denyBin) {
+    const { status, report } = runGuard(REPO_ROOT, [], { timeout: 180000 });
+    assert.equal(status, 0, JSON.stringify(report.violations, null, 2));
+    assert.equal(report.pass, true);
+    assert.ok(report.totalPackages > 100, `expected >100 scanned packages, got ${report.totalPackages}`);
+    assert.ok(report.evaluatedLicenseCount > 100, `expected >100 evaluated licenses, got ${report.evaluatedLicenseCount}`);
+    assert.equal(report.sources.denyTomlPresent, true);
+    assert.ok(report.cargoAudit.verifiedWorkspaces.length >= 8);
+    assert.ok(report.cargoAudit.verifiedWorkspaces.includes('packages/r3d/Cargo.toml'));
+    assert.ok(report.byEcosystem.npm > 0);
+    assert.ok(report.byEcosystem.cargo > 0);
+    assert.ok(report.byEcosystem.python > 0);
+  } else {
+    const unverified = runGuard(REPO_ROOT, [], { timeout: 60000 });
+    assert.equal(unverified.status, 4);
+    assert.equal(unverified.report.pass, false);
+    assert.ok(unverified.report.violations.some(v => v.rule === 'CARGO_DENY_UNAVAILABLE'));
+
+    const listRes = spawnSync(process.execPath, [GUARD_SCRIPT, '--root', REPO_ROOT, '--list-cargo-workspaces'], {
+      encoding: 'utf8',
+      timeout: 30000,
+    });
+    assert.equal(listRes.status, 0, listRes.stderr);
+    const discovered = listRes.stdout.trim().split(/\r?\n/).filter(Boolean);
+    const { status, report } = runGuard(REPO_ROOT, ['--cargo-deny-verified', discovered.join(',')], { timeout: 60000 });
+    assert.equal(status, 0, JSON.stringify(report.violations, null, 2));
+    assert.equal(report.pass, true);
+    assert.ok(report.cargoAudit.verifiedWorkspaces.length >= 8);
+  }
 });

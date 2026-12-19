@@ -128,5 +128,12 @@
       "license": "OFL-1.1 AND FSL-1.1-ALv2",
       "reason": "Pre-existing packages/r3d fonts/media crate governed by docs/rights/fsl-boundary.md and SIL OFL 1.1."
     }
+  ],
+  "unlinkedCargoManifestExceptions": [
+    {
+      "path": "packages/r3d/vendor/trustmark/Cargo.toml",
+      "sha256": "73e89bdaa69eb02954278c4abbcfa58e3ed872b54821cd6c1df10f4a718a66fd",
+      "reason": "Pre-existing unlinked vendored MIT crate (Adobe trustmark 0.4.0) listed in packages/r3d/vendor/vendor.toml; hash-pinned so any modification fails closed."
+    }
   ]
 }

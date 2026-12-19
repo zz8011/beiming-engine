@@ -44,11 +44,23 @@ jobs:
           install -m 0755 "$TMPDIR/cargo-deny" "$HOME/.local/bin/cargo-deny"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/cargo-deny" --version
-      - name: Run cargo-deny bans and licenses gate on Rust workspaces
+      - name: Run cargo-deny bans and licenses gate on all discovered Rust workspaces
         run: |
           set -euo pipefail
-          cargo-deny --manifest-path packages/for3d/Cargo.toml --config deny.toml check bans licenses
-          cargo-deny --manifest-path beiming/sources/core/path/Cargo.toml --config deny.toml check bans licenses
+          DISCOVERED="$(node scripts/license-sbom-guard.mjs --root . --list-cargo-workspaces)"
+          mapfile -t WORKSPACES < <(printf '%s\n' "$DISCOVERED" | sed '/^[[:space:]]*$/d')
+          if [ "${#WORKSPACES[@]}" -eq 0 ]; then
+            echo "ERROR: no Cargo workspaces discovered" >&2
+            exit 1
+          fi
+          echo "Discovered ${#WORKSPACES[@]} Cargo workspace(s):"
+          for manifest in "${WORKSPACES[@]}"; do
+            echo "  - $manifest"
+          done
+          for manifest in "${WORKSPACES[@]}"; do
+            echo "=== cargo-deny: $manifest ==="
+            cargo-deny --manifest-path "$manifest" --config deny.toml check bans licenses
+          done
       - name: Run 3 deterministic A-tier gates tests (Manifold / glTF / EXR + negative fail-closed)
         run: node --test packages/aesthetic-gates/gates.test.mjs
       - name: Run license SBOM negative fail-closed self-tests
