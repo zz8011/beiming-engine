@@ -181,7 +181,8 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: packages/r3d -> ${{ steps.prep.outputs.rust_cache_target }}
-          prefix-key: r3d-v2-${{ matrix.platform }}
+          # v3 对应 debug=0 + strip=none 发布构建指纹，避开旧 r3d-v2 含 line-tables-only 的 3.6GB 缓存命中后无法保存新缓存
+          prefix-key: r3d-v3-${{ matrix.platform }}
           cache-on-failure: true
       - name: 清理磁盘并安装 Linux 原生编译依赖
         if: matrix.platform == 'linux-x64' && runner.environment != 'self-hosted'
@@ -201,6 +202,8 @@ jobs:
       - name: 预编译 beiming-r3d-bundle 动态库（拆分出主构建 60m 计时）
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/r3d-target
+          CARGO_PROFILE_RELEASE_DEBUG: '0'
+          CARGO_PROFILE_RELEASE_STRIP: none
         run: |
           set -euo pipefail
           BUNDLE_TARGET="$CARGO_TARGET_DIR/beiming_r3d-bundle"
@@ -211,9 +214,32 @@ jobs:
               --manifest-path engine/bundle/Cargo.toml \
               --target-dir "$BUNDLE_TARGET"
           )
+      - name: 预编译 beiming-r3d-cli 依赖与库目标（拆分出主构建 60m 计时）
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/r3d-target
+          CARGO_PROFILE_RELEASE_DEBUG: '0'
+          CARGO_PROFILE_RELEASE_STRIP: none
+          CARGO_PROFILE_DIST_DEBUG: '0'
+          CARGO_PROFILE_DIST_STRIP: none
+        run: |
+          set -euo pipefail
+          # 仅预编译全部依赖与 beiming-r3d-cli 库目标（不触发最终 bin 的 ThinLTO/链接），
+          # 与后续 pack 步骤保持完全一致的 --target-dir 与 profile 环境变量，避免 Cargo 指纹漂移重编；
+          # 关闭发布归档本就会剥离/删除的 line-tables-only 调试信息，并显式设 strip=none 防止 rustc 自剥离破坏 macOS allow-jit 签名
+          (
+            cd packages/r3d
+            unset BEIMING_R3D_BUNDLE_SKIP BEIMING_R3D_HOME
+            cargo build --profile dist --locked --lib \
+              -p beiming-r3d-cli --no-default-features \
+              --target-dir "$CARGO_TARGET_DIR"
+          )
       - name: 构建并打包原生运行时归档（--profile dist）
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/r3d-target
+          CARGO_PROFILE_RELEASE_DEBUG: '0'
+          CARGO_PROFILE_RELEASE_STRIP: none
+          CARGO_PROFILE_DIST_DEBUG: '0'
+          CARGO_PROFILE_DIST_STRIP: none
         run: |
           set -euo pipefail
           node tools/ci/package-native-release.mjs pack \
