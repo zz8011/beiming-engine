@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
+import { sha256Hex } from './compliance-dag.mjs';
 import {
   COMPLIANCE_STAGES, MeshComplianceError, advanceComplianceDag, buildGltfpackArgs,
   canonicalHash, canonicalJson, createComplianceDag, evaluateGltfValidatorReport,
@@ -123,10 +125,16 @@ test('glTF-Validator 零容错门禁：numErrors>0、缺 issues、非法 JSON、
   checkSample(true, '缺 issues 与非法 JSON 拦截');
 
   const noisy = cleanReport(); noisy.issues.numWarnings = 2; noisy.issues.numHints = 1;
-  const noisyVerdict = evaluateGltfValidatorReport(noisy, { maxWarnings: 1, maxHints: 0 });
+  const noisyVerdict = evaluateGltfValidatorReport(noisy, { maxWarnings: 2, maxHints: 1 });
   assert.equal(noisyVerdict.status, 'FAIL');
-  assert.deepEqual(noisyVerdict.violations, ['WARNINGS_EXCEEDED', 'HINTS_EXCEEDED']);
-  checkSample(noisyVerdict.status === 'FAIL', '告警/提示预算拦截');
+  assert.deepEqual(noisyVerdict.violations, ['REPORT_COUNT_MISMATCH:numWarnings', 'REPORT_COUNT_MISMATCH:numHints']);
+  checkSample(noisyVerdict.status === 'FAIL', '计数与 messages 双向不一致拦截');
+
+  const budgetNoisy = cleanReport(); budgetNoisy.issues.numWarnings = 2; budgetNoisy.issues.numHints = 1;
+  budgetNoisy.issues.messages = [{ severity: 1 }, { severity: 1 }, { severity: 3 }];
+  const budgetVerdict = evaluateGltfValidatorReport(budgetNoisy, { maxWarnings: 1, maxHints: 0 });
+  assert.deepEqual(budgetVerdict.violations, ['WARNINGS_EXCEEDED', 'HINTS_EXCEEDED']);
+  checkSample(budgetVerdict.status === 'FAIL', '告警/提示预算拦截');
 
   const tampered = cleanReport(); tampered.issues.messages = [{ severity: 0, message: '隐藏错误' }];
   const tamperedHash = evaluateGltfValidatorReport(clean, { expectedHash: 'a'.repeat(64) });
@@ -138,6 +146,43 @@ test('glTF-Validator 零容错门禁：numErrors>0、缺 issues、非法 JSON、
   const oobVerdict = evaluateGltfValidatorReport(oob, { bounds: { min: [-2, -2, -2], max: [2, 2, 2] } });
   assert.ok(oobVerdict.violations.includes('BOUNDS_OUT_OF_RANGE'));
   checkSample(oobVerdict.status === 'FAIL', '越界几何边界拦截');
+});
+
+test('纯 JS SHA-256 与 FIPS/node:crypto 标准向量逐字节一致', () => {
+  const vectors = ['', 'abc', '北冥-engine-🚀', 'a'.repeat(55), 'a'.repeat(56), 'a'.repeat(64), 'a'.repeat(1000)];
+  for (const v of vectors) {
+    const expected = createHash('sha256').update(v).digest('hex');
+    assert.equal(sha256Hex(v), expected);
+    assert.equal(canonicalHash(v), createHash('sha256').update(JSON.stringify(v)).digest('hex'));
+    checkSample(true, 'SHA-256 向量一致');
+  }
+  assert.equal(sha256Hex('abc'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+});
+
+test('克隆合法状态替换 assetId 继续推进立即抛 STATE_TAMPERED', () => {
+  const base = advanceComplianceDag(createComplianceDag({ assetId: 'asset/a', source: 's' }), 'ingest', { ok: 1 });
+  const cloned = { ...base, assetId: 'asset/evil', receipts: base.receipts.map(r => ({ ...r })) };
+  assert.throws(() => advanceComplianceDag(cloned, 'topology_sanitize', {}), { code: 'STATE_TAMPERED' });
+  checkSample(true, '克隆篡改 assetId 拦截');
+});
+
+test('glTF-Validator 计数双向一致性与未知 severity/非对象条目零容错拦截', () => {
+  const mismatch = cleanReport(); mismatch.issues.numWarnings = 1;
+  const mVerdict = evaluateGltfValidatorReport(mismatch, { maxWarnings: 1 });
+  assert.equal(mVerdict.status, 'FAIL');
+  assert.ok(mVerdict.violations.includes('REPORT_COUNT_MISMATCH:numWarnings'));
+  checkSample(mVerdict.status === 'FAIL', 'issues[key] > seen 且未截断拦截');
+
+  for (const bad of [[{ severity: 99 }], [null], ['x'], [42], [[]], [{ severity: '0' }], [new Date()], [undefined]]) {
+    const report = cleanReport(); report.issues.messages = bad;
+    const verdict = evaluateGltfValidatorReport(report);
+    assert.equal(verdict.status, 'FAIL', `必须拒绝 ${String(bad)}`);
+    assert.ok(verdict.violations.includes('INVALID_MESSAGE_ENTRY'));
+    checkSample(true, '未知 severity/非对象条目拦截');
+  }
+  const truncBad = cleanReport(); truncBad.issues.truncated = true; truncBad.issues.messages = [{ severity: 99 }];
+  assert.equal(evaluateGltfValidatorReport(truncBad).status, 'FAIL');
+  checkSample(true, '截断报告仍拦截未知 severity');
 });
 
 test('真实样本分母打印且 0 样本判 FAIL', () => {

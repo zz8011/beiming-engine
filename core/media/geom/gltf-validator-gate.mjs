@@ -39,15 +39,22 @@ export function evaluateGltfValidatorReport(input, options = {}) {
       else counts[key] = issues[key];
     }
     if (issues.messages !== undefined && !Array.isArray(issues.messages)) violations.push('INVALID_MESSAGES');
-    if (Array.isArray(issues.messages) && issues.truncated !== true) {
+    if (Array.isArray(issues.messages)) {
       const observed = { numErrors: 0, numWarnings: 0, numHints: 0 };
       for (const msg of issues.messages) {
-        if (msg?.severity === 0) observed.numErrors++;
-        else if (msg?.severity === 1) observed.numWarnings++;
-        else if (msg?.severity === 3) observed.numHints++;
+        const proto = msg && typeof msg === 'object' && !Array.isArray(msg) ? Object.getPrototypeOf(msg) : undefined;
+        if (proto === undefined || (proto !== Object.prototype && proto !== null) || ![0, 1, 2, 3].includes(msg.severity)) {
+          violations.push('INVALID_MESSAGE_ENTRY');
+          continue;
+        }
+        if (msg.severity === 0) observed.numErrors++;
+        else if (msg.severity === 1) observed.numWarnings++;
+        else if (msg.severity === 3) observed.numHints++;
       }
-      for (const [key, seen] of Object.entries(observed)) {
-        if (nonNegInt(issues[key]) && seen > issues[key]) violations.push(`REPORT_COUNT_MISMATCH:${key}`);
+      if (issues.truncated !== true) {
+        for (const [key, seen] of Object.entries(observed)) {
+          if (nonNegInt(issues[key]) && seen !== issues[key]) violations.push(`REPORT_COUNT_MISMATCH:${key}`);
+        }
       }
     }
     if (counts.numErrors > 0) violations.push('ERRORS_PRESENT');
