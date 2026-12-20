@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { parse as parseYaml } from '../../core/foundation/yaml.mjs';
 import { REPO, makeRepo, runNode } from './helpers.mjs';
@@ -1588,34 +1589,133 @@ test('ci.yml：unit (Node 22) 汇总门沿用旧检查名，任一片失败、�
   }
 });
 
-test('release.yml：只能手动触发，默认演练；先复用 ci.yml 与双构建 job（beiming-for3D WASM + 三平台原生运行时），只有发版 job 有写权限，先建 Draft Release 上传资产与 SHA256SUMS 转正式后再发 npm', async () => {
-  const text = read('.github/workflows/release.yml'), jobs = jobsOf(text);
-  assert.deepEqual(Object.keys(jobs), ['guard', 'ci', 'build-for3d-wasm', 'build-r3d', 'release']);
+// 两段式 PR 发版核心安全与结构守卫（供正向校验与负向变异自检共用）
+function assertReleaseTwoStageSecurity(text) {
+  const doc = parseYaml(text, { strict: true, uniqueKeys: true });
+  const jobs = jobsOf(text);
+  assert.deepEqual(
+    Object.keys(jobs),
+    ['guard', 'prepare-pr', 'ci', 'build-for3d-wasm', 'build-r3d', 'release-dry-run', 'publish-release'],
+    'release.yml 必须是七个明确分工的 job：guard / prepare-pr / ci / build-for3d-wasm / build-r3d / release-dry-run / publish-release',
+  );
+
+  // 1) 全文非注释执行行严禁出现任何向 main 推送提交的命令
+  for (const b of runBlocks(text, '.github/workflows/release.yml')) {
+    const activeLines = b.text
+      .split(/\r?\n/)
+      .map(l => l.replace(/(^|\s)#.*$/, '').trim())
+      .filter(Boolean);
+    for (const line of activeLines) {
+      assert.doesNotMatch(
+        line,
+        /\bgit\s+push\b[^\n]*(?::(?:refs\/heads\/)?main(?:\b|$)|\borigin\s+(?:refs\/heads\/)?main(?:\b|$))/i,
+        `release.yml:${b.line} 禁止向 main 推送提交：${line}`,
+      );
+    }
+  }
+
+  // 2) environment: production-release 只能且必须声明在 publish-release 正式发版 job
+  const envNameOf = job => (typeof job?.environment === 'string' ? job.environment : job?.environment?.name);
+  assert.equal(envNameOf(doc.jobs['publish-release']), 'production-release', 'publish-release 必须显式声明 environment: production-release');
+  for (const nonProd of ['guard', 'prepare-pr', 'ci', 'build-for3d-wasm', 'build-r3d', 'release-dry-run']) {
+    assert.equal(envNameOf(doc.jobs[nonProd]), undefined, `${nonProd} 不得声明 environment: production-release（确保演练与准备 PR 不触发审批）`);
+  }
+
+  // 3) guard / prepare-pr / release-dry-run 严禁触碰 NPM_TOKEN（密钥只存在于 production-release 环境）
+  for (const noSecretJob of ['guard', 'prepare-pr', 'release-dry-run']) {
+    assert.doesNotMatch(jobs[noSecretJob], /NPM_TOKEN|NODE_AUTH_TOKEN/, `${noSecretJob} 不得读取或引用 NPM_TOKEN`);
+  }
+
+  // 4) guard 必须包含前置 Fail-Fast 校验（分支、本地/远端标签冲突、changelog 切段与散落片段、5 项轻检查、notes 长度、洁净工作区）
+  const guardSteps = doc.jobs.guard.steps ?? [];
+  const branchStep = guardSteps.find(s => typeof s.run === 'string' && s.run.includes('refs/heads/main'));
+  const preflightStep = guardSteps.find(s => s.id === 'preflight');
+  assert.ok(branchStep, 'guard 缺分支校验步骤');
+  assert.match(branchStep.run, /"\$GITHUB_REF" != "refs\/heads\/main"[\s\S]*exit 2/, 'guard 分支校验必须对非 main 退出 2');
+  assert.ok(preflightStep && typeof preflightStep.run === 'string', 'guard 缺 id: preflight 前置 Fail-Fast 校验步骤');
+  assert.match(preflightStep.run, /git ls-remote --tags origin "refs\/tags\/v\$ver"/, 'guard 必须校验远端标签冲突');
+  assert.match(preflightStep.run, /git rev-parse -q --verify "refs\/tags\/v\$ver"/, 'guard 必须校验本地标签冲突');
+  assert.match(preflightStep.run, /mode=prepare-pr/, 'guard 检测到未切段或散落片段时必须提示先跑 mode=prepare-pr');
+  assert.match(preflightStep.run, /changelog\.mjs check --file CHANGELOG\.md --json/, 'guard 必须校验 changelog.d/ 无未并入片段');
+  for (const [label, re] of [
+    ['repo-check', /node tools\/repo-check\.mjs\b/],
+    ['guard', /node beiming\/kernel\/guard\.mjs\b/],
+    ['changelog check', /node tests\/ci\/changelog\.mjs check --file CHANGELOG\.md\b/],
+    ['sync-agent-versions --check', /node tools\/sync-agent-versions\.mjs --check\b/],
+    ['pack-files --check', /node tools\/pack-files\.mjs --check\b/],
+  ]) {
+    assert.match(preflightStep.run, re, `guard publish 前置门禁缺少轻检查：${label}`);
+  }
+  assert.match(preflightStep.run, /changelog\.mjs notes "v\$version"[^\n]*--out out\/release\/notes\.md/, 'guard 必须提前生成 notes.md');
+  assert.match(preflightStep.run, /-gt 120000/, 'guard 必须提前校验 notes.md 字符数上限（<= 125000）');
+  assert.match(preflightStep.run, /git diff --quiet[\s\S]*git status --porcelain/, 'guard 必须校验工作区零未提交 diff');
+
+  // 5) publish-release 必须在 git tag / gh release create / npm publish 之前校验 NPM_TOKEN 非空，且不改版本、不推 main
+  const pubSteps = doc.jobs['publish-release'].steps ?? [];
+  const tokenIdx = pubSteps.findIndex(s => s.env?.NODE_AUTH_TOKEN === '${{ secrets.NPM_TOKEN }}' && typeof s.run === 'string' && s.run.includes('缺令牌') && s.run.includes('exit 3'));
+  const tagIdx = pubSteps.findIndex(s => typeof s.run === 'string' && s.run.includes('git tag "v$VERSION"'));
+  const releaseIdx = pubSteps.findIndex(s => typeof s.run === 'string' && s.run.includes('gh release create'));
+  const publishIdx = pubSteps.findIndex(s => typeof s.run === 'string' && s.run.includes('npm publish --provenance'));
+  assert.ok(tokenIdx >= 0, 'publish-release 必须校验 production-release 环境的 NPM_TOKEN 非空');
+  assert.ok(tagIdx >= 0 && releaseIdx >= 0 && publishIdx >= 0, 'publish-release 缺打标签 / 建 Release / 发 npm 步骤');
+  assert.ok(tokenIdx < tagIdx && tokenIdx < releaseIdx && tokenIdx < publishIdx, 'publish-release 的 NPM_TOKEN 非空校验必须严格早于 git tag / gh release create / npm publish');
+  assert.ok(tagIdx <= releaseIdx && releaseIdx < publishIdx, '必须先打标签并建 Draft Release 上传资产转正式，再 npm publish 杜绝 postinstall 404 竞态');
+  assert.match(pubSteps[releaseIdx].run, /--draft\b/, '建 Release 必须先以 --draft 上传全部资产');
+  assert.match(pubSteps[releaseIdx].run, /gh release edit "v\$VERSION"[^\n]*--draft=false/, '资产上传完成后再将 Release 转为正式公开');
+  for (const s of pubSteps) {
+    if (typeof s.run === 'string') {
+      assert.doesNotMatch(s.run, /\bnpm version\b/, 'publish-release 严禁改写版本号再回推 main');
+      assert.doesNotMatch(s.run, /\bgit commit\b/, 'publish-release 严禁产生新提交回推 main');
+    }
+  }
+
+  // 6) prepare-pr 仅推 release/v* 分支建 PR；release-dry-run 只读零远端写操作
+  assert.match(jobs['prepare-pr'], /gh pr create/, 'prepare-pr 必须创建 Release PR');
+  assert.match(jobs['prepare-pr'], /refs\/heads\/\$BRANCH/, 'prepare-pr 只能推送独立发版分支');
+  assert.doesNotMatch(jobs['prepare-pr'], /npm publish|gh release create/, 'prepare-pr 不得执行对外发版');
+  assert.equal(doc.jobs['release-dry-run'].permissions?.contents, 'read', 'release-dry-run 必须保持只读权限');
+  assert.doesNotMatch(jobs['release-dry-run'], /\bgit push\b|\bgit tag\b|gh release|npm publish/, 'release-dry-run 不得包含任何远端写操作');
+
+  return { doc, jobs };
+}
+
+test('release.yml：两段式 PR 发版与 production-release 环境审批门控、guard 无密钥 Fail-Fast、保留双构建与 FFmpeg 锁定及原生打包闭环', async () => {
+  const text = read('.github/workflows/release.yml');
+  const { doc: releaseDoc, jobs } = assertReleaseTwoStageSecurity(text);
   assert.doesNotMatch(text, /\n {2}push:|tags:|pull_request/, '只能手动触发');
   assert.match(text, /workflow_dispatch:/);
-  assert.match(text, /options: \[prerelease, patch, minor, major, current\]/);
-  assert.match(text, /dry_run:\n(?: {8}.*\n)*? {8}default: true/, '默认是演练');
+  assert.match(text, /mode:\n(?: {8}.*\n)*? {8}options: \[dry-run, prepare-pr, publish\]\n {8}default: dry-run/, '默认模式必须是 dry-run 防误点');
+  assert.match(text, /bump:\n(?: {8}.*\n)*? {8}options: \[prerelease, patch, minor, major, current\]/);
   assert.match(text, /rebuild_r3d:\n(?: {8}.*\n)*? {8}default: false/, '支持强制重编原生运行时，默认按源码树与清单自动判定');
   assert.match(jobs.ci, /uses: \.\/\.github\/workflows\/ci\.yml/);
+  assert.match(jobs.ci, /if: inputs\.mode != 'prepare-pr'/, 'prepare-pr 不触发耗时全量 CI，快速出 PR');
   assert.match(jobs.ci, /permissions:\n {6}contents: read\n {6}actions: read/, 'release.yml 调用 ci.yml 时需透传只读 actions: read 供汇总门核对矩阵各路');
   assert.match(text, /^permissions:\n {2}contents: read$/m);
   const writers = Object.entries(jobs).filter(([, v]) => /contents: write/.test(v)).map(([k]) => k);
-  assert.deepEqual(writers, ['release']);
-  // 选错分支在第一个 job 就失败，不等整套 CI；guard 同时判定 need_r3d_build
-  assert.match(jobs.guard, /"\$GITHUB_REF" != "refs\/heads\/main"[\s\S]*exit 2/);
+  assert.deepEqual(writers, ['prepare-pr', 'publish-release'], '仅 prepare-pr（推 release/v* 建 PR）与 publish-release（打标建 Release）有写权限');
+  assert.equal(releaseDoc.jobs['prepare-pr'].permissions?.['pull-requests'], 'write', 'prepare-pr 需要 pull-requests: write 创建或更新 Release PR');
+  assert.equal(releaseDoc.jobs['publish-release'].permissions?.['id-token'], 'write', 'publish-release 需要 id-token: write 生成 npm provenance');
+  for (const [k, job] of Object.entries(releaseDoc.jobs)) {
+    if (k === 'ci') continue;
+    assert.match(String(job['timeout-minutes']), /^\d+$/, `${k} 必须声明 timeout-minutes`);
+  }
+
+  // guard 判定 need_r3d_build，全流水线锁定同一 github.sha 避免审批等待期漂移
   assert.match(jobs.guard, /node tools\/ci\/package-native-release\.mjs check-needed/);
+  assert.match(jobs.ci, /ref: \$\{\{ github\.sha \}\}/);
   assert.match(jobs['build-r3d'], /platform: darwin-arm64\n\s+runs_on: '\["macos-26"\]'/);
   assert.match(jobs['build-r3d'], /xcodebuild -downloadComponent MetalToolchain/);
   assert.match(jobs.ci, /needs: guard/);
-  // beiming-for3D WASM 独立构建与烟测
+  // beiming-for3D WASM 独立构建与烟测（prepare-pr 跳过）
   assert.match(jobs['build-for3d-wasm'], /needs: guard/);
+  assert.match(jobs['build-for3d-wasm'], /if: inputs\.mode != 'prepare-pr'/);
   assert.match(jobs['build-for3d-wasm'], /npm run for3d:build:wasm/);
   assert.match(jobs['build-for3d-wasm'], /npm run for3d:test/);
   assert.match(jobs['build-for3d-wasm'], /node tests\/for3d\/smoke\.mjs/);
   assert.match(jobs['build-for3d-wasm'], /name: for3d-wasm/);
-  // 三平台原生运行时构建矩阵（darwin-arm64 / linux-x64 / win32-x64）
+  // 三平台原生运行时构建矩阵（darwin-arm64 / linux-x64 / win32-x64；prepare-pr 跳过）
   assert.match(jobs['build-r3d'], /needs: guard/);
-  assert.match(jobs['build-r3d'], /if: needs\.guard\.outputs\.need_r3d_build == 'true'/);
+  assert.match(jobs['build-r3d'], /if: inputs\.mode != 'prepare-pr' && needs\.guard\.outputs\.need_r3d_build == 'true'/);
   for (const plat of ['darwin-arm64', 'linux-x64', 'win32-x64']) {
     assert.match(jobs['build-r3d'], new RegExp(`platform: ${plat}`), `build-r3d 缺少平台 ${plat}`);
   }
@@ -1629,7 +1729,6 @@ test('release.yml：只能手动触发，默认演练；先复用 ci.yml 与双�
   assert.match(jobs['build-r3d'], /cargo build --release --locked --lib[\s\S]*--manifest-path engine\/bundle\/Cargo\.toml/);
   assert.match(jobs['build-r3d'], /cargo build --profile dist --locked --lib[\s\S]*-p beiming-r3d-cli --no-default-features/);
   assert.match(jobs['build-r3d'], /--target-dir "\$CARGO_TARGET_DIR"/);
-  const releaseDoc = parseYaml(text, { strict: true, uniqueKeys: true });
   assert.equal(releaseDoc.jobs['build-r3d']['timeout-minutes'], 90, 'build-r3d 须保留 90 分钟时限（不放宽超时）');
   assert.equal(releaseDoc.jobs['build-r3d'].env, undefined, 'build-r3d 作业级 env 不得定义引用 runner.temp 的 CARGO_TARGET_DIR');
   const buildR3dSteps = releaseDoc.jobs['build-r3d'].steps;
@@ -1651,10 +1750,23 @@ test('release.yml：只能手动触发，默认演练；先复用 ci.yml 与双�
     assert.equal(step?.env?.CARGO_PROFILE_DIST_DEBUG, '0', `${label}须关闭会被 strip/删 pdb/dsymutil 丢弃的 dist line-tables-only 调试信息`);
     assert.equal(step?.env?.CARGO_PROFILE_DIST_STRIP, 'none', `${label}须显式设置 dist strip=none，防止 debug=0 触发 rustc 自动剥离破坏 macOS allow-jit 签名`);
   }
-  // release 汇总依赖四路；build-r3d 在 need_r3d_build == 'false' 时允许 skipped
-  assert.match(jobs.release, /needs: \[guard, ci, build-for3d-wasm, build-r3d\]/);
-  assert.match(jobs.release, /!cancelled\(\)/);
-  assert.match(jobs.release, /needs\.guard\.outputs\.need_r3d_build == 'false' && needs\.build-r3d\.result == 'skipped'/);
+
+  // release-dry-run 与 publish-release 汇总依赖四路；build-r3d 在 need_r3d_build == 'false' 时允许 skipped
+  for (const finalJob of ['release-dry-run', 'publish-release']) {
+    assert.match(jobs[finalJob], /needs: \[guard, ci, build-for3d-wasm, build-r3d\]/);
+    assert.match(jobs[finalJob], /!cancelled\(\)/);
+    assert.match(jobs[finalJob], /needs\.guard\.outputs\.need_r3d_build == 'false' && needs\.build-r3d\.result == 'skipped'/);
+    assert.doesNotMatch(jobs[finalJob], /apt-get install[^\n]*\bffmpeg\b/, `${finalJob} 不用系统软件源里的 ffmpeg`);
+    assert.match(jobs[finalJob], /node tools\/ci\/package-native-release\.mjs assemble/);
+    assert.match(jobs[finalJob], /sha256sum -c SHA256SUMS/);
+    assert.match(jobs[finalJob], /node --test tests\/ci\/changelog\.test\.mjs tests\/tools\/sync-agent-versions\.test\.mjs/);
+    assert.match(jobs[finalJob], /smoke-packed-packages\.mjs --install/);
+    assert.match(jobs[finalJob], /changelog\.mjs notes "v\$VERSION" --file CHANGELOG\.md --package package\.json/);
+  }
+  assert.match(jobs['release-dry-run'], /inputs\.mode == 'dry-run'/);
+  assert.match(jobs['publish-release'], /inputs\.mode == 'publish'/);
+  assert.match(jobs['release-dry-run'], /echo "::warning title=更新说明太长/, '演练时更新说明超长仅告警，不挡打包冒烟');
+
   // 出片冒烟用和 ci.yml 同一个锁定的 FFmpeg（系统软件源的版本不到 D09 的要求）
   const ci = read('.github/workflows/ci.yml');
   for (const key of ['FFMPEG_URL', 'FFMPEG_SHA256']) {
@@ -1662,40 +1774,11 @@ test('release.yml：只能手动触发，默认演练；先复用 ci.yml 与双�
     assert.ok(pick(text), `release.yml 缺 ${key}`);
     assert.equal(pick(text), pick(ci), `release.yml 的 ${key} 要和 ci.yml 一致`);
   }
-  assert.doesNotMatch(jobs.release, /apt-get install[^\n]*\bffmpeg\b/, '不用系统软件源里的 ffmpeg');
-  // 推了发版提交、发包才失败后用 current 重跑：已切过的段不再切，没有改动不再提交；缺令牌在推送之前就停
-  assert.match(jobs.release, /if ! grep -q "\^## \\\[\$version\\\]" CHANGELOG\.md; then node tests\/ci\/changelog\.mjs cut "\$version"; fi/);
-  assert.match(jobs.release, /if ! git diff --cached --quiet; then git commit -q -m "发布 v\$version"; fi/);
-  assert.match(jobs.release, /node tools\/ci\/package-native-release\.mjs assemble/);
-  assert.match(jobs.release, /sha256sum -c SHA256SUMS/);
-  const steps = jobs.release.split('\n      - ').slice(1);
-  const tokenAt = steps.findIndex(b => b.includes('缺令牌'));
-  const pushAt = steps.findIndex(b => b.includes('git push origin HEAD:main'));
-  const releaseAt = steps.findIndex(b => b.includes('gh release create'));
-  const publishAt = steps.findIndex(b => b.includes('npm publish --provenance'));
-  assert.ok(tokenAt >= 0 && tokenAt < pushAt, '令牌要在推送之前确认');
-  assert.ok(pushAt < releaseAt && releaseAt < publishAt, '必须先建 Draft Release 上传资产并转正式（--draft=false），再 npm publish 杜绝 postinstall 404 竞态');
-  assert.match(steps[releaseAt], /--draft\b/, '建 Release 必须先以 --draft 上传全部资产');
-  assert.match(steps[releaseAt], /gh release edit "v\$VERSION"[^\n]*--draft=false/, '资产上传完成后再将 Release 转为正式公开');
-  assert.match(steps[tokenAt], /if: \$\{\{ !inputs\.dry_run \}\}/, '确认令牌这一步演练时跳过');
-  assert.match(steps[tokenAt], /exit 3/);
-  // 发版提交推上主干后主干 CI 要过：切完段之后先跑读仓库实况的两组测试；更新说明超过 Release 正文上限时在对外之前停
-  assert.match(jobs.release, /node --test tests\/ci\/changelog\.test\.mjs tests\/tools\/sync-agent-versions\.test\.mjs/);
-  const notesAt = steps.findIndex(b => b.includes('-gt 120000'));
-  assert.ok(notesAt >= 0 && notesAt < tokenAt, '更新说明长度要在推送和发包之前核对');
-  assert.match(steps[notesAt], /DRY_RUN: \$\{\{ inputs\.dry_run \}\}/);
-  assert.match(steps[notesAt], /if \[ "\$DRY_RUN" = "true" \]; then\n\s+echo "::warning/, '演练时只警告，不挡后面的打包和冒烟');
-  // 会对外生效的步骤全都带 !inputs.dry_run；令牌只经环境变量交给 npm
-  for (const step of ['git push origin HEAD:main', 'npm publish --provenance', 'git push origin "v$VERSION"', 'gh release create', 'gh release edit']) {
-    const block = jobs.release.split('\n      - ').slice(1).find(b => b.includes(step));
-    assert.ok(block, `缺步骤 ${step}`);
-    assert.match(block, /if: \$\{\{ !inputs\.dry_run \}\}/, `${step} 演练时必须跳过`);
-  }
-  assert.match(jobs.release, /NODE_AUTH_TOKEN: \$\{\{ secrets\.NPM_TOKEN \}\}/);
+
+  // 令牌只经环境变量交给 npm，绝不打印
+  assert.match(jobs['publish-release'], /NODE_AUTH_TOKEN: \$\{\{ secrets\.NPM_TOKEN \}\}/);
   assert.doesNotMatch(text, /echo[^\n]*(?:\$\{?(?:NPM_TOKEN|NODE_AUTH_TOKEN)|secrets\.)/, '不打印令牌的值');
-  assert.match(jobs.release, /npm pkg delete private/);
-  assert.match(jobs.release, /smoke-packed-packages\.mjs --install/);
-  assert.match(jobs.release, /changelog\.mjs notes "v\$VERSION" --package package\.json/);
+  assert.match(jobs['publish-release'], /npm pkg delete private/);
 
   // 行为验证：tools/ci/package-native-release.mjs 的 pack → assemble → check-needed → SHA256SUMS 端到端闭环
   const pkgHelper = await import('../../tools/ci/package-native-release.mjs');
@@ -1821,6 +1904,240 @@ test('release.yml：只能手动触发，默认演练；先复用 ci.yml 与双�
     const sumsLines = fs.readFileSync(sumsPath, 'utf8').trim().split('\n');
     assert.equal(sumsLines.length, 8);
     assert.ok(sumsLines.some(l => l.endsWith('  beiming-for3d-v2.1.0.wasm')));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('release.yml：两段式安全守卫负向变异自检（直推 main / 漏挂或误挂 production-release / guard 读密钥 / 令牌校验滞后均必红）', () => {
+  const base = read('.github/workflows/release.yml');
+  assertReleaseTwoStageSecurity(base);
+
+  // 1) 在 publish-release 中注入 git push origin HEAD:main → 必红
+  assert.throws(
+    () => assertReleaseTwoStageSecurity(base.replace('git tag "v$VERSION"', 'git push origin HEAD:main\n          git tag "v$VERSION"')),
+    /禁止向 main 推送提交/,
+  );
+  // 2) 在 prepare-pr 中注入 git push origin main → 必红
+  assert.throws(
+    () => assertReleaseTwoStageSecurity(base.replace('git push origin "HEAD:refs/heads/$BRANCH"', 'git push origin main')),
+    /禁止向 main 推送提交/,
+  );
+  // 3) 去掉 publish-release 的 environment: production-release → 必红
+  assert.throws(
+    () => assertReleaseTwoStageSecurity(base.replace('    environment: production-release\n', '')),
+    /必须显式声明 environment: production-release/,
+  );
+  // 4) 误给 release-dry-run 挂上 environment: production-release → 必红
+  assert.throws(
+    () => assertReleaseTwoStageSecurity(base.replace(
+      '  release-dry-run:\n',
+      '  release-dry-run:\n    environment: production-release\n',
+    )),
+    /release-dry-run 不得声明 environment: production-release/,
+  );
+  // 5) 误给 prepare-pr 挂上 environment: production-release → 必红
+  assert.throws(
+    () => assertReleaseTwoStageSecurity(base.replace(
+      '  prepare-pr:\n',
+      '  prepare-pr:\n    environment: production-release\n',
+    )),
+    /prepare-pr 不得声明 environment: production-release/,
+  );
+  // 6) 在 guard 中误读 secrets.NPM_TOKEN → 必红
+  assert.throws(
+    () => assertReleaseTwoStageSecurity(base.replace(
+      '          BUMP: ${{ inputs.bump }}\n',
+      '          BUMP: ${{ inputs.bump }}\n          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}\n',
+    )),
+    /guard 不得读取或引用 NPM_TOKEN/,
+  );
+  // 7) 去掉 guard 中对 changelog.d/ 散落片段的检查 → 必红
+  assert.throws(
+    () => assertReleaseTwoStageSecurity(base.replace('changelog.mjs check --file CHANGELOG.md --json', 'true')),
+    /guard 必须校验 changelog\.d\/ 无未并入片段/,
+  );
+  // 8) 把 publish-release 的 NPM_TOKEN 校验挪到打标签之后 → 必红
+  const tokenStepRe = / {6}- name: 校验 production-release 环境 NPM_TOKEN 非空\n[\s\S]*? {10}fi\n/;
+  const tokenBlock = tokenStepRe.exec(base)?.[0];
+  assert.ok(tokenBlock, '应能定位 publish-release 的 NPM_TOKEN 校验步骤');
+  const movedAfterTag = base
+    .replace(tokenBlock, '')
+    .replace(
+      '      - name: 发到 npm（Release 资产已就绪，杜绝 postinstall 404 竞态）\n',
+      `${tokenBlock}      - name: 发到 npm（Release 资产已就绪，杜绝 postinstall 404 竞态）\n`,
+    );
+  assert.throws(
+    () => assertReleaseTwoStageSecurity(movedAfterTag),
+    /NPM_TOKEN 非空校验必须严格早于 git tag/,
+  );
+});
+
+test('release.yml：guard 前置 Fail-Fast 与 publish-release 令牌门禁实跑（正向放行 + 8 项负向 Fail-Closed 必红）', () => {
+  if (process.platform === 'win32') return;
+  const doc = parseYaml(read('.github/workflows/release.yml'), { strict: true, uniqueKeys: true });
+  const branchScript = doc.jobs.guard.steps.find(s => typeof s.run === 'string' && s.run.includes('refs/heads/main'))?.run;
+  const preflightScript = doc.jobs.guard.steps.find(s => s.id === 'preflight')?.run;
+  const tokenScript = doc.jobs['publish-release'].steps.find(s => s.id === 'check-token')?.run;
+  assert.ok(branchScript && preflightScript && tokenScript, '缺少 guard 分支校验 / preflight / publish-release check-token 脚本');
+
+  // 负向 1：非 main 分支在 guard 第一步即退出 2
+  const rBadRef = spawnSync('bash', ['-c', branchScript], {
+    env: { ...process.env, GITHUB_REF: 'refs/heads/feat/not-main' },
+    encoding: 'utf8',
+  });
+  assert.equal(rBadRef.status, 2, `非 main 分支必须退出 2：${rBadRef.stdout} ${rBadRef.stderr}`);
+  assert.match(rBadRef.stdout + rBadRef.stderr, /::error title=只从 main 发::/);
+
+  // 负向 2 + 正向：publish-release 令牌门禁（空令牌退出 3，非空退出 0）
+  const rNoToken = spawnSync('bash', ['-c', tokenScript], {
+    env: { ...process.env, NODE_AUTH_TOKEN: '' },
+    encoding: 'utf8',
+  });
+  assert.equal(rNoToken.status, 3, `空 NPM_TOKEN 必须退出 3：${rNoToken.stdout} ${rNoToken.stderr}`);
+  assert.match(rNoToken.stdout + rNoToken.stderr, /::error title=缺令牌::/);
+  const rOkToken = spawnSync('bash', ['-c', tokenScript], {
+    env: { ...process.env, NODE_AUTH_TOKEN: 'npm_mock_valid_token' },
+    encoding: 'utf8',
+  });
+  assert.equal(rOkToken.status, 0, `非空 NPM_TOKEN 应放行：${rOkToken.stdout} ${rOkToken.stderr}`);
+
+  // 搭建隔离临时 git 仓库 + 裸远端 origin，使用真实 tests/ci/changelog.mjs 实跑 guard preflight
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-release-guard-'));
+  try {
+    const bare = path.join(tmp, 'origin.git');
+    const repo = path.join(tmp, 'work');
+    const runnerTemp = path.join(tmp, 'runner-temp');
+    fs.mkdirSync(bare, { recursive: true });
+    fs.mkdirSync(repo, { recursive: true });
+    fs.mkdirSync(runnerTemp, { recursive: true });
+
+    const git = (cwd, args) => {
+      const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+      assert.equal(r.status, 0, `git ${args.join(' ')} 失败：${r.stderr}`);
+      return r.stdout.trim();
+    };
+    git(bare, ['init', '--bare', '-q']);
+    git(repo, ['init', '-b', 'main', '-q']);
+    git(repo, ['config', 'user.name', 'test-bot']);
+    git(repo, ['config', 'user.email', 'test-bot@example.invalid']);
+    git(repo, ['remote', 'add', 'origin', bare]);
+
+    // 写入最小仓库结构：package.json、.gitignore（忽略 out/）、CHANGELOG.md、真实 changelog.mjs 桥接入口与 4 个轻量 stub
+    fs.writeFileSync(path.join(repo, '.gitignore'), 'out/\n');
+    fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'beiming-release-guard-test', version: '2.1.0', type: 'module' }, null, 2) + '\n');
+    const validChangelog = [
+      '# 更新日志',
+      '',
+      '## [Unreleased]',
+      '',
+      '## [2.1.0] - 2026-12-20',
+      '',
+      '### Changed',
+      '',
+      '- 两段式 PR 发版改造。',
+      '',
+      '[Unreleased]: https://example.invalid/compare/v2.1.0...HEAD',
+      '[2.1.0]: https://example.invalid/releases/tag/v2.1.0',
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(repo, 'CHANGELOG.md'), validChangelog);
+    fs.mkdirSync(path.join(repo, 'changelog.d'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'changelog.d', 'README.md'), '# fragments\n');
+    for (const segs of [
+      ['tools', 'repo-check.mjs'],
+      ['beiming', 'kernel', 'guard.mjs'],
+      ['tools', 'sync-agent-versions.mjs'],
+      ['tools', 'pack-files.mjs'],
+    ]) {
+      const target = path.join(repo, ...segs);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, 'process.exit(0);\n');
+    }
+    fs.mkdirSync(path.join(repo, 'tests', 'ci'), { recursive: true });
+    fs.writeFileSync(
+      path.join(repo, 'tests', 'ci', 'changelog.mjs'),
+      `import { main } from ${JSON.stringify(pathToFileURL(path.join(REPO, 'tests/ci/changelog.mjs')).href)};\nprocess.exitCode = main();\n`,
+    );
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-q', '-m', 'init release guard fixture']);
+    git(repo, ['push', '-q', 'origin', 'main']);
+
+    const runPreflight = (mode, bump = 'prerelease') => {
+      const ghOut = path.join(tmp, `gh-out-${mode}-${Date.now()}-${Math.random().toString(16).slice(2)}.txt`);
+      fs.writeFileSync(ghOut, '');
+      const res = spawnSync('bash', ['-c', preflightScript], {
+        cwd: repo,
+        env: { ...process.env, MODE: mode, BUMP: bump, GITHUB_OUTPUT: ghOut, RUNNER_TEMP: runnerTemp },
+        encoding: 'utf8',
+      });
+      return { ...res, output: fs.readFileSync(ghOut, 'utf8') };
+    };
+
+    // 正向 1：publish 洁净就绪 → 退出 0 并输出 version=2.1.0
+    const rPubOk = runPreflight('publish');
+    assert.equal(rPubOk.status, 0, `publish 洁净就绪应通过：${rPubOk.stdout} ${rPubOk.stderr}`);
+    assert.match(rPubOk.output, /^version=2\.1\.0$/m);
+
+    // 负向 3：publish 时工作区存在未提交改动 → 退出 4
+    fs.writeFileSync(path.join(repo, 'CHANGELOG.md'), `${validChangelog}\n`);
+    const rDirty = runPreflight('publish');
+    assert.equal(rDirty.status, 4, `publish 工作区非洁净必须退出 4：${rDirty.stdout} ${rDirty.stderr}`);
+    assert.match(rDirty.stdout + rDirty.stderr, /工作区非洁净/);
+    fs.writeFileSync(path.join(repo, 'CHANGELOG.md'), validChangelog);
+
+    // 负向 4：publish 时 changelog.d/ 还有未并入片段 → 退出 4 且提示 mode=prepare-pr
+    const strayFrag = path.join(repo, 'changelog.d', 'stray.changed.md');
+    fs.writeFileSync(strayFrag, '- 未并入的改动。\n');
+    git(repo, ['add', 'changelog.d/stray.changed.md']);
+    git(repo, ['commit', '-q', '-m', 'add stray fragment']);
+    const rStray = runPreflight('publish');
+    assert.equal(rStray.status, 4, `publish 有散落片段必须退出 4：${rStray.stdout} ${rStray.stderr}`);
+    assert.match(rStray.stdout + rStray.stderr, /mode=prepare-pr/);
+    git(repo, ['reset', '--hard', 'HEAD~1', '-q']);
+
+    // 负向 5：publish 时 CHANGELOG.md 缺少当前版本切段 → 退出 4 且提示 mode=prepare-pr
+    const uncutChangelog = validChangelog.replace('## [2.1.0] - 2026-12-20', '## [2.0.9] - 2026-12-10').replace(/2\.1\.0/g, '2.0.9');
+    fs.writeFileSync(path.join(repo, 'CHANGELOG.md'), uncutChangelog);
+    git(repo, ['add', 'CHANGELOG.md']);
+    git(repo, ['commit', '-q', '-m', 'uncut changelog']);
+    const rUncut = runPreflight('publish');
+    assert.equal(rUncut.status, 4, `publish 缺少当前版本切段必须退出 4：${rUncut.stdout} ${rUncut.stderr}`);
+    assert.match(rUncut.stdout + rUncut.stderr, /mode=prepare-pr/);
+    git(repo, ['reset', '--hard', 'HEAD~1', '-q']);
+
+    // 负向 6：publish 时更新说明超过 120000 字符上限 → 退出 4
+    const hugeChangelog = validChangelog.replace('- 两段式 PR 发版改造。', `- ${'超'.repeat(120500)}`);
+    fs.writeFileSync(path.join(repo, 'CHANGELOG.md'), hugeChangelog);
+    git(repo, ['add', 'CHANGELOG.md']);
+    git(repo, ['commit', '-q', '-m', 'huge release notes']);
+    const rHuge = runPreflight('publish');
+    assert.equal(rHuge.status, 4, `publish 更新说明超长必须退出 4：${rHuge.stdout} ${rHuge.stderr}`);
+    assert.match(rHuge.stdout + rHuge.stderr, /更新说明太长/);
+    git(repo, ['reset', '--hard', 'HEAD~1', '-q']);
+
+    // 负向 7：publish 时远端标签 v2.1.0 已存在 → 退出 4
+    git(repo, ['tag', 'v2.1.0']);
+    git(repo, ['push', '-q', 'origin', 'v2.1.0']);
+    git(repo, ['tag', '-d', 'v2.1.0']);
+    const rDupTag = runPreflight('publish');
+    assert.equal(rDupTag.status, 4, `publish 远端标签已存在必须退出 4：${rDupTag.stdout} ${rDupTag.stderr}`);
+    assert.match(rDupTag.stdout + rDupTag.stderr, /版本已发过/);
+
+    // 正向 2：prepare-pr 升 patch → v2.1.1（远端存在同名 release/v2.1.1 分支时打印 notice 并放行）
+    git(repo, ['push', '-q', 'origin', 'HEAD:refs/heads/release/v2.1.1']);
+    const rPrepOk = runPreflight('prepare-pr', 'patch');
+    assert.equal(rPrepOk.status, 0, `prepare-pr 目标标签未占用时应放行：${rPrepOk.stdout} ${rPrepOk.stderr}`);
+    assert.match(rPrepOk.output, /^version=2\.1\.1$/m);
+    assert.match(rPrepOk.stdout, /--force-with-lease/);
+
+    // 负向 8：prepare-pr 目标 bump 版本标签 v2.1.1 已存在于远端 → 退出 4
+    git(repo, ['tag', 'v2.1.1']);
+    git(repo, ['push', '-q', 'origin', 'v2.1.1']);
+    git(repo, ['tag', '-d', 'v2.1.1']);
+    const rPrepDup = runPreflight('prepare-pr', 'patch');
+    assert.equal(rPrepDup.status, 4, `prepare-pr 目标标签已存在必须退出 4：${rPrepDup.stdout} ${rPrepDup.stderr}`);
+    assert.match(rPrepDup.stdout + rPrepDup.stderr, /版本已发过/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
