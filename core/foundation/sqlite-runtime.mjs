@@ -72,7 +72,7 @@ function didConsumeBusySlice(elapsedMs, sliceMs) {
 
 // 仅在 SQLite 绕过原生 busy_timeout 睡眠返回未耗尽切片的瞬时 SQLITE_BUSY（如 Windows WAL 关闭删 -wal/-shm、
 // 恢复或锁升级切换窗口）时走有界指数抖动 performance.now() 自旋退避，防止 0ms 紧循环瞬间耗尽重试；
-// 此处有意不使用 Atomics.wait（对齐 REL-02 避免主线程冻结），注：INV-05 为乐观锁与租约围栏不变量，与本退避原语无关。
+// 此处有意不使用共享内存同步等待原语（对齐 REL-02 避免冻结主线程，且受 inv-05-lease-fencing.test.mjs 源码正则守卫约束）。
 function waitFastBackoffSync(fastAttempt, remainingMs) {
   const delayMs = nextFastBackoffMs(fastAttempt, remainingMs);
   if (delayMs <= 0) return 0;
