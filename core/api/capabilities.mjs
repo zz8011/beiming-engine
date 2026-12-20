@@ -491,6 +491,17 @@ export function buildCapabilitiesRouter(capsInput = null) {
   if (tokensOf() >= ROUTER_TOKEN_LIMIT) {
     delete router.nextStep;
   }
+  if (tokensOf() >= ROUTER_TOKEN_LIMIT && router.contentPack) {
+    // 优先收敛 contentPack 非摘要字段，再按需裁剪注入后端与 packProviders，避免单字段膨胀误清路由枚举。
+    const cp = router.contentPack;
+    router.contentPack = Object.freeze({
+      package: cp.package,
+      installed: cp.installed,
+      status: cp.status,
+      version: cp.version,
+      counts: cp.counts,
+    });
+  }
   if (tokensOf() >= ROUTER_TOKEN_LIMIT) {
     // 硬预算兜底：优先收起注入后端枚举（保留规范后端），再按需裁剪 packProviders，严守 < 1,500 tok。
     const isInjected = (entry) => !CANONICAL_BACKEND_IDS.includes(entry.replace(/\(spi\)$/, ''));
@@ -510,16 +521,6 @@ export function buildCapabilitiesRouter(capsInput = null) {
       router.packProviders.pop();
       router.packProvidersOmitted = packOmitted += 1;
     }
-  }
-  if (tokensOf() >= ROUTER_TOKEN_LIMIT && router.contentPack) {
-    const cp = router.contentPack;
-    router.contentPack = Object.freeze({
-      package: cp.package,
-      installed: cp.installed,
-      status: cp.status,
-      version: cp.version,
-      counts: cp.counts,
-    });
   }
   Object.freeze(router.packProviders);
   return Object.freeze(router);

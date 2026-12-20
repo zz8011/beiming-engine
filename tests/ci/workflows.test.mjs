@@ -1621,10 +1621,15 @@ function assertReleaseTwoStageSecurity(text) {
     assert.equal(envNameOf(doc.jobs[nonProd]), undefined, `${nonProd} 不得声明 environment: production-release（确保演练与准备 PR 不触发审批）`);
   }
 
-  // 3) guard / prepare-pr / release-dry-run 严禁触碰 NPM_TOKEN（密钥只存在于 production-release 环境）
-  for (const noSecretJob of ['guard', 'prepare-pr', 'release-dry-run']) {
+  // 3) 非正式发版作业严禁触碰 NPM_TOKEN（密钥只存在于 production-release 环境）
+  for (const noSecretJob of ['guard', 'prepare-pr', 'ci', 'build-for3d-wasm', 'build-r3d', 'release-dry-run']) {
     assert.doesNotMatch(jobs[noSecretJob], /NPM_TOKEN|NODE_AUTH_TOKEN/, `${noSecretJob} 不得读取或引用 NPM_TOKEN`);
   }
+  assert.equal(
+    doc.jobs['build-r3d']?.defaults?.run?.shell,
+    'bash',
+    'build-r3d 作业级必须声明 defaults.run.shell: bash（防止 Windows runner 回归 PowerShell）',
+  );
 
   // 4) guard 必须包含前置 Fail-Fast 校验（分支、本地/远端标签冲突、changelog 切段与散落片段、5 项轻检查、notes 长度、洁净工作区）
   const guardSteps = doc.jobs.guard.steps ?? [];
@@ -1944,13 +1949,34 @@ test('release.yml：两段式安全守卫负向变异自检（直推 main / 漏�
     )),
     /prepare-pr 不得声明 environment: production-release/,
   );
-  // 6) 在 guard 中误读 secrets.NPM_TOKEN → 必红
+  // 6) 在 guard / ci / build-for3d-wasm / build-r3d 中误读 secrets.NPM_TOKEN → 必红
   assert.throws(
     () => assertReleaseTwoStageSecurity(base.replace(
       '          BUMP: ${{ inputs.bump }}\n',
       '          BUMP: ${{ inputs.bump }}\n          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}\n',
     )),
     /guard 不得读取或引用 NPM_TOKEN/,
+  );
+  for (const [jobName, anchor] of [
+    ['ci', '    uses: ./.github/workflows/ci.yml\n'],
+    ['build-for3d-wasm', '    timeout-minutes: 25\n'],
+    ['build-r3d', '    timeout-minutes: 90\n'],
+  ]) {
+    assert.throws(
+      () => assertReleaseTwoStageSecurity(base.replace(
+        anchor,
+        `${anchor}    env:\n      NODE_AUTH_TOKEN: \${{ secrets.NPM_TOKEN }}\n`,
+      )),
+      new RegExp(`${jobName} 不得读取或引用 NPM_TOKEN`),
+    );
+  }
+  // 6b) build-r3d 作业级 defaults.run.shell 偏离 bash → 必红
+  assert.throws(
+    () => assertReleaseTwoStageSecurity(base.replace(
+      '    defaults:\n      run:\n        shell: bash\n',
+      '    defaults:\n      run:\n        shell: pwsh\n',
+    )),
+    /build-r3d 作业级必须声明 defaults\.run\.shell: bash/,
   );
   // 7) 去掉 guard 中对 changelog.d/ 散落片段的检查 → 必红
   assert.throws(
@@ -2604,6 +2630,7 @@ function assertLinuxVenvPrepareRun(runText, jobName) {
   assert.ok(top, `${jobName} prepare.run 必须按 self-hosted / hosted 顶层 if/else 结构分段`);
   const [, preamble, selfHostedBlock, hostedBlock, tailBlock] = top;
 
+  assert.match(preamble, /^set -euo pipefail\s*$/m, `${jobName} 顶部必须声明 set -euo pipefail（防止段 4 二次验真失败后仍执行末尾 echo 退出 0）`);
   assert.match(preamble, /venv="\$RUNNER_TEMP\/\.venv-ci"/, `${jobName} 虚拟环境路径必须指向 $RUNNER_TEMP/.venv-ci`);
   assert.match(preamble, /py="\$venv\/bin\/python"/, `${jobName} 虚拟环境解释器路径必须指向 $venv/bin/python`);
 
@@ -2701,7 +2728,8 @@ test('assertLinuxVenvPrepareRun / assertWindowsVenvPrepareRun：三段拆分反�
   assertLinuxVenvPrepareRun(linuxRun, 'unit-matrix');
   assertWindowsVenvPrepareRun(winRun);
 
-  // Linux 反变异：1) 删命中验真 2) 删重建后二次验真 3) 托管无 uv 回退删 --require-hashes
+  // Linux 反变异：1) 删顶部 set -euo pipefail 2) 删命中验真 3) 删重建后二次验真 4) 托管无 uv 回退删 --require-hashes
+  assert.throws(() => assertLinuxVenvPrepareRun(linuxRun.replace(/^set -euo pipefail\s*\n/m, ''), 'mut-strict'), /set -euo pipefail/);
   assert.throws(() => assertLinuxVenvPrepareRun(linuxRun.replace(`&& "$py" -I -c '${VENV_VERIFY_CODE}'`, '&& true'), 'mut-hit'), /命中段/);
   const linuxLastVerify = linuxRun.lastIndexOf(`"$py" -I -c '${VENV_VERIFY_CODE}'`);
   assert.throws(() => assertLinuxVenvPrepareRun(`${linuxRun.slice(0, linuxLastVerify)}true${linuxRun.slice(linuxLastVerify + `"$py" -I -c '${VENV_VERIFY_CODE}'`.length)}`, 'mut-post'), /二次 import 验真/);

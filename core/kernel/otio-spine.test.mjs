@@ -425,6 +425,16 @@ test('P1-4 clipTime 精确有理 rate 换算：{value:60,rate:60}@24/1 -> 24 帧
   assert.throws(() => otioToFilmIr(nonInt), isRangeErr);
   assert.throws(() => diffOtioTimeline(valid60, nonInt), isRangeErr);
 
+  // 负向：> 1 帧非整数 duration（避开 >=1 下限兜底）与首镜非整数 start 同样必抛 INVALID_OTIO_SPINE_RANGE。
+  const nonIntGt1 = makeOtio('24/1', [mkClip('bad-gt1', 0, 60, 7, 60)]); // 2.8 帧
+  const nonIntHalf = makeOtio('24/1', [mkClip('bad-half', 0, 48, 5, 48)]); // 2.5 帧
+  const nonIntStartSub1 = makeOtio('24/1', [mkClip('bad-start-04', 1, 60, 60, 60)]); // start = 0.4 帧
+  const nonIntStartGt1 = makeOtio('24/1', [mkClip('bad-start-28', 7, 60, 60, 60)]); // start = 2.8 帧
+  for (const badOtio of [nonIntGt1, nonIntHalf, nonIntStartSub1, nonIntStartGt1]) {
+    assert.throws(() => otioToFilmIr(badOtio), isRangeErr);
+    assert.throws(() => diffOtioTimeline(valid60, badOtio), isRangeErr);
+  }
+
   // 负向：非法 rate（0 / 负数 / NaN / Infinity）与溢出安全整数必抛 INVALID_OTIO_SPINE_RANGE。
   for (const badRate of [0, -24, Number.NaN, Number.POSITIVE_INFINITY]) {
     assert.throws(() => otioToFilmIr(makeOtio('24/1', [mkClip('r', 0, 24, 24, badRate)])), isRangeErr);
@@ -432,7 +442,7 @@ test('P1-4 clipTime 精确有理 rate 换算：{value:60,rate:60}@24/1 -> 24 帧
   }
   const overflow = makeOtio('24/1', [mkClip('ov', 0, 1, Number.MAX_SAFE_INTEGER, 1)]);
   assert.throws(() => otioToFilmIr(overflow), isRangeErr);
-  console.log('samples_checked=14');
+  console.log('samples_checked=22');
 });
 
 test('P1-5 canonicalJson：区分 -0 与 0，拒绝 NaN/Infinity/非法 JSON 值，深度 >32 抛 CoreError 而非 RangeError', () => {

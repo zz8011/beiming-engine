@@ -200,3 +200,50 @@ test('inspectFor3d 与 capabilities.for3d 汇报内置 beiming-for3D WASM 就绪
   assert.equal(JSON.stringify({ caps, router }).includes('/Users/'), false, 'for3d 探针不得泄漏宿主机路径');
   assert.equal(JSON.stringify({ caps, router }).includes('/opt/secret-host'), false, '不得泄漏传入 root 路径');
 });
+
+test('EXP-PR245-P2-1: contentPack 超预算时优先收敛为 5 个摘要字段，保留注入后端与 packProviders', () => {
+  const bloatedPack = {
+    package: 'beiming-engine',
+    installed: false,
+    status: '未装',
+    version: '2.0.0',
+    namespace: 'content',
+    counts: { style: 1, card: 2, manual: 3, template: 4 },
+    totalItems: 10,
+    fetchHint: 'fetch-hint',
+    installHint: 'install-hint',
+    reason: 'x'.repeat(6000),
+  };
+  const caps = buildCapabilities({
+    backends: [{ id: 'ext.keep-me' }],
+    packs: [{ id: 'keep-pack' }],
+    contentPack: bloatedPack,
+  });
+  const router = buildCapabilitiesRouter(caps);
+  assert.ok(estimateTokens(JSON.stringify(router)) < ROUTER_TOKEN_LIMIT, '裁剪后 Router 必须 < 1,500 tok');
+  assert.equal(router.nextStep, undefined, '超预算先摘除 nextStep');
+  assert.deepEqual(
+    Object.keys(router.contentPack).sort(),
+    ['counts', 'installed', 'package', 'status', 'version'],
+    'contentPack 必须收窄为仅保留摘要字段',
+  );
+  assert.equal(router.contentPack.reason, undefined);
+  assert.equal(router.contentPack.installHint, undefined);
+  assert.equal(router.contentPack.fetchHint, undefined);
+  assert.equal(router.contentPack.namespace, undefined);
+  assert.equal(router.contentPack.totalItems, undefined);
+  assert.deepEqual(router.contentPack.counts, { style: 1, card: 2, manual: 3, template: 4 });
+  assert.ok(router.renderModes.external.includes('ext.keep-me'), '前置收敛 contentPack 后应保留注入后端');
+  assert.deepEqual(router.packProviders, ['keep-pack'], '前置收敛 contentPack 后应保留 packProviders');
+  assert.equal(router.renderModesOmitted, undefined);
+  assert.equal(router.packProvidersOmitted, undefined);
+
+  // 未超预算时不得误裁 contentPack 扩展字段
+  const normalCaps = buildCapabilities({
+    contentPack: { ...bloatedPack, installed: true, status: '已装', reason: undefined },
+  });
+  const normalRouter = buildCapabilitiesRouter(normalCaps);
+  assert.ok(estimateTokens(JSON.stringify(normalRouter)) < ROUTER_TOKEN_LIMIT);
+  assert.equal(normalRouter.contentPack.namespace, 'content');
+  assert.equal(normalRouter.contentPack.fetchHint, 'fetch-hint');
+});

@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -22,6 +23,33 @@ import {
 import { createCompiledIndex, estimateTokens, L1_SEARCH_TOKEN_LIMIT, L2_SLICE_TOKEN_LIMIT } from './index.mjs';
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
+
+function loadExpectedPackCounts() {
+  const req = createRequire(import.meta.url);
+  const pkg = JSON.parse(fs.readFileSync(req.resolve(`${CONTENT_PACKAGE}/package.json`), 'utf8'));
+  const catalog = JSON.parse(fs.readFileSync(req.resolve(`${CONTENT_PACKAGE}/catalog.json`), 'utf8'));
+  const allowed = new Set(PACK_KINDS);
+  const counts = Object.fromEntries(PACK_KINDS.map((kind) => [kind, 0]));
+  for (const item of catalog.items ?? []) {
+    if (item && typeof item === 'object' && typeof item.id === 'string' && item.id.trim() && allowed.has(item.kind)) {
+      counts[item.kind] += 1;
+    }
+  }
+  const declared = pkg?.beimingContent?.counts;
+  if (declared && typeof declared === 'object') {
+    for (const kind of PACK_KINDS) {
+      if (typeof declared[kind] === 'number') {
+        assert.equal(counts[kind], declared[kind], `beimingContent.counts.${kind} 与 catalog.json 过滤结果一致`);
+      }
+    }
+  }
+  const total = PACK_KINDS.reduce((sum, kind) => sum + counts[kind], 0);
+  for (const kind of PACK_KINDS) {
+    assert.ok(counts[kind] > 0, `${CONTENT_PACKAGE} 类别 ${kind} 条目数必须 > 0`);
+  }
+  assert.ok(total > 0, `${CONTENT_PACKAGE} 可取条目总数必须 > 0`);
+  return { counts, total };
+}
 
 const callMcp = async (mcp, id, name, args = {}) => {
   const res = await mcp.handleMessage({
@@ -56,12 +84,13 @@ test('content-provider 只收包内可取的四类（style/card/manual/template�
   assert.equal(first.error, undefined);
   assert.equal(second.items.length, first.items.length);
 
+  const expected = loadExpectedPackCounts();
   const items = first.items;
   assert.equal(provider.info.installed, true);
   assert.equal(provider.info.status, '已装');
   assert.match(provider.info.version ?? '', /^2\./);
-  assert.deepEqual(provider.info.counts, { style: 119, card: 254, manual: 63, template: 4 });
-  assert.equal(items.length, 119 + 254 + 63 + 4);
+  assert.deepEqual(provider.info.counts, expected.counts);
+  assert.equal(items.length, expected.total);
   assert.ok(items.every((it) => it.ns === CONTENT_NAMESPACE));
   assert.equal(items.some((it) => it.id.startsWith('case:') || it.id.startsWith('film:')), false, 'case 与 film 不得进入内容包索引');
 });
@@ -154,17 +183,18 @@ test('验收 4：带 root 建仓内索引时，不带过滤原有 72 张技术�
 });
 
 test('验收 5 & 6：capabilities 报告内容包已装与条目数；缺包或解析失败时降级不崩、报“未装”与装法，并在诊断里记录原因且不泄露本机路径', async () => {
+  const expected = loadExpectedPackCounts();
   const capsFull = buildCapabilities();
   assert.equal(capsFull.product, 'beiming-engine', '既有 product 字段保持不变');
   assert.equal(capsFull.contentPack.installed, true);
   assert.equal(capsFull.contentPack.status, '已装');
   assert.match(capsFull.contentPack.version ?? '', /^2\./);
-  assert.deepEqual(capsFull.contentPack.counts, { style: 119, card: 254, manual: 63, template: 4 });
+  assert.deepEqual(capsFull.contentPack.counts, expected.counts);
 
   const capsRouter = buildCapabilitiesRouter(capsFull);
   assert.ok(estimateTokens(JSON.stringify(capsRouter)) < ROUTER_TOKEN_LIMIT);
   assert.equal(capsRouter.contentPack.installed, true);
-  assert.deepEqual(capsRouter.contentPack.counts, { style: 119, card: 254, manual: 63, template: 4 });
+  assert.deepEqual(capsRouter.contentPack.counts, expected.counts);
 
   // 场景 A：依赖缺失（MODULE_NOT_FOUND）
   const secretHost = '/opt/private-host-dir/studio-secret';
