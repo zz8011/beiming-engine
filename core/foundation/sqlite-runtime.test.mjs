@@ -10,6 +10,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
+import { performance } from 'node:perf_hooks';
 import { MessageChannel, Worker } from 'node:worker_threads';
 import {
   BUSY_TIMEOUT_MS, SYNC_TX_TIMEOUT_MS, SqliteRuntimeError, importSqlite, isSqliteBusy,
@@ -648,6 +649,126 @@ test('withSqliteTxSync 与 withSqliteBusyRetrySync 对 <1ms 瞬时 SQLITE_BUSY �
     }, { retries: 2, timeoutMs: 2000 }), (err) => isSqliteBusy(err));
     assert.equal(permanentCalls, 3);
     assert.equal(timeout, 777);
+  }
+});
+
+test('Windows 调度抖动回归：>1ms 但小于 slice 的 SQLITE_BUSY 严禁重置 fastRetries，单次长停顿亦不归零', (t) => {
+  const makeBusy = (code = 5) => Object.assign(new Error('database is locked'), {
+    code: 'ERR_SQLITE_ERROR',
+    errcode: code,
+    errstr: 'database is locked',
+  });
+  let clock = 1_000;
+  t.mock.method(performance, 'now', () => {
+    clock += 0.01;
+    return clock;
+  });
+
+  // (1) withSqliteTxSync：每次 BEGIN IMMEDIATE 抖动 2ms（>1ms 但远小于 slice>=4ms），必须精确在 retries+1 次后 Fail-Closed
+  {
+    let timeout = 1234;
+    let calls = 0;
+    const jitterDb = {
+      prepare(sql) {
+        if (sql === 'PRAGMA busy_timeout') return { get: () => ({ timeout }) };
+        throw new Error(`unexpected prepare: ${sql}`);
+      },
+      exec(sql) {
+        const match = /^PRAGMA busy_timeout = (\d+)$/.exec(sql);
+        if (match) { timeout = Number(match[1]); return; }
+        if (sql === 'BEGIN IMMEDIATE') {
+          calls += 1;
+          clock += 2;
+          throw makeBusy(5);
+        }
+      },
+    };
+    const start = clock;
+    assert.throws(() => withSqliteTxSync(jitterDb, () => 'never', { retries: 3, timeoutMs: 2000 }), (err) => isSqliteBusy(err));
+    assert.equal(calls, 4, 'withSqliteTxSync 遭遇 2ms 调度抖动仍须精确在 retries+1 次后 Fail-Closed');
+    assert.ok(clock - start >= 20, `3 次快退避加 4 次 2ms 抖动应 >= 20ms，实测 ${(clock - start).toFixed(2)}ms`);
+    assert.equal(timeout, 1234);
+  }
+
+  // (2) withSqliteBusyRetrySync：每次回调抖动 2ms（>1ms 但远小于 slice>=4ms），必须精确在 retries+1 次后 Fail-Closed
+  {
+    let timeout = 777;
+    let calls = 0;
+    const db = {
+      prepare(sql) {
+        if (sql === 'PRAGMA busy_timeout') return { get: () => ({ timeout }) };
+        throw new Error(`unexpected prepare: ${sql}`);
+      },
+      exec(sql) {
+        const match = /^PRAGMA busy_timeout = (\d+)$/.exec(sql);
+        if (match) timeout = Number(match[1]);
+      },
+    };
+    assert.throws(() => withSqliteBusyRetrySync(db, () => {
+      calls += 1;
+      clock += 2;
+      throw makeBusy(5);
+    }, { retries: 3, timeoutMs: 2000 }), (err) => isSqliteBusy(err));
+    assert.equal(calls, 4, 'withSqliteBusyRetrySync 遭遇 2ms 调度抖动仍须精确在 retries+1 次后 Fail-Closed');
+    assert.equal(timeout, 777);
+  }
+
+  // (3) 单次偶发 20ms GC/VM 停顿（>= slice）不得把已累计 fastRetries 归零
+  {
+    let timeout = 1234;
+    let calls = 0;
+    const stallDb = {
+      prepare(sql) {
+        if (sql === 'PRAGMA busy_timeout') return { get: () => ({ timeout }) };
+        throw new Error(`unexpected prepare: ${sql}`);
+      },
+      exec(sql) {
+        const match = /^PRAGMA busy_timeout = (\d+)$/.exec(sql);
+        if (match) { timeout = Number(match[1]); return; }
+        if (sql === 'BEGIN IMMEDIATE') {
+          calls += 1;
+          clock += calls === 3 ? 20 : 2;
+          throw makeBusy(5);
+        }
+      },
+    };
+    assert.throws(() => withSqliteTxSync(stallDb, () => 'never', { retries: 3, timeoutMs: 2000 }), (err) => isSqliteBusy(err));
+    assert.equal(calls, 5, '第 3 次 20ms 长停顿不得重置已累计的 fastRetries=2，应在第 5 次 Fail-Closed');
+    assert.equal(timeout, 1234);
+  }
+
+  // (4) txBodyRetries：COMMIT 遇 2ms 调度抖动（>1ms 但远小于 bodyTimeout）仍应触发有界退避并恢复 savedTimeout
+  {
+    let timeout = 0;
+    let commitCalls = 0;
+    let commit1At = 0;
+    let retry2At = 0;
+    const db = {
+      prepare(sql) {
+        if (sql === 'PRAGMA busy_timeout') return { get: () => ({ timeout }) };
+        throw new Error(`unexpected prepare: ${sql}`);
+      },
+      exec(sql) {
+        const match = /^PRAGMA busy_timeout = (\d+)$/.exec(sql);
+        if (match) { timeout = Number(match[1]); return; }
+        if (sql === 'COMMIT') {
+          commitCalls += 1;
+          if (commitCalls === 1) {
+            commit1At = clock;
+            clock += 2;
+            throw makeBusy(5);
+          }
+        }
+      },
+    };
+    const result = withSqliteTxSync(db, () => {
+      if (commitCalls === 1) retry2At = clock;
+      return 'ok';
+    }, { retries: 3, timeoutMs: 1000 });
+    assert.equal(result, 'ok');
+    assert.equal(commitCalls, 2);
+    assert.ok(retry2At - commit1At >= 3.8, `COMMIT 2ms 抖动失败后仍应执行 >=2ms 退避，实测 ${(retry2At - commit1At).toFixed(2)}ms`);
+    assert.equal(timeout, 0);
   }
 });
 
