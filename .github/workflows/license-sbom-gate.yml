@@ -1,0 +1,68 @@
+# 北冥公仓 · 许可证 SBOM 红灯门禁 CI
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+name: license-sbom-gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: license-sbom-gate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  license-sbom-gate:
+    name: license-sbom-gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install pinned cargo-deny 0.22.3 (SHA-256 verified)
+        run: |
+          set -euo pipefail
+          URL="https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz"
+          SHA256="f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c"
+          TMPDIR="$(mktemp -d)"
+          curl -fsSL "$URL" -o "$TMPDIR/cargo-deny.tar.gz"
+          echo "$SHA256  $TMPDIR/cargo-deny.tar.gz" | sha256sum -c -
+          tar -xzf "$TMPDIR/cargo-deny.tar.gz" -C "$TMPDIR" --strip-components=1
+          mkdir -p "$HOME/.local/bin"
+          install -m 0755 "$TMPDIR/cargo-deny" "$HOME/.local/bin/cargo-deny"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/cargo-deny" --version
+      - name: Run full repository license SBOM scan (includes cargo-deny on all discovered workspaces)
+        run: node scripts/license-sbom-guard.mjs --root . --json --out out/ci/sbom-summary.json
+      - name: Verify clean working tree after cargo-deny scan
+        run: |
+          set -euo pipefail
+          if [ -n "$(git status --porcelain -- ':(glob)**/Cargo.lock')" ]; then
+            echo "ERROR: Cargo.lock was dirtied during SBOM scan" >&2
+            git status --short -- ':(glob)**/Cargo.lock' >&2
+            exit 1
+          fi
+      - name: Run license SBOM self-tests (unit + negative fail-closed + full repo cargo-deny)
+        env:
+          REQUIRE_CARGO_DENY: '1'
+        run: node --test tests/comp/license-sbom-guard.test.mjs
+      - name: Upload SBOM summary JSON
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: license-sbom-summary
+          path: out/ci/sbom-summary.json
+          if-no-files-found: warn
+          retention-days: 14
