@@ -1624,14 +1624,33 @@ test('release.yml：只能手动触发，默认演练；先复用 ci.yml 与双�
   assert.match(jobs['build-r3d'], /CARGO_TARGET_DIR: \$\{\{ runner\.temp \}\}\/r3d-target/);
   assert.match(jobs['build-r3d'], /workspaces: packages\/r3d -> \$\{\{ steps\.prep\.outputs\.rust_cache_target \}\}/);
   assert.doesNotMatch(jobs['build-r3d'], /workspaces: packages\/r3d -> \$\{\{ runner\.temp \}\}/, 'Swatinem/rust-cache 内部使用 path.join，禁止向 workspaces 传入绝对路径');
-  assert.match(jobs['build-r3d'], /prefix-key: r3d-v2-\$\{\{ matrix\.platform \}\}/);
+  assert.match(jobs['build-r3d'], /prefix-key: r3d-v3-\$\{\{ matrix\.platform \}\}/);
   assert.match(jobs['build-r3d'], /cache-on-failure: true/);
   assert.match(jobs['build-r3d'], /cargo build --release --locked --lib[\s\S]*--manifest-path engine\/bundle\/Cargo\.toml/);
+  assert.match(jobs['build-r3d'], /cargo build --profile dist --locked --lib[\s\S]*-p beiming-r3d-cli --no-default-features/);
   assert.match(jobs['build-r3d'], /--target-dir "\$CARGO_TARGET_DIR"/);
   const releaseDoc = parseYaml(text, { strict: true, uniqueKeys: true });
+  assert.equal(releaseDoc.jobs['build-r3d']['timeout-minutes'], 90, 'build-r3d 须保留 90 分钟时限（不放宽超时）');
   assert.equal(releaseDoc.jobs['build-r3d'].env, undefined, 'build-r3d 作业级 env 不得定义引用 runner.temp 的 CARGO_TARGET_DIR');
-  const packStep = releaseDoc.jobs['build-r3d'].steps.find(s => typeof s.run === 'string' && s.run.includes('package-native-release.mjs pack'));
-  assert.equal(packStep?.env?.CARGO_TARGET_DIR, '${{ runner.temp }}/r3d-target', 'CARGO_TARGET_DIR 必须下沉到打包步骤的 step 级 env');
+  const buildR3dSteps = releaseDoc.jobs['build-r3d'].steps;
+  const bundleIdx = buildR3dSteps.findIndex(s => typeof s.run === 'string' && s.run.includes('engine/bundle/Cargo.toml'));
+  const cliLibIdx = buildR3dSteps.findIndex(s => typeof s.run === 'string' && s.run.includes('-p beiming-r3d-cli --no-default-features'));
+  const packIdx = buildR3dSteps.findIndex(s => typeof s.run === 'string' && s.run.includes('package-native-release.mjs pack'));
+  assert.ok(bundleIdx >= 0 && cliLibIdx > bundleIdx && packIdx > cliLibIdx, 'build-r3d 须按 bundle 预编译 → beiming-r3d-cli 库预编译 → pack 顺序执行');
+  const bundleStep = buildR3dSteps[bundleIdx];
+  const cliLibStep = buildR3dSteps[cliLibIdx];
+  const packStep = buildR3dSteps[packIdx];
+  assert.match(cliLibStep.run, /unset BEIMING_R3D_BUNDLE_SKIP BEIMING_R3D_HOME/, 'cli 库预编译须与 runtime.mjs buildCargoEnv 保持一致的环境变量清理');
+  assert.equal(bundleStep?.env?.CARGO_TARGET_DIR, '${{ runner.temp }}/r3d-target');
+  assert.equal(bundleStep?.env?.CARGO_PROFILE_RELEASE_DEBUG, '0', 'bundle 预编译须关闭会被剥离的调试信息');
+  assert.equal(bundleStep?.env?.CARGO_PROFILE_RELEASE_STRIP, 'none', 'bundle 预编译须显式禁用 rustc 自动 strip');
+  for (const [label, step] of [['cli 库预编译', cliLibStep], ['打包步骤', packStep]]) {
+    assert.equal(step?.env?.CARGO_TARGET_DIR, '${{ runner.temp }}/r3d-target', `${label}的 CARGO_TARGET_DIR 必须下沉到 step 级 env`);
+    assert.equal(step?.env?.CARGO_PROFILE_RELEASE_DEBUG, '0', `${label}须关闭嵌套 bundle release 调试信息以保持 Cargo 指纹一致`);
+    assert.equal(step?.env?.CARGO_PROFILE_RELEASE_STRIP, 'none', `${label}须与 bundle 预编译保持一致的 release strip=none`);
+    assert.equal(step?.env?.CARGO_PROFILE_DIST_DEBUG, '0', `${label}须关闭会被 strip/删 pdb/dsymutil 丢弃的 dist line-tables-only 调试信息`);
+    assert.equal(step?.env?.CARGO_PROFILE_DIST_STRIP, 'none', `${label}须显式设置 dist strip=none，防止 debug=0 触发 rustc 自动剥离破坏 macOS allow-jit 签名`);
+  }
   // release 汇总依赖四路；build-r3d 在 need_r3d_build == 'false' 时允许 skipped
   assert.match(jobs.release, /needs: \[guard, ci, build-for3d-wasm, build-r3d\]/);
   assert.match(jobs.release, /!cancelled\(\)/);
