@@ -274,24 +274,52 @@ test('runNodeGuard：退出码 0 判 idle，非零判 busy，超时判忙并杀�
   assert.equal(zero.reason, 'guard-timeout');
 });
 
-function isTerminated(pid) {
+function isTerminated(pid, {
+  kill = (targetPid, signal) => process.kill(targetPid, signal),
+  readFile = fs.readFileSync,
+  platform = process.platform,
+} = {}) {
   try {
-    process.kill(pid, 0);
+    kill(pid, 0);
   } catch (e) {
-    if (e.code === 'ESRCH') return true;
+    if (e?.code === 'ESRCH') return true;
     throw e;
   }
-  if (process.platform === 'linux') {
+  if (platform === 'linux') {
     try {
-      const status = fs.readFileSync(`/proc/${pid}/status`, 'utf8');
+      const status = readFile(`/proc/${pid}/status`, 'utf8');
       return /^State:\s*[ZX]/m.test(status);
     } catch (e) {
-      if (e.code === 'ENOENT') return true;
+      // Linux procfs TOCTOU：open() 后内核收割进程时 read() 可能返回 ESRCH 而非 ENOENT。
+      if (e?.code === 'ENOENT' || e?.code === 'ESRCH') return true;
       throw e;
     }
   }
   return false;
 }
+
+test('isTerminated：Linux 读 /proc/<pid>/status 遇到 ESRCH/ENOENT 判已终止，非预期错误照常抛出', t => {
+  const makeErr = (code, syscall) => Object.assign(new Error(`${code}: ${syscall ?? 'mock'}`), { code, ...(syscall ? { syscall } : {}) });
+  const samples = [
+    { name: 'ESRCH on read', readFile: () => { throw makeErr('ESRCH', 'read'); }, expected: true },
+    { name: 'ENOENT on open', readFile: () => { throw makeErr('ENOENT', 'open'); }, expected: true },
+    { name: 'zombie state Z', readFile: () => 'Name:\tnode\nState:\tZ (zombie)\n', expected: true },
+    { name: 'sleeping state S', readFile: () => 'Name:\tnode\nState:\tS (sleeping)\n', expected: false },
+    { name: 'EACCES rethrow', readFile: () => { throw makeErr('EACCES', 'open'); }, expectedCode: 'EACCES' },
+  ];
+  let samplesChecked = 0;
+  for (const sample of samples) {
+    const run = () => isTerminated(424242, { kill: () => true, readFile: sample.readFile, platform: 'linux' });
+    if (sample.expectedCode) {
+      assert.throws(run, e => e.code === sample.expectedCode, sample.name);
+    } else {
+      assert.equal(run(), sample.expected, sample.name);
+    }
+    samplesChecked++;
+  }
+  assert.ok(samplesChecked >= 5);
+  t.diagnostic(`samples_checked=${samplesChecked}`);
+});
 
 test('runNodeGuard：超时杀掉整个进程组（含占住 stdout/stderr 的孙进程），孙进程 PID 消失且不写标记文件', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-guard-tree-'));
