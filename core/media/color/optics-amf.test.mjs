@@ -43,6 +43,15 @@ test('防假线性化守卫: 拦截 8-bit AIGC sRGB 伪标 Log/Scene-Linear 并�
     [{ colorSpace: 'scene-linear', bitDepth: 16, declaredSpace: 'srgb' }, 'color.fake-linearization'],
     [{ colorSpace: 'linear-rec709', bitDepth: 16, transfer: 'srgb' }, 'color.fake-linearization'],
     [{ colorSpace: 'acescg', bitDepth: 16, sourceTag: 'aigc-png' }, 'color.fake-linearization'],
+    [{ colorSpace: 'acescg', bitDepth: 16, sourceTag: 'frame.png' }, 'color.fake-linearization'],
+    [{ colorSpace: 'acescg', provenance: 'outputs/shot01.jpg' }, 'color.fake-linearization'],
+    [{ colorSpace: 'acescg', bitDepth: 16, provenance: 'hero.webp' }, 'color.fake-linearization'],
+    [{ colorSpace: 'acescg', bitDepth: 16, provenance: 'display.srgb' }, 'color.fake-linearization'],
+    [{ colorSpace: 'acescg', bitDepth: 16, declaredSpace: 'acescct' }, 'color.fake-linearization'],
+    [{ colorSpace: 'acescg', bitDepth: 16, declaredSpace: 'unknown-raw' }, 'color.invalid-contract'],
+    [{ colorSpace: 'acescg', samples: new DataView(new ArrayBuffer(12)) }, 'color.invalid-contract'],
+    [{ colorSpace: 'acescg', samples: new Uint8Array([128, 128, 128]) }, 'color.fake-linearization'],
+    [{ colorSpace: 'acescg', samples: new Uint8ClampedArray([255, 0, 0]) }, 'color.fake-linearization'],
     [{ colorSpace: 'acescct', bitDepth: 12, transfer: 'log' }, 'color.non-linear-input'],
     [{ colorSpace: 'mystery-space', bitDepth: 16 }, 'color.unknown-space'],
     [{ colorSpace: 'acescg', bitDepth: 16, samples: [0.1, Number.NaN, 0.2] }, 'color.non-finite-sample'],
@@ -61,6 +70,7 @@ test('OCIO v2.6.0 管线描述符: 合法通过，篡改版本/域/输入策略�
   assert.throws(() => validateOcioPipelineDescriptor({ ...desc, preLutStage: { ...desc.preLutStage, domain: 'display' } }), (e) => e instanceof ColorError && e.code === 'ocio.invalid-prelut-stage');
   assert.throws(() => validateOcioPipelineDescriptor({ ...desc, inputPolicy: { ...desc.inputPolicy, rejectFakeLinearization: false } }), (e) => e instanceof ColorError && e.code === 'ocio.weak-input-policy');
   assert.throws(() => validateOcioPipelineDescriptor({ ...desc, inputPolicy: { ...desc.inputPolicy, minLinearBitDepth: 8 } }), (e) => e instanceof ColorError && e.code === 'ocio.weak-input-policy');
+  assert.throws(() => validateOcioPipelineDescriptor({ ...desc, roles: { ...desc.roles, rendering: 'srgb-8bit' } }), (e) => e instanceof ColorError && e.code === 'ocio.invalid-working-space');
 });
 
 test('AMF v2.0 XML 校验器: 合法文档与 digest 通过，缺 inputTransform/篡改 digest/DOCTYPE 实体注入必拒', () => {
@@ -84,6 +94,8 @@ test('AMF v2.0 XML 校验器: 合法文档与 digest 通过，缺 inputTransform
     [`<!DOCTYPE x [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>\n${makeAmfXml()}`, 'amf.xxe-rejected'],
     [makeAmfXml({ clipName: '&xxe;' }), 'amf.xxe-rejected'],
     [makeAmfXml({ clipName: '&#x99999999;' }), 'amf.malformed-xml'],
+    [makeAmfXml({ inputId: 'IDT.v1</aces:transformId><aces:transformId>IDT.v2' }), 'amf.missing-element'],
+    [`<?xml version="1.0" encoding="UTF-8"?><aces:acesMetadataFile xmlns:aces="${AMF_NAMESPACE_V2}" version="2.0"><aces:clipId><aces:clipName>SHOT_030</aces:clipName></aces:clipId><aces:pipeline><aces:inputTransform><aces:transformId>IDT.v1</aces:transformId></aces:inputTransform><aces:outputTransform><aces:transformId>ODT.v1</aces:transformId><aces:referenceRenderingTransform><aces:transformId>RRT.v1</aces:transformId></aces:referenceRenderingTransform><aces:outputDeviceTransform><aces:transformId>ODT.v2</aces:transformId></aces:outputDeviceTransform></aces:outputTransform></aces:pipeline></aces:acesMetadataFile>`, 'amf.conflict-element'],
     ['<aces:acesMetadataFile><unclosed>', 'amf.malformed-xml'],
   ];
   for (const [xml, code] of cases) {
@@ -107,6 +119,8 @@ test('Pre-LUT FP16 IEEE-754 精度域编码与核心核归一化', () => {
     for (const v of [0, 1e-6, 0.0031308, 0.18, 1, 2.5, 16.25, 1024.5, FP16_MAX]) assert.equal(roundToFloat16(v), Math.f16round(v));
   }
   for (const k of [buildMieBloomKernel(), buildGaussianKernel1D()]) assert.ok(Math.abs(k.reduce((a, b) => a + b, 0) - 1) < 1e-5);
+  assert.throws(() => buildMieBloomKernel({ radius: 257 }), (e) => e instanceof ColorError && e.code === 'usage.bad-argument');
+  assert.throws(() => buildGaussianKernel1D({ radius: 257 }), (e) => e instanceof ColorError && e.code === 'usage.bad-argument');
 });
 
 test('Pre-LUT FP16 Mie Bloom 与 Halation: HDR 脉冲单调衰减光晕、能量可控、纯黑全 0、无 NaN/Inf（samples_checked >= 6）', (t) => {

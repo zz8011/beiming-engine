@@ -6,6 +6,7 @@
 import { ColorError } from './view-chain.mjs';
 
 export const FP16_MAX = 65504;
+export const MAX_KERNEL_RADIUS = 256;
 const HALATION_DEFAULT_WEIGHTS = Object.freeze([0.74, 0.21, 0.05]);
 const f32View = new Float32Array(1);
 const u32View = new Uint32Array(f32View.buffer);
@@ -68,7 +69,7 @@ function normalizeKernel(weights) {
 
 /** 归一化 1D Mie 双高斯前向散射核（对称、单调衰减、积分 = 1）。 */
 export function buildMieBloomKernel({ radius = 6, sigma = 1.8, tailSigmaRatio = 2.6, coreWeight = 0.65 } = {}) {
-  if (!Number.isInteger(radius) || radius < 1 || !Number.isFinite(sigma) || sigma <= 0 || !Number.isFinite(tailSigmaRatio) || tailSigmaRatio < 1 || !Number.isFinite(coreWeight) || coreWeight < 0 || coreWeight > 1) {
+  if (!Number.isInteger(radius) || radius < 1 || radius > MAX_KERNEL_RADIUS || !Number.isFinite(sigma) || sigma <= 0 || !Number.isFinite(tailSigmaRatio) || tailSigmaRatio < 1 || !Number.isFinite(coreWeight) || coreWeight < 0 || coreWeight > 1) {
     throw new ColorError('usage.bad-argument', 'Mie Bloom 核参数非法');
   }
   const tailSigma = sigma * tailSigmaRatio;
@@ -81,8 +82,8 @@ export function buildMieBloomKernel({ radius = 6, sigma = 1.8, tailSigmaRatio = 
 
 /** 归一化 1D 对称高斯核（积分 = 1）。 */
 export function buildGaussianKernel1D({ radius = 5, sigma = 1.5 } = {}) {
-  if (!Number.isInteger(radius) || radius < 1 || !Number.isFinite(sigma) || sigma <= 0) {
-    throw new ColorError('usage.bad-argument', 'radius 须为 >= 1 整数且 sigma > 0');
+  if (!Number.isInteger(radius) || radius < 1 || radius > MAX_KERNEL_RADIUS || !Number.isFinite(sigma) || sigma <= 0) {
+    throw new ColorError('usage.bad-argument', `radius 须为 1..${MAX_KERNEL_RADIUS} 整数且 sigma > 0`);
   }
   const k = new Float64Array(radius * 2 + 1);
   for (let d = -radius; d <= radius; d++) k[d + radius] = Math.exp(-(d * d) / (2 * sigma * sigma));

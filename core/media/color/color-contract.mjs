@@ -11,7 +11,7 @@ const DISPLAY_SRGB_SPACES = new Set(['srgb', 'srgb-8bit', 'display-srgb', 'srgb-
 const LOG_SPACES = new Set(['acescct', 'acescc', 'logc3', 'logc4', 'slog3', 'log', 'agx-log']);
 const SCENE_LINEAR_SPACES = new Set(['acescg', 'aces2065-1', 'linear-rec709', 'linear-srgb', 'linear-p3', 'scene-linear']);
 const DISPLAY_TRANSFERS = new Set(['srgb', 'iec61966-2-1', 'gamma2.2', 'bt709', 'rec709-display', 'bt1886']);
-const AIGC_DISPLAY_TAG_RE = /(?:^|[-_/:])(aigc|png|jpeg|jpg|webp|display)(?:$|[-_/:])/;
+const AIGC_DISPLAY_TAG_RE = /(?:^|[^a-z0-9])(aigc|png|jpeg|jpg|webp|display)(?:$|[^a-z0-9])/;
 const VALID_BIT_DEPTHS = new Set([8, 10, 12, 16, 32]);
 const norm = (value) => (typeof value === 'string' ? value.trim().toLowerCase() : '');
 
@@ -23,8 +23,8 @@ function classifySpace(token) {
 
 function validateSamples(samples) {
   if (samples === undefined) return;
-  if ((!ArrayBuffer.isView(samples) && !Array.isArray(samples)) || samples.length === 0) {
-    throw new ColorError('color.invalid-contract', 'samples 必须是非空数组或 TypedArray');
+  if (samples instanceof DataView || (!ArrayBuffer.isView(samples) && !Array.isArray(samples)) || samples.length === 0) {
+    throw new ColorError('color.invalid-contract', 'samples 必须是非空数组或非 DataView 的 TypedArray');
   }
   for (let i = 0; i < samples.length; i++) {
     if (typeof samples[i] !== 'number' || !Number.isFinite(samples[i])) {
@@ -51,10 +51,18 @@ export function assertLinearPipelineInput(input, { allowLog = false } = {}) {
     throw new ColorError('color.invalid-contract', `bitDepth 必须是 8/10/12/16/32 之一，收到 ${String(bitDepth)}`);
   }
   if (kind === 'display-srgb') throw new ColorError('color.fake-linearization', `禁止将显示编码空间 ${colorSpace} 直接送入线性管线，请先执行 sRGB EOTF 线性化`);
-  if (declaredSpace && classifySpace(declaredSpace) === 'display-srgb') throw new ColorError('color.fake-linearization', `源声明空间 ${declaredSpace} 为显示 sRGB，不得伪标为 ${colorSpace}`);
+  if (declaredSpace) {
+    const declaredKind = classifySpace(declaredSpace);
+    if (!declaredKind) throw new ColorError('color.invalid-contract', `未知的源声明空间：${declaredSpace}`);
+    if (declaredKind === 'display-srgb') throw new ColorError('color.fake-linearization', `源声明空间 ${declaredSpace} 为显示 sRGB，不得伪标为 ${colorSpace}`);
+    if (declaredKind === 'log' && (kind !== 'log' || !allowLog)) throw new ColorError('color.fake-linearization', `源声明空间 ${declaredSpace} 为 Log，未经解对数不得作为 ${colorSpace} 送入线性管线`);
+  }
   if (DISPLAY_TRANSFERS.has(transfer)) throw new ColorError('color.fake-linearization', `传输特性 ${transfer} 为显示编码，不得直接作为 ${kind} 输入`);
   if (sourceTag && AIGC_DISPLAY_TAG_RE.test(sourceTag) && !eotfApplied) throw new ColorError('color.fake-linearization', `来源 ${sourceTag} 属显示编码素材，未完成 EOTF 前不得标记为 ${colorSpace}`);
   if (bitDepth === 8) throw new ColorError('color.fake-linearization', `8-bit 量化数据不得直接标记为 ${colorSpace} 送入线性管线`);
+  if (bitDepth === undefined && (input.samples instanceof Uint8Array || input.samples instanceof Uint8ClampedArray) && !eotfApplied) {
+    throw new ColorError('color.fake-linearization', `未显式去伽马的 8-bit 字节样本不得直接标记为 ${colorSpace} 送入线性管线`);
+  }
   if (kind === 'log' && !allowLog) throw new ColorError('color.non-linear-input', `Log 空间 ${colorSpace} 需先解对数或显式开启 allowLog`);
   validateSamples(input.samples);
   return Object.freeze({ colorSpace, kind, bitDepth: bitDepth ?? null, transfer: transfer || (kind === 'log' ? 'log' : 'linear'), eotfApplied });
@@ -89,8 +97,8 @@ export function validateOcioPipelineDescriptor(desc) {
   if (typeof desc.ocioProfileVersion !== 'string' || !/^2\.6\.\d+$/.test(desc.ocioProfileVersion)) {
     throw new ColorError('ocio.unsupported-version', `仅支持 OCIO v2.6.x，收到 ${String(desc.ocioProfileVersion)}`);
   }
-  if (classifySpace(norm(desc.roles?.scene_linear)) !== 'scene-linear') {
-    throw new ColorError('ocio.invalid-working-space', `scene_linear 角色必须是场景线性空间，收到 ${String(desc.roles?.scene_linear)}`);
+  if (classifySpace(norm(desc.roles?.scene_linear)) !== 'scene-linear' || classifySpace(norm(desc.roles?.rendering)) !== 'scene-linear') {
+    throw new ColorError('ocio.invalid-working-space', `scene_linear 与 rendering 角色必须是场景线性空间，收到 ${String(desc.roles?.scene_linear)} / ${String(desc.roles?.rendering)}`);
   }
   const pre = desc.preLutStage;
   if (!pre || pre.domain !== 'scene-linear' || !['fp16', 'fp32'].includes(pre.precision)) {

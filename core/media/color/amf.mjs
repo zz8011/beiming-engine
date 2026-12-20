@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 
 // ACES Metadata File (AMF v2.0) 确定性 XML 子集解析与结构/摘要校验器（防 XXE/DTD 注入）。
+import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { ColorError } from './view-chain.mjs';
 
@@ -51,7 +52,7 @@ function parseAttributes(attrText) {
 }
 
 function parseStrictXml(xml) {
-  if (typeof xml !== 'string' || !xml.trim() || xml.length > MAX_XML_BYTES || xml.includes('\0')) {
+  if (typeof xml !== 'string' || !xml.trim() || Buffer.byteLength(xml, 'utf8') > MAX_XML_BYTES || xml.includes('\0')) {
     throw new ColorError('amf.malformed-xml', 'AMF XML 必须是非空字符串、不含空字节且不超过 2 MiB');
   }
   const src = xml.replace(/^\uFEFF/, '');
@@ -113,7 +114,6 @@ function parseStrictXml(xml) {
   return root;
 }
 
-const child = (node, tag) => node.children.find((c) => c.tag === tag) ?? null;
 const children = (node, tag) => node.children.filter((c) => c.tag === tag);
 const requireSingle = (node, tag, label) => {
   const list = children(node, tag);
@@ -121,7 +121,7 @@ const requireSingle = (node, tag, label) => {
   return list[0];
 };
 const requireText = (node, tag, label) => {
-  const text = child(node, tag)?.text.trim() ?? '';
+  const text = requireSingle(node, tag, label).text.trim();
   if (!text) throw new ColorError('amf.missing-element', `AMF v2.0 缺少必填字段或内容为空：${label}`);
   return text;
 };
@@ -147,10 +147,18 @@ export function validateAmfXml(xml, { expectedDigest, requireDigest = false } = 
   const pipelineEl = requireSingle(root, 'aces:pipeline', 'aces:pipeline');
   const inputTransformId = requireText(requireSingle(pipelineEl, 'aces:inputTransform', 'aces:pipeline/aces:inputTransform'), 'aces:transformId', 'aces:inputTransform/aces:transformId');
   const outputEl = requireSingle(pipelineEl, 'aces:outputTransform', 'aces:pipeline/aces:outputTransform');
-  let outputTransformId = child(outputEl, 'aces:transformId')?.text.trim() ?? '';
-  if (!outputTransformId) {
-    const rrt = child(outputEl, 'aces:referenceRenderingTransform'), odt = child(outputEl, 'aces:outputDeviceTransform');
-    if (!rrt || !odt) throw new ColorError('amf.missing-element', 'aces:outputTransform 必须提供 aces:transformId 或 RRT+ODT 成对定义');
+  const directOutNodes = children(outputEl, 'aces:transformId');
+  const rrtNodes = children(outputEl, 'aces:referenceRenderingTransform');
+  const odtNodes = children(outputEl, 'aces:outputDeviceTransform');
+  if (directOutNodes.length > 0 && (rrtNodes.length > 0 || odtNodes.length > 0)) {
+    throw new ColorError('amf.conflict-element', 'aces:outputTransform 不得同时包含 aces:transformId 与 RRT/ODT 定义');
+  }
+  let outputTransformId;
+  if (directOutNodes.length > 0) {
+    outputTransformId = requireText(outputEl, 'aces:transformId', 'aces:outputTransform/aces:transformId');
+  } else {
+    const rrt = requireSingle(outputEl, 'aces:referenceRenderingTransform', 'aces:outputTransform/aces:referenceRenderingTransform');
+    const odt = requireSingle(outputEl, 'aces:outputDeviceTransform', 'aces:outputTransform/aces:outputDeviceTransform');
     outputTransformId = `${requireText(rrt, 'aces:transformId', 'RRT/aces:transformId')}+${requireText(odt, 'aces:transformId', 'ODT/aces:transformId')}`;
   }
   const lookTransformIds = children(pipelineEl, 'aces:lookTransform').map((el, i) => requireText(el, 'aces:transformId', `aces:lookTransform[${i}]/aces:transformId`));
