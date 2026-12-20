@@ -512,3 +512,186 @@ test('8 个 worker_threads 冷启动 openSqliteWalSync + withSqliteTxSync 并发
     assert.equal(probe.db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
   } finally { probe.close(); }
 });
+
+test('withSqliteTxSync 与 withSqliteBusyRetrySync 对 <1ms 瞬时 SQLITE_BUSY 走有界退避恢复、COMMIT 保预算、超限确定性 Fail-Closed', () => {
+  const makeBusy = (code = 5) => Object.assign(new Error('database is locked'), {
+    code: 'ERR_SQLITE_ERROR',
+    errcode: code,
+    errstr: 'database is locked',
+  });
+
+  // (a) BEGIN IMMEDIATE 遇到持续 20ms 的 <1ms 瞬时 SQLITE_BUSY（SQLite 跳过 busy handler）：退避恢复且还原 busy_timeout
+  {
+    let timeout = 5000;
+    const releaseAt = performance.now() + 20;
+    let beginCalls = 0;
+    const db = {
+      prepare(sql) {
+        if (sql === 'PRAGMA busy_timeout') return { get: () => ({ timeout }) };
+        throw new Error(`unexpected prepare: ${sql}`);
+      },
+      exec(sql) {
+        const match = /^PRAGMA busy_timeout = (\d+)$/.exec(sql);
+        if (match) { timeout = Number(match[1]); return; }
+        if (sql === 'BEGIN IMMEDIATE') {
+          beginCalls += 1;
+          if (performance.now() < releaseAt) throw makeBusy(5);
+        }
+      },
+    };
+    const started = performance.now();
+    assert.equal(withSqliteTxSync(db, () => 'recovered', { timeoutMs: 2000 }), 'recovered');
+    assert.ok(beginCalls >= 2 && beginCalls <= 6, `应在有限退避后成功，实测 beginCalls=${beginCalls}`);
+    assert.ok(performance.now() - started >= 18, '退避必须实际跨过瞬时锁窗口，不得 0ms 紧循环');
+    assert.equal(timeout, 5000, '成功后必须恢复原 busy_timeout');
+  }
+
+  // (b) savedTimeout = 0 且显式给 timeoutMs：进入事务体与 COMMIT 不得提前降回 0，COMMIT 遇瞬时 SQLITE_BUSY 回滚退避后提交
+  {
+    let timeout = 0;
+    let commitCalls = 0;
+    let rollbacks = 0;
+    let hookCalls = 0;
+    const observedBodyTimeouts = [];
+    const db = {
+      prepare(sql) {
+        if (sql === 'PRAGMA busy_timeout') return { get: () => ({ timeout }) };
+        throw new Error(`unexpected prepare: ${sql}`);
+      },
+      exec(sql) {
+        const match = /^PRAGMA busy_timeout = (\d+)$/.exec(sql);
+        if (match) { timeout = Number(match[1]); return; }
+        if (sql === 'COMMIT') {
+          commitCalls += 1;
+          if (commitCalls === 1) throw makeBusy(5);
+        }
+        if (sql === 'ROLLBACK') rollbacks += 1;
+      },
+    };
+    const started = performance.now();
+    const result = withSqliteTxSync(db, () => {
+      observedBodyTimeouts.push(timeout);
+      return 'committed-after-retry';
+    }, { timeoutMs: 1000, retries: 3, onRollback: () => { hookCalls += 1; } });
+    assert.equal(result, 'committed-after-retry');
+    assert.equal(commitCalls, 2);
+    assert.equal(rollbacks, 1);
+    assert.equal(hookCalls, 1);
+    assert.ok(observedBodyTimeouts.every((v) => v > 0), `事务体与 COMMIT 期间应保留剩余预算：${JSON.stringify(observedBodyTimeouts)}`);
+    assert.ok(performance.now() - started >= 1, 'COMMIT 瞬时 SQLITE_BUSY 重试前须有退避');
+    assert.equal(timeout, 0, '退出后必须恢复原 savedTimeout=0');
+  }
+
+  // (c) 持久 <1ms SQLITE_BUSY：严格按 retries 与 timeoutMs 有界 Fail-Closed（绝不死循环）且恢复 busy_timeout
+  {
+    let timeout = 1234;
+    let calls = 0;
+    const alwaysFastBusy = {
+      prepare(sql) {
+        if (sql === 'PRAGMA busy_timeout') return { get: () => ({ timeout }) };
+        throw new Error(`unexpected prepare: ${sql}`);
+      },
+      exec(sql) {
+        const match = /^PRAGMA busy_timeout = (\d+)$/.exec(sql);
+        if (match) { timeout = Number(match[1]); return; }
+        if (sql === 'BEGIN IMMEDIATE') {
+          calls += 1;
+          throw makeBusy(5);
+        }
+      },
+    };
+    const t0 = performance.now();
+    assert.throws(() => withSqliteTxSync(alwaysFastBusy, () => 'never', { retries: 3, timeoutMs: 2000 }), (err) => isSqliteBusy(err));
+    assert.equal(calls, 4, '应精确在 retries+1 次后 Fail-Closed');
+    assert.ok(performance.now() - t0 >= 6, '3 次指数退避应至少覆盖 2+4+8ms 的下界区间');
+    assert.equal(timeout, 1234);
+
+    calls = 0;
+    assert.throws(() => withSqliteTxSync(alwaysFastBusy, () => 'never', { retries: 5, timeoutMs: 15 }), (err) => isSqliteBusy(err));
+    // 5 次退避下界 2+4+8+16+25=55ms 远大于 15ms 预算，受 deadline 提前截断后必满足 1 <= calls < 6
+    assert.ok(calls >= 1 && calls < 6, `受 timeoutMs=15 预算截断，实测 calls=${calls}`);
+    assert.equal(timeout, 1234);
+
+    calls = 0;
+    assert.throws(() => withSqliteTxSync(alwaysFastBusy, () => 'never', { retries: 0, timeoutMs: 2000 }), (err) => isSqliteBusy(err));
+    assert.equal(calls, 1);
+    assert.equal(timeout, 1234);
+  }
+
+  // (d) withSqliteBusyRetrySync：同样支持 <1ms 瞬时 SQLITE_BUSY 退避恢复与超限 Fail-Closed
+  {
+    let timeout = 777;
+    const releaseAt = performance.now() + 15;
+    let calls = 0;
+    const db = {
+      prepare(sql) {
+        if (sql === 'PRAGMA busy_timeout') return { get: () => ({ timeout }) };
+        throw new Error(`unexpected prepare: ${sql}`);
+      },
+      exec(sql) {
+        const match = /^PRAGMA busy_timeout = (\d+)$/.exec(sql);
+        if (match) timeout = Number(match[1]);
+      },
+    };
+    assert.equal(withSqliteBusyRetrySync(db, () => {
+      calls += 1;
+      if (performance.now() < releaseAt) throw makeBusy(5);
+      return 'read-recovered';
+    }, { timeoutMs: 2000 }), 'read-recovered');
+    assert.ok(calls >= 2 && calls <= 6);
+    assert.equal(timeout, 777);
+
+    let permanentCalls = 0;
+    assert.throws(() => withSqliteBusyRetrySync(db, () => {
+      permanentCalls += 1;
+      throw makeBusy(5);
+    }, { retries: 2, timeoutMs: 2000 }), (err) => isSqliteBusy(err));
+    assert.equal(permanentCalls, 3);
+    assert.equal(timeout, 777);
+  }
+});
+
+test('6 个 Node 子进程冷启动反复开关 openSqliteWalSync + withSqliteTxSync 并发自增零 SQLITE_BUSY 且库完整', async (t) => {
+  const dir = await tmp(t);
+  const file = path.join(dir, 'multi-proc-sync.sqlite');
+  const script = path.join(dir, 'worker.mjs');
+  await fs.writeFile(script, `
+import { SYNC_TX_TIMEOUT_MS, openSqliteWalSync, withSqliteTxSync } from ${JSON.stringify(ENTRY)};
+const [file, countRaw] = process.argv.slice(2);
+const count = Number(countRaw);
+for (let i = 0; i < count; i++) {
+  const { db, close } = openSqliteWalSync(file, { busyTimeoutMs: SYNC_TX_TIMEOUT_MS });
+  try {
+    withSqliteTxSync(db, (conn) => {
+      conn.exec('CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY CHECK(id=1), n INTEGER NOT NULL)');
+      conn.exec('INSERT OR IGNORE INTO counter VALUES (1, 0)');
+      conn.exec('UPDATE counter SET n = n + 1 WHERE id = 1');
+    }, { timeoutMs: SYNC_TX_TIMEOUT_MS });
+  } finally {
+    close();
+  }
+}
+process.stdout.write('ok');
+`);
+  const workers = Array.from({ length: 6 }, async () => {
+    try {
+      return await execFileAsync(process.execPath, [script, file, '12'], {
+        encoding: 'utf8',
+        timeout: 30_000,
+        killSignal: 'SIGKILL',
+        windowsHide: true,
+      });
+    } catch (err) {
+      throw new Error(`子进程失败：${err.message}\n${err.stderr}`, { cause: err });
+    }
+  });
+  const outputs = await Promise.all(workers);
+  assert.deepEqual(outputs.map((r) => r.stdout), Array(6).fill('ok'));
+  const probe = openSqliteWalSync(file, { readOnly: true });
+  try {
+    assert.equal(probe.db.prepare('SELECT n FROM counter WHERE id = 1').get().n, 72);
+    assert.equal(probe.db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  } finally {
+    probe.close();
+  }
+});
