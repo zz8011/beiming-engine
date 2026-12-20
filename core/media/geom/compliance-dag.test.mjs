@@ -185,6 +185,56 @@ test('glTF-Validator 计数双向一致性与未知 severity/非对象条目零�
   checkSample(true, '截断报告仍拦截未知 severity');
 });
 
+test('截断标志不能绕过计数交叉校验：实测条目多于自报或超标必 FAIL 且拒绝晋升', () => {
+  const truncReport = (messages, overrides = {}) => ({
+    issues: { numErrors: 0, numWarnings: 0, numHints: 0, numInfos: 0, messages, truncated: true, ...overrides },
+  });
+  const errVerdict = evaluateGltfValidatorReport(truncReport([{ severity: 0 }]));
+  assert.equal(errVerdict.status, 'FAIL');
+  assert.ok(errVerdict.violations.includes('REPORT_COUNT_MISMATCH:numErrors'));
+  assert.ok(errVerdict.violations.includes('ERRORS_PRESENT'));
+  checkSample(errVerdict.status === 'FAIL', '截断报告隐藏错误条目拦截');
+
+  const ingested = advanceComplianceDag(createComplianceDag({ assetId: 'a', source: 'v1' }), 'ingest', {});
+  const sanitized = advanceComplianceDag(ingested, 'topology_sanitize', {});
+  const planned = advanceComplianceDag(sanitized, 'lod_simplify_plan', { valid: true });
+  assert.throws(() => advanceComplianceDag(planned, 'gltf_validate', errVerdict), { code: 'UNVERIFIED_PROMOTION' });
+  assert.equal(planned.receipts.length, 3);
+
+  const warnVerdict = evaluateGltfValidatorReport(truncReport([{ severity: 1 }]), { maxWarnings: 1 });
+  assert.equal(warnVerdict.status, 'FAIL');
+  assert.ok(warnVerdict.violations.includes('REPORT_COUNT_MISMATCH:numWarnings'));
+  checkSample(warnVerdict.status === 'FAIL', '截断报告隐藏告警条目拦截');
+
+  const hintVerdict = evaluateGltfValidatorReport(truncReport([{ severity: 3 }], { numWarnings: 1 }));
+  assert.equal(hintVerdict.status, 'FAIL');
+  assert.ok(hintVerdict.violations.includes('REPORT_COUNT_MISMATCH:numHints'));
+  assert.ok(hintVerdict.violations.includes('HINTS_EXCEEDED'));
+  checkSample(hintVerdict.status === 'FAIL', '截断报告实测提示超标拦截');
+
+  const overVerdict = evaluateGltfValidatorReport(truncReport([{ severity: 1 }, { severity: 1 }], { numWarnings: 1 }), { maxWarnings: 1 });
+  assert.ok(overVerdict.violations.includes('WARNINGS_EXCEEDED'));
+  assert.ok(overVerdict.violations.includes('REPORT_COUNT_MISMATCH:numWarnings'));
+
+  for (const flag of [1, 'true', null, {}]) {
+    const flagged = cleanReport(); flagged.issues.truncated = flag;
+    const verdict = evaluateGltfValidatorReport(flagged);
+    assert.equal(verdict.status, 'FAIL', `truncated=${String(flag)} 必须 FAIL`);
+    assert.ok(verdict.violations.includes('INVALID_TRUNCATED_FLAG'));
+    checkSample(true, '非布尔 truncated 标志拦截');
+  }
+
+  // 合法截断：被截掉的条目只会少于自报，预算内不误杀。
+  const legit = truncReport([], { numWarnings: 1 });
+  const legitVerdict = evaluateGltfValidatorReport(legit, { maxWarnings: 1 });
+  assert.equal(legitVerdict.status, 'PASS');
+  assert.deepEqual(legitVerdict.violations, []);
+  assert.deepEqual(evaluateGltfValidatorReport(legit).violations, ['WARNINGS_EXCEEDED']);
+  assert.equal(evaluateGltfValidatorReport(truncReport([{ severity: 1 }], { numWarnings: 2 }), { maxWarnings: 2 }).status, 'PASS');
+  assert.equal(evaluateGltfValidatorReport(truncReport([], { numWarnings: 2 }), { maxWarnings: 1 }).status, 'FAIL');
+  checkSample(legitVerdict.status === 'PASS', '合法截断报告放行');
+});
+
 test('真实样本分母打印且 0 样本判 FAIL', () => {
   assert.throws(() => assertSampleFloor(0), /samples_checked=0/);
   assertSampleFloor(samplesChecked);

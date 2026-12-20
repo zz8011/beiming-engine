@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { MeshComplianceError, canonicalHash } from './compliance-dag.mjs';
 
+const THRESHOLD_VIOLATION = { numErrors: 'ERRORS_PRESENT', numWarnings: 'WARNINGS_EXCEEDED', numHints: 'HINTS_EXCEEDED' };
 const COUNT_KEYS = ['numErrors', 'numWarnings', 'numHints', 'numInfos'];
 const nonNegInt = value => Number.isSafeInteger(value) && value >= 0;
 const isVec3 = value => Array.isArray(value) && value.length === 3 && value.every(Number.isFinite);
@@ -51,15 +52,20 @@ export function evaluateGltfValidatorReport(input, options = {}) {
         else if (msg.severity === 1) observed.numWarnings++;
         else if (msg.severity === 3) observed.numHints++;
       }
-      if (issues.truncated !== true) {
-        for (const [key, seen] of Object.entries(observed)) {
-          if (nonNegInt(issues[key]) && seen !== issues[key]) violations.push(`REPORT_COUNT_MISMATCH:${key}`);
+      // 截断只会丢掉可见条目：seen 多于自报计数在任何情况下都是篡改，少于是否放行才取决于 truncated。
+      for (const [key, seen] of Object.entries(observed)) {
+        if (!nonNegInt(issues[key])) continue;
+        if (seen > issues[key] || (issues.truncated !== true && seen < issues[key])) {
+          violations.push(`REPORT_COUNT_MISMATCH:${key}`);
         }
       }
+      // 阈值按「自报与实测的较大者」判定，自报计数被压低也拦不住实测超标条目。
+      for (const [key, limit] of [['numErrors', 0], ['numWarnings', maxWarnings], ['numHints', maxHints]]) {
+        const reported = counts[key] ?? 0;
+        if (reported > limit || observed[key] > limit) violations.push(THRESHOLD_VIOLATION[key]);
+      }
     }
-    if (counts.numErrors > 0) violations.push('ERRORS_PRESENT');
-    if (counts.numWarnings > maxWarnings) violations.push('WARNINGS_EXCEEDED');
-    if (counts.numHints > maxHints) violations.push('HINTS_EXCEEDED');
+    if (issues.truncated !== undefined && typeof issues.truncated !== 'boolean') violations.push('INVALID_TRUNCATED_FLAG');
   }
   if (bounds !== null) {
     if (!validBox(bounds)) throw new MeshComplianceError('INVALID_GATE_OPTION', 'bounds 必须是合法 min/max 三维盒');
