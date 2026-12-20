@@ -81,6 +81,7 @@
     "core/api/workbench/overlay-annotate.mjs",
     "core/api/workbench/rebase.mjs",
     "core/api/workbench/review-state.mjs",
+    "core/api/workbench/stem-audio-mixer.mjs",
     "core/api/workbench/strip-editing.mjs",
     "core/api/workbench/styles-review.css",
     "core/api/workbench/styles.css",

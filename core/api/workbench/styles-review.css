@@ -99,6 +99,10 @@
 .wb-rev-status { font-size: 11px; color: var(--ok); }
 .wb-rev-status:empty { display: none; }
 .wb-rev-status[data-warn] { color: var(--warn); }
+.wb-rev-storage-warn {
+  padding: 5px 14px; border-top: 1px solid var(--warn); border-bottom: 1px solid var(--warn);
+  background: var(--panel); color: var(--warn); font: 11px/1.4 var(--sans); overflow-wrap: anywhere;
+}
 .wb-rev-acts { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .wb-rev-acts .wb-btn-quiet { margin-left: 0; }
 

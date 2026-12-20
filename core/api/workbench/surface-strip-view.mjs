@@ -254,7 +254,7 @@ export function mountStripSurface(doc, controller, opts = {}) {
     return rect?.width > 0 ? ((ev.clientX ?? 0) - rect.left) / rect.width : 0;
   };
   // 真要换帧了：鼠标按下，或者手指点了一下、横着拖开了。
-  function engage(ev) {
+  function engage(ev, { capture = true } = {}) {
     if (disposed) return;
     const frame = frameAtViewRatio(viewSpanOf(), ratioOf(ev));
     const shot = shotAt(span, frame);
@@ -270,7 +270,9 @@ export function mountStripSurface(doc, controller, opts = {}) {
     }
     // 按下这一帧照画框的清楚程度要（只点一下的话就这一张）；真拖开了才改成小尺寸连着要。
     dragging = true;
-    track.setPointerCapture?.(ev.pointerId);
+    if (capture && ev?.type !== 'pointerup' && ev?.type !== 'pointercancel' && ev?.pointerId != null) {
+      track.setPointerCapture?.(ev.pointerId);
+    }
     holdLayout(true);
     seek(clamp(frame));
   }
@@ -303,7 +305,7 @@ export function mountStripSurface(doc, controller, opts = {}) {
     }
   });
   listen(track, 'pointerup', (ev) => {
-    if (touch && !dragging) engage(ev);
+    if (touch && !dragging) engage(ev, { capture: false });
     release();
   });
   listen(track, 'pointercancel', release);

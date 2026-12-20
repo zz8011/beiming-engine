@@ -158,6 +158,7 @@ export function createProbeController({
     lastConflict: null,
     pending: false,          // 有一次试渲排上了、还没发出去（防抖中）
     probing: false,          // 有一次试渲正在路上
+    autoProbing: false,      // 当前在途试渲是否为打开页面时的自动首帧试渲
     lastCommitError: null,   // 最近一次提交没成功（409 之外的失败）
   };
 
@@ -181,6 +182,7 @@ export function createProbeController({
       inFlightSeq += 1; // 递增序号使在途请求失效，避免旧响应回灌状态。
       stats.probeAbortedCount += 1;
       stats.probing = false;
+      stats.autoProbing = false;
       return true;
     }
     return false;
@@ -198,6 +200,7 @@ export function createProbeController({
     const seq = superseded ? inFlightSeq : ++inFlightSeq;
     stats.probeDispatchCount += 1;
     stats.probing = true;
+    stats.autoProbing = auto === true;
     const payload = {
       ...overlay,
       ops: dedupeOverlayOps(overlay.ops),
@@ -228,6 +231,7 @@ export function createProbeController({
       if (seq !== inFlightSeq || controller?.signal?.aborted) return { aborted: true, seq };
       inFlightAbort = null;
       stats.probing = false;
+      stats.autoProbing = false;
       stats.probeCompletedCount += 1;
       const result = { ok: Boolean(res.ok), status: res.status, seq, rev: payload.baseRev, shotId: payload.shotId, frame: payload.frame, auto: auto === true, data: body };
       stats.lastProbe = result;
@@ -240,6 +244,7 @@ export function createProbeController({
       if (seq === inFlightSeq) {
         inFlightAbort = null;
         stats.probing = false;
+        stats.autoProbing = false;
         // 请求根本没到控制面（断网、服务停了）也记成一次失败，页面上才看得见原文。
         stats.lastProbe = { ok: false, status: 0, seq, rev: payload.baseRev, shotId: payload.shotId, frame: payload.frame, data: { error: { message: err?.message ?? String(err) } } };
       }
@@ -373,12 +378,16 @@ export function createProbeController({
     setCards(nextCards) {
       cardList = normalizeCards(nextCards);
     },
-    selectShot({ shotId: nextShotId, frame: nextFrame, baseRev: nextBaseRev, cards: nextCards } = {}) {
-      cancelPendingDebounce();
-      abortInFlight();
+    selectShot({ shotId: nextShotId, frame: nextFrame, baseRev: nextBaseRev, cards: nextCards, preserveInFlight = false } = {}) {
       const shotChanged = nextShotId != null && String(nextShotId) !== overlay.shotId;
       const cleanFrame = nextFrame != null ? Math.max(0, Math.trunc(Number(nextFrame) || 0)) : overlay.frame;
       const frameChanged = cleanFrame !== overlay.frame;
+      const nextRev = nextBaseRev != null ? Math.max(0, Math.trunc(Number(nextBaseRev) || 0)) : overlay.baseRev;
+      const revChanged = nextRev !== overlay.baseRev;
+      if (!(preserveInFlight === true && !shotChanged && !frameChanged && !revChanged && overlay.ops.length === 0)) {
+        cancelPendingDebounce();
+        abortInFlight();
+      }
       if (nextShotId != null) overlay.shotId = String(nextShotId);
       if (nextFrame != null) overlay.frame = cleanFrame;
       if (nextCards !== undefined) cardList = normalizeCards(nextCards);
@@ -387,12 +396,12 @@ export function createProbeController({
         stats.lastConflict = null;
         stats.lastCommitError = null;
         stats.lastProbe = null;
-        if (nextBaseRev != null) overlay.baseRev = Math.max(0, Math.trunc(Number(nextBaseRev) || 0));
+        if (nextBaseRev != null) overlay.baseRev = nextRev;
       } else {
         if (frameChanged) stats.lastProbe = null;
         // 同镜保留脏编辑时不推进 baseRev，确保提交仍校验并发 rev 冲突与变基。
         if (nextBaseRev != null && overlay.ops.length === 0) {
-          overlay.baseRev = Math.max(0, Math.trunc(Number(nextBaseRev) || 0));
+          overlay.baseRev = nextRev;
         }
       }
     },

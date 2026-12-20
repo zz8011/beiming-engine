@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { T_MOMENT, elFactory, play, setChildren, setFlag, setText } from './dom.mjs';
-import { REVIEW_CATEGORIES } from './review-state.mjs';
+import { REVIEW_CATEGORIES, formatCoord } from './review-state.mjs';
 
 export const DEFAULT_REVIEW_CATEGORIES = REVIEW_CATEGORIES;
 export const DRAG_THRESHOLD_PX = 6;
@@ -63,11 +63,6 @@ export function clampAnchorPos(anchorX, anchorY, layerRect, popSize, viewport) {
 function isInside(node, roots) {
   for (let cur = node; cur; cur = cur.parentNode) if (roots.includes(cur)) return true;
   return false;
-}
-
-function formatCoord(ann) {
-  const base = `${Number(ann.x || 0).toFixed(2)}, ${Number(ann.y || 0).toFixed(2)}`;
-  return ann.kind === 'box' && ann.w > 0 && ann.h > 0 ? `${base} · ${Number(ann.w).toFixed(2)}×${Number(ann.h).toFixed(2)}` : base;
 }
 
 function setPctBox(node, x, y, w, h) {

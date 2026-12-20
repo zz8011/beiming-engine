@@ -541,3 +541,85 @@ test('PR136-P1-6: createAuthImageLoader 按 maxCacheEntries 执行 LRU 淘汰并
   assert.deepEqual(revokedUrls, ['blob:lru/2', 'blob:lru/3'], '超出上限必须按 LRU 顺序精确回收最早的 2 个 ObjectURL');
   assert.equal(loader.cache.has(`${apiBase}/v1/films/f1/artifacts/f1.png`), true, '命中刷新 LRU 的 f1 必须保留');
 });
+
+test('EXP-PR241-P2-1: 首帧自动试渲期间 SSE 回放同帧不中止、异帧重派发、手动切帧仍中止且完成后不重渲', async (t) => {
+  const makeApp = () => {
+    const probes = [];
+    const dom = makeRoot({ mountAll: true });
+    const app = createWorkbenchApp({
+      rootEl: dom.root, filmId: 'f_auto', initialRev: 1, initialShotId: 's01',
+      fetchImpl: (url, init = {}) => {
+        if (!String(url).includes('/probe')) return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true }) });
+        const body = JSON.parse(init.body ?? '{}');
+        let resolve;
+        const promise = new Promise((r, rej) => {
+          resolve = () => r({ ok: true, status: 200, json: async () => ({ ok: true, frameUrl: `/p_${body.shotId}_${body.frame}.webp` }) });
+          init.signal?.addEventListener('abort', () => rej(Object.assign(new Error('Aborted'), { name: 'AbortError' })));
+        });
+        probes.push({ body, signal: init.signal, resolve });
+        return promise;
+      },
+    });
+    t.after(() => app.dispose());
+    return { app, probes };
+  };
+
+  // (a) 同 shot/frame SSE 回放：保留在途 auto-probe 并正常落帧
+  const same = makeApp();
+  const pSame = same.app.probeController.dispatchProbe({ auto: true });
+  assert.equal(same.app.probeController.stats.autoProbing, true);
+  same.app.handleEvent({ seq: 1, type: 'frame.ready', payload: { shotId: 's01', frame: 0 } });
+  assert.equal(same.app.probeController.stats.probeAbortedCount, 0);
+  assert.equal(same.probes.length, 1);
+  assert.equal(same.probes[0].signal.aborted, false);
+  same.probes[0].resolve();
+  const rSame = await pSame;
+  assert.equal(rSame.ok, true);
+  assert.equal(same.app.probeController.stats.autoProbing, false);
+  assert.equal(same.app.probeController.stats.lastProbe?.frame, 0);
+
+  // (c1) auto-probe 完成后再收到 frame.ready 不得额外重渲
+  same.app.handleEvent({ seq: 2, type: 'frame.ready', payload: { shotId: 's02', frame: 12 } });
+  assert.equal(same.probes.length, 1);
+
+  // (b) 异 shot/frame SSE 回放：中止旧 auto-probe 并自动补发新帧 auto-probe
+  const diff = makeApp();
+  const pOld = diff.app.probeController.dispatchProbe({ auto: true });
+  diff.app.handleEvent({ seq: 1, type: 'frame.ready', payload: { shotId: 's02', frame: 24 } });
+  assert.equal(diff.app.probeController.stats.probeAbortedCount, 1);
+  assert.equal(diff.probes[0].signal.aborted, true);
+  assert.equal((await pOld).aborted, true);
+  assert.equal(diff.probes.length, 2);
+  assert.equal(diff.probes[1].body.shotId, 's02');
+  assert.equal(diff.probes[1].body.frame, 24);
+  diff.probes[1].resolve();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(diff.app.probeController.stats.lastProbe?.shotId, 's02');
+  assert.equal(diff.app.probeController.stats.lastProbe?.frame, 24);
+  assert.equal(diff.app.probeController.stats.autoProbing, false);
+
+  // (b2) 首帧 auto-probe 期间先收到 film.rev.bumped 再收到同 shot/frame 的 frame.ready：旧 rev 中止后必须按新 rev 补发 auto-probe
+  const revBumped = makeApp();
+  const pOldRev = revBumped.app.probeController.dispatchProbe({ auto: true });
+  revBumped.app.handleEvent({ seq: 1, type: 'film.rev.bumped', payload: { rev: 3 } });
+  revBumped.app.handleEvent({ seq: 2, type: 'frame.ready', payload: { shotId: 's01', frame: 0 } });
+  assert.equal((await pOldRev).aborted, true);
+  assert.equal(revBumped.probes.length, 2);
+  assert.equal(revBumped.probes[1].body.baseRev, 3);
+  revBumped.probes[1].resolve();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(revBumped.app.probeController.stats.lastProbe?.rev, 3);
+  assert.equal(revBumped.app.probeController.stats.autoProbing, false);
+
+  // (c2) 手动 selectFrame 或非 auto probe 仍干净中止在途请求
+  const manual = makeApp();
+  const pAuto = manual.app.probeController.dispatchProbe({ auto: true });
+  manual.app.selectFrame({ shotId: 's01', frame: 6 });
+  assert.equal(manual.probes[0].signal.aborted, true);
+  assert.equal((await pAuto).aborted, true);
+  const pMan = manual.app.probeController.dispatchProbe({ auto: false });
+  assert.equal(manual.app.probeController.stats.autoProbing, false);
+  manual.app.probeController.selectShot({ shotId: 's01', frame: 6, preserveInFlight: false });
+  assert.equal(manual.probes[1].signal.aborted, true);
+  assert.equal((await pMan).aborted, true);
+});

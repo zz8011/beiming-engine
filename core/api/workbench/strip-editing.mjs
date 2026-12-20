@@ -1,7 +1,7 @@
 // 北冥引擎 · 工作台时间条编辑：缩放窗口、虚拟缩略图、切分、选区、调长短与镜头重排。
 // SPDX-License-Identifier: MIT
 
-import { elFactory, pad4, setChildren, setFlag, setText } from './dom.mjs';
+import { elFactory, formatFrameRange, isEditableTarget, pad4, setChildren, setFlag, setText } from './dom.mjs';
 import { cellFrames, shotAt } from './surface-strip.mjs';
 
 export const MAX_ZOOM = 32;
@@ -13,7 +13,6 @@ const viewBounds = (s) => { const lo = Math.trunc(Number(s?.lo) || 0); return [l
 const isValidRange = (r) => Boolean(r && Number.isInteger(r.inFrame) && Number.isInteger(r.outFrame) && r.outFrame > r.inFrame);
 const sameOrder = (a, b) => a.length === b.length && a.every((id, i) => id === b[i]);
 const formatZoom = (z) => `${Number.isInteger(z) ? z : Number(z.toFixed(1))}×`;
-const isTextInput = (n) => Boolean(n && (/^(INPUT|TEXTAREA|SELECT)$/i.test(String(n.tagName ?? '')) || n.isContentEditable === true));
 const flush = (bag) => { while (bag.length > 0) bag.pop()(); };
 const listen = (bag, t, type, fn) => { if (typeof t?.addEventListener === 'function') { t.addEventListener(type, fn); bag.push(() => t.removeEventListener?.(type, fn)); } };
 const attach = (p, c) => { if (!Array.from(p?.children ?? []).includes(c)) p.append(c); };
@@ -82,15 +81,16 @@ export function canSplitFrame(span, frame) {
   return Boolean(shot && frame > shot.start && frame < shot.end - 1);
 }
 
-/** 规范化选区 [inFrame, outFrame)：出点早于入点自动对调，同帧取单帧区间。 */
+/** 规范化半开选区 [inFrame, outFrame)：出点早于入点自动对调，同帧或裁剪后为空返回 null。 */
 export function normalizeRange(inFrame, outFrame, span) {
   const a = Number(inFrame), b = Number(outFrame);
-  if (!Number.isInteger(a) || !Number.isInteger(b)) return null;
-  const sLo = Number.isInteger(span?.lo) ? span.lo : Math.min(a, b);
-  const sHi = Number.isInteger(span?.hi) ? span.hi : Math.max(a, b) + 1;
-  const lo = Math.min(sHi - 1, Math.max(sLo, Math.min(a, b)));
-  const hi = Math.max(lo + 1, Math.min(sHi, Math.max(sLo, Math.max(a, b))));
-  return hi <= sHi && hi > lo ? { inFrame: lo, outFrame: hi } : null;
+  if (!Number.isInteger(a) || !Number.isInteger(b) || a === b) return null;
+  const [rawLo, rawHi] = a < b ? [a, b] : [b, a];
+  const sLo = Number.isInteger(span?.lo) ? span.lo : rawLo;
+  const sHi = Number.isInteger(span?.hi) ? span.hi : rawHi;
+  const lo = Math.max(sLo, rawLo);
+  const hi = Math.min(sHi, rawHi);
+  return hi > lo && lo >= sLo && hi <= sHi ? { inFrame: lo, outFrame: hi } : null;
 }
 
 /** 时间条编辑工具栏：切分、入点/出点选区操作、缩放与非破坏镜头重排。 */
@@ -131,8 +131,8 @@ export function mountStripToolbar(doc, opts = {}) {
     if (disposed || !Number.isInteger(frame)) return;
     const cur = readRange();
     emitRange(which === 'in'
-      ? (Number.isInteger(cur?.outFrame) ? normalizeRange(frame, cur.outFrame, span) : { inFrame: frame, outFrame: null })
-      : (Number.isInteger(cur?.inFrame) ? normalizeRange(cur.inFrame, frame, span) : { inFrame: null, outFrame: frame }));
+      ? (Number.isInteger(cur?.outFrame) ? (normalizeRange(frame, cur.outFrame, span) ?? { inFrame: frame, outFrame: null }) : { inFrame: frame, outFrame: null })
+      : (Number.isInteger(cur?.inFrame) ? (normalizeRange(cur.inFrame, frame, span) ?? { inFrame: cur.inFrame, outFrame: null }) : { inFrame: null, outFrame: frame }));
   };
   const triggerSplit = () => {
     const { frame } = currentPos();
@@ -161,8 +161,8 @@ export function mountStripToolbar(doc, opts = {}) {
 
   const root = el('div', 'wb-edit-bar'), mainRow = el('div', 'wb-edit-main');
   const splitBtn = mkBtn('wb-btn wb-btn-s', '切分', 'split', '切分当前镜头 (S)', triggerSplit);
-  const inBtn = mkBtn('wb-btn wb-btn-s', '入点', 'in', '设入点 (I)', () => setAnchor('in'));
-  const outBtn = mkBtn('wb-btn wb-btn-s', '出点', 'out', '设出点 (O)', () => setAnchor('out'));
+  const inBtn = mkBtn('wb-btn wb-btn-s', '入点', 'in', '设入点（含当前帧） (I)', () => setAnchor('in'));
+  const outBtn = mkBtn('wb-btn wb-btn-s', '出点', 'out', '设出点（半开右边界，不含当前帧） (O)', () => setAnchor('out'));
   const rangeReadout = hiddenEl(el, 'span', 'wb-edit-range n'), ctxGroup = hiddenEl(el, 'span', 'wb-edit-ctx');
   const playRangeBtn = mkBtn('wb-btn wb-btn-s', '播选区', 'play-range', '循环播放所选区间', () => {
     const cur = readRange();
@@ -248,8 +248,8 @@ export function mountStripToolbar(doc, opts = {}) {
 
     splitBtn.disabled = !canSplitFrame(span, currentPos().frame);
     const r = readRange(), valid = isValidRange(r), down = state?.down ?? (isDown?.() === true);
-    const readout = valid ? `${pad4(r.inFrame)}–${pad4(r.outFrame)}`
-      : (Number.isInteger(r?.inFrame) ? `${pad4(r.inFrame)}–…` : (Number.isInteger(r?.outFrame) ? `…–${pad4(r.outFrame)}` : ''));
+    const readout = valid ? `${formatFrameRange(r.inFrame, r.outFrame)} (${r.outFrame - r.inFrame}f)`
+      : (Number.isInteger(r?.inFrame) ? `[${pad4(r.inFrame)}, …)` : (Number.isInteger(r?.outFrame) ? `[…, ${pad4(r.outFrame)})` : ''));
     rangeReadout.hidden = !readout;
     setText(rangeReadout, readout);
     ctxGroup.hidden = !valid;
@@ -270,7 +270,7 @@ export function mountStripToolbar(doc, opts = {}) {
   }
 
   function handleKey(ev) {
-    if (disposed || !ev || ev.metaKey || ev.ctrlKey || ev.altKey || isTextInput(ev.target) || isTextInput(doc?.activeElement)) return false;
+    if (disposed || !ev || ev.metaKey || ev.ctrlKey || ev.altKey || isEditableTarget(ev.target) || isEditableTarget(doc?.activeElement)) return false;
     const map = {
       s: triggerSplit, S: triggerSplit, i: () => setAnchor('in'), I: () => setAnchor('in'), o: () => setAnchor('out'), O: () => setAnchor('out'),
       '+': () => stepZoom(zoom * 2), '=': () => stepZoom(zoom * 2), '-': () => stepZoom(zoom / 2), _: () => stepZoom(zoom / 2), 0: () => stepZoom(1),
@@ -396,7 +396,7 @@ export function mountStripOverlays(doc, opts = {}) {
       if (end <= s) continue;
       const bar = el('div', 'wb-reel-cut');
       if (bar.dataset) bar.dataset.editId = e.id ?? '';
-      bar.title = e.note || `删段 ${pad4(e.startFrame)}–${pad4(e.endFrame)}`;
+      bar.title = e.note || `删段 ${formatFrameRange(e.startFrame, e.endFrame)}`;
       setSpanBox(bar, vs, s, end);
       items.push(bar);
     }
@@ -411,7 +411,7 @@ export function mountStripOverlays(doc, opts = {}) {
     }
     for (const e of edits) {
       if (e.type === 'range_note' && e.startFrame >= vs.lo && e.startFrame < vs.hi) {
-        addMarker('wb-reel-mark', ratioInView(vs, e.startFrame) * 100, `区间批注 ${pad4(e.startFrame)}–${pad4(e.endFrame)} · ${e.note || ''}`, `区间批注 第 ${e.startFrame} 帧`, { editId: e.id ?? '', kind: 'range_note', frame: String(e.startFrame) }, false, { shotId: shotAt(span, e.startFrame).id, frame: e.startFrame, editId: e.id });
+        addMarker('wb-reel-mark', ratioInView(vs, e.startFrame) * 100, `区间批注 ${formatFrameRange(e.startFrame, e.endFrame)} · ${e.note || ''}`, `区间批注 第 ${e.startFrame} 帧`, { editId: e.id ?? '', kind: 'range_note', frame: String(e.startFrame) }, false, { shotId: shotAt(span, e.startFrame).id, frame: e.startFrame, editId: e.id });
       } else if (e.type === 'split' && e.atFrame >= vs.lo && e.atFrame < vs.hi) {
         addMarker('wb-reel-split', ratioInView(vs, e.atFrame) * 100, e.note ? `切分 ${pad4(e.atFrame)} · ${e.note}` : `切分 ${pad4(e.atFrame)}`, `切分点 第 ${e.atFrame} 帧`, { editId: e.id ?? '', frame: String(e.atFrame) }, activeFrame === e.atFrame, { shotId: e.shotId || shotAt(span, e.atFrame).id, frame: e.atFrame, editId: e.id });
       }

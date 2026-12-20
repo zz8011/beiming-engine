@@ -4,13 +4,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { canonicalJsonStringify, computeFilmDocDigest } from '../doc-digest.mjs';
+import { formatFrameRange, isEditableTarget } from './dom.mjs';
 import {
   REVIEW_SCHEMA,
   REVIEW_CATEGORIES,
   REVIEW_DIGEST_PREFIX,
   clampUnit,
   computeReviewDigest,
+  formatCoord,
   buildReviewDocument,
   formatReviewForChat,
   parseReviewImport,
@@ -544,4 +549,30 @@ test('CAS 显式语义：导出文档的 stateDigest 不再隐式充当导入前
   const good = stB.importFromText(text, { mode: 'replace', expectedDigest: stB.digest });
   assert.equal(good.ok, true, '显式传对当前工作台摘要必须放行');
   assert.equal(stB.annotations[0].note, '原单');
+});
+
+test('BE244-P2-2/P2-3: 半开帧区间摘要与 SSOT 导出（formatFrameRange/formatCoord/isEditableTarget/REVIEW_SCHEMA）', () => {
+  const doc = buildReviewDocument({
+    edits: [
+      { id: 'e1', type: 'cut_range', startFrame: 10, endFrame: 11, note: '单帧' },
+      { id: 'e2', type: 'range_note', startFrame: 12, endFrame: 15, category: '构图', note: '偏右' },
+    ],
+  });
+  assert.match(doc.summary, /\[帧区间 \[0010, 0011\)，共 1 帧\] 删段：单帧/);
+  assert.match(doc.summary, /\[帧区间 \[0012, 0015\)，共 3 帧\] \[构图\] 区间批注：偏右/);
+  assert.equal(formatFrameRange(10, 11), '[0010, 0011)');
+  assert.equal(formatCoord({ kind: 'point', x: 0.25, y: 0.5 }), '0.25, 0.50');
+  assert.equal(formatCoord({ kind: 'box', x: 0.1, y: 0.2, w: 0.3, h: 0.4 }), '0.10, 0.20 · 0.30×0.40');
+  assert.equal(isEditableTarget({ tagName: 'INPUT' }), true);
+  assert.equal(isEditableTarget({ tagName: 'DIV', isContentEditable: true }), true);
+  assert.equal(isEditableTarget({ tagName: 'BUTTON' }), false);
+
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const read = (f) => fs.readFileSync(path.join(here, f), 'utf8');
+  assert.equal(read('surface-review-view.mjs').includes("'beiming.workbench-review/1'"), false);
+  assert.equal(/function\s+formatCoord\b/.test(read('surface-review-view.mjs')), false);
+  assert.equal(/function\s+formatCoord\b/.test(read('overlay-annotate.mjs')), false);
+  assert.equal(/const\s+isEditableTarget\b/.test(read('app.mjs')), false);
+  assert.equal(/const\s+isTextInput\b/.test(read('strip-editing.mjs')), false);
+  assert.equal(/const\s+pad4\b/.test(read('review-state.mjs')), false);
 });

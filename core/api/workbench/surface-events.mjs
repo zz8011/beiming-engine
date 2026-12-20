@@ -20,7 +20,7 @@ export const WORKBENCH_EVENT_TYPES = Object.freeze([
   'approval.resolved',
 ]);
 
-export const AUDIO_STEM_TRACKS = Object.freeze(['vo', 'music', 'amb', 'fx', 'foley', 'ui']);
+export { AUDIO_STEM_TRACKS, createStemAudioMixer } from './stem-audio-mixer.mjs';
 
 /**
  * Build SSE subscription URL with monotonic `since` cursor.
@@ -472,110 +472,4 @@ export function connectEventsStream({
   source.addEventListener('message', dispatch('message'));
   for (const eventType of WORKBENCH_EVENT_TYPES) source.addEventListener(eventType, dispatch(eventType));
   return { url, source, getLastEventId: () => cursor, close() { source.close?.(); } };
-}
-
-/**
- * Integer-frame-locked 6-track WebAudio stem mixer (`vo/music/amb/fx/foley/ui`).
- */
-export function createStemAudioMixer({
-  fps = 24,
-  AudioContextImpl = globalThis.AudioContext || globalThis.webkitAudioContext || null,
-} = {}) {
-  const safeFps = Number(fps) > 0 ? Number(fps) : 24;
-  let currentFrame = 0;
-  let ctx = null;
-  const tracks = new Map(
-    AUDIO_STEM_TRACKS.map((name) => [name, { name, url: null, muted: false, solo: false, gain: 1, gainNode: null }]),
-  );
-
-  function anySolo() {
-    for (const tr of tracks.values()) if (tr.solo) return true;
-    return false;
-  }
-
-  function effectiveGain(name) {
-    const tr = tracks.get(name);
-    if (!tr || tr.muted) return 0;
-    if (anySolo() && !tr.solo) return 0;
-    return Math.max(0, Math.min(2, tr.gain));
-  }
-
-  function syncAudioNodes() {
-    for (const tr of tracks.values()) {
-      if (tr.gainNode?.gain) tr.gainNode.gain.value = effectiveGain(tr.name);
-    }
-  }
-
-  return {
-    fps: safeFps,
-    frameToSeconds(frame) {
-      const f = Math.max(0, Math.trunc(Number(frame) || 0));
-      return f / safeFps;
-    },
-    seekFrame(frame) {
-      currentFrame = Math.max(0, Math.trunc(Number(frame) || 0));
-      return { frame: currentFrame, seconds: currentFrame / safeFps };
-    },
-    loadStems(stemsMap = {}) {
-      for (const name of AUDIO_STEM_TRACKS) {
-        const tr = tracks.get(name);
-        tr.url = stemsMap[name] ?? null;
-      }
-    },
-    ensureAudioContext() {
-      if (!ctx && typeof AudioContextImpl === 'function') {
-        ctx = new AudioContextImpl();
-        for (const tr of tracks.values()) {
-          if (typeof ctx.createGain === 'function') {
-            tr.gainNode = ctx.createGain();
-            tr.gainNode.connect?.(ctx.destination);
-          }
-        }
-        syncAudioNodes();
-      }
-      return ctx;
-    },
-    setMuted(name, muted) {
-      const tr = tracks.get(name);
-      if (!tr) return;
-      tr.muted = Boolean(muted);
-      syncAudioNodes();
-    },
-    setSolo(name, solo) {
-      const tr = tracks.get(name);
-      if (!tr) return;
-      tr.solo = Boolean(solo);
-      syncAudioNodes();
-    },
-    setGain(name, gain) {
-      const tr = tracks.get(name);
-      if (!tr) return;
-      tr.gain = Math.max(0, Math.min(2, Number(gain) || 0));
-      syncAudioNodes();
-    },
-    effectiveGain,
-    getSnapshot() {
-      return {
-        fps: safeFps,
-        frame: currentFrame,
-        seconds: currentFrame / safeFps,
-        tracks: AUDIO_STEM_TRACKS.map((name) => {
-          const tr = tracks.get(name);
-          return {
-            name,
-            url: tr.url,
-            muted: tr.muted,
-            solo: tr.solo,
-            gain: tr.gain,
-            effectiveGain: effectiveGain(name),
-          };
-        }),
-      };
-    },
-    dispose() {
-      for (const tr of tracks.values()) tr.gainNode = null;
-      ctx?.close?.();
-      ctx = null;
-    },
-  };
 }

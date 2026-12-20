@@ -1733,3 +1733,42 @@ test('A13-31c Windows 收割器实测：根进程退出后毫秒级收掉独立�
   for (let i = 0; i < 50 && isPidAlive(live.childPid); i += 1) await pause(20);
   assert.equal(isPidAlive(live.childPid), false, '真正的后代应被收割');
 });
+
+test('EXP-PR51-P2-2: win32CscCandidates 不隐式读 process.env，显式 env 参数透传至 ensureWin32Reaper', async (t) => {
+  const { base } = fixture(t);
+  const tmp = path.join(base, 'env-tmp');
+  const prevRoot = process.env.SystemRoot;
+  const prevWindir = process.env.windir;
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  t.after(() => {
+    if (prevRoot === undefined) delete process.env.SystemRoot; else process.env.SystemRoot = prevRoot;
+    if (prevWindir === undefined) delete process.env.windir; else process.env.windir = prevWindir;
+    Object.defineProperty(process, 'platform', platform);
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  process.env.SystemRoot = 'IGNORED_ROOT';
+  process.env.windir = 'IGNORED_WIN';
+  assert.equal(win32CscCandidates()[0], 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe');
+  assert.equal(win32CscCandidates(null)[0], 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe');
+  const customEnv = { SystemRoot: 'CUSTOM_WIN' };
+  const customCsc = path.win32.join('CUSTOM_WIN', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+  assert.equal(win32CscCandidates(customEnv)[0], customCsc);
+
+  const reaper = await import('./win32-reaper.mjs?explicit-env');
+  const spawned = [];
+  const exists = fs.existsSync;
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+  t.mock.method(os, 'tmpdir', () => tmp);
+  t.mock.method(fs, 'existsSync', (file) => file === customCsc || exists(file));
+  t.mock.method(childProcess, 'spawn', (file, args) => {
+    spawned.push(file);
+    const child = new EventEmitter();
+    if (file === customCsc) fs.writeFileSync(args.find((a) => a.startsWith('/out:')).slice(5), 'ok');
+    queueMicrotask(() => child.emit('close', args.length ? 0 : 2));
+    return child;
+  });
+  syncBuiltinESMExports();
+  const exe = await reaper.ensureWin32Reaper({ env: customEnv });
+  assert.ok(exe && spawned[0] === customCsc, `应使用显式 env 中的 csc: ${spawned[0]}`);
+});

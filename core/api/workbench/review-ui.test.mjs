@@ -378,7 +378,7 @@ test('surface-review-view：空态、筛选、列表行、跳帧、原位编辑�
   assert.equal(rows[0].querySelector('.wb-rev-tag').textContent, '构图');
   assert.equal(rows[0].querySelector('.wb-rev-coord').textContent, '0.62, 0.31');
   assert.deepEqual(rows.slice(1).map((r) => r.querySelector('.wb-rev-tag').textContent), ['切分', '删段', '区间·动作', '调长 -12f', '重排']);
-  assert.equal(rows[2].querySelector('.wb-rev-frame').textContent, '0090–0102');
+  assert.equal(rows[2].querySelector('.wb-rev-frame').textContent, '[0090, 0102)');
 
   // 点击帧号跳帧并选中批注
   rows[0].querySelector('.wb-rev-frame').dispatch('click');
@@ -596,4 +596,46 @@ test('净室、美学与行数预算守卫', () => {
   assert.equal(/gradient\(|box-shadow\s*:|#[0-9a-f]{3,8}\b|\brgba?\(|\boklch\(/i.test(cssSrc), false, 'styles-review.css 仅使用 styles.css 变量，零渐变零阴影零硬编码色值');
   assert.ok(cssSrc.includes('@media (max-width: 720px)'), '缺少窄屏响应式规则');
   assert.ok(cssSrc.includes('@media (prefers-reduced-motion: reduce)'), '缺少减少动态效果规则');
+});
+
+test('BE244-P2-1: 本地存储失败展示独立 role=alert 警告，不被复制提示清除，恢复后自动隐藏', async () => {
+  const { make } = createDomStub();
+  const root = make('section');
+  let failWrite = true;
+  const flaky = {
+    getItem() { throw new Error('SecurityError: blocked'); },
+    setItem() { if (failWrite) throw new Error('QuotaExceededError: full'); },
+  };
+  const state = createReviewState({ filmId: 'f_warn', storage: flaky, now: () => 5000 });
+  const timers = fakeTimers();
+  const view = mountReviewSurface(root, {
+    reviewState: state,
+    clipboardImpl: { async writeText() {} },
+    setTimeoutImpl: timers.set,
+    clearTimeoutImpl: timers.clear,
+  });
+  const warnEl = root.querySelector('.wb-rev-storage-warn');
+  assert.ok(warnEl);
+  assert.equal(warnEl.getAttribute('role'), 'alert');
+  assert.equal(warnEl.hidden, false);
+  assert.match(warnEl.textContent, /SecurityError: blocked/);
+
+  state.addAnnotation({ shotId: 's01', frame: 2, x: 0.5, y: 0.5, note: '仅内存保存' });
+  view.render();
+  assert.equal(warnEl.hidden, false);
+  assert.match(warnEl.textContent, /QuotaExceededError: full/);
+
+  assert.equal(await view.copyFormatted(true), true);
+  assert.equal(root.querySelector('.wb-rev-status').textContent, '已复制');
+  timers.fireAll();
+  assert.equal(root.querySelector('.wb-rev-status').textContent, '');
+  assert.equal(warnEl.hidden, false, '复制提示结束不得清除存储告警');
+  assert.match(warnEl.textContent, /QuotaExceededError: full/);
+
+  failWrite = false;
+  state.addSplit({ shotId: 's01', atFrame: 6 });
+  view.render();
+  assert.equal(warnEl.hidden, true);
+  assert.equal(warnEl.textContent, '');
+  view.dispose();
 });

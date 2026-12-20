@@ -8,6 +8,12 @@ export const T_MOMENT = 420;
 export const EASE = 'cubic-bezier(0.2, 0, 0, 1)';
 
 export const pad4 = (n) => String(Math.max(0, Math.trunc(Number(n) || 0))).padStart(4, '0');
+export const formatFrameRange = (startFrame, endFrame) => `[${pad4(startFrame)}, ${pad4(endFrame)})`;
+export const isEditableTarget = (n) => Boolean(n && (/^(INPUT|TEXTAREA|SELECT)$/i.test(String(n.tagName ?? '')) || n.isContentEditable === true));
+export function formatCoord(ann) {
+  const base = `${Number(ann?.x ?? 0).toFixed(2)}, ${Number(ann?.y ?? 0).toFixed(2)}`;
+  return ann?.kind === 'box' && ann.w > 0 && ann.h > 0 ? `${base} · ${Number(ann.w).toFixed(2)}×${Number(ann.h).toFixed(2)}` : base;
+}
 
 export function elFactory(doc) {
   return function el(tag, className, text) {

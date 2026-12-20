@@ -288,7 +288,9 @@ test('切分：镜头内部帧允许切分，镜头首尾边界禁用且快捷�
 
 test('I/O 选区规范化（O < I 自动对调）、删此段、区间批注、缩放键与输入框内忽略快捷键', () => {
   assert.deepEqual(normalizeRange(30, 10, twoShotSpan), { inFrame: 10, outFrame: 30 });
-  assert.deepEqual(normalizeRange(15, 15, twoShotSpan), { inFrame: 15, outFrame: 16 });
+  assert.equal(normalizeRange(10, 10, twoShotSpan), null);
+  assert.deepEqual(normalizeRange(10, 11, twoShotSpan), { inFrame: 10, outFrame: 11 });
+  assert.equal(normalizeRange(100, 120, twoShotSpan), null);
 
   const { doc, make } = makeDomStub();
   const reviewState = makeReviewStateStub();
@@ -323,12 +325,12 @@ test('I/O 选区规范化（O < I 自动对调）、删此段、区间批注、�
   // 先在 30 设入点 I，再到 10 设出点 O（O < I）：自动对调为 [10, 30)
   assert.equal(tb.handleKey({ key: 'i' }), true);
   assert.equal(ctx.hidden, true);
-  assert.equal(readout.textContent, '0030–…');
+  assert.equal(readout.textContent, '[0030, …)');
   cur = { shotId: 's01', frame: 10 };
   assert.equal(tb.handleKey({ key: 'O' }), true);
   assert.deepEqual(range, { inFrame: 10, outFrame: 30 });
   assert.equal(ctx.hidden, false);
-  assert.equal(readout.textContent, '0010–0030');
+  assert.equal(readout.textContent, '[0010, 0030) (20f)');
 
   // 播选区：在线可播，后台停了时禁用播选区但不影响批注/删段
   playRangeBtn.dispatch('click');
@@ -371,6 +373,17 @@ test('I/O 选区规范化（O < I 自动对调）、删此段、区间批注、�
   assert.equal(tb.handleKey({ key: '0' }), true);
   assert.deepEqual(zooms, [2, 1]);
   assert.equal(zoomResetBtn.disabled, true);
+  // I10/O10 保持未完成；I10/O11 生成单帧半开区间 [0010, 0011) (1f)
+  tb.el.querySelectorAll('[data-action="clear-range"]')[0].dispatch('click');
+  cur = { shotId: 's01', frame: 10 };
+  tb.handleKey({ key: 'i' });
+  tb.handleKey({ key: 'o' });
+  assert.deepEqual(range, { inFrame: 10, outFrame: null });
+  assert.equal(ctx.hidden, true);
+  cur = { shotId: 's01', frame: 11 };
+  tb.handleKey({ key: 'o' });
+  assert.deepEqual(range, { inFrame: 10, outFrame: 11 });
+  assert.equal(readout.textContent, '[0010, 0011) (1f)');
   tb.dispose();
 });
 
