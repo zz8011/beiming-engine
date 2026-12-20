@@ -343,24 +343,27 @@ export function formatReviewForChat(doc, { includeSummary = true } = {}) {
   return `以下是我对影片${filmText}的修改意见（共 ${anns.length} 条画面批注、${eds.length} 条剪辑调整${opPart}）：\n${summary}\n\n\`\`\`json\n${json}\n\`\`\``;
 }
 
+const safeParseJson = (t) => { try { return { ok: true, value: JSON.parse(t, (k, v) => { if (FORBIDDEN_KEYS.has(k)) throw new Error(`FORBIDDEN_KEY:${k}`); return v; }) }; } catch (error) { return { ok: false, error }; } };
+const isReviewObj = (v) => isPlain(v) && (v.schema === REVIEW_SCHEMA || (!Object.hasOwn(v, 'schema') && (Array.isArray(v.annotations) || Array.isArray(v.edits))));
 function extractJsonCandidate(rawText) {
   const trimmed = rawText.trim();
   if (trimmed.startsWith('{')) return trimmed;
   const lines = trimmed.split(/\r?\n/);
-  let fallback = null;
+  let bestJson = null, bestPlain = null, forbidden = null, firstJson = null, firstPlain = null;
   for (let i = 0; i < lines.length; i += 1) {
     const open = lines[i].match(/^```\s*(json)?\s*$/i);
     if (!open) continue;
     const end = lines.findIndex((l, k) => k > i && /^```\s*$/.test(l));
     if (end < 0) break;
-    const body = lines.slice(i + 1, end).join('\n').trim();
-    if (open[1]) return body;
-    if (!fallback && body.startsWith('{')) fallback = body;
+    const isJson = Boolean(open[1]), body = lines.slice(i + 1, end).join('\n').trim();
     i = end;
+    if (!isJson && !body.startsWith('{')) continue;
+    if (isJson) firstJson ??= body; else firstPlain ??= body;
+    const parsed = safeParseJson(body);
+    if (!parsed.ok) { if (!forbidden && String(parsed.error?.message ?? '').startsWith('FORBIDDEN_KEY:')) forbidden = body; }
+    else if (isReviewObj(parsed.value)) { if (isJson) bestJson = body; else bestPlain = body; }
   }
-  if (fallback) return fallback;
-  const inline = trimmed.match(/```(?:json)?\s+(\{[\s\S]*\})\s*```/i);
-  return inline ? inline[1].trim() : trimmed;
+  return forbidden ?? bestJson ?? bestPlain ?? firstJson ?? firstPlain ?? trimmed.match(/```(?:json)?\s+(\{[\s\S]*\})\s*```/i)?.[1].trim() ?? trimmed;
 }
 
 function collectNormalized(rawList, normalizeFn, prefix, ctx) {
@@ -380,16 +383,12 @@ function collectNormalized(rawList, normalizeFn, prefix, ctx) {
 
 export function parseReviewImport(rawText, { span } = {}) {
   if (typeof rawText !== 'string' || !rawText.trim()) return { ok: false, error: '导入内容为空' };
-  let root;
-  try {
-    root = JSON.parse(extractJsonCandidate(rawText), (key, val) => {
-      if (FORBIDDEN_KEYS.has(key)) throw new Error(`FORBIDDEN_KEY:${key}`);
-      return val;
-    });
-  } catch (err) {
-    const msg = String(err?.message ?? err);
+  const parsed = safeParseJson(extractJsonCandidate(rawText));
+  if (!parsed.ok) {
+    const msg = String(parsed.error?.message ?? parsed.error);
     return { ok: false, error: msg.startsWith('FORBIDDEN_KEY:') ? `导入数据包含非法键名「${msg.slice(14)}」，已拒绝` : `JSON 解析失败：${msg}` };
   }
+  const root = parsed.value;
   if (!isPlain(root)) return { ok: false, error: '导入内容必须是 JSON 对象' };
   const hasSchema = Object.hasOwn(root, 'schema') && root.schema !== undefined;
   if (hasSchema && root.schema !== REVIEW_SCHEMA) return { ok: false, error: `不支持的修改单协议版本：${String(root.schema)}` };

@@ -305,7 +305,11 @@ export function mountAnnotationOverlay(viewEl, imgEl, {
     if (!drag) return;
     const d = drag;
     drag = null;
-    layer.releasePointerCapture?.(d.pointerId);
+    if (typeof layer.releasePointerCapture === 'function' && (typeof layer.hasPointerCapture !== 'function' || layer.hasPointerCapture(d.pointerId))) {
+      try { layer.releasePointerCapture(d.pointerId); } catch (err) {
+        if (err?.name !== 'NotFoundError' && err?.name !== 'InvalidStateError') throw err;
+      }
+    }
     const cx = Number(ev.clientX ?? d.lx);
     const cy = Number(ev.clientY ?? d.ly);
     const cur = clientToNormalized(cx, cy, d.viewRect, d.natW, d.natH);

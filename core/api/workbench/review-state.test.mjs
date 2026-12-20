@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // 修改单状态、归一化、导入导出、原型污染防护与存储容错单元测试。
 
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -575,4 +575,79 @@ test('BE244-P2-2/P2-3: 半开帧区间摘要与 SSOT 导出（formatFrameRange/f
   assert.equal(/const\s+isEditableTarget\b/.test(read('app.mjs')), false);
   assert.equal(/const\s+isTextInput\b/.test(read('strip-editing.mjs')), false);
   assert.equal(/const\s+pad4\b/.test(read('review-state.mjs')), false);
+});
+
+const NAME_FILTERED_STATE = process.execArgv.some((a) => /^--test-(name|skip)-pattern/.test(a));
+const P2_STATE_ITEMS = ['BE244-P2-8'];
+const p2StateSeen = new Set();
+after(() => {
+  const missing = NAME_FILTERED_STATE ? [] : P2_STATE_ITEMS.filter((id) => !p2StateSeen.has(id));
+  assert.deepEqual(missing, [], `review-state P2 未取到样本: ${missing.join(', ')}`);
+  console.log(`# p2_items_verified=${p2StateSeen.size}/${P2_STATE_ITEMS.length} scope=review-state${NAME_FILTERED_STATE ? ' name-filtered，未判定' : ''} (${P2_STATE_ITEMS.join(' ')})`);
+});
+
+test('BE244-P2-8: extractJsonCandidate 跳过备注正文内的 ```json 示例块并命中真实修改单块，仍严防原型污染', () => {
+  const realDoc = {
+    schema: REVIEW_SCHEMA,
+    annotations: [{ shotId: 's01', frame: 8, kind: 'point', x: 0.4, y: 0.6, category: '构图', note: '真实批注' }],
+    edits: [],
+  };
+
+  // 1) 备注包含合法无关 ```json 块，真实修改单在末尾
+  const withExample = [
+    '说明里引用了一段普通 JSON：',
+    '```json',
+    '{"example": true, "foo": 123}',
+    '```',
+    '以下是修改单：',
+    '```json',
+    JSON.stringify(realDoc),
+    '```',
+  ].join('\n');
+  const r1 = parseReviewImport(withExample);
+  assert.equal(r1.ok, true);
+  assert.equal(r1.annotations.length, 1);
+  assert.equal(r1.annotations[0].note, '真实批注');
+
+  // 2) 备注包含语法错误 ```json 块，真实修改单在末尾
+  const withBroken = ['```json', '{not valid json', '```', '```json', JSON.stringify(realDoc), '```'].join('\n');
+  const r2 = parseReviewImport(withBroken);
+  assert.equal(r2.ok, true);
+  assert.equal(r2.annotations[0].note, '真实批注');
+
+  // 3) formatReviewForChat 导出的批注正文自身内嵌 ```json 块，往返导入不误撞
+  const docWithFenceNote = buildReviewDocument({
+    film: { id: 'f_fence', baseRev: 2 },
+    annotations: [{ id: 'n1', shotId: 's01', frame: 5, kind: 'point', x: 0.5, y: 0.5, category: '其他', note: '参考：\n```json\n{"hint":1}\n```' }],
+  });
+  const roundTrip = parseReviewImport(formatReviewForChat(docWithFenceNote));
+  assert.equal(roundTrip.ok, true);
+  assert.equal(roundTrip.annotations.length, 1);
+  assert.match(roundTrip.annotations[0].note, /"hint":1/);
+
+  // 4) 前置引用了一个空 schema 示例块，应优先选取末尾真实修改单块
+  const withQuotedSchema = [
+    '```json',
+    JSON.stringify({ schema: REVIEW_SCHEMA, annotations: [], edits: [] }),
+    '```',
+    '```json',
+    JSON.stringify(realDoc),
+    '```',
+  ].join('\n');
+  const r4 = parseReviewImport(withQuotedSchema);
+  assert.equal(r4.ok, true);
+  assert.equal(r4.annotations.length, 1);
+
+  // 5) 负向：任一 fence 含原型污染键名仍必须拒写
+  const poisoned = ['```json', '{"ok":true}', '```', '```json', '{"schema":"beiming.workbench-review/1","__proto__":{"polluted":true},"annotations":[]}', '```'].join('\n');
+  const r5 = parseReviewImport(poisoned);
+  assert.equal(r5.ok, false);
+  assert.match(r5.error, /非法键名/);
+
+  // 6) 负向：仅含非修改单 JSON 块仍报错
+  const onlyOther = ['```json', '{"foo":1}', '```'].join('\n');
+  const r6 = parseReviewImport(onlyOther);
+  assert.equal(r6.ok, false);
+  assert.match(r6.error, /缺少 schema/);
+  p2StateSeen.add('BE244-P2-8');
 });

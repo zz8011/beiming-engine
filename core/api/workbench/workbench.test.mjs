@@ -1,7 +1,7 @@
 // 北冥引擎 · Workbench v4 无头三面导演工作台单测（/probe 零污染、变基冲突、SSE 10 类事件、6 轨音频与人类审批）。
 // SPDX-License-Identifier: MIT
 
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -43,6 +43,7 @@ import {
 } from './surface-probe.mjs';
 import { mountProbeSurface } from './surface-probe-view.mjs';
 import { createWorkbenchApp, createAuthImageLoader, layoutFromFilm, linkAfterError } from './app.mjs';
+import { resolveProtectedUrl } from './image-loader.mjs';
 import { filmSpan } from './surface-strip.mjs';
 import { mountStripSurface } from './surface-strip-view.mjs';
 import { mountTopBar } from './top-bar.mjs';
@@ -1984,4 +1985,62 @@ test('P1-4: 复用 imgMain 快速切换帧时乱序回包按代次丢弃并释�
   assert.ok(revoked.some((u) => u.endsWith('-f3.png')), '被缓存命中取代的异步回包也须释放 objectURL');
 
   loader.dispose();
+});
+
+const NAME_FILTERED_WB = process.execArgv.some((a) => /^--test-(name|skip)-pattern/.test(a));
+const P2_WB_ITEMS = ['BE290-P2-1', 'BE290-P2-2'];
+const p2WbSeen = new Set();
+after(() => {
+  const missing = NAME_FILTERED_WB ? [] : P2_WB_ITEMS.filter((id) => !p2WbSeen.has(id));
+  assert.deepEqual(missing, [], `workbench P2 未取到样本: ${missing.join(', ')}`);
+  console.log(`# p2_items_verified=${p2WbSeen.size}/${P2_WB_ITEMS.length} scope=workbench${NAME_FILTERED_WB ? ' name-filtered，未判定' : ''} (${P2_WB_ITEMS.join(' ')})`);
+});
+
+test('BE290-P2-1: resolveProtectedUrl 在无 baseUrl 且无 location.origin 时以哨兵 origin 归一化并拒绝路径穿越', () => {
+  const savedLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  Object.defineProperty(globalThis, 'location', { value: undefined, configurable: true, writable: true });
+  try {
+    assert.equal(resolveProtectedUrl('/v1/films/f1/artifacts/a.webp'), '/v1/films/f1/artifacts/a.webp');
+    assert.equal(resolveProtectedUrl('/v1/films/f1/artifacts/a.webp?rev=2#p'), '/v1/films/f1/artifacts/a.webp?rev=2#p');
+    assert.equal(resolveProtectedUrl('/v1/films/f1/artifacts/../thumb.webp'), '/v1/films/f1/thumb.webp');
+    for (const bad of [
+      '/v1/../secret',
+      '/v1/a/../../secret',
+      '/v1/..',
+      '/v1/%2e%2e/secret',
+      '/v1\\..\\secret',
+      '/secret',
+      '//evil.example/v1/a',
+      'https://evil.example/v1/a',
+      'v1/films/f1/a.webp',
+    ]) {
+      assert.equal(resolveProtectedUrl(bad), null, `无 baseCandidate 时必须拒绝：${bad}`);
+    }
+    assert.equal(resolveProtectedUrl('/v1/films/f1/a.webp', { URLImpl: null }), null, 'URLImpl 不可用时 Fail-Closed');
+  } finally {
+    if (savedLocation) Object.defineProperty(globalThis, 'location', savedLocation);
+    else delete globalThis.location;
+  }
+  p2WbSeen.add('BE290-P2-1');
+});
+
+test('BE290-P2-2: 空令牌 + 同源 /v1/ 地址回退直赋 img.src 且不发 fetch（杀 M5 去掉 !cleanToken || 变异）', async () => {
+  const fetchCalls = [];
+  const fetchImpl = async (url, init) => { fetchCalls.push({ url, init }); return { ok: true, blob: async () => ({}) }; };
+  class FakeURL extends URL {
+    static createObjectURL() { return 'blob:should-not-create'; }
+    static revokeObjectURL() {}
+  }
+  for (const blankToken of ['', '   ']) {
+    const loader = createAuthImageLoader({ token: blankToken, baseUrl: 'https://api.example.com', fetchImpl, URLImpl: FakeURL });
+    const img = { dataset: {}, src: '' };
+    const out = await loader.bindImage(img, '/v1/films/f1/artifacts/a.webp', 1);
+    assert.equal(fetchCalls.length, 0, `token=${JSON.stringify(blankToken)} 时不得发起带 Bearer 的 fetch`);
+    assert.equal(img.src, '/v1/films/f1/artifacts/a.webp', '应直赋原始地址');
+    assert.equal(out, '/v1/films/f1/artifacts/a.webp');
+    assert.equal(img.dataset.authSrc, undefined, '未走鉴权通道时不得写入 authSrc');
+    assert.equal(loader.cache.size, 0, '不得写入对象 URL 缓存');
+    loader.dispose();
+  }
+  p2WbSeen.add('BE290-P2-2');
 });

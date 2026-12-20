@@ -1,7 +1,7 @@
 // 北冥引擎 · 工作台时间条编辑单测：缩放窗口、虚拟缩略图、切分、选区、调长短、镜头重排与销毁清理。
 // SPDX-License-Identifier: MIT
 
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { filmSpan } from './surface-strip.mjs';
 import {
@@ -531,4 +531,55 @@ test('dispose() 幂等性：重复销毁不抛错，拖拽中途销毁清空全�
   assert.equal(shotsRowEl.children.length, 0);
   ov.render({ viewSpan: { lo: 0, hi: 48 } });
   assert.equal(trackEl.children.length, 0, 'dispose 后再次 render 不得重新挂载节点');
+});
+
+const NAME_FILTERED_STRIP = process.execArgv.some((a) => /^--test-(name|skip)-pattern/.test(a));
+const P2_STRIP_ITEMS = ['BE244-P2-7'];
+const p2StripSeen = new Set();
+after(() => {
+  const missing = NAME_FILTERED_STRIP ? [] : P2_STRIP_ITEMS.filter((id) => !p2StripSeen.has(id));
+  assert.deepEqual(missing, [], `strip-editing P2 未取到样本: ${missing.join(', ')}`);
+  console.log(`# p2_items_verified=${p2StripSeen.size}/${P2_STRIP_ITEMS.length} scope=strip-editing${NAME_FILTERED_STRIP ? ' name-filtered，未判定' : ''} (${P2_STRIP_ITEMS.join(' ')})`);
+});
+
+test('BE244-P2-7: 重入 trim pointerdown 先调 finishDrag(false) 收敛旧拖拽，不泄漏监听且不误提交旧句柄', () => {
+  const { doc, make } = makeDomStub();
+  const reviewState = makeReviewStateStub();
+  const trackEl = make('div');
+  const shotsRowEl = make('div');
+  trackEl.getBoundingClientRect = () => ({ left: 0, width: 480 });
+  shotsRowEl.getBoundingClientRect = () => ({ left: 0, width: 480 });
+  const trimEvents = [];
+  const ov = mountStripOverlays(doc, {
+    trackEl, shotsRowEl, span: twoShotSpan, reviewState,
+    onTrimCommit: (p) => trimEvents.push(p),
+  });
+  ov.render({ viewSpan: { lo: 0, hi: 48 } });
+  const allHandles = shotsRowEl.querySelectorAll('.wb-trim-handle');
+  const s01End = allHandles.find((h) => h.dataset.shotId === 's01' && h.dataset.edge === 'end');
+  const s02End = allHandles.find((h) => h.dataset.shotId === 's02' && h.dataset.edge === 'end');
+
+  // 开始拖拽 s01 终点，未释放就重入按下 s02 终点
+  s01End.dispatch('pointerdown', { button: 0, pointerId: 1, clientX: 240 });
+  s01End.dispatch('pointermove', { clientX: 300 });
+  assert.equal('dragging' in s01End.dataset, true);
+  assert.equal(doc.listenerCount('pointermove'), 1);
+
+  s02End.dispatch('pointerdown', { button: 0, pointerId: 2, clientX: 480 });
+  assert.equal('dragging' in s01End.dataset, false, '重入时旧手柄必须清除 dragging 态');
+  assert.equal('dragging' in s02End.dataset, true, '新手柄应进入 dragging 态');
+  assert.equal(doc.listenerCount('pointermove'), 1, '不得泄漏重复 pointermove 监听');
+  assert.equal(doc.listenerCount('pointerup'), 1, '不得泄漏重复 pointerup 监听');
+  assert.equal(doc.listenerCount('pointercancel'), 1, '不得泄漏重复 pointercancel 监听');
+  assert.equal(trimEvents.length, 0, '旧拖拽必须被放弃而非提交');
+
+  // 完成新拖拽只提交 s02 一次
+  doc.dispatch('pointermove', { clientX: 540, stopPropagation() {} });
+  doc.dispatch('pointerup', { clientX: 540, stopPropagation() {} });
+  assert.equal(trimEvents.length, 1);
+  assert.equal(trimEvents[0].shotId, 's02');
+  assert.equal(trimEvents[0].deltaFrames, 6);
+  assert.equal(doc.listenerCount('pointermove'), 0);
+  ov.dispose();
+  p2StripSeen.add('BE244-P2-7');
 });

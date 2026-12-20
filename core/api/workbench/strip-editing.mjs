@@ -343,6 +343,7 @@ export function mountStripOverlays(doc, opts = {}) {
         listen(staticCleanups, handle, 'pointerdown', (ev) => {
           if (disposed || (ev.button != null && ev.button > 0)) return;
           ev.stopPropagation?.(); ev.preventDefault?.();
+          finishDrag(false);
           const rA = shotsRowEl.getBoundingClientRect?.(), rect = rA?.width > 0 ? rA : trackEl.getBoundingClientRect?.();
           const vs = lastRender.viewSpan, initialDelta = Math.trunc(Number(getTrim(shot.id, edge)?.deltaFrames) || 0);
           activeDrag = { shot, edge, fromFrame, handle, startX: Number(ev.clientX) || 0, framesPerPx: (vs.hi - vs.lo) / (rect?.width > 0 ? rect.width : 1), initialDelta, deltaFrames: initialDelta };

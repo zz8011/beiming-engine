@@ -330,7 +330,10 @@ export function createWorkbenchApp({
   const jumpReview = (target) => {
     if (!target || link === 'down') return false;
     const shotId = target.shotId || (span && Number.isInteger(target.frame) ? shotAt(span, target.frame).id : null) || framesState.selectedShotId || resolvedInitialShotId;
-    const frame = target.frame ?? rangeOf(shotId)?.[0] ?? 0;
+    const rawFrame = target.frame ?? rangeOf(shotId)?.[0] ?? 0;
+    const bounds = rangeOf(shotId) ?? (span ? [span.lo, span.hi] : null);
+    const num = Number.isFinite(Number(rawFrame)) ? Math.trunc(Number(rawFrame)) : 0;
+    const frame = bounds ? Math.max(bounds[0], Math.min(bounds[1] - 1, num)) : Math.max(0, num);
     if (selectFrame({ shotId, frame }) === false) return false;
     probeController.scheduleProbe().catch(() => {});
     renderProbe();

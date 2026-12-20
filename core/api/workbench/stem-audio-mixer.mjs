@@ -136,7 +136,7 @@ export function createStemAudioMixer({
         const tr = tracks.get(name);
         if (disposed) return Promise.resolve({ name, ok: false, status: 'idle', url: null });
         const rawUrl = stemsMap?.[name] ?? null;
-        const nextUrl = rawUrl ? String(rawUrl) : null;
+        const nextUrl = rawUrl ? String(rawUrl).trim() || null : null;
         const urlChanged = tr.url !== nextUrl;
         if (!urlChanged && nextUrl && tr.status === 'ready' && tr.buffer) {
           return Promise.resolve({ name, ok: true, status: 'ready', url: nextUrl });
