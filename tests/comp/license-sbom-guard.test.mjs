@@ -1987,6 +1987,158 @@ test('sbom-guard (negative): package.json semver range unsatisfied by package-lo
   }
 });
 
+test('sbom-guard (negative): deny.toml rejects non-allowlisted top-level, [licenses], [licenses.private], and [sources] keys', (t) => {
+  const cases = [
+    ['top-level legacy targets', `targets = ["wasm32-unknown-unknown"]\n${makeValidBaselineDenyToml()}`],
+    ['top-level legacy feature-depth', `feature-depth = 1\n${makeValidBaselineDenyToml()}`],
+    ['[licenses.private] ignore-sources', makeValidBaselineDenyToml().replace('ignore = false\n', 'ignore = false\nignore-sources = true\n')],
+    ['[licenses.private] registries', makeValidBaselineDenyToml().replace('ignore = false\n', 'ignore = false\nregistries = []\n')],
+    ['[licenses.private] missing ignore', makeValidBaselineDenyToml().replace('ignore = false\n', '')],
+    ['[licenses] non-allowlisted key', makeValidBaselineDenyToml().replace('confidence-threshold = 0.8\n', 'confidence-threshold = 0.8\nallow-osi-fsf-free = "neither"\n')],
+    ['[sources] non-allowlisted key', makeValidBaselineDenyToml().replace('unknown-git = "deny"\n', 'unknown-git = "deny"\nignore-sources = true\n')],
+  ];
+  for (const [label, toml] of cases) {
+    const dir = makeTempFixture(t);
+    writeNpmLockFixture(dir, 'safe-mit', '1.0.0', 'MIT');
+    fs.writeFileSync(path.join(dir, 'deny.toml'), toml, 'utf8');
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4, `[${label}] expected exit 4`);
+    assert.ok(
+      report.violations.some(v => v.rule === 'DENY_TOML_POLICY_VIOLATION'),
+      `[${label}] expected DENY_TOML_POLICY_VIOLATION, got ${JSON.stringify(report.violations)}`,
+    );
+  }
+});
+
+test('sbom-guard (negative): prod dependency marked dev:true in package-lock.json and omitted packages[""] range mismatch fail closed', (t) => {
+  // Production dependency (dependencies / optionalDependencies / peerDependencies) marked dev: true with MPL-2.0
+  for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
+    const dir = makeTempFixture(t);
+    fs.writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'fixture-app', version: '1.0.0', license: 'MIT', [field]: { 'mpl-prod': '^1.0.0' } }, null, 2),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(dir, 'package-lock.json'),
+      JSON.stringify({
+        name: 'fixture-app',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'fixture-app', version: '1.0.0' },
+          'node_modules/mpl-prod': {
+            version: '1.2.0',
+            license: 'MPL-2.0',
+            dev: true,
+            resolved: 'https://registry.npmjs.org/mpl-prod/-/mpl-prod-1.2.0.tgz',
+          },
+        },
+      }, null, 2),
+      'utf8',
+    );
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4, `[${field}] expected exit 4`);
+    assert.ok(
+      report.violations.some(v => v.rule === 'LOCK_DEV_MISMATCH' && v.package === 'mpl-prod'),
+      `[${field}] expected LOCK_DEV_MISMATCH for mpl-prod, got ${JSON.stringify(report.violations)}`,
+    );
+  }
+
+  // Omitting packages[""] root entry MUST still enforce semver range satisfaction
+  const dirNoRoot = makeTempFixture(t);
+  fs.writeFileSync(
+    path.join(dirNoRoot, 'package.json'),
+    JSON.stringify({ name: 'fixture-app', version: '1.0.0', license: 'MIT', dependencies: { 'safe-mit': '^1.0.0' } }, null, 2),
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(dirNoRoot, 'package-lock.json'),
+    JSON.stringify({
+      name: 'fixture-app',
+      lockfileVersion: 3,
+      packages: {
+        'node_modules/safe-mit': {
+          version: '2.5.0',
+          license: 'MIT',
+          resolved: 'https://registry.npmjs.org/safe-mit/-/safe-mit-2.5.0.tgz',
+        },
+      },
+    }, null, 2),
+    'utf8',
+  );
+  const resNoRoot = runGuard(dirNoRoot, ['--skip-installed-python']);
+  assert.equal(resNoRoot.status, 4);
+  assert.ok(
+    resNoRoot.report.violations.some(v => v.rule === 'NPM_LOCK_SPEC_MISMATCH' && v.package === 'safe-mit'),
+    `expected NPM_LOCK_SPEC_MISMATCH without packages[""], got ${JSON.stringify(resNoRoot.report.violations)}`,
+  );
+});
+
+test('sbom-guard (negative): transitive lock entry missing version and tarball URL version mismatch fail closed', (t) => {
+  // Transitive lock entry omitting version (must not silently fall back to "unknown")
+  const dirMissingVer = makeTempFixture(t);
+  fs.writeFileSync(
+    path.join(dirMissingVer, 'package-lock.json'),
+    JSON.stringify({
+      name: 'fixture-app',
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'fixture-app', version: '1.0.0' },
+        'node_modules/safe-mit': {
+          version: '1.0.0',
+          license: 'MIT',
+          resolved: 'https://registry.npmjs.org/safe-mit/-/safe-mit-1.0.0.tgz',
+        },
+        'node_modules/safe-mit/node_modules/sub-dep': {
+          license: 'MIT',
+          resolved: 'https://registry.npmjs.org/sub-dep/-/sub-dep-1.0.0.tgz',
+        },
+      },
+    }, null, 2),
+    'utf8',
+  );
+  const resMissingVer = runGuard(dirMissingVer, ['--skip-installed-python']);
+  assert.equal(resMissingVer.status, 4);
+  assert.ok(
+    resMissingVer.report.violations.some(v => v.rule === 'NPM_LOCK_SPEC_MISMATCH' && v.package === 'sub-dep'),
+    `expected NPM_LOCK_SPEC_MISMATCH for transitive sub-dep missing version, got ${JSON.stringify(resMissingVer.report.violations)}`,
+  );
+
+  // Official npmjs tarball URL version mismatching entry.version (unscoped and scoped)
+  for (const [label, key, entry] of [
+    [
+      'unscoped tarball version mismatch',
+      'node_modules/safe-mit',
+      { version: '1.0.0', license: 'MIT', resolved: 'https://registry.npmjs.org/safe-mit/-/safe-mit-2.0.0.tgz' },
+    ],
+    [
+      'scoped tarball version mismatch',
+      'node_modules/@acme/tool',
+      { version: '1.0.0', license: 'MIT', resolved: 'https://registry.npmjs.org/@acme/tool/-/tool-9.9.9.tgz' },
+    ],
+  ]) {
+    const dir = makeTempFixture(t);
+    fs.writeFileSync(
+      path.join(dir, 'package-lock.json'),
+      JSON.stringify({
+        name: 'fixture-app',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'fixture-app', version: '1.0.0' },
+          [key]: entry,
+        },
+      }, null, 2),
+      'utf8',
+    );
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4, `[${label}] expected exit 4`);
+    assert.ok(
+      report.violations.some(v => v.rule === 'UNVERIFIED_DEPENDENCY_SOURCE'),
+      `[${label}] expected UNVERIFIED_DEPENDENCY_SOURCE, got ${JSON.stringify(report.violations)}`,
+    );
+  }
+});
+
 // ───────────────────────── Real Repository Full Scan ─────────────────────────
 
 test('sbom-guard (positive): real beiming-engine dependency tree passes with non-zero denominator', () => {

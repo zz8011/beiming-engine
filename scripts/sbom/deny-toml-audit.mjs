@@ -188,6 +188,22 @@ export function auditDenyToml(absRoot, policy = {}) {
       message,
     });
   };
+  const enforceKeyAllowlist = (table, allowedSet, scopeLabel) => {
+    for (const key of Object.keys(table)) {
+      if (!allowedSet.has(key)) {
+        const raw = typeof table[key] === 'string' ? table[key] : JSON.stringify(table[key]);
+        pushViolation(
+          `deny.toml:${scopeLabel}.${key}`,
+          raw,
+          `${scopeLabel}.${key} is not allowed; permitted keys are: ${[...allowedSet].join(', ')}`,
+        );
+      }
+    }
+  };
+
+  // Top-level strict key allowlist (rejects legacy targets/all-features/feature-depth/ignore-sources etc.)
+  const ALLOWED_TOP_KEYS = new Set(['graph', 'advisories', 'bans', 'licenses', 'sources']);
+  enforceKeyAllowlist(doc.data, ALLOWED_TOP_KEYS, 'root');
 
   // [graph]: strict key allowlist (only all-features = true and no-default-features = false)
   const ALLOWED_GRAPH_KEYS = new Set(['all-features', 'no-default-features']);
@@ -213,19 +229,11 @@ export function auditDenyToml(absRoot, policy = {}) {
         `[graph].no-default-features must be false (got ${JSON.stringify(graph['no-default-features'])})`,
       );
     }
-    for (const key of Object.keys(graph)) {
-      if (!ALLOWED_GRAPH_KEYS.has(key)) {
-        const raw = typeof graph[key] === 'string' ? graph[key] : JSON.stringify(graph[key]);
-        pushViolation(
-          `deny.toml:[graph].${key}`,
-          raw,
-          `[graph].${key} is not allowed; only all-features = true and no-default-features = false are permitted`,
-        );
-      }
-    }
+    enforceKeyAllowlist(graph, ALLOWED_GRAPH_KEYS, '[graph]');
   }
 
-  // [sources]: fail-closed unknown-registry = "deny", unknown-git = "deny", exact allow-git pin
+  // [sources]: strict key allowlist + fail-closed unknown-registry/unknown-git = "deny" + exact allow-git pin
+  const ALLOWED_SOURCES_KEYS = new Set(['unknown-registry', 'unknown-git', 'allow-registry', 'allow-git']);
   const sources = isPlainObject(doc.data.sources) ? doc.data.sources : null;
   const allowedGitSet = new Set(
     (Array.isArray(policy?.denyTomlAllowedGitSources) ? policy.denyTomlAllowedGitSources : [])
@@ -239,6 +247,7 @@ export function auditDenyToml(absRoot, policy = {}) {
       '[sources] section is required with unknown-registry = "deny" and unknown-git = "deny"',
     );
   } else {
+    enforceKeyAllowlist(sources, ALLOWED_SOURCES_KEYS, '[sources]');
     if (sources['unknown-registry'] !== 'deny') {
       pushViolation(
         'deny.toml:[sources].unknown-registry',
@@ -313,23 +322,10 @@ export function auditDenyToml(absRoot, policy = {}) {
     ...(Array.isArray(policy?.allowedWeakCopyleftInDevOrVendored) ? policy.allowedWeakCopyleftInDevOrVendored : []),
   ].map(x => String(x).trim()));
 
+  const ALLOWED_LICENSES_KEYS = new Set(['confidence-threshold', 'allow', 'exceptions', 'clarify', 'private']);
+  const ALLOWED_LICENSES_PRIVATE_KEYS = new Set(['ignore']);
   if (licenses) {
-    for (const key of ['copyleft', 'default', 'unlicensed']) {
-      if (licenses[key] !== undefined && licenses[key] !== 'deny') {
-        pushViolation(
-          `deny.toml:[licenses].${key}`,
-          String(licenses[key]),
-          `[licenses].${key} must remain "deny" (got ${JSON.stringify(licenses[key])})`,
-        );
-      }
-    }
-    if (licenses['allow-osi-fsf-free'] !== undefined && licenses['allow-osi-fsf-free'] !== 'neither') {
-      pushViolation(
-        'deny.toml:[licenses].allow-osi-fsf-free',
-        String(licenses['allow-osi-fsf-free']),
-        `[licenses].allow-osi-fsf-free must remain "neither" (got ${JSON.stringify(licenses['allow-osi-fsf-free'])})`,
-      );
-    }
+    enforceKeyAllowlist(licenses, ALLOWED_LICENSES_KEYS, '[licenses]');
     if (licenses['confidence-threshold'] !== undefined) {
       const rawThresh = licenses['confidence-threshold'];
       const numThresh = typeof rawThresh === 'boolean' ? NaN : Number(rawThresh);
@@ -341,21 +337,22 @@ export function auditDenyToml(absRoot, policy = {}) {
         );
       }
     }
-    const priv = isPlainObject(licenses.private) ? licenses.private : null;
-    if (priv) {
-      if (priv.ignore === true) {
+    if (licenses.private !== undefined) {
+      if (!isPlainObject(licenses.private)) {
         pushViolation(
-          'deny.toml:[licenses.private].ignore',
-          'true',
-          '[licenses.private].ignore must be false so publish=false crates are audited by cargo-deny',
+          'deny.toml:[licenses.private]',
+          String(licenses.private),
+          '[licenses.private] must be a table with ignore = false',
         );
-      }
-      if (Array.isArray(priv.registries) && priv.registries.length > 0) {
-        pushViolation(
-          'deny.toml:[licenses.private].registries',
-          priv.registries.join(','),
-          '[licenses.private].registries must not ignore private registries',
-        );
+      } else {
+        enforceKeyAllowlist(licenses.private, ALLOWED_LICENSES_PRIVATE_KEYS, '[licenses.private]');
+        if (licenses.private.ignore !== false) {
+          pushViolation(
+            'deny.toml:[licenses.private].ignore',
+            String(licenses.private.ignore),
+            `[licenses.private].ignore must be false so publish=false crates are audited by cargo-deny (got ${JSON.stringify(licenses.private.ignore)})`,
+          );
+        }
       }
     }
   }

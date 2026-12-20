@@ -578,6 +578,18 @@ export function scanRepositoryLicenses(options = {}) {
           });
           continue;
         }
+        if (!pkg.isDev && pkg.topLockEntry.dev === true) {
+          violations.push({
+            rule: 'LOCK_DEV_MISMATCH',
+            ecosystem: 'npm',
+            package: pkg.name,
+            version: pkg.version,
+            license: '',
+            source: srcPosix,
+            message: `npm:${pkg.name} is declared as production dependency (${pkg.depField}) in "${srcPosix}" but marked dev: true in "${pkg.topLockEntry.source}"`,
+          });
+          continue;
+        }
         if (pkg.rootLockSpec !== null && pkg.rootLockSpec !== pkg.version) {
           violations.push({
             rule: 'NPM_LOCK_SPEC_MISMATCH',
