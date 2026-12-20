@@ -192,7 +192,8 @@ test('派发前门禁通过时正常派发，且按 guards[host] 区分目标节
   assert.equal(JSON.parse(rMissing.stdout).error.code, 'env.guard-not-found');
 });
 
-function isTerminated(pid) {
+// readStatus 留成参数是为了能确定性地模拟 procfs TOCTOU（open 成功后、read 之前进程被内核回收）。
+function isTerminated(pid, readStatus = p => fs.readFileSync(`/proc/${p}/status`, 'utf8')) {
   try {
     process.kill(pid, 0);
   } catch (error) {
@@ -203,12 +204,21 @@ function isTerminated(pid) {
 
   // Linux 容器的 PID 1 可能尚未回收已退出的孤儿进程。
   try {
-    return /^State:\s*[ZX]/m.test(fs.readFileSync(`/proc/${pid}/status`, 'utf8'));
+    // 进程在 open 与 read 之间被回收时 read 抛的是 ESRCH 而非 ENOENT：同样算已终止
+    return /^State:\s*[ZX]/m.test(readStatus(pid));
   } catch (error) {
-    if (error.code === 'ENOENT') return true;
+    if (error.code === 'ENOENT' || error.code === 'ESRCH') return true;
     throw error;
   }
 }
+
+test('isTerminated：读 /proc/<pid>/status 抛 ESRCH（进程在 open 与 read 之间被回收）算已终止，其他错误码照抛', {
+  skip: process.platform !== 'linux' && '只在 Linux 读 procfs',
+}, () => {
+  assert.equal(isTerminated(process.pid, () => { throw Object.assign(new Error('no such process, read'), { code: 'ESRCH' }); }), true);
+  assert.equal(isTerminated(process.pid, () => 'State:\tS (sleeping)\n'), false, '仍在运行');
+  assert.throws(() => isTerminated(process.pid, () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); }), e => e.code === 'EACCES');
+});
 
 function writeDelayedGuardDescendant(sb) {
   fs.writeFileSync(path.join(sb.repo, 'descendant.cjs'), `
