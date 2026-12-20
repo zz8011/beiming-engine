@@ -1,6 +1,6 @@
 {
   "name": "beiming-engine-server",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "description": "北冥引擎：代码即影片的三渲二 + 2.5D 风格化渲染管线",
   "private": true,
   "type": "module",

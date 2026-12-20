@@ -1,1 +1,0 @@
-- 新增许可证 SBOM 红灯门禁（`deny.toml`、`scripts/license-sbom-guard.mjs`、`scripts/sbom/*.mjs`、`scripts/license-sbom-policy.json`、`.github/workflows/license-sbom-gate.yml`），拆分自 PR #269 并闭合符号链接遍历、软链清单绕过、未使用 `[patch.*]` 假绿与 `deny.toml` 全局 FSL/GPL 边界校验 4 项审查问题。
