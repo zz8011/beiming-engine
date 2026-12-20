@@ -229,6 +229,17 @@ test('EXP-PR106-P2-1: createStemAudioMixer fetch/decode/play/seek/pause/mute/err
   assert.deepEqual(mixer.pause(), { playing: false, frame: 240, seconds: 10 });
   assert.equal(mixer.getSnapshot().playing, false);
 
+  // In-flight duplicate loadStems with unchanged URL reuses the pending promise (no duplicate fetch).
+  const beforeDedupFetches = fetches.length;
+  const inflightA = mixer.loadStems({ vo: '/slow.wav' });
+  const inflightB = mixer.loadStems({ vo: '/slow.wav' });
+  assert.equal(fetches.length, beforeDedupFetches + 1, 'in-flight duplicate loadStems must not refetch');
+  deferred.slow({ ok: true, status: 200, async arrayBuffer() { return new TextEncoder().encode('/slow.wav').buffer; } });
+  const [resA, resB] = await Promise.all([inflightA, inflightB]);
+  assert.equal(resA.find((x) => x.name === 'vo').ok, true);
+  assert.equal(resB.find((x) => x.name === 'vo').ok, true);
+  await mixer.loadStems({ vo: null });
+
   // Stale concurrent loadStems race is ignored and clearing to null resets state.
   const race1 = mixer.loadStems({ vo: '/slow.wav' });
   await mixer.loadStems({ vo: '/fast.wav' });

@@ -23,7 +23,7 @@ export function createStemAudioMixer({
   const tracks = new Map(
     AUDIO_STEM_TRACKS.map((name) => [name, {
       name, url: null, buffer: null, sourceNode: null, gainNode: null,
-      status: 'idle', error: null, muted: false, solo: false, gain: 1, loadSeq: 0,
+      status: 'idle', error: null, muted: false, solo: false, gain: 1, loadSeq: 0, pendingLoad: null,
     }]),
   );
 
@@ -127,17 +127,21 @@ export function createStemAudioMixer({
       return { playing: false, frame: currentFrame, seconds: currentFrame / safeFps };
     },
     loadStems(stemsMap = {}) {
-      const tasks = AUDIO_STEM_TRACKS.map(async (name) => {
+      const tasks = AUDIO_STEM_TRACKS.map((name) => {
         const tr = tracks.get(name);
-        if (disposed) return { name, ok: false, status: 'idle', url: null };
+        if (disposed) return Promise.resolve({ name, ok: false, status: 'idle', url: null });
         const rawUrl = stemsMap?.[name] ?? null;
         const nextUrl = rawUrl ? String(rawUrl) : null;
         const urlChanged = tr.url !== nextUrl;
         if (!urlChanged && nextUrl && tr.status === 'ready' && tr.buffer) {
-          return { name, ok: true, status: 'ready', url: nextUrl };
+          return Promise.resolve({ name, ok: true, status: 'ready', url: nextUrl });
+        }
+        if (!urlChanged && nextUrl && tr.status === 'loading' && tr.pendingLoad) {
+          return tr.pendingLoad;
         }
         tr.url = nextUrl;
         const seq = ++tr.loadSeq;
+        tr.pendingLoad = null;
         stopSource(tr);
         if (urlChanged || !nextUrl) {
           tr.buffer = null;
@@ -145,38 +149,44 @@ export function createStemAudioMixer({
         }
         if (!nextUrl) {
           tr.status = 'idle';
-          return { name, ok: true, status: 'idle', url: null };
+          return Promise.resolve({ name, ok: true, status: 'idle', url: null });
         }
         tr.status = 'loading';
         tr.error = null;
-        try {
-          if (typeof fetchImpl !== 'function') throw new Error('fetch unavailable');
-          const res = await fetchImpl(nextUrl, headers ? { headers } : undefined);
-          if (disposed || tr.loadSeq !== seq) return { name, ok: false, stale: true, status: tr.status, url: nextUrl };
-          if (!res?.ok) throw new Error(`HTTP ${res?.status ?? 'error'}`);
-          const buf = await res.arrayBuffer();
-          if (disposed || tr.loadSeq !== seq) return { name, ok: false, stale: true, status: tr.status, url: nextUrl };
-          const activeCtx = ensureAudioContext();
-          const decoded = decodeAudioDataImpl
-            ? await decodeAudioDataImpl(buf, activeCtx)
-            : await activeCtx?.decodeAudioData?.(buf);
-          if (disposed || tr.loadSeq !== seq) return { name, ok: false, stale: true, status: tr.status, url: nextUrl };
-          if (!decoded) throw new Error('decodeAudioData returned empty buffer');
-          tr.buffer = decoded;
-          tr.status = 'ready';
-          tr.error = null;
-          if (playing) {
-            const playCtx = activeCtx ?? ensureAudioContext();
-            startTrackSource(tr, playCtx, currentPlaybackSeconds(playCtx));
+        const loadTask = (async () => {
+          try {
+            if (typeof fetchImpl !== 'function') throw new Error('fetch unavailable');
+            const res = await fetchImpl(nextUrl, headers ? { headers } : undefined);
+            if (disposed || tr.loadSeq !== seq) return { name, ok: false, stale: true, status: tr.status, url: nextUrl };
+            if (!res?.ok) throw new Error(`HTTP ${res?.status ?? 'error'}`);
+            const buf = await res.arrayBuffer();
+            if (disposed || tr.loadSeq !== seq) return { name, ok: false, stale: true, status: tr.status, url: nextUrl };
+            const activeCtx = ensureAudioContext();
+            const decoded = decodeAudioDataImpl
+              ? await decodeAudioDataImpl(buf, activeCtx)
+              : await activeCtx?.decodeAudioData?.(buf);
+            if (disposed || tr.loadSeq !== seq) return { name, ok: false, stale: true, status: tr.status, url: nextUrl };
+            if (!decoded) throw new Error('decodeAudioData returned empty buffer');
+            tr.buffer = decoded;
+            tr.status = 'ready';
+            tr.error = null;
+            if (playing) {
+              const playCtx = activeCtx ?? ensureAudioContext();
+              startTrackSource(tr, playCtx, currentPlaybackSeconds(playCtx));
+            }
+            return { name, ok: true, status: 'ready', url: nextUrl };
+          } catch (err) {
+            if (disposed || tr.loadSeq !== seq) return { name, ok: false, stale: true, status: tr.status, url: nextUrl };
+            tr.buffer = null;
+            tr.status = 'error';
+            tr.error = String(err?.message ?? err);
+            return { name, ok: false, status: 'error', url: nextUrl, error: tr.error };
+          } finally {
+            if (tr.pendingLoad === loadTask) tr.pendingLoad = null;
           }
-          return { name, ok: true, status: 'ready', url: nextUrl };
-        } catch (err) {
-          if (disposed || tr.loadSeq !== seq) return { name, ok: false, stale: true, status: tr.status, url: nextUrl };
-          tr.buffer = null;
-          tr.status = 'error';
-          tr.error = String(err?.message ?? err);
-          return { name, ok: false, status: 'error', url: nextUrl, error: tr.error };
-        }
+        })();
+        tr.pendingLoad = loadTask;
+        return loadTask;
       });
       return Promise.all(tasks);
     },
@@ -202,6 +212,7 @@ export function createStemAudioMixer({
       playing = false;
       for (const tr of tracks.values()) {
         tr.loadSeq += 1;
+        tr.pendingLoad = null;
         stopSource(tr);
         try { tr.gainNode?.disconnect?.(); } catch { /* 已断开 */ }
         tr.gainNode = null;

@@ -543,11 +543,11 @@ test('PR136-P1-6: createAuthImageLoader 按 maxCacheEntries 执行 LRU 淘汰并
 });
 
 test('EXP-PR241-P2-1: 首帧自动试渲期间 SSE 回放同帧不中止、异帧重派发、手动切帧仍中止且完成后不重渲', async (t) => {
-  const makeApp = () => {
+  const makeApp = (extra = {}) => {
     const probes = [];
     const dom = makeRoot({ mountAll: true });
     const app = createWorkbenchApp({
-      rootEl: dom.root, filmId: 'f_auto', initialRev: 1, initialShotId: 's01',
+      rootEl: dom.root, filmId: 'f_auto', initialRev: 1, initialShotId: 's01', ...extra,
       fetchImpl: (url, init = {}) => {
         if (!String(url).includes('/probe')) return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true }) });
         const body = JSON.parse(init.body ?? '{}');
@@ -610,6 +610,19 @@ test('EXP-PR241-P2-1: 首帧自动试渲期间 SSE 回放同帧不中止、异�
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(revBumped.app.probeController.stats.lastProbe?.rev, 3);
   assert.equal(revBumped.app.probeController.stats.autoProbing, false);
+
+  // (b3) 已锁定选中（selectionBefore === selectionAfter）时遇到 film.rev.bumped + frame.ready：同样中止旧 rev 并按新 rev 补发
+  const lockedRev = makeApp({ initialSelectedShotId: 's01' });
+  const pLockedOld = lockedRev.app.probeController.dispatchProbe({ auto: true });
+  lockedRev.app.handleEvent({ seq: 1, type: 'film.rev.bumped', payload: { rev: 4 } });
+  lockedRev.app.handleEvent({ seq: 2, type: 'frame.ready', payload: { shotId: 's01', frame: 0 } });
+  assert.equal((await pLockedOld).aborted, true);
+  assert.equal(lockedRev.probes.length, 2);
+  assert.equal(lockedRev.probes[1].body.baseRev, 4);
+  lockedRev.probes[1].resolve();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(lockedRev.app.probeController.stats.lastProbe?.rev, 4);
+  assert.equal(lockedRev.app.probeController.stats.autoProbing, false);
 
   // (c2) 手动 selectFrame 或非 auto probe 仍干净中止在途请求
   const manual = makeApp();

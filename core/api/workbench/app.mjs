@@ -238,8 +238,9 @@ export function createWorkbenchApp({
       const selectionAfter = framesState.selectedShotId == null
         ? null
         : `${framesState.selectedShotId}:${framesState.selectedFrame}`;
-      if (selectionBefore !== selectionAfter && probeController.overlay.ops.length === 0) {
-        const wasAutoProbing = probeController.stats.autoProbing === true;
+      const wasAutoProbing = probeController.stats.autoProbing === true;
+      const revChangedDuringAuto = wasAutoProbing && probeController.overlay.baseRev !== currentRev();
+      if ((selectionBefore !== selectionAfter || revChangedDuringAuto) && probeController.overlay.ops.length === 0) {
         const sameTarget = probeController.overlay.shotId === framesState.selectedShotId
           && probeController.overlay.frame === framesState.selectedFrame
           && probeController.overlay.baseRev === currentRev();
