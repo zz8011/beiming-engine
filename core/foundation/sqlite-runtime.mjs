@@ -6,7 +6,8 @@
 //   · importSqlite()：加载 node:sqlite，并屏蔽它那条已知的实验特性警告。
 // Node 22 / 24 上 node:sqlite 在第一次加载时会向 stderr 打一条 ExperimentalWarning，污染 CLI 与 stdio MCP 的输出。
 // 这里只在加载的那一刻拦下这一条已知的警告（SQLite is an experimental feature），其他警告照常发出，加载完就恢复。
-// 同步路径复用 SQLite 原生短切片 busy_timeout（OS 级睡眠，不阻塞 JS 自旋、避免跌入 100ms 饥饿长尾），异步事务用定时退避。
+// 正常同步等待复用 SQLite 原生短切片 busy_timeout（OS 级睡眠，避免跌入 100ms 饥饿长尾）；
+// 仅当 SQLite 绕过原生睡眠返回未耗尽切片的瞬时 SQLITE_BUSY 时，才回退到有界 performance.now() JS 自旋退避（见 waitFastBackoffSync），异步事务用定时退避。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -20,7 +21,8 @@ const SYNC_SLICE_MAX_MS = 18;
 const FAST_BACKOFF_BASE_MS = 4;
 const FAST_BACKOFF_MAX_MS = 50;
 const SLICE_CONSUMED_RATIO = 0.85;
-const OPEN_FAST_RETRIES = TX_RETRIES * 4;
+const OPEN_FAST_RETRIES = TX_RETRIES * 2;
+const OPEN_FAST_BACKOFF_BUDGET_MS = 200;
 const SQLITE_WARNING = /SQLite is an experimental feature/;
 const BUSY_CODES = new Set([5, 6]); // SQLITE_BUSY、SQLITE_LOCKED
 
@@ -69,13 +71,15 @@ function didConsumeBusySlice(elapsedMs, sliceMs) {
 }
 
 // 仅在 SQLite 绕过原生 busy_timeout 睡眠返回未耗尽切片的瞬时 SQLITE_BUSY（如 Windows WAL 关闭删 -wal/-shm、
-// 恢复或锁升级切换窗口）时走有界指数抖动退避，防止 0ms 紧循环瞬间耗尽重试，并保持无阻塞原语依赖（INV-05）。
+// 恢复或锁升级切换窗口）时走有界指数抖动 performance.now() 自旋退避，防止 0ms 紧循环瞬间耗尽重试；
+// 此处有意不使用 Atomics.wait（对齐 REL-02 避免主线程冻结），注：INV-05 为乐观锁与租约围栏不变量，与本退避原语无关。
 function waitFastBackoffSync(fastAttempt, remainingMs) {
   const delayMs = nextFastBackoffMs(fastAttempt, remainingMs);
-  if (delayMs <= 0) return;
+  if (delayMs <= 0) return 0;
   const until = performance.now() + delayMs;
   let now = performance.now();
   while (now < until) now = performance.now();
+  return delayMs;
 }
 
 function readBusyTimeout(db) {
@@ -121,13 +125,15 @@ export function openSqliteWalSync(file, { busyTimeoutMs = BUSY_TIMEOUT_MS, readO
   if (!sqlite) throw new SqliteRuntimeError('ENV_NODE_VERSION', '需要 Node 22.5 或更高版本');
   const deadline = performance.now() + busyTimeoutMs;
   let fastRetries = 0;
+  let fastBackoffMs = 0;
   for (let attempt = 0; ; attempt++) {
     const attemptStart = performance.now();
+    let probeTimeout = 0;
     let db = null;
     try {
       db = new sqlite.DatabaseSync(file, { readOnly });
       const remaining = deadline - performance.now();
-      const probeTimeout = busyTimeoutMs === 0 ? 0 : nextSyncBusySliceMs(attempt, remaining);
+      probeTimeout = busyTimeoutMs === 0 ? 0 : nextSyncBusySliceMs(attempt, remaining);
       db.exec(`PRAGMA busy_timeout = ${probeTimeout}`);
       if (attempt > 0) {
         if (!readOnly) db.exec('BEGIN EXCLUSIVE; COMMIT');
@@ -151,13 +157,13 @@ export function openSqliteWalSync(file, { busyTimeoutMs = BUSY_TIMEOUT_MS, readO
       if (!isSqliteBusy(err) || busyTimeoutMs === 0) throw err;
       const now = performance.now();
       if (now >= deadline) throw err;
-      if (now - attemptStart < 1) {
+      if (!didConsumeBusySlice(now - attemptStart, probeTimeout)) {
         fastRetries += 1;
-        if (fastRetries > OPEN_FAST_RETRIES) throw err;
-        waitFastBackoffSync(fastRetries, deadline - now);
-      } else {
-        fastRetries = 0;
+        const spinBudget = OPEN_FAST_BACKOFF_BUDGET_MS - fastBackoffMs;
+        if (fastRetries > OPEN_FAST_RETRIES || spinBudget <= 0) throw err;
+        fastBackoffMs += waitFastBackoffSync(fastRetries, Math.min(deadline - now, spinBudget));
       }
+      // 已真消耗 busy_timeout 切片时不递增也不归零 fastRetries，防止偶发长停顿重置自旋预算。
     }
   }
 }
@@ -457,6 +463,8 @@ export function withSqliteTxSync(db, fn, opts = {}) {
       }
       const txStart = performance.now();
       let bodyTimeout = savedTimeout ?? 0;
+      let commitStart = txStart;
+      let value;
       try {
         if (timeoutChanged) {
           const remaining = Math.max(0, Math.floor(deadline - txStart));
@@ -470,21 +478,18 @@ export function withSqliteTxSync(db, fn, opts = {}) {
             db.exec(`PRAGMA busy_timeout = ${bodyTimeout}`);
           }
         }
-        const value = fn(db);
+        value = fn(db);
         if (isThenable(value)) throw new TypeError('withSqliteTxSync: 事务回调必须是同步函数，不能返回 Promise');
+        commitStart = performance.now();
         db.exec('COMMIT');
         inTransaction = false;
-        if (timeoutChanged) {
-          restoreBusyTimeout(db, savedTimeout, false);
-          timeoutChanged = false;
-        }
-        return value;
       } catch (err) {
+        const errAt = performance.now();
         let rollbackErr;
-        if (onRollback) {
-          try { onRollback(err); } catch (hookErr) { rollbackErr = hookErr; }
-        }
         if (inTransaction) {
+          if (onRollback) {
+            try { onRollback(err); } catch (hookErr) { rollbackErr = hookErr; }
+          }
           try { rollbackQuietly(db); } catch (sqlRollbackErr) { rollbackErr ??= sqlRollbackErr; }
         }
         if (rollbackErr !== undefined) {
@@ -495,13 +500,19 @@ export function withSqliteTxSync(db, fn, opts = {}) {
         txBodyRetries += 1;
         const canRetry = isSqliteBusy(err) && retries > 0 && txBodyRetries <= retries && budgetMs > 0 && now < deadline;
         if (canRetry) {
-          if (savedTimeout !== null && !didConsumeBusySlice(now - txStart, bodyTimeout)) {
+          if (savedTimeout !== null && !didConsumeBusySlice(errAt - commitStart, bodyTimeout)) {
             waitFastBackoffSync(txBodyRetries, deadline - now);
           }
           continue;
         }
         throw err;
       }
+      // COMMIT 成功后移出事务 try/catch 恢复 busy_timeout，避免恢复异常误触发回滚/onRollback 或重跑已提交事务体。
+      if (timeoutChanged) {
+        timeoutChanged = false;
+        restoreBusyTimeout(db, savedTimeout, false);
+      }
+      return value;
     }
   } finally {
     if (timeoutChanged) restoreBusyTimeout(db, savedTimeout, true);

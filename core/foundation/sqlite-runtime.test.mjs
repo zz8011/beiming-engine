@@ -19,6 +19,16 @@ import {
 
 const ENTRY = new URL('./index.mjs', import.meta.url).href;
 const execFileAsync = promisify(execFile);
+
+const P2_ITEMS = ['BE279-P2-2', 'P2-275-1', 'P2-275-2', 'P2-275-3'];
+const NAME_FILTERED = process.execArgv.some(a => /^--test-(name|skip)-pattern/.test(a));
+const p2Seen = new Set();
+const markP2 = id => p2Seen.add(id);
+
+test.after(() => {
+  console.log(`# p2_items_verified=${p2Seen.size}/${P2_ITEMS.length} scope=sqlite-runtime${NAME_FILTERED ? ' name-filtered，未判定' : ''} (${P2_ITEMS.join(' ')})`);
+  if (!NAME_FILTERED) assert.deepEqual(P2_ITEMS.filter(id => !p2Seen.has(id)), []);
+});
 test('同步 WAL 连接应用 busy_timeout，关闭可重开', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sync-wal-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
@@ -735,6 +745,28 @@ test('Windows 调度抖动回归：>1ms 但小于 slice 的 SQLITE_BUSY 严禁�
     assert.throws(() => withSqliteTxSync(stallDb, () => 'never', { retries: 3, timeoutMs: 2000 }), (err) => isSqliteBusy(err));
     assert.equal(calls, 5, '第 3 次 20ms 长停顿不得重置已累计的 fastRetries=2，应在第 5 次 Fail-Closed');
     assert.equal(timeout, 1234);
+
+    // 同侧覆盖 withSqliteBusyRetrySync：恢复 fastRetries = 0 变异时必红（calls 会膨胀到 7）
+    let readTimeout = 777;
+    let readCalls = 0;
+    const readStallDb = {
+      prepare(sql) {
+        if (sql === 'PRAGMA busy_timeout') return { get: () => ({ timeout: readTimeout }) };
+        throw new Error(`unexpected prepare: ${sql}`);
+      },
+      exec(sql) {
+        const match = /^PRAGMA busy_timeout = (\d+)$/.exec(sql);
+        if (match) readTimeout = Number(match[1]);
+      },
+    };
+    assert.throws(() => withSqliteBusyRetrySync(readStallDb, () => {
+      readCalls += 1;
+      clock += readCalls === 3 ? 20 : 2;
+      throw makeBusy(5);
+    }, { retries: 3, timeoutMs: 2000 }), (err) => isSqliteBusy(err));
+    assert.equal(readCalls, 5, 'withSqliteBusyRetrySync 第 3 次 20ms 长停顿不得重置 fastRetries=2，应在第 5 次 Fail-Closed');
+    assert.equal(readTimeout, 777);
+    markP2('BE279-P2-2');
   }
 
   // (4) txBodyRetries：COMMIT 遇 2ms 调度抖动（>1ms 但远小于 bodyTimeout）仍应触发有界退避并恢复 savedTimeout
@@ -770,6 +802,239 @@ test('Windows 调度抖动回归：>1ms 但小于 slice 的 SQLITE_BUSY 严禁�
     assert.ok(retry2At - commit1At >= 3.8, `COMMIT 2ms 抖动失败后仍应执行 >=2ms 退避，实测 ${(retry2At - commit1At).toFixed(2)}ms`);
     assert.equal(timeout, 0);
   }
+});
+
+test('P2-275-1：COMMIT 成功后 restoreBusyTimeout 抛错不得误触发 onRollback/ROLLBACK 或重跑事务体', () => {
+  const makeBusy = (code = 5) => Object.assign(new Error('database is locked'), {
+    code: 'ERR_SQLITE_ERROR',
+    errcode: code,
+    errstr: 'database is locked',
+  });
+  for (const [label, makeErr] of [
+    ['SQLITE_BUSY', () => makeBusy(5)],
+    ['generic Error', () => new Error('restore busy_timeout failed')],
+  ]) {
+    let timeout = 0;
+    let fnCalls = 0;
+    let commitCalls = 0;
+    let rollbackCalls = 0;
+    let hookCalls = 0;
+    let restoreAttempts = 0;
+    let committed = false;
+    const expectedErr = makeErr();
+    const db = {
+      prepare(sql) {
+        if (sql === 'PRAGMA busy_timeout') return { get: () => ({ timeout }) };
+        throw new Error(`unexpected prepare: ${sql}`);
+      },
+      exec(sql) {
+        const match = /^PRAGMA busy_timeout = (\d+)$/.exec(sql);
+        if (match) {
+          const next = Number(match[1]);
+          if (committed && next === 0) {
+            restoreAttempts += 1;
+            throw expectedErr;
+          }
+          timeout = next;
+          return;
+        }
+        if (sql === 'COMMIT') {
+          commitCalls += 1;
+          committed = true;
+          return;
+        }
+        if (sql === 'ROLLBACK') {
+          rollbackCalls += 1;
+        }
+      },
+    };
+    assert.throws(
+      () => withSqliteTxSync(db, () => { fnCalls += 1; return 'already-committed'; }, {
+        retries: 3,
+        timeoutMs: 1000,
+        onRollback: () => { hookCalls += 1; },
+      }),
+      (err) => err === expectedErr,
+      `${label}: 恢复 busy_timeout 的原始错误须原样上抛`,
+    );
+    assert.equal(fnCalls, 1, `${label}: COMMIT 成功后严禁重跑事务体`);
+    assert.equal(commitCalls, 1, `${label}: COMMIT 仅执行一次`);
+    assert.equal(rollbackCalls, 0, `${label}: COMMIT 成功后严禁执行 ROLLBACK`);
+    assert.equal(hookCalls, 0, `${label}: COMMIT 成功后严禁触发 onRollback`);
+    assert.equal(restoreAttempts, 1, `${label}: finally 不得重复调用已失败的 restoreBusyTimeout`);
+  }
+  markP2('P2-275-1');
+});
+
+test('P2-275-2：openSqliteWalSync 自旋退避受重试次数与总时长双上限约束，且偶发消耗切片不重置 fastRetries', (t) => {
+  const makeBusy = (code = 5) => Object.assign(new Error('database is locked'), {
+    code: 'ERR_SQLITE_ERROR',
+    errcode: code,
+    errstr: 'database is locked',
+  });
+  let clock = 1_000;
+  t.mock.method(performance, 'now', () => {
+    clock += 0.05;
+    return clock;
+  });
+
+  // (a) 持续 <1ms SQLITE_BUSY（含构造函数直接失败）在大 busyTimeoutMs=30_000 下受双上限截断
+  {
+    let attempts = 0;
+    const realGetBuiltin = process.getBuiltinModule.bind(process);
+    const stubSqlite = {
+      DatabaseSync: class FakeDb {
+        constructor() {
+          attempts += 1;
+          throw makeBusy(5);
+        }
+      },
+    };
+    const mock = t.mock.method(process, 'getBuiltinModule', (name) => (name === 'node:sqlite' ? stubSqlite : realGetBuiltin(name)));
+    try {
+      const start = clock;
+      assert.throws(
+        () => openSqliteWalSync(':memory:', { busyTimeoutMs: 30_000 }),
+        (err) => isSqliteBusy(err),
+      );
+      const elapsed = clock - start;
+      assert.ok(attempts >= 2 && attempts <= 11, `OPEN_FAST_RETRIES 收紧后尝试次数须 <= 11，实测 attempts=${attempts}`);
+      assert.ok(elapsed <= 260, `总自旋时间受 OPEN_FAST_BACKOFF_BUDGET_MS=200ms 严格约束，实测 elapsed=${elapsed.toFixed(2)}ms`);
+    } finally {
+      mock.mock.restore();
+    }
+  }
+
+  // (b) 偶发 20ms 消耗切片后不得归零 fastRetries（第 3 次停顿后仍须受上限截断）
+  {
+    let attempts = 0;
+    let currentTimeout = 5000;
+    let sawFirst = false;
+    const realGetBuiltin = process.getBuiltinModule.bind(process);
+    const stubSqlite = {
+      DatabaseSync: class FakeDb {
+        exec(sql) {
+          const match = /^PRAGMA busy_timeout = (\d+)$/.exec(sql);
+          if (match) { currentTimeout = Number(match[1]); return; }
+          if (sql === 'PRAGMA synchronous = NORMAL' && !sawFirst) {
+            sawFirst = true;
+            attempts += 1;
+            throw makeBusy(5);
+          }
+          if (sql === 'BEGIN EXCLUSIVE; COMMIT') {
+            attempts += 1;
+            clock += attempts === 3 ? 20 : 1;
+            throw makeBusy(5);
+          }
+        }
+        prepare(sql) {
+          if (sql === 'PRAGMA journal_mode') return { get: () => ({ journal_mode: 'wal' }) };
+          if (sql === 'PRAGMA busy_timeout') return { get: () => ({ timeout: currentTimeout }) };
+          throw new Error(`unexpected prepare: ${sql}`);
+        }
+        close() {}
+      },
+    };
+    const mock = t.mock.method(process, 'getBuiltinModule', (name) => (name === 'node:sqlite' ? stubSqlite : realGetBuiltin(name)));
+    try {
+      assert.throws(
+        () => openSqliteWalSync(':memory:', { busyTimeoutMs: 30_000 }),
+        (err) => isSqliteBusy(err),
+      );
+      assert.ok(attempts >= 4 && attempts <= 12, `偶发消耗切片不得重置 fastRetries，实测 attempts=${attempts}`);
+    } finally {
+      mock.mock.restore();
+    }
+  }
+
+  // (c) 正对照：前 2 次快失败后恢复正常
+  {
+    let attempts = 0;
+    let currentTimeout = 5000;
+    const realGetBuiltin = process.getBuiltinModule.bind(process);
+    const stubSqlite = {
+      DatabaseSync: class FakeDb {
+        constructor() {
+          attempts += 1;
+          if (attempts <= 2) throw makeBusy(5);
+        }
+        exec(sql) {
+          const match = /^PRAGMA busy_timeout = (\d+)$/.exec(sql);
+          if (match) currentTimeout = Number(match[1]);
+        }
+        prepare(sql) {
+          if (sql === 'PRAGMA busy_timeout') return { get: () => ({ timeout: currentTimeout }) };
+          throw new Error(`unexpected prepare: ${sql}`);
+        }
+        close() {}
+      },
+    };
+    const mock = t.mock.method(process, 'getBuiltinModule', (name) => (name === 'node:sqlite' ? stubSqlite : realGetBuiltin(name)));
+    try {
+      const conn = openSqliteWalSync(':memory:', { busyTimeoutMs: 5000 });
+      conn.close();
+      assert.equal(attempts, 3);
+      assert.equal(currentTimeout, 5000);
+    } finally {
+      mock.mock.restore();
+    }
+  }
+  markP2('P2-275-2');
+});
+
+test('P2-275-3：慢事务体（>= bodyTimeout）后 COMMIT 遇瞬时 SQLITE_BUSY 仍走退避并提交成功', (t) => {
+  const makeBusy = (code = 5) => Object.assign(new Error('database is locked'), {
+    code: 'ERR_SQLITE_ERROR',
+    errcode: code,
+    errstr: 'database is locked',
+  });
+  let clock = 1_000;
+  t.mock.method(performance, 'now', () => {
+    clock += 0.01;
+    return clock;
+  });
+
+  let timeout = 0;
+  let commitCalls = 0;
+  let commit1At = 0;
+  let retry2At = 0;
+  const db = {
+    prepare(sql) {
+      if (sql === 'PRAGMA busy_timeout') return { get: () => ({ timeout }) };
+      throw new Error(`unexpected prepare: ${sql}`);
+    },
+    exec(sql) {
+      const match = /^PRAGMA busy_timeout = (\d+)$/.exec(sql);
+      if (match) { timeout = Number(match[1]); return; }
+      if (sql === 'COMMIT') {
+        commitCalls += 1;
+        if (commitCalls === 1) {
+          commit1At = clock;
+          clock += 0.5;
+          throw makeBusy(5);
+        }
+      }
+    },
+  };
+
+  // 第 1 次事务体耗时 900ms（>= 0.85 * bodyTimeout=1000）；若未独立记录 commitStart 会误判已耗尽切片而跳过退避
+  const result = withSqliteTxSync(db, () => {
+    if (commitCalls === 0) {
+      clock += 900;
+    } else {
+      retry2At = clock;
+    }
+    return 'slow-body-committed';
+  }, { retries: 3, timeoutMs: 1000 });
+
+  assert.equal(result, 'slow-body-committed');
+  assert.equal(commitCalls, 2);
+  assert.ok(
+    retry2At - commit1At >= 2.0,
+    `慢事务体后 COMMIT 瞬时 SQLITE_BUSY 仍须执行 >=2ms 退避，实测 ${(retry2At - commit1At).toFixed(2)}ms`,
+  );
+  assert.equal(timeout, 0);
+  markP2('P2-275-3');
 });
 
 test('6 个 Node 子进程冷启动反复开关 openSqliteWalSync + withSqliteTxSync 并发自增零 SQLITE_BUSY 且库完整', async (t) => {

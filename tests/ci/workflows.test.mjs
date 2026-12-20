@@ -3239,12 +3239,17 @@ test('ci.yml：Windows Python .venv-ci 缓存守卫在 win32 pwsh 隔离临时�
 
     // W6 重建后二次验真失败：必须 Fail-Closed 非零退出
     {
-      const ws = mkWs('win-postverify-fail'), { env } = venvEnv(ws, { VENV_CACHE_HIT: 'false', BM_SHIM_FAIL_VERIFY: '1' });
+      const ws = mkWs('win-postverify-fail'), { log, out, env } = venvEnv(ws, { VENV_CACHE_HIT: 'false', BM_SHIM_FAIL_VERIFY: '1' });
       const r = runPwsh({ cwd: ws, env });
-      assert.notEqual(r.status, 0, 'Windows 重建后二次验真失败必须非零退出');
+      assert.equal(r.error, undefined, `Windows W6 启动 pwsh 失败：${r.error?.message}`);
+      assert.equal(r.status, 1, `Windows 重建后二次验真失败必须精确返回 exit 1：${r.stdout}${r.stderr}`);
+      const calls = readLines(log);
+      assert.equal(calls.length, 1, `W6 应已走到安装步骤且未记入二次验真成功，实际：${calls.join(' | ')}`);
+      assert.match(calls[0], /^uv pip install --python .* --require-hashes -r requirements\.lock$/, 'W6 须已执行按锁文件哈希安装');
+      assert.deepEqual(readLines(out), [], 'W6 重建后二次验真失败不得写入 GITHUB_OUTPUT');
     }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 });
 

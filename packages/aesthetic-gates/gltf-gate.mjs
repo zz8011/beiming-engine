@@ -56,35 +56,43 @@ function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
 
-function validateExternalBufferUri(uri) {
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(uri)) {
-    return { ok: false, code: 'UNSAFE_BUFFER_URI', message: `disallowed URI scheme in external buffer uri: ${uri.slice(0, 64)}` };
-  }
+function validateExternalBufferUri(uri, kind = 'buffer') {
+  const upper = kind.toUpperCase();
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(uri)) return { ok: false, code: `UNSAFE_${upper}_URI`, message: `disallowed URI scheme in external ${kind} uri: ${uri.slice(0, 64)}` };
   let decoded;
-  try {
-    decoded = decodeURIComponent(uri);
-  } catch {
-    return { ok: false, code: 'INVALID_BUFFER_URI', message: 'buffer uri contains invalid percent-encoding' };
+  try { decoded = decodeURIComponent(uri); } catch { return { ok: false, code: `INVALID_${upper}_URI`, message: `${kind} uri contains invalid percent-encoding` }; }
+  if (decoded.includes('\0')) return { ok: false, code: `UNSAFE_${upper}_URI`, message: `${kind} uri contains null byte` };
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(decoded)) return { ok: false, code: `UNSAFE_${upper}_URI`, message: `disallowed URI scheme in decoded ${kind} uri: ${decoded.slice(0, 64)}` };
+  if (path.isAbsolute(uri) || path.isAbsolute(decoded) || decoded.startsWith('/') || decoded.startsWith('\\') || /^[a-zA-Z]:[\\/]/.test(decoded)) {
+    return { ok: false, code: `UNSAFE_${upper}_URI`, message: `absolute path is not allowed in external ${kind} uri: ${uri.slice(0, 64)}` };
   }
-  if (decoded.includes('\0')) {
-    return { ok: false, code: 'UNSAFE_BUFFER_URI', message: 'buffer uri contains null byte' };
-  }
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(decoded)) {
-    return { ok: false, code: 'UNSAFE_BUFFER_URI', message: `disallowed URI scheme in decoded buffer uri: ${decoded.slice(0, 64)}` };
-  }
-  if (
-    path.isAbsolute(uri) ||
-    path.isAbsolute(decoded) ||
-    decoded.startsWith('/') ||
-    decoded.startsWith('\\') ||
-    /^[a-zA-Z]:[\\/]/.test(decoded)
-  ) {
-    return { ok: false, code: 'UNSAFE_BUFFER_URI', message: `absolute path is not allowed in external buffer uri: ${uri.slice(0, 64)}` };
-  }
-  if (decoded.split(/[\\/]+/).includes('..')) {
-    return { ok: false, code: 'UNSAFE_BUFFER_URI', message: `path traversal ("..") is not allowed in external buffer uri: ${uri.slice(0, 64)}` };
-  }
+  if (decoded.split(/[\\/]+/).includes('..')) return { ok: false, code: `UNSAFE_${upper}_URI`, message: `path traversal ("..") is not allowed in external ${kind} uri: ${uri.slice(0, 64)}` };
   return { ok: true, decoded };
+}
+
+// 统一校验外部 buffer/image URI 的词法边界与 realpath 目录约束（SSOT），返回安全绝对路径或 null。
+function resolveSafeExternalUri(uri, kind, baseDir, ptr, pushErr) {
+  const upper = kind.toUpperCase();
+  const uriCheck = validateExternalBufferUri(uri, kind);
+  if (!uriCheck.ok) { pushErr(uriCheck.code, `${ptr}/uri`, uriCheck.message); return null; }
+  if (!baseDir) return null;
+  const resolved = path.resolve(baseDir, uriCheck.decoded);
+  let realBase, realResolved;
+  try {
+    realBase = fs.realpathSync(baseDir);
+    realResolved = fs.realpathSync(resolved);
+  } catch {
+    let isSymlink = false;
+    try { isSymlink = fs.lstatSync(resolved).isSymbolicLink(); } catch { /* not a symlink */ }
+    pushErr(isSymlink ? `UNSAFE_${upper}_URI` : `MISSING_EXTERNAL_${upper}`, `${ptr}/uri`, isSymlink ? `external ${kind} symlink target is missing or unreadable: ${uri}` : `referenced ${kind} file does not exist: ${uri}`);
+    return null;
+  }
+  const basePrefix = realBase.endsWith(path.sep) ? realBase : realBase + path.sep;
+  if (realResolved === realBase || !realResolved.startsWith(basePrefix)) {
+    pushErr(`UNSAFE_${upper}_URI`, `${ptr}/uri`, `external ${kind} path escapes base directory: ${uri}`);
+    return null;
+  }
+  return realResolved;
 }
 
 function decodeDataUriLength(uri) {
@@ -144,47 +152,29 @@ function validateJsonInvariants(gltf, { binChunkLength = null, baseDir = null } 
               pushErr('BUFFER_DATA_TRUNCATED', `${ptr}/byteLength`, `data URI decodes to ${actualLen} bytes, less than declared byteLength ${b.byteLength}`);
             }
           } else {
-            const uriCheck = validateExternalBufferUri(b.uri);
-            if (!uriCheck.ok) {
-              pushErr(uriCheck.code, `${ptr}/uri`, uriCheck.message);
-            } else if (baseDir) {
-              const resolved = path.resolve(baseDir, uriCheck.decoded);
-              let realBase = null;
-              let realResolved = null;
+            const realResolved = resolveSafeExternalUri(b.uri, 'buffer', baseDir, ptr, pushErr);
+            if (realResolved !== null) {
+              let fd = null;
               try {
-                realBase = fs.realpathSync(baseDir);
-                realResolved = fs.realpathSync(resolved);
-              } catch {
-                pushErr('MISSING_EXTERNAL_BUFFER', `${ptr}/uri`, `referenced buffer file does not exist: ${b.uri}`);
-              }
-              if (realBase !== null && realResolved !== null) {
-                const basePrefix = realBase.endsWith(path.sep) ? realBase : realBase + path.sep;
-                if (realResolved === realBase || !realResolved.startsWith(basePrefix)) {
-                  pushErr('UNSAFE_BUFFER_URI', `${ptr}/uri`, `external buffer path escapes base directory: ${b.uri}`);
+                const st = fs.statSync(realResolved);
+                if (!st.isFile()) {
+                  pushErr('INVALID_EXTERNAL_BUFFER', `${ptr}/uri`, `referenced buffer path is not a regular file: ${b.uri}`);
                 } else {
-                  let fd = null;
-                  try {
-                    const st = fs.statSync(realResolved);
-                    if (!st.isFile()) {
-                      pushErr('INVALID_EXTERNAL_BUFFER', `${ptr}/uri`, `referenced buffer path is not a regular file: ${b.uri}`);
-                    } else {
-                      const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0);
-                      fd = fs.openSync(realResolved, flags);
-                      const fst = fs.fstatSync(fd);
-                      if (!fst.isFile()) {
-                        pushErr('INVALID_EXTERNAL_BUFFER', `${ptr}/uri`, `referenced buffer path is not a regular file: ${b.uri}`);
-                      } else if (fst.size > MAX_EXTERNAL_BUFFER_BYTES) {
-                        pushErr('BUFFER_FILE_TOO_LARGE', `${ptr}/byteLength`, `buffer file size (${fst.size}) exceeds max allowed (${MAX_EXTERNAL_BUFFER_BYTES})`);
-                      } else if (Number.isSafeInteger(b.byteLength) && fst.size < b.byteLength) {
-                        pushErr('BUFFER_FILE_TRUNCATED', `${ptr}/byteLength`, `buffer file size (${fst.size}) is smaller than declared byteLength (${b.byteLength})`);
-                      }
-                    }
-                  } catch (err) {
-                    pushErr('MISSING_EXTERNAL_BUFFER', `${ptr}/uri`, `failed to inspect buffer file: ${err.message}`);
-                  } finally {
-                    if (fd !== null) fs.closeSync(fd);
+                  const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0);
+                  fd = fs.openSync(realResolved, flags);
+                  const fst = fs.fstatSync(fd);
+                  if (!fst.isFile()) {
+                    pushErr('INVALID_EXTERNAL_BUFFER', `${ptr}/uri`, `referenced buffer path is not a regular file: ${b.uri}`);
+                  } else if (fst.size > MAX_EXTERNAL_BUFFER_BYTES) {
+                    pushErr('BUFFER_FILE_TOO_LARGE', `${ptr}/byteLength`, `buffer file size (${fst.size}) exceeds max allowed (${MAX_EXTERNAL_BUFFER_BYTES})`);
+                  } else if (Number.isSafeInteger(b.byteLength) && fst.size < b.byteLength) {
+                    pushErr('BUFFER_FILE_TRUNCATED', `${ptr}/byteLength`, `buffer file size (${fst.size}) is smaller than declared byteLength (${b.byteLength})`);
                   }
                 }
+              } catch (err) {
+                pushErr('MISSING_EXTERNAL_BUFFER', `${ptr}/uri`, `failed to inspect buffer file: ${err.message}`);
+              } finally {
+                if (fd !== null) fs.closeSync(fd);
               }
             }
           }
@@ -346,6 +336,22 @@ function validateJsonInvariants(gltf, { binChunkLength = null, baseDir = null } 
             }
           }
         }
+      }
+    }
+  }
+
+  // images（复用外部 URI 安全边界，防越界路径/协议/目录外 symlink 传给外部 gltf_validator --validate-resources）
+  if (gltf.images !== undefined) {
+    if (!Array.isArray(gltf.images)) {
+      pushErr('INVALID_IMAGES', '/images', '"images" must be an array');
+    } else {
+      for (let i = 0; i < gltf.images.length; i++) {
+        const img = gltf.images[i];
+        const ptr = `/images/${i}`;
+        if (!isPlainObject(img)) { pushErr('INVALID_IMAGE', ptr, 'image entry must be an object'); continue; }
+        if (img.uri === undefined) continue;
+        if (typeof img.uri !== 'string' || !img.uri.length) pushErr('INVALID_IMAGE_URI', `${ptr}/uri`, 'image uri must be a non-empty string');
+        else if (!/^data:/i.test(img.uri)) resolveSafeExternalUri(img.uri, 'image', baseDir, ptr, pushErr);
       }
     }
   }
@@ -518,6 +524,8 @@ function runExternalGltfValidator(filePath) {
   return { ran: true, errors, warnings, version: report?.validatorVersion || null };
 }
 
+const UNSAFE_RESOURCE_CODES = new Set(['UNSAFE_BUFFER_URI', 'INVALID_BUFFER_URI', 'UNSAFE_IMAGE_URI', 'INVALID_IMAGE_URI']);
+
 // runExternal 可注入：外部验证器的调用与否要能在无 PATH 桩的平台上（Windows）做确定性断言。
 export function validateGltfFile(filePath, { useExternal = true, runExternal = runExternalGltfValidator } = {}) {
   const abs = path.resolve(filePath);
@@ -527,8 +535,8 @@ export function validateGltfFile(filePath, { useExternal = true, runExternal = r
   const builtin = validateGltfBuffer(buf, { format, baseDir: path.dirname(abs) });
 
   let external = { ran: false, errors: [], warnings: [], version: null };
-  // 越界/危险 uri 一旦过完内置校验，就不再交给外部验证器解析资源：它对路径的约束比本门禁松。
-  const unsafeResource = builtin.errors.some(e => e.code === 'UNSAFE_BUFFER_URI');
+  // 越界/危险 uri（buffers 与 images）一旦过完内置校验，就不再交给外部验证器解析资源：它对路径的约束比本门禁松。
+  const unsafeResource = builtin.errors.some(e => UNSAFE_RESOURCE_CODES.has(e.code));
   if (useExternal && !unsafeResource) {
     external = runExternal(abs);
   }
