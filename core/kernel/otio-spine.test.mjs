@@ -249,15 +249,233 @@ test('P1-3 otioToFilmIr：null / 非法元数据 / 缺 clip 名 / 空时间线�
   console.log('samples_checked=9');
 });
 
-test('P1-数字帧率：meta.fps=30 合法往返，规范化为 30/1 而非静默改回 24/1', () => {
+test('P1-1 meta.fps 归一化：数值 30 / 对象 {num:30,den:1} / 整数串 "30" 统一输出 "30/1" 且无错过 compileFilmIR', () => {
+  const compiled30 = compileFilmIR({
+    irVersion: '1.0', seed: 7, id: 'rt-film-30',
+    output: { size: [1920, 1080], fps: '30/1', frames: 24 },
+    shots: [fixtureShot(0, 12), fixtureShot(1, 12)],
+  });
+  const baseOtio = filmIrToOtio(compiled30);
+  const variants = [30, { num: 30, den: 1 }, '30'];
+  for (const fpsVariant of variants) {
+    const otio = JSON.parse(JSON.stringify(baseOtio));
+    otio.metadata['org.wonderx.beiming'].fps = fpsVariant;
+    const back = otioToFilmIr(otio);
+    assert.equal(back.output.fps, '30/1');
+    assert.equal(back.output.frames, 24);
+    assert.deepEqual(back.shots.map(s => s.id), ['shot-0', 'shot-1']);
+    const recompiled = compileFilmIR({ irVersion: '1.0', seed: 7, ...back });
+    assert.equal(recompiled.output.fps, '30/1');
+    assert.equal(recompiled.output.frames, 24);
+  }
+  console.log(`samples_checked=${variants.length * 4}`);
+});
+
+test('P1-2 局部反填：前/中/后未实测镜头混排保持实测总误差 <= 0.5 帧且零跨段漂移', () => {
+  // 前/中/后未实测混排：u0(30f), m0(520ms), u1(10f), m1(520ms), u2(5f), m2(520ms), m3(520ms), u3(8f) @ 24/1
+  // 黄金值独立推导：累计已测 520/1040/1560/2080ms @ 24fps -> 边界 12/25/37/50 -> 帧长 12/13/12/13（总 50，误差 0.08<=0.5）。
+  const mixedShots = [
+    { id: 'u0', in: 0, out: 30 },
+    { id: 'm0', in: 30, out: 31 },
+    { id: 'u1', in: 31, out: 41 },
+    { id: 'm1', in: 41, out: 42 },
+    { id: 'u2', in: 42, out: 47 },
+    { id: 'm2', in: 47, out: 48 },
+    { id: 'm3', in: 48, out: 49 },
+    { id: 'u3', in: 49, out: 57 },
+  ];
+  const { shots: filled, frames: total } = backfillShotFramesFromAudioMs(
+    { m0: 520, m1: 520, m2: 520, m3: 520 }, mixedShots, '24/1');
+  const expectedLengths = [30, 12, 10, 13, 5, 12, 13, 8];
+  const expectedStarts = [0, 30, 42, 52, 65, 70, 82, 95];
+  filled.forEach((shot, i) => {
+    assert.equal(shot.in, expectedStarts[i], `混排第 ${i} 镜起点`);
+    assert.equal(shot.out - shot.in, expectedLengths[i], `混排第 ${i} 镜帧长`);
+  });
+  const measuredTotal = filled.filter(s => s.id.startsWith('m')).reduce((sum, s) => sum + (s.out - s.in), 0);
+  assert.equal(measuredTotal, 50, '全部已测镜头总帧数严格 50（零跨未测段漂移）');
+  assert.ok(Math.abs(measuredTotal - (2080 * 24) / 1000) <= 0.5);
+  assert.equal(total, 103);
+
+  // 100 组 [未测 7f + 实测 520ms] 交替混排：若按段重置会漂成 1200 帧，独立 measuredCursor 严格 1248 帧。
+  const interleaved = [];
+  const measuredMap = {};
+  let c = 0;
+  for (let i = 0; i < 100; i++) {
+    interleaved.push({ id: `u${i}`, in: c, out: c + 7 });
+    c += 7;
+    interleaved.push({ id: `m${i}`, in: c, out: c + 1 });
+    measuredMap[`m${i}`] = 520;
+    c += 1;
+  }
+  const inter = backfillShotFramesFromAudioMs(measuredMap, interleaved, '24/1');
+  const interMeasured = inter.shots.filter(s => s.id.startsWith('m')).reduce((sum, s) => sum + (s.out - s.in), 0);
+  assert.equal(interMeasured, 1248);
+  assert.equal(inter.frames, 1948);
+
+  // 溢出安全整数边界必抛 CoreError。
+  assert.throws(
+    () => backfillShotFramesFromAudioMs({ big: 1000 }, [{ id: 'big', in: 0, out: 1 }], '1000000000000000000/1'),
+    error => error instanceof CoreError && error.code === 'INVALID_OTIO_SPINE_MEASURED',
+  );
+  console.log('samples_checked=12');
+});
+
+test('P1-3 轨道结构与迁轨检测：双轨迁轨、track.kind Video->Audio 及轨道数变更必置 globalChanged=true 且空凭证必拒', () => {
+  const compiled = fixtureIr(3);
+  const base = JSON.parse(JSON.stringify(filmIrToOtio(compiled)));
+  const reject = error => error instanceof CoreError && error.code === 'VERIFY_PROMOTION_WITHOUT_EXECUTION';
+
+  // 1) track.kind 从 Video 改 Audio：globalChanged=true，空凭证 promoteOtioPatch 必拒。
+  const toAudio = JSON.parse(JSON.stringify(base));
+  toAudio.tracks.children[0].kind = 'Audio';
+  const kindDiff = diffOtioTimeline(base, toAudio);
+  assert.equal(kindDiff.globalChanged, true);
+  assert.deepEqual([...kindDiff.dirty].sort(), ['shot-0', 'shot-1', 'shot-2']);
+  assert.throws(() => promoteOtioPatch(kindDiff, { runId: 'r', verifiedLeafIds: [] }), reject);
+
+  // 2) 双轨迁轨（扁平序保持 [shot-0, shot-1, shot-2] 不变，仅 shot-1 从轨 0 迁至轨 1）：必检出且全叶标脏。
+  const twoTrackPrev = JSON.parse(JSON.stringify(base));
+  const [c0, c1, c2] = twoTrackPrev.tracks.children[0].children;
+  twoTrackPrev.tracks.children = [
+    { OTIO_SCHEMA: 'Track.1', name: 'v0', kind: 'Video', children: [c0, c1] },
+    { OTIO_SCHEMA: 'Track.1', name: 'v1', kind: 'Video', children: [c2] },
+  ];
+  const twoTrackNext = JSON.parse(JSON.stringify(twoTrackPrev));
+  twoTrackNext.tracks.children = [
+    { OTIO_SCHEMA: 'Track.1', name: 'v0', kind: 'Video', children: [c0] },
+    { OTIO_SCHEMA: 'Track.1', name: 'v1', kind: 'Video', children: [c1, c2] },
+  ];
+  const migrateDiff = diffOtioTimeline(twoTrackPrev, twoTrackNext);
+  assert.equal(migrateDiff.globalChanged, true);
+  assert.deepEqual([...migrateDiff.dirty].sort(), ['shot-0', 'shot-1', 'shot-2']);
+  assert.throws(() => promoteOtioPatch(migrateDiff, { runId: 'r', verifiedLeafIds: [] }), reject);
+
+  // 3) 跨 Video -> Audio 迁轨同样必检出。
+  const crossPrev = JSON.parse(JSON.stringify(twoTrackPrev));
+  crossPrev.tracks.children[1].kind = 'Audio';
+  const crossNext = JSON.parse(JSON.stringify(twoTrackNext));
+  crossNext.tracks.children[1].kind = 'Audio';
+  const crossDiff = diffOtioTimeline(crossPrev, crossNext);
+  assert.equal(crossDiff.globalChanged, true);
+  assert.deepEqual([...crossDiff.dirty].sort(), ['shot-0', 'shot-1', 'shot-2']);
+  assert.throws(() => promoteOtioPatch(crossDiff, { runId: 'r', verifiedLeafIds: [] }), reject);
+
+  // 4) 轨道数量变化（新增轨）同样置 globalChanged=true。
+  const addedTrack = JSON.parse(JSON.stringify(base));
+  addedTrack.tracks.children.push({ OTIO_SCHEMA: 'Track.1', name: 'a0', kind: 'Audio', children: [] });
+  const countDiff = diffOtioTimeline(base, addedTrack);
+  assert.equal(countDiff.globalChanged, true);
+  assert.equal(countDiff.dirty.length, 3);
+  assert.throws(() => promoteOtioPatch(countDiff, { runId: 'r', verifiedLeafIds: [] }), reject);
+
+  // 5) 轨道口径与 otioToFilmIr 统一：未写 kind 等价于 Video，不触发伪 globalChanged。
+  const implicitVideo = JSON.parse(JSON.stringify(base));
+  delete implicitVideo.tracks.children[0].kind;
+  const equivDiff = diffOtioTimeline(base, implicitVideo);
+  assert.equal(equivDiff.globalChanged, false);
+  assert.deepEqual([...equivDiff.dirty], []);
+  assert.equal(otioToFilmIr(implicitVideo).shots.length, 3);
+  console.log('samples_checked=10');
+});
+
+test('P1-4 clipTime 精确有理 rate 换算：{value:60,rate:60}@24/1 -> 24 帧，非整数/非法 rate 必抛 INVALID_OTIO_SPINE_RANGE', () => {
+  const isRangeErr = error => error instanceof CoreError && error.code === 'INVALID_OTIO_SPINE_RANGE';
+  const makeOtio = (fps, clips) => ({
+    OTIO_SCHEMA: 'Timeline.1',
+    name: 'ext-rate',
+    metadata: { 'org.wonderx.beiming': { fps, size: [1920, 1080] } },
+    tracks: {
+      OTIO_SCHEMA: 'Stack.1',
+      name: 'tracks',
+      children: [{ OTIO_SCHEMA: 'Track.1', name: 'video', kind: 'Video', children: clips }],
+    },
+  });
+  const mkClip = (name, startVal, startRate, durVal, durRate) => ({
+    OTIO_SCHEMA: 'Clip.2',
+    name,
+    source_range: {
+      OTIO_SCHEMA: 'TimeRange.1',
+      start_time: { OTIO_SCHEMA: 'RationalTime.1', value: startVal, rate: startRate },
+      duration: { OTIO_SCHEMA: 'RationalTime.1', value: durVal, rate: durRate },
+    },
+  });
+
+  // 正向：{value:60, rate:60} @ 24/1 精确换算为 24 帧（非 60 帧），两镜连续 [0,24) + [24,48)。
+  const valid60 = makeOtio('24/1', [
+    mkClip('s0', 0, 60, 60, 60),
+    mkClip('s1', 60, 60, 60, 60),
+  ]);
+  const ir60 = otioToFilmIr(valid60);
+  assert.equal(ir60.output.frames, 48);
+  assert.deepEqual(ir60.shots.map(s => [s.in, s.out]), [[0, 24], [24, 48]]);
+
+  // 正向：24000/1001 往返无损。
+  const ntsc = compileFilmIR({
+    irVersion: '1.0', seed: 1, id: 'ntsc-film',
+    output: { size: [1920, 1080], fps: '24000/1001', frames: 24 },
+    shots: [fixtureShot(0, 12), fixtureShot(1, 12)],
+  });
+  const ntscBack = otioToFilmIr(JSON.parse(JSON.stringify(filmIrToOtio(ntsc))));
+  assert.equal(ntscBack.output.fps, '24000/1001');
+  assert.equal(ntscBack.output.frames, 24);
+
+  // 负向：非整数换算 {value:1, rate:60} @ 24/1（= 0.4 帧）必抛 INVALID_OTIO_SPINE_RANGE。
+  const nonInt = makeOtio('24/1', [mkClip('bad', 0, 60, 1, 60)]);
+  assert.throws(() => otioToFilmIr(nonInt), isRangeErr);
+  assert.throws(() => diffOtioTimeline(valid60, nonInt), isRangeErr);
+
+  // 负向：非法 rate（0 / 负数 / NaN / Infinity）与溢出安全整数必抛 INVALID_OTIO_SPINE_RANGE。
+  for (const badRate of [0, -24, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.throws(() => otioToFilmIr(makeOtio('24/1', [mkClip('r', 0, 24, 24, badRate)])), isRangeErr);
+    assert.throws(() => otioToFilmIr(makeOtio('24/1', [mkClip('r', 0, badRate, 24, 24)])), isRangeErr);
+  }
+  const overflow = makeOtio('24/1', [mkClip('ov', 0, 1, Number.MAX_SAFE_INTEGER, 1)]);
+  assert.throws(() => otioToFilmIr(overflow), isRangeErr);
+  console.log('samples_checked=14');
+});
+
+test('P1-5 canonicalJson：区分 -0 与 0，拒绝 NaN/Infinity/非法 JSON 值，深度 >32 抛 CoreError 而非 RangeError', () => {
   const compiled = fixtureIr(2);
-  const otio = JSON.parse(JSON.stringify(filmIrToOtio(compiled)));
-  otio.metadata['org.wonderx.beiming'].fps = 30; // 数字帧率同样合法
-  const back = otioToFilmIr(otio);
-  assert.equal(back.output.fps, '30/1');
-  assert.equal(back.output.frames, 24);
-  assert.deepEqual(back.shots.map(s => s.id), ['shot-0', 'shot-1']);
-  console.log('samples_checked=4');
+  const base = filmIrToOtio(compiled);
+  const nsKey = 'org.wonderx.beiming';
+  const cloneBase = () => JSON.parse(JSON.stringify(base));
+
+  // 1) -0 vs 0 必须被 diffOtioTimeline 区分且空凭证 promoteOtioPatch 必拒。
+  const posZero = cloneBase();
+  const negZero = cloneBase();
+  posZero.tracks.children[0].children[0].metadata[nsKey].extensions = { 'example.org': { gain: 0 } };
+  negZero.tracks.children[0].children[0].metadata[nsKey].extensions = { 'example.org': { gain: -0 } };
+  const zeroDiff = diffOtioTimeline(posZero, negZero);
+  assert.deepEqual([...zeroDiff.dirty], ['shot-0']);
+  assert.throws(
+    () => promoteOtioPatch(zeroDiff, { runId: 'r', verifiedLeafIds: [] }),
+    error => error instanceof CoreError && error.code === 'VERIFY_PROMOTION_WITHOUT_EXECUTION',
+  );
+
+  // 2) NaN / Infinity / -Infinity / undefined / function / Symbol 必抛 CoreError，不折叠为 null。
+  const badValues = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, undefined, () => {}, Symbol('s')];
+  for (const bad of badValues) {
+    const t = cloneBase();
+    t.tracks.children[0].children[0].metadata[nsKey].extensions = { 'example.org': { v: bad } };
+    assert.throws(() => diffOtioTimeline(base, t), error => error instanceof CoreError);
+  }
+
+  // 3) 深度 >32（64 层与 20000 层模拟超深嵌套）必抛 CoreError 而非原生 RangeError。
+  const makeDeep = (depth) => {
+    let node = { leaf: 1 };
+    for (let i = 1; i < depth; i++) node = { child: node };
+    return node;
+  };
+  for (const depth of [64, 20000]) {
+    const deep = cloneBase();
+    deep.tracks.children[0].children[0].metadata[nsKey].extensions = makeDeep(depth);
+    assert.throws(
+      () => diffOtioTimeline(base, deep),
+      error => error instanceof CoreError && !(error instanceof RangeError),
+    );
+  }
+  console.log('samples_checked=10');
 });
 
 test('P2-无关 metadata 备注字段不触发全片脏标记', () => {

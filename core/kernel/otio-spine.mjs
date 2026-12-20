@@ -8,6 +8,9 @@ export const OTIO_SCHEMA_VERSION = '0.18.1';
 const TIMELINE = 'Timeline.1', STACK = 'Stack.1', TRACK = 'Track.1', CLIP = 'Clip.2';
 const RATIONAL_TIME = 'RationalTime.1', TIME_RANGE = 'TimeRange.1';
 const BEIMING_NS = 'org.wonderx.beiming';
+const MAX_JSON_DEPTH = 32;
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+const DEFAULT_FPS = Object.freeze({ num: 24n, den: 1n });
 
 const fail = (path, received, expected, code) => {
   throw new CoreError({ code, path, received, expected, minimalExample: {} });
@@ -16,31 +19,34 @@ const text = value => typeof value === 'string' && value.trim().length > 0;
 const uint = value => Number.isSafeInteger(value) && value >= 0;
 
 // 深拷贝并递归按 key 排序：extensions 等元数据无论键插入顺序如何，序列化输出字节一致。
-function deepSortKeys(value) {
-  if (Array.isArray(value)) return value.map(deepSortKeys);
+function deepSortKeys(value, depth = 0) {
+  if (value === null || typeof value !== 'object') return value;
+  if (depth >= MAX_JSON_DEPTH) fail('', depth + 1, `JSON 嵌套深度 <= ${MAX_JSON_DEPTH}`, 'INVALID_OTIO_SPINE_METADATA');
+  if (Array.isArray(value)) return value.map(item => deepSortKeys(item, depth + 1));
   if (plainRecord(value)) {
     const sorted = {};
-    for (const key of Object.keys(value).sort()) sorted[key] = deepSortKeys(value[key]);
+    for (const key of Object.keys(value).sort()) sorted[key] = deepSortKeys(value[key], depth + 1);
     return sorted;
   }
   return value;
 }
 
-// 递归按 key 排序的 canonical 序列化：键插入顺序不同的等价元数据产出同一字符串；循环引用与非纯对象统一抛 CoreError。
-function canonicalJson(value, seen = new Set()) {
-  if (typeof value === 'bigint') return `${value}n`;
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'undefined';
-  if (seen.has(value)) fail('', '[circular]', '无循环引用的元数据', 'INVALID_OTIO_SPINE_METADATA');
-  seen.add(value);
-  let out;
-  if (Array.isArray(value)) out = `[${value.map(item => canonicalJson(item, seen)).join(',')}]`;
-  else {
-    if (!plainRecord(value)) { seen.delete(value); fail('', typeof value, '纯对象或数组元数据', 'INVALID_OTIO_SPINE_METADATA'); }
-    out = `{${Object.keys(value).filter(key => value[key] !== undefined).sort()
-      .map(key => `${JSON.stringify(key)}:${canonicalJson(value[key], seen)}`).join(',')}}`;
+// 递归按 key 排序的 canonical 序列化：统一经 copyJson 校验与限深（<=32），拒绝非有限/非 JSON 值，保留 -0 符号区分。
+function serializeCanonical(value, depth = 0) {
+  if (value === null) return 'null';
+  if (typeof value === 'boolean' || typeof value === 'string') return JSON.stringify(value);
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) fail('', String(value), '有限 JSON 数字', 'INVALID_OTIO_SPINE_METADATA');
+    return Object.is(value, -0) ? '-0' : JSON.stringify(value);
   }
-  seen.delete(value);
-  return out;
+  if (depth >= MAX_JSON_DEPTH) fail('', depth + 1, `JSON 嵌套深度 <= ${MAX_JSON_DEPTH}`, 'INVALID_OTIO_SPINE_METADATA');
+  if (Array.isArray(value)) return `[${value.map(item => serializeCanonical(item, depth + 1)).join(',')}]`;
+  if (!plainRecord(value)) fail('', typeof value, '纯对象或数组元数据', 'INVALID_OTIO_SPINE_METADATA');
+  return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${serializeCanonical(value[key], depth + 1)}`).join(',')}}`;
+}
+
+function canonicalJson(value) {
+  return serializeCanonical(copyJson(value), 0);
 }
 
 // 时间一律以整数帧表示（frame 值恰为 FilmIR 帧号），rate 仅作展示；精确有理数帧率存 extensions 槽，零浮点漂移。
@@ -116,71 +122,137 @@ export function filmIrToOtio(ir) {
   });
 }
 
-function checkedOtio(timeline, what = 'Timeline.1') {
+const trackKindOf = track => (track.kind === undefined ? 'Video' : track.kind);
+
+function checkedOtio(timeline) {
   if (!plainRecord(timeline) || timeline.OTIO_SCHEMA !== TIMELINE) fail('', timeline?.OTIO_SCHEMA, TIMELINE, 'INVALID_OTIO_SPINE_TIMELINE');
   const tracks = timeline.tracks;
   if (!plainRecord(tracks) || tracks.OTIO_SCHEMA !== STACK || !Array.isArray(tracks.children)) {
     fail('/tracks', tracks?.OTIO_SCHEMA, `${STACK} 含 Track 数组`, 'INVALID_OTIO_SPINE_TIMELINE');
   }
   for (const [i, track] of tracks.children.entries()) {
-    if (!plainRecord(track) || track.OTIO_SCHEMA !== TRACK || !Array.isArray(track.children)) {
+    if (!plainRecord(track) || track.OTIO_SCHEMA !== TRACK || !Array.isArray(track.children)
+      || (track.kind !== undefined && !text(track.kind))) {
       fail(`/tracks/children/${i}`, track?.OTIO_SCHEMA, `${TRACK} 含 Clip 数组`, 'INVALID_OTIO_SPINE_TRACK');
     }
     for (const [j, clip] of track.children.entries()) {
       if (!plainRecord(clip) || clip.OTIO_SCHEMA !== CLIP) fail(`/tracks/children/${i}/children/${j}`, clip?.OTIO_SCHEMA, CLIP, 'INVALID_OTIO_SPINE_CLIP');
+      if (!text(clip.name)) fail(`/tracks/children/${i}/children/${j}/name`, clip.name, '非空 clip 名', 'INVALID_OTIO_SPINE_CLIP');
     }
   }
   return tracks.children;
 }
 
-function clipTime(clip, path) {
-  const range = clip.source_range;
-  const ok = plainRecord(range) && range.OTIO_SCHEMA === TIME_RANGE
-    && plainRecord(range.start_time) && range.start_time.OTIO_SCHEMA === RATIONAL_TIME
-    && plainRecord(range.duration) && range.duration.OTIO_SCHEMA === RATIONAL_TIME
-    && uint(range.start_time.value) && uint(range.duration.value) && range.duration.value > 0;
-  if (!ok) fail(`${path}/source_range`, clip.source_range, `${TIME_RANGE}（非负整数帧起点与正整数帧时长）`, 'INVALID_OTIO_SPINE_RANGE');
-  return { start: range.start_time.value, duration: range.duration.value };
+function decimalToRational(value) {
+  const raw = String(value);
+  const match = /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(raw);
+  if (!match) fail('', value, '有限非负十进制数', 'INVALID_OTIO_SPINE_RANGE');
+  const [, intPart, fracPart = '', expPart = '0'] = match;
+  const digits = BigInt(intPart + fracPart);
+  if (digits === 0n) return { num: 0n, den: 1n };
+  const exp = Number(expPart) - fracPart.length;
+  return exp >= 0
+    ? { num: digits * (10n ** BigInt(exp)), den: 1n }
+    : { num: digits, den: 10n ** BigInt(-exp) };
 }
 
-function leafClips(timeline) {
-  const leaves = [];
-  for (const [i, track] of checkedOtio(timeline).entries()) {
-    for (const [j, clip] of track.children.entries()) leaves.push({ clip, path: `/tracks/children/${i}/children/${j}`, track: track.name ?? String(i) });
+function rationalTimeToFrames(rt, targetFps, minFrames, path) {
+  if (!plainRecord(rt) || rt.OTIO_SCHEMA !== RATIONAL_TIME) {
+    fail(path, rt, `${RATIONAL_TIME}（有限非负值与正有限 rate）`, 'INVALID_OTIO_SPINE_RANGE');
   }
-  return leaves;
+  const { value, rate } = rt;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0
+    || typeof rate !== 'number' || !Number.isFinite(rate) || rate <= 0) {
+    fail(path, rt, `${RATIONAL_TIME}（有限非负值与正有限 rate）`, 'INVALID_OTIO_SPINE_RANGE');
+  }
+  // 外部 rate 精确等于目标有理帧率的 IEEE-754 值（如 24000/1001 往返）时，直接取精确整数帧，避免浮点舍入误差。
+  if (targetFps.num <= MAX_SAFE_BIGINT && targetFps.den <= MAX_SAFE_BIGINT) {
+    const targetRate = Number(targetFps.num) / Number(targetFps.den);
+    if (Number.isFinite(targetRate) && targetRate > 0 && rate === targetRate) {
+      if (!uint(value) || value < minFrames) {
+        fail(path, rt, `目标帧率下的整数帧（>= ${minFrames}）`, 'INVALID_OTIO_SPINE_RANGE');
+      }
+      return value === 0 ? 0 : value;
+    }
+  }
+  const v = decimalToRational(value);
+  const r = decimalToRational(rate);
+  const totalNum = v.num * r.den * targetFps.num;
+  const totalDen = v.den * r.num * targetFps.den;
+  if (totalNum % totalDen !== 0n) {
+    fail(path, rt, '可精确换算为目标帧率整数帧的 RationalTime', 'INVALID_OTIO_SPINE_RANGE');
+  }
+  const framesBig = totalNum / totalDen;
+  if (framesBig < BigInt(minFrames) || framesBig > MAX_SAFE_BIGINT) {
+    fail(path, rt, `安全整数帧范围 [${minFrames}, MAX_SAFE_INTEGER]`, 'INVALID_OTIO_SPINE_RANGE');
+  }
+  const frames = Number(framesBig);
+  if (!Number.isSafeInteger(frames) || frames < minFrames) {
+    fail(path, rt, `安全整数帧范围 [${minFrames}, MAX_SAFE_INTEGER]`, 'INVALID_OTIO_SPINE_RANGE');
+  }
+  return frames;
+}
+
+function clipTime(clip, path, targetFps) {
+  const range = clip.source_range;
+  if (!plainRecord(range) || range.OTIO_SCHEMA !== TIME_RANGE) {
+    fail(`${path}/source_range`, clip.source_range, `${TIME_RANGE}（非负整数帧起点与正整数帧时长）`, 'INVALID_OTIO_SPINE_RANGE');
+  }
+  const start = rationalTimeToFrames(range.start_time, targetFps, 0, `${path}/source_range/start_time`);
+  const duration = rationalTimeToFrames(range.duration, targetFps, 1, `${path}/source_range/duration`);
+  if (!Number.isSafeInteger(start + duration)) {
+    fail(`${path}/source_range`, clip.source_range, '不溢出安全整数的起止帧范围', 'INVALID_OTIO_SPINE_RANGE');
+  }
+  return { start, duration };
+}
+
+// 统一轨道与叶子视图：otioToFilmIr 与 diffOtioTimeline 共享同一套 (trackIndex, trackKind, posInTrack) 口径。
+function inspectTracks(timeline) {
+  const tracks = checkedOtio(timeline);
+  const trackKinds = [];
+  const leaves = [];
+  for (const [trackIndex, track] of tracks.entries()) {
+    const trackKind = trackKindOf(track);
+    trackKinds.push(trackKind);
+    for (const [posInTrack, clip] of track.children.entries()) {
+      leaves.push({
+        clip,
+        path: `/tracks/children/${trackIndex}/children/${posInTrack}`,
+        trackIndex,
+        trackKind,
+        posInTrack,
+      });
+    }
+  }
+  return { trackKinds, leaves };
 }
 
 // 仅视频轨叶子：Audio 等非视频轨不进入 FilmIR 镜头序列，双轨 OTIO 从 0 帧起也不破坏视频轨连续性。
 function videoLeaves(timeline) {
-  const leaves = [];
-  for (const [i, track] of checkedOtio(timeline).entries()) {
-    if (track.kind !== undefined && track.kind !== 'Video') continue;
-    for (const [j, clip] of track.children.entries()) leaves.push({ clip, path: `/tracks/children/${i}/children/${j}` });
-  }
-  return leaves;
+  return inspectTracks(timeline).leaves.filter(leaf => leaf.trackKind === 'Video');
 }
 
-// 只投影 timeline 级全局 output 的 fps 与 size：无关 metadata 备注字段不触发全片脏标记。
-function globalOutputOf(timeline) {
-  const ns = plainRecord(timeline?.metadata) ? timeline.metadata[BEIMING_NS] : undefined;
-  if (!plainRecord(ns)) return '';
+function timelineFpsInfo(timeline) {
+  if (!plainRecord(timeline.metadata)) return { meta: undefined, fps: DEFAULT_FPS, fpsText: '24/1' };
+  const meta = timeline.metadata[BEIMING_NS];
+  if (meta === undefined) return { meta: undefined, fps: DEFAULT_FPS, fpsText: '24/1' };
+  if (!plainRecord(meta)) fail(`/metadata/${BEIMING_NS}`, meta, '对象', 'INVALID_OTIO_SPINE_METADATA');
+  if (meta.fps === undefined) return { meta, fps: DEFAULT_FPS, fpsText: '24/1' };
+  try {
+    const fps = parseRationalFps(meta.fps);
+    return { meta, fps, fpsText: `${fps.num}/${fps.den}` };
+  } catch {
+    fail(`/metadata/${BEIMING_NS}/fps`, meta.fps, '正整数有理数 num/den', 'INVALID_OTIO_SPINE_FPS');
+  }
+}
+
+// 只投影 timeline 级全局 output 的 fps 与 size：无关 metadata 备注字段不触发全片脏标记；空命名空间与无命名空间同为 '{}'。
+function globalOutputOf({ meta, fpsText }) {
+  if (meta === undefined) return '{}';
   const output = {};
-  if (ns.fps !== undefined) output.fps = ns.fps;
-  if (ns.size !== undefined) output.size = ns.size;
+  if (meta.fps !== undefined) output.fps = fpsText;
+  if (meta.size !== undefined) output.size = meta.size;
   return canonicalJson(output);
-}
-
-function checkedTimelineMeta(timeline) {
-  if (!plainRecord(timeline.metadata)) return undefined;
-  const ns = timeline.metadata[BEIMING_NS];
-  if (ns === undefined) return undefined;
-  if (!plainRecord(ns)) fail(`/metadata/${BEIMING_NS}`, ns, '对象', 'INVALID_OTIO_SPINE_METADATA');
-  if (ns.fps !== undefined) {
-    try { parseRationalFps(ns.fps); }
-    catch { fail(`/metadata/${BEIMING_NS}/fps`, ns.fps, '正整数有理数 num/den', 'INVALID_OTIO_SPINE_FPS'); }
-  }
-  return ns;
 }
 
 /**
@@ -189,23 +261,15 @@ function checkedTimelineMeta(timeline) {
  * 只转换视频轨；clip 名必须非空且唯一；空时间线与非法元数据一律拒绝。
  */
 export function otioToFilmIr(timeline) {
-  checkedOtio(timeline);
-  const meta = checkedTimelineMeta(timeline);
-  // 合法数字帧率同样保留（如 30 规范化为 "30/1"），不得被静默改回 24/1。
-  let fps = null;
-  if (meta !== undefined && meta.fps !== undefined) {
-    try { fps = fpsString(meta.fps); }
-    catch { fail(`/metadata/${BEIMING_NS}/fps`, meta.fps, '正整数有理数 num/den', 'INVALID_OTIO_SPINE_FPS'); }
-  }
+  const leaves = videoLeaves(timeline);
+  const { meta, fps, fpsText } = timelineFpsInfo(timeline);
+  if (leaves.length === 0) fail('/tracks', 0, '至少一个含 clip 的视频轨', 'INVALID_OTIO_SPINE_TIMELINE');
   let cursor = 0;
   const ids = new Set();
-  const leaves = videoLeaves(timeline);
-  if (leaves.length === 0) fail('/tracks', 0, '至少一个含 clip 的视频轨', 'INVALID_OTIO_SPINE_TIMELINE');
   const shots = leaves.map(({ clip, path }) => {
-    if (!text(clip.name)) fail(`${path}/name`, clip.name, '非空 clip 名', 'INVALID_OTIO_SPINE_CLIP');
     if (ids.has(clip.name)) fail(`${path}/name`, clip.name, '唯一 clip 名', 'INVALID_OTIO_SPINE_DUPLICATE');
     ids.add(clip.name);
-    const { start, duration } = clipTime(clip, path);
+    const { start, duration } = clipTime(clip, path, fps);
     if (start !== cursor) fail(`${path}/source_range`, start, `连续起点 ${cursor}`, 'INVALID_OTIO_SPINE_CONTIGUITY');
     cursor = start + duration;
     const ns = plainRecord(clip.metadata) && plainRecord(clip.metadata[BEIMING_NS]) ? clip.metadata[BEIMING_NS] : {};
@@ -216,48 +280,65 @@ export function otioToFilmIr(timeline) {
     if (ns.extensions !== undefined) shot.extensions = copyJson(ns.extensions);
     return Object.freeze(shot);
   });
-  const output = { fps: fps ?? '24/1', frames: cursor };
+  const output = { fps: fpsText, frames: cursor };
   if (meta?.size !== undefined) output.size = copyJson(meta.size);
   return Object.freeze({ id: typeof timeline.name === 'string' ? timeline.name : null, output: Object.freeze(output), shots: Object.freeze(shots) });
 }
 
 const clipMetaOf = clip => {
   const ns = plainRecord(clip.metadata) ? clip.metadata[BEIMING_NS] : undefined;
-  return ns === undefined || ns === null ? '' : canonicalJson(ns);
+  return ns === undefined ? '{}' : canonicalJson(ns);
 };
 
 /**
- * 叶子级增量 diff：精确识别新增 / 删除 / 改时长 / 改元数据 / 重排的叶子 clip，不触发全片重算。
+ * 叶子级增量 diff：精确识别新增 / 删除 / 改时长 / 改元数据 / 重排 / 跨轨迁移的叶子 clip，不触发无关全片重算。
  * 返回 { added, removed, changed, dirty, globalChanged }：dirty 是需失效重算的叶子 clip name 列表；
- * timeline 级全局 output（fps/size）变化时全部叶子标脏并重排检测，禁执行即晋升门禁无法空凭证绕过。
+ * timeline 级全局 output（fps/size）、轨道数量、轨道 kind 或镜头归属轨道变化时置 globalChanged=true 并全叶标脏。
  */
 export function diffOtioTimeline(prev, next) {
+  const prevInspected = inspectTracks(prev);
+  const nextInspected = inspectTracks(next);
+  const prevInfo = timelineFpsInfo(prev);
+  const nextInfo = timelineFpsInfo(next);
   const prevByName = new Map(), nextByName = new Map();
-  const prevOrder = [], nextOrder = [];
-  for (const { clip } of leafClips(prev)) {
-    if (prevByName.has(clip.name)) fail('', clip.name, '唯一叶子 clip 名', 'INVALID_OTIO_SPINE_DUPLICATE');
-    prevByName.set(clip.name, clip);
-    prevOrder.push(clip.name);
+  for (const entry of prevInspected.leaves) {
+    if (prevByName.has(entry.clip.name)) fail(entry.path, entry.clip.name, '唯一叶子 clip 名', 'INVALID_OTIO_SPINE_DUPLICATE');
+    prevByName.set(entry.clip.name, {
+      ...entry,
+      time: clipTime(entry.clip, `/prev${entry.path}`, prevInfo.fps),
+      meta: clipMetaOf(entry.clip),
+    });
   }
-  for (const { clip } of leafClips(next)) {
-    if (nextByName.has(clip.name)) fail('', clip.name, '唯一叶子 clip 名', 'INVALID_OTIO_SPINE_DUPLICATE');
-    nextByName.set(clip.name, clip);
-    nextOrder.push(clip.name);
+  for (const entry of nextInspected.leaves) {
+    if (nextByName.has(entry.clip.name)) fail(entry.path, entry.clip.name, '唯一叶子 clip 名', 'INVALID_OTIO_SPINE_DUPLICATE');
+    nextByName.set(entry.clip.name, {
+      ...entry,
+      time: clipTime(entry.clip, `/next${entry.path}`, nextInfo.fps),
+      meta: clipMetaOf(entry.clip),
+    });
   }
-  const globalChanged = globalOutputOf(prev) !== globalOutputOf(next);
+  const outputChanged = globalOutputOf(prevInfo) !== globalOutputOf(nextInfo);
+  const trackStructureChanged = prevInspected.trackKinds.length !== nextInspected.trackKinds.length
+    || prevInspected.trackKinds.some((kind, i) => kind !== nextInspected.trackKinds[i]);
+  let clipTrackChanged = false;
   const added = [], removed = [], changed = [];
-  for (const [name, clip] of nextByName) {
+  for (const [name, after] of nextByName) {
     const before = prevByName.get(name);
     if (before === undefined) { added.push(name); continue; }
-    const a = clipTime(before, '/prev'), b = clipTime(clip, '/next');
     const kinds = [];
-    // 只认叶子自身语义：时长与元数据；起点漂移是上游镜头变更的连锁结果，不算该叶子变更。
-    if (a.duration !== b.duration) kinds.push('duration');
-    if (clipMetaOf(before) !== clipMetaOf(clip)) kinds.push('metadata');
-    if (prevOrder.indexOf(name) !== nextOrder.indexOf(name)) kinds.push('reorder');
+    // 只认叶子自身语义：时长、元数据、轨道归属与轨内位序；起点漂移是上游镜头变更的连锁结果，不算该叶子变更。
+    if (before.time.duration !== after.time.duration) kinds.push('duration');
+    if (before.meta !== after.meta) kinds.push('metadata');
+    if (before.trackIndex !== after.trackIndex || before.trackKind !== after.trackKind) {
+      clipTrackChanged = true;
+      kinds.push('track');
+    } else if (before.posInTrack !== after.posInTrack) {
+      kinds.push('reorder');
+    }
     if (kinds.length) changed.push(Object.freeze({ name, kinds: Object.freeze(kinds) }));
   }
   for (const name of prevByName.keys()) if (!nextByName.has(name)) removed.push(name);
+  const globalChanged = outputChanged || trackStructureChanged || clipTrackChanged;
   const dirty = globalChanged
     ? Object.freeze([...new Set([...prevByName.keys(), ...nextByName.keys()])])
     : Object.freeze([...added, ...removed, ...changed.map(entry => entry.name)]);
@@ -266,38 +347,45 @@ export function diffOtioTimeline(prev, next) {
 
 /**
  * Audio-First 回填：音频实测毫秒时长 -> 镜头帧长（BigInt 有理数、累计边界差分，真正零累积漂移）。
- * measured 形如 { [shotId]: 正整数毫秒 }；帧数一律取累计时间边界差分 frames_k = round(cumMs_k * fps) - round(cumMs_{k-1} * fps)，
- * 整片总帧数恰为 round(总毫秒 * fps)，误差恒 <= 0.5 帧；每镜至少 1 帧，未实测镜头保留原帧长并保持轨道连续。
+ * measured 形如 { [shotId]: 正整数毫秒 }；实测分支独立维护 cumMs 与 measuredCursor，
+ * 帧数取 Number(boundary) - measuredCursor（显式校验安全整数与 >= 1），未实测镜头出现在前/中/后任意位置均不污染实测累计误差（<= 0.5 帧）。
  */
 export function backfillShotFramesFromAudioMs(measured, shots, fps) {
   if (!plainRecord(measured)) fail('', measured, '按镜头标识索引的实测毫秒表', 'INVALID_OTIO_SPINE_MEASURED');
+  if (!Array.isArray(shots)) fail('', shots, '镜头数组', 'INVALID_OTIO_SPINE_SHOT');
   const { num, den } = parseRationalFps(fps);
   let cursor = 0;
-  // 段锚定：连续已测段从 segStart 帧起累计 segMs，boundary = segStart + round(segMs·fps)；
-  // 未测镜头推进 cursor 后重置段锚点，保证局部反填严格连续、段内零累积漂移。
-  let segStart = 0;
-  let segMs = 0n;
+  let measuredCursor = 0;
+  let cumMs = 0n;
   const backfilled = shots.map((shot, i) => {
     const path = `/shots/${i}`;
     checkedShot(shot, path);
     // hasOwn 查表：id 为 'constructor' 等原型键时不得误命中 Object.prototype。
     const ms = Object.hasOwn(measured, shot.id) ? measured[shot.id] : undefined;
     if (ms === undefined) {
-      cursor += shot.out - shot.in;
-      segStart = cursor;
-      segMs = 0n;
-      return Object.freeze({ ...shot, in: cursor - (shot.out - shot.in), out: cursor });
+      const preserved = shot.out - shot.in;
+      const nextCursor = cursor + preserved;
+      if (!Number.isSafeInteger(nextCursor)) fail(path, nextCursor, '安全整数帧边界', 'INVALID_OTIO_SPINE_MEASURED');
+      const next = Object.freeze({ ...shot, in: cursor, out: nextCursor });
+      cursor = nextCursor;
+      return next;
     }
     if (!uint(ms) || ms === 0) fail(path, ms, '正整数实测毫秒', 'INVALID_OTIO_SPINE_MEASURED');
-    segMs += BigInt(ms);
-    // 累计边界 round(segMs/1000 * num/den)，全程 BigInt 半值进一；段内差分保障整段误差 <= 0.5 帧。
-    const value = segMs * num, divisor = 1000n * den;
-    const boundary = segStart + Number((2n * value + divisor) / (2n * divisor));
-    const frames = boundary - cursor;
-    if (frames < 1) fail(path, ms, '每镜至少一帧的实测毫秒', 'INVALID_OTIO_SPINE_MEASURED');
-    const next = { ...shot, in: cursor, out: boundary };
-    cursor = boundary;
-    return Object.freeze(next);
+    cumMs += BigInt(ms);
+    // 累计边界 round(cumMs/1000 * num/den)，全程 BigInt 半值进一；与未实测镜头分离，所有已测镜头累计总帧数误差 <= 0.5 帧。
+    const value = cumMs * num, divisor = 1000n * den;
+    const boundaryBig = (2n * value + divisor) / (2n * divisor);
+    if (boundaryBig > MAX_SAFE_BIGINT) fail(path, boundaryBig.toString(), '安全整数帧边界', 'INVALID_OTIO_SPINE_MEASURED');
+    const boundary = Number(boundaryBig);
+    if (!Number.isSafeInteger(boundary)) fail(path, boundary, '安全整数帧边界', 'INVALID_OTIO_SPINE_MEASURED');
+    const frames = boundary - measuredCursor;
+    if (!Number.isSafeInteger(frames) || frames < 1) fail(path, ms, '每镜至少一帧的实测毫秒', 'INVALID_OTIO_SPINE_MEASURED');
+    const nextCursor = cursor + frames;
+    if (!Number.isSafeInteger(nextCursor)) fail(path, nextCursor, '安全整数帧边界', 'INVALID_OTIO_SPINE_MEASURED');
+    const next = Object.freeze({ ...shot, in: cursor, out: nextCursor });
+    measuredCursor = boundary;
+    cursor = nextCursor;
+    return next;
   });
   return Object.freeze({ shots: Object.freeze(backfilled), frames: cursor });
 }
