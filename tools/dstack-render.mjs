@@ -15,6 +15,10 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { defineCommand, isMain, runCli, CliError } from '../core/foundation/cli.mjs';
 import { readFilmDocument } from '../core/foundation/film-json.mjs';
+import { groupAlive } from '../core/foundation/proc.mjs';
+
+const GUARD_REAP_TIMEOUT_MS = 1_000;
+const GUARD_REAP_POLL_MS = 10;
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -48,6 +52,30 @@ function resolveGuard(cliGuard, userCfg, host) {
   return null;
 }
 
+async function waitForGuardGroupExit(pgid, isChildExited, exitedPromise) {
+  const deadline = performance.now() + GUARD_REAP_TIMEOUT_MS;
+  if (!isChildExited()) {
+    const remaining = deadline - performance.now();
+    if (remaining > 0) {
+      let capTimer;
+      await Promise.race([
+        exitedPromise,
+        new Promise(r => {
+          capTimer = setTimeout(r, remaining);
+          capTimer.unref?.();
+        }),
+      ]);
+      clearTimeout(capTimer);
+    }
+  }
+  while (groupAlive(pgid)) {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) break;
+    // 保持定时器引用以免父进程已退出且管道销毁时事件循环提前以 exitCode 0 结束。
+    await new Promise(r => setTimeout(r, Math.min(GUARD_REAP_POLL_MS, remaining)));
+  }
+}
+
 function runGuardProcess(cmd, args, { env, shell, timeoutMs, onCleanup }) {
   return new Promise(resolve => {
     const isWindows = process.platform === 'win32';
@@ -60,6 +88,15 @@ function runGuardProcess(cmd, args, { env, shell, timeoutMs, onCleanup }) {
     }
 
     let settled = false;
+    let terminating = false;
+    let terminatePromise = null;
+    let childExited = false;
+    const exitedPromise = new Promise(res => {
+      child.once('exit', () => {
+        childExited = true;
+        res();
+      });
+    });
     let stdout = '';
     let stderr = '';
     const done = result => {
@@ -70,34 +107,51 @@ function runGuardProcess(cmd, args, { env, shell, timeoutMs, onCleanup }) {
       resolve({ stdout, stderr, ...result });
     };
     const terminateTree = () => {
-      if (settled) return;
+      if (settled) return Promise.resolve();
+      if (terminatePromise) return terminatePromise;
+      terminating = true;
+      clearTimeout(timer);
+      let signaledGroup = false;
       try {
         if (child.pid && !isWindows) {
           // 父进程可先于仍持有管道的组内后代退出。
           process.kill(-child.pid, 'SIGKILL');
+          signaledGroup = true;
         } else if (child.pid && child.exitCode === null && child.signalCode === null) {
           // 已退出的 Windows 根 PID 可能被复用。
           const result = spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
           if (result.status !== 0) child.kill('SIGKILL');
         }
-      } catch {
-        try { child.kill('SIGKILL'); } catch { /* 已退出或无法终止 */ }
+      } catch (error) {
+        if (error?.code !== 'ESRCH') {
+          try { child.kill('SIGKILL'); } catch { /* 已退出或无法终止 */ }
+        }
       }
       child.stdout.destroy();
       child.stderr.destroy();
+      if (isWindows || !child.pid || !signaledGroup) {
+        terminatePromise = Promise.resolve();
+        return terminatePromise;
+      }
+      // 内核投递 SIGKILL 到真正终止/进入 Z 或 X 态存在异步窗口，等待进程组清空再返回。
+      terminatePromise = waitForGuardGroupExit(
+        child.pid,
+        () => childExited || child.exitCode !== null || child.signalCode !== null,
+        exitedPromise,
+      );
+      return terminatePromise;
     };
     const timer = setTimeout(() => {
-      terminateTree();
-      done({ timedOut: true });
+      void terminateTree().then(() => done({ timedOut: true }));
     }, timeoutMs);
-    const unregisterCleanup = onCleanup(() => {
-      terminateTree();
+    const unregisterCleanup = onCleanup(async () => {
+      await terminateTree();
       done({ signal: 'SIGKILL' });
     });
     child.stdout.setEncoding('utf8').on('data', chunk => { stdout = (stdout + chunk).slice(-(32 << 20)); });
     child.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-(32 << 20)); });
-    child.once('error', error => done({ error }));
-    child.once('close', (code, signal) => done({ code, signal }));
+    child.once('error', error => { if (!terminating) done({ error }); });
+    child.once('close', (code, signal) => { if (!terminating) done({ code, signal }); });
   });
 }
 
