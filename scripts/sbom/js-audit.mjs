@@ -111,9 +111,9 @@ export function collectNpmPackages(root, files) {
         } else if (isAliasInLock) {
           isUnverifiedSource = true;
           rawUrl = resolved || `npm:${entryName}@${entry.version || 'unknown'}`;
-        } else if (resolved && !isOfficialNpmRegistryUrl(resolved, name)) {
+        } else if (!resolved || !isOfficialNpmRegistryUrl(resolved, name)) {
           isUnverifiedSource = true;
-          rawUrl = resolved;
+          rawUrl = resolved || '(missing-resolved)';
         }
 
         const topM = /^node_modules\/(@[^/]+\/[^/]+|[^/]+)$/.exec(key);
@@ -132,16 +132,19 @@ export function collectNpmPackages(root, files) {
           });
         }
 
+        const license = typeof entry.license === 'string'
+          ? entry.license.trim()
+          : (typeof entry.license?.type === 'string' ? entry.license.type.trim() : '');
         pkgs.push({
           ecosystem: 'npm',
           name,
           installName,
           aliasedTargetName: isAliasInLock ? entryName : null,
           version: entry.version || 'unknown',
-          license: typeof entry.license === 'string' ? entry.license : (entry.license?.type || ''),
+          license,
           source: posixRel,
           isDev: Boolean(entry.dev),
-          hasLicenseField: entry.license !== undefined,
+          hasLicenseField: license.length > 0,
           isLockEntry: true,
           lockResolved: resolved || null,
           isLockLink: isLink,
@@ -161,9 +164,9 @@ export function collectNpmPackages(root, files) {
           if (verSpecInfo.isUnverifiedSource) {
             isUnverifiedSource = true;
             rawUrl = ver;
-          } else if (resolved && !isOfficialNpmRegistryUrl(resolved, name)) {
+          } else if (!resolved || !isOfficialNpmRegistryUrl(resolved, name)) {
             isUnverifiedSource = true;
-            rawUrl = resolved;
+            rawUrl = resolved || '(missing-resolved)';
           }
           if (isTopLevel) {
             topLevelMap.set(name, {
@@ -179,16 +182,19 @@ export function collectNpmPackages(root, files) {
               source: posixRel,
             });
           }
+          const license = typeof entry?.license === 'string'
+            ? entry.license.trim()
+            : (typeof entry?.license?.type === 'string' ? entry.license.type.trim() : '');
           pkgs.push({
             ecosystem: 'npm',
             name,
             installName: name,
             aliasedTargetName: verSpecInfo.aliasedTargetName,
             version: ver,
-            license: typeof entry?.license === 'string' ? entry.license : '',
+            license,
             source: posixRel,
             isDev: Boolean(entry?.dev),
-            hasLicenseField: entry?.license !== undefined,
+            hasLicenseField: license.length > 0,
             isLockEntry: true,
             lockResolved: resolved || null,
             isLockLink: false,

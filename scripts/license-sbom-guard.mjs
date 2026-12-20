@@ -685,11 +685,10 @@ export function scanRepositoryLicenses(options = {}) {
       licenseDistribution[licKey] = (licenseDistribution[licKey] || 0) + 1;
     }
 
-    const shouldRequireLicense = !resolvedPkg.isDeclaredOnly && !resolvedPkg.isLockEntry && !resolvedPkg.isManifestRoot;
+    const isNpmNonLinkLockEntry = resolvedPkg.ecosystem === 'npm' && resolvedPkg.isLockEntry && !resolvedPkg.isLockLink;
+    const shouldRequireLicense = !resolvedPkg.isDeclaredOnly && !resolvedPkg.isManifestRoot
+      && (!resolvedPkg.isLockEntry || isNpmNonLinkLockEntry);
     if (!resolvedPkg.hasLicenseField && !shouldRequireLicense) {
-      continue;
-    }
-    if (!resolvedPkg.hasLicenseField && resolvedPkg.isManifestRoot) {
       continue;
     }
 

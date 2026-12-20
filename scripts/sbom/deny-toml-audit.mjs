@@ -189,13 +189,14 @@ export function auditDenyToml(absRoot, policy = {}) {
     });
   };
 
-  // [graph]: fail-closed all-features = true and no-default-features != true
+  // [graph]: strict key allowlist (only all-features = true and no-default-features = false)
+  const ALLOWED_GRAPH_KEYS = new Set(['all-features', 'no-default-features']);
   const graph = isPlainObject(doc.data.graph) ? doc.data.graph : null;
   if (!graph) {
     pushViolation(
       'deny.toml:[graph]',
       '',
-      '[graph] section is required with all-features = true',
+      '[graph] section is required with all-features = true and no-default-features = false',
     );
   } else {
     if (graph['all-features'] !== true) {
@@ -205,12 +206,22 @@ export function auditDenyToml(absRoot, policy = {}) {
         `[graph].all-features must be true (got ${JSON.stringify(graph['all-features'])})`,
       );
     }
-    if (graph['no-default-features'] === true) {
+    if (graph['no-default-features'] !== false) {
       pushViolation(
         'deny.toml:[graph].no-default-features',
-        'true',
-        '[graph].no-default-features must not be true',
+        String(graph['no-default-features']),
+        `[graph].no-default-features must be false (got ${JSON.stringify(graph['no-default-features'])})`,
       );
+    }
+    for (const key of Object.keys(graph)) {
+      if (!ALLOWED_GRAPH_KEYS.has(key)) {
+        const raw = typeof graph[key] === 'string' ? graph[key] : JSON.stringify(graph[key]);
+        pushViolation(
+          `deny.toml:[graph].${key}`,
+          raw,
+          `[graph].${key} is not allowed; only all-features = true and no-default-features = false are permitted`,
+        );
+      }
     }
   }
 

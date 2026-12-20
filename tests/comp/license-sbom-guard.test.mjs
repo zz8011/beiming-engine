@@ -67,12 +67,14 @@ function runGuard(root, extraArgs = [], { timeout = 30000 } = {}) {
 }
 
 function writeNpmLockFixture(dir, pkgName, version, license) {
+  const tarball = pkgName.includes('/') ? pkgName.split('/').pop() : pkgName;
+  const resolved = `https://registry.npmjs.org/${pkgName}/-/${tarball}-${version}.tgz`;
   const lock = {
     name: 'fixture-app',
     lockfileVersion: 3,
     packages: {
       '': { name: 'fixture-app', version: '1.0.0' },
-      [`node_modules/${pkgName}`]: { version, license },
+      [`node_modules/${pkgName}`]: { version, license, resolved },
     },
   };
   fs.writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify(lock, null, 2), 'utf8');
@@ -1783,6 +1785,53 @@ test('sbom-guard (negative R2 P1-5): requirements.txt unofficial index URLs, --t
     const okRes = runGuard(okDir, ['--skip-installed-python']);
     assert.equal(okRes.status, 0, `[${official}] expected exit 0, got ${JSON.stringify(okRes.report.violations)}`);
     assert.equal(okRes.report.pass, true);
+  }
+});
+
+test('sbom-guard (negative): v2/v3 package-lock.json entry omitting license fails closed with MISSING_LICENSE', (t) => {
+  for (const [label, key, entry] of [
+    ['direct omitted license', 'node_modules/safe-mit', { version: '1.0.0', resolved: 'https://registry.npmjs.org/safe-mit/-/safe-mit-1.0.0.tgz' }],
+    ['transitive blank license', 'node_modules/safe-mit/node_modules/sub-dep', { version: '1.0.0', license: '   ', resolved: 'https://registry.npmjs.org/sub-dep/-/sub-dep-1.0.0.tgz' }],
+  ]) {
+    const dir = makeTempFixture(t);
+    const lock = { name: 'fixture-app', lockfileVersion: 3, packages: { '': { name: 'fixture-app', version: '1.0.0' }, [key]: entry } };
+    fs.writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify(lock, null, 2), 'utf8');
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4, `[${label}] expected exit 4`);
+    assert.ok(report.violations.some(v => v.rule === 'MISSING_LICENSE'), `[${label}] expected MISSING_LICENSE, got ${JSON.stringify(report.violations)}`);
+  }
+});
+
+test('sbom-guard (negative): v2/v3 package-lock.json entry omitting resolved fails closed with UNVERIFIED_DEPENDENCY_SOURCE', (t) => {
+  const dir = makeTempFixture(t);
+  const lock = { name: 'fixture-app', lockfileVersion: 3, packages: { '': { name: 'fixture-app', version: '1.0.0' }, 'node_modules/safe-mit': { version: '1.0.0', license: 'MIT' } } };
+  fs.writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify(lock, null, 2), 'utf8');
+  const { status, report } = runGuard(dir, ['--skip-installed-python']);
+  assert.equal(status, 4);
+  assert.ok(report.violations.some(v => v.rule === 'UNVERIFIED_DEPENDENCY_SOURCE' && v.package === 'safe-mit'), JSON.stringify(report.violations));
+});
+
+test('sbom-guard (negative): v1 package-lock.json entry omitting license or resolved fails closed', (t) => {
+  for (const [label, dep, expectedRule] of [
+    ['omitted license', { version: '1.0.0', resolved: 'https://registry.npmjs.org/safe-mit/-/safe-mit-1.0.0.tgz' }, 'MISSING_LICENSE'],
+    ['omitted resolved', { version: '1.0.0', license: 'MIT' }, 'UNVERIFIED_DEPENDENCY_SOURCE'],
+  ]) {
+    const dir = makeTempFixture(t);
+    fs.writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify({ name: 'fixture-app', lockfileVersion: 1, dependencies: { 'safe-mit': dep } }, null, 2), 'utf8');
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4, `[${label}] expected exit 4`);
+    assert.ok(report.violations.some(v => v.rule === expectedRule && v.package === 'safe-mit'), `[${label}] expected ${expectedRule}, got ${JSON.stringify(report.violations)}`);
+  }
+});
+
+test('sbom-guard (negative): deny.toml [graph] rejects non-allowlisted keys', (t) => {
+  for (const extra of ['targets = ["wasm32-unknown-unknown"]', 'exclude-unpublished = true', 'exclude-dev = true', 'unknown-option = true']) {
+    const dir = makeTempFixture(t);
+    writeNpmLockFixture(dir, 'safe-mit', '1.0.0', 'MIT');
+    fs.writeFileSync(path.join(dir, 'deny.toml'), makeValidBaselineDenyToml().replace('no-default-features = false\n', `no-default-features = false\n${extra}\n`), 'utf8');
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4, `[${extra}] expected exit 4`);
+    assert.ok(report.violations.some(v => v.rule === 'DENY_TOML_POLICY_VIOLATION' && /graph/i.test(v.package)), `[${extra}] got ${JSON.stringify(report.violations)}`);
   }
 });
 
