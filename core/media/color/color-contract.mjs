@@ -10,8 +10,8 @@ export const OCIO_DESCRIPTOR_SCHEMA = 'beiming.ocio.pipeline/v1';
 const DISPLAY_SRGB_SPACES = new Set(['srgb', 'srgb-8bit', 'display-srgb', 'srgb-texture', 'rec709-display', 'bt709-display', 'gamma2.2']);
 const LOG_SPACES = new Set(['acescct', 'acescc', 'logc3', 'logc4', 'slog3', 'log', 'agx-log']);
 const SCENE_LINEAR_SPACES = new Set(['acescg', 'aces2065-1', 'linear-rec709', 'linear-srgb', 'linear-p3', 'scene-linear']);
-const DISPLAY_TRANSFERS = new Set(['srgb', 'iec61966-2-1', 'gamma2.2', 'bt709', 'rec709-display', 'bt1886']);
-const AIGC_DISPLAY_TAG_RE = /(?:^|[^a-z0-9])(aigc|png|jpeg|jpg|webp|display)(?:$|[^a-z0-9])/;
+const DISPLAY_TRANSFERS = new Set(['srgb', 'display-srgb', 'srgb-8bit', 'iec61966-2-1', 'gamma2.2', 'bt709', 'rec709-display', 'bt1886']);
+const AIGC_DISPLAY_TAG_RE = /(?:^|[^a-z0-9])(aigc|srgb|png|jpeg|jpg|webp|display)(?:$|[^a-z0-9])/;
 const VALID_BIT_DEPTHS = new Set([8, 10, 12, 16, 32]);
 const norm = (value) => (typeof value === 'string' ? value.trim().toLowerCase() : '');
 
@@ -54,10 +54,12 @@ export function assertLinearPipelineInput(input, { allowLog = false } = {}) {
   if (declaredSpace) {
     const declaredKind = classifySpace(declaredSpace);
     if (!declaredKind) throw new ColorError('color.invalid-contract', `未知的源声明空间：${declaredSpace}`);
-    if (declaredKind === 'display-srgb') throw new ColorError('color.fake-linearization', `源声明空间 ${declaredSpace} 为显示 sRGB，不得伪标为 ${colorSpace}`);
-    if (declaredKind === 'log' && (kind !== 'log' || !allowLog)) throw new ColorError('color.fake-linearization', `源声明空间 ${declaredSpace} 为 Log，未经解对数不得作为 ${colorSpace} 送入线性管线`);
+    if (declaredKind === 'display-srgb' || declaredKind !== kind) throw new ColorError('color.fake-linearization', `源声明空间 ${declaredSpace} 与目标空间 ${colorSpace} 类型不匹配，不得混标`);
+    if (declaredKind === 'log' && !allowLog) throw new ColorError('color.fake-linearization', `源声明空间 ${declaredSpace} 为 Log，未经解对数不得作为 ${colorSpace} 送入线性管线`);
   }
-  if (DISPLAY_TRANSFERS.has(transfer)) throw new ColorError('color.fake-linearization', `传输特性 ${transfer} 为显示编码，不得直接作为 ${kind} 输入`);
+  if (DISPLAY_TRANSFERS.has(transfer) || (transfer && ((kind === 'scene-linear' && transfer !== 'linear') || (kind === 'log' && transfer !== 'log')))) {
+    throw new ColorError('color.fake-linearization', `传输特性 ${transfer} 与 ${kind} 空间不兼容`);
+  }
   if (sourceTag && AIGC_DISPLAY_TAG_RE.test(sourceTag) && !eotfApplied) throw new ColorError('color.fake-linearization', `来源 ${sourceTag} 属显示编码素材，未完成 EOTF 前不得标记为 ${colorSpace}`);
   if (bitDepth === 8) throw new ColorError('color.fake-linearization', `8-bit 量化数据不得直接标记为 ${colorSpace} 送入线性管线`);
   if (bitDepth === undefined && (input.samples instanceof Uint8Array || input.samples instanceof Uint8ClampedArray) && !eotfApplied) {

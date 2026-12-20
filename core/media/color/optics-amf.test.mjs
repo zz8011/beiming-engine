@@ -47,8 +47,12 @@ test('防假线性化守卫: 拦截 8-bit AIGC sRGB 伪标 Log/Scene-Linear 并�
     [{ colorSpace: 'acescg', provenance: 'outputs/shot01.jpg' }, 'color.fake-linearization'],
     [{ colorSpace: 'acescg', bitDepth: 16, provenance: 'hero.webp' }, 'color.fake-linearization'],
     [{ colorSpace: 'acescg', bitDepth: 16, provenance: 'display.srgb' }, 'color.fake-linearization'],
+    [{ colorSpace: 'acescg', bitDepth: 16, sourceTag: 'srgb' }, 'color.fake-linearization'],
+    [{ colorSpace: 'acescg', bitDepth: 16, transfer: 'display-srgb' }, 'color.fake-linearization'],
+    [{ colorSpace: 'acescg', bitDepth: 16, transfer: 'srgb-8bit' }, 'color.fake-linearization'],
     [{ colorSpace: 'acescg', bitDepth: 16, declaredSpace: 'acescct' }, 'color.fake-linearization'],
     [{ colorSpace: 'acescg', bitDepth: 16, declaredSpace: 'unknown-raw' }, 'color.invalid-contract'],
+    [{ colorSpace: 'acescg', bitDepth: 16, transfer: 'log' }, 'color.fake-linearization'],
     [{ colorSpace: 'acescg', samples: new DataView(new ArrayBuffer(12)) }, 'color.invalid-contract'],
     [{ colorSpace: 'acescg', samples: new Uint8Array([128, 128, 128]) }, 'color.fake-linearization'],
     [{ colorSpace: 'acescg', samples: new Uint8ClampedArray([255, 0, 0]) }, 'color.fake-linearization'],
@@ -60,6 +64,8 @@ test('防假线性化守卫: 拦截 8-bit AIGC sRGB 伪标 Log/Scene-Linear 并�
     assert.throws(() => assertLinearPipelineInput(input), (e) => e instanceof ColorError && e.code === code);
   }
   assert.throws(() => assertLinearPipelineInput({ colorSpace: 'acescct', bitDepth: 8, sourceTag: 'aigc-srgb' }, { allowLog: true }), (e) => e instanceof ColorError && e.code === 'color.fake-linearization');
+  assert.throws(() => assertLinearPipelineInput({ colorSpace: 'acescct', bitDepth: 12, declaredSpace: 'acescg' }, { allowLog: true }), (e) => e instanceof ColorError && e.code === 'color.fake-linearization');
+  assert.throws(() => assertLinearPipelineInput({ colorSpace: 'acescct', bitDepth: 12, transfer: 'linear' }, { allowLog: true }), (e) => e instanceof ColorError && e.code === 'color.fake-linearization');
 });
 
 test('OCIO v2.6.0 管线描述符: 合法通过，篡改版本/域/输入策略被拒', () => {
