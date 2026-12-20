@@ -43,8 +43,8 @@ function orm(maps, x, y, W) {
   return [maps.ormRgb[i+1], maps.ormRgb[i+2]];
 }
 
-function empty(S) {
-  return { width: S, height: S, pos: new Float32Array(3*S*S), nrm: new Float32Array(3*S*S), label: new Uint32Array(S*S) };
+function empty(S, H = S) {
+  return { width: S, height: H, pos: new Float32Array(3*S*H), nrm: new Float32Array(3*S*H), label: new Uint32Array(S*H) };
 }
 
 const flatNormal = [128, 128, 255];
@@ -277,7 +277,9 @@ test('先检查引导、尺寸和通道，再检查强度、预设和部件范�
   reject(() => decomposeIntrinsicPbr(new Uint8Array(5), g), 'albedo 需要每像素三字节的 Uint8Array');
   reject(() => decomposeIntrinsicPbr(color, { ...g, width: 0 }), 'guide 的宽高需要 1 到 8192 的整数');
   reject(() => decomposeIntrinsicPbr(color, { ...g, label: g.nrm }), 'guide 的数组类型或长度不符');
-  reject(() => decomposeIntrinsicPbr(new Uint8Array(3*2049*2049), empty(2049)), '分解的宽高不能超过 2048');
+  // 用单行与单列分别覆盖 width > 2048 和 height > 2048 两条分支，避免 2049×2049 在退出前一次性申请 ~130 MiB 外部内存。
+  reject(() => decomposeIntrinsicPbr(new Uint8Array(3*2049), empty(2049, 1)), '分解的宽高不能超过 2048');
+  reject(() => decomposeIntrinsicPbr(new Uint8Array(3*2049), empty(1, 2049)), '分解的宽高不能超过 2048');
   reject(() => decompose({ wear: 2 }), 'wear 需要 0 到 1');
   reject(() => decompose({ roughnessGain: NaN }), 'roughnessGain 需要 0 到 4');
   reject(() => decompose({ curvature: new Float32Array(3) }), 'curvature 需要每像素一个数的 Float32Array');
