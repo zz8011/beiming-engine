@@ -711,7 +711,7 @@ test('EXP-PR271-P2-2：单 primitive 索引数非 3 的倍数 fail-closed，allo
   markP2('EXP-PR271-P2-2');
 });
 
-test('EXP-PR271-P2-3：EXR 通道数与单块解码字节上限护栏', () => {
+test('EXP-PR271-P2-3：EXR 单块解码字节上限护栏（通道数×宽 放大）', () => {
   const buildExr = ({ names, width, height, compression, payloads }) => {
     const channel = (chName) => {
       const ch = Buffer.alloc(chName.length + 1 + 16);
@@ -744,23 +744,29 @@ test('EXP-PR271-P2-3：EXR 通道数与单块解码字节上限护栏', () => {
     });
     return Buffer.concat([header, table, ...blocks]);
   };
-  const channelNames = ['R', 'G', 'B', 'A'].concat(Array.from({ length: 61 }, (_, i) => `layer.c${String(i).padStart(2, '0')}`));
-  const names64 = channelNames.slice(0, 64);
+  const manyNames = Array.from({ length: 8191 }, (_, i) => `layer.c${String(i).padStart(4, '0')}`).concat('R');
+  const channelNames = ['R', 'G', 'B', 'A'].concat(Array.from({ length: 124 }, (_, i) => `layer.c${String(i).padStart(3, '0')}`));
   // 块内按通道平面排布：R 平面全 0.18，其余平面为 0
   const solid = (count) => {
     const plane = Buffer.alloc(8 * 4);
     for (let x = 0; x < 8; x++) plane.writeFloatLE(0.18, x * 4);
     return Buffer.concat([plane, Buffer.alloc((count - 1) * 32)]);
   };
-  assert.equal(checkExrExposure(buildExr({ names: names64, width: 8, height: 1, compression: 0, payloads: [solid(64)] })).pass, true, '上限内放行');
-  assert.throws(
-    () => checkExrExposure(buildExr({ names: channelNames.slice(0, 65), width: 8, height: 1, compression: 0, payloads: [solid(65)] })),
-    /channel count 65 exceeds max allowed \(64\)/,
-  );
+  // 通道再多，只要 通道数×宽 的乘积在块预算内就放行（重 AOV 交付件合法）
+  for (const count of [4, 65, 128]) {
+    const res = checkExrExposure(buildExr({ names: channelNames.slice(0, count), width: 8, height: 1, compression: 0, payloads: [solid(count)] }));
+    assert.equal(res.pass, true, `channels=${count}`);
+    assert.equal(res.channels.length, count);
+  }
 
-  // ZIP 单块 16 行 × 2^21 宽 × 4 通道 float：像素数在上限内，但单块解码字节 512 MiB 超上限
+  // 放大来自 通道数×宽：8192 通道 × 2^14 宽 × 16 行 × float，像素数远在上限内，单块解码字节 8 GiB 超上限
   assert.throws(
-    () => checkExrExposure(buildExr({ names: names64.slice(0, 4), width: 2 ** 21, height: 16, compression: 3, payloads: [Buffer.alloc(0)] })),
+    () => checkExrExposure(buildExr({ names: manyNames, width: 2 ** 14, height: 16, compression: 3, payloads: [Buffer.alloc(0)] })),
+    /expected block size 8589934592 at chunk 0 exceeds max allowed \(268435456\)/,
+  );
+  // 宽图同理：16 行 × 2^21 宽 × 4 通道
+  assert.throws(
+    () => checkExrExposure(buildExr({ names: channelNames.slice(0, 4), width: 2 ** 21, height: 16, compression: 3, payloads: [Buffer.alloc(0)] })),
     /expected block size 536870912 at chunk 0 exceeds max allowed \(268435456\)/,
   );
   markP2('EXP-PR271-P2-3');

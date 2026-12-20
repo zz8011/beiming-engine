@@ -29,9 +29,8 @@ const PIXEL_UINT = 0;
 const PIXEL_HALF = 1;
 const PIXEL_FLOAT = 2;
 const MAX_EXR_PIXELS = 67_108_864; // 8192 x 8192
-// 分层/AOV 合成常用十几到几十通道；上限只拦畸形头，不拦常规多通道交付件。
-const MAX_EXR_CHANNELS = 64;
 // 单个解码块的字节上限：expectedSize 随 通道数×宽×行数 放大，解压与 predictor 都要在它之上再分配。
+// 不另设通道数硬顶：重 AOV 合法的通道数没有上界，通道数带来的放大已被这里的 通道数×宽 乘积封住。
 const MAX_EXR_BLOCK_BYTES = 256 * 1024 * 1024;
 
 function pixelTypeBytes(pt) {
@@ -246,9 +245,6 @@ export function parseExrBuffer(input) {
     chOff += 16;
   }
   if (channels.length === 0) throw new Error('EXR channels list is empty');
-  if (channels.length > MAX_EXR_CHANNELS) {
-    throw new Error(`EXR channel count ${channels.length} exceeds max allowed (${MAX_EXR_CHANNELS})`);
-  }
 
   const linesPerBlock = compression === COMP_ZIP ? 16 : 1;
   const chunkCount = Math.ceil(height / linesPerBlock);
