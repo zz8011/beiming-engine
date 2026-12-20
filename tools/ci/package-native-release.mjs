@@ -3,7 +3,7 @@
 // 校验发版清单是否需要重编，以及汇总生成 engine/native/runtime-release.json 与 SHA256SUMS。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, createReadStream, createWriteStream, existsSync, openSync, readSync, rmSync } from 'node:fs';
 import { appendFile, copyFile, cp, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -314,10 +314,12 @@ export async function packNativeRelease({
     sourceDir = existingMark.sourceDir || DEFAULT_SOURCE_DIR;
   }
 
-  const stageDir = join(absOutDir, `.stage-${relPlat}`);
-  const rawTar = join(absOutDir, `.raw-${relPlat}.tar`);
+  const runId = `${process.pid}-${randomBytes(4).toString('hex')}`;
+  const stageDir = join(absOutDir, `.stage-${relPlat}-${runId}`);
+  const rawTar = join(absOutDir, `.raw-${relPlat}-${runId}.tar`);
   const tempFiles = [];
-  const committedPaths = [];
+  const committed = [];
+  let committedAll = false;
   await rm(stageDir, { recursive: true, force: true });
   await rm(rawTar, { force: true });
 
@@ -335,8 +337,12 @@ export async function packNativeRelease({
     const themePath = join(shareDir, THEME_ASSET);
     const versionPath = join(shareDir, 'VERSION');
 
-    // 在任何 existsSync / rm / prune 之前逐级 lstat 守卫，严禁跟随符号链接越界删除宿主机文件。
+    // 在 stageDir 内执行 existsSync / rm / prune / postProcess 之前，对 bin 与 share 关键路径逐级 lstat 守卫，
+    // 严禁跟随符号链接越界删除或修改宿主机文件。
     await assertNoSymlinkPaths(stageDir, [
+      'bin',
+      join('bin', binName),
+      join('bin', libName),
       'share',
       join('share', 'beiming_r3d'),
       join('share', 'beiming_r3d', 'sdk'),
@@ -355,10 +361,20 @@ export async function packNativeRelease({
     }
     await pruneNodeModulesBins(sdkDir, 'share/beiming_r3d/sdk');
     if (osName === 'win32') {
-      for (const name of await readdir(join(stageDir, 'bin'))) {
-        if (name.toLowerCase().endsWith('.pdb')) await rm(join(stageDir, 'bin', name), { force: true });
+      const binDir = join(stageDir, 'bin');
+      for (const name of await readdir(binDir)) {
+        if (!name.toLowerCase().endsWith('.pdb')) continue;
+        const pdbPath = join(binDir, name);
+        const st = await lstat(pdbPath);
+        if (st.isSymbolicLink()) {
+          throw fail(EXIT.CONTRACT, 'stage-symlink', `暂存目录包含禁止的符号链接：bin/${name}`, '清理符号链接或将其裁剪出发布目录后再打包');
+        }
+        await rm(pdbPath, { force: true });
       }
     }
+
+    // 在执行 strip/codesign 与哈希计算前先校验整树无任何符号链接，防止对符号链接指向的外部文件执行二进制改写。
+    await assertNoSymlinks(stageDir);
 
     postProcessBinaries(relPlat, exePath, libPath, { skipStrip, run });
 
@@ -385,6 +401,7 @@ export async function packNativeRelease({
       builtAt: new Date().toISOString(),
     };
     await writeFile(join(stageDir, INSTALL_MARK), `${JSON.stringify(mark, null, 2)}\n`);
+    // 写入安装标记后、打包归档前再次保持整树零符号链接不变量。
     await assertNoSymlinks(stageDir);
 
     const baseName = `beiming-r3d-${version}-${relPlat}`;
@@ -399,8 +416,8 @@ export async function packNativeRelease({
     const gzFile = `${baseName}.tar.gz`;
     const zstPath = join(absOutDir, zstFile);
     const gzPath = join(absOutDir, gzFile);
-    const tmpZstPath = join(absOutDir, `.tmp-${zstFile}`);
-    const tmpGzPath = join(absOutDir, `.tmp-${gzFile}`);
+    const tmpZstPath = join(absOutDir, `.tmp-${runId}-${zstFile}`);
+    const tmpGzPath = join(absOutDir, `.tmp-${runId}-${gzFile}`);
     tempFiles.push(tmpZstPath, tmpGzPath);
     await rm(tmpZstPath, { force: true });
     await rm(tmpGzPath, { force: true });
@@ -423,7 +440,7 @@ export async function packNativeRelease({
     if (relPlat === 'win32-x64') {
       const zipFile = `${baseName}.zip`;
       const zipPath = join(absOutDir, zipFile);
-      const tmpZipPath = join(absOutDir, `.tmp-${zipFile}`);
+      const tmpZipPath = join(absOutDir, `.tmp-${runId}-${zipFile}`);
       tempFiles.push(tmpZipPath);
       await rm(tmpZipPath, { force: true });
       createZipArchive(stageDir, tmpZipPath, run, process.platform, env);
@@ -447,23 +464,49 @@ export async function packNativeRelease({
       archives,
     };
     const metaPath = join(absOutDir, `${relPlat}.meta.json`);
-    const tmpMetaPath = join(absOutDir, `.tmp-${relPlat}.meta.json`);
+    const tmpMetaPath = join(absOutDir, `.tmp-${runId}-${relPlat}.meta.json`);
     tempFiles.push(tmpMetaPath);
     await rm(tmpMetaPath, { force: true });
     await writeFile(tmpMetaPath, `${JSON.stringify(meta, null, 2)}\n`);
     pendingMoves.push([tmpMetaPath, metaPath]);
 
-    // 所有临时归档均通过压缩与安全自检后，再统一原子 rename 到最终路径。
+    // 所有临时归档均通过压缩与安全自检后，再统一原子提交到最终路径；
+    // 覆写既有非目录产物前先原子备份至 .bak-*，任一步失败即逆序恢复旧产物并清理本次新建文件。
     for (const [tmpPath, finalPath] of pendingMoves) {
+      let bakPath = null;
+      let existingStat = null;
+      try {
+        existingStat = await lstat(finalPath);
+      } catch (statErr) {
+        if (statErr?.code !== 'ENOENT') throw statErr;
+      }
+      if (existingStat && !existingStat.isDirectory()) {
+        bakPath = join(absOutDir, `.bak-${runId}-${basename(finalPath)}`);
+        await rename(finalPath, bakPath);
+      }
+      const entry = { finalPath, bakPath, placed: false };
+      committed.push(entry);
       await rename(tmpPath, finalPath);
-      committedPaths.push(finalPath);
+      entry.placed = true;
+    }
+    committedAll = true;
+    for (const { bakPath } of committed) {
+      if (bakPath) await rm(bakPath, { force: true }).catch(() => {});
     }
 
     log(`已打包 ${relPlat}（${version}）：zst=${archives.zst.size}B, gz=${archives.gz.size}B`);
     return { metaPath, meta };
   } catch (err) {
-    for (const finalPath of committedPaths) {
-      await rm(finalPath, { force: true }).catch(() => {});
+    if (!committedAll) {
+      for (let i = committed.length - 1; i >= 0; i--) {
+        const { finalPath, bakPath, placed } = committed[i];
+        if (bakPath) {
+          if (placed) await rm(finalPath, { force: true }).catch(() => {});
+          await rename(bakPath, finalPath).catch(() => {});
+        } else if (placed) {
+          await rm(finalPath, { force: true }).catch(() => {});
+        }
+      }
     }
     throw err;
   } finally {
