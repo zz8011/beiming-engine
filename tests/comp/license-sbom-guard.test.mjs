@@ -15,6 +15,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { comparePep440 } from '../../scripts/license-sbom-guard.mjs';
 import { isOfflineCargoDenyError } from '../../scripts/sbom/cargo-audit.mjs';
+import { sha256LfNormalized } from '../../scripts/sbom/common.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(THIS_DIR, '..', '..');
@@ -2137,6 +2138,419 @@ test('sbom-guard (negative): transitive lock entry missing version and tarball U
       `[${label}] expected UNVERIFIED_DEPENDENCY_SOURCE, got ${JSON.stringify(report.violations)}`,
     );
   }
+});
+
+// ───────────────────────── PR #272 Post-Merge 3 P1 Adversarial Tests ─────────────────────────
+
+test('sbom-guard (negative PR272 P1-1): peerDependencies without top-level lock entry MUST fail closed', (t) => {
+  // 1a. Banned non-commercial packages with and without sibling package-lock.json
+  for (const banned of ['nvdiffrast', 'inria-3dgs']) {
+    for (const withLock of [false, true]) {
+      const dir = makeTempFixture(t);
+      if (withLock) writeNpmLockFixture(dir, 'safe-mit', '1.0.0', 'MIT');
+      fs.writeFileSync(
+        path.join(dir, 'package.json'),
+        JSON.stringify({
+          name: 'fixture-app',
+          version: '1.0.0',
+          license: 'MIT',
+          peerDependencies: { [banned]: '^1.0.0' },
+        }, null, 2),
+        'utf8',
+      );
+      const { status, report } = runGuard(dir, ['--skip-installed-python']);
+      assert.equal(status, 4, `[${banned} withLock=${withLock}] expected exit 4`);
+      assert.equal(report.pass, false);
+      assert.ok(report.violations.length > 0);
+      assert.ok(
+        report.violations.some(v => v.rule === 'BANNED_NONCOMMERCIAL_PACKAGE' && v.package === banned),
+        `[${banned} withLock=${withLock}] expected BANNED_NONCOMMERCIAL_PACKAGE, got ${JSON.stringify(report.violations)}`,
+      );
+    }
+  }
+
+  // 1b. Unverified VCS/URL source in peerDependencies with and without sibling package-lock.json
+  for (const withLock of [false, true]) {
+    const dir = makeTempFixture(t);
+    if (withLock) writeNpmLockFixture(dir, 'safe-mit', '1.0.0', 'MIT');
+    fs.writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({
+        name: 'fixture-app',
+        version: '1.0.0',
+        license: 'MIT',
+        peerDependencies: { 'evil-gpl': 'git+https://github.com/evil/gpl-lib.git' },
+      }, null, 2),
+      'utf8',
+    );
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4, `[vcs withLock=${withLock}] expected exit 4`);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.rule === 'UNVERIFIED_DEPENDENCY_SOURCE' && v.package === 'evil-gpl'),
+      `[vcs withLock=${withLock}] expected UNVERIFIED_DEPENDENCY_SOURCE, got ${JSON.stringify(report.violations)}`,
+    );
+  }
+
+  // 1c. Missing top-level lock entry (with sibling lock) and no lockfile (unpinned)
+  for (const withLock of [false, true]) {
+    const dir = makeTempFixture(t);
+    if (withLock) writeNpmLockFixture(dir, 'safe-mit', '1.0.0', 'MIT');
+    fs.writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({
+        name: 'fixture-app',
+        version: '1.0.0',
+        license: 'MIT',
+        peerDependencies: { 'missing-peer': '^1.0.0' },
+      }, null, 2),
+      'utf8',
+    );
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4, `[missing withLock=${withLock}] expected exit 4`);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.rule === 'UNAUDITED_NPM_MANIFEST' && v.package === 'missing-peer'),
+      `[missing withLock=${withLock}] expected UNAUDITED_NPM_MANIFEST, got ${JSON.stringify(report.violations)}`,
+    );
+  }
+
+  // 1d. rootLockDeclaredByDir mismatch for peerDependencies
+  const dirMismatch = makeTempFixture(t);
+  fs.writeFileSync(
+    path.join(dirMismatch, 'package.json'),
+    JSON.stringify({
+      name: 'fixture-app',
+      version: '1.0.0',
+      license: 'MIT',
+      peerDependencies: { 'safe-mit': '^2.0.0' },
+    }, null, 2),
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(dirMismatch, 'package-lock.json'),
+    JSON.stringify({
+      name: 'fixture-app',
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'fixture-app', version: '1.0.0', peerDependencies: { 'safe-mit': '^1.0.0' } },
+        'node_modules/safe-mit': {
+          version: '2.0.0',
+          license: 'MIT',
+          resolved: 'https://registry.npmjs.org/safe-mit/-/safe-mit-2.0.0.tgz',
+        },
+      },
+    }, null, 2),
+    'utf8',
+  );
+  const resMismatch = runGuard(dirMismatch, ['--skip-installed-python']);
+  assert.equal(resMismatch.status, 4);
+  assert.equal(resMismatch.report.pass, false);
+  assert.ok(
+    resMismatch.report.violations.some(v => v.rule === 'NPM_LOCK_SPEC_MISMATCH' && v.package === 'safe-mit'),
+    `expected NPM_LOCK_SPEC_MISMATCH for peerDependencies rootLockSpec drift, got ${JSON.stringify(resMismatch.report.violations)}`,
+  );
+
+  // 1e. Modified sha256-pinned packages/r3d/sdk/rune/package.json MUST fail closed
+  const dirRune = makeTempFixture(t);
+  writeNpmLockFixture(dirRune, 'safe-mit', '1.0.0', 'MIT');
+  const runeDir = path.join(dirRune, 'packages', 'r3d', 'sdk', 'rune');
+  fs.mkdirSync(runeDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(runeDir, 'package.json'),
+    JSON.stringify({ name: '@beiming-r3d/rune', version: '0.1.0', peerDependencies: { react: '^19.2.0', 'tampered-peer': '1.0.0' } }, null, 2),
+    'utf8',
+  );
+  const resRune = runGuard(dirRune, ['--skip-installed-python']);
+  assert.equal(resRune.status, 4);
+  assert.equal(resRune.report.pass, false);
+  assert.ok(
+    resRune.report.violations.some(v => v.rule === 'UNAUDITED_NPM_MANIFEST' && /sha256 mismatch/i.test(v.message)),
+    `expected sha256 mismatch UNAUDITED_NPM_MANIFEST for tampered rune manifest, got ${JSON.stringify(resRune.report.violations)}`,
+  );
+});
+
+test('sbom-guard (negative+positive PR272 P1-2): transitive/nested prod-reachable dev:true + MPL-2.0 MUST fail closed while pure devDependencies pass', (t) => {
+  // 2a. Hoisted top-level transitive dep, nested dep, and cyclic prod graph marked dev:true + MPL-2.0
+  const cases = [
+    {
+      label: 'hoisted transitive weak-mpl',
+      pkgJson: { name: 'fixture-app', version: '1.0.0', license: 'MIT', dependencies: { 'prod-a': '1.0.0' } },
+      packages: {
+        '': { name: 'fixture-app', version: '1.0.0', dependencies: { 'prod-a': '1.0.0' } },
+        'node_modules/prod-a': {
+          version: '1.0.0',
+          license: 'MIT',
+          resolved: 'https://registry.npmjs.org/prod-a/-/prod-a-1.0.0.tgz',
+          dependencies: { 'weak-mpl': '1.0.0' },
+        },
+        'node_modules/weak-mpl': {
+          version: '1.0.0',
+          license: 'MPL-2.0',
+          dev: true,
+          resolved: 'https://registry.npmjs.org/weak-mpl/-/weak-mpl-1.0.0.tgz',
+        },
+      },
+    },
+    {
+      label: 'nested transitive weak-mpl under prod-a',
+      pkgJson: { name: 'fixture-app', version: '1.0.0', license: 'MIT', dependencies: { 'prod-a': '1.0.0' } },
+      packages: {
+        '': { name: 'fixture-app', version: '1.0.0', dependencies: { 'prod-a': '1.0.0' } },
+        'node_modules/prod-a': {
+          version: '1.0.0',
+          license: 'MIT',
+          resolved: 'https://registry.npmjs.org/prod-a/-/prod-a-1.0.0.tgz',
+          dependencies: { 'weak-mpl': '1.0.0' },
+        },
+        'node_modules/prod-a/node_modules/weak-mpl': {
+          version: '1.0.0',
+          license: 'MPL-2.0',
+          dev: true,
+          resolved: 'https://registry.npmjs.org/weak-mpl/-/weak-mpl-1.0.0.tgz',
+        },
+      },
+    },
+    {
+      label: 'cyclic prod-a <-> prod-b with shared hoisted weak-mpl',
+      pkgJson: {
+        name: 'fixture-app',
+        version: '1.0.0',
+        license: 'MIT',
+        dependencies: { 'prod-a': '1.0.0' },
+        devDependencies: { 'dev-c': '1.0.0' },
+      },
+      packages: {
+        '': {
+          name: 'fixture-app',
+          version: '1.0.0',
+          dependencies: { 'prod-a': '1.0.0' },
+          devDependencies: { 'dev-c': '1.0.0' },
+        },
+        'node_modules/prod-a': {
+          version: '1.0.0',
+          license: 'MIT',
+          resolved: 'https://registry.npmjs.org/prod-a/-/prod-a-1.0.0.tgz',
+          dependencies: { 'prod-b': '1.0.0' },
+        },
+        'node_modules/prod-a/node_modules/prod-b': {
+          version: '1.0.0',
+          license: 'MIT',
+          resolved: 'https://registry.npmjs.org/prod-b/-/prod-b-1.0.0.tgz',
+          dependencies: { 'prod-a': '1.0.0', 'weak-mpl': '1.0.0' },
+        },
+        'node_modules/dev-c': {
+          version: '1.0.0',
+          license: 'MIT',
+          dev: true,
+          resolved: 'https://registry.npmjs.org/dev-c/-/dev-c-1.0.0.tgz',
+          dependencies: { 'weak-mpl': '1.0.0' },
+        },
+        'node_modules/weak-mpl': {
+          version: '1.0.0',
+          license: 'MPL-2.0',
+          dev: true,
+          resolved: 'https://registry.npmjs.org/weak-mpl/-/weak-mpl-1.0.0.tgz',
+        },
+      },
+    },
+    {
+      label: 'direct prod dep marked dev:true with MPL-2.0',
+      pkgJson: { name: 'fixture-app', version: '1.0.0', license: 'MIT', dependencies: { 'weak-mpl': '1.0.0' } },
+      packages: {
+        '': { name: 'fixture-app', version: '1.0.0', dependencies: { 'weak-mpl': '1.0.0' } },
+        'node_modules/weak-mpl': {
+          version: '1.0.0',
+          license: 'MPL-2.0',
+          dev: true,
+          resolved: 'https://registry.npmjs.org/weak-mpl/-/weak-mpl-1.0.0.tgz',
+        },
+      },
+    },
+  ];
+  for (const c of cases) {
+    const dir = makeTempFixture(t);
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(c.pkgJson, null, 2), 'utf8');
+    fs.writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify({ name: 'fixture-app', lockfileVersion: 3, packages: c.packages }, null, 2), 'utf8');
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4, `[${c.label}] expected exit 4`);
+    assert.equal(report.pass, false);
+    assert.ok(
+      report.violations.some(v => v.rule === 'LOCK_DEV_MISMATCH' && v.package === 'weak-mpl'),
+      `[${c.label}] expected LOCK_DEV_MISMATCH for weak-mpl, got ${JSON.stringify(report.violations)}`,
+    );
+    assert.ok(
+      report.violations.some(v => v.rule === 'UNAPPROVED_LICENSE' && v.package === 'weak-mpl'),
+      `[${c.label}] expected production UNAPPROVED_LICENSE for weak-mpl MPL-2.0, got ${JSON.stringify(report.violations)}`,
+    );
+  }
+
+  // 2b. Positive: pure devDependencies transitive dep and optional peer with dev:true + MPL-2.0 MUST pass
+  const okDir = makeTempFixture(t);
+  fs.writeFileSync(
+    path.join(okDir, 'package.json'),
+    JSON.stringify({
+      name: 'fixture-app',
+      version: '1.0.0',
+      license: 'MIT',
+      dependencies: { 'prod-ok': '1.0.0' },
+      devDependencies: { 'dev-a': '1.0.0' },
+      peerDependencies: { 'opt-peer-mpl': '1.0.0' },
+      peerDependenciesMeta: { 'opt-peer-mpl': { optional: true } },
+    }, null, 2),
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(okDir, 'package-lock.json'),
+    JSON.stringify({
+      name: 'fixture-app',
+      lockfileVersion: 3,
+      packages: {
+        '': {
+          name: 'fixture-app',
+          version: '1.0.0',
+          dependencies: { 'prod-ok': '1.0.0' },
+          devDependencies: { 'dev-a': '1.0.0' },
+          peerDependencies: { 'opt-peer-mpl': '1.0.0' },
+        },
+        'node_modules/prod-ok': {
+          version: '1.0.0',
+          license: 'MIT',
+          resolved: 'https://registry.npmjs.org/prod-ok/-/prod-ok-1.0.0.tgz',
+        },
+        'node_modules/dev-a': {
+          version: '1.0.0',
+          license: 'MIT',
+          dev: true,
+          resolved: 'https://registry.npmjs.org/dev-a/-/dev-a-1.0.0.tgz',
+          dependencies: { 'dev-sub-mpl': '1.0.0' },
+        },
+        'node_modules/dev-a/node_modules/dev-sub-mpl': {
+          version: '1.0.0',
+          license: 'MPL-2.0',
+          dev: true,
+          resolved: 'https://registry.npmjs.org/dev-sub-mpl/-/dev-sub-mpl-1.0.0.tgz',
+        },
+        'node_modules/opt-peer-mpl': {
+          version: '1.0.0',
+          license: 'MPL-2.0',
+          dev: true,
+          resolved: 'https://registry.npmjs.org/opt-peer-mpl/-/opt-peer-mpl-1.0.0.tgz',
+        },
+      },
+    }, null, 2),
+    'utf8',
+  );
+  const okRes = runGuard(okDir, ['--skip-installed-python']);
+  assert.equal(okRes.status, 0, `expected pure dev/optional-peer MPL-2.0 to pass, got ${JSON.stringify(okRes.report.violations)}`);
+  assert.equal(okRes.report.pass, true);
+});
+
+test('sbom-guard (negative+positive PR272 P1-3): pyproject.toml PEP 621 license.file and license-files MUST enforce boundary, symlink, copyleft, and sha256 pinning', (t) => {
+  // 3a. license = { file = "LICENSE" } with GPLv3 text
+  const dirGpl = makeTempFixture(t);
+  fs.writeFileSync(path.join(dirGpl, 'pyproject.toml'), '[project]\nname = "py-gpl"\nversion = "0.1.0"\nlicense = { file = "LICENSE" }\n', 'utf8');
+  fs.writeFileSync(path.join(dirGpl, 'LICENSE'), 'GNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007\n', 'utf8');
+  const resGpl = runGuard(dirGpl, ['--skip-installed-python']);
+  assert.equal(resGpl.status, 4);
+  assert.equal(resGpl.report.pass, false);
+  assert.ok(
+    resGpl.report.violations.some(v => v.rule === 'COPYLEFT_LICENSE_DENIED' && v.package === 'py-gpl'),
+    `expected COPYLEFT_LICENSE_DENIED for pyproject license.file GPLv3, got ${JSON.stringify(resGpl.report.violations)}`,
+  );
+
+  // 3b. license = { file = "LICENSE" } symlink to outside secret (no exfiltration)
+  const outsideDir = makeTempFixture(t);
+  const canary = 'PYPROJECT_SECRET_CANARY_42a1b2c3';
+  const outsideLic = path.join(outsideDir, 'OUTSIDE_LICENSE');
+  fs.writeFileSync(outsideLic, `Secret ${canary}\n`, 'utf8');
+  const dirSym = makeTempFixture(t);
+  writeNpmLockFixture(dirSym, 'safe-mit', '1.0.0', 'MIT');
+  fs.symlinkSync(outsideLic, path.join(dirSym, 'LICENSE'));
+  fs.writeFileSync(path.join(dirSym, 'pyproject.toml'), '[project]\nname = "py-sym"\nversion = "0.1.0"\nlicense = { file = "LICENSE" }\n', 'utf8');
+  const resSym = runGuard(dirSym, ['--skip-installed-python']);
+  assert.equal(resSym.status, 4);
+  assert.equal(resSym.report.pass, false);
+  assert.ok(
+    resSym.report.violations.some(v => v.rule === 'SYMLINK_MANIFEST_DENIED' && v.package === 'py-sym'),
+    `expected SYMLINK_MANIFEST_DENIED for pyproject license.file symlink, got ${JSON.stringify(resSym.report.violations)}`,
+  );
+  assert.equal(`${JSON.stringify(resSym.report)}\n${resSym.stderr}`.includes(canary), false, 'outside file content must never leak');
+
+  // 3c. license-files containing GPL or outside symlink (even when license = "MIT" is also present)
+  const dirFilesGpl = makeTempFixture(t);
+  fs.writeFileSync(path.join(dirFilesGpl, 'pyproject.toml'), '[project]\nname = "py-lf-gpl"\nversion = "0.1.0"\nlicense = "MIT"\nlicense-files = ["LICENSE", "COPYING"]\n', 'utf8');
+  fs.writeFileSync(path.join(dirFilesGpl, 'LICENSE'), 'MIT License\n', 'utf8');
+  fs.writeFileSync(path.join(dirFilesGpl, 'COPYING'), 'GNU LESSER GENERAL PUBLIC LICENSE\nVersion 3\n', 'utf8');
+  const resFilesGpl = runGuard(dirFilesGpl, ['--skip-installed-python']);
+  assert.equal(resFilesGpl.status, 4);
+  assert.equal(resFilesGpl.report.pass, false);
+  assert.ok(
+    resFilesGpl.report.violations.some(v => v.rule === 'COPYLEFT_LICENSE_DENIED' && v.package === 'py-lf-gpl'),
+    `expected COPYLEFT_LICENSE_DENIED for pyproject license-files GPL, got ${JSON.stringify(resFilesGpl.report.violations)}`,
+  );
+
+  const dirFilesSym = makeTempFixture(t);
+  writeNpmLockFixture(dirFilesSym, 'safe-mit', '1.0.0', 'MIT');
+  fs.writeFileSync(path.join(dirFilesSym, 'LICENSE'), 'MIT License\n', 'utf8');
+  fs.symlinkSync(outsideLic, path.join(dirFilesSym, 'COPYING'));
+  fs.writeFileSync(path.join(dirFilesSym, 'pyproject.toml'), '[project]\nname = "py-lf-sym"\nversion = "0.1.0"\nlicense-files = ["LICENSE", "COPYING"]\n', 'utf8');
+  const resFilesSym = runGuard(dirFilesSym, ['--skip-installed-python']);
+  assert.equal(resFilesSym.status, 4);
+  assert.equal(resFilesSym.report.pass, false);
+  assert.ok(
+    resFilesSym.report.violations.some(v => v.rule === 'SYMLINK_MANIFEST_DENIED' && v.package === 'py-lf-sym'),
+    `expected SYMLINK_MANIFEST_DENIED for pyproject license-files symlink, got ${JSON.stringify(resFilesSym.report.violations)}`,
+  );
+
+  // 3d. Unpinned benign license.file MUST fail closed with UNAPPROVED_LICENSE; sha256-pinned MUST pass
+  const dirPin = makeTempFixture(t);
+  const pyText = '[project]\nname = "py-pinned"\nversion = "0.1.0"\nlicense = { file = "LICENSE" }\n';
+  const licText = 'Permission is hereby granted, free of charge, custom MIT-like text.\n';
+  fs.writeFileSync(path.join(dirPin, 'pyproject.toml'), pyText, 'utf8');
+  fs.writeFileSync(path.join(dirPin, 'LICENSE'), licText, 'utf8');
+  const unpinnedRes = runGuard(dirPin, ['--skip-installed-python']);
+  assert.equal(unpinnedRes.status, 4);
+  assert.equal(unpinnedRes.report.pass, false);
+  assert.ok(
+    unpinnedRes.report.violations.some(v => v.rule === 'UNAPPROVED_LICENSE' && v.package === 'py-pinned'),
+    `expected UNAPPROVED_LICENSE for unpinned pyproject license.file, got ${JSON.stringify(unpinnedRes.report.violations)}`,
+  );
+
+  const customPolicyPath = path.join(dirPin, 'policy.json');
+  const basePolicy = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'license-sbom-policy.json'), 'utf8'));
+  basePolicy.reviewedUnlicensedPythonPackages = [
+    {
+      path: 'pyproject.toml',
+      name: 'py-pinned',
+      version: '0.1.0',
+      sha256: sha256LfNormalized(pyText),
+      licenseFileSha256: sha256LfNormalized(licText),
+      reason: 'test sha256-pinned PEP 621 license.file',
+    },
+  ];
+  fs.writeFileSync(customPolicyPath, JSON.stringify(basePolicy, null, 2), 'utf8');
+  const pinnedOk = runGuard(dirPin, ['--skip-installed-python', '--policy', customPolicyPath]);
+  assert.equal(pinnedOk.status, 0, `expected sha256-pinned pyproject license.file to pass, got ${JSON.stringify(pinnedOk.report.violations)}`);
+  assert.equal(pinnedOk.report.pass, true);
+
+  // Tampering LICENSE breaks the licenseFileSha256 pin and fails closed
+  fs.writeFileSync(path.join(dirPin, 'LICENSE'), `${licText}tampered\n`, 'utf8');
+  const tamperedRes = runGuard(dirPin, ['--skip-installed-python', '--policy', customPolicyPath]);
+  assert.equal(tamperedRes.status, 4);
+  assert.equal(tamperedRes.report.pass, false);
+  assert.ok(
+    tamperedRes.report.violations.some(v => v.rule === 'UNAPPROVED_LICENSE' && /sha256 mismatch/i.test(v.message)),
+    `expected UNAPPROVED_LICENSE sha256 mismatch after LICENSE tamper, got ${JSON.stringify(tamperedRes.report.violations)}`,
+  );
+
+  // 3e. Positive: explicit SPDX license = "MIT" with clean regular license-files passes
+  const dirOk = makeTempFixture(t);
+  fs.writeFileSync(path.join(dirOk, 'pyproject.toml'), '[project]\nname = "py-ok"\nversion = "0.1.0"\nlicense = "MIT"\nlicense-files = ["LICENSE"]\n', 'utf8');
+  fs.writeFileSync(path.join(dirOk, 'LICENSE'), 'MIT License\nCopyright 2026\n', 'utf8');
+  const resOk = runGuard(dirOk, ['--skip-installed-python']);
+  assert.equal(resOk.status, 0, `expected clean MIT + license-files to pass, got ${JSON.stringify(resOk.report.violations)}`);
+  assert.equal(resOk.report.pass, true);
 });
 
 // ───────────────────────── Real Repository Full Scan ─────────────────────────

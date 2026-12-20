@@ -2437,9 +2437,34 @@
       "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; all declared dependencies audited (MIT/Apache-2.0/Zlib/MPL-2.0, zero GPL/AGPL/LGPL/FSL); hash-pinned so any modification fails closed."
     },
     {
+      "path": "packages/r3d/sdk/app/package.json",
+      "sha256": "cf31078f86536d82bb7d6d6ac44b9449cfde865f076820462c8faa1189203c21",
+      "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; declares only peerDependencies react@19.2.0 (MIT, zero banned/VCS/copyleft); hash-pinned so any modification fails closed."
+    },
+    {
+      "path": "packages/r3d/sdk/audio/package.json",
+      "sha256": "6a03599467589c747a01b76006232382a11845ce4bfc4fdfe7641793fcbdd9fa",
+      "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; declares only peerDependencies react@19.2.0 (MIT, zero banned/VCS/copyleft); hash-pinned so any modification fails closed."
+    },
+    {
+      "path": "packages/r3d/sdk/character/package.json",
+      "sha256": "682f20642ff075b469a81749e3caa89f033e0528ae95f30b26e28e8ee485e5dc",
+      "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; declares only peerDependencies react@19.2.0 (MIT, zero banned/VCS/copyleft); hash-pinned so any modification fails closed."
+    },
+    {
       "path": "packages/r3d/sdk/cloud/deploy/cloudflare/package.json",
       "sha256": "0b817ed338fecdefbb85a97812b9c263f8d7eb1db99f429a0b69a0304a88c81c",
       "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; all declared dependencies audited (MIT/Apache-2.0/Zlib/MPL-2.0, zero GPL/AGPL/LGPL/FSL); hash-pinned so any modification fails closed."
+    },
+    {
+      "path": "packages/r3d/sdk/dev_tools/package.json",
+      "sha256": "700099ac6d9e50c39573c6f878df52ddfbb9684c8fac9dc392f2791a4ca49437",
+      "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; declares only peerDependencies react@19.2.0 (MIT, zero banned/VCS/copyleft); hash-pinned so any modification fails closed."
+    },
+    {
+      "path": "packages/r3d/sdk/modelling/package.json",
+      "sha256": "622d52923458e3f5a16b217b5edb3dc6b9f963736b4bd89c3d75c714041711e6",
+      "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; declares only peerDependencies react@19.2.0 (MIT, zero banned/VCS/copyleft); hash-pinned so any modification fails closed."
     },
     {
       "path": "packages/r3d/sdk/playable/package.json",
@@ -2467,9 +2492,24 @@
       "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; all declared dependencies audited (MIT/Apache-2.0/Zlib/MPL-2.0, zero GPL/AGPL/LGPL/FSL); hash-pinned so any modification fails closed."
     },
     {
+      "path": "packages/r3d/sdk/rune/package.json",
+      "sha256": "6c01a354338b24e199e02730581c20cc39de347908d1bf39140078f5c1550002",
+      "reason": "Pre-existing first-party @beiming-r3d/rune package.json without sibling package-lock.json or license field; declares only peerDependencies react@^19.2.0 (MIT, zero banned/VCS/copyleft); hash-pinned so any modification fails closed."
+    },
+    {
       "path": "packages/r3d/sdk/shell/package.json",
       "sha256": "5040b721209c806cd2ba7469e40384d171b98ce22edb768ff3f31950fb1abd77",
       "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; all declared dependencies audited (MIT/Apache-2.0/Zlib/MPL-2.0, zero GPL/AGPL/LGPL/FSL); hash-pinned so any modification fails closed."
+    },
+    {
+      "path": "packages/r3d/sdk/story/package.json",
+      "sha256": "0f7dcaaf6afc17551cbb740e2a867b2abf5d2ce91187a0053d0dbadf4efed1e6",
+      "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; declares only peerDependencies react@19.2.0 (MIT, zero banned/VCS/copyleft); hash-pinned so any modification fails closed."
+    },
+    {
+      "path": "packages/r3d/sdk/task/package.json",
+      "sha256": "31cc1cfa85243319638ca7aecf066a97f90a12981eef15331e451518dd9e6833",
+      "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; declares only peerDependencies react@19.2.0 (MIT, zero banned/VCS/copyleft); hash-pinned so any modification fails closed."
     },
     {
       "path": "packages/r3d/sdk/timeline/package.json",
@@ -2477,9 +2517,19 @@
       "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; all declared dependencies audited (MIT/Apache-2.0/Zlib/MPL-2.0, zero GPL/AGPL/LGPL/FSL); hash-pinned so any modification fails closed."
     },
     {
+      "path": "packages/r3d/sdk/ui/package.json",
+      "sha256": "f0768cc0d9a254939fd6a6786c37ecb699b8f88c42bfabc6158df163819b941e",
+      "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; declares only peerDependencies react@19.2.0 and react-reconciler@0.33.0 (MIT, zero banned/VCS/copyleft); hash-pinned so any modification fails closed."
+    },
+    {
       "path": "packages/r3d/sdk/ui/parity/package.json",
       "sha256": "0b8f02309991f41b0dbd690e9b62ca78ff39020eefab723c27b5a6f49ec0ed4c",
       "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; all declared dependencies audited (MIT/Apache-2.0/Zlib/MPL-2.0, zero GPL/AGPL/LGPL/FSL); hash-pinned so any modification fails closed."
+    },
+    {
+      "path": "packages/r3d/sdk/video/package.json",
+      "sha256": "6eedb3a270f50f0fbb37d111f5b40eafde9e61d53308a46d0fb9aad622192802",
+      "reason": "Pre-existing packages/r3d package.json without sibling package-lock.json; declares only peerDependencies react@19.2.0 (MIT, zero banned/VCS/copyleft); hash-pinned so any modification fails closed."
     },
     {
       "path": "packages/r3d/sdk/web/package.json",

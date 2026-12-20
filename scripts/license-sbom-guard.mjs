@@ -21,6 +21,7 @@ import {
   normalizePkgName,
   toPosix,
   hasSymlinkComponent,
+  isPathWithinRoot,
   sha256LfNormalized,
 } from './sbom/common.mjs';
 import {
@@ -236,6 +237,7 @@ export function scanRepositoryLicenses(options = {}) {
   } = options;
 
   const absRoot = path.resolve(root);
+  const realRoot = fs.realpathSync(absRoot);
   const policy = loadPolicy(policyPath);
   const walkResult = walkRepoFiles(absRoot, { policy });
   const files = walkResult.files;
@@ -382,7 +384,11 @@ export function scanRepositoryLicenses(options = {}) {
   const reviewedUnlicensedCargo = Array.isArray(policy.reviewedUnlicensedCargoCrates)
     ? policy.reviewedUnlicensedCargoCrates
     : [];
+  const reviewedUnlicensedPython = Array.isArray(policy.reviewedUnlicensedPythonPackages)
+    ? policy.reviewedUnlicensedPythonPackages
+    : [];
   const recordedUnlinkedNpm = new Set();
+  const emittedLockDevKeys = new Set();
 
   const findPinnedNpmLockSource = (srcPosix, name, version, resolved) =>
     reviewedNpmNonRegistrySources.find(ex =>
@@ -447,6 +453,79 @@ export function scanRepositoryLicenses(options = {}) {
     return null;
   };
   const COPYLEFT_TEXT_RE = /GNU\s+(?:AFFERO\s+|LESSER\s+|LIBRARY\s+)?GENERAL\s+PUBLIC\s+LICENSE/i;
+  const validateDeclaredLicenseFiles = (resolvedPkg, srcPosix, licFiles) => {
+    const fileShas = new Map();
+    for (const licFile of licFiles) {
+      const licTarget = path.resolve(absRoot, path.dirname(srcPosix), licFile);
+      const check = hasSymlinkComponent(absRoot, licTarget);
+      if (!check.ok) {
+        violations.push({
+          rule: check.isSymlink || /escapes/.test(check.reason) ? 'SYMLINK_MANIFEST_DENIED' : 'MISSING_LICENSE',
+          ecosystem: resolvedPkg.ecosystem,
+          package: resolvedPkg.name,
+          version: resolvedPkg.version,
+          license: `license-file:${licFile}`,
+          source: srcPosix,
+          message: `${resolvedPkg.ecosystem}:${resolvedPkg.name}@${resolvedPkg.version} license-file "${licFile}" failed check: ${check.reason}`,
+        });
+        return { ok: false, fileShas };
+      }
+      if (!check.stat.isFile()) {
+        violations.push({
+          rule: 'MISSING_LICENSE',
+          ecosystem: resolvedPkg.ecosystem,
+          package: resolvedPkg.name,
+          version: resolvedPkg.version,
+          license: `license-file:${licFile}`,
+          source: srcPosix,
+          message: `${resolvedPkg.ecosystem}:${resolvedPkg.name}@${resolvedPkg.version} license-file "${licFile}" is not a regular file`,
+        });
+        return { ok: false, fileShas };
+      }
+      let realLicTarget;
+      try {
+        realLicTarget = fs.realpathSync(licTarget);
+      } catch (err) {
+        violations.push({
+          rule: 'MISSING_LICENSE',
+          ecosystem: resolvedPkg.ecosystem,
+          package: resolvedPkg.name,
+          version: resolvedPkg.version,
+          license: `license-file:${licFile}`,
+          source: srcPosix,
+          message: `${resolvedPkg.ecosystem}:${resolvedPkg.name}@${resolvedPkg.version} license-file "${licFile}" failed realpath check (${err?.code || 'error'})`,
+        });
+        return { ok: false, fileShas };
+      }
+      if (!isPathWithinRoot(realLicTarget, realRoot)) {
+        violations.push({
+          rule: 'SYMLINK_MANIFEST_DENIED',
+          ecosystem: resolvedPkg.ecosystem,
+          package: resolvedPkg.name,
+          version: resolvedPkg.version,
+          license: `license-file:${licFile}`,
+          source: srcPosix,
+          message: `${resolvedPkg.ecosystem}:${resolvedPkg.name}@${resolvedPkg.version} license-file "${licFile}" resolves outside repository root`,
+        });
+        return { ok: false, fileShas };
+      }
+      const licText = fs.readFileSync(realLicTarget, 'utf8');
+      fileShas.set(licFile, sha256LfNormalized(licText));
+      if (COPYLEFT_TEXT_RE.test(licText)) {
+        violations.push({
+          rule: 'COPYLEFT_LICENSE_DENIED',
+          ecosystem: resolvedPkg.ecosystem,
+          package: resolvedPkg.name,
+          version: resolvedPkg.version,
+          license: `license-file:${licFile}`,
+          source: srcPosix,
+          message: `${resolvedPkg.ecosystem}:${resolvedPkg.name}@${resolvedPkg.version} license-file "${licFile}" contains copyleft GPL/LGPL/AGPL license text`,
+        });
+        return { ok: false, fileShas };
+      }
+    }
+    return { ok: true, fileShas };
+  };
 
   for (const pkg of allPkgs) {
     byEcosystem[pkg.ecosystem] = (byEcosystem[pkg.ecosystem] || 0) + 1;
@@ -578,7 +657,10 @@ export function scanRepositoryLicenses(options = {}) {
           });
           continue;
         }
-        if (!pkg.isDev && pkg.topLockEntry.dev === true) {
+        if (!pkg.isDev && !pkg.isOptionalPeer && pkg.topLockEntry.dev === true) {
+          if (pkg.topLockEntry.lockKey) {
+            emittedLockDevKeys.add(`${pkg.topLockEntry.source}::${pkg.topLockEntry.lockKey}`);
+          }
           violations.push({
             rule: 'LOCK_DEV_MISMATCH',
             ecosystem: 'npm',
@@ -678,6 +760,24 @@ export function scanRepositoryLicenses(options = {}) {
         message: `npm:${pkg.name}@${pkg.version} declared in "${srcPosix}" is not covered by a sibling package-lock.json entry${detail}`,
       });
       continue;
+    }
+
+    // Catch transitive or nested production-reachable lock entries marked dev: true.
+    // Do NOT continue: fall through so license evaluation runs strictly as production (isDev=false).
+    if (pkg.ecosystem === 'npm' && pkg.isLockEntry && pkg.lockDevMismatch) {
+      const lockDevId = `${toPosix(pkg.source)}::${pkg.lockKey || pkg.name}`;
+      if (!emittedLockDevKeys.has(lockDevId)) {
+        emittedLockDevKeys.add(lockDevId);
+        violations.push({
+          rule: 'LOCK_DEV_MISMATCH',
+          ecosystem: 'npm',
+          package: pkg.name,
+          version: pkg.version,
+          license: pkg.license || '',
+          source: pkg.source,
+          message: `npm:${pkg.name}@${pkg.version} (${pkg.lockKey || pkg.name}) is reachable from production dependencies but marked dev: true in "${pkg.source}"`,
+        });
+      }
     }
 
     if (pkg.isUnverifiedSource) {
@@ -843,34 +943,9 @@ export function scanRepositoryLicenses(options = {}) {
         const srcPosix = toPosix(resolvedPkg.source);
         let actualLicFileSha = null;
         if (resolvedPkg.packageLicenseFile) {
-          const licTarget = path.resolve(absRoot, path.dirname(srcPosix), resolvedPkg.packageLicenseFile);
-          const check = hasSymlinkComponent(absRoot, licTarget);
-          if (!check.ok) {
-            violations.push({
-              rule: check.isSymlink || /escapes/.test(check.reason) ? 'SYMLINK_MANIFEST_DENIED' : 'MISSING_LICENSE',
-              ecosystem: 'cargo',
-              package: resolvedPkg.name,
-              version: resolvedPkg.version,
-              license: `license-file:${resolvedPkg.packageLicenseFile}`,
-              source: srcPosix,
-              message: `cargo:${resolvedPkg.name}@${resolvedPkg.version} license-file "${resolvedPkg.packageLicenseFile}" failed check: ${check.reason}`,
-            });
-            continue;
-          }
-          const licText = fs.readFileSync(licTarget, 'utf8');
-          actualLicFileSha = sha256LfNormalized(licText);
-          if (COPYLEFT_TEXT_RE.test(licText)) {
-            violations.push({
-              rule: 'COPYLEFT_LICENSE_DENIED',
-              ecosystem: 'cargo',
-              package: resolvedPkg.name,
-              version: resolvedPkg.version,
-              license: `license-file:${resolvedPkg.packageLicenseFile}`,
-              source: srcPosix,
-              message: `cargo:${resolvedPkg.name}@${resolvedPkg.version} license-file "${resolvedPkg.packageLicenseFile}" contains copyleft GPL/LGPL/AGPL license text`,
-            });
-            continue;
-          }
+          const licCheck = validateDeclaredLicenseFiles(resolvedPkg, srcPosix, [resolvedPkg.packageLicenseFile]);
+          if (!licCheck.ok) continue;
+          actualLicFileSha = licCheck.fileShas.get(resolvedPkg.packageLicenseFile) || null;
         }
         const pinnedCargoEx = reviewedUnlicensedCargo.find(ex =>
           ex && toPosix(ex.path) === srcPosix
@@ -907,6 +982,90 @@ export function scanRepositoryLicenses(options = {}) {
       }
     }
 
+    // Enforce PEP 621 project.license.file and project.license-files boundary, symlink, copyleft, and sha256 pinning.
+    if (resolvedPkg.ecosystem === 'python' && resolvedPkg.isManifestRoot) {
+      const srcPosix = toPosix(resolvedPkg.source);
+      if (resolvedPkg.invalidLicenseFile) {
+        violations.push({
+          rule: 'UNAPPROVED_LICENSE',
+          ecosystem: 'python',
+          package: resolvedPkg.name,
+          version: resolvedPkg.version,
+          license: 'license-file:(invalid)',
+          source: srcPosix,
+          message: `python:${resolvedPkg.name}@${resolvedPkg.version} declares an invalid non-string or empty project.license.file / project.license-files entry`,
+        });
+        continue;
+      }
+      const declaredLicFiles = [];
+      if (resolvedPkg.licenseFile) declaredLicFiles.push(resolvedPkg.licenseFile);
+      if (Array.isArray(resolvedPkg.licenseFiles)) {
+        for (const f of resolvedPkg.licenseFiles) {
+          if (!declaredLicFiles.includes(f)) declaredLicFiles.push(f);
+        }
+      }
+      if (declaredLicFiles.length > 0) {
+        const licCheck = validateDeclaredLicenseFiles(resolvedPkg, srcPosix, declaredLicFiles);
+        if (!licCheck.ok) continue;
+
+        if (!resolvedPkg.hasLicenseField) {
+          const primaryFileSha = resolvedPkg.licenseFile ? (licCheck.fileShas.get(resolvedPkg.licenseFile) || null) : null;
+          const matchesLicFilePin = (ex) => {
+            if (ex.licenseFileSha256) {
+              if (!primaryFileSha && declaredLicFiles.length !== 1) return false;
+              const checkSha = primaryFileSha || licCheck.fileShas.get(declaredLicFiles[0]);
+              if (!checkSha || String(ex.licenseFileSha256).trim().toLowerCase() !== checkSha) return false;
+            }
+            if (ex.licenseFilesSha256 && typeof ex.licenseFilesSha256 === 'object') {
+              for (const f of declaredLicFiles) {
+                const expectedSha = ex.licenseFilesSha256[f];
+                if (typeof expectedSha !== 'string' || expectedSha.trim().toLowerCase() !== licCheck.fileShas.get(f)) {
+                  return false;
+                }
+              }
+            }
+            return true;
+          };
+          const pinPool = [
+            ...reviewedUnlicensedPython,
+            ...(policy.reviewedExceptions || []).filter(ex => ex && ex.ecosystem === 'python' && ex.path && ex.sha256),
+          ];
+          const pinnedPyEx = pinPool.find(ex =>
+            ex && toPosix(ex.path) === srcPosix
+            && typeof ex.sha256 === 'string'
+            && ex.sha256.trim().toLowerCase() === String(resolvedPkg.manifestSha256 || '').toLowerCase()
+            && matchesLicFilePin(ex),
+          );
+          if (pinnedPyEx) {
+            evaluatedLicenseCount++;
+            reviewedExceptions.push({
+              ecosystem: 'python',
+              package: resolvedPkg.name,
+              version: resolvedPkg.version,
+              license: `license-file:${declaredLicFiles.join(',')}`,
+              source: srcPosix,
+              reason: pinnedPyEx.reason,
+            });
+            continue;
+          }
+          const pathMatch = pinPool.find(ex => ex && toPosix(ex.path) === srcPosix);
+          const detail = pathMatch
+            ? ` (pinned sha256 mismatch: expected ${pathMatch.sha256}, got ${resolvedPkg.manifestSha256})`
+            : '';
+          violations.push({
+            rule: 'UNAPPROVED_LICENSE',
+            ecosystem: 'python',
+            package: resolvedPkg.name,
+            version: resolvedPkg.version,
+            license: `license-file:${declaredLicFiles.join(',')}`,
+            source: srcPosix,
+            message: `python:${resolvedPkg.name}@${resolvedPkg.version} uses unpinned license-file "${declaredLicFiles.join(', ')}"${detail}`,
+          });
+          continue;
+        }
+      }
+    }
+
     const licKey = resolvedPkg.license ? resolvedPkg.license : '(undeclared)';
     if (!resolvedPkg.isDeclaredOnly) {
       licenseDistribution[licKey] = (licenseDistribution[licKey] || 0) + 1;
@@ -934,7 +1093,9 @@ export function scanRepositoryLicenses(options = {}) {
       continue;
     }
 
-    const isDevOrVendored = Boolean(resolvedPkg.isDev) || toPosix(resolvedPkg.source).includes('/vendor/');
+    const isDevOrVendored = resolvedPkg.lockDevMismatch
+      ? false
+      : (Boolean(resolvedPkg.isDev) || toPosix(resolvedPkg.source).includes('/vendor/'));
     const verdict = evaluateLicenseExpression(resolvedPkg.license, policy, { isDevOrVendored });
     if (verdict.status === 'allowed') continue;
 
