@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  EXIT, ROOT, CliError, parseArgs, envelope, writeReport, run, parseTap, discover, probeCapability, resolvePython,
+  EXIT, ROOT, NODE_TEST_V8_FLAGS, CliError, parseArgs, envelope, writeReport, run, parseTap, discover, probeCapability, resolvePython,
   pythonEnv, pyWorkersFor, isSerialTest, escapeRegExp, declaredDeps, missingDependency, onSignals, table, isMain,
 } from '../../tools/run-tests.mjs';
 import { audioWeight, splitWindows, splitBeiming, splitAudioPy, splitEngine, splitCi } from './shards.mjs';
@@ -181,7 +181,7 @@ async function runPythonPhase(files, py, suite, { root, skipGrep, timeoutMs, alo
 async function runNodePhase(files, suite, { root, skipGrep, timeoutMs, alone, env, isInterrupted }) {
   const config = suite.config;
   const args = [
-    '--test', '--test-reporter=spec', '--test-reporter-destination=stderr', '--test-reporter=tap', '--test-reporter-destination=stdout',
+    '--test', ...NODE_TEST_V8_FLAGS, '--test-reporter=spec', '--test-reporter-destination=stderr', '--test-reporter=tap', '--test-reporter-destination=stdout',
     ...skipGrep.map(k => `--test-skip-pattern=${escapeRegExp(k)}`),
     alone || config.concurrency ? `--test-concurrency=${alone ? 1 : config.concurrency}` : null,
     !alone && config.testTimeoutSec ? `--test-timeout=${config.testTimeoutSec * 1000}` : null,

@@ -723,9 +723,16 @@ function flushBuffered(s, r, ctx) {
   if (ctx.stderrMode === 'capture' && r.stderr) process.stderr.write(`\n──── ${s.id} 的输出 ────\n${r.stderr}${r.stderr.endsWith('\n') ? '' : '\n'}`);
 }
 
+// 根治 Node.js v22/v24 进程退出期 V8 后台并发编译与主线程 DrainTasks/Shutdown 的 ABBA 死锁（nodejs/node#54918、#64274、#67596）：
+// 同步高频计算单测（如 tests/native/intrinsic-pbr-toksvig.test.mjs）在全部用例通过后立刻退出，主线程进入
+// NodePlatform::DrainTasks 等待后台平台线程完成，而后台 TurboFan/Sparkplug 编译线程在本地堆分配触发
+// CollectionBarrier::AwaitCollectionBackground 时死等主线程 GC，导致子进程挂满 300s --test-timeout。
+// 禁用后台并发编译让编译在主线程同步完成，从根源消除互锁；不放宽超时、不加 --test-force-exit、不掩盖句柄泄漏。
+export const NODE_TEST_V8_FLAGS = Object.freeze(['--no-concurrent-recompilation', '--no-concurrent-sparkplug']);
+
 async function runNodeSuite(s, ctx, { serial = false } = {}) {
   const c = s.config;
-  const args = ['--test', '--test-reporter=spec', '--test-reporter-destination=stderr', '--test-reporter=tap', '--test-reporter-destination=stdout'];
+  const args = ['--test', ...NODE_TEST_V8_FLAGS, '--test-reporter=spec', '--test-reporter-destination=stderr', '--test-reporter=tap', '--test-reporter-destination=stdout'];
   // --grep / --skip-grep 是「名字含这段文字」，node 的参数是正则：转义后再传
   if (ctx.grep) args.push(`--test-name-pattern=${escapeRegExp(ctx.grep)}`);
   for (const k of ctx.skipGrep) args.push(`--test-skip-pattern=${escapeRegExp(k)}`);

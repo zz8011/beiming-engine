@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_AFFECTED_BUDGET_MS, DEFAULT_BUDGET_MS, LIGHT_NODE_DOMAINS, REPO, WARN_MS, ciPassed, collectFiles, collectPushBlobs, command, coreRenderSplitJob, coreSplitSymlinks, findPython, partitionBlobs, planChecks, preparePushRangeShared, pushBase, pushRangeGitdir, resolveAffectedDomains, runChecks, runWithDeadline, testCounts, validateTrackPolicy } from '../../tools/pre-push-check.mjs';
 import { alive, makeRepo, runNode, waitFor } from './helpers.mjs';
-import { policy, tempGit } from './pre-push-fixture.mjs';
+import { policy, runScopedChecks, tempGit } from './pre-push-fixture.mjs';
 // 在临时目录里放一份被改坏的策略，返回校验结果
 const broken = (mutate, extra = {}) => {
   const copy = structuredClone(policy);
@@ -389,7 +389,7 @@ test('总耗时超预算：子进程到预算被终止记为失败，整包退�
 test('有待检 .mjs 却没有 eslint：这一项 Fail-Closed，整包退出 4，不静默放行', { timeout: 60000 }, async () => {
   const lines = [];
   const files = { base: null, staged: ['tools/pre-push-check.mjs'], pushed: [], files: ['tools/pre-push-check.mjs'], error: null };
-  const r = await runChecks({ out: t => lines.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0: Date.now(), deadline: Date.now() + 60000, files, eslintOk: false });
+  const r = await runScopedChecks({ out: t => lines.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0: Date.now(), deadline: Date.now() + 60000, files, eslintOk: false });
   assert.equal(r.exitCode, 4);
   assert.equal(r.data.passed, r.data.total - 1);
   const lint = r.data.results.find(x => x.label.startsWith('ESLint'));
@@ -418,7 +418,7 @@ test('runChecks 端到端负向回归：透传 j.prepare().env，待推送提交
     assert.deepEqual(f.pushed, ['b.mjs']);
     const lines = [];
     const t0 = Date.now();
-    const r = await runChecks({ out: t => lines.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0, deadline: t0 + 60000, root });
+    const r = await runScopedChecks({ out: t => lines.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0, deadline: t0 + 60000, root });
     assert.equal(r.exitCode, 4, `应拦截待推送提交中的本机路径，实际输出：\n${lines.join('\n')}`);
     const scan = r.data.results.find(x => x.label === '合规扫描（待推送提交 1 个文件）');
     assert.ok(scan, `缺少待推送合规扫描项：${JSON.stringify(r.data.results)}`);
@@ -456,7 +456,7 @@ test('中间提交引入本机路径后由后续提交删除或还原：base...H
 
     const lines = [];
     const t0 = Date.now();
-    const r = await runChecks({ out: t => lines.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0, deadline: t0 + 60000, root: repoDel.root });
+    const r = await runScopedChecks({ out: t => lines.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0, deadline: t0 + 60000, root: repoDel.root });
     assert.equal(r.exitCode, 4, `中间提交删除后仍应拦截：\n${lines.join('\n')}`);
     assert.match(lines.join('\n'), /comp\.local-paths/);
   } finally { repoDel.cleanup(); }
@@ -483,7 +483,7 @@ test('中间提交引入本机路径后由后续提交删除或还原：base...H
 
     const lines = [];
     const t0 = Date.now();
-    const r = await runChecks({ out: t => lines.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0, deadline: t0 + 60000, root: repoRev.root });
+    const r = await runScopedChecks({ out: t => lines.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0, deadline: t0 + 60000, root: repoRev.root });
     assert.equal(r.exitCode, 4, `中间提交还原后仍应拦截：\n${lines.join('\n')}`);
     assert.match(lines.join('\n'), /comp\.local-paths/);
   } finally { repoRev.cleanup(); }
@@ -554,7 +554,7 @@ test('纯删除提交 --with-affected 回归：deleted 路径命中受影响轻�
     assert.deepEqual(f.pushed, []);
     assert.deepEqual(f.deleted, ['tests/routes/obsolete.test.mjs']);
     const lines = [], t0 = Date.now();
-    const r = await runChecks({ out: t => lines.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0, deadline: t0 + 60000, root: e2eRepo.root, withAffected: true });
+    const r = await runScopedChecks({ out: t => lines.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0, deadline: t0 + 60000, root: e2eRepo.root, withAffected: true });
     assert.equal(r.exitCode, undefined, `纯删除提交端到端受影响域快测应通过：\n${lines.join('\n')}`);
     assert.equal(r.data.files.deleted, 1);
     const aff = r.data.results.find(x => x.label === '受影响域快测（routes）');
@@ -574,7 +574,7 @@ test('--with-affected 端到端：命中纯 Node 轻量测试域时真跑 run-te
     fs.writeFileSync(path.join(root, 'tests/routes/smoke.test.mjs'), "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('ok', () => assert.equal(1 + 1, 2));\n");
     git('add', '--', 'tests/routes/smoke.test.mjs');
     const l1 = [], t1 = Date.now();
-    const r1 = await runChecks({ out: t => l1.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0: t1, deadline: t1 + 60000, root, withAffected: true });
+    const r1 = await runScopedChecks({ out: t => l1.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0: t1, deadline: t1 + 60000, root, withAffected: true });
     assert.equal(r1.exitCode, undefined, `受影响域 routes 应通过：\n${l1.join('\n')}`);
     assert.equal(r1.data.withAffected, true);
     const aff1 = r1.data.results.find(x => x.label === '受影响域快测（routes）');
@@ -585,7 +585,7 @@ test('--with-affected 端到端：命中纯 Node 轻量测试域时真跑 run-te
     fs.writeFileSync(path.join(root, 'tests/routes/smoke.test.mjs'), "import test from 'node:test';\ntest('ok', () => {});\ntest('sk', { skip: 'sim' }, () => {});\n");
     git('add', '--', 'tests/routes/smoke.test.mjs');
     const l2 = [], t2 = Date.now();
-    const r2 = await runChecks({ out: t => l2.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0: t2, deadline: t2 + 60000, root, withAffected: true });
+    const r2 = await runScopedChecks({ out: t => l2.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0: t2, deadline: t2 + 60000, root, withAffected: true });
     assert.equal(r2.exitCode, 4, `skipped > 0 必须被零跳测守卫拦截：\n${l2.join('\n')}`);
     const aff2 = r2.data.results.find(x => x.label === '受影响域快测（routes）');
     assert.equal(aff2.ok, false);
@@ -600,7 +600,7 @@ test('core-render 拆仓边界快照隔离：纳入 planChecks，Git 仓库只�
   const { root, cleanup } = makeRepo({ '.orca/track-policy.json': JSON.stringify(policy), [cargoPath]: cargo, [libPath]: 'pub fn ok() {}\n' }, { git: true });
   const run = async () => {
     const out = [], t0 = Date.now();
-    const res = await runChecks({ out: t => out.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0, deadline: t0 + 60000, root });
+    const res = await runScopedChecks({ out: t => out.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0, deadline: t0 + 60000, root });
     return { res, split: res.data.results.find(x => x.label === 'core-render 拆仓边界'), log: out.join('\n') };
   };
   try {
@@ -703,7 +703,7 @@ test('多层待推送并发合规扫描：共享只读基准索引与有界并�
     // 端到端 runChecks：并发合规扫描必须 100% 截获隐藏在第 3 层的本机路径违规（exitCode 4）
     const lines = [];
     const t0 = Date.now();
-    const r = await runChecks({ out: t => lines.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0, deadline: t0 + 60000, root: repoFail.root });
+    const r = await runScopedChecks({ out: t => lines.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0, deadline: t0 + 60000, root: repoFail.root });
     assert.equal(r.exitCode, 4, `并发合规扫描必须截获隐藏在第 3 层的本机路径违规：\n${lines.join('\n')}`);
     const scan = r.data.results.find(x => x.label.startsWith('合规扫描（待推送提交'));
     assert.ok(scan, `缺少待推送合规扫描项：${JSON.stringify(r.data.results)}`);
@@ -729,7 +729,7 @@ test('多层待推送并发合规扫描：共享只读基准索引与有界并�
     const fOk = collectFiles(repoOk.root);
     assert.equal(partitionBlobs(fOk.pushedBlobs).length, 4);
     const lOk = [], tOk = Date.now();
-    const rOk = await runChecks({ out: t => lOk.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0: tOk, deadline: tOk + 60000, root: repoOk.root });
+    const rOk = await runScopedChecks({ out: t => lOk.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0: tOk, deadline: tOk + 60000, root: repoOk.root });
     assert.equal(rOk.exitCode, undefined, `全清洁 4 层历史并发合规扫描应全部通过：\n${lOk.join('\n')}`);
     const scanOk = rOk.data.results.find(x => x.label.startsWith('合规扫描（待推送提交'));
     assert.equal(scanOk.ok, true);
