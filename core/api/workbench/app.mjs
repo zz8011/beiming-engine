@@ -102,6 +102,8 @@ export function createWorkbenchApp({
     AudioContextImpl,
     fetchImpl,
     headers: token ? { authorization: `Bearer ${token}` } : null,
+    baseUrl,
+    URLImpl,
   });
   const imageLoader = createAuthImageLoader({ token, baseUrl, fetchImpl, URLImpl, AbortControllerImpl, maxCacheEntries });
 
@@ -199,6 +201,20 @@ export function createWorkbenchApp({
     renderAll();
   }
 
+  // 选中没动、只是 rev 变了：把在途 auto-probe 原地换到新 rev 的同一帧上重发，Surface 1 的选中状态不动。
+  // 未选帧时 selectedFrame 只是占位 0：走 selectFrame 会把试渲锚到这个镜头范围之外的帧，还把 hasSelectedFrame
+  // 置真，本镜头之后的帧再也选不上。
+  function reanchorAutoProbe() {
+    const shotId = framesState.selectedShotId ?? probeController.overlay.shotId;
+    probeController.selectShot({
+      shotId,
+      frame: framesState.hasSelectedFrame ? framesState.selectedFrame : probeController.overlay.frame,
+      baseRev: currentRev(),
+      cards: cardsForShot(shotId),
+    });
+    renderAll();
+  }
+
   function jumpToQaTarget(target) {
     if (!target || typeof target !== 'object') return false;
     return selectFrame({
@@ -244,10 +260,12 @@ export function createWorkbenchApp({
         const sameTarget = probeController.overlay.shotId === framesState.selectedShotId
           && probeController.overlay.frame === framesState.selectedFrame
           && probeController.overlay.baseRev === currentRev();
-        const ok = selectFrame(
-          { shotId: framesState.selectedShotId, frame: framesState.selectedFrame },
-          { preserveInFlight: wasAutoProbing && sameTarget },
-        );
+        const ok = selectionBefore === selectionAfter
+          ? reanchorAutoProbe()
+          : selectFrame(
+            { shotId: framesState.selectedShotId, frame: framesState.selectedFrame },
+            { preserveInFlight: wasAutoProbing && sameTarget },
+          );
         if (ok !== false && wasAutoProbing && !probeController.stats.autoProbing) {
           probeController.dispatchProbe({ auto: true }).catch(() => { /* 失败原文显示在画面里 */ });
           renderProbe();
@@ -261,7 +279,7 @@ export function createWorkbenchApp({
     } else if (type === 'film.rev.bumped' && Number.isInteger(payload.rev)) {
       framesState.rev = Math.max(framesState.rev, payload.rev);
     } else if (type === 'audio.stems.ready' && payload.stems) {
-      audioMixer.loadStems(payload.stems);
+      audioMixer.loadStems(payload.stems).catch(() => { /* 失败已记在各轨的 status/error 上；这里只保证事件处理不留 unhandledRejection */ });
     }
     if (!selectedByEvent) {
       eventsView?.render();

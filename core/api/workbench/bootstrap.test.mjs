@@ -636,3 +636,91 @@ test('EXP-PR241-P2-1: 首帧自动试渲期间 SSE 回放同帧不中止、异�
   assert.equal(manual.probes[1].signal.aborted, true);
   assert.equal((await pMan).aborted, true);
 });
+
+test('PR290-P1-1: 工作台把 baseUrl 交给分轨混音器——同源 /v1/ 分轨带 Bearer，外站分轨不带任何 headers', async (t) => {
+  const apiBase = 'http://127.0.0.1:4321';
+  const fetches = [];
+  const app = createWorkbenchApp({
+    rootEl: makeRoot().root, filmId: 'f_stems', baseUrl: `${apiBase}/`, token: 'tok_stems',
+    fetchImpl: async (url, init) => {
+      fetches.push([url, init]);
+      return { ok: true, status: 200, async arrayBuffer() { return new ArrayBuffer(0); } };
+    },
+  });
+  t.after(() => app.dispose());
+  app.handleEvent({ seq: 1, type: 'audio.stems.ready', payload: { rev: 1, stems: { vo: '/v1/films/f1/stems/vo.wav', music: '//evil.example/steal.wav' } } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(fetches, [
+    [`${apiBase}/v1/films/f1/stems/vo.wav`, { headers: { authorization: 'Bearer tok_stems' } }],
+    ['//evil.example/steal.wav', undefined],
+  ]);
+});
+
+test('PR290-P1-2: 分轨加载经 audio.stems.ready 触发而同步失败时，handleEvent 不留下 unhandledRejection', async (t) => {
+  // fetchImpl: undefined 走的是默认参数 globalThis.fetch，置空后与 null 同为「取不到 fetch」。
+  const savedFetch = Object.getOwnPropertyDescriptor(globalThis, 'fetch');
+  Object.defineProperty(globalThis, 'fetch', { value: undefined, configurable: true, writable: true });
+  t.after(() => { if (savedFetch) Object.defineProperty(globalThis, 'fetch', savedFetch); else delete globalThis.fetch; });
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+  const event = { seq: 1, type: 'audio.stems.ready', payload: { rev: 1, stems: { vo: '/v1/films/f1/stems/vo.wav', music: '/v1/films/f1/stems/music.wav' } } };
+  const tracks = [];
+  for (const fetchImpl of [null, undefined, () => { throw new Error('sync boom'); }]) {
+    const app = createWorkbenchApp({ rootEl: makeRoot().root, filmId: 'f_stems', fetchImpl });
+    app.handleEvent(event);
+    tracks.push(...['vo', 'music'].map((name) => app.audioMixer.getSnapshot().tracks.find((track) => track.name === name)));
+    app.dispose();
+  }
+  // 混音器自己也结不清的回执（异常对象的 message 一读就抛，catch 里记错误态时二次抛出）同样要由调用处接住。
+  const hostile = createWorkbenchApp({
+    rootEl: makeRoot().root, filmId: 'f_stems',
+    fetchImpl: () => Promise.reject({ get message() { throw new Error('getter boom'); } }),
+  });
+  t.after(() => hostile.dispose());
+  hostile.handleEvent(event);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(unhandled, [], '分轨加载失败的回执必须在调用处接住');
+  assert.deepEqual([...new Set(tracks.map((track) => track.status))], ['error'], '失败原文记在轨上');
+  assert.deepEqual([...new Set(tracks.map((track) => track.error))].sort(), ['fetch unavailable', 'sync boom']);
+});
+
+test('PR290-P1-3 Non-Mutating Auto-Probe Re-Anchor：锁定非首镜头时遇 rev 变更，auto-probe 重锚到同一帧的新 rev，不篡改选中帧', (t) => {
+  const probes = [];
+  const app = createWorkbenchApp({
+    rootEl: makeRoot({ mountAll: true }).root, filmId: 'f_reanchor', initialRev: 1,
+    initialShotId: 's02', initialSelectedShotId: 's02', shotRanges: new Map([['s01', [0, 24]], ['s02', [24, 48]]]),
+    fetchImpl: (url, init = {}) => {
+      if (!String(url).includes('/probe')) return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true }) });
+      return new Promise((resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })));
+        probes.push({ body: JSON.parse(init.body), signal: init.signal, resolve: () => resolve({ ok: true, status: 200, json: async () => ({ ok: true }) }) });
+      });
+    },
+  });
+  // 断言全部同步得出；收尾把在途试渲都结算掉，回归时用例不会挂在永不回包的请求上。
+  t.after(() => { for (const probe of probes) probe.resolve(); app.dispose(); });
+  const target = (probe) => [probe.body.shotId, probe.body.frame, probe.body.baseRev];
+
+  app.probeController.dispatchProbe({ auto: true });
+  assert.deepEqual(target(probes[0]), ['s02', 24, 1], '打开页面先渲锁定镜头的首帧 s02:24');
+  app.handleEvent({ seq: 1, type: 'film.rev.bumped', payload: { rev: 4 } });
+  app.handleEvent({ seq: 2, type: 'frame.ready', payload: { shotId: 's01', frame: 0, rev: 4 } });
+
+  // (a) 旧 rev 的 auto-probe 被中止，按 s02:24@rev4 重发，而不是未选帧的占位帧 s02:0
+  assert.equal(probes[0].signal.aborted, true);
+  assert.deepEqual(probes.map(target), [['s02', 24, 1], ['s02', 24, 4]]);
+  // (b) 别的镜头来了帧不等于人选了帧：未选帧状态原样保留
+  assert.deepEqual(
+    [app.framesState.selectedShotId, app.framesState.selectedFrame, app.framesState.hasSelectedFrame],
+    ['s02', 0, false],
+  );
+  // (c) s02 自己的真实帧到了：照常选中，不被上一步锁死在镜头范围外的帧 0
+  app.handleEvent({ seq: 3, type: 'frame.ready', payload: { shotId: 's02', frame: 30, rev: 4 } });
+  assert.deepEqual(
+    [app.framesState.selectedShotId, app.framesState.selectedFrame, app.framesState.hasSelectedFrame],
+    ['s02', 30, true],
+  );
+  assert.deepEqual(target(probes.at(-1)), ['s02', 30, 4], '试渲目标跟着选中的 s02:30 走');
+});

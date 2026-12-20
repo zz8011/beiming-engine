@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createShotRenderReceipt } from '../../backends/webgpu/receipt.mjs';
-import { connectEventsStream, createStemAudioMixer, formatReceiptBreakdown } from './surface-events.mjs';
+import { AUDIO_STEM_TRACKS, connectEventsStream, createStemAudioMixer, formatReceiptBreakdown } from './surface-events.mjs';
 
 function createStubEventSource() {
   let lastInstance = null;
@@ -195,7 +195,7 @@ test('EXP-PR106-P2-1: createStemAudioMixer fetch/decode/play/seek/pause/mute/err
   };
   const mixer = createStemAudioMixer({ fps: 24, AudioContextImpl: FakeAudioContext, fetchImpl, headers: { Authorization: 'Bearer tok' } });
   await mixer.loadStems({ vo: '/vo.wav', music: '/err.wav', fx: '/bad.wav' });
-  assert.deepEqual(fetches[0].init, { headers: { Authorization: 'Bearer tok' } });
+  assert.equal(fetches[0].init, undefined, '/vo.wav 不在 /v1/ 下：不带 headers（见下方 Same-Origin /v1/ Bearer Guard 用例）');
   const snap1 = mixer.getSnapshot();
   assert.equal(snap1.tracks.find((t) => t.name === 'vo').loaded, true);
   assert.equal(snap1.tracks.find((t) => t.name === 'vo').status, 'ready');
@@ -269,4 +269,111 @@ test('EXP-PR106-P2-1: createStemAudioMixer fetch/decode/play/seek/pause/mute/err
   const afterDispose = await mixer.loadStems({ vo: '/after-dispose.wav' });
   assert.equal(afterDispose.find((x) => x.name === 'vo').ok, false);
   assert.equal(mixer.getSnapshot().tracks.find((t) => t.name === 'vo').url, '/vo.wav', 'loadStems after dispose must not mutate track url');
+});
+
+// 分轨用例共用的最小 AudioContext：够解码与起播即可。
+class StemAudioContext {
+  constructor() { this.destination = {}; }
+  createGain() { return { gain: { value: 1 }, connect() {}, disconnect() {} }; }
+  createBufferSource() { return { connect() {}, start() {}, stop() {}, disconnect() {} }; }
+  async decodeAudioData(buf) { return { tag: new TextDecoder().decode(buf), duration: 10 }; }
+  close() {}
+}
+
+const wavResponse = (url) => ({ ok: true, status: 200, async arrayBuffer() { return new TextEncoder().encode(url).buffer; } });
+const STEM_API = 'http://127.0.0.1:4321';
+const STEM_V1 = '/v1/films/f1/stems/vo.wav';
+// 每行：[说明, 混音器额外配置, stems 依次落在各轨上的 [原地址, 实际请求地址, 鉴权头]]；鉴权头为 undefined 即整个 init 都不得传。
+const STEM_BEARER_MATRIX = [
+  ['有 baseUrl：同源 /v1/（根相对、无前导斜杠、绝对）解析成 baseUrl 下的地址并带 Bearer', { baseUrl: `${STEM_API}/` }, [
+    [STEM_V1, `${STEM_API}${STEM_V1}`, 'Bearer tok'],
+    [' v1/films/f1/stems/music.wav ', `${STEM_API}/v1/films/f1/stems/music.wav`, 'Bearer tok'],
+    [` ${STEM_API}/v1/films/f1/stems/amb.wav `, `${STEM_API}/v1/films/f1/stems/amb.wav`, 'Bearer tok'],
+  ]],
+  ['有 baseUrl：跨源、协议相对、同源非 /v1/ 一律不带任何 headers', { baseUrl: `${STEM_API}/` }, [
+    ['https://evil.example/steal.wav', 'https://evil.example/steal.wav', undefined],
+    ['//evil.example/steal.wav', '//evil.example/steal.wav', undefined],
+    ['https://evil.example/v1/films/f1/stems/amb.wav', 'https://evil.example/v1/films/f1/stems/amb.wav', undefined],
+    ['//evil.example/v1/films/f1/stems/fx.wav', '//evil.example/v1/films/f1/stems/fx.wav', undefined],
+    [`${STEM_API}/stems/foley.wav`, `${STEM_API}/stems/foley.wav`, undefined],
+    ['stems/ui.wav', 'stems/ui.wav', undefined],
+  ]],
+  ...['data:text/plain,x', 'file:///x', '//evil.example'].map((baseUrl) => [
+    `baseUrl 不透明或不可解析（${baseUrl}）：Fail-Closed`, { baseUrl }, [[STEM_V1, STEM_V1, undefined]],
+  ]),
+  ['有 baseUrl 但 URLImpl 不可用：Fail-Closed', { baseUrl: STEM_API, URLImpl: null }, [[STEM_V1, STEM_V1, undefined]]],
+  ['无 baseUrl：只放行根相对 /v1/', {}, [
+    [STEM_V1, STEM_V1, 'Bearer tok'],
+    ['//evil.example/steal.wav', '//evil.example/steal.wav', undefined],
+    ['https://evil.example/v1/films/f1/stems/music.wav', 'https://evil.example/v1/films/f1/stems/music.wav', undefined],
+    ['/vo.wav', '/vo.wav', undefined],
+  ]],
+  ['没有 headers（无令牌）：同源 /v1/ 也不带鉴权头', { baseUrl: `${STEM_API}/`, headers: null }, [[STEM_V1, `${STEM_API}${STEM_V1}`, undefined]]],
+];
+
+test('PR290-P1-1 Same-Origin /v1/ Bearer Guard：分轨请求只给同源 /v1/ 地址带 Authorization', async (t) => {
+  for (const [label, extra, stems] of STEM_BEARER_MATRIX) {
+    const fetches = [];
+    const mixer = createStemAudioMixer({
+      AudioContextImpl: StemAudioContext, headers: { authorization: 'Bearer tok' }, ...extra,
+      fetchImpl: async (url, init) => { fetches.push([url, init]); return wavResponse(url); },
+    });
+    t.after(() => mixer.dispose());
+    const loaded = await mixer.loadStems(Object.fromEntries(stems.map(([raw], idx) => [AUDIO_STEM_TRACKS[idx], raw])));
+    assert.ok(loaded.filter((track) => track.url).every((track) => track.status === 'ready'), `${label}：不带鉴权头的分轨也照常加载`);
+    assert.deepEqual(
+      fetches,
+      stems.map(([, url, auth]) => [url, auth === undefined ? undefined : { headers: { authorization: auth } }]),
+      label,
+    );
+  }
+});
+
+// 每行：[说明, 从可切换的 fetchImpl 里挑出同步失败的实现, 首次失败的错误原文, 重试后的错误原文（null = 重试应成功）]。
+const STEM_SYNC_FAILURES = [
+  ['fetchImpl: null', () => null, 'fetch unavailable', 'fetch unavailable'],
+  ['fetchImpl: undefined', () => undefined, 'fetch unavailable', 'fetch unavailable'],
+  ['fetchImpl 同步抛错', (flaky) => flaky, 'sync boom', null],
+];
+
+test('PR290-P1-2 Non-TDZ Pending-Promise Cleanup：loadStems 在首个 await 前失败时不抛 ReferenceError，错误态落轨且可重试', async (t) => {
+  // fetchImpl: undefined 走的是默认参数 globalThis.fetch，置空后才是「取不到 fetch」。
+  const savedFetch = Object.getOwnPropertyDescriptor(globalThis, 'fetch');
+  Object.defineProperty(globalThis, 'fetch', { value: undefined, configurable: true, writable: true });
+  t.after(() => { if (savedFetch) Object.defineProperty(globalThis, 'fetch', savedFetch); else delete globalThis.fetch; });
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+
+  for (const [label, pick, firstError, retryError] of STEM_SYNC_FAILURES) {
+    let failing = true;
+    const fetches = [];
+    const flaky = (url) => {
+      if (failing) throw new Error('sync boom');
+      fetches.push(url);
+      return Promise.resolve(wavResponse(url));
+    };
+    const mixer = createStemAudioMixer({ AudioContextImpl: StemAudioContext, fetchImpl: pick(flaky) });
+    t.after(() => mixer.dispose());
+    const voOf = (results) => results.find((track) => track.name === 'vo');
+    const voState = () => mixer.getSnapshot().tracks.find((track) => track.name === 'vo');
+
+    const failed = voOf(await mixer.loadStems({ vo: STEM_V1 }));
+    assert.equal(failed.error, firstError, `${label}：必须拿到受控错误原文，而不是盖掉它的 ReferenceError`);
+    assert.deepEqual([failed.ok, failed.status], [false, 'error']);
+    assert.deepEqual([voState().status, voState().error, voState().loaded], ['error', firstError, false], `${label}：错误态记在轨上`);
+
+    failing = false;
+    const retry = mixer.loadStems({ vo: STEM_V1 });
+    const duplicate = mixer.loadStems({ vo: STEM_V1 });
+    assert.equal(voOf(await retry).error ?? null, retryError, `${label}：同一地址必须能重试`);
+    if (retryError === null) {
+      assert.equal(voOf(await duplicate).status, 'ready');
+      assert.deepEqual(fetches, [STEM_V1], `${label}：重试真的再发请求，在途期间重复加载复用同一个 Promise、只发一次`);
+      assert.equal(voState().status, 'ready');
+    }
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(unhandled, [], '同步失败不得留下 unhandledRejection');
 });

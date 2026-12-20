@@ -1,10 +1,13 @@
 // 北冥引擎 · 工作台 6 轨整数帧锁定 WebAudio 分轨混音器（vo/music/amb/fx/foley/ui，零外部依赖）。
 // SPDX-License-Identifier: MIT
 
+import { resolveProtectedUrl } from './image-loader.mjs';
+
 export const AUDIO_STEM_TRACKS = Object.freeze(['vo', 'music', 'amb', 'fx', 'foley', 'ui']);
 
 /**
  * Integer-frame-locked 6-track WebAudio stem mixer (`vo/music/amb/fx/foley/ui`).
+ * `headers` only rides along on same-origin `/v1/` stems (Same-Origin /v1/ Bearer Guard shared with the image loader).
  */
 export function createStemAudioMixer({
   fps = 24,
@@ -12,6 +15,8 @@ export function createStemAudioMixer({
   fetchImpl = globalThis.fetch,
   decodeAudioDataImpl = null,
   headers = null,
+  baseUrl = '',
+  URLImpl = globalThis.URL,
 } = {}) {
   const safeFps = Number(fps) > 0 ? Number(fps) : 24;
   let currentFrame = 0;
@@ -153,10 +158,13 @@ export function createStemAudioMixer({
         }
         tr.status = 'loading';
         tr.error = null;
+        // 分轨地址来自 SSE，可能指向外站：只有同源 /v1/ 地址才带 headers，其余按原地址匿名取。
+        const protectedUrl = resolveProtectedUrl(nextUrl, { baseUrl, URLImpl });
+        let settled = false;
         const loadTask = (async () => {
           try {
             if (typeof fetchImpl !== 'function') throw new Error('fetch unavailable');
-            const res = await fetchImpl(nextUrl, headers ? { headers } : undefined);
+            const res = await fetchImpl(protectedUrl ?? nextUrl, protectedUrl && headers ? { headers } : undefined);
             if (disposed || tr.loadSeq !== seq) return { name, ok: false, stale: true, status: tr.status, url: nextUrl };
             if (!res?.ok) throw new Error(`HTTP ${res?.status ?? 'error'}`);
             const buf = await res.arrayBuffer();
@@ -182,10 +190,13 @@ export function createStemAudioMixer({
             tr.error = String(err?.message ?? err);
             return { name, ok: false, status: 'error', url: nextUrl, error: tr.error };
           } finally {
-            if (tr.pendingLoad === loadTask) tr.pendingLoad = null;
+            // 这段可能在首个 await 之前就同步跑到（fetchImpl 缺失或同步抛错）：此刻 loadTask 还没初始化，
+            // 不能引用它；只按序号认领，免得清掉更晚一次加载挂上的 Promise。
+            settled = true;
+            if (tr.loadSeq === seq) tr.pendingLoad = null;
           }
         })();
-        tr.pendingLoad = loadTask;
+        if (!settled && tr.loadSeq === seq) tr.pendingLoad = loadTask;
         return loadTask;
       });
       return Promise.all(tasks);
