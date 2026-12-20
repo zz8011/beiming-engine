@@ -85,6 +85,89 @@ function collectProdDepNames(manifestObj) {
   return names;
 }
 
+function collectOptionalPeerDepNames(manifestObj) {
+  const names = new Set();
+  if (!manifestObj || typeof manifestObj !== 'object') return names;
+  const peerMeta = manifestObj.peerDependenciesMeta && typeof manifestObj.peerDependenciesMeta === 'object'
+    ? manifestObj.peerDependenciesMeta
+    : null;
+  const peers = manifestObj.peerDependencies;
+  if (!peerMeta || !peers || typeof peers !== 'object') return names;
+  for (const depName of Object.keys(peers)) {
+    if (peerMeta[depName]?.optional === true) {
+      names.add(depName);
+    }
+  }
+  return names;
+}
+
+function indexV1Deps(deps, keyPrefix, nodes) {
+  if (!deps || typeof deps !== 'object') return;
+  for (const [name, entry] of Object.entries(deps)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const lockKey = keyPrefix ? `${keyPrefix}/node_modules/${name}` : `node_modules/${name}`;
+    nodes[lockKey] = entry;
+    if (entry.dependencies && typeof entry.dependencies === 'object') {
+      indexV1Deps(entry.dependencies, lockKey, nodes);
+    }
+  }
+}
+
+function computeV1ProdReachableLockKeys(rootDeps, pkgJsonData) {
+  const nodes = Object.create(null);
+  indexV1Deps(rootDeps, '', nodes);
+
+  const reachable = new Set();
+  const queue = [];
+  const enqueue = (key) => {
+    if (key && !reachable.has(key)) {
+      reachable.add(key);
+      queue.push(key);
+    }
+  };
+
+  if (pkgJsonData) {
+    for (const depName of collectProdDepNames(pkgJsonData)) {
+      enqueue(resolveLockDepKey(nodes, '', depName));
+    }
+    for (const depName of collectOptionalPeerDepNames(pkgJsonData)) {
+      const resolvedKey = resolveLockDepKey(nodes, '', depName);
+      if (resolvedKey && !nodes[resolvedKey]?.dev) {
+        enqueue(resolvedKey);
+      }
+    }
+  } else if (rootDeps && typeof rootDeps === 'object') {
+    for (const [name, entry] of Object.entries(rootDeps)) {
+      if (!entry || typeof entry !== 'object') continue;
+      if (!entry.dev) {
+        enqueue(`node_modules/${name}`);
+      }
+    }
+  }
+
+  // BFS along nested dependencies and hoisted requires edges with cycle protection.
+  for (let head = 0; head < queue.length; head++) {
+    const curKey = queue[head];
+    const curEntry = nodes[curKey];
+    if (!curEntry || typeof curEntry !== 'object') continue;
+    if (curEntry.dependencies && typeof curEntry.dependencies === 'object') {
+      for (const depName of Object.keys(curEntry.dependencies)) {
+        const childKey = `${curKey}/node_modules/${depName}`;
+        if (Object.prototype.hasOwnProperty.call(nodes, childKey)) {
+          enqueue(childKey);
+        }
+      }
+    }
+    if (curEntry.requires && typeof curEntry.requires === 'object') {
+      for (const depName of Object.keys(curEntry.requires)) {
+        enqueue(resolveLockDepKey(nodes, curKey, depName));
+      }
+    }
+  }
+
+  return reachable;
+}
+
 function resolveLockDepKey(packages, fromKey, depName) {
   let cur = fromKey;
   while (true) {
@@ -107,6 +190,12 @@ function resolveLockDepKey(packages, fromKey, depName) {
 function computeProdReachableLockKeys(packages, pkgJsonData) {
   const reachable = new Set();
   const queue = [];
+  const enqueue = (key) => {
+    if (key && !reachable.has(key)) {
+      reachable.add(key);
+      queue.push(key);
+    }
+  };
   const rootEntry = Object.prototype.hasOwnProperty.call(packages, '') && packages[''] && typeof packages[''] === 'object'
     ? packages['']
     : null;
@@ -121,35 +210,45 @@ function computeProdReachableLockKeys(packages, pkgJsonData) {
   for (const name of collectProdDepNames(pkgJsonData)) {
     seedNames.add(name);
   }
+  const optionalPeerSeedNames = new Set([
+    ...collectOptionalPeerDepNames(pkgJsonData),
+    ...collectOptionalPeerDepNames(rootEntry),
+  ]);
   for (const name of collectProdDepNames(rootEntry)) {
     // Do not let a stale lock root entry override explicit devDependencies or optional peerDependenciesMeta in package.json.
     if (devOnlyInPkgJson && Object.prototype.hasOwnProperty.call(devOnlyInPkgJson, name) && !seedNames.has(name)) {
       continue;
     }
     if (peerMetaInPkgJson?.[name]?.optional === true && !seedNames.has(name)) {
+      optionalPeerSeedNames.add(name);
       continue;
     }
     seedNames.add(name);
   }
 
   for (const depName of seedNames) {
+    enqueue(resolveLockDepKey(packages, '', depName));
+  }
+  // Seed installed non-dev optional peerDependencies so their transitive deps cannot hide behind dev:true.
+  for (const depName of optionalPeerSeedNames) {
     const resolvedKey = resolveLockDepKey(packages, '', depName);
-    if (resolvedKey && !reachable.has(resolvedKey)) {
-      reachable.add(resolvedKey);
-      queue.push(resolvedKey);
+    if (resolvedKey && packages[resolvedKey] && typeof packages[resolvedKey] === 'object' && !packages[resolvedKey].dev) {
+      enqueue(resolvedKey);
     }
   }
 
-  // BFS along production dependency edges with cycle protection.
+  // BFS along production dependency edges (including installed non-dev optional peers) with cycle protection.
   for (let head = 0; head < queue.length; head++) {
     const curKey = queue[head];
     const curEntry = packages[curKey];
     if (!curEntry || typeof curEntry !== 'object') continue;
     for (const depName of collectProdDepNames(curEntry)) {
+      enqueue(resolveLockDepKey(packages, curKey, depName));
+    }
+    for (const depName of collectOptionalPeerDepNames(curEntry)) {
       const nextKey = resolveLockDepKey(packages, curKey, depName);
-      if (nextKey && !reachable.has(nextKey)) {
-        reachable.add(nextKey);
-        queue.push(nextKey);
+      if (nextKey && packages[nextKey] && typeof packages[nextKey] === 'object' && !packages[nextKey].dev) {
+        enqueue(nextKey);
       }
     }
   }
@@ -288,18 +387,15 @@ export function collectNpmPackages(root, files) {
         });
       }
     } else if (data && typeof data.dependencies === 'object') {
-      const prodSeedNames = collectProdDepNames(pkgJsonData);
-      const hasPkgJsonSeeds = Boolean(pkgJsonData);
-      const walkDeps = (deps, isTopLevel, parentIsProd, keyPrefix) => {
+      const prodReachableKeys = computeV1ProdReachableLockKeys(data.dependencies, pkgJsonData);
+      const walkDeps = (deps, isTopLevel, keyPrefix) => {
         for (const [name, entry] of Object.entries(deps || {})) {
           const lockKey = keyPrefix ? `${keyPrefix}/node_modules/${name}` : `node_modules/${name}`;
           const ver = typeof entry?.version === 'string' ? entry.version.trim() : '';
           const resolved = typeof entry?.resolved === 'string' ? entry.resolved.trim() : '';
           const verSpecInfo = classifyDeclaredNpmSpec(ver);
           const rawLockDev = Boolean(entry?.dev);
-          const isProdReachable = isTopLevel
-            ? (hasPkgJsonSeeds ? prodSeedNames.has(name) : !rawLockDev)
-            : parentIsProd;
+          const isProdReachable = prodReachableKeys.has(lockKey);
           const lockDevMismatch = isProdReachable && rawLockDev;
           const effectiveIsDev = isProdReachable ? false : rawLockDev;
           let isUnverifiedSource = false;
@@ -353,10 +449,10 @@ export function collectNpmPackages(root, files) {
             isUnverifiedSource,
             rawUrl,
           });
-          if (entry?.dependencies) walkDeps(entry.dependencies, false, isProdReachable, lockKey);
+          if (entry?.dependencies) walkDeps(entry.dependencies, false, lockKey);
         }
       };
-      walkDeps(data.dependencies, true, false, '');
+      walkDeps(data.dependencies, true, '');
     }
   }
 

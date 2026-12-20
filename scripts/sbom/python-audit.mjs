@@ -635,13 +635,21 @@ export function parsePyprojectToml(text, rel) {
   let projLic = '';
   let projLicenseFile = null;
   let invalidLicenseFile = false;
+  let licenseConflict = false;
   if (typeof project?.license === 'string') {
     projLic = project.license;
   } else if (isPlainObject(project?.license)) {
-    if (typeof project.license.text === 'string') {
+    const hasTextKey = Object.prototype.hasOwnProperty.call(project.license, 'text') && project.license.text !== undefined;
+    const hasFileKey = Object.prototype.hasOwnProperty.call(project.license, 'file') && project.license.file !== undefined;
+    if (hasTextKey && hasFileKey) {
+      // PEP 621: project.license.text and project.license.file are mutually exclusive.
+      invalidLicenseFile = true;
+      licenseConflict = true;
+    }
+    if (hasTextKey && typeof project.license.text === 'string') {
       projLic = project.license.text;
     }
-    if (project.license.file !== undefined) {
+    if (hasFileKey) {
       if (typeof project.license.file === 'string' && project.license.file.trim()) {
         projLicenseFile = project.license.file.trim();
       } else {
@@ -739,6 +747,7 @@ export function parsePyprojectToml(text, rel) {
       licenseFile: projLicenseFile,
       licenseFiles: projLicenseFiles,
       invalidLicenseFile,
+      licenseConflict,
       manifestSha256,
       source: posixRel,
       hasLicenseField: Boolean(projLic),

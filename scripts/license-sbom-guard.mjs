@@ -1031,6 +1031,9 @@ export function scanRepositoryLicenses(options = {}) {
       }
 
       const pathMatch = unlinkedNpmExceptions.find(ex => ex && toPosix(ex.path) === srcPosix);
+      if (pkg.hasSiblingLock && pkg.isOptionalPeer) {
+        continue;
+      }
       const detail = pathMatch
         ? ` (pinned sha256 mismatch: expected ${pathMatch.sha256}, got ${pkg.manifestSha256})`
         : (pkg.hasSiblingLock
@@ -1277,11 +1280,12 @@ export function scanRepositoryLicenses(options = {}) {
           ecosystem: 'python',
           package: resolvedPkg.name,
           version: resolvedPkg.version,
-          license: 'license-file:(invalid)',
+          license: resolvedPkg.licenseFile ? `license-file:${resolvedPkg.licenseFile}` : 'license-file:(invalid)',
           source: srcPosix,
-          message: `python:${resolvedPkg.name}@${resolvedPkg.version} declares an invalid non-string or empty project.license.file / project.license-files entry`,
+          message: resolvedPkg.licenseConflict
+            ? `python:${resolvedPkg.name}@${resolvedPkg.version} declares mutually exclusive project.license.text and project.license.file (invalid per PEP 621)`
+            : `python:${resolvedPkg.name}@${resolvedPkg.version} declares an invalid non-string or empty project.license.file / project.license-files entry`,
         });
-        continue;
       }
       const declaredLicFiles = [];
       let primaryLicFile = null;
@@ -1299,24 +1303,57 @@ export function scanRepositoryLicenses(options = {}) {
       if (declaredLicFiles.length > 0) {
         const licCheck = validateDeclaredLicenseFiles(resolvedPkg, srcPosix, declaredLicFiles);
         if (!licCheck.ok) continue;
+        if (resolvedPkg.invalidLicenseFile) continue;
 
         if (!resolvedPkg.hasLicenseField) {
+          const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+          const normalizeSha256Hex = (val) => {
+            if (typeof val !== 'string') return null;
+            const normalized = val.trim().toLowerCase();
+            return SHA256_HEX_RE.test(normalized) ? normalized : null;
+          };
           const primaryFileSha = primaryLicFile ? (licCheck.fileShas.get(primaryLicFile) || null) : null;
           const matchesLicFilePin = (ex) => {
-            if (ex.licenseFileSha256) {
+            if (!ex || typeof ex !== 'object' || declaredLicFiles.length === 0) return false;
+            const hasSinglePinProp = Object.prototype.hasOwnProperty.call(ex, 'licenseFileSha256') && ex.licenseFileSha256 !== undefined;
+            const hasMapPinProp = Object.prototype.hasOwnProperty.call(ex, 'licenseFilesSha256') && ex.licenseFilesSha256 !== undefined;
+            if (!hasSinglePinProp && !hasMapPinProp) return false;
+
+            const pinnedFiles = new Set();
+
+            if (hasSinglePinProp) {
+              const singlePin = normalizeSha256Hex(ex.licenseFileSha256);
+              if (!singlePin) return false;
               if (!primaryFileSha && declaredLicFiles.length !== 1) return false;
-              const checkSha = primaryFileSha || licCheck.fileShas.get(declaredLicFiles[0]);
-              if (!checkSha || String(ex.licenseFileSha256).trim().toLowerCase() !== checkSha) return false;
+              const singleTarget = primaryLicFile || declaredLicFiles[0];
+              const checkSha = licCheck.fileShas.get(singleTarget);
+              if (!checkSha || singlePin !== checkSha) return false;
+              pinnedFiles.add(singleTarget);
             }
-            if (ex.licenseFilesSha256 && typeof ex.licenseFilesSha256 === 'object') {
+
+            if (hasMapPinProp) {
+              if (!ex.licenseFilesSha256 || typeof ex.licenseFilesSha256 !== 'object' || Array.isArray(ex.licenseFilesSha256)) {
+                return false;
+              }
+              const entries = Object.entries(ex.licenseFilesSha256);
+              if (entries.length === 0) return false;
+              const normalizedMap = new Map();
+              for (const [k, v] of entries) {
+                const hex = normalizeSha256Hex(v);
+                if (!hex) return false;
+                normalizedMap.set(toPosix(k), hex);
+              }
               for (const f of declaredLicFiles) {
-                const expectedSha = ex.licenseFilesSha256[f];
-                if (typeof expectedSha !== 'string' || expectedSha.trim().toLowerCase() !== licCheck.fileShas.get(f)) {
-                  return false;
-                }
+                const key = toPosix(f);
+                if (!normalizedMap.has(key)) return false;
+                const actualSha = licCheck.fileShas.get(f);
+                if (!actualSha || normalizedMap.get(key) !== actualSha) return false;
+                pinnedFiles.add(f);
               }
             }
-            return true;
+
+            // Fail-closed: every matched license file must have an exact verified sha256 pin.
+            return declaredLicFiles.every(f => pinnedFiles.has(f));
           };
           const pinPool = [
             ...reviewedUnlicensedPython,
@@ -1356,6 +1393,7 @@ export function scanRepositoryLicenses(options = {}) {
           continue;
         }
       }
+      if (resolvedPkg.invalidLicenseFile) continue;
     }
 
     const licKey = resolvedPkg.license ? resolvedPkg.license : '(undeclared)';
