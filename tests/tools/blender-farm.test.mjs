@@ -274,7 +274,8 @@ test('runNodeGuard：退出码 0 判 idle，非零判 busy，超时判忙并杀�
   assert.equal(zero.reason, 'guard-timeout');
 });
 
-function isTerminated(pid) {
+// readStatus 留成参数是为了能确定性地模拟 procfs TOCTOU（open 成功后、read 之前进程被内核回收）。
+function isTerminated(pid, readStatus = p => fs.readFileSync(`/proc/${p}/status`, 'utf8')) {
   try {
     process.kill(pid, 0);
   } catch (e) {
@@ -283,15 +284,24 @@ function isTerminated(pid) {
   }
   if (process.platform === 'linux') {
     try {
-      const status = fs.readFileSync(`/proc/${pid}/status`, 'utf8');
-      return /^State:\s*[ZX]/m.test(status);
+      // 进程在 open 与 read 之间被回收时，read 抛的是 ESRCH 而不是 ENOENT：同样算已终止
+      return /^State:\s*[ZX]/m.test(readStatus(pid));
     } catch (e) {
-      if (e.code === 'ENOENT') return true;
+      if (e.code === 'ENOENT' || e.code === 'ESRCH') return true;
       throw e;
     }
   }
   return false;
 }
+
+test('isTerminated：/proc/<pid>/status 的 open 与 read 之间进程被回收（read 抛 ESRCH）算已终止，其他错误码照抛', { skip: process.platform !== 'linux' && '只在 Linux 读 procfs' }, () => {
+  const throws = (code, readStatus) => assert.throws(() => isTerminated(process.pid, readStatus), e => e.code === code, `应原样抛 ${code}`);
+  assert.equal(isTerminated(process.pid, () => { throw Object.assign(new Error('no such process, read'), { code: 'ESRCH' }); }), true, 'TOCTOU：read 抛 ESRCH');
+  assert.equal(isTerminated(process.pid, () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }), true, 'open 时进程已不在');
+  assert.equal(isTerminated(process.pid, () => 'Name:\tnode\nState:\tZ (zombie)\n'), true, '僵尸态');
+  assert.equal(isTerminated(process.pid, () => 'Name:\tnode\nState:\tS (sleeping)\n'), false, '仍在运行');
+  for (const code of ['EACCES', 'EPERM', 'EIO']) throws(code, () => { throw Object.assign(new Error(code), { code }); });
+});
 
 test('runNodeGuard：超时杀掉整个进程组（含占住 stdout/stderr 的孙进程），孙进程 PID 消失且不写标记文件', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-guard-tree-'));
