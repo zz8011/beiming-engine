@@ -5,12 +5,19 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { createHash } from 'node:crypto';
 import { closeSync, createReadStream, createWriteStream, existsSync, openSync, readSync, rmSync } from 'node:fs';
-import { appendFile, copyFile, cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, cp, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import zlib from 'node:zlib';
 import { defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 import { EXIT, bind, exitWith, fail, log, runQuick } from '../../engine/native/cli.mjs';
+import {
+  assertSafeTarFile,
+  assertSafeTarGzFile,
+  assertSafeTarZstFile,
+  assertSafeZipFile,
+  supportsNodeZstd,
+} from '../../engine/native/install.mjs';
 import {
   DEFAULT_BINARY_NAME,
   DEFAULT_SOURCE_DIR,
@@ -200,6 +207,41 @@ function postProcessBinaries(relPlat, exePath, libPath, { skipStrip = false, run
   }
 }
 
+/** 递归裁剪所有 node_modules/.bin（bun install 在 POSIX 会在此生成 CLI 符号链接，运行时打包不读取且安装器严禁归档含符号链接）。 */
+async function pruneNodeModulesBins(rootDir) {
+  const walk = async (dir, parentName) => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (parentName === 'node_modules' && entry.name === '.bin') {
+        await rm(full, { recursive: true, force: true });
+        continue;
+      }
+      if (entry.isDirectory()) {
+        await walk(full, entry.name);
+      }
+    }
+  };
+  await walk(rootDir, basename(rootDir));
+}
+
+/** 打包前用 lstat 递归校验暂存目录不含任何符号链接，避免产出的归档在安装端被 Fail-Closed 拒收。 */
+async function assertNoSymlinks(rootDir) {
+  const walk = async (dir, relBase) => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      const rel = relBase ? `${relBase}/${entry.name}` : entry.name;
+      const st = await lstat(full);
+      if (st.isSymbolicLink()) {
+        throw fail(EXIT.CONTRACT, 'stage-symlink', `暂存目录包含禁止的符号链接：${rel}`, '清理符号链接或将其裁剪出发布目录后再打包');
+      }
+      if (st.isDirectory()) {
+        await walk(full, rel);
+      }
+    }
+  };
+  await walk(rootDir, '');
+}
+
 export async function packNativeRelease({
   root = REPO_ROOT,
   outDir,
@@ -271,6 +313,7 @@ export async function packNativeRelease({
     for (const relSub of PRUNE_SDK_SUBDIRS) {
       await rm(join(sdkDir, relSub), { recursive: true, force: true });
     }
+    await pruneNodeModulesBins(sdkDir);
     if (osName === 'win32') {
       for (const name of await readdir(join(stageDir, 'bin'))) {
         if (name.toLowerCase().endsWith('.pdb')) await rm(join(stageDir, 'bin', name), { force: true });
@@ -302,21 +345,27 @@ export async function packNativeRelease({
       builtAt: new Date().toISOString(),
     };
     await writeFile(join(stageDir, INSTALL_MARK), `${JSON.stringify(mark, null, 2)}\n`);
+    await assertNoSymlinks(stageDir);
 
+    const baseName = `beiming-r3d-${version}-${relPlat}`;
     const tarEnv = { ...env, COPYFILE_DISABLE: '1' };
     const tarRes = run(tarBin(process.platform, env), ['-cf', rawTar, '-C', stageDir, 'bin', 'share', INSTALL_MARK], { env: tarEnv, timeoutMs: 300_000, label: 'tar -cf' });
     if (tarRes.status !== 0) {
       throw fail(EXIT.FAIL, 'tar-pack', `打包 tar 失败：${(tarRes.stderr || tarRes.stdout || '').trim()}`);
     }
+    await assertSafeTarFile(rawTar, `${baseName}.tar`);
 
-    const baseName = `beiming-r3d-${version}-${relPlat}`;
     const zstFile = `${baseName}.tar.zst`;
     const gzFile = `${baseName}.tar.gz`;
     const zstPath = join(absOutDir, zstFile);
     const gzPath = join(absOutDir, gzFile);
 
     await compressZst(rawTar, zstPath, run, env);
+    if (supportsNodeZstd()) {
+      await assertSafeTarZstFile(zstPath, zstFile);
+    }
     await compressGz(rawTar, gzPath);
+    await assertSafeTarGzFile(gzPath, gzFile);
 
     const archives = {
       zst: { file: zstFile, sha256: await sha256File(zstPath), size: (await stat(zstPath)).size },
@@ -326,6 +375,7 @@ export async function packNativeRelease({
       const zipFile = `${baseName}.zip`;
       const zipPath = join(absOutDir, zipFile);
       createZipArchive(stageDir, zipPath, run, process.platform, env);
+      await assertSafeZipFile(zipPath, zipFile);
       archives.zip = { file: zipFile, sha256: await sha256File(zipPath), size: (await stat(zipPath)).size };
     }
 

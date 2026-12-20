@@ -1900,3 +1900,151 @@ test('core/backends/r3d：兼容 process.env 等非标准原型环境对象（�
   assert.ok(dirs.length >= 1 && dirs[0].includes('bm-exotic-cache'), `应返回缓存候选目录：${JSON.stringify(dirs)}`);
   assert.ok(defaultR3dCacheDirs({ env: process.env, version: '0.1.0-checkout' }).length >= 1, '直接传 process.env 也能解析默认缓存目录');
 });
+
+test('packNativeRelease：裁剪所有 node_modules/.bin（含嵌套符号链接）并自检归档，可被 installRuntime 端到端安装', async (t) => {
+  const { packNativeRelease } = await import('../../tools/ci/package-native-release.mjs');
+  const work = mkdtempSync(join(tmpdir(), 'bne-pack-prune-bin-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+
+  const relPlat = releasePlatformKey();
+  const version = '0.1.0-packtest';
+  const sourceTree = 'b'.repeat(40);
+  const binName = binaryFileName('beiming-r3d');
+  const libName = bundleLibName();
+
+  const fromDir = join(work, 'from');
+  const binDir = join(fromDir, 'bin');
+  const shareDir = join(fromDir, 'share', 'beiming_r3d');
+  const reactJsDir = join(shareDir, 'sdk', 'react', 'js');
+  const acornBinDir = join(reactJsDir, 'node_modules', 'acorn', 'bin');
+  const dotBinDir = join(reactJsDir, 'node_modules', '.bin');
+  const nestedPkgDir = join(reactJsDir, 'node_modules', 'nested');
+  const nestedDotBinDir = join(nestedPkgDir, 'node_modules', '.bin');
+  const themeFile = join(shareDir, THEME_ASSET);
+
+  mkdirSync(binDir, { recursive: true });
+  mkdirSync(join(reactJsDir, 'src'), { recursive: true });
+  mkdirSync(acornBinDir, { recursive: true });
+  mkdirSync(dotBinDir, { recursive: true });
+  mkdirSync(nestedDotBinDir, { recursive: true });
+  mkdirSync(dirname(themeFile), { recursive: true });
+
+  const pngBuf = makeTinyPng(1, 2, 3, 255);
+  const exePath = join(binDir, binName);
+  writeFileSync(exePath, makeStubBinaryContent(version, pngBuf.toString('base64')), { mode: 0o755 });
+  chmodSync(exePath, 0o755);
+  writeFileSync(join(binDir, libName), `fake-bundle-${version}\n`, { mode: 0o755 });
+  writeFileSync(join(shareDir, 'VERSION'), `${version}\n`);
+  writeFileSync(join(reactJsDir, 'src', 'entry.tsx'), 'export const ok = true;\n');
+  writeFileSync(join(acornBinDir, 'acorn'), '#!/usr/bin/env node\n');
+  writeFileSync(join(nestedPkgDir, 'tool.js'), 'export default 1;\n');
+  writeFileSync(themeFile, ':root { --ok: 1; }\n');
+  writeFileSync(join(fromDir, INSTALL_MARK), JSON.stringify({
+    sourceTree,
+    binaryName: 'beiming-r3d',
+    sourceDir: 'packages/r3d',
+  }));
+
+  if (process.platform !== 'win32') {
+    symlinkSync('../acorn/bin/acorn', join(dotBinDir, 'acorn'));
+    symlinkSync('../tool.js', join(nestedDotBinDir, 'tool'));
+  } else {
+    writeFileSync(join(dotBinDir, 'acorn.cmd'), '@echo off\r\n');
+    writeFileSync(join(nestedDotBinDir, 'tool.cmd'), '@echo off\r\n');
+  }
+
+  const outDir = join(work, 'out');
+  const { meta } = await packNativeRelease({
+    outDir,
+    platform: relPlat,
+    fromDir,
+    skipStrip: true,
+  });
+
+  const manifestPath = join(work, 'runtime-release.json');
+  writeFileSync(manifestPath, JSON.stringify({
+    schemaVersion: 1,
+    binaryName: 'beiming-r3d',
+    version,
+    releaseTag: 'r3d-v0.1.0-packtest',
+    sourceTree,
+    releaseBase: 'http://127.0.0.1:1/unused',
+    platforms: {
+      [relPlat]: {
+        platformDir: meta.platformDir,
+        binaryName: meta.binaryName,
+        bundleLibName: meta.bundleLibName,
+        status: 'ready',
+        binarySha256: meta.binarySha256,
+        bundleSha256: meta.bundleSha256,
+        sdkSha256: meta.sdkSha256,
+        themeSha256: meta.themeSha256,
+        archives: meta.archives,
+      },
+    },
+  }, null, 2) + '\n');
+
+  const env = cacheEnvFor(join(work, 'cache'));
+  if (supportsNodeZstd()) {
+    const zstRes = await installRuntime({
+      manifestPath,
+      from: join(outDir, meta.archives.zst.file),
+      env,
+    });
+    assert.equal(zstRes.status, 'installed');
+    assert.equal(existsSync(join(zstRes.dest, 'share', 'beiming_r3d', 'sdk', 'react', 'js', 'node_modules', 'acorn', 'bin', 'acorn')), true);
+    assert.equal(existsSync(join(zstRes.dest, 'share', 'beiming_r3d', 'sdk', 'react', 'js', 'node_modules', '.bin')), false);
+    assert.equal(existsSync(join(zstRes.dest, 'share', 'beiming_r3d', 'sdk', 'react', 'js', 'node_modules', 'nested', 'node_modules', '.bin')), false);
+  }
+  const gzRes = await installRuntime({
+    manifestPath,
+    from: join(outDir, meta.archives.gz.file),
+    env,
+    force: true,
+  });
+  assert.equal(gzRes.status, 'installed');
+  assert.equal(existsSync(join(gzRes.dest, 'share', 'beiming_r3d', 'sdk', 'react', 'js', 'node_modules', 'acorn', 'bin', 'acorn')), true);
+  assert.equal(existsSync(join(gzRes.dest, 'share', 'beiming_r3d', 'sdk', 'react', 'js', 'node_modules', '.bin')), false);
+});
+
+test('packNativeRelease：暂存目录包含非 node_modules/.bin 符号链接时必须 Fail-Closed 拒绝打包', async (t) => {
+  if (process.platform === 'win32') return;
+  const { packNativeRelease } = await import('../../tools/ci/package-native-release.mjs');
+  const work = mkdtempSync(join(tmpdir(), 'bne-pack-stray-symlink-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+
+  const relPlat = releasePlatformKey();
+  const version = '0.1.0-symtest';
+  const fromDir = join(work, 'from');
+  const binDir = join(fromDir, 'bin');
+  const shareDir = join(fromDir, 'share', 'beiming_r3d');
+  const sdkDir = join(shareDir, 'sdk');
+  const themeFile = join(shareDir, THEME_ASSET);
+
+  mkdirSync(binDir, { recursive: true });
+  mkdirSync(join(sdkDir, 'react', 'js', 'src'), { recursive: true });
+  mkdirSync(dirname(themeFile), { recursive: true });
+
+  writeFileSync(join(binDir, binaryFileName('beiming-r3d')), '#!/bin/sh\necho ok\n', { mode: 0o755 });
+  writeFileSync(join(binDir, bundleLibName()), 'fake-lib\n', { mode: 0o755 });
+  writeFileSync(join(shareDir, 'VERSION'), `${version}\n`);
+  writeFileSync(join(sdkDir, 'react', 'js', 'src', 'entry.tsx'), 'export {};\n');
+  writeFileSync(themeFile, ':root {}\n');
+  writeFileSync(join(fromDir, INSTALL_MARK), JSON.stringify({
+    sourceTree: 'c'.repeat(40),
+    binaryName: 'beiming-r3d',
+    sourceDir: 'packages/r3d',
+  }));
+  symlinkSync('react/js/src/entry.tsx', join(sdkDir, 'stray-link'));
+
+  await assert.rejects(
+    packNativeRelease({
+      outDir: join(work, 'out'),
+      platform: relPlat,
+      fromDir,
+      skipStrip: true,
+    }),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.stage-symlink',
+    '暂存目录中非 node_modules/.bin 的符号链接必须触发 contract.stage-symlink 阻断打包',
+  );
+});
