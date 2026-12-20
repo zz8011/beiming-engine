@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Pure in-memory regression tests for Surface 2 receipt formatting and SSE cursor handling.
 
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createShotRenderReceipt } from '../../backends/webgpu/receipt.mjs';
 import { AUDIO_STEM_TRACKS, connectEventsStream, createStemAudioMixer, formatReceiptBreakdown } from './surface-events.mjs';
@@ -376,4 +376,42 @@ test('PR290-P1-2 Non-TDZ Pending-Promise Cleanup：loadStems 在首个 await 前
   }
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(unhandled, [], '同步失败不得留下 unhandledRejection');
+});
+
+const NAME_FILTERED_EVT = process.execArgv.some((a) => /^--test-(name|skip)-pattern/.test(a));
+const P2_EVT_ITEMS = ['BE290-P2-4'];
+const p2EvtSeen = new Set();
+after(() => {
+  const missing = NAME_FILTERED_EVT ? [] : P2_EVT_ITEMS.filter((id) => !p2EvtSeen.has(id));
+  assert.deepEqual(missing, [], `surface-events P2 未取到样本: ${missing.join(', ')}`);
+  console.log(`# p2_items_verified=${p2EvtSeen.size}/${P2_EVT_ITEMS.length} scope=surface-events${NAME_FILTERED_EVT ? ' name-filtered，未判定' : ''} (${P2_EVT_ITEMS.join(' ')})`);
+});
+
+test('BE290-P2-4: loadStems 对 rawUrl 执行 trim，纯空白串保持 idle 且 fetch 0 次调用', async (t) => {
+  const fetches = [];
+  const mixer = createStemAudioMixer({
+    AudioContextImpl: StemAudioContext,
+    fetchImpl: async (url, init) => { fetches.push([url, init]); return wavResponse(url); },
+  });
+  t.after(() => mixer.dispose());
+
+  // 初次传入纯空白/空串：保持 idle 且零 fetch
+  const res = await mixer.loadStems({ vo: '   ', music: '\t\n', amb: '' });
+  assert.equal(fetches.length, 0, '纯空白分轨 URL 不得触发 fetch');
+  for (const name of ['vo', 'music', 'amb']) {
+    const r = res.find((x) => x.name === name);
+    const tr = mixer.getSnapshot().tracks.find((x) => x.name === name);
+    assert.deepEqual([r.ok, r.status, r.url], [true, 'idle', null]);
+    assert.deepEqual([tr.status, tr.url, tr.error, tr.loaded], ['idle', null, null, false]);
+  }
+
+  // 带首尾空白的有效 URL 正常 trim 后加载，再用纯空白串可重置回 idle（仍 0 次额外 fetch）
+  await mixer.loadStems({ vo: '  /vo.wav  ' });
+  assert.deepEqual(fetches, [['/vo.wav', undefined]]);
+  assert.equal(mixer.getSnapshot().tracks.find((x) => x.name === 'vo').url, '/vo.wav');
+  await mixer.loadStems({ vo: '   \t ' });
+  assert.equal(fetches.length, 1, '纯空白串重置轨道时不得触发 fetch');
+  const vo = mixer.getSnapshot().tracks.find((x) => x.name === 'vo');
+  assert.deepEqual([vo.status, vo.url, vo.loaded], ['idle', null, false]);
+  p2EvtSeen.add('BE290-P2-4');
 });

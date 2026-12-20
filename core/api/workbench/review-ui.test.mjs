@@ -1,7 +1,7 @@
 // 北冥引擎 · 工作台画面批注叠层与修改单面板单测（纯 Node 内存 DOM 桩，零浏览器依赖）。
 // SPDX-License-Identifier: MIT
 
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -638,4 +638,190 @@ test('BE244-P2-1: 本地存储失败展示独立 role=alert 警告，不被复�
   assert.equal(warnEl.hidden, true);
   assert.equal(warnEl.textContent, '');
   view.dispose();
+});
+
+// 逐条 P2 的真实样本登记（与 PR #291 同口径；名字过滤时不判定分母）。
+const NAME_FILTERED_UI = process.execArgv.some((a) => /^--test-(name|skip)-pattern/.test(a));
+const P2_UI_ITEMS = ['BE244-P2-4', 'BE244-P2-5', 'BE244-P2-6'];
+const p2UiSeen = new Set();
+after(() => {
+  const missing = NAME_FILTERED_UI ? [] : P2_UI_ITEMS.filter((id) => !p2UiSeen.has(id));
+  assert.deepEqual(missing, [], `review-ui P2 未取到样本: ${missing.join(', ')}`);
+  console.log(`# p2_items_verified=${p2UiSeen.size}/${P2_UI_ITEMS.length} scope=review-ui${NAME_FILTERED_UI ? ' name-filtered，未判定' : ''} (${P2_UI_ITEMS.join(' ')})`);
+});
+
+test('BE244-P2-4: trim 点击跳转按 shot/film 有效帧范围 clamp（负值与超上限均安全收敛）', () => {
+  const { make } = createDomStub();
+  const root = make('section');
+  const state = createReviewState({ filmId: 'f_trim_clamp', storage: memStorage(), now: () => 6000 });
+  state.setTrim({ shotId: 's01', edge: 'end', fromFrame: 24, toFrame: 36, note: '超出 s01 上限' });
+  state.setTrim({ shotId: 's02', edge: 'end', fromFrame: 48, toFrame: 60, note: '超出整片上限' });
+  const jumped = [];
+  let ctx = {
+    film: { id: 'f_trim_clamp', baseRev: 1 },
+    shots: [{ id: 's01', start: 0, end: 24 }, { id: 's02', start: 24, end: 48 }],
+    span: { lo: 0, hi: 48, shots: [{ id: 's01', start: 0, end: 24 }, { id: 's02', start: 24, end: 48 }] },
+  };
+  const view = mountReviewSurface(root, { reviewState: state, getExportContext: () => ctx, onJump: (t) => jumped.push(t) });
+  const frameBtns = () => root.querySelectorAll('.wb-rev-frame');
+  frameBtns()[0].dispatch('click');
+  frameBtns()[1].dispatch('click');
+  assert.deepEqual(jumped, [{ shotId: 's01', frame: 23 }, { shotId: 's02', frame: 47 }], 'trim 超上限必须 clamp 到所属镜头末帧');
+
+  // 负值 toFrame（导入/异常态）与仅 span 兜底：s02=[24,48) 内负值应收敛到 24；无 shot 命中时按 span [10, 30) clamp
+  const stateNeg = createReviewState({
+    filmId: 'f_trim_neg',
+    storage: {
+      getItem: () => JSON.stringify({
+        schema: 'beiming.workbench-review/1',
+        annotations: [],
+        edits: [
+          { id: 'e1', type: 'trim', shotId: 's02', edge: 'start', fromFrame: 24, toFrame: -5, deltaFrames: -29 },
+          { id: 'e2', type: 'trim', shotId: 's99', edge: 'end', fromFrame: 20, toFrame: 99, deltaFrames: 79 },
+        ],
+      }),
+      setItem() {},
+    },
+  });
+  // normalizeEdit 拒绝负值 trim（保留正值 e2），再构造只读 state 桩覆盖 describeEdit 的防御性负值 clamp。
+  const negState = {
+    annotations: [],
+    edits: [
+      { id: 'e1', type: 'trim', shotId: 's02', edge: 'start', fromFrame: 24, toFrame: -5, deltaFrames: -29 },
+      { id: 'e2', type: 'trim', shotId: 's99', edge: 'end', fromFrame: 20, toFrame: 99, deltaFrames: 79 },
+    ],
+  };
+  assert.deepEqual(stateNeg.edits.map((e) => e.id), ['e2']);
+  const negJumps = [];
+  const rootNeg = make('section');
+  ctx = { shots: [{ id: 's02', start: 24, end: 48 }], span: { lo: 10, hi: 30, shots: [{ id: 's02', start: 24, end: 48 }] } };
+  const negView = mountReviewSurface(rootNeg, { reviewState: negState, getExportContext: () => ctx, onJump: (t) => negJumps.push(t) });
+  rootNeg.querySelectorAll('.wb-rev-frame').forEach((b) => b.dispatch('click'));
+  assert.deepEqual(negJumps, [{ shotId: 's02', frame: 24 }, { shotId: 's99', frame: 29 }], '负值 clamp 到镜头起点，未知镜头 clamp 到整片末帧');
+
+  // 无任何 shot/span 边界时负值退回 0
+  const bareJumps = [];
+  const rootBare = make('section');
+  const bareView = mountReviewSurface(rootBare, {
+    reviewState: { annotations: [], edits: [{ id: 'e1', type: 'trim', shotId: 's01', edge: 'start', fromFrame: 0, toFrame: -7, deltaFrames: -7 }] },
+    onJump: (t) => bareJumps.push(t),
+  });
+  rootBare.querySelector('.wb-rev-frame').dispatch('click');
+  assert.deepEqual(bareJumps, [{ shotId: 's01', frame: 0 }]);
+
+  bareView.dispose();
+  negView.dispose();
+  view.dispose();
+  p2UiSeen.add('BE244-P2-4');
+});
+
+test('BE244-P2-5: 只读 JSON 视图在仅 exportedAt 推进的并发重绘下不重写 value、保留选区，实质变更时正常刷新', async () => {
+  const { make } = createDomStub();
+  const root = make('section');
+  let clock = 10000;
+  let baseRev = 1;
+  const state = createReviewState({ filmId: 'f_json_sel', storage: memStorage(), now: () => (clock += 1000) });
+  state.addAnnotation({ shotId: 's01', frame: 2, x: 0.5, y: 0.5, category: '构图', note: '初始' });
+
+  const view = mountReviewSurface(root, {
+    reviewState: state,
+    getExportContext: () => ({ film: { id: 'f_json_sel', baseRev, fps: 24 }, shots: [{ id: 's01', start: 0, end: 24 }] }),
+    clipboardImpl: { async writeText() { throw new Error('NotAllowedError'); } },
+  });
+  const [, , , , viewJsonBtn] = root.querySelectorAll('.wb-rev-acts button');
+  const jsonBox = root.querySelector('.wb-rev-json');
+  let rawVal = jsonBox.value;
+  let writeCount = 0;
+  Object.defineProperty(jsonBox, 'value', {
+    configurable: true,
+    get() { return rawVal; },
+    set(v) { writeCount += 1; rawVal = v; },
+  });
+
+  // 打开 JSON 视图：首绘写入一次
+  viewJsonBtn.dispatch('click');
+  assert.equal(writeCount, 1);
+  const firstExportedAt = JSON.parse(jsonBox.value).exportedAt;
+  jsonBox.selectionStart = 5;
+  jsonBox.selectionEnd = 18;
+
+  // 模拟并发重绘且 clock 大幅前进（仅 exportedAt 改变）：绝不得重写 jsonBox.value
+  clock += 60000;
+  view.render();
+  view.render();
+  assert.equal(writeCount, 1, '仅 exportedAt 变化时不得重写只读 JSON 文本框');
+  assert.equal(jsonBox.selectionStart, 5);
+  assert.equal(jsonBox.selectionEnd, 18);
+  assert.equal(JSON.parse(jsonBox.value).exportedAt, firstExportedAt);
+
+  // 实质内容变更（baseRev 递增）时必须刷新
+  baseRev = 2;
+  view.render();
+  assert.equal(writeCount, 2, '实质内容变化时必须刷新 JSON 视图');
+  assert.equal(JSON.parse(jsonBox.value).film.baseRev, 2);
+
+  // 关闭再打开时刷新时间戳
+  viewJsonBtn.dispatch('click');
+  viewJsonBtn.dispatch('click');
+  assert.equal(writeCount, 3, '手动重开 JSON 视图应刷新最新快照');
+
+  // 剪贴板失败降级文本在并发重绘下也不得重复赋值破坏选区
+  assert.equal(await view.copyFormatted(true), false);
+  const afterFallbackWrites = writeCount;
+  clock += 5000;
+  view.render();
+  assert.equal(writeCount, afterFallbackWrites, '降级文案在无内容变更重绘下不得重写');
+  view.dispose();
+  p2UiSeen.add('BE244-P2-5');
+});
+
+test('BE244-P2-6: releasePointerCapture 在 capture 丢失/NotFoundError 时安全守卫不抛异常，非预期错误仍抛出', () => {
+  const { make } = createDomStub();
+  const makeOverlay = (layerOverrides) => {
+    const viewEl = make('div');
+    viewEl.rect = { left: 0, top: 0, width: 320, height: 180 };
+    const imgEl = make('img');
+    const state = createReviewState({ filmId: 'f_cap', storage: memStorage(), now: () => 1000 });
+    const ov = mountAnnotationOverlay(viewEl, imgEl, {
+      reviewState: state,
+      getContext: () => ({ shotId: 's01', frame: 0 }),
+      isEnabled: () => true,
+    });
+    Object.assign(ov.el, layerOverrides);
+    return ov;
+  };
+
+  // 1) hasPointerCapture 返回 false：跳过 releasePointerCapture 且正常弹出输入条
+  let released = 0;
+  const ovLost = makeOverlay({
+    hasPointerCapture: () => false,
+    releasePointerCapture: () => { released += 1; },
+  });
+  ovLost.el.dispatch('pointerdown', { button: 0, pointerId: 7, clientX: 100, clientY: 90 });
+  ovLost.el.dispatch('pointerup', { pointerId: 7, clientX: 100, clientY: 90 });
+  assert.equal(released, 0, 'hasPointerCapture=false 时不得调用 releasePointerCapture');
+  assert.equal(ovLost.el.querySelector('.wb-ann-composer').hidden, false, '仍应正常打开批注输入条');
+  ovLost.dispose();
+
+  // 2) hasPointerCapture 返回 true 但 releasePointerCapture 抛 NotFoundError / InvalidStateError：安全吞掉
+  for (const errName of ['NotFoundError', 'InvalidStateError']) {
+    const ovErr = makeOverlay({
+      hasPointerCapture: () => true,
+      releasePointerCapture: () => { const e = new Error('capture lost'); e.name = errName; throw e; },
+    });
+    ovErr.el.dispatch('pointerdown', { button: 0, pointerId: 8, clientX: 100, clientY: 90 });
+    assert.doesNotThrow(() => ovErr.el.dispatch('pointerup', { pointerId: 8, clientX: 100, clientY: 90 }));
+    assert.equal(ovErr.el.querySelector('.wb-ann-composer').hidden, false);
+    ovErr.dispose();
+  }
+
+  // 3) 非预期错误（如 TypeError）必须继续抛出（Fail-Loud）
+  const ovBoom = makeOverlay({
+    hasPointerCapture: () => true,
+    releasePointerCapture: () => { throw new TypeError('unexpected failure'); },
+  });
+  ovBoom.el.dispatch('pointerdown', { button: 0, pointerId: 9, clientX: 100, clientY: 90 });
+  assert.throws(() => ovBoom.el.dispatch('pointerup', { pointerId: 9, clientX: 100, clientY: 90 }), TypeError);
+  ovBoom.dispose();
+  p2UiSeen.add('BE244-P2-6');
 });

@@ -8,7 +8,15 @@ const COPY_NOTICE_MS = 1600;
 const FALLBACK_COPY_MSG = '剪贴板受限，已选中下方内容请按 Cmd/Ctrl+C';
 const EMPTY_HINT = '点画面加批注，或在时间条切分、选区后一键复制修改单';
 
-function describeEdit(edit) {
+function clampFrameToRange(rawFrame, shotId, ctx) {
+  const f = Number.isFinite(Number(rawFrame)) ? Math.trunc(Number(rawFrame)) : 0;
+  const shots = Array.isArray(ctx?.span?.shots) ? ctx.span.shots : (Array.isArray(ctx?.shots) ? ctx.shots : []);
+  const shot = shotId ? shots.find((s) => s?.id === shotId) : null;
+  if (shot && Number.isInteger(shot.start) && Number.isInteger(shot.end) && shot.end > shot.start) return Math.max(shot.start, Math.min(shot.end - 1, f));
+  return Number.isInteger(ctx?.span?.lo) && Number.isInteger(ctx?.span?.hi) && ctx.span.hi > ctx.span.lo ? Math.max(ctx.span.lo, Math.min(ctx.span.hi - 1, f)) : Math.max(0, f);
+}
+
+function describeEdit(edit, ctx) {
   const type = edit?.type ?? '';
   if (type === 'split') {
     const f = Number(edit.atFrame ?? edit.frame ?? 0);
@@ -23,7 +31,7 @@ function describeEdit(edit) {
   if (type === 'trim') {
     const d = Number.isFinite(edit.deltaFrames) ? edit.deltaFrames : ((Number(edit.toFrame) || 0) - (Number(edit.fromFrame) || 0));
     const f = Number(edit.toFrame ?? edit.fromFrame ?? 0);
-    return { frameLabel: pad4(f), jump: { shotId: edit.shotId ?? null, frame: f }, shot: edit.shotId ?? '', tag: `调长 ${d > 0 ? '+' : ''}${d}f` };
+    return { frameLabel: pad4(f), jump: { shotId: edit.shotId ?? null, frame: clampFrameToRange(f, edit.shotId ?? null, ctx) }, shot: edit.shotId ?? '', tag: `调长 ${d > 0 ? '+' : ''}${d}f` };
   }
   if (type === 'reorder') {
     const to = Array.isArray(edit.toOrder) ? edit.toOrder : [];
@@ -121,6 +129,7 @@ export function mountReviewSurface(rootEl, {
   let statusTimer = null;
   let lastDataSig = '';
   let lastListSig = '';
+  let lastJsonSig = '';
   const cleanups = [];
 
   const listen = (target, type, fn) => {
@@ -179,6 +188,7 @@ export function mountReviewSurface(rootEl, {
     if (res.ok) { showStatus('已复制', { ttlMs: COPY_NOTICE_MS }); return true; }
     jsonOpen = true;
     jsonFallbackText = text;
+    lastJsonSig = `fb:${text}`;
     viewJsonBtn.setAttribute('aria-expanded', 'true');
     jsonBox.hidden = false;
     jsonBox.value = text;
@@ -241,6 +251,7 @@ export function mountReviewSurface(rootEl, {
   listen(viewJsonBtn, 'click', () => {
     jsonOpen = !jsonOpen;
     jsonFallbackText = null;
+    lastJsonSig = '';
     viewJsonBtn.setAttribute('aria-expanded', String(jsonOpen));
     render();
   });
@@ -356,13 +367,21 @@ export function mountReviewSurface(rootEl, {
 
     jsonBox.hidden = !jsonOpen;
     if (jsonOpen) {
-      const want = jsonFallbackText ?? formatter(currentDoc(), { includeSummary: false });
-      if (jsonBox.value !== want) jsonBox.value = want;
+      if (jsonFallbackText != null) {
+        const fbSig = `fb:${jsonFallbackText}`;
+        if (fbSig !== lastJsonSig) { lastJsonSig = fbSig; jsonBox.value = jsonFallbackText; }
+      } else {
+        const doc = currentDoc();
+        const { exportedAt: _ignoredTs, ...stableDoc } = doc ?? {};
+        const jsonSig = JSON.stringify(stableDoc);
+        if (jsonSig !== lastJsonSig) { lastJsonSig = jsonSig; const want = formatter(doc, { includeSummary: false }); if (jsonBox.value !== want) jsonBox.value = want; }
+      }
     }
 
     const listSig = JSON.stringify([filter, editingKey, anns, edits]);
     if (listSig !== lastListSig) {
       lastListSig = listSig;
+      const ctx = typeof getExportContext === 'function' ? (getExportContext() ?? {}) : {};
       const entries = [
         ...(filter !== 'edits' ? anns.map((a) => ({
           key: `ann:${a.id}`, kind: 'ann', id: a.id, frameLabel: pad4(a.frame),
@@ -370,7 +389,7 @@ export function mountReviewSurface(rootEl, {
           shot: a.shotId ?? '', tag: a.category || '其他', coord: formatCoord(a), note: a.note ?? '',
         })) : []),
         ...(filter !== 'annotations' ? edits.map((e) => {
-          const info = describeEdit(e);
+          const info = describeEdit(e, ctx);
           return { key: `edit:${e.id}`, kind: 'edit', editType: e.type, id: e.id, ...info, coord: '', note: e.note ?? '' };
         }) : []),
       ];

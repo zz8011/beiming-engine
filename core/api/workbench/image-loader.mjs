@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 export const DEFAULT_MAX_IMAGE_CACHE_ENTRIES = 64;
+const SENTINEL_ORIGIN = 'https://workbench.invalid';
 
 /**
  * Same-Origin /v1/ Bearer Guard：取图与分轨共用的唯一判据。返回可以带 Bearer 去取的地址，其余一律 null。
@@ -14,7 +15,17 @@ export function resolveProtectedUrl(rawUrl, { baseUrl = '', URLImpl = globalThis
   if (!trimmed) return null;
   const baseCandidate = String(baseUrl ?? '').trim().replace(/\/+$/, '')
     || (globalThis.location?.origin && globalThis.location.origin !== 'null' ? globalThis.location.origin : '');
-  if (!baseCandidate) return trimmed.startsWith('/v1/') ? trimmed : null;
+  if (!baseCandidate) {
+    if (!trimmed.startsWith('/v1/') || typeof URLImpl !== 'function') return null;
+    try {
+      const parsed = new URLImpl(trimmed, SENTINEL_ORIGIN);
+      return parsed.origin === SENTINEL_ORIGIN && parsed.pathname.startsWith('/v1/')
+        ? `${parsed.pathname}${parsed.search}${parsed.hash}`
+        : null;
+    } catch {
+      return null;
+    }
+  }
   if (typeof URLImpl !== 'function') return null;
   let parsedBase;
   try { parsedBase = new URLImpl(baseCandidate); }

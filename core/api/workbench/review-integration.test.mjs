@@ -718,3 +718,25 @@ test('CAS-集成：导入冲突在 app 层保持结构化 CONFLICT_REV 且零状
   assert.equal(app.reviewState.annotations.length, 1);
   app.dispose();
 });
+
+test('BE244-P2-4-集成: 修改单中超范围 trim 条目点击跳转经 app.mjs jumpReview 钳位到所属镜头范围', () => {
+  const dom = makeFullDom();
+  const app = createWorkbenchApp({
+    rootEl: dom.root,
+    filmId: 'f_trim_int',
+    initialShotId: 's01',
+    cardsByShot: { s01: CAM_CARD, s02: CAM_CARD },
+    shotRanges: new Map([['s01', [0, 24]], ['s02', [24, 48]]]),
+    fetchImpl: async () => okJson({ ok: true, rev: 1, preview: { dataUrl: 'data:x' } }),
+    setTimeoutImpl: () => 0,
+    clearTimeoutImpl: () => {},
+  });
+  app.reviewState.setTrim({ shotId: 's01', edge: 'end', fromFrame: 24, toFrame: 40 });
+  const trimBtn = dom.review.querySelectorAll('.wb-rev-frame')[0];
+  assert.ok(trimBtn);
+  trimBtn.dispatch('click');
+  assert.equal(app.probeController.overlay.shotId, 's01');
+  assert.equal(app.probeController.overlay.frame, 23);
+  assert.equal(app.framesState.selectedFrame, 23);
+  app.dispose();
+});
