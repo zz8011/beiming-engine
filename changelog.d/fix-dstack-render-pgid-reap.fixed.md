@@ -1,1 +1,0 @@
-- 修复 `tools/dstack-render.mjs` 派发前门禁超时后未等 POSIX 进程组清空即立即返回导致的后代存活竞态。`runGuardProcess` 现于超时或清理路径先置终止态（防止父进程 `close` 抢先覆盖超时结果），向进程组投递 `SIGKILL` 后复用 `core/foundation/proc.mjs` 的 `groupAlive` 有界轮询（上限 1s、间隔 10ms，并等待直接子进程 `exit`），确认组内进程及线程均已终止或仅剩 `Z`/`X` 态后再返回 `timeout.remote-guard`。对作品画面与接口无影响。

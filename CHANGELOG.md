@@ -9,6 +9,34 @@
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-20
+
+### Added
+
+- 接通 `probe` 试渲的 WebGPU 像素与空间画面体检闭环：替换 `core/api/server.mjs` 的 `meta/0.1` 占位回执，复用 `beiming/host/page/measure.js` 与 `beiming/observe/query.mjs` 输出线性光亮度分位（`p1`/`p50`/`p99`）、高光溢出与暗部压死占比、动态范围档数及告警；在作品提供可选 `inspect(f)` 时启用 1/4 分辨率 ObjectID+Depth 辅助通道计算屏占、四边留白、出画/贴边、遮挡可见率（`visible`）、穿地/近裁几何探针及 0 额外 GPU pass 的主背线性亮度对比度（`fgBgLumaContrast`），并按异常严重度裁入 `<= 400 tokens` / `<= 1400 chars` 硬预算。仅返回 `{ render(f) }` 的旧作品与含 `Line`/`Points`/`Sprite` 的场景自动优雅降级，普通 `render` 零额外 AOV 开销，对既有作品画面与混音无影响。
+- 新增 `beiming/calib/offscreen-adapter.mjs`，将 4 个公开校准场景（`hdr-post@1`、`studio-balls@1`、`boxes-explode@1`、`mech-head-proxy@1`）适配为画风无关的通用 WebGPU/TSL 离屏模块（含 `render`/`inspect`/`dispose`），并为 `engine/offscreen/film.mjs` 的 `film.work()` 补齐 `inspect(f)` 契约。
+- 新增画风无关的 P0 五题通用微基线评测与防自嗨双轨计分工具（`evals/p0/` 与 `tools/eval/p0.mjs`，支持 `bank`/`check`/`probe`/`run`/`blind-pack`/`blind-score`/`rejects`）：轨道 A 统计 10 项规范机器缺陷清零率与过程指标（仅作地板闸门），轨道 B 生成零 arm 泄露的随机并排盲评 PNG（`A`/`B`）与密封密钥并执行反古德哈特相关性检查（`goodhart_warning`）。
+- `beiming-engine-server` 主包内置随包 MIT 分发的无头三维建模引擎 beiming-for3D（WASM + CLI + MCP），新增随处可用子命令 `beiming for3d`（支持 `eval`、`spec`、`mcp` 等，按调用方工作目录执行，零 Rust 工具链依赖），同时移除根目录 `beiming-for3d` 的 `file:packages/for3d` 符号链依赖；`beiming mcp setup <claude|codex|cursor|gemini>` 同步一次性登记主引擎 `beiming`（`beiming mcp connect`）与建模 `beiming-for3d`（`beiming for3d mcp`）两条 MCP 连接。
+- 新增 B 路线预编译原生运行时（`beiming-r3d`）自动安装器 `beiming install r3d`（`engine/native/install.mjs`）与非阻断 `postinstall` 钩子：按 `engine/native/runtime-release.json` 从 GitHub Releases、镜像（`BEIMING_R3D_MIRROR`）或离线归档（`--from`）拉取并校验四项 SHA-256（归档 / 可执行文件 / 动态库 / SDK 与主题）后原子落盘到默认缓存，支持 `.tar.zst`（Node >= 22.15 内置解压）与 `.tar.gz`/`.zip` 回退；装包态免配 `R3D_BIN` 自动发现已验证运行时并向 `beiming capabilities` 与渲染调度注册 `beiming-r3d` 后端（保留 `beiming-webgpu` 为默认首选项）；同步在 `core/foundation/config.mjs`、`tools/env/spec.json` 与 `docs/ENVIRONMENT.md` 登记 `BEIMING_R3D_MIRROR` 与 `BEIMING_SKIP_R3D_INSTALL`。
+- 更新 `.github/workflows/release.yml` 并新增 `tools/ci/package-native-release.mjs`：发版流水线自动构建并烟测 beiming-for3D WASM，按 `packages/r3d` 源码树与清单自动判定并行编译三平台（`darwin-arm64` / `linux-x64` / `win32-x64`）`--profile dist` 预编译归档，汇总回写 `engine/native/runtime-release.json` 与 `SHA256SUMS`，并先建 Draft Release 上传资产转正式后再 `npm publish --provenance`（杜绝 `postinstall` 404 竞态）。
+- 新增 A 档确定性校验原语包 `packages/aesthetic-gates/`（`@beiming/aesthetic-gates`，MIT，零 GPL 依赖），提供 Manifold 流形拓扑校验、glTF 2.0/GLB 结构校验与 32 位线性 EXR 曝光校验三项原语（P0-3A，拆自 #269）。
+- 配套统一入口 `packages/aesthetic-gates/index.mjs` 与单元及负向必红测试 `packages/aesthetic-gates/gates.test.mjs`，不改变现有渲染画面、混音或公开接口。
+- 新增许可证 SBOM 红灯门禁（`deny.toml`、`scripts/license-sbom-guard.mjs`、`scripts/sbom/*.mjs`、`scripts/license-sbom-policy.json`、`.github/workflows/license-sbom-gate.yml`），拆分自 PR #269 并闭合符号链接遍历、软链清单绕过、未使用 `[patch.*]` 假绿与 `deny.toml` 全局 FSL/GPL 边界校验 4 项审查问题。
+
+### Changed
+
+- 将 `.github/workflows/release.yml` 改造为两段式 PR 发版（`mode: dry-run / prepare-pr / publish`）：彻底移除任何直推 `main` 提交，在 `guard` 阶段新增无密钥前置 Fail-Fast 门禁（分支、本地/远端标签冲突、`CHANGELOG.md` 切段与散落片段、5 项轻检查、更新说明长度与洁净工作区校验），将 `publish-release` 正式发布作业绑定至 `environment: production-release` 并在打标/建 Release/发包前校验环境密钥 `NPM_TOKEN`，同时保持 `release-dry-run` 与 `prepare-pr` 不挂审批环境；同步补强 `tests/ci/workflows.test.mjs` 正负向守卫单测与 `docs/RELEASING.md` 发版手册。对作品画面与 agent 运行时接口无影响。
+
+### Fixed
+
+- 修复 `tools/dstack-render.mjs` 派发前门禁超时后未等 POSIX 进程组清空即立即返回导致的后代存活竞态。`runGuardProcess` 现于超时或清理路径先置终止态（防止父进程 `close` 抢先覆盖超时结果），向进程组投递 `SIGKILL` 后复用 `core/foundation/proc.mjs` 的 `groupAlive` 有界轮询（上限 1s、间隔 10ms，并等待直接子进程 `exit`），确认组内进程及线程均已终止或仅剩 `Z`/`X` 态后再返回 `timeout.remote-guard`。对作品画面与接口无影响。
+- 修复 `.github/workflows/release.yml` 中 `Swatinem/rust-cache` 对 `workspaces` 使用 `path.join` 导致传绝对路径 `${{ runner.temp }}/r3d-target` 时三平台 `target/` 缓存完全失效的根因（改为动态计算相对路径并升缓存前缀 `r3d-v2-`），并将 `beiming-r3d-bundle` 动态库预编译拆出主构建 60 分钟计时，使 `darwin-arm64` / `win32-x64` 在保留原有 90m/60m CI 超时规范下稳定通过。
+- 修复 `.github/workflows/release.yml` 三平台原生运行时 `dist` 构建在 `darwin-arm64` 与 `win32-x64` 触发 60 分钟超时（exit 124）的根因：通过 step 级 `CARGO_PROFILE_{DIST,RELEASE}_DEBUG=0` 与 `STRIP=none` 关闭发布归档本就会剥离/删除的 `line-tables-only` DWARF/PDB 调试信息生成（消除 ThinLTO 调试元数据膨胀、macOS `dsymutil` ~5 分钟与 Windows MSVC `/DEBUG` PDB 链接耗时，并防止 rustc 自剥离破坏 macOS `allow-jit` 签名），同时拆出 `beiming-r3d-cli --lib` 预编译并将缓存前缀升至 `r3d-v3-` 避免命中旧 `r3d-v2-` 含调试信息缓存。
+- 修复 `tools/ci/package-native-release.mjs` 打包 `beiming-r3d` 预编译运行时归档时未裁剪 `sdk/**/node_modules/.bin` 导致 macOS/Linux 归档携带 `bun install` 生成的 CLI 符号链接并被 `beiming install r3d`（`contract.archive-path`）拒收的问题：打包前递归裁剪所有 `node_modules/.bin` 目录并通过 `lstat` 校验暂存目录零符号链接（`contract.stage-symlink`），打包后直接调用 `engine/native/install.mjs` 的 `assertSafeTarFile`、`assertSafeTarZstFile`、`assertSafeTarGzFile` 与 `assertSafeZipFile` 自检所有产物归档。
+- 修复 `packages/r3d/core/shape/src/kept.rs` 中 16 字节魔数常量长度回归（`b"beiming_r3d_tri1"`）与 `packages/r3d` 10 处 TypeScript 标识符命名回归，更新原生运行时源码树锁，并调整 `.github/workflows/release.yml` 让 `build-r3d (darwin-arm64)` 固定在托管 `macos-26` 上预暖 Rust 工具链与 Metal 组件完成三平台发版构建。
+- 修复 Windows MSVC 下 `packages/r3d/engine/cli/build.rs` 链接参数 bin 名称回归（`beiming_r3d` → `beiming-r3d`），并为 `release.yml` 原生运行时构建启用 `cache-on-failure: true` 以在构建失败时保留 Rust 编译缓存。
+- 修复 `core/foundation/sqlite-runtime.mjs` 中 `withSqliteBusyRetrySync` 与 `withSqliteTxSync` 仅凭硬编码 `< 1ms` 区分瞬时 `SQLITE_BUSY` 并在偶发调度抖动后将 `fastRetries` 归零的缺陷：改按本轮实际 `PRAGMA busy_timeout` 切片（`didConsumeBusySlice`，保留 15% 舍入容差）判定是否真消耗切片，测量起点移至设置 `PRAGMA` 之后，且不再因单次长停顿归零 `fastRetries`；`txBodyRetries` 同步改用 `didConsumeBusySlice` 判定退避，并补齐 Windows 调度抖动确定性回归单测。对画面与混音无影响。
+
 ## [2.0.1] - 2026-12-15
 
 ### Fixed
@@ -97,7 +125,8 @@
 - 声音 `audio/`：程序化音效、采样配乐、混音与自检。
 - 支持任意分辨率的原生渲染，RTX 工作站走 Vulkan 后端。Release 附 1920×1040 成片 `beiming.mp4` 和原生 3840×2080 成片 `beiming_4k.mp4`。
 
-[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v2.0.1...HEAD
+[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/zz8011/beiming-engine/compare/v2.0.1...v2.1.0
 [2.0.1]: https://github.com/zz8011/beiming-engine/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/zz8011/beiming-engine/compare/v1.0...v2.0.0
 [1.0.0]: https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/v1.0

@@ -1,1 +1,0 @@
-- 修复 `packages/r3d/core/shape/src/kept.rs` 中 16 字节魔数常量长度回归（`b"beiming_r3d_tri1"`）与 `packages/r3d` 10 处 TypeScript 标识符命名回归，更新原生运行时源码树锁，并调整 `.github/workflows/release.yml` 让 `build-r3d (darwin-arm64)` 固定在托管 `macos-26` 上预暖 Rust 工具链与 Metal 组件完成三平台发版构建。
