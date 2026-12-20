@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { parseArgs, parseTap, discover, domainOf, inScope, CliError, EXIT, isMain, timingBoundLines, isSerialPyTest, isSerialNodeTest, unmarkedTimingTests, smallLiveTimeoutLines, smallLiveTimeoutTests, run, processGroupSnapshot, SNAPSHOT_MAX_LINES } from '../../tools/run-tests.mjs';
+import { parseArgs, parseTap, discover, domainOf, inScope, CliError, EXIT, NODE_TEST_V8_FLAGS, isMain, timingBoundLines, isSerialPyTest, isSerialNodeTest, unmarkedTimingTests, smallLiveTimeoutLines, smallLiveTimeoutTests, run, processGroupSnapshot, SNAPSHOT_MAX_LINES } from '../../tools/run-tests.mjs';
 import { makeRepo, runNode, RUN_TESTS, REPO, python, alive, waitFor, WIN } from './helpers.mjs';
 
 const PASS_NODE = `import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('一加一', () => assert.equal(1 + 1, 2));\ntest('字符串', () => assert.equal('北' + '冥', '北冥'));\n`;
@@ -1467,6 +1467,52 @@ test('#863：并发阶段里一个文件不收尾时，文件级时限让它按�
   assert.ok(s.failures.some(f => /timed out after 2000ms/.test(f.message) && /00-hang\.test\.mjs/.test(`${f.name} ${f.location ?? ''}`)), `卡住的文件要点名到：${JSON.stringify(s.failures)}`);
   const pid = +fs.readFileSync(pidFile, 'utf8');
   assert.ok(await waitFor(() => !alive(pid), 10000), `卡住的测试进程 ${pid} 仍在`);
+});
+
+test('退出期 V8 并发编译死锁根治：run-tests 与 shard-tests 均向隔离测试子进程透传 NODE_TEST_V8_FLAGS（正向透传 + 负向缺参必红）', async t => {
+  assert.ok(Object.isFrozen(NODE_TEST_V8_FLAGS), 'NODE_TEST_V8_FLAGS 必须冻结');
+  assert.ok(NODE_TEST_V8_FLAGS.includes('--no-concurrent-recompilation'), '须禁用 TurboFan/Maglev 后台并发编译');
+  assert.ok(NODE_TEST_V8_FLAGS.includes('--no-concurrent-sparkplug'), '须禁用 Sparkplug 后台并发编译');
+  assert.ok(!NODE_TEST_V8_FLAGS.some(a => a.includes('force-exit')), '严禁混入 --test-force-exit');
+
+  const GUARD = [
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    `const required = ${JSON.stringify([...NODE_TEST_V8_FLAGS])};`,
+    "test('隔离测试子进程收到禁用并发编译参数', () => {",
+    "  for (const flag of required) assert.ok(process.execArgv.includes(flag), `缺少 ${flag}: ${JSON.stringify(process.execArgv)}`);",
+    '});',
+    '',
+  ].join('\n');
+
+  const { root, cleanup } = makeRepo({
+    'tests/native/v8-flags-guard.test.mjs': GUARD,
+    'beiming/cards/v8-flags-guard.test.mjs': GUARD,
+  });
+  t.after(cleanup);
+
+  // 正向 1：tools/run-tests.mjs 透传到隔离测试子进程
+  const rMain = await runNode(RUN_TESTS, ['--root', root, '--only', 'native', '--json'], { timeoutMs: 60000 });
+  assert.equal(rMain.code, 0, rMain.stderr);
+  assert.equal(rMain.json.suites[0].counts.pass, 1);
+
+  // 正向 2：tests/ci/shard-tests.mjs 同样复用 SSOT 透传到隔离测试子进程
+  const SHARD_TESTS = path.join(REPO, 'tests/ci/shard-tests.mjs');
+  const reportFile = path.join(root, 'shard-report.json');
+  const rShard = await runNode(SHARD_TESTS, ['--root', root, '--domain', 'beiming', '--part', 'a', '--report', reportFile], { timeoutMs: 60000 });
+  assert.equal(rShard.code, 0, rShard.stderr);
+  const shardReport = JSON.parse(fs.readFileSync(reportFile, 'utf8'));
+  assert.equal(shardReport.suites[0].counts.pass, 1);
+
+  // 负向必红：未传 NODE_TEST_V8_FLAGS 直接运行同一守卫夹具必须以非 0 失败（证明正向检查非空真）
+  const bareEnv = { ...process.env };
+  delete bareEnv.NODE_TEST_CONTEXT;
+  delete bareEnv.NODE_OPTIONS;
+  const rBare = await run(process.execPath, ['--test', path.join(root, 'tests/native/v8-flags-guard.test.mjs')], {
+    cwd: root, env: bareEnv, timeoutMs: 30000, stdout: 'capture', stderr: 'capture',
+  });
+  assert.notEqual(rBare.code, 0, '未传 NODE_TEST_V8_FLAGS 时守卫夹具必须非 0 失败');
+  assert.match(`${rBare.stdout}\n${rBare.stderr}`, /缺少 --no-concurrent-recompilation/);
 });
 
 // 收尾清进程用的两个小函数。进程号文件里读不出正整数（没有这个文件、是空的、0、负数、小数、乱码）时交回 null：POSIX 上
