@@ -1,29 +1,27 @@
-# 北冥仓库 · 发版（只能手动触发）：Actions → release → 分支选 main → Run workflow，选「升哪一档」「只演练」（默认演练）和「强制重编原生运行时」。
-# guard：选的不是 main 就在这里失败，同时判定是否需要重编三平台原生运行时（packages/r3d 源码树变化、发版清单未就绪或勾选 rebuild_r3d）。
-# ci：整套 CI 复用 ci.yml，在 main 当前提交上跑（发版提交只改版本号、发版校验和清单与更新日志）。
-# build-for3d-wasm：在托管 ubuntu-24.04 上编出并校验 packages/for3d/wasm/beiming-for3d.wasm（随主包分发并附到 Release）。
-# build-r3d：仅在 need_r3d_build == 'true' 时并行构建三平台（darwin-arm64 / linux-x64 / win32-x64）原生运行时预编译归档（.tar.zst / .tar.gz / .zip）并输出元数据。
-# release：合入新编 beiming-for3D WASM 与三平台发版清单（runtime-release.json + SHA256SUMS）→ 升版本号（同步插件清单与技能、并入更新日志片段、把 [Unreleased] 挪到新版本下）→ 版本相关检查 → 打包 → 打包冒烟（装进空目录、经 mcp connect 真出片）
-# →（不是演练时）推发版提交到 main → 打标签、建 Draft Release 并上传全部预编译归档 + WASM + SHA256SUMS → 核对资产后发布 Release（--draft=false）→ 最后临时去掉 private、npm publish --provenance（杜绝 postinstall 404 竞态窗口）。
-# 演练走到发包前一步为止：提交只留在这台运行器上，不推送；把将要发布的文件清单、体积与 SHA256SUMS 写进运行摘要。
-# 推发版提交之前先确认令牌在；推上去之后发包才失败的，修好后选 current 重跑：更新日志已有这一版就不再切段，没有新改动就不再提交。
-# 令牌只从仓库密钥 NPM_TOKEN 读，不打印。维护者说明（第一次发版前要准备什么、发错了怎么撤）见 docs/RELEASING.md。
+# 北冥仓库 · 两段式 PR 发版（只能手动触发）：Actions → release → 分支选 main → Run workflow，选执行模式（默认 dry-run 演练）。
+# 设计原则：main 保持 Classic Branch Protection 必走 PR，任何路径绝不向 main 推送提交；正式发版由 GitHub Environment (production-release) 审批门控。
+#   - mode=dry-run     演练路径（默认）：不挂 production-release 环境，复用 ci / build-for3d-wasm / 按需 build-r3d → 本地模拟升版、组装、校验、打包、出片冒烟，零远端写操作。
+#   - mode=prepare-pr  阶段 A（提 Release PR）：不挂 production-release 环境，不触发耗时构建；升版本号、同步插件清单与技能、汇总并切分 CHANGELOG.md，推送独立分支 release/v<版本> 并创建/更新 Release PR。
+#   - mode=publish     阶段 B（正式发布）：guard 先在 10 秒内完成无密钥前置 Fail-Fast 校验 → 复用 ci / build-for3d-wasm / 按需 build-r3d → publish-release 挂 environment: production-release 等待维护者审批 → 核验环境密钥 NPM_TOKEN 非空 → 在 runner 本地组装预编译资产（不改版本、不推 main）→ 打包冒烟 → 打 v<版本> 标签、建 Draft Release 上传资产与 SHA256SUMS 转正式 → 临时去掉 private 后 npm publish --provenance。
+# 原生运行时 r3d 说明：历史 r3d-v0.1.0 归档已撤除；当 runtime-release.json 未就绪、packages/r3d 源码变化或勾选 rebuild_r3d 时，publish / dry-run 会自动触发 build-r3d 并在 runner 本地组装 runtime-release.json（不推回 main），同时将三平台归档与 SHA256SUMS 随 v<版本> Release 一起上传。
+# 令牌只从 production-release 环境的密钥 NPM_TOKEN 读取（guard 与演练/prepare-pr 绝不触碰），绝不打印。完整操作手册见 docs/RELEASING.md。
 name: release
 
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: 执行模式（dry-run 演练 / prepare-pr 提 Release PR / publish 正式发布，需 production-release 环境审批）
+        type: choice
+        options: [dry-run, prepare-pr, publish]
+        default: dry-run
       bump:
-        description: 升哪一档（current = 发 package.json 里现在的版本，不升）
+        description: 升哪一档（仅 dry-run 与 prepare-pr 生效；current = 用 package.json 现有版本，不升档）
         type: choice
         options: [prerelease, patch, minor, major, current]
         default: prerelease
-      dry_run:
-        description: 只演练（不推送、不发包、不打标签、不建 Release）
-        type: boolean
-        default: true
       rebuild_r3d:
-        description: 强制重编三平台原生运行时（默认按 packages/r3d 源码树与清单自动判定）
+        description: 强制重编三平台原生运行时（默认按 packages/r3d 源码树与清单自动判定；prepare-pr 不触发原生构建）
         type: boolean
         default: false
 
@@ -41,12 +39,13 @@ concurrency:
 
 jobs:
   guard:
-    name: 只从 main 发与构建判定
+    name: 只从 main 发、构建判定与前置 Fail-Fast 门禁
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
       source_tree: ${{ steps.r3d.outputs.source_tree }}
       need_r3d_build: ${{ steps.r3d.outputs.need_r3d_build }}
+      version: ${{ steps.preflight.outputs.version }}
     steps:
       - name: 只从 main 发
         run: |
@@ -56,9 +55,12 @@ jobs:
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
-          fetch-depth: 1
-          persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
       - name: 判定是否需要重编三平台原生运行时
         id: r3d
         env:
@@ -66,20 +68,242 @@ jobs:
         run: |
           set -euo pipefail
           node tools/ci/package-native-release.mjs check-needed --rebuild-r3d "$REBUILD_R3D" --github-output "$GITHUB_OUTPUT"
+      - name: 安装前置轻检查依赖（仅 publish 模式）
+        if: inputs.mode == 'publish'
+        run: npm ci --ignore-scripts
+      - name: 前置 Fail-Fast 校验（无密钥，早于耗时构建）
+        id: preflight
+        env:
+          MODE: ${{ inputs.mode }}
+          BUMP: ${{ inputs.bump }}
+        run: |
+          set -euo pipefail
+          check_tag_absent() {
+            local ver="$1"
+            local remote_tag
+            remote_tag=$(git ls-remote --tags origin "refs/tags/v$ver")
+            if git rev-parse -q --verify "refs/tags/v$ver" >/dev/null || [ -n "$remote_tag" ]; then
+              echo "::error title=版本已发过::标签 v$ver 已存在（本地或远端）；请勿重复发版"
+              exit 4
+            fi
+          }
+          has_changelog_section() {
+            node -e 'const fs=require("node:fs"); const v=process.argv[1]; const esc=v.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"); process.exit(new RegExp(`^## \\[${esc}\\]`, "m").test(fs.readFileSync("CHANGELOG.md","utf8")) ? 0 : 1)' "$1"
+          }
+          assert_clean_worktree() {
+            if ! git diff --quiet || ! git diff --cached --quiet || [ -n "$(git status --porcelain)" ]; then
+              echo "::error title=工作区非洁净::main 工作区存在未提交改动；正式发布阶段绝不向 main 推送任何提交，请确保 main 处于洁净已升版状态"
+              git status --short
+              exit 4
+            fi
+          }
+
+          if [ "$MODE" = "publish" ]; then
+            assert_clean_worktree
+            version=$(node -p 'require("./package.json").version')
+            check_tag_absent "$version"
+            if ! has_changelog_section "$version"; then
+              echo "::error title=更新日志未切段::CHANGELOG.md 缺少 ## [$version] 切段；请先运行 mode=prepare-pr 提 Release PR 并合入 main"
+              exit 4
+            fi
+            frags=$(node tests/ci/changelog.mjs check --file CHANGELOG.md --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).fragments ?? 0))')
+            if [ "$frags" != "0" ]; then
+              echo "::error title=还有未并入的更新日志片段::changelog.d/ 里仍有 $frags 个未并入片段；请先运行 mode=prepare-pr 提 Release PR 并合入 main"
+              exit 4
+            fi
+            node tools/repo-check.mjs
+            node beiming/kernel/guard.mjs
+            node tests/ci/changelog.mjs check --file CHANGELOG.md
+            node tools/sync-agent-versions.mjs --check
+            node tools/pack-files.mjs --check
+            footer=()
+            if [ -f docs/rights/RELEASE-FOOTER.md ]; then footer=(--footer docs/rights/RELEASE-FOOTER.md); fi
+            node tests/ci/changelog.mjs notes "v$version" --file CHANGELOG.md --package package.json "${footer[@]}" --out out/release/notes.md
+            # GitHub Release 正文最多 125000 个字符；安全上限取 120000（严格 <= 125000），防止 56 分钟构建完成后建 Release 才超长报错
+            chars=$(node -e "process.stdout.write(String([...require('node:fs').readFileSync('out/release/notes.md', 'utf8')].length))")
+            if [ "$chars" -gt 120000 ]; then
+              echo "::error title=更新说明太长::v$version 的更新说明有 $chars 个字符，超过安全上限 120000（GitHub Release 硬限 125000）；请先在 Release PR 中归并精简 CHANGELOG.md 后再发版"
+              exit 4
+            fi
+            assert_clean_worktree
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+            echo "publish 前置 Fail-Fast 通过：v$version（notes=$chars 字符，工作区洁净，无重复标签，不向 main 回写）"
+          else
+            tmp_pkg="${RUNNER_TEMP:-/tmp}/preflight-pkg-$$"
+            rm -rf "$tmp_pkg"
+            mkdir -p "$tmp_pkg"
+            cp package.json "$tmp_pkg/package.json"
+            if [ "$BUMP" != "current" ]; then
+              (cd "$tmp_pkg" && npm version "$BUMP" --preid alpha --no-git-tag-version --ignore-scripts >/dev/null)
+            fi
+            next_version=$(node -p 'require(process.argv[1]).version' "$tmp_pkg/package.json")
+            rm -rf "$tmp_pkg"
+            check_tag_absent "$next_version"
+            node tests/ci/changelog.mjs check --file CHANGELOG.md
+            if [ "$MODE" = "prepare-pr" ]; then
+              branch="release/v$next_version"
+              remote_branch=$(git ls-remote --heads origin "refs/heads/$branch")
+              if [ -n "$remote_branch" ]; then
+                echo "::notice title=已有同名发版分支::远端已存在分支 $branch，prepare-pr 将使用 --force-with-lease 更新该分支并同步对应 Release PR"
+              fi
+            fi
+            echo "version=$next_version" >> "$GITHUB_OUTPUT"
+            echo "$MODE 前置 Fail-Fast 通过：目标版本 v$next_version（无重复标签）"
+          fi
+
+  prepare-pr:
+    name: 阶段 A：提 Release PR（${{ inputs.bump }}）
+    needs: guard
+    if: inputs.mode == 'prepare-pr'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write       # 仅推送 release/v* 独立分支，绝不推 main
+      pull-requests: write  # 创建或更新 Release PR
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - name: 安装依赖
+        run: npm ci --ignore-scripts
+      - name: 升版本号、同步清单、切更新日志并刷新发行包清单
+        id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          set -euo pipefail
+          if [ "$BUMP" != "current" ]; then
+            npm version "$BUMP" --preid alpha --no-git-tag-version --ignore-scripts >/dev/null
+          fi
+          version=$(node -p 'require("./package.json").version')
+          remote_tag=$(git ls-remote --tags origin "refs/tags/v$version")
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null || [ -n "$remote_tag" ]; then
+            echo "::error title=版本已发过::标签 v$version 已存在（本地或远端）；换一档再试"
+            exit 4
+          fi
+          node tools/sync-agent-versions.mjs --write
+          node tests/ci/changelog.mjs collect
+          if ! node -e 'const fs=require("node:fs"); const v=process.argv[1]; const esc=v.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"); process.exit(new RegExp(`^## \\[${esc}\\]`, "m").test(fs.readFileSync("CHANGELOG.md","utf8")) ? 0 : 1)' "$version"; then
+            node tests/ci/changelog.mjs cut "$version"
+          fi
+          node tools/pack-files.mjs
+          if [[ "$version" == *-* ]]; then dist=next; else dist=latest; fi
+          {
+            echo "version=$version"
+            echo "dist=$dist"
+            echo "branch=release/v$version"
+          } >> "$GITHUB_OUTPUT"
+      - name: 版本与发版一致性检查
+        run: |
+          set -euo pipefail
+          node tools/repo-check.mjs
+          node beiming/kernel/guard.mjs
+          node tests/ci/changelog.mjs check --file CHANGELOG.md
+          node tools/sync-agent-versions.mjs --check
+          node tools/pack-files.mjs --check
+          node --test tests/ci/changelog.test.mjs tests/tools/sync-agent-versions.test.mjs
+      - name: 生成并校验更新说明长度
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          footer=()
+          if [ -f docs/rights/RELEASE-FOOTER.md ]; then footer=(--footer docs/rights/RELEASE-FOOTER.md); fi
+          node tests/ci/changelog.mjs notes "v$VERSION" --file CHANGELOG.md --package package.json "${footer[@]}" --out out/release/notes.md
+          chars=$(node -e "process.stdout.write(String([...require('node:fs').readFileSync('out/release/notes.md', 'utf8')].length))")
+          if [ "$chars" -gt 120000 ]; then
+            echo "::error title=更新说明太长::v$VERSION 的更新说明有 $chars 个字符，超过安全上限 120000（GitHub Release 硬限 125000）；请先归并精简更新日志后再提 Release PR"
+            exit 4
+          fi
+      - name: 推送 release/v* 分支并创建或更新 Release PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          DIST: ${{ steps.version.outputs.dist }}
+          BRANCH: ${{ steps.version.outputs.branch }}
+        run: |
+          set -euo pipefail
+          if [ "$BRANCH" = "main" ] || [[ "$BRANCH" != release/v* ]]; then
+            echo "::error title=非法发版分支::仅允许推送 release/v* 独立分支，拒绝推送 $BRANCH"
+            exit 4
+          fi
+          git checkout -B "$BRANCH"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -u
+          if git diff --cached --quiet; then
+            echo "::error title=无发版变更::v$VERSION 在 main 上无版本或更新日志改动，无需创建 Release PR；若已准备好请直接运行 mode=publish"
+            exit 4
+          fi
+          git commit -q -m "release: 准备发版 v$VERSION"
+          if git ls-remote --exit-code --heads origin "refs/heads/$BRANCH" >/dev/null 2>&1; then
+            git fetch origin "refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
+            git push --force-with-lease="refs/heads/$BRANCH" origin "HEAD:refs/heads/$BRANCH"
+          else
+            git push origin "HEAD:refs/heads/$BRANCH"
+          fi
+          pr_body="$RUNNER_TEMP/release-pr-body.md"
+          node -e '
+            const fs = require("node:fs");
+            const notes = fs.readFileSync("out/release/notes.md", "utf8");
+            const maxPreview = 50000;
+            const chars = [...notes];
+            const preview = chars.length > maxPreview
+              ? chars.slice(0, maxPreview).join("") + "\n\n> （预览已截断，完整更新说明请查看本 PR 中的 CHANGELOG.md）\n"
+              : notes;
+            const body = [
+              `## Release PR：v${process.env.VERSION}`,
+              "",
+              `- 拟发版本：\`v${process.env.VERSION}\`（npm dist-tag：\`${process.env.DIST}\`）`,
+              `- 基线提交：\`${process.env.GITHUB_SHA}\``,
+              "- 由 `release.yml`（`mode=prepare-pr`）生成，严格遵循两段式 PR 发版，不直推 `main`、不触发对外发布。",
+              "",
+              "### 后续操作（阶段 B：正式发布）",
+              "1. 核对本 PR 的版本号、插件清单、`CHANGELOG.md` 切段与更新说明。",
+              "2. 通过评审与 CI 后合入 `main`（若因 `GITHUB_TOKEN` 建 PR 未自动触发 CI，请关闭后重新打开 PR 触发检查）。",
+              "3. 前往 Actions → **release** → **Run workflow**，分支选 `main`、执行模式选 `publish`，在 `production-release` 环境审批后完成正式发布。",
+              "",
+              "### 更新说明摘要",
+              "",
+              preview,
+            ].join("\n");
+            fs.writeFileSync(process.argv[1], body);
+          ' "$pr_body"
+          existing_pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" --state open --json number -q '.[0].number // empty')
+          if [ -n "$existing_pr" ]; then
+            gh pr edit "$existing_pr" --repo "$GITHUB_REPOSITORY" --title "release: v$VERSION" --body-file "$pr_body"
+            pr_url=$(gh pr view "$existing_pr" --repo "$GITHUB_REPOSITORY" --json url -q .url)
+          else
+            pr_url=$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" --title "release: v$VERSION" --body-file "$pr_body")
+          fi
+          {
+            echo "### 阶段 A 完成：Release PR 已就绪（v$VERSION）"
+            echo
+            echo "- Release PR：$pr_url"
+            echo "- 分支：\`$BRANCH\`（目标 \`main\`，未直推 \`main\`）"
+            echo "- 合并后请以 \`mode=publish\` 触发阶段 B，并在 \`production-release\` 环境审批放行。"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   ci:
     name: ci
     needs: guard
+    if: inputs.mode != 'prepare-pr'
     permissions:
       contents: read
       actions: read
     uses: ./.github/workflows/ci.yml
     with:
-      ref: main
+      ref: ${{ github.sha }}
 
   build-for3d-wasm:
     name: 构建 beiming-for3D WASM
     needs: guard
+    if: inputs.mode != 'prepare-pr'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -87,7 +311,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -125,7 +349,7 @@ jobs:
   build-r3d:
     name: 构建原生运行时（${{ matrix.platform }}）
     needs: guard
-    if: needs.guard.outputs.need_r3d_build == 'true'
+    if: inputs.mode != 'prepare-pr' && needs.guard.outputs.need_r3d_build == 'true'
     runs-on: ${{ fromJSON(matrix.runs_on) }}
     timeout-minutes: 90
     permissions:
@@ -146,7 +370,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -257,11 +481,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  release:
-    name: 发版（${{ inputs.bump }}，${{ inputs.dry_run && '演练' || '正式' }}）
+  release-dry-run:
+    name: 演练（${{ inputs.bump }}）
     needs: [guard, ci, build-for3d-wasm, build-r3d]
     if: >-
       !cancelled() &&
+      inputs.mode == 'dry-run' &&
       needs.guard.result == 'success' &&
       needs.ci.result == 'success' &&
       needs.build-for3d-wasm.result == 'success' &&
@@ -269,12 +494,164 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
-      contents: write   # 推发版提交、打标签、建 Release 与上传预编译资产
-      id-token: write   # npm publish --provenance 的来源证明
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: 装依赖、FFmpeg（锁定版本，校验 sha256）与软件 Vulkan（出片冒烟用）
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          node tools/ci/clean-microsoft-apt-sources.mjs --sudo
+          sudo apt-get update -q
+          sudo apt-get install -y -q mesa-vulkan-drivers
+          dir="$HOME/.cache/beiming-ffmpeg"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ffmpeg.tar.xz" "$FFMPEG_URL"
+          echo "$FFMPEG_SHA256  $RUNNER_TEMP/ffmpeg.tar.xz" | sha256sum -c -
+          mkdir -p "$dir"
+          tar -xJf "$RUNNER_TEMP/ffmpeg.tar.xz" -C "$dir" --strip-components=1
+          test -x "$dir/bin/ffmpeg" && test -x "$dir/bin/ffprobe"
+          echo "$dir/bin" >> "$GITHUB_PATH"
+      - name: 下载 beiming-for3D WASM 产物
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: for3d-wasm
+          path: packages/for3d/wasm
+      - name: 下载三平台原生运行时产物
+        if: needs.guard.outputs.need_r3d_build == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: r3d-dist-*
+          path: out/release/r3d-dist
+      - name: 本地模拟升版、组装资产与更新日志（零远端写入）
+        id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+          NEED_R3D_BUILD: ${{ needs.guard.outputs.need_r3d_build }}
+        run: |
+          set -euo pipefail
+          if [ "$BUMP" != "current" ]; then
+            npm version "$BUMP" --preid alpha --no-git-tag-version --ignore-scripts >/dev/null
+          fi
+          version=$(node -p 'require("./package.json").version')
+          if [ "$NEED_R3D_BUILD" = "true" ]; then
+            node tools/ci/package-native-release.mjs assemble \
+              --meta-dir out/release/r3d-dist \
+              --release-tag "v$version" \
+              --repo "$GITHUB_REPOSITORY" \
+              --manifest engine/native/runtime-release.json \
+              --assets-dir out/release/assets \
+              --extra-file "packages/for3d/wasm/beiming-for3d.wasm:beiming-for3d-v$version.wasm" \
+              --sha256sums out/release/assets/SHA256SUMS
+          else
+            node tools/ci/package-native-release.mjs assemble \
+              --skip-r3d \
+              --manifest engine/native/runtime-release.json \
+              --assets-dir out/release/assets \
+              --extra-file "packages/for3d/wasm/beiming-for3d.wasm:beiming-for3d-v$version.wasm" \
+              --sha256sums out/release/assets/SHA256SUMS
+          fi
+          (cd out/release/assets && sha256sum -c SHA256SUMS)
+          node tools/sync-agent-versions.mjs --write
+          node tests/ci/changelog.mjs collect
+          if ! node -e 'const fs=require("node:fs"); const v=process.argv[1]; const esc=v.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"); process.exit(new RegExp(`^## \\[${esc}\\]`, "m").test(fs.readFileSync("CHANGELOG.md","utf8")) ? 0 : 1)' "$version"; then
+            node tests/ci/changelog.mjs cut "$version"
+          fi
+          node tools/pack-files.mjs
+          if [[ "$version" == *-* ]]; then dist=next; else dist=latest; fi
+          { echo "version=$version"; echo "dist=$dist"; } >> "$GITHUB_OUTPUT"
+          {
+            echo "### 演练版本：v$version（npm 标签 $dist）"
+            echo
+            echo "#### Release 预编译资产 SHA256SUMS"
+            echo '```'
+            cat out/release/assets/SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: 版本与发版一致性检查
+        run: |
+          set -euo pipefail
+          node tools/repo-check.mjs
+          node beiming/kernel/guard.mjs
+          node tests/ci/changelog.mjs check --file CHANGELOG.md
+          node tools/sync-agent-versions.mjs --check
+          node tools/pack-files.mjs --check
+          node --test tests/ci/changelog.test.mjs tests/tools/sync-agent-versions.test.mjs
+      - name: 生成演练更新说明（超长仅告警，不挡打包冒烟）
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          footer=()
+          if [ -f docs/rights/RELEASE-FOOTER.md ]; then footer=(--footer docs/rights/RELEASE-FOOTER.md); fi
+          node tests/ci/changelog.mjs notes "v$VERSION" --file CHANGELOG.md --package package.json "${footer[@]}" --out out/release/notes.md
+          chars=$(node -e "process.stdout.write(String([...require('node:fs').readFileSync('out/release/notes.md', 'utf8')].length))")
+          if [ "$chars" -gt 120000 ]; then
+            echo "::warning title=更新说明太长::这一版的更新说明有 $chars 个字符，超过安全上限 120000（GitHub Release 硬限 125000）；正式发版会在 guard 停下，请先精简更新日志（见 docs/RELEASING.md）"
+          fi
+          { echo; echo "#### 更新说明"; echo; cat out/release/notes.md; } >> "$GITHUB_STEP_SUMMARY"
+      - name: 打包，列出将要发布的文件与体积
+        run: |
+          set -euo pipefail
+          mkdir -p out/release
+          npm pack --json --ignore-scripts --pack-destination out/release > out/release/pack.json
+          node -e '
+            const [m] = JSON.parse(require("fs").readFileSync("out/release/pack.json", "utf8"));
+            const lines = [`#### 发行包 ${m.filename}`, "", `${m.entryCount} 个文件，压缩后 ${m.size} 字节，解开 ${m.unpackedSize} 字节`, "", "```", ...m.files.map(f => `${String(f.size).padStart(9)}  ${f.path}`), "```"];
+            require("fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+            console.log(lines.join("\n"));'
+      - name: 打包冒烟（装进空目录，体检、能力清单、装包拒绝、经 mcp connect 真出片）
+        run: |
+          set -euo pipefail
+          code=0
+          node tools/smoke-packed-packages.mjs --install || code=$?
+          if [ "$code" = 3 ]; then
+            echo "::error title=出片冒烟被跳过::这台运行器没有可用的 WebGPU 或 ffmpeg，出片几步跳过了；跳过不算通过"
+            exit 3
+          fi
+          exit "$code"
+      - name: 演练完成汇总
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          echo "演练完成（零远端写入）：未推送任何分支、未打标签、未建 Release、未发 npm。正式发 v$VERSION 请按两段式流程：先跑 mode=prepare-pr 合入 Release PR，再跑 mode=publish 并由维护者在 production-release 环境审批。" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  publish-release:
+    name: 阶段 B：正式发布（v${{ needs.guard.outputs.version }}）
+    needs: [guard, ci, build-for3d-wasm, build-r3d]
+    if: >-
+      !cancelled() &&
+      inputs.mode == 'publish' &&
+      needs.guard.result == 'success' &&
+      needs.ci.result == 'success' &&
+      needs.build-for3d-wasm.result == 'success' &&
+      (needs.build-r3d.result == 'success' || (needs.guard.outputs.need_r3d_build == 'false' && needs.build-r3d.result == 'skipped'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: production-release
+    permissions:
+      contents: write   # 仅打 v* 标签、建 Release 与上传预编译资产（绝不推 main）
+      id-token: write   # npm publish --provenance 的来源证明
+    steps:
+      - name: 校验 production-release 环境 NPM_TOKEN 非空
+        id: check-token
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::error title=缺令牌::production-release 环境密钥里没有 NPM_TOKEN（见 docs/RELEASING.md）；未打标签、未建 Release、未发包"
+            exit 3
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -305,19 +682,29 @@ jobs:
         with:
           pattern: r3d-dist-*
           path: out/release/r3d-dist
-      - name: 升版本号，汇总发版校验和清单与更新日志，提交到本机
+      - name: 校验已合入版本并本地组装预编译资产（不改版本、不推 main）
         id: version
         env:
-          BUMP: ${{ inputs.bump }}
+          EXPECTED_VERSION: ${{ needs.guard.outputs.version }}
           NEED_R3D_BUILD: ${{ needs.guard.outputs.need_r3d_build }}
         run: |
           set -euo pipefail
-          if [ "$BUMP" != "current" ]; then npm version "$BUMP" --preid alpha --no-git-tag-version >/dev/null; fi
-          version=$(node -p 'require("./package.json").version')
-          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
-            echo "::error title=版本已发过::标签 v$version 已经存在；换一档再发"
+          git fetch origin main --quiet
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error title=提交不在 main 历史内::当前 HEAD 不在 origin/main 历史里，拒绝发布"
             exit 4
           fi
+          version=$(node -p 'require("./package.json").version')
+          if [ "$version" != "$EXPECTED_VERSION" ]; then
+            echo "::error title=版本漂移::package.json 版本 $version 与 guard 锁定版本 $EXPECTED_VERSION 不一致"
+            exit 4
+          fi
+          remote_tag=$(git ls-remote --tags origin "refs/tags/v$version")
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null || [ -n "$remote_tag" ]; then
+            echo "::error title=版本已发过::标签 v$version 已存在（本地或远端）；拒绝重复发版"
+            exit 4
+          fi
+          # 在 runner 本地组装 runtime-release.json 与预编译资产用于打包进 npm 与上传 Release，绝不推回 main
           if [ "$NEED_R3D_BUILD" = "true" ]; then
             node tools/ci/package-native-release.mjs assemble \
               --meta-dir out/release/r3d-dist \
@@ -336,54 +723,37 @@ jobs:
               --sha256sums out/release/assets/SHA256SUMS
           fi
           (cd out/release/assets && sha256sum -c SHA256SUMS)
-          node tools/sync-agent-versions.mjs --write
-          node tests/ci/changelog.mjs collect
-          # 上一次推了发版提交、发包才失败时，用 current 重跑：这一版的段已经切过，不再切
-          if ! grep -q "^## \[$version\]" CHANGELOG.md; then node tests/ci/changelog.mjs cut "$version"; fi
-          node tools/pack-files.mjs
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -u
-          # 同上：重跑时没有新改动，就不再提交
-          if ! git diff --cached --quiet; then git commit -q -m "发布 v$version"; fi
           if [[ "$version" == *-* ]]; then dist=next; else dist=latest; fi
           { echo "version=$version"; echo "dist=$dist"; } >> "$GITHUB_OUTPUT"
           {
-            echo "### 要发的版本：v$version（npm 标签 $dist）"
+            echo "### 正式发布版本：v$version（npm 标签 $dist）"
             echo
             echo "#### Release 预编译资产 SHA256SUMS"
             echo '```'
             cat out/release/assets/SHA256SUMS
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: 版本相关检查（整套 CI 已由 ci 在 main 上跑过）
+      - name: 版本与发版一致性检查（整套 CI 已由 ci 在 main 同一提交上跑过）
         run: |
           set -euo pipefail
           node tools/repo-check.mjs
           node beiming/kernel/guard.mjs
-          node tests/ci/changelog.mjs check
+          node tests/ci/changelog.mjs check --file CHANGELOG.md
           node tools/sync-agent-versions.mjs --check
           node tools/pack-files.mjs --check
-          # 发版提交推上主干后主干 CI 还要过：对着切完段、升完版本号的样子，先把读仓库实况的两组测试跑一遍
           node --test tests/ci/changelog.test.mjs tests/tools/sync-agent-versions.test.mjs
-      - name: 生成这一版的更新说明
+      - name: 生成并核验这一版的更新说明
         env:
-          DRY_RUN: ${{ inputs.dry_run }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
           footer=()
           if [ -f docs/rights/RELEASE-FOOTER.md ]; then footer=(--footer docs/rights/RELEASE-FOOTER.md); fi
-          node tests/ci/changelog.mjs notes "v$VERSION" --package package.json "${footer[@]}" --out out/release/notes.md
-          # GitHub 的 Release 正文最多 125000 个字符；超了要等发完包、建 Release 那一步才报错，所以在什么都没对外之前就停
+          node tests/ci/changelog.mjs notes "v$VERSION" --file CHANGELOG.md --package package.json "${footer[@]}" --out out/release/notes.md
           chars=$(node -e "process.stdout.write(String([...require('node:fs').readFileSync('out/release/notes.md', 'utf8')].length))")
           if [ "$chars" -gt 120000 ]; then
-            if [ "$DRY_RUN" = "true" ]; then
-              echo "::warning title=更新说明太长::这一版的更新说明有 $chars 个字符，Release 正文放不下；真发版会停在这一步，先把更新日志归并成给使用者看的一版说明（见 docs/RELEASING.md）"
-            else
-              echo "::error title=更新说明太长::这一版的更新说明有 $chars 个字符，Release 正文放不下；先把更新日志归并成给使用者看的一版说明（见 docs/RELEASING.md）"
-              exit 4
-            fi
+            echo "::error title=更新说明太长::这一版的更新说明有 $chars 个字符，超过安全上限 120000（GitHub Release 硬限 125000）；请先在 Release PR 中精简更新日志（见 docs/RELEASING.md）"
+            exit 4
           fi
           { echo; echo "#### 更新说明"; echo; cat out/release/notes.md; } >> "$GITHUB_STEP_SUMMARY"
       - name: 打包，列出将要发布的文件与体积
@@ -406,23 +776,7 @@ jobs:
             exit 3
           fi
           exit "$code"
-      - name: 演练到此为止
-        if: inputs.dry_run
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          echo "演练完成：没有推送、没有发包、没有打标签、没有建 Release。正式发 v$VERSION 时把「只演练」取消勾选再跑一次。" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: 推送前确认令牌在
-        if: ${{ !inputs.dry_run }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [ -z "$NODE_AUTH_TOKEN" ]; then echo "::error title=缺令牌::仓库密钥里没有 NPM_TOKEN（见 docs/RELEASING.md）；什么都没推、没发"; exit 3; fi
-      - name: 推发版提交到 main
-        if: ${{ !inputs.dry_run }}
-        run: git push origin HEAD:main
       - name: 打标签，建 Draft Release 并上传预编译资产与 SHA256SUMS，校验后转正式发布
-        if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
@@ -442,7 +796,6 @@ jobs:
           gh release create "v$VERSION" "${assets[@]}" "${args[@]}"
           gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false
       - name: 发到 npm（Release 资产已就绪，杜绝 postinstall 404 竞态）
-        if: ${{ !inputs.dry_run }}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           VERSION: ${{ steps.version.outputs.version }}
