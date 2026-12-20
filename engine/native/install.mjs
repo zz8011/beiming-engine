@@ -1027,6 +1027,10 @@ export async function extractTarGzFile(gzPath, stagingDir, archiveLabel = basena
   await runSingleMemberTarGz(gzPath, archiveLabel, { ...options, stagingDir });
 }
 
+export async function assertSafeTarZstFile(zstPath, archiveLabel = basename(zstPath), options = {}) {
+  await extractTarZstFile(zstPath, null, archiveLabel, options);
+}
+
 export async function extractTarZstFile(zstPath, stagingDir, archiveLabel = basename(zstPath), options = {}) {
   if (!supportsNodeZstd()) {
     throw fail(EXIT.ENV, 'no-zstd', '当前 Node.js 不支持内置 zstd 解压（需要 Node >= 22.15）', '升级 Node.js 或使用 --format gz');

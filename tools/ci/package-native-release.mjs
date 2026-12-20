@@ -3,14 +3,21 @@
 // 校验发版清单是否需要重编，以及汇总生成 engine/native/runtime-release.json 与 SHA256SUMS。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, createReadStream, createWriteStream, existsSync, openSync, readSync, rmSync } from 'node:fs';
-import { appendFile, copyFile, cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, cp, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import zlib from 'node:zlib';
 import { defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 import { EXIT, bind, exitWith, fail, log, runQuick } from '../../engine/native/cli.mjs';
+import {
+  assertSafeTarFile,
+  assertSafeTarGzFile,
+  assertSafeTarZstFile,
+  assertSafeZipFile,
+  supportsNodeZstd,
+} from '../../engine/native/install.mjs';
 import {
   DEFAULT_BINARY_NAME,
   DEFAULT_SOURCE_DIR,
@@ -200,6 +207,69 @@ function postProcessBinaries(relPlat, exePath, libPath, { skipStrip = false, run
   }
 }
 
+/** 逐级用 lstat 检查关键路径非符号链接（不存在时跳过），防止裁剪/删除操作跟随符号链接越界删除宿主机文件。 */
+async function assertNoSymlinkPaths(baseDir, relPaths) {
+  for (const rel of relPaths) {
+    const full = join(baseDir, rel);
+    let st;
+    try {
+      st = await lstat(full);
+    } catch (err) {
+      if (err?.code === 'ENOENT') continue;
+      throw err;
+    }
+    if (st.isSymbolicLink()) {
+      const display = rel.replaceAll('\\', '/');
+      throw fail(EXIT.CONTRACT, 'stage-symlink', `暂存目录包含禁止的符号链接：${display}`, '清理符号链接或将其裁剪出发布目录后再打包');
+    }
+  }
+}
+
+/** 递归裁剪所有 node_modules/.bin（bun install 在 POSIX 会在此生成 CLI 符号链接，运行时打包不读取且安装器严禁归档含符号链接）。 */
+async function pruneNodeModulesBins(rootDir, relBase = '') {
+  const rootStat = await lstat(rootDir);
+  if (rootStat.isSymbolicLink()) {
+    const display = (relBase || basename(rootDir)).replaceAll('\\', '/');
+    throw fail(EXIT.CONTRACT, 'stage-symlink', `暂存目录包含禁止的符号链接：${display}`, '清理符号链接或将其裁剪出发布目录后再打包');
+  }
+  const walk = async (dir, parentName) => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      const st = await lstat(full);
+      if (st.isSymbolicLink()) {
+        // 绝不跟随目录或 .bin 符号链接递归/删除外部目标；统一交给后续 assertNoSymlinks 阻断。
+        continue;
+      }
+      if (parentName === 'node_modules' && entry.name === '.bin') {
+        await rm(full, { recursive: true, force: true });
+        continue;
+      }
+      if (st.isDirectory()) {
+        await walk(full, entry.name);
+      }
+    }
+  };
+  await walk(rootDir, basename(rootDir));
+}
+
+/** 打包前用 lstat 递归校验暂存目录不含任何符号链接，避免产出的归档在安装端被 Fail-Closed 拒收。 */
+async function assertNoSymlinks(rootDir) {
+  const walk = async (dir, relBase) => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      const rel = relBase ? `${relBase}/${entry.name}` : entry.name;
+      const st = await lstat(full);
+      if (st.isSymbolicLink()) {
+        throw fail(EXIT.CONTRACT, 'stage-symlink', `暂存目录包含禁止的符号链接：${rel}`, '清理符号链接或将其裁剪出发布目录后再打包');
+      }
+      if (st.isDirectory()) {
+        await walk(full, rel);
+      }
+    }
+  };
+  await walk(rootDir, '');
+}
+
 export async function packNativeRelease({
   root = REPO_ROOT,
   outDir,
@@ -244,8 +314,12 @@ export async function packNativeRelease({
     sourceDir = existingMark.sourceDir || DEFAULT_SOURCE_DIR;
   }
 
-  const stageDir = join(absOutDir, `.stage-${relPlat}`);
-  const rawTar = join(absOutDir, `.raw-${relPlat}.tar`);
+  const runId = `${process.pid}-${randomBytes(4).toString('hex')}`;
+  const stageDir = join(absOutDir, `.stage-${relPlat}-${runId}`);
+  const rawTar = join(absOutDir, `.raw-${relPlat}-${runId}.tar`);
+  const tempFiles = [];
+  const committed = [];
+  let committedAll = false;
   await rm(stageDir, { recursive: true, force: true });
   await rm(rawTar, { force: true });
 
@@ -263,19 +337,44 @@ export async function packNativeRelease({
     const themePath = join(shareDir, THEME_ASSET);
     const versionPath = join(shareDir, 'VERSION');
 
+    // 在 stageDir 内执行 existsSync / rm / prune / postProcess 之前，对 bin 与 share 关键路径逐级 lstat 守卫，
+    // 严禁跟随符号链接越界删除或修改宿主机文件。
+    await assertNoSymlinkPaths(stageDir, [
+      'bin',
+      join('bin', binName),
+      join('bin', libName),
+      'share',
+      join('share', 'beiming_r3d'),
+      join('share', 'beiming_r3d', 'sdk'),
+    ]);
+
     for (const reqPath of [exePath, libPath, sdkDir, themePath, versionPath]) {
       if (!existsSync(reqPath)) throw fail(EXIT.CONTRACT, 'incomplete-stage', `暂存目录缺少必需产物：${reqPath}`);
     }
 
     // 裁剪非运行时 SDK 体积（sdk/r3d/node_modules 等仅测试/开发期使用，不影响 TSX 运行时打包与渲染）
     for (const relSub of PRUNE_SDK_SUBDIRS) {
+      const parentParts = relSub.split(/[\\/]/).slice(0, -1);
+      const ancestorRels = parentParts.map((_, i) => join('share', 'beiming_r3d', 'sdk', ...parentParts.slice(0, i + 1)));
+      await assertNoSymlinkPaths(stageDir, ancestorRels);
       await rm(join(sdkDir, relSub), { recursive: true, force: true });
     }
+    await pruneNodeModulesBins(sdkDir, 'share/beiming_r3d/sdk');
     if (osName === 'win32') {
-      for (const name of await readdir(join(stageDir, 'bin'))) {
-        if (name.toLowerCase().endsWith('.pdb')) await rm(join(stageDir, 'bin', name), { force: true });
+      const binDir = join(stageDir, 'bin');
+      for (const name of await readdir(binDir)) {
+        if (!name.toLowerCase().endsWith('.pdb')) continue;
+        const pdbPath = join(binDir, name);
+        const st = await lstat(pdbPath);
+        if (st.isSymbolicLink()) {
+          throw fail(EXIT.CONTRACT, 'stage-symlink', `暂存目录包含禁止的符号链接：bin/${name}`, '清理符号链接或将其裁剪出发布目录后再打包');
+        }
+        await rm(pdbPath, { force: true });
       }
     }
+
+    // 在执行 strip/codesign 与哈希计算前先校验整树无任何符号链接，防止对符号链接指向的外部文件执行二进制改写。
+    await assertNoSymlinks(stageDir);
 
     postProcessBinaries(relPlat, exePath, libPath, { skipStrip, run });
 
@@ -302,31 +401,52 @@ export async function packNativeRelease({
       builtAt: new Date().toISOString(),
     };
     await writeFile(join(stageDir, INSTALL_MARK), `${JSON.stringify(mark, null, 2)}\n`);
+    // 写入安装标记后、打包归档前再次保持整树零符号链接不变量。
+    await assertNoSymlinks(stageDir);
 
+    const baseName = `beiming-r3d-${version}-${relPlat}`;
     const tarEnv = { ...env, COPYFILE_DISABLE: '1' };
     const tarRes = run(tarBin(process.platform, env), ['-cf', rawTar, '-C', stageDir, 'bin', 'share', INSTALL_MARK], { env: tarEnv, timeoutMs: 300_000, label: 'tar -cf' });
     if (tarRes.status !== 0) {
       throw fail(EXIT.FAIL, 'tar-pack', `打包 tar 失败：${(tarRes.stderr || tarRes.stdout || '').trim()}`);
     }
+    await assertSafeTarFile(rawTar, `${baseName}.tar`);
 
-    const baseName = `beiming-r3d-${version}-${relPlat}`;
     const zstFile = `${baseName}.tar.zst`;
     const gzFile = `${baseName}.tar.gz`;
     const zstPath = join(absOutDir, zstFile);
     const gzPath = join(absOutDir, gzFile);
+    const tmpZstPath = join(absOutDir, `.tmp-${runId}-${zstFile}`);
+    const tmpGzPath = join(absOutDir, `.tmp-${runId}-${gzFile}`);
+    tempFiles.push(tmpZstPath, tmpGzPath);
+    await rm(tmpZstPath, { force: true });
+    await rm(tmpGzPath, { force: true });
 
-    await compressZst(rawTar, zstPath, run, env);
-    await compressGz(rawTar, gzPath);
+    await compressZst(rawTar, tmpZstPath, run, env);
+    if (supportsNodeZstd()) {
+      await assertSafeTarZstFile(tmpZstPath, zstFile);
+    }
+    await compressGz(rawTar, tmpGzPath);
+    await assertSafeTarGzFile(tmpGzPath, gzFile);
 
     const archives = {
-      zst: { file: zstFile, sha256: await sha256File(zstPath), size: (await stat(zstPath)).size },
-      gz: { file: gzFile, sha256: await sha256File(gzPath), size: (await stat(gzPath)).size },
+      zst: { file: zstFile, sha256: await sha256File(tmpZstPath), size: (await stat(tmpZstPath)).size },
+      gz: { file: gzFile, sha256: await sha256File(tmpGzPath), size: (await stat(tmpGzPath)).size },
     };
+    const pendingMoves = [
+      [tmpZstPath, zstPath],
+      [tmpGzPath, gzPath],
+    ];
     if (relPlat === 'win32-x64') {
       const zipFile = `${baseName}.zip`;
       const zipPath = join(absOutDir, zipFile);
-      createZipArchive(stageDir, zipPath, run, process.platform, env);
-      archives.zip = { file: zipFile, sha256: await sha256File(zipPath), size: (await stat(zipPath)).size };
+      const tmpZipPath = join(absOutDir, `.tmp-${runId}-${zipFile}`);
+      tempFiles.push(tmpZipPath);
+      await rm(tmpZipPath, { force: true });
+      createZipArchive(stageDir, tmpZipPath, run, process.platform, env);
+      await assertSafeZipFile(tmpZipPath, zipFile);
+      archives.zip = { file: zipFile, sha256: await sha256File(tmpZipPath), size: (await stat(tmpZipPath)).size };
+      pendingMoves.push([tmpZipPath, zipPath]);
     }
 
     const meta = {
@@ -344,10 +464,55 @@ export async function packNativeRelease({
       archives,
     };
     const metaPath = join(absOutDir, `${relPlat}.meta.json`);
-    await writeFile(metaPath, `${JSON.stringify(meta, null, 2)}\n`);
+    const tmpMetaPath = join(absOutDir, `.tmp-${runId}-${relPlat}.meta.json`);
+    tempFiles.push(tmpMetaPath);
+    await rm(tmpMetaPath, { force: true });
+    await writeFile(tmpMetaPath, `${JSON.stringify(meta, null, 2)}\n`);
+    pendingMoves.push([tmpMetaPath, metaPath]);
+
+    // 所有临时归档均通过压缩与安全自检后，再统一原子提交到最终路径；
+    // 覆写既有非目录产物前先原子备份至 .bak-*，任一步失败即逆序恢复旧产物并清理本次新建文件。
+    for (const [tmpPath, finalPath] of pendingMoves) {
+      let bakPath = null;
+      let existingStat = null;
+      try {
+        existingStat = await lstat(finalPath);
+      } catch (statErr) {
+        if (statErr?.code !== 'ENOENT') throw statErr;
+      }
+      if (existingStat && !existingStat.isDirectory()) {
+        bakPath = join(absOutDir, `.bak-${runId}-${basename(finalPath)}`);
+        await rename(finalPath, bakPath);
+      }
+      const entry = { finalPath, bakPath, placed: false };
+      committed.push(entry);
+      await rename(tmpPath, finalPath);
+      entry.placed = true;
+    }
+    committedAll = true;
+    for (const { bakPath } of committed) {
+      if (bakPath) await rm(bakPath, { force: true }).catch(() => {});
+    }
+
     log(`已打包 ${relPlat}（${version}）：zst=${archives.zst.size}B, gz=${archives.gz.size}B`);
     return { metaPath, meta };
+  } catch (err) {
+    if (!committedAll) {
+      for (let i = committed.length - 1; i >= 0; i--) {
+        const { finalPath, bakPath, placed } = committed[i];
+        if (bakPath) {
+          if (placed) await rm(finalPath, { force: true }).catch(() => {});
+          await rename(bakPath, finalPath).catch(() => {});
+        } else if (placed) {
+          await rm(finalPath, { force: true }).catch(() => {});
+        }
+      }
+    }
+    throw err;
   } finally {
+    for (const tmpPath of tempFiles) {
+      await rm(tmpPath, { force: true }).catch(() => {});
+    }
     await rm(rawTar, { force: true }).catch(() => {});
     await rm(stageDir, { recursive: true, force: true }).catch(() => {});
   }

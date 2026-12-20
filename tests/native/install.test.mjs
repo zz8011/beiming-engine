@@ -12,7 +12,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, win32 } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { deflateSync, gzipSync, zstdCompressSync } from 'node:zlib';
+import { Transform } from 'node:stream';
+import zlib, { deflateSync, gzipSync, zstdCompressSync } from 'node:zlib';
 import {
   INSTALL_MARK,
   binaryFileName,
@@ -1899,4 +1900,882 @@ test('core/backends/r3d：兼容 process.env 等非标准原型环境对象（�
   const dirs = defaultR3dCacheDirs({ env: exotic, version: '0.1.0-checkout', platform: 'darwin', arch: 'arm64' });
   assert.ok(dirs.length >= 1 && dirs[0].includes('bm-exotic-cache'), `应返回缓存候选目录：${JSON.stringify(dirs)}`);
   assert.ok(defaultR3dCacheDirs({ env: process.env, version: '0.1.0-checkout' }).length >= 1, '直接传 process.env 也能解析默认缓存目录');
+});
+
+test('packNativeRelease：裁剪所有 node_modules/.bin（含嵌套符号链接）并自检归档，可被 installRuntime 端到端安装', async (t) => {
+  const { packNativeRelease } = await import('../../tools/ci/package-native-release.mjs');
+  const work = mkdtempSync(join(tmpdir(), 'bne-pack-prune-bin-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+
+  const relPlat = releasePlatformKey();
+  const version = '0.1.0-packtest';
+  const sourceTree = 'b'.repeat(40);
+  const binName = binaryFileName('beiming-r3d');
+  const libName = bundleLibName();
+
+  const fromDir = join(work, 'from');
+  const binDir = join(fromDir, 'bin');
+  const shareDir = join(fromDir, 'share', 'beiming_r3d');
+  const reactJsDir = join(shareDir, 'sdk', 'react', 'js');
+  const acornBinDir = join(reactJsDir, 'node_modules', 'acorn', 'bin');
+  const dotBinDir = join(reactJsDir, 'node_modules', '.bin');
+  const nestedPkgDir = join(reactJsDir, 'node_modules', 'nested');
+  const nestedDotBinDir = join(nestedPkgDir, 'node_modules', '.bin');
+  const themeFile = join(shareDir, THEME_ASSET);
+
+  mkdirSync(binDir, { recursive: true });
+  mkdirSync(join(reactJsDir, 'src'), { recursive: true });
+  mkdirSync(acornBinDir, { recursive: true });
+  mkdirSync(dotBinDir, { recursive: true });
+  mkdirSync(nestedDotBinDir, { recursive: true });
+  mkdirSync(dirname(themeFile), { recursive: true });
+
+  const pngBuf = makeTinyPng(1, 2, 3, 255);
+  const exePath = join(binDir, binName);
+  writeFileSync(exePath, makeStubBinaryContent(version, pngBuf.toString('base64')), { mode: 0o755 });
+  chmodSync(exePath, 0o755);
+  writeFileSync(join(binDir, libName), `fake-bundle-${version}\n`, { mode: 0o755 });
+  writeFileSync(join(shareDir, 'VERSION'), `${version}\n`);
+  writeFileSync(join(reactJsDir, 'src', 'entry.tsx'), 'export const ok = true;\n');
+  writeFileSync(join(acornBinDir, 'acorn'), '#!/usr/bin/env node\n');
+  writeFileSync(join(nestedPkgDir, 'tool.js'), 'export default 1;\n');
+  writeFileSync(themeFile, ':root { --ok: 1; }\n');
+  writeFileSync(join(fromDir, INSTALL_MARK), JSON.stringify({
+    sourceTree,
+    binaryName: 'beiming-r3d',
+    sourceDir: 'packages/r3d',
+  }));
+
+  if (process.platform !== 'win32') {
+    symlinkSync('../acorn/bin/acorn', join(dotBinDir, 'acorn'));
+    symlinkSync('../tool.js', join(nestedDotBinDir, 'tool'));
+  } else {
+    writeFileSync(join(dotBinDir, 'acorn.cmd'), '@echo off\r\n');
+    writeFileSync(join(nestedDotBinDir, 'tool.cmd'), '@echo off\r\n');
+  }
+
+  const outDir = join(work, 'out');
+  const { meta } = await packNativeRelease({
+    outDir,
+    platform: relPlat,
+    fromDir,
+    skipStrip: true,
+  });
+
+  const manifestPath = join(work, 'runtime-release.json');
+  writeFileSync(manifestPath, JSON.stringify({
+    schemaVersion: 1,
+    binaryName: 'beiming-r3d',
+    version,
+    releaseTag: 'r3d-v0.1.0-packtest',
+    sourceTree,
+    releaseBase: 'http://127.0.0.1:1/unused',
+    platforms: {
+      [relPlat]: {
+        platformDir: meta.platformDir,
+        binaryName: meta.binaryName,
+        bundleLibName: meta.bundleLibName,
+        status: 'ready',
+        binarySha256: meta.binarySha256,
+        bundleSha256: meta.bundleSha256,
+        sdkSha256: meta.sdkSha256,
+        themeSha256: meta.themeSha256,
+        archives: meta.archives,
+      },
+    },
+  }, null, 2) + '\n');
+
+  const env = cacheEnvFor(join(work, 'cache'));
+  if (supportsNodeZstd()) {
+    const zstRes = await installRuntime({
+      manifestPath,
+      from: join(outDir, meta.archives.zst.file),
+      env,
+    });
+    assert.equal(zstRes.status, 'installed');
+    assert.equal(existsSync(join(zstRes.dest, 'share', 'beiming_r3d', 'sdk', 'react', 'js', 'node_modules', 'acorn', 'bin', 'acorn')), true);
+    assert.equal(existsSync(join(zstRes.dest, 'share', 'beiming_r3d', 'sdk', 'react', 'js', 'node_modules', '.bin')), false);
+    assert.equal(existsSync(join(zstRes.dest, 'share', 'beiming_r3d', 'sdk', 'react', 'js', 'node_modules', 'nested', 'node_modules', '.bin')), false);
+  }
+  const gzRes = await installRuntime({
+    manifestPath,
+    from: join(outDir, meta.archives.gz.file),
+    env,
+    force: true,
+  });
+  assert.equal(gzRes.status, 'installed');
+  assert.equal(existsSync(join(gzRes.dest, 'share', 'beiming_r3d', 'sdk', 'react', 'js', 'node_modules', 'acorn', 'bin', 'acorn')), true);
+  assert.equal(existsSync(join(gzRes.dest, 'share', 'beiming_r3d', 'sdk', 'react', 'js', 'node_modules', '.bin')), false);
+});
+
+test('packNativeRelease：暂存目录包含非 node_modules/.bin 符号链接时必须 Fail-Closed 拒绝打包', async (t) => {
+  const { packNativeRelease } = await import('../../tools/ci/package-native-release.mjs');
+  const work = mkdtempSync(join(tmpdir(), 'bne-pack-stray-symlink-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+
+  const relPlat = releasePlatformKey();
+  const version = '0.1.0-symtest';
+  const fromDir = join(work, 'from');
+  const binDir = join(fromDir, 'bin');
+  const shareDir = join(fromDir, 'share', 'beiming_r3d');
+  const sdkDir = join(shareDir, 'sdk');
+  const themeFile = join(shareDir, THEME_ASSET);
+
+  mkdirSync(binDir, { recursive: true });
+  mkdirSync(join(sdkDir, 'react', 'js', 'src'), { recursive: true });
+  mkdirSync(dirname(themeFile), { recursive: true });
+
+  writeFileSync(join(binDir, binaryFileName('beiming-r3d')), '#!/bin/sh\necho ok\n', { mode: 0o755 });
+  writeFileSync(join(binDir, bundleLibName()), 'fake-lib\n', { mode: 0o755 });
+  writeFileSync(join(shareDir, 'VERSION'), `${version}\n`);
+  writeFileSync(join(sdkDir, 'react', 'js', 'src', 'entry.tsx'), 'export {};\n');
+  writeFileSync(themeFile, ':root {}\n');
+  writeFileSync(join(fromDir, INSTALL_MARK), JSON.stringify({
+    sourceTree: 'c'.repeat(40),
+    binaryName: 'beiming-r3d',
+    sourceDir: 'packages/r3d',
+  }));
+  // Windows 下无需提权即可创建目录 junction；POSIX 继续测文件符号链接，全平台 100% 强制执行。
+  if (process.platform === 'win32') {
+    symlinkSync(join(sdkDir, 'react', 'js', 'src'), join(sdkDir, 'stray-link'), 'junction');
+  } else {
+    symlinkSync('react/js/src/entry.tsx', join(sdkDir, 'stray-link'));
+  }
+
+  await assert.rejects(
+    packNativeRelease({
+      outDir: join(work, 'out'),
+      platform: relPlat,
+      fromDir,
+      skipStrip: true,
+    }),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.stage-symlink',
+    '暂存目录中非 node_modules/.bin 的符号链接必须触发 contract.stage-symlink 阻断打包',
+  );
+});
+
+test('packNativeRelease（P1-1）：share / beiming_r3d / sdk 及其子目录符号链接阻断且绝不越界删除外部 .bin', async (t) => {
+  const { packNativeRelease } = await import('../../tools/ci/package-native-release.mjs');
+  const work = mkdtempSync(join(tmpdir(), 'bne-pack-p1-1-sym-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+
+  const relPlat = releasePlatformKey();
+  const version = '0.1.0-p1-1';
+  const binName = binaryFileName('beiming-r3d');
+  const libName = bundleLibName();
+
+  // Windows 下用无需提权的目录 junction，POSIX 用 dir；创建失败直接抛出（fail-closed，严禁跳过）。
+  const makeSymlinkDir = (target, linkPath) => {
+    symlinkSync(target, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+  };
+
+  const writeBaseBinAndMark = (fromDir) => {
+    mkdirSync(join(fromDir, 'bin'), { recursive: true });
+    writeFileSync(join(fromDir, 'bin', binName), '#!/bin/sh\necho ok\n', { mode: 0o755 });
+    writeFileSync(join(fromDir, 'bin', libName), 'fake-lib\n', { mode: 0o755 });
+    writeFileSync(join(fromDir, INSTALL_MARK), JSON.stringify({
+      sourceTree: 'd'.repeat(40),
+      binaryName: 'beiming-r3d',
+      sourceDir: 'packages/r3d',
+    }));
+  };
+
+  const writeSharePayload = (beimingShareDir) => {
+    mkdirSync(dirname(join(beimingShareDir, THEME_ASSET)), { recursive: true });
+    writeFileSync(join(beimingShareDir, 'VERSION'), `${version}\n`);
+    writeFileSync(join(beimingShareDir, THEME_ASSET), ':root {}\n');
+  };
+
+  const writeExternalSentinels = (extRoot, relBins) => {
+    const sentinels = [];
+    for (const rel of relBins) {
+      const p = join(extRoot, rel);
+      mkdirSync(dirname(p), { recursive: true });
+      writeFileSync(p, 'sentinel-keep\n');
+      sentinels.push(p);
+    }
+    return sentinels;
+  };
+
+  const cases = [
+    {
+      name: 'sdk-symlink',
+      expectedRel: 'share/beiming_r3d/sdk',
+      setup(caseDir) {
+        const fromDir = join(caseDir, 'from');
+        const extDir = join(caseDir, 'external-sdk');
+        writeBaseBinAndMark(fromDir);
+        const shareDir = join(fromDir, 'share', 'beiming_r3d');
+        writeSharePayload(shareDir);
+        const sentinels = writeExternalSentinels(extDir, [
+          join('node_modules', '.bin', 'sentinel-tool'),
+          join('r3d', 'node_modules', '.bin', 'sentinel-tool'),
+        ]);
+        makeSymlinkDir(extDir, join(shareDir, 'sdk'));
+        return { fromDir, extDir, sentinels };
+      },
+    },
+    {
+      name: 'beiming-r3d-symlink',
+      expectedRel: 'share/beiming_r3d',
+      setup(caseDir) {
+        const fromDir = join(caseDir, 'from');
+        const extDir = join(caseDir, 'external-beiming-r3d');
+        writeBaseBinAndMark(fromDir);
+        writeSharePayload(extDir);
+        const sentinels = writeExternalSentinels(extDir, [
+          join('sdk', 'node_modules', '.bin', 'sentinel-tool'),
+          join('sdk', 'r3d', 'node_modules', '.bin', 'sentinel-tool'),
+        ]);
+        mkdirSync(join(fromDir, 'share'), { recursive: true });
+        makeSymlinkDir(extDir, join(fromDir, 'share', 'beiming_r3d'));
+        return { fromDir, extDir, sentinels };
+      },
+    },
+    {
+      name: 'share-symlink',
+      expectedRel: 'share',
+      setup(caseDir) {
+        const fromDir = join(caseDir, 'from');
+        const extDir = join(caseDir, 'external-share');
+        writeBaseBinAndMark(fromDir);
+        writeSharePayload(join(extDir, 'beiming_r3d'));
+        const sentinels = writeExternalSentinels(extDir, [
+          join('beiming_r3d', 'sdk', 'node_modules', '.bin', 'sentinel-tool'),
+          join('beiming_r3d', 'sdk', 'r3d', 'node_modules', '.bin', 'sentinel-tool'),
+        ]);
+        makeSymlinkDir(extDir, join(fromDir, 'share'));
+        return { fromDir, extDir, sentinels };
+      },
+    },
+    {
+      name: 'sdk-r3d-symlink',
+      expectedRel: 'share/beiming_r3d/sdk/r3d',
+      setup(caseDir) {
+        const fromDir = join(caseDir, 'from');
+        const extDir = join(caseDir, 'external-r3d');
+        writeBaseBinAndMark(fromDir);
+        const shareDir = join(fromDir, 'share', 'beiming_r3d');
+        writeSharePayload(shareDir);
+        mkdirSync(join(shareDir, 'sdk'), { recursive: true });
+        const sentinels = writeExternalSentinels(extDir, [
+          join('node_modules', '.bin', 'sentinel-tool'),
+        ]);
+        makeSymlinkDir(extDir, join(shareDir, 'sdk', 'r3d'));
+        return { fromDir, extDir, sentinels };
+      },
+    },
+    {
+      name: 'nested-pkg-symlink',
+      expectedRel: 'share/beiming_r3d/sdk/react/js/node_modules/ext-pkg',
+      setup(caseDir) {
+        const fromDir = join(caseDir, 'from');
+        const extDir = join(caseDir, 'external-pkg');
+        writeBaseBinAndMark(fromDir);
+        const shareDir = join(fromDir, 'share', 'beiming_r3d');
+        writeSharePayload(shareDir);
+        const nmDir = join(shareDir, 'sdk', 'react', 'js', 'node_modules');
+        mkdirSync(nmDir, { recursive: true });
+        const sentinels = writeExternalSentinels(extDir, [
+          join('node_modules', '.bin', 'sentinel-tool'),
+        ]);
+        makeSymlinkDir(extDir, join(nmDir, 'ext-pkg'));
+        return { fromDir, extDir, sentinels };
+      },
+    },
+    {
+      name: 'dot-bin-symlink',
+      expectedRel: 'share/beiming_r3d/sdk/react/js/node_modules/.bin',
+      setup(caseDir) {
+        const fromDir = join(caseDir, 'from');
+        const extDir = join(caseDir, 'external-bin');
+        writeBaseBinAndMark(fromDir);
+        const shareDir = join(fromDir, 'share', 'beiming_r3d');
+        writeSharePayload(shareDir);
+        const nmDir = join(shareDir, 'sdk', 'react', 'js', 'node_modules');
+        mkdirSync(nmDir, { recursive: true });
+        const sentinels = writeExternalSentinels(extDir, ['sentinel-tool']);
+        makeSymlinkDir(extDir, join(nmDir, '.bin'));
+        return { fromDir, extDir, sentinels };
+      },
+    },
+  ];
+
+  let executed = 0;
+  for (const tc of cases) {
+    const caseDir = join(work, tc.name);
+    mkdirSync(caseDir, { recursive: true });
+    const { fromDir, extDir, sentinels } = tc.setup(caseDir);
+    executed++;
+    const outDir = join(caseDir, 'out');
+    await assert.rejects(
+      packNativeRelease({
+        outDir,
+        platform: relPlat,
+        fromDir,
+        skipStrip: true,
+      }),
+      e => {
+        assert.equal(e.exitCode, EXIT.CONTRACT, `${tc.name} 必须以 EXIT.CONTRACT 拒绝`);
+        assert.equal(e.code, 'contract.stage-symlink', `${tc.name} 错误码必须为 contract.stage-symlink`);
+        assert.equal(e.message.includes(extDir), false, `${tc.name} 错误信息不得泄露外部绝对路径`);
+        assert.ok(e.message.includes(tc.expectedRel), `${tc.name} 错误信息应包含相对路径 ${tc.expectedRel}，实际：${e.message}`);
+        return true;
+      },
+      `${tc.name} 必须被 fail-closed 拦截`,
+    );
+    for (const s of sentinels) {
+      assert.equal(existsSync(s), true, `${tc.name}：外部 sentinel 不得被越界删除：${s}`);
+      assert.equal(readFileSync(s, 'utf8'), 'sentinel-keep\n', `${tc.name}：外部 sentinel 内容不得被篡改`);
+    }
+    assert.deepEqual(readdirSync(outDir), [], `${tc.name}：失败后 outDir 不得残留任何归档或临时目录`);
+  }
+  assert.equal(executed, cases.length);
+});
+
+test('packNativeRelease（R2 P1-1）：bin 符号链接、.pdb 符号链接与前置 assertNoSymlinks 阻断越界删 .pdb 及 strip/codesign', async (t) => {
+  const { packNativeRelease } = await import('../../tools/ci/package-native-release.mjs');
+  const work = mkdtempSync(join(tmpdir(), 'bne-pack-r2-p1-1-bin-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+
+  const version = '0.1.0-r2-p1-1';
+  const makeSymlinkDir = (target, linkPath) => {
+    symlinkSync(target, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+  };
+  const writeShareAndMark = (fromDir) => {
+    const shareDir = join(fromDir, 'share', 'beiming_r3d');
+    const sdkSrc = join(shareDir, 'sdk', 'react', 'js', 'src');
+    const themeFile = join(shareDir, THEME_ASSET);
+    mkdirSync(sdkSrc, { recursive: true });
+    mkdirSync(dirname(themeFile), { recursive: true });
+    writeFileSync(join(shareDir, 'VERSION'), `${version}\n`);
+    writeFileSync(join(sdkSrc, 'entry.tsx'), 'export const ok = true;\n');
+    writeFileSync(themeFile, ':root {}\n');
+    writeFileSync(join(fromDir, INSTALL_MARK), JSON.stringify({
+      sourceTree: 'f'.repeat(40),
+      binaryName: 'beiming-r3d',
+      sourceDir: 'packages/r3d',
+    }));
+  };
+
+  // 子场景 1 & 2：fromDir/bin -> extBin（覆盖 win32-x64 与 linux-x64，skipStrip: false）
+  for (const { relPlat, osName } of [
+    { relPlat: 'win32-x64', osName: 'win32' },
+    { relPlat: 'linux-x64', osName: 'linux' },
+  ]) {
+    const caseDir = join(work, `bin-symlink-${relPlat}`);
+    const fromDir = join(caseDir, 'from');
+    const extBin = join(caseDir, 'ext-bin');
+    const outDir = join(caseDir, 'out');
+    mkdirSync(fromDir, { recursive: true });
+    mkdirSync(extBin, { recursive: true });
+    writeShareAndMark(fromDir);
+
+    const exeFile = join(extBin, binaryFileName('beiming-r3d', osName));
+    const libFile = join(extBin, bundleLibName(osName));
+    const pdbFile = join(extBin, 'precious.pdb');
+    writeFileSync(exeFile, `exe-${relPlat}\n`, { mode: 0o755 });
+    writeFileSync(libFile, `lib-${relPlat}\n`, { mode: 0o755 });
+    writeFileSync(pdbFile, `precious-pdb-${relPlat}\n`);
+    makeSymlinkDir(extBin, join(fromDir, 'bin'));
+
+    let stripCallsCount = 0;
+    const spyRun = (cmd, args, opts = {}) => {
+      if (cmd === 'strip' || cmd === 'codesign') {
+        stripCallsCount++;
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      const { timeoutMs, label, ...rest } = opts;
+      return spawnSync(cmd, args, {
+        ...rest,
+        ...(timeoutMs !== undefined ? { timeout: timeoutMs } : {}),
+        encoding: 'utf8',
+        windowsHide: true,
+      });
+    };
+
+    await assert.rejects(
+      packNativeRelease({
+        outDir,
+        platform: relPlat,
+        fromDir,
+        skipStrip: false,
+        run: spyRun,
+      }),
+      e => {
+        assert.equal(e.exitCode, EXIT.CONTRACT, `${relPlat} bin 符号链接必须抛 EXIT.CONTRACT`);
+        assert.equal(e.code, 'contract.stage-symlink', `${relPlat} 错误码必须为 contract.stage-symlink`);
+        assert.equal(e.message.includes(extBin), false, `${relPlat} 错误信息不得泄露外部路径`);
+        assert.ok(e.message.includes('bin'), `${relPlat} 错误信息应包含 bin，实际：${e.message}`);
+        return true;
+      },
+      `${relPlat} fromDir/bin 符号链接必须被阻断`,
+    );
+    assert.equal(existsSync(pdbFile), true, `${relPlat}：外部 precious.pdb 必须完整保留`);
+    assert.equal(readFileSync(pdbFile, 'utf8'), `precious-pdb-${relPlat}\n`, `${relPlat}：外部 precious.pdb 内容不得被篡改`);
+    assert.equal(readFileSync(exeFile, 'utf8'), `exe-${relPlat}\n`, `${relPlat}：外部可执行文件不得被修改`);
+    assert.equal(stripCallsCount, 0, `${relPlat}：阻断前绝不得调用 strip/codesign`);
+    assert.deepEqual(readdirSync(outDir), [], `${relPlat}：失败后 outDir 不得有残留`);
+  }
+
+  // 子场景 3：bin 为真实目录，但 bin/linked.pdb 为符号链接（验证 .pdb 删除前逐项 lstat 守卫）
+  {
+    const caseDir = join(work, 'win-pdb-symlink');
+    const fromDir = join(caseDir, 'from');
+    const extPdbDir = join(caseDir, 'ext-pdb');
+    const outDir = join(caseDir, 'out');
+    mkdirSync(join(fromDir, 'bin'), { recursive: true });
+    mkdirSync(extPdbDir, { recursive: true });
+    writeShareAndMark(fromDir);
+    writeFileSync(join(fromDir, 'bin', binaryFileName('beiming-r3d', 'win32')), 'win-exe\n');
+    writeFileSync(join(fromDir, 'bin', bundleLibName('win32')), 'win-dll\n');
+    const extSentinel = join(extPdbDir, 'keep.txt');
+    writeFileSync(extSentinel, 'keep-ext-pdb\n');
+    makeSymlinkDir(extPdbDir, join(fromDir, 'bin', 'linked.pdb'));
+
+    await assert.rejects(
+      packNativeRelease({
+        outDir,
+        platform: 'win32-x64',
+        fromDir,
+        skipStrip: true,
+      }),
+      e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.stage-symlink' && e.message.includes('bin/linked.pdb'),
+      'bin/*.pdb 为符号链接时必须由逐项 lstat 守卫阻断且绝不跟随删除',
+    );
+    assert.equal(readFileSync(extSentinel, 'utf8'), 'keep-ext-pdb\n');
+    assert.deepEqual(readdirSync(outDir), []);
+  }
+
+  // 子场景 4：bin 为真实目录，share/beiming_r3d/sdk 下藏有游离目录符号链接，linux-x64 + skipStrip: false
+  // 验证 assertNoSymlinks(stageDir) 位于 postProcessBinaries 之前，stripCallsCount 必须为 0
+  {
+    const caseDir = join(work, 'pre-strip-stage-symlink');
+    const fromDir = join(caseDir, 'from');
+    const extDir = join(caseDir, 'ext-dir');
+    const outDir = join(caseDir, 'out');
+    mkdirSync(join(fromDir, 'bin'), { recursive: true });
+    mkdirSync(extDir, { recursive: true });
+    writeShareAndMark(fromDir);
+    writeFileSync(join(fromDir, 'bin', binaryFileName('beiming-r3d', 'linux')), 'linux-exe\n', { mode: 0o755 });
+    writeFileSync(join(fromDir, 'bin', bundleLibName('linux')), 'linux-so\n', { mode: 0o755 });
+    makeSymlinkDir(extDir, join(fromDir, 'share', 'beiming_r3d', 'sdk', 'stray-dir'));
+
+    let stripCallsCount = 0;
+    const spyRun = (cmd, args, opts = {}) => {
+      if (cmd === 'strip' || cmd === 'codesign') {
+        stripCallsCount++;
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      const { timeoutMs, label, ...rest } = opts;
+      return spawnSync(cmd, args, {
+        ...rest,
+        ...(timeoutMs !== undefined ? { timeout: timeoutMs } : {}),
+        encoding: 'utf8',
+        windowsHide: true,
+      });
+    };
+
+    await assert.rejects(
+      packNativeRelease({
+        outDir,
+        platform: 'linux-x64',
+        fromDir,
+        skipStrip: false,
+        run: spyRun,
+      }),
+      e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.stage-symlink' && e.message.includes('share/beiming_r3d/sdk/stray-dir'),
+      '暂存树含游离符号链接时必须在 postProcessBinaries 前即被 assertNoSymlinks 阻断',
+    );
+    assert.equal(stripCallsCount, 0, 'assertNoSymlinks 前置后绝不得在阻断前调用 strip/codesign');
+    assert.deepEqual(readdirSync(outDir), []);
+  }
+
+  // 子场景 5：bin 为真实目录，但 bin/<binName> 本身为符号链接（验证 assertNoSymlinkPaths 覆盖 bin/<binName> 且不调用 strip）
+  {
+    const caseDir = join(work, 'bin-exe-symlink');
+    const fromDir = join(caseDir, 'from');
+    const extDir = join(caseDir, 'ext-exe');
+    const outDir = join(caseDir, 'out');
+    const linuxBinName = binaryFileName('beiming-r3d', 'linux');
+    mkdirSync(join(fromDir, 'bin'), { recursive: true });
+    mkdirSync(extDir, { recursive: true });
+    writeShareAndMark(fromDir);
+    const extExe = join(extDir, linuxBinName);
+    writeFileSync(extExe, 'external-exe-keep\n', { mode: 0o755 });
+    writeFileSync(join(fromDir, 'bin', bundleLibName('linux')), 'linux-so\n', { mode: 0o755 });
+    if (process.platform === 'win32') {
+      makeSymlinkDir(extDir, join(fromDir, 'bin', linuxBinName));
+    } else {
+      symlinkSync(extExe, join(fromDir, 'bin', linuxBinName));
+    }
+
+    let stripCallsCount = 0;
+    const spyRun = (cmd, args, opts = {}) => {
+      if (cmd === 'strip' || cmd === 'codesign') {
+        stripCallsCount++;
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      const { timeoutMs, label, ...rest } = opts;
+      return spawnSync(cmd, args, {
+        ...rest,
+        ...(timeoutMs !== undefined ? { timeout: timeoutMs } : {}),
+        encoding: 'utf8',
+        windowsHide: true,
+      });
+    };
+
+    await assert.rejects(
+      packNativeRelease({
+        outDir,
+        platform: 'linux-x64',
+        fromDir,
+        skipStrip: false,
+        run: spyRun,
+      }),
+      e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.stage-symlink' && e.message.includes(`bin/${linuxBinName}`),
+      'bin/<binName> 为符号链接时必须由早期 assertNoSymlinkPaths 阻断且绝不调用 strip',
+    );
+    assert.equal(readFileSync(extExe, 'utf8'), 'external-exe-keep\n');
+    assert.equal(stripCallsCount, 0);
+    assert.deepEqual(readdirSync(outDir), []);
+  }
+});
+
+test('packNativeRelease（P1-2）：压缩或 assertSafe* 自检失败时 outDir 零残留脏产物且不误删无关文件', async (t) => {
+  const { packNativeRelease } = await import('../../tools/ci/package-native-release.mjs');
+  const work = mkdtempSync(join(tmpdir(), 'bne-pack-p1-2-atomic-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+
+  const version = '0.1.0-p1-2';
+  const makeFromDir = (name, osName) => {
+    const fromDir = join(work, name);
+    const binDir = join(fromDir, 'bin');
+    const shareDir = join(fromDir, 'share', 'beiming_r3d');
+    const sdkDir = join(shareDir, 'sdk', 'react', 'js', 'src');
+    const themeFile = join(shareDir, THEME_ASSET);
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(sdkDir, { recursive: true });
+    mkdirSync(dirname(themeFile), { recursive: true });
+    writeFileSync(join(binDir, binaryFileName('beiming-r3d', osName)), '#!/bin/sh\necho ok\n', { mode: 0o755 });
+    writeFileSync(join(binDir, bundleLibName(osName)), 'fake-lib\n', { mode: 0o755 });
+    writeFileSync(join(shareDir, 'VERSION'), `${version}\n`);
+    writeFileSync(join(sdkDir, 'entry.tsx'), 'export const ok = true;\n');
+    writeFileSync(themeFile, ':root {}\n');
+    writeFileSync(join(fromDir, INSTALL_MARK), JSON.stringify({
+      sourceTree: 'e'.repeat(40),
+      binaryName: 'beiming-r3d',
+      sourceDir: 'packages/r3d',
+    }));
+    return fromDir;
+  };
+
+  const makeOutDirWithKeep = (name) => {
+    const outDir = join(work, name);
+    mkdirSync(outDir, { recursive: true });
+    writeFileSync(join(outDir, 'keep-me.txt'), 'unrelated\n');
+    return outDir;
+  };
+
+  const assertOnlyKeepFile = (outDir, label) => {
+    const files = readdirSync(outDir);
+    assert.deepEqual(files, ['keep-me.txt'], `${label}：失败后 outDir 仅可保留无关文件，不得残留归档或 .tmp-*，实际：${JSON.stringify(files)}`);
+    assert.equal(readFileSync(join(outDir, 'keep-me.txt'), 'utf8'), 'unrelated\n');
+  };
+
+  const hostPlat = releasePlatformKey();
+  const hostOs = hostPlat.startsWith('win32-') ? 'win32' : (hostPlat.startsWith('darwin-') ? 'darwin' : 'linux');
+  const hostFromDir = makeFromDir('from-host', hostOs);
+  const winFromDir = makeFromDir('from-win', 'win32');
+
+  const passthroughRun = (cmd, args, opts = {}) => {
+    const { timeoutMs, label, ...rest } = opts;
+    return spawnSync(cmd, args, {
+      ...rest,
+      ...(timeoutMs !== undefined ? { timeout: timeoutMs } : {}),
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+  };
+
+  // 场景 A：注入坏 zstd 压缩器写出损坏帧 → assertSafeTarZstFile 抛 EXIT.CONTRACT / contract.archive-extract
+  // （若删除 assertSafeTarZstFile 调用，此用例必红）
+  if (supportsNodeZstd()) {
+    const outDirZst = makeOutDirWithKeep('out-bad-zst');
+    let sawTempZstTarget = false;
+    const badZstRun = (cmd, args, opts) => {
+      if (cmd === 'zstd' && args[0] === '--version') {
+        return { status: 0, stdout: 'zstd 1.5\n', stderr: '' };
+      }
+      if (cmd === 'zstd' && args.includes('-o')) {
+        const outFile = args[args.indexOf('-o') + 1];
+        sawTempZstTarget = outFile.includes(`.tmp-${process.pid}-`);
+        writeFileSync(outFile, Buffer.from([0xde, 0xad, 0xbe, 0xef, 0x00, 0x00, 0x00, 0x00]));
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      return passthroughRun(cmd, args, opts);
+    };
+    await assert.rejects(
+      packNativeRelease({
+        outDir: outDirZst,
+        platform: hostPlat,
+        fromDir: hostFromDir,
+        skipStrip: true,
+        run: badZstRun,
+      }),
+      e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-extract',
+      '损坏的 .tar.zst 帧必须触发 assertSafeTarZstFile 抛 EXIT.CONTRACT / contract.archive-extract',
+    );
+    assert.equal(sawTempZstTarget, true, 'zstd 压缩应先写入含 PID 的 .tmp-* 临时路径而非直接落最终文件名');
+    assertOnlyKeepFile(outDirZst, 'bad-zst');
+  }
+
+  // 场景 B：.tar.zst 成功后 .tar.gz 阶段写出损坏 gzip 流 → assertSafeTarGzFile 抛 EXIT.CONTRACT，零残留（含先前已过的 .tmp-*.tar.zst）
+  const outDirGz = makeOutDirWithKeep('out-bad-gz');
+  const origCreateGzipDesc = Object.getOwnPropertyDescriptor(zlib, 'createGzip');
+  Object.defineProperty(zlib, 'createGzip', {
+    configurable: true,
+    enumerable: true,
+    writable: false,
+    value: () => {
+      let emitted = false;
+      return new Transform({
+        transform(_chunk, _enc, cb) {
+          if (!emitted) {
+            emitted = true;
+            this.push(Buffer.concat([
+              Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03]),
+              Buffer.alloc(8, 0xff),
+              Buffer.alloc(8, 0x00),
+            ]));
+          }
+          cb();
+        },
+      });
+    },
+  });
+  try {
+    await assert.rejects(
+      packNativeRelease({
+        outDir: outDirGz,
+        platform: hostPlat,
+        fromDir: hostFromDir,
+        skipStrip: true,
+      }),
+      e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-extract',
+      '损坏的 .tar.gz 流必须触发 assertSafeTarGzFile 抛 EXIT.CONTRACT / contract.archive-extract',
+    );
+  } finally {
+    Object.defineProperty(zlib, 'createGzip', origCreateGzipDesc);
+  }
+  assertOnlyKeepFile(outDirGz, 'bad-gz');
+
+  // 场景 C：win32-x64 在 .tar.zst / .tar.gz 全部自检通过后，.zip 写出损坏归档 → assertSafeZipFile 抛 EXIT.CONTRACT，三归档零残留
+  const outDirZipBad = makeOutDirWithKeep('out-bad-zip');
+  let sawTempZipTarget = false;
+  const badZipRun = (cmd, args, opts) => {
+    if (cmd === 'zstd' && args[0] === '--version') {
+      // 强制走 Node 内置 zstd（无内置 zstd 时由真实命令处理）
+      if (supportsNodeZstd()) return { status: 1, stdout: '', stderr: 'skip external zstd' };
+    }
+    if ((cmd === 'tar' || cmd.toLowerCase().endsWith('tar.exe')) && args.includes('-a') && args.includes('-cf')) {
+      const outZip = args[args.indexOf('-cf') + 1];
+      sawTempZipTarget = outZip.includes(`.tmp-${process.pid}-`);
+      writeFileSync(outZip, Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(64, 0xff)]));
+      return { status: 0, stdout: '', stderr: '' };
+    }
+    return passthroughRun(cmd, args, opts);
+  };
+  await assert.rejects(
+    packNativeRelease({
+      outDir: outDirZipBad,
+      platform: 'win32-x64',
+      fromDir: winFromDir,
+      skipStrip: true,
+      run: badZipRun,
+    }),
+    e => e.exitCode === EXIT.CONTRACT,
+    '损坏的 .zip 归档必须触发 assertSafeZipFile 抛 EXIT.CONTRACT',
+  );
+  assert.equal(sawTempZipTarget, true, 'zip 打包应先写入含 PID 的 .tmp-* 临时路径而非直接落最终文件名');
+  assertOnlyKeepFile(outDirZipBad, 'bad-zip');
+
+  // 场景 D：win32-x64 在 .tar.zst / .tar.gz 通过后，zip 压缩进程直接失败（非 0）→ outDir 零残留
+  const outDirZipFail = makeOutDirWithKeep('out-fail-zip');
+  const failZipRun = (cmd, args, opts) => {
+    if (cmd === 'zstd' && args[0] === '--version') {
+      if (supportsNodeZstd()) return { status: 1, stdout: '', stderr: 'skip external zstd' };
+    }
+    if ((cmd === 'tar' || cmd.toLowerCase().endsWith('tar.exe')) && args.includes('-a') && args.includes('-cf')) {
+      return { status: 1, stdout: '', stderr: 'simulated tar -a failure' };
+    }
+    if (cmd === 'zip' || cmd === 'powershell') {
+      return { status: 1, stdout: '', stderr: 'simulated zip failure' };
+    }
+    return passthroughRun(cmd, args, opts);
+  };
+  await assert.rejects(
+    packNativeRelease({
+      outDir: outDirZipFail,
+      platform: 'win32-x64',
+      fromDir: winFromDir,
+      skipStrip: true,
+      run: failZipRun,
+    }),
+    e => e.exitCode === EXIT.FAIL && e.code === 'failure.zip-pack',
+    'zip 压缩命令失败必须抛出 EXIT.FAIL / zip-pack',
+  );
+  assertOnlyKeepFile(outDirZipFail, 'fail-zip');
+});
+
+test('packNativeRelease（R2 P1-3 / P2-1 / P3-1）：覆写既有产物遇 rename 失败时原子回滚恢复旧归档且零 .tmp/.bak 残留', async (t) => {
+  const { packNativeRelease } = await import('../../tools/ci/package-native-release.mjs');
+  const work = mkdtempSync(join(tmpdir(), 'bne-pack-r2-p1-3-rollback-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+
+  const version = '0.1.0-rollback';
+  const relPlat = 'win32-x64';
+  const baseName = `beiming-r3d-${version}-${relPlat}`;
+  const zstFile = `${baseName}.tar.zst`;
+  const gzFile = `${baseName}.tar.gz`;
+  const zipFile = `${baseName}.zip`;
+  const metaFile = `${relPlat}.meta.json`;
+
+  const fromDir = join(work, 'from-win');
+  const binDir = join(fromDir, 'bin');
+  const shareDir = join(fromDir, 'share', 'beiming_r3d');
+  const sdkSrc = join(shareDir, 'sdk', 'react', 'js', 'src');
+  const themeFile = join(shareDir, THEME_ASSET);
+  mkdirSync(binDir, { recursive: true });
+  mkdirSync(sdkSrc, { recursive: true });
+  mkdirSync(dirname(themeFile), { recursive: true });
+  writeFileSync(join(binDir, binaryFileName('beiming-r3d', 'win32')), 'win-exe-v2\n');
+  writeFileSync(join(binDir, bundleLibName('win32')), 'win-dll-v2\n');
+  writeFileSync(join(shareDir, 'VERSION'), `${version}\n`);
+  writeFileSync(join(sdkSrc, 'entry.tsx'), 'export const v = 2;\n');
+  writeFileSync(themeFile, ':root { --v: 2; }\n');
+  writeFileSync(join(fromDir, INSTALL_MARK), JSON.stringify({
+    sourceTree: 'a'.repeat(40),
+    binaryName: 'beiming-r3d',
+    sourceDir: 'packages/r3d',
+  }));
+
+  const passthroughRun = (cmd, args, opts = {}) => {
+    const { timeoutMs, label, ...rest } = opts;
+    return spawnSync(cmd, args, {
+      ...rest,
+      ...(timeoutMs !== undefined ? { timeout: timeoutMs } : {}),
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+  };
+
+  // 场景 A：outDir 预置旧 .tar.zst / .tar.gz / .zip，并将 .meta.json 占位为目录触发真实 EISDIR/EPERM rename 失败
+  // 断言：抛出异常，三个旧归档逐字节完好无损，目录占位完好，且零 .tmp-* / .bak-* 残留
+  {
+    const outDir = join(work, 'out-rollback-all');
+    mkdirSync(outDir, { recursive: true });
+    const oldZst = Buffer.from('SENTINEL-OLD-ZST-0123456789\n');
+    const oldGz = Buffer.from('SENTINEL-OLD-GZ-0123456789\n');
+    const oldZip = Buffer.from('SENTINEL-OLD-ZIP-0123456789\n');
+    writeFileSync(join(outDir, zstFile), oldZst);
+    writeFileSync(join(outDir, gzFile), oldGz);
+    writeFileSync(join(outDir, zipFile), oldZip);
+    const metaBlockerDir = join(outDir, metaFile);
+    mkdirSync(metaBlockerDir, { recursive: true });
+    writeFileSync(join(metaBlockerDir, 'keep-dir-sentinel.txt'), 'dir-keep\n');
+
+    let sawPidTempZip = false;
+    let sawPidRawTar = false;
+    const spyRun = (cmd, args, opts = {}) => {
+      if ((cmd === 'tar' || cmd.toLowerCase().endsWith('tar.exe')) && args.includes('-cf')) {
+        const target = args[args.indexOf('-cf') + 1];
+        if (args.includes('-a') && target.includes(`.tmp-${process.pid}-`)) sawPidTempZip = true;
+        if (!args.includes('-a') && target.includes(`.raw-${relPlat}-${process.pid}-`)) sawPidRawTar = true;
+      }
+      if (cmd === 'zip' && args[1]?.includes(`.tmp-${process.pid}-`)) {
+        sawPidTempZip = true;
+      }
+      return passthroughRun(cmd, args, opts);
+    };
+
+    await assert.rejects(
+      packNativeRelease({
+        outDir,
+        platform: relPlat,
+        fromDir,
+        skipStrip: true,
+        run: spyRun,
+      }),
+      e => ['EISDIR', 'EPERM', 'EACCES', 'ENOTEMPTY', 'EEXIST'].includes(e?.code),
+      'meta.json 为既有目录时 rename 必须失败并触发原子回滚',
+    );
+
+    assert.equal(sawPidRawTar, true, 'raw tar 临时文件名必须带 PID 隔离前缀');
+    assert.equal(sawPidTempZip, true, 'zip 临时文件名必须带 PID 隔离前缀');
+    assert.deepEqual(readFileSync(join(outDir, zstFile)), oldZst, '回滚后旧 .tar.zst 必须逐字节完好无损');
+    assert.deepEqual(readFileSync(join(outDir, gzFile)), oldGz, '回滚后旧 .tar.gz 必须逐字节完好无损');
+    assert.deepEqual(readFileSync(join(outDir, zipFile)), oldZip, '回滚后旧 .zip 必须逐字节完好无损');
+    assert.equal(lstatSync(metaBlockerDir).isDirectory(), true, '既有占位目录绝不得被删除或覆盖');
+    assert.equal(readFileSync(join(metaBlockerDir, 'keep-dir-sentinel.txt'), 'utf8'), 'dir-keep\n');
+    assert.deepEqual(
+      readdirSync(outDir).sort(),
+      [zstFile, gzFile, zipFile, metaFile].sort(),
+      '回滚后 outDir 必须零 .tmp-* / .bak-* / .raw-* / .stage-* 残留',
+    );
+  }
+
+  // 场景 B：混合回滚（仅旧 .tar.zst 存在，.tar.gz / .zip 为本次新建，.meta.json 为目录占位失败）
+  // 断言：旧 .tar.zst 完整恢复，本次新建的 .tar.gz / .zip 被清理，零临时与备份残留
+  {
+    const outDir = join(work, 'out-rollback-mixed');
+    mkdirSync(outDir, { recursive: true });
+    const oldZst = Buffer.from('SENTINEL-MIXED-ZST\n');
+    writeFileSync(join(outDir, zstFile), oldZst);
+    mkdirSync(join(outDir, metaFile), { recursive: true });
+
+    await assert.rejects(
+      packNativeRelease({
+        outDir,
+        platform: relPlat,
+        fromDir,
+        skipStrip: true,
+        run: passthroughRun,
+      }),
+      e => ['EISDIR', 'EPERM', 'EACCES', 'ENOTEMPTY', 'EEXIST'].includes(e?.code),
+    );
+
+    assert.deepEqual(readFileSync(join(outDir, zstFile)), oldZst, '既有旧 .tar.zst 必须完整恢复');
+    assert.equal(existsSync(join(outDir, gzFile)), false, '本次新建的 .tar.gz 必须回滚删除');
+    assert.equal(existsSync(join(outDir, zipFile)), false, '本次新建的 .zip 必须回滚删除');
+    assert.deepEqual(readdirSync(outDir).sort(), [zstFile, metaFile].sort());
+  }
+
+  // 场景 C：正常覆写全部既有文件后，新产物全部落位且零 .bak-* / .tmp-* 残留
+  {
+    const outDir = join(work, 'out-overwrite-ok');
+    mkdirSync(outDir, { recursive: true });
+    const oldSentinel = Buffer.from('OLD-BEFORE-OVERWRITE\n');
+    for (const f of [zstFile, gzFile, zipFile, metaFile]) {
+      writeFileSync(join(outDir, f), oldSentinel);
+    }
+
+    const { meta } = await packNativeRelease({
+      outDir,
+      platform: relPlat,
+      fromDir,
+      skipStrip: true,
+      run: passthroughRun,
+    });
+
+    assert.equal(meta.version, version);
+    for (const f of [zstFile, gzFile, zipFile, metaFile]) {
+      assert.notDeepEqual(readFileSync(join(outDir, f)), oldSentinel, `${f} 应已被新产物覆盖`);
+    }
+    assert.deepEqual(
+      readdirSync(outDir).sort(),
+      [zstFile, gzFile, zipFile, metaFile].sort(),
+      '正常覆写成功后必须清理全部 .bak-* 与 .tmp-*',
+    );
+  }
 });
