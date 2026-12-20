@@ -659,6 +659,270 @@ test('inspectLock 遇 ENOENT 归类 missing 并携带 O_NOFOLLOW；JSON 损坏�
   }
 });
 
+test('Windows NTFS delete-pending 竞态：acquireFileLock 与 inspectLock 在瞬态 EPERM/EACCES/EBUSY 后重试收敛，且不吞持久权限错', async (t) => {
+  const { dir: base } = await tmpDir(t, 'beiming-lock-win-eperm-');
+  const lockPath = path.join(base, 'daemon.lock');
+  const osErr = (code, syscall, target = lockPath) => Object.assign(new Error(`${code}: mock ${syscall} '${target}'`), { code, syscall, path: target });
+  const fakeStat = (ino, isDir = false) => ({ dev: 1, ino, mtimeMs: 1000, isFile: () => !isDir, isDirectory: () => isDir });
+
+  // 1) 正向：Windows 下 link 不支持回退 open('wx')，瞬态 EPERM/EACCES/EBUSY 后成功获锁并可正常释放
+  {
+    let openCalls = 0;
+    let written = '';
+    const slept = [];
+    let monoNow = 0;
+    const files = new Map();
+    let inoSeq = 1;
+    const mockFs = {
+      writeFile: async (p, text) => { files.set(p, { text, stat: fakeStat(inoSeq += 1) }); },
+      lstat: async (p) => { const f = files.get(p); if (!f) throw osErr('ENOENT', 'lstat', p); return f.stat; },
+      link: async () => { throw osErr('ENOTSUP', 'link'); },
+      unlink: async (p) => { if (!files.delete(p)) throw osErr('ENOENT', 'unlink', p); },
+      open: async (p, flags) => {
+        if (flags === 'wx') {
+          openCalls += 1;
+          if (openCalls === 1) throw osErr('EPERM', 'open', p);
+          if (openCalls === 2) throw osErr('EACCES', 'open', p);
+          if (openCalls === 3) throw osErr('EBUSY', 'open', p);
+          const stat = fakeStat(inoSeq += 1);
+          files.set(p, { text: '', stat });
+          return {
+            writeFile: async (text) => { written = text; files.get(p).text = text; },
+            stat: async () => stat,
+            close: async () => {},
+          };
+        }
+        throw osErr('ENOENT', 'open', p);
+      },
+    };
+    const rel = await acquireFileLock(lockPath, {
+      timeoutMs: 1000,
+      platform: 'win32',
+      fsImpl: mockFs,
+      monotonicNow: () => monoNow,
+      sleepImpl: async (ms) => { slept.push(ms); monoNow += ms; },
+    });
+    assert.equal(openCalls, 4);
+    assert.deepEqual(slept, [0, 0, 2]);
+    assert.equal(JSON.parse(written).pid, process.pid);
+    await rel();
+    assert.equal(files.has(lockPath), false);
+  }
+
+  // 2) 正向：Windows 下 link 瞬态 EPERM 后直接硬链获锁，不回退 open('wx')
+  {
+    let linkCalls = 0;
+    let wxCalls = 0;
+    let monoNow = 0;
+    const files = new Map();
+    let inoSeq = 10;
+    const mockFs = {
+      writeFile: async (p, text) => { files.set(p, { text, stat: fakeStat(inoSeq += 1) }); },
+      lstat: async (p) => { const f = files.get(p); if (!f) throw osErr('ENOENT', 'lstat', p); return f.stat; },
+      link: async (src, dst) => {
+        linkCalls += 1;
+        if (linkCalls <= 2) throw osErr('EPERM', 'link', dst);
+        files.set(dst, files.get(src));
+      },
+      unlink: async (p) => { files.delete(p); },
+      open: async () => { wxCalls += 1; throw osErr('EEXIST', 'open'); },
+    };
+    const rel = await acquireFileLock(lockPath, {
+      timeoutMs: 1000,
+      platform: 'win32',
+      fsImpl: mockFs,
+      monotonicNow: () => monoNow,
+      sleepImpl: async (ms) => { monoNow += ms; },
+    });
+    assert.equal(linkCalls, 3);
+    assert.equal(wxCalls, 0);
+    await rel();
+  }
+
+  // 3) 正向：Windows 下 open('wx') 先遇 EPERM 再遇 EEXIST（被他人抢占）后转 inspectLock 等对方释放再获锁
+  {
+    let openCalls = 0;
+    let inspectSeen = false;
+    let holderAlive = true;
+    const files = new Map();
+    let inoSeq = 20;
+    const mockFs = {
+      writeFile: async (p, text) => { files.set(p, { text, stat: fakeStat(inoSeq += 1) }); },
+      lstat: async (p) => {
+        if (p === lockPath && holderAlive) return fakeStat(999);
+        const f = files.get(p);
+        if (!f) throw osErr('ENOENT', 'lstat', p);
+        return f.stat;
+      },
+      link: async () => { throw osErr('ENOTSUP', 'link'); },
+      unlink: async (p) => { files.delete(p); },
+      open: async (p, flags) => {
+        if (flags === 'wx') {
+          openCalls += 1;
+          if (openCalls === 1) throw osErr('EPERM', 'open', p);
+          if (holderAlive) throw osErr('EEXIST', 'open', p);
+          const stat = fakeStat(inoSeq += 1);
+          files.set(p, { text: '', stat });
+          return {
+            writeFile: async (text) => { files.get(p).text = text; },
+            stat: async () => stat,
+            close: async () => {},
+          };
+        }
+        inspectSeen = true;
+        return {
+          stat: async () => fakeStat(999),
+          readFile: async () => JSON.stringify({ pid: process.pid, nonce: 'other' }),
+          close: async () => {},
+        };
+      },
+    };
+    const rel = await acquireFileLock(lockPath, {
+      timeoutMs: 1000,
+      platform: 'win32',
+      fsImpl: mockFs,
+      sleepImpl: async (ms) => { if (ms === 20) holderAlive = false; },
+    });
+    assert.equal(inspectSeen, true);
+    assert.equal(openCalls, 3);
+    await rel();
+  }
+
+  // 4) 正向：Windows 下 inspectLock open() 遇瞬态 EPERM 后转 ENOENT（已删）或读到新锁
+  {
+    let calls = 0;
+    const missingRes = await inspectLock(lockPath, {
+      lstat: async () => fakeStat(1),
+      open: async () => {
+        calls += 1;
+        if (calls === 1) throw osErr('EPERM', 'open');
+        throw osErr('ENOENT', 'open');
+      },
+    }, { platform: 'win32', sleepImpl: async () => {} });
+    assert.equal(missingRes.kind, 'missing');
+    assert.equal(calls, 2);
+
+    let calls2 = 0;
+    const fileRes = await inspectLock(lockPath, {
+      lstat: async () => fakeStat(1),
+      open: async () => {
+        calls2 += 1;
+        if (calls2 === 1) throw osErr('EPERM', 'open');
+        return {
+          stat: async () => fakeStat(2),
+          readFile: async () => JSON.stringify({ pid: process.pid, nonce: 'fresh' }),
+          close: async () => {},
+        };
+      },
+    }, { platform: 'win32', sleepImpl: async () => {} });
+    assert.equal(fileRes.kind, 'file');
+    assert.equal(fileRes.stat.ino, 2);
+    assert.equal(fileRes.nonce, 'fresh');
+    assert.equal(calls2, 2);
+  }
+
+  // 5) 负向：持久 EPERM 必须在有界重试后原样上抛（不得吞错、不得误报 TIMEOUT_LEASE_EXPIRED、不得死等）
+  {
+    let openCalls = 0;
+    const slept = [];
+    let monoNow = 0;
+    const mockFs = {
+      writeFile: async () => {},
+      lstat: async (p) => (p === lockPath ? Promise.reject(osErr('ENOENT', 'lstat', p)) : fakeStat(1)),
+      link: async () => { throw osErr('ENOTSUP', 'link'); },
+      unlink: async () => {},
+      open: async () => { openCalls += 1; throw osErr('EPERM', 'open'); },
+    };
+    await assert.rejects(() => acquireFileLock(lockPath, {
+      timeoutMs: 5000,
+      platform: 'win32',
+      fsImpl: mockFs,
+      monotonicNow: () => monoNow,
+      sleepImpl: async (ms) => { slept.push(ms); monoNow += ms; },
+    }), (err) => err?.code === 'EPERM');
+    assert.equal(openCalls, 8, '持久 EPERM 最多尝试 1 + 7 次');
+    assert.deepEqual(slept, [0, 0, 2, 5, 10, 20, 40]);
+    assert.equal(monoNow, 77, '不得拖满 5000ms 超时');
+  }
+
+  // 6) 负向：短 timeoutMs 下持久 EPERM 被 deadline 截断且仍抛原错；目录目标 / 父目录不可写 / POSIX EPERM 均零重试 fail-fast
+  {
+    let openCalls = 0;
+    let monoNow = 0;
+    const slept = [];
+    await assert.rejects(() => acquireFileLock(lockPath, {
+      timeoutMs: 12,
+      platform: 'win32',
+      fsImpl: {
+        writeFile: async () => {},
+        lstat: async (p) => (p === lockPath ? Promise.reject(osErr('ENOENT', 'lstat', p)) : fakeStat(1)),
+        link: async () => { throw osErr('ENOTSUP', 'link'); },
+        unlink: async () => {},
+        open: async () => { openCalls += 1; throw osErr('EPERM', 'open'); },
+      },
+      monotonicNow: () => monoNow,
+      sleepImpl: async (ms) => { slept.push(ms); monoNow += ms; },
+    }), { code: 'EPERM' });
+    assert.equal(monoNow, 12, '重试等待不得超出 deadline');
+    assert.equal(openCalls < 8, true);
+
+    for (const [label, platform, fsImpl] of [
+      ['win32-dir-target', 'win32', {
+        writeFile: async () => {},
+        lstat: async (p) => (p === lockPath ? fakeStat(1, true) : fakeStat(2, false)),
+        link: async () => { throw osErr('ENOTSUP', 'link'); },
+        unlink: async () => {},
+        open: async () => { throw osErr('EPERM', 'open'); },
+      }],
+      ['win32-readonly-parent', 'win32', {
+        writeFile: async () => { throw osErr('EPERM', 'open'); },
+        lstat: async () => { throw osErr('ENOENT', 'lstat'); },
+        link: async () => { throw new Error('should not call link'); },
+        unlink: async () => {},
+        open: async () => { throw new Error('should not call open'); },
+      }],
+      ['posix-eperm', 'linux', {
+        writeFile: async () => {},
+        lstat: async (p) => (p === lockPath ? Promise.reject(osErr('ENOENT', 'lstat', p)) : fakeStat(1)),
+        link: async () => { throw osErr('ENOTSUP', 'link'); },
+        unlink: async () => {},
+        open: async () => { throw osErr('EPERM', 'open'); },
+      }],
+    ]) {
+      const sleptFast = [];
+      let attempts = 0;
+      const wrappedFs = {
+        ...fsImpl,
+        open: async (...args) => { attempts += 1; return fsImpl.open(...args); },
+      };
+      await assert.rejects(() => acquireFileLock(lockPath, {
+        timeoutMs: 5000,
+        platform,
+        fsImpl: wrappedFs,
+        sleepImpl: async (ms) => { sleptFast.push(ms); },
+      }), { code: 'EPERM' }, label);
+      assert.deepEqual(sleptFast, [], `${label}: 必须零等待立即 fail-closed`);
+      if (label !== 'win32-readonly-parent') assert.equal(attempts, 1, `${label}: 必须零重试`);
+    }
+
+    let inspectCalls = 0;
+    const inspectSlept = [];
+    await assert.rejects(inspectLock(lockPath, {
+      lstat: async () => fakeStat(1),
+      open: async () => { inspectCalls += 1; throw osErr('EPERM', 'open'); },
+    }, { platform: 'win32', sleepImpl: async (ms) => { inspectSlept.push(ms); } }), { code: 'EPERM' });
+    assert.equal(inspectCalls, 8, 'Windows inspectLock 持久 EPERM 必须有界重试后原样上抛');
+    assert.deepEqual(inspectSlept, [0, 0, 2, 5, 10, 20, 40]);
+
+    let posixInspectCalls = 0;
+    await assert.rejects(inspectLock(lockPath, {
+      lstat: async () => fakeStat(1),
+      open: async () => { posixInspectCalls += 1; throw osErr('EPERM', 'open'); },
+    }, { platform: 'linux', sleepImpl: async () => { throw new Error('must not sleep'); } }), { code: 'EPERM' });
+    assert.equal(posixInspectCalls, 1, 'POSIX inspectLock EPERM 必须零重试立即上抛');
+  }
+});
+
 test('P1-6: 同目录已有缺少所需渲染能力的活守护进程时 Fail-Closed 抛 CAPABILITY_UNSUPPORTED 且不篡改 daemon.json，兼容时照常共享', async (t) => {
   const { dir: homeDir } = await tmpDir(t, 'beiming-caps-compat-');
   const plain = await connectSingletonDaemon({ homeDir, serverOpts: { logSink: { write() {} } } });

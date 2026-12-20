@@ -48,10 +48,37 @@ async function lstatRealFile(file, at) {
 }
 
 const EMPTY_LOCK_GRACE_MS = 250;
+// Windows NTFS 在并发 unlink + open/link 时会把 delete-pending 或共享冲突映射成 EPERM/EACCES/EBUSY。
+const WINDOWS_TRANSIENT_LOCK_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const WIN_LOCK_RETRY_DELAYS_MS = Object.freeze([0, 0, 2, 5, 10, 20, 40]);
+
+async function waitLockRetry(delayMs, sleepImpl) {
+  if (delayMs === 0 && sleepImpl === sleep) {
+    // 首批用 setImmediate 避开 Windows 15.6ms 定时器量化，让刚读完的句柄及时 close。
+    await new Promise((resolve) => setImmediate(resolve));
+    return;
+  }
+  await sleepImpl(delayMs);
+}
+
+async function lstatOrState(lockPath, fsImpl) {
+  try {
+    return { kind: 'stat', stat: await fsImpl.lstat(lockPath) };
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { kind: 'missing' };
+    return { kind: 'error', err };
+  }
+}
 
 /** 被占用的锁文件分类：missing / foreign / 普通文件（附 stat 与持有者 pid）。句柄已打开的分支 stat 一律取句柄 fdStat（FD-Bound Stat Consistency），
  * 不取 open 前的 lstat：二者之间可能换锁或就地写入，回报 lstat 会让宽限期时间戳与 inode 比对错位；只有没能打开句柄的分支才用 lstat 的 stat。 */
-export async function inspectLock(lockPath, fsImpl = fs) {
+export async function inspectLock(lockPath, fsImpl = fs, {
+  platform = process.platform,
+  sleepImpl = sleep,
+  mono = null,
+  deadline = Infinity,
+} = {}) {
+  const isWindows = platform === 'win32';
   const stat = await fsImpl.lstat(lockPath).catch(missing);
   if (!stat) return { kind: 'missing' };
   if (!stat.isFile()) return { kind: 'foreign', stat };
@@ -60,7 +87,22 @@ export async function inspectLock(lockPath, fsImpl = fs) {
     const flags = fsConstants.O_RDONLY
       | (fsConstants.O_NOFOLLOW || 0)
       | (fsConstants.O_NONBLOCK || 0);
-    fh = await fsImpl.open(lockPath, flags);
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        fh = await fsImpl.open(lockPath, flags);
+        break;
+      } catch (err) {
+        if (!isWindows || !WINDOWS_TRANSIENT_LOCK_CODES.has(err?.code)) throw err;
+        // delete-pending 窗口内先核实路径是否已消失或已非普通文件；持久权限错重试耗尽后仍原样上抛。
+        const probe = await lstatOrState(lockPath, fsImpl);
+        if (probe.kind === 'missing') return { kind: 'missing' };
+        if (probe.kind === 'stat' && !probe.stat.isFile()) return { kind: 'foreign', stat: probe.stat };
+        if (attempt >= WIN_LOCK_RETRY_DELAYS_MS.length || (mono && mono() >= deadline)) throw err;
+        const baseDelay = WIN_LOCK_RETRY_DELAYS_MS[attempt];
+        const waitMs = mono ? Math.min(baseDelay, Math.max(0, deadline - mono())) : baseDelay;
+        await waitLockRetry(waitMs, sleepImpl);
+      }
+    }
     const fdStat = await fh.stat();
     if (!fdStat.isFile()) return { kind: 'foreign', stat: fdStat };
     const text = await fh.readFile({ encoding: 'utf8' });
@@ -89,62 +131,95 @@ export async function inspectLock(lockPath, fsImpl = fs) {
 const sameInode = (a, b) => Boolean(a && b && a.dev === b.dev && a.ino === b.ino);
 
 /** 原子落锁：先写满临时文件再 link(2) 绑定，避免空锁窗口；不支持硬链时回退 wx 打开。 */
-async function createLockAtomically(lockPath, payloadText) {
+async function createLockAtomically(lockPath, payloadText, {
+  fsImpl = fs,
+  platform = process.platform,
+  sleepImpl = sleep,
+  mono = () => performance.now(),
+  deadline = Infinity,
+} = {}) {
+  const isWindows = platform === 'win32';
   const tmpPath = `${lockPath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   try {
-    await fs.writeFile(tmpPath, payloadText, { mode: 0o600, flag: 'wx' });
-    const tmpStat = await fs.lstat(tmpPath);
+    await fsImpl.writeFile(tmpPath, payloadText, { mode: 0o600, flag: 'wx' });
+    const tmpStat = await fsImpl.lstat(tmpPath);
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await fsImpl.link(tmpPath, lockPath);
+        return tmpStat;
+      } catch (err) {
+        if (err?.code === 'EEXIST') return null;
+        if (['EXDEV', 'ENOTSUP', 'ENOSYS'].includes(err?.code)) break;
+        const winTransient = isWindows && WINDOWS_TRANSIENT_LOCK_CODES.has(err?.code);
+        if (!winTransient) {
+          if (err?.code === 'EPERM') break;
+          throw err;
+        }
+        const probe = await lstatOrState(lockPath, fsImpl);
+        if (probe.kind === 'stat' && probe.stat.isDirectory()) throw err;
+        if (attempt >= WIN_LOCK_RETRY_DELAYS_MS.length || mono() >= deadline) {
+          if (err?.code === 'EPERM') break;
+          throw err;
+        }
+        await waitLockRetry(Math.min(WIN_LOCK_RETRY_DELAYS_MS[attempt], Math.max(0, deadline - mono())), sleepImpl);
+      }
+    }
+  } finally { await fsImpl.unlink(tmpPath).catch(gone); }
+  let handle;
+  for (let attempt = 0; ; attempt += 1) {
     try {
-      await fs.link(tmpPath, lockPath);
-      return tmpStat;
+      handle = await fsImpl.open(lockPath, 'wx', 0o600);
+      break;
     } catch (err) {
       if (err?.code === 'EEXIST') return null;
-      if (!['EPERM', 'EXDEV', 'ENOTSUP', 'ENOSYS'].includes(err?.code)) throw err;
+      if (!isWindows || !WINDOWS_TRANSIENT_LOCK_CODES.has(err?.code)) throw err;
+      const probe = await lstatOrState(lockPath, fsImpl);
+      if (probe.kind === 'stat' && probe.stat.isDirectory()) throw err;
+      if (attempt >= WIN_LOCK_RETRY_DELAYS_MS.length || mono() >= deadline) throw err;
+      await waitLockRetry(Math.min(WIN_LOCK_RETRY_DELAYS_MS[attempt], Math.max(0, deadline - mono())), sleepImpl);
     }
-  } finally { await fs.unlink(tmpPath).catch(gone); }
-  let handle;
-  try { handle = await fs.open(lockPath, 'wx', 0o600); } catch (err) {
-    if (err?.code === 'EEXIST') return null;
-    throw err;
   }
   try { await handle.writeFile(payloadText, 'utf8'); return await handle.stat(); } finally { await handle.close(); }
 }
 
 /** 在次级回收锁内按 inode 二次校验后摘除陈旧锁，防止并发竞争误删活锁与活 .reclaim。 */
-async function reclaimStaleLock(lockPath, expectedStat, emptyGraceMs, now = Date.now) {
+async function reclaimStaleLock(lockPath, expectedStat, emptyGraceMs, now = Date.now, opts = {}) {
+  const { fsImpl = fs, platform = process.platform, sleepImpl = sleep, mono = () => performance.now(), deadline = Infinity } = opts;
+  const lockOpts = { fsImpl, platform, sleepImpl, mono, deadline };
+  const inspectOpts = { platform, sleepImpl, mono, deadline };
   const reclaimPath = `${lockPath}.reclaim`;
   const reclaimPayload = JSON.stringify({ pid: process.pid, at: now(), nonce: randomBytes(8).toString('hex') });
-  const myReclaimStat = await createLockAtomically(reclaimPath, reclaimPayload);
+  const myReclaimStat = await createLockAtomically(reclaimPath, reclaimPayload, lockOpts);
   if (!myReclaimStat) {
-    const rHeld = await inspectLock(reclaimPath);
+    const rHeld = await inspectLock(reclaimPath, fsImpl, inspectOpts);
     const reclaimStale = rHeld.kind === 'foreign'
       || (rHeld.kind === 'file' && Number.isSafeInteger(rHeld.owner) && !isPidAlive(rHeld.owner))
       || (rHeld.kind === 'file' && rHeld.owner === null && now() - rHeld.stat.mtimeMs >= emptyGraceMs);
     if (reclaimStale) {
-      const curReclaim = await fs.lstat(reclaimPath).catch(missing);
-      if (sameInode(curReclaim, rHeld.stat)) await fs.unlink(reclaimPath).catch(gone);
+      const curReclaim = await fsImpl.lstat(reclaimPath).catch(missing);
+      if (sameInode(curReclaim, rHeld.stat)) await fsImpl.unlink(reclaimPath).catch(gone);
     }
     return false;
   }
   try {
-    const fresh = await inspectLock(lockPath);
+    const fresh = await inspectLock(lockPath, fsImpl, inspectOpts);
     if (fresh.kind === 'missing') return true;
     if (!sameInode(fresh.stat, expectedStat)) return false;
     const canDrop = fresh.kind === 'foreign'
       || (Number.isSafeInteger(fresh.owner) && !isPidAlive(fresh.owner))
       || (fresh.owner === null && now() - fresh.stat.mtimeMs >= emptyGraceMs);
     if (canDrop) {
-      const curReclaim = await fs.lstat(reclaimPath).catch(missing);
-      const curLock = await fs.lstat(lockPath).catch(missing);
+      const curReclaim = await fsImpl.lstat(reclaimPath).catch(missing);
+      const curLock = await fsImpl.lstat(lockPath).catch(missing);
       if (sameInode(curReclaim, myReclaimStat) && sameInode(curLock, expectedStat)) {
-        await fs.unlink(lockPath).catch(gone);
+        await fsImpl.unlink(lockPath).catch(gone);
         return true;
       }
     }
     return false;
   } finally {
-    const curReclaim = await fs.lstat(reclaimPath).catch(missing);
-    if (sameInode(curReclaim, myReclaimStat)) await fs.unlink(reclaimPath).catch(gone);
+    const curReclaim = await fsImpl.lstat(reclaimPath).catch(missing);
+    if (sameInode(curReclaim, myReclaimStat)) await fsImpl.unlink(reclaimPath).catch(gone);
   }
 }
 
@@ -154,10 +229,14 @@ export async function acquireFileLock(lockPath, {
   now = Date.now,
   monotonicNow = null,
   sleepImpl = sleep,
+  fsImpl = fs,
+  platform = process.platform,
 } = {}) {
   const mono = monotonicNow ?? (now === Date.now ? () => performance.now() : now);
   const deadline = mono() + timeoutMs;
   const nonce = randomBytes(8).toString('hex');
+  const lockOpts = { fsImpl, platform, sleepImpl, mono, deadline };
+  const inspectOpts = { platform, sleepImpl, mono, deadline };
   const leaseTimeoutError = () => attachEnvelope(new CoreError({
     code: 'TIMEOUT_LEASE_EXPIRED',
     path: '/mcp/connect/lock',
@@ -166,21 +245,21 @@ export async function acquireFileLock(lockPath, {
   }));
   for (;;) {
     const payload = JSON.stringify({ pid: process.pid, at: now(), nonce });
-    const ownedStat = await createLockAtomically(lockPath, payload);
+    const ownedStat = await createLockAtomically(lockPath, payload, lockOpts);
     if (ownedStat) {
       return async () => {
-        const cur = await fs.lstat(lockPath).catch(missing);
-        if (cur && sameInode(cur, ownedStat)) await fs.unlink(lockPath).catch(gone);
+        const cur = await fsImpl.lstat(lockPath).catch(missing);
+        if (cur && sameInode(cur, ownedStat)) await fsImpl.unlink(lockPath).catch(gone);
       };
     }
-    const held = await inspectLock(lockPath);
+    const held = await inspectLock(lockPath, fsImpl, inspectOpts);
     if (held.kind === 'missing') {
       if (mono() < deadline) continue;
     } else {
       const staleEmpty = held.kind === 'file' && held.owner === null && now() - held.stat.mtimeMs >= emptyGraceMs;
       const deadOwner = held.kind === 'file' && Number.isSafeInteger(held.owner) && !isPidAlive(held.owner);
       if (held.kind === 'foreign' || deadOwner || staleEmpty) {
-        const reclaimed = await reclaimStaleLock(lockPath, held.stat, emptyGraceMs, now);
+        const reclaimed = await reclaimStaleLock(lockPath, held.stat, emptyGraceMs, now, lockOpts);
         if (reclaimed && mono() < deadline) continue;
       }
     }
