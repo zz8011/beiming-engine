@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { REPO, findPython, materializeGitFiles, planChecks, runChecks } from '../../tools/pre-push-check.mjs';
+import { REPO, findPython, materializeGitFiles, planChecks } from '../../tools/pre-push-check.mjs';
 import { makeRepo } from './helpers.mjs';
-import { policy, tempGit } from './pre-push-fixture.mjs';
+import { policy, runScopedChecks as runChecks, tempGit } from './pre-push-fixture.mjs';
 
 // 两个进程都会核对临时目录残留，快照组只观察自己的临时根。
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-snapshot-'));
