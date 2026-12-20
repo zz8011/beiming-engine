@@ -161,9 +161,14 @@ function videoLeaves(timeline) {
   return leaves;
 }
 
-function timelineMetaOf(timeline) {
+// 只投影 timeline 级全局 output 的 fps 与 size：无关 metadata 备注字段不触发全片脏标记。
+function globalOutputOf(timeline) {
   const ns = plainRecord(timeline?.metadata) ? timeline.metadata[BEIMING_NS] : undefined;
-  return ns === undefined || ns === null ? '' : canonicalJson(ns);
+  if (!plainRecord(ns)) return '';
+  const output = {};
+  if (ns.fps !== undefined) output.fps = ns.fps;
+  if (ns.size !== undefined) output.size = ns.size;
+  return canonicalJson(output);
 }
 
 function checkedTimelineMeta(timeline) {
@@ -186,7 +191,12 @@ function checkedTimelineMeta(timeline) {
 export function otioToFilmIr(timeline) {
   checkedOtio(timeline);
   const meta = checkedTimelineMeta(timeline);
-  const fps = meta !== undefined && text(meta.fps) ? meta.fps : null;
+  // 合法数字帧率同样保留（如 30 规范化为 "30/1"），不得被静默改回 24/1。
+  let fps = null;
+  if (meta !== undefined && meta.fps !== undefined) {
+    try { fps = fpsString(meta.fps); }
+    catch { fail(`/metadata/${BEIMING_NS}/fps`, meta.fps, '正整数有理数 num/den', 'INVALID_OTIO_SPINE_FPS'); }
+  }
   let cursor = 0;
   const ids = new Set();
   const leaves = videoLeaves(timeline);
@@ -234,7 +244,7 @@ export function diffOtioTimeline(prev, next) {
     nextByName.set(clip.name, clip);
     nextOrder.push(clip.name);
   }
-  const globalChanged = timelineMetaOf(prev) !== timelineMetaOf(next);
+  const globalChanged = globalOutputOf(prev) !== globalOutputOf(next);
   const added = [], removed = [], changed = [];
   for (const [name, clip] of nextByName) {
     const before = prevByName.get(name);
@@ -263,22 +273,30 @@ export function backfillShotFramesFromAudioMs(measured, shots, fps) {
   if (!plainRecord(measured)) fail('', measured, '按镜头标识索引的实测毫秒表', 'INVALID_OTIO_SPINE_MEASURED');
   const { num, den } = parseRationalFps(fps);
   let cursor = 0;
-  let cumMs = 0n;
+  // 段锚定：连续已测段从 segStart 帧起累计 segMs，boundary = segStart + round(segMs·fps)；
+  // 未测镜头推进 cursor 后重置段锚点，保证局部反填严格连续、段内零累积漂移。
+  let segStart = 0;
+  let segMs = 0n;
   const backfilled = shots.map((shot, i) => {
     const path = `/shots/${i}`;
     checkedShot(shot, path);
     // hasOwn 查表：id 为 'constructor' 等原型键时不得误命中 Object.prototype。
     const ms = Object.hasOwn(measured, shot.id) ? measured[shot.id] : undefined;
-    if (ms === undefined) return Object.freeze({ ...shot, in: cursor, out: (cursor += shot.out - shot.in) });
+    if (ms === undefined) {
+      cursor += shot.out - shot.in;
+      segStart = cursor;
+      segMs = 0n;
+      return Object.freeze({ ...shot, in: cursor - (shot.out - shot.in), out: cursor });
+    }
     if (!uint(ms) || ms === 0) fail(path, ms, '正整数实测毫秒', 'INVALID_OTIO_SPINE_MEASURED');
-    cumMs += BigInt(ms);
-    // 累计边界 round(cumMs/1000 * num/den)，全程 BigInt 半值进一；差分保障整片误差 <= 0.5 帧。
-    const value = cumMs * num, divisor = 1000n * den;
-    const boundary = (2n * value + divisor) / (2n * divisor);
-    const frames = Number(boundary) - cursor;
+    segMs += BigInt(ms);
+    // 累计边界 round(segMs/1000 * num/den)，全程 BigInt 半值进一；段内差分保障整段误差 <= 0.5 帧。
+    const value = segMs * num, divisor = 1000n * den;
+    const boundary = segStart + Number((2n * value + divisor) / (2n * divisor));
+    const frames = boundary - cursor;
     if (frames < 1) fail(path, ms, '每镜至少一帧的实测毫秒', 'INVALID_OTIO_SPINE_MEASURED');
-    const next = { ...shot, in: cursor, out: Number(boundary) };
-    cursor = Number(boundary);
+    const next = { ...shot, in: cursor, out: boundary };
+    cursor = boundary;
     return Object.freeze(next);
   });
   return Object.freeze({ shots: Object.freeze(backfilled), frames: cursor });

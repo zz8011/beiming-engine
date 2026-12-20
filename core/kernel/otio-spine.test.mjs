@@ -125,6 +125,22 @@ test('Audio-First 回填：100 镜 × 520ms @24/1 总帧数严格 1248（非 120
   console.log(`samples_checked=${n}`);
 });
 
+test('Audio-First 回填：30 帧未测镜头 + 1000ms@24fps 已测镜头严格连续（段锚定）', () => {
+  const shots = [{ id: 'u0', in: 0, out: 30 }, { id: 'm1', in: 30, out: 31 }];
+  const { shots: filled, frames } = backfillShotFramesFromAudioMs({ m1: 1000 }, shots, '24/1');
+  assert.equal(filled[0].out - filled[0].in, 30, '未测镜头保留 30 帧');
+  assert.equal(filled[1].in, 30, '已测镜头锚定未测段终点');
+  assert.equal(filled[1].out, 54, 'boundary = 30 + round(1000ms*24fps) = 54');
+  assert.equal(frames, 54);
+  // 段内多镜累计仍然零漂移：未测 30 帧 + 500ms + 500ms @24fps。
+  const { shots: seg, frames: segTotal } = backfillShotFramesFromAudioMs(
+    { a: 500, b: 500 }, [{ id: 'u', in: 0, out: 30 }, { id: 'a', in: 30, out: 31 }, { id: 'b', in: 31, out: 32 }], '24/1');
+  assert.equal(seg[1].out - seg[1].in, 12);
+  assert.equal(seg[2].out - seg[2].in, 12, '段内累计边界差分');
+  assert.equal(segTotal, 54);
+  console.log('samples_checked=6');
+});
+
 test('Audio-First 回填：hasOwn 查表，id=constructor 配空实测表不误命中原型', () => {
   const shots = [{ id: 'constructor', in: 0, out: 12 }, { id: 'normal', in: 12, out: 24 }];
   const { shots: filled, frames } = backfillShotFramesFromAudioMs({}, shots, '24/1');
@@ -231,6 +247,29 @@ test('P1-3 otioToFilmIr：null / 非法元数据 / 缺 clip 名 / 空时间线�
   assert.equal(back.output.frames, 24);
   assert.deepEqual(back.shots.map(s => s.id), ['shot-0', 'shot-1']);
   console.log('samples_checked=9');
+});
+
+test('P1-数字帧率：meta.fps=30 合法往返，规范化为 30/1 而非静默改回 24/1', () => {
+  const compiled = fixtureIr(2);
+  const otio = JSON.parse(JSON.stringify(filmIrToOtio(compiled)));
+  otio.metadata['org.wonderx.beiming'].fps = 30; // 数字帧率同样合法
+  const back = otioToFilmIr(otio);
+  assert.equal(back.output.fps, '30/1');
+  assert.equal(back.output.frames, 24);
+  assert.deepEqual(back.shots.map(s => s.id), ['shot-0', 'shot-1']);
+  console.log('samples_checked=4');
+});
+
+test('P2-无关 metadata 备注字段不触发全片脏标记', () => {
+  const compiled = fixtureIr(2);
+  const base = filmIrToOtio(compiled);
+  const noted = JSON.parse(JSON.stringify(base));
+  noted.metadata['org.wonderx.beiming'].note = '导演备注：仅人工批注，不参与 diff';
+  noted.metadata['org.wonderx.beiming'].editor = { name: 'probe', version: 1 };
+  const diff = diffOtioTimeline(base, noted);
+  assert.equal(diff.globalChanged, false);
+  assert.deepEqual([...diff.dirty], []);
+  console.log('samples_checked=3');
 });
 
 test('P1-5 全局 output 变更与重排必全脏，promoteOtioPatch 空凭证必拒', () => {
