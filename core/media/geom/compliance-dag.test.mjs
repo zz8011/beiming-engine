@@ -235,6 +235,50 @@ test('截断标志不能绕过计数交叉校验：实测条目多于自报或�
   checkSample(legitVerdict.status === 'PASS', '合法截断报告放行');
 });
 
+test('省略或非法 issues.messages 必 Fail-Closed 且无条件执行阈值门禁并拒绝晋升', () => {
+  const ingested = advanceComplianceDag(createComplianceDag({ assetId: 'a', source: 'v1' }), 'ingest', {});
+  const sanitized = advanceComplianceDag(ingested, 'topology_sanitize', {});
+  const planned = advanceComplianceDag(sanitized, 'lod_simplify_plan', { valid: true });
+
+  for (const extra of [{}, { truncated: true }]) {
+    const verdict = evaluateGltfValidatorReport({
+      issues: { numErrors: 5, numWarnings: 0, numHints: 0, numInfos: 0, ...extra },
+    });
+    assert.equal(verdict.status, 'FAIL');
+    assert.ok(verdict.violations.includes('MISSING_OR_INVALID_MESSAGES'));
+    assert.ok(verdict.violations.includes('ERRORS_PRESENT'));
+    assert.throws(() => advanceComplianceDag(planned, 'gltf_validate', verdict), { code: 'UNVERIFIED_PROMOTION' });
+    assert.equal(planned.receipts.length, 3);
+    checkSample(verdict.status === 'FAIL', `省略 messages 且 numErrors=5 (${extra.truncated ? 'truncated' : 'untruncated'}) 拦截`);
+  }
+
+  const zeroOmitted = evaluateGltfValidatorReport({
+    issues: { numErrors: 0, numWarnings: 0, numHints: 0, numInfos: 0 },
+  });
+  assert.equal(zeroOmitted.status, 'FAIL');
+  assert.deepEqual(zeroOmitted.violations, ['MISSING_OR_INVALID_MESSAGES']);
+  assert.throws(() => advanceComplianceDag(planned, 'gltf_validate', zeroOmitted), { code: 'UNVERIFIED_PROMOTION' });
+  checkSample(zeroOmitted.status === 'FAIL', '省略 messages 且全零计数 Fail-Closed 拦截');
+
+  const warnOmitted = evaluateGltfValidatorReport(
+    { issues: { numErrors: 0, numWarnings: 2, numHints: 0, numInfos: 0 } },
+    { maxWarnings: 1 },
+  );
+  assert.equal(warnOmitted.status, 'FAIL');
+  assert.ok(warnOmitted.violations.includes('MISSING_OR_INVALID_MESSAGES'));
+  assert.ok(warnOmitted.violations.includes('WARNINGS_EXCEEDED'));
+  checkSample(warnOmitted.status === 'FAIL', '省略 messages 且 numWarnings 超阈值拦截');
+
+  for (const badMessages of [null, 'bad']) {
+    const badVerdict = evaluateGltfValidatorReport({
+      issues: { numErrors: 0, numWarnings: 0, numHints: 0, numInfos: 0, messages: badMessages },
+    });
+    assert.equal(badVerdict.status, 'FAIL');
+    assert.ok(badVerdict.violations.includes('MISSING_OR_INVALID_MESSAGES'));
+    checkSample(badVerdict.status === 'FAIL', `非法 messages=${String(badMessages)} 拦截`);
+  }
+});
+
 test('真实样本分母打印且 0 样本判 FAIL', () => {
   assert.throws(() => assertSampleFloor(0), /samples_checked=0/);
   assertSampleFloor(samplesChecked);

@@ -39,9 +39,10 @@ export function evaluateGltfValidatorReport(input, options = {}) {
       if (!nonNegInt(issues[key])) violations.push(`MISSING_OR_INVALID_COUNT:${key}`);
       else counts[key] = issues[key];
     }
-    if (issues.messages !== undefined && !Array.isArray(issues.messages)) violations.push('INVALID_MESSAGES');
-    if (Array.isArray(issues.messages)) {
-      const observed = { numErrors: 0, numWarnings: 0, numHints: 0 };
+    const observed = { numErrors: 0, numWarnings: 0, numHints: 0 };
+    if (!Array.isArray(issues.messages)) {
+      violations.push('MISSING_OR_INVALID_MESSAGES');
+    } else {
       for (const msg of issues.messages) {
         const proto = msg && typeof msg === 'object' && !Array.isArray(msg) ? Object.getPrototypeOf(msg) : undefined;
         if (proto === undefined || (proto !== Object.prototype && proto !== null) || ![0, 1, 2, 3].includes(msg.severity)) {
@@ -59,11 +60,10 @@ export function evaluateGltfValidatorReport(input, options = {}) {
           violations.push(`REPORT_COUNT_MISMATCH:${key}`);
         }
       }
-      // 阈值按「自报与实测的较大者」判定，自报计数被压低也拦不住实测超标条目。
-      for (const [key, limit] of [['numErrors', 0], ['numWarnings', maxWarnings], ['numHints', maxHints]]) {
-        const reported = counts[key] ?? 0;
-        if (reported > limit || observed[key] > limit) violations.push(THRESHOLD_VIOLATION[key]);
-      }
+    }
+    // 阈值检查无条件执行，按自报与实测的较大者判定，缺失 messages 或压低自报计数均不可绕过。
+    for (const [key, limit] of [['numErrors', 0], ['numWarnings', maxWarnings], ['numHints', maxHints]]) {
+      if (Math.max(counts[key] ?? 0, observed[key]) > limit) violations.push(THRESHOLD_VIOLATION[key]);
     }
     if (issues.truncated !== undefined && typeof issues.truncated !== 'boolean') violations.push('INVALID_TRUNCATED_FLAG');
   }
