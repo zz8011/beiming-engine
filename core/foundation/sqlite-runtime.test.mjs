@@ -21,7 +21,7 @@ const ENTRY = new URL('./index.mjs', import.meta.url).href;
 const execFileAsync = promisify(execFile);
 
 const P2_ITEMS = ['BE279-P2-2', 'P2-275-1', 'P2-275-2', 'P2-275-3'];
-const NAME_FILTERED = process.execArgv.some(a => /^--test-(name|skip)-pattern/.test(a));
+const NAME_FILTERED = [...process.execArgv, ...process.argv.slice(2)].some(a => /^--test-(?:name-pattern|skip-pattern|only)(?:=|$)/.test(a));
 const p2Seen = new Set();
 const markP2 = id => p2Seen.add(id);
 

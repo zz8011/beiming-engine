@@ -351,7 +351,15 @@ function validateJsonInvariants(gltf, { binChunkLength = null, baseDir = null } 
         if (!isPlainObject(img)) { pushErr('INVALID_IMAGE', ptr, 'image entry must be an object'); continue; }
         if (img.uri === undefined) continue;
         if (typeof img.uri !== 'string' || !img.uri.length) pushErr('INVALID_IMAGE_URI', `${ptr}/uri`, 'image uri must be a non-empty string');
-        else if (!/^data:/i.test(img.uri)) resolveSafeExternalUri(img.uri, 'image', baseDir, ptr, pushErr);
+        else if (/^data:/i.test(img.uri)) {
+          if (decodeDataUriLength(img.uri) === null) pushErr('INVALID_DATA_URI', `${ptr}/uri`, 'image data URI is not valid base64');
+        } else {
+          const realResolved = resolveSafeExternalUri(img.uri, 'image', baseDir, ptr, pushErr);
+          if (realResolved !== null) {
+            try { if (!fs.statSync(realResolved).isFile()) pushErr('INVALID_EXTERNAL_IMAGE', `${ptr}/uri`, `referenced image path is not a regular file: ${img.uri}`); }
+            catch (err) { pushErr('MISSING_EXTERNAL_IMAGE', `${ptr}/uri`, `failed to inspect image file: ${err.message}`); }
+          }
+        }
       }
     }
   }
@@ -524,7 +532,7 @@ function runExternalGltfValidator(filePath) {
   return { ran: true, errors, warnings, version: report?.validatorVersion || null };
 }
 
-const UNSAFE_RESOURCE_CODES = new Set(['UNSAFE_BUFFER_URI', 'INVALID_BUFFER_URI', 'UNSAFE_IMAGE_URI', 'INVALID_IMAGE_URI']);
+const UNSAFE_RESOURCE_CODES = new Set(['UNSAFE_BUFFER_URI', 'INVALID_BUFFER_URI', 'UNSAFE_IMAGE_URI', 'INVALID_IMAGE_URI', 'INVALID_EXTERNAL_IMAGE']);
 
 // runExternal 可注入：外部验证器的调用与否要能在无 PATH 桩的平台上（Windows）做确定性断言。
 export function validateGltfFile(filePath, { useExternal = true, runExternal = runExternalGltfValidator } = {}) {

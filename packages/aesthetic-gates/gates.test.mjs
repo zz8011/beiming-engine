@@ -779,6 +779,7 @@ test('BE291-P2-1：images[].uri 越界（../、file://、http://、目录外 sym
     fs.mkdirSync(sub);
     fs.writeFileSync(path.join(root, 'outside.png'), Buffer.from([137, 80, 78, 71]));
     fs.writeFileSync(path.join(sub, 'ok.png'), Buffer.from([137, 80, 78, 71]));
+    fs.mkdirSync(path.join(sub, 'textures'));
     fs.symlinkSync(path.join('..', 'outside.png'), path.join(sub, 'outside_link.png'));
     fs.symlinkSync(path.join('..', 'missing_outside.png'), path.join(sub, 'dangling_link.png'));
 
@@ -807,6 +808,7 @@ test('BE291-P2-1：images[].uri 越界（../、file://、http://、目录外 sym
       ['/etc/passwd', 'UNSAFE_IMAGE_URI'],
       ['outside_link.png', 'UNSAFE_IMAGE_URI'],
       ['dangling_link.png', 'UNSAFE_IMAGE_URI'],
+      ['textures', 'INVALID_EXTERNAL_IMAGE'],
       ['bad%ZZ.png', 'INVALID_IMAGE_URI'],
     ];
     for (const [uri, expectedCode] of badCases) {
@@ -818,6 +820,10 @@ test('BE291-P2-1：images[].uri 越界（../、file://、http://、目录外 sym
       assert.deepEqual(seen, [], `越界 images[].uri=${uri} 不得调用外部验证器`);
       assert.equal(res.backend, 'builtin-gltf2', uri);
     }
+    writeGltf('bad-data.gltf', 'data:not-valid');
+    const badDataRes = validateGltfFile(path.join(sub, 'bad-data.gltf'), { useExternal: false });
+    assert.equal(badDataRes.pass, false, 'malformed image data URI must fail');
+    assert.ok(badDataRes.errors.some(e => e.code === 'INVALID_DATA_URI' && e.source === 'builtin'), JSON.stringify(badDataRes.errors));
     markP2('BE291-P2-1');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
