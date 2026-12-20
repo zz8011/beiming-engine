@@ -24,11 +24,24 @@ import {
   writeExrFloat32,
 } from './index.mjs';
 
-const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
+const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));;
 const MANIFOLD_CLI = path.join(THIS_DIR, 'manifold-gate.mjs');
 const GLTF_CLI = path.join(THIS_DIR, 'gltf-gate.mjs');
 const EXR_CLI = path.join(THIS_DIR, 'exr-exposure-gate.mjs');
 
+// 逐条 P2 的真实样本登记：每条只在对应用例体执行到断言点后才记一笔，缺一条即整文件 FAIL。
+const P2_ITEMS = ['EXP-PR271-P2-1', 'EXP-PR271-P2-2', 'EXP-PR271-P2-3', 'EXP-PR271-P2-4'];
+const p2Seen = new Set();
+const markP2 = id => p2Seen.add(id);
+
+test.after(() => {
+  console.log(`# p2_items_verified=${p2Seen.size}/${P2_ITEMS.length} scope=aesthetic-gates${NAME_FILTERED ? ' name-filtered，未判定' : ''} (${P2_ITEMS.join(' ')})`);
+  if (!NAME_FILTERED) assert.deepEqual(P2_ITEMS.filter(id => !p2Seen.has(id)), []);
+});
+
+
+// 名字过滤（run-tests --grep / --skip-grep）下被滤掉的用例不算欠样本：只报告、不判定分母。
+const NAME_FILTERED = process.execArgv.some(a => /^--test-(name|skip)-pattern/.test(a));
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
@@ -411,6 +424,10 @@ test('P1-1 (negative): external buffer path traversal, schemes, directory, non-r
       '.',
       'huge.bin',
     ];
+    // 指向目录外常规文件的符号链接：路径分量本身干净，只有解析真实路径才拦得住
+    fs.symlinkSync(path.join('..', 'outside.bin'), path.join(sub, 'outside_link.bin'));
+    badUris.push('outside_link.bin');
+    markP2('EXP-PR271-P2-4');
     if (fs.existsSync('/dev/zero')) {
       const linkZero = path.join(sub, 'zero_link.bin');
       fs.symlinkSync('/dev/zero', linkZero);
@@ -475,7 +492,7 @@ test('P1-2 (negative): EXR zip bomb, excessive dimensions, tampered yCoord, and 
   zipsBlkHdr.writeInt32LE(0, 0);
   zipsBlkHdr.writeUInt32LE(bombZipsPayload.byteLength, 4);
   const zipsBomb = Buffer.concat([zipsHdr, zipsOff, zipsBlkHdr, bombZipsPayload]);
-  assert.throws(() => checkExrExposure(zipsBomb));
+  assert.throws(() => checkExrExposure(zipsBomb), /ERR_BUFFER_TOO_LARGE/);
 
   // 3. ZIP (16-line) zip bomb
   const expectedZip = 8 * 16 * 4 * 4; // 2048 bytes
@@ -488,7 +505,8 @@ test('P1-2 (negative): EXR zip bomb, excessive dimensions, tampered yCoord, and 
   zipBlkHdr.writeInt32LE(0, 0);
   zipBlkHdr.writeUInt32LE(bombZipPayload.byteLength, 4);
   const zipBomb = Buffer.concat([zipHdr, zipOff, zipBlkHdr, bombZipPayload]);
-  assert.throws(() => checkExrExposure(zipBomb));
+  assert.throws(() => checkExrExposure(zipBomb), /ERR_BUFFER_TOO_LARGE/);
+  markP2('EXP-PR271-P2-4');
 
   // 4. Overexposed EXR tampered with yCoord = 9999 and INT_MAX
   const overExr = makeSolidExr(4, 4, 4.0, 4.0, 4.0);
@@ -600,4 +618,156 @@ test('P1-4 (negative): GLB v2 with BIN chunk and buffers[1] missing uri MUST FAI
   const res = validateGltfBuffer(glb, { format: 'glb' });
   assert.equal(res.pass, false);
   assert.ok(res.errors.some(e => e.code === 'MISSING_BUFFER_URI' && e.pointer === '/buffers/1/uri'));
+});
+
+test('EXP-PR271-P2-1：内置校验已判 UNSAFE_BUFFER_URI 时不调用外部 gltf_validator', () => {
+  const root = makeTempDir('bm-p2-1-');
+  try {
+    const sub = path.join(root, 'asset');
+    fs.mkdirSync(sub);
+    fs.writeFileSync(path.join(sub, 'ok.bin'), Buffer.from(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]).buffer));
+    const writeGltf = (name, uri) => fs.writeFileSync(path.join(sub, name), JSON.stringify({
+      asset: { version: '2.0' },
+      buffers: [{ byteLength: 36, uri }],
+      bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: 36 }],
+      accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+    }), 'utf8');
+    const seen = [];
+    const stub = (file) => { seen.push(file); return { ran: true, errors: [], warnings: [], version: 'stub' }; };
+
+    // 正对照：合法文件确实走到外部验证器，证明桩接上了（否则下面 0 次调用是空真）
+    writeGltf('ok.gltf', 'ok.bin');
+    const okRes = validateGltfFile(path.join(sub, 'ok.gltf'), { runExternal: stub });
+    assert.deepEqual(seen, [path.join(sub, 'ok.gltf')]);
+    assert.equal(okRes.backend, 'builtin-gltf2+gltf_validator(stub)');
+    seen.length = 0;
+
+    for (const uri of ['../outside.bin', 'file:///etc/passwd', '%2e%2e/outside.bin']) {
+      writeGltf('bad.gltf', uri);
+      const res = validateGltfFile(path.join(sub, 'bad.gltf'), { runExternal: stub });
+      assert.ok(res.errors.some(e => e.code === 'UNSAFE_BUFFER_URI' && e.source === 'builtin'), uri);
+      assert.equal(res.pass, false, uri);
+      assert.deepEqual(seen, [], `越界 uri=${uri} 不得调用外部验证器`);
+      assert.equal(res.backend, 'builtin-gltf2', uri);
+    }
+    markP2('EXP-PR271-P2-1');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('EXP-PR271-P2-2：单 primitive 索引数非 3 的倍数 fail-closed，allowOpen 也不得静默截断', () => {
+  const build = (indices) => {
+    const verts = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0]);
+    const idx = new Uint16Array(indices);
+    const bin = Buffer.concat([Buffer.from(verts.buffer), Buffer.from(idx.buffer)]);
+    return {
+      bin,
+      gltf: {
+        asset: { version: '2.0' },
+        buffers: [{ byteLength: bin.byteLength }],
+        bufferViews: [
+          { buffer: 0, byteOffset: 0, byteLength: 48 },
+          { buffer: 0, byteOffset: 48, byteLength: idx.byteLength },
+        ],
+        accessors: [
+          { bufferView: 0, componentType: 5126, count: 4, type: 'VEC3' },
+          { bufferView: 1, componentType: 5123, count: idx.length, type: 'SCALAR' },
+        ],
+        meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],
+      },
+    };
+  };
+  for (const indices of [[0], [0, 1], [0, 1, 2, 0], [0, 1, 2, 0, 1]]) {
+    const { bin, gltf } = build(indices);
+    assert.throws(() => parseGltfToMesh(gltf, [bin]), /indices accessor count \(\d+\) is not a multiple of 3/, `count=${indices.length}`);
+  }
+  // 多 primitive：坏的那个必须拦，前面已解析好的 primitive 不得掩盖
+  const bad = build([0, 1, 2, 0]);
+  const good = build([0, 1, 2, 0, 2, 3]);
+  const multi = {
+    ...bad.gltf,
+    accessors: [...bad.gltf.accessors, ...good.gltf.accessors],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }, { attributes: { POSITION: 2 }, indices: 3 }] }],
+  };
+  assert.throws(() => parseGltfToMesh(multi, [bad.bin]), /not a multiple of 3/);
+
+  // 文件入口 + allowOpen:true：面片缺角不再被放行成「开放网格」
+  const root = makeTempDir('bm-p2-2-');
+  try {
+    for (const [indices, label] of [[[0, 1, 2, 0], 'bad'], [[0, 1, 2, 0, 2, 3], 'good']]) {
+      const { bin, gltf } = build(indices);
+      fs.writeFileSync(path.join(root, `${label}.bin`), bin);
+      fs.writeFileSync(path.join(root, `${label}.gltf`), JSON.stringify({ ...gltf, buffers: [{ byteLength: bin.byteLength, uri: `${label}.bin` }] }), 'utf8');
+    }
+    assert.throws(() => checkMeshFile(path.join(root, 'bad.gltf'), { allowOpen: true }), /not a multiple of 3/);
+    assert.throws(() => checkMeshFile(path.join(root, 'bad.gltf'), { allowOpen: false }), /not a multiple of 3/);
+    const open = checkMeshFile(path.join(root, 'good.gltf'), { allowOpen: true });
+    assert.equal(open.boundaryEdges, 4, '正对照：索引数合法的开放三角面在 allowOpen 下照常解析');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  markP2('EXP-PR271-P2-2');
+});
+
+test('EXP-PR271-P2-3：EXR 单块解码字节上限护栏（通道数×宽 放大）', () => {
+  const buildExr = ({ names, width, height, compression, payloads }) => {
+    const channel = (chName) => {
+      const ch = Buffer.alloc(chName.length + 1 + 16);
+      ch.write(`${chName}\0`, 0, 'ascii');
+      ch.writeInt32LE(2, chName.length + 1);
+      ch.writeUInt32LE(1, chName.length + 1 + 8);
+      ch.writeUInt32LE(1, chName.length + 1 + 12);
+      return ch;
+    };
+    // 同名属性后者生效：替换用的 channels 排在表尾、结束符之前
+    const withChannels = (base, chlist) => Buffer.concat([
+      base.subarray(0, base.byteLength - 1),
+      Buffer.from('channels\0chlist\0'),
+      (() => { const b = Buffer.alloc(4); b.writeUInt32LE(chlist.byteLength); return b; })(),
+      chlist,
+      base.subarray(base.byteLength - 1),
+    ]);
+    const header = withChannels(makeExrHeaderBytes(width, height, compression), Buffer.concat([...names.map(channel), Buffer.from([0])]));
+    const tableStart = getExrOffsetTableStart(header);
+    let pos = tableStart + payloads.length * 8;
+    const table = Buffer.alloc(payloads.length * 8);
+    const blocks = payloads.map((payload, i) => {
+      table.writeBigUInt64LE(BigInt(pos), i * 8);
+      const blk = Buffer.alloc(8 + payload.byteLength);
+      blk.writeInt32LE(i, 0);
+      blk.writeUInt32LE(payload.byteLength, 4);
+      payload.copy(blk, 8);
+      pos += blk.byteLength;
+      return blk;
+    });
+    return Buffer.concat([header, table, ...blocks]);
+  };
+  const manyNames = Array.from({ length: 8191 }, (_, i) => `layer.c${String(i).padStart(4, '0')}`).concat('R');
+  const channelNames = ['R', 'G', 'B', 'A'].concat(Array.from({ length: 124 }, (_, i) => `layer.c${String(i).padStart(3, '0')}`));
+  // 块内按通道平面排布：R 平面全 0.18，其余平面为 0
+  const solid = (count) => {
+    const plane = Buffer.alloc(8 * 4);
+    for (let x = 0; x < 8; x++) plane.writeFloatLE(0.18, x * 4);
+    return Buffer.concat([plane, Buffer.alloc((count - 1) * 32)]);
+  };
+  // 通道再多，只要 通道数×宽 的乘积在块预算内就放行（重 AOV 交付件合法）
+  for (const count of [4, 65, 128]) {
+    const res = checkExrExposure(buildExr({ names: channelNames.slice(0, count), width: 8, height: 1, compression: 0, payloads: [solid(count)] }));
+    assert.equal(res.pass, true, `channels=${count}`);
+    assert.equal(res.channels.length, count);
+  }
+
+  // 放大来自 通道数×宽：8192 通道 × 2^14 宽 × 16 行 × float，像素数远在上限内，单块解码字节 8 GiB 超上限
+  assert.throws(
+    () => checkExrExposure(buildExr({ names: manyNames, width: 2 ** 14, height: 16, compression: 3, payloads: [Buffer.alloc(0)] })),
+    /expected block size 8589934592 at chunk 0 exceeds max allowed \(268435456\)/,
+  );
+  // 宽图同理：16 行 × 2^21 宽 × 4 通道
+  assert.throws(
+    () => checkExrExposure(buildExr({ names: channelNames.slice(0, 4), width: 2 ** 21, height: 16, compression: 3, payloads: [Buffer.alloc(0)] })),
+    /expected block size 536870912 at chunk 0 exceeds max allowed \(268435456\)/,
+  );
+  markP2('EXP-PR271-P2-3');
 });

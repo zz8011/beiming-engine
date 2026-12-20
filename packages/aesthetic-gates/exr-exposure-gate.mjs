@@ -29,6 +29,9 @@ const PIXEL_UINT = 0;
 const PIXEL_HALF = 1;
 const PIXEL_FLOAT = 2;
 const MAX_EXR_PIXELS = 67_108_864; // 8192 x 8192
+// 单个解码块的字节上限：expectedSize 随 通道数×宽×行数 放大，解压与 predictor 都要在它之上再分配。
+// 不另设通道数硬顶：重 AOV 合法的通道数没有上界，通道数带来的放大已被这里的 通道数×宽 乘积封住。
+const MAX_EXR_BLOCK_BYTES = 256 * 1024 * 1024;
 
 function pixelTypeBytes(pt) {
   if (pt === PIXEL_HALF) return 2;
@@ -297,6 +300,9 @@ export function parseExrBuffer(input) {
     const expectedSize = rowCount * width * bytesPerPixel;
     if (!Number.isSafeInteger(expectedSize) || expectedSize <= 0) {
       throw new Error(`invalid EXR expected block size ${expectedSize} at chunk ${ci}`);
+    }
+    if (expectedSize > MAX_EXR_BLOCK_BYTES) {
+      throw new Error(`EXR expected block size ${expectedSize} at chunk ${ci} exceeds max allowed (${MAX_EXR_BLOCK_BYTES})`);
     }
     let raw = buf.subarray(dataStart, dataStart + packedSize);
     if (compression === COMP_ZIPS || compression === COMP_ZIP) {
