@@ -487,7 +487,13 @@ test('P2-无关 metadata 备注字段不触发全片脏标记', () => {
   const diff = diffOtioTimeline(base, noted);
   assert.equal(diff.globalChanged, false);
   assert.deepEqual([...diff.dirty], []);
-  console.log('samples_checked=3');
+  // 省略默认 fps（语义等价于 24/1）与显式 '24/1' 不触发全片脏标记。
+  const omittedFps = JSON.parse(JSON.stringify(base));
+  delete omittedFps.metadata['org.wonderx.beiming'].fps;
+  const defaultDiff = diffOtioTimeline(omittedFps, base);
+  assert.equal(defaultDiff.globalChanged, false);
+  assert.deepEqual([...defaultDiff.dirty], []);
+  console.log('samples_checked=5');
 });
 
 test('P1-5 全局 output 变更与重排必全脏，promoteOtioPatch 空凭证必拒', () => {

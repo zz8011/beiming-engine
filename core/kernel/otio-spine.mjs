@@ -246,12 +246,10 @@ function timelineFpsInfo(timeline) {
   }
 }
 
-// 只投影 timeline 级全局 output 的 fps 与 size：无关 metadata 备注字段不触发全片脏标记；空命名空间与无命名空间同为 '{}'。
+// 只投影 timeline 级全局 output 的生效 fps（缺省按 24/1 归一化）与 size：无关 metadata 备注字段或显式写默认 24/1 不触发全片脏标记。
 function globalOutputOf({ meta, fpsText }) {
-  if (meta === undefined) return '{}';
-  const output = {};
-  if (meta.fps !== undefined) output.fps = fpsText;
-  if (meta.size !== undefined) output.size = meta.size;
+  const output = { fps: fpsText };
+  if (meta?.size !== undefined) output.size = meta.size;
   return canonicalJson(output);
 }
 
