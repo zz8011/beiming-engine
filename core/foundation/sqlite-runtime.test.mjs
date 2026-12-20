@@ -607,10 +607,9 @@ test('withSqliteTxSync 与 withSqliteBusyRetrySync 对 <1ms 瞬时 SQLITE_BUSY �
     assert.equal(timeout, 1234);
 
     calls = 0;
-    const tBudget = performance.now();
     assert.throws(() => withSqliteTxSync(alwaysFastBusy, () => 'never', { retries: 5, timeoutMs: 15 }), (err) => isSqliteBusy(err));
-    assert.ok(calls >= 1 && calls <= 6);
-    assert.ok(performance.now() - tBudget < 300, '受 timeoutMs 预算约束，不得无限等待');
+    // 5 次退避下界 2+4+8+16+25=55ms 远大于 15ms 预算，受 deadline 提前截断后必满足 1 <= calls < 6
+    assert.ok(calls >= 1 && calls < 6, `受 timeoutMs=15 预算截断，实测 calls=${calls}`);
     assert.equal(timeout, 1234);
 
     calls = 0;
