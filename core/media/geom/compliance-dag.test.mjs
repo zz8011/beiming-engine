@@ -279,6 +279,80 @@ test('省略或非法 issues.messages 必 Fail-Closed 且无条件执行阈值�
   }
 });
 
+test('BE-PR286-P2-1：numInfos 交叉核对、稀疏数组空洞与 JSON 重复键后覆前拦截', () => {
+  // 1) numInfos 与 severity=2 条目双向一致校验（含 truncated 场景）
+  const infoOk = cleanReport();
+  infoOk.issues.numInfos = 1;
+  infoOk.issues.messages = [{ severity: 2, message: 'info' }];
+  assert.equal(evaluateGltfValidatorReport(infoOk).status, 'PASS');
+  checkSample(true, 'numInfos 一致放行');
+
+  const infoUnder = cleanReport();
+  infoUnder.issues.numInfos = 0;
+  infoUnder.issues.truncated = true;
+  infoUnder.issues.messages = [{ severity: 2, message: 'hidden info' }];
+  const infoUnderVerdict = evaluateGltfValidatorReport(infoUnder);
+  assert.equal(infoUnderVerdict.status, 'FAIL');
+  assert.ok(infoUnderVerdict.violations.includes('REPORT_COUNT_MISMATCH:numInfos'));
+  checkSample(infoUnderVerdict.status === 'FAIL', 'numInfos 少报拦截');
+
+  const infoOver = cleanReport();
+  infoOver.issues.numInfos = 2;
+  infoOver.issues.messages = [{ severity: 2, message: 'only one' }];
+  const infoOverVerdict = evaluateGltfValidatorReport(infoOver);
+  assert.equal(infoOverVerdict.status, 'FAIL');
+  assert.ok(infoOverVerdict.violations.includes('REPORT_COUNT_MISMATCH:numInfos'));
+  checkSample(infoOverVerdict.status === 'FAIL', 'numInfos 多报且未截断拦截');
+
+  const infoTruncOk = cleanReport();
+  infoTruncOk.issues.numInfos = 2;
+  infoTruncOk.issues.truncated = true;
+  infoTruncOk.issues.messages = [{ severity: 2, message: 'one kept' }];
+  assert.equal(evaluateGltfValidatorReport(infoTruncOk).status, 'PASS');
+
+  // 2) 稀疏数组空洞拒绝（Array.prototype.every 会跳过空洞）
+  const box = { min: [-2, -2, -2], max: [2, 2, 2] };
+  const sparseMin = cleanReport();
+  // eslint-disable-next-line no-sparse-arrays
+  sparseMin.bounds.min = [-1, , -1];
+  const sparseMax = cleanReport();
+  sparseMax.bounds.max = new Array(3);
+  sparseMax.bounds.max[0] = 1;
+  sparseMax.bounds.max[2] = 1;
+  for (const sparse of [sparseMin, sparseMax]) {
+    const verdict = evaluateGltfValidatorReport(sparse, { bounds: box });
+    assert.equal(verdict.status, 'FAIL');
+    assert.ok(verdict.violations.includes('MISSING_OR_INVALID_BOUNDS'));
+    checkSample(verdict.status === 'FAIL', '稀疏数组 bounds 拦截');
+  }
+  assert.throws(
+    // eslint-disable-next-line no-sparse-arrays
+    () => evaluateGltfValidatorReport(cleanReport(), { bounds: { min: [-1, , -1], max: [1, 1, 1] } }),
+    { code: 'INVALID_GATE_OPTION' },
+  );
+
+  // 3) 原始 JSON 重复键（含 Unicode 转义碰撞与嵌套对象）一律 Fail-Closed
+  const dupPayloads = [
+    '{"issues":{"numErrors":5,"numErrors":0,"numWarnings":0,"numHints":0,"numInfos":0,"messages":[]}}',
+    '{"issues":{"numErrors":5,"numWarnings":0,"numHints":0,"numInfos":0,"messages":[]},"issues":{"numErrors":0,"numWarnings":0,"numHints":0,"numInfos":0,"messages":[]}}',
+    '{"issues":{"num\\u0045rrors":5,"numErrors":0,"numWarnings":0,"numHints":0,"numInfos":0,"messages":[]}}',
+    '{"issues":{"numErrors":0,"numWarnings":0,"numHints":0,"numInfos":0,"messages":[{"severity":0,"severity":2}]}}',
+    '{"issues":{"numErrors":0,"numWarnings":0,"numHints":0,"numInfos":0,"messages":[]},"bounds":{"min":[-1,-1,-1],"max":[9,9,9],"max":[1,1,1]}}',
+  ];
+  for (const raw of dupPayloads) {
+    const verdict = evaluateGltfValidatorReport(raw, { bounds: box });
+    assert.deepEqual(verdict, { status: 'FAIL', violations: ['DUPLICATE_JSON_KEY'], counts: null });
+    checkSample(verdict.status === 'FAIL', 'JSON 重复键拦截');
+  }
+
+  // 字符串值内含疑似重复键文本不得误杀
+  const benignText = JSON.stringify({
+    issues: { numErrors: 0, numWarnings: 0, numHints: 0, numInfos: 1, messages: [{ severity: 2, message: '{"k":1,"k":2}' }] },
+    bounds: { min: [-1, -1, -1], max: [1, 1, 1] },
+  });
+  assert.equal(evaluateGltfValidatorReport(benignText, { bounds: box }).status, 'PASS');
+});
+
 test('真实样本分母打印且 0 样本判 FAIL', () => {
   assert.throws(() => assertSampleFloor(0), /samples_checked=0/);
   assertSampleFloor(samplesChecked);
