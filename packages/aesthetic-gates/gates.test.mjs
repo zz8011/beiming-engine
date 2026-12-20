@@ -30,7 +30,7 @@ const GLTF_CLI = path.join(THIS_DIR, 'gltf-gate.mjs');
 const EXR_CLI = path.join(THIS_DIR, 'exr-exposure-gate.mjs');
 
 // 逐条 P2 的真实样本登记：每条只在对应用例体执行到断言点后才记一笔，缺一条即整文件 FAIL。
-const P2_ITEMS = ['EXP-PR271-P2-1', 'EXP-PR271-P2-2', 'EXP-PR271-P2-3', 'EXP-PR271-P2-4'];
+const P2_ITEMS = ['EXP-PR271-P2-1', 'EXP-PR271-P2-2', 'EXP-PR271-P2-3', 'EXP-PR271-P2-4', 'BE291-P2-1', 'BE291-P2-2'];
 const p2Seen = new Set();
 const markP2 = id => p2Seen.add(id);
 
@@ -770,4 +770,124 @@ test('EXP-PR271-P2-3：EXR 单块解码字节上限护栏（通道数×宽 放�
     /expected block size 536870912 at chunk 0 exceeds max allowed \(268435456\)/,
   );
   markP2('EXP-PR271-P2-3');
+});
+
+test('BE291-P2-1：images[].uri 越界（../、file://、http://、目录外 symlink、悬空 symlink、畸形编码）短路外部 gltf_validator', () => {
+  const root = makeTempDir('bm-be291-p2-1-');
+  try {
+    const sub = path.join(root, 'asset');
+    fs.mkdirSync(sub);
+    fs.writeFileSync(path.join(root, 'outside.png'), Buffer.from([137, 80, 78, 71]));
+    fs.writeFileSync(path.join(sub, 'ok.png'), Buffer.from([137, 80, 78, 71]));
+    fs.mkdirSync(path.join(sub, 'textures'));
+    fs.symlinkSync(path.join('..', 'outside.png'), path.join(sub, 'outside_link.png'));
+    fs.symlinkSync(path.join('..', 'missing_outside.png'), path.join(sub, 'dangling_link.png'));
+
+    const writeGltf = (name, imgUri) => fs.writeFileSync(path.join(sub, name), JSON.stringify({
+      asset: { version: '2.0' },
+      images: [{ uri: imgUri }],
+    }), 'utf8');
+    const seen = [];
+    const stub = (file) => { seen.push(file); return { ran: true, errors: [], warnings: [], version: 'stub' }; };
+
+    // 正对照：本地合法图片与内联 data URI 仍正常进入外部验证器
+    for (const [name, uri] of [['ok.gltf', 'ok.png'], ['data.gltf', 'data:image/png;base64,iVBORw0KGgo=']]) {
+      seen.length = 0;
+      writeGltf(name, uri);
+      const okRes = validateGltfFile(path.join(sub, name), { runExternal: stub });
+      assert.equal(okRes.pass, true, `${name}: ${JSON.stringify(okRes.errors)}`);
+      assert.deepEqual(seen, [path.join(sub, name)], name);
+      assert.equal(okRes.backend, 'builtin-gltf2+gltf_validator(stub)', name);
+    }
+
+    const badCases = [
+      ['../outside.png', 'UNSAFE_IMAGE_URI'],
+      ['%2e%2e/outside.png', 'UNSAFE_IMAGE_URI'],
+      ['file:///etc/passwd', 'UNSAFE_IMAGE_URI'],
+      ['http://example.com/tex.png', 'UNSAFE_IMAGE_URI'],
+      ['/etc/passwd', 'UNSAFE_IMAGE_URI'],
+      ['outside_link.png', 'UNSAFE_IMAGE_URI'],
+      ['dangling_link.png', 'UNSAFE_IMAGE_URI'],
+      ['textures', 'INVALID_EXTERNAL_IMAGE'],
+      ['bad%ZZ.png', 'INVALID_IMAGE_URI'],
+    ];
+    for (const [uri, expectedCode] of badCases) {
+      seen.length = 0;
+      writeGltf('bad.gltf', uri);
+      const res = validateGltfFile(path.join(sub, 'bad.gltf'), { runExternal: stub });
+      assert.equal(res.pass, false, `images[].uri=${uri} must fail`);
+      assert.ok(res.errors.some(e => e.code === expectedCode && e.source === 'builtin'), `images[].uri=${uri} expected ${expectedCode}, got ${JSON.stringify(res.errors)}`);
+      assert.deepEqual(seen, [], `越界 images[].uri=${uri} 不得调用外部验证器`);
+      assert.equal(res.backend, 'builtin-gltf2', uri);
+    }
+    writeGltf('bad-data.gltf', 'data:not-valid');
+    const badDataRes = validateGltfFile(path.join(sub, 'bad-data.gltf'), { useExternal: false });
+    assert.equal(badDataRes.pass, false, 'malformed image data URI must fail');
+    assert.ok(badDataRes.errors.some(e => e.code === 'INVALID_DATA_URI' && e.source === 'builtin'), JSON.stringify(badDataRes.errors));
+    markP2('BE291-P2-1');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('BE291-P2-2：非索引 primitive 按单 primitive 校验顶点数为 3 的倍数，allowOpen 下双 primitive 4+5 必红', () => {
+  const buildNonIndexed = (counts) => {
+    const bufs = [];
+    const bufferViews = [];
+    const accessors = [];
+    const primitives = [];
+    let offset = 0;
+    for (let p = 0; p < counts.length; p++) {
+      const c = counts[p];
+      const verts = new Float32Array(c * 3);
+      for (let i = 0; i < c; i++) {
+        verts[i * 3] = i + p * 10;
+        verts[i * 3 + 1] = i % 2;
+        verts[i * 3 + 2] = p;
+      }
+      const chunk = Buffer.from(verts.buffer);
+      bufs.push(chunk);
+      bufferViews.push({ buffer: 0, byteOffset: offset, byteLength: chunk.byteLength });
+      accessors.push({ bufferView: p, componentType: 5126, count: c, type: 'VEC3' });
+      primitives.push({ attributes: { POSITION: p } });
+      offset += chunk.byteLength;
+    }
+    const bin = Buffer.concat(bufs);
+    return {
+      bin,
+      gltf: {
+        asset: { version: '2.0' },
+        buffers: [{ byteLength: bin.byteLength }],
+        bufferViews,
+        accessors,
+        meshes: [{ primitives }],
+      },
+    };
+  };
+
+  for (const count of [1, 2, 4, 5]) {
+    const { bin, gltf } = buildNonIndexed([count]);
+    assert.throws(() => parseGltfToMesh(gltf, [bin]), /non-indexed POSITION accessor count \(\d+\) is not a multiple of 3/, `count=${count}`);
+  }
+
+  // 核心负向用例：双 primitive 4+5=9 顶点拼接在 allowOpen:true 下严禁拼出虚构三角形并放行
+  const root = makeTempDir('bm-be291-p2-2-');
+  try {
+    for (const [counts, label] of [[[4, 5], 'bad-4-5'], [[3, 3], 'good-3-3']]) {
+      const { bin, gltf } = buildNonIndexed(counts);
+      fs.writeFileSync(path.join(root, `${label}.bin`), bin);
+      fs.writeFileSync(path.join(root, `${label}.gltf`), JSON.stringify({ ...gltf, buffers: [{ byteLength: bin.byteLength, uri: `${label}.bin` }] }), 'utf8');
+    }
+    const bad45 = buildNonIndexed([4, 5]);
+    assert.throws(() => parseGltfToMesh(bad45.gltf, [bad45.bin]), /non-indexed POSITION accessor count \(4\) is not a multiple of 3/);
+    assert.throws(() => checkMeshFile(path.join(root, 'bad-4-5.gltf'), { allowOpen: true }), /not a multiple of 3/);
+    assert.throws(() => checkMeshFile(path.join(root, 'bad-4-5.gltf'), { allowOpen: false }), /not a multiple of 3/);
+
+    const okOpen = checkMeshFile(path.join(root, 'good-3-3.gltf'), { allowOpen: true });
+    assert.equal(okOpen.pass, true, '正对照：双非索引 3+3 三角面在 allowOpen 下照常放行');
+    assert.equal(okOpen.boundaryEdges, 6);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  markP2('BE291-P2-2');
 });

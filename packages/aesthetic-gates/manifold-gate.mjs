@@ -480,6 +480,10 @@ export function parseGltfToMesh(json, buffers) {
           }
         }
       } else {
+        // 非索引 TRIANGLES primitive 也必须按单 primitive 校验顶点数为 3 的倍数，防双 primitive（如 4+5）拼接出虚构三角形。
+        if (acc.count % 3 !== 0) {
+          throw new Error(`glTF non-indexed POSITION accessor count (${acc.count}) is not a multiple of 3`);
+        }
         for (let i = 0; i < acc.count; i++) tris.push(vOffset + i);
       }
     }
