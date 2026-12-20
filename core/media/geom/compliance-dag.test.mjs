@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  COMPLIANCE_STAGES, MeshComplianceError, advanceComplianceDag, buildGltfpackArgs,
+  canonicalHash, canonicalJson, createComplianceDag, evaluateGltfValidatorReport,
+  planDeterministicLods, validateMeshoptLodPlan,
+} from './index.mjs';
+
+let samplesChecked = 0;
+const checkSample = (condition, label) => { samplesChecked++; assert.ok(condition, label); };
+const assertSampleFloor = count => assert.ok(count >= 6, `真实样本分母不足：samples_checked=${count} < 6`);
+const cleanReport = () => ({
+  issues: { numErrors: 0, numWarnings: 0, numHints: 0, numInfos: 0, messages: [] },
+  bounds: { min: [-1, -1, -1], max: [1, 1, 1] },
+});
+
+function buildHappyChain() {
+  const lodPlan = planDeterministicLods({ budgets: [12000, 6000, 2500], maxErrors: [0, 0.01, 0.03] });
+  const gate = evaluateGltfValidatorReport(cleanReport(), { bounds: { min: [-2, -2, -2], max: [2, 2, 2] } });
+  let state = createComplianceDag({ assetId: 'asset/crate', source: { uri: 'crate.gltf', bytes: 4096 } });
+  state = advanceComplianceDag(state, 'ingest', { assetId: 'asset/crate' });
+  state = advanceComplianceDag(state, 'topology_sanitize', { degenerateRemoved: 2, nonManifoldEdges: 0 });
+  state = advanceComplianceDag(state, 'lod_simplify_plan', { valid: lodPlan.valid, lods: lodPlan.lods });
+  state = advanceComplianceDag(state, 'gltf_validate', gate);
+  return advanceComplianceDag(state, 'seal_artifact', { gateStatus: 'PASS', artifactHash: canonicalHash(lodPlan.lods) });
+}
+
+test('canonicalJson 键序无关且拒绝 NaN/Inf 与循环引用', () => {
+  assert.equal(canonicalJson({ b: 1, a: [2, 3] }), '{"a":[2,3],"b":1}');
+  assert.equal(canonicalHash({ a: 1, b: 2 }), canonicalHash({ b: 2, a: 1 }));
+  assert.throws(() => canonicalJson({ x: NaN }), MeshComplianceError);
+  assert.throws(() => canonicalJson({ x: Infinity }), MeshComplianceError);
+  const cyclic = {}; cyclic.self = cyclic;
+  assert.throws(() => canonicalJson(cyclic), MeshComplianceError);
+});
+
+test('合法全链不可逆推进并产出深度冻结 sealed 报告', () => {
+  const sealedState = buildHappyChain();
+  assert.deepEqual(sealedState.receipts.map(r => r.stage), COMPLIANCE_STAGES);
+  assert.equal(sealedState.sealed.stageCount, 5);
+  assert.match(sealedState.sealed.sealHash, /^[0-9a-f]{64}$/);
+  assert.ok(Object.isFrozen(sealedState) && Object.isFrozen(sealedState.sealed) && Object.isFrozen(sealedState.receipts[0]));
+  checkSample(sealedState.sealed !== null, '全链封存样本');
+});
+
+test('跳步、逆序、重放与封存后推进均抛不可逆门禁错误', () => {
+  const base = createComplianceDag({ assetId: 'a', source: 'v1' });
+  const ingested = advanceComplianceDag(base, 'ingest', {});
+  assert.throws(() => advanceComplianceDag(base, 'topology_sanitize', {}), { code: 'INVALID_STAGE_TRANSITION' });
+  assert.throws(() => advanceComplianceDag(ingested, 'lod_simplify_plan', { valid: true }), { code: 'INVALID_STAGE_TRANSITION' });
+  assert.throws(() => advanceComplianceDag(ingested, 'ingest', {}), { code: 'INVALID_STAGE_TRANSITION' });
+  assert.throws(() => advanceComplianceDag(buildHappyChain(), 'ingest', {}), { code: 'ALREADY_SEALED' });
+  checkSample(true, '跳步/逆序拦截样本');
+});
+
+test('篡改上游阶段哈希或携带未验证产物晋升必抛门禁错误', () => {
+  const ingested = advanceComplianceDag(createComplianceDag({ assetId: 'a', source: 'v1' }), 'ingest', { ok: 1 });
+  const forged = { ...ingested, receipts: [{ ...ingested.receipts[0], inputHash: 'f'.repeat(64) }] };
+  assert.throws(() => advanceComplianceDag(forged, 'topology_sanitize', {}), { code: 'STATE_TAMPERED' });
+  const forgedSig = { ...ingested, receipts: [{ ...ingested.receipts[0], signature: '0'.repeat(64) }] };
+  assert.throws(() => advanceComplianceDag(forgedSig, 'topology_sanitize', {}), { code: 'STATE_TAMPERED' });
+  const sanitized = advanceComplianceDag(ingested, 'topology_sanitize', {});
+  assert.throws(() => advanceComplianceDag(sanitized, 'lod_simplify_plan', { valid: false }), { code: 'UNVERIFIED_PROMOTION' });
+  const planned = advanceComplianceDag(sanitized, 'lod_simplify_plan', { valid: true });
+  assert.throws(() => advanceComplianceDag(planned, 'gltf_validate', { status: 'FAIL' }), { code: 'UNVERIFIED_PROMOTION' });
+  checkSample(true, '篡改哈希与未验证晋升拦截样本');
+});
+
+test('meshoptimizer LOD 阶梯：合法通过，超面数预算/非法 error/退化面/非流形边必 FAIL', () => {
+  const good = planDeterministicLods({ budgets: [10000, 5000, 2000], maxErrors: [0, 0.01, 0.05] });
+  assert.equal(good.valid, true);
+  checkSample(good.valid, '合法 LOD 阶梯');
+  const overBudget = validateMeshoptLodPlan({ lods: [
+    { level: 0, triangleBudget: 5000, maxError: 0, vertexCacheTarget: 32, overdrawThreshold: 1.2, degenerateTriangles: 0, nonManifoldEdges: 0 },
+    { level: 1, triangleBudget: 6000, maxError: 0.02, vertexCacheTarget: 32, overdrawThreshold: 1.2, degenerateTriangles: 0, nonManifoldEdges: 0 },
+  ] });
+  assert.equal(overBudget.valid, false);
+  checkSample(!overBudget.valid, '超三角面预算拦截');
+  for (const badError of [NaN, Infinity, -0.01, 1.0]) {
+    const bad = validateMeshoptLodPlan({ lods: [
+      { level: 0, triangleBudget: 1000, maxError: badError, vertexCacheTarget: 32, overdrawThreshold: 1.2, degenerateTriangles: 0, nonManifoldEdges: 0 },
+    ] });
+    assert.equal(bad.valid, false, `maxError=${badError} 必须 FAIL`);
+    checkSample(!bad.valid, '非法 maxError 拦截');
+  }
+  const dirtyMesh = validateMeshoptLodPlan({ lods: [
+    { level: 0, triangleBudget: 1000, maxError: 0, vertexCacheTarget: 8, overdrawThreshold: NaN, degenerateTriangles: 3, nonManifoldEdges: 1 },
+  ] });
+  assert.equal(dirtyMesh.valid, false);
+  assert.equal(dirtyMesh.errors.length, 4);
+  checkSample(!dirtyMesh.valid, '退化面/非流形边/缓存/过绘制拦截');
+});
+
+test('gltfpack CLI 参数构造器确定性输出并拒绝注入字符与越界参数', () => {
+  const args = buildGltfpackArgs({ input: 'assets/crate.gltf', output: 'out/crate_lod1.glb', triangleBudget: 5000, maxError: 0.01 });
+  assert.deepEqual(args, ['-i', 'assets/crate.gltf', '-o', 'out/crate_lod1.glb', '-st', '5000', '-se', '0.01']);
+  assert.ok(Object.isFrozen(args));
+  checkSample(args[5] === '5000', '合法 CLI 参数样本');
+  const badPaths = ['a.gltf; rm -rf /', '$(touch pwn).gltf', '`id`.gltf', 'a"b.gltf', "a'b.gltf", 'a\nb.gltf', '-flag.gltf', '/etc/passwd', '../escape.gltf', 'a/b/../c.gltf'];
+  for (const input of badPaths) {
+    assert.throws(() => buildGltfpackArgs({ input, output: 'out.glb', triangleBudget: 1000, maxError: 0 }), { code: 'UNSAFE_TOOL_ARG' });
+    checkSample(true, `拒绝注入路径 ${JSON.stringify(input)}`);
+  }
+  assert.throws(() => buildGltfpackArgs({ input: 'a.gltf', output: 'o.glb', triangleBudget: 0, maxError: 0 }), { code: 'INVALID_LOD_ARG' });
+  assert.throws(() => buildGltfpackArgs({ input: 'a.gltf', output: 'o.glb', triangleBudget: 10, maxError: NaN }), { code: 'INVALID_LOD_ARG' });
+});
+
+test('glTF-Validator 零容错门禁：numErrors>0、缺 issues、非法 JSON、篡改或越界必 FAIL', () => {
+  const clean = cleanReport();
+  assert.equal(evaluateGltfValidatorReport(clean).status, 'PASS');
+  assert.equal(evaluateGltfValidatorReport(JSON.stringify(clean)).status, 'PASS');
+  checkSample(true, '干净 glTF 报告放行');
+
+  const withError = cleanReport(); withError.issues.numErrors = 1;
+  const errVerdict = evaluateGltfValidatorReport(withError);
+  assert.equal(errVerdict.status, 'FAIL'); assert.ok(errVerdict.violations.includes('ERRORS_PRESENT'));
+  checkSample(errVerdict.status === 'FAIL', 'numErrors>0 拦截');
+
+  assert.ok(evaluateGltfValidatorReport({}).violations.includes('MISSING_ISSUES'));
+  assert.ok(evaluateGltfValidatorReport('{bad json').violations.includes('INVALID_JSON'));
+  checkSample(true, '缺 issues 与非法 JSON 拦截');
+
+  const noisy = cleanReport(); noisy.issues.numWarnings = 2; noisy.issues.numHints = 1;
+  const noisyVerdict = evaluateGltfValidatorReport(noisy, { maxWarnings: 1, maxHints: 0 });
+  assert.equal(noisyVerdict.status, 'FAIL');
+  assert.deepEqual(noisyVerdict.violations, ['WARNINGS_EXCEEDED', 'HINTS_EXCEEDED']);
+  checkSample(noisyVerdict.status === 'FAIL', '告警/提示预算拦截');
+
+  const tampered = cleanReport(); tampered.issues.messages = [{ severity: 0, message: '隐藏错误' }];
+  const tamperedHash = evaluateGltfValidatorReport(clean, { expectedHash: 'a'.repeat(64) });
+  assert.ok(evaluateGltfValidatorReport(tampered).violations.includes('REPORT_COUNT_MISMATCH:numErrors'));
+  assert.ok(tamperedHash.violations.includes('REPORT_HASH_MISMATCH'));
+  checkSample(true, '篡改报告拦截');
+
+  const oob = cleanReport(); oob.bounds.max[1] = 5;
+  const oobVerdict = evaluateGltfValidatorReport(oob, { bounds: { min: [-2, -2, -2], max: [2, 2, 2] } });
+  assert.ok(oobVerdict.violations.includes('BOUNDS_OUT_OF_RANGE'));
+  checkSample(oobVerdict.status === 'FAIL', '越界几何边界拦截');
+});
+
+test('真实样本分母打印且 0 样本判 FAIL', () => {
+  assert.throws(() => assertSampleFloor(0), /samples_checked=0/);
+  assertSampleFloor(samplesChecked);
+  console.log(`samples_checked=${samplesChecked}`);
+});
