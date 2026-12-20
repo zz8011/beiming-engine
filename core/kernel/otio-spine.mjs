@@ -299,7 +299,12 @@ export function diffOtioTimeline(prev, next) {
   const prevInfo = timelineFpsInfo(prev);
   const nextInfo = timelineFpsInfo(next);
   const prevByName = new Map(), nextByName = new Map();
+  const prevAuxLayout = [], nextAuxLayout = [];
   for (const entry of prevInspected.leaves) {
+    if (entry.trackKind !== 'Video') {
+      prevAuxLayout.push(JSON.stringify([entry.trackIndex, entry.trackKind, entry.posInTrack, entry.clip.name]));
+      continue;
+    }
     if (prevByName.has(entry.clip.name)) fail(entry.path, entry.clip.name, '唯一叶子 clip 名', 'INVALID_OTIO_SPINE_DUPLICATE');
     prevByName.set(entry.clip.name, {
       ...entry,
@@ -308,6 +313,10 @@ export function diffOtioTimeline(prev, next) {
     });
   }
   for (const entry of nextInspected.leaves) {
+    if (entry.trackKind !== 'Video') {
+      nextAuxLayout.push(JSON.stringify([entry.trackIndex, entry.trackKind, entry.posInTrack, entry.clip.name]));
+      continue;
+    }
     if (nextByName.has(entry.clip.name)) fail(entry.path, entry.clip.name, '唯一叶子 clip 名', 'INVALID_OTIO_SPINE_DUPLICATE');
     nextByName.set(entry.clip.name, {
       ...entry,
@@ -317,7 +326,9 @@ export function diffOtioTimeline(prev, next) {
   }
   const outputChanged = globalOutputOf(prevInfo) !== globalOutputOf(nextInfo);
   const trackStructureChanged = prevInspected.trackKinds.length !== nextInspected.trackKinds.length
-    || prevInspected.trackKinds.some((kind, i) => kind !== nextInspected.trackKinds[i]);
+    || prevInspected.trackKinds.some((kind, i) => kind !== nextInspected.trackKinds[i])
+    || prevAuxLayout.length !== nextAuxLayout.length
+    || prevAuxLayout.some((slot, i) => slot !== nextAuxLayout[i]);
   let clipTrackChanged = false;
   const added = [], removed = [], changed = [];
   for (const [name, after] of nextByName) {
@@ -338,7 +349,10 @@ export function diffOtioTimeline(prev, next) {
   for (const name of prevByName.keys()) if (!nextByName.has(name)) removed.push(name);
   const globalChanged = outputChanged || trackStructureChanged || clipTrackChanged;
   const dirty = globalChanged
-    ? Object.freeze([...new Set([...prevByName.keys(), ...nextByName.keys()])])
+    ? Object.freeze([...new Set([
+      ...prevInspected.leaves.map(entry => entry.clip.name),
+      ...nextInspected.leaves.map(entry => entry.clip.name),
+    ])])
     : Object.freeze([...added, ...removed, ...changed.map(entry => entry.name)]);
   return Object.freeze({ added: Object.freeze(added), removed: Object.freeze(removed), changed: Object.freeze(changed), dirty, globalChanged });
 }

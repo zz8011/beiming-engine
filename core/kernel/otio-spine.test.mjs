@@ -523,3 +523,57 @@ test('P1-5 全局 output 变更与重排必全脏，promoteOtioPatch 空凭证�
   assert.throws(() => promoteOtioPatch(reordered, { runId: 'r', verifiedLeafIds: [] }), reject);
   console.log('samples_checked=6');
 });
+
+test('Cycle 4 P1-1 采样级音频轨（非整数帧 + 轨内同名 take）与视频轨契约一致，otioToFilmIr 与 diffOtioTimeline 均正常返回', () => {
+  const compiled = fixtureIr(2);
+  const withAudio = JSON.parse(JSON.stringify(filmIrToOtio(compiled)));
+  withAudio.tracks.children.push({
+    OTIO_SCHEMA: 'Track.1',
+    name: 'audio',
+    kind: 'Audio',
+    children: [
+      {
+        OTIO_SCHEMA: 'Clip.2',
+        name: 'take-1',
+        source_range: {
+          OTIO_SCHEMA: 'TimeRange.1',
+          start_time: { OTIO_SCHEMA: 'RationalTime.1', value: 0, rate: 48000 },
+          duration: { OTIO_SCHEMA: 'RationalTime.1', value: 341, rate: 48000 },
+        },
+      },
+      {
+        OTIO_SCHEMA: 'Clip.2',
+        name: 'take-1',
+        source_range: {
+          OTIO_SCHEMA: 'TimeRange.1',
+          start_time: { OTIO_SCHEMA: 'RationalTime.1', value: 341, rate: 48000 },
+          duration: { OTIO_SCHEMA: 'RationalTime.1', value: 341, rate: 48000 },
+        },
+      },
+      {
+        OTIO_SCHEMA: 'Clip.2',
+        name: 'shot-0',
+        source_range: {
+          OTIO_SCHEMA: 'TimeRange.1',
+          start_time: { OTIO_SCHEMA: 'RationalTime.1', value: 682, rate: 48000 },
+          duration: { OTIO_SCHEMA: 'RationalTime.1', value: 517, rate: 48000 },
+        },
+      },
+    ],
+  });
+  const ir = otioToFilmIr(withAudio);
+  assert.equal(ir.shots.length, 2);
+  assert.deepEqual(ir.shots.map(s => s.id), ['shot-0', 'shot-1']);
+
+  const sameDiff = diffOtioTimeline(withAudio, JSON.parse(JSON.stringify(withAudio)));
+  assert.equal(sameDiff.globalChanged, false);
+  assert.deepEqual([...sameDiff.dirty], []);
+
+  const edited = JSON.parse(JSON.stringify(withAudio));
+  edited.tracks.children[0].children[0].source_range.duration.value = 18;
+  edited.tracks.children[0].children[1].source_range.start_time.value = 18;
+  const editDiff = diffOtioTimeline(withAudio, edited);
+  assert.equal(editDiff.globalChanged, false);
+  assert.deepEqual([...editDiff.dirty], ['shot-0']);
+  console.log('samples_checked=6');
+});
