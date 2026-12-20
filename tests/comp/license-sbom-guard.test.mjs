@@ -1835,6 +1835,158 @@ test('sbom-guard (negative): deny.toml [graph] rejects non-allowlisted keys', (t
   }
 });
 
+test('sbom-guard (negative): reviewedNpmNonRegistrySources and allowedNpmLockLinks omitting resolved fail closed', (t) => {
+  const dir = makeTempFixture(t);
+  const spec = 'https://evil.example/pkg-1.0.0.tgz';
+  const customPolicyPath = path.join(dir, 'policy.json');
+  const basePolicy = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'license-sbom-policy.json'), 'utf8'));
+  basePolicy.reviewedNpmNonRegistrySources = [
+    { path: 'package.json', name: 'pinned-pkg', spec, reason: 'missing resolved test' },
+  ];
+  basePolicy.allowedNpmLockLinks = [
+    { path: 'package-lock.json', name: 'linked-pkg', reason: 'missing resolved link test' },
+  ];
+  fs.writeFileSync(customPolicyPath, JSON.stringify(basePolicy, null, 2), 'utf8');
+  fs.writeFileSync(
+    path.join(dir, 'package.json'),
+    JSON.stringify({ name: 'fixture-app', version: '1.0.0', license: 'MIT', dependencies: { 'pinned-pkg': spec, 'linked-pkg': '1.0.0' } }, null, 2),
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(dir, 'package-lock.json'),
+    JSON.stringify({
+      name: 'fixture-app',
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'fixture-app', version: '1.0.0', dependencies: { 'pinned-pkg': spec, 'linked-pkg': '1.0.0' } },
+        'node_modules/pinned-pkg': { version: '1.0.0', license: 'MIT', resolved: spec },
+        'node_modules/linked-pkg': { version: '1.0.0', license: 'MIT', resolved: 'packages/linked-pkg', link: true },
+      },
+    }, null, 2),
+    'utf8',
+  );
+  const { status, report } = runGuard(dir, ['--skip-installed-python', '--policy', customPolicyPath]);
+  assert.equal(status, 4);
+  assert.ok(
+    report.violations.some(v => v.rule === 'UNVERIFIED_DEPENDENCY_SOURCE' && v.package === 'pinned-pkg'),
+    `expected UNVERIFIED_DEPENDENCY_SOURCE for pinned-pkg without policy resolved, got ${JSON.stringify(report.violations)}`,
+  );
+  assert.ok(
+    report.violations.some(v => v.rule === 'UNVERIFIED_DEPENDENCY_SOURCE' && v.package === 'linked-pkg'),
+    `expected UNVERIFIED_DEPENDENCY_SOURCE for linked-pkg without policy resolved, got ${JSON.stringify(report.violations)}`,
+  );
+});
+
+test('sbom-guard (negative): top-level package-lock.json entry missing version or using non-semver version fails closed', (t) => {
+  for (const [label, entry] of [
+    ['missing version', { license: 'MIT', resolved: 'https://registry.npmjs.org/safe-mit/-/safe-mit-1.0.0.tgz' }],
+    ['non-semver version', { version: 'latest', license: 'MIT', resolved: 'https://registry.npmjs.org/safe-mit/-/safe-mit-1.0.0.tgz' }],
+    ['partial version', { version: '1.0', license: 'MIT', resolved: 'https://registry.npmjs.org/safe-mit/-/safe-mit-1.0.0.tgz' }],
+  ]) {
+    const dir = makeTempFixture(t);
+    fs.writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'fixture-app', version: '1.0.0', license: 'MIT', dependencies: { 'safe-mit': '1.0.0' } }, null, 2),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(dir, 'package-lock.json'),
+      JSON.stringify({
+        name: 'fixture-app',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'fixture-app', version: '1.0.0', dependencies: { 'safe-mit': '1.0.0' } },
+          'node_modules/safe-mit': entry,
+        },
+      }, null, 2),
+      'utf8',
+    );
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4, `[${label}] expected exit 4`);
+    assert.ok(
+      report.violations.some(v => v.rule === 'NPM_LOCK_SPEC_MISMATCH' && v.package === 'safe-mit'),
+      `[${label}] expected NPM_LOCK_SPEC_MISMATCH for safe-mit, got ${JSON.stringify(report.violations)}`,
+    );
+  }
+});
+
+test('sbom-guard (negative): package.json semver range unsatisfied by package-lock.json version fails closed', (t) => {
+  const mismatchCases = [
+    ['caret mismatch with matching root lock spec', '^1.0.0', '9.9.9'],
+    ['tilde mismatch', '~1.2.3', '1.3.0'],
+    ['intersection mismatch', '>=1.0.0 <2.0.0', '2.0.0'],
+    ['hyphen range mismatch', '1.0.0 - 1.5.0', '1.5.1'],
+    ['wildcard minor mismatch', '1.2.x', '1.3.0'],
+    ['union mismatch', '1.0.0 || 2.0.0', '1.5.0'],
+    ['unparseable range', 'latest', '1.0.0'],
+  ];
+  for (const [label, spec, lockedVersion] of mismatchCases) {
+    const dir = makeTempFixture(t);
+    fs.writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'fixture-app', version: '1.0.0', license: 'MIT', dependencies: { 'safe-mit': spec } }, null, 2),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(dir, 'package-lock.json'),
+      JSON.stringify({
+        name: 'fixture-app',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'fixture-app', version: '1.0.0', dependencies: { 'safe-mit': spec } },
+          'node_modules/safe-mit': {
+            version: lockedVersion,
+            license: 'MIT',
+            resolved: `https://registry.npmjs.org/safe-mit/-/safe-mit-${lockedVersion}.tgz`,
+          },
+        },
+      }, null, 2),
+      'utf8',
+    );
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 4, `[${label}] expected exit 4`);
+    assert.ok(
+      report.violations.some(v => v.rule === 'NPM_LOCK_SPEC_MISMATCH' && v.package === 'safe-mit'),
+      `[${label}] expected NPM_LOCK_SPEC_MISMATCH for safe-mit, got ${JSON.stringify(report.violations)}`,
+    );
+  }
+
+  for (const [spec, lockedVersion] of [
+    ['^1.0.0', '1.9.9'],
+    ['~1.2.3', '1.2.9'],
+    ['>=1.0.0 <2.0.0', '1.5.0'],
+    ['1.0.0 - 2.0.0', '2.0.0'],
+    ['1.x', '1.4.2'],
+    ['*', '3.0.0'],
+    ['1.0.0 || 2.0.0', '2.0.0'],
+  ]) {
+    const dir = makeTempFixture(t);
+    fs.writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'fixture-app', version: '1.0.0', license: 'MIT', dependencies: { 'safe-mit': spec } }, null, 2),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(dir, 'package-lock.json'),
+      JSON.stringify({
+        name: 'fixture-app',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'fixture-app', version: '1.0.0', dependencies: { 'safe-mit': spec } },
+          'node_modules/safe-mit': {
+            version: lockedVersion,
+            license: 'MIT',
+            resolved: `https://registry.npmjs.org/safe-mit/-/safe-mit-${lockedVersion}.tgz`,
+          },
+        },
+      }, null, 2),
+      'utf8',
+    );
+    const { status, report } = runGuard(dir, ['--skip-installed-python']);
+    assert.equal(status, 0, `[${spec} -> ${lockedVersion}] expected exit 0, got ${JSON.stringify(report.violations)}`);
+  }
+});
+
 // ───────────────────────── Real Repository Full Scan ─────────────────────────
 
 test('sbom-guard (positive): real beiming-engine dependency tree passes with non-zero denominator', () => {
