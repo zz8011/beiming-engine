@@ -93,15 +93,15 @@ function convolve1D(src, out, width, height, kernel, vertical) {
   const radius = (kernel.length - 1) >>> 1;
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      let sr = 0, sg = 0, sb = 0;
+      let sr = 0, sg = 0, sb = 0, wSum = 0;
       for (let d = -radius; d <= radius; d++) {
         const sx = vertical ? x : x + d, sy = vertical ? y + d : y;
         if (sx < 0 || sx >= width || sy < 0 || sy >= height) continue;
         const idx = (sy * width + sx) * 3, w = kernel[d + radius];
-        sr += src[idx] * w; sg += src[idx + 1] * w; sb += src[idx + 2] * w;
+        sr += src[idx] * w; sg += src[idx + 1] * w; sb += src[idx + 2] * w; wSum += w;
       }
-      const o = (y * width + x) * 3;
-      out[o] = sr; out[o + 1] = sg; out[o + 2] = sb;
+      const o = (y * width + x) * 3, inv = wSum > 0 ? 1 / wSum : 0;
+      out[o] = sr * inv; out[o + 1] = sg * inv; out[o + 2] = sb * inv;
     }
   }
 }
@@ -110,9 +110,15 @@ function finishPass(src, excess, width, height, kernel, strength, energyKey) {
   const horiz = new Float32Array(src.length), glow = new Float32Array(src.length), rgb = new Float32Array(src.length);
   convolve1D(excess, horiz, width, height, kernel, false);
   convolve1D(horiz, glow, width, height, kernel, true);
-  let inputEnergy = 0, glowEnergy = 0, outputEnergy = 0;
+  let inputEnergy = 0, excessEnergy = 0, rawGlowEnergy = 0, glowEnergy = 0, outputEnergy = 0;
   for (let i = 0; i < src.length; i++) {
-    const s = src[i], g = strength * Math.max(0, Number.isFinite(glow[i]) ? glow[i] : 0);
+    excessEnergy += excess[i];
+    rawGlowEnergy += strength * Math.max(0, Number.isFinite(glow[i]) ? glow[i] : 0);
+  }
+  const maxGlow = strength * excessEnergy;
+  const energyScale = rawGlowEnergy > maxGlow && rawGlowEnergy > 0 ? maxGlow / rawGlowEnergy : 1;
+  for (let i = 0; i < src.length; i++) {
+    const s = src[i], g = energyScale * strength * Math.max(0, Number.isFinite(glow[i]) ? glow[i] : 0);
     const v = sanitizeSceneLinearFp16(s + g);
     rgb[i] = v; inputEnergy += s; glowEnergy += g; outputEnergy += v;
   }

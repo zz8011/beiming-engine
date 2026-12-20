@@ -90,6 +90,7 @@ test('AMF v2.0 XML 校验器: 合法文档与 digest 通过，缺 inputTransform
     assert.throws(() => validateAmfXml(xml), (e) => e instanceof ColorError && e.code === code, `期望 ${code}`);
   }
   assert.throws(() => validateAmfXml(makeAmfXml(), { requireDigest: true }), (e) => e instanceof ColorError && e.code === 'amf.missing-digest');
+  assert.throws(() => validateAmfXml(makeAmfXml(), { expectedDigest: digest, requireDigest: true }), (e) => e instanceof ColorError && e.code === 'amf.missing-digest');
 });
 
 test('Pre-LUT FP16 IEEE-754 精度域编码与核心核归一化', () => {
@@ -140,6 +141,11 @@ test('Pre-LUT FP16 Mie Bloom 与 Halation: HDR 脉冲单调衰减光晕、能量
   const poison = new Float32Array([Number.NaN, Infinity, -Infinity, -9, 1e9, 0.5, 0, 0, 0]);
   assert.ok(applyMieBloomFp16({ rgb: poison, width: 3, height: 1, radius: 1 }).rgb.every((v) => Number.isFinite(v) && v >= 0 && v <= FP16_MAX));
   assert.ok(applyHalationFp16({ rgb: poison, width: 3, height: 1, radius: 1 }).rgb.every((v) => Number.isFinite(v) && v >= 0 && v <= FP16_MAX));
+  const uniform = new Float32Array(9 * 9 * 3).fill(4.0);
+  const uMie = applyMieBloomFp16({ rgb: uniform, width: 9, height: 9, threshold: 1.0, strength: 0.25, radius: 6 });
+  const uHal = applyHalationFp16({ rgb: uniform, width: 9, height: 9, threshold: 1.0, strength: 0.2, radius: 5 });
+  assert.equal(uMie.rgb[0], uMie.rgb[(4 * 9 + 4) * 3]);
+  assert.equal(uHal.rgb[0], uHal.rgb[(4 * 9 + 4) * 3]);
   assert.ok(samplesChecked >= 6);
   t.diagnostic(`samples_checked=${samplesChecked}`);
 });

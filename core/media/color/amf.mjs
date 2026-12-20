@@ -164,6 +164,6 @@ export function validateAmfXml(xml, { expectedDigest, requireDigest = false } = 
     embeddedDigest = hex;
   }
   if (expectedDigest !== undefined && normalizeDigest(expectedDigest, 'expectedDigest') !== computedDigest) throw new ColorError('amf.digest-mismatch', 'expectedDigest 与规范化管线哈希不一致');
-  if (requireDigest && !embeddedDigest && expectedDigest === undefined) throw new ColorError('amf.missing-digest', 'AMF v2.0 缺少 required digest');
+  if (requireDigest && !embeddedDigest) throw new ColorError('amf.missing-digest', 'AMF v2.0 缺少 required digest');
   return Object.freeze({ ok: true, version: AMF_VERSION, namespace: AMF_NAMESPACE_V2, clipId, pipeline: Object.freeze({ inputTransformId, outputTransformId, lookTransformIds: Object.freeze(lookTransformIds) }), embeddedDigest, computedDigest });
 }
