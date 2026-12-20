@@ -18,6 +18,14 @@ const clone = () => structuredClone(lock);
 const tmp = mkdtempSync(path.join(os.tmpdir(), 'beiming-polyhaven-'));
 after(() => rmSync(tmp, { recursive: true, force: true }));
 const md5 = b => createHash('md5').update(b).digest('hex');
+// 逐条 P2 的真实样本登记：子进程脚本 exit 0（其中断言全部通过）后父进程才记一笔，缺一条即整文件 FAIL。
+const P2_ITEMS = ['EXP-PR259-P2-2', 'EXP-PR259-P2-4'];
+const p2Seen = new Set();
+const markP2 = (...ids) => ids.forEach(id => { assert.ok(P2_ITEMS.includes(id), id); p2Seen.add(id); });
+after(() => {
+  assert.deepEqual(P2_ITEMS.filter(id => !p2Seen.has(id)), []);
+  console.log(`# p2_items_verified=${p2Seen.size}/${P2_ITEMS.length} scope=polyhaven (${P2_ITEMS.join(' ')})`);
+});
 const sha256 = b => createHash('sha256').update(b).digest('hex');
 const bytes = Buffer.from('#?RADIANCE\nbeiming polyhaven offline fixture\n'.repeat(64));
 const fixture = { id: 'test_fixture', type: 'hdri', map: 'hdri', res: '1k', fmt: 'hdr', path: 'hdris/test_fixture/test_fixture_1k.hdr', url: 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/test_fixture_1k.hdr', size: bytes.length, md5: md5(bytes) };
@@ -606,8 +614,7 @@ test('EXP-PR250-P2-2：畸形 % 编码返回 contract 退出 4；getJson/downloa
 });
 
 test('BE-PR253-P2-1/2/3：commitRename 竞态 EPERM/EACCES/EBUSY 与 downloadFile 流式 hashFile / sidecar md5+sha256 校验', () => {
-  const cacheDir = path.join(tmp, 'cache-p2-race');
-  runToolScript(`
+  const cacheDir = path.join(tmp, 'cache-p2-race');  runToolScript(`
     const bytes = Buffer.from(${JSON.stringify(bytes.toString('base64'))}, 'base64');
     const fixture = ${JSON.stringify(fixture)};
     const sha256 = b => createHash('sha256').update(b).digest('hex');
@@ -666,6 +673,29 @@ test('BE-PR253-P2-1/2/3：commitRename 竞态 EPERM/EACCES/EBUSY 与 downloadFil
     assert.equal(resOk.status, 'downloaded');
     assert.equal(resOk.sha256, sha256(bytes));
 
+    // sidecar rename 遇 EACCES，已有凭证 md5 相同但 sha256 不符 -> Fail-Closed（SHA-256 校验路径独立负控）
+    const raceBadShaDir = path.join(cacheDir, 'dl-race-bad-sha');
+    const absShaSidecar = path.join(raceBadShaDir, ...fixture.path.split('/')) + E.SIDECAR_SUFFIX;
+    await assert.rejects(
+      T.downloadFile(fixture, {
+        cacheDir: raceBadShaDir,
+        fetchFn: okFetch,
+        renameFn: async (src, dst) => {
+          if (dst === absShaSidecar) {
+            writeFileSync(dst, JSON.stringify({ sha256: '0'.repeat(64), md5: fixture.md5 }) + '\\n');
+            throw makeErr('EACCES');
+          }
+          writeFileSync(dst, readFileSync(src));
+        },
+      }),
+      err => err.code === 'EACCES',
+    );
+    assert.deepEqual(
+      readdirSync(path.dirname(absShaSidecar)).filter(n => n.includes('.part.')),
+      [],
+      'sidecar 拒绝后不留临时文件',
+    );
+
     // 资产文件 rename 遇 EPERM 但目标内容被篡改 -> Fail-Closed
     const raceBadAssetDir = path.join(cacheDir, 'dl-race-bad-asset');
     const absBad = path.join(raceBadAssetDir, ...fixture.path.split('/'));
@@ -680,6 +710,13 @@ test('BE-PR253-P2-1/2/3：commitRename 竞态 EPERM/EACCES/EBUSY 与 downloadFil
         },
       }),
       err => err.code === 'EPERM',
+    );
+    // 篡改目标原地保留供事后取证、不被当成成品认可，临时下载件已清理
+    assert.ok(readFileSync(absBad).equals(tampered), '篡改目标不得被覆盖或删除');
+    assert.deepEqual(
+      readdirSync(path.dirname(absBad)).filter(n => n !== path.basename(absBad)),
+      [],
+      '篡改目标目录内不得留下 .part 或 sidecar',
     );
 
     // BE-PR253-P2-2：sidecar rename 遇 EACCES，已有凭证 sha256 相同但 md5 不符 -> Fail-Closed
@@ -701,4 +738,5 @@ test('BE-PR253-P2-1/2/3：commitRename 竞态 EPERM/EACCES/EBUSY 与 downloadFil
       err => err.code === 'EACCES',
     );
   `);
+  markP2('EXP-PR259-P2-2', 'EXP-PR259-P2-4');
 });

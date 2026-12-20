@@ -466,6 +466,10 @@ export function parseGltfToMesh(json, buffers) {
         if (idxAcc.count > 0 && idxAccOffset + (idxAcc.count - 1) * iStride + cSize > idxBvLen) {
           throw new Error('glTF indices accessor exceeds bufferView bounds');
         }
+        // 畸形索引数不得靠尾部截断凑整：缺角三角形会被当成完整面参与流形判定。
+        if (idxAcc.count % 3 !== 0) {
+          throw new Error(`glTF indices accessor count (${idxAcc.count}) is not a multiple of 3`);
+        }
         const iBase = idxBvOffset + idxAccOffset;
         for (let i = 0; i < idxAcc.count; i++) {
           const rawIdx = componentReader(idxBin, iBase + i * iStride, idxAcc.componentType);

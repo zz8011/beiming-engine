@@ -526,7 +526,9 @@ export function validateGltfFile(filePath, { useExternal = true } = {}) {
   const builtin = validateGltfBuffer(buf, { format, baseDir: path.dirname(abs) });
 
   let external = { ran: false, errors: [], warnings: [], version: null };
-  if (useExternal) {
+  // 越界/危险 uri 一旦过完内置校验，就不再交给外部验证器解析资源：它对路径的约束比本门禁松。
+  const unsafeResource = builtin.errors.some(e => e.code === 'UNSAFE_BUFFER_URI');
+  if (useExternal && !unsafeResource) {
     external = runExternalGltfValidator(abs);
   }
 

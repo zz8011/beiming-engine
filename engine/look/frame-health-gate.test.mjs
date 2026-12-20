@@ -16,9 +16,17 @@ import {
 let caseCount = 0;
 const countCase = () => { caseCount += 1; };
 
+// 逐条 P2 的真实样本登记：每条只在对应用例体执行到断言点后才记一笔，缺一条即整文件 FAIL。
+const P2_ITEMS = ['EXP-PR259-P2-1', 'EXP-PR259-P2-5'];
+const p2Seen = new Set();
+const markP2 = id => p2Seen.add(id);
+
 after(() => {
   assert.ok(caseCount >= 10, `expected >= 10 executed cases, got ${caseCount}`);
   console.log(`# frame_health_cases=${caseCount}`);
+  const missing = P2_ITEMS.filter(id => !p2Seen.has(id));
+  assert.deepEqual(missing, [], `p2 未取到样本: ${missing.join(', ')}`);
+  console.log(`# p2_items_verified=${p2Seen.size}/${P2_ITEMS.length} scope=frame-health-gate (${P2_ITEMS.join(' ')})`);
 });
 
 function makeFloatFrame(width, height, r = 0.25, g = 0.45, b = 0.65, a = 1) {
@@ -547,4 +555,42 @@ test('BE-PR257-P2-4：不可字符串化的非法 profile/mode/尺寸始终抛�
       err => err.code === 'frame-gate.invalid-dimensions' && !(err instanceof TypeError),
     );
   }
+});
+
+test('EXP-PR259-P2-1：两条字符串化路径都抛错的不可转换对象回退常量串，不泄裸 TypeError', () => {
+  markP2('EXP-PR259-P2-1');
+  countCase();
+  const frame = makeFloatFrame(2, 2, 0.3, 0.4, 0.5, 1.0);
+  const poisonTag = { toString: 0, valueOf: 0, [Symbol.toStringTag]() { throw new Error('tag boom'); } };
+  const legacyTag = { toString: 0, valueOf: 0, __proto__: null };
+  Object.defineProperty(legacyTag, Symbol.toStringTag, { get() { throw new TypeError('legacy tag'); } });
+  for (const bad of [poisonTag, legacyTag, { toString: 0, valueOf: 0 }]) {
+    assert.throws(
+      () => resolveFrameHealthProfile(bad),
+      err => err.code === 'frame-gate.invalid-options' && !(err instanceof TypeError) && !(err instanceof RangeError)
+        && /unsupported profile: \[unprintable\]$/.test(err.message),
+    );
+    assert.throws(
+      () => evaluateFrameHealth(frame, 2, 2, { mode: bad }),
+      err => err.code === 'frame-gate.invalid-options' && !(err instanceof TypeError) && /unsupported mode: \[unprintable\]$/.test(err.message),
+    );
+  }
+});
+
+test('EXP-PR259-P2-5：minLumaStddev / minLumaRange 显式传 null 等价未指定，取值与显式标志一致', () => {
+  markP2('EXP-PR259-P2-5');
+  countCase();
+  const onePx = new Float32Array([0.5, 0.5, 0.5, 1]);
+  // sdr-ui 默认下限为 0：null 回退 0 即应放行；旧实现把 null 记为显式 + 单像素强制校验，同样因阈值 0 放行，
+  // 故用默认下限 > 0 的档位取反例：null 若被当成显式，单像素会撞上档位默认下限而被误拒。
+  const baseline = evaluateFrameHealth(onePx, 1, 1, { profile: 'cinematic-lowkey', minLumaRange: null });
+  assert.equal(baseline.pass, true);
+  assert.deepEqual(baseline.violations, []);
+  const neutral = evaluateNeutralConsistency(makeFloatFrame(2, 2, 0.25, 0.25, 0.25, 1), 2, 2, { profile: 'cinematic-lowkey', minLumaStddev: null });
+  assert.equal(neutral.pass, true);
+  assert.deepEqual(neutral.violations, []);
+  // 另一项真显式时照常生效，证明 null 没有连带把整组下限关掉
+  const mixed = evaluateFrameHealth(onePx, 1, 1, { profile: 'cinematic-lowkey', minLumaStddev: null, minLumaRange: 0.04 });
+  assert.equal(mixed.pass, false);
+  assert.ok(mixed.violations.some(v => v.code === 'frame-gate.low-dynamic-range'));
 });

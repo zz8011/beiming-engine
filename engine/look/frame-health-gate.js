@@ -98,10 +98,11 @@ function formatInvalidValue(value) {
   ) {
     return String(value);
   }
+  // 两种字符串化路径都可能抛（toString: 0、Symbol.toStringTag getter 抛错、无原型对象），兜底必须是常量。
   try {
     return String(value);
   } catch {
-    return Object.prototype.toString.call(value);
+    return '[unprintable]';
   }
 }
 
@@ -171,8 +172,9 @@ function resolveOptions(opts) {
     allowNegativeChannels: rawAllowNegative === undefined
       ? budget.allowNegativeChannels
       : validateBoolean(rawAllowNegative, 'allowNegativeChannels'),
-    hasExplicitMinLumaStddev: rawMinLumaStddev !== undefined,
-    hasExplicitMinLumaRange: rawMinLumaRange !== undefined,
+    // 与取值口径一致：显式 null 与未传等价（同 opts / mode 的 ?? 回退），标志不得反过来把档位默认下限激活。
+    hasExplicitMinLumaStddev: rawMinLumaStddev != null,
+    hasExplicitMinLumaRange: rawMinLumaRange != null,
   };
 }
 
