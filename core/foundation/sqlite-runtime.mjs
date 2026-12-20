@@ -19,6 +19,7 @@ const SYNC_SLICE_BASE_MS = 4;
 const SYNC_SLICE_MAX_MS = 18;
 const FAST_BACKOFF_BASE_MS = 4;
 const FAST_BACKOFF_MAX_MS = 50;
+const SLICE_CONSUMED_RATIO = 0.85;
 const OPEN_FAST_RETRIES = TX_RETRIES * 4;
 const SQLITE_WARNING = /SQLite is an experimental feature/;
 const BUSY_CODES = new Set([5, 6]); // SQLITE_BUSY、SQLITE_LOCKED
@@ -60,7 +61,14 @@ function nextFastBackoffMs(fastAttempt, remainingMs) {
   return Math.min(remainingMs, jittered);
 }
 
-// 仅在 SQLite 绕过原生 busy_timeout 睡眠返回 <1ms 瞬时 SQLITE_BUSY（如 Windows WAL 关闭删 -wal/-shm、
+function didConsumeBusySlice(elapsedMs, sliceMs) {
+  if (!(sliceMs > 0)) return false;
+  // SQLite 真正走完原生 busy_timeout 切片时会睡满 sliceMs（保留 15% 容差防 OS 定时器舍入）；
+  // 明显短于切片的 SQLITE_BUSY（含 Windows VM 调度抖动）视为未睡眠的瞬时快失败。
+  return elapsedMs >= Math.max(1, sliceMs * SLICE_CONSUMED_RATIO);
+}
+
+// 仅在 SQLite 绕过原生 busy_timeout 睡眠返回未耗尽切片的瞬时 SQLITE_BUSY（如 Windows WAL 关闭删 -wal/-shm、
 // 恢复或锁升级切换窗口）时走有界指数抖动退避，防止 0ms 紧循环瞬间耗尽重试，并保持无阻塞原语依赖（INV-05）。
 function waitFastBackoffSync(fastAttempt, remainingMs) {
   const delayMs = nextFastBackoffMs(fastAttempt, remainingMs);
@@ -347,13 +355,14 @@ export function withSqliteBusyRetrySync(db, fn, opts = {}) {
   let fastRetries = 0;
   let timeoutChanged = false;
   for (let attempt = 0; ; attempt++) {
-    const attemptStart = performance.now();
+    let slice = 0;
     if (savedTimeout !== null) {
-      const remaining = deadline - attemptStart;
-      const slice = (budgetMs === 0 || retries === 0) ? budgetMs : nextSyncBusySliceMs(attempt, remaining);
+      const remaining = deadline - performance.now();
+      slice = (budgetMs === 0 || retries === 0) ? budgetMs : nextSyncBusySliceMs(attempt, remaining);
       db.exec(`PRAGMA busy_timeout = ${slice}`);
       timeoutChanged = true;
     }
+    const attemptStart = performance.now();
     try {
       const value = fn(db);
       if (isThenable(value)) throw new TypeError('withSqliteBusyRetrySync: 回调必须是同步函数，不能返回 Promise');
@@ -369,14 +378,14 @@ export function withSqliteBusyRetrySync(db, fn, opts = {}) {
         if (savedTimeout === null) {
           fastRetries += 1;
           if (fastRetries <= retries) continue;
-        } else if (now - attemptStart < 1) {
+        } else if (!didConsumeBusySlice(now - attemptStart, slice)) {
           fastRetries += 1;
           if (fastRetries <= retries) {
             waitFastBackoffSync(fastRetries, deadline - now);
             continue;
           }
         } else {
-          fastRetries = 0;
+          // 已真消耗 busy_timeout 切片时不递增也不归零 fastRetries，防止偶发长停顿重置快失败预算。
           continue;
         }
       }
@@ -410,13 +419,14 @@ export function withSqliteTxSync(db, fn, opts = {}) {
   syncTxActive.add(db);
   try {
     for (let attempt = 0; ; attempt++) {
-      const attemptStart = performance.now();
+      let slice = 0;
       if (savedTimeout !== null) {
-        const remaining = deadline - attemptStart;
-        const slice = (budgetMs === 0 || retries === 0) ? budgetMs : nextSyncBusySliceMs(attempt, remaining);
+        const remaining = deadline - performance.now();
+        slice = (budgetMs === 0 || retries === 0) ? budgetMs : nextSyncBusySliceMs(attempt, remaining);
         db.exec(`PRAGMA busy_timeout = ${slice}`);
         timeoutChanged = true;
       }
+      const attemptStart = performance.now();
       let inTransaction = false;
       try {
         db.exec('BEGIN IMMEDIATE');
@@ -428,14 +438,14 @@ export function withSqliteTxSync(db, fn, opts = {}) {
           if (savedTimeout === null) {
             fastRetries += 1;
             if (fastRetries <= retries) continue;
-          } else if (now - attemptStart < 1) {
+          } else if (!didConsumeBusySlice(now - attemptStart, slice)) {
             fastRetries += 1;
             if (fastRetries <= retries) {
               waitFastBackoffSync(fastRetries, deadline - now);
               continue;
             }
           } else {
-            fastRetries = 0;
+            // 已真消耗 busy_timeout 切片时不递增也不归零 fastRetries，防止偶发长停顿重置快失败预算。
             continue;
           }
         }
@@ -446,10 +456,11 @@ export function withSqliteTxSync(db, fn, opts = {}) {
         throw err;
       }
       const txStart = performance.now();
+      let bodyTimeout = savedTimeout ?? 0;
       try {
         if (timeoutChanged) {
           const remaining = Math.max(0, Math.floor(deadline - txStart));
-          const bodyTimeout = budgetMs > 0
+          bodyTimeout = budgetMs > 0
             ? Math.max(savedTimeout, Math.min(budgetMs, Math.max(1, remaining)))
             : savedTimeout;
           if (bodyTimeout === savedTimeout) {
@@ -484,7 +495,7 @@ export function withSqliteTxSync(db, fn, opts = {}) {
         txBodyRetries += 1;
         const canRetry = isSqliteBusy(err) && retries > 0 && txBodyRetries <= retries && budgetMs > 0 && now < deadline;
         if (canRetry) {
-          if (savedTimeout !== null && now - txStart < 1) {
+          if (savedTimeout !== null && !didConsumeBusySlice(now - txStart, bodyTimeout)) {
             waitFastBackoffSync(txBodyRetries, deadline - now);
           }
           continue;

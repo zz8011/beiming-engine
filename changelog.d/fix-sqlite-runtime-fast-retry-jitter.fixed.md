@@ -1,0 +1,1 @@
+- 修复 `core/foundation/sqlite-runtime.mjs` 中 `withSqliteBusyRetrySync` 与 `withSqliteTxSync` 仅凭硬编码 `< 1ms` 区分瞬时 `SQLITE_BUSY` 并在偶发调度抖动后将 `fastRetries` 归零的缺陷：改按本轮实际 `PRAGMA busy_timeout` 切片（`didConsumeBusySlice`，保留 15% 舍入容差）判定是否真消耗切片，测量起点移至设置 `PRAGMA` 之后，且不再因单次长停顿归零 `fastRetries`；`txBodyRetries` 同步改用 `didConsumeBusySlice` 判定退避，并补齐 Windows 调度抖动确定性回归单测。对画面与混音无影响。
