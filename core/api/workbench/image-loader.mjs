@@ -84,9 +84,9 @@ export function createAuthImageLoader({
     if (!img || !rawUrl || disposed) return Promise.resolve(null);
     const token = (bindTokens.get(img) ?? 0) + 1;
     bindTokens.set(img, token);
+    const targetUrl = resolveProtectedUrl(rawUrl, { baseUrl, URLImpl });
     // 没有令牌就谈不上「受保护」：按普通地址加载。
-    const targetUrl = cleanToken ? resolveProtectedUrl(rawUrl, { baseUrl, URLImpl }) : null;
-    if (!targetUrl || typeof fetchImpl !== 'function' || typeof URLImpl?.createObjectURL !== 'function') {
+    if (!cleanToken || !targetUrl || typeof fetchImpl !== 'function' || typeof URLImpl?.createObjectURL !== 'function') {
       if (disposed || bindTokens.get(img) !== token) return Promise.resolve(null);
       img.src = rawUrl;
       return Promise.resolve(rawUrl);
