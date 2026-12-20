@@ -12,6 +12,7 @@ import {
   hasSymlinkComponent,
   isPathWithinRoot,
   isPlainObject,
+  sha256LfNormalized,
   toPosix,
 } from './common.mjs';
 import { parseTomlDocument } from './toml-parser.mjs';
@@ -632,11 +633,45 @@ export function parsePyprojectToml(text, rel) {
     : (path.posix.basename(path.posix.dirname(posixRel)) || 'pyproject');
   const projVer = typeof project?.version === 'string' ? project.version : 'declared';
   let projLic = '';
+  let projLicenseFile = null;
+  let invalidLicenseFile = false;
+  let licenseConflict = false;
   if (typeof project?.license === 'string') {
     projLic = project.license;
-  } else if (isPlainObject(project?.license) && typeof project.license.text === 'string') {
-    projLic = project.license.text;
+  } else if (isPlainObject(project?.license)) {
+    const hasTextKey = Object.prototype.hasOwnProperty.call(project.license, 'text') && project.license.text !== undefined;
+    const hasFileKey = Object.prototype.hasOwnProperty.call(project.license, 'file') && project.license.file !== undefined;
+    if (hasTextKey && hasFileKey) {
+      // PEP 621: project.license.text and project.license.file are mutually exclusive.
+      invalidLicenseFile = true;
+      licenseConflict = true;
+    }
+    if (hasTextKey && typeof project.license.text === 'string') {
+      projLic = project.license.text;
+    }
+    if (hasFileKey) {
+      if (typeof project.license.file === 'string' && project.license.file.trim()) {
+        projLicenseFile = project.license.file.trim();
+      } else {
+        invalidLicenseFile = true;
+      }
+    }
   }
+  const projLicenseFiles = [];
+  if (project?.['license-files'] !== undefined) {
+    if (Array.isArray(project['license-files'])) {
+      for (const item of project['license-files']) {
+        if (typeof item === 'string' && item.trim()) {
+          projLicenseFiles.push(item.trim());
+        } else {
+          invalidLicenseFile = true;
+        }
+      }
+    } else {
+      invalidLicenseFile = true;
+    }
+  }
+  const manifestSha256 = sha256LfNormalized(text);
 
   const pushDepString = (specStr) => {
     const parsed = parsePythonRequirementSpec(specStr);
@@ -703,12 +738,17 @@ export function parsePyprojectToml(text, rel) {
     }
   }
 
-  if (projLic || project) {
+  if (projLic || projLicenseFile || projLicenseFiles.length > 0 || invalidLicenseFile || project) {
     pkgs.push({
       ecosystem: 'python',
       name: projName,
       version: projVer,
       license: projLic,
+      licenseFile: projLicenseFile,
+      licenseFiles: projLicenseFiles,
+      invalidLicenseFile,
+      licenseConflict,
+      manifestSha256,
       source: posixRel,
       hasLicenseField: Boolean(projLic),
       isManifestRoot: true,
