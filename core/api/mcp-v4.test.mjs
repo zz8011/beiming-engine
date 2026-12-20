@@ -1022,3 +1022,58 @@ test('P1-6: 同目录已有缺少所需渲染能力的活守护进程时 Fail-Cl
     await r1.disconnect();
   }
 });
+
+test('EXP-PR241-R2-P2-1: missingDaemonCapabilities 校验 requiredCaps.backends 子集且拒连不改 daemon.json', async (t) => {
+  const { dir: homeDir } = await tmpDir(t, 'beiming-caps-backends-');
+  const statePath = path.join(homeDir, 'daemon.json');
+  const baseOpts = () => ({
+    logSink: { write() {} },
+    probeRenderer: async () => ({ ok: true }),
+    runHandler: async () => ({ ok: true }),
+    runActions: ['render'],
+  });
+  const d1 = await connectSingletonDaemon({
+    homeDir,
+    serverOpts: { ...baseOpts(), backends: { list: () => [{ id: 'beiming-webgpu' }] } },
+  });
+  let same = null;
+  let none = null;
+  let extra = null;
+  try {
+    same = await connectSingletonDaemon({
+      homeDir,
+      serverOpts: { ...baseOpts(), backends: { list: () => [{ id: 'beiming-webgpu' }] } },
+    });
+    none = await connectSingletonDaemon({ homeDir, serverOpts: baseOpts() });
+    assert.equal(same.startedBySelf, false);
+    assert.equal(none.startedBySelf, false);
+    assert.equal(same.url, d1.url);
+    assert.equal(none.url, d1.url);
+
+    const rawBefore = await fs.readFile(statePath, 'utf8');
+    await assert.rejects(
+      async () => {
+        extra = await connectSingletonDaemon({
+          homeDir,
+          serverOpts: {
+            ...baseOpts(),
+            backends: { list: () => [{ id: 'beiming-webgpu' }, { id: 'beiming-blender' }] },
+          },
+        });
+      },
+      (err) => {
+        assert.equal(err?.code, 'CAPABILITY_UNSUPPORTED');
+        assert.equal(err?.exitCode, 4);
+        assert.match(err?.message ?? '', /backend:beiming-blender/);
+        assert.doesNotMatch(err?.message ?? '', /probe|run:render/);
+        return true;
+      },
+    );
+    assert.equal(await fs.readFile(statePath, 'utf8'), rawBefore, '缺少 backend 拒连不得篡改 daemon.json');
+  } finally {
+    await extra?.disconnect();
+    await none?.disconnect();
+    await same?.disconnect();
+    await d1.disconnect();
+  }
+});

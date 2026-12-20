@@ -611,7 +611,7 @@ function collect(plan, timeoutMs, { marker = null, stopContainer = null, onSpawn
   return new Promise((resolve, reject) => {
     const isHost = plan.backend !== 'oci';
     // Windows 宿主后端：收割器编译（仅首次）与作业并行，收尾时直接可用。
-    if (isHost && !posix) ensureWin32Reaper();
+    if (isHost && !posix) ensureWin32Reaper({ env: process.env });
     const spawnedAtMs = Date.now();
     let exitedAtMs = null;
     // POSIX 上用 detached: true 建立独立进程组，超时或退出收尾时可整组终止且不波及宿主进程组。
@@ -699,7 +699,7 @@ function collect(plan, timeoutMs, { marker = null, stopContainer = null, onSpawn
           await waitForExit();
           if (killedTree) return;
         }
-        await reapWin32Orphans(child.pid, spawnedAtMs, exitedAtMs);
+        await reapWin32Orphans(child.pid, spawnedAtMs, exitedAtMs, { env: process.env });
       }
     };
 

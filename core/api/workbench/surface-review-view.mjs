@@ -1,8 +1,8 @@
 // 北冥引擎 · 工作台修改单面板：批注与剪辑汇总、一键复制、导出与导入。
 // SPDX-License-Identifier: MIT
 
-import { elFactory, pad4, setChildren, setFlag, setText } from './dom.mjs';
-import { formatReviewForChat } from './review-state.mjs';
+import { elFactory, formatFrameRange, pad4, setChildren, setFlag, setText } from './dom.mjs';
+import { REVIEW_SCHEMA, formatCoord, formatReviewForChat } from './review-state.mjs';
 
 const COPY_NOTICE_MS = 1600;
 const FALLBACK_COPY_MSG = '剪贴板受限，已选中下方内容请按 Cmd/Ctrl+C';
@@ -18,7 +18,7 @@ function describeEdit(edit) {
     const lo = Number(edit.startFrame ?? 0);
     const hi = Number(edit.endFrame ?? lo);
     const tag = type === 'cut_range' ? '删段' : (edit.category ? `区间·${edit.category}` : '区间批注');
-    return { frameLabel: `${pad4(lo)}–${pad4(hi)}`, jump: { shotId: edit.shotId ?? null, frame: lo }, shot: edit.shotId ?? '', tag };
+    return { frameLabel: formatFrameRange(lo, hi), jump: { shotId: edit.shotId ?? null, frame: lo }, shot: edit.shotId ?? '', tag };
   }
   if (type === 'trim') {
     const d = Number.isFinite(edit.deltaFrames) ? edit.deltaFrames : ((Number(edit.toFrame) || 0) - (Number(edit.fromFrame) || 0));
@@ -35,11 +35,6 @@ function describeEdit(edit) {
     shot: edit?.shotId ?? '',
     tag: String(type || '调整'),
   };
-}
-
-function formatCoord(ann) {
-  const base = `${Number(ann?.x ?? 0).toFixed(2)}, ${Number(ann?.y ?? 0).toFixed(2)}`;
-  return ann?.kind === 'box' && ann.w > 0 && ann.h > 0 ? `${base} · ${Number(ann.w).toFixed(2)}×${Number(ann.h).toFixed(2)}` : base;
 }
 
 const safeFileSegment = (name) => String(name ?? '').replace(/[^A-Za-z0-9._-]/g, '_').replace(/^_+|_+$/g, '') || 'film';
@@ -88,6 +83,10 @@ export function mountReviewSurface(rootEl, {
   acts.append(copyBtn, copyJsonBtn, downloadBtn, importBtn, viewJsonBtn, clearBtn);
   bar.append(filtersBox, statusEl, acts);
 
+  const storageWarnEl = Object.assign(el('div', 'wb-rev-storage-warn'), { hidden: true });
+  storageWarnEl.setAttribute('role', 'alert');
+  storageWarnEl.setAttribute('aria-live', 'assertive');
+
   const importDrawer = el('div', 'wb-rev-import');
   importDrawer.hidden = true;
   const importInput = Object.assign(el('textarea', 'wb-rev-import-text'), { placeholder: '粘贴修改单 JSON 或含 json 代码块的回复' });
@@ -109,7 +108,7 @@ export function mountReviewSurface(rootEl, {
   const emptyEl = el('div', 'wb-rev-empty', EMPTY_HINT);
   const listEl = Object.assign(el('div', 'wb-rev-list'), { hidden: true });
 
-  wrap.append(bar, importDrawer, jsonBox, emptyEl, listEl);
+  wrap.append(bar, storageWarnEl, importDrawer, jsonBox, emptyEl, listEl);
   rootEl.textContent = '';
   rootEl.append(wrap);
 
@@ -153,7 +152,7 @@ export function mountReviewSurface(rootEl, {
     const ctx = typeof getExportContext === 'function' ? (getExportContext() ?? {}) : {};
     if (typeof reviewState?.exportDocument === 'function') return reviewState.exportDocument(ctx);
     return {
-      schema: 'beiming.workbench-review/1',
+      schema: REVIEW_SCHEMA,
       exportedAt: new Date().toISOString(),
       film: ctx.film ?? { id: ctx.filmId ?? '', baseRev: ctx.rev ?? 0 },
       shots: Array.isArray(ctx.shots) ? ctx.shots : [],
@@ -330,6 +329,9 @@ export function mountReviewSurface(rootEl, {
 
   function render() {
     if (disposed) return;
+    const storageErr = String(reviewState?.lastStorageError ?? '').trim();
+    storageWarnEl.hidden = !storageErr;
+    setText(storageWarnEl, storageErr ? `本地暂存不可用（${storageErr}），刷新页面将丢失修改单，请及时复制或下载备份` : '');
     const anns = Array.isArray(reviewState?.annotations) ? reviewState.annotations : [];
     const edits = Array.isArray(reviewState?.edits) ? reviewState.edits : [];
     const total = anns.length + edits.length;

@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createShotRenderReceipt } from '../../backends/webgpu/receipt.mjs';
-import { connectEventsStream, formatReceiptBreakdown } from './surface-events.mjs';
+import { AUDIO_STEM_TRACKS, connectEventsStream, createStemAudioMixer, formatReceiptBreakdown } from './surface-events.mjs';
 
 function createStubEventSource() {
   let lastInstance = null;
@@ -151,4 +151,229 @@ test('connectEventsStream handles empty lastEventId, null ids, zero seq, and val
   stream2.close();
   stream3.close();
   assert.equal(source.closed, true);
+});
+
+test('EXP-PR106-P2-1: createStemAudioMixer fetch/decode/play/seek/pause/mute/error/race/dispose lifecycle', async () => {
+  const sources = [];
+  const gains = [];
+  const fetches = [];
+  let ctxClosed = false;
+  let resumeCalls = 0;
+  class FakeAudioContext {
+    constructor() { this.destination = { kind: 'dest' }; }
+    createGain() {
+      const g = { gain: { value: 1 }, disconnected: false, connect(d) { this.dest = d; }, disconnect() { this.disconnected = true; } };
+      gains.push(g);
+      return g;
+    }
+    createBufferSource() {
+      const s = {
+        buffer: null, started: null, stopped: false, disconnected: false,
+        connect(t) { this.target = t; },
+        start(when, offset) { this.started = { when, offset }; },
+        stop() { this.stopped = true; },
+        disconnect() { this.disconnected = true; },
+      };
+      sources.push(s);
+      return s;
+    }
+    resume() { resumeCalls += 1; return Promise.reject(new Error('autoplay blocked')); }
+    async decodeAudioData(buf) {
+      const tag = new TextDecoder().decode(buf);
+      if (tag === 'BAD') throw new Error('decode failed');
+      return { tag, duration: 10 };
+    }
+    close() { ctxClosed = true; }
+  }
+  const deferred = {};
+  const fetchImpl = (url, init) => {
+    fetches.push({ url, init });
+    if (url === '/slow.wav') return new Promise((resolve) => { deferred.slow = resolve; });
+    if (url === '/err.wav') return Promise.resolve({ ok: false, status: 404, async arrayBuffer() { return new ArrayBuffer(0); } });
+    const text = url === '/bad.wav' ? 'BAD' : url;
+    return Promise.resolve({ ok: true, status: 200, async arrayBuffer() { return new TextEncoder().encode(text).buffer; } });
+  };
+  const mixer = createStemAudioMixer({ fps: 24, AudioContextImpl: FakeAudioContext, fetchImpl, headers: { Authorization: 'Bearer tok' } });
+  await mixer.loadStems({ vo: '/vo.wav', music: '/err.wav', fx: '/bad.wav' });
+  assert.equal(fetches[0].init, undefined, '/vo.wav 不在 /v1/ 下：不带 headers（见下方 Same-Origin /v1/ Bearer Guard 用例）');
+  const snap1 = mixer.getSnapshot();
+  assert.equal(snap1.tracks.find((t) => t.name === 'vo').loaded, true);
+  assert.equal(snap1.tracks.find((t) => t.name === 'vo').status, 'ready');
+  assert.equal(snap1.tracks.find((t) => t.name === 'music').status, 'error');
+  assert.match(snap1.tracks.find((t) => t.name === 'music').error, /404/);
+  assert.equal(snap1.tracks.find((t) => t.name === 'fx').status, 'error');
+  assert.match(snap1.tracks.find((t) => t.name === 'fx').error, /decode failed/);
+
+  mixer.setGain('vo', 0.5);
+  assert.deepEqual(mixer.play(48), { playing: true, frame: 48, seconds: 2 });
+  assert.equal(resumeCalls, 1);
+  assert.equal(sources.length, 1);
+  assert.equal(sources[0].target, gains[0]);
+  assert.deepEqual(sources[0].started, { when: 0, offset: 2 });
+  assert.equal(gains[0].gain.value, 0.5);
+
+  mixer.setMuted('vo', true);
+  assert.equal(gains[0].gain.value, 0);
+  mixer.setMuted('vo', false);
+  mixer.setSolo('music', true);
+  assert.equal(gains[0].gain.value, 0);
+  mixer.setSolo('music', false);
+  assert.equal(gains[0].gain.value, 0.5);
+
+  assert.deepEqual(mixer.seekFrame(72), { frame: 72, seconds: 3 });
+  assert.equal(sources[0].stopped, true);
+  assert.equal(sources[0].disconnected, true);
+  assert.deepEqual(sources[1].started, { when: 0, offset: 3 });
+  assert.deepEqual(mixer.seekFrame(240), { frame: 240, seconds: 10 });
+  assert.equal(sources.length, 2, 'duration <= offset skips creating source');
+  assert.deepEqual(mixer.pause(), { playing: false, frame: 240, seconds: 10 });
+  assert.equal(mixer.getSnapshot().playing, false);
+
+  // In-flight duplicate loadStems with unchanged URL reuses the pending promise (no duplicate fetch).
+  const beforeDedupFetches = fetches.length;
+  const inflightA = mixer.loadStems({ vo: '/slow.wav' });
+  const inflightB = mixer.loadStems({ vo: '/slow.wav' });
+  assert.equal(fetches.length, beforeDedupFetches + 1, 'in-flight duplicate loadStems must not refetch');
+  deferred.slow({ ok: true, status: 200, async arrayBuffer() { return new TextEncoder().encode('/slow.wav').buffer; } });
+  const [resA, resB] = await Promise.all([inflightA, inflightB]);
+  assert.equal(resA.find((x) => x.name === 'vo').ok, true);
+  assert.equal(resB.find((x) => x.name === 'vo').ok, true);
+  await mixer.loadStems({ vo: null });
+
+  // Stale concurrent loadStems race is ignored and clearing to null resets state.
+  const race1 = mixer.loadStems({ vo: '/slow.wav' });
+  await mixer.loadStems({ vo: '/fast.wav' });
+  deferred.slow({ ok: true, status: 200, async arrayBuffer() { return new TextEncoder().encode('/slow.wav').buffer; } });
+  const r1 = await race1;
+  assert.equal(r1.find((x) => x.name === 'vo').stale, true);
+  assert.equal(mixer.getSnapshot().tracks.find((t) => t.name === 'vo').url, '/fast.wav');
+  await mixer.loadStems({ vo: null });
+  assert.equal(mixer.getSnapshot().tracks.find((t) => t.name === 'vo').status, 'idle');
+  assert.equal(mixer.getSnapshot().tracks.find((t) => t.name === 'vo').loaded, false);
+
+  const beforeIdemFetches = fetches.length;
+  await mixer.loadStems({ vo: '/vo.wav' });
+  assert.equal(fetches.length, beforeIdemFetches + 1);
+  await mixer.loadStems({ vo: '/vo.wav' });
+  assert.equal(fetches.length, beforeIdemFetches + 1, 'duplicate loadStems with ready URL is idempotent');
+  mixer.play(24);
+  sources.at(-1).onended?.();
+  assert.equal(sources.at(-1).disconnected, true);
+  mixer.play(24);
+  mixer.dispose();
+  assert.equal(sources.at(-1).stopped, true);
+  assert.equal(sources.at(-1).disconnected, true);
+  assert.equal(gains.every((g) => g.disconnected), true);
+  assert.equal(ctxClosed, true);
+  assert.equal(mixer.getSnapshot().playing, false);
+  const afterDispose = await mixer.loadStems({ vo: '/after-dispose.wav' });
+  assert.equal(afterDispose.find((x) => x.name === 'vo').ok, false);
+  assert.equal(mixer.getSnapshot().tracks.find((t) => t.name === 'vo').url, '/vo.wav', 'loadStems after dispose must not mutate track url');
+});
+
+// 分轨用例共用的最小 AudioContext：够解码与起播即可。
+class StemAudioContext {
+  constructor() { this.destination = {}; }
+  createGain() { return { gain: { value: 1 }, connect() {}, disconnect() {} }; }
+  createBufferSource() { return { connect() {}, start() {}, stop() {}, disconnect() {} }; }
+  async decodeAudioData(buf) { return { tag: new TextDecoder().decode(buf), duration: 10 }; }
+  close() {}
+}
+
+const wavResponse = (url) => ({ ok: true, status: 200, async arrayBuffer() { return new TextEncoder().encode(url).buffer; } });
+const STEM_API = 'http://127.0.0.1:4321';
+const STEM_V1 = '/v1/films/f1/stems/vo.wav';
+// 每行：[说明, 混音器额外配置, stems 依次落在各轨上的 [原地址, 实际请求地址, 鉴权头]]；鉴权头为 undefined 即整个 init 都不得传。
+const STEM_BEARER_MATRIX = [
+  ['有 baseUrl：同源 /v1/（根相对、无前导斜杠、绝对）解析成 baseUrl 下的地址并带 Bearer', { baseUrl: `${STEM_API}/` }, [
+    [STEM_V1, `${STEM_API}${STEM_V1}`, 'Bearer tok'],
+    [' v1/films/f1/stems/music.wav ', `${STEM_API}/v1/films/f1/stems/music.wav`, 'Bearer tok'],
+    [` ${STEM_API}/v1/films/f1/stems/amb.wav `, `${STEM_API}/v1/films/f1/stems/amb.wav`, 'Bearer tok'],
+  ]],
+  ['有 baseUrl：跨源、协议相对、同源非 /v1/ 一律不带任何 headers', { baseUrl: `${STEM_API}/` }, [
+    ['https://evil.example/steal.wav', 'https://evil.example/steal.wav', undefined],
+    ['//evil.example/steal.wav', '//evil.example/steal.wav', undefined],
+    ['https://evil.example/v1/films/f1/stems/amb.wav', 'https://evil.example/v1/films/f1/stems/amb.wav', undefined],
+    ['//evil.example/v1/films/f1/stems/fx.wav', '//evil.example/v1/films/f1/stems/fx.wav', undefined],
+    [`${STEM_API}/stems/foley.wav`, `${STEM_API}/stems/foley.wav`, undefined],
+    ['stems/ui.wav', 'stems/ui.wav', undefined],
+  ]],
+  ...['data:text/plain,x', 'file:///x', '//evil.example'].map((baseUrl) => [
+    `baseUrl 不透明或不可解析（${baseUrl}）：Fail-Closed`, { baseUrl }, [[STEM_V1, STEM_V1, undefined]],
+  ]),
+  ['有 baseUrl 但 URLImpl 不可用：Fail-Closed', { baseUrl: STEM_API, URLImpl: null }, [[STEM_V1, STEM_V1, undefined]]],
+  ['无 baseUrl：只放行根相对 /v1/', {}, [
+    [STEM_V1, STEM_V1, 'Bearer tok'],
+    ['//evil.example/steal.wav', '//evil.example/steal.wav', undefined],
+    ['https://evil.example/v1/films/f1/stems/music.wav', 'https://evil.example/v1/films/f1/stems/music.wav', undefined],
+    ['/vo.wav', '/vo.wav', undefined],
+  ]],
+  ['没有 headers（无令牌）：同源 /v1/ 也不带鉴权头', { baseUrl: `${STEM_API}/`, headers: null }, [[STEM_V1, `${STEM_API}${STEM_V1}`, undefined]]],
+];
+
+test('PR290-P1-1 Same-Origin /v1/ Bearer Guard：分轨请求只给同源 /v1/ 地址带 Authorization', async (t) => {
+  for (const [label, extra, stems] of STEM_BEARER_MATRIX) {
+    const fetches = [];
+    const mixer = createStemAudioMixer({
+      AudioContextImpl: StemAudioContext, headers: { authorization: 'Bearer tok' }, ...extra,
+      fetchImpl: async (url, init) => { fetches.push([url, init]); return wavResponse(url); },
+    });
+    t.after(() => mixer.dispose());
+    const loaded = await mixer.loadStems(Object.fromEntries(stems.map(([raw], idx) => [AUDIO_STEM_TRACKS[idx], raw])));
+    assert.ok(loaded.filter((track) => track.url).every((track) => track.status === 'ready'), `${label}：不带鉴权头的分轨也照常加载`);
+    assert.deepEqual(
+      fetches,
+      stems.map(([, url, auth]) => [url, auth === undefined ? undefined : { headers: { authorization: auth } }]),
+      label,
+    );
+  }
+});
+
+// 每行：[说明, 从可切换的 fetchImpl 里挑出同步失败的实现, 首次失败的错误原文, 重试后的错误原文（null = 重试应成功）]。
+const STEM_SYNC_FAILURES = [
+  ['fetchImpl: null', () => null, 'fetch unavailable', 'fetch unavailable'],
+  ['fetchImpl: undefined', () => undefined, 'fetch unavailable', 'fetch unavailable'],
+  ['fetchImpl 同步抛错', (flaky) => flaky, 'sync boom', null],
+];
+
+test('PR290-P1-2 Non-TDZ Pending-Promise Cleanup：loadStems 在首个 await 前失败时不抛 ReferenceError，错误态落轨且可重试', async (t) => {
+  // fetchImpl: undefined 走的是默认参数 globalThis.fetch，置空后才是「取不到 fetch」。
+  const savedFetch = Object.getOwnPropertyDescriptor(globalThis, 'fetch');
+  Object.defineProperty(globalThis, 'fetch', { value: undefined, configurable: true, writable: true });
+  t.after(() => { if (savedFetch) Object.defineProperty(globalThis, 'fetch', savedFetch); else delete globalThis.fetch; });
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+
+  for (const [label, pick, firstError, retryError] of STEM_SYNC_FAILURES) {
+    let failing = true;
+    const fetches = [];
+    const flaky = (url) => {
+      if (failing) throw new Error('sync boom');
+      fetches.push(url);
+      return Promise.resolve(wavResponse(url));
+    };
+    const mixer = createStemAudioMixer({ AudioContextImpl: StemAudioContext, fetchImpl: pick(flaky) });
+    t.after(() => mixer.dispose());
+    const voOf = (results) => results.find((track) => track.name === 'vo');
+    const voState = () => mixer.getSnapshot().tracks.find((track) => track.name === 'vo');
+
+    const failed = voOf(await mixer.loadStems({ vo: STEM_V1 }));
+    assert.equal(failed.error, firstError, `${label}：必须拿到受控错误原文，而不是盖掉它的 ReferenceError`);
+    assert.deepEqual([failed.ok, failed.status], [false, 'error']);
+    assert.deepEqual([voState().status, voState().error, voState().loaded], ['error', firstError, false], `${label}：错误态记在轨上`);
+
+    failing = false;
+    const retry = mixer.loadStems({ vo: STEM_V1 });
+    const duplicate = mixer.loadStems({ vo: STEM_V1 });
+    assert.equal(voOf(await retry).error ?? null, retryError, `${label}：同一地址必须能重试`);
+    if (retryError === null) {
+      assert.equal(voOf(await duplicate).status, 'ready');
+      assert.deepEqual(fetches, [STEM_V1], `${label}：重试真的再发请求，在途期间重复加载复用同一个 Promise、只发一次`);
+      assert.equal(voState().status, 'ready');
+    }
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(unhandled, [], '同步失败不得留下 unhandledRejection');
 });

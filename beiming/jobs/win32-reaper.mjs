@@ -153,8 +153,9 @@ export function win32ReaperCachePath(tmpRoot = os.tmpdir()) {
 }
 
 /** Windows 自带 .NET Framework 4 编译器的候选路径（先 64 位后 32 位）。 */
-export function win32CscCandidates(env = process.env) {
-  const root = env.SystemRoot || env.windir || 'C:\\Windows';
+export function win32CscCandidates(env = {}) {
+  const safeEnv = env ?? {};
+  const root = safeEnv.SystemRoot || safeEnv.windir || 'C:\\Windows';
   return ['Framework64', 'Framework'].map((dir) => path.win32.join(root, 'Microsoft.NET', dir, 'v4.0.30319', 'csc.exe'));
 }
 
@@ -227,8 +228,8 @@ function discardBuild(target) {
 }
 
 let cache = null, building = null, retryAt = 0;
-async function buildWin32Reaper() {
-  const csc = win32CscCandidates().find((file) => fs.existsSync(file));
+async function buildWin32Reaper(env = {}) {
+  const csc = win32CscCandidates(env).find((file) => fs.existsSync(file));
   if (!csc) return null;
   cacheName = `beiming-win32-reaper-${randomUUID()}`;
   const target = win32ReaperCachePath(), src = `${target}.cs`;
@@ -250,7 +251,7 @@ async function buildWin32Reaper() {
 if (process.platform === 'win32') process.once('exit', () => { for (const target of compiled) discardBuild(target); });
 
 /** 并发作业共享一次编译，成功的产物按本进程记录的摘要复用。 */
-export function ensureWin32Reaper() {
+export function ensureWin32Reaper({ env } = {}) {
   if (process.platform !== 'win32') return Promise.resolve(null);
   if (building) return building;
   if (Date.now() < retryAt) return Promise.resolve(null);
@@ -261,7 +262,7 @@ export function ensureWin32Reaper() {
     retryAt = Date.now() + retryDelayMs;
     return Promise.resolve(null);
   }
-  building = buildWin32Reaper().catch(() => null).then(exe => {
+  building = buildWin32Reaper(env).catch(() => null).then(exe => {
     if (!exe) retryAt = Date.now() + retryDelayMs;
     return exe;
   }).finally(() => { building = null; });
@@ -273,7 +274,7 @@ export async function runWin32Reaper(options) {
   if (!Number.isInteger(options?.rootPid) || options.rootPid <= 4) return true;
   let timer;
   try {
-    const exe = await Promise.race([ensureWin32Reaper(), new Promise(resolve => { timer = setTimeout(resolve, coldWaitMs, null); })]);
+    const exe = await Promise.race([ensureWin32Reaper({ env: options?.env }), new Promise(resolve => { timer = setTimeout(resolve, coldWaitMs, null); })]);
     if (!exe) return false;
     const ok = (await runProcess(exe, win32ReaperArgs(options), runTimeoutMs)) === 0;
     if (!ok && cache?.target === exe) {
@@ -358,8 +359,8 @@ function reapWin32OrphansPowerShell(rootPid, spawnedAtMs, rootExitedAtMs) {
  * Windows 上主进程已先退出时 taskkill /PID 会因根进程不在而直接报错，按父进程链与创建时间补清残留后代。
  * 先用缓存编译的收割器（几十毫秒）；它不可用时才退回冷启 PowerShell 查 CIM 的旧路径。
  */
-export async function reapWin32Orphans(rootPid, spawnedAtMs, rootExitedAtMs = null) {
+export async function reapWin32Orphans(rootPid, spawnedAtMs, rootExitedAtMs = null, options = {}) {
   if (!Number.isInteger(rootPid) || rootPid <= 1) return;
-  if (await runWin32Reaper({ rootPid, spawnedAtMs, rootExitedAtMs })) return;
+  if (await runWin32Reaper({ rootPid, spawnedAtMs, rootExitedAtMs, env: options?.env })) return;
   await reapWin32OrphansPowerShell(rootPid, spawnedAtMs, rootExitedAtMs);
 }

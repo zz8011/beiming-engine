@@ -3,6 +3,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mountStripSurface } from './surface-strip-view.mjs';
 import {
   SCRUB_MAX_WIDTH, THUMB_WIDTH, cellFrames, createScrubber, createThumbLoader, filmSpan, frameAtRatio, parseFps, playFrameAt, shotAt,
 } from './surface-strip.mjs';
@@ -227,4 +228,48 @@ test('P1-3: createScrubber.dispose() 取消帧间等待定时器且不再触发 
   loader.resume();
   await tick();
   assert.equal(server.calls.length, 0, 'dispose 后 thumbLoader 不得再发任何试渲请求');
+});
+
+test('EXP-PR241-P2-3: 触控轻点在 pointerup 换帧不调 setPointerCapture；触控拖动与鼠标按下照常捕获', () => {
+  const captures = [];
+  const makeEl = (tag) => {
+    const listeners = new Map();
+    const node = {
+      tagName: tag.toUpperCase(), className: '', textContent: '', hidden: false, style: {}, dataset: {},
+      children: [], clientWidth: 480,
+      setAttribute() {}, getAttribute() { return null; },
+      classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } },
+      append(...items) { this.children.push(...items); },
+      replaceChildren(...items) { this.children = [...items]; },
+      addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
+      removeEventListener(type, fn) { const arr = listeners.get(type); if (arr) listeners.set(type, arr.filter((f) => f !== fn)); },
+      emit(type, ev) { for (const fn of listeners.get(type) ?? []) fn({ type, ...ev }); },
+      getBoundingClientRect() { return { left: 0, width: 480, height: 48 }; },
+      setPointerCapture(id) { captures.push(id); },
+    };
+    return node;
+  };
+  const seeks = [];
+  const ctrl = {
+    overlay: { shotId: 's01', frame: 0, baseRev: 1, ops: [], maxWidth: 640 },
+    stats: { lastProbe: null, pending: false, probing: false },
+    selectShot({ frame }) { this.overlay.frame = frame; },
+    dispatchProbe() { seeks.push(this.overlay.frame); return Promise.resolve({ ok: true }); },
+  };
+  const strip = mountStripSurface({ createElement: makeEl }, ctrl, { span });
+  const track = strip.el.children[1];
+
+  // (a) 触控轻点（pointerdown -> pointerup，未超拖动阈值）：换帧且不调用 setPointerCapture
+  track.emit('pointerdown', { pointerType: 'touch', pointerId: 11, button: 0, clientX: 240 });
+  track.emit('pointerup', { pointerType: 'touch', pointerId: 11, button: 0, clientX: 242 });
+  assert.equal(seeks.at(-1), 24);
+  assert.deepEqual(captures, [], 'pointerup 轻点严禁调用 setPointerCapture');
+
+  // (b) 触控拖动（pointerdown -> pointermove 超阈值）与鼠标按下：正常调用 setPointerCapture
+  track.emit('pointerdown', { pointerType: 'touch', pointerId: 22, button: 0, clientX: 100 });
+  track.emit('pointermove', { pointerType: 'touch', pointerId: 22, button: 0, clientX: 120 });
+  track.emit('pointerup', { pointerType: 'touch', pointerId: 22, button: 0, clientX: 120 });
+  track.emit('pointerdown', { pointerType: 'mouse', pointerId: 33, button: 0, clientX: 300 });
+  assert.deepEqual(captures, [22, 33]);
+  strip.dispose();
 });

@@ -4,6 +4,32 @@
 export const DEFAULT_MAX_IMAGE_CACHE_ENTRIES = 64;
 
 /**
+ * Same-Origin /v1/ Bearer Guard：取图与分轨共用的唯一判据。返回可以带 Bearer 去取的地址，其余一律 null。
+ * 无 baseUrl 时只放行同源 /v1/ 相对路径；有 baseUrl 但不可解析或 origin 不透明（data:/file:/协议相对等）
+ * 一律 Fail-Closed，绝不回落成字符串拼接——否则形如 //evil 的 baseUrl 会把 Bearer 带到外站。
+ */
+export function resolveProtectedUrl(rawUrl, { baseUrl = '', URLImpl = globalThis.URL } = {}) {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  const baseCandidate = String(baseUrl ?? '').trim().replace(/\/+$/, '')
+    || (globalThis.location?.origin && globalThis.location.origin !== 'null' ? globalThis.location.origin : '');
+  if (!baseCandidate) return trimmed.startsWith('/v1/') ? trimmed : null;
+  if (typeof URLImpl !== 'function') return null;
+  let parsedBase;
+  try { parsedBase = new URLImpl(baseCandidate); }
+  catch { return null; }
+  const apiOrigin = parsedBase.origin;
+  if (!apiOrigin || apiOrigin === 'null') return null;
+  try {
+    const parsed = new URLImpl(trimmed, `${baseCandidate.replace(/\/+$/, '')}/`);
+    return parsed.origin === apiOrigin && parsed.pathname.startsWith('/v1/') ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Fetch protected same-origin `/v1/*` images with Bearer auth into revocable Object URLs.
  * Foreign origins never receive the Bearer token.
  */
@@ -13,36 +39,12 @@ export function createAuthImageLoader({
   maxCacheEntries = DEFAULT_MAX_IMAGE_CACHE_ENTRIES,
 } = {}) {
   const cleanToken = String(token ?? '').trim();
-  const normalizedBaseUrl = String(baseUrl ?? '').trim().replace(/\/+$/, '');
   const cacheLimit = Number.isInteger(maxCacheEntries) && maxCacheEntries > 0
     ? maxCacheEntries
     : DEFAULT_MAX_IMAGE_CACHE_ENTRIES;
   const cache = new Map(), inFlight = new Map(), controllers = new Set(), pinned = new Set();
   const bindTokens = new WeakMap(); // 每个 <img> 的递增绑定代次，防止乱序异步回包覆盖更新的画面
   let disposed = false;
-
-  function resolveProtectedUrl(rawUrl) {
-    if (!cleanToken || typeof rawUrl !== 'string') return null;
-    const trimmed = rawUrl.trim();
-    if (!trimmed) return null;
-    const baseCandidate = normalizedBaseUrl
-      || (globalThis.location?.origin && globalThis.location.origin !== 'null' ? globalThis.location.origin : '');
-    // 无 baseUrl 时只放行同源 /v1/ 相对路径；有 baseUrl 但不可解析或 origin 不透明（data:/file:/协议相对等）
-    // 一律 Fail-Closed，绝不回落成字符串拼接——否则形如 //evil 的 baseUrl 会把 Bearer 带到外站。
-    if (!baseCandidate) return trimmed.startsWith('/v1/') ? trimmed : null;
-    if (typeof URLImpl !== 'function') return null;
-    let parsedBase;
-    try { parsedBase = new URLImpl(baseCandidate); }
-    catch { return null; }
-    const apiOrigin = parsedBase.origin;
-    if (!apiOrigin || apiOrigin === 'null') return null;
-    try {
-      const parsed = new URLImpl(trimmed, `${baseCandidate.replace(/\/+$/, '')}/`);
-      return parsed.origin === apiOrigin && parsed.pathname.startsWith('/v1/') ? parsed.href : null;
-    } catch {
-      return null;
-    }
-  }
 
   function revokeUrl(objUrl) {
     if (objUrl && typeof URLImpl?.revokeObjectURL === 'function') URLImpl.revokeObjectURL(objUrl);
@@ -82,8 +84,9 @@ export function createAuthImageLoader({
     if (!img || !rawUrl || disposed) return Promise.resolve(null);
     const token = (bindTokens.get(img) ?? 0) + 1;
     bindTokens.set(img, token);
-    const targetUrl = resolveProtectedUrl(rawUrl);
-    if (!targetUrl || typeof fetchImpl !== 'function' || typeof URLImpl?.createObjectURL !== 'function') {
+    const targetUrl = resolveProtectedUrl(rawUrl, { baseUrl, URLImpl });
+    // 没有令牌就谈不上「受保护」：按普通地址加载。
+    if (!cleanToken || !targetUrl || typeof fetchImpl !== 'function' || typeof URLImpl?.createObjectURL !== 'function') {
       if (disposed || bindTokens.get(img) !== token) return Promise.resolve(null);
       img.src = rawUrl;
       return Promise.resolve(rawUrl);

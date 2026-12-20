@@ -380,7 +380,7 @@ test('集成：时间条 50 镜长片缩放虚拟化、切分/选区循环播/�
   assert.equal(dom.probe.querySelectorAll('.wb-reel-cut').length, 1);
 
   app.selectFrame({ shotId: 's01', frame: 2 });
-  const cutRowBtn = dom.review.querySelectorAll('.wb-rev-frame').find((b) => b.textContent === '0030–0036');
+  const cutRowBtn = dom.review.querySelectorAll('.wb-rev-frame').find((b) => b.textContent === '[0030, 0036)');
   assert.ok(cutRowBtn);
   cutRowBtn.dispatch('click');
   assert.equal(app.probeController.overlay.shotId, 's02', '修改单中无 shotId 的删段条目跳帧必须按帧号落到 s02');

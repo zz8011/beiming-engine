@@ -1,6 +1,9 @@
 // 北冥引擎 · 工作台「修改单」纯浏览器状态、归一化、导入导出与聊天文本拼装（零 Node 导入）。
 // SPDX-License-Identifier: MIT
 
+import { formatCoord, formatFrameRange, pad4 } from './dom.mjs';
+export { formatCoord };
+
 export const REVIEW_SCHEMA = 'beiming.workbench-review/1';
 export const REVIEW_CATEGORIES = Object.freeze(['构图', '光影', '动作', '字幕', '声音', '其他']);
 
@@ -11,7 +14,6 @@ const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const EDIT_RANK = Object.freeze({ split: 0, cut_range: 1, range_note: 2, trim: 3, reorder: 4 });
 
 const isPlain = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-const pad4 = (n) => String(Math.max(0, Math.trunc(Number(n) || 0))).padStart(4, '0');
 const sameStrings = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 const normCat = (raw, fb = '其他') => (typeof raw === 'string' && CAT_SET.has(raw) ? raw : fb);
 const cleanStr = (v) => (typeof v === 'string' ? v.trim() : '');
@@ -279,8 +281,8 @@ const sortEdits = (list) => list.map(cloneEdit).sort((a, b) => (
 function formatEditLine(e) {
   const tail = e.note ? `：${e.note}` : '';
   if (e.type === 'split') return `- [${e.shotId ? `${e.shotId} ` : ''}第 ${pad4(e.atFrame)} 帧] 切分${tail}`;
-  if (e.type === 'cut_range') return `- [第 ${pad4(e.startFrame)}–${pad4(e.endFrame)} 帧] 删段${tail}`;
-  if (e.type === 'range_note') return `- [第 ${pad4(e.startFrame)}–${pad4(e.endFrame)} 帧] [${e.category}] 区间批注：${e.note}`;
+  if (e.type === 'cut_range') return `- [帧区间 ${formatFrameRange(e.startFrame, e.endFrame)}，共 ${e.endFrame - e.startFrame} 帧] 删段${tail}`;
+  if (e.type === 'range_note') return `- [帧区间 ${formatFrameRange(e.startFrame, e.endFrame)}，共 ${e.endFrame - e.startFrame} 帧] [${e.category}] 区间批注：${e.note}`;
   if (e.type === 'trim') return `- [${e.shotId} ${e.edge === 'start' ? '入点' : '出点'}] 调长 ${e.deltaFrames > 0 ? `+${e.deltaFrames}` : e.deltaFrames}f（${pad4(e.fromFrame)} → ${pad4(e.toFrame)}）${tail}`;
   return `- 镜头重排：${e.fromOrder.join(' → ')} 改为 ${e.toOrder.join(' → ')}${tail}`;
 }
