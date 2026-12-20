@@ -2553,6 +2553,137 @@ test('sbom-guard (negative+positive PR272 P1-3): pyproject.toml PEP 621 license.
   assert.equal(resOk.report.pass, true);
 });
 
+test('sbom-guard (negative+positive PR280 Codex P1): PEP 639 project.license-files glob expansion enforces boundaries, symlinks, copyleft, and non-empty match', (t) => {
+  // 1a. Valid PEP 639 glob LICEN[CS]E* with license = "MIT" matching LICENSE and LICENCE.txt
+  const dirOk = makeTempFixture(t);
+  fs.writeFileSync(path.join(dirOk, 'pyproject.toml'), '[project]\nname = "py-glob-ok"\nversion = "0.1.0"\nlicense = "MIT"\nlicense-files = ["LICEN[CS]E*", "licenses/**/*.txt"]\n', 'utf8');
+  fs.writeFileSync(path.join(dirOk, 'LICENSE'), 'MIT License\n', 'utf8');
+  fs.writeFileSync(path.join(dirOk, 'LICENCE.txt'), 'Apache License 2.0\n', 'utf8');
+  fs.mkdirSync(path.join(dirOk, 'licenses', 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(dirOk, 'licenses', 'sub', 'NOTICE.txt'), 'BSD 3-Clause License\n', 'utf8');
+  const resOk = runGuard(dirOk, ['--skip-installed-python']);
+  assert.equal(resOk.status, 0, `expected valid PEP 639 globs to pass, got ${JSON.stringify(resOk.report.violations)}`);
+  assert.equal(resOk.report.pass, true);
+
+  // 1b. Valid PEP 639 glob with sha256-pinned exception (no SPDX license field) passes; tamper fails closed
+  const dirPin = makeTempFixture(t);
+  const pyText = '[project]\nname = "py-glob-pin"\nversion = "0.1.0"\nlicense-files = ["LICEN[CS]E*"]\n';
+  const licText = 'Permission is hereby granted, free of charge, MIT-style text.\n';
+  fs.writeFileSync(path.join(dirPin, 'pyproject.toml'), pyText, 'utf8');
+  fs.writeFileSync(path.join(dirPin, 'LICENSE'), licText, 'utf8');
+  const customPolicyPath = path.join(dirPin, 'policy.json');
+  const basePolicy = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'license-sbom-policy.json'), 'utf8'));
+  basePolicy.reviewedUnlicensedPythonPackages = [
+    {
+      path: 'pyproject.toml',
+      name: 'py-glob-pin',
+      version: '0.1.0',
+      sha256: sha256LfNormalized(pyText),
+      licenseFileSha256: sha256LfNormalized(licText),
+      licenseFilesSha256: { LICENSE: sha256LfNormalized(licText) },
+      reason: 'test sha256-pinned PEP 639 glob',
+    },
+  ];
+  fs.writeFileSync(customPolicyPath, JSON.stringify(basePolicy, null, 2), 'utf8');
+  const resPinOk = runGuard(dirPin, ['--skip-installed-python', '--policy', customPolicyPath]);
+  assert.equal(resPinOk.status, 0, `expected pinned PEP 639 glob to pass, got ${JSON.stringify(resPinOk.report.violations)}`);
+  assert.equal(resPinOk.report.pass, true);
+
+  fs.writeFileSync(path.join(dirPin, 'LICENSE'), `${licText}extra\n`, 'utf8');
+  const resPinTamper = runGuard(dirPin, ['--skip-installed-python', '--policy', customPolicyPath]);
+  assert.equal(resPinTamper.status, 4);
+  assert.equal(resPinTamper.report.pass, false);
+  assert.ok(resPinTamper.report.violations.some(v => v.rule === 'UNAPPROVED_LICENSE'));
+
+  // 2. Glob matching a GPLv3 file (direct and nested **) MUST fail closed
+  const dirGpl = makeTempFixture(t);
+  fs.writeFileSync(path.join(dirGpl, 'pyproject.toml'), '[project]\nname = "py-glob-gpl"\nversion = "0.1.0"\nlicense = "MIT"\nlicense-files = ["LICEN[CS]E*"]\n', 'utf8');
+  fs.writeFileSync(path.join(dirGpl, 'LICENSE'), 'MIT License\n', 'utf8');
+  fs.writeFileSync(path.join(dirGpl, 'LICENCE-GPL'), 'GNU GENERAL PUBLIC LICENSE\nVersion 3\n', 'utf8');
+  const resGpl = runGuard(dirGpl, ['--skip-installed-python']);
+  assert.equal(resGpl.status, 4);
+  assert.equal(resGpl.report.pass, false);
+  assert.ok(resGpl.report.violations.some(v => v.rule === 'COPYLEFT_LICENSE_DENIED' && v.package === 'py-glob-gpl'));
+
+  const dirNestedGpl = makeTempFixture(t);
+  fs.writeFileSync(path.join(dirNestedGpl, 'pyproject.toml'), '[project]\nname = "py-glob-nested-gpl"\nversion = "0.1.0"\nlicense = "MIT"\nlicense-files = ["licenses/**/*.txt"]\n', 'utf8');
+  fs.mkdirSync(path.join(dirNestedGpl, 'licenses', 'deep'), { recursive: true });
+  fs.writeFileSync(path.join(dirNestedGpl, 'licenses', 'deep', 'COPYING.txt'), 'GNU AFFERO GENERAL PUBLIC LICENSE\nVersion 3\n', 'utf8');
+  const resNestedGpl = runGuard(dirNestedGpl, ['--skip-installed-python']);
+  assert.equal(resNestedGpl.status, 4);
+  assert.equal(resNestedGpl.report.pass, false);
+  assert.ok(resNestedGpl.report.violations.some(v => v.rule === 'COPYLEFT_LICENSE_DENIED' && v.package === 'py-glob-nested-gpl'));
+
+  // 3. Glob matching a symlinked file or symlinked directory MUST fail closed with zero canary exfiltration
+  const outsideDir = makeTempFixture(t);
+  const canary = 'PEP639_GLOB_CANARY_98d7e6f5';
+  const outsideLic = path.join(outsideDir, 'secret.txt');
+  fs.writeFileSync(outsideLic, `${canary}\n`, 'utf8');
+
+  const dirSymFile = makeTempFixture(t);
+  writeNpmLockFixture(dirSymFile, 'safe-mit', '1.0.0', 'MIT');
+  fs.writeFileSync(path.join(dirSymFile, 'pyproject.toml'), '[project]\nname = "py-glob-symfile"\nversion = "0.1.0"\nlicense = "MIT"\nlicense-files = ["LICEN[CS]E*"]\n', 'utf8');
+  fs.writeFileSync(path.join(dirSymFile, 'LICENSE'), 'MIT License\n', 'utf8');
+  fs.symlinkSync(outsideLic, path.join(dirSymFile, 'LICENCE-LINK'));
+  const resSymFile = runGuard(dirSymFile, ['--skip-installed-python']);
+  assert.equal(resSymFile.status, 4);
+  assert.equal(resSymFile.report.pass, false);
+  assert.ok(resSymFile.report.violations.some(v => v.rule === 'SYMLINK_MANIFEST_DENIED' && v.package === 'py-glob-symfile'));
+  assert.equal(`${JSON.stringify(resSymFile.report)}\n${resSymFile.stderr}`.includes(canary), false);
+
+  const dirSymDir = makeTempFixture(t);
+  writeNpmLockFixture(dirSymDir, 'safe-mit', '1.0.0', 'MIT');
+  fs.writeFileSync(path.join(dirSymDir, 'pyproject.toml'), '[project]\nname = "py-glob-symdir"\nversion = "0.1.0"\nlicense = "MIT"\nlicense-files = ["licenses/*.txt"]\n', 'utf8');
+  fs.symlinkSync(outsideDir, path.join(dirSymDir, 'licenses'));
+  const resSymDir = runGuard(dirSymDir, ['--skip-installed-python']);
+  assert.equal(resSymDir.status, 4);
+  assert.equal(resSymDir.report.pass, false);
+  assert.ok(resSymDir.report.violations.some(v => v.rule === 'SYMLINK_MANIFEST_DENIED' && v.package === 'py-glob-symdir'));
+  assert.equal(`${JSON.stringify(resSymDir.report)}\n${resSymDir.stderr}`.includes(canary), false);
+
+  const dirGlobstarSymDir = makeTempFixture(t);
+  writeNpmLockFixture(dirGlobstarSymDir, 'safe-mit', '1.0.0', 'MIT');
+  fs.mkdirSync(path.join(dirGlobstarSymDir, 'licenses'), { recursive: true });
+  fs.symlinkSync(outsideDir, path.join(dirGlobstarSymDir, 'licenses', 'ext'));
+  fs.writeFileSync(path.join(dirGlobstarSymDir, 'pyproject.toml'), '[project]\nname = "py-glob-gs-sym"\nversion = "0.1.0"\nlicense = "MIT"\nlicense-files = ["licenses/**/*.txt"]\n', 'utf8');
+  const resGsSym = runGuard(dirGlobstarSymDir, ['--skip-installed-python']);
+  assert.equal(resGsSym.status, 4);
+  assert.equal(resGsSym.report.pass, false);
+  assert.ok(resGsSym.report.violations.some(v => v.rule === 'SYMLINK_MANIFEST_DENIED' && v.package === 'py-glob-gs-sym'));
+  assert.equal(`${JSON.stringify(resGsSym.report)}\n${resGsSym.stderr}`.includes(canary), false);
+
+  // 4. Glob with "..", absolute path, backslash, or malformed character class MUST fail closed
+  for (const [label, pat, expectedRule] of [
+    ['parent traversal', '../LICEN[CS]E*', 'SYMLINK_MANIFEST_DENIED'],
+    ['embedded traversal', 'licenses/../LICEN[CS]E*', 'SYMLINK_MANIFEST_DENIED'],
+    ['absolute path', '/etc/LICEN*', 'SYMLINK_MANIFEST_DENIED'],
+    ['backslash separator', 'licenses\\\\*.txt', 'UNAPPROVED_LICENSE'],
+    ['unclosed bracket', 'LICEN[CS', 'UNAPPROVED_LICENSE'],
+  ]) {
+    const dirBad = makeTempFixture(t);
+    fs.writeFileSync(path.join(dirBad, 'pyproject.toml'), `[project]\nname = "py-glob-bad"\nversion = "0.1.0"\nlicense = "MIT"\nlicense-files = ["${pat}"]\n`, 'utf8');
+    const resBad = runGuard(dirBad, ['--skip-installed-python']);
+    assert.equal(resBad.status, 4, `[${label}] expected exit 4`);
+    assert.equal(resBad.report.pass, false);
+    assert.ok(
+      resBad.report.violations.some(v => v.rule === expectedRule && v.package === 'py-glob-bad'),
+      `[${label}] expected ${expectedRule}, got ${JSON.stringify(resBad.report.violations)}`,
+    );
+  }
+
+  // 5. Glob matching 0 files MUST fail closed with MISSING_LICENSE
+  const dirEmpty = makeTempFixture(t);
+  fs.writeFileSync(path.join(dirEmpty, 'pyproject.toml'), '[project]\nname = "py-glob-empty"\nversion = "0.1.0"\nlicense = "MIT"\nlicense-files = ["LICEN[CS]E*"]\n', 'utf8');
+  fs.writeFileSync(path.join(dirEmpty, 'README.md'), 'not a license\n', 'utf8');
+  const resEmpty = runGuard(dirEmpty, ['--skip-installed-python']);
+  assert.equal(resEmpty.status, 4);
+  assert.equal(resEmpty.report.pass, false);
+  assert.ok(
+    resEmpty.report.violations.some(v => v.rule === 'MISSING_LICENSE' && v.package === 'py-glob-empty'),
+    `expected MISSING_LICENSE for 0-match glob, got ${JSON.stringify(resEmpty.report.violations)}`,
+  );
+});
+
 // ───────────────────────── Real Repository Full Scan ─────────────────────────
 
 test('sbom-guard (positive): real beiming-engine dependency tree passes with non-zero denominator', () => {
