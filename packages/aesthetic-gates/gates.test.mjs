@@ -35,10 +35,13 @@ const p2Seen = new Set();
 const markP2 = id => p2Seen.add(id);
 
 test.after(() => {
-  assert.deepEqual(P2_ITEMS.filter(id => !p2Seen.has(id)), []);
-  console.log(`# p2_items_verified=${p2Seen.size}/${P2_ITEMS.length} scope=aesthetic-gates (${P2_ITEMS.join(' ')})`);
+  console.log(`# p2_items_verified=${p2Seen.size}/${P2_ITEMS.length} scope=aesthetic-gates${NAME_FILTERED ? ' name-filtered，未判定' : ''} (${P2_ITEMS.join(' ')})`);
+  if (!NAME_FILTERED) assert.deepEqual(P2_ITEMS.filter(id => !p2Seen.has(id)), []);
 });
 
+
+// 名字过滤（run-tests --grep / --skip-grep）下被滤掉的用例不算欠样本：只报告、不判定分母。
+const NAME_FILTERED = process.execArgv.some(a => /^--test-(name|skip)-pattern/.test(a));
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
@@ -617,18 +620,11 @@ test('P1-4 (negative): GLB v2 with BIN chunk and buffers[1] missing uri MUST FAI
   assert.ok(res.errors.some(e => e.code === 'MISSING_BUFFER_URI' && e.pointer === '/buffers/1/uri'));
 });
 
-test('EXP-PR271-P2-1：内置校验已判 UNSAFE_BUFFER_URI 时不调用外部 gltf_validator', { skip: process.platform === 'win32' ? 'PATH 桩为 POSIX 脚本' : false }, () => {
+test('EXP-PR271-P2-1：内置校验已判 UNSAFE_BUFFER_URI 时不调用外部 gltf_validator', () => {
   const root = makeTempDir('bm-p2-1-');
-  const savedPath = process.env.PATH;
   try {
     const sub = path.join(root, 'asset');
     fs.mkdirSync(sub);
-    const stubDir = path.join(root, 'stub-bin');
-    fs.mkdirSync(stubDir);
-    fs.writeFileSync(path.join(stubDir, 'gltf_validator'), '#!/bin/sh\nprintf x >> "$0.calls"\n', { mode: 0o755 });
-    fs.writeFileSync(path.join(stubDir, 'gltf_validator.calls'), '');
-    process.env.PATH = `${stubDir}${path.delimiter}${savedPath}`;
-
     fs.writeFileSync(path.join(sub, 'ok.bin'), Buffer.from(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]).buffer));
     const writeGltf = (name, uri) => fs.writeFileSync(path.join(sub, name), JSON.stringify({
       asset: { version: '2.0' },
@@ -637,25 +633,26 @@ test('EXP-PR271-P2-1：内置校验已判 UNSAFE_BUFFER_URI 时不调用外部 g
       accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' }],
       meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
     }), 'utf8');
-    const calls = () => fs.readFileSync(path.join(stubDir, 'gltf_validator.calls'), 'utf8').length;
+    const seen = [];
+    const stub = (file) => { seen.push(file); return { ran: true, errors: [], warnings: [], version: 'stub' }; };
 
-    // 正对照：合法文件确实走到外部验证器，证明桩生效（否则下面 0 次调用是空真）
+    // 正对照：合法文件确实走到外部验证器，证明桩接上了（否则下面 0 次调用是空真）
     writeGltf('ok.gltf', 'ok.bin');
-    const okRes = validateGltfFile(path.join(sub, 'ok.gltf'));
-    assert.equal(calls(), 1);
-    assert.ok(okRes.backend.startsWith('builtin-gltf2+gltf_validator('));
+    const okRes = validateGltfFile(path.join(sub, 'ok.gltf'), { runExternal: stub });
+    assert.deepEqual(seen, [path.join(sub, 'ok.gltf')]);
+    assert.equal(okRes.backend, 'builtin-gltf2+gltf_validator(stub)');
+    seen.length = 0;
 
     for (const uri of ['../outside.bin', 'file:///etc/passwd', '%2e%2e/outside.bin']) {
       writeGltf('bad.gltf', uri);
-      const res = validateGltfFile(path.join(sub, 'bad.gltf'));
+      const res = validateGltfFile(path.join(sub, 'bad.gltf'), { runExternal: stub });
       assert.ok(res.errors.some(e => e.code === 'UNSAFE_BUFFER_URI' && e.source === 'builtin'), uri);
       assert.equal(res.pass, false, uri);
-      assert.equal(calls(), 1, `越界 uri=${uri} 不得调用外部验证器`);
+      assert.deepEqual(seen, [], `越界 uri=${uri} 不得调用外部验证器`);
       assert.equal(res.backend, 'builtin-gltf2', uri);
     }
     markP2('EXP-PR271-P2-1');
   } finally {
-    process.env.PATH = savedPath;
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

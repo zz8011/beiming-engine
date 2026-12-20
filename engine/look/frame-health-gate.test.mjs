@@ -13,6 +13,9 @@ import {
   evaluateNeutralConsistency,
 } from './frame-health-gate.js';
 
+
+// 名字过滤（run-tests --grep / --skip-grep）下被滤掉的用例不算欠样本：只报告、不判定分母。
+const NAME_FILTERED = process.execArgv.some(a => /^--test-(name|skip)-pattern/.test(a));
 let caseCount = 0;
 const countCase = () => { caseCount += 1; };
 
@@ -24,9 +27,9 @@ const markP2 = id => p2Seen.add(id);
 after(() => {
   assert.ok(caseCount >= 10, `expected >= 10 executed cases, got ${caseCount}`);
   console.log(`# frame_health_cases=${caseCount}`);
-  const missing = P2_ITEMS.filter(id => !p2Seen.has(id));
+  const missing = NAME_FILTERED ? [] : P2_ITEMS.filter(id => !p2Seen.has(id));
   assert.deepEqual(missing, [], `p2 未取到样本: ${missing.join(', ')}`);
-  console.log(`# p2_items_verified=${p2Seen.size}/${P2_ITEMS.length} scope=frame-health-gate (${P2_ITEMS.join(' ')})`);
+  console.log(`# p2_items_verified=${p2Seen.size}/${P2_ITEMS.length} scope=frame-health-gate${NAME_FILTERED ? ' name-filtered，未判定' : ''} (${P2_ITEMS.join(' ')})`);
 });
 
 function makeFloatFrame(width, height, r = 0.25, g = 0.45, b = 0.65, a = 1) {

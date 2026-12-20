@@ -17,14 +17,17 @@ const lock = loadPolyhavenLock();
 const clone = () => structuredClone(lock);
 const tmp = mkdtempSync(path.join(os.tmpdir(), 'beiming-polyhaven-'));
 after(() => rmSync(tmp, { recursive: true, force: true }));
+
+// 名字过滤（run-tests --grep / --skip-grep）下被滤掉的用例不算欠样本：只报告、不判定分母。
+const NAME_FILTERED = process.execArgv.some(a => /^--test-(name|skip)-pattern/.test(a));
 const md5 = b => createHash('md5').update(b).digest('hex');
 // 逐条 P2 的真实样本登记：子进程脚本 exit 0（其中断言全部通过）后父进程才记一笔，缺一条即整文件 FAIL。
 const P2_ITEMS = ['EXP-PR259-P2-2', 'EXP-PR259-P2-4'];
 const p2Seen = new Set();
 const markP2 = (...ids) => ids.forEach(id => { assert.ok(P2_ITEMS.includes(id), id); p2Seen.add(id); });
 after(() => {
-  assert.deepEqual(P2_ITEMS.filter(id => !p2Seen.has(id)), []);
-  console.log(`# p2_items_verified=${p2Seen.size}/${P2_ITEMS.length} scope=polyhaven (${P2_ITEMS.join(' ')})`);
+  console.log(`# p2_items_verified=${p2Seen.size}/${P2_ITEMS.length} scope=polyhaven${NAME_FILTERED ? ' name-filtered，未判定' : ''} (${P2_ITEMS.join(' ')})`);
+  if (!NAME_FILTERED) assert.deepEqual(P2_ITEMS.filter(id => !p2Seen.has(id)), []);
 });
 const sha256 = b => createHash('sha256').update(b).digest('hex');
 const bytes = Buffer.from('#?RADIANCE\nbeiming polyhaven offline fixture\n'.repeat(64));
