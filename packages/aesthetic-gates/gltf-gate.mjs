@@ -518,7 +518,8 @@ function runExternalGltfValidator(filePath) {
   return { ran: true, errors, warnings, version: report?.validatorVersion || null };
 }
 
-export function validateGltfFile(filePath, { useExternal = true } = {}) {
+// runExternal 可注入：外部验证器的调用与否要能在无 PATH 桩的平台上（Windows）做确定性断言。
+export function validateGltfFile(filePath, { useExternal = true, runExternal = runExternalGltfValidator } = {}) {
   const abs = path.resolve(filePath);
   const ext = path.extname(abs).toLowerCase();
   const format = ext === '.glb' ? 'glb' : 'gltf';
@@ -529,7 +530,7 @@ export function validateGltfFile(filePath, { useExternal = true } = {}) {
   // 越界/危险 uri 一旦过完内置校验，就不再交给外部验证器解析资源：它对路径的约束比本门禁松。
   const unsafeResource = builtin.errors.some(e => e.code === 'UNSAFE_BUFFER_URI');
   if (useExternal && !unsafeResource) {
-    external = runExternalGltfValidator(abs);
+    external = runExternal(abs);
   }
 
   const errors = builtin.errors.concat(external.errors);
