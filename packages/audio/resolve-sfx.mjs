@@ -10,7 +10,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { openSqliteWalSync, withSqliteTxSync } from '../../core/foundation/sqlite-runtime.mjs';
+import { SYNC_TX_TIMEOUT_MS, openSqliteWalSync, withSqliteTxSync } from '../../core/foundation/sqlite-runtime.mjs';
 import { atomicTempPath, atomicWriteFileSync } from '../../core/foundation/atomic-fs.mjs';
 import {
   ALLOWED_LICENSES,
@@ -284,10 +284,11 @@ function isLockPublishedAfterError(lockPath, cueKey, entry, err) {
 }
 
 // SQLite 的进程级写锁只覆盖重读、并发败者判定、音频提交和原子发布，进程退出后由操作系统释放。
+// 事务内含音频与锁文件原子落盘（含 Windows NTFS fsyncSync/renameSync），使用 SYNC_TX_TIMEOUT_MS 避免多进程排队触发 5s SQLITE_BUSY。
 function publishEntry(lockPath, base, cacheDir, resolved, entry, staged) {
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
   const guardPath = guardPathFor(lockPath);
-  const guard = openSqliteWalSync(guardPath);
+  const guard = openSqliteWalSync(guardPath, { busyTimeoutMs: SYNC_TX_TIMEOUT_MS });
   try {
     assertGuardPathsSafe(guardPath, path.basename(lockPath));
     return withSqliteTxSync(guard.db, () => {
@@ -314,7 +315,7 @@ function publishEntry(lockPath, base, cacheDir, resolved, entry, staged) {
         throw publishErr;
       }
       return resolved;
-    });
+    }, { timeoutMs: SYNC_TX_TIMEOUT_MS });
   } finally {
     guard.close();
   }

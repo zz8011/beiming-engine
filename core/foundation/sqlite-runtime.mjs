@@ -17,6 +17,8 @@ export const SYNC_TX_TIMEOUT_MS = 30_000;
 export const TX_RETRIES = 5;
 const SYNC_SLICE_BASE_MS = 4;
 const SYNC_SLICE_MAX_MS = 18;
+const FAST_BACKOFF_BASE_MS = 4;
+const FAST_BACKOFF_MAX_MS = 50;
 const OPEN_FAST_RETRIES = TX_RETRIES * 4;
 const SQLITE_WARNING = /SQLite is an experimental feature/;
 const BUSY_CODES = new Set([5, 6]); // SQLITE_BUSY、SQLITE_LOCKED
@@ -48,6 +50,24 @@ function nextSyncBusySliceMs(attempt, remainingMs) {
   const min = Math.min(SYNC_SLICE_BASE_MS, cap);
   const jittered = min + Math.floor(Math.random() * (cap - min + 1));
   return Math.max(1, Math.min(Math.floor(remainingMs), jittered));
+}
+
+function nextFastBackoffMs(fastAttempt, remainingMs) {
+  if (remainingMs <= 0) return 0;
+  const cap = Math.min(FAST_BACKOFF_BASE_MS * 2 ** Math.min(fastAttempt - 1, 4), FAST_BACKOFF_MAX_MS);
+  const min = Math.max(1, Math.ceil(cap / 2));
+  const jittered = min + Math.floor(Math.random() * (cap - min + 1));
+  return Math.min(remainingMs, jittered);
+}
+
+// 仅在 SQLite 绕过原生 busy_timeout 睡眠返回 <1ms 瞬时 SQLITE_BUSY（如 Windows WAL 关闭删 -wal/-shm、
+// 恢复或锁升级切换窗口）时走有界指数抖动退避，防止 0ms 紧循环瞬间耗尽重试，并保持无阻塞原语依赖（INV-05）。
+function waitFastBackoffSync(fastAttempt, remainingMs) {
+  const delayMs = nextFastBackoffMs(fastAttempt, remainingMs);
+  if (delayMs <= 0) return;
+  const until = performance.now() + delayMs;
+  let now = performance.now();
+  while (now < until) now = performance.now();
 }
 
 function readBusyTimeout(db) {
@@ -126,6 +146,7 @@ export function openSqliteWalSync(file, { busyTimeoutMs = BUSY_TIMEOUT_MS, readO
       if (now - attemptStart < 1) {
         fastRetries += 1;
         if (fastRetries > OPEN_FAST_RETRIES) throw err;
+        waitFastBackoffSync(fastRetries, deadline - now);
       } else {
         fastRetries = 0;
       }
@@ -345,9 +366,15 @@ export function withSqliteBusyRetrySync(db, fn, opts = {}) {
       const now = performance.now();
       const canRetry = isSqliteBusy(err) && retries > 0 && budgetMs > 0 && now < deadline;
       if (canRetry) {
-        if (savedTimeout === null || now - attemptStart < 1) {
+        if (savedTimeout === null) {
           fastRetries += 1;
           if (fastRetries <= retries) continue;
+        } else if (now - attemptStart < 1) {
+          fastRetries += 1;
+          if (fastRetries <= retries) {
+            waitFastBackoffSync(fastRetries, deadline - now);
+            continue;
+          }
         } else {
           fastRetries = 0;
           continue;
@@ -398,9 +425,15 @@ export function withSqliteTxSync(db, fn, opts = {}) {
         const now = performance.now();
         const canRetry = isSqliteBusy(err) && retries > 0 && budgetMs > 0 && now < deadline;
         if (canRetry) {
-          if (savedTimeout === null || now - attemptStart < 1) {
+          if (savedTimeout === null) {
             fastRetries += 1;
             if (fastRetries <= retries) continue;
+          } else if (now - attemptStart < 1) {
+            fastRetries += 1;
+            if (fastRetries <= retries) {
+              waitFastBackoffSync(fastRetries, deadline - now);
+              continue;
+            }
           } else {
             fastRetries = 0;
             continue;
@@ -412,15 +445,28 @@ export function withSqliteTxSync(db, fn, opts = {}) {
         }
         throw err;
       }
+      const txStart = performance.now();
       try {
         if (timeoutChanged) {
-          restoreBusyTimeout(db, savedTimeout, false);
-          timeoutChanged = false;
+          const remaining = Math.max(0, Math.floor(deadline - txStart));
+          const bodyTimeout = budgetMs > 0
+            ? Math.max(savedTimeout, Math.min(budgetMs, Math.max(1, remaining)))
+            : savedTimeout;
+          if (bodyTimeout === savedTimeout) {
+            restoreBusyTimeout(db, savedTimeout, false);
+            timeoutChanged = false;
+          } else {
+            db.exec(`PRAGMA busy_timeout = ${bodyTimeout}`);
+          }
         }
         const value = fn(db);
         if (isThenable(value)) throw new TypeError('withSqliteTxSync: 事务回调必须是同步函数，不能返回 Promise');
         db.exec('COMMIT');
         inTransaction = false;
+        if (timeoutChanged) {
+          restoreBusyTimeout(db, savedTimeout, false);
+          timeoutChanged = false;
+        }
         return value;
       } catch (err) {
         let rollbackErr;
@@ -437,7 +483,12 @@ export function withSqliteTxSync(db, fn, opts = {}) {
         const now = performance.now();
         txBodyRetries += 1;
         const canRetry = isSqliteBusy(err) && retries > 0 && txBodyRetries <= retries && budgetMs > 0 && now < deadline;
-        if (canRetry) continue;
+        if (canRetry) {
+          if (savedTimeout !== null && now - txStart < 1) {
+            waitFastBackoffSync(txBodyRetries, deadline - now);
+          }
+          continue;
+        }
         throw err;
       }
     }

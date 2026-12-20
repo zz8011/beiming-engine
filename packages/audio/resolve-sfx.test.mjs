@@ -10,8 +10,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import { AtomicWriteError } from '../../core/foundation/atomic-fs.mjs';
-import { importSqlite } from '../../core/foundation/sqlite-runtime.mjs';
+import { importSqlite, openSqliteWalSync } from '../../core/foundation/sqlite-runtime.mjs';
 import * as audio from './index.mjs';
 
 function makeTempDir(t, prefix = 'bm-audio-') {
@@ -967,4 +968,53 @@ test('同目录默认 audio_cache 暂存与 commit 遇 fsyncDir/写入 EIO 时�
   }
   assert.equal(fs.existsSync(lockPath), false);
   assert.deepEqual(listFiles(cacheDir), []);
+});
+
+// 回归 main CI windows-paths (tests-api-prod) SQLITE_BUSY：publishEntry 此前沿用 5s BUSY_TIMEOUT_MS，
+// Windows 多进程并发排队超过 5s 即在 withSqliteTxSync BEGIN IMMEDIATE 抛 errcode 5。
+test('publishEntry 外部持有 guard.sqlite 写锁超过旧 5s 阈值后仍确定性收敛且零孤儿文件', async t => {
+  const dir = makeTempDir(t);
+  const lockPath = path.join(dir, 'audio.lock.json');
+  const cacheDir = path.join(dir, 'audio_cache');
+  const guardPath = `${lockPath}.guard.sqlite`;
+  const init = openSqliteWalSync(guardPath);
+  init.close();
+
+  const sqliteEntry = new URL('../../core/foundation/sqlite-runtime.mjs', import.meta.url).href;
+  const worker = new Worker(`
+    import { parentPort, workerData } from 'node:worker_threads';
+    import { openSqliteWalSync } from ${JSON.stringify(sqliteEntry)};
+    const guard = openSqliteWalSync(workerData.guardPath);
+    guard.db.exec('BEGIN IMMEDIATE');
+    parentPort.postMessage('locked');
+    setTimeout(() => {
+      try { guard.db.exec('COMMIT'); } finally { guard.close(); }
+      parentPort.postMessage('released');
+    }, workerData.holdMs);
+  `, { eval: true, workerData: { guardPath, holdMs: 5_200 } });
+
+  try {
+    const locked = new Promise((resolve, reject) => {
+      worker.once('error', reject);
+      worker.once('message', msg => resolve(msg));
+    });
+    assert.equal(await locked, 'locked');
+
+    const released = new Promise((resolve, reject) => {
+      worker.once('error', reject);
+      worker.once('message', msg => resolve(msg));
+    });
+
+    const res = await audio.resolveSfx(
+      { cueId: 'after-long-guard-lock' },
+      { lockPath, cacheDir, proceduralSynth: () => ({ bytes: makeFakeWavBytes('after-long-lock') }) },
+    );
+    assert.equal(await released, 'released');
+    assert.equal(res.tier, 'tier3_procedural');
+    assert.equal(res.cueKey, 'after-long-guard-lock');
+    assert.deepEqual(Object.keys(audio.loadAudioLock(lockPath).entries), ['after-long-guard-lock']);
+    assert.deepEqual(listFiles(cacheDir), [path.relative(cacheDir, res.path)]);
+  } finally {
+    await worker.terminate();
+  }
 });
