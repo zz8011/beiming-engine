@@ -822,8 +822,13 @@ jobs:
           git push origin "refs/tags/v$VERSION"
           args=(--repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "北冥引擎 v$VERSION" --notes-file out/release/notes.md)
           if [ "$DIST" = next ]; then args+=(--prerelease); fi
-          gh release create "v$VERSION" "${assets[@]}" "${args[@]}"
-          gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "v$VERSION" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false
+          else
+            gh release create "v$VERSION" "${assets[@]}" "${args[@]}"
+            gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false
+          fi
       - name: 发到 npm（Release 资产已就绪，杜绝 postinstall 404 竞态）
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

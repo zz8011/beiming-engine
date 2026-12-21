@@ -2213,7 +2213,7 @@ test('release.yml：P2-277-1 / P2-277-2 静态门禁负向变异必红 + publish
     const repo = path.join(tmp, 'work');
     const bin = path.join(tmp, 'bin');
     for (const d of [bare, repo, bin, path.join(repo, 'out/release/assets')]) fs.mkdirSync(d, { recursive: true });
-    fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\nif [ "$1" = "release" ] && [ "$2" = "view" ] && [ "${MOCK_RELEASE_EXISTS:-0}" != "1" ]; then exit 1; fi\nexit 0\n', { mode: 0o755 });
     const git = args => {
       const r = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
       assert.equal(r.status, 0, `git ${args.join(' ')} 失败：${r.stderr}`);
@@ -2227,9 +2227,9 @@ test('release.yml：P2-277-1 / P2-277-2 静态门禁负向变异必红 + publish
     fs.writeFileSync(path.join(repo, 'f.txt'), '1');
     git(['add', '.']);
     git(['commit', '-q', '-m', 'init']);
-    const runTag = () => spawnSync('bash', ['-c', tagScript], {
+    const runTag = (releaseExists = false) => spawnSync('bash', ['-c', tagScript], {
       cwd: repo,
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, VERSION: '9.9.9', DIST: 'latest', GITHUB_REPOSITORY: 'example/repo' },
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, VERSION: '9.9.9', DIST: 'latest', GITHUB_REPOSITORY: 'example/repo', MOCK_RELEASE_EXISTS: releaseExists ? '1' : '0' },
       encoding: 'utf8',
     });
 
@@ -2244,7 +2244,7 @@ test('release.yml：P2-277-1 / P2-277-2 静态门禁负向变异必红 + publish
     fs.writeFileSync(path.join(repo, 'out/release/assets/a.tar'), 'asset');
     const rFirst = runTag();
     assert.equal(rFirst.status, 0, `首次打标签推送应成功：${rFirst.stdout} ${rFirst.stderr}`);
-    const rRetry = runTag();
+    const rRetry = runTag(true);
     assert.equal(rRetry.status, 0, `同 HEAD 已有标签重试必须幂等成功：${rRetry.stderr}`);
 
     // 本地标签指向不同 commit：Fail-Closed 拒覆
