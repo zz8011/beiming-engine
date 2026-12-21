@@ -126,13 +126,25 @@ export function mountStripToolbar(doc, opts = {}) {
   const closeNote = () => { noteRow.hidden = true; noteInput.value = ''; };
   const emitRange = (next) => { localRange = next; onRangeChange?.(next); if (!isValidRange(next)) noteRow.hidden = true; render(); };
   const clearRange = () => { if (!disposed) { closeNote(); emitRange(null); } };
+  const lastFrame = Number.isInteger(span?.lo) && Number.isInteger(span?.hi) && span.hi > span.lo ? span.hi - 1 : null;
   const setAnchor = (which) => {
     const { frame } = currentPos();
     if (disposed || !Number.isInteger(frame)) return;
     const cur = readRange();
-    emitRange(which === 'in'
-      ? (Number.isInteger(cur?.outFrame) ? (normalizeRange(frame, cur.outFrame, span) ?? { inFrame: frame, outFrame: null }) : { inFrame: frame, outFrame: null })
-      : (Number.isInteger(cur?.inFrame) ? (normalizeRange(cur.inFrame, frame, span) ?? { inFrame: cur.inFrame, outFrame: null }) : { inFrame: null, outFrame: frame }));
+    if (which === 'in') {
+      emitRange(Number.isInteger(cur?.outFrame)
+        ? (normalizeRange(frame, cur.outFrame, span) ?? { inFrame: frame, outFrame: null })
+        : { inFrame: frame, outFrame: null });
+      return;
+    }
+    // 播放头被钳在 [span.lo, span.hi - 1]，无法落到 span.hi；
+    // 末帧上首次按 O 保持严格半开 [in, hi-1)，再次按 O（或 I=O=末帧）扩展出点为 span.hi 以包含末帧。
+    const atLast = lastFrame !== null && frame === lastFrame;
+    const includeLast = atLast && (cur?.outFrame === lastFrame || cur?.outFrame === span.hi || cur?.inFrame === lastFrame);
+    const outFrame = includeLast ? span.hi : frame;
+    emitRange(Number.isInteger(cur?.inFrame)
+      ? (normalizeRange(cur.inFrame, outFrame, span) ?? { inFrame: cur.inFrame, outFrame: null })
+      : { inFrame: null, outFrame });
   };
   const triggerSplit = () => {
     const { frame } = currentPos();
@@ -162,7 +174,7 @@ export function mountStripToolbar(doc, opts = {}) {
   const root = el('div', 'wb-edit-bar'), mainRow = el('div', 'wb-edit-main');
   const splitBtn = mkBtn('wb-btn wb-btn-s', '切分', 'split', '切分当前镜头 (S)', triggerSplit);
   const inBtn = mkBtn('wb-btn wb-btn-s', '入点', 'in', '设入点（含当前帧） (I)', () => setAnchor('in'));
-  const outBtn = mkBtn('wb-btn wb-btn-s', '出点', 'out', '设出点（半开右边界，不含当前帧） (O)', () => setAnchor('out'));
+  const outBtn = mkBtn('wb-btn wb-btn-s', '出点', 'out', '设出点（半开右边界，不含当前帧；末帧再按一次含末帧） (O)', () => setAnchor('out'));
   const rangeReadout = hiddenEl(el, 'span', 'wb-edit-range n'), ctxGroup = hiddenEl(el, 'span', 'wb-edit-ctx');
   const playRangeBtn = mkBtn('wb-btn wb-btn-s', '播选区', 'play-range', '循环播放所选区间', () => {
     const cur = readRange();

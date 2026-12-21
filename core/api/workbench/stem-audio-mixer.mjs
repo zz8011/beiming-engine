@@ -17,6 +17,7 @@ export function createStemAudioMixer({
   headers = null,
   baseUrl = '',
   URLImpl = globalThis.URL,
+  AbortControllerImpl = globalThis.AbortController,
 } = {}) {
   const safeFps = Number(fps) > 0 ? Number(fps) : 24;
   let currentFrame = 0;
@@ -25,12 +26,61 @@ export function createStemAudioMixer({
   let playStartSeconds = 0;
   let playStartCtxTime = 0;
   let ctx = null;
+  const inFlightFetches = new Map();
   const tracks = new Map(
     AUDIO_STEM_TRACKS.map((name) => [name, {
       name, url: null, buffer: null, sourceNode: null, gainNode: null,
-      status: 'idle', error: null, muted: false, solo: false, gain: 1, loadSeq: 0, pendingLoad: null,
+      status: 'idle', error: null, muted: false, solo: false, gain: 1, loadSeq: 0, pendingLoad: null, fetchEntry: null,
     }]),
   );
+
+  function acquireSharedFetch(key, targetUrl, reqHeaders) {
+    const existing = inFlightFetches.get(key);
+    if (existing) {
+      existing.refs += 1;
+      return existing;
+    }
+    const ac = typeof AbortControllerImpl === 'function' ? new AbortControllerImpl() : null;
+    const init = (reqHeaders || ac)
+      ? { ...(reqHeaders ? { headers: reqHeaders } : {}), ...(ac ? { signal: ac.signal } : {}) }
+      : undefined;
+    if (typeof fetchImpl !== 'function') {
+      return { key, ac, refs: 1, promise: null, settled: true, hasSyncError: true, syncError: new Error('fetch unavailable') };
+    }
+    let maybeRes;
+    try {
+      maybeRes = fetchImpl(targetUrl, init);
+    } catch (err) {
+      return { key, ac, refs: 1, promise: null, settled: true, hasSyncError: true, syncError: err };
+    }
+    const entry = { key, ac, refs: 1, promise: null, settled: false, hasSyncError: false, syncError: null };
+    inFlightFetches.set(key, entry);
+    const rawPromise = (async () => {
+      const res = await maybeRes;
+      if (!res?.ok) throw new Error(`HTTP ${res?.status ?? 'error'}`);
+      return res.arrayBuffer();
+    })();
+    entry.promise = rawPromise;
+    const cleanup = () => {
+      entry.settled = true;
+      if (inFlightFetches.get(key) === entry) inFlightFetches.delete(key);
+    };
+    rawPromise.then(cleanup, cleanup);
+    return entry;
+  }
+
+  function releaseSharedFetch(tr, onlyEntry = null) {
+    const entry = tr.fetchEntry;
+    if (!entry || (onlyEntry && entry !== onlyEntry)) return;
+    tr.fetchEntry = null;
+    entry.refs -= 1;
+    if (entry.refs <= 0) {
+      if (inFlightFetches.get(entry.key) === entry) inFlightFetches.delete(entry.key);
+      if (!entry.settled) {
+        try { entry.ac?.abort?.(); } catch { /* 已中止 */ }
+      }
+    }
+  }
 
   function anySolo() {
     for (const tr of tracks.values()) if (tr.solo) return true;
@@ -147,6 +197,7 @@ export function createStemAudioMixer({
         tr.url = nextUrl;
         const seq = ++tr.loadSeq;
         tr.pendingLoad = null;
+        releaseSharedFetch(tr);
         stopSource(tr);
         if (urlChanged || !nextUrl) {
           tr.buffer = null;
@@ -160,15 +211,19 @@ export function createStemAudioMixer({
         tr.error = null;
         // 分轨地址来自 SSE，可能指向外站：只有同源 /v1/ 地址才带 headers，其余按原地址匿名取。
         const protectedUrl = resolveProtectedUrl(nextUrl, { baseUrl, URLImpl });
+        const targetUrl = protectedUrl ?? nextUrl;
+        const reqHeaders = protectedUrl && headers ? headers : null;
+        const fetchKey = `${Boolean(reqHeaders)}\n${targetUrl}`;
+        const fetchEntry = acquireSharedFetch(fetchKey, targetUrl, reqHeaders);
+        tr.fetchEntry = fetchEntry;
         let settled = false;
         const loadTask = (async () => {
           try {
-            if (typeof fetchImpl !== 'function') throw new Error('fetch unavailable');
-            const res = await fetchImpl(protectedUrl ?? nextUrl, protectedUrl && headers ? { headers } : undefined);
+            if (fetchEntry.hasSyncError) throw fetchEntry.syncError;
+            const rawBuf = await fetchEntry.promise;
+            releaseSharedFetch(tr, fetchEntry);
             if (disposed || tr.loadSeq !== seq) return { name, ok: false, stale: true, status: tr.status, url: nextUrl };
-            if (!res?.ok) throw new Error(`HTTP ${res?.status ?? 'error'}`);
-            const buf = await res.arrayBuffer();
-            if (disposed || tr.loadSeq !== seq) return { name, ok: false, stale: true, status: tr.status, url: nextUrl };
+            const buf = typeof rawBuf?.slice === 'function' ? rawBuf.slice(0) : rawBuf;
             const activeCtx = ensureAudioContext();
             const decoded = decodeAudioDataImpl
               ? await decodeAudioDataImpl(buf, activeCtx)
@@ -193,6 +248,7 @@ export function createStemAudioMixer({
             // 这段可能在首个 await 之前就同步跑到（fetchImpl 缺失或同步抛错）：此刻 loadTask 还没初始化，
             // 不能引用它；只按序号认领，免得清掉更晚一次加载挂上的 Promise。
             settled = true;
+            releaseSharedFetch(tr, fetchEntry);
             if (tr.loadSeq === seq) tr.pendingLoad = null;
           }
         })();
@@ -224,6 +280,7 @@ export function createStemAudioMixer({
       for (const tr of tracks.values()) {
         tr.loadSeq += 1;
         tr.pendingLoad = null;
+        releaseSharedFetch(tr);
         stopSource(tr);
         try { tr.gainNode?.disconnect?.(); } catch { /* 已断开 */ }
         tr.gainNode = null;

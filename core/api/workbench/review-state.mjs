@@ -351,13 +351,16 @@ function extractJsonCandidate(rawText) {
   const lines = trimmed.split(/\r?\n/);
   let bestJson = null, bestPlain = null, forbidden = null, firstJson = null, firstPlain = null;
   for (let i = 0; i < lines.length; i += 1) {
-    const open = lines[i].match(/^```\s*(json)?\s*$/i);
+    const open = lines[i].match(/^```([^`\n]*)$/);
     if (!open) continue;
     const end = lines.findIndex((l, k) => k > i && /^```\s*$/.test(l));
     if (end < 0) break;
-    const isJson = Boolean(open[1]), body = lines.slice(i + 1, end).join('\n').trim();
+    const lang = open[1].trim().split(/\s+/)[0].toLowerCase();
+    const isJson = lang === 'json';
+    const isPlainFence = lang === '';
+    const body = lines.slice(i + 1, end).join('\n').trim();
     i = end;
-    if (!isJson && !body.startsWith('{')) continue;
+    if (!isJson && !(isPlainFence && body.startsWith('{'))) continue;
     if (isJson) firstJson ??= body; else firstPlain ??= body;
     const parsed = safeParseJson(body);
     if (!parsed.ok) { if (!forbidden && String(parsed.error?.message ?? '').startsWith('FORBIDDEN_KEY:')) forbidden = body; }

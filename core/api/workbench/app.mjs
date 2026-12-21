@@ -104,6 +104,7 @@ export function createWorkbenchApp({
     headers: token ? { authorization: `Bearer ${token}` } : null,
     baseUrl,
     URLImpl,
+    AbortControllerImpl,
   });
   const imageLoader = createAuthImageLoader({ token, baseUrl, fetchImpl, URLImpl, AbortControllerImpl, maxCacheEntries });
 

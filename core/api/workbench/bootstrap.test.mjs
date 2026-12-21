@@ -650,10 +650,14 @@ test('PR290-P1-1: 工作台把 baseUrl 交给分轨混音器——同源 /v1/ �
   t.after(() => app.dispose());
   app.handleEvent({ seq: 1, type: 'audio.stems.ready', payload: { rev: 1, stems: { vo: '/v1/films/f1/stems/vo.wav', music: '//evil.example/steal.wav' } } });
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(fetches, [
-    [`${apiBase}/v1/films/f1/stems/vo.wav`, { headers: { authorization: 'Bearer tok_stems' } }],
-    ['//evil.example/steal.wav', undefined],
-  ]);
+  assert.deepEqual(
+    fetches.map(([url, init]) => [url, init?.headers === undefined ? undefined : { headers: init.headers }]),
+    [
+      [`${apiBase}/v1/films/f1/stems/vo.wav`, { headers: { authorization: 'Bearer tok_stems' } }],
+      ['//evil.example/steal.wav', undefined],
+    ],
+  );
+  assert.ok(fetches.every(([, init]) => init?.signal instanceof globalThis.AbortSignal));
 });
 
 test('PR290-P1-2: 分轨加载经 audio.stems.ready 触发而同步失败时，handleEvent 不留下 unhandledRejection', async (t) => {

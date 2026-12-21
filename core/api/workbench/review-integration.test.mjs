@@ -1,7 +1,7 @@
 // 北冥引擎 · 工作台 Plan C（画面标点/框选、时间条剪辑、修改单、离线容灾与销毁零泄漏）端到端集成测试。
 // SPDX-License-Identifier: MIT
 
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createWorkbenchApp } from './app.mjs';
 
@@ -739,4 +739,56 @@ test('BE244-P2-4-集成: 修改单中超范围 trim 条目点击跳转经 app.mj
   assert.equal(app.probeController.overlay.frame, 23);
   assert.equal(app.framesState.selectedFrame, 23);
   app.dispose();
+});
+
+const NAME_FILTERED_INT = process.execArgv.some((a) => /^--test-(name|skip)-pattern/.test(a));
+const P2_INT_ITEMS = ['BE292-P2-2'];
+const p2IntSeen = new Set();
+after(() => {
+  const missing = NAME_FILTERED_INT ? [] : P2_INT_ITEMS.filter((id) => !p2IntSeen.has(id));
+  assert.deepEqual(missing, [], `review-integration P2 未取到样本: ${missing.join(', ')}`);
+  console.log(`# p2_items_verified=${p2IntSeen.size}/${P2_INT_ITEMS.length} scope=review-integration${NAME_FILTERED_INT ? ' name-filtered，未判定' : ''} (${P2_INT_ITEMS.join(' ')})`);
+});
+
+test('BE292-P2-2: 未经视图层预钳位的越界 split/annotation 跳转仍被 app.mjs jumpReview 钳位到所属镜头范围', () => {
+  const dom = makeFullDom();
+  const app = createWorkbenchApp({
+    rootEl: dom.root,
+    filmId: 'f_jump_clamp',
+    initialShotId: 's01',
+    cardsByShot: { s01: CAM_CARD, s02: CAM_CARD },
+    shotRanges: new Map([['s01', [0, 24]], ['s02', [24, 48]]]),
+    fetchImpl: async () => okJson({ ok: true, rev: 1, preview: { dataUrl: 'data:x' } }),
+    setTimeoutImpl: () => 0,
+    clearTimeoutImpl: () => {},
+  });
+
+  // split 与 annotation 在 surface-review-view 中不做 clampFrameToRange 预钳位，直接检验 app.mjs jumpReview 防线
+  app.reviewState.addSplit({ shotId: 's01', atFrame: 40 });
+  app.reviewState.addSplit({ shotId: 's02', atFrame: 5 });
+  app.reviewState.addAnnotation({ shotId: 's01', frame: 99, x: 0.5, y: 0.5, note: '越界批注' });
+
+  const buttons = dom.review.querySelectorAll('.wb-rev-frame');
+  const s01HighSplit = buttons.find((b) => b.textContent === '0040');
+  const s02LowSplit = buttons.find((b) => b.textContent === '0005');
+  const s01HighAnn = buttons.find((b) => b.textContent === '0099');
+  assert.ok(s01HighSplit && s02LowSplit && s01HighAnn);
+
+  s01HighSplit.dispatch('click');
+  assert.equal(app.probeController.overlay.shotId, 's01');
+  assert.equal(app.probeController.overlay.frame, 23, '上界越界 split 必须由 jumpReview 钳位至 s01 末帧 23');
+  assert.equal(app.framesState.selectedFrame, 23);
+
+  s02LowSplit.dispatch('click');
+  assert.equal(app.probeController.overlay.shotId, 's02');
+  assert.equal(app.probeController.overlay.frame, 24, '下界越界 split 必须由 jumpReview 钳位至 s02 首帧 24');
+  assert.equal(app.framesState.selectedFrame, 24);
+
+  s01HighAnn.dispatch('click');
+  assert.equal(app.probeController.overlay.shotId, 's01');
+  assert.equal(app.probeController.overlay.frame, 23, '上界越界 annotation 必须由 jumpReview 钳位至 s01 末帧 23');
+  assert.equal(app.framesState.selectedFrame, 23);
+
+  app.dispose();
+  p2IntSeen.add('BE292-P2-2');
 });
