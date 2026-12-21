@@ -42,8 +42,9 @@ const FARM_DIR = path.resolve(HERE, '..');
 const CLI = path.join(FARM_DIR, 'cli.mjs');
 const STREAM_PY = path.join(FARM_DIR, 'stream_pipeline.py');
 
-/** 构造最小合法 OpenEXR 二进制（支持指定 version/flags、重复属性、压缩编码、通道列表与体载荷）。 */
-function makeExrHeader({ width = 16, height = 9, codecByte = 11 /* HTJ2K32 */, channels = ['R', 'G', 'B'], version = 2, flags = 0, dupCompression = false, includeBody = true } = {}) {
+/** 构造最小合法 OpenEXR 二进制（含真实 dataWindow、offset table 与 chunk 载荷；支持负测注入坏版本/标志/重复属性/垃圾尾/越界偏移/截断块）。 */
+const TEST_LPC = { 0: 1, 1: 1, 2: 1, 3: 16, 5: 16, 4: 32, 6: 32, 7: 32, 8: 32, 11: 128, 9: 256, 10: 256 };
+function makeExrHeader({ width = 16, height = 9, codecByte = 11 /* HTJ2K32 */, channels = ['R', 'G', 'B'], version = 2, flags = 0, dupCompression = false, includeBody = true, bodyOverride = null, corruptOffset = null, declaredChunkSize = 4 } = {}) {
   const hdr = Buffer.alloc(8);
   Buffer.from([0x76, 0x2f, 0x31, 0x01]).copy(hdr, 0);
   hdr.writeUInt32LE((version & 0xff) | (flags & ~0xff), 4);
@@ -72,7 +73,25 @@ function makeExrHeader({ width = 16, height = 9, codecByte = 11 /* HTJ2K32 */, c
   chChunks.push(Buffer.from([0]));
   attr('channels', 'chlist', Buffer.concat(chChunks));
   parts.push(Buffer.from([0])); // end of header
-  if (includeBody) parts.push(Buffer.alloc(8, 0)); // non-empty offset/pixel body
+  if (bodyOverride !== null) {
+    parts.push(bodyOverride);
+  } else if (includeBody) {
+    const isTiled = Boolean(flags & 0x200), lpc = TEST_LPC[codecByte] ?? 1;
+    const chunkCount = isTiled ? 1 : Math.ceil(height / lpc), chunkHdr = isTiled ? 20 : 8;
+    const headerLen = Buffer.concat(parts).length, tableEnd = headerLen + chunkCount * 8;
+    const offTable = Buffer.alloc(chunkCount * 8), chunks = [];
+    let cursor = tableEnd;
+    for (let i = 0; i < chunkCount; i++) {
+      offTable.writeBigUInt64LE(corruptOffset !== null && i === 0 ? corruptOffset : BigInt(cursor), i * 8);
+      const ch = Buffer.alloc(chunkHdr);
+      if (isTiled) ch.writeUInt32LE(declaredChunkSize, 16);
+      else { ch.writeInt32LE(i * lpc, 0); ch.writeUInt32LE(declaredChunkSize, 4); }
+      const data = Buffer.from([1, 2, 3, 4]);
+      chunks.push(ch, data);
+      cursor += chunkHdr + data.length;
+    }
+    parts.push(offTable, ...chunks);
+  }
   return Buffer.concat(parts);
 }
 
@@ -358,6 +377,12 @@ test('7 类负样本门禁：每类至少 1–2 个负样本全部 fail-closed �
   const g6BadCombo = inspectExrBuffer(makeExrHeader({ flags: 0x1200 }));
   const g6DupAttr = inspectExrBuffer(makeExrHeader({ dupCompression: true }));
   const g6EmptyBody = inspectExrBuffer(makeExrHeader({ includeBody: false }));
+  const g6OneByteGarbage = inspectExrBuffer(makeExrHeader({ bodyOverride: Buffer.from([0x7f]) }));
+  const g6BadOffset = inspectExrBuffer(makeExrHeader({ corruptOffset: 999999n }));
+  const g6ZeroOffset = inspectExrBuffer(makeExrHeader({ corruptOffset: 0n }));
+  const g6TruncChunk = inspectExrBuffer(makeExrHeader({ declaredChunkSize: 1024 }));
+  const g6ZeroChunk = inspectExrBuffer(makeExrHeader({ declaredChunkSize: 0 }));
+  const g6MultiChunkOk = inspectExrBuffer(makeExrHeader({ width: 8, height: 4, codecByte: 0 /* NONE -> 4 chunks */ }));
   const outsideExr = path.join(dir, 'outside_valid.exr');
   fs.writeFileSync(outsideExr, makeExrHeader({ codecByte: 11 }));
   const g6RootEscape = checkCorruptOrIllegalExr({ rootDir: goodDir, filePath: outsideExr });
@@ -368,6 +393,12 @@ test('7 类负样本门禁：每类至少 1–2 个负样本全部 fail-closed �
     && !g6BadVer.ok && !g6BadFlags.ok && !g6BadCombo.ok
     && !g6DupAttr.ok && g6DupAttr.reason === 'duplicate-attr:compression'
     && !g6EmptyBody.ok && g6EmptyBody.reason === 'incomplete-header-or-empty-body'
+    && !g6OneByteGarbage.ok && g6OneByteGarbage.reason === 'truncated-offset-table'
+    && !g6BadOffset.ok && g6BadOffset.reason === 'invalid-chunk-offset'
+    && !g6ZeroOffset.ok && g6ZeroOffset.reason === 'invalid-chunk-offset'
+    && !g6TruncChunk.ok && g6TruncChunk.reason === 'truncated-chunk-payload'
+    && !g6ZeroChunk.ok && g6ZeroChunk.reason === 'truncated-chunk-payload'
+    && g6MultiChunkOk.ok && g6MultiChunkOk.codec === 'NONE'
     && !g6RootEscape.ok && g6RootOk.ok;
 
   // 7) mid_run_nonzero_exit：非 0 退出 / 信号中止 / 超时
@@ -516,10 +547,18 @@ test('stream_pipeline.py：EXR 头校验、dither 阻断、有序流式编码、
   const badFlags = path.join(dir, 'bad_flags.exr');
   const dupAttr = path.join(dir, 'dup_attr.exr');
   const emptyBody = path.join(dir, 'empty_body.exr');
+  const oneByteTail = path.join(dir, 'one_byte_tail.exr');
+  const badOffset = path.join(dir, 'bad_offset.exr');
+  const truncChunk = path.join(dir, 'trunc_chunk.exr');
+  const multiChunkOk = path.join(dir, 'multi_chunk_ok.exr');
   fs.writeFileSync(badVer, makeExrHeader({ width: 8, height: 4, version: 1 }));
   fs.writeFileSync(badFlags, makeExrHeader({ width: 8, height: 4, flags: 0x8000 }));
   fs.writeFileSync(dupAttr, makeExrHeader({ width: 8, height: 4, dupCompression: true }));
   fs.writeFileSync(emptyBody, makeExrHeader({ width: 8, height: 4, includeBody: false }));
+  fs.writeFileSync(oneByteTail, makeExrHeader({ width: 8, height: 4, bodyOverride: Buffer.from([0x7f]) }));
+  fs.writeFileSync(badOffset, makeExrHeader({ width: 8, height: 4, corruptOffset: 999999n }));
+  fs.writeFileSync(truncChunk, makeExrHeader({ width: 8, height: 4, declaredChunkSize: 1024 }));
+  fs.writeFileSync(multiChunkOk, makeExrHeader({ width: 8, height: 4, codecByte: 0 }));
   const mlCombined = path.join(dir, 'ml_combined.exr');
   const mlShort = path.join(dir, 'ml_short.exr');
   const mlAlbedo = path.join(dir, 'ml_albedo.exr');
@@ -542,17 +581,18 @@ test('stream_pipeline.py：EXR 头校验、dither 阻断、有序流式编码、
 import importlib.util, io, json, os, struct, subprocess, sys, types
 spec = importlib.util.spec_from_file_location("sp", sys.argv[1])
 sp = importlib.util.module_from_spec(spec); spec.loader.exec_module(sp)
-f0, f1, dwaa, pxr24, big0, out_dir, ml_c, ml_s, ml_a, ml_mb, ml_mx, ml_d, bad_ver, bad_flags, dup_attr, empty_body = sys.argv[2:18]
+f0, f1, dwaa, pxr24, big0, out_dir, ml_c, ml_s, ml_a, ml_mb, ml_mx, ml_d, bad_ver, bad_flags, dup_attr, empty_body, one_byte_tail, bad_offset, trunc_chunk, multi_chunk_ok = sys.argv[2:22]
 
-# 合法 HTJ2K32 + PIZ + Blender 多层通道名放行
+# 合法 HTJ2K32 + PIZ + NONE 多块 + Blender 多层通道名放行
 h0 = sp.inspect_exr_header(f0)
 assert h0["codec"] == "HTJ2K32" and (h0["width"], h0["height"]) == (8, 4)
+assert sp.inspect_exr_header(multi_chunk_ok)["codec"] == "NONE"
 assert sp.inspect_exr_header(ml_c)["codec"] == "HTJ2K32"
 assert sp.inspect_exr_header(ml_s)["codec"] == "HTJ2K32"
 assert sp.inspect_exr_header(ml_a)["codec"] == "HTJ2K32"
 
-# 多层缺通道 / 跨层 / 仅深度 / DWAA / PXR24 / P1-4(坏版本/非法标志/重复属性/空载荷) 必红 fail-closed
-for bad_exr in (ml_mb, ml_mx, ml_d, dwaa, pxr24, bad_ver, bad_flags, dup_attr, empty_body):
+# 多层缺通道 / 跨层 / 仅深度 / DWAA / PXR24 / 坏版本/非法标志/重复属性/空载荷/1字节垃圾/越界偏移/截断块 必红 fail-closed
+for bad_exr in (ml_mb, ml_mx, ml_d, dwaa, pxr24, bad_ver, bad_flags, dup_attr, empty_body, one_byte_tail, bad_offset, trunc_chunk):
     try:
         sp.inspect_exr_header(bad_exr); raise AssertionError(f"must fail: {bad_exr}")
     except sp.PipelineError as e:
@@ -600,6 +640,22 @@ if hasattr(os, "symlink"):
         pass
     assert os.path.isfile(victim) and open(victim, "rb").read() == b"must-not-be-deleted"
     os.unlink(parent_link)
+    # Windows 8.3 短路径前缀映射模拟（root_dir=短路径别名，realpath 展开为长路径）：合法文件放行，内部软链依然拦截
+    short_alias_root = os.path.join(out_dir, "RUNNER~1_alias")
+    os.symlink(safe_root, short_alias_root)
+    try:
+        assert sp.inspect_exr_header(os.path.join(short_alias_root, "in.exr"), root_dir=short_alias_root)["codec"] == "HTJ2K32"
+        assert sp.inspect_exr_header(inside_exr, root_dir=short_alias_root)["codec"] == "HTJ2K32"
+        os.symlink(inside_exr, exr_link)
+        try:
+            sp.inspect_exr_header(os.path.join(short_alias_root, "link.exr"), root_dir=short_alias_root)
+            raise AssertionError("symlink under short-path root must still fail")
+        except sp.PipelineError as e:
+            assert e.code == "corrupt_or_illegal_exr"
+        finally:
+            os.unlink(exr_link)
+    finally:
+        os.unlink(short_alias_root)
 
 # dither != 0.0 必须拒绝
 try:
@@ -929,7 +985,7 @@ if hasattr(os, "symlink"):
 
 print(json.dumps({"ok": True, "tail": res["tail_latency_sec"]}))
 `;
-  const r = spawnSync(py.cmd, [...py.args, '-B', '-c', script, STREAM_PY, f0, f1, dwaa, pxr24, big0, dir, mlCombined, mlShort, mlAlbedo, mlMissingB, mlMixed, mlDepth, badVer, badFlags, dupAttr, emptyBody], {
+  const r = spawnSync(py.cmd, [...py.args, '-B', '-c', script, STREAM_PY, f0, f1, dwaa, pxr24, big0, dir, mlCombined, mlShort, mlAlbedo, mlMissingB, mlMixed, mlDepth, badVer, badFlags, dupAttr, emptyBody, oneByteTail, badOffset, truncChunk, multiChunkOk], {
     env: pythonEnv(process.env),
     encoding: 'utf8',
     timeout: 30_000,
