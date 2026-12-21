@@ -114,4 +114,13 @@ test('用法：--audit 与 --evaluate 必须二选一；坏 JSON 退出 4', with
   assert.equal((await run(['--root', dir])).code, 2);
   assert.equal((await run(['--audit', 'x.json', '--evaluate', 'x.json', '--root', dir])).code, 2);
   assert.equal((await run(['--audit', 'x.json', '--root', dir])).code, 4);
+  for (const body of ['null', '[]', '5', '"s"']) {
+    put(dir, 'n.json', body);
+    const r = await run(['--evaluate', 'n.json', '--root', dir]);
+    assert.equal(r.code, 4, body);
+    assert.match(r.err, /contract\.bad-json/);
+  }
+  put(dir, 'cam.json', { ...baseInput(), render: undefined, reference: undefined, renderImage: 'a.png', referenceImage: 'a.png', camera: null });
+  put(dir, 'a.png', png(noise(64, 64)));
+  assert.equal((await run(['--evaluate', 'cam.json', '--root', dir])).code, 4);
 }));

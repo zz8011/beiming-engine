@@ -96,9 +96,10 @@ export function suggestAdjustments(hfEnergyDevPct, tolerancePct = 5) {
 /** 评估一次 LookDev。缺任何必过栏输入、缺合焦 Crop、微距关景深过检都抛契约错误（fail-closed）；参考栏只原样带出，不参与 allPassed。 */
 export function evaluateLookdev(input) {
   const inp = input && typeof input === 'object' ? input : {};
-  const { render, reference, camera = {}, referenceOnly } = inp;
+  const { render, reference, referenceOnly } = inp;
+  const camera = inp.camera ?? {};
   if (!render || !reference || !isNum(inp.endToEndSec) || !Array.isArray(inp.licenseRecords)) throw fail('missing-must-pass', '缺少必过栏输入（render / reference / endToEndSec / licenseRecords）；只有参考栏不能出报告');
-  if (typeof camera.useDof !== 'boolean') throw fail('missing-must-pass', 'camera.useDof 必须显式给出布尔值');
+  if (typeof camera !== 'object' || Array.isArray(camera) || typeof camera.useDof !== 'boolean') throw fail('missing-must-pass', 'camera 必须是对象且 camera.useDof 显式给出布尔值');
   const defeatsDof = inp.disableDofForSpectral === true || camera.useDof === false;
   if (defeatsDof && camera.macroDofRequired === true) throw fail('dof-disabled', '微距镜头要求保留景深：禁止为凑频谱关闭 DoF，请改在合焦 Crop 上评估');
   const refOnly = referenceOnly ?? {};

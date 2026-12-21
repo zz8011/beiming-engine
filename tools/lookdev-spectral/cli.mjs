@@ -73,6 +73,7 @@ export const cmd = defineCommand({
       return { data: res };
     }
     const { file, json } = readJson(root, evaluate);
+    if (!json || typeof json !== 'object' || Array.isArray(json)) throw fail('bad-json', '评估输入必须是 JSON 对象');
     const base = path.dirname(file);
     const input = { ...json, render: loadImage(root, base, json.render, json.renderImage, 'renderImage'), reference: loadImage(root, base, json.reference, json.referenceImage, 'referenceImage') };
     const report = evaluateLookdev(input);

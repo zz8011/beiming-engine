@@ -31,6 +31,7 @@ test('负向 3：微距镜头关景深凑频谱必红（两种写法）', () => 
   assert.equal(nonMacro.mustPass.dofPreserved, false);
   assert.equal(nonMacro.mustPass.allPassed, false);
   assert.throws(() => evaluateLookdev(baseInput({ camera: {} })), /useDof/);
+  for (const camera of [null, 'x', [], 5]) assert.throws(() => evaluateLookdev(baseInput({ camera })), /useDof|camera/, String(camera));
 });
 
 test('负向 4：只有参考栏、缺必过栏输入或 0 样本必红', () => {
