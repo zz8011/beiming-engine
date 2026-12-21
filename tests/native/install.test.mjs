@@ -2815,6 +2815,14 @@ test('BE-PR262-P2-4：resolveDownloadUrl 仅放行 https 与 loopback 明文 htt
   for (const okBase of ['http://127.0.0.1:9000', 'http://localhost:9000', 'http://[::1]:9000']) {
     assert.equal(resolveDownloadUrl(manifest, 'r3d.tar.gz', { mirror: okBase, env: {} }), `${okBase}/r3d.tar.gz`);
   }
+  // 重定向目标也必须遵守 loopback-only 明文 HTTP 守卫（禁止从 loopback http 跳往外部明文 http）
+  assert.throws(
+    () => assertSafeRedirect(new URL('http://127.0.0.1:9000/r3d.tar.gz'), new URL('http://evil.example.com/r3d.tar.gz')),
+    /非本机/,
+  );
+  assert.doesNotThrow(
+    () => assertSafeRedirect(new URL('http://127.0.0.1:9000/r3d.tar.gz'), new URL('http://localhost:9001/r3d.tar.gz')),
+  );
 });
 
 test('BE-PR262-P2-7：.tar.zst 校验 zstd.bytesWritten === fileSize，拒绝截断/尾随垃圾/多帧拼接', async (t) => {
@@ -2857,6 +2865,12 @@ test('BE-PR262-P2-7：.tar.zst 校验 zstd.bytesWritten === fileSize，拒绝截
   writeFileSync(concatPath, Buffer.concat([validZst, zstdCompressSync(Buffer.from('extra'))]));
   await assert.rejects(
     assertSafeTarZstFile(concatPath),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-extract',
+  );
+
+  // 负向 4：文件不存在时 open() 失败也必须归一化为 EXIT.CONTRACT / contract.archive-extract
+  await assert.rejects(
+    assertSafeTarZstFile(join(work, 'missing.tar.zst')),
     e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-extract',
   );
 });

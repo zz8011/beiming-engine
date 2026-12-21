@@ -63,8 +63,10 @@ export function assertSafeRedirect(fromParsed, nextParsed) {
   if (nextParsed.protocol !== 'http:' && nextParsed.protocol !== 'https:') {
     throw new Error(`重定向协议非法：${nextParsed.protocol}`);
   }
-  if (fromParsed.protocol === 'https:' && nextParsed.protocol === 'http:' && !isLoopbackHost(nextParsed.hostname)) {
-    throw new Error(`拒绝非本机 HTTPS→HTTP 降级重定向：${nextParsed.toString()}`);
+  if (nextParsed.protocol === 'http:' && !isLoopbackHost(nextParsed.hostname)) {
+    throw new Error(fromParsed?.protocol === 'https:'
+      ? `拒绝非本机 HTTPS→HTTP 降级重定向：${nextParsed.toString()}`
+      : `拒绝非本机明文 HTTP 重定向：${nextParsed.toString()}`);
   }
 }
 
@@ -1038,10 +1040,11 @@ export async function extractTarZstFile(zstPath, stagingDir, archiveLabel = base
   if (!supportsNodeZstd()) {
     throw fail(EXIT.ENV, 'no-zstd', '当前 Node.js 不支持内置 zstd 解压（需要 Node >= 22.15）', '升级 Node.js 或使用 --format gz');
   }
-  const fh = await open(zstPath, 'r');
+  let fh = null;
   let src = null;
   let zstd = null;
   try {
+    fh = await open(zstPath, 'r');
     const { size: fileSize } = await fh.stat();
     let realStagingRoot = options.realStagingRoot ?? null;
     if (stagingDir && !realStagingRoot) {
@@ -1073,7 +1076,7 @@ export async function extractTarZstFile(zstPath, stagingDir, archiveLabel = base
     if (src && zstd) src.unpipe(zstd);
     src?.destroy();
     zstd?.destroy();
-    await fh.close();
+    await fh?.close();
   }
 }
 
