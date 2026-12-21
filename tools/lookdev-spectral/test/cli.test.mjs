@@ -110,6 +110,17 @@ test('confine：拒绝空 / NUL / 不存在路径，root 内路径通过', withT
 }));
 
 test('用法：--audit 与 --evaluate 必须二选一；坏 JSON 退出 4', withTmp(async dir => {
+  const missing = await run(['--audit', 'x.json', '--root', path.join(dir, 'nope')]);
+  assert.equal(missing.code, 4);
+  assert.match(missing.err, /path-missing/);
+  put(dir, 'file.txt', 'x');
+  assert.equal((await run(['--audit', 'x.json', '--root', path.join(dir, 'file.txt')])).code, 4);
+  writeScene(dir);
+  put(dir, 'ref.png', 'not a png');
+  assert.match((await run(['--evaluate', 'input.json', '--root', dir])).err, /bad-image/);
+  writeScene(dir);
+  fs.mkdirSync(path.join(dir, 'outdir'));
+  assert.equal((await run(['--evaluate', 'input.json', '--root', dir, '--out', 'outdir'])).code, 4);
   put(dir, 'x.json', '{oops');
   assert.equal((await run(['--root', dir])).code, 2);
   assert.equal((await run(['--audit', 'x.json', '--evaluate', 'x.json', '--root', dir])).code, 2);

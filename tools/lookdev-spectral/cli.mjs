@@ -44,7 +44,8 @@ function loadImage(root, baseDir, inline, rel, label) {
   if (inline) return inline;
   const file = confine(root, rel, { base: baseDir });
   if (fs.statSync(file).size > MAX_BYTES) throw fail('input-too-large', `${label} 文件过大`);
-  const png = decodePng(fs.readFileSync(file));
+  let png;
+  try { png = decodePng(fs.readFileSync(file)); } catch { throw fail('bad-image', `${label} 不是可解码的 PNG`); }
   const luma = new Float64Array(png.width * png.height);
   for (let i = 0; i < luma.length; i++) luma[i] = (0.2126 * png.data[i * 4] + 0.7152 * png.data[i * 4 + 1] + 0.0722 * png.data[i * 4 + 2]) / 255;
   return { width: png.width, height: png.height, luma };
@@ -64,7 +65,9 @@ export const cmd = defineCommand({
   run(ctx) {
     const { audit, evaluate, out } = ctx.opts;
     if (!!audit === !!evaluate) throw new CliError('usage.mode', '--audit 与 --evaluate 必须二选一', { hint: '见 --help' });
-    const root = fs.realpathSync(path.resolve(ctx.opts.root ?? '.'));
+    let root;
+    try { root = fs.realpathSync(path.resolve(ctx.opts.root ?? '.')); } catch { throw fail('path-missing', '--root 不存在或无法访问'); }
+    if (!fs.statSync(root).isDirectory()) throw fail('path-missing', '--root 必须是目录');
     if (audit) {
       const { json } = readJson(root, audit);
       const res = auditRecords(Array.isArray(json) ? json : json?.records);
@@ -77,7 +80,10 @@ export const cmd = defineCommand({
     const base = path.dirname(file);
     const input = { ...json, render: loadImage(root, base, json.render, json.renderImage, 'renderImage'), reference: loadImage(root, base, json.reference, json.referenceImage, 'referenceImage') };
     const report = evaluateLookdev(input);
-    if (out) fs.writeFileSync(confine(root, out, { existing: false }), `${JSON.stringify(report, null, 2)}\n`);
+    if (out) {
+      const target = confine(root, out, { existing: false });
+      try { fs.writeFileSync(target, `${JSON.stringify(report, null, 2)}\n`); } catch { throw fail('path-missing', `无法写出报告：${path.basename(out)}`); }
+    }
     ctx.out(`LookDev 评估：allPassed=${report.mustPass.allPassed}，samples=${report.diagnostics.samples}，hfEnergyDevPct=${report.mustPass.hfEnergyDevPct}`);
     if (!report.mustPass.allPassed) throw fail('must-pass', '必过栏未全部通过', report);
     return { data: report };
