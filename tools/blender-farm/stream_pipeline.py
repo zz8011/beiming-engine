@@ -5,22 +5,41 @@
 from __future__ import annotations
 import array, math, os, struct, subprocess, threading, time
 
-EXR_MAGIC = b"\x76\x2f\x31\x01"
-COMPRESSION_NAMES = {0: "NONE", 1: "RLE", 2: "ZIPS", 3: "ZIP", 4: "PIZ", 5: "PXR24", 6: "B44", 7: "B44A", 8: "DWAA", 9: "DWAB", 10: "HTJ2K256", 11: "HTJ2K32"}
+EXR_MAGIC, COMPRESSION_NAMES = b"\x76\x2f\x31\x01", {0: "NONE", 1: "RLE", 2: "ZIPS", 3: "ZIP", 4: "PIZ", 5: "PXR24", 6: "B44", 7: "B44A", 8: "DWAA", 9: "DWAB", 10: "HTJ2K256", 11: "HTJ2K32"}
 ALLOWED_LOSSLESS, FORBIDDEN_LOSSY = frozenset({"NONE", "RLE", "ZIPS", "ZIP", "PIZ", "HTJ2K256", "HTJ2K32"}), frozenset({"PXR24", "B44", "B44A", "DWAA", "DWAB"})
 class PipelineError(RuntimeError):
-    def __init__(self, code: str, message: str, exit_code: int = 4) -> None:
-        super().__init__(message); self.code, self.exit_code = code, exit_code
+    def __init__(self, code: str, message: str, exit_code: int = 4) -> None: super().__init__(message); self.code, self.exit_code = code, exit_code
 def _is_num(v) -> bool: return not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
 def _quiet(fn) -> None:
     try: fn()
     except OSError: pass
+def _in_root(nr: str, nc: str) -> bool:
+    try: return os.path.commonpath([nr, nc]) == nr
+    except ValueError: return False
 def _read_cstr(buf: bytes, pos: int) -> tuple[bytes, int]:
     end = buf.find(b"\0", pos)
     if end < 0: raise PipelineError("corrupt_or_illegal_exr", "OpenEXR header truncated")
     return buf[pos:end], end + 1
+def _check_safe_path(target, root_dir=None, *, forbid_leaf_symlink: bool = False, err_code: str = "corrupt_or_illegal_exr") -> str:
+    """逐段 lstat 防软链逃逸：校验 root_dir 内全部父目录组件（及可选目标本身）不得为软链或越界。"""
+    if not target or not isinstance(target, (str, os.PathLike)): raise PipelineError(err_code, "Invalid path")
+    if root_dir is not None:
+        if not isinstance(root_dir, (str, os.PathLike)) or not os.path.isdir(root_dir): raise PipelineError(err_code, "Invalid root_dir")
+        root_real = os.path.realpath(os.path.abspath(root_dir)); cand = os.path.abspath(os.path.join(root_real, target)); nr, nc = os.path.normcase(root_real), os.path.normcase(cand)
+        if not _in_root(nr, nc): raise PipelineError(err_code, "Path escapes root_dir")
+        rel = os.path.relpath(cand, root_real); parts = [] if rel == "." else rel.split(os.sep); cur = root_real
+        for i, seg in enumerate(parts):
+            cur = os.path.join(cur, seg)
+            if os.path.islink(cur) and (forbid_leaf_symlink or i < len(parts) - 1): raise PipelineError(err_code, f"Symlink forbidden: {seg}")
+        if os.path.exists(cand) and not _in_root(nr, os.path.normcase(os.path.realpath(cand))): raise PipelineError(err_code, "Resolved path escapes root_dir")
+        return cand
+    cand = os.path.abspath(target); cur = os.path.dirname(cand)
+    while cur and cur != os.path.dirname(cur):
+        if os.path.islink(cur) and cur not in ("/tmp", "/var", "/etc"): raise PipelineError(err_code, f"Symlink parent forbidden: {os.path.basename(cur)}")
+        cur = os.path.dirname(cur)
+    if forbid_leaf_symlink and os.path.islink(cand): raise PipelineError(err_code, f"Symlink target forbidden: {os.path.basename(cand)}")
+    return cand
 def _drain_stderr(stream, tail: bytearray, limit: int = 4096) -> None:
-    """后台实时排空子进程 stderr（仅留尾部 4 KB），防管道满导致边写 stdin 边死锁。"""
     try:
         while (chunk := stream.read(4096)):
             tail.extend(chunk.encode("utf-8", errors="replace") if isinstance(chunk, str) else chunk)
@@ -32,18 +51,27 @@ def _probe_ffmpeg_encoder(name: str) -> bool:
         return r.returncode == 0 and any(line.split()[1:2] == [name] for line in r.stdout.splitlines())
     except (OSError, subprocess.SubprocessError): return False
 def _to_rgb48le(mapped, width: int, height: int) -> bytes:
-    """将 float32 RGB（ndarray/序列/float32字节）或已量化 rgb48le 字节对齐为小端 16-bit rgb48le（dither=0.0）。"""
+    """将 float32 RGB（ndarray/类ndarray/序列/float32字节）或 rgb48le 字节对齐为小端 16-bit rgb48le（禁对 mapped 做真值判断）。"""
+    if mapped is None: raise PipelineError("corrupt_or_illegal_exr", "Frame payload is None")
     n, u16_len, f32_len = width * height * 3, width * height * 6, width * height * 12
     if hasattr(mapped, "dtype") and hasattr(mapped, "tobytes"):
-        if mapped.size != n: raise PipelineError("corrupt_or_illegal_exr", f"Frame element count {mapped.size} != {n}")
-        if mapped.dtype.kind == "f":
-            import numpy as np  # type: ignore
-            arr = np.asarray(mapped, dtype=np.float64)
-            if not bool(np.all(np.isfinite(arr))): raise PipelineError("corrupt_or_illegal_exr", "Non-finite float32 pixel")
-            return np.floor(np.clip(arr, 0.0, 1.0) * 65535.0 + 0.5).astype("<u2").tobytes()
-        if mapped.dtype.kind == "u" and mapped.dtype.itemsize == 2: return mapped.astype("<u2", copy=False).tobytes()
-        raise PipelineError("corrupt_or_illegal_exr", f"Unsupported ndarray dtype: {mapped.dtype}")
-    if isinstance(mapped, (bytes, bytearray, memoryview)):
+        if getattr(mapped, "size", None) != n: raise PipelineError("corrupt_or_illegal_exr", f"Frame element count {getattr(mapped, 'size', None)} != {n}")
+        kind, itemsize = getattr(mapped.dtype, "kind", None), getattr(mapped.dtype, "itemsize", None)
+        if kind == "f":
+            if type(mapped).__module__.startswith("numpy"):
+                import numpy as np  # type: ignore
+                arr = np.asarray(mapped, dtype=np.float64)
+                if not bool(np.all(np.isfinite(arr))): raise PipelineError("corrupt_or_illegal_exr", "Non-finite float32 pixel")
+                return np.floor(np.clip(arr, 0.0, 1.0) * 65535.0 + 0.5).astype("<u2").tobytes()
+            raw = mapped.tobytes()
+            if itemsize != 4 or len(raw) != f32_len: raise PipelineError("corrupt_or_illegal_exr", f"Invalid float ndarray buffer: {len(raw)}B")
+            vals = struct.unpack(f"<{n}f", raw)
+        elif kind == "u" and itemsize == 2:
+            raw = mapped.astype("<u2", copy=False).tobytes() if hasattr(mapped, "astype") else mapped.tobytes()
+            if len(raw) != u16_len: raise PipelineError("corrupt_or_illegal_exr", f"Invalid u16 ndarray buffer: {len(raw)}B")
+            return raw
+        else: raise PipelineError("corrupt_or_illegal_exr", f"Unsupported ndarray dtype: {mapped.dtype}")
+    elif isinstance(mapped, (bytes, bytearray, memoryview)):
         raw = bytes(mapped)
         if len(raw) == u16_len: return raw
         if len(raw) == f32_len: vals = struct.unpack(f"<{n}f", raw)
@@ -73,17 +101,24 @@ def _missing_channels(channels: list[str], required_channels) -> list[str]:
         if not miss: return []
         if len(miss) < len(best): best = miss
     return best
-def inspect_exr_header(path: str, required_channels=("R", "G", "B")) -> dict:
-    """解析并强校验 OpenEXR 头：magic、dataWindow、无损 compression（禁 PXR24/B44/DWAA/DWAB）、chlist。"""
-    if not path or not isinstance(path, (str, os.PathLike)) or not os.path.isfile(path): raise PipelineError("missing_artifact_or_frame", f"EXR missing: {os.path.basename(str(path or ''))}")
-    if os.path.getsize(path) < 16: raise PipelineError("corrupt_or_illegal_exr", "EXR truncated (<16B)")
-    with open(path, "rb") as fh: raw = fh.read(1 << 20)
-    if raw[:4] != EXR_MAGIC: raise PipelineError("corrupt_or_illegal_exr", "Bad OpenEXR magic")
-    pos, width, height, codec, channels, ended = 8, None, None, None, [], False
+def inspect_exr_header(path: str, required_channels=("R", "G", "B"), *, root_dir=None) -> dict:
+    """解析并强校验 OpenEXR 头：magic、v2/flags、禁重复属性、dataWindow、无损 compression、chlist、非空体载荷与 root_dir 隔离。"""
+    if not path or not isinstance(path, (str, os.PathLike)): raise PipelineError("missing_artifact_or_frame", "EXR missing")
+    safe_path = _check_safe_path(path, root_dir, forbid_leaf_symlink=(root_dir is not None), err_code="corrupt_or_illegal_exr") if root_dir is not None else str(path)
+    if not os.path.isfile(safe_path): raise PipelineError("missing_artifact_or_frame", f"EXR missing: {os.path.basename(safe_path)}")
+    try:
+        if os.path.getsize(safe_path) < 16: raise PipelineError("corrupt_or_illegal_exr", "EXR truncated (<16B)")
+        with open(safe_path, "rb") as fh: raw = fh.read(1 << 20)
+    except OSError as exc: raise PipelineError("corrupt_or_illegal_exr", f"EXR unreadable: {exc}") from exc
+    if len(raw) < 16 or raw[:4] != EXR_MAGIC: raise PipelineError("corrupt_or_illegal_exr", "Bad OpenEXR magic")
+    (vf,) = struct.unpack_from("<I", raw, 4)
+    if (vf & 0xff) != 2 or ((vf & ~0xff) & ~0x1e00) != 0 or ((vf & 0x200) and (vf & 0x1800)): raise PipelineError("corrupt_or_illegal_exr", f"Invalid OpenEXR version/flags: 0x{vf:08x}")
+    pos, width, height, codec, channels, ended, seen_attrs = 8, None, None, None, [], False, set()
     while pos < len(raw):
         name, pos = _read_cstr(raw, pos)
         if not name: ended = True; break
-        typ, pos = _read_cstr(raw, pos)
+        if name in seen_attrs: raise PipelineError("corrupt_or_illegal_exr", f"Duplicate EXR attribute: {name.decode('latin1', errors='replace')}")
+        seen_attrs.add(name); typ, pos = _read_cstr(raw, pos)
         if pos + 4 > len(raw): raise PipelineError("corrupt_or_illegal_exr", "Truncated attr length")
         (size,) = struct.unpack_from("<i", raw, pos); pos += 4
         if size < 0 or pos + size > len(raw): raise PipelineError("corrupt_or_illegal_exr", "Truncated attr payload")
@@ -104,11 +139,11 @@ def inspect_exr_header(path: str, required_channels=("R", "G", "B")) -> dict:
                 if cpos + 16 > len(payload): raise PipelineError("corrupt_or_illegal_exr", "Truncated chlist entry")
                 channels.append(cname.decode("utf-8", errors="replace")); cpos += 16
             if not ch_ended: raise PipelineError("corrupt_or_illegal_exr", "Unterminated chlist")
-    if not ended or width is None or height is None: raise PipelineError("corrupt_or_illegal_exr", "Incomplete EXR header")
+    if not ended or pos >= len(raw) or width is None or height is None: raise PipelineError("corrupt_or_illegal_exr", "Incomplete EXR header or empty payload")
     if codec in FORBIDDEN_LOSSY or codec not in ALLOWED_LOSSLESS: raise PipelineError("corrupt_or_illegal_exr", f"Illegal EXR codec: {codec}")
     missing = _missing_channels(channels, required_channels)
     if missing: raise PipelineError("corrupt_or_illegal_exr", f"Missing channels: {missing}")
-    return {"path": str(path), "width": width, "height": height, "codec": codec, "channels": channels}
+    return {"path": safe_path, "width": width, "height": height, "codec": codec, "channels": channels}
 def apply_ocio_float32(frame_f32, *, ocio_config=None, view_transform="AgX", look="None", dither_intensity=0.0, transform_fn=None):
     """PyOpenColorIO float32 CPU 映射；硬禁 dither_intensity != 0.0 与静默 8-bit 回退，应用显式 look。"""
     if isinstance(dither_intensity, bool) or dither_intensity != 0.0: raise PipelineError("contract.dither-nonzero", f"dither_intensity must be 0.0, got {dither_intensity}")
@@ -118,46 +153,37 @@ def apply_ocio_float32(frame_f32, *, ocio_config=None, view_transform="AgX", loo
     cfg = ocio.Config.CreateFromFile(ocio_config) if ocio_config else ocio.GetCurrentConfig()
     vt = ocio.DisplayViewTransform(); vt.setSrc(ocio.ROLE_SCENE_LINEAR); vt.setDisplay(cfg.getDefaultDisplay()); vt.setView(view_transform)
     if look and look != "None":
-        vt.setLooksBypass(True); lt = ocio.LookTransform(); lt.setSrc(ocio.ROLE_SCENE_LINEAR); lt.setDst(ocio.ROLE_SCENE_LINEAR); lt.setLooks(look)
-        tx = ocio.GroupTransform(); tx.appendTransform(lt); tx.appendTransform(vt)
+        vt.setLooksBypass(True); lt = ocio.LookTransform(); lt.setSrc(ocio.ROLE_SCENE_LINEAR); lt.setDst(ocio.ROLE_SCENE_LINEAR); lt.setLooks(look); tx = ocio.GroupTransform(); tx.appendTransform(lt); tx.appendTransform(vt)
     else: tx = vt
-    cfg.getProcessor(tx).getDefaultCPUProcessor().applyRGB(frame_f32)
-    return frame_f32
-def run_streaming_pipeline(
-    frames, out_mp4: str, *, fps: int = 24, encoder: str = "h264_nvenc", fallback_encoder: str = "libx264", dither_intensity: float = 0.0,
-    required_channels=("R", "G", "B"), decode_fn=None, transform_fn=None, popen_fn=subprocess.Popen, clock_fn=time.monotonic, encoder_available_fn=None,
-) -> dict:
-    """按帧号有序流式送入 ffmpeg（rgb48le），实时排空 stderr 防死锁，失败即终止清理临时产物并拒绝负尾延迟。"""
+    cfg.getProcessor(tx).getDefaultCPUProcessor().applyRGB(frame_f32); return frame_f32
+def run_streaming_pipeline(frames, out_mp4: str, *, fps: int = 24, encoder: str = "h264_nvenc", fallback_encoder: str = "libx264", dither_intensity: float = 0.0, required_channels=("R", "G", "B"), root_dir=None, decode_fn=None, transform_fn=None, popen_fn=subprocess.Popen, clock_fn=time.monotonic, encoder_available_fn=None) -> dict:
+    """按帧号有序流式送入 ffmpeg（rgb48le），实时排空 stderr 防死锁，防软链越界删除并拒绝负尾延迟。"""
     if isinstance(dither_intensity, bool) or dither_intensity != 0.0: raise PipelineError("contract.dither-nonzero", f"dither_intensity must be 0.0, got {dither_intensity}")
     if not _is_num(fps) or fps <= 0: raise PipelineError("usage.bad-fps", f"Invalid fps: {fps}", exit_code=2)
-    if not out_mp4 or not isinstance(out_mp4, (str, os.PathLike)): raise PipelineError("missing_artifact_or_frame", "Invalid out_mp4 path")
-    if not callable(decode_fn): raise PipelineError("missing_runtime_or_gpu", "decode_fn callable required (refusing empty frame fallback)", exit_code=3)
+    if not callable(decode_fn): raise PipelineError("missing_runtime_or_gpu", "decode_fn callable required", exit_code=3)
     raw_items = [] if frames is None else list(frames)
     if not raw_items: raise PipelineError("all_tests_skipped_or_zero_samples", "Streaming pipeline received 0 frames")
     if any(not isinstance(it, dict) or isinstance(it.get("frame"), bool) or not isinstance(it.get("frame"), int) for it in raw_items): raise PipelineError("missing_artifact_or_frame", "Invalid frame record")
-    items = sorted(raw_items, key=lambda x: x["frame"])
-    probe = encoder_available_fn if encoder_available_fn is not None else (_probe_ffmpeg_encoder if popen_fn is subprocess.Popen else None)
+    items = sorted(raw_items, key=lambda x: x["frame"]); probe = encoder_available_fn if encoder_available_fn is not None else (_probe_ffmpeg_encoder if popen_fn is subprocess.Popen else None)
     chosen = encoder if (probe is None or probe(encoder)) else (fallback_encoder if (fallback_encoder and probe(fallback_encoder)) else None)
     if not isinstance(chosen, str) or not chosen.strip(): raise PipelineError("missing_runtime_or_gpu", f"No usable encoder: {encoder}/{fallback_encoder}", exit_code=3)
-    raw_abs = os.path.abspath(out_mp4); out_dir = os.path.realpath(os.path.dirname(raw_abs) or "."); os.makedirs(out_dir, exist_ok=True)
-    out_abs = os.path.join(out_dir, os.path.basename(raw_abs)); tmp_mp4 = f"{out_abs}.{os.getpid()}.tmp.mp4"
+    out_abs = _check_safe_path(out_mp4, root_dir, forbid_leaf_symlink=False, err_code="missing_artifact_or_frame")
+    os.makedirs(os.path.dirname(out_abs) or ".", exist_ok=True); tmp_mp4 = f"{out_abs}.{os.getpid()}.tmp.mp4"
     if os.path.isdir(out_abs) and not os.path.islink(out_abs): raise PipelineError("missing_artifact_or_frame", f"Output path is a directory: {os.path.basename(out_abs)}")
     for stale in (out_abs, tmp_mp4):
-        if os.path.lexists(stale): os.remove(stale)
+        if os.path.lexists(stale): os.unlink(stale)
     proc, stderr_thread, stderr_tail, last_done, expected_size, codecs = None, None, bytearray(), None, None, []
     try:
         for idx, item in enumerate(items):
             if idx > 0 and item["frame"] != items[idx - 1]["frame"] + 1: raise PipelineError("missing_artifact_or_frame", f"Frame gap {items[idx - 1]['frame']}->{item['frame']}")
-            hdr = inspect_exr_header(item.get("path"), required_channels=required_channels); size = (hdr["width"], hdr["height"])
+            hdr = inspect_exr_header(item.get("path"), required_channels=required_channels, root_dir=root_dir); size = (hdr["width"], hdr["height"])
             if expected_size is None:
-                expected_size = size
-                cmd = ["ffmpeg", "-y", "-f", "rawvideo", "-pix_fmt", "rgb48le", "-s", f"{size[0]}x{size[1]}", "-r", str(fps), "-i", "-", "-c:v", chosen, "-pix_fmt", "yuv420p", tmp_mp4]
+                expected_size = size; cmd = ["ffmpeg", "-y", "-f", "rawvideo", "-pix_fmt", "rgb48le", "-s", f"{size[0]}x{size[1]}", "-r", str(fps), "-i", "-", "-c:v", chosen, "-pix_fmt", "yuv420p", tmp_mp4]
                 try: proc = popen_fn(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                 except FileNotFoundError as exc: raise PipelineError("missing_runtime_or_gpu", f"ffmpeg not found: {exc}", exit_code=3) from exc
                 if proc.stderr is not None: stderr_thread = threading.Thread(target=_drain_stderr, args=(proc.stderr, stderr_tail), daemon=True); stderr_thread.start()
             elif size != expected_size: raise PipelineError("corrupt_or_illegal_exr", f"Frame {item['frame']} size mismatch")
-            codecs.append(hdr["codec"])
-            rgb48 = _to_rgb48le(apply_ocio_float32(decode_fn(item, hdr), dither_intensity=dither_intensity, transform_fn=transform_fn), size[0], size[1])
+            codecs.append(hdr["codec"]); rgb48 = _to_rgb48le(apply_ocio_float32(decode_fn(item, hdr), dither_intensity=dither_intensity, transform_fn=transform_fn), size[0], size[1])
             if proc.stdin is not None:
                 try: proc.stdin.write(rgb48)
                 except OSError as exc: raise PipelineError("mid_run_nonzero_exit", f"encoder stdin write failed: {exc}", exit_code=1) from exc
@@ -171,20 +197,17 @@ def run_streaming_pipeline(
                 except OSError as exc: raise PipelineError("mid_run_nonzero_exit", f"encoder stdin close failed: {exc}", exit_code=1) from exc
             rc = proc.wait()
             if stderr_thread is not None: stderr_thread.join(timeout=5.0)
-        if rc != 0:
-            tail = stderr_tail.decode("utf-8", errors="replace").strip()
-            raise PipelineError("mid_run_nonzero_exit", f"ffmpeg exited with code {rc}" + (f": {tail[-200:]}" if tail else ""), exit_code=1)
+        if rc != 0: raise PipelineError("mid_run_nonzero_exit", f"ffmpeg exited with code {rc}" + (f": {t[-200:]}" if (t := stderr_tail.decode("utf-8", errors="replace").strip()) else ""), exit_code=1)
         if not os.path.isfile(tmp_mp4) or os.path.getsize(tmp_mp4) == 0: raise PipelineError("missing_artifact_or_frame", "ffmpeg produced empty MP4", exit_code=1)
         os.replace(tmp_mp4, out_abs); t_final = clock_fn()
         if not _is_num(t_final) or (last_done is not None and t_final < last_done): raise PipelineError("contract.tail-latency", f"Negative tail latency: last={last_done}, final={t_final}")
-        return {"ok": True, "outMp4": out_abs, "encoder": chosen, "frameCount": len(items), "codecs": sorted(set(codecs)),
-                "ditherIntensity": 0.0, "tail_latency_sec": round(t_final - (last_done if last_done is not None else t_final), 6)}
+        return {"ok": True, "outMp4": out_abs, "encoder": chosen, "frameCount": len(items), "codecs": sorted(set(codecs)), "ditherIntensity": 0.0, "tail_latency_sec": round(t_final - (last_done if last_done is not None else t_final), 6)}
     except Exception:
         if proc is not None:
             if proc.stdin is not None and not proc.stdin.closed: _quiet(proc.stdin.close)
             if proc.poll() is None: _quiet(proc.kill); _quiet(proc.wait)
         if stderr_thread is not None: stderr_thread.join(timeout=2.0)
-        if os.path.lexists(tmp_mp4): _quiet(lambda: os.remove(tmp_mp4))
+        if os.path.lexists(tmp_mp4): _quiet(lambda: os.unlink(tmp_mp4))
         raise
     finally:
         if stderr_thread is not None and stderr_thread.is_alive(): stderr_thread.join(timeout=1.0)

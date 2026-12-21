@@ -42,9 +42,12 @@ const FARM_DIR = path.resolve(HERE, '..');
 const CLI = path.join(FARM_DIR, 'cli.mjs');
 const STREAM_PY = path.join(FARM_DIR, 'stream_pipeline.py');
 
-/** 构造最小合法 OpenEXR 二进制头（可指定压缩编码与通道列表）。 */
-function makeExrHeader({ width = 16, height = 9, codecByte = 11 /* HTJ2K32 */, channels = ['R', 'G', 'B'] } = {}) {
-  const parts = [Buffer.from([0x76, 0x2f, 0x31, 0x01, 0x02, 0x00, 0x00, 0x00])];
+/** 构造最小合法 OpenEXR 二进制（支持指定 version/flags、重复属性、压缩编码、通道列表与体载荷）。 */
+function makeExrHeader({ width = 16, height = 9, codecByte = 11 /* HTJ2K32 */, channels = ['R', 'G', 'B'], version = 2, flags = 0, dupCompression = false, includeBody = true } = {}) {
+  const hdr = Buffer.alloc(8);
+  Buffer.from([0x76, 0x2f, 0x31, 0x01]).copy(hdr, 0);
+  hdr.writeUInt32LE((version & 0xff) | (flags & ~0xff), 4);
+  const parts = [hdr];
   const attr = (name, type, payload) => {
     const len = Buffer.alloc(4);
     len.writeInt32LE(payload.length, 0);
@@ -57,6 +60,7 @@ function makeExrHeader({ width = 16, height = 9, codecByte = 11 /* HTJ2K32 */, c
   dw.writeInt32LE(height - 1, 12);
   attr('dataWindow', 'box2i', dw);
   attr('compression', 'compression', Buffer.from([codecByte]));
+  if (dupCompression) attr('compression', 'compression', Buffer.from([3 /* ZIP */]));
   const chChunks = [];
   for (const ch of channels) {
     const meta = Buffer.alloc(16);
@@ -68,6 +72,7 @@ function makeExrHeader({ width = 16, height = 9, codecByte = 11 /* HTJ2K32 */, c
   chChunks.push(Buffer.from([0]));
   attr('channels', 'chlist', Buffer.concat(chChunks));
   parts.push(Buffer.from([0])); // end of header
+  if (includeBody) parts.push(Buffer.alloc(8, 0)); // non-empty offset/pixel body
   return Buffer.concat(parts);
 }
 
@@ -240,12 +245,16 @@ test('7 类负样本门禁：每类至少 1–2 个负样本全部 fail-closed �
     && g2BadCounters.every(r => !r.ok && r.exitCode === 4 && r.details.reason === 'invalid_sample_counter');
   classResults.all_tests_skipped_or_zero_samples = !g2a.ok && g2a.exitCode !== 0 && !g2b.ok && g2b.exitCode !== 0 && g2Guards;
 
-  // 3) missing_runtime_or_gpu：缺工具 + 无可用后端
+  // 3) missing_runtime_or_gpu：缺工具 + 无可用后端 + P1-5 占位符拒绝与大小写规范化
   const g3a = checkMissingRuntimeOrGpu({ requiredTools: ['blender', 'ffmpeg', 'oiiotool'], probeTool: t => t !== 'oiiotool', backends: ['OPTIX'] });
   const g3b = checkMissingRuntimeOrGpu({ requiredTools: ['blender'], probeTool: () => true, backends: [] });
-  classResults.missing_runtime_or_gpu = !g3a.ok && g3a.exitCode === 3 && !g3b.ok && g3b.exitCode === 3;
+  const g3Placeholders = checkMissingRuntimeOrGpu({ requiredTools: ['blender'], probeTool: () => true, backends: ['unknown', ' none ', 'NULL', 'N/A', 'undefined', 'disabled', ''] });
+  const g3Norm = checkMissingRuntimeOrGpu({ requiredTools: ['blender'], probeTool: () => true, backends: [' optix ', 'none'] });
+  classResults.missing_runtime_or_gpu = !g3a.ok && g3a.exitCode === 3 && !g3b.ok && g3b.exitCode === 3
+    && !g3Placeholders.ok && g3Placeholders.exitCode === 3
+    && g3Norm.ok && g3Norm.details.backends.length === 1 && g3Norm.details.backends[0] === 'OPTIX';
 
-  // 4) stale_residue：残留旧 run_id EXR/MP4 + 前缀相撞（run_1 必须拦截 run_10）
+  // 4) stale_residue：残留旧 run_id + P1-3 精确边界（run_1 拦截 run_10/run_1_dryrun）+ checkpoint/state + fingerprint + 不可读目录
   fs.writeFileSync(path.join(staleDir, `${runId}_f0000.exr`), makeExrHeader());
   fs.writeFileSync(path.join(staleDir, 'run_old_999_f0001.exr'), makeExrHeader());
   const g4a = checkStaleResidue({ dir: staleDir, expectedRunId: runId });
@@ -254,26 +263,69 @@ test('7 类负样本门禁：每类至少 1–2 个负样本全部 fail-closed �
   fs.mkdirSync(prefixDir, { recursive: true });
   fs.writeFileSync(path.join(prefixDir, 'run_1_f0000.exr'), makeExrHeader());
   fs.writeFileSync(path.join(prefixDir, 'run_10_f0000.exr'), makeExrHeader());
+  fs.writeFileSync(path.join(prefixDir, 'run_1_dryrun_f0000.exr'), makeExrHeader());
   const g4Prefix = checkStaleResidue({ dir: prefixDir, expectedRunId: 'run_1' });
-  classResults.stale_residue = !g4a.ok && g4a.details.stale.includes('run_old_999_f0001.exr') && !g4b.ok && !g4Prefix.ok && g4Prefix.details.stale.includes('run_10_f0000.exr');
+  const ckptDir = path.join(dir, 'ckpt_stale');
+  fs.mkdirSync(ckptDir, { recursive: true });
+  fs.writeFileSync(path.join(ckptDir, 'run_1_f0000.exr'), makeExrHeader());
+  fs.writeFileSync(path.join(ckptDir, 'old.ckpt'), 'stale');
+  fs.writeFileSync(path.join(ckptDir, 'checkpoint_old.json'), '{}');
+  fs.writeFileSync(path.join(ckptDir, 'state_prev.tmp'), 'stale');
+  const g4Ckpt = checkStaleResidue({ dir: ckptDir, expectedRunId: 'run_1' });
+  const fpDir = path.join(dir, 'fp_check');
+  fs.mkdirSync(fpDir, { recursive: true });
+  fs.writeFileSync(path.join(fpDir, 'run_1_checkpoint.json'), JSON.stringify({ runId: 'run_1', fingerprint: 'fp_old' }));
+  const g4FpBad = checkStaleResidue({ dir: fpDir, expectedRunId: 'run_1', expectedFingerprint: 'fp_new' });
+  fs.writeFileSync(path.join(fpDir, 'run_1_checkpoint.json'), JSON.stringify({ runId: 'run_1', fingerprint: 'fp_new' }));
+  const g4FpOk = checkStaleResidue({ dir: fpDir, expectedRunId: 'run_1', expectedFingerprint: 'fp_new' });
+  let g4UnreadableOk = true;
+  if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+    const lockedDir = path.join(dir, 'locked_sub');
+    fs.mkdirSync(path.join(lockedDir, 'secret'), { recursive: true });
+    fs.chmodSync(path.join(lockedDir, 'secret'), 0o000);
+    t.after(() => { if (fs.existsSync(path.join(lockedDir, 'secret'))) fs.chmodSync(path.join(lockedDir, 'secret'), 0o700); });
+    const g4Locked = checkStaleResidue({ dir: lockedDir, expectedRunId: 'run_1' });
+    g4UnreadableOk = !g4Locked.ok && g4Locked.details.reason === 'unreadable_artifact_dir';
+    fs.chmodSync(path.join(lockedDir, 'secret'), 0o700);
+  }
+  classResults.stale_residue = !g4a.ok && g4a.details.stale.includes('run_old_999_f0001.exr') && !g4b.ok
+    && !g4Prefix.ok && g4Prefix.details.stale.includes('run_10_f0000.exr') && g4Prefix.details.stale.includes('run_1_dryrun_f0000.exr')
+    && !g4Ckpt.ok && g4Ckpt.details.stale.includes('old.ckpt') && g4Ckpt.details.stale.includes('checkpoint_old.json') && g4Ckpt.details.stale.includes('state_prev.tmp')
+    && !g4FpBad.ok && g4FpOk.ok && g4UnreadableOk;
 
-  // 5) reference_only_missing_must_pass：仅 reference 文字，缺 mustPass、数值非法或未达阈值
+  // 5) reference_only_missing_must_pass：仅 reference 文字，缺 mustPass、未达阈值 + P1-1 硬拒审美/VLM/reference 混入与 totalScore
   const g5a = checkMustPassPresent({ reference: '看起来不错，高级感强' });
   const g5b = checkMustPassPresent({ mustPass: [{ metric: 'psnrDb', threshold: 38, actual: NaN }] });
   const g5Below = checkMustPassPresent({ mustPass: [{ metric: 'psnrDb', threshold: 38, actual: 35.2 }] });
   const g5LeFail = checkMustPassPresent({ mustPass: [{ metric: 'tailSec', op: '<=', threshold: 0.5, actual: 0.8 }] });
-  const g5LePass = checkMustPassPresent({ mustPass: [{ metric: 'tailSec', op: '<=', threshold: 0.5, actual: 0.465 }] });
+  const g5LePass = checkMustPassPresent({ mustPass: [{ metric: 'tailSec', lane: 'must_pass', op: '<=', threshold: 0.5, actual: 0.465 }] });
   const g5GtEq = checkMustPassPresent({ mustPass: [{ metric: 'psnrDb', op: '>', threshold: 38, actual: 38 }] });
   const g5LtEq = checkMustPassPresent({ mustPass: [{ metric: 'tailSec', op: '<', threshold: 0.5, actual: 0.5 }] });
   const g5BadOp = checkMustPassPresent({ mustPass: [{ metric: 'psnrDb', op: 'toString', threshold: 38, actual: 40 }] });
   const g5EqOp = checkMustPassPresent({ mustPass: [{ metric: 'psnrDb', op: '==', threshold: 38, actual: 38 }] });
+  const g5RefMixCases = [
+    { totalScore: 95, mustPass: [{ metric: 'psnrDb', threshold: 38, actual: 42 }] },
+    { combinedScore: 95, mustPass: [{ metric: 'psnrDb', threshold: 38, actual: 42 }] },
+    { mixReferenceIntoMustPass: true, mustPass: [{ metric: 'psnrDb', threshold: 38, actual: 42 }] },
+    { mustPass: [{ metric: 'criticScore', threshold: 8, actual: 9.5 }] },
+    { mustPass: [{ metric: 'aesthetic_quality', threshold: 8, actual: 9.5 }] },
+    { mustPass: [{ metric: 'vlmScore', threshold: 8, actual: 9.5 }] },
+    { mustPass: [{ metric: 'dream_critic_l5', threshold: 8, actual: 9.5 }] },
+    { mustPass: [{ metric: 'beauty_rank', threshold: 8, actual: 9.5 }] },
+    { mustPass: [{ metric: 'subjective', threshold: 8, actual: 9.5 }] },
+    { mustPass: [{ metric: 'blind_score', threshold: 8, actual: 9.5 }] },
+    { mustPass: [{ metric: 'psnrDb', lane: 'reference', threshold: 38, actual: 42 }] },
+    { mustPass: [{ metric: 'psnrDb', kind: 'reference_only', threshold: 38, actual: 42 }] },
+    { mustPass: [{ metric: 'psnrDb', lane: 'other_lane', threshold: 38, actual: 42 }] },
+  ].map(r => checkMustPassPresent(r));
   classResults.reference_only_missing_must_pass = !g5a.ok && g5a.exitCode !== 0 && !g5b.ok && g5b.exitCode !== 0
     && !g5Below.ok && g5Below.exitCode === 4 && g5Below.details.reason === 'must_pass_threshold_failed' && g5Below.message.includes('psnrDb')
     && !g5LeFail.ok && g5LePass.ok && !g5GtEq.ok && !g5LtEq.ok
     && !g5BadOp.ok && g5BadOp.details.reason === 'invalid_metric_op'
-    && !g5EqOp.ok && g5EqOp.details.reason === 'invalid_metric_op';
+    && !g5EqOp.ok && g5EqOp.details.reason === 'invalid_metric_op'
+    && g5RefMixCases.every(r => !r.ok && r.exitCode === 4);
 
-  // 6) corrupt_or_illegal_exr：截断 + DWAA/DWAB/PXR24 有损 + 缺通道 + forbidLossy:false 行为
+  // 6) corrupt_or_illegal_exr：截断 + DWAA/DWAB/PXR24 + 缺通道 + P1-4 version/flags/重复属性/空载荷 + P1-2 rootDir 防逃逸
   const badMagic = path.join(dir, 'bad.exr');
   fs.writeFileSync(badMagic, Buffer.from('not-an-exr-file-bytes'));
   const dwaaExr = path.join(dir, 'dwaa.exr');
@@ -289,9 +341,22 @@ test('7 类负样本门禁：每类至少 1–2 个负样本全部 fail-closed �
   const g6Pxr = checkCorruptOrIllegalExr({ filePath: pxr24Exr });
   const g6AllowLossy = inspectExrBuffer(makeExrHeader({ codecByte: 5 /* PXR24 */ }), { forbidLossy: false });
   const g6Unknown = inspectExrBuffer(makeExrHeader({ codecByte: 99 }), { forbidLossy: false });
+  const g6BadVer = inspectExrBuffer(makeExrHeader({ version: 1 }));
+  const g6BadFlags = inspectExrBuffer(makeExrHeader({ flags: 0x8000 }));
+  const g6BadCombo = inspectExrBuffer(makeExrHeader({ flags: 0x1200 }));
+  const g6DupAttr = inspectExrBuffer(makeExrHeader({ dupCompression: true }));
+  const g6EmptyBody = inspectExrBuffer(makeExrHeader({ includeBody: false }));
+  const outsideExr = path.join(dir, 'outside_valid.exr');
+  fs.writeFileSync(outsideExr, makeExrHeader({ codecByte: 11 }));
+  const g6RootEscape = checkCorruptOrIllegalExr({ rootDir: goodDir, filePath: outsideExr });
+  const g6RootOk = checkCorruptOrIllegalExr({ rootDir: goodDir, filePath: goodExr });
   classResults.corrupt_or_illegal_exr = !g6a.ok && !g6b.ok && g6b.details.reason.includes('DWAA') && !g6c.ok && !g6d.ok
     && !g6Pxr.ok && g6Pxr.details.reason === 'forbidden-lossy-codec:PXR24'
-    && g6AllowLossy.ok && g6AllowLossy.codec === 'PXR24' && !g6Unknown.ok;
+    && g6AllowLossy.ok && g6AllowLossy.codec === 'PXR24' && !g6Unknown.ok
+    && !g6BadVer.ok && !g6BadFlags.ok && !g6BadCombo.ok
+    && !g6DupAttr.ok && g6DupAttr.reason === 'duplicate-attr:compression'
+    && !g6EmptyBody.ok && g6EmptyBody.reason === 'incomplete-header-or-empty-body'
+    && !g6RootEscape.ok && g6RootOk.ok;
 
   // 7) mid_run_nonzero_exit：非 0 退出 / 信号中止 / 超时
   const g7a = checkMidRunNonzeroExit({ exitCode: 137, stage: 'render' });
@@ -379,6 +444,12 @@ test('7 类负样本门禁：每类至少 1–2 个负样本全部 fail-closed �
     fs.symlinkSync(dir, subEscape);
     assert.equal(resolveWithinRoot(goodDir, path.join(subEscape, 'future.mp4')).ok, false);
     fs.unlinkSync(subEscape);
+    // P1-2：悬空中间父目录软链必须逐段 lstat 拦截
+    const danglingParent = path.join(goodDir, 'dangling_parent');
+    fs.symlinkSync(path.join(dir, 'no_such_outside_dir'), danglingParent);
+    assert.equal(resolveWithinRoot(goodDir, path.join(danglingParent, 'nonexistent.exr')).ok, false);
+    assert.equal(checkCorruptOrIllegalExr({ rootDir: goodDir, filePath: path.join(danglingParent, 'nonexistent.exr') }).ok, false);
+    fs.unlinkSync(danglingParent);
   }
 });
 
@@ -429,6 +500,14 @@ test('stream_pipeline.py：EXR 头校验、dither 阻断、有序流式编码、
   const dwaa = path.join(dir, 'dwaa.exr');
   const pxr24 = path.join(dir, 'pxr24.exr');
   const big0 = path.join(dir, 'big0.exr');
+  const badVer = path.join(dir, 'bad_ver.exr');
+  const badFlags = path.join(dir, 'bad_flags.exr');
+  const dupAttr = path.join(dir, 'dup_attr.exr');
+  const emptyBody = path.join(dir, 'empty_body.exr');
+  fs.writeFileSync(badVer, makeExrHeader({ width: 8, height: 4, version: 1 }));
+  fs.writeFileSync(badFlags, makeExrHeader({ width: 8, height: 4, flags: 0x8000 }));
+  fs.writeFileSync(dupAttr, makeExrHeader({ width: 8, height: 4, dupCompression: true }));
+  fs.writeFileSync(emptyBody, makeExrHeader({ width: 8, height: 4, includeBody: false }));
   const mlCombined = path.join(dir, 'ml_combined.exr');
   const mlShort = path.join(dir, 'ml_short.exr');
   const mlAlbedo = path.join(dir, 'ml_albedo.exr');
@@ -451,7 +530,7 @@ test('stream_pipeline.py：EXR 头校验、dither 阻断、有序流式编码、
 import importlib.util, io, json, os, struct, subprocess, sys, types
 spec = importlib.util.spec_from_file_location("sp", sys.argv[1])
 sp = importlib.util.module_from_spec(spec); spec.loader.exec_module(sp)
-f0, f1, dwaa, pxr24, big0, out_dir, ml_c, ml_s, ml_a, ml_mb, ml_mx, ml_d = sys.argv[2:14]
+f0, f1, dwaa, pxr24, big0, out_dir, ml_c, ml_s, ml_a, ml_mb, ml_mx, ml_d, bad_ver, bad_flags, dup_attr, empty_body = sys.argv[2:18]
 
 # 合法 HTJ2K32 + PIZ + Blender 多层通道名放行
 h0 = sp.inspect_exr_header(f0)
@@ -460,12 +539,55 @@ assert sp.inspect_exr_header(ml_c)["codec"] == "HTJ2K32"
 assert sp.inspect_exr_header(ml_s)["codec"] == "HTJ2K32"
 assert sp.inspect_exr_header(ml_a)["codec"] == "HTJ2K32"
 
-# 多层真正缺通道 / 跨层拼凑 / 仅深度 / DWAA / PXR24 必须 fail-closed
-for bad_exr in (ml_mb, ml_mx, ml_d, dwaa, pxr24):
+# 多层缺通道 / 跨层 / 仅深度 / DWAA / PXR24 / P1-4(坏版本/非法标志/重复属性/空载荷) 必红 fail-closed
+for bad_exr in (ml_mb, ml_mx, ml_d, dwaa, pxr24, bad_ver, bad_flags, dup_attr, empty_body):
     try:
         sp.inspect_exr_header(bad_exr); raise AssertionError(f"must fail: {bad_exr}")
     except sp.PipelineError as e:
         assert e.code == "corrupt_or_illegal_exr"
+
+# P1-4：chmod 000 不可读 EXR 必须映射为 PipelineError('corrupt_or_illegal_exr') 而非裸抛 PermissionError
+if os.name != "nt" and hasattr(os, "geteuid") and os.geteuid() != 0:
+    unreadable_exr = os.path.join(out_dir, "unreadable.exr")
+    with open(unreadable_exr, "wb") as fh: fh.write(open(f0, "rb").read())
+    os.chmod(unreadable_exr, 0o000)
+    try:
+        sp.inspect_exr_header(unreadable_exr); raise AssertionError("chmod 000 EXR must fail")
+    except sp.PipelineError as e:
+        assert e.code == "corrupt_or_illegal_exr"
+    finally:
+        os.chmod(unreadable_exr, 0o600)
+
+# P1-2：inspect_exr_header root_dir 隔离（越界 + 目标软链 + 父目录软链）与软链父目录不删外部文件
+safe_root = os.path.join(out_dir, "safe_root")
+outside_dir = os.path.join(out_dir, "outside_dir")
+os.makedirs(safe_root, exist_ok=True); os.makedirs(outside_dir, exist_ok=True)
+inside_exr = os.path.join(safe_root, "in.exr")
+with open(inside_exr, "wb") as fh: fh.write(open(f0, "rb").read())
+assert sp.inspect_exr_header(inside_exr, root_dir=safe_root)["codec"] == "HTJ2K32"
+try:
+    sp.inspect_exr_header(f0, root_dir=safe_root); raise AssertionError("outside root_dir must fail")
+except sp.PipelineError as e:
+    assert e.code == "corrupt_or_illegal_exr"
+if hasattr(os, "symlink"):
+    exr_link = os.path.join(safe_root, "link.exr")
+    os.symlink(inside_exr, exr_link)
+    try:
+        sp.inspect_exr_header(exr_link, root_dir=safe_root); raise AssertionError("symlink EXR must fail")
+    except sp.PipelineError as e:
+        assert e.code == "corrupt_or_illegal_exr"
+    os.unlink(exr_link)
+    victim = os.path.join(outside_dir, "victim.mp4")
+    with open(victim, "wb") as fh: fh.write(b"must-not-be-deleted")
+    parent_link = os.path.join(safe_root, "escape_parent")
+    os.symlink(outside_dir, parent_link)
+    try:
+        sp.run_streaming_pipeline([{"frame": 0, "path": inside_exr}], os.path.join(parent_link, "victim.mp4"), root_dir=safe_root, decode_fn=lambda i, h: bytes(192), transform_fn=lambda x: x, popen_fn=lambda *a, **k: None)
+        raise AssertionError("symlink parent must refuse delete & write")
+    except sp.PipelineError:
+        pass
+    assert os.path.isfile(victim) and open(victim, "rb").read() == b"must-not-be-deleted"
+    os.unlink(parent_link)
 
 # dither != 0.0 必须拒绝
 try:
@@ -569,13 +691,33 @@ assert len(raw_u16) == 8 * 4 * 6
 unpacked = struct.unpack(f"<{8 * 4 * 3}H", raw_u16)
 assert unpacked[:5] == (0, 0, 32768, 65535, 65535) and unpacked[5] == 16384
 
-# Python float 序列与预量化 rgb48le 字节透传均输出精确 w*h*6 字节
+# Python float 序列、预量化 rgb48le 字节透传、以及 P1-6 类 NumPy ndarray（__bool__ 抛 ValueError）均输出精确 w*h*6 字节
 out_list = os.path.join(out_dir, "list_to_rgb48.mp4")
 sp.run_streaming_pipeline([{"frame": 0, "path": f0}], out_list, decode_fn=lambda i, h: FLOAT_SAMPLES, transform_fn=lambda x: x, popen_fn=real_popen_capture)
 assert open(out_list, "rb").read() == raw_u16
 out_pass = os.path.join(out_dir, "pass_rgb48.mp4")
 sp.run_streaming_pipeline([{"frame": 0, "path": f0}], out_pass, decode_fn=lambda i, h: raw_u16, transform_fn=lambda x: x, popen_fn=real_popen_capture)
 assert open(out_pass, "rb").read() == raw_u16
+
+class _AmbiguousDtype:
+    kind = "f"
+    itemsize = 4
+class _AmbiguousArray:
+    dtype = _AmbiguousDtype()
+    size = len(FLOAT_SAMPLES)
+    def __bool__(self): raise ValueError("The truth value of an array with more than one element is ambiguous")
+    def tobytes(self): return VALID_F32_BYTES
+out_nd = os.path.join(out_dir, "ambiguous_nd.mp4")
+sp.run_streaming_pipeline([{"frame": 0, "path": f0}], out_nd, decode_fn=lambda i, h: _AmbiguousArray(), transform_fn=lambda x: x, popen_fn=real_popen_capture)
+assert open(out_nd, "rb").read() == raw_u16
+try:
+    import numpy as np
+    arr_f32 = np.asarray(FLOAT_SAMPLES, dtype=np.float32).reshape((4, 8, 3))
+    out_np = os.path.join(out_dir, "real_np.mp4")
+    sp.run_streaming_pipeline([{"frame": 0, "path": f0}], out_np, decode_fn=lambda i, h: arr_f32, transform_fn=lambda x: x, popen_fn=real_popen_capture)
+    assert open(out_np, "rb").read() == raw_u16
+except ImportError:
+    pass
 
 # 非法字节长度 / NaN 像素 / 缺 decode_fn 必须 fail-closed
 for bad_payload in (b"", b"short", struct.pack(f"<{8 * 4 * 3}f", *([float("nan")] + [0.0] * (8 * 4 * 3 - 1)))):
@@ -741,7 +883,7 @@ if hasattr(os, "symlink"):
 
 print(json.dumps({"ok": True, "tail": res["tail_latency_sec"]}))
 `;
-  const r = spawnSync(py.cmd, [...py.args, '-B', '-c', script, STREAM_PY, f0, f1, dwaa, pxr24, big0, dir, mlCombined, mlShort, mlAlbedo, mlMissingB, mlMixed, mlDepth], {
+  const r = spawnSync(py.cmd, [...py.args, '-B', '-c', script, STREAM_PY, f0, f1, dwaa, pxr24, big0, dir, mlCombined, mlShort, mlAlbedo, mlMissingB, mlMixed, mlDepth, badVer, badFlags, dupAttr, emptyBody], {
     env: pythonEnv(process.env),
     encoding: 'utf8',
     timeout: 30_000,
