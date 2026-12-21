@@ -10,7 +10,7 @@ import { run, tool, tail } from '../lib/proc.mjs';
 import { measureLoudness } from '../lib/audio.mjs';
 import { grabRawY } from '../lib/frames.mjs';
 import { fpsOf } from '../lib/profiles.mjs';
-import { parseImplicitLabel } from '../../../core/foundation/aigc.mjs';
+import { parseAigcTagJson, parseImplicitLabel } from '../../../core/foundation/aigc.mjs';
 
 const fmtRate = r => (r ? (r.den === 1 ? `${r.num}` : `${r.num}/${r.den}`) : '未知');
 
@@ -249,23 +249,28 @@ export async function runDelivery({ input, profile, film = null, timeoutMs }) {
   } else fs0.value = '不适用';
   add(fs0);
 
-  // ── AIGC 标识（D11）──
-  const ai = makeCheck('delivery.aigc-label', { expected: film?.aigc?.contains ? 'comment 含合规的 AIGC{…} 隐式标识与人读说明' : '作品未声明含 AI 生成画面时不要求' });
+  // ── AIGC 标识（D11 + TC260-PG-20257A 扁平 7 键 AIGC 标签）──
+  const ai = makeCheck('delivery.aigc-label', { expected: film?.aigc?.contains ? 'AIGC 标签（7 键扁平 JSON）或兼容 comment AIGC{…} 隐式标识' : '作品未声明含 AI 生成画面时不要求' });
   const tags = pr.format.tags || {};
+  const aigcKeys = Object.keys(tags).filter(k => k.toLowerCase() === 'aigc');
   const commentKey = Object.keys(tags).find(k => k.toLowerCase() === 'comment');
-  const rawComment = commentKey ? tags[commentKey] : null;
-  const comment = rawComment == null ? null : String(rawComment);
-  ai.value = comment ? `comment=${JSON.stringify(comment).slice(0, 80)}` : '没有 comment 元数据';
+  const comment = commentKey && tags[commentKey] != null ? String(tags[commentKey]) : null;
+  const aigcTag = aigcKeys.length === 1 && tags[aigcKeys[0]] != null ? String(tags[aigcKeys[0]]) : null;
+  ai.value = aigcTag ? `AIGC=${aigcTag.slice(0, 80)}` : (comment ? `comment=${JSON.stringify(comment).slice(0, 80)}` : '没有 AIGC/comment 元数据');
   if (!film) finding(ai, { key: 'no-film', status: 'warn', message: '没有作品描述，无法判断是否需要 AIGC 标识（D11）' });
   else if (film.aigc?.contains === true) {
-    const parsed = parseImplicitLabel(comment);
-    ai.evidence = { ok: parsed.ok, label: parsed.label, statement: parsed.statement, problems: parsed.problems };
-    if (!parsed.ok) {
-      finding(ai, {
-        key: comment ? 'invalid' : 'missing',
-        message: `作品声明含 AI 生成内容，但 mp4 的 comment 隐式标识不合规：${parsed.problems.join('；')}`,
-        hint: '用 node tools/compliance/aigc.mjs label 生成（或调用 core/foundation/aigc.mjs 的 ffmpegMetadataArgs()）写入隐式标识，片尾或说明里也要写明（D11，docs/rights/aigc.md）',
-      });
+    if (aigcKeys.length > 1) {
+      finding(ai, { key: 'duplicate', message: `发现重复的 AIGC 元数据键：${aigcKeys.join('、')}` });
+    } else if (aigcKeys.length === 1) {
+      const parsed = parseAigcTagJson(aigcTag);
+      const legacyResidue = Boolean(comment && comment.includes('AIGC{'));
+      ai.evidence = { mode: 'gb45438-tag', ok: parsed.ok && !legacyResidue, fields: parsed.fields, legacyResidue, warnings: parsed.warnings, problems: parsed.problems };
+      if (!parsed.ok) finding(ai, { key: 'invalid-aigc-tag', message: `format.tags.AIGC 不合规：${parsed.problems.join('；')}`, hint: '使用 core/foundation/aigc.mjs 的 writeAigcTag()（含 -movflags +use_metadata_tags+faststart 与写后 ffprobe 读回校验）写入 7 键扁平 AIGC 标签' });
+      else if (legacyResidue) finding(ai, { key: 'legacy-comment-residue', message: '同时存在 format.tags.AIGC 与旧版 comment=AIGC{…} 残留字段', hint: '清除旧版 comment=AIGC{…} 残留，仅保留唯一一份规范 AIGC 标签' });
+    } else {
+      const parsed = parseImplicitLabel(comment);
+      ai.evidence = { mode: 'legacy-comment', ok: parsed.ok, label: parsed.label, statement: parsed.statement, problems: parsed.problems };
+      if (!parsed.ok) finding(ai, { key: comment ? 'invalid' : 'missing', message: `作品声明含 AI 生成内容，但 mp4 的 comment 隐式标识不合规：${parsed.problems.join('；')}`, hint: '优先使用 writeAigcTag() 写入 7 键扁平 AIGC 标签；或兼容使用 node tools/compliance/aigc.mjs label，并在起始画面（>=2s、>=5% 边角）叠加显式标识（docs/rights/aigc.md）' });
     }
   } else if (film.aigc == null) finding(ai, { key: 'undeclared', status: 'warn', message: '作品描述没有 aigc 字段，无法核对 D11 标识' });
   add(ai);

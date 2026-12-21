@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT, haveFfmpeg, tmp, cleanup, clip, ffmpeg, qa, check, writeJson, TEST_PROFILES } from './helpers.mjs';
-import { ffmpegMetadataArgs } from '../../core/foundation/aigc.mjs';
+import { ffmpegMetadataArgs, formatAigcTagJson, writeAigcTag } from '../../core/foundation/aigc.mjs';
 
 const skip = haveFfmpeg ? false : '没有 FFmpeg ≥ 7（D09），跳过';
 after(cleanup);
@@ -303,4 +303,28 @@ export async function resolve(specifier, context, next) {
   const cfr96 = check(r96Miss.env, 'delivery.cfr');
   assert.equal(cfr96?.status, 'fail', `96 帧末帧 PTS 缺失时 delivery.cfr 应判 fail，实际：${cfr96?.status}（${cfr96?.value}）`);
   assert.ok((cfr96?.findings || []).some(f => f.status === 'fail'), '应记录 fail 级 finding');
+});
+
+test('delivery.aigc-label 支持 GB 45438 扁平 7 键 AIGC 标签并拦截残留与无效标签', { skip }, () => {
+  const fm = writeJson(path.join(dir, 'film-aigc-gb.json'), { ...JSON.parse(fs.readFileSync(film, 'utf8')), aigc: { contains: true, note: 'test' } });
+  const tagOpts = { contentProducer: 'demo-producer-001', produceId: 'qa-delivery@gb-001' };
+  const tagged = path.join(dir, 'aigc-gb-ok.mp4');
+  const wr = writeAigcTag(good, tagged, tagOpts);
+  assert.equal(wr.ok, true, wr.problems.join('；'));
+  assert.equal(wr.samplesChecked, 1);
+  const rOk = qa(['delivery', tagged, '--film', fm]);
+  assert.equal(rOk.code, 0, fails(rOk.env).join());
+  assert.equal(check(rOk.env, 'delivery.aigc-label').status, 'pass');
+
+  const both = path.join(dir, 'aigc-gb-residue.mp4');
+  ffmpeg(['-i', tagged, '-c', 'copy', '-movflags', '+use_metadata_tags+faststart', '-metadata', 'comment=AIGC{"Label":"1","ContentProducer":"legacy","ProduceID":"old"} 含 AI 生成画面', both]);
+  const rRes = qa(['delivery', both, '--film', fm]);
+  assert.equal(rRes.code, 4);
+  assert.ok(fails(rRes.env).includes('delivery.aigc-label'));
+
+  const bad = path.join(dir, 'aigc-gb-bad.mp4');
+  ffmpeg(['-i', good, '-c', 'copy', '-movflags', '+use_metadata_tags+faststart', '-metadata', `AIGC=${JSON.stringify({ AIGC: JSON.parse(formatAigcTagJson(tagOpts)) })}`, bad]);
+  const rBad = qa(['delivery', bad, '--film', fm]);
+  assert.equal(rBad.code, 4);
+  assert.ok(fails(rBad.env).includes('delivery.aigc-label'));
 });
