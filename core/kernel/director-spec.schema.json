@@ -41,7 +41,13 @@
         "duration_sec": { "type": "number", "exclusiveMinimum": 0 },
         "render_tier": { "type": "string", "enum": ["proxy_l1_animatic", "webgpu_final", "cycles_final", "hybrid_l1_ref"] },
         "ref_class": { "type": "string", "enum": ["layout_guide", "palette_ref", "silhouette_ref", "motion_ref"] },
-        "module": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "module": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240,
+          "pattern": "^(?:[^/\\\\:.][^/\\\\:]*|\\.[^/\\\\:.][^/\\\\:]*|\\.\\.[^/\\\\:]+|\\.)(?:/(?:[^/\\\\:.][^/\\\\:]*|\\.[^/\\\\:.][^/\\\\:]*|\\.\\.[^/\\\\:]+|\\.)?)*$",
+          "not": { "pattern": "\\u0000" }
+        },
         "color_ref": { "type": "string", "enum": ["linear", "srgb"] },
         "optics": { "$ref": "#/$defs/optics" },
         "lighting_mood": { "$ref": "#/$defs/lighting_mood" },

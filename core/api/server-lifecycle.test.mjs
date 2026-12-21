@@ -297,39 +297,79 @@ test('BE-PR298-P2-1/2：close 事件晚于 flush() 完成；停机结算后再 c
   assert.deepEqual(order, ['flush', 'close'], 'close 事件与回调都必须晚于 flush() 完成');
   assert.equal(server.listening, false);
 
-  // 未重新 listen：结算后 drain 已置空，第二次 close 必须再跑一次 flush，而不是复用旧 Promise
+  // 未重新 listen：结算后 drain 已置空，第二次 close 必须再跑一次 flush，且回调显式收到 err === undefined（BE-PR301-P2-2）
   let secondDone = false;
-  await new Promise((resolve) => server.close(() => { secondDone = true; resolve(); }));
+  let secondErr = Symbol('unset');
+  await new Promise((resolve) => server.close((err) => { secondErr = err; secondDone = true; resolve(); }));
   assert.equal(secondDone, true, '重复 close 保持幂等不报错');
+  assert.equal(secondErr, undefined, '已监听并关停后的二次 close 回调必须显式收到 err === undefined');
   assert.deepEqual(order, ['flush', 'close', 'flush', 'close'], '二次 close 必须再次 flush');
 
-  // 从未监听过的服务：close 如实回报 ERR_SERVER_NOT_RUNNING，但同样排空
+  // 从未监听过的服务：第 1 次与第 2 次 close 均如实回报 ERR_SERVER_NOT_RUNNING，不得静默吞错（BE-PR301-P2-1）
   const fresh = attachGracefulClose(http.createServer(), controlPlane);
   fresh.on('close', () => order.push('close'));
   const before = order.length;
   const err = await new Promise((resolve) => fresh.close(resolve));
   assert.equal(err?.code, 'ERR_SERVER_NOT_RUNNING');
   assert.deepEqual(order.slice(before), ['flush', 'close'], '启动失败早退路径也必须先排空再回报错误');
+  const beforeSecond = order.length;
+  const err2 = await new Promise((resolve) => fresh.close(resolve));
+  assert.equal(err2?.code, 'ERR_SERVER_NOT_RUNNING', '从未 listen() 过的服务第 2 次 close() 不得吞掉 ERR_SERVER_NOT_RUNNING');
+  assert.deepEqual(order.slice(beforeSecond), ['flush', 'close'], '从未 listen() 过的二次 close 仍须先排空再回报错误');
+  const concurrentFresh = await Promise.all([
+    new Promise((resolve) => fresh.close(resolve)),
+    new Promise((resolve) => fresh.close(resolve)),
+  ]);
+  assert.deepEqual(concurrentFresh.map((e) => e?.code), ['ERR_SERVER_NOT_RUNNING', 'ERR_SERVER_NOT_RUNNING']);
 });
 
-test('并发 close() 只发 1 次 close 事件，重新 listen() 后不被上一次停机误触发', async (t) => {
-  const controlPlane = { async flush() {} };
+test('并发 close() 跨越异步 flush 边界只排空与发事件各 1 次，重新 listen() 后不被上一次停机误触发', async (t) => {
+  let flushCalls = 0;
+  let flushEntered = Promise.withResolvers();
+  let releaseFlush = Promise.withResolvers();
+  const controlPlane = {
+    async flush() {
+      flushCalls += 1;
+      flushEntered.resolve();
+      await releaseFlush.promise;
+      await sleep(15);
+    },
+  };
   const server = attachGracefulClose(http.createServer(), controlPlane);
   t.after(() => new Promise((resolve) => server.close(resolve)));
+  t.after(() => releaseFlush.resolve());
   let closeEvents = 0;
   server.on('close', () => { closeEvents += 1; });
 
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const pending = [1, 2, 3].map(() => new Promise((resolve) => server.close((err) => resolve(err ?? null))));
+  const settled = [false, false, false, false];
+  const pending = [0, 1].map((idx) => new Promise((resolve) => server.close((err) => { settled[idx] = true; resolve(err); })));
   // 同步断言：复用闸门的并发 close() 若再调一次 rawClose，会各挂一个 once('close')
   assert.equal(server.listenerCount('close'), 1, '并发 close() 不得叠加 once(close) 监听器');
-  assert.deepEqual(await Promise.all(pending), [null, null, null], '并发调用方都应成功');
+  await flushEntered.promise;
+  // BE-PR301-P2-2：在真实异步 flush() 进行中（跨微任务/timer 边界，此时 server.listening 已为 false）追加并发 close()，击杀 M2
+  pending.push(new Promise((resolve) => server.close((err) => { settled[2] = true; resolve(err); })));
+  await sleep(10);
+  pending.push(new Promise((resolve) => server.close((err) => { settled[3] = true; resolve(err); })));
+  assert.deepEqual(settled, [false, false, false, false], '异步 flush 未完成前，所有并发 close() 回调均不得提前结算');
+  assert.equal(closeEvents, 0, '异步 flush 未完成前不得发出 close 事件');
+  assert.equal(flushCalls, 1, '并发 close() 必须复用同一 in-flight flush()，不得重入');
+
+  releaseFlush.resolve();
+  const results = await Promise.all(pending);
+  assert.deepEqual(results, [undefined, undefined, undefined, undefined], '并发 close() 回调必须全部收到 err === undefined');
+  assert.deepEqual(settled, [true, true, true, true]);
+  assert.equal(flushCalls, 1, '同一次停机的并发 close() 只能执行 1 次 flush()');
   await nextTurn();
   assert.equal(closeEvents, 1, '同一次停机的并发 close() 只能发 1 次 close 事件');
   assert.equal(server.listenerCount('close'), 1, '放行后不得残留 once(close) 监听器');
 
+  // 为 t.after 收尾准备已放行的门禁，避免重新 listen 后测试结束阻塞
+  flushEntered = Promise.withResolvers();
+  releaseFlush = Promise.withResolvers();
+  releaseFlush.resolve();
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  await nextTurn(); await nextTurn();
+  await nextTurn(); await sleep(10);
   assert.equal(closeEvents, 1, '重新 listen() 后不得被上一次停机的残余 emitCloseNT 误触发 close');
   assert.equal(server.listening, true);
 });

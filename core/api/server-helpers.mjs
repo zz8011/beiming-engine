@@ -283,15 +283,17 @@ export function attachGracefulClose(server, controlPlane) {
   const rawEmit = server.emit;
   // 本次关停的闸门：HTTP 监听真正关闭才 resolve；排空完成即置空，之后的 close() 会重新排空。
   let drain = null;
-  let everClosed = false; // 从未监听就 close 才算错误；已关停后的重复 close 是幂等收尾
+  let everListened = Boolean(server.listening);
+  let everClosed = false; // 仅在服务确实完成过 listen() 或首轮正常进入关闭流程后才置 true；从未监听过的重复 close 始终报 ERR_SERVER_NOT_RUNNING
   server.emit = (event, ...args) => {
+    if (event === 'listening') everListened = true;
     if (event !== 'close' || !drain) return rawEmit.call(server, event, ...args);
     // rawClose 的回调也挂在 'close' 上，只推迟回调拦不住外部 once(server,'close')，所以整个事件扣到排空后再放行。
     const gate = drain;
+    if (!gate.notRunning || everListened) everClosed = true;
     const notRunningError = gate.notRunning && !everClosed
       ? Object.assign(new Error('Server is not running.'), { code: 'ERR_SERVER_NOT_RUNNING' })
       : null;
-    everClosed = true;
     gate.resolve(notRunningError);
     return true;
   };

@@ -23,6 +23,7 @@ export const CANONICAL_ERROR_TABLE = Object.freeze(Object.fromEntries([
   row('TIMEOUT_LEASE_EXPIRED', 504, 124, 'busy.lease-expired'),
   row('INTERNAL_BUG', 500, 1, 'internal.bug'),
   row('INVALID_*', 400, 2, 'contract.bad-value'),
+  row('DIRECTORSPEC_*', 400, 2, 'contract.bad-value'),
   row('ENV_*', 503, 3, 'env.*'),
   row('VERIFY_*', 422, 4, 'verify.*'),
   row('TIMEOUT_*', 504, 124, 'busy.lease-expired'),
@@ -30,7 +31,7 @@ export const CANONICAL_ERROR_TABLE = Object.freeze(Object.fromEntries([
 
 export function mapCanonicalErrorCode(code) {
   if (typeof code === 'string' && !code.includes('*') && Object.hasOwn(CANONICAL_ERROR_TABLE, code)) return CANONICAL_ERROR_TABLE[code];
-  const match = typeof code === 'string' && /^(INVALID|ENV|VERIFY|TIMEOUT)_([A-Z0-9]+(?:_[A-Z0-9]+)*)$/.exec(code);
+  const match = typeof code === 'string' && /^(INVALID|DIRECTORSPEC|ENV|VERIFY|TIMEOUT)_([A-Z0-9]+(?:_[A-Z0-9]+)*)$/.exec(code);
   if (!match) return CANONICAL_ERROR_TABLE.INTERNAL_BUG;
   const family = CANONICAL_ERROR_TABLE[`${match[1]}_*`];
   return row(code, family.httpStatus, family.exitCode, family.legacyCode.replace('*', match[2].toLowerCase().replaceAll('_', '-')));
