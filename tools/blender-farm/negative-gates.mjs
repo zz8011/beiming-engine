@@ -5,13 +5,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { which } from '../env/lib/proc.mjs';
 
-export const NEGATIVE_GATE_CLASSES = Object.freeze([
-  'missing_artifact_or_frame', 'all_tests_skipped_or_zero_samples', 'missing_runtime_or_gpu',
-  'stale_residue', 'reference_only_missing_must_pass', 'corrupt_or_illegal_exr', 'mid_run_nonzero_exit',
-]);
+export const NEGATIVE_GATE_CLASSES = Object.freeze(['missing_artifact_or_frame', 'all_tests_skipped_or_zero_samples', 'missing_runtime_or_gpu', 'stale_residue', 'reference_only_missing_must_pass', 'corrupt_or_illegal_exr', 'mid_run_nonzero_exit']);
 const EXR_MAGIC = Buffer.from([0x76, 0x2f, 0x31, 0x01]);
 const EXR_CODECS = Object.freeze({ 0: 'NONE', 1: 'RLE', 2: 'ZIPS', 3: 'ZIP', 4: 'PIZ', 5: 'PXR24', 6: 'B44', 7: 'B44A', 8: 'DWAA', 9: 'DWAB', 10: 'HTJ2K256', 11: 'HTJ2K32' });
-const LOSSLESS = new Set(['NONE', 'RLE', 'ZIPS', 'ZIP', 'PIZ', 'HTJ2K256', 'HTJ2K32']), LOSSY = new Set(['DWAA', 'DWAB']);
+const LOSSLESS = new Set(['NONE', 'RLE', 'ZIPS', 'ZIP', 'PIZ', 'HTJ2K256', 'HTJ2K32']), LOSSY = new Set(['PXR24', 'B44', 'B44A', 'DWAA', 'DWAB']), KNOWN_CODECS = new Set(Object.values(EXR_CODECS));
 const METRIC_OPS = { '>=': (a, t) => a >= t, '<=': (a, t) => a <= t, '>': (a, t) => a > t, '<': (a, t) => a < t };
 const isObj = v => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const fail = (gate, message, details = {}, exitCode = 4) => ({ ok: false, gate, code: `gate.${gate}`, exitCode, message, details });
@@ -26,17 +23,11 @@ export function resolveWithinRoot(rootDir, targetPath) {
     let actual;
     if (fs.existsSync(candidate)) actual = fs.realpathSync(candidate);
     else if (fs.lstatSync(candidate, { throwIfNoEntry: false })?.isSymbolicLink()) return { ok: false, path: candidate, reason: 'dangling-symlink' };
-    else {
-      let cur = candidate; const tail = [];
-      while (!fs.existsSync(cur)) { const p = path.dirname(cur); if (p === cur) break; tail.unshift(path.basename(cur)); cur = p; }
-      actual = fs.existsSync(cur) ? path.join(fs.realpathSync(cur), ...tail) : candidate;
-    }
-    const norm = p => (process.platform === 'win32' ? p.toLowerCase() : p);
-    const rel = path.relative(norm(rootReal), norm(actual));
+    else { let cur = candidate; const tail = []; while (!fs.existsSync(cur)) { const p = path.dirname(cur); if (p === cur) break; tail.unshift(path.basename(cur)); cur = p; } actual = fs.existsSync(cur) ? path.join(fs.realpathSync(cur), ...tail) : candidate; }
+    const norm = p => (process.platform === 'win32' ? p.toLowerCase() : p), rel = path.relative(norm(rootReal), norm(actual));
     return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) ? { ok: false, path: actual } : { ok: true, path: actual, rootReal };
   } catch { return { ok: false, path: targetPath, reason: 'resolve-error' }; }
 }
-
 /** 同层前缀分组匹配（对齐 stream_pipeline.py，支持裸 R/G/B 与 Blender 多层如 ViewLayer.Combined.R，禁跨层拼凑）。 */
 function missingChannels(channels, requiredChannels) {
   if (!Array.isArray(requiredChannels)) return ['invalid_required_channels'];
@@ -55,7 +46,6 @@ function missingChannels(channels, requiredChannels) {
   }
   return best;
 }
-
 export function checkMissingArtifactOrFrame(opts = {}) {
   const gate = 'missing_artifact_or_frame';
   if (!isObj(opts)) return fail(gate, '参数必须是对象');
@@ -63,24 +53,16 @@ export function checkMissingArtifactOrFrame(opts = {}) {
   if (!Number.isSafeInteger(expectedFrom) || !Number.isSafeInteger(expectedTo) || expectedTo <= expectedFrom) return fail(gate, `非法帧区间 [${expectedFrom}, ${expectedTo})`);
   if (!Array.isArray(frames)) return fail(gate, 'invalid_frame_record：frames 必须是数组', { reason: 'invalid_frame_record' });
   const present = new Set(), duplicates = [], invalid = [], outOfRange = [], missing = [];
-  for (const f of frames) {
-    if (!Number.isSafeInteger(f)) invalid.push(f);
-    else if (f < expectedFrom || f >= expectedTo) outOfRange.push(f);
-    else if (present.has(f)) duplicates.push(f);
-    else present.add(f);
-  }
+  for (const f of frames) { if (!Number.isSafeInteger(f)) invalid.push(f); else if (f < expectedFrom || f >= expectedTo) outOfRange.push(f); else if (present.has(f)) duplicates.push(f); else present.add(f); }
   if (invalid.length) return fail(gate, `invalid_frame_record：发现 ${invalid.length} 条非整数帧记录`, { reason: 'invalid_frame_record', invalid: invalid.slice(0, 20) });
   if (outOfRange.length) return fail(gate, `out_of_range_frame_record：发现 ${outOfRange.length} 条越界帧（区间 [${expectedFrom}, ${expectedTo})）`, { reason: 'out_of_range_frame_record', outOfRange: outOfRange.slice(0, 20) });
   if (duplicates.length) return fail(gate, `duplicate_frame_record：发现 ${duplicates.length} 条重复帧（首帧 ${duplicates[0]}）`, { reason: 'duplicate_frame_record', duplicates: duplicates.slice(0, 20) });
   for (let f = expectedFrom; f < expectedTo; f++) if (!present.has(f)) missing.push(f);
   if (missing.length) return fail(gate, `缺帧 ${missing.length} 帧（首帧 ${missing[0]}）`, { missing });
   if (typeof mp4Path !== 'string' || !mp4Path) return fail(gate, '缺少最终 MP4 路径');
-  if (rootDir !== undefined && rootDir !== null && rootDir !== '') {
-    const safe = resolveWithinRoot(rootDir, mp4Path);
-    if (!safe.ok) return fail(gate, '最终 MP4 路径逃逸出受控根目录');
-    mp4Path = safe.path;
-  }
-  const stat = fs.statSync(mp4Path, { throwIfNoEntry: false });
+  if (rootDir !== undefined && rootDir !== null && rootDir !== '') { const safe = resolveWithinRoot(rootDir, mp4Path); if (!safe.ok) return fail(gate, '最终 MP4 路径逃逸出受控根目录'); mp4Path = safe.path; }
+  let stat;
+  try { stat = fs.statSync(mp4Path, { throwIfNoEntry: false }); } catch (err) { return fail(gate, `最终 MP4 状态读取失败：${err.code ?? err.message}`); }
   return !stat ? fail(gate, `最终 MP4 不存在：${path.basename(mp4Path)}`) : (stat.isFile() && stat.size > 0 ? pass(gate, { frameCount: expectedTo - expectedFrom, mp4Bytes: stat.size }) : fail(gate, '最终 MP4 为空或非普通文件'));
 }
 export function checkZeroSamplesOrAllSkipped(opts = {}) {
@@ -109,11 +91,14 @@ export function checkStaleResidue(opts = {}) {
   const { dir, expectedRunId, extensions = ['.exr', '.mp4'] } = opts;
   if (typeof dir !== 'string' || !dir || typeof expectedRunId !== 'string' || !expectedRunId.trim()) return fail(gate, '缺少 dir 或 expectedRunId');
   if (!Array.isArray(extensions) || !extensions.length || extensions.some(e => typeof e !== 'string' || !e.trim())) return fail(gate, 'extensions 必须是非空字符串数组');
-  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return fail(gate, '产物目录不存在或非目录');
-  const rootReal = fs.realpathSync(path.resolve(dir)), extSet = new Set(extensions.map(e => e.toLowerCase())), stale = [];
-  const walk = cur => { for (const e of fs.readdirSync(cur, { withFileTypes: true })) { const safe = resolveWithinRoot(rootReal, path.join(cur, e.name)); if (!safe.ok) { stale.push(`escape:${e.name}`); continue; } if (!e.isSymbolicLink() && e.isDirectory()) walk(safe.path); else if (extSet.has(path.extname(e.name).toLowerCase()) && !e.name.includes(expectedRunId)) stale.push(path.relative(rootReal, safe.path).replace(/\\/g, '/')); } };
-  walk(rootReal);
-  return stale.length ? fail(gate, `检测到 ${stale.length} 个旧 run 残留文件`, { stale: stale.slice(0, 20), expectedRunId }) : pass(gate, { expectedRunId, staleCount: 0 });
+  try {
+    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return fail(gate, '产物目录不存在或非目录');
+    const rootReal = fs.realpathSync(path.resolve(dir)), extSet = new Set(extensions.map(e => e.toLowerCase())), stale = [];
+    const runIdRe = new RegExp(`(?:^|[^A-Za-z0-9])${expectedRunId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=$|[^A-Za-z0-9])`);
+    const walk = cur => { for (const e of fs.readdirSync(cur, { withFileTypes: true })) { const safe = resolveWithinRoot(rootReal, path.join(cur, e.name)); if (!safe.ok) { stale.push(`escape:${e.name}`); continue; } if (!e.isSymbolicLink() && e.isDirectory()) walk(safe.path); else if (extSet.has(path.extname(e.name).toLowerCase()) && !runIdRe.test(e.name)) stale.push(path.relative(rootReal, safe.path).replace(/\\/g, '/')); } };
+    walk(rootReal);
+    return stale.length ? fail(gate, `检测到 ${stale.length} 个旧 run 残留文件`, { stale: stale.slice(0, 20), expectedRunId }) : pass(gate, { expectedRunId, staleCount: 0 });
+  } catch (err) { return fail(gate, `产物目录扫描失败：${err.code ?? err.message}`); }
 }
 export function checkMustPassPresent(rubric = {}) {
   const gate = 'reference_only_missing_must_pass';
@@ -159,8 +144,8 @@ export function inspectExrBuffer(buf, opts = {}) {
     }
   }
   if (!ended || width === null || height === null) return { ok: false, reason: 'incomplete-header' };
-  if (forbidLossy && LOSSY.has(codec)) return { ok: false, reason: `forbidden-lossy-codec:${codec}`, codec };
-  if (!LOSSLESS.has(codec)) return { ok: false, reason: `unsupported-codec:${codec}`, codec };
+  if (!KNOWN_CODECS.has(codec)) return { ok: false, reason: `unsupported-codec:${codec}`, codec };
+  if (forbidLossy && !LOSSLESS.has(codec)) return { ok: false, reason: `${LOSSY.has(codec) ? 'forbidden-lossy-codec' : 'unsupported-codec'}:${codec}`, codec };
   const missing = missingChannels(channels, requiredChannels);
   return missing.length ? { ok: false, reason: `missing-channels:${missing.join(',')}`, codec, channels } : { ok: true, width, height, codec, channels };
 }

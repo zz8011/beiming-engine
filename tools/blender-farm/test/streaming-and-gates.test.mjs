@@ -245,12 +245,17 @@ test('7 类负样本门禁：每类至少 1–2 个负样本全部 fail-closed �
   const g3b = checkMissingRuntimeOrGpu({ requiredTools: ['blender'], probeTool: () => true, backends: [] });
   classResults.missing_runtime_or_gpu = !g3a.ok && g3a.exitCode === 3 && !g3b.ok && g3b.exitCode === 3;
 
-  // 4) stale_residue：残留旧 run_id EXR/MP4
+  // 4) stale_residue：残留旧 run_id EXR/MP4 + 前缀相撞（run_1 必须拦截 run_10）
   fs.writeFileSync(path.join(staleDir, `${runId}_f0000.exr`), makeExrHeader());
   fs.writeFileSync(path.join(staleDir, 'run_old_999_f0001.exr'), makeExrHeader());
   const g4a = checkStaleResidue({ dir: staleDir, expectedRunId: runId });
   const g4b = checkStaleResidue({ dir: path.join(dir, 'missing_dir'), expectedRunId: runId });
-  classResults.stale_residue = !g4a.ok && g4a.details.stale.includes('run_old_999_f0001.exr') && !g4b.ok;
+  const prefixDir = path.join(dir, 'prefix_collision');
+  fs.mkdirSync(prefixDir, { recursive: true });
+  fs.writeFileSync(path.join(prefixDir, 'run_1_f0000.exr'), makeExrHeader());
+  fs.writeFileSync(path.join(prefixDir, 'run_10_f0000.exr'), makeExrHeader());
+  const g4Prefix = checkStaleResidue({ dir: prefixDir, expectedRunId: 'run_1' });
+  classResults.stale_residue = !g4a.ok && g4a.details.stale.includes('run_old_999_f0001.exr') && !g4b.ok && !g4Prefix.ok && g4Prefix.details.stale.includes('run_10_f0000.exr');
 
   // 5) reference_only_missing_must_pass：仅 reference 文字，缺 mustPass、数值非法或未达阈值
   const g5a = checkMustPassPresent({ reference: '看起来不错，高级感强' });
@@ -268,18 +273,25 @@ test('7 类负样本门禁：每类至少 1–2 个负样本全部 fail-closed �
     && !g5BadOp.ok && g5BadOp.details.reason === 'invalid_metric_op'
     && !g5EqOp.ok && g5EqOp.details.reason === 'invalid_metric_op';
 
-  // 6) corrupt_or_illegal_exr：截断 + DWAA + 缺通道
+  // 6) corrupt_or_illegal_exr：截断 + DWAA/DWAB/PXR24 有损 + 缺通道 + forbidLossy:false 行为
   const badMagic = path.join(dir, 'bad.exr');
   fs.writeFileSync(badMagic, Buffer.from('not-an-exr-file-bytes'));
   const dwaaExr = path.join(dir, 'dwaa.exr');
   fs.writeFileSync(dwaaExr, makeExrHeader({ codecByte: 8 /* DWAA */ }));
+  const pxr24Exr = path.join(dir, 'pxr24.exr');
+  fs.writeFileSync(pxr24Exr, makeExrHeader({ codecByte: 5 /* PXR24 */ }));
   const missingChExr = path.join(dir, 'no_normal.exr');
   fs.writeFileSync(missingChExr, makeExrHeader({ codecByte: 11, channels: ['R', 'G'] }));
   const g6a = checkCorruptOrIllegalExr({ filePath: badMagic });
   const g6b = checkCorruptOrIllegalExr({ filePath: dwaaExr });
   const g6c = checkCorruptOrIllegalExr({ filePath: missingChExr, requiredChannels: ['R', 'G', 'B'] });
   const g6d = inspectExrBuffer(makeExrHeader({ codecByte: 9 /* DWAB */ }));
-  classResults.corrupt_or_illegal_exr = !g6a.ok && !g6b.ok && g6b.details.reason.includes('DWAA') && !g6c.ok && !g6d.ok;
+  const g6Pxr = checkCorruptOrIllegalExr({ filePath: pxr24Exr });
+  const g6AllowLossy = inspectExrBuffer(makeExrHeader({ codecByte: 5 /* PXR24 */ }), { forbidLossy: false });
+  const g6Unknown = inspectExrBuffer(makeExrHeader({ codecByte: 99 }), { forbidLossy: false });
+  classResults.corrupt_or_illegal_exr = !g6a.ok && !g6b.ok && g6b.details.reason.includes('DWAA') && !g6c.ok && !g6d.ok
+    && !g6Pxr.ok && g6Pxr.details.reason === 'forbidden-lossy-codec:PXR24'
+    && g6AllowLossy.ok && g6AllowLossy.codec === 'PXR24' && !g6Unknown.ok;
 
   // 7) mid_run_nonzero_exit：非 0 退出 / 信号中止 / 超时
   const g7a = checkMidRunNonzeroExit({ exitCode: 137, stage: 'render' });
@@ -415,6 +427,8 @@ test('stream_pipeline.py：EXR 头校验、dither 阻断、有序流式编码、
   const f0 = path.join(dir, 'f0000.exr');
   const f1 = path.join(dir, 'f0001.exr');
   const dwaa = path.join(dir, 'dwaa.exr');
+  const pxr24 = path.join(dir, 'pxr24.exr');
+  const big0 = path.join(dir, 'big0.exr');
   const mlCombined = path.join(dir, 'ml_combined.exr');
   const mlShort = path.join(dir, 'ml_short.exr');
   const mlAlbedo = path.join(dir, 'ml_albedo.exr');
@@ -424,6 +438,8 @@ test('stream_pipeline.py：EXR 头校验、dither 阻断、有序流式编码、
   fs.writeFileSync(f0, makeExrHeader({ width: 8, height: 4, codecByte: 11 }));
   fs.writeFileSync(f1, makeExrHeader({ width: 8, height: 4, codecByte: 4 }));
   fs.writeFileSync(dwaa, makeExrHeader({ width: 8, height: 4, codecByte: 8 }));
+  fs.writeFileSync(pxr24, makeExrHeader({ width: 8, height: 4, codecByte: 5 }));
+  fs.writeFileSync(big0, makeExrHeader({ width: 64, height: 42, codecByte: 11 }));
   fs.writeFileSync(mlCombined, makeExrHeader({ width: 8, height: 4, codecByte: 11, channels: ['ViewLayer.Combined.R', 'ViewLayer.Combined.G', 'ViewLayer.Combined.B'] }));
   fs.writeFileSync(mlShort, makeExrHeader({ width: 8, height: 4, codecByte: 11, channels: ['Combined.R', 'Combined.G', 'Combined.B'] }));
   fs.writeFileSync(mlAlbedo, makeExrHeader({ width: 8, height: 4, codecByte: 11, channels: ['ViewLayer.Denoising Albedo.R', 'ViewLayer.Denoising Albedo.G', 'ViewLayer.Denoising Albedo.B'] }));
@@ -432,10 +448,10 @@ test('stream_pipeline.py：EXR 头校验、dither 阻断、有序流式编码、
   fs.writeFileSync(mlDepth, makeExrHeader({ width: 8, height: 4, codecByte: 11, channels: ['ViewLayer.Depth.Z'] }));
 
   const script = `
-import importlib.util, io, json, os, sys
+import importlib.util, io, json, os, struct, subprocess, sys, types
 spec = importlib.util.spec_from_file_location("sp", sys.argv[1])
 sp = importlib.util.module_from_spec(spec); spec.loader.exec_module(sp)
-f0, f1, dwaa, out_dir, ml_c, ml_s, ml_a, ml_mb, ml_mx, ml_d = sys.argv[2:12]
+f0, f1, dwaa, pxr24, big0, out_dir, ml_c, ml_s, ml_a, ml_mb, ml_mx, ml_d = sys.argv[2:14]
 
 # 合法 HTJ2K32 + PIZ + Blender 多层通道名放行
 h0 = sp.inspect_exr_header(f0)
@@ -444,24 +460,53 @@ assert sp.inspect_exr_header(ml_c)["codec"] == "HTJ2K32"
 assert sp.inspect_exr_header(ml_s)["codec"] == "HTJ2K32"
 assert sp.inspect_exr_header(ml_a)["codec"] == "HTJ2K32"
 
-# 多层真正缺通道 / 跨层拼凑 / 仅深度必须 fail-closed
-for bad_ml in (ml_mb, ml_mx, ml_d):
+# 多层真正缺通道 / 跨层拼凑 / 仅深度 / DWAA / PXR24 必须 fail-closed
+for bad_exr in (ml_mb, ml_mx, ml_d, dwaa, pxr24):
     try:
-        sp.inspect_exr_header(bad_ml); raise AssertionError(f"must fail: {bad_ml}")
+        sp.inspect_exr_header(bad_exr); raise AssertionError(f"must fail: {bad_exr}")
     except sp.PipelineError as e:
         assert e.code == "corrupt_or_illegal_exr"
-
-# DWAA 必须拒绝
-try:
-    sp.inspect_exr_header(dwaa); raise AssertionError("DWAA must fail")
-except sp.PipelineError as e:
-    assert e.code == "corrupt_or_illegal_exr"
 
 # dither != 0.0 必须拒绝
 try:
     sp.apply_ocio_float32(b"abc", dither_intensity=0.25, transform_fn=lambda x: x); raise AssertionError("dither must fail")
 except sp.PipelineError as e:
     assert e.code == "contract.dither-nonzero"
+
+# apply_ocio_float32：校验非默认 look 真正应用到 OCIO LookTransform + GroupTransform
+ocio_log = {}
+fake_ocio = types.ModuleType("PyOpenColorIO")
+fake_ocio.ROLE_SCENE_LINEAR = "scene_linear"
+class _FakeDVT:
+    def setSrc(self, s): ocio_log["dvt_src"] = s
+    def setDisplay(self, d): ocio_log["display"] = d
+    def setView(self, v): ocio_log["view"] = v
+    def setLooksBypass(self, b): ocio_log["bypass"] = b
+class _FakeLT:
+    def setSrc(self, s): ocio_log["lt_src"] = s
+    def setDst(self, d): ocio_log["lt_dst"] = d
+    def setLooks(self, l): ocio_log["look"] = l
+class _FakeGrp:
+    def __init__(self): self.items = []
+    def appendTransform(self, t): self.items.append(t)
+class _FakeCPU:
+    def applyRGB(self, buf): ocio_log["applied"] = True
+class _FakeProc:
+    def getDefaultCPUProcessor(self): return _FakeCPU()
+class _FakeCfg:
+    def getDefaultDisplay(self): return "sRGB"
+    def getProcessor(self, tx): ocio_log["tx"] = tx; return _FakeProc()
+fake_ocio.DisplayViewTransform = _FakeDVT
+fake_ocio.LookTransform = _FakeLT
+fake_ocio.GroupTransform = _FakeGrp
+fake_ocio.GetCurrentConfig = lambda: _FakeCfg()
+sys.modules["PyOpenColorIO"] = fake_ocio
+try:
+    sp.apply_ocio_float32([0.5, 0.5, 0.5], view_transform="AgX", look="AgX - Punchy")
+    assert ocio_log["look"] == "AgX - Punchy" and ocio_log["bypass"] is True and ocio_log["applied"] is True
+    assert isinstance(ocio_log["tx"], _FakeGrp) and len(ocio_log["tx"].items) == 2
+finally:
+    sys.modules.pop("PyOpenColorIO", None)
 
 class FakeStream(io.BytesIO):
     def close(self): super().close()
@@ -473,11 +518,6 @@ class FakeProc:
         self._mp4 = cmd[-1]
         self._write_mp4 = write_mp4
         self.killed = False
-    def communicate(self):
-        self.returncode = self._rc
-        if self._rc == 0 and self._write_mp4:
-            with open(self._mp4, "wb") as fh: fh.write(b"fake-mp4")
-        return (b"", b"")
     def poll(self): return self.returncode
     def kill(self): self.killed = True; self.returncode = -9
     def wait(self):
@@ -486,6 +526,11 @@ class FakeProc:
             if self._rc == 0 and self._write_mp4:
                 with open(self._mp4, "wb") as fh: fh.write(b"fake-mp4")
         return self.returncode
+
+# 8x4 RGB：rgb48le 字节长度 8*4*6=192，float32 字节长度 8*4*12=384
+VALID_RGB48 = bytes(192)
+FLOAT_SAMPLES = [-0.5, 0.0, 0.5, 1.0, 1.5] + [0.25] * (8 * 4 * 3 - 5)
+VALID_F32_BYTES = struct.pack(f"<{len(FLOAT_SAMPLES)}f", *FLOAT_SAMPLES)
 
 ticks = iter([100.465])
 frames = [{"frame": 1, "path": f1, "done_at_sec": 100.0}, {"frame": 0, "path": f0, "done_at_sec": 99.0}]
@@ -499,8 +544,8 @@ out_ok = os.path.join(out_dir, "ok.mp4")
 res = sp.run_streaming_pipeline(
     frames, out_ok, encoder="h264_nvenc", fallback_encoder="libx264",
     encoder_available_fn=lambda name: name == "libx264",
-    decode_fn=lambda item, hdr: f"f{item['frame']}".encode(),
-    transform_fn=lambda b: b.upper(),
+    decode_fn=lambda item, hdr: VALID_F32_BYTES,
+    transform_fn=lambda b: b,
     popen_fn=fake_popen, clock_fn=lambda: next(ticks),
 )
 assert res["ok"] is True and res["encoder"] == "libx264"
@@ -508,11 +553,48 @@ assert res["frameCount"] == 2 and res["tail_latency_sec"] == 0.465
 assert os.path.isfile(out_ok) and res["codecs"] == ["HTJ2K32", "PIZ"]
 assert seen[0].stdin.closed and seen[0].stdout.closed and seen[0].stderr.closed
 
+# float32 -> rgb48le 精确转换（真实子进程接收 stdin，校验 w*h*6 字节长度与像素值）
+out_f32 = os.path.join(out_dir, "f32_to_rgb48.mp4")
+def real_popen_capture(cmd, **kw):
+    mp4 = cmd[-1]
+    py_stub = "import sys; open(sys.argv[1], 'wb').write(sys.stdin.buffer.read())"
+    return subprocess.Popen([sys.executable, "-c", py_stub, mp4], **kw)
+res_f32 = sp.run_streaming_pipeline(
+    [{"frame": 0, "path": f0}], out_f32,
+    decode_fn=lambda i, h: VALID_F32_BYTES, transform_fn=lambda b: b, popen_fn=real_popen_capture,
+)
+assert res_f32["ok"] is True
+raw_u16 = open(out_f32, "rb").read()
+assert len(raw_u16) == 8 * 4 * 6
+unpacked = struct.unpack(f"<{8 * 4 * 3}H", raw_u16)
+assert unpacked[:5] == (0, 0, 32768, 65535, 65535) and unpacked[5] == 16384
+
+# Python float 序列与预量化 rgb48le 字节透传均输出精确 w*h*6 字节
+out_list = os.path.join(out_dir, "list_to_rgb48.mp4")
+sp.run_streaming_pipeline([{"frame": 0, "path": f0}], out_list, decode_fn=lambda i, h: FLOAT_SAMPLES, transform_fn=lambda x: x, popen_fn=real_popen_capture)
+assert open(out_list, "rb").read() == raw_u16
+out_pass = os.path.join(out_dir, "pass_rgb48.mp4")
+sp.run_streaming_pipeline([{"frame": 0, "path": f0}], out_pass, decode_fn=lambda i, h: raw_u16, transform_fn=lambda x: x, popen_fn=real_popen_capture)
+assert open(out_pass, "rb").read() == raw_u16
+
+# 非法字节长度 / NaN 像素 / 缺 decode_fn 必须 fail-closed
+for bad_payload in (b"", b"short", struct.pack(f"<{8 * 4 * 3}f", *([float("nan")] + [0.0] * (8 * 4 * 3 - 1)))):
+    try:
+        sp.run_streaming_pipeline([{"frame": 0, "path": f0}], os.path.join(out_dir, "bad_pix.mp4"), decode_fn=lambda i, h, p=bad_payload: p, transform_fn=lambda x: x, popen_fn=fake_popen)
+        raise AssertionError("bad pixel payload must fail")
+    except sp.PipelineError as e:
+        assert e.code == "corrupt_or_illegal_exr"
+try:
+    sp.run_streaming_pipeline([{"frame": 0, "path": f0}], os.path.join(out_dir, "no_dec.mp4"), popen_fn=fake_popen)
+    raise AssertionError("missing decode_fn must fail")
+except sp.PipelineError as e:
+    assert e.code == "missing_runtime_or_gpu" and e.exit_code == 3
+
 # 中途非 0 退出必须清理临时文件并抛 mid_run_nonzero_exit
 out_fail = os.path.join(out_dir, "fail.mp4")
 try:
     sp.run_streaming_pipeline(
-        frames, out_fail, decode_fn=lambda i, h: b"x", transform_fn=lambda b: b,
+        frames, out_fail, decode_fn=lambda i, h: VALID_RGB48, transform_fn=lambda b: b,
         popen_fn=lambda cmd, **kw: FakeProc(cmd, rc=1),
     )
     raise AssertionError("rc=1 must fail")
@@ -524,13 +606,12 @@ assert not [n for n in os.listdir(out_dir) if n.endswith(".tmp.mp4")]
 # 缺帧（0 -> 2）必须拒绝
 try:
     sp.run_streaming_pipeline([{"frame": 0, "path": f0}, {"frame": 2, "path": f1}], os.path.join(out_dir, "gap.mp4"),
-                              decode_fn=lambda i, h: b"x", transform_fn=lambda b: b, popen_fn=fake_popen)
+                              decode_fn=lambda i, h: VALID_RGB48, transform_fn=lambda b: b, popen_fn=fake_popen)
     raise AssertionError("gap must fail")
 except sp.PipelineError as e:
     assert e.code == "missing_artifact_or_frame"
 
-# 真实 subprocess.Popen：往 stderr 连续写出 > 256 KB 日志同时接收流式 stdin 帧数据，绝不死锁且正常完成编码
-import subprocess
+# 真实 subprocess.Popen：往 stderr 连续写出 > 256 KB 日志同时接收流式 stdin 帧数据（64x42 rgb48le），绝不死锁且正常完成编码
 out_real = os.path.join(out_dir, "real.mp4")
 def real_popen_heavy_stderr(cmd, **kw):
     mp4 = cmd[-1]
@@ -554,8 +635,8 @@ def real_popen_heavy_stderr(cmd, **kw):
         "open(sys.argv[1], 'wb').write(buf)\\n"
     )
     return subprocess.Popen([sys.executable, "-c", py_stub, mp4], **kw)
-many_frames = [{"frame": i, "path": f0 if i % 2 == 0 else f1} for i in range(24)]
-payload_block = b"A" * 16384
+many_frames = [{"frame": i, "path": big0} for i in range(24)]
+payload_block = b"A" * (64 * 42 * 6)
 res_real = sp.run_streaming_pipeline(
     many_frames, out_real, decode_fn=lambda i, h: payload_block,
     transform_fn=lambda b: b, popen_fn=real_popen_heavy_stderr,
@@ -568,7 +649,7 @@ def real_popen_heavy_fail(cmd, **kw):
     py_stub = "import sys; sys.stderr.buffer.write(b'X' * 300000 + b'FATAL_ENCODER_MARKER\\\\n'); sys.stderr.buffer.flush(); sys.exit(2)"
     return subprocess.Popen([sys.executable, "-c", py_stub], **kw)
 try:
-    sp.run_streaming_pipeline(frames, out_heavy_fail, decode_fn=lambda i, h: b"x" * 1024, transform_fn=lambda b: b, popen_fn=real_popen_heavy_fail)
+    sp.run_streaming_pipeline(frames, out_heavy_fail, decode_fn=lambda i, h: VALID_RGB48, transform_fn=lambda b: b, popen_fn=real_popen_heavy_fail)
     raise AssertionError("heavy stderr non-zero exit must fail")
 except sp.PipelineError as e:
     assert e.code == "mid_run_nonzero_exit" and e.exit_code == 1
@@ -580,22 +661,24 @@ out_real_pipe = os.path.join(out_dir, "real_pipe.mp4")
 def real_popen_early_exit(cmd, **kw):
     return subprocess.Popen([sys.executable, "-c", "import sys; sys.exit(1)"], **kw)
 try:
-    sp.run_streaming_pipeline(many_frames, out_real_pipe, decode_fn=lambda i, h: b"Z" * 131072, transform_fn=lambda b: b, popen_fn=real_popen_early_exit)
+    sp.run_streaming_pipeline(many_frames, out_real_pipe, decode_fn=lambda i, h: payload_block, transform_fn=lambda b: b, popen_fn=real_popen_early_exit)
     raise AssertionError("early exit must fail")
 except sp.PipelineError as e:
     assert e.code == "mid_run_nonzero_exit" and e.exit_code == 1
 assert not os.path.exists(out_real_pipe)
 assert not [n for n in os.listdir(out_dir) if n.endswith(".tmp.mp4")]
 
-# 额外 fail-closed 边界：dither=False / fps<=0 / frames=None / done_at_sec=NaN / 缺 ffmpeg
+# 额外 fail-closed 边界：dither=False / fps<=0 / frames=None / done_at_sec<0 / 负 tail_latency_sec / 缺 ffmpeg
 for bad_call in (
     lambda: sp.apply_ocio_float32(b"x", dither_intensity=False, transform_fn=lambda b: b),
-    lambda: sp.run_streaming_pipeline(frames, os.path.join(out_dir, "bad_fps.mp4"), fps=0, popen_fn=fake_popen),
-    lambda: sp.run_streaming_pipeline(frames, os.path.join(out_dir, "bad_fps2.mp4"), fps=True, popen_fn=fake_popen),
-    lambda: sp.run_streaming_pipeline(None, os.path.join(out_dir, "none.mp4"), popen_fn=fake_popen),
-    lambda: sp.run_streaming_pipeline([{"frame": True, "path": f0}], os.path.join(out_dir, "bool_f.mp4"), popen_fn=fake_popen),
-    lambda: sp.run_streaming_pipeline([{"frame": 0, "path": f0, "done_at_sec": float("nan")}], os.path.join(out_dir, "nan.mp4"), decode_fn=lambda i, h: b"x", transform_fn=lambda b: b, popen_fn=fake_popen),
-    lambda: sp.run_streaming_pipeline(frames, os.path.join(out_dir, "no_bin.mp4"), decode_fn=lambda i, h: b"x", transform_fn=lambda b: b, popen_fn=lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError("ffmpeg"))),
+    lambda: sp.run_streaming_pipeline(frames, os.path.join(out_dir, "bad_fps.mp4"), fps=0, decode_fn=lambda i, h: VALID_RGB48, popen_fn=fake_popen),
+    lambda: sp.run_streaming_pipeline(frames, os.path.join(out_dir, "bad_fps2.mp4"), fps=True, decode_fn=lambda i, h: VALID_RGB48, popen_fn=fake_popen),
+    lambda: sp.run_streaming_pipeline(None, os.path.join(out_dir, "none.mp4"), decode_fn=lambda i, h: VALID_RGB48, popen_fn=fake_popen),
+    lambda: sp.run_streaming_pipeline([{"frame": True, "path": f0}], os.path.join(out_dir, "bool_f.mp4"), decode_fn=lambda i, h: VALID_RGB48, popen_fn=fake_popen),
+    lambda: sp.run_streaming_pipeline([{"frame": 0, "path": f0, "done_at_sec": float("nan")}], os.path.join(out_dir, "nan.mp4"), decode_fn=lambda i, h: VALID_RGB48, transform_fn=lambda b: b, popen_fn=fake_popen),
+    lambda: sp.run_streaming_pipeline([{"frame": 0, "path": f0, "done_at_sec": -1.0}], os.path.join(out_dir, "neg_ts.mp4"), decode_fn=lambda i, h: VALID_RGB48, transform_fn=lambda b: b, popen_fn=fake_popen),
+    lambda: sp.run_streaming_pipeline([{"frame": 0, "path": f0, "done_at_sec": 200.0}], os.path.join(out_dir, "neg_tail.mp4"), decode_fn=lambda i, h: VALID_RGB48, transform_fn=lambda b: b, popen_fn=fake_popen, clock_fn=lambda: 100.0),
+    lambda: sp.run_streaming_pipeline(frames, os.path.join(out_dir, "no_bin.mp4"), decode_fn=lambda i, h: VALID_RGB48, transform_fn=lambda b: b, popen_fn=lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError("ffmpeg"))),
 ):
     try:
         bad_call(); raise AssertionError("bad input must raise PipelineError")
@@ -611,7 +694,7 @@ class BrokenPipeProc(FakeProc):
         self.stdin.write = boom
 try:
     sp.run_streaming_pipeline(
-        frames, out_pipe, decode_fn=lambda i, h: b"x", transform_fn=lambda b: b,
+        frames, out_pipe, decode_fn=lambda i, h: VALID_RGB48, transform_fn=lambda b: b,
         popen_fn=lambda cmd, **kw: BrokenPipeProc(cmd),
     )
     raise AssertionError("BrokenPipeError must convert to PipelineError")
@@ -623,7 +706,7 @@ assert not [n for n in os.listdir(out_dir) if n.endswith(".tmp.mp4")]
 # 多层 EXR 端到端走默认 required_channels 通过
 out_ml = os.path.join(out_dir, "ml.mp4")
 res_ml = sp.run_streaming_pipeline(
-    [{"frame": 0, "path": ml_c}], out_ml, decode_fn=lambda i, h: b"x", transform_fn=lambda b: b, popen_fn=fake_popen,
+    [{"frame": 0, "path": ml_c}], out_ml, decode_fn=lambda i, h: VALID_RGB48, transform_fn=lambda b: b, popen_fn=fake_popen,
 )
 assert res_ml["ok"] is True and os.path.isfile(out_ml)
 
@@ -632,7 +715,7 @@ out_stale = os.path.join(out_dir, "stale.mp4")
 with open(out_stale, "wb") as fh: fh.write(b"old-valid-mp4")
 try:
     sp.run_streaming_pipeline(
-        frames, out_stale, decode_fn=lambda i, h: b"x", transform_fn=lambda b: b,
+        frames, out_stale, decode_fn=lambda i, h: VALID_RGB48, transform_fn=lambda b: b,
         popen_fn=lambda cmd, **kw: FakeProc(cmd, rc=1),
     )
     raise AssertionError("stale rerun rc=1 must fail")
@@ -648,7 +731,7 @@ if hasattr(os, "symlink"):
     os.symlink(ext_target, link_stale)
     try:
         sp.run_streaming_pipeline(
-            frames, link_stale, decode_fn=lambda i, h: b"x", transform_fn=lambda b: b,
+            frames, link_stale, decode_fn=lambda i, h: VALID_RGB48, transform_fn=lambda b: b,
             popen_fn=lambda cmd, **kw: FakeProc(cmd, rc=1),
         )
         raise AssertionError("link rerun rc=1 must fail")
@@ -658,7 +741,7 @@ if hasattr(os, "symlink"):
 
 print(json.dumps({"ok": True, "tail": res["tail_latency_sec"]}))
 `;
-  const r = spawnSync(py.cmd, [...py.args, '-B', '-c', script, STREAM_PY, f0, f1, dwaa, dir, mlCombined, mlShort, mlAlbedo, mlMissingB, mlMixed, mlDepth], {
+  const r = spawnSync(py.cmd, [...py.args, '-B', '-c', script, STREAM_PY, f0, f1, dwaa, pxr24, big0, dir, mlCombined, mlShort, mlAlbedo, mlMissingB, mlMixed, mlDepth], {
     env: pythonEnv(process.env),
     encoding: 'utf8',
     timeout: 30_000,
