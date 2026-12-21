@@ -217,7 +217,7 @@ test('planCi：新架构稳定目录与子域保留全部静态波及分片，go
     'core/backends/': [5, 8, 10],
     'core/comp/': [5, 6, 10],
     'core/foundation/': [5, 12, 14],
-    'core/jobs/': [4, 3, 9],
+    'core/jobs/': [5, 6, 10],
     'core/kernel/': [5, 8, 10],
     'core/media/': [5, 6, 10],
     'packages/audio/': [5, 8, 13],
