@@ -126,6 +126,7 @@ test('stream-profile（负向必红）：A/B 避坑护栏严格拒收 DWAA/DWAB�
     [{ exrCodec: 'DWAA' }, 'exrCodec'],
     [{ exrCodec: 'DWAB', strictQualityGuard: false }, 'exrCodec'], // 即便关 strict 也硬禁有损
     [{ exrCodec: 'B44' }, 'exrCodec'],
+    [{ exrCodec: null }, 'exrCodec'],
     [{ exrFormat: 'OPEN_EXR' }, 'exrFormat'],
     [{ colorDepth: 8 }, 'colorDepth'],
     [{ singleContextGpuOidn: false }, 'singleContextGpuOidn'],
@@ -134,8 +135,10 @@ test('stream-profile（负向必红）：A/B 避坑护栏严格拒收 DWAA/DWAB�
     [{ ditherIntensity: -0.1 }, 'ditherIntensity'],
     [{ hasExternalImageTextures: false, useTextureCache: true }, 'useTextureCache'],
     [{ volumeBiased: true }, 'volumeBiased'],
+    [{ volumeBiased: null }, 'volumeBiased'],
     [{ useLightTree: false }, 'useLightTree'],
     [{ denoiser: 'OPTIX' }, 'denoiser'],
+    [{ denoiser: null }, 'denoiser'],
     [{ denoiseQuality: 'FAST' }, 'denoiseQuality/Prefilter'],
     [{ denoisePrefilter: 'FAST' }, 'denoiseQuality/Prefilter'],
   ];
@@ -147,8 +150,10 @@ test('stream-profile（负向必红）：A/B 避坑护栏严格拒收 DWAA/DWAB�
     );
   }
   assert.throws(() => validateStreamProfile(null), e => e.code === 'contract.stream-profile' && e.exitCode === 4);
+  assert.equal(isHomogeneousPool([{ id: 'a', backend: '' }, { id: 'b', backend: '' }]), false);
   assert.equal(computeTailLatencySec(100.0, 100.465), 0.465);
   assert.throws(() => computeTailLatencySec(10.0, 9.0), e => e.code === 'contract.tail-latency');
+  assert.throws(() => computeTailLatencySec(-1.0, 2.0), e => e.code === 'contract.tail-latency');
 });
 
 // ───────────────────────── 2. 7 类 Fail-Closed 负样本门禁（7/7） ─────────────────────────
@@ -303,6 +308,66 @@ test('7 类负样本门禁：每类至少 1–2 个负样本全部 fail-closed �
   const belowThresholdCombined = evaluateNegativeGates({ ...validInput, rubric: { mustPass: [{ metric: 'psnrDb', threshold: 38, actual: 37.9 }] } });
   assert.equal(belowThresholdCombined.ok, false);
   assert.equal(belowThresholdCombined.exitCode, 4);
+
+  // 2b) 多层 EXR 通道匹配回归：合法多层放行，跨层拼凑与真缺通道必红拒收（含 evaluateNegativeGates）
+  const mlCombinedExr = path.join(goodDir, `${runId}_ml_combined.exr`);
+  const mlShortExr = path.join(goodDir, `${runId}_ml_short.exr`);
+  const mlAlbedoExr = path.join(goodDir, `${runId}_ml_albedo.exr`);
+  const mlCrossLayerExr = path.join(dir, 'ml_cross_layer.exr');
+  const mlPartialCrossExr = path.join(dir, 'ml_partial_cross.exr');
+  const mlMissingBExr = path.join(dir, 'ml_missing_b.exr');
+  const mlDepthOnlyExr = path.join(dir, 'ml_depth_only.exr');
+  fs.writeFileSync(mlCombinedExr, makeExrHeader({ codecByte: 11, channels: ['ViewLayer.Combined.R', 'ViewLayer.Combined.G', 'ViewLayer.Combined.B'] }));
+  fs.writeFileSync(mlShortExr, makeExrHeader({ codecByte: 11, channels: ['Combined.R', 'Combined.G', 'Combined.B'] }));
+  fs.writeFileSync(mlAlbedoExr, makeExrHeader({ codecByte: 11, channels: ['ViewLayer.Denoising Albedo.R', 'ViewLayer.Denoising Albedo.G', 'ViewLayer.Denoising Albedo.B'] }));
+  fs.writeFileSync(mlCrossLayerExr, makeExrHeader({ codecByte: 11, channels: ['A.R', 'B.G', 'B.B'] }));
+  fs.writeFileSync(mlPartialCrossExr, makeExrHeader({ codecByte: 11, channels: ['ViewLayer.Combined.R', 'ViewLayer.Combined.G', 'ViewLayer.Other.B'] }));
+  fs.writeFileSync(mlMissingBExr, makeExrHeader({ codecByte: 11, channels: ['ViewLayer.Combined.R', 'ViewLayer.Combined.G'] }));
+  fs.writeFileSync(mlDepthOnlyExr, makeExrHeader({ codecByte: 11, channels: ['ViewLayer.Depth.Z'] }));
+
+  assert.equal(checkCorruptOrIllegalExr({ filePath: mlCombinedExr }).ok, true);
+  assert.equal(checkCorruptOrIllegalExr({ filePath: mlShortExr }).ok, true);
+  assert.equal(checkCorruptOrIllegalExr({ filePath: mlAlbedoExr }).ok, true);
+  assert.equal(checkCorruptOrIllegalExr({ filePath: mlCombinedExr, requiredChannels: ['Combined.R', 'Combined.G', 'Combined.B'] }).ok, true);
+  const evalMlOk = evaluateNegativeGates({ ...validInput, exr: { filePath: mlCombinedExr } });
+  assert.equal(evalMlOk.ok, true);
+  assert.equal(evalMlOk.exitCode, 0);
+
+  for (const badExrPath of [mlCrossLayerExr, mlPartialCrossExr, mlMissingBExr, mlDepthOnlyExr]) {
+    const rSingle = checkCorruptOrIllegalExr({ filePath: badExrPath });
+    assert.equal(rSingle.ok, false, `应拒收 ${path.basename(badExrPath)}`);
+    assert.equal(rSingle.exitCode, 4);
+    assert.match(rSingle.details.reason, /^missing-channels:/);
+    const rEval = evaluateNegativeGates({ ...validInput, exr: { filePath: badExrPath } });
+    assert.equal(rEval.ok, false, `evaluateNegativeGates 应拒收 ${path.basename(badExrPath)}`);
+    assert.equal(rEval.exitCode, 4);
+  }
+  const crossQual = inspectExrBuffer(makeExrHeader({ codecByte: 11, channels: ['LayerA.Combined.R', 'LayerB.Combined.G', 'LayerB.Combined.B'] }), {
+    requiredChannels: ['Combined.R', 'Combined.G', 'Combined.B'],
+  });
+  assert.equal(crossQual.ok, false);
+
+  // 2c) 外部非法输入（null/array/非字符串/目录/悬空软链）全部 fail-closed 不抛异常
+  assert.equal(evaluateNegativeGates(null).ok, false);
+  assert.equal(evaluateNegativeGates([]).ok, false);
+  for (const fn of [checkMissingArtifactOrFrame, checkZeroSamplesOrAllSkipped, checkMissingRuntimeOrGpu, checkStaleResidue, checkMustPassPresent, checkCorruptOrIllegalExr, checkMidRunNonzeroExit]) {
+    assert.equal(fn(null).ok, false);
+    assert.equal(fn([]).ok, false);
+  }
+  assert.equal(checkCorruptOrIllegalExr({ filePath: goodDir }).ok, false);
+  assert.equal(checkStaleResidue({ dir: goodMp4, expectedRunId: runId }).ok, false);
+  assert.equal(checkMissingRuntimeOrGpu({ requiredTools: [], probeTool: () => true, backends: ['OPTIX'] }).ok, false);
+  assert.equal(resolveWithinRoot(goodDir, null).ok, false);
+  if (process.platform !== 'win32') {
+    const danglingLink = path.join(goodDir, `${runId}_dangling.mp4`);
+    fs.symlinkSync(path.join(dir, 'nonexistent_outside.mp4'), danglingLink);
+    assert.equal(resolveWithinRoot(goodDir, danglingLink).ok, false);
+    fs.unlinkSync(danglingLink);
+    const subEscape = path.join(goodDir, 'sub_escape');
+    fs.symlinkSync(dir, subEscape);
+    assert.equal(resolveWithinRoot(goodDir, path.join(subEscape, 'future.mp4')).ok, false);
+    fs.unlinkSync(subEscape);
+  }
 });
 
 // ───────────────────────── 3. cli.mjs --profile streaming 集成 ─────────────────────────
@@ -333,6 +398,11 @@ test('cli.mjs --profile streaming：同构池自动归零 overlap，validate-con
   fs.writeFileSync(okContract, JSON.stringify({ exrCodec: 'HTJ2K', hasExternalImageTextures: false }));
   const okRes = spawnSync(process.execPath, [CLI, 'validate-contract', '--config', okContract, '--profile', 'streaming', '--json'], { encoding: 'utf8' });
   assert.equal(okRes.status, 0, okRes.stderr);
+
+  const nullWrapped = path.join(dir, 'null-wrapped.json');
+  fs.writeFileSync(nullWrapped, JSON.stringify({ contract: null }));
+  const nullWrappedRes = spawnSync(process.execPath, [CLI, 'validate-contract', '--config', nullWrapped, '--profile', 'streaming', '--json'], { encoding: 'utf8' });
+  assert.equal(nullWrappedRes.status, 4);
 });
 
 // ───────────────────────── 4. stream_pipeline.py（mock ffmpeg，无 GPU 可测） ─────────────────────────
@@ -410,7 +480,12 @@ class FakeProc:
         return (b"", b"")
     def poll(self): return self.returncode
     def kill(self): self.killed = True; self.returncode = -9
-    def wait(self): return self.returncode
+    def wait(self):
+        if self.returncode is None:
+            self.returncode = self._rc
+            if self._rc == 0 and self._write_mp4:
+                with open(self._mp4, "wb") as fh: fh.write(b"fake-mp4")
+        return self.returncode
 
 ticks = iter([100.465])
 frames = [{"frame": 1, "path": f1, "done_at_sec": 100.0}, {"frame": 0, "path": f0, "done_at_sec": 99.0}]
@@ -454,18 +529,78 @@ try:
 except sp.PipelineError as e:
     assert e.code == "missing_artifact_or_frame"
 
-# 真实 subprocess.Popen：验证 stdin 保持开启交给 communicate() 不会触发 ValueError: flush of closed file
+# 真实 subprocess.Popen：往 stderr 连续写出 > 256 KB 日志同时接收流式 stdin 帧数据，绝不死锁且正常完成编码
 import subprocess
 out_real = os.path.join(out_dir, "real.mp4")
-def real_popen(cmd, **kw):
+def real_popen_heavy_stderr(cmd, **kw):
     mp4 = cmd[-1]
-    py_stub = "import sys; data = sys.stdin.buffer.read(); open(sys.argv[1], 'wb').write(data)"
+    py_stub = (
+        "import sys\\n"
+        "chunk_log = (b'frame=progress bitrate=9999kbits/s speed=2.0x ' * 8 + b'\\\\n')\\n"
+        "total = 0\\n"
+        "buf = bytearray()\\n"
+        "while True:\\n"
+        "    part = sys.stdin.buffer.read(8192)\\n"
+        "    if not part: break\\n"
+        "    buf.extend(part)\\n"
+        "    for _ in range(32):\\n"
+        "        sys.stderr.buffer.write(chunk_log)\\n"
+        "        total += len(chunk_log)\\n"
+        "    sys.stderr.buffer.flush()\\n"
+        "while total < 320 * 1024:\\n"
+        "    sys.stderr.buffer.write(chunk_log)\\n"
+        "    total += len(chunk_log)\\n"
+        "sys.stderr.buffer.flush()\\n"
+        "open(sys.argv[1], 'wb').write(buf)\\n"
+    )
     return subprocess.Popen([sys.executable, "-c", py_stub, mp4], **kw)
+many_frames = [{"frame": i, "path": f0 if i % 2 == 0 else f1} for i in range(24)]
+payload_block = b"A" * 16384
 res_real = sp.run_streaming_pipeline(
-    frames, out_real, decode_fn=lambda i, h: f"f{i['frame']}".encode(),
-    transform_fn=lambda b: b.upper(), popen_fn=real_popen,
+    many_frames, out_real, decode_fn=lambda i, h: payload_block,
+    transform_fn=lambda b: b, popen_fn=real_popen_heavy_stderr,
 )
-assert res_real["ok"] is True and open(out_real, "rb").read() == b"F0F1"
+assert res_real["ok"] is True and os.path.getsize(out_real) == 24 * len(payload_block)
+
+# 真实 subprocess.Popen：大 stderr 输出后非 0 退出 -> 携带 stderr 尾部信息并清理临时文件
+out_heavy_fail = os.path.join(out_dir, "heavy_fail.mp4")
+def real_popen_heavy_fail(cmd, **kw):
+    py_stub = "import sys; sys.stderr.buffer.write(b'X' * 300000 + b'FATAL_ENCODER_MARKER\\\\n'); sys.stderr.buffer.flush(); sys.exit(2)"
+    return subprocess.Popen([sys.executable, "-c", py_stub], **kw)
+try:
+    sp.run_streaming_pipeline(frames, out_heavy_fail, decode_fn=lambda i, h: b"x" * 1024, transform_fn=lambda b: b, popen_fn=real_popen_heavy_fail)
+    raise AssertionError("heavy stderr non-zero exit must fail")
+except sp.PipelineError as e:
+    assert e.code == "mid_run_nonzero_exit" and e.exit_code == 1
+assert not os.path.exists(out_heavy_fail)
+assert not [n for n in os.listdir(out_dir) if n.endswith(".tmp.mp4")]
+
+# 真实 subprocess.Popen：子进程中途提前退出触发 BrokenPipeError -> 归一 mid_run_nonzero_exit 且无残留
+out_real_pipe = os.path.join(out_dir, "real_pipe.mp4")
+def real_popen_early_exit(cmd, **kw):
+    return subprocess.Popen([sys.executable, "-c", "import sys; sys.exit(1)"], **kw)
+try:
+    sp.run_streaming_pipeline(many_frames, out_real_pipe, decode_fn=lambda i, h: b"Z" * 131072, transform_fn=lambda b: b, popen_fn=real_popen_early_exit)
+    raise AssertionError("early exit must fail")
+except sp.PipelineError as e:
+    assert e.code == "mid_run_nonzero_exit" and e.exit_code == 1
+assert not os.path.exists(out_real_pipe)
+assert not [n for n in os.listdir(out_dir) if n.endswith(".tmp.mp4")]
+
+# 额外 fail-closed 边界：dither=False / fps<=0 / frames=None / done_at_sec=NaN / 缺 ffmpeg
+for bad_call in (
+    lambda: sp.apply_ocio_float32(b"x", dither_intensity=False, transform_fn=lambda b: b),
+    lambda: sp.run_streaming_pipeline(frames, os.path.join(out_dir, "bad_fps.mp4"), fps=0, popen_fn=fake_popen),
+    lambda: sp.run_streaming_pipeline(frames, os.path.join(out_dir, "bad_fps2.mp4"), fps=True, popen_fn=fake_popen),
+    lambda: sp.run_streaming_pipeline(None, os.path.join(out_dir, "none.mp4"), popen_fn=fake_popen),
+    lambda: sp.run_streaming_pipeline([{"frame": True, "path": f0}], os.path.join(out_dir, "bool_f.mp4"), popen_fn=fake_popen),
+    lambda: sp.run_streaming_pipeline([{"frame": 0, "path": f0, "done_at_sec": float("nan")}], os.path.join(out_dir, "nan.mp4"), decode_fn=lambda i, h: b"x", transform_fn=lambda b: b, popen_fn=fake_popen),
+    lambda: sp.run_streaming_pipeline(frames, os.path.join(out_dir, "no_bin.mp4"), decode_fn=lambda i, h: b"x", transform_fn=lambda b: b, popen_fn=lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError("ffmpeg"))),
+):
+    try:
+        bad_call(); raise AssertionError("bad input must raise PipelineError")
+    except sp.PipelineError:
+        pass
 
 # 写入阶段 BrokenPipeError 必须归一为 PipelineError('mid_run_nonzero_exit') 并清理临时文件
 out_pipe = os.path.join(out_dir, "pipe.mp4")

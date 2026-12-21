@@ -11,34 +11,26 @@ export const STREAM_PROFILE_DEFAULTS = Object.freeze({
   persistentData: true, singleContextGpuOidn: true, ocioFloat32: true, ditherIntensity: 0.0,
   volumeBiased: false, useLightTree: true, denoiser: 'OIDN', denoiseQuality: 'HIGH', denoisePrefilter: 'ACCURATE', strictQualityGuard: true,
 });
-
+const normBackend = n => (n && typeof n === 'object' ? backendOf(n).trim().toUpperCase() : '');
 export function isHomogeneousPool(nodes = []) {
-  const active = (Array.isArray(nodes) ? nodes : []).filter(n => n && n.enabled !== false);
-  const first = active.length ? backendOf(active[0]).toUpperCase() : 'UNKNOWN';
-  return first !== 'UNKNOWN' && active.every(n => backendOf(n).toUpperCase() === first);
+  const active = (Array.isArray(nodes) ? nodes : []).filter(n => n && typeof n === 'object' && n.enabled !== false);
+  const first = active.length ? normBackend(active[0]) : '';
+  return Boolean(first) && first !== 'UNKNOWN' && active.every(n => normBackend(n) === first);
 }
-
 export function resolveStreamOverlap(nodes, requestedOverlap = 0) {
-  if (!Number.isInteger(requestedOverlap) || requestedOverlap < 0) {
-    throw new CliError('usage.bad-overlap', `overlap 要是 ≥ 0 的整数，收到 ${requestedOverlap}`);
-  }
+  if (!Number.isSafeInteger(requestedOverlap) || requestedOverlap < 0) throw new CliError('usage.bad-overlap', `overlap 要是 ≥ 0 的整数，收到 ${requestedOverlap}`);
   return isHomogeneousPool(nodes) ? 0 : requestedOverlap;
 }
-
 export function validateStreamProfile(cfg = {}) {
-  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) {
-    throw new CliError('contract.stream-profile', '流式配置必须是对象', { data: { violations: [{ field: 'profile', expected: 'object', received: typeof cfg }] } });
-  }
-  const hasTex = cfg.hasExternalImageTextures === true;
-  const strict = cfg.strictQualityGuard !== false;
-  const up = (v, d) => (typeof (v ?? d) === 'string' ? (v ?? d).toUpperCase() : v);
+  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) throw new CliError('contract.stream-profile', '流式配置必须是对象', { data: { violations: [{ field: 'profile', expected: 'object', received: typeof cfg }] } });
+  const hasTex = cfg.hasExternalImageTextures === true, strict = cfg.strictQualityGuard !== false;
+  const up = (v, d) => { const x = v === undefined ? d : v; return typeof x === 'string' ? x.trim().toUpperCase() : x; };
   const profile = {
     ...STREAM_PROFILE_DEFAULTS, ...cfg, strictQualityGuard: strict, hasExternalImageTextures: hasTex,
     useTextureCache: cfg.useTextureCache === undefined ? hasTex : cfg.useTextureCache,
     exrCodec: up(cfg.exrCodec, STREAM_PROFILE_DEFAULTS.exrCodec), denoiser: up(cfg.denoiser, STREAM_PROFILE_DEFAULTS.denoiser),
   };
-  const violations = [];
-  const check = (cond, field, expected, received, why) => { if (!cond) violations.push({ field, expected, received, why }); };
+  const violations = [], check = (cond, field, expected, received, why) => { if (!cond) violations.push({ field, expected, received, why }); };
   // DWAA/DWAB 有损编码无论 strict 开关如何一律硬禁，防破坏法线/深度/矢量或降噪输入
   check(!FORBIDDEN_LOSSY_CODECS.includes(profile.exrCodec), 'exrCodec', ALLOWED_STREAM_CODECS.join('|'), profile.exrCodec, '硬禁 DWAA/DWAB 有损编码');
   check(FORBIDDEN_LOSSY_CODECS.includes(profile.exrCodec) || ALLOWED_STREAM_CODECS.includes(profile.exrCodec), 'exrCodec', ALLOWED_STREAM_CODECS.join('|'), profile.exrCodec, '仅允许无损 HTJ2K/PIZ/ZIP');
@@ -50,7 +42,7 @@ export function validateStreamProfile(cfg = {}) {
     check(profile.ocioFloat32 === true, 'ocioFloat32', true, profile.ocioFloat32, '禁 8-bit PNG LUT 中转防色带');
     check(profile.ditherIntensity === 0, 'ditherIntensity', 0, profile.ditherIntensity, '硬禁 dither > 0 防色带闪烁');
     check(hasTex || profile.useTextureCache !== true, 'useTextureCache', false, profile.useTextureCache, '纯程序化场景开纹理缓存实测 +8.1% 负优化');
-    check(profile.volumeBiased !== true, 'volumeBiased', false, profile.volumeBiased, 'volumeBiased=true 跌至 36.39 dB < 38 dB');
+    check(profile.volumeBiased === false, 'volumeBiased', false, profile.volumeBiased, 'volumeBiased=true 跌至 36.39 dB < 38 dB');
     check(profile.useLightTree === true, 'useLightTree', true, profile.useLightTree, 'useLightTree=false 跌至 34.98 dB');
     check(profile.denoiser === 'OIDN', 'denoiser', 'OIDN', profile.denoiser, '拒用单帧 OPTIX 降噪（跌至 33.49 dB）');
     check(profile.denoiseQuality === 'HIGH' && profile.denoisePrefilter === 'ACCURATE', 'denoiseQuality/Prefilter', 'HIGH/ACCURATE', `${profile.denoiseQuality}/${profile.denoisePrefilter}`, 'OIDN 须锁定 HIGH + ACCURATE');
@@ -62,7 +54,6 @@ export function validateStreamProfile(cfg = {}) {
   }
   return { ok: true, profile };
 }
-
 export function buildStreamBlenderConfig(cfg = {}) {
   const { profile } = validateStreamProfile(cfg);
   return {
@@ -74,10 +65,7 @@ export function buildStreamBlenderConfig(cfg = {}) {
     dither_intensity: profile.ditherIntensity, ocio_float32: Boolean(profile.ocioFloat32),
   };
 }
-
 export function computeTailLatencySec(lastFrameDoneSec, finalMp4Sec) {
-  if (!Number.isFinite(lastFrameDoneSec) || !Number.isFinite(finalMp4Sec) || finalMp4Sec < lastFrameDoneSec) {
-    throw new CliError('contract.tail-latency', `非法尾延迟时间戳：last=${lastFrameDoneSec}, final=${finalMp4Sec}`);
-  }
+  if (!Number.isFinite(lastFrameDoneSec) || !Number.isFinite(finalMp4Sec) || lastFrameDoneSec < 0 || finalMp4Sec < lastFrameDoneSec) throw new CliError('contract.tail-latency', `非法尾延迟时间戳：last=${lastFrameDoneSec}, final=${finalMp4Sec}`);
   return +(finalMp4Sec - lastFrameDoneSec).toFixed(6);
 }

@@ -185,7 +185,7 @@ const validateCommand = defineCommand({
     if (!ctx.opts.config) throw new CliError('usage.missing-value', '缺少 --config <contract.json>', { hint: '例：node tools/blender-farm/cli.mjs validate-contract --config films/<名字>/farm/contract.json' });
     const file = path.resolve(ctx.opts.config);
     const json = readJson(file, 'bad-contract', '契约文件', '照 tools/blender-farm/README.md「硬契约」写一份 JSON');
-    const raw = json && typeof json === 'object' && json.contract && typeof json.contract === 'object' && !Array.isArray(json.contract) ? json.contract : json;
+    const raw = json && typeof json === 'object' && !Array.isArray(json) && 'contract' in json ? json.contract : json;
     if (ctx.opts.profile === 'streaming') {
       const { validateStreamProfile } = await import('./stream-profile.mjs');
       const { profile } = validateStreamProfile(raw);
