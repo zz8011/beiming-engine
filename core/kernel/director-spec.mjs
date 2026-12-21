@@ -223,7 +223,7 @@ function prepareSpec(spec, rawOptions = {}) {
     });
     shot.spatial_constraints?.anchor_refs?.forEach((ref, j) => {
       const key = ref.toLowerCase();
-      if (unsafeKey(key) || (clean.appendix_anchors !== undefined && !anchorIds.has(key))) fail('DIRECTORSPEC_UNKNOWN_ANCHOR_REF', `${at}/spatial_constraints/anchor_refs/${j}`, ref, '已登记的安全附录锚点标识');
+      if (unsafeKey(key) || !anchorIds.has(key)) fail('DIRECTORSPEC_UNKNOWN_ANCHOR_REF', `${at}/spatial_constraints/anchor_refs/${j}`, ref, '已登记的安全附录锚点标识');
     });
     return { shot, id, in: start, out, backend, refClass };
   });

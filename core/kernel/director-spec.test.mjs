@@ -254,6 +254,8 @@ verifiedTest('13. 音频节拍/TTS 锚点越界、重复与悬空锚点引用 Fa
   expectCode(() => compileDirectorSpecToFilmIR(badRef), 'DIRECTORSPEC_UNKNOWN_ANCHOR_REF', '/shots/0/spatial_constraints/anchor_refs/0');
   const emptyAnchors = baseSpec({ appendix_anchors: [] });
   expectCode(() => compileDirectorSpecToFilmIR(emptyAnchors), 'DIRECTORSPEC_UNKNOWN_ANCHOR_REF', '/shots/0/spatial_constraints/anchor_refs/0');
+  const omittedAnchors = baseSpec({ appendix_anchors: undefined });
+  expectCode(() => compileDirectorSpecToFilmIR(omittedAnchors), 'DIRECTORSPEC_UNKNOWN_ANCHOR_REF', '/shots/0/spatial_constraints/anchor_refs/0');
 });
 
 verifiedTest('14. 原型污染防御（__proto__ / constructor / prototype 键在 spec 与 options 中一律拒单）', () => {
@@ -263,9 +265,11 @@ verifiedTest('14. 原型污染防御（__proto__ / constructor / prototype 键�
   expectCode(() => compileDirectorSpecToFilmIR(baseSpec(), null), 'DIRECTORSPEC_INVALID_OPTIONS', '/options');
 });
 
-verifiedTest('15. 自定义 aspect_ratio 偶数分辨率解析与非法宽高比拒单', () => {
+verifiedTest('15. 自定义 aspect_ratio 偶数分辨率解析（含任意小数比）与非法宽高比拒单', () => {
   const plan = compileDirectorSpecToFilmIR(baseSpec({ aspect_ratio: '2.39:1', appendix_anchors: undefined, shots: [{ shot_id: 'W01', duration_sec: 1, render_tier: 'webgpu_final' }] }));
   assert.deepEqual(plan.output.size, [2580, 1080]);
+  const decPlan = compileDirectorSpecToFilmIR(baseSpec({ aspect_ratio: '1.333:1', appendix_anchors: undefined, shots: [{ shot_id: 'W02', duration_sec: 1, render_tier: 'webgpu_final' }] }));
+  assert.deepEqual(decPlan.output.size, [1440, 1080]);
   expectCode(() => validateDirectorSpec(baseSpec({ aspect_ratio: '0:9' })), 'DIRECTORSPEC_SCHEMA_INVALID', '/aspect_ratio');
   expectCode(() => validateDirectorSpec(baseSpec({ aspect_ratio: '16:9:1' })), 'DIRECTORSPEC_SCHEMA_INVALID', '/aspect_ratio');
 });
