@@ -4,7 +4,6 @@
 """帧级流式无损 EXR 校验 → float32 OCIO（dither=0.0）→ rgb48le 量化 → 有序 ffmpeg 编码管线。"""
 from __future__ import annotations
 import array, math, os, struct, subprocess, threading, time
-
 EXR_MAGIC, COMPRESSION_NAMES = b"\x76\x2f\x31\x01", {0: "NONE", 1: "RLE", 2: "ZIPS", 3: "ZIP", 4: "PIZ", 5: "PXR24", 6: "B44", 7: "B44A", 8: "DWAA", 9: "DWAB", 10: "HTJ2K256", 11: "HTJ2K32"}
 ALLOWED_LOSSLESS, FORBIDDEN_LOSSY, LINES_PER_CHUNK = frozenset({"NONE", "RLE", "ZIPS", "ZIP", "PIZ", "HTJ2K256", "HTJ2K32"}), frozenset({"PXR24", "B44", "B44A", "DWAA", "DWAB"}), {"NONE": 1, "RLE": 1, "ZIPS": 1, "ZIP": 16, "PXR24": 16, "PIZ": 32, "B44": 32, "B44A": 32, "DWAA": 32, "HTJ2K32": 128, "DWAB": 256, "HTJ2K256": 256}
 class PipelineError(RuntimeError):
@@ -19,16 +18,22 @@ def _in_root(nr: str, nc: str) -> bool:
 def _read_cstr(buf: bytes, pos: int) -> tuple[bytes, int]:
     if (end := buf.find(b"\0", pos)) < 0: raise PipelineError("corrupt_or_illegal_exr", "OpenEXR header truncated")
     return buf[pos:end], end + 1
+def _win_long(p: str) -> str:
+    if os.name != "nt" or not p: return p
+    import ctypes; fn = ctypes.windll.kernel32.GetLongPathNameW; fn.argtypes, fn.restype = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32], ctypes.c_uint32; cur, tail = p, []
+    while True:
+        if (n := fn(cur, None, 0)) > 0 and 0 < fn(cur, buf := ctypes.create_unicode_buffer(n), n) < n: return os.path.join(buf.value, *reversed(tail)) if tail else buf.value
+        if (parent := os.path.dirname(cur)) == cur: return p
+        tail.append(os.path.basename(cur)); cur = parent
 def _check_safe_path(target, root_dir=None, *, forbid_leaf_symlink: bool = False, err_code: str = "corrupt_or_illegal_exr") -> str:
     """逐段 lstat 防软链逃逸（兼容 Windows 8.3 短路径前缀，绝不降级软链拦截）。"""
     if not target or not isinstance(target, (str, os.PathLike)): raise PipelineError(err_code, "Invalid path")
     if root_dir is not None:
         if not isinstance(root_dir, (str, os.PathLike)) or not os.path.isdir(root_dir): raise PipelineError(err_code, "Invalid root_dir")
-        root_abs = os.path.abspath(root_dir); root_real = os.path.realpath(root_abs); na, nr = os.path.normcase(root_abs), os.path.normcase(root_real)
-        if not os.path.isabs(target):
-            cand = os.path.abspath(os.path.join(root_real, target)); rel = os.path.relpath(cand, root_real) if _in_root(nr, os.path.normcase(cand)) else None
+        root_abs = _win_long(os.path.abspath(root_dir)); root_real = os.path.realpath(root_abs); na, nr = os.path.normcase(root_abs), os.path.normcase(root_real)
+        if not os.path.isabs(target): cand = os.path.abspath(os.path.join(root_real, target)); rel = os.path.relpath(cand, root_real) if _in_root(nr, os.path.normcase(cand)) else None
         else:
-            cand_abs = os.path.abspath(target); nc = os.path.normcase(cand_abs)
+            cand_abs = _win_long(os.path.abspath(target)); nc = os.path.normcase(cand_abs)
             rel = os.path.relpath(cand_abs, root_abs) if _in_root(na, nc) else (os.path.relpath(cand_abs, root_real) if _in_root(nr, nc) else None)
             cand = os.path.abspath(os.path.join(root_real, rel)) if rel is not None else ""
         if rel is None or not _in_root(nr, os.path.normcase(cand)): raise PipelineError(err_code, "Path escapes root_dir")
