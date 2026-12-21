@@ -1,29 +1,45 @@
 <div align="center">
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/kun-emblem-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/brand/kun-emblem-light.svg" />
+  <img src="docs/brand/kun-emblem-dark.svg" alt="北冥鲲图腾 · Beiming Kun Emblem" width="180" />
+</picture>
+<br />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/wonderx-wordmark-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/brand/wonderx-wordmark-light.svg" />
+  <img src="docs/brand/wonderx-wordmark-dark.svg" alt="WonderX" width="200" />
+</picture>
+
 # 北冥引擎 · Beiming Engine
 
 简体中文 · [English](https://github.com/zz8011/beiming-engine/blob/main/README.en.md)
 
-**代码即影片。**
+**代码即影片。所想，即所见。**
+
+`Code to Video` · `Deterministic Cinema Engine`<br>
+北冥化鲲为鹏，以工程的极致确定性隐于幕后，消除靠运气抽盲盒的失控感，让想象毫厘不差地落地。
 
 5 层严格 DAG 核心引擎（`FilmIR v1` / 三大通用插件 SPI / `FramePacket` 零 Base64 帧流），四条确定性出片路线，仓内无头 3D 建模与多视角贴图工具链，确定性声音栈，131 部点开即播的成片，以及给 Agent 用的一个 MCP 入口（八个工具）和四家 agent 工具的插件。
 
-造型、光影、墨线、镜头、版式与混音都写成代码，画面只由帧号决定：可重渲、可追溯、可换一种画风重来。<br>
+造型、光影、墨线、镜头、版式与混音皆写成代码，画面只由帧号决定：可重渲、可追溯、可换一种画风重来。<br>
+器以载道，向深处掘，不向大处喧；九十分以下，皆无尊严；表达的判断永远归人。<br>
 手绘底板、提案原画、AI 生成画面或公有领域影像只作素材，归档作品的来源逐部记录在案例卡里。
 
-<a href="https://cuiyucheng0104-afk.github.io/beiming-engine/"><img src="https://raw.githubusercontent.com/zz8011/beiming-engine/main/media/preview.gif" width="100%" alt="《北冥》样片的三个镜头：黄昏江面上的城市与渡轮，戴眼镜的女水手侧影，背上长满海草的鲲从头顶游过。点击进入作品站"></a>
+<a href="https://github.com/zz8011/beiming-engine/blob/main/films/beiming-10s/README.md"><img src="https://raw.githubusercontent.com/zz8011/beiming-engine/main/media/preview.gif" width="100%" alt="《北冥》样片的三个镜头：黄昏江面上的城市与渡轮，戴眼镜的女水手侧影，背上长满海草的鲲从头顶游过。点击查看样片工程与重建说明"></a>
 
-<sub>《北冥》概念样片 · 10 秒 · 有声完整版：<a href="https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/v1.0">1080p 与原生 4K</a></sub>
+<sub>《北冥》概念样片 · 10 秒 · <a href="https://github.com/zz8011/beiming-engine/blob/main/films/beiming-10s/README.md">样片工程与重建</a> · <a href="https://github.com/zz8011/beiming-engine/releases">发行版</a></sub>
 
 <br>
 
-![three.js](https://img.shields.io/badge/three.js-r170-1d2140?style=flat-square)
-![WebGPU / TSL](https://img.shields.io/badge/WebGPU-TSL-1d2140?style=flat-square)
-![Rust / WASM](https://img.shields.io/badge/Rust-WASM-1d2140?style=flat-square)
-![FFmpeg](https://img.shields.io/badge/FFmpeg-H.264-1d2140?style=flat-square)
-![License](https://img.shields.io/badge/code-MIT-1d2140?style=flat-square)
+![three.js](https://img.shields.io/badge/three.js-r170-8C5F17?style=flat-square&labelColor=211F1C)
+![WebGPU / TSL](https://img.shields.io/badge/WebGPU-TSL-B07D2B?style=flat-square&labelColor=211F1C)
+![Rust / WASM](https://img.shields.io/badge/Rust-WASM-302E2A?style=flat-square&labelColor=211F1C)
+![FFmpeg](https://img.shields.io/badge/FFmpeg-H.264-8C5F17?style=flat-square&labelColor=211F1C)
+![License](https://img.shields.io/badge/code-MIT-ECC372?style=flat-square&labelColor=211F1C)
 
-看成片 → [**作品站**](https://cuiyucheng0104-afk.github.io/beiming-engine/) · 查工程与授权 → [案例库](https://github.com/zz8011/beiming-engine/blob/main/cases/INDEX.md) · 选一条路线做片 → [四条路线](https://github.com/zz8011/beiming-engine/blob/main/routes/README.md) · 架构规范 → [5 层 DAG 规范](https://github.com/zz8011/beiming-engine/blob/main/docs/specs/2026-12-06-core-refactor-spec.md) · 给 Agent 派活 → [AGENTS.md](https://github.com/zz8011/beiming-engine/blob/main/AGENTS.md) / [Agent 参考手册](https://github.com/zz8011/beiming-engine/blob/main/docs/AGENT_REFERENCE.md) · [成片与素材下载](https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/casebook-2026.11) · [文档导航](https://github.com/zz8011/beiming-engine/blob/main/docs/README.md)
+[**WonderX 官网**](https://wonderx.video) · 查工程与授权 → [案例库](https://github.com/zz8011/beiming-engine/blob/main/cases/INDEX.md) · 选一条路线做片 → [四条路线](https://github.com/zz8011/beiming-engine/blob/main/routes/README.md) · 架构规范 → [5 层 DAG 规范](https://github.com/zz8011/beiming-engine/blob/main/docs/specs/2026-12-06-core-refactor-spec.md) · 给 Agent 派活 → [AGENTS.md](https://github.com/zz8011/beiming-engine/blob/main/AGENTS.md) / [Agent 参考手册](https://github.com/zz8011/beiming-engine/blob/main/docs/AGENT_REFERENCE.md) · [发行版](https://github.com/zz8011/beiming-engine/releases) · [文档导航](https://github.com/zz8011/beiming-engine/blob/main/docs/README.md)
 
 </div>
 
@@ -31,7 +47,7 @@
 
 ## 这是什么
 
-北冥把一部影片写成代码：造型、光影、镜头、版式和混音都是程序，逐帧渲染、合成、封装成视频。画面只由帧号决定，任何一帧都能单独重渲，换一种画风只改代码。它是给 agent 用的出片管线：Claude Code、Codex、Cursor、Gemini 命令行接上一条连接，就能交一份影片文档，试渲一帧，出整片，再读回结果。
+北冥把一部影片写成代码：造型、光影、镜头、版式和混音都是程序，逐帧渲染、合成、封装成视频。画面只由帧号决定，任何一帧都能单独重渲，换一种画风只改代码。它是给 agent 用的确定性出片管线：Claude Code、Codex、Cursor、Gemini 命令行接上一条连接，就能交一份影片文档，试渲一帧，出整片，再读回结果。
 
 | 今天能用 | 还做不到 |
 |---|---|
@@ -40,9 +56,19 @@
 | agent 经 `beiming mcp connect` 的八个工具建工作区、试渲一帧、出整片 | 这条连接只接通了出片；验收、交付、审片等动作还没接上（[逐项清单](https://github.com/zz8011/beiming-engine/blob/main/beiming/api/RENDER.md)） |
 | 不用显卡就能跑的三维建模内核，本机多视角贴图绘制；全部在本机或自建 CI 上离线运行 | 不提供云端托管，也不是拖拽式的剪辑或建模软件 |
 
-<a href="https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/gt3rs-v6-2026.12"><img src="https://raw.githubusercontent.com/zz8011/beiming-engine/main/site/data/posters/gt3rs-provoke-v6.jpg" width="100%" alt="《挑衅 · 九千转》（PROVOKE: 9,000 RPM）v6 纯原生 3D 样片终章画面：雨夜高架上重刹减速穿过原生渲染的 BEIMING-ENGINE 钢桁架门架。点击打开 GitHub Release 观看与下载"></a>
+<a href="https://github.com/zz8011/beiming-engine/blob/main/docs/cases/gt3rs-provoke-v6/README.md"><img src="https://raw.githubusercontent.com/zz8011/beiming-engine/main/site/data/posters/gt3rs-provoke-v6.jpg" width="100%" alt="《挑衅 · 九千转》（PROVOKE: 9,000 RPM）v6 纯原生 3D 样片终章画面：雨夜高架上重刹减速穿过原生渲染的 BEIMING-ENGINE 钢桁架门架。点击查看案例规格"></a>
 
-<sub>《挑衅 · 九千转》（PROVOKE: 9,000 RPM）· 60 秒 · 原生 4K · 1,440 帧全部由代码渲染，没有一段生成视频 · <a href="https://cuiyucheng0104-afk.github.io/beiming-engine/#works-webgl-3d">在线看</a> · <a href="https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/gt3rs-v6-2026.12">下载</a> · <a href="https://github.com/zz8011/beiming-engine/blob/main/docs/cases/gt3rs-provoke-v6/README.md">规格</a> · <a href="https://github.com/zz8011/beiming-engine/blob/main/docs/cases/gt3rs-provoke-v6/WORKFLOW.md">从零到成片的做法</a></sub>
+<sub>《挑衅 · 九千转》（PROVOKE: 9,000 RPM）· 60 秒 · 原生 4K · 1,440 帧全部由代码渲染，没有一段生成视频 · <a href="https://github.com/zz8011/beiming-engine/blob/main/docs/cases/gt3rs-provoke-v6/README.md">规格</a> · <a href="https://github.com/zz8011/beiming-engine/blob/main/docs/cases/gt3rs-provoke-v6/WORKFLOW.md">从零到成片的做法</a> · <a href="https://github.com/zz8011/beiming-engine/releases">发行版</a></sub>
+
+**Open-Core 边界**
+
+本仓库遵循清晰的开源核心边界，只承载确定性制片内核与本地工具链。
+
+| 层级 | 定位 | 边界说明 |
+|---|---|---|
+| **Layer 1 · 母体与理念** | [**WonderX 万有戏**](https://wonderx.video) | 「万物有戏，各有知音」「所想，即所见」；由一线影视工业资深力量与新生代图形学/AI 引擎工程师共建，坚持审美判断永远归人 |
+| **Layer 2 · 开源确定性内核** | `zz8011/beiming-engine`（MIT） | 本仓库：`Code to Video` 确定性、可追溯、逐层可控的数字制片引擎，离线运行于个人工作站与自建 CI |
+| **Layer 3 · 商业云与合规扩展** | 由 WonderX 另行提供（闭源） | 面向企业级规模化制片、托管调度、协作工作台与合规交付的商业云扩展层；单向只读依赖开源内核，不随本仓分发 |
 
 ## 四条上手路
 
@@ -110,7 +136,7 @@ beiming dcc sync --help                          # 导出给 Blender / Unreal �
 
 ### 4. 看成片、重建样片
 
-成片在[作品站](https://cuiyucheng0104-afk.github.io/beiming-engine/)点开即播，工程与授权在[案例库](https://github.com/zz8011/beiming-engine/blob/main/cases/INDEX.md)。
+作品站可在本机离线构建并预览（见 [site/CONTRACT.md](https://github.com/zz8011/beiming-engine/blob/main/site/CONTRACT.md)），工程与授权记录在[案例库](https://github.com/zz8011/beiming-engine/blob/main/cases/INDEX.md)。
 
 ```sh
 npm run beiming:build                                      # 重建 10 秒《北冥》样片 out/beiming.mp4（加 -- --4k 出 3840x2080）
@@ -137,6 +163,8 @@ npm run cases:restore -- style-02-watercolor --source-only # 还原一条归档�
 
 ## 画面怎么保证可复现
 
+不靠碰运气的生成结果，只靠可校验的工程约束：
+
 - **只认帧号**：影片代码不读墙钟，随机数使用固定种子，任何一帧都能单独重渲或多路并行；多路分段出片前用 `npm run determinism -- films/my-film --seams --workers 4` 核对接缝。
 - **一份作品描述**：镜头与事件一律整数帧，作品描述是唯一的时间来源（[engine/production](https://github.com/zz8011/beiming-engine/blob/main/engine/production/README.md)）。
 - **自动质检**：出片链末尾自动核对帧数、尺寸、音轨、解码与页面文字（[判据](https://github.com/zz8011/beiming-engine/blob/main/docs/quality/QA-GATE.md)）。
@@ -162,11 +190,11 @@ A、C 两条路线共用的画面引擎按职责分九层：
 ## 仓库地图
 
 ```text
-core/       新内核：基础层、影片文档编译、渲染后端、合成封装、作业库、给 agent 的入口（八个工具）
+core/       新内核：基础层、影片文档编译、渲染后端、合成封装、作业库、媒体与核验、给 agent 的入口（八个工具）
 routes/     四条出片路线：总指引、四份手册与模版、导演方法
 films/      作品目录（由 beiming new 生成；films/<名字>/out/ 不提交）
 engine/     画面引擎九层，加作品描述、离屏宿主、B 与 D 路线的出片入口
-packages/   仓内子包：音频母带 audio/、三维建模内核 for3d/、B 路线运行时源码 r3d/
+packages/   仓内子包：审美门禁 aesthetic-gates/、音频母带 audio/、三维建模内核 for3d/、B 路线运行时源码 r3d/
 beiming/    旧中间层里还在用的部分：卡库、帧源、契约与守卫，加八个工具的渲染接线和插件登记
 tools/      beiming 命令的各个子命令，以及质检、规范检查、合规、评测等维护工具
 skills/     随插件分发的三个公开技能
@@ -190,7 +218,7 @@ npm run check:pre-push   # 推送前快检（架构守卫、lint、更新日志�
 npm run comp:scan        # 扫描凭据、本机路径与许可边界
 ```
 
-每个 PR 触发 `.github/workflows/ci.yml`（单元测试、规范检查、无显卡软件渲染冒烟、三平台环境自检）。本机复现 CI 的办法见 [tests/ci/README.md](https://github.com/zz8011/beiming-engine/blob/main/tests/ci/README.md)。仓库需以 LF 检出（`.gitattributes` 已固定），Windows 注意事项见 [THIRD-PARTY.md 第 5 节](THIRD-PARTY.md#5-windows-注意)。 发版由维护者在 Actions 里手动触发 `.github/workflows/release.yml`（默认只演练），步骤见 [docs/RELEASING.md](https://github.com/zz8011/beiming-engine/blob/main/docs/RELEASING.md)。
+每个 PR 触发 `.github/workflows/ci.yml`（单元测试、规范检查、无显卡软件渲染冒烟、三平台环境自检）。本机复现 CI 的办法见 [tests/ci/README.md](https://github.com/zz8011/beiming-engine/blob/main/tests/ci/README.md)。仓库需以 LF 检出（`.gitattributes` 已固定），Windows 注意事项见 [THIRD-PARTY.md 第 5 节](THIRD-PARTY.md#5-windows-注意)。发版由维护者在 Actions 里手动触发 `.github/workflows/release.yml`（默认只演练），步骤见 [docs/RELEASING.md](https://github.com/zz8011/beiming-engine/blob/main/docs/RELEASING.md)。
 
 ## 权利与许可
 
@@ -203,10 +231,24 @@ npm run comp:scan        # 扫描凭据、本机路径与许可边界
 
 ## Star History
 
-<a href="https://www.star-history.com/?repos=cuiyucheng0104-afk%2Fbeiming-engine&type=date&legend=top-left">
+<a href="https://www.star-history.com/?repos=zz8011%2Fbeiming-engine&type=date&legend=top-left">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=cuiyucheng0104-afk/beiming-engine&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=cuiyucheng0104-afk/beiming-engine&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=cuiyucheng0104-afk/beiming-engine&type=date&legend=top-left" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=zz8011/beiming-engine&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=zz8011/beiming-engine&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=zz8011/beiming-engine&type=date&legend=top-left" />
  </picture>
 </a>
+
+---
+
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/wonderx-x-icon-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/brand/wonderx-x-icon-light.svg" />
+  <img src="docs/brand/wonderx-x-icon-dark.svg" alt="WonderX" width="26" />
+</picture>
+
+<sub>万有戏（上海）文化科技有限公司 · WonderX<br>上海市松江区车墩镇车嘉路179号上影昊浦智慧产业社区D栋 万有戏 · <a href="https://wonderx.video">wonderx.video</a> · <a href="mailto:hi@wonderx.video">hi@wonderx.video</a><br>万物有戏，各有知音</sub>
+
+</div>

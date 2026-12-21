@@ -1,29 +1,45 @@
 <div align="center">
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/kun-emblem-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/brand/kun-emblem-light.svg" />
+  <img src="docs/brand/kun-emblem-dark.svg" alt="Beiming Kun Emblem · 北冥鲲图腾" width="180" />
+</picture>
+<br />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/wonderx-wordmark-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/brand/wonderx-wordmark-light.svg" />
+  <img src="docs/brand/wonderx-wordmark-dark.svg" alt="WonderX" width="200" />
+</picture>
+
 # 北冥引擎 · Beiming Engine
 
 [简体中文](https://github.com/zz8011/beiming-engine/blob/main/README.md) · English
 
-**Code is the film.**
+**Code is the film. What you envision is what renders.**
+
+`Code to Video` · `Deterministic Cinema Engine`<br>
+Named for the *Kun* of the northern abyss, Beiming keeps ruthless engineering determinism behind the curtain so intent lands without dice rolls or guesswork.
 
 A 5-layer strict DAG core engine (`FilmIR v1`, three universal plugin SPIs, and zero-Base64 `FramePacket` frame streams), four deterministic render routes, in-repo headless 3D modeling and multi-view texture painting tools, a deterministic audio stack, 131 watchable films, plus one MCP entry for agents (eight tools) and plugins for four agent tools.
 
-Geometry, lighting, ink lines, cameras, typography and mixing are written as code, and every frame is determined solely by its frame number: re-renderable, traceable and restylable.<br>
-Hand-painted plates, pitch artwork, AI-generated imagery or public-domain footage are used only as source assets, with provenance recorded per case in the archive.
+Geometry, lighting, ink lines, cameras, typography, and mixing are written as code, and every frame is determined solely by its frame number: re-renderable, traceable, and restylable.<br>
+Craft carries intent; dig deep, never loud; below ninety there is no dignity; final creative judgment always belongs to the human.<br>
+Hand-painted plates, pitch artwork, AI-generated imagery, or public-domain footage are used only as source assets, with provenance recorded per case in the archive.
 
-<a href="https://cuiyucheng0104-afk.github.io/beiming-engine/"><img src="https://raw.githubusercontent.com/zz8011/beiming-engine/main/media/preview.gif" width="100%" alt="Three shots from the Beiming sample: a dusk river city and ferry, a side profile of a sailor wearing glasses, and a seagrass-covered kun swimming overhead. Click to open the showcase site"></a>
+<a href="https://github.com/zz8011/beiming-engine/blob/main/films/beiming-10s/README.md"><img src="https://raw.githubusercontent.com/zz8011/beiming-engine/main/media/preview.gif" width="100%" alt="Three shots from the Beiming sample: a dusk river city and ferry, a side profile of a sailor wearing glasses, and a seagrass-covered kun swimming overhead. Click to view the sample project and rebuild guide"></a>
 
-<sub>*Beiming* concept sample · 10 s · full version with audio: <a href="https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/v1.0">1080p and native 4K</a></sub>
+<sub>*Beiming* concept sample · 10 s · <a href="https://github.com/zz8011/beiming-engine/blob/main/films/beiming-10s/README.md">sample project &amp; rebuild</a> · <a href="https://github.com/zz8011/beiming-engine/releases">releases</a></sub>
 
 <br>
 
-![three.js](https://img.shields.io/badge/three.js-r170-1d2140?style=flat-square)
-![WebGPU / TSL](https://img.shields.io/badge/WebGPU-TSL-1d2140?style=flat-square)
-![Rust / WASM](https://img.shields.io/badge/Rust-WASM-1d2140?style=flat-square)
-![FFmpeg](https://img.shields.io/badge/FFmpeg-H.264-1d2140?style=flat-square)
-![License](https://img.shields.io/badge/code-MIT-1d2140?style=flat-square)
+![three.js](https://img.shields.io/badge/three.js-r170-8C5F17?style=flat-square&labelColor=211F1C)
+![WebGPU / TSL](https://img.shields.io/badge/WebGPU-TSL-B07D2B?style=flat-square&labelColor=211F1C)
+![Rust / WASM](https://img.shields.io/badge/Rust-WASM-302E2A?style=flat-square&labelColor=211F1C)
+![FFmpeg](https://img.shields.io/badge/FFmpeg-H.264-8C5F17?style=flat-square&labelColor=211F1C)
+![License](https://img.shields.io/badge/code-MIT-ECC372?style=flat-square&labelColor=211F1C)
 
-Watch films → [**Showcase site**](https://cuiyucheng0104-afk.github.io/beiming-engine/) · Browse cases & rights → [Casebook](https://github.com/zz8011/beiming-engine/blob/main/cases/INDEX.md) · Pick a route → [Four routes](https://github.com/zz8011/beiming-engine/blob/main/routes/README.md) · Architecture → [5-layer DAG spec](https://github.com/zz8011/beiming-engine/blob/main/docs/specs/2026-12-06-core-refactor-spec.md) · Guide for agents → [AGENTS.md](https://github.com/zz8011/beiming-engine/blob/main/AGENTS.md) / [Agent Reference](https://github.com/zz8011/beiming-engine/blob/main/docs/AGENT_REFERENCE.md) · [Downloads](https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/casebook-2026.11) · [Docs map](https://github.com/zz8011/beiming-engine/blob/main/docs/README.md)
+[**WonderX**](https://wonderx.video) · Browse cases & rights → [Casebook](https://github.com/zz8011/beiming-engine/blob/main/cases/INDEX.md) · Pick a route → [Four routes](https://github.com/zz8011/beiming-engine/blob/main/routes/README.md) · Architecture → [5-layer DAG spec](https://github.com/zz8011/beiming-engine/blob/main/docs/specs/2026-12-06-core-refactor-spec.md) · Guide for agents → [AGENTS.md](https://github.com/zz8011/beiming-engine/blob/main/AGENTS.md) / [Agent Reference](https://github.com/zz8011/beiming-engine/blob/main/docs/AGENT_REFERENCE.md) · [Releases](https://github.com/zz8011/beiming-engine/releases) · [Docs map](https://github.com/zz8011/beiming-engine/blob/main/docs/README.md)
 
 </div>
 
@@ -31,18 +47,28 @@ Watch films → [**Showcase site**](https://cuiyucheng0104-afk.github.io/beiming
 
 ## What It Is
 
-Beiming writes a film as code: geometry, lighting, cameras, typography and the mix are all programs, rendered frame by frame, composited and encoded into video. Every frame is determined solely by its frame number, so any frame can be re-rendered on its own and a new look is a code change. It is a film pipeline built for agents: Claude Code, Codex, Cursor and the Gemini CLI connect through a single entry, submit a film document, probe one frame, render the whole film and read the result back.
+Beiming writes a film as code: geometry, lighting, cameras, typography, and the mix are all programs, rendered frame by frame, composited, and encoded into video. Every frame is determined solely by its frame number, so any frame can be re-rendered on its own and a new look is a code change. It is a deterministic film pipeline built for agents: Claude Code, Codex, Cursor, and the Gemini CLI connect through a single entry, submit a film document, probe one frame, render the whole film, and read the result back.
 
 | Works today | Not yet |
 |---|---|
-| `npm install -g beiming-engine-server` is enough to check your machine, run the built-in headless 3D modeler (`beiming for3d`), fetch the precompiled route B native runtime and connect Beiming to an agent | The installed package cannot scaffold repo film folders; that needs a checkout |
+| `npm install -g beiming-engine-server` is enough to check your machine, run the built-in headless 3D modeler (`beiming for3d`), fetch the precompiled route B native runtime, and connect Beiming to an agent | The installed package cannot scaffold repo film folders; that needs a checkout |
 | From a repo checkout, one `beiming` command makes films: four render routes, audio, automated QA | Route B needs `beiming install r3d` for its precompiled package (or a local build); route D needs a separate path-tracing runtime |
-| Agents use the eight tools behind `beiming mcp connect` to open a workspace, probe a frame and render a full film | Only rendering is wired through this entry; verify, deliver, review and the other actions are not ([itemized list](https://github.com/zz8011/beiming-engine/blob/main/beiming/api/RENDER.md)) |
+| Agents use the eight tools behind `beiming mcp connect` to open a workspace, probe a frame, and render a full film | Only rendering is wired through this entry; verify, deliver, review, and the other actions are not ([itemized list](https://github.com/zz8011/beiming-engine/blob/main/beiming/api/RENDER.md)) |
 | A 3D modeling kernel that runs without a GPU, and local multi-view texture painting; everything runs offline on your workstation or self-hosted CI | No cloud hosting, and not a drag-and-drop editor or modeling app |
 
-<a href="https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/gt3rs-v6-2026.12"><img src="https://raw.githubusercontent.com/zz8011/beiming-engine/main/site/data/posters/gt3rs-provoke-v6.jpg" width="100%" alt="Finale frame of the PROVOKE: 9,000 RPM v6 pure-native 3D sample: heavy braking on a rain-slick overpass under a natively rendered BEIMING-ENGINE steel gantry. Click to watch and download on GitHub Release"></a>
+<a href="https://github.com/zz8011/beiming-engine/blob/main/docs/cases/gt3rs-provoke-v6/README.md"><img src="https://raw.githubusercontent.com/zz8011/beiming-engine/main/site/data/posters/gt3rs-provoke-v6.jpg" width="100%" alt="Finale frame of the PROVOKE: 9,000 RPM v6 pure-native 3D sample: heavy braking on a rain-slick overpass under a natively rendered BEIMING-ENGINE steel gantry. Click to view case specs"></a>
 
-<sub><i>PROVOKE: 9,000 RPM</i> · 60 s · native 4K · all 1,440 frames rendered from code, no generated video clips · <a href="https://cuiyucheng0104-afk.github.io/beiming-engine/#works-webgl-3d">watch</a> · <a href="https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/gt3rs-v6-2026.12">download</a> · <a href="https://github.com/zz8011/beiming-engine/blob/main/docs/cases/gt3rs-provoke-v6/README.md">specs</a> · <a href="https://github.com/zz8011/beiming-engine/blob/main/docs/cases/gt3rs-provoke-v6/WORKFLOW.md">how it was made</a></sub>
+<sub><i>PROVOKE: 9,000 RPM</i> · 60 s · native 4K · all 1,440 frames rendered from code, no generated video clips · <a href="https://github.com/zz8011/beiming-engine/blob/main/docs/cases/gt3rs-provoke-v6/README.md">specs</a> · <a href="https://github.com/zz8011/beiming-engine/blob/main/docs/cases/gt3rs-provoke-v6/WORKFLOW.md">how it was made</a> · <a href="https://github.com/zz8011/beiming-engine/releases">releases</a></sub>
+
+**Open-Core Boundary**
+
+This repository keeps a strict open-core boundary, holding the deterministic cinema kernel and local toolchain.
+
+| Layer | Role | Boundary |
+|---|---|---|
+| **Layer 1 · Origin & Ethos** | [**WonderX (万有戏)**](https://wonderx.video) | Built by film-industry veterans alongside graphics and AI-engine engineers. *Every story finds its listener; what you envision is what renders.* |
+| **Layer 2 · Open Deterministic Core** | `zz8011/beiming-engine` (MIT) | This repository: a `Code to Video` cinema engine built for traceability and per-layer control, running offline on local workstations and self-hosted CI |
+| **Layer 3 · Commercial Cloud Extension** | Offered separately by WonderX (closed-source) | Enterprise-scale production orchestration, hosted rendering, collaborative studio surfaces, and audited delivery; one-way read-only dependency over the open core, not distributed here |
 
 ## Four Ways to Start
 
@@ -55,9 +81,9 @@ npm install -g beiming-engine-server
 beiming doctor    # read-only check: lists what is missing with the exact fix command
 ```
 
-The installed package provides `beiming doctor`, `beiming capabilities`, `beiming for3d`, `beiming install r3d`, `beiming content`, `beiming mcp connect`, `beiming mcp setup` and `beiming plugin`; `postinstall` automatically fetches the precompiled route B native runtime for your platform (offline or mirror errors never block installation and can be retried with `beiming install r3d`); every other command tells you to run it from a checkout.
+The installed package provides `beiming doctor`, `beiming capabilities`, `beiming for3d`, `beiming install r3d`, `beiming content`, `beiming mcp connect`, `beiming mcp setup`, and `beiming plugin`; `postinstall` automatically fetches the precompiled route B native runtime for your platform (offline or mirror errors never block installation and can be retried with `beiming install r3d`); every other command tells you to run it from a checkout.
 
-Making films, modeling and rebuilding the samples (ways 2, 3 and 4) need a checkout, plus Python 3.12:
+Making films, modeling, and rebuilding the samples (ways 2, 3, and 4) need a checkout, plus Python 3.12:
 
 ```sh
 git clone https://github.com/zz8011/beiming-engine && cd beiming-engine
@@ -94,7 +120,7 @@ beiming film build films/my-film             # working render into films/my-film
 beiming film build films/my-film --final     # final render with automated QA
 ```
 
-Film folders are created under the repository's `films/`, so this path runs inside a checkout. Before the first route B render, run `beiming b build-runtime` to compile the native runtime (needs Rust, Bun and GPU drivers); route D needs a separate path-tracing runtime pointed to by `BEIMING_PT_BIN`. To pick a route read [routes/README.md](https://github.com/zz8011/beiming-engine/blob/main/routes/README.md); every subcommand is in `beiming --help` and [docs/CLI.md](https://github.com/zz8011/beiming-engine/blob/main/docs/CLI.md).
+Film folders are created under the repository's `films/`, so this path runs inside a checkout. Before the first route B render, run `beiming b build-runtime` to compile the native runtime (needs Rust, Bun, and GPU drivers); route D needs a separate path-tracing runtime pointed to by `BEIMING_PT_BIN`. To pick a route read [routes/README.md](https://github.com/zz8011/beiming-engine/blob/main/routes/README.md); every subcommand is in `beiming --help` and [docs/CLI.md](https://github.com/zz8011/beiming-engine/blob/main/docs/CLI.md).
 
 ### 3. 3D modeling and textures
 
@@ -106,11 +132,11 @@ beiming film paint-plan --help                   # in-film paint plans, approval
 beiming dcc sync --help                          # export sync bundles for Blender / Unreal (experimental)
 ```
 
-Models export as GLB, STEP, 3MF, STL or SVG. Painting uses procedural drawing or your local ComfyUI by default and sends no prompts out; paid cloud painting can only be approved by a person, never by the agent.
+Models export as GLB, STEP, 3MF, STL, or SVG. Painting uses procedural drawing or your local ComfyUI by default and sends no prompts out; paid cloud painting can only be approved by a person, never by the agent.
 
 ### 4. Watch films and rebuild the sample
 
-Films play on the [showcase site](https://cuiyucheng0104-afk.github.io/beiming-engine/); projects and rights are in the [casebook](https://github.com/zz8011/beiming-engine/blob/main/cases/INDEX.md).
+The showcase site can be built and previewed offline locally (see [site/CONTRACT.md](https://github.com/zz8011/beiming-engine/blob/main/site/CONTRACT.md)); projects and rights records live in the [casebook](https://github.com/zz8011/beiming-engine/blob/main/cases/INDEX.md).
 
 ```sh
 npm run beiming:build                                      # rebuild the 10 s Beiming sample out/beiming.mp4 (add -- --4k for 3840x2080)
@@ -121,27 +147,29 @@ npm run cases:restore -- style-02-watercolor --source-only # restore one record'
 
 | What | Count | Notes |
 |---|---:|---|
-| On the showcase site | 131 films | 1 Beiming Style cel-shaded short, 99 Beiming code-animation style films, 7 PPT story films and 24 keynote animations (finished films only) |
+| On the showcase site | 131 films | 1 Beiming Style cel-shaded short, 99 Beiming code-animation style films, 7 PPT story films, and 24 keynote animations (finished films only) |
 | In the repository archive | 96 records | 95 creative and experimental projects plus 1 shared resource pack; includes look experiments and technical previews, not 96 formal works |
 
 ## The Four Render Routes
 
 | Route | Role | Manual |
 |---|---|---|
-| **A · Beiming Style · WebGL Cel-Shading** | Deterministic Beiming cel-shading: procedural geometry, three-band toon lighting, screen-space ink outlines, Kuwahara brushwork and plate parallax (optional `--renderer offscreen` WebGPU) | [routes/a-webgl](https://github.com/zz8011/beiming-engine/blob/main/routes/a-webgl/README.md) |
+| **A · Beiming Style · WebGL Cel-Shading** | Deterministic Beiming cel-shading: procedural geometry, three-band toon lighting, screen-space ink outlines, Kuwahara brushwork, and plate parallax (optional `--renderer offscreen` WebGPU) | [routes/a-webgl](https://github.com/zz8011/beiming-engine/blob/main/routes/a-webgl/README.md) |
 | **B · Beiming Native Edition (BNE)** | General native rendering ("render anything") that can reuse Beiming assets without requiring the Beiming look; written as a TSX composition and rendered frame by frame by the native GPU runtime built out-of-repo from `packages/r3d/` | [routes/b-native](https://github.com/zz8011/beiming-engine/blob/main/routes/b-native/README.md) |
 | **C · Beiming Code-Animation Styles · 86 Styles** | Method library for page-based code animation plus the C template (including 33 executable craft-style cards); shares the page or offscreen renderer with A rather than adding another GPU backend | [routes/c-style](https://github.com/zz8011/beiming-engine/blob/main/routes/c-style/README.md) |
-| **D · Beiming Ray Tracing · Physical Path Tracing** | Deterministic physically based 3D rendering: global illumination, area-light soft shadows, brushed metal and volumetric effects via an external MIT path-tracing runtime (`BEIMING_PT_BIN`) | [routes/d-pathtrace](https://github.com/zz8011/beiming-engine/blob/main/routes/d-pathtrace/README.md) |
+| **D · Beiming Ray Tracing · Physical Path Tracing** | Deterministic physically based 3D rendering: global illumination, area-light soft shadows, brushed metal, and volumetric effects via an external MIT path-tracing runtime (`BEIMING_PT_BIN`) | [routes/d-pathtrace](https://github.com/zz8011/beiming-engine/blob/main/routes/d-pathtrace/README.md) |
 
 Each route is verified independently and evidence is never mixed across routes; execution-surface coverage is tracked in [docs/TRACKS.md](https://github.com/zz8011/beiming-engine/blob/main/docs/TRACKS.md).
 
 ## How Reproducibility Is Enforced
 
+Reproducibility relies on verifiable engineering constraints rather than lucky generations:
+
 - **Frame-number only**: film code never reads wall-clock time and seeds all randomness, so any frame can be re-rendered in isolation or across parallel workers; check multi-worker seams with `npm run determinism -- films/my-film --seams --workers 4`.
 - **Single film description**: shots and events are integer frames, and the film description is the only time source ([engine/production](https://github.com/zz8011/beiming-engine/blob/main/engine/production/README.md)).
-- **Automated QA**: the build chain verifies frame count, resolution, audio tracks, decode integrity and on-screen text ([criteria](https://github.com/zz8011/beiming-engine/blob/main/docs/quality/QA-GATE.md)).
+- **Automated QA**: the build chain verifies frame count, resolution, audio tracks, decode integrity, and on-screen text ([criteria](https://github.com/zz8011/beiming-engine/blob/main/docs/quality/QA-GATE.md)).
 - **Pixel baselines**: shared visual changes are diffed pixel-by-pixel against registered references, and intentional shifts require human sign-off ([policy](https://github.com/zz8011/beiming-engine/blob/main/docs/style-baselines/POLICY.md)).
-- **Three creative gates**: under review mode, look keyframes, animatics and the final render can only be released by the user, and "delivered" is recorded only after the final render is accepted ([creative review](https://github.com/zz8011/beiming-engine/blob/main/docs/creative-review/README.md)).
+- **Three creative gates**: under review mode, look keyframes, animatics, and the final render can only be released by the user, and "delivered" is recorded only after the final render is accepted ([creative review](https://github.com/zz8011/beiming-engine/blob/main/docs/creative-review/README.md)).
 
 ## The Nine Engine Layers
 
@@ -149,24 +177,24 @@ Routes A and C share a picture engine split into nine layers by responsibility:
 
 | Layer | What it does | Code |
 |---|---|---|
-| **Form** | Profile lofting, airfoil fins, spine-wave swimming, seeded scattering, plus mesh repair, retopology, UVs and physical audits | [`engine/form`](https://github.com/zz8011/beiming-engine/tree/main/engine/form) |
+| **Form** | Profile lofting, airfoil fins, spine-wave swimming, seeded scattering, plus mesh repair, retopology, UVs, and physical audits | [`engine/form`](https://github.com/zz8011/beiming-engine/tree/main/engine/form) |
 | **Light** | Three-band toon shading, quantized shadows, rim and under-fill light, with optional mottled and weathered surface layers | [`engine/shade`](https://github.com/zz8011/beiming-engine/tree/main/engine/shade) |
 | **Stage** | Painted plates as 3D cards and layered domes, so camera moves produce natural parallax | [`engine/stage`](https://github.com/zz8011/beiming-engine/tree/main/engine/stage) |
-| **Brush** | Screen-space ink lines, aerial perspective, bloom, grading, Kuwahara brushwork and paper grain | [`engine/look`](https://github.com/zz8011/beiming-engine/tree/main/engine/look) |
+| **Brush** | Screen-space ink lines, aerial perspective, bloom, grading, Kuwahara brushwork, and paper grain | [`engine/look`](https://github.com/zz8011/beiming-engine/tree/main/engine/look) |
 | **Figure** | Canvas 2D stroke-by-stroke characters (paths, variable-width ink, bleed mottling) and multi-view atlas projection | [`engine/paint`](https://github.com/zz8011/beiming-engine/tree/main/engine/paint) |
 | **Overlay** | Display layer and brush-lettered titles, composited last and always sharp | [`engine/overlay`](https://github.com/zz8011/beiming-engine/tree/main/engine/overlay) |
 | **Time** | Layered clocks and deterministic math and random utilities | [`engine/core`](https://github.com/zz8011/beiming-engine/tree/main/engine/core) |
-| **Sound** | Deterministic SFX routing, synthesis, mixing, loudness and beat QA, voice and subtitles | [`engine/audio`](https://github.com/zz8011/beiming-engine/tree/main/engine/audio) |
-| **Film** | Headless-browser frame capture, parallel workers and FFmpeg encoding | [`engine/render`](https://github.com/zz8011/beiming-engine/tree/main/engine/render) |
+| **Sound** | Deterministic SFX routing, synthesis, mixing, loudness and beat QA, voice, and subtitles | [`engine/audio`](https://github.com/zz8011/beiming-engine/tree/main/engine/audio) |
+| **Film** | Headless-browser frame capture, parallel workers, and FFmpeg encoding | [`engine/render`](https://github.com/zz8011/beiming-engine/tree/main/engine/render) |
 
 ## Repository Map
 
 ```text
-core/       the new core: foundation, film-document compiler, render backends, compositing and muxing, job store, the agent entry (eight tools)
+core/       the new core: foundation, film-document compiler, render backends, compositing and muxing, job store, media and verification, the agent entry (eight tools)
 routes/     the four render routes: guide, four manuals and templates, directing method
 films/      film folders (created by beiming new; films/<name>/out/ is not committed)
 engine/     the nine picture-engine layers, plus film description, offscreen host and the route B / D render entries
-packages/   in-repo packages: audio mastering audio/, 3D modeling kernel for3d/, route B runtime source r3d/
+packages/   in-repo packages: aesthetic gates aesthetic-gates/, audio mastering audio/, 3D modeling kernel for3d/, route B runtime source r3d/
 beiming/    the parts of the older middle layer still in use: cards, frame sources, contracts and guards, plus the render wiring and plugin registry behind the eight tools
 tools/      the beiming subcommands, plus QA, repo checks, compliance, evals and other maintenance tools
 skills/     the three public skills shipped with the plugin
@@ -194,19 +222,33 @@ Every PR runs `.github/workflows/ci.yml` (unit tests, repo conventions, GPU-free
 
 ## Rights & Licences
 
-- The repository's own code is released under [MIT](LICENSE). Third-party code, fonts and audio sample licences are listed item by item in [THIRD-PARTY.md](THIRD-PARTY.md).
-- Beiming Native Edition (BNE) builds its native runtime from in-repo `packages/r3d/` (`beiming-r3d`) into an out-of-repo cache directory via `beiming b build-runtime`, pointed to by `R3D_BIN`; compiled artifacts are never committed to git (see [REUSE.toml](https://github.com/zz8011/beiming-engine/blob/main/REUSE.toml), [D21](https://github.com/zz8011/beiming-engine/blob/main/docs/DECISIONS.md#D21) and [docs/rights/fsl-boundary.md](https://github.com/zz8011/beiming-engine/blob/main/docs/rights/fsl-boundary.md)).
+- The repository's own code is released under [MIT](LICENSE). Third-party code, fonts, and audio sample licences are listed item by item in [THIRD-PARTY.md](THIRD-PARTY.md).
+- Beiming Native Edition (BNE) builds its native runtime from in-repo `packages/r3d/` (`beiming-r3d`) into an out-of-repo cache directory via `beiming b build-runtime`, pointed to by `R3D_BIN`; compiled artifacts are never committed to git (see [REUSE.toml](https://github.com/zz8011/beiming-engine/blob/main/REUSE.toml), [D21](https://github.com/zz8011/beiming-engine/blob/main/docs/DECISIONS.md#D21), and [docs/rights/fsl-boundary.md](https://github.com/zz8011/beiming-engine/blob/main/docs/rights/fsl-boundary.md)).
 - Licence boundaries and build notes for the in-repo 3D modeling package `packages/for3d/` are documented in [packages/for3d/README.md](https://github.com/zz8011/beiming-engine/blob/main/packages/for3d/README.md) and [REUSE.toml](https://github.com/zz8011/beiming-engine/blob/main/REUSE.toml).
 - Beiming Ray Tracing · Physical Path Tracing calls the third-party open-source path-tracing runtime ThreeRT (meshy-dev/ThreeRT, MIT), whose runtime package is not distributed with this repository. The path-tracing kernel of the new system's core frame source derives from ThreeRT (MIT, copyright Meshy LLC) and Blender Cycles (BSD-3-Clause and Apache-2.0, copyright the authors named in each file header).
 - The *Beiming* sample registers only 13 image plates (AI-generated then cleaned by hand; provenance in [assets/plates/plates.json](https://github.com/zz8011/beiming-engine/blob/main/assets/plates/plates.json)) and a code-arranged CC0 sample score ([audio/CREDITS](https://github.com/zz8011/beiming-engine/blob/main/audio/CREDITS)); works containing AI-generated content are labelled per [docs/rights/aigc.md](https://github.com/zz8011/beiming-engine/blob/main/docs/rights/aigc.md).
-- Each archived case tracks technical status, user acceptance and rights independently. Internal client and IP assets are not restored by default and must not be reused in new works or external materials ([rights register](https://github.com/zz8011/beiming-engine/blob/main/docs/rights/register.md)).
+- Each archived case tracks technical status, user acceptance, and rights independently. Internal client and IP assets are not restored by default and must not be reused in new works or external materials ([rights register](https://github.com/zz8011/beiming-engine/blob/main/docs/rights/register.md)).
 
 ## Star History
 
-<a href="https://www.star-history.com/?repos=cuiyucheng0104-afk%2Fbeiming-engine&type=date&legend=top-left">
+<a href="https://www.star-history.com/?repos=zz8011%2Fbeiming-engine&type=date&legend=top-left">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=cuiyucheng0104-afk/beiming-engine&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=cuiyucheng0104-afk/beiming-engine&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=cuiyucheng0104-afk/beiming-engine&type=date&legend=top-left" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=zz8011/beiming-engine&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=zz8011/beiming-engine&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=zz8011/beiming-engine&type=date&legend=top-left" />
  </picture>
 </a>
+
+---
+
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/wonderx-x-icon-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/brand/wonderx-x-icon-light.svg" />
+  <img src="docs/brand/wonderx-x-icon-dark.svg" alt="WonderX" width="26" />
+</picture>
+
+<sub>WonderX · 万有戏（上海）文化科技有限公司<br>Building D, Shanghai Film Haopu Smart Industry Community, 179 Chejia Road, Chedun Town, Songjiang District, Shanghai · <a href="https://wonderx.video">wonderx.video</a> · <a href="mailto:hi@wonderx.video">hi@wonderx.video</a><br>Every story finds its listener.</sub>
+
+</div>
