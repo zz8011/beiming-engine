@@ -41,27 +41,50 @@ export const warn = msg => {
 };
 export const getWarnings = () => [...warnings];
 
-// ── 子进程与清理登记：信号到来或命令抛错时整组终止，再跑清理钩子（后登记先执行） ──
+// ── 子进程与清理登记：信号到来或命令抛错时整组终止并确认后代清空，再跑清理钩子（后登记先执行） ──
 const children = new Set();
 const cleanups = [];
+let killingChildrenPromise = null;
+const POSIX_TERM_GRACE_MS = 1500;
+const POSIX_KILL_WAIT_MS = 1500;
 export const onCleanup = fn => { cleanups.push(fn); return fn; };
 export const offCleanup = fn => { const i = cleanups.indexOf(fn); if (i >= 0) cleanups.splice(i, 1); };
 
-function killTree(child, signal = 'SIGTERM') {
-  if (!child.pid) return;
-  const alive = child.exitCode === null && child.signalCode === null;
-  if (!alive && !children.has(child)) return;
+function isProcessGroupAlive(pgid) {
+  if (!Number.isInteger(pgid) || pgid <= 0 || process.platform === 'win32') return false;
   try {
-    if (process.platform === 'win32') {
-      if (alive) spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { timeout: 10000, windowsHide: true });
-    } else {
-      process.kill(-child.pid, signal);
-    }
+    process.kill(-pgid, 0);
+    return true;
+  } catch (e) {
+    // 仅 ESRCH 表示整个进程组已退出并回收；EPERM 说明进程组仍在
+    return e?.code === 'EPERM';
+  }
+}
+
+function killProcessGroup(pgid, signal) {
+  if (!Number.isInteger(pgid) || pgid <= 0 || process.platform === 'win32') return;
+  try {
+    process.kill(-pgid, signal);
+  } catch { /* ESRCH：整个进程组已退出 */ }
+}
+
+function killTree(child, signal = 'SIGTERM', { includeGroup = false } = {}) {
+  if (!Number.isInteger(child?.pid) || child.pid <= 0) return;
+  const alive = child.exitCode === null && child.signalCode === null;
+  if (process.platform === 'win32') {
+    if (!alive) return;
+    try { spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { timeout: 10000, windowsHide: true }); } catch { /* 已退出 */ }
+    return;
+  }
+  if (!alive && !includeGroup && !children.has(child)) return;
+  try {
+    process.kill(-child.pid, signal);
   } catch {
     if (alive) { try { child.kill(signal); } catch { /* 已退出 */ } }
   }
 }
-function waitChildExit(child, ms = 3000) {
+
+function waitChildClose(child, ms = POSIX_TERM_GRACE_MS) {
   if (!children.has(child) && (child.exitCode !== null || child.signalCode !== null || !child.pid)) {
     return Promise.resolve(true);
   }
@@ -82,11 +105,54 @@ function waitChildExit(child, ms = 3000) {
     child.once('error', onDone);
   });
 }
+
+async function waitProcessGroupGone(pgid, ms = POSIX_TERM_GRACE_MS) {
+  if (!Number.isInteger(pgid) || pgid <= 0 || process.platform === 'win32') return true;
+  if (!isProcessGroupAlive(pgid)) return true;
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    await new Promise(r => {
+      const t = setTimeout(r, 25);
+      t.unref?.();
+    });
+    if (!isProcessGroupAlive(pgid)) return true;
+  }
+  return !isProcessGroupAlive(pgid);
+}
+
+async function waitChildExit(child, { graceMs = POSIX_TERM_GRACE_MS, killMs = POSIX_KILL_WAIT_MS } = {}) {
+  const pgid = child.pid;
+  if (process.platform === 'win32') {
+    return waitChildClose(child, graceMs + killMs);
+  }
+  const waitBoth = async budgetMs => {
+    const deadline = Date.now() + budgetMs;
+    const closed = await waitChildClose(child, budgetMs);
+    if (!closed) return false;
+    const remaining = Math.max(0, deadline - Date.now());
+    return waitProcessGroupGone(pgid, remaining);
+  };
+  if (await waitBoth(graceMs)) return true;
+  // 宽限期满仍有子进程或孙进程滞留在进程组（含忽略 SIGTERM 的后代）：立即升级 SIGKILL 整组清理并等到 ESRCH
+  killTree(child, 'SIGKILL', { includeGroup: true });
+  return waitBoth(killMs);
+}
+
 export async function cleanupAll() {
   const list = [...children];
-  for (const c of list) killTree(c, 'SIGKILL');
-  const exited = await Promise.all(list.map(c => waitChildExit(c, 3000)));
-  const allExited = exited.every(Boolean) && [...children].every(c => c.exitCode !== null || c.signalCode !== null);
+  const initialSignal = process.platform === 'win32' ? 'SIGKILL' : 'SIGTERM';
+  for (const c of list) killTree(c, initialSignal, { includeGroup: true });
+  const waitPromise = Promise.all(list.map(c => waitChildExit(c, { graceMs: POSIX_TERM_GRACE_MS, killMs: POSIX_KILL_WAIT_MS })));
+  killingChildrenPromise = waitPromise;
+  let exited;
+  try {
+    exited = await waitPromise;
+  } finally {
+    if (killingChildrenPromise === waitPromise) killingChildrenPromise = null;
+  }
+  const allExited = exited.every(Boolean)
+    && [...children].every(c => c.exitCode !== null || c.signalCode !== null)
+    && list.every(c => !isProcessGroupAlive(c.pid));
   for (const fn of cleanups.splice(0).reverse()) { try { await fn({ allExited }); } catch { /* 清理尽力而为 */ } }
   return { allExited };
 }
@@ -108,8 +174,8 @@ export function spawnStream(cmd, args, { cwd, env, timeoutMs = 0, onLine, logFil
     const buf = { stdout: '', stderr: '' }, rest = { stdout: '', stderr: '' };
     let timedOut = false, timer = null, killTimer = null;
     if (timeoutMs > 0) timer = setTimeout(() => {
-      timedOut = true; killTree(child, 'SIGTERM');
-      killTimer = setTimeout(() => killTree(child, 'SIGKILL'), 3000);
+      timedOut = true; killTree(child, 'SIGTERM', { includeGroup: true });
+      killTimer = setTimeout(() => killTree(child, 'SIGKILL', { includeGroup: true }), POSIX_TERM_GRACE_MS);
       killTimer.unref?.();
     }, timeoutMs);
     const feed = (stream, chunk) => {
@@ -131,11 +197,22 @@ export function spawnStream(cmd, args, { cwd, env, timeoutMs = 0, onLine, logFil
     child.on('close', (code, signal) => {
       clearTimeout(timer); clearTimeout(killTimer); children.delete(child);
       for (const k of ['stdout', 'stderr']) if (rest[k]) { onLine?.(rest[k], k); if (!quiet) log(`  │ ${rest[k]}`); }
-      const done = () => {
-        if (timedOut) reject(fail(EXIT.TIMEOUT, 'process', `${label} 超过 ${Math.round(timeoutMs / 1000)} 秒未结束，已终止`, '确认没有卡死后用 --timeout 放宽，或先用 --at 渲几帧定位'));
-        else resolve({ code, signal, stdout: buf.stdout, stderr: buf.stderr });
+      const done = async () => {
+        // cleanupAll 正在整组终止并等待后代 ESRCH 时，不抢先放行上层 finally / 回滚 rename
+        if (killingChildrenPromise) await killingChildrenPromise.catch(() => {});
+        if (timedOut) {
+          if (process.platform !== 'win32' && isProcessGroupAlive(child.pid)) {
+            if (!await waitProcessGroupGone(child.pid, POSIX_TERM_GRACE_MS)) {
+              killProcessGroup(child.pid, 'SIGKILL');
+              await waitProcessGroupGone(child.pid, POSIX_KILL_WAIT_MS);
+            }
+          }
+          reject(fail(EXIT.TIMEOUT, 'process', `${label} 超过 ${Math.round(timeoutMs / 1000)} 秒未结束，已终止`, '确认没有卡死后用 --timeout 放宽，或先用 --at 渲几帧定位'));
+        } else {
+          resolve({ code, signal, stdout: buf.stdout, stderr: buf.stderr });
+        }
       };
-      if (sink) sink.end(done); else done();
+      if (sink) sink.end(() => { void done(); }); else void done();
     });
   });
 }

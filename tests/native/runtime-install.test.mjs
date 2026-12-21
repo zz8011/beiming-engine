@@ -1007,12 +1007,12 @@ test('C3 P1-1 真实子进程信号中断（SIGTERM/SIGINT）：生产默认 spa
     if (!Number.isInteger(pid) || pid <= 0) return false;
     try { process.kill(pid, 0); return true; } catch { return false; }
   };
-  const waitPidDead = async (pid, timeoutMs = 5000) => {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline && isPidAlive(pid)) {
-      await new Promise(r => setTimeout(r, 50));
-    }
-    return !isPidAlive(pid);
+  const assertEsrch = (pid, msg) => {
+    assert.throws(
+      () => process.kill(pid, 0),
+      e => e?.code === 'ESRCH',
+      msg,
+    );
   };
   try {
     // 1. 跨平台契约检查：生产默认（未覆写 run）下，assertRuntimeBundles 必须走异步 spawnFn（quiet: true, timeoutMs: 120000）
@@ -1045,14 +1045,16 @@ test('C3 P1-1 真实子进程信号中断（SIGTERM/SIGINT）：生产默认 spa
     }
 
     // 2. POSIX 真实子进程 SIGTERM / SIGINT 端到端中断：零 mock，直接走生产默认 runQuick + spawnStream + bind(ctx)
+    //    SIGTERM 用例让孙进程显式忽略 SIGTERM（探针直接子进程正常响应 SIGTERM 提前关闭），验证宽限期后升级 SIGKILL 并等到进程组 ESRCH；
+    //    SIGINT 用例让孙进程正常响应 SIGTERM，验证整个进程组在 cleanup 回调执行前即彻底回收（直接 ESRCH，无轮询遮掩）。
     if (process.platform !== 'win32') {
       const cliUrl = new URL('../../engine/native/cli.mjs', import.meta.url).href;
       const runtimeUrl = new URL('../../engine/native/runtime.mjs', import.meta.url).href;
       const foundationCliUrl = new URL('../../core/foundation/cli.mjs', import.meta.url).href;
 
-      for (const [sigName, expectedExit, expectedCode] of [
-        ['SIGTERM', EXIT.SIGTERM, 'signal.sigterm'],
-        ['SIGINT', EXIT.SIGINT, 'signal.sigint'],
+      for (const [sigName, expectedExit, expectedCode, ignoreTermInGrandchild] of [
+        ['SIGTERM', EXIT.SIGTERM, 'signal.sigterm', true],
+        ['SIGINT', EXIT.SIGINT, 'signal.sigint', false],
       ]) {
         const caseDir = join(work, sigName.toLowerCase());
         mkdirSync(caseDir, { recursive: true });
@@ -1065,20 +1067,43 @@ test('C3 P1-1 真实子进程信号中断（SIGTERM/SIGINT）：生产默认 spa
         const fakeBin = join(caseDir, 'fake-bin');
         mkdirSync(fakeBin, { recursive: true });
         const readyFile = join(caseDir, 'probe-ready.json');
-        // 真实探针脚本：收到 bundle 时再拉起一个孙子进程，然后写入 readyFile 并长阻塞，模拟 120s 探针窗口
+        const gcReadyFile = join(caseDir, 'grandchild-ready.pid');
+        const cleanupSnapFile = join(caseDir, 'cleanup-snap.json');
+        // 孙进程脚本：先安装（或保持默认）SIGTERM 处理，再原子写入 gcReadyFile 宣告已就绪，然后阻塞等待被整组终止
+        const gcScript = [
+          ignoreTermInGrandchild ? "process.on('SIGTERM', () => {});" : '',
+          "const fs = require('node:fs');",
+          'const out = process.env.BEIMING_TEST_GC_READY_FILE;',
+          "fs.writeFileSync(out + '.tmp', String(process.pid));",
+          "fs.renameSync(out + '.tmp', out);",
+          'setInterval(() => {}, 60000);',
+        ].join(' ');
+        // 真实探针脚本：收到 bundle 时拉起孙进程，等孙进程写完 gcReadyFile 后再写 readyFile 并阻塞，模拟 120s 探针窗口
         const probeJs = `#!/usr/bin/env node
 const { spawn } = require('node:child_process');
-const { renameSync, writeFileSync } = require('node:fs');
+const { existsSync, readFileSync, renameSync, writeFileSync } = require('node:fs');
 if (process.argv[2] === '--version') {
   console.log('0.1.0-signal-unverified');
   process.exit(0);
 }
 if (process.argv[2] === 'bundle') {
-  const gc = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], { stdio: 'ignore' });
-  const ready = process.env.BEIMING_TEST_READY_FILE;
-  const tmp = ready + '.tmp';
-  writeFileSync(tmp, JSON.stringify({ pid: process.pid, grandchildPid: gc.pid, probeDir: process.cwd() }));
-  renameSync(tmp, ready);
+  const gcReady = process.env.BEIMING_TEST_GC_READY_FILE;
+  const gc = spawn(process.execPath, ['-e', ${JSON.stringify(gcScript)}], {
+    stdio: 'ignore',
+    env: { ...process.env, BEIMING_TEST_GC_READY_FILE: gcReady },
+  });
+  const timer = setInterval(() => {
+    if (!existsSync(gcReady)) return;
+    clearInterval(timer);
+    const ready = process.env.BEIMING_TEST_READY_FILE;
+    const tmp = ready + '.tmp';
+    writeFileSync(tmp, JSON.stringify({
+      pid: process.pid,
+      grandchildPid: Number(readFileSync(gcReady, 'utf8').trim()) || gc.pid,
+      probeDir: process.cwd(),
+    }));
+    renameSync(tmp, ready);
+  }, 20);
   setInterval(() => {}, 60000);
 }
 `;
@@ -1110,14 +1135,29 @@ process.exit(0);
 
         const runner = join(caseDir, 'runner.mjs');
         writeFileSync(runner, `
-import { bind, exitWith } from ${JSON.stringify(cliUrl)};
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { bind, exitWith, onCleanup } from ${JSON.stringify(cliUrl)};
 import { buildRuntime } from ${JSON.stringify(runtimeUrl)};
 import { defineCommand, runCli } from ${JSON.stringify(foundationCliUrl)};
+const probeErrCode = pid => {
+  try { process.kill(pid, 0); return null; } catch (e) { return e?.code || 'ERR'; }
+};
 const command = defineCommand({
   name: 'test:runtime-build-signal',
   summary: 'signal interruption e2e',
   async run(ctx) {
     bind(ctx);
+    onCleanup(({ allExited }) => {
+      const ready = ${JSON.stringify(readyFile)};
+      if (!existsSync(ready)) return;
+      const { pid, grandchildPid } = JSON.parse(readFileSync(ready, 'utf8'));
+      writeFileSync(${JSON.stringify(cleanupSnapFile)}, JSON.stringify({
+        allExited,
+        probeErr: probeErrCode(pid),
+        grandchildErr: probeErrCode(grandchildPid),
+        pgidErr: probeErrCode(-pid),
+      }));
+    });
     const data = await buildRuntime({
       root: ${JSON.stringify(f.repo)},
       dest: ${JSON.stringify(f.destDir)},
@@ -1135,6 +1175,7 @@ await exitWith(runCli(command));
             ...process.env,
             PATH: `${fakeBin}:${process.env.PATH || ''}`,
             BEIMING_TEST_READY_FILE: readyFile,
+            BEIMING_TEST_GC_READY_FILE: gcReadyFile,
           },
         });
         if (child.pid) livePids.add(child.pid);
@@ -1150,7 +1191,7 @@ await exitWith(runCli(command));
           });
         });
 
-        // 等待真实探针子进程启动并进入阻塞窗口（上限 20s，提前退出立即报错）
+        // 等待真实探针及其孙进程双双就绪并进入阻塞窗口（上限 20s，提前退出立即报错）
         const readyDeadline = Date.now() + 20_000;
         while (!existsSync(readyFile) && !exited && Date.now() < readyDeadline) {
           await new Promise(r => setTimeout(r, 50));
@@ -1185,8 +1226,17 @@ await exitWith(runCli(command));
         assert.equal(envObj.exitCode, expectedExit);
         assert.equal(envObj.error.code, expectedCode);
 
-        assert.equal(await waitPidDead(probePid, 5000), true, `${sigName} 后探针子进程（pid=${probePid}）必须被终止，不得成孤儿`);
-        assert.equal(await waitPidDead(grandchildPid, 5000), true, `${sigName} 后探针孙子进程（pid=${grandchildPid}）必须被整组终止，不得成孤儿`);
+        // cleanupAll 必须在整个进程组清空（ESRCH）后才运行 onCleanup 回调并返回：零轮询直接断言 ESRCH
+        assert.ok(existsSync(cleanupSnapFile), `${sigName} cleanupAll 必须执行登记的清理回调`);
+        const snap = JSON.parse(readFileSync(cleanupSnapFile, 'utf8'));
+        assert.equal(snap.allExited, true, `${sigName} cleanupAll 回报 allExited 必须为 true：${JSON.stringify(snap)}`);
+        assert.equal(snap.probeErr, 'ESRCH', `${sigName} 执行清理回调时探针进程必须已回收（ESRCH）：${JSON.stringify(snap)}`);
+        assert.equal(snap.grandchildErr, 'ESRCH', `${sigName} 执行清理回调时孙进程必须已彻底终止并回收（ESRCH）：${JSON.stringify(snap)}`);
+        assert.equal(snap.pgidErr, 'ESRCH', `${sigName} 执行清理回调时整个进程组必须已清空（ESRCH）：${JSON.stringify(snap)}`);
+
+        assertEsrch(probePid, `${sigName} 退出后探针子进程（pid=${probePid}）必须直接 ESRCH，不得存活或僵死`);
+        assertEsrch(grandchildPid, `${sigName} 退出后孙进程（pid=${grandchildPid}）必须直接 ESRCH，不得成孤儿或僵死`);
+        assertEsrch(-probePid, `${sigName} 退出后探针进程组（pgid=${probePid}）必须直接 ESRCH`);
         assert.equal(readFileSync(manifestFile, 'utf8'), oldManifest, `${sigName} 后未校验构建必须原子回滚、旧安装清单完好恢复`);
         assert.equal(existsSync(probeDir), false, `${sigName} 后 beiming-r3d-probe-* 临时目录必须被彻底清理`);
         assert.equal(
