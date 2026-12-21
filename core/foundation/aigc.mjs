@@ -23,7 +23,7 @@ export const AUDIO_RHYTHM_MORSE_AI = Object.freeze(['short', 'long', 'short', 's
 const USCC_CHARSET = '0123456789ABCDEFGHJKLMNPQRTUWXY';
 const USCC_WEIGHTS = [1, 3, 9, 27, 19, 26, 16, 17, 20, 29, 25, 13, 8, 24, 10, 30, 28];
 const SINGLE_BYTE_RE = /^[\x21\x22\x23-\x5B\x5D-\x7E]*$/;
-const AI_WORD_RE = /(人工智能|AI)/i;
+const AI_WORD_RE = /人工智能|(?<![A-Za-z0-9_])ai(?![A-Za-z0-9_])/i;
 const SYNTH_WORD_RE = /(生成|合成)/;
 const WINDOWS_RENAME_RETRY = new Set(['EPERM', 'EACCES', 'EBUSY']);
 
@@ -66,16 +66,56 @@ export function parseImplicitLabel(comment) {
   return { ok: problems.length === 0, label, fields, statement, problems };
 }
 
+function toFfmpegMediaPath(file) {
+  const abs = path.resolve(file);
+  // POSIX 上绝对路径已避免前导 `-` 被当作选项；含 `:` 时加 `file:` 防止被解析为协议前缀。
+  if (process.platform === 'win32') return abs;
+  return abs.includes(':') ? `file:${abs}` : abs;
+}
+
+// ── 唯一权威容器标签探测：检查全部大小写变体的 AIGC / comment 键，禁止 .find 早停漏检 ──
+export function inspectAigcTags(tags, { strictSingleByte = false, requireProviderCode = false, allowLegacyComment = false } = {}) {
+  const safeTags = tags && typeof tags === 'object' && !Array.isArray(tags) ? tags : {};
+  const aigcKeys = Object.keys(safeTags).filter(k => k.toLowerCase() === 'aigc');
+  const commentKeys = Object.keys(safeTags).filter(k => k.toLowerCase() === 'comment');
+  const commentEntries = commentKeys.map(k => ({ key: k, value: safeTags[k] == null ? null : String(safeTags[k]) }));
+  const aigcCommentEntries = commentEntries.filter(e => typeof e.value === 'string' && e.value.includes('AIGC{'));
+  const aigcCommentKeys = aigcCommentEntries.map(e => e.key);
+  const legacyAigcComment = aigcCommentKeys.length > 0;
+  const duplicateAigcKeys = aigcKeys.length > 1 ? aigcKeys : [];
+  const duplicateCommentKeys = commentKeys.length > 1 ? commentKeys : [];
+  const comment = commentEntries.length === 1 ? commentEntries[0].value : (aigcCommentEntries[0]?.value ?? commentEntries[0]?.value ?? null);
+  const base = { tagValue: null, fields: null, label: null, statement: '', comment, tags: safeTags, aigcKeys, commentKeys, aigcCommentKeys, legacyAigcComment, duplicateAigcKeys, duplicateCommentKeys, warnings: [] };
+  const problems = [];
+  if (duplicateAigcKeys.length) return { ...base, ok: false, mode: 'duplicate-aigc', problems: [`发现重复的 AIGC 标签键：${duplicateAigcKeys.join('、')}`] };
+  if (aigcKeys.length === 1) {
+    if (legacyAigcComment) problems.push(`检测到旧版 comment=AIGC{…} 残留字段（${aigcCommentKeys.join('、')}）`);
+    const tagValue = typeof safeTags[aigcKeys[0]] === 'string' ? safeTags[aigcKeys[0]] : null;
+    const parsed = parseAigcTagJson(tagValue, { strictSingleByte, requireProviderCode });
+    if (!parsed.ok) problems.push(...parsed.problems);
+    return { ...base, ok: problems.length === 0 && parsed.ok, mode: 'gb45438-tag', tagValue, fields: parsed.fields, label: parsed.fields?.Label ?? null, warnings: parsed.warnings, problems };
+  }
+  if (allowLegacyComment) {
+    if (duplicateCommentKeys.length) return { ...base, ok: false, mode: 'duplicate-comment', problems: [`发现重复的 comment 标签键：${duplicateCommentKeys.join('、')}`] };
+    const parsed = parseImplicitLabel(comment);
+    return { ...base, ok: parsed.ok, mode: 'legacy-comment', fields: parsed.fields, label: parsed.label, statement: parsed.statement, problems: parsed.problems };
+  }
+  problems.push('缺少 format.tags.AIGC 标签');
+  if (legacyAigcComment) problems.push(`检测到旧版 comment=AIGC{…} 残留字段（${aigcCommentKeys.join('、')}）`);
+  return { ...base, ok: false, mode: 'missing', problems };
+}
+
 export function readMp4Comment(file, { ffprobe = ffmpegBins().ffprobe } = {}) {
-  if (!fs.existsSync(file)) return { comment: null, error: { code: 'missing', message: `文件不存在：${file}` } };
-  const r = spawnSync(ffprobe, ['-v', 'error', '-show_entries', 'format_tags=comment', '-of', 'json', file], { encoding: 'utf8', timeout: 30000 });
+  const absFile = path.resolve(file);
+  if (!fs.existsSync(absFile)) return { comment: null, error: { code: 'missing', message: `文件不存在：${file}` } };
+  const r = spawnSync(ffprobe, ['-v', 'error', '-show_entries', 'format_tags', '-of', 'json', toFfmpegMediaPath(absFile)], { encoding: 'utf8', timeout: 30000 });
   if (r.error && r.error.code === 'ENOENT') return { comment: null, error: { code: 'env', message: `找不到 ffprobe（${ffprobe}）` } };
   if (r.error && r.error.code === 'ETIMEDOUT') return { comment: null, error: { code: 'timeout', message: `ffprobe 超过 30 秒没有返回：${file}` } };
   if (r.status !== 0) return { comment: null, error: { code: 'probe', message: `ffprobe 读不了 ${file}：${(r.stderr || '').trim().split('\n')[0]}` } };
   try {
-    const tags = (JSON.parse(r.stdout).format || {}).tags || {};
-    const key = Object.keys(tags).find(k => k.toLowerCase() === 'comment');
-    return { comment: key ? tags[key] : null, error: null };
+    const inspected = inspectAigcTags((JSON.parse(r.stdout).format || {}).tags || {}, { allowLegacyComment: true });
+    if (inspected.duplicateCommentKeys.length) return { comment: null, error: { code: 'probe', message: `发现重复的 comment 标签键：${inspected.duplicateCommentKeys.join('、')}` } };
+    return { comment: inspected.comment, error: null };
   } catch (e) { return { comment: null, error: { code: 'probe', message: `ffprobe 输出看不懂：${e.message}` } }; }
 }
 
@@ -337,43 +377,26 @@ export function ffmpegAigcTagArgs(opts, { movflags = '+use_metadata_tags+faststa
   return args;
 }
 
-export function readAigcMetadata(file, { ffprobe = ffmpegBins().ffprobe, timeoutMs = 30000, strictSingleByte = false, requireProviderCode = false } = {}) {
+export function readAigcMetadata(file, { ffprobe = ffmpegBins().ffprobe, timeoutMs = 30000, strictSingleByte = false, requireProviderCode = false, allowLegacyComment = false } = {}) {
   const empty = (code, message) => ({
-    ok: false, tagValue: null, fields: null, tags: null, legacyAigcComment: false, duplicateAigcKeys: [], warnings: [], problems: [message], error: { code, message },
+    ok: false, mode: null, tagValue: null, fields: null, label: null, statement: '', comment: null, tags: null,
+    aigcKeys: [], commentKeys: [], aigcCommentKeys: [], legacyAigcComment: false, duplicateAigcKeys: [], duplicateCommentKeys: [],
+    warnings: [], problems: [message], error: { code, message },
   });
   if (typeof file !== 'string' || !file.trim()) return empty('missing', '文件路径不能为空');
+  const absFile = path.resolve(file);
   let stat;
-  try { stat = fs.statSync(file); } catch { return empty('missing', `文件不存在：${file}`); }
+  try { stat = fs.statSync(absFile); } catch { return empty('missing', `文件不存在：${file}`); }
   if (!stat.isFile()) return empty('invalid', `路径不是普通文件：${file}`);
   if (typeof ffprobe !== 'string' || !ffprobe.trim()) return empty('env', 'ffprobe 路径无效');
-  const r = spawnSync(ffprobe, ['-v', 'error', '-show_entries', 'format_tags', '-of', 'json', file], { encoding: 'utf8', timeout: timeoutMs });
+  const r = spawnSync(ffprobe, ['-v', 'error', '-show_entries', 'format_tags', '-of', 'json', toFfmpegMediaPath(absFile)], { encoding: 'utf8', timeout: timeoutMs });
   if (r.error && r.error.code === 'ENOENT') return empty('env', `找不到 ffprobe（${ffprobe}）`);
   if (r.error && r.error.code === 'ETIMEDOUT') return empty('timeout', `ffprobe 超过 ${timeoutMs}ms 未返回：${file}`);
   if (r.error) return empty('env', `ffprobe 执行失败：${r.error.message}`);
   if (r.status !== 0) return empty('probe', `ffprobe 读不了 ${file}：${(r.stderr || '').trim().split('\n')[0] || `exit ${r.status}`}`);
   let tags;
   try { tags = JSON.parse(r.stdout).format?.tags || {}; } catch (e) { return empty('probe', `ffprobe 输出无法解析：${e.message}`); }
-  const aigcKeys = Object.keys(tags).filter(k => k.toLowerCase() === 'aigc');
-  const commentKey = Object.keys(tags).find(k => k.toLowerCase() === 'comment');
-  const legacyAigcComment = Boolean(commentKey && typeof tags[commentKey] === 'string' && tags[commentKey].includes('AIGC{'));
-  const problems = [];
-  if (aigcKeys.length === 0) problems.push('缺少 format.tags.AIGC 标签');
-  if (aigcKeys.length > 1) problems.push(`发现重复的 AIGC 标签键：${aigcKeys.join('、')}`);
-  if (legacyAigcComment) problems.push('检测到旧版 comment=AIGC{…} 残留字段');
-  const tagValue = aigcKeys.length === 1 && typeof tags[aigcKeys[0]] === 'string' ? tags[aigcKeys[0]] : null;
-  const parsed = aigcKeys.length === 1 ? parseAigcTagJson(tagValue, { strictSingleByte, requireProviderCode }) : { ok: false, fields: null, warnings: [], problems: [] };
-  if (aigcKeys.length === 1 && !parsed.ok) problems.push(...parsed.problems);
-  return {
-    ok: problems.length === 0 && parsed.ok,
-    tagValue,
-    fields: parsed.fields,
-    tags,
-    legacyAigcComment,
-    duplicateAigcKeys: aigcKeys.length > 1 ? aigcKeys : [],
-    warnings: parsed.warnings,
-    problems,
-    error: null,
-  };
+  return { ...inspectAigcTags(tags, { strictSingleByte, requireProviderCode, allowLegacyComment }), error: null };
 }
 
 function renameWithRetrySync(src, dest) {
@@ -406,9 +429,12 @@ export function writeAigcTag(inputFile, outputFile, opts = {}) {
   try { tagArgs = ffmpegAigcTagArgs(opts, { movflags, stripLegacyComment: false }); } catch (e) { return fail('validation', e.message); }
 
   // 写入前强制探测输入与 ffprobe 环境（缺 ffprobe/缺输入/损坏文件一律 fail-closed，不触碰输出）
-  const pre = readAigcMetadata(inputFile, { ffprobe, timeoutMs: Math.min(timeoutMs, 30000) });
+  const absIn = path.resolve(inputFile);
+  const pre = readAigcMetadata(absIn, { ffprobe, timeoutMs: Math.min(timeoutMs, 30000) });
   if (pre.error) return fail(pre.error.code, pre.error.message);
-  if (stripLegacyComment && pre.legacyAigcComment) tagArgs.push('-metadata', 'comment=');
+  if (stripLegacyComment && pre.legacyAigcComment) {
+    for (const key of pre.aigcCommentKeys) tagArgs.push('-metadata', `${key}=`);
+  }
 
   const absOut = path.resolve(outputFile);
   fs.mkdirSync(path.dirname(absOut), { recursive: true });
@@ -416,7 +442,7 @@ export function writeAigcTag(inputFile, outputFile, opts = {}) {
   // 不用 atomic-fs.mjs：避免把非出片模块拉进 golden 像素闭环（tests/ci/ci-plan.test.mjs 守卫）
   const tmp = `${absOut}.${process.pid}-${process.hrtime.bigint().toString(36)}-${randomBytes(6).toString('hex')}.tmp${ext}`;
   try {
-    const ffArgs = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', inputFile, '-map', '0', '-map_metadata', '0', '-c', 'copy', ...tagArgs, tmp];
+    const ffArgs = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', toFfmpegMediaPath(absIn), '-map', '0', '-map_metadata', '0', '-c', 'copy', ...tagArgs, toFfmpegMediaPath(tmp)];
     const r = spawnSync(ffmpeg, ffArgs, { encoding: 'utf8', timeout: timeoutMs });
     if (r.error && r.error.code === 'ENOENT') return fail('env', `找不到 ffmpeg（${ffmpeg}）`);
     if (r.error && r.error.code === 'ETIMEDOUT') return fail('timeout', `ffmpeg 超过 ${timeoutMs}ms 未返回`);

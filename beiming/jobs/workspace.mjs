@@ -2,6 +2,9 @@ import childProcess from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { checkJobId, codedError, safePath } from '../../core/jobs/sandbox-collect.mjs';
+
+export { checkJobId, safePath };
 
 const inputExcluded = new Set(['rev', 'snapshots', 'intermediate', 'deliver', 'jobs', 'cache']);
 const keepPolicies = new Set(['none', 'failed-only', 'all']);
@@ -11,30 +14,12 @@ const sha256Pattern = /^[a-f0-9]{64}$/;
 export const instancePattern = /^(\d+)-[0-9a-f]{8}$/;
 const regularRead = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
 
-function codedError(code, message, details) {
-  return Object.assign(new Error(message), { code }, details);
-}
-
-export function checkJobId(id) {
-  if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9-]*$/.test(id) || /[^a-z0-9-]/.test(id)) {
-    throw codedError('contract.bad-path', '作业标识只能使用小写字母、数字和连字符。');
-  }
-  return id;
-}
-
 export function checkKeep(keep) {
   if (!keepPolicies.has(keep)) throw new RangeError('中间产物保留策略无效。');
 }
 
 function checkRev(rev) {
   if (!Number.isSafeInteger(rev) || rev < 0) throw new RangeError('修订号必须是非负安全整数。');
-}
-
-function hasControlChar(text) {
-  for (let index = 0; index < text.length; index += 1) {
-    if (text.charCodeAt(index) <= 0x1f) return true;
-  }
-  return false;
 }
 
 // macOS 等系统上读进程表一律用绝对路径，不受调用方 PATH 影响。
@@ -208,7 +193,7 @@ function ownProcessGroup() {
       const probe = childProcess.spawnSync(PS, ['-o', 'pgid=', '-p', String(process.pid)], { encoding: 'utf8', timeout: 10_000 });
       if (probe.status === 0) found = Number(probe.stdout.trim());
     }
-  } catch {}
+  } catch { /* 探测失败不缓存，下次再试 */ }
   if (Number.isSafeInteger(found) && found >= 1) ownGroup = found;
   return ownGroup;
 }
@@ -278,23 +263,6 @@ export function processIsAlive(pid) {
     if (error.code === 'EPERM') return true;
     throw error;
   }
-}
-
-export function safePath(root, relative) {
-  if (typeof relative !== 'string' || hasControlChar(relative) || /[\\:<>"|?*]/.test(relative)) {
-    throw codedError('contract.bad-path', '工作区路径必须是相对路径。');
-  }
-  let file = root;
-  for (const segment of relative.split('/')) {
-    if (!segment || /[. ]$/.test(segment) || /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(segment)) {
-      throw codedError('contract.bad-path', '工作区路径含有非法段。');
-    }
-    file = path.join(file, segment);
-    if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) {
-      throw codedError('contract.bad-path', '工作区路径不得经过符号链接。');
-    }
-  }
-  return file;
 }
 
 export function makeDirectory(dir) {

@@ -328,3 +328,51 @@ test('delivery.aigc-label 支持 GB 45438 扁平 7 键 AIGC 标签并拦截残�
   assert.equal(rBad.code, 4);
   assert.ok(fails(rBad.env).includes('delivery.aigc-label'));
 });
+
+test('BE-PR304-P2-3/4 (M9): delivery.aigc-label 拦截重复 AIGC/aigc 键与 comment+COMMENT 残留/冲突', { skip }, () => {
+  const fm = writeJson(path.join(dir, 'film-aigc-dup.json'), { ...JSON.parse(fs.readFileSync(film, 'utf8')), aigc: { contains: true, note: 'test' } });
+  const validTag = formatAigcTagJson({ contentProducer: 'demo-producer-001', produceId: 'qa-delivery@dup-001' });
+  const legacyComment = 'AIGC{"Label":"1","ContentProducer":"legacy","ProduceID":"old"} 含 AI 生成画面';
+
+  const runWithInjectedTags = (tagJson, name) => {
+    const hookFile = path.join(dir, `tags-hook-${name}.mjs`);
+    fs.writeFileSync(hookFile, `
+export async function resolve(specifier, context, next) {
+  const resolved = await next(specifier, context);
+  if (/\\/tools\\/qa\\/lib\\/probe\\.mjs$/.test(resolved.url)) {
+    const orig = JSON.stringify(resolved.url + '?orig');
+    const src = \`
+      export * from \${orig};
+      import { probeFile as origProbeFile } from \${orig};
+      export async function probeFile(file, opts) {
+        const pr = await origProbeFile(file, opts);
+        return { ...pr, format: { ...pr.format, tags: { ...(pr.format.tags || {}), ...\${JSON.stringify(${JSON.stringify(tagJson)})} } } };
+      }
+    \`;
+    return { url: 'data:text/javascript,' + encodeURIComponent(src), shortCircuit: true };
+  }
+  return resolved;
+}
+`);
+    const register = `import { register } from 'node:module'; register(${JSON.stringify(pathToFileURL(hookFile).href)});`;
+    const preload = '--import=data:text/javascript;base64,' + Buffer.from(register).toString('base64');
+    return qa(['delivery', good, '--film', fm], {
+      env: { NODE_OPTIONS: [process.env.NODE_OPTIONS, preload].filter(Boolean).join(' ') },
+    });
+  };
+
+  // M9：重复 AIGC / aigc 键必须判 fail
+  const rDupAigc = runWithInjectedTags({ AIGC: validTag, aigc: validTag }, 'dup-aigc');
+  assert.equal(rDupAigc.code, 4, rDupAigc.stderr);
+  assert.ok(fails(rDupAigc.env).includes('delivery.aigc-label'), fails(rDupAigc.env).join());
+
+  // comment + COMMENT 共存（COMMENT 带旧版 AIGC{…} 残留）必须判 fail
+  const rResidue = runWithInjectedTags({ AIGC: validTag, comment: 'normal', COMMENT: legacyComment }, 'comment-residue');
+  assert.equal(rResidue.code, 4, rResidue.stderr);
+  assert.ok(fails(rResidue.env).includes('delivery.aigc-label'), fails(rResidue.env).join());
+
+  // 兼容模式无 AIGC 标签但 comment + COMMENT 冲突必须判 fail
+  const rDupComment = runWithInjectedTags({ comment: legacyComment, COMMENT: 'conflict' }, 'dup-comment');
+  assert.equal(rDupComment.code, 4, rDupComment.stderr);
+  assert.ok(fails(rDupComment.env).includes('delivery.aigc-label'), fails(rDupComment.env).join());
+});

@@ -12,7 +12,7 @@ export function codedError(code, message, details) {
   return Object.assign(new Error(message), { code }, details);
 }
 
-// 避免 core/ -> beiming/ 逆向依赖：内联无状态作业标识与路径校验。
+// 权威作业标识与路径校验（beiming/jobs/workspace.mjs 共同复用，消除双份内联漂移）。
 function hasControlChar(text) {
   for (let index = 0; index < text.length; index += 1) {
     if (text.charCodeAt(index) <= 0x1f) return true;
@@ -159,7 +159,9 @@ function scanLinuxProc(marker, rootPid) {
 }
 
 // 流式读取 ps 输出（避免单次缓冲区上限截断），按本作业专属临时目录标记与父子关系定位残留后代。
-function scanPs(marker, rootPid, hostEnv = {}) {
+// 非 Linux POSIX 自定义 PATH 不含 /bin 时 `ps` 会 ENOENT：按标准系统路径回退探测。
+const psFallbackBins = ['/bin/ps', '/usr/bin/ps'];
+export function scanPs(marker, rootPid, hostEnv = {}, { candidates = ['ps', ...psFallbackBins], spawnImpl = spawn } = {}) {
   const uid = typeof process.getuid === 'function' ? String(process.getuid()) : null;
   let args;
   if (process.platform === 'darwin') {
@@ -169,8 +171,10 @@ function scanPs(marker, rootPid, hostEnv = {}) {
   } else {
     args = ['eww', '-A', '-o', 'pid=,ppid=,command='];
   }
-  return new Promise((resolve) => {
-    const ps = spawn('ps', args, { stdio: ['ignore', 'pipe', 'ignore'], env: { ...(hostEnv ?? {}), LC_ALL: 'C' } });
+  const uniqueCandidates = [...new Set(candidates.filter(Boolean))];
+  const tryAt = (index) => new Promise((resolve) => {
+    if (index >= uniqueCandidates.length) { resolve([]); return; }
+    const ps = spawnImpl(uniqueCandidates[index], args, { stdio: ['ignore', 'pipe', 'ignore'], env: { ...(hostEnv ?? {}), LC_ALL: 'C' } });
     const ppids = new Map();
     const envMatched = [];
     let carry = '';
@@ -207,9 +211,19 @@ function scanPs(marker, rootPid, hostEnv = {}) {
       carry = lines.pop() ?? '';
       for (const line of lines) handleLine(line);
     });
-    ps.once('error', finish);
+    ps.once('error', (error) => {
+      if (settled) return;
+      if (error?.code === 'ENOENT' && index + 1 < uniqueCandidates.length) {
+        settled = true;
+        clearTimeout(guard);
+        tryAt(index + 1).then(resolve);
+        return;
+      }
+      finish();
+    });
     ps.once('close', finish);
   });
+  return tryAt(0);
 }
 
 async function findPosixDescendants(marker, rootPid, hostEnv = {}) {
