@@ -55,11 +55,12 @@ export async function statusCommand(opts, positionals) {
   if (gates.look.required && !passes(gates.look)) next = latest.stills ? `把 ${latest.stills.dir}/contact.jpg 给用户看，按原话记录：beiming film review approve look ${d} --quote … --source … --reviewer …` : `出风格关键帧：beiming film stills ${d}`;
   else if (gates.animatic.required && !passes(gates.animatic)) next = latest.animatic ? `把 ${latest.animatic.dir}/animatic.mp4 给用户看，按原话记录：beiming film review approve animatic ${d} --quote … --source … --reviewer …` : `出动态预演：beiming film animatic ${d}`;
   else if (prev?.blocked && lastFinal?.id !== prev.runId) next = `上一版终渲 ${prev.runId} 还没有结论，重出前先记：beiming film review note final ${d} --run ${prev.runId} --note "<结论>"（用户看过的按原话记 beiming film review approve|reject final ${d} --run ${prev.runId} …）`;
+  else if (gates.final.state === 'rejected' && prev?.reviews.some(x => gates.final.record?.endsWith(`/${x}`))) next = `用户打回了最近一版终渲 ${prev.runId}（「${gates.final.quote}」）：照意见改完重出 beiming film build ${d} --final`;
   else if (!lastFinal) next = `终渲：beiming film build ${d} --final`;
   else if (lastFinal.run.status !== 'accepted') {
     next = lastFinal.run.technicalAcceptance?.status !== 'passed' ? `机器 QA 未通过或未运行：看 ${rel(lastFinal.dir)}/qa/，修好后重新终渲`
       : lastFinal.run.creativeAcceptance?.status === 'accepted' ? `用户的认可已记下，但运行记录还不能标为 accepted（看 ${rel(lastFinal.dir)}/run.json 的 warnings）：补 --events <事件 id> 或 --style-ref <风格对照依据> 后再记一次 beiming film review approve final ${d} …；在那之前不要对外称「已交付」`
-        : `成片给用户看，按原话记录：beiming film review approve final ${d} --quote … --source … --reviewer …`;
+        : `成片给用户看，按原话记录：beiming film review approve final ${d} --run ${lastFinal.id} --quote … --source … --reviewer …`;
   }
   else next = '已交付（用户已认可）。改动后要重新走 animatic / final 闸。';
   const fs = deliveryState(lastFinal?.run);

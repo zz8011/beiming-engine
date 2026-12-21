@@ -222,7 +222,7 @@ export async function runBuild(kind, opts, positionals, command = kind) {
         const what = kind === 'animatic' ? '预演' : `改画幅的工作版（--size ${ctx.width}x${ctx.height}）`;
         ctx.specCheck = { status: 'passed', evidence: [rel(path.join(ctx.run.dir, 'checks', 'output.json'))], by: `tools/film ${kind === 'animatic' ? '预演' : '工作版'}规格核对（帧数、画幅、帧率、音轨；不是交付 QA）`, summary: `${what} ${output.frames} 帧 ${output.width}×${output.height}` };
       } else if (ctx.qa?.status === 'failed') {
-        error = new FilmError(EXIT.CONTRACT, 'qa-failed', ctx.qa.message, `逐项见 ${rel(ctx.qa.reportPath || path.join(ctx.run.dir, 'qa'))}；改完重跑 beiming film build ${ctx.film.relDir}（输入没变的步骤会复用）`);
+        error = new FilmError(EXIT.CONTRACT, 'qa-failed', ctx.qa.message, `逐项见 ${rel(ctx.qa.reportPath || path.join(ctx.run.dir, 'qa'))}；改完重跑 beiming film build ${ctx.film.relDir}${ctx.final ? ' --final' : ''}（输入没变的步骤会复用）`);
       }
     }
   } catch (e) { error = e; }

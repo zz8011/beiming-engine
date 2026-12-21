@@ -90,6 +90,8 @@ export async function qaCommand(opts, positionals) {
   // 回写 run.json：技术验收以这次 QA 为准；accepted 的运行不改 status（用户认可只能由 review 改）
   const at = new Date().toISOString();
   run.technicalAcceptance = r.technical ? { ...r.technical, by: `${r.technical.by}，film qa 补跑` } : { status: r.status === 'passed' ? 'passed' : 'failed', evidence: r.reportPath ? ['qa/report.json'] : [], by: 'node tools/qa/cli.mjs report（机器 QA 门，film qa 补跑）', summary: r.message, failed: r.failed || [] };
+  // 出片流程每一步都跑完、只因机器 QA 没过记成 failed 的运行：补跑通过后就是跑完了
+  if (r.status === 'passed' && run.outcome === 'failed' && run.error?.code === 'contract.qa-failed') { run.outcome = 'complete'; run.error = null; }
   if (run.status !== 'accepted') run.status = r.status === 'passed' ? (run.outcome === 'complete' ? 'passed' : 'blocked') : 'failed';
   else if (r.status !== 'passed') warnings.push({ code: 'accepted-qa-failed', message: `运行 ${id} 已是 accepted，但这次补跑的 QA 不通过：请如实告知用户，必要时重新终渲` });
   run.qaRuns = [...(run.qaRuns || []), { at, status: r.status, report: r.reportPath ? rel(r.reportPath) : null, by: 'film qa' }];
@@ -103,7 +105,7 @@ export async function qaCommand(opts, positionals) {
   const report = r.reportPath ? rel(r.reportPath) : `（QA 没有给出报告，原始输出见 ${rel(path.join(dir, 'qa'))}/）`;
   const human = `${r.message}\n  报告    ${report}\n  run.json ${rel(runFile)}（status = ${run.status}）`;
   if (r.status !== 'passed') {
-    const e = new FilmError(EXIT.CONTRACT, 'qa-failed', r.message, `逐项见 ${report}；改完重新出片：beiming film build ${film.relDir}`);
+    const e = new FilmError(EXIT.CONTRACT, 'qa-failed', r.message, `逐项见 ${report}；改完重新出片：beiming film build ${film.relDir}${run.final ? ' --final' : ''}`);
     e.outputs = outputs; e.runJson = rel(runFile); e.warnings = warnings;
     throw e;
   }

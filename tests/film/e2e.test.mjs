@@ -379,5 +379,16 @@ test('automatic delivery: final succeeds without review records and still runs m
     assert.equal(failed.json.error.code, 'contract.qa-failed', failed.stderr.slice(-1500));
     const added = fs.readdirSync(path.join(w.dir, 'review', 'runs')).find(n => ![`${run.runId}.json`, `${run3.runId}.json`].includes(n));
     assert.ok(added && failed.json.error.hint.includes(`${w.rel}/review/runs/${added}`), failed.json.error.hint);
+    assert.ok(failed.json.error.hint.includes(`beiming film build ${w.rel} --final`), '改完重跑的命令仍是终渲');
+    // 补跑通过：流程早已跑完，只差机器 QA → 这一版记为通过，摘要同步，重出前同样要先有结论，用户也能认可它
+    const id = added.replace(/\.json$/, '');
+    const redo = runCli(['qa', w.rel, '--run', id, '--json'], opts(sysTmp()));
+    assert.equal(redo.code, 0, redo.stderr.slice(-1500));
+    const run4 = readRun(redo.json.runJson);
+    assert.deepEqual([run4.status, run4.outcome, run4.error], ['passed', 'complete', null]);
+    const v4 = validateRenderResult(run4, { strict: true, runDir: path.join(ROOT, run4.runDir), expectedFrameCount: run4.expected.frames });
+    assert.ok(v4.ok, JSON.stringify(v4.diagnostics));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(w.dir, 'review', 'runs', added), 'utf8')).qa.status, 'passed');
+    assert.equal(runCli(['build', w.rel, '--final', '--json'], opts(sysTmp())).json.error.code, 'contract.previous-final-unreviewed');
   }
 });

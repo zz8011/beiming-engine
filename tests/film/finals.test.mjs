@@ -400,6 +400,7 @@ test('打回之后照意见改镜头再重出：打回照样算上一版的结�
   fs.writeFileSync(path.join(cwd, 'issues.json'), JSON.stringify([{ frame: 40, shot: 'S1', layer: 'edit', problem: '开头停太久', priority: 'P1' }]));
   const rej = runCli(['review', 'reject', 'final', w.rel, '--run', v2.id, '--issues-file', 'issues.json', '--must-change', '开头缩短', ...said('这版不行，开头太拖', 12)], { env: { BEIMING_CWD: cwd } });
   assert.equal(rej.code, 0, rej.json?.error?.message || rej.stderr);
+  assert.match(runCli(['status', w.rel, '--json']).json.data.next, /打回.*build .* --final/, '刚打回：下一步是改完重出，不是请用户认可');
   const file = path.join(w.dir, 'film.json');
   fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replaceAll('"S1"', '"S9"'));
   assertPastGate(final(w), '上一版已经打回，改了镜头名不该变成没有结论');
