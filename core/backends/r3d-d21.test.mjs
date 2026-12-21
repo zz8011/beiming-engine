@@ -645,6 +645,15 @@ test('BE-PR262-P2-3：verifyR3dD21Lock 对等校验 sdkSha256 并以 O_NOFOLLOW 
     verifyR3dD21Lock({ repoRoot: repo, releaseLockPath: 'locks/runtime-release.json', binaryPath: binPath }).ok,
     true,
   );
+  // 负向 2b：release 条目缺少或非法 sdkSha256 → Fail-Closed
+  for (const badSdk of [undefined, null, 'bad-hex']) {
+    const platObj = { binarySha256: manifest.binarySha256, bundleSha256: manifest.bundleSha256, ...(badSdk !== undefined ? { sdkSha256: badSdk } : {}) };
+    await fsp.writeFile(relLockFile, JSON.stringify({ schemaVersion: 1, version: VERSION, sourceTree: dirSha, platforms: { [relPlat]: platObj } }), 'utf8');
+    assert.throws(
+      () => verifyR3dD21Lock({ repoRoot: repo, releaseLockPath: 'locks/runtime-release.json', binaryPath: binPath }),
+      (err) => isCoreErrorUnavailable(err) && err.message.includes('发版清单缺少有效的 SDK 完整性哈希'),
+    );
+  }
   await fsp.writeFile(manifestFile, JSON.stringify(manifestWithSdk), 'utf8');
 
   // 负向 3：symlink 劫持（libFile / manifest / VERSION / sdkDir）一律拒收

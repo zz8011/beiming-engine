@@ -218,13 +218,19 @@ function hashSdkTreeNoFollow(sdkDir) {
   }
   const hash = createHash('sha256');
   const walk = (dir, rel) => {
-    const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)); }
+    catch (err) { throw d21Unavailable('/r3d/binary', `D21 无法读取运行时 SDK 子目录 ${rel || '.'}：${err.message}`, undefined); }
     for (const e of entries) {
       if (e.name === 'node_modules' || e.name === 'bench') continue;
       const full = path.join(dir, e.name);
       const p = rel ? `${rel}/${e.name}` : e.name;
-      if (e.isSymbolicLink()) hash.update(`L\0${p}\0${fs.readlinkSync(full)}\0`);
-      else if (e.isDirectory()) { hash.update(`D\0${p}\0`); walk(full, p); }
+      if (e.isSymbolicLink()) {
+        let target;
+        try { target = fs.readlinkSync(full); }
+        catch (err) { throw d21Unavailable('/r3d/binary', `D21 无法读取运行时 SDK 符号链接 ${p}：${err.message}`, undefined); }
+        hash.update(`L\0${p}\0${target}\0`);
+      } else if (e.isDirectory()) { hash.update(`D\0${p}\0`); walk(full, p); }
       else if (e.isFile()) {
         const buf = withRegularFileNoFollow(full, '/r3d/binary', `sdk/${p}`, (fd) => fs.readFileSync(fd));
         hash.update(`F\0${p}\0${buf.length}\0`).update(buf);
@@ -342,8 +348,13 @@ function verifyBinaryInstall(resolvedBin, lock, expectedSourceTree, { releaseEnt
     if (sdkSha256 !== manifest.sdkSha256) {
       throw d21Unavailable('/r3d/binary', 'D21 运行时 SDK 目录 SHA-256 与安装清单记录不符', sdkSha256);
     }
-    if (releaseEntry && typeof releaseEntry.sdkSha256 === 'string' && HEX64_RE.test(releaseEntry.sdkSha256) && sdkSha256 !== releaseEntry.sdkSha256) {
-      throw d21Unavailable('/r3d/binary', '运行时 SDK 目录 SHA-256 与发版清单记录不符', sdkSha256);
+    if (releaseEntry) {
+      if (typeof releaseEntry.sdkSha256 !== 'string' || !HEX64_RE.test(releaseEntry.sdkSha256)) {
+        throw d21Unavailable('/r3d/binary', '发版清单缺少有效的 SDK 完整性哈希（sdkSha256）', releaseEntry.sdkSha256);
+      }
+      if (sdkSha256 !== releaseEntry.sdkSha256) {
+        throw d21Unavailable('/r3d/binary', '运行时 SDK 目录 SHA-256 与发版清单记录不符', sdkSha256);
+      }
     }
   }
 

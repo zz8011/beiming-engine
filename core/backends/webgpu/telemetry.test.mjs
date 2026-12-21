@@ -102,6 +102,8 @@ test('纯数学口径：SRGB_TO_LINEAR_LUT 与 fgBgLumaContrast 在已知色块�
     { label: 'height<=0', pixels: new Uint8Array(16), width: 2, height: 0, qW: 2, qH: 2 },
     { label: 'width=NaN', pixels: new Uint8Array(16), width: Number.NaN, height: 2, qW: 2, qH: 2 },
     { label: 'width=Inf', pixels: new Uint8Array(16), width: Number.POSITIVE_INFINITY, height: 2, qW: 2, qH: 2 },
+    { label: 'width=1.5', pixels: new Uint8Array(16), width: 1.5, height: 2, qW: 2, qH: 2 },
+    { label: 'qW=1.5', pixels: new Uint8Array(16), width: 2, height: 2, qW: 1.5, qH: 2 },
   ]) {
     assert.throws(
       () => computeFgBgLumaContrast({ ...bad, qId: validQId, targetIds: new Set([1]) }),
