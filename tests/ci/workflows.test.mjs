@@ -2007,6 +2007,29 @@ test('release.yml：两段式安全守卫负向变异自检（直推 main / 漏�
   );
 });
 
+// GitHub 的 git 接口只认 basic（x-access-token:令牌 的 base64），别的写法（如 bearer）一律当凭据错误。
+// release.yml 只能在 main 上跑，下面的实跑用的又是本地远端，写错了合并前没有任何一步会红，所以按写法拦
+test('workflows：给 git 配 extraheader 认证头只许 basic + x-access-token 这一种写法', () => {
+  const PROVEN = /^basic \$\(printf 'x-access-token:%s' "\$\w+" \| base64 \| tr -d '\\n'\)/;
+  let seen = 0;
+  for (const name of fs.readdirSync(path.join(REPO, '.github/workflows'))) {
+    const rel = `.github/workflows/${name}`;
+    for (const block of runBlocks(read(rel), rel)) {
+      if (!block.text.includes('extraheader')) continue;
+      for (const m of block.text.matchAll(/AUTHORIZATION:\s*(.*)/gi)) {
+        seen++;
+        assert.match(
+          m[1],
+          PROVEN,
+          `${rel} 第 ${block.line} 行起的 run 给 git 配的认证头不是约定写法：GitHub 会拒绝并报 could not read Username。` +
+            `改成 AUTHORIZATION: basic $(printf 'x-access-token:%s' "$令牌变量" | base64 | tr -d '\\n')`,
+        );
+      }
+    }
+  }
+  assert.ok(seen >= 2, `应至少扫到 ci.yml 与 release.yml 各一处认证头，实际 ${seen} 处：扫描条件失效`);
+});
+
 test('release.yml：guard 前置 Fail-Fast 与 publish-release 令牌门禁实跑（正向放行 + 8 项负向 Fail-Closed 必红）', () => {
   if (process.platform === 'win32') return;
   const doc = parseYaml(read('.github/workflows/release.yml'), { strict: true, uniqueKeys: true });
