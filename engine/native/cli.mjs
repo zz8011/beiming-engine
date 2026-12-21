@@ -15,7 +15,7 @@
 //   sha256File(path)          流式 SHA-256（大文件不整读进内存）
 //   exitWith(codePromise)     直接执行时的出口：等 stdout / stderr 写完再退出（管道里的 JSON 不被截断，也不因残留句柄挂住）
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream } from 'node:fs';
+import { createReadStream, createWriteStream, readFileSync, readdirSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { CliError, EXIT as LIB_EXIT, defineCommand, envelope, isMain, runCli } from '../../core/foundation/cli.mjs';
 
@@ -54,11 +54,39 @@ function isProcessGroupAlive(pgid) {
   if (!Number.isInteger(pgid) || pgid <= 0 || process.platform === 'win32') return false;
   try {
     process.kill(-pgid, 0);
-    return true;
   } catch (e) {
-    // 仅 ESRCH 表示整个进程组已退出并回收；EPERM 说明进程组仍在
+    // ESRCH 表示整个进程组已退出并回收；EPERM 说明进程组仍在（Linux 下无 reaper 时的 Z/X 僵尸态由下方 /proc 排除）
     return e?.code === 'EPERM';
   }
+  if (process.platform === 'linux') {
+    try {
+      const entries = readdirSync('/proc');
+      let parsed = 0;
+      for (const name of entries) {
+        if (!/^\d+$/.test(name)) continue;
+        let stat;
+        try {
+          stat = readFileSync(`/proc/${name}/stat`, 'utf8');
+        } catch {
+          continue;
+        }
+        const rparen = stat.lastIndexOf(')');
+        if (rparen < 0) continue;
+        const fields = stat.slice(rparen + 1).trim().split(/\s+/);
+        if (fields.length < 3) continue;
+        parsed++;
+        const state = fields[0];
+        const pgrp = Number(fields[2]);
+        if (pgrp === pgid && state !== 'Z' && state !== 'X' && state !== 'x') {
+          return true;
+        }
+      }
+      if (parsed > 0) return false;
+    } catch {
+      // /proc 不可读时保守回退为 true，保持与 kill(-pgid, 0) 语义一致
+    }
+  }
+  return true;
 }
 
 function killProcessGroup(pgid, signal) {

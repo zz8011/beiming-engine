@@ -1007,12 +1007,52 @@ test('C3 P1-1 真实子进程信号中断（SIGTERM/SIGINT）：生产默认 spa
     if (!Number.isInteger(pid) || pid <= 0) return false;
     try { process.kill(pid, 0); return true; } catch { return false; }
   };
-  const assertEsrch = (pid, msg) => {
-    assert.throws(
-      () => process.kill(pid, 0),
-      e => e?.code === 'ESRCH',
-      msg,
-    );
+  const readLinuxProcState = pid => {
+    if (process.platform !== 'linux' || !Number.isInteger(pid) || pid <= 0) return null;
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const rparen = stat.lastIndexOf(')');
+      if (rparen < 0) return null;
+      return stat.slice(rparen + 1).trim().split(/\s+/)[0] || null;
+    } catch {
+      return null;
+    }
+  };
+  const hasLiveMemberInGroup = pgid => {
+    if (process.platform !== 'linux') return true;
+    try {
+      for (const name of readdirSync('/proc')) {
+        if (!/^\d+$/.test(name)) continue;
+        let stat;
+        try { stat = readFileSync(`/proc/${name}/stat`, 'utf8'); } catch { continue; }
+        const rparen = stat.lastIndexOf(')');
+        if (rparen < 0) continue;
+        const fields = stat.slice(rparen + 1).trim().split(/\s+/);
+        if (fields.length >= 3 && Number(fields[2]) === pgid && !['Z', 'X', 'x'].includes(fields[0])) return true;
+      }
+      return false;
+    } catch {
+      return true;
+    }
+  };
+  const assertPidTerminated = (pid, msg) => {
+    try {
+      process.kill(pid, 0);
+    } catch (e) {
+      assert.equal(e?.code, 'ESRCH', msg);
+      return;
+    }
+    const st = readLinuxProcState(pid);
+    assert.ok(st === 'Z' || st === 'X' || st === 'x', `${msg}（仍存活且非僵尸态：state=${st}）`);
+  };
+  const assertGroupTerminated = (pgid, msg) => {
+    try {
+      process.kill(-pgid, 0);
+    } catch (e) {
+      assert.equal(e?.code, 'ESRCH', msg);
+      return;
+    }
+    assert.equal(hasLiveMemberInGroup(pgid), false, `${msg}（进程组 ${pgid} 仍有非僵尸活进程）`);
   };
   try {
     // 1. 跨平台契约检查：生产默认（未覆写 run）下，assertRuntimeBundles 必须走异步 spawnFn（quiet: true, timeoutMs: 120000）
@@ -1135,12 +1175,35 @@ process.exit(0);
 
         const runner = join(caseDir, 'runner.mjs');
         writeFileSync(runner, `
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { bind, exitWith, onCleanup } from ${JSON.stringify(cliUrl)};
 import { buildRuntime } from ${JSON.stringify(runtimeUrl)};
 import { defineCommand, runCli } from ${JSON.stringify(foundationCliUrl)};
 const probeErrCode = pid => {
   try { process.kill(pid, 0); return null; } catch (e) { return e?.code || 'ERR'; }
+};
+const readProcState = pid => {
+  if (process.platform !== 'linux') return null;
+  try {
+    const s = readFileSync('/proc/' + pid + '/stat', 'utf8');
+    const i = s.lastIndexOf(')');
+    return i >= 0 ? (s.slice(i + 1).trim().split(/\\s+/)[0] || null) : null;
+  } catch { return null; }
+};
+const pgidHasLive = pgid => {
+  if (process.platform !== 'linux') return true;
+  try {
+    for (const name of readdirSync('/proc')) {
+      if (!/^\\d+$/.test(name)) continue;
+      let s;
+      try { s = readFileSync('/proc/' + name + '/stat', 'utf8'); } catch { continue; }
+      const i = s.lastIndexOf(')');
+      if (i < 0) continue;
+      const f = s.slice(i + 1).trim().split(/\\s+/);
+      if (f.length >= 3 && Number(f[2]) === pgid && !['Z', 'X', 'x'].includes(f[0])) return true;
+    }
+    return false;
+  } catch { return true; }
 };
 const command = defineCommand({
   name: 'test:runtime-build-signal',
@@ -1155,7 +1218,9 @@ const command = defineCommand({
         allExited,
         probeErr: probeErrCode(pid),
         grandchildErr: probeErrCode(grandchildPid),
+        grandchildState: readProcState(grandchildPid),
         pgidErr: probeErrCode(-pid),
+        pgidHasLive: pgidHasLive(pid),
       }));
     });
     const data = await buildRuntime({
@@ -1226,17 +1291,23 @@ await exitWith(runCli(command));
         assert.equal(envObj.exitCode, expectedExit);
         assert.equal(envObj.error.code, expectedCode);
 
-        // cleanupAll 必须在整个进程组清空（ESRCH）后才运行 onCleanup 回调并返回：零轮询直接断言 ESRCH
+        // cleanupAll 必须在整个进程组无任何活进程（ESRCH 或无 reaper 环境确证为 Z/X 僵尸态）后才运行 onCleanup 回调并返回
         assert.ok(existsSync(cleanupSnapFile), `${sigName} cleanupAll 必须执行登记的清理回调`);
         const snap = JSON.parse(readFileSync(cleanupSnapFile, 'utf8'));
         assert.equal(snap.allExited, true, `${sigName} cleanupAll 回报 allExited 必须为 true：${JSON.stringify(snap)}`);
         assert.equal(snap.probeErr, 'ESRCH', `${sigName} 执行清理回调时探针进程必须已回收（ESRCH）：${JSON.stringify(snap)}`);
-        assert.equal(snap.grandchildErr, 'ESRCH', `${sigName} 执行清理回调时孙进程必须已彻底终止并回收（ESRCH）：${JSON.stringify(snap)}`);
-        assert.equal(snap.pgidErr, 'ESRCH', `${sigName} 执行清理回调时整个进程组必须已清空（ESRCH）：${JSON.stringify(snap)}`);
+        assert.ok(
+          snap.grandchildErr === 'ESRCH' || ['Z', 'X', 'x'].includes(snap.grandchildState),
+          `${sigName} 执行清理回调时孙进程必须已彻底终止（ESRCH 或确证 Z/X 僵尸态）：${JSON.stringify(snap)}`,
+        );
+        assert.ok(
+          snap.pgidErr === 'ESRCH' || snap.pgidHasLive === false,
+          `${sigName} 执行清理回调时整个进程组不得残留任何活进程：${JSON.stringify(snap)}`,
+        );
 
-        assertEsrch(probePid, `${sigName} 退出后探针子进程（pid=${probePid}）必须直接 ESRCH，不得存活或僵死`);
-        assertEsrch(grandchildPid, `${sigName} 退出后孙进程（pid=${grandchildPid}）必须直接 ESRCH，不得成孤儿或僵死`);
-        assertEsrch(-probePid, `${sigName} 退出后探针进程组（pgid=${probePid}）必须直接 ESRCH`);
+        assertPidTerminated(probePid, `${sigName} 退出后探针子进程（pid=${probePid}）必须已终止`);
+        assertPidTerminated(grandchildPid, `${sigName} 退出后孙进程（pid=${grandchildPid}）必须已终止，不得成孤儿`);
+        assertGroupTerminated(probePid, `${sigName} 退出后探针进程组（pgid=${probePid}）不得残留活进程`);
         assert.equal(readFileSync(manifestFile, 'utf8'), oldManifest, `${sigName} 后未校验构建必须原子回滚、旧安装清单完好恢复`);
         assert.equal(existsSync(probeDir), false, `${sigName} 后 beiming-r3d-probe-* 临时目录必须被彻底清理`);
         assert.equal(
@@ -1250,6 +1321,270 @@ await exitWith(runCli(command));
     for (const pid of livePids) {
       try { process.kill(pid, 'SIGKILL'); } catch { /* 已退出 */ }
     }
+    for (const dir of createdProbeDirs) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('C4 P1 Linux 无 --init 容器（PR_SET_CHILD_SUBREAPER）僵尸态 Z 进程组检测：allExited 仍为 true 且旧安装原子恢复', { timeout: 60_000 }, async () => {
+  if (process.platform !== 'linux') return;
+  const work = mkdtempSync(join(tmpdir(), 'bne-subreaper-z-'));
+  const createdProbeDirs = new Set();
+  try {
+    const f = createBuildFixture(work);
+    const manifestFile = join(f.destDir, INSTALL_MARK);
+    await buildRuntime({ root: f.repo, dest: f.destDir, targetDir: f.targetDir, run: f.mockRun, spawnFn: f.mockSpawn });
+    const oldManifest = readFileSync(manifestFile, 'utf8');
+
+    const fakeBin = join(work, 'fake-bin');
+    mkdirSync(fakeBin, { recursive: true });
+    const readyFile = join(work, 'probe-ready.json');
+    const gcReadyFile = join(work, 'grandchild-ready.pid');
+    const cleanupSnapFile = join(work, 'cleanup-snap.json');
+    const cliUrl = new URL('../../engine/native/cli.mjs', import.meta.url).href;
+    const runtimeUrl = new URL('../../engine/native/runtime.mjs', import.meta.url).href;
+    const foundationCliUrl = new URL('../../core/foundation/cli.mjs', import.meta.url).href;
+
+    // 孙进程显式忽略 SIGTERM，probe leader 正常响应 SIGTERM 先退出并托孤给外层 subreaper；
+    // subreaper 故意不先 waitpid 托孤孙进程，使被 SIGKILL 杀死的孙进程以僵尸 Z 态滞留在原 pgid。
+    const gcScript = [
+      "process.on('SIGTERM', () => {});",
+      "const fs = require('node:fs');",
+      'const out = process.env.BEIMING_TEST_GC_READY_FILE;',
+      "fs.writeFileSync(out + '.tmp', String(process.pid));",
+      "fs.renameSync(out + '.tmp', out);",
+      'setInterval(() => {}, 60000);',
+    ].join(' ');
+    const probeJs = `#!/usr/bin/env node
+const { spawn } = require('node:child_process');
+const { existsSync, readFileSync, renameSync, writeFileSync } = require('node:fs');
+if (process.argv[2] === '--version') {
+  console.log('0.1.0-subreaper-unverified');
+  process.exit(0);
+}
+if (process.argv[2] === 'bundle') {
+  const gcReady = process.env.BEIMING_TEST_GC_READY_FILE;
+  const gc = spawn(process.execPath, ['-e', ${JSON.stringify(gcScript)}], {
+    stdio: 'ignore',
+    env: { ...process.env, BEIMING_TEST_GC_READY_FILE: gcReady },
+  });
+  const timer = setInterval(() => {
+    if (!existsSync(gcReady)) return;
+    clearInterval(timer);
+    const ready = process.env.BEIMING_TEST_READY_FILE;
+    const tmp = ready + '.tmp';
+    writeFileSync(tmp, JSON.stringify({
+      pid: process.pid,
+      grandchildPid: Number(readFileSync(gcReady, 'utf8').trim()) || gc.pid,
+      probeDir: process.cwd(),
+    }));
+    renameSync(tmp, ready);
+  }, 20);
+  setInterval(() => {}, 60000);
+}
+`;
+    const cargoShim = join(fakeBin, 'cargo');
+    writeFileSync(cargoShim, `#!/usr/bin/env node
+const { chmodSync, mkdirSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+if (process.argv[2] === '--version') { console.log('cargo 1.0.0'); process.exit(0); }
+const tdIdx = process.argv.indexOf('--target-dir');
+const td = tdIdx >= 0 ? process.argv[tdIdx + 1] : '';
+const out = join(td, 'release');
+mkdirSync(out, { recursive: true });
+const bin = join(out, ${JSON.stringify(binaryFileName())});
+writeFileSync(bin, ${JSON.stringify(probeJs)});
+chmodSync(bin, 0o755);
+writeFileSync(join(out, ${JSON.stringify(bundleLibName())}), 'subreaper-bundle-lib');
+process.exit(0);
+`);
+    const bunShim = join(fakeBin, 'bun');
+    writeFileSync(bunShim, `#!/usr/bin/env node
+const { mkdirSync } = require('node:fs');
+const { join } = require('node:path');
+if (process.argv[2] === '--version') { console.log('1.4.5'); process.exit(0); }
+mkdirSync(join(process.cwd(), 'node_modules'), { recursive: true });
+process.exit(0);
+`);
+    chmodSync(cargoShim, 0o755);
+    chmodSync(bunShim, 0o755);
+
+    const runner = join(work, 'runner.mjs');
+    writeFileSync(runner, `
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { bind, exitWith, onCleanup } from ${JSON.stringify(cliUrl)};
+import { buildRuntime } from ${JSON.stringify(runtimeUrl)};
+import { defineCommand, runCli } from ${JSON.stringify(foundationCliUrl)};
+const probeErrCode = pid => {
+  try { process.kill(pid, 0); return null; } catch (e) { return e?.code || 'ERR'; }
+};
+const readStat = pid => {
+  try {
+    const s = readFileSync('/proc/' + pid + '/stat', 'utf8');
+    const i = s.lastIndexOf(')');
+    if (i < 0) return null;
+    const f = s.slice(i + 1).trim().split(/\\s+/);
+    return { state: f[0] || null, pgrp: Number(f[2]) };
+  } catch { return null; }
+};
+const command = defineCommand({
+  name: 'test:runtime-build-subreaper',
+  summary: 'subreaper zombie group e2e',
+  async run(ctx) {
+    bind(ctx);
+    onCleanup(({ allExited }) => {
+      const ready = ${JSON.stringify(readyFile)};
+      if (!existsSync(ready)) return;
+      const { pid, grandchildPid } = JSON.parse(readFileSync(ready, 'utf8'));
+      const gcStat = readStat(grandchildPid);
+      writeFileSync(${JSON.stringify(cleanupSnapFile)}, JSON.stringify({
+        allExited,
+        probeErr: probeErrCode(pid),
+        grandchildErr: probeErrCode(grandchildPid),
+        grandchildState: gcStat?.state ?? null,
+        grandchildPgrp: gcStat?.pgrp ?? null,
+        pgidErr: probeErrCode(-pid),
+      }));
+    });
+    const data = await buildRuntime({
+      root: ${JSON.stringify(f.repo)},
+      dest: ${JSON.stringify(f.destDir)},
+      targetDir: ${JSON.stringify(f.targetDir)},
+    });
+    return { data };
+  },
+});
+await exitWith(runCli(command));
+`);
+
+    const pySubreaper = join(work, 'subreaper.py');
+    writeFileSync(pySubreaper, `
+import ctypes, json, os, signal, subprocess, sys, time
+
+PR_SET_CHILD_SUBREAPER = 36
+libc = ctypes.CDLL(None, use_errno=True)
+if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+    raise OSError(ctypes.get_errno(), 'prctl(PR_SET_CHILD_SUBREAPER) failed')
+
+ready_file = sys.argv[1]
+runner_js = sys.argv[2]
+node_bin = sys.argv[3]
+
+def read_proc_stat(pid):
+    try:
+        with open(f'/proc/{pid}/stat', 'r', encoding='utf-8') as fp:
+            s = fp.read()
+        i = s.rfind(')')
+        if i < 0:
+            return None
+        fields = s[i + 1:].strip().split()
+        return {'state': fields[0], 'pgrp': int(fields[2])} if len(fields) >= 3 else None
+    except OSError:
+        return None
+
+proc = subprocess.Popen([node_bin, runner_js, '--json'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+probe_pid = None
+gc_pid = None
+probe_dir = None
+try:
+    deadline = time.monotonic() + 20.0
+    while not os.path.exists(ready_file) and proc.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if not os.path.exists(ready_file):
+        out, err = proc.communicate(timeout=5)
+        print(json.dumps({'error': 'probe_not_ready', 'rc': proc.returncode, 'stdout': out, 'stderr': err}))
+        sys.exit(0)
+    with open(ready_file, 'r', encoding='utf-8') as fp:
+        info = json.load(fp)
+    probe_pid = info['pid']
+    gc_pid = info['grandchildPid']
+    probe_dir = info['probeDir']
+
+    os.kill(proc.pid, signal.SIGTERM)
+    # 仅等待 runner 自身（communicate 调 waitpid(proc.pid)），故意暂不 waitpid 托孤孙进程以复现无 --init 容器僵尸态
+    out, err = proc.communicate(timeout=15)
+    gc_stat_before_reap = read_proc_stat(gc_pid)
+    print(json.dumps({
+        'rc': proc.returncode,
+        'stdout': out,
+        'stderr': err,
+        'probePid': probe_pid,
+        'grandchildPid': gc_pid,
+        'probeDir': probe_dir,
+        'gcStatBeforeReap': gc_stat_before_reap,
+    }))
+finally:
+    if proc.poll() is None:
+        try:
+            proc.kill()
+            proc.wait(timeout=5)
+        except Exception:
+            pass
+    for pid in (gc_pid, probe_pid):
+        if pid:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+    # 回收全部托孤孙进程，绝不泄漏僵尸
+    while True:
+        try:
+            reaped, _ = os.waitpid(-1, os.WNOHANG)
+            if reaped == 0:
+                break
+        except ChildProcessError:
+            break
+`);
+
+    const pyRes = spawnSync('python3', [pySubreaper, readyFile, runner, process.execPath], {
+      encoding: 'utf8',
+      timeout: 45_000,
+      env: {
+        ...process.env,
+        PATH: `${fakeBin}:${process.env.PATH || ''}`,
+        BEIMING_TEST_READY_FILE: readyFile,
+        BEIMING_TEST_GC_READY_FILE: gcReadyFile,
+      },
+    });
+    assert.equal(pyRes.status, 0, `subreaper 包装器异常退出：status=${pyRes.status} stderr=${pyRes.stderr}`);
+    const payload = JSON.parse(pyRes.stdout);
+    assert.equal(payload.error, undefined, `探针未就绪：${JSON.stringify(payload)}`);
+    if (payload.probeDir) createdProbeDirs.add(payload.probeDir);
+
+    assert.equal(payload.rc, EXIT.SIGTERM, `SIGTERM 应以 ${EXIT.SIGTERM} 退出：${JSON.stringify(payload)}`);
+    const envObj = JSON.parse(payload.stdout);
+    assert.equal(envObj.exitCode, EXIT.SIGTERM);
+    assert.equal(envObj.error.code, 'signal.sigterm');
+
+    // 验证确已复现无 --init 容器下的托孤僵尸态 Z 且仍属于原 probe pgid
+    assert.ok(
+      payload.gcStatBeforeReap === null || (payload.gcStatBeforeReap.state === 'Z' && payload.gcStatBeforeReap.pgrp === payload.probePid),
+      `托孤孙进程在 subreaper 回收前应为原 pgid(${payload.probePid}) 下的僵尸 Z 态（或已回收）：${JSON.stringify(payload.gcStatBeforeReap)}`,
+    );
+
+    assert.ok(existsSync(cleanupSnapFile), 'cleanupAll 必须执行登记的清理回调');
+    const snap = JSON.parse(readFileSync(cleanupSnapFile, 'utf8'));
+    assert.equal(snap.allExited, true, `无 --init 僵尸进程组场景下 cleanupAll.allExited 必须为 true：${JSON.stringify(snap)}`);
+    assert.equal(snap.probeErr, 'ESRCH', `探针 leader 必须已退出回收：${JSON.stringify(snap)}`);
+    assert.ok(
+      snap.grandchildErr === 'ESRCH' || snap.grandchildState === 'Z',
+      `孙进程在 cleanup 回调时必须为僵尸 Z 态或已回收（ESRCH），不得存活：${JSON.stringify(snap)}`,
+    );
+    if (snap.grandchildState === 'Z') {
+      assert.equal(snap.grandchildPgrp, payload.probePid, `僵尸孙进程应仍属原 pgid：${JSON.stringify(snap)}`);
+      assert.equal(snap.pgidErr, null, `复现前提：kill(-pgid, 0) 对僵尸进程组仍返回 0：${JSON.stringify(snap)}`);
+    }
+
+    assert.equal(readFileSync(manifestFile, 'utf8'), oldManifest, '无 --init 容器中断后旧安装必须原子恢复无损');
+    assert.equal(existsSync(payload.probeDir), false, 'beiming-r3d-probe-* 临时目录必须被彻底清理');
+    assert.equal(
+      readdirSync(work).some(n => n.includes('.old-') || n.includes('.part-') || n.includes('.failed-')),
+      false,
+      '中断恢复后不得残留 .old-* / .part-* / .failed-* 目录',
+    );
+  } finally {
     for (const dir of createdProbeDirs) {
       rmSync(dir, { recursive: true, force: true });
     }
