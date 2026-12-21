@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, win32 } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -1904,9 +1904,8 @@ test('core/backends/r3d：兼容 process.env 等非标准原型环境对象（�
   assert.ok(defaultR3dCacheDirs({ env: process.env, version: '0.1.0-checkout' }).length >= 1, '直接传 process.env 也能解析默认缓存目录');
 });
 
-test('core/backends/r3d（BE296-P2-2）：清单/VERSION 超 maxBytes 上限或为 FIFO 时 Fail-Closed 拒读且不挂死', async (t) => {
+test('core/backends/r3d（BE296-P2-2 / BE-PR301-P2-3）：清单/VERSION 超 maxBytes 上限全平台实测，POSIX TOCTOU FIFO 真实触达 O_NONBLOCK 与 fstatSync', async (t) => {
   const { computeDirectorySha256, verifyR3dD21Lock } = await import('../../core/backends/r3d.mjs');
-  if (process.platform === 'win32') return; // FIFO 为 POSIX 语义
   const work = mkdtempSync(join(tmpdir(), 'bne-r3d-maxbytes-'));
   t.after(() => rmSync(work, { recursive: true, force: true }));
   const repoRoot = join(work, 'repo');
@@ -1937,7 +1936,26 @@ test('core/backends/r3d（BE296-P2-2）：清单/VERSION 超 maxBytes 上限或�
   };
 
   writeFileSync(manifestFile, manifestText(0));
-  assert.equal(verify().ok, true, '小清单基线必须通过');
+  // macOS (/var -> /private/var) 与 Windows (8.3 短路径) 下 verifyR3dD21Lock 内部经 realpathSync 展开路径，spy 必须比对 realpath
+  const realManifestFile = fs.realpathSync(manifestFile);
+  const isManifestPath = (p) => p === realManifestFile || p === manifestFile;
+  // 跨平台检查：openSync 必须携带当前平台支持的 O_NOFOLLOW / O_NONBLOCK 标志位
+  const baselineFlags = [];
+  const origOpenSync = fs.openSync.bind(fs);
+  const openSpy = t.mock.method(fs, 'openSync', (p, flags, ...rest) => {
+    if (isManifestPath(p)) baselineFlags.push(flags);
+    return origOpenSync(p, flags, ...rest);
+  });
+  try {
+    assert.equal(verify().ok, true, '小清单基线必须通过');
+  } finally {
+    openSpy.mock.restore();
+  }
+  assert.ok(baselineFlags.length >= 1, 'verify 必须通过 fs.openSync 读取清单');
+  for (const flags of baselineFlags) {
+    if (fs.constants.O_NOFOLLOW) assert.equal(flags & fs.constants.O_NOFOLLOW, fs.constants.O_NOFOLLOW, '打开清单必须携带 O_NOFOLLOW');
+    if (fs.constants.O_NONBLOCK) assert.equal(flags & fs.constants.O_NONBLOCK, fs.constants.O_NONBLOCK, '打开清单必须携带 O_NONBLOCK（击杀 M3）');
+  }
 
   // 恰好等于上限：合法 JSON、不超限，必须照常通过（上限判定不得差一）
   writeFileSync(manifestFile, manifestText(MAX_TEXT_BYTES - base));
@@ -1961,10 +1979,62 @@ test('core/backends/r3d（BE296-P2-2）：清单/VERSION 超 maxBytes 上限或�
   if (fdBefore >= 0 && fdAfter >= 0) assert.equal(fdAfter, fdBefore, '超限拒读后不得泄漏 fd');
   writeFileSync(versionFile, '1.2.3\n');
 
+  // 仅跳过确实依赖 POSIX FIFO 的子用例，保留 Windows 下全部 maxBytes 实测断言（BE-PR301-P2-3）
+  if (process.platform === 'win32') return;
+
+  // 子用例 A：静态 FIFO 在 lstatSync 阶段前置拦截
   rmSync(manifestFile);
-  spawnSync('mkfifo', [manifestFile]);
+  const mkfifoStatic = spawnSync('mkfifo', [manifestFile], { encoding: 'utf8', timeout: 10000 });
+  assert.equal(mkfifoStatic.status, 0, `mkfifo 失败：${mkfifoStatic.stderr}`);
   assert.equal(lstatSync(manifestFile).isFIFO(), true, '前置：清单路径已是 FIFO');
   assert.throws(verify, (err) => err.code === 'ENV_BACKEND_UNAVAILABLE' && /不是普通文件/.test(err.message), 'FIFO 清单必须 Fail-Closed');
+
+  // 子用例 B：TOCTOU 窗口（lstatSync 见普通文件后、openSync 前替换为真实 FIFO）真实触达 O_NONBLOCK + fstatSync(fd).isFile()（击杀 M3/M7）
+  rmSync(manifestFile);
+  writeFileSync(manifestFile, manifestText(0));
+  const toctouFifo = join(work, 'toctou-manifest.fifo');
+  const mkfifoToctou = spawnSync('mkfifo', [toctouFifo], { encoding: 'utf8', timeout: 10000 });
+  assert.equal(mkfifoToctou.status, 0, `mkfifo 失败：${mkfifoToctou.stderr}`);
+  const origLstatSync = fs.lstatSync.bind(fs);
+  let manifestLstats = 0;
+  let swappedToFifo = false;
+  let openedFifoFlags = null;
+  const lstatMock = t.mock.method(fs, 'lstatSync', (p, ...rest) => {
+    const st = origLstatSync(p, ...rest);
+    // 第 1 次为 peekInstallManifest（内部容错捕获），第 2 次为 verifyBinaryInstall（强校验出口）
+    if (isManifestPath(p)) {
+      manifestLstats += 1;
+      if (manifestLstats === 2 && !swappedToFifo) {
+        swappedToFifo = true;
+        renameSync(toctouFifo, manifestFile);
+      }
+    }
+    return st;
+  });
+  const openMock = t.mock.method(fs, 'openSync', (p, flags, ...rest) => {
+    if (isManifestPath(p) && swappedToFifo) {
+      openedFifoFlags = flags;
+      // 若 O_NONBLOCK 被删（M3 变异），无写端同步 open(FIFO) 会永久挂死内核；先断言再放行真实内核 openSync
+      assert.equal(flags & fs.constants.O_NONBLOCK, fs.constants.O_NONBLOCK, 'TOCTOU 替换为 FIFO 时 openSync 必须携带 O_NONBLOCK');
+    }
+    return origOpenSync(p, flags, ...rest);
+  });
+  const fdBeforeFifo = countOpenFds();
+  try {
+    assert.throws(
+      verify,
+      (err) => err.code === 'ENV_BACKEND_UNAVAILABLE' && err.message === 'D21 .beiming-runtime.json 不是普通文件',
+      'TOCTOU 替换为 FIFO 后必须经 O_NONBLOCK 打开并在 fstatSync(fd).isFile() 精确 Fail-Closed（击杀 M7）',
+    );
+  } finally {
+    lstatMock.mock.restore();
+    openMock.mock.restore();
+  }
+  assert.equal(swappedToFifo, true, '必须真实触发 lstatSync -> openSync TOCTOU 替换');
+  assert.notEqual(openedFifoFlags, null, '必须真实触达 openSync(FIFO) 路径');
+  assert.equal(lstatSync(manifestFile).isFIFO(), true, '替换后磁盘对象确为真实 FIFO');
+  const fdAfterFifo = countOpenFds();
+  if (fdBeforeFifo >= 0 && fdAfterFifo >= 0) assert.equal(fdAfterFifo, fdBeforeFifo, 'TOCTOU FIFO 拒读后不得泄漏 fd');
 });
 
 test('packNativeRelease：裁剪所有 node_modules/.bin（含嵌套符号链接）并自检归档，可被 installRuntime 端到端安装', async (t) => {

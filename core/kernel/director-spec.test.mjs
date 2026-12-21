@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { CoreError } from './errors.mjs';
+import { CoreError, formatErrorEnvelope, mapCanonicalErrorCode } from './errors.mjs';
 import { compileFilmIR } from './film-ir.mjs';
 import { OTIO_SCHEMA_VERSION, otioToFilmIr } from './otio-spine.mjs';
 import { SchemaRegistry, patternRoute } from './schema.mjs';
@@ -19,7 +19,7 @@ import {
 
 const STORY_TEXT = 'A lone lantern boat drifts across a misty river before dawn.';
 const STORY_DIGEST = computeStoryDigest(STORY_TEXT);
-const EXPECTED_CASES = 18;
+const EXPECTED_CASES = 20;
 let directorSpecCasesVerified = 0;
 
 function verifiedTest(name, fn) {
@@ -117,6 +117,20 @@ verifiedTest('02. 正向编译（字符串整数 "24" 与有理数 "30000/1001" 
   }));
   assert.equal(driftFree.output.frames, 1248);
   assert.equal(driftFree.shots.at(-1).out, 1248);
+  // BE-PR300-P2-5：显式断言中间镜头精确边界与相邻连续性（每镜头 12.48 = 312/25 帧，击杀 M7 累积漂移/首尾兜底变异）
+  assert.deepEqual([driftFree.shots[0].in, driftFree.shots[0].out], [0, 12]);
+  assert.deepEqual([driftFree.shots[1].in, driftFree.shots[1].out], [12, 25]);
+  assert.deepEqual([driftFree.shots[2].in, driftFree.shots[2].out], [25, 37]);
+  assert.equal(driftFree.shots[24].out, 312);
+  assert.equal(driftFree.shots[49].out, 624);
+  for (let i = 0; i < driftFree.shots.length; i++) {
+    const expectedIn = i === 0 ? 0 : driftFree.shots[i - 1].out;
+    const expectedOut = Math.floor((2 * 312 * (i + 1) + 25) / 50);
+    assert.equal(driftFree.shots[i].in, expectedIn, `shots[${i}].in 必须与上一镜头 out 连续`);
+    assert.equal(driftFree.shots[i].out, expectedOut, `shots[${i}].out 必须匹配零漂移有理数边界`);
+    const dur = driftFree.shots[i].out - driftFree.shots[i].in;
+    assert.ok(dur === 12 || dur === 13, `shots[${i}] 帧长应为 12 或 13，实际 ${dur}`);
+  }
 });
 
 verifiedTest('03. OTIO v0.18.1 侧车编译：视频轨帧区间、音频节拍/TTS 锚点与 source_range 同坐标系对齐及往返', () => {
@@ -187,7 +201,47 @@ verifiedTest('05. story_digest_sha256 纯故事隔离语义：修改 5 组导演
   assert.equal(plan2.extensions[DIRECTOR_SPEC_EXTENSION_NS].story_digest_sha256, STORY_DIGEST);
   assert.notEqual(plan1.lockHash, plan2.lockHash);
   expectCode(() => compileDirectorSpecToFilmIR(spec1, { storyContent: `${STORY_TEXT} extra` }), 'DIRECTORSPEC_STORY_DIGEST_MISMATCH', '/story_digest_sha256');
-  expectCode(() => computeStoryDigest({ title: 'Story', optics: { focal_length_mm: 50 } }), 'DIRECTORSPEC_STORY_DIGEST_CONTAMINATED', '/storyContent/optics');
+  // BE-PR300-P2-3：递归剥离顶层与任意深度嵌套的 5 组导演字段，改嵌套导演字段不改摘要、改故事语义字段必改摘要
+  const pureStory = { title: 'Lantern Dawn', acts: [{ name: 'Act 1', scenes: [{ beat: 'river', summary: 'boat drifts before dawn' }] }] };
+  const nestedDirectorA = {
+    title: 'Lantern Dawn',
+    optics: { focal_length_mm: 35 },
+    acts: [{
+      name: 'Act 1',
+      lighting_mood: { color_temp_k: 4200, contrast_curve: 'ink_wash_matte' },
+      scenes: [{
+        beat: 'river',
+        summary: 'boat drifts before dawn',
+        optics: { focal_length_mm: 50, aperture_f: 2.0 },
+        audio_beat_map: { bpm: 72 },
+        spatial_constraints: { depth_layers: 3 },
+        narrative_intent: { emotion: 'calm', tension: 0.2 },
+      }],
+    }],
+  };
+  const nestedDirectorB = {
+    title: 'Lantern Dawn',
+    optics: { focal_length_mm: 135 },
+    acts: [{
+      name: 'Act 1',
+      lighting_mood: { color_temp_k: 8000, contrast_curve: 'noir_steep' },
+      scenes: [{
+        beat: 'river',
+        summary: 'boat drifts before dawn',
+        optics: { focal_length_mm: 18, aperture_f: 11 },
+        audio_beat_map: { bpm: 180 },
+        spatial_constraints: { depth_layers: 9 },
+        narrative_intent: { emotion: 'dread', tension: 0.99 },
+      }],
+    }],
+  };
+  const changedStory = { title: 'Lantern Dawn', acts: [{ name: 'Act 1', scenes: [{ beat: 'river', summary: 'boat sinks at dusk' }] }] };
+  const dPure = computeStoryDigest(pureStory);
+  assert.equal(computeStoryDigest(nestedDirectorA), dPure, '嵌套导演字段剥离后摘要必须与纯故事一致');
+  assert.equal(computeStoryDigest(nestedDirectorB), dPure, '修改任意嵌套导演字段不得改变 storyDigest');
+  assert.notEqual(computeStoryDigest(changedStory), dPure, '修改嵌套故事语义字段必然改变 storyDigest');
+  expectCode(() => computeStoryDigest({ optics: { focal_length_mm: 50 } }), 'DIRECTORSPEC_INVALID_STORY_CONTENT', '/storyContent');
+  expectCode(() => computeStoryDigest({}), 'DIRECTORSPEC_INVALID_STORY_CONTENT', '/storyContent');
 });
 
 verifiedTest('06. hybrid_l1_ref 默认 Fail-Closed 抛出 DIRECTORSPEC_HYBRID_TIER_DISABLED', () => {
@@ -209,10 +263,13 @@ verifiedTest('07. hybrid_l1_ref 仅在 allowHybridTier=true 且提供合法 refC
 });
 
 verifiedTest('08. 永久禁止映射到全部冻结光追后端（beiming-pt / beiming-vork / beiming-core-pt / vork 等）', () => {
-  assert.ok(FROZEN_PATHTRACE_BACKENDS.includes('vork'), '冻结表必须包含规范别名 vork');
+  // BE-PR300-P2-4：独立钉死全部 8 项冻结后端名单字面量，删改常量任意 1 项即红（击杀 M6）
+  const EXPECTED_FROZEN_BACKENDS = ['beiming-pt', 'beiming-vork', 'beiming-core-pt', 'pathtrace', 'ext.pt', 'core', 'vork', 'ext.vork'];
+  assert.equal(FROZEN_PATHTRACE_BACKENDS.length, 8);
+  assert.deepEqual([...FROZEN_PATHTRACE_BACKENDS].sort(), [...EXPECTED_FROZEN_BACKENDS].sort());
   const spec = baseSpec({ appendix_anchors: undefined, shots: [{ shot_id: 'S001', duration_sec: 1, render_tier: 'webgpu_final' }] });
   const hybridSpec = baseSpec({ appendix_anchors: undefined, shots: [{ shot_id: 'H001', duration_sec: 1, render_tier: 'hybrid_l1_ref', ref_class: 'palette_ref' }] });
-  for (const frozen of FROZEN_PATHTRACE_BACKENDS) {
+  for (const frozen of EXPECTED_FROZEN_BACKENDS) {
     expectCode(() => compileDirectorSpecToFilmIR(spec, { tierBackends: { webgpu_final: frozen } }), 'DIRECTORSPEC_FROZEN_BACKEND_FORBIDDEN', '/options/tierBackends');
     expectCode(() => compileDirectorSpecToFilmIR(hybridSpec, { allowHybridTier: true, hybridBackend: frozen }), 'DIRECTORSPEC_FROZEN_BACKEND_FORBIDDEN', '/options/hybridBackend');
     expectCode(() => createDirectorSpecBackendRegistry([{ id: frozen, deviceClass: 'gpu', async open() {} }]), 'DIRECTORSPEC_FROZEN_BACKEND_FORBIDDEN', '/extraBackends/0/id');
@@ -330,6 +387,88 @@ verifiedTest('18. MIT Clean-Room 洁净度门禁：Schema 与编译器源码含 
   const banned = new RegExp(`\\b(?:${['commer' + 'cial', 'tenant_id', 'tenantId', 'api_key', 'secret_key'].join('|')})\\b`, 'i');
   assert.equal(banned.test(schemaRaw), false, 'Schema 不得含商业/租户/密钥标识');
   assert.equal(banned.test(codeRaw), false, '编译器源码不得含商业/租户/密钥标识');
+});
+
+verifiedTest('19. BE-PR300-P2-1：DIRECTORSPEC_* 纳入 errors.mjs 规范映射族，不降级为 INTERNAL_BUG (HTTP 500)', () => {
+  const sampleCodes = [
+    'DIRECTORSPEC_SCHEMA_INVALID',
+    'DIRECTORSPEC_HYBRID_TIER_DISABLED',
+    'DIRECTORSPEC_FROZEN_BACKEND_FORBIDDEN',
+    'DIRECTORSPEC_INVALID_MODULE',
+    'DIRECTORSPEC_STORY_DIGEST_MISMATCH',
+  ];
+  for (const code of sampleCodes) {
+    const mapped = mapCanonicalErrorCode(code);
+    assert.deepEqual(mapped, { code, httpStatus: 400, exitCode: 2, legacyCode: 'contract.bad-value' });
+    const direct = new CoreError({ code, path: '/shots/0', received: 'bad', expected: 'valid' });
+    assert.equal(direct.code, code);
+    assert.equal(direct.httpStatus, 400);
+    assert.equal(direct.exitCode, 2);
+    assert.equal(direct.legacyCode, 'contract.bad-value');
+    const roundtripped = new CoreError(direct.toJSON());
+    assert.equal(roundtripped.code, code);
+    assert.equal(roundtripped.httpStatus, 400);
+    const envelope = formatErrorEnvelope('run-ds', [direct.toJSON()]);
+    assert.equal(envelope.errors[0].code, code);
+    assert.equal(envelope.errors[0].legacyCode, 'contract.bad-value');
+  }
+  // 真实抛出路径端到端核验：经 toJSON() 重建 CoreError 仍保留原码与 HTTP 400
+  const hybridSpec = baseSpec({ appendix_anchors: undefined, shots: [{ shot_id: 'H001', duration_sec: 1, render_tier: 'hybrid_l1_ref', ref_class: 'layout_guide' }] });
+  let thrown;
+  try { validateDirectorSpec(hybridSpec); } catch (e) { thrown = e; }
+  assert.ok(thrown instanceof CoreError);
+  assert.equal(thrown.code, 'DIRECTORSPEC_HYBRID_TIER_DISABLED');
+  assert.equal(thrown.httpStatus, 400);
+  const rebuilt = new CoreError(thrown.toJSON());
+  assert.equal(rebuilt.code, 'DIRECTORSPEC_HYBRID_TIER_DISABLED');
+  assert.equal(rebuilt.httpStatus, 400);
+  // 负例：通配字面量、空后缀、非法小写或未登记前缀仍归 INTERNAL_BUG (HTTP 500)
+  for (const badCode of ['DIRECTORSPEC_*', 'DIRECTORSPEC_', 'DIRECTORSPEC_lower', 'UNREGISTERED_CODE']) {
+    const fallback = mapCanonicalErrorCode(badCode);
+    assert.equal(fallback.code, 'INTERNAL_BUG');
+    assert.equal(fallback.httpStatus, 500);
+  }
+});
+
+verifiedTest('20. BE-PR300-P2-2：shot.module 入口与 Schema 拦截目录穿越、跨平台绝对路径、UNC 与 NUL 字节', () => {
+  const rawCheck = new SchemaRegistry().compile(DIRECTOR_SPEC_SCHEMA);
+  const specWithModule = (mod) => baseSpec({
+    appendix_anchors: undefined,
+    shots: [{ shot_id: 'S001', duration_sec: 1, render_tier: 'webgpu_final', module: mod }],
+  });
+  // 正例：合法 POSIX 相对路径放行
+  for (const okMod of ['shots/custom_finale.mjs', './shots/s01.mjs', 'intro.mjs', 'shots/..v2.mjs', 'shots/.hidden/s01.mjs']) {
+    assert.equal(rawCheck(specWithModule(okMod)), true, `Schema 应放行合法路径：${okMod}`);
+    const plan = compileDirectorSpecToFilmIR(specWithModule(okMod));
+    assert.equal(plan.shots[0].module, okMod);
+  }
+  // 负例 A：Schema 与入口双重拦截目录穿越、POSIX/Windows 绝对路径、盘符、UNC、反斜杠与 NUL 字节
+  const schemaRejected = [
+    '..',
+    '../escape.mjs',
+    'shots/../escape.mjs',
+    'shots/..',
+    '/etc/passwd',
+    '//server/share/shot.mjs',
+    'C:/Windows/win.ini',
+    'C:\\Windows\\win.ini',
+    'c:relative.mjs',
+    '\\\\server\\share\\shot.mjs',
+    `\\\\?\\${'C:'}\\shot.mjs`,
+    'shots\\..\\escape.mjs',
+    'shots/a\0b.mjs',
+    '\0',
+  ];
+  for (const badMod of schemaRejected) {
+    assert.equal(rawCheck(specWithModule(badMod)), false, `Schema 必须拦截危险路径：${JSON.stringify(badMod)}`);
+    expectCode(() => validateDirectorSpec(specWithModule(badMod)), 'DIRECTORSPEC_SCHEMA_INVALID', '/shots/0/module');
+    expectCode(() => compileDirectorSpecToFilmIR(specWithModule(badMod)), 'DIRECTORSPEC_SCHEMA_INVALID', '/shots/0/module');
+  }
+  // 负例 B：首尾空白包裹穿越/绝对路径、空段、纯点目录由入口 assertSafeShotModule 兜底拦截
+  for (const entryRejected of ['  ../escape.mjs', '  /etc/passwd', 'shots/.. ', 'shots//a.mjs', 'shots/', '.', './']) {
+    expectCode(() => validateDirectorSpec(specWithModule(entryRejected)), 'DIRECTORSPEC_INVALID_MODULE', '/shots/0/module');
+    expectCode(() => compileDirectorSpecToFilmIR(specWithModule(entryRejected)), 'DIRECTORSPEC_INVALID_MODULE', '/shots/0/module');
+  }
 });
 
 test(`验证样本分母守卫：director_spec_cases_verified >= 15（精确等于 ${EXPECTED_CASES}）`, () => {

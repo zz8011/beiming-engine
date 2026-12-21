@@ -20,6 +20,7 @@ export const HYBRID_REF_CLASSES = Object.freeze(['layout_guide', 'palette_ref', 
 export const FROZEN_PATHTRACE_BACKENDS = Object.freeze(['beiming-pt', 'beiming-vork', 'beiming-core-pt', 'pathtrace', 'ext.pt', 'core', 'vork', 'ext.vork']);
 
 const FROZEN_SET = new Set(FROZEN_PATHTRACE_BACKENDS);
+const DIRECTOR_EXTENSION_SET = new Set(DIRECTOR_EXTENSION_GROUPS);
 const MAX_FPS_STR_LEN = 40;
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const ASPECT_RATIO_SIZES = Object.freeze({
@@ -34,9 +35,7 @@ export const DIRECTOR_SPEC_SCHEMA = copyJson(JSON.parse(readFileSync(SCHEMA_PATH
 const validateSchema = new SchemaRegistry().compile(DIRECTOR_SPEC_SCHEMA);
 
 function fail(code, path, received, expected) {
-  const err = new CoreError({ code: 'INVALID_DIRECTORSPEC', path, received, expected });
-  err.code = code;
-  throw err;
+  throw new CoreError({ code, path, received, expected });
 }
 
 function deepSortFreeze(value) {
@@ -81,7 +80,18 @@ function roundRationalFrames(timeRat, fps, path) {
   return Number(framesBig);
 }
 
-/** 计算纯故事内容 SHA-256 摘要：仅哈希纯故事文本或对象，严禁混入 5 组导演扩展字段。 */
+function stripDirectorFields(value) {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(stripDirectorFields);
+  const out = {};
+  for (const key of Object.keys(value)) {
+    if (DIRECTOR_EXTENSION_SET.has(key)) continue;
+    out[key] = stripDirectorFields(value[key]);
+  }
+  return out;
+}
+
+/** 计算纯故事内容 SHA-256 摘要：递归剥离全部 5 组导演扩展字段后哈希纯故事内容，修改任意导演字段不影响摘要。 */
 export function computeStoryDigest(storyContent) {
   let payload;
   if (typeof storyContent === 'string') {
@@ -89,14 +99,31 @@ export function computeStoryDigest(storyContent) {
     payload = storyContent;
   } else if (plainRecord(storyContent)) {
     const clean = copyJson(storyContent, '/storyContent');
-    for (const group of DIRECTOR_EXTENSION_GROUPS) {
-      if (Object.hasOwn(clean, group)) fail('DIRECTORSPEC_STORY_DIGEST_CONTAMINATED', `/storyContent/${group}`, group, '纯故事内容');
-    }
-    payload = canonicalJson(clean);
+    const stripped = stripDirectorFields(clean);
+    if (Object.keys(stripped).length === 0) fail('DIRECTORSPEC_INVALID_STORY_CONTENT', '/storyContent', storyContent, '剥离导演字段后非空的故事内容对象');
+    payload = canonicalJson(stripped);
   } else {
     fail('DIRECTORSPEC_INVALID_STORY_CONTENT', '/storyContent', typeof storyContent, '非空故事字符串或纯对象');
   }
   return createHash('sha256').update(payload, 'utf8').digest('hex');
+}
+
+function assertSafeShotModule(rawModule, path) {
+  if (rawModule === undefined) return;
+  if (typeof rawModule !== 'string' || rawModule.includes('\0')) {
+    fail('DIRECTORSPEC_INVALID_MODULE', path, rawModule, '不含 NUL 字节的相对模块路径');
+  }
+  const trimmed = rawModule.trim();
+  if (!trimmed || trimmed !== rawModule) {
+    fail('DIRECTORSPEC_INVALID_MODULE', path, rawModule, '非空且无首尾空白的相对模块路径');
+  }
+  if (trimmed.startsWith('/') || trimmed.includes('\\') || trimmed.includes(':')) {
+    fail('DIRECTORSPEC_INVALID_MODULE', path, rawModule, '影片目录内 POSIX 相对模块路径（禁止绝对路径、盘符、UNC 与反斜杠）');
+  }
+  const segments = trimmed.split('/');
+  if (segments.some(seg => seg === '' || seg === '..') || segments.every(seg => seg === '.')) {
+    fail('DIRECTORSPEC_INVALID_MODULE', path, rawModule, '不含 .. 穿越段或空段的相对模块路径');
+  }
 }
 
 function assertBackendAllowed(backend, path) {
@@ -203,7 +230,7 @@ function prepareSpec(spec, rawOptions = {}) {
     if (!FILM_IR_SHOT_ID_RE.test(id) || unsafeKey(id)) fail('DIRECTORSPEC_INVALID_SHOT_ID', `${at}/shot_id`, shot.shot_id, '合法非保留镜头标识');
     if (seenShots.has(id)) fail('DIRECTORSPEC_SHOT_ID_COLLISION', `${at}/shot_id`, shot.shot_id, '规范化后唯一的镜头标识');
     seenShots.add(id);
-    nonBlank(shot.module, `${at}/module`);
+    assertSafeShotModule(shot.module, `${at}/module`);
     nonBlank(shot.narrative_intent?.emotion, `${at}/narrative_intent/emotion`);
     nonBlank(shot.narrative_intent?.continuity_note, `${at}/narrative_intent/continuity_note`);
     const { backend, refClass } = resolveShotBackend(shot, at, options);
@@ -250,7 +277,7 @@ function compilePreparedToFilmIR({ clean, options: opts, fpsText, size, shots, t
     for (const group of DIRECTOR_EXTENSION_GROUPS) if (shot[group] !== undefined) ext[group] = shot[group];
     return {
       id, in: start, out, backend,
-      module: shot.module ? shot.module.trim() : `shots/${id}.mjs`,
+      module: shot.module ?? `shots/${id}.mjs`,
       colorRef: shot.color_ref ?? (shot.render_tier === 'proxy_l1_animatic' ? 'srgb' : 'linear'),
       extensions: { [DIRECTOR_SPEC_EXTENSION_NS]: ext },
     };
