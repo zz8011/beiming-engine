@@ -11,7 +11,8 @@
 //   node engine/native/runtime.mjs build [--dest <目录>] [--target-dir <目录>] [--update-lock] [--json]
 //        检查 packages/r3d/Cargo.toml、sdk/、engine/cli/template/theme.css、cargo 与 bun → cargo build --release --locked -p beiming-r3d-cli --no-default-features →
 //        暂存到 <dest> 旁边的临时目录（bin/beiming-r3d、bin/libbeiming_r3d_bundle.*、share/beiming_r3d/sdk/ + bun install --frozen-lockfile、
-//        share/beiming_r3d/engine/cli/template/theme.css、share/beiming_r3d/VERSION、.beiming-runtime.json）→ 原子替换 <dest>（默认 <缓存>/beiming/r3d/<sourceTree>/<平台>/）→
+//        share/beiming_r3d/engine/cli/template/theme.css、share/beiming_r3d/VERSION、.beiming-runtime.json）→
+//        用暂存的运行时给一条最小片子打包（不启动 GPU；打不出就拒绝安装，exit 1）→ 原子替换 <dest>（默认 <缓存>/beiming/r3d/<sourceTree>/<平台>/）→
 //        打印 R3D_BIN 应设的值。--dest 已有非空内容且不是本工具构建的（缺少 .beiming-runtime.json）时拒绝覆盖（exit 2）。
 //        缓存位置：XDG_CACHE_HOME 或 ~/.cache（Windows 用 %LOCALAPPDATA%）；Cargo 构建目录可用 --target-dir 或 CARGO_TARGET_DIR 覆写。
 //
@@ -22,7 +23,7 @@
 //   sha256RegularFile(path) → 安装目录里普通文件的 sha256（单 fd：O_NONBLOCK 打开 → fstat 只认普通文件 → 从同一 fd 流式读；
 //                                 管道 / 目录 / 设备 / 末级符号链接一律拒收，不会卡在 open 或读入无界流；VERSION 也走同一套守卫）
 //   缺失、源码树漂移、构建过期、版本或哈希不符 → exit 3（env.*）。
-// 退出码：0 · 2 用法错误 · 3 运行时 / 源码 / 工具缺失或核对失败 · 124 构建超时。
+// 退出码：0 · 1 构建失败或刚编出的运行时打不了包 · 2 用法错误 · 3 运行时 / 源码 / 工具缺失或核对失败 · 124 构建超时。
 import { access, chmod, constants, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createReadStream, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -624,6 +625,47 @@ export async function assertReplaceable(dest) {
   }
 }
 
+// 每条片子都会写的两种引用：主包与它的子路径。运行时打包时要把它们改写到自己的 SDK 副本上
+const BUNDLE_PROBE_FILM = `import { AbsoluteFill, Composition, registerRoot } from 'beiming-r3d';
+import { AmbientLight } from 'beiming-r3d/light';
+
+const Probe = () => (
+  <AbsoluteFill>
+    <AmbientLight />
+  </AbsoluteFill>
+);
+
+registerRoot(() => <Composition id="probe" component={Probe} width={320} height={180} fps={24} durationInFrames={1} />);
+`;
+
+// --version 只证明可执行文件能启动；主包名与 SDK 目录对不上的运行时照样能编出、能报版本，却一条片子也打不了包。
+// 所以装进缓存之前先用暂存的运行时给最小片子真打一次包（不启动 GPU），打不出就拒绝安装
+async function assertRuntimeBundles(bin, { env, run, binaryName }) {
+  const dir = await mkdtemp(join(tmpdir(), 'beiming-r3d-probe-'));
+  try {
+    const film = join(dir, 'probe.tsx');
+    await writeFile(film, BUNDLE_PROBE_FILM);
+    const res = run(bin, ['bundle', film, '--composition-bundle', '-o', join(dir, 'probe.js')], {
+      cwd: dir,
+      // 关掉运行时的打包缓存：每次都真打包，也不往使用者的缓存目录里写东西
+      env: runtimeExecEnv(env, { BEIMING_R3D_BUNDLE_CACHE: '0' }),
+      timeoutMs: 120000,
+      label: `${binaryName} bundle`,
+    });
+    if (res.status !== 0) {
+      const said = (res.stderr || res.stdout || '').trim().split(/\r?\n/).slice(-4).join(' ').slice(0, 600);
+      throw fail(
+        EXIT.FAIL,
+        'runtime-bundle',
+        `刚编出的运行时打不了最小片子的包（退出码 ${res.status ?? res.signal}）：${said}`,
+        "若输出是 Could not resolve '../<目录>/…'：packages/r3d/sdk/ 下主包的目录名，与 packages/r3d/runtime/bundle/src/rewrite.rs、packages/r3d/engine/bundle/src/edit.rs 里判断主包用的名字对不上，改成一致后重新 build",
+      );
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 export async function buildRuntime({
   root = REPO_ROOT,
   dest = null,
@@ -768,6 +810,7 @@ export async function buildRuntime({
       const firstLine = (probe.stdout || '').trim().split(/\r?\n/)[0]?.trim();
       if (probe.status === 0 && firstLine) version = firstLine;
     } catch { /* 用锁里的版本 */ }
+    await assertRuntimeBundles(stagedBin, { env, run, binaryName });
 
     await writeFile(join(stageShareDir, 'VERSION'), `${version}\n`);
     binarySha256 = await sha256RegularFile(stagedBin);

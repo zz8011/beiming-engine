@@ -111,7 +111,7 @@ fn copied(f: &Path, sdk: &Path, to_motion: &str) -> Option<String> {
     let mut parts = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned());
     let (pkg, _src) = (parts.next()?, parts.next()?);
     let rest = parts.collect::<Vec<_>>().join("/");
-    Some(if pkg == "raea" || pkg == "beiming-r3d" || pkg == "beiming_r3d" { format!("{to_motion}/{rest}") } else { format!("{}{pkg}/{rest}", to_motion.strip_suffix("motion").unwrap_or(to_motion)) })
+    Some(if pkg == "r3d" || pkg == "beiming-r3d" || pkg == "beiming_r3d" { format!("{to_motion}/{rest}") } else { format!("{}{pkg}/{rest}", to_motion.strip_suffix("motion").unwrap_or(to_motion)) })
 }
 
 /// The packages the SDK's code moved into, that a bundle may import (docs/sdk.feature S1d), as sdk/tsconfig.base.json

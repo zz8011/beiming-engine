@@ -68,7 +68,7 @@ impl EditResolve {
         let pkg = parts.next()?.as_os_str().to_string_lossy().into_owned();
         // its src/
         parts.next()?;
-        let copy = self.0.work.join(if pkg == "raea" || pkg == "beiming-r3d" || pkg == "beiming_r3d" { "motion" } else { pkg.as_str() }).join(parts.as_path());
+        let copy = self.0.work.join(if pkg == "r3d" || pkg == "beiming-r3d" || pkg == "beiming_r3d" { "motion" } else { pkg.as_str() }).join(parts.as_path());
         copy.is_file().then_some(copy)
     }
 }
