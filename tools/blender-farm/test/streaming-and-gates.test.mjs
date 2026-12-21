@@ -185,11 +185,17 @@ test('7 类负样本门禁：每类至少 1–2 个负样本全部 fail-closed �
   // 逐类负样本验证（全部返回 ok:false 与非 0 exitCode）
   const classResults = {};
 
-  // 1) missing_artifact_or_frame：192 帧缺第 77 帧 + 缺 MP4 + symlink 逃逸
+  // 1) missing_artifact_or_frame：192 帧缺第 77 帧 + 重复帧 + 越界帧 + 非整数帧 + 缺 MP4 + symlink 逃逸
   const f192 = Array.from({ length: 192 }, (_, i) => i).filter(i => i !== 77);
   const g1a = checkMissingArtifactOrFrame({ rootDir: goodDir, expectedFrom: 0, expectedTo: 192, frames: f192, mp4Path: goodMp4 });
   const g1b = checkMissingArtifactOrFrame({ rootDir: goodDir, expectedFrom: 0, expectedTo: 2, frames: [0, 1], mp4Path: path.join(goodDir, 'nope.mp4') });
   const g1c = checkMissingArtifactOrFrame({ rootDir: path.join(dir, 'no_such_root'), expectedFrom: 0, expectedTo: 2, frames: [0, 1], mp4Path: 'out.mp4' });
+  const g1Dup = checkMissingArtifactOrFrame({ rootDir: goodDir, expectedFrom: 0, expectedTo: 2, frames: [0, 0, 1], mp4Path: goodMp4 });
+  const g1OobHi = checkMissingArtifactOrFrame({ rootDir: goodDir, expectedFrom: 0, expectedTo: 2, frames: [0, 1, 2], mp4Path: goodMp4 });
+  const g1OobLo = checkMissingArtifactOrFrame({ rootDir: goodDir, expectedFrom: 0, expectedTo: 2, frames: [-1, 0, 1], mp4Path: goodMp4 });
+  const g1Float = checkMissingArtifactOrFrame({ rootDir: goodDir, expectedFrom: 0, expectedTo: 2, frames: [0, 1.5, 1], mp4Path: goodMp4 });
+  const g1Str = checkMissingArtifactOrFrame({ rootDir: goodDir, expectedFrom: 0, expectedTo: 2, frames: [0, '1', 1], mp4Path: goodMp4 });
+  const g1NonArr = checkMissingArtifactOrFrame({ rootDir: goodDir, expectedFrom: 0, expectedTo: 2, frames: '0,1', mp4Path: goodMp4 });
   const outsideFile = path.join(dir, 'outside.mp4');
   fs.writeFileSync(outsideFile, Buffer.alloc(16, 2));
   const linkMp4 = path.join(goodDir, `${runId}_escape.mp4`);
@@ -200,12 +206,34 @@ test('7 类负样本门禁：每类至少 1–2 个负样本全部 fail-closed �
     g1EscapeOk = !checkMissingArtifactOrFrame({ rootDir: goodDir, expectedFrom: 0, expectedTo: 2, frames: [0, 1], mp4Path: linkMp4 }).ok;
     fs.unlinkSync(linkMp4);
   }
-  classResults.missing_artifact_or_frame = !g1a.ok && g1a.exitCode !== 0 && g1a.details.missing.includes(77) && !g1b.ok && g1b.exitCode !== 0 && !g1c.ok && g1c.exitCode === 4 && g1EscapeOk;
+  const g1FrameGuards = !g1Dup.ok && g1Dup.exitCode === 4 && g1Dup.details.reason === 'duplicate_frame_record' && g1Dup.details.duplicates.includes(0)
+    && !g1OobHi.ok && g1OobHi.exitCode === 4 && g1OobHi.details.reason === 'out_of_range_frame_record'
+    && !g1OobLo.ok && g1OobLo.exitCode === 4 && g1OobLo.details.reason === 'out_of_range_frame_record'
+    && !g1Float.ok && g1Float.exitCode === 4 && g1Float.details.reason === 'invalid_frame_record'
+    && !g1Str.ok && g1Str.exitCode === 4 && g1Str.details.reason === 'invalid_frame_record'
+    && !g1NonArr.ok && g1NonArr.exitCode === 4 && g1NonArr.details.reason === 'invalid_frame_record';
+  classResults.missing_artifact_or_frame = !g1a.ok && g1a.exitCode !== 0 && g1a.details.missing.includes(77) && !g1b.ok && g1b.exitCode !== 0 && !g1c.ok && g1c.exitCode === 4 && g1FrameGuards && g1EscapeOk;
 
-  // 2) all_tests_skipped_or_zero_samples：0 样本 + 全部 skipped
+  // 2) all_tests_skipped_or_zero_samples：0 样本 + 全部 skipped + 计数器不守恒 + 负数/小数/非安全整数
   const g2a = checkZeroSamplesOrAllSkipped({ totalSamples: 0, passed: 0, skipped: 0 });
   const g2b = checkZeroSamplesOrAllSkipped({ totalSamples: 10, passed: 0, skipped: 10 });
-  classResults.all_tests_skipped_or_zero_samples = !g2a.ok && g2a.exitCode !== 0 && !g2b.ok && g2b.exitCode !== 0;
+  const g2Unaccounted = checkZeroSamplesOrAllSkipped({ totalSamples: 100, passed: 1, skipped: 0, failed: 0 });
+  const g2Over = checkZeroSamplesOrAllSkipped({ totalSamples: 10, passed: 8, skipped: 3, failed: 0 });
+  const g2FailOver = checkZeroSamplesOrAllSkipped({ totalSamples: 10, passed: 10, skipped: 0, failed: 1 });
+  const g2BadCounters = [
+    { totalSamples: 10, passed: 11, skipped: -1, failed: 0 },
+    { totalSamples: 10, passed: 10, skipped: 0, failed: -1 },
+    { totalSamples: 10, passed: 9.5, skipped: 0.5, failed: 0 },
+    { totalSamples: 10.5, passed: 10.5, skipped: 0, failed: 0 },
+    { totalSamples: -1, passed: 0, skipped: 0, failed: 0 },
+    { totalSamples: Number.MAX_SAFE_INTEGER + 2, passed: Number.MAX_SAFE_INTEGER + 2, skipped: 0, failed: 0 },
+    { totalSamples: 10, passed: '10', skipped: 0, failed: 0 },
+  ].map(c => checkZeroSamplesOrAllSkipped(c));
+  const g2Guards = !g2Unaccounted.ok && g2Unaccounted.exitCode === 4 && g2Unaccounted.details.reason === 'inconsistent_sample_counters'
+    && !g2Over.ok && g2Over.exitCode === 4 && g2Over.details.reason === 'inconsistent_sample_counters'
+    && !g2FailOver.ok && g2FailOver.exitCode === 4 && g2FailOver.details.reason === 'inconsistent_sample_counters'
+    && g2BadCounters.every(r => !r.ok && r.exitCode === 4 && r.details.reason === 'invalid_sample_counter');
+  classResults.all_tests_skipped_or_zero_samples = !g2a.ok && g2a.exitCode !== 0 && !g2b.ok && g2b.exitCode !== 0 && g2Guards;
 
   // 3) missing_runtime_or_gpu：缺工具 + 无可用后端
   const g3a = checkMissingRuntimeOrGpu({ requiredTools: ['blender', 'ffmpeg', 'oiiotool'], probeTool: t => t !== 'oiiotool', backends: ['OPTIX'] });
@@ -254,6 +282,13 @@ test('7 类负样本门禁：每类至少 1–2 个负样本全部 fail-closed �
   assert.equal(combinedFail.denominator, 7);
   assert.equal(combinedFail.failed, 1);
   assert.equal(combinedFail.exitCode, 4);
+
+  const dupFrameCombined = evaluateNegativeGates({ ...validInput, artifact: { ...validInput.artifact, expectedTo: 2, frames: [0, 0, 1] } });
+  assert.equal(dupFrameCombined.ok, false);
+  assert.equal(dupFrameCombined.exitCode, 4);
+  const badSumCombined = evaluateNegativeGates({ ...validInput, samples: { totalSamples: 100, passed: 1, skipped: 0, failed: 0 } });
+  assert.equal(badSumCombined.ok, false);
+  assert.equal(badSumCombined.exitCode, 4);
 });
 
 // ───────────────────────── 3. cli.mjs --profile streaming 集成 ─────────────────────────

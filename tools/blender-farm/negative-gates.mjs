@@ -29,8 +29,18 @@ export function resolveWithinRoot(rootDir, targetPath) {
 
 export function checkMissingArtifactOrFrame({ rootDir, expectedFrom = 0, expectedTo = 0, frames = [], mp4Path } = {}) {
   const gate = 'missing_artifact_or_frame';
-  if (!Number.isInteger(expectedFrom) || !Number.isInteger(expectedTo) || expectedTo <= expectedFrom) return fail(gate, `非法帧区间 [${expectedFrom}, ${expectedTo})`);
-  const present = new Set(frames.filter(Number.isInteger));
+  if (!Number.isSafeInteger(expectedFrom) || !Number.isSafeInteger(expectedTo) || expectedTo <= expectedFrom) return fail(gate, `非法帧区间 [${expectedFrom}, ${expectedTo})`);
+  if (!Array.isArray(frames)) return fail(gate, 'invalid_frame_record：frames 必须是数组', { reason: 'invalid_frame_record' });
+  const present = new Set(), duplicates = [], invalid = [], outOfRange = [];
+  for (const f of frames) {
+    if (!Number.isSafeInteger(f)) invalid.push(f);
+    else if (f < expectedFrom || f >= expectedTo) outOfRange.push(f);
+    else if (present.has(f)) duplicates.push(f);
+    else present.add(f);
+  }
+  if (invalid.length) return fail(gate, `invalid_frame_record：发现 ${invalid.length} 条非整数帧记录`, { reason: 'invalid_frame_record', invalid: invalid.slice(0, 20) });
+  if (outOfRange.length) return fail(gate, `out_of_range_frame_record：发现 ${outOfRange.length} 条越界帧（区间 [${expectedFrom}, ${expectedTo})）`, { reason: 'out_of_range_frame_record', outOfRange: outOfRange.slice(0, 20) });
+  if (duplicates.length) return fail(gate, `duplicate_frame_record：发现 ${duplicates.length} 条重复帧（首帧 ${duplicates[0]}）`, { reason: 'duplicate_frame_record', duplicates: duplicates.slice(0, 20) });
   const missing = [];
   for (let f = expectedFrom; f < expectedTo; f++) if (!present.has(f)) missing.push(f);
   if (missing.length) return fail(gate, `缺帧 ${missing.length} 帧（首帧 ${missing[0]}）`, { missing });
@@ -47,8 +57,11 @@ export function checkMissingArtifactOrFrame({ rootDir, expectedFrom = 0, expecte
 
 export function checkZeroSamplesOrAllSkipped({ totalSamples = 0, passed = 0, skipped = 0, failed = 0 } = {}) {
   const gate = 'all_tests_skipped_or_zero_samples';
-  if (!Number.isInteger(totalSamples) || totalSamples <= 0) return fail(gate, `样本分母为 0（totalSamples=${totalSamples}）`, { totalSamples });
-  if (failed > 0) return fail(gate, `存在失败样本（failed=${failed}）`, { totalSamples, passed, skipped, failed });
+  const counters = { totalSamples, passed, skipped, failed };
+  if ([totalSamples, passed, skipped, failed].some(n => !Number.isSafeInteger(n) || n < 0)) return fail(gate, '样本计数器必须为非负安全整数', { reason: 'invalid_sample_counter', ...counters });
+  if (totalSamples <= 0) return fail(gate, `样本分母为 0（totalSamples=${totalSamples}）`, { totalSamples });
+  if (passed + skipped + failed !== totalSamples) return fail(gate, `样本计数器不守恒（${passed}+${skipped}+${failed}!=${totalSamples}）`, { reason: 'inconsistent_sample_counters', ...counters });
+  if (failed > 0) return fail(gate, `存在失败样本（failed=${failed}）`, counters);
   if (passed <= 0 || skipped >= totalSamples) return fail(gate, `全部跳过或零通过（passed=${passed}, skipped=${skipped}/${totalSamples}）`, { totalSamples, passed, skipped });
   return pass(gate, { totalSamples, passed, skipped });
 }
