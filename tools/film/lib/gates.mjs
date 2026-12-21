@@ -55,8 +55,8 @@ export async function productionLib() {
   return lib;
 }
 
-// 作品描述包看到的作品对象（它的 loadFilm 读不懂或跳过读盘时退回 filmView(film)）
-async function resolveFilm(L, film) {
+// 作品描述包看到的作品对象（它的 loadFilm 读不懂或跳过读盘时退回 filmView(film)）。片型表（commands/stats.mjs）也用它：审片记录算不算数只有这一个口径
+export async function resolveFilm(L, film) {
   if (!skipFilmLoad && L?.film) {
     try {
       const r = L.film.loadFilm(film.dir);

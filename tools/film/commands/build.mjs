@@ -19,7 +19,7 @@ import { deliverSteps } from '../lib/deliver.mjs';
 import { nativeSteps } from '../lib/native-steps.mjs';
 import { pathtraceSteps } from '../lib/pathtrace-steps.mjs';
 import { pageSteps } from '../../../engine/render/build.mjs';
-import { gateStatus, assertFinalAllowed, assertPreviousFinalReviewed, recordWaivers, GATES } from '../lib/gates.mjs';
+import { gateStatus, assertFinalAllowed, assertPreviousFinalReviewed, previousFinal as previousFinalOf, recordWaivers, GATES } from '../lib/gates.mjs';
 import { writeFinalSummary } from '../lib/finals.mjs';
 import { envelope } from '../lib/output.mjs';
 
@@ -231,6 +231,8 @@ export async function runBuild(kind, opts, positionals, command = kind) {
   ctx.finalSummary = writeFinalSummary(ctx.film.dir, body)?.path || null;
   if (error) {
     error.runJson = rel(path.join(ctx.run.dir, 'run.json')); error.outputs = withRunJson(ctx); error.warnings = ctx.warnings;
+    // 没过机器 QA 的终渲也留了摘要：说出来，免得它没跟着作品提交
+    if (ctx.finalSummary) error.hint = `${error.hint ? `${error.hint}；` : ''}这次终渲的摘要已写到 ${rel(ctx.finalSummary)}（随作品提交）`;
     const u = usageData(ctx);
     if (u) error.data = { ...(error.data || {}), ...u };
     throw error;
@@ -294,6 +296,7 @@ export function summarize(ctx, body) {
   if (body.filmEffective) lines.push(`  生效描述   ${body.filmEffective.path}（${body.filmEffective.changes.join('；')}）`);
   if (ctx.kind === 'animatic') lines.push(`下一步：把 animatic.mp4 与 contact.jpg 给用户看；用户认可后 beiming film review approve animatic ${ctx.film.relDir} --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"`);
   else if (ctx.sizeWork) lines.push(`下一步：这是改画幅的工作版，不能交付。要交付按档位出：beiming film build ${ctx.film.relDir} --profile <档位>`);
+  else if (!ctx.final && ctx.unreviewedFinal) lines.push(`下一步：这是工作版。上一版终渲 ${ctx.unreviewedFinal} 还没有结论，重出终渲前先记：beiming film review note final ${ctx.film.relDir} --run ${ctx.unreviewedFinal} --note "<结论>"（用户看过的按原话记 beiming film review approve|reject final ${ctx.film.relDir} --run ${ctx.unreviewedFinal} …）`);
   else if (!ctx.final) lines.push(`下一步：这是工作版。终渲：beiming film build ${ctx.film.relDir} --final（默认直接终渲并跑机器质检；要逐步请人审片，加 --delivery-mode review）`);
   else lines.push(`下一步：成片给用户看；用户认可后 beiming film review approve final ${ctx.film.relDir} --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"，之后才能称「已交付」。要重出这一版，先记下它的结论（用户打回用 review reject，agent 自己的判断用 review note final ${ctx.film.relDir} --run ${ctx.run.id}）`);
   if (ctx.warnings.length) lines.push(`警告 ${ctx.warnings.length} 条（--json 看全部）：${ctx.warnings.slice(0, 3).map(w => w.message).join('；')}${ctx.warnings.length > 3 ? ' …' : ''}`);
@@ -302,6 +305,11 @@ export function summarize(ctx, body) {
 
 export async function buildCommand(opts, positionals, kind = 'build', command = kind) {
   const { ctx, body } = await runBuild(kind, opts, positionals, command);
+  // 工作版的「下一步」：同一档位的上一版终渲还没有结论时先记结论，不叫人直接终渲（照做会被拒）；措辞与 film status 一致
+  if (kind === 'build' && !ctx.final && !ctx.sizeWork) {
+    const prev = await previousFinalOf(ctx.film, ctx.profile.id);
+    ctx.unreviewedFinal = prev?.blocked ? prev.runId : null;
+  }
   return {
     env: envelope({ command: `film ${command}`, exitCode: 0, outputs: withRunJson(ctx), runJson: rel(path.join(ctx.run.dir, 'run.json')), warnings: ctx.warnings, data: { runId: ctx.run.id, runDir: rel(ctx.run.dir), status: body.status, deliverable: body.deliverable, technicalAcceptance: body.technicalAcceptance.status, filmEffective: body.filmEffective?.path || null, steps: ctx.steps.map(s => ({ id: s.id, status: s.status, seconds: s.seconds })), ...(usageData(ctx) || {}) } }),
     human: summarize(ctx, body),

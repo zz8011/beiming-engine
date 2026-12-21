@@ -27,7 +27,7 @@
 - 用户说「不用看了」才按原话记豁免：`beiming film review waive look,animatic films/<名字> --reason "<理由>" --quote "<原话>" --source "<出处>"`。没有原话就不跳；final 闸不能豁免。
 - 你自己的审片结论只用 `review note`，不放行任何闸。
 - 同一档位重出终渲之前，上一版要先有结论，否则 `build --final` 退出码 4：
-  - 你看过成片后的判断：`beiming film review note final films/<名字> --run <运行号> --note "<结论>"`，问题用 `--issues-file <文件.json>` 记到哪一帧或哪一镜、哪一层。
+  - 你看过成片后的判断：`beiming film review note final films/<名字> --run <运行号> --note "<结论>"`，问题用 `--issues-file <文件.json>` 记到哪一帧或帧段（可再写哪一镜）、哪一层。
   - 用户说了不行：`beiming film review reject final films/<名字> --run <运行号> --quote "<原话>" --source "<出处>" --reviewer "<审阅人>" --issues-file <文件.json> --must-change "<下次必须改什么>"`。原话照录，不替用户写。
   - 上一版机器质检没过，不用补记录。工作版、预演、帧段不受这条限制。
 

@@ -347,6 +347,10 @@ test('automatic delivery: final succeeds without review records and still runs m
   assert.equal(again.json.error.code, 'contract.previous-final-unreviewed');
   assert.ok(again.json.error.message.includes(run.runId));
   assert.deepEqual(fs.readdirSync(path.join(w.dir, 'out')).sort(), outBefore, '被拒时不建运行目录');
+  // 工作版照出；它的「下一步」不叫人直接终渲（照做会被拒），而是先记上一版的结论
+  const draft = runCli(['build', w.rel], opts(sysTmp()));
+  assert.equal(draft.code, 0, draft.stderr.slice(-1500));
+  assert.ok(draft.stdout.includes(`上一版终渲 ${run.runId} 还没有结论`) && !draft.stdout.includes('这是工作版。终渲：'), draft.stdout.slice(-800));
   // agent 看过后记下审片意见（不需要用户原话，automatic 模式不因此变成人工闸）→ 放行；新的一版也留摘要，run.json 记下依据
   const note = runCli(['review', 'note', 'final', w.rel, '--run', run.runId, '--note', '代理检查通过：切点与读字时长达标；重出只为复核封装', '--json'], opts(sysTmp()));
   assert.equal(note.code, 0, note.stderr);

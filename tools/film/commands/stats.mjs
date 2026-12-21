@@ -1,15 +1,17 @@
 // 北冥仓库 · film stats：片型表。只读，把一个目录下全部作品的终渲摘要（<作品>/review/runs/）与审片记录（<作品>/review/）汇成一张表：
 //   片型 = 路线（film.json 必填的 route）+ 作品站的分类（site/data/works-meta.json 的 family；--meta 换别的分类表）。不新造分类：
 //   分类表里没有的作品归「未分类」并点名。
-//   每种片型：作品几部、终渲几版、机器 QA 通过几版、用户认可几部、打回几条、打回集中在哪几层；另列「机器 QA 通过却被用户打回」的版本——
+//   每条路线一行小计，路线下每个分类（一种片型）各一行：作品几部、终渲几版、机器 QA 通过几版、用户认可几部、打回几条、打回集中在哪几层；另列「机器 QA 通过却被用户打回」的版本——
 //   机器检查漏掉、人看出来的问题，是下一轮该补进检查的地方。
 // 只读随作品提交的东西，不读运行目录 out/：换一份检出、对仓库外放作品的目录都能跑。这条规则之前的旧终渲没有摘要，不计入版数。
+// 审片记录算不算数与闸门同一口径（lib/gates.mjs 的 resolveFilm）；目录与 --meta 的相对路径按使用者敲命令时所在的目录算（BEIMING_CWD）。
 import fs from 'node:fs';
 import path from 'node:path';
 import { usage } from '../lib/exit.mjs';
 import { ROOT, rel } from '../lib/repo.mjs';
 import { ROUTE_INFO, normalizeRoute } from '../lib/spec.mjs';
 import { readFinalSummaries } from '../lib/finals.mjs';
+import { productionLib, resolveFilm } from '../lib/gates.mjs';
 import { ISSUE_LAYERS, readReviews, gateVerdict, finalReviewsFor, recordTime } from '../../../engine/production/review.js';
 import { envelope } from '../lib/output.mjs';
 import { readFilmDocument } from '../../../core/foundation/film-json.mjs';
@@ -28,10 +30,11 @@ export const STATS_DOC = {
   usage: ['beiming film stats [目录] [--meta <分类表.json>] [--json]'],
   description: [
     '片型 = 路线（film.json 的 route）+ 作品站的分类（分类表的 family）；分类表里没有的作品归「未分类」并点名。',
-    '每种片型：作品几部、终渲几版、机器 QA 通过几版、用户认可几部（final 闸的现行结论是认可）、打回几条（各道闸的用户否定）、',
+    '每条路线一行小计，路线下每个分类（一种片型）各一行，都给：作品几部、终渲几版、机器 QA 通过几版、用户认可几部（final 闸的现行结论是认可）、打回几条（各道闸的用户否定）、',
     '打回集中在哪几层（打回记录的问题条目 issues[].layer；没带问题条目的算「没有定位到层」）。',
     '另列「机器 QA 通过却被用户打回」的版本：终渲摘要里 QA 通过，又有一条看过这版成片的 final 否定记录。',
     '数据只取随作品提交的两样：终渲摘要 <作品>/review/runs/<run-id>.json 与审片记录 <作品>/review/<闸>-<日期>.json；不读 out/。',
+    '审片记录算不算数与闸门同一口径（不合格的、属于别的作品的不计入，另报条数）。目录与 --meta 的相对路径按敲命令时所在的目录算。',
     '终渲摘要从这条规则生效起才有：之前的旧终渲不计入版数。',
   ],
   examples: ['beiming film stats', 'beiming film stats ../our-films --meta ../our-films/families.json --json'],
@@ -39,8 +42,8 @@ export const STATS_DOC = {
 };
 
 // 分类表：{ families: [{ key, title }], works: { <作品 id>: { family } } }。默认那份不在（单独安装的包）时当作空表；--meta 指定的读不了是用法错误
-function readMeta(file) {
-  const f = path.resolve(file || path.join(ROOT, DEFAULT_META));
+function readMeta(file, base) {
+  const f = file ? path.resolve(base, file) : path.join(ROOT, DEFAULT_META);
   if (!file && !fs.existsSync(f)) return { file: null, families: [], works: {} };
   let v;
   try { v = JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')); } catch (e) { throw usage(`分类表读不了：${file || DEFAULT_META}（${e.code === 'ENOENT' ? '文件不存在' : e.message}）`, '给一个 JSON 文件：{ "families": [{ "key", "title" }], "works": { "<作品 id>": { "family": "<key>" } } }'); }
@@ -52,13 +55,15 @@ const count = (map, k, n = 1) => { map[k] = (map[k] || 0) + n; };
 const byCount = map => Object.fromEntries(Object.entries(map).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])));
 
 // 一部作品的数字：只读 film.json、review/runs/ 与 review/
-function filmRow(dir, name, meta, warnings) {
+async function filmRow(dir, name, meta, warnings, L) {
   let raw = null;
   try { raw = readFilmDocument(path.join(dir, 'film.json'), { stripBom: true }).value; } catch (e) { warnings.push({ code: 'film-json-unreadable', message: `${name}/film.json 读不懂（${e.message}）：按路线未知计` }); }
   const id = typeof raw?.id === 'string' && raw.id.trim() ? raw.id : name;
   const family = meta.works[id]?.family ?? meta.works[name]?.family ?? null;
   const summaries = readFinalSummaries(dir).map(x => x.summary);
-  const { records } = readReviews(dir, { film: null });
+  // 审片记录算不算数与闸门同一口径（lib/gates.mjs 的 resolveFilm）：记录得属于这部作品，问题条目的帧与镜头得在作品里
+  const film = await resolveFilm(L, { dir, id, raw: raw || {} });
+  const { records } = readReviews(dir, { film });
   const valid = records.filter(r => r.valid);
   const rejects = valid.filter(r => r.record.decision === 'reject');
   const layers = {};
@@ -74,7 +79,7 @@ function filmRow(dir, name, meta, warnings) {
     family: meta.families.some(f => f.key === family) ? family : null,
     finals: summaries.length, finalsQaPassed: summaries.filter(x => x.qa?.status === 'passed').length,
     reviews: valid.length, invalidReviews: records.length - valid.length,
-    approved: gateVerdict(records, 'final', null).status === 'approved',
+    approved: gateVerdict(records, 'final', film).status === 'approved',
     rejects: rejects.length, unlocatedRejects: rejects.filter(r => !(r.record.issues || []).some(x => x?.layer)).length,
     rejectLayers: layers, passedButRejected,
   };
@@ -83,25 +88,31 @@ function filmRow(dir, name, meta, warnings) {
 const sum = (rows, k) => rows.reduce((n, r) => n + r[k], 0);
 
 export async function statsCommand(opts, positionals) {
-  const root = path.resolve(positionals[0] || path.join(ROOT, 'films'));
+  // 相对路径按使用者敲命令时所在的目录算：beiming 入口在仓库根起这个进程，敲命令的目录留在 BEIMING_CWD（仓库外放作品的目录常这样用）
+  const base = process.env.BEIMING_CWD || process.cwd();
+  const root = positionals[0] ? path.resolve(base, positionals[0]) : path.join(ROOT, 'films');
   if (!isDir(root)) throw usage(`目录不存在：${positionals[0] || 'films/'}`, '给放作品的目录：每个带 film.json 的子目录算一部作品');
-  const meta = readMeta(opts.meta);
+  const meta = readMeta(opts.meta, base);
   const warnings = [];
-  const rows = fs.readdirSync(root).filter(n => !n.startsWith('.')).sort()
-    .filter(n => isDir(path.join(root, n)) && fs.existsSync(path.join(root, n, 'film.json')))
-    .map(n => filmRow(path.join(root, n), n, meta, warnings));
+  const L = await productionLib();
+  const rows = [];
+  for (const n of fs.readdirSync(root).filter(n => !n.startsWith('.')).sort()) {
+    if (isDir(path.join(root, n)) && fs.existsSync(path.join(root, n, 'film.json'))) rows.push(await filmRow(path.join(root, n), n, meta, warnings, L));
+  }
   rows.sort((a, b) => a.id.localeCompare(b.id));
 
   const familyTitle = key => meta.families.find(f => f.key === key)?.title ?? '未分类';
-  const types = [...new Set(rows.map(r => r.route))].sort((a, b) => (a === null) - (b === null) || String(a).localeCompare(String(b))).map(route => {
-    const mine = rows.filter(r => r.route === route);
+  // 一组作品的数字：路线一行（小计）与路线下每个分类一行（片型 = 路线 + 分类）用同一份算法
+  const tally = mine => {
     const layers = {};
     for (const r of mine) for (const [k, n] of Object.entries(r.rejectLayers)) count(layers, k, n);
-    const families = [...meta.families.map(f => f.key), null].map(key => ({ key, title: familyTitle(key), films: mine.filter(r => r.family === key).map(r => r.id) })).filter(f => f.films.length);
-    return {
-      route, brand: route ? ROUTE_INFO[route].brand : '路线未知', films: mine.length, finals: sum(mine, 'finals'), finalsQaPassed: sum(mine, 'finalsQaPassed'),
-      approvedFilms: mine.filter(r => r.approved).length, rejects: sum(mine, 'rejects'), unlocatedRejects: sum(mine, 'unlocatedRejects'), rejectLayers: byCount(layers), families,
-    };
+    return { finals: sum(mine, 'finals'), finalsQaPassed: sum(mine, 'finalsQaPassed'), approvedFilms: mine.filter(r => r.approved).length, rejects: sum(mine, 'rejects'), unlocatedRejects: sum(mine, 'unlocatedRejects'), rejectLayers: byCount(layers) };
+  };
+  const types = [...new Set(rows.map(r => r.route))].sort((a, b) => (a === null) - (b === null) || String(a).localeCompare(String(b))).map(route => {
+    const mine = rows.filter(r => r.route === route);
+    const families = [...meta.families.map(f => f.key), null].map(key => [key, mine.filter(r => r.family === key)]).filter(([, group]) => group.length)
+      .map(([key, group]) => ({ key, title: familyTitle(key), films: group.map(r => r.id), ...tally(group) }));
+    return { route, brand: route ? ROUTE_INFO[route].brand : '路线未知', films: mine.length, ...tally(mine), families };
   });
   const totals = {
     films: rows.length, finals: sum(rows, 'finals'), finalsQaPassed: sum(rows, 'finalsQaPassed'),
@@ -116,7 +127,7 @@ export async function statsCommand(opts, positionals) {
     const parts = Object.entries(layers).map(([k, n]) => `${ISSUE_LAYERS[k] || k}（${k}）${n}`);
     return `${parts.length ? parts.join('、') : '—'}${unlocated ? `；另有 ${unlocated} 条没有定位到层` : ''}`;
   };
-  const shownRoot = rel(root).startsWith('..') ? root : `${rel(root)}/`;
+  const shownRoot = rel(root).startsWith('..') ? root : `${rel(root) || '.'}/`;
   const lines = [
     `片型表：${shownRoot}`,
     `${totals.films} 部作品 · 终渲 ${totals.finals} 版，其中机器 QA 通过 ${totals.finalsQaPassed} 版 · 用户认可 ${totals.approvedFilms} 部`,
@@ -125,10 +136,13 @@ export async function statsCommand(opts, positionals) {
   for (const t of types) {
     lines.push('', `${t.brand}${t.route ? `（${t.route}）` : ''}：作品 ${t.films} 部 · 终渲 ${t.finals} 版 · 机器 QA 通过 ${t.finalsQaPassed} 版 · 用户认可 ${t.approvedFilms} 部 · 打回 ${t.rejects} 条`);
     if (t.rejects) lines.push(`  打回集中在：${layerText(t.rejectLayers, t.unlocatedRejects)}`);
-    for (const f of t.families) lines.push(`  ${f.title}（${f.films.length} 部）：${f.films.join('、')}`);
+    for (const f of t.families) {
+      lines.push(`  ${f.title}：作品 ${f.films.length} 部（${f.films.join('、')}）· 终渲 ${f.finals} 版 · 机器 QA 通过 ${f.finalsQaPassed} 版 · 用户认可 ${f.approvedFilms} 部 · 打回 ${f.rejects} 条`);
+      if (f.rejects) lines.push(`    打回集中在：${layerText(f.rejectLayers, f.unlocatedRejects)}`);
+    }
   }
   if (passedButRejected.length) {
-    lines.push('', `机器 QA 通过却被用户打回（${new Set(passedButRejected.map(x => `${x.film} ${x.runId}`)).size} 版，${passedButRejected.length} 条打回）：`);
+    lines.push('', `机器 QA 通过却被用户打回（${new Set(passedButRejected.map(x => `${x.film} ${x.runId}`)).size} 版，${new Set(passedButRejected.map(x => `${x.film} ${x.record}`)).size} 条打回）：`);
     for (const x of passedButRejected) lines.push(`  ${x.film}  ${x.runId}  「${x.quote}」${x.layers.length ? `  层：${x.layers.map(k => ISSUE_LAYERS[k] || k).join('、')}` : '  没有定位到层'}${x.mustChange ? `  下次必须改：${x.mustChange}` : ''}  ${x.record}`);
   }
   if (unclassified.length) lines.push('', `没有分类的作品 ${unclassified.length} 部（分类表${meta.file ? ` ${rel(meta.file).startsWith('..') ? meta.file : rel(meta.file)} ` : ''}里没有它们，只能分到路线这一层）：${unclassified.join('、')}`);
