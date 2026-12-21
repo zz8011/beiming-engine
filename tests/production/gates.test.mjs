@@ -4,10 +4,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadFilm } from '../../engine/production/film.js';
-import { buildReview, gateVerdict, readReviews, validateReview, writeReview } from '../../engine/production/review.js';
+import { buildReview, gateVerdict, previousFinalVerdict, readReviews, validateReview, writeReview } from '../../engine/production/review.js';
 import {
   GateError, assertDelivered as rawAssertDelivered, assertFinalAllowed as rawAssertFinalAllowed, creativeAcceptanceOf, deliveryLabel, filmStatus as rawFilmStatus, findUnbackedClaims, validateRunRecord,
 } from '../../engine/production/state.js';
@@ -472,9 +472,166 @@ test('重出终渲：同一档位最近一版终渲（随作品提交的摘要�
     assert.equal(runFilm(['gate', t.dir, 'final']).status, 0);
     // review 模式：人工闸照旧先看 look / animatic
     assert.throws(() => assertFinalAllowed(t.dir), e => /look/.test(e.message));
-    // 手改坏的摘要不算数，也不让状态计算出错
-    writeFileSync(join(t.dir, 'review', 'runs', '20261231-000000-aaaaaaa1.json'), '{ 不是 JSON');
-    writeFileSync(join(t.dir, 'review', 'runs', '20261231-000000-aaaaaaa2.json'), JSON.stringify({ runId: '20261231-000000-aaaaaaa2', profile: 'web-1080p24', qa: { status: 'passed' }, files: [null] }));
-    assert.equal(rawFilmStatus(t.dir).previousFinal.runId, v2);
+    // 损坏或结构非法的摘要必须 fail-closed（blocked=true），严禁静默跳过或回落到旧摘要 v2
+    const badJson = join(t.dir, 'review', 'runs', '20261231-000000-aaaaaaa1.json');
+    const badShape = join(t.dir, 'review', 'runs', '20261231-000000-aaaaaaa2.json');
+    writeFileSync(badJson, '{ 不是 JSON');
+    writeFileSync(badShape, JSON.stringify({ runId: '20261231-000000-aaaaaaa2', film: 'tfilm', profile: 'web-1080p24', qa: { status: 'passed' }, files: [null] }));
+    const failClosed = rawFilmStatus(t.dir);
+    assert.equal(failClosed.canFinal, false);
+    assert.equal(failClosed.previousFinal.blocked, true);
+    assert.match(failClosed.previousFinal.reason, /20261231-000000-aaaaaaa1\.json/);
+    assert.match(failClosed.previousFinal.reason, /20261231-000000-aaaaaaa2\.json/);
+    assert.throws(() => rawAssertFinalAllowed(t.dir), e => e instanceof GateError && e.exitCode === 4 && /aaaaaaa1\.json/.test(e.message));
+  } finally { t.cleanup(); }
+});
+
+test('P1-1 fail-closed：review/runs/ 存在损坏 JSON、非法结构或非法文件类型时一律阻断，不回落旧摘要', () => {
+  const t = tempFilm();
+  try {
+    const dir = join(t.dir, 'review', 'runs');
+    mkdirSync(dir, { recursive: true });
+    const v1 = '20261220-020000-abcdef12';
+    writeFileSync(join(dir, `${v1}.json`), JSON.stringify({ schemaVersion: 1, film: 'tfilm', runId: v1, profile: 'web-1080p24', files: [{ file: 'master.mp4', kind: 'master', sha256: sha('ok') }], qa: { status: 'failed' } }));
+    assert.equal(rawAssertFinalAllowed(t.dir).canFinal, true);
+
+    const cases = [
+      ['corrupt.json', '{ broken json'],
+      ['array.json', '[]'],
+      ['primitive.json', '"hello"'],
+      ['null.json', 'null'],
+      ['missing-runid.json', JSON.stringify({ film: 'tfilm', profile: 'web-1080p24', files: [{ file: 'master.mp4', sha256: sha('x') }], qa: { status: 'failed' } })],
+      ['bad-sha.json', JSON.stringify({ film: 'tfilm', runId: '20261221-000000-abcdef12', profile: 'web-1080p24', files: [{ file: 'master.mp4', sha256: 'not-a-sha' }], qa: { status: 'failed' } })],
+    ];
+    for (const [name, body] of cases) {
+      const f = join(dir, name);
+      writeFileSync(f, body);
+      const s = rawFilmStatus(t.dir);
+      assert.equal(s.canFinal, false, name);
+      assert.equal(s.previousFinal.blocked, true, name);
+      assert.ok(s.previousFinal.reason.includes(name), `${name}: ${s.previousFinal.reason}`);
+      assert.throws(() => rawAssertFinalAllowed(t.dir), e => e instanceof GateError && e.exitCode === 4 && e.message.includes(name), name);
+      rmSync(f);
+    }
+
+    // 目录伪装成 .json 摘要文件：跨平台均须 fail-closed
+    const dirJson = join(dir, 'subdir.json');
+    mkdirSync(dirJson);
+    const ds = rawFilmStatus(t.dir);
+    assert.equal(ds.canFinal, false);
+    assert.equal(ds.previousFinal.blocked, true);
+    assert.match(ds.previousFinal.reason, /subdir\.json/);
+    rmSync(dirJson, { recursive: true, force: true });
+
+    // 符号链接伪装成 .json 摘要文件（平台允许创建符号链接时必红）
+    const linkJson = join(dir, 'link.json');
+    let linked = false;
+    try { symlinkSync(join(dir, `${v1}.json`), linkJson); linked = true; } catch { /* Windows 无符号链接权限 */ }
+    if (linked) {
+      const ls = rawFilmStatus(t.dir);
+      assert.equal(ls.canFinal, false);
+      assert.equal(ls.previousFinal.blocked, true);
+      assert.match(ls.previousFinal.reason, /link\.json.*符号链接/);
+      rmSync(linkJson);
+    }
+  } finally { t.cleanup(); }
+});
+
+test('P1-1 fail-closed：review/runs/ 存在不可读文件（chmod 000）时一律阻断', (ctx) => {
+  const t = tempFilm();
+  const dir = join(t.dir, 'review', 'runs');
+  const file = join(dir, '20261221-000000-unreadable.json');
+  try {
+    mkdirSync(dir, { recursive: true });
+    const v1 = '20261220-020000-abcdef12';
+    writeFileSync(join(dir, `${v1}.json`), JSON.stringify({ schemaVersion: 1, film: 'tfilm', runId: v1, profile: 'web-1080p24', files: [{ file: 'master.mp4', kind: 'master', sha256: sha('ok') }], qa: { status: 'failed' } }));
+    writeFileSync(file, JSON.stringify({ schemaVersion: 1, film: 'tfilm', runId: '20261221-000000-unreadable', profile: 'web-1080p24', files: [{ file: 'master.mp4', kind: 'master', sha256: sha('bad') }], qa: { status: 'failed' } }));
+    if (process.platform === 'win32') { ctx.skip('Windows 不支持 POSIX chmod 000 模拟 EACCES'); return; }
+    chmodSync(file, 0o000);
+    let denied = false;
+    try { readFileSync(file, 'utf8'); } catch (e) { denied = e.code === 'EACCES' || e.code === 'EPERM'; }
+    if (!denied) { ctx.skip('当前用户（如 root）对 chmod 000 仍有读权限，跳过以免假通过'); return; }
+    const s = rawFilmStatus(t.dir);
+    assert.equal(s.canFinal, false);
+    assert.equal(s.previousFinal.blocked, true);
+    assert.match(s.previousFinal.reason, /unreadable\.json/);
+    assert.throws(() => rawAssertFinalAllowed(t.dir), e => e instanceof GateError && e.exitCode === 4 && /unreadable\.json/.test(e.message));
+  } finally {
+    try { chmodSync(file, 0o644); } catch { /* 已删或不支持 */ }
+    t.cleanup();
+  }
+});
+
+test('P1-2 fail-closed：摘要缺 qa 或 qa.status 为非法枚举时一律阻断', () => {
+  const t = tempFilm();
+  try {
+    const dir = join(t.dir, 'review', 'runs');
+    mkdirSync(dir, { recursive: true });
+    const base = { schemaVersion: 1, film: 'tfilm', runId: '20261221-020000-abcdef12', profile: 'web-1080p24', files: [{ file: 'master.mp4', kind: 'master', sha256: sha('qa') }] };
+    const invalidQas = [
+      ['missing-qa', { ...base }],
+      ['qa-null', { ...base, qa: null }],
+      ['qa-array', { ...base, qa: [] }],
+      ['qa-PASSED', { ...base, qa: { status: 'PASSED' } }],
+      ['qa-ok', { ...base, qa: { status: 'ok' } }],
+      ['qa-empty', { ...base, qa: { status: '' } }],
+      ['qa-not-run', { ...base, qa: { status: 'not-run' } }],
+      ['qa-blocked', { ...base, qa: { status: 'blocked' } }],
+      ['qa-number', { ...base, qa: { status: 1 } }],
+      ['qa-undefined', { ...base, qa: {} }],
+    ];
+    for (const [label, body] of invalidQas) {
+      const f = join(dir, '20261221-020000-abcdef12.json');
+      writeFileSync(f, JSON.stringify(body));
+      const s = rawFilmStatus(t.dir);
+      assert.equal(s.canFinal, false, label);
+      assert.equal(s.previousFinal.blocked, true, label);
+      assert.match(s.previousFinal.reason, /qa/, label);
+      assert.throws(() => rawAssertFinalAllowed(t.dir), e => e instanceof GateError && e.exitCode === 4, label);
+    }
+  } finally { t.cleanup(); }
+});
+
+test('P1-3 fail-closed：--profile 空串、纯空白、非法值在 CLI 与状态机均拒绝，不绕过门禁', () => {
+  const t = tempFilm();
+  try {
+    const dir = join(t.dir, 'review', 'runs');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, '20261221-020000-abcdef12.json'), JSON.stringify({
+      schemaVersion: 1, film: 'tfilm', runId: '20261221-020000-abcdef12', profile: 'web-1080p24',
+      files: [{ file: 'master.mp4', kind: 'master', sha256: sha('p') }], qa: { status: 'passed' },
+    }));
+    for (const bad of ['', '   ', 'unknown-profile', 'toString']) {
+      const cli = runFilm(['gate', t.dir, 'final', '--profile', bad, '--json']);
+      assert.equal(cli.status, 2, `CLI --profile ${JSON.stringify(bad)} 应非 0 拒绝，实际 ${cli.status}`);
+      assert.throws(() => rawAssertFinalAllowed(t.dir, { profile: bad }), e => e instanceof GateError && e.exitCode === 4, `assertFinalAllowed(${JSON.stringify(bad)})`);
+      assert.throws(() => rawFilmStatus(t.dir, { profile: bad }), e => e instanceof GateError && e.exitCode === 4, `filmStatus(${JSON.stringify(bad)})`);
+    }
+    for (const empty of ['', '   ', null, undefined, 123]) {
+      assert.equal(previousFinalVerdict(t.dir, empty, []).blocked, true, `previousFinalVerdict(${JSON.stringify(empty)})`);
+    }
+    assert.equal(rawAssertFinalAllowed(t.dir, { profile: ' vertical-1080x1920-30 ' }).canFinal, true);
+  } finally { t.cleanup(); }
+});
+
+test('P1-4 fail-closed：review/runs/ 存在归属作品缺失或不匹配的摘要时一律阻断', () => {
+  const t = tempFilm();
+  try {
+    const dir = join(t.dir, 'review', 'runs');
+    mkdirSync(dir, { recursive: true });
+    const base = { schemaVersion: 1, runId: '20261221-020000-abcdef12', profile: 'web-1080p24', files: [{ file: 'master.mp4', kind: 'master', sha256: sha('f') }], qa: { status: 'failed' } };
+    for (const [label, body] of [
+      ['missing-film', base],
+      ['empty-film', { ...base, film: '   ' }],
+      ['num-film', { ...base, film: 123 }],
+      ['other-film', { ...base, film: 'another-film' }],
+    ]) {
+      writeFileSync(join(dir, '20261221-020000-abcdef12.json'), JSON.stringify(body));
+      const s = rawFilmStatus(t.dir);
+      assert.equal(s.canFinal, false, label);
+      assert.equal(s.previousFinal.blocked, true, label);
+      assert.match(s.previousFinal.reason, /film|归属|身份/, label);
+      assert.throws(() => rawAssertFinalAllowed(t.dir), e => e instanceof GateError && e.exitCode === 4, label);
+    }
   } finally { t.cleanup(); }
 });

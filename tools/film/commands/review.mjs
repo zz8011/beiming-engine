@@ -93,7 +93,24 @@ function readIssuesFile(file) {
 function findRun(film, outRoot, gate, runId) {
   const kind = GATE_KIND[gate];
   // final 闸审的是最近一次成功的终渲（工作版 build 不算）：本机的运行目录与随作品提交的终渲摘要里取 run-id 最新的；其余闸取该类运行的 latest 指针
-  const summaries = gate === 'final' ? readFinalSummaries(film.dir).map(x => x.summary) : [];
+  const entries = gate === 'final' ? readFinalSummaries(film.dir) : [];
+  if (gate === 'final') {
+    const invalid = [...(entries.errors || [])];
+    for (const e of entries) {
+      if (typeof e.summary.film !== 'string' || !e.summary.film.trim() || e.summary.film !== film.id) {
+        invalid.push({ name: e.name, reason: `摘要归属作品 ${JSON.stringify(e.summary.film)} 与当前作品 ${film.id} 不符` });
+      }
+    }
+    if (invalid.length) {
+      throw new FilmError(
+        EXIT.CONTRACT,
+        'final-summary-invalid',
+        `终渲摘要校验失败：${invalid.map(x => `${x.name}：${x.reason}`).join('；')}`,
+        '请检查并修复或移除 review/runs/ 下损坏、不可读、结构/枚举非法或不属于当前作品的终渲摘要',
+      );
+    }
+  }
+  const summaries = entries.map(x => x.summary);
   const id = runId || (gate === 'final'
     ? [listRuns(outRoot).find(x => jobOf(x.run) === 'build' && x.run?.final && ['passed', 'accepted'].includes(x.run?.status))?.id, summaries.filter(x => x.qa?.status === 'passed').at(-1)?.runId].filter(Boolean).sort().at(-1) || null
     : readLatest(outRoot, kind));
@@ -105,6 +122,7 @@ function findRun(film, outRoot, gate, runId) {
     // 换了一份检出：那次终渲的运行目录不在本机，但随作品提交的摘要在——按摘要里的成片指纹绑定
     const summary = summaries.find(x => x.runId === id);
     if (!summary) throw new FilmError(EXIT.USAGE, 'run-unknown', `找不到运行 ${id}（${rel(dir)}/run.json）`, gate === 'final' ? '核对版号：本机的运行目录和随作品提交的终渲摘要里都没有它。不带 --run 时 note 会记到最近一版，不是这一版' : undefined);
+    if (summary.film !== film.id) throw new FilmError(EXIT.CONTRACT, 'final-summary-film-mismatch', `终渲摘要 ${id} 归属作品 ${JSON.stringify(summary.film)}，与当前作品 ${film.id} 不符`);
     if (summary.qa?.status !== 'passed') throw new FilmError(EXIT.CONTRACT, 'run-not-passed', `运行 ${id} 的机器 QA 是 ${summary.qa?.status || 'not-run'}，不能拿来审`, '终渲要先过机器 QA 门；修好后重新终渲');
     const base = pathBaseOf(film);
     return { id, dir: null, run: null, reviewed: summary.files.map(f => ({ path: path.relative(base, path.join(dir, f.file)).split(path.sep).join('/'), sha256: f.sha256, kind: kindOfFile(f.file) })) };
@@ -176,7 +194,7 @@ export async function reviewCommand(opts, positionals) {
   if (action === 'note') {
     if (!opts.note) throw usage('note 要写 --note <代理审片结论>');
     let reviewed = [], unbound = '那次运行里没有可绑定的成片文件';
-    try { reviewed = seen(findRun(film, outRoot, gate, opts.run)); } catch (e) { if (opts.run && e.short === 'run-unknown') throw e; unbound = e.message; /* 代理审片可以不绑定运行；写明的运行根本找不到（多半是抄错了版号）才拒绝，与 approve / reject 一致，不留绑不上的记录 */ }
+    try { reviewed = seen(findRun(film, outRoot, gate, opts.run)); } catch (e) { if ((opts.run && e.short === 'run-unknown') || e.short === 'final-summary-invalid' || e.short === 'final-summary-film-mismatch') throw e; unbound = e.message; /* 代理审片可以不绑定运行；写明的运行根本找不到（多半是抄错了版号）或摘要校验失败才拒绝，不留绑不上或被污染的记录 */ }
     if (opts.run && !reviewed.length) warnings.push({ code: 'note-unbound', message: `这条审片意见没有绑定到运行 ${opts.run}（${unbound}）：它不算那一版的结论` });
     const rec = await buildRecord(film, { gate, decision: 'comment', reviewer: { kind: 'ai', name: opts.reviewer || 'agent' }, recordedBy, summary: opts.note, notes: issues.notes, evidenceFrames: issues.frames, reviewed, issues: issueItems, mustChange: opts.mustChange }, { now });
     const file = await writeRecord(film, rec);

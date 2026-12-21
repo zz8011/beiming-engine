@@ -22,7 +22,7 @@
 // 运行目录：普通作品 films/<名>/out/<run-id>/；镜像作品用 film.json 的 mirror.outDir（如 out/beiming/<run-id>/）。
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { FilmError, loadFilm } from './film-core.js';
+import { FilmError, loadFilm, loadProfiles } from './film-core.js';
 import { REPO_ROOT, readJsonFile } from './io.js';
 import { validateRenderResult } from './project.js';
 import { GATES, HUMAN_DECISIONS, buildReview, finalReviewsFor, gateVerdict, previousFinalProblem, previousFinalVerdict, readReviews, recordTime, validateReview, writeReview } from './review.js';
@@ -55,6 +55,22 @@ const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const SHA = /^[0-9a-f]{64}$/;
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isStr = v => typeof v === 'string' && v.trim().length > 0;
+
+function resolveProfileOption(profile, fallback) {
+  if (profile === null || profile === undefined) {
+    if (!isStr(fallback)) throw new GateError(`profile 缺失或非法（收到 ${JSON.stringify(fallback)}）`);
+    return fallback.trim();
+  }
+  if (typeof profile !== 'string' || !profile.trim()) {
+    throw new GateError(`profile 不能为空或纯空白（收到 ${JSON.stringify(profile)}）`);
+  }
+  const normalized = profile.trim();
+  const known = loadProfiles().profiles;
+  if (!Object.hasOwn(known, normalized)) {
+    throw new GateError(`没有交付档位 ${normalized}`, { hint: `可用：${Object.keys(known).join('、')}` });
+  }
+  return normalized;
+}
 
 export class GateError extends FilmError {
   constructor(message, { hint = '', status = null } = {}) {
@@ -196,7 +212,11 @@ export function filmStatus(target, { loaded = null, deliveryMode = 'automatic', 
   }
   const passed = g => ['approved', 'waived'].includes(gates[g].status);
   const lookOk = passed('look'), animaticOk = lookOk && passed('animatic');
-  const previousFinal = previousFinalVerdict(L.filmDir, profile ?? film.output.profile, reviews.records);
+  const effectiveProfile = resolveProfileOption(profile, film.output.profile);
+  const previousFinal = previousFinalVerdict(L.filmDir, effectiveProfile, reviews.records, { filmId: film.id });
+  if (previousFinal?.blocked && previousFinal.reason) {
+    diagnostics.push({ level: 'error', code: 'final-summary-invalid', path: 'review/runs', message: previousFinal.reason, hint: previousFinalProblem(previousFinal).hint });
+  }
   if (gates.animatic.status === 'approved' && !lookOk) diagnostics.push({ level: 'warning', code: 'gate-order', path: 'review', message: 'animatic 已认可，但 look 没有认可或豁免：状态停在 draft', hint: '先补 look 的认可记录（或用户原话的豁免）' });
 
   const latest = readLatestRun(L);
@@ -233,7 +253,11 @@ export function filmStatus(target, { loaded = null, deliveryMode = 'automatic', 
   const cmd = `node engine/production/film.js review ${L.filmDir === resolve(L.filmDir) ? '<作品>' : L.filmDir}`;
   // 卡住状态往上走的那一步（至多一步）；⛔1 结构确认只记录不阻断，单列为建议，不能当成交付或终渲的前置
   // 上一版终渲没有结论时终渲会被拒：下一步是先记结论，不是直接终渲
-  const recordPrevious = previousFinal?.blocked ? `上一版终渲 ${previousFinal.runId} 还没有结论。${previousFinalProblem(previousFinal).hint}` : null;
+  const recordPrevious = previousFinal?.blocked
+    ? (previousFinal.reason
+      ? `终渲摘要校验失败：${previousFinal.reason}。${previousFinalProblem(previousFinal).hint}`
+      : `上一版终渲 ${previousFinal.runId} 还没有结论。${previousFinalProblem(previousFinal).hint}`)
+    : null;
   const nextRequired = deliveryMode !== 'review' && !rendered ? (recordPrevious ?? '终渲：beiming film build <作品> --final（默认 automatic；机器 QA 照常执行）')
     : deliveryMode === 'review' && !lookOk ? `⛔2 风格：出风格帧 / 色彩脚本条给用户看，记录认可：${cmd} --gate look --decision approve --file <风格帧> --quote "<原话>" --source-ref "<出处>"`
     : deliveryMode === 'review' && !animaticOk ? `⛔3 动态预演：按正片时间轴出半分辨率预演给用户看，记录认可：${cmd} --gate animatic --decision approve --file <预演片> --quote "<原话>" --source-ref "<出处>"`
@@ -295,6 +319,7 @@ export function creativeAcceptanceOf(target, { runShas, loaded = null } = {}) {
 
 export function assertFinalAllowed(target, opts = {}) {
   if (opts.deliveryMode && !['automatic', 'review'].includes(opts.deliveryMode)) throw new GateError('deliveryMode 只能是 automatic 或 review');
+  if (opts.profile !== undefined && opts.profile !== null) resolveProfileOption(opts.profile, null);
   const s = filmStatus(target, opts);
   if (s.state === 'invalid') throw new GateError('film.json 不合格，不能终渲', { hint: s.nextRequired, status: s });
   if (s.canFinal) return s;

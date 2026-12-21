@@ -244,8 +244,18 @@ const gate = defineCommand({
     }
     const { assertDelivered, assertFinalAllowed } = await stateLib();
     const dir = load(target).filmDir;
-    const profile = ctx.opts.profile ?? null;
-    if (profile && !loadProfiles().profiles[profile]) throw usage('bad-value', `没有交付档位 ${profile}`, `可用：${Object.keys(loadProfiles().profiles).join('、')}`);
+    const rawProfile = ctx.opts.profile;
+    let profile = null;
+    if (rawProfile !== null && rawProfile !== undefined) {
+      if (typeof rawProfile !== 'string' || !rawProfile.trim()) {
+        throw usage('bad-value', `交付档位 --profile 不能为空或纯空白（收到 ${JSON.stringify(rawProfile)}）`, `可用：${Object.keys(loadProfiles().profiles).join('、')}`);
+      }
+      profile = rawProfile.trim();
+      const knownProfiles = loadProfiles().profiles;
+      if (!Object.hasOwn(knownProfiles, profile)) {
+        throw usage('bad-value', `没有交付档位 ${profile}`, `可用：${Object.keys(knownProfiles).join('、')}`);
+      }
+    }
     const s = stage === 'final' ? assertFinalAllowed(dir, { deliveryMode: ctx.opts['delivery-mode'], profile }) : assertDelivered(dir);
     ctx.out(`✓ ${stage === 'final' ? '可以终渲' : '可以写「已交付」'}：${s.state} — ${s.label}`);
     return { data: statusData(s), warnings: diagWarnings(s.diagnostics) };

@@ -521,3 +521,69 @@ test('film stats：默认扫仓库的 films/；空目录给零；不存在的目
   assert.equal(help.code, 0);
   assert.match(help.stdout, /片型表/);
 });
+
+// ───────────────────────── P1 Fail-Closed 回归测试 ─────────────────────────
+
+test('P1-1/P1-2/P1-4 fail-closed：损坏/不可读/非法 qa.status/跨作品摘要均阻断重出终渲与 review 绑定', (ctx) => {
+  const w = work();
+  holdLock(w);
+  const v1 = fakeFinal(w, '20261221-020000-abcdef12', { qa: 'failed' });
+  writeFinalSummary(w.dir, v1.run);
+  assertPastGate(final(w), '合法 failed 摘要可重出');
+
+  const runsDir = path.join(w.dir, FINALS_DIR);
+  const badFile = path.join(runsDir, '20261222-020000-bad00000.json');
+  const clearBad = () => {
+    try { fs.chmodSync(badFile, 0o644); } catch { /* 忽略 */ }
+    fs.rmSync(badFile, { recursive: true, force: true });
+  };
+  const validShape = over => ({
+    schemaVersion: 1, film: w.name, runId: '20261222-020000-bad00000', profile: PROFILE,
+    files: [{ file: 'master.mp4', kind: 'master', sha256: sha256('bad') }], qa: { status: 'failed' }, ...over,
+  });
+
+  const cases = [
+    ['损坏 JSON', '{ broken'],
+    ['数组结构', '[]'],
+    ['缺失 qa', JSON.stringify({ schemaVersion: 1, film: w.name, runId: '20261222-020000-bad00000', profile: PROFILE, files: [{ file: 'master.mp4', kind: 'master', sha256: sha256('bad') }] })],
+    ['qa.status=PASSED', JSON.stringify(validShape({ qa: { status: 'PASSED' } }))],
+    ['qa.status=ok', JSON.stringify(validShape({ qa: { status: 'ok' } }))],
+    ['qa.status=""', JSON.stringify(validShape({ qa: { status: '' } }))],
+    ['qa.status=not-run', JSON.stringify(validShape({ qa: { status: 'not-run' } }))],
+    ['qa.status=blocked', JSON.stringify(validShape({ qa: { status: 'blocked' } }))],
+    ['缺失 film', JSON.stringify({ schemaVersion: 1, runId: '20261222-020000-bad00000', profile: PROFILE, files: [{ file: 'master.mp4', kind: 'master', sha256: sha256('bad') }], qa: { status: 'failed' } })],
+    ['跨作品 film', JSON.stringify(validShape({ film: 'other-film' }))],
+  ];
+  try {
+    for (const [label, body] of cases) {
+      fs.writeFileSync(badFile, body);
+      const b = final(w);
+      assert.equal(b.code, 4, `${label} build --final 应阻断`);
+      assert.equal(b.json.error.code, 'contract.previous-final-unreviewed', label);
+      const rv = runCli(['review', 'note', 'final', w.rel, '--note', '测试', '--json']);
+      assert.equal(rv.code, 4, `${label} review note 应阻断`);
+      assert.equal(rv.json.error.code, 'contract.final-summary-invalid', label);
+      clearBad();
+    }
+
+    // 不可读摘要文件（chmod 000）
+    if (process.platform !== 'win32') {
+      fs.writeFileSync(badFile, JSON.stringify(validShape({})));
+      fs.chmodSync(badFile, 0o000);
+      let denied = false;
+      try { fs.readFileSync(badFile, 'utf8'); } catch (e) { denied = e.code === 'EACCES' || e.code === 'EPERM'; }
+      if (denied) {
+        const b = final(w);
+        assert.equal(b.code, 4, 'chmod 000 build --final 应阻断');
+        assert.match(b.json.error.message, /bad00000\.json/);
+        const rv = runCli(['review', 'note', 'final', w.rel, '--note', '测试', '--json']);
+        assert.equal(rv.code, 4, 'chmod 000 review note 应阻断');
+        assert.equal(rv.json.error.code, 'contract.final-summary-invalid');
+      } else {
+        ctx.diagnostic?.('当前环境对 chmod 000 仍有读权限，跳过不可读权限断言以免假通过');
+      }
+    }
+  } finally {
+    clearBad();
+  }
+});
