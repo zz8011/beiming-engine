@@ -1936,11 +1936,14 @@ test('core/backends/r3d（BE296-P2-2 / BE-PR301-P2-3）：清单/VERSION 超 max
   };
 
   writeFileSync(manifestFile, manifestText(0));
+  // macOS (/var -> /private/var) 与 Windows (8.3 短路径) 下 verifyR3dD21Lock 内部经 realpathSync 展开路径，spy 必须比对 realpath
+  const realManifestFile = fs.realpathSync(manifestFile);
+  const isManifestPath = (p) => p === realManifestFile || p === manifestFile;
   // 跨平台检查：openSync 必须携带当前平台支持的 O_NOFOLLOW / O_NONBLOCK 标志位
   const baselineFlags = [];
   const origOpenSync = fs.openSync.bind(fs);
   const openSpy = t.mock.method(fs, 'openSync', (p, flags, ...rest) => {
-    if (p === manifestFile) baselineFlags.push(flags);
+    if (isManifestPath(p)) baselineFlags.push(flags);
     return origOpenSync(p, flags, ...rest);
   });
   try {
@@ -1999,7 +2002,7 @@ test('core/backends/r3d（BE296-P2-2 / BE-PR301-P2-3）：清单/VERSION 超 max
   const lstatMock = t.mock.method(fs, 'lstatSync', (p, ...rest) => {
     const st = origLstatSync(p, ...rest);
     // 第 1 次为 peekInstallManifest（内部容错捕获），第 2 次为 verifyBinaryInstall（强校验出口）
-    if (p === manifestFile) {
+    if (isManifestPath(p)) {
       manifestLstats += 1;
       if (manifestLstats === 2 && !swappedToFifo) {
         swappedToFifo = true;
@@ -2009,7 +2012,7 @@ test('core/backends/r3d（BE296-P2-2 / BE-PR301-P2-3）：清单/VERSION 超 max
     return st;
   });
   const openMock = t.mock.method(fs, 'openSync', (p, flags, ...rest) => {
-    if (p === manifestFile && swappedToFifo) {
+    if (isManifestPath(p) && swappedToFifo) {
       openedFifoFlags = flags;
       // 若 O_NONBLOCK 被删（M3 变异），无写端同步 open(FIFO) 会永久挂死内核；先断言再放行真实内核 openSync
       assert.equal(flags & fs.constants.O_NONBLOCK, fs.constants.O_NONBLOCK, 'TOCTOU 替换为 FIFO 时 openSync 必须携带 O_NONBLOCK');
