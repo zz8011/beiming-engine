@@ -195,6 +195,25 @@ test('assertReplaceable 与 buildRuntime：非空非标记目录拒绝覆盖（e
     );
     assert.equal(existsSync(join(destDir, INSTALL_MARK)), true, '失败后旧构建目录必须原样保留');
     assert.equal(readdirSync(work).some(f => f.includes('.part-')), false, '失败后不得残留 .part 临时目录');
+
+    // 刚编出的运行时能报版本、却打不了最小片子的包（如主包名与 SDK 目录对不上）→ 拒绝安装（exit 1），旧构建目录原样保留
+    const bundleCalls = [];
+    const cannotBundle = (cmd, args, opts) => {
+      if (!cmd.endsWith(binaryFileName()) || args[0] !== 'bundle') return mockRun(cmd, args, opts);
+      bundleCalls.push({ args, env: opts.env, film: readFileSync(args[1], 'utf8') });
+      return { status: 1, stdout: '', stderr: "REFUSED  couldn't bundle probe.tsx: Could not resolve '../r3d/prelude'" };
+    };
+    await assert.rejects(
+      buildRuntime({ root: repo, dest: destDir, targetDir, run: cannotBundle, spawnFn: mockSpawn }),
+      e => e.exitCode === EXIT.FAIL && e.code === 'failure.runtime-bundle' && /Could not resolve/.test(e.message),
+    );
+    assert.equal(bundleCalls.length, 1, '安装前必须用暂存的运行时真打一次包');
+    assert.ok(bundleCalls[0].args.includes('--composition-bundle'));
+    assert.equal(bundleCalls[0].env.BEIMING_R3D_BUNDLE_CACHE, '0', '探针要关掉运行时的打包缓存：每次真打包，不写使用者的缓存');
+    assert.match(bundleCalls[0].film, /from 'beiming-r3d'/, '探针片要引主包');
+    assert.match(bundleCalls[0].film, /from 'beiming-r3d\/light'/, '探针片要引主包的子路径');
+    assert.equal(existsSync(join(destDir, INSTALL_MARK)), true, '打不了包时旧构建目录必须原样保留');
+    assert.equal(readdirSync(work).some(f => f.includes('.part-')), false, '打不了包时不得残留 .part 临时目录');
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
