@@ -174,11 +174,108 @@ test('wait=0 出片刚成功、落盘还没写完时，指标已经查得到这�
   const rename = fs.rename.bind(fs);
   t.mock.method(fs, 'rename', async (...args) => { await sleep(40); return rename(...args); });
   const plane = createV4ControlPlane({ backends, dataDir, runHandler: () => ({ frames: 2 }) });
+  t.after(() => plane.flush()); // 确定性排空后台落盘与事件写入，再让 directory() 清理临时目录
   await plane.compileOpen({ id: 'f', spec });
   const { jobId } = await plane.runAction('f', { action: 'render', wait: 0 });
   while ((await plane.getJob(jobId)).job.status === 'running') await nextTurn();
   assert.equal((await plane.inspectFilm('f')).render?.jobId, jobId);
-  await sleep(120); // 等排着队的落盘写完，再让临时目录被清掉
+  await plane.flush();
+  assert.equal(JSON.parse(await fs.readFile(path.join(dataDir, 'jobs', `${jobId}.json`), 'utf8')).status, 'succeeded');
+});
+
+test('server.close() 确定性等待 wait=0 延迟落盘与事件排空后再返回，且落盘未完时指标先可见', async (t) => {
+  const dataDir = await directory(t);
+  const persistEntered = Promise.withResolvers(), releasePersist = Promise.withResolvers();
+  const rename = fs.rename.bind(fs);
+  let jobRenames = 0;
+  t.mock.method(fs, 'rename', async (from, to) => {
+    if (path.basename(path.dirname(String(to))) === 'jobs') {
+      jobRenames += 1;
+      if (jobRenames === 2) { persistEntered.resolve(); await releasePersist.promise; }
+    }
+    return rename(from, to);
+  });
+  const server = createV4HttpServer({ backends, dataDir, runHandler: () => ({ frames: 2 }) });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  // t.after 按后进先出执行：异常退出时先放行落盘门禁，再等 server.close() 排空，最后才删除临时目录。
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  t.after(() => releasePersist.resolve());
+
+  await server.controlPlane.compileOpen({ id: 'f', spec });
+  const { jobId } = await server.controlPlane.runAction('f', { action: 'render', wait: 0 });
+  await persistEntered.promise;
+  assert.equal(server.controlPlane.getJob(jobId).job.status, 'succeeded');
+  assert.equal((await server.controlPlane.inspectFilm('f')).render?.jobId, jobId, '落盘仍卡住时指标已可见');
+
+  let closedDone = false;
+  const closed = new Promise((resolve) => server.close(() => { closedDone = true; resolve(); }));
+  await nextTurn();
+  assert.equal(closedDone, false, '落盘未结算前 server.close() 不得提前返回');
+
+  releasePersist.resolve();
+  await closed;
+  assert.equal(closedDone, true);
+  assert.deepEqual(await fs.readdir(path.join(dataDir, 'jobs')), [`${jobId}.json`]);
+  assert.equal(JSON.parse(await fs.readFile(path.join(dataDir, 'jobs', `${jobId}.json`), 'utf8')).status, 'succeeded');
+  const events = await fs.readFile(path.join(dataDir, 'films', 'f', 'events.ndjson'), 'utf8');
+  assert.match(events, /"status":"succeeded"/);
+});
+
+test('wait=0 后台落盘失败时 server.close() 仍完整排空结算且不留临时文件', async (t) => {
+  const dataDir = await directory(t);
+  const failEntered = Promise.withResolvers();
+  const rename = fs.rename.bind(fs);
+  let jobRenames = 0;
+  t.mock.method(fs, 'rename', async (from, to) => {
+    if (path.basename(path.dirname(String(to))) === 'jobs') {
+      jobRenames += 1;
+      if (jobRenames === 2) {
+        failEntered.resolve();
+        throw new Error('EIO: simulated rename failure');
+      }
+    }
+    return rename(from, to);
+  });
+  const errors = [];
+  const server = createV4HttpServer({
+    backends, dataDir,
+    logSink: { write(line) { errors.push(line); } },
+    runHandler: () => ({ frames: 2 }),
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+
+  await server.controlPlane.compileOpen({ id: 'f', spec });
+  const { jobId } = await server.controlPlane.runAction('f', { action: 'render', wait: 0 });
+  await failEntered.promise;
+  await new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+  assert.deepEqual(await fs.readdir(path.join(dataDir, 'jobs')), [`${jobId}.json`], '失败的原子写须清理临时文件');
+  const persisted = JSON.parse(await fs.readFile(path.join(dataDir, 'jobs', `${jobId}.json`), 'utf8'));
+  assert.equal(persisted.status, 'failed');
+  assert.match(persisted.error, /rename/);
+  assert.ok(errors.some((line) => line.includes('simulated rename failure')), '后台落盘异常仍须如实记录');
+});
+
+test('server.close() 后重新 listen() 再次 close() 会真实关闭新监听并排空', async (t) => {
+  const server = createV4HttpServer({});
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const firstPort = server.address().port;
+  assert.equal(server.listening, true);
+  await new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+  assert.equal(server.listening, false);
+
+  // 同一次关停结束后重复 close 不得报错（兼容 t.after 幂等收尾）
+  await new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+
+  // 重新 listen 后必须真正关闭新监听，不能复用已完成的旧 closePromise
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  assert.equal(server.listening, true);
+  const secondPort = server.address().port;
+  assert.ok(firstPort > 0 && secondPort > 0);
+  await new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+  assert.equal(server.listening, false);
 });
 
 test('同一份作业连着落盘两次：先发的写得慢，也盖不掉后发的状态', async (t) => {

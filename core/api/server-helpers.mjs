@@ -227,6 +227,72 @@ export function saveJob(dataDir, job) {
   return write.finally(() => { if (saveQueues.get(file) === write) saveQueues.delete(file); });
 }
 
+/**
+ * 等待指定 dataDir（缺省全部）下已排队的作业落盘全部结算；返回本轮是否确实等待了写入。
+ * 写入失败由各自 saveJob 调用方承接，这里仅等待结算，避免目录清理时与后台写盘竞态（Windows ENOTEMPTY）。
+ */
+export async function flushSaveQueues(dataDir = null) {
+  const targetDir = dataDir ? path.resolve(jobsDir(dataDir)) : null;
+  const sameDir = (file) => {
+    const dir = path.dirname(path.resolve(file));
+    return process.platform === 'win32' ? dir.toLowerCase() === targetDir.toLowerCase() : dir === targetDir;
+  };
+  let waited = false;
+  const seen = new Set();
+  for (;;) {
+    const pending = [];
+    for (const [file, write] of saveQueues) {
+      if (seen.has(write)) continue;
+      if (!targetDir || sameDir(file)) { seen.add(write); pending.push(write); }
+    }
+    if (!pending.length) break;
+    waited = true;
+    await Promise.allSettled(pending);
+  }
+  return waited;
+}
+
+/**
+ * 控制面在途异步写入追踪与排空器：统一登记后台 run、事务、事件落盘 Promise；
+ * 异常仍由原调用方或 logger 承接，flush 仅等待结算且不触发未捕获拒绝，并排空 hydrating 与 saveQueues。
+ */
+export function createLifecycleDrain(dataDir, hydrating) {
+  const inFlight = new Set();
+  const track = (p) => {
+    const done = () => inFlight.delete(settled);
+    const settled = p.then(done, done);
+    inFlight.add(settled);
+    return p;
+  };
+  async function flush() {
+    for (;;) {
+      const pending = [...inFlight, ...hydrating.values()];
+      if (pending.length) { await Promise.allSettled(pending); continue; }
+      if (!dataDir || !(await flushSaveQueues(dataDir))) break;
+    }
+  }
+  return { track, flush };
+}
+
+/**
+ * 包装 http.Server#close：先停收新请求并等已有 HTTP 连接收口，再等控制面后台作业与落盘队列排空后回调。
+ * 同一次停机期间的重复调用复用 in-flight Promise；若服务重新 listen() 后再次 close()，按新生命周期重新执行关停与排空。
+ */
+export function attachGracefulClose(server, controlPlane) {
+  const rawClose = server.close.bind(server);
+  let closePromise = null;
+  server.close = (cb) => {
+    if (!closePromise || server.listening) {
+      closePromise = new Promise((resolve, reject) => rawClose((err) => (err ? reject(err) : resolve())))
+        .finally(() => controlPlane?.flush?.());
+      closePromise.catch(() => {});
+    }
+    if (typeof cb === 'function') closePromise.then(() => cb(), (err) => cb(err));
+    return server;
+  };
+  return server;
+}
+
 /** 读回一份落盘的作业。落盘时还在跑的，读回来时已经没有进程在跑它，如实标成失败。 */
 export async function loadJob(dataDir, jobId) {
   if (!dataDir || !JOB_FILE.test(String(jobId))) return null;
