@@ -77,8 +77,13 @@ jobs:
         env:
           MODE: ${{ inputs.mode }}
           BUMP: ${{ inputs.bump }}
+          GH_READ_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # checkout persist-credentials: false 不落盘令牌；ls-remote 经进程级 scoped extraheader 显式鉴权（兼容私有仓，不写 .git/config）
+          if [ -n "${GH_READ_TOKEN:-}" ]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: bearer $GH_READ_TOKEN"
+          fi
           check_tag_absent() {
             local ver="$1"
             local remote_tag

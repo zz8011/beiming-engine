@@ -1642,6 +1642,7 @@ function assertReleaseTwoStageSecurity(text) {
   assert.match(preflightStep.run, /git rev-parse -q --verify "refs\/tags\/v\$ver"/, 'guard 必须校验本地标签冲突');
   const guardCheckout = (doc.jobs.guard.steps ?? []).find(s => typeof s.uses === 'string' && s.uses.startsWith('actions/checkout@'));
   assert.equal(guardCheckout?.with?.['persist-credentials'], false, 'P2-277-1：guard job actions/checkout 必须声明 persist-credentials: false');
+  assert.match(preflightStep.run, /http\.https:\/\/github\.com\/\.extraheader/, 'guard ls-remote 必须通过 scoped http.extraheader 显式鉴权以兼容私有仓');
   assert.match(preflightStep.run, /mode=prepare-pr/, 'guard 检测到未切段或散落片段时必须提示先跑 mode=prepare-pr');
   assert.match(preflightStep.run, /changelog\.mjs check --file CHANGELOG\.md --json/, 'guard 必须校验 changelog.d/ 无未并入片段');
   for (const [label, re] of [
