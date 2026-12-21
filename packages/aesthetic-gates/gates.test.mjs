@@ -30,7 +30,7 @@ const GLTF_CLI = path.join(THIS_DIR, 'gltf-gate.mjs');
 const EXR_CLI = path.join(THIS_DIR, 'exr-exposure-gate.mjs');
 
 // 逐条 P2 的真实样本登记：每条只在对应用例体执行到断言点后才记一笔，缺一条即整文件 FAIL。
-const P2_ITEMS = ['EXP-PR271-P2-1', 'EXP-PR271-P2-2', 'EXP-PR271-P2-3', 'EXP-PR271-P2-4', 'BE291-P2-1', 'BE291-P2-2'];
+const P2_ITEMS = ['EXP-PR271-P2-1', 'EXP-PR271-P2-2', 'EXP-PR271-P2-3', 'EXP-PR271-P2-4', 'BE291-P2-1', 'BE291-P2-2', 'BE293-P2-2', 'BE293-P2-3'];
 const p2Seen = new Set();
 const markP2 = id => p2Seen.add(id);
 
@@ -890,4 +890,84 @@ test('BE291-P2-2：非索引 primitive 按单 primitive 校验顶点数为 3 的
     fs.rmSync(root, { recursive: true, force: true });
   }
   markP2('BE291-P2-2');
+});
+
+test('BE293-P2-2：INVALID_EXTERNAL_BUFFER / MISSING_EXTERNAL_* / INVALID_DATA_URI 均短路外部 gltf_validator', () => {
+  const root = makeTempDir('bm-be293-p2-2-');
+  try {
+    const sub = path.join(root, 'asset');
+    fs.mkdirSync(sub);
+    fs.mkdirSync(path.join(sub, 'bufdir'));
+    fs.writeFileSync(path.join(sub, 'ok.bin'), Buffer.alloc(4));
+    fs.writeFileSync(path.join(sub, 'ok.png'), Buffer.from([137, 80, 78, 71]));
+    const seen = [];
+    const stub = (file) => { seen.push(file); return { ran: true, errors: [], warnings: [], version: 'stub' }; };
+    const runDoc = (name, doc) => {
+      const p = path.join(sub, name);
+      fs.writeFileSync(p, JSON.stringify({ asset: { version: '2.0' }, ...doc }), 'utf8');
+      seen.length = 0;
+      return { res: validateGltfFile(p, { runExternal: stub }), called: seen.length, p };
+    };
+
+    const ok = runDoc('ok.gltf', { buffers: [{ byteLength: 4, uri: 'ok.bin' }], images: [{ uri: 'ok.png' }] });
+    assert.equal(ok.res.pass, true, JSON.stringify(ok.res.errors));
+    assert.equal(ok.called, 1);
+
+    const cases = [
+      ['invalid-ext-buf.gltf', { buffers: [{ byteLength: 4, uri: 'bufdir' }] }, 'INVALID_EXTERNAL_BUFFER'],
+      ['missing-ext-buf.gltf', { buffers: [{ byteLength: 4, uri: 'absent.bin' }] }, 'MISSING_EXTERNAL_BUFFER'],
+      ['missing-ext-img.gltf', { images: [{ uri: 'absent.png' }] }, 'MISSING_EXTERNAL_IMAGE'],
+      ['invalid-buf-data.gltf', { buffers: [{ byteLength: 4, uri: 'data:application/octet-stream;base64,ABC' }] }, 'INVALID_DATA_URI'],
+      ['invalid-img-data.gltf', { images: [{ uri: 'data:not-valid' }] }, 'INVALID_DATA_URI'],
+    ];
+    for (const [name, doc, expectedCode] of cases) {
+      const out = runDoc(name, doc);
+      assert.equal(out.res.pass, false, `${name} must fail`);
+      assert.ok(out.res.errors.some(e => e.code === expectedCode && e.source === 'builtin'), `${name} expected ${expectedCode}, got ${JSON.stringify(out.res.errors)}`);
+      assert.equal(out.called, 0, `${name} (${expectedCode}) 不得调用外部验证器`);
+      assert.equal(out.res.backend, 'builtin-gltf2', name);
+    }
+    markP2('BE293-P2-2');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('BE293-P2-3：useExternal:false 纯内置模式校验 base64 负载合法长度与填充格式', () => {
+  const root = makeTempDir('bm-be293-p2-3-');
+  try {
+    const checkImgData = (uri) => {
+      const p = path.join(root, 'img.gltf');
+      fs.writeFileSync(p, JSON.stringify({ asset: { version: '2.0' }, images: [{ uri }] }), 'utf8');
+      return validateGltfFile(p, { useExternal: false });
+    };
+    for (const valid of [
+      'data:image/png;base64,AA==',
+      'data:image/png;base64,AAA=',
+      'data:image/png;base64,AAAA',
+      'data:image/png;base64,iVBORw0KGgo=',
+    ]) {
+      const ok = checkImgData(valid);
+      assert.equal(ok.pass, true, `valid data URI must pass: ${valid}, got ${JSON.stringify(ok.errors)}`);
+    }
+    for (const malformed of [
+      'data:image/png;base64,',
+      'data:image/png;base64,A',
+      'data:image/png;base64,AB',
+      'data:image/png;base64,ABC',
+      'data:image/png;base64,ABCDE',
+      'data:image/png;base64,iVBORw0KGgo',
+      'data:image/png;base64,A===',
+      'data:image/png;base64,====',
+      'data:image/png;base64,AB=C',
+      'data:image/png;base64,AB==ABCD',
+    ]) {
+      const bad = checkImgData(malformed);
+      assert.equal(bad.pass, false, `malformed data URI must fail: ${malformed}`);
+      assert.ok(bad.errors.some(e => e.code === 'INVALID_DATA_URI' && e.source === 'builtin'), `${malformed}: ${JSON.stringify(bad.errors)}`);
+    }
+    markP2('BE293-P2-3');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

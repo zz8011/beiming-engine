@@ -20,7 +20,7 @@ import {
 const ENTRY = new URL('./index.mjs', import.meta.url).href;
 const execFileAsync = promisify(execFile);
 
-const P2_ITEMS = ['BE279-P2-2', 'P2-275-1', 'P2-275-2', 'P2-275-3'];
+const P2_ITEMS = ['BE279-P2-2', 'P2-275-1', 'P2-275-2', 'P2-275-3', 'BE293-P2-1'];
 const NAME_FILTERED = [...process.execArgv, ...process.argv.slice(2)].some(a => /^--test-(?:name-pattern|skip-pattern|only)(?:=|$)/.test(a));
 const p2Seen = new Set();
 const markP2 = id => p2Seen.add(id);
@@ -936,15 +936,18 @@ test('P2-275-2：openSqliteWalSync 自旋退避受重试次数与总时长双上
       },
     };
     const mock = t.mock.method(process, 'getBuiltinModule', (name) => (name === 'node:sqlite' ? stubSqlite : realGetBuiltin(name)));
+    const randMock = t.mock.method(Math, 'random', () => 0);
     try {
       assert.throws(
         () => openSqliteWalSync(':memory:', { busyTimeoutMs: 30_000 }),
         (err) => isSqliteBusy(err),
       );
-      assert.ok(attempts >= 4 && attempts <= 12, `偶发消耗切片不得重置 fastRetries，实测 attempts=${attempts}`);
+      assert.equal(attempts, 12, `偶发消耗切片不得重置 fastRetries（固定抖动下必为 12 次），实测 attempts=${attempts}`);
     } finally {
+      randMock.mock.restore();
       mock.mock.restore();
     }
+    markP2('BE293-P2-1');
   }
 
   // (c) 正对照：前 2 次快失败后恢复正常

@@ -195,7 +195,7 @@ test('EXP-PR106-P2-1: createStemAudioMixer fetch/decode/play/seek/pause/mute/err
   };
   const mixer = createStemAudioMixer({ fps: 24, AudioContextImpl: FakeAudioContext, fetchImpl, headers: { Authorization: 'Bearer tok' } });
   await mixer.loadStems({ vo: '/vo.wav', music: '/err.wav', fx: '/bad.wav' });
-  assert.equal(fetches[0].init, undefined, '/vo.wav 不在 /v1/ 下：不带 headers（见下方 Same-Origin /v1/ Bearer Guard 用例）');
+  assert.equal(fetches[0].init?.headers, undefined, '/vo.wav 不在 /v1/ 下：不带 headers（见下方 Same-Origin /v1/ Bearer Guard 用例）');
   const snap1 = mixer.getSnapshot();
   assert.equal(snap1.tracks.find((t) => t.name === 'vo').loaded, true);
   assert.equal(snap1.tracks.find((t) => t.name === 'vo').status, 'ready');
@@ -322,7 +322,7 @@ test('PR290-P1-1 Same-Origin /v1/ Bearer Guard：分轨请求只给同源 /v1/ �
     const loaded = await mixer.loadStems(Object.fromEntries(stems.map(([raw], idx) => [AUDIO_STEM_TRACKS[idx], raw])));
     assert.ok(loaded.filter((track) => track.url).every((track) => track.status === 'ready'), `${label}：不带鉴权头的分轨也照常加载`);
     assert.deepEqual(
-      fetches,
+      fetches.map(([url, init]) => [url, init?.headers === undefined ? undefined : { headers: init.headers }]),
       stems.map(([, url, auth]) => [url, auth === undefined ? undefined : { headers: { authorization: auth } }]),
       label,
     );
@@ -379,7 +379,7 @@ test('PR290-P1-2 Non-TDZ Pending-Promise Cleanup：loadStems 在首个 await 前
 });
 
 const NAME_FILTERED_EVT = process.execArgv.some((a) => /^--test-(name|skip)-pattern/.test(a));
-const P2_EVT_ITEMS = ['BE290-P2-4'];
+const P2_EVT_ITEMS = ['BE290-P2-4', 'BE290-P2-3'];
 const p2EvtSeen = new Set();
 after(() => {
   const missing = NAME_FILTERED_EVT ? [] : P2_EVT_ITEMS.filter((id) => !p2EvtSeen.has(id));
@@ -407,11 +407,95 @@ test('BE290-P2-4: loadStems 对 rawUrl 执行 trim，纯空白串保持 idle 且
 
   // 带首尾空白的有效 URL 正常 trim 后加载，再用纯空白串可重置回 idle（仍 0 次额外 fetch）
   await mixer.loadStems({ vo: '  /vo.wav  ' });
-  assert.deepEqual(fetches, [['/vo.wav', undefined]]);
+  assert.deepEqual(fetches.map(([url, init]) => [url, init?.headers]), [['/vo.wav', undefined]]);
   assert.equal(mixer.getSnapshot().tracks.find((x) => x.name === 'vo').url, '/vo.wav');
   await mixer.loadStems({ vo: '   \t ' });
   assert.equal(fetches.length, 1, '纯空白串重置轨道时不得触发 fetch');
   const vo = mixer.getSnapshot().tracks.find((x) => x.name === 'vo');
   assert.deepEqual([vo.status, vo.url, vo.loaded], ['idle', null, false]);
   p2EvtSeen.add('BE290-P2-4');
+});
+
+test('BE290-P2-3: loadStems 接入 AbortControllerImpl 与跨轨同 URL 去重，切轨/清空/dispose 主动中止在途请求', async (t) => {
+  const controllers = [];
+  class FakeAbortController {
+    constructor() {
+      this.aborted = false;
+      this.signal = { aborted: false };
+      controllers.push(this);
+    }
+    abort() {
+      this.aborted = true;
+      this.signal.aborted = true;
+    }
+  }
+  const pending = new Map();
+  const fetchCalls = [];
+  const fetchImpl = (url, init) => {
+    fetchCalls.push({ url, init });
+    return new Promise((resolve, reject) => {
+      pending.set(url, { resolve, reject, signal: init?.signal });
+    });
+  };
+  const mixer = createStemAudioMixer({
+    AudioContextImpl: StemAudioContext,
+    AbortControllerImpl: FakeAbortController,
+    fetchImpl,
+  });
+  t.after(() => mixer.dispose());
+
+  // 1) 切轨 URL 必须中止上一条在途请求
+  const pA = mixer.loadStems({ vo: '/a.wav' });
+  const acA = controllers[0];
+  assert.equal(acA.aborted, false);
+  assert.equal(fetchCalls[0].init?.signal, acA.signal);
+  const pB = mixer.loadStems({ vo: '/b.wav' });
+  const acB = controllers[1];
+  assert.equal(acA.aborted, true, '切轨时上一条在途请求必须被 abort');
+  assert.equal(acB.aborted, false);
+  pending.get('/a.wav').reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+  assert.equal((await pA).find((x) => x.name === 'vo').stale, true);
+
+  // 2) 清空轨道 URL (null) 必须中止在途请求
+  await mixer.loadStems({ vo: null });
+  assert.equal(acB.aborted, true, '清空轨道 URL 时在途请求必须被 abort');
+  pending.get('/b.wav').reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+  assert.equal((await pB).find((x) => x.name === 'vo').stale, true);
+
+  // 3) 跨轨并发同 URL 去重：只发 1 次 HTTP；单轨切走不误中止另一轨，两端全部就绪且独立 decode
+  const beforeShared = fetchCalls.length;
+  const pShared = mixer.loadStems({ vo: '/shared.wav', music: '/shared.wav' });
+  assert.equal(fetchCalls.length, beforeShared + 1, '并发同 URL 分轨必须共享同一次在途 fetch');
+  const acShared = controllers.at(-1);
+  const pVoSwitch = mixer.loadStems({ vo: '/vo-new.wav', music: '/shared.wav' });
+  assert.equal(acShared.aborted, false, 'music 仍在等待同 URL 时，vo 切走不得中止共享请求');
+  pending.get('/shared.wav').resolve(wavResponse('/shared.wav'));
+  pending.get('/vo-new.wav').resolve(wavResponse('/vo-new.wav'));
+  const [sharedRes, voSwitchRes] = await Promise.all([pShared, pVoSwitch]);
+  assert.equal(sharedRes.find((x) => x.name === 'vo').stale, true);
+  assert.equal(sharedRes.find((x) => x.name === 'music').status, 'ready');
+  assert.equal(voSwitchRes.find((x) => x.name === 'music').status, 'ready');
+  assert.equal(voSwitchRes.find((x) => x.name === 'vo').status, 'ready');
+
+  // 4) dispose() 主动中止仍在途的共享请求
+  const pDispose = mixer.loadStems({ amb: '/dispose.wav', fx: '/dispose.wav' });
+  const acDispose = controllers.at(-1);
+  assert.equal(acDispose.aborted, false);
+  mixer.dispose();
+  assert.equal(acDispose.aborted, true, 'dispose() 必须主动中止所有在途请求');
+  pending.get('/dispose.wav').reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+  await pDispose;
+
+  // 5) 未显式注入 AbortControllerImpl 时回退 globalThis.AbortController
+  let fallbackSignal = null;
+  const fallbackMixer = createStemAudioMixer({
+    AudioContextImpl: StemAudioContext,
+    fetchImpl: (_url, init) => new Promise((resolve) => { fallbackSignal = init?.signal ?? null; pending.set('/fb.wav', { resolve }); }),
+  });
+  fallbackMixer.loadStems({ vo: '/fb.wav' });
+  assert.equal(fallbackSignal?.aborted, false, '缺省 AbortControllerImpl 应回退全局 AbortController');
+  fallbackMixer.dispose();
+  assert.equal(fallbackSignal?.aborted, true);
+  pending.get('/fb.wav')?.resolve(wavResponse('/fb.wav'));
+  p2EvtSeen.add('BE290-P2-3');
 });

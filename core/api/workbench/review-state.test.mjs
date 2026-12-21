@@ -578,7 +578,7 @@ test('BE244-P2-2/P2-3: 半开帧区间摘要与 SSOT 导出（formatFrameRange/f
 });
 
 const NAME_FILTERED_STATE = process.execArgv.some((a) => /^--test-(name|skip)-pattern/.test(a));
-const P2_STATE_ITEMS = ['BE244-P2-8'];
+const P2_STATE_ITEMS = ['BE244-P2-8', 'BE292-P2-1'];
 const p2StateSeen = new Set();
 after(() => {
   const missing = NAME_FILTERED_STATE ? [] : P2_STATE_ITEMS.filter((id) => !p2StateSeen.has(id));
@@ -650,4 +650,70 @@ test('BE244-P2-8: extractJsonCandidate 跳过备注正文内的 ```json 示例�
   assert.equal(r6.ok, false);
   assert.match(r6.error, /缺少 schema/);
   p2StateSeen.add('BE244-P2-8');
+});
+
+test('BE292-P2-1: extractJsonCandidate 通用围栏成对跳过非 json 代码块，避免闭围栏错配回落 firstJson', () => {
+  const realDoc = {
+    schema: REVIEW_SCHEMA,
+    annotations: [{ shotId: 's01', frame: 12, kind: 'point', x: 0.3, y: 0.7, category: '光影', note: '真实修改单' }],
+    edits: [],
+  };
+
+  // 前置无关 ```json + ```js + 末尾真实 ```json
+  const mixedFences = [
+    '说明里先有一段普通 JSON：',
+    '```json',
+    '{"example": true}',
+    '```',
+    '中间夹了一段 JS 代码：',
+    '```js',
+    'const sample = { note: "not json" };',
+    '```',
+    '还有带 info string 的代码块：',
+    '```python title="demo"',
+    'print("skip me")',
+    '```',
+    '末尾才是真实修改单：',
+    '```json',
+    JSON.stringify(realDoc),
+    '```',
+  ].join('\n');
+  const r1 = parseReviewImport(mixedFences);
+  assert.equal(r1.ok, true, `应跳过非 json 围栏并命中末尾真实修改单，实得 ${JSON.stringify(r1)}`);
+  assert.equal(r1.annotations.length, 1);
+  assert.equal(r1.annotations[0].note, '真实修改单');
+
+  // 负向：前置无关 ```json + ```js + 末尾含非法键名的 ```json 仍须拒写
+  const poisonedMixed = [
+    '```json',
+    '{"example": true}',
+    '```',
+    '```js',
+    'const a = 1;',
+    '```',
+    '```json',
+    '{"schema":"beiming.workbench-review/1","__proto__":{"polluted":true},"annotations":[]}',
+    '```',
+  ].join('\n');
+  const r2 = parseReviewImport(poisonedMixed);
+  assert.equal(r2.ok, false);
+  assert.match(r2.error, /非法键名/);
+
+  // 负向：仅含 ```js 围栏且正文形似修改单 JSON 不得误收
+  const onlyJs = ['```js', JSON.stringify(realDoc), '```'].join('\n');
+  const r3 = parseReviewImport(onlyJs);
+  assert.equal(r3.ok, false);
+
+  // 负向：前置无关 ```json 后跟正文以 { 开头的 ```js 块，不得误当 plain JSON 围栏
+  const jsBrace = ['```json', '{"foo":1}', '```', '```js', '{ return 1; }', '```'].join('\n');
+  const r4 = parseReviewImport(jsBrace);
+  assert.equal(r4.ok, false);
+  assert.match(r4.error, /缺少 schema/);
+
+  // 单行 fenced JSON 回落仍可用
+  const singleLine = `\`\`\`json ${JSON.stringify(realDoc)} \`\`\``;
+  const r5 = parseReviewImport(singleLine);
+  assert.equal(r5.ok, true);
+  assert.equal(r5.annotations[0].note, '真实修改单');
+  p2StateSeen.add('BE292-P2-1');
 });

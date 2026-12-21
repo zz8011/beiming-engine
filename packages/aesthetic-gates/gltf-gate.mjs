@@ -95,14 +95,14 @@ function resolveSafeExternalUri(uri, kind, baseDir, ptr, pushErr) {
   return realResolved;
 }
 
+const BASE64_PAYLOAD_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
 function decodeDataUriLength(uri) {
   const m = /^data:[^;,]*;base64,([A-Za-z0-9+/=\s]*)$/i.exec(uri);
   if (!m) return null;
-  try {
-    return Buffer.from(m[1].replace(/\s+/g, ''), 'base64').byteLength;
-  } catch (err) {
-    return null;
-  }
+  const payload = m[1].replace(/\s+/g, '');
+  if (!payload.length || payload.length % 4 !== 0 || !BASE64_PAYLOAD_RE.test(payload)) return null;
+  try { return Buffer.from(payload, 'base64').byteLength; } catch { return null; }
 }
 
 function validateJsonInvariants(gltf, { binChunkLength = null, baseDir = null } = {}) {
@@ -532,7 +532,10 @@ function runExternalGltfValidator(filePath) {
   return { ran: true, errors, warnings, version: report?.validatorVersion || null };
 }
 
-const UNSAFE_RESOURCE_CODES = new Set(['UNSAFE_BUFFER_URI', 'INVALID_BUFFER_URI', 'UNSAFE_IMAGE_URI', 'INVALID_IMAGE_URI', 'INVALID_EXTERNAL_IMAGE']);
+const UNSAFE_RESOURCE_CODES = new Set([
+  'UNSAFE_BUFFER_URI', 'INVALID_BUFFER_URI', 'INVALID_EXTERNAL_BUFFER', 'MISSING_EXTERNAL_BUFFER',
+  'UNSAFE_IMAGE_URI', 'INVALID_IMAGE_URI', 'INVALID_EXTERNAL_IMAGE', 'MISSING_EXTERNAL_IMAGE', 'INVALID_DATA_URI',
+]);
 
 // runExternal 可注入：外部验证器的调用与否要能在无 PATH 桩的平台上（Windows）做确定性断言。
 export function validateGltfFile(filePath, { useExternal = true, runExternal = runExternalGltfValidator } = {}) {

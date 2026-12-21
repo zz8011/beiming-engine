@@ -534,7 +534,7 @@ test('dispose() 幂等性：重复销毁不抛错，拖拽中途销毁清空全�
 });
 
 const NAME_FILTERED_STRIP = process.execArgv.some((a) => /^--test-(name|skip)-pattern/.test(a));
-const P2_STRIP_ITEMS = ['BE244-P2-7'];
+const P2_STRIP_ITEMS = ['BE244-P2-7', 'BE290-P2-5', 'BE290-P2-6'];
 const p2StripSeen = new Set();
 after(() => {
   const missing = NAME_FILTERED_STRIP ? [] : P2_STRIP_ITEMS.filter((id) => !p2StripSeen.has(id));
@@ -582,4 +582,71 @@ test('BE244-P2-7: 重入 trim pointerdown 先调 finishDrag(false) 收敛旧拖�
   assert.equal(doc.listenerCount('pointermove'), 0);
   ov.dispose();
   p2StripSeen.add('BE244-P2-7');
+});
+
+test('BE290-P2-5: 播放头钳位在 [span.lo, span.hi - 1] 下可通过 I/O 选中包含整片末帧的半开区间', () => {
+  const { doc } = makeDomStub();
+  let cur = { shotId: 's02', frame: 40 };
+  let range = null;
+  const tb = mountStripToolbar(doc, {
+    span: twoShotSpan,
+    getCurrent: () => cur,
+    getRange: () => range,
+    onRangeChange: (r) => { range = r; },
+  });
+  const readout = tb.el.querySelectorAll('.wb-edit-range')[0];
+
+  // I=40，末帧 47 首次按 O 维持严格半开 [40, 47)；再按一次 O 扩至 [40, 48) 含末帧 47；第三次幂等不变
+  tb.handleKey({ key: 'i' });
+  cur = { shotId: 's02', frame: 47 };
+  tb.handleKey({ key: 'o' });
+  assert.deepEqual(range, { inFrame: 40, outFrame: 47 });
+  assert.equal(readout.textContent, '[0040, 0047) (7f)');
+  tb.handleKey({ key: 'o' });
+  assert.deepEqual(range, { inFrame: 40, outFrame: 48 });
+  assert.equal(readout.textContent, '[0040, 0048) (8f)');
+  tb.handleKey({ key: 'o' });
+  assert.deepEqual(range, { inFrame: 40, outFrame: 48 });
+
+  // I=O=末帧 47：直接选中单末帧 [47, 48)
+  tb.el.querySelectorAll('[data-action="clear-range"]')[0].dispatch('click');
+  cur = { shotId: 's02', frame: 47 };
+  tb.handleKey({ key: 'i' });
+  tb.handleKey({ key: 'o' });
+  assert.deepEqual(range, { inFrame: 47, outFrame: 48 });
+  assert.equal(readout.textContent, '[0047, 0048) (1f)');
+
+  // 先在末帧连按两次 O 设右边界为 48，再回 40 按 I 得到 [40, 48)
+  tb.el.querySelectorAll('[data-action="clear-range"]')[0].dispatch('click');
+  cur = { shotId: 's02', frame: 47 };
+  tb.handleKey({ key: 'o' });
+  assert.deepEqual(range, { inFrame: null, outFrame: 47 });
+  tb.handleKey({ key: 'o' });
+  assert.deepEqual(range, { inFrame: null, outFrame: 48 });
+  cur = { shotId: 's02', frame: 40 };
+  tb.handleKey({ key: 'i' });
+  assert.deepEqual(range, { inFrame: 40, outFrame: 48 });
+
+  // 负对照：非末帧 I=O 仍保持未完成态，不误扩展为单帧
+  tb.el.querySelectorAll('[data-action="clear-range"]')[0].dispatch('click');
+  cur = { shotId: 's01', frame: 10 };
+  tb.handleKey({ key: 'i' });
+  tb.handleKey({ key: 'o' });
+  assert.deepEqual(range, { inFrame: 10, outFrame: null });
+  tb.dispose();
+  p2StripSeen.add('BE290-P2-5');
+});
+
+test('BE290-P2-6: normalizeRange 裁剪后恰好空区间 (hi === lo) 必须返回 null', () => {
+  // 贴合右边界：lo=48, hi=48（若 hi > lo 放宽为 hi >= lo 会误返回 {48, 48}）
+  assert.equal(normalizeRange(48, 60, twoShotSpan), null);
+  assert.equal(normalizeRange(60, 48, twoShotSpan), null);
+  // 贴合左边界（非零 span.lo）：lo=10, hi=10
+  const offsetSpan = { lo: 10, hi: 48 };
+  assert.equal(normalizeRange(0, 10, offsetSpan), null);
+  assert.equal(normalizeRange(10, 0, offsetSpan), null);
+  // 正对照：交叠恰好 1 帧仍正常返回
+  assert.deepEqual(normalizeRange(47, 60, twoShotSpan), { inFrame: 47, outFrame: 48 });
+  assert.deepEqual(normalizeRange(0, 11, offsetSpan), { inFrame: 10, outFrame: 11 });
+  p2StripSeen.add('BE290-P2-6');
 });
