@@ -288,6 +288,7 @@ export async function packNativeRelease({
   skipStrip = false,
   run = runQuick,
   env = process.env,
+  hostPlatform = process.platform,
 } = {}) {
   if (!outDir) throw fail(EXIT.USAGE, 'missing-out-dir', '缺少 --out-dir');
   const relPlat = normalizeReleasePlatform(platform);
@@ -383,7 +384,7 @@ export async function packNativeRelease({
     // 在执行 strip/codesign 与哈希计算前先校验整树无任何符号链接，防止对符号链接指向的外部文件执行二进制改写。
     await assertNoSymlinks(stageDir);
 
-    postProcessBinaries(relPlat, exePath, libPath, { skipStrip, run });
+    postProcessBinaries(relPlat, exePath, libPath, { skipStrip, run, hostPlatform });
 
     const { text: version } = await readRegularTextFile(versionPath);
     if (!version) throw fail(EXIT.CONTRACT, 'empty-version', `VERSION 为空：${versionPath}`);

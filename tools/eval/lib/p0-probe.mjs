@@ -379,11 +379,12 @@ export async function runSingleSceneProbe({ sceneFile, taskId, arm = 'treatment'
   return { taskId: task.id, arm, frames };
 }
 
-function reapProcessTree(child) {
+/** 回收整棵进程树；platform 与 spawn 依赖可注入，便于非 Windows 宿主覆盖 taskkill 分支。 */
+export function reapProcessTree(child, { platform = process.platform, spawnSync: run = spawnSync } = {}) {
   if (!child?.pid) return;
-  if (process.platform === 'win32') {
+  if (platform === 'win32') {
     try {
-      const res = spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+      const res = run('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
         stdio: 'ignore',
         windowsHide: true,
         timeout: 10_000,

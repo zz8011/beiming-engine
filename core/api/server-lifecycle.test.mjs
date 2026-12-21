@@ -7,7 +7,8 @@ import path from 'node:path';
 import { setImmediate as nextTurn, setTimeout as sleep } from 'node:timers/promises';
 import { createV4ControlPlane, createV4HttpServer } from './server.mjs';
 import { createV4McpServer } from './mcp.mjs';
-import { saveJob, serveJailedFile, toFilmIr } from './server-helpers.mjs';
+import { attachGracefulClose, saveJob, serveJailedFile, toFilmIr } from './server-helpers.mjs';
+import http from 'node:http';
 import { compile as compileVerb } from './verbs.mjs';
 import { registerBuiltinBackends } from '../backends/index.mjs';
 import { createRenderBackendRegistry } from '../kernel/spi.mjs';
@@ -276,6 +277,37 @@ test('server.close() 后重新 listen() 再次 close() 会真实关闭新监听�
   assert.ok(firstPort > 0 && secondPort > 0);
   await new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
   assert.equal(server.listening, false);
+});
+
+test('BE-PR298-P2-1/2：close 事件晚于 flush() 完成；停机结算后再 close 必再排空', async (t) => {
+  const order = [];
+  const controlPlane = { async flush() { await sleep(30); order.push('flush'); } };
+  const server = attachGracefulClose(http.createServer(), controlPlane);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  server.on('close', () => order.push('close'));
+
+  let cbDone = false;
+  const closed = new Promise((resolve) => server.close((err) => { assert.equal(err, undefined); cbDone = true; resolve(); }));
+  await sleep(10);
+  assert.deepEqual(order, [], 'HTTP 关闭后、flush 未完成前不得发 close 事件');
+  server.close(); // 同一次停机内的重复调用复用 in-flight，不重复排空
+  await closed;
+  assert.equal(cbDone, true);
+  assert.deepEqual(order, ['flush', 'close'], 'close 事件与回调都必须晚于 flush() 完成');
+  assert.equal(server.listening, false);
+
+  // 未重新 listen：结算后 drain 已置空，第二次 close 必须再跑一次 flush，而不是复用旧 Promise
+  let secondDone = false;
+  await new Promise((resolve) => server.close(() => { secondDone = true; resolve(); }));
+  assert.equal(secondDone, true, '重复 close 保持幂等不报错');
+  assert.deepEqual(order, ['flush', 'close', 'flush', 'close'], '二次 close 必须再次 flush');
+
+  // 从未监听过的服务：close 如实回报 ERR_SERVER_NOT_RUNNING，但同样排空
+  const fresh = attachGracefulClose(http.createServer(), controlPlane);
+  const err = await new Promise((resolve) => fresh.close(resolve));
+  assert.equal(err?.code, 'ERR_SERVER_NOT_RUNNING');
+  assert.deepEqual(order.slice(-2), ['flush', 'close']);
 });
 
 test('同一份作业连着落盘两次：先发的写得慢，也盖不掉后发的状态', async (t) => {
