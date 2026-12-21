@@ -309,9 +309,9 @@ export function attachGracefulClose(server, controlPlane) {
         });
       gate.done.catch(() => {});
       drain = gate;
+      rawClose(); // 每次停机只关一次：复用闸门的并发 close() 再调会多排一个 emitCloseNT，重复发 'close' 甚至窜进重新 listen() 后的新生命周期
     }
     if (typeof cb === 'function') drain.done.then(() => cb(), (err) => cb(err));
-    rawClose(() => {});
     return server;
   };
   return server;

@@ -312,6 +312,28 @@ test('BE-PR298-P2-1/2：close 事件晚于 flush() 完成；停机结算后再 c
   assert.deepEqual(order.slice(before), ['flush', 'close'], '启动失败早退路径也必须先排空再回报错误');
 });
 
+test('并发 close() 只发 1 次 close 事件，重新 listen() 后不被上一次停机误触发', async (t) => {
+  const controlPlane = { async flush() {} };
+  const server = attachGracefulClose(http.createServer(), controlPlane);
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  let closeEvents = 0;
+  server.on('close', () => { closeEvents += 1; });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const pending = [1, 2, 3].map(() => new Promise((resolve) => server.close((err) => resolve(err ?? null))));
+  // 同步断言：复用闸门的并发 close() 若再调一次 rawClose，会各挂一个 once('close')
+  assert.equal(server.listenerCount('close'), 1, '并发 close() 不得叠加 once(close) 监听器');
+  assert.deepEqual(await Promise.all(pending), [null, null, null], '并发调用方都应成功');
+  await nextTurn();
+  assert.equal(closeEvents, 1, '同一次停机的并发 close() 只能发 1 次 close 事件');
+  assert.equal(server.listenerCount('close'), 1, '放行后不得残留 once(close) 监听器');
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await nextTurn(); await nextTurn();
+  assert.equal(closeEvents, 1, '重新 listen() 后不得被上一次停机的残余 emitCloseNT 误触发 close');
+  assert.equal(server.listening, true);
+});
+
 test('同一份作业连着落盘两次：先发的写得慢，也盖不掉后发的状态', async (t) => {
   const dataDir = await directory(t);
   const rename = fs.rename.bind(fs);
