@@ -44,11 +44,19 @@ export function createStemAudioMixer({
     const init = (reqHeaders || ac)
       ? { ...(reqHeaders ? { headers: reqHeaders } : {}), ...(ac ? { signal: ac.signal } : {}) }
       : undefined;
-    const entry = { key, ac, refs: 1, promise: null, settled: false };
+    if (typeof fetchImpl !== 'function') {
+      return { key, ac, refs: 1, promise: null, settled: true, hasSyncError: true, syncError: new Error('fetch unavailable') };
+    }
+    let maybeRes;
+    try {
+      maybeRes = fetchImpl(targetUrl, init);
+    } catch (err) {
+      return { key, ac, refs: 1, promise: null, settled: true, hasSyncError: true, syncError: err };
+    }
+    const entry = { key, ac, refs: 1, promise: null, settled: false, hasSyncError: false, syncError: null };
     inFlightFetches.set(key, entry);
     const rawPromise = (async () => {
-      if (typeof fetchImpl !== 'function') throw new Error('fetch unavailable');
-      const res = await fetchImpl(targetUrl, init);
+      const res = await maybeRes;
       if (!res?.ok) throw new Error(`HTTP ${res?.status ?? 'error'}`);
       return res.arrayBuffer();
     })();
@@ -211,6 +219,7 @@ export function createStemAudioMixer({
         let settled = false;
         const loadTask = (async () => {
           try {
+            if (fetchEntry.hasSyncError) throw fetchEntry.syncError;
             const rawBuf = await fetchEntry.promise;
             releaseSharedFetch(tr, fetchEntry);
             if (disposed || tr.loadSeq !== seq) return { name, ok: false, stale: true, status: tr.status, url: nextUrl };
