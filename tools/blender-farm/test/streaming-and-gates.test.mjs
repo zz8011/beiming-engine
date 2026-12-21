@@ -222,7 +222,19 @@ test('7 类负样本门禁：每类至少 1–2 个负样本全部 fail-closed �
     && !g1Float.ok && g1Float.exitCode === 4 && g1Float.details.reason === 'invalid_frame_record'
     && !g1Str.ok && g1Str.exitCode === 4 && g1Str.details.reason === 'invalid_frame_record'
     && !g1NonArr.ok && g1NonArr.exitCode === 4 && g1NonArr.details.reason === 'invalid_frame_record';
-  classResults.missing_artifact_or_frame = !g1a.ok && g1a.exitCode !== 0 && g1a.details.missing.includes(77) && !g1b.ok && g1b.exitCode !== 0 && !g1c.ok && g1c.exitCode === 4 && g1FrameGuards && g1EscapeOk;
+  // P1-3 补充：不可读 MP4（chmod 000 非 root 或 EACCES）必须由 openSync fail-closed 拒收
+  let g1UnreadableOk = true;
+  if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+    const lockedMp4 = path.join(goodDir, `${runId}_locked.mp4`);
+    fs.writeFileSync(lockedMp4, Buffer.alloc(64, 1));
+    fs.chmodSync(lockedMp4, 0o000);
+    t.after(() => { if (fs.existsSync(lockedMp4)) fs.chmodSync(lockedMp4, 0o600); });
+    const g1Locked = checkMissingArtifactOrFrame({ rootDir: goodDir, expectedFrom: 0, expectedTo: 2, frames: [0, 1], mp4Path: lockedMp4 });
+    g1UnreadableOk = !g1Locked.ok && g1Locked.exitCode === 4 && g1Locked.details.reason === 'unreadable_mp4';
+    fs.chmodSync(lockedMp4, 0o600);
+    fs.unlinkSync(lockedMp4);
+  }
+  classResults.missing_artifact_or_frame = !g1a.ok && g1a.exitCode !== 0 && g1a.details.missing.includes(77) && !g1b.ok && g1b.exitCode !== 0 && !g1c.ok && g1c.exitCode === 4 && g1FrameGuards && g1EscapeOk && g1UnreadableOk;
 
   // 2) all_tests_skipped_or_zero_samples：0 样本 + 全部 skipped + 计数器不守恒 + 负数/小数/非安全整数
   const g2a = checkZeroSamplesOrAllSkipped({ totalSamples: 0, passed: 0, skipped: 0 });
@@ -819,13 +831,47 @@ for bad_call in (
     lambda: sp.run_streaming_pipeline([{"frame": True, "path": f0}], os.path.join(out_dir, "bool_f.mp4"), decode_fn=lambda i, h: VALID_RGB48, popen_fn=fake_popen),
     lambda: sp.run_streaming_pipeline([{"frame": 0, "path": f0, "done_at_sec": float("nan")}], os.path.join(out_dir, "nan.mp4"), decode_fn=lambda i, h: VALID_RGB48, transform_fn=lambda b: b, popen_fn=fake_popen),
     lambda: sp.run_streaming_pipeline([{"frame": 0, "path": f0, "done_at_sec": -1.0}], os.path.join(out_dir, "neg_ts.mp4"), decode_fn=lambda i, h: VALID_RGB48, transform_fn=lambda b: b, popen_fn=fake_popen),
-    lambda: sp.run_streaming_pipeline([{"frame": 0, "path": f0, "done_at_sec": 200.0}], os.path.join(out_dir, "neg_tail.mp4"), decode_fn=lambda i, h: VALID_RGB48, transform_fn=lambda b: b, popen_fn=fake_popen, clock_fn=lambda: 100.0),
     lambda: sp.run_streaming_pipeline(frames, os.path.join(out_dir, "no_bin.mp4"), decode_fn=lambda i, h: VALID_RGB48, transform_fn=lambda b: b, popen_fn=lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError("ffmpeg"))),
 ):
     try:
         bad_call(); raise AssertionError("bad input must raise PipelineError")
     except sp.PipelineError:
         pass
+
+# P1-4 补充：tail_latency < 0 必须在 os.replace 之前拒收，绝不落盘 out_abs 且清理 tmp_mp4
+out_neg_tail = os.path.join(out_dir, "neg_tail_no_replace.mp4")
+try:
+    sp.run_streaming_pipeline(
+        [{"frame": 0, "path": f0, "done_at_sec": 200.0}], out_neg_tail,
+        decode_fn=lambda i, h: VALID_RGB48, transform_fn=lambda b: b,
+        popen_fn=fake_popen, clock_fn=lambda: 100.0,
+    )
+    raise AssertionError("negative tail_latency must fail")
+except sp.PipelineError as e:
+    assert e.code == "contract.tail-latency"
+assert not os.path.exists(out_neg_tail)
+assert not [n for n in os.listdir(out_dir) if n.endswith(".tmp.mp4")]
+
+# P1-4 补充：BaseException（KeyboardInterrupt）中断时必须终止子进程并清理 tmp_mp4，绝不泄漏
+out_kbint = os.path.join(out_dir, "kbint.mp4")
+kb_procs = []
+def kb_popen(cmd, **kw):
+    mp4 = cmd[-1]
+    p = subprocess.Popen([sys.executable, "-c", "import sys, time; open(sys.argv[1], 'wb').write(b'partial'); time.sleep(30)", mp4], **kw)
+    kb_procs.append(p)
+    return p
+def kb_decode(item, hdr):
+    if item["frame"] == 1:
+        raise KeyboardInterrupt("simulated ctrl-c")
+    return VALID_RGB48
+try:
+    sp.run_streaming_pipeline(frames, out_kbint, decode_fn=kb_decode, transform_fn=lambda b: b, popen_fn=kb_popen)
+    raise AssertionError("KeyboardInterrupt must propagate")
+except KeyboardInterrupt:
+    pass
+assert len(kb_procs) == 1 and kb_procs[0].poll() is not None
+assert not os.path.exists(out_kbint)
+assert not [n for n in os.listdir(out_dir) if n.endswith(".tmp.mp4")]
 
 # 写入阶段 BrokenPipeError 必须归一为 PipelineError('mid_run_nonzero_exit') 并清理临时文件
 out_pipe = os.path.join(out_dir, "pipe.mp4")

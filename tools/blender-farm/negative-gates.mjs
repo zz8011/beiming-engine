@@ -56,12 +56,13 @@ export function checkMissingArtifactOrFrame(opts = {}) {
   if (missing.length) return fail(gate, `缺帧 ${missing.length} 帧（首帧 ${missing[0]}）`, { missing });
   if (typeof mp4Path !== 'string' || !mp4Path) return fail(gate, '缺少最终 MP4 路径');
   if (rootDir !== undefined && rootDir !== null && rootDir !== '') { const safe = resolveWithinRoot(rootDir, mp4Path); if (!safe.ok) return fail(gate, '最终 MP4 路径逃逸出受控根目录'); mp4Path = safe.path; }
-  let stat; try { stat = fs.statSync(mp4Path, { throwIfNoEntry: false }); } catch (err) { return fail(gate, `最终 MP4 状态读取失败：${err.code ?? err.message}`); }
-  return !stat ? fail(gate, `最终 MP4 不存在：${path.basename(mp4Path)}`) : (stat.isFile() && stat.size > 0 ? pass(gate, { frameCount: expectedTo - expectedFrom, mp4Bytes: stat.size }) : fail(gate, '最终 MP4 为空或非普通文件'));
+  let fd = null;
+  try { fd = fs.openSync(mp4Path, 'r'); const stat = fs.fstatSync(fd); return stat.isFile() && stat.size > 0 ? pass(gate, { frameCount: expectedTo - expectedFrom, mp4Bytes: stat.size }) : fail(gate, '最终 MP4 为空或非普通文件'); }
+  catch (err) { return fail(gate, err.code === 'ENOENT' ? `最终 MP4 不存在：${path.basename(mp4Path)}` : `最终 MP4 不可读：${err.code ?? err.message}`, { reason: err.code === 'ENOENT' ? 'missing_mp4' : 'unreadable_mp4', code: err.code ?? null }); }
+  finally { if (fd !== null) fs.closeSync(fd); }
 }
 export function checkZeroSamplesOrAllSkipped(opts = {}) {
-  const gate = 'all_tests_skipped_or_zero_samples';
-  if (!isObj(opts)) return fail(gate, '参数必须是对象', { reason: 'invalid_sample_counter' });
+  const gate = 'all_tests_skipped_or_zero_samples'; if (!isObj(opts)) return fail(gate, '参数必须是对象', { reason: 'invalid_sample_counter' });
   const { totalSamples = 0, passed = 0, skipped = 0, failed = 0 } = opts, counters = { totalSamples, passed, skipped, failed };
   if ([totalSamples, passed, skipped, failed].some(n => !Number.isSafeInteger(n) || n < 0)) return fail(gate, '样本计数器必须为非负安全整数', { reason: 'invalid_sample_counter', ...counters });
   if (totalSamples <= 0) return fail(gate, `样本分母为 0（totalSamples=${totalSamples}）`, { totalSamples });
@@ -70,12 +71,10 @@ export function checkZeroSamplesOrAllSkipped(opts = {}) {
   return passed > 0 && skipped < totalSamples ? pass(gate, { totalSamples, passed, skipped }) : fail(gate, `全部跳过或零通过（passed=${passed}, skipped=${skipped}/${totalSamples}）`, { totalSamples, passed, skipped });
 }
 export function checkMissingRuntimeOrGpu(opts = {}) {
-  const gate = 'missing_runtime_or_gpu';
-  if (!isObj(opts)) return fail(gate, '参数必须是对象', {}, 3);
+  const gate = 'missing_runtime_or_gpu'; if (!isObj(opts)) return fail(gate, '参数必须是对象', {}, 3);
   const { requiredTools = ['blender', 'ffmpeg', 'oiiotool'], probeTool = name => Boolean(which(name)), backends = [] } = opts;
   if (!Array.isArray(requiredTools) || !requiredTools.length || requiredTools.some(t => typeof t !== 'string' || !t.trim()) || typeof probeTool !== 'function') return fail(gate, '运行时工具列表或探针函数非法', {}, 3);
-  const missingTools = requiredTools.filter(t => !probeTool(t));
-  if (missingTools.length) return fail(gate, `缺少运行时工具：${missingTools.join(', ')}`, { missingTools }, 3);
+  const missingTools = requiredTools.filter(t => !probeTool(t)); if (missingTools.length) return fail(gate, `缺少运行时工具：${missingTools.join(', ')}`, { missingTools }, 3);
   const valid = (Array.isArray(backends) ? backends : []).map(b => (typeof b === 'string' ? b.trim().toUpperCase() : '')).filter(b => !INVALID_BACKENDS.has(b));
   return valid.length ? pass(gate, { requiredTools, backends: valid }) : fail(gate, '无可用渲染/GPU 后端', { backends }, 3);
 }
@@ -146,15 +145,13 @@ export function checkCorruptOrIllegalExr(opts = {}) {
   try { fd = fs.openSync(target, 'r'); const stat = fs.fstatSync(fd); if (!stat.isFile() || stat.size < 16) return fail(gate, `EXR 文件过小或非普通文件：${stat.size}B`); const buf = Buffer.allocUnsafe(Math.min(stat.size, 1 << 20)); const res = inspectExrBuffer(buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, 0)), { requiredChannels: opts.requiredChannels ?? ['R', 'G', 'B'] }); return res.ok ? pass(gate, res) : fail(gate, `EXR 校验失败：${res.reason}`, res); } catch (err) { return fail(gate, `EXR 读取失败：${err.code ?? err.message}`); } finally { if (fd !== null) fs.closeSync(fd); }
 }
 export function checkMidRunNonzeroExit(opts = {}) {
-  const gate = 'mid_run_nonzero_exit';
-  if (!isObj(opts)) return fail(gate, '参数必须是对象', {}, 1);
+  const gate = 'mid_run_nonzero_exit'; if (!isObj(opts)) return fail(gate, '参数必须是对象', {}, 1);
   const { exitCode, signal = null, timedOut = false, stage = 'render' } = opts;
   if (timedOut) return fail(gate, `${stage} 子进程超时`, { stage, timedOut }, 124);
   if (signal) return fail(gate, `${stage} 子进程被信号 ${signal} 终止`, { stage, signal }, 1);
   return Number.isInteger(exitCode) && exitCode === 0 ? pass(gate, { stage, exitCode: 0 }) : fail(gate, `${stage} 子进程非 0 退出（exitCode=${exitCode}）`, { stage, exitCode }, 1);
 }
 export function evaluateNegativeGates(input = {}) {
-  const src = isObj(input) ? input : {}, results = [checkMissingArtifactOrFrame(src.artifact), checkZeroSamplesOrAllSkipped(src.samples), checkMissingRuntimeOrGpu(src.runtime), checkStaleResidue(src.residue), checkMustPassPresent(src.rubric), checkCorruptOrIllegalExr(src.exr), checkMidRunNonzeroExit(src.process)];
-  const failed = results.filter(r => !r.ok).length;
+  const src = isObj(input) ? input : {}, results = [checkMissingArtifactOrFrame(src.artifact), checkZeroSamplesOrAllSkipped(src.samples), checkMissingRuntimeOrGpu(src.runtime), checkStaleResidue(src.residue), checkMustPassPresent(src.rubric), checkCorruptOrIllegalExr(src.exr), checkMidRunNonzeroExit(src.process)], failed = results.filter(r => !r.ok).length;
   return { ok: failed === 0 && results.length === 7, denominator: results.length, passed: results.length - failed, failed, results, exitCode: failed === 0 ? 0 : 4 };
 }

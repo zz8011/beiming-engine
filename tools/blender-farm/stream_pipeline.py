@@ -141,8 +141,7 @@ def inspect_exr_header(path: str, required_channels=("R", "G", "B"), *, root_dir
             if not ch_ended: raise PipelineError("corrupt_or_illegal_exr", "Unterminated chlist")
     if not ended or pos >= len(raw) or width is None or height is None: raise PipelineError("corrupt_or_illegal_exr", "Incomplete EXR header or empty payload")
     if codec in FORBIDDEN_LOSSY or codec not in ALLOWED_LOSSLESS: raise PipelineError("corrupt_or_illegal_exr", f"Illegal EXR codec: {codec}")
-    missing = _missing_channels(channels, required_channels)
-    if missing: raise PipelineError("corrupt_or_illegal_exr", f"Missing channels: {missing}")
+    if (missing := _missing_channels(channels, required_channels)): raise PipelineError("corrupt_or_illegal_exr", f"Missing channels: {missing}")
     return {"path": safe_path, "width": width, "height": height, "codec": codec, "channels": channels}
 def apply_ocio_float32(frame_f32, *, ocio_config=None, view_transform="AgX", look="None", dither_intensity=0.0, transform_fn=None):
     """PyOpenColorIO float32 CPU 映射；硬禁 dither_intensity != 0.0 与静默 8-bit 回退，应用显式 look。"""
@@ -167,8 +166,7 @@ def run_streaming_pipeline(frames, out_mp4: str, *, fps: int = 24, encoder: str 
     items = sorted(raw_items, key=lambda x: x["frame"]); probe = encoder_available_fn if encoder_available_fn is not None else (_probe_ffmpeg_encoder if popen_fn is subprocess.Popen else None)
     chosen = encoder if (probe is None or probe(encoder)) else (fallback_encoder if (fallback_encoder and probe(fallback_encoder)) else None)
     if not isinstance(chosen, str) or not chosen.strip(): raise PipelineError("missing_runtime_or_gpu", f"No usable encoder: {encoder}/{fallback_encoder}", exit_code=3)
-    out_abs = _check_safe_path(out_mp4, root_dir, forbid_leaf_symlink=False, err_code="missing_artifact_or_frame")
-    os.makedirs(os.path.dirname(out_abs) or ".", exist_ok=True); tmp_mp4 = f"{out_abs}.{os.getpid()}.tmp.mp4"
+    out_abs = _check_safe_path(out_mp4, root_dir, forbid_leaf_symlink=False, err_code="missing_artifact_or_frame"); os.makedirs(os.path.dirname(out_abs) or ".", exist_ok=True); tmp_mp4 = f"{out_abs}.{os.getpid()}.tmp.mp4"
     if os.path.isdir(out_abs) and not os.path.islink(out_abs): raise PipelineError("missing_artifact_or_frame", f"Output path is a directory: {os.path.basename(out_abs)}")
     for stale in (out_abs, tmp_mp4):
         if os.path.lexists(stale): os.unlink(stale)
@@ -199,10 +197,10 @@ def run_streaming_pipeline(frames, out_mp4: str, *, fps: int = 24, encoder: str 
             if stderr_thread is not None: stderr_thread.join(timeout=5.0)
         if rc != 0: raise PipelineError("mid_run_nonzero_exit", f"ffmpeg exited with code {rc}" + (f": {t[-200:]}" if (t := stderr_tail.decode("utf-8", errors="replace").strip()) else ""), exit_code=1)
         if not os.path.isfile(tmp_mp4) or os.path.getsize(tmp_mp4) == 0: raise PipelineError("missing_artifact_or_frame", "ffmpeg produced empty MP4", exit_code=1)
-        os.replace(tmp_mp4, out_abs); t_final = clock_fn()
-        if not _is_num(t_final) or (last_done is not None and t_final < last_done): raise PipelineError("contract.tail-latency", f"Negative tail latency: last={last_done}, final={t_final}")
-        return {"ok": True, "outMp4": out_abs, "encoder": chosen, "frameCount": len(items), "codecs": sorted(set(codecs)), "ditherIntensity": 0.0, "tail_latency_sec": round(t_final - (last_done if last_done is not None else t_final), 6)}
-    except Exception:
+        t_final = clock_fn()
+        if not _is_num(t_final) or t_final < 0 or (last_done is not None and t_final < last_done): raise PipelineError("contract.tail-latency", f"Negative tail latency: last={last_done}, final={t_final}")
+        os.replace(tmp_mp4, out_abs); return {"ok": True, "outMp4": out_abs, "encoder": chosen, "frameCount": len(items), "codecs": sorted(set(codecs)), "ditherIntensity": 0.0, "tail_latency_sec": round(t_final - (last_done if last_done is not None else t_final), 6)}
+    except BaseException:
         if proc is not None:
             if proc.stdin is not None and not proc.stdin.closed: _quiet(proc.stdin.close)
             if proc.poll() is None: _quiet(proc.kill); _quiet(proc.wait)
