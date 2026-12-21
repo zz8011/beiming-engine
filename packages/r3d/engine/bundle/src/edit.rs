@@ -154,9 +154,9 @@ mod tests {
         }
 
         fn resolve(&self, spec: &str) -> Option<PathBuf> {
-            let work = self.0.join("work");
-            let r = EditResolve::new(Edit { dir: self.0.join("home"), js: self.0.join("home").join("sdk").join("react").join("js"), work: work.clone() });
-            r.sdk_copy(spec).map(|f| f.strip_prefix(&work).unwrap().to_path_buf())
+            let r = EditResolve::new(Edit { dir: self.0.join("home"), js: self.0.join("home").join("sdk").join("react").join("js"), work: self.0.join("work") });
+            // relative to the work folder as the resolver names it (a symlinked temp folder spelled otherwise: a Mac's /var)
+            r.sdk_copy(spec).map(|f| f.strip_prefix(&r.0.work).unwrap().to_path_buf())
         }
     }
 
