@@ -1599,7 +1599,7 @@ test('A13-31b Windows 收割器参数与缓存：截止时刻为作业启动前 
 test('A13-31 冷编译预算、失败退避与缓存目录回收', async (t) => {
   const { base } = fixture(t);
   const tmp = path.join(base, 'nested', 'tmp');
-  const reaper = await import('./win32-reaper.mjs?cold-cache');
+  const reaper = await import('../../core/jobs/win32-reaper.mjs?cold-cache');
   const platform = Object.getOwnPropertyDescriptor(process, 'platform');
   const exists = fs.existsSync, schedule = timers.setTimeout;
   let clock = Date.now(), builds = 0, runs = 0, compileCode = 0, damage = false;
@@ -1755,7 +1755,7 @@ test('EXP-PR51-P2-2: win32CscCandidates 不隐式读 process.env，显式 env �
   const customCsc = path.win32.join('CUSTOM_WIN', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
   assert.equal(win32CscCandidates(customEnv)[0], customCsc);
 
-  const reaper = await import('./win32-reaper.mjs?explicit-env');
+  const reaper = await import('../../core/jobs/win32-reaper.mjs?explicit-env');
   const spawned = [];
   const exists = fs.existsSync;
   Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
@@ -1771,4 +1771,24 @@ test('EXP-PR51-P2-2: win32CscCandidates 不隐式读 process.env，显式 env �
   syncBuiltinESMExports();
   const exe = await reaper.ensureWin32Reaper({ env: customEnv });
   assert.ok(exe && spawned[0] === customCsc, `应使用显式 env 中的 csc: ${spawned[0]}`);
+});
+
+test('EXP-PR51-P2-2: beiming/jobs 兼容垫片与 core/jobs 权威导出一致', async () => {
+  const coreSandbox = await import('../../core/jobs/sandbox.mjs');
+  const coreReaper = await import('../../core/jobs/win32-reaper.mjs');
+  const legacySandbox = await import('./sandbox.mjs');
+  const legacyReaper = await import('./win32-reaper.mjs');
+  for (const name of ['WIN32_REAPER_SOURCE', 'win32ReaperCachePath', 'win32CscCandidates', 'win32ReaperArgs', 'ensureWin32Reaper', 'runWin32Reaper', 'reapWin32Orphans']) {
+    assert.equal(legacyReaper[name], coreReaper[name], `win32-reaper 垫片应原样转发 ${name}`);
+  }
+  for (const name of ['AUTHOR_MODE', 'enforceAuthorMode', 'resolveWorkspace', 'buildContainerSpec', 'validateContainerSpec', 'detectSandboxBackend', 'WarmProcessPool']) {
+    assert.equal(legacySandbox[name], coreSandbox[name], `sandbox 垫片应原样转发 ${name}`);
+  }
+  assert.equal(typeof legacySandbox.planSandboxExec, 'function');
+  assert.equal(typeof legacySandbox.runInWorkspaceSandbox, 'function');
+  // 垫片默认拒绝原型链上的 allowDegraded
+  assert.throws(
+    () => legacySandbox.planSandboxExec({}, Object.assign(Object.create({ allowDegraded: true }), { backend: 'portable', tmpDir: os.tmpdir() })),
+    (err) => err?.code === 'env.missing-tool',
+  );
 });

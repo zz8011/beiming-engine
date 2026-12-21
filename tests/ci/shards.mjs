@@ -348,7 +348,7 @@ export const ROUTABLE = {
     ],
     golden: true, smoke: true, fileTia: true,
   },
-  'core/jobs/': { domains: ['beiming', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'invariants', 'tools'], halves: ['b'], golden: false, smoke: false, fileTia: true },
+  'core/jobs/': { domains: ['beiming', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'invariants', 'offscreen', 'tools'], golden: false, smoke: false, fileTia: true },
   'core/kernel/': { domains: ['beiming', 'c-style', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'golden', 'invariants', 'native', 'offscreen', 'production', 'qa', 'render', 'style', 'tools'], golden: true, smoke: true, fileTia: true },
   'core/media/': { domains: ['beiming', 'chaos', 'ci', 'core', 'env', 'film', 'invariants', 'offscreen', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
   'packages/audio/': { domains: ['audio', 'beiming', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'invariants', 'offscreen', 'packages', 'style', 'tools'], golden: false, smoke: false },

@@ -116,7 +116,6 @@ const LEGACY_FILE_LINE_LIMITS = Object.freeze({
   'beiming/jobs/queue.mjs': 1204,
   'beiming/jobs/remote.mjs': 1433,
   'beiming/jobs/sandbox-redteam.mjs': 604,
-  'beiming/jobs/sandbox.mjs': 995,
   'beiming/jobs/watchdog.mjs': 858,
   'beiming/kernel/conformance/run.mjs': 633,
   'beiming/kernel/guard.mjs': 1923,
