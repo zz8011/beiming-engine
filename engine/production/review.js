@@ -14,15 +14,20 @@
 //
 // 接口：
 //   buildReview(input, { now })        由命令行参数拼出记录：算所看文件的 sha256、冻结镜头表 / 风格版本
-//   validateReview(record, { film })   → { ok, diagnostics }
+//   validateReview(record, { film, stored })  → { ok, diagnostics }；帧与镜头在不在作品里只在写记录时核对，stored = true（读回已写下的记录）不核对：
+//                                      打回之后照意见改了镜头表，那条打回照样算数
 //   writeReview(filmDir, record)       原子地新建 review/<闸>-<YYYY-MM-DD>[-n].json，不覆盖已有记录，返回 { path, sha256 }
 //   readReviews(filmDir, { film })     → { records: [{ file, name, record, valid, diagnostics }], diagnostics }（含 waivers.json 的每一条，name 写成 waivers.json#<序号>）
 //   recordTime(record)                 写记录的时间（at；旧记录的 recordedAt 也认）
 //   gateVerdict(records, gate, film)   某道闸的当前结论：approved / waived / rejected / stale / missing，附依据记录
+//   finalReviewsFor(records, shas)     看过某版成片（按文件 sha256）的有效 final 记录：人的认可 / 否定与 agent 的代理审片都在内
+//   readFinalSummaries(filmDir)        入库的终渲摘要 review/runs/<run-id>.json（出片编排写，格式见 tools/film/lib/finals.mjs），按 run-id 从旧到新
+//   previousFinalVerdict(filmDir, profile, records)  重出终渲前的判定：同一档位最近一版机器 QA 通过却没有看过它的 final 记录 → blocked
+//   previousFinalProblem(verdict, filmArg)           blocked 时的拒绝理由与补记录的命令（film.js gate 与 beiming film build --final 共用）
 //   validateCreativeAcceptance(c)      RenderResult.creativeAcceptance 的 v2 规则：accepted 至少要一条人工认可（带原话与出处）
 //   常量：GATES、RECORD_GATES、DECISIONS、REVIEWER_KINDS、SOURCE_KINDS、RUBRIC_DIMENSIONS、VETOES、ISSUE_LAYERS、ISSUE_PRIORITIES
 // 评分维度与一票否决项的含义见 docs/creative-review/SCORING-GUIDE.md（两边的 id 由测试保持一致）。
-import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { normalizeRelativePath, validateCreativeAcceptance as validateCreativeContract } from './project.js';
 import { createExclusive, formatJson, readJsonFile, sha256File, sha256Text } from './io.js';
@@ -53,7 +58,8 @@ const PRIVATE_PATH = /(\/Users\/[^/\s]+|\/home\/[^/\s]+|[A-Za-z]:\\Users\\|~\/\.
 
 // ───────────────────────── 校验 ─────────────────────────
 
-export function validateReview(record, { film = null } = {}) {
+export function validateReview(record, { film = null, stored = false } = {}) {
+  const placed = stored ? null : film;
   const diagnostics = [];
   const err = (code, path, message, hint = '') => diagnostics.push({ level: 'error', code, path, message, hint });
   const warn = (code, path, message, hint = '') => diagnostics.push({ level: 'warning', code, path, message, hint });
@@ -136,12 +142,12 @@ export function validateReview(record, { film = null } = {}) {
     if (!Array.isArray(record.shots)) err('review-shots', 'shots', 'shots 是逐镜结论 [{ id, verdict, note }]');
     else record.shots.forEach((s, i) => {
       if (!isObj(s) || !isStr(s.id) || !VERDICTS.includes(s.verdict)) err('review-shots', `shots[${i}]`, `每镜写 { id, verdict: ${VERDICTS.join(' | ')}, note }`);
-      else if (film && !film.shots.some(x => x.id === s.id)) err('review-shots', `shots[${i}].id`, `作品里没有镜头 ${s.id}`);
+      else if (placed && !placed.shots.some(x => x.id === s.id)) err('review-shots', `shots[${i}].id`, `作品里没有镜头 ${s.id}`);
     });
   }
   if (record.issues !== undefined) {
     if (!Array.isArray(record.issues)) err('review-issues', 'issues', 'issues 是问题条目数组（见 docs/creative-review/issue.schema.json）');
-    else record.issues.forEach((x, i) => diagnostics.push(...validateIssue(x, { film, path: `issues[${i}]` })));
+    else record.issues.forEach((x, i) => diagnostics.push(...validateIssue(x, { film: placed, path: `issues[${i}]` })));
   }
   if (record.scores !== undefined) {
     if (!isObj(record.scores)) err('review-scores', 'scores', 'scores 是 { 维度 id: 1–10 }');
@@ -279,7 +285,7 @@ export function readReviews(filmDir, { film = null } = {}) {
       records.push({ file, name, record: null, valid: false, diagnostics: [{ level: 'error', code: r.code, path: `review/${name}`, message: r.message, hint: '' }] });
       continue;
     }
-    const v = validateReview(r.value, { film });
+    const v = validateReview(r.value, { film, stored: true });
     const gateFromName = name.split('-')[0];
     if (r.value?.gate && r.value.gate !== gateFromName) v.diagnostics.push({ level: 'error', code: 'review-gate-name', path: `review/${name}`, message: `文件名是 ${gateFromName}，记录里写的是 ${r.value.gate}`, hint: '' });
     const valid = !v.diagnostics.some(d => d.level === 'error');
@@ -307,7 +313,7 @@ function readWaiversFile(file, { film, records, diagnostics }) {
     if (!isObj(w)) { records.push({ file, name, record: null, valid: false, diagnostics: [{ level: 'error', code: 'review-invalid', path: `review/${name}`, message: '每条豁免是一个对象', hint: '' }] }); return; }
     // 文件就在作品的 review/ 里：作品 id 与版本号可以省略
     const record = { schemaVersion: REVIEW_SCHEMA_VERSION, decision: 'waive', ...(film?.id ? { film: film.id } : {}), ...w };
-    const v = validateReview(record, { film });
+    const v = validateReview(record, { film, stored: true });
     if (w.decision !== undefined && w.decision !== 'waive') v.diagnostics.push({ level: 'error', code: 'review-waivers-decision', path: `review/${name}`, message: `${WAIVERS_FILE} 里只放豁免（decision = waive），这里是 ${w.decision}`, hint: '认可与否定写成单独的 review/<闸>-<日期>.json' });
     records.push({ file, name, record, valid: !v.diagnostics.some(d => d.level === 'error'), diagnostics: v.diagnostics });
   });
@@ -340,6 +346,150 @@ export function gateVerdict(records, gate, film) {
     return { ...base, status: 'stale', record: at, reason: `认可的是风格 ${rec.style.id}@${rec.style.version}，现在是 ${film.style.id}@${film.style.version}` };
   }
   return { ...base, status: 'approved', record: at, reason: `用户认可：${rec.quote}`, reviewed: rec.reviewed ?? [] };
+}
+
+/** 看过这版成片的 final 审片记录：有效、gate = final、reviewed[] 里有这版成片的文件指纹（shas 是 sha256 的 Set）。 */
+export function finalReviewsFor(records, shas) {
+  return records.filter(r => r.valid && r.record?.gate === 'final' && (r.record.reviewed ?? []).some(x => shas.has(x.sha256)));
+}
+
+export const FINAL_SUMMARIES_DIR = 'review/runs';
+const FINAL_QA_ALLOWED_STATUSES = Object.freeze(['passed', 'failed']);
+const isPlainObj = v => v !== null && typeof v === 'object' && !Array.isArray(v)
+  && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
+
+function validateFinalSummaryObject(summary, fileName) {
+  if (!isPlainObj(summary)) return { reason: `终渲摘要 ${fileName} 必须是普通 JSON 对象`, runId: null, qa: 'invalid' };
+  const runId = isStr(summary.runId) ? summary.runId : null;
+  const qaStatus = isPlainObj(summary.qa) && typeof summary.qa.status === 'string' ? summary.qa.status : 'invalid';
+  if (!runId) return { reason: `终渲摘要 ${fileName} 缺少合法 runId`, runId: null, qa: qaStatus };
+  if (!isStr(summary.film)) return { reason: `终渲摘要 ${fileName} 缺少合法作品身份 film`, runId, qa: qaStatus };
+  if (!isStr(summary.profile)) return { reason: `终渲摘要 ${fileName} 缺少合法档位 profile`, runId, qa: qaStatus };
+  if (!Array.isArray(summary.files) || !summary.files.every(f => isPlainObj(f) && isStr(f.file) && typeof f.sha256 === 'string' && SHA.test(f.sha256))) {
+    return { reason: `终渲摘要 ${fileName} 的 files 结构非法（每项须含 file 与 64 位小写十六进制 sha256）`, runId, qa: qaStatus };
+  }
+  if (!isPlainObj(summary.qa)) return { reason: `终渲摘要 ${fileName} 缺少合法 qa 对象`, runId, qa: 'invalid' };
+  if (typeof summary.qa.status !== 'string' || !FINAL_QA_ALLOWED_STATUSES.includes(summary.qa.status)) {
+    return { reason: `终渲摘要 ${fileName} 的 qa.status 非法（收到 ${JSON.stringify(summary.qa.status)}；仅允许 ${FINAL_QA_ALLOWED_STATUSES.join(' / ')}）`, runId, qa: qaStatus };
+  }
+  return null;
+}
+
+function resolveFilmId(filmDir, explicitFilmId = null) {
+  if (isStr(explicitFilmId)) return { ok: true, id: explicitFilmId.trim() };
+  const doc = readJsonFile(join(resolve(filmDir), 'film.json'));
+  if (!doc.ok) return { ok: false, reason: `无法读取 film.json 核对作品身份（${doc.message}）` };
+  if (!isStr(doc.value?.id)) return { ok: false, reason: 'film.json 缺少合法作品身份 id' };
+  return { ok: true, id: doc.value.id };
+}
+
+/**
+ * 一部作品入库的终渲摘要：<作品>/review/runs/<run-id>.json（出片编排在终渲出了成片时写，随作品提交；格式见 tools/film/lib/finals.mjs），
+ * 按 run-id 从旧到新（run-id 以 UTC 时间开头）。返回合法摘要数组，并在不可枚举的 errors 属性上记录全部损坏、不可读、非法类型或结构非法的摘要。
+ */
+export function readFinalSummaries(filmDir) {
+  const dir = join(resolve(filmDir), FINAL_SUMMARIES_DIR);
+  const out = [];
+  const errors = [];
+  const attach = arr => Object.defineProperty(arr, 'errors', { value: errors, enumerable: false });
+  let names;
+  try {
+    const dirStat = lstatSync(dir);
+    if (!dirStat.isDirectory()) {
+      errors.push({ file: dir, name: FINAL_SUMMARIES_DIR, code: 'final-summary-dir-invalid', reason: `${FINAL_SUMMARIES_DIR} 不是目录`, runId: null, qa: 'invalid' });
+      return attach(out);
+    }
+    names = readdirSync(dir).sort();
+  } catch (e) {
+    if (e.code === 'ENOENT') return attach(out);
+    errors.push({ file: dir, name: FINAL_SUMMARIES_DIR, code: 'final-summary-unreadable', reason: `无法读取 ${FINAL_SUMMARIES_DIR}（${e.code ?? e.message}）`, runId: null, qa: 'invalid' });
+    return attach(out);
+  }
+  for (const name of names) {
+    if (name.startsWith('.') || !name.endsWith('.json')) continue;
+    const file = join(dir, name);
+    let st;
+    try {
+      st = lstatSync(file);
+    } catch (e) {
+      errors.push({ file, name, code: 'final-summary-unreadable', reason: `无法读取文件状态（${e.code ?? e.message}）`, runId: null, qa: 'invalid' });
+      continue;
+    }
+    if (!st.isFile()) {
+      errors.push({ file, name, code: 'final-summary-invalid-type', reason: st.isSymbolicLink() ? '不允许符号链接' : '不是普通文件', runId: null, qa: 'invalid' });
+      continue;
+    }
+    const r = readJsonFile(file);
+    if (!r.ok) {
+      errors.push({ file, name, code: `final-summary-${r.code}`, reason: r.message, runId: null, qa: 'invalid' });
+      continue;
+    }
+    const summary = r.value;
+    const invalid = validateFinalSummaryObject(summary, name);
+    if (invalid) {
+      errors.push({ file, name, code: 'final-summary-invalid', ...invalid });
+      continue;
+    }
+    out.push({ file, name, summary });
+  }
+  out.sort((a, b) => (a.summary.runId < b.summary.runId ? -1 : a.summary.runId > b.summary.runId ? 1 : 0));
+  return attach(out);
+}
+
+/**
+ * 重出终渲前的判定（D08 的修订；不分交付模式，不是人工闸）：同一交付档位最近一版终渲（以摘要为准）机器 QA 通过，
+ * 却没有任何看过它的 final 审片记录（用户的认可 / 否定，或 agent 的代理审片）时 blocked——为什么重出、上一版哪里不行，要先记下来。
+ * 任何损坏/不可读/非法结构/非法 qa.status/归属作品不匹配/非法 profile 均 fail-closed 返回 blocked=true 并附原因。
+ * 上一版机器 QA 没过（failed）不拦（原因已在摘要里）；这个档位没有摘要（没出过，或这条规则之前的旧终渲）返回 null。
+ * @returns {{ runId: string | null, profile: string | null, qa: string, reviews: string[], blocked: boolean, reason?: string, diagnostics?: object[] } | null}
+ */
+export function previousFinalVerdict(filmDir, profile, records, { filmId = null } = {}) {
+  if (!isStr(profile)) {
+    const reason = `交付档位 profile 缺失、为空或非法（收到 ${JSON.stringify(profile)}）`;
+    return { runId: null, profile: typeof profile === 'string' ? profile : null, qa: 'invalid', reviews: [], blocked: true, reason, diagnostics: [{ file: null, name: null, code: 'final-profile-invalid', reason }] };
+  }
+  const targetProfile = profile.trim();
+  const owner = resolveFilmId(filmDir, filmId);
+  if (!owner.ok) {
+    return { runId: null, profile: targetProfile, qa: 'invalid', reviews: [], blocked: true, reason: owner.reason, diagnostics: [{ file: join(resolve(filmDir), 'film.json'), name: 'film.json', code: 'final-film-unknown', reason: owner.reason }] };
+  }
+  const entries = readFinalSummaries(filmDir);
+  if (entries.errors?.length) {
+    const lastErr = entries.errors.at(-1);
+    const reason = `终渲摘要校验失败：${entries.errors.map(e => `${e.name}（${e.reason}）`).join('；')}`;
+    return { runId: lastErr.runId ?? null, profile: targetProfile, qa: lastErr.qa ?? 'invalid', reviews: [], blocked: true, reason, diagnostics: entries.errors };
+  }
+  const foreign = entries.filter(x => x.summary.film !== owner.id);
+  if (foreign.length) {
+    const diagnostics = foreign.map(x => ({ file: x.file, name: x.name, code: 'final-summary-film-mismatch', reason: `终渲摘要 ${x.name} 归属作品 ${JSON.stringify(x.summary.film)}，与当前作品 ${owner.id} 不符` }));
+    const reason = diagnostics.map(d => d.reason).join('；');
+    return { runId: foreign.at(-1).summary.runId, profile: targetProfile, qa: 'invalid', reviews: [], blocked: true, reason, diagnostics };
+  }
+  const prev = entries.filter(x => x.summary.profile === targetProfile).at(-1)?.summary;
+  if (!prev) return null;
+  const qa = prev.qa.status;
+  if (qa === 'failed') return { runId: prev.runId, profile: targetProfile, qa, reviews: [], blocked: false };
+  if (qa !== 'passed') {
+    const reason = `上一版终渲 ${prev.runId} 的 qa.status 非法（收到 ${JSON.stringify(qa)}）`;
+    return { runId: prev.runId, profile: targetProfile, qa, reviews: [], blocked: true, reason, diagnostics: [{ file: null, name: `${prev.runId}.json`, code: 'final-summary-qa-invalid', reason }] };
+  }
+  const reviews = finalReviewsFor(records, new Set(prev.files.map(f => f.sha256))).map(r => `review/${r.name}`);
+  return { runId: prev.runId, profile: targetProfile, qa, reviews, blocked: !reviews.length };
+}
+
+/** blocked 的判定 → 给人看的拒绝理由与补记录的命令。 */
+export function previousFinalProblem(v, filmArg = '<作品>') {
+  if (v?.reason) {
+    return {
+      message: `拒绝终渲：${v.reason}`,
+      hint: '请检查并修复或移除 review/runs/ 下损坏、不可读、结构/枚举非法或归属作品不符的终渲摘要，并确认 --profile 参数合法后重试',
+    };
+  }
+  return {
+    message: `拒绝终渲：上一版终渲 ${v.runId}（档位 ${v.profile}）机器 QA 通过，但还没有任何审片结论`,
+    hint: `重出之前先把上一版的结论记下来，任一种都算——agent 看过成片后写审片意见：beiming film review note final ${filmArg} --run ${v.runId} --note "<这一版哪里不行、这次改什么>"（--issues-file 可把问题记到帧与层）；`
+      + `用户看过的按原话记：beiming film review approve|reject final ${filmArg} --run ${v.runId} --quote "<用户原话>" --source "<出处>" --reviewer "<审阅人>"。agent 不得替用户写原话`,
+  };
 }
 
 function shotDiff(before, after) {

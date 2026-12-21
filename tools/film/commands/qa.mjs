@@ -1,6 +1,7 @@
 // 北冥仓库 · film qa：对一次已经出好的片子补跑 / 重跑机器 QA 门（tools/qa/cli.mjs report），不重渲任何东西。
 //   默认审 out/latest 指的那次完整出片；--run <run-id> 指定别的。报告写进 <运行目录>/qa/report.json，
-//   并更新那次的 run.json：technicalAcceptance 与 status（passed / failed），附一条 qaRuns 记录。
+//   并更新那次的 run.json：technicalAcceptance 与 status（passed / failed），附一条 qaRuns 记录；
+//   那次是终渲、作品目录里有它的摘要（review/runs/<run-id>.json，lib/finals.mjs）时，摘要按新结论重写。
 // 适用：QA 门晚于出片合入、改了 QA 阈值或豁免台账后复核、build 时加了 --no-qa。
 // 作品描述与出片时同一口径：那次运行用了 film.effective.json（--profile 换了画幅或帧率）就接着用；旧运行没记、规格又与 film.json
 // 不同时补写一份。按 --size 改画幅的工作版不是交付件，不审（用法错误）。
@@ -18,6 +19,7 @@ import { qaInputs } from '../lib/deliver.mjs';
 import { differs, writeEffectiveFilm } from '../lib/effective.mjs';
 import { envelope } from '../lib/output.mjs';
 import { onInterrupt } from '../lib/session.mjs';
+import { FINALS_DIR, writeFinalSummary } from '../lib/finals.mjs';
 
 export const qaSpec = {
   positionals: [{ name: '作品目录', describe: '作品目录，例如 films/my-film（相对当前目录）', required: true }],
@@ -33,7 +35,7 @@ export const QA_DOC = {
   usage: ['beiming film qa <作品目录> [--run <run-id>] [--json]'],
   description: [
     '默认审 out/latest 指的那次完整出片；--run 指定别的。报告写进 <运行目录>/qa/（report.json、report.md、contact.jpg），',
-    '并回写那次的 run.json（technicalAcceptance、status）。适用：改了 QA 阈值或豁免台账后复核、build 时加了 --no-qa。',
+    '并回写那次的 run.json（technicalAcceptance、status）与它的终渲摘要（review/runs/，有才改）。适用：改了 QA 阈值或豁免台账后复核、build 时加了 --no-qa。',
   ],
   examples: ['beiming film qa films/my-film', 'beiming film qa films/my-film --run 20261110-120000-abcdef12'],
   exitCodes: { 0: '通过', 2: '用法错误', 3: 'QA 门不可用或缺环境', 4: '硬门不过', 5: '作品正被另一次运行占用', 124: '超时', 130: '收到 SIGINT，已清理', 143: '收到 SIGTERM，已清理' },
@@ -88,17 +90,22 @@ export async function qaCommand(opts, positionals) {
   // 回写 run.json：技术验收以这次 QA 为准；accepted 的运行不改 status（用户认可只能由 review 改）
   const at = new Date().toISOString();
   run.technicalAcceptance = r.technical ? { ...r.technical, by: `${r.technical.by}，film qa 补跑` } : { status: r.status === 'passed' ? 'passed' : 'failed', evidence: r.reportPath ? ['qa/report.json'] : [], by: 'node tools/qa/cli.mjs report（机器 QA 门，film qa 补跑）', summary: r.message, failed: r.failed || [] };
+  // 出片流程每一步都跑完、只因机器 QA 没过记成 failed 的运行：补跑通过后就是跑完了
+  if (r.status === 'passed' && run.outcome === 'failed' && run.error?.code === 'contract.qa-failed') { run.outcome = 'complete'; run.error = null; }
   if (run.status !== 'accepted') run.status = r.status === 'passed' ? (run.outcome === 'complete' ? 'passed' : 'blocked') : 'failed';
   else if (r.status !== 'passed') warnings.push({ code: 'accepted-qa-failed', message: `运行 ${id} 已是 accepted，但这次补跑的 QA 不通过：请如实告知用户，必要时重新终渲` });
   run.qaRuns = [...(run.qaRuns || []), { at, status: r.status, report: r.reportPath ? rel(r.reportPath) : null, by: 'film qa' }];
   writeAtomic(runFile, JSON.stringify(run, null, 2) + '\n');
+  // 终渲摘要是 run.json 的派生物：已有的按新结论重写；这条规则之前的旧终渲没有摘要，不因为补跑 QA 而补建
+  const summaryFile = path.join(film.dir, FINALS_DIR, `${id}.json`);
+  if (fs.existsSync(summaryFile)) writeFinalSummary(film.dir, run);
 
   // 信封的 outputs 与 build 同口径（仓库相对路径带 sha256，远程出片按它核对）；QA 退出码 4 却没给报告时只列 run.json
-  const outputs = [[r.reportPath, 'qa-report'], [runFile, 'run-json']].filter(([f]) => f && fs.existsSync(f)).map(([f, kind]) => ({ path: rel(f), sha256: sha256File(f), kind }));
+  const outputs = [[r.reportPath, 'qa-report'], [runFile, 'run-json'], [summaryFile, 'final-summary']].filter(([f]) => f && fs.existsSync(f)).map(([f, kind]) => ({ path: rel(f), sha256: sha256File(f), kind }));
   const report = r.reportPath ? rel(r.reportPath) : `（QA 没有给出报告，原始输出见 ${rel(path.join(dir, 'qa'))}/）`;
   const human = `${r.message}\n  报告    ${report}\n  run.json ${rel(runFile)}（status = ${run.status}）`;
   if (r.status !== 'passed') {
-    const e = new FilmError(EXIT.CONTRACT, 'qa-failed', r.message, `逐项见 ${report}；改完重新出片：beiming film build ${film.relDir}`);
+    const e = new FilmError(EXIT.CONTRACT, 'qa-failed', r.message, `逐项见 ${report}；改完重新出片：beiming film build ${film.relDir}${run.final ? ' --final' : ''}`);
     e.outputs = outputs; e.runJson = rel(runFile); e.warnings = warnings;
     throw e;
   }

@@ -80,10 +80,10 @@
 <a id="D08"></a>
 ### D08 · 默认自动终渲与可选人工审片闸
 
-- **决定**：R13 起默认自动终渲并强制保留机器 QA；仅在指定 `--delivery-mode review` 时启用 `look`、`animatic`、`final` 三道创作闸（终渲前须通过 `animatic` 或持有引用用户原话与出处的豁免），agent 只写 `review note` 不得自批，「已交付」「用户已认可」措辞只能由 `accepted` 状态生成。
-- **原因**：日常迭代不被人工流程卡住，同时在正式交付模式下严格守住人类审签权，防止 agent 自行宣布验收通过。
-- **由哪个检查守着**：`film.review-records`、`spec.reviews`、`spec.claims`、`qa.waivers`、`qa.known-issues`（运行 `node tools/repo-check.mjs --only film.review-records,spec.reviews,spec.claims,qa.waivers,qa.known-issues`），以及单测 `tests/production/gates.test.mjs`、`tests/film/lib.test.mjs`（运行 `node --test tests/production/gates.test.mjs tests/film/lib.test.mjs`）。
-- **何时重审**：审片闸阶段增减、状态机语义变更，或接入外部审片审批系统时（集成者决定，2026-11-10；R13 修订于 2026-11-26，提交 `a15e635d`）。
+- **决定**：R13 起默认自动终渲并强制保留机器 QA；仅在指定 `--delivery-mode review` 时启用 `look`、`animatic`、`final` 三道创作闸（终渲前须通过 `animatic` 或持有引用用户原话与出处的豁免），agent 只写 `review note` 不得自批，「已交付」「用户已认可」措辞只能由 `accepted` 状态生成。终渲每出一版在作品目录留一份随作品提交的摘要（`review/runs/<run-id>.json`：成片指纹与机器 QA 结论）；同一交付档位重出终渲之前，上一版若机器 QA 通过，须先有看过那版成片的 final 审片记录——用户的 approve / reject 或 agent 的 `review note` 任一种都算，上一版机器 QA 没过视为已有结论。这不是人工闸：automatic 模式照旧不需要用户原话；工作版、预演、帧段、换档位出片不受限，没有摘要的旧终渲不追究。
+- **原因**：日常迭代不被人工流程卡住，同时在正式交付模式下严格守住人类审签权，防止 agent 自行宣布验收通过。出片记录原先只在不入库的运行目录里，换一份检出就没了；把每一版成片与对它的结论连成能入库的链，才能数出各类片子出了几版、被打回在哪里。
+- **由哪个检查守着**：`film.review-records`、`spec.reviews`、`spec.claims`、`qa.waivers`、`qa.known-issues`（运行 `node tools/repo-check.mjs --only film.review-records,spec.reviews,spec.claims,qa.waivers,qa.known-issues`），以及单测 `tests/production/gates.test.mjs`、`tests/film/lib.test.mjs`、`tests/film/finals.test.mjs`（运行 `node --test tests/production/gates.test.mjs tests/film/lib.test.mjs tests/film/finals.test.mjs`）。
+- **何时重审**：审片闸阶段增减、状态机语义变更，或接入外部审片审批系统时（集成者决定，2026-11-10；R13 修订于 2026-11-26，提交 `a15e635d`；终渲摘要与「重出前上一版须有结论」由负责人 2026-12-21 决定补入）。
 
 <a id="D09"></a>
 ### D09 · 运行时版本基线

@@ -1,10 +1,12 @@
-// 北冥仓库 · film build / film animatic：按 film.json 的路线分派出片链，产物与运行记录只写进 <作品>/out/<run-id>/。
+// 北冥仓库 · film build / film animatic：按 film.json 的路线分派出片链，产物与运行记录只写进 <作品>/out/<run-id>/；
+//   终渲出了成片另在 <作品>/review/runs/<run-id>.json 留一份摘要（lib/finals.mjs，随作品提交，换一份检出也读得到）。
 //   A / C 页面型：probe → mix → cuecheck → video → mux → web → poster → contact → player → qa   （步骤见 engine/render/build.mjs）
 //   B 原生：      prepare → preflight → native → web → poster → contact → player → qa          （见 tools/film/lib/native-steps.mjs）
 //   预演（animatic）：A / C probe → mix → video（半分辨率、previs=1）→ preview → contact → player；B prepare → preflight → native（draft）→ contact → player
-// 顺序：用法与契约检查（planSession：作品描述、页面、本片字体子集、档位、--size / --final、步骤名）→ 写审片记录（--waive）→ 闸门（--final）→ 开运行目录；
-// 前面任何一项不过都直接退出，不写记录、不建目录。
+// 顺序：用法与契约检查（planSession：作品描述、页面、本片字体子集、档位、--size / --final、步骤名）→ 上一版终渲有没有结论（--final）
+//   → 写审片记录（--waive）→ 闸门（--final）→ 开运行目录；前面任何一项不过都直接退出，不写记录、不建目录。
 // --final 先查闸门（D08）：required 的 look 与 animatic 必须是用户通过或带用户原话的豁免，否则退出码 4，一帧不渲。
+// --final 重出：同一档位的上一版终渲机器 QA 通过却没有任何审片结论时退出码 4（lib/gates.mjs 的 assertPreviousFinalReviewed；agent 的 review note 也算结论）。
 // --profile 换了画幅或帧率时，QA 读运行目录里的 film.effective.json（tools/film/lib/effective.mjs）；--size 的工作版不跑交付 QA。
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,7 +19,8 @@ import { deliverSteps } from '../lib/deliver.mjs';
 import { nativeSteps } from '../lib/native-steps.mjs';
 import { pathtraceSteps } from '../lib/pathtrace-steps.mjs';
 import { pageSteps } from '../../../engine/render/build.mjs';
-import { gateStatus, assertFinalAllowed, recordWaivers, GATES } from '../lib/gates.mjs';
+import { gateStatus, assertFinalAllowed, assertPreviousFinalReviewed, previousFinal as previousFinalOf, recordWaivers, GATES } from '../lib/gates.mjs';
+import { writeFinalSummary } from '../lib/finals.mjs';
 import { envelope } from '../lib/output.mjs';
 
 const COMMON = {
@@ -60,7 +63,7 @@ export const buildSpec = {
 export const animaticSpec = { positionals: [{ name: '作品目录', describe: '作品目录，例如 films/my-film（相对当前目录）', required: true }], options: { '--no-cache': buildSpec.options['--no-cache'], ...COMMON } };
 
 export const BUILD_DOC = {
-  summary: '整条出片链：按 film.json 的路线分派，产物与运行记录只写进 <作品>/out/<run-id>/',
+  summary: '整条出片链：按 film.json 的路线分派，产物与运行记录只写进 <作品>/out/<run-id>/（终渲另留一份随作品提交的摘要）',
   usage: ['beiming film build <作品目录> [选项]', 'node tools/film/cli.mjs build <作品目录> [选项]'],
   description: [
     '出片链（--from / --to 用这些步骤名）：',
@@ -77,6 +80,9 @@ export const BUILD_DOC = {
     '--size 改画幅的是工作版、不是交付件：不跑交付 QA，只核对帧数、画幅、帧率与音轨（不符退出码 4），符合时退出码 0。',
     '终渲：--final 默认无需用户原话；--delivery-mode review 启用三道人工闸：没有用户认可或带用户原话的豁免时退出码 4，一帧不渲；',
     '  终渲档位要在 film.json 的 deliveries 里。用法与契约检查全部在写审片记录（--waive）和开运行目录之前做完。',
+    '终渲摘要：--final 出了成片（机器 QA 没过的也算）就写 <作品>/review/runs/<run-id>.json——成片指纹、机器 QA 结论与没过的项、用时、出片设备；',
+    '  随作品提交（成片与 out/ 不提交）。同一档位重出终渲前，上一版若机器 QA 通过，要先有看过它的 final 审片记录，否则退出码 4：',
+    '  agent 的判断记 beiming film review note final <作品> --run <run-id> --note "…"，用户的认可 / 打回记 review approve|reject final …。',
   ],
   examples: [
     'beiming film build films/my-film                         工作版（不查闸门）',
@@ -175,6 +181,8 @@ export async function runBuild(kind, opts, positionals, command = kind) {
   }
 
   // 闸门在开运行目录之前判：拒绝终渲时不留任何产物
+  // 重出终渲先看同一档位的上一版有没有结论：在写豁免记录之前判，被拒时 review/ 里也不多出记录
+  const previousFinal = opts.final ? await assertPreviousFinalReviewed(plan.film, plan.profile.id) : null;
   let gateBasis = null, waived = null;
   if (opts.waive) {
     const r = await recordWaivers(plan.film, opts.waive, { reason: opts.reason, quote: opts.quote, source: opts.source, sourceKind: opts.sourceKind, saidAt: opts.saidAt, reviewer: opts.reviewer });
@@ -183,7 +191,7 @@ export async function runBuild(kind, opts, positionals, command = kind) {
   }
   if (opts.final) {
     const status = await gateStatus(plan.film, opts);
-    gateBasis = { checked: opts.deliveryMode === 'review', mode: opts.deliveryMode || 'automatic', by: status.by, basis: assertFinalAllowed(plan.film, status, opts) };
+    gateBasis = { checked: opts.deliveryMode === 'review', mode: opts.deliveryMode || 'automatic', by: status.by, basis: assertFinalAllowed(plan.film, status, opts), ...(previousFinal ? { previousFinal } : {}) };
   }
 
   const ctx = await openSession({ command, kind, filmArg: positionals[0], opts: o, plan });
@@ -214,13 +222,17 @@ export async function runBuild(kind, opts, positionals, command = kind) {
         const what = kind === 'animatic' ? '预演' : `改画幅的工作版（--size ${ctx.width}x${ctx.height}）`;
         ctx.specCheck = { status: 'passed', evidence: [rel(path.join(ctx.run.dir, 'checks', 'output.json'))], by: `tools/film ${kind === 'animatic' ? '预演' : '工作版'}规格核对（帧数、画幅、帧率、音轨；不是交付 QA）`, summary: `${what} ${output.frames} 帧 ${output.width}×${output.height}` };
       } else if (ctx.qa?.status === 'failed') {
-        error = new FilmError(EXIT.CONTRACT, 'qa-failed', ctx.qa.message, `逐项见 ${rel(ctx.qa.reportPath || path.join(ctx.run.dir, 'qa'))}；改完重跑 beiming film build ${ctx.film.relDir}（输入没变的步骤会复用）`);
+        error = new FilmError(EXIT.CONTRACT, 'qa-failed', ctx.qa.message, `逐项见 ${rel(ctx.qa.reportPath || path.join(ctx.run.dir, 'qa'))}；改完重跑 beiming film build ${ctx.film.relDir}${ctx.final ? ' --final' : ''}（输入没变的步骤会复用）`);
       }
     }
   } catch (e) { error = e; }
   const body = await closeSession(ctx, { error, complete, output, frameHashes });
+  // 终渲出了成片（机器 QA 没过的也算）：摘要写进 <作品>/review/runs/，随作品提交
+  ctx.finalSummary = writeFinalSummary(ctx.film.dir, body)?.path || null;
   if (error) {
     error.runJson = rel(path.join(ctx.run.dir, 'run.json')); error.outputs = withRunJson(ctx); error.warnings = ctx.warnings;
+    // 没过机器 QA 的终渲也留了摘要：说出来，免得它没跟着作品提交
+    if (ctx.finalSummary) error.hint = `${error.hint ? `${error.hint}；` : ''}这次终渲的摘要已写到 ${rel(ctx.finalSummary)}（随作品提交）`;
     const u = usageData(ctx);
     if (u) error.data = { ...(error.data || {}), ...u };
     throw error;
@@ -228,12 +240,13 @@ export async function runBuild(kind, opts, positionals, command = kind) {
   return { ctx, body };
 }
 
-// 信封的 outputs：本次的产物（成片、网页版、播放页、联系表、QA 报告……）再加 run.json 本身，路径相对仓库根、带 sha256；
-// 远程出片（tools/remote）按它取回并核对哈希
+// 信封的 outputs：本次的产物（成片、网页版、播放页、联系表、QA 报告……）再加 run.json 本身与终渲摘要，路径相对仓库根、带 sha256；
+// 远程出片（tools/remote）按它取回并核对哈希——摘要因此跟着回到发起出片的那份检出的作品目录里
 export function withRunJson(ctx) {
   const f = path.join(ctx.run.dir, 'run.json');
   const list = ctx.outputs.filter(o => o.kind !== 'run-json');
   if (fs.existsSync(f)) list.push({ path: rel(f), sha256: sha256File(f), kind: 'run-json' });
+  if (ctx.finalSummary) list.push({ path: rel(ctx.finalSummary), sha256: sha256File(ctx.finalSummary), kind: 'final-summary' });
   return list;
 }
 
@@ -267,6 +280,7 @@ export function summarize(ctx, body) {
   lines.push(`${kindLabel}完成：${ctx.film.relDir} → ${rel(ctx.run.dir)}/${body.outcome === 'partial' ? `（按要求只跑到 ${ctx.steps.at(-1)?.id}）` : ''}`);
   for (const o of ctx.outputs.filter(o => ['master', 'animatic', 'web', 'player', 'contact', 'poster', 'qa-report', ...(body.outcome === 'partial' ? ['audio', 'cuecheck', 'events'] : [])].includes(o.kind))) lines.push(`  ${o.kind.padEnd(10)} ${o.path}`);
   lines.push(`  run.json   ${rel(path.join(ctx.run.dir, 'run.json'))}`);
+  if (ctx.finalSummary) lines.push(`  终渲摘要   ${rel(ctx.finalSummary)}（随作品提交；成片不提交）`);
   if (body.output) lines.push(`  规格       ${body.output.width}×${body.output.height} · ${body.output.fps} fps · ${body.output.frames} 帧 · ${body.output.color.range}/${body.output.color.space}${body.output.audio ? ` · ${body.output.audio.codec} ${body.output.audio.rate} Hz ×${body.output.audio.channels}` : ''}`);
   const dev = body.actualDevice ? `${body.actualDevice}（${body.actualGraphicsBackend || '?'}）` : null;
   if (dev || body.outcome !== 'partial') lines.push(`  设备       ${dev || '未记录'}${body.softwareFallback ? ' ⚠ 软件渲染' : ''}`);
@@ -282,14 +296,20 @@ export function summarize(ctx, body) {
   if (body.filmEffective) lines.push(`  生效描述   ${body.filmEffective.path}（${body.filmEffective.changes.join('；')}）`);
   if (ctx.kind === 'animatic') lines.push(`下一步：把 animatic.mp4 与 contact.jpg 给用户看；用户认可后 beiming film review approve animatic ${ctx.film.relDir} --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"`);
   else if (ctx.sizeWork) lines.push(`下一步：这是改画幅的工作版，不能交付。要交付按档位出：beiming film build ${ctx.film.relDir} --profile <档位>`);
+  else if (!ctx.final && ctx.unreviewedFinal) lines.push(`下一步：这是工作版。上一版终渲 ${ctx.unreviewedFinal} 还没有结论，重出终渲前先记：beiming film review note final ${ctx.film.relDir} --run ${ctx.unreviewedFinal} --note "<结论>"（用户看过的按原话记 beiming film review approve|reject final ${ctx.film.relDir} --run ${ctx.unreviewedFinal} …）`);
   else if (!ctx.final) lines.push(`下一步：这是工作版。终渲：beiming film build ${ctx.film.relDir} --final（默认直接终渲并跑机器质检；要逐步请人审片，加 --delivery-mode review）`);
-  else lines.push(`下一步：成片给用户看；用户认可后 beiming film review approve final ${ctx.film.relDir} --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"，之后才能称「已交付」`);
+  else lines.push(`下一步：成片给用户看；用户认可后 beiming film review approve final ${ctx.film.relDir} --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"，之后才能称「已交付」。要重出这一版，先记下它的结论（用户打回用 review reject，agent 自己的判断用 review note final ${ctx.film.relDir} --run ${ctx.run.id}）`);
   if (ctx.warnings.length) lines.push(`警告 ${ctx.warnings.length} 条（--json 看全部）：${ctx.warnings.slice(0, 3).map(w => w.message).join('；')}${ctx.warnings.length > 3 ? ' …' : ''}`);
   return lines.join('\n');
 }
 
 export async function buildCommand(opts, positionals, kind = 'build', command = kind) {
   const { ctx, body } = await runBuild(kind, opts, positionals, command);
+  // 工作版的「下一步」：同一档位的上一版终渲还没有结论时先记结论，不叫人直接终渲（照做会被拒）；措辞与 film status 一致
+  if (kind === 'build' && !ctx.final && !ctx.sizeWork) {
+    const prev = await previousFinalOf(ctx.film, ctx.profile.id);
+    ctx.unreviewedFinal = prev?.blocked ? prev.runId : null;
+  }
   return {
     env: envelope({ command: `film ${command}`, exitCode: 0, outputs: withRunJson(ctx), runJson: rel(path.join(ctx.run.dir, 'run.json')), warnings: ctx.warnings, data: { runId: ctx.run.id, runDir: rel(ctx.run.dir), status: body.status, deliverable: body.deliverable, technicalAcceptance: body.technicalAcceptance.status, filmEffective: body.filmEffective?.path || null, steps: ctx.steps.map(s => ({ id: s.id, status: s.status, seconds: s.seconds })), ...(usageData(ctx) || {}) } }),
     human: summarize(ctx, body),

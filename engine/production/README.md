@@ -96,13 +96,14 @@
 
 | 函数 | 用途 |
 |---|---|
-| `filmStatus(target)` | 现算状态 `{ state, label, gates, run, qa, canFinal, diagnostics, next, nextRequired }`：`next` 按制作顺序列出全部下一步（只记录不阻断的 ⛔1 结构确认以「（建议）」开头）；`nextRequired` 是卡住状态往上走的那一步（accepted 时为 `null`） |
-| `assertFinalAllowed(target)` | 默认自动终渲；传 `{ deliveryMode: "review" }` 时 look 与 animatic 认可或豁免才放行，否则抛 `GateError`（`exitCode` 4） |
+| `filmStatus(target)` | 现算状态 `{ state, label, gates, run, qa, previousFinal, canFinal, diagnostics, next, nextRequired }`：`previousFinal` 是同一交付档位（`{ profile }`，默认 `output.profile`）最近一版终渲有没有结论；`next` 按制作顺序列出全部下一步（只记录不阻断的 ⛔1 结构确认以「（建议）」开头）；`nextRequired` 是卡住状态往上走的那一步（accepted 时为 `null`） |
+| `assertFinalAllowed(target)` | 默认自动终渲；传 `{ deliveryMode: "review" }` 时 look 与 animatic 认可或豁免才放行，否则抛 `GateError`（`exitCode` 4）。两种模式都要求同一档位的上一版终渲已有结论（见下一行的 `previousFinalVerdict`），否则同样拒绝 |
 | `assertDelivered(target)` | 写「已交付」之前调用：只有 accepted 放行；拒绝时 `hint` 是 `nextRequired`（终渲、机器 QA 或 ⛔4） |
 | `deliveryLabel(state)` / `findUnbackedClaims(text, state)` | 状态的对外文字；查出没有 accepted 撑腰的「已交付」「用户已认可」 |
 | `recordReview(target, input)` | 记一条审片结论（命令行 `film.js review` 与出片编排共用）：拼记录、算所看文件 sha256、校验，合格才原子地写 |
 | `creativeAcceptanceOf(target, { runShas })` | 给 run.json 的 `creativeAcceptance`：由看过这次成片的 final 记录生成（`accepted` / `rejected` / `ai-reviewed` / `not-reviewed`） |
-| `buildReview` / `validateReview` / `writeReview` / `readReviews` / `gateVerdict` | 审片记录（字段 `gate`、`decision`、`quote`、`source`、`at` 与验收题库 H6 同名；另认 `review/waivers.json`） |
+| `buildReview` / `validateReview` / `writeReview` / `readReviews` / `gateVerdict` / `finalReviewsFor` | 审片记录（字段 `gate`、`decision`、`quote`、`source`、`at` 与验收题库 H6 同名；另认 `review/waivers.json`）；`finalReviewsFor(records, shas)` 取看过某版成片的有效 final 记录 |
+| `readFinalSummaries(filmDir)` / `previousFinalVerdict(filmDir, profile, records)` / `previousFinalProblem(verdict)` | 入库的终渲摘要（`review/runs/<run-id>.json`，出片编排在终渲出了成片时写）与「重出终渲前上一版要有结论」的判定：同一档位最近一版机器 QA 通过、却没有看过它的 final 记录时 `blocked`。`film.js gate final`、`filmStatus` 与 `beiming film build --final` 用同一份 |
 | `validateRunRecord(run, { film, runDir, repoRoot })` / `validateQaReport(report, { film, runShas })` | 运行记录（附录 C8 严格口径）与 QA 报告（结构用 `tools/qa/lib/report.mjs` 的 `validateReport`，再核对作品、产物 sha256、档位） |
 
 机器 QA 的报告校验器按需加载（`state.js` 的 `QA_VALIDATOR.available`）：只装了引擎的检出（没有 `tools/qa`）里，`check`、`expect`、`retime`、`status`、`gate`、`review` 照常可用，只是判不了 QA 报告——凡要认 QA 报告的地方一律不放行（诊断 `qa-validator-missing`，状态停在 `rendered`；`validate-result` 退出 3），不会误判通过。`check` 等不涉及闸门的子命令连 `state.js` 都不加载。
@@ -119,7 +120,7 @@ ProjectSpec（`project.js`，契约见 `docs/routes/contracts.md`）是执行侧
 node engine/production/film.js <子命令> [参数] [--json]
   check <作品|film.json> [--template] [--strict] [--no-files]   校验 film.json v2
   status <作品>                                              现算状态与下一步
-  gate <作品> final|deliver                                   能否终渲 / 能否写「已交付」
+  gate <作品> final|deliver [--profile <档位>]                 能否终渲（含同一档位的上一版终渲有没有结论）/ 能否写「已交付」
   review <作品> --gate … --decision … [--quote …] …          记录一条审片结论（只增不改）
   retime <作品> --shot <id> (--out <帧>|--length <帧数>) [--mode ripple|roll] [--write]
   expect <作品>                                              QA 期望值

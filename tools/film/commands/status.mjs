@@ -3,7 +3,7 @@
 import path from 'node:path';
 import { rel } from '../lib/repo.mjs';
 import { loadFilm } from '../lib/spec.mjs';
-import { GATES, GATE_LABEL, STATE_LABEL, gateStatus, passes } from '../lib/gates.mjs';
+import { GATES, GATE_LABEL, STATE_LABEL, gateStatus, passes, previousFinal } from '../lib/gates.mjs';
 import { listRuns, readLatest, jobOf } from '../lib/rundir.mjs';
 import { envelope } from '../lib/output.mjs';
 
@@ -20,6 +20,7 @@ export const STATUS_DOC = {
   description: [
     '闸门状态（look → animatic → final）、最近一次 stills / animatic / build / render 的结果与产物、下一步命令。',
     '「已交付（用户已认可）」只在最近一次终渲的 run.json 是 accepted 时出现；其余情况分三件事写：已输出 / 技术检查 / 人工认可。',
+    '入库的终渲摘要（review/runs/）最近一版有没有结论也列出：换了一份检出、运行目录不在本机时照样看得到；没有结论时重出终渲会被拒。',
   ],
   examples: ['beiming film status films/my-film'],
   exitCodes: { 0: '成功', 2: '用法错误' },
@@ -48,14 +49,18 @@ export async function statusCommand(opts, positionals) {
   const lastFinal = runs.find(x => jobOf(x.run) === 'build' && x.run?.final && ['passed', 'accepted'].includes(x.run?.status)) || null;
   const failedLast = runs[0]?.run && ['failed', 'blocked'].includes(runs[0].run.status) ? { id: runs[0].id, kind: jobOf(runs[0].run), status: runs[0].run.status, error: runs[0].run.error } : null;
   const d = film.relDir;
+  // 同一档位最近一版终渲（入库的摘要）有没有结论：没有时 build --final 会被拒
+  const prev = await previousFinal(film, film.profileId);
   let next;
   if (gates.look.required && !passes(gates.look)) next = latest.stills ? `把 ${latest.stills.dir}/contact.jpg 给用户看，按原话记录：beiming film review approve look ${d} --quote … --source … --reviewer …` : `出风格关键帧：beiming film stills ${d}`;
   else if (gates.animatic.required && !passes(gates.animatic)) next = latest.animatic ? `把 ${latest.animatic.dir}/animatic.mp4 给用户看，按原话记录：beiming film review approve animatic ${d} --quote … --source … --reviewer …` : `出动态预演：beiming film animatic ${d}`;
+  else if (prev?.blocked && lastFinal?.id !== prev.runId) next = `上一版终渲 ${prev.runId} 还没有结论，重出前先记：beiming film review note final ${d} --run ${prev.runId} --note "<结论>"（用户看过的按原话记 beiming film review approve|reject final ${d} --run ${prev.runId} …）`;
+  else if (gates.final.state === 'rejected' && prev?.reviews.some(x => gates.final.record?.endsWith(`/${x}`))) next = `用户打回了最近一版终渲 ${prev.runId}（「${gates.final.quote}」）：照意见改完重出 beiming film build ${d} --final`;
   else if (!lastFinal) next = `终渲：beiming film build ${d} --final`;
   else if (lastFinal.run.status !== 'accepted') {
     next = lastFinal.run.technicalAcceptance?.status !== 'passed' ? `机器 QA 未通过或未运行：看 ${rel(lastFinal.dir)}/qa/，修好后重新终渲`
       : lastFinal.run.creativeAcceptance?.status === 'accepted' ? `用户的认可已记下，但运行记录还不能标为 accepted（看 ${rel(lastFinal.dir)}/run.json 的 warnings）：补 --events <事件 id> 或 --style-ref <风格对照依据> 后再记一次 beiming film review approve final ${d} …；在那之前不要对外称「已交付」`
-        : `成片给用户看，按原话记录：beiming film review approve final ${d} --quote … --source … --reviewer …`;
+        : `成片给用户看，按原话记录：beiming film review approve final ${d} --run ${lastFinal.id} --quote … --source … --reviewer …`;
   }
   else next = '已交付（用户已认可）。改动后要重新走 animatic / final 闸。';
   const fs = deliveryState(lastFinal?.run);
@@ -68,10 +73,11 @@ export async function statusCommand(opts, positionals) {
     failedLast ? `最近一次失败：${failedLast.id}（${failedLast.kind}，${failedLast.status}）${failedLast.error?.message ? `：${failedLast.error.message}` : ''}` : null,
     gates.invalid?.length ? `⚠ ${gates.invalid.length} 条闸门记录不合格、不放行任何闸：${gates.invalid.slice(0, 3).map(x => `${x.file}（${x.problems.join('；')}）`).join('、')}` : null,
     `终渲状态：${lastFinal ? `${lastFinal.id} · 已输出 ✓ · 技术检查 ${fs.technical} · 人工认可 ${fs.creative}${fs.delivered ? ' · 已交付（用户已认可）' : ''}` : '还没有终渲'}`,
+    prev ? `入库的终渲摘要：最近一版 ${prev.runId}（档位 ${prev.profile}）· 机器 QA ${prev.qa} · ${prev.qa !== 'passed' ? '重出前不需要另记结论' : prev.blocked ? '还没有结论（重出终渲前要先记）' : `已有结论 ${prev.reviews.join('、')}`}` : null,
     `下一步：${next}`,
   ].filter(Boolean);
   return {
-    env: envelope({ command: 'film status', outputs: [], runJson: lastFinal ? rel(path.join(lastFinal.dir, 'run.json')) : null, warnings: (gates.invalid || []).map(x => ({ code: 'review-invalid', message: `${x.file}：${x.problems.join('；')}` })), data: { film: d, title: film.title, route: film.route, gates, gateRecordsBy: gates.by, invalidRecords: gates.invalid || [], latest, lastFinal: lastFinal ? { id: lastFinal.id, ...fs } : null, lastFailure: failedLast, next } }),
+    env: envelope({ command: 'film status', outputs: [], runJson: lastFinal ? rel(path.join(lastFinal.dir, 'run.json')) : null, warnings: (gates.invalid || []).map(x => ({ code: 'review-invalid', message: `${x.file}：${x.problems.join('；')}` })), data: { film: d, title: film.title, route: film.route, gates, gateRecordsBy: gates.by, invalidRecords: gates.invalid || [], latest, lastFinal: lastFinal ? { id: lastFinal.id, ...fs } : null, lastFailure: failedLast, previousFinal: prev, next } }),
     human: lines.join('\n'),
   };
 }

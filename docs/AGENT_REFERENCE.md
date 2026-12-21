@@ -33,7 +33,7 @@
 3. **建作品**：`beiming new <a|b|c|d> <名字> --title <片名>`；A 路线接着 `beiming fonts subset films/<名字>`（本机第一次先 `beiming fonts fetch`）。之后只改 `films/<名字>/`；共享能力缺了先查手册「能力清单」，确实要加就放进 `engine/` 对应层。
 4. **一份作品描述**：`films/<名字>/film.json`（v2）的镜头表与事件表是唯一时间源，一律整数帧；页面用 `engine/production/timeline.js` 的 `pageTiming` 读时间，不在代码里写秒数；改切点用 `node engine/production/film.js retime`。
 5. **三道闸**（D08）：默认自动交付模式可直接加 `--final` 终渲。启用人工审片时先用 `beiming film stills films/<名字>` 出风格关键帧（look），再用 `beiming film animatic films/<名字>` 出动态预演（animatic），最后执行 `beiming film build films/<名字> --final --delivery-mode review`。用 `beiming film review approve <闸> films/<名字> --quote "<用户原话>" --source "<出处>" --reviewer "<审阅人>"` 记录批准。agent 的意见用 `review note`；需要人工通过或有效豁免时，未达条件的终渲命令退出 4。
-6. **验收**：出片链最后自动跑机器 QA 门，报告在运行目录的 `qa/`；exit 0 才写「代理检查通过」，exit 4 照 `qa/report.md` 的「必须先修的问题」修完再跑（补跑用 `beiming film qa films/<名字>`）。机器检查通过不等于交付：要有人全速带声看完，按 [`docs/quality/RUBRIC.md`](quality/RUBRIC.md) 评分并记下原话；「已交付」「用户已认可」只在 `beiming film status films/<名字>` 显示 `accepted` 时写。QA 豁免只能由用户批准，agent 只起草 `status: proposed` 的稿子。
+6. **验收**：出片链最后自动跑机器 QA 门，报告在运行目录的 `qa/`；exit 0 才写「代理检查通过」，exit 4 照 `qa/report.md` 的「必须先修的问题」修完再跑（补跑用 `beiming film qa films/<名字>`）。机器检查通过不等于交付：要有人全速带声看完，按 [`docs/quality/RUBRIC.md`](quality/RUBRIC.md) 评分并记下原话；「已交付」「用户已认可」只在 `beiming film status films/<名字>` 显示 `accepted` 时写。QA 豁免只能由用户批准，agent 只起草 `status: proposed` 的稿子。终渲每出一版在 `films/<名字>/review/runs/<运行号>.json` 留一份摘要（成片指纹与机器 QA 结论），和审片记录一起随作品提交；同一档位重出终渲前上一版要先有结论（D08）：你自己的判断记 `beiming film review note final films/<名字> --run <运行号> --note "…"`，用户打回按原话记 `review reject final …`，都没有时 `build --final` 退出 4。
 7. **汇报**：路线与理由、改动的文件、跑过的命令与关键输出原文、产物路径、实际运行的平台；已输出 / 技术检查通过 / 用户认可分开写。
 
 ### 3.1 工具与 skill 优先级

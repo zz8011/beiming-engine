@@ -29,10 +29,10 @@ beiming capabilities      # 能做什么、不能做什么；做不到的镜头�
 
 1. **接需求**：记下用途、片长（秒与帧）、画幅与帧率、语言与字幕、素材与授权、用户原话。默认交付 1920×1080、24 帧、−14 LUFS。
 2. **选路线**：A 北冥三渲二、B 原生通用三维、C 86 式代码动画风格、D 物理光追。用户点名就照用户的；没点名按 [routes.md](references/routes.md) 里链到的选路线表选，开工说明写一句理由。找风格、工艺卡、手册或路线模版，先用 `index` 工具搜 `content` 命名空间（`namespaces: ["content"]`），再用 `index`（`op: "get"`）看详情，取到本地用 `beiming content get <编号> --to <空目录>`；仓库检出里查外部 86 式仍可用 `beiming c styles find <关键词>`。
-3. **建作品**：`beiming new <a|b|c|d> <名字> --title <片名>`。名字用小写字母、数字、连字符；之后只改 `films/<名字>/` 里的文件，产物只落在它的 `out/`。
+3. **建作品**：`beiming new <a|b|c|d> <名字> --title <片名>`。名字用小写字母、数字、连字符；之后只改 `films/<名字>/` 里的文件，产物只落在它的 `out/`（不提交）；审片记录和终渲摘要在它的 `review/`，随作品提交。
 4. **写内容**：先原样出一次片确认环境好，再改。时间一律用整数帧，切点和事件写进 `film.json`；镜头、造型、声音按模版的结构加。
 5. **检查与出片**：`beiming film check films/<名字>` → `beiming film plan films/<名字>`（估耗时与磁盘）→ `beiming film stills` 出关键帧给用户定画风 → `beiming film build films/<名字> --final`。
-6. **看质检、返修**：读运行目录 `qa/report.json` 的失败项，改作品后 `beiming film build` 重出（没变的步骤走缓存）。改法见 [workflow.md](references/workflow.md)「返修」。
+6. **看质检、返修**：读运行目录 `qa/report.json` 的失败项，改作品后 `beiming film build` 重出（没变的步骤走缓存）。改法见 [workflow.md](references/workflow.md)「返修」。上一版终渲机器质检通过过的，重出终渲前先记下它的结论（你的判断用 `review note final … --run <运行号>`，用户打回用 `review reject final …`），否则退出码 4。
 
 ## 红线
 

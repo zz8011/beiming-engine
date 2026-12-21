@@ -224,9 +224,12 @@ const status = defineCommand({
 });
 
 const gate = defineCommand({
-  options: { 'delivery-mode': { type: 'string', choices: ['automatic', 'review'], default: 'automatic', describe: 'automatic 默认；review 启用人工前置闸' } },
+  options: {
+    'delivery-mode': { type: 'string', choices: ['automatic', 'review'], default: 'automatic', describe: 'automatic 默认；review 启用人工前置闸' },
+    profile: { type: 'string', describe: '要出的交付档位（默认 film.json 的 output.profile）：「重出终渲前上一版要有结论」按档位判' },
+  },
   name: 'film.js gate',
-  summary: '闸门判定：默认允许自动终渲；review 模式检查 look / animatic；deliver 检查用户认可',
+  summary: '闸门判定：默认允许自动终渲（同一档位的上一版终渲要先有审片结论）；review 模式检查 look / animatic；deliver 检查用户认可',
   usage: [`${PROG} gate <作品目录> final|deliver [--json]`],
   positionals: [
     { name: 'target', label: '<作品目录>', describe: '作品目录（films/<名>）' },
@@ -241,7 +244,19 @@ const gate = defineCommand({
     }
     const { assertDelivered, assertFinalAllowed } = await stateLib();
     const dir = load(target).filmDir;
-    const s = stage === 'final' ? assertFinalAllowed(dir, { deliveryMode: ctx.opts['delivery-mode'] }) : assertDelivered(dir);
+    const rawProfile = ctx.opts.profile;
+    let profile = null;
+    if (rawProfile !== null && rawProfile !== undefined) {
+      if (typeof rawProfile !== 'string' || !rawProfile.trim()) {
+        throw usage('bad-value', `交付档位 --profile 不能为空或纯空白（收到 ${JSON.stringify(rawProfile)}）`, `可用：${Object.keys(loadProfiles().profiles).join('、')}`);
+      }
+      profile = rawProfile.trim();
+      const knownProfiles = loadProfiles().profiles;
+      if (!Object.hasOwn(knownProfiles, profile)) {
+        throw usage('bad-value', `没有交付档位 ${profile}`, `可用：${Object.keys(knownProfiles).join('、')}`);
+      }
+    }
+    const s = stage === 'final' ? assertFinalAllowed(dir, { deliveryMode: ctx.opts['delivery-mode'], profile }) : assertDelivered(dir);
     ctx.out(`✓ ${stage === 'final' ? '可以终渲' : '可以写「已交付」'}：${s.state} — ${s.label}`);
     return { data: statusData(s), warnings: diagWarnings(s.diagnostics) };
   }),

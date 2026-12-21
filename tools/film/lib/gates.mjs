@@ -11,12 +11,15 @@
 //   - approve 必须列出用户看过的文件与 sha256；animatic 认可冻结镜头表，之后切点改了这条认可自动失效（stale）；look 认可冻结风格版本。
 //   - waive 只能用于 look / animatic；final 不能豁免。没有用户原话的 --waive 只记一条 comment（内部豁免说明），不放行终渲。
 //   - 每道闸取最后一条有效的人工决定：approved / waived / rejected / stale / missing。
+// 重出终渲（assertPreviousFinalReviewed，不分交付模式，不是人工闸）：同一档位最近一版终渲的摘要（review/runs/）机器 QA 通过时，
+//   要先有一条看过那版成片的 final 记录——用户的 approve / reject 或 agent 的 comment 任一种；上一版 QA 没过、或没有摘要（旧终渲）不拦。
+//   判定是 review.js 的 previousFinalVerdict，与 film.js gate final 同一份。
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   GATES, RECORD_GATES, DECISIONS, HUMAN_DECISIONS, SOURCE_KINDS,
-  buildReview, validateReview, writeReview, readReviews, gateVerdict, recordTime,
+  buildReview, validateReview, writeReview, readReviews, gateVerdict, previousFinalVerdict, previousFinalProblem, recordTime,
   timingSnapshot, isoLocal, isPlaceholderQuote,
 } from '../../../engine/production/review.js';
 import { EXIT, FilmError } from './exit.mjs';
@@ -52,8 +55,8 @@ export async function productionLib() {
   return lib;
 }
 
-// 作品描述包看到的作品对象（它的 loadFilm 读不懂或跳过读盘时退回 filmView(film)）
-async function resolveFilm(L, film) {
+// 作品描述包看到的作品对象（它的 loadFilm 读不懂或跳过读盘时退回 filmView(film)）。片型表（commands/stats.mjs）也用它：审片记录算不算数只有这一个口径
+export async function resolveFilm(L, film) {
   if (!skipFilmLoad && L?.film) {
     try {
       const r = L.film.loadFilm(film.dir);
@@ -111,7 +114,7 @@ export async function buildRecord(film, input, { now = new Date() } = {}) {
   }, { now });
 }
 
-const kindOfFile = f => (/\.(mp4|mov)$/i.test(f) ? 'video' : /\.(jpe?g|png|webp)$/i.test(f) ? 'image' : /\.html?$/i.test(f) ? 'page' : 'file');
+export const kindOfFile = f => (/\.(mp4|mov)$/i.test(f) ? 'video' : /\.(jpe?g|png|webp)$/i.test(f) ? 'image' : /\.html?$/i.test(f) ? 'page' : 'file');
 
 /** 校验并写一条记录（只增不改）；不合格抛 FilmError(4)。返回仓库相对路径。 */
 export async function writeRecord(film, record) {
@@ -167,6 +170,24 @@ export function assertFinalAllowed(film, status, { deliveryMode = 'automatic' } 
     `按顺序过闸：先 ${make}，把产物给用户看，用户认可后按原话记录 beiming film review approve ${first} ${d} --quote "<用户原话>" --source "<出处>" --reviewer "<审阅人>"` +
     `${blockers.length > 1 ? `，再过 ${blockers.slice(1).join('、')}` : ''}；` +
     `用户明确说不用看时记豁免：beiming film review waive ${blockers.join(',')} ${d} --reason "<理由>" --quote "<用户原话>" --source "<出处>"。agent 不得自己批准，也不得替用户写原话`);
+}
+
+/** 同一交付档位最近一版终渲（入库的摘要）有没有结论：{ runId, profile, qa, reviews[], blocked }，没有摘要时 null。build --final 与 film status 共用。 */
+export async function previousFinal(film, profileId) {
+  const L = await productionLib();
+  return previousFinalVerdict(film.dir, profileId, readReviews(film.dir, { film: await resolveFilm(L, film) }).records);
+}
+
+// 重出终渲前的检查（D08 的修订）：同一交付档位的上一版终渲机器 QA 通过，却没有任何看过它的 final 审片记录时拒绝——
+// 为什么重出、上一版哪里不行，要先记下来（用户认可 / 打回，或 agent 的审片意见，任一种都算；不需要用户原话，automatic 模式不因此变成人工闸）。
+// 上一版以随作品提交的终渲摘要为准，换一份检出照样生效：机器 QA 没过的不拦（原因已在摘要里），换交付档位出片不是重出，
+// 这条规则之前的旧终渲没有摘要、不追究。返回放行依据 { runId, qa, reviews[] }（写进新一版 run.json 的 gates.previousFinal），没有上一版时 null。
+export async function assertPreviousFinalReviewed(film, profileId) {
+  const v = await previousFinal(film, profileId);
+  if (!v) return null;
+  if (!v.blocked) return { runId: v.runId, qa: v.qa, reviews: v.reviews };
+  const p = previousFinalProblem(v, film.relDir);
+  throw new FilmError(EXIT.CONTRACT, 'previous-final-unreviewed', p.message, p.hint);
 }
 
 /** --source 的文字 → { kind, ref, at }。kind 缺省 session；at 缺省是录入时间（用户刚在会话里说的）。 */
