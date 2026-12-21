@@ -67,7 +67,7 @@ films/<名字>/
   title.js       片名题写（墨色洇开，任何字都能用，不需要笔画骨架）
   sound.py       声音：读 film.json 的帧数与事件 → mix.wav，写完自检每个事件的声画对位
   fonts/         本片字体子集 + fonts.json（清单与覆盖率）+ OFL 许可全文（tools/fonts/subset.mjs 生成，提交）
-  review/        闸门审阅记录（film review 写，提交）
+  review/        闸门审阅记录（film review 写，提交）；runs/ 是每版终渲的摘要（build --final 写，提交）
   README.md      三五行：改哪里、怎么出片
   out/           成片与中间文件，不提交
 ```
@@ -117,7 +117,7 @@ films/<名字>/
 
 **着色与描边**：卡通材质只取第一盏 `castShadow` 平行光的方向与投影，颜色全按色板给（`NoToneMapping`）；只有 `userData.outline === true` 的网格描边（`toonKind().bind` 会设），底板、水面、辉光不描边；后期像素量按 `refHeight`（1080）标定。
 
-**产物**：统一出片只写 `films/<名>/out/<运行号>/`（master.mp4、web.mp4、player.html、run.json、qa/report.json、contact.jpg；`out/latest` 指向最近一次跑完的运行），不提交成片、帧序列、wav。
+**产物**：统一出片只写 `films/<名>/out/<运行号>/`（master.mp4、web.mp4、player.html、run.json、qa/report.json、contact.jpg；`out/latest` 指向最近一次跑完的运行），不提交成片、帧序列、wav。终渲另在 `films/<名>/review/runs/<运行号>.json` 留一份摘要（成片指纹与机器 QA 结论），随作品提交；同一档位重出终渲前上一版要先有审片结论（见 [tools/film/README.md](../../tools/film/README.md) §1）。
 
 ## 验收
 

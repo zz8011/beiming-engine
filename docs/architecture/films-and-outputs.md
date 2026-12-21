@@ -10,7 +10,7 @@
 
 | 区域 | 读写规则 |
 |---|---|
-| `films/<名字>/`（不含 `out/`，不含冻结样片源码） | 做片时唯一可写区；只提交 `film.json`、源码、文稿与小体积源素材，不得提交音视频、帧序列或超过 5 MiB 的文件（白名单见 `LARGE-FILES.allow`） |
+| `films/<名字>/`（不含 `out/`，不含冻结样片源码） | 做片时唯一可写区；只提交 `film.json`、源码、文稿、小体积源素材，以及 `review/` 里的审片记录与每版终渲的摘要（`review/runs/<运行号>.json`，只有指纹与机器 QA 结论，见 [tools/film/README.md](../../tools/film/README.md) 第 6 节）；不得提交音视频、帧序列或超过 5 MiB 的文件（白名单见 `LARGE-FILES.allow`） |
 | `films/<名字>/out/` 与仓库根 `out/` | 渲染、运行与 QA 产物的落盘区，可写但不得提交入库（`.gitignore` 忽略，钩子与规则拦截） |
 | 只读保护区：`cases/vendor/`、`cases/source/`、`films/beiming-10s/src/`、`LICENSES/`、`THIRD-PARTY.md`、`.claude/`、`.githooks/` | 禁止改写；`.claude/hooks/lib/policy.mjs` 还把 `LICENSE`、`docs/rights/third-party-notices/`、`cases/catalog.json`、`.mcp.json` 与嵌套指令文件纳入护栏 |
 | 仓库其余代码、路线、工具与文档目录 | 做片时不改写；维护引擎时按分工范围修改，暂存必须按文件名，禁止 `git add -A` / `git add .` |

@@ -1,18 +1,21 @@
 // 北冥仓库 · film review：创作闸门的审阅记录（决定 D08）。只记录用户（或用户指定的审阅人）的原话；agent 不得自己批准。
 // 记录格式与作品描述包 engine/production/review.js 相同（review/<闸>-<YYYY-MM-DD>[-n].json，见 lib/gates.mjs）：
 //   approve <闸> <作品>   用户认可：--quote 原话 --source 出处 --reviewer 审阅人；reviewed 绑定被审那次运行的文件与 sha256
-//   reject  <闸> <作品>   用户要求修改：同上，--issues 记逐条意见（「72: 雾太浓；S2: 天色太亮」，开头的数字另记成证据帧）
+//   reject  <闸> <作品>   用户要求修改：同上，--issues 记逐条意见（「72: 雾太浓；S2: 天色太亮」，开头的数字另记成证据帧）；
+//                        --issues-file 给结构化的问题条目（哪一帧或哪一镜、十二层里的哪一层、多急），--must-change 写下次必须改什么
 //   waive   <闸,闸> <作品> 豁免：--reason 必填；--quote/--source 给了才是用户豁免（才放行 --final），否则只记内部说明（comment）
 //   note    <闸> <作品>   agent 的代理审片（decision = comment，reviewer = ai），留证据但不放行任何闸
 //   status  <作品>        各闸当前状态
 // final 闸的 approve 会把那次终渲的 run.json 写成 accepted（技术验收已通过、记录完整时）——这是「已交付」的唯一来源。
+// 换了一份检出、那次终渲的运行目录不在本机时，final 闸按随作品提交的终渲摘要（review/runs/，lib/finals.mjs）里的成片指纹绑定，run.json 不回写。
 import fs from 'node:fs';
 import path from 'node:path';
 import { EXIT, FilmError, usage } from '../lib/exit.mjs';
 import { ROOT, rel } from '../lib/repo.mjs';
 import { loadFilm } from '../lib/spec.mjs';
-import { GATES, GATE_KIND, GATE_LABEL, STATE_LABEL, SOURCE_KINDS, gateStatus, buildRecord, writeRecord, recordWaivers, hashFiles, sourceOf } from '../lib/gates.mjs';
+import { GATES, GATE_KIND, GATE_LABEL, STATE_LABEL, SOURCE_KINDS, gateStatus, buildRecord, writeRecord, recordWaivers, hashFiles, sourceOf, pathBaseOf, kindOfFile } from '../lib/gates.mjs';
 import { readLatest, writeAtomic, listRuns, jobOf } from '../lib/rundir.mjs';
+import { readFinalSummaries } from '../lib/finals.mjs';
 import { envelope } from '../lib/output.mjs';
 
 export const reviewSpec = {
@@ -25,6 +28,8 @@ export const reviewSpec = {
     '--reviewer': { type: 'string', arg: '<审阅人>', help: '谁看的（用户本人或用户指定的审阅人）' },
     '--reason': { type: 'string', arg: '<理由>', help: 'waive 的理由（必填）' },
     '--issues': { type: 'string', arg: '<意见>', help: '逐条意见，分号隔开；以帧号开头的条目记成帧号（72: 雾太浓）' },
+    '--issues-file': { type: 'string', arg: '<文件.json>', help: '结构化的问题条目（JSON 数组，字段见 docs/creative-review/issue.schema.json）：frame 或 frames、layer、problem、priority 必填' },
+    '--must-change': { type: 'string', arg: '<文字>', help: 'reject / note：下次必须改什么（不写时 reject 取 --issues 的文字）' },
     '--note': { type: 'string', arg: '<结论>', help: 'note 的代理审片结论（「代理检查通过 / 未通过」与理由）' },
     '--run': { type: 'string', arg: '<run-id>', help: '被审的那次运行（默认该闸对应的最近一次：stills / animatic / build）' },
     '--events': { type: 'string', arg: '<id,id>', help: 'final：用户确认看到的事件 id（缺省取 film.json 的全部事件）' },
@@ -37,9 +42,9 @@ export const REVIEW_DOC = {
   summary: '创作闸门的审阅记录（决定 D08）：只记用户（或用户指定的审阅人）的原话，agent 不得自己批准',
   usage: [
     'beiming film review approve <look|animatic|final> <作品目录> --quote "<用户原话>" --source "<出处>" --reviewer "<审阅人>" [--run <run-id>] [--issues "…"]',
-    'beiming film review reject  <look|animatic|final> <作品目录> --quote "<用户原话>" --source "<出处>" --reviewer "<审阅人>" [--issues "72: 雾太浓；S2: 天色太亮"]',
+    'beiming film review reject  <look|animatic|final> <作品目录> --quote "<用户原话>" --source "<出处>" --reviewer "<审阅人>" [--issues "72: 雾太浓；S2: 天色太亮"] [--issues-file <文件.json>] [--must-change "…"]',
     'beiming film review waive   <look,animatic> <作品目录> --reason "<理由>" [--quote "<用户原话>" --source "<出处>"]',
-    'beiming film review note    <look|animatic|final> <作品目录> --note "<代理审片结论>" [--issues "…"]',
+    'beiming film review note    <look|animatic|final> <作品目录> --note "<代理审片结论>" [--run <run-id>] [--issues "…"] [--issues-file <文件.json>]',
     'beiming film review status  <作品目录>',
   ],
   description: [
@@ -49,6 +54,10 @@ export const REVIEW_DOC = {
     '也不得把「技术检查通过」写成「用户认可」。agent 自己的审片结论用 note（记成 comment，不放行任何闸）。',
     '没有用户原话的 waive 只记一条内部说明（comment），只用于自检，不放行终渲；final 闸不能豁免。',
     'final 闸 approve 后，那次终渲的 run.json 才会是 accepted——「已交付 / 用户已认可」只能由它生成。',
+    '重出终渲之前，同一档位的上一版（机器 QA 通过的）要先有一条看过它的 final 记录：approve / reject，或 agent 的 note（加 --run <run-id>）。',
+    '打回要记到能定位：--issues-file 给问题条目（JSON 数组，每条 frame 或 frames: [in, out)、shot、layer、problem、priority；',
+    '  layer 取 model / material / lighting / plate / post / performance / camera / edit / overlay / text / sound / tech），--must-change 写下次必须改什么。',
+    '那次终渲的运行目录不在本机（换了检出）时，final 闸按 review/runs/ 里的终渲摘要绑定成片指纹，run.json 不回写。',
   ],
   examples: [
     'beiming film review approve look films/my-film --quote "这版颜色可以" --source "会话 2026-11-10 第 12 条" --reviewer 用户',
@@ -67,17 +76,38 @@ function parseIssues(raw) {
   return { notes: items.join('；'), frames: frames.length ? [...new Set(frames)].sort((x, y) => x - y) : undefined };
 }
 
+// --issues-file：结构化的问题条目（JSON 数组）。这里只管读得出来、是非空数组；逐条的字段由审片记录的校验把关。
+// 与 engine/production/cli.js 的 film.js review --issues-file 同一口径：文件不存在是用法错误，内容不对是不合格（退出码 4），都不写记录
+function readIssuesFile(file) {
+  if (!file) return undefined;
+  let text;
+  try { text = fs.readFileSync(path.resolve(file), 'utf8').replace(/^\uFEFF/, ''); } catch (e) { throw usage(`--issues-file 读不了：${file}（${e.code === 'ENOENT' ? '文件不存在' : e.code || e.message}）`, '给一个 JSON 文件，内容是问题条目数组'); }
+  const bad = why => new FilmError(EXIT.CONTRACT, 'issues-invalid', `--issues-file ${why}：${file}`, '内容是问题条目数组，例：[{ "frame": 72, "layer": "text", "problem": "片名停留不足", "priority": "P1" }]；字段见 docs/creative-review/issue.schema.json');
+  let v;
+  try { v = JSON.parse(text); } catch { throw bad('不是合法 JSON'); }
+  if (!Array.isArray(v) || !v.length) throw bad('要是非空的问题条目数组');
+  return v;
+}
+
 function findRun(film, outRoot, gate, runId) {
   const kind = GATE_KIND[gate];
-  // final 闸审的是最近一次成功的终渲（工作版 build 不算）；其余闸取该类运行的 latest 指针
+  // final 闸审的是最近一次成功的终渲（工作版 build 不算）：本机的运行目录与随作品提交的终渲摘要里取 run-id 最新的；其余闸取该类运行的 latest 指针
+  const summaries = gate === 'final' ? readFinalSummaries(film.dir).map(x => x.summary) : [];
   const id = runId || (gate === 'final'
-    ? listRuns(outRoot).find(x => jobOf(x.run) === 'build' && x.run?.final && ['passed', 'accepted'].includes(x.run?.status))?.id || null
+    ? [listRuns(outRoot).find(x => jobOf(x.run) === 'build' && x.run?.final && ['passed', 'accepted'].includes(x.run?.status))?.id, summaries.filter(x => x.qa?.status === 'passed').at(-1)?.runId].filter(Boolean).sort().at(-1) || null
     : readLatest(outRoot, kind));
   const cmd = { stills: 'stills', animatic: 'animatic', build: 'build' }[kind];
   if (!id) throw new FilmError(EXIT.CONTRACT, 'nothing-to-review', `${GATE_LABEL[gate]}没有可审的运行：还没有成功的 ${kind} 运行`, `先出给用户看的东西：beiming film ${cmd} ${film.relDir}${kind === 'build' ? ' --final' : ''}`);
   const dir = path.join(outRoot, id);
   let run;
-  try { run = JSON.parse(fs.readFileSync(path.join(dir, 'run.json'), 'utf8')); } catch { throw new FilmError(EXIT.USAGE, 'run-unknown', `找不到运行 ${id}（${rel(dir)}/run.json）`); }
+  try { run = JSON.parse(fs.readFileSync(path.join(dir, 'run.json'), 'utf8')); } catch {
+    // 换了一份检出：那次终渲的运行目录不在本机，但随作品提交的摘要在——按摘要里的成片指纹绑定
+    const summary = summaries.find(x => x.runId === id);
+    if (!summary) throw new FilmError(EXIT.USAGE, 'run-unknown', `找不到运行 ${id}（${rel(dir)}/run.json）`);
+    if (summary.qa?.status !== 'passed') throw new FilmError(EXIT.CONTRACT, 'run-not-passed', `运行 ${id} 的机器 QA 是 ${summary.qa?.status || 'not-run'}，不能拿来审`, '终渲要先过机器 QA 门；修好后重新终渲');
+    const base = pathBaseOf(film);
+    return { id, dir: null, run: null, reviewed: summary.files.map(f => ({ path: path.relative(base, path.join(dir, f.file)).split(path.sep).join('/'), sha256: f.sha256, kind: kindOfFile(f.file) })) };
+  }
   if (jobOf(run) !== kind) throw new FilmError(EXIT.USAGE, 'run-kind', `运行 ${id} 是 ${jobOf(run)}，${GATE_LABEL[gate]}要审的是 ${kind}`);
   // look / animatic 审的是给用户看的东西：编排跑完（outcome = complete）就能审；final 审交付件，必须技术验收通过
   const viewable = gate === 'final' ? ['passed', 'accepted'].includes(run.status) : (run.outcome === 'complete' || ['passed', 'accepted'].includes(run.status));
@@ -137,13 +167,19 @@ export async function reviewCommand(opts, positionals) {
 
   const gate = gates[0];
   const issues = parseIssues(opts.issues);
+  if (opts.mustChange && action === 'approve') throw usage('--must-change 只用于 reject / note');
+  const issueItems = readIssuesFile(opts.issuesFile);
+  // 问题条目写了评分维度的，否定的维度（rejectedOn）就取它们
+  const dimensions = [...new Set((issueItems || []).map(x => x?.dimension).filter(Boolean))];
+  const seen = r => r.reviewed || hashFiles(film, reviewedFiles(gate, r.dir));
   if (action === 'note') {
     if (!opts.note) throw usage('note 要写 --note <代理审片结论>');
-    let reviewed = [];
-    try { const r = findRun(film, outRoot, gate, opts.run); reviewed = hashFiles(film, reviewedFiles(gate, r.dir)); } catch { /* 代理审片可以不绑定运行 */ }
-    const rec = await buildRecord(film, { gate, decision: 'comment', reviewer: { kind: 'ai', name: opts.reviewer || 'agent' }, recordedBy, summary: opts.note, notes: issues.notes, evidenceFrames: issues.frames, reviewed }, { now });
+    let reviewed = [], unbound = '那次运行里没有可绑定的成片文件';
+    try { reviewed = seen(findRun(film, outRoot, gate, opts.run)); } catch (e) { unbound = e.message; /* 代理审片可以不绑定运行 */ }
+    if (opts.run && !reviewed.length) warnings.push({ code: 'note-unbound', message: `这条审片意见没有绑定到运行 ${opts.run}（${unbound}）：它不算那一版的结论` });
+    const rec = await buildRecord(film, { gate, decision: 'comment', reviewer: { kind: 'ai', name: opts.reviewer || 'agent' }, recordedBy, summary: opts.note, notes: issues.notes, evidenceFrames: issues.frames, reviewed, issues: issueItems, mustChange: opts.mustChange }, { now });
     const file = await writeRecord(film, rec);
-    return { env: envelope({ command: 'film review note', outputs: [{ path: file, sha256: null, kind: 'review' }], warnings, data: { gate, decision: 'comment', record: file } }), human: `已记代理审片（comment，不放行任何闸）→ ${file}` };
+    return { env: envelope({ command: 'film review note', outputs: [{ path: file, sha256: null, kind: 'review' }], warnings, data: { gate, decision: 'comment', record: file } }), human: [`已记代理审片（comment，不放行任何闸）→ ${file}`, ...warnings.map(w => `[警告] ${w.message}`)].join('\n') };
   }
 
   if (!opts.quote || !opts.source) throw usage(`${action} 要给 --quote "<用户原话>" 与 --source "<出处>"`, 'approve / reject 只能记录用户（或用户指定的审阅人）说过的原话；agent 自己的结论用 review note');
@@ -159,17 +195,20 @@ export async function reviewCommand(opts, positionals) {
   const source = sourceOf(opts.source, { kind: opts.sourceKind || 'session', at: opts.saidAt || null }, now);   // 先查写法（用法错误不必等找运行）
   const r = findRun(film, outRoot, gate, opts.run);
   const decision = action === 'approve' ? 'approve' : 'reject';
+  const mustChange = decision === 'reject' ? opts.mustChange || issues.notes : undefined;
   const rec = await buildRecord(film, {
     gate, decision, reviewer: { kind: 'human', name: opts.reviewer }, quote: opts.quote, source, recordedBy,
-    reviewed: hashFiles(film, reviewedFiles(gate, r.dir)), notes: issues.notes, evidenceFrames: issues.frames,
-    ...(decision === 'reject' && issues.notes ? { mustChange: issues.notes } : {}),
+    reviewed: seen(r), notes: issues.notes, evidenceFrames: issues.frames, issues: issueItems,
+    ...(mustChange ? { mustChange } : {}), ...(decision === 'reject' && dimensions.length ? { rejectedOn: dimensions } : {}),
   }, { now });
   const file = await writeRecord(film, rec);
   const outputs = [{ path: file, sha256: null, kind: 'review' }];
   let human = `已记 ${GATE_LABEL[gate]}：${decision === 'approve' ? '认可' : '要修改'}（${opts.reviewer}：「${opts.quote}」）→ ${file}`;
   let accepted = null;
+  if (decision === 'reject' && !issueItems) warnings.push({ code: 'reject-unlocated', message: '这条打回没有结构化的问题条目，片型表里只能算「没有定位到层」：下次用 --issues-file 记到哪一帧或哪一镜、哪一层（见 beiming film review --help）' });
+  if (!r.dir) warnings.push({ code: 'run-not-local', message: `运行 ${r.id} 的运行目录不在这份检出里：记录已按终渲摘要里的成片指纹绑定，那次的 run.json 没有回写${decision === 'approve' ? '（要把那次运行标成 accepted，得在留着运行目录的那份检出里记这条认可）' : ''}` });
 
-  if (gate === 'final') {
+  if (gate === 'final' && r.dir) {
     // 把那次终渲的 run.json 写成用户认可；status = accepted 还要求技术验收已通过、校验器认可
     const f = path.join(r.dir, 'run.json');
     const body = JSON.parse(fs.readFileSync(f, 'utf8'));
@@ -204,5 +243,5 @@ export async function reviewCommand(opts, positionals) {
     else if (decision === 'approve') human += `\n运行 ${r.id} 还不是 accepted（见警告），不要对外称「已交付」。`;
   }
   if (warnings.length) human += '\n' + warnings.map(w => `[警告] ${w.message}`).join('\n');
-  return { env: envelope({ command: `film review ${action}`, outputs, runJson: gate === 'final' ? rel(path.join(r.dir, 'run.json')) : null, warnings, data: { gate, decision, record: file, run: r.id, accepted } }), human };
+  return { env: envelope({ command: `film review ${action}`, outputs, runJson: gate === 'final' && r.dir ? rel(path.join(r.dir, 'run.json')) : null, warnings, data: { gate, decision, record: file, run: r.id, accepted } }), human };
 }

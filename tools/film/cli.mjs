@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 北冥仓库 · 出片编排命令（beiming film <子命令>）：一条 Node 命令依据作品描述 film.json 出片，三条路线、三个平台同一套参数。
-//   node tools/film/cli.mjs <new|check|plan|stills|animatic|build|mix|assemble|render|qa|review|approve|status> … [--json] [--help]
+//   node tools/film/cli.mjs <new|check|plan|stills|animatic|build|mix|assemble|render|qa|review|approve|status|stats> … [--json] [--help]
 //   node tools/film/cli.mjs job-status <作品目录> [任务号] [--events] [--cursor N] [--wait] [--timeout 秒]
 //   node tools/film/cli.mjs job-cancel <作品目录> <任务号>
 // 参数解析、--help、--json 信封与退出码都用命令约定库 core/foundation/cli.mjs（P02，docs/CLI.md）：
@@ -34,6 +34,7 @@ export const SUBCOMMANDS = {
   qa: { mod: './commands/qa.mjs', spec: 'qaSpec', doc: 'QA_DOC', run: (m, o, p) => m.qaCommand(o, p) },
   review: { mod: './commands/review.mjs', spec: 'reviewSpec', doc: 'REVIEW_DOC', run: (m, o, p) => m.reviewCommand(o, p) },
   status: { mod: './commands/status.mjs', spec: 'statusSpec', doc: 'STATUS_DOC', run: (m, o, p) => m.statusCommand(o, p) },
+  stats: { mod: './commands/stats.mjs', spec: 'statsSpec', doc: 'STATS_DOC', run: (m, o, p) => m.statsCommand(o, p) },
   'job-status': { mod: './commands/job.mjs', spec: 'jobStatusSpec', doc: 'JOB_STATUS_DOC', run: (m, o, p) => m.jobStatusCommand(o, p) },
   'job-cancel': { mod: './commands/job.mjs', spec: 'jobCancelSpec', doc: 'JOB_CANCEL_DOC', run: (m, o, p) => m.jobCancelCommand(o, p) },
   'paint-plan': { mod: './commands/paint.mjs', spec: 'paintPlanSpec', doc: 'PAINT_PLAN_DOC', run: (m, o, p) => m.paintPlanCommand(o, p) },
@@ -57,6 +58,7 @@ const TOP_DESCRIPTION = [
   '  qa <作品目录> [--run <run-id>]           对已出的片子补跑机器 QA 门（tools/qa），回写 run.json',
   '  review approve|reject|waive|note|status  闸门审阅记录；approve … 是 review approve … 的简写',
   '  status <作品目录>                        闸门、最近运行与下一步',
+  '  stats [目录]                             片型表：按路线与作品分类汇总全部作品的终渲、机器 QA 与审片记录（只读）',
   '  job-status <作品目录> [任务号]           查看后台任务、读取事件或等待结束',
   '  job-cancel <作品目录> <任务号>           请求取消后台任务',
   '  paint-plan <作品目录> <模型.glb> [选项]   绘制贴图先出计划：要出几张图、估多少钱（只读干跑）',
@@ -65,6 +67,7 @@ const TOP_DESCRIPTION = [
   '  paint-status <作品目录>                  绘制计划、审批、花费、后台任务与会话',
   '',
   '产物只写进 <作品>/out/<run-id>/（master.mp4 web.mp4 player.html contact.jpg poster.jpg run.json qa/report.json），',
+  '终渲另留一份摘要 <作品>/review/runs/<run-id>.json（成片指纹与机器 QA 结论，随作品提交）；重出终渲前同一档位的上一版要先有审片结论。',
   '最近一次整条链跑完且没失败的 build 记在 out/latest（指针文件；含 --no-qa、--size 的工作版）。每个子命令都有 --help；--json 时 stdout 只有一个 JSON 对象。',
   '《北冥》10 秒样片：npm run beiming:build（= node tools/film/beiming.mjs；sh build.sh 是同一件事的兼容壳）。',
   '说明：tools/film/README.md；命令约定：docs/CLI.md。',

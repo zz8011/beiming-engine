@@ -18,7 +18,7 @@ const notSibling = name => !((name.startsWith('p06t-') || name.startsWith('.new-
 const statusBefore = new Set(gitStatus(SIBLING) || []);
 after(() => { for (const w of works) w.cleanup(); cleanupTestRoot(); });
 
-const SUBS = ['new', 'check', 'plan', 'stills', 'animatic', 'build', 'mix', 'assemble', 'render', 'qa', 'review', 'approve', 'status', 'job-status', 'job-cancel'];
+const SUBS = ['new', 'check', 'plan', 'stills', 'animatic', 'build', 'mix', 'assemble', 'render', 'qa', 'review', 'approve', 'status', 'stats', 'job-status', 'job-cancel'];
 const ENVELOPE_KEYS = ['schemaVersion', 'ok', 'exitCode', 'command', 'error', 'outputs', 'runJson', 'warnings', 'data'];
 
 test('--help：总帮助与每个子命令都打印用法与退出码到 stdout、退出码 0、不建任何目录', t => {

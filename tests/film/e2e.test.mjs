@@ -58,6 +58,8 @@ function buildAndCheck(route) {
   const run = readRun(r.json.runJson);
   assert.equal(!!JSON.parse(fs.readFileSync(path.join(runDir, 'qa/report.json'), 'utf8')).stubArgs, STUB_QA, STUB_QA ? '替身钩子没接上：跑的是真 QA' : '要用真 QA');
   assert.equal(run.kind, 'preview', '工作版出片记为 preview（作品描述包的运行类别）');
+  assert.ok(!fs.existsSync(path.join(w.dir, 'review', 'runs')), '工作版不留终渲摘要');
+  assert.ok(!kinds.has('final-summary'));
   // 显卡秒：页面型路线（A、C）的信封 data.cost 带这一轮逐帧渲染实际花的显卡秒；原生路线还没量，不带
   const frameCount = JSON.parse(fs.readFileSync(path.join(w.dir, 'film.json'), 'utf8')).output.frameCount;
   if (route === 'b') assert.equal(r.json.data.cost, undefined);
@@ -158,6 +160,8 @@ test('C 路线：模版作品出片（含声画拍点核对），竖屏 30 fps �
   assert.equal(fr.kind, 'final');
   assert.equal(fr.final, true);
   assert.deepEqual(fr.gates.basis.map(g => g.state), ['waived', 'waived']);
+  assert.equal(fr.gates.previousFinal, undefined, '第一次终渲：没有上一版');
+  assert.deepEqual(fs.readdirSync(path.join(w.dir, 'review', 'runs')), [`${fr.runId}.json`], '终渲摘要随作品提交；之前两次工作版不留');
   const st = Object.fromEntries(fin.json.data.steps.map(s => [s.id, s.status]));
   assert.equal(st.video, 'cached', '画面输入没变：终渲复用工作版的逐帧视频');
   // 用户认可成片 → accepted（「已交付」的唯一来源）
@@ -312,7 +316,7 @@ test('仓库卫生：端到端跑完，除了测试作品自己，工作区没�
   assert.deepEqual(st.filter(l => !statusBefore.has(l)), []);
 });
 
-test('automatic delivery: final succeeds without review records and still runs machine QA', { skip }, () => {
+test('automatic delivery: final succeeds without review records and still runs machine QA；终渲留摘要，重出前上一版要先有结论', { skip, timeout: 900000 }, () => {
   const w = makeWork('c'); works.push(w);
   const r = runCli(['build', w.rel, '--final', '--json'], opts(sysTmp()));
   assert.equal(r.code, 0, r.stderr.slice(-2000));
@@ -323,5 +327,44 @@ test('automatic delivery: final succeeds without review records and still runs m
   assert.equal(run.technicalAcceptance.status, 'passed');
   assert.equal(run.creativeAcceptance.status, 'not-reviewed');
   assert.notEqual(run.status, 'accepted');
-  assert.equal(fs.existsSync(path.join(w.dir, 'review')), false);
+  // 自动交付不写任何审片记录：review/ 里只多出这次终渲的摘要（成片指纹与机器 QA 结论，随作品提交；成片不提交）
+  assert.deepEqual(fs.readdirSync(path.join(w.dir, 'review')), ['runs']);
+  const summaryRel = `${w.rel}/review/runs/${run.runId}.json`;
+  const summaryText = fs.readFileSync(path.join(ROOT, summaryRel), 'utf8');
+  const summary = JSON.parse(summaryText);
+  assert.deepEqual([summary.film, summary.runId, summary.route, summary.profile], [w.name, run.runId, 'c', run.profile.id]);
+  assert.deepEqual(summary.qa, { status: 'passed', failed: [] });
+  assert.equal(summary.output.sha256, run.output.sha256);
+  assert.deepEqual(summary.files.map(f => f.kind).sort(), ['contact', 'master', 'web']);
+  assert.equal(summary.device, run.actualDevice);
+  assert.ok(summary.seconds >= 0);
+  for (const leak of [ROOT, TEST_ROOT, w.dir]) assert.ok(!summaryText.includes(leak), `摘要不带本机路径：${leak}`);
+  assert.ok(r.json.outputs.some(o => o.kind === 'final-summary' && o.path === summaryRel), '信封 outputs 带终渲摘要（远程出片据此取回）');
+  // 重出终渲：上一版机器 QA 通过却没有结论 → 退出码 4，不建运行目录；工作版照出
+  const outBefore = fs.readdirSync(path.join(w.dir, 'out')).sort();
+  const again = runCli(['build', w.rel, '--final', '--json'], opts(sysTmp()));
+  assert.equal(again.code, 4, again.stderr.slice(-1500));
+  assert.equal(again.json.error.code, 'contract.previous-final-unreviewed');
+  assert.ok(again.json.error.message.includes(run.runId));
+  assert.deepEqual(fs.readdirSync(path.join(w.dir, 'out')).sort(), outBefore, '被拒时不建运行目录');
+  // agent 看过后记下审片意见（不需要用户原话，automatic 模式不因此变成人工闸）→ 放行；新的一版也留摘要，run.json 记下依据
+  const note = runCli(['review', 'note', 'final', w.rel, '--run', run.runId, '--note', '代理检查通过：切点与读字时长达标；重出只为复核封装', '--json'], opts(sysTmp()));
+  assert.equal(note.code, 0, note.stderr);
+  assert.deepEqual(note.json.warnings, []);
+  const third = runCli(['build', w.rel, '--final', '--json'], opts(sysTmp()));
+  assert.equal(third.code, 0, third.stderr.slice(-2000));
+  const run3 = readRun(third.json.runJson);
+  assert.deepEqual(run3.gates.previousFinal, { runId: run.runId, qa: 'passed', reviews: [note.json.data.record.replace(`${w.rel}/`, '')] });
+  assert.deepEqual(fs.readdirSync(path.join(w.dir, 'review', 'runs')).sort(), [`${run.runId}.json`, `${run3.runId}.json`].sort());
+  const v = validateRenderResult(run3, { strict: true, runDir: path.join(ROOT, run3.runDir), expectedFrameCount: run3.expected.frames });
+  assert.ok(v.ok, `带 previousFinal 的 run.json 过不了 validateRenderResult：${JSON.stringify(v.diagnostics)}`);
+  // film qa 补跑：摘要按新结论重写、进信封
+  const qa = runCli(['qa', w.rel, '--run', run3.runId, '--json'], opts(sysTmp()));
+  assert.equal(qa.code, 0, qa.stderr.slice(-1500));
+  assert.ok(qa.json.outputs.some(o => o.kind === 'final-summary' && o.path === `${w.rel}/review/runs/${run3.runId}.json`));
+  // 片型表：只读入库的摘要与审片记录
+  const stats = runCli(['stats', path.dirname(w.dir), '--json'], opts(sysTmp()));
+  assert.equal(stats.code, 0, stats.stderr);
+  const mine = stats.json.data.films.find(f => f.id === w.name);
+  assert.deepEqual([mine.route, mine.finals, mine.finalsQaPassed, mine.reviews, mine.rejects], ['c', 2, 2, 1, 0]);
 });

@@ -24,6 +24,8 @@ beiming film status films/my-film                     # 任何时候：闸门、
 - 工作版（不加 `--final`）随时可出，不查闸门；人工审阅模式的终渲（加 `--delivery-mode review`）没有 look、animatic 的用户认可或**带用户原话的**豁免时退出码 4，一帧不渲、不建运行目录。
 - 用户明确说不用看时记豁免：`beiming film review waive look,animatic films/my-film --reason "<理由>" --quote "<用户原话>" --source "<出处>"`；也可以出片时一并记（`build … --waive look,animatic --reason … --quote … --source …`）。**没有 `--quote/--source` 的豁免只记一条内部说明（comment），不放行终渲**——自检（如 G1）用它出工作版。final 闸不能豁免。
 - agent 自己的审片结论用 `review note`（记为 comment），留证据、不放行任何闸。
+- 终渲每出一版，作品目录里多一份摘要 `review/runs/<run-id>.json`（成片指纹、机器 QA 结论与没过的项、用时、出片设备，§6），和审片记录一样随作品提交；成片与运行目录不提交。
+- **同一档位重出终渲之前，上一版要先有结论**：上一版机器 QA 通过、却没有任何看过它的 final 审片记录时，`build --final` 退出码 4、不建运行目录，并点名是哪一版、用哪条命令补。结论任一种都算：agent 看过成片后的 `review note final <作品> --run <run-id> --note "…"`，或用户的 `review approve|reject final …`；上一版机器 QA 没过本身就是结论。这不是人工闸，默认的 automatic 模式照旧不需要用户原话。工作版、预演、帧段、换一个档位出片都不受影响；这条规则之前的旧终渲没有摘要，不追究。
 - 「已交付 / 用户已认可」只能在最近一次终渲的 run.json 是 `accepted` 时说；`status` 会如实分三件事写：已输出 / 技术检查 / 人工认可。
 
 ## 2. 子命令
@@ -35,13 +37,14 @@ beiming film status films/my-film                     # 任何时候：闸门、
 | `plan <作品> [--profile] [--workers N]` | 开渲前估算（A、C、D）：A、C 转调渲染器 v2 的 `video.mjs --plan` 试渲几帧、试编码；D 试渲 2 帧光追估算整片耗时与磁盘；磁盘不够 1.5 倍余量退出码 3。B 没有估算接口（用法错误，先出 `animatic`） | 无（试编码的临时文件放系统临时目录，结束即删） |
 | `stills <作品> [--frames … \| --times …] [--renderer]` | 风格关键帧：缺省每个镜头取中间一帧，单镜头取片长 1/6、1/2、5/6；`--renderer offscreen`（`backend=webgpu` 时默认）经 `offscreen stills` 输出无损 PNG；D 经 `threert-render serve` 输出无损 PNG 并写入单帧缓存 | `stills/` `frames.json` `contact.jpg` |
 | `animatic <作品> [--renderer] [--encoder] [--mode]` | 半分辨率预演：页面加 `previs=1`（`--renderer offscreen` 时同一个查询串交给离屏入口）；临时声用作品混音，没有声音就按事件与切点生成提示音；B 用原生 `--quality draft`；D 用半分辨率 `preview` 预设（默认 `animaticSpp = 4`）；离屏预演可用 `--mode fast` 走 NVENC | `animatic.mp4` `contact.jpg` `player.html` |
-| `build <作品> [--final] [--profile] [--size] [--renderer] [--encoder] [--mode]` | 整条出片链（§4）；`--renderer offscreen`（A、C 路线，`backend=webgpu` 时默认）把逐帧渲染换成离屏出片（`engine/offscreen/cli.mjs` 渲作品目录的 `offscreen.mjs`，默认 `--mode pro`：x264 High + rgba 读回，终渲交付；`--mode fast` 为 NVENC 预览档，无 NVENC 时退回 pro，见 `docs/offscreen/README.md` 7.11、7.19）；D 路线经 `pathtrace-steps.mjs` 直出无损 PNG 序列封装成片（D13）；`--encoder x264\|nvenc` 可显式覆盖编码器（`nvenc` 同时让光追封装与网页版编码走 NVIDIA 硬件编码）；`--from` / `--to` 只跑一段；输入没变的步骤复用缓存；`--profile` 换档位（画幅或帧率与 film.json 不同时 QA 读生效描述，§4）；`--size` 出改画幅的工作版（不是交付件，不跑交付 QA） | `master.mp4` `web.mp4` `player.html` `contact.jpg` `poster.jpg` `qa/`（换了档位另有 `film.effective.json`） |
+| `build <作品> [--final] [--profile] [--size] [--renderer] [--encoder] [--mode]` | 整条出片链（§4）；`--renderer offscreen`（A、C 路线，`backend=webgpu` 时默认）把逐帧渲染换成离屏出片（`engine/offscreen/cli.mjs` 渲作品目录的 `offscreen.mjs`，默认 `--mode pro`：x264 High + rgba 读回，终渲交付；`--mode fast` 为 NVENC 预览档，无 NVENC 时退回 pro，见 `docs/offscreen/README.md` 7.11、7.19）；D 路线经 `pathtrace-steps.mjs` 直出无损 PNG 序列封装成片（D13）；`--encoder x264\|nvenc` 可显式覆盖编码器（`nvenc` 同时让光追封装与网页版编码走 NVIDIA 硬件编码）；`--from` / `--to` 只跑一段；输入没变的步骤复用缓存；`--profile` 换档位（画幅或帧率与 film.json 不同时 QA 读生效描述，§4）；`--size` 出改画幅的工作版（不是交付件，不跑交付 QA）；`--final` 先查同一档位上一版终渲有没有结论（§1） | `master.mp4` `web.mp4` `player.html` `contact.jpg` `poster.jpg` `qa/`（换了档位另有 `film.effective.json`）；终渲另在作品目录留摘要 `review/runs/<run-id>.json`（随作品提交） |
 | `mix <作品>` | 只做声音：A、C、D 跑到声画拍点核对（`build --to cuecheck`，A/C 含可选遥测探测、`dialogue.json` 自动配音与前置声音 QA），B 跑原生素材准备（`--to prepare`） | `audio/mix.wav` `audio/stems/` `audio/qa.json` `audio/cuecheck.txt`（有对白另有 `audio/dialogue/`，开遥测另有 `kinematics.json`） |
 | `assemble <作品>` | 画面与声音复用缓存，只重做封装及之后（A、C、D `build --from mux`，B `--from web`） | 同 build |
 | `render <作品> --frames a:b \| --shot S [--clip] [--renderer] [--final]` | 只渲指定帧段或镜头，逐帧缓存（同一命令第二次 0 帧重渲）；支持 `--renderer offscreen` 与 D 路线光追单帧缓存；`--final --delivery-mode review` 先查闸门，不给帧段时等于 `build --final` | `frames/` `frames.json` `contact.jpg`（`--clip` 另有 `range.mp4`） |
-| `qa <作品> [--run <id>]` | 对已出的片子补跑机器 QA 门，回写那次的 run.json；作品描述与出片时同一口径（用那次的 `film.effective.json`）；`--size` 的工作版不审（用法错误） | `qa/` |
-| `review approve\|reject\|waive\|note\|status …` | 闸门审阅记录（§6）；`approve …` 是 `review approve …` 的简写 | `films/<名>/review/<闸>-<日期>.json`（随作品源码提交） |
-| `status <作品>` | 闸门、最近各类运行、下一步命令 | 无 |
+| `qa <作品> [--run <id>]` | 对已出的片子补跑机器 QA 门，回写那次的 run.json；那次是终渲且留了摘要时，摘要按新结论重写；作品描述与出片时同一口径（用那次的 `film.effective.json`）；`--size` 的工作版不审（用法错误） | `qa/`（终渲另有 `review/runs/<run-id>.json`） |
+| `review approve\|reject\|waive\|note\|status …` | 闸门审阅记录（§6）；`approve …` 是 `review approve …` 的简写；`reject` / `note` 用 `--issues-file <文件.json>` 把问题记到帧或镜头、十二层里的哪一层，`reject` 用 `--must-change` 写下次必须改什么 | `films/<名>/review/<闸>-<日期>.json`（随作品源码提交） |
+| `status <作品>` | 闸门、最近各类运行、入库的最近一版终渲有没有结论、下一步命令 | 无 |
+| `stats [目录] [--meta <分类表.json>]` | 片型表（§6）：只读，把一个目录下全部作品的终渲摘要与审片记录按路线、作品分类汇总；默认仓库的 `films/` | 无 |
 | `job-status <作品> [任务号] [--events] [--cursor N] [--wait] [--timeout 秒]` | 省略任务号列出任务。指定任务号可查看状态，`--events` 从已读条数开始取一页，并返回 `nextCursor`。`--wait` 把事件逐行写入 stderr，完成退出 0，失败或失联退出 1，取消退出 130，等待超时退出 124 | 只读 `out/jobs/` |
 | `job-cancel <作品> <任务号>` | 请求协作式取消并立即返回。`requested` 表示是否发出请求，可用 `job-status --wait` 等到任务结束 | 活动任务的 `out/jobs/<任务号>/cancel.json` |
 
@@ -86,6 +89,9 @@ films/<名>/out/
   latest-<stills|animatic|render>   同口径
   cache/<步骤>/<输入哈希>/  步骤缓存（硬链接，不占双份空间；随时可删）
   .lock                     作品锁：同一作品同一时间只允许一次运行，另一次退出码 5
+films/<名>/review/
+  <闸>-<日期>.json          审片记录（§6），随作品提交
+  runs/<run-id>.json        终渲摘要（§6）：每出一版终渲写一份，随作品提交；`out/` 里的东西都不提交
 ```
 
 镜像作品（film.json 写了 `mirror.paths = "repo"`，如描述仓库根《北冥》样片的 `films/beiming-10s`）的路径相对仓库根，运行目录默认在 `mirror.outDir`（《北冥》是 `out/beiming/<run-id>/`）。产物只写进运行目录：现有脚本写死的旧位置（作品目录的 `events.json`、`out/mix.wav`、原生入口的 `out/native.mp4` 等）由编排器临时登记、运行结束（成功、失败、被中断都一样）还原，run.json 的 `legacyRestored` 记录还原了什么。运行前后各取一次 `git status`，作品目录以外多出的改动写进警告与 `repoTouched`（只报告、不还原）。
@@ -170,6 +176,24 @@ films/<名>/out/
 - approve / reject / waive 只能由人做（`reviewer.kind = human`），带用户原话与出处；原话是占位符或自评口吻（「代理检查通过」）的记录无效。agent 只能写 `comment`。
 - approve 绑定用户看过的文件与 sha256；animatic 的认可冻结镜头表签名，之后切点改了自动失效（`stale`），要把新的预演给用户看；look 的认可冻结风格 id 与版本。
 - 每道闸取最后一条有效的人工决定：`approved` / `waived` / `rejected` / `stale` / `missing`。不合格的记录不放行任何闸，`status` 会列出来，仓库规范检查 `film.review-records` 报错。
+- 打回要记到能定位：`review reject <闸> <作品> --quote … --source … --reviewer … --issues-file <文件.json> --must-change "<下次必须改什么>"`。文件是问题条目数组（[docs/creative-review/issue.schema.json](../../docs/creative-review/issue.schema.json)）：每条写 `frame` 或 `frames`（可加 `shot`）、`layer`（十二层之一）、`problem`、`priority`；条目写了 `dimension` 的，记录的 `rejectedOn` 取这些维度。条目不合格退出码 4、不写记录；不带条目的打回照记，但片型表里只能算「没有定位到层」（警告 `reject-unlocated`）。`review note` 同样能带 `--issues-file`。
+
+**终渲摘要**：`films/<名>/review/runs/<run-id>.json`，run.json 的派生物，`build --final` 出了成片就写（机器 QA 没过的也写），`film qa` 补跑后按新结论重写；随作品提交，换一份检出、换一台机器都读得到。只留文件名与指纹，不带本机路径、用户名、主机名与命令行：
+
+```json
+{ "schemaVersion": 1, "film": "my-film", "runId": "20261221-020000-1a2b3c4d", "route": "c", "profile": "web-1080p24",
+  "sourceCommit": "1a2b3c4d…", "dirty": false, "startedAt": "…", "finishedAt": "…", "seconds": 200,
+  "device": "<显卡型号>", "graphicsBackend": "metal", "softwareFallback": false,
+  "output": { "file": "master.mp4", "sha256": "…", "width": 1920, "height": 1080, "fps": 24, "frames": 192 },
+  "files": [{ "file": "master.mp4", "kind": "master", "sha256": "…" }, { "file": "web.mp4", "kind": "web", "sha256": "…" }, { "file": "contact.jpg", "kind": "contact", "sha256": "…" }],
+  "qa": { "status": "passed", "failed": [] } }
+```
+
+- `qa.status`：`passed`（机器 QA 通过且运行记录完整）· `failed`（`failed` 列出没过的检查项）· `not-run`（`--no-qa`）· `blocked`（QA 做完但运行记录不全）。
+- 重出终渲的规则（§1）按它判：取同一档位最近的一份摘要，`qa.status` 是 `passed` 才要求有结论；结论是 `review/` 里 `reviewed[].sha256` 对得上 `files[].sha256` 的 final 记录（approve / reject / comment）。放行的依据记进新一版 run.json 的 `gates.previousFinal`（`{ runId, qa, reviews[] }`：上一版是哪次运行、它的机器 QA 结论、算作结论的审片记录）。判定只有一份，在 `engine/production/review.js` 的 `previousFinalVerdict`：`node engine/production/film.js gate <作品> final` 给同样的答案，`beiming film status` 列出入库的最近一版有没有结论（运行目录不在本机时也看得到）。
+- 那次的运行目录不在本机（换了检出）时，`review … final --run <run-id>` 按摘要里的指纹绑定（警告 `run-not-local`，不回写 run.json）。远程出片（`beiming remote render`）时摘要在信封 `outputs` 里（kind `final-summary`），跟着取回到发起出片的那份检出；远端只看得到已提交的内容，上一版的摘要与审片记录要先提交。
+
+**片型表**：`beiming film stats [目录]` 只读这两样入库的东西（摘要与审片记录，不读 `out/`），所以对仓库外放作品的目录也能跑。片型 = 路线（film.json 的 `route`）+ 作品分类（默认 `site/data/works-meta.json` 的 `family`，`--meta` 换别的分类表）；分类表里没有的作品归「未分类」并点名。每种片型给：作品几部、终渲几版、机器 QA 通过几版、用户认可几部、打回几条、打回集中在哪几层；另列「机器 QA 通过却被用户打回」的版本。摘要从这条规则起才有，之前的旧终渲不计入版数。
 
 ## 7. 退出码与 --json（附录 C1、C2）
 

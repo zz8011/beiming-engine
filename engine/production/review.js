@@ -19,6 +19,10 @@
 //   readReviews(filmDir, { film })     → { records: [{ file, name, record, valid, diagnostics }], diagnostics }（含 waivers.json 的每一条，name 写成 waivers.json#<序号>）
 //   recordTime(record)                 写记录的时间（at；旧记录的 recordedAt 也认）
 //   gateVerdict(records, gate, film)   某道闸的当前结论：approved / waived / rejected / stale / missing，附依据记录
+//   finalReviewsFor(records, shas)     看过某版成片（按文件 sha256）的有效 final 记录：人的认可 / 否定与 agent 的代理审片都在内
+//   readFinalSummaries(filmDir)        入库的终渲摘要 review/runs/<run-id>.json（出片编排写，格式见 tools/film/lib/finals.mjs），按 run-id 从旧到新
+//   previousFinalVerdict(filmDir, profile, records)  重出终渲前的判定：同一档位最近一版机器 QA 通过却没有看过它的 final 记录 → blocked
+//   previousFinalProblem(verdict, filmArg)           blocked 时的拒绝理由与补记录的命令（film.js gate 与 beiming film build --final 共用）
 //   validateCreativeAcceptance(c)      RenderResult.creativeAcceptance 的 v2 规则：accepted 至少要一条人工认可（带原话与出处）
 //   常量：GATES、RECORD_GATES、DECISIONS、REVIEWER_KINDS、SOURCE_KINDS、RUBRIC_DIMENSIONS、VETOES、ISSUE_LAYERS、ISSUE_PRIORITIES
 // 评分维度与一票否决项的含义见 docs/creative-review/SCORING-GUIDE.md（两边的 id 由测试保持一致）。
@@ -340,6 +344,54 @@ export function gateVerdict(records, gate, film) {
     return { ...base, status: 'stale', record: at, reason: `认可的是风格 ${rec.style.id}@${rec.style.version}，现在是 ${film.style.id}@${film.style.version}` };
   }
   return { ...base, status: 'approved', record: at, reason: `用户认可：${rec.quote}`, reviewed: rec.reviewed ?? [] };
+}
+
+/** 看过这版成片的 final 审片记录：有效、gate = final、reviewed[] 里有这版成片的文件指纹（shas 是 sha256 的 Set）。 */
+export function finalReviewsFor(records, shas) {
+  return records.filter(r => r.valid && r.record?.gate === 'final' && (r.record.reviewed ?? []).some(x => shas.has(x.sha256)));
+}
+
+export const FINAL_SUMMARIES_DIR = 'review/runs';
+
+/**
+ * 一部作品入库的终渲摘要：<作品>/review/runs/<run-id>.json（出片编排在终渲出了成片时写，随作品提交；格式见 tools/film/lib/finals.mjs），
+ * 按 run-id 从旧到新（run-id 以 UTC 时间开头）。读不懂、缺字段、文件条目没有指纹的不算。
+ */
+export function readFinalSummaries(filmDir) {
+  const dir = join(resolve(filmDir), FINAL_SUMMARIES_DIR);
+  if (!existsSync(dir)) return [];
+  const out = [];
+  for (const name of readdirSync(dir)) {
+    if (name.startsWith('.') || !name.endsWith('.json')) continue;
+    const file = join(dir, name);
+    const summary = readJsonFile(file).value;
+    const files = summary?.files;
+    if (typeof summary?.runId === 'string' && Array.isArray(files) && files.every(f => typeof f?.file === 'string' && typeof f?.sha256 === 'string')) out.push({ file, name, summary });
+  }
+  return out.sort((a, b) => (a.summary.runId < b.summary.runId ? -1 : a.summary.runId > b.summary.runId ? 1 : 0));
+}
+
+/**
+ * 重出终渲前的判定（D08 的修订；不分交付模式，不是人工闸）：同一交付档位最近一版终渲（以摘要为准）机器 QA 通过，
+ * 却没有任何看过它的 final 审片记录（用户的认可 / 否定，或 agent 的代理审片）时 blocked——为什么重出、上一版哪里不行，要先记下来。
+ * 上一版机器 QA 没过的不拦（原因已在摘要里）；这个档位没有摘要（没出过，或这条规则之前的旧终渲）返回 null。
+ * @returns {{ runId: string, profile: string, qa: string, reviews: string[], blocked: boolean } | null}
+ */
+export function previousFinalVerdict(filmDir, profile, records) {
+  const prev = readFinalSummaries(filmDir).filter(x => x.summary.profile === profile).at(-1)?.summary;
+  if (!prev) return null;
+  const qa = prev.qa?.status || 'not-run';
+  const reviews = qa === 'passed' ? finalReviewsFor(records, new Set(prev.files.map(f => f.sha256))).map(r => `review/${r.name}`) : [];
+  return { runId: prev.runId, profile, qa, reviews, blocked: qa === 'passed' && !reviews.length };
+}
+
+/** blocked 的判定 → 给人看的拒绝理由与补记录的命令。 */
+export function previousFinalProblem(v, filmArg = '<作品>') {
+  return {
+    message: `拒绝终渲：上一版终渲 ${v.runId}（档位 ${v.profile}）机器 QA 通过，但还没有任何审片结论`,
+    hint: `重出之前先把上一版的结论记下来，任一种都算——agent 看过成片后写审片意见：beiming film review note final ${filmArg} --run ${v.runId} --note "<这一版哪里不行、这次改什么>"（--issues-file 可把问题记到帧与层）；`
+      + `用户看过的按原话记：beiming film review approve|reject final ${filmArg} --run ${v.runId} --quote "<用户原话>" --source "<出处>" --reviewer "<审阅人>"。agent 不得替用户写原话`,
+  };
 }
 
 function shotDiff(before, after) {

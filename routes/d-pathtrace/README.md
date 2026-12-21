@@ -55,7 +55,7 @@ films/<名字>/
   TREATMENT.md    导演阐述：规格头、三候选结构、弧线、视觉系统、镜头表、节拍表、Cue map、声音设计与自检记录
   README.md       本片改哪里、怎么出片
   assets/         本片自有贴图或离线生成的微晶 HUD 纹理（可选，5 MiB 以内）
-  review/         三道闸门的用户审阅记录（film review 生成，随作品提交）
+  review/         三道闸门的用户审阅记录（film review 生成，随作品提交）；runs/ 是每版终渲的摘要（build --final 生成，随作品提交）
   out/<run-id>/   出片产物（master.mp4、web.mp4、poster.jpg、contact.jpg、player.html、run.json、qa/report.json），永不提交
 ```
 

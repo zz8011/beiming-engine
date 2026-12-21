@@ -417,3 +417,50 @@ test('技术证据写成仓库相对路径（tools/qa 的写法）也认；报�
     assert.ok(s.diagnostics.some(d => d.code === 'qa-report-invalid' && /expected/.test(d.path)));
   } finally { t.cleanup(); }
 });
+
+test('重出终渲：同一档位最近一版终渲（随作品提交的摘要）机器 QA 通过却没有结论时不能终渲；上一版 QA 没过、别的档位、没有摘要都不拦，看过那版成片的任一条 final 记录就放行', () => {
+  const t = tempFilm();
+  try {
+    const summary = (runId, { qa = 'passed', profile = 'web-1080p24' } = {}) => {
+      const dir = join(t.dir, 'review', 'runs');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `${runId}.json`), JSON.stringify({ schemaVersion: 1, film: 'tfilm', runId, profile, files: [{ file: 'master.mp4', kind: 'master', sha256: sha(`MP4 ${runId}`) }], qa: { status: qa, failed: qa === 'failed' ? ['delivery.size'] : [] } }));
+      return sha(`MP4 ${runId}`);
+    };
+    // 没有摘要：没出过终渲，或这条规则之前的旧终渲
+    assert.equal(rawFilmStatus(t.dir).previousFinal, null);
+    assert.equal(rawAssertFinalAllowed(t.dir).canFinal, true);
+    // 上一版机器 QA 没过：原因已经在摘要里
+    summary('20261220-020000-abcdef12', { qa: 'failed' });
+    assert.deepEqual(rawAssertFinalAllowed(t.dir).previousFinal, { runId: '20261220-020000-abcdef12', profile: 'web-1080p24', qa: 'failed', reviews: [], blocked: false });
+    // 上一版机器 QA 通过、没有任何看过它的 final 记录：拒绝，点名哪一版与怎么补
+    const v2 = '20261221-020000-abcdef12', v2sha = summary(v2);
+    const s = rawFilmStatus(t.dir);
+    assert.equal(s.canFinal, false);
+    assert.deepEqual(s.previousFinal, { runId: v2, profile: 'web-1080p24', qa: 'passed', reviews: [], blocked: true });
+    assert.ok(s.nextRequired.includes(v2), `下一步是先记上一版的结论，不是直接终渲：${s.nextRequired}`);
+    assert.throws(() => rawAssertFinalAllowed(t.dir), e => e instanceof GateError && e.exitCode === 4 && e.message.includes(v2) && /review note final/.test(e.hint));
+    const cli = runFilm(['gate', t.dir, 'final', '--json']);
+    assert.equal(cli.status, 4, cli.stderr);
+    assert.ok(cli.json.error.message.includes(v2));
+    // 换一个交付档位出片不是重出；档位名写错是用法错误，不当成「没有上一版」放行
+    assert.equal(rawAssertFinalAllowed(t.dir, { profile: 'vertical-1080x1920-30' }).canFinal, true);
+    assert.equal(runFilm(['gate', t.dir, 'final', '--profile', 'vertical-1080x1920-30']).status, 0);
+    assert.equal(runFilm(['gate', t.dir, 'final', '--profile', 'web-1080p42']).status, 2);
+    // 看的是别的文件的记录不算；看过这版成片的代理审片（agent 的 comment）就算，不需要用户原话
+    const L = loadFilm(t.dir);
+    const note = sha256 => writeReview(t.dir, buildReview({ film: L.film, pathBase: L.pathBase, gate: 'final', decision: 'comment', reviewer: { kind: 'ai', name: 'agent' }, recordedBy: { kind: 'ai', name: 'agent' }, summary: '代理检查未通过：结尾太赶', reviewed: [{ path: 'out/x/master.mp4', sha256, kind: 'video' }] }));
+    note(sha('别的文件'));
+    assert.equal(rawFilmStatus(t.dir).canFinal, false);
+    note(v2sha);
+    const ok = rawAssertFinalAllowed(t.dir);
+    assert.deepEqual([ok.canFinal, ok.previousFinal.blocked, ok.previousFinal.reviews.length], [true, false, 1]);
+    assert.equal(runFilm(['gate', t.dir, 'final']).status, 0);
+    // review 模式：人工闸照旧先看 look / animatic
+    assert.throws(() => assertFinalAllowed(t.dir), e => /look/.test(e.message));
+    // 手改坏的摘要不算数，也不让状态计算出错
+    writeFileSync(join(t.dir, 'review', 'runs', '20261231-000000-aaaaaaa1.json'), '{ 不是 JSON');
+    writeFileSync(join(t.dir, 'review', 'runs', '20261231-000000-aaaaaaa2.json'), JSON.stringify({ runId: '20261231-000000-aaaaaaa2', profile: 'web-1080p24', qa: { status: 'passed' }, files: [null] }));
+    assert.equal(rawFilmStatus(t.dir).previousFinal.runId, v2);
+  } finally { t.cleanup(); }
+});
