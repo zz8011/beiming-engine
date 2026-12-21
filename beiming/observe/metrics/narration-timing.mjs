@@ -1,17 +1,50 @@
-// 16 kHz signed mono PCM, 30 fps one-byte grayscale caption ROI, shared time origin.
-const WINDOW = 160;
-const QUIET_ENERGY = WINDOW * 32768 ** 2 * 10 ** (-45 / 10);
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+// 10 ms signed mono PCM windows, one-byte grayscale caption ROI, shared time origin.
+import { parseRationalFps } from '../../../core/kernel/time.mjs';
 
-function readPauses(pcm, keepAudible) {
+const MIN_SAMPLE_RATE = 8000;
+const MAX_SAMPLE_RATE = 768000;
+const MAX_RATE_TERM = 1_000_000;
+
+function gcd(a, b) {
+  while (b !== 0) [a, b] = [b, a % b];
+  return a;
+}
+
+// 10 ms 音频格要求采样率可被 100 整除，保证每窗样本数为整数且窗长恒为 10 ms。
+function readSampleRate(sampleRate) {
+  if (!Number.isSafeInteger(sampleRate) || sampleRate < MIN_SAMPLE_RATE ||
+    sampleRate > MAX_SAMPLE_RATE || sampleRate % 100 !== 0) {
+    throw new RangeError(`Expected 10 ms-aligned sampleRate in [${MIN_SAMPLE_RATE}, ${MAX_SAMPLE_RATE}] Hz`);
+  }
+}
+
+// 复用内核有理数帧率解析；限制分子/分母规模以保证帧号×tick 在全程处于安全整数域。
+function readFrameRate(fps) {
+  const { num: numBig, den: denBig } = parseRationalFps(fps);
+  if (numBig > BigInt(MAX_RATE_TERM) || denBig > BigInt(MAX_RATE_TERM)) {
+    throw new RangeError('Expected fps numerator and denominator <= 1000000');
+  }
+  const num = Number(numBig), den = Number(denBig);
+  const scale = gcd(num, 100);
+  const frameTicks = 100 * den / scale;
+  const windowTicks = num / scale;
+  return { num, den, frameTicks, windowTicks,
+    ticksPerSec: 100 * windowTicks, limitTicks: 40 * windowTicks };
+}
+
+function readPauses(pcm, keepAudible, window) {
   const pauses = [], onsetWindows = [];
-  const count = Math.floor(pcm.length / WINDOW);
+  const count = Math.floor(pcm.length / window);
+  const quietEnergy = window * 32768 ** 2 * 10 ** (-45 / 10);
   const audible = keepAudible ? new Uint8Array(count) : null;
   let quiet = 0;
   for (let i = 0; i <= count; i++) {
     if (i < count) {
       let energy = 0;
-      for (let k = i * WINDOW; k < (i + 1) * WINDOW; k++) energy += pcm[k] ** 2;
-      if (energy < QUIET_ENERGY) {
+      for (let k = i * window; k < (i + 1) * window; k++) energy += pcm[k] ** 2;
+      if (energy < quietEnergy) {
         quiet++;
         continue;
       }
@@ -63,19 +96,19 @@ function readCaptions(frames, width, height) {
   return { changeFrames, blanks };
 }
 
-function align(blanks, onsets, videoFrames) {
+function align(blanks, onsets, videoFrames, rate) {
   const interior = blanks.filter(({ startFrame, endFrame }) => startFrame > 0 && endFrame < videoFrames);
   const matches = [];
   let nearest = 0;
   for (const { endFrame } of interior) {
     if (onsets.length === 0) break;
-    // 300 ticks/second puts both clocks on integers and keeps the 0.4 s boundary exact.
-    const appear = endFrame * 10;
+    // ticksPerSec = 100*num/gcd(num,100) 使整帧与 10 ms 音频格同为整数 tick，保持 0.4 s 边界严格比较。
+    const appear = endFrame * rate.frameTicks;
     while (nearest + 1 < onsets.length &&
-      Math.abs(appear - onsets[nearest + 1] * 3) < Math.abs(appear - onsets[nearest] * 3)) nearest++;
-    const delta = appear - onsets[nearest] * 3;
-    if (Math.abs(delta) < 120) {
-      matches.push({ appearFrame: endFrame, onsetSec: onsets[nearest] / 100, offsetSec: delta / 300 });
+      Math.abs(appear - onsets[nearest + 1] * rate.windowTicks) < Math.abs(appear - onsets[nearest] * rate.windowTicks)) nearest++;
+    const delta = appear - onsets[nearest] * rate.windowTicks;
+    if (Math.abs(delta) < rate.limitTicks) {
+      matches.push({ appearFrame: endFrame, onsetSec: onsets[nearest] / 100, offsetSec: delta / rate.ticksPerSec });
     }
   }
   const offsets = matches.map(m => m.offsetSec).sort((a, b) => a - b);
@@ -91,43 +124,49 @@ function numericSeries(series, valid, name) {
 }
 
 // Compare on the seconds clock so rounding in seconds * rate cannot change sides.
-function gridFloor(seconds, rate) {
-  const nearest = Math.round(seconds * rate);
-  return seconds < nearest / rate ? nearest - 1 : nearest;
+function gridFloor(seconds, num, den) {
+  const nearest = Math.round(seconds * num / den);
+  return seconds < nearest * den / num ? nearest - 1 : nearest;
 }
 
-function sceneTransitions({ counts, pauseStartsSec }, audible) {
+function sceneTransitions({ counts, pauseStartsSec }, audible, rate) {
   numericSeries(counts, n => Number.isSafeInteger(n) && n >= 0, 'counts');
-  numericSeries(pauseStartsSec, n => Number.isFinite(n) && n >= 0 && n < counts.length / 30, 'pauseStartsSec');
+  numericSeries(pauseStartsSec, n => Number.isFinite(n) && n >= 0 && n < counts.length * rate.den / rate.num, 'pauseStartsSec');
+  const secondFrames = Math.max(1, Math.round(rate.num / rate.den));
+  const baselineFrames = Math.max(1, Math.round(0.2 * rate.num / rate.den));
+  const beforeFrames = Math.round(0.5 * rate.num / rate.den);
+  const afterFrames = Math.round(1.6 * rate.num / rate.den);
+  const scanFrames = Math.round((4 / 3) * rate.num / rate.den);
   return Array.from(pauseStartsSec, pauseStartSec => {
-    const anchorFrame = gridFloor(pauseStartSec, 30);
-    const reference = anchorFrame - 30;
-    const limit = Math.min(counts.length, anchorFrame + 48);
+    const anchorFrame = gridFloor(pauseStartSec, rate.num, rate.den);
+    const reference = anchorFrame - secondFrames;
+    const limit = Math.min(counts.length, anchorFrame + afterFrames);
     let fadeStartFrame = null, fadeEndFrame = null;
-    if (reference >= 0 && reference + 6 <= counts.length) {
+    if (reference >= 0 && reference + baselineFrames <= counts.length) {
       let baseline = 0;
-      for (let i = reference; i < reference + 6; i++) baseline += counts[i];
-      const threshold = baseline / 6 * 0.95;
-      for (let i = Math.max(0, anchorFrame - 15); i < limit; i++) {
+      for (let i = reference; i < reference + baselineFrames; i++) baseline += counts[i];
+      const threshold = baseline / baselineFrames * 0.95;
+      for (let i = Math.max(0, anchorFrame - beforeFrames); i < limit; i++) {
         if (counts[i] >= threshold) continue;
         fadeStartFrame = fadeEndFrame = i;
-        for (let j = i + 1; j < Math.min(i + 40, limit); j++) {
+        for (let j = i + 1; j < Math.min(i + scanFrames, limit); j++) {
           if (counts[j] < counts[fadeEndFrame]) fadeEndFrame = j;
         }
         break;
       }
     }
-    const anchorWindow = gridFloor(pauseStartSec, 100);
+    const anchorWindow = gridFloor(pauseStartSec, 100, 1);
     const firstAudible = audible.indexOf(1, anchorWindow + 20);
     const nextAudibleSec = firstAudible < 0 ? null : firstAudible / 100;
+    const fadeEndSec = fadeEndFrame === null ? null : fadeEndFrame * rate.den / rate.num;
     return { pauseStartSec, fadeStartFrame, fadeEndFrame,
       fadeFrames: fadeEndFrame === null ? null : fadeEndFrame - fadeStartFrame, nextAudibleSec,
-      pauseToFadeEndSec: fadeEndFrame === null ? null : fadeEndFrame / 30 - pauseStartSec,
-      fadeEndToAudioSec: fadeEndFrame === null || nextAudibleSec === null ? null : nextAudibleSec - fadeEndFrame / 30 };
+      pauseToFadeEndSec: fadeEndSec === null ? null : fadeEndSec - pauseStartSec,
+      fadeEndToAudioSec: fadeEndSec === null || nextAudibleSec === null ? null : nextAudibleSec - fadeEndSec };
   });
 }
 
-function motionIntervals({ meanDifferences, startSec }) {
+function motionIntervals({ meanDifferences, startSec }, rate) {
   if (!Number.isFinite(startSec) || startSec < 0) throw new RangeError('Invalid motion startSec');
   numericSeries(meanDifferences, n => Number.isFinite(n) && n >= 0 && n <= 255, 'meanDifferences');
   if (meanDifferences.length && meanDifferences[0] !== 0) throw new RangeError('Expected zero difference at first frame');
@@ -135,8 +174,8 @@ function motionIntervals({ meanDifferences, startSec }) {
   let last = -Infinity;
   for (let i = 0; i + 2 < meanDifferences.length; i += 3) {
     if ((meanDifferences[i] + meanDifferences[i + 1] + meanDifferences[i + 2]) / 3 <= 0.6) continue;
-    const endSec = startSec + (i + 3) / 30;
-    if (i - last > 0.25 * 30) intervals.push({ startSec: startSec + i / 30, endSec });
+    const endSec = startSec + (i + 3) * rate.den / rate.num;
+    if (i - last > 0.25 * rate.num / rate.den) intervals.push({ startSec: startSec + i * rate.den / rate.num, endSec });
     else intervals.at(-1).endSec = endSec;
     last = i;
   }
@@ -145,17 +184,20 @@ function motionIntervals({ meanDifferences, startSec }) {
 
 export function narrationTiming(pcm, { frames, width, height, sampleRate = 16000, fps = 30, sceneInk, regionalMotion } = {}) {
   if (!(pcm instanceof Int16Array) || !(frames instanceof Uint8Array)) throw new TypeError('Expected Int16 PCM and Uint8 ROI');
-  if (sampleRate !== 16000 || fps !== 30) throw new RangeError('Expected 16 kHz audio and 30 fps video');
+  readSampleRate(sampleRate);
+  const rate = readFrameRate(fps);
   const size = width * height;
   if (![width, height, size].every(n => Number.isSafeInteger(n) && n > 0) || frames.length % size !== 0) {
     throw new RangeError('Invalid caption ROI dimensions or incomplete frame');
   }
   const videoFrames = frames.length / size;
-  const { pauses, onsetWindows, audible } = readPauses(pcm, sceneInk !== undefined);
+  if (!Number.isSafeInteger(videoFrames * rate.frameTicks)) throw new RangeError('Video duration exceeds exact frame clock range');
+  const window = sampleRate / 100;
+  const { pauses, onsetWindows, audible } = readPauses(pcm, sceneInk !== undefined, window);
   const { blanks, changeFrames } = readCaptions(frames, width, height);
   return { metric: 'metric:narration.timing', unit: 's',
-    value: { pauses, onsetsSec: onsetWindows.map(i => i / 100), changeFrames, blanks, alignment: align(blanks, onsetWindows, videoFrames),
-      ...(sceneInk === undefined ? {} : { sceneTransitions: sceneTransitions(sceneInk, audible) }),
-      ...(regionalMotion === undefined ? {} : { motionIntervals: motionIntervals(regionalMotion) }) },
-    details: { sampleRate, fps, width, height, audioWindows: Math.floor(pcm.length / WINDOW), videoFrames } };
+    value: { pauses, onsetsSec: onsetWindows.map(i => i / 100), changeFrames, blanks, alignment: align(blanks, onsetWindows, videoFrames, rate),
+      ...(sceneInk === undefined ? {} : { sceneTransitions: sceneTransitions(sceneInk, audible, rate) }),
+      ...(regionalMotion === undefined ? {} : { motionIntervals: motionIntervals(regionalMotion, rate) }) },
+    details: { sampleRate, fps, width, height, audioWindows: Math.floor(pcm.length / window), videoFrames } };
 }

@@ -119,3 +119,104 @@ test('a 1.2 s fade anchor uses reference frame 6, while the preceding fractional
   const v = narrationTiming(new Int16Array(), {...emptyRoi, sceneInk: {counts, pauseStartsSec: [1.1999999, 1.2]}}).value;
   assert.deepEqual(v.sceneTransitions.map(t => t.fadeStartFrame), [20, null]);
 });
+
+// 内部空白段固定为 [3, 12)，12 帧在各帧率下的出现时刻与 10 ms 音频格做精确有理数对齐。
+const ALIGN_PATTERN = 'xxx.........xxxxxxxxxx';
+let verifiedCases = 0;
+function runAlignment({ sampleRate = 16000, fps = 30, onsetWindow, pattern = ALIGN_PATTERN }) {
+  const window = sampleRate / 100;
+  const pcm = new Int16Array(window * 300).fill(185);
+  pcm.fill(0, 0, onsetWindow * window);
+  const frames = Uint8Array.from({ length: width * height * pattern.length }, (_, i) =>
+    pattern[Math.floor(i / (width * height))] === 'x' ? 109 : 110);
+  return narrationTiming(pcm, { frames, width, height, sampleRate, fps });
+}
+
+function checkAlignmentCase(options, expectedOffset) {
+  const out = runAlignment(options);
+  const endFrame = options.endFrame ?? 12;
+  assert.deepEqual(out.value.blanks, [{ startFrame: 3, endFrame }]);
+  assert.deepEqual(out.value.onsetsSec, [options.onsetWindow / 100]);
+  assert.equal(out.value.alignment.candidates, 1);
+  assert.equal(out.value.alignment.matches.length, expectedOffset === null ? 0 : 1);
+  if (expectedOffset !== null) {
+    assert.equal(out.value.alignment.matches[0].appearFrame, endFrame);
+    assert.equal(out.value.alignment.matches[0].onsetSec, options.onsetWindow / 100);
+    assert.ok(Math.abs(out.value.alignment.matches[0].offsetSec - expectedOffset) < 1e-12,
+      `fps=${JSON.stringify(options.fps)} onset=${options.onsetWindow} offset=${out.value.alignment.matches[0].offsetSec}`);
+  }
+  verifiedCases++;
+}
+
+test('multi-rate alignment: 24 fps and 30 fps capture positive, zero and negative subtitle offsets', () => {
+  for (const sampleRate of [16000, 48000]) {
+    checkAlignmentCase({ sampleRate, fps: 24, onsetWindow: 48 }, 0.02);
+    checkAlignmentCase({ sampleRate, fps: 24, onsetWindow: 50 }, 0);
+    checkAlignmentCase({ sampleRate, fps: 24, onsetWindow: 52 }, -0.02);
+    checkAlignmentCase({ sampleRate, fps: 30, onsetWindow: 37 }, 0.03);
+    checkAlignmentCase({ sampleRate, fps: 30, onsetWindow: 43 }, -0.03);
+  }
+});
+
+test('NTSC 30000/1001 and 24000/1001 align exactly from string or { num, den } without float drift', () => {
+  checkAlignmentCase({ sampleRate: 48000, fps: '30000/1001', onsetWindow: 37 }, 0.0304);
+  checkAlignmentCase({ sampleRate: 48000, fps: '30000/1001', onsetWindow: 43 }, -0.0296);
+  checkAlignmentCase({ sampleRate: 24000, fps: { num: 30000, den: 1001 }, onsetWindow: 37 }, 0.0304);
+  checkAlignmentCase({ sampleRate: 48000, fps: '24000/1001', onsetWindow: 50 }, 0.0005);
+});
+
+test('the 0.4 s matching boundary stays strict at 24 fps and 30000/1001', () => {
+  const pattern = 'xxx' + '.'.repeat(39) + 'xxxxxxxxxx'; // 内部空白段 [3, 42)
+  checkAlignmentCase({ fps: 24, endFrame: 42, onsetWindow: 135, pattern }, null); // +0.400 s
+  checkAlignmentCase({ fps: 24, endFrame: 42, onsetWindow: 215, pattern }, null); // -0.400 s
+  checkAlignmentCase({ fps: 24, endFrame: 42, onsetWindow: 136, pattern }, 0.39);
+  checkAlignmentCase({ fps: '30000/1001', endFrame: 42, onsetWindow: 100, pattern }, null); // 1.4014 - 1.00 = 0.4014 s > 0.4 s
+  checkAlignmentCase({ fps: '30000/1001', endFrame: 42, onsetWindow: 101, pattern }, 0.3914);
+});
+
+test('48 kHz pauses and onsets keep the 10 ms clock; 24 fps scene fade and NTSC motion scale by frame duration', () => {
+  const pcm = new Int16Array(48000 * 2).fill(500);
+  pcm.fill(0, 480 * 20, 480 * 45);
+  pcm.fill(0, 480 * 120, 480 * 135);
+  const counts = new Uint16Array(72).fill(100);
+  counts[25] = 94;
+  counts[27] = counts[28] = 2;
+  const v = narrationTiming(pcm, { ...emptyRoi, sampleRate: 48000, fps: 24,
+    sceneInk: { counts, pauseStartsSec: [1] },
+    regionalMotion: { meanDifferences: [0, 3, 3, 0.6, 0.6, 0.6, 0, 3, 3, 0, 0, 0, 0, 0, 0, 1, 1, 1], startSec: 2 } }).value;
+  assert.deepEqual(v.pauses, [{ startSec: 0.2, durationSec: 0.25 }]);
+  assert.deepEqual(v.onsetsSec, [0.45]);
+  assert.deepEqual(v.sceneTransitions, [{ pauseStartSec: 1, fadeStartFrame: 25, fadeEndFrame: 27,
+    fadeFrames: 2, nextAudibleSec: 1.35, pauseToFadeEndSec: 0.125, fadeEndToAudioSec: 1.35 - 27 / 24 }]);
+  assert.deepEqual(v.motionIntervals, [{ startSec: 2, endSec: 2.375 }, { startSec: 2.625, endSec: 2.75 }]);
+
+  const ntsc = narrationTiming(new Int16Array(), { ...emptyRoi, fps: '30000/1001',
+    regionalMotion: { meanDifferences: [0, 3, 3, 0, 0, 0, 0, 0, 0, 1, 1, 1], startSec: 2 } }).value;
+  assert.deepEqual(ntsc.motionIntervals, [
+    { startSec: 2, endSec: 2 + 3003 / 30000 },
+    { startSec: 2 + 9009 / 30000, endSec: 2 + 12012 / 30000 },
+  ]);
+  assert.deepEqual(narrationTiming(pcm, { ...emptyRoi, sampleRate: 48000, fps: 24 }).details,
+    { sampleRate: 48000, fps: 24, width: 1, height: 1, audioWindows: 200, videoFrames: 0 });
+});
+
+test('invalid sample rates and frame rates fail closed with RangeError and leave frozen inputs untouched', () => {
+  const pcm = new Int16Array(480);
+  const input = { frames: new Uint8Array(120), width: 20, height: 6 };
+  for (const sampleRate of [0, -16000, NaN, Infinity, -Infinity, 16000.5, 22050, 1000, 1000000, '16000']) {
+    assert.throws(() => narrationTiming(pcm, { ...input, sampleRate }), RangeError, `sampleRate=${sampleRate}`);
+  }
+  for (const fps of [0, -30, NaN, Infinity, 23.976, 2 ** 53, 1000001, '30000/0', '30000/-1001', 'abc',
+    { num: 30000, den: 0 }, { num: -1, den: 1001 }, { num: 30000, den: NaN }]) {
+    assert.throws(() => narrationTiming(pcm, { ...input, fps }), RangeError, `fps=${JSON.stringify(fps)}`);
+  }
+  const frozenFps = Object.freeze({ num: 30000, den: 1001 });
+  const frozenInk = Object.freeze({ counts: Object.freeze(new Array(90).fill(100)), pauseStartsSec: Object.freeze([1]) });
+  const out = narrationTiming(pcm, Object.freeze({ ...input, fps: frozenFps, sceneInk: frozenInk })).value;
+  assert.equal(out.sceneTransitions.length, 1);
+});
+
+test('summary prints the verified multi-rate sample denominator', () => {
+  assert.ok(verifiedCases >= 10, `expected >= 10 verified cases, got ${verifiedCases}`);
+  console.log(`# narration_timing_cases_verified=${verifiedCases}`);
+});
