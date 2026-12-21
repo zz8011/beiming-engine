@@ -80,16 +80,28 @@ jobs:
           GH_READ_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # checkout persist-credentials: false 不落盘令牌；ls-remote 经进程级 scoped extraheader 显式鉴权（兼容私有仓，不写 .git/config）
+          # checkout persist-credentials: false 不落盘令牌；ls-remote 经单命令 scoped extraheader 显式鉴权（兼容私有仓，不写 .git/config、不向后续子进程 export）
           # GitHub 的 git 接口只认 basic（与 actions/checkout、ci.yml 同一写法）；bearer 会被当成凭据错误，报 could not read Username
+          auth_header=""
           if [ -n "${GH_READ_TOKEN:-}" ]; then
             auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_READ_TOKEN" | base64 | tr -d '\n')"
-            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$auth_header"
+            printf '::add-mask::%s\n' "${auth_header##* }"
+            printf '::add-mask::%s\n' "$auth_header"
           fi
+          run_with_git_auth() {
+            if [ -n "$auth_header" ]; then
+              GIT_CONFIG_COUNT=1 \
+                GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+                GIT_CONFIG_VALUE_0="$auth_header" \
+                "$@"
+            else
+              "$@"
+            fi
+          }
           check_tag_absent() {
             local ver="$1"
             local remote_tag
-            remote_tag=$(git ls-remote --tags origin "refs/tags/v$ver")
+            remote_tag=$(run_with_git_auth git ls-remote --tags origin "refs/tags/v$ver")
             if git rev-parse -q --verify "refs/tags/v$ver" >/dev/null || [ -n "$remote_tag" ]; then
               echo "::error title=版本已发过::标签 v$ver 已存在（本地或远端）；请勿重复发版"
               exit 4
@@ -102,7 +114,7 @@ jobs:
             if git rev-parse -q --verify "refs/tags/v$ver" >/dev/null; then
               local_sha=$(git rev-parse "refs/tags/v$ver^{commit}")
             fi
-            remote_lines=$(git ls-remote --tags origin "refs/tags/v$ver" "refs/tags/v$ver^{}")
+            remote_lines=$(run_with_git_auth git ls-remote --tags origin "refs/tags/v$ver" "refs/tags/v$ver^{}")
             if [ -n "$remote_lines" ]; then remote_sha=$(printf '%s\n' "$remote_lines" | tail -n 1 | cut -f1); fi
             if { [ -n "$local_sha" ] && [ "$local_sha" != "$head_sha" ]; } || { [ -n "$remote_sha" ] && [ "$remote_sha" != "$head_sha" ]; }; then
               echo "::error title=标签指向不一致::标签 v$ver 指向非当前 HEAD 的提交（local=${local_sha:-none} remote=${remote_sha:-none} head=$head_sha），Fail-Closed 拒覆"
@@ -167,7 +179,7 @@ jobs:
             node tests/ci/changelog.mjs check --file CHANGELOG.md
             if [ "$MODE" = "prepare-pr" ]; then
               branch="release/v$next_version"
-              remote_branch=$(git ls-remote --heads origin "refs/heads/$branch")
+              remote_branch=$(run_with_git_auth git ls-remote --heads origin "refs/heads/$branch")
               if [ -n "$remote_branch" ]; then
                 echo "::notice title=已有同名发版分支::远端已存在分支 $branch，prepare-pr 将使用 --force-with-lease 更新该分支并同步对应 Release PR"
               fi
@@ -393,6 +405,17 @@ jobs:
       run:
         shell: bash
     steps:
+      # 托管 Windows 机在检出与构建前排除 Windows Defender 实时扫描，避免 MsMpEng.exe 锁定 RUNNER_TEMP 下的暂存目录
+      # 导致 runtime.mjs 原子 rename / 回滚 rm 报 EPERM，同时降低 Cargo / Bun 构建 I/O 开销（对齐 ci.yml windows-paths-matrix）
+      - name: 排除 Windows Defender 实时扫描（仅托管 win32-x64）
+        if: matrix.platform == 'win32-x64' && runner.environment != 'self-hosted'
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:LOCALAPPDATA\npm-cache", "$env:USERPROFILE\.bun", "$env:USERPROFILE\.cargo" -ErrorAction Stop
+          } catch {
+            Write-Output "::warning::Defender exclusion skipped: $_"
+          }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
