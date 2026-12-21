@@ -57,6 +57,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
@@ -76,8 +77,13 @@ jobs:
         env:
           MODE: ${{ inputs.mode }}
           BUMP: ${{ inputs.bump }}
+          GH_READ_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # checkout persist-credentials: false 不落盘令牌；ls-remote 经进程级 scoped extraheader 显式鉴权（兼容私有仓，不写 .git/config）
+          if [ -n "${GH_READ_TOKEN:-}" ]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: bearer $GH_READ_TOKEN"
+          fi
           check_tag_absent() {
             local ver="$1"
             local remote_tag
@@ -85,6 +91,23 @@ jobs:
             if git rev-parse -q --verify "refs/tags/v$ver" >/dev/null || [ -n "$remote_tag" ]; then
               echo "::error title=版本已发过::标签 v$ver 已存在（本地或远端）；请勿重复发版"
               exit 4
+            fi
+          }
+          # 幂等重试：tag 已先推而 npm publish 失败时，允许复用指向同一 HEAD 的标签；指向不同 commit 必拒
+          assert_publish_tag_reusable() {
+            local ver="$1" head_sha local_sha="" remote_lines remote_sha=""
+            head_sha=$(git rev-parse HEAD)
+            if git rev-parse -q --verify "refs/tags/v$ver" >/dev/null; then
+              local_sha=$(git rev-parse "refs/tags/v$ver^{commit}")
+            fi
+            remote_lines=$(git ls-remote --tags origin "refs/tags/v$ver" "refs/tags/v$ver^{}")
+            if [ -n "$remote_lines" ]; then remote_sha=$(printf '%s\n' "$remote_lines" | tail -n 1 | cut -f1); fi
+            if { [ -n "$local_sha" ] && [ "$local_sha" != "$head_sha" ]; } || { [ -n "$remote_sha" ] && [ "$remote_sha" != "$head_sha" ]; }; then
+              echo "::error title=标签指向不一致::标签 v$ver 指向非当前 HEAD 的提交（local=${local_sha:-none} remote=${remote_sha:-none} head=$head_sha），Fail-Closed 拒覆"
+              exit 4
+            fi
+            if [ -n "$local_sha" ] || [ -n "$remote_sha" ]; then
+              echo "::notice title=幂等复用标签::标签 v$ver 已指向当前 HEAD $head_sha，按重试路径继续"
             fi
           }
           has_changelog_section() {
@@ -101,7 +124,7 @@ jobs:
           if [ "$MODE" = "publish" ]; then
             assert_clean_worktree
             version=$(node -p 'require("./package.json").version')
-            check_tag_absent "$version"
+            assert_publish_tag_reusable "$version"
             if ! has_changelog_section "$version"; then
               echo "::error title=更新日志未切段::CHANGELOG.md 缺少 ## [$version] 切段；请先运行 mode=prepare-pr 提 Release PR 并合入 main"
               exit 4
@@ -699,9 +722,13 @@ jobs:
             echo "::error title=版本漂移::package.json 版本 $version 与 guard 锁定版本 $EXPECTED_VERSION 不一致"
             exit 4
           fi
-          remote_tag=$(git ls-remote --tags origin "refs/tags/v$version")
-          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null || [ -n "$remote_tag" ]; then
-            echo "::error title=版本已发过::标签 v$version 已存在（本地或远端）；拒绝重复发版"
+          head_sha=$(git rev-parse HEAD)
+          remote_lines=$(git ls-remote --tags origin "refs/tags/v$version" "refs/tags/v$version^{}")
+          remote_sha=""
+          if [ -n "$remote_lines" ]; then remote_sha=$(printf '%s\n' "$remote_lines" | tail -n 1 | cut -f1); fi
+          if { git rev-parse -q --verify "refs/tags/v$version" >/dev/null && [ "$(git rev-parse "refs/tags/v$version^{commit}")" != "$head_sha" ]; } \
+            || { [ -n "$remote_sha" ] && [ "$remote_sha" != "$head_sha" ]; }; then
+            echo "::error title=标签指向不一致::标签 v$version 未指向当前 HEAD（local 或 remote=$remote_sha != $head_sha），拒绝覆写"
             exit 4
           fi
           # 在 runner 本地组装 runtime-release.json 与预编译资产用于打包进 npm 与上传 Release，绝不推回 main
@@ -783,18 +810,30 @@ jobs:
           DIST: ${{ steps.version.outputs.dist }}
         run: |
           set -euo pipefail
-          git tag "v$VERSION"
-          git push origin "v$VERSION"
           shopt -s nullglob
           assets=(out/release/assets/*)
           if [ "${#assets[@]}" -eq 0 ]; then
             echo "::error title=缺少发布资产::out/release/assets/ 为空，拒绝建 Release"
             exit 4
           fi
+          if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
+            if [ "$(git rev-parse "refs/tags/v$VERSION^{commit}")" != "$(git rev-parse HEAD)" ]; then
+              echo "::error title=标签指向不一致::本地标签 v$VERSION 未指向当前 HEAD，拒绝打标签"
+              exit 4
+            fi
+          else
+            git tag "v$VERSION"
+          fi
+          git push origin "refs/tags/v$VERSION"
           args=(--repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "北冥引擎 v$VERSION" --notes-file out/release/notes.md)
           if [ "$DIST" = next ]; then args+=(--prerelease); fi
-          gh release create "v$VERSION" "${assets[@]}" "${args[@]}"
-          gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "v$VERSION" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false
+          else
+            gh release create "v$VERSION" "${assets[@]}" "${args[@]}"
+            gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false
+          fi
       - name: 发到 npm（Release 资产已就绪，杜绝 postinstall 404 竞态）
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

@@ -1640,6 +1640,9 @@ function assertReleaseTwoStageSecurity(text) {
   assert.ok(preflightStep && typeof preflightStep.run === 'string', 'guard 缺 id: preflight 前置 Fail-Fast 校验步骤');
   assert.match(preflightStep.run, /git ls-remote --tags origin "refs\/tags\/v\$ver"/, 'guard 必须校验远端标签冲突');
   assert.match(preflightStep.run, /git rev-parse -q --verify "refs\/tags\/v\$ver"/, 'guard 必须校验本地标签冲突');
+  const guardCheckout = (doc.jobs.guard.steps ?? []).find(s => typeof s.uses === 'string' && s.uses.startsWith('actions/checkout@'));
+  assert.equal(guardCheckout?.with?.['persist-credentials'], false, 'P2-277-1：guard job actions/checkout 必须声明 persist-credentials: false');
+  assert.match(preflightStep.run, /http\.https:\/\/github\.com\/\.extraheader/, 'guard ls-remote 必须通过 scoped http.extraheader 显式鉴权以兼容私有仓');
   assert.match(preflightStep.run, /mode=prepare-pr/, 'guard 检测到未切段或散落片段时必须提示先跑 mode=prepare-pr');
   assert.match(preflightStep.run, /changelog\.mjs check --file CHANGELOG\.md --json/, 'guard 必须校验 changelog.d/ 无未并入片段');
   for (const [label, re] of [
@@ -1663,6 +1666,11 @@ function assertReleaseTwoStageSecurity(text) {
   const publishIdx = pubSteps.findIndex(s => typeof s.run === 'string' && s.run.includes('npm publish --provenance'));
   assert.ok(tokenIdx >= 0, 'publish-release 必须校验 production-release 环境的 NPM_TOKEN 非空');
   assert.ok(tagIdx >= 0 && releaseIdx >= 0 && publishIdx >= 0, 'publish-release 缺打标签 / 建 Release / 发 npm 步骤');
+  const tagRun = pubSteps[tagIdx].run;
+  const assetGatePos = tagRun.indexOf('缺少发布资产');
+  assert.ok(assetGatePos >= 0 && assetGatePos < tagRun.indexOf('git tag "v$VERSION"') && assetGatePos < tagRun.indexOf('git push '), 'P2-277-2：发行资产非空检查必须早于 git tag 与 git push');
+  assert.match(tagRun, /git push origin "refs\/tags\/v\$VERSION"/, 'P2-277-2：标签推送必须显式使用 refs/tags/ 前缀');
+  assert.doesNotMatch(tagRun, /git push origin "v\$VERSION"/, 'P2-277-2：禁止裸标签名推送');
   assert.ok(tokenIdx < tagIdx && tokenIdx < releaseIdx && tokenIdx < publishIdx, 'publish-release 的 NPM_TOKEN 非空校验必须严格早于 git tag / gh release create / npm publish');
   assert.ok(tagIdx <= releaseIdx && releaseIdx < publishIdx, '必须先打标签并建 Draft Release 上传资产转正式，再 npm publish 杜绝 postinstall 404 竞态');
   assert.match(pubSteps[releaseIdx].run, /--draft\b/, '建 Release 必须先以 --draft 上传全部资产');
@@ -2142,13 +2150,26 @@ test('release.yml：guard 前置 Fail-Fast 与 publish-release 令牌门禁实�
     assert.match(rHuge.stdout + rHuge.stderr, /更新说明太长/);
     git(repo, ['reset', '--hard', 'HEAD~1', '-q']);
 
-    // 负向 7：publish 时远端标签 v2.1.0 已存在 → 退出 4
+    // 负向 7：publish 时远端标签 v2.1.0 已存在且指向非当前 HEAD（指向不同 commit）→ Fail-Closed 退出 4
     git(repo, ['tag', 'v2.1.0']);
     git(repo, ['push', '-q', 'origin', 'v2.1.0']);
     git(repo, ['tag', '-d', 'v2.1.0']);
+    git(repo, ['commit', '--allow-empty', '-q', '-m', 'advance HEAD past published tag']);
+    git(repo, ['push', '-q', 'origin', 'main']);
     const rDupTag = runPreflight('publish');
-    assert.equal(rDupTag.status, 4, `publish 远端标签已存在必须退出 4：${rDupTag.stdout} ${rDupTag.stderr}`);
-    assert.match(rDupTag.stdout + rDupTag.stderr, /版本已发过/);
+    assert.equal(rDupTag.status, 4, `publish 远端标签指向其他提交必须退出 4：${rDupTag.stdout} ${rDupTag.stderr}`);
+    assert.match(rDupTag.stdout + rDupTag.stderr, /标签指向不一致/);
+
+    // 正向幂等重试（BE-PR262-P2-2）：tag 已先推（指向同一 HEAD）而 npm 发布失败后重跑 publish → 复用标签并放行
+    git(repo, ['push', '-q', 'origin', ':refs/tags/v2.1.0']);
+    git(repo, ['tag', 'v2.1.0']);
+    git(repo, ['push', '-q', 'origin', 'refs/tags/v2.1.0']);
+    const rRetrySameHead = runPreflight('publish');
+    assert.equal(rRetrySameHead.status, 0, `publish 同 HEAD 远端标签重试应幂等放行：${rRetrySameHead.stdout} ${rRetrySameHead.stderr}`);
+    assert.match(rRetrySameHead.stdout, /幂等复用标签/);
+    assert.match(rRetrySameHead.output, /^version=2\.1\.0$/m);
+    git(repo, ['push', '-q', 'origin', ':refs/tags/v2.1.0']);
+    git(repo, ['tag', '-d', 'v2.1.0']);
 
     // 正向 2：prepare-pr 升 patch → v2.1.1（远端存在同名 release/v2.1.1 分支时打印 notice 并放行）
     git(repo, ['push', '-q', 'origin', 'HEAD:refs/heads/release/v2.1.1']);
@@ -2164,6 +2185,74 @@ test('release.yml：guard 前置 Fail-Fast 与 publish-release 令牌门禁实�
     const rPrepDup = runPreflight('prepare-pr', 'patch');
     assert.equal(rPrepDup.status, 4, `prepare-pr 目标标签已存在必须退出 4：${rPrepDup.stdout} ${rPrepDup.stderr}`);
     assert.match(rPrepDup.stdout + rPrepDup.stderr, /版本已发过/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('release.yml：P2-277-1 / P2-277-2 静态门禁负向变异必红 + publish 打标签幂等重试实跑', () => {
+  if (process.platform === 'win32') return;
+  const base = read('.github/workflows/release.yml');
+  assertReleaseTwoStageSecurity(base);
+  assert.throws(
+    () => assertReleaseTwoStageSecurity(base.replace('          persist-credentials: false\n', '')),
+    /persist-credentials: false/,
+    '去掉 guard persist-credentials: false 必红',
+  );
+  assert.throws(
+    () => assertReleaseTwoStageSecurity(base.replace('git push origin "refs/tags/v$VERSION"', 'git push origin "v$VERSION"')),
+    /refs\/tags\/ 前缀/,
+    '退回裸标签推送必红',
+  );
+  const doc = parseYaml(base, { strict: true, uniqueKeys: true });
+  const tagScript = doc.jobs['publish-release'].steps.find(s => typeof s.run === 'string' && s.run.includes('git tag "v$VERSION"'))?.run;
+  assert.ok(tagScript, '缺 publish 打标签脚本');
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-release-tag-'));
+  try {
+    const bare = path.join(tmp, 'origin.git');
+    const repo = path.join(tmp, 'work');
+    const bin = path.join(tmp, 'bin');
+    for (const d of [bare, repo, bin, path.join(repo, 'out/release/assets')]) fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\nif [ "$1" = "release" ] && [ "$2" = "view" ] && [ "${MOCK_RELEASE_EXISTS:-0}" != "1" ]; then exit 1; fi\nexit 0\n', { mode: 0o755 });
+    const git = args => {
+      const r = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+      assert.equal(r.status, 0, `git ${args.join(' ')} 失败：${r.stderr}`);
+      return r.stdout.trim();
+    };
+    spawnSync('git', ['init', '--bare', '-q', bare]);
+    git(['init', '-b', 'main', '-q']);
+    git(['config', 'user.name', 't']);
+    git(['config', 'user.email', 't@example.invalid']);
+    git(['remote', 'add', 'origin', bare]);
+    fs.writeFileSync(path.join(repo, 'f.txt'), '1');
+    git(['add', '.']);
+    git(['commit', '-q', '-m', 'init']);
+    const runTag = (releaseExists = false) => spawnSync('bash', ['-c', tagScript], {
+      cwd: repo,
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, VERSION: '9.9.9', DIST: 'latest', GITHUB_REPOSITORY: 'example/repo', MOCK_RELEASE_EXISTS: releaseExists ? '1' : '0' },
+      encoding: 'utf8',
+    });
+
+    // 空资产目录：在打 tag / push 前退出 4，本地与远端均不得产生标签
+    const rEmpty = runTag();
+    assert.equal(rEmpty.status, 4, rEmpty.stderr);
+    assert.match(rEmpty.stdout + rEmpty.stderr, /缺少发布资产/);
+    assert.throws(() => git(['rev-parse', '--verify', 'refs/tags/v9.9.9']));
+    assert.equal(git(['ls-remote', '--tags', 'origin']), '');
+
+    // 首次发布与重试（本地+远端已有同 HEAD 标签）均成功且幂等
+    fs.writeFileSync(path.join(repo, 'out/release/assets/a.tar'), 'asset');
+    const rFirst = runTag();
+    assert.equal(rFirst.status, 0, `首次打标签推送应成功：${rFirst.stdout} ${rFirst.stderr}`);
+    const rRetry = runTag(true);
+    assert.equal(rRetry.status, 0, `同 HEAD 已有标签重试必须幂等成功：${rRetry.stderr}`);
+
+    // 本地标签指向不同 commit：Fail-Closed 拒覆
+    git(['commit', '--allow-empty', '-q', '-m', 'next commit']);
+    const rConflict = runTag();
+    assert.equal(rConflict.status, 4, '标签指向不同 commit 必红');
+    assert.match(rConflict.stdout + rConflict.stderr, /标签指向不一致/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

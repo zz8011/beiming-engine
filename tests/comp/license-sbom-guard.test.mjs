@@ -14,6 +14,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { comparePep440 } from '../../scripts/license-sbom-guard.mjs';
+import { satisfiesNpmSemverRange } from '../../scripts/sbom/semver.mjs';
 import { isOfflineCargoDenyError } from '../../scripts/sbom/cargo-audit.mjs';
 import { sha256LfNormalized } from '../../scripts/sbom/common.mjs';
 
@@ -1920,6 +1921,9 @@ test('sbom-guard (negative): package.json semver range unsatisfied by package-lo
     ['wildcard minor mismatch', '1.2.x', '1.3.0'],
     ['union mismatch', '1.0.0 || 2.0.0', '1.5.0'],
     ['unparseable range', 'latest', '1.0.0'],
+    ['P2-272-1 partial > major rejects next-major prerelease', '>1', '2.0.0-alpha.1'],
+    ['P2-272-1 partial > major rejects numeric prerelease', '>1', '2.0.0-0'],
+    ['P2-272-1 partial > minor rejects next-minor prerelease', '>1.2', '1.3.0-alpha'],
   ];
   for (const [label, spec, lockedVersion] of mismatchCases) {
     const dir = makeTempFixture(t);
@@ -1960,6 +1964,8 @@ test('sbom-guard (negative): package.json semver range unsatisfied by package-lo
     ['1.x', '1.4.2'],
     ['*', '3.0.0'],
     ['1.0.0 || 2.0.0', '2.0.0'],
+    ['>1', '2.0.0'],
+    ['>1.2', '1.3.0'],
   ]) {
     const dir = makeTempFixture(t);
     fs.writeFileSync(
@@ -1986,6 +1992,54 @@ test('sbom-guard (negative): package.json semver range unsatisfied by package-lo
     const { status, report } = runGuard(dir, ['--skip-installed-python']);
     assert.equal(status, 0, `[${spec} -> ${lockedVersion}] expected exit 0, got ${JSON.stringify(report.violations)}`);
   }
+});
+
+test('sbom-guard (P2-272-1 / P2-272-3): partial > prerelease 边界与拆出 semver 模块纯函数正负向核对', () => {
+  for (const [ver, range, expected] of [
+    ['2.0.0-alpha.1', '>1', false],
+    ['2.0.0-0', '>1', false],
+    ['1.3.0-alpha', '>1.2', false],
+    ['2.0.0-alpha', '>1.2', false],
+    ['2.0.0', '>1', true],
+    ['2.5.1', '>1', true],
+    ['1.5.0', '>1', false],
+    ['1.5.0', '>1.2', true],
+    ['1.2.9', '>1.2', false],
+  ]) {
+    assert.equal(satisfiesNpmSemverRange(ver, range), expected, `${ver} vs ${range}`);
+  }
+  assert.equal(satisfiesNpmSemverRange('1.3.0', '>1.2'), true);
+  assert.equal(satisfiesNpmSemverRange('1.3.0-beta', '>1.3.0-alpha'), true, '显式 prerelease 比较器仍允许同基版后续预发布');
+});
+
+test('sbom-guard (P2-272-2): 传递生产锁依赖标记 dev:true 触发 LOCK_DEV_MISMATCH，去除后放行', (t) => {
+  const writeTree = devFlag => {
+    const dir = makeTempFixture(t);
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+      name: 'fixture-app', version: '1.0.0', license: 'MIT', dependencies: { 'prod-a': '1.0.0' },
+    }), 'utf8');
+    const lockEntry = (name, extra) => ({
+      version: '1.0.0',
+      license: 'MIT',
+      resolved: `https://registry.npmjs.org/${name}/-/${name}-1.0.0.tgz`,
+      ...extra,
+    });
+    fs.writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify({
+      name: 'fixture-app',
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'fixture-app', version: '1.0.0', dependencies: { 'prod-a': '1.0.0' } },
+        'node_modules/prod-a': lockEntry('prod-a', { dependencies: { 'trans-b': '1.0.0' } }),
+        'node_modules/trans-b': lockEntry('trans-b', devFlag ? { dev: true } : {}),
+      },
+    }), 'utf8');
+    return dir;
+  };
+  const bad = runGuard(writeTree(true), ['--skip-installed-python']);
+  assert.equal(bad.status, 4, `传递 dev:true 必红：${JSON.stringify(bad.report.violations)}`);
+  assert.ok(bad.report.violations.some(v => v.rule === 'LOCK_DEV_MISMATCH' && v.package === 'trans-b'));
+  const ok = runGuard(writeTree(false), ['--skip-installed-python']);
+  assert.equal(ok.status, 0, `传递非 dev 依赖应放行：${JSON.stringify(ok.report.violations)}`);
 });
 
 test('sbom-guard (negative): deny.toml rejects non-allowlisted top-level, [licenses], [licenses.private], and [sources] keys', (t) => {
