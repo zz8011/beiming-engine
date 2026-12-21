@@ -10,7 +10,7 @@ import { rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   INSTALL_MARK,
@@ -882,11 +882,14 @@ test('P1-2 状态感知 onCleanup：探针中断原子回滚、替换前中断�
       assert.equal(readdirSync(work).some(n => n.includes('.old-') || n.includes('.part-') || n.includes('.failed-')), false);
     }
 
-    // 2. backed_up 阶段（backup 已创建，staging -> dest 未完成）触发 cleanupAll：恢复旧 backup 并清理 staging
+    // 2. backed_up 阶段（backup 已创建，staging -> dest 失败）并发触发 cleanupAll：串行等待临界区结束后恢复旧 backup 并清理 staging
     {
+      let pendingCleanup = null;
       const interruptDuringSwap = async (src, dst) => {
         if (src.includes('.part-') && dst === f.destDir) {
-          await cleanupAll();
+          // 模拟事件循环顶层并发到达的信号，不可在 runTransition 临界区内同步 await 自身 inFlight 造成死锁
+          pendingCleanup = cleanupAll();
+          await Promise.resolve();
           throw Object.assign(new Error('interrupted swap'), { code: 'EINTR' });
         }
         return rename(src, dst);
@@ -895,6 +898,8 @@ test('P1-2 状态感知 onCleanup：探针中断原子回滚、替换前中断�
         buildRuntime({ ...baseOpts, run: f.mockRun, renameFn: interruptDuringSwap }),
         e => e.code === 'EINTR',
       );
+      assert.ok(pendingCleanup, '应已在换名窗口触发并发 cleanup');
+      await pendingCleanup;
       assert.equal(readFileSync(manifestFile, 'utf8'), oldManifest, '替换前中断必须恢复旧安装');
       assert.equal(readdirSync(work).some(n => n.includes('.old-') || n.includes('.part-')), false);
     }
@@ -988,6 +993,419 @@ test('P1-2 状态感知 onCleanup：探针中断原子回滚、替换前中断�
       assert.equal(moveCalls, 1);
       assert.equal(restoreCalls, 1);
       assert.equal(readFileSync(manifestFile, 'utf8'), stableManifest, '回滚完成后重复触发 cleanup 不得破坏已恢复旧安装');
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('C3 P1-1 真实子进程信号中断（SIGTERM/SIGINT）：生产默认 spawnStream 可中断、杀探针进程树无孤儿、回滚旧安装且零残留', { timeout: 60_000 }, async () => {
+  const work = mkdtempSync(join(tmpdir(), 'bne-sig-e2e-'));
+  const livePids = new Set();
+  const createdProbeDirs = new Set();
+  const isPidAlive = pid => {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    try { process.kill(pid, 0); return true; } catch { return false; }
+  };
+  const waitPidDead = async (pid, timeoutMs = 5000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline && isPidAlive(pid)) {
+      await new Promise(r => setTimeout(r, 50));
+    }
+    return !isPidAlive(pid);
+  };
+  try {
+    // 1. 跨平台契约检查：生产默认（未覆写 run）下，assertRuntimeBundles 必须走异步 spawnFn（quiet: true, timeoutMs: 120000）
+    {
+      const f = createBuildFixture(join(work, 'default-spawn'));
+      const manifestFile = join(f.destDir, INSTALL_MARK);
+      const seenProbeSpawns = [];
+      const fakeBinDir = join(work, 'default-spawn-bin');
+      mkdirSync(fakeBinDir, { recursive: true });
+      const shimEnv = { ...process.env };
+      if (process.platform !== 'win32') {
+        writeFileSync(join(fakeBinDir, 'cargo'), '#!/bin/sh\necho cargo 1.0.0\n');
+        writeFileSync(join(fakeBinDir, 'bun'), '#!/bin/sh\necho 1.4.5\n');
+        chmodSync(join(fakeBinDir, 'cargo'), 0o755);
+        chmodSync(join(fakeBinDir, 'bun'), 0o755);
+        shimEnv.PATH = `${fakeBinDir}:${process.env.PATH || ''}`;
+        const spySpawn = async (cmd, args, opts) => {
+          if (cmd.endsWith(binaryFileName()) && args[0] === 'bundle') {
+            seenProbeSpawns.push({ cmd, args, opts });
+            return { code: 0, signal: null, stdout: '', stderr: '' };
+          }
+          return f.mockSpawn(cmd, args, opts);
+        };
+        await buildRuntime({ root: f.repo, dest: f.destDir, targetDir: f.targetDir, env: shimEnv, spawnFn: spySpawn });
+        assert.equal(seenProbeSpawns.length, 1, '默认路径下 assertRuntimeBundles 必须走 spawnFn 而非同步 runQuick');
+        assert.equal(seenProbeSpawns[0].opts.quiet, true);
+        assert.equal(seenProbeSpawns[0].opts.timeoutMs, 120000);
+        assert.ok(existsSync(manifestFile));
+      }
+    }
+
+    // 2. POSIX 真实子进程 SIGTERM / SIGINT 端到端中断：零 mock，直接走生产默认 runQuick + spawnStream + bind(ctx)
+    if (process.platform !== 'win32') {
+      const cliUrl = new URL('../../engine/native/cli.mjs', import.meta.url).href;
+      const runtimeUrl = new URL('../../engine/native/runtime.mjs', import.meta.url).href;
+      const foundationCliUrl = new URL('../../core/foundation/cli.mjs', import.meta.url).href;
+
+      for (const [sigName, expectedExit, expectedCode] of [
+        ['SIGTERM', EXIT.SIGTERM, 'signal.sigterm'],
+        ['SIGINT', EXIT.SIGINT, 'signal.sigint'],
+      ]) {
+        const caseDir = join(work, sigName.toLowerCase());
+        mkdirSync(caseDir, { recursive: true });
+        const f = createBuildFixture(caseDir);
+        const manifestFile = join(f.destDir, INSTALL_MARK);
+        // 先安装一份有效的旧运行时作为回滚基线
+        await buildRuntime({ root: f.repo, dest: f.destDir, targetDir: f.targetDir, run: f.mockRun, spawnFn: f.mockSpawn });
+        const oldManifest = readFileSync(manifestFile, 'utf8');
+
+        const fakeBin = join(caseDir, 'fake-bin');
+        mkdirSync(fakeBin, { recursive: true });
+        const readyFile = join(caseDir, 'probe-ready.json');
+        // 真实探针脚本：收到 bundle 时再拉起一个孙子进程，然后写入 readyFile 并长阻塞，模拟 120s 探针窗口
+        const probeJs = `#!/usr/bin/env node
+const { spawn } = require('node:child_process');
+const { renameSync, writeFileSync } = require('node:fs');
+if (process.argv[2] === '--version') {
+  console.log('0.1.0-signal-unverified');
+  process.exit(0);
+}
+if (process.argv[2] === 'bundle') {
+  const gc = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], { stdio: 'ignore' });
+  const ready = process.env.BEIMING_TEST_READY_FILE;
+  const tmp = ready + '.tmp';
+  writeFileSync(tmp, JSON.stringify({ pid: process.pid, grandchildPid: gc.pid, probeDir: process.cwd() }));
+  renameSync(tmp, ready);
+  setInterval(() => {}, 60000);
+}
+`;
+        const cargoShim = join(fakeBin, 'cargo');
+        writeFileSync(cargoShim, `#!/usr/bin/env node
+const { chmodSync, mkdirSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+if (process.argv[2] === '--version') { console.log('cargo 1.0.0'); process.exit(0); }
+const tdIdx = process.argv.indexOf('--target-dir');
+const td = tdIdx >= 0 ? process.argv[tdIdx + 1] : '';
+const out = join(td, 'release');
+mkdirSync(out, { recursive: true });
+const bin = join(out, ${JSON.stringify(binaryFileName())});
+writeFileSync(bin, ${JSON.stringify(probeJs)});
+chmodSync(bin, 0o755);
+writeFileSync(join(out, ${JSON.stringify(bundleLibName())}), 'signal-bundle-lib');
+process.exit(0);
+`);
+        const bunShim = join(fakeBin, 'bun');
+        writeFileSync(bunShim, `#!/usr/bin/env node
+const { mkdirSync } = require('node:fs');
+const { join } = require('node:path');
+if (process.argv[2] === '--version') { console.log('1.4.5'); process.exit(0); }
+mkdirSync(join(process.cwd(), 'node_modules'), { recursive: true });
+process.exit(0);
+`);
+        chmodSync(cargoShim, 0o755);
+        chmodSync(bunShim, 0o755);
+
+        const runner = join(caseDir, 'runner.mjs');
+        writeFileSync(runner, `
+import { bind, exitWith } from ${JSON.stringify(cliUrl)};
+import { buildRuntime } from ${JSON.stringify(runtimeUrl)};
+import { defineCommand, runCli } from ${JSON.stringify(foundationCliUrl)};
+const command = defineCommand({
+  name: 'test:runtime-build-signal',
+  summary: 'signal interruption e2e',
+  async run(ctx) {
+    bind(ctx);
+    const data = await buildRuntime({
+      root: ${JSON.stringify(f.repo)},
+      dest: ${JSON.stringify(f.destDir)},
+      targetDir: ${JSON.stringify(f.targetDir)},
+    });
+    return { data };
+  },
+});
+await exitWith(runCli(command));
+`);
+
+        const child = spawn(process.execPath, [runner, '--json'], {
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: {
+            ...process.env,
+            PATH: `${fakeBin}:${process.env.PATH || ''}`,
+            BEIMING_TEST_READY_FILE: readyFile,
+          },
+        });
+        if (child.pid) livePids.add(child.pid);
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', d => { stdout += d; });
+        child.stderr.on('data', d => { stderr += d; });
+        let exited = null;
+        const exitPromise = new Promise(resolve => {
+          child.once('close', (code, signal) => {
+            exited = { code, signal };
+            resolve(exited);
+          });
+        });
+
+        // 等待真实探针子进程启动并进入阻塞窗口（上限 20s，提前退出立即报错）
+        const readyDeadline = Date.now() + 20_000;
+        while (!existsSync(readyFile) && !exited && Date.now() < readyDeadline) {
+          await new Promise(r => setTimeout(r, 50));
+        }
+        assert.ok(existsSync(readyFile), `${sigName} 用例探针未在超时前进入窗口（exited=${JSON.stringify(exited)}，stderr=${stderr}）`);
+
+        const { pid: probePid, grandchildPid, probeDir } = JSON.parse(readFileSync(readyFile, 'utf8'));
+        livePids.add(probePid);
+        livePids.add(grandchildPid);
+        createdProbeDirs.add(probeDir);
+
+        assert.ok(existsSync(probeDir) && probeDir.includes('beiming-r3d-probe-'), `探针临时目录应已创建：${probeDir}`);
+        assert.equal(isPidAlive(probePid), true, `${sigName} 发送前探针进程应存活`);
+        assert.equal(isPidAlive(grandchildPid), true, `${sigName} 发送前探针孙子进程应存活`);
+        assert.notEqual(readFileSync(manifestFile, 'utf8'), oldManifest, '发信号前目标目录应处于未校验新构建状态');
+        assert.equal(readdirSync(caseDir).some(n => n.includes('.old-')), true, '发信号前应存在 .old-* 旧安装备份');
+
+        // 发送真实 SIGTERM / SIGINT，并用有界超时防阻塞挂死
+        child.kill(sigName);
+        const result = await Promise.race([
+          exitPromise,
+          new Promise(resolve => setTimeout(() => resolve({ timedOut: true }), 15_000)),
+        ]);
+        if (result.timedOut) {
+          try { child.kill('SIGKILL'); } catch { /* 忽略 */ }
+          assert.fail(`发送 ${sigName} 后目标进程在 15s 内未响应退出（事件循环可能被同步阻塞）；stderr=${stderr}`);
+        }
+
+        assert.equal(result.code, expectedExit, `${sigName} 应以 ${expectedExit} 退出，实际 ${JSON.stringify(result)}；stderr=${stderr}`);
+        assert.equal(result.signal, null, `${sigName} 应由信号处理器清理后正常退出`);
+        const envObj = JSON.parse(stdout);
+        assert.equal(envObj.exitCode, expectedExit);
+        assert.equal(envObj.error.code, expectedCode);
+
+        assert.equal(await waitPidDead(probePid, 5000), true, `${sigName} 后探针子进程（pid=${probePid}）必须被终止，不得成孤儿`);
+        assert.equal(await waitPidDead(grandchildPid, 5000), true, `${sigName} 后探针孙子进程（pid=${grandchildPid}）必须被整组终止，不得成孤儿`);
+        assert.equal(readFileSync(manifestFile, 'utf8'), oldManifest, `${sigName} 后未校验构建必须原子回滚、旧安装清单完好恢复`);
+        assert.equal(existsSync(probeDir), false, `${sigName} 后 beiming-r3d-probe-* 临时目录必须被彻底清理`);
+        assert.equal(
+          readdirSync(caseDir).some(n => n.includes('.old-') || n.includes('.part-') || n.includes('.failed-')),
+          false,
+          `${sigName} 后不得残留 .old-* / .part-* / .failed-* 目录`,
+        );
+      }
+    }
+  } finally {
+    for (const pid of livePids) {
+      try { process.kill(pid, 'SIGKILL'); } catch { /* 已退出 */ }
+    }
+    for (const dir of createdProbeDirs) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('C3 P1-2 probe 临时目录 onCleanup/offCleanup 生命周期：中断时在 finally 之前即清理，正常完成后解绑无泄漏', { timeout: 30_000 }, async () => {
+  const work = mkdtempSync(join(tmpdir(), 'bne-probe-cleanup-'));
+  try {
+    const f = createBuildFixture(work);
+    const manifestFile = join(f.destDir, INSTALL_MARK);
+    const baseOpts = { root: f.repo, dest: f.destDir, targetDir: f.targetDir, spawnFn: f.mockSpawn, renameRetries: 2, renameRetryDelayMs: 0 };
+
+    // 基线旧安装
+    await buildRuntime({ ...baseOpts, run: f.mockRun });
+    const oldManifest = readFileSync(manifestFile, 'utf8');
+
+    // 1. 探针挂起期间触发 cleanupAll（模拟信号中断后 process.exit，finally 尚未运行）：probeDir 必须已被清理
+    {
+      let capturedProbeDir = null;
+      let releaseProbe = null;
+      let probeReadyResolve;
+      const enteredProbe = new Promise(r => { probeReadyResolve = r; });
+      const pendingProbeRun = (cmd, args, opts) => {
+        if (cmd.endsWith(binaryFileName()) && args[0] === 'bundle') {
+          capturedProbeDir = opts.cwd;
+          probeReadyResolve();
+          return new Promise(res => { releaseProbe = () => res({ status: 0, stdout: '', stderr: '' }); });
+        }
+        return f.mockRun(cmd, args, opts);
+      };
+      const buildPromise = buildRuntime({ ...baseOpts, run: pendingProbeRun });
+      await enteredProbe;
+      assert.ok(capturedProbeDir && capturedProbeDir.includes('beiming-r3d-probe-'), `应已创建探针目录：${capturedProbeDir}`);
+      assert.equal(existsSync(capturedProbeDir), true, '探针运行期间临时目录应存在');
+
+      // 在 probe 尚未返回（finally 未执行）时直接触发 cleanupAll
+      await cleanupAll();
+      assert.equal(existsSync(capturedProbeDir), false, 'cleanupAll 触发后即使 finally 未执行，beiming-r3d-probe-* 也必须立即被清理');
+      assert.equal(readFileSync(manifestFile, 'utf8'), oldManifest, 'cleanupAll 触发后旧安装必须同步恢复');
+
+      releaseProbe();
+      await assert.rejects(buildPromise, e => e.exitCode === EXIT.FAIL && e.code === 'failure.runtime-interrupted');
+      assert.equal(existsSync(capturedProbeDir), false);
+      assert.equal(readdirSync(work).some(n => n.includes('.old-') || n.includes('.part-') || n.includes('.failed-')), false);
+    }
+
+    // 2. 正常构建完成：探针期间已登记清理回调，完成后调用 offCleanupFn 彻底解绑、不泄漏引用
+    {
+      const activeCallbacks = new Set();
+      let peakDuringProbe = 0;
+      let capturedProbeDir = null;
+      const spyRun = (cmd, args, opts) => {
+        if (cmd.endsWith(binaryFileName()) && args[0] === 'bundle') {
+          capturedProbeDir = opts.cwd;
+          peakDuringProbe = activeCallbacks.size;
+          assert.equal(existsSync(capturedProbeDir), true);
+          return { status: 0, stdout: '', stderr: '' };
+        }
+        return f.mockRun(cmd, args, opts);
+      };
+      await buildRuntime({
+        ...baseOpts,
+        run: spyRun,
+        onCleanupFn: fn => { activeCallbacks.add(fn); return fn; },
+        offCleanupFn: fn => { activeCallbacks.delete(fn); },
+      });
+      assert.equal(peakDuringProbe, 2, '探针执行期间应同时登记生命周期回调与 probeDir 清理回调');
+      assert.equal(activeCallbacks.size, 0, '正常完成后必须经 offCleanupFn 解绑全部清理回调，不得泄漏引用');
+      assert.equal(existsSync(capturedProbeDir), false, '正常完成后 probeDir 必须已清理');
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('C3 P1-3 换名两步纳入 runTransition 串行临界区：rename(dest→backup) 与 rename(staging→dest) 并发 cleanup 零竞态', { timeout: 30_000 }, async () => {
+  const work = mkdtempSync(join(tmpdir(), 'bne-swap-race-'));
+  try {
+    const f = createBuildFixture(work);
+    const manifestFile = join(f.destDir, INSTALL_MARK);
+    const baseOpts = { root: f.repo, dest: f.destDir, targetDir: f.targetDir, spawnFn: f.mockSpawn, renameRetries: 2, renameRetryDelayMs: 0 };
+
+    // 基线旧安装
+    await buildRuntime({ ...baseOpts, run: f.mockRun });
+    const oldManifest = readFileSync(manifestFile, 'utf8');
+
+    // 1. renameFn(resolvedDest, backup) 进行中并发触发 cleanupAll：必须串行等待备份换名完成、读到 backed_up 并恢复旧安装
+    {
+      const events = [];
+      let swapRenameCalls = 0;
+      let bundleCalls = 0;
+      let cleanupPromise = null;
+      let cleanupSettled = false;
+      let rmCallsDuringBackup = 0;
+      let inBackupRename = false;
+      const raceBackupRename = async (src, dst) => {
+        if (src === f.destDir && dst.includes('.old-')) {
+          events.push('backup-start');
+          inBackupRename = true;
+          cleanupPromise = cleanupAll().then(() => { cleanupSettled = true; events.push('cleanup-done'); });
+          // 给事件循环一个完整 tick：若未纳入 runTransition 串行化，handleCleanup 会读到陈旧 staging 并立刻删 staging
+          await new Promise(r => setImmediate(r));
+          assert.equal(cleanupSettled, false, 'rename(dest→backup) 进行中 handleCleanup 必须串行等待临界区，不得提前返回');
+          assert.equal(rmCallsDuringBackup, 0, 'rename(dest→backup) 进行中 handleCleanup 不得误读 staging 阶段提前删除暂存目录');
+          await rename(src, dst);
+          inBackupRename = false;
+          events.push('backup-end');
+          return;
+        }
+        if (src.includes('.part-') && dst === f.destDir) swapRenameCalls++;
+        if (src.includes('.old-') && dst === f.destDir) events.push('restore-backup');
+        return rename(src, dst);
+      };
+      const spyRm = async (target, opts) => {
+        if (inBackupRename) rmCallsDuringBackup++;
+        return rm(target, opts);
+      };
+      const spyRun = (cmd, args, opts) => {
+        if (cmd.endsWith(binaryFileName()) && args[0] === 'bundle') bundleCalls++;
+        return f.mockRun(cmd, args, opts);
+      };
+      await assert.rejects(
+        buildRuntime({ ...baseOpts, run: spyRun, renameFn: raceBackupRename, rmFn: spyRm }),
+        e => e.exitCode === EXIT.FAIL && e.code === 'failure.runtime-interrupted',
+      );
+      assert.ok(cleanupPromise);
+      await cleanupPromise;
+      assert.equal(swapRenameCalls, 0, '备份换名期间已收到中断信号，不得继续执行第二步 staging→dest 换名');
+      assert.equal(bundleCalls, 0, '中断后不得继续启动探针');
+      assert.ok(events.indexOf('backup-end') < events.indexOf('restore-backup'), `恢复备份必须在备份换名结束之后：${events.join(' -> ')}`);
+      assert.equal(readFileSync(manifestFile, 'utf8'), oldManifest, '并发中断后旧安装必须完整恢复');
+      assert.equal(readdirSync(work).some(n => n.includes('.old-') || n.includes('.part-') || n.includes('.failed-')), false);
+    }
+
+    // 2. renameFn(staging, resolvedDest) 进行中并发触发 cleanupAll：必须串行等待换名完成、读到 swapped 并原子移走新构建恢复旧安装
+    {
+      const events = [];
+      let bundleCalls = 0;
+      let cleanupPromise = null;
+      let cleanupSettled = false;
+      let restoreDuringSwap = 0;
+      let inSwapRename = false;
+      const raceSwapRename = async (src, dst) => {
+        if (src.includes('.part-') && dst === f.destDir) {
+          events.push('swap-start');
+          inSwapRename = true;
+          cleanupPromise = cleanupAll().then(() => { cleanupSettled = true; events.push('cleanup-done'); });
+          // 给事件循环一个完整 tick：若未纳入 runTransition 串行化，handleCleanup 会读到陈旧 backed_up 并并发 rename(backup→dest)
+          await new Promise(r => setImmediate(r));
+          assert.equal(cleanupSettled, false, 'rename(staging→dest) 进行中 handleCleanup 必须串行等待临界区，不得提前返回');
+          assert.equal(restoreDuringSwap, 0, 'rename(staging→dest) 进行中 handleCleanup 不得误读 backed_up 并发发起恢复 rename');
+          await rename(src, dst);
+          inSwapRename = false;
+          events.push('swap-end');
+          return;
+        }
+        if (src === f.destDir && dst.includes('.failed-')) events.push('move-failed');
+        if (src.includes('.old-') && dst === f.destDir) {
+          if (inSwapRename) restoreDuringSwap++;
+          events.push('restore-backup');
+        }
+        return rename(src, dst);
+      };
+      const spyRun = (cmd, args, opts) => {
+        if (cmd.endsWith(binaryFileName()) && args[0] === 'bundle') bundleCalls++;
+        return f.mockRun(cmd, args, opts);
+      };
+      await assert.rejects(
+        buildRuntime({ ...baseOpts, run: spyRun, renameFn: raceSwapRename }),
+        e => e.exitCode === EXIT.FAIL && e.code === 'failure.runtime-interrupted',
+      );
+      assert.ok(cleanupPromise);
+      await cleanupPromise;
+      assert.equal(bundleCalls, 0, '换名期间已中断，不得再启动探针');
+      const idxSwapEnd = events.indexOf('swap-end');
+      const idxMoveFailed = events.indexOf('move-failed');
+      const idxRestore = events.indexOf('restore-backup');
+      assert.ok(idxSwapEnd >= 0 && idxMoveFailed > idxSwapEnd && idxRestore > idxMoveFailed, `必须串行等待换名结束再按 swapped 原子回滚：${events.join(' -> ')}`);
+      assert.equal(readFileSync(manifestFile, 'utf8'), oldManifest, '未校验构建必须被移走且旧安装完整恢复');
+      assert.equal(readdirSync(work).some(n => n.includes('.old-') || n.includes('.part-') || n.includes('.failed-')), false);
+    }
+
+    // 3. 首次安装（无旧目录）renameFn(staging, freshDest) 进行中并发触发 cleanupAll：不得残留未校验新安装
+    {
+      const freshDest = join(work, 'fresh-race-rt');
+      let cleanupPromise = null;
+      let cleanupSettled = false;
+      const raceFreshSwap = async (src, dst) => {
+        if (src.includes('.part-') && dst === freshDest) {
+          cleanupPromise = cleanupAll().then(() => { cleanupSettled = true; });
+          await new Promise(r => setImmediate(r));
+          assert.equal(cleanupSettled, false, '首次安装换名进行中 handleCleanup 必须串行等待临界区');
+          return rename(src, dst);
+        }
+        return rename(src, dst);
+      };
+      await assert.rejects(
+        buildRuntime({ ...baseOpts, dest: freshDest, run: f.mockRun, renameFn: raceFreshSwap }),
+        e => e.exitCode === EXIT.FAIL && e.code === 'failure.runtime-interrupted',
+      );
+      assert.ok(cleanupPromise);
+      await cleanupPromise;
+      assert.equal(existsSync(freshDest), false, '首次安装换名期间中断不得残留未校验目录');
+      assert.equal(readdirSync(work).some(n => n.includes('.old-') || n.includes('.part-') || n.includes('.failed-')), false);
     }
   } finally {
     rmSync(work, { recursive: true, force: true });

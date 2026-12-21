@@ -657,30 +657,81 @@ registerRoot(() => <Composition id="probe" component={Probe} width={320} height=
 
 // --version 只证明可执行文件能启动；主包名与 SDK 目录对不上的运行时照样能编出、能报版本，却一条片子也打不了包。
 // 所以装好之后立刻用它给最小片子真打一次包（不启动 GPU），打不出就撤回这次安装。
-// 要在改名之后跑：Windows 上目录里有文件被占用就改不了名，而打包会读写暂存目录里的 SDK 与 node_modules
-async function assertRuntimeBundles(bin, { env, run, binaryName }) {
+// 要在改名之后跑：Windows 上目录里有文件被占用就改不了名，而打包会读写暂存目录里的 SDK 与 node_modules。
+// 生产默认走可中断的异步 spawnFn（spawnStream），把探针进程纳入 children 追踪集合，避免 120s 窗口内阻塞信号处理；
+// 仅当调用方显式注入非 runQuick 的测试桩时保持向后兼容。probe 临时目录在 mkdtemp 后立即登记幂等 onCleanup，防止信号中断后跳过 finally 泄漏 TMPDIR。
+async function assertRuntimeBundles(bin, {
+  env,
+  run = runQuick,
+  spawnFn = spawnStream,
+  binaryName,
+  onCleanupFn = onCleanup,
+  offCleanupFn = offCleanup,
+  rmFn = rm,
+  rmRetries = LOCK_MAX_RETRIES,
+  rmRetryDelayMs = LOCK_RETRY_DELAY_MS,
+}) {
   const dir = await mkdtemp(join(tmpdir(), 'beiming-r3d-probe-'));
+  let cleanupPromise = null;
+  const cleanProbeDir = () => {
+    if (!cleanupPromise) {
+      cleanupPromise = Promise.resolve()
+        .then(() => rmFn(dir, { recursive: true, force: true, maxRetries: rmRetries, retryDelay: rmRetryDelayMs }))
+        .catch(() => {});
+    }
+    return cleanupPromise;
+  };
+  const dropProbe = onCleanupFn(cleanProbeDir);
   try {
     const film = join(dir, 'probe.tsx');
     await writeFile(film, BUNDLE_PROBE_FILM);
-    const res = await run(bin, ['bundle', film, '--composition-bundle', '-o', join(dir, 'probe.js')], {
-      cwd: dir,
-      // 关掉运行时的打包缓存：每次都真打包，也不往使用者的缓存目录里写东西
-      env: runtimeExecEnv(env, { BEIMING_R3D_BUNDLE_CACHE: '0' }),
-      timeoutMs: 120000,
-      label: `${binaryName} bundle`,
-    });
-    if (res.status !== 0) {
-      const said = (res.stderr || res.stdout || '').trim().split(/\r?\n/).slice(-4).join(' ').slice(0, 600);
+    const probeArgs = ['bundle', film, '--composition-bundle', '-o', join(dir, 'probe.js')];
+    // 关掉运行时的打包缓存：每次都真打包，也不往使用者的缓存目录里写东西
+    const probeEnv = runtimeExecEnv(env, { BEIMING_R3D_BUNDLE_CACHE: '0' });
+    const useCustomRun = typeof run === 'function' && run !== runQuick;
+    let status;
+    let signal;
+    let stdout;
+    let stderr;
+    if (useCustomRun) {
+      const res = await run(bin, probeArgs, {
+        cwd: dir,
+        env: probeEnv,
+        timeoutMs: 120000,
+        label: `${binaryName} bundle`,
+      });
+      status = res.status;
+      signal = res.signal;
+      stdout = res.stdout;
+      stderr = res.stderr;
+    } else {
+      const res = await spawnFn(bin, probeArgs, {
+        cwd: dir,
+        env: probeEnv,
+        timeoutMs: 120000,
+        quiet: true,
+        label: `${binaryName} bundle`,
+      });
+      status = res.code;
+      signal = res.signal;
+      stdout = res.stdout;
+      stderr = res.stderr;
+    }
+    if (status !== 0) {
+      const said = (stderr || stdout || '').trim().split(/\r?\n/).slice(-4).join(' ').slice(0, 600);
       throw fail(
         EXIT.FAIL,
         'runtime-bundle',
-        `刚编出的运行时打不了最小片子的包（退出码 ${res.status ?? res.signal}）：${said}`,
+        `刚编出的运行时打不了最小片子的包（退出码 ${status ?? signal}）：${said}`,
         "若输出是 Could not resolve '../<目录>/…'：packages/r3d/sdk/ 下主包的目录名，与 packages/r3d/runtime/bundle/src/rewrite.rs、packages/r3d/engine/bundle/src/edit.rs 里判断主包用的名字对不上，改成一致后重新 build",
       );
     }
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    try {
+      await cleanProbeDir();
+    } finally {
+      offCleanupFn(dropProbe);
+    }
   }
 }
 
@@ -793,6 +844,8 @@ export async function buildRuntime({
     backup: null,
     inFlight: null,
     rolledBack: false,
+    cleanupRequested: false,
+    cleanupPromise: null,
   };
   const rmQuietlyOrWarn = async (target, desc) => {
     try {
@@ -893,41 +946,58 @@ export async function buildRuntime({
     state.phase = 'done';
   };
   const handleCleanup = async () => {
-    if (state.inFlight) {
-      await state.inFlight.catch(() => {});
-    }
-    if (state.phase === 'done') return;
-    if (state.phase === 'staging') {
-      state.phase = 'done';
-      await rmQuietlyOrWarn(staging, '暂存目录');
-      return;
-    }
-    if (state.phase === 'backed_up') {
-      try {
+    state.cleanupRequested = true;
+    if (state.cleanupPromise) return state.cleanupPromise;
+    state.cleanupPromise = (async () => {
+      while (state.inFlight) {
+        await state.inFlight.catch(() => {});
+      }
+      if (state.phase === 'done') return;
+      if (state.phase === 'staging') {
         await runTransition(async () => {
-          try {
-            await rollbackBackedUp(null, '构建替换前被中断');
-          } finally {
-            state.phase = 'done';
-          }
+          if (state.phase !== 'staging') return;
+          state.phase = 'done';
+          await rmQuietlyOrWarn(staging, '暂存目录');
         });
-      } catch { /* rollbackBackedUp 已调用 warn 记录完整路径与原因，cli.mjs 会吞掉清理异常 */ }
-      return;
-    }
-    if (state.phase === 'swapped') {
-      try {
+        return;
+      }
+      if (state.phase === 'backed_up') {
+        try {
+          await runTransition(async () => {
+            if (state.phase !== 'backed_up') return;
+            try {
+              await rollbackBackedUp(null, '构建替换前被中断');
+            } finally {
+              state.phase = 'done';
+            }
+          });
+        } catch { /* rollbackBackedUp 已调用 warn 记录完整路径与原因，cli.mjs 会吞掉清理异常 */ }
+        return;
+      }
+      if (state.phase === 'swapped') {
+        try {
+          await runTransition(async () => {
+            if (state.phase !== 'swapped') return;
+            try {
+              await rollbackSwapped(null, '运行时打包校验期间被中断');
+            } finally {
+              state.phase = 'done';
+            }
+          });
+        } catch { /* rollbackSwapped 已调用 warn 记录完整路径与原因，cli.mjs 会吞掉清理异常 */ }
+        return;
+      }
+      if (state.phase === 'verified') {
         await runTransition(async () => {
-          try {
-            await rollbackSwapped(null, '运行时打包校验期间被中断');
-          } finally {
-            state.phase = 'done';
-          }
+          if (state.phase !== 'verified') return;
+          await cleanupBackupOnly();
         });
-      } catch { /* rollbackSwapped 已调用 warn 记录完整路径与原因，cli.mjs 会吞掉清理异常 */ }
-      return;
-    }
-    if (state.phase === 'verified') {
-      await runTransition(() => cleanupBackupOnly());
+      }
+    })();
+    try {
+      await state.cleanupPromise;
+    } finally {
+      state.cleanupPromise = null;
     }
   };
   const dropLifecycle = onCleanupFn(handleCleanup);
@@ -1000,47 +1070,66 @@ export async function buildRuntime({
     await writeFile(join(staging, INSTALL_MARK), JSON.stringify(manifest, null, 2) + '\n');
     if (platform !== 'win32') await chmod(staging, 0o755);
 
-    // 替换前再次以 lstat 核对目标路径，采用「旧目录备份 rename → 新目录 rename → 失败回滚 → 清理备份」原子替换
+    // 替换前再次以 lstat 核对目标路径，采用「旧目录备份 rename → 新目录 rename → 失败回滚 → 清理备份」原子替换；
+    // 两步换名与失败回滚完整纳入 runTransition 串行临界区，防信号中断并发读到陈旧 phase
     await assertReplaceable(resolvedDest);
-    let destExists = true;
-    try { await lstat(resolvedDest); } catch (e) { if (e?.code === 'ENOENT') destExists = false; else throw e; }
-    if (destExists) {
-      const backup = join(dirname(resolvedDest), `.${basename(resolvedDest)}.old-${process.pid}-${Date.now()}`);
-      await renameFn(resolvedDest, backup);
-      state.backup = backup;
-      state.phase = 'backed_up';
-    }
-    try {
-      await renameFn(staging, resolvedDest);
-      if (state.inFlight) await state.inFlight.catch(() => {});
-      if (state.rolledBack || state.phase === 'done') {
+    if (state.inFlight) await state.inFlight.catch(() => {});
+    await runTransition(async () => {
+      if (state.cleanupRequested || state.rolledBack || state.phase === 'done') {
         throw fail(EXIT.FAIL, 'runtime-interrupted', `构建替换期间安装已被中断回滚：${resolvedDest}`);
       }
-      state.phase = 'swapped';
-    } catch (swapErr) {
-      if (state.inFlight) await state.inFlight.catch(() => {});
-      if (state.rolledBack || state.phase === 'done') throw swapErr;
-      if (state.backup) {
-        await runTransition(async () => {
+      let destExists = true;
+      try { await lstat(resolvedDest); } catch (e) { if (e?.code === 'ENOENT') destExists = false; else throw e; }
+      if (destExists) {
+        const backup = join(dirname(resolvedDest), `.${basename(resolvedDest)}.old-${process.pid}-${Date.now()}`);
+        await renameFn(resolvedDest, backup);
+        state.backup = backup;
+        state.phase = 'backed_up';
+      }
+      if (state.cleanupRequested) {
+        // 备份换名进行中已收到中断信号：停止第二步换名，把已推进的 backed_up/staging 状态交给等待中的 handleCleanup 回滚
+        throw fail(EXIT.FAIL, 'runtime-interrupted', `构建替换期间安装已被中断回滚：${resolvedDest}`);
+      }
+      try {
+        await renameFn(staging, resolvedDest);
+        state.phase = 'swapped';
+      } catch (swapErr) {
+        if (state.backup) {
           try {
             await rollbackBackedUp(swapErr, '将新构建目录替换至目标位置失败');
           } finally {
             state.phase = 'done';
           }
-        });
-      } else {
-        state.phase = 'done';
+        } else {
+          state.phase = 'done';
+        }
+        throw swapErr;
       }
-      throw swapErr;
+    });
+    if (state.cleanupRequested || state.rolledBack || state.phase === 'done') {
+      if (state.cleanupPromise) await state.cleanupPromise.catch(() => {});
+      throw fail(EXIT.FAIL, 'runtime-interrupted', `构建替换期间安装已被中断回滚：${resolvedDest}`);
     }
     exe = join(resolvedDest, 'bin', binFile);
     try {
-      await assertRuntimeBundles(exe, { env, run, binaryName });
+      await assertRuntimeBundles(exe, {
+        env,
+        run,
+        spawnFn,
+        binaryName,
+        onCleanupFn,
+        offCleanupFn,
+        rmFn,
+        rmRetries: renameRetries,
+        rmRetryDelayMs: renameRetryDelayMs,
+      });
     } catch (probeErr) {
       if (state.inFlight) await state.inFlight.catch(() => {});
+      if (state.cleanupPromise) await state.cleanupPromise.catch(() => {});
       if (state.rolledBack || state.phase === 'done') throw probeErr;
       // 撤回这次安装：原子移走失败目录并恢复旧目录（若有），最后清理失败目录
       await runTransition(async () => {
+        if (state.rolledBack || state.phase === 'done') return;
         try {
           await rollbackSwapped(probeErr, '刚编出的运行时打不了最小片子的包');
         } finally {
@@ -1050,12 +1139,14 @@ export async function buildRuntime({
       throw probeErr;
     }
     if (state.inFlight) await state.inFlight.catch(() => {});
-    if (state.rolledBack || state.phase === 'done') {
+    if (state.cleanupRequested || state.rolledBack || state.phase === 'done') {
+      if (state.cleanupPromise) await state.cleanupPromise.catch(() => {});
       throw fail(EXIT.FAIL, 'runtime-interrupted', `构建验证期间安装已被中断回滚：${resolvedDest}`);
     }
     state.phase = 'verified';
     await runTransition(() => cleanupBackupOnly());
   } finally {
+    if (state.cleanupPromise) await state.cleanupPromise.catch(() => {});
     offCleanupFn(dropLifecycle);
     if (state.phase === 'staging') state.phase = 'done';
     await rmFn(staging, { recursive: true, force: true }).catch(rmErr => {

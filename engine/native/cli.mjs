@@ -48,14 +48,23 @@ export const onCleanup = fn => { cleanups.push(fn); return fn; };
 export const offCleanup = fn => { const i = cleanups.indexOf(fn); if (i >= 0) cleanups.splice(i, 1); };
 
 function killTree(child, signal = 'SIGTERM') {
-  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  if (!child.pid) return;
+  const alive = child.exitCode === null && child.signalCode === null;
+  if (!alive && !children.has(child)) return;
   try {
-    if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { timeout: 10000, windowsHide: true });
-    else process.kill(-child.pid, signal);
-  } catch { try { child.kill(signal); } catch { /* 已退出 */ } }
+    if (process.platform === 'win32') {
+      if (alive) spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { timeout: 10000, windowsHide: true });
+    } else {
+      process.kill(-child.pid, signal);
+    }
+  } catch {
+    if (alive) { try { child.kill(signal); } catch { /* 已退出 */ } }
+  }
 }
 function waitChildExit(child, ms = 3000) {
-  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+  if (!children.has(child) && (child.exitCode !== null || child.signalCode !== null || !child.pid)) {
+    return Promise.resolve(true);
+  }
   return new Promise(resolve => {
     let settled = false;
     const done = ok => {
@@ -63,12 +72,14 @@ function waitChildExit(child, ms = 3000) {
       settled = true;
       clearTimeout(timer);
       child.off('close', onDone);
+      child.off('error', onDone);
       resolve(ok);
     };
     const onDone = () => done(true);
-    const timer = setTimeout(() => done(child.exitCode !== null || child.signalCode !== null), ms);
+    const timer = setTimeout(() => done(!children.has(child) && (child.exitCode !== null || child.signalCode !== null)), ms);
     timer.unref?.();
     child.once('close', onDone);
+    child.once('error', onDone);
   });
 }
 export async function cleanupAll() {
@@ -95,10 +106,11 @@ export function spawnStream(cmd, args, { cwd, env, timeoutMs = 0, onLine, logFil
     children.add(child);
     const sink = logFile ? createWriteStream(logFile) : null;
     const buf = { stdout: '', stderr: '' }, rest = { stdout: '', stderr: '' };
-    let timedOut = false, timer = null;
+    let timedOut = false, timer = null, killTimer = null;
     if (timeoutMs > 0) timer = setTimeout(() => {
       timedOut = true; killTree(child, 'SIGTERM');
-      setTimeout(() => killTree(child, 'SIGKILL'), 3000).unref();
+      killTimer = setTimeout(() => killTree(child, 'SIGKILL'), 3000);
+      killTimer.unref?.();
     }, timeoutMs);
     const feed = (stream, chunk) => {
       const s = chunk.toString('utf8');
@@ -111,13 +123,13 @@ export function spawnStream(cmd, args, { cwd, env, timeoutMs = 0, onLine, logFil
     child.stdout.on('data', c => feed('stdout', c));
     child.stderr.on('data', c => feed('stderr', c));
     child.on('error', e => {
-      clearTimeout(timer); children.delete(child); sink?.end();
+      clearTimeout(timer); clearTimeout(killTimer); children.delete(child); sink?.end();
       reject(e.code === 'ENOENT'
         ? fail(EXIT.ENV, 'missing-program', `找不到可执行文件：${cmd}`, '检查路径或 PATH；Windows 上要写到 .exe')
         : fail(EXIT.ENV, 'spawn', `无法启动 ${label}：${e.message}`));
     });
     child.on('close', (code, signal) => {
-      clearTimeout(timer); children.delete(child);
+      clearTimeout(timer); clearTimeout(killTimer); children.delete(child);
       for (const k of ['stdout', 'stderr']) if (rest[k]) { onLine?.(rest[k], k); if (!quiet) log(`  │ ${rest[k]}`); }
       const done = () => {
         if (timedOut) reject(fail(EXIT.TIMEOUT, 'process', `${label} 超过 ${Math.round(timeoutMs / 1000)} 秒未结束，已终止`, '确认没有卡死后用 --timeout 放宽，或先用 --at 渲几帧定位'));
