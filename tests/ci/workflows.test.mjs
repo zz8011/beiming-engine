@@ -1643,6 +1643,20 @@ function assertReleaseTwoStageSecurity(text) {
   const guardCheckout = (doc.jobs.guard.steps ?? []).find(s => typeof s.uses === 'string' && s.uses.startsWith('actions/checkout@'));
   assert.equal(guardCheckout?.with?.['persist-credentials'], false, 'P2-277-1：guard job actions/checkout 必须声明 persist-credentials: false');
   assert.match(preflightStep.run, /http\.https:\/\/github\.com\/\.extraheader/, 'guard ls-remote 必须通过 scoped http.extraheader 显式鉴权以兼容私有仓');
+  assert.match(preflightStep.run, /::add-mask::/, 'BE-PR306-P2-1：guard preflight 的 base64 认证头必须调用 ::add-mask:: 脱敏');
+  assert.doesNotMatch(preflightStep.run, /\bexport\s+GIT_CONFIG_/, 'BE-PR306-P2-1：guard preflight 禁止 export GIT_CONFIG_* 暴露给后续子进程，须按单命令传参');
+  const buildR3dStepsSec = doc.jobs['build-r3d']?.steps ?? [];
+  const winDefenderIdx = buildR3dStepsSec.findIndex(s => typeof s.run === 'string' && s.run.includes('Add-MpPreference'));
+  const buildR3dCheckoutIdx = buildR3dStepsSec.findIndex(s => typeof s.uses === 'string' && s.uses.startsWith('actions/checkout@'));
+  assert.ok(winDefenderIdx >= 0 && winDefenderIdx < buildR3dCheckoutIdx, 'build-r3d 必须在 checkout 前为托管 win32-x64 配置 Windows Defender 排除目录');
+  assert.equal(buildR3dStepsSec[winDefenderIdx]?.shell, 'pwsh', 'build-r3d Defender 排除步骤必须显式声明 shell: pwsh');
+  assert.equal(
+    buildR3dStepsSec[winDefenderIdx]?.if,
+    "matrix.platform == 'win32-x64' && runner.environment != 'self-hosted'",
+    'build-r3d Defender 排除步骤必须仅针对托管 win32-x64 运行器',
+  );
+  assert.match(buildR3dStepsSec[winDefenderIdx].run, /\$env:RUNNER_TEMP/, 'build-r3d Defender 排除路径必须覆盖 $env:RUNNER_TEMP（r3d-target 与 r3d-stage 所在目录）');
+  assert.match(buildR3dStepsSec[winDefenderIdx].run, /\$env:GITHUB_WORKSPACE/, 'build-r3d Defender 排除路径必须覆盖 $env:GITHUB_WORKSPACE');
   assert.match(preflightStep.run, /mode=prepare-pr/, 'guard 检测到未切段或散落片段时必须提示先跑 mode=prepare-pr');
   assert.match(preflightStep.run, /changelog\.mjs check --file CHANGELOG\.md --json/, 'guard 必须校验 changelog.d/ 无未并入片段');
   for (const [label, re] of [
@@ -2005,6 +2019,28 @@ test('release.yml：两段式安全守卫负向变异自检（直推 main / 漏�
     () => assertReleaseTwoStageSecurity(movedAfterTag),
     /NPM_TOKEN 非空校验必须严格早于 git tag/,
   );
+  // 9) BE-PR306-P2-1 负向变异：移除 ::add-mask:: 或退回 export GIT_CONFIG_* → 必红
+  assert.throws(
+    () => assertReleaseTwoStageSecurity(base.replaceAll('::add-mask::', '::debug::')),
+    /::add-mask::/,
+    '去掉 preflight 认证头 ::add-mask:: 必红',
+  );
+  assert.throws(
+    () => assertReleaseTwoStageSecurity(base.replace('auth_header=""', 'export GIT_CONFIG_COUNT=1\n          auth_header=""')),
+    /禁止 export GIT_CONFIG_\*/,
+    '退回 export GIT_CONFIG_* 必红',
+  );
+  // 10) build-r3d win32-x64 Defender 排除负向变异：移除步骤或漏掉 $env:RUNNER_TEMP → 必红
+  assert.throws(
+    () => assertReleaseTwoStageSecurity(base.replace('Add-MpPreference', 'Write-Output')),
+    /Windows Defender 排除目录/,
+    '移除 build-r3d Defender 排除必红',
+  );
+  assert.throws(
+    () => assertReleaseTwoStageSecurity(base.replace('$env:RUNNER_TEMP, ', '')),
+    /\$env:RUNNER_TEMP/,
+    'build-r3d Defender 排除漏掉 $env:RUNNER_TEMP 必红',
+  );
 });
 
 // GitHub 的 git 接口只认 basic（x-access-token:令牌 的 base64），别的写法（如 bearer）一律当凭据错误。
@@ -2120,21 +2156,32 @@ test('release.yml：guard 前置 Fail-Fast 与 publish-release 令牌门禁实�
     git(repo, ['commit', '-q', '-m', 'init release guard fixture']);
     git(repo, ['push', '-q', 'origin', 'main']);
 
-    const runPreflight = (mode, bump = 'prerelease') => {
+    const runPreflight = (mode, bump = 'prerelease', extraEnv = {}) => {
       const ghOut = path.join(tmp, `gh-out-${mode}-${Date.now()}-${Math.random().toString(16).slice(2)}.txt`);
       fs.writeFileSync(ghOut, '');
       const res = spawnSync('bash', ['-c', preflightScript], {
         cwd: repo,
-        env: { ...process.env, MODE: mode, BUMP: bump, GITHUB_OUTPUT: ghOut, RUNNER_TEMP: runnerTemp },
+        env: { ...process.env, MODE: mode, BUMP: bump, GITHUB_OUTPUT: ghOut, RUNNER_TEMP: runnerTemp, ...extraEnv },
         encoding: 'utf8',
       });
       return { ...res, output: fs.readFileSync(ghOut, 'utf8') };
     };
 
-    // 正向 1：publish 洁净就绪 → 退出 0 并输出 version=2.1.0
-    const rPubOk = runPreflight('publish');
-    assert.equal(rPubOk.status, 0, `publish 洁净就绪应通过：${rPubOk.stdout} ${rPubOk.stderr}`);
+    // 正向 1：publish 洁净就绪 → 退出 0 并输出 version=2.1.0；传入 GH_READ_TOKEN 时必经 ::add-mask:: 且绝不泄漏 GIT_CONFIG_* 给子进程（BE-PR306-P2-1）
+    fs.writeFileSync(
+      path.join(repo, 'tools', 'repo-check.mjs'),
+      'if (process.env.GIT_CONFIG_COUNT || process.env.GIT_CONFIG_VALUE_0 || process.env.GIT_CONFIG_KEY_0) { console.error("LEAKED GIT_CONFIG_*"); process.exit(99); }\nprocess.exit(0);\n',
+    );
+    git(repo, ['add', 'tools/repo-check.mjs']);
+    git(repo, ['commit', '-q', '-m', 'assert no GIT_CONFIG env leak in repo-check stub']);
+    git(repo, ['push', '-q', 'origin', 'main']);
+    const fakeToken = 'ghs_test_secret_token_2389';
+    const expectedB64 = Buffer.from(`x-access-token:${fakeToken}`).toString('base64');
+    const rPubOk = runPreflight('publish', 'prerelease', { GH_READ_TOKEN: fakeToken });
+    assert.equal(rPubOk.status, 0, `publish 洁净就绪应通过且子进程不得收到 GIT_CONFIG_*：${rPubOk.stdout} ${rPubOk.stderr}`);
     assert.match(rPubOk.output, /^version=2\.1\.0$/m);
+    assert.ok(rPubOk.stdout.includes(`::add-mask::${expectedB64}`), 'preflight 必须对 base64 凭据输出 ::add-mask::');
+    assert.ok(rPubOk.stdout.includes(`::add-mask::AUTHORIZATION: basic ${expectedB64}`), 'preflight 必须对完整认证头输出 ::add-mask::');
 
     // 负向 3：publish 时工作区存在未提交改动 → 退出 4
     fs.writeFileSync(path.join(repo, 'CHANGELOG.md'), `${validChangelog}\n`);
