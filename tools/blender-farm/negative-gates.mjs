@@ -93,12 +93,19 @@ export function checkStaleResidue({ dir, expectedRunId, extensions = ['.exr', '.
   return stale.length ? fail(gate, `检测到 ${stale.length} 个旧 run 残留文件`, { stale: stale.slice(0, 20), expectedRunId }) : pass(gate, { expectedRunId, staleCount: 0 });
 }
 
+const METRIC_OPS = { '>=': (a, t) => a >= t, '<=': (a, t) => a <= t, '>': (a, t) => a > t, '<': (a, t) => a < t };
 export function checkMustPassPresent(rubric = {}) {
   const gate = 'reference_only_missing_must_pass';
   if (!rubric || typeof rubric !== 'object' || Array.isArray(rubric)) return fail(gate, '验收对象必须是对象');
   if (!Array.isArray(rubric.mustPass) || !rubric.mustPass.length) return fail(gate, '仅有 reference 描述，缺少必过栏 mustPass 硬指标');
-  const bad = rubric.mustPass.filter(m => !m || typeof m.metric !== 'string' || !m.metric.trim() || !Number.isFinite(m.threshold) || !Number.isFinite(m.actual));
-  return bad.length ? fail(gate, `mustPass 中有 ${bad.length} 项缺少有效数值指标`, { invalidCount: bad.length }) : pass(gate, { mustPassCount: rubric.mustPass.length });
+  const failedMetrics = [];
+  for (const m of rubric.mustPass) {
+    if (!m || typeof m.metric !== 'string' || !m.metric.trim() || !Number.isFinite(m.threshold) || !Number.isFinite(m.actual)) return fail(gate, 'mustPass 存在缺少有效数值指标的项', { reason: 'invalid_must_pass_metric' });
+    const op = m.op ?? '>=';
+    if (!Object.hasOwn(METRIC_OPS, op)) return fail(gate, `mustPass 指标 ${m.metric} 使用非法比较符 ${op}`, { reason: 'invalid_metric_op', metric: m.metric, op });
+    if (!METRIC_OPS[op](m.actual, m.threshold)) failedMetrics.push({ metric: m.metric, op, actual: m.actual, threshold: m.threshold });
+  }
+  return failedMetrics.length ? fail(gate, `mustPass 未达标：${failedMetrics.map(f => `${f.metric}(${f.actual}${f.op}${f.threshold})`).join(', ')}`, { reason: 'must_pass_threshold_failed', failedMetrics }) : pass(gate, { mustPassCount: rubric.mustPass.length });
 }
 
 export function inspectExrBuffer(buf, { requiredChannels = ['R', 'G', 'B'], forbidLossy = true } = {}) {

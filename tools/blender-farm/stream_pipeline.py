@@ -25,56 +25,59 @@ def _read_cstr(buf: bytes, pos: int) -> tuple[bytes, int]:
     return buf[pos:end], end + 1
 
 
+def _missing_channels(channels: list[str], required_channels) -> list[str]:
+    req = tuple(required_channels)
+    if any("." in ch for ch in req):
+        return [ch for ch in req if not any(c == ch or c.endswith(f".{ch}") for c in channels)]
+    groups: dict[str, set[str]] = {}
+    for ch in channels:
+        p, leaf = ch.rsplit(".", 1) if "." in ch else ("", ch)
+        groups.setdefault(p, set()).add(leaf)
+    best = list(req)
+    for p in sorted(groups, key=lambda k: (k != "", not (k == "Combined" or k.endswith(".Combined")), k)):
+        miss = [ch for ch in req if ch not in groups[p]]
+        if not miss: return []
+        if len(miss) < len(best): best = miss
+    return best
+
 def inspect_exr_header(path: str, required_channels=("R", "G", "B")) -> dict:
     """解析并强校验 OpenEXR 头：magic、dataWindow、无损 compression、chlist。"""
     if not path or not os.path.isfile(path):
         raise PipelineError("missing_artifact_or_frame", f"EXR missing: {os.path.basename(path or '')}")
     if os.path.getsize(path) < 16:
         raise PipelineError("corrupt_or_illegal_exr", "EXR truncated (<16B)")
-    with open(path, "rb") as fh:
-        raw = fh.read(1 << 20)
+    with open(path, "rb") as fh: raw = fh.read(1 << 20)
     if raw[:4] != EXR_MAGIC:
         raise PipelineError("corrupt_or_illegal_exr", "Bad OpenEXR magic")
     pos, width, height, codec, channels, ended = 8, None, None, None, [], False
     while pos < len(raw):
         name, pos = _read_cstr(raw, pos)
-        if not name:
-            ended = True
-            break
+        if not name: ended = True; break
         typ, pos = _read_cstr(raw, pos)
-        if pos + 4 > len(raw):
-            raise PipelineError("corrupt_or_illegal_exr", "Truncated attr length")
-        (size,) = struct.unpack_from("<i", raw, pos)
-        pos += 4
-        if size < 0 or pos + size > len(raw):
-            raise PipelineError("corrupt_or_illegal_exr", "Truncated attr payload")
+        if pos + 4 > len(raw): raise PipelineError("corrupt_or_illegal_exr", "Truncated attr length")
+        (size,) = struct.unpack_from("<i", raw, pos); pos += 4
+        if size < 0 or pos + size > len(raw): raise PipelineError("corrupt_or_illegal_exr", "Truncated attr payload")
         payload, pos = raw[pos:pos + size], pos + size
         if name == b"dataWindow":
-            if typ != b"box2i" or size != 16:
-                raise PipelineError("corrupt_or_illegal_exr", "Invalid dataWindow")
+            if typ != b"box2i" or size != 16: raise PipelineError("corrupt_or_illegal_exr", "Invalid dataWindow")
             x0, y0, x1, y1 = struct.unpack("<iiii", payload)
-            if x1 < x0 or y1 < y0:
-                raise PipelineError("corrupt_or_illegal_exr", "Invalid dataWindow bounds")
+            if x1 < x0 or y1 < y0: raise PipelineError("corrupt_or_illegal_exr", "Invalid dataWindow bounds")
             width, height = x1 - x0 + 1, y1 - y0 + 1
         elif name == b"compression":
-            if typ != b"compression" or size != 1:
-                raise PipelineError("corrupt_or_illegal_exr", "Invalid compression")
+            if typ != b"compression" or size != 1: raise PipelineError("corrupt_or_illegal_exr", "Invalid compression")
             codec = COMPRESSION_NAMES.get(payload[0], f"UNKNOWN_{payload[0]}")
         elif name == b"channels" and typ == b"chlist":
             cpos = 0
             while cpos < len(payload):
                 cname, cpos = _read_cstr(payload, cpos)
-                if not cname:
-                    break
-                if cpos + 16 > len(payload):
-                    raise PipelineError("corrupt_or_illegal_exr", "Truncated chlist entry")
-                channels.append(cname.decode("utf-8", errors="replace"))
-                cpos += 16
+                if not cname: break
+                if cpos + 16 > len(payload): raise PipelineError("corrupt_or_illegal_exr", "Truncated chlist entry")
+                channels.append(cname.decode("utf-8", errors="replace")); cpos += 16
     if not ended or width is None or height is None:
         raise PipelineError("corrupt_or_illegal_exr", "Incomplete EXR header")
     if codec in FORBIDDEN_LOSSY or codec not in ALLOWED_LOSSLESS:
         raise PipelineError("corrupt_or_illegal_exr", f"Illegal EXR codec: {codec}")
-    missing = [ch for ch in required_channels if ch not in channels]
+    missing = _missing_channels(channels, required_channels)
     if missing:
         raise PipelineError("corrupt_or_illegal_exr", f"Missing channels: {missing}")
     return {"path": path, "width": width, "height": height, "codec": codec, "channels": channels}
@@ -102,9 +105,8 @@ def apply_ocio_float32(frame_f32, *, ocio_config=None, view_transform="AgX", loo
 
 
 def run_streaming_pipeline(
-    frames, out_mp4: str, *, fps: int = 24, encoder: str = "h264_nvenc", fallback_encoder: str = "libx264",
-    dither_intensity: float = 0.0, required_channels=("R", "G", "B"),
-    decode_fn=None, transform_fn=None, popen_fn=subprocess.Popen, clock_fn=time.monotonic, encoder_available_fn=None,
+    frames, out_mp4: str, *, fps: int = 24, encoder: str = "h264_nvenc", fallback_encoder: str = "libx264", dither_intensity: float = 0.0,
+    required_channels=("R", "G", "B"), decode_fn=None, transform_fn=None, popen_fn=subprocess.Popen, clock_fn=time.monotonic, encoder_available_fn=None,
 ) -> dict:
     """按帧号有序流式送入 ffmpeg，失败即终止清理临时产物，成功后原子换名并回传 tail_latency_sec。"""
     if dither_intensity != 0.0:
@@ -117,8 +119,14 @@ def run_streaming_pipeline(
         chosen = fallback_encoder if (fallback_encoder and encoder_available_fn(fallback_encoder)) else None
         if not chosen:
             raise PipelineError("missing_runtime_or_gpu", f"No usable encoder: {encoder}/{fallback_encoder}", exit_code=3)
-    out_abs = os.path.abspath(out_mp4)
-    os.makedirs(os.path.dirname(out_abs) or ".", exist_ok=True)
+    raw_abs = os.path.abspath(out_mp4)
+    out_dir = os.path.realpath(os.path.dirname(raw_abs) or ".")
+    os.makedirs(out_dir, exist_ok=True)
+    out_abs = os.path.join(out_dir, os.path.basename(raw_abs))
+    if os.path.isdir(out_abs) and not os.path.islink(out_abs):
+        raise PipelineError("missing_artifact_or_frame", f"Output path is a directory: {os.path.basename(out_abs)}")
+    if os.path.lexists(out_abs):
+        os.remove(out_abs) # 渲染前清除旧产物/软链，防新编码失败后误用旧 MP4
     tmp_mp4 = f"{out_abs}.{os.getpid()}.tmp.mp4"
     proc, last_done, expected_size, codecs = None, None, None, []
     try:
@@ -142,14 +150,12 @@ def run_streaming_pipeline(
                 except OSError as exc:
                     raise PipelineError("mid_run_nonzero_exit", f"encoder stdin write failed: {exc}", exit_code=1) from exc
             last_done = float(item["done_at_sec"]) if item.get("done_at_sec") is not None else clock_fn()
+        rc = 1
         if proc is not None:
             # 保持 stdin 开启交由 communicate() 冲刷关闭并排空 stdout/stderr，防 ValueError 与管道死锁
             proc.communicate()
             rc = proc.returncode
-        else:
-            rc = 1
-        if rc != 0:
-            raise PipelineError("mid_run_nonzero_exit", f"ffmpeg exited with code {rc}", exit_code=1)
+        if rc != 0: raise PipelineError("mid_run_nonzero_exit", f"ffmpeg exited with code {rc}", exit_code=1)
         if not os.path.isfile(tmp_mp4) or os.path.getsize(tmp_mp4) == 0:
             raise PipelineError("missing_artifact_or_frame", "ffmpeg produced empty MP4", exit_code=1)
         os.replace(tmp_mp4, out_abs)
@@ -157,17 +163,11 @@ def run_streaming_pipeline(
         return {"ok": True, "outMp4": out_abs, "encoder": chosen, "frameCount": len(items), "codecs": sorted(set(codecs)),
                 "ditherIntensity": 0.0, "tail_latency_sec": round(max(0.0, t_final - (last_done if last_done is not None else t_final)), 6)}
     except Exception:
-        if proc is not None and proc.poll() is None:
-            proc.kill()
-            proc.wait()
-        if os.path.exists(tmp_mp4):
-            os.remove(tmp_mp4)
+        if proc is not None and proc.poll() is None: proc.kill(); proc.wait()
+        if os.path.exists(tmp_mp4): os.remove(tmp_mp4)
         raise
     finally:
-        if proc is not None:
-            for s in (proc.stdin, proc.stdout, proc.stderr):
-                if s is not None and not s.closed:
-                    try:
-                        s.close()
-                    except OSError:
-                        pass
+        for s in (() if proc is None else (proc.stdin, proc.stdout, proc.stderr)):
+            if s is not None and not s.closed:
+                try: s.close()
+                except OSError: pass

@@ -247,10 +247,21 @@ test('7 类负样本门禁：每类至少 1–2 个负样本全部 fail-closed �
   const g4b = checkStaleResidue({ dir: path.join(dir, 'missing_dir'), expectedRunId: runId });
   classResults.stale_residue = !g4a.ok && g4a.details.stale.includes('run_old_999_f0001.exr') && !g4b.ok;
 
-  // 5) reference_only_missing_must_pass：仅 reference 文字，缺 mustPass 或数值非法
+  // 5) reference_only_missing_must_pass：仅 reference 文字，缺 mustPass、数值非法或未达阈值
   const g5a = checkMustPassPresent({ reference: '看起来不错，高级感强' });
   const g5b = checkMustPassPresent({ mustPass: [{ metric: 'psnrDb', threshold: 38, actual: NaN }] });
-  classResults.reference_only_missing_must_pass = !g5a.ok && g5a.exitCode !== 0 && !g5b.ok && g5b.exitCode !== 0;
+  const g5Below = checkMustPassPresent({ mustPass: [{ metric: 'psnrDb', threshold: 38, actual: 35.2 }] });
+  const g5LeFail = checkMustPassPresent({ mustPass: [{ metric: 'tailSec', op: '<=', threshold: 0.5, actual: 0.8 }] });
+  const g5LePass = checkMustPassPresent({ mustPass: [{ metric: 'tailSec', op: '<=', threshold: 0.5, actual: 0.465 }] });
+  const g5GtEq = checkMustPassPresent({ mustPass: [{ metric: 'psnrDb', op: '>', threshold: 38, actual: 38 }] });
+  const g5LtEq = checkMustPassPresent({ mustPass: [{ metric: 'tailSec', op: '<', threshold: 0.5, actual: 0.5 }] });
+  const g5BadOp = checkMustPassPresent({ mustPass: [{ metric: 'psnrDb', op: 'toString', threshold: 38, actual: 40 }] });
+  const g5EqOp = checkMustPassPresent({ mustPass: [{ metric: 'psnrDb', op: '==', threshold: 38, actual: 38 }] });
+  classResults.reference_only_missing_must_pass = !g5a.ok && g5a.exitCode !== 0 && !g5b.ok && g5b.exitCode !== 0
+    && !g5Below.ok && g5Below.exitCode === 4 && g5Below.details.reason === 'must_pass_threshold_failed' && g5Below.message.includes('psnrDb')
+    && !g5LeFail.ok && g5LePass.ok && !g5GtEq.ok && !g5LtEq.ok
+    && !g5BadOp.ok && g5BadOp.details.reason === 'invalid_metric_op'
+    && !g5EqOp.ok && g5EqOp.details.reason === 'invalid_metric_op';
 
   // 6) corrupt_or_illegal_exr：截断 + DWAA + 缺通道
   const badMagic = path.join(dir, 'bad.exr');
@@ -289,6 +300,9 @@ test('7 类负样本门禁：每类至少 1–2 个负样本全部 fail-closed �
   const badSumCombined = evaluateNegativeGates({ ...validInput, samples: { totalSamples: 100, passed: 1, skipped: 0, failed: 0 } });
   assert.equal(badSumCombined.ok, false);
   assert.equal(badSumCombined.exitCode, 4);
+  const belowThresholdCombined = evaluateNegativeGates({ ...validInput, rubric: { mustPass: [{ metric: 'psnrDb', threshold: 38, actual: 37.9 }] } });
+  assert.equal(belowThresholdCombined.ok, false);
+  assert.equal(belowThresholdCombined.exitCode, 4);
 });
 
 // ───────────────────────── 3. cli.mjs --profile streaming 集成 ─────────────────────────
@@ -331,19 +345,41 @@ test('stream_pipeline.py：EXR 头校验、dither 阻断、有序流式编码、
   const f0 = path.join(dir, 'f0000.exr');
   const f1 = path.join(dir, 'f0001.exr');
   const dwaa = path.join(dir, 'dwaa.exr');
+  const mlCombined = path.join(dir, 'ml_combined.exr');
+  const mlShort = path.join(dir, 'ml_short.exr');
+  const mlAlbedo = path.join(dir, 'ml_albedo.exr');
+  const mlMissingB = path.join(dir, 'ml_missing_b.exr');
+  const mlMixed = path.join(dir, 'ml_mixed.exr');
+  const mlDepth = path.join(dir, 'ml_depth.exr');
   fs.writeFileSync(f0, makeExrHeader({ width: 8, height: 4, codecByte: 11 }));
   fs.writeFileSync(f1, makeExrHeader({ width: 8, height: 4, codecByte: 4 }));
   fs.writeFileSync(dwaa, makeExrHeader({ width: 8, height: 4, codecByte: 8 }));
+  fs.writeFileSync(mlCombined, makeExrHeader({ width: 8, height: 4, codecByte: 11, channels: ['ViewLayer.Combined.R', 'ViewLayer.Combined.G', 'ViewLayer.Combined.B'] }));
+  fs.writeFileSync(mlShort, makeExrHeader({ width: 8, height: 4, codecByte: 11, channels: ['Combined.R', 'Combined.G', 'Combined.B'] }));
+  fs.writeFileSync(mlAlbedo, makeExrHeader({ width: 8, height: 4, codecByte: 11, channels: ['ViewLayer.Denoising Albedo.R', 'ViewLayer.Denoising Albedo.G', 'ViewLayer.Denoising Albedo.B'] }));
+  fs.writeFileSync(mlMissingB, makeExrHeader({ width: 8, height: 4, codecByte: 11, channels: ['ViewLayer.Combined.R', 'ViewLayer.Combined.G'] }));
+  fs.writeFileSync(mlMixed, makeExrHeader({ width: 8, height: 4, codecByte: 11, channels: ['ViewLayer.Combined.R', 'ViewLayer.Combined.G', 'ViewLayer.Other.B'] }));
+  fs.writeFileSync(mlDepth, makeExrHeader({ width: 8, height: 4, codecByte: 11, channels: ['ViewLayer.Depth.Z'] }));
 
   const script = `
 import importlib.util, io, json, os, sys
 spec = importlib.util.spec_from_file_location("sp", sys.argv[1])
 sp = importlib.util.module_from_spec(spec); spec.loader.exec_module(sp)
-f0, f1, dwaa, out_dir = sys.argv[2:6]
+f0, f1, dwaa, out_dir, ml_c, ml_s, ml_a, ml_mb, ml_mx, ml_d = sys.argv[2:12]
 
-# 合法 HTJ2K32 + PIZ
+# 合法 HTJ2K32 + PIZ + Blender 多层通道名放行
 h0 = sp.inspect_exr_header(f0)
 assert h0["codec"] == "HTJ2K32" and (h0["width"], h0["height"]) == (8, 4)
+assert sp.inspect_exr_header(ml_c)["codec"] == "HTJ2K32"
+assert sp.inspect_exr_header(ml_s)["codec"] == "HTJ2K32"
+assert sp.inspect_exr_header(ml_a)["codec"] == "HTJ2K32"
+
+# 多层真正缺通道 / 跨层拼凑 / 仅深度必须 fail-closed
+for bad_ml in (ml_mb, ml_mx, ml_d):
+    try:
+        sp.inspect_exr_header(bad_ml); raise AssertionError(f"must fail: {bad_ml}")
+    except sp.PipelineError as e:
+        assert e.code == "corrupt_or_illegal_exr"
 
 # DWAA 必须拒绝
 try:
@@ -449,9 +485,45 @@ except sp.PipelineError as e:
 assert not os.path.exists(out_pipe)
 assert not [n for n in os.listdir(out_dir) if n.endswith(".tmp.mp4")]
 
+# 多层 EXR 端到端走默认 required_channels 通过
+out_ml = os.path.join(out_dir, "ml.mp4")
+res_ml = sp.run_streaming_pipeline(
+    [{"frame": 0, "path": ml_c}], out_ml, decode_fn=lambda i, h: b"x", transform_fn=lambda b: b, popen_fn=fake_popen,
+)
+assert res_ml["ok"] is True and os.path.isfile(out_ml)
+
+# 复用已存在旧 MP4 且新运行失败时，旧 MP4 必须被清除防止误认通过
+out_stale = os.path.join(out_dir, "stale.mp4")
+with open(out_stale, "wb") as fh: fh.write(b"old-valid-mp4")
+try:
+    sp.run_streaming_pipeline(
+        frames, out_stale, decode_fn=lambda i, h: b"x", transform_fn=lambda b: b,
+        popen_fn=lambda cmd, **kw: FakeProc(cmd, rc=1),
+    )
+    raise AssertionError("stale rerun rc=1 must fail")
+except sp.PipelineError as e:
+    assert e.code == "mid_run_nonzero_exit"
+assert not os.path.exists(out_stale)
+
+# 软链目标场景：只移除旧软链，不删外部目标文件
+ext_target = os.path.join(out_dir, "ext_keep.mp4")
+with open(ext_target, "wb") as fh: fh.write(b"keep-me")
+link_stale = os.path.join(out_dir, "link_stale.mp4")
+if hasattr(os, "symlink"):
+    os.symlink(ext_target, link_stale)
+    try:
+        sp.run_streaming_pipeline(
+            frames, link_stale, decode_fn=lambda i, h: b"x", transform_fn=lambda b: b,
+            popen_fn=lambda cmd, **kw: FakeProc(cmd, rc=1),
+        )
+        raise AssertionError("link rerun rc=1 must fail")
+    except sp.PipelineError as e:
+        assert e.code == "mid_run_nonzero_exit"
+    assert not os.path.lexists(link_stale) and os.path.isfile(ext_target)
+
 print(json.dumps({"ok": True, "tail": res["tail_latency_sec"]}))
 `;
-  const r = spawnSync(py.cmd, [...py.args, '-B', '-c', script, STREAM_PY, f0, f1, dwaa, dir], {
+  const r = spawnSync(py.cmd, [...py.args, '-B', '-c', script, STREAM_PY, f0, f1, dwaa, dir, mlCombined, mlShort, mlAlbedo, mlMissingB, mlMixed, mlDepth], {
     env: pythonEnv(process.env),
     encoding: 'utf8',
     timeout: 30_000,
