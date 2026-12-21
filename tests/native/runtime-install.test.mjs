@@ -6,6 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -29,7 +30,7 @@ import {
 } from '../../engine/native/runtime.mjs';
 import { THEME_ASSET } from '../../engine/native/runtime-assets.mjs';
 import { r3dRender, runtimeExecutable } from '../../engine/render/native.mjs';
-import { EXIT } from '../../engine/native/cli.mjs';
+import { EXIT, cleanupAll, getWarnings } from '../../engine/native/cli.mjs';
 
 const ENTRY = fileURLToPath(new URL('../../engine/native/runtime.mjs', import.meta.url));
 const sha = buf => createHash('sha256').update(buf).digest('hex');
@@ -615,4 +616,380 @@ test('readRegularTextFile 流式增长超限：fstat 大小合法但分块读取
   assert.equal(res.text, '0.1.0-checkout');
   assert.equal(res.sha256, sha('0.1.0-checkout\n '));
   assert.equal(exact.state.closed, true, '读取完成后必须关闭文件句柄');
+});
+
+function createBuildFixture(work) {
+  const repo = join(work, 'repo');
+  mkdirSync(join(repo, 'engine/native'), { recursive: true });
+  mkdirSync(join(repo, 'packages/r3d/sdk/r3d'), { recursive: true });
+  mkdirSync(join(repo, 'packages/r3d/sdk/react/js'), { recursive: true });
+  mkdirSync(join(repo, 'packages/r3d/sdk/react/tw'), { recursive: true });
+  mkdirSync(join(repo, 'packages/r3d/engine/cli/template'), { recursive: true });
+  writeFileSync(join(repo, 'packages/r3d/Cargo.toml'), '[workspace]\n');
+  writeFileSync(join(repo, 'packages/r3d/sdk/tsconfig.base.json'), '{"compilerOptions":{}}\n');
+  writeFileSync(join(repo, 'packages/r3d/sdk/r3d/package.json'), '{"name":"beiming-r3d"}\n');
+  writeFileSync(join(repo, 'packages/r3d/sdk/react/js/package.json'), '{"name":"react-js"}\n');
+  writeFileSync(join(repo, 'packages/r3d/sdk/react/tw/package.json'), '{"name":"react-tw"}\n');
+  writeFileSync(join(repo, 'packages/r3d/engine/cli/template/theme.css'), ':root { --brand: red; }');
+  spawnSync('git', ['init', '-q'], { cwd: repo, timeout: 30000 });
+  writeFileSync(join(repo, 'engine/native/runtime.lock.json'), JSON.stringify({
+    schemaVersion: 2,
+    sourceDir: 'packages/r3d',
+    binaryName: 'beiming-r3d',
+    version: '0.1.0-checkout',
+    sourceTree: '0'.repeat(40),
+  }, null, 2) + '\n');
+
+  const targetDir = join(work, 'cargo-target');
+  const destDir = join(work, 'out-rt');
+  let buildSeq = 0;
+  const mockRun = (cmd, args, opts) => {
+    if (cmd === 'cargo') return { status: 0, stdout: 'cargo 1.0.0\n', stderr: '' };
+    if (cmd === 'bun') return { status: 0, stdout: '1.4.5\n', stderr: '' };
+    if (cmd.endsWith(binaryFileName()) && args[0] === '--version') {
+      return { status: 0, stdout: `0.1.0-build-${buildSeq}\n`, stderr: '' };
+    }
+    if (cmd.endsWith(binaryFileName()) && args[0] === 'bundle') {
+      return { status: 0, stdout: '', stderr: '' };
+    }
+    return spawnSync(cmd, args, { ...opts, encoding: 'utf8' });
+  };
+  const mockSpawn = async (cmd, args, opts) => {
+    if (cmd === 'cargo') {
+      buildSeq++;
+      const relOut = join(targetDir, 'release');
+      mkdirSync(relOut, { recursive: true });
+      writeFileSync(join(relOut, binaryFileName()), `#!/bin/sh\necho 0.1.0-build-${buildSeq}\n`);
+      writeFileSync(join(relOut, bundleLibName()), `mock-bundle-dylib-${buildSeq}`);
+      return { code: 0, signal: null, stdout: '', stderr: '' };
+    }
+    if (cmd === 'bun') {
+      mkdirSync(join(opts.cwd, 'node_modules'), { recursive: true });
+      return { code: 0, signal: null, stdout: '', stderr: '' };
+    }
+    throw new Error(`unexpected spawn ${cmd}`);
+  };
+  const makeBundleFailRun = (msg = "REFUSED  couldn't bundle probe.tsx: Could not resolve '../r3d/prelude'") => (cmd, args, opts) => {
+    if (cmd.endsWith(binaryFileName()) && args[0] === 'bundle') {
+      return { status: 1, stdout: '', stderr: msg };
+    }
+    return mockRun(cmd, args, opts);
+  };
+  return { repo, targetDir, destDir, mockRun, mockSpawn, makeBundleFailRun };
+}
+
+test('P1-1 回滚原子性：禁止先原地 rm dest；瞬态锁有限重试恢复旧安装；耗尽重试或非瞬态错必 warn 且抛出完整上下文', { timeout: 30_000 }, async () => {
+  const work = mkdtempSync(join(tmpdir(), 'bne-rollback-'));
+  try {
+    const f = createBuildFixture(work);
+    const manifestFile = join(f.destDir, INSTALL_MARK);
+    const baseOpts = { root: f.repo, dest: f.destDir, targetDir: f.targetDir, spawnFn: f.mockSpawn, renameRetries: 2, renameRetryDelayMs: 0 };
+
+    // 先完成一次有效安装作为基线旧运行时
+    await buildRuntime({ ...baseOpts, run: f.mockRun });
+    const oldManifest = readFileSync(manifestFile, 'utf8');
+    const oldVersion = JSON.parse(oldManifest).version;
+
+    // 1. 瞬态锁重试成功：移走 dest 先遇 EPERM/EBUSY，恢复 backup 先遇 EACCES；断言从未对 dest 执行 rm，且旧清单完好无残留
+    {
+      const events = [];
+      let moveAttempts = 0;
+      let restoreAttempts = 0;
+      const lockedRename = async (src, dst) => {
+        if (src === f.destDir && dst.includes('.failed-')) {
+          moveAttempts++;
+          events.push(`move-failed#${moveAttempts}`);
+          if (moveAttempts === 1) throw Object.assign(new Error('locked'), { code: 'EPERM' });
+          if (moveAttempts === 2) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+        } else if (src.includes('.old-') && dst === f.destDir) {
+          restoreAttempts++;
+          events.push(`restore-backup#${restoreAttempts}`);
+          if (restoreAttempts === 1) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+        }
+        return rename(src, dst);
+      };
+      const trackingRm = async (target, opts) => {
+        events.push(`rm:${target}`);
+        assert.notEqual(target, f.destDir, '回滚严禁先原地 rm(resolvedDest)');
+        if (target.includes('.failed-')) {
+          assert.ok(existsSync(manifestFile) && readFileSync(manifestFile, 'utf8') === oldManifest, '必须在旧备份恢复成功后再清理 failedDir');
+          assert.equal(opts.maxRetries, 2);
+        }
+        return rm(target, opts);
+      };
+      await assert.rejects(
+        buildRuntime({ ...baseOpts, run: f.makeBundleFailRun(), renameFn: lockedRename, rmFn: trackingRm }),
+        e => e.exitCode === EXIT.FAIL && e.code === 'failure.runtime-bundle',
+      );
+      assert.equal(moveAttempts, 3);
+      assert.equal(restoreAttempts, 2);
+      assert.equal(readFileSync(manifestFile, 'utf8'), oldManifest);
+      assert.equal(JSON.parse(readFileSync(manifestFile, 'utf8')).version, oldVersion);
+      assert.equal(readdirSync(work).some(n => n.includes('.old-') || n.includes('.part-') || n.includes('.failed-')), false);
+      const idxRestore = events.lastIndexOf(`restore-backup#${restoreAttempts}`);
+      const idxRmFailed = events.findIndex(ev => ev.startsWith('rm:') && ev.includes('.failed-'));
+      assert.ok(idxRestore >= 0 && idxRmFailed > idxRestore, `清理 failedDir 须在恢复 backup 之后：${events.join(', ')}`);
+    }
+
+    // 2. 恢复成功后清理 failedDir 仍失败：发出明确 warn，保留已恢复旧安装且不掩盖原 probeErr
+    {
+      const warnStart = getWarnings().length;
+      let failedTarget = null;
+      const rmFailOnFailedDir = async (target, opts) => {
+        assert.notEqual(target, f.destDir, '回滚严禁先原地 rm(resolvedDest)');
+        if (target.includes('.failed-')) {
+          failedTarget = target;
+          throw Object.assign(new Error('still busy'), { code: 'EBUSY' });
+        }
+        return rm(target, opts);
+      };
+      await assert.rejects(
+        buildRuntime({ ...baseOpts, run: f.makeBundleFailRun(), rmFn: rmFailOnFailedDir }),
+        e => e.exitCode === EXIT.FAIL && e.code === 'failure.runtime-bundle',
+      );
+      assert.ok(failedTarget, '应尝试清理 failedDir');
+      assert.equal(readFileSync(manifestFile, 'utf8'), oldManifest);
+      const newWarnings = getWarnings().slice(warnStart);
+      assert.ok(newWarnings.some(w => w.includes(failedTarget)), `清理 failedDir 失败必须 warn 路径：${newWarnings.join(' | ')}`);
+      rmSync(failedTarget, { recursive: true, force: true });
+    }
+
+    // 3. 移走 dest 持续 EPERM 耗尽重试：不静默吞错、必 warn、抛出含 dest 与 backup 精确位置且保留 probeErr cause 的错误
+    {
+      const warnStart = getWarnings().length;
+      let moveAttempts = 0;
+      let backupPath = null;
+      const failMoveRename = async (src, dst) => {
+        if (src === f.destDir && dst.includes('.old-')) backupPath = dst;
+        if (src === f.destDir && dst.includes('.failed-')) {
+          moveAttempts++;
+          throw Object.assign(new Error('persistent lock'), { code: 'EPERM' });
+        }
+        return rename(src, dst);
+      };
+      const noDestRm = async (target, opts) => {
+        assert.notEqual(target, f.destDir, '移走失败后仍严禁原地 rm(resolvedDest)');
+        return rm(target, opts);
+      };
+      let caught = null;
+      try {
+        await buildRuntime({ ...baseOpts, run: f.makeBundleFailRun(), renameFn: failMoveRename, rmFn: noDestRm });
+      } catch (e) {
+        caught = e;
+      }
+      assert.ok(caught, '移走 dest 耗尽重试必须抛错');
+      assert.equal(moveAttempts, 3, 'renameRetries=2 时最多尝试 3 次（1+2）');
+      assert.equal(caught.code, 'failure.runtime-rollback');
+      assert.ok(caught.message.includes(f.destDir), '错误须包含失败目标路径');
+      assert.ok(caught.message.includes(backupPath), '错误须包含 backup 精确位置');
+      assert.ok(caught.cause?.code === 'failure.runtime-bundle', '须保留原 probeErr 作为 cause');
+      assert.ok(existsSync(backupPath), '旧备份不得被误删');
+      const newWarnings = getWarnings().slice(warnStart);
+      assert.ok(newWarnings.some(w => w.includes(f.destDir) && w.includes(backupPath)), '必须调用 warn 输出 dest 与 backup 路径');
+      // 还原基线供下一步继续
+      rmSync(f.destDir, { recursive: true, force: true });
+      await rename(backupPath, f.destDir);
+    }
+
+    // 4. 恢复 backup 持续 EPERM 耗尽重试：不静默吞错、必 warn、保留 backup 与 failedDir
+    {
+      const warnStart = getWarnings().length;
+      let restoreAttempts = 0;
+      let backupPath = null;
+      let failedPath = null;
+      const failRestoreRename = async (src, dst) => {
+        if (src === f.destDir && dst.includes('.old-')) backupPath = dst;
+        if (src === f.destDir && dst.includes('.failed-')) failedPath = dst;
+        if (src.includes('.old-') && dst === f.destDir) {
+          restoreAttempts++;
+          throw Object.assign(new Error('restore locked'), { code: 'EPERM' });
+        }
+        return rename(src, dst);
+      };
+      let caught = null;
+      try {
+        await buildRuntime({ ...baseOpts, run: f.makeBundleFailRun(), renameFn: failRestoreRename });
+      } catch (e) {
+        caught = e;
+      }
+      assert.ok(caught, '恢复 backup 耗尽重试必须抛错');
+      assert.equal(restoreAttempts, 3);
+      assert.equal(caught.code, 'failure.runtime-rollback');
+      assert.ok(caught.message.includes(failedPath) && caught.message.includes(backupPath));
+      assert.ok(caught.cause?.code === 'failure.runtime-bundle');
+      assert.ok(existsSync(backupPath) && existsSync(failedPath), '恢复失败时不得删除 backup 或 failedDir');
+      const newWarnings = getWarnings().slice(warnStart);
+      assert.ok(newWarnings.some(w => w.includes(failedPath) && w.includes(backupPath)));
+      rmSync(failedPath, { recursive: true, force: true });
+      await rename(backupPath, f.destDir);
+    }
+
+    // 5. 非瞬态错误（如 EXDEV）必须立即失败，不做无意义重试
+    {
+      let moveAttempts = 0;
+      let backupPath = null;
+      const exdevRename = async (src, dst) => {
+        if (src === f.destDir && dst.includes('.old-')) backupPath = dst;
+        if (src === f.destDir && dst.includes('.failed-')) {
+          moveAttempts++;
+          throw Object.assign(new Error('cross-device'), { code: 'EXDEV' });
+        }
+        return rename(src, dst);
+      };
+      await assert.rejects(
+        buildRuntime({ ...baseOpts, run: f.makeBundleFailRun(), renameFn: exdevRename }),
+        e => e.code === 'failure.runtime-rollback' && /EXDEV/.test(e.message),
+      );
+      assert.equal(moveAttempts, 1, '非瞬态错误不得重试');
+      rmSync(f.destDir, { recursive: true, force: true });
+      await rename(backupPath, f.destDir);
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('P1-2 状态感知 onCleanup：探针中断原子回滚、替换前中断恢复备份、校验后中断清备份、完成后幂等且无重入竞态', { timeout: 30_000 }, async () => {
+  const work = mkdtempSync(join(tmpdir(), 'bne-cleanup-'));
+  try {
+    const f = createBuildFixture(work);
+    const manifestFile = join(f.destDir, INSTALL_MARK);
+    const baseOpts = { root: f.repo, dest: f.destDir, targetDir: f.targetDir, spawnFn: f.mockSpawn, renameRetries: 2, renameRetryDelayMs: 0 };
+
+    // 基线旧安装
+    await buildRuntime({ ...baseOpts, run: f.mockRun });
+    const oldManifest = readFileSync(manifestFile, 'utf8');
+
+    // 1. 探针窗口（swapped）内触发 cleanupAll（模拟 SIGINT/SIGTERM）：未校验新构建移走，旧 backup 原子恢复，无 .old-* 残留
+    {
+      const rmTargets = [];
+      const interruptDuringProbe = (cmd, args, opts) => {
+        if (cmd.endsWith(binaryFileName()) && args[0] === 'bundle') {
+          return cleanupAll().then(() => ({ status: 0, stdout: '', stderr: '' }));
+        }
+        return f.mockRun(cmd, args, opts);
+      };
+      await assert.rejects(
+        buildRuntime({
+          ...baseOpts,
+          run: interruptDuringProbe,
+          rmFn: async (target, opts) => { rmTargets.push(target); return rm(target, opts); },
+        }),
+        e => e.exitCode === EXIT.FAIL && e.code === 'failure.runtime-interrupted',
+      );
+      assert.equal(readFileSync(manifestFile, 'utf8'), oldManifest, '探针窗口中断后旧安装必须原子恢复');
+      assert.equal(rmTargets.includes(f.destDir), false, '中断回滚严禁原地 rm(resolvedDest)');
+      assert.equal(readdirSync(work).some(n => n.includes('.old-') || n.includes('.part-') || n.includes('.failed-')), false);
+    }
+
+    // 2. backed_up 阶段（backup 已创建，staging -> dest 未完成）触发 cleanupAll：恢复旧 backup 并清理 staging
+    {
+      const interruptDuringSwap = async (src, dst) => {
+        if (src.includes('.part-') && dst === f.destDir) {
+          await cleanupAll();
+          throw Object.assign(new Error('interrupted swap'), { code: 'EINTR' });
+        }
+        return rename(src, dst);
+      };
+      await assert.rejects(
+        buildRuntime({ ...baseOpts, run: f.mockRun, renameFn: interruptDuringSwap }),
+        e => e.code === 'EINTR',
+      );
+      assert.equal(readFileSync(manifestFile, 'utf8'), oldManifest, '替换前中断必须恢复旧安装');
+      assert.equal(readdirSync(work).some(n => n.includes('.old-') || n.includes('.part-')), false);
+    }
+
+    // 3. verified 阶段（探针已通过，backup 尚未清理完）并发触发 cleanupAll：保留已校验新构建，清理残留 backup
+    {
+      let backupRmCalls = 0;
+      let pendingCleanup = null;
+      const interruptDuringBackupRm = async (target, opts) => {
+        if (target.includes('.old-')) {
+          backupRmCalls++;
+          // 模拟来自事件循环顶层的并发 SIGINT，不可在同条调用链上 await 自身 inFlight 造成死锁
+          pendingCleanup = cleanupAll();
+          await Promise.resolve();
+        }
+        return rm(target, opts);
+      };
+      const upgraded = await buildRuntime({ ...baseOpts, run: f.mockRun, rmFn: interruptDuringBackupRm });
+      assert.ok(pendingCleanup, '应已在 backup 清理窗口触发并发 cleanup');
+      await pendingCleanup;
+      const upgradedManifest = readFileSync(manifestFile, 'utf8');
+      assert.equal(JSON.parse(upgradedManifest).version, upgraded.version);
+      assert.notEqual(upgradedManifest, oldManifest, '探针通过后中断必须保留新构建');
+      assert.equal(backupRmCalls, 1, 'backup 清理应只执行一次，不竞态重入');
+      assert.equal(readdirSync(work).some(n => n.includes('.old-') || n.includes('.part-')), false);
+    }
+
+    // 4. 正常成功完成后再次触发 cleanup（包括直接调用捕获的回调）：幂等无副作用，不误删有效 resolvedDest
+    {
+      const latestManifest = readFileSync(manifestFile, 'utf8');
+      const captured = [];
+      let renamesAfterDone = 0;
+      let rmsAfterDone = 0;
+      let finished = false;
+      const spyRename = async (src, dst) => { if (finished) renamesAfterDone++; return rename(src, dst); };
+      const spyRm = async (target, opts) => { if (finished) rmsAfterDone++; return rm(target, opts); };
+      await buildRuntime({
+        ...baseOpts,
+        run: f.mockRun,
+        renameFn: spyRename,
+        rmFn: spyRm,
+        onCleanupFn: fn => { captured.push(fn); return fn; },
+        offCleanupFn: () => {},
+      });
+      finished = true;
+      const afterSuccessManifest = readFileSync(manifestFile, 'utf8');
+      assert.notEqual(afterSuccessManifest, latestManifest);
+      for (const fn of captured) { await fn(); await fn(); }
+      await cleanupAll();
+      assert.equal(renamesAfterDone, 0);
+      assert.equal(rmsAfterDone, 0);
+      assert.equal(readFileSync(manifestFile, 'utf8'), afterSuccessManifest, '成功后重复触发 cleanup 不得动有效安装');
+    }
+
+    // 5. 正常回滚完成后再次触发 cleanup + 回滚进行中并发重入 cleanup：幂等、零重复 rename
+    {
+      const stableManifest = readFileSync(manifestFile, 'utf8');
+      const captured = [];
+      let moveCalls = 0;
+      let restoreCalls = 0;
+      let concurrentCleanup = null;
+      const spyRename = async (src, dst) => {
+        if (src === f.destDir && dst.includes('.failed-')) {
+          moveCalls++;
+          const moved = await rename(src, dst);
+          if (!concurrentCleanup) {
+            // 在正常回滚进行中并发重入触发 cleanup：须等待进行中事务，不发起第二次 rename
+            concurrentCleanup = Promise.all(captured.map(fn => fn()));
+            await Promise.resolve();
+          }
+          return moved;
+        }
+        if (src.includes('.old-') && dst === f.destDir) restoreCalls++;
+        return rename(src, dst);
+      };
+      await assert.rejects(
+        buildRuntime({
+          ...baseOpts,
+          run: f.makeBundleFailRun(),
+          renameFn: spyRename,
+          onCleanupFn: fn => { captured.push(fn); return fn; },
+          offCleanupFn: () => {},
+        }),
+        e => e.exitCode === EXIT.FAIL && e.code === 'failure.runtime-bundle',
+      );
+      assert.ok(concurrentCleanup, '应已触发并发重入 cleanup');
+      await concurrentCleanup;
+      assert.equal(moveCalls, 1, '并发重入不得触发第二次移走 dest');
+      assert.equal(restoreCalls, 1, '并发重入不得触发第二次恢复 backup');
+      for (const fn of captured) await fn();
+      assert.equal(moveCalls, 1);
+      assert.equal(restoreCalls, 1);
+      assert.equal(readFileSync(manifestFile, 'utf8'), stableManifest, '回滚完成后重复触发 cleanup 不得破坏已恢复旧安装');
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
 });
