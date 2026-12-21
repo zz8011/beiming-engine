@@ -30,7 +30,7 @@ import {
 } from '../../engine/native/runtime.mjs';
 import { THEME_ASSET } from '../../engine/native/runtime-assets.mjs';
 import { r3dRender, runtimeExecutable } from '../../engine/render/native.mjs';
-import { EXIT, cleanupAll, getWarnings } from '../../engine/native/cli.mjs';
+import { EXIT, cleanupAll, getWarnings, offCleanup, onCleanup, spawnStream } from '../../engine/native/cli.mjs';
 
 const ENTRY = fileURLToPath(new URL('../../engine/native/runtime.mjs', import.meta.url));
 const sha = buf => createHash('sha256').update(buf).digest('hex');
@@ -1793,6 +1793,323 @@ test('C3 P1-3 换名两步纳入 runTransition 串行临界区：rename(dest→b
       assert.equal(readdirSync(work).some(n => n.includes('.old-') || n.includes('.part-') || n.includes('.failed-')), false);
     }
   } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+// 构造直接子进程 + 忽略 SIGTERM 孙进程夹具（POSIX 进程组超时与清理并发回归用）
+function writeGrandchildFixture(dir) {
+  const readyFile = join(dir, 'child-ready.json');
+  const gcReadyFile = join(dir, 'gc-ready.pid');
+  const gcScript = [
+    "process.on('SIGTERM', () => {});",
+    "const fs = require('node:fs');",
+    'const out = process.env.BEIMING_TEST_GC_READY_FILE;',
+    "fs.writeFileSync(out + '.tmp', String(process.pid));",
+    "fs.renameSync(out + '.tmp', out);",
+    'setInterval(() => {}, 60000);',
+  ].join(' ');
+  const childScript = join(dir, 'parent-child.cjs');
+  writeFileSync(childScript, `
+const { spawn } = require('node:child_process');
+const { existsSync, readFileSync, renameSync, writeFileSync } = require('node:fs');
+const gcReady = process.env.BEIMING_TEST_GC_READY_FILE;
+const gc = spawn(process.execPath, ['-e', ${JSON.stringify(gcScript)}], {
+  stdio: 'ignore',
+  env: { ...process.env, BEIMING_TEST_GC_READY_FILE: gcReady },
+});
+const timer = setInterval(() => {
+  if (!existsSync(gcReady)) return;
+  clearInterval(timer);
+  const ready = process.env.BEIMING_TEST_READY_FILE;
+  writeFileSync(ready + '.tmp', JSON.stringify({
+    pid: process.pid,
+    grandchildPid: Number(readFileSync(gcReady, 'utf8').trim()) || gc.pid,
+  }));
+  renameSync(ready + '.tmp', ready);
+}, 20);
+setInterval(() => {}, 60000);
+`);
+  return { childScript, readyFile, gcReadyFile };
+}
+
+function probeProcErrCode(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return 'ESRCH';
+  try { process.kill(pid, 0); return null; } catch (e) { return e?.code || 'ERR'; }
+}
+
+function readLinuxState(pid) {
+  if (process.platform !== 'linux' || !Number.isInteger(pid) || pid <= 0) return null;
+  try {
+    const s = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const i = s.lastIndexOf(')');
+    return i >= 0 ? (s.slice(i + 1).trim().split(/\s+/)[0] || null) : null;
+  } catch { return null; }
+}
+
+function isPidLive(pid) {
+  if (probeProcErrCode(pid) !== null) return false;
+  const st = readLinuxState(pid);
+  return st === null || !['Z', 'X', 'x'].includes(st);
+}
+
+function isGroupLive(pgid) {
+  if (probeProcErrCode(-pgid) !== null) return false;
+  if (process.platform !== 'linux') return true;
+  try {
+    for (const name of readdirSync('/proc')) {
+      if (!/^\d+$/.test(name)) continue;
+      let s;
+      try { s = readFileSync(`/proc/${name}/stat`, 'utf8'); } catch { continue; }
+      const i = s.lastIndexOf(')');
+      if (i < 0) continue;
+      const fields = s.slice(i + 1).trim().split(/\s+/);
+      if (fields.length >= 3 && Number(fields[2]) === pgid && !['Z', 'X', 'x'].includes(fields[0])) return true;
+    }
+    return false;
+  } catch { return true; }
+}
+
+test('C5 P1-1 spawnStream 超时 + 忽略 SIGTERM 孙进程生产 CLI 端到端：保活定时器不提前排空，exit 124 + 合法 JSON 超时信封 + 0 孤儿', { timeout: 30_000 }, async () => {
+  if (process.platform === 'win32') return;
+  const work = mkdtempSync(join(tmpdir(), 'bne-c5-timeout-e2e-'));
+  const livePids = new Set();
+  try {
+    const { childScript, readyFile, gcReadyFile } = writeGrandchildFixture(work);
+    const cliUrl = new URL('../../engine/native/cli.mjs', import.meta.url).href;
+    const foundationCliUrl = new URL('../../core/foundation/cli.mjs', import.meta.url).href;
+    const runner = join(work, 'runner.mjs');
+    writeFileSync(runner, `
+import { bind, exitWith, spawnStream } from ${JSON.stringify(cliUrl)};
+import { defineCommand, runCli } from ${JSON.stringify(foundationCliUrl)};
+const command = defineCommand({
+  name: 'test:timeout-grandchild',
+  summary: 'spawnStream timeout with SIGTERM-ignoring grandchild',
+  async run(ctx) {
+    bind(ctx);
+    await spawnStream(process.execPath, [${JSON.stringify(childScript)}], {
+      timeoutMs: 1000,
+      quiet: true,
+      label: '超时探针',
+    });
+    return { data: { ok: true } };
+  },
+});
+await exitWith(runCli(command));
+`);
+
+    const cliProc = spawn(process.execPath, [runner, '--json'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        BEIMING_TEST_READY_FILE: readyFile,
+        BEIMING_TEST_GC_READY_FILE: gcReadyFile,
+      },
+    });
+    if (cliProc.pid) livePids.add(cliProc.pid);
+    let stdout = '';
+    let stderr = '';
+    cliProc.stdout.on('data', d => { stdout += d; });
+    cliProc.stderr.on('data', d => { stderr += d; });
+    const exitPromise = new Promise(resolve => {
+      cliProc.once('close', (code, signal) => resolve({ code, signal }));
+    });
+
+    let guardTimer;
+    const result = await Promise.race([
+      exitPromise,
+      new Promise(resolve => { guardTimer = setTimeout(() => resolve({ timedOut: true }), 15_000); }),
+    ]);
+    clearTimeout(guardTimer);
+    if (result.timedOut) {
+      try { cliProc.kill('SIGKILL'); } catch { /* 忽略 */ }
+      assert.fail(`超时 CLI 进程在 15s 内未结束；stderr=${stderr}`);
+    }
+
+    assert.ok(existsSync(readyFile), `直接子进程与孙进程应在 timeoutMs(1000ms) 前就绪并写 readyFile；stderr=${stderr}`);
+    const { pid: probePid, grandchildPid } = JSON.parse(readFileSync(readyFile, 'utf8'));
+    livePids.add(probePid);
+    livePids.add(grandchildPid);
+
+    // 核心断言：绝不能因 unref() 提前排空事件循环导致 exit 13 / exit 0 或无信封输出
+    assert.equal(result.code, EXIT.TIMEOUT, `生产 CLI 入口超时必须退出 124，实际 ${JSON.stringify(result)}；stdout=${stdout}；stderr=${stderr}`);
+    assert.equal(result.signal, null);
+    let envObj;
+    try {
+      envObj = JSON.parse(stdout);
+    } catch (e) {
+      assert.fail(`stdout 必须为合法 JSON 超时信封（解析失败：${e.message}）；stdout=${stdout}；stderr=${stderr}`);
+    }
+    assert.equal(envObj.ok, false);
+    assert.equal(envObj.exitCode, EXIT.TIMEOUT);
+    assert.equal(envObj.error.code, 'timeout.process');
+    assert.equal(isPidLive(probePid), false, `超时退出后直接子进程（pid=${probePid}）必须已终止`);
+    assert.equal(isPidLive(grandchildPid), false, `超时退出后忽略 SIGTERM 的孙进程（pid=${grandchildPid}）必须已被 SIGKILL 终止，0 孤儿`);
+    assert.equal(isGroupLive(probePid), false, `超时退出后进程组（pgid=${probePid}）不得残留活进程`);
+  } finally {
+    for (const pid of livePids) {
+      try { process.kill(pid, 'SIGKILL'); } catch { /* 已退出 */ }
+      try { process.kill(-pid, 'SIGKILL'); } catch { /* 已退出 */ }
+    }
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('C5 P1-2 cleanupAll single-flight 并发重入 + activeGroups 覆盖 children.delete 窗口竞态', { timeout: 30_000 }, async () => {
+  if (process.platform === 'win32') return;
+  const work = mkdtempSync(join(tmpdir(), 'bne-c5-cleanup-race-'));
+  const livePids = new Set();
+  try {
+    // 1. 并发重入：c1 = cleanupAll() 进行中，200ms 后发起 c2 = cleanupAll()；
+    //    c2 不得覆写 killingChildrenPromise、不得抢先执行 onCleanup、不得在孙进程仍存活时提前返回
+    {
+      const subDir = join(work, 'reentry');
+      mkdirSync(subDir, { recursive: true });
+      const { childScript, readyFile, gcReadyFile } = writeGrandchildFixture(subDir);
+      const spawnPromise = spawnStream(process.execPath, [childScript], {
+        quiet: true,
+        label: 'c5-reentry',
+        env: {
+          ...process.env,
+          BEIMING_TEST_READY_FILE: readyFile,
+          BEIMING_TEST_GC_READY_FILE: gcReadyFile,
+        },
+      });
+      spawnPromise.catch(() => { /* 防断言提前抛错时产生未捕获拒绝 */ });
+      const readyDeadline = Date.now() + 10_000;
+      while (!existsSync(readyFile) && Date.now() < readyDeadline) {
+        await new Promise(r => setTimeout(r, 25));
+      }
+      assert.ok(existsSync(readyFile), '并发重入用例：子进程与孙进程必须就绪');
+      const { pid: probePid, grandchildPid } = JSON.parse(readFileSync(readyFile, 'utf8'));
+      livePids.add(probePid);
+      livePids.add(grandchildPid);
+      assert.equal(isPidLive(probePid), true);
+      assert.equal(isPidLive(grandchildPid), true);
+
+      const snapshots = [];
+      const cb = onCleanup(({ allExited }) => {
+        snapshots.push({
+          allExited,
+          probeLive: isPidLive(probePid),
+          gcLive: isPidLive(grandchildPid),
+          groupLive: isGroupLive(probePid),
+        });
+      });
+      try {
+        let c1Settled = false;
+        let c2Settled = false;
+        const c1 = cleanupAll();
+        c1.then(() => { c1Settled = true; });
+
+        await new Promise(r => setTimeout(r, 200));
+        assert.equal(isPidLive(grandchildPid), true, 't=200ms 宽限期内忽略 SIGTERM 的孙进程应仍存活');
+        assert.equal(c1Settled, false, 't=200ms c1 不得在孙进程存活时提前结算');
+        assert.equal(snapshots.length, 0, 't=200ms 孙进程仍存活，onCleanup 不得触发');
+
+        const c2 = cleanupAll();
+        c2.then(() => { c2Settled = true; });
+        await new Promise(r => setTimeout(r, 150));
+        assert.equal(isPidLive(grandchildPid), true, 't=350ms 宽限期内孙进程仍存活');
+        assert.equal(c2Settled, false, '并发重入的 c2 严禁在孙进程被 SIGKILL 清空前抢跑返回');
+        assert.equal(snapshots.length, 0, '并发重入的 c2 严禁抢先执行 cleanups.splice(0)');
+
+        const [r1, r2] = await Promise.all([c1, c2]);
+        await spawnPromise.catch(() => {});
+        assert.deepEqual(r1, { allExited: true });
+        assert.deepEqual(r2, { allExited: true });
+        assert.equal(snapshots.length, 1, '并发重入下 onCleanup 只应执行一次');
+        assert.deepEqual(snapshots[0], { allExited: true, probeLive: false, gcLive: false, groupLive: false });
+        assert.equal(isPidLive(probePid), false);
+        assert.equal(isPidLive(grandchildPid), false);
+        assert.equal(isGroupLive(probePid), false);
+      } finally {
+        offCleanup(cb);
+      }
+
+      // single-flight 门控必须在 finally 复位，后续顺序调用可正常执行
+      let ranAfter = false;
+      const cbAfter = onCleanup(() => { ranAfter = true; });
+      try {
+        const r3 = await cleanupAll();
+        assert.deepEqual(r3, { allExited: true });
+        assert.equal(ranAfter, true, 'cleanupAll 完成后门控必须复位，支持后续顺序清理');
+      } finally {
+        offCleanup(cbAfter);
+      }
+    }
+
+    // 2. children.delete 窗口竞态：spawnStream(timeoutMs>0) 超时后直接子进程刚 close（children 已删），
+    //    而忽略 SIGTERM 的孙进程仍在 -pgid 内存活；此时触发 cleanupAll() 必须依赖 activeGroups 等到 SIGKILL 清空
+    {
+      const subDir = join(work, 'window-race');
+      mkdirSync(subDir, { recursive: true });
+      const { childScript, readyFile, gcReadyFile } = writeGrandchildFixture(subDir);
+      const spawnPromise = spawnStream(process.execPath, [childScript], {
+        timeoutMs: 1000,
+        quiet: true,
+        label: 'c5-window-race',
+        env: {
+          ...process.env,
+          BEIMING_TEST_READY_FILE: readyFile,
+          BEIMING_TEST_GC_READY_FILE: gcReadyFile,
+        },
+      });
+      spawnPromise.catch(() => { /* 防断言提前抛错时产生未捕获拒绝 */ });
+      const readyDeadline = Date.now() + 10_000;
+      while (!existsSync(readyFile) && Date.now() < readyDeadline) {
+        await new Promise(r => setTimeout(r, 25));
+      }
+      assert.ok(existsSync(readyFile), '窗口竞态用例：子进程与孙进程应在 timeoutMs 前就绪');
+      const { pid: probePid, grandchildPid } = JSON.parse(readFileSync(readyFile, 'utf8'));
+      livePids.add(probePid);
+      livePids.add(grandchildPid);
+
+      // 等到 timeoutMs 触发 SIGTERM 且直接子进程刚退出（进入 children.delete 后的窗口），同时孙进程仍存活
+      const closeDeadline = Date.now() + 5_000;
+      while (isPidLive(probePid) && Date.now() < closeDeadline) {
+        await new Promise(r => setTimeout(r, 20));
+      }
+      assert.equal(isPidLive(probePid), false, 'timeoutMs 后直接子进程应已响应 SIGTERM 退出');
+      // 留出 50ms 确保 child.on('close') 与 children.delete(child) 已执行完毕
+      await new Promise(r => setTimeout(r, 50));
+      assert.equal(isPidLive(grandchildPid), true, '进入 children.delete 窗口时孙进程应仍忽略 SIGTERM 存活');
+
+      const snapshots = [];
+      const cb = onCleanup(({ allExited }) => {
+        snapshots.push({
+          allExited,
+          probeLive: isPidLive(probePid),
+          gcLive: isPidLive(grandchildPid),
+          groupLive: isGroupLive(probePid),
+        });
+      });
+      try {
+        let settled = false;
+        const c = cleanupAll();
+        c.then(() => { settled = true; });
+        await new Promise(r => setTimeout(r, 150));
+        assert.equal(isPidLive(grandchildPid), true, '窗口内孙进程尚未到 SIGKILL 宽限期，应仍存活');
+        assert.equal(settled, false, 'children 为空但 activeGroups 仍有存活孙进程时，cleanupAll 严禁抢先返回');
+        assert.equal(snapshots.length, 0, '孙进程存活期间严禁提前执行 onCleanup');
+
+        const res = await c;
+        await assert.rejects(spawnPromise, e => e.exitCode === EXIT.TIMEOUT && e.code === 'timeout.process');
+        assert.deepEqual(res, { allExited: true });
+        assert.equal(snapshots.length, 1);
+        assert.deepEqual(snapshots[0], { allExited: true, probeLive: false, gcLive: false, groupLive: false });
+        assert.equal(isPidLive(probePid), false);
+        assert.equal(isPidLive(grandchildPid), false);
+        assert.equal(isGroupLive(probePid), false);
+      } finally {
+        offCleanup(cb);
+      }
+    }
+  } finally {
+    for (const pid of livePids) {
+      try { process.kill(pid, 'SIGKILL'); } catch { /* 已退出 */ }
+      try { process.kill(-pid, 'SIGKILL'); } catch { /* 已退出 */ }
+    }
     rmSync(work, { recursive: true, force: true });
   }
 });
