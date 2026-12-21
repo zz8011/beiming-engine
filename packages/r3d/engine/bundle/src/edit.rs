@@ -126,6 +126,72 @@ mod tests {
         assert!(!own("r3f/input/vanilla.ts") && !own("playable/host/main.tsx") && !own("src/node_modules/pkg/index.js"));
         let _ = std::fs::remove_dir_all(&work);
     }
+
+    /// a home with the SDK's list and two of its modules, and the work folder's copies of them, on its own (the temp
+    /// folder's names are unique per process and call: the tests run on threads). Removed when dropped, panic included
+    struct SdkCopies(PathBuf);
+
+    impl SdkCopies {
+        fn new() -> Self {
+            static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = std::sync::atomic::AtomicU64::fetch_add(&N, 1, std::sync::atomic::Ordering::Relaxed);
+            let d = std::env::temp_dir().join(format!("beiming_r3d-edit-sdk-{}-{}", std::process::id(), n));
+            let home = d.join("home");
+            let sdk = home.join("sdk");
+            let work = d.join("work");
+            let f = |root: &Path, rel: &str, text: &str| {
+                std::fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
+                std::fs::write(root.join(rel), text).unwrap();
+            };
+            f(&sdk, "tsconfig.base.json", r#"{"compilerOptions":{"paths":{"beiming-r3d":["./r3d/src/prelude.ts"],"beiming-r3d/arena":["./video/src/arena.tsx"],"beiming-r3d/*":["./r3d/src/*"],"@beiming-r3d/video":["./video/src/arena.tsx"]}}}"#);
+            f(&sdk, "r3d/src/prelude.ts", "SDK_PRELUDE");
+            f(&sdk, "video/src/arena.tsx", "SDK_ARENA");
+            f(&sdk, "r3d/src/easing.ts", "SDK_EASING");
+            f(&work, "motion/easing.ts", "WORK_EASING");
+            f(&work, "motion/prelude.ts", "WORK_PRELUDE");
+            f(&work, "video/arena.tsx", "WORK_ARENA");
+            Self(d)
+        }
+
+        fn resolve(&self, spec: &str) -> Option<PathBuf> {
+            let work = self.0.join("work");
+            let r = EditResolve::new(Edit { dir: self.0.join("home"), js: self.0.join("home").join("sdk").join("react").join("js"), work: work.clone() });
+            r.sdk_copy(spec).map(|f| f.strip_prefix(&work).unwrap().to_path_buf())
+        }
+    }
+
+    impl Drop for SdkCopies {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// BE-PR305-P2-1: a package's import of the SDK by the engine's package name is the work folder's copy of the
+    /// umbrella (motion/), and a module's is its package's copy (<package>/ beside it, without the src/), where the SDK's
+    /// list (tsconfig.base.json, its hyphen spelled keys) says the module is
+    #[test]
+    fn be_pr305_p2_1_the_sdk_package_name_resolves_to_the_work_copies() {
+        let d = SdkCopies::new();
+        assert_eq!(d.resolve("beiming-r3d"), Some(PathBuf::from("motion").join("prelude.ts")));
+        let arena = || Some(PathBuf::from("video").join("arena.tsx"));
+        assert_eq!(d.resolve("beiming-r3d/arena"), arena());
+        assert_eq!(d.resolve("@beiming-r3d/video"), arena());
+        // a module by the list's `/*` key
+        assert_eq!(d.resolve("beiming-r3d/easing"), Some(PathBuf::from("motion").join("easing.ts")));
+        // a module the list doesn't name, and one the list names without a copy in the work folder
+        for spec in ["beiming-r3d/missing", "beiming-r3d/../video/src/arena", "beiming-r3d/index"] {
+            assert_eq!(d.resolve(spec), None, "{spec}");
+        }
+    }
+
+    /// the SDK's old package name and any other package are left to the resolver: only the engine's names are the SDK's
+    #[test]
+    fn be_pr305_p2_1_the_old_name_and_other_packages_are_not_the_sdk() {
+        let d = SdkCopies::new();
+        for spec in ["raea", "raea/arena", "beiming-raea", "beiming_raea", "@raea/x", "@beiming-raea/x", "beiming-r3d-x", "beiming-r3dx/arena", "lodash", "other-pkg", "other-pkg/index", "@other-pkg/x"] {
+            assert_eq!(d.resolve(spec), None, "{spec}");
+        }
+    }
 }
 
 /// The person's plugins (the beiming_r3d app's Plugins page installs them here with npm): BEIMING_R3D_PLUGINS, else ~/.beiming_r3d/plugins.
