@@ -253,6 +253,7 @@ test('换一份检出重出终渲（有摘要、没有那次的运行目录）�
   const typo = runCli(['review', 'note', 'final', w.rel, '--run', '20261223-020000-abcdef12', '--note', '没有这一版', '--json']);
   assert.equal(typo.code, 2, typo.stderr);
   assert.equal(typo.json.error.code, 'usage.run-unknown');
+  assert.match(typo.json.error.hint, /最近一版/, '说清去掉 --run 会记到哪一版');
   assert.deepEqual(fs.readdirSync(path.join(w.dir, 'review')).sort(), recordsBefore, '不写记录');
 });
 
@@ -386,6 +387,26 @@ function statsFixture() {
   return { root, meta, ids, jia, review, human, seen };
 }
 
+test('打回之后照意见改镜头再重出：打回照样算上一版的结论，片型表不会倒回更早的认可；--issues-file 的相对路径按敲命令时所在的目录算', () => {
+  const w = work();
+  holdLock(w);
+  const [v1, v2] = ['20261221-020000-abcdef12', '20261222-020000-abcdef12'].map(id => fakeFinal(w, id));
+  for (const v of [v1, v2]) writeFinalSummary(w.dir, v.run);
+  const said = (quote, n) => ['--quote', quote, '--source', `测试会话第 ${n} 条`, '--reviewer', '测试用户', '--json'];
+  const ok = runCli(['review', 'approve', 'final', w.rel, '--run', v1.id, ...said('可以，就这版', 11)]);
+  assert.equal(ok.code, 0, ok.stderr);
+  const cwd = fs.mkdtempSync(path.join(TEST_ROOT, 'issues-'));
+  tmpDirs.push(cwd);
+  fs.writeFileSync(path.join(cwd, 'issues.json'), JSON.stringify([{ frame: 40, shot: 'S1', layer: 'edit', problem: '开头停太久', priority: 'P1' }]));
+  const rej = runCli(['review', 'reject', 'final', w.rel, '--run', v2.id, '--issues-file', 'issues.json', '--must-change', '开头缩短', ...said('这版不行，开头太拖', 12)], { env: { BEIMING_CWD: cwd } });
+  assert.equal(rej.code, 0, rej.json?.error?.message || rej.stderr);
+  const file = path.join(w.dir, 'film.json');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replaceAll('"S1"', '"S9"'));
+  assertPastGate(final(w), '上一版已经打回，改了镜头名不该变成没有结论');
+  const row = runCli(['stats', path.dirname(w.real), '--json']).json.data.films.find(f => f.id === w.name);
+  assert.deepEqual([row.approved, row.rejects, row.invalidReviews, row.rejectLayers], [false, 1, 0, { edit: 1 }]);
+});
+
 test('film stats：按路线与作品站分类汇总——作品数、终渲版数、机器 QA 通过版数、用户认可部数、打回条数与集中的层、机器 QA 通过却被打回的清单；没有分类的作品点名', () => {
   const { root, meta, ids } = statsFixture();
   const r = runCli(['stats', root, '--meta', meta, '--json']);
@@ -459,6 +480,21 @@ test('film stats：两版成片指纹相同（内容没变的重出）时，同�
   assert.equal(r.code, 0, r.stderr);
   assert.deepEqual(r.json.data.passedButRejected.map(x => x.runId), [fx.ids[0], twin]);
   assert.match(runCli(['stats', fx.root, '--meta', fx.meta]).stdout, /机器 QA 通过却被用户打回（2 版，1 条打回）/);
+});
+
+test('film stats：读不懂的、属于别的作品的终渲摘要不计入版数，并点名文件；分类表里写了没登记的分类也点名', () => {
+  const fx = statsFixture();
+  const runs = path.join(fx.jia.dir, FINALS_DIR);
+  fs.writeFileSync(path.join(runs, `${fx.ids[1]}.json`), '{ 坏了');
+  fs.copyFileSync(path.join(fx.root, 'bing', FINALS_DIR, `${fx.ids[0]}.json`), path.join(runs, 'from-bing.json'));
+  fs.writeFileSync(fx.meta, JSON.stringify({ families: [{ key: 'paint', title: '手绘与水墨' }], works: { jia: { family: 'paint' }, bing: { family: 'graphik' } } }));
+  const r = runCli(['stats', fx.root, '--meta', fx.meta, '--json']);
+  assert.equal(r.code, 0, r.stderr);
+  const jia = r.json.data.films.find(f => f.id === 'jia');
+  assert.deepEqual([jia.finals, jia.finalsQaPassed], [2, 2], '坏的那份与别的作品的那份都不算');
+  const w = Object.fromEntries(r.json.warnings.map(x => [x.code, x.message]));
+  assert.ok(w['final-summary-skipped'].includes(`${fx.ids[1]}.json`) && w['final-summary-skipped'].includes('from-bing.json'), w['final-summary-skipped']);
+  assert.match(w['family-unknown'], /bing.*graphik/);
 });
 
 test('film stats：目录与 --meta 的相对路径按使用者敲命令时所在的目录算（beiming 入口在仓库根起子进程，敲命令的目录留在 BEIMING_CWD）', () => {

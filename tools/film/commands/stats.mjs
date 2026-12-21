@@ -10,7 +10,7 @@ import path from 'node:path';
 import { usage } from '../lib/exit.mjs';
 import { ROOT, rel } from '../lib/repo.mjs';
 import { ROUTE_INFO, normalizeRoute } from '../lib/spec.mjs';
-import { readFinalSummaries } from '../lib/finals.mjs';
+import { FINALS_DIR, readFinalSummaries } from '../lib/finals.mjs';
 import { productionLib, resolveFilm } from '../lib/gates.mjs';
 import { ISSUE_LAYERS, readReviews, gateVerdict, finalReviewsFor, recordTime } from '../../../engine/production/review.js';
 import { envelope } from '../lib/output.mjs';
@@ -60,8 +60,14 @@ async function filmRow(dir, name, meta, warnings, L) {
   try { raw = readFilmDocument(path.join(dir, 'film.json'), { stripBom: true }).value; } catch (e) { warnings.push({ code: 'film-json-unreadable', message: `${name}/film.json 读不懂（${e.message}）：按路线未知计` }); }
   const id = typeof raw?.id === 'string' && raw.id.trim() ? raw.id : name;
   const family = meta.works[id]?.family ?? meta.works[name]?.family ?? null;
-  const summaries = readFinalSummaries(dir).map(x => x.summary);
-  // 审片记录算不算数与闸门同一口径（lib/gates.mjs 的 resolveFilm）：记录得属于这部作品，问题条目的帧与镜头得在作品里
+  if (family && !meta.families.some(f => f.key === family)) warnings.push({ code: 'family-unknown', message: `分类表里给 ${id} 写的分类「${family}」没有在 families 里登记：按未分类计` });
+  // 读不懂的、属于别的作品的摘要不计入版数，点名说出来（审片记录同样只认属于这部作品的）
+  const own = readFinalSummaries(dir).filter(x => (x.summary.film ?? id) === id);
+  const summaries = own.map(x => x.summary);
+  const runs = path.join(dir, FINALS_DIR);
+  const skipped = isDir(runs) ? fs.readdirSync(runs).filter(n => !n.startsWith('.') && n.endsWith('.json') && !own.some(x => x.name === n)) : [];
+  if (skipped.length) warnings.push({ code: 'final-summary-skipped', message: `${name}/${FINALS_DIR}/ 有 ${skipped.length} 份终渲摘要读不懂或不属于这部作品，没有计入：${skipped.join('、')}` });
+  // 审片记录算不算数与闸门同一口径（lib/gates.mjs 的 resolveFilm）：记录得合格、属于这部作品
   const film = await resolveFilm(L, { dir, id, raw: raw || {} });
   const { records } = readReviews(dir, { film });
   const valid = records.filter(r => r.valid);
@@ -110,7 +116,7 @@ export async function statsCommand(opts, positionals) {
   };
   const types = [...new Set(rows.map(r => r.route))].sort((a, b) => (a === null) - (b === null) || String(a).localeCompare(String(b))).map(route => {
     const mine = rows.filter(r => r.route === route);
-    const families = [...meta.families.map(f => f.key), null].map(key => [key, mine.filter(r => r.family === key)]).filter(([, group]) => group.length)
+    const families = [...new Set(meta.families.map(f => f.key)), null].map(key => [key, mine.filter(r => r.family === key)]).filter(([, group]) => group.length)
       .map(([key, group]) => ({ key, title: familyTitle(key), films: group.map(r => r.id), ...tally(group) }));
     return { route, brand: route ? ROUTE_INFO[route].brand : '路线未知', films: mine.length, ...tally(mine), families };
   });
@@ -145,7 +151,7 @@ export async function statsCommand(opts, positionals) {
     lines.push('', `机器 QA 通过却被用户打回（${new Set(passedButRejected.map(x => `${x.film} ${x.runId}`)).size} 版，${new Set(passedButRejected.map(x => `${x.film} ${x.record}`)).size} 条打回）：`);
     for (const x of passedButRejected) lines.push(`  ${x.film}  ${x.runId}  「${x.quote}」${x.layers.length ? `  层：${x.layers.map(k => ISSUE_LAYERS[k] || k).join('、')}` : '  没有定位到层'}${x.mustChange ? `  下次必须改：${x.mustChange}` : ''}  ${x.record}`);
   }
-  if (unclassified.length) lines.push('', `没有分类的作品 ${unclassified.length} 部（分类表${meta.file ? ` ${rel(meta.file).startsWith('..') ? meta.file : rel(meta.file)} ` : ''}里没有它们，只能分到路线这一层）：${unclassified.join('、')}`);
+  if (unclassified.length) lines.push('', `没有分类的作品 ${unclassified.length} 部（分类表${meta.file ? ` ${rel(meta.file).startsWith('..') ? meta.file : rel(meta.file)} ` : ''}没有给它们定下登记过的分类，只能分到路线这一层）：${unclassified.join('、')}`);
   if (warnings.length) lines.push('', ...warnings.map(w => `[警告] ${w.message}`));
   return {
     env: envelope({ command: 'film stats', outputs: [], warnings, data: { root: shownRoot, meta: meta.file ? (rel(meta.file).startsWith('..') ? meta.file : rel(meta.file)) : null, totals, types, passedButRejected, unclassified, films } }),

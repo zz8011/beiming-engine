@@ -1653,11 +1653,13 @@
     {
       "name": "BEIMING_CWD",
       "group": "命令约定（tools/lib）",
-      "purpose": "统一入口 beiming 在仓库根起子命令时，把使用者敲命令时所在的目录放在这里；beiming mcp setup cursor 往这个目录写 .cursor/mcp.json，登记命令也在这里执行；beiming plugin add 的相对目录按它算。由 beiming 设置，不要手动设",
+      "purpose": "统一入口 beiming 在仓库根起子命令时，把使用者敲命令时所在的目录放在这里；beiming mcp setup cursor 往这个目录写 .cursor/mcp.json，登记命令也在这里执行；beiming plugin add 的相对目录按它算，beiming film stats 的目录与 --meta、beiming film review 的 --issues-file 也是。由 beiming 设置，不要手动设",
       "default": "由 beiming 设置（直接跑 node tools/mcp-setup.mjs 或 beiming/api/plugin-cli.mjs 时取当前目录）",
       "readBy": [
         "tools/mcp-setup.mjs",
-        "beiming/api/plugin-cli.mjs"
+        "beiming/api/plugin-cli.mjs",
+        "tools/film/commands/stats.mjs",
+        "tools/film/commands/review.mjs"
       ]
     },
     {

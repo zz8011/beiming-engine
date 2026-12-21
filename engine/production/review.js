@@ -14,7 +14,8 @@
 //
 // 接口：
 //   buildReview(input, { now })        由命令行参数拼出记录：算所看文件的 sha256、冻结镜头表 / 风格版本
-//   validateReview(record, { film })   → { ok, diagnostics }
+//   validateReview(record, { film, stored })  → { ok, diagnostics }；帧与镜头在不在作品里只在写记录时核对，stored = true（读回已写下的记录）不核对：
+//                                      打回之后照意见改了镜头表，那条打回照样算数
 //   writeReview(filmDir, record)       原子地新建 review/<闸>-<YYYY-MM-DD>[-n].json，不覆盖已有记录，返回 { path, sha256 }
 //   readReviews(filmDir, { film })     → { records: [{ file, name, record, valid, diagnostics }], diagnostics }（含 waivers.json 的每一条，name 写成 waivers.json#<序号>）
 //   recordTime(record)                 写记录的时间（at；旧记录的 recordedAt 也认）
@@ -57,7 +58,8 @@ const PRIVATE_PATH = /(\/Users\/[^/\s]+|\/home\/[^/\s]+|[A-Za-z]:\\Users\\|~\/\.
 
 // ───────────────────────── 校验 ─────────────────────────
 
-export function validateReview(record, { film = null } = {}) {
+export function validateReview(record, { film = null, stored = false } = {}) {
+  const placed = stored ? null : film;
   const diagnostics = [];
   const err = (code, path, message, hint = '') => diagnostics.push({ level: 'error', code, path, message, hint });
   const warn = (code, path, message, hint = '') => diagnostics.push({ level: 'warning', code, path, message, hint });
@@ -140,12 +142,12 @@ export function validateReview(record, { film = null } = {}) {
     if (!Array.isArray(record.shots)) err('review-shots', 'shots', 'shots 是逐镜结论 [{ id, verdict, note }]');
     else record.shots.forEach((s, i) => {
       if (!isObj(s) || !isStr(s.id) || !VERDICTS.includes(s.verdict)) err('review-shots', `shots[${i}]`, `每镜写 { id, verdict: ${VERDICTS.join(' | ')}, note }`);
-      else if (film && !film.shots.some(x => x.id === s.id)) err('review-shots', `shots[${i}].id`, `作品里没有镜头 ${s.id}`);
+      else if (placed && !placed.shots.some(x => x.id === s.id)) err('review-shots', `shots[${i}].id`, `作品里没有镜头 ${s.id}`);
     });
   }
   if (record.issues !== undefined) {
     if (!Array.isArray(record.issues)) err('review-issues', 'issues', 'issues 是问题条目数组（见 docs/creative-review/issue.schema.json）');
-    else record.issues.forEach((x, i) => diagnostics.push(...validateIssue(x, { film, path: `issues[${i}]` })));
+    else record.issues.forEach((x, i) => diagnostics.push(...validateIssue(x, { film: placed, path: `issues[${i}]` })));
   }
   if (record.scores !== undefined) {
     if (!isObj(record.scores)) err('review-scores', 'scores', 'scores 是 { 维度 id: 1–10 }');
@@ -283,7 +285,7 @@ export function readReviews(filmDir, { film = null } = {}) {
       records.push({ file, name, record: null, valid: false, diagnostics: [{ level: 'error', code: r.code, path: `review/${name}`, message: r.message, hint: '' }] });
       continue;
     }
-    const v = validateReview(r.value, { film });
+    const v = validateReview(r.value, { film, stored: true });
     const gateFromName = name.split('-')[0];
     if (r.value?.gate && r.value.gate !== gateFromName) v.diagnostics.push({ level: 'error', code: 'review-gate-name', path: `review/${name}`, message: `文件名是 ${gateFromName}，记录里写的是 ${r.value.gate}`, hint: '' });
     const valid = !v.diagnostics.some(d => d.level === 'error');
@@ -311,7 +313,7 @@ function readWaiversFile(file, { film, records, diagnostics }) {
     if (!isObj(w)) { records.push({ file, name, record: null, valid: false, diagnostics: [{ level: 'error', code: 'review-invalid', path: `review/${name}`, message: '每条豁免是一个对象', hint: '' }] }); return; }
     // 文件就在作品的 review/ 里：作品 id 与版本号可以省略
     const record = { schemaVersion: REVIEW_SCHEMA_VERSION, decision: 'waive', ...(film?.id ? { film: film.id } : {}), ...w };
-    const v = validateReview(record, { film });
+    const v = validateReview(record, { film, stored: true });
     if (w.decision !== undefined && w.decision !== 'waive') v.diagnostics.push({ level: 'error', code: 'review-waivers-decision', path: `review/${name}`, message: `${WAIVERS_FILE} 里只放豁免（decision = waive），这里是 ${w.decision}`, hint: '认可与否定写成单独的 review/<闸>-<日期>.json' });
     records.push({ file, name, record, valid: !v.diagnostics.some(d => d.level === 'error'), diagnostics: v.diagnostics });
   });

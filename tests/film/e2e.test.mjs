@@ -371,4 +371,13 @@ test('automatic delivery: final succeeds without review records and still runs m
   assert.equal(stats.code, 0, stats.stderr);
   const mine = stats.json.data.films.find(f => f.id === w.name);
   assert.deepEqual([mine.route, mine.finals, mine.finalsQaPassed, mine.reviews, mine.rejects], ['c', 2, 2, 1, 0]);
+  // 机器 QA 没过的终渲也留摘要，报错提示里说清写到了哪
+  if (STUB_QA) {
+    assert.equal(runCli(['review', 'note', 'final', w.rel, '--run', run3.runId, '--note', '代理检查通过', '--json'], opts(sysTmp())).code, 0);
+    const o = opts(sysTmp());
+    const failed = runCli(['build', w.rel, '--final', '--json'], { ...o, env: { ...o.env, QA_STUB_FAIL: '1' } });
+    assert.equal(failed.json.error.code, 'contract.qa-failed', failed.stderr.slice(-1500));
+    const added = fs.readdirSync(path.join(w.dir, 'review', 'runs')).find(n => ![`${run.runId}.json`, `${run3.runId}.json`].includes(n));
+    assert.ok(added && failed.json.error.hint.includes(`${w.rel}/review/runs/${added}`), failed.json.error.hint);
+  }
 });

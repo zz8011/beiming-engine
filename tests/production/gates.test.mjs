@@ -304,6 +304,20 @@ test('记录只增不改：同一天同一道闸第二条记录写成 -2，原�
   } finally { t.cleanup(); }
 });
 
+test('打回之后照意见改了镜头表：那条打回照样算数（帧与镜头只在写记录时核对）；写记录时镜头不在作品里照旧拒绝', () => {
+  const t = tempFilm(minimalFilm());
+  try {
+    record(t.dir, 'look', 'waive', { quote: '跳过风格帧。' });
+    record(t.dir, 'look', 'reject', { quote: '第二镜太长，还是要看风格帧。', rejectedOn: ['style'], mustChange: '第二镜缩短', shots: [{ id: 'S2', verdict: 'fail' }], issues: [{ frame: 90, shot: 'S2', layer: 'edit', problem: '第二镜太长', priority: 'P1' }] });
+    writeFileSync(join(t.dir, 'film.json'), JSON.stringify(minimalFilm({ output: { ...minimalFilm().output, frameCount: 72 }, shots: [{ id: 'S1', in: 0, out: 48 }, { id: 'S9', in: 48, out: 72 }], events: [] })));
+    const film = loadFilm(t.dir).film;
+    const { records } = readReviews(t.dir, { film });
+    assert.deepEqual(records.map(r => r.valid), [true, true], JSON.stringify(records.map(r => codesOf(r))));
+    assert.equal(gateVerdict(records, 'look', film).status, 'rejected', '不能退回到更早的那条豁免');
+    assert.throws(() => record(t.dir, 'look', 'reject', { quote: '还是不行', issues: [{ frame: 0, shot: 'S2', layer: 'edit', problem: '太长', priority: 'P1' }] }), /issue-shot/);
+  } finally { t.cleanup(); }
+});
+
 test('命令行：review 原样记录用户原话与所看文件的 sha256；不合格的记录不写文件；--dry-run 不写', () => {
   const t = tempFilm(minimalFilm(), { 'stills/a.png': 'STILL-A' });
   try {

@@ -82,7 +82,7 @@ function parseIssues(raw) {
 function readIssuesFile(file) {
   if (!file) return undefined;
   let text;
-  try { text = fs.readFileSync(path.resolve(file), 'utf8').replace(/^\uFEFF/, ''); } catch (e) { throw usage(`--issues-file 读不了：${file}（${e.code === 'ENOENT' ? '文件不存在' : e.code || e.message}）`, '给一个 JSON 文件，内容是问题条目数组'); }
+  try { text = fs.readFileSync(path.resolve(process.env.BEIMING_CWD || process.cwd(), file), 'utf8').replace(/^\uFEFF/, ''); } catch (e) { throw usage(`--issues-file 读不了：${file}（${e.code === 'ENOENT' ? '文件不存在' : e.code || e.message}）`, '给一个 JSON 文件，内容是问题条目数组'); }
   const bad = why => new FilmError(EXIT.CONTRACT, 'issues-invalid', `--issues-file ${why}：${file}`, '内容是问题条目数组，例：[{ "frame": 72, "layer": "text", "problem": "片名停留不足", "priority": "P1" }]；字段见 docs/creative-review/issue.schema.json');
   let v;
   try { v = JSON.parse(text); } catch { throw bad('不是合法 JSON'); }
@@ -104,7 +104,7 @@ function findRun(film, outRoot, gate, runId) {
   try { run = JSON.parse(fs.readFileSync(path.join(dir, 'run.json'), 'utf8')); } catch {
     // 换了一份检出：那次终渲的运行目录不在本机，但随作品提交的摘要在——按摘要里的成片指纹绑定
     const summary = summaries.find(x => x.runId === id);
-    if (!summary) throw new FilmError(EXIT.USAGE, 'run-unknown', `找不到运行 ${id}（${rel(dir)}/run.json）`);
+    if (!summary) throw new FilmError(EXIT.USAGE, 'run-unknown', `找不到运行 ${id}（${rel(dir)}/run.json）`, gate === 'final' ? '核对版号：本机的运行目录和随作品提交的终渲摘要里都没有它。不带 --run 时 note 会记到最近一版，不是这一版' : undefined);
     if (summary.qa?.status !== 'passed') throw new FilmError(EXIT.CONTRACT, 'run-not-passed', `运行 ${id} 的机器 QA 是 ${summary.qa?.status || 'not-run'}，不能拿来审`, '终渲要先过机器 QA 门；修好后重新终渲');
     const base = pathBaseOf(film);
     return { id, dir: null, run: null, reviewed: summary.files.map(f => ({ path: path.relative(base, path.join(dir, f.file)).split(path.sep).join('/'), sha256: f.sha256, kind: kindOfFile(f.file) })) };
