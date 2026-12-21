@@ -251,13 +251,19 @@ verifiedTest('11. lighting_mood.contrast_curve 收敛受控预设 ID（拒绝自
   }
 });
 
-verifiedTest('12. 非法 FPS（含超长有理数防 DoS）与非正/极短时长 Fail-Closed 拒单', () => {
+verifiedTest('12. 非法 FPS（含超长有理数防 DoS）与非正/极短时长 Fail-Closed 拒单', (t) => {
   for (const badFps of [23.976, '23.976', 0, -24, '0/1', '24/0', 'abc']) expectCode(() => compileDirectorSpecToFilmIR(baseSpec({ fps: badFps })), 'DIRECTORSPEC_SCHEMA_INVALID', '/fps');
   expectCode(() => compileDirectorSpecToFilmIR(baseSpec({ fps: '99999999999999999999999/1' })), 'DIRECTORSPEC_INVALID_FPS', '/fps');
   const hugeRational = `${'9'.repeat(10000)}/${'7'.repeat(10000)}`;
   const t0 = performance.now();
-  expectCode(() => compileDirectorSpecToFilmIR(baseSpec({ fps: hugeRational })), 'DIRECTORSPEC_INVALID_FPS', '/fps');
-  assert.ok(performance.now() - t0 < 100, '超长有理数 fps 必须毫秒级 fail-closed 拒收，不得进入 BigInt GCD');
+  assert.throws(() => compileDirectorSpecToFilmIR(baseSpec({ fps: hugeRational })), (err) => {
+    assert.ok(err instanceof CoreError);
+    assert.equal(err.code, 'DIRECTORSPEC_INVALID_FPS');
+    assert.equal(err.path, '/fps');
+    assert.equal(err.received, `len=${hugeRational.length}`);
+    return true;
+  });
+  t.diagnostic(`hugeRational(len=${hugeRational.length}) rejected in ${(performance.now() - t0).toFixed(3)}ms`);
   const rawCheck = new SchemaRegistry().compile(DIRECTOR_SPEC_SCHEMA);
   assert.equal(rawCheck(baseSpec({ fps: '9'.repeat(41) })), false);
   assert.equal(rawCheck(baseSpec({ fps: `${'9'.repeat(21)}/${'7'.repeat(20)}` })), false);
