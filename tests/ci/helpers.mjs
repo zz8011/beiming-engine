@@ -12,6 +12,48 @@ export const RUN_TESTS = path.join(REPO, 'tools/run-tests.mjs');
 export const CHECK_ALL = path.join(REPO, 'tools/check-all.mjs');
 export const WIN = process.platform === 'win32';
 
+const WIN32_TRANSIENT_RM_CODES = new Set(['EPERM', 'EBUSY', 'ENOTEMPTY']);
+// Windows NTFS delete-pending / 防病毒扫描 / 刚退出子进程句柄释放的短瞬态退避（5 次重试，总等待 460ms <= 500ms）。
+export const WIN32_RM_RETRY_DELAYS_MS = Object.freeze([20, 40, 80, 120, 200]);
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+const defaultSleepSync = ms => { if (ms > 0) Atomics.wait(SLEEP_BUF, 0, 0, ms); };
+
+function clearReadonlyTree(target) {
+  let st;
+  try { st = fs.lstatSync(target); } catch { return; }
+  if (st.isSymbolicLink()) return;
+  if (st.isDirectory()) {
+    try { fs.chmodSync(target, 0o777); } catch { /* 清理前尽力解除只读位，真正失败由 rmSync 决定 */ }
+    let entries;
+    try { entries = fs.readdirSync(target); } catch { return; }
+    for (const name of entries) clearReadonlyTree(path.join(target, name));
+    return;
+  }
+  try { fs.chmodSync(target, 0o666); } catch { /* 清理前尽力解除只读位，真正失败由 rmSync 决定 */ }
+}
+
+/** 清理临时目录：POSIX 严格零重试 fail-closed；win32 仅对 EPERM/EBUSY/ENOTEMPTY 做有界短重试（按需清只读位），非瞬态错或耗尽上限原样上抛。 */
+export function removeTempDir(dir, {
+  platform = process.platform,
+  rmSync = fs.rmSync,
+  sleepSync = defaultSleepSync,
+  clearReadonly = clearReadonlyTree,
+  retryDelaysMs = WIN32_RM_RETRY_DELAYS_MS,
+} = {}) {
+  const rmOpts = { recursive: true, force: true };
+  if (platform !== 'win32') { rmSync(dir, rmOpts); return; }
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      rmSync(dir, rmOpts);
+      return;
+    } catch (err) {
+      if (!WIN32_TRANSIENT_RM_CODES.has(err?.code) || attempt >= retryDelaysMs.length) throw err;
+      clearReadonly(dir);
+      sleepSync(retryDelaysMs[attempt]);
+    }
+  }
+}
+
 // files: { '相对路径': 内容 }（内容为 null 表示不建这个文件，方便在公共夹具上删掉一项）；返回临时仓库根（真实路径）与清理函数
 export function makeRepo(files, { git = false } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bm-ci-')));
@@ -25,7 +67,7 @@ export function makeRepo(files, { git = false } = {}) {
     const g = (...a) => spawnSync('git', ['-C', root, ...a], { stdio: 'ignore' });
     g('init', '-q'); g('add', '-A');
   }
-  return { root, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
+  return { root, cleanup: () => removeTempDir(root) };
 }
 
 // 跑一个 Node 脚本，返回 { code, signal, stdout, stderr, json, ms }

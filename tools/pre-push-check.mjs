@@ -13,6 +13,7 @@ import { classifyCiPaths, routeChanges } from '../tests/ci/ci-filter.mjs';
 import { which } from './env/lib/proc.mjs';
 import { candidates as pyCandidates } from '../core/foundation/python.mjs';
 import { CliError, defineCommand, isMain, runCli } from '../core/foundation/cli.mjs';
+import { groupAlive } from '../core/foundation/proc.mjs';
 import { runRules as runEnvRules } from './repo-check/rules/env/index.mjs';
 
 export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -474,23 +475,30 @@ function gitWithDeadline(args, deadline, { cwd = REPO, input = null } = {}) {
     });
     live.add(child);
     const outChunks = [], errChunks = [];
-    let settled = false;
+    let settled = false, terminating = false;
+    const { exitedPromise, closedPromise } = trackChildLifecycle(child);
     const finish = r => { clearTimeout(timer); live.delete(child); if (!settled) { settled = true; resolve(r); } };
     const timer = setTimeout(() => {
+      if (settled || terminating) return;
+      terminating = true;
       killTree(child);
       child.stdin?.destroy();
       child.stdout.destroy();
       child.stderr.destroy();
-      finish({ ok: false, code: null, timedOut: true, stdout: Buffer.concat(outChunks), stderr: Buffer.concat(errChunks).toString('utf8'), error: '超过剩余预算，已终止' });
+      void reapChildTree(child, exitedPromise, closedPromise).finally(() => finish({ ok: false, code: null, timedOut: true, stdout: Buffer.concat(outChunks), stderr: Buffer.concat(errChunks).toString('utf8'), error: '超过剩余预算，已终止' }));
     }, Math.max(0, deadline - Date.now()));
     child.stdout.on('data', d => outChunks.push(d));
     child.stderr.on('data', d => errChunks.push(d));
-    child.on('error', e => finish({
-      ok: false, code: null, timedOut: false,
-      stdout: Buffer.concat(outChunks), stderr: Buffer.concat(errChunks).toString('utf8'),
-      error: e.code === 'ENOENT' ? '找不到 git 命令' : `git ${args[0]} 没跑完：${e.message}`,
-    }));
+    child.on('error', e => {
+      if (terminating) return;
+      finish({
+        ok: false, code: null, timedOut: false,
+        stdout: Buffer.concat(outChunks), stderr: Buffer.concat(errChunks).toString('utf8'),
+        error: e.code === 'ENOENT' ? '找不到 git 命令' : `git ${args[0]} 没跑完：${e.message}`,
+      });
+    });
     child.on('close', code => {
+      if (terminating) return;
       const stdout = Buffer.concat(outChunks);
       const stderr = Buffer.concat(errChunks).toString('utf8');
       if (code === 0) finish({ ok: true, code: 0, timedOut: false, stdout, stderr, error: null });
@@ -890,11 +898,48 @@ const live = new Set();
 /** 子进程的环境：去掉 NODE_TEST_CONTEXT。硬包本身被测试嵌套调用时（端到端回归），这个变量会让里面再起的 node --test
  *  以为自己在测试文件里递归调用 run()，一个文件都不跑、还退出 0。 */
 export const childEnv = () => { const e = { ...process.env }; delete e.NODE_TEST_CONTEXT; return e; };
-// 结束整棵进程树（对齐 tools/run-tests.mjs 的 killTree）：POSIX 下子进程是进程组长（detached），向整组发信号，孙进程一起结束；
-// Windows 用 taskkill.exe /PID <pid> /T /F。子进程自己已经退出、孙进程还攥着管道时也要向整组补一刀，所以这里不先判它退没退。
+const REAP_TIMEOUT_MS = 1500;
+const REAP_POLL_MS = 10;
+
+function trackChildLifecycle(child) {
+  const exitedPromise = new Promise(res => {
+    child.once('exit', res);
+    child.once('error', res);
+  });
+  const closedPromise = new Promise(res => {
+    child.once('close', res);
+    child.once('error', res);
+  });
+  return { exitedPromise, closedPromise };
+}
+
+// 强杀后有界等待主子进程退出/close（Windows 释放 CWD 与文件句柄）及 POSIX 进程组清空，防止调用方在进程收尸前删临时目录撞 EPERM。
+export async function reapChildTree(child, exitedPromise, closedPromise, { timeoutMs = REAP_TIMEOUT_MS } = {}) {
+  const pid = child?.pid;
+  const deadline = performance.now() + timeoutMs;
+  const remaining = () => Math.max(0, deadline - performance.now());
+  if (remaining() > 0) {
+    let capTimer;
+    await Promise.race([
+      Promise.all([exitedPromise, closedPromise]),
+      new Promise(r => { capTimer = setTimeout(r, remaining()); }),
+    ]);
+    clearTimeout(capTimer);
+  }
+  if (process.platform !== 'win32' && pid) {
+    while (groupAlive(pid) && remaining() > 0) {
+      await new Promise(r => setTimeout(r, Math.min(REAP_POLL_MS, remaining())));
+    }
+  }
+}
+
+// 结束整棵进程树（对齐 tools/run-tests.mjs 的 killTree）：
+// POSIX 下子进程是进程组长（detached），向整组 -pid 发信号（即使主子进程已退、孙进程仍攥管道也能清掉整组）；
+// Windows 下主子进程已退出时直接返回以防 PID 复用误杀，否则用 taskkill.exe /PID <pid> /T /F 结束整棵树。
 export function killTree(child, signal = 'SIGKILL') {
   if (!child || !child.pid) return;
   if (process.platform === 'win32') {
+    if (child.exitCode !== null || child.signalCode !== null) return;
     const res = spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 15000 });
     if (res.error || (res.status !== 0 && child.exitCode === null && child.signalCode === null)) { try { child.kill('SIGKILL'); } catch { /* 已退出 */ } }
     return;
@@ -908,33 +953,33 @@ export function runWithDeadline(args, deadline, { bin = process.execPath, env = 
   return new Promise(resolve => {
     const child = spawn(bin, args, { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
     live.add(child);
-    let out = '', settled = false, timer;
+    let out = '', settled = false, terminating = false, timer;
+    const { exitedPromise, closedPromise } = trackChildLifecycle(child);
     const collect = d => { out += d; };
     child.stdout.on('data', collect);
     child.stderr.on('data', collect);
-    const onAbort = () => {
-      if (settled) return;
-      killTree(child);
-      child.stdout.destroy();
-      child.stderr.destroy();
-      finish({ code: null, out: `${out}\n已取消\n` });
-    };
     const finish = r => {
       clearTimeout(timer);
       if (signal) signal.removeEventListener('abort', onAbort);
       live.delete(child);
       if (!settled) { settled = true; resolve(r); }
     };
-    if (signal) signal.addEventListener('abort', onAbort, { once: true });
-    timer = setTimeout(() => {
+    const terminate = reason => {
+      if (settled || terminating) return;
+      terminating = true;
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
       killTree(child);
-      // 不等 close：逃出进程组的孙进程只要还攥着管道，close 就永远不来；销毁管道后它们再写就 EPIPE
+      // 先销毁管道防逃逸孙进程无限卡住 close，再有界等待子进程退出与进程组清空后再返回。
       child.stdout.destroy();
       child.stderr.destroy();
-      finish({ code: null, out: `${out}\n超过剩余预算，已终止\n` });
-    }, Math.max(0, deadline - Date.now()));
-    child.on('error', e => finish({ code: null, out: `${out}\n启动失败：${e.message}\n` }));
-    child.on('close', code => finish({ code, out }));
+      void reapChildTree(child, exitedPromise, closedPromise).finally(() => finish({ code: null, out: `${out}\n${reason}\n` }));
+    };
+    const onAbort = () => terminate('已取消');
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    timer = setTimeout(() => terminate('超过剩余预算，已终止'), Math.max(0, deadline - Date.now()));
+    child.on('error', e => { if (!terminating) finish({ code: null, out: `${out}\n启动失败：${e.message}\n` }); });
+    child.on('close', code => { if (!terminating) finish({ code, out }); });
   });
 }
 
