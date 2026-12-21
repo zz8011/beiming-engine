@@ -12,7 +12,7 @@ node --test tools/lookdev-spectral/test/*.test.mjs
 
 ## 许可审计（`license-audit.mjs` / `pbr-index.mjs`）
 
-每条记录必须带 `code_license`、`asset_or_weights_license`、`dep_model_licenses`、`geo_restrictions` 四栏。空 / null / 未知一律拒收；命中黑名单（含 `non-commercial`、`research-only`、`gpl-3.0`、`agpl` 等）硬拦截；`pbr-asset` 的资产许可只认 `CC0-1.0`，工具只认 `MIT` / `Apache-2.0` / `BSD-3-Clause`（及 `CC0-1.0`）；声明了地域限制的拒收；0 条记录判不通过。`pbr-index.mjs` 在审计通过后按类别、平均色 / 亮度、高频纹理描述子（`hf`，0..1）确定性排名取 Top-K，整张索引只要有一条违规就拒绝检索。
+每条记录必须带 `code_license`、`asset_or_weights_license`、`dep_model_licenses`、`geo_restrictions` 四栏。空 / null / 未知一律拒收；命中黑名单（含 `non-commercial`、`research-only`、`gpl-3.0`、`agpl` 等）硬拦截；`pbr-asset` 的资产许可只认 `CC0-1.0`，工具的 `code_license` 只认 `MIT` / `Apache-2.0` / `BSD-3-Clause`（`CC0-1.0` 不算工具代码许可）；声明了地域限制的拒收；0 条记录判不通过。`pbr-index.mjs` 在审计通过后按类别、平均色 / 亮度、高频纹理描述子（`hf`，0..1）确定性排名取 Top-K，整张索引只要有一条违规就拒绝检索。
 
 ## 频谱评估（`spectral.mjs`）
 

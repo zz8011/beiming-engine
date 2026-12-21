@@ -33,7 +33,8 @@ export function auditRecord(rec) {
   for (const text of scanned) { const hit = blocked(text); if (hit) why.push(`blocklist:${hit.slice(1, -1)}`); }
   const okLic = (f, allowed, allowNone) => lic(f).every(x => allowed.has(x) || (allowNone && x === 'none'));
   const assetOk = kind === 'pbr-asset' ? lic('asset_or_weights_license').every(x => x === 'cc0-1.0') : okLic('asset_or_weights_license', new Set([...OSS, 'cc0-1.0']), true);
-  if (!okLic('code_license', new Set([...OSS, 'cc0-1.0']))) why.push('code_license:not-allowlisted');
+  // 工具的代码许可只认开源工具白名单；CC0 是资产 / 数据的许可，不能当工具代码许可放行
+  if (!okLic('code_license', kind === 'tool' ? OSS : new Set([...OSS, 'cc0-1.0']))) why.push('code_license:not-allowlisted');
   if (!assetOk) why.push('asset_or_weights_license:not-allowlisted');
   if (!okLic('dep_model_licenses', new Set([...OSS, 'cc0-1.0']), true)) why.push('dep_model_licenses:not-allowlisted');
   if (!lic('geo_restrictions').every(x => x === 'none')) why.push('geo_restrictions:restricted');

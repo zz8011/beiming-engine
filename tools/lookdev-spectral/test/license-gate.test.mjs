@@ -80,3 +80,14 @@ test('负向：null / 数组 / 非对象 PBR 查询在解引用前被拒', () =>
   for (const q of [null, [], 'rock', 5]) assert.throws(() => searchPbrIndex(index, q), /query 必须是对象/, JSON.stringify(q));
   assert.equal(searchPbrIndex(index, undefined, 1).length, 1);
 });
+
+test('负向：工具的 code_license 不得是 CC0-1.0，PBR 资产仍可', () => {
+  assert.ok(auditRecord(tool({ code_license: 'CC0-1.0' })).includes('code_license:not-allowlisted'));
+  assert.equal(auditRecord(rec({ code_license: 'CC0-1.0' })).length, 0);
+});
+
+test('负向：非字符串 category 在过滤前被拒，null / undefined 视为不过滤', () => {
+  for (const category of [5, {}, [], true, ['rock']]) assert.throws(() => searchPbrIndex(index, { category }), /category 必须是字符串/, JSON.stringify(category));
+  assert.equal(searchPbrIndex(index, { category: null }, 10).length, 3);
+  assert.equal(searchPbrIndex(index, { category: undefined }, 10).length, 3);
+});
