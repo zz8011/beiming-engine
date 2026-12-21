@@ -305,7 +305,9 @@ export function attachGracefulClose(server, controlPlane) {
         .then(() => controlPlane?.flush?.())
         .then(() => { if (closeError) throw closeError; })
         .finally(() => {
-          if (drain === gate) { drain = null; rawEmit.call(server, 'close'); }
+          // 每个生命周期放行自己的事件：即使 flush 期间已重新 listen() 并再次 close()，旧事件也不丢。
+          if (drain === gate) drain = null;
+          rawEmit.call(server, 'close');
         });
       gate.done.catch(() => {});
       drain = gate;

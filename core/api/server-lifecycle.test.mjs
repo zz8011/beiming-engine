@@ -334,6 +334,30 @@ test('并发 close() 只发 1 次 close 事件，重新 listen() 后不被上一
   assert.equal(server.listening, true);
 });
 
+test('flush 未完成时重新 listen() 并再次 close()：两个生命周期各发 1 次 close 事件', async (t) => {
+  const slowFlush = Promise.withResolvers();
+  let flushes = 0;
+  const controlPlane = { async flush() { if (++flushes === 1) await slowFlush.promise; } };
+  const server = attachGracefulClose(http.createServer(), controlPlane);
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  let closeEvents = 0;
+  server.on('close', () => { closeEvents += 1; });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  const firstClosed = new Promise((resolve) => server.close(resolve));
+  for (let i = 0; i < 10 && flushes === 0; i++) await nextTurn();
+  assert.equal(flushes, 1, '前置：第一次停机已进入 flush');
+  assert.equal(server.listening, false, '前置：HTTP 监听已关');
+  assert.equal(closeEvents, 0, 'flush 未完成前不发 close');
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const secondClosed = new Promise((resolve) => server.close(resolve));
+  slowFlush.resolve();
+  await Promise.all([firstClosed, secondClosed]);
+  assert.equal(closeEvents, 2, '两次停机各放行自己的 close 事件，旧事件不得因重新 listen() 而丢失');
+  assert.equal(flushes, 2);
+});
+
 test('同一份作业连着落盘两次：先发的写得慢，也盖不掉后发的状态', async (t) => {
   const dataDir = await directory(t);
   const rename = fs.rename.bind(fs);
