@@ -358,3 +358,14 @@ export function build({ THREE, width, height, renderer }) {
   const occluded = await plane.probe('synthetic_checks', { shotId: 's01', frame: 3, maxWidth: 320 });
   assert.ok(occluded.meta.warnings.includes('lowVisible'), `被遮挡 hero 应触发 lowVisible，实际 ${JSON.stringify(occluded.meta)}`);
 });
+
+test('BE-PR262-P2-5：rgba8ToLinearFloat32 拒绝长度非 4 的整数倍缓冲区', () => {
+  assert.equal(rgba8ToLinearFloat32(new Uint8Array(0)).length, 0);
+  for (const badLen of [1, 2, 3, 5, 7]) {
+    assert.throws(
+      () => rgba8ToLinearFloat32(new Uint8Array(badLen)),
+      (err) => err instanceof RangeError && err.message.includes('4 的整数倍'),
+      `len=${badLen} 必须抛 RangeError`,
+    );
+  }
+});

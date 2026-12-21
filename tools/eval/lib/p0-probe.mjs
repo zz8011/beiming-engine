@@ -2,7 +2,7 @@
 // 遵守 beiming/kernel/guard.mjs：不静态 import beiming/* 或 core/api/*，仅引 core/backends/webgpu/host.mjs（D23 放行）。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -379,7 +379,33 @@ export async function runSingleSceneProbe({ sceneFile, taskId, arm = 'treatment'
   return { taskId: task.id, arm, frames };
 }
 
-function runExternalAgent(cmdTemplate, ctx, timeoutMs = 180_000) {
+function reapProcessTree(child) {
+  if (!child?.pid) return;
+  if (process.platform === 'win32') {
+    try {
+      const res = spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 10_000,
+      });
+      if (res.error || (res.status !== 0 && res.status !== 128)) {
+        try { child.kill('SIGKILL'); } catch { /* 已退出 */ }
+      }
+    } catch {
+      try { child.kill('SIGKILL'); } catch { /* 已退出 */ }
+    }
+    return;
+  }
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch (err) {
+    if (err?.code !== 'ESRCH') {
+      try { child.kill('SIGKILL'); } catch { /* 已退出 */ }
+    }
+  }
+}
+
+export function runExternalAgent(cmdTemplate, ctx, timeoutMs = 180_000) {
   const expanded = cmdTemplate
     .replaceAll('{workspace}', ctx.workspace)
     .replaceAll('{promptFile}', ctx.promptFile)
@@ -400,18 +426,30 @@ function runExternalAgent(cmdTemplate, ctx, timeoutMs = 180_000) {
   };
   return new Promise((resolve) => {
     const t0 = performance.now();
-    const child = spawn(expanded, { cwd: ctx.workspace, env, shell: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(expanded, {
+      cwd: ctx.workspace,
+      env,
+      shell: true,
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
     let stdout = '';
     let stderr = '';
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, timeoutMs);
+    let settled = false;
+    const finish = (exitCode) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ exitCode: exitCode ?? 1, timedOut, wallMs: Math.round(performance.now() - t0), stdout, stderr });
+    };
+    const timer = setTimeout(() => { timedOut = true; reapProcessTree(child); }, timeoutMs);
     timer.unref?.();
     child.stdout.on('data', (c) => { stdout += c.toString('utf8'); });
     child.stderr.on('data', (c) => { stderr += c.toString('utf8'); });
-    child.once('close', (code) => {
-      clearTimeout(timer);
-      resolve({ exitCode: code ?? 1, timedOut, wallMs: Math.round(performance.now() - t0), stdout, stderr });
-    });
+    child.once('error', (err) => { stderr += String(err?.message || err); finish(1); });
+    child.once('close', finish);
   });
 }
 

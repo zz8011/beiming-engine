@@ -22,6 +22,7 @@ const GIT_SHA1_RE = /^[0-9a-f]{40}$/i;
 const HEX64_RE = /^[0-9a-f]{64}$/;
 const THEME_REL_PATH = path.join('share', 'beiming_r3d', 'engine', 'cli', 'template', 'theme.css');
 const HASH_CHUNK_BYTES = 1024 * 1024;
+const OPEN_READ_NOFOLLOW_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
 
 function d21Unavailable(pathStr, message, received) {
   return new CoreError({
@@ -179,19 +180,64 @@ function verifyGitTreeHash(repoRoot, sourceDir, expectedSha1) {
   return actual;
 }
 
-function sha256FileSync(filePath) {
-  const hash = createHash('sha256');
-  const fd = fs.openSync(filePath, 'r');
+function withRegularFileNoFollow(filePath, errPath, label, fn) {
+  let lst;
+  try { lst = fs.lstatSync(filePath); }
+  catch (err) { throw d21Unavailable(errPath, `D21 找不到或无法读取 ${label}：${err.message}`, undefined); }
+  if (lst.isSymbolicLink() || !lst.isFile()) {
+    throw d21Unavailable(errPath, `D21 ${label} 不是普通文件或包含禁止的符号链接`, undefined);
+  }
+  let fd;
+  try { fd = fs.openSync(filePath, OPEN_READ_NOFOLLOW_FLAGS); }
+  catch (err) { throw d21Unavailable(errPath, `D21 拒绝打开 ${label}（${err?.code || err.message}）`, undefined); }
   try {
-    const buf = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
-    for (;;) {
-      const n = fs.readSync(fd, buf, 0, buf.length, null);
-      if (n === 0) break;
-      hash.update(buf.subarray(0, n));
-    }
+    if (!fs.fstatSync(fd).isFile()) throw d21Unavailable(errPath, `D21 ${label} 不是普通文件`, undefined);
+    return fn(fd);
   } finally {
     fs.closeSync(fd);
   }
+}
+
+const readRegularTextNoFollow = (filePath, errPath, label) => withRegularFileNoFollow(filePath, errPath, label, (fd) => fs.readFileSync(fd, 'utf8'));
+
+function sha256FileSync(filePath, errPath = '/r3d/binary', label = path.basename(filePath)) {
+  const hash = createHash('sha256');
+  withRegularFileNoFollow(filePath, errPath, label, (fd) => {
+    const buf = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
+    for (let n; (n = fs.readSync(fd, buf, 0, buf.length, null)) > 0;) hash.update(buf.subarray(0, n));
+  });
+  return hash.digest('hex');
+}
+
+function hashSdkTreeNoFollow(sdkDir) {
+  let lst;
+  try { lst = fs.lstatSync(sdkDir); }
+  catch (err) { throw d21Unavailable('/r3d/binary', `D21 缺少或无法读取运行时 SDK 目录：${err.message}`, undefined); }
+  if (lst.isSymbolicLink() || !lst.isDirectory()) {
+    throw d21Unavailable('/r3d/binary', 'D21 运行时 SDK 目录非法或为符号链接', undefined);
+  }
+  const hash = createHash('sha256');
+  const walk = (dir, rel) => {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)); }
+    catch (err) { throw d21Unavailable('/r3d/binary', `D21 无法读取运行时 SDK 子目录 ${rel || '.'}：${err.message}`, undefined); }
+    for (const e of entries) {
+      if (e.name === 'node_modules' || e.name === 'bench') continue;
+      const full = path.join(dir, e.name);
+      const p = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isSymbolicLink()) {
+        let target;
+        try { target = fs.readlinkSync(full); }
+        catch (err) { throw d21Unavailable('/r3d/binary', `D21 无法读取运行时 SDK 符号链接 ${p}：${err.message}`, undefined); }
+        hash.update(`L\0${p}\0${target}\0`);
+      } else if (e.isDirectory()) { hash.update(`D\0${p}\0`); walk(full, p); }
+      else if (e.isFile()) {
+        const buf = withRegularFileNoFollow(full, '/r3d/binary', `sdk/${p}`, (fd) => fs.readFileSync(fd));
+        hash.update(`F\0${p}\0${buf.length}\0`).update(buf);
+      }
+    }
+  };
+  walk(sdkDir, '');
   return hash.digest('hex');
 }
 
@@ -207,7 +253,7 @@ function peekInstallManifest(resolvedBin) {
     const realBin = fs.realpathSync(resolvedBin);
     const binDir = path.dirname(realBin);
     if (path.basename(binDir) !== 'bin') return null;
-    const raw = JSON.parse(fs.readFileSync(path.join(path.dirname(binDir), INSTALL_MARK), 'utf8'));
+    const raw = JSON.parse(readRegularTextNoFollow(path.join(path.dirname(binDir), INSTALL_MARK), '/r3d/runtimeLock', INSTALL_MARK));
     return plainRecord(raw) ? raw : null;
   } catch {
     return null;
@@ -237,8 +283,9 @@ function verifyBinaryInstall(resolvedBin, lock, expectedSourceTree, { releaseEnt
   const manifestFile = path.join(installRoot, INSTALL_MARK);
   let manifest;
   try {
-    manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+    manifest = JSON.parse(readRegularTextNoFollow(manifestFile, '/r3d/runtimeLock', INSTALL_MARK));
   } catch (err) {
+    if (err instanceof CoreError) throw err;
     throw d21Unavailable('/r3d/runtimeLock', `D21 找不到或无法读取运行时构建清单 .beiming-runtime.json：${err.message}`, undefined);
   }
   if (!plainRecord(manifest)) {
@@ -257,12 +304,7 @@ function verifyBinaryInstall(resolvedBin, lock, expectedSourceTree, { releaseEnt
   const manifestVersion = typeof manifest.version === 'string' ? manifest.version.trim() : '';
   if (lockedVersion || manifestVersion) {
     const versionFile = path.join(installRoot, 'share', 'beiming_r3d', 'VERSION');
-    let version;
-    try {
-      version = fs.readFileSync(versionFile, 'utf8').trim();
-    } catch {
-      throw d21Unavailable('/r3d/runtimeLock', 'D21 找不到运行时版本声明 share/beiming_r3d/VERSION', undefined);
-    }
+    const version = readRegularTextNoFollow(versionFile, '/r3d/runtimeLock', 'share/beiming_r3d/VERSION').trim();
     if (lockedVersion && version !== lockedVersion) {
       throw d21Unavailable('/r3d/runtimeLock', `D21 运行时版本 ${version} 与 runtime.lock.json 锁定版本 ${lockedVersion} 不符`, version);
     }
@@ -289,10 +331,7 @@ function verifyBinaryInstall(resolvedBin, lock, expectedSourceTree, { releaseEnt
       throw d21Unavailable('/r3d/binary', `配套动态库名 ${libName} 与发版清单期望值 ${expectedLib} 不符`, libName);
     }
     const libFile = path.join(binDir, libName);
-    if (!fs.existsSync(libFile)) {
-      throw d21Unavailable('/r3d/binary', `D21 缺少配套动态库 ${libName}`, undefined);
-    }
-    const bundleSha256 = sha256FileSync(libFile);
+    const bundleSha256 = sha256FileSync(libFile, '/r3d/binary', libName);
     if (!HEX64_RE.test(bundle) || bundle !== bundleSha256) {
       throw d21Unavailable('/r3d/binary', `D21 配套动态库 ${libName} SHA-256 与构建清单记录不符`, bundleSha256);
     }
@@ -301,12 +340,27 @@ function verifyBinaryInstall(resolvedBin, lock, expectedSourceTree, { releaseEnt
     }
   }
 
+  if (releaseEntry || manifest.sdkSha256 !== undefined) {
+    if (typeof manifest.sdkSha256 !== 'string' || !HEX64_RE.test(manifest.sdkSha256)) {
+      throw d21Unavailable('/r3d/binary', 'D21 安装清单缺少有效的 SDK 完整性哈希（sdkSha256）', manifest.sdkSha256);
+    }
+    const sdkSha256 = hashSdkTreeNoFollow(path.join(installRoot, 'share', 'beiming_r3d', 'sdk'));
+    if (sdkSha256 !== manifest.sdkSha256) {
+      throw d21Unavailable('/r3d/binary', 'D21 运行时 SDK 目录 SHA-256 与安装清单记录不符', sdkSha256);
+    }
+    if (releaseEntry) {
+      if (typeof releaseEntry.sdkSha256 !== 'string' || !HEX64_RE.test(releaseEntry.sdkSha256)) {
+        throw d21Unavailable('/r3d/binary', '发版清单缺少有效的 SDK 完整性哈希（sdkSha256）', releaseEntry.sdkSha256);
+      }
+      if (sdkSha256 !== releaseEntry.sdkSha256) {
+        throw d21Unavailable('/r3d/binary', '运行时 SDK 目录 SHA-256 与发版清单记录不符', sdkSha256);
+      }
+    }
+  }
+
   if (releaseEntry && typeof releaseEntry.themeSha256 === 'string' && HEX64_RE.test(releaseEntry.themeSha256)) {
     const themeFile = path.join(installRoot, THEME_REL_PATH);
-    if (!fs.existsSync(themeFile)) {
-      throw d21Unavailable('/r3d/binary', '缺少运行时主题样式表 theme.css', undefined);
-    }
-    const themeSha256 = sha256FileSync(themeFile);
+    const themeSha256 = sha256FileSync(themeFile, '/r3d/binary', 'theme.css');
     if (themeSha256 !== releaseEntry.themeSha256 || (typeof manifest.themeSha256 === 'string' && manifest.themeSha256 !== themeSha256)) {
       throw d21Unavailable('/r3d/binary', '运行时主题样式表 SHA-256 与发版清单不符', themeSha256);
     }

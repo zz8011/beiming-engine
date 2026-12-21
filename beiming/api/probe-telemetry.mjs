@@ -45,6 +45,9 @@ function clipLabel(text, limit, index) {
 /** 精确 sRGB8 RGBA -> Linear Float32 RGBA（alpha 线性归一化，不施 EOTF）。 */
 export function rgba8ToLinearFloat32(pixels) {
   const len = pixels?.length ?? 0;
+  if (len % 4 !== 0) {
+    throw new RangeError(`rgba8ToLinearFloat32: 像素缓冲区长度必须是 4 的整数倍，实际为 ${len}`);
+  }
   const out = new Float32Array(len);
   for (let i = 0; i < len; i += 4) {
     out[i] = SRGB_TO_LINEAR_LUT[pixels[i]];
