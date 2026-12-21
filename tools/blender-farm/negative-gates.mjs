@@ -18,6 +18,7 @@ const pass = (gate, details = {}) => ({ ok: true, gate, code: null, exitCode: 0,
 
 /** 路径规范化与 symlink 防逃逸（兼容 Windows 大小写路径）。 */
 export function resolveWithinRoot(rootDir, targetPath) {
+  if (!rootDir || !fs.existsSync(rootDir)) return { ok: false, path: String(targetPath ?? ''), reason: 'missing-root' };
   const rootReal = fs.realpathSync(path.resolve(rootDir));
   const candidate = path.resolve(rootReal, targetPath);
   const actual = fs.existsSync(candidate) ? fs.realpathSync(candidate) : candidate;

@@ -137,14 +137,17 @@ def run_streaming_pipeline(
             codecs.append(hdr["codec"])
             mapped = apply_ocio_float32(decode_fn(item, hdr) if decode_fn else b"", dither_intensity=dither_intensity, transform_fn=transform_fn)
             if proc.stdin is not None and mapped:
-                proc.stdin.write(mapped)
+                try:
+                    proc.stdin.write(mapped)
+                except OSError as exc:
+                    raise PipelineError("mid_run_nonzero_exit", f"encoder stdin write failed: {exc}", exit_code=1) from exc
             last_done = float(item["done_at_sec"]) if item.get("done_at_sec") is not None else clock_fn()
-        if proc is not None and proc.stdin is not None:
-            try:
-                proc.stdin.close()
-            except BrokenPipeError:
-                pass  # 交由 communicate() 捕获 ffmpeg 非 0 退出码
-        rc = (proc.communicate(), proc.returncode)[1] if proc is not None else 1
+        if proc is not None:
+            # 保持 stdin 开启交由 communicate() 冲刷关闭并排空 stdout/stderr，防 ValueError 与管道死锁
+            proc.communicate()
+            rc = proc.returncode
+        else:
+            rc = 1
         if rc != 0:
             raise PipelineError("mid_run_nonzero_exit", f"ffmpeg exited with code {rc}", exit_code=1)
         if not os.path.isfile(tmp_mp4) or os.path.getsize(tmp_mp4) == 0:

@@ -189,6 +189,7 @@ test('7 类负样本门禁：每类至少 1–2 个负样本全部 fail-closed �
   const f192 = Array.from({ length: 192 }, (_, i) => i).filter(i => i !== 77);
   const g1a = checkMissingArtifactOrFrame({ rootDir: goodDir, expectedFrom: 0, expectedTo: 192, frames: f192, mp4Path: goodMp4 });
   const g1b = checkMissingArtifactOrFrame({ rootDir: goodDir, expectedFrom: 0, expectedTo: 2, frames: [0, 1], mp4Path: path.join(goodDir, 'nope.mp4') });
+  const g1c = checkMissingArtifactOrFrame({ rootDir: path.join(dir, 'no_such_root'), expectedFrom: 0, expectedTo: 2, frames: [0, 1], mp4Path: 'out.mp4' });
   const outsideFile = path.join(dir, 'outside.mp4');
   fs.writeFileSync(outsideFile, Buffer.alloc(16, 2));
   const linkMp4 = path.join(goodDir, `${runId}_escape.mp4`);
@@ -199,7 +200,7 @@ test('7 类负样本门禁：每类至少 1–2 个负样本全部 fail-closed �
     g1EscapeOk = !checkMissingArtifactOrFrame({ rootDir: goodDir, expectedFrom: 0, expectedTo: 2, frames: [0, 1], mp4Path: linkMp4 }).ok;
     fs.unlinkSync(linkMp4);
   }
-  classResults.missing_artifact_or_frame = !g1a.ok && g1a.exitCode !== 0 && g1a.details.missing.includes(77) && !g1b.ok && g1b.exitCode !== 0 && g1EscapeOk;
+  classResults.missing_artifact_or_frame = !g1a.ok && g1a.exitCode !== 0 && g1a.details.missing.includes(77) && !g1b.ok && g1b.exitCode !== 0 && !g1c.ok && g1c.exitCode === 4 && g1EscapeOk;
 
   // 2) all_tests_skipped_or_zero_samples：0 样本 + 全部 skipped
   const g2a = checkZeroSamplesOrAllSkipped({ totalSamples: 0, passed: 0, skipped: 0 });
@@ -381,6 +382,37 @@ try:
     raise AssertionError("gap must fail")
 except sp.PipelineError as e:
     assert e.code == "missing_artifact_or_frame"
+
+# 真实 subprocess.Popen：验证 stdin 保持开启交给 communicate() 不会触发 ValueError: flush of closed file
+import subprocess
+out_real = os.path.join(out_dir, "real.mp4")
+def real_popen(cmd, **kw):
+    mp4 = cmd[-1]
+    py_stub = "import sys; data = sys.stdin.buffer.read(); open(sys.argv[1], 'wb').write(data)"
+    return subprocess.Popen([sys.executable, "-c", py_stub, mp4], **kw)
+res_real = sp.run_streaming_pipeline(
+    frames, out_real, decode_fn=lambda i, h: f"f{i['frame']}".encode(),
+    transform_fn=lambda b: b.upper(), popen_fn=real_popen,
+)
+assert res_real["ok"] is True and open(out_real, "rb").read() == b"F0F1"
+
+# 写入阶段 BrokenPipeError 必须归一为 PipelineError('mid_run_nonzero_exit') 并清理临时文件
+out_pipe = os.path.join(out_dir, "pipe.mp4")
+class BrokenPipeProc(FakeProc):
+    def __init__(self, cmd):
+        super().__init__(cmd, rc=1)
+        def boom(_): raise BrokenPipeError("pipe closed")
+        self.stdin.write = boom
+try:
+    sp.run_streaming_pipeline(
+        frames, out_pipe, decode_fn=lambda i, h: b"x", transform_fn=lambda b: b,
+        popen_fn=lambda cmd, **kw: BrokenPipeProc(cmd),
+    )
+    raise AssertionError("BrokenPipeError must convert to PipelineError")
+except sp.PipelineError as e:
+    assert e.code == "mid_run_nonzero_exit" and e.exit_code == 1
+assert not os.path.exists(out_pipe)
+assert not [n for n in os.listdir(out_dir) if n.endswith(".tmp.mp4")]
 
 print(json.dumps({"ok": True, "tail": res["tail_latency_sec"]}))
 `;
