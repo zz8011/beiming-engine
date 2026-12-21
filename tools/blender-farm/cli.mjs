@@ -93,6 +93,7 @@ const planCommand = defineCommand({
     'scene-script': { type: 'string', arg: '<路径>', describe: '节点上的场景脚本（.py）或 .blend 文件；给了就给每片附上执行命令' },
     'out-dir': { type: 'string', arg: '<目录>', describe: '节点上的输出目录（也可写在清单的 defaults.outDir 或 node.outDir）' },
     'extra-arg': { type: 'list', arg: '<参数>', describe: '追加到 Blender 命令 `--` 之后的参数，可重复；以 - 开头的写成 --extra-arg=--samples' },
+    profile: { type: 'string', arg: '<模式>', choices: ['heterogeneous', 'streaming'], default: 'heterogeneous', describe: '模式：heterogeneous（默认）或 streaming（同构池自动归零 overlap）' },
   },
   examples: [
     'node tools/blender-farm/cli.mjs plan --from 0 --to 240 --fleet blender-farm.json --json',
@@ -128,7 +129,8 @@ const planCommand = defineCommand({
       }
     }
 
-    const shards = planWeightedShards({ from: o.from, to: o.to, nodes: active, overlap: o.overlap });
+    const effectiveOverlap = o.profile === 'streaming' ? (await import('./stream-profile.mjs')).resolveStreamOverlap(active, o.overlap) : o.overlap;
+    const shards = planWeightedShards({ from: o.from, to: o.to, nodes: active, overlap: effectiveOverlap });
     const estimate = estimatePlan(shards, active);
     const byId = new Map(fleet.nodes.map(n => [nodeIdOf(n), n]));
     if (o['scene-script']) {
@@ -144,7 +146,7 @@ const planCommand = defineCommand({
 
     const skippedIds = new Set(skipped.map(s => s.nodeId));
     ctx.out(`节点清单 ${shown(file)}：${fleet.nodes.length} 个节点，启用 ${enabled.length}${disabled.length ? `，停用 ${disabled.length}` : ''}${skipped.length ? `，忙 ${skipped.length}（${[...skippedIds].join('、')}）` : ''}`);
-    ctx.out(`分片 [${o.from}, ${o.to})，overlap ${o.overlap}：`);
+    ctx.out(`分片 [${o.from}, ${o.to})，overlap ${effectiveOverlap}：`);
     for (const s of shards) ctx.out(`  ${s.nodeId.padEnd(16)} ${s.backend.padEnd(8)} [${String(s.from).padStart(5)}, ${String(s.to).padEnd(5)})  ${String(s.frames).padStart(4)} 帧${s.overlap ? `（含校准 ${s.overlap}）` : ''}   ${fmtSec(estimate.perNode.find(p => p.nodeId === s.nodeId).seconds)}`);
     if (o['scene-script']) { ctx.out('执行命令：'); for (const s of shards) ctx.out(`  ${s.nodeId}（${s.os}）：${s.command}`); }
     ctx.out(estimate.wallClockSeconds === null
@@ -153,7 +155,7 @@ const planCommand = defineCommand({
     if (estimate.idle.length) ctx.out(`空闲：${estimate.idle.map(n => n.nodeId).join('、')}（帧数不够，没分到）`);
     return {
       data: {
-        fleetFile: shown(file), from: o.from, to: o.to, overlap: o.overlap, checkGuards: o['check-guards'],
+        fleetFile: shown(file), from: o.from, to: o.to, overlap: effectiveOverlap, checkGuards: o['check-guards'],
         nodes: { enabled: enabled.map(nodeIdOf), disabled, skipped },
         shards, estimate,
         guards: guards.map(({ nodeId, status, reason, exitCode, ms }) => ({ nodeId, status, reason, exitCode, ms })),
@@ -173,14 +175,23 @@ const validateCommand = defineCommand({
     '  { "adaptiveSampling": false, "localDenoise": false, "exrFormat": "OPEN_EXR_MULTILAYER", … }  ← 完整示例见 README「硬契约」',
     '六项硬契约缺一不可；seed（≥ 0 的整数）与 useAnimatedSeed（true）写了才核对，建议写全。任何一项违约抛 contract.cycles-heterogeneous（退出码 4），data.violations 列出全部违约项。',
   ],
-  options: { config: { type: 'string', arg: '<contract.json>', describe: '契约 JSON 文件' } },
+  options: {
+    config: { type: 'string', arg: '<contract.json>', describe: '契约 JSON 文件' },
+    profile: { type: 'string', arg: '<模式>', choices: ['heterogeneous', 'streaming'], default: 'heterogeneous', describe: '契约模式：heterogeneous（默认）或 streaming（HTJ2K/OIDN/OCIO 硬护栏）' },
+  },
   examples: ['node tools/blender-farm/cli.mjs validate-contract --config films/<名字>/farm/contract.json --json'],
   exitCodes: EXIT_CODES,
-  run(ctx) {
+  async run(ctx) {
     if (!ctx.opts.config) throw new CliError('usage.missing-value', '缺少 --config <contract.json>', { hint: '例：node tools/blender-farm/cli.mjs validate-contract --config films/<名字>/farm/contract.json' });
     const file = path.resolve(ctx.opts.config);
     const json = readJson(file, 'bad-contract', '契约文件', '照 tools/blender-farm/README.md「硬契约」写一份 JSON');
     const raw = json && typeof json === 'object' && json.contract && typeof json.contract === 'object' && !Array.isArray(json.contract) ? json.contract : json;
+    if (ctx.opts.profile === 'streaming') {
+      const { validateStreamProfile } = await import('./stream-profile.mjs');
+      const { profile } = validateStreamProfile(raw);
+      ctx.out(`流式同构极速配置通过：exrCodec=${profile.exrCodec} denoiser=${profile.denoiser} ocioFloat32=${profile.ocioFloat32} ditherIntensity=${profile.ditherIntensity}`);
+      return { data: { config: shown(file), ok: true, profile: 'streaming', contract: profile } };
+    }
     const c = validateCyclesContract(raw).contract;
     const extra = [];
     if ('seed' in c) extra.push(`seed=${c.seed}`);

@@ -1,0 +1,396 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+// tools/blender-farm 新增模块测试：
+//   1) 同构流式极速模式（HTJ2K / 单上下文 GPU OIDN / float32 OCIO dither=0）与 A/B 避坑护栏（含负向必红）
+//   2) stream_pipeline.py：OpenEXR 文件头校验、float32 OCIO dither 拦截、流式有序编码、中途失败清理与尾延迟
+//   3) 7 类 Fail-Closed 负样本门禁测试（7/7 FAIL-CLOSED PASS，打印真实样本分母）
+//   4) cli.mjs --profile streaming 端到端集成（默认 heterogeneous 100% 向后兼容）
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { resolvePython, pythonEnv } from '../../env/py.mjs';
+import {
+  ALLOWED_STREAM_CODECS,
+  FORBIDDEN_LOSSY_CODECS,
+  STREAM_PROFILE_DEFAULTS,
+  buildStreamBlenderConfig,
+  computeTailLatencySec,
+  isHomogeneousPool,
+  resolveStreamOverlap,
+  validateStreamProfile,
+} from '../stream-profile.mjs';
+import {
+  NEGATIVE_GATE_CLASSES,
+  checkCorruptOrIllegalExr,
+  checkMidRunNonzeroExit,
+  checkMissingArtifactOrFrame,
+  checkMissingRuntimeOrGpu,
+  checkMustPassPresent,
+  checkStaleResidue,
+  checkZeroSamplesOrAllSkipped,
+  evaluateNegativeGates,
+  inspectExrBuffer,
+  resolveWithinRoot,
+} from '../negative-gates.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const FARM_DIR = path.resolve(HERE, '..');
+const CLI = path.join(FARM_DIR, 'cli.mjs');
+const STREAM_PY = path.join(FARM_DIR, 'stream_pipeline.py');
+
+/** 构造最小合法 OpenEXR 二进制头（可指定压缩编码与通道列表）。 */
+function makeExrHeader({ width = 16, height = 9, codecByte = 11 /* HTJ2K32 */, channels = ['R', 'G', 'B'] } = {}) {
+  const parts = [Buffer.from([0x76, 0x2f, 0x31, 0x01, 0x02, 0x00, 0x00, 0x00])];
+  const attr = (name, type, payload) => {
+    const len = Buffer.alloc(4);
+    len.writeInt32LE(payload.length, 0);
+    parts.push(Buffer.from(`${name}\0${type}\0`, 'latin1'), len, payload);
+  };
+  const dw = Buffer.alloc(16);
+  dw.writeInt32LE(0, 0);
+  dw.writeInt32LE(0, 4);
+  dw.writeInt32LE(width - 1, 8);
+  dw.writeInt32LE(height - 1, 12);
+  attr('dataWindow', 'box2i', dw);
+  attr('compression', 'compression', Buffer.from([codecByte]));
+  const chChunks = [];
+  for (const ch of channels) {
+    const meta = Buffer.alloc(16);
+    meta.writeInt32LE(1, 0); // HALF
+    meta.writeInt32LE(1, 8); // xSampling
+    meta.writeInt32LE(1, 12); // ySampling
+    chChunks.push(Buffer.from(`${ch}\0`, 'utf8'), meta);
+  }
+  chChunks.push(Buffer.from([0]));
+  attr('channels', 'chlist', Buffer.concat(chChunks));
+  parts.push(Buffer.from([0])); // end of header
+  return Buffer.concat(parts);
+}
+
+function makeTmp(t) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bm-farm-stream-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+// ───────────────────────── 1. 流式同构极速配置与 A/B 避坑护栏 ─────────────────────────
+
+test('stream-profile：默认值对齐实测红利且无损编码列表正确', () => {
+  assert.equal(STREAM_PROFILE_DEFAULTS.exrCodec, 'HTJ2K');
+  assert.equal(STREAM_PROFILE_DEFAULTS.colorDepth, 16);
+  assert.equal(STREAM_PROFILE_DEFAULTS.persistentData, true);
+  assert.equal(STREAM_PROFILE_DEFAULTS.singleContextGpuOidn, true);
+  assert.equal(STREAM_PROFILE_DEFAULTS.ocioFloat32, true);
+  assert.equal(STREAM_PROFILE_DEFAULTS.ditherIntensity, 0.0);
+  assert.equal(STREAM_PROFILE_DEFAULTS.volumeBiased, false);
+  assert.equal(STREAM_PROFILE_DEFAULTS.useLightTree, true);
+  assert.equal(STREAM_PROFILE_DEFAULTS.denoiser, 'OIDN');
+  assert.equal(STREAM_PROFILE_DEFAULTS.denoiseQuality, 'HIGH');
+  assert.equal(STREAM_PROFILE_DEFAULTS.denoisePrefilter, 'ACCURATE');
+  assert.deepEqual(ALLOWED_STREAM_CODECS, ['HTJ2K', 'PIZ', 'ZIP']);
+  assert.deepEqual(FORBIDDEN_LOSSY_CODECS, ['DWAA', 'DWAB']);
+
+  const ok = validateStreamProfile({});
+  assert.equal(ok.ok, true);
+  assert.equal(ok.profile.useTextureCache, false, '纯程序化默认关纹理缓存');
+  const withTex = validateStreamProfile({ hasExternalImageTextures: true });
+  assert.equal(withTex.profile.useTextureCache, true, '带外部贴图场景默认开纹理缓存');
+
+  const cfg = buildStreamBlenderConfig({ exrCodec: 'PIZ' });
+  assert.equal(cfg.use_persistent_data, true);
+  assert.equal(cfg.exr_codec, 'PIZ');
+  assert.equal(cfg.denoising_use_gpu, true);
+  assert.equal(cfg.dither_intensity, 0);
+  assert.equal(cfg.denoising_input_passes, 'RGB_ALBEDO_NORMAL');
+});
+
+test('stream-profile：同构后端池自动归零 overlap，异构池保留 overlap', () => {
+  const optixPool = [{ id: 'a', backend: 'OPTIX' }, { id: 'b', backend: 'optix' }];
+  const mixedPool = [{ id: 'a', backend: 'OPTIX' }, { id: 'b', backend: 'HIP-RT' }];
+  const unknownPool = [{ id: 'a', backend: 'UNKNOWN' }, { id: 'b', backend: 'UNKNOWN' }];
+  assert.equal(isHomogeneousPool(optixPool), true);
+  assert.equal(isHomogeneousPool(mixedPool), false);
+  assert.equal(isHomogeneousPool(unknownPool), false);
+  assert.equal(resolveStreamOverlap(optixPool, 4), 0);
+  assert.equal(resolveStreamOverlap(mixedPool, 4), 4);
+  assert.equal(resolveStreamOverlap(unknownPool, 3), 3);
+  assert.throws(() => resolveStreamOverlap(optixPool, -1), e => e.code === 'usage.bad-overlap');
+});
+
+test('stream-profile（负向必红）：A/B 避坑护栏严格拒收 DWAA/DWAB、volumeBiased、lightTree=false、OPTIX 降噪、dither>0、无贴图开缓存', () => {
+  const badCases = [
+    [{ exrCodec: 'DWAA' }, 'exrCodec'],
+    [{ exrCodec: 'DWAB', strictQualityGuard: false }, 'exrCodec'], // 即便关 strict 也硬禁有损
+    [{ exrCodec: 'B44' }, 'exrCodec'],
+    [{ exrFormat: 'OPEN_EXR' }, 'exrFormat'],
+    [{ colorDepth: 8 }, 'colorDepth'],
+    [{ singleContextGpuOidn: false }, 'singleContextGpuOidn'],
+    [{ ocioFloat32: false }, 'ocioFloat32'],
+    [{ ditherIntensity: 0.5 }, 'ditherIntensity'],
+    [{ ditherIntensity: -0.1 }, 'ditherIntensity'],
+    [{ hasExternalImageTextures: false, useTextureCache: true }, 'useTextureCache'],
+    [{ volumeBiased: true }, 'volumeBiased'],
+    [{ useLightTree: false }, 'useLightTree'],
+    [{ denoiser: 'OPTIX' }, 'denoiser'],
+    [{ denoiseQuality: 'FAST' }, 'denoiseQuality/Prefilter'],
+    [{ denoisePrefilter: 'FAST' }, 'denoiseQuality/Prefilter'],
+  ];
+  for (const [cfg, expectedField] of badCases) {
+    assert.throws(
+      () => validateStreamProfile(cfg),
+      e => e.code === 'contract.stream-profile' && e.exitCode === 4 && e.data.violations.some(v => v.field === expectedField),
+      `应拒收 ${JSON.stringify(cfg)}`,
+    );
+  }
+  assert.throws(() => validateStreamProfile(null), e => e.code === 'contract.stream-profile' && e.exitCode === 4);
+  assert.equal(computeTailLatencySec(100.0, 100.465), 0.465);
+  assert.throws(() => computeTailLatencySec(10.0, 9.0), e => e.code === 'contract.tail-latency');
+});
+
+// ───────────────────────── 2. 7 类 Fail-Closed 负样本门禁（7/7） ─────────────────────────
+
+test('7 类负样本门禁：每类至少 1–2 个负样本全部 fail-closed 拦截，并输出真实分母 7/7', t => {
+  const dir = makeTmp(t);
+  const runId = 'run_ok_001';
+  const goodDir = path.join(dir, 'good');
+  const staleDir = path.join(dir, 'stale');
+  fs.mkdirSync(goodDir, { recursive: true });
+  fs.mkdirSync(staleDir, { recursive: true });
+
+  const goodMp4 = path.join(goodDir, `${runId}_final.mp4`);
+  fs.writeFileSync(goodMp4, Buffer.alloc(64, 1));
+  const goodExr = path.join(goodDir, `${runId}_f0000.exr`);
+  fs.writeFileSync(goodExr, makeExrHeader({ codecByte: 11, channels: ['R', 'G', 'B'] }));
+
+  const validInput = {
+    artifact: { rootDir: goodDir, expectedFrom: 0, expectedTo: 4, frames: [0, 1, 2, 3], mp4Path: goodMp4 },
+    samples: { totalSamples: 192, passed: 192, skipped: 0, failed: 0 },
+    runtime: { requiredTools: ['blender', 'ffmpeg', 'oiiotool'], probeTool: () => true, backends: ['OPTIX'] },
+    residue: { dir: goodDir, expectedRunId: runId },
+    rubric: { reference: '高定布料光泽顺滑', mustPass: [{ metric: 'psnrDb', threshold: 38, actual: 41.533 }] },
+    exr: { filePath: goodExr, requiredChannels: ['R', 'G', 'B'] },
+    process: { exitCode: 0, stage: 'encode' },
+  };
+  const allPass = evaluateNegativeGates(validInput);
+  assert.equal(allPass.ok, true);
+  assert.equal(allPass.denominator, 7);
+  assert.equal(allPass.passed, 7);
+  assert.equal(allPass.failed, 0);
+  assert.equal(allPass.exitCode, 0);
+
+  // 逐类负样本验证（全部返回 ok:false 与非 0 exitCode）
+  const classResults = {};
+
+  // 1) missing_artifact_or_frame：192 帧缺第 77 帧 + 缺 MP4 + symlink 逃逸
+  const f192 = Array.from({ length: 192 }, (_, i) => i).filter(i => i !== 77);
+  const g1a = checkMissingArtifactOrFrame({ rootDir: goodDir, expectedFrom: 0, expectedTo: 192, frames: f192, mp4Path: goodMp4 });
+  const g1b = checkMissingArtifactOrFrame({ rootDir: goodDir, expectedFrom: 0, expectedTo: 2, frames: [0, 1], mp4Path: path.join(goodDir, 'nope.mp4') });
+  const outsideFile = path.join(dir, 'outside.mp4');
+  fs.writeFileSync(outsideFile, Buffer.alloc(16, 2));
+  const linkMp4 = path.join(goodDir, `${runId}_escape.mp4`);
+  let g1EscapeOk = true;
+  if (process.platform !== 'win32') {
+    fs.symlinkSync(outsideFile, linkMp4);
+    assert.equal(resolveWithinRoot(goodDir, linkMp4).ok, false);
+    g1EscapeOk = !checkMissingArtifactOrFrame({ rootDir: goodDir, expectedFrom: 0, expectedTo: 2, frames: [0, 1], mp4Path: linkMp4 }).ok;
+    fs.unlinkSync(linkMp4);
+  }
+  classResults.missing_artifact_or_frame = !g1a.ok && g1a.exitCode !== 0 && g1a.details.missing.includes(77) && !g1b.ok && g1b.exitCode !== 0 && g1EscapeOk;
+
+  // 2) all_tests_skipped_or_zero_samples：0 样本 + 全部 skipped
+  const g2a = checkZeroSamplesOrAllSkipped({ totalSamples: 0, passed: 0, skipped: 0 });
+  const g2b = checkZeroSamplesOrAllSkipped({ totalSamples: 10, passed: 0, skipped: 10 });
+  classResults.all_tests_skipped_or_zero_samples = !g2a.ok && g2a.exitCode !== 0 && !g2b.ok && g2b.exitCode !== 0;
+
+  // 3) missing_runtime_or_gpu：缺工具 + 无可用后端
+  const g3a = checkMissingRuntimeOrGpu({ requiredTools: ['blender', 'ffmpeg', 'oiiotool'], probeTool: t => t !== 'oiiotool', backends: ['OPTIX'] });
+  const g3b = checkMissingRuntimeOrGpu({ requiredTools: ['blender'], probeTool: () => true, backends: [] });
+  classResults.missing_runtime_or_gpu = !g3a.ok && g3a.exitCode === 3 && !g3b.ok && g3b.exitCode === 3;
+
+  // 4) stale_residue：残留旧 run_id EXR/MP4
+  fs.writeFileSync(path.join(staleDir, `${runId}_f0000.exr`), makeExrHeader());
+  fs.writeFileSync(path.join(staleDir, 'run_old_999_f0001.exr'), makeExrHeader());
+  const g4a = checkStaleResidue({ dir: staleDir, expectedRunId: runId });
+  const g4b = checkStaleResidue({ dir: path.join(dir, 'missing_dir'), expectedRunId: runId });
+  classResults.stale_residue = !g4a.ok && g4a.details.stale.includes('run_old_999_f0001.exr') && !g4b.ok;
+
+  // 5) reference_only_missing_must_pass：仅 reference 文字，缺 mustPass 或数值非法
+  const g5a = checkMustPassPresent({ reference: '看起来不错，高级感强' });
+  const g5b = checkMustPassPresent({ mustPass: [{ metric: 'psnrDb', threshold: 38, actual: NaN }] });
+  classResults.reference_only_missing_must_pass = !g5a.ok && g5a.exitCode !== 0 && !g5b.ok && g5b.exitCode !== 0;
+
+  // 6) corrupt_or_illegal_exr：截断 + DWAA + 缺通道
+  const badMagic = path.join(dir, 'bad.exr');
+  fs.writeFileSync(badMagic, Buffer.from('not-an-exr-file-bytes'));
+  const dwaaExr = path.join(dir, 'dwaa.exr');
+  fs.writeFileSync(dwaaExr, makeExrHeader({ codecByte: 8 /* DWAA */ }));
+  const missingChExr = path.join(dir, 'no_normal.exr');
+  fs.writeFileSync(missingChExr, makeExrHeader({ codecByte: 11, channels: ['R', 'G'] }));
+  const g6a = checkCorruptOrIllegalExr({ filePath: badMagic });
+  const g6b = checkCorruptOrIllegalExr({ filePath: dwaaExr });
+  const g6c = checkCorruptOrIllegalExr({ filePath: missingChExr, requiredChannels: ['R', 'G', 'B'] });
+  const g6d = inspectExrBuffer(makeExrHeader({ codecByte: 9 /* DWAB */ }));
+  classResults.corrupt_or_illegal_exr = !g6a.ok && !g6b.ok && g6b.details.reason.includes('DWAA') && !g6c.ok && !g6d.ok;
+
+  // 7) mid_run_nonzero_exit：非 0 退出 / 信号中止 / 超时
+  const g7a = checkMidRunNonzeroExit({ exitCode: 137, stage: 'render' });
+  const g7b = checkMidRunNonzeroExit({ exitCode: 0, signal: 'SIGKILL', stage: 'encode' });
+  const g7c = checkMidRunNonzeroExit({ exitCode: 0, timedOut: true, stage: 'denoise' });
+  classResults.mid_run_nonzero_exit = !g7a.ok && !g7b.ok && !g7c.ok && g7c.exitCode === 124;
+
+  // 汇总校验：严格 7/7
+  const passedClasses = NEGATIVE_GATE_CLASSES.filter(k => classResults[k] === true);
+  assert.equal(NEGATIVE_GATE_CLASSES.length, 7);
+  assert.equal(passedClasses.length, 7, `负样本拦截未满 7/7：${JSON.stringify(classResults)}`);
+
+  // 总入口 evaluateNegativeGates 遇到任意失败必返 ok:false & exitCode:4
+  const combinedFail = evaluateNegativeGates({ ...validInput, rubric: { reference: 'only prose' } });
+  assert.equal(combinedFail.ok, false);
+  assert.equal(combinedFail.denominator, 7);
+  assert.equal(combinedFail.failed, 1);
+  assert.equal(combinedFail.exitCode, 4);
+});
+
+// ───────────────────────── 3. cli.mjs --profile streaming 集成 ─────────────────────────
+
+test('cli.mjs --profile streaming：同构池自动归零 overlap，validate-contract 拦截 DWAA', t => {
+  const dir = makeTmp(t);
+  const fleet = path.join(dir, 'fleet.json');
+  fs.writeFileSync(fleet, JSON.stringify({
+    nodes: [
+      { id: 'n1', backend: 'OPTIX', spf: 1.5 },
+      { id: 'n2', backend: 'OPTIX', spf: 1.5 },
+    ],
+  }));
+  const planRes = spawnSync(process.execPath, [CLI, 'plan', '--from', '0', '--to', '20', '--fleet', fleet, '--overlap', '3', '--profile', 'streaming', '--json'], { encoding: 'utf8' });
+  assert.equal(planRes.status, 0, planRes.stderr);
+  const planEnv = JSON.parse(planRes.stdout);
+  assert.equal(planEnv.data.overlap, 0, '同构 OPTIX 池 overlap 自动归零');
+  assert.ok(planEnv.data.shards.every(s => s.overlap === 0));
+
+  const badContract = path.join(dir, 'bad-stream.json');
+  fs.writeFileSync(badContract, JSON.stringify({ exrCodec: 'DWAA', volumeBiased: true }));
+  const badRes = spawnSync(process.execPath, [CLI, 'validate-contract', '--config', badContract, '--profile', 'streaming', '--json'], { encoding: 'utf8' });
+  assert.equal(badRes.status, 4);
+  const badEnv = JSON.parse(badRes.stdout);
+  assert.equal(badEnv.error.code, 'contract.stream-profile');
+
+  const okContract = path.join(dir, 'ok-stream.json');
+  fs.writeFileSync(okContract, JSON.stringify({ exrCodec: 'HTJ2K', hasExternalImageTextures: false }));
+  const okRes = spawnSync(process.execPath, [CLI, 'validate-contract', '--config', okContract, '--profile', 'streaming', '--json'], { encoding: 'utf8' });
+  assert.equal(okRes.status, 0, okRes.stderr);
+});
+
+// ───────────────────────── 4. stream_pipeline.py（mock ffmpeg，无 GPU 可测） ─────────────────────────
+
+const py = await resolvePython({});
+const PY_SKIP = py.ok ? false : `没有可用 Python：${py.error}`;
+
+test('stream_pipeline.py：EXR 头校验、dither 阻断、有序流式编码、尾延迟与非 0 退出清理', { skip: PY_SKIP }, t => {
+  const dir = makeTmp(t);
+  const f0 = path.join(dir, 'f0000.exr');
+  const f1 = path.join(dir, 'f0001.exr');
+  const dwaa = path.join(dir, 'dwaa.exr');
+  fs.writeFileSync(f0, makeExrHeader({ width: 8, height: 4, codecByte: 11 }));
+  fs.writeFileSync(f1, makeExrHeader({ width: 8, height: 4, codecByte: 4 }));
+  fs.writeFileSync(dwaa, makeExrHeader({ width: 8, height: 4, codecByte: 8 }));
+
+  const script = `
+import importlib.util, io, json, os, sys
+spec = importlib.util.spec_from_file_location("sp", sys.argv[1])
+sp = importlib.util.module_from_spec(spec); spec.loader.exec_module(sp)
+f0, f1, dwaa, out_dir = sys.argv[2:6]
+
+# 合法 HTJ2K32 + PIZ
+h0 = sp.inspect_exr_header(f0)
+assert h0["codec"] == "HTJ2K32" and (h0["width"], h0["height"]) == (8, 4)
+
+# DWAA 必须拒绝
+try:
+    sp.inspect_exr_header(dwaa); raise AssertionError("DWAA must fail")
+except sp.PipelineError as e:
+    assert e.code == "corrupt_or_illegal_exr"
+
+# dither != 0.0 必须拒绝
+try:
+    sp.apply_ocio_float32(b"abc", dither_intensity=0.25, transform_fn=lambda x: x); raise AssertionError("dither must fail")
+except sp.PipelineError as e:
+    assert e.code == "contract.dither-nonzero"
+
+class FakeStream(io.BytesIO):
+    def close(self): super().close()
+
+class FakeProc:
+    def __init__(self, cmd, rc=0, write_mp4=True):
+        self.cmd, self.returncode, self._rc = cmd, None, rc
+        self.stdin, self.stdout, self.stderr = FakeStream(), FakeStream(), FakeStream()
+        self._mp4 = cmd[-1]
+        self._write_mp4 = write_mp4
+        self.killed = False
+    def communicate(self):
+        self.returncode = self._rc
+        if self._rc == 0 and self._write_mp4:
+            with open(self._mp4, "wb") as fh: fh.write(b"fake-mp4")
+        return (b"", b"")
+    def poll(self): return self.returncode
+    def kill(self): self.killed = True; self.returncode = -9
+    def wait(self): return self.returncode
+
+ticks = iter([100.465])
+frames = [{"frame": 1, "path": f1, "done_at_sec": 100.0}, {"frame": 0, "path": f0, "done_at_sec": 99.0}]
+seen = []
+def fake_popen(cmd, **kw):
+    p = FakeProc(cmd, rc=0)
+    seen.append(p)
+    return p
+
+out_ok = os.path.join(out_dir, "ok.mp4")
+res = sp.run_streaming_pipeline(
+    frames, out_ok, encoder="h264_nvenc", fallback_encoder="libx264",
+    encoder_available_fn=lambda name: name == "libx264",
+    decode_fn=lambda item, hdr: f"f{item['frame']}".encode(),
+    transform_fn=lambda b: b.upper(),
+    popen_fn=fake_popen, clock_fn=lambda: next(ticks),
+)
+assert res["ok"] is True and res["encoder"] == "libx264"
+assert res["frameCount"] == 2 and res["tail_latency_sec"] == 0.465
+assert os.path.isfile(out_ok) and res["codecs"] == ["HTJ2K32", "PIZ"]
+assert seen[0].stdin.closed and seen[0].stdout.closed and seen[0].stderr.closed
+
+# 中途非 0 退出必须清理临时文件并抛 mid_run_nonzero_exit
+out_fail = os.path.join(out_dir, "fail.mp4")
+try:
+    sp.run_streaming_pipeline(
+        frames, out_fail, decode_fn=lambda i, h: b"x", transform_fn=lambda b: b,
+        popen_fn=lambda cmd, **kw: FakeProc(cmd, rc=1),
+    )
+    raise AssertionError("rc=1 must fail")
+except sp.PipelineError as e:
+    assert e.code == "mid_run_nonzero_exit"
+assert not os.path.exists(out_fail)
+assert not [n for n in os.listdir(out_dir) if n.endswith(".tmp.mp4")]
+
+# 缺帧（0 -> 2）必须拒绝
+try:
+    sp.run_streaming_pipeline([{"frame": 0, "path": f0}, {"frame": 2, "path": f1}], os.path.join(out_dir, "gap.mp4"),
+                              decode_fn=lambda i, h: b"x", transform_fn=lambda b: b, popen_fn=fake_popen)
+    raise AssertionError("gap must fail")
+except sp.PipelineError as e:
+    assert e.code == "missing_artifact_or_frame"
+
+print(json.dumps({"ok": True, "tail": res["tail_latency_sec"]}))
+`;
+  const r = spawnSync(py.cmd, [...py.args, '-B', '-c', script, STREAM_PY, f0, f1, dwaa, dir], {
+    env: pythonEnv(process.env),
+    encoding: 'utf8',
+    timeout: 30_000,
+  });
+  assert.equal(r.status, 0, `${r.stderr}\n${r.stdout}`);
+  const out = JSON.parse(r.stdout.trim().split('\n').at(-1));
+  assert.equal(out.ok, true);
+  assert.equal(out.tail, 0.465);
+});

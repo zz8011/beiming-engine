@@ -208,3 +208,21 @@ blender -b --factory-startup --python-exit-code 1 --python tools/blender-farm/oi
 - **降噪只认多层 EXR 的三个通道**：Combined、Denoising Albedo、Denoising Normal 缺一个就报错并点名缺哪个插口；回收时不要在工作节点上转格式。
 - Blender 5.2 把合成器节点的选项改成输入插口是 silent 的坑：`den.hdr`、`den.prefilter` 这类旧写法直接 `AttributeError`；本仓库的 `set_denoise_options` 两种都认，并把走的路写进报告的 `denoiseOptions`。同一个 5.2 还懒加载多层 EXR：`ima.size` 是 `[0, 0]`，不报错、只是把画幅静默钳成 4×4，所以画幅要先看 `ima.size`、不是正数就读 EXR 头的 `dataWindow`，读不到就让这一帧失败。整套真机验收（真实 E4 EXR 降噪 + 接缝核验）在修掉这两处后待重跑；本仓库的沙盒测试用假的 `bpy` 覆盖了插口路径、旧版属性路径、`media_type` 切换与手写 EXR 头的画幅读取（含坏头必抛错），第一次上别的 Blender 版本时先看报告里的 `denoiseOptions`、每帧的 `width` / `height` 与 `blender` 版本号。
 - 与路线 D 的关系：这里是 [routes/d-pathtrace/README.md](../../routes/d-pathtrace/README.md) 的跨机生产编排，不改路线 D 的渲染与画面口径。
+
+## 同构流式极速模式（Streaming Homogeneous OptiX Profile）与 7 类负样本门禁
+
+在保持既有 Path-D 异构联渲（`--profile heterogeneous`，默认）100% 向后兼容的基础上，新增三个轻量化模块：
+
+- **`stream-profile.mjs`**：固化 Blender 5.2 同构极速默认值（`exrCodec: 'HTJ2K'` 16-bit 无损、`persistentData: true`、`singleContextGpuOidn: true`、`ocioFloat32: true`、`ditherIntensity: 0.0`、`volumeBiased: false`、`useLightTree: true`、`denoiser: 'OIDN'` `HIGH/ACCURATE`）；同构后端池自动将 `overlap` 归零；`validateStreamProfile` 默认 fail-closed 拦截 `DWAA`/`DWAB`、第二 CUDA 上下文、8-bit LUT 中转、`dither > 0`、无贴图纯程序化场景开启 `useTextureCache`、`volumeBiased: true`、`useLightTree: false` 与单帧 `OPTIX` 降噪。CLI 支持 `--profile streaming`：
+  ```bash
+  node tools/blender-farm/cli.mjs plan --from 0 --to 192 --fleet blender-farm.json --profile streaming --json
+  node tools/blender-farm/cli.mjs validate-contract --config stream-contract.json --profile streaming --json
+  ```
+- **`stream_pipeline.py`**：纯 Python 标准库解析 OpenEXR 文件头（校验 magic、`dataWindow`、无损压缩与 `chlist`，硬禁 `DWAA`/`DWAB`），经 `PyOpenColorIO` float32（`dither_intensity=0.0`，无 8-bit 回退）按帧号有序流式推入 `ffmpeg`（`h264_nvenc` / `libx264` 回退），原子写盘并记录精确 `tail_latency_sec = t_final_mp4 - t_last_render_frame_done`；子进程中途非 0 退出立即清理临时产物并抛 `PipelineError`。
+- **`negative-gates.mjs`**：提供 7 类 Fail-Closed 校验门禁（`missing_artifact_or_frame`、`all_tests_skipped_or_zero_samples`、`missing_runtime_or_gpu`、`stale_residue`、`reference_only_missing_must_pass`、`corrupt_or_illegal_exr`、`mid_run_nonzero_exit`），兼容 Windows 句柄释放与 `realpath` symlink 防逃逸校验。
+
+运行新增单测与 7 类负样本测试：
+
+```bash
+node --test tools/blender-farm/test/*.test.mjs
+```
