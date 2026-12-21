@@ -151,6 +151,32 @@ test('纯音频显式标识校验（TC260-PG-202510A）：语音 + 短长短短�
   assert.equal(validateAudioExplicitLabel({ form: 'rhythm', position: 'nowhere', sequence: '.-..' }).ok, false);
   assert.equal(validateAudioExplicitLabel({ form: 'voice', text: 'AI 生成音频', aigcTag: '{"bad":1}' }).ok, false);
   assert.equal(validateAudioExplicitLabel({ form: 'unknown' }).ok, false);
+
+  // P1-1：enabled === false 仅豁免显式提示，显式传入的 aigcTag 隐式标识永不豁免
+  const disabledCorrupt = validateAudioExplicitLabel({ enabled: false, aigcTag: 'NOT_VALID_JSON' });
+  assert.equal(disabledCorrupt.ok, false);
+  assert.equal(disabledCorrupt.skipped, true);
+  assert.equal(disabledCorrupt.disabledByConfig, true);
+  assert.ok(disabledCorrupt.problems.length > 0);
+  assert.equal(validateAudioExplicitLabel({ enabled: false, aigcTag: '' }).ok, false);
+  assert.equal(validateAudioExplicitLabel({ enabled: false, aigcTag: '{}' }).ok, false);
+  const badUscc = VALID_USCC.slice(0, 17) + USCC_CHARSET[(USCC_CHARSET.indexOf(VALID_USCC[17]) + 1) % 31];
+  const badCodeTag = formatAigcTagJson({ contentProducer: `0011${badUscc}00000`, produceId: 'demo-bad-uscc' });
+  assert.equal(validateAudioExplicitLabel({ enabled: false, aigcTag: badCodeTag, requireProviderCode: true }).ok, false);
+  const disabledStrict = validateAudioExplicitLabel({ enabled: false, allowDisabled: false, aigcTag: 'NOT_VALID_JSON' });
+  assert.equal(disabledStrict.ok, false);
+  assert.ok(disabledStrict.problems.length >= 2);
+  const disabledValid = validateAudioExplicitLabel({ enabled: false, aigcTag: tag, requireProviderCode: true });
+  assert.equal(disabledValid.ok, true);
+  assert.equal(disabledValid.skipped, true);
+  assert.equal(disabledValid.disabledByConfig, true);
+  assert.equal(disabledValid.metadata?.ok, true);
+  const disabledNoTag = validateAudioExplicitLabel({ enabled: false });
+  assert.equal(disabledNoTag.ok, true);
+  assert.equal(disabledNoTag.skipped, true);
+  assert.equal(disabledNoTag.disabledByConfig, true);
+  assert.equal(disabledNoTag.metadata, null);
+  assert.deepEqual(disabledNoTag.problems, []);
 });
 
 test('真实 FFmpeg/ffprobe 写入读回与 7 类负样本闭环', { skip: !HAS_FFMPEG }, () => {

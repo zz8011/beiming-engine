@@ -515,9 +515,20 @@ export function validateAudioExplicitLabel(spec = {}) {
     requireProviderCode = false,
   } = spec;
   const problems = [], warnings = [];
+  let metadata = null;
+  if (aigcTag !== undefined) {
+    const parsed = parseAigcTagJson(aigcTag, { strictSingleByte, requireProviderCode });
+    metadata = parsed;
+    warnings.push(...parsed.warnings);
+    if (!parsed.ok) problems.push(...parsed.problems);
+  }
   if (enabled === false) {
-    if (!allowDisabled) return { ok: false, form: form ?? null, position, skipped: false, disabledByConfig: true, problems: ['当前严格策略禁止关闭纯音频显式标识'], warnings };
-    return { ok: true, form: form ?? null, position, skipped: true, disabledByConfig: true, problems: [], warnings: ['显式标识已由调用方参数关闭（仅限法定免标通道，须保留隐式标识）'] };
+    if (!allowDisabled) {
+      problems.unshift('当前严格策略禁止关闭纯音频显式标识');
+      return { ok: false, form: form ?? null, position, skipped: false, disabledByConfig: true, metadata, problems, warnings };
+    }
+    warnings.unshift('显式标识已由调用方参数关闭（仅限法定免标通道，须保留隐式标识）');
+    return { ok: problems.length === 0, form: form ?? null, position, skipped: true, disabledByConfig: true, metadata, problems, warnings };
   }
   if (!AUDIO_POSITIONS.includes(position)) problems.push(`音频显式标识位置须为 ${AUDIO_POSITIONS.join('/')}，收到 ${JSON.stringify(position)}`);
   if (form === 'voice') {
@@ -539,13 +550,6 @@ export function validateAudioExplicitLabel(spec = {}) {
     if (!matches) problems.push(`节奏提示序列须匹配「短长短短」摩斯码 AI（${AUDIO_RHYTHM_MORSE_AI.join('-')}），收到 ${JSON.stringify(sequence)}`);
   } else {
     problems.push(`音频显式标识形式须为 "voice" 或 "rhythm"，收到 ${JSON.stringify(form)}`);
-  }
-  let metadata = null;
-  if (aigcTag !== undefined) {
-    const parsed = parseAigcTagJson(aigcTag, { strictSingleByte, requireProviderCode });
-    metadata = parsed;
-    warnings.push(...parsed.warnings);
-    if (!parsed.ok) problems.push(...parsed.problems);
   }
   return { ok: problems.length === 0, form: form ?? null, position, skipped: false, disabledByConfig: false, metadata, problems, warnings };
 }
