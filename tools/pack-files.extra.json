@@ -21,6 +21,7 @@
     { "path": "engine/native/runtime.lock.json", "why": "B 路线原生运行时版本与源码树锁（beiming-r3d 后端与 doctor 校验用）" },
     { "path": "engine/native/runtime-release.json", "why": "B 路线预编译原生运行时三平台发版 SHA-256 锁清单（postinstall 与 beiming install r3d 读取）" },
     { "path": "LICENSES/MIT.txt", "why": "包内代码的许可全文" },
-    { "path": "THIRD-PARTY.md", "why": "第三方署名与许可说明" }
+    { "path": "THIRD-PARTY.md", "why": "第三方署名与许可说明" },
+    { "path": "docs/brand/*.svg", "why": "README.md 与 README.en.md 引用的 WonderX VI v3.0 与北冥鲲深浅双模品牌 SVG" }
   ]
 }
