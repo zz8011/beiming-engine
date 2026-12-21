@@ -17,9 +17,10 @@ export const DIRECTOR_EXTENSION_GROUPS = Object.freeze(['optics', 'lighting_mood
 export const CONTRAST_CURVE_PRESETS = Object.freeze(['linear_neutral', 'filmic_soft', 'filmic_medium', 'filmic_punch', 'noir_steep', 'anime_cel_step', 'ink_wash_matte', 'pastel_lift']);
 export const RENDER_TIER_BACKENDS = Object.freeze({ proxy_l1_animatic: 'page', webgpu_final: 'beiming-webgpu', cycles_final: 'ext.blender' });
 export const HYBRID_REF_CLASSES = Object.freeze(['layout_guide', 'palette_ref', 'silhouette_ref', 'motion_ref']);
-export const FROZEN_PATHTRACE_BACKENDS = Object.freeze(['beiming-pt', 'beiming-vork', 'beiming-core-pt', 'pathtrace', 'ext.pt', 'core', 'ext.vork']);
+export const FROZEN_PATHTRACE_BACKENDS = Object.freeze(['beiming-pt', 'beiming-vork', 'beiming-core-pt', 'pathtrace', 'ext.pt', 'core', 'vork', 'ext.vork']);
 
 const FROZEN_SET = new Set(FROZEN_PATHTRACE_BACKENDS);
+const MAX_FPS_STR_LEN = 40;
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const ASPECT_RATIO_SIZES = Object.freeze({
   '16:9': [1920, 1080], '9:16': [1080, 1920], '4:3': [1440, 1080], '3:4': [1080, 1440],
@@ -170,6 +171,9 @@ function resolveShotBackend(shot, path, options) {
 function prepareSpec(spec, rawOptions = {}) {
   const options = checkOptions(rawOptions);
   const clean = deepSortFreeze(copyJson(spec));
+  if (typeof clean?.fps === 'string' && clean.fps.length > MAX_FPS_STR_LEN) {
+    fail('DIRECTORSPEC_INVALID_FPS', '/fps', `len=${clean.fps.length}`, `长度 <= ${MAX_FPS_STR_LEN} 的正有理数帧率`);
+  }
   if (!validateSchema(clean)) {
     const first = validateSchema.errors[0];
     fail('DIRECTORSPEC_SCHEMA_INVALID', first.instancePath || '/', first.params, `${first.keyword}: ${first.message}`);
@@ -291,14 +295,12 @@ export function compileDirectorSpecToOtio(spec, options = {}) {
       rawCues.push({ local, global: shotIn + local, name: `${id}:tts:${tts.anchor_id}`, color: 'GREEN', payload: { cue_type: 'tts_anchor', shot_id: id, ...tts } });
     });
     rawCues.sort((a, b) => a.local - b.local || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    // OTIO Clip.2 markers 与 source_range=[shotIn, shotOut) 同属媒体帧坐标系（遵循 otio-spine.mjs），marked_range 必须落在 [shotIn, shotOut) 内。
     const clipMarkers = rawCues.map(c => ({
-      OTIO_SCHEMA: 'Marker.2', name: c.name, color: c.color, marked_range: tr(c.local, 1),
-      metadata: { [DIRECTOR_SPEC_EXTENSION_NS]: c.payload },
-    }));
-    rawCues.forEach(c => trackMarkers.push({
       OTIO_SCHEMA: 'Marker.2', name: c.name, color: c.color, marked_range: tr(c.global, 1),
       metadata: { [DIRECTOR_SPEC_EXTENSION_NS]: c.payload },
     }));
+    trackMarkers.push(...clipMarkers);
     audioClips.push({
       OTIO_SCHEMA: 'Clip.2', name: `${id}:audio`, source_range: tr(shotIn, shotFrames),
       ...(clipMarkers.length ? { markers: clipMarkers } : {}),

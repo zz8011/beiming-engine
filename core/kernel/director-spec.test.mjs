@@ -7,7 +7,7 @@ import test from 'node:test';
 import { CoreError } from './errors.mjs';
 import { compileFilmIR } from './film-ir.mjs';
 import { OTIO_SCHEMA_VERSION, otioToFilmIr } from './otio-spine.mjs';
-import { patternRoute } from './schema.mjs';
+import { SchemaRegistry, patternRoute } from './schema.mjs';
 import { createRenderBackendRegistry } from './spi.mjs';
 import * as kernelBarrel from './index.mjs';
 import {
@@ -119,9 +119,10 @@ verifiedTest('02. 正向编译（字符串整数 "24" 与有理数 "30000/1001" 
   assert.equal(driftFree.shots.at(-1).out, 1248);
 });
 
-verifiedTest('03. OTIO v0.18.1 侧车编译：视频轨帧区间、音频节拍/TTS 锚点时间对齐与 otioToFilmIr 往返', () => {
+verifiedTest('03. OTIO v0.18.1 侧车编译：视频轨帧区间、音频节拍/TTS 锚点与 source_range 同坐标系对齐及往返', () => {
   const spec = baseSpec();
   spec.shots[1].audio_beat_map = { beats: [{ at_sec: 0.5, kind: 'accent', intensity: 0.8 }] };
+  spec.shots[2].audio_beat_map = { tts_anchors: [{ anchor_id: 'Line_03', at_sec: 0.25, text_token: 'Dawn arrives.' }] };
   const plan = compileDirectorSpecToFilmIR(spec);
   const otio = compileDirectorSpecToOtio(spec);
   assert.equal(otio.OTIO_SCHEMA, 'Timeline.1');
@@ -132,12 +133,23 @@ verifiedTest('03. OTIO v0.18.1 侧车编译：视频轨帧区间、音频节拍/
   const [videoTrack, audioTrack] = otio.tracks.children;
   assert.equal(videoTrack.kind, 'Video');
   assert.deepEqual(videoTrack.children[0].markers.map(m => [m.name, m.marked_range.start_time.value]), [['s001:beat:0', 0], ['s001:tts:Line_01', 12], ['s001:beat:1', 30]]);
-  assert.deepEqual(videoTrack.children[1].markers.map(m => [m.name, m.marked_range.start_time.value]), [['shot_b2:beat:0', 12]]);
+  assert.deepEqual(videoTrack.children[1].markers.map(m => [m.name, m.marked_range.start_time.value]), [['shot_b2:beat:0', 72]]);
+  assert.deepEqual(videoTrack.children[2].markers.map(m => [m.name, m.marked_range.start_time.value]), [['s003_end:tts:Line_03', 102]]);
   assert.equal(audioTrack.kind, 'Audio');
   assert.deepEqual(audioTrack.children.map(c => [c.name, c.source_range.start_time.value, c.source_range.duration.value]), [['s001:audio', 0, 60], ['shot_b2:audio', 60, 36], ['s003_end:audio', 96, 24]]);
   assert.deepEqual(audioTrack.children[0].markers.map(m => [m.name, m.marked_range.start_time.value]), [['s001:beat:0', 0], ['s001:tts:Line_01', 12], ['s001:beat:1', 30]]);
-  assert.deepEqual(audioTrack.children[1].markers.map(m => [m.name, m.marked_range.start_time.value]), [['shot_b2:beat:0', 12]]);
-  assert.deepEqual(audioTrack.markers.map(m => [m.name, m.marked_range.start_time.value]), [['s001:beat:0', 0], ['s001:tts:Line_01', 12], ['s001:beat:1', 30], ['shot_b2:beat:0', 72]]);
+  assert.deepEqual(audioTrack.children[1].markers.map(m => [m.name, m.marked_range.start_time.value]), [['shot_b2:beat:0', 72]]);
+  assert.deepEqual(audioTrack.children[2].markers.map(m => [m.name, m.marked_range.start_time.value]), [['s003_end:tts:Line_03', 102]]);
+  assert.deepEqual(audioTrack.markers.map(m => [m.name, m.marked_range.start_time.value]), [['s001:beat:0', 0], ['s001:tts:Line_01', 12], ['s001:beat:1', 30], ['shot_b2:beat:0', 72], ['s003_end:tts:Line_03', 102]]);
+  for (const track of [videoTrack, audioTrack]) {
+    for (const clip of track.children) {
+      const start = clip.source_range.start_time.value, end = start + clip.source_range.duration.value;
+      for (const m of clip.markers ?? []) {
+        const at = m.marked_range.start_time.value;
+        assert.ok(at >= start && at < end, `marker ${m.name} (${at}) must lie inside clip source_range [${start}, ${end})`);
+      }
+    }
+  }
   assert.equal(audioTrack.children[0].markers[1].metadata[DIRECTOR_SPEC_EXTENSION_NS].text_token, 'Before dawn, the lantern wakes.');
   const back = otioToFilmIr(JSON.parse(JSON.stringify(otio)));
   assert.equal(back.output.fps, plan.output.fps);
@@ -196,7 +208,8 @@ verifiedTest('07. hybrid_l1_ref 仅在 allowHybridTier=true 且提供合法 refC
   assert.equal(okPlan.shots[0].extensions[DIRECTOR_SPEC_EXTENSION_NS].ref_class, 'layout_guide');
 });
 
-verifiedTest('08. 永久禁止映射到全部冻结光追后端（beiming-pt / beiming-vork / beiming-core-pt 等）', () => {
+verifiedTest('08. 永久禁止映射到全部冻结光追后端（beiming-pt / beiming-vork / beiming-core-pt / vork 等）', () => {
+  assert.ok(FROZEN_PATHTRACE_BACKENDS.includes('vork'), '冻结表必须包含规范别名 vork');
   const spec = baseSpec({ appendix_anchors: undefined, shots: [{ shot_id: 'S001', duration_sec: 1, render_tier: 'webgpu_final' }] });
   const hybridSpec = baseSpec({ appendix_anchors: undefined, shots: [{ shot_id: 'H001', duration_sec: 1, render_tier: 'hybrid_l1_ref', ref_class: 'palette_ref' }] });
   for (const frozen of FROZEN_PATHTRACE_BACKENDS) {
@@ -238,9 +251,16 @@ verifiedTest('11. lighting_mood.contrast_curve 收敛受控预设 ID（拒绝自
   }
 });
 
-verifiedTest('12. 非法 FPS 与非正/极短时长 Fail-Closed 拒单', () => {
+verifiedTest('12. 非法 FPS（含超长有理数防 DoS）与非正/极短时长 Fail-Closed 拒单', () => {
   for (const badFps of [23.976, '23.976', 0, -24, '0/1', '24/0', 'abc']) expectCode(() => compileDirectorSpecToFilmIR(baseSpec({ fps: badFps })), 'DIRECTORSPEC_SCHEMA_INVALID', '/fps');
   expectCode(() => compileDirectorSpecToFilmIR(baseSpec({ fps: '99999999999999999999999/1' })), 'DIRECTORSPEC_INVALID_FPS', '/fps');
+  const hugeRational = `${'9'.repeat(10000)}/${'7'.repeat(10000)}`;
+  const t0 = performance.now();
+  expectCode(() => compileDirectorSpecToFilmIR(baseSpec({ fps: hugeRational })), 'DIRECTORSPEC_INVALID_FPS', '/fps');
+  assert.ok(performance.now() - t0 < 100, '超长有理数 fps 必须毫秒级 fail-closed 拒收，不得进入 BigInt GCD');
+  const rawCheck = new SchemaRegistry().compile(DIRECTOR_SPEC_SCHEMA);
+  assert.equal(rawCheck(baseSpec({ fps: '9'.repeat(41) })), false);
+  assert.equal(rawCheck(baseSpec({ fps: `${'9'.repeat(21)}/${'7'.repeat(20)}` })), false);
   for (const badDur of [0, -1.5, '2']) expectCode(() => compileDirectorSpecToFilmIR(baseSpec({ appendix_anchors: undefined, shots: [{ shot_id: 'S001', duration_sec: badDur, render_tier: 'proxy_l1_animatic' }] })), 'DIRECTORSPEC_SCHEMA_INVALID', '/shots/0/duration_sec');
   expectCode(() => compileDirectorSpecToFilmIR(baseSpec({ appendix_anchors: undefined, shots: [{ shot_id: 'S001', duration_sec: 0.001, render_tier: 'proxy_l1_animatic' }] })), 'DIRECTORSPEC_SHOT_DURATION_TOO_SHORT', '/shots/0/duration_sec');
 });

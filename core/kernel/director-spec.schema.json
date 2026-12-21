@@ -12,8 +12,8 @@
     "fps": {
       "oneOf": [
         { "type": "integer", "minimum": 1 },
-        { "type": "string", "pattern": "^[1-9][0-9]*$" },
-        { "type": "string", "pattern": "^[1-9][0-9]*/[1-9][0-9]*$" }
+        { "type": "string", "maxLength": 40, "pattern": "^[1-9][0-9]*$" },
+        { "type": "string", "maxLength": 40, "pattern": "^[1-9][0-9]*/[1-9][0-9]*$" }
       ]
     },
     "story_digest_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
