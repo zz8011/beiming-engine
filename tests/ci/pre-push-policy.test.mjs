@@ -10,8 +10,9 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_AFFECTED_BUDGET_MS, DEFAULT_BUDGET_MS, LIGHT_NODE_DOMAINS, REPO, WARN_MS, ciPassed, collectFiles, collectPushBlobs, command, coreRenderSplitJob, coreSplitSymlinks, findPython, partitionBlobs, planChecks, preparePushRangeShared, pushBase, pushRangeGitdir, resolveAffectedDomains, runChecks, runWithDeadline, testCounts, validateTrackPolicy } from '../../tools/pre-push-check.mjs';
-import { alive, makeRepo, runNode, waitFor } from './helpers.mjs';
+import { groupAlive } from '../../core/foundation/proc.mjs';
+import { DEFAULT_AFFECTED_BUDGET_MS, DEFAULT_BUDGET_MS, LIGHT_NODE_DOMAINS, REPO, WARN_MS, ciPassed, collectFiles, collectPushBlobs, command, coreRenderSplitJob, coreSplitSymlinks, findPython, partitionBlobs, planChecks, preparePushRangeShared, pushBase, pushRangeGitdir, reapChildTree, resolveAffectedDomains, runChecks, runWithDeadline, testCounts, validateTrackPolicy } from '../../tools/pre-push-check.mjs';
+import { alive, makeRepo, removeTempDir, runNode, waitFor } from './helpers.mjs';
 import { policy, runScopedChecks, tempGit } from './pre-push-fixture.mjs';
 // 在临时目录里放一份被改坏的策略，返回校验结果
 const broken = (mutate, extra = {}) => {
@@ -966,4 +967,83 @@ test('preparePushRangeShared 清除外部继承 GIT_* 环境变量，并发 work
   assert.equal(warnings.length, 1);
   assert.equal(warnings[0].code, 'pre-push.cleanup');
   assert.match(warnings[0].msg, /boom-cleanup-layer-0/);
+});
+
+test('并发短停子进程回收回归：cleanup 触发瞬间被中止并发 worker 的子进程已真正收尸、进程组清空且无残留临时目录', { timeout: 60000 }, async () => {
+  const repo = makeRepo({ '.orca/track-policy.json': JSON.stringify(policy) }, { git: true });
+  const pidFiles = [0, 1].map(i => path.join(repo.root, `pid-${i}.json`));
+  const layerDirs = [];
+  const cleanupSnapshots = [];
+  const sleeper = `const fs = require('node:fs'); const { spawn } = require('node:child_process'); const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 'inherit', 'inherit'] }); fs.writeFileSync(process.env.PID_FILE, JSON.stringify({ child: process.pid, grandchild: g.pid })); setInterval(() => {}, 1000);`;
+  const failAfterReady = `const fs = require('node:fs'); const files = JSON.parse(process.env.PID_FILES); const end = Date.now() + 15000; while (Date.now() < end) { if (files.every(f => fs.existsSync(f) && fs.readFileSync(f, 'utf8').endsWith('}'))) process.exit(4); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); } process.exit(99);`;
+  try {
+    const mkLayer = (script, extraEnv, checkPidFile = null) => () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-pre-push-reap-'));
+      layerDirs.push(dir);
+      return {
+        root: repo.root,
+        args: ['-e', script],
+        env: { ...process.env, ...extraEnv },
+        cleanup: () => {
+          if (checkPidFile && fs.existsSync(checkPidFile)) {
+            const { child, grandchild } = JSON.parse(fs.readFileSync(checkPidFile, 'utf8'));
+            // 在 cleanup 触发瞬间严格检查 alive(child)（不把未 waitpid 的 Z 态僵尸算作已退出）及 POSIX 进程组是否清空
+            cleanupSnapshots.push({
+              child,
+              grandchild,
+              childAlive: alive(child),
+              groupStillAlive: process.platform !== 'win32' ? groupAlive(child) : false,
+            });
+          }
+          removeTempDir(dir);
+        },
+      };
+    };
+    const t0 = Date.now();
+    const res = await runChecks(
+      { out: () => {}, warn: () => {}, onCleanup: () => () => {} },
+      {
+        budgetMs: 30000,
+        t0,
+        deadline: t0 + 30000,
+        root: repo.root,
+        files: { base: null, staged: [], pushed: [], deleted: [], files: [], error: null },
+        jobs: [{
+          label: '并发短停回收验证',
+          args: ['-e', 'process.exit(0)'],
+          parallelPrepares: 3,
+          prepares: [
+            mkLayer(sleeper, { PID_FILE: pidFiles[0] }, pidFiles[0]),
+            mkLayer(sleeper, { PID_FILE: pidFiles[1] }, pidFiles[1]),
+            mkLayer(failAfterReady, { PID_FILES: JSON.stringify(pidFiles) }),
+          ],
+        }],
+      },
+    );
+    assert.equal(res.exitCode, 4);
+    assert.equal(res.data.results.find(x => x.label === '并发短停回收验证')?.code, 4);
+    assert.equal(cleanupSnapshots.length, 2, `应有 2 个被中止并发 worker 触发 cleanup 检查，实际 ${cleanupSnapshots.length}`);
+    for (const snap of cleanupSnapshots) {
+      assert.equal(snap.childAlive, false, `cleanup 触发瞬间子进程 ${snap.child} 必须已彻底收尸（不得仍存活或停留在未回收 Z 态）`);
+      assert.equal(snap.groupStillAlive, false, `cleanup 触发瞬间 POSIX 进程组 ${snap.child} 必须已清空`);
+      if (process.platform === 'win32') assert.equal(await waitFor(() => gone(snap.grandchild), 5000), true, `短停后孙进程 ${snap.grandchild} 必须退出`);
+    }
+    for (const dir of layerDirs) assert.equal(fs.existsSync(dir), false, `短停后不得残留临时目录：${dir}`);
+
+    // reapChildTree 边界单测：须同时等到 exitedPromise 与 closedPromise 完成，且超时上限不挂死
+    let resolveExit, resolveClose, finished = false;
+    const p = reapChildTree({ pid: null }, new Promise(r => { resolveExit = r; }), new Promise(r => { resolveClose = r; }), { timeoutMs: 2000 }).then(() => { finished = true; });
+    resolveExit();
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(finished, false, '仅 exitedPromise 完成、closedPromise 未完成时 reapChildTree 不得提前返回');
+    resolveClose();
+    await p;
+    assert.equal(finished, true);
+    let capDone = false;
+    await reapChildTree({ pid: null }, new Promise(() => {}), new Promise(() => {}), { timeoutMs: 30 }).then(() => { capDone = true; });
+    assert.equal(capDone, true, '未 settle 的 promise 须在 timeoutMs 上限内有界返回');
+  } finally {
+    repo.cleanup();
+    for (const dir of layerDirs) removeTempDir(dir);
+  }
 });
