@@ -92,3 +92,7 @@ test('参数建议器：符号决定方向、步长有界、容差内收敛', ()
   assert.equal(suggestAdjustments(3).converged, true);
   assert.throws(() => suggestAdjustments(NaN), /有限数/);
 });
+
+test('负向：数组型 / 非对象 referenceOnly 必红', () => {
+  for (const referenceOnly of [[], [{ criticScore: 9 }], 'x', 5]) assert.throws(() => evaluateLookdev(baseInput({ referenceOnly })), /referenceOnly/, JSON.stringify(referenceOnly));
+});

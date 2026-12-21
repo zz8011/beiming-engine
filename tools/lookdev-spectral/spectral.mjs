@@ -103,7 +103,7 @@ export function evaluateLookdev(input) {
   const defeatsDof = inp.disableDofForSpectral === true || camera.useDof === false;
   if (defeatsDof && camera.macroDofRequired === true) throw fail('dof-disabled', '微距镜头要求保留景深：禁止为凑频谱关闭 DoF，请改在合焦 Crop 上评估');
   const refOnly = referenceOnly ?? {};
-  if (typeof refOnly !== 'object' || ['endToEndSec', 'hfEnergyDevPct', 'licenseAuditPassed', 'dofPreserved', 'allPassed'].some(k => k in refOnly)) throw fail('column-mix', 'referenceOnly 不得出现必过栏字段');
+  if (typeof refOnly !== 'object' || Array.isArray(refOnly) || ['endToEndSec', 'hfEnergyDevPct', 'licenseAuditPassed', 'dofPreserved', 'allPassed'].some(k => k in refOnly)) throw fail('column-mix', 'referenceOnly 不得出现必过栏字段');
   if (render.width !== reference.width || render.height !== reference.height) throw fail('image', '渲染图与参考图尺寸必须一致');
   const rect = resolveCrop(inp.focusCrop, render.width, render.height);
   const r = cropLuma(render, rect), t = cropLuma(reference, rect);

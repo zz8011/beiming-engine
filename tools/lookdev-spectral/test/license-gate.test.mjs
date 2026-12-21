@@ -75,3 +75,8 @@ test('PBR 索引：一条违规整张拒收；非法查询拒绝', () => {
   assert.equal(validatePbrIndex([rec({ id: 'nodesc' })]).passed, false);
   assert.equal(validatePbrIndex([tool({ category: 'x', meanColor: [0, 0, 0], hf: 0 })]).passed, false);
 });
+
+test('负向：null / 数组 / 非对象 PBR 查询在解引用前被拒', () => {
+  for (const q of [null, [], 'rock', 5]) assert.throws(() => searchPbrIndex(index, q), /query 必须是对象/, JSON.stringify(q));
+  assert.equal(searchPbrIndex(index, undefined, 1).length, 1);
+});

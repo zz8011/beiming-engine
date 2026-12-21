@@ -23,6 +23,7 @@ export function searchPbrIndex(entries, query = {}, k = 5) {
   const v = validatePbrIndex(entries);
   if (!v.passed) throw fail('pbr-index', `PBR 索引未通过四栏许可审计或描述子校验（${v.failures.length} 条），拒绝检索`, v);
   if (!Number.isInteger(k) || k < 1 || k > 50) throw fail('pbr-query', 'k 必须是 1..50 的整数');
+  if (!query || typeof query !== 'object' || Array.isArray(query)) throw fail('pbr-query', 'query 必须是对象');
   if (query.meanColor !== undefined && !colorOk(query.meanColor)) throw fail('pbr-query', 'meanColor 必须是 [r,g,b]，各分量 0..1');
   if (query.hf !== undefined && !unit(query.hf)) throw fail('pbr-query', 'hf 必须在 0..1');
   const pool = query.category ? entries.filter(e => e.category === query.category) : entries;
