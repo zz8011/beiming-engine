@@ -276,13 +276,13 @@ export function createLifecycleDrain(dataDir, hydrating) {
 
 /**
  * 包装 http.Server#close：先停收新请求并等已有 HTTP 连接收口，再等控制面后台作业与落盘队列排空后回调。
- * 重复调用复用同一次关停 Promise；返回 server 本身以保持 Node 原生签名。
+ * 同一次停机期间的重复调用复用 in-flight Promise；若服务重新 listen() 后再次 close()，按新生命周期重新执行关停与排空。
  */
 export function attachGracefulClose(server, controlPlane) {
   const rawClose = server.close.bind(server);
   let closePromise = null;
   server.close = (cb) => {
-    if (!closePromise) {
+    if (!closePromise || server.listening) {
       closePromise = new Promise((resolve, reject) => rawClose((err) => (err ? reject(err) : resolve())))
         .finally(() => controlPlane?.flush?.());
       closePromise.catch(() => {});

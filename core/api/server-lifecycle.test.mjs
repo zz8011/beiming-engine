@@ -256,6 +256,28 @@ test('wait=0 后台落盘失败时 server.close() 仍完整排空结算且不留
   assert.ok(errors.some((line) => line.includes('simulated rename failure')), '后台落盘异常仍须如实记录');
 });
 
+test('server.close() 后重新 listen() 再次 close() 会真实关闭新监听并排空', async (t) => {
+  const server = createV4HttpServer({});
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const firstPort = server.address().port;
+  assert.equal(server.listening, true);
+  await new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+  assert.equal(server.listening, false);
+
+  // 同一次关停结束后重复 close 不得报错（兼容 t.after 幂等收尾）
+  await new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+
+  // 重新 listen 后必须真正关闭新监听，不能复用已完成的旧 closePromise
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  assert.equal(server.listening, true);
+  const secondPort = server.address().port;
+  assert.ok(firstPort > 0 && secondPort > 0);
+  await new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+  assert.equal(server.listening, false);
+});
+
 test('同一份作业连着落盘两次：先发的写得慢，也盖不掉后发的状态', async (t) => {
   const dataDir = await directory(t);
   const rename = fs.rename.bind(fs);
