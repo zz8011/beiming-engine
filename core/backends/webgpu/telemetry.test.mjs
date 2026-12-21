@@ -91,6 +91,24 @@ test('纯数学口径：SRGB_TO_LINEAR_LUT 与 fgBgLumaContrast 在已知色块�
   assert.equal(fb.fgLumaP50, 1);
   assert.equal(fb.bgLumaP50, 0);
   assert.equal(fb.contrastRatio, 21);
+
+  // 6) BE-PR262-P2-5：非 4 倍数/截断像素缓冲与非正或非有限宽高必须 Fail-Closed 抛 RangeError
+  const validQId = new Uint32Array([1, 0, 0, 0]);
+  for (const bad of [
+    { label: 'len%4!==0', pixels: new Uint8Array(15), width: 2, height: 2, qW: 2, qH: 2 },
+    { label: 'truncated', pixels: new Uint8Array(12), width: 2, height: 2, qW: 2, qH: 2 },
+    { label: 'width<=0', pixels: new Uint8Array(16), width: 0, height: 2, qW: 2, qH: 2 },
+    { label: 'width<0', pixels: new Uint8Array(16), width: -4, height: 2, qW: 2, qH: 2 },
+    { label: 'height<=0', pixels: new Uint8Array(16), width: 2, height: 0, qW: 2, qH: 2 },
+    { label: 'width=NaN', pixels: new Uint8Array(16), width: Number.NaN, height: 2, qW: 2, qH: 2 },
+    { label: 'width=Inf', pixels: new Uint8Array(16), width: Number.POSITIVE_INFINITY, height: 2, qW: 2, qH: 2 },
+  ]) {
+    assert.throws(
+      () => computeFgBgLumaContrast({ ...bad, qId: validQId, targetIds: new Set([1]) }),
+      RangeError,
+      `${bad.label} 必须抛 RangeError`,
+    );
+  }
 });
 
 test('纯数学口径：跨相机后方与完全在相机背后的网格投影绝不产出 NaN 或 Infinity', () => {

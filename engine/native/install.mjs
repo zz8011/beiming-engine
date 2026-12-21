@@ -126,6 +126,9 @@ export function resolveDownloadUrl(manifest, archiveFile, { mirror = null, env =
   if (u.protocol !== 'http:' && u.protocol !== 'https:') {
     throw fail(EXIT.USAGE, 'bad-url', `仅允许 http/https 下载地址，拒绝协议 ${u.protocol}`);
   }
+  if (u.protocol === 'http:' && !isLoopbackHost(u.hostname)) {
+    throw fail(EXIT.USAGE, 'bad-url', `仅允许 https 或本机回环（localhost/127.0.0.1/[::1]）的 http 下载地址，拒绝明文地址 ${u.toString()}`);
+  }
   return u.toString();
 }
 
@@ -1035,9 +1038,11 @@ export async function extractTarZstFile(zstPath, stagingDir, archiveLabel = base
   if (!supportsNodeZstd()) {
     throw fail(EXIT.ENV, 'no-zstd', '当前 Node.js 不支持内置 zstd 解压（需要 Node >= 22.15）', '升级 Node.js 或使用 --format gz');
   }
+  const fh = await open(zstPath, 'r');
   let src = null;
   let zstd = null;
   try {
+    const { size: fileSize } = await fh.stat();
     let realStagingRoot = options.realStagingRoot ?? null;
     if (stagingDir && !realStagingRoot) {
       await mkdir(stagingDir, { recursive: true });
@@ -1047,7 +1052,7 @@ export async function extractTarZstFile(zstPath, stagingDir, archiveLabel = base
     const onStreamError = (err) => {
       if (err && !streamError) streamError = err;
     };
-    src = createReadStream(zstPath);
+    src = fh.createReadStream({ autoClose: false });
     zstd = zlib.createZstdDecompress();
     // 必须先于 pipe 与任何 await 同步绑定 error 监听，避免损坏流在消费者挂上前崩溃进程
     src.on('error', (err) => {
@@ -1058,6 +1063,9 @@ export async function extractTarZstFile(zstPath, stagingDir, archiveLabel = base
     src.pipe(zstd);
     await processTarStream(zstd, archiveLabel, { ...options, stagingDir, realStagingRoot });
     if (streamError) throw streamError;
+    if (zstd.bytesWritten !== fileSize) {
+      throw fail(EXIT.CONTRACT, 'archive-extract', `zstd 归档字节长度不匹配（${archiveLabel}：已解 ${zstd.bytesWritten} / 文件 ${fileSize}）`);
+    }
   } catch (e) {
     if (e?.exitCode === EXIT.CONTRACT) throw e;
     throw fail(EXIT.CONTRACT, 'archive-extract', `zstd 解压失败（${archiveLabel}）：${e?.message || e}`);
@@ -1065,6 +1073,7 @@ export async function extractTarZstFile(zstPath, stagingDir, archiveLabel = base
     if (src && zstd) src.unpipe(zstd);
     src?.destroy();
     zstd?.destroy();
+    await fh.close();
   }
 }
 

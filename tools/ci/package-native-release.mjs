@@ -42,6 +42,8 @@ import { THEME_ASSET } from '../../engine/native/runtime-assets.mjs';
 export const REQUIRED_PLATFORMS = Object.freeze(['darwin-arm64', 'linux-x64', 'win32-x64']);
 const HEX64 = /^[0-9a-f]{64}$/;
 const ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
+const PS_COMPRESS_ARCHIVE_SCRIPT = 'Compress-Archive -LiteralPath $env:PS_ZIP_BIN_PATH,$env:PS_ZIP_SHARE_PATH,$env:PS_ZIP_MARK_PATH -DestinationPath $env:PS_ZIP_OUT_PATH -Force';
+const PS_COMPRESS_ARCHIVE_ENCODED = Buffer.from(PS_COMPRESS_ARCHIVE_SCRIPT, 'utf16le').toString('base64');
 const PRUNE_SDK_SUBDIRS = Object.freeze([
   join('r3d', 'node_modules'),
   join('r3d', 'conformance'),
@@ -163,9 +165,14 @@ export function createZipArchive(stageDir, outZip, run = runQuick, hostPlatform 
   rmSync(outZip, { force: true });
 
   if (hostPlatform === 'win32') {
-    const esc = s => s.replace(/'/g, "''");
-    const cmd = `Compress-Archive -Path '${esc(join(stageDir, 'bin'))}','${esc(join(stageDir, 'share'))}','${esc(join(stageDir, INSTALL_MARK))}' -DestinationPath '${esc(outZip)}' -Force`;
-    const ps = run('powershell', ['-NoProfile', '-NonInteractive', '-Command', cmd], { env, timeoutMs: 300_000, label: 'Compress-Archive' });
+    const psEnv = {
+      ...env,
+      PS_ZIP_BIN_PATH: join(stageDir, 'bin'),
+      PS_ZIP_SHARE_PATH: join(stageDir, 'share'),
+      PS_ZIP_MARK_PATH: join(stageDir, INSTALL_MARK),
+      PS_ZIP_OUT_PATH: outZip,
+    };
+    const ps = run('powershell', ['-NoProfile', '-NonInteractive', '-EncodedCommand', PS_COMPRESS_ARCHIVE_ENCODED], { env: psEnv, timeoutMs: 300_000, label: 'Compress-Archive' });
     if (ps.status === 0 && hasZipMagic(outZip)) return;
     rmSync(outZip, { force: true });
     throw fail(EXIT.FAIL, 'zip-pack', `PowerShell 压缩 zip 失败或魔数不合法：${(ps.stderr || ps.stdout || lastErr).trim()}`);

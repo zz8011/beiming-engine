@@ -19,7 +19,7 @@ import {
   summarizeTrackA,
 } from '../../tools/eval/lib/p0-score.mjs';
 import { composeSideBySidePng, packBlind, scoreBlind } from '../../tools/eval/lib/p0-blind.mjs';
-import { loadP0Bank, parseStdoutMetrics, validateP0Bank } from '../../tools/eval/lib/p0-probe.mjs';
+import { loadP0Bank, parseStdoutMetrics, runExternalAgent, validateP0Bank } from '../../tools/eval/lib/p0-probe.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const P0_CLI = path.join(REPO_ROOT, 'tools/eval/p0.mjs');
@@ -538,6 +538,65 @@ console.log(JSON.stringify({ p0Metrics: { turns: 2, probeCalls: 3, tokens: { inp
   assert.equal(parsed.tokens.total, 28171);
   assert.equal(parsed.costUsd, 0.040296);
   assert.equal(parsed.model, 'claude-sonnet-5-5');
+});
+
+test('BE-PR262-P2-6：runExternalAgent 超时后回收整棵子/孙进程组（免疫 SIGTERM 孙进程不残留）', { skip: process.platform === 'win32' ? 'POSIX 进程组信号语义' : false }, async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-p0-reap-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const pidFile = path.join(tmp, 'grandchild.pid');
+  const promptFile = path.join(tmp, 'TASK.md');
+  fs.writeFileSync(promptFile, '# task\n');
+  const grandchildScript = path.join(tmp, 'gc.js');
+  fs.writeFileSync(grandchildScript, `
+const fs = require('node:fs');
+process.on('SIGTERM', () => {});
+fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid), 'utf8');
+setInterval(() => {}, 60000);
+`);
+  const parentScript = path.join(tmp, 'parent.js');
+  fs.writeFileSync(parentScript, `
+const { spawn } = require('node:child_process');
+spawn(process.execPath, [${JSON.stringify(grandchildScript)}], { stdio: 'inherit' });
+setInterval(() => {}, 60000);
+`);
+
+  let gcPid = 0;
+  t.after(() => {
+    if (gcPid > 0) {
+      try { process.kill(gcPid, 'SIGKILL'); } catch { /* 已退出 */ }
+    }
+  });
+
+  const res = await runExternalAgent(
+    `${JSON.stringify(process.execPath)} ${JSON.stringify(parentScript)}`,
+    { workspace: tmp, promptFile, taskId: 'P0-1', seed: 1, arm: 'treatment', maxTurns: 1, runDir: tmp },
+    1500,
+  );
+  assert.equal(res.timedOut, true, '子进程挂起应触发超时');
+  gcPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+  assert.ok(Number.isInteger(gcPid) && gcPid > 0, `应记录合法孙进程 PID，实际：${gcPid}`);
+
+  const isGone = (pid) => {
+    try {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const state = stat[stat.lastIndexOf(')') + 2];
+      if (state === 'Z' || state === 'X') return true;
+    } catch (err) {
+      if (err?.code === 'ESRCH' || err?.code === 'ENOENT') return true;
+    }
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (err) {
+      return err?.code === 'ESRCH';
+    }
+  };
+  let dead = false;
+  for (let i = 0; i < 40; i++) {
+    if (isGone(gcPid)) { dead = true; break; }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(dead, true, `runExternalAgent 超时后孙进程 PID=${gcPid} 必须已被回收`);
 });
 
 

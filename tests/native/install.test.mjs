@@ -27,6 +27,7 @@ import {
   RELEASE_MANIFEST_PATH,
   assertSafeRedirect,
   assertSafeTarGzFile,
+  assertSafeTarZstFile,
   assertSafeZipFile,
   assertStagingNoEscape,
   buildPowerShellExpandInvocation,
@@ -36,6 +37,7 @@ import {
   installRuntime,
   loadReleaseManifest,
   releasePlatformKey,
+  resolveDownloadUrl,
   supportsNodeZstd,
   tarBin,
 } from '../../engine/native/install.mjs';
@@ -2347,18 +2349,19 @@ test('packNativeRelease（R2 P1-1）：bin 符号链接、.pdb 符号链接与�
     assert.deepEqual(readdirSync(outDir), []);
   }
 
-  // 子场景 4：bin 为真实目录，share/beiming_r3d/sdk 下藏有游离目录符号链接，linux-x64 + skipStrip: false
+  // 子场景 4：bin 为真实目录，share/beiming_r3d/sdk 下藏有游离目录符号链接，linux-x64 与 darwin-arm64 + skipStrip: false
   // 验证 assertNoSymlinks(stageDir) 位于 postProcessBinaries 之前，stripCallsCount 必须为 0
-  {
-    const caseDir = join(work, 'pre-strip-stage-symlink');
+  // （macOS runner 下 darwin-arm64 真正进入 codesign/strip 前置阻断分支）
+  for (const [targetPlat, osKey] of [['linux-x64', 'linux'], ['darwin-arm64', 'darwin']]) {
+    const caseDir = join(work, `pre-strip-stage-symlink-${targetPlat}`);
     const fromDir = join(caseDir, 'from');
     const extDir = join(caseDir, 'ext-dir');
     const outDir = join(caseDir, 'out');
     mkdirSync(join(fromDir, 'bin'), { recursive: true });
     mkdirSync(extDir, { recursive: true });
     writeShareAndMark(fromDir);
-    writeFileSync(join(fromDir, 'bin', binaryFileName('beiming-r3d', 'linux')), 'linux-exe\n', { mode: 0o755 });
-    writeFileSync(join(fromDir, 'bin', bundleLibName('linux')), 'linux-so\n', { mode: 0o755 });
+    writeFileSync(join(fromDir, 'bin', binaryFileName('beiming-r3d', osKey)), `${osKey}-exe\n`, { mode: 0o755 });
+    writeFileSync(join(fromDir, 'bin', bundleLibName(osKey)), `${osKey}-lib\n`, { mode: 0o755 });
     makeSymlinkDir(extDir, join(fromDir, 'share', 'beiming_r3d', 'sdk', 'stray-dir'));
 
     let stripCallsCount = 0;
@@ -2379,15 +2382,15 @@ test('packNativeRelease（R2 P1-1）：bin 符号链接、.pdb 符号链接与�
     await assert.rejects(
       packNativeRelease({
         outDir,
-        platform: 'linux-x64',
+        platform: targetPlat,
         fromDir,
         skipStrip: false,
         run: spyRun,
       }),
       e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.stage-symlink' && e.message.includes('share/beiming_r3d/sdk/stray-dir'),
-      '暂存树含游离符号链接时必须在 postProcessBinaries 前即被 assertNoSymlinks 阻断',
+      `[${targetPlat}] 暂存树含游离符号链接时必须在 postProcessBinaries 前即被 assertNoSymlinks 阻断`,
     );
-    assert.equal(stripCallsCount, 0, 'assertNoSymlinks 前置后绝不得在阻断前调用 strip/codesign');
+    assert.equal(stripCallsCount, 0, `[${targetPlat}] assertNoSymlinks 前置后绝不得在阻断前调用 strip/codesign`);
     assert.deepEqual(readdirSync(outDir), []);
   }
 
@@ -2778,4 +2781,157 @@ test('packNativeRelease（R2 P1-3 / P2-1 / P3-1）：覆写既有产物遇 renam
       '正常覆写成功后必须清理全部 .bak-* 与 .tmp-*',
     );
   }
+});
+
+test('BE-PR262-P2-4：resolveDownloadUrl 仅放行 https 与 loopback 明文 http，拒绝非 loopback http', () => {
+  const manifest = { releaseBase: 'https://releases.example.com/v1' };
+  const badUrls = [
+    'http://evil.example.com/r3d.tar.gz',
+    'http://203.0.113.10:8080/r3d.tar.gz',
+    'http://127.0.0.2/r3d.tar.gz',
+    'http://localhost.evil.example.com/r3d.tar.gz',
+  ];
+  for (const url of badUrls) {
+    assert.throws(
+      () => resolveDownloadUrl(manifest, url, { env: {} }),
+      e => e.exitCode === EXIT.USAGE && e.code === 'usage.bad-url',
+      `直传非 loopback http 必须拒收：${url}`,
+    );
+  }
+  assert.throws(
+    () => resolveDownloadUrl({ releaseBase: 'http://mirror.example.com/v1' }, 'r3d.tar.gz', { env: {} }),
+    e => e.exitCode === EXIT.USAGE && e.code === 'usage.bad-url',
+  );
+  assert.throws(
+    () => resolveDownloadUrl(manifest, 'r3d.tar.gz', { mirror: 'http://cdn.example.com/v1', env: {} }),
+    e => e.exitCode === EXIT.USAGE && e.code === 'usage.bad-url',
+  );
+  assert.throws(
+    () => resolveDownloadUrl(manifest, 'r3d.tar.gz', { env: { BEIMING_R3D_MIRROR: 'http://proxy.example.com/v1' } }),
+    e => e.exitCode === EXIT.USAGE && e.code === 'usage.bad-url',
+  );
+  // 正向放行：https + loopback（127.0.0.1 / localhost / [::1]）
+  assert.equal(resolveDownloadUrl(manifest, 'r3d.tar.gz', { env: {} }), 'https://releases.example.com/v1/r3d.tar.gz');
+  for (const okBase of ['http://127.0.0.1:9000', 'http://localhost:9000', 'http://[::1]:9000']) {
+    assert.equal(resolveDownloadUrl(manifest, 'r3d.tar.gz', { mirror: okBase, env: {} }), `${okBase}/r3d.tar.gz`);
+  }
+});
+
+test('BE-PR262-P2-7：.tar.zst 校验 zstd.bytesWritten === fileSize，拒绝截断/尾随垃圾/多帧拼接', async (t) => {
+  if (!supportsNodeZstd()) return t.skip('当前 Node 不支持内置 zstd');
+  const work = mkdtempSync(join(tmpdir(), 'bne-zst-exact-bytes-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+
+  const validTar = Buffer.concat([
+    makeRawTarHeader({ name: 'ok.txt', typeByte: '0', size: 3 }),
+    padTarData('ok\n'),
+    Buffer.alloc(1024, 0),
+  ]);
+  const validZst = zstdCompressSync(validTar);
+  const validPath = join(work, 'valid.tar.zst');
+  writeFileSync(validPath, validZst);
+  await assert.doesNotReject(assertSafeTarZstFile(validPath));
+
+  // 负向 1：截断的 .tar.zst
+  const truncatedPath = join(work, 'truncated.tar.zst');
+  writeFileSync(truncatedPath, validZst.subarray(0, validZst.length - 3));
+  await assert.rejects(
+    assertSafeTarZstFile(truncatedPath),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-extract',
+  );
+
+  // 负向 2：合法帧后追加尾随垃圾字节（单帧 bytesWritten < fileSize）
+  const trailingPath = join(work, 'trailing.tar.zst');
+  writeFileSync(trailingPath, Buffer.concat([validZst, Buffer.from('junk')]));
+  await assert.rejects(
+    assertSafeTarZstFile(trailingPath),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-extract' && e.message.includes('字节长度不匹配'),
+  );
+  await assert.rejects(
+    extractTarZstFile(trailingPath, join(work, 'stage-trailing')),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-extract' && e.message.includes('字节长度不匹配'),
+  );
+
+  // 负向 3：多帧拼接 .tar.zst（第二帧夹带额外数据）
+  const concatPath = join(work, 'concat.tar.zst');
+  writeFileSync(concatPath, Buffer.concat([validZst, zstdCompressSync(Buffer.from('extra'))]));
+  await assert.rejects(
+    assertSafeTarZstFile(concatPath),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-extract',
+  );
+});
+
+test('BE-PR262-P2-8：verifyTarChecksum 坏校验和与预置同名目标文件 O_EXCL 拒覆盖独立负向单测', async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'bne-tar-neg-p2-8-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+
+  // 负向 1：坏校验和 tar 头部必须被 assertSafeTarGzFile 与 extractTarGzFile 拒收且零落盘
+  const badHdr = makeRawTarHeader({ name: 'bin/bad.txt', typeByte: '0', size: 4 });
+  const storedOct = badHdr.subarray(148, 154).toString('ascii');
+  const bumped = ((Number.parseInt(storedOct.trim(), 8) + 1) & 0o777777).toString(8).padStart(6, '0');
+  badHdr.write(bumped, 148, 'ascii');
+  const badGz = join(work, 'bad-checksum.tar.gz');
+  writeFileSync(badGz, gzipSync(Buffer.concat([badHdr, padTarData('bad\n'), Buffer.alloc(1024, 0)])));
+  const badStage = join(work, 'stage-bad-checksum');
+  await assert.rejects(
+    assertSafeTarGzFile(badGz),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-extract' && e.message.includes('校验和无效'),
+  );
+  await assert.rejects(
+    extractTarGzFile(badGz, badStage),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-extract' && e.message.includes('校验和无效'),
+  );
+  assert.equal(existsSync(join(badStage, 'bin', 'bad.txt')), false);
+
+  // 负向 2：预置同名目标文件 → O_EXCL 拒绝覆写且原文件内容完整保留
+  const validGz = join(work, 'valid-file.tar.gz');
+  writeFileSync(validGz, gzipSync(Buffer.concat([
+    makeRawTarHeader({ name: 'bin/', typeByte: '5', size: 0, mode: 0o755 }),
+    makeRawTarHeader({ name: 'bin/target.txt', typeByte: '0', size: 10, mode: 0o644 }),
+    padTarData('overwrite\n'),
+    Buffer.alloc(1024, 0),
+  ])));
+  const preStage = join(work, 'stage-o-excl');
+  mkdirSync(join(preStage, 'bin'), { recursive: true });
+  const existingPath = join(preStage, 'bin', 'target.txt');
+  writeFileSync(existingPath, 'keep-existing\n', 'utf8');
+  await assert.rejects(
+    extractTarGzFile(validGz, preStage),
+    e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.archive-path' && e.message.includes('拒绝覆写'),
+  );
+  assert.equal(readFileSync(existingPath, 'utf8'), 'keep-existing\n');
+});
+
+test('BE-PR262-P2-6：createZipArchive Windows PowerShell 回退使用 -EncodedCommand + -LiteralPath 环境变量隔离防引号注入', async (t) => {
+  const { createZipArchive } = await import('../../tools/ci/package-native-release.mjs');
+  const work = mkdtempSync(join(tmpdir(), 'bne-zip-ps-esc-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const stageDir = join(work, "stage's [dir] $(id)");
+  const outZip = join(work, "out's [v1].zip");
+  mkdirSync(stageDir, { recursive: true });
+
+  let captured = null;
+  const fakeRun = (cmd, args, opts) => {
+    if (cmd === 'powershell') {
+      captured = { args, env: opts.env };
+      writeFileSync(outZip, Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x00]));
+      return { status: 0, stdout: '', stderr: '' };
+    }
+    return { status: 1, stdout: '', stderr: 'tar failed' };
+  };
+
+  createZipArchive(stageDir, outZip, fakeRun, 'win32', { PATH: '' });
+  assert.ok(captured, 'tar 失败后应回退 powershell');
+  assert.equal(captured.args[0], '-NoProfile');
+  assert.equal(captured.args[1], '-NonInteractive');
+  assert.equal(captured.args[2], '-EncodedCommand');
+  assert.equal(captured.args.includes('-Command'), false, '禁止直接拼接 -Command 字符串');
+  const decoded = Buffer.from(captured.args[3], 'base64').toString('utf16le');
+  assert.match(decoded, /Compress-Archive -LiteralPath \$env:PS_ZIP_BIN_PATH,\$env:PS_ZIP_SHARE_PATH,\$env:PS_ZIP_MARK_PATH -DestinationPath \$env:PS_ZIP_OUT_PATH -Force/);
+  assert.equal(decoded.includes(stageDir), false, '路径不得直接嵌入 PowerShell 脚本');
+  assert.equal(decoded.includes(outZip), false, '输出路径不得直接嵌入 PowerShell 脚本');
+  assert.equal(captured.env.PS_ZIP_BIN_PATH, join(stageDir, 'bin'));
+  assert.equal(captured.env.PS_ZIP_SHARE_PATH, join(stageDir, 'share'));
+  assert.equal(captured.env.PS_ZIP_MARK_PATH, join(stageDir, INSTALL_MARK));
+  assert.equal(captured.env.PS_ZIP_OUT_PATH, outZip);
 });

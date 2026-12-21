@@ -59,6 +59,14 @@ function readPosVertex(pos, index, out) {
 }
 
 function buildQuarterLuma(pixels, width, height, qW, qH) {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0
+    || !Number.isFinite(qW) || !Number.isFinite(qH) || qW <= 0 || qH <= 0) {
+    throw new RangeError(`buildQuarterLuma: 尺寸必须为正有限数，实际为 ${width}x${height} -> ${qW}x${qH}`);
+  }
+  const len = pixels?.length ?? 0;
+  if (!pixels || len % 4 !== 0 || len < width * height * 4) {
+    throw new RangeError(`buildQuarterLuma: RGBA8 像素缓冲区长度非法（len=${len}, width=${width}, height=${height}）`);
+  }
   const qLuma = new Float32Array(qW * qH);
   for (let qy = 0; qy < qH; qy++) {
     const rowOff = Math.min(height - 1, Math.floor(((qy + 0.5) * height) / qH)) * width;

@@ -589,3 +589,98 @@ test('R3D worker 停机排空：leader 已退、回收链仍在等组级升级�
   await session.close();
   assert.equal(await waitForPidExit(grandchild), true, 'session.close() 后免疫 SIGTERM 的孙进程必须已被组级 SIGKILL 补收');
 });
+
+test('BE-PR262-P2-3：verifyR3dD21Lock 对等校验 sdkSha256 并以 O_NOFOLLOW 拒绝安装目录符号链接劫持', async (t) => {
+  const inst = await makeD21Install(t);
+  const { repo, relLockPath, binPath, libFile, manifestFile, dirSha } = inst;
+
+  const sdkDir = path.join(repo, 'share', 'beiming_r3d', 'sdk');
+  await fsp.mkdir(path.join(sdkDir, 'r3d'), { recursive: true });
+  const sdkFile = path.join(sdkDir, 'r3d', 'index.js');
+  const sdkPayload = Buffer.from('export const ok = 1;\n', 'utf8');
+  await fsp.writeFile(sdkFile, sdkPayload);
+  const expectedSdkSha = createHash('sha256')
+    .update('D\0r3d\0')
+    .update(`F\0r3d/index.js\0${sdkPayload.length}\0`)
+    .update(sdkPayload)
+    .digest('hex');
+
+  const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+  const manifestWithSdk = { ...manifest, sdkSha256: expectedSdkSha };
+  await fsp.writeFile(manifestFile, JSON.stringify(manifestWithSdk), 'utf8');
+
+  // 正向：source 模式带 sdkSha256 校验通过
+  assert.equal(verifyR3dD21Lock({ repoRoot: repo, lockPath: relLockPath, binaryPath: binPath }).ok, true);
+
+  // 负向 1：SDK 文件被篡改 1 字节 → Fail-Closed
+  await fsp.writeFile(sdkFile, 'export const ok = 2;\n', 'utf8');
+  assert.throws(
+    () => verifyR3dD21Lock({ repoRoot: repo, lockPath: relLockPath, binaryPath: binPath }),
+    (err) => isCoreErrorUnavailable(err) && err.message.includes('SDK'),
+  );
+  await fsp.writeFile(sdkFile, sdkPayload);
+
+  // 负向 2：release 模式缺少 sdkSha256 → Fail-Closed
+  const relLockFile = path.join(repo, 'locks', 'runtime-release.json');
+  const relPlat = `${process.platform === 'darwin' ? 'darwin' : process.platform === 'win32' ? 'win32' : 'linux'}-${process.arch === 'arm64' ? 'arm64' : 'x64'}`;
+  await fsp.writeFile(relLockFile, JSON.stringify({
+    schemaVersion: 1,
+    version: VERSION,
+    sourceTree: dirSha,
+    platforms: {
+      [relPlat]: {
+        binarySha256: manifest.binarySha256,
+        bundleSha256: manifest.bundleSha256,
+        sdkSha256: expectedSdkSha,
+      },
+    },
+  }), 'utf8');
+  await fsp.writeFile(manifestFile, JSON.stringify({ ...manifest, installMode: 'release' }), 'utf8');
+  assert.throws(
+    () => verifyR3dD21Lock({ repoRoot: repo, releaseLockPath: 'locks/runtime-release.json', binaryPath: binPath }),
+    (err) => isCoreErrorUnavailable(err) && err.message.includes('sdkSha256'),
+  );
+  await fsp.writeFile(manifestFile, JSON.stringify({ ...manifestWithSdk, installMode: 'release' }), 'utf8');
+  assert.equal(
+    verifyR3dD21Lock({ repoRoot: repo, releaseLockPath: 'locks/runtime-release.json', binaryPath: binPath }).ok,
+    true,
+  );
+  await fsp.writeFile(manifestFile, JSON.stringify(manifestWithSdk), 'utf8');
+
+  // 负向 3：symlink 劫持（libFile / manifest / VERSION / sdkDir）一律拒收
+  if (process.platform !== 'win32') {
+    const extDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'beiming-r3d-ext-'));
+    t.after(() => fsp.rm(extDir, { recursive: true, force: true }));
+
+    const extLib = path.join(extDir, path.basename(libFile));
+    await fsp.writeFile(extLib, fs.readFileSync(libFile));
+    await fsp.unlink(libFile);
+    await fsp.symlink(extLib, libFile);
+    assert.throws(
+      () => verifyR3dD21Lock({ repoRoot: repo, lockPath: relLockPath, binaryPath: binPath }),
+      (err) => isCoreErrorUnavailable(err) && err.message.includes('符号链接'),
+    );
+    await fsp.unlink(libFile);
+    await fsp.writeFile(libFile, fs.readFileSync(extLib));
+
+    const extManifest = path.join(extDir, '.beiming-runtime.json');
+    await fsp.writeFile(extManifest, JSON.stringify(manifestWithSdk), 'utf8');
+    await fsp.unlink(manifestFile);
+    await fsp.symlink(extManifest, manifestFile);
+    assert.throws(
+      () => verifyR3dD21Lock({ repoRoot: repo, lockPath: relLockPath, binaryPath: binPath }),
+      (err) => isCoreErrorUnavailable(err) && err.message.includes('符号链接'),
+    );
+    await fsp.unlink(manifestFile);
+    await fsp.writeFile(manifestFile, JSON.stringify(manifestWithSdk), 'utf8');
+
+    const extSdkDir = path.join(extDir, 'sdk-copy');
+    await fsp.cp(sdkDir, extSdkDir, { recursive: true });
+    await fsp.rm(sdkDir, { recursive: true, force: true });
+    await fsp.symlink(extSdkDir, sdkDir);
+    assert.throws(
+      () => verifyR3dD21Lock({ repoRoot: repo, lockPath: relLockPath, binaryPath: binPath }),
+      (err) => isCoreErrorUnavailable(err) && err.message.includes('符号链接'),
+    );
+  }
+});
