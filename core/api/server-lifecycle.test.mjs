@@ -305,9 +305,11 @@ test('BE-PR298-P2-1/2：close 事件晚于 flush() 完成；停机结算后再 c
 
   // 从未监听过的服务：close 如实回报 ERR_SERVER_NOT_RUNNING，但同样排空
   const fresh = attachGracefulClose(http.createServer(), controlPlane);
+  fresh.on('close', () => order.push('close'));
+  const before = order.length;
   const err = await new Promise((resolve) => fresh.close(resolve));
   assert.equal(err?.code, 'ERR_SERVER_NOT_RUNNING');
-  assert.deepEqual(order.slice(-2), ['flush', 'close']);
+  assert.deepEqual(order.slice(before), ['flush', 'close'], '启动失败早退路径也必须先排空再回报错误');
 });
 
 test('同一份作业连着落盘两次：先发的写得慢，也盖不掉后发的状态', async (t) => {

@@ -299,9 +299,11 @@ export function attachGracefulClose(server, controlPlane) {
     if (!drain || server.listening) {
       const gate = Object.assign(Promise.withResolvers(), { notRunning: !server.listening, done: null });
       // 同一次关停的所有调用方共用这一条链：排空只跑一次，放行事件后闸门置空。
+      let closeError = null;
       gate.done = gate.promise
-        .then((err) => { if (err) throw err; })
+        .then((err) => { closeError = err; })
         .then(() => controlPlane?.flush?.())
+        .then(() => { if (closeError) throw closeError; })
         .finally(() => {
           if (drain === gate) { drain = null; rawEmit.call(server, 'close'); }
         });
