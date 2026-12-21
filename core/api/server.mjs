@@ -17,7 +17,7 @@ import { runPatchGuards } from './patch-guard.mjs';
 import { casConflict, computeFilmDocDigest, digestHex64, FILM_DIGEST_PREFIX, isDigestHex64 } from './doc-digest.mjs';
 import { compile as compileVerb, diff as diffVerb, inspect as inspectVerb } from './verbs.mjs';
 import { wireValue } from './transport.mjs';
-import { authorizeRequest, hydrateSidecars, isAutomatedActor, latestSucceededJob, loadJob, rebaseDisjointOps, reconcileApprovalDecisionStatus, revConflict, safeDecodeURIComponent, saveJob, serveJailedFile, toFilmIr } from './server-helpers.mjs';
+import { attachGracefulClose, authorizeRequest, createLifecycleDrain, hydrateSidecars, isAutomatedActor, latestSucceededJob, loadJob, rebaseDisjointOps, reconcileApprovalDecisionStatus, revConflict, safeDecodeURIComponent, saveJob, serveJailedFile, toFilmIr } from './server-helpers.mjs';
 
 // 兼容再导出：既有调用方从 server.mjs 取用纯函数变基。
 export { rebaseDisjointOps } from './server-helpers.mjs';
@@ -78,6 +78,7 @@ export function createV4ControlPlane(opts = {}) {
   const openingIds = new Set();
   const hydrating = new Map();
   const dataDir = typeof opts.dataDir === 'string' && opts.dataDir.trim() ? path.resolve(opts.dataDir) : null;
+  const { track, flush } = createLifecycleDrain(dataDir, hydrating);
   const workbenchDir = opts.workbenchDir ? path.resolve(opts.workbenchDir) : DEFAULT_WORKBENCH_DIR;
   const defaultContentProvider = opts.contentProvider ?? createContentPackProvider();
   const effectivePackProviders = (() => {
@@ -149,8 +150,7 @@ export function createV4ControlPlane(opts = {}) {
     film.events.push(evt);
     if (dataDir) {
       const logPath = path.join(dataDir, 'films', filmId, 'events.ndjson');
-      await fs.mkdir(path.dirname(logPath), { recursive: true });
-      await fs.appendFile(logPath, `${JSON.stringify(evt)}\n`, 'utf8');
+      await track(fs.mkdir(path.dirname(logPath), { recursive: true }).then(() => fs.appendFile(logPath, `${JSON.stringify(evt)}\n`, 'utf8')));
     }
     const frame = `id: ${seq}\nevent: ${type}\ndata: ${JSON.stringify(evt)}\n\n`;
     for (const client of film.sseClients) if (client.headersSent && !client.destroyed && !client.writableEnded) client.write(frame);
@@ -335,7 +335,7 @@ export function createV4ControlPlane(opts = {}) {
       return { ok: true, filmId, prevRev, rev: nextRev, rebased, dirty: applied.dirty, doc: film.doc, docDigest: computeFilmDocDigest(film.doc), ...(compiled.error ? { compile: { ok: false, error: compiled.error } } : {}) };
     };
     film._tx = (film._tx ?? Promise.resolve()).then(tx, tx);
-    return film._tx;
+    return track(film._tx);
   }
 
   async function diffFilms(filmId, body = {}) {
@@ -385,7 +385,7 @@ export function createV4ControlPlane(opts = {}) {
         throw error;
       } finally { runControllers.delete(jobId); }
     };
-    const completion = execute();
+    const completion = track(execute());
     if (body.wait !== 0) return completion;
     void completion.catch((error) => (opts.logger ?? createLogger({ stage: 'v4-run', sink: opts.logSink })).error(error, { jobId }));
     return response();
@@ -482,7 +482,7 @@ export function createV4ControlPlane(opts = {}) {
   return Object.freeze({
     films, jobs, workbenchDir, dataDir, requireFilm, capabilities, indexSearch, indexGet,
     compileOpen, compileRead, compileDryRun, probe, commitFilm, diffFilms, runAction,
-    inspectFilm, getJob, getJobAsync, cancelJob, recordApproval, emitEvent,
+    inspectFilm, getJob, getJobAsync, cancelJob, recordApproval, emitEvent, flush,
   });
 }
 
@@ -596,5 +596,5 @@ export function createV4HttpServer(opts = {}) {
   const controlPlane = opts.controlPlane ?? createV4ControlPlane(opts);
   const server = http.createServer(createV4HttpHandler({ ...opts, controlPlane }));
   server.controlPlane = controlPlane;
-  return server;
+  return attachGracefulClose(server, controlPlane);
 }
