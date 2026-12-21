@@ -132,11 +132,12 @@ verifiedTest('03. OTIO v0.18.1 侧车编译：视频轨帧区间、音频节拍/
   const [videoTrack, audioTrack] = otio.tracks.children;
   assert.equal(videoTrack.kind, 'Video');
   assert.deepEqual(videoTrack.children[0].markers.map(m => [m.name, m.marked_range.start_time.value]), [['s001:beat:0', 0], ['s001:tts:Line_01', 12], ['s001:beat:1', 30]]);
-  assert.deepEqual(videoTrack.children[1].markers.map(m => [m.name, m.marked_range.start_time.value]), [['shot_b2:beat:0', 72]]);
+  assert.deepEqual(videoTrack.children[1].markers.map(m => [m.name, m.marked_range.start_time.value]), [['shot_b2:beat:0', 12]]);
   assert.equal(audioTrack.kind, 'Audio');
   assert.deepEqual(audioTrack.children.map(c => [c.name, c.source_range.start_time.value, c.source_range.duration.value]), [['s001:audio', 0, 60], ['shot_b2:audio', 60, 36], ['s003_end:audio', 96, 24]]);
   assert.deepEqual(audioTrack.children[0].markers.map(m => [m.name, m.marked_range.start_time.value]), [['s001:beat:0', 0], ['s001:tts:Line_01', 12], ['s001:beat:1', 30]]);
-  assert.deepEqual(audioTrack.children[1].markers.map(m => [m.name, m.marked_range.start_time.value]), [['shot_b2:beat:0', 72]]);
+  assert.deepEqual(audioTrack.children[1].markers.map(m => [m.name, m.marked_range.start_time.value]), [['shot_b2:beat:0', 12]]);
+  assert.deepEqual(audioTrack.markers.map(m => [m.name, m.marked_range.start_time.value]), [['s001:beat:0', 0], ['s001:tts:Line_01', 12], ['s001:beat:1', 30], ['shot_b2:beat:0', 72]]);
   assert.equal(audioTrack.children[0].markers[1].metadata[DIRECTOR_SPEC_EXTENSION_NS].text_token, 'Before dawn, the lantern wakes.');
   const back = otioToFilmIr(JSON.parse(JSON.stringify(otio)));
   assert.equal(back.output.fps, plan.output.fps);
@@ -206,6 +207,8 @@ verifiedTest('08. 永久禁止映射到全部冻结光追后端（beiming-pt / b
     const sneaky = createRenderBackendRegistry({ builtins: false, backends: [{ id: 'safe-alias', canonicalId: frozen, deviceClass: 'gpu', async open() {} }] });
     expectCode(() => compileDirectorSpecToFilmIR(spec, { backends: sneaky, tierBackends: { webgpu_final: 'safe-alias' } }), 'DIRECTORSPEC_FROZEN_BACKEND_FORBIDDEN', '/shots/0/backend');
   }
+  expectCode(() => createDirectorSpecBackendRegistry([{ id: 'my-backend ', deviceClass: 'gpu', async open() {} }]), 'DIRECTORSPEC_INVALID_BACKEND', '/extraBackends/0/id');
+  expectCode(() => createDirectorSpecBackendRegistry([{ id: 'my-backend', canonicalId: ' beiming-webgpu', deviceClass: 'gpu', async open() {} }]), 'DIRECTORSPEC_INVALID_BACKEND', '/extraBackends/0/canonicalId');
 });
 
 verifiedTest('09. shot_id 大小写规范化碰撞与原型保留键拒单', () => {

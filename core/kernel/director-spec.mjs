@@ -99,10 +99,11 @@ export function computeStoryDigest(storyContent) {
 }
 
 function assertBackendAllowed(backend, path) {
-  if (typeof backend !== 'string' || !backend.trim() || unsafeKey(backend.trim())) fail('DIRECTORSPEC_INVALID_BACKEND', path, backend, '非空安全渲染后端标识');
-  const clean = backend.trim();
-  if (FROZEN_SET.has(clean.toLowerCase())) fail('DIRECTORSPEC_FROZEN_BACKEND_FORBIDDEN', path, clean, '非冻结渲染后端（永久禁止光追冻结后端）');
-  return clean;
+  if (typeof backend !== 'string' || !backend || backend !== backend.trim() || unsafeKey(backend)) {
+    fail('DIRECTORSPEC_INVALID_BACKEND', path, backend, '非空无首尾空白的安全渲染后端标识');
+  }
+  if (FROZEN_SET.has(backend.toLowerCase())) fail('DIRECTORSPEC_FROZEN_BACKEND_FORBIDDEN', path, backend, '非冻结渲染后端（永久禁止光追冻结后端）');
+  return backend;
 }
 
 /** 创建仅含非冻结允许后端的 DirectorSpec 默认注册表，供 compileFilmIR 校验使用。 */
@@ -276,35 +277,37 @@ export function compileDirectorSpecToOtio(spec, options = {}) {
     start_time: { OTIO_SCHEMA: 'RationalTime.1', value: start, rate },
     duration: { OTIO_SCHEMA: 'RationalTime.1', value: duration, rate },
   });
-  let hasAudioCues = false;
-  const audioClips = [];
+  const audioClips = [], trackMarkers = [];
   const videoClips = base.tracks.children[0].children.map((clip, i) => {
     const { shot, id, in: shotIn, out: shotOut } = prepared.shots[i];
     const shotFrames = shotOut - shotIn, rawCues = [];
     const quantizeLocal = (sec, path) => Math.min(shotFrames - 1, roundRationalFrames(decimalToRational(sec, path), prepared.fps, path));
-    (shot.audio_beat_map?.beats ?? []).forEach((beat, j) => rawCues.push({
-      frame: shotIn + quantizeLocal(beat.at_sec, `/shots/${i}/audio_beat_map/beats/${j}/at_sec`),
-      name: `${id}:beat:${j}`, color: 'CYAN', payload: { cue_type: 'beat', shot_id: id, ...beat },
-    }));
-    (shot.audio_beat_map?.tts_anchors ?? []).forEach((tts, j) => rawCues.push({
-      frame: shotIn + quantizeLocal(tts.at_sec, `/shots/${i}/audio_beat_map/tts_anchors/${j}/at_sec`),
-      name: `${id}:tts:${tts.anchor_id}`, color: 'GREEN', payload: { cue_type: 'tts_anchor', shot_id: id, ...tts },
-    }));
-    rawCues.sort((a, b) => a.frame - b.frame || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    const markers = rawCues.map(c => ({
-      OTIO_SCHEMA: 'Marker.2', name: c.name, color: c.color, marked_range: tr(c.frame, 1),
+    (shot.audio_beat_map?.beats ?? []).forEach((beat, j) => {
+      const local = quantizeLocal(beat.at_sec, `/shots/${i}/audio_beat_map/beats/${j}/at_sec`);
+      rawCues.push({ local, global: shotIn + local, name: `${id}:beat:${j}`, color: 'CYAN', payload: { cue_type: 'beat', shot_id: id, ...beat } });
+    });
+    (shot.audio_beat_map?.tts_anchors ?? []).forEach((tts, j) => {
+      const local = quantizeLocal(tts.at_sec, `/shots/${i}/audio_beat_map/tts_anchors/${j}/at_sec`);
+      rawCues.push({ local, global: shotIn + local, name: `${id}:tts:${tts.anchor_id}`, color: 'GREEN', payload: { cue_type: 'tts_anchor', shot_id: id, ...tts } });
+    });
+    rawCues.sort((a, b) => a.local - b.local || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    const clipMarkers = rawCues.map(c => ({
+      OTIO_SCHEMA: 'Marker.2', name: c.name, color: c.color, marked_range: tr(c.local, 1),
       metadata: { [DIRECTOR_SPEC_EXTENSION_NS]: c.payload },
     }));
-    if (markers.length) hasAudioCues = true;
+    rawCues.forEach(c => trackMarkers.push({
+      OTIO_SCHEMA: 'Marker.2', name: c.name, color: c.color, marked_range: tr(c.global, 1),
+      metadata: { [DIRECTOR_SPEC_EXTENSION_NS]: c.payload },
+    }));
     audioClips.push({
       OTIO_SCHEMA: 'Clip.2', name: `${id}:audio`, source_range: tr(shotIn, shotFrames),
-      ...(markers.length ? { markers } : {}),
+      ...(clipMarkers.length ? { markers: clipMarkers } : {}),
       metadata: { [DIRECTOR_SPEC_EXTENSION_NS]: { shot_id: id, ...(shot.audio_beat_map ? { audio_beat_map: shot.audio_beat_map } : {}) } },
     });
-    return markers.length ? { ...clip, markers } : clip;
+    return clipMarkers.length ? { ...clip, markers: clipMarkers } : clip;
   });
   const tracks = [{ ...base.tracks.children[0], children: videoClips }];
-  if (hasAudioCues) tracks.push({ OTIO_SCHEMA: 'Track.1', name: 'audio_cues', kind: 'Audio', children: audioClips });
+  if (trackMarkers.length) tracks.push({ OTIO_SCHEMA: 'Track.1', name: 'audio_cues', kind: 'Audio', markers: trackMarkers, children: audioClips });
   return deepSortFreeze({
     ...base,
     metadata: { ...base.metadata, [DIRECTOR_SPEC_EXTENSION_NS]: { ...compiled.extensions[DIRECTOR_SPEC_EXTENSION_NS], otio_schema_version: OTIO_SCHEMA_VERSION } },
