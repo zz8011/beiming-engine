@@ -17,7 +17,13 @@ export {
 } from './film-json.mjs';
 export { PngError, decodePng, encodePng, readPngInfo } from './png.mjs';
 export { inRanges, parseFont, parseUnicodeRange } from './font.mjs';
-export { EXPLICIT, LABELS, RECORD_KEYS, docClaims, ffmpegMetadataArgs, fileHasC2pa, hasC2pa, implicitLabel, parseImplicitLabel, platesProvenance, readMp4Comment } from './aigc.mjs';
+export {
+  AIGC_FIELD_ORDER, AUDIO_POSITIONS, AUDIO_RHYTHM_MORSE_AI, EXPLICIT, LABELS, RECORD_KEYS, VIDEO_EDGE_POSITIONS,
+  buildAigcFields, buildServiceProviderCode, docClaims, ffmpegAigcTagArgs, ffmpegMetadataArgs, fileHasC2pa,
+  formatAigcTagJson, formatAppendixEJson, hasC2pa, implicitLabel, parseAigcTagJson, parseAppendixEJson,
+  parseImplicitLabel, platesProvenance, readAigcMetadata, readMp4Comment, validateAudioExplicitLabel,
+  validateServiceProviderCode, validateUscc, validateVideoExplicitLabel, writeAigcTag,
+} from './aigc.mjs';
 export { sha256File, topLevelBoxes } from './media-probe.mjs';
 export { missingComponents, parseList, parseVersion } from './ffmpeg.mjs';
 export { ROOT as REPO_ROOT, candidates as pythonCandidates, mainWorktreeRoot, probePython, pythonEnv, repoVenvDir, resolvePython, venvPython, whichExecutable } from './python.mjs';
