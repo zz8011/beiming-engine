@@ -9,6 +9,26 @@
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-21
+
+### Added
+
+- `beiming film build --final` 每出一版终渲，在作品目录多写一份摘要 `films/<名字>/review/runs/<运行号>.json`：成片、网页版与联系表的文件名和 sha256、交付档位、机器 QA 结论与没过的检查项、用时、出片设备，不带本机路径、用户名、主机名与命令行。它和审片记录一样随作品提交（成片与 `out/` 照旧不提交），换一份检出、换一台机器都读得到；`beiming film qa` 补跑后按新结论重写；远程出片时它在信封 `outputs` 里（kind `final-summary`），跟着取回。不改变任何作品的画面与混音。
+- 新增 `beiming film stats [目录] [--meta <分类表.json>]`（片型表，只读）：把一个目录下每部作品的终渲摘要与审片记录按片型汇总——片型是路线加作品站分类（`site/data/works-meta.json` 的 `family`，分类表里没有的归「未分类」并点名），每条路线一行小计、路线下每个分类各一行，给出作品数、终渲版数、机器 QA 通过版数、用户认可部数、打回条数与集中的层，以及「机器 QA 通过却被用户打回」的版本清单；只读入库的数据，审片记录算不算数与闸门同一口径，对仓库外放作品的目录同样能跑（相对路径按敲命令时所在的目录算）。
+- `beiming film review reject|note` 新增 `--issues-file <文件.json>`（问题条目数组，记到哪一帧或帧段（可再写哪一镜）、十二层里的哪一层，格式同 `docs/creative-review/issue.schema.json`）与 `--must-change "<下次必须改什么>"`，和 `film.js review` 的同名参数是同一份校验；那次终渲的运行目录不在本机时，final 闸的记录按终渲摘要里的成片指纹绑定（这时用户的认可与打回要用 `--run` 写明是哪一版）；`--run` 写明的运行找不到时不写记录。
+- 新增 `tools/lookdev-spectral/`：CC0-1.0 四栏许可 Fail-Closed 审计与 PBR 索引检索，以及合焦前景 Crop 高频频谱偏差评估（微距镜头禁止关景深凑指标，必过栏与参考栏分栏输出）；纯离线工具，对作品画面和混音没有影响。
+
+### Changed
+
+- 行为变化（agent 与脚本注意）：同一交付档位重出终渲（`beiming film build --final`，含不给帧段的 `render --final`）之前，上一版终渲若机器 QA 通过，必须先有一条看过那版成片的 final 审片记录，否则退出码 4（`contract.previous-final-unreviewed`）、不建运行目录，提示里写明是哪一版、用哪条命令补。任一种记录都算：agent 的 `beiming film review note final <作品> --run <运行号> --note "…"`、用户的 `review approve|reject final …`；上一版机器 QA 没过视为已有结论。这不是人工闸，默认的 automatic 模式照旧不需要用户原话；工作版、预演、帧段、换档位出片不受限，这条规则之前的旧终渲（没有摘要）不追究。`node engine/production/film.js gate <作品> final`（新增 `--profile <档位>`）和库函数 `assertFinalAllowed` / `filmStatus().canFinal` 按同一份判定，`beiming film status` 多列一行入库的最近一版终渲有没有结论，工作版出完的「下一步」在上一版没有结论时改为先记结论。对作品画面与混音无影响。
+
+### Fixed
+
+- 修复打回之后照意见改了镜头表（镜头改名、删镜头、缩短片长），那条带镜头或帧的打回记录被当成不合格、更早的认可或豁免重新生效：审片记录里的帧与镜头现在只在写记录时核对，读回时不再拿改过的镜头表去判。对作品画面与混音无影响。
+- 修复终渲只因机器 QA 没过而失败、之后 `beiming film qa` 补跑通过时，那一版仍记为 `blocked`、不能记用户认可：现在记为 `passed`，终渲摘要同步。`beiming film status` 的「下一步」：最近一版被用户打回时改为照意见重出，请用户认可时带上版号；终渲机器 QA 没过的提示里，重跑命令补上 `--final`。对作品画面与混音无影响。
+- 修复 B 路线原生运行时 `beiming-r3d` 任何作品都出不了片的问题：改名后 SDK 主包目录是 `packages/r3d/sdk/r3d`，但运行时打包时判断主包的两处（`packages/r3d/runtime/bundle/src/rewrite.rs`、`packages/r3d/engine/bundle/src/edit.rs`）还在认改名前的目录名，凡是 `import … from 'beiming-r3d'` 的作品（含 `routes/b-native/template`）都在打包阶段 `REFUSED`（`Could not resolve '../r3d/prelude'`），预检与 `runtime.mjs status` 却照常通过。两处改为认 `r3d`，`engine/native/runtime.lock.json` 与 `engine/native/runtime-release.json` 的 `sourceTree` 同步更新（需重新 `node engine/native/runtime.mjs build`，已发布的预编译归档要重发才会带上修复）。`engine/native/runtime.mjs` 的 `build`（发版打包 `tools/ci/package-native-release.mjs pack` 走同一函数）在安装前新增一步：用刚编出的运行时给一条只引主包与子路径的最小片子真打一次包（不启动 GPU），打不出就拒绝安装（exit 1，`failure.runtime-bundle`），不再留下能报版本却出不了片的运行时。对已出片作品的画面与混音无影响。
+- 修复 `.github/workflows/release.yml` 两项发版流水线可靠性与凭据最小暴露问题：`build-r3d` 作业为托管 `win32-x64` 运行器在检出前补齐 Windows Defender 实时扫描排除（覆盖工作区、`$env:RUNNER_TEMP` 与 npm/Bun/Cargo 缓存，对齐 `ci.yml` 的 `windows-paths-matrix`，消除 `MsMpEng.exe` 锁定暂存目录引发的 `EPERM` 风险并减少构建 I/O）；`guard` 作业 `preflight` 步骤的 Git `basic` 认证头改为 `::add-mask::` 脱敏并通过单命令作用域传参，不再 `export GIT_CONFIG_*` 暴露给后续子进程（BE-PR306-P2-1）。对作品画面与混音无影响。
+
 ## [2.1.0] - 2026-12-20
 
 ### Added
@@ -125,7 +145,8 @@
 - 声音 `audio/`：程序化音效、采样配乐、混音与自检。
 - 支持任意分辨率的原生渲染，RTX 工作站走 Vulkan 后端。Release 附 1920×1040 成片 `beiming.mp4` 和原生 3840×2080 成片 `beiming_4k.mp4`。
 
-[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v2.1.1...HEAD
+[2.1.1]: https://github.com/zz8011/beiming-engine/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/zz8011/beiming-engine/compare/v2.0.1...v2.1.0
 [2.0.1]: https://github.com/zz8011/beiming-engine/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/zz8011/beiming-engine/compare/v1.0...v2.0.0
