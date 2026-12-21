@@ -81,8 +81,10 @@ jobs:
         run: |
           set -euo pipefail
           # checkout persist-credentials: false 不落盘令牌；ls-remote 经进程级 scoped extraheader 显式鉴权（兼容私有仓，不写 .git/config）
+          # GitHub 的 git 接口只认 basic（与 actions/checkout、ci.yml 同一写法）；bearer 会被当成凭据错误，报 could not read Username
           if [ -n "${GH_READ_TOKEN:-}" ]; then
-            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: bearer $GH_READ_TOKEN"
+            auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_READ_TOKEN" | base64 | tr -d '\n')"
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$auth_header"
           fi
           check_tag_absent() {
             local ver="$1"
