@@ -59,6 +59,18 @@ const overlaps = (a, b) => inside(a, b) || inside(b, a);
 const isPlain = (value) => value !== null && typeof value === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(value));
 const ownTrue = (object, key) => Object.hasOwn(object, key) && object[key] === true;
 
+// 普通对象上大小写无关读取环境变量（Windows 变量名不区分大小写，对齐 win32-reaper 口径）。
+function readEnvIgnoreCase(env, name) {
+  if (!env || typeof env !== 'object') return undefined;
+  const direct = env[name];
+  if (typeof direct === 'string' && direct) return direct;
+  const target = name.toLowerCase();
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toLowerCase() === target && typeof value === 'string' && value) return value;
+  }
+  return undefined;
+}
+
 // 根目录与盘符卷根（/、D:\、D:/、D:）。Windows 上别的盘的卷根不包住家目录，靠「包住家目录」认不出来，按写法单独认；
 // 用 path.win32 认，在 POSIX 上碰到 Windows 写法也一样拒收；先按 Windows 规则规范化，D://、D:/. 这类写法一并认出来。
 function isVolumeRoot(dir) {
@@ -337,7 +349,9 @@ export function planSandboxExec(spec, options = {}) {
   if (backend !== 'portable') throw codedError('usage.bad-argument', `后端 ${backend} 没有渲染方式。`);
   // Windows 上没有 SystemRoot 时 node 的网络与随机数初始化会失败；它不是凭据。
   const hostEnv = options.env ?? {};
-  const systemRoot = hostEnv.SystemRoot;
+  const systemRoot = readEnvIgnoreCase(hostEnv, 'SystemRoot');
+  const windir = readEnvIgnoreCase(hostEnv, 'WINDIR');
+  const systemDrive = readEnvIgnoreCase(hostEnv, 'SYSTEMDRIVE');
   if (process.platform !== 'win32') {
     return { backend, isolation, file: view.node, args: view.args, env: systemRoot ? { ...view.env, SystemRoot: systemRoot } : view.env, cwd: view.cwd };
   }
@@ -350,9 +364,9 @@ export function planSandboxExec(spec, options = {}) {
     USERPROFILE: HOME, HOMEDRIVE: drive, HOMEPATH: HOME.slice(drive.length),
     TEMP: TMPDIR, TMP: TMPDIR,
     USERNAME: 'sandbox', USERDOMAIN: 'SANDBOX', LOGONSERVER: '\\\\SANDBOX',
-    SystemRoot: systemRoot || 'C:\\Windows',
-    WINDIR: hostEnv.WINDIR || systemRoot || 'C:\\Windows',
-    SYSTEMDRIVE: hostEnv.SYSTEMDRIVE || 'C:',
+    SystemRoot: systemRoot || windir || 'C:\\Windows',
+    WINDIR: windir || systemRoot || 'C:\\Windows',
+    SYSTEMDRIVE: systemDrive || 'C:',
   };
   return { backend, isolation, file: view.node, args: view.args, env, cwd: view.cwd };
 }

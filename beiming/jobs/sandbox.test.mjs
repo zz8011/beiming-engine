@@ -1791,4 +1791,9 @@ test('EXP-PR51-P2-2: beiming/jobs 兼容垫片与 core/jobs 权威导出一致',
     () => legacySandbox.planSandboxExec({}, Object.assign(Object.create({ allowDegraded: true }), { backend: 'portable', tmpDir: os.tmpdir() })),
     (err) => err?.code === 'env.missing-tool',
   );
+  // BE-PR302-P2-2: workspace 复用 core/jobs/sandbox-collect.mjs 权威 checkJobId/safePath（零双份内联漂移）
+  const coreCollect = await import('../../core/jobs/sandbox-collect.mjs');
+  const legacyWorkspace = await import('./workspace.mjs');
+  assert.equal(legacyWorkspace.checkJobId, coreCollect.checkJobId);
+  assert.equal(legacyWorkspace.safePath, coreCollect.safePath);
 });

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { EXPLICIT, implicitLabel, ffmpegMetadataArgs, parseImplicitLabel, hasC2pa, fileHasC2pa, platesProvenance, docClaims } from '../../core/foundation/aigc.mjs';
+import { EXPLICIT, implicitLabel, ffmpegMetadataArgs, formatAigcTagJson, parseImplicitLabel, hasC2pa, fileHasC2pa, platesProvenance, docClaims, writeAigcTag } from '../../core/foundation/aigc.mjs';
 import { REPO, mkRepo, rm, runCli, parseEnvelope } from './helpers.mjs';
 
 test('隐式标识：生成后能原样解析回来', () => {
@@ -165,4 +165,97 @@ test('命令行：check 遇到 ffprobe 超时时返回退出码 124 与 timeout.
     assert.equal(help.code, 0);
     assert.match(help.stdout, /124/);
   } finally { rm(tmp); }
+});
+
+test('BE-PR304-P2-6: compliance/aigc check 接受 writeAigcTag 产物并接入 validateVideoExplicitLabel（7 类负样本）', () => {
+  const ff = spawnSync('ffmpeg', ['-version']);
+  const fp = spawnSync('ffprobe', ['-version']);
+  if (ff.status !== 0 || fp.status !== 0) return;
+
+  const tmp = mkRepo({}, { commit: false });
+  try {
+    const src = path.join(tmp, 'src.mp4');
+    const tagged = path.join(tmp, 'tagged.mp4');
+    const badTag = path.join(tmp, 'bad-tag.mp4');
+    const residue = path.join(tmp, 'residue.mp4');
+    const corrupt = path.join(tmp, 'corrupt.mp4');
+    assert.equal(spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=black:s=32x32:d=0.1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', src]).status, 0);
+
+    const tagOpts = { contentProducer: 'demo-producer-001', produceId: 'comp-gate@001' };
+    const wr = writeAigcTag(src, tagged, tagOpts);
+    assert.equal(wr.ok, true, wr.problems.join('；'));
+
+    const validExplicit = { text: '本视频含 AI 生成画面', startSec: 0, durationSec: 2, videoDurationSec: 10, position: 'top-left', width: 1920, height: 1080, fontHeightPx: 54 };
+    const explicitFile = path.join(tmp, 'explicit-ok.json');
+    fs.writeFileSync(explicitFile, JSON.stringify(validExplicit));
+
+    // 正向：writeAigcTag() 产物 + 合法起始画面显式标识 → exit 0
+    const ok = runCli('tools/compliance/aigc.mjs', ['check', tagged, '--explicit-label', explicitFile, '--strict-explicit', '--json']);
+    assert.equal(ok.code, 0, ok.stdout + ok.stderr);
+    const okEnv = parseEnvelope(ok.stdout);
+    assert.equal(okEnv.result.samplesChecked, 1);
+    assert.equal(okEnv.result.items[0].mode, 'gb45438-tag');
+    assert.equal(okEnv.result.explicitLabel.ok, true);
+
+    // 负样本 1：缺产物 / 缺显式标识文件 → exit 3
+    assert.equal(runCli('tools/compliance/aigc.mjs', ['check', path.join(tmp, 'missing.mp4')]).code, 3);
+    assert.equal(runCli('tools/compliance/aigc.mjs', ['check', tagged, '--explicit-label', path.join(tmp, 'missing.json')]).code, 3);
+
+    // 负样本 2：0 样本 / 跳过被 --strict-explicit 拦截
+    assert.equal(runCli('tools/compliance/aigc.mjs', ['check']).code, 2);
+    assert.equal(runCli('tools/compliance/aigc.mjs', ['check', tagged, '--strict-explicit']).code, 2);
+    assert.equal(runCli('tools/compliance/aigc.mjs', ['check', tagged, '--explicit-label', JSON.stringify({ enabled: false }), '--strict-explicit']).code, 4);
+
+    // 负样本 3：缺运行环境 FFPROBE → exit 3
+    const noFp = spawnSync(process.execPath, [path.join(REPO, 'tools/compliance/aigc.mjs'), 'check', tagged], {
+      cwd: REPO, encoding: 'utf8', env: { ...process.env, FFPROBE: path.join(tmp, 'no-such-ffprobe') },
+    });
+    assert.equal(noFp.status, 3);
+
+    // 负样本 4：旧结果残留（AIGC + comment=AIGC{…}）→ exit 4
+    assert.equal(spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', tagged, '-c', 'copy', '-movflags', '+use_metadata_tags', '-metadata', 'comment=AIGC{"Label":"1","ContentProducer":"old","ProduceID":"r0"} 含 AI 生成画面', residue]).status, 0);
+    assert.equal(runCli('tools/compliance/aigc.mjs', ['check', residue]).code, 4);
+
+    // 负样本 5：仅参考项无容器 AIGC 标签 → exit 4
+    assert.equal(runCli('tools/compliance/aigc.mjs', ['check', src]).code, 4);
+    assert.equal(runCli('tools/compliance/aigc.mjs', ['check', tagged, '--explicit-label', JSON.stringify({ ...validExplicit, referenceOnly: true })]).code, 4);
+
+    // 负样本 6：损坏 / 非法输入（仅片尾 / <2s / <5% / main生成 / 非法 AIGC JSON / 损坏 MP4）→ exit 4
+    for (const badSpec of [
+      { ...validExplicit, startSec: 8 },
+      { ...validExplicit, durationSec: 1.5 },
+      { ...validExplicit, fontHeightPx: 40 },
+      { ...validExplicit, text: 'main生成' },
+    ]) {
+      const r = runCli('tools/compliance/aigc.mjs', ['check', tagged, '--explicit-label', JSON.stringify(badSpec)]);
+      assert.equal(r.code, 4, `显式标识负例 ${JSON.stringify(badSpec)} 应退出 4`);
+    }
+    assert.equal(spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', src, '-c', 'copy', '-movflags', '+use_metadata_tags', '-metadata', `AIGC=${JSON.stringify({ AIGC: JSON.parse(formatAigcTagJson(tagOpts)) })}`, badTag]).status, 0);
+    assert.equal(runCli('tools/compliance/aigc.mjs', ['check', badTag]).code, 4);
+    fs.writeFileSync(corrupt, 'NOT_A_VALID_MP4');
+    assert.equal(runCli('tools/compliance/aigc.mjs', ['check', corrupt]).code, 4);
+
+    // 负样本 7：半途出错（非法显式标识 JSON）→ exit 4
+    const badJson = runCli('tools/compliance/aigc.mjs', ['check', tagged, '--explicit-label', '{bad-json', '--json']);
+    assert.equal(badJson.code, 4);
+    assert.equal(parseEnvelope(badJson.stdout).result.samplesChecked, 0);
+  } finally { rm(tmp); }
+});
+
+test('BE-PR304-P2-5: docs/rights/aigc.md 编号连续、隐式规范归位、起始画面口径同步且零商业标识', () => {
+  const doc = fs.readFileSync(path.join(REPO, 'docs/rights/aigc.md'), 'utf8');
+  const explicitIdx = doc.indexOf('## 显式标识');
+  const implicitIdx = doc.indexOf('## 隐式标识');
+  assert.ok(explicitIdx >= 0 && implicitIdx > explicitIdx);
+  const explicitSec = doc.slice(explicitIdx, implicitIdx);
+  assert.deepEqual([...explicitSec.matchAll(/^(\d+)\. /gm)].map(m => m[1]), ['1', '2', '3', '4']);
+  assert.doesNotMatch(explicitSec, /writeAigcTag|TC260-PG-20257A/);
+  assert.match(doc.slice(implicitIdx), /writeAigcTag\(\)/);
+  assert.match(doc.slice(implicitIdx), /TC260-PG-20257A/);
+  assert.doesNotMatch(doc, /片尾标识/);
+  assert.match(doc, /起始画面显式标识/);
+  assert.match(doc, /--explicit-label/);
+  assert.match(doc, /【转录\/待 SAMR 正式 PDF 终核】/);
+  const forbiddenBrandRe = new RegExp(['\u4e07\u6709\u620f', ['Won', 'derX'].join('')].join('|'));
+  assert.doesNotMatch(doc, forbiddenBrandRe);
 });

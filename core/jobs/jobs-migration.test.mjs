@@ -8,7 +8,10 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import * as coreSandbox from './sandbox.mjs';
+import * as coreCollect from './sandbox-collect.mjs';
 import * as coreReaper from './win32-reaper.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -158,4 +161,63 @@ test('EXP-PR51-P2-2: core/jobs 权威导出与 beiming/jobs 兼容垫片一致�
 
   assert.ok(verified > 0, 'p2_items_verified 样本分母不得为 0');
   console.log(`p2_items_verified=${verified}`);
+});
+
+test('BE-PR302-P2-1: Windows 普通对象 options.env 下 SYSTEMDRIVE/SystemRoot/WINDIR 大小写无关读取', (t) => {
+  const platformDesc = Object.getOwnPropertyDescriptor(process, 'platform');
+  t.after(() => Object.defineProperty(process, 'platform', platformDesc));
+  const fx = makeFixture(t);
+  const spec = coreSandbox.buildContainerSpec({
+    workspacesRoot: fx.root,
+    workspaceDir: fx.own,
+    appDir: fx.app,
+    command: ['node', '/app/job.mjs'],
+  });
+
+  Object.defineProperty(process, 'platform', { ...platformDesc, value: 'win32' });
+  const lowerPlan = coreSandbox.planSandboxExec(spec, {
+    backend: 'portable',
+    allowDegraded: true,
+    tmpDir: fx.tmpDir,
+    env: { systemroot: 'EXPLICIT_WIN_LOWER', windir: 'EXPLICIT_WINDIR_LOWER', systemdrive: 'D:' },
+  });
+  assert.equal(lowerPlan.env.SystemRoot, 'EXPLICIT_WIN_LOWER');
+  assert.equal(lowerPlan.env.WINDIR, 'EXPLICIT_WINDIR_LOWER');
+  assert.equal(lowerPlan.env.SYSTEMDRIVE, 'D:');
+
+  const mixedPlan = coreSandbox.planSandboxExec(spec, {
+    backend: 'portable',
+    allowDegraded: true,
+    tmpDir: fx.tmpDir,
+    env: { SYSTEMROOT: 'EXPLICIT_WIN_MIXED', WinDir: 'EXPLICIT_WINDIR_MIXED', SystemDrive: 'E:' },
+  });
+  assert.equal(mixedPlan.env.SystemRoot, 'EXPLICIT_WIN_MIXED');
+  assert.equal(mixedPlan.env.WINDIR, 'EXPLICIT_WINDIR_MIXED');
+  assert.equal(mixedPlan.env.SYSTEMDRIVE, 'E:');
+});
+
+test('BE-PR302-P2-2: checkJobId/safePath 校验契约且 scanPs 在 ps ENOENT 时回退 /bin/ps', async () => {
+  assert.equal(coreCollect.checkJobId('job-01'), 'job-01');
+  assert.throws(() => coreCollect.checkJobId('../bad'), { code: 'contract.bad-path' });
+
+  const calls = [];
+  const spawnMock = (cmd) => {
+    calls.push(cmd);
+    const proc = new EventEmitter();
+    proc.stdout = new PassThrough();
+    proc.pid = 999999;
+    proc.kill = () => {};
+    queueMicrotask(() => {
+      if (cmd === 'ps') {
+        proc.emit('error', Object.assign(new Error('spawn ps ENOENT'), { code: 'ENOENT' }));
+      } else {
+        proc.stdout.end('  5000     1 node worker bm-marker-xyz\n');
+        proc.emit('close', 0);
+      }
+    });
+    return proc;
+  };
+  const found = await coreCollect.scanPs('bm-marker-xyz', null, { PATH: '/custom/empty' }, { spawnImpl: spawnMock });
+  assert.deepEqual(calls, ['ps', '/bin/ps']);
+  assert.deepEqual(found, [5000]);
 });

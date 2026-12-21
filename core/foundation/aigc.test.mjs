@@ -11,8 +11,8 @@ import { spawnSync } from 'node:child_process';
 import {
   AIGC_FIELD_ORDER, AUDIO_RHYTHM_MORSE_AI,
   buildAigcFields, buildServiceProviderCode, ffmpegAigcTagArgs,
-  formatAigcTagJson, formatAppendixEJson, parseAigcTagJson, parseAppendixEJson,
-  readAigcMetadata, validateAudioExplicitLabel, validateServiceProviderCode,
+  formatAigcTagJson, formatAppendixEJson, inspectAigcTags, parseAigcTagJson, parseAppendixEJson,
+  readAigcMetadata, readMp4Comment, validateAudioExplicitLabel, validateServiceProviderCode,
   validateUscc, validateVideoExplicitLabel, writeAigcTag,
 } from './aigc.mjs';
 
@@ -106,6 +106,13 @@ test('TC260-PG-20257A 扁平 7 键 JSON 与附录 E 包装格式：严格区分�
   assert.equal(parseAigcTagJson(JSON.stringify({ ...fields, Extra: 'x' })).ok, false);
   assert.equal(parseAigcTagJson(JSON.stringify({ ...fields, Label: 1 })).ok, false);
   assert.equal(parseAigcTagJson(JSON.stringify({ ...fields, Label: 'constructor' })).ok, false);
+  // BE-PR304-P2-4 (M7)：空白与纯空白字符 ContentProducer / ProduceID 必须拒收
+  for (const blank of ['', '   ', '\t\n ']) {
+    const bp = parseAigcTagJson(JSON.stringify({ ...fields, ContentProducer: blank }));
+    assert.equal(bp.ok, false, `ContentProducer=${JSON.stringify(blank)} 应被拒收`);
+    const bi = parseAigcTagJson(JSON.stringify({ ...fields, ProduceID: blank }));
+    assert.equal(bi.ok, false, `ProduceID=${JSON.stringify(blank)} 应被拒收`);
+  }
   const cn = formatAigcTagJson({ contentProducer: '示例制作方', produceId: 'demo-cn' });
   assert.equal(parseAigcTagJson(cn).ok, true);
   assert.ok(parseAigcTagJson(cn).warnings.length > 0);
@@ -274,4 +281,70 @@ test('并发写入稳定性与零临时文件残留', { skip: !HAS_FFMPEG }, asy
     const leftovers = fs.readdirSync(dir).filter(f => f.includes('.tmp'));
     assert.deepEqual(leftovers, []);
   });
+});
+
+test('BE-PR304-P2-1: AI_WORD_RE 精确 ASCII 词边界（中文相邻放行，英文子串绕过拦截）', () => {
+  const base = { startSec: 0, durationSec: 2, videoDurationSec: 10, position: 'top-left', width: 1920, height: 1080, fontHeightPx: 54 };
+  for (const okText of ['AI生成', '本视频由AI合成', 'AI-generated 生成', 'ai 生成内容', '人工智能合成']) {
+    assert.equal(validateVideoExplicitLabel({ ...base, text: okText }).ok, true, `${okText} 应放行`);
+  }
+  for (const badText of ['main生成', 'email合成', 'detail生成', 'fair生成', 'ai2生成', 'my_ai_合成']) {
+    assert.equal(validateVideoExplicitLabel({ ...base, text: badText }).ok, false, `${badText} 应被拦截`);
+    assert.equal(validateAudioExplicitLabel({ form: 'voice', text: badText }).ok, false, `音频 ${badText} 应被拦截`);
+  }
+});
+
+test('BE-PR304-P2-2: 相对路径以 - 开头或含 : 时安全调用 ffmpeg/ffprobe', { skip: !HAS_FFMPEG }, () => {
+  withTmp(dir => {
+    const prevCwd = process.cwd();
+    const srcName = 'src.mp4';
+    makeTinyMp4(path.join(dir, srcName));
+    const names = ['-leading-dash.mp4', ...(process.platform === 'win32' ? [] : ['clip:colon.mp4'])];
+    try {
+      process.chdir(dir);
+      for (const rel of names) {
+        const outRel = process.platform === 'win32' ? `out-${rel}` : `out:${rel}`;
+        const wr = writeAigcTag(srcName, rel, { ...VALID_TAG_OPTS, requireProviderCode: true });
+        assert.equal(wr.ok, true, `${rel} 写入失败：${wr.problems.join('；')}`);
+        const rb = readAigcMetadata(rel, { requireProviderCode: true });
+        assert.equal(rb.ok, true, `${rel} 读回失败：${rb.problems.join('；')}`);
+        assert.equal(rb.tagValue, formatAigcTagJson(VALID_TAG_OPTS));
+        const wr2 = writeAigcTag(rel, outRel, { ...VALID_TAG_OPTS, produceId: 'demo-film@rel-2', requireProviderCode: true });
+        assert.equal(wr2.ok, true, `${outRel} 写入失败：${wr2.problems.join('；')}`);
+        const cm = readMp4Comment(outRel);
+        assert.equal(cm.error, null, `${outRel} readMp4Comment 失败：${cm.error?.message}`);
+      }
+    } finally {
+      process.chdir(prevCwd);
+    }
+  });
+});
+
+test('BE-PR304-P2-3: inspectAigcTags 检查全部大小写变体的 AIGC / comment 键（不漏检 comment + COMMENT 共存）', () => {
+  const validTag = formatAigcTagJson(VALID_TAG_OPTS);
+  const legacyVal = 'AIGC{"Label":"1","ContentProducer":"legacy","ProduceID":"old"} 含 AI 生成画面';
+
+  // 同时存在 comment（普通）与 COMMENT（旧版 AIGC{…} 残留）时，不得漏检后者
+  const coExist = inspectAigcTags({ AIGC: validTag, comment: 'normal note', COMMENT: legacyVal });
+  assert.equal(coExist.ok, false);
+  assert.equal(coExist.legacyAigcComment, true);
+  assert.deepEqual(coExist.aigcCommentKeys, ['COMMENT']);
+  assert.deepEqual(coExist.duplicateCommentKeys, ['comment', 'COMMENT']);
+
+  // 兼容旧版模式：无 AIGC 标签且存在多大小写 comment / COMMENT 时 fail-closed
+  const legacyDup = inspectAigcTags({ comment: legacyVal, COMMENT: 'extra note' }, { allowLegacyComment: true });
+  assert.equal(legacyDup.ok, false);
+  assert.equal(legacyDup.mode, 'duplicate-comment');
+  assert.deepEqual(legacyDup.duplicateCommentKeys, ['comment', 'COMMENT']);
+
+  // 重复 AIGC / aigc 键一律 fail-closed
+  const aigcDup = inspectAigcTags({ AIGC: validTag, aigc: validTag }, { allowLegacyComment: true });
+  assert.equal(aigcDup.ok, false);
+  assert.equal(aigcDup.mode, 'duplicate-aigc');
+  assert.deepEqual(aigcDup.duplicateAigcKeys, ['AIGC', 'aigc']);
+
+  // 唯一合法 AIGC 标签 + 普通双注释（无 AIGC{…} 残留）仍通过
+  const clean = inspectAigcTags({ AIGC: validTag, comment: 'note1', COMMENT: 'note2' });
+  assert.equal(clean.ok, true);
+  assert.equal(clean.legacyAigcComment, false);
 });
