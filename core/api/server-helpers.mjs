@@ -276,18 +276,42 @@ export function createLifecycleDrain(dataDir, hydrating) {
 
 /**
  * 包装 http.Server#close：先停收新请求并等已有 HTTP 连接收口，再等控制面后台作业与落盘队列排空后回调。
- * 同一次停机期间的重复调用复用 in-flight Promise；若服务重新 listen() 后再次 close()，按新生命周期重新执行关停与排空。
+ * 同一次停机期间的重复调用复用 in-flight Promise；停机结束后再次 close()（含未重新 listen）都重新排空控制面。
  */
 export function attachGracefulClose(server, controlPlane) {
   const rawClose = server.close.bind(server);
-  let closePromise = null;
+  const rawEmit = server.emit;
+  // 本次关停的闸门：HTTP 监听真正关闭才 resolve；排空完成即置空，之后的 close() 会重新排空。
+  let drain = null;
+  let everClosed = false; // 从未监听就 close 才算错误；已关停后的重复 close 是幂等收尾
+  server.emit = (event, ...args) => {
+    if (event !== 'close' || !drain) return rawEmit.call(server, event, ...args);
+    // rawClose 的回调也挂在 'close' 上，只推迟回调拦不住外部 once(server,'close')，所以整个事件扣到排空后再放行。
+    const gate = drain;
+    const notRunningError = gate.notRunning && !everClosed
+      ? Object.assign(new Error('Server is not running.'), { code: 'ERR_SERVER_NOT_RUNNING' })
+      : null;
+    everClosed = true;
+    gate.resolve(notRunningError);
+    return true;
+  };
   server.close = (cb) => {
-    if (!closePromise || server.listening) {
-      closePromise = new Promise((resolve, reject) => rawClose((err) => (err ? reject(err) : resolve())))
-        .finally(() => controlPlane?.flush?.());
-      closePromise.catch(() => {});
+    if (!drain || server.listening) {
+      const gate = Object.assign(Promise.withResolvers(), { notRunning: !server.listening, done: null });
+      // 同一次关停的所有调用方共用这一条链：排空只跑一次，放行事件后闸门置空。
+      let closeError = null;
+      gate.done = gate.promise
+        .then((err) => { closeError = err; })
+        .then(() => controlPlane?.flush?.())
+        .then(() => { if (closeError) throw closeError; })
+        .finally(() => {
+          if (drain === gate) { drain = null; rawEmit.call(server, 'close'); }
+        });
+      gate.done.catch(() => {});
+      drain = gate;
+      rawClose(); // 每次停机只关一次：复用闸门的并发 close() 再调会多排一个 emitCloseNT，重复发 'close' 甚至窜进重新 listen() 后的新生命周期
     }
-    if (typeof cb === 'function') closePromise.then(() => cb(), (err) => cb(err));
+    if (typeof cb === 'function') drain.done.then(() => cb(), (err) => cb(err));
     return server;
   };
   return server;

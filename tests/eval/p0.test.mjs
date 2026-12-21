@@ -19,7 +19,7 @@ import {
   summarizeTrackA,
 } from '../../tools/eval/lib/p0-score.mjs';
 import { composeSideBySidePng, packBlind, scoreBlind } from '../../tools/eval/lib/p0-blind.mjs';
-import { loadP0Bank, parseStdoutMetrics, runExternalAgent, validateP0Bank } from '../../tools/eval/lib/p0-probe.mjs';
+import { loadP0Bank, parseStdoutMetrics, reapProcessTree, runExternalAgent, validateP0Bank } from '../../tools/eval/lib/p0-probe.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const P0_CLI = path.join(REPO_ROOT, 'tools/eval/p0.mjs');
@@ -600,3 +600,39 @@ setInterval(() => {}, 60000);
 });
 
 
+
+test('BE296-P2-3：win32 taskkill /PID /T /F 进程树回收分支（平台与 spawn 注入，任意宿主真实覆盖）', () => {
+  const makeChild = () => { const calls = []; return { pid: 4242, calls, kill(sig) { calls.push(sig); } }; };
+  const opts = { stdio: 'ignore', windowsHide: true, timeout: 10_000 };
+
+  // taskkill 成功（0）与“进程已不存在”（128）都算回收完成，不得再补刀
+  for (const status of [0, 128]) {
+    const calls = [];
+    const child = makeChild();
+    reapProcessTree(child, { platform: 'win32', spawnSync: (...args) => { calls.push(args); return { status, error: null }; } });
+    assert.deepEqual(calls, [['taskkill', ['/PID', '4242', '/T', '/F'], opts]], '参数必须逐项精确');
+    assert.deepEqual(child.calls, [], `taskkill status=${status} 时不得再 child.kill`);
+  }
+
+  // 失败容错：非 0/128、带 error、直接抛异常，三种情况都必须回落到 child.kill('SIGKILL')
+  const failures = [
+    ['非 0 退出码', () => ({ status: 1, error: null })],
+    ['返回 error', () => ({ status: null, error: new Error('ENOENT') })],
+    // 现实中 taskkill 找不到时会给出 status 0 + error，只看退出码会漏杀
+    ['status 0 但带 error', () => ({ status: 0, error: new Error('spawnSync taskkill ENOENT') })],
+    ['spawn 抛异常', () => { throw new Error('spawn taskkill ENOENT'); }],
+  ];
+  for (const [name, impl] of failures) {
+    const child = makeChild();
+    reapProcessTree(child, { platform: 'win32', spawnSync: impl });
+    assert.deepEqual(child.calls, ['SIGKILL'], `${name}：必须回落到 child.kill('SIGKILL')`);
+  }
+  // child.kill 自身抛异常（进程已退出）也不得外抛
+  reapProcessTree({ pid: 7, kill() { throw new Error('ESRCH'); } }, { platform: 'win32', spawnSync: () => { throw new Error('x'); } });
+
+  // 无 pid 的子进程：不触碰 taskkill，也不抛
+  const calls = [];
+  reapProcessTree({ pid: 0 }, { platform: 'win32', spawnSync: (...args) => { calls.push(args); } });
+  reapProcessTree(undefined, { platform: 'win32', spawnSync: (...args) => { calls.push(args); } });
+  assert.deepEqual(calls, []);
+});

@@ -22,7 +22,9 @@ const GIT_SHA1_RE = /^[0-9a-f]{40}$/i;
 const HEX64_RE = /^[0-9a-f]{64}$/;
 const THEME_REL_PATH = path.join('share', 'beiming_r3d', 'engine', 'cli', 'template', 'theme.css');
 const HASH_CHUNK_BYTES = 1024 * 1024;
-const OPEN_READ_NOFOLLOW_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+// O_NONBLOCK 防 lstat 与 open 之间被换成 FIFO/设备文件时同步读永久挂死；Windows 无此常量。
+const OPEN_READ_NOFOLLOW_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+const MAX_TEXT_BYTES = 1024 * 1024;
 
 function d21Unavailable(pathStr, message, received) {
   return new CoreError({
@@ -198,7 +200,14 @@ function withRegularFileNoFollow(filePath, errPath, label, fn) {
   }
 }
 
-const readRegularTextNoFollow = (filePath, errPath, label) => withRegularFileNoFollow(filePath, errPath, label, (fd) => fs.readFileSync(fd, 'utf8'));
+const readRegularTextNoFollow = (filePath, errPath, label, maxBytes = MAX_TEXT_BYTES) => withRegularFileNoFollow(filePath, errPath, label, (fd) => {
+  // 多读 1 字节即可判定超限；清单与 VERSION 都是小文件，超限一律拒读而不是截断后继续解析。
+  const buf = Buffer.allocUnsafe(maxBytes + 1);
+  let total = 0;
+  for (let n; total < buf.length && (n = fs.readSync(fd, buf, total, buf.length - total, null)) > 0;) total += n;
+  if (total > maxBytes) throw d21Unavailable(errPath, `D21 ${label} 超过读取上限 ${maxBytes} 字节，拒绝读取`, undefined);
+  return buf.subarray(0, total).toString('utf8');
+});
 
 function sha256FileSync(filePath, errPath = '/r3d/binary', label = path.basename(filePath)) {
   const hash = createHash('sha256');

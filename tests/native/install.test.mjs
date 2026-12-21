@@ -1904,6 +1904,69 @@ test('core/backends/r3d：兼容 process.env 等非标准原型环境对象（�
   assert.ok(defaultR3dCacheDirs({ env: process.env, version: '0.1.0-checkout' }).length >= 1, '直接传 process.env 也能解析默认缓存目录');
 });
 
+test('core/backends/r3d（BE296-P2-2）：清单/VERSION 超 maxBytes 上限或为 FIFO 时 Fail-Closed 拒读且不挂死', async (t) => {
+  const { computeDirectorySha256, verifyR3dD21Lock } = await import('../../core/backends/r3d.mjs');
+  if (process.platform === 'win32') return; // FIFO 为 POSIX 语义
+  const work = mkdtempSync(join(tmpdir(), 'bne-r3d-maxbytes-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const repoRoot = join(work, 'repo');
+  const installRoot = join(work, 'install');
+  mkdirSync(join(repoRoot, 'packages', 'r3d'), { recursive: true });
+  writeFileSync(join(repoRoot, 'packages', 'r3d', 'Cargo.toml'), '[package]\n');
+  mkdirSync(join(installRoot, 'bin'), { recursive: true });
+  mkdirSync(join(installRoot, 'share', 'beiming_r3d'), { recursive: true });
+  const exeFile = join(installRoot, 'bin', binaryFileName('beiming-r3d'));
+  writeFileSync(exeFile, 'fake-exe\n', { mode: 0o755 });
+  const tree = computeDirectorySha256(join(repoRoot, 'packages', 'r3d'));
+  const manifestFile = join(installRoot, '.beiming-runtime.json');
+  const versionFile = join(installRoot, 'share', 'beiming_r3d', 'VERSION');
+  const manifest = { schemaVersion: 2, sourceDir: 'packages/r3d', binaryName: 'beiming-r3d', sourceTree: tree, version: '1.2.3',
+    binarySha256: createHash('sha256').update('fake-exe\n').digest('hex') };
+  const manifestText = (padBytes) => JSON.stringify({ ...manifest, pad: 'x'.repeat(padBytes) });
+  mkdirSync(join(repoRoot, 'engine', 'native'), { recursive: true });
+  writeFileSync(join(repoRoot, 'engine', 'native', 'runtime.lock.json'), JSON.stringify({ schemaVersion: 2, sourceDir: 'packages/r3d', binaryName: 'beiming-r3d', version: '1.2.3', sourceTree: tree }));
+  writeFileSync(versionFile, '1.2.3\n');
+  const verify = () => verifyR3dD21Lock({ repoRoot, lockPath: 'engine/native/runtime.lock.json', binaryPath: exeFile, requireBinary: true });
+  const MAX_TEXT_BYTES = 1024 * 1024;
+  const base = Buffer.byteLength(manifestText(0));
+  const unavailable = (err) => err.code === 'ENV_BACKEND_UNAVAILABLE' && /上限/.test(err.message);
+  // macOS/Linux：靠 /dev/fd 或 /proc/self/fd 数当前进程打开的描述符；拿不到返回 -1。
+  const countOpenFds = () => {
+    try { return readdirSync(process.platform === 'linux' ? '/proc/self/fd' : '/dev/fd').length; }
+    catch { return -1; }
+  };
+
+  writeFileSync(manifestFile, manifestText(0));
+  assert.equal(verify().ok, true, '小清单基线必须通过');
+
+  // 恰好等于上限：合法 JSON、不超限，必须照常通过（上限判定不得差一）
+  writeFileSync(manifestFile, manifestText(MAX_TEXT_BYTES - base));
+  assert.equal(Buffer.byteLength(readFileSync(manifestFile)), MAX_TEXT_BYTES);
+  assert.equal(verify().ok, true, '恰好等于上限的清单必须通过');
+
+  // 超限 1 字节：拒读，而不是截断后解析出半份清单
+  writeFileSync(manifestFile, manifestText(MAX_TEXT_BYTES - base + 1));
+  assert.throws(verify, unavailable, '超限 1 字节的清单必须 Fail-Closed');
+
+  // VERSION 超限同理
+  writeFileSync(manifestFile, manifestText(0));
+  writeFileSync(versionFile, `${'9'.repeat(MAX_TEXT_BYTES)}\n`);
+  assert.throws(verify, unavailable, '超限的 VERSION 必须 Fail-Closed');
+
+  // 超限拒读后 fd 必须已关闭（try/finally），否则 Windows 上安装目录删不掉；拿不到 fd 表的宿主跳过该项。
+  writeFileSync(versionFile, `${'9'.repeat(MAX_TEXT_BYTES)}\n`);
+  const fdBefore = countOpenFds();
+  assert.throws(verify, unavailable);
+  const fdAfter = countOpenFds();
+  if (fdBefore >= 0 && fdAfter >= 0) assert.equal(fdAfter, fdBefore, '超限拒读后不得泄漏 fd');
+  writeFileSync(versionFile, '1.2.3\n');
+
+  rmSync(manifestFile);
+  spawnSync('mkfifo', [manifestFile]);
+  assert.equal(lstatSync(manifestFile).isFIFO(), true, '前置：清单路径已是 FIFO');
+  assert.throws(verify, (err) => err.code === 'ENV_BACKEND_UNAVAILABLE' && /不是普通文件/.test(err.message), 'FIFO 清单必须 Fail-Closed');
+});
+
 test('packNativeRelease：裁剪所有 node_modules/.bin（含嵌套符号链接）并自检归档，可被 installRuntime 端到端安装', async (t) => {
   const { packNativeRelease } = await import('../../tools/ci/package-native-release.mjs');
   const work = mkdtempSync(join(tmpdir(), 'bne-pack-prune-bin-'));
@@ -2351,7 +2414,7 @@ test('packNativeRelease（R2 P1-1）：bin 符号链接、.pdb 符号链接与�
 
   // 子场景 4：bin 为真实目录，share/beiming_r3d/sdk 下藏有游离目录符号链接，linux-x64 与 darwin-arm64 + skipStrip: false
   // 验证 assertNoSymlinks(stageDir) 位于 postProcessBinaries 之前，stripCallsCount 必须为 0
-  // （macOS runner 下 darwin-arm64 真正进入 codesign/strip 前置阻断分支）
+  // hostPlatform 注入（BE296-P2-1）：任意宿主上都把 postProcessBinaries 送进真实 strip/codesign 分支，断言不再空跑。
   for (const [targetPlat, osKey] of [['linux-x64', 'linux'], ['darwin-arm64', 'darwin']]) {
     const caseDir = join(work, `pre-strip-stage-symlink-${targetPlat}`);
     const fromDir = join(caseDir, 'from');
@@ -2368,7 +2431,7 @@ test('packNativeRelease（R2 P1-1）：bin 符号链接、.pdb 符号链接与�
     const spyRun = (cmd, args, opts = {}) => {
       if (cmd === 'strip' || cmd === 'codesign') {
         stripCallsCount++;
-        return { status: 0, stdout: '', stderr: '' };
+        return { status: 0, stdout: '', stderr: 'allow-jit' };
       }
       const { timeoutMs, label, ...rest } = opts;
       return spawnSync(cmd, args, {
@@ -2386,12 +2449,21 @@ test('packNativeRelease（R2 P1-1）：bin 符号链接、.pdb 符号链接与�
         fromDir,
         skipStrip: false,
         run: spyRun,
+        hostPlatform: osKey,
       }),
       e => e.exitCode === EXIT.CONTRACT && e.code === 'contract.stage-symlink' && e.message.includes('share/beiming_r3d/sdk/stray-dir'),
       `[${targetPlat}] 暂存树含游离符号链接时必须在 postProcessBinaries 前即被 assertNoSymlinks 阻断`,
     );
     assert.equal(stripCallsCount, 0, `[${targetPlat}] assertNoSymlinks 前置后绝不得在阻断前调用 strip/codesign`);
     assert.deepEqual(readdirSync(outDir), []);
+
+    // 反向对照：同一注入下只摘掉游离符号链接，strip/codesign 必须被真实调用，证明上面的 0 不是 no-op 空跑。
+    rmSync(join(fromDir, 'share', 'beiming_r3d', 'sdk', 'stray-dir'), { recursive: true, force: true });
+    assert.equal(lstatSync(join(fromDir, 'share', 'beiming_r3d', 'sdk')).isDirectory(), true);
+    stripCallsCount = 0;
+    const cleanRes = await packNativeRelease({ outDir, platform: targetPlat, fromDir, skipStrip: false, run: spyRun, hostPlatform: osKey });
+    assert.equal(stripCallsCount, targetPlat === 'linux-x64' ? 2 : 5, `[${targetPlat}] 无符号链接时必须真实触达 strip/codesign 分支`);
+    assert.ok(cleanRes.meta, `[${targetPlat}] 对照场景应打包成功`);
   }
 
   // 子场景 5：bin 为真实目录，但 bin/<binName> 本身为符号链接（验证 assertNoSymlinkPaths 覆盖 bin/<binName> 且不调用 strip）
