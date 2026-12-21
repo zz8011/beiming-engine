@@ -12,7 +12,7 @@
 //        检查 packages/r3d/Cargo.toml、sdk/、engine/cli/template/theme.css、cargo 与 bun → cargo build --release --locked -p beiming-r3d-cli --no-default-features →
 //        暂存到 <dest> 旁边的临时目录（bin/beiming-r3d、bin/libbeiming_r3d_bundle.*、share/beiming_r3d/sdk/ + bun install --frozen-lockfile、
 //        share/beiming_r3d/engine/cli/template/theme.css、share/beiming_r3d/VERSION、.beiming-runtime.json）→
-//        用暂存的运行时给一条最小片子打包（不启动 GPU；打不出就拒绝安装，exit 1）→ 原子替换 <dest>（默认 <缓存>/beiming/r3d/<sourceTree>/<平台>/）→
+//        原子替换 <dest>（默认 <缓存>/beiming/r3d/<sourceTree>/<平台>/）→ 用装好的运行时给一条最小片子打包（不启动 GPU；打不出就撤回这次安装、恢复旧目录，exit 1）→
 //        打印 R3D_BIN 应设的值。--dest 已有非空内容且不是本工具构建的（缺少 .beiming-runtime.json）时拒绝覆盖（exit 2）。
 //        缓存位置：XDG_CACHE_HOME 或 ~/.cache（Windows 用 %LOCALAPPDATA%）；Cargo 构建目录可用 --target-dir 或 CARGO_TARGET_DIR 覆写。
 //
@@ -639,7 +639,8 @@ registerRoot(() => <Composition id="probe" component={Probe} width={320} height=
 `;
 
 // --version 只证明可执行文件能启动；主包名与 SDK 目录对不上的运行时照样能编出、能报版本，却一条片子也打不了包。
-// 所以装进缓存之前先用暂存的运行时给最小片子真打一次包（不启动 GPU），打不出就拒绝安装
+// 所以装好之后立刻用它给最小片子真打一次包（不启动 GPU），打不出就撤回这次安装。
+// 要在改名之后跑：Windows 上目录里有文件被占用就改不了名，而打包会读写暂存目录里的 SDK 与 node_modules
 async function assertRuntimeBundles(bin, { env, run, binaryName }) {
   const dir = await mkdtemp(join(tmpdir(), 'beiming-r3d-probe-'));
   try {
@@ -810,7 +811,6 @@ export async function buildRuntime({
       const firstLine = (probe.stdout || '').trim().split(/\r?\n/)[0]?.trim();
       if (probe.status === 0 && firstLine) version = firstLine;
     } catch { /* 用锁里的版本 */ }
-    await assertRuntimeBundles(stagedBin, { env, run, binaryName });
 
     await writeFile(join(stageShareDir, 'VERSION'), `${version}\n`);
     binarySha256 = await sha256RegularFile(stagedBin);
@@ -851,8 +851,18 @@ export async function buildRuntime({
       }
       throw swapErr;
     }
-    if (backup) await rm(backup, { recursive: true, force: true }).catch(() => {});
     exe = join(resolvedDest, 'bin', binFile);
+    try {
+      await assertRuntimeBundles(exe, { env, run, binaryName });
+    } catch (probeErr) {
+      // 撤回这次安装：删掉刚装的，旧目录（若有）放回原位
+      await rm(resolvedDest, { recursive: true, force: true }).catch(() => {});
+      if (backup) {
+        try { await renameFn(backup, resolvedDest); } catch { /* 尽力回滚 */ }
+      }
+      throw probeErr;
+    }
+    if (backup) await rm(backup, { recursive: true, force: true }).catch(() => {});
   } finally {
     offCleanup(dropStaging);
     await rm(staging, { recursive: true, force: true });
