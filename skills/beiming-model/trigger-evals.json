@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "skill": "beiming-model",
   "internal": false,
-  "packageVersion": "2.1.0",
+  "packageVersion": "2.1.1",
   "contractVersion": "contract/4.0",
   "capabilitiesFormat": "capabilities/1.0",
   "cases": [
