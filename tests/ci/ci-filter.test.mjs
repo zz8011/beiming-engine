@@ -926,11 +926,12 @@ test('ENABLE_LIGHT_CI_RUNNER fail-closed 回归：fork PR / 变量未开 / 变�
   }
 });
 
-test('ENABLE_ISOLATED_MACOS_CI_RUNNER fail-closed 回归：开关未开 / 非精确 true / fork PR / workflow_call / Bot / 非白名单关联一律回落 ["macos-26"]，仅可信来源且精确 true 才路由至 ci-isolated-macos，且保持 env-smoke (macos-26) 兼容', () => {
+test('ENABLE_ISOLATED_MACOS_CI_RUNNER 与 HOSTED_MACOS_RUNNER fail-closed 回归：默认路由 ["macos-15"]、仅允许白名单 macos-15/macos-26 覆写且非法值报错拒绝，仅可信来源且精确 true 才路由至 ci-isolated-macos，且保持 env-smoke (macos-26) 兼容', () => {
   const ci = parseYaml(fs.readFileSync(path.join(REPO, '.github/workflows/ci.yml'), 'utf8'), { strict: true, uniqueKeys: true });
   const runnerStep = ci.jobs.filter.steps.find(s => s.id === 'runner');
   assert.ok(runnerStep, 'filter 缺少 id: runner 零检出判定步骤');
   assert.equal(runnerStep.env?.ENABLE_ISOLATED_MACOS_CI_RUNNER, '${{ vars.ENABLE_ISOLATED_MACOS_CI_RUNNER }}');
+  assert.equal(runnerStep.env?.HOSTED_MACOS_RUNNER, '${{ vars.HOSTED_MACOS_RUNNER }}');
   assert.equal(ci.jobs.filter.outputs?.macos_runs_on, '${{ steps.runner.outputs.macos_runs_on }}');
 
   const envSmokeMatrix = ci.jobs['env-smoke-matrix'];
@@ -938,7 +939,7 @@ test('ENABLE_ISOLATED_MACOS_CI_RUNNER fail-closed 回归：开关未开 / 非精
   assert.equal(envSmokeMatrix['runs-on'], '${{ fromJSON(matrix.runs_on) }}');
   assert.deepEqual(envSmokeMatrix.strategy.matrix.include, [
     { os: 'ubuntu-24.04', runs_on: '["ubuntu-24.04"]' },
-    { os: 'macos-26', runs_on: '${{ needs.filter.outputs.macos_runs_on || \'["macos-26"]\' }}' },
+    { os: 'macos-26', runs_on: '${{ needs.filter.outputs.macos_runs_on || \'["macos-15"]\' }}' },
     { os: 'windows-2025', runs_on: '["windows-2025"]' },
   ]);
   const envSmokeGate = ci.jobs['env-smoke'];
@@ -951,12 +952,14 @@ test('ENABLE_ISOLATED_MACOS_CI_RUNNER fail-closed 回归：开关未开 / 非精
   ]);
 
   if (process.platform === 'win32') return;
-  const HOSTED = '["macos-26"]';
+  const HOSTED = '["macos-15"]';
+  const HOSTED_26 = '["macos-26"]';
   const ISOLATED = '["self-hosted","macOS","ARM64","ci-isolated-macos"]';
   const baseEnv = {
     ENABLE_ISOLATED_CI_RUNNERS: 'false',
     ENABLE_ISOLATED_WIN_CI_RUNNERS: 'false',
     ENABLE_ISOLATED_MACOS_CI_RUNNER: 'true',
+    HOSTED_MACOS_RUNNER: '',
     ENABLE_LIGHT_CI_RUNNER: 'false',
     EVENT_NAME: 'pull_request',
     FROM_CALL: '',
@@ -973,6 +976,9 @@ test('ENABLE_ISOLATED_MACOS_CI_RUNNER fail-closed 回归：开关未开 / 非精
     ['变量非精确 true（True）', { ENABLE_ISOLATED_MACOS_CI_RUNNER: 'True' }, HOSTED],
     ['变量非精确 true（1）', { ENABLE_ISOLATED_MACOS_CI_RUNNER: '1' }, HOSTED],
     ['变量带空白（" true"）', { ENABLE_ISOLATED_MACOS_CI_RUNNER: ' true' }, HOSTED],
+    ['HOSTED_MACOS_RUNNER=macos-15', { ENABLE_ISOLATED_MACOS_CI_RUNNER: 'false', HOSTED_MACOS_RUNNER: 'macos-15' }, HOSTED],
+    ['HOSTED_MACOS_RUNNER=macos-26 零代码回切', { ENABLE_ISOLATED_MACOS_CI_RUNNER: 'false', HOSTED_MACOS_RUNNER: 'macos-26' }, HOSTED_26],
+    ['HOSTED_MACOS_RUNNER=macos-26 但隔离开启且来源可信仍走自托管', { ENABLE_ISOLATED_MACOS_CI_RUNNER: 'true', HOSTED_MACOS_RUNNER: 'macos-26' }, ISOLATED],
     ['fork PR + OWNER', { PR_HEAD_REPO: 'external/beiming-engine', PR_AUTHOR_ASSOC: 'OWNER' }, HOSTED],
     ['Bot PR + OWNER', { PR_USER_TYPE: 'Bot', PR_AUTHOR_ASSOC: 'OWNER' }, HOSTED],
     ['同仓 PR + NONE', { PR_AUTHOR_ASSOC: 'NONE' }, HOSTED],
@@ -987,6 +993,7 @@ test('ENABLE_ISOLATED_MACOS_CI_RUNNER fail-closed 回归：开关未开 / 非精
     ['push main + 精确 true', { EVENT_NAME: 'push', GIT_REF: 'refs/heads/main' }, ISOLATED],
     ['workflow_dispatch + 精确 true', { EVENT_NAME: 'workflow_dispatch', GIT_REF: 'refs/heads/main' }, ISOLATED],
   ];
+  const badHostedCases = ['macos-latest', 'macos-14', 'macos-15-large', 'ubuntu-24.04', '["macos-15"]', ' macos-15', 'macos-15 ', 'MACOS-26', '   '];
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-macos-filter-'));
   try {
     const outFile = path.join(tmp, 'github_output.txt');
@@ -998,6 +1005,16 @@ test('ENABLE_ISOLATED_MACOS_CI_RUNNER fail-closed 回归：开关未开 / 非精
       const m = /^macos_runs_on=(.+)$/m.exec(fs.readFileSync(outFile, 'utf8'));
       assert.ok(m, `[${label}] 缺少 macos_runs_on 输出`);
       assert.equal(m[1], want, `[${label}] macos_runs_on 应为 ${want}，实际为 ${m[1]}`);
+    }
+    for (const bad of badHostedCases) {
+      for (const iso of ['false', 'true']) {
+        fs.writeFileSync(outFile, '');
+        const env = { GITHUB_OUTPUT: outFile, ...baseEnv, ENABLE_ISOLATED_MACOS_CI_RUNNER: iso, HOSTED_MACOS_RUNNER: bad };
+        const r = spawnSync('bash', ['-c', runnerStep.run], { cwd: tmp, env, encoding: 'utf8' });
+        assert.notEqual(r.status, 0, `[HOSTED_MACOS_RUNNER=${JSON.stringify(bad)}, iso=${iso}] 必须 fail-closed 退出非 0`);
+        assert.match(r.stdout, /::error::HOSTED_MACOS_RUNNER 非法值/);
+        assert.equal(fs.readFileSync(outFile, 'utf8'), '', `[HOSTED_MACOS_RUNNER=${JSON.stringify(bad)}, iso=${iso}] 失败时不得写入 GITHUB_OUTPUT`);
+      }
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
