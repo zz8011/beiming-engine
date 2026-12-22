@@ -25,6 +25,7 @@ import {
   sceneRollback,
   validateSceneIr,
 } from './index.mjs';
+import { atomicWriteJson, resolveSnapshotPath } from './store.mjs';
 
 function makeBaseIr() {
   return {
@@ -307,6 +308,103 @@ describe('beiming-scene-dsl 10 consecutive edits & atomic rollback', () => {
     }
   });
 
+  it('R2: supports Windows-safe atomic overwrite (EPERM/EEXIST) and rolls back on mid-replace failure', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-scene-dsl-r2win-'));
+    try {
+      const target = path.join(tmp, 'HEAD.json');
+      fs.writeFileSync(target, '{"v":0}', 'utf8');
+      for (const code of ['EPERM', 'EEXIST', 'EACCES']) {
+        let first = true;
+        const mockFs = {
+          writeFileSync: fs.writeFileSync,
+          existsSync: fs.existsSync,
+          unlinkSync: fs.unlinkSync,
+          renameSync(from, to) {
+            if (first && to === target && from.endsWith('.tmp')) {
+              first = false;
+              const err = new Error(`simulated ${code}`);
+              err.code = code;
+              throw err;
+            }
+            return fs.renameSync(from, to);
+          },
+        };
+        atomicWriteJson(target, `{"v":"${code}"}`, mockFs);
+        assert.equal(fs.readFileSync(target, 'utf8'), `{"v":"${code}"}`);
+        assert.deepEqual(fs.readdirSync(tmp), ['HEAD.json']);
+      }
+      // Mid-replace failure restores original target and cleans up tmp/bak
+      let calls = 0;
+      const failMidFs = {
+        writeFileSync: fs.writeFileSync,
+        existsSync: fs.existsSync,
+        unlinkSync: fs.unlinkSync,
+        renameSync(from, to) {
+          calls++;
+          if (calls === 1) { const err = new Error('win replace denied'); err.code = 'EPERM'; throw err; }
+          if (calls === 3) { const err = new Error('disk full on second rename'); err.code = 'ENOSPC'; throw err; }
+          return fs.renameSync(from, to);
+        },
+      };
+      assert.throws(() => atomicWriteJson(target, '{"v":"broken"}', failMidFs), { code: 'STORE_IO' });
+      assert.equal(fs.readFileSync(target, 'utf8'), '{"v":"EACCES"}');
+      assert.deepEqual(fs.readdirSync(tmp), ['HEAD.json']);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('R2: rejects dangling and self-referential parent_id on startup, allows root dirs, and blocks symlinks', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-scene-dsl-r2sec-'));
+    try {
+      const ir = makeBaseIr();
+      const id = computeSnapshotId(ir);
+      const missingParent = `snap_${'c'.repeat(64)}`;
+
+      // Dangling parent_id
+      const danglingDir = path.join(tmp, 'dangling');
+      fs.mkdirSync(danglingDir, { recursive: true });
+      fs.writeFileSync(path.join(danglingDir, `${id}.json`), JSON.stringify({ snapshot_id: id, parent_id: missingParent, ir }), 'utf8');
+      assert.throws(() => createSceneStore({ persistDir: danglingDir }), (e) => e.code === 'SNAP_CORRUPT' && /Dangling parent_id/.test(e.message));
+
+      // Self-referential parent_id
+      const selfDir = path.join(tmp, 'self');
+      fs.mkdirSync(selfDir, { recursive: true });
+      fs.writeFileSync(path.join(selfDir, `${id}.json`), JSON.stringify({ snapshot_id: id, parent_id: id, ir }), 'utf8');
+      assert.throws(() => createSceneStore({ persistDir: selfDir }), (e) => e.code === 'SNAP_CORRUPT' && /parent_id/.test(e.message));
+
+      // No-op patch on existing snapshot must not create a self-referential parent
+      const noopStore = createSceneStore({ persistDir: path.join(tmp, 'noop') });
+      const s0 = noopStore.sceneCreate(ir);
+      const s0Again = noopStore.scenePatch(s0.snapshot_id, [{ op: 'test', path: '/space_lighting/exposure', value: 1.15 }]);
+      assert.equal(s0Again.snapshot_id, s0.snapshot_id);
+      assert.equal(s0Again.parent_id, null);
+      assert.equal(createSceneStore({ persistDir: path.join(tmp, 'noop') }).getCurrentSnapshotId(), s0.snapshot_id);
+
+      // Root path containment (POSIX "/" and Windows "C:\\")
+      assert.equal(resolveSnapshotPath('/', id, path.posix), `/${id}.json`);
+      assert.equal(resolveSnapshotPath('C:\\', id, path.win32), `C:\\${id}.json`);
+      assert.throws(() => resolveSnapshotPath('/', '../escape', path.posix), { code: 'SNAP_ID' });
+
+      // Symlink escape guard (snapshot file and HEAD.json)
+      const symDir = path.join(tmp, 'sym');
+      fs.mkdirSync(symDir, { recursive: true });
+      const outside = path.join(tmp, 'outside.json');
+      fs.writeFileSync(outside, JSON.stringify({ snapshot_id: id, parent_id: null, ir }), 'utf8');
+      fs.symlinkSync(outside, path.join(symDir, `${id}.json`));
+      assert.throws(() => createSceneStore({ persistDir: symDir }), { code: 'SNAP_ID' });
+
+      const symHeadDir = path.join(tmp, 'sym-head');
+      const shs = createSceneStore({ persistDir: symHeadDir });
+      shs.sceneCreate(ir);
+      fs.unlinkSync(path.join(symHeadDir, 'HEAD.json'));
+      fs.symlinkSync(outside, path.join(symHeadDir, 'HEAD.json'));
+      assert.throws(() => createSceneStore({ persistDir: symHeadDir }), { code: 'SNAP_CORRUPT' });
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('allows disabled kun_volume_ribbons with empty spline_points and rejects enabled < 2', () => {
     const ir = makeBaseIr();
     ir.kun_volume_ribbons.enabled = false;
@@ -485,7 +583,9 @@ describe('beiming-scene-dsl concurrent persistence stability', () => {
         assert.equal(new Set(results).size, 8);
         assert.equal(writer.sceneRollback(base.snapshot_id).tsl, base.tsl);
       }
-      console.log('# stress_rounds=5/5 concurrent_ops=40');
+      const leftovers = fs.readdirSync(dir).filter((f) => f.endsWith('.tmp') || f.endsWith('.bak'));
+      assert.deepEqual(leftovers, []);
+      console.log('# stress_rounds=5/5 concurrent_ops=40 temp_leftovers=0');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
