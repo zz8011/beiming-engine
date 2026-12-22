@@ -91,11 +91,13 @@ sys.exit(0 if ok and r.testsRun else (5 if ok else 1))
 
 // 同一组的并发部分与串行阶段的结果合成一份（同 run-tests 的 mergeResults）：计数、失败相加；任一超时算超时；
 // 已过滤的空批（noTests: true 且 exit 5）不记为失败，但整片 0 测试时仍保留退出码 5 与 noTests 标记供主流程拒收
-function mergeResults(list) {
+export function mergeResults(list) {
   const counts = { tests: 0, pass: 0, fail: 0, skipped: 0, todo: 0 };
   for (const r of list) for (const k in counts) counts[k] += r.counts[k] || 0;
   const timedOut = list.some(r => r.timedOut);
   const leaked = list.some(r => r.leaked);
+  const drainFailed = list.some(r => r.drainFailed);
+  const remainingPids = [...new Set(list.flatMap(r => r.remainingPids ?? []))];
   const spawnError = list.find(r => r.spawnError)?.spawnError;
   const noTests = !timedOut && !spawnError && list.length > 0 && counts.tests === 0 && list.every(r => r.noTests);
   const bad = list.find(r => r.code !== 0 && !r.noTests);
@@ -103,6 +105,8 @@ function mergeResults(list) {
     code: timedOut || spawnError ? null : bad ? (bad.code ?? 1) : noTests ? 5 : 0,
     timedOut,
     leaked,
+    drainFailed,
+    remainingPids,
     durationMs: list.reduce((a, r) => a + r.durationMs, 0),
     failures: list.flatMap(r => r.failures),
     spawnError,
@@ -117,11 +121,11 @@ function resolveShardPython(root) {
   return (py.cmd.includes('/') || py.cmd.includes('\\')) ? { ...py, cmd: path.resolve(py.cmd) } : py;
 }
 
-async function runPythonBatch(files, py, { root, skipGrep, timeoutMs, stderrMode, sharded, label }) {
+async function runPythonBatch(files, py, { root, skipGrep, timeoutMs, stderrMode, sharded, label, runFn = run }) {
   const payload = { BEIMING_TEST_FILES: JSON.stringify(files.map(f => path.join(root, f))), BEIMING_TEST_ROOT: root, BEIMING_TEST_SKIP: JSON.stringify(skipGrep) };
   const blas = sharded ? Object.fromEntries(BLAS_ENV_KEYS.filter(k => !process.env[k]).map(k => [k, '1'])) : {};
   const env = pythonEnv({ ...blas, ...payload }, { root });
-  const r = await run(py.cmd, [...py.pre, '-c', PY_DRIVER], { cwd: root, env, timeoutMs, stdout: 'capture', stderr: stderrMode });
+  const r = await runFn(py.cmd, [...py.pre, '-c', PY_DRIVER], { cwd: root, env, timeoutMs, stdout: 'capture', stderr: stderrMode });
   const MARK = '@@BEIMING-UNITTEST@@', mark = r.stdout.lastIndexOf(MARK);
   let res = null;
   if (mark >= 0) { try { res = JSON.parse(r.stdout.slice(mark + MARK.length).split('\n')[0]); } catch { /* 输出被截断 */ } }
@@ -137,13 +141,13 @@ async function runPythonBatch(files, py, { root, skipGrep, timeoutMs, stderrMode
     failCount = Math.max(1, failCount);
     if (code === 0 || code === null) code = 1;
   }
-  return { code, timedOut: r.timedOut, leaked: r.leaked, durationMs: r.durationMs, failures, spawnError: r.error, noTests, stderr: r.stderr, pre, counts: { tests, pass: Math.max(0, tests - failed - skipped), fail: failCount, skipped, todo: 0 } };
+  return { code, timedOut: r.timedOut, leaked: r.leaked, drainFailed: Boolean(r.drainFailed), remainingPids: r.remainingPids ?? [], durationMs: r.durationMs, failures, spawnError: r.error, noTests, stderr: r.stderr, pre, counts: { tests, pass: Math.max(0, tests - failed - skipped), fail: failCount, skipped, todo: 0 } };
 }
 
-async function runPythonPhase(files, py, suite, { root, skipGrep, timeoutMs, alone, parallel, pyWorkers, isInterrupted }) {
+async function runPythonPhase(files, py, suite, { root, skipGrep, timeoutMs, alone, parallel, pyWorkers, isInterrupted, runFn = run }) {
   const workers = alone ? 1 : pyWorkersFor({ ...suite, files }, { parallel, pyWorkers });
   if (workers <= 1) {
-    const r = await runPythonBatch(files, py, { root, skipGrep, timeoutMs, stderrMode: 'inherit', sharded: false, label: suite.id });
+    const r = await runPythonBatch(files, py, { root, skipGrep, timeoutMs, stderrMode: 'inherit', sharded: false, label: suite.id, runFn });
     if (isInterrupted()) return r;
     if (r.pre.trim()) process.stderr.write(r.pre);
     return r;
@@ -158,14 +162,14 @@ async function runPythonPhase(files, py, suite, { root, skipGrep, timeoutMs, alo
       const remaining = deadline - Date.now();
       if (remaining <= 0) { timedOut = true; return; }
       const item = queue[cursor++];
-      const res = await runPythonBatch([item.f], py, { root, skipGrep, timeoutMs: remaining, stderrMode: 'capture', sharded: true, label: item.f });
+      const res = await runPythonBatch([item.f], py, { root, skipGrep, timeoutMs: remaining, stderrMode: 'capture', sharded: true, label: item.f, runFn });
       results[item.idx] = res;
       if (res.timedOut) { timedOut = true; return; }
     }
   };
   await Promise.all(Array.from({ length: workers }, () => worker()));
   if (isInterrupted()) {
-    return { code: null, timedOut: false, leaked: false, durationMs: Date.now() - t0, failures: [], spawnError: null, noTests: false, counts: { tests: 0, pass: 0, fail: 0, skipped: 0, todo: 0 } };
+    return { code: null, timedOut: false, leaked: false, drainFailed: false, remainingPids: [], durationMs: Date.now() - t0, failures: [], spawnError: null, noTests: false, counts: { tests: 0, pass: 0, fail: 0, skipped: 0, todo: 0 } };
   }
   const completed = results.filter(Boolean);
   for (const r of completed) { if (r.stderr) process.stderr.write(r.stderr); if (r.pre?.trim()) process.stderr.write(r.pre); }
@@ -178,7 +182,7 @@ async function runPythonPhase(files, py, suite, { root, skipGrep, timeoutMs, alo
 }
 
 // Node 组的一个阶段（并发或串行）：参数、TAP 解析与 run-tests 的 node 执行语义一致
-async function runNodePhase(files, suite, { root, skipGrep, timeoutMs, alone, env, isInterrupted }) {
+async function runNodePhase(files, suite, { root, skipGrep, timeoutMs, alone, env, isInterrupted, runFn = run }) {
   const config = suite.config;
   const args = [
     '--test', ...NODE_TEST_V8_FLAGS, '--test-reporter=spec', '--test-reporter-destination=stderr', '--test-reporter=tap', '--test-reporter-destination=stdout',
@@ -187,33 +191,37 @@ async function runNodePhase(files, suite, { root, skipGrep, timeoutMs, alone, en
     !alone && config.testTimeoutSec ? `--test-timeout=${config.testTimeoutSec * 1000}` : null,
     ...files.map(f => f.split('/').join(path.sep)),
   ].filter(Boolean);
-  const r = await run(process.execPath, args, { cwd: root, env, timeoutMs, stdout: 'capture', stderr: 'inherit' });
+  const r = await runFn(process.execPath, args, { cwd: root, env, timeoutMs, stdout: 'capture', stderr: 'inherit' });
   if (isInterrupted()) return null;
   const { counts, failures } = parseTap(r.stdout);
-  return { code: r.code, timedOut: r.timedOut, leaked: r.leaked, durationMs: r.durationMs, spawnError: r.error, failures,
+  return { code: r.code, timedOut: r.timedOut, leaked: r.leaked, drainFailed: Boolean(r.drainFailed), remainingPids: r.remainingPids ?? [], durationMs: r.durationMs, spawnError: r.error, failures,
     counts: { tests: counts.tests ?? 0, pass: counts.pass ?? 0, fail: (counts.fail ?? 0) + (counts.cancelled ?? 0), skipped: counts.skipped ?? 0, todo: counts.todo ?? 0 } };
 }
 
 // 一个 node 域的全量执行（--extra-only 捎带的域）：串行名单留到最后单独跑，其余并发；每阶段一份完整时限
-async function runNodeSuite(suite, { root, skipGrep, timeoutMs, env, isInterrupted }) {
+async function runNodeSuite(suite, { root, skipGrep, timeoutMs, env, isInterrupted, runFn = run }) {
   const serial = suite.files.filter(f => isSerialTest(fs.readFileSync(path.join(root, f), 'utf8'), 'node'));
   const results = [];
   for (const [files, alone] of [[suite.files.filter(f => !serial.includes(f)), false], [serial, true]].filter(([files]) => files.length)) {
     if (isInterrupted()) break;
     process.stderr.write(`\n▶ ${suite.domain} 全量（捎带）${alone ? ' 串行阶段' : ''}（Node，${files.length} 个文件${alone ? '，不与其他测试同时跑' : ''}）\n`);
-    const res = await runNodePhase(files, suite, { root, skipGrep, timeoutMs, alone, env, isInterrupted });
+    const res = await runNodePhase(files, suite, { root, skipGrep, timeoutMs, alone, env, isInterrupted, runFn });
     if (isInterrupted()) break;
     results.push(res);
   }
   return results;
 }
 
-function evaluateShardResults(r, kind, deps, py, timeoutMs) {
+export function evaluateShardResults(r, kind, deps, py, timeoutMs) {
   let status;
   let skipReason = null;
   if (r.timedOut) {
     status = 'timeout';
     skipReason = `超过 ${timeoutMs / 1000} 秒没有结束，已结束整棵进程树（可能有没关闭的服务器、子进程或定时器）`;
+  } else if (r.drainFailed) {
+    status = 'fail';
+    const pids = (r.remainingPids ?? []).join(', ') || 'unknown';
+    skipReason = `进程组清理未完成，仍有残留进程未退出（PID: ${pids}）`;
   } else if (r.spawnError) {
     status = 'fail';
     skipReason = `启动失败：${r.spawnError.message}`;
@@ -226,7 +234,7 @@ function evaluateShardResults(r, kind, deps, py, timeoutMs) {
   } else {
     status = 'pass';
   }
-  const missing = (status === 'fail' || r.noTests) && !r.spawnError && r.failures.length
+  const missing = (status === 'fail' || r.noTests) && !r.spawnError && !r.drainFailed && r.failures.length
     ? [...new Set(r.failures.map(f => missingDependency(f, kind, deps)).filter(Boolean))]
     : [];
   if (status === 'fail' && missing.length && r.failures.every(f => missingDependency(f, kind, deps))) {
@@ -238,7 +246,7 @@ function evaluateShardResults(r, kind, deps, py, timeoutMs) {
   return { status, skipReason, missing };
 }
 
-export async function main(argv = process.argv.slice(2)) {
+export async function main(argv = process.argv.slice(2), { runFn = run } = {}) {
   let opts;
   const started = Date.now();
   const warnings = [];
@@ -361,11 +369,11 @@ export async function main(argv = process.argv.slice(2)) {
     const kindLabel = kind === 'python' ? 'Python' : 'Node';
     process.stderr.write(`\n▶ ${opts.domain} ${opts.part} 片${alone ? ' 串行阶段' : ''}（${kindLabel}，${files.length} 个文件${alone ? '，不与其他测试同时跑' : ''}）\n`);
     if (isAudioPy) {
-      const res = await runPythonPhase(files, py, suite, { root, skipGrep: opts['skip-grep'], timeoutMs, alone, parallel: Boolean(opts.parallel), pyWorkers: opts['py-workers'] || null, isInterrupted });
+      const res = await runPythonPhase(files, py, suite, { root, skipGrep: opts['skip-grep'], timeoutMs, alone, parallel: Boolean(opts.parallel), pyWorkers: opts['py-workers'] || null, isInterrupted, runFn });
       if (isInterrupted()) break;
       results.push(res);
     } else {
-      const res = await runNodePhase(files, suite, { root, skipGrep: opts['skip-grep'], timeoutMs, alone, env, isInterrupted });
+      const res = await runNodePhase(files, suite, { root, skipGrep: opts['skip-grep'], timeoutMs, alone, env, isInterrupted, runFn });
       if (isInterrupted()) break;
       results.push(res);
     }
@@ -380,7 +388,7 @@ export async function main(argv = process.argv.slice(2)) {
     if (isInterrupted()) break;
     const d = extraSuite.domain;
     const extraTimeoutMs = 1000 * (opts.timeout || extraSuite.config.timeoutSec || 600);
-    const rs = await runNodeSuite(extraSuite, { root, skipGrep: opts['skip-grep'], timeoutMs: extraTimeoutMs, env, isInterrupted });
+    const rs = await runNodeSuite(extraSuite, { root, skipGrep: opts['skip-grep'], timeoutMs: extraTimeoutMs, env, isInterrupted, runFn });
     if (isInterrupted()) break;
     extraResults.push(...rs);
     const er = mergeResults(rs);
@@ -392,7 +400,12 @@ export async function main(argv = process.argv.slice(2)) {
   const rMain = mergeResults(results);
   const mainEval = evaluateShardResults(rMain, kind, deps, py, timeoutMs);
   const r = mergeResults([...results, ...extraResults]);
-  if (r.leaked) {
+  if (r.drainFailed) {
+    const pids = (r.remainingPids ?? []).join(', ') || 'unknown';
+    const msg = `${suiteId}[${opts.part}] 结束后进程组清理未完成，仍有残留进程未退出（PID: ${pids}）`;
+    warnings.push(msg);
+    process.stderr.write(`⚠ ${msg}\n`);
+  } else if (r.leaked) {
     const msg = `${suiteId}[${opts.part}] 结束后进程组里还有残留进程（已强制结束）：检查测试里启动的浏览器、服务器、子进程有没有关闭`;
     warnings.push(msg);
     process.stderr.write(`⚠ ${msg}\n`);

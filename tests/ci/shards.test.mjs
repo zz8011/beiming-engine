@@ -11,6 +11,7 @@ import path from 'node:path';
 import { discover, resolvePython } from '../../tools/run-tests.mjs';
 import { makeRepo, runNode, REPO } from './helpers.mjs';
 import { splitWindows, splitCi, UNIT_LEGS, UNIT24_LEGS, RENDER_LEGS, WINDOWS_LEGS, RENDER_HOSTED_RUNS_ON, RENDER_ISOLATED_RUNS_ON, RENDER_HYBRID_ISOLATED_PARTS, AUDIO_PY_HEAVY_WEIGHTS, AUDIO_PY_CC_REQUIRED, WINDOWS_AUDIO_PY_ISOLATED, BEIMING_PARTS, BEIMING_QA_WEIGHT, BEIMING_WEIGHT, BEIMING_CC_REQUIRED, ENGINE_HEAVY_ISOLATED, GOLDEN_PIXEL_PATHS, SMOKE_PATHS, ROUTABLE, isGoldenPixelPath, isSmokePath, renderRunsOn, splitBeiming, splitEngine, splitAudioPy, beimingHalf, planCi } from './shards.mjs';
+import { evaluateShardResults, mergeResults } from './shard-tests.mjs';
 
 const BEIMING = discover(REPO).find(s => s.id === 'beiming:node')?.files ?? [];
 const AUDIO_PY = discover(REPO).find(s => s.id === 'audio:python')?.files ?? [];
@@ -778,4 +779,53 @@ test('shard-tests.mjs（--windows）：端到端夹具真跑覆盖 audio 三片�
     ['--root', engRepo.root, '--windows', '--domain', 'engine', '--part', 'a'],
   );
   assert.equal(wEng.code, 2, `--windows 下不支持 engine 域分片，应退出 2，实际 ${wEng.code}：${wEng.stderr}`);
+});
+
+test('shard-tests.mjs：drainFailed=true 时即使测试进程 code=0 也必须判分片失败并列出 remainingPids（item:2564）', async t => {
+  const baseCounts = { tests: 1, pass: 1, fail: 0, skipped: 0, todo: 0 };
+  const deps = { node: new Set(), python: new Set() };
+
+  // 1) evaluateShardResults + mergeResults 单元测试：drainFailed=true 必须 Fail-Closed 并列出残留 PID；正常 drainFailed=false 照常通过
+  const failedInput = { code: 0, timedOut: false, leaked: false, drainFailed: true, remainingPids: [42424], durationMs: 10, failures: [], spawnError: null, noTests: false, counts: baseCounts };
+  const okInput = { code: 0, timedOut: false, leaked: false, drainFailed: false, remainingPids: [], durationMs: 10, failures: [], spawnError: null, noTests: false, counts: baseCounts };
+  const evFail = evaluateShardResults(failedInput, 'node', deps, null, 60000);
+  assert.equal(evFail.status, 'fail', 'drainFailed=true 时不得判 pass');
+  assert.match(evFail.skipReason ?? '', /42424/, '失败诊断必须包含 remainingPids');
+  const merged = mergeResults([okInput, failedInput]);
+  assert.equal(merged.drainFailed, true);
+  assert.deepEqual(merged.remainingPids, [42424]);
+  const evOk = evaluateShardResults(okInput, 'node', deps, null, 60000);
+  assert.equal(evOk.status, 'pass');
+  assert.equal(evOk.skipReason, null);
+
+  // 2) 分片执行器 main() 端到端路径（经隔离子进程注入 runFn，避免在当前进程遗留信号监听器）：验证透传 drainFailed/remainingPids、非零退出码与报告诊断
+  const repo = makeRepo({
+    'tests/engine/e1.test.mjs': PASS('e1'),
+    'tests/engine/e2.test.mjs': PASS('e2'),
+  });
+  t.after(repo.cleanup);
+  const shardModUrl = new URL('./shard-tests.mjs', import.meta.url).href;
+  const tapOk = 'TAP version 13\nok 1 - e1\n1..1\n# tests 1\n# pass 1\n# fail 0\n# skipped 0\n# todo 0\n';
+  const invoke = (name, fakeResult) => {
+    const repPath = path.join(repo.root, 'out', `${name}.json`);
+    const script = `import { main } from ${JSON.stringify(shardModUrl)};
+const res = ${JSON.stringify(fakeResult)};
+process.exitCode = await main(['--root', process.argv[1], '--domain', 'engine', '--part', 'a', '--report', process.argv[2]], { runFn: async () => res });`;
+    return runNode('-e', [script, repo.root, repPath]).then(out => ({ ...out, report: JSON.parse(fs.readFileSync(repPath, 'utf8')) }));
+  };
+
+  const badRun = await invoke('drain-fail', { code: 0, signal: null, timedOut: false, leaked: false, drainFailed: true, remainingPids: [42424], error: null, durationMs: 12, stdout: tapOk, stderr: '' });
+  assert.equal(badRun.code, 1, `drainFailed=true 时分片执行器必须返回非零退出码 1，实际 ${badRun.code}`);
+  assert.equal(badRun.report.ok, false);
+  assert.equal(badRun.report.exitCode, 1);
+  assert.equal(badRun.report.suites[0].status, 'fail');
+  assert.match(badRun.report.suites[0].skipReason ?? '', /42424/);
+  assert.match(badRun.report.error?.message ?? '', /42424/);
+  assert.ok(badRun.report.warnings.some(w => w.includes('42424') && !w.includes('已强制结束')), `告警必须明确未清零与 PID：${JSON.stringify(badRun.report.warnings)}`);
+
+  const okRun = await invoke('drain-ok', { code: 0, signal: null, timedOut: false, leaked: false, drainFailed: false, remainingPids: [], error: null, durationMs: 12, stdout: tapOk, stderr: '' });
+  assert.equal(okRun.code, 0, okRun.stderr);
+  assert.equal(okRun.report.ok, true);
+  assert.equal(okRun.report.suites[0].status, 'pass');
+  assert.deepEqual(okRun.report.warnings, []);
 });
