@@ -21,36 +21,61 @@ const SHA256_RAW_RE = /^([0-9a-f]{64})$/i;
 const GIT_SHA1_RE = /^[0-9a-f]{40}$/i;
 const HEX64_RE = /^[0-9a-f]{64}$/;
 const THEME_REL_PATH = path.join('share', 'beiming_r3d', 'engine', 'cli', 'template', 'theme.css');
+const EXTERNAL_PKG_NAME = 'beiming-engine-server';
+const TRUST_ANCHOR_HASH_KEYS = ['binarySha256', 'bundleSha256', 'sdkSha256', 'themeSha256'];
 const HASH_CHUNK_BYTES = 1024 * 1024;
+const REASON_PRIORITY = { 'not-found': 0, incomplete: 1, 'unsafe-path': 2, 'version-mismatch': 3, 'sourceTree-mismatch': 4 };
 // O_NONBLOCK 防 lstat 与 open 之间被换成 FIFO/设备文件时同步读永久挂死；Windows 无此常量。
 const OPEN_READ_NOFOLLOW_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
 const MAX_TEXT_BYTES = 1024 * 1024;
 
 function d21Unavailable(pathStr, message, received) {
-  return new CoreError({
-    code: 'ENV_BACKEND_UNAVAILABLE',
-    path: pathStr,
-    received,
-    expected: '通过 D21 runtime.lock.json 或发版清单校验且已安装/配置有效 beiming-r3d 二进制',
-    message,
-  });
+  return new CoreError({ code: 'ENV_BACKEND_UNAVAILABLE', path: pathStr, received, expected: '通过 D21 runtime.lock.json 或发版清单校验且已安装/配置有效 beiming-r3d 二进制', message });
 }
-
-function releasePlatformKey(platform = process.platform, arch = process.arch) {
-  const osName = platform === 'darwin' ? 'darwin' : platform === 'win32' ? 'win32' : 'linux';
-  return `${osName}-${arch === 'arm64' ? 'arm64' : 'x64'}`;
-}
-
-function legacyPlatformKey(platform = process.platform, arch = process.arch) {
-  const osName = platform === 'darwin' ? 'macos' : platform === 'win32' ? 'windows' : 'linux';
-  return `${osName}-${arch === 'arm64' ? 'arm64' : 'x64'}`;
-}
-
-function binaryFileName(binaryName = 'beiming-r3d', platform = process.platform) {
-  return platform === 'win32' ? `${binaryName}.exe` : binaryName;
-}
-
+const releasePlatformKey = (platform = process.platform, arch = process.arch) => `${platform === 'darwin' ? 'darwin' : platform === 'win32' ? 'win32' : 'linux'}-${arch === 'arm64' ? 'arm64' : 'x64'}`;
+const legacyPlatformKey = (platform = process.platform, arch = process.arch) => `${platform === 'darwin' ? 'macos' : platform === 'win32' ? 'windows' : 'linux'}-${arch === 'arm64' ? 'arm64' : 'x64'}`;
+const binaryFileName = (binaryName = 'beiming-r3d', platform = process.platform) => (platform === 'win32' ? `${binaryName}.exe` : binaryName);
 const isEnvMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const realpathNativeSync = fs.realpathSync.native ?? fs.realpathSync;
+const hasAllTrustAnchorHashes = (entry) => plainRecord(entry) && TRUST_ANCHOR_HASH_KEYS.every((k) => typeof entry[k] === 'string' && HEX64_RE.test(entry[k]));
+const isSameOrInside = (child, parent, platform = process.platform) => {
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  const norm = (s) => (platform === 'win32' ? s.replace(/\//g, '\\').toLowerCase() : s);
+  const rel = pathMod.relative(pathMod.resolve(norm(parent)), pathMod.resolve(norm(child)));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${pathMod.sep}`) && !rel.startsWith('../') && !pathMod.isAbsolute(rel));
+};
+function canonicalPathSync(p) {
+  const abs = path.resolve(p);
+  const tail = [];
+  for (let cur = abs; ;) {
+    try { const real = realpathNativeSync(cur); return tail.length ? path.join(real, ...tail.reverse()) : real; }
+    catch { const parent = path.dirname(cur); if (parent === cur) return abs; tail.push(path.basename(cur)); cur = parent; }
+  }
+}
+function forbiddenCacheRoots({ env = {}, installRoot = null, cacheDirs = null, platform = process.platform } = {}) {
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  const sameHost = platform === process.platform;
+  const roots = [];
+  const add = (p) => { if (typeof p === 'string' && p.trim()) roots.push(sameHost ? path.resolve(p.trim()) : pathMod.resolve(p.trim())); };
+  add(installRoot);
+  if (Array.isArray(cacheDirs)) for (const d of cacheDirs) add(d);
+  if (isEnvMap(env)) {
+    if (platform === 'win32') {
+      if (typeof env.LOCALAPPDATA === 'string' && env.LOCALAPPDATA.trim()) add(env.LOCALAPPDATA.trim());
+      if (typeof env.USERPROFILE === 'string' && env.USERPROFILE.trim()) add(pathMod.join(env.USERPROFILE.trim(), 'AppData', 'Local'));
+    } else {
+      if (typeof env.XDG_CACHE_HOME === 'string' && env.XDG_CACHE_HOME.trim()) add(env.XDG_CACHE_HOME.trim());
+      if (typeof env.HOME === 'string' && env.HOME.trim()) add(pathMod.join(env.HOME.trim(), '.cache'));
+    }
+  }
+  return [...new Set(roots)];
+}
+const isOutsideRootsSync = (target, roots, platform = process.platform) => {
+  if (platform !== process.platform) return roots.every((fb) => !isSameOrInside(target, fb, platform));
+  const abs = path.resolve(target);
+  const real = canonicalPathSync(abs);
+  return roots.every((fb) => !isSameOrInside(abs, path.resolve(fb), platform) && !isSameOrInside(real, canonicalPathSync(fb), platform));
+};
 
 /** 仅从注入的 env 解析 R3D 二进制路径（绝不直读 process.env，兼容 process.env 等非标准原型对象）。 */
 export function resolveR3dBinary(env = {}, binaryEnvKeys = DEFAULT_R3D_ENV_KEYS) {
@@ -141,17 +166,9 @@ export function computeDirectorySha256(dirPath) {
 /** 校验 absSourceDir 位于 repoRoot 之内（含 realpath 防 symlink 逃逸）；错误信息不暴露外部敏感路径。 */
 function assertSourceDirInside(repoRoot, absSourceDir) {
   const rootAbs = path.resolve(repoRoot);
-  const rel = path.relative(rootAbs, absSourceDir);
-  if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
-    throw d21Unavailable('/r3d/sourceDir', 'D21 runtime.lock.json 的 sourceDir 逃逸出仓库根目录', undefined);
-  }
+  if (!isSameOrInside(absSourceDir, rootAbs)) throw d21Unavailable('/r3d/sourceDir', 'D21 runtime.lock.json 的 sourceDir 逃逸出仓库根目录', undefined);
   try {
-    const rootReal = fs.realpathSync(rootAbs);
-    const targetReal = fs.realpathSync(absSourceDir);
-    const relReal = path.relative(rootReal, targetReal);
-    if (relReal === '..' || relReal.startsWith(`..${path.sep}`) || path.isAbsolute(relReal)) {
-      throw d21Unavailable('/r3d/sourceDir', 'D21 runtime.lock.json 的 sourceDir 经符号链接逃逸出仓库根目录', undefined);
-    }
+    if (!isSameOrInside(fs.realpathSync(absSourceDir), fs.realpathSync(rootAbs))) throw d21Unavailable('/r3d/sourceDir', 'D21 runtime.lock.json 的 sourceDir 经符号链接逃逸出仓库根目录', undefined);
   } catch (err) {
     if (err instanceof CoreError) throw err;
     // 目录尚不存在：由后续 computeDirectorySha256 / verifyGitTreeHash 报告 ENV_BACKEND_UNAVAILABLE
@@ -256,17 +273,84 @@ function bundleLibName(platform = process.platform) {
   return 'libbeiming_r3d_bundle.so';
 }
 
+function readJsonNoFollowOutsideCache(filePath, forbiddenRoots, platform = process.platform) {
+  const abs = path.resolve(filePath);
+  try { const lst = fs.lstatSync(abs); if (lst.isSymbolicLink() || !lst.isFile()) return { ok: false, reason: 'unsafe-path', message: `拒绝非普通文件或符号链接：${abs}` }; }
+  catch { return { ok: false, reason: 'not-found', message: `无法访问文件：${abs}` }; }
+  if (!isOutsideRootsSync(abs, forbiddenRoots, platform)) return { ok: false, reason: 'unsafe-path', message: `拒绝位于运行时缓存目录内或指向缓存目录的外部清单：${abs}` };
+  try {
+    const parsed = JSON.parse(readRegularTextNoFollow(abs, '/r3d/runtimeLock', path.basename(abs)));
+    return plainRecord(parsed) ? { ok: true, value: parsed } : { ok: false, reason: 'incomplete', message: `JSON 内容必须是对象：${abs}` };
+  } catch { return { ok: false, reason: 'incomplete', message: `无法解析或读取文件：${abs}` }; }
+}
+function collectExternalPackageRoots({ env = {}, repoRoot = DEFAULT_REPO_ROOT, platform = process.platform } = {}) {
+  const pkgRoots = [];
+  const add = (p) => { if (typeof p === 'string' && p.trim()) pkgRoots.push(path.resolve(p.trim())); };
+  const rawPath = isEnvMap(env) ? (platform === 'win32' ? (env.PATH || env.Path || env.path || '') : (env.PATH || '')) : '';
+  if (typeof rawPath === 'string' && rawPath) {
+    const bins = platform === 'win32' ? ['beiming.cmd', 'beiming.exe', 'beiming.ps1', 'beiming'] : ['beiming'];
+    for (const rawDir of rawPath.split(platform === 'win32' ? ';' : ':')) {
+      const dir = rawDir.trim();
+      if (!dir || !path.isAbsolute(dir) || !bins.some((b) => fs.existsSync(path.join(dir, b)))) continue;
+      if (platform !== 'win32') {
+        try {
+          const realCli = fs.realpathSync(path.join(dir, 'beiming'));
+          if (path.basename(realCli) === 'cli.mjs' && path.basename(path.dirname(realCli)) === 'tools') add(path.dirname(path.dirname(realCli)));
+        } catch { /* 悬空链接跳过，继续探测同级 node_modules */ }
+      }
+      add(path.join(dir, '..', 'lib', 'node_modules', EXTERNAL_PKG_NAME));
+      add(path.join(dir, '..', 'node_modules', EXTERNAL_PKG_NAME));
+      if (platform === 'win32') add(path.join(dir, 'node_modules', EXTERNAL_PKG_NAME));
+    }
+  }
+  const npmPrefix = isEnvMap(env) ? (env.npm_config_prefix || '') : '';
+  if (typeof npmPrefix === 'string' && npmPrefix.trim() && path.isAbsolute(npmPrefix.trim())) {
+    add(path.join(npmPrefix.trim(), 'lib', 'node_modules', EXTERNAL_PKG_NAME));
+    add(path.join(npmPrefix.trim(), 'node_modules', EXTERNAL_PKG_NAME));
+  }
+  if (typeof repoRoot === 'string' && repoRoot.trim()) add(path.join(path.resolve(repoRoot.trim()), 'node_modules', EXTERNAL_PKG_NAME));
+  return [...new Set(pkgRoots)];
+}
+/** 检出清单为 pending-ci 时，从缓存目录之外的已安装 beiming-engine-server 解析带完整四项 SHA-256 的发版清单；绝不信任 .beiming-runtime.json。 */
+function resolveExternalReleaseManifest({ env = {}, repoRoot = DEFAULT_REPO_ROOT, lock = null, platform = process.platform, arch = process.arch, installRoot = null, cacheDirs = null } = {}) {
+  const lockedVersion = typeof lock?.version === 'string' ? lock.version.trim() : '';
+  const lockedTree = typeof lock?.sourceTree === 'string' ? lock.sourceTree.trim() : '';
+  if (!lockedVersion || !GIT_SHA1_RE.test(lockedTree)) return { ok: false, reason: 'incomplete', message: '检出 runtime.lock.json 缺少有效的 version 或 40 位 sourceTree，无法锚定外部发版清单' };
+  const relPlat = releasePlatformKey(platform, arch);
+  const forbidden = forbiddenCacheRoots({ env, installRoot, cacheDirs, platform });
+  let bestErr = { ok: false, reason: 'not-found', message: `检出清单处于 pending-ci，且未找到缓存目录之外匹配的已安装 ${EXTERNAL_PKG_NAME} 发版清单` };
+  const recordErr = (err) => { if ((REASON_PRIORITY[err.reason] ?? 0) > (REASON_PRIORITY[bestErr.reason] ?? 0)) bestErr = err; };
+  for (const pkgRoot of collectExternalPackageRoots({ env, repoRoot, platform })) {
+    const pkgJson = path.join(pkgRoot, 'package.json');
+    const manFile = path.join(pkgRoot, 'engine', 'native', 'runtime-release.json');
+    if (!fs.existsSync(pkgJson) && !fs.existsSync(manFile)) continue;
+    if (!isOutsideRootsSync(pkgRoot, forbidden, platform)) { recordErr({ ok: false, reason: 'unsafe-path', message: `拒绝位于运行时缓存目录内或指向缓存目录的外部包：${pkgRoot}` }); continue; }
+    const pkgRes = readJsonNoFollowOutsideCache(pkgJson, forbidden, platform);
+    if (!pkgRes.ok) { if (pkgRes.reason !== 'not-found') recordErr(pkgRes); continue; }
+    if (pkgRes.value.name !== EXTERNAL_PKG_NAME) continue;
+    const manRes = readJsonNoFollowOutsideCache(manFile, forbidden, platform);
+    if (!manRes.ok) { recordErr(manRes); continue; }
+    const rel = manRes.value;
+    if (rel.schemaVersion !== 1 || !plainRecord(rel.platforms)) { recordErr({ ok: false, reason: 'incomplete', message: `外部发版清单结构非法：${manFile}` }); continue; }
+    if (typeof rel.version !== 'string' || rel.version !== lockedVersion) { recordErr({ ok: false, reason: 'version-mismatch', message: `外部发版清单版本与 runtime.lock.json 不符：${rel.version}` }); continue; }
+    if (typeof rel.sourceTree !== 'string' || rel.sourceTree !== lockedTree) { recordErr({ ok: false, reason: 'sourceTree-mismatch', message: `外部发版清单 sourceTree 与 runtime.lock.json 不符：${rel.sourceTree}` }); continue; }
+    const entry = rel.platforms[relPlat];
+    if (!plainRecord(entry) || entry.status !== 'ready' || !hasAllTrustAnchorHashes(entry)) {
+      recordErr({ ok: false, reason: 'incomplete', message: `外部发版清单平台 ${relPlat} 未就绪或缺少完整 64 位 SHA-256 校验值` }); continue;
+    }
+    return { ok: true, manifest: rel };
+  }
+  return bestErr;
+}
 function peekInstallManifest(resolvedBin) {
   if (!resolvedBin || !fs.existsSync(resolvedBin)) return null;
   try {
-    const realBin = fs.realpathSync(resolvedBin);
-    const binDir = path.dirname(realBin);
+    const binDir = path.dirname(fs.realpathSync(resolvedBin));
     if (path.basename(binDir) !== 'bin') return null;
-    const raw = JSON.parse(readRegularTextNoFollow(path.join(path.dirname(binDir), INSTALL_MARK), '/r3d/runtimeLock', INSTALL_MARK));
-    return plainRecord(raw) ? raw : null;
-  } catch {
-    return null;
-  }
+    const installRoot = path.dirname(binDir);
+    const raw = JSON.parse(readRegularTextNoFollow(path.join(installRoot, INSTALL_MARK), '/r3d/runtimeLock', INSTALL_MARK));
+    return plainRecord(raw) ? { meta: raw, installRoot } : null;
+  } catch { return null; }
 }
 
 /**
@@ -404,109 +488,62 @@ export function verifyR3dD21Lock({
 } = {}) {
   const hasLockPath = typeof lockPath === 'string' && Boolean(lockPath.trim());
   const hasReleaseLockPath = typeof releaseLockPath === 'string' && Boolean(releaseLockPath.trim());
-  if (!hasLockPath && !hasReleaseLockPath) {
-    throw d21Unavailable(
-      '/r3d/runtimeLock',
-      'D21 必须显式传入 runtime.lock.json 的 lockPath（仓内默认入口请使用 beiming/sources/r3d-backend.mjs）',
-      lockPath ?? undefined,
-    );
-  }
-
+  if (!hasLockPath && !hasReleaseLockPath) throw d21Unavailable('/r3d/runtimeLock', 'D21 必须显式传入 runtime.lock.json 的 lockPath（仓内默认入口请使用 beiming/sources/r3d-backend.mjs）', lockPath ?? undefined);
   let lock = null;
   let resolvedLockPath = null;
   if (hasLockPath) {
-    const trimmedLockPath = lockPath.trim();
-    resolvedLockPath = path.isAbsolute(trimmedLockPath)
-      ? trimmedLockPath
-      : path.resolve(repoRoot, trimmedLockPath);
-    try {
-      lock = readJsonRecord(resolvedLockPath);
-    } catch (err) {
-      throw d21Unavailable('/r3d/runtimeLock', `D21 无法读取 runtime.lock.json：${err.message}`, undefined);
-    }
-    if (!lock) {
-      throw d21Unavailable('/r3d/runtimeLock', 'D21 runtime.lock.json 必须是 JSON 对象', undefined);
-    }
+    resolvedLockPath = path.isAbsolute(lockPath.trim()) ? lockPath.trim() : path.resolve(repoRoot, lockPath.trim());
+    try { lock = readJsonRecord(resolvedLockPath); } catch (err) { throw d21Unavailable('/r3d/runtimeLock', `D21 无法读取 runtime.lock.json：${err.message}`, undefined); }
+    if (!lock) throw d21Unavailable('/r3d/runtimeLock', 'D21 runtime.lock.json 必须是 JSON 对象', undefined);
   }
-
   let releaseLock = null;
   if (hasReleaseLockPath) {
-    const trimmedRel = releaseLockPath.trim();
-    const resolvedRel = path.isAbsolute(trimmedRel) ? trimmedRel : path.resolve(repoRoot, trimmedRel);
-    try {
-      releaseLock = readJsonRecord(resolvedRel);
-    } catch (err) {
-      throw d21Unavailable('/r3d/runtimeLock', `无法读取发版清单 runtime-release.json：${err.message}`, undefined);
-    }
-    if (!releaseLock) {
-      throw d21Unavailable('/r3d/runtimeLock', 'runtime-release.json 必须是 JSON 对象', undefined);
-    }
+    const resolvedRel = path.isAbsolute(releaseLockPath.trim()) ? releaseLockPath.trim() : path.resolve(repoRoot, releaseLockPath.trim());
+    const explicitRes = readJsonNoFollowOutsideCache(resolvedRel, forbiddenCacheRoots({ env, cacheDirs, platform }), platform);
+    if (!explicitRes.ok) throw d21Unavailable('/r3d/runtimeLock', explicitRes.message, explicitRes.reason);
+    releaseLock = explicitRes.value;
   } else if (resolvedLockPath) {
     const siblingRel = path.join(path.dirname(resolvedLockPath), 'runtime-release.json');
-    if (fs.existsSync(siblingRel)) {
-      try { releaseLock = readJsonRecord(siblingRel); } catch { releaseLock = null; }
-    }
+    if (fs.existsSync(siblingRel)) { try { releaseLock = readJsonRecord(siblingRel); } catch { releaseLock = null; } }
   }
-
-  const versionHint = (typeof releaseLock?.version === 'string' && releaseLock.version.trim())
-    || (typeof lock?.version === 'string' && lock.version.trim())
-    || null;
-  const binNameHint = (typeof releaseLock?.binaryName === 'string' && releaseLock.binaryName.trim())
-    || (typeof lock?.binaryName === 'string' && lock.binaryName.trim())
-    || 'beiming-r3d';
+  const versionHint = (typeof releaseLock?.version === 'string' && releaseLock.version.trim()) || (typeof lock?.version === 'string' && lock.version.trim()) || null;
+  const binNameHint = (typeof releaseLock?.binaryName === 'string' && releaseLock.binaryName.trim()) || (typeof lock?.binaryName === 'string' && lock.binaryName.trim()) || 'beiming-r3d';
   const resolvedBin = (typeof binaryPath === 'string' && binaryPath.trim())
     ? binaryPath.trim()
-    : (resolveR3dBinary(env, binaryEnvKeys)
-      ?? discoverCachedR3dBinary({ env, version: versionHint, binaryName: binNameHint, cacheDirs, platform, arch }));
-
-  const peekedMeta = peekInstallManifest(resolvedBin);
-  const useReleaseMode = peekedMeta?.installMode === 'release' || (hasReleaseLockPath && !hasLockPath);
-
+    : (resolveR3dBinary(env, binaryEnvKeys) ?? discoverCachedR3dBinary({ env, version: versionHint, binaryName: binNameHint, cacheDirs, platform, arch }));
+  const peeked = peekInstallManifest(resolvedBin);
+  const useReleaseMode = peeked?.meta?.installMode === 'release' || (hasReleaseLockPath && !hasLockPath);
   if (useReleaseMode) {
     if (!releaseLock || releaseLock.schemaVersion !== 1 || !plainRecord(releaseLock.platforms)) {
       throw d21Unavailable('/r3d/runtimeLock', '缺少有效的发版清单 runtime-release.json', undefined);
     }
     const relPlat = releasePlatformKey(platform, arch);
-    const relEntry = releaseLock.platforms[relPlat];
-    if (!plainRecord(relEntry) || !HEX64_RE.test(relEntry.binarySha256 || '') || !HEX64_RE.test(relEntry.bundleSha256 || '')) {
-      throw d21Unavailable('/r3d/runtimeLock', `发版清单中平台 ${relPlat} 的 SHA-256 尚未就绪`, relEntry?.status);
+    let relEntry = releaseLock.platforms[relPlat];
+    if (!plainRecord(relEntry) || (hasReleaseLockPath && relEntry.status === 'pending-ci') || (!hasReleaseLockPath && !hasAllTrustAnchorHashes(relEntry)) || !HEX64_RE.test(relEntry.binarySha256 || '') || !HEX64_RE.test(relEntry.bundleSha256 || '')) {
+      // 检出清单为 pending-ci 或四项哈希不全时绝不信任可写缓存里的 .beiming-runtime.json，仅从缓存目录之外的已安装 beiming-engine-server 锚定哈希
+      if (relEntry?.status !== 'pending-ci' || hasReleaseLockPath) {
+        throw d21Unavailable('/r3d/runtimeLock', `发版清单中平台 ${relPlat} 的 SHA-256 尚未就绪`, relEntry?.status);
+      }
+      const ext = resolveExternalReleaseManifest({ env, repoRoot, lock, platform, arch, installRoot: peeked?.installRoot ?? null, cacheDirs });
+      if (!ext.ok) throw d21Unavailable('/r3d/runtimeLock', ext.message, ext.reason);
+      releaseLock = ext.manifest;
+      relEntry = releaseLock.platforms[relPlat];
     }
     if (lock) {
-      if (typeof lock.version === 'string' && lock.version.trim() && releaseLock.version !== lock.version.trim()) {
-        throw d21Unavailable('/r3d/runtimeLock', '发版清单版本与 runtime.lock.json 不一致', releaseLock.version);
-      }
-      if (typeof lock.sourceTree === 'string' && lock.sourceTree.trim() && releaseLock.sourceTree && releaseLock.sourceTree !== lock.sourceTree.trim()) {
-        throw d21Unavailable('/r3d/runtimeLock', '发版清单 sourceTree 与 runtime.lock.json 不一致', releaseLock.sourceTree);
-      }
+      if (typeof lock.version === 'string' && lock.version.trim() && releaseLock.version !== lock.version.trim()) throw d21Unavailable('/r3d/runtimeLock', '发版清单版本与 runtime.lock.json 不一致', releaseLock.version);
+      if (typeof lock.sourceTree === 'string' && lock.sourceTree.trim() && releaseLock.sourceTree && releaseLock.sourceTree !== lock.sourceTree.trim()) throw d21Unavailable('/r3d/runtimeLock', '发版清单 sourceTree 与 runtime.lock.json 不一致', releaseLock.sourceTree);
     }
     const expectedTree = String(releaseLock.sourceTree || lock?.sourceTree || '').trim();
     let binaryInfo = null;
     if (requireBinary) {
-      if (!resolvedBin || !fs.existsSync(resolvedBin)) {
-        throw d21Unavailable('/r3d/binary', '未找到已安装的 beiming-r3d 可执行文件（可运行 beiming install r3d 或设置 R3D_BIN）', resolvedBin ?? undefined);
-      }
+      if (!resolvedBin || !fs.existsSync(resolvedBin)) throw d21Unavailable('/r3d/binary', '未找到已安装的 beiming-r3d 可执行文件（可运行 beiming install r3d 或设置 R3D_BIN）', resolvedBin ?? undefined);
       binaryInfo = verifyBinaryInstall(resolvedBin, lock ?? releaseLock, expectedTree, { releaseEntry: relEntry, platform });
     }
-    return Object.freeze({
-      ok: true,
-      installMode: 'release',
-      binaryPath: resolvedBin ?? null,
-      sourceTreeSha256: expectedTree,
-      ...(binaryInfo ? { installRoot: binaryInfo.installRoot, binarySha256: binaryInfo.binarySha256 } : {}),
-      lock: Object.freeze({ ...(lock ?? releaseLock) }),
-    });
+    return Object.freeze({ ok: true, installMode: 'release', binaryPath: resolvedBin ?? null, sourceTreeSha256: expectedTree, ...(binaryInfo ? { installRoot: binaryInfo.installRoot, binarySha256: binaryInfo.binarySha256 } : {}), lock: Object.freeze({ ...(lock ?? releaseLock) }) });
   }
 
-  const relSourceDir = typeof lock.sourceDir === 'string' && lock.sourceDir.trim()
-    ? lock.sourceDir.trim()
-    : (typeof sourceDir === 'string' && sourceDir.trim() ? sourceDir.trim() : '');
-  if (!relSourceDir) {
-    throw d21Unavailable(
-      '/r3d/sourceDir',
-      'D21 必须提供 sourceDir（在 runtime.lock.json 或显式参数中指定；仓内默认入口请使用 beiming/sources/r3d-backend.mjs）',
-      sourceDir ?? undefined,
-    );
-  }
+  const relSourceDir = (typeof lock.sourceDir === 'string' && lock.sourceDir.trim()) || (typeof sourceDir === 'string' && sourceDir.trim()) || '';
+  if (!relSourceDir) throw d21Unavailable('/r3d/sourceDir', 'D21 必须提供 sourceDir（在 runtime.lock.json 或显式参数中指定；仓内默认入口请使用 beiming/sources/r3d-backend.mjs）', sourceDir ?? undefined);
   const absSourceDir = path.resolve(repoRoot, relSourceDir);
   assertSourceDirInside(repoRoot, absSourceDir);
 
@@ -539,60 +576,18 @@ export function verifyR3dD21Lock({
     binaryInfo = verifyBinaryInstall(resolvedBin, lock, actualSourceTree, { platform });
   }
 
-  return Object.freeze({
-    ok: true,
-    installMode: 'source',
-    binaryPath: resolvedBin ?? null,
-    sourceTreeSha256: actualSourceTree,
-    ...(binaryInfo ? { installRoot: binaryInfo.installRoot, binarySha256: binaryInfo.binarySha256 } : {}),
-    lock: Object.freeze({ ...lock }),
-  });
+  return Object.freeze({ ok: true, installMode: 'source', binaryPath: resolvedBin ?? null, sourceTreeSha256: actualSourceTree, ...(binaryInfo ? { installRoot: binaryInfo.installRoot, binarySha256: binaryInfo.binarySha256 } : {}), lock: Object.freeze({ ...lock }) });
 }
-
 const R3D_WORKER_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'r3d-worker.mjs');
-
 /** 创建 R3D 渲染后端：校验 D21 / 发版锁后经 ipc-jsonl worker 桥接到真实 beiming-r3d CLI。 */
-export function createR3dBackend({
-  env = {},
-  repoRoot = DEFAULT_REPO_ROOT,
-  lockPath = null,
-  releaseLockPath = null,
-  sourceDir = null,
-  binaryPath = null,
-  binaryEnvKeys = DEFAULT_R3D_ENV_KEYS,
-  cacheDirs = null,
-  workDir = null,
-  workerPath = R3D_WORKER_PATH,
-  args = [],
-  timeoutMs,
-  spawnFn,
-} = {}) {
+export function createR3dBackend({ env = {}, repoRoot = DEFAULT_REPO_ROOT, lockPath = null, releaseLockPath = null, sourceDir = null, binaryPath = null, binaryEnvKeys = DEFAULT_R3D_ENV_KEYS, cacheDirs = null, workDir = null, workerPath = R3D_WORKER_PATH, args = [], timeoutMs, spawnFn } = {}) {
   const workDirArgs = typeof workDir === 'string' && workDir.trim() ? ['--work-dir', workDir.trim()] : [];
   return createIpcJsonlBackend({
-    id: 'beiming-r3d',
-    command: process.execPath,
-    args,
-    env,
-    timeoutMs,
-    capabilities: Object.freeze({ aov: Object.freeze([]), sceneQuery: Object.freeze([]) }),
-    spawnFn,
+    id: 'beiming-r3d', command: process.execPath, args, env, timeoutMs,
+    capabilities: Object.freeze({ aov: Object.freeze([]), sceneQuery: Object.freeze([]) }), spawnFn,
     preflightCheck: () => {
-      const verified = verifyR3dD21Lock({
-        env,
-        repoRoot,
-        lockPath,
-        releaseLockPath,
-        sourceDir,
-        binaryPath,
-        binaryEnvKeys,
-        cacheDirs,
-        requireBinary: true,
-      });
-      return {
-        ...verified,
-        command: process.execPath,
-        args: [workerPath, '--r3d-bin', verified.binaryPath, ...workDirArgs, ...args],
-      };
+      const verified = verifyR3dD21Lock({ env, repoRoot, lockPath, releaseLockPath, sourceDir, binaryPath, binaryEnvKeys, cacheDirs, requireBinary: true });
+      return { ...verified, command: process.execPath, args: [workerPath, '--r3d-bin', verified.binaryPath, ...workDirArgs, ...args] };
     },
   });
 }
