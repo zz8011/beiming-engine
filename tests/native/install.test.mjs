@@ -1836,7 +1836,7 @@ test('装包态无 packages/r3d、无 .git、无 R3D_BIN：resolveRuntime + core
   assert.equal((await resolveRuntime({ env, root: fakePkgRoot })).verified, true);
 });
 
-test('检出里的发版清单是 pending-ci：安装时校验过的预编译运行时照样通过，篡改仍拒绝（resolveRuntime 与 core/backends/r3d）', async (t) => {
+test('检出里的发版清单是 pending-ci：必须锚定缓存目录之外的外部发版清单，绝不信任可写 .beiming-runtime.json（resolveRuntime 与 core/backends/r3d）', async (t) => {
   // 发版只把校验值写进 npm 包和发布附件，不回写仓库，所以检出里的清单永远是 pending-ci
   const work = mkdtempSync(join(tmpdir(), 'bne-pending-checkout-'));
   t.after(() => rmSync(work, { recursive: true, force: true }));
@@ -1848,54 +1848,196 @@ test('检出里的发版清单是 pending-ci：安装时校验过的预编译运
     for (const k of ['binarySha256', 'bundleSha256', 'sdkSha256', 'themeSha256']) entry[k] = null;
     for (const a of Object.values(entry.archives ?? {})) a.sha256 = null;
   }
+  const writeCheckout = (dir, { version = syn.manifest.version, sourceTree = syn.manifest.sourceTree, manifest = pendingManifest } = {}) => {
+    mkdirSync(join(dir, 'engine', 'native'), { recursive: true });
+    writeFileSync(join(dir, 'engine', 'native', 'runtime.lock.json'), JSON.stringify({
+      schemaVersion: 2,
+      sourceDir: 'packages/r3d',
+      binaryName: 'beiming-r3d',
+      version,
+      sourceTree,
+    }, null, 2) + '\n');
+    writeFileSync(join(dir, 'engine', 'native', 'runtime-release.json'), JSON.stringify(manifest, null, 2) + '\n');
+  };
   const fakeCheckout = join(work, 'checkout');
-  mkdirSync(join(fakeCheckout, 'engine', 'native'), { recursive: true });
-  writeFileSync(join(fakeCheckout, 'engine', 'native', 'runtime.lock.json'), JSON.stringify({
-    schemaVersion: 2,
-    sourceDir: 'packages/r3d',
-    binaryName: 'beiming-r3d',
-    version: syn.manifest.version,
-    sourceTree: syn.manifest.sourceTree,
-  }, null, 2) + '\n');
-  writeFileSync(join(fakeCheckout, 'engine', 'native', 'runtime-release.json'), JSON.stringify(pendingManifest, null, 2) + '\n');
+  writeCheckout(fakeCheckout);
 
-  // 安装用的是带真校验值的清单（相当于 npm 包里的那份）
-  const env = cacheEnvFor(join(work, 'cache'));
-  const installed = await installRuntime({ manifestPath: syn.manifestPath, from: syn.gzPath, env });
+  const writeExternalPkg = (pkgRoot, manifestObj, pkgName = 'beiming-engine-server') => {
+    mkdirSync(join(pkgRoot, 'engine', 'native'), { recursive: true });
+    mkdirSync(join(pkgRoot, 'tools'), { recursive: true });
+    writeFileSync(join(pkgRoot, 'package.json'), JSON.stringify({ name: pkgName, version: '2.1.1' }, null, 2) + '\n');
+    writeFileSync(join(pkgRoot, 'tools', 'cli.mjs'), '// stub\n');
+    writeFileSync(join(pkgRoot, 'engine', 'native', 'runtime-release.json'), JSON.stringify(manifestObj, null, 2) + '\n');
+  };
+
+  const cacheDir = join(work, 'cache');
+  const bareEnv = cacheEnvFor(cacheDir, { PATH: '' });
+  const installed = await installRuntime({ manifestPath: syn.manifestPath, from: syn.gzPath, env: bareEnv });
   assert.equal(installed.status, 'installed');
+  const installRoot = dirname(dirname(installed.exe));
+  const markPath = join(installRoot, '.beiming-runtime.json');
+  const origMarkText = readFileSync(markPath, 'utf8');
+  const origBin = readFileSync(installed.exe);
 
-  const rt = await resolveRuntime({ env, root: fakeCheckout });
+  // 负向 1（Fail-Closed）：无任何外部已安装 beiming-engine-server 发版清单 → 两处双双拒绝
+  await assert.rejects(resolveRuntime({ env: bareEnv, root: fakeCheckout }), e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime');
+  assert.throws(
+    () => verifyR3dD21Lock({ env: bareEnv, repoRoot: fakeCheckout, lockPath: 'engine/native/runtime.lock.json', requireBinary: true }),
+    e => e.code === 'ENV_BACKEND_UNAVAILABLE',
+  );
+
+  // 正向 1：通过 npm_config_prefix 定位缓存目录之外的全局 beiming-engine-server 包 → 两处放行
+  const globalPrefix = join(work, 'npm-global');
+  const globalPkg = join(globalPrefix, 'lib', 'node_modules', 'beiming-engine-server');
+  writeExternalPkg(globalPkg, syn.manifest);
+  const envWithPrefix = { ...bareEnv, npm_config_prefix: globalPrefix };
+  const rt = await resolveRuntime({ env: envWithPrefix, root: fakeCheckout });
   assert.equal(rt.verified, true);
   assert.equal(rt.installMode, 'release');
   assert.equal(rt.binarySha256, syn.expectedBinarySha);
-  const verified = verifyR3dD21Lock({ env, repoRoot: fakeCheckout, lockPath: 'engine/native/runtime.lock.json', requireBinary: true });
+  assert.equal(rt.bundleSha256, syn.expectedBundleSha);
+  const verified = verifyR3dD21Lock({ env: envWithPrefix, repoRoot: fakeCheckout, lockPath: 'engine/native/runtime.lock.json', requireBinary: true });
   assert.equal(verified.ok, true);
   assert.equal(verified.binarySha256, syn.expectedBinarySha);
 
-  // 版本对不上检出锁定的版本：照样拒绝（运行时与这份检出的源码不匹配）
-  const staleLock = join(work, 'stale');
-  mkdirSync(join(staleLock, 'engine', 'native'), { recursive: true });
-  writeFileSync(join(staleLock, 'engine', 'native', 'runtime.lock.json'), JSON.stringify({
-    schemaVersion: 2, sourceDir: 'packages/r3d', binaryName: 'beiming-r3d', version: syn.manifest.version, sourceTree: 'b'.repeat(40),
-  }, null, 2) + '\n');
-  writeFileSync(join(staleLock, 'engine', 'native', 'runtime-release.json'), JSON.stringify({ ...pendingManifest, sourceTree: 'b'.repeat(40) }, null, 2) + '\n');
-  await assert.rejects(resolveRuntime({ env, root: staleLock }), e => e.exitCode === EXIT.ENV && e.code === 'env.runtime-stale');
+  // 正向 2：通过 PATH 中的 beiming 符号链接定位外部 npm 包（Unix）
+  if (process.platform !== 'win32') {
+    const pathBinDir = join(work, 'global-bin');
+    mkdirSync(pathBinDir, { recursive: true });
+    symlinkSync(join(globalPkg, 'tools', 'cli.mjs'), join(pathBinDir, 'beiming'));
+    const envWithPath = { ...bareEnv, PATH: pathBinDir };
+    assert.equal((await resolveRuntime({ env: envWithPath, root: fakeCheckout })).verified, true);
+    assert.equal(verifyR3dD21Lock({ env: envWithPath, repoRoot: fakeCheckout, lockPath: 'engine/native/runtime.lock.json', requireBinary: true }).ok, true);
+  }
 
-  // 篡改二进制 1 字节：两处都拒绝
-  const origBin = readFileSync(installed.exe);
-  writeFileSync(installed.exe, Buffer.concat([origBin, Buffer.from('\n// bitflip\n')]), { mode: 0o755 });
-  await assert.rejects(resolveRuntime({ env, root: fakeCheckout }), e => e.exitCode === EXIT.ENV && e.code === 'env.runtime-hash');
+  // 正向 3：通过检出本地 node_modules/beiming-engine-server 定位外部清单
+  const localPkgCheckout = join(work, 'checkout-local-pkg');
+  writeCheckout(localPkgCheckout);
+  writeExternalPkg(join(localPkgCheckout, 'node_modules', 'beiming-engine-server'), syn.manifest);
+  assert.equal((await resolveRuntime({ env: bareEnv, root: localPkgCheckout })).verified, true);
+  assert.equal(verifyR3dD21Lock({ env: bareEnv, repoRoot: localPkgCheckout, lockPath: 'engine/native/runtime.lock.json', requireBinary: true }).ok, true);
+
+  // 负向 2（P1 核心必红）：同时篡改缓存二进制 + 重写 .beiming-runtime.json（并伪造清单路径字段）→ 两处必须双双拒绝
+  const evilBin = Buffer.concat([origBin, Buffer.from('\n// tampered\n')]);
+  const evilBinSha = sha(evilBin);
+  const evilMark = { ...JSON.parse(origMarkText), binarySha256: evilBinSha, manifestPath: join(work, 'fake-release.json') };
+  writeFileSync(installed.exe, evilBin, { mode: 0o755 });
+  writeFileSync(markPath, JSON.stringify(evilMark, null, 2) + '\n');
+  await assert.rejects(resolveRuntime({ env: envWithPrefix, root: fakeCheckout }), e => e.exitCode === EXIT.ENV && e.code === 'env.runtime-hash');
   assert.throws(
-    () => verifyR3dD21Lock({ env, repoRoot: fakeCheckout, lockPath: 'engine/native/runtime.lock.json', requireBinary: true }),
+    () => verifyR3dD21Lock({ env: envWithPrefix, repoRoot: fakeCheckout, lockPath: 'engine/native/runtime.lock.json', requireBinary: true }),
     e => e.code === 'ENV_BACKEND_UNAVAILABLE',
   );
   writeFileSync(installed.exe, origBin, { mode: 0o755 });
   chmodSync(installed.exe, 0o755);
+  writeFileSync(markPath, origMarkText);
 
-  // 清单没有校验值、状态也不是 pending-ci（清单本身坏了）：不放行
-  for (const entry of Object.values(pendingManifest.platforms)) entry.status = 'broken';
-  writeFileSync(join(fakeCheckout, 'engine', 'native', 'runtime-release.json'), JSON.stringify(pendingManifest, null, 2) + '\n');
-  await assert.rejects(resolveRuntime({ env, root: fakeCheckout }), e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime');
+  // 负向 3：同时篡改动态库 + 重写 .beiming-runtime.json → 两处必须双双拒绝
+  const libFile = join(dirname(installed.exe), bundleLibName());
+  const origLib = readFileSync(libFile);
+  const evilLib = Buffer.concat([origLib, Buffer.from('X')]);
+  writeFileSync(libFile, evilLib);
+  writeFileSync(markPath, JSON.stringify({ ...JSON.parse(origMarkText), bundleSha256: sha(evilLib) }, null, 2) + '\n');
+  await assert.rejects(resolveRuntime({ env: envWithPrefix, root: fakeCheckout }), e => e.exitCode === EXIT.ENV && e.code === 'env.runtime-hash');
+  assert.throws(
+    () => verifyR3dD21Lock({ env: envWithPrefix, repoRoot: fakeCheckout, lockPath: 'engine/native/runtime.lock.json', requireBinary: true }),
+    e => e.code === 'ENV_BACKEND_UNAVAILABLE',
+  );
+  writeFileSync(libFile, origLib);
+  writeFileSync(markPath, origMarkText);
+
+  // 负向 4：外部清单版本不匹配 → runtime-version / ENV_BACKEND_UNAVAILABLE
+  const wrongVerPrefix = join(work, 'npm-wrong-ver');
+  writeExternalPkg(join(wrongVerPrefix, 'lib', 'node_modules', 'beiming-engine-server'), { ...syn.manifest, version: '9.9.9-wrong' });
+  const envWrongVer = { ...bareEnv, npm_config_prefix: wrongVerPrefix };
+  await assert.rejects(resolveRuntime({ env: envWrongVer, root: fakeCheckout }), e => e.exitCode === EXIT.ENV && e.code === 'env.runtime-version');
+  assert.throws(
+    () => verifyR3dD21Lock({ env: envWrongVer, repoRoot: fakeCheckout, lockPath: 'engine/native/runtime.lock.json', requireBinary: true }),
+    e => e.code === 'ENV_BACKEND_UNAVAILABLE',
+  );
+
+  // 负向 5：外部清单 sourceTree 不匹配 → runtime-stale / ENV_BACKEND_UNAVAILABLE
+  const staleLock = join(work, 'stale');
+  writeCheckout(staleLock, { sourceTree: 'b'.repeat(40), manifest: { ...pendingManifest, sourceTree: 'b'.repeat(40) } });
+  await assert.rejects(resolveRuntime({ env: envWithPrefix, root: staleLock }), e => e.exitCode === EXIT.ENV && e.code === 'env.runtime-stale');
+  assert.throws(
+    () => verifyR3dD21Lock({ env: envWithPrefix, repoRoot: staleLock, lockPath: 'engine/native/runtime.lock.json', requireBinary: true }),
+    e => e.code === 'ENV_BACKEND_UNAVAILABLE',
+  );
+
+  // 负向 6：外部清单残缺（缺 sdkSha256 / themeSha256 或非法 64 位 SHA）→ 两处双双拒绝
+  const incompleteManifest = JSON.parse(JSON.stringify(syn.manifest));
+  incompleteManifest.platforms[syn.relPlat].sdkSha256 = null;
+  const incompletePrefix = join(work, 'npm-incomplete');
+  writeExternalPkg(join(incompletePrefix, 'lib', 'node_modules', 'beiming-engine-server'), incompleteManifest);
+  const envIncomplete = { ...bareEnv, npm_config_prefix: incompletePrefix };
+  await assert.rejects(resolveRuntime({ env: envIncomplete, root: fakeCheckout }), e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime');
+  assert.throws(
+    () => verifyR3dD21Lock({ env: envIncomplete, repoRoot: fakeCheckout, lockPath: 'engine/native/runtime.lock.json', requireBinary: true }),
+    e => e.code === 'ENV_BACKEND_UNAVAILABLE',
+  );
+  const noThemeManifest = JSON.parse(JSON.stringify(syn.manifest));
+  noThemeManifest.platforms[syn.relPlat].themeSha256 = 'not-hex';
+  writeExternalPkg(join(incompletePrefix, 'lib', 'node_modules', 'beiming-engine-server'), noThemeManifest);
+  await assert.rejects(resolveRuntime({ env: envIncomplete, root: fakeCheckout }), e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime');
+  assert.throws(
+    () => verifyR3dD21Lock({ env: envIncomplete, repoRoot: fakeCheckout, lockPath: 'engine/native/runtime.lock.json', requireBinary: true }),
+    e => e.code === 'ENV_BACKEND_UNAVAILABLE',
+  );
+
+  // 负向 7：外部清单位于缓存目录内（以及显式传入缓存内清单 / symlink 指向缓存内清单）→ 两处双双拒绝
+  const inCachePrefix = join(cacheDir, 'evil-npm-prefix');
+  const inCachePkg = join(inCachePrefix, 'lib', 'node_modules', 'beiming-engine-server');
+  writeExternalPkg(inCachePkg, syn.manifest);
+  const envInCache = { ...bareEnv, npm_config_prefix: inCachePrefix };
+  await assert.rejects(resolveRuntime({ env: envInCache, root: fakeCheckout }), e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime');
+  assert.throws(
+    () => verifyR3dD21Lock({ env: envInCache, repoRoot: fakeCheckout, lockPath: 'engine/native/runtime.lock.json', requireBinary: true }),
+    e => e.code === 'ENV_BACKEND_UNAVAILABLE',
+  );
+  const inCacheManifest = join(inCachePkg, 'engine', 'native', 'runtime-release.json');
+  await assert.rejects(resolveRuntime({ env: bareEnv, root: fakeCheckout, releaseManifestPath: inCacheManifest }), e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime');
+  assert.throws(
+    () => verifyR3dD21Lock({ env: bareEnv, repoRoot: fakeCheckout, lockPath: 'engine/native/runtime.lock.json', releaseLockPath: inCacheManifest, requireBinary: true }),
+    e => e.code === 'ENV_BACKEND_UNAVAILABLE',
+  );
+  if (process.platform !== 'win32') {
+    const symPrefix = join(work, 'npm-sym-to-cache');
+    const symPkg = join(symPrefix, 'lib', 'node_modules', 'beiming-engine-server');
+    mkdirSync(join(symPkg, 'engine', 'native'), { recursive: true });
+    writeFileSync(join(symPkg, 'package.json'), JSON.stringify({ name: 'beiming-engine-server', version: '2.1.1' }, null, 2) + '\n');
+    const symManifest = join(symPkg, 'engine', 'native', 'runtime-release.json');
+    symlinkSync(inCacheManifest, symManifest);
+    const envSym = { ...bareEnv, npm_config_prefix: symPrefix };
+    await assert.rejects(resolveRuntime({ env: envSym, root: fakeCheckout }), e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime');
+    assert.throws(
+      () => verifyR3dD21Lock({ env: envSym, repoRoot: fakeCheckout, lockPath: 'engine/native/runtime.lock.json', requireBinary: true }),
+      e => e.code === 'ENV_BACKEND_UNAVAILABLE',
+    );
+    await assert.rejects(resolveRuntime({ env: bareEnv, root: fakeCheckout, releaseManifestPath: symManifest }), e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime');
+    assert.throws(
+      () => verifyR3dD21Lock({ env: bareEnv, repoRoot: fakeCheckout, lockPath: 'engine/native/runtime.lock.json', releaseLockPath: symManifest, requireBinary: true }),
+      e => e.code === 'ENV_BACKEND_UNAVAILABLE',
+    );
+  }
+
+  // 负向 8：显式传入 pending-ci 清单时禁止静默回退到外部清单
+  const pendingFile = join(fakeCheckout, 'engine', 'native', 'runtime-release.json');
+  await assert.rejects(resolveRuntime({ env: envWithPrefix, root: fakeCheckout, releaseManifestPath: pendingFile }), e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime');
+  assert.throws(
+    () => verifyR3dD21Lock({ env: envWithPrefix, repoRoot: fakeCheckout, lockPath: 'engine/native/runtime.lock.json', releaseLockPath: pendingFile, requireBinary: true }),
+    e => e.code === 'ENV_BACKEND_UNAVAILABLE',
+  );
+
+  // 负向 9：检出清单没有校验值、状态也不是 pending-ci（清单本身坏了）：即使存在合法外部清单也不放行
+  const brokenManifest = JSON.parse(JSON.stringify(pendingManifest));
+  for (const entry of Object.values(brokenManifest.platforms)) entry.status = 'broken';
+  writeFileSync(pendingFile, JSON.stringify(brokenManifest, null, 2) + '\n');
+  await assert.rejects(resolveRuntime({ env: envWithPrefix, root: fakeCheckout }), e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime');
+  assert.throws(
+    () => verifyR3dD21Lock({ env: envWithPrefix, repoRoot: fakeCheckout, lockPath: 'engine/native/runtime.lock.json', requireBinary: true }),
+    e => e.code === 'ENV_BACKEND_UNAVAILABLE',
+  );
 });
 
 test('buildRuntime --profile dist：向 cargo 传递 --profile dist --locked 并从 target/dist 收集产物', async (t) => {

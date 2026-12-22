@@ -25,7 +25,7 @@
 //   缺失、源码树漂移、构建过期、版本或哈希不符 → exit 3（env.*）。
 // 退出码：0 · 1 构建失败或刚编出的运行时打不了包 · 2 用法错误 · 3 运行时 / 源码 / 工具缺失或核对失败 · 124 构建超时。
 import { access, chmod, constants, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { createReadStream, existsSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { THEME_ASSET, hashSdkTree, stageRuntimeAssets } from './runtime-assets.mjs';
@@ -64,6 +64,12 @@ async function renameWithRetry(src, dst, { renameFn = rename, maxRetries = LOCK_
 }
 const BUILD_HINT = '运行 node engine/native/runtime.mjs build（或 beiming b build-runtime），再按输出设置 R3D_BIN';
 const RELEASE_HINT = '运行 node engine/native/install.mjs（或 beiming install r3d）重新安装预编译运行时，或按输出设置 R3D_BIN';
+const PENDING_RELEASE_HINT = '请从已安装的 beiming-engine-server 运行（确保其位于 PATH / npm_config_prefix / node_modules 且包含匹配版本的 ready 发版清单），或显式传入有效的外部 runtime-release.json（releaseManifestPath），或运行 node engine/native/runtime.mjs build 从源码构建';
+const EXTERNAL_PKG_NAME = 'beiming-engine-server';
+const TRUST_ANCHOR_HASH_KEYS = ['binarySha256', 'bundleSha256', 'sdkSha256', 'themeSha256'];
+const MAX_MANIFEST_FILE_BYTES = 1024 * 1024;
+const GIT_SHA1 = /^[0-9a-f]{40}$/i;
+const REASON_PRIORITY = { 'not-found': 0, incomplete: 1, 'unsafe-path': 2, 'version-mismatch': 3, 'sourceTree-mismatch': 4 };
 
 export const loadLock = async (root = REPO_ROOT) => JSON.parse(await readFile(root === REPO_ROOT ? LOCK_PATH : join(root, 'engine/native/runtime.lock.json'), 'utf8'));
 
@@ -114,6 +120,182 @@ async function canonicalPath(p) {
       cur = parent;
     }
   }
+}
+
+function canonicalPathSync(p) {
+  const abs = resolve(p);
+  const tail = [];
+  let cur = abs;
+  for (;;) {
+    try {
+      const real = realpathSync(cur);
+      return tail.length ? join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = dirname(cur);
+      if (parent === cur) return abs;
+      tail.push(basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+function forbiddenCacheRoots({ env = {}, installRoot = null, cacheDirs = null, platform = process.platform } = {}) {
+  const roots = [];
+  const add = (p) => { if (typeof p === 'string' && p.trim()) roots.push(resolve(p.trim())); };
+  add(installRoot);
+  if (Array.isArray(cacheDirs)) for (const d of cacheDirs) add(d);
+  if (env && typeof env === 'object') {
+    if (platform === 'win32') {
+      if (typeof env.LOCALAPPDATA === 'string' && env.LOCALAPPDATA.trim()) add(join(env.LOCALAPPDATA.trim(), 'beiming'));
+      if (typeof env.USERPROFILE === 'string' && env.USERPROFILE.trim()) add(join(env.USERPROFILE.trim(), 'AppData', 'Local', 'beiming'));
+    } else {
+      if (typeof env.XDG_CACHE_HOME === 'string' && env.XDG_CACHE_HOME.trim()) add(env.XDG_CACHE_HOME.trim());
+      if (typeof env.HOME === 'string' && env.HOME.trim()) add(join(env.HOME.trim(), '.cache'));
+    }
+  }
+  return [...new Set(roots)];
+}
+
+function isOutsideRootsSync(targetPath, forbiddenRoots, platform = process.platform) {
+  const abs = resolve(targetPath);
+  const real = canonicalPathSync(abs);
+  for (const fb of forbiddenRoots) {
+    const fbAbs = resolve(fb);
+    const fbReal = canonicalPathSync(fbAbs);
+    if (isSameOrInside(abs, fbAbs, platform) || isSameOrInside(real, fbReal, platform)) return false;
+  }
+  return true;
+}
+
+function readJsonNoFollowOutsideCacheSync(filePath, forbiddenRoots, platform = process.platform) {
+  const abs = resolve(filePath);
+  let lst;
+  try { lst = lstatSync(abs); } catch { return { ok: false, reason: 'not-found', message: `无法访问文件：${abs}` }; }
+  if (lst.isSymbolicLink() || !lst.isFile()) {
+    return { ok: false, reason: 'unsafe-path', message: `拒绝非普通文件或符号链接：${abs}` };
+  }
+  let real;
+  try { real = realpathSync(abs); } catch { return { ok: false, reason: 'unsafe-path', message: `无法解析真实路径：${abs}` }; }
+  if (!isOutsideRootsSync(real, forbiddenRoots, platform)) {
+    return { ok: false, reason: 'unsafe-path', message: `拒绝位于运行时缓存目录内或指向缓存目录的外部清单：${abs}` };
+  }
+  let fd;
+  try { fd = openSync(abs, HASH_OPEN_FLAGS); } catch { return { ok: false, reason: 'unsafe-path', message: `拒绝打开文件：${abs}` }; }
+  try {
+    if (!fstatSync(fd).isFile()) return { ok: false, reason: 'unsafe-path', message: `不是普通文件：${abs}` };
+    const buf = Buffer.allocUnsafe(MAX_MANIFEST_FILE_BYTES + 1);
+    let total = 0;
+    for (let n; total < buf.length && (n = readSync(fd, buf, total, buf.length - total, null)) > 0;) total += n;
+    if (total > MAX_MANIFEST_FILE_BYTES) return { ok: false, reason: 'incomplete', message: `文件超过读取上限：${abs}` };
+    const parsed = JSON.parse(buf.subarray(0, total).toString('utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, reason: 'incomplete', message: `JSON 内容必须是对象：${abs}` };
+    }
+    return { ok: true, value: parsed, realPath: real };
+  } catch {
+    return { ok: false, reason: 'incomplete', message: `无法解析 JSON 文件：${abs}` };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function collectExternalPackageRoots({ env = {}, root = REPO_ROOT, platform = process.platform } = {}) {
+  const pkgRoots = [];
+  const add = (p) => { if (typeof p === 'string' && p.trim()) pkgRoots.push(resolve(p.trim())); };
+  const rawPath = (env && typeof env === 'object')
+    ? (platform === 'win32' ? (env.PATH || env.Path || env.path || '') : (env.PATH || ''))
+    : '';
+  if (typeof rawPath === 'string' && rawPath) {
+    const pathSep = platform === 'win32' ? ';' : ':';
+    const bins = platform === 'win32' ? ['beiming.cmd', 'beiming.exe', 'beiming.ps1', 'beiming'] : ['beiming'];
+    for (const rawDir of rawPath.split(pathSep)) {
+      const dir = rawDir.trim();
+      if (!dir || !isAbsolute(dir)) continue;
+      if (!bins.some(b => existsSync(join(dir, b)))) continue;
+      if (platform !== 'win32') {
+        try {
+          const realCli = realpathSync(join(dir, 'beiming'));
+          if (basename(realCli) === 'cli.mjs' && basename(dirname(realCli)) === 'tools') {
+            add(dirname(dirname(realCli)));
+          }
+        } catch { /* 悬空链接跳过，继续探测同级 node_modules */ }
+      }
+      add(join(dir, '..', 'lib', 'node_modules', EXTERNAL_PKG_NAME));
+      add(join(dir, '..', 'node_modules', EXTERNAL_PKG_NAME));
+      if (platform === 'win32') add(join(dir, 'node_modules', EXTERNAL_PKG_NAME));
+    }
+  }
+  const npmPrefix = env && typeof env === 'object' ? (env.npm_config_prefix || '') : '';
+  if (typeof npmPrefix === 'string' && npmPrefix.trim() && isAbsolute(npmPrefix.trim())) {
+    const p = npmPrefix.trim();
+    add(join(p, 'lib', 'node_modules', EXTERNAL_PKG_NAME));
+    add(join(p, 'node_modules', EXTERNAL_PKG_NAME));
+  }
+  if (typeof root === 'string' && root.trim()) {
+    add(join(resolve(root.trim()), 'node_modules', EXTERNAL_PKG_NAME));
+  }
+  return [...new Set(pkgRoots)];
+}
+
+/**
+ * 检出清单为 pending-ci 时，从缓存目录之外的受控已安装 beiming-engine-server 包解析带完整校验值的发版清单。
+ * 绝不读取 .beiming-runtime.json 中的哈希或路径；任一校验失败均 Fail-Closed。
+ */
+export function resolveExternalReleaseManifestSync({
+  env = process.env,
+  root = REPO_ROOT,
+  lock = null,
+  platform = process.platform,
+  arch = process.arch,
+  installRoot = null,
+  cacheDirs = null,
+} = {}) {
+  const lockedVersion = typeof lock?.version === 'string' ? lock.version.trim() : '';
+  const lockedTree = typeof lock?.sourceTree === 'string' ? lock.sourceTree.trim() : '';
+  if (!lockedVersion || !GIT_SHA1.test(lockedTree)) {
+    return { ok: false, reason: 'incomplete', message: '检出 runtime.lock.json 缺少有效的 version 或 40 位 sourceTree，无法锚定外部发版清单' };
+  }
+  const relPlat = releasePlatformKey(platform, arch);
+  const forbidden = forbiddenCacheRoots({ env, installRoot, cacheDirs, platform });
+  let bestErr = { ok: false, reason: 'not-found', message: `检出清单处于 pending-ci，且未找到缓存目录之外匹配的已安装 ${EXTERNAL_PKG_NAME} 发版清单` };
+  const recordErr = (err) => {
+    if ((REASON_PRIORITY[err.reason] ?? 0) > (REASON_PRIORITY[bestErr.reason] ?? 0)) bestErr = err;
+  };
+  for (const pkgRoot of collectExternalPackageRoots({ env, root, platform })) {
+    const pkgJsonPath = join(pkgRoot, 'package.json');
+    const manifestPath = join(pkgRoot, 'engine', 'native', 'runtime-release.json');
+    if (!existsSync(pkgJsonPath) && !existsSync(manifestPath)) continue;
+    if (!isOutsideRootsSync(pkgRoot, forbidden, platform)) {
+      recordErr({ ok: false, reason: 'unsafe-path', message: `拒绝位于运行时缓存目录内或指向缓存目录的外部包：${pkgRoot}` });
+      continue;
+    }
+    const pkgRes = readJsonNoFollowOutsideCacheSync(pkgJsonPath, forbidden, platform);
+    if (!pkgRes.ok) { if (pkgRes.reason !== 'not-found') recordErr(pkgRes); continue; }
+    if (pkgRes.value.name !== EXTERNAL_PKG_NAME) continue;
+    const manRes = readJsonNoFollowOutsideCacheSync(manifestPath, forbidden, platform);
+    if (!manRes.ok) { recordErr(manRes); continue; }
+    const rel = manRes.value;
+    if (rel.schemaVersion !== 1 || !rel.platforms || typeof rel.platforms !== 'object' || Array.isArray(rel.platforms)) {
+      recordErr({ ok: false, reason: 'incomplete', message: `外部发版清单结构非法：${manifestPath}` });
+      continue;
+    }
+    if (typeof rel.version !== 'string' || rel.version !== lockedVersion) {
+      recordErr({ ok: false, reason: 'version-mismatch', message: `外部发版清单版本 ${manifestValueText(rel.version)} 与 runtime.lock.json 锁定版本 ${lockedVersion} 不符` });
+      continue;
+    }
+    if (typeof rel.sourceTree !== 'string' || rel.sourceTree !== lockedTree) {
+      recordErr({ ok: false, reason: 'sourceTree-mismatch', message: `外部发版清单 sourceTree ${manifestValueText(rel.sourceTree)} 与 runtime.lock.json 锁定值 ${lockedTree} 不符` });
+      continue;
+    }
+    const entry = rel.platforms[relPlat];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || entry.status !== 'ready'
+      || !TRUST_ANCHOR_HASH_KEYS.every(k => typeof entry[k] === 'string' && HEX64.test(entry[k]))) {
+      recordErr({ ok: false, reason: 'incomplete', message: `外部发版清单平台 ${relPlat} 未就绪或缺少完整 64 位 SHA-256 校验值：${manifestPath}` });
+      continue;
+    }
+    return { ok: true, manifest: rel, manifestPath: manRes.realPath };
+  }
+  return bestErr;
 }
 
 function isSameOrInside(child, parent, platform = process.platform) {
@@ -429,7 +611,20 @@ export async function resolveRuntime({
 
   // 发版安装模式（installMode === 'release'）：装包态零 packages/r3d 与零 git 依赖，直接按 runtime-release.json 与本地清单双重 SHA-256 校验
   if (!metaReadErr && meta && typeof meta === 'object' && !Array.isArray(meta) && meta.installMode === 'release') {
-    const rel = releaseManifest ?? await loadReleaseManifest(root, releaseManifestPath);
+    const hasExplicitManifest = releaseManifest !== null || (typeof releaseManifestPath === 'string' && Boolean(releaseManifestPath.trim()));
+    const forbidden = forbiddenCacheRoots({ env, installRoot: prefix });
+    let rel;
+    if (releaseManifest !== null) {
+      rel = releaseManifest;
+    } else if (typeof releaseManifestPath === 'string' && releaseManifestPath.trim()) {
+      const explicitRes = readJsonNoFollowOutsideCacheSync(releaseManifestPath.trim(), forbidden);
+      if (!explicitRes.ok) {
+        throw fail(EXIT.ENV, 'bad-runtime', explicitRes.message, PENDING_RELEASE_HINT);
+      }
+      rel = explicitRes.value;
+    } else {
+      rel = await loadReleaseManifest(root);
+    }
     if (!rel || typeof rel !== 'object' || Array.isArray(rel) || !rel.platforms || typeof rel.platforms !== 'object') {
       throw fail(EXIT.ENV, 'bad-runtime', '找不到或无法读取发版清单 engine/native/runtime-release.json', RELEASE_HINT);
     }
@@ -440,12 +635,19 @@ export async function resolveRuntime({
     }
     if (typeof relEntry.binarySha256 !== 'string' || !HEX64.test(relEntry.binarySha256)
       || typeof relEntry.bundleSha256 !== 'string' || !HEX64.test(relEntry.bundleSha256)) {
-      // 发版只把校验值写进 npm 包和发布附件、不回写仓库，所以仓库检出里的清单永远是 pending-ci：
-      // 这时以安装时已按带校验值的清单核对过的安装记录为准；版本、源码树与各文件哈希照常核对
-      if (relEntry.status !== 'pending-ci') {
-        throw fail(EXIT.ENV, 'bad-runtime', `发版清单中平台 ${relPlat} 的 SHA-256 尚未就绪（${manifestValueText(relEntry.status)}）`, RELEASE_HINT);
+      // 发版只把校验值写进 npm 包和发布附件、不回写仓库：检出清单为 pending-ci 时，绝不信任可写缓存里的 .beiming-runtime.json，
+      // 仅允许从缓存目录之外匹配的已安装 beiming-engine-server 不可变发版清单锚定哈希，否则 Fail-Closed
+      if (relEntry.status !== 'pending-ci' || hasExplicitManifest) {
+        throw fail(EXIT.ENV, 'bad-runtime', `发版清单中平台 ${relPlat} 的 SHA-256 尚未就绪（${manifestValueText(relEntry.status)}）`, relEntry.status === 'pending-ci' ? PENDING_RELEASE_HINT : RELEASE_HINT);
       }
-      relEntry = { ...relEntry, binarySha256: meta.binarySha256, bundleSha256: meta.bundleSha256 };
+      const ext = resolveExternalReleaseManifestSync({ env, root, lock, installRoot: prefix });
+      if (!ext.ok) {
+        const code = ext.reason === 'sourceTree-mismatch' ? 'runtime-stale'
+          : ext.reason === 'version-mismatch' ? 'runtime-version' : 'bad-runtime';
+        throw fail(EXIT.ENV, code, ext.message, PENDING_RELEASE_HINT);
+      }
+      rel = ext.manifest;
+      relEntry = rel.platforms[relPlat];
     }
     if (typeof lock.version === 'string' && lock.version && rel.version !== lock.version) {
       throw fail(EXIT.ENV, 'runtime-version', `发版清单版本 ${manifestValueText(rel.version)} 与 runtime.lock.json 锁定版本 ${lock.version} 不符`, RELEASE_HINT);
