@@ -23,3 +23,20 @@ export {
   checkExrFile,
   writeExrFloat32,
 } from './exr-exposure-gate.mjs';
+
+export {
+  SCHEMA_VERSION,
+  SCALE_16_TO_8,
+  DEFAULT_BLOCK_SIZE,
+  DEFAULT_MAX_PIXELS,
+  DEFAULT_FAR_CHANNEL_THRESHOLD,
+  DEFAULT_ADAPTIVE_FACTOR,
+  DEFAULT_THRESHOLDS,
+  MAX_ADAPTIVE_CAP,
+  VisualDiffError,
+  inspectPngSecurity,
+  decodePngToRgb16,
+  decodeMediaToRgb16ViaFfmpeg,
+  evaluateVisualDiff16Bit,
+  evaluateSequenceVisualDiff16Bit,
+} from './visual-diff-gate.mjs';
