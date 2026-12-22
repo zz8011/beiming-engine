@@ -250,7 +250,9 @@ export function decodeMediaToRgb16ViaFfmpeg(filePath, options = {}) {
   const frameBytes = width * height * 6, expectedBytes = frameBytes * frameCount;
   if (!Number.isSafeInteger(expectedBytes) || expectedBytes <= 0) throw fail('INVALID_INPUT', 'expected PAM byte size overflow');
   const args = ['-v', 'error', '-protocol_whitelist', 'pipe', '-i', 'pipe:0', '-frames:v', String(frameCount), '-f', 'image2pipe', '-vcodec', 'pam', '-pix_fmt', 'rgb48be', 'pipe:1'];
-  const proc = spawnSync(ffmpegBin, args, { input: mediaBuf, shell: false, timeout: timeoutMs, maxBuffer: options.maxBuffer ?? (expectedBytes + frameCount * 256 + 1024), encoding: 'buffer' });
+  const runCmd = options.runCommand ?? spawnSync;
+  if (typeof runCmd !== 'function') throw fail('INVALID_INPUT', 'runCommand must be a function');
+  const proc = runCmd(ffmpegBin, args, { input: mediaBuf, shell: false, timeout: timeoutMs, maxBuffer: options.maxBuffer ?? (expectedBytes + frameCount * 256 + 1024), encoding: 'buffer' });
   if (proc.error) throw fail(proc.error.code === 'ENOENT' ? 'FFMPEG_UNAVAILABLE' : 'FFMPEG_FAILED', `ffmpeg failed (${proc.error.code || proc.error.message})`);
   if (proc.signal) throw fail('FFMPEG_FAILED', `ffmpeg terminated by signal ${proc.signal}`);
   if (proc.status !== 0) throw fail('FFMPEG_FAILED', `ffmpeg exited with status ${proc.status}${proc.stderr?.length ? `: ${proc.stderr.toString('utf8').trim().slice(0, 240)}` : ''}`);

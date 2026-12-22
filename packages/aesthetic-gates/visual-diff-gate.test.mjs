@@ -3,7 +3,6 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -289,26 +288,34 @@ test('positive: defect detection (16x16 block shift, sign-flip flicker, far_pixe
   const repWorst = evaluateSequenceVisualDiff16Bit([base, base, base], [cloneFrameWithOffset(base, 100), cloneFrameWithOffset(base, 1500), cloneFrameWithOffset(base, 200)]);
   assert.equal(repWorst.worst_frame_index, 1);
 
-  // Optional ffmpeg PAM rgb48be extraction round-trip (real ffmpeg present in CI/dev host)
+  // Deterministic PAM rgb48be round-trip (zero external ffmpeg dependency; works on Linux/macOS/Windows)
   withTempDir('bm-vdiff-ff-', dir => {
     const pngPath = path.join(dir, 'sample16.png');
     const frameData = new Uint16Array(16 * 16 * 3);
     for (let i = 0; i < frameData.length; i++) frameData[i] = (i * 83) & 0xffff;
     fs.writeFileSync(pngPath, encodePng(16, 16, frameData, { bitDepth: 16, colorType: 2 }));
-    try {
-      const frames = decodeMediaToRgb16ViaFfmpeg(pngPath, { width: 16, height: 16, frameCount: 1, allowedRoot: dir });
-      assert.equal(frames.length, 1);
-      assert.deepEqual(frames[0].data, frameData);
-    } catch (err) {
-      if (err instanceof VisualDiffError && err.code === 'FFMPEG_UNAVAILABLE') return;
-      throw err;
-    }
+    const pamBuf = encodePamRgb48Be(16, 16, frameData);
+    const frames = decodeMediaToRgb16ViaFfmpeg(pngPath, {
+      width: 16,
+      height: 16,
+      frameCount: 1,
+      allowedRoot: dir,
+      runCommand: () => ({ status: 0, signal: null, error: null, stdout: pamBuf, stderr: Buffer.alloc(0) }),
+    });
+    assert.equal(frames.length, 1);
+    assert.deepEqual(frames[0].data, frameData);
   });
   markPos(1);
 });
 
+function encodePamRgb48Be(width, height, data, { depth = 3, maxval = 65535, tupltype = 'RGB' } = {}) {
+  const header = Buffer.from(`P7\nWIDTH ${width}\nHEIGHT ${height}\nDEPTH ${depth}\nMAXVAL ${maxval}\nTUPLTYPE ${tupltype}\nENDHDR\n`, 'ascii');
+  const payload = Buffer.alloc(data.length * 2);
+  for (let i = 0; i < data.length; i++) payload.writeUInt16BE(data[i], i * 2);
+  return Buffer.concat([header, payload]);
+}
+
 test('ffmpeg P1-1 sandbox escape & P1-2 PAM dimension/frameCount fail-closed', () => {
-  const hasFfmpeg = spawnSync('ffmpeg', ['-version'], { shell: false }).status === 0;
   withTempDir('bm-vdiff-p1-', dir => {
     const root = path.join(dir, 'root');
     const outsideSecret = path.join(dir, 'secret.png');
@@ -322,16 +329,20 @@ test('ffmpeg P1-1 sandbox escape & P1-2 PAM dimension/frameCount fail-closed', (
     const asym16x12 = makePattern(16, 12, 1234);
     const png32x16 = makePattern(32, 16, 55);
     const png32x32 = makePattern(32, 32, 99);
-    fs.writeFileSync(outsideSecret, encodePng(16, 16, secret16, { bitDepth: 16, colorType: 2 }));
+    const secretBytes = encodePng(16, 16, secret16, { bitDepth: 16, colorType: 2 });
+    fs.writeFileSync(outsideSecret, secretBytes);
 
     const ffconcatPath = path.join(root, 'playlist.ffconcat');
-    fs.writeFileSync(ffconcatPath, 'ffconcat version 1.0\nfile sym.png\n', 'utf8');
+    const ffconcatBytes = Buffer.from('ffconcat version 1.0\nfile sym.png\n', 'utf8');
+    fs.writeFileSync(ffconcatPath, ffconcatBytes);
     fs.symlinkSync(outsideSecret, path.join(root, 'sym.png'));
     const ffconcatAbsPath = path.join(root, 'playlist-abs.ffconcat');
-    fs.writeFileSync(ffconcatAbsPath, `ffconcat version 1.0\nfile ${outsideSecret}\n`, 'utf8');
+    const ffconcatAbsBytes = Buffer.from(`ffconcat version 1.0\nfile ${outsideSecret}\n`, 'utf8');
+    fs.writeFileSync(ffconcatAbsPath, ffconcatAbsBytes);
 
     const seqPatternPath = path.join(root, 'frame%04d.png');
-    fs.writeFileSync(seqPatternPath, encodePng(16, 16, makePattern(16, 16, 11), { bitDepth: 16, colorType: 2 }));
+    const seqPatternBytes = encodePng(16, 16, makePattern(16, 16, 11), { bitDepth: 16, colorType: 2 });
+    fs.writeFileSync(seqPatternPath, seqPatternBytes);
     fs.symlinkSync(outsideSecret, path.join(root, 'frame0001.png'));
 
     const emptyPath = path.join(root, 'empty.png');
@@ -339,52 +350,90 @@ test('ffmpeg P1-1 sandbox escape & P1-2 PAM dimension/frameCount fail-closed', (
     assert.throws(() => decodeMediaToRgb16ViaFfmpeg(emptyPath, { width: 16, height: 16, allowedRoot: root }), e => e.code === 'INVALID_INPUT');
     markNeg(2);
 
-    if (!hasFfmpeg) {
-      assert.throws(() => decodeMediaToRgb16ViaFfmpeg(ffconcatPath, { width: 16, height: 16, allowedRoot: root }), e => e.code === 'FFMPEG_UNAVAILABLE');
-      return;
-    }
+    // Non-function runCommand fails closed
+    assert.throws(() => decodeMediaToRgb16ViaFfmpeg(seqPatternPath, { width: 16, height: 16, allowedRoot: root, runCommand: 'bad' }), e => e.code === 'INVALID_INPUT');
 
-    // P1-1: real ffmpeg must NOT follow ffconcat (relative symlink OR absolute path) or %04d symlink escape outside allowedRoot
+    // P1-1: verify sandboxed pipe:0 + -protocol_whitelist pipe contract (zero path/shell exposure)
+    const calls = [];
+    const strictPipeStub = (expectedStdin, stdoutBuf = Buffer.alloc(0), status = 0) => (bin, args, opts) => {
+      calls.push({ bin, args, opts });
+      assert.equal(opts.shell, false);
+      assert.equal(opts.encoding, 'buffer');
+      assert.ok(opts.timeout > 0);
+      assert.ok(Buffer.isBuffer(opts.input));
+      const wlIdx = args.indexOf('-protocol_whitelist');
+      assert.ok(wlIdx >= 0 && args[wlIdx + 1] === 'pipe', 'must enforce -protocol_whitelist pipe');
+      const inIdx = args.indexOf('-i');
+      assert.ok(inIdx >= 0 && args[inIdx + 1] === 'pipe:0', 'must read strictly from pipe:0');
+      assert.equal(args.includes('-nostdin'), false, 'must not pass -nostdin with pipe:0');
+      assert.equal(args.includes('-f') && args[args.indexOf('-f') + 1] === 'image2pipe', true);
+      assert.equal(args.includes('-vcodec') && args[args.indexOf('-vcodec') + 1] === 'pam', true);
+      assert.equal(args.includes('-pix_fmt') && args[args.indexOf('-pix_fmt') + 1] === 'rgb48be', true);
+      assert.ok(args.every(a => !String(a).includes(root) && !String(a).includes(outsideSecret)), 'must never pass filesystem paths to media subprocess');
+      assert.deepEqual(opts.input, expectedStdin, 'must pipe exact single-file bytes, never symlink target');
+      return { status, signal: null, error: null, stdout: stdoutBuf, stderr: status ? Buffer.from('Protocol not on whitelist') : Buffer.alloc(0) };
+    };
+
     assert.throws(
-      () => decodeMediaToRgb16ViaFfmpeg(ffconcatPath, { width: 16, height: 16, frameCount: 1, allowedRoot: root }),
+      () => decodeMediaToRgb16ViaFfmpeg(ffconcatPath, { width: 16, height: 16, frameCount: 1, allowedRoot: root, runCommand: strictPipeStub(ffconcatBytes, Buffer.alloc(0), 234) }),
       e => e instanceof VisualDiffError && e.code === 'FFMPEG_FAILED',
     );
     assert.throws(
-      () => decodeMediaToRgb16ViaFfmpeg(ffconcatAbsPath, { width: 16, height: 16, frameCount: 1, allowedRoot: root }),
+      () => decodeMediaToRgb16ViaFfmpeg(ffconcatAbsPath, { width: 16, height: 16, frameCount: 1, allowedRoot: root, runCommand: strictPipeStub(ffconcatAbsBytes, Buffer.alloc(0), 255) }),
       e => e instanceof VisualDiffError && e.code === 'FFMPEG_FAILED',
     );
     markNeg(4);
-    // %04d filename must not trigger sequence globbing to read external frame0001.png symlink
-    const seqRes = decodeMediaToRgb16ViaFfmpeg(seqPatternPath, { width: 16, height: 16, frameCount: 1, allowedRoot: root });
+
+    // %04d filename receives exact literal file bytes via pipe:0, never frame0001.png symlink
+    const seqRes = decodeMediaToRgb16ViaFfmpeg(seqPatternPath, {
+      width: 16, height: 16, frameCount: 1, allowedRoot: root,
+      runCommand: strictPipeStub(seqPatternBytes, encodePamRgb48Be(16, 16, makePattern(16, 16, 11))),
+    });
     assert.deepEqual(seqRes[0].data, makePattern(16, 16, 11));
     assert.notDeepEqual(seqRes[0].data, secret16);
-    // And with frame0001.png symlink targeted directly by a 1-byte %04d stub, pipe:0 fails closed (never falls back to disk)
     const stubPatternPath = path.join(root, 'stub%04d.png');
-    fs.writeFileSync(stubPatternPath, Buffer.from('not-a-png'));
+    const stubBytes = Buffer.from('not-a-png');
+    fs.writeFileSync(stubPatternPath, stubBytes);
     fs.symlinkSync(outsideSecret, path.join(root, 'stub0001.png'));
     assert.throws(
-      () => decodeMediaToRgb16ViaFfmpeg(stubPatternPath, { width: 16, height: 16, frameCount: 1, allowedRoot: root }),
+      () => decodeMediaToRgb16ViaFfmpeg(stubPatternPath, { width: 16, height: 16, frameCount: 1, allowedRoot: root, runCommand: strictPipeStub(stubBytes, Buffer.alloc(0), 183) }),
       e => e instanceof VisualDiffError && e.code === 'FFMPEG_FAILED',
     );
     markNeg(4);
+    assert.equal(calls.length, 4);
 
-    // P1-2: transposed dimensions & single-frame forged multi-frame MUST fail closed
+    // P1-2: transposed dimensions, forged multi-frame, bad PAM header, truncated payload, trailing bytes
     const p16 = path.join(root, 'p16.png');
     const p32x16 = path.join(root, 'p32x16.png');
     const p32x32 = path.join(root, 'p32x32.png');
     const pAsym = path.join(root, 'asym16x12.png');
-    fs.writeFileSync(p16, encodePng(16, 16, secret16, { bitDepth: 16, colorType: 2 }));
-    fs.writeFileSync(p32x16, encodePng(32, 16, png32x16, { bitDepth: 16, colorType: 2 }));
-    fs.writeFileSync(p32x32, encodePng(32, 32, png32x32, { bitDepth: 16, colorType: 2 }));
-    fs.writeFileSync(pAsym, encodePng(16, 12, asym16x12, { bitDepth: 16, colorType: 2 }));
+    const b16 = encodePng(16, 16, secret16, { bitDepth: 16, colorType: 2 });
+    const b32x16 = encodePng(32, 16, png32x16, { bitDepth: 16, colorType: 2 });
+    const b32x32 = encodePng(32, 32, png32x32, { bitDepth: 16, colorType: 2 });
+    const bAsym = encodePng(16, 12, asym16x12, { bitDepth: 16, colorType: 2 });
+    fs.writeFileSync(p16, b16);
+    fs.writeFileSync(p32x16, b32x16);
+    fs.writeFileSync(p32x32, b32x32);
+    fs.writeFileSync(pAsym, bAsym);
 
-    assert.throws(() => decodeMediaToRgb16ViaFfmpeg(p16, { width: 8, height: 32, allowedRoot: root }), e => e.code === 'FFMPEG_DIMENSION_MISMATCH'); markNeg(6);
-    assert.throws(() => decodeMediaToRgb16ViaFfmpeg(p32x16, { width: 16, height: 32, allowedRoot: root }), e => e.code === 'FFMPEG_DIMENSION_MISMATCH'); markNeg(6);
-    assert.throws(() => decodeMediaToRgb16ViaFfmpeg(p32x32, { width: 16, height: 16, frameCount: 4, allowedRoot: root }), e => e.code === 'FFMPEG_DIMENSION_MISMATCH'); markNeg(6);
-    assert.throws(() => decodeMediaToRgb16ViaFfmpeg(p16, { width: 16, height: 16, frameCount: 4, allowedRoot: root }), e => e.code === 'FFMPEG_FRAME_COUNT_MISMATCH'); markNeg(6);
+    const pam16 = encodePamRgb48Be(16, 16, secret16);
+    const pam32x16 = encodePamRgb48Be(32, 16, png32x16);
+    const pam32x32 = encodePamRgb48Be(32, 32, png32x32);
+
+    assert.throws(() => decodeMediaToRgb16ViaFfmpeg(p16, { width: 8, height: 32, allowedRoot: root, runCommand: strictPipeStub(b16, pam16) }), e => e.code === 'FFMPEG_DIMENSION_MISMATCH'); markNeg(6);
+    assert.throws(() => decodeMediaToRgb16ViaFfmpeg(p32x16, { width: 16, height: 32, allowedRoot: root, runCommand: strictPipeStub(b32x16, pam32x16) }), e => e.code === 'FFMPEG_DIMENSION_MISMATCH'); markNeg(6);
+    assert.throws(() => decodeMediaToRgb16ViaFfmpeg(p32x32, { width: 16, height: 16, frameCount: 4, allowedRoot: root, runCommand: strictPipeStub(b32x32, pam32x32) }), e => e.code === 'FFMPEG_DIMENSION_MISMATCH'); markNeg(6);
+    assert.throws(() => decodeMediaToRgb16ViaFfmpeg(p16, { width: 16, height: 16, frameCount: 4, allowedRoot: root, runCommand: strictPipeStub(b16, pam16) }), e => e.code === 'FFMPEG_FRAME_COUNT_MISMATCH'); markNeg(6);
+    // Wrong DEPTH / MAXVAL / TUPLTYPE, corrupt header, truncated payload, trailing bytes
+    assert.throws(() => decodeMediaToRgb16ViaFfmpeg(p16, { width: 16, height: 16, allowedRoot: root, runCommand: strictPipeStub(b16, encodePamRgb48Be(16, 16, secret16, { depth: 4 })) }), e => e.code === 'FFMPEG_FAILED'); markNeg(6);
+    assert.throws(() => decodeMediaToRgb16ViaFfmpeg(p16, { width: 16, height: 16, allowedRoot: root, runCommand: strictPipeStub(b16, encodePamRgb48Be(16, 16, secret16, { maxval: 255 })) }), e => e.code === 'FFMPEG_FAILED'); markNeg(6);
+    assert.throws(() => decodeMediaToRgb16ViaFfmpeg(p16, { width: 16, height: 16, allowedRoot: root, runCommand: strictPipeStub(b16, encodePamRgb48Be(16, 16, secret16, { tupltype: 'RGB_ALPHA' })) }), e => e.code === 'FFMPEG_FAILED'); markNeg(6);
+    assert.throws(() => decodeMediaToRgb16ViaFfmpeg(p16, { width: 16, height: 16, allowedRoot: root, runCommand: strictPipeStub(b16, Buffer.from('P6\n16 16\n65535\n')) }), e => e.code === 'FFMPEG_FAILED'); markNeg(6);
+    assert.throws(() => decodeMediaToRgb16ViaFfmpeg(p16, { width: 16, height: 16, allowedRoot: root, runCommand: strictPipeStub(b16, pam16.subarray(0, pam16.length - 2)) }), e => e.code === 'FFMPEG_FAILED'); markNeg(6);
+    assert.throws(() => decodeMediaToRgb16ViaFfmpeg(p16, { width: 16, height: 16, allowedRoot: root, runCommand: strictPipeStub(b16, Buffer.concat([pam16, Buffer.from([0])])) }), e => e.code === 'FFMPEG_FRAME_COUNT_MISMATCH'); markNeg(6);
 
     // Positive: asymmetric 16x12 16-bit RGB PNG round-trips losslessly through big-endian PAM rgb48be
-    const decodedAsym = decodeMediaToRgb16ViaFfmpeg(pAsym, { width: 16, height: 12, frameCount: 1, allowedRoot: root });
+    const decodedAsym = decodeMediaToRgb16ViaFfmpeg(pAsym, { width: 16, height: 12, frameCount: 1, allowedRoot: root, runCommand: strictPipeStub(bAsym, encodePamRgb48Be(16, 12, asym16x12)) });
     assert.equal(decodedAsym.length, 1);
     assert.equal(decodedAsym[0].width, 16);
     assert.equal(decodedAsym[0].height, 12);
