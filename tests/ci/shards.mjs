@@ -206,10 +206,15 @@ export function splitWindows(domain, files) {
 
 // engine:node 域分片（render 矩阵）：显式重文件隔离（heavy-file isolation sharding）+ 其余文件稳定分配。
 // Run 47697494748 实测：盲目奇偶二分把三个最重的浏览器测试全堆进 b 片（r187-look-regression ~300s、gpu ~45s、r187-toon-regression ~15s），
-// 导致 tests-engine-a 只有 8s、tests-engine-b 304s（38 倍失衡）。现在把最重的 r187-look-regression 独占 a 片（不与其他重型浏览器测试争抢
-// CPU / SwiftShader），其余全部文件（含 gpu 与 toon 两个次重文件）按稳定路径序归 b 片：a ∪ b 恒为全集（0 遗漏）、a ∩ b = ∅（0 重复）、
-// 与输入顺序无关，且未来新增的 engine 文件自动落入 b 片永不遗漏。
-export const ENGINE_HEAVY_ISOLATED = ['engine/look/r187-look-regression.test.mjs'];
+// 导致 tests-engine-a 只有 8s、tests-engine-b 304s（38 倍失衡）。Run 51041619658（item:2564）进一步暴露：原单文件内串行跑双装 S6 + 双装 FX22
+// + W5 单装全量复验（123 次串行 Chromium 冷启），在抖动 SwiftShader runner 上撞满 900s 硬超时（exit 124）。
+// 现在拆为 3 个可并行文件共同落入 a 片（由 node --test 在 a 片内并发执行，不与 b 片的 gpu / toon 争抢 CPU / SwiftShader），
+// 其余全部文件按稳定路径序归 b 片：a ∪ b 恒为全集（0 遗漏）、a ∩ b = ∅（0 重复）、与输入顺序无关，且未来新增的 engine 文件自动落入 b 片永不遗漏。
+export const ENGINE_HEAVY_ISOLATED = [
+  'engine/look/r187-look-patch-build.test.mjs',
+  'engine/look/r187-look-regression.test.mjs',
+  'engine/look/r187-look-single-install.test.mjs',
+];
 export function splitEngine(files) {
   const sorted = [...files].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const heavy = new Set(ENGINE_HEAVY_ISOLATED);
@@ -253,7 +258,7 @@ export function splitBeiming(files) {
 // ci-plan.test.mjs 按仓库真实的引用图核对：出现新的「被别的域读的测试文件」就红
 export const DISCOVERED_TEST_RE = /(?:^|\/)(?:[^/]*\.test\.(?:mjs|js|cjs)|test_[^/]*\.py)$/i;
 export const TEST_ALWAYS_FULL_RE = /selftest\.test\.mjs$/i;
-export const TESTS_READ_BY_OTHERS = ['beiming/cards/m1a-cards.test.mjs', 'beiming/jobs/safety.test.mjs', 'engine/audio/test_audio.py', 'engine/look/look.test.mjs', 'engine/look/r187-look-regression.test.mjs', 'lab/regress.test.mjs', 'tests/audio/test_audio_stream.py', 'tests/audio/test_cli_signal_state.py'];
+export const TESTS_READ_BY_OTHERS = ['beiming/cards/m1a-cards.test.mjs', 'beiming/jobs/safety.test.mjs', 'engine/audio/test_audio.py', 'engine/look/look.test.mjs', 'engine/look/r187-look-patch-build.test.mjs', 'engine/look/r187-look-regression.test.mjs', 'engine/look/r187-look-single-install.test.mjs', 'lab/regress.test.mjs', 'tests/audio/test_audio_stream.py', 'tests/audio/test_cli_signal_state.py'];
 
 // 目录扫描根（readdirSync directory scan）：beiming/kernel/conformance/scan.mjs 的 renderSourceFiles() 按目录遍历这 4 个根（含子目录）下的 .js / .mjs，
 // beiming/cards/m1a-cards.test.mjs（a 片）与 beiming/kernel/conformance/conformance.test.mjs（b 片）把扫到的文件当数据读；静态 import 图里没有从这两个
