@@ -145,25 +145,13 @@ function nodeMatrix(n) {
   if (Array.isArray(n.matrix) && n.matrix.length === 16) return Float64Array.from(n.matrix);
   const [tx = 0, ty = 0, tz = 0] = n.translation || [], [qx = 0, qy = 0, qz = 0, qw = 1] = n.rotation || [], [sx = 1, sy = 1, sz = 1] = n.scale || [];
   const xx = qx * qx, yy = qy * qy, zz = qz * qz, xy = qx * qy, xz = qx * qz, yz = qy * qz, wx = qw * qx, wy = qw * qy, wz = qw * qz;
-  return Float64Array.from([
-    (1 - 2 * (yy + zz)) * sx, 2 * (xy + wz) * sx, 2 * (xz - wy) * sx, 0,
-    2 * (xy - wz) * sy, (1 - 2 * (xx + zz)) * sy, 2 * (yz + wx) * sy, 0,
-    2 * (xz + wy) * sz, 2 * (yz - wx) * sz, (1 - 2 * (xx + yy)) * sz, 0,
-    tx, ty, tz, 1,
-  ]);
+  return Float64Array.from([(1 - 2 * (yy + zz)) * sx, 2 * (xy + wz) * sx, 2 * (xz - wy) * sx, 0, 2 * (xy - wz) * sy, (1 - 2 * (xx + zz)) * sy, 2 * (yz + wx) * sy, 0, 2 * (xz + wy) * sz, 2 * (yz - wx) * sz, (1 - 2 * (xx + yy)) * sz, 0, tx, ty, tz, 1]);
 }
-
 function normalMatrix3(m) {
-  // Column-major inverse-transpose of upper-left 3x3 for non-uniform scale correctness.
-  const c00 = m[5] * m[10] - m[9] * m[6], c01 = -(m[4] * m[10] - m[8] * m[6]), c02 = m[4] * m[9] - m[8] * m[5];
-  const det = m[0] * c00 + m[1] * c01 + m[2] * c02;
+  const c00 = m[5] * m[10] - m[9] * m[6], c01 = -(m[4] * m[10] - m[8] * m[6]), c02 = m[4] * m[9] - m[8] * m[5], det = m[0] * c00 + m[1] * c01 + m[2] * c02;
   if (!Number.isFinite(det) || Math.abs(det) < 1e-12) return [1, 0, 0, 0, 1, 0, 0, 0, 1];
   const s = 1 / det;
-  return [
-    c00 * s, c01 * s, c02 * s,
-    -(m[1] * m[10] - m[9] * m[2]) * s, (m[0] * m[10] - m[8] * m[2]) * s, -(m[0] * m[9] - m[8] * m[1]) * s,
-    (m[1] * m[6] - m[5] * m[2]) * s, -(m[0] * m[6] - m[4] * m[2]) * s, (m[0] * m[5] - m[4] * m[1]) * s,
-  ];
+  return [c00 * s, c01 * s, c02 * s, -(m[1] * m[10] - m[9] * m[2]) * s, (m[0] * m[10] - m[8] * m[2]) * s, -(m[0] * m[9] - m[8] * m[1]) * s, (m[1] * m[6] - m[5] * m[2]) * s, -(m[0] * m[6] - m[4] * m[2]) * s, (m[0] * m[5] - m[4] * m[1]) * s];
 }
 
 function collectInstances(gltf) {
@@ -199,13 +187,16 @@ const readComp = (bin, o, ct, norm) => {
 function readAccessor(gltf, bin, accIdx, wantType, allowedTypes) {
   const acc = gltf.accessors?.[accIdx], bv = gltf.bufferViews?.[acc?.bufferView];
   if (!acc || !bv || !Number.isSafeInteger(acc.count) || acc.count < 1 || (wantType && acc.type !== wantType)) return null;
-  const ct = acc.componentType;
-  if (allowedTypes && !allowedTypes.includes(ct)) return null;
-  const cs = ct === 5126 || ct === 5125 ? 4 : ct === 5122 || ct === 5123 ? 2 : ct === 5120 || ct === 5121 ? 1 : 0;
-  const ar = acc.type === 'VEC3' ? 3 : acc.type === 'SCALAR' ? 1 : 0, bvOff = bv.byteOffset || 0, accOff = acc.byteOffset || 0;
-  if (!cs || !ar || !Number.isSafeInteger(bvOff) || !Number.isSafeInteger(accOff) || bvOff < 0 || accOff < 0) return null;
-  const base = bvOff + accOff, stride = bv.byteStride || cs * ar, bvEnd = Math.min(bin.byteLength, bvOff + (Number.isSafeInteger(bv.byteLength) ? bv.byteLength : 0));
-  if (stride < cs * ar || base + (acc.count - 1) * stride + cs * ar > bvEnd) return null;
+  const buf0 = Array.isArray(gltf.buffers) ? gltf.buffers[0] : null;
+  if (bv.buffer !== 0 || !buf0 || buf0.uri !== undefined || !Number.isSafeInteger(buf0.byteLength) || buf0.byteLength < 0) return { error: 'INVALID_BUFFER_REF' };
+  const bvOff = bv.byteOffset || 0, accOff = acc.byteOffset || 0;
+  if (!Number.isSafeInteger(bvOff) || !Number.isSafeInteger(accOff) || bvOff < 0 || accOff < 0 || !Number.isSafeInteger(bv.byteLength) || bv.byteLength < 0) return { error: 'BUFFER_OUT_OF_BOUNDS' };
+  if (buf0.byteLength > bin.byteLength || bvOff + bv.byteLength > buf0.byteLength) return { error: 'BUFFER_OUT_OF_BOUNDS' };
+  const ct = acc.componentType, cs = ct === 5126 || ct === 5125 ? 4 : ct === 5122 || ct === 5123 ? 2 : ct === 5120 || ct === 5121 ? 1 : 0;
+  const ar = acc.type === 'VEC3' ? 3 : acc.type === 'SCALAR' ? 1 : 0;
+  if ((allowedTypes && !allowedTypes.includes(ct)) || !cs || !ar) return null;
+  const base = bvOff + accOff, stride = bv.byteStride || cs * ar;
+  if (stride < cs * ar || base + (acc.count - 1) * stride + cs * ar > bvOff + bv.byteLength) return { error: 'BUFFER_OUT_OF_BOUNDS' };
   const norm = acc.normalized === true, data = new Float64Array(acc.count * ar);
   for (let i = 0; i < acc.count; i++) for (let k = 0; k < ar; k++) data[i * ar + k] = readComp(bin, base + i * stride + k * cs, ct, norm);
   return { data, count: acc.count };
@@ -251,15 +242,25 @@ function estimateVramMb(gltf, bin, rawBytes) {
   return Math.max(bytes, rawBytes) / (1024 * 1024);
 }
 
-const triCenterInside = (a, b) => {
-  const cx = (a.v[0] + a.v[3] + a.v[6]) / 3, cy = (a.v[1] + a.v[4] + a.v[7]) / 3, cz = (a.v[2] + a.v[5] + a.v[8]) / 3;
-  const s = (px, py, pz, qx, qy, qz) => b.n[0] * ((qy - py) * (cz - pz) - (qz - pz) * (cy - py))
-    + b.n[1] * ((qz - pz) * (cx - px) - (qx - px) * (cz - pz)) + b.n[2] * ((qx - px) * (cy - py) - (qy - py) * (cx - px));
-  const c0 = s(b.v[0], b.v[1], b.v[2], b.v[3], b.v[4], b.v[5]);
-  const c1 = s(b.v[3], b.v[4], b.v[5], b.v[6], b.v[7], b.v[8]);
-  const c2 = s(b.v[6], b.v[7], b.v[8], b.v[0], b.v[1], b.v[2]);
-  return (c0 >= -1e-7 && c1 >= -1e-7 && c2 >= -1e-7) || (c0 <= 1e-7 && c1 <= 1e-7 && c2 <= 1e-7);
+const orient2 = (ax, ay, bx, by, cx, cy) => (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+const ptInTri2 = (px, py, t) => {
+  const c0 = orient2(t[0], t[1], t[2], t[3], px, py), c1 = orient2(t[2], t[3], t[4], t[5], px, py), c2 = orient2(t[4], t[5], t[0], t[1], px, py);
+  const eps = 1e-9 * (Math.abs(orient2(t[0], t[1], t[2], t[3], t[4], t[5])) + 1);
+  return (c0 > eps && c1 > eps && c2 > eps) || (c0 < -eps && c1 < -eps && c2 < -eps);
 };
+const segCross2 = (a, i, b, j) => {
+  const x1 = a[i], y1 = a[i + 1], x2 = a[(i + 2) % 6], y2 = a[(i + 3) % 6], x3 = b[j], y3 = b[j + 1], x4 = b[(j + 2) % 6], y4 = b[(j + 3) % 6];
+  return orient2(x1, y1, x2, y2, x3, y3) * orient2(x1, y1, x2, y2, x4, y4) < -1e-18 && orient2(x3, y3, x4, y4, x1, y1) * orient2(x3, y3, x4, y4, x2, y2) < -1e-18;
+};
+function trisOverlap2D(a, b) {
+  const ax = Math.abs(a.n[0]), ay = Math.abs(a.n[1]), az = Math.abs(a.n[2]);
+  const [u, v] = ax >= ay && ax >= az ? [1, 2] : ay >= az ? [0, 2] : [0, 1];
+  const p = [a.v[u], a.v[v], a.v[3 + u], a.v[3 + v], a.v[6 + u], a.v[6 + v]], q = [b.v[u], b.v[v], b.v[3 + u], b.v[3 + v], b.v[6 + u], b.v[6 + v]];
+  const pts = t => [[t[0], t[1]], [t[2], t[3]], [t[4], t[5]], [(t[0] + t[2]) / 2, (t[1] + t[3]) / 2], [(t[2] + t[4]) / 2, (t[3] + t[5]) / 2], [(t[4] + t[0]) / 2, (t[5] + t[1]) / 2], [(t[0] + t[2] + t[4]) / 3, (t[1] + t[3] + t[5]) / 3]];
+  if (pts(p).some(([x, y]) => ptInTri2(x, y, q)) || pts(q).some(([x, y]) => ptInTri2(x, y, p))) return true;
+  for (const i of [0, 2, 4]) for (const j of [0, 2, 4]) if (segCross2(p, i, q, j)) return true;
+  return false;
+}
 
 function detectZFighting(tris, distLimit) {
   tris.sort((a, b) => a.minX - b.minX);
@@ -272,11 +273,7 @@ function detectZFighting(tris, distLimit) {
       if (b.maxY < a.minY - Z_AABB_PAD || b.minY > a.maxY + Z_AABB_PAD || b.maxZ < a.minZ - Z_AABB_PAD || b.minZ > a.maxZ + Z_AABB_PAD) continue;
       if (Math.abs(a.n[0] * b.n[0] + a.n[1] * b.n[1] + a.n[2] * b.n[2]) <= Z_NORMAL_DOT) continue;
       if (Math.abs(a.n[0] * b.v[0] + a.n[1] * b.v[1] + a.n[2] * b.v[2] - a.d) >= distLimit) continue;
-      if (a.id === b.id) {
-        let shared = 0;
-        for (let k = 0; k < 3; k++) if (b.wk.includes(a.wk[k])) shared++;
-        if (shared < 3 && (shared > 0 || (!triCenterInside(a, b) && !triCenterInside(b, a)))) continue;
-      }
+      if (!trisOverlap2D(a, b)) continue;
       pairs.add(a.id <= b.id ? `${a.id}<->${b.id}` : `${b.id}<->${a.id}`);
     }
   }
@@ -287,20 +284,18 @@ function inspectPrimitive(gltf, bin, prim, inst, pIdx, state, mesh) {
   const mode = prim.mode === undefined ? 4 : prim.mode;
   if (mode !== 4 && mode !== 5 && mode !== 6) { state.failures.push('UNSUPPORTED_PRIMITIVE_MODE'); return; }
   const m = inst.matrix, nm = normalMatrix3(m), pos = readAccessor(gltf, bin, prim.attributes?.POSITION, 'VEC3', [5126]);
-  if (!pos) { state.failures.push('BAD_POSITION_ACCESSOR'); return; }
-  let nrm = null;
+  if (!pos || pos.error) { state.failures.push(pos?.error || 'BAD_POSITION_ACCESSOR'); return; }
+  let nrm = null, idxAcc = null;
   if (prim.attributes?.NORMAL !== undefined) {
     nrm = readAccessor(gltf, bin, prim.attributes.NORMAL, 'VEC3', [5120, 5121, 5122, 5123, 5126]);
-    if (!nrm || nrm.count !== pos.count) { state.failures.push('INVALID_NORMAL_ACCESSOR'); return; }
+    if (!nrm || nrm.error || nrm.count !== pos.count) { state.failures.push(nrm?.error || 'INVALID_NORMAL_ACCESSOR'); return; }
     for (let i = 0; i < nrm.data.length; i++) if (!Number.isFinite(nrm.data[i])) { state.failures.push('NON_FINITE_NORMAL'); return; }
   }
-  let idxAcc = null;
   if (prim.indices !== undefined) {
     idxAcc = readAccessor(gltf, bin, prim.indices, 'SCALAR', [5121, 5123, 5125]);
-    if (!idxAcc || gltf.accessors?.[prim.indices]?.normalized === true) { state.failures.push('INVALID_INDEX_ACCESSOR'); return; }
+    if (!idxAcc || idxAcc.error || gltf.accessors?.[prim.indices]?.normalized === true) { state.failures.push(idxAcc?.error || 'INVALID_INDEX_ACCESSOR'); return; }
   }
-  const id = `mesh${inst.meshIdx}:prim${pIdx}`, worldPos = new Float64Array(pos.count * 3);
-  const remap = new Int32Array(pos.count), weldKeys = new Array(pos.count);
+  const id = `mesh${inst.meshIdx}:prim${pIdx}`, worldPos = new Float64Array(pos.count * 3), remap = new Int32Array(pos.count);
   for (let i = 0; i < pos.count; i++) {
     const x = pos.data[i * 3], y = pos.data[i * 3 + 1], z = pos.data[i * 3 + 2];
     const wx = m[0] * x + m[4] * y + m[8] * z + m[12], wy = m[1] * x + m[5] * y + m[9] * z + m[13], wz = m[2] * x + m[6] * y + m[10] * z + m[14];
@@ -308,7 +303,6 @@ function inspectPrimitive(gltf, bin, prim, inst, pIdx, state, mesh) {
     worldPos[i * 3] = wx; worldPos[i * 3 + 1] = wy; worldPos[i * 3 + 2] = wz;
     if (wy < state.minY) state.minY = wy;
     const wk = `${Math.round(wx * EPS_WELD)},${Math.round(wy * EPS_WELD)},${Math.round(wz * EPS_WELD)}`;
-    weldKeys[i] = wk;
     let wi = mesh.weldMap.get(wk);
     if (wi === undefined) { wi = mesh.verts.length / 3; mesh.weldMap.set(wk, wi); mesh.verts.push(wx, wy, wz); }
     remap[i] = wi;
@@ -325,10 +319,10 @@ function inspectPrimitive(gltf, bin, prim, inst, pIdx, state, mesh) {
     if (len * len <= EPS_AREA2) continue;
     const nx = gx / len, ny = gy / len, nz = gz / len;
     state.allTris.push({
-      id, n: [nx, ny, nz], d: nx * ax + ny * ay + nz * az, v: [ax, ay, az, bx, by, bz, cx, cy, cz], wk: [weldKeys[i0], weldKeys[i1], weldKeys[i2]],
+      id, n: [nx, ny, nz], d: nx * ax + ny * ay + nz * az, v: [ax, ay, az, bx, by, bz, cx, cy, cz],
       minX: Math.min(ax, bx, cx), maxX: Math.max(ax, bx, cx), minY: Math.min(ay, by, cy), maxY: Math.max(ay, by, cy), minZ: Math.min(az, bz, cz), maxZ: Math.max(az, bz, cz),
     });
-    state.checkedTris++;
+    state.checkedTris++; mesh.nonDegenTris++;
     if (nrm) {
       let sx = 0, sy = 0, sz = 0;
       for (const vi of [i0, i1, i2]) {
@@ -355,7 +349,7 @@ export function gateInspectGlb(filePath, budgetProfile = 'web_hero', options = {
     let stat;
     try { stat = fs.statSync(resolved.path); } catch { return failClosed(budgetProfile, 'READ_ERROR'); }
     if (!stat.isFile()) return failClosed(budgetProfile, 'NOT_A_FILE');
-      if (stat.size === 0) return failClosed(budgetProfile, 'EMPTY_FILE');
+    if (stat.size === 0) return failClosed(budgetProfile, 'EMPTY_FILE');
     if (stat.size > MAX_GLB_BYTES) return failClosed(budgetProfile, 'FILE_TOO_LARGE');
     const raw = fs.readFileSync(resolved.path);
     const glbGzipMb = zlib.gzipSync(raw).length / (1024 * 1024);
@@ -367,8 +361,9 @@ export function gateInspectGlb(filePath, budgetProfile = 'web_hero', options = {
     if (cycle) state.failures.push('SCENE_CYCLE');
     for (const inst of instances) {
       const prims = chunks.gltf.meshes?.[inst.meshIdx]?.primitives || [];
-      const mesh = { weldMap: new Map(), verts: [], indices: [], noNormalTris: 0 };
+      const mesh = { weldMap: new Map(), verts: [], indices: [], noNormalTris: 0, nonDegenTris: 0 };
       for (let p = 0; p < prims.length; p++) inspectPrimitive(chunks.gltf, chunks.bin, prims[p], inst, p, state, mesh);
+      if (prims.length > 0 && mesh.nonDegenTris === 0) state.failures.push('DEGENERATE_GEOMETRY');
       if (mesh.indices.length > 0) {
         const mRes = checkManifold(mesh.verts, mesh.indices);
         state.nonManifoldEdges += (budget.allow_open ? 0 : mRes.boundaryEdges) + mRes.nonManifoldEdges;
@@ -383,7 +378,7 @@ export function gateInspectGlb(filePath, budgetProfile = 'web_hero', options = {
     const zFightingPairs = detectZFighting(state.allTris, budget.z_fighting_dist_m);
     const missingPbrChannels = checkPbr(chunks.gltf);
     const groundContactErrMm = Number.isFinite(state.minY) ? Math.abs((state.minY - groundY) * 1000) : null;
-    if (groundContactErrMm === null) state.failures.push('EMPTY_GEOMETRY');
+    if (groundContactErrMm === null || state.checkedTris === 0) state.failures.push('EMPTY_GEOMETRY');
     else if (groundContactErrMm > budget.max_ground_contact_err_mm) state.failures.push('GROUND_CONTACT_ERR');
     if (state.triangles > budget.max_triangles) state.failures.push('TRIANGLES_OVER_BUDGET');
     if (state.drawCalls > budget.max_draw_calls) state.failures.push('DRAW_CALLS_OVER_BUDGET');

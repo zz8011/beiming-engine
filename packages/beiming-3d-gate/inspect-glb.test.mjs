@@ -688,3 +688,72 @@ test('R1-P2: NaN and Infinity NORMAL components fail closed explicitly', () => {
     assert.ok(res.failures.includes('NON_FINITE_NORMAL'));
   }
 });
+
+test('R2-P1: non-GLB buffer refs, external buffer uri, and out-of-bounds buffer byteLength fail closed', () => {
+  const geo = cubeGeometry();
+  const makeMutGlb = (mutate, name) => {
+    const buf = buildGlbFromMesh([geo]);
+    const jLen = buf.readUInt32LE(12);
+    const gltf = JSON.parse(buf.subarray(20, 20 + jLen).toString('utf8'));
+    const bin = buf.subarray(20 + jLen + 8);
+    mutate(gltf, bin);
+    return writeTmp(name, packGlb(gltf, bin));
+  };
+  const rBuf1 = gateInspectGlb(makeMutGlb(g => { g.bufferViews[0].buffer = 1; g.buffers.push({ byteLength: 1024 }); }, 'buf-idx1.glb'), 'web_hero');
+  negCount++; assert.equal(rBuf1.pass, false); assert.ok(rBuf1.failures.includes('INVALID_BUFFER_REF'));
+
+  const rUri = gateInspectGlb(makeMutGlb(g => { g.buffers[0].uri = 'external.bin'; }, 'buf-uri.glb'), 'web_hero');
+  negCount++; assert.equal(rUri.pass, false); assert.ok(rUri.failures.includes('INVALID_BUFFER_REF'));
+
+  const rOob = gateInspectGlb(makeMutGlb((g, bin) => { g.buffers[0].byteLength = bin.byteLength + 64; }, 'buf-oob.glb'), 'web_hero');
+  negCount++; assert.equal(rOob.pass, false); assert.ok(rOob.failures.includes('BUFFER_OUT_OF_BOUNDS'));
+});
+
+test('R2-P1: collinear zero-area degenerate-only mesh fails closed', () => {
+  const degen = {
+    pos: [0, 0, 0, 0.5, 0, 0, 1, 0, 0],
+    nrm: [0, 1, 0, 0, 1, 0, 0, 1, 0],
+    idx: [0, 1, 2],
+  };
+  const file = writeTmp('degenerate-only.glb', buildGlbFromMesh([degen]));
+  const res = gateInspectGlb(file, 'web_hero');
+  negCount++;
+  assertCompactAndSchema(res, schema);
+  assert.equal(res.pass, false);
+  assert.ok(res.failures.includes('DEGENERATE_GEOMETRY') || res.failures.includes('EMPTY_GEOMETRY'));
+});
+
+test('R2-P2: disjoint adjacent coplanar triangles split across primitives do not falsely trigger Z_FIGHTING', () => {
+  // Build a closed cube whose top face (+Y at y=1) is split diagonally across TWO primitives (mat0 and mat1).
+  // Both top triangles share the exact same [−0.5..0.5] × [−0.5..0.5] AABB and coplanar normal [0,1,0],
+  // but their interiors are completely disjoint.
+  const topTriA = {
+    pos: [-0.5, 1, 0.5, 0.5, 1, 0.5, 0.5, 1, -0.5],
+    nrm: [0, 1, 0, 0, 1, 0, 0, 1, 0],
+    idx: [0, 1, 2],
+    material: 0,
+  };
+  const topTriB = {
+    pos: [-0.5, 1, 0.5, 0.5, 1, -0.5, -0.5, 1, -0.5],
+    nrm: [0, 1, 0, 0, 1, 0, 0, 1, 0],
+    idx: [0, 1, 2],
+    material: 1,
+  };
+  const sides = { pos: [], nrm: [], idx: [], material: 0 };
+  for (const f of CUBE_FACES.filter((_, i) => i !== 4)) {
+    const b = sides.pos.length / 3;
+    for (const v of f.v) { sides.pos.push(...v); sides.nrm.push(...f.n); }
+    sides.idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
+  }
+  const mats = [
+    { pbrMetallicRoughness: { baseColorFactor: [0.8, 0.8, 0.8, 1], metallicFactor: 0.1, roughnessFactor: 0.5 } },
+    { pbrMetallicRoughness: { baseColorFactor: [0.2, 0.6, 0.9, 1], metallicFactor: 0.5, roughnessFactor: 0.4 } },
+  ];
+  const file = writeTmp('split-diag-top.glb', buildGlbFromMesh([[sides, topTriA, topTriB]], { materials: mats }));
+  const res = gateInspectGlb(file, 'web_hero');
+  posCount++;
+  assertCompactAndSchema(res, schema);
+  assert.equal(res.pass, true, `disjoint split diagonal should pass: ${JSON.stringify(res)}`);
+  assert.deepEqual(res.z_fighting_pairs, []);
+  assert.equal(res.non_manifold_edges, 0);
+});
