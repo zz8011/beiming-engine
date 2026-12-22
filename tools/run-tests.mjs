@@ -176,8 +176,9 @@ function inspectGroup(pgid, { platform = process.platform, procRoot = '/proc', e
   }
   return psGroupRaw(pgid, exec);
 }
-// 确定性清零独立进程组：显式区分真实存活（非 Z/X 僵尸）组员与孤儿僵尸；只要仍有真实存活成员，持续对 -pgid 与各成员 PID 发 SIGKILL，
-// 超时仍存存活进程时绝不静默宣称完成，返回 { drained: false, hadLive, remaining } 供调用方显式告警与判失败。
+// 确定性清零独立进程组：显式区分真实存活（非 Z/X 僵尸）组员、未回收僵尸与不可枚举成员；
+// 只要仍有真实存活或不可枚举成员，持续对 -pgid 与各存活 PID 发 SIGKILL；仅剩 Z/X 僵尸时在有界窗口内等待内核/subreaper 回收至 groupAlive=false；
+// 超时仍存未退出或未回收进程时绝不静默宣称零残留，返回 { drained: false, hadLive, zombieOnly, remaining } 供调用方显式区分告警与判失败。
 export async function drainGroup(pid, opts = {}) {
   const {
     maxMs = 2000,
@@ -187,23 +188,32 @@ export async function drainGroup(pid, opts = {}) {
     exec = spawnSync,
     kill = (p, s) => process.kill(p, s),
   } = typeof opts === 'number' ? { maxMs: opts } : opts;
-  if (platform === 'win32' || !Number.isInteger(pid) || pid <= 0) return { drained: true, hadLive: false, remaining: [] };
+  if (platform === 'win32' || !Number.isInteger(pid) || pid <= 0) return { drained: true, hadLive: false, zombieOnly: false, remaining: [] };
   const probe = () => {
-    if (!groupAlive(pid, kill)) return { alive: false, live: [], unknown: false };
+    if (!groupAlive(pid, kill)) return { alive: false, live: [], zombies: [], unknown: false };
     const members = inspectGroup(pid, { platform, procRoot, exec });
-    if (members === null) return { alive: true, live: [], unknown: true };
+    if (members === null) return { alive: true, live: [], zombies: [], unknown: true };
+    if (!members.length) {
+      // 二次复核 groupAlive：hidepid / /proc 不可读 / 超限 / ps 空输出时严禁 fail-open 当成已排空
+      return groupAlive(pid, kill)
+        ? { alive: true, live: [], zombies: [], unknown: true }
+        : { alive: false, live: [], zombies: [], unknown: false };
+    }
     const liveMembers = members.filter(p => !isZombieOrDead(p.state));
-    if (!liveMembers.length) return { alive: false, live: [], unknown: false };
-    return { alive: true, live: liveMembers, unknown: false };
+    const zombies = members.filter(p => isZombieOrDead(p.state));
+    return { alive: true, live: liveMembers, zombies, unknown: false };
   };
   let state = probe();
-  if (!state.alive) return { drained: true, hadLive: false, remaining: [] };
-  const hadLive = true;
+  if (!state.alive) return { drained: true, hadLive: false, zombieOnly: false, remaining: [] };
+  let hadLive = state.live.length > 0 || state.unknown;
   const deadline = Date.now() + maxMs;
   while (state.alive) {
-    try { kill(-pid, 'SIGKILL'); } catch { /* 组已空 */ }
-    for (const p of state.live) {
-      try { kill(p.pid, 'SIGKILL'); } catch { /* 进程已退出 */ }
+    if (state.live.length > 0 || state.unknown) {
+      hadLive = true;
+      try { kill(-pid, 'SIGKILL'); } catch { /* 组已空 */ }
+      for (const p of state.live) {
+        try { kill(p.pid, 'SIGKILL'); } catch { /* 进程已退出 */ }
+      }
     }
     if (Date.now() >= deadline) {
       state = probe();
@@ -212,12 +222,15 @@ export async function drainGroup(pid, opts = {}) {
     await new Promise(resolve => realSetTimeout(resolve, intervalMs));
     state = probe();
   }
+  const zombieOnly = Boolean(state.alive && !state.live.length && !state.unknown && state.zombies.length);
   const remaining = !state.alive
     ? []
     : state.live.length
       ? state.live
-      : [{ pid, ppid: 0, state: '?', cmd: '(进程组仍存活且 /proc 与 ps 不可读)' }];
-  return { drained: !state.alive, hadLive, remaining };
+      : zombieOnly
+        ? state.zombies
+        : [{ pid, ppid: 0, state: '?', cmd: '(进程组仍存活且成员不可枚举)' }];
+  return { drained: !state.alive, hadLive, zombieOnly, remaining };
 }
 function ensureExitCleanup() {
   if (exitCleanupRegistered) return;
@@ -402,7 +415,8 @@ export function run(cmd, args, opts = {}) {
           drainFailed = true;
           remainingPids = drain.remaining.map(p => p.pid);
           const detail = drain.remaining.map(p => `${p.pid}(${p.state}${p.cmd ? ' ' + p.cmd : ''})`).join(', ');
-          const note = `\n⚠ 进程组 ${child.pid} 清理未完成：仍有存活进程未退出 [${detail}]\n`;
+          const kind = drain.zombieOnly ? '仍有未回收僵尸进程' : '仍有存活进程未退出';
+          const note = `\n⚠ 进程组 ${child.pid} 清理未完成：${kind} [${detail}]\n`;
           if (stderr === 'capture' || stderr === 'pipe') err.push(Buffer.from(note));
           if (stderr === 'inherit' || stderr === 'pipe') process.stderr.write(note);
         }

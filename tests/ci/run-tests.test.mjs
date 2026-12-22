@@ -1418,7 +1418,7 @@ process.exit(0);`;
   assert.equal(alive(grandchildPid), false, `run() 返回时同组残留孙进程 ${grandchildPid} 必须已被确定性清零`);
 });
 
-test('drainGroup：显式区分僵尸(Z)与真实存活后代，持续对 -pgid 与成员 PID 发 SIGKILL，超时仍有存活进程时绝不静默宣称完成（item:2564）', async t => {
+test('drainGroup：区分真实存活、未回收僵尸与空列表 fail-open，持续对 -pgid 与存活 PID 发 SIGKILL，超时绝不虚假宣称零残留（item:2564）', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-drain-group-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const writeProc = (root, entries) => {
@@ -1431,44 +1431,66 @@ test('drainGroup：显式区分僵尸(Z)与真实存活后代，持续对 -pgid 
       fs.writeFileSync(path.join(pdir, 'cmdline'), e.cmd);
     }
   };
+  const esrch = () => Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
   const pgid = 42000;
 
-  // 1) 组里仅剩僵尸进程（Z）：kill(-pgid, 0) 仍返回存活，但无真实存活成员 → 立刻判定已清空，不空转 2s
-  const procZombie = path.join(dir, 'proc-zombie');
-  writeProc(procZombie, [{ pid: 42001, ppid: 1, pgid, state: 'Z', comm: 'node', cmd: '' }]);
+  // 1) 组里仅剩僵尸进程（Z）且在有界窗口内被内核/subreaper 回收：不首轮早退、不发多余 SIGKILL，等 groupAlive 变 false 后再返回 drained=true
+  const procZombieReaped = path.join(dir, 'proc-zombie-reaped');
+  writeProc(procZombieReaped, [{ pid: 42001, ppid: 1, pgid, state: 'Z', comm: 'node', cmd: '' }]);
   const zSignals = [];
+  let zPolls = 0;
   const zRes = await drainGroup(pgid, {
-    platform: 'linux', procRoot: procZombie, maxMs: 1500, intervalMs: 10,
-    kill: (target, sig) => { zSignals.push([target, sig]); },
+    platform: 'linux', procRoot: procZombieReaped, maxMs: 500, intervalMs: 10,
+    kill: (target, sig) => {
+      zSignals.push([target, sig]);
+      if (sig === 0 && ++zPolls >= 3) throw esrch();
+    },
   });
-  assert.deepEqual(zRes, { drained: true, hadLive: false, remaining: [] });
-  assert.deepEqual(zSignals, [[-pgid, 0]], '仅剩僵尸时不发多余 SIGKILL');
+  assert.deepEqual(zRes, { drained: true, hadLive: false, zombieOnly: false, remaining: [] });
+  assert.equal(zPolls, 3, '仅剩僵尸时必须等待内核回收至 groupAlive=false，不得首轮早退');
+  assert.equal(zSignals.some(([, sig]) => sig === 'SIGKILL'), false, '仅剩僵尸时不发多余 SIGKILL');
 
-  // 2) 组里有真实存活后代（S）+ 僵尸（Z）：同时对 -pgid 与存活 PID 发 SIGKILL，直到真实存活成员退出
+  // 1b) 期限届满时僵尸仍未回收（groupAlive 仍为 true）：不得虚假宣称零残留，准确标出 zombieOnly=true 与未回收 PID
+  const procZombieStuck = path.join(dir, 'proc-zombie-stuck');
+  writeProc(procZombieStuck, [{ pid: 42011, ppid: 1, pgid, state: 'Z', comm: 'node', cmd: '' }]);
+  const zStuckRes = await drainGroup(pgid, {
+    platform: 'linux', procRoot: procZombieStuck, maxMs: 30, intervalMs: 10,
+    kill: () => {},
+  });
+  assert.equal(zStuckRes.drained, false, '期限届满仍存在未回收僵尸时不得宣称零残留');
+  assert.equal(zStuckRes.hadLive, false);
+  assert.equal(zStuckRes.zombieOnly, true);
+  assert.deepEqual(zStuckRes.remaining.map(p => [p.pid, p.state]), [[42011, 'Z']]);
+
+  // 2) 组里有真实存活后代（S）+ 僵尸（Z）：对 -pgid 与存活 PID 发 SIGKILL，变僵尸后再等内核回收至 groupAlive=false
   const procLiveThenExit = path.join(dir, 'proc-live');
   writeProc(procLiveThenExit, [
     { pid: 42002, ppid: 1, pgid, state: 'Z', comm: 'old', cmd: '' },
     { pid: 42003, ppid: 1, pgid, state: 'S', comm: 'chromium', cmd: 'chromium\0--headless' },
   ]);
   const liveSignals = [];
+  let zombiePhasePolls = 0, killedTarget = false;
   const liveRes = await drainGroup(pgid, {
     platform: 'linux', procRoot: procLiveThenExit, maxMs: 1500, intervalMs: 10,
     kill: (target, sig) => {
       liveSignals.push([target, sig]);
       if (sig === 'SIGKILL' && target === 42003) {
-        // 收到对精确成员 PID 的 SIGKILL 后，42003 变为僵尸 Z（模拟尚未被 init 回收的孤儿）
+        killedTarget = true;
         writeProc(procLiveThenExit, [
           { pid: 42002, ppid: 1, pgid, state: 'Z', comm: 'old', cmd: '' },
           { pid: 42003, ppid: 1, pgid, state: 'Z', comm: 'chromium', cmd: '' },
         ]);
+      } else if (sig === 0 && killedTarget && ++zombiePhasePolls >= 2) {
+        throw esrch();
       }
     },
   });
-  assert.deepEqual(liveRes, { drained: true, hadLive: true, remaining: [] });
+  assert.deepEqual(liveRes, { drained: true, hadLive: true, zombieOnly: false, remaining: [] });
+  assert.equal(zombiePhasePolls, 2, '后代转僵尸后必须等其被内核回收消失再返回 drained=true');
   assert.ok(liveSignals.some(([target, sig]) => target === -pgid && sig === 'SIGKILL'), '必须向 -pgid 发 SIGKILL');
   assert.ok(liveSignals.some(([target, sig]) => target === 42003 && sig === 'SIGKILL'), '必须向枚举到的存活成员 PID 发 SIGKILL');
 
-  // 3) 超时后仍有真实存活进程（如 D 态不可中断或拒绝退出）：绝不静默宣称完成，必须返回 drained=false 与残留 PID 列表
+  // 3) 超时后仍有真实存活进程（如 D 态不可中断或拒绝退出）：绝不静默宣称完成，必须返回 drained=false、zombieOnly=false 与残留 PID 列表
   const procStuck = path.join(dir, 'proc-stuck');
   writeProc(procStuck, [{ pid: 42009, ppid: 1, pgid, state: 'D', comm: 'gpu-worker', cmd: 'gpu-worker\0--stuck' }]);
   const stuckRes = await drainGroup(pgid, {
@@ -1477,15 +1499,45 @@ test('drainGroup：显式区分僵尸(Z)与真实存活后代，持续对 -pgid 
   });
   assert.equal(stuckRes.drained, false, '仍有真实存活后代时不得宣称清理完成');
   assert.equal(stuckRes.hadLive, true);
+  assert.equal(stuckRes.zombieOnly, false);
   assert.deepEqual(stuckRes.remaining.map(p => [p.pid, p.state]), [[42009, 'D']]);
 
-  // 4) 非 Linux（如 macOS）走 ps 解析，区分 Z+ 僵尸与存活进程；ps 不可用且组仍活时同样 Fail-Closed 返回 drained=false
+  // 4) 空列表 fail-open 防护：inspectGroup 返回 []（如 hidepid / /proc 不可读 / ps 空输出），但 kill(-pid, 0) 返回 0 或 EPERM
+  // 必须二次复核 groupAlive，持续向 -pid 发 SIGKILL 并在期限届满后 fail-closed 返回 drained=false
+  const procEmpty = path.join(dir, 'proc-empty');
+  writeProc(procEmpty, []);
+  for (const mode of ['zero', 'eperm']) {
+    const emptySignals = [];
+    const emptyRes = await drainGroup(pgid, {
+      platform: 'linux', procRoot: procEmpty, maxMs: 30, intervalMs: 10,
+      kill: (target, sig) => {
+        emptySignals.push([target, sig]);
+        if (mode === 'eperm') throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+      },
+    });
+    assert.equal(emptyRes.drained, false, `empty + ${mode} 严禁 fail-open 返回 drained=true`);
+    assert.equal(emptyRes.hadLive, true);
+    assert.equal(emptyRes.zombieOnly, false);
+    assert.ok(emptySignals.some(([target, sig]) => target === -pgid && sig === 'SIGKILL'), `empty + ${mode} 必须向 -pgid 发 SIGKILL`);
+    assert.equal(emptyRes.remaining[0].pid, pgid);
+  }
+
+  // 5) 非 Linux（如 macOS）走 ps 解析：僵尸等待回收、空输出防 fail-open 与 ps 不可用均 Fail-Closed
+  let darwinPolls = 0;
   const darwinZombie = await drainGroup(pgid, {
-    platform: 'darwin', maxMs: 30, intervalMs: 10,
-    kill: () => {},
+    platform: 'darwin', maxMs: 500, intervalMs: 10,
+    kill: (_t, sig) => { if (sig === 0 && ++darwinPolls >= 2) throw esrch(); },
     exec: () => ({ status: 0, stdout: `42010 1 ${pgid} Z+ (node)\n` }),
   });
-  assert.deepEqual(darwinZombie, { drained: true, hadLive: false, remaining: [] });
+  assert.deepEqual(darwinZombie, { drained: true, hadLive: false, zombieOnly: false, remaining: [] });
+  const darwinEmptySignals = [];
+  const darwinEmpty = await drainGroup(pgid, {
+    platform: 'darwin', maxMs: 30, intervalMs: 10,
+    kill: (target, sig) => { darwinEmptySignals.push([target, sig]); },
+    exec: () => ({ status: 0, stdout: '' }),
+  });
+  assert.equal(darwinEmpty.drained, false, 'macOS ps 空输出但 groupAlive=true 时严禁 fail-open');
+  assert.ok(darwinEmptySignals.some(([target, sig]) => target === -pgid && sig === 'SIGKILL'));
   const darwinUnavailable = await drainGroup(pgid, {
     platform: 'darwin', maxMs: 20, intervalMs: 10,
     kill: () => {},

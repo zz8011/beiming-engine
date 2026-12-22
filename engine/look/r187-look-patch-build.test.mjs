@@ -271,63 +271,78 @@ const wait = setInterval(() => { if (require('node:fs').existsSync(process.env.B
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('FX22-8 并发池失败中止与 allSettled 收口：单作业抛错立即中止兄弟子进程、等全部 worker 落定后才 reject，清理目录后零新增 spawn 且目录不被重建', { skip: WIN && 'POSIX 进程组测试' }, async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 's6-fx22-pool-abort-'));
-  const readyFile = path.join(dir, 'sibling.pid');
+test('FX22-8 并发池失败中止与 allSettled 收口：单作业抛错立即中止兄弟子进程、等全部 worker 落定后才 reject，清理目录后零新增 spawn 且目录不被重建', { skip: WIN && 'POSIX 进程组测试' }, async t => {
   const pidAlive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e?.code === 'EPERM'; } };
-  const started = [];
-  let spawnCount = 0, siblingSettled = false, siblingPid = null;
   const siblingScript = `const fs = require('node:fs');
 const path = require('node:path');
-const tmp = process.env.BM_READY + '.tmp';
+const [readyFile, targetDir] = process.argv.slice(1);
+const tmp = readyFile + '.tmp';
 fs.writeFileSync(tmp, String(process.pid));
-fs.renameSync(tmp, process.env.BM_READY);
-setTimeout(() => { fs.mkdirSync(path.join(process.env.BM_DIR, 'recreated-by-sibling'), { recursive: true }); }, 120);
+fs.renameSync(tmp, readyFile);
+setTimeout(() => { fs.mkdirSync(path.join(targetDir, 'recreated-by-sibling'), { recursive: true }); }, 120);
 setInterval(() => {}, 1000);`;
-  const jobs = ['fail-first', 'sibling-running', 'queued-2', 'queued-3', 'queued-4'];
-  let caught = null;
-  try {
-    try {
-      await mapPool(jobs, 2, async (job, _i, signal) => {
-        started.push(job);
-        if (job === 'fail-first') {
-          for (let step = 0; step < 250 && !fs.existsSync(readyFile); step++) {
-            await new Promise(resolve => setTimeout(resolve, 20));
-          }
-          assert.equal(fs.existsSync(readyFile), true, '兄弟子进程应在触发首错前完成就绪握手');
-          throw new Error('boom-p1-1');
-        }
-        if (signal.aborted) throw signal.reason ?? new Error('aborted');
-        spawnCount++;
+
+  for (const { label, useOnAbort } of [
+    { label: '带 onAbort: cleanupLookChildren（still.mjs 并发池路径）', useOnAbort: true },
+    { label: '不传 onAbort、纯靠 AbortSignal 传播中止（verifyShaderPatchBuild 路径）', useOnAbort: false },
+  ]) {
+    await t.test(label, async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 's6-fx22-pool-abort-'));
+      const readyFile = path.join(dir, 'sibling.pid');
+      const recreatedDir = path.join(dir, 'recreated-by-sibling');
+      const started = [];
+      let spawnCount = 0, siblingSettled = false, siblingPid = null, siblingResult = null, siblingSignalAborted = false;
+      const jobs = ['fail-first', 'sibling-running', 'queued-2', 'queued-3', 'queued-4'];
+      let caught = null;
+      try {
         try {
-          const r = await runLookChildInGroup(process.execPath, ['-e', siblingScript], {
-            env: { ...process.env, BM_READY: readyFile, BM_DIR: dir },
-            timeoutMs: 15000,
-            signal,
-          });
-          if (r.aborted || signal.aborted) throw signal.reason ?? new Error('aborted');
-          if (r.signal !== null) throw new Error(`killed by ${r.signal}`);
-        } finally {
-          if (job === 'sibling-running') {
-            siblingPid = Number(fs.readFileSync(readyFile, 'utf8'));
-            siblingSettled = true;
-          }
+          await mapPool(jobs, 2, async (job, _i, signal) => {
+            started.push(job);
+            if (job === 'fail-first') {
+              for (let step = 0; step < 250 && !fs.existsSync(readyFile); step++) {
+                await new Promise(resolve => setTimeout(resolve, 20));
+              }
+              assert.equal(fs.existsSync(readyFile), true, '兄弟子进程应在触发首错前完成就绪握手');
+              throw new Error('boom-p1-1');
+            }
+            if (signal.aborted) throw signal.reason ?? new Error('aborted');
+            spawnCount++;
+            try {
+              const r = await runLookChildInGroup(process.execPath, ['-e', siblingScript, readyFile, dir], {
+                timeoutMs: 15000,
+                signal,
+              });
+              siblingResult = r;
+              siblingSignalAborted = signal.aborted;
+              if (r.aborted || signal.aborted) throw signal.reason ?? new Error('aborted');
+              if (r.signal !== null) throw new Error(`killed by ${r.signal}`);
+            } finally {
+              if (job === 'sibling-running') {
+                siblingPid = Number(fs.readFileSync(readyFile, 'utf8'));
+                siblingSettled = true;
+              }
+            }
+          }, useOnAbort ? { onAbort: cleanupLookChildren } : {});
+        } catch (err) {
+          caught = err;
         }
-      }, { onAbort: cleanupLookChildren });
-    } catch (err) {
-      caught = err;
-    }
-    assert.match(caught?.message ?? '', /boom-p1-1/, 'mapPool 必须重抛首错');
-    assert.equal(siblingSettled, true, 'mapPool 必须在全部兄弟 worker 经 allSettled 落定后才 reject');
-    assert.deepEqual(started, ['fail-first', 'sibling-running'], '中止后队列中剩余作业不得再被拉起');
-    assert.equal(spawnCount, 1, '仅在途兄弟拉起过 1 次子进程，中止后零新增 spawn');
-    assert.ok(Number.isSafeInteger(siblingPid) && siblingPid > 0, `兄弟子进程 pid 非法：${siblingPid}`);
-    assert.equal(pidAlive(siblingPid), false, `兄弟子进程 ${siblingPid} 在 mapPool reject 时必须已被彻底清除`);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+        assert.match(caught?.message ?? '', /boom-p1-1/, 'mapPool 必须重抛首错');
+        assert.equal(siblingSettled, true, 'mapPool 必须在全部兄弟 worker 经 allSettled 落定后才 reject');
+        assert.equal(siblingSignalAborted, true, '兄弟任务必须收到 AbortSignal 中止（防止仅靠 onAbort 掩盖 ac.abort 缺失）');
+        assert.equal(siblingResult?.aborted, true, '兄弟子进程必须以 aborted=true 结束');
+        assert.equal(siblingResult?.timedOut, false, '兄弟子进程必须被即时中止而非等到 15s 超时');
+        assert.equal(fs.existsSync(recreatedDir), false, '在 rmSync(dir) 之前兄弟子进程不得落地 recreated-by-sibling');
+        assert.deepEqual(started, ['fail-first', 'sibling-running'], '中止后队列中剩余作业不得再被拉起');
+        assert.equal(spawnCount, 1, '仅在途兄弟拉起过 1 次子进程，中止后零新增 spawn');
+        assert.ok(Number.isSafeInteger(siblingPid) && siblingPid > 0, `兄弟子进程 pid 非法：${siblingPid}`);
+        assert.equal(pidAlive(siblingPid), false, `兄弟子进程 ${siblingPid} 在 mapPool reject 时必须已被彻底清除`);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+      await cleanupLookChildren();
+      await new Promise(resolve => setTimeout(resolve, 180));
+      assert.equal(spawnCount, 1, 'cleanupLookChildren 返回后不得再新增 spawn');
+      assert.equal(fs.existsSync(dir), false, '已清理的临时目录不得被残余兄弟任务重建');
+    });
   }
-  await cleanupLookChildren();
-  await new Promise(resolve => setTimeout(resolve, 180));
-  assert.equal(spawnCount, 1, 'cleanupLookChildren 返回后不得再新增 spawn');
-  assert.equal(fs.existsSync(dir), false, '已清理的临时目录不得被残余兄弟任务重建');
 });
