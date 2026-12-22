@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { parseArgs, parseTap, discover, domainOf, inScope, CliError, EXIT, NODE_TEST_V8_FLAGS, isMain, timingBoundLines, isSerialPyTest, isSerialNodeTest, unmarkedTimingTests, smallLiveTimeoutLines, smallLiveTimeoutTests, run, processGroupSnapshot, SNAPSHOT_MAX_LINES } from '../../tools/run-tests.mjs';
+import { parseArgs, parseTap, discover, domainOf, inScope, CliError, EXIT, NODE_TEST_V8_FLAGS, isMain, timingBoundLines, isSerialPyTest, isSerialNodeTest, unmarkedTimingTests, smallLiveTimeoutLines, smallLiveTimeoutTests, run, drainGroup, processGroupSnapshot, SNAPSHOT_MAX_LINES } from '../../tools/run-tests.mjs';
 import { makeRepo, runNode, RUN_TESTS, REPO, python, alive, waitFor, WIN } from './helpers.mjs';
 
 const PASS_NODE = `import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('一加一', () => assert.equal(1 + 1, 2));\ntest('字符串', () => assert.equal('北' + '冥', '北冥'));\n`;
@@ -1411,9 +1411,88 @@ process.exit(0);`;
   assert.equal(r.code, 0);
   assert.equal(r.timedOut, false);
   assert.equal(r.leaked, true, '首领正常退出后同组仍有残留进程必须记 leaked=true');
+  assert.equal(r.drainFailed, false, '强杀并确认清零后 drainFailed 必须为 false');
+  assert.deepEqual(r.remainingPids, []);
   const grandchildPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
   assert.ok(Number.isSafeInteger(grandchildPid) && grandchildPid > 0, `孙进程 pid 非法：${grandchildPid}`);
   assert.equal(alive(grandchildPid), false, `run() 返回时同组残留孙进程 ${grandchildPid} 必须已被确定性清零`);
+});
+
+test('drainGroup：显式区分僵尸(Z)与真实存活后代，持续对 -pgid 与成员 PID 发 SIGKILL，超时仍有存活进程时绝不静默宣称完成（item:2564）', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-drain-group-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const writeProc = (root, entries) => {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.mkdirSync(root, { recursive: true });
+    for (const e of entries) {
+      const pdir = path.join(root, String(e.pid));
+      fs.mkdirSync(pdir, { recursive: true });
+      fs.writeFileSync(path.join(pdir, 'stat'), `${e.pid} (${e.comm}) ${e.state} ${e.ppid} ${e.pgid} 0 0 0 0\n`);
+      fs.writeFileSync(path.join(pdir, 'cmdline'), e.cmd);
+    }
+  };
+  const pgid = 42000;
+
+  // 1) 组里仅剩僵尸进程（Z）：kill(-pgid, 0) 仍返回存活，但无真实存活成员 → 立刻判定已清空，不空转 2s
+  const procZombie = path.join(dir, 'proc-zombie');
+  writeProc(procZombie, [{ pid: 42001, ppid: 1, pgid, state: 'Z', comm: 'node', cmd: '' }]);
+  const zSignals = [];
+  const zRes = await drainGroup(pgid, {
+    platform: 'linux', procRoot: procZombie, maxMs: 1500, intervalMs: 10,
+    kill: (target, sig) => { zSignals.push([target, sig]); },
+  });
+  assert.deepEqual(zRes, { drained: true, hadLive: false, remaining: [] });
+  assert.deepEqual(zSignals, [[-pgid, 0]], '仅剩僵尸时不发多余 SIGKILL');
+
+  // 2) 组里有真实存活后代（S）+ 僵尸（Z）：同时对 -pgid 与存活 PID 发 SIGKILL，直到真实存活成员退出
+  const procLiveThenExit = path.join(dir, 'proc-live');
+  writeProc(procLiveThenExit, [
+    { pid: 42002, ppid: 1, pgid, state: 'Z', comm: 'old', cmd: '' },
+    { pid: 42003, ppid: 1, pgid, state: 'S', comm: 'chromium', cmd: 'chromium\0--headless' },
+  ]);
+  const liveSignals = [];
+  const liveRes = await drainGroup(pgid, {
+    platform: 'linux', procRoot: procLiveThenExit, maxMs: 1500, intervalMs: 10,
+    kill: (target, sig) => {
+      liveSignals.push([target, sig]);
+      if (sig === 'SIGKILL' && target === 42003) {
+        // 收到对精确成员 PID 的 SIGKILL 后，42003 变为僵尸 Z（模拟尚未被 init 回收的孤儿）
+        writeProc(procLiveThenExit, [
+          { pid: 42002, ppid: 1, pgid, state: 'Z', comm: 'old', cmd: '' },
+          { pid: 42003, ppid: 1, pgid, state: 'Z', comm: 'chromium', cmd: '' },
+        ]);
+      }
+    },
+  });
+  assert.deepEqual(liveRes, { drained: true, hadLive: true, remaining: [] });
+  assert.ok(liveSignals.some(([target, sig]) => target === -pgid && sig === 'SIGKILL'), '必须向 -pgid 发 SIGKILL');
+  assert.ok(liveSignals.some(([target, sig]) => target === 42003 && sig === 'SIGKILL'), '必须向枚举到的存活成员 PID 发 SIGKILL');
+
+  // 3) 超时后仍有真实存活进程（如 D 态不可中断或拒绝退出）：绝不静默宣称完成，必须返回 drained=false 与残留 PID 列表
+  const procStuck = path.join(dir, 'proc-stuck');
+  writeProc(procStuck, [{ pid: 42009, ppid: 1, pgid, state: 'D', comm: 'gpu-worker', cmd: 'gpu-worker\0--stuck' }]);
+  const stuckRes = await drainGroup(pgid, {
+    platform: 'linux', procRoot: procStuck, maxMs: 30, intervalMs: 10,
+    kill: () => {},
+  });
+  assert.equal(stuckRes.drained, false, '仍有真实存活后代时不得宣称清理完成');
+  assert.equal(stuckRes.hadLive, true);
+  assert.deepEqual(stuckRes.remaining.map(p => [p.pid, p.state]), [[42009, 'D']]);
+
+  // 4) 非 Linux（如 macOS）走 ps 解析，区分 Z+ 僵尸与存活进程；ps 不可用且组仍活时同样 Fail-Closed 返回 drained=false
+  const darwinZombie = await drainGroup(pgid, {
+    platform: 'darwin', maxMs: 30, intervalMs: 10,
+    kill: () => {},
+    exec: () => ({ status: 0, stdout: `42010 1 ${pgid} Z+ (node)\n` }),
+  });
+  assert.deepEqual(darwinZombie, { drained: true, hadLive: false, remaining: [] });
+  const darwinUnavailable = await drainGroup(pgid, {
+    platform: 'darwin', maxMs: 20, intervalMs: 10,
+    kill: () => {},
+    exec: () => ({ status: 1, stdout: '', error: new Error('ps missing') }),
+  });
+  assert.equal(darwinUnavailable.drained, false, '/proc 与 ps 均不可读且进程组仍存活时不得静默宣称完成');
+  assert.equal(darwinUnavailable.remaining[0].pid, pgid);
 });
 
 // ───────────────────────── #863：native 域静默挂满整组时限 ─────────────────────────

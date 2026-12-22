@@ -147,10 +147,19 @@ function versionGate(core, loads, topology) {
   return { revisions, moduleLoads, versionGatePass: ok, error };
 }
 
-export async function shootLookPage(browser, site, rev, mode, names, warnings) {
+export async function shootLookPage(browser, site, rev, mode, names, warnings, signal = null) {
+  if (signal?.aborted) throw signal.reason ?? new Error(`r${rev} 页面请求在启动前已中止`);
   const pkg = packageName(rev, site.topology), prefix = `/node_modules/${pkg}/`;
   const roots = { modulesRoot: fs.realpathSync(path.join(ROOT, 'node_modules')), packageRoot: fs.realpathSync(path.join(ROOT, 'node_modules', pkg)), prefix };
   const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: 1 });
+  const onAbort = () => { void page.close().catch(() => { /* 中止关闭 */ }); };
+  if (signal) {
+    if (signal.aborted) {
+      onAbort();
+      throw signal.reason ?? new Error(`r${rev} 页面请求在建页后已中止`);
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
   const loads = new Set(), served = new Set(), origin = new URL(site.url).origin;
   const inflight = new Set();
   let auditError, drained;
@@ -213,6 +222,7 @@ export async function shootLookPage(browser, site, rev, mode, names, warnings) {
     r.loads = [...loads];
     return r;
   } finally {
+    signal?.removeEventListener('abort', onAbort);
     detach();
     await page.close().catch(() => { /* 页面已关闭或崩溃 */ });
   }
@@ -266,7 +276,7 @@ function forceCleanupAllSync() {
     try { s.server?.close?.(); } catch { /* 服务已关闭 */ }
   }
   ACTIVE_SESSIONS.clear();
-  for (const child of ACTIVE_CHILDREN) killGroupSync(child, 'SIGKILL');
+  for (const entry of ACTIVE_CHILDREN) killGroupSync(entry.child, 'SIGKILL');
   ACTIVE_CHILDREN.clear();
 }
 
@@ -316,25 +326,55 @@ async function closeServerBounded(server, timeoutMs = 5000) {
   }
 }
 
-// 在独立进程组中异步运行子进程：正常结束时核对进程组零残留；超时、退出或信号中断时确定性清零整棵进程树后再返回
-export function runLookChildInGroup(cmd, args, { cwd = ROOT, env = process.env, timeoutMs = 300000 } = {}) {
+// 有界并发池（fail-fast + allSettled 收口）：任一路失败后立即触发中止并回收兄弟任务，等全部 worker 完全落定后再重抛首错
+export async function mapPool(items, concurrency, fn, { onAbort } = {}) {
+  const results = new Array(items.length);
+  if (!items.length) return results;
+  const workers = Math.max(1, Math.min(items.length, concurrency));
+  const ac = new AbortController();
+  let cursor = 0, hasError = false, firstError = null;
+  await Promise.allSettled(Array.from({ length: workers }, async () => {
+    while (!ac.signal.aborted && cursor < items.length) {
+      const i = cursor++;
+      try {
+        results[i] = await fn(items[i], i, ac.signal);
+      } catch (err) {
+        if (!hasError) {
+          hasError = true;
+          firstError = err;
+          ac.abort(err);
+          try { await onAbort?.(err); } catch { /* 中止清理不覆盖首错 */ }
+        }
+        break;
+      }
+    }
+  }));
+  if (hasError) throw firstError;
+  return results;
+}
+
+// 在独立进程组中异步运行子进程：支持外部 AbortSignal 中止；正常结束时核对进程组零残留；超时、中止、退出或信号中断时确定性清零整棵进程树后再返回
+export function runLookChildInGroup(cmd, args, { cwd = ROOT, env = process.env, timeoutMs = 300000, signal = null } = {}) {
+  if (signal?.aborted) {
+    return Promise.resolve({ status: null, signal: 'SIGKILL', timedOut: false, leaked: false, aborted: true, error: null, stdout: '', stderr: '' });
+  }
   return new Promise(resolve => {
     const child = spawn(cmd, args, { cwd, env, windowsHide: true, detached: !WIN, stdio: ['ignore', 'pipe', 'pipe'] });
-    ACTIVE_CHILDREN.add(child);
-    ensureCleanupHooks();
     const stdoutChunks = [], stderrChunks = [];
     child.stdout?.on('data', d => stdoutChunks.push(d));
     child.stderr?.on('data', d => stderrChunks.push(d));
-    let timedOut = false, settled = false, timer = null, hard = null, spawnError = null;
-    const finish = async (code, signal, forced) => {
+    let timedOut = false, aborted = false, settled = false, timer = null, hard = null, abortHard = null, spawnError = null;
+    const finish = async (code, exitSignal, forced) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       clearTimeout(hard);
-      ACTIVE_CHILDREN.delete(child);
+      clearTimeout(abortHard);
+      signal?.removeEventListener('abort', abort);
+      ACTIVE_CHILDREN.delete(entry);
       let leaked = forced;
       if (!WIN && child.pid) {
-        if (timedOut) {
+        if (timedOut || aborted) {
           await drainGroup(child.pid);
         } else if (groupAlive(child.pid)) {
           leaked = true;
@@ -343,11 +383,29 @@ export function runLookChildInGroup(cmd, args, { cwd = ROOT, env = process.env, 
       }
       releaseCleanupHooksIfIdle();
       resolve({
-        status: code, signal, timedOut, leaked, error: spawnError,
+        status: code, signal: exitSignal, timedOut, leaked, aborted, error: spawnError,
         stdout: Buffer.concat(stdoutChunks).toString('utf8'),
         stderr: Buffer.concat(stderrChunks).toString('utf8'),
       });
     };
+    const abort = () => {
+      if (settled || aborted) return;
+      aborted = true;
+      killGroupSync(child, 'SIGKILL');
+      abortHard = setTimeout(() => {
+        killGroupSync(child, 'SIGKILL');
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        void finish(child.exitCode, child.signalCode, true);
+      }, 1500);
+    };
+    const entry = { child, abort };
+    ACTIVE_CHILDREN.add(entry);
+    ensureCleanupHooks();
+    if (signal) {
+      if (signal.aborted) abort();
+      else signal.addEventListener('abort', abort, { once: true });
+    }
     if (timeoutMs > 0) {
       timer = setTimeout(() => {
         timedOut = true;
@@ -361,15 +419,15 @@ export function runLookChildInGroup(cmd, args, { cwd = ROOT, env = process.env, 
       }, timeoutMs);
     }
     child.on('error', e => { spawnError = e; });
-    child.on('exit', () => { if (timedOut) killGroupSync(child, 'SIGKILL'); });
-    child.on('close', (code, signal) => { void finish(code, signal, false); });
+    child.on('exit', () => { if (timedOut || aborted) killGroupSync(child, 'SIGKILL'); });
+    child.on('close', (code, exitSignal) => { void finish(code, exitSignal, false); });
   });
 }
 
 export async function cleanupLookChildren() {
   const leftovers = [...ACTIVE_CHILDREN];
-  for (const child of leftovers) killGroupSync(child, 'SIGKILL');
-  await Promise.all(leftovers.map(child => drainGroup(child.pid)));
+  for (const entry of leftovers) entry.abort();
+  await Promise.all(leftovers.map(entry => drainGroup(entry.child.pid)));
   ACTIVE_CHILDREN.clear();
   releaseCleanupHooksIfIdle();
 }
@@ -516,17 +574,12 @@ export function verifyShaderPatchBuild({ corruptions = [null], builds, concurren
     for (let j = 0; j < site.revisions.length; j++) {
       const rev = site.revisions[j];
       const prefix = `/node_modules/${packageName(rev, site.topology)}/`;
-      let cursor = 0;
-      await Promise.all(Array.from({ length: workers }, async () => {
-        while (cursor < corruptions.length) {
-          const i = cursor++;
-          const corrupt = corruptions[i];
-          const result = await shootLookPage(browser, site, rev, 'patch', corrupt ? [corrupt] : [], []);
-          if (result.auditError || result.revision !== String(rev) || ![CORE, OUTPUT_PASS].every(file => result.loads.includes(prefix + file)))
-            throw new Error(result.auditError ?? `env.three-revision-mismatch：FX22 r${rev}`);
-          grid[i][j] = result;
-        }
-      }));
+      await mapPool(corruptions, workers, async (corrupt, i, signal) => {
+        const result = await shootLookPage(browser, site, rev, 'patch', corrupt ? [corrupt] : [], [], signal);
+        if (result.auditError || result.revision !== String(rev) || ![CORE, OUTPUT_PASS].every(file => result.loads.includes(prefix + file)))
+          throw new Error(result.auditError ?? `env.three-revision-mismatch：FX22 r${rev}`);
+        grid[i][j] = result;
+      });
     }
     const runs = corruptions.map((corrupt, i) => {
       const results = grid[i];

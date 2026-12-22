@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
-import { verifyShaderPatchBuild, runLookChildInGroup, cleanupLookChildren } from './r187-look-regression.mjs';
+import { verifyShaderPatchBuild, runLookChildInGroup, cleanupLookChildren, mapPool } from './r187-look-regression.mjs';
 import { CORRUPTIONS } from './r187-look-regression.scene.mjs';
 import { browserOk } from '../../tests/ci/browser.mjs';
 import { PATCH_TAG, patchMiss } from '../render/lib/patch-check.mjs';
@@ -23,31 +23,21 @@ const browserOnly = { skip: browserOk ? false : '没有无头 Chromium' };
 
 test.after(cleanupLookChildren);
 
-async function mapPool(items, concurrency, fn) {
-  const results = new Array(items.length);
-  const workers = Math.max(1, Math.min(items.length, concurrency));
-  let cursor = 0;
-  await Promise.all(Array.from({ length: workers }, async () => {
-    while (cursor < items.length) {
-      const i = cursor++;
-      results[i] = await fn(items[i], i);
-    }
-  }));
-  return results;
-}
-
-// 用正式的出图命令渲夹具影片的第 0 帧：退出码、报错、留没留图、进程组零残留
+// 用正式的出图命令渲夹具影片的第 0 帧：退出码、报错、留没留图、进程组零残留；外部中止或被信号强杀时立即抛错阻止继续拉起新子进程
 const stillIn = (dir, t) => {
   const counts = { 1: 0, 4: 0 };
   t.after(() => t.diagnostic(`${dual ? 'dual' : 'single'} ${t.name.split(' ')[0]} stills: ${counts[1]} at 1 sample, ${counts[4]} at 4 samples`));
-  return async (name, query, ...more) => {
+  return async (name, query, { signal = null, more = [] } = {}) => {
+    if (signal?.aborted) throw signal.reason ?? new Error(`${name}（${query}）已中止，不再拉起子进程`);
     const out = path.join(dir, name);
     const r = await runLookChildInGroup(
       process.execPath,
       [path.join(ROOT, 'engine/render/still.mjs'), 'engine/look/fixtures/patch-miss', '--frame', '0', '--size', '320x240', '--out', out, ...(query ? ['--query', query] : []), ...more],
-      { cwd: ROOT, timeoutMs: 300000 },
+      { cwd: ROOT, timeoutMs: 300000, signal },
     );
+    if (r.aborted || signal?.aborted) throw signal?.reason ?? new Error(`${name}（${query}）子进程已中止（signal=${r.signal}）`);
     assert.equal(r.timedOut, false, `${name}（${query}）子进程超时：${r.stderr.slice(-400)}`);
+    assert.equal(r.signal, null, `${name}（${query}）子进程被信号 ${r.signal} 异常终止：${r.stderr.slice(-400)}`);
     assert.equal(r.leaked, false, `${name}（${query}）结束后进程组仍有残留进程（浏览器/服务器未关闭）`);
     counts[more.includes('--samples') ? more[more.indexOf('--samples') + 1] : 1]++;
     return { status: r.status, stderr: r.stderr, png: fs.existsSync(path.join(out, 'f000000.png')), file: path.join(out, 'f000000.png') };
@@ -132,7 +122,7 @@ test('FX22-4 构建命令：夹具影片不改时正常出图；改错一段片�
       ...okJobs.map(([name, query, ...more]) => ({ name, query, more })),
       ...failJobs.map(([name, query, , ...more]) => ({ name, query, more })),
     ];
-    const ran = new Map(await mapPool(allJobs, STILL_CONCURRENCY, async j => [j.name, await still(j.name, j.query, ...j.more)]));
+    const ran = new Map(await mapPool(allJobs, STILL_CONCURRENCY, async (j, _i, signal) => [j.name, await still(j.name, j.query, { signal, more: j.more })], { onAbort: cleanupLookChildren }));
 
     const ok = ran.get('ok');
     assert.deepEqual([ok.status, ok.png], [0, true], `夹具影片本身要能出图：${ok.stderr}`);
@@ -172,7 +162,7 @@ test('FX22-6 CSP 正文核验与同源 iframe Blob：两版在单采样和四倍
       { key: `${rev}-${samples}-clean`, query: `three=${rev}&`, samples },
       { key: `${rev}-${samples}-forge`, query: `three=${rev}&csp=1&forge=1&patch=frame-other`, samples },
     ]);
-    const ran = new Map(await mapPool(jobs, STILL_CONCURRENCY, async j => [j.key, await still(j.key, j.query, '--samples', String(j.samples))]));
+    const ran = new Map(await mapPool(jobs, STILL_CONCURRENCY, async (j, _i, signal) => [j.key, await still(j.key, j.query, { signal, more: ['--samples', String(j.samples)] })], { onAbort: cleanupLookChildren }));
     for (const { rev, samples } of combos) {
       await t.test(`r${rev} ×${samples} CSP 下主文档导入同源 iframe 创建的补丁`, () => {
         const miss = ran.get(`${rev}-${samples}-frame-blob`);
@@ -214,7 +204,7 @@ test('FX22-5 构建命令（四审两项与交付前红队四项）：材质参�
       }
     }
     jobs.push(['blob', 'probe=id-callback&when=swallow&mute=1&patch=blob']);
-    const ran = new Map(await mapPool(jobs, STILL_CONCURRENCY, async ([name, query, ...more]) => [name, await still(name, query, ...more)]));
+    const ran = new Map(await mapPool(jobs, STILL_CONCURRENCY, async ([name, query, ...more], _i, signal) => [name, await still(name, query, { signal, more })], { onAbort: cleanupLookChildren }));
 
     for (const rev of revisions) {
       const ok = ran.get('ok' + rev);
@@ -279,4 +269,65 @@ const wait = setInterval(() => { if (require('node:fs').existsSync(process.env.B
     const leakGrandchild = Number(fs.readFileSync(leakPidFile, 'utf8'));
     assert.equal(pidAlive(leakGrandchild), false, `残留检出并清理后孙进程 ${leakGrandchild} 必须已彻底退出`);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('FX22-8 并发池失败中止与 allSettled 收口：单作业抛错立即中止兄弟子进程、等全部 worker 落定后才 reject，清理目录后零新增 spawn 且目录不被重建', { skip: WIN && 'POSIX 进程组测试' }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 's6-fx22-pool-abort-'));
+  const readyFile = path.join(dir, 'sibling.pid');
+  const pidAlive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e?.code === 'EPERM'; } };
+  const started = [];
+  let spawnCount = 0, siblingSettled = false, siblingPid = null;
+  const siblingScript = `const fs = require('node:fs');
+const path = require('node:path');
+const tmp = process.env.BM_READY + '.tmp';
+fs.writeFileSync(tmp, String(process.pid));
+fs.renameSync(tmp, process.env.BM_READY);
+setTimeout(() => { fs.mkdirSync(path.join(process.env.BM_DIR, 'recreated-by-sibling'), { recursive: true }); }, 120);
+setInterval(() => {}, 1000);`;
+  const jobs = ['fail-first', 'sibling-running', 'queued-2', 'queued-3', 'queued-4'];
+  let caught = null;
+  try {
+    try {
+      await mapPool(jobs, 2, async (job, _i, signal) => {
+        started.push(job);
+        if (job === 'fail-first') {
+          for (let step = 0; step < 250 && !fs.existsSync(readyFile); step++) {
+            await new Promise(resolve => setTimeout(resolve, 20));
+          }
+          assert.equal(fs.existsSync(readyFile), true, '兄弟子进程应在触发首错前完成就绪握手');
+          throw new Error('boom-p1-1');
+        }
+        if (signal.aborted) throw signal.reason ?? new Error('aborted');
+        spawnCount++;
+        try {
+          const r = await runLookChildInGroup(process.execPath, ['-e', siblingScript], {
+            env: { ...process.env, BM_READY: readyFile, BM_DIR: dir },
+            timeoutMs: 15000,
+            signal,
+          });
+          if (r.aborted || signal.aborted) throw signal.reason ?? new Error('aborted');
+          if (r.signal !== null) throw new Error(`killed by ${r.signal}`);
+        } finally {
+          if (job === 'sibling-running') {
+            siblingPid = Number(fs.readFileSync(readyFile, 'utf8'));
+            siblingSettled = true;
+          }
+        }
+      }, { onAbort: cleanupLookChildren });
+    } catch (err) {
+      caught = err;
+    }
+    assert.match(caught?.message ?? '', /boom-p1-1/, 'mapPool 必须重抛首错');
+    assert.equal(siblingSettled, true, 'mapPool 必须在全部兄弟 worker 经 allSettled 落定后才 reject');
+    assert.deepEqual(started, ['fail-first', 'sibling-running'], '中止后队列中剩余作业不得再被拉起');
+    assert.equal(spawnCount, 1, '仅在途兄弟拉起过 1 次子进程，中止后零新增 spawn');
+    assert.ok(Number.isSafeInteger(siblingPid) && siblingPid > 0, `兄弟子进程 pid 非法：${siblingPid}`);
+    assert.equal(pidAlive(siblingPid), false, `兄弟子进程 ${siblingPid} 在 mapPool reject 时必须已被彻底清除`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  await cleanupLookChildren();
+  await new Promise(resolve => setTimeout(resolve, 180));
+  assert.equal(spawnCount, 1, 'cleanupLookChildren 返回后不得再新增 spawn');
+  assert.equal(fs.existsSync(dir), false, '已清理的临时目录不得被残余兄弟任务重建');
 });

@@ -163,17 +163,61 @@ export const mdCell = s => String(s ?? '').replace(/\|/g, '\\|').replace(/\r?\n/
 const live = new Set();
 const realSetTimeout = globalThis.setTimeout;
 let exitCleanupRegistered = false;
-function groupAlive(pid) {
-  if (process.platform === 'win32' || !pid) return false;
-  try { process.kill(-pid, 0); return true; } catch (e) { return e?.code === 'EPERM'; }
+const isZombieOrDead = state => typeof state === 'string' && /^[ZXx]/.test(state);
+function groupAlive(pid, kill = (p, s) => process.kill(p, s)) {
+  if (!pid) return false;
+  try { kill(-pid, 0); return true; } catch (e) { return e?.code === 'EPERM'; }
 }
-async function drainGroup(pid, maxMs = 2000) {
-  if (!groupAlive(pid)) return;
-  try { process.kill(-pid, 'SIGKILL'); } catch { /* 组已空 */ }
-  const deadline = Date.now() + maxMs;
-  while (Date.now() < deadline && groupAlive(pid)) {
-    await new Promise(resolve => realSetTimeout(resolve, 20));
+function inspectGroup(pgid, { platform = process.platform, procRoot = '/proc', exec = spawnSync } = {}) {
+  if (platform === 'win32' || !Number.isInteger(pgid) || pgid <= 0) return [];
+  if (platform === 'linux') {
+    const proc = procGroup(pgid, procRoot);
+    if (proc !== null) return proc;
   }
+  return psGroupRaw(pgid, exec);
+}
+// 确定性清零独立进程组：显式区分真实存活（非 Z/X 僵尸）组员与孤儿僵尸；只要仍有真实存活成员，持续对 -pgid 与各成员 PID 发 SIGKILL，
+// 超时仍存存活进程时绝不静默宣称完成，返回 { drained: false, hadLive, remaining } 供调用方显式告警与判失败。
+export async function drainGroup(pid, opts = {}) {
+  const {
+    maxMs = 2000,
+    intervalMs = 20,
+    platform = process.platform,
+    procRoot = '/proc',
+    exec = spawnSync,
+    kill = (p, s) => process.kill(p, s),
+  } = typeof opts === 'number' ? { maxMs: opts } : opts;
+  if (platform === 'win32' || !Number.isInteger(pid) || pid <= 0) return { drained: true, hadLive: false, remaining: [] };
+  const probe = () => {
+    if (!groupAlive(pid, kill)) return { alive: false, live: [], unknown: false };
+    const members = inspectGroup(pid, { platform, procRoot, exec });
+    if (members === null) return { alive: true, live: [], unknown: true };
+    const liveMembers = members.filter(p => !isZombieOrDead(p.state));
+    if (!liveMembers.length) return { alive: false, live: [], unknown: false };
+    return { alive: true, live: liveMembers, unknown: false };
+  };
+  let state = probe();
+  if (!state.alive) return { drained: true, hadLive: false, remaining: [] };
+  const hadLive = true;
+  const deadline = Date.now() + maxMs;
+  while (state.alive) {
+    try { kill(-pid, 'SIGKILL'); } catch { /* 组已空 */ }
+    for (const p of state.live) {
+      try { kill(p.pid, 'SIGKILL'); } catch { /* 进程已退出 */ }
+    }
+    if (Date.now() >= deadline) {
+      state = probe();
+      break;
+    }
+    await new Promise(resolve => realSetTimeout(resolve, intervalMs));
+    state = probe();
+  }
+  const remaining = !state.alive
+    ? []
+    : state.live.length
+      ? state.live
+      : [{ pid, ppid: 0, state: '?', cmd: '(进程组仍存活且 /proc 与 ps 不可读)' }];
+  return { drained: !state.alive, hadLive, remaining };
 }
 function ensureExitCleanup() {
   if (exitCleanupRegistered) return;
@@ -288,10 +332,10 @@ function procGroup(pgid, procRoot) {
   return out;
 }
 
-// macOS 等没有 /proc 的 POSIX：ps 列全表（进程号、父进程号、进程组号、状态、命令行），按进程组号筛。ps 不在、超时或读不出都交回空数组
-function psGroup(pgid, exec) {
+// macOS 等没有 /proc 的 POSIX：ps 列全表（进程号、父进程号、进程组号、状态、命令行），按进程组号筛。ps 不在、超时或读不出交回 null
+function psGroupRaw(pgid, exec) {
   const r = exec('ps', ['-axo', 'pid=,ppid=,pgid=,stat=,args='], { encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
-  if (r.error || r.status !== 0 || typeof r.stdout !== 'string') return [];
+  if (r.error || r.status !== 0 || typeof r.stdout !== 'string') return null;
   const out = [];
   for (const line of r.stdout.split('\n')) {
     const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
@@ -299,6 +343,7 @@ function psGroup(pgid, exec) {
   }
   return out;
 }
+function psGroup(pgid, exec) { return psGroupRaw(pgid, exec) ?? []; }
 
 // → 一段以换行结尾、行数与字符数有上限的文本；没有可报的（Windows、进程组号无效、组已空、读不到）交回空串。
 // 测试可以注入 platform、procRoot（假的 /proc 目录）与 exec（ps 的替身）
@@ -328,7 +373,7 @@ export function run(cmd, args, opts = {}) {
         cwd, env, windowsHide: true, detached: process.platform !== 'win32',
         stdio: [input == null ? 'ignore' : 'pipe', mode(stdout), mode(stderr)],
       });
-    } catch (error) { resolve({ code: null, signal: null, timedOut: false, leaked: false, stdout: '', stderr: '', durationMs: 0, error }); return; }
+    } catch (error) { resolve({ code: null, signal: null, timedOut: false, leaked: false, drainFailed: false, remainingPids: [], stdout: '', stderr: '', durationMs: 0, error }); return; }
     live.add(child);
     ensureExitCleanup();
     const out = [], err = [];
@@ -347,18 +392,23 @@ export function run(cmd, args, opts = {}) {
       if (settled) return;
       settled = true;
       clearTimeout(timer); clearTimeout(hard); live.delete(child);
-      // 进程组里还有孙进程（例如测试启动后没关的浏览器、服务器）：记为残留、强杀整组并等其彻底清空后再结算
-      let leaked = forced;
+      // 进程组里还有真实存活的孙进程（例如测试启动后没关的浏览器、服务器）：记为残留、强杀整组并核验非僵尸存活成员归零；超时仍有存活进程时显式打印 PID 并标 drainFailed
+      let leaked = forced, drainFailed = false, remainingPids = [];
       if (process.platform !== 'win32' && child.pid) {
-        if (timedOut) {
-          await drainGroup(child.pid);
-        } else if (groupAlive(child.pid)) {
+        const drain = await drainGroup(child.pid);
+        if (!timedOut && (drain.hadLive || !drain.drained)) leaked = true;
+        if (!drain.drained) {
           leaked = true;
-          await drainGroup(child.pid);
+          drainFailed = true;
+          remainingPids = drain.remaining.map(p => p.pid);
+          const detail = drain.remaining.map(p => `${p.pid}(${p.state}${p.cmd ? ' ' + p.cmd : ''})`).join(', ');
+          const note = `\n⚠ 进程组 ${child.pid} 清理未完成：仍有存活进程未退出 [${detail}]\n`;
+          if (stderr === 'capture' || stderr === 'pipe') err.push(Buffer.from(note));
+          if (stderr === 'inherit' || stderr === 'pipe') process.stderr.write(note);
         }
       }
       resolve({
-        code, signal, timedOut, leaked, error: spawnError, durationMs: Date.now() - t0,
+        code, signal, timedOut, leaked, drainFailed, remainingPids, error: spawnError, durationMs: Date.now() - t0,
         stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8'),
       });
     };
@@ -779,7 +829,7 @@ async function runNodeSuite(s, ctx, { serial = false } = {}) {
   flushBuffered(s, r, ctx);
   const { counts, failures } = parseTap(r.stdout);
   return {
-    code: r.code, timedOut: r.timedOut, leaked: r.leaked, durationMs: r.durationMs, failures, spawnError: r.error,
+    code: r.code, timedOut: r.timedOut, leaked: r.leaked, drainFailed: r.drainFailed, remainingPids: r.remainingPids, durationMs: r.durationMs, failures, spawnError: r.error,
     counts: { tests: counts.tests ?? 0, pass: counts.pass ?? 0, fail: (counts.fail ?? 0) + (counts.cancelled ?? 0), skipped: counts.skipped ?? 0, todo: counts.todo ?? 0 },
   };
 }
@@ -836,7 +886,7 @@ async function runPythonBatch(files, ctx, { timeoutMs, stderrMode, sharded, labe
     if (code === 0 || code === null) code = 1;
   }
   return {
-    code, signal: r.signal, timedOut: r.timedOut, leaked: r.leaked, durationMs: r.durationMs,
+    code, signal: r.signal, timedOut: r.timedOut, leaked: r.leaked, drainFailed: r.drainFailed, remainingPids: r.remainingPids, durationMs: r.durationMs,
     failures, spawnError: r.error, noTests, stderr: r.stderr, pre,
     counts: { tests, pass: Math.max(0, tests - failed - skipped), fail: failCount, skipped, todo: 0 },
   };
@@ -1356,7 +1406,7 @@ async function runPythonSuite(s, ctx) {
   };
   await Promise.all(Array.from({ length: workers }, () => worker()));
   if (ctx.isInterrupted?.()) {
-    return { code: null, timedOut: false, leaked: false, durationMs: Date.now() - t0, failures: [], spawnError: null, noTests: false, counts: { tests: 0, pass: 0, fail: 0, skipped: 0, todo: 0 } };
+    return { code: null, timedOut: false, leaked: false, drainFailed: false, remainingPids: [], durationMs: Date.now() - t0, failures: [], spawnError: null, noTests: false, counts: { tests: 0, pass: 0, fail: 0, skipped: 0, todo: 0 } };
   }
 
   const completed = results.filter(Boolean);
@@ -1376,12 +1426,14 @@ async function runPythonSuite(s, ctx) {
     failures.push(...r.failures);
   }
   const leaked = completed.some(r => r.leaked);
+  const drainFailed = completed.some(r => r.drainFailed);
+  const remainingPids = [...new Set(completed.flatMap(r => r.remainingPids ?? []))];
   const spawnError = completed.find(r => r.spawnError)?.spawnError || null;
   const noTests = !allTimedOut && !spawnError && coveredFiles === s.files.length && counts.tests === 0 && completed.every(r => r.noTests);
   const badShard = completed.find(r => r.code !== 0 && !r.noTests);
   const code = allTimedOut || spawnError ? null : badShard ? (badShard.code ?? 1) : noTests ? 5 : 0;
   return {
-    code, timedOut: allTimedOut, leaked, durationMs: Date.now() - t0, failures, spawnError, noTests, counts,
+    code, timedOut: allTimedOut, leaked, drainFailed, remainingPids, durationMs: Date.now() - t0, failures, spawnError, noTests, counts,
   };
 }
 
@@ -1470,7 +1522,8 @@ function mergeResults(a, b) {
   const bad = [a, b].find(r => r.code !== 0 && !r.noTests);
   return {
     code: a.timedOut || b.timedOut ? null : bad ? bad.code : a.noTests && b.noTests ? 5 : 0,
-    timedOut: a.timedOut || b.timedOut, leaked: a.leaked || b.leaked, durationMs: a.durationMs + b.durationMs,
+    timedOut: a.timedOut || b.timedOut, leaked: a.leaked || b.leaked, drainFailed: Boolean(a.drainFailed || b.drainFailed),
+    remainingPids: [...new Set([...(a.remainingPids ?? []), ...(b.remainingPids ?? [])])], durationMs: a.durationMs + b.durationMs,
     failures: [...a.failures, ...b.failures], spawnError: a.spawnError || b.spawnError, noTests: Boolean(a.noTests && b.noTests), counts,
   };
 }
@@ -1625,6 +1678,7 @@ export async function main(argv = process.argv.slice(2)) {
     Object.assign(s, { exitCode: r.code, durationMs: r.durationMs, counts: r.counts, failures: r.failures });
     s.skipReason = null;
     if (r.timedOut) { s.status = 'timeout'; s.skipReason = `超过 ${ctx.timeoutMs(s) / 1000} 秒没有结束，已结束整棵进程树（可能有没关闭的服务器、子进程或定时器）`; }
+    else if (r.drainFailed) { s.status = 'fail'; s.skipReason = `进程组清理未完成，仍有存活进程未退出（PID: ${(r.remainingPids ?? []).join(', ') || 'unknown'}）`; }
     else if (r.spawnError) { s.status = 'fail'; s.skipReason = `启动失败：${r.spawnError.message}`; }
     else if (r.noTests && (ctx.grep || ctx.skipGrep.length)) s.status = 'pass';   // 按名字筛选后这一组没有要跑的，不算失败
     else if (r.noTests) { s.status = 'fail'; s.skipReason = '有测试文件，但一个测试也没加载到（类要继承 unittest.TestCase，方法名以 test 开头）'; }
@@ -1637,7 +1691,8 @@ export async function main(argv = process.argv.slice(2)) {
         ? `缺 npm 依赖 ${s.missingDeps.join('、')}：在仓库根目录运行 npm ci（按 package-lock.json 安装）`
         : `Python 解释器 ${ctx.python()?.label}（${ctx.python()?.version}）缺 ${s.missingDeps.join('、')}：运行 beiming setup，或 <python> -m pip install -r requirements.txt；也可以用 BEIMING_PYTHON / BEIMING_PY / PYTHON 指向已经装好 requirements 的解释器`;
     }
-    if (r.leaked) warnings.push(`${s.id} 结束后进程组里还有残留进程（已强制结束）：检查测试里启动的浏览器、服务器、子进程有没有关闭`);
+    if (r.drainFailed) warnings.push(`${s.id} 结束后进程组清理未完成，仍有存活进程未退出（PID: ${(r.remainingPids ?? []).join(', ') || 'unknown'}）`);
+    else if (r.leaked) warnings.push(`${s.id} 结束后进程组里还有残留进程（已强制结束）：检查测试里启动的浏览器、服务器、子进程有没有关闭`);
     if (s.status !== 'pass' && opts.bail) stop = true;
   };
   const runOne = async s => {
