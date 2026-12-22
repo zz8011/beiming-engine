@@ -1,0 +1,712 @@
+// @beiming/lookdev-loop Slice 2B 单元测试：零 Playwright CDP + 隔离外部驱动 + MCP stdio + S2A P2 收口（MIT，零依赖）。
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import {
+  captureExternalProcessDriver,
+  captureWebgpuUrlCdp,
+  composeContactSheet,
+  computeSsim,
+  decodePng,
+  DEFAULT_CHANNELS,
+  encodePng,
+  evaluateLookdevGate,
+  MAX_PATH_OR_URL_LEN,
+  resolveSafeWorkspacePath,
+  runLookdevCapture,
+  validateCaptureRequest,
+} from './index.mjs';
+import { SLOT_HEIGHT, SLOT_WIDTH } from './contact-sheet.mjs';
+
+const PKG_DIR = path.dirname(fileURLToPath(import.meta.url));
+const MCP_SERVER_PATH = path.join(PKG_DIR, 'mcp-server.mjs');
+const NAME_FILTERED = process.execArgv.some((a) => /^--test-(name|skip)-pattern/.test(a));
+const POS_SAMPLES = ['POS-CDP-MOCK', 'POS-EXT-BOB', 'POS-EXT-BLENDER', 'POS-MCP-NDJSON', 'POS-MCP-CONTENT-LENGTH', 'POS-S2A-P2-CLOSURE', 'POS-SYMLINKED-TMPDIR-5X'];
+const NEG_SAMPLES = [
+  'NEG-DRV-1-UNAVAILABLE-AND-MISSING-CHANNEL',
+  'NEG-DRV-2-TIMEOUT-KILL',
+  'NEG-DRV-3-EXIT-AND-CORRUPT-PNG',
+  'NEG-DRV-4-PROTOCOL-LEN-WIN-SYMLINK',
+  'NEG-DRV-5-STALE-OUTPUT-CLEANUP',
+  'NEG-DRV-6-MCP-STDIO-ERRORS',
+  'NEG-DRV-7-GATE-BOUNDS-AND-CHANNEL-FILTER',
+];
+const posSeen = new Set();
+const negSeen = new Set();
+
+test.after(() => {
+  console.log(`# lookdev_s2b_samples positive=${posSeen.size}/${POS_SAMPLES.length} negative=${negSeen.size}/${NEG_SAMPLES.length}${NAME_FILTERED ? ' (name-filtered)' : ''}`);
+  if (!NAME_FILTERED) {
+    assert.deepEqual(POS_SAMPLES.filter((id) => !posSeen.has(id)), []);
+    assert.deepEqual(NEG_SAMPLES.filter((id) => !negSeen.has(id)), []);
+  }
+});
+
+function makeSolidFrame(w, h, r, g, b, a = 255) {
+  const rgba = new Uint8Array(w * h * 4);
+  for (let i = 0; i < w * h * 4; i += 4) { rgba[i] = r; rgba[i + 1] = g; rgba[i + 2] = b; rgba[i + 3] = a; }
+  return { width: w, height: h, rgba };
+}
+function makeSceneFrame(w = 64, h = 36, shift = 0) {
+  const rgba = new Uint8Array(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4;
+    const hero = x >= w * 0.25 + shift && x < w * 0.75 + shift && y >= h * 0.25 && y < h * 0.75;
+    rgba[i] = hero ? 185 : 52; rgba[i + 1] = hero ? 120 : 62; rgba[i + 2] = hero ? 85 : 78; rgba[i + 3] = 255;
+  }
+  return { width: w, height: h, rgba };
+}
+function pngBuf(frame) { return encodePng(frame.width, frame.height, frame.rgba); }
+function makeTmpDir(prefix = 'beiming-lookdev-s2b-') { return fs.mkdtempSync(path.join(os.tmpdir(), prefix)); }
+
+async function withTmpCwd(fn) {
+  const realTmp = fs.realpathSync(makeTmpDir());
+  const prev = process.cwd();
+  process.chdir(realTmp);
+  try { return await fn(realTmp); } finally { process.chdir(prev); fs.rmSync(realTmp, { recursive: true, force: true }); }
+}
+
+function writeStubDriver(dir, name, jsBody) {
+  const file = path.join(dir, name);
+  const code = `#!/usr/bin/env node\n${jsBody}\n`;
+  fs.writeFileSync(file, code, { mode: 0o755 });
+  return file;
+}
+
+function makeStandardStubScript() {
+  const b64 = {
+    beauty: pngBuf(makeSceneFrame(64, 36, 0)).toString('base64'),
+    normal: pngBuf(makeSolidFrame(64, 36, 128, 128, 255)).toString('base64'),
+    depth: pngBuf(makeSolidFrame(64, 36, 96, 96, 96)).toString('base64'),
+    wireframe: pngBuf(makeSolidFrame(64, 36, 40, 175, 110)).toString('base64'),
+  };
+  return `
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+const outIdx = args.indexOf('--out-dir');
+const chIdx = args.indexOf('--channels');
+const rigIdx = args.indexOf('--camera-rig');
+if (outIdx < 0 || chIdx < 0 || rigIdx < 0) { console.error('missing args: ' + JSON.stringify(args)); process.exit(2); }
+const outDir = args[outIdx + 1];
+const channels = args[chIdx + 1].split(',');
+const data = ${JSON.stringify(b64)};
+fs.writeFileSync(path.join(outDir, 'argv.json'), JSON.stringify(args));
+for (const ch of channels) {
+  if (ch === 'luminance_heatmap') continue;
+  if (data[ch]) fs.writeFileSync(path.join(outDir, ch + '.png'), Buffer.from(data[ch], 'base64'));
+}
+`;
+}
+
+// 纯 Node RFC 6455 Mock CDP HTTP+WebSocket 服务端，零外部依赖。
+function startMockCdpServer({ channelPngs = null, emptyScreenshot = false, corruptScreenshot = false } = {}) {
+  const navigated = [];
+  const methods = [];
+  const defaults = channelPngs ?? {
+    beauty: pngBuf(makeSceneFrame(64, 36, 0)).toString('base64'),
+    normal: pngBuf(makeSolidFrame(64, 36, 128, 128, 255)).toString('base64'),
+    depth: pngBuf(makeSolidFrame(64, 36, 90, 90, 90)).toString('base64'),
+    wireframe: pngBuf(makeSolidFrame(64, 36, 30, 190, 100)).toString('base64'),
+  };
+  let lastChannel = 'beauty';
+
+  const encodeWsText = (str) => {
+    const payload = Buffer.from(str, 'utf8');
+    if (payload.length < 126) return Buffer.concat([Buffer.from([0x81, payload.length]), payload]);
+    if (payload.length < 65536) {
+      const h = Buffer.alloc(4); h[0] = 0x81; h[1] = 126; h.writeUInt16BE(payload.length, 2);
+      return Buffer.concat([h, payload]);
+    }
+    const h = Buffer.alloc(10); h[0] = 0x81; h[1] = 127; h.writeBigUInt64BE(BigInt(payload.length), 2);
+    return Buffer.concat([h, payload]);
+  };
+  const decodeWsFrames = (buf) => {
+    const msgs = [];
+    let off = 0;
+    while (off + 2 <= buf.length) {
+      const op = buf[off] & 0x0f;
+      const masked = (buf[off + 1] & 0x80) !== 0;
+      let len = buf[off + 1] & 0x7f;
+      let pos = off + 2;
+      if (len === 126) { if (pos + 2 > buf.length) break; len = buf.readUInt16BE(pos); pos += 2; }
+      else if (len === 127) { if (pos + 8 > buf.length) break; len = Number(buf.readBigUInt64BE(pos)); pos += 8; }
+      const maskLen = masked ? 4 : 0;
+      if (pos + maskLen + len > buf.length) break;
+      const mask = masked ? buf.subarray(pos, pos + 4) : null; pos += maskLen;
+      const data = Buffer.from(buf.subarray(pos, pos + len));
+      if (mask) for (let i = 0; i < data.length; i++) data[i] ^= mask[i & 3];
+      off = pos + len;
+      msgs.push({ op, text: data.toString('utf8') });
+    }
+    return { msgs, rest: buf.subarray(off) };
+  };
+
+  let port = 0;
+  const sockets = new Set();
+  const server = http.createServer((req, res) => {
+    if (req.url === '/json/list') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify([{ type: 'page', webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/1` }]));
+      return;
+    }
+    res.writeHead(404); res.end();
+  });
+  server.on('upgrade', (req, socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    const key = req.headers['sec-websocket-key'];
+    const accept = crypto.createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    let acc = Buffer.alloc(0);
+    socket.on('data', (chunk) => {
+      acc = Buffer.concat([acc, chunk]);
+      const { msgs, rest } = decodeWsFrames(acc); acc = rest;
+      for (const m of msgs) {
+        if (m.op === 0x08) { socket.end(); return; }
+        if (m.op !== 0x01) continue;
+        const msg = JSON.parse(m.text);
+        methods.push(msg.method);
+        if (msg.method === 'Page.navigate') {
+          navigated.push(msg.params.url);
+          const u = new URL(msg.params.url);
+          lastChannel = u.searchParams.get('lookdev_channel') ?? 'beauty';
+          socket.write(encodeWsText(JSON.stringify({ id: msg.id, result: { frameId: '1' } })));
+        } else if (msg.method === 'Page.captureScreenshot') {
+          const data = emptyScreenshot ? '' : corruptScreenshot ? Buffer.from('not-a-png').toString('base64') : defaults[lastChannel];
+          socket.write(encodeWsText(JSON.stringify({ id: msg.id, result: { data } })));
+        } else {
+          socket.write(encodeWsText(JSON.stringify({ id: msg.id, result: {} })));
+        }
+      }
+    });
+  });
+
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      port = server.address().port;
+      resolve({
+        endpoint: `http://127.0.0.1:${port}`,
+        navigated,
+        methods,
+        close: () => new Promise((res) => { for (const s of sockets) s.destroy(); server.close(res); }),
+      });
+    });
+  });
+}
+
+function spawnMcpClient(envOverrides = {}, cwd = process.cwd()) {
+  const child = spawn(process.execPath, [MCP_SERVER_PATH], { cwd, env: { ...process.env, ...envOverrides }, stdio: ['pipe', 'pipe', 'pipe'] });
+  let buf = Buffer.alloc(0);
+  const waiters = [];
+  const queue = [];
+  const pushMsg = (raw) => {
+    if (waiters.length) waiters.shift()(raw);
+    else queue.push(raw);
+  };
+  child.stdout.on('data', (chunk) => {
+    buf = Buffer.concat([buf, chunk]);
+    while (buf.length > 0) {
+      if (/^\s*Content-Length:/i.test(buf.subarray(0, 32).toString('ascii'))) {
+        const sep = buf.indexOf('\r\n\r\n');
+        if (sep < 0) return;
+        const m = buf.subarray(0, sep).toString('ascii').match(/Content-Length:\s*(\d+)/i);
+        const len = Number(m[1]), total = sep + 4 + len;
+        if (buf.length < total) return;
+        const body = buf.subarray(sep + 4, total).toString('utf8');
+        buf = buf.subarray(total);
+        pushMsg({ mode: 'content-length', msg: JSON.parse(body) });
+      } else {
+        const nl = buf.indexOf(10);
+        if (nl < 0) return;
+        const line = buf.subarray(0, nl).toString('utf8').trim();
+        buf = buf.subarray(nl + 1);
+        if (line) pushMsg({ mode: 'ndjson', msg: JSON.parse(line) });
+      }
+    }
+  });
+  const next = (timeoutMs = 5000) => new Promise((res, rej) => {
+    if (queue.length) { res(queue.shift()); return; }
+    const t = setTimeout(() => rej(new Error('MCP response timeout')), timeoutMs);
+    waiters.push((v) => { clearTimeout(t); res(v); });
+  });
+  const sendNdjson = (str) => child.stdin.write(`${str}\n`);
+  const sendFramed = (body, extraHeader = '', splitAt = null) => {
+    const b = Buffer.from(body, 'utf8');
+    const full = Buffer.concat([Buffer.from(`${extraHeader}Content-Length: ${b.length}\r\n\r\n`, 'ascii'), b]);
+    if (splitAt === null) child.stdin.write(full);
+    else { child.stdin.write(full.subarray(0, splitAt)); setTimeout(() => child.stdin.write(full.subarray(splitAt)), 15); }
+  };
+  const close = () => new Promise((res) => { child.stdin.end(); child.once('close', res); });
+  return { child, next, sendNdjson, sendFramed, close };
+}
+
+test('POS-CDP-MOCK: zero-Playwright CDP handshake captures channels and composes 1920x1080 sheet', async () => {
+  const cdp = await startMockCdpServer();
+  try {
+    await withTmpCwd(async (tmp) => {
+      const res = await runLookdevCapture({
+        request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/scene', camera_rig_id: 'CDP-01', output_path: 'cdp-sheet.png' },
+        driverOptions: { cdpEndpoint: cdp.endpoint, timeoutMs: 5000 },
+      });
+      assert.equal(res.pass, true);
+      assert.equal(res.contact_sheet.width, 1920);
+      assert.equal(res.contact_sheet.height, 1080);
+      assert.ok(fs.existsSync(path.join(tmp, 'cdp-sheet.png')));
+      assert.equal(decodePng(fs.readFileSync(path.join(tmp, 'cdp-sheet.png'))).width, 1920);
+      assert.deepEqual(cdp.navigated, [
+        'http://127.0.0.1:4173/scene',
+        'http://127.0.0.1:4173/scene?lookdev_channel=normal',
+        'http://127.0.0.1:4173/scene?lookdev_channel=depth',
+        'http://127.0.0.1:4173/scene?lookdev_channel=wireframe',
+      ]);
+      assert.ok(cdp.methods.includes('Page.navigate') && cdp.methods.includes('Page.captureScreenshot'));
+      posSeen.add('POS-CDP-MOCK');
+    });
+  } finally {
+    await cdp.close();
+  }
+});
+
+test('POS-EXT-BOB: isolated bob_script external subprocess captures channels and cleans tmpDir', async () => {
+  await withTmpCwd(async (tmp) => {
+    const binDir = path.join(tmp, 'bin');
+    fs.mkdirSync(binDir);
+    fs.mkdirSync(path.join(tmp, 'scenes'));
+    fs.writeFileSync(path.join(tmp, 'scenes', 'hero.bob'), '// stub bob scene\n');
+    const stub = writeStubDriver(binDir, 'bob-stub', makeStandardStubScript());
+    const beforeTmps = new Set(fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('beiming-lookdev-drv-')));
+    const res = await runLookdevCapture({
+      request: { target_type: 'bob_script', source: 'scenes/hero.bob', camera_rig_id: 'BOB-01', output_path: 'bob.png' },
+      driverOptions: { bobBin: stub, timeoutMs: 5000, workspaceRoot: tmp },
+    });
+    assert.equal(res.pass, true);
+    assert.equal(res.contact_sheet.width, 1920);
+    assert.equal(res.contact_sheet.height, 1080);
+    assert.ok(fs.existsSync(path.join(tmp, 'bob.png')));
+    const afterTmps = fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('beiming-lookdev-drv-') && !beforeTmps.has(f));
+    assert.deepEqual(afterTmps, []);
+    posSeen.add('POS-EXT-BOB');
+  });
+});
+
+test('POS-EXT-BLENDER: isolated blender_py external subprocess passes --background flags and computes SSIM', async () => {
+  await withTmpCwd(async (tmp) => {
+    const binDir = path.join(tmp, 'bin');
+    fs.mkdirSync(binDir);
+    fs.mkdirSync(path.join(tmp, 'scripts'));
+    fs.writeFileSync(path.join(tmp, 'scripts', 'render.py'), '# stub blender script\n');
+    const stub = writeStubDriver(binDir, 'blender-stub', `${makeStandardStubScript()}
+fs.writeFileSync(${JSON.stringify(path.join(tmp, 'captured-argv.json'))}, JSON.stringify(args));
+`);
+    const r1 = await runLookdevCapture({
+      request: { target_type: 'blender_py', source: 'scripts/render.py', camera_rig_id: 'BL-01', output_path: 'bl1.png' },
+      driverOptions: { blenderBin: stub, timeoutMs: 5000, workspaceRoot: tmp },
+    });
+    const r2 = await runLookdevCapture({
+      request: { target_type: 'blender_py', source: 'scripts/render.py', camera_rig_id: 'BL-01', previous_sheet_path: 'bl1.png', output_path: 'bl2.png' },
+      driverOptions: { blenderBin: stub, timeoutMs: 5000, workspaceRoot: tmp },
+    });
+    assert.equal(r1.pass, true);
+    assert.equal(r2.pass, true);
+    assert.equal(r2.metrics.ssim, 1);
+    const argv = JSON.parse(fs.readFileSync(path.join(tmp, 'captured-argv.json'), 'utf8'));
+    assert.equal(argv[0], '--background');
+    assert.equal(argv[1], '--factory-startup');
+    assert.equal(argv[2], '--python-exit-code');
+    assert.equal(argv[3], '1');
+    assert.equal(argv[4], '--python');
+    assert.equal(argv[5], path.join(tmp, 'scripts', 'render.py'));
+    assert.equal(argv[6], '--');
+    posSeen.add('POS-EXT-BLENDER');
+  });
+});
+
+test('POS-MCP-NDJSON: real stdio subprocess handles initialize, notification, tools/list, tools/call', async () => {
+  await withTmpCwd(async (tmp) => {
+    const binDir = path.join(tmp, 'bin');
+    fs.mkdirSync(binDir);
+    fs.mkdirSync(path.join(tmp, 'scenes'));
+    fs.writeFileSync(path.join(tmp, 'scenes', 'mcp.bob'), '// mcp stub\n');
+    writeStubDriver(binDir, 'bob', makeStandardStubScript());
+    const client = spawnMcpClient({ PATH: `${binDir}${path.delimiter}${process.env.PATH}` }, tmp);
+    try {
+      client.sendNdjson(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } }));
+      const init = await client.next();
+      assert.equal(init.mode, 'ndjson');
+      assert.equal(init.msg.result.serverInfo.name, 'beiming-lookdev-loop');
+
+      client.sendNdjson(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }));
+      client.sendNdjson(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }));
+      const list = await client.next();
+      assert.equal(list.msg.id, 2);
+      assert.equal(list.msg.result.tools[0].name, 'lookdev_capture');
+
+      client.sendNdjson(JSON.stringify({
+        jsonrpc: '2.0', id: 3, method: 'tools/call',
+        params: { name: 'lookdev_capture', arguments: { target_type: 'bob_script', source: 'scenes/mcp.bob', camera_rig_id: 'MCP-01', output_path: 'mcp-out.png' } },
+      }));
+      const call = await client.next();
+      assert.equal(call.msg.id, 3);
+      assert.equal(call.msg.result.isError, false);
+      assert.equal(call.msg.result.structuredContent.pass, true);
+      assert.equal(call.msg.result.structuredContent.contact_sheet.width, 1920);
+      assert.ok(fs.existsSync(path.join(tmp, 'mcp-out.png')));
+      posSeen.add('POS-MCP-NDJSON');
+    } finally { await client.close(); }
+  });
+});
+
+test('POS-MCP-CONTENT-LENGTH: real stdio subprocess supports Content-Length with split chunks and Content-Type header', async () => {
+  await withTmpCwd(async (tmp) => {
+    const binDir = path.join(tmp, 'bin');
+    fs.mkdirSync(binDir);
+    fs.mkdirSync(path.join(tmp, 'scenes'));
+    fs.writeFileSync(path.join(tmp, 'scenes', 'cl.bob'), '// cl stub\n');
+    writeStubDriver(binDir, 'bob', makeStandardStubScript());
+    const client = spawnMcpClient({ PATH: `${binDir}${path.delimiter}${process.env.PATH}` }, tmp);
+    try {
+      client.sendFramed(JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'initialize', params: {} }), 'Content-Type: application/json\r\n', 19);
+      const init = await client.next();
+      assert.equal(init.mode, 'content-length');
+      assert.equal(init.msg.id, 10);
+
+      client.sendFramed(JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'lookdev_capture', arguments: { target_type: 'bob_script', source: 'scenes/cl.bob', camera_rig_id: 'CL-01' } } }));
+      const call = await client.next();
+      assert.equal(call.mode, 'content-length');
+      assert.equal(call.msg.result.structuredContent.pass, true);
+      posSeen.add('POS-MCP-CONTENT-LENGTH');
+    } finally { await client.close(); }
+  });
+});
+
+test('POS-S2A-P2-CLOSURE: MAX_PATH_OR_URL_LEN=1024 exact boundary accepted and drivers registry wired', async () => {
+  const exactUrl = `https://example.invalid/${'a'.repeat(MAX_PATH_OR_URL_LEN - 'https://example.invalid/'.length)}`;
+  assert.equal(exactUrl.length, 1024);
+  assert.equal(validateCaptureRequest({ target_type: 'webgpu_url', source: exactUrl, camera_rig_id: 'LEN-OK' }).source, exactUrl);
+  const exactRel = `${'d'.repeat(1020)}.png`;
+  assert.equal(exactRel.length, 1024);
+  assert.equal(validateCaptureRequest({ target_type: 'bob_script', source: exactRel, camera_rig_id: 'LEN-OK', output_path: exactRel, previous_sheet_path: exactRel }).output_path, exactRel);
+
+  const customFrames = { beauty: makeSceneFrame(64, 36, 0), normal: makeSolidFrame(64, 36, 128, 128, 255), depth: makeSolidFrame(64, 36, 96, 96, 96), wireframe: makeSolidFrame(64, 36, 30, 180, 110) };
+  const res = await runLookdevCapture({
+    request: { target_type: 'webgpu_url', source: 'https://example.invalid/', camera_rig_id: 'DRV-REG' },
+    drivers: { webgpu_url: async () => customFrames },
+  });
+  assert.equal(res.pass, true);
+  assert.equal(res.contact_sheet.width, 1920);
+  posSeen.add('POS-S2A-P2-CLOSURE');
+});
+
+test('POS-SYMLINKED-TMPDIR-5X: 5 concurrent rounds under symlinked TMPDIR/CWD match SHA-256 with zero leaks', async () => {
+  const host = fs.realpathSync(makeTmpDir('beiming-lookdev-symhost-'));
+  const realWs = path.join(host, 'ws'), linkWs = path.join(host, 'ws-link'), binDir = path.join(realWs, 'bin');
+  const prevCwd = process.cwd(), prevTmp = process.env.TMPDIR;
+  try {
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.mkdirSync(path.join(realWs, 'scenes'));
+    fs.writeFileSync(path.join(realWs, 'scenes', 's.bob'), '// stress\n');
+    const stub = writeStubDriver(binDir, 'bob-stub', makeStandardStubScript());
+    fs.symlinkSync(realWs, linkWs, 'dir');
+    process.chdir(linkWs);
+    process.env.TMPDIR = linkWs;
+    const before = new Set(fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('beiming-lookdev-drv-')));
+    const results = await Promise.all(Array.from({ length: 5 }, (_, i) => runLookdevCapture({
+      request: { target_type: 'bob_script', source: 'scenes/s.bob', camera_rig_id: 'STR-5X', output_path: `out-${i}.png` },
+      driverOptions: { bobBin: stub, timeoutMs: 5000, workspaceRoot: linkWs },
+    })));
+    assert.equal(new Set(results.map((r) => r.contact_sheet.sha256)).size, 1);
+    assert.ok(results.every((r) => r.pass && r.contact_sheet.path.startsWith(realWs)));
+    assert.deepEqual(fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('beiming-lookdev-drv-') && !before.has(f)), []);
+    posSeen.add('POS-SYMLINKED-TMPDIR-5X');
+  } finally {
+    process.chdir(prevCwd);
+    if (prevTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = prevTmp;
+    fs.rmSync(host, { recursive: true, force: true });
+  }
+});
+
+test('NEG-DRV-1-UNAVAILABLE-AND-MISSING-CHANNEL: missing binary, non-exec, missing channel, empty CDP shot fail closed', async () => {
+  await withTmpCwd(async (tmp) => {
+    fs.mkdirSync(path.join(tmp, 'scenes'));
+    fs.writeFileSync(path.join(tmp, 'scenes', 'a.bob'), '// a\n');
+    const nonExec = path.join(tmp, 'not-exec');
+    fs.writeFileSync(nonExec, '#!/bin/sh\n');
+    await assert.rejects(() => runLookdevCapture({
+      request: { target_type: 'bob_script', source: 'scenes/a.bob', camera_rig_id: 'U1' },
+      driverOptions: { bobBin: path.join(tmp, 'missing-bin'), workspaceRoot: tmp },
+    }), (e) => e.code === 'DRIVER_UNAVAILABLE');
+    await assert.rejects(() => runLookdevCapture({
+      request: { target_type: 'bob_script', source: 'scenes/a.bob', camera_rig_id: 'U2' },
+      driverOptions: { bobBin: nonExec, workspaceRoot: tmp },
+    }), (e) => e.code === 'DRIVER_UNAVAILABLE');
+    await assert.rejects(() => runLookdevCapture({
+      request: { target_type: 'bob_script', source: 'scenes/missing.bob', camera_rig_id: 'U3' },
+      driverOptions: { bobBin: nonExec, workspaceRoot: tmp },
+    }), (e) => e.code === 'DRIVER_FAILED');
+
+    const missStub = writeStubDriver(tmp, 'miss-ch', `
+const fs = require('node:fs'), path = require('node:path');
+const out = process.argv[process.argv.indexOf('--out-dir') + 1];
+fs.writeFileSync(path.join(out, 'beauty.png'), Buffer.from('${pngBuf(makeSolidFrame(8, 8, 90, 90, 90)).toString('base64')}', 'base64'));
+`);
+    await assert.rejects(() => runLookdevCapture({
+      request: { target_type: 'bob_script', source: 'scenes/a.bob', camera_rig_id: 'M1', channels: ['beauty', 'depth'] },
+      driverOptions: { bobBin: missStub, workspaceRoot: tmp },
+    }), (e) => e.code === 'MISSING_CHANNEL');
+
+    const cdp = await startMockCdpServer({ emptyScreenshot: true });
+    try {
+      await assert.rejects(() => captureWebgpuUrlCdp({
+        request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/', camera_rig_id: 'E1', channels: ['beauty'] },
+        cdpEndpoint: cdp.endpoint,
+        timeoutMs: 3000,
+      }), (e) => e.code === 'MISSING_CHANNEL');
+    } finally { await cdp.close(); }
+    negSeen.add('NEG-DRV-1-UNAVAILABLE-AND-MISSING-CHANNEL');
+  });
+});
+
+test('NEG-DRV-2-TIMEOUT-KILL: hanging external subprocess is killed with zero leftover PIDs', async () => {
+  await withTmpCwd(async (tmp) => {
+    fs.mkdirSync(path.join(tmp, 'scenes'));
+    fs.writeFileSync(path.join(tmp, 'scenes', 'hang.bob'), '// hang\n');
+    const pidFile = path.join(tmp, 'child.pid');
+    const hangStub = writeStubDriver(tmp, 'hang', `
+const fs = require('node:fs');
+fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+setInterval(() => {}, 1000);
+`);
+    const beforeTmps = new Set(fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('beiming-lookdev-drv-')));
+    await assert.rejects(() => runLookdevCapture({
+      request: { target_type: 'bob_script', source: 'scenes/hang.bob', camera_rig_id: 'TMO-1' },
+      driverOptions: { bobBin: hangStub, timeoutMs: 180, workspaceRoot: tmp },
+    }), (e) => e.code === 'DRIVER_TIMEOUT');
+    if (fs.existsSync(pidFile)) {
+      const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+      await new Promise((r) => setTimeout(r, 100));
+      let alive = true;
+      try { process.kill(pid, 0); } catch { alive = false; }
+      assert.equal(alive, false, `timed-out driver pid=${pid} still alive`);
+    }
+    assert.deepEqual(fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('beiming-lookdev-drv-') && !beforeTmps.has(f)), []);
+    negSeen.add('NEG-DRV-2-TIMEOUT-KILL');
+  });
+});
+
+test('NEG-DRV-3-EXIT-AND-CORRUPT-PNG: non-zero exit (with huge stderr), corrupt driver PNG, corrupt CDP PNG fail closed', async () => {
+  await withTmpCwd(async (tmp) => {
+    fs.mkdirSync(path.join(tmp, 'scenes'));
+    fs.writeFileSync(path.join(tmp, 'scenes', 'bad.bob'), '// bad\n');
+    const failStub = writeStubDriver(tmp, 'fail', `process.stderr.write('E'.repeat(2 * 1024 * 1024)); process.exit(7);`);
+    await assert.rejects(() => runLookdevCapture({
+      request: { target_type: 'bob_script', source: 'scenes/bad.bob', camera_rig_id: 'EX-7' },
+      driverOptions: { bobBin: failStub, maxOutputBytes: 4096, workspaceRoot: tmp },
+    }), (e) => e.code === 'DRIVER_FAILED' && e.message.includes('code=7'));
+
+    const corruptStub = writeStubDriver(tmp, 'corrupt', `
+const fs = require('node:fs'), path = require('node:path');
+fs.writeFileSync(path.join(process.argv[process.argv.indexOf('--out-dir') + 1], 'beauty.png'), 'not-a-valid-png');
+`);
+    await assert.rejects(() => runLookdevCapture({
+      request: { target_type: 'bob_script', source: 'scenes/bad.bob', camera_rig_id: 'BAD-PNG', channels: ['beauty'] },
+      driverOptions: { bobBin: corruptStub, workspaceRoot: tmp },
+    }), (e) => e.code === 'CORRUPT_PNG');
+
+    const cdp = await startMockCdpServer({ corruptScreenshot: true });
+    try {
+      await assert.rejects(() => captureWebgpuUrlCdp({
+        request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/', camera_rig_id: 'BAD-CDP', channels: ['beauty'] },
+        cdpEndpoint: cdp.endpoint,
+        timeoutMs: 3000,
+      }), (e) => e.code === 'CORRUPT_PNG');
+    } finally { await cdp.close(); }
+    negSeen.add('NEG-DRV-3-EXIT-AND-CORRUPT-PNG');
+  });
+});
+
+test('NEG-DRV-4-PROTOCOL-LEN-WIN-SYMLINK: rejects bad URLs, >1024 chars, Win/UNC paths, symlinks, and hardlinks', async () => {
+  for (const protoUrl of ['file:///etc/passwd', 'javascript:alert(1)', 'data:image/png;base64,AAAA']) {
+    assert.throws(() => validateCaptureRequest({ target_type: 'webgpu_url', source: protoUrl, camera_rig_id: 'P1' }), (e) => e.code === 'INVALID_SOURCE');
+    await assert.rejects(() => captureWebgpuUrlCdp({ request: { target_type: 'webgpu_url', source: protoUrl, camera_rig_id: 'P1', channels: ['beauty'] } }), (e) => e.code === 'INVALID_SOURCE');
+  }
+  const overUrl = `https://example.invalid/${'x'.repeat(1025)}`;
+  const overRel = `${'a'.repeat(1021)}.png`;
+  assert.throws(() => validateCaptureRequest({ target_type: 'webgpu_url', source: overUrl, camera_rig_id: 'L1' }), (e) => e.code === 'INVALID_SOURCE');
+  assert.throws(() => validateCaptureRequest({ target_type: 'bob_script', source: overRel, camera_rig_id: 'L2' }), (e) => e.code === 'INVALID_SOURCE');
+  assert.throws(() => validateCaptureRequest({ target_type: 'webgpu_url', source: 'https://example.invalid/', camera_rig_id: 'L3', output_path: overRel }), (e) => e.code === 'PATH_TRAVERSAL');
+  assert.throws(() => validateCaptureRequest({ target_type: 'webgpu_url', source: 'https://example.invalid/', camera_rig_id: 'L4', previous_sheet_path: overRel }), (e) => e.code === 'PATH_TRAVERSAL');
+
+  for (const winBad of ['C:' + '\\secret.py', 'C:secret.py', '\\' + '\\srv\\share\\a.py']) {
+    assert.throws(() => validateCaptureRequest({ target_type: 'blender_py', source: winBad, camera_rig_id: 'W1' }), (e) => e.code === 'PATH_TRAVERSAL');
+    assert.throws(() => resolveSafeWorkspacePath(winBad), (e) => e.code === 'PATH_TRAVERSAL');
+  }
+
+  const ext = makeTmpDir('beiming-lookdev-ext-');
+  try {
+    await withTmpCwd(async (tmp) => {
+      const extScript = path.join(ext, 'evil.bob');
+      fs.writeFileSync(extScript, '// evil\n');
+      fs.symlinkSync(extScript, path.join(tmp, 'link.bob'));
+      const stub = writeStubDriver(tmp, 'ok-stub', makeStandardStubScript());
+      await assert.rejects(() => captureExternalProcessDriver({
+        request: { target_type: 'bob_script', source: 'link.bob', camera_rig_id: 'S1', channels: ['beauty'] },
+        bin: stub, workspaceRoot: tmp,
+      }), (e) => e.code === 'PATH_TRAVERSAL');
+
+      // Symlink output channel produced by external script inside tmpDir must be blocked.
+      const extPng = path.join(ext, 'secret.png');
+      fs.writeFileSync(extPng, pngBuf(makeSolidFrame(8, 8, 90, 90, 90)));
+      fs.mkdirSync(path.join(tmp, 'scenes'));
+      const realScript = path.join(tmp, 'scenes', 'symch.bob');
+      fs.writeFileSync(realScript, '// ok\n');
+      const symChStub = writeStubDriver(tmp, 'symch', `
+const fs = require('node:fs'), path = require('node:path');
+fs.symlinkSync(${JSON.stringify(extPng)}, path.join(process.argv[process.argv.indexOf('--out-dir') + 1], 'beauty.png'));
+`);
+      await assert.rejects(() => captureExternalProcessDriver({
+        request: { target_type: 'bob_script', source: 'scenes/symch.bob', camera_rig_id: 'S2', channels: ['beauty'] },
+        bin: symChStub, workspaceRoot: tmp,
+      }), (e) => e.code === 'PATH_TRAVERSAL');
+
+      // Hardlink on read-side previous_sheet_path and source must be rejected.
+      const hlSrc = path.join(tmp, 'scenes', 'hl.bob');
+      fs.linkSync(realScript, hlSrc);
+      await assert.rejects(() => captureExternalProcessDriver({
+        request: { target_type: 'bob_script', source: 'scenes/hl.bob', camera_rig_id: 'H1', channels: ['beauty'] },
+        bin: stub, workspaceRoot: tmp,
+      }), (e) => e.code === 'PATH_TRAVERSAL');
+      const origPng = path.join(tmp, 'orig.png'), hlPng = path.join(tmp, 'hl.png');
+      fs.writeFileSync(origPng, pngBuf(makeSolidFrame(8, 8, 90, 90, 90)));
+      fs.linkSync(origPng, hlPng);
+      assert.throws(() => runLookdevCapture({
+        request: { target_type: 'webgpu_url', source: 'https://example.invalid/', camera_rig_id: 'H2', previous_sheet_path: 'hl.png' },
+        frames: { beauty: makeSolidFrame(8, 8, 90, 90, 90) },
+      }), (e) => e.code === 'PATH_TRAVERSAL');
+    });
+    negSeen.add('NEG-DRV-4-PROTOCOL-LEN-WIN-SYMLINK');
+  } finally { fs.rmSync(ext, { recursive: true, force: true }); }
+});
+
+test('NEG-DRV-5-STALE-OUTPUT-CLEANUP: mid-run failure removes stale output without touching external symlinks', async () => {
+  const ext = makeTmpDir('beiming-lookdev-ext2-');
+  try {
+    const extTarget = path.join(ext, 'keep.png');
+    const keepBuf = pngBuf(makeSolidFrame(8, 8, 120, 120, 120));
+    fs.writeFileSync(extTarget, keepBuf);
+    await withTmpCwd(async (tmp) => {
+      fs.mkdirSync(path.join(tmp, 'scenes'));
+      fs.writeFileSync(path.join(tmp, 'scenes', 'a.bob'), '// a\n');
+      const outFile = path.join(tmp, 'stale.png');
+      fs.writeFileSync(outFile, keepBuf);
+      // Empty frames fail-closed must remove stale.png.
+      const rEmpty = runLookdevCapture({ request: { target_type: 'bob_script', source: 'scenes/a.bob', camera_rig_id: 'ST1', output_path: 'stale.png' }, frames: {} });
+      assert.equal(rEmpty.pass, false);
+      assert.equal(fs.existsSync(outFile), false);
+
+      // Driver failure must remove stale.png.
+      fs.writeFileSync(outFile, keepBuf);
+      await assert.rejects(() => runLookdevCapture({
+        request: { target_type: 'bob_script', source: 'scenes/a.bob', camera_rig_id: 'ST2', output_path: 'stale.png' },
+        driverOptions: { bobBin: path.join(tmp, 'nope'), workspaceRoot: tmp },
+      }), (e) => e.code === 'DRIVER_UNAVAILABLE');
+      assert.equal(fs.existsSync(outFile), false);
+
+      // External symlink target MUST NOT be deleted when validation rejects it.
+      fs.symlinkSync(extTarget, path.join(tmp, 'ext-link.png'));
+      await assert.rejects(() => runLookdevCapture({
+        request: { target_type: 'bob_script', source: 'scenes/a.bob', camera_rig_id: 'ST3', output_path: 'ext-link.png' },
+        driverOptions: { bobBin: path.join(tmp, 'nope'), workspaceRoot: tmp },
+      }), (e) => e.code === 'PATH_TRAVERSAL');
+      assert.deepEqual(fs.readFileSync(extTarget), keepBuf);
+    });
+    negSeen.add('NEG-DRV-5-STALE-OUTPUT-CLEANUP');
+  } finally { fs.rmSync(ext, { recursive: true, force: true }); }
+});
+
+test('NEG-DRV-6-MCP-STDIO-ERRORS: malformed JSON, unknown method/tool, invalid args return JSON-RPC errors without crashing', async () => {
+  await withTmpCwd(async (tmp) => {
+    const client = spawnMcpClient({}, tmp);
+    try {
+      client.sendNdjson('{not valid json');
+      assert.equal((await client.next()).msg.error.code, -32700);
+      client.sendNdjson(JSON.stringify({ jsonrpc: '1.0', id: 1, method: 'ping' }));
+      assert.equal((await client.next()).msg.error.code, -32600);
+      client.sendNdjson(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'no/such/method' }));
+      assert.equal((await client.next()).msg.error.code, -32601);
+      client.sendNdjson(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'evil_tool', arguments: {} } }));
+      assert.equal((await client.next()).msg.error.code, -32602);
+      client.sendNdjson(JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'lookdev_capture', arguments: { target_type: 'webgpu_url', source: 'file:///etc/passwd', camera_rig_id: 'R' } } }));
+      assert.equal((await client.next()).msg.error.code, -32602);
+      client.sendNdjson(JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'lookdev_capture', arguments: { target_type: 'webgpu_url', source: 'https://example.invalid/', camera_rig_id: 'R', extra: 1 } } }));
+      assert.equal((await client.next()).msg.error.code, -32602);
+      client.child.stdin.write('Content-Length: 99999999\r\n\r\n');
+      assert.equal((await client.next()).msg.error.code, -32600);
+      // Runtime driver unavailable returns isError:true tool result without crashing.
+      client.sendNdjson(JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'lookdev_capture', arguments: { target_type: 'bob_script', source: 'missing.bob', camera_rig_id: 'R' } } }));
+      const runErr = await client.next();
+      assert.equal(runErr.msg.id, 6);
+      assert.equal(runErr.msg.result.isError, true);
+      // Server stays alive for subsequent ping.
+      client.sendNdjson(JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'ping' }));
+      const pong = await client.next();
+      assert.equal(pong.msg.id, 7);
+      assert.deepEqual(pong.msg.result, {});
+      negSeen.add('NEG-DRV-6-MCP-STDIO-ERRORS');
+    } finally { await client.close(); }
+  });
+});
+
+test('NEG-DRV-7-GATE-BOUNDS-AND-CHANNEL-FILTER: out-of-range metrics, SSIM opts, and unrequested channel filtering', () => {
+  for (const badMetrics of [{ black_clip_pct: -0.1, white_clip_pct: 0 }, { black_clip_pct: 100.1, white_clip_pct: 0 }, { black_clip_pct: 0, white_clip_pct: -1 }, { black_clip_pct: 0, white_clip_pct: 101 }, { black_clip_pct: Number.NaN, white_clip_pct: 0 }]) {
+    const g = evaluateLookdevGate({ metrics: badMetrics });
+    assert.equal(g.pass, false);
+    assert.equal(g.errors[0].code, 'INVALID_METRICS');
+  }
+  for (const badSsim of [{ ssim: -1.1 }, { ssim: 1.1 }, { ssim: Number.NaN }, { ssim: '0.5' }]) {
+    const g = evaluateLookdevGate({ metrics: { black_clip_pct: 1, white_clip_pct: 0 }, ssimResult: badSsim });
+    assert.equal(g.pass, false);
+    assert.equal(g.errors[0].code, 'INVALID_METRICS');
+  }
+  const f = makeSceneFrame(16, 16, 0);
+  for (const badDiff of [-1, 256, Number.NaN, '6']) assert.throws(() => computeSsim(f, f, { diffThreshold: badDiff }), (e) => e.code === 'INVALID_DIFF_THRESHOLD');
+  for (const badRect of [{ x: -1, y: 0, width: 1, height: 1 }, { x: 0, y: 0, width: 0, height: 1 }, [], 'bad']) assert.throws(() => computeSsim(f, f, { excludeRect: badRect }), (e) => e.code === 'INVALID_EXCLUDE_RECT');
+
+  // Extra unrequested beauty & wireframe must NOT be rendered into slots when channels=['normal','depth'].
+  const extraFrames = {
+    beauty: makeSolidFrame(64, 36, 255, 0, 0),
+    normal: makeSolidFrame(64, 36, 128, 128, 255),
+    depth: makeSolidFrame(64, 36, 96, 96, 96),
+    wireframe: makeSolidFrame(64, 36, 0, 255, 0),
+  };
+  const sheet = composeContactSheet({ frames: extraFrames, cameraRigId: 'SUB-ONLY', channels: ['normal', 'depth'] });
+  assert.equal(sheet.slots[0].channel, 'unused');
+  assert.equal(sheet.slots[1].channel, 'normal');
+  assert.equal(sheet.slots[2].channel, 'depth');
+  assert.equal(sheet.slots[3].channel, 'unused');
+  assert.equal(sheet.slots[4].channel, 'unused');
+  const dec = decodePng(sheet.png);
+  const sample = (slotIdx) => {
+    const sx = (slotIdx % 3) * SLOT_WIDTH + Math.floor(SLOT_WIDTH / 2);
+    const sy = Math.floor(slotIdx / 3) * SLOT_HEIGHT + Math.floor(SLOT_HEIGHT / 2);
+    const i = (sy * 1920 + sx) * 4;
+    return [dec.rgba[i], dec.rgba[i + 1], dec.rgba[i + 2]];
+  };
+  assert.deepEqual(sample(0), [24, 28, 36]); // unused fill, NOT red beauty!
+  assert.deepEqual(sample(1), [128, 128, 255]);
+  assert.deepEqual(sample(2), [96, 96, 96]);
+  assert.deepEqual(sample(3), [24, 28, 36]); // unused fill, NOT green wireframe!
+  assert.deepEqual(sample(4), [24, 28, 36]); // unused fill, NOT heatmap!
+  // Confirm normal 5-channel path still includes all 5.
+  assert.equal(composeContactSheet({ frames: extraFrames, channels: DEFAULT_CHANNELS }).slots[0].channel, 'beauty');
+  negSeen.add('NEG-DRV-7-GATE-BOUNDS-AND-CHANNEL-FILTER');
+});

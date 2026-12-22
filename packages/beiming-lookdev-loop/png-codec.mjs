@@ -9,7 +9,7 @@ import zlib from 'node:zlib';
 export const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 export const MAX_PNG_DIM = 8192;
 export const MAX_PNG_PIXELS = 67_108_864;
-const MAX_PNG_BYTES = 128 * 1024 * 1024;
+export const MAX_PNG_BYTES = 128 * 1024 * 1024;
 const CRC_TABLE = new Uint32Array(256);
 for (let i = 0; i < 256; i++) {
   let c = i;
@@ -100,6 +100,22 @@ export function decodePng(input) {
     rgba[i * 4] = raw[j]; rgba[i * 4 + 1] = raw[j + 1]; rgba[i * 4 + 2] = raw[j + 2]; rgba[i * 4 + 3] = 255;
   }
   return { width, height, rgba };
+}
+export function readFileNoFollow(absPath, { maxBytes = MAX_PNG_BYTES, rejectHardLink = true, statOnly = false, errCode = 'PATH_TRAVERSAL' } = {}) {
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+  let fd;
+  try { fd = fs.openSync(absPath, flags); } catch (err) { throw lookdevError(err?.code === 'ELOOP' ? 'PATH_TRAVERSAL' : errCode, `cannot open file safely: ${path.basename(absPath)} (${err?.code ?? err?.message})`); }
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) throw lookdevError(errCode, `not a regular file: ${path.basename(absPath)}`);
+    if (rejectHardLink && st.nlink > 1) throw lookdevError('PATH_TRAVERSAL', `hardlink rejected: ${path.basename(absPath)}`);
+    if (statOnly) return null;
+    if (st.size > maxBytes) throw lookdevError('PNG_INVALID_INPUT', `file exceeds byte cap (${maxBytes}): ${path.basename(absPath)}`);
+    const buf = Buffer.allocUnsafe(st.size);
+    let off = 0;
+    while (off < st.size) { const n = fs.readSync(fd, buf, off, st.size - off, off); if (n === 0) break; off += n; }
+    return off === st.size ? buf : buf.subarray(0, off);
+  } finally { fs.closeSync(fd); }
 }
 export function writePngAtomic(filePath, pngBuf) {
   if (!Buffer.isBuffer(pngBuf) || pngBuf.length < 33 || !pngBuf.subarray(0, 8).equals(PNG_SIGNATURE)) throw lookdevError('PNG_INVALID_INPUT', 'refusing to write invalid PNG buffer');

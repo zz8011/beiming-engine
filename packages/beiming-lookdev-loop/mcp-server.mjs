@@ -1,0 +1,100 @@
+#!/usr/bin/env node
+// 纯 Node MCP stdio JSON-RPC 2.0 服务端（支持 Content-Length 与 NDJSON 帧格式，暴露 lookdev_capture，MIT）。
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { runLookdevCapture, SCHEMA_PATH, validateCaptureRequest } from './drivers.mjs';
+
+const MAX_MESSAGE_BYTES = 1024 * 1024;
+const ALLOWED_INPUT_KEYS = new Set(['target_type', 'source', 'camera_rig_id', 'channels', 'previous_sheet_path', 'output_path', 'thresholds']);
+const jsonRpcOk = (id, result) => ({ jsonrpc: '2.0', id, result });
+const jsonRpcErr = (id, code, message, data) => ({ jsonrpc: '2.0', id: id ?? null, error: data === undefined ? { code, message } : { code, message, data } });
+
+function loadToolSchema() {
+  const doc = JSON.parse(fs.readFileSync(SCHEMA_PATH, 'utf8'));
+  return { name: doc.properties.tool.const, description: doc.description, inputSchema: doc.$defs.LookdevCaptureInput };
+}
+function isPlainObject(v) {
+  return Boolean(v && typeof v === 'object' && !Array.isArray(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v)));
+}
+export async function handleMcpMessage(msg, { toolSpec, drivers = null, driverOptions = {} } = {}) {
+  if (!isPlainObject(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string' || !msg.method) {
+    return jsonRpcErr(msg?.id, -32600, 'Invalid Request');
+  }
+  const hasId = Object.prototype.hasOwnProperty.call(msg, 'id');
+  if (!hasId) return null; // notification (e.g. notifications/initialized)
+  const { id, method, params } = msg;
+  if (method === 'initialize') return jsonRpcOk(id, { protocolVersion: typeof params?.protocolVersion === 'string' && params.protocolVersion ? params.protocolVersion : '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'beiming-lookdev-loop', version: '0.1.0' } });
+  if (method === 'ping') return jsonRpcOk(id, {});
+  if (method === 'tools/list') return jsonRpcOk(id, { tools: [toolSpec ?? loadToolSchema()] });
+  if (method === 'tools/call') {
+    if (!isPlainObject(params) || params.name !== 'lookdev_capture') return jsonRpcErr(id, -32602, `Unknown tool: ${String(params?.name)}`);
+    const args = params.arguments;
+    if (!isPlainObject(args)) return jsonRpcErr(id, -32602, 'tools/call arguments must be a plain object');
+    for (const k of Object.keys(args)) if (!ALLOWED_INPUT_KEYS.has(k)) return jsonRpcErr(id, -32602, `Unknown argument: ${k}`, { code: 'INVALID_REQUEST' });
+    let valid;
+    try { valid = validateCaptureRequest(args); } catch (err) { return jsonRpcErr(id, -32602, err.message, { code: err.code ?? 'INVALID_REQUEST' }); }
+    try {
+      const result = await runLookdevCapture({ request: valid, drivers, driverOptions });
+      return jsonRpcOk(id, { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result, isError: !result.pass });
+    } catch (err) {
+      const payload = { ok: false, code: err?.code ?? 'INTERNAL_ERROR', message: err?.message ?? String(err) };
+      return jsonRpcOk(id, { content: [{ type: 'text', text: JSON.stringify(payload) }], structuredContent: payload, isError: true });
+    }
+  }
+  return jsonRpcErr(id, -32601, `Method not found: ${method}`);
+}
+function writeFrame(output, obj, mode) {
+  const body = Buffer.from(JSON.stringify(obj), 'utf8');
+  if (mode === 'content-length') output.write(`Content-Length: ${body.length}\r\n\r\n`);
+  output.write(body);
+  if (mode !== 'content-length') output.write('\n');
+}
+export function startLookdevMcpStdio({ input = process.stdin, output = process.stdout, drivers = null, driverOptions = {} } = {}) {
+  const toolSpec = loadToolSchema();
+  let buf = Buffer.alloc(0), chain = Promise.resolve(), defaultMode = 'ndjson';
+  const dispatch = (raw, mode) => {
+    chain = chain.then(async () => {
+      let msg;
+      try { msg = JSON.parse(raw); } catch { writeFrame(output, jsonRpcErr(null, -32700, 'Parse error'), mode); return; }
+      const resp = await handleMcpMessage(msg, { toolSpec, drivers, driverOptions });
+      if (resp !== null) writeFrame(output, resp, mode);
+    }).catch((err) => { writeFrame(output, jsonRpcErr(null, -32603, err?.message ?? 'Internal error'), mode); });
+  };
+  const drain = () => {
+    while (buf.length > 0) {
+      if (/^\s*(?:Content-Length|Content-Type):/i.test(buf.subarray(0, 64).toString('ascii'))) {
+        const sep = buf.indexOf('\r\n\r\n'), headerEnd = sep >= 0 ? sep : buf.indexOf('\n\n'), sepLen = sep >= 0 ? 4 : 2;
+        if (headerEnd < 0) { if (buf.length > 4096) { buf = Buffer.alloc(0); writeFrame(output, jsonRpcErr(null, -32600, 'Header too large'), 'content-length'); } return; }
+        const m = buf.subarray(0, headerEnd).toString('ascii').match(/Content-Length:\s*(\d+)/i), len = m ? Number(m[1]) : -1;
+        if (!Number.isInteger(len) || len < 0 || len > MAX_MESSAGE_BYTES) { buf = buf.subarray(headerEnd + sepLen); writeFrame(output, jsonRpcErr(null, -32600, 'Invalid Content-Length'), 'content-length'); continue; }
+        const total = headerEnd + sepLen + len;
+        if (buf.length < total) return;
+        const payload = buf.subarray(headerEnd + sepLen, total).toString('utf8');
+        buf = buf.subarray(total); defaultMode = 'content-length'; dispatch(payload, 'content-length');
+      } else {
+        const nl = buf.indexOf(10);
+        if (nl < 0) { if (buf.length > MAX_MESSAGE_BYTES) { buf = Buffer.alloc(0); writeFrame(output, jsonRpcErr(null, -32600, 'Message exceeds size cap'), defaultMode); } return; }
+        const line = buf.subarray(0, nl).toString('utf8').trim();
+        buf = buf.subarray(nl + 1);
+        if (line) { defaultMode = 'ndjson'; dispatch(line, 'ndjson'); }
+      }
+    }
+  };
+  const onData = (chunk) => {
+    const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    buf = buf.length === 0 ? b : Buffer.concat([buf, b]);
+    drain();
+  };
+  input.on('data', onData);
+  const done = new Promise((resolve) => input.once('end', () => {
+    const rest = buf.toString('utf8').trim();
+    if (rest && !/^Content-Length:/i.test(rest)) { buf = Buffer.alloc(0); dispatch(rest, 'ndjson'); }
+    chain.finally(() => { input.off('data', onData); resolve(); });
+  }));
+  return { done, close: () => { input.off('data', onData); } };
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  startLookdevMcpStdio();
+}

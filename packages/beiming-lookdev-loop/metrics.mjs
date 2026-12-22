@@ -64,7 +64,9 @@ export function computeSsim(frameA, frameB, opts = {}) {
   assertFrame(frameA, 'current'); assertFrame(frameB, 'previous');
   if (frameA.width !== frameB.width || frameA.height !== frameB.height) throw lookdevError('DIMENSION_MISMATCH', `SSIM size mismatch: ${frameA.width}x${frameA.height} vs ${frameB.width}x${frameB.height}`);
   const { width: w, height: h, rgba: a } = frameA, b = frameB.rgba, win = opts.windowSize ?? 8, diffThresh = opts.diffThreshold ?? 6, ex = opts.excludeRect ?? null;
-  if (!Number.isInteger(win) || win < 1) throw lookdevError('INVALID_WINDOW_SIZE', `windowSize must be a positive integer, got ${String(win)}`);
+  if (!Number.isInteger(win) || win < 1 || win > MAX_PNG_DIM) throw lookdevError('INVALID_WINDOW_SIZE', `windowSize must be an integer in [1, ${MAX_PNG_DIM}], got ${String(win)}`);
+  if (typeof diffThresh !== 'number' || !Number.isFinite(diffThresh) || diffThresh < 0 || diffThresh > 255) throw lookdevError('INVALID_DIFF_THRESHOLD', `diffThreshold must be a finite number in [0, 255], got ${String(diffThresh)}`);
+  if (ex !== null && (!ex || typeof ex !== 'object' || Array.isArray(ex) || !Number.isInteger(ex.x) || !Number.isInteger(ex.y) || !Number.isInteger(ex.width) || !Number.isInteger(ex.height) || ex.x < 0 || ex.y < 0 || ex.width < 1 || ex.height < 1)) throw lookdevError('INVALID_EXCLUDE_RECT', 'excludeRect must have integer x>=0, y>=0, width>=1, height>=1');
   const inEx = (x, y) => ex && x >= ex.x && x < ex.x + ex.width && y >= ex.y && y < ex.y + ex.height;
   let diffPx = 0, totalPx = 0, ssimSum = 0, changed = 0, blocks = 0;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -96,7 +98,8 @@ export function evaluateLookdevGate({ metrics, ssimResult = null, thresholds = {
   let outThresh;
   try { outThresh = validateThresholds(thresholds); }
   catch (err) { return { pass: false, errors: [{ code: err.code || 'INVALID_THRESHOLDS', message: err.message }], thresholds: { black_clip_max_pct: DEFAULT_THRESHOLDS.blackClipMaxPct, white_clip_max_pct: DEFAULT_THRESHOLDS.whiteClipMaxPct } }; }
-  if (!metrics || !Number.isFinite(metrics.black_clip_pct) || !Number.isFinite(metrics.white_clip_pct)) return { pass: false, errors: [{ code: 'INVALID_METRICS', message: 'metrics missing or non-finite' }], thresholds: outThresh };
+  if (!metrics || !Number.isFinite(metrics.black_clip_pct) || !Number.isFinite(metrics.white_clip_pct) || metrics.black_clip_pct < 0 || metrics.black_clip_pct > 100 || metrics.white_clip_pct < 0 || metrics.white_clip_pct > 100) return { pass: false, errors: [{ code: 'INVALID_METRICS', message: 'metrics missing, non-finite, or clip pct outside [0, 100]' }], thresholds: outThresh };
+  if (ssimResult != null && (!Number.isFinite(ssimResult.ssim) || ssimResult.ssim < -1 || ssimResult.ssim > 1)) return { pass: false, errors: [{ code: 'INVALID_METRICS', message: `ssim outside [-1, 1]: ${String(ssimResult?.ssim)}` }], thresholds: outThresh };
   const errors = [];
   if (metrics.black_clip_pct >= outThresh.black_clip_max_pct) errors.push({ code: 'BLACK_CLIP_EXCEEDED', message: `black_clip_pct=${metrics.black_clip_pct} >= ${outThresh.black_clip_max_pct}` });
   if (metrics.white_clip_pct >= outThresh.white_clip_max_pct) errors.push({ code: 'WHITE_CLIP_EXCEEDED', message: `white_clip_pct=${metrics.white_clip_pct} >= ${outThresh.white_clip_max_pct}` });

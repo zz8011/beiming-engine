@@ -10,6 +10,7 @@ export const ALLOWED = Object.freeze([
   'core/api/cli.mjs',                                         // mcp connect 子命令
   'beiming/api/render-cli.mjs',                               // 带渲染的入口：beiming mcp connect 转到这里
   'packages/for3d/bin/beiming-for3d-mcp.mjs',                 // 建模包入口
+  'packages/beiming-lookdev-loop/mcp-server.mjs',             // 独立 MIT lookdev 审片闭环 MCP 叶包（item:2515，同 for3d 模式）
   'packages/for3d/crates/beiming-for3d-mcp/src/main.rs',      // 建模包入口（Rust 版，同名同参）
   'packages/for3d/crates/beiming-for3d-print/src/mcp.rs',     // 建模包的打印检查（beiming-for3d-print --mcp）
   'packages/r3d/engine/page/host/src/mcp.rs',                // r3d 页面宿主的页面自动化服务

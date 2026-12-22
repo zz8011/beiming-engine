@@ -1,0 +1,307 @@
+// 零 Playwright Chromium CDP 与进程隔离外部驱动（bob_script / blender_py），严格 shell:false 与路径/超时边界（MIT）。
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readSystemPathEnv } from '../../core/foundation/config.mjs';
+import { composeContactSheet, DEFAULT_CHANNELS, SHEET_HEIGHT, SHEET_WIDTH, SUMMARY_SLOT_RECT } from './contact-sheet.mjs';
+import { analyzeFrameMetrics, assertFrame, computeSsim, DEFAULT_THRESHOLDS, evaluateLookdevGate, validateThresholds } from './metrics.mjs';
+import { decodePng, lookdevError, readFileNoFollow } from './png-codec.mjs';
+
+export const SCHEMA_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'schemas', 'beiming-lookdev-loop.mcp.schema.json');
+export const ALLOWED_TARGET_TYPES = Object.freeze(['webgpu_url', 'bob_script', 'blender_py']);
+export const ALLOWED_CHANNELS = DEFAULT_CHANNELS;
+
+export const DEFAULT_TIMEOUT_MS = 30_000;
+export const MAX_PATH_OR_URL_LEN = 1024;
+const MAX_OUTPUT_BYTES = 1024 * 1024;
+const KILL_GRACE_MS = 250;
+const WAIT_CLOSE_MS = 1500;
+const CHROMIUM_CANDIDATES = process.platform === 'win32' ? ['chromium.exe', 'chrome.exe', 'msedge.exe'] : ['chromium', 'chromium-browser', 'google-chrome'];
+
+export const isUnsafeRelPath = (p) => typeof p !== 'string' || p.trim().length === 0 || p.length > MAX_PATH_OR_URL_LEN || p.includes('\0') || path.isAbsolute(p) || path.win32.isAbsolute(p) || /^[A-Za-z]:/.test(p) || /^[/\\]{2}/.test(p) || p.split(/[/\\]/).includes('..') || /^(?:\.\.\/|\.\.$)/.test(path.posix.normalize(p.replace(/\\/g, '/')));
+export function resolveSafeWorkspacePath(relPath, cwd = process.cwd(), { mustExist = false, missingCode = 'DRIVER_FAILED' } = {}) {
+  if (isUnsafeRelPath(relPath)) throw lookdevError('PATH_TRAVERSAL', `path escapes workspace boundary: ${String(relPath)}`);
+  const segs = relPath.replace(/\\/g, '/').split('/').filter((s) => s && s !== '.');
+  if (!segs.length) throw lookdevError('PATH_TRAVERSAL', `invalid workspace-relative path: ${String(relPath)}`);
+  let root, realLast;
+  try { root = fs.realpathSync(cwd); } catch (err) { throw lookdevError('PATH_TRAVERSAL', `cannot resolve workspace root: ${err?.code ?? err?.message}`); }
+  let last = root, cur = root;
+  for (const seg of segs) {
+    cur = path.join(cur, seg);
+    let st;
+    try { st = fs.lstatSync(cur); } catch (err) { if (err?.code === 'ENOENT' && !mustExist) break; throw lookdevError(err?.code === 'ENOENT' ? missingCode : 'PATH_TRAVERSAL', `cannot inspect path segment: ${relPath} (${err?.code ?? err?.message})`); }
+    if (st.isSymbolicLink()) throw lookdevError('PATH_TRAVERSAL', `symlink path rejected: ${relPath}`);
+    last = cur;
+  }
+  try { realLast = fs.realpathSync(last); } catch (err) { throw lookdevError('PATH_TRAVERSAL', `cannot resolve real path: ${relPath} (${err?.code ?? err?.message})`); }
+  const rel = path.relative(root, realLast);
+  if (rel !== '' && (/^\.\.(?:[/\\]|$)/.test(rel) || path.isAbsolute(rel))) throw lookdevError('PATH_TRAVERSAL', `resolved path escapes workspace boundary: ${relPath}`);
+  return path.join(root, ...segs);
+}
+function isExecutable(filePath) {
+  try { if (!fs.statSync(filePath).isFile()) return false; if (process.platform !== 'win32') fs.accessSync(filePath, fs.constants.X_OK); return true; } catch { return false; }
+}
+export function resolveExecutable(bin, label) {
+  if (typeof bin !== 'string' || !bin.trim() || bin.includes('\0')) throw lookdevError('DRIVER_UNAVAILABLE', `${label} executable not specified`);
+  if (bin.includes('/') || bin.includes('\\')) {
+    const abs = path.resolve(bin);
+    if (!isExecutable(abs)) throw lookdevError('DRIVER_UNAVAILABLE', `${label} binary not executable: ${bin}`);
+    return abs;
+  }
+  const envMap = readSystemPathEnv();
+  const pathVal = Object.values(envMap).find((v) => typeof v === 'string' && v.length > 0) ?? '';
+  const exts = process.platform === 'win32' ? ['.EXE', '.CMD', '.BAT', '.COM'] : [''];
+  for (const dir of pathVal.split(path.delimiter)) {
+    if (!dir) continue;
+    for (const ext of exts) { const cand = path.join(dir, bin.endsWith(ext) ? bin : bin + ext); if (isExecutable(cand)) return path.resolve(cand); }
+  }
+  throw lookdevError('DRIVER_UNAVAILABLE', `${label} binary not found in PATH: ${bin}`);
+}
+export function findChromiumBin(override) {
+  if (override !== undefined) return resolveExecutable(override, 'chromium');
+  for (const name of CHROMIUM_CANDIDATES) { try { return resolveExecutable(name, 'chromium'); } catch { /* next */ } }
+  throw lookdevError('DRIVER_UNAVAILABLE', 'no system Chromium binary found (set chromiumBin or cdpEndpoint)');
+}
+function killProcessTree(child, signal = 'SIGTERM') {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  try { if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, signal); } catch { /* group gone */ }
+  try { child.kill(signal); } catch { /* already exited */ }
+}
+async function stopChild(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  const closed = new Promise((res) => child.once('close', res));
+  killProcessTree(child, 'SIGTERM');
+  const t = setTimeout(() => killProcessTree(child, 'SIGKILL'), KILL_GRACE_MS); t.unref?.();
+  await Promise.race([closed, new Promise((res) => { const w = setTimeout(res, WAIT_CLOSE_MS); w.unref?.(); })]);
+  clearTimeout(t); killProcessTree(child, 'SIGKILL');
+  child.stdout?.destroy(); child.stderr?.destroy();
+}
+function assertUrl(raw, protocols = ['http:', 'https:']) {
+  if (typeof raw !== 'string' || !raw.trim() || raw.length > MAX_PATH_OR_URL_LEN || raw.includes('\0')) throw lookdevError('INVALID_SOURCE', `source must be a non-empty string <= ${MAX_PATH_OR_URL_LEN} chars`);
+  let u; try { u = new URL(raw); } catch { throw lookdevError('INVALID_SOURCE', `invalid URL: ${raw}`); }
+  if (!protocols.includes(u.protocol)) throw lookdevError('INVALID_SOURCE', `disallowed URL protocol: ${u.protocol}`);
+  return u;
+}
+function spawnBounded(bin, args, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, maxOutputBytes = MAX_OUTPUT_BYTES } = {}) {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw lookdevError('INVALID_REQUEST', `timeoutMs must be positive, got ${String(timeoutMs)}`);
+  return new Promise((resolve, reject) => {
+    let child, settled = false, timedOut = false;
+    const out = [], err = [], oState = { bytes: 0 }, eState = { bytes: 0 };
+    const push = (bufs, st, chunk) => { if (st.bytes < maxOutputBytes) { const take = chunk.subarray(0, maxOutputBytes - st.bytes); bufs.push(take); st.bytes += take.length; } };
+    try { child = spawn(bin, args, { cwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' }); }
+    catch (e) { reject(lookdevError('DRIVER_UNAVAILABLE', `failed to spawn ${path.basename(bin)}: ${e.message}`)); return; }
+    const finish = (fn, val) => { clearTimeout(timer); if (!settled) { settled = true; fn(val); } };
+    const timer = setTimeout(() => { if (!settled) { timedOut = true; stopChild(child).finally(() => finish(reject, lookdevError('DRIVER_TIMEOUT', `driver exceeded ${timeoutMs}ms: ${path.basename(bin)}`))); } }, timeoutMs);
+    timer.unref?.();
+    child.stdout.on('data', (c) => push(out, oState, c));
+    child.stderr.on('data', (c) => push(err, eState, c));
+    child.once('error', (e) => { if (!timedOut) finish(reject, lookdevError('DRIVER_UNAVAILABLE', `spawn error for ${path.basename(bin)}: ${e.message}`)); });
+    child.once('close', (code, signal) => {
+      if (timedOut) return;
+      const stderr = Buffer.concat(err).toString('utf8');
+      if (code === 0) finish(resolve, { stdout: Buffer.concat(out).toString('utf8'), stderr });
+      else finish(reject, lookdevError('DRIVER_FAILED', `${path.basename(bin)} exited code=${code ?? 'null'} signal=${signal ?? 'none'}: ${stderr.trim().slice(0, 240)}`));
+    });
+  });
+}
+function decodeStrictPng(buf, label) {
+  try { return decodePng(buf); } catch (err) { throw lookdevError('CORRUPT_PNG', `${label}: ${err.message}`); }
+}
+export async function captureExternalProcessDriver({ request, bin, argsBuilder, timeoutMs = DEFAULT_TIMEOUT_MS, workspaceRoot = process.cwd(), maxOutputBytes = MAX_OUTPUT_BYTES }) {
+  if (request.target_type !== 'bob_script' && request.target_type !== 'blender_py') throw lookdevError('INVALID_TARGET_TYPE', `unsupported external driver target: ${request.target_type}`);
+  const sourceAbs = resolveSafeWorkspacePath(request.source, workspaceRoot, { mustExist: true, missingCode: 'DRIVER_FAILED' });
+  readFileNoFollow(sourceAbs, { statOnly: true, errCode: 'DRIVER_FAILED' });
+  const exe = resolveExecutable(bin ?? (request.target_type === 'bob_script' ? 'bob' : 'blender'), request.target_type);
+  const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-lookdev-drv-')));
+  try {
+    const args = argsBuilder
+      ? argsBuilder({ sourceAbs, request, outDir: tmpDir })
+      : request.target_type === 'bob_script'
+        ? [sourceAbs, '--camera-rig', request.camera_rig_id, '--channels', request.channels.join(','), '--out-dir', tmpDir]
+        : ['--background', '--factory-startup', '--python-exit-code', '1', '--python', sourceAbs, '--', '--camera-rig', request.camera_rig_id, '--channels', request.channels.join(','), '--out-dir', tmpDir];
+    await spawnBounded(exe, args, { cwd: tmpDir, timeoutMs, maxOutputBytes });
+    const frames = {};
+    for (const ch of request.channels) {
+      let checked;
+      try { checked = resolveSafeWorkspacePath(`${ch}.png`, tmpDir, { mustExist: true, missingCode: 'MISSING_CHANNEL' }); } catch (err) {
+        if (err?.code === 'MISSING_CHANNEL' && ch === 'luminance_heatmap') continue;
+        throw err;
+      }
+      frames[ch] = decodeStrictPng(readFileNoFollow(checked, { errCode: 'CORRUPT_PNG' }), ch);
+    }
+    return frames;
+  } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
+}
+function waitForDevToolsWs(child, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let settled = false, buf = '';
+    const done = (fn, v) => { clearTimeout(timer); if (!settled) { settled = true; fn(v); } };
+    const timer = setTimeout(() => done(reject, lookdevError('DRIVER_TIMEOUT', `chromium DevTools startup exceeded ${timeoutMs}ms`)), timeoutMs); timer.unref?.();
+    child.stderr.on('data', (c) => { buf = (buf + c.toString('utf8')).slice(-16384); const m = buf.match(/DevTools listening on (ws:\/\/[^\s]+)/); if (m) done(resolve, m[1]); });
+    child.once('error', (e) => done(reject, lookdevError('DRIVER_UNAVAILABLE', `chromium spawn failed: ${e.message}`)));
+    child.once('close', (code) => done(reject, lookdevError('DRIVER_FAILED', `chromium exited before DevTools ready (code=${code})`)));
+  });
+}
+async function resolveCdpWsUrl(endpoint, timeoutMs, fetchImpl) {
+  const u = assertUrl(endpoint, ['http:', 'https:', 'ws:', 'wss:']);
+  if (u.protocol === 'ws:' || u.protocol === 'wss:') return u.href;
+  const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), timeoutMs); t.unref?.();
+  try {
+    const res = await fetchImpl(`${u.href.replace(/\/+$/, '')}/json/list`, { signal: ctrl.signal });
+    if (!res.ok) throw lookdevError('DRIVER_FAILED', `CDP discovery HTTP ${res.status}`);
+    const targets = await res.json();
+    const page = Array.isArray(targets) ? targets.find((x) => x?.type === 'page' && typeof x.webSocketDebuggerUrl === 'string') : null;
+    if (page) return assertUrl(page.webSocketDebuggerUrl, ['ws:', 'wss:']).href;
+    throw lookdevError('DRIVER_FAILED', 'no CDP page target with webSocketDebuggerUrl');
+  } catch (err) {
+    if (err?.code) throw err;
+    throw lookdevError(ctrl.signal.aborted ? 'DRIVER_TIMEOUT' : 'DRIVER_UNAVAILABLE', `CDP endpoint unreachable: ${err.message}`);
+  } finally { clearTimeout(t); }
+}
+function connectCdp(wsUrl, timeoutMs, WebSocketImpl) {
+  if (typeof WebSocketImpl !== 'function') throw lookdevError('DRIVER_UNAVAILABLE', 'global WebSocket unavailable (requires Node >= 22)');
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocketImpl(wsUrl), pending = new Map();
+    if ('binaryType' in ws) ws.binaryType = 'arraybuffer';
+    let seq = 0, opened = false;
+    const openTimer = setTimeout(() => { try { ws.close(); } catch { /* ignore */ } reject(lookdevError('DRIVER_TIMEOUT', `CDP WebSocket open timeout (${timeoutMs}ms)`)); }, timeoutMs); openTimer.unref?.();
+    const failAll = (err) => { for (const p of pending.values()) { clearTimeout(p.t); p.rej(err); } pending.clear(); };
+    ws.addEventListener('open', () => {
+      opened = true; clearTimeout(openTimer);
+      resolve({
+        send(method, params = {}) {
+          const id = ++seq;
+          return new Promise((res, rej) => {
+            const t = setTimeout(() => { pending.delete(id); rej(lookdevError('DRIVER_TIMEOUT', `CDP ${method} timed out (${timeoutMs}ms)`)); }, timeoutMs); t.unref?.();
+            pending.set(id, { res, rej, t });
+            try { ws.send(JSON.stringify({ id, method, params })); } catch (e) { clearTimeout(t); pending.delete(id); rej(lookdevError('DRIVER_FAILED', `CDP send failed: ${e.message}`)); }
+          });
+        },
+        close() { failAll(lookdevError('DRIVER_FAILED', 'CDP connection closed')); try { ws.close(); } catch { /* ignore */ } },
+      });
+    });
+    ws.addEventListener('message', (ev) => {
+      let msg;
+      try { msg = JSON.parse(typeof ev.data === 'string' ? ev.data : Buffer.from(ev.data).toString('utf8')); } catch { return; }
+      const entry = pending.get(msg?.id); if (!entry) return;
+      pending.delete(msg.id); clearTimeout(entry.t);
+      if (msg.error) entry.rej(lookdevError('DRIVER_FAILED', `CDP error: ${msg.error.message ?? JSON.stringify(msg.error)}`));
+      else entry.res(msg.result ?? {});
+    });
+    ws.addEventListener('error', () => { const e = lookdevError('DRIVER_UNAVAILABLE', 'CDP WebSocket error'); if (!opened) { clearTimeout(openTimer); reject(e); } failAll(e); });
+    ws.addEventListener('close', () => { const e = lookdevError('DRIVER_FAILED', 'CDP WebSocket closed unexpectedly'); if (!opened) { clearTimeout(openTimer); reject(e); } failAll(e); });
+  });
+}
+export async function captureWebgpuUrlCdp({ request, chromiumBin, cdpEndpoint, timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl = globalThis.fetch, WebSocketImpl = globalThis.WebSocket }) {
+  const baseUrl = assertUrl(request.source, ['http:', 'https:']);
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw lookdevError('INVALID_REQUEST', `timeoutMs must be positive, got ${String(timeoutMs)}`);
+  let child = null, profileDir = null, cdp = null;
+  try {
+    const wsUrl = cdpEndpoint ? await resolveCdpWsUrl(cdpEndpoint, timeoutMs, fetchImpl) : await (async () => {
+      const exe = findChromiumBin(chromiumBin);
+      profileDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-lookdev-cdp-')));
+      child = spawn(exe, ['--headless=new', '--disable-gpu-sandbox', '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0', `--user-data-dir=${profileDir}`, 'about:blank'], { shell: false, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
+      return waitForDevToolsWs(child, timeoutMs);
+    })();
+    cdp = await connectCdp(wsUrl, timeoutMs, WebSocketImpl);
+    const frames = {};
+    for (const ch of request.channels) {
+      if (ch === 'luminance_heatmap') continue;
+      const navUrl = ch === 'beauty' ? baseUrl.href : (() => { const u = new URL(baseUrl.href); u.searchParams.set('lookdev_channel', ch); return u.href; })();
+      await cdp.send('Page.navigate', { url: navUrl });
+      const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+      if (!shot || typeof shot.data !== 'string' || !shot.data.length) throw lookdevError('MISSING_CHANNEL', `CDP returned empty screenshot for channel: ${ch}`);
+      frames[ch] = decodeStrictPng(Buffer.from(shot.data, 'base64'), `cdp:${ch}`);
+    }
+    return frames;
+  } finally {
+    if (cdp) cdp.close();
+    if (child) await stopChild(child);
+    if (profileDir) fs.rmSync(profileDir, { recursive: true, force: true });
+  }
+}
+export function createDefaultDrivers(opts = {}) {
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, ws = opts.workspaceRoot ?? process.cwd(), maxOutputBytes = opts.maxOutputBytes ?? MAX_OUTPUT_BYTES;
+  return {
+    webgpu_url: (request) => captureWebgpuUrlCdp({ request, chromiumBin: opts.chromiumBin, cdpEndpoint: opts.cdpEndpoint, timeoutMs, fetchImpl: opts.fetchImpl, WebSocketImpl: opts.WebSocketImpl }),
+    bob_script: (request) => captureExternalProcessDriver({ request, bin: opts.bobBin, argsBuilder: opts.bobArgsBuilder, timeoutMs, workspaceRoot: ws, maxOutputBytes }),
+    blender_py: (request) => captureExternalProcessDriver({ request, bin: opts.blenderBin, argsBuilder: opts.blenderArgsBuilder, timeoutMs, workspaceRoot: ws, maxOutputBytes }),
+  };
+}
+function assertSafeSource(targetType, source) {
+  if (typeof source !== 'string' || !source.trim() || source.length > MAX_PATH_OR_URL_LEN || source.includes('\0')) throw lookdevError('INVALID_SOURCE', `source must be a non-empty string <= ${MAX_PATH_OR_URL_LEN} chars without null bytes`);
+  if (targetType === 'webgpu_url') { assertUrl(source); return source; }
+  if (isUnsafeRelPath(source)) throw lookdevError('PATH_TRAVERSAL', `source path escapes workspace boundary: ${source}`);
+  return source;
+}
+export function validateCaptureRequest(req) {
+  if (!req || typeof req !== 'object') throw lookdevError('INVALID_REQUEST', 'request must be an object');
+  if (!ALLOWED_TARGET_TYPES.includes(req.target_type)) throw lookdevError('INVALID_TARGET_TYPE', `unsupported target_type: ${String(req.target_type)}`);
+  const source = assertSafeSource(req.target_type, req.source);
+  if (req.previous_sheet_path !== undefined && isUnsafeRelPath(req.previous_sheet_path)) throw lookdevError('PATH_TRAVERSAL', `invalid previous_sheet_path: ${req.previous_sheet_path}`);
+  if (req.output_path !== undefined && isUnsafeRelPath(req.output_path)) throw lookdevError('PATH_TRAVERSAL', `invalid output_path: ${req.output_path}`);
+  if (typeof req.camera_rig_id !== 'string' || !/^[A-Za-z0-9._:-]{1,64}$/.test(req.camera_rig_id)) throw lookdevError('INVALID_CAMERA_RIG', `invalid camera_rig_id: ${String(req.camera_rig_id)}`);
+  const channels = req.channels ?? [...ALLOWED_CHANNELS], seen = new Set();
+  if (!Array.isArray(channels) || !channels.length) throw lookdevError('INVALID_CHANNELS', 'channels must be a non-empty array');
+  for (const ch of channels) {
+    if (!ALLOWED_CHANNELS.includes(ch)) throw lookdevError('INVALID_CHANNEL', `unsupported channel: ${String(ch)}`);
+    if (seen.has(ch)) throw lookdevError('INVALID_CHANNELS', `duplicate channel: ${ch}`);
+    seen.add(ch);
+  }
+  const out = { target_type: req.target_type, source, camera_rig_id: req.camera_rig_id, channels, thresholds: validateThresholds(req.thresholds) };
+  if (req.previous_sheet_path !== undefined) out.previous_sheet_path = req.previous_sheet_path;
+  if (req.output_path !== undefined) out.output_path = req.output_path;
+  return out;
+}
+const toFrame = (v) => (v instanceof Uint8Array ? decodePng(v) : v);
+function unlinkStaleFile(safePath) {
+  if (!safePath) return;
+  try { const st = fs.lstatSync(safePath); if (st.isFile() && !st.isSymbolicLink()) fs.unlinkSync(safePath); } catch { /* absent */ }
+}
+function finalizeCapture({ valid, frames, previousSheetPng, safeOutPath, safePrevPath }) {
+  if (!frames || typeof frames !== 'object' || Array.isArray(frames) || !Object.keys(frames).length) {
+    unlinkStaleFile(safeOutPath);
+    return { schema_version: 1, pass: false, target_type: valid.target_type, camera_rig_id: valid.camera_rig_id, channels: valid.channels, contact_sheet: null, metrics: null, thresholds: { black_clip_max_pct: valid.thresholds.black_clip_max_pct ?? DEFAULT_THRESHOLDS.blackClipMaxPct, white_clip_max_pct: valid.thresholds.white_clip_max_pct ?? DEFAULT_THRESHOLDS.whiteClipMaxPct }, errors: [{ code: 'MISSING_FRAMES', message: 'frames map is empty or missing' }] };
+  }
+  try {
+    const decoded = Object.fromEntries(Object.entries(frames).map(([k, v]) => [k, toFrame(v)]));
+    for (const [k, f] of Object.entries(decoded)) assertFrame(f, k);
+    const reqSet = new Set(valid.channels);
+    const primaryKey = (reqSet.has('beauty') && decoded.beauty ? 'beauty' : null) ?? valid.channels.find((ch) => ch !== 'luminance_heatmap' && decoded[ch]) ?? valid.channels.find((ch) => decoded[ch]) ?? (decoded.beauty ? 'beauty' : Object.keys(decoded).find((k) => k !== 'luminance_heatmap'));
+    if (!primaryKey) throw lookdevError('MISSING_CHANNEL', `required channel missing: ${valid.channels[0]}`);
+    const prevRef = previousSheetPng != null ? previousSheetPng : safePrevPath !== null ? readFileNoFollow(safePrevPath, { errCode: 'PNG_READ_FAILED' }) : null;
+    const baseMetrics = analyzeFrameMetrics(decoded[primaryKey]);
+    const baseSheet = composeContactSheet({ frames: decoded, cameraRigId: valid.camera_rig_id, targetType: valid.target_type, channels: valid.channels, metrics: baseMetrics, gate: null });
+    const ssimResult = prevRef != null ? computeSsim(decodePng(baseSheet.png), toFrame(prevRef), { excludeRect: SUMMARY_SLOT_RECT }) : null;
+    const metrics = { ...baseMetrics, ssim: ssimResult ? ssimResult.ssim : null, diff_ratio: ssimResult ? ssimResult.diff_ratio : null, changed_region_ratio: ssimResult ? ssimResult.changed_region_ratio : null };
+    const gate = evaluateLookdevGate({ metrics: baseMetrics, ssimResult, thresholds: valid.thresholds });
+    const finalSheet = composeContactSheet({ frames: decoded, cameraRigId: valid.camera_rig_id, targetType: valid.target_type, channels: valid.channels, metrics, gate, outputPath: safeOutPath });
+    return {
+      schema_version: 1, pass: gate.pass, target_type: valid.target_type, camera_rig_id: valid.camera_rig_id, channels: valid.channels,
+      contact_sheet: { path: finalSheet.path, file_url: finalSheet.path ? pathToFileURL(finalSheet.path).href : null, format: 'png', width: SHEET_WIDTH, height: SHEET_HEIGHT, sha256: finalSheet.sha256, slots: finalSheet.slots },
+      metrics, thresholds: gate.thresholds, errors: gate.errors,
+    };
+  } catch (err) { unlinkStaleFile(safeOutPath); throw err; }
+}
+export function runLookdevCapture({ request, frames, previousSheetPng = null, outputPath = null, drivers = null, driverOptions = {} }) {
+  if (frames !== undefined) {
+    const valid = validateCaptureRequest(request);
+    const outRaw = outputPath ?? valid.output_path ?? null, safeOutPath = outRaw !== null ? resolveSafeWorkspacePath(outRaw) : null;
+    const safePrevPath = valid.previous_sheet_path !== undefined ? resolveSafeWorkspacePath(valid.previous_sheet_path) : null;
+    return finalizeCapture({ valid, frames, previousSheetPng, safeOutPath, safePrevPath });
+  }
+  return Promise.resolve().then(async () => {
+    const valid = validateCaptureRequest(request);
+    const outRaw = outputPath ?? valid.output_path ?? null, safeOutPath = outRaw !== null ? resolveSafeWorkspacePath(outRaw) : null;
+    const safePrevPath = valid.previous_sheet_path !== undefined ? resolveSafeWorkspacePath(valid.previous_sheet_path) : null;
+    const registry = drivers ?? createDefaultDrivers(driverOptions);
+    const driver = registry?.[valid.target_type];
+    if (typeof driver !== 'function') { unlinkStaleFile(safeOutPath); throw lookdevError('DRIVER_UNAVAILABLE', `no driver registered for target_type: ${valid.target_type}`); }
+    try { return finalizeCapture({ valid, frames: await driver(valid), previousSheetPng, safeOutPath, safePrevPath }); }
+    catch (err) { unlinkStaleFile(safeOutPath); throw err; }
+  });
+}
