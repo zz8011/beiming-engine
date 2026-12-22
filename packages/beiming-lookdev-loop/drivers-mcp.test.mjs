@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -26,14 +27,14 @@ import {
   validateCaptureRequest,
 } from './index.mjs';
 import { buildChromiumLaunchArgs, buildExternalDriverArgs } from './drivers.mjs';
-import { SUPPORTED_PROTOCOL_VERSIONS } from './mcp-server.mjs';
+import { startLookdevMcpStdio, SUPPORTED_PROTOCOL_VERSIONS } from './mcp-server.mjs';
 import { SLOT_HEIGHT, SLOT_WIDTH } from './contact-sheet.mjs';
 
 const PKG_DIR = path.dirname(fileURLToPath(import.meta.url));
 const MCP_SERVER_PATH = path.join(PKG_DIR, 'mcp-server.mjs');
 const INDEX_URL = new URL('./index.mjs', import.meta.url).href;
 const NAME_FILTERED = process.execArgv.some((a) => /^--test-(name|skip)-pattern/.test(a));
-const POS_SAMPLES = ['POS-CDP-MOCK', 'POS-CDP-DISCOVERY-NORMALIZE', 'POS-CHROMIUM-ROOT-SANDBOX', 'POS-EXT-BOB', 'POS-EXT-BLENDER', 'POS-MCP-NDJSON', 'POS-MCP-CONTENT-LENGTH', 'POS-S2A-P2-CLOSURE', 'POS-SYMLINKED-TMPDIR-5X'];
+const POS_SAMPLES = ['POS-CDP-MOCK', 'POS-CDP-DISCOVERY-NORMALIZE', 'POS-CHROMIUM-ROOT-SANDBOX', 'POS-EXT-BOB', 'POS-EXT-BLENDER', 'POS-MCP-NDJSON', 'POS-MCP-CONTENT-LENGTH', 'POS-S2A-P2-CLOSURE', 'POS-SYMLINKED-TMPDIR-5X', 'POS-HEATMAP-ONLY-AUTO-BEAUTY'];
 const NEG_SAMPLES = [
   'NEG-DRV-1-UNAVAILABLE-AND-MISSING-CHANNEL',
   'NEG-DRV-2-TIMEOUT-KILL',
@@ -45,6 +46,7 @@ const NEG_SAMPLES = [
   'NEG-CDP-NO-PAGE-TARGET',
   'NEG-CDP-READINESS-TIMEOUT',
   'NEG-MCP-UNKNOWN-PROTOCOL-VERSION',
+  'NEG-MCP-NDJSON-SIZE-CAP',
 ];
 const posSeen = new Set();
 const negSeen = new Set();
@@ -846,4 +848,154 @@ test('NEG-MCP-UNKNOWN-PROTOCOL-VERSION: unsupported or non-string initialize pro
       negSeen.add('NEG-MCP-UNKNOWN-PROTOCOL-VERSION');
     } finally { await client.close(); }
   });
+});
+
+test('POS-HEATMAP-ONLY-AUTO-BEAUTY: heatmap-only requests auto-capture beauty source across CDP, bob_script, and blender_py', async () => {
+  const cdp = await startMockCdpServer();
+  try {
+    // 1. webgpu_url CDP
+    const cdpRes = await runLookdevCapture({
+      request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/scene', camera_rig_id: 'HEAT-CDP', channels: ['luminance_heatmap'] },
+      driverOptions: { cdpEndpoint: cdp.endpoint, timeoutMs: 3000 },
+    });
+    assert.equal(cdpRes.pass, true);
+    assert.deepEqual(cdpRes.channels, ['luminance_heatmap']);
+    assert.deepEqual(cdpRes.errors, []);
+    assert.equal(cdpRes.contact_sheet.slots[0].channel, 'unused');
+    assert.equal(cdpRes.contact_sheet.slots[4].channel, 'luminance_heatmap');
+    assert.deepEqual(cdp.navigated, ['http://127.0.0.1:4173/scene']);
+
+    // 2. buildExternalDriverArgs direct expansion check
+    const bobArgs = buildExternalDriverArgs({ target_type: 'bob_script', camera_rig_id: 'H', channels: ['luminance_heatmap'] }, '/x/s.bob', '/tmp/o');
+    assert.equal(bobArgs[bobArgs.indexOf('--channels') + 1], 'beauty,luminance_heatmap');
+    const blArgs = buildExternalDriverArgs({ target_type: 'blender_py', camera_rig_id: 'H', channels: ['luminance_heatmap'] }, '/x/s.py', '/tmp/o');
+    assert.equal(blArgs[blArgs.indexOf('--channels') + 1], 'beauty,luminance_heatmap');
+
+    // 3. bob_script (driver skips heatmap) and blender_py (driver writes both beauty & heatmap -> metrics must use beauty, not false-color heatmap)
+    await withTmpCwd(async (tmp) => {
+      const bobSrc = path.join(tmp, 'scene.bob');
+      const blSrc = path.join(tmp, 'scene.py');
+      fs.writeFileSync(bobSrc, '// scene');
+      fs.writeFileSync(blSrc, '# scene');
+      const beautyFrame = makeSolidFrame(64, 36, 128, 128, 128);
+      const falseHeat = makeSolidFrame(64, 36, 255, 255, 255); // 100% white_clip if mis-used as primaryKey
+      const beautyOnlyScript = `const fs=require('node:fs'),path=require('node:path'),a=process.argv.slice(2),o=a[a.indexOf('--out-dir')+1],cs=a[a.indexOf('--channels')+1].split(',');if(cs.includes('beauty'))fs.writeFileSync(path.join(o,'beauty.png'),Buffer.from(${JSON.stringify(pngBuf(beautyFrame).toString('base64'))},'base64'));`;
+      const bobStub = writeStubScript(tmp, 'bob-heat', beautyOnlyScript);
+      const bobRes = await runLookdevCapture({
+        request: { target_type: 'bob_script', source: 'scene.bob', camera_rig_id: 'HEAT-BOB', channels: ['luminance_heatmap'] },
+        driverOptions: { bobBin: process.execPath, bobArgsBuilder: nodeStubArgs(bobStub), workspaceRoot: tmp, timeoutMs: 3000 },
+      });
+      assert.equal(bobRes.pass, true);
+      assert.deepEqual(bobRes.channels, ['luminance_heatmap']);
+      assert.equal(bobRes.contact_sheet.slots[0].channel, 'unused');
+      assert.equal(bobRes.contact_sheet.slots[4].channel, 'luminance_heatmap');
+      assert.equal(bobRes.metrics.white_clip_pct, 0);
+
+      const bothScript = `${beautyOnlyScript}fs.writeFileSync(path.join(o,'luminance_heatmap.png'),Buffer.from(${JSON.stringify(pngBuf(falseHeat).toString('base64'))},'base64'));`;
+      const blStub = writeStubScript(tmp, 'bl-heat', bothScript);
+      const blRes = await runLookdevCapture({
+        request: { target_type: 'blender_py', source: 'scene.py', camera_rig_id: 'HEAT-BL', channels: ['luminance_heatmap'] },
+        driverOptions: { blenderBin: process.execPath, blenderArgsBuilder: nodeStubArgs(blStub), workspaceRoot: tmp, timeoutMs: 3000 },
+      });
+      assert.equal(blRes.pass, true);
+      assert.equal(blRes.metrics.white_clip_pct, 0);
+      assert.equal(blRes.contact_sheet.slots[0].channel, 'unused');
+      assert.equal(blRes.contact_sheet.slots[4].channel, 'luminance_heatmap');
+
+      // Ensure heatmap-only with empty frames still reports MISSING_FRAMES
+      const emptyRes = runLookdevCapture({
+        request: { target_type: 'bob_script', source: 'scene.bob', camera_rig_id: 'HEAT-EMPTY', channels: ['luminance_heatmap'] },
+        frames: {},
+      });
+      assert.equal(emptyRes.pass, false);
+      assert.equal(emptyRes.errors[0].code, 'MISSING_FRAMES');
+    });
+    posSeen.add('POS-HEATMAP-ONLY-AUTO-BEAUTY');
+  } finally { await cdp.close(); }
+});
+
+test('NEG-MCP-NDJSON-SIZE-CAP: oversized complete NDJSON lines rejected before JSON.parse or handler across LF/CRLF/UTF-8/chunk splits', async () => {
+  const MAX = 1024 * 1024;
+  const basePing = '{"jsonrpc":"2.0","id":1,"method":"ping"}';
+  const exactLine = `${basePing}${' '.repeat(MAX - basePing.length)}`;
+  assert.equal(Buffer.byteLength(exactLine, 'utf8'), MAX);
+  const overAscii = `${basePing}${' '.repeat(MAX - basePing.length + 1)}`;
+  assert.equal(Buffer.byteLength(overAscii, 'utf8'), MAX + 1);
+  // UTF-8 multi-byte: char length === MAX, byte length === MAX + 2
+  const overUtf8 = `${basePing}${' '.repeat(MAX - basePing.length - 1)}中`;
+  assert.equal(overUtf8.length, MAX);
+  assert.equal(Buffer.byteLength(overUtf8, 'utf8'), MAX + 2);
+
+  // In-process spy ensures JSON.parse and business drivers are NEVER invoked for oversized lines
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const received = [];
+  const origParse = JSON.parse;
+  let outBuf = '';
+  output.on('data', (c) => {
+    outBuf += c.toString('utf8');
+    let nl;
+    while ((nl = outBuf.indexOf('\n')) >= 0) {
+      const line = outBuf.slice(0, nl).trim();
+      outBuf = outBuf.slice(nl + 1);
+      if (line) received.push(origParse(line));
+    }
+  });
+  let driverCalls = 0;
+  let parseCalls = 0;
+  const srv = startLookdevMcpStdio({
+    input,
+    output,
+    drivers: { webgpu_url: () => { driverCalls += 1; throw new Error('must not run'); } },
+  });
+  JSON.parse = (...args) => { parseCalls += 1; return origParse(...args); };
+  try {
+    // Single-chunk complete oversized lines (LF, CRLF, multi-byte UTF-8)
+    input.write(`${overAscii}\n`);
+    input.write(`${overAscii}\r\n`);
+    input.write(`${overUtf8}\n`);
+    // Cross-chunk oversized line (600 KiB + 600 KiB\n)
+    const half = Buffer.from(' '.repeat(600 * 1024), 'utf8');
+    input.write(half);
+    input.write(Buffer.concat([half, Buffer.from('\n')]));
+    assert.equal(parseCalls, 0);
+    assert.equal(driverCalls, 0);
+
+    // Interleaved valid/oversized/valid in one chunk preserves FIFO order
+    input.write(`${basePing}\n${overAscii}\n${basePing.replace('"id":1', '"id":2')}\n`);
+    // Exact boundary accepted (LF, CRLF, and split CR | LF across chunks)
+    input.write(`${exactLine.replace('"id":1', '"id":3')}\n`);
+    input.write(`${exactLine.replace('"id":1', '"id":4')}\r\n`);
+    input.write(Buffer.from(`${exactLine.replace('"id":1', '"id":5')}\r`, 'utf8'));
+    input.write(Buffer.from('\n', 'utf8'));
+    input.end();
+    await srv.done;
+  } finally {
+    JSON.parse = origParse;
+  }
+
+  assert.equal(driverCalls, 0);
+  // Only the 5 valid pings (id 1..5) should ever hit JSON.parse
+  assert.equal(parseCalls, 5);
+  assert.deepEqual(
+    received.map((m) => (m.error ? m.error.code : m.id)),
+    [-32600, -32600, -32600, -32600, 1, -32600, 2, 3, 4, 5],
+  );
+  for (const m of received) if (m.error) assert.equal(m.error.message, 'Message exceeds size cap');
+
+  // Real subprocess sanity check for single-chunk >1 MiB + LF followed by ping
+  await withTmpCwd(async (tmp) => {
+    const client = spawnMcpClient({}, tmp);
+    try {
+      client.child.stdin.write(`${overAscii}\n`);
+      const err = await client.next();
+      assert.equal(err.msg.error.code, -32600);
+      assert.equal(err.msg.error.message, 'Message exceeds size cap');
+      client.sendNdjson(basePing.replace('"id":1', '"id":9'));
+      const ok = await client.next();
+      assert.equal(ok.msg.id, 9);
+      assert.deepEqual(ok.msg.result, {});
+    } finally { await client.close(); }
+  });
+  negSeen.add('NEG-MCP-NDJSON-SIZE-CAP');
 });

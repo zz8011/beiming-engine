@@ -91,8 +91,10 @@ export function startLookdevMcpStdio({ input = process.stdin, output = process.s
         buf = buf.subarray(total); defaultMode = 'content-length'; dispatch(payload, 'content-length');
       } else {
         const nl = buf.indexOf(10);
-        if (nl < 0) { if (buf.length > MAX_MESSAGE_BYTES) { buf = Buffer.alloc(0); writeFrame(output, jsonRpcErr(null, -32600, 'Message exceeds size cap'), defaultMode); } return; }
-        const line = buf.subarray(0, nl).toString('utf8').trim();
+        if (nl < 0) { if (buf.length - (buf[buf.length - 1] === 13 ? 1 : 0) > MAX_MESSAGE_BYTES) { buf = Buffer.alloc(0); writeFrame(output, jsonRpcErr(null, -32600, 'Message exceeds size cap'), defaultMode); } return; }
+        const end = nl > 0 && buf[nl - 1] === 13 ? nl - 1 : nl;
+        if (end > MAX_MESSAGE_BYTES) { buf = buf.subarray(nl + 1); defaultMode = 'ndjson'; chain = chain.then(() => writeFrame(output, jsonRpcErr(null, -32600, 'Message exceeds size cap'), 'ndjson')).catch(() => {}); continue; }
+        const line = buf.subarray(0, end).toString('utf8').trim();
         buf = buf.subarray(nl + 1);
         if (line) { defaultMode = 'ndjson'; dispatch(line, 'ndjson'); }
       }

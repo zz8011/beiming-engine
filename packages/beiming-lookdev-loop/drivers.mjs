@@ -21,6 +21,7 @@ const MAX_OUTPUT_BYTES = 1024 * 1024;
 const KILL_GRACE_MS = 250;
 const WAIT_CLOSE_MS = 1500;
 const READY_EXPR = `(async()=>{if(document.readyState!=='complete')await new Promise(r=>window.addEventListener('load',r,{once:true}));if(window.__BEIMING_LOOKDEV_READY__)await Promise.resolve(window.__BEIMING_LOOKDEV_READY__);if(typeof requestAnimationFrame==='function')await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));return true;})()`;
+const captureChannels = (chs) => (chs.includes('luminance_heatmap') && chs.every((c) => c === 'luminance_heatmap') ? ['beauty', ...chs] : chs);
 
 export const isUnsafeRelPath = (p) => typeof p !== 'string' || p.trim().length === 0 || p.length > MAX_PATH_OR_URL_LEN || p.includes('\0') || path.isAbsolute(p) || path.win32.isAbsolute(p) || /^[A-Za-z]:/.test(p) || /^[/\\]{2}/.test(p) || p.split(/[/\\]/).includes('..') || /^(?:\.\.\/|\.\.$)/.test(path.posix.normalize(p.replace(/\\/g, '/')));
 export function resolveSafeWorkspacePath(relPath, cwd = process.cwd(), { mustExist = false, missingCode = 'DRIVER_FAILED' } = {}) {
@@ -118,8 +119,8 @@ function decodeStrictPng(buf, label) {
 }
 export function buildExternalDriverArgs(request, sourceAbs, outDir) {
   return request.target_type === 'bob_script'
-    ? [sourceAbs, '--camera-rig', request.camera_rig_id, '--channels', request.channels.join(','), '--out-dir', outDir]
-    : ['--background', '--factory-startup', '--python-exit-code', '1', '--python', sourceAbs, '--', '--camera-rig', request.camera_rig_id, '--channels', request.channels.join(','), '--out-dir', outDir];
+    ? [sourceAbs, '--camera-rig', request.camera_rig_id, '--channels', captureChannels(request.channels).join(','), '--out-dir', outDir]
+    : ['--background', '--factory-startup', '--python-exit-code', '1', '--python', sourceAbs, '--', '--camera-rig', request.camera_rig_id, '--channels', captureChannels(request.channels).join(','), '--out-dir', outDir];
 }
 export async function captureExternalProcessDriver({ request, bin, argsBuilder, timeoutMs = DEFAULT_TIMEOUT_MS, workspaceRoot = process.cwd(), maxOutputBytes = MAX_OUTPUT_BYTES }) {
   if (request.target_type !== 'bob_script' && request.target_type !== 'blender_py') throw lookdevError('INVALID_TARGET_TYPE', `unsupported external driver target: ${request.target_type}`);
@@ -128,10 +129,12 @@ export async function captureExternalProcessDriver({ request, bin, argsBuilder, 
   const exe = resolveExecutable(bin ?? (request.target_type === 'bob_script' ? 'bob' : 'blender'), request.target_type);
   const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-lookdev-drv-')));
   try {
-    const args = argsBuilder ? argsBuilder({ sourceAbs, request, outDir: tmpDir }) : buildExternalDriverArgs(request, sourceAbs, tmpDir);
+    const reqChannels = captureChannels(request.channels);
+    const driverReq = reqChannels === request.channels ? request : { ...request, channels: reqChannels };
+    const args = argsBuilder ? argsBuilder({ sourceAbs, request: driverReq, outDir: tmpDir }) : buildExternalDriverArgs(driverReq, sourceAbs, tmpDir);
     await spawnBounded(exe, args, { cwd: tmpDir, timeoutMs, maxOutputBytes });
     const frames = {};
-    for (const ch of request.channels) {
+    for (const ch of reqChannels) {
       let checked;
       try { checked = resolveSafeWorkspacePath(`${ch}.png`, tmpDir, { mustExist: true, missingCode: 'MISSING_CHANNEL' }); } catch (err) {
         if (err?.code === 'MISSING_CHANNEL' && ch === 'luminance_heatmap') continue;
@@ -236,7 +239,7 @@ export async function captureWebgpuUrlCdp({ request, chromiumBin, cdpEndpoint, i
     cdp = await connectCdp(rawWs, rem(), WebSocketImpl);
     await cdp.send('Page.enable', {}, rem());
     const frames = {};
-    for (const ch of request.channels) {
+    for (const ch of captureChannels(request.channels)) {
       if (ch === 'luminance_heatmap') continue;
       const nav = new URL(baseUrl.href);
       if (ch === 'beauty') nav.searchParams.delete('lookdev_channel');
@@ -304,7 +307,7 @@ function finalizeCapture({ valid, frames, previousSheetPng, safeOutPath, safePre
     const decoded = Object.fromEntries(Object.entries(frames).map(([k, v]) => [k, toFrame(v)]));
     for (const [k, f] of Object.entries(decoded)) assertFrame(f, k);
     const reqSet = new Set(valid.channels);
-    const primaryKey = (reqSet.has('beauty') && decoded.beauty ? 'beauty' : null) ?? valid.channels.find((ch) => ch !== 'luminance_heatmap' && decoded[ch]) ?? valid.channels.find((ch) => decoded[ch]) ?? (decoded.beauty ? 'beauty' : Object.keys(decoded).find((k) => k !== 'luminance_heatmap'));
+    const primaryKey = (reqSet.has('beauty') && decoded.beauty ? 'beauty' : null) ?? valid.channels.find((ch) => ch !== 'luminance_heatmap' && decoded[ch]) ?? (decoded.beauty ? 'beauty' : Object.keys(decoded).find((k) => k !== 'luminance_heatmap')) ?? valid.channels.find((ch) => decoded[ch]);
     if (!primaryKey) throw lookdevError('MISSING_CHANNEL', `required channel missing: ${valid.channels[0]}`);
     const prevRef = previousSheetPng != null ? previousSheetPng : safePrevPath !== null ? readFileNoFollow(safePrevPath, { errCode: 'PNG_READ_FAILED' }) : null;
     const baseMetrics = analyzeFrameMetrics(decoded[primaryKey]);
