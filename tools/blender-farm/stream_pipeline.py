@@ -5,7 +5,7 @@ import ctypes, math, os, struct, subprocess, threading, time
 
 EXR_MAGIC = b"\x76\x2f\x31\x01"
 LOSSY_CODECS = frozenset({5, 6, 7, 8, 9})
-LINES_PER_CHUNK = {0: 1, 1: 1, 2: 1, 3: 16, 4: 32, 11: 32, 12: 256}
+LINES_PER_CHUNK = {0: 1, 1: 1, 2: 1, 3: 16, 4: 32, 10: 256, 11: 32}
 BAD_FLAGS, OK_FLAGS = 0x200 | 0x800 | 0x1000, 0x200 | 0x400 | 0x800 | 0x1000
 
 class PipelineError(RuntimeError):

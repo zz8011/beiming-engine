@@ -165,8 +165,8 @@ def ch_list(names):
     out += b"\x00"
     return bytes(out)
 
-# Independent OpenEXR 3.4 spec helper (DO NOT import sp.LINES_PER_CHUNK).
-SPEC_LPC = {0: 1, 1: 1, 2: 1, 3: 16, 4: 32, 11: 32, 12: 256}
+# Independent OpenEXR 3.4 ImfCompression.h spec helper (DO NOT import sp.LINES_PER_CHUNK).
+SPEC_LPC = {0: 1, 1: 1, 2: 1, 3: 16, 4: 32, 10: 256, 11: 32}
 
 def write_exr(path, w=4, h=4, comp=11, channels=("R", "G", "B"), flags=2,
               extra_attrs=b"", chunk_override=None, pad_tail=b"", bad_offset=None,
@@ -218,6 +218,15 @@ with tempfile.TemporaryDirectory() as tmp:
         raw_1080 = src.read()
         dst.write(raw_1080[:-25 * 12])
     expect_err("corrupt_or_illegal_exr", lambda: sp.inspect_exr_header(f1080_cut, root_dir=tmp), "cut 25/34")
+
+    # 1b. OpenEXR 3.4 HTJ2K256 = 10 (256 lines/chunk => ceil(1080/256) = 5 chunks); 12 is invalid
+    f_ht256 = os.path.join(tmp, "f_ht256.exr")
+    assert write_exr(f_ht256, w=1920, h=1080, comp=10) == 5
+    info256 = sp.inspect_exr_header(f_ht256, root_dir=tmp)
+    assert (info256["compression"], info256["chunk_count"]) == (10, 5)
+    f_comp12 = os.path.join(tmp, "f_comp12.exr")
+    write_exr(f_comp12, w=4, h=4, comp=12)
+    expect_err("corrupt_or_illegal_exr", lambda: sp.inspect_exr_header(f_comp12, root_dir=tmp), "invalid comp 12")
 
     # 2. Lossy codecs rejected
     for c in (5, 6, 7, 8, 9):
