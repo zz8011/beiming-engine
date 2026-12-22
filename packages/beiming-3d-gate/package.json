@@ -1,0 +1,20 @@
+{
+  "name": "@beiming/beiming-3d-gate",
+  "version": "0.1.0",
+  "description": "Deterministic static GLB asset gate and frozen MCP schema for WebGPU 3D scenes (MIT, zero Playwright/GPL)",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": "./index.mjs",
+    "./budgets": "./budgets.mjs",
+    "./inspect-glb": "./inspect-glb.mjs",
+    "./schema": "./schemas/beiming-3d-gate.mcp.schema.json"
+  },
+  "scripts": {
+    "test": "node --test inspect-glb.test.mjs"
+  }
+}
