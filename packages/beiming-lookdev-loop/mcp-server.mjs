@@ -69,7 +69,12 @@ function writeFrame(output, obj, mode) {
 }
 export function startLookdevMcpStdio({ input = process.stdin, output = process.stdout, drivers = null, driverOptions = {} } = {}) {
   const toolSpec = loadToolSchema();
-  let buf = Buffer.alloc(0), chain = Promise.resolve(), defaultMode = 'ndjson';
+  let buf = Buffer.alloc(0), chain = Promise.resolve(), defaultMode = 'ndjson', closed = false, discardingLine = false;
+  const enqueueWrite = (obj, mode) => { chain = chain.then(() => writeFrame(output, obj, mode)).catch(() => {}); };
+  const failStream = (message, mode) => {
+    closed = true; buf = Buffer.alloc(0); input.off('data', onData);
+    enqueueWrite(jsonRpcErr(null, -32600, message), mode);
+  };
   const dispatch = (raw, mode) => {
     chain = chain.then(async () => {
       let msg;
@@ -79,39 +84,62 @@ export function startLookdevMcpStdio({ input = process.stdin, output = process.s
     }).catch((err) => { writeFrame(output, jsonRpcErr(null, -32603, err?.message ?? 'Internal error'), mode); });
   };
   const drain = () => {
-    while (buf.length > 0) {
-      if (/^\s*(?:Content-Length|Content-Type):/i.test(buf.subarray(0, 64).toString('ascii'))) {
-        const sep = buf.indexOf('\r\n\r\n'), headerEnd = sep >= 0 ? sep : buf.indexOf('\n\n'), sepLen = sep >= 0 ? 4 : 2;
-        if (headerEnd < 0) { if (buf.length > 4096) { buf = Buffer.alloc(0); writeFrame(output, jsonRpcErr(null, -32600, 'Header too large'), 'content-length'); } return; }
-        const m = buf.subarray(0, headerEnd).toString('ascii').match(/Content-Length:\s*(\d+)/i), len = m ? Number(m[1]) : -1;
-        if (!Number.isInteger(len) || len < 0 || len > MAX_MESSAGE_BYTES) { buf = buf.subarray(headerEnd + sepLen); writeFrame(output, jsonRpcErr(null, -32600, 'Invalid Content-Length'), 'content-length'); continue; }
+    while (!closed && buf.length > 0) {
+      if (discardingLine) {
+        const nl = buf.indexOf(10);
+        if (nl < 0) { buf = Buffer.alloc(0); return; }
+        buf = buf.subarray(nl + 1); discardingLine = false; continue;
+      }
+      const firstNl = buf.indexOf(10);
+      const firstLine = (firstNl >= 0 ? buf.subarray(0, firstNl) : buf.subarray(0, Math.min(buf.length, 64))).toString('ascii');
+      if (/^[ \t]*(?:Content-Length|Content-Type):/i.test(firstLine)) {
+        const sep = buf.indexOf('\r\n\r\n'), lfSep = buf.indexOf('\n\n');
+        const headerEnd = sep >= 0 && (lfSep < 0 || sep <= lfSep) ? sep : lfSep;
+        const sepLen = headerEnd === sep && sep >= 0 ? 4 : 2;
+        if (headerEnd < 0) { if (buf.length > 4096) failStream('Header too large', 'content-length'); return; }
+        if (headerEnd > 4096) { failStream('Header too large', 'content-length'); return; }
+        const headerText = buf.subarray(0, headerEnd).toString('ascii');
+        const hLines = headerText.split(/\r?\n/);
+        if (hLines.some((l) => !/^[A-Za-z0-9-]+:\s*.*$/.test(l))) { failStream('Malformed header', 'content-length'); return; }
+        const m = headerText.match(/(?:^|\n)Content-Length:\s*(\d+)\s*(?:\r?\n|$)/i);
+        const len = m ? Number(m[1]) : -1;
+        if (!Number.isInteger(len) || len < 0 || len > MAX_MESSAGE_BYTES) { failStream('Invalid Content-Length', 'content-length'); return; }
         const total = headerEnd + sepLen + len;
         if (buf.length < total) return;
         const payload = buf.subarray(headerEnd + sepLen, total).toString('utf8');
         buf = buf.subarray(total); defaultMode = 'content-length'; dispatch(payload, 'content-length');
       } else {
-        const nl = buf.indexOf(10);
-        if (nl < 0) { if (buf.length - (buf[buf.length - 1] === 13 ? 1 : 0) > MAX_MESSAGE_BYTES) { buf = Buffer.alloc(0); writeFrame(output, jsonRpcErr(null, -32600, 'Message exceeds size cap'), defaultMode); } return; }
-        const end = nl > 0 && buf[nl - 1] === 13 ? nl - 1 : nl;
-        if (end > MAX_MESSAGE_BYTES) { buf = buf.subarray(nl + 1); defaultMode = 'ndjson'; chain = chain.then(() => writeFrame(output, jsonRpcErr(null, -32600, 'Message exceeds size cap'), 'ndjson')).catch(() => {}); continue; }
-        const line = buf.subarray(0, end).toString('utf8').trim();
-        buf = buf.subarray(nl + 1);
+        if (firstNl < 0) {
+          if (buf.length > MAX_MESSAGE_BYTES) { buf = Buffer.alloc(0); discardingLine = true; enqueueWrite(jsonRpcErr(null, -32600, 'Message exceeds size cap'), defaultMode); }
+          return;
+        }
+        const rawLine = buf.subarray(0, firstNl);
+        buf = buf.subarray(firstNl + 1);
+        if (rawLine.length > MAX_MESSAGE_BYTES) { enqueueWrite(jsonRpcErr(null, -32600, 'Message exceeds size cap'), 'ndjson'); continue; }
+        const line = rawLine.toString('utf8').trim();
         if (line) { defaultMode = 'ndjson'; dispatch(line, 'ndjson'); }
       }
     }
   };
   const onData = (chunk) => {
+    if (closed) return;
     const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     buf = buf.length === 0 ? b : Buffer.concat([buf, b]);
     drain();
   };
   input.on('data', onData);
   const done = new Promise((resolve) => input.once('end', () => {
-    const rest = buf.toString('utf8').trim();
-    if (rest && !/^Content-Length:/i.test(rest)) { buf = Buffer.alloc(0); dispatch(rest, 'ndjson'); }
+    if (!closed && !discardingLine) {
+      const restLen = buf.length;
+      if (restLen > MAX_MESSAGE_BYTES) { buf = Buffer.alloc(0); enqueueWrite(jsonRpcErr(null, -32600, 'Message exceeds size cap'), defaultMode); }
+      else {
+        const rest = buf.toString('utf8').trim();
+        if (rest && !/^[ \t]*(?:Content-Length|Content-Type):/i.test(rest)) { buf = Buffer.alloc(0); dispatch(rest, 'ndjson'); }
+      }
+    }
     chain.finally(() => { input.off('data', onData); resolve(); });
   }));
-  return { done, close: () => { input.off('data', onData); } };
+  return { done, close: () => { closed = true; input.off('data', onData); } };
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   startLookdevMcpStdio();

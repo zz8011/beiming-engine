@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { readSystemPathEnv } from '../../core/foundation/config.mjs';
+import { processEnv, readSystemPathEnv } from '../../core/foundation/config.mjs';
 import { composeContactSheet, DEFAULT_CHANNELS, SHEET_HEIGHT, SHEET_WIDTH, SUMMARY_SLOT_RECT } from './contact-sheet.mjs';
 import { analyzeFrameMetrics, assertFrame, computeSsim, DEFAULT_THRESHOLDS, evaluateLookdevGate, validateThresholds } from './metrics.mjs';
 import { decodePng, lookdevError, readFileNoFollow } from './png-codec.mjs';
@@ -18,10 +18,49 @@ export const ALLOWED_CHANNELS = DEFAULT_CHANNELS;
 export const DEFAULT_TIMEOUT_MS = 30_000;
 export const MAX_PATH_OR_URL_LEN = 1024;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
+const MAX_CDP_DISCOVERY_BYTES = 1024 * 1024;
 const KILL_GRACE_MS = 250;
 const WAIT_CLOSE_MS = 1500;
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
+const SAFE_CHILD_ENV_KEYS = new Set(['PATH', 'HOME', 'USERPROFILE', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL', 'LC_CTYPE', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'SYSTEMROOT', 'COMSPEC', 'PATHEXT', 'WINDIR']);
 const READY_EXPR = `(async()=>{if(document.readyState!=='complete')await new Promise(r=>window.addEventListener('load',r,{once:true}));if(window.__BEIMING_LOOKDEV_READY__)await Promise.resolve(window.__BEIMING_LOOKDEV_READY__);if(typeof requestAnimationFrame==='function')await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));return true;})()`;
-const captureChannels = (chs) => (chs.includes('luminance_heatmap') && chs.every((c) => c === 'luminance_heatmap') ? ['beauty', ...chs] : chs);
+
+export function buildSafeChildEnv(baseEnv = processEnv(), extraEnv = {}) {
+  const out = {};
+  for (const src of [baseEnv, extraEnv]) for (const [k, v] of Object.entries(src ?? {})) if (typeof v === 'string' && SAFE_CHILD_ENV_KEYS.has(k.toUpperCase())) out[k] = v;
+  return out;
+}
+function isAllowedHost(hostname, allowedHosts) {
+  if (allowedHosts !== undefined && allowedHosts !== null && !Array.isArray(allowedHosts)) throw lookdevError('INVALID_REQUEST', 'allowedHosts must be an array');
+  const h = String(hostname ?? '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h || h === '0.0.0.0' || h === '::') return false;
+  return Array.isArray(allowedHosts) && allowedHosts.length ? allowedHosts.some((x) => typeof x === 'string' && x.toLowerCase().replace(/^\[|\]$/g, '') === h) : LOOPBACK_HOSTS.has(h);
+}
+function assertSafeNavUrl(raw, allowedHosts) {
+  const u = assertUrl(raw, ['http:', 'https:']);
+  if (u.username || u.password) throw lookdevError('INVALID_SOURCE', 'URL credentials are disallowed');
+  if (!isAllowedHost(u.hostname, allowedHosts)) throw lookdevError('INVALID_SOURCE', `SSRF blocked non-loopback host: ${u.hostname}`);
+  return u;
+}
+async function readJsonBounded(res, maxBytes, ctrl) {
+  const cl = Number(res.headers?.get?.('content-length'));
+  if (Number.isFinite(cl) && cl > maxBytes) { ctrl?.abort(); throw lookdevError('DRIVER_FAILED', `CDP discovery exceeds ${maxBytes} bytes`); }
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader(), chunks = [];
+    let bytes = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maxBytes) { reader.cancel().catch(() => {}); ctrl?.abort(); throw lookdevError('DRIVER_FAILED', `CDP discovery exceeds ${maxBytes} bytes`); }
+      chunks.push(Buffer.from(value));
+    }
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  }
+  const data = await res.json();
+  if (Buffer.byteLength(JSON.stringify(data), 'utf8') > maxBytes) throw lookdevError('DRIVER_FAILED', `CDP discovery exceeds ${maxBytes} bytes`);
+  return data;
+}
 
 export const isUnsafeRelPath = (p) => typeof p !== 'string' || p.trim().length === 0 || p.length > MAX_PATH_OR_URL_LEN || p.includes('\0') || path.isAbsolute(p) || path.win32.isAbsolute(p) || /^[A-Za-z]:/.test(p) || /^[/\\]{2}/.test(p) || p.split(/[/\\]/).includes('..') || /^(?:\.\.\/|\.\.$)/.test(path.posix.normalize(p.replace(/\\/g, '/')));
 export function resolveSafeWorkspacePath(relPath, cwd = process.cwd(), { mustExist = false, missingCode = 'DRIVER_FAILED' } = {}) {
@@ -71,7 +110,7 @@ const CHROMIUM_CANDIDATES = process.platform === 'win32' ? ['chromium.exe', 'chr
 function killProcessTree(child, signal = 'SIGTERM') {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === 'win32' && child.pid) {
-    try { spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { shell: false, stdio: 'ignore', windowsHide: true }).on('error', () => {}).unref(); } catch { /* ignore */ }
+    try { spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { env: buildSafeChildEnv(), shell: false, stdio: 'ignore', windowsHide: true }).on('error', () => {}).unref(); } catch { /* ignore */ }
   } else {
     try { if (child.pid) process.kill(-child.pid, signal); } catch { /* group gone */ }
   }
@@ -98,7 +137,7 @@ function spawnBounded(bin, args, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, maxOutpu
     let child, settled = false, timedOut = false;
     const out = [], err = [], oState = { bytes: 0 }, eState = { bytes: 0 };
     const push = (bufs, st, chunk) => { if (st.bytes < maxOutputBytes) { const take = chunk.subarray(0, maxOutputBytes - st.bytes); bufs.push(take); st.bytes += take.length; } };
-    try { child = spawn(bin, args, { cwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' }); }
+    try { child = spawn(bin, args, { cwd, env: buildSafeChildEnv(), shell: false, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' }); }
     catch (e) { reject(lookdevError('DRIVER_UNAVAILABLE', `failed to spawn ${path.basename(bin)}: ${e.message}`)); return; }
     const finish = (fn, val) => { clearTimeout(timer); if (!settled) { settled = true; fn(val); } };
     const timer = setTimeout(() => { if (!settled) { timedOut = true; stopChild(child).finally(() => finish(reject, lookdevError('DRIVER_TIMEOUT', `driver exceeded ${timeoutMs}ms: ${path.basename(bin)}`))); } }, timeoutMs);
@@ -119,8 +158,8 @@ function decodeStrictPng(buf, label) {
 }
 export function buildExternalDriverArgs(request, sourceAbs, outDir) {
   return request.target_type === 'bob_script'
-    ? [sourceAbs, '--camera-rig', request.camera_rig_id, '--channels', captureChannels(request.channels).join(','), '--out-dir', outDir]
-    : ['--background', '--factory-startup', '--python-exit-code', '1', '--python', sourceAbs, '--', '--camera-rig', request.camera_rig_id, '--channels', captureChannels(request.channels).join(','), '--out-dir', outDir];
+    ? [sourceAbs, '--camera-rig', request.camera_rig_id, '--channels', request.channels.join(','), '--out-dir', outDir]
+    : ['--background', '--factory-startup', '--python-exit-code', '1', '--python', sourceAbs, '--', '--camera-rig', request.camera_rig_id, '--channels', request.channels.join(','), '--out-dir', outDir];
 }
 export async function captureExternalProcessDriver({ request, bin, argsBuilder, timeoutMs = DEFAULT_TIMEOUT_MS, workspaceRoot = process.cwd(), maxOutputBytes = MAX_OUTPUT_BYTES }) {
   if (request.target_type !== 'bob_script' && request.target_type !== 'blender_py') throw lookdevError('INVALID_TARGET_TYPE', `unsupported external driver target: ${request.target_type}`);
@@ -129,12 +168,10 @@ export async function captureExternalProcessDriver({ request, bin, argsBuilder, 
   const exe = resolveExecutable(bin ?? (request.target_type === 'bob_script' ? 'bob' : 'blender'), request.target_type);
   const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-lookdev-drv-')));
   try {
-    const reqChannels = captureChannels(request.channels);
-    const driverReq = reqChannels === request.channels ? request : { ...request, channels: reqChannels };
-    const args = argsBuilder ? argsBuilder({ sourceAbs, request: driverReq, outDir: tmpDir }) : buildExternalDriverArgs(driverReq, sourceAbs, tmpDir);
+    const args = argsBuilder ? argsBuilder({ sourceAbs, request, outDir: tmpDir }) : buildExternalDriverArgs(request, sourceAbs, tmpDir);
     await spawnBounded(exe, args, { cwd: tmpDir, timeoutMs, maxOutputBytes });
     const frames = {};
-    for (const ch of reqChannels) {
+    for (const ch of request.channels) {
       let checked;
       try { checked = resolveSafeWorkspacePath(`${ch}.png`, tmpDir, { mustExist: true, missingCode: 'MISSING_CHANNEL' }); } catch (err) {
         if (err?.code === 'MISSING_CHANNEL' && ch === 'luminance_heatmap') continue;
@@ -158,20 +195,31 @@ function waitForDevToolsWs(child, timeoutMs) {
 export function buildChromiumLaunchArgs(profileDir, { isRoot = typeof process.getuid === 'function' && process.getuid() === 0 } = {}) {
   return ['--headless=new', '--disable-gpu-sandbox', ...(isRoot ? ['--no-sandbox'] : []), '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0', `--user-data-dir=${profileDir}`, 'about:blank'];
 }
-async function resolveCdpWsUrl(endpoint, timeoutMs, fetchImpl) {
+async function resolveCdpWsUrl(endpoint, timeoutMs, fetchImpl, allowedHosts) {
   const u = assertUrl(endpoint, ['http:', 'https:', 'ws:', 'wss:']);
+  if (u.username || u.password) throw lookdevError('INVALID_SOURCE', 'CDP endpoint credentials are disallowed');
+  if (!isAllowedHost(u.hostname, allowedHosts)) throw lookdevError('INVALID_SOURCE', `SSRF blocked CDP host: ${u.hostname}`);
   if ((u.protocol === 'ws:' || u.protocol === 'wss:') && !u.pathname.includes('/devtools/browser/')) return u.href;
   const httpBase = u.protocol === 'ws:' || u.protocol === 'wss:'
     ? `${u.protocol === 'wss:' ? 'https:' : 'http:'}//${u.host}`
     : `${u.origin}${u.pathname.replace(/\/json(?:\/(?:version|list|protocol))?\/?$/i, '').replace(/\/+$/, '')}`;
+  const expHost = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const expPort = u.port || (u.protocol === 'https:' || u.protocol === 'wss:' ? '443' : '80');
+  const expWsProto = u.protocol === 'https:' || u.protocol === 'wss:' ? 'wss:' : 'ws:';
   const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), timeoutMs); t.unref?.();
   try {
     const res = await fetchImpl(`${httpBase}/json/list`, { signal: ctrl.signal });
     if (!res.ok) throw lookdevError('DRIVER_FAILED', `CDP discovery HTTP ${res.status}`);
-    const targets = await res.json();
+    const targets = await readJsonBounded(res, MAX_CDP_DISCOVERY_BYTES, ctrl);
     const page = Array.isArray(targets) ? targets.find((x) => x?.type === 'page' && typeof x.webSocketDebuggerUrl === 'string') : null;
-    if (page) return assertUrl(page.webSocketDebuggerUrl, ['ws:', 'wss:']).href;
-    throw lookdevError('DRIVER_FAILED', 'no CDP page target with webSocketDebuggerUrl');
+    if (!page) throw lookdevError('DRIVER_FAILED', 'no CDP page target with webSocketDebuggerUrl');
+    const wsU = assertUrl(page.webSocketDebuggerUrl, ['ws:', 'wss:']);
+    const wsHost = wsU.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const wsPort = wsU.port || (wsU.protocol === 'wss:' ? '443' : '80');
+    if (wsU.username || wsU.password || wsU.protocol !== expWsProto || !isAllowedHost(wsHost, allowedHosts) || wsHost !== expHost || wsPort !== expPort) {
+      throw lookdevError('DRIVER_FAILED', `CDP webSocketDebuggerUrl origin mismatch: ${wsU.origin}`);
+    }
+    return wsU.href;
   } catch (err) {
     if (err?.code) throw err;
     throw lookdevError(ctrl.signal.aborted ? 'DRIVER_TIMEOUT' : 'DRIVER_UNAVAILABLE', `CDP endpoint unreachable: ${err.message}`);
@@ -207,6 +255,7 @@ function connectCdp(wsUrl, timeoutMs, WebSocketImpl) {
             waiters.add(onErr);
           });
         },
+        on,
         close() { failAll(lookdevError('DRIVER_FAILED', 'CDP connection closed')); try { ws.close(); } catch { /* ignore */ } },
       });
     });
@@ -223,35 +272,46 @@ function connectCdp(wsUrl, timeoutMs, WebSocketImpl) {
     ws.addEventListener('close', () => { const e = lookdevError('DRIVER_FAILED', 'CDP WebSocket closed unexpectedly'); if (!opened) { clearTimeout(openTimer); reject(e); } failAll(e); });
   });
 }
-export async function captureWebgpuUrlCdp({ request, chromiumBin, cdpEndpoint, isRoot, timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl = globalThis.fetch, WebSocketImpl = globalThis.WebSocket }) {
-  const baseUrl = assertUrl(request.source, ['http:', 'https:']);
+export async function captureWebgpuUrlCdp({ request, chromiumBin, cdpEndpoint, isRoot, allowedHosts, timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl = globalThis.fetch, WebSocketImpl = globalThis.WebSocket }) {
+  const baseUrl = assertSafeNavUrl(request.source, allowedHosts);
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw lookdevError('INVALID_REQUEST', `timeoutMs must be positive, got ${String(timeoutMs)}`);
   const deadline = Date.now() + timeoutMs;
   const rem = () => { const r = deadline - Date.now(); if (r <= 0) throw lookdevError('DRIVER_TIMEOUT', `CDP capture exceeded ${timeoutMs}ms`); return r; };
   let child = null, profileDir = null, cdp = null;
   try {
-    const rawWs = cdpEndpoint ? await resolveCdpWsUrl(cdpEndpoint, rem(), fetchImpl) : await (async () => {
+    const rawWs = cdpEndpoint ? await resolveCdpWsUrl(cdpEndpoint, rem(), fetchImpl, allowedHosts) : await (async () => {
       const exe = findChromiumBin(chromiumBin);
       profileDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-lookdev-cdp-')));
-      child = spawn(exe, buildChromiumLaunchArgs(profileDir, { isRoot }), { shell: false, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
-      return resolveCdpWsUrl(await waitForDevToolsWs(child, rem()), rem(), fetchImpl);
+      child = spawn(exe, buildChromiumLaunchArgs(profileDir, { isRoot }), { env: buildSafeChildEnv(), shell: false, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
+      return resolveCdpWsUrl(await waitForDevToolsWs(child, rem()), rem(), fetchImpl, allowedHosts);
     })();
     cdp = await connectCdp(rawWs, rem(), WebSocketImpl);
+    await cdp.send('Network.enable', {}, rem());
     await cdp.send('Page.enable', {}, rem());
     const frames = {};
-    for (const ch of captureChannels(request.channels)) {
+    for (const ch of request.channels) {
       if (ch === 'luminance_heatmap') continue;
       const nav = new URL(baseUrl.href);
       if (ch === 'beauty') nav.searchParams.delete('lookdev_channel');
       else nav.searchParams.set('lookdev_channel', ch);
-      const loaded = cdp.waitEvent('Page.loadEventFired', rem());
-      loaded.catch(() => {});
-      await cdp.send('Page.navigate', { url: nav.href }, rem());
-      await loaded;
-      await cdp.send('Runtime.evaluate', { expression: READY_EXPR, awaitPromise: true, returnByValue: true }, rem());
-      const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, rem());
-      if (!shot || typeof shot.data !== 'string' || !shot.data.length) throw lookdevError('MISSING_CHANNEL', `CDP returned empty screenshot for channel: ${ch}`);
-      frames[ch] = decodeStrictPng(Buffer.from(shot.data, 'base64'), `cdp:${ch}`);
+      let mainFrameId = null, mainDocStatus = null, ssrfErr = null;
+      const offResp = cdp.on('Network.responseReceived', (p) => { if (p?.type === 'Document' && (!mainFrameId || p?.frameId === mainFrameId) && typeof p?.response?.status === 'number') mainDocStatus = p.response.status; });
+      const offReq = cdp.on('Network.requestWillBeSent', (p) => { if (p?.type === 'Document' && p?.redirectResponse && typeof p?.request?.url === 'string') { try { assertSafeNavUrl(p.request.url, allowedHosts); } catch (e) { ssrfErr = e; } } });
+      try {
+        const loaded = cdp.waitEvent('Page.loadEventFired', rem()); loaded.catch(() => {});
+        const navRes = await cdp.send('Page.navigate', { url: nav.href }, rem());
+        if (navRes?.errorText) throw lookdevError('DRIVER_FAILED', `CDP navigation error for ${ch}: ${navRes.errorText}`);
+        if (typeof navRes?.frameId === 'string') mainFrameId = navRes.frameId;
+        await loaded;
+        if (ssrfErr) throw lookdevError('DRIVER_FAILED', `redirect blocked for ${ch}: ${ssrfErr.message}`);
+        if (typeof mainDocStatus !== 'number' || mainDocStatus < 200 || mainDocStatus >= 300) throw lookdevError('DRIVER_FAILED', `main document HTTP status invalid for ${ch}: ${String(mainDocStatus)}`);
+        const evalRes = await cdp.send('Runtime.evaluate', { expression: READY_EXPR, awaitPromise: true, returnByValue: true }, rem());
+        if (evalRes?.exceptionDetails) throw lookdevError('DRIVER_FAILED', `readiness script failed for ${ch}: ${evalRes.exceptionDetails.exception?.description ?? evalRes.exceptionDetails.text ?? 'exception'}`);
+        if (evalRes?.result?.value !== true) throw lookdevError('DRIVER_FAILED', `readiness script did not return true for ${ch}: ${JSON.stringify(evalRes?.result?.value ?? null)}`);
+        const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, rem());
+        if (!shot || typeof shot.data !== 'string' || !shot.data.length) throw lookdevError('MISSING_CHANNEL', `CDP returned empty screenshot for channel: ${ch}`);
+        frames[ch] = decodeStrictPng(Buffer.from(shot.data, 'base64'), `cdp:${ch}`);
+      } finally { offResp(); offReq(); }
     }
     return frames;
   } finally {
@@ -263,7 +323,7 @@ export async function captureWebgpuUrlCdp({ request, chromiumBin, cdpEndpoint, i
 export function createDefaultDrivers(opts = {}) {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, ws = opts.workspaceRoot ?? process.cwd(), maxOutputBytes = opts.maxOutputBytes ?? MAX_OUTPUT_BYTES;
   return {
-    webgpu_url: (request) => captureWebgpuUrlCdp({ request, chromiumBin: opts.chromiumBin, cdpEndpoint: opts.cdpEndpoint, isRoot: opts.isRoot, timeoutMs, fetchImpl: opts.fetchImpl, WebSocketImpl: opts.WebSocketImpl }),
+    webgpu_url: (request) => captureWebgpuUrlCdp({ request, chromiumBin: opts.chromiumBin, cdpEndpoint: opts.cdpEndpoint, isRoot: opts.isRoot, allowedHosts: opts.allowedHosts, timeoutMs, fetchImpl: opts.fetchImpl, WebSocketImpl: opts.WebSocketImpl }),
     bob_script: (request) => captureExternalProcessDriver({ request, bin: opts.bobBin, argsBuilder: opts.bobArgsBuilder, timeoutMs, workspaceRoot: ws, maxOutputBytes }),
     blender_py: (request) => captureExternalProcessDriver({ request, bin: opts.blenderBin, argsBuilder: opts.blenderArgsBuilder, timeoutMs, workspaceRoot: ws, maxOutputBytes }),
   };
@@ -307,7 +367,7 @@ function finalizeCapture({ valid, frames, previousSheetPng, safeOutPath, safePre
     const decoded = Object.fromEntries(Object.entries(frames).map(([k, v]) => [k, toFrame(v)]));
     for (const [k, f] of Object.entries(decoded)) assertFrame(f, k);
     const reqSet = new Set(valid.channels);
-    const primaryKey = (reqSet.has('beauty') && decoded.beauty ? 'beauty' : null) ?? valid.channels.find((ch) => ch !== 'luminance_heatmap' && decoded[ch]) ?? (decoded.beauty ? 'beauty' : Object.keys(decoded).find((k) => k !== 'luminance_heatmap')) ?? valid.channels.find((ch) => decoded[ch]);
+    const primaryKey = (reqSet.has('beauty') && decoded.beauty ? 'beauty' : null) ?? valid.channels.find((ch) => ch !== 'luminance_heatmap' && decoded[ch]) ?? valid.channels.find((ch) => decoded[ch]) ?? (decoded.beauty ? 'beauty' : Object.keys(decoded).find((k) => k !== 'luminance_heatmap'));
     if (!primaryKey) throw lookdevError('MISSING_CHANNEL', `required channel missing: ${valid.channels[0]}`);
     const prevRef = previousSheetPng != null ? previousSheetPng : safePrevPath !== null ? readFileNoFollow(safePrevPath, { errCode: 'PNG_READ_FAILED' }) : null;
     const baseMetrics = analyzeFrameMetrics(decoded[primaryKey]);
@@ -324,17 +384,24 @@ function finalizeCapture({ valid, frames, previousSheetPng, safeOutPath, safePre
   } catch (err) { unlinkStaleFile(safeOutPath); throw err; }
 }
 export function runLookdevCapture({ request, frames, previousSheetPng = null, outputPath = null, drivers = null, driverOptions = {} }) {
+  const resolveRoots = (valid) => {
+    const wsRoot = driverOptions?.workspaceRoot ?? process.cwd();
+    const outRaw = outputPath ?? valid.output_path ?? null;
+    return {
+      wsRoot,
+      safeOutPath: outRaw !== null ? resolveSafeWorkspacePath(outRaw, wsRoot) : null,
+      safePrevPath: valid.previous_sheet_path !== undefined ? resolveSafeWorkspacePath(valid.previous_sheet_path, wsRoot) : null,
+    };
+  };
   if (frames !== undefined) {
     const valid = validateCaptureRequest(request);
-    const outRaw = outputPath ?? valid.output_path ?? null, safeOutPath = outRaw !== null ? resolveSafeWorkspacePath(outRaw) : null;
-    const safePrevPath = valid.previous_sheet_path !== undefined ? resolveSafeWorkspacePath(valid.previous_sheet_path) : null;
+    const { safeOutPath, safePrevPath } = resolveRoots(valid);
     return finalizeCapture({ valid, frames, previousSheetPng, safeOutPath, safePrevPath });
   }
   return Promise.resolve().then(async () => {
     const valid = validateCaptureRequest(request);
-    const outRaw = outputPath ?? valid.output_path ?? null, safeOutPath = outRaw !== null ? resolveSafeWorkspacePath(outRaw) : null;
-    const safePrevPath = valid.previous_sheet_path !== undefined ? resolveSafeWorkspacePath(valid.previous_sheet_path) : null;
-    const registry = drivers ?? createDefaultDrivers(driverOptions);
+    const { wsRoot, safeOutPath, safePrevPath } = resolveRoots(valid);
+    const registry = drivers ?? createDefaultDrivers({ ...driverOptions, workspaceRoot: wsRoot });
     const driver = registry?.[valid.target_type];
     if (typeof driver !== 'function') { unlinkStaleFile(safeOutPath); throw lookdevError('DRIVER_UNAVAILABLE', `no driver registered for target_type: ${valid.target_type}`); }
     try { return finalizeCapture({ valid, frames: await driver(valid), previousSheetPng, safeOutPath, safePrevPath }); }
