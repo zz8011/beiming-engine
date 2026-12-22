@@ -1836,6 +1836,68 @@ test('装包态无 packages/r3d、无 .git、无 R3D_BIN：resolveRuntime + core
   assert.equal((await resolveRuntime({ env, root: fakePkgRoot })).verified, true);
 });
 
+test('检出里的发版清单是 pending-ci：安装时校验过的预编译运行时照样通过，篡改仍拒绝（resolveRuntime 与 core/backends/r3d）', async (t) => {
+  // 发版只把校验值写进 npm 包和发布附件，不回写仓库，所以检出里的清单永远是 pending-ci
+  const work = mkdtempSync(join(tmpdir(), 'bne-pending-checkout-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const syn = buildSyntheticRelease(work);
+
+  const pendingManifest = JSON.parse(readFileSync(syn.manifestPath, 'utf8'));
+  for (const entry of Object.values(pendingManifest.platforms)) {
+    entry.status = 'pending-ci';
+    for (const k of ['binarySha256', 'bundleSha256', 'sdkSha256', 'themeSha256']) entry[k] = null;
+    for (const a of Object.values(entry.archives ?? {})) a.sha256 = null;
+  }
+  const fakeCheckout = join(work, 'checkout');
+  mkdirSync(join(fakeCheckout, 'engine', 'native'), { recursive: true });
+  writeFileSync(join(fakeCheckout, 'engine', 'native', 'runtime.lock.json'), JSON.stringify({
+    schemaVersion: 2,
+    sourceDir: 'packages/r3d',
+    binaryName: 'beiming-r3d',
+    version: syn.manifest.version,
+    sourceTree: syn.manifest.sourceTree,
+  }, null, 2) + '\n');
+  writeFileSync(join(fakeCheckout, 'engine', 'native', 'runtime-release.json'), JSON.stringify(pendingManifest, null, 2) + '\n');
+
+  // 安装用的是带真校验值的清单（相当于 npm 包里的那份）
+  const env = cacheEnvFor(join(work, 'cache'));
+  const installed = await installRuntime({ manifestPath: syn.manifestPath, from: syn.gzPath, env });
+  assert.equal(installed.status, 'installed');
+
+  const rt = await resolveRuntime({ env, root: fakeCheckout });
+  assert.equal(rt.verified, true);
+  assert.equal(rt.installMode, 'release');
+  assert.equal(rt.binarySha256, syn.expectedBinarySha);
+  const verified = verifyR3dD21Lock({ env, repoRoot: fakeCheckout, lockPath: 'engine/native/runtime.lock.json', requireBinary: true });
+  assert.equal(verified.ok, true);
+  assert.equal(verified.binarySha256, syn.expectedBinarySha);
+
+  // 版本对不上检出锁定的版本：照样拒绝（运行时与这份检出的源码不匹配）
+  const staleLock = join(work, 'stale');
+  mkdirSync(join(staleLock, 'engine', 'native'), { recursive: true });
+  writeFileSync(join(staleLock, 'engine', 'native', 'runtime.lock.json'), JSON.stringify({
+    schemaVersion: 2, sourceDir: 'packages/r3d', binaryName: 'beiming-r3d', version: syn.manifest.version, sourceTree: 'b'.repeat(40),
+  }, null, 2) + '\n');
+  writeFileSync(join(staleLock, 'engine', 'native', 'runtime-release.json'), JSON.stringify({ ...pendingManifest, sourceTree: 'b'.repeat(40) }, null, 2) + '\n');
+  await assert.rejects(resolveRuntime({ env, root: staleLock }), e => e.exitCode === EXIT.ENV && e.code === 'env.runtime-stale');
+
+  // 篡改二进制 1 字节：两处都拒绝
+  const origBin = readFileSync(installed.exe);
+  writeFileSync(installed.exe, Buffer.concat([origBin, Buffer.from('\n// bitflip\n')]), { mode: 0o755 });
+  await assert.rejects(resolveRuntime({ env, root: fakeCheckout }), e => e.exitCode === EXIT.ENV && e.code === 'env.runtime-hash');
+  assert.throws(
+    () => verifyR3dD21Lock({ env, repoRoot: fakeCheckout, lockPath: 'engine/native/runtime.lock.json', requireBinary: true }),
+    e => e.code === 'ENV_BACKEND_UNAVAILABLE',
+  );
+  writeFileSync(installed.exe, origBin, { mode: 0o755 });
+  chmodSync(installed.exe, 0o755);
+
+  // 清单没有校验值、状态也不是 pending-ci（清单本身坏了）：不放行
+  for (const entry of Object.values(pendingManifest.platforms)) entry.status = 'broken';
+  writeFileSync(join(fakeCheckout, 'engine', 'native', 'runtime-release.json'), JSON.stringify(pendingManifest, null, 2) + '\n');
+  await assert.rejects(resolveRuntime({ env, root: fakeCheckout }), e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime');
+});
+
 test('buildRuntime --profile dist：向 cargo 传递 --profile dist --locked 并从 target/dist 收集产物', async (t) => {
   const work = mkdtempSync(join(tmpdir(), 'bne-dist-profile-'));
   t.after(() => rmSync(work, { recursive: true, force: true }));

@@ -467,7 +467,9 @@ export function verifyR3dD21Lock({
       throw d21Unavailable('/r3d/runtimeLock', '缺少有效的发版清单 runtime-release.json', undefined);
     }
     const relPlat = releasePlatformKey(platform, arch);
-    const relEntry = releaseLock.platforms[relPlat];
+    let relEntry = releaseLock.platforms[relPlat];
+    // 仓库检出里的清单永远是 pending-ci（校验值只写进 npm 包与发布附件）：以安装时核对过的安装记录为准
+    if (relEntry?.status === 'pending-ci' && peekedMeta?.installMode === 'release') relEntry = { ...relEntry, ...Object.fromEntries(['binarySha256', 'bundleSha256', 'sdkSha256', 'themeSha256'].map(k => [k, peekedMeta[k]])) };
     if (!plainRecord(relEntry) || !HEX64_RE.test(relEntry.binarySha256 || '') || !HEX64_RE.test(relEntry.bundleSha256 || '')) {
       throw d21Unavailable('/r3d/runtimeLock', `发版清单中平台 ${relPlat} 的 SHA-256 尚未就绪`, relEntry?.status);
     }

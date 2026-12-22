@@ -434,13 +434,18 @@ export async function resolveRuntime({
       throw fail(EXIT.ENV, 'bad-runtime', '找不到或无法读取发版清单 engine/native/runtime-release.json', RELEASE_HINT);
     }
     const relPlat = releasePlatformKey();
-    const relEntry = rel.platforms[relPlat];
+    let relEntry = rel.platforms[relPlat];
     if (!relEntry || typeof relEntry !== 'object') {
       throw fail(EXIT.ENV, 'bad-runtime', `发版清单缺少当前平台 ${relPlat} 的条目`, RELEASE_HINT);
     }
     if (typeof relEntry.binarySha256 !== 'string' || !HEX64.test(relEntry.binarySha256)
       || typeof relEntry.bundleSha256 !== 'string' || !HEX64.test(relEntry.bundleSha256)) {
-      throw fail(EXIT.ENV, 'bad-runtime', `发版清单中平台 ${relPlat} 的 SHA-256 尚未就绪（${manifestValueText(relEntry.status)}）`, RELEASE_HINT);
+      // 发版只把校验值写进 npm 包和发布附件、不回写仓库，所以仓库检出里的清单永远是 pending-ci：
+      // 这时以安装时已按带校验值的清单核对过的安装记录为准；版本、源码树与各文件哈希照常核对
+      if (relEntry.status !== 'pending-ci') {
+        throw fail(EXIT.ENV, 'bad-runtime', `发版清单中平台 ${relPlat} 的 SHA-256 尚未就绪（${manifestValueText(relEntry.status)}）`, RELEASE_HINT);
+      }
+      relEntry = { ...relEntry, binarySha256: meta.binarySha256, bundleSha256: meta.bundleSha256 };
     }
     if (typeof lock.version === 'string' && lock.version && rel.version !== lock.version) {
       throw fail(EXIT.ENV, 'runtime-version', `发版清单版本 ${manifestValueText(rel.version)} 与 runtime.lock.json 锁定版本 ${lock.version} 不符`, RELEASE_HINT);
