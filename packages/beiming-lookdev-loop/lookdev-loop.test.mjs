@@ -20,6 +20,7 @@ import {
   encodePng,
   evaluateLookdevGate,
   generateLuminanceHeatmap,
+  resolveSafeWorkspacePath,
   runLookdevCapture,
   SCHEMA_PATH,
   SHEET_HEIGHT,
@@ -46,6 +47,11 @@ const NEG_SAMPLES = [
   'NEG-10-INVALID-THRESHOLDS',
   'NEG-11-CORRUPT-NON-PRIMARY-AND-HEATMAP-OOM',
   'NEG-12-OUTPUTPATH-PATH-TRAVERSAL',
+  'NEG-13-SYMLINK-OUT-DIR',
+  'NEG-14-SYMLINK-NESTED-MISSING',
+  'NEG-15-SYMLINK-DANGLING-FILE',
+  'NEG-16-SYMLINK-PREV-READ',
+  'NEG-17-SYMLINK-IN-WORKSPACE',
 ];
 const posSeen = new Set();
 const negSeen = new Set();
@@ -620,5 +626,99 @@ test('POS-OUTPUTPATH-OVERRIDE: safe relative outputPath overrides request.output
     assert.ok(fs.existsSync(path.join(tmp, 'override.png')));
     assert.ok(!fs.existsSync(path.join(tmp, 'request-default.png')));
     markPos('POS-OUTPUTPATH-OVERRIDE');
+  });
+});
+
+test('NEG-13-SYMLINK-OUT-DIR: write-side symlink directory escape fails closed for outputPath and request.output_path', async () => {
+  const extDir = makeTmpDir();
+  try {
+    await withTmpCwd((tmp) => {
+      fs.symlinkSync(extDir, path.join(tmp, 'artifacts'), 'dir');
+      const frames = makeChannelSet(32, 32);
+      const baseReq = { target_type: 'webgpu_url', source: 'https://example.invalid/', camera_rig_id: 'SYM-DIR' };
+      assert.throws(() => runLookdevCapture({ request: baseReq, frames, outputPath: 'artifacts/escape.png' }), (e) => e.code === 'PATH_TRAVERSAL');
+      assert.throws(() => runLookdevCapture({ request: { ...baseReq, output_path: 'artifacts/escape-req.png' }, frames }), (e) => e.code === 'PATH_TRAVERSAL');
+      assert.ok(!fs.existsSync(path.join(extDir, 'escape.png')));
+      assert.ok(!fs.existsSync(path.join(extDir, 'escape-req.png')));
+      markNeg('NEG-13-SYMLINK-OUT-DIR');
+    });
+  } finally {
+    fs.rmSync(extDir, { recursive: true, force: true });
+  }
+});
+
+test('NEG-14-SYMLINK-NESTED-MISSING: nested uncreated subdirs under symlink parent fail closed without creating dirs', async () => {
+  const extDir = makeTmpDir();
+  try {
+    await withTmpCwd((tmp) => {
+      fs.symlinkSync(extDir, path.join(tmp, 'artifacts'), 'dir');
+      const req = { target_type: 'webgpu_url', source: 'https://example.invalid/', camera_rig_id: 'SYM-NEST' };
+      assert.throws(() => runLookdevCapture({ request: req, frames: makeChannelSet(32, 32), outputPath: 'artifacts/nested/deep/escape.png' }), (e) => e.code === 'PATH_TRAVERSAL');
+      assert.ok(!fs.existsSync(path.join(extDir, 'nested')));
+      const unc = '\\' + '\\server\\share\\escape.png';
+      assert.throws(() => resolveSafeWorkspacePath(unc, tmp), (e) => e.code === 'PATH_TRAVERSAL');
+      assert.throws(() => resolveSafeWorkspacePath('.', tmp), (e) => e.code === 'PATH_TRAVERSAL');
+      markNeg('NEG-14-SYMLINK-NESTED-MISSING');
+    });
+  } finally {
+    fs.rmSync(extDir, { recursive: true, force: true });
+  }
+});
+
+test('NEG-15-SYMLINK-DANGLING-FILE: target file symlink (dangling and existing external) fails closed', async () => {
+  const extDir = makeTmpDir();
+  try {
+    const extExisting = path.join(extDir, 'existing.png');
+    const origPng = encodePng(8, 8, makeSolidFrame(8, 8, 90, 90, 90).rgba);
+    fs.writeFileSync(extExisting, origPng);
+    const extMissing = path.join(extDir, 'nonexistent.png');
+    await withTmpCwd((tmp) => {
+      fs.mkdirSync(path.join(tmp, 'out'));
+      fs.symlinkSync(extMissing, path.join(tmp, 'out', 'link.png'));
+      fs.symlinkSync(extExisting, path.join(tmp, 'out', 'existing-link.png'));
+      const req = { target_type: 'webgpu_url', source: 'https://example.invalid/', camera_rig_id: 'SYM-FILE' };
+      const frames = makeChannelSet(32, 32);
+      assert.throws(() => runLookdevCapture({ request: req, frames, outputPath: 'out/link.png' }), (e) => e.code === 'PATH_TRAVERSAL');
+      assert.throws(() => runLookdevCapture({ request: req, frames, outputPath: 'out/existing-link.png' }), (e) => e.code === 'PATH_TRAVERSAL');
+      assert.ok(!fs.existsSync(extMissing));
+      assert.deepEqual(fs.readFileSync(extExisting), origPng);
+      markNeg('NEG-15-SYMLINK-DANGLING-FILE');
+    });
+  } finally {
+    fs.rmSync(extDir, { recursive: true, force: true });
+  }
+});
+
+test('NEG-16-SYMLINK-PREV-READ: read-side previous_sheet_path symlink dir/file escape fails closed', async () => {
+  const extDir = makeTmpDir();
+  try {
+    const extPng = path.join(extDir, 'old.png');
+    fs.writeFileSync(extPng, encodePng(8, 8, makeSolidFrame(8, 8, 120, 120, 120).rgba));
+    await withTmpCwd((tmp) => {
+      fs.symlinkSync(extDir, path.join(tmp, 'prev'), 'dir');
+      fs.symlinkSync(extPng, path.join(tmp, 'prev.png'));
+      const frames = makeChannelSet(32, 32);
+      const baseReq = { target_type: 'webgpu_url', source: 'https://example.invalid/', camera_rig_id: 'SYM-READ' };
+      assert.throws(() => runLookdevCapture({ request: { ...baseReq, previous_sheet_path: 'prev/old.png' }, frames }), (e) => e.code === 'PATH_TRAVERSAL');
+      assert.throws(() => runLookdevCapture({ request: { ...baseReq, previous_sheet_path: 'prev.png' }, frames }), (e) => e.code === 'PATH_TRAVERSAL');
+      markNeg('NEG-16-SYMLINK-PREV-READ');
+    });
+  } finally {
+    fs.rmSync(extDir, { recursive: true, force: true });
+  }
+});
+
+test('NEG-17-SYMLINK-IN-WORKSPACE: in-workspace symlink is rejected fail-closed (kills isSymbolicLink mutation)', async () => {
+  await withTmpCwd((tmp) => {
+    const realDir = path.join(tmp, 'real');
+    fs.mkdirSync(realDir);
+    fs.writeFileSync(path.join(realDir, 'prev.png'), encodePng(8, 8, makeSolidFrame(8, 8, 120, 120, 120).rgba));
+    fs.symlinkSync(realDir, path.join(tmp, 'sym'), 'dir');
+    const frames = makeChannelSet(32, 32);
+    const baseReq = { target_type: 'webgpu_url', source: 'https://example.invalid/', camera_rig_id: 'SYM-INWS' };
+    assert.throws(() => runLookdevCapture({ request: baseReq, frames, outputPath: 'sym/out.png' }), (e) => e.code === 'PATH_TRAVERSAL');
+    assert.throws(() => runLookdevCapture({ request: { ...baseReq, previous_sheet_path: 'sym/prev.png' }, frames }), (e) => e.code === 'PATH_TRAVERSAL');
+    assert.ok(!fs.existsSync(path.join(realDir, 'out.png')));
+    markNeg('NEG-17-SYMLINK-IN-WORKSPACE');
   });
 });
