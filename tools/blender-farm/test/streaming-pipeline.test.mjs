@@ -498,6 +498,37 @@ with tempfile.TemporaryDirectory() as tmp:
     ), "nonzero exit")
     assert not any(n.endswith(".tmp") for n in os.listdir(real_root))
 
+    # Symlink + parent-traversal escape rejected before decode_fn; decode_fn receives canonical path
+    outside_sub = os.path.join(tmp, "outside_sub")
+    os.makedirs(outside_sub)
+    write_exr(os.path.join(tmp, "target.exr"), w=2, h=2)
+    write_exr(os.path.join(real_root, "target.exr"), w=2, h=2)
+    sym_out = os.path.join(real_root, "sym_out")
+    os.symlink(outside_sub, sym_out)
+    esc_frame = os.path.join(sym_out, "..", "target.exr")
+    decoded_paths = []
+    expect_err("corrupt_or_illegal_exr", lambda: sp.run_streaming_pipeline(
+        [esc_frame], os.path.join(real_root, "esc.mp4"), root_dir=real_root,
+        decode_fn=lambda p: decoded_paths.append(p) or duck, transform_fn=lambda x, **_: x,
+        popen_fn=child_ok, encoder_available_fn=lambda _: True,
+    ), "symlink parent traversal")
+    assert decoded_paths == []
+    assert sp.run_streaming_pipeline(
+        [os.path.join(sym_root, "s.exr")], os.path.join(sym_root, "canon.mp4"), root_dir=sym_root,
+        decode_fn=lambda p: decoded_paths.append(p) or duck, transform_fn=lambda x, **_: x,
+        popen_fn=child_ok, encoder_available_fn=lambda _: True,
+    )["ok"] is True
+    assert decoded_paths == [os.path.realpath(f_small)]
+
+    # out_mp4 equal to root_dir or "." rejected without leaving .tmp in parent directory
+    for bad_out in (real_root, os.path.join(real_root, ".")):
+        expect_err("corrupt_or_illegal_exr", lambda o=bad_out: sp.run_streaming_pipeline(
+            [f_small], o, root_dir=real_root,
+            decode_fn=lambda _: duck, transform_fn=lambda x, **_: x,
+            popen_fn=child_ok, encoder_available_fn=lambda _: True,
+        ), f"out_mp4 dir {bad_out}")
+    assert not any(n.endswith(".tmp") for n in os.listdir(tmp))
+
 print("PY_SUITE_OK")
 `;
 

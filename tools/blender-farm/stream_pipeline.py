@@ -39,6 +39,7 @@ def _check_safe_path(target, root_dir=None, code: str = "corrupt_or_illegal_exr"
     if not isinstance(target, (str, os.PathLike)): raise PipelineError(code, "bad path type")
     raw = os.fspath(target)
     if not raw or "\x00" in raw: raise PipelineError(code, "empty or NUL path")
+    if ".." in raw.replace("\\", "/").split("/"): raise PipelineError(code, "parent traversal forbidden")
     ap = _win_long(os.path.abspath(raw))
     if root_dir is None:
         cur = ap
@@ -198,8 +199,14 @@ def run_streaming_pipeline(frames, out_mp4: str, *, fps: int = 24, encoder: str 
     flist = list(frames)
     if not flist: raise PipelineError("empty_frames", "no input frames")
     out_abs = _check_safe_path(out_mp4, root_dir)
+    if os.path.isdir(out_abs): raise PipelineError("corrupt_or_illegal_exr", "out_mp4 is a directory")
+    if root_dir is not None:
+        nr = os.path.normcase(os.path.realpath(_win_long(os.path.abspath(os.fspath(root_dir)))))
+        if os.path.normcase(out_abs) == nr: raise PipelineError("corrupt_or_illegal_exr", "out_mp4 equals root_dir")
     enc = encoder if (encoder_available_fn or _probe_enc)(encoder) else fallback_encoder
     tmp = f"{out_abs}.{os.getpid()}.{time.monotonic_ns()}.tmp"
+    if root_dir is not None and not _in_root(nr, os.path.normcase(tmp)):
+        raise PipelineError("corrupt_or_illegal_exr", "tmp path escapes root_dir")
     os.makedirs(os.path.dirname(out_abs), exist_ok=True)
     proc = thread = width = height = None
     tail, failed, last_done = bytearray(), True, 0.0
@@ -209,11 +216,12 @@ def run_streaming_pipeline(frames, out_mp4: str, *, fps: int = 24, encoder: str 
         return float(t)
     try:
         for frame in flist:
-            hdr = inspect_exr_header(frame, required_channels, root_dir=root_dir)
+            safe_frame = _check_safe_path(frame, root_dir)
+            hdr = inspect_exr_header(safe_frame, required_channels, root_dir=root_dir)
             if width is None: width, height = hdr["width"], hdr["height"]
             elif (hdr["width"], hdr["height"]) != (width, height):
                 raise PipelineError("corrupt_or_illegal_exr", "frame resolution mismatch")
-            m = apply_ocio_float32(decode_fn(frame), ocio_config=ocio_config, view_transform=view_transform,
+            m = apply_ocio_float32(decode_fn(safe_frame), ocio_config=ocio_config, view_transform=view_transform,
                                    look=look, dither_intensity=dither_intensity, transform_fn=transform_fn)
             raw48 = _to_rgb48le(m, width, height)
             if proc is None:
