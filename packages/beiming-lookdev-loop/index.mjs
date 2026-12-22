@@ -55,6 +55,10 @@ const toFrame = (v) => (v instanceof Uint8Array ? decodePng(v) : v);
 
 export function runLookdevCapture({ request, frames, previousSheetPng = null, outputPath = null }) {
   const valid = validateCaptureRequest(request);
+  // outputPath 直接覆盖 request.output_path 并直写落盘，必须复用同一 Path Traversal Guard，防调用方越权写任意路径。
+  if (outputPath !== null && outputPath !== undefined && isUnsafeRelPath(outputPath)) {
+    throw lookdevError('PATH_TRAVERSAL', `outputPath escapes workspace boundary: ${String(outputPath)}`);
+  }
   if (!frames || typeof frames !== 'object' || Array.isArray(frames) || Object.keys(frames).length === 0) {
     return {
       schema_version: 1, pass: false, target_type: valid.target_type, camera_rig_id: valid.camera_rig_id,

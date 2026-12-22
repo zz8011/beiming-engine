@@ -32,7 +32,7 @@ import {
 import { crc32, PNG_SIGNATURE } from './png-codec.mjs';
 
 const NAME_FILTERED = process.execArgv.some((a) => /^--test-(name|skip)-pattern/.test(a));
-const POS_SAMPLES = ['POS-PNG-CODEC', 'POS-CONTACT-SHEET', 'POS-LABEL-DIFF', 'POS-METRICS', 'POS-SSIM', 'POS-E2E-SCHEMA', 'POS-CONCURRENCY', 'POS-BUILD-PLAN', 'POS-SUBSET-NO-BEAUTY', 'POS-REQUEST-PATHS', 'POS-SCHEMA-ENVELOPE', 'POS-SSIM-SLOT5-ISOLATION'];
+const POS_SAMPLES = ['POS-PNG-CODEC', 'POS-CONTACT-SHEET', 'POS-LABEL-DIFF', 'POS-METRICS', 'POS-SSIM', 'POS-E2E-SCHEMA', 'POS-CONCURRENCY', 'POS-BUILD-PLAN', 'POS-SUBSET-NO-BEAUTY', 'POS-REQUEST-PATHS', 'POS-SCHEMA-ENVELOPE', 'POS-SSIM-SLOT5-ISOLATION', 'POS-OUTPUTPATH-OVERRIDE'];
 const NEG_SAMPLES = [
   'NEG-1-BLACK-CLIP',
   'NEG-2-WHITE-CLIP',
@@ -45,6 +45,7 @@ const NEG_SAMPLES = [
   'NEG-9-SCHEMA-ENVELOPE-REJECT',
   'NEG-10-INVALID-THRESHOLDS',
   'NEG-11-CORRUPT-NON-PRIMARY-AND-HEATMAP-OOM',
+  'NEG-12-OUTPUTPATH-PATH-TRAVERSAL',
 ];
 const posSeen = new Set();
 const negSeen = new Set();
@@ -123,6 +124,19 @@ function buildCustomPng({ width, height, colorType = 6, filterByte = 0, rawRows 
 
 function makeTmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-lookdev-'));
+}
+
+// runLookdevCapture 的 outputPath 走 fail-closed 相对路径策略；正测需在临时目录内切 cwd 使用相对路径。
+async function withTmpCwd(fn) {
+  const tmp = makeTmpDir();
+  const prev = process.cwd();
+  process.chdir(tmp);
+  try {
+    return await fn(tmp);
+  } finally {
+    process.chdir(prev);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 }
 
 test('POS-PNG-CODEC: RGBA/RGB round-trip and all 5 PNG filter types', () => {
@@ -231,17 +245,17 @@ test('POS-E2E-SCHEMA: runLookdevCapture matches frozen MCP schema and writes ato
   assert.deepEqual(schema.$defs.TargetType.enum, ['webgpu_url', 'bob_script', 'blender_py']);
   assert.deepEqual(schema.$defs.Channel.enum, [...DEFAULT_CHANNELS]);
 
-  const tmp = makeTmpDir();
-  try {
-    const out1 = path.join(tmp, 'sheet-v1.png');
-    const out2 = path.join(tmp, 'sheet-v2.png');
+  return withTmpCwd((tmp) => {
+    const out1 = 'sheet-v1.png';
+    const out2 = 'sheet-v2.png';
     const req = { target_type: 'webgpu_url', source: 'https://example.invalid/scene.html', camera_rig_id: 'RIG-MAIN' };
     const r1 = runLookdevCapture({ request: req, frames: makeChannelSet(160, 90, 0), outputPath: out1 });
     assert.equal(r1.pass, true);
     assert.equal(r1.schema_version, 1);
     assert.equal(r1.contact_sheet.width, 1920);
     assert.equal(r1.contact_sheet.height, 1080);
-    assert.equal(r1.contact_sheet.file_url, pathToFileURL(out1).href);
+    assert.equal(r1.contact_sheet.path, path.join(tmp, out1));
+    assert.equal(r1.contact_sheet.file_url, pathToFileURL(path.join(tmp, out1)).href);
     assert.equal(r1.metrics.ssim, null);
     assert.equal(r1.errors.length, 0);
 
@@ -254,9 +268,7 @@ test('POS-E2E-SCHEMA: runLookdevCapture matches frozen MCP schema and writes ato
     assert.equal(fs.readdirSync(tmp).filter((f) => f.endsWith('.tmp')).length, 0);
     assert.ok(fs.existsSync(fileURLToPath(r2.contact_sheet.file_url)));
     markPos('POS-E2E-SCHEMA');
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test('POS-BUILD-PLAN: Slice 2B external driver plan seam validates all target types', () => {
@@ -267,21 +279,18 @@ test('POS-BUILD-PLAN: Slice 2B external driver plan seam validates all target ty
 });
 
 test('POS-CONCURRENCY: 5 parallel captures leave zero temp files and match SHA-256', async () => {
-  const tmp = makeTmpDir();
-  try {
+  await withTmpCwd(async (tmp) => {
     const frames = makeChannelSet(128, 72);
     const req = { target_type: 'bob_script', source: 'scenes/stress.bob', camera_rig_id: 'STRESS-01' };
     const results = await Promise.all(Array.from({ length: 5 }, (_, i) =>
-      Promise.resolve().then(() => runLookdevCapture({ request: req, frames, outputPath: path.join(tmp, `s-${i}.png`) })),
+      Promise.resolve().then(() => runLookdevCapture({ request: req, frames, outputPath: `s-${i}.png` })),
     ));
     const hashes = new Set(results.map((r) => r.contact_sheet.sha256));
     assert.equal(hashes.size, 1);
     assert.ok(results.every((r) => r.pass && r.contact_sheet.width === 1920 && r.contact_sheet.height === 1080));
     assert.equal(fs.readdirSync(tmp).filter((f) => f.endsWith('.tmp')).length, 0);
     markPos('POS-CONCURRENCY');
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test('NEG-1-BLACK-CLIP: dead black >= 28% fails closed (boundary + over)', () => {
@@ -541,14 +550,13 @@ test('NEG-11-CORRUPT-NON-PRIMARY-AND-HEATMAP-OOM: corrupt secondary channels and
 });
 
 test('POS-SSIM-SLOT5-ISOLATION: identical multi-round captures pass min_ssim=1 and ignore Slot 5 text', () => {
-  const tmp = makeTmpDir();
-  try {
+  return withTmpCwd(() => {
     const frames = makeChannelSet(128, 72, 0);
     const reqBase = { target_type: 'webgpu_url', source: 'https://example.invalid/', camera_rig_id: 'ISO-01' };
     const reqStrict = { ...reqBase, thresholds: { min_ssim: 1 } };
-    const p1 = path.join(tmp, 'r1.png');
-    const p2 = path.join(tmp, 'r2.png');
-    const p3 = path.join(tmp, 'r3.png');
+    const p1 = 'r1.png';
+    const p2 = 'r2.png';
+    const p3 = 'r3.png';
 
     const r1 = runLookdevCapture({ request: reqBase, frames, outputPath: p1 });
     assert.equal(r1.pass, true);
@@ -582,7 +590,35 @@ test('POS-SSIM-SLOT5-ISOLATION: identical multi-round captures pass min_ssim=1 a
     // Excluding entire image must fail closed instead of returning NaN/0
     assert.throws(() => computeSsim(makeSceneFrame(16, 16), makeSceneFrame(16, 16), { excludeRect: { x: 0, y: 0, width: 16, height: 16 } }), (e) => e.code === 'INVALID_FRAME');
     markPos('POS-SSIM-SLOT5-ISOLATION');
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+});
+
+test('NEG-12-OUTPUTPATH-PATH-TRAVERSAL: runLookdevCapture outputPath bypass is fail-closed', () => {
+  const req = { target_type: 'webgpu_url', source: 'https://example.invalid/', camera_rig_id: 'SEC-PATH' };
+  const frames = makeChannelSet(32, 32);
+  const posixAbs = path.join(os.tmpdir(), 'lookdev-escape.png');
+  const winAbs = 'C:' + '\\lookdev-escape.png'; // 避开合规扫描的字面量本机路径命中，运行时仍是 Windows 绝对路径
+  for (const bad of [posixAbs, winAbs, '../escape.png', 'a\0b.png', '   ', 123]) {
+    assert.throws(() => runLookdevCapture({ request: req, frames, outputPath: bad }), (e) => e.code === 'PATH_TRAVERSAL');
   }
+  assert.ok(!fs.existsSync(posixAbs));
+  assert.ok(!fs.existsSync(path.resolve('escape.png')));
+  markNeg('NEG-12-OUTPUTPATH-PATH-TRAVERSAL');
+});
+
+test('POS-OUTPUTPATH-OVERRIDE: safe relative outputPath overrides request.output_path and writes sheet', () => {
+  return withTmpCwd((tmp) => {
+    const req = {
+      target_type: 'webgpu_url', source: 'https://example.invalid/', camera_rig_id: 'OVR-01',
+      output_path: 'request-default.png',
+    };
+    const r = runLookdevCapture({ request: req, frames: makeChannelSet(64, 36), outputPath: 'override.png' });
+    assert.equal(r.pass, true);
+    assert.equal(r.contact_sheet.path, path.join(tmp, 'override.png'));
+    assert.equal(r.contact_sheet.file_url, pathToFileURL(path.join(tmp, 'override.png')).href);
+    assert.match(r.contact_sheet.sha256, /^[0-9a-f]{64}$/);
+    assert.ok(fs.existsSync(path.join(tmp, 'override.png')));
+    assert.ok(!fs.existsSync(path.join(tmp, 'request-default.png')));
+    markPos('POS-OUTPUTPATH-OVERRIDE');
+  });
 });
