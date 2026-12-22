@@ -1235,3 +1235,94 @@ test('bufferView.byteStride: valid interleaved vertex stride passes; invalid str
   }
   console.log(`# bytestride_denominator positive=1 negative=${badCases.length}`);
 });
+
+test('scene graph malformed references: fail closed with INVALID_SCENE_GRAPH even alongside valid mesh', () => {
+  const geo = cubeGeometry();
+  const base = buildGlbFromMesh([geo]);
+  const jLen = base.readUInt32LE(12);
+  const bin = base.subarray(20 + jLen + 8);
+  const mut = (fn, name) => {
+    const g = JSON.parse(base.subarray(20, 20 + jLen).toString('utf8'));
+    fn(g);
+    return writeTmp(name, packGlb(g, bin));
+  };
+  const cases = [
+    ['sg-child-oob.glb', g => { g.nodes[0].children = [99]; }],
+    ['sg-child-float.glb', g => { g.nodes[0].children = [0.5]; }],
+    ['sg-child-str.glb', g => { g.nodes[0].children = ['0']; }],
+    ['sg-child-not-array.glb', g => { g.nodes[0].children = 0; }],
+    ['sg-mesh-oob.glb', g => { g.nodes.push({ mesh: 99 }); g.scenes[0].nodes.push(1); }],
+    ['sg-mesh-float.glb', g => { g.nodes.push({ mesh: 0.5 }); g.scenes[0].nodes.push(1); }],
+    ['sg-mesh-null.glb', g => { g.nodes.push({ mesh: null }); g.scenes[0].nodes.push(1); }],
+    ['sg-node-null.glb', g => { g.nodes.push(null); g.scenes[0].nodes.push(1); }],
+    ['sg-node-array.glb', g => { g.nodes.push([]); g.scenes[0].nodes.push(1); }],
+    ['sg-scene-node-oob.glb', g => { g.scenes[0].nodes = [0, 99]; }],
+    ['sg-scene-node-float.glb', g => { g.scenes[0].nodes = [0, 1.5]; }],
+    ['sg-scene-nodes-not-array.glb', g => { g.scenes[0].nodes = 'bad'; }],
+    ['sg-scene-oob.glb', g => { g.scene = 5; }],
+    ['sg-scene-float.glb', g => { g.scene = 0.5; }],
+    ['sg-scene-null.glb', g => { g.scene = null; }],
+    ['sg-scene-entry-null.glb', g => { g.scenes = [null]; }],
+    ['sg-scenes-not-array.glb', g => { g.scenes = {}; }],
+  ];
+  for (const [name, fn] of cases) {
+    const res = gateInspectGlb(mut(fn, name), 'web_hero');
+    negCount++;
+    assertCompactAndSchema(res, schema);
+    assert.equal(res.pass, false, `${name} unexpectedly passed: ${JSON.stringify(res)}`);
+    assert.ok(res.failures.includes('INVALID_SCENE_GRAPH'), `${name} missing INVALID_SCENE_GRAPH: ${JSON.stringify(res.failures)}`);
+  }
+  console.log(`# scene_graph_malformed_denominator negative=${cases.length}`);
+});
+
+function prism200Geometry(flipTris = 0) {
+  // Watertight 51-gon prism grounded at y=0: 102 side + 49 top + 49 bottom = 200 triangles.
+  const N = 51, r = 0.5;
+  const bot = Array.from({ length: N }, (_, k) => [r * Math.cos((2 * Math.PI * k) / N), 0, r * Math.sin((2 * Math.PI * k) / N)]);
+  const top = bot.map(([x, , z]) => [x, 1, z]);
+  const pos = [], nrm = [], idx = [];
+  let triIdx = 0;
+  const pushTri = (a, b, c) => {
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    const gx = uy * vz - uz * vy, gy = uz * vx - ux * vz, gz = ux * vy - uy * vx;
+    const len = Math.hypot(gx, gy, gz);
+    const s = triIdx < flipTris ? -1 : 1;
+    const base = pos.length / 3;
+    pos.push(...a, ...b, ...c);
+    for (let i = 0; i < 3; i++) nrm.push((gx / len) * s, (gy / len) * s, (gz / len) * s);
+    idx.push(base, base + 1, base + 2);
+    triIdx++;
+  };
+  for (let k = 0; k < N; k++) {
+    const nk = (k + 1) % N;
+    pushTri(bot[k], top[nk], bot[nk]);
+    pushTri(bot[k], top[k], top[nk]);
+  }
+  for (let k = 1; k < N - 1; k++) {
+    pushTri(top[0], top[k + 1], top[k]);
+    pushTri(bot[0], bot[k], bot[k + 1]);
+  }
+  return { pos, nrm, idx };
+}
+
+test('flipped normals budget boundary: exact 0.5% (1/200) passes; 1.0% (2/200) fails closed', () => {
+  const rEq = gateInspectGlb(writeTmp('flipped-exact-05.glb', buildGlbFromMesh([prism200Geometry(1)])), 'web_hero');
+  posCount++;
+  assertCompactAndSchema(rEq, schema);
+  assert.equal(rEq.triangles, 200);
+  assert.equal(rEq.non_manifold_edges, 0);
+  assert.equal(rEq.flipped_normals_pct, 0.5);
+  assert.equal(rEq.pass, true, `exact budget 0.5% should pass: ${JSON.stringify(rEq)}`);
+  assert.equal(rEq.failures.includes('FLIPPED_NORMALS'), false);
+
+  const rOver = gateInspectGlb(writeTmp('flipped-over-10.glb', buildGlbFromMesh([prism200Geometry(2)])), 'web_hero');
+  negCount++;
+  assertCompactAndSchema(rOver, schema);
+  assert.equal(rOver.triangles, 200);
+  assert.equal(rOver.non_manifold_edges, 0);
+  assert.equal(rOver.flipped_normals_pct, 1);
+  assert.equal(rOver.pass, false, `over budget 1.0% should fail: ${JSON.stringify(rOver)}`);
+  assert.ok(rOver.failures.includes('FLIPPED_NORMALS'), `expected FLIPPED_NORMALS: ${JSON.stringify(rOver.failures)}`);
+  console.log('# flipped_boundary_denominator exact_05_pass=1 over_10_fail=1');
+});

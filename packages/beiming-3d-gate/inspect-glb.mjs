@@ -116,21 +116,22 @@ function normalMatrix3(m) {
   return [c00 * s, c01 * s, c02 * s, -(m[1] * m[10] - m[9] * m[2]) * s, (m[0] * m[10] - m[8] * m[2]) * s, -(m[0] * m[9] - m[8] * m[1]) * s, (m[1] * m[6] - m[5] * m[2]) * s, -(m[0] * m[6] - m[4] * m[2]) * s, (m[0] * m[5] - m[4] * m[1]) * s];
 }
 function collectInstances(gltf) {
-  const nodes = Array.isArray(gltf.nodes) ? gltf.nodes : [], meshes = Array.isArray(gltf.meshes) ? gltf.meshes : [];
-  const out = [], visited = new Set(), id = Float64Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
-  let invalid = false, limit = false;
+  const isObj = v => v && typeof v === 'object' && !Array.isArray(v), isIdx = (v, n) => Number.isInteger(v) && v >= 0 && v < n;
+  const out = [], visited = new Set(), id = Float64Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]); let invalid = false, limit = false;
+  if ((gltf.nodes !== undefined && !Array.isArray(gltf.nodes)) || (gltf.meshes !== undefined && !Array.isArray(gltf.meshes)) || (gltf.scenes !== undefined && !Array.isArray(gltf.scenes))) return { instances: out, invalid: true, limit };
+  const nodes = gltf.nodes || [], meshes = gltf.meshes || [], scenes = gltf.scenes || [];
   const walk = (idx, pm) => {
-    if (invalid || limit || !Number.isInteger(idx) || idx < 0 || idx >= nodes.length) return;
-    if (visited.has(idx)) { invalid = true; return; }
+    if (invalid || limit) return;
+    if (!isIdx(idx, nodes.length) || visited.has(idx) || !isObj(nodes[idx])) { invalid = true; return; }
     visited.add(idx);
-    const n = nodes[idx] || {}, m = mat4Mul(pm, nodeMatrix(n));
-    if (Number.isInteger(n.mesh) && n.mesh >= 0 && n.mesh < meshes.length) { if (out.length >= MAX_INSTANCES) { limit = true; return; } out.push({ meshIdx: n.mesh, matrix: m }); }
-    if (Array.isArray(n.children)) for (const c of n.children) walk(c, m);
+    const n = nodes[idx], m = mat4Mul(pm, nodeMatrix(n));
+    if (n.mesh !== undefined) { if (!isIdx(n.mesh, meshes.length)) { invalid = true; return; } if (out.length >= MAX_INSTANCES) { limit = true; return; } out.push({ meshIdx: n.mesh, matrix: m }); }
+    if (n.children !== undefined) { if (!Array.isArray(n.children)) { invalid = true; return; } for (const c of n.children) walk(c, m); }
   };
-  if (nodes.length > 0) {
-    const sIdx = Number.isInteger(gltf.scene) ? gltf.scene : 0;
-    for (const r of Array.isArray(gltf.scenes?.[sIdx]?.nodes) ? gltf.scenes[sIdx].nodes : nodes.map((_, i) => i)) walk(r, id);
-  } else for (let i = 0; i < meshes.length; i++) { if (out.length >= MAX_INSTANCES) { limit = true; break; } out.push({ meshIdx: i, matrix: id }); }
+  if (gltf.scene !== undefined && !isIdx(gltf.scene, scenes.length)) invalid = true;
+  else if (scenes.length > 0) { const sc = scenes[gltf.scene ?? 0]; if (!isObj(sc) || (sc.nodes !== undefined && !Array.isArray(sc.nodes))) invalid = true; else for (const r of sc.nodes || []) walk(r, id); }
+  else if (nodes.length > 0) for (let i = 0; i < nodes.length; i++) walk(i, id);
+  else for (let i = 0; i < meshes.length; i++) { if (out.length >= MAX_INSTANCES) { limit = true; break; } out.push({ meshIdx: i, matrix: id }); }
   return { instances: out, invalid, limit };
 }
 const readComp = (bin, o, ct, norm) => ct === 5126 ? bin.readFloatLE(o) : ct === 5125 ? bin.readUInt32LE(o) : ct === 5123 ? (norm ? bin.readUInt16LE(o) / 65535 : bin.readUInt16LE(o)) : ct === 5122 ? (norm ? Math.max(bin.readInt16LE(o) / 32767, -1) : bin.readInt16LE(o)) : ct === 5121 ? (norm ? bin.readUInt8(o) / 255 : bin.readUInt8(o)) : (norm ? Math.max(bin.readInt8(o) / 127, -1) : bin.readInt8(o));
@@ -296,7 +297,7 @@ export function gateInspectGlb(filePath, budgetProfile = 'web_hero', options = {
     if (zRes.capped) state.failures.push('Z_FIGHTING_LIMIT_EXCEEDED');
     if (groundContactErrMm === null || state.checkedTris === 0) state.failures.push('EMPTY_GEOMETRY');
     else if (groundContactErrMm > budget.max_ground_contact_err_mm) state.failures.push('GROUND_CONTACT_ERR');
-    for (const [cond, code] of [[state.triangles > budget.max_triangles, 'TRIANGLES_OVER_BUDGET'], [state.drawCalls > budget.max_draw_calls, 'DRAW_CALLS_OVER_BUDGET'], [vramMb > budget.max_vram_mb, 'VRAM_OVER_BUDGET'], [state.nonManifoldEdges > 0, 'NON_MANIFOLD_EDGES'], [flippedNormalsPct >= budget.max_flipped_normals_pct, 'FLIPPED_NORMALS'], [zFightingPairs.length > 0, 'Z_FIGHTING'], [missingPbrChannels.length > 0, 'MISSING_PBR_CHANNELS']]) if (cond) state.failures.push(code);
+    for (const [cond, code] of [[state.triangles > budget.max_triangles, 'TRIANGLES_OVER_BUDGET'], [state.drawCalls > budget.max_draw_calls, 'DRAW_CALLS_OVER_BUDGET'], [vramMb > budget.max_vram_mb, 'VRAM_OVER_BUDGET'], [state.nonManifoldEdges > 0, 'NON_MANIFOLD_EDGES'], [flippedNormalsPct > budget.max_flipped_normals_pct, 'FLIPPED_NORMALS'], [zFightingPairs.length > 0, 'Z_FIGHTING'], [missingPbrChannels.length > 0, 'MISSING_PBR_CHANNELS']]) if (cond) state.failures.push(code);
     return compactGateResult({ pass: state.failures.length === 0, profile: budgetProfile, triangles: state.triangles, draw_calls: state.drawCalls, vram_mb: vramMb, glb_gzip_mb: glbGzipMb, non_manifold_edges: state.nonManifoldEdges, flipped_normals_pct: flippedNormalsPct, z_fighting_pairs: zFightingPairs, missing_pbr_channels: missingPbrChannels, console_webgpu_errors: [], frame_p95_ms: null, ground_contact_err_mm: groundContactErrMm, failures: state.failures });
   } catch { return failClosed(safeProfile, 'INTERNAL_ERROR'); }
 }
