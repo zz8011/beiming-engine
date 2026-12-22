@@ -187,22 +187,36 @@ function collectInstances(gltf) {
   return { instances: out, cycle };
 }
 
-function readAccessor(gltf, bin, accIdx, wantType) {
+const readComp = (bin, o, ct, norm) => {
+  if (ct === 5126) return bin.readFloatLE(o);
+  if (ct === 5125) return bin.readUInt32LE(o);
+  if (ct === 5123) { const v = bin.readUInt16LE(o); return norm ? v / 65535 : v; }
+  if (ct === 5122) { const v = bin.readInt16LE(o); return norm ? Math.max(v / 32767, -1) : v; }
+  if (ct === 5121) { const v = bin.readUInt8(o); return norm ? v / 255 : v; }
+  const v = bin.readInt8(o); return norm ? Math.max(v / 127, -1) : v;
+};
+
+function readAccessor(gltf, bin, accIdx, wantType, allowedTypes) {
   const acc = gltf.accessors?.[accIdx], bv = gltf.bufferViews?.[acc?.bufferView];
   if (!acc || !bv || !Number.isSafeInteger(acc.count) || acc.count < 1 || (wantType && acc.type !== wantType)) return null;
-  const cs = acc.componentType === 5126 || acc.componentType === 5125 ? 4 : acc.componentType === 5123 ? 2 : acc.componentType === 5121 ? 1 : 0;
-  const ar = acc.type === 'VEC3' ? 3 : acc.type === 'SCALAR' ? 1 : 0;
-  const bvOff = bv.byteOffset || 0, accOff = acc.byteOffset || 0;
+  const ct = acc.componentType;
+  if (allowedTypes && !allowedTypes.includes(ct)) return null;
+  const cs = ct === 5126 || ct === 5125 ? 4 : ct === 5122 || ct === 5123 ? 2 : ct === 5120 || ct === 5121 ? 1 : 0;
+  const ar = acc.type === 'VEC3' ? 3 : acc.type === 'SCALAR' ? 1 : 0, bvOff = bv.byteOffset || 0, accOff = acc.byteOffset || 0;
   if (!cs || !ar || !Number.isSafeInteger(bvOff) || !Number.isSafeInteger(accOff) || bvOff < 0 || accOff < 0) return null;
-  const base = bvOff + accOff, stride = bv.byteStride || cs * ar;
-  const bvEnd = Math.min(bin.byteLength, bvOff + (Number.isSafeInteger(bv.byteLength) ? bv.byteLength : 0));
+  const base = bvOff + accOff, stride = bv.byteStride || cs * ar, bvEnd = Math.min(bin.byteLength, bvOff + (Number.isSafeInteger(bv.byteLength) ? bv.byteLength : 0));
   if (stride < cs * ar || base + (acc.count - 1) * stride + cs * ar > bvEnd) return null;
-  const data = new Float64Array(acc.count * ar);
-  for (let i = 0; i < acc.count; i++) for (let k = 0; k < ar; k++) {
-    const o = base + i * stride + k * cs;
-    data[i * ar + k] = acc.componentType === 5126 ? bin.readFloatLE(o) : acc.componentType === 5125 ? bin.readUInt32LE(o) : acc.componentType === 5123 ? bin.readUInt16LE(o) : bin.readUInt8(o);
-  }
+  const norm = acc.normalized === true, data = new Float64Array(acc.count * ar);
+  for (let i = 0; i < acc.count; i++) for (let k = 0; k < ar; k++) data[i * ar + k] = readComp(bin, base + i * stride + k * cs, ct, norm);
   return { data, count: acc.count };
+}
+
+function expandTris(mode, rawCount, idxData) {
+  const get = i => (idxData ? Math.trunc(idxData[i]) : i), tris = [];
+  if (mode === 4) for (let t = 0; t + 2 < rawCount; t += 3) tris.push(get(t), get(t + 1), get(t + 2));
+  else if (mode === 5) for (let t = 0; t + 2 < rawCount; t++) tris.push(...(t % 2 === 0 ? [get(t), get(t + 1), get(t + 2)] : [get(t + 1), get(t), get(t + 2)]));
+  else if (mode === 6) for (let t = 1; t + 1 < rawCount; t++) tris.push(get(0), get(t), get(t + 1));
+  return tris;
 }
 
 function checkPbr(gltf) {
@@ -269,31 +283,42 @@ function detectZFighting(tris, distLimit) {
   return [...pairs].sort();
 }
 
-function inspectPrimitive(gltf, bin, prim, inst, pIdx, budget, state) {
-  const m = inst.matrix, nm = normalMatrix3(m), pos = readAccessor(gltf, bin, prim.attributes?.POSITION, 'VEC3');
+function inspectPrimitive(gltf, bin, prim, inst, pIdx, state, mesh) {
+  const mode = prim.mode === undefined ? 4 : prim.mode;
+  if (mode !== 4 && mode !== 5 && mode !== 6) { state.failures.push('UNSUPPORTED_PRIMITIVE_MODE'); return; }
+  const m = inst.matrix, nm = normalMatrix3(m), pos = readAccessor(gltf, bin, prim.attributes?.POSITION, 'VEC3', [5126]);
   if (!pos) { state.failures.push('BAD_POSITION_ACCESSOR'); return; }
-  const nrm = prim.attributes?.NORMAL !== undefined ? readAccessor(gltf, bin, prim.attributes.NORMAL, 'VEC3') : null;
-  const idxAcc = prim.indices !== undefined ? readAccessor(gltf, bin, prim.indices, 'SCALAR') : null;
+  let nrm = null;
+  if (prim.attributes?.NORMAL !== undefined) {
+    nrm = readAccessor(gltf, bin, prim.attributes.NORMAL, 'VEC3', [5120, 5121, 5122, 5123, 5126]);
+    if (!nrm || nrm.count !== pos.count) { state.failures.push('INVALID_NORMAL_ACCESSOR'); return; }
+    for (let i = 0; i < nrm.data.length; i++) if (!Number.isFinite(nrm.data[i])) { state.failures.push('NON_FINITE_NORMAL'); return; }
+  }
+  let idxAcc = null;
+  if (prim.indices !== undefined) {
+    idxAcc = readAccessor(gltf, bin, prim.indices, 'SCALAR', [5121, 5123, 5125]);
+    if (!idxAcc || gltf.accessors?.[prim.indices]?.normalized === true) { state.failures.push('INVALID_INDEX_ACCESSOR'); return; }
+  }
   const id = `mesh${inst.meshIdx}:prim${pIdx}`, worldPos = new Float64Array(pos.count * 3);
-  const weldMap = new Map(), weldedVerts = [], remap = new Int32Array(pos.count), weldKeys = new Array(pos.count);
+  const remap = new Int32Array(pos.count), weldKeys = new Array(pos.count);
   for (let i = 0; i < pos.count; i++) {
     const x = pos.data[i * 3], y = pos.data[i * 3 + 1], z = pos.data[i * 3 + 2];
     const wx = m[0] * x + m[4] * y + m[8] * z + m[12], wy = m[1] * x + m[5] * y + m[9] * z + m[13], wz = m[2] * x + m[6] * y + m[10] * z + m[14];
-    if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) { state.failures.push('NON_FINITE_VERTEX'); continue; }
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) || !Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) { state.failures.push('NON_FINITE_POSITION'); return; }
     worldPos[i * 3] = wx; worldPos[i * 3 + 1] = wy; worldPos[i * 3 + 2] = wz;
     if (wy < state.minY) state.minY = wy;
     const wk = `${Math.round(wx * EPS_WELD)},${Math.round(wy * EPS_WELD)},${Math.round(wz * EPS_WELD)}`;
     weldKeys[i] = wk;
-    let wi = weldMap.get(wk);
-    if (wi === undefined) { wi = weldedVerts.length / 3; weldMap.set(wk, wi); weldedVerts.push(wx, wy, wz); }
+    let wi = mesh.weldMap.get(wk);
+    if (wi === undefined) { wi = mesh.verts.length / 3; mesh.weldMap.set(wk, wi); mesh.verts.push(wx, wy, wz); }
     remap[i] = wi;
   }
-  const triCount = Math.floor((idxAcc ? idxAcc.count : pos.count) / 3), wIndices = new Int32Array(triCount * 3);
-  let primFlipped = 0;
-  for (let t = 0; t < triCount; t++) {
-    const i0 = idxAcc ? Math.trunc(idxAcc.data[t * 3]) : t * 3, i1 = idxAcc ? Math.trunc(idxAcc.data[t * 3 + 1]) : t * 3 + 1, i2 = idxAcc ? Math.trunc(idxAcc.data[t * 3 + 2]) : t * 3 + 2;
-    if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= pos.count || i1 >= pos.count || i2 >= pos.count) { state.failures.push('INDEX_OUT_OF_BOUNDS'); continue; }
-    wIndices[t * 3] = remap[i0]; wIndices[t * 3 + 1] = remap[i1]; wIndices[t * 3 + 2] = remap[i2];
+  const tris = expandTris(mode, idxAcc ? idxAcc.count : pos.count, idxAcc?.data), triCount = tris.length / 3;
+  for (let t = 0; t < tris.length; t += 3) {
+    const i0 = tris[t], i1 = tris[t + 1], i2 = tris[t + 2];
+    if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= pos.count || i1 >= pos.count || i2 >= pos.count) { state.failures.push('INDEX_OUT_OF_BOUNDS'); return; }
+    if (mode !== 4 && (i0 === i1 || i1 === i2 || i2 === i0)) continue;
+    mesh.indices.push(remap[i0], remap[i1], remap[i2]);
     const ax = worldPos[i0 * 3], ay = worldPos[i0 * 3 + 1], az = worldPos[i0 * 3 + 2], bx = worldPos[i1 * 3], by = worldPos[i1 * 3 + 1], bz = worldPos[i1 * 3 + 2], cx = worldPos[i2 * 3], cy = worldPos[i2 * 3 + 1], cz = worldPos[i2 * 3 + 2];
     const gx = (by - ay) * (cz - az) - (bz - az) * (cy - ay), gy = (bz - az) * (cx - ax) - (bx - ax) * (cz - az), gz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
     const len = Math.hypot(gx, gy, gz);
@@ -310,16 +335,12 @@ function inspectPrimitive(gltf, bin, prim, inst, pIdx, budget, state) {
         const vx = nrm.data[vi * 3], vy = nrm.data[vi * 3 + 1], vz = nrm.data[vi * 3 + 2];
         sx += nm[0] * vx + nm[3] * vy + nm[6] * vz; sy += nm[1] * vx + nm[4] * vy + nm[7] * vz; sz += nm[2] * vx + nm[5] * vy + nm[8] * vz;
       }
-      if (gx * sx + gy * sy + gz * sz < 0) primFlipped++;
+      if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(sz)) { state.failures.push('NON_FINITE_NORMAL'); return; }
+      if (gx * sx + gy * sy + gz * sz < 0) state.flippedTris++;
     }
   }
-  const mRes = checkManifold(weldedVerts, wIndices);
-  state.nonManifoldEdges += (budget.allow_open ? 0 : mRes.boundaryEdges) + mRes.nonManifoldEdges;
-  if (!nrm && triCount > 0) {
-    if (mRes.windingConflicts > 0) primFlipped = Math.min(triCount, Math.max(1, Math.ceil(mRes.windingConflicts / 2)));
-    else if (mRes.boundaryEdges === 0 && mRes.nonManifoldEdges === 0 && mRes.signedVolume < 0) primFlipped = triCount;
-  }
-  state.flippedTris += primFlipped; state.triangles += triCount; state.drawCalls += 1;
+  if (!nrm && triCount > 0) mesh.noNormalTris += triCount;
+  state.triangles += triCount; state.drawCalls += 1;
 }
 
 export function gateInspectGlb(filePath, budgetProfile = 'web_hero', options = {}) {
@@ -334,7 +355,7 @@ export function gateInspectGlb(filePath, budgetProfile = 'web_hero', options = {
     let stat;
     try { stat = fs.statSync(resolved.path); } catch { return failClosed(budgetProfile, 'READ_ERROR'); }
     if (!stat.isFile()) return failClosed(budgetProfile, 'NOT_A_FILE');
-    if (stat.size === 0) return failClosed(budgetProfile, 'EMPTY_FILE');
+      if (stat.size === 0) return failClosed(budgetProfile, 'EMPTY_FILE');
     if (stat.size > MAX_GLB_BYTES) return failClosed(budgetProfile, 'FILE_TOO_LARGE');
     const raw = fs.readFileSync(resolved.path);
     const glbGzipMb = zlib.gzipSync(raw).length / (1024 * 1024);
@@ -346,7 +367,16 @@ export function gateInspectGlb(filePath, budgetProfile = 'web_hero', options = {
     if (cycle) state.failures.push('SCENE_CYCLE');
     for (const inst of instances) {
       const prims = chunks.gltf.meshes?.[inst.meshIdx]?.primitives || [];
-      for (let p = 0; p < prims.length; p++) if (prims[p].mode === undefined || prims[p].mode === 4) inspectPrimitive(chunks.gltf, chunks.bin, prims[p], inst, p, budget, state);
+      const mesh = { weldMap: new Map(), verts: [], indices: [], noNormalTris: 0 };
+      for (let p = 0; p < prims.length; p++) inspectPrimitive(chunks.gltf, chunks.bin, prims[p], inst, p, state, mesh);
+      if (mesh.indices.length > 0) {
+        const mRes = checkManifold(mesh.verts, mesh.indices);
+        state.nonManifoldEdges += (budget.allow_open ? 0 : mRes.boundaryEdges) + mRes.nonManifoldEdges;
+        if (mesh.noNormalTris > 0) {
+          if (mRes.windingConflicts > 0) state.flippedTris += Math.min(mesh.noNormalTris, Math.max(1, Math.ceil(mRes.windingConflicts / 2)));
+          else if (mRes.boundaryEdges === 0 && mRes.nonManifoldEdges === 0 && mRes.signedVolume < 0) state.flippedTris += mesh.noNormalTris;
+        }
+      }
     }
     const vramMb = estimateVramMb(chunks.gltf, chunks.bin, raw.byteLength);
     const flippedNormalsPct = state.checkedTris > 0 ? (state.flippedTris / state.checkedTris) * 100 : 0;

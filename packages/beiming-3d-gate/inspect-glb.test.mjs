@@ -508,3 +508,183 @@ test('compactGateResult enforces <= 350 tokens and <= 1200 chars under worst-cas
   assertCompactAndSchema(res, schema);
   assert.ok(res.failures.some(s => /^\.\.\.\(\+\d+\)$/.test(s)));
 });
+
+const CUBE_FACES = [
+  { n: [0, 0, 1], v: [[-0.5, 0, 0.5], [0.5, 0, 0.5], [0.5, 1, 0.5], [-0.5, 1, 0.5]] },
+  { n: [0, 0, -1], v: [[0.5, 0, -0.5], [-0.5, 0, -0.5], [-0.5, 1, -0.5], [0.5, 1, -0.5]] },
+  { n: [1, 0, 0], v: [[0.5, 0, 0.5], [0.5, 0, -0.5], [0.5, 1, -0.5], [0.5, 1, 0.5]] },
+  { n: [-1, 0, 0], v: [[-0.5, 0, -0.5], [-0.5, 0, 0.5], [-0.5, 1, 0.5], [-0.5, 1, -0.5]] },
+  { n: [0, 1, 0], v: [[-0.5, 1, 0.5], [0.5, 1, 0.5], [0.5, 1, -0.5], [-0.5, 1, -0.5]] },
+  { n: [0, -1, 0], v: [[-0.5, 0, -0.5], [0.5, 0, -0.5], [0.5, 0, 0.5], [-0.5, 0, 0.5]] },
+];
+
+function buildRawGlbWithCustomPrims(buildPrims, { mats } = {}) {
+  const parts = [], bufferViews = [], accessors = [];
+  let cursor = 0;
+  const pushBuf = (buf, target) => {
+    const pad = (4 - (cursor % 4)) % 4;
+    if (pad) { parts.push(Buffer.alloc(pad)); cursor += pad; }
+    const bvIdx = bufferViews.length;
+    const bv = { buffer: 0, byteOffset: cursor, byteLength: buf.byteLength };
+    if (target) bv.target = target;
+    bufferViews.push(bv); parts.push(buf); cursor += buf.byteLength;
+    return bvIdx;
+  };
+  const addAcc = (buf, target, acc) => {
+    const bvIdx = pushBuf(buf, target);
+    return accessors.push({ bufferView: bvIdx, ...acc }) - 1;
+  };
+  const primitives = buildPrims({ addAcc });
+  const bin = Buffer.concat(parts);
+  const materials = mats || [{ pbrMetallicRoughness: { baseColorFactor: [0.8, 0.8, 0.8, 1], metallicFactor: 0.1, roughnessFactor: 0.6 } }];
+  return packGlb({
+    asset: { version: '2.0', generator: 'beiming-3d-gate-test' },
+    scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }],
+    meshes: [{ primitives }], bufferViews, accessors,
+    buffers: [{ byteLength: bin.byteLength }], materials,
+  }, bin);
+}
+
+test('R1-P1: TRIANGLE_STRIP and TRIANGLE_FAN cubes pass; unsupported primitive modes fail closed', () => {
+  for (const [mode, order, label] of [[5, [0, 1, 3, 2], 'strip'], [6, [0, 1, 2, 3], 'fan']]) {
+    const file = writeTmp(`cube-${label}.glb`, buildRawGlbWithCustomPrims(({ addAcc }) =>
+      CUBE_FACES.map(f => {
+        const verts = order.flatMap(i => f.v[i]);
+        const norms = order.flatMap(() => f.n);
+        const pos = addAcc(Buffer.from(new Float32Array(verts).buffer), 34962, { componentType: 5126, count: 4, type: 'VEC3' });
+        const nrm = addAcc(Buffer.from(new Float32Array(norms).buffer), 34962, { componentType: 5126, count: 4, type: 'VEC3' });
+        return { mode, attributes: { POSITION: pos, NORMAL: nrm }, material: 0 };
+      }),
+    ));
+    const res = gateInspectGlb(file, 'web_hero');
+    posCount++;
+    assertCompactAndSchema(res, schema);
+    assert.equal(res.pass, true, `${label} failed: ${JSON.stringify(res)}`);
+    assert.equal(res.triangles, 12);
+    assert.equal(res.non_manifold_edges, 0);
+    assert.equal(res.flipped_normals_pct, 0);
+  }
+  const badModeFile = writeTmp('mode-lines.glb', buildRawGlbWithCustomPrims(({ addAcc }) => {
+    const pos = addAcc(Buffer.from(new Float32Array([0, 0, 0, 1, 0, 0]).buffer), 34962, { componentType: 5126, count: 2, type: 'VEC3' });
+    return [{ mode: 1, attributes: { POSITION: pos }, material: 0 }];
+  }));
+  const rBad = gateInspectGlb(badModeFile, 'web_hero');
+  negCount++;
+  assertCompactAndSchema(rBad, schema);
+  assert.equal(rBad.pass, false);
+  assert.ok(rBad.failures.includes('UNSUPPORTED_PRIMITIVE_MODE'));
+});
+
+test('R1-P1: normalized BYTE/SHORT NORMAL accessors pass when valid and fail when inverted or malformed', () => {
+  for (const [ct, scale, Arr, label] of [[5120, 127, Int8Array, 'byte'], [5122, 32767, Int16Array, 'short']]) {
+    for (const flip of [false, true]) {
+      const geo = cubeGeometry({ flipFaceNormals: flip ? 0 : -1 });
+      const nrmArr = Arr.from(geo.nrm.map(v => Math.round(v * scale)));
+      const file = writeTmp(`nrm-${label}-${flip}.glb`, buildRawGlbWithCustomPrims(({ addAcc }) => {
+        const pos = addAcc(Buffer.from(new Float32Array(geo.pos).buffer), 34962, { componentType: 5126, count: geo.pos.length / 3, type: 'VEC3' });
+        const nrm = addAcc(Buffer.from(nrmArr.buffer), 34962, { componentType: ct, normalized: true, count: geo.nrm.length / 3, type: 'VEC3' });
+        const idx = addAcc(Buffer.from(new Uint16Array(geo.idx).buffer), 34963, { componentType: 5123, count: geo.idx.length, type: 'SCALAR' });
+        return [{ attributes: { POSITION: pos, NORMAL: nrm }, indices: idx, material: 0 }];
+      }));
+      const res = gateInspectGlb(file, 'web_hero');
+      assertCompactAndSchema(res, schema);
+      if (!flip) {
+        posCount++;
+        assert.equal(res.pass, true, `${label} positive failed: ${JSON.stringify(res)}`);
+        assert.equal(res.flipped_normals_pct, 0);
+      } else {
+        negCount++;
+        assert.equal(res.pass, false);
+        assert.ok(res.flipped_normals_pct > 10);
+        assert.ok(res.failures.includes('FLIPPED_NORMALS'));
+      }
+    }
+  }
+  const badNrm = writeTmp('bad-nrm-acc.glb', buildRawGlbWithCustomPrims(({ addAcc }) => {
+    const geo = cubeGeometry();
+    const pos = addAcc(Buffer.from(new Float32Array(geo.pos).buffer), 34962, { componentType: 5126, count: geo.pos.length / 3, type: 'VEC3' });
+    return [{ attributes: { POSITION: pos, NORMAL: 999 }, material: 0 }];
+  }));
+  const rBad = gateInspectGlb(badNrm, 'web_hero');
+  negCount++;
+  assert.equal(rBad.pass, false);
+  assert.ok(rBad.failures.includes('INVALID_NORMAL_ACCESSOR'));
+
+  // glTF 2.0 clamps signed BYTE -128 -> -1.0 (not -128/127), so +127 and -128 cancel exactly to 0.
+  const clampGeo = cubeGeometry();
+  const clampNrm = new Int8Array(clampGeo.nrm.map(v => Math.round(v * 127)));
+  clampNrm[2] = -128; clampNrm[5] = 127; clampNrm[8] = 0; // face 0 (+Z) tri 0: (-1 + 1 + 0) = 0, raw sum = -1
+  const clampFile = writeTmp('nrm-byte-clamp.glb', buildRawGlbWithCustomPrims(({ addAcc }) => {
+    const pos = addAcc(Buffer.from(new Float32Array(clampGeo.pos).buffer), 34962, { componentType: 5126, count: clampGeo.pos.length / 3, type: 'VEC3' });
+    const nrm = addAcc(Buffer.from(clampNrm.buffer), 34962, { componentType: 5120, normalized: true, count: clampGeo.nrm.length / 3, type: 'VEC3' });
+    const idx = addAcc(Buffer.from(new Uint16Array(clampGeo.idx).buffer), 34963, { componentType: 5123, count: clampGeo.idx.length, type: 'SCALAR' });
+    return [{ attributes: { POSITION: pos, NORMAL: nrm }, indices: idx, material: 0 }];
+  }));
+  const rClamp = gateInspectGlb(clampFile, 'web_hero');
+  posCount++;
+  assert.equal(rClamp.pass, true, `BYTE -128 clamp failed: ${JSON.stringify(rClamp)}`);
+  assert.equal(rClamp.flipped_normals_pct, 0);
+});
+
+test('R1-P1: declared-but-corrupt indices accessor fails closed without non-indexed fallback', () => {
+  const missingIdx = writeTmp('corrupt-idx-missing.glb', buildRawGlbWithCustomPrims(({ addAcc }) => {
+    const geo = cubeGeometry();
+    const pos = addAcc(Buffer.from(new Float32Array(geo.pos).buffer), 34962, { componentType: 5126, count: geo.pos.length / 3, type: 'VEC3' });
+    return [{ attributes: { POSITION: pos }, indices: 99, material: 0 }];
+  }));
+  const r1 = gateInspectGlb(missingIdx, 'web_hero');
+  negCount++;
+  assertCompactAndSchema(r1, schema);
+  assert.equal(r1.pass, false);
+  assert.ok(r1.failures.includes('INVALID_INDEX_ACCESSOR'));
+
+  const floatIdx = writeTmp('corrupt-idx-float.glb', buildRawGlbWithCustomPrims(({ addAcc }) => {
+    const geo = cubeGeometry();
+    const pos = addAcc(Buffer.from(new Float32Array(geo.pos).buffer), 34962, { componentType: 5126, count: geo.pos.length / 3, type: 'VEC3' });
+    const idx = addAcc(Buffer.from(new Float32Array(geo.idx).buffer), 34963, { componentType: 5126, count: geo.idx.length, type: 'SCALAR' });
+    return [{ attributes: { POSITION: pos }, indices: idx, material: 0 }];
+  }));
+  const r2 = gateInspectGlb(floatIdx, 'web_hero');
+  negCount++;
+  assertCompactAndSchema(r2, schema);
+  assert.equal(r2.pass, false);
+  assert.ok(r2.failures.includes('INVALID_INDEX_ACCESSOR'));
+});
+
+test('R1-P2: watertight multi-material split mesh aggregates manifold edges across primitives', () => {
+  const makeHalf = (faces, matIdx) => {
+    const pos = [], nrm = [], idx = [];
+    for (const f of faces) {
+      const b = pos.length / 3;
+      for (const v of f.v) { pos.push(...v); nrm.push(...f.n); }
+      idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
+    }
+    return { pos, nrm, idx, material: matIdx };
+  };
+  const mats = [
+    { pbrMetallicRoughness: { baseColorFactor: [0.9, 0.2, 0.2, 1], metallicFactor: 0.2, roughnessFactor: 0.5 } },
+    { pbrMetallicRoughness: { baseColorFactor: [0.2, 0.5, 0.9, 1], metallicFactor: 0.8, roughnessFactor: 0.3 } },
+  ];
+  const file = writeTmp('multi-mat-cube.glb', buildGlbFromMesh([[makeHalf(CUBE_FACES.slice(0, 3), 0), makeHalf(CUBE_FACES.slice(3), 1)]], { materials: mats }));
+  const res = gateInspectGlb(file, 'web_hero');
+  posCount++;
+  assertCompactAndSchema(res, schema);
+  assert.equal(res.pass, true, `multi-mat cube failed: ${JSON.stringify(res)}`);
+  assert.equal(res.draw_calls, 2);
+  assert.equal(res.triangles, 12);
+  assert.equal(res.non_manifold_edges, 0);
+  assert.equal(res.flipped_normals_pct, 0);
+});
+
+test('R1-P2: NaN and Infinity NORMAL components fail closed explicitly', () => {
+  for (const [badVal, label] of [[Number.NaN, 'nan'], [Number.POSITIVE_INFINITY, 'inf']]) {
+    const geo = cubeGeometry();
+    geo.nrm[0] = badVal;
+    const file = writeTmp(`nrm-${label}.glb`, buildGlbFromMesh([geo]));
+    const res = gateInspectGlb(file, 'web_hero');
+    negCount++;
+    assertCompactAndSchema(res, schema);
+    assert.equal(res.pass, false);
+    assert.ok(res.failures.includes('NON_FINITE_NORMAL'));
+  }
+});
