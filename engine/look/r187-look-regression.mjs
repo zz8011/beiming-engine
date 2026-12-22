@@ -36,9 +36,11 @@
 //       每条编译路径 null = 没出错，否则是抛出的错误信息；failed = 有任何一条路径出错（构建应当失败）；
 //       recorded = 渲染器的 patchCheck 在这张页面上读到的结论（null = 没有记录，否则是错误码 failure.shader-error）
 import fs from 'node:fs';
+import os from 'node:os';
 import zlib from 'node:zlib';
 import process from 'node:process';   // eslint 把 engine/ 下的 .mjs 当浏览器端，Node 全局显式导入
 import { Buffer } from 'node:buffer';
+import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -210,26 +212,195 @@ export async function shootLookPage(browser, site, rev, mode, names, warnings) {
     if (auditError) return { revision: r.revision, loads: [...loads], auditError };
     r.loads = [...loads];
     return r;
-  } finally { detach(); await page.close(); }
+  } finally {
+    detach();
+    await page.close().catch(() => { /* 页面已关闭或崩溃 */ });
+  }
 }
 
-// 起浏览器与静态服务，跑完收掉；没有浏览器 / 没装 r187 时返回 { skipped }
+const WIN = process.platform === 'win32';
+const SIGNAL_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
+const ACTIVE_SESSIONS = new Set();
+const ACTIVE_CHILDREN = new Set();
+let cleanupHooksInstalled = false;
+
+function groupAlive(pid) {
+  if (WIN || !pid) return false;
+  try { process.kill(-pid, 0); return true; } catch (e) { return e?.code === 'EPERM'; }
+}
+
+function killGroupSync(child, signal = 'SIGKILL') {
+  if (!child?.pid) return;
+  if (WIN) {
+    if (child.exitCode === null && child.signalCode === null) {
+      spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 10000 });
+    }
+    return;
+  }
+  try { process.kill(-child.pid, signal); } catch { /* 进程组已空 */ }
+}
+
+async function drainGroup(pid, maxMs = 2000) {
+  if (WIN || !pid || !groupAlive(pid)) return;
+  try { process.kill(-pid, 'SIGKILL'); } catch { /* 进程组已空 */ }
+  const steps = Math.max(1, Math.ceil(maxMs / 20));
+  for (let i = 0; i < steps && groupAlive(pid); i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+}
+
+function killBrowserProcSync(browser) {
+  const proc = browser?.process?.();
+  if (!proc?.pid || proc.exitCode !== null || proc.signalCode !== null) return;
+  if (WIN) {
+    spawnSync('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 10000 });
+    return;
+  }
+  try { process.kill(-proc.pid, 'SIGKILL'); } catch { /* 非独立进程组或已退出 */ }
+  try { process.kill(proc.pid, 'SIGKILL'); } catch { /* 浏览器进程已退出 */ }
+}
+
+function forceCleanupAllSync() {
+  for (const s of ACTIVE_SESSIONS) {
+    killBrowserProcSync(s.browser);
+    try { s.server?.close?.(); } catch { /* 服务已关闭 */ }
+  }
+  ACTIVE_SESSIONS.clear();
+  for (const child of ACTIVE_CHILDREN) killGroupSync(child, 'SIGKILL');
+  ACTIVE_CHILDREN.clear();
+}
+
+function onTermSignal(sig) {
+  forceCleanupAllSync();
+  process.exit(SIGNAL_CODES[sig] ?? 143);
+}
+
+function ensureCleanupHooks() {
+  if (cleanupHooksInstalled) return;
+  cleanupHooksInstalled = true;
+  process.on('exit', forceCleanupAllSync);
+  for (const sig of Object.keys(SIGNAL_CODES)) process.on(sig, onTermSignal);
+}
+
+function releaseCleanupHooksIfIdle() {
+  if (!cleanupHooksInstalled || ACTIVE_SESSIONS.size > 0 || ACTIVE_CHILDREN.size > 0) return;
+  cleanupHooksInstalled = false;
+  process.removeListener('exit', forceCleanupAllSync);
+  for (const sig of Object.keys(SIGNAL_CODES)) process.removeListener(sig, onTermSignal);
+}
+
+async function closeBrowserBounded(browser, timeoutMs = 5000) {
+  if (!browser) return;
+  let timer = null;
+  try {
+    await Promise.race([
+      browser.close().catch(() => { /* 交由下方兜底强杀 */ }),
+      new Promise(resolve => { timer = setTimeout(resolve, timeoutMs); }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+    killBrowserProcSync(browser);
+  }
+}
+
+async function closeServerBounded(server, timeoutMs = 5000) {
+  if (!server) return;
+  let timer = null;
+  try {
+    await Promise.race([
+      Promise.resolve(server.close()).catch(() => { /* 忽略重复关闭 */ }),
+      new Promise(resolve => { timer = setTimeout(resolve, timeoutMs); }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+// 在独立进程组中异步运行子进程：正常结束时核对进程组零残留；超时、退出或信号中断时确定性清零整棵进程树后再返回
+export function runLookChildInGroup(cmd, args, { cwd = ROOT, env = process.env, timeoutMs = 300000 } = {}) {
+  return new Promise(resolve => {
+    const child = spawn(cmd, args, { cwd, env, windowsHide: true, detached: !WIN, stdio: ['ignore', 'pipe', 'pipe'] });
+    ACTIVE_CHILDREN.add(child);
+    ensureCleanupHooks();
+    const stdoutChunks = [], stderrChunks = [];
+    child.stdout?.on('data', d => stdoutChunks.push(d));
+    child.stderr?.on('data', d => stderrChunks.push(d));
+    let timedOut = false, settled = false, timer = null, hard = null, spawnError = null;
+    const finish = async (code, signal, forced) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(hard);
+      ACTIVE_CHILDREN.delete(child);
+      let leaked = forced;
+      if (!WIN && child.pid) {
+        if (timedOut) {
+          await drainGroup(child.pid);
+        } else if (groupAlive(child.pid)) {
+          leaked = true;
+          await drainGroup(child.pid);
+        }
+      }
+      releaseCleanupHooksIfIdle();
+      resolve({
+        status: code, signal, timedOut, leaked, error: spawnError,
+        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+        stderr: Buffer.concat(stderrChunks).toString('utf8'),
+      });
+    };
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        killGroupSync(child, 'SIGTERM');
+        hard = setTimeout(() => {
+          killGroupSync(child, 'SIGKILL');
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          void finish(child.exitCode, child.signalCode, true);
+        }, 1500);
+      }, timeoutMs);
+    }
+    child.on('error', e => { spawnError = e; });
+    child.on('exit', () => { if (timedOut) killGroupSync(child, 'SIGKILL'); });
+    child.on('close', (code, signal) => { void finish(code, signal, false); });
+  });
+}
+
+export async function cleanupLookChildren() {
+  const leftovers = [...ACTIVE_CHILDREN];
+  for (const child of leftovers) killGroupSync(child, 'SIGKILL');
+  await Promise.all(leftovers.map(child => drainGroup(child.pid)));
+  ACTIVE_CHILDREN.clear();
+  releaseCleanupHooksIfIdle();
+}
+
+// 起浏览器与静态服务，跑完确定性收掉（含异常与信号中断）；没有浏览器 / 没装 r187 时返回 { skipped }
 async function withPages(builds, fn) {
   const topology = lookTopology(), revisions = topology === 'dual' ? [170, 187] : [187];
-  const server = createServer({ root: ROOT, middleware: (req, res, { done }) => {
-    const m = /^\/__s6__\/(170|187)\/(probe|suite|patch)\?v=([\w,-]*)$/.exec(req.url);
-    if (!m || !revisions.includes(Number(m[1]))) return false;
-    const prefix = `/node_modules/${packageName(Number(m[1]), topology)}/`;
-    const build = { three: prefix + CORE, addons: prefix + 'examples/jsm/', ...builds?.[m[1]] };
-    done(200, { 'Content-Type': 'text/html; charset=utf-8' }, pageHtml(build, BODY[m[2]](m[3].split(',').filter(Boolean))));
-    return true;
-  } });
-  let browser;
+  const session = { browser: null, server: null };
+  ACTIVE_SESSIONS.add(session);
+  ensureCleanupHooks();
   try {
-    try { browser = await launchBrowser(); } catch (e) { if (SKIP_CODES.includes(e.code)) return { skipped: `${e.code}：${e.message}` }; throw e; }
+    const server = createServer({ root: ROOT, middleware: (req, res, { done }) => {
+      const m = /^\/__s6__\/(170|187)\/(probe|suite|patch)\?v=([\w,-]*)$/.exec(req.url);
+      if (!m || !revisions.includes(Number(m[1]))) return false;
+      const prefix = `/node_modules/${packageName(Number(m[1]), topology)}/`;
+      const build = { three: prefix + CORE, addons: prefix + 'examples/jsm/', ...builds?.[m[1]] };
+      done(200, { 'Content-Type': 'text/html; charset=utf-8' }, pageHtml(build, BODY[m[2]](m[3].split(',').filter(Boolean))));
+      return true;
+    } });
+    session.server = server;
+    try { session.browser = await launchBrowser(); } catch (e) { if (SKIP_CODES.includes(e.code)) return { skipped: `${e.code}：${e.message}` }; throw e; }
     const { url } = await server.listen(0);
-    return await fn(browser, { url, topology, revisions, server });
-  } finally { try { await browser?.close(); } finally { await server.close(); } }
+    return await fn(session.browser, { url, topology, revisions, server });
+  } finally {
+    try { await closeBrowserBounded(session.browser); }
+    finally {
+      await closeServerBounded(session.server);
+      ACTIVE_SESSIONS.delete(session);
+      releaseCleanupHooksIfIdle();
+    }
+  }
 }
 
 export function runR187LookRegression({ builds, manifestPath } = {}) {
@@ -252,8 +423,8 @@ export function runR187LookRegression({ builds, manifestPath } = {}) {
   });
 }
 
-export function compareIdMaps(a, b) {
-  const A = decodeIds(a), B = decodeIds(b), finite = (S, i) => Number.isFinite(S.lo[i]) && Number.isFinite(S.hi[i]) && Number.isFinite(S.width[i]) && Number.isFinite(S.alpha[i]);
+function compareDecodedIdMaps(A, B) {
+  const finite = (S, i) => Number.isFinite(S.lo[i]) && Number.isFinite(S.hi[i]) && Number.isFinite(S.width[i]) && Number.isFinite(S.alpha[i]);
   let idDiffCount = 0, idLoDiffCount = 0, idHiDiffCount = 0, nonFiniteCount = 0, widthAlphaDiffCount = 0, widthMaxAbsDiff = 0, alphaMaxAbsDiff = 0;
   for (let i = 0; i < A.id.length; i++) {
     if (!finite(A, i) || !finite(B, i)) { nonFiniteCount++; continue; }   // NaN 进了下面的比较全是 false，会被当成没差
@@ -265,10 +436,14 @@ export function compareIdMaps(a, b) {
   return { idDiffCount, idLoDiffCount, idHiDiffCount, nonFiniteCount, widthAlphaDiffCount, widthMaxAbsDiff, alphaMaxAbsDiff,
     pass: idDiffCount === 0 && nonFiniteCount === 0 && widthMaxAbsDiff <= ID_CHANNEL_TOL && alphaMaxAbsDiff <= ID_CHANNEL_TOL };
 }
+
+export function compareIdMaps(a, b) {
+  return compareDecodedIdMaps(decodeIds(a), decodeIds(b));
+}
 // 一版自己的 ID 图：原值合规（低段是 0..2047 的整数、高段是非负整数、线宽 / 可见度是有限数）、预期的编号都在（各占 MIN_PIXELS 个像素以上）、
 // 没有多出来的编号、高位段确实用上了、球的线宽系数与两种可见度对得上
-function idCensus(tag, px) {
-  const { id, lo, hi, width, alpha } = decodeIds(px), area = new Map(), near = (v, want) => Math.abs(v - want) <= ID_CHANNEL_TOL;
+function idCensus(tag, px, decoded = null) {
+  const { id, lo, hi, width, alpha } = decoded ?? decodeIds(px), area = new Map(), near = (v, want) => Math.abs(v - want) <= ID_CHANNEL_TOL;
   let rawOff = 0, highSegmentPixels = 0, ballWidthOff = 0, ballOpen = 0, ballBehindGlass = 0, ballAlphaOff = 0;
   for (let i = 0; i < id.length; i++) {
     if (!(Number.isInteger(lo[i]) && lo[i] >= 0 && lo[i] < 2048 && Number.isInteger(hi[i]) && hi[i] >= 0 && Number.isFinite(width[i]) && Number.isFinite(alpha[i]))) { rawOff++; continue; }
@@ -306,11 +481,13 @@ export function judgeLookRegression(input, reference = input.reference) {
 
 function judgePair({ platform, frames, consoleWarnings }, { revisions, moduleLoads, versionGatePass, error }, G, goldenAnchor, pixelMismatch = null) {
   const K = frames.candidate.base, full = { x: 0, y: 0, w: W, h: H }, names = Object.keys(VARIANTS);
+  const decodedG = decodeIds(G.id), decodedK = decodeIds(K.id);
   const cases = pixelMismatch ? [] : STAGES.map(s => ({ id: s.id, what: s.what, ...shown(compareFrames(G[s.id], K[s.id], { width: W, region: full })) }));
   const controlBase = pixelMismatch ? K : G;
+  const decodedControl = pixelMismatch ? decodedK : decodedG;
   const versus = n => {
     const v = VARIANTS[n], side = frames.candidate[n];
-    if (v.pass === 'id') { const m = compareIdMaps(controlBase.id, side.id); return { id: n, what: v.what, pass: m.pass, ...m, caught: Math.max(m.idDiffCount, m.widthAlphaDiffCount) >= MIN_PIXELS }; }
+    if (v.pass === 'id') { const m = compareDecodedIdMaps(decodedControl, decodeIds(side.id)); return { id: n, what: v.what, pass: m.pass, ...m, caught: Math.max(m.idDiffCount, m.widthAlphaDiffCount) >= MIN_PIXELS }; }
     const m = compareFrames(controlBase.final, side.final, { width: W, region: full });
     return { id: n, what: v.what, ...shown(m), caught: v.kind === 'negative' ? m.psnrDb < NEGATIVE_MAX_PSNR_DB : !m.pass };
   };
@@ -318,8 +495,8 @@ function judgePair({ platform, frames, consoleWarnings }, { revisions, moduleLoa
   const negativeControls = of('negative'), ablations = of('ablation'), same = of('identity');
   cases.push(...same.filter(c => VARIANTS[c.id].pass !== 'id').map(({ caught, ...m }) => m));
   const { caught, ...rebuilt } = same.find(c => VARIANTS[c.id].pass === 'id');
-  const sides = [idCensus('r170', G.id), idCensus('r187', K.id)];
-  const pixels = pixelMismatch ? null : compareIdMaps(G.id, K.id);
+  const sides = [idCensus('r170', G.id, decodedG), idCensus('r187', K.id, decodedK)];
+  const pixels = pixelMismatch ? null : compareDecodedIdMaps(decodedG, decodedK);
   const idMap = { what: 'ID 图（ids.js 的半浮点输出原值）：r187 对 r170', width: W, height: H, channelTol: ID_CHANNEL_TOL, ...pixels, sides, rebuilt,
     pass: (pixels === null || pixels.pass) && sides.every(s => s.pass) && rebuilt.pass };
   return {
@@ -330,20 +507,31 @@ function judgePair({ platform, frames, consoleWarnings }, { revisions, moduleLoa
   };
 }
 
-export function verifyShaderPatchBuild({ corruptions = [null], builds } = {}) {
+export function verifyShaderPatchBuild({ corruptions = [null], builds, concurrency } = {}) {
   return withPages(builds, async (browser, site) => {
-    const runs = [];
-    for (const corrupt of corruptions) {
-      const results = [];
-      for (const rev of site.revisions) {
-        const result = await shootLookPage(browser, site, rev, 'patch', corrupt ? [corrupt] : [], []);
-        const prefix = `/node_modules/${packageName(rev, site.topology)}/`;
-        if (result.auditError || result.revision !== String(rev) || ![CORE, OUTPUT_PASS].every(file => result.loads.includes(prefix + file)))
-          throw new Error(result.auditError ?? `env.three-revision-mismatch：FX22 r${rev}`);
-        results.push(result);
-      }
-      runs.push({ corrupt, results, failed: results.some(r => Object.values(r.stages).some(Boolean)) });
+    // 同一 rev 下所有页面共享相同的模块包前缀 roots，可在单浏览器内限量并发；不同 rev 顺序隔离以保持静态响应审计无串扰
+    const grid = corruptions.map(() => new Array(site.revisions.length));
+    const cpus = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+    const workers = Math.max(1, Math.min(corruptions.length, Number.isInteger(concurrency) && concurrency > 0 ? concurrency : Math.min(3, Math.max(1, cpus - 1))));
+    for (let j = 0; j < site.revisions.length; j++) {
+      const rev = site.revisions[j];
+      const prefix = `/node_modules/${packageName(rev, site.topology)}/`;
+      let cursor = 0;
+      await Promise.all(Array.from({ length: workers }, async () => {
+        while (cursor < corruptions.length) {
+          const i = cursor++;
+          const corrupt = corruptions[i];
+          const result = await shootLookPage(browser, site, rev, 'patch', corrupt ? [corrupt] : [], []);
+          if (result.auditError || result.revision !== String(rev) || ![CORE, OUTPUT_PASS].every(file => result.loads.includes(prefix + file)))
+            throw new Error(result.auditError ?? `env.three-revision-mismatch：FX22 r${rev}`);
+          grid[i][j] = result;
+        }
+      }));
     }
+    const runs = corruptions.map((corrupt, i) => {
+      const results = grid[i];
+      return { corrupt, results, failed: results.some(r => Object.values(r.stages).some(Boolean)) };
+    });
     return { topology: site.topology, runs };
   });
 }

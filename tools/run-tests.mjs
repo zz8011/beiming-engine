@@ -161,17 +161,42 @@ export const mdCell = s => String(s ?? '').replace(/\|/g, '\\|').replace(/\r?\n/
 // ───────────────────────── 子进程：超时、进程树清理、信号 ─────────────────────────
 
 const live = new Set();
-// 结束整棵进程树：POSIX 下子进程是进程组长（detached），向整组发信号；Windows 用 taskkill /T
+const realSetTimeout = globalThis.setTimeout;
+let exitCleanupRegistered = false;
+function groupAlive(pid) {
+  if (process.platform === 'win32' || !pid) return false;
+  try { process.kill(-pid, 0); return true; } catch (e) { return e?.code === 'EPERM'; }
+}
+async function drainGroup(pid, maxMs = 2000) {
+  if (!groupAlive(pid)) return;
+  try { process.kill(-pid, 'SIGKILL'); } catch { /* 组已空 */ }
+  const deadline = Date.now() + maxMs;
+  while (Date.now() < deadline && groupAlive(pid)) {
+    await new Promise(resolve => realSetTimeout(resolve, 20));
+  }
+}
+function ensureExitCleanup() {
+  if (exitCleanupRegistered) return;
+  exitCleanupRegistered = true;
+  process.on('exit', () => { for (const c of live) killTree(c, 'SIGKILL'); });
+}
+// 结束整棵进程树：POSIX 下子进程是进程组长（detached），向整组发信号（即使首领已退出也清理残余组员）；Windows 用 taskkill /T
 export function killTree(child, signal = 'SIGTERM') {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  if (!child) return;
   if (process.platform === 'win32') {
+    if (child.exitCode !== null || child.signalCode !== null) return;
     const res = spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 15000 });
     if (res.error || (res.status !== 0 && child.exitCode === null && child.signalCode === null)) {
       try { child.kill('SIGKILL'); } catch { /* 已退出 */ }
     }
     return;
   }
-  try { process.kill(-child.pid, signal); } catch { try { child.kill(signal); } catch { /* 已退出 */ } }
+  if (child.pid) {
+    try { process.kill(-child.pid, signal); return; } catch { /* 组已空或非独立进程组 */ }
+  }
+  if (child.exitCode === null && child.signalCode === null) {
+    try { child.kill(signal); } catch { /* 已退出 */ }
+  }
 }
 
 // 超时强杀前的进程树快照（#863）：node --test 的并发阶段挂住时，日志里只看得到「若干文件没出结果」，分不清卡在哪个测试文件、
@@ -305,6 +330,7 @@ export function run(cmd, args, opts = {}) {
       });
     } catch (error) { resolve({ code: null, signal: null, timedOut: false, leaked: false, stdout: '', stderr: '', durationMs: 0, error }); return; }
     live.add(child);
+    ensureExitCleanup();
     const out = [], err = [];
     if (child.stdout) child.stdout.on('data', d => { out.push(d); if (stdout === 'pipe') process.stderr.write(d); });
     if (child.stderr) child.stderr.on('data', d => { err.push(d); if (stderr === 'pipe') process.stderr.write(d); });
@@ -317,14 +343,19 @@ export function run(cmd, args, opts = {}) {
       try { process.kill(-child.pid, signal); } catch { /* 组已空 */ }
     };
     let settled = false, graceOver = false;
-    const settle = (code, signal, forced) => {
+    const settle = async (code, signal, forced) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer); clearTimeout(hard); live.delete(child);
-      // 进程组里还有孙进程（例如测试启动后没关的浏览器、服务器）：记为残留并清掉
+      // 进程组里还有孙进程（例如测试启动后没关的浏览器、服务器）：记为残留、强杀整组并等其彻底清空后再结算
       let leaked = forced;
       if (process.platform !== 'win32' && child.pid) {
-        try { process.kill(-child.pid, 0); leaked = true; process.kill(-child.pid, 'SIGKILL'); } catch { /* 组已空 */ }
+        if (timedOut) {
+          await drainGroup(child.pid);
+        } else if (groupAlive(child.pid)) {
+          leaked = true;
+          await drainGroup(child.pid);
+        }
       }
       resolve({
         code, signal, timedOut, leaked, error: spawnError, durationMs: Date.now() - t0,

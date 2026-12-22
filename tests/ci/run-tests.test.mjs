@@ -1387,6 +1387,35 @@ setInterval(() => {}, 1000);`;
   assert.equal(alive(grandchildPid), true, '组外的孙进程不该被总控按名字或进程号以外的方式清掉');
 });
 
+test('run：正常退出但进程组里仍留有忽略 SIGTERM 的孙进程时，记 leaked=true 并在返回前确定性清零整组（item:2564）', { skip: WIN && 'Windows 没有进程组', timeout: 30000 }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-run-normal-leak-'));
+  const pidFile = path.join(dir, 'grandchild.pid');
+  t.after(() => {
+    try { process.kill(+fs.readFileSync(pidFile, 'utf8').trim(), 'SIGKILL'); } catch { /* 已不在 */ }
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  // 孙进程留在同一进程组内、忽略 SIGTERM 且 stdio 全部 ignore（不握管道），首领写出孙进程 pid 后正常退出（code 0）
+  const grandchildSrc = `process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);`;
+  const leader = `const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const g = spawn(process.execPath, ['-e', ${JSON.stringify(grandchildSrc)}], { stdio: 'ignore' });
+g.unref();
+const tmp = process.env.BM_PIDFILE + '.tmp';
+fs.writeFileSync(tmp, String(g.pid));
+fs.renameSync(tmp, process.env.BM_PIDFILE);
+process.exit(0);`;
+  const r = await run(process.execPath, ['-e', leader], {
+    env: { ...process.env, BM_PIDFILE: pidFile },
+    timeoutMs: 15_000, stdout: 'capture', stderr: 'capture',
+  });
+  assert.equal(r.code, 0);
+  assert.equal(r.timedOut, false);
+  assert.equal(r.leaked, true, '首领正常退出后同组仍有残留进程必须记 leaked=true');
+  const grandchildPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+  assert.ok(Number.isSafeInteger(grandchildPid) && grandchildPid > 0, `孙进程 pid 非法：${grandchildPid}`);
+  assert.equal(alive(grandchildPid), false, `run() 返回时同组残留孙进程 ${grandchildPid} 必须已被确定性清零`);
+});
+
 // ───────────────────────── #863：native 域静默挂满整组时限 ─────────────────────────
 // CI 的 unit-shard (tests-rest-b) 里 native:node 的并发阶段 25 个文件启动后不出结果，直到 600 秒被整组结束，事后只看得到「15 个文件没输出」。
 // node --test 默认没有单个测试的时限（--test-timeout 缺省是无穷），一个文件不收尾，排在它后面的也一起没有下文。两道补丁：

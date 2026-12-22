@@ -34,25 +34,51 @@ export const ID_AREA_GATE = { pixels: 24, ratio: 0.04 };   // 每个编号的像
 export const THUMB_SKIP = ['view-id', 'view-depth', 'view-edge'];
 const THUMBED = STAGES.filter(s => !THUMB_SKIP.includes(s.id));
 
-const half = h => { const e = (h >> 10) & 31, m = h & 1023; return (h & 0x8000 ? -1 : 1) * (e === 0 ? m * 2 ** -24 : e === 31 ? (m ? NaN : Infinity) : (1 + m / 1024) * 2 ** (e - 15)); };
+const HALF_LUT = new Float32Array(65536);
+for (let h = 0; h < 65536; h++) {
+  const e = (h >> 10) & 31, m = h & 1023;
+  HALF_LUT[h] = (h & 0x8000 ? -1 : 1) * (e === 0 ? m * 2 ** -24 : e === 31 ? (m ? NaN : Infinity) : (1 + m / 1024) * 2 ** (e - 15));
+}
 export function decodeIds(px) {
   const n = px.length / 4, id = new Float64Array(n), lo = new Float32Array(n), hi = new Float32Array(n), width = new Float32Array(n), alpha = new Float32Array(n);
-  for (let i = 0; i < n; i++) { lo[i] = half(px[i * 4]); hi[i] = half(px[i * 4 + 1]); id[i] = lo[i] + hi[i] * 2048; width[i] = half(px[i * 4 + 2]); alpha[i] = half(px[i * 4 + 3]); }
+  for (let i = 0, o = 0; i < n; i++, o += 4) {
+    const l = HALF_LUT[px[o]], h = HALF_LUT[px[o + 1]];
+    lo[i] = l; hi[i] = h; id[i] = l + h * 2048; width[i] = HALF_LUT[px[o + 2]]; alpha[i] = HALF_LUT[px[o + 3]];
+  }
   return { id, lo, hi, width, alpha };
 }
-export function idAreas(px) {
-  const out = {}, { id } = decodeIds(px);
-  for (const v of id) if (v !== 0 && Number.isFinite(v)) out[v] = (out[v] ?? 0) + 1;
+export function idAreas(px, decoded = null) {
+  const out = {}, { id } = decoded ?? decodeIds(px);
+  for (let i = 0; i < id.length; i++) { const v = id[i]; if (v !== 0 && Number.isFinite(v)) out[v] = (out[v] ?? 0) + 1; }
   return out;
 }
 
 export function thumb(rgba) {
-  const out = new Uint8Array(TW * TH * 4), n = BW * BH;
-  for (let by = 0; by < TH; by++) for (let bx = 0; bx < TW; bx++) {
-    const sum = [0, 0, 0], at = (px, py, c) => rgba[((by * BH + py) * W + bx * BW + px) * 4 + c];
-    for (let py = 0; py < BH; py++) for (let px = 0; px < BW; px++) for (let c = 0; c < 3; c++) sum[c] += at(px, py, c);
-    let rough = 0; for (let py = 0; py < BH - 1; py++) for (let px = 0; px < BW - 1; px++) rough += Math.abs(at(px + 1, py, 1) - at(px, py, 1)) + Math.abs(at(px, py + 1, 1) - at(px, py, 1));
-    out.set([...sum.map(s => Math.round(s / n)), Math.min(255, Math.round(ROUGH_GAIN * rough / n))], (by * TW + bx) * 4);
+  const out = new Uint8Array(TW * TH * 4), n = BW * BH, rowStride = W * 4;
+  for (let by = 0; by < TH; by++) {
+    const yBase = by * BH;
+    for (let bx = 0; bx < TW; bx++) {
+      const xBase = bx * BW;
+      let s0 = 0, s1 = 0, s2 = 0, rough = 0;
+      for (let py = 0; py < BH; py++) {
+        let idx = ((yBase + py) * W + xBase) * 4;
+        const innerY = py < BH - 1;
+        for (let px = 0; px < BW; px++, idx += 4) {
+          s0 += rgba[idx];
+          const g = rgba[idx + 1];
+          s1 += g;
+          s2 += rgba[idx + 2];
+          if (innerY && px < BW - 1) {
+            rough += Math.abs(rgba[idx + 5] - g) + Math.abs(rgba[idx + rowStride + 1] - g);
+          }
+        }
+      }
+      const o = (by * TW + bx) * 4;
+      out[o] = Math.round(s0 / n);
+      out[o + 1] = Math.round(s1 / n);
+      out[o + 2] = Math.round(s2 / n);
+      out[o + 3] = Math.min(255, Math.round(ROUGH_GAIN * rough / n));
+    }
   }
   return out;
 }
