@@ -30,7 +30,46 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 256,
-      "description": "Safe http(s) URL or relative asset path without '..', quotes, or control chars; strictly validated by ir-validator.mjs."
+      "description": "Safe http(s) URL or relative asset path without '..', quotes, or control chars; matches ir-validator.mjs.",
+      "not": {
+        "anyOf": [
+          { "pattern": "^\\.\\.$" },
+          { "pattern": "^\\.\\./" },
+          { "pattern": "/\\.\\./" },
+          { "pattern": "/\\.\\.$" }
+        ]
+      },
+      "oneOf": [
+        {
+          "pattern": "^[A-Za-z0-9._/-]+$",
+          "not": {
+            "anyOf": [
+              { "pattern": "//" },
+              { "pattern": "/$" }
+            ]
+          }
+        },
+        {
+          "allOf": [
+            { "pattern": "^https?://" },
+            { "pattern": "^[A-Za-z0-9.:_~/-]+$" },
+            { "format": "uri" }
+          ],
+          "not": {
+            "anyOf": [
+              { "pattern": "^http://[^/]*$" },
+              { "pattern": "^https://[^/]*$" },
+              { "pattern": "^http://[/:]" },
+              { "pattern": "^https://[/:]" },
+              { "pattern": ":[^0-9/]" },
+              { "pattern": ":/[^/]" },
+              { "pattern": ":/$" },
+              { "pattern": ":$" },
+              { "pattern": ":\\d\\d\\d\\d\\d\\d" }
+            ]
+          }
+        }
+      ]
     },
     "safeId": {
       "type": "string",

@@ -106,7 +106,7 @@ describe('beiming-scene-dsl schema & token budget', () => {
     assert.equal(computeSnapshotId(irA), computeSnapshotId(irB));
     for (const token of [
       "import * as THREE from 'three/webgpu';",
-      "import { color, float, uniform, vec3, Fn } from 'three/tsl';",
+      "import { uniform, Fn } from 'three/tsl';",
       'export function buildSpaceLighting(scene)',
       'export function buildHeroCharacter(scene)',
       'export function buildWaterCaustics(scene)',
@@ -117,6 +117,7 @@ describe('beiming-scene-dsl schema & token budget', () => {
     ]) {
       assert.ok(tslA.includes(token), `missing expected TSL token: ${token}`);
     }
+    assert.doesNotMatch(tslA, /\buniform\s*\(\s*(?:float|vec3|color)\s*\(/);
     const syntax = spawnSync(process.execPath, ['--input-type=module', '--check'], {
       input: tslA,
       encoding: 'utf8',
@@ -126,6 +127,238 @@ describe('beiming-scene-dsl schema & token budget', () => {
     assert.match(kelvinToHex(6500), /^#[0-9a-f]{6}$/);
     assert.match(kelvinToHex(12000), /^#[0-9a-f]{6}$/);
     assert.notEqual(kelvinToHex(2800), kelvinToHex(12000));
+  });
+
+  it('executes compiled TSL module at runtime with primitive Three.js args and non-node uniforms', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-scene-dsl-rt-'));
+    try {
+      const webgpuMockPath = path.join(tmp, 'three-webgpu.mock.mjs');
+      const tslMockPath = path.join(tmp, 'three-tsl.mock.mjs');
+      fs.writeFileSync(webgpuMockPath, `
+export const calls = { lights: [], positionSets: [], fogs: [], sssMaterials: 0, volumeMaterials: 0 };
+export class Group { constructor() { this.name = ''; this.children = []; } add(o) { this.children.push(o); } }
+export class Vector3 {
+  constructor(x = 0, y = 0, z = 0) { this.__threeType = 'Vector3'; this.x = x; this.y = y; this.z = z; }
+  set(x, y, z) { calls.positionSets.push([x, y, z]); this.x = x; this.y = y; this.z = z; return this; }
+}
+export class Color { constructor(hex) { this.__threeType = 'Color'; this.hex = hex; } }
+export class DirectionalLight {
+  constructor(color, intensity) {
+    calls.lights.push({ color, intensity });
+    this.color = color; this.intensity = intensity; this.name = ''; this.position = new Vector3();
+  }
+}
+export class FogExp2 { constructor(color, density) { calls.fogs.push({ color, density }); this.color = color; this.density = density; } }
+export class MeshSSSNodeMaterial { constructor() { calls.sssMaterials++; } }
+export class VolumeNodeMaterial { constructor() { calls.volumeMaterials++; } }
+`, 'utf8');
+      fs.writeFileSync(tslMockPath, `
+export const calls = { uniforms: [], floats: [], vec3s: [], colors: [], fns: [] };
+const makeNode = (kind, extra = {}) => ({ __tslNode: kind, ...extra, mul(other) { return makeNode('mul', { left: this, right: other }); } });
+export const float = (v) => { calls.floats.push(v); return makeNode('float', { raw: v }); };
+export const vec3 = (x, y, z) => { calls.vec3s.push([x, y, z]); return makeNode('vec3', { raw: [x, y, z] }); };
+export const color = (c) => { calls.colors.push(c); return makeNode('color', { raw: c }); };
+export const uniform = (v) => { calls.uniforms.push(v); return { __tslUniform: true, value: v, mul(other) { return makeNode('mul', { left: this, right: other }); } }; };
+export const Fn = (fn) => { const w = (...a) => { const res = fn(...a); calls.fns.push(res); return res; }; return w; };
+`, 'utf8');
+
+      const loadCompiled = async (ir, tag) => {
+        const tsl = compileSceneToTsl(ir);
+        assert.ok(tsl.includes("from 'three/webgpu';"));
+        assert.ok(tsl.includes("from 'three/tsl';"));
+        const rewritten = tsl
+          .replace("from 'three/webgpu';", `from ${JSON.stringify(pathToFileURL(webgpuMockPath).href)};`)
+          .replace("from 'three/tsl';", `from ${JSON.stringify(pathToFileURL(tslMockPath).href)};`);
+        assert.doesNotMatch(rewritten, /from ['"]three\//);
+        const outPath = path.join(tmp, `compiled-${tag}.mjs`);
+        fs.writeFileSync(outPath, rewritten, 'utf8');
+        return import(pathToFileURL(outPath).href);
+      };
+
+      const webgpuMock = await import(pathToFileURL(webgpuMockPath).href);
+      const tslMock = await import(pathToFileURL(tslMockPath).href);
+
+      // Counterfactual check: our mock flags TSL nodes passed into uniform()
+      const badNode = tslMock.float(1.5);
+      assert.equal(badNode.__tslNode, 'float');
+      assert.equal(tslMock.vec3(1, 2, 3).__tslNode, 'vec3');
+      assert.equal(tslMock.color('#ffffff').__tslNode, 'color');
+      tslMock.calls.floats.length = 0;
+      tslMock.calls.vec3s.length = 0;
+      tslMock.calls.colors.length = 0;
+
+      const baseIr = makeBaseIr();
+      const mod = await loadCompiled(baseIr, 'base');
+      const scene = { children: [], fog: null, add(o) { this.children.push(o); } };
+      const renderer = { toneMappingExposure: null };
+      const graph = mod.createSceneGraph(scene, renderer);
+
+      // 1. DirectionalLight intensity must be finite JS number
+      assert.equal(webgpuMock.calls.lights.length, 2);
+      for (let i = 0; i < baseIr.space_lighting.key_lights.length; i++) {
+        const expected = baseIr.space_lighting.key_lights[i];
+        const actual = webgpuMock.calls.lights[i];
+        assert.equal(actual.color, expected.color_hex);
+        assert.equal(typeof actual.intensity, 'number');
+        assert.ok(Number.isFinite(actual.intensity));
+        assert.equal(actual.intensity, expected.intensity);
+      }
+
+      // 2. light.position.set(x, y, z) must receive 3 finite JS numbers
+      assert.equal(webgpuMock.calls.positionSets.length, 2);
+      for (let i = 0; i < baseIr.space_lighting.key_lights.length; i++) {
+        const coords = webgpuMock.calls.positionSets[i];
+        assert.equal(coords.length, 3);
+        for (let c = 0; c < 3; c++) {
+          assert.equal(typeof coords[c], 'number');
+          assert.ok(Number.isFinite(coords[c]));
+          assert.equal(coords[c], baseIr.space_lighting.key_lights[i].position[c]);
+        }
+      }
+
+      // 3. renderer.toneMappingExposure & scene.fog must receive finite JS numbers
+      assert.equal(typeof renderer.toneMappingExposure, 'number');
+      assert.ok(Number.isFinite(renderer.toneMappingExposure));
+      assert.equal(renderer.toneMappingExposure, baseIr.space_lighting.exposure);
+      assert.equal(scene.fog.color, baseIr.space_lighting.fog.color_hex);
+      assert.equal(typeof scene.fog.density, 'number');
+      assert.equal(scene.fog.density, baseIr.space_lighting.fog.density);
+
+      // 4. Every uniform() call must receive a JS number or host Vector3/Color, never a TSL node
+      assert.ok(tslMock.calls.uniforms.length >= 20, `expected >=20 uniform() calls, got ${tslMock.calls.uniforms.length}`);
+      assert.equal(tslMock.calls.floats.length, 0);
+      assert.equal(tslMock.calls.vec3s.length, 0);
+      assert.equal(tslMock.calls.colors.length, 0);
+      for (const arg of tslMock.calls.uniforms) {
+        assert.equal(arg?.__tslNode, undefined, `TSL node leaked into uniform(): ${JSON.stringify(arg)}`);
+        const okNumber = typeof arg === 'number' && Number.isFinite(arg);
+        const okVec3 = arg?.__threeType === 'Vector3' && [arg.x, arg.y, arg.z].every((n) => typeof n === 'number' && Number.isFinite(n));
+        const okColor = arg?.__threeType === 'Color' && typeof arg.hex === 'string' && /^#[0-9a-f]{6}$/i.test(arg.hex);
+        assert.ok(okNumber || okVec3 || okColor, `unexpected uniform() argument: ${JSON.stringify(arg)}`);
+      }
+
+      // 5. All 4 block paths: lighting, hero_character (SSS material + gazeTarget + gnmExpressions), water_caustics, kun_volume_ribbons
+      assert.equal(scene.children.length, 4);
+      assert.equal(graph.spaceLighting.uniforms.exposure.value, baseIr.space_lighting.exposure);
+      assert.equal(graph.heroCharacter.uniforms.gazeTarget.value.__threeType, 'Vector3');
+      assert.deepEqual([graph.heroCharacter.uniforms.gazeTarget.value.x, graph.heroCharacter.uniforms.gazeTarget.value.y, graph.heroCharacter.uniforms.gazeTarget.value.z], baseIr.hero_character.gaze_target);
+      assert.equal(graph.heroCharacter.uniforms.gnmExpressions.smile.value, 0.25);
+      assert.equal(graph.heroCharacter.material.colorNode.__tslNode, 'mul');
+      assert.equal(graph.heroCharacter.material.thicknessNode.__tslUniform, true);
+      assert.equal(graph.heroCharacter.material.scaleNode.__tslUniform, true);
+      assert.equal(graph.waterCaustics.causticNode().__tslNode, 'mul');
+      assert.equal(graph.kunVolumeRibbons.splinePoints.length, baseIr.kun_volume_ribbons.spline_points.length);
+      for (const pt of graph.kunVolumeRibbons.splinePoints) {
+        assert.equal(pt.__threeType, 'Vector3');
+        assert.ok([pt.x, pt.y, pt.z].every((n) => typeof n === 'number' && Number.isFinite(n)));
+      }
+      assert.equal(graph.kunVolumeRibbons.material.colorNode.__tslNode, 'mul');
+      assert.equal(graph.kunVolumeRibbons.material.opacityNode.__tslUniform, true);
+      assert.equal(webgpuMock.calls.sssMaterials, 1);
+      assert.equal(webgpuMock.calls.volumeMaterials, 1);
+
+      // 6. Optional/disabled edge path (no renderer, empty lights/expressions/splines)
+      const minimalIr = makeBaseIr();
+      minimalIr.space_lighting.key_lights = [];
+      minimalIr.hero_character.gnm_expressions = {};
+      minimalIr.water_caustics.enabled = false;
+      minimalIr.kun_volume_ribbons.enabled = false;
+      minimalIr.kun_volume_ribbons.spline_points = [];
+      const minMod = await loadCompiled(minimalIr, 'minimal');
+      const minScene = { children: [], fog: null, add(o) { this.children.push(o); } };
+      const minGraph = minMod.createSceneGraph(minScene);
+      assert.equal(minGraph.spaceLighting.keyLights.length, 0);
+      assert.equal(minGraph.waterCaustics.enabled, false);
+      assert.equal(minGraph.kunVolumeRibbons.enabled, false);
+      assert.equal(minGraph.kunVolumeRibbons.splinePoints.length, 0);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces safeUri restrictions in exported JSON Schema consistently with validateSceneIr', () => {
+    const schema = JSON.parse(fs.readFileSync(SCHEMA_PATH, 'utf8'));
+    const matchNode = (value, node, checkFormat) => {
+      if (node.$ref) {
+        const target = node.$ref.replace(/^#\//, '').split('/').reduce((acc, k) => acc[k], schema);
+        if (!matchNode(value, target, checkFormat)) return false;
+      }
+      if (node.type === 'string' && typeof value !== 'string') return false;
+      if (typeof value === 'string') {
+        const cpLen = [...value].length;
+        if (node.minLength !== undefined && cpLen < node.minLength) return false;
+        if (node.maxLength !== undefined && cpLen > node.maxLength) return false;
+        if (node.pattern !== undefined && !new RegExp(node.pattern, 'u').test(value)) return false;
+        if (checkFormat && node.format === 'uri' && (/\s/.test(value) || !URL.canParse(value))) return false;
+      }
+      if (node.allOf && !node.allOf.every((s) => matchNode(value, s, checkFormat))) return false;
+      if (node.anyOf && !node.anyOf.some((s) => matchNode(value, s, checkFormat))) return false;
+      if (node.oneOf && node.oneOf.filter((s) => matchNode(value, s, checkFormat)).length !== 1) return false;
+      if (node.not && matchNode(value, node.not, checkFormat)) return false;
+      return true;
+    };
+
+    const giSchema = schema.properties.space_lighting.properties.gi_lightmap_uri;
+    const glbSchema = schema.properties.hero_character.properties.glb_uri;
+    const validUris = [
+      'assets/lightmaps/hall_gi.exr',
+      '/assets/characters/hero.glb',
+      './assets/hero.glb',
+      'assets/hero..v2.glb',
+      'assets/.../hero.glb',
+      'https://cdn.example.com/assets/hero.glb',
+      'http://localhost:8080/assets/hall_gi.exr',
+      'https://example.com/',
+      'https://cdn.example.com/v1/hero~1_a-b.glb',
+    ];
+    for (const u of validUris) {
+      assert.equal(matchNode(u, giSchema, true), true, `schema rejected valid URI: ${u}`);
+      assert.equal(matchNode(u, glbSchema, false), true, `schema(no-format) rejected valid URI: ${u}`);
+      const ir = makeBaseIr();
+      ir.space_lighting.gi_lightmap_uri = u;
+      ir.hero_character.glb_uri = u;
+      assert.ok(validateSceneIr(ir).tokens <= MAX_IR_TOKENS);
+    }
+
+    const invalidUris = [
+      'javascript:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'file:///etc/passwd',
+      'ftp://example.com/a.glb',
+      '../outside',
+      '..',
+      'assets/../outside.glb',
+      'assets/..',
+      '/../secret.glb',
+      'https://cdn.example.com/../secret.glb',
+      'https://cdn.example.com/assets/..',
+      'a\x00b',
+      'a\nb',
+      'a\rb',
+      'a\tb',
+      'assets/hero\u2028.glb',
+      'assets/a");process.exit(1);//.exr',
+      'assets/${globalThis}.glb',
+      '',
+      'a'.repeat(257),
+      '/',
+      'assets/',
+      'assets//hero.glb',
+      'http://',
+      'https://example.com',
+      'http:///path/a.glb',
+      'http://:80/a.glb',
+      'http://example.com:/a.glb',
+      'http://example.com:123456/a.glb',
+      'http://example.com:abc/a.glb',
+    ];
+    for (const u of invalidUris) {
+      assert.equal(matchNode(u, giSchema, true), false, `schema accepted unsafe URI: ${JSON.stringify(u)}`);
+      assert.equal(matchNode(u, glbSchema, false), false, `schema(no-format) accepted unsafe URI: ${JSON.stringify(u)}`);
+      const ir = makeBaseIr();
+      ir.hero_character.glb_uri = u;
+      assert.throws(() => validateSceneIr(ir), { name: 'SceneDslError', code: 'IR_URI' });
+    }
   });
 });
 
