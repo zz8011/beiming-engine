@@ -213,6 +213,100 @@ describe('beiming-scene-dsl 10 consecutive edits & atomic rollback', () => {
     ]), SceneDslError);
   });
 
+  it('R1: handles same-array move (2->0, 0->2, 1->1) and descendant/missing fail-closed', () => {
+    const ir = makeBaseIr();
+    ir.water_caustics.receive_mask_targets = ['a', 'b', 'c'];
+    const back = applyJsonPatch(ir, [{ op: 'move', from: '/water_caustics/receive_mask_targets/2', path: '/water_caustics/receive_mask_targets/0' }]);
+    assert.deepEqual(back.water_caustics.receive_mask_targets, ['c', 'a', 'b']);
+    const fwd = applyJsonPatch(ir, [{ op: 'move', from: '/water_caustics/receive_mask_targets/0', path: '/water_caustics/receive_mask_targets/2' }]);
+    assert.deepEqual(fwd.water_caustics.receive_mask_targets, ['b', 'c', 'a']);
+    const same = applyJsonPatch(ir, [{ op: 'move', from: '/water_caustics/receive_mask_targets/1', path: '/water_caustics/receive_mask_targets/1' }]);
+    assert.deepEqual(same.water_caustics.receive_mask_targets, ['a', 'b', 'c']);
+    const append = applyJsonPatch(ir, [{ op: 'move', from: '/water_caustics/receive_mask_targets/0', path: '/water_caustics/receive_mask_targets/-' }]);
+    assert.deepEqual(append.water_caustics.receive_mask_targets, ['b', 'c', 'a']);
+    assert.throws(() => applyJsonPatch(ir, [{ op: 'move', from: '/water_caustics/receive_mask_targets/9', path: '/water_caustics/receive_mask_targets/9' }]), { code: 'PATCH_RANGE' });
+    assert.throws(() => applyJsonPatch(ir, [{ op: 'move', from: '/space_lighting', path: '/space_lighting/fog' }]), { code: 'PATCH_PATH' });
+    assert.throws(() => applyJsonPatch(ir, [{ op: 'move', from: '', path: '/space_lighting' }]), { code: 'PATCH_PATH' });
+  });
+
+  it('R1: supports RFC 6901 empty pointer root patch ops and rejects root remove', () => {
+    const store = createSceneStore();
+    const s0 = store.sceneCreate(makeBaseIr());
+    const nextIr = makeBaseIr();
+    nextIr.space_lighting.exposure = 2.4;
+    const s1 = store.scenePatch(s0.snapshot_id, [
+      { op: 'test', path: '', value: makeBaseIr() },
+      { op: 'replace', path: '', value: nextIr },
+    ]);
+    assert.equal(s1.ir.space_lighting.exposure, 2.4);
+    assert.equal(s1.parent_id, s0.snapshot_id);
+    const addedIr = makeBaseIr();
+    addedIr.hero_character.breathing_hz = 0.55;
+    const s2 = store.scenePatch(s1.snapshot_id, [{ op: 'add', path: '', value: addedIr }]);
+    assert.equal(s2.ir.hero_character.breathing_hz, 0.55);
+    assert.throws(() => store.scenePatch(s2.snapshot_id, [{ op: 'test', path: '', value: makeBaseIr() }]), { code: 'PATCH_TEST_FAILED' });
+    const badIr = makeBaseIr();
+    delete badIr.water_caustics;
+    assert.throws(() => store.scenePatch(s2.snapshot_id, [{ op: 'replace', path: '', value: badIr }]), { code: 'IR_MISSING_KEY' });
+    assert.equal(store.getCurrentSnapshotId(), s2.snapshot_id);
+    assert.throws(() => store.scenePatch(s2.snapshot_id, [{ op: 'remove', path: '' }]), (err) => err.code === 'PATCH_PATH' && /document root/.test(err.message));
+    assert.equal(store.getCurrentSnapshotId(), s2.snapshot_id);
+  });
+
+  it('R1: restores HEAD/history on reopen, normalizes malformed IR as SNAP_CORRUPT, and preserves A->B->A lineage', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-scene-dsl-r1-'));
+    try {
+      const dir = path.join(tmp, 'store');
+      const s1 = createSceneStore({ persistDir: dir });
+      const a = s1.sceneCreate(makeBaseIr());
+      const b = s1.scenePatch(a.snapshot_id, [{ op: 'replace', path: '/space_lighting/exposure', value: 2.2 }]);
+      const reopened = createSceneStore({ persistDir: dir });
+      assert.equal(reopened.getCurrentSnapshotId(), b.snapshot_id);
+      assert.deepEqual(new Set(reopened.listSnapshots()), new Set([a.snapshot_id, b.snapshot_id]));
+      assert.equal(reopened.sceneGet(b.snapshot_id).tsl, b.tsl);
+      assert.equal(reopened.sceneRollback(a.snapshot_id).tsl, a.tsl);
+      assert.equal(createSceneStore({ persistDir: dir }).getCurrentSnapshotId(), a.snapshot_id);
+
+      // A -> B -> A content-addressed roundtrip keeps parent_id = B in memory and after reopen
+      const a2 = reopened.scenePatch(b.snapshot_id, [{ op: 'replace', path: '/space_lighting/exposure', value: 1.15 }]);
+      assert.equal(a2.snapshot_id, a.snapshot_id);
+      assert.equal(a2.parent_id, b.snapshot_id);
+      assert.equal(a2.tsl, a.tsl);
+      const reopened2 = createSceneStore({ persistDir: dir });
+      assert.equal(reopened2.getCurrentSnapshotId(), a.snapshot_id);
+      assert.equal(reopened2.sceneGet(a.snapshot_id).parent_id, b.snapshot_id);
+      assert.equal(reopened2.sceneGet(a.snapshot_id).tsl, a.tsl);
+
+      // Same A->B->A check in pure memory store
+      const mem = createSceneStore();
+      const ma = mem.sceneCreate(makeBaseIr());
+      const mb = mem.scenePatch(ma.snapshot_id, [{ op: 'replace', path: '/space_lighting/exposure', value: 2.2 }]);
+      const ma2 = mem.scenePatch(mb.snapshot_id, [{ op: 'replace', path: '/space_lighting/exposure', value: 1.15 }]);
+      assert.equal(ma2.snapshot_id, ma.snapshot_id);
+      assert.equal(ma2.parent_id, mb.snapshot_id);
+
+      // Malformed IR (null / missing block) with valid JSON envelope normalizes to SNAP_CORRUPT
+      const badDir = path.join(tmp, 'bad-ir');
+      fs.mkdirSync(badDir, { recursive: true });
+      const fakeId = `snap_${'a'.repeat(64)}`;
+      fs.writeFileSync(path.join(badDir, `${fakeId}.json`), JSON.stringify({ snapshot_id: fakeId, parent_id: null, ir: null }), 'utf8');
+      assert.throws(() => createSceneStore({ persistDir: badDir }), { code: 'SNAP_CORRUPT' });
+      fs.writeFileSync(path.join(badDir, `${fakeId}.json`), JSON.stringify({ snapshot_id: fakeId, parent_id: null, ir: { space_lighting: {} } }), 'utf8');
+      assert.throws(() => createSceneStore({ persistDir: badDir }), (err) => err.code === 'SNAP_CORRUPT' && err.message.includes('IR_MISSING_KEY'));
+
+      // Corrupt or dangling HEAD.json throws SNAP_CORRUPT
+      const headBadDir = path.join(tmp, 'bad-head');
+      const hs = createSceneStore({ persistDir: headBadDir });
+      hs.sceneCreate(makeBaseIr());
+      fs.writeFileSync(path.join(headBadDir, 'HEAD.json'), '{broken', 'utf8');
+      assert.throws(() => createSceneStore({ persistDir: headBadDir }), { code: 'SNAP_CORRUPT' });
+      fs.writeFileSync(path.join(headBadDir, 'HEAD.json'), JSON.stringify({ current: `snap_${'b'.repeat(64)}` }), 'utf8');
+      assert.throws(() => createSceneStore({ persistDir: headBadDir }), { code: 'SNAP_CORRUPT' });
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('allows disabled kun_volume_ribbons with empty spline_points and rejects enabled < 2', () => {
     const ir = makeBaseIr();
     ir.kun_volume_ribbons.enabled = false;

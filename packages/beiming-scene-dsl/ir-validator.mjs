@@ -121,7 +121,9 @@ export function validateSceneIr(ir) {
 }
 
 export function decodeJsonPointer(ptr) {
-  if (typeof ptr !== 'string' || !ptr.startsWith('/')) fail('PATCH_PATH', `Invalid JSON Pointer: ${String(ptr)}`);
+  if (typeof ptr !== 'string') fail('PATCH_PATH', `Invalid JSON Pointer: ${String(ptr)}`);
+  if (ptr === '') return [];
+  if (!ptr.startsWith('/')) fail('PATCH_PATH', `Invalid JSON Pointer: ${ptr}`);
   const parts = ptr.slice(1).split('/');
   if (parts.length > 16) fail('PATCH_PATH', `JSON Pointer too deep: ${ptr}`);
   return parts.map((raw) => {
@@ -147,6 +149,7 @@ function resolveParent(root, segs) {
 }
 
 const getAt = (r, segs) => {
+  if (!segs.length) return r;
   const [p, k] = resolveParent(r, segs);
   return Array.isArray(p) ? p[arrIdx(k, p.length, false)] : (isObj(p) && hasOwn(p, k) ? p[k] : fail('PATCH_PATH', `Missing "${k}"`));
 };
@@ -156,6 +159,7 @@ const addAt = (r, segs, val) => {
   else if (isObj(p)) p[k] = val; else fail('PATCH_PATH', `Target parent not container at "${k}"`);
 };
 const removeAt = (r, segs) => {
+  if (!segs.length) fail('PATCH_PATH', 'Cannot remove document root');
   const [p, k] = resolveParent(r, segs);
   if (Array.isArray(p)) return p.splice(arrIdx(k, p.length, false), 1)[0];
   if (isObj(p) && hasOwn(p, k)) { const old = p[k]; delete p[k]; return old; }
@@ -164,23 +168,33 @@ const removeAt = (r, segs) => {
 
 export function applyJsonPatch(baseIr, patch) {
   if (!Array.isArray(patch) || !patch.length || patch.length > 128) fail('PATCH_INVALID', 'json_patch must be non-empty array (<=128 ops)');
-  const draft = deepClonePlain(baseIr);
+  let draft = deepClonePlain(baseIr);
   for (let i = 0; i < patch.length; i++) {
     const op = patch[i];
     if (!isObj(op) || !PATCH_OPS.has(op.op)) fail('PATCH_OP', `Invalid patch op at ${i}`);
     exactKeys(op, op.op === 'remove' ? ['op', 'path'] : (op.op === 'move' || op.op === 'copy') ? ['op', 'path', 'from'] : ['op', 'path', 'value'], `patch[${i}]`);
     const segs = decodeJsonPointer(op.path);
-    if (op.op === 'add') addAt(draft, segs, deepClonePlain(op.value, `patch[${i}].value`));
-    else if (op.op === 'remove') removeAt(draft, segs);
+    if (op.op === 'add') {
+      const val = deepClonePlain(op.value, `patch[${i}].value`);
+      if (!segs.length) draft = val; else addAt(draft, segs, val);
+    } else if (op.op === 'remove') removeAt(draft, segs);
     else if (op.op === 'replace') {
-      const [p, k] = resolveParent(draft, segs), val = deepClonePlain(op.value, `patch[${i}].value`);
-      if (Array.isArray(p)) p[arrIdx(k, p.length, false)] = val;
-      else if (isObj(p) && hasOwn(p, k)) p[k] = val; else fail('PATCH_PATH', `Cannot replace missing "${k}"`);
-    } else if (op.op === 'copy') addAt(draft, segs, deepClonePlain(getAt(draft, decodeJsonPointer(op.from))));
-    else if (op.op === 'move') {
+      const val = deepClonePlain(op.value, `patch[${i}].value`);
+      if (!segs.length) draft = val;
+      else {
+        const [p, k] = resolveParent(draft, segs);
+        if (Array.isArray(p)) p[arrIdx(k, p.length, false)] = val;
+        else if (isObj(p) && hasOwn(p, k)) p[k] = val; else fail('PATCH_PATH', `Cannot replace missing "${k}"`);
+      }
+    } else if (op.op === 'copy') {
+      const val = deepClonePlain(getAt(draft, decodeJsonPointer(op.from)));
+      if (!segs.length) draft = val; else addAt(draft, segs, val);
+    } else if (op.op === 'move') {
       const from = decodeJsonPointer(op.from);
       if (segs.length > from.length && from.every((s, idx) => segs[idx] === s)) fail('PATCH_PATH', 'Cannot move into own descendant');
-      addAt(draft, segs, removeAt(draft, from));
+      if (from.length === segs.length && from.every((s, idx) => segs[idx] === s)) { getAt(draft, from); continue; }
+      const moved = removeAt(draft, from);
+      if (!segs.length) draft = moved; else addAt(draft, segs, moved);
     } else if (canonicalJson(getAt(draft, segs)) !== canonicalJson(deepClonePlain(op.value, `patch[${i}].value`))) {
       fail('PATCH_TEST_FAILED', `Test op failed at ${op.path}`);
     }
