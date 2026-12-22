@@ -36,36 +36,42 @@ const releasePlatformKey = (platform = process.platform, arch = process.arch) =>
 const legacyPlatformKey = (platform = process.platform, arch = process.arch) => `${platform === 'darwin' ? 'macos' : platform === 'win32' ? 'windows' : 'linux'}-${arch === 'arm64' ? 'arm64' : 'x64'}`;
 const binaryFileName = (binaryName = 'beiming-r3d', platform = process.platform) => (platform === 'win32' ? `${binaryName}.exe` : binaryName);
 const isEnvMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const realpathNativeSync = fs.realpathSync.native ?? fs.realpathSync;
+const hasAllTrustAnchorHashes = (entry) => plainRecord(entry) && TRUST_ANCHOR_HASH_KEYS.every((k) => typeof entry[k] === 'string' && HEX64_RE.test(entry[k]));
 const isSameOrInside = (child, parent, platform = process.platform) => {
-  const norm = (s) => (platform === 'win32' ? s.toLowerCase() : s);
-  const rel = path.relative(norm(parent), norm(child));
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !rel.startsWith('../') && !path.isAbsolute(rel));
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  const norm = (s) => (platform === 'win32' ? s.replace(/\//g, '\\').toLowerCase() : s);
+  const rel = pathMod.relative(pathMod.resolve(norm(parent)), pathMod.resolve(norm(child)));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${pathMod.sep}`) && !rel.startsWith('../') && !pathMod.isAbsolute(rel));
 };
 function canonicalPathSync(p) {
   const abs = path.resolve(p);
   const tail = [];
   for (let cur = abs; ;) {
-    try { const real = fs.realpathSync(cur); return tail.length ? path.join(real, ...tail.reverse()) : real; }
+    try { const real = realpathNativeSync(cur); return tail.length ? path.join(real, ...tail.reverse()) : real; }
     catch { const parent = path.dirname(cur); if (parent === cur) return abs; tail.push(path.basename(cur)); cur = parent; }
   }
 }
 function forbiddenCacheRoots({ env = {}, installRoot = null, cacheDirs = null, platform = process.platform } = {}) {
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  const sameHost = platform === process.platform;
   const roots = [];
-  const add = (p) => { if (typeof p === 'string' && p.trim()) roots.push(path.resolve(p.trim())); };
+  const add = (p) => { if (typeof p === 'string' && p.trim()) roots.push(sameHost ? path.resolve(p.trim()) : pathMod.resolve(p.trim())); };
   add(installRoot);
   if (Array.isArray(cacheDirs)) for (const d of cacheDirs) add(d);
   if (isEnvMap(env)) {
     if (platform === 'win32') {
-      if (typeof env.LOCALAPPDATA === 'string' && env.LOCALAPPDATA.trim()) add(path.join(env.LOCALAPPDATA.trim(), 'beiming'));
-      if (typeof env.USERPROFILE === 'string' && env.USERPROFILE.trim()) add(path.join(env.USERPROFILE.trim(), 'AppData', 'Local', 'beiming'));
+      if (typeof env.LOCALAPPDATA === 'string' && env.LOCALAPPDATA.trim()) add(env.LOCALAPPDATA.trim());
+      if (typeof env.USERPROFILE === 'string' && env.USERPROFILE.trim()) add(pathMod.join(env.USERPROFILE.trim(), 'AppData', 'Local'));
     } else {
       if (typeof env.XDG_CACHE_HOME === 'string' && env.XDG_CACHE_HOME.trim()) add(env.XDG_CACHE_HOME.trim());
-      if (typeof env.HOME === 'string' && env.HOME.trim()) add(path.join(env.HOME.trim(), '.cache'));
+      if (typeof env.HOME === 'string' && env.HOME.trim()) add(pathMod.join(env.HOME.trim(), '.cache'));
     }
   }
   return [...new Set(roots)];
 }
 const isOutsideRootsSync = (target, roots, platform = process.platform) => {
+  if (platform !== process.platform) return roots.every((fb) => !isSameOrInside(target, fb, platform));
   const abs = path.resolve(target);
   const real = canonicalPathSync(abs);
   return roots.every((fb) => !isSameOrInside(abs, path.resolve(fb), platform) && !isSameOrInside(real, canonicalPathSync(fb), platform));
@@ -329,7 +335,7 @@ function resolveExternalReleaseManifest({ env = {}, repoRoot = DEFAULT_REPO_ROOT
     if (typeof rel.version !== 'string' || rel.version !== lockedVersion) { recordErr({ ok: false, reason: 'version-mismatch', message: `外部发版清单版本与 runtime.lock.json 不符：${rel.version}` }); continue; }
     if (typeof rel.sourceTree !== 'string' || rel.sourceTree !== lockedTree) { recordErr({ ok: false, reason: 'sourceTree-mismatch', message: `外部发版清单 sourceTree 与 runtime.lock.json 不符：${rel.sourceTree}` }); continue; }
     const entry = rel.platforms[relPlat];
-    if (!plainRecord(entry) || entry.status !== 'ready' || !TRUST_ANCHOR_HASH_KEYS.every((k) => typeof entry[k] === 'string' && HEX64_RE.test(entry[k]))) {
+    if (!plainRecord(entry) || entry.status !== 'ready' || !hasAllTrustAnchorHashes(entry)) {
       recordErr({ ok: false, reason: 'incomplete', message: `外部发版清单平台 ${relPlat} 未就绪或缺少完整 64 位 SHA-256 校验值` }); continue;
     }
     return { ok: true, manifest: rel };
@@ -513,8 +519,8 @@ export function verifyR3dD21Lock({
     }
     const relPlat = releasePlatformKey(platform, arch);
     let relEntry = releaseLock.platforms[relPlat];
-    if (!plainRecord(relEntry) || !HEX64_RE.test(relEntry.binarySha256 || '') || !HEX64_RE.test(relEntry.bundleSha256 || '')) {
-      // 检出清单为 pending-ci 时绝不信任可写缓存里的 .beiming-runtime.json，仅从缓存目录之外的已安装 beiming-engine-server 锚定哈希
+    if (!plainRecord(relEntry) || (hasReleaseLockPath && relEntry.status === 'pending-ci') || (!hasReleaseLockPath && !hasAllTrustAnchorHashes(relEntry)) || !HEX64_RE.test(relEntry.binarySha256 || '') || !HEX64_RE.test(relEntry.bundleSha256 || '')) {
+      // 检出清单为 pending-ci 或四项哈希不全时绝不信任可写缓存里的 .beiming-runtime.json，仅从缓存目录之外的已安装 beiming-engine-server 锚定哈希
       if (relEntry?.status !== 'pending-ci' || hasReleaseLockPath) {
         throw d21Unavailable('/r3d/runtimeLock', `发版清单中平台 ${relPlat} 的 SHA-256 尚未就绪`, relEntry?.status);
       }

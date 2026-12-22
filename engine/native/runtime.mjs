@@ -27,7 +27,7 @@
 import { access, chmod, constants, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { closeSync, createReadStream, existsSync, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, posix, resolve, win32 } from 'node:path';
 import { THEME_ASSET, hashSdkTree, stageRuntimeAssets } from './runtime-assets.mjs';
 export { hashSdkTree };
 import { homedir, tmpdir } from 'node:os';
@@ -122,13 +122,20 @@ async function canonicalPath(p) {
   }
 }
 
+const realpathNativeSync = realpathSync.native ?? realpathSync;
+
+const hasAllTrustAnchorHashes = (entry) => (
+  entry && typeof entry === 'object' && !Array.isArray(entry)
+  && TRUST_ANCHOR_HASH_KEYS.every(k => typeof entry[k] === 'string' && HEX64.test(entry[k]))
+);
+
 function canonicalPathSync(p) {
   const abs = resolve(p);
   const tail = [];
   let cur = abs;
   for (;;) {
     try {
-      const real = realpathSync(cur);
+      const real = realpathNativeSync(cur);
       return tail.length ? join(real, ...tail.reverse()) : real;
     } catch {
       const parent = dirname(cur);
@@ -139,24 +146,29 @@ function canonicalPathSync(p) {
   }
 }
 
-function forbiddenCacheRoots({ env = {}, installRoot = null, cacheDirs = null, platform = process.platform } = {}) {
+export function forbiddenCacheRoots({ env = {}, installRoot = null, cacheDirs = null, platform = process.platform } = {}) {
+  const pathMod = platform === 'win32' ? win32 : posix;
+  const sameHost = platform === process.platform;
   const roots = [];
-  const add = (p) => { if (typeof p === 'string' && p.trim()) roots.push(resolve(p.trim())); };
+  const add = (p) => { if (typeof p === 'string' && p.trim()) roots.push(sameHost ? resolve(p.trim()) : pathMod.resolve(p.trim())); };
   add(installRoot);
   if (Array.isArray(cacheDirs)) for (const d of cacheDirs) add(d);
   if (env && typeof env === 'object') {
     if (platform === 'win32') {
-      if (typeof env.LOCALAPPDATA === 'string' && env.LOCALAPPDATA.trim()) add(join(env.LOCALAPPDATA.trim(), 'beiming'));
-      if (typeof env.USERPROFILE === 'string' && env.USERPROFILE.trim()) add(join(env.USERPROFILE.trim(), 'AppData', 'Local', 'beiming'));
+      if (typeof env.LOCALAPPDATA === 'string' && env.LOCALAPPDATA.trim()) add(env.LOCALAPPDATA.trim());
+      if (typeof env.USERPROFILE === 'string' && env.USERPROFILE.trim()) add(pathMod.join(env.USERPROFILE.trim(), 'AppData', 'Local'));
     } else {
       if (typeof env.XDG_CACHE_HOME === 'string' && env.XDG_CACHE_HOME.trim()) add(env.XDG_CACHE_HOME.trim());
-      if (typeof env.HOME === 'string' && env.HOME.trim()) add(join(env.HOME.trim(), '.cache'));
+      if (typeof env.HOME === 'string' && env.HOME.trim()) add(pathMod.join(env.HOME.trim(), '.cache'));
     }
   }
   return [...new Set(roots)];
 }
 
-function isOutsideRootsSync(targetPath, forbiddenRoots, platform = process.platform) {
+export function isOutsideRootsSync(targetPath, forbiddenRoots, platform = process.platform) {
+  if (platform !== process.platform) {
+    return forbiddenRoots.every(fb => !isSameOrInside(targetPath, fb, platform));
+  }
   const abs = resolve(targetPath);
   const real = canonicalPathSync(abs);
   for (const fb of forbiddenRoots) {
@@ -175,8 +187,8 @@ function readJsonNoFollowOutsideCacheSync(filePath, forbiddenRoots, platform = p
     return { ok: false, reason: 'unsafe-path', message: `拒绝非普通文件或符号链接：${abs}` };
   }
   let real;
-  try { real = realpathSync(abs); } catch { return { ok: false, reason: 'unsafe-path', message: `无法解析真实路径：${abs}` }; }
-  if (!isOutsideRootsSync(real, forbiddenRoots, platform)) {
+  try { real = realpathNativeSync(abs); } catch { return { ok: false, reason: 'unsafe-path', message: `无法解析真实路径：${abs}` }; }
+  if (!isOutsideRootsSync(abs, forbiddenRoots, platform) || !isOutsideRootsSync(real, forbiddenRoots, platform)) {
     return { ok: false, reason: 'unsafe-path', message: `拒绝位于运行时缓存目录内或指向缓存目录的外部清单：${abs}` };
   }
   let fd;
@@ -288,8 +300,7 @@ export function resolveExternalReleaseManifestSync({
       continue;
     }
     const entry = rel.platforms[relPlat];
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || entry.status !== 'ready'
-      || !TRUST_ANCHOR_HASH_KEYS.every(k => typeof entry[k] === 'string' && HEX64.test(entry[k]))) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || entry.status !== 'ready' || !hasAllTrustAnchorHashes(entry)) {
       recordErr({ ok: false, reason: 'incomplete', message: `外部发版清单平台 ${relPlat} 未就绪或缺少完整 64 位 SHA-256 校验值：${manifestPath}` });
       continue;
     }
@@ -299,9 +310,10 @@ export function resolveExternalReleaseManifestSync({
 }
 
 function isSameOrInside(child, parent, platform = process.platform) {
-  const norm = s => (platform === 'win32' ? s.toLowerCase() : s);
-  const rel = relative(norm(parent), norm(child));
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith('../') && !isAbsolute(rel));
+  const pathMod = platform === 'win32' ? win32 : posix;
+  const norm = s => (platform === 'win32' ? s.replace(/\//g, '\\').toLowerCase() : s);
+  const rel = pathMod.relative(pathMod.resolve(norm(parent)), pathMod.resolve(norm(child)));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${pathMod.sep}`) && !rel.startsWith('../') && !pathMod.isAbsolute(rel));
 }
 
 async function isRegularFile(p) {
@@ -633,9 +645,8 @@ export async function resolveRuntime({
     if (!relEntry || typeof relEntry !== 'object') {
       throw fail(EXIT.ENV, 'bad-runtime', `发版清单缺少当前平台 ${relPlat} 的条目`, RELEASE_HINT);
     }
-    if (typeof relEntry.binarySha256 !== 'string' || !HEX64.test(relEntry.binarySha256)
-      || typeof relEntry.bundleSha256 !== 'string' || !HEX64.test(relEntry.bundleSha256)) {
-      // 发版只把校验值写进 npm 包和发布附件、不回写仓库：检出清单为 pending-ci 时，绝不信任可写缓存里的 .beiming-runtime.json，
+    if (!hasAllTrustAnchorHashes(relEntry)) {
+      // 发版只把校验值写进 npm 包和发布附件、不回写仓库：检出清单为 pending-ci 或四项哈希不全时，绝不信任可写缓存里的 .beiming-runtime.json，
       // 仅允许从缓存目录之外匹配的已安装 beiming-engine-server 不可变发版清单锚定哈希，否则 Fail-Closed
       if (relEntry.status !== 'pending-ci' || hasExplicitManifest) {
         throw fail(EXIT.ENV, 'bad-runtime', `发版清单中平台 ${relPlat} 的 SHA-256 尚未就绪（${manifestValueText(relEntry.status)}）`, relEntry.status === 'pending-ci' ? PENDING_RELEASE_HINT : RELEASE_HINT);
@@ -697,14 +708,15 @@ export async function resolveRuntime({
     } catch {
       throw fail(EXIT.ENV, 'runtime-hash', `缺少或无法读取运行时 SDK 目录 ${sdkDir}`, RELEASE_HINT);
     }
-    if (sdkSha256 !== meta.sdkSha256 || (typeof relEntry.sdkSha256 === 'string' && HEX64.test(relEntry.sdkSha256) && sdkSha256 !== relEntry.sdkSha256)) {
+    if (sdkSha256 !== meta.sdkSha256 || typeof relEntry.sdkSha256 !== 'string' || !HEX64.test(relEntry.sdkSha256) || sdkSha256 !== relEntry.sdkSha256) {
       throw fail(EXIT.ENV, 'runtime-hash', `运行时 SDK 目录 ${sdkDir} 的哈希 ${sdkSha256} 与清单不符（SDK 被改动或残缺）`, RELEASE_HINT);
     }
     const themeFile = join(prefix, 'share', 'beiming_r3d', THEME_ASSET);
     const themeSha256 = await hashRuntimeFile(themeFile, 'runtime-hash', `缺少或无法读取运行时主题样式表 ${themeFile}`);
     if (typeof meta.themeSha256 !== 'string' || !HEX64.test(meta.themeSha256)
       || themeSha256 !== meta.themeSha256
-      || (typeof relEntry.themeSha256 === 'string' && HEX64.test(relEntry.themeSha256) && themeSha256 !== relEntry.themeSha256)) {
+      || typeof relEntry.themeSha256 !== 'string' || !HEX64.test(relEntry.themeSha256)
+      || themeSha256 !== relEntry.themeSha256) {
       throw fail(EXIT.ENV, 'runtime-hash', `运行时主题样式表 ${themeFile} 的 sha256 ${themeSha256} 与清单不符（主题被改动或残缺）`, RELEASE_HINT);
     }
     return {

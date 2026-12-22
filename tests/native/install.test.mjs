@@ -19,7 +19,9 @@ import {
   binaryFileName,
   buildRuntime,
   bundleLibName,
+  forbiddenCacheRoots,
   hashSdkTree,
+  isOutsideRootsSync,
   platformKey,
   resolveRuntime,
 } from '../../engine/native/runtime.mjs';
@@ -2038,6 +2040,80 @@ test('检出里的发版清单是 pending-ci：必须锚定缓存目录之外的
     () => verifyR3dD21Lock({ env: envWithPrefix, repoRoot: fakeCheckout, lockPath: 'engine/native/runtime.lock.json', requireBinary: true }),
     e => e.code === 'ENV_BACKEND_UNAVAILABLE',
   );
+
+  // 负向 10（Codex P1 PRRT_kwDOVq_rlM7HkIJG）：pending-ci 检出清单含合法 binarySha256 + bundleSha256，但缺/坏 sdkSha256 或 themeSha256
+  // 篡改 SDK / theme 并同步伪造 .beiming-runtime.json：无外部清单必 Fail-Closed；有完整外部清单必按外部清单拦截被篡改的 SDK / theme
+  const targetSdkFile = join(installRoot, 'share', 'beiming_r3d', 'sdk', 'r3d', 'src', 'index.ts');
+  assert.equal(existsSync(targetSdkFile), true, '合成运行时应包含 SDK 文件');
+  const origSdkBytes = readFileSync(targetSdkFile);
+  const themeFile = join(installRoot, 'share', 'beiming_r3d', THEME_ASSET);
+  const origThemeBytes = readFileSync(themeFile);
+  for (const field of ['sdkSha256', 'themeSha256']) {
+    for (const badVal of [null, 'not-64-hex']) {
+      const partial = JSON.parse(JSON.stringify(syn.manifest));
+      partial.platforms[syn.relPlat].status = 'pending-ci';
+      partial.platforms[syn.relPlat][field] = badVal;
+      writeFileSync(pendingFile, JSON.stringify(partial, null, 2) + '\n');
+
+      // 篡改对应产物并同步伪造 .beiming-runtime.json
+      const forgedMeta = JSON.parse(origMarkText);
+      if (field === 'sdkSha256') {
+        writeFileSync(targetSdkFile, Buffer.concat([origSdkBytes, Buffer.from('\n// tampered-sdk\n')]));
+        forgedMeta.sdkSha256 = hashSdkTree(join(installRoot, 'share', 'beiming_r3d', 'sdk'));
+      } else {
+        const evilTheme = Buffer.concat([origThemeBytes, Buffer.from('\n/* tampered-theme */\n')]);
+        writeFileSync(themeFile, evilTheme);
+        forgedMeta.themeSha256 = sha(evilTheme);
+      }
+      writeFileSync(markPath, JSON.stringify(forgedMeta, null, 2) + '\n');
+
+      // 无外部清单：必须 Fail-Closed（绝不跳过外部解析回退信任 .beiming-runtime.json）
+      await assert.rejects(resolveRuntime({ env: bareEnv, root: fakeCheckout }), e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime');
+      assert.throws(
+        () => verifyR3dD21Lock({ env: bareEnv, repoRoot: fakeCheckout, lockPath: 'engine/native/runtime.lock.json', requireBinary: true }),
+        e => e.code === 'ENV_BACKEND_UNAVAILABLE',
+      );
+      // 有完整外部清单：必须按外部清单拦截被篡改的 SDK / theme
+      await assert.rejects(resolveRuntime({ env: envWithPrefix, root: fakeCheckout }), e => e.exitCode === EXIT.ENV && e.code === 'env.runtime-hash');
+      assert.throws(
+        () => verifyR3dD21Lock({ env: envWithPrefix, repoRoot: fakeCheckout, lockPath: 'engine/native/runtime.lock.json', requireBinary: true }),
+        e => e.code === 'ENV_BACKEND_UNAVAILABLE',
+      );
+
+      // 还原
+      if (field === 'sdkSha256') writeFileSync(targetSdkFile, origSdkBytes);
+      else writeFileSync(themeFile, origThemeBytes);
+      writeFileSync(markPath, origMarkText);
+    }
+  }
+});
+
+test('pending-ci 外部信任锚跨平台路径隔离：Windows LOCALAPPDATA / 大小写 / 斜杠 / 前缀碰撞与盘符边界', () => {
+  const drive = (letter) => `${letter}:\\`;
+  const winBase = win32.join(drive('C'), 'FixtureHome', 'Alice');
+  const winLocal = win32.join(winBase, 'AppData', 'Local');
+  const winRoots = forbiddenCacheRoots({
+    env: {
+      LOCALAPPDATA: winLocal,
+      USERPROFILE: winBase,
+    },
+    platform: 'win32',
+  });
+  assert.equal(isOutsideRootsSync(win32.join(winLocal, 'evil-npm-prefix', 'lib', 'node_modules', 'beiming-engine-server', 'engine', 'native', 'runtime-release.json'), winRoots, 'win32'), false);
+  assert.equal(isOutsideRootsSync(win32.join(winLocal.toLowerCase(), 'beiming', 'r3d', '0.1.0', 'win32-x64', 'engine', 'native', 'runtime-release.json'), winRoots, 'win32'), false);
+  assert.equal(isOutsideRootsSync(`${winLocal.replaceAll('\\', '/')}/evil-npm-prefix/engine/native/runtime-release.json`, winRoots, 'win32'), false);
+  assert.equal(isOutsideRootsSync(`${winLocal}\\`, winRoots, 'win32'), false);
+  assert.equal(isOutsideRootsSync(win32.join(winBase, 'AppData', 'LocalEvil', 'lib', 'node_modules', 'beiming-engine-server', 'engine', 'native', 'runtime-release.json'), winRoots, 'win32'), true);
+  assert.equal(isOutsideRootsSync(win32.join(winBase, 'AppData', 'Roaming', 'npm', 'node_modules', 'beiming-engine-server', 'engine', 'native', 'runtime-release.json'), winRoots, 'win32'), true);
+  assert.equal(isOutsideRootsSync(win32.join(drive('D'), 'FixtureHome', 'Alice', 'AppData', 'Local', 'npm', 'node_modules', 'beiming-engine-server', 'engine', 'native', 'runtime-release.json'), winRoots, 'win32'), true);
+  const winProfile = win32.join(drive('C'), 'FixtureHome', 'RunnerAdmin');
+  const winUserProfileOnly = forbiddenCacheRoots({ env: { USERPROFILE: winProfile }, platform: 'win32' });
+  assert.equal(isOutsideRootsSync(win32.join(winProfile.toLowerCase(), 'AppData', 'Local', 'evil', 'runtime-release.json'), winUserProfileOnly, 'win32'), false);
+  assert.equal(isOutsideRootsSync(win32.join(winProfile.toLowerCase(), 'AppData', 'Roaming', 'npm', 'runtime-release.json'), winUserProfileOnly, 'win32'), true);
+  const customLocal = win32.join(drive('D'), 'CustomCache');
+  const winCustomLocal = forbiddenCacheRoots({ env: { LOCALAPPDATA: customLocal, USERPROFILE: winBase }, platform: 'win32' });
+  assert.equal(isOutsideRootsSync(win32.join(customLocal.toLowerCase(), 'evil-npm-prefix', 'lib', 'node_modules', 'beiming-engine-server', 'engine', 'native', 'runtime-release.json'), winCustomLocal, 'win32'), false);
+  assert.equal(isOutsideRootsSync(win32.join(drive('D'), 'CustomCacheOther', 'npm', 'runtime-release.json'), winCustomLocal, 'win32'), true);
 });
 
 test('buildRuntime --profile dist：向 cargo 传递 --profile dist --locked 并从 target/dist 收集产物', async (t) => {
