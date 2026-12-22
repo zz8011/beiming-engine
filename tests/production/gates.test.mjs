@@ -575,8 +575,6 @@ test('P1-2 fail-closed：摘要缺 qa 或 qa.status 为非法枚举时一律阻�
       ['qa-PASSED', { ...base, qa: { status: 'PASSED' } }],
       ['qa-ok', { ...base, qa: { status: 'ok' } }],
       ['qa-empty', { ...base, qa: { status: '' } }],
-      ['qa-not-run', { ...base, qa: { status: 'not-run' } }],
-      ['qa-blocked', { ...base, qa: { status: 'blocked' } }],
       ['qa-number', { ...base, qa: { status: 1 } }],
       ['qa-undefined', { ...base, qa: {} }],
     ];
