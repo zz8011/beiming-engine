@@ -177,7 +177,23 @@ test('gate 1: missing/duplicate/invalid frames, symlink MP4, and chmod 000 MP4 f
     fs.writeFileSync(emptyMp4, '');
     assert.equal(checkMissingArtifactOrFrame({ rootDir: root, expectedFrom: 0, expectedTo: 1, frames: [0], mp4Path: emptyMp4 }).ok, false);
 
-    if (!isRoot) {
+    const eacces = msg => Object.assign(new Error(msg), { code: 'EACCES' });
+    const denyOpenFs = { ...fs, openSync: () => { throw eacces('denied'); } };
+    assert.equal(checkMissingArtifactOrFrame({
+      rootDir: root, expectedFrom: 0, expectedTo: 1, frames: [0], mp4Path: mp4, fsImpl: denyOpenFs,
+    }).ok, false);
+
+    // P2 regression: huge frame range must fail closed in O(frames.length) without looping.
+    const t0 = performance.now();
+    assert.equal(checkMissingArtifactOrFrame({
+      rootDir: root, expectedFrom: 0, expectedTo: Number.MAX_SAFE_INTEGER, frames: [0], mp4Path: mp4,
+    }).ok, false);
+    assert.equal(checkMissingArtifactOrFrame({
+      rootDir: root, expectedFrom: -Number.MAX_SAFE_INTEGER, expectedTo: Number.MAX_SAFE_INTEGER, frames: [0], mp4Path: mp4,
+    }).ok, false);
+    assert.ok(performance.now() - t0 < 100, 'huge frame range must return quickly');
+
+    if (process.platform !== 'win32' && !isRoot) {
       const lockedMp4 = path.join(root, 'locked.mp4');
       fs.writeFileSync(lockedMp4, 'secret');
       fs.chmodSync(lockedMp4, 0);
@@ -244,7 +260,28 @@ test('gate 4: stale residue exact boundary, fingerprint matching, and unreadable
       assert.equal(checkStaleResidue({ dir: sub, rootDir: sub, expectedRunId: 'run_1', expectedFingerprint: 'fp_new' }).ok, false);
     });
 
-    if (!isRoot) {
+    // P1-1 regression: validate metadata runId even without expectedFingerprint.
+    withTmp(sub => {
+      fs.writeFileSync(path.join(sub, 'run_1_state.json'), JSON.stringify({ runId: 'run_2' }));
+      assert.equal(checkStaleResidue({ dir: sub, rootDir: sub, expectedRunId: 'run_1' }).ok, false);
+    });
+    withTmp(sub => {
+      fs.writeFileSync(path.join(sub, 'run_1_state.json'), JSON.stringify({ runId: 'run_1' }));
+      assert.equal(checkStaleResidue({ dir: sub, rootDir: sub, expectedRunId: 'run_1' }).ok, true);
+    });
+    withTmp(sub => {
+      fs.writeFileSync(path.join(sub, 'run_1_state.json'), '{not-json');
+      assert.equal(checkStaleResidue({ dir: sub, rootDir: sub, expectedRunId: 'run_1' }).ok, false);
+    });
+
+    // Cross-platform unreadable directory check (Windows lacks POSIX chmod 000 read denial).
+    withTmp(sub => {
+      const denyDir = Object.assign(new Error('denied'), { code: 'EACCES' });
+      const denyReadFs = { ...fs, readdirSync: () => { throw denyDir; } };
+      assert.equal(checkStaleResidue({ dir: sub, rootDir: sub, expectedRunId: 'run_1', fsImpl: denyReadFs }).ok, false);
+    });
+
+    if (process.platform !== 'win32' && !isRoot) {
       withTmp(sub => {
         const locked = path.join(sub, 'locked');
         fs.mkdirSync(locked);
@@ -329,6 +366,25 @@ test('gate 7 & aggregate evaluateNegativeGates + open-core/LOC/readability hygie
   assert.equal(checkMidRunExit({ exitCode: 0, timedOut: true }).ok, false);
   assert.equal(checkMidRunExit({ exitCode: 0, completed: false }).ok, false);
   assert.equal(checkMidRunExit({ exitCode: 0, completed: 1 }).ok, false);
+
+  // P1-2 regression: null/non-object payloads must fail closed without throwing TypeError.
+  for (const badPayload of [null, undefined, 0, 'bad', []]) {
+    const res = evaluateNegativeGates(badPayload);
+    assert.equal(res.ok, false);
+    assert.notEqual(res.exitCode, 0);
+  }
+  const allNull = evaluateNegativeGates({
+    artifact: null, samples: null, runtime: null, residue: null, rubric: null, rubricOptions: null, exr: null, process: null,
+  });
+  assert.equal(allNull.ok, false);
+  assert.notEqual(allNull.exitCode, 0);
+  assert.equal(allNull.details.failed, NEGATIVE_GATE_CLASSES.length);
+  for (const fn of [
+    checkMissingArtifactOrFrame, checkZeroOrSkippedSamples, checkMissingRuntimeOrGpu,
+    checkStaleResidue, checkMustPassPresent, checkCorruptOrIllegalExr, checkMidRunExit,
+  ]) {
+    assert.equal(fn(null).ok, false);
+  }
 
   withTmp(root => {
     const okRes = evaluateNegativeGates(makePassingInput(root));

@@ -30,6 +30,7 @@ const BLENDED = new Set([
 const OPS = { '>=': (a, b) => a >= b, '<=': (a, b) => a <= b, '>': (a, b) => a > b, '<': (a, b) => a < b };
 const NOFOLLOW = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const asObj = v => (isObj(v) ? v : {});
 const isTok = v => typeof v === 'string' && v.length > 0 && !/[/\\\0]/.test(v);
 const norm = p => (process.platform === 'win32' ? p.toLowerCase() : p);
 const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -83,19 +84,20 @@ export function resolveWithinRoot(rootDir, targetPath, { forbidLeafSymlink = tru
   }
   return { ok: true, path: resolved, rootReal };
 }
-function withOpened(filePath, rootDir, fn) {
+function withOpened(filePath, rootDir, fn, fsImpl = fs) {
   const safe = resolveWithinRoot(rootDir, filePath, { forbidLeafSymlink: true });
   if (!safe.ok) return { ok: false, reason: safe.reason };
   let fd = null;
   try {
-    fd = fs.openSync(safe.path, NOFOLLOW);
-    const stat = fs.fstatSync(fd);
+    fd = fsImpl.openSync(safe.path, NOFOLLOW);
+    const stat = fsImpl.fstatSync(fd);
     return stat.isFile() ? fn(fd, stat) : { ok: false, reason: 'not-regular-file' };
   } catch (e) {
     return { ok: false, reason: e.code === 'ELOOP' ? 'symlink-detected' : e.code === 'ENOENT' ? 'missing' : 'io-err' };
-  } finally { if (fd !== null) fs.closeSync(fd); }
+  } finally { if (fd !== null) fsImpl.closeSync(fd); }
 }
-export function checkMissingArtifactOrFrame({ rootDir, expectedFrom = 0, expectedTo = 0, frames = [], mp4Path } = {}) {
+export function checkMissingArtifactOrFrame(opts) {
+  const { rootDir, expectedFrom = 0, expectedTo = 0, frames = [], mp4Path, fsImpl = fs } = asObj(opts);
   const gate = 'missing_artifact_or_frame';
   if (!Number.isSafeInteger(expectedFrom) || !Number.isSafeInteger(expectedTo) || expectedTo <= expectedFrom) {
     return fail(gate, `非法帧区间 [${expectedFrom}, ${expectedTo})`);
@@ -107,15 +109,17 @@ export function checkMissingArtifactOrFrame({ rootDir, expectedFrom = 0, expecte
     if (seen.has(f)) return fail(gate, `重复帧 ${f}`, { frame: f });
     seen.add(f);
   }
-  for (let f = expectedFrom; f < expectedTo; f++) if (!seen.has(f)) return fail(gate, `缺帧 ${f}`);
+  const span = expectedTo - expectedFrom;
+  if (!Number.isSafeInteger(span) || seen.size !== span) return fail(gate, '缺帧或帧区间溢出');
   if (typeof mp4Path !== 'string' || !mp4Path) return fail(gate, '缺少最终 MP4 路径');
   const r = withOpened(mp4Path, rootDir, (fd, stat) => (
-    stat.size > 0 && fs.readSync(fd, Buffer.allocUnsafe(1), 0, 1, 0) === 1
+    stat.size > 0 && fsImpl.readSync(fd, Buffer.allocUnsafe(1), 0, 1, 0) === 1
       ? { ok: true, size: stat.size } : { ok: false, reason: stat.size <= 0 ? 'empty-mp4' : 'unreadable-mp4' }
-  ));
-  return r.ok ? pass(gate, { frameCount: expectedTo - expectedFrom, mp4Bytes: r.size }) : fail(gate, r.reason, r);
+  ), fsImpl);
+  return r.ok ? pass(gate, { frameCount: span, mp4Bytes: r.size }) : fail(gate, r.reason, r);
 }
-export function checkZeroOrSkippedSamples({ totalSamples = 0, passed = 0, skipped = 0, failed = 0 } = {}) {
+export function checkZeroOrSkippedSamples(opts) {
+  const { totalSamples = 0, passed = 0, skipped = 0, failed = 0 } = asObj(opts);
   const gate = 'all_tests_skipped_or_zero_samples';
   if ([totalSamples, passed, skipped, failed].some(n => !Number.isSafeInteger(n) || n < 0)) {
     return fail(gate, '样本计数器非法');
@@ -125,9 +129,8 @@ export function checkZeroOrSkippedSamples({ totalSamples = 0, passed = 0, skippe
   }
   return passed + skipped + failed === totalSamples ? pass(gate, { totalSamples, passed }) : fail(gate, '计数不守恒');
 }
-export function checkMissingRuntimeOrGpu({
-  requiredTools = ['blender', 'ffmpeg'], gpuBackends = [], probeTool = which,
-} = {}) {
+export function checkMissingRuntimeOrGpu(opts) {
+  const { requiredTools = ['blender', 'ffmpeg'], gpuBackends = [], probeTool = which } = asObj(opts);
   const gate = 'missing_runtime_or_gpu';
   if (!Array.isArray(requiredTools) || !requiredTools.length) return fail(gate, 'requiredTools 非法');
   const okTool = t => {
@@ -144,7 +147,8 @@ export function checkMissingRuntimeOrGpu({
     .map(b => b.trim().toUpperCase()).filter(b => !BAD_BACKENDS.has(b));
   return valid.length ? pass(gate, { gpuBackends: valid }) : fail(gate, '无有效 GPU 后端');
 }
-export function checkStaleResidue({ dir, rootDir, expectedRunId, expectedFingerprint = null } = {}) {
+export function checkStaleResidue(opts) {
+  const { dir, rootDir, expectedRunId, expectedFingerprint = null, fsImpl = fs } = asObj(opts);
   const gate = 'stale_residue';
   const hasFp = expectedFingerprint !== null && expectedFingerprint !== undefined;
   if (!isTok(expectedRunId) || (hasFp && !isTok(expectedFingerprint))) return fail(gate, 'runId 或指纹非法');
@@ -157,15 +161,16 @@ export function checkStaleResidue({ dir, rootDir, expectedRunId, expectedFingerp
   const metaRe = hasFp
     ? new RegExp(`^${idRe}(?:_${fpRe})?(?:_(?:checkpoint|state|manifest|meta|summary))?\\.[a-zA-Z0-9]+$`) : dataRe;
   const bad = [];
-  const checkMeta = (full, name) => withOpened(full, safeDir.rootReal ?? safeDir.path, fd => {
+  const checkMeta = full => withOpened(full, safeDir.rootReal ?? safeDir.path, fd => {
     try {
-      const j = JSON.parse(fs.readFileSync(fd, 'utf8'));
-      if (!isObj(j) || j.fingerprint !== expectedFingerprint) return { ok: false, reason: 'fp-mismatch' };
+      const j = JSON.parse(fsImpl.readFileSync(fd, 'utf8'));
+      if (!isObj(j)) return { ok: false, reason: 'invalid-meta-json' };
+      if (hasFp && j.fingerprint !== expectedFingerprint) return { ok: false, reason: 'fp-mismatch' };
       return 'runId' in j && j.runId !== expectedRunId ? { ok: false, reason: 'runid-mismatch' } : { ok: true };
     } catch { return { ok: false, reason: 'invalid-meta-json' }; }
-  });
+  }, fsImpl);
   const walk = cur => {
-    for (const ent of fs.readdirSync(cur, { withFileTypes: true })) {
+    for (const ent of fsImpl.readdirSync(cur, { withFileTypes: true })) {
       const full = path.join(cur, ent.name);
       const ext = path.extname(ent.name).toLowerCase();
       if (ent.isSymbolicLink()) bad.push({ file: ent.name, reason: 'symlink' });
@@ -173,8 +178,8 @@ export function checkStaleResidue({ dir, rootDir, expectedRunId, expectedFingerp
       else if (ent.isFile() && RESIDUE_EXTS.has(ext)) {
         const isMeta = META_EXTS.has(ext);
         if (!(isMeta ? metaRe : dataRe).test(ent.name)) bad.push({ file: ent.name, reason: 'name-mismatch' });
-        else if (isMeta && hasFp) {
-          const chk = checkMeta(full, ent.name);
+        else if (isMeta) {
+          const chk = checkMeta(full);
           if (!chk.ok) bad.push({ file: ent.name, reason: chk.reason });
         }
       }
@@ -187,8 +192,10 @@ export function checkStaleResidue({ dir, rootDir, expectedRunId, expectedFingerp
   }
   return bad.length ? fail(gate, `检测到 ${bad.length} 个残留`, { bad }) : pass(gate, { expectedRunId });
 }
-export function checkMustPassPresent(rubric, { allowedMetrics = DEFAULT_ALLOWED_MUST_PASS_METRICS } = {}) {
+export function checkMustPassPresent(rubric, opts) {
+  const { allowedMetrics = DEFAULT_ALLOWED_MUST_PASS_METRICS } = asObj(opts);
   const gate = 'reference_only_missing_must_pass';
+  if (typeof allowedMetrics?.has !== 'function') return fail(gate, 'allowedMetrics 非法');
   const hasBlend = o => Object.keys(o).find(k => BLENDED.has(k));
   if (!isObj(rubric) || hasBlend(rubric)) return fail(gate, 'rubric 非法或含混算总分键');
   const raw = rubric.mustPass;
@@ -295,9 +302,8 @@ export function inspectExrBuffer(buf, { requiredChannels = ['R', 'G', 'B'], forb
   }
   return { ok: true, width: dw.width, height: dw.height, codec, chunkCount, channels };
 }
-export function checkCorruptOrIllegalExr({
-  filePath, buffer, rootDir, requiredChannels = ['R', 'G', 'B'], forbidLossy = true,
-} = {}) {
+export function checkCorruptOrIllegalExr(opts) {
+  const { filePath, buffer, rootDir, requiredChannels = ['R', 'G', 'B'], forbidLossy = true } = asObj(opts);
   const gate = 'corrupt_or_illegal_exr';
   const inspect = b => {
     const res = inspectExrBuffer(b, { requiredChannels, forbidLossy });
@@ -311,21 +317,21 @@ export function checkCorruptOrIllegalExr({
   });
   return r.ok ? inspect(r.buf) : fail(gate, `EXR 不可读取：${r.reason}`, { reason: r.reason });
 }
-export function checkMidRunExit({
-  exitCode, signal = null, timedOut = false, completed = true, stage = 'render',
-} = {}) {
+export function checkMidRunExit(opts) {
+  const { exitCode, signal = null, timedOut = false, completed = true, stage = 'render' } = asObj(opts);
   const gate = 'mid_run_nonzero_exit';
   if (timedOut === true) return fail(gate, `${stage} 超时`, { stage }, 124);
   if (signal !== null && signal !== undefined && signal !== '') return fail(gate, `${stage} 信号`, { signal }, 1);
   if (completed !== true) return fail(gate, `${stage} 未完成`, { stage });
   return Number.isInteger(exitCode) && exitCode === 0 ? pass(gate, { stage }) : fail(gate, `${stage} 非0`, {}, 1);
 }
-export function evaluateNegativeGates(input = {}) {
+export function evaluateNegativeGates(input) {
+  const cfg = asObj(input);
   const results = [
-    checkMissingArtifactOrFrame(input.artifact), checkZeroOrSkippedSamples(input.samples),
-    checkMissingRuntimeOrGpu(input.runtime), checkStaleResidue(input.residue),
-    checkMustPassPresent(input.rubric, input.rubricOptions), checkCorruptOrIllegalExr(input.exr),
-    checkMidRunExit(input.process),
+    checkMissingArtifactOrFrame(cfg.artifact), checkZeroOrSkippedSamples(cfg.samples),
+    checkMissingRuntimeOrGpu(cfg.runtime), checkStaleResidue(cfg.residue),
+    checkMustPassPresent(cfg.rubric, cfg.rubricOptions), checkCorruptOrIllegalExr(cfg.exr),
+    checkMidRunExit(cfg.process),
   ];
   const first = results.find(r => !r.ok) ?? null;
   const failed = results.filter(r => !r.ok).length;
