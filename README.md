@@ -244,9 +244,9 @@ npm run comp:scan        # 扫描凭据、本机路径与许可边界
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/wonderx-x-icon-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/brand/wonderx-x-icon-light.svg" />
-  <img src="docs/brand/wonderx-x-icon-dark.svg" alt="WonderX" width="26" />
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/wonderx-w-icon-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/brand/wonderx-w-icon-light.svg" />
+  <img src="docs/brand/wonderx-w-icon-dark.svg" alt="WonderX" width="26" />
 </picture>
 
 <sub>万有戏（上海）文化科技有限公司 · WonderX<br>上海市松江区车墩镇车嘉路179号上影昊浦智慧产业社区D栋 万有戏 · <a href="https://wonderx.video">wonderx.video</a> · <a href="mailto:hi@wonderx.video">hi@wonderx.video</a><br>万物有戏，各有知音</sub>

@@ -244,9 +244,9 @@ Every PR runs `.github/workflows/ci.yml` (unit tests, repo conventions, GPU-free
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/wonderx-x-icon-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/brand/wonderx-x-icon-light.svg" />
-  <img src="docs/brand/wonderx-x-icon-dark.svg" alt="WonderX" width="26" />
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/wonderx-w-icon-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/brand/wonderx-w-icon-light.svg" />
+  <img src="docs/brand/wonderx-w-icon-dark.svg" alt="WonderX" width="26" />
 </picture>
 
 <sub>WonderX · 万有戏（上海）文化科技有限公司<br>Building D, Shanghai Film Haopu Smart Industry Community, 179 Chejia Road, Chedun Town, Songjiang District, Shanghai · <a href="https://wonderx.video">wonderx.video</a> · <a href="mailto:hi@wonderx.video">hi@wonderx.video</a><br>Every story finds its listener.</sub>
