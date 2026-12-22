@@ -152,10 +152,15 @@ function waitForDevToolsWs(child, timeoutMs) {
     child.once('close', (code) => done(reject, lookdevError('DRIVER_FAILED', `chromium exited before DevTools ready (code=${code})`)));
   });
 }
+export function buildChromiumLaunchArgs(profileDir, { isRoot = typeof process.getuid === 'function' && process.getuid() === 0 } = {}) {
+  return ['--headless=new', '--disable-gpu-sandbox', ...(isRoot ? ['--no-sandbox'] : []), '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0', `--user-data-dir=${profileDir}`, 'about:blank'];
+}
 async function resolveCdpWsUrl(endpoint, timeoutMs, fetchImpl) {
   const u = assertUrl(endpoint, ['http:', 'https:', 'ws:', 'wss:']);
   if ((u.protocol === 'ws:' || u.protocol === 'wss:') && !u.pathname.includes('/devtools/browser/')) return u.href;
-  const httpBase = u.protocol === 'ws:' || u.protocol === 'wss:' ? `${u.protocol === 'wss:' ? 'https:' : 'http:'}//${u.host}` : u.href.replace(/\/+$/, '');
+  const httpBase = u.protocol === 'ws:' || u.protocol === 'wss:'
+    ? `${u.protocol === 'wss:' ? 'https:' : 'http:'}//${u.host}`
+    : `${u.origin}${u.pathname.replace(/\/json(?:\/(?:version|list|protocol))?\/?$/i, '').replace(/\/+$/, '')}`;
   const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), timeoutMs); t.unref?.();
   try {
     const res = await fetchImpl(`${httpBase}/json/list`, { signal: ctrl.signal });
@@ -215,7 +220,7 @@ function connectCdp(wsUrl, timeoutMs, WebSocketImpl) {
     ws.addEventListener('close', () => { const e = lookdevError('DRIVER_FAILED', 'CDP WebSocket closed unexpectedly'); if (!opened) { clearTimeout(openTimer); reject(e); } failAll(e); });
   });
 }
-export async function captureWebgpuUrlCdp({ request, chromiumBin, cdpEndpoint, timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl = globalThis.fetch, WebSocketImpl = globalThis.WebSocket }) {
+export async function captureWebgpuUrlCdp({ request, chromiumBin, cdpEndpoint, isRoot, timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl = globalThis.fetch, WebSocketImpl = globalThis.WebSocket }) {
   const baseUrl = assertUrl(request.source, ['http:', 'https:']);
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw lookdevError('INVALID_REQUEST', `timeoutMs must be positive, got ${String(timeoutMs)}`);
   const deadline = Date.now() + timeoutMs;
@@ -225,7 +230,7 @@ export async function captureWebgpuUrlCdp({ request, chromiumBin, cdpEndpoint, t
     const rawWs = cdpEndpoint ? await resolveCdpWsUrl(cdpEndpoint, rem(), fetchImpl) : await (async () => {
       const exe = findChromiumBin(chromiumBin);
       profileDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-lookdev-cdp-')));
-      child = spawn(exe, ['--headless=new', '--disable-gpu-sandbox', '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0', `--user-data-dir=${profileDir}`, 'about:blank'], { shell: false, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
+      child = spawn(exe, buildChromiumLaunchArgs(profileDir, { isRoot }), { shell: false, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
       return resolveCdpWsUrl(await waitForDevToolsWs(child, rem()), rem(), fetchImpl);
     })();
     cdp = await connectCdp(rawWs, rem(), WebSocketImpl);
@@ -255,7 +260,7 @@ export async function captureWebgpuUrlCdp({ request, chromiumBin, cdpEndpoint, t
 export function createDefaultDrivers(opts = {}) {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, ws = opts.workspaceRoot ?? process.cwd(), maxOutputBytes = opts.maxOutputBytes ?? MAX_OUTPUT_BYTES;
   return {
-    webgpu_url: (request) => captureWebgpuUrlCdp({ request, chromiumBin: opts.chromiumBin, cdpEndpoint: opts.cdpEndpoint, timeoutMs, fetchImpl: opts.fetchImpl, WebSocketImpl: opts.WebSocketImpl }),
+    webgpu_url: (request) => captureWebgpuUrlCdp({ request, chromiumBin: opts.chromiumBin, cdpEndpoint: opts.cdpEndpoint, isRoot: opts.isRoot, timeoutMs, fetchImpl: opts.fetchImpl, WebSocketImpl: opts.WebSocketImpl }),
     bob_script: (request) => captureExternalProcessDriver({ request, bin: opts.bobBin, argsBuilder: opts.bobArgsBuilder, timeoutMs, workspaceRoot: ws, maxOutputBytes }),
     blender_py: (request) => captureExternalProcessDriver({ request, bin: opts.blenderBin, argsBuilder: opts.blenderArgsBuilder, timeoutMs, workspaceRoot: ws, maxOutputBytes }),
   };

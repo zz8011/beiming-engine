@@ -25,14 +25,15 @@ import {
   runLookdevCapture,
   validateCaptureRequest,
 } from './index.mjs';
-import { buildExternalDriverArgs } from './drivers.mjs';
+import { buildChromiumLaunchArgs, buildExternalDriverArgs } from './drivers.mjs';
+import { SUPPORTED_PROTOCOL_VERSIONS } from './mcp-server.mjs';
 import { SLOT_HEIGHT, SLOT_WIDTH } from './contact-sheet.mjs';
 
 const PKG_DIR = path.dirname(fileURLToPath(import.meta.url));
 const MCP_SERVER_PATH = path.join(PKG_DIR, 'mcp-server.mjs');
 const INDEX_URL = new URL('./index.mjs', import.meta.url).href;
 const NAME_FILTERED = process.execArgv.some((a) => /^--test-(name|skip)-pattern/.test(a));
-const POS_SAMPLES = ['POS-CDP-MOCK', 'POS-EXT-BOB', 'POS-EXT-BLENDER', 'POS-MCP-NDJSON', 'POS-MCP-CONTENT-LENGTH', 'POS-S2A-P2-CLOSURE', 'POS-SYMLINKED-TMPDIR-5X'];
+const POS_SAMPLES = ['POS-CDP-MOCK', 'POS-CDP-DISCOVERY-NORMALIZE', 'POS-CHROMIUM-ROOT-SANDBOX', 'POS-EXT-BOB', 'POS-EXT-BLENDER', 'POS-MCP-NDJSON', 'POS-MCP-CONTENT-LENGTH', 'POS-S2A-P2-CLOSURE', 'POS-SYMLINKED-TMPDIR-5X'];
 const NEG_SAMPLES = [
   'NEG-DRV-1-UNAVAILABLE-AND-MISSING-CHANNEL',
   'NEG-DRV-2-TIMEOUT-KILL',
@@ -43,6 +44,7 @@ const NEG_SAMPLES = [
   'NEG-DRV-7-GATE-BOUNDS-AND-CHANNEL-FILTER',
   'NEG-CDP-NO-PAGE-TARGET',
   'NEG-CDP-READINESS-TIMEOUT',
+  'NEG-MCP-UNKNOWN-PROTOCOL-VERSION',
 ];
 const posSeen = new Set();
 const negSeen = new Set();
@@ -383,6 +385,7 @@ test('POS-MCP-NDJSON: real stdio subprocess handles initialize, notification, to
       const init = await client.next();
       assert.equal(init.mode, 'ndjson');
       assert.equal(init.msg.result.serverInfo.name, 'beiming-lookdev-loop');
+      assert.equal(init.msg.result.protocolVersion, '2024-11-05');
 
       client.sendNdjson(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }));
       client.sendNdjson(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }));
@@ -429,6 +432,7 @@ test('POS-MCP-CONTENT-LENGTH: real stdio subprocess supports Content-Length with
       const init = await client.next();
       assert.equal(init.mode, 'content-length');
       assert.equal(init.msg.id, 10);
+      assert.equal(init.msg.result.protocolVersion, SUPPORTED_PROTOCOL_VERSIONS[0]);
 
       client.sendFramed(JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'lookdev_capture', arguments: { target_type: 'bob_script', source: 'scenes/cl.bob', camera_rig_id: 'CL-01' } } }));
       const call = await client.next();
@@ -799,4 +803,47 @@ test('NEG-CDP-READINESS-TIMEOUT: load or readiness timeout fails closed without 
     assert.ok(!cdpReady.methods.includes('Page.captureScreenshot'));
     negSeen.add('NEG-CDP-READINESS-TIMEOUT');
   } finally { await cdpReady.close(); }
+});
+
+test('POS-CHROMIUM-ROOT-SANDBOX: --no-sandbox is added only when isRoot is true', () => {
+  const rootArgs = buildChromiumLaunchArgs('mock-profile', { isRoot: true });
+  const userArgs = buildChromiumLaunchArgs('mock-profile', { isRoot: false });
+  assert.ok(rootArgs.includes('--no-sandbox'));
+  assert.ok(rootArgs.includes('--user-data-dir=mock-profile'));
+  assert.ok(!userArgs.includes('--no-sandbox'));
+  assert.ok(userArgs.includes('--disable-gpu-sandbox'));
+  posSeen.add('POS-CHROMIUM-ROOT-SANDBOX');
+});
+
+test('POS-CDP-DISCOVERY-NORMALIZE: standard /json/version, /json, /json/list, /json/protocol endpoints resolve page WS', async () => {
+  const cdp = await startMockCdpServer();
+  try {
+    for (const suffix of ['/json/version', '/json', '/json/', '/json/list', '/json/protocol']) {
+      const frames = await captureWebgpuUrlCdp({
+        request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/scene', camera_rig_id: 'DISC-01', channels: ['beauty'] },
+        cdpEndpoint: `${cdp.endpoint}${suffix}`,
+        timeoutMs: 3000,
+      });
+      assert.equal(frames.beauty.width, 64);
+    }
+    posSeen.add('POS-CDP-DISCOVERY-NORMALIZE');
+  } finally { await cdp.close(); }
+});
+
+test('NEG-MCP-UNKNOWN-PROTOCOL-VERSION: unsupported or non-string initialize protocolVersion negotiates to server default', async () => {
+  await withTmpCwd(async (tmp) => {
+    const client = spawnMcpClient({}, tmp);
+    try {
+      for (const [id, pv] of [[1, '1999-01-01'], [2, ''], [3, 20250326], [4, null]]) {
+        client.sendNdjson(JSON.stringify({ jsonrpc: '2.0', id, method: 'initialize', params: { protocolVersion: pv } }));
+        const resp = await client.next();
+        assert.equal(resp.msg.id, id);
+        assert.equal(resp.msg.result.protocolVersion, SUPPORTED_PROTOCOL_VERSIONS[0]);
+        assert.notEqual(resp.msg.result.protocolVersion, '1999-01-01');
+      }
+      client.sendNdjson(JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'initialize', params: { protocolVersion: '2025-03-26' } }));
+      assert.equal((await client.next()).msg.result.protocolVersion, '2025-03-26');
+      negSeen.add('NEG-MCP-UNKNOWN-PROTOCOL-VERSION');
+    } finally { await client.close(); }
+  });
 });

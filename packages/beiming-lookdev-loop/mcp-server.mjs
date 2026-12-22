@@ -7,6 +7,8 @@ import { pathToFileURL } from 'node:url';
 import { runLookdevCapture, SCHEMA_PATH, validateCaptureRequest } from './drivers.mjs';
 
 const MAX_MESSAGE_BYTES = 1024 * 1024;
+export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze(['2025-03-26', '2024-11-05']);
+const DEFAULT_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0];
 const ALLOWED_INPUT_KEYS = new Set(['target_type', 'source', 'camera_rig_id', 'channels', 'previous_sheet_path', 'output_path', 'thresholds']);
 const jsonRpcOk = (id, result) => ({ jsonrpc: '2.0', id, result });
 const jsonRpcErr = (id, code, message, data) => ({ jsonrpc: '2.0', id: id ?? null, error: data === undefined ? { code, message } : { code, message, data } });
@@ -39,7 +41,7 @@ export async function handleMcpMessage(msg, { toolSpec, drivers = null, driverOp
   const hasId = Object.prototype.hasOwnProperty.call(msg, 'id');
   if (!hasId) return null; // notification (e.g. notifications/initialized)
   const { id, method, params } = msg;
-  if (method === 'initialize') return jsonRpcOk(id, { protocolVersion: typeof params?.protocolVersion === 'string' && params.protocolVersion ? params.protocolVersion : '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'beiming-lookdev-loop', version: '0.1.0' } });
+  if (method === 'initialize') return jsonRpcOk(id, { protocolVersion: typeof params?.protocolVersion === 'string' && SUPPORTED_PROTOCOL_VERSIONS.includes(params.protocolVersion) ? params.protocolVersion : DEFAULT_PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: { name: 'beiming-lookdev-loop', version: '0.1.0' } });
   if (method === 'ping') return jsonRpcOk(id, {});
   if (method === 'tools/list') return jsonRpcOk(id, { tools: [toolSpec ?? loadToolSchema()] });
   if (method === 'tools/call') {
