@@ -321,6 +321,9 @@ test('gate 5: deterministic whitelist rejects learned judges, blended scores, an
   assert.equal(checkMustPassPresent({ mustPass: [{ metric: 'ssim', actual: 0.99, threshold: 0.95, lane: 'reference' }] }).ok, false);
   assert.equal(checkMustPassPresent({ mustPass: { psnr_db: { actual: 41, threshold: 40, op: '>=' }, dof_preserved: true } }).ok, true);
   assert.equal(checkMustPassPresent({ mustPass: { dof_preserved: true, ssim: { actual: 0.5, threshold: 0.9 } } }).ok, false);
+  for (const badOp of ['toString', 'valueOf', 'constructor', '__proto__']) {
+    assert.equal(checkMustPassPresent({ mustPass: [{ metric: 'ssim', op: badOp, actual: 0.1, threshold: 0.9 }] }).ok, false, badOp);
+  }
   assert.equal(DEFAULT_ALLOWED_MUST_PASS_METRICS.has('psnr_db'), true);
 });
 

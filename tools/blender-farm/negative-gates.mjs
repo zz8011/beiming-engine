@@ -28,7 +28,9 @@ const BLENDED = new Set([
   'totalScore', 'total_score', 'combinedScore', 'combined_score',
   'blendedScore', 'blended_score', 'overallScore', 'overall_score',
 ]);
-const OPS = { '>=': (a, b) => a >= b, '<=': (a, b) => a <= b, '>': (a, b) => a > b, '<': (a, b) => a < b };
+const OPS = Object.freeze(Object.assign(Object.create(null), {
+  '>=': (a, b) => a >= b, '<=': (a, b) => a <= b, '>': (a, b) => a > b, '<': (a, b) => a < b,
+}));
 const NOFOLLOW = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const asObj = v => (isObj(v) ? v : {});
@@ -224,7 +226,8 @@ export function checkMustPassPresent(rubric, opts) {
     if (hasP && s.passed !== true) return fail(gate, `布尔判定未通过：${m}`);
     const op = s.op ?? '>=';
     const numOk = typeof s.actual === 'number' && typeof s.threshold === 'number'
-      && Number.isFinite(s.actual) && Number.isFinite(s.threshold) && Boolean(OPS[op]);
+      && Number.isFinite(s.actual) && Number.isFinite(s.threshold)
+      && typeof op === 'string' && Object.hasOwn(OPS, op);
     if (hasN && (!numOk || !OPS[op](s.actual, s.threshold))) return fail(gate, `指标未达标：${m}`, { op });
   }
   return pass(gate, { count: rows.length });
