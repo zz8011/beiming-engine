@@ -199,36 +199,63 @@ export function decodePngToRgb16(input, options = {}) {
   return { width, height, data: out, hasAlpha, bitDepth, colorType };
 }
 
+function parsePamFrames(buf, width, height, frameCount) {
+  const frameBytes = width * height * 6, sampleCount = width * height * 3, frames = [];
+  let offset = 0;
+  while (offset < buf.length) {
+    if (frames.length >= frameCount) throw fail('FFMPEG_FRAME_COUNT_MISMATCH', `unexpected trailing data after ${frameCount} PAM frame(s)`);
+    if (buf.subarray(offset, offset + 3).toString('ascii') !== 'P7\n') throw fail('FFMPEG_FAILED', `invalid PAM header magic at byte ${offset}`);
+    const endIdx = buf.indexOf('ENDHDR\n', offset + 3, 'ascii');
+    if (endIdx < 0 || endIdx - offset > 512) throw fail('FFMPEG_FAILED', `missing or oversized PAM ENDHDR at byte ${offset}`);
+    const hdr = {};
+    for (const line of buf.subarray(offset + 3, endIdx).toString('ascii').split('\n')) {
+      if (!line) continue;
+      const m = /^([A-Z]+)\s+(\S+)$/.exec(line);
+      if (!m || m[1] in hdr) throw fail('FFMPEG_FAILED', `malformed or duplicate PAM header line: ${line}`);
+      hdr[m[1]] = m[2];
+    }
+    const w = Number(hdr.WIDTH), h = Number(hdr.HEIGHT), depth = Number(hdr.DEPTH), maxval = Number(hdr.MAXVAL);
+    if (!Number.isInteger(w) || !Number.isInteger(h) || w !== width || h !== height) {
+      throw fail('FFMPEG_DIMENSION_MISMATCH', `PAM frame ${frames.length} dimensions ${hdr.WIDTH}x${hdr.HEIGHT} != expected ${width}x${height}`);
+    }
+    if (depth !== 3 || maxval !== 65535 || hdr.TUPLTYPE !== 'RGB') {
+      throw fail('FFMPEG_FAILED', `unsupported PAM format DEPTH=${hdr.DEPTH} MAXVAL=${hdr.MAXVAL} TUPLTYPE=${hdr.TUPLTYPE}`);
+    }
+    offset = endIdx + 7;
+    if (buf.length - offset < frameBytes) throw fail('FFMPEG_FAILED', `truncated PAM frame ${frames.length} payload`);
+    const data = new Uint16Array(sampleCount);
+    for (let i = 0; i < sampleCount; i++) data[i] = buf.readUInt16BE(offset + i * 2);
+    frames.push({ width, height, data, hasAlpha: false });
+    offset += frameBytes;
+  }
+  if (frames.length !== frameCount) throw fail('FFMPEG_FRAME_COUNT_MISMATCH', `expected ${frameCount} PAM frame(s), got ${frames.length}`);
+  return frames;
+}
+
 export function decodeMediaToRgb16ViaFfmpeg(filePath, options = {}) {
   const maxPixels = assertMaxPixels(options.maxPixels);
-  const width = assertPosInt(options.width, 'width', maxPixels);
-  const height = assertPosInt(options.height, 'height', maxPixels);
+  const width = assertPosInt(options.width, 'width', maxPixels), height = assertPosInt(options.height, 'height', maxPixels);
   if (width * height > maxPixels) throw fail('INVALID_INPUT', `dimensions ${width}x${height} exceed maxPixels=${maxPixels}`);
   const frameCount = assertPosInt(options.frameCount ?? 1, 'frameCount', 10000);
+  const maxInputBytes = assertPosInt(options.maxInputBytes ?? 256 * 1024 * 1024, 'maxInputBytes', 1024 * 1024 * 1024);
   const ffmpegBin = options.ffmpegBin ?? 'ffmpeg';
   if (typeof ffmpegBin !== 'string' || !ffmpegBin.trim() || ffmpegBin.includes('\0')) throw fail('INVALID_INPUT', 'ffmpegBin must be a non-empty string');
   const timeoutMs = options.timeoutMs ?? 30_000;
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw fail('INVALID_INPUT', 'timeoutMs must be positive finite');
-
   const safePath = resolveSafeFilePath(filePath, options.allowedRoot ?? null);
-  const frameBytes = width * height * 6;
-  const expectedBytes = frameBytes * frameCount;
-  if (!Number.isSafeInteger(expectedBytes) || expectedBytes <= 0) throw fail('INVALID_INPUT', 'expected rawvideo byte size overflow');
-  const args = ['-v', 'error', '-nostdin', '-i', safePath, '-frames:v', String(frameCount), '-f', 'rawvideo', '-pix_fmt', 'rgb48le', 'pipe:1'];
-  const proc = spawnSync(ffmpegBin, args, { shell: false, timeout: timeoutMs, maxBuffer: options.maxBuffer ?? (expectedBytes + 1024), encoding: 'buffer' });
+  const st = fs.statSync(safePath);
+  if (!st.isFile() || st.size <= 0 || st.size > maxInputBytes) throw fail('INVALID_INPUT', `media file empty or exceeds maxInputBytes=${maxInputBytes}`);
+  const mediaBuf = fs.readFileSync(safePath);
+  if (!mediaBuf.length || mediaBuf.length > maxInputBytes) throw fail('INVALID_INPUT', `media file empty or exceeds maxInputBytes=${maxInputBytes}`);
+  const frameBytes = width * height * 6, expectedBytes = frameBytes * frameCount;
+  if (!Number.isSafeInteger(expectedBytes) || expectedBytes <= 0) throw fail('INVALID_INPUT', 'expected PAM byte size overflow');
+  const args = ['-v', 'error', '-protocol_whitelist', 'pipe', '-i', 'pipe:0', '-frames:v', String(frameCount), '-f', 'image2pipe', '-vcodec', 'pam', '-pix_fmt', 'rgb48be', 'pipe:1'];
+  const proc = spawnSync(ffmpegBin, args, { input: mediaBuf, shell: false, timeout: timeoutMs, maxBuffer: options.maxBuffer ?? (expectedBytes + frameCount * 256 + 1024), encoding: 'buffer' });
   if (proc.error) throw fail(proc.error.code === 'ENOENT' ? 'FFMPEG_UNAVAILABLE' : 'FFMPEG_FAILED', `ffmpeg failed (${proc.error.code || proc.error.message})`);
   if (proc.signal) throw fail('FFMPEG_FAILED', `ffmpeg terminated by signal ${proc.signal}`);
   if (proc.status !== 0) throw fail('FFMPEG_FAILED', `ffmpeg exited with status ${proc.status}${proc.stderr?.length ? `: ${proc.stderr.toString('utf8').trim().slice(0, 240)}` : ''}`);
-  if (!proc.stdout || proc.stdout.length !== expectedBytes) throw fail('FFMPEG_FAILED', `ffmpeg output size mismatch: expected ${expectedBytes}, got ${proc.stdout?.length ?? 0}`);
-  const frames = [];
-  const sampleCount = width * height * 3;
-  for (let f = 0; f < frameCount; f++) {
-    const base = f * frameBytes;
-    const data = new Uint16Array(sampleCount);
-    for (let i = 0; i < sampleCount; i++) data[i] = proc.stdout.readUInt16LE(base + i * 2);
-    frames.push({ width, height, data, hasAlpha: false });
-  }
-  return frames;
+  if (!proc.stdout?.length) throw fail('FFMPEG_FAILED', 'ffmpeg produced empty PAM output');
+  return parsePamFrames(proc.stdout, width, height, frameCount);
 }
 
 function normalizeFrame(input, options, maxPixels, label) {

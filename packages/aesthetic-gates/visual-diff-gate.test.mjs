@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -288,7 +289,7 @@ test('positive: defect detection (16x16 block shift, sign-flip flicker, far_pixe
   const repWorst = evaluateSequenceVisualDiff16Bit([base, base, base], [cloneFrameWithOffset(base, 100), cloneFrameWithOffset(base, 1500), cloneFrameWithOffset(base, 200)]);
   assert.equal(repWorst.worst_frame_index, 1);
 
-  // Optional ffmpeg rgb48le extraction round-trip (real ffmpeg present in CI/dev host)
+  // Optional ffmpeg PAM rgb48be extraction round-trip (real ffmpeg present in CI/dev host)
   withTempDir('bm-vdiff-ff-', dir => {
     const pngPath = path.join(dir, 'sample16.png');
     const frameData = new Uint16Array(16 * 16 * 3);
@@ -304,6 +305,92 @@ test('positive: defect detection (16x16 block shift, sign-flip flicker, far_pixe
     }
   });
   markPos(1);
+});
+
+test('ffmpeg P1-1 sandbox escape & P1-2 PAM dimension/frameCount fail-closed', () => {
+  const hasFfmpeg = spawnSync('ffmpeg', ['-version'], { shell: false }).status === 0;
+  withTempDir('bm-vdiff-p1-', dir => {
+    const root = path.join(dir, 'root');
+    const outsideSecret = path.join(dir, 'secret.png');
+    fs.mkdirSync(root);
+    const makePattern = (w, h, seed) => {
+      const d = new Uint16Array(w * h * 3);
+      for (let i = 0; i < d.length; i++) d[i] = (i * 197 + seed) & 0xffff;
+      return d;
+    };
+    const secret16 = makePattern(16, 16, 777);
+    const asym16x12 = makePattern(16, 12, 1234);
+    const png32x16 = makePattern(32, 16, 55);
+    const png32x32 = makePattern(32, 32, 99);
+    fs.writeFileSync(outsideSecret, encodePng(16, 16, secret16, { bitDepth: 16, colorType: 2 }));
+
+    const ffconcatPath = path.join(root, 'playlist.ffconcat');
+    fs.writeFileSync(ffconcatPath, 'ffconcat version 1.0\nfile sym.png\n', 'utf8');
+    fs.symlinkSync(outsideSecret, path.join(root, 'sym.png'));
+    const ffconcatAbsPath = path.join(root, 'playlist-abs.ffconcat');
+    fs.writeFileSync(ffconcatAbsPath, `ffconcat version 1.0\nfile ${outsideSecret}\n`, 'utf8');
+
+    const seqPatternPath = path.join(root, 'frame%04d.png');
+    fs.writeFileSync(seqPatternPath, encodePng(16, 16, makePattern(16, 16, 11), { bitDepth: 16, colorType: 2 }));
+    fs.symlinkSync(outsideSecret, path.join(root, 'frame0001.png'));
+
+    const emptyPath = path.join(root, 'empty.png');
+    fs.writeFileSync(emptyPath, Buffer.alloc(0));
+    assert.throws(() => decodeMediaToRgb16ViaFfmpeg(emptyPath, { width: 16, height: 16, allowedRoot: root }), e => e.code === 'INVALID_INPUT');
+    markNeg(2);
+
+    if (!hasFfmpeg) {
+      assert.throws(() => decodeMediaToRgb16ViaFfmpeg(ffconcatPath, { width: 16, height: 16, allowedRoot: root }), e => e.code === 'FFMPEG_UNAVAILABLE');
+      return;
+    }
+
+    // P1-1: real ffmpeg must NOT follow ffconcat (relative symlink OR absolute path) or %04d symlink escape outside allowedRoot
+    assert.throws(
+      () => decodeMediaToRgb16ViaFfmpeg(ffconcatPath, { width: 16, height: 16, frameCount: 1, allowedRoot: root }),
+      e => e instanceof VisualDiffError && e.code === 'FFMPEG_FAILED',
+    );
+    assert.throws(
+      () => decodeMediaToRgb16ViaFfmpeg(ffconcatAbsPath, { width: 16, height: 16, frameCount: 1, allowedRoot: root }),
+      e => e instanceof VisualDiffError && e.code === 'FFMPEG_FAILED',
+    );
+    markNeg(4);
+    // %04d filename must not trigger sequence globbing to read external frame0001.png symlink
+    const seqRes = decodeMediaToRgb16ViaFfmpeg(seqPatternPath, { width: 16, height: 16, frameCount: 1, allowedRoot: root });
+    assert.deepEqual(seqRes[0].data, makePattern(16, 16, 11));
+    assert.notDeepEqual(seqRes[0].data, secret16);
+    // And with frame0001.png symlink targeted directly by a 1-byte %04d stub, pipe:0 fails closed (never falls back to disk)
+    const stubPatternPath = path.join(root, 'stub%04d.png');
+    fs.writeFileSync(stubPatternPath, Buffer.from('not-a-png'));
+    fs.symlinkSync(outsideSecret, path.join(root, 'stub0001.png'));
+    assert.throws(
+      () => decodeMediaToRgb16ViaFfmpeg(stubPatternPath, { width: 16, height: 16, frameCount: 1, allowedRoot: root }),
+      e => e instanceof VisualDiffError && e.code === 'FFMPEG_FAILED',
+    );
+    markNeg(4);
+
+    // P1-2: transposed dimensions & single-frame forged multi-frame MUST fail closed
+    const p16 = path.join(root, 'p16.png');
+    const p32x16 = path.join(root, 'p32x16.png');
+    const p32x32 = path.join(root, 'p32x32.png');
+    const pAsym = path.join(root, 'asym16x12.png');
+    fs.writeFileSync(p16, encodePng(16, 16, secret16, { bitDepth: 16, colorType: 2 }));
+    fs.writeFileSync(p32x16, encodePng(32, 16, png32x16, { bitDepth: 16, colorType: 2 }));
+    fs.writeFileSync(p32x32, encodePng(32, 32, png32x32, { bitDepth: 16, colorType: 2 }));
+    fs.writeFileSync(pAsym, encodePng(16, 12, asym16x12, { bitDepth: 16, colorType: 2 }));
+
+    assert.throws(() => decodeMediaToRgb16ViaFfmpeg(p16, { width: 8, height: 32, allowedRoot: root }), e => e.code === 'FFMPEG_DIMENSION_MISMATCH'); markNeg(6);
+    assert.throws(() => decodeMediaToRgb16ViaFfmpeg(p32x16, { width: 16, height: 32, allowedRoot: root }), e => e.code === 'FFMPEG_DIMENSION_MISMATCH'); markNeg(6);
+    assert.throws(() => decodeMediaToRgb16ViaFfmpeg(p32x32, { width: 16, height: 16, frameCount: 4, allowedRoot: root }), e => e.code === 'FFMPEG_DIMENSION_MISMATCH'); markNeg(6);
+    assert.throws(() => decodeMediaToRgb16ViaFfmpeg(p16, { width: 16, height: 16, frameCount: 4, allowedRoot: root }), e => e.code === 'FFMPEG_FRAME_COUNT_MISMATCH'); markNeg(6);
+
+    // Positive: asymmetric 16x12 16-bit RGB PNG round-trips losslessly through big-endian PAM rgb48be
+    const decodedAsym = decodeMediaToRgb16ViaFfmpeg(pAsym, { width: 16, height: 12, frameCount: 1, allowedRoot: root });
+    assert.equal(decodedAsym.length, 1);
+    assert.equal(decodedAsym[0].width, 16);
+    assert.equal(decodedAsym[0].height, 12);
+    assert.deepEqual(decodedAsym[0].data, asym16x12);
+    markPos(1);
+  });
 });
 
 test('negative 7-class fail-closed matrix', () => {
