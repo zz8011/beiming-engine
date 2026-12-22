@@ -971,3 +971,40 @@ test('BE293-P2-3：useExternal:false 纯内置模式校验 base64 负载合法�
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('V3-S3A：gltf-gate maxWarnings 阈值与 exr-exposure-gate 参数校验及 denominator/nonFiniteCount', () => {
+  const root = makeTempDir('bm-v3-s3a-');
+  try {
+    const gltfPath = path.join(root, 'min.gltf');
+    fs.writeFileSync(gltfPath, JSON.stringify({ asset: { version: '2.0' } }), 'utf8');
+    const warnStub = () => ({ ran: true, errors: [], warnings: [{ code: 'W1', pointer: '/', message: 'w1', source: 'gltf_validator' }], version: 'stub' });
+    assert.equal(validateGltfFile(gltfPath, { runExternal: warnStub }).pass, true);
+    assert.equal(validateGltfFile(gltfPath, { runExternal: warnStub, maxWarnings: 1 }).pass, true);
+    const failWarn = validateGltfFile(gltfPath, { runExternal: warnStub, maxWarnings: 0 });
+    assert.equal(failWarn.pass, false);
+    assert.ok(failWarn.errors.some(e => e.code === 'WARNINGS_EXCEEDED'));
+    assert.throws(() => validateGltfFile(gltfPath, { useExternal: false, maxWarnings: -1 }), RangeError);
+
+    const buf = writeExrFloat32(2, 2, new Float32Array([
+      0.2, 0.2, 0.2, 1, 0.2, 0.2, 0.2, 1,
+      0.2, 0.2, 0.2, 1, 0.2, 0.2, 0.2, 1,
+    ]));
+    const okExr = checkExrExposure(buf);
+    assert.equal(okExr.pass, true);
+    assert.equal(okExr.denominator, 4);
+    assert.equal(okExr.nonFiniteCount, 0);
+    assert.throws(() => checkExrExposure(buf, { highlightThreshold: 0.1, blackThreshold: 0.5 }), RangeError);
+    assert.throws(() => checkExrExposure(buf, { maxHighlightClip: 1.5 }), RangeError);
+    assert.throws(() => checkExrExposure(buf, { maxCrushedBlack: Number.NaN }), RangeError);
+
+    const nanBuf = writeExrFloat32(2, 2, new Float32Array([
+      Number.NaN, 0.2, 0.2, 1, 0.2, 0.2, 0.2, 1,
+      0.2, 0.2, 0.2, 1, 0.2, 0.2, 0.2, 1,
+    ]));
+    const nanExr = checkExrExposure(nanBuf);
+    assert.equal(nanExr.pass, false);
+    assert.equal(nanExr.nonFiniteCount, 1);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

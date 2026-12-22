@@ -372,6 +372,12 @@ export function checkExrExposure(input, options = {}) {
     maxHighlightClip = 0.02,
     maxCrushedBlack = 0.05,
   } = options;
+  if (!Number.isFinite(highlightThreshold) || !Number.isFinite(blackThreshold) || blackThreshold < 0 || highlightThreshold < blackThreshold) {
+    throw new RangeError('highlightThreshold/blackThreshold must be finite numbers with 0 <= blackThreshold <= highlightThreshold');
+  }
+  if (!Number.isFinite(maxHighlightClip) || maxHighlightClip < 0 || maxHighlightClip > 1 || !Number.isFinite(maxCrushedBlack) || maxCrushedBlack < 0 || maxCrushedBlack > 1) {
+    throw new RangeError('maxHighlightClip and maxCrushedBlack must be finite numbers in [0, 1]');
+  }
 
   const img = parseExrBuffer(input);
   const pixelCount = img.width * img.height;
@@ -414,6 +420,13 @@ export function checkExrExposure(input, options = {}) {
   const nan_or_inf_ratio = pixelCount > 0 ? nanOrInf / pixelCount : 0;
 
   const violations = [];
+  if (pixelCount <= 0) {
+    violations.push({
+      code: 'ZERO_PIXELS',
+      ratio: 0,
+      message: 'EXR contains 0 pixels — fail-closed to prevent fake green',
+    });
+  }
   if (nan_or_inf_ratio > 0) {
     violations.push({
       code: 'NON_FINITE_PIXELS',
@@ -444,6 +457,8 @@ export function checkExrExposure(input, options = {}) {
     width: img.width,
     height: img.height,
     pixelCount,
+    denominator: pixelCount,
+    nonFiniteCount: nanOrInf,
     compression: img.compression,
     channels: img.channels,
     highlight_clip_ratio,

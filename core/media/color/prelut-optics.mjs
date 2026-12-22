@@ -7,6 +7,45 @@ import { ColorError } from './view-chain.mjs';
 
 export const FP16_MAX = 65504;
 export const MAX_KERNEL_RADIUS = 256;
+export const FILM_LOOK_STAGE_ORDER = Object.freeze([
+  'sanitize-input',
+  'pre-lut-vignette',
+  'pre-lut-mie-bloom',
+  'pre-lut-halation',
+  'tone-transform',
+  'post-lut-grain',
+  'gate-weave',
+  'output-encode',
+]);
+const POISON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/** 零原型污染的参数覆盖合并器：上层可注入自定义 preset/参数，仅接受 defaults 已声明且类型一致的有限数值或布尔值。 */
+export function resolveOpticalParams(defaults, overrides = {}) {
+  if (!defaults || typeof defaults !== 'object' || Array.isArray(defaults)) {
+    throw new ColorError('usage.bad-argument', 'defaults 必须是纯对象');
+  }
+  if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) {
+    throw new ColorError('usage.bad-argument', 'overrides 必须是纯对象');
+  }
+  for (const k of Object.getOwnPropertyNames(overrides)) {
+    if (POISON_KEYS.has(k) || !Object.hasOwn(defaults, k)) {
+      throw new ColorError('usage.bad-argument', `非法或未知的光学参数键：${k}`);
+    }
+  }
+  const merged = Object.create(null);
+  for (const k of Object.keys(defaults)) {
+    const base = defaults[k];
+    const val = Object.hasOwn(overrides, k) && overrides[k] !== undefined ? overrides[k] : base;
+    if (typeof base === 'number' && (typeof val !== 'number' || !Number.isFinite(val))) {
+      throw new ColorError('usage.bad-argument', `光学参数 ${k} 必须是有限数值`);
+    }
+    if (typeof base === 'boolean' && typeof val !== 'boolean') {
+      throw new ColorError('usage.bad-argument', `光学参数 ${k} 必须是布尔值`);
+    }
+    merged[k] = val;
+  }
+  return Object.freeze(merged);
+}
 const HALATION_DEFAULT_WEIGHTS = Object.freeze([0.74, 0.21, 0.05]);
 const f32View = new Float32Array(1);
 const u32View = new Uint32Array(f32View.buffer);
