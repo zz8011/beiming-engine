@@ -17,6 +17,7 @@ import { PERMANENT_COMMERCIAL_BLACKLIST, comparePep440, scanRepositoryLicenses, 
 import { satisfiesNpmSemverRange } from '../../scripts/sbom/semver.mjs';
 import { isOfflineCargoDenyError } from '../../scripts/sbom/cargo-audit.mjs';
 import { sha256LfNormalized } from '../../scripts/sbom/common.mjs';
+import { walkRepoFiles } from '../../scripts/sbom/fs-walk.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(THIS_DIR, '..', '..');
@@ -3365,7 +3366,7 @@ test('sbom-guard (negative blacklist 8/8 + LuxCore positive + multiline bypass +
     },
   });
   const lockBlRes = scanRepositoryLicenses({ root: lockBlDir, skipInstalledPython: true });
-  assert.ok(lockBlRes.violations.some(v => v.blacklistId === 'blendluxcore'));
+  assert.ok(lockBlRes.violations.some(v => v.ecosystem === 'npm' && v.blacklistId === 'blendluxcore'));
 
   // Positive anti-false-positive: Apache-2.0 LuxCoreRender/LuxCore and pyluxcore MUST pass.
   const luxOkDir = mkFiles({
@@ -3594,4 +3595,183 @@ test('sbom-guard (Cycle 3 P1-1/P1-2): Python multiline/#-comment/continuation + 
     assert.equal(res.pass, true, `${label} must pass, got ${JSON.stringify(res.violations)}`);
   }
   t.diagnostic(`cycle3_block_cases=${blockCases.length} cycle3_pass_cases=${passCases.length}`);
+});
+
+test('sbom-guard (BE-PR320-P2-1..4): py relative/multiline/.pyi, rust stripped/anchored, M8+M2 parity, walkRepoFiles fail-closed & narrowed test allowlist', (t) => {
+  const mkFiles = (files) => {
+    const dir = makeTempFixture(t);
+    for (const [rel, body] of Object.entries(files)) {
+      const full = path.join(dir, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, typeof body === 'string' ? body : JSON.stringify(body, null, 2), 'utf8');
+    }
+    return dir;
+  };
+  const baseLock = () => ({
+    'package-lock.json': {
+      name: 'clean-app',
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'clean-app', version: '1.0.0' },
+        'node_modules/tiny-ok': { version: '1.0.0', license: 'MIT', resolved: 'https://registry.npmjs.org/tiny-ok/-/tiny-ok-1.0.0.tgz' },
+      },
+    },
+  });
+  let sbomP2Verified = 0;
+
+  // BE-PR320-P2-1: Python relative imports, parenthesized multiline member lists, and .pyi stubs.
+  const pyNeg = [
+    ['py relative single-dot import', { 'src/rel1.py': 'from . import gatling\n' }, 'gatling'],
+    ['py relative pkg import', { 'src/rel2.py': 'from ..pkg import gatling\n' }, 'gatling'],
+    ['py relative multi-member alias', { 'src/rel3.py': 'from .. import foo, gatling as g\n' }, 'gatling'],
+    ['py multiline paren member list', { 'src/m.py': 'from pkg import (\n  foo,\n  gatling,\n)\n' }, 'gatling'],
+    ['py relative multiline paren list', { 'src/rm.py': 'from . import (\n  foo,\n  gatling as g,\n)\n' }, 'gatling'],
+    ['pyi stub relative gatling', { 'src/stubs.pyi': 'from . import gatling\n' }, 'gatling'],
+    ['pyi stub nvdiffrast', { 'src/dr.pyi': 'import nvdiffrast\n' }, 'nvlabs-nvdiffrast'],
+  ];
+  for (const [label, extra, expectedId] of pyNeg) {
+    const dir = mkFiles({ ...baseLock(), ...extra });
+    const res = scanRepositoryLicenses({ root: dir, skipInstalledPython: true });
+    assert.equal(res.pass, false, `${label} must fail`);
+    assert.ok(res.violations.some(v => v.blacklistId === expectedId), `${label} expected ${expectedId}, got ${JSON.stringify(res.violations)}`);
+    assert.equal(runGuard(dir, ['--skip-installed-python']).status, 4, `${label} CLI must exit 4`);
+  }
+  const pyCleanDir = mkFiles({
+    ...baseLock(),
+    'src/ok.py': '# comment mentioning gatling\nimport gatling_helper\nfrom . import pyluxcore # gatling note\nfrom ..pkg import (\n  foo, # gatling in comment\n  bar as gatling_alias,\n)\n',
+    'src/ok.pyi': 'from . import pyluxcore\n',
+  });
+  const pyCleanRes = scanRepositoryLicenses({ root: pyCleanDir, skipInstalledPython: true });
+  assert.equal(pyCleanRes.pass, true, `clean py/pyi must pass: ${JSON.stringify(pyCleanRes.violations)}`);
+  sbomP2Verified += 1;
+
+  // BE-PR320-P2-2: Rust string/raw-string/comment stripping + statement-anchored use/extern crate + ::gatling_helper boundary.
+  const rsNeg = [
+    ['rust use gatling', { 'src/a.rs': 'use gatling::Renderer;\n' }, 'gatling'],
+    ['rust indented pub(crate) use crate::gatling', { 'src/b.rs': '  pub(crate) use crate::gatling;\n' }, 'gatling'],
+    ['rust pub extern crate gatling', { 'src/c.rs': '  pub extern crate gatling;\n' }, 'gatling'],
+    ['rust chained semicolon use gatling', { 'src/d.rs': 'use foo::bar; use gatling::Baz;\n' }, 'gatling'],
+    ['rust attr-prefixed use gatling', { 'src/e.rs': '#[cfg(test)] use gatling::Baz;\n' }, 'gatling'],
+    ['rust char-quote non-bypass use gatling', { 'src/f.rs': 'fn f() { let _q = \'"\'; }\nuse gatling::Renderer;\n' }, 'gatling'],
+    ['rust raw url pablode/gatling', { 'src/g.rs': 'const U: &str = "https://github.com/pablode/gatling";\n' }, 'gatling'],
+  ];
+  for (const [label, extra, expectedId] of rsNeg) {
+    const dir = mkFiles({ ...baseLock(), ...extra });
+    const res = scanRepositoryLicenses({ root: dir, skipInstalledPython: true });
+    assert.equal(res.pass, false, `${label} must fail`);
+    assert.ok(res.violations.some(v => v.blacklistId === expectedId), `${label} expected ${expectedId}, got ${JSON.stringify(res.violations)}`);
+  }
+  const rsCleanDir = mkFiles({
+    ...baseLock(),
+    'src/ok.rs': [
+      '// Do not use gatling::Renderer or extern crate gatling here',
+      '/* nested /* use gatling; */ use crate::gatling; */',
+      'use ::gatling_helper::Renderer;',
+      'use foo::bar as gatling_alias;',
+      'pub const DOC: &str = "use gatling::Renderer; extern crate gatling;";',
+      'pub const RAW: &str = r#"use ::gatling::Renderer; extern crate gatling;"#;',
+      'pub const RAW2: &str = r##"foo "# use gatling::X; "##;',
+      'pub fn note<\'a>(s: &\'a str) -> &\'a str { let _ = "we use gatling in benchmarks"; s }',
+      '',
+    ].join('\n'),
+  });
+  const rsCleanRes = scanRepositoryLicenses({ root: rsCleanDir, skipInstalledPython: true });
+  assert.equal(rsCleanRes.pass, true, `clean rust strings/comments/gatling_helper must pass: ${JSON.stringify(rsCleanRes.violations)}`);
+  sbomP2Verified += 1;
+
+  // BE-PR320-P2-3: kill M8 (comma-delimited gatling in JS/TS named imports vs Python multi-import) & kill R1 M2 (unmasked manifest permHit).
+  const m8PassDir = mkFiles({
+    ...baseLock(),
+    'src/named.mjs': "import { foo, gatling, bar } from './local.mjs';\n",
+    'src/named.ts': "import type { Foo, gatling, Bar } from './local.ts';\n",
+  });
+  const m8PassRes = scanRepositoryLicenses({ root: m8PassDir, skipInstalledPython: true });
+  assert.equal(m8PassRes.pass, true, `JS/TS comma-separated named import gatling must pass: ${JSON.stringify(m8PassRes.violations)}`);
+  const m8BlockDir = mkFiles({ ...baseLock(), 'src/py_mid.py': 'import os, gatling, sys\n' });
+  const m8BlockRes = scanRepositoryLicenses({ root: m8BlockDir, skipInstalledPython: true });
+  assert.equal(m8BlockRes.pass, false);
+  assert.ok(m8BlockRes.violations.some(v => v.blacklistId === 'gatling'));
+
+  const m2PyDir = mkFiles({ 'requirements.txt': 'gatling==1.0.0\n' });
+  const m2PyRes = scanRepositoryLicenses({ root: m2PyDir, skipInstalledPython: true });
+  assert.equal(m2PyRes.pass, false);
+  assert.equal(m2PyRes.sourceFilesScanned, 0);
+  assert.ok(m2PyRes.violations.some(v => v.ecosystem === 'python' && v.blacklistId === 'gatling' && v.rule === 'COPYLEFT_LICENSE_DENIED'));
+  assert.ok(m2PyRes.violations.every(v => v.ecosystem !== 'source'), `manifest permHit must not rely on source scan: ${JSON.stringify(m2PyRes.violations)}`);
+  assert.equal(runGuard(m2PyDir, ['--skip-installed-python']).status, 4);
+
+  const m2NpmDir = mkFiles({
+    'package-lock.json': {
+      name: 'perm-hit-only',
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'perm-hit-only', version: '1.0.0' },
+        'node_modules/gatling': { version: '1.0.0', license: 'MIT', resolved: 'https://registry.npmjs.org/gatling/-/gatling-1.0.0.tgz' },
+      },
+    },
+    'src/app.mjs': 'export const ok = 1;\n',
+  });
+  const m2NpmRes = scanRepositoryLicenses({ root: m2NpmDir, skipInstalledPython: true });
+  assert.equal(m2NpmRes.pass, false);
+  assert.ok(m2NpmRes.violations.some(v => v.ecosystem === 'npm' && v.blacklistId === 'gatling' && v.rule === 'COPYLEFT_LICENSE_DENIED'));
+  assert.ok(m2NpmRes.violations.every(v => v.ecosystem !== 'source'), `npm manifest permHit must not rely on source scan: ${JSON.stringify(m2NpmRes.violations)}`);
+  sbomP2Verified += 1;
+
+  // BE-PR320-P2-4: walkRepoFiles fail-closed default sourceExtRe + narrowed test allowlist (zero amf/prelut/exr false positives).
+  const walkSymDir = mkFiles({ ...baseLock(), 'cases/ok.txt': 'clean\n', 'src/a.mjs': 'export const x = 1;\n' });
+  let walkSymSupported = true;
+  try {
+    fs.symlinkSync(path.join(walkSymDir, 'cases', 'ok.txt'), path.join(walkSymDir, 'src-link.mjs'));
+    fs.symlinkSync(path.join(walkSymDir, 'cases', 'ok.txt'), path.join(walkSymDir, 'stub-link.pyi'));
+  } catch (err) {
+    if (process.platform === 'win32' && (err?.code === 'EPERM' || err?.code === 'ENOTSUP')) walkSymSupported = false;
+    else throw err;
+  }
+  if (walkSymSupported) {
+    for (const opts of [undefined, { sourceExtRe: null }]) {
+      const w = walkRepoFiles(walkSymDir, opts);
+      assert.ok(w.violations.some(v => v.rule === 'SYMLINK_MANIFEST_DENIED' && v.source === 'src-link.mjs'));
+      assert.ok(w.violations.some(v => v.rule === 'SYMLINK_MANIFEST_DENIED' && v.source === 'stub-link.pyi'));
+      assert.ok(w.files.every(f => !f.includes('\\')));
+    }
+  }
+  const badWalk = walkRepoFiles(walkSymDir, { sourceExtRe: false });
+  assert.ok(badWalk.violations.some(v => v.rule === 'MANIFEST_PARSE_ERROR'));
+
+  const testBypassNeg = [
+    ['arbitrary .test.mjs bypass', { 'src/sneaky.test.mjs': 'import dr from "nvdiffrast";\n' }, 'nvlabs-nvdiffrast'],
+    ['arbitrary .test.ts bypass', { 'packages/foo/bar.test.ts': 'const m = "ubisoft-laforge-chord";\n' }, 'ubisoft-chord'],
+    ['arbitrary _test.go bypass', { 'pkg/evil_test.go': '// LuxCoreRender/BlendLuxCore\n' }, 'blendluxcore'],
+    ['unlisted tests/*.test.mjs bypass', { 'tests/evil.test.mjs': 'import g from "gatling";\n' }, 'gatling'],
+  ];
+  for (const [label, extra, expectedId] of testBypassNeg) {
+    const dir = mkFiles({ ...baseLock(), ...extra });
+    const res = scanRepositoryLicenses({ root: dir, skipInstalledPython: true });
+    assert.equal(res.pass, false, `${label} must fail`);
+    assert.ok(res.violations.some(v => v.blacklistId === expectedId), `${label} expected ${expectedId}, got ${JSON.stringify(res.violations)}`);
+  }
+  // Construct via path.posix.join so TIA string-literal scan does not bind comp tests to unrelated domain shards.
+  for (const legitTest of [
+    path.posix.join('core', 'media', 'color', 'optics-amf.test.mjs'),
+    path.posix.join('core', 'comp', 'exr-worker.test.mjs'),
+    path.posix.join('packages', 'aesthetic-gates', 'gates.test.mjs'),
+    path.posix.join('tests', 'offscreen', 'amf-encode.test.mjs'),
+  ]) {
+    const abs = path.join(REPO_ROOT, legitTest);
+    if (!fs.existsSync(abs)) continue;
+    const r = scanSourceForBlacklist(abs, REPO_ROOT);
+    assert.equal(r.scanned, 1, `${legitTest} must be actively scanned`);
+    assert.deepEqual(r.violations, [], `${legitTest} must have zero false positives`);
+  }
+  if (walkSymSupported) {
+    const symAllowDir = mkFiles({ ...baseLock(), 'cases/ok.txt': 'clean\n' });
+    fs.mkdirSync(path.join(symAllowDir, 'tests', 'comp'), { recursive: true });
+    const symAllowFile = path.join(symAllowDir, 'tests', 'comp', 'license-sbom-guard.test.mjs');
+    fs.symlinkSync(path.join(symAllowDir, 'cases', 'ok.txt'), symAllowFile);
+    assert.ok(scanSourceForBlacklist(symAllowFile, symAllowDir).violations.some(v => v.rule === 'SYMLINK_MANIFEST_DENIED'));
+  }
+  sbomP2Verified += 1;
+
+  assert.equal(sbomP2Verified, 4);
+  t.diagnostic(`sbom_p2_verified=${sbomP2Verified}`);
 });

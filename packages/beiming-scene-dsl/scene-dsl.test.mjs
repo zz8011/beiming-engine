@@ -113,10 +113,13 @@ describe('beiming-scene-dsl schema & token budget', () => {
       'export function buildKunVolumeRibbons(scene)',
       'export function createSceneGraph(scene, renderer)',
       'new THREE.MeshSSSNodeMaterial()',
+      'material.thicknessColorNode = scatterColor;',
+      'material.thicknessScaleNode = subsurfaceScale;',
       'new THREE.VolumeNodeMaterial()',
     ]) {
       assert.ok(tslA.includes(token), `missing expected TSL token: ${token}`);
     }
+    assert.doesNotMatch(tslA, /\.scaleNode\b/);
     assert.doesNotMatch(tslA, /\buniform\s*\(\s*(?:float|vec3|color)\s*\(/);
     const syntax = spawnSync(process.execPath, ['--input-type=module', '--check'], {
       input: tslA,
@@ -149,7 +152,17 @@ export class DirectionalLight {
   }
 }
 export class FogExp2 { constructor(color, density) { calls.fogs.push({ color, density }); this.color = color; this.density = density; } }
-export class MeshSSSNodeMaterial { constructor() { calls.sssMaterials++; } }
+export class MeshSSSNodeMaterial {
+  constructor() {
+    calls.sssMaterials++;
+    this.colorNode = null;
+    this.thicknessNode = null;
+    this.thicknessColorNode = null;
+    this.thicknessScaleNode = null;
+    Object.seal(this);
+  }
+  get useSSS() { return this.thicknessColorNode !== null; }
+}
 export class VolumeNodeMaterial { constructor() { calls.volumeMaterials++; } }
 `, 'utf8');
       fs.writeFileSync(tslMockPath, `
@@ -245,7 +258,10 @@ export const Fn = (fn) => { const w = (...a) => { const res = fn(...a); calls.fn
       assert.equal(graph.heroCharacter.uniforms.gnmExpressions.smile.value, 0.25);
       assert.equal(graph.heroCharacter.material.colorNode.__tslNode, 'mul');
       assert.equal(graph.heroCharacter.material.thicknessNode.__tslUniform, true);
-      assert.equal(graph.heroCharacter.material.scaleNode.__tslUniform, true);
+      assert.equal(graph.heroCharacter.material.thicknessColorNode.__tslUniform, true);
+      assert.equal(graph.heroCharacter.material.thicknessScaleNode.__tslUniform, true);
+      assert.equal(graph.heroCharacter.material.useSSS, true);
+      assert.equal('scaleNode' in graph.heroCharacter.material, false);
       assert.equal(graph.waterCaustics.causticNode().__tslNode, 'mul');
       assert.equal(graph.kunVolumeRibbons.splinePoints.length, baseIr.kun_volume_ribbons.spline_points.length);
       for (const pt of graph.kunVolumeRibbons.splinePoints) {
@@ -271,6 +287,43 @@ export const Fn = (fn) => { const w = (...a) => { const res = fn(...a); calls.fn
       assert.equal(minGraph.waterCaustics.enabled, false);
       assert.equal(minGraph.kunVolumeRibbons.enabled, false);
       assert.equal(minGraph.kunVolumeRibbons.splinePoints.length, 0);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('be-pr324-p2-2: aligns MeshSSSNodeMaterial bindings with real installed Three.js WebGPU runtime', async () => {
+    const THREE = await import('three/webgpu');
+    const probe = new THREE.MeshSSSNodeMaterial();
+    assert.equal('thicknessColorNode' in probe, true);
+    assert.equal('thicknessScaleNode' in probe, true);
+    assert.equal('thicknessNode' in probe, true);
+    assert.equal('colorNode' in probe, true);
+    assert.equal('scaleNode' in probe, false);
+    assert.equal(probe.useSSS, false);
+    const knownKeys = new Set(Object.keys(probe));
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-scene-dsl-three-'));
+    try {
+      const tsl = compileSceneToTsl(makeBaseIr());
+      assert.doesNotMatch(tsl, /\.scaleNode\b/);
+      const rewritten = tsl
+        .replace("from 'three/webgpu';", `from ${JSON.stringify(import.meta.resolve('three/webgpu'))};`)
+        .replace("from 'three/tsl';", `from ${JSON.stringify(import.meta.resolve('three/tsl'))};`);
+      const outPath = path.join(tmp, 'compiled-real-three.mjs');
+      fs.writeFileSync(outPath, rewritten, 'utf8');
+      const mod = await import(pathToFileURL(outPath).href);
+      const scene = new THREE.Scene();
+      const renderer = { toneMappingExposure: null };
+      const graph = mod.createSceneGraph(scene, renderer);
+      const mat = graph.heroCharacter.material;
+      assert.ok(mat instanceof THREE.MeshSSSNodeMaterial);
+      assert.equal(mat.useSSS, true);
+      assert.equal(mat.thicknessColorNode, graph.heroCharacter.uniforms.scatterColor);
+      assert.equal(mat.thicknessScaleNode, graph.heroCharacter.uniforms.subsurfaceScale);
+      assert.equal(mat.thicknessNode, graph.heroCharacter.uniforms.thickness);
+      assert.equal('scaleNode' in mat, false);
+      assert.deepEqual(Object.keys(mat).filter((k) => !knownKeys.has(k)), []);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -310,6 +363,10 @@ export const Fn = (fn) => { const w = (...a) => { const res = fn(...a); calls.fn
       'http://localhost:8080/assets/hall_gi.exr',
       'https://example.com/',
       'https://cdn.example.com/v1/hero~1_a-b.glb',
+      'http://127.0.0.1:8080/assets/hero.glb',
+      'https://example.com:65535/assets/hero.glb',
+      'https://example.com:1/a',
+      'https://a1.1a.1a2.example.com/assets/hero.glb',
     ];
     for (const u of validUris) {
       assert.equal(matchNode(u, giSchema, true), true, `schema rejected valid URI: ${u}`);
@@ -351,14 +408,43 @@ export const Fn = (fn) => { const w = (...a) => { const res = fn(...a); calls.fn
       'http://example.com:/a.glb',
       'http://example.com:123456/a.glb',
       'http://example.com:abc/a.glb',
+      // be-pr324-p2-1: 4 edge-case parity drift classes
+      'https://example.com/a:123',
+      'https://example.com:8080/a:45',
+      'https://example.com:80:80/a',
+      'https://bad_host.example/a.glb',
+      'https://a_b/a.glb',
+      'https://a~b.example/a.glb',
+      'https://../a.glb',
+      'https://a..b/a.glb',
+      'https://.example.com/a.glb',
+      'https://example.com./a.glb',
+      'https://-bad.example/a.glb',
+      'https://bad-.example/a.glb',
+      'http://example.com:65536/a.glb',
+      'http://example.com:99999/a.glb',
+      'http://example.com:0/a.glb',
+      'http://example.com:080/a.glb',
+      'http://999.999.999.999/a.glb',
     ];
     for (const u of invalidUris) {
-      assert.equal(matchNode(u, giSchema, true), false, `schema accepted unsafe URI: ${JSON.stringify(u)}`);
-      assert.equal(matchNode(u, glbSchema, false), false, `schema(no-format) accepted unsafe URI: ${JSON.stringify(u)}`);
+      const schemaFmt = matchNode(u, giSchema, true);
+      const schemaRaw = matchNode(u, glbSchema, false);
+      let runtimeOk = true;
       const ir = makeBaseIr();
       ir.hero_character.glb_uri = u;
-      assert.throws(() => validateSceneIr(ir), { name: 'SceneDslError', code: 'IR_URI' });
+      try { validateSceneIr(ir); } catch (err) {
+        assert.equal(err.name, 'SceneDslError');
+        assert.equal(err.code, 'IR_URI');
+        runtimeOk = false;
+      }
+      assert.equal(schemaFmt, false, `schema accepted unsafe URI: ${JSON.stringify(u)}`);
+      assert.equal(schemaRaw, false, `schema(no-format) accepted unsafe URI: ${JSON.stringify(u)}`);
+      assert.equal(runtimeOk, false, `runtime accepted unsafe URI: ${JSON.stringify(u)}`);
+      assert.equal(schemaFmt, runtimeOk);
+      assert.equal(schemaRaw, runtimeOk);
     }
+    console.log('# scene_dsl_p2_verified=2');
   });
 });
 

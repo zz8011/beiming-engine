@@ -7,7 +7,8 @@ export const MAX_IR_TOKENS = 1200;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const HEX_RE = /^#[0-9a-fA-F]{6}$/, ID_RE = /^[a-zA-Z][a-zA-Z0-9_-]{0,47}$/;
 const TARGET_RE = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/, EXPR_KEY_RE = /^[a-zA-Z][a-zA-Z0-9_.-]{0,47}$/;
-const URI_RE = /^(?:https?:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?\/[A-Za-z0-9._~/-]*|\/?[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*)$/;
+const REL_URI_RE = /^\/?[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
+const HTTP_URI_RE = /^https?:\/\/(?:(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)|(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)*(?:[A-Za-z]|[A-Za-z][A-Za-z0-9-]*[A-Za-z0-9]|[0-9][0-9-]*[A-Za-z](?:[A-Za-z0-9-]*[A-Za-z0-9])?))(?::(?:[1-9]\d{0,3}|[1-5]\d{4}|6[0-4]\d{3}|65[0-4]\d{2}|655[0-2]\d|6553[0-5]))?\/[A-Za-z0-9._~/-]*$/;
 const IDX_RE = /^(?:0|[1-9]\d*)$/, PATCH_OPS = new Set(['add', 'remove', 'replace', 'move', 'copy', 'test']);
 const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
@@ -59,7 +60,10 @@ const hex = (v, label) => (typeof v === 'string' && HEX_RE.test(v)) || fail('IR_
 const bool = (v, label) => typeof v === 'boolean' || fail('IR_TYPE', `${label} must be boolean`);
 const str = (v, re, label) => (typeof v === 'string' && re.test(v) && !v.includes('..')) || fail('IR_INJECTION', `Unsafe string at ${label}`);
 const uri = (v, label) => {
-  if (typeof v !== 'string' || !v.length || v.length > 256 || !URI_RE.test(v)) fail('IR_URI', `Unsafe URI at ${label}`);
+  if (typeof v !== 'string' || !v.length || v.length > 256) fail('IR_URI', `Unsafe URI at ${label}`);
+  const isHttp = HTTP_URI_RE.test(v);
+  if (!isHttp && !REL_URI_RE.test(v)) fail('IR_URI', `Unsafe URI at ${label}`);
+  if (isHttp && !URL.canParse(v)) fail('IR_URI', `Unsafe URI at ${label}`);
   if (v.replace(/^https?:\/\/[^/]+/, '').split('/').includes('..')) fail('IR_URI', `Path traversal at ${label}`);
 };
 const uniqArr = (arr, max, re, label) => {
