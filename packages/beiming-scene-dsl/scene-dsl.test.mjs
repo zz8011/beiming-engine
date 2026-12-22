@@ -367,6 +367,8 @@ export const Fn = (fn) => { const w = (...a) => { const res = fn(...a); calls.fn
       'https://example.com:65535/assets/hero.glb',
       'https://example.com:1/a',
       'https://a1.1a.1a2.example.com/assets/hero.glb',
+      'https://xn--p1ai/assets/hero.glb',
+      'https://1-2-a.example.com/assets/hero.glb',
     ];
     for (const u of validUris) {
       assert.equal(matchNode(u, giSchema, true), true, `schema rejected valid URI: ${u}`);
@@ -443,6 +445,19 @@ export const Fn = (fn) => { const w = (...a) => { const res = fn(...a); calls.fn
       assert.equal(runtimeOk, false, `runtime accepted unsafe URI: ${JSON.stringify(u)}`);
       assert.equal(schemaFmt, runtimeOk);
       assert.equal(schemaRaw, runtimeOk);
+    }
+    // Adversarial long-input linear-time guard on both safeUri regex patterns (strict O(n), zero ReDoS)
+    const relRe = new RegExp(schema.$defs.safeUri.oneOf[0].pattern, 'u');
+    const httpRe = new RegExp(schema.$defs.safeUri.oneOf[1].allOf[0].pattern, 'u');
+    for (const [re, bad] of [
+      [relRe, `/${'a/'.repeat(10000)}!`],
+      [httpRe, `https://${'a-'.repeat(10000)}!`],
+      [httpRe, `https://${'1-'.repeat(10000)}a!`],
+      [httpRe, `https://${'255.255.255.'.repeat(5000)}!`],
+    ]) {
+      const t0 = performance.now();
+      assert.equal(re.test(bad), false);
+      assert.ok(performance.now() - t0 < 200, 'safeUri regex exceeded linear time budget');
     }
     console.log('# scene_dsl_p2_verified=2');
   });
