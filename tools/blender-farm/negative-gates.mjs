@@ -8,6 +8,7 @@ export const NEGATIVE_GATE_CLASSES = Object.freeze([
   'missing_artifact_or_frame', 'all_tests_skipped_or_zero_samples', 'missing_runtime_or_gpu',
   'stale_residue', 'reference_only_missing_must_pass', 'corrupt_or_illegal_exr', 'mid_run_nonzero_exit',
 ]);
+export const DEFAULT_ALLOWED_GPU_BACKENDS = Object.freeze(new Set(['OPTIX', 'CUDA', 'HIP', 'METAL', 'ONEAPI']));
 export const DEFAULT_ALLOWED_MUST_PASS_METRICS = Object.freeze(new Set([
   'wall_clock_sec', 'render_wall_sec', 'tail_latency_sec', 'psnr_db', 'ssim', 'temporal_flicker', 'dis_flicker',
   'hf_spectral_dev_pct', 'frame_count', 'negative_gates_passed', 'license_audit_passed', 'dof_preserved',
@@ -20,7 +21,9 @@ const CODECS = {
 };
 const BAD_FLAGS = [[0x200, 'tiled'], [0x800, 'deep'], [0x1000, 'multipart']];
 const LOSSY = new Set(['PXR24', 'B44', 'B44A', 'DWAA', 'DWAB']);
-const BAD_BACKENDS = new Set(['', 'NONE', 'NULL', 'N/A', 'UNKNOWN', 'UNDEFINED', 'DISABLED']);
+const FORBIDDEN_GPU = Object.freeze(new Set([
+  'CPU', 'SOFTWARE', 'LLVMPIPE', 'NONE', 'NULL', 'N/A', 'UNKNOWN', 'UNDEFINED', 'DISABLED',
+]));
 const RESIDUE_EXTS = new Set(['.exr', '.mp4', '.tmp', '.ckpt', '.state', '.lock', '.json']);
 const META_EXTS = new Set(['.json', '.ckpt', '.state']);
 const SYS_LINKS = new Set(['/tmp', '/var', '/etc', '/home', '/var/run']);
@@ -36,6 +39,7 @@ const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const asObj = v => (isObj(v) ? v : {});
 const isTok = v => typeof v === 'string' && v.length > 0 && !/[/\\\0]/.test(v);
 const norm = p => (process.platform === 'win32' ? p.toLowerCase() : p);
+const normBackend = b => (typeof b === 'string' ? b.trim().toUpperCase() : '');
 const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const fail = (gate, reason, details = {}, exitCode = 4) => (
   { ok: false, gate, exitCode, code: `gate.${gate}`, reason, details }
@@ -152,10 +156,16 @@ export function checkMissingRuntimeOrGpu(opts) {
   };
   const missing = requiredTools.filter(t => !okTool(t));
   if (missing.length) return fail(gate, `缺少工具：${missing.join(', ')}`, { missing });
-  if (!Array.isArray(gpuBackends)) return fail(gate, 'gpuBackends 非法');
-  const valid = gpuBackends.filter(b => typeof b === 'string')
-    .map(b => b.trim().toUpperCase()).filter(b => !BAD_BACKENDS.has(b));
-  return valid.length ? pass(gate, { gpuBackends: valid }) : fail(gate, '无有效 GPU 后端');
+  const { allowedGpuBackends } = asObj(opts);
+  const raw = allowedGpuBackends === undefined ? DEFAULT_ALLOWED_GPU_BACKENDS
+    : Array.isArray(allowedGpuBackends) || allowedGpuBackends instanceof Set ? allowedGpuBackends : null;
+  const list = raw ? Array.from(raw, normBackend) : [];
+  if (!list.length || list.some(b => !b || FORBIDDEN_GPU.has(b))) return fail(gate, 'allowedGpuBackends 非法');
+  const allow = new Set(list);
+  if (!Array.isArray(gpuBackends) || !gpuBackends.length) return fail(gate, 'gpuBackends 非法');
+  const valid = Array.from(gpuBackends, normBackend);
+  if (valid.some(b => !b || FORBIDDEN_GPU.has(b) || !allow.has(b))) return fail(gate, '无有效 GPU 后端');
+  return pass(gate, { gpuBackends: valid });
 }
 export function checkStaleResidue(opts) {
   const { dir, rootDir, expectedRunId, expectedFingerprint = null, fsImpl = fs } = asObj(opts);

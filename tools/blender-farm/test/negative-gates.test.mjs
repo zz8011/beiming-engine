@@ -7,6 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  DEFAULT_ALLOWED_GPU_BACKENDS,
   DEFAULT_ALLOWED_MUST_PASS_METRICS,
   NEGATIVE_GATE_CLASSES,
   checkCorruptOrIllegalExr,
@@ -216,12 +217,70 @@ test('gate 2: zero, skipped, negative, and non-conserved sample counters fail cl
   assert.equal(checkZeroOrSkippedSamples({ totalSamples: 5, passed: 5, skipped: -1, failed: 1 }).ok, false);
 });
 
-test('gate 3: missing tools, throwing probe, and placeholder GPU backends fail closed', () => {
-  assert.equal(checkMissingRuntimeOrGpu({ requiredTools: ['node'], gpuBackends: ['optix'], probeTool: () => '/bin/node' }).ok, true);
-  for (const bad of ['unknown', 'UNKNOWN', ' none ', 'NULL', 'N/A', 'UNDEFINED', 'DISABLED', '']) {
-    const r = checkMissingRuntimeOrGpu({ requiredTools: ['node'], gpuBackends: [bad], probeTool: () => '/bin/node' });
+test('gate 3: missing tools, throwing probe, and non-GPU or invalid GPU backends fail closed', () => {
+  const probe = () => '/bin/node';
+  assert.deepEqual([...DEFAULT_ALLOWED_GPU_BACKENDS], ['OPTIX', 'CUDA', 'HIP', 'METAL', 'ONEAPI']);
+
+  for (const good of [['optix'], [' optix '], ['cuda'], ['HIP'], ['METAL'], ['ONEAPI'], [' optix ', 'cuda']]) {
+    const r = checkMissingRuntimeOrGpu({ requiredTools: ['node'], gpuBackends: good, probeTool: probe });
+    assert.equal(r.ok, true, `backend ${JSON.stringify(good)} must pass`);
+    assert.deepEqual(r.details.gpuBackends, good.map(b => b.trim().toUpperCase()));
+  }
+
+  assert.equal(checkMissingRuntimeOrGpu({
+    requiredTools: ['node'],
+    gpuBackends: ['OPTIX'],
+    allowedGpuBackends: DEFAULT_ALLOWED_GPU_BACKENDS,
+    probeTool: probe,
+  }).ok, true);
+
+  const customOk = checkMissingRuntimeOrGpu({
+    requiredTools: ['node'],
+    gpuBackends: [' vulkan '],
+    allowedGpuBackends: ['vulkan'],
+    probeTool: probe,
+  });
+  assert.equal(customOk.ok, true);
+  assert.deepEqual(customOk.details.gpuBackends, ['VULKAN']);
+  assert.equal(checkMissingRuntimeOrGpu({
+    requiredTools: ['node'],
+    gpuBackends: ['VULKAN'],
+    allowedGpuBackends: new Set(['vulkan']),
+    probeTool: probe,
+  }).ok, true);
+  assert.equal(checkMissingRuntimeOrGpu({
+    requiredTools: ['node'],
+    gpuBackends: ['OPTIX'],
+    allowedGpuBackends: ['VULKAN'],
+    probeTool: probe,
+  }).ok, false);
+
+  const badBackends = [
+    ['CPU'], ['software'], ['LLVMPIPE'], ['  cpu  '], ['CPU', 'LLVMPIPE'], ['OPTIX', 'CPU'],
+    ['UNKNOWN_BACKEND'], ['unknown'], ['UNKNOWN'], [' none '], ['NULL'], ['N/A'], ['UNDEFINED'], ['DISABLED'],
+    [], [''], ['   '], [null], [123], ['OPTIX', ''], ['OPTIX', null], ['OPTIX', 123], new Array(1),
+    null, 'OPTIX', 123,
+  ];
+  for (const bad of badBackends) {
+    const r = checkMissingRuntimeOrGpu({ requiredTools: ['node'], gpuBackends: bad, probeTool: probe });
     assert.equal(r.ok, false, `backend ${JSON.stringify(bad)} must fail`);
   }
+
+  const badAllowlists = [
+    ['CPU'], ['software'], ['LLVMPIPE'], ['  cpu  '], ['OPTIX', 'CPU'], new Set(['CPU']), ['NONE'], ['UNKNOWN'],
+    null, 'OPTIX', 123, {}, { has: () => true }, [], new Set(), [''], ['   '], [null], [123], new Array(1),
+  ];
+  for (const allow of badAllowlists) {
+    const gpu = Array.isArray(allow) && typeof allow[0] === 'string' && allow[0].trim() ? [allow[0]] : ['OPTIX'];
+    const r = checkMissingRuntimeOrGpu({
+      requiredTools: ['node'],
+      gpuBackends: gpu,
+      allowedGpuBackends: allow,
+      probeTool: probe,
+    });
+    assert.equal(r.ok, false, `allowlist ${JSON.stringify(allow)} must fail`);
+  }
+
   assert.equal(checkMissingRuntimeOrGpu({
     requiredTools: ['node'],
     gpuBackends: ['OPTIX'],
