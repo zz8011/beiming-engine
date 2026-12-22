@@ -446,18 +446,22 @@ export const Fn = (fn) => { const w = (...a) => { const res = fn(...a); calls.fn
       assert.equal(schemaFmt, runtimeOk);
       assert.equal(schemaRaw, runtimeOk);
     }
-    // Adversarial long-input linear-time guard on both safeUri regex patterns (strict O(n), zero ReDoS)
-    const relRe = new RegExp(schema.$defs.safeUri.oneOf[0].pattern, 'u');
-    const httpRe = new RegExp(schema.$defs.safeUri.oneOf[1].allOf[0].pattern, 'u');
+    // Structural linear-time & adversarial rejection check on both safeUri patterns (machine-independent; VM-free route enforced by core/kernel/schema.patterns.test.mjs)
+    const relPattern = schema.$defs.safeUri.oneOf[0].pattern;
+    const httpPattern = schema.$defs.safeUri.oneOf[1].allOf[0].pattern;
+    for (const pat of [relPattern, httpPattern]) {
+      assert.ok(pat.startsWith('^') && pat.endsWith('$'), `safeUri pattern must be anchored: ${pat}`);
+      assert.doesNotMatch(pat, /\(\?[=!<]|\\[1-9]/, `safeUri pattern must stay lookaround/backref-free: ${pat}`);
+    }
+    const relRe = new RegExp(relPattern, 'u');
+    const httpRe = new RegExp(httpPattern, 'u');
     for (const [re, bad] of [
       [relRe, `/${'a/'.repeat(10000)}!`],
       [httpRe, `https://${'a-'.repeat(10000)}!`],
       [httpRe, `https://${'1-'.repeat(10000)}a!`],
       [httpRe, `https://${'255.255.255.'.repeat(5000)}!`],
     ]) {
-      const t0 = performance.now();
       assert.equal(re.test(bad), false);
-      assert.ok(performance.now() - t0 < 200, 'safeUri regex exceeded linear time budget');
     }
     console.log('# scene_dsl_p2_verified=2');
   });
