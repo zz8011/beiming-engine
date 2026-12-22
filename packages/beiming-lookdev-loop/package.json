@@ -1,0 +1,21 @@
+{
+  "name": "@beiming/lookdev-loop",
+  "version": "0.1.0",
+  "description": "Zero-dependency multi-camera 2x3 diagnostic Contact Sheet composer, pixel clipping metrics, windowed SSIM diff, and fail-closed MCP schema for LookDev loops (MIT).",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": "./index.mjs",
+    "./png-codec": "./png-codec.mjs",
+    "./contact-sheet": "./contact-sheet.mjs",
+    "./metrics": "./metrics.mjs",
+    "./schema": "./schemas/beiming-lookdev-loop.mcp.schema.json"
+  },
+  "scripts": {
+    "test": "node --test lookdev-loop.test.mjs"
+  }
+}

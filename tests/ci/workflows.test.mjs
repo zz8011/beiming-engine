@@ -315,7 +315,7 @@ test('ci.yml：十四个 job 都在（含路径过滤 filter、Rust 内核 rust 
   assert.deepEqual(ciJobs['env-smoke-matrix'].strategy.matrix, {
     include: [
       { os: 'ubuntu-24.04', runs_on: '["ubuntu-24.04"]' },
-      { os: 'macos-26', runs_on: '${{ needs.filter.outputs.macos_runs_on || \'["macos-26"]\' }}' },
+      { os: 'macos-26', runs_on: '${{ needs.filter.outputs.macos_runs_on || \'["macos-15"]\' }}' },
       { os: 'windows-2025', runs_on: '["windows-2025"]' },
     ],
   }, 'env-smoke-matrix 须用 include 保持三平台 os 名称不变并为 macos-26 接入 filter.outputs.macos_runs_on');
@@ -889,16 +889,18 @@ test('ci.yml：unit-node24 与 render 的各路、golden 和 smoke 并行且互�
 // render、unit-matrix、windows-paths-matrix 与五个纯轻量汇总门的运行器路由（默认关闭，仓库变量分别一键打开，render 支持 false / true / hybrid 三态）：filter 的 id: runner 步骤与它们的 runs-on 共用这几个常量，改 ci.yml 时一起改
 const RENDER_RUNS_ON_EXPR = "needs.filter.outputs.use_isolated_render == 'true' && fromJSON('[\"self-hosted\",\"linux\",\"x64\",\"ci-isolated-cpu\"]') || (needs.filter.outputs.use_isolated_render == 'hybrid' && matrix.runs_on) || 'ubuntu-24.04'";
 const WIN_RUNS_ON_EXPR = "fromJSON(needs.filter.outputs.windows_runs_on || '[\"windows-2025\"]')";
-const MACOS_RUNS_ON_EXPR = "fromJSON(needs.filter.outputs.macos_runs_on || '[\"macos-26\"]')";
+const MACOS_RUNS_ON_EXPR = "fromJSON(needs.filter.outputs.macos_runs_on || '[\"macos-15\"]')";
 const LIGHT_RUNS_ON_EXPR = "fromJSON(needs.filter.outputs.light_runs_on || '[\"ubuntu-24.04\"]')";
 const ISOLATED_LABELS = ['self-hosted', 'linux', 'x64', 'ci-isolated-cpu'];
 const HOSTED_WIN_LABELS = ['windows-2025'];
 const ISOLATED_WIN_LABELS = ['self-hosted', 'windows', 'x64', 'ci-isolated-win'];
 const HOSTED_WIN_JSON = JSON.stringify(HOSTED_WIN_LABELS);
 const ISOLATED_WIN_JSON = JSON.stringify(ISOLATED_WIN_LABELS);
-const HOSTED_MACOS_LABELS = ['macos-26'];
+const HOSTED_MACOS_LABELS = ['macos-15'];
+const HOSTED_MACOS_26_LABELS = ['macos-26'];
 const ISOLATED_MACOS_LABELS = ['self-hosted', 'macOS', 'ARM64', 'ci-isolated-macos'];
 const HOSTED_MACOS_JSON = JSON.stringify(HOSTED_MACOS_LABELS);
+const HOSTED_MACOS_26_JSON = JSON.stringify(HOSTED_MACOS_26_LABELS);
 const ISOLATED_MACOS_JSON = JSON.stringify(ISOLATED_MACOS_LABELS);
 const HOSTED_LIGHT_LABELS = ['ubuntu-24.04'];
 const LIGHT_LABELS = ['self-hosted', 'linux', 'x64', 'ci-light-cpu'];
@@ -911,6 +913,7 @@ const RUNNER_STEP_ENV = {
   ENABLE_ISOLATED_CI_RUNNERS: '${{ vars.ENABLE_ISOLATED_CI_RUNNERS }}',
   ENABLE_ISOLATED_WIN_CI_RUNNERS: '${{ vars.ENABLE_ISOLATED_WIN_CI_RUNNERS }}',
   ENABLE_ISOLATED_MACOS_CI_RUNNER: '${{ vars.ENABLE_ISOLATED_MACOS_CI_RUNNER }}',
+  HOSTED_MACOS_RUNNER: '${{ vars.HOSTED_MACOS_RUNNER }}',
   ENABLE_LIGHT_CI_RUNNER: '${{ vars.ENABLE_LIGHT_CI_RUNNER }}',
   EVENT_NAME: '${{ github.event_name }}',
   FROM_CALL: '${{ inputs.from_call }}',
@@ -952,9 +955,9 @@ test('ci.yml：render、unit-matrix 与 windows-paths-matrix 的运行器路由�
   assert.equal(parsed.jobs.filter.steps.find(s => String(s.uses).startsWith('actions/checkout@')).if, undefined, 'filter 的检出不带条件：任何触发都要跑 classify');
   assert.match(jobs.filter, /\n {8}id: runner\n/);
   const runner = runnerStepOf(parsed);
-  for (const k of ['ENABLE_ISOLATED_CI_RUNNERS', 'ENABLE_ISOLATED_WIN_CI_RUNNERS', 'ENABLE_ISOLATED_MACOS_CI_RUNNER', 'ENABLE_LIGHT_CI_RUNNER', 'PR_HEAD_REPO', 'PR_AUTHOR_ASSOC', 'PR_USER_TYPE', 'GIT_REF', 'REPO_FULL_NAME']) assert.ok(k in runner.env, `runner 步骤的 env 缺 ${k}`);
+  for (const k of ['ENABLE_ISOLATED_CI_RUNNERS', 'ENABLE_ISOLATED_WIN_CI_RUNNERS', 'ENABLE_ISOLATED_MACOS_CI_RUNNER', 'HOSTED_MACOS_RUNNER', 'ENABLE_LIGHT_CI_RUNNER', 'PR_HEAD_REPO', 'PR_AUTHOR_ASSOC', 'PR_USER_TYPE', 'GIT_REF', 'REPO_FULL_NAME']) assert.ok(k in runner.env, `runner 步骤的 env 缺 ${k}`);
   assert.equal(runner.if, undefined, 'runner 步骤不得带 if：每次触发都要给出路由，且排在任何检出之前');
-  // 外部上下文只经 env 进脚本，十个键一个不多一个不少，且不占用平台保留的 GITHUB_* 变量名
+  // 外部上下文只经 env 进脚本，十二个键一个不多一个不少，且不占用平台保留的 GITHUB_* 变量名
   assert.deepEqual(runner.env, RUNNER_STEP_ENV);
   assert.doesNotMatch(Object.keys(runner.env).join(','), /\bGITHUB_/, 'runner 步骤的 env 变量名不得遮蔽平台保留的 GITHUB_*');
   // 不依赖检出：脚本里不碰 git、node 与仓库脚本
@@ -969,7 +972,10 @@ test('ci.yml：render、unit-matrix 与 windows-paths-matrix 的运行器路由�
   assert.equal((runner.run.match(/\btrusted=true\b/g) || []).length, 3, '恰好三处可信来源放行：workflow_dispatch、push main、同仓维护者 PR');
   assert.match(runner.run, /use=false\nuse_unit=false\nif \[ "\$trusted" = "true" \]; then\n\s+if \[ "\$ENABLE_ISOLATED_CI_RUNNERS" = "true" \]; then\n\s+use=true\n\s+use_unit=true\n\s+elif \[ "\$ENABLE_ISOLATED_CI_RUNNERS" = "hybrid" \]; then\n\s+use=hybrid\n\s+fi\nfi\n/);
   assert.match(runner.run, /windows_runs_on='\["windows-2025"\]'\nif \[ "\$ENABLE_ISOLATED_WIN_CI_RUNNERS" = "true" \] && \[ "\$trusted" = "true" \]; then\n\s+windows_runs_on='\["self-hosted","windows","x64","ci-isolated-win"\]'\nfi\n/);
-  assert.match(runner.run, /macos_runs_on='\["macos-26"\]'\nif \[ "\$ENABLE_ISOLATED_MACOS_CI_RUNNER" = "true" \] && \[ "\$trusted" = "true" \]; then\n\s+macos_runs_on='\["self-hosted","macOS","ARM64","ci-isolated-macos"\]'\nfi\n/);
+  assert.match(
+    runner.run,
+    /hosted_macos_runner="\$\{HOSTED_MACOS_RUNNER:-macos-15\}"\ncase "\$hosted_macos_runner" in\n\s+macos-15\|macos-26\) ;;\n\s+\*\)\n\s+printf '::error::HOSTED_MACOS_RUNNER 非法值（仅允许 macos-15 或 macos-26）：%q\\n' "\$hosted_macos_runner"\n\s+exit 1\n\s+;;\nesac\nmacos_runs_on="\[\\"\$hosted_macos_runner\\"\]"\nif \[ "\$ENABLE_ISOLATED_MACOS_CI_RUNNER" = "true" \] && \[ "\$trusted" = "true" \]; then\n\s+macos_runs_on='\["self-hosted","macOS","ARM64","ci-isolated-macos"\]'\nfi\n/,
+  );
   assert.match(runner.run, /light_runs_on='\["ubuntu-24\.04"\]'\nif \[ "\$ENABLE_LIGHT_CI_RUNNER" = "true" \] && \[ "\$trusted" = "true" \]; then\n\s+light_runs_on='\["self-hosted","linux","x64","ci-light-cpu"\]'\nfi\n/);
   // 生产者只会写出精确的小写 false / hybrid / true（runs-on 的 == 不分大小写，靠这里保证不会有 TRUE / HYBRID 之类的大小写变体漏进路由）
   assert.deepEqual([...new Set([...runner.run.matchAll(/\buse=([A-Za-z]*)/g)].map(m => m[1]))].sort(), ['false', 'hybrid', 'true'], 'use 只能被赋成字面量 false / hybrid / true');
@@ -1025,7 +1031,7 @@ test('ci.yml：render、unit-matrix 与 windows-paths-matrix 的运行器路由�
   for (const [value, want] of [[ISOLATED_WIN_JSON, ISOLATED_WIN_LABELS], [HOSTED_WIN_JSON, HOSTED_WIN_LABELS], ['', HOSTED_WIN_LABELS], [undefined, HOSTED_WIN_LABELS]]) {
     assert.deepEqual(evalRunsOn(WIN_RUNS_ON_EXPR, 'windows_runs_on', value), want, `windows_runs_on=${JSON.stringify(value)} 时 windows-paths-matrix 应跑在 ${JSON.stringify(want)}`);
   }
-  for (const [value, want] of [[ISOLATED_MACOS_JSON, ISOLATED_MACOS_LABELS], [HOSTED_MACOS_JSON, HOSTED_MACOS_LABELS], ['', HOSTED_MACOS_LABELS], [undefined, HOSTED_MACOS_LABELS]]) {
+  for (const [value, want] of [[ISOLATED_MACOS_JSON, ISOLATED_MACOS_LABELS], [HOSTED_MACOS_JSON, HOSTED_MACOS_LABELS], [HOSTED_MACOS_26_JSON, HOSTED_MACOS_26_LABELS], ['', HOSTED_MACOS_LABELS], [undefined, HOSTED_MACOS_LABELS]]) {
     assert.deepEqual(evalRunsOn(MACOS_RUNS_ON_EXPR, 'macos_runs_on', value), want, `macos_runs_on=${JSON.stringify(value)} 时 env-smoke (macos-26) 应跑在 ${JSON.stringify(want)}`);
   }
   for (const [value, want] of [[LIGHT_JSON, LIGHT_LABELS], [HOSTED_LIGHT_JSON, HOSTED_LIGHT_LABELS], ['', HOSTED_LIGHT_LABELS], [undefined, HOSTED_LIGHT_LABELS]]) {
@@ -1202,8 +1208,47 @@ test('ci.yml：真实执行 filter 的运行器判定脚本：Linux（false / tr
           : /render → GitHub 托管 ubuntu-24\.04.*unit-shard 固定托管 ubuntu-24\.04/;
       assert.match(r.stdout, wantLinuxLog, `[${label}] 日志要写明 Linux 路由结果`);
       assert.match(r.stdout, wantWin ? /windows-paths → 隔离自托管运行器/ : /windows-paths → GitHub 托管 windows-2025/, `[${label}] 日志要写明 Windows 路由结果`);
-      assert.match(r.stdout, wantMacos ? /env-smoke \(macos-26\) → 隔离自托管运行器（self-hosted,macOS,ARM64,ci-isolated-macos）/ : /env-smoke \(macos-26\) → GitHub 托管 macos-26/, `[${label}] 日志要写明 macOS 路由结果`);
+      assert.match(r.stdout, wantMacos ? /env-smoke \(macos-26\) → 隔离自托管运行器（self-hosted,macOS,ARM64,ci-isolated-macos）/ : /env-smoke \(macos-26\) → GitHub 托管 macos-15/, `[${label}] 日志要写明 macOS 路由结果`);
       assert.match(r.stdout, wantLight ? /light-gates → 独立轻量自托管运行器（self-hosted,linux,x64,ci-light-cpu）/ : /light-gates → GitHub 托管 ubuntu-24\.04/, `[${label}] 日志要写明轻量汇总门路由结果`);
+    }
+    // HOSTED_MACOS_RUNNER 白名单覆写与非法值 fail-closed 负测
+    for (const [label, hostedOverride, isoFlag, wantMacosJson, wantLog] of [
+      ['HOSTED_MACOS_RUNNER 未设默认 macos-15', '', 'false', HOSTED_MACOS_JSON, /env-smoke \(macos-26\) → GitHub 托管 macos-15/],
+      ['HOSTED_MACOS_RUNNER 显式 macos-15', 'macos-15', 'false', HOSTED_MACOS_JSON, /env-smoke \(macos-26\) → GitHub 托管 macos-15/],
+      ['HOSTED_MACOS_RUNNER 显式回切 macos-26', 'macos-26', 'false', HOSTED_MACOS_26_JSON, /env-smoke \(macos-26\) → GitHub 托管 macos-26/],
+      ['HOSTED_MACOS_RUNNER=macos-26 但隔离开关开启且来源可信仍走自托管', 'macos-26', 'true', ISOLATED_MACOS_JSON, /env-smoke \(macos-26\) → 隔离自托管运行器（self-hosted,macOS,ARM64,ci-isolated-macos）/],
+    ]) {
+      const vars = { ...ALLOWED_PR, ENABLE_ISOLATED_MACOS_CI_RUNNER: isoFlag, HOSTED_MACOS_RUNNER: hostedOverride };
+      const env = Object.fromEntries(Object.keys(runner.env).map(k => [k, vars[k] ?? '']));
+      fs.writeFileSync(output, '');
+      const r = spawnSync('bash', ['-c', runner.run], { cwd: tmp, env: { GITHUB_OUTPUT: output, ...env }, encoding: 'utf8' });
+      assert.equal(r.status, 0, `[${label}] 判定步骤不得失败：${r.stdout} ${r.stderr}`);
+      assert.equal(r.stderr, '', `[${label}] 不应有 stderr 输出`);
+      assert.match(fs.readFileSync(output, 'utf8'), new RegExp(`^macos_runs_on=${wantMacosJson.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'), `[${label}] macos_runs_on 路由输出`);
+      assert.match(r.stdout, wantLog, `[${label}] 日志要写明 macOS 路由结果`);
+    }
+    for (const [label, badValue, isoFlag] of [
+      ['macos-latest', 'macos-latest', 'false'],
+      ['macos-14', 'macos-14', 'false'],
+      ['macos-15-large', 'macos-15-large', 'false'],
+      ['ubuntu-24.04', 'ubuntu-24.04', 'false'],
+      ['self-hosted', 'self-hosted', 'false'],
+      ['JSON 数组字符串', '["macos-15"]', 'false'],
+      ['前导空白', ' macos-15', 'false'],
+      ['尾随空白', 'macos-15 ', 'false'],
+      ['全大写', 'MACOS-15', 'false'],
+      ['纯空白', '   ', 'false'],
+      ['换行命令注入', 'macos-15\n::error::injected', 'false'],
+      ['隔离开启时非法值仍 fail-closed', 'macos-99', 'true'],
+    ]) {
+      const vars = { ...ALLOWED_PR, ENABLE_ISOLATED_MACOS_CI_RUNNER: isoFlag, HOSTED_MACOS_RUNNER: badValue };
+      const env = Object.fromEntries(Object.keys(runner.env).map(k => [k, vars[k] ?? '']));
+      fs.writeFileSync(output, '');
+      const r = spawnSync('bash', ['-c', runner.run], { cwd: tmp, env: { GITHUB_OUTPUT: output, ...env }, encoding: 'utf8' });
+      assert.notEqual(r.status, 0, `[${label}] 非法 HOSTED_MACOS_RUNNER 必须 fail-closed 报错退出`);
+      assert.match(r.stdout, /^::error::HOSTED_MACOS_RUNNER 非法值（仅允许 macos-15 或 macos-26）：/m, `[${label}] 须输出 ::error:: 诊断`);
+      assert.equal(r.stdout.trim().split('\n').length, 1, `[${label}] ::error:: 诊断须保持单行防注入`);
+      assert.equal(fs.readFileSync(output, 'utf8'), '', `[${label}] fail-closed 时不得向 GITHUB_OUTPUT 写出任何路由`);
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

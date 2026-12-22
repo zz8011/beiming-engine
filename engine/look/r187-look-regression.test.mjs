@@ -1,18 +1,19 @@
-// S6 回归测试：three r187 的编号图与后期链对 r170 金标准的实渲对拍、冻结金标准、负对照与逐道消融，
-// 以及片段补丁没命中算构建失败（FX22）：node --test engine/look/r187-look-regression.test.mjs
+// S6 回归测试：three r187 的编号图与后期链对 r170 金标准的实渲对拍、冻结金标准、负对照与逐道消融：
+//   node --test engine/look/r187-look-regression.test.mjs
+// FX22 补丁构建回归拆在 engine/look/r187-look-patch-build.test.mjs，单装全链路复验拆在 engine/look/r187-look-single-install.test.mjs，
+// 三者同归 tests-engine-a 由 node --test 并行执行，避免单文件在慢 SwiftShader 上撞 900s 硬上限。
 // 无头 Chromium 不可用时只跳过浏览器用例。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
-import { runR187LookRegression, judgeLookRegression, verifyShaderPatchBuild, compareIdMaps, lookReport, reportMarkdown, auditLookResponse, shootLookPage, lookTopology, NOTES, ID_CHANNEL_TOL } from './r187-look-regression.mjs';
-import { W, H, STAGES, VARIANTS, EXPECT_IDS, IDS, CORRUPTIONS } from './r187-look-regression.scene.mjs';
+import { runR187LookRegression, judgeLookRegression, compareIdMaps, lookReport, reportMarkdown, auditLookResponse, shootLookPage, lookTopology, NOTES, ID_CHANNEL_TOL } from './r187-look-regression.mjs';
+import { W, H, STAGES, VARIANTS, EXPECT_IDS, IDS } from './r187-look-regression.scene.mjs';
 import { thumb, thumbDiff, decodeIds, checkGolden, THUMB_GATE, THUMB_SKIP } from './r187-look-regression.golden.mjs';
 import { loadReference } from '../shade/regression-reference.mjs';
 import { browserOk } from '../../tests/ci/browser.mjs';
@@ -25,7 +26,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const GOLDEN = () => JSON.parse(fs.readFileSync(path.join(ROOT, 'engine/look/r187-look-regression.golden.json'), 'utf8'));
 const POST = ['outline', 'fog', 'bloom', 'grade', 'kuwahara', 'paper', 'vignette', 'grain'];
 const ID_BRANCHES = ['instance', 'shared', 'group', 'cutout', 'cut-uv', 'vertex', 'width', 'alpha', 'soft', 'own', 'false', 'noid'];
-const dual = THREE.REVISION === '170', revisions = dual ? ['170', '187'] : ['187'];
+const dual = THREE.REVISION === '170';
 const browserOnly = { skip: browserOk ? false : '没有无头 Chromium' };
 const stageIds = result => [...(result.pixelMismatch ? [] : STAGES.map(stage => stage.id)), 'same-final'];
 
@@ -306,285 +307,6 @@ test('S6-10 版本门看两张渲染页实际发出的模块请求：绕过 impo
   assert.deepEqual([none.revisions.candidateAddons, none.versionGatePass, none.overallPass], ['?', false, false]);
 });
 
-// ───────── FX22：片段补丁没命中算构建失败 ─────────
-
-test('FX22-1 patchVertex：给了 vertexNormal 钩子而着色器里没有 #include <beginnormal_vertex> 时抛错（以前悄悄不打这段补丁）', () => {
-  const v = THREE.ShaderLib.toon.vertexShader, hook = { vertexNormal: 'objectNormal = normalize( objectNormal );\n' };
-  assert.match(patchVertex(v, hook, {}, 'fx22'), /#include <beginnormal_vertex>\nobjectNormal = normalize\( objectNormal \);/);
-  const inlined = v.replace('#include <beginnormal_vertex>', THREE.ShaderChunk.beginnormal_vertex);   // 上游把这处 #include 展开成原文：three 照常编译
-  assert.throws(() => patchVertex(inlined, hook, {}, 'fx22'), /fx22：着色器锚点缺失「#include <beginnormal_vertex>」/);
-  // 没给这个钩子的不要求有这个锚点（makeDepthMaterial 给阴影深度材质传的就是空的 vertexNormal）
-  assert.equal(patchVertex(inlined, { vertexNormal: '', vertexBegin: 'transformed.x += 1.0;\n' }, {}, 'fx22'), patchVertex(inlined, { vertexBegin: 'transformed.x += 1.0;\n' }, {}, 'fx22'));
-});
-
-test('FX22-2 渲染器只认 patch.js 模块里的记录与机器前缀：patch.js / compose.js 抛的错归到 failure.shader-error（退出码 1），普通文字、页面自己塞的记录一概不归', async () => {
-  const table = () => inject.patchErrors(), thrown = fn => { try { fn(); } catch (e) { return e; } assert.fail('应当抛错'); };
-  // 真抛一遍：消息带机器前缀，名字是 ShaderPatchError，同时记进 patch.js 模块闭包里的补丁错误记录（函数名、缺的锚点、消息）
-  for (const [anchor, text, run] of [
-    ['#include <begin_vertex>', /^\[BEIMING_SHADER_PATCH_ERROR\] s6：着色器锚点缺失「#include <begin_vertex>」（three r170，本模块支持 r170 \/ r187）$/, () => inject('void main() {}', '#include <begin_vertex>', 'x', 'after', 's6')],
-    ['#include <shadowmap_pars_fragment>', /^\[BEIMING_SHADER_PATCH_ERROR\] toon：着色器锚点缺失「#include <shadowmap_pars_fragment>」/, () => quantizeShadow('void main() {}', 'a', 'b', 'toon')],
-    // compose.js 的纸纹变体借 inject 报：同一个错误类、同一份记录（以前自己拼一个同名的错、自己往全局表里记）
-    ['float pp = texture2D(tPaper, gl_FragCoord.xy / uPaperSize).r;', /^\[BEIMING_SHADER_PATCH_ERROR\] compose 纸纹锚点变体对不上了：着色器锚点缺失「float pp = texture2D\(tPaper, gl_FragCoord\.xy \/ uPaperSize\)\.r」（three r170/, () => anchoredFinalFs('void main(){}')],
-  ]) {
-    const before = table().length, err = thrown(run), rec = table().at(-1);
-    assert.match(err.message, new RegExp(text.source.replace('（three r170', `（three r${THREE.REVISION}`)));
-    assert.ok(err.message.startsWith(PATCH_TAG + ' ') && err.name === 'ShaderPatchError');
-    assert.equal(table().length, before + 1, '抛一次记一条');
-    assert.deepEqual(rec, { fn: 'inject', anchor, message: err.message });
-    for (const src of [`Error: ${err.message}\n    at inject (patch.js:26:36)`, `ShaderPatchError: ${err.message}`, [rec], [rec, rec]]) {
-      const e = patchMiss(src, '第 3 帧：'), body = err.message.slice(PATCH_TAG.length + 1);
-      assert.deepEqual([e.code, e.exitCode], ['failure.shader-error', 1]);
-      assert.ok(e.message.startsWith(`第 3 帧：着色器补丁没命中（构建失败）：${body}`) && !e.message.includes('at inject') && !e.message.includes(PATCH_TAG), e.message);
-      assert.equal(e.message.endsWith('（共 2 处）'), Array.isArray(src) && src.length === 2);
-      assert.match(e.hint, /不能用 --allow-gl-errors 放行/);
-    }
-  }
-  // 不带机器前缀的文字不认：作品自己的日志、以前靠中文字样匹配的那几句，都不是补丁没命中
-  for (const text of ['字幕变体对不上了，用默认字幕', 's6：着色器锚点缺失「#include <begin_vertex>」', 'toon：投影量化锚点缺失（three r188）', 'toon：软阴影采样锚点缺失', 'TypeError: x is not a function', undefined, '']) assert.equal(patchMiss(text), null, String(text));
-  assert.equal(patchMiss([]), null, '记录表是空的 = 没出过错');
-  // 记录不看排第几：前面混进空消息、不带机器前缀的，后面真的照样判、只数真的；一条带前缀的都没有就不判
-  const real = table().at(-1), junk = [{ message: '' }, { message: '字幕变体对不上了' }, {}, null];
-  assert.deepEqual([patchMiss([...junk, real])?.code, patchMiss([...junk, real])?.message.includes('（共'), patchMiss([real, ...junk, real])?.message.endsWith('（共 2 处）'), patchMiss(junk)], ['failure.shader-error', false, true, null]);
-  // compose 纸纹变体：注释里先出现同一句原文，替换照样落在生效的那一句上
-  const note = '// float pp = texture2D(tPaper, gl_FragCoord.xy / uPaperSize).r;\n/* uniform vec2 uRes, uPaperSize; */\n';
-  assert.equal(anchoredFinalFs(note + FINAL_FS), note + anchoredFinalFs());
-  // 记录在 patch.js 的模块闭包里，页面代码没有写它的入口：读到的是副本，改它、清它、往以前那个全局符号键上塞合成记录、
-  // 把读出口换掉，都动不到已经记下的，也加不进一条新的
-  const n = table().length, last = table().at(-1), SYM = Symbol.for('beiming.shaderPatchErrors'), had = Object.hasOwn(globalThis, SYM);
-  assert.ok(n >= 3);
-  try {
-    table().length = 0; table().push({ fn: 'x', anchor: 'x', message: 'x' }); table()[n - 1].message = '改掉';
-    (globalThis[SYM] ??= []).push({ fn: 'inject', anchor: 'A', message: `${PATCH_TAG} QA synthetic, no shader call` });
-    assert.throws(() => { 'use strict'; inject.patchErrors = () => []; }, TypeError);
-    assert.throws(() => Object.defineProperty(inject, 'patchErrors', { value: () => [] }), TypeError);
-    assert.deepEqual([table().length, table().at(-1)], [n, last]);
-  } finally { if (!had) delete globalThis[SYM]; }
-  assert.equal(globalThis[SYM], undefined, 'patch.js / compose.js 不再往 globalThis 上挂记录');
-  // 渲染器的读法（在页面里执行）：按页面请求过的模块地址 import 同一个实例；不是 patch.js 的地址不认，加载不了的当没有
-  const here = new URL('../shade/patch.js', import.meta.url).href;
-  assert.deepEqual([isPatchModule(here), isPatchModule('http://127.0.0.1:1/engine/shade/patch.js?v=2'), isPatchModule('http://127.0.0.1:1/engine/shade/toon.js'), isPatchModule('http://127.0.0.1:1/x?f=/shade/patch.js'), isPatchModule('不是地址')], [true, true, false, false, false]);
-  assert.deepEqual(await readPatchErrors({ urls: [here, new URL('./no-such-module.js', import.meta.url).href] }), table());
-  assert.deepEqual([await readPatchErrors({ urls: [] }), await readPatchErrors({ urls: null, re: 'x' })], [[], []]);
-  assert.equal(patchMiss(await readPatchErrors({ urls: [here] })).code, 'failure.shader-error');
-});
-
-test('FX22-2b 登记口：同一个 patch.js 带上 #片段 导入是另一个模块实例，它记的错渲染器靠登记口读到；登记口只补渲染器认下来的地址的 #片段，blob: / data: 地址内容与原文逐字相同才读；登记口换不掉，口令不对读不出', async () => {
-  const here = new URL('../shade/patch.js', import.meta.url).href, source = fs.readFileSync(fileURLToPath(here), 'utf8'), nodeFetch = globalThis.fetch;
-  // 这里没有页面：把登记口直接放到这个进程的 globalThis 上，之后才求值的 patch.js 实例会来登记（上面那个早求值了，不在里面）
-  patchSink({ secret: 's6-key', source });
-  const sink = globalThis.__bmShadePatchSink, frag = here + '#s6-sink', other = await import(frag), main = () => inject.patchErrors();
-  assert.notEqual(other.inject, inject, '带 #片段的地址是另一个模块实例，各记各的');
-  assert.throws(() => other.inject('void main(){}', '#include <nope>', 'x', 'after', 's6-sink'), /s6-sink：着色器锚点缺失「#include <nope>」/);
-  const rec = other.inject.patchErrors();
-  assert.deepEqual(rec.map(r => [r.fn, r.anchor]), [['inject', '#include <nope>']]);
-  assert.deepEqual(await sink.read('s6-key'), [{ url: frag, genuine: null }], '登记的是这个实例自己的模块地址（带着 #片段）');
-  // 渲染器认下来 patch.js 这个地址（这里直接给）之后，登记口补上它带 #片段 的那个实例；同一个实例只读一次
-  assert.deepEqual(await readPatchErrors({ urls: [here], secret: 's6-key' }), [...main(), ...rec]);
-  assert.deepEqual(await readPatchErrors({ urls: [here, frag], secret: 's6-key' }), [...main(), ...rec], '按地址 import 到的是同一个模块实例：只读一次，不翻倍');
-  assert.deepEqual(await readPatchErrors({ urls: [], secret: 's6-key' }), [], '渲染器没认下来的地址，登记了也不读');
-  assert.deepEqual([await readPatchErrors({ urls: [here], secret: 'wrong' }), await readPatchErrors({ urls: [here] }), await sink.read()], [main(), main(), []], '口令不对读不出登记口');
-  // 页面换不掉、删不掉登记口，也清不掉登记过的地址
-  assert.throws(() => { globalThis.__bmShadePatchSink = null; }, TypeError);
-  assert.throws(() => { delete globalThis.__bmShadePatchSink; }, TypeError);
-  assert.throws(() => Object.defineProperty(globalThis, '__bmShadePatchSink', { value: null }), TypeError);
-  assert.throws(() => { sink.read = async () => []; }, TypeError);
-  (await sink.read('s6-key')).length = 0;
-  // 合成的冒充不了：直接塞读出口（单塞、配上真的 patch.js 地址）不收；自造的报错模块（data: / blob:）内容不是 patch.js 的原文，不读，
-  // 页面事后把 fetch 换成「问什么都回原文」也没用；页面没加载过的 …/shade/patch.js 地址不读（渲染器不去 import）；
-  // patch.js 的地址换个 #片段 读到的是一个没出过错的新实例。注销后仍按创建时的 Blob 正文核验。
-  const FAKE = { fn: 'inject', anchor: 'A', message: `${PATCH_TAG} QA synthetic, no shader call` }, fakeCode = `export const inject = { patchErrors: () => [${JSON.stringify(FAKE)}] };`;
-  const data = code => 'data:text/javascript,' + encodeURIComponent(code), blob = code => URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
-  assert.deepEqual((await import(data(fakeCode))).inject.patchErrors(), [FAKE], '这个自造模块 import 得到、也报得出合成记录');
-  const gone = blob(fakeCode), revokedSource = blob(source), unknown = 'blob:' + crypto.randomUUID();
-  const fakes = [data(fakeCode), data(fakeCode + '///shade/patch.js'), blob(fakeCode), gone, unknown, 'data:text/javascript;base64,!'];
-  const genuine = [data(source), 'data:text/javascript;base64,' + Buffer.from(source).toString('base64') + '#instance', blob(source), revokedSource + '#instance'];
-  const unloaded = ['http://127.0.0.1:1/copy/shade/patch.js#alias', new URL('./no-such/shade/patch.js', import.meta.url).href, '不是地址'];
-  URL.revokeObjectURL(gone);
-  URL.revokeObjectURL(revokedSource);
-  sink.recordBlob('wrong', unknown, true);
-  sink.recordBlob('wrong', revokedSource, false);
-  globalThis.fetch = async () => new Response(source);
-  try {
-    for (const args of [[() => [FAKE]], [() => [FAKE], frag], [null], [here + '#s6-forge'], ...[...fakes, ...genuine, ...unloaded].map(u => [u])]) sink.register(...args);
-    assert.deepEqual(await sink.read('s6-key'), [{ url: frag, genuine: null }, { url: here + '#s6-forge', genuine: null },
-      ...fakes.map(url => ({ url, genuine: false })), ...genuine.map(url => ({ url, genuine: true })), ...unloaded.map(url => ({ url, genuine: null }))]);
-    assert.deepEqual(await readPatchErrors({ urls: [here], secret: 's6-key' }), [...main(), ...rec], '合成的一条都没混进来（这里 Node import 不了 blob: 与带裸导入的 data: 模块，认下来的那三个读不出东西）');
-  } finally { globalThis.fetch = nodeFetch; }
-  assert.equal(Object.keys(globalThis).includes('__bmShadePatchSink'), false, '不可枚举');
-});
-
-test('FX22-3 着色器构建矩阵：renderer.compile、look.render、单独的 ID 图同步报错并点名锚点', browserOnly, async t => {
-  const names = Object.keys(CORRUPTIONS);
-  assert.deepEqual(names, ['toon-light', 'toon-begin-vertex', 'toon-beginnormal', 'shadow-return', 'shadow-return-first', 'shadow-param-rename', 'shadow-return-comment', 'shadow-comment-space', 'depth-begin-vertex', 'pcf-kernel']);
-  const res = await verifyShaderPatchBuild({ corruptions: [null, ...names] });
-  assert.deepEqual(res.runs.map(run => run.corrupt), [null, ...names]);
-  const [clean, ...broken] = res.runs;
-  assert.equal(clean.failed, false, `不改时两版三条路径都不该出错：${JSON.stringify(clean.results)}`);
-  assert.deepEqual(clean.results.map(r => [r.revision, r.stages, r.recorded]), revisions.map(rev => [rev, { compile: null, look: null, ids: null }, null]));
-  for (const b of broken) {
-    const c = CORRUPTIONS[b.corrupt];
-    assert.equal(b.failed, true, `${b.corrupt}（${c.what}）：构建应当失败`);
-    assert.deepEqual(b.results.map(r => [r.revision, r.recorded]), revisions.map(rev => [rev, 'failure.shader-error']), `${b.corrupt}：页面把错都接住了，渲染器照样从 patch.js 模块里读到记录`);
-    for (const r of b.results) {
-      assert.deepStrictEqual(Object.keys(r.stages).sort(), ['compile', 'ids', 'look']);
-      for (const [stage, err] of Object.entries(r.stages)) {
-        // 阴影深度材质只在渲阴影时编译：renderer.compile 与单独的 ID 图不碰它，整条后期链（先渲阴影）必须抛
-        if (c.shadowOnly && stage !== 'look') { assert.equal(err, null, `${b.corrupt} r${r.revision} ${stage}`); continue; }
-        assert.ok(err && err.includes(c.anchor), `${b.corrupt} r${r.revision} 的 ${stage} 路径应当抛错并点名「${c.anchor}」，实际：${err}`);
-        assert.ok(err.startsWith(PATCH_TAG + ' s6：'), `报错带机器前缀与材质族的名字：${err}`);
-        assert.equal(patchMiss(err)?.code, 'failure.shader-error');
-      }
-    }
-  }
-  const count = res.runs.flatMap(run => run.results.flatMap(r => Object.keys(r.stages))).length;
-  const expected = res.runs.length * revisions.length * 3;
-  assert.equal(count, expected);
-  t.diagnostic(`${res.topology} FX22 build: ${count}/${expected} stage outcomes`);
-});
-
-// 用正式的出图命令渲夹具影片的第 0 帧：退出码、报错、留没留图
-const stillIn = (dir, t) => {
-  const counts = { 1: 0, 4: 0 };
-  t.after(() => t.diagnostic(`${dual ? 'dual' : 'single'} ${t.name.split(' ')[0]} stills: ${counts[1]} at 1 sample, ${counts[4]} at 4 samples`));
-  return (name, query, ...more) => {
-    const out = path.join(dir, name), r = spawnSync(process.execPath, [path.join(ROOT, 'engine/render/still.mjs'), 'engine/look/fixtures/patch-miss', '--frame', '0', '--size', '320x240', '--out', out, ...(query ? ['--query', query] : []), ...more], { cwd: ROOT, encoding: 'utf8', timeout: 300000 });
-    counts[more.includes('--samples') ? more[more.indexOf('--samples') + 1] : 1]++;
-    return { status: r.status, stderr: r.stderr, png: fs.existsSync(path.join(out, 'f000000.png')), file: path.join(out, 'f000000.png') };
-  };
-};
-
-test('FX22-4 构建命令：夹具影片不改时正常出图；改错一段片段原文后，错误不管从哪里冒出来，渲染器都以非零码退出、点名锚点、不留图', async t => {
-  if ((await run()).skipped) return t.skip((await run()).skipped);
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 's6-fx22-')), still = stillIn(dir, t);
-  try {
-    const ok = still('ok', '');
-    assert.deepEqual([ok.status, ok.png], [0, true], `夹具影片本身要能出图：${ok.stderr}`);
-    const ok187 = still('ok187', 'three=187');   // 夹具换成 r187 那一套（?three=187）
-    assert.deepEqual([ok187.status, ok187.png], [0, true], `夹具影片换成 r187 也要能出图：${ok187.stderr}`);
-    // 作品自己的日志里带着「变体对不上了」这样的字样（console.info / console.warn），与着色器无关：照常出图
-    const chatty = still('chatty', 'log=1');
-    assert.deepEqual([chatty.status, chatty.png], [0, true], `普通日志不能被当成补丁没命中：${chatty.stderr.slice(-400)}`);
-    assert.doesNotMatch(chatty.stderr, /failure\.shader-error/);
-    // 页面往以前那个全局符号键上塞一条合成记录、再往 console.error 打一行带机器前缀的字：记录只认 patch.js 模块闭包里的，着色器没出错就照常出图
-    for (const more of [[], ['--samples', '4']]) {
-      const forge = still('forge' + more.length, 'forge=1', ...more);
-      assert.deepEqual([forge.status, forge.png], [0, true], `页面伪造的记录不能判构建失败（${more.join(' ')}）：${forge.stderr.slice(-400)}`);
-      assert.doesNotMatch(forge.stderr, /failure\.shader-error/);
-    }
-    const light = /错误\[failure\.shader-error\]：.*着色器补丁没命中（构建失败）：s6：着色器锚点缺失「vec3 outgoingLight = reflectedLight\.directDiffuse/;
-    for (const [name, query, want, ...more] of [
-      ['load', 'corrupt=toon-light', light],                                        // 置 READY 之前预热时抛
-      ['frame', 'corrupt=toon-light&when=frame', light],                            // render(t) 里抛
-      ['console', 'corrupt=toon-light&when=console', light],                        // 页面自己接住、只打到控制台
-      ['allow', 'corrupt=toon-light&when=console', light, '--allow-gl-errors'],     // --allow-gl-errors 不放行
-      ['normal', 'corrupt=toon-beginnormal&when=frame', /错误\[failure\.shader-error\]：.*着色器锚点缺失「#include <beginnormal_vertex>」/],
-      ['depth', 'corrupt=depth-begin-vertex&when=frame', /错误\[failure\.shader-error\]：.*着色器锚点缺失「#include <begin_vertex>」/],
-      ['pcf', 'corrupt=pcf-kernel&when=frame', /错误\[failure\.shader-error\]：.*软阴影采样锚点缺失/],
-      ['first', 'corrupt=shadow-return-first&when=frame', /错误\[failure\.shader-error\]：.*投影量化锚点缺失/],          // 几处同名锚点只坏头一处
-      ['swallow', 'corrupt=toon-light&when=swallow', light],                        // 页面接住后什么都不打、照常画回退帧
-      ['swallow-ss', 'corrupt=toon-light&when=swallow', light, '--samples', '4'],   // 同上，走超采样的 GPU 直出路径（lib/yuv.mjs，帧末只调 check()）
-      ['swallow-first', 'corrupt=shadow-return-first&when=swallow', /错误\[failure\.shader-error\]：.*投影量化锚点缺失/],
-      ['rename', 'corrupt=shadow-param-rename&when=frame', /错误\[failure\.shader-error\]：.*投影量化锚点缺失/],          // 头一个 getShadow 的形参连同返回一起改名
-      ['frame-ss', 'corrupt=toon-light&when=frame', light, '--samples', '4'],        // render(t) 里抛，走超采样：同一个错误码（以前这一路是 failure.render-throw）
-      ['swallow-mute', 'corrupt=toon-light&when=swallow&mute=1', light],            // 页面接住、画回退帧，console.error 也被页面静音
-      // 只在 ID 图回调里冒出来的补丁错，页面接住 + 静音 console.error + 超采样（lib/yuv.mjs 的 GPU 直出）：帧落盘之前读同一份致命记录
-      ['id-callback-mute-ss', 'probe=id-callback&when=swallow&mute=1', /错误\[failure\.shader-error\]：.*s6-id-callback：着色器锚点缺失「#include <color_fragment>」/, '--samples', '4'],
-      ['id-callback', 'probe=id-callback', /错误\[failure\.shader-error\]：.*s6-id-callback：着色器锚点缺失「#include <color_fragment>」/],   // 只在 ID 图里冒出来的补丁错
-      // 同上，但出错的 inject 来自 patch.js 的另一个模块实例（地址带 #片段：请求地址里没有它；patch%2Ejs：同一个文件的另一种写法，按路径认不出）：
-      // 错记在那个实例里，渲染器靠登记口照样读到；超采样四个子帧各记一条，读出来正好 4 条（两路读法不重复算）
-      ['id-callback-frag', 'probe=id-callback&when=swallow&mute=1&patch=/engine/shade/patch.js%23calibration', /错误\[failure\.shader-error\]：.*s6-id-callback：着色器锚点缺失「#include <color_fragment>」/],
-      ['id-callback-frag-ss', 'probe=id-callback&when=swallow&mute=1&patch=/engine/shade/patch.js%23calibration', /错误\[failure\.shader-error\]：.*s6-id-callback：着色器锚点缺失「#include <color_fragment>」.*（共 4 处）/, '--samples', '4'],
-      ['id-callback-alias', 'probe=id-callback&when=swallow&mute=1&patch=/engine/shade/patch%252Ejs', /错误\[failure\.shader-error\]：.*s6-id-callback：着色器锚点缺失「#include <color_fragment>」/],
-      ['first-187', 'three=187&corrupt=shadow-return-first&when=swallow', /错误\[failure\.shader-error\]：.*投影量化锚点缺失（three r187）/],   // r187 那一套：五处里只坏头一处
-      // 合法 GLSL、语义没变的改写（头一处返回里夹一段块注释；函数头与返回各用一段块注释顶替空格）：投影块不是对拍过的原文了，两版都判失败
-      // （以前按文本数返回，核过了却漏换头一处，退出码 0、图里头一个 getShadow 的投影没量化）
-      ['comment', 'corrupt=shadow-return-comment&when=swallow', /错误\[failure\.shader-error\]：.*投影量化锚点缺失（three r170）：投影块 shadowmap_pars_fragment 不是对拍过的原文/],
-      ['comment-187', 'three=187&corrupt=shadow-return-comment&when=swallow', /错误\[failure\.shader-error\]：.*投影量化锚点缺失（three r187）/],
-      ['comment-space', 'corrupt=shadow-comment-space&when=swallow', /错误\[failure\.shader-error\]：.*投影量化锚点缺失（three r170）/],
-      ['comment-space-187', 'three=187&corrupt=shadow-comment-space&when=swallow', /错误\[failure\.shader-error\]：.*投影量化锚点缺失（three r187）/, '--samples', '4'],
-    ]) {
-      const r = still(name, query, ...more);
-      assert.equal(r.status, 1, `${name}（${query}）应当以退出码 1 失败，实际 ${r.status}：${r.stderr.slice(-400)}`);
-      assert.match(r.stderr, new RegExp(want.source.replace('（three r170', `（three r${THREE.REVISION}`)), `${name}：报错里要点名缺的锚点`);
-      assert.equal(r.png, false, `${name}：不能留下一张没打补丁的图`);
-    }
-    // render(t) 照常画完、返回之后 4 毫秒才冒出来的补丁错（页面里没等的异步活），页面接住、静音、画回退帧：出帧前那次读记录已经过了，
-    // 截图之后再读一次。要么判失败不留图；要么错冒出来时图已经截完，留下的是没受影响的那一帧。不能留下回退帧（以前单采样退出码 0、留的就是它）
-    const late = still('late', 'late=4&mute=1');
-    assert.ok(late.status === 1 ? !late.png && /错误\[failure\.shader-error\]：.*s6-late：着色器锚点缺失/.test(late.stderr) : late.status === 0 && fs.readFileSync(late.file).equals(fs.readFileSync(ok.file)),
-      `late：退出码 ${late.status}，${late.png ? '留了图' : '没留图'}：${late.stderr.slice(-400)}`);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('FX22-6 CSP 正文核验与同源 iframe Blob：两版在单采样和四倍采样下都执行正式出图命令', async t => {
-  if ((await run()).skipped) return t.skip((await run()).skipped);
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 's6-fx22-')), still = stillIn(dir, t);
-  try {
-    for (const rev of revisions) for (const samples of [1, 4]) {
-      const render = (name, query) => still(`${rev}-${samples}-${name}`, `three=${rev}&${query}`, '--samples', String(samples));
-      await t.test(`r${rev} ×${samples} CSP 下主文档导入同源 iframe 创建的补丁`, () => {
-        const miss = render('frame-blob', 'csp=1&patch=frame-blob&probe=id-callback&when=swallow&mute=1');
-        assert.deepEqual([miss.status, miss.png], [1, false], miss.stderr);
-        assert.match(miss.stderr, /错误\[failure\.shader-error\]：.*s6-id-callback：着色器锚点缺失「#include <color_fragment>」/);
-      });
-      await t.test(`r${rev} ×${samples} CSP 下的健康页`, () => {
-        const clean = render('clean', ''), forge = render('forge', 'csp=1&forge=1&patch=frame-other');
-        assert.deepEqual([clean.status, clean.png], [0, true], clean.stderr);
-        assert.deepEqual([forge.status, forge.png], [0, true], forge.stderr);
-        assert.ok(fs.readFileSync(clean.file).equals(fs.readFileSync(forge.file)), '与同版本、同采样的正常 PNG 逐字节相等');
-      });
-    }
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('FX22-5 构建命令（四审两项与交付前红队四项）：材质参数里的注释、假锚点不把补丁引到不生效的地方；空消息的读出口挡不住真的补丁错，合成的读出口冒充不了补丁错；页面挡住 fetch、换地址加载 patch.js 也读得到', async t => {
-  if ((await run()).skipped) return t.skip((await run()).skipped);
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 's6-fx22-')), still = stillIn(dir, t), same = (a, b) => a.png && fs.readFileSync(a.file).equals(fs.readFileSync(b.file));
-  const fails = (r, want, what) => {
-    assert.equal(r.status, 1, `${what} 应当以退出码 1 失败，实际 ${r.status}：${r.stderr.slice(-400)}`);
-    assert.match(r.stderr, new RegExp('错误\\[failure\\.shader-error\\]：.*' + want.source), `${what}：报错里要点名锚点`);
-    assert.equal(r.png, false, `${what}：不能留图`);
-  };
-  const ID_MISS = /s6-id-callback：着色器锚点缺失「#include <color_fragment>」/;
-  try {
-    for (const rev of revisions) {
-      const three = rev === '187' ? 'three=187&' : '', ok = still('ok' + rev, three.slice(0, -1));
-      assert.deepEqual([ok.status, ok.png], [0, true], `r${rev} 夹具影片本身要能出图：${ok.stderr.slice(-400)}`);
-      // 材质的片元参数里先在注释里提到投影块的 #include（块注释 / 行注释）：补丁落在生效的那一条上，出的图与不带这段参数时逐字节相同
-      // （以前量化过的投影块整段写进注释里，生效的那条 #include 展开成没量化的原版，退出码 0、图是错的）
-      for (const pars of ['block', 'line']) {
-        const r = still(`pars-${pars}-${rev}`, `${three}pars=${pars}`);
-        assert.deepEqual([r.status, same(r, ok)], [0, true], `r${rev} pars=${pars}：要照常出图且与正常帧相同：${r.stderr.slice(-400)}`);
-      }
-      // 写在片元参数的预处理死分支里：钩子文本里的不当锚点，补丁照样落在原来那一条上，图与正常帧相同
-      const dead = still(`pars-dead-${rev}`, `${three}pars=dead`);
-      assert.deepEqual([dead.status, same(dead, ok)], [0, true], `r${rev} pars=dead：要照常出图且与正常帧相同：${dead.stderr.slice(-400)}`);
-      // 片元参数把原来的锚点全盖住、在死分支里另写一套（行续接的注释、three 的 0 次循环展开）：补丁不落进死分支，构建失败或图与正常帧相同
-      for (const pars of ['hide-splice', 'hide-unroll']) {
-        const r = still(`pars-${pars}-${rev}`, `${three}pars=${pars}&when=swallow&mute=1`);
-        assert.ok(r.status === 1 ? !r.png && /错误\[failure\.shader-error\]/.test(r.stderr) : r.status === 0 && same(r, ok), `r${rev} pars=${pars}：退出码 ${r.status}，${r.png ? '留了图' : '没留图'}：${r.stderr.slice(-400)}`);
-      }
-      // 生效的那条被注释掉：没有可打的地方，构建失败
-      fails(still(`pars-off-${rev}`, `${three}pars=off&when=swallow&mute=1`), /着色器锚点缺失「#include <shadowmap_pars_fragment>」/, `r${rev} pars=off`);
-      // HTTP 模块由宿主核验，blob: 和 data: 的源码在页面内核验。三条路径均可在 connect-src 'none' 下读取真实错误。
-      for (const addr of ['/engine/shade/patch.js%23calibration', '/engine/shade//patch.js', 'blob', 'data'])
-        fails(still(`csp-${rev}-${encodeURIComponent(addr)}`, `${three}csp=1&probe=id-callback&when=swallow&mute=1&patch=${addr}`), ID_MISS, `r${rev} csp ${addr}`);
-      for (const more of [[], ['--samples', '4']]) {
-        // 页面先往登记口塞只回空消息的读出口，真的补丁错记在 patch.js#calibration 那个实例里，页面接住、静音、画回退帧：照样判失败，只数真的
-        const junk = still(`junk-${rev}-${more.length}`, `${three}junk=1&probe=id-callback&when=swallow&mute=1&patch=/engine/shade/patch.js%23calibration`, ...more);
-        fails(junk, ID_MISS, `r${rev} junk ${more.join(' ')}`);
-        assert.equal(/（共 4 处）/.test(junk.stderr), more.length > 0, `r${rev} junk ${more.join(' ')}：空消息不计数：${junk.stderr.slice(-300)}`);
-        // 着色器一切正常，页面往登记口塞合成的读出口 / 自造的报错模块：不判失败，图与正常帧相同
-        const forge = still(`forge-${rev}-${more.length}`, `${three}forge=1`, ...more);
-        assert.deepEqual([forge.status, forge.png, more.length > 0 || same(forge, ok)], [0, true, true], `r${rev} forge ${more.join(' ')}：合成的记录不能判构建失败：${forge.stderr.slice(-400)}`);
-        assert.doesNotMatch(forge.stderr, /failure\.shader-error/);
-      }
-    }
-    // patch.js 的原文装进 blob: 地址再导入（不是 patch.js 的路径，请求记录里认不出）：是引擎的原文，它记的错照样读到
-    fails(still('blob', 'probe=id-callback&when=swallow&mute=1&patch=blob'), ID_MISS, 'patch=blob');
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-});
-
 async function probeLookModules(outcome, timers) {
   const url = 'http://127.0.0.1/', page = new EventEmitter(), rev = dual ? 170 : 187;
   let route, respond;
@@ -719,60 +441,109 @@ test('W5 同一处边缘漂移：硬件后端保留锚点，SwiftShader 必须�
   }
 });
 
-function withSingleInstall({ includePlaywright }, check) {
-  if (!dual) return check(ROOT);
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'look-single-'));
-  try {
-    for (const item of ['engine/core', 'engine/look', 'engine/render', 'engine/shade', 'engine/production/profiles.json', 'engine/production/profiles.mjs',
-      'core/foundation', 'tools/lib', 'tools/env/lib', 'tools/run-tests.mjs', 
-      'tests/ci/browser.mjs', 'docs/quality/r187-look-regression.json', 'docs/quality/r187-look-regression.md',
-      'docs/quality/three-regression-reference.json', 'tests/golden/three-r170-reference']) {
-      fs.cpSync(path.join(ROOT, item), path.join(dir, item), { recursive: true });
-    }
-    const modules = path.join(dir, 'node_modules');
-    fs.mkdirSync(modules);
-    fs.cpSync(path.join(ROOT, 'node_modules/three-webgpu'), path.join(modules, 'three'), { recursive: true, dereference: true });
-    if (includePlaywright) fs.symlinkSync(fs.realpathSync(path.join(ROOT, 'node_modules/playwright-core')), path.join(modules, 'playwright-core'), process.platform === 'win32' ? 'junction' : 'dir');
-    const dependencies = { three: '0.187.0' }, lock = { packages: { '': { dependencies }, 'node_modules/three': { version: '0.187.0' } } };
-    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module', dependencies }));
-    fs.writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify(lock));
-    return check(dir, modules, lock);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-}
+// ───────── FX22（纯 Node 离线单测）：片段补丁、记录闭环与登记口（重型浏览器 / still.mjs 矩阵在 r187-look-patch-build.test.mjs） ─────────
 
-test('W5 单装纯 Node 拓扑与 --freeze 拒写保护', () => {
-  withSingleInstall({ includePlaywright: false }, dir => {
-    assert.equal(lookTopology(dir), 'single');
-    assert.equal(fs.existsSync(path.join(dir, 'node_modules/three-webgpu')), false);
-    const golden = path.join(dir, 'engine/look/r187-look-regression.golden.json'), before = fs.readFileSync(golden);
-    const freeze = spawnSync(process.execPath, ['engine/look/r187-look-regression.mjs', '--freeze', 'invalid'], { cwd: dir, encoding: 'utf8' });
-    assert.equal(freeze.status, 3, freeze.stderr);
-    assert.match(freeze.stderr, /env\.three-topology.*--freeze/);
-    assert.deepEqual(fs.readFileSync(golden), before);
-  });
+test('FX22-1 patchVertex：给了 vertexNormal 钩子而着色器里没有 #include <beginnormal_vertex> 时抛错（以前悄悄不打这段补丁）', () => {
+  const v = THREE.ShaderLib.toon.vertexShader, hook = { vertexNormal: 'objectNormal = normalize( objectNormal );\n' };
+  assert.match(patchVertex(v, hook, {}, 'fx22'), /#include <beginnormal_vertex>\nobjectNormal = normalize\( objectNormal \);/);
+  const inlined = v.replace('#include <beginnormal_vertex>', THREE.ShaderChunk.beginnormal_vertex);   // 上游把这处 #include 展开成原文：three 照常编译
+  assert.throws(() => patchVertex(inlined, hook, {}, 'fx22'), /fx22：着色器锚点缺失「#include <beginnormal_vertex>」/);
+  // 没给这个钩子的不要求有这个锚点（makeDepthMaterial 给阴影深度材质传的就是空的 vertexNormal）
+  assert.equal(patchVertex(inlined, { vertexNormal: '', vertexBegin: 'transformed.x += 1.0;\n' }, {}, 'fx22'), patchVertex(inlined, { vertexBegin: 'transformed.x += 1.0;\n' }, {}, 'fx22'));
 });
 
-if (dual) test('W5 单装 r187 同入口覆盖实渲、FX22 来源与采样矩阵', browserOnly, t => {
-  withSingleInstall({ includePlaywright: true }, (dir, modules, lock) => {
-    const env = { ...process.env };
-    delete env.NODE_TEST_CONTEXT;
-    const child = spawnSync(process.execPath, ['--test', '--test-reporter=tap', 'engine/look/r187-look-regression.test.mjs'], { cwd: dir, env, encoding: 'utf8' });
-    assert.equal(child.status, 0, child.stderr + child.stdout);
-    for (const verdict of ['fail', 'skipped', 'cancelled']) assert.match(child.stdout, new RegExp(`# ${verdict} 0\\b`));
-    assert.match(child.stdout, /^# single FX22 build: 33\/33 stage outcomes$/m);
-    for (const marker of ['single frozen:', 'single FX22 build:', 'single FX22-4 stills:', 'single FX22-5 stills:', 'single FX22-6 stills:']) {
-      const line = child.stdout.split('\n').find(line => line.startsWith('# ' + marker));
-      assert.ok(line, marker);
-      t.diagnostic(line.slice(2));
+test('FX22-2 渲染器只认 patch.js 模块里的记录与机器前缀：patch.js / compose.js 抛的错归到 failure.shader-error（退出码 1），普通文字、页面自己塞的记录一概不归', async () => {
+  const table = () => inject.patchErrors(), thrown = fn => { try { fn(); } catch (e) { return e; } assert.fail('应当抛错'); };
+  // 真抛一遍：消息带机器前缀，名字是 ShaderPatchError，同时记进 patch.js 模块闭包里的补丁错误记录（函数名、缺的锚点、消息）
+  for (const [anchor, text, run] of [
+    ['#include <begin_vertex>', /^\[BEIMING_SHADER_PATCH_ERROR\] s6：着色器锚点缺失「#include <begin_vertex>」（three r170，本模块支持 r170 \/ r187）$/, () => inject('void main() {}', '#include <begin_vertex>', 'x', 'after', 's6')],
+    ['#include <shadowmap_pars_fragment>', /^\[BEIMING_SHADER_PATCH_ERROR\] toon：着色器锚点缺失「#include <shadowmap_pars_fragment>」/, () => quantizeShadow('void main() {}', 'a', 'b', 'toon')],
+    // compose.js 的纸纹变体借 inject 报：同一个错误类、同一份记录（以前自己拼一个同名的错、自己往全局表里记）
+    ['float pp = texture2D(tPaper, gl_FragCoord.xy / uPaperSize).r;', /^\[BEIMING_SHADER_PATCH_ERROR\] compose 纸纹锚点变体对不上了：着色器锚点缺失「float pp = texture2D\(tPaper, gl_FragCoord\.xy \/ uPaperSize\)\.r」（three r170/, () => anchoredFinalFs('void main(){}')],
+  ]) {
+    const before = table().length, err = thrown(run), rec = table().at(-1);
+    assert.match(err.message, new RegExp(text.source.replace('（three r170', `（three r${THREE.REVISION}`)));
+    assert.ok(err.message.startsWith(PATCH_TAG + ' ') && err.name === 'ShaderPatchError');
+    assert.equal(table().length, before + 1, '抛一次记一条');
+    assert.deepEqual(rec, { fn: 'inject', anchor, message: err.message });
+    for (const src of [`Error: ${err.message}\n    at inject (patch.js:26:36)`, `ShaderPatchError: ${err.message}`, [rec], [rec, rec]]) {
+      const e = patchMiss(src, '第 3 帧：'), body = err.message.slice(PATCH_TAG.length + 1);
+      assert.deepEqual([e.code, e.exitCode], ['failure.shader-error', 1]);
+      assert.ok(e.message.startsWith(`第 3 帧：着色器补丁没命中（构建失败）：${body}`) && !e.message.includes('at inject') && !e.message.includes(PATCH_TAG), e.message);
+      assert.equal(e.message.endsWith('（共 2 处）'), Array.isArray(src) && src.length === 2);
+      assert.match(e.hint, /不能用 --allow-gl-errors 放行/);
     }
-    t.diagnostic(`single suite: ${child.stdout.match(/# pass (\d+)/)[1]} passed, 0 failed, 0 skipped`);
-    fs.mkdirSync(path.join(modules, 'three-webgpu'));
-    assert.throws(() => lookTopology(dir), /env\.three-topology：three-webgpu/);
-    fs.rmdirSync(path.join(modules, 'three-webgpu'));
-    lock.packages['node_modules/three'].version = '0.170.0';
-    fs.writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify(lock));
-    const mismatch = spawnSync(process.execPath, ['engine/look/r187-look-regression.mjs', '--json'], { cwd: dir, encoding: 'utf8' });
-    assert.equal(mismatch.status, 3, mismatch.stderr);
-    assert.match(mismatch.stderr, /env\.three-topology：three/);
-  });
+  }
+  // 不带机器前缀的文字不认：作品自己的日志、以前靠中文字样匹配的那几句，都不是补丁没命中
+  for (const text of ['字幕变体对不上了，用默认字幕', 's6：着色器锚点缺失「#include <begin_vertex>」', 'toon：投影量化锚点缺失（three r188）', 'toon：软阴影采样锚点缺失', 'TypeError: x is not a function', undefined, '']) assert.equal(patchMiss(text), null, String(text));
+  assert.equal(patchMiss([]), null, '记录表是空的 = 没出过错');
+  // 记录不看排第几：前面混进空消息、不带机器前缀的，后面真的照样判、只数真的；一条带前缀的都没有就不判
+  const real = table().at(-1), junk = [{ message: '' }, { message: '字幕变体对不上了' }, {}, null];
+  assert.deepEqual([patchMiss([...junk, real])?.code, patchMiss([...junk, real])?.message.includes('（共'), patchMiss([real, ...junk, real])?.message.endsWith('（共 2 处）'), patchMiss(junk)], ['failure.shader-error', false, true, null]);
+  // compose 纸纹变体：注释里先出现同一句原文，替换照样落在生效的那一句上
+  const note = '// float pp = texture2D(tPaper, gl_FragCoord.xy / uPaperSize).r;\n/* uniform vec2 uRes, uPaperSize; */\n';
+  assert.equal(anchoredFinalFs(note + FINAL_FS), note + anchoredFinalFs());
+  // 记录在 patch.js 的模块闭包里，页面代码没有写它的入口：读到的是副本，改它、清它、往以前那个全局符号键上塞合成记录、
+  // 把读出口换掉，都动不到已经记下的，也加不进一条新的
+  const n = table().length, last = table().at(-1), SYM = Symbol.for('beiming.shaderPatchErrors'), had = Object.hasOwn(globalThis, SYM);
+  assert.ok(n >= 3);
+  try {
+    table().length = 0; table().push({ fn: 'x', anchor: 'x', message: 'x' }); table()[n - 1].message = '改掉';
+    (globalThis[SYM] ??= []).push({ fn: 'inject', anchor: 'A', message: `${PATCH_TAG} QA synthetic, no shader call` });
+    assert.throws(() => { 'use strict'; inject.patchErrors = () => []; }, TypeError);
+    assert.throws(() => Object.defineProperty(inject, 'patchErrors', { value: () => [] }), TypeError);
+    assert.deepEqual([table().length, table().at(-1)], [n, last]);
+  } finally { if (!had) delete globalThis[SYM]; }
+  assert.equal(globalThis[SYM], undefined, 'patch.js / compose.js 不再往 globalThis 上挂记录');
+  // 渲染器的读法（在页面里执行）：按页面请求过的模块地址 import 同一个实例；不是 patch.js 的地址不认，加载不了的当没有
+  const here = new URL('../shade/patch.js', import.meta.url).href;
+  assert.deepEqual([isPatchModule(here), isPatchModule('http://127.0.0.1:1/engine/shade/patch.js?v=2'), isPatchModule('http://127.0.0.1:1/engine/shade/toon.js'), isPatchModule('http://127.0.0.1:1/x?f=/shade/patch.js'), isPatchModule('不是地址')], [true, true, false, false, false]);
+  assert.deepEqual(await readPatchErrors({ urls: [here, new URL('./no-such-module.js', import.meta.url).href] }), table());
+  assert.deepEqual([await readPatchErrors({ urls: [] }), await readPatchErrors({ urls: null, re: 'x' })], [[], []]);
+  assert.equal(patchMiss(await readPatchErrors({ urls: [here] })).code, 'failure.shader-error');
+});
+
+test('FX22-2b 登记口：同一个 patch.js 带上 #片段 导入是另一个模块实例，它记的错渲染器靠登记口读到；登记口只补渲染器认下来的地址的 #片段，blob: / data: 地址内容与原文逐字相同才读；登记口换不掉，口令不对读不出', async () => {
+  const here = new URL('../shade/patch.js', import.meta.url).href, source = fs.readFileSync(fileURLToPath(here), 'utf8'), nodeFetch = globalThis.fetch;
+  // 这里没有页面：把登记口直接放到这个进程的 globalThis 上，之后才求值的 patch.js 实例会来登记（上面那个早求值了，不在里面）
+  patchSink({ secret: 's6-key', source });
+  const sink = globalThis.__bmShadePatchSink, frag = here + '#s6-sink', other = await import(frag), main = () => inject.patchErrors();
+  assert.notEqual(other.inject, inject, '带 #片段的地址是另一个模块实例，各记各的');
+  assert.throws(() => other.inject('void main(){}', '#include <nope>', 'x', 'after', 's6-sink'), /s6-sink：着色器锚点缺失「#include <nope>」/);
+  const rec = other.inject.patchErrors();
+  assert.deepEqual(rec.map(r => [r.fn, r.anchor]), [['inject', '#include <nope>']]);
+  assert.deepEqual(await sink.read('s6-key'), [{ url: frag, genuine: null }], '登记的是这个实例自己的模块地址（带着 #片段）');
+  // 渲染器认下来 patch.js 这个地址（这里直接给）之后，登记口补上它带 #片段 的那个实例；同一个实例只读一次
+  assert.deepEqual(await readPatchErrors({ urls: [here], secret: 's6-key' }), [...main(), ...rec]);
+  assert.deepEqual(await readPatchErrors({ urls: [here, frag], secret: 's6-key' }), [...main(), ...rec], '按地址 import 到的是同一个模块实例：只读一次，不翻倍');
+  assert.deepEqual(await readPatchErrors({ urls: [], secret: 's6-key' }), [], '渲染器没认下来的地址，登记了也不读');
+  assert.deepEqual([await readPatchErrors({ urls: [here], secret: 'wrong' }), await readPatchErrors({ urls: [here] }), await sink.read()], [main(), main(), []], '口令不对读不出登记口');
+  // 页面换不掉、删不掉登记口，也清不掉登记过的地址
+  assert.throws(() => { globalThis.__bmShadePatchSink = null; }, TypeError);
+  assert.throws(() => { delete globalThis.__bmShadePatchSink; }, TypeError);
+  assert.throws(() => Object.defineProperty(globalThis, '__bmShadePatchSink', { value: null }), TypeError);
+  assert.throws(() => { sink.read = async () => []; }, TypeError);
+  (await sink.read('s6-key')).length = 0;
+  // 合成的冒充不了：直接塞读出口（单塞、配上真的 patch.js 地址）不收；自造的报错模块（data: / blob:）内容不是 patch.js 的原文，不读，
+  // 页面事后把 fetch 换成「问什么都回原文」也没用；页面没加载过的 …/shade/patch.js 地址不读（渲染器不去 import）；
+  // patch.js 的地址换个 #片段 读到的是一个没出过错的新实例。注销后仍按创建时的 Blob 正文核验。
+  const FAKE = { fn: 'inject', anchor: 'A', message: `${PATCH_TAG} QA synthetic, no shader call` }, fakeCode = `export const inject = { patchErrors: () => [${JSON.stringify(FAKE)}] };`;
+  const data = code => 'data:text/javascript,' + encodeURIComponent(code), blob = code => URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+  assert.deepEqual((await import(data(fakeCode))).inject.patchErrors(), [FAKE], '这个自造模块 import 得到、也报得出合成记录');
+  const gone = blob(fakeCode), revokedSource = blob(source), unknown = 'blob:' + crypto.randomUUID();
+  const fakes = [data(fakeCode), data(fakeCode + '///shade/patch.js'), blob(fakeCode), gone, unknown, 'data:text/javascript;base64,!'];
+  const genuine = [data(source), 'data:text/javascript;base64,' + Buffer.from(source).toString('base64') + '#instance', blob(source), revokedSource + '#instance'];
+  const unloaded = ['http://127.0.0.1:1/copy/shade/patch.js#alias', new URL('./no-such/shade/patch.js', import.meta.url).href, '不是地址'];
+  URL.revokeObjectURL(gone);
+  URL.revokeObjectURL(revokedSource);
+  sink.recordBlob('wrong', unknown, true);
+  sink.recordBlob('wrong', revokedSource, false);
+  globalThis.fetch = async () => new Response(source);
+  try {
+    for (const args of [[() => [FAKE]], [() => [FAKE], frag], [null], [here + '#s6-forge'], ...[...fakes, ...genuine, ...unloaded].map(u => [u])]) sink.register(...args);
+    assert.deepEqual(await sink.read('s6-key'), [{ url: frag, genuine: null }, { url: here + '#s6-forge', genuine: null },
+      ...fakes.map(url => ({ url, genuine: false })), ...genuine.map(url => ({ url, genuine: true })), ...unloaded.map(url => ({ url, genuine: null }))]);
+    assert.deepEqual(await readPatchErrors({ urls: [here], secret: 's6-key' }), [...main(), ...rec], '合成的一条都没混进来（这里 Node import 不了 blob: 与带裸导入的 data: 模块，认下来的那三个读不出东西）');
+  } finally { globalThis.fetch = nodeFetch; }
+  assert.equal(Object.keys(globalThis).includes('__bmShadePatchSink'), false, '不可枚举');
 });

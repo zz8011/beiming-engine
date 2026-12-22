@@ -2,7 +2,7 @@
 // 1) beiming 二分：并集 = 当前仓库 beiming 域的全部测试文件（0 遗漏）、交集为空（0 重复）、两片都非空、结果确定，新目录自动落 b；
 // 2) 耗时均衡：每个一级子目录都登记了 main 实跑的耗时（新目录 → 红），两片的串行耗时和相差不超过 15%；
 // 3) planCi：全量 = 三张分片表；分流是全量的子集，未认领的域由兜底片接住，只改测试不跑冒烟，空矩阵退回全量；
-// 3b) engine:node 重文件隔离：最重的 r187-look-regression 独占 a 片、其余全部文件归 b 片（并集 = 全集、交集为空、两片非空、与输入顺序无关、新文件自动落 b），缺席时退回稳定奇偶二分；
+// 3b) engine:node 重文件隔离：r187-look 三个拆分重文件共占 a 片并发执行、其余全部文件归 b 片（并集 = 全集、交集为空、两片非空、与输入顺序无关、新文件自动落 b），缺席时退回稳定奇偶二分；
 // 4) shard-tests.mjs 在夹具仓库上真跑：只跑本片的文件，另一片的失败不影响本片，参数错误退出码 2。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,6 +11,7 @@ import path from 'node:path';
 import { discover, resolvePython } from '../../tools/run-tests.mjs';
 import { makeRepo, runNode, REPO } from './helpers.mjs';
 import { splitWindows, splitCi, UNIT_LEGS, UNIT24_LEGS, RENDER_LEGS, WINDOWS_LEGS, RENDER_HOSTED_RUNS_ON, RENDER_ISOLATED_RUNS_ON, RENDER_HYBRID_ISOLATED_PARTS, AUDIO_PY_HEAVY_WEIGHTS, AUDIO_PY_CC_REQUIRED, WINDOWS_AUDIO_PY_ISOLATED, BEIMING_PARTS, BEIMING_QA_WEIGHT, BEIMING_WEIGHT, BEIMING_CC_REQUIRED, ENGINE_HEAVY_ISOLATED, GOLDEN_PIXEL_PATHS, SMOKE_PATHS, ROUTABLE, isGoldenPixelPath, isSmokePath, renderRunsOn, splitBeiming, splitEngine, splitAudioPy, beimingHalf, planCi } from './shards.mjs';
+import { evaluateShardResults, mergeResults } from './shard-tests.mjs';
 
 const BEIMING = discover(REPO).find(s => s.id === 'beiming:node')?.files ?? [];
 const AUDIO_PY = discover(REPO).find(s => s.id === 'audio:python')?.files ?? [];
@@ -82,7 +83,7 @@ test('Windows 文件分片覆盖所有文件一次，顺序稳定，单文件孤
   }
 });
 
-test('engine:node 域重文件隔离分片：最重的 r187-look-regression 独占 a 片、其余文件全归 b 片，a ∪ b == 全部 engine node 测试、a ∩ b == ∅、两片非空、与输入顺序无关', () => {
+test('engine:node 域重文件隔离分片：r187-look 拆分重文件共占 a 片并发执行、其余文件全归 b 片，a ∪ b == 全部 engine node 测试、a ∩ b == ∅、两片非空、与输入顺序无关', () => {
   assert.ok(ENGINE.length >= 20, `engine:node 应有二十多个测试文件，现在是 ${ENGINE.length}`);
   const { a, b } = splitEngine(ENGINE);
   assert.deepEqual([...a, ...b].sort(), [...ENGINE].sort(), 'a ∪ b 必须严格等于全部 engine:node 测试文件（0 遗漏）');
@@ -104,6 +105,30 @@ test('engine:node 域重文件隔离分片：最重的 r187-look-regression 独�
   assert.deepEqual([...fallback.a, ...fallback.b].sort(), [...rest].sort());
   assert.deepEqual(fallback.a.filter(f => fallback.b.includes(f)), []);
   assert.ok(fallback.a.length > 0 && fallback.b.length > 0 && Math.abs(fallback.a.length - fallback.b.length) <= 1, `退回奇偶二分时两片数量差不得超过 1：a=${fallback.a.length}, b=${fallback.b.length}`);
+});
+
+test('tests-engine-a 预算与拆分不变量（item:2564 防再发门禁）：r187-look 三文件均被 CI 发现并进 a 片，且禁止回退为单文件串行 spawnSync', () => {
+  const expected = [
+    'engine/look/r187-look-patch-build.test.mjs',
+    'engine/look/r187-look-regression.test.mjs',
+    'engine/look/r187-look-single-install.test.mjs',
+  ];
+  const { a, b } = splitEngine(ENGINE);
+  assert.deepEqual(a, expected, `tests-engine-a 必须发现并并行执行全部 3 个 r187-look 测试文件：${a.join(', ')}`);
+  for (const f of expected) {
+    assert.ok(ENGINE.includes(f), `${f} 必须被 engine:node 发现`);
+    assert.ok(!b.includes(f), `${f} 不得重复落入 tests-engine-b`);
+  }
+  const read = rel => fs.readFileSync(path.join(REPO, rel), 'utf8');
+  const regSrc = read('engine/look/r187-look-regression.test.mjs');
+  const patchSrc = read('engine/look/r187-look-patch-build.test.mjs');
+  const singleSrc = read('engine/look/r187-look-single-install.test.mjs');
+  assert.ok(!regSrc.includes('engine/render/still.mjs'), 'r187-look-regression.test.mjs 不得回流重型 still.mjs 矩阵（已拆入 r187-look-patch-build.test.mjs）');
+  assert.ok(!regSrc.includes('W5 单装 r187 同入口覆盖'), 'r187-look-regression.test.mjs 不得回流 W5 单装嵌套测试（已拆入 r187-look-single-install.test.mjs）');
+  assert.ok(!/spawnSync\([^)]*still\.mjs/.test(patchSrc), 'r187-look-patch-build.test.mjs 禁止使用阻塞式 spawnSync 串行拉起 still.mjs');
+  assert.ok(patchSrc.includes('runLookChildInGroup') && patchSrc.includes('mapPool('), 'r187-look-patch-build.test.mjs 必须经由 runLookChildInGroup + mapPool 有界并发执行并收口进程组');
+  assert.ok(!/spawnSync\([^)]*--test/.test(singleSrc), 'r187-look-single-install.test.mjs 禁止使用阻塞式 spawnSync 嵌套跑 node --test');
+  assert.ok(singleSrc.includes('runLookChildInGroup'), 'r187-look-single-install.test.mjs 必须经由 runLookChildInGroup 执行单装子套件并收口进程组');
 });
 
 test('三片耗时均衡：每个一级子目录都登记了实跑的有效墙钟贡献（新目录 → 红，先登记再挪片），a（含捎带 qa）/ b / c 三片相差不超过 15%', () => {
@@ -336,16 +361,18 @@ test('shard-tests.mjs（engine:node）：隔离名单里的重文件缺席时退
   assert.deepEqual(JSON.parse(fs.readFileSync(report('engine-b'), 'utf8')).suites[0].files, ['tests/engine/e2.test.mjs', 'tests/engine/e4.test.mjs']);
   assert.equal((await run('a', 'engine-py', ['--kind', 'python'])).code, 2, 'engine 域不支持 --kind python 分片');
 
-  // 夹具里放入隔离名单里的重文件：执行器只把它分给 a 片，其余全部归 b 片
+  // 夹具里放入隔离名单里的重文件：执行器只把它们分给 a 片，其余全部归 b 片
   const heavy = makeRepo({
-    'engine/look/r187-look-regression.test.mjs': PASS('a 片重文件'),
+    'engine/look/r187-look-patch-build.test.mjs': PASS('a 片重文件 1'),
+    'engine/look/r187-look-regression.test.mjs': PASS('a 片重文件 2'),
+    'engine/look/r187-look-single-install.test.mjs': PASS('a 片重文件 3'),
     'tests/engine/e1.test.mjs': PASS('b 片 1'),
     'tests/engine/e2.test.mjs': PASS('b 片 2'),
   });
   t.after(heavy.cleanup);
   const runHeavy = part => runNode(path.join(REPO, 'tests/ci/shard-tests.mjs'), ['--root', heavy.root, '--domain', 'engine', '--part', part, '--report', path.join(heavy.root, 'out', `${part}.json`)]);
   assert.equal((await runHeavy('a')).code, 0);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(heavy.root, 'out', 'a.json'), 'utf8')).suites[0].files, ['engine/look/r187-look-regression.test.mjs']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(heavy.root, 'out', 'a.json'), 'utf8')).suites[0].files, [...ENGINE_HEAVY_ISOLATED].sort());
   assert.equal((await runHeavy('b')).code, 0);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(heavy.root, 'out', 'b.json'), 'utf8')).suites[0].files, ['tests/engine/e1.test.mjs', 'tests/engine/e2.test.mjs']);
 });
@@ -752,4 +779,53 @@ test('shard-tests.mjs（--windows）：端到端夹具真跑覆盖 audio 三片�
     ['--root', engRepo.root, '--windows', '--domain', 'engine', '--part', 'a'],
   );
   assert.equal(wEng.code, 2, `--windows 下不支持 engine 域分片，应退出 2，实际 ${wEng.code}：${wEng.stderr}`);
+});
+
+test('shard-tests.mjs：drainFailed=true 时即使测试进程 code=0 也必须判分片失败并列出 remainingPids（item:2564）', async t => {
+  const baseCounts = { tests: 1, pass: 1, fail: 0, skipped: 0, todo: 0 };
+  const deps = { node: new Set(), python: new Set() };
+
+  // 1) evaluateShardResults + mergeResults 单元测试：drainFailed=true 必须 Fail-Closed 并列出残留 PID；正常 drainFailed=false 照常通过
+  const failedInput = { code: 0, timedOut: false, leaked: false, drainFailed: true, remainingPids: [42424], durationMs: 10, failures: [], spawnError: null, noTests: false, counts: baseCounts };
+  const okInput = { code: 0, timedOut: false, leaked: false, drainFailed: false, remainingPids: [], durationMs: 10, failures: [], spawnError: null, noTests: false, counts: baseCounts };
+  const evFail = evaluateShardResults(failedInput, 'node', deps, null, 60000);
+  assert.equal(evFail.status, 'fail', 'drainFailed=true 时不得判 pass');
+  assert.match(evFail.skipReason ?? '', /42424/, '失败诊断必须包含 remainingPids');
+  const merged = mergeResults([okInput, failedInput]);
+  assert.equal(merged.drainFailed, true);
+  assert.deepEqual(merged.remainingPids, [42424]);
+  const evOk = evaluateShardResults(okInput, 'node', deps, null, 60000);
+  assert.equal(evOk.status, 'pass');
+  assert.equal(evOk.skipReason, null);
+
+  // 2) 分片执行器 main() 端到端路径（经隔离子进程注入 runFn，避免在当前进程遗留信号监听器）：验证透传 drainFailed/remainingPids、非零退出码与报告诊断
+  const repo = makeRepo({
+    'tests/engine/e1.test.mjs': PASS('e1'),
+    'tests/engine/e2.test.mjs': PASS('e2'),
+  });
+  t.after(repo.cleanup);
+  const shardModUrl = new URL('./shard-tests.mjs', import.meta.url).href;
+  const tapOk = 'TAP version 13\nok 1 - e1\n1..1\n# tests 1\n# pass 1\n# fail 0\n# skipped 0\n# todo 0\n';
+  const invoke = (name, fakeResult) => {
+    const repPath = path.join(repo.root, 'out', `${name}.json`);
+    const script = `import { main } from ${JSON.stringify(shardModUrl)};
+const res = ${JSON.stringify(fakeResult)};
+process.exitCode = await main(['--root', process.argv[1], '--domain', 'engine', '--part', 'a', '--report', process.argv[2]], { runFn: async () => res });`;
+    return runNode('-e', [script, repo.root, repPath]).then(out => ({ ...out, report: JSON.parse(fs.readFileSync(repPath, 'utf8')) }));
+  };
+
+  const badRun = await invoke('drain-fail', { code: 0, signal: null, timedOut: false, leaked: false, drainFailed: true, remainingPids: [42424], error: null, durationMs: 12, stdout: tapOk, stderr: '' });
+  assert.equal(badRun.code, 1, `drainFailed=true 时分片执行器必须返回非零退出码 1，实际 ${badRun.code}`);
+  assert.equal(badRun.report.ok, false);
+  assert.equal(badRun.report.exitCode, 1);
+  assert.equal(badRun.report.suites[0].status, 'fail');
+  assert.match(badRun.report.suites[0].skipReason ?? '', /42424/);
+  assert.match(badRun.report.error?.message ?? '', /42424/);
+  assert.ok(badRun.report.warnings.some(w => w.includes('42424') && !w.includes('已强制结束')), `告警必须明确未清零与 PID：${JSON.stringify(badRun.report.warnings)}`);
+
+  const okRun = await invoke('drain-ok', { code: 0, signal: null, timedOut: false, leaked: false, drainFailed: false, remainingPids: [], error: null, durationMs: 12, stdout: tapOk, stderr: '' });
+  assert.equal(okRun.code, 0, okRun.stderr);
+  assert.equal(okRun.report.ok, true);
+  assert.equal(okRun.report.suites[0].status, 'pass');
+  assert.deepEqual(okRun.report.warnings, []);
 });
