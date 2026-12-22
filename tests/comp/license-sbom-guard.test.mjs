@@ -3540,3 +3540,58 @@ test('sbom-guard (R2-INC P1-1/P1-2): source symlinks fail-closed, .tsx/.sh scann
   assert.equal(cleanRes.pass, true, `Apache-2.0 LuxCore/pyluxcore must pass: ${JSON.stringify(cleanRes.violations)}`);
   t.diagnostic(`r2inc_symlink_cases=${symlinkTested} r2inc_bypass_cases=${bypassCases.length}`);
 });
+
+test('sbom-guard (Cycle 3 P1-1/P1-2): Python multiline/#-comment/continuation + JS/TS gating + Rust ::/nested use', (t) => {
+  const mkFiles = (files) => {
+    const dir = makeTempFixture(t);
+    for (const [rel, body] of Object.entries(files)) {
+      const full = path.join(dir, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, typeof body === 'string' ? body : JSON.stringify(body, null, 2), 'utf8');
+    }
+    return dir;
+  };
+  const baseLock = () => ({
+    'package-lock.json': {
+      name: 'clean-app',
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'clean-app', version: '1.0.0' },
+        'node_modules/tiny-ok': { version: '1.0.0', license: 'MIT', resolved: 'https://registry.npmjs.org/tiny-ok/-/tiny-ok-1.0.0.tgz' },
+      },
+    },
+  });
+
+  // P1-1 negatives: multiline Python, trailing # comment, backslash continuation, semicolon statement.
+  const blockCases = [
+    ['py multiline import', { 'src/m1.py': 'import os, gatling\nx = 1\n' }, 'gatling'],
+    ['py trailing # comment', { 'src/m2.py': 'import os, gatling # gpl\n' }, 'gatling'],
+    ['py backslash continuation', { 'src/m3.py': 'import os, \\\n  gatling\n' }, 'gatling'],
+    ['py semicolon statement', { 'src/m4.py': 'import os; import sys, gatling\n' }, 'gatling'],
+    // P1-2 negatives: Rust 2018+ leading ::, nested brace paths (single & multiline), pub use.
+    ['rust leading :: path', { 'src/r1.rs': 'use ::gatling::Renderer;\n' }, 'gatling'],
+    ['rust nested brace path', { 'src/r2.rs': 'use foo::{bar, baz::gatling};\n' }, 'gatling'],
+    ['rust multiline nested brace', { 'src/r3.rs': 'pub use foo::{\n  bar,\n  baz::gatling as g,\n};\n' }, 'gatling'],
+  ];
+  for (const [label, extraFiles, expectedId] of blockCases) {
+    const dir = mkFiles({ ...baseLock(), ...extraFiles });
+    const res = scanRepositoryLicenses({ root: dir, skipInstalledPython: true });
+    assert.equal(res.pass, false, `${label} must fail`);
+    assert.ok(res.violations.some(v => v.blacklistId === expectedId), `${label} expected ${expectedId}, got ${JSON.stringify(res.violations)}`);
+    assert.equal(runGuard(dir, ['--skip-installed-python']).status, 4, `${label} CLI must exit 4`);
+  }
+
+  // P1-1/P1-2 positives: semicolon-less JS/TS must NOT false-positive, LuxCore/pyluxcore & alias must pass.
+  const passCases = [
+    ['js semicolon-less import + later gatling literal', { 'src/ok.mjs': "import path from 'node:path'\nconst xs = [1, 'gatling']\nconst tag = 'gatling'\n" }],
+    ['ts semicolon-less import + later gatling literal', { 'src/ok.ts': "import type { Foo } from './foo'\nexport const tag = 'gatling'\n" }],
+    ['py pyluxcore with # comment', { 'src/ok.py': 'import os, pyluxcore # apache2\nx = 1\n' }],
+    ['rust luxcore leading :: & nested + benign alias', { 'src/ok.rs': 'use ::luxcore::Renderer;\nuse foo::{bar, luxcore};\nuse foo::bar as gatling_alias;\n' }],
+  ];
+  for (const [label, extraFiles] of passCases) {
+    const dir = mkFiles({ ...baseLock(), ...extraFiles });
+    const res = scanRepositoryLicenses({ root: dir, skipInstalledPython: true });
+    assert.equal(res.pass, true, `${label} must pass, got ${JSON.stringify(res.violations)}`);
+  }
+  t.diagnostic(`cycle3_block_cases=${blockCases.length} cycle3_pass_cases=${passCases.length}`);
+});
