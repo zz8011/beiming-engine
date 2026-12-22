@@ -783,7 +783,7 @@ test('C1-P1: zero-length normal, FLOAT+NaN indices, and short NORMAL accessor fa
   negCount++; assert.equal(rShort.pass, false); assert.ok(rShort.failures.includes('INVALID_NORMAL_ACCESSOR'));
 });
 
-test('C1-P1: diamond DAG multi-parent finishes <100ms fail-closed and instance limit is enforced', () => {
+test('C1-P1: diamond DAG multi-parent stops deterministically fail-closed and instance limit is enforced', () => {
   const geo = cubeGeometry();
   const base = buildGlbFromMesh([geo]);
   const jLen = base.readUInt32LE(12);
@@ -793,16 +793,31 @@ test('C1-P1: diamond DAG multi-parent finishes <100ms fail-closed and instance l
     fn(g);
     return writeTmp(name, packGlb(g, bin));
   };
-  // Depth-24 diamond DAG would expand to 2^24 instances without global visited set.
+  // Depth-24 diamond DAG would expand to 2^24 instances without global visited set;
+  // deterministic DFS hits node 24 once (draw_calls=1, triangles=12) then aborts on revisit.
   const dagFile = mut(g => {
     g.nodes = Array.from({ length: 25 }, (_, i) => (i < 24 ? { children: [i + 1, i + 1] } : { mesh: 0 }));
     g.scenes = [{ nodes: [0] }];
   }, 'diamond-dag.glb');
-  const t0 = performance.now();
   const rDag = gateInspectGlb(dagFile, 'web_hero');
-  const dt = performance.now() - t0;
-  negCount++; assert.ok(dt < 100, `diamond DAG took ${dt}ms`);
-  assert.equal(rDag.pass, false); assert.ok(rDag.failures.includes('INVALID_SCENE_GRAPH'));
+  negCount++;
+  assert.equal(rDag.pass, false);
+  assert.ok(rDag.failures.includes('INVALID_SCENE_GRAPH'));
+  assert.equal(rDag.draw_calls, 1);
+  assert.equal(rDag.triangles, 12);
+
+  // Explicit 0-instance diamond DAG (shared child before any mesh) leaves triangles === 0.
+  const dagZeroFile = mut(g => {
+    g.nodes = [{ children: [1, 1] }, { children: [2, 2] }, { mesh: 0 }];
+    g.nodes[1] = { children: [] };
+    g.scenes = [{ nodes: [0] }];
+  }, 'diamond-dag-zero.glb');
+  const rDagZero = gateInspectGlb(dagZeroFile, 'web_hero');
+  negCount++;
+  assert.equal(rDagZero.pass, false);
+  assert.ok(rDagZero.failures.includes('INVALID_SCENE_GRAPH'));
+  assert.equal(rDagZero.triangles, 0);
+  assert.equal(rDagZero.draw_calls, 0);
 
   const limitFile = mut(g => {
     g.nodes = Array.from({ length: 4097 }, () => ({ mesh: 0 }));
