@@ -110,12 +110,13 @@ export function startLookdevMcpStdio({ input = process.stdin, output = process.s
         buf = buf.subarray(total); defaultMode = 'content-length'; dispatch(payload, 'content-length');
       } else {
         if (firstNl < 0) {
-          if (buf.length > MAX_MESSAGE_BYTES) { buf = Buffer.alloc(0); discardingLine = true; enqueueWrite(jsonRpcErr(null, -32600, 'Message exceeds size cap'), defaultMode); }
+          if (buf.length - (buf[buf.length - 1] === 13 ? 1 : 0) > MAX_MESSAGE_BYTES) { buf = Buffer.alloc(0); discardingLine = true; enqueueWrite(jsonRpcErr(null, -32600, 'Message exceeds size cap'), defaultMode); }
           return;
         }
-        const rawLine = buf.subarray(0, firstNl);
+        const end = firstNl > 0 && buf[firstNl - 1] === 13 ? firstNl - 1 : firstNl;
+        const rawLine = buf.subarray(0, end);
         buf = buf.subarray(firstNl + 1);
-        if (rawLine.length > MAX_MESSAGE_BYTES) { enqueueWrite(jsonRpcErr(null, -32600, 'Message exceeds size cap'), 'ndjson'); continue; }
+        if (rawLine.length > MAX_MESSAGE_BYTES) { defaultMode = 'ndjson'; enqueueWrite(jsonRpcErr(null, -32600, 'Message exceeds size cap'), 'ndjson'); continue; }
         const line = rawLine.toString('utf8').trim();
         if (line) { defaultMode = 'ndjson'; dispatch(line, 'ndjson'); }
       }
