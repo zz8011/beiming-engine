@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://beiming-engine.org/schemas/beiming-3d-gate.mcp.schema.json",
+  "title": "beiming-3d-gate MCP Tool Contract (v1)",
+  "description": "Frozen dual-tool MCP input/output schema for static GLB inspection (Slice 1A) and headless Chromium WebGPU scene inspection (Slice 1B). Serialized gateResult payloads are strictly bounded to <= 350 tokens (<= 1200 chars).",
+  "$defs": {
+    "budgetProfile": {
+      "type": "string",
+      "enum": ["web_hero", "web_prop", "web_scene", "mobile_safe"],
+      "default": "web_hero"
+    },
+    "cameraPreset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "position", "target"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "position": {
+          "type": "array",
+          "items": { "type": "number" },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "target": {
+          "type": "array",
+          "items": { "type": "number" },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "fov_deg": { "type": "number", "exclusiveMinimum": 0, "maximum": 120 }
+      }
+    },
+    "boundedStringList": {
+      "type": "array",
+      "maxItems": 6,
+      "items": { "type": "string", "maxLength": 48 }
+    },
+    "gateResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pass",
+        "profile",
+        "triangles",
+        "draw_calls",
+        "vram_mb",
+        "glb_gzip_mb",
+        "non_manifold_edges",
+        "flipped_normals_pct",
+        "z_fighting_pairs",
+        "missing_pbr_channels",
+        "console_webgpu_errors",
+        "frame_p95_ms",
+        "ground_contact_err_mm",
+        "failures"
+      ],
+      "properties": {
+        "pass": { "type": "boolean" },
+        "profile": { "type": "string", "maxLength": 32 },
+        "triangles": { "type": "integer", "minimum": 0 },
+        "draw_calls": { "type": "integer", "minimum": 0 },
+        "vram_mb": { "type": "number", "minimum": 0 },
+        "glb_gzip_mb": { "type": "number", "minimum": 0 },
+        "non_manifold_edges": { "type": "integer", "minimum": 0 },
+        "flipped_normals_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "z_fighting_pairs": { "$ref": "#/$defs/boundedStringList" },
+        "missing_pbr_channels": { "$ref": "#/$defs/boundedStringList" },
+        "console_webgpu_errors": { "$ref": "#/$defs/boundedStringList" },
+        "frame_p95_ms": { "type": ["number", "null"], "minimum": 0 },
+        "ground_contact_err_mm": { "type": ["number", "null"], "minimum": 0 },
+        "failures": { "$ref": "#/$defs/boundedStringList" }
+      }
+    }
+  },
+  "tools": [
+    {
+      "name": "gate_inspect_glb",
+      "description": "Deterministic static GLB v2 validation against a named budget profile (gzip size, triangles, draw calls, VRAM estimate, manifold topology, flipped normals, coplanar Z-fighting, PBR channels, ground contact error). Fail-closed on any missing, corrupt, unsafe, or over-budget input.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": { "type": "string", "minLength": 1, "description": "Path to a local .glb file (GLB v2 container)." },
+          "budget_profile": { "$ref": "#/$defs/budgetProfile" },
+          "ground_y": { "type": "number", "default": 0, "description": "Expected world-space ground elevation in meters." },
+          "allowed_root": { "type": "string", "minLength": 1, "description": "Optional directory confinement root; paths or symlinks escaping this root fail closed." }
+        }
+      },
+      "outputSchema": { "$ref": "#/$defs/gateResult" }
+    },
+    {
+      "name": "gate_inspect_webgpu_scene",
+      "description": "Headless system Chromium CDP inspection for live WebGPU scenes (Slice 1B contract placeholder). Zero Playwright dependency; returns the same compact gateResult shape.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["url"],
+        "properties": {
+          "url": { "type": "string", "format": "uri", "description": "HTTP(S) URL of the WebGPU scene under test." },
+          "camera_presets": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                { "type": "string", "minLength": 1, "maxLength": 64 },
+                { "$ref": "#/$defs/cameraPreset" }
+              ]
+            },
+            "default": []
+          },
+          "min_fps": { "type": "number", "exclusiveMinimum": 0, "default": 55 },
+          "max_draw_calls": { "type": "integer", "minimum": 1, "default": 80 },
+          "budget_profile": { "$ref": "#/$defs/budgetProfile" },
+          "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 120000, "default": 30000 }
+        }
+      },
+      "outputSchema": { "$ref": "#/$defs/gateResult" }
+    }
+  ]
+}

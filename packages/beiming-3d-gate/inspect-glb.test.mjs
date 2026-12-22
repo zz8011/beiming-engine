@@ -1,0 +1,510 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+// Deterministic static GLB gate tests: positive fixtures, all 7 fail-closed negative classes,
+// MCP schema alignment, and <= 350 token compact output invariant.
+
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+import {
+  BUDGET_PROFILES,
+  SCHEMA_PATH,
+  compactGateResult,
+  gateInspectGlb,
+} from './index.mjs';
+
+const GLB_MAGIC = 0x46546c67;
+const CHUNK_JSON = 0x4e4f534a;
+const CHUNK_BIN = 0x004e4942;
+
+let tmpRoot;
+let outsideDir;
+let posCount = 0;
+let negCount = 0;
+const negClasses = new Set();
+
+test.before(() => {
+  tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-3d-gate-'));
+  outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-3d-gate-out-'));
+});
+
+test.after(() => {
+  for (const d of [tmpRoot, outsideDir]) {
+    if (d) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+  console.log(`# sample_denominator positive=${posCount} negative=${negCount} negative_classes=${negClasses.size}/7`);
+});
+
+function pad4(buf, byte) {
+  const rem = buf.byteLength % 4;
+  return rem === 0 ? buf : Buffer.concat([buf, Buffer.alloc(4 - rem, byte)]);
+}
+
+function packGlb(gltfObj, binBuf = Buffer.alloc(0)) {
+  const jsonChunk = pad4(Buffer.from(JSON.stringify(gltfObj), 'utf8'), 0x20);
+  const binChunk = pad4(binBuf, 0x00);
+  const hasBin = binChunk.byteLength > 0;
+  const total = 12 + 8 + jsonChunk.byteLength + (hasBin ? 8 + binChunk.byteLength : 0);
+  const out = Buffer.alloc(total);
+  out.writeUInt32LE(GLB_MAGIC, 0);
+  out.writeUInt32LE(2, 4);
+  out.writeUInt32LE(total, 8);
+  let off = 12;
+  out.writeUInt32LE(jsonChunk.byteLength, off);
+  out.writeUInt32LE(CHUNK_JSON, off + 4);
+  jsonChunk.copy(out, off + 8);
+  off += 8 + jsonChunk.byteLength;
+  if (hasBin) {
+    out.writeUInt32LE(binChunk.byteLength, off);
+    out.writeUInt32LE(CHUNK_BIN, off + 4);
+    binChunk.copy(out, off + 8);
+  }
+  return out;
+}
+
+// Closed unit cube [0..1] in Y (grounded at y=0), [-0.5..0.5] in X/Z, hard normals (24 verts, 12 tris).
+function cubeGeometry({ omitFace = -1, flipFaceNormals = -1, invertWinding = false, extraFin = false } = {}) {
+  const faces = [
+    { n: [0, 0, 1], v: [[-0.5, 0, 0.5], [0.5, 0, 0.5], [0.5, 1, 0.5], [-0.5, 1, 0.5]] },
+    { n: [0, 0, -1], v: [[0.5, 0, -0.5], [-0.5, 0, -0.5], [-0.5, 1, -0.5], [0.5, 1, -0.5]] },
+    { n: [1, 0, 0], v: [[0.5, 0, 0.5], [0.5, 0, -0.5], [0.5, 1, -0.5], [0.5, 1, 0.5]] },
+    { n: [-1, 0, 0], v: [[-0.5, 0, -0.5], [-0.5, 0, 0.5], [-0.5, 1, 0.5], [-0.5, 1, -0.5]] },
+    { n: [0, 1, 0], v: [[-0.5, 1, 0.5], [0.5, 1, 0.5], [0.5, 1, -0.5], [-0.5, 1, -0.5]] },
+    { n: [0, -1, 0], v: [[-0.5, 0, -0.5], [0.5, 0, -0.5], [0.5, 0, 0.5], [-0.5, 0, 0.5]] },
+  ];
+  const pos = [], nrm = [], idx = [];
+  for (let f = 0; f < faces.length; f++) {
+    if (f === omitFace) continue;
+    const base = pos.length / 3;
+    const sign = f === flipFaceNormals ? -1 : 1;
+    for (const v of faces[f].v) {
+      pos.push(...v);
+      nrm.push(faces[f].n[0] * sign, faces[f].n[1] * sign, faces[f].n[2] * sign);
+    }
+    if (invertWinding) idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
+    else idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+  if (extraFin) {
+    // Non-manifold fin sharing edge (-0.5,0,0.5)-(0.5,0,0.5) which already belongs to 2 faces.
+    const base = pos.length / 3;
+    pos.push(-0.5, 0, 0.5, 0.5, 0, 0.5, 0, 0.5, 1.5);
+    nrm.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+    idx.push(base, base + 1, base + 2);
+  }
+  return { pos, nrm, idx };
+}
+
+function buildGlbFromMesh(meshes, { nodeTransforms = [], materials, textures, images, withNormals = true, extraBlob = null } = {}) {
+  const parts = [];
+  const bufferViews = [];
+  const accessors = [];
+  let cursor = 0;
+  const pushBuf = (buf, target) => {
+    const pad = (4 - (cursor % 4)) % 4;
+    if (pad) { parts.push(Buffer.alloc(pad)); cursor += pad; }
+    const bvIdx = bufferViews.length;
+    const bv = { buffer: 0, byteOffset: cursor, byteLength: buf.byteLength };
+    if (target) bv.target = target;
+    bufferViews.push(bv);
+    parts.push(buf);
+    cursor += buf.byteLength;
+    return bvIdx;
+  };
+  const gltfMeshes = meshes.map(m => {
+    const primitives = (Array.isArray(m) ? m : [m]).map(p => {
+      const pBuf = Buffer.from(new Float32Array(p.pos).buffer);
+      const pBv = pushBuf(pBuf, 34962);
+      const posCount = p.pos.length / 3;
+      const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < posCount; i++) {
+        for (let k = 0; k < 3; k++) {
+          const v = p.pos[i * 3 + k];
+          if (v < min[k]) min[k] = v;
+          if (v > max[k]) max[k] = v;
+        }
+      }
+      const pAcc = accessors.push({ bufferView: pBv, componentType: 5126, count: posCount, type: 'VEC3', min, max }) - 1;
+      const attributes = { POSITION: pAcc };
+      if (withNormals && p.nrm) {
+        const nBuf = Buffer.from(new Float32Array(p.nrm).buffer);
+        const nBv = pushBuf(nBuf, 34962);
+        attributes.NORMAL = accessors.push({ bufferView: nBv, componentType: 5126, count: p.nrm.length / 3, type: 'VEC3' }) - 1;
+      }
+      const prim = { attributes, material: p.material ?? 0 };
+      if (p.idx) {
+        const iBuf = Buffer.from(new Uint16Array(p.idx).buffer);
+        const iBv = pushBuf(iBuf, 34963);
+        prim.indices = accessors.push({ bufferView: iBv, componentType: 5123, count: p.idx.length, type: 'SCALAR' }) - 1;
+      }
+      return prim;
+    });
+    return { primitives };
+  });
+  const gltfImages = images?.map(img => {
+    const bvIdx = pushBuf(img.data);
+    return { bufferView: bvIdx, mimeType: img.mimeType || 'image/png' };
+  });
+  if (extraBlob) pushBuf(extraBlob);
+  const bin = Buffer.concat(parts);
+  const mats = materials !== undefined ? materials : [
+    { pbrMetallicRoughness: { baseColorFactor: [0.8, 0.8, 0.8, 1], metallicFactor: 0.1, roughnessFactor: 0.6 } },
+  ];
+  const nodes = gltfMeshes.map((_, i) => ({ mesh: i, ...(nodeTransforms[i] || {}) }));
+  const gltf = {
+    asset: { version: '2.0', generator: 'beiming-3d-gate-test' },
+    scene: 0,
+    scenes: [{ nodes: nodes.map((_, i) => i) }],
+    nodes,
+    meshes: gltfMeshes,
+    bufferViews,
+    accessors,
+    buffers: [{ byteLength: bin.byteLength }],
+  };
+  if (mats !== null) gltf.materials = mats;
+  if (textures) gltf.textures = textures;
+  if (gltfImages) gltf.images = gltfImages;
+  return packGlb(gltf, bin);
+}
+
+function writeTmp(name, buf) {
+  const file = path.join(tmpRoot, name);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, buf);
+  return file;
+}
+
+function assertCompactAndSchema(res, schema) {
+  const json = JSON.stringify(res);
+  assert.ok(json.length <= 1200, `output exceeded 1200 chars (${json.length}): ${json}`);
+  assert.ok(Math.ceil(json.length / 3.5) <= 350, `output exceeded 350 tokens: ${Math.ceil(json.length / 3.5)}`);
+  const gDef = schema.$defs.gateResult;
+  assert.deepEqual(Object.keys(res).sort(), [...gDef.required].sort());
+  assert.equal(typeof res.pass, 'boolean');
+  assert.equal(typeof res.profile, 'string');
+  for (const k of ['triangles', 'draw_calls', 'non_manifold_edges']) assert.ok(Number.isInteger(res[k]) && res[k] >= 0);
+  for (const k of ['vram_mb', 'glb_gzip_mb', 'flipped_normals_pct']) assert.ok(typeof res[k] === 'number' && res[k] >= 0);
+  assert.ok(res.frame_p95_ms === null || typeof res.frame_p95_ms === 'number');
+  assert.ok(res.ground_contact_err_mm === null || typeof res.ground_contact_err_mm === 'number');
+  for (const k of ['z_fighting_pairs', 'missing_pbr_channels', 'console_webgpu_errors', 'failures']) {
+    assert.ok(Array.isArray(res[k]) && res[k].length <= 6);
+    for (const s of res[k]) assert.ok(typeof s === 'string' && s.length <= 48);
+  }
+}
+
+function fakePngHeader(width, height) {
+  const b = Buffer.alloc(32);
+  b.writeUInt32BE(0x89504e47, 0);
+  b.writeUInt32BE(0x0d0a1a0a, 4);
+  b.writeUInt32BE(13, 8);
+  b.write('IHDR', 12, 'ascii');
+  b.writeUInt32BE(width, 16);
+  b.writeUInt32BE(height, 20);
+  return b;
+}
+
+const schema = JSON.parse(fs.readFileSync(SCHEMA_PATH, 'utf8'));
+
+test('schema freezes gate_inspect_glb and gate_inspect_webgpu_scene with isomorphic output', () => {
+  assert.equal(schema.tools.length, 2);
+  const names = schema.tools.map(t => t.name);
+  assert.deepEqual(names, ['gate_inspect_glb', 'gate_inspect_webgpu_scene']);
+  assert.equal(schema.tools[0].outputSchema.$ref, '#/$defs/gateResult');
+  assert.equal(schema.tools[1].outputSchema.$ref, '#/$defs/gateResult');
+  const web = schema.tools[1].inputSchema.properties;
+  for (const k of ['url', 'camera_presets', 'min_fps', 'max_draw_calls', 'budget_profile', 'timeout_ms']) {
+    assert.ok(Object.hasOwn(web, k), `missing ${k} in gate_inspect_webgpu_scene inputSchema`);
+  }
+  assert.equal(BUDGET_PROFILES.web_hero.max_glb_gzip_mb, 6);
+  assert.equal(BUDGET_PROFILES.web_scene.max_glb_gzip_mb, 22);
+  assert.equal(BUDGET_PROFILES.web_hero.max_draw_calls, 80);
+  assert.equal(BUDGET_PROFILES.web_hero.min_fps, 55);
+  assert.equal(BUDGET_PROFILES.web_hero.max_frame_p95_ms, 17.5);
+  assert.equal(BUDGET_PROFILES.web_hero.max_ground_contact_err_mm, 2);
+});
+
+test('positive: clean grounded unit cube passes web_hero deterministically', () => {
+  const file = writeTmp('good-cube.glb', buildGlbFromMesh([cubeGeometry()]));
+  const res = gateInspectGlb(file, 'web_hero', { allowedRoot: tmpRoot });
+  const res2 = gateInspectGlb(file, 'web_hero', { allowedRoot: tmpRoot });
+  posCount++;
+  assertCompactAndSchema(res, schema);
+  assert.deepEqual(res, res2);
+  assert.equal(res.pass, true);
+  assert.equal(res.profile, 'web_hero');
+  assert.equal(res.triangles, 12);
+  assert.equal(res.draw_calls, 1);
+  assert.equal(res.non_manifold_edges, 0);
+  assert.equal(res.flipped_normals_pct, 0);
+  assert.deepEqual(res.z_fighting_pairs, []);
+  assert.deepEqual(res.missing_pbr_channels, []);
+  assert.equal(res.frame_p95_ms, null);
+  assert.equal(res.ground_contact_err_mm, 0);
+  assert.deepEqual(res.failures, []);
+  assert.ok(pathToFileURL(file).href.startsWith('file://'));
+});
+
+test('positive: transformed cube (rotation + scale + custom groundY) passes', () => {
+  const file = writeTmp('transformed-cube.glb', buildGlbFromMesh([cubeGeometry()], {
+    nodeTransforms: [{ translation: [1, 1.5, -2], rotation: [0, Math.sin(Math.PI / 4), 0, Math.cos(Math.PI / 4)], scale: [2, 1.2, 0.5] }],
+  }));
+  const res = gateInspectGlb(file, 'web_prop', { groundY: 1.5 });
+  posCount++;
+  assertCompactAndSchema(res, schema);
+  assert.equal(res.pass, true);
+  assert.equal(res.ground_contact_err_mm, 0);
+  assert.equal(res.flipped_normals_pct, 0);
+  assert.equal(res.non_manifold_edges, 0);
+});
+
+test('positive: cube with embedded PNG PBR textures passes and reflects VRAM estimate', () => {
+  const file = writeTmp('textured-cube.glb', buildGlbFromMesh([cubeGeometry()], {
+    images: [{ data: fakePngHeader(512, 512), mimeType: 'image/png' }],
+    textures: [{ source: 0 }],
+    materials: [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicRoughnessTexture: { index: 0 } } }],
+  }));
+  const res = gateInspectGlb(file, 'web_hero');
+  posCount++;
+  assertCompactAndSchema(res, schema);
+  assert.equal(res.pass, true);
+  // 512 * 512 * 4 * 1.33 = ~1.33 MiB
+  assert.ok(res.vram_mb >= 1.2, `expected VRAM >= 1.2 MB, got ${res.vram_mb}`);
+});
+
+test('positive: closed cube without NORMAL attribute passes via winding consistency', () => {
+  const file = writeTmp('no-normal-cube.glb', buildGlbFromMesh([cubeGeometry()], { withNormals: false }));
+  const res = gateInspectGlb(file, 'web_hero');
+  posCount++;
+  assertCompactAndSchema(res, schema);
+  assert.equal(res.pass, true);
+  assert.equal(res.flipped_normals_pct, 0);
+});
+
+test('negative 1: hole (missing face) and non-manifold fin edge fail closed', () => {
+  const holeFile = writeTmp('hole.glb', buildGlbFromMesh([cubeGeometry({ omitFace: 0 })]));
+  const rHole = gateInspectGlb(holeFile, 'web_hero');
+  negCount++; negClasses.add('1_non_manifold');
+  assertCompactAndSchema(rHole, schema);
+  assert.equal(rHole.pass, false);
+  assert.ok(rHole.non_manifold_edges > 0);
+  assert.ok(rHole.failures.includes('NON_MANIFOLD_EDGES'));
+
+  const finFile = writeTmp('fin.glb', buildGlbFromMesh([cubeGeometry({ extraFin: true })]));
+  const rFin = gateInspectGlb(finFile, 'web_hero');
+  negCount++;
+  assertCompactAndSchema(rFin, schema);
+  assert.equal(rFin.pass, false);
+  assert.ok(rFin.non_manifold_edges > 0);
+  assert.ok(rFin.failures.includes('NON_MANIFOLD_EDGES'));
+});
+
+test('negative 2: flipped normals (explicit NORMAL and inverted winding) fail closed', () => {
+  const flipN = writeTmp('flip-normal.glb', buildGlbFromMesh([cubeGeometry({ flipFaceNormals: 0 })]));
+  const rN = gateInspectGlb(flipN, 'web_hero');
+  negCount++; negClasses.add('2_flipped_normals');
+  assertCompactAndSchema(rN, schema);
+  assert.equal(rN.pass, false);
+  assert.ok(rN.flipped_normals_pct > 10);
+  assert.ok(rN.failures.includes('FLIPPED_NORMALS'));
+
+  const flipW = writeTmp('flip-winding.glb', buildGlbFromMesh([cubeGeometry({ invertWinding: true })], { withNormals: false }));
+  const rW = gateInspectGlb(flipW, 'web_hero');
+  negCount++;
+  assertCompactAndSchema(rW, schema);
+  assert.equal(rW.pass, false);
+  assert.equal(rW.flipped_normals_pct, 100);
+  assert.ok(rW.failures.includes('FLIPPED_NORMALS'));
+});
+
+test('negative 3: coplanar Z-fighting pairs (cross-mesh and same-primitive) fail closed', () => {
+  const planeA = {
+    pos: [-0.5, 0, -0.5, 0.5, 0, -0.5, 0.5, 0, 0.5, -0.5, 0, 0.5],
+    nrm: [0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0],
+    idx: [0, 2, 1, 0, 3, 2],
+  };
+  const zCross = writeTmp('z-cross.glb', buildGlbFromMesh([planeA, planeA], {
+    nodeTransforms: [{}, { translation: [0, 0.0002, 0] }],
+  }));
+  const rCross = gateInspectGlb(zCross, 'web_hero');
+  negCount++; negClasses.add('3_z_fighting');
+  assertCompactAndSchema(rCross, schema);
+  assert.equal(rCross.pass, false);
+  assert.ok(rCross.z_fighting_pairs.includes('mesh0:prim0<->mesh1:prim0'));
+  assert.ok(rCross.failures.includes('Z_FIGHTING'));
+
+  const dupSame = cubeGeometry();
+  dupSame.pos.push(-0.5, 1, 0.5, 0.5, 1, 0.5, 0.5, 1, -0.5);
+  dupSame.nrm.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+  const b = dupSame.pos.length / 3 - 3;
+  dupSame.idx.push(b, b + 1, b + 2);
+  const zSame = writeTmp('z-same.glb', buildGlbFromMesh([dupSame]));
+  const rSame = gateInspectGlb(zSame, 'web_hero');
+  negCount++;
+  assertCompactAndSchema(rSame, schema);
+  assert.equal(rSame.pass, false);
+  assert.ok(rSame.z_fighting_pairs.includes('mesh0:prim0<->mesh0:prim0'));
+  assert.ok(rSame.failures.includes('Z_FIGHTING'));
+});
+
+test('negative 4: ground contact error > 2mm (floating and sunk) fails closed', () => {
+  const floatFile = writeTmp('float.glb', buildGlbFromMesh([cubeGeometry()], {
+    nodeTransforms: [{ translation: [0, 0.005, 0] }],
+  }));
+  const rFloat = gateInspectGlb(floatFile, 'web_hero');
+  negCount++; negClasses.add('4_ground_contact');
+  assertCompactAndSchema(rFloat, schema);
+  assert.equal(rFloat.pass, false);
+  assert.equal(rFloat.ground_contact_err_mm, 5);
+  assert.ok(rFloat.failures.includes('GROUND_CONTACT_ERR'));
+
+  const sunkFile = writeTmp('sunk.glb', buildGlbFromMesh([cubeGeometry()], {
+    nodeTransforms: [{ translation: [0, -0.0035, 0] }],
+  }));
+  const rSunk = gateInspectGlb(sunkFile, 'web_hero');
+  negCount++;
+  assertCompactAndSchema(rSunk, schema);
+  assert.equal(rSunk.pass, false);
+  assert.equal(rSunk.ground_contact_err_mm, 3.5);
+  assert.ok(rSunk.failures.includes('GROUND_CONTACT_ERR'));
+});
+
+test('negative 5: GLB gzip payload over budget fails closed', () => {
+  // ~4.3 MiB random bytes stays > 4.0 MiB after gzip, tripping mobile_safe (max 4 MB).
+  const incompressible = crypto.randomBytes(Math.ceil(4.3 * 1024 * 1024));
+  const bigFile = writeTmp('over-gzip.glb', buildGlbFromMesh([cubeGeometry()], { extraBlob: incompressible }));
+  const res = gateInspectGlb(bigFile, 'mobile_safe');
+  negCount++; negClasses.add('5_gzip_budget');
+  assertCompactAndSchema(res, schema);
+  assert.equal(res.pass, false);
+  assert.ok(res.glb_gzip_mb > 4);
+  assert.ok(res.failures.includes('GLB_GZIP_OVER_BUDGET'));
+});
+
+test('negative 6: missing PBR channels, dangling texture, corrupt/missing/dir GLB fail closed', () => {
+  negClasses.add('6_pbr_or_corrupt');
+  const noPbr = writeTmp('no-pbr.glb', buildGlbFromMesh([cubeGeometry()], { materials: [{ pbrMetallicRoughness: {} }] }));
+  const rNoPbr = gateInspectGlb(noPbr, 'web_hero');
+  negCount++;
+  assertCompactAndSchema(rNoPbr, schema);
+  assert.equal(rNoPbr.pass, false);
+  assert.ok(rNoPbr.missing_pbr_channels.includes('mat0:baseColor'));
+  assert.ok(rNoPbr.missing_pbr_channels.includes('mat0:metallicRoughness'));
+  assert.ok(rNoPbr.failures.includes('MISSING_PBR_CHANNELS'));
+
+  const dangle = writeTmp('dangle-tex.glb', buildGlbFromMesh([cubeGeometry()], {
+    materials: [{ pbrMetallicRoughness: { baseColorTexture: { index: 99 }, metallicFactor: 0, roughnessFactor: 1 } }],
+  }));
+  const rDangle = gateInspectGlb(dangle, 'web_hero');
+  negCount++;
+  assertCompactAndSchema(rDangle, schema);
+  assert.equal(rDangle.pass, false);
+  assert.ok(rDangle.missing_pbr_channels.includes('mat0:baseColorTexture'));
+
+  const badMagic = writeTmp('bad-magic.glb', Buffer.from('NOT_A_GLB_FILE_AT_ALL_0123456789'));
+  const rMagic = gateInspectGlb(badMagic, 'web_hero');
+  negCount++;
+  assert.equal(rMagic.pass, false);
+  assert.ok(rMagic.failures.includes('GLB_BAD_MAGIC'));
+
+  const trunc = writeTmp('trunc.glb', Buffer.from([0x67, 0x6c, 0x54, 0x46, 2, 0, 0, 0]));
+  const rTrunc = gateInspectGlb(trunc, 'web_hero');
+  negCount++;
+  assert.equal(rTrunc.pass, false);
+  assert.ok(rTrunc.failures.includes('GLB_HEADER_TRUNCATED'));
+
+  const badJson = Buffer.alloc(12 + 8 + 8);
+  badJson.writeUInt32LE(GLB_MAGIC, 0);
+  badJson.writeUInt32LE(2, 4);
+  badJson.writeUInt32LE(badJson.byteLength, 8);
+  badJson.writeUInt32LE(8, 12);
+  badJson.writeUInt32LE(CHUNK_JSON, 16);
+  badJson.write('{broken!', 20, 'utf8');
+  const rJson = gateInspectGlb(writeTmp('bad-json.glb', badJson), 'web_hero');
+  negCount++;
+  assert.equal(rJson.pass, false);
+  assert.ok(rJson.failures.includes('GLB_INVALID_JSON'));
+
+  const rMissing = gateInspectGlb(path.join(tmpRoot, 'does-not-exist.glb'), 'web_hero');
+  negCount++;
+  assert.equal(rMissing.pass, false);
+  assert.ok(rMissing.failures.includes('FILE_NOT_FOUND'));
+
+  const rDir = gateInspectGlb(tmpRoot, 'web_hero');
+  negCount++;
+  assert.equal(rDir.pass, false);
+  assert.ok(rDir.failures.includes('NOT_A_FILE'));
+
+  const rEmpty = gateInspectGlb(writeTmp('empty.glb', Buffer.alloc(0)), 'web_hero');
+  negCount++;
+  assert.equal(rEmpty.pass, false);
+  assert.ok(rEmpty.failures.includes('EMPTY_FILE'));
+});
+
+test('negative 7: path traversal, symlink escape, invalid profile, and bad inputs fail closed', () => {
+  negClasses.add('7_security_and_invalid');
+  const outsideFile = path.join(outsideDir, 'secret.glb');
+  fs.writeFileSync(outsideFile, buildGlbFromMesh([cubeGeometry()]));
+
+  const rTrav = gateInspectGlb(path.join(tmpRoot, '..', path.basename(outsideDir), 'secret.glb'), 'web_hero', { allowedRoot: tmpRoot });
+  negCount++;
+  assertCompactAndSchema(rTrav, schema);
+  assert.equal(rTrav.pass, false);
+  assert.ok(rTrav.failures.includes('PATH_ESCAPE'));
+
+  let symlinkCreated;
+  const linkPath = path.join(tmpRoot, 'escape-link.glb');
+  try {
+    fs.symlinkSync(outsideFile, linkPath);
+    symlinkCreated = true;
+  } catch {
+    symlinkCreated = false;
+  }
+  if (symlinkCreated) {
+    const rSym = gateInspectGlb(linkPath, 'web_hero', { allowedRoot: tmpRoot });
+    negCount++;
+    assert.equal(rSym.pass, false);
+    assert.ok(rSym.failures.includes('PATH_ESCAPE'));
+  }
+
+  for (const badProf of ['nonexistent', '__proto__', 'constructor', 42]) {
+    const rProf = gateInspectGlb(outsideFile, badProf);
+    negCount++;
+    assert.equal(rProf.pass, false);
+    assert.ok(rProf.failures.includes('INVALID_PROFILE'));
+  }
+
+  const rNull = gateInspectGlb('bad\0path.glb', 'web_hero');
+  negCount++;
+  assert.equal(rNull.pass, false);
+  assert.ok(rNull.failures.includes('INVALID_PATH'));
+
+  const rGround = gateInspectGlb(outsideFile, 'web_hero', { groundY: Number.NaN });
+  negCount++;
+  assert.equal(rGround.pass, false);
+  assert.ok(rGround.failures.includes('INVALID_GROUND_Y'));
+});
+
+test('compactGateResult enforces <= 350 tokens and <= 1200 chars under worst-case flood', () => {
+  const flood = Array.from({ length: 50 }, (_, i) => `very_long_error_identifier_number_${i}_xxxxxxxxxxxxxxxxxxxxxxxx`);
+  const res = compactGateResult({
+    pass: false,
+    profile: 'web_hero',
+    triangles: 999999,
+    draw_calls: 120,
+    vram_mb: 512.345,
+    glb_gzip_mb: 33.1234,
+    non_manifold_edges: 42,
+    flipped_normals_pct: 88.888,
+    z_fighting_pairs: flood,
+    missing_pbr_channels: flood,
+    console_webgpu_errors: flood,
+    frame_p95_ms: 41.234,
+    ground_contact_err_mm: 123.456,
+    failures: flood,
+  });
+  assertCompactAndSchema(res, schema);
+  assert.ok(res.failures.some(s => /^\.\.\.\(\+\d+\)$/.test(s)));
+});
