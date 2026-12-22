@@ -38,7 +38,7 @@ const POS_SAMPLES = [
   'POS-CDP-MOCK', 'POS-CDP-DISCOVERY-NORMALIZE', 'POS-CHROMIUM-ROOT-SANDBOX',
   'POS-EXT-BOB', 'POS-EXT-BLENDER', 'POS-MCP-NDJSON', 'POS-MCP-CONTENT-LENGTH',
   'POS-S2A-P2-CLOSURE', 'POS-SYMLINKED-TMPDIR-5X', 'POS-P1-2-WORKSPACE-ROOT-ISOLATION', 'POS-P1-5-SAFE-CHILD-ENV',
-  'POS-HEATMAP-ONLY-AUTO-BEAUTY',
+  'POS-HEATMAP-ONLY-AUTO-BEAUTY', 'POS-CDP-CHANNEL-ISOLATION',
 ];
 const NEG_SAMPLES = [
   'NEG-DRV-1-UNAVAILABLE-AND-MISSING-CHANNEL',
@@ -55,6 +55,8 @@ const NEG_SAMPLES = [
   'NEG-P1-3-SSRF-AND-DISCOVERY-BOUNDS',
   'NEG-P1-4-MCP-FRAMING-HARDENING',
   'NEG-MCP-NDJSON-SIZE-CAP',
+  'NEG-CDP-FETCH-SSRF-PREFLIGHT',
+  'NEG-CDP-RUNTIME-ERRORS-FAIL-CLOSED',
 ];
 const posSeen = new Set();
 const negSeen = new Set();
@@ -141,15 +143,15 @@ for (const ch of channels) {
 }
 
 // 纯 Node RFC 6455 Mock CDP HTTP+WebSocket 服务端，零外部依赖。
-function startMockCdpServer({ channelPngs = null, emptyScreenshot = false, corruptScreenshot = false, noPageTargets = false, hangLoad = false, hangReady = false, loadDelayMs = 15, httpStatus = 200, navErrorText = null, redirectTo = null, evalException = false, evalValue = true, omitDocStatus = false, bigDiscoveryBytes = 0, customWsUrl = null } = {}) {
-  const navigated = [], methods = [], wsPaths = [], events = [];
+function startMockCdpServer({ channelPngs = null, emptyScreenshot = false, corruptScreenshot = false, noPageTargets = false, hangLoad = false, hangReady = false, loadDelayMs = 15, httpStatus = 200, navErrorText = null, redirectTo = null, evalException = false, evalValue = true, omitDocStatus = false, bigDiscoveryBytes = 0, customWsUrl = null, pausedRequests = null, finalHref = undefined, locException = false, runtimeEvents = null } = {}) {
+  const navigated = [], methods = [], wsPaths = [], events = [], fetchActions = [], fetchEnableParams = [];
   const defaults = channelPngs ?? {
     beauty: pngBuf(makeSceneFrame(64, 36, 0)).toString('base64'),
     normal: pngBuf(makeSolidFrame(64, 36, 128, 128, 255)).toString('base64'),
     depth: pngBuf(makeSolidFrame(64, 36, 90, 90, 90)).toString('base64'),
     wireframe: pngBuf(makeSolidFrame(64, 36, 30, 190, 100)).toString('base64'),
   };
-  let lastChannel = 'beauty';
+  let lastChannel = 'beauty', lastNavUrl = 'http://127.0.0.1:4173/', navCount = 0;
 
   const encodeWsText = (str) => {
     const payload = Buffer.from(str, 'utf8');
@@ -218,19 +220,40 @@ function startMockCdpServer({ channelPngs = null, emptyScreenshot = false, corru
         if (m.op !== 0x01) continue;
         const msg = JSON.parse(m.text);
         methods.push(msg.method);
-        if (msg.method === 'Page.navigate') {
+        if (msg.method === 'Fetch.enable') {
+          fetchEnableParams.push(msg.params ?? {});
+          sendJson(socket, { id: msg.id, result: {} });
+        } else if (msg.method === 'Fetch.continueRequest' || msg.method === 'Fetch.failRequest') {
+          fetchActions.push({ method: msg.method, ...(msg.params ?? {}) });
+          sendJson(socket, { id: msg.id, result: {} });
+        } else if (msg.method === 'Page.navigate') {
+          const curNavIdx = navCount++;
           navigated.push(msg.params.url);
+          lastNavUrl = msg.params.url;
           const u = new URL(msg.params.url);
           lastChannel = u.searchParams.get('lookdev_channel') ?? 'beauty';
+          const paused = typeof pausedRequests === 'function' ? pausedRequests(msg.params.url, lastChannel, curNavIdx) : pausedRequests;
+          if (Array.isArray(paused)) {
+            for (const req of paused) sendJson(socket, { method: 'Fetch.requestPaused', params: { requestId: req.requestId, resourceType: req.resourceType ?? 'Document', request: { url: req.url } } });
+          }
           sendJson(socket, { id: msg.id, result: navErrorText ? { frameId: '1', errorText: navErrorText } : { frameId: '1' } });
           if (redirectTo) sendJson(socket, { method: 'Network.requestWillBeSent', params: { frameId: '1', type: 'Document', redirectResponse: { status: 302 }, request: { url: redirectTo } } });
+          const rEvents = typeof runtimeEvents === 'function' ? runtimeEvents(msg.params.url, lastChannel, curNavIdx) : runtimeEvents;
+          if (Array.isArray(rEvents)) {
+            for (const ev of rEvents) sendJson(socket, ev);
+          }
           if (!omitDocStatus) sendJson(socket, { method: 'Network.responseReceived', params: { frameId: '1', type: 'Document', response: { status: httpStatus, url: msg.params.url } } });
           if (!hangLoad && !navErrorText) {
             const t = setTimeout(() => { timers.delete(t); events.push('Page.loadEventFired'); sendJson(socket, { method: 'Page.loadEventFired', params: { timestamp: 1 } }); }, loadDelayMs);
             t.unref?.(); timers.add(t);
           }
         } else if (msg.method === 'Runtime.evaluate') {
-          if (!hangReady) {
+          if (msg.params?.expression === 'String(window.location.href)') {
+            const hrefVal = typeof finalHref === 'function' ? finalHref(lastNavUrl, lastChannel, navCount - 1) : (finalHref !== undefined ? finalHref : lastNavUrl);
+            sendJson(socket, locException
+              ? { id: msg.id, result: { exceptionDetails: { text: 'Uncaught', exception: { description: 'Error: location eval failed' } } } }
+              : { id: msg.id, result: { result: { type: typeof hrefVal, value: hrefVal } } });
+          } else if (!hangReady) {
             sendJson(socket, evalException
               ? { id: msg.id, result: { exceptionDetails: { text: 'Uncaught', exception: { description: 'Error: scene init boom' } } } }
               : { id: msg.id, result: { result: { type: typeof evalValue, value: evalValue } } });
@@ -251,7 +274,7 @@ function startMockCdpServer({ channelPngs = null, emptyScreenshot = false, corru
       resolve({
         endpoint: `http://127.0.0.1:${port}`,
         browserEndpoint: `ws://127.0.0.1:${port}/devtools/browser/mock-1`,
-        navigated, methods, wsPaths, events,
+        navigated, methods, wsPaths, events, fetchActions, fetchEnableParams,
         close: () => new Promise((res) => { for (const t of timers) clearTimeout(t); for (const s of sockets) s.destroy(); server.close(res); }),
       });
     });
@@ -325,12 +348,13 @@ test('POS-CDP-MOCK: zero-Playwright CDP discovers page target from browser WS, n
         'http://127.0.0.1:4173/scene?lookdev_channel=wireframe&foo=1',
       ]);
       assert.deepEqual(cdp.methods, [
-        'Network.enable', 'Page.enable',
-        'Page.navigate', 'Runtime.evaluate', 'Page.captureScreenshot',
-        'Page.navigate', 'Runtime.evaluate', 'Page.captureScreenshot',
-        'Page.navigate', 'Runtime.evaluate', 'Page.captureScreenshot',
-        'Page.navigate', 'Runtime.evaluate', 'Page.captureScreenshot',
+        'Network.enable', 'Page.enable', 'Runtime.enable', 'Log.enable', 'Fetch.enable',
+        'Page.navigate', 'Runtime.evaluate', 'Runtime.evaluate', 'Page.captureScreenshot',
+        'Page.navigate', 'Runtime.evaluate', 'Runtime.evaluate', 'Page.captureScreenshot',
+        'Page.navigate', 'Runtime.evaluate', 'Runtime.evaluate', 'Page.captureScreenshot',
+        'Page.navigate', 'Runtime.evaluate', 'Runtime.evaluate', 'Page.captureScreenshot',
       ]);
+      assert.deepEqual(cdp.fetchEnableParams, [{ patterns: [{ urlPattern: '*' }] }]);
       assert.equal(cdp.events.filter((e) => e === 'Page.loadEventFired').length, 4);
       posSeen.add('POS-CDP-MOCK');
     });
@@ -1179,4 +1203,151 @@ test('NEG-MCP-NDJSON-SIZE-CAP: oversized complete NDJSON lines rejected before J
   assert.equal(parseCalls, 5);
   assert.deepEqual(received.map((m) => (m.error ? m.error.code : m.id)), [-32600, -32600, -32600, -32600, 1, -32600, 2, 3, 4, 5]);
   negSeen.add('NEG-MCP-NDJSON-SIZE-CAP');
+});
+
+test('NEG-CDP-FETCH-SSRF-PREFLIGHT: Fetch.requestPaused blocks SSRF pre-flight with BlockedByClient and secondary location.href guard fails closed', async () => {
+  // 1) Allowed host request in Fetch.requestPaused gets Fetch.continueRequest and succeeds.
+  const cdpAllow = await startMockCdpServer({
+    pausedRequests: (url) => [{ requestId: 'req-ok-1', url, resourceType: 'Document' }],
+  });
+  try {
+    const frames = await captureWebgpuUrlCdp({
+      request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/scene', camera_rig_id: 'F-OK', channels: ['beauty'] },
+      cdpEndpoint: cdpAllow.endpoint,
+      allowedHosts: ['127.0.0.1'],
+      timeoutMs: 3000,
+    });
+    assert.equal(frames.beauty.width, 64);
+    assert.deepEqual(cdpAllow.fetchEnableParams, [{ patterns: [{ urlPattern: '*' }] }]);
+    assert.ok(cdpAllow.methods.indexOf('Fetch.enable') < cdpAllow.methods.indexOf('Page.navigate'));
+    assert.deepEqual(cdpAllow.fetchActions, [{ method: 'Fetch.continueRequest', requestId: 'req-ok-1' }]);
+  } finally { await cdpAllow.close(); }
+
+  // 2) Blocked URLs (location.replace / meta refresh / 302 / bad schemes) call Fetch.failRequest(BlockedByClient),
+  // interrupt hanging load fast, preserve INVALID_SOURCE even over ERR_BLOCKED_BY_CLIENT and Log.entryAdded errors, and never screenshot.
+  const ssrfCases = [
+    { name: 'location-replace-blocked-host', url: 'http://127.0.0.2:9999/secret', hangLoad: true },
+    { name: 'meta-refresh-blocked-host', url: 'http://127.0.0.2:9999/meta-secret', navErrorText: null },
+    { name: 'http-302-blocked-host-with-nav-err', url: 'http://127.0.0.2:9999/302-secret', navErrorText: 'net::ERR_BLOCKED_BY_CLIENT' },
+    { name: 'blocked-with-console-log-noise', url: 'http://127.0.0.2:9999/log-secret', runtimeEvents: [{ method: 'Log.entryAdded', params: { entry: { source: 'network', level: 'error', text: 'Failed to load resource: net::ERR_BLOCKED_BY_CLIENT' } } }] },
+    { name: 'file-scheme', url: 'file:///etc/passwd', hangLoad: true },
+    { name: 'credentialed-url', url: 'http://user:pass@127.0.0.1:4173/secret', hangLoad: true },
+  ];
+  for (const c of ssrfCases) {
+    const cdp = await startMockCdpServer({
+      pausedRequests: (navUrl) => [
+        { requestId: 'req-init', url: navUrl, resourceType: 'Document' },
+        { requestId: 'req-evil', url: c.url, resourceType: 'Document' },
+      ],
+      hangLoad: Boolean(c.hangLoad),
+      navErrorText: c.navErrorText ?? null,
+      runtimeEvents: c.runtimeEvents ?? null,
+    });
+    try {
+      await assert.rejects(() => captureWebgpuUrlCdp({
+        request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/start', camera_rig_id: 'F-BLK', channels: ['beauty'] },
+        cdpEndpoint: cdp.endpoint,
+        allowedHosts: ['127.0.0.1'],
+        timeoutMs: 5000,
+      }), (e) => e.code === 'INVALID_SOURCE', c.name);
+      if (c.hangLoad) assert.ok(!cdp.events.includes('Page.loadEventFired'), `${c.name} must abort loaded wait before Page.loadEventFired or timeout`);
+      assert.ok(cdp.fetchActions.some((a) => a.method === 'Fetch.failRequest' && a.requestId === 'req-evil' && a.errorReason === 'BlockedByClient'), `${c.name} must call Fetch.failRequest`);
+      assert.ok(!cdp.fetchActions.some((a) => a.method === 'Fetch.continueRequest' && a.requestId === 'req-evil'), `${c.name} must never continue blocked request`);
+      assert.ok(!cdp.methods.includes('Page.captureScreenshot'), `${c.name} must not capture screenshot`);
+    } finally { await cdp.close(); }
+  }
+
+  // 3) Secondary defense-in-depth: window.location.href check before Page.captureScreenshot fails closed with INVALID_SOURCE.
+  for (const badHref of ['http://127.0.0.2:9999/escaped', 'chrome-error://chromewebdata/', 'about:blank', 'data:text/html,hi', null]) {
+    const cdp = await startMockCdpServer({ finalHref: badHref });
+    try {
+      await assert.rejects(() => captureWebgpuUrlCdp({
+        request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/scene', camera_rig_id: 'LOC-BLK', channels: ['beauty'] },
+        cdpEndpoint: cdp.endpoint,
+        allowedHosts: ['127.0.0.1'],
+        timeoutMs: 3000,
+      }), (e) => e.code === 'INVALID_SOURCE', String(badHref));
+      assert.ok(!cdp.methods.includes('Page.captureScreenshot'), `badHref=${String(badHref)} must not capture screenshot`);
+    } finally { await cdp.close(); }
+  }
+  negSeen.add('NEG-CDP-FETCH-SSRF-PREFLIGHT');
+});
+
+test('NEG-CDP-RUNTIME-ERRORS-FAIL-CLOSED: Runtime.exceptionThrown, unhandledrejection, console.error, and Log.entryAdded fail closed', async () => {
+  const errorCases = [
+    {
+      name: 'sync-exception',
+      runtimeEvents: [{ method: 'Runtime.exceptionThrown', params: { exceptionDetails: { text: 'Uncaught', exception: { description: 'Error: boom' } } } }],
+      match: 'boom',
+    },
+    {
+      name: 'unhandled-rejection',
+      runtimeEvents: [{ method: 'Runtime.exceptionThrown', params: { exceptionDetails: { text: 'Uncaught (in promise)', exception: { description: 'Error: unhandled-boom' } } } }],
+      match: 'unhandled-boom',
+    },
+    {
+      name: 'console-error',
+      runtimeEvents: [{ method: 'Runtime.consoleAPICalled', params: { type: 'error', args: [{ type: 'string', value: 'render-err' }] } }],
+      match: 'render-err',
+    },
+    {
+      name: 'log-entry-error',
+      runtimeEvents: [{ method: 'Log.entryAdded', params: { entry: { source: 'rendering', level: 'error', text: 'WebGPU device lost' } } }],
+      match: 'WebGPU device lost',
+    },
+    {
+      name: 'log-network-non-favicon-404',
+      runtimeEvents: [{ method: 'Log.entryAdded', params: { entry: { source: 'network', level: 'error', text: 'Failed to load resource: 404', url: 'http://127.0.0.1:4173/shader.wgsl' } } }],
+      match: '404',
+    },
+  ];
+  for (const c of errorCases) {
+    const cdp = await startMockCdpServer({ runtimeEvents: c.runtimeEvents });
+    try {
+      await assert.rejects(() => captureWebgpuUrlCdp({
+        request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/scene', camera_rig_id: 'RT-ERR', channels: ['beauty'] },
+        cdpEndpoint: cdp.endpoint,
+        timeoutMs: 3000,
+      }), (e) => e.code === 'DRIVER_FAILED' && e.message.includes(c.match), c.name);
+      assert.ok(cdp.methods.includes('Runtime.enable') && cdp.methods.indexOf('Runtime.enable') < cdp.methods.indexOf('Page.navigate'), `${c.name} must enable Runtime before navigate`);
+      assert.ok(cdp.methods.includes('Log.enable') && cdp.methods.indexOf('Log.enable') < cdp.methods.indexOf('Page.navigate'), `${c.name} must enable Log before navigate`);
+      assert.ok(!cdp.methods.includes('Page.captureScreenshot'), `${c.name} must not capture screenshot`);
+    } finally { await cdp.close(); }
+  }
+  negSeen.add('NEG-CDP-RUNTIME-ERRORS-FAIL-CLOSED');
+});
+
+test('POS-CDP-CHANNEL-ISOLATION: benign console/favicon noise passes and prior channel/run errors never leak across runs', async () => {
+  let failFirstRun = true;
+  const cdp = await startMockCdpServer({
+    pausedRequests: (url, ch) => [{ requestId: `req-${ch}`, url, resourceType: 'Document' }],
+    runtimeEvents: (_url, ch) => {
+      if (failFirstRun && ch === 'beauty') {
+        return [{ method: 'Runtime.consoleAPICalled', params: { type: 'error', args: [{ type: 'string', value: 'first-run-only' }] } }];
+      }
+      return [
+        { method: 'Runtime.consoleAPICalled', params: { type: 'log', args: [{ type: 'string', value: `ok-${ch}` }] } },
+        { method: 'Runtime.consoleAPICalled', params: { type: 'warning', args: [{ type: 'string', value: 'minor-warn' }] } },
+        { method: 'Log.entryAdded', params: { entry: { source: 'network', level: 'error', text: 'Failed to load resource: the server responded with a status of 404 (Not Found)', url: 'http://127.0.0.1:4173/favicon.ico' } } },
+      ];
+    },
+  });
+  try {
+    await assert.rejects(() => runLookdevCapture({
+      request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/scene', camera_rig_id: 'ISO-1', channels: ['beauty', 'normal'] },
+      driverOptions: { cdpEndpoint: cdp.endpoint, timeoutMs: 3000 },
+    }), (e) => e.code === 'DRIVER_FAILED' && e.message.includes('first-run-only'));
+
+    failFirstRun = false;
+    const okRes = await runLookdevCapture({
+      request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/scene', camera_rig_id: 'ISO-2', channels: ['beauty', 'normal', 'depth'] },
+      driverOptions: { cdpEndpoint: cdp.endpoint, timeoutMs: 3000 },
+    });
+    assert.equal(okRes.pass, true);
+    assert.deepEqual(okRes.errors, []);
+    assert.equal(okRes.contact_sheet.width, 1920);
+    assert.equal(okRes.contact_sheet.height, 1080);
+    assert.ok(cdp.fetchActions.filter((a) => a.method === 'Fetch.continueRequest').length >= 4);
+    posSeen.add('POS-CDP-CHANNEL-ISOLATION');
+  } finally { await cdp.close(); }
 });

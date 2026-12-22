@@ -43,6 +43,10 @@ function assertSafeNavUrl(raw, allowedHosts) {
   if (!isAllowedHost(u.hostname, allowedHosts)) throw lookdevError('INVALID_SOURCE', `SSRF blocked non-loopback host: ${u.hostname}`);
   return u;
 }
+function isFaviconNetworkNoise(entry) {
+  if (entry?.source !== 'network' || typeof entry?.url !== 'string' || !/\b404\b/.test(String(entry?.text ?? ''))) return false;
+  try { return new URL(entry.url).pathname === '/favicon.ico'; } catch { return false; }
+}
 async function readJsonBounded(res, maxBytes, ctrl) {
   const cl = Number(res.headers?.get?.('content-length'));
   if (Number.isFinite(cl) && cl > maxBytes) { ctrl?.abort(); throw lookdevError('DRIVER_FAILED', `CDP discovery exceeds ${maxBytes} bytes`); }
@@ -291,30 +295,86 @@ export async function captureWebgpuUrlCdp({ request, chromiumBin, cdpEndpoint, i
     cdp = await connectCdp(rawWs, rem(), WebSocketImpl);
     await cdp.send('Network.enable', {}, rem());
     await cdp.send('Page.enable', {}, rem());
+    await cdp.send('Runtime.enable', {}, rem());
+    await cdp.send('Log.enable', {}, rem());
+    await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] }, rem());
     const frames = {};
     for (const ch of captureChannels(request.channels)) {
       if (ch === 'luminance_heatmap') continue;
       const nav = new URL(baseUrl.href);
       if (ch === 'beauty') nav.searchParams.delete('lookdev_channel');
       else nav.searchParams.set('lookdev_channel', ch);
-      let mainFrameId = null, mainDocStatus = null, ssrfErr = null;
+      let mainFrameId = null, mainDocStatus = null, ssrfErr = null, redirErr = null;
+      const runtimeErrors = [], pendingFails = new Set();
+      let rejectSsrf = null;
+      const ssrfAbort = new Promise((_, rej) => { rejectSsrf = rej; });
+      ssrfAbort.catch(() => {});
+      const raceSsrf = (p) => Promise.race([p, ssrfAbort]);
+      const pushRuntimeErr = (msg) => { if (runtimeErrors.length < 20) runtimeErrors.push(String(msg).slice(0, 240)); };
+      // Pre-flight SSRF gate: block disallowed URLs before any TCP/HTTP egress, and await failRequest ack before closing CDP.
+      const offFetch = cdp.on('Fetch.requestPaused', (p) => {
+        const reqId = p?.requestId;
+        const ms = Math.max(1, deadline - Date.now());
+        try {
+          assertSafeNavUrl(p?.request?.url, allowedHosts);
+        } catch (e) {
+          const failP = typeof reqId === 'string'
+            ? cdp.send('Fetch.failRequest', { requestId: reqId, errorReason: 'BlockedByClient' }, Math.min(ms, 2000)).catch(() => {})
+            : Promise.resolve();
+          pendingFails.add(failP);
+          failP.finally(() => pendingFails.delete(failP));
+          if (!ssrfErr) { ssrfErr = e; failP.finally(() => rejectSsrf(e)); }
+          return;
+        }
+        if (typeof reqId === 'string') cdp.send('Fetch.continueRequest', { requestId: reqId }, ms).catch(() => {});
+      });
       const offResp = cdp.on('Network.responseReceived', (p) => { if (p?.type === 'Document' && (!mainFrameId || p?.frameId === mainFrameId) && typeof p?.response?.status === 'number') mainDocStatus = p.response.status; });
-      const offReq = cdp.on('Network.requestWillBeSent', (p) => { if (p?.type === 'Document' && p?.redirectResponse && typeof p?.request?.url === 'string') { try { assertSafeNavUrl(p.request.url, allowedHosts); } catch (e) { ssrfErr = e; } } });
+      const offReq = cdp.on('Network.requestWillBeSent', (p) => { if (p?.type === 'Document' && p?.redirectResponse && typeof p?.request?.url === 'string') { try { assertSafeNavUrl(p.request.url, allowedHosts); } catch (e) { if (!redirErr) redirErr = e; } } });
+      const offEx = cdp.on('Runtime.exceptionThrown', (p) => {
+        const ex = p?.exceptionDetails;
+        const msg = ex?.exception?.description ?? (ex?.exception?.value !== undefined ? String(ex.exception.value) : null) ?? ex?.text ?? 'uncaught exception';
+        pushRuntimeErr(`exception: ${msg}`);
+      });
+      const offCon = cdp.on('Runtime.consoleAPICalled', (p) => {
+        if (p?.type !== 'error') return;
+        const txt = Array.isArray(p.args) ? p.args.map((a) => a?.description ?? (a?.value !== undefined ? String(a.value) : a?.unserializableValue ?? a?.type ?? '')).filter(Boolean).join(' ') : '';
+        pushRuntimeErr(`console.error: ${txt || 'console error'}`);
+      });
+      const offLog = cdp.on('Log.entryAdded', (p) => {
+        const entry = p?.entry;
+        if (entry?.level !== 'error' || isFaviconNetworkNoise(entry)) return;
+        pushRuntimeErr(`log.error: ${entry.text ?? 'browser log error'}`);
+      });
       try {
         const loaded = cdp.waitEvent('Page.loadEventFired', rem()); loaded.catch(() => {});
-        const navRes = await cdp.send('Page.navigate', { url: nav.href }, rem());
+        const navRes = await raceSsrf(cdp.send('Page.navigate', { url: nav.href }, rem()));
+        if (ssrfErr) throw ssrfErr;
         if (navRes?.errorText) throw lookdevError('DRIVER_FAILED', `CDP navigation error for ${ch}: ${navRes.errorText}`);
         if (typeof navRes?.frameId === 'string') mainFrameId = navRes.frameId;
-        await loaded;
-        if (ssrfErr) throw lookdevError('DRIVER_FAILED', `redirect blocked for ${ch}: ${ssrfErr.message}`);
+        await raceSsrf(loaded);
+        if (ssrfErr) throw ssrfErr;
+        if (redirErr) throw lookdevError('DRIVER_FAILED', `redirect blocked for ${ch}: ${redirErr.message}`);
         if (typeof mainDocStatus !== 'number' || mainDocStatus < 200 || mainDocStatus >= 300) throw lookdevError('DRIVER_FAILED', `main document HTTP status invalid for ${ch}: ${String(mainDocStatus)}`);
-        const evalRes = await cdp.send('Runtime.evaluate', { expression: READY_EXPR, awaitPromise: true, returnByValue: true }, rem());
+        const evalRes = await raceSsrf(cdp.send('Runtime.evaluate', { expression: READY_EXPR, awaitPromise: true, returnByValue: true }, rem()));
+        if (ssrfErr) throw ssrfErr;
         if (evalRes?.exceptionDetails) throw lookdevError('DRIVER_FAILED', `readiness script failed for ${ch}: ${evalRes.exceptionDetails.exception?.description ?? evalRes.exceptionDetails.text ?? 'exception'}`);
         if (evalRes?.result?.value !== true) throw lookdevError('DRIVER_FAILED', `readiness script did not return true for ${ch}: ${JSON.stringify(evalRes?.result?.value ?? null)}`);
-        const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, rem());
+        const locRes = await raceSsrf(cdp.send('Runtime.evaluate', { expression: 'String(window.location.href)', returnByValue: true }, rem()));
+        if (ssrfErr) throw ssrfErr;
+        if (locRes?.exceptionDetails) throw lookdevError('DRIVER_FAILED', `location check failed for ${ch}: ${locRes.exceptionDetails.exception?.description ?? locRes.exceptionDetails.text ?? 'exception'}`);
+        if (typeof locRes?.result?.value !== 'string') throw lookdevError('INVALID_SOURCE', `invalid final location.href for ${ch}: ${String(locRes?.result?.value ?? null)}`);
+        assertSafeNavUrl(locRes.result.value, allowedHosts);
+        if (runtimeErrors.length) throw lookdevError('DRIVER_FAILED', `page runtime errors for ${ch}: ${runtimeErrors.join('; ')}`);
+        const shot = await raceSsrf(cdp.send('Page.captureScreenshot', { format: 'png' }, rem()));
+        if (ssrfErr) throw ssrfErr;
+        if (runtimeErrors.length) throw lookdevError('DRIVER_FAILED', `page runtime errors for ${ch}: ${runtimeErrors.join('; ')}`);
         if (!shot || typeof shot.data !== 'string' || !shot.data.length) throw lookdevError('MISSING_CHANNEL', `CDP returned empty screenshot for channel: ${ch}`);
         frames[ch] = decodeStrictPng(Buffer.from(shot.data, 'base64'), `cdp:${ch}`);
-      } finally { offResp(); offReq(); }
+      } catch (err) {
+        if (pendingFails.size) await Promise.allSettled(pendingFails);
+        if (ssrfErr) throw ssrfErr;
+        throw err;
+      } finally { offFetch(); offResp(); offReq(); offEx(); offCon(); offLog(); }
     }
     return frames;
   } finally {
