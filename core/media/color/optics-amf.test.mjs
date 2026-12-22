@@ -5,11 +5,13 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
-  AMF_NAMESPACE_V2, FP16_MAX, OCIO_PROFILE_VERSION,
+  AMF_NAMESPACE_V2, FILM_LOOK_STAGE_ORDER, FORBIDDEN_LOG_IDTS, FP16_MAX, INPUT_COLOR_SPACES,
+  OCIO_PROFILE_VERSION, OUTPUT_CICP_PROFILES, OUTPUT_COLOR_SPACES,
   applyHalationFp16, applyMieBloomFp16, assertLinearPipelineInput,
   buildGaussianKernel1D, buildMieBloomKernel, computeAmfPipelineDigest,
   createOcioPipelineDescriptor, float16BitsToFloat32, float32ToFloat16Bits,
-  roundToFloat16, sanitizeSceneLinearFp16, validateAmfXml, validateOcioPipelineDescriptor,
+  isLogToLinearIdt, resolveOpticalParams, roundToFloat16, sanitizeSceneLinearFp16,
+  validateAmfXml, validateInputColorClassification, validateOcioPipelineDescriptor,
 } from './index.mjs';
 import { ColorError } from './view-chain.mjs';
 
@@ -177,4 +179,40 @@ test('模块边界守卫: core/media/color 全部源码零 three、零 beiming/�
     assert.doesNotMatch(src, /from\s+['"][^'"]*beiming\//, `${file} 不得反向依赖 beiming/*`);
     assert.doesNotMatch(src, /\bprocess\.env\b/, `${file} 不得直读 process.env`);
   }
+});
+
+test('V3-S3A 5 模块零商业依赖冒烟 + 防假线性化 + resolveOpticalParams 原型污染防护', async () => {
+  const kernel = await import('../../kernel/index.mjs');
+  const geom = await import('../geom/index.mjs');
+  const gates = await import('../../../packages/aesthetic-gates/index.mjs');
+  for (const fn of ['filmIrToOtio', 'otioToFilmIr', 'diffOtioTimeline', 'promoteOtioPatch']) {
+    assert.equal(typeof kernel[fn], 'function', `kernel/index.mjs must export ${fn}`);
+  }
+  assert.equal(typeof geom.evaluateGltfValidatorReport, 'function');
+  assert.equal(typeof gates.validateGltfFile, 'function');
+  assert.equal(typeof gates.checkExrExposure, 'function');
+
+  assert.ok(INPUT_COLOR_SPACES.includes('display-srgb-8bit'));
+  assert.ok(OUTPUT_COLOR_SPACES.includes('bt709'));
+  assert.equal(OUTPUT_CICP_PROFILES['display-p3'].colorPrimaries, 'smpte432');
+  assert.ok(FORBIDDEN_LOG_IDTS.includes('slog3'));
+  assert.equal(isLogToLinearIdt('slog3'), true);
+  assert.equal(isLogToLinearIdt('iec61966-2-1'), false);
+
+  assert.equal(validateInputColorClassification({ inputColorSpace: 'display-srgb-8bit', idt: 'iec61966-2-1', bitDepth: 8 }).ok, true);
+  assert.equal(validateInputColorClassification({ inputColorSpace: 'scene-linear-exr', idt: 'linear-passthrough', bitDepth: 16 }).ok, true);
+  assert.equal(validateInputColorClassification({ inputColorSpace: 'camera-log', idt: 'slog3', bitDepth: 10 }).ok, true);
+  assert.throws(() => validateInputColorClassification({ inputColorSpace: 'display-srgb-8bit', idt: 'slog3', bitDepth: 8 }), (e) => e instanceof ColorError && e.code === 'amf.false-linearization');
+  assert.throws(() => validateInputColorClassification({ inputColorSpace: 'display-srgb-8bit', idt: 'acescct', bitDepth: 8 }), (e) => e instanceof ColorError && e.code === 'amf.false-linearization');
+  assert.throws(() => validateInputColorClassification({ inputColorSpace: 'camera-log', idt: 'slog3', bitDepth: 8 }), (e) => e instanceof ColorError && e.code === 'amf.false-linearization');
+  assert.throws(() => validateInputColorClassification({ inputColorSpace: 'scene-linear-exr', idt: 'linear-passthrough', bitDepth: 8 }), (e) => e instanceof ColorError && e.code === 'amf.false-linearization');
+
+  assert.deepEqual(FILM_LOOK_STAGE_ORDER.slice(0, 4), ['sanitize-input', 'pre-lut-vignette', 'pre-lut-mie-bloom', 'pre-lut-halation']);
+  const merged = resolveOpticalParams({ strength: 0.25, radius: 6, enabled: true }, { strength: 0.4 });
+  assert.equal(merged.strength, 0.4);
+  assert.equal(merged.radius, 6);
+  assert.throws(() => resolveOpticalParams({ strength: 0.25 }, JSON.parse('{"__proto__":{"x":1}}')), ColorError);
+  assert.throws(() => resolveOpticalParams({ strength: 0.25 }, { unknown: 1 }), ColorError);
+  assert.throws(() => resolveOpticalParams({ strength: 0.25 }, { strength: Number.NaN }), ColorError);
+  assert.throws(() => resolveOpticalParams({ enabled: true }, { enabled: 'yes' }), ColorError);
 });

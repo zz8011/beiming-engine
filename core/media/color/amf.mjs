@@ -8,6 +8,62 @@ import { ColorError } from './view-chain.mjs';
 
 export const AMF_NAMESPACE_V2 = 'urn:ampas:aces:amf:v2.0';
 export const AMF_VERSION = '2.0';
+export const INPUT_COLOR_SPACES = Object.freeze(['display-srgb-8bit', 'scene-linear-exr', 'camera-log']);
+export const OUTPUT_COLOR_SPACES = Object.freeze(['bt709', 'display-p3']);
+export const FORBIDDEN_LOG_IDTS = Object.freeze([
+  'acescct', 'acescc', 'slog', 'slog2', 'slog3', 'logc', 'logc3', 'logc4',
+  'vlog', 'redlogfilm', 'log3g10', 'clog', 'clog2', 'clog3', 'davinci-intermediate',
+  'flog', 'flog2', 'dlog', 'nlog', 'bmd-film', 'camera-log', 'log',
+]);
+export const OUTPUT_CICP_PROFILES = Object.freeze({
+  bt709: Object.freeze({ colorPrimaries: 'bt709', colorTrc: 'bt709', colorspace: 'bt709', colorRange: 'tv' }),
+  'display-p3': Object.freeze({ colorPrimaries: 'smpte432', colorTrc: 'iec61966-2-1', colorspace: 'bt709', colorRange: 'tv' }),
+});
+const FORBIDDEN_LOG_IDT_SET = new Set(FORBIDDEN_LOG_IDTS);
+const FORBIDDEN_LOG_IDT_RE = /(?:^|[-_.\s])(?:acescct?|s-?log\d*|logc\d*|v-?log|c-?log\d*|f-?log\d*|d-?log|n-?log|log3g10|redlogfilm|davinci[-_]?intermediate|camera[-_]?log|log)(?:$|[-_.\s])/i;
+const VALID_DISPLAY_SRGB_IDTS = new Set(['iec61966-2-1', 'srgb-inverse-eotf', 'bt709-inverse-eotf']);
+const VALID_SCENE_LINEAR_IDTS = new Set(['linear-passthrough', 'acescg-to-linear-bt709', 'scene-linear-passthrough']);
+const VALID_CAMERA_LOG_IDTS = new Set(['acescct', 'slog3', 'logc3']);
+
+/** 判断 IDT 标识是否属于 Log->Linear 变换（防 8-bit 展示编码误标为相机 Log 假线性化）。 */
+export function isLogToLinearIdt(idt) {
+  if (typeof idt !== 'string') return false;
+  const norm = idt.trim().toLowerCase();
+  return Boolean(norm) && (FORBIDDEN_LOG_IDT_SET.has(norm) || FORBIDDEN_LOG_IDT_RE.test(norm));
+}
+
+/** 校验输入色彩空间、位深与 IDT 的一致性；严禁 display-srgb-8bit 或 <=8bit 素材绑定 Log IDT。 */
+export function validateInputColorClassification({ inputColorSpace, idt, bitDepth = 8 } = {}) {
+  const space = typeof inputColorSpace === 'string' ? inputColorSpace.trim().toLowerCase() : '';
+  const normIdt = typeof idt === 'string' ? idt.trim().toLowerCase() : '';
+  if (!INPUT_COLOR_SPACES.includes(space)) {
+    throw new ColorError('amf.invalid-input', `不支持的 inputColorSpace：${String(inputColorSpace)}`);
+  }
+  if (!Number.isInteger(bitDepth) || bitDepth < 1 || bitDepth > 32) {
+    throw new ColorError('amf.invalid-input', `bitDepth 须为 1..32 整数，收到 ${String(bitDepth)}`);
+  }
+  if (!normIdt) throw new ColorError('amf.invalid-input', 'idt 必须是非空字符串');
+  if (space === 'display-srgb-8bit') {
+    if (isLogToLinearIdt(normIdt)) {
+      throw new ColorError('amf.false-linearization', `禁止对 display-srgb-8bit 输入使用 Log IDT：${normIdt}`);
+    }
+    if (!VALID_DISPLAY_SRGB_IDTS.has(normIdt)) {
+      throw new ColorError('amf.invalid-input', `display-srgb-8bit 仅允许展示逆 EOTF IDT，收到 ${normIdt}`);
+    }
+  } else if (space === 'scene-linear-exr') {
+    if (bitDepth < 16 || !VALID_SCENE_LINEAR_IDTS.has(normIdt)) {
+      throw new ColorError('amf.false-linearization', `scene-linear-exr 须 >=16bit 且使用线性 passthrough IDT，收到 ${bitDepth}bit/${normIdt}`);
+    }
+  } else if (space === 'camera-log') {
+    if (bitDepth < 10) {
+      throw new ColorError('amf.false-linearization', `禁止对 ${bitDepth}bit 输入套用 camera-log IDT：${normIdt}`);
+    }
+    if (!VALID_CAMERA_LOG_IDTS.has(normIdt)) {
+      throw new ColorError('amf.invalid-input', `camera-log IDT 不在允许集合内：${normIdt}`);
+    }
+  }
+  return Object.freeze({ ok: true, inputColorSpace: space, idt: normIdt, bitDepth });
+}
 const MAX_XML_BYTES = 2 * 1024 * 1024;
 const PREDEFINED_ENTITIES = new Map([['amp', '&'], ['lt', '<'], ['gt', '>'], ['quot', '"'], ['apos', "'"]]);
 const NAME_RE = /^[A-Za-z_][A-Za-z0-9._:-]*$/;

@@ -538,33 +538,16 @@ const UNSAFE_RESOURCE_CODES = new Set([
 ]);
 
 // runExternal 可注入：外部验证器的调用与否要能在无 PATH 桩的平台上（Windows）做确定性断言。
-export function validateGltfFile(filePath, { useExternal = true, runExternal = runExternalGltfValidator } = {}) {
-  const abs = path.resolve(filePath);
-  const ext = path.extname(abs).toLowerCase();
-  const format = ext === '.glb' ? 'glb' : 'gltf';
-  const buf = fs.readFileSync(abs);
-  const builtin = validateGltfBuffer(buf, { format, baseDir: path.dirname(abs) });
-
-  let external = { ran: false, errors: [], warnings: [], version: null };
+export function validateGltfFile(filePath, { useExternal = true, runExternal = runExternalGltfValidator, maxWarnings = null } = {}) {
+  if (maxWarnings !== null && (!Number.isSafeInteger(maxWarnings) || maxWarnings < 0)) throw new RangeError('maxWarnings must be a non-negative safe integer or null');
+  const abs = path.resolve(filePath), ext = path.extname(abs).toLowerCase(), format = ext === '.glb' ? 'glb' : 'gltf';
+  const builtin = validateGltfBuffer(fs.readFileSync(abs), { format, baseDir: path.dirname(abs) });
   // 越界/危险 uri（buffers 与 images）一旦过完内置校验，就不再交给外部验证器解析资源：它对路径的约束比本门禁松。
-  const unsafeResource = builtin.errors.some(e => UNSAFE_RESOURCE_CODES.has(e.code));
-  if (useExternal && !unsafeResource) {
-    external = runExternal(abs);
-  }
-
-  const errors = builtin.errors.concat(external.errors);
-  const warnings = builtin.warnings.concat(external.warnings);
-  return {
-    gate: 'gltf-gate',
-    file: abs,
-    format,
-    backend: external.ran ? `builtin-gltf2+gltf_validator(${external.version || 'unknown'})` : 'builtin-gltf2',
-    pass: errors.length === 0,
-    numErrors: errors.length,
-    numWarnings: warnings.length,
-    errors,
-    warnings,
-  };
+  const external = useExternal && !builtin.errors.some(e => UNSAFE_RESOURCE_CODES.has(e.code)) ? runExternal(abs) : { ran: false, errors: [], warnings: [], version: null };
+  const errors = builtin.errors.concat(external.errors), warnings = builtin.warnings.concat(external.warnings);
+  if (maxWarnings !== null && warnings.length > maxWarnings) errors.push({ code: 'WARNINGS_EXCEEDED', pointer: '/', message: `glTF warning count (${warnings.length}) exceeds maxWarnings (${maxWarnings})`, source: 'builtin' });
+  const backend = external.ran ? `builtin-gltf2+gltf_validator(${external.version || 'unknown'})` : 'builtin-gltf2';
+  return { gate: 'gltf-gate', file: abs, format, backend, pass: errors.length === 0, numErrors: errors.length, numWarnings: warnings.length, errors, warnings };
 }
 
 function main(argv) {

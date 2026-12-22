@@ -4,6 +4,7 @@ export * from './errors.mjs';
 export * from './film-ir.mjs';
 export * from './id-allocator.mjs';
 export * from './interp.mjs';
+export * from './otio-spine.mjs';
 export * from './patch-apply.mjs';
 export * from './patch-incremental.mjs';
 export * from './ref-manifest.mjs';

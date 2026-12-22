@@ -58,6 +58,207 @@ export {
   satisfiesSpecifier,
 };
 
+// 永久禁商用/GPL/闭源 8 颗黑名单（不可被政策例外豁免；BlendLuxCore 严禁误杀 Apache-2.0 核心 LuxCore / pyluxcore）。
+const bl = (id, rule, re, pkgNames, note) => Object.freeze({ id, rule, re, pkgNames: Object.freeze(pkgNames), note });
+export const PERMANENT_COMMERCIAL_BLACKLIST = Object.freeze([
+  bl('ubisoft-chord', 'BANNED_NONCOMMERCIAL_PACKAGE', /ubisoft(?:\/|[-_.\s]+)ubisoft[-_.\s]+laforge[-_.\s]+chord|ubisoft[-_.\s]+laforge[-_.\s]+chord|ubisoft[-_.\s]+chord/i, ['ubisoft-laforge-chord', 'ubisoft-chord'], 'Ubisoft CHORD: Research-Only Copyleft'),
+  bl('nvlabs-nvdiffrast', 'BANNED_NONCOMMERCIAL_PACKAGE', /nvlabs\/nvdiffrast|(?<![a-z0-9])nvdiffrast(?![a-z0-9])/i, ['nvdiffrast'], 'NVlabs Nvdiffrast: Nvidia Source Code License §3.3'),
+  bl('ic-light', 'BANNED_NONCOMMERCIAL_PACKAGE', /lllyasviel\/ic[-_.\s]*light|(?<![a-z0-9])ic[-_.\s]*light(?![a-z0-9])|bria[-_.\s]*rmbg[-_.\s]*1[._-]?4/i, ['ic-light', 'iclight', 'bria-rmbg-1-4', 'bria-rmbg-1.4'], 'IC-Light: missing weights license + non-commercial BRIA RMBG 1.4'),
+  bl('supermat', 'BANNED_NONCOMMERCIAL_PACKAGE', /(?:hyj542682306|oyiya)\/supermat|(?<![a-z0-9])super[-_.]?mat(?![a-z0-9])/i, ['supermat', 'super-mat'], 'SuperMat: derived from SD 2.1 (Open RAIL++-M)'),
+  bl('materialanything', 'BANNED_NONCOMMERCIAL_PACKAGE', /3dtopia\/materialanything|xanderhuang\/material_estimator|(?<![a-z0-9])material[-_.]?anything(?![a-z0-9])|(?<![a-z0-9])material_estimator(?![a-z0-9])/i, ['materialanything', 'material-anything', 'material-estimator'], 'MaterialAnything: derived from SD 2.1 (Open RAIL++-M)'),
+  bl('blendluxcore', 'COPYLEFT_LICENSE_DENIED', /luxcorerender\/blendluxcore|(?<![a-z0-9])blend[-_.]?lux[-_.]?core(?![a-z0-9])/i, ['blendluxcore', 'blend-luxcore', 'blend-lux-core'], 'BlendLuxCore: GPL-3.0 addon (Apache-2.0 LuxCore/pyluxcore allowed)'),
+  bl('gatling', 'COPYLEFT_LICENSE_DENIED', /pablode\/gatling|(?<![a-z0-9])hd[-_.]?gatling(?![a-z0-9])|\b(?:from|require|import|extern\s+crate)\s*(?:\(\s*)?['"`]?gatling(?![a-z0-9])|\buse\s+(?:::)?(?:[a-z0-9_]+::)*gatling(?![a-z0-9])/i, ['gatling', 'hdgatling', 'hd-gatling'], 'Gatling / hdGatling: GPL-3.0'),
+  bl('amd-radeonprorendersdk', 'BANNED_NONCOMMERCIAL_PACKAGE', /gpuopen-librariesandsdks\/radeonprorendersdk|(?<![a-z0-9])radeon[-_.\s]*pro[-_.\s]*render[-_.\s]*sdk(?![a-z0-9])/i, ['radeonprorendersdk', 'radeon-pro-render-sdk', 'amd-radeonprorendersdk'], 'AMD RadeonProRenderSDK: precompiled proprietary Tahoe/Northstar kernels'),
+]);
+
+const POLICY_DEFINITION_ALLOWLIST_PATHS = new Set([
+  'scripts/license-sbom-guard.mjs',
+  'scripts/license-sbom-policy.json',
+]);
+const DENY_LIST_POLICY_FILES = new Set(['deny.toml', 'tools/lookdev-spectral/license-audit.mjs']);
+const TEST_FILE_BASENAME_RE = /(?:\.test\.(?:mjs|cjs|js|ts)|_test\.go)$/i;
+export const SOURCE_SCAN_EXT_RE = /\.(?:py|mjs|cjs|js|ts|tsx|sh|bash|zsh|go|rs|yaml|yml|toml|json)$/i;
+const JS_COMMENTS_RE = /\/\*[\s\S]*?\*\/|(?<![:\\])\/\/[^\n]*/g;
+const MULTILINE_IMPORT_RE = /\b(?:require\s*\(|import(?:\s*\(|\s+(?:[^;]+?\s+from)?)|from)\s*(?:\(\s*)?['"`]?([^'"`\s;,)]+)/gi;
+const PY_EXT_RE = /\.pyi?$/i;
+const RUST_EXT_RE = /\.rs$/i;
+const PY_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const RUST_IMPORT_RE = /\b(?:(?:pub(?:\([^)]*\))?\s+)?use\s+(?:::)?([^;]+)|extern\s+crate\s+([A-Za-z0-9_]+))\s*;/gi;
+const RUST_USE_SKIP = new Set(['as', 'self', 'super', 'crate', '*']);
+
+function stripPyComment(line) {
+  let q = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (q) { if (ch === '\\') i++; else if (ch === q) q = null; }
+    else if (ch === '\'' || ch === '"') q = ch;
+    else if (ch === '#') return line.slice(0, i);
+  }
+  return line;
+}
+
+function collectPythonImportTargets(rawText) {
+  const hits = [], rawLines = rawText.split(/\r\n|\r|\n|\u2028|\u2029/);
+  let buf = '', startLine = 1;
+  for (let i = 0; i < rawLines.length; i++) {
+    const s = stripPyComment(rawLines[i]);
+    if (!buf) startLine = i + 1;
+    if (/\\\s*$/.test(s)) { buf += `${s.replace(/\\\s*$/, '')} `; continue; }
+    const line = `${buf}${s}`.trim(); buf = '';
+    if (!line) continue;
+    for (const stmt of line.split(';')) {
+      const mFrom = /^\s*from\s+\.*([A-Za-z_][A-Za-z0-9_.]*)\s+import\b/i.exec(stmt);
+      const mImp = !mFrom && /^\s*import\s+(.+)$/i.exec(stmt);
+      const mods = mFrom ? [mFrom[1].split('.')[0]] : (mImp ? mImp[1].split(',').map(p => p.trim().split(/\s+as\s+/i)[0].split('.')[0].trim()) : []);
+      for (const mod of mods) if (PY_IDENT_RE.test(mod)) hits.push({ target: mod, lineNo: startLine });
+    }
+  }
+  return hits;
+}
+
+function matchPermanentBlacklist(candidates, pkgNames = []) {
+  const normPkgs = pkgNames.filter(Boolean).map(normalizePkgName);
+  const textList = candidates.filter(c => typeof c === 'string' && c.length > 0);
+  for (const item of PERMANENT_COMMERCIAL_BLACKLIST) {
+    if (normPkgs.some(n => item.pkgNames.includes(n)) || textList.some(c => item.re.test(c))) {
+      return item;
+    }
+  }
+  return null;
+}
+
+function isPolicyDenyLine(rel, trimmed) {
+  if (!DENY_LIST_POLICY_FILES.has(rel)) return false;
+  if (rel === 'deny.toml') {
+    return trimmed === '# - 显式拒绝任何 GPL / LGPL / AGPL 及非商用雷区 crate（nvdiffrast / nvdiffrec / smplx / smpl / gvhmr / meshanything / partpacker / inria-3dgs）。'
+      || /^\{\s*crate\s*=\s*"nvdiffrast"\s*,\s*reason\s*=\s*"[^"]*"\s*\},?$/.test(trimmed);
+  }
+  return trimmed === '// 记录里的写法千差万别（Non-Commercial / noncommercial），统一成连字符分词后按整词匹配，避免 "specific light" 误撞 ic-light'
+    || /^'ubisoft-chord',\s*'nvdiffrast',\s*'ic-light',\s*'supermat',\s*'materialanything',\s*'blendluxcore',\s*'gatling',?$/.test(trimmed);
+}
+
+/**
+ * 原始源码与跨行 require/import 黑名单直扫（不剥离注释、仅按 basename 排除单测、符号链接/不可读 fail-closed）。
+ * 覆盖 .py/.mjs/.cjs/.js/.ts/.tsx/.sh/.bash/.zsh/.go/.rs/.yaml/.yml/.toml/.json，并拦截跨行/反引号/注释/多导入绕过。
+ */
+export function scanSourceForBlacklist(filePath, root) {
+  const rel = toPosix(path.relative(root, filePath));
+  if (POLICY_DEFINITION_ALLOWLIST_PATHS.has(rel) || TEST_FILE_BASENAME_RE.test(path.basename(rel))) {
+    return { scanned: 0, violations: [] };
+  }
+  try {
+    if (fs.lstatSync(filePath).isSymbolicLink()) {
+      return {
+        scanned: 1,
+        violations: [{
+          rule: 'SYMLINK_MANIFEST_DENIED',
+          ecosystem: 'source',
+          package: rel,
+          version: '',
+          license: 'SYMLINK',
+          source: rel,
+          message: `source-scanned file "${rel}" must not be a symbolic link (source_symlink_not_allowed)`,
+        }],
+      };
+    }
+  } catch (err) {
+    return {
+      scanned: 1,
+      violations: [{
+        rule: 'UNREADABLE_SOURCE_FILE',
+        ecosystem: 'source',
+        package: rel,
+        version: '',
+        license: 'UNREADABLE',
+        source: rel,
+        message: `failed to lstat source file "${rel}": ${err?.code || err?.message || 'IO_ERROR'}`,
+      }],
+    };
+  }
+  let txt;
+  try {
+    txt = fs.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    return {
+      scanned: 1,
+      violations: [{
+        rule: 'UNREADABLE_SOURCE_FILE',
+        ecosystem: 'source',
+        package: rel,
+        version: '',
+        license: 'UNREADABLE',
+        source: rel,
+        message: `failed to read source file "${rel}": ${err?.code || err?.message || 'IO_ERROR'}`,
+      }],
+    };
+  }
+  const violations = [];
+  const seen = new Set();
+  const pushHit = (item, lineNo, detail = '') => {
+    if (seen.has(item.id)) return;
+    seen.add(item.id);
+    violations.push({
+      rule: item.rule,
+      ecosystem: 'source',
+      package: item.id,
+      blacklistId: item.id,
+      version: '',
+      license: 'BLACKLISTED',
+      source: rel,
+      message: `${item.note} (${detail ? `${detail}, ` : ''}line ${lineNo})`,
+    });
+  };
+  const lines = txt.split(/\r\n|\r|\n|\u2028|\u2029/);
+  const keptLines = [];
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed || isPolicyDenyLine(rel, trimmed)) continue;
+    keptLines.push({ lineNo: i + 1, text: trimmed });
+    for (const item of PERMANENT_COMMERCIAL_BLACKLIST) {
+      if (item.re.test(trimmed)) pushHit(item, i + 1);
+    }
+  }
+  if (seen.size < PERMANENT_COMMERCIAL_BLACKLIST.length && keptLines.length > 0) {
+    const joined = keptLines.map(entry => entry.text).join('\n');
+    const collapsed = joined.replace(/\s+/g, ' ');
+    const decommented = joined.replace(JS_COMMENTS_RE, ' ').replace(/\s+/g, ' ');
+    for (const item of PERMANENT_COMMERCIAL_BLACKLIST) {
+      if (!seen.has(item.id) && (item.re.test(collapsed) || item.re.test(decommented))) {
+        pushHit(item, 1, 'multiline');
+      }
+    }
+    const lineAt = (src, idx) => src.slice(0, idx).split('\n').length - 1;
+    const scanTargets = (targets, lineNo, detail) => {
+      for (const rawTarget of targets) {
+        const target = rawTarget.trim();
+        if (!target) continue;
+        const hit = matchPermanentBlacklist([target], [target]);
+        if (hit && !seen.has(hit.id)) pushHit(hit, lineNo, detail);
+      }
+    };
+    for (const src of [joined, decommented]) {
+      MULTILINE_IMPORT_RE.lastIndex = 0;
+      let m;
+      while ((m = MULTILINE_IMPORT_RE.exec(src)) !== null) {
+        scanTargets([m[1]], keptLines[lineAt(src, m.index)]?.lineNo ?? 1, 'multiline-import');
+      }
+    }
+    if (PY_EXT_RE.test(rel)) {
+      for (const { target, lineNo } of collectPythonImportTargets(txt)) scanTargets([target], lineNo, 'python-multi-import');
+    }
+    if (RUST_EXT_RE.test(rel)) {
+      RUST_IMPORT_RE.lastIndex = 0;
+      let rm;
+      while ((rm = RUST_IMPORT_RE.exec(decommented)) !== null) {
+        const segs = (rm[1] ?? rm[2] ?? '').split(/[,{}]+/).map(p => p.trim().replace(/\s+as\s+[A-Za-z0-9_]+$/i, ''))
+          .flatMap(p => p.split(/\s+/)).flatMap(t => t.split('::')).map(s => s.trim()).filter(s => s && !RUST_USE_SKIP.has(s.toLowerCase()));
+        scanTargets(segs, 1, 'rust-import');
+      }
+    }
+  }
+  return { scanned: 1, violations };
+}
+
 const GLOB_META_RE = /[*?[]/;
 
 function tokenizeGlobSegment(segment) {
@@ -357,7 +558,7 @@ export function scanRepositoryLicenses(options = {}) {
   const absRoot = path.resolve(root);
   const realRoot = fs.realpathSync(absRoot);
   const policy = loadPolicy(policyPath);
-  const walkResult = walkRepoFiles(absRoot, { policy });
+  const walkResult = walkRepoFiles(absRoot, { policy, sourceExtRe: SOURCE_SCAN_EXT_RE });
   const files = walkResult.files;
 
   const violations = [...walkResult.violations];
@@ -665,6 +866,7 @@ export function scanRepositoryLicenses(options = {}) {
       || (pkg.aliasedTargetName ? matchBannedKeyword(pkg.aliasedTargetName, policy) : null)
       || (pkg.rawUrl ? matchBannedKeyword(pkg.rawUrl, policy) : null);
     if (bannedKw) {
+      const permHit = matchPermanentBlacklist([pkg.name, pkg.aliasedTargetName, pkg.rawUrl], [pkg.name, pkg.aliasedTargetName]);
       violations.push({
         rule: 'BANNED_NONCOMMERCIAL_PACKAGE',
         ecosystem: pkg.ecosystem,
@@ -673,7 +875,22 @@ export function scanRepositoryLicenses(options = {}) {
         license: pkg.license || '',
         source: pkg.source,
         keyword: bannedKw,
+        ...(permHit ? { blacklistId: permHit.id } : {}),
         message: `package "${pkg.name}" matches banned non-commercial keyword "${bannedKw}"`,
+      });
+      continue;
+    }
+    const permHit = matchPermanentBlacklist([pkg.name, pkg.aliasedTargetName, pkg.rawUrl], [pkg.name, pkg.aliasedTargetName]);
+    if (permHit) {
+      violations.push({
+        rule: permHit.rule,
+        ecosystem: pkg.ecosystem,
+        package: pkg.name,
+        blacklistId: permHit.id,
+        version: pkg.version,
+        license: pkg.license || '',
+        source: pkg.source,
+        message: `package "${pkg.name}" matches permanent commercial blacklist "${permHit.id}" (${permHit.note})`,
       });
       continue;
     }
@@ -1274,6 +1491,14 @@ export function scanRepositoryLicenses(options = {}) {
     });
   }
 
+  let sourceFilesScanned = 0;
+  for (const rel of files) {
+    if (!SOURCE_SCAN_EXT_RE.test(path.posix.basename(toPosix(rel)))) continue;
+    const srcRes = scanSourceForBlacklist(path.join(absRoot, rel), absRoot);
+    sourceFilesScanned += srcRes.scanned;
+    if (srcRes.violations.length > 0) violations.push(...srcRes.violations);
+  }
+
   if (evaluatedLicenseCount === 0) {
     violations.push({
       rule: 'ZERO_PACKAGES_SCANNED',
@@ -1294,6 +1519,8 @@ export function scanRepositoryLicenses(options = {}) {
     root: absRoot,
     totalPackages: allPkgs.length,
     evaluatedLicenseCount,
+    sourceFilesScanned,
+    permanentBlacklistCount: PERMANENT_COMMERCIAL_BLACKLIST.length,
     byEcosystem,
     sources: {
       denyTomlPresent: denyAudit.present,
@@ -1357,7 +1584,7 @@ function main(argv) {
   if (listCargoWorkspaces) {
     const absRoot = path.resolve(root);
     const policy = loadPolicy(policyPath);
-    const walkResult = walkRepoFiles(absRoot, { policy });
+    const walkResult = walkRepoFiles(absRoot, { policy, sourceExtRe: SOURCE_SCAN_EXT_RE });
     if (walkResult.violations.length > 0) {
       for (const v of walkResult.violations) {
         process.stderr.write(`Error [${v.rule}] ${v.source}: ${v.message}\n`);

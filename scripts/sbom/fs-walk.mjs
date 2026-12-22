@@ -16,7 +16,7 @@ function buildAllowedSymlinkMap(policy) {
   return map;
 }
 
-export function walkRepoFiles(root, { policy = null } = {}) {
+export function walkRepoFiles(root, { policy = null, sourceExtRe = null } = {}) {
   const absRoot = path.resolve(root);
   let realRoot;
   try {
@@ -68,6 +68,11 @@ export function walkRepoFiles(root, { policy = null } = {}) {
         // Manifest-named symlinks are unconditionally rejected, even if listed in allowedRepoSymlinks.
         if (isManifestFileName(ent.name)) {
           pushSymlinkViolation(childRel, 'manifest/lockfile must not be a symbolic link');
+          continue;
+        }
+        // Source-scanned symlinks are unconditionally fail-closed (prevents bypassing blacklist via ignored dir/unscanned target).
+        if (sourceExtRe && sourceExtRe.test(ent.name)) {
+          pushSymlinkViolation(childRel, 'source-scanned file must not be a symbolic link (source_symlink_not_allowed)');
           continue;
         }
         if (IGNORED_DIRS.has(ent.name)) continue;
