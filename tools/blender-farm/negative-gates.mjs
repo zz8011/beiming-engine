@@ -23,6 +23,7 @@ const LOSSY = new Set(['PXR24', 'B44', 'B44A', 'DWAA', 'DWAB']);
 const BAD_BACKENDS = new Set(['', 'NONE', 'NULL', 'N/A', 'UNKNOWN', 'UNDEFINED', 'DISABLED']);
 const RESIDUE_EXTS = new Set(['.exr', '.mp4', '.tmp', '.ckpt', '.state', '.lock', '.json']);
 const META_EXTS = new Set(['.json', '.ckpt', '.state']);
+const SYS_LINKS = new Set(['/tmp', '/var', '/etc', '/home', '/var/run']);
 const BLENDED = new Set([
   'totalScore', 'total_score', 'combinedScore', 'combined_score',
   'blendedScore', 'blended_score', 'overallScore', 'overall_score',
@@ -51,10 +52,17 @@ export function resolveWithinRoot(rootDir, targetPath, { forbidLeafSymlink = tru
   }
   if (!rootDir) {
     const p = path.resolve(targetPath);
+    let cur = p;
     try {
-      return forbidLeafSymlink && fs.lstatSync(p).isSymbolicLink()
-        ? err(p, 'symlink-detected') : { ok: true, path: p, rootReal: null };
-    } catch (e) { return err(p, e.code === 'ENOENT' ? 'missing-file' : 'lstat-failed'); }
+      while (cur) {
+        const sym = fs.lstatSync(cur).isSymbolicLink();
+        if (sym && (cur === p ? forbidLeafSymlink : !SYS_LINKS.has(cur))) return err(cur, 'symlink-detected');
+        const parent = path.dirname(cur);
+        if (parent === cur) break;
+        cur = parent;
+      }
+      return { ok: true, path: p, rootReal: null };
+    } catch (e) { return err(cur, e.code === 'ENOENT' ? 'missing-file' : 'lstat-failed'); }
   }
   if (typeof rootDir !== 'string' || rootDir.includes('\0')) return err(targetPath, 'bad-root');
   const rootAbs = path.resolve(rootDir);
@@ -166,7 +174,7 @@ export function checkStaleResidue(opts) {
       const j = JSON.parse(fsImpl.readFileSync(fd, 'utf8'));
       if (!isObj(j)) return { ok: false, reason: 'invalid-meta-json' };
       if (hasFp && j.fingerprint !== expectedFingerprint) return { ok: false, reason: 'fp-mismatch' };
-      return 'runId' in j && j.runId !== expectedRunId ? { ok: false, reason: 'runid-mismatch' } : { ok: true };
+      return j.runId === expectedRunId ? { ok: true } : { ok: false, reason: 'runid-mismatch' };
     } catch { return { ok: false, reason: 'invalid-meta-json' }; }
   }, fsImpl);
   const walk = cur => {
@@ -244,6 +252,9 @@ const hasChannels = (chs, req) => {
 };
 export function inspectExrBuffer(buf, { requiredChannels = ['R', 'G', 'B'], forbidLossy = true } = {}) {
   const err = (reason, extra = {}) => ({ ok: false, reason, ...extra });
+  const badReq = !Array.isArray(requiredChannels) || !requiredChannels.length
+    || requiredChannels.some(c => typeof c !== 'string' || !c);
+  if (badReq) return err('invalid-required-channels');
   if (!Buffer.isBuffer(buf) || buf.length < 16 || !buf.subarray(0, 4).equals(EXR_MAGIC)) return err('bad-magic');
   const ver = buf.readUInt32LE(4);
   if ((ver & 0xff) !== 2) return err('unsupported-version');
