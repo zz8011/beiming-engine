@@ -25,10 +25,12 @@ import {
   runLookdevCapture,
   validateCaptureRequest,
 } from './index.mjs';
+import { buildExternalDriverArgs } from './drivers.mjs';
 import { SLOT_HEIGHT, SLOT_WIDTH } from './contact-sheet.mjs';
 
 const PKG_DIR = path.dirname(fileURLToPath(import.meta.url));
 const MCP_SERVER_PATH = path.join(PKG_DIR, 'mcp-server.mjs');
+const INDEX_URL = new URL('./index.mjs', import.meta.url).href;
 const NAME_FILTERED = process.execArgv.some((a) => /^--test-(name|skip)-pattern/.test(a));
 const POS_SAMPLES = ['POS-CDP-MOCK', 'POS-EXT-BOB', 'POS-EXT-BLENDER', 'POS-MCP-NDJSON', 'POS-MCP-CONTENT-LENGTH', 'POS-S2A-P2-CLOSURE', 'POS-SYMLINKED-TMPDIR-5X'];
 const NEG_SAMPLES = [
@@ -39,6 +41,8 @@ const NEG_SAMPLES = [
   'NEG-DRV-5-STALE-OUTPUT-CLEANUP',
   'NEG-DRV-6-MCP-STDIO-ERRORS',
   'NEG-DRV-7-GATE-BOUNDS-AND-CHANNEL-FILTER',
+  'NEG-CDP-NO-PAGE-TARGET',
+  'NEG-CDP-READINESS-TIMEOUT',
 ];
 const posSeen = new Set();
 const negSeen = new Set();
@@ -75,11 +79,27 @@ async function withTmpCwd(fn) {
   try { return await fn(realTmp); } finally { process.chdir(prev); fs.rmSync(realTmp, { recursive: true, force: true }); }
 }
 
-function writeStubDriver(dir, name, jsBody) {
-  const file = path.join(dir, name);
-  const code = `#!/usr/bin/env node\n${jsBody}\n`;
-  fs.writeFileSync(file, code, { mode: 0o755 });
+function writeStubScript(dir, name, jsBody) {
+  const file = path.join(dir, name.endsWith('.cjs') ? name : `${name}.cjs`);
+  fs.writeFileSync(file, `${jsBody}\n`);
   return file;
+}
+function nodeStubArgs(stubFile) {
+  return ({ sourceAbs, request, outDir }) => [stubFile, ...buildExternalDriverArgs(request, sourceAbs, outDir)];
+}
+function makeMcpLauncher(dir, stubFile) {
+  const launcher = path.join(dir, 'mcp-launcher.mjs');
+  fs.writeFileSync(launcher, `import { createDefaultDrivers, startLookdevMcpStdio } from ${JSON.stringify(INDEX_URL)};
+import { buildExternalDriverArgs } from ${JSON.stringify(new URL('./drivers.mjs', import.meta.url).href)};
+startLookdevMcpStdio({ drivers: createDefaultDrivers({ bobBin: process.execPath, bobArgsBuilder: ({ sourceAbs, request, outDir }) => [${JSON.stringify(stubFile)}, ...buildExternalDriverArgs(request, sourceAbs, outDir)] }) });
+`);
+  return launcher;
+}
+function collectSchemaRefs(node, out = []) {
+  if (!node || typeof node !== 'object') return out;
+  if (typeof node.$ref === 'string') out.push(node.$ref);
+  for (const v of Array.isArray(node) ? node : Object.values(node)) collectSchemaRefs(v, out);
+  return out;
 }
 
 function makeStandardStubScript() {
@@ -109,9 +129,8 @@ for (const ch of channels) {
 }
 
 // 纯 Node RFC 6455 Mock CDP HTTP+WebSocket 服务端，零外部依赖。
-function startMockCdpServer({ channelPngs = null, emptyScreenshot = false, corruptScreenshot = false } = {}) {
-  const navigated = [];
-  const methods = [];
+function startMockCdpServer({ channelPngs = null, emptyScreenshot = false, corruptScreenshot = false, noPageTargets = false, hangLoad = false, hangReady = false, loadDelayMs = 15 } = {}) {
+  const navigated = [], methods = [], wsPaths = [], events = [];
   const defaults = channelPngs ?? {
     beauty: pngBuf(makeSceneFrame(64, 36, 0)).toString('base64'),
     normal: pngBuf(makeSolidFrame(64, 36, 128, 128, 255)).toString('base64'),
@@ -153,16 +172,21 @@ function startMockCdpServer({ channelPngs = null, emptyScreenshot = false, corru
 
   let port = 0;
   const sockets = new Set();
+  const timers = new Set();
+  const sendJson = (socket, obj) => { if (!socket.destroyed) socket.write(encodeWsText(JSON.stringify(obj))); };
   const server = http.createServer((req, res) => {
     if (req.url === '/json/list') {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify([{ type: 'page', webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/1` }]));
+      const list = noPageTargets
+        ? [{ type: 'background_page', webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/bg` }]
+        : [{ type: 'page', webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/1` }];
+      res.end(JSON.stringify(list));
       return;
     }
     res.writeHead(404); res.end();
   });
   server.on('upgrade', (req, socket) => {
-    sockets.add(socket);
+    sockets.add(socket); wsPaths.push(req.url);
     socket.on('close', () => sockets.delete(socket));
     const key = req.headers['sec-websocket-key'];
     const accept = crypto.createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
@@ -180,12 +204,18 @@ function startMockCdpServer({ channelPngs = null, emptyScreenshot = false, corru
           navigated.push(msg.params.url);
           const u = new URL(msg.params.url);
           lastChannel = u.searchParams.get('lookdev_channel') ?? 'beauty';
-          socket.write(encodeWsText(JSON.stringify({ id: msg.id, result: { frameId: '1' } })));
+          sendJson(socket, { id: msg.id, result: { frameId: '1' } });
+          if (!hangLoad) {
+            const t = setTimeout(() => { timers.delete(t); events.push('Page.loadEventFired'); sendJson(socket, { method: 'Page.loadEventFired', params: { timestamp: 1 } }); }, loadDelayMs);
+            t.unref?.(); timers.add(t);
+          }
+        } else if (msg.method === 'Runtime.evaluate') {
+          if (!hangReady) sendJson(socket, { id: msg.id, result: { result: { type: 'boolean', value: true } } });
         } else if (msg.method === 'Page.captureScreenshot') {
           const data = emptyScreenshot ? '' : corruptScreenshot ? Buffer.from('not-a-png').toString('base64') : defaults[lastChannel];
-          socket.write(encodeWsText(JSON.stringify({ id: msg.id, result: { data } })));
+          sendJson(socket, { id: msg.id, result: { data } });
         } else {
-          socket.write(encodeWsText(JSON.stringify({ id: msg.id, result: {} })));
+          sendJson(socket, { id: msg.id, result: {} });
         }
       }
     });
@@ -196,16 +226,16 @@ function startMockCdpServer({ channelPngs = null, emptyScreenshot = false, corru
       port = server.address().port;
       resolve({
         endpoint: `http://127.0.0.1:${port}`,
-        navigated,
-        methods,
-        close: () => new Promise((res) => { for (const s of sockets) s.destroy(); server.close(res); }),
+        browserEndpoint: `ws://127.0.0.1:${port}/devtools/browser/mock-1`,
+        navigated, methods, wsPaths, events,
+        close: () => new Promise((res) => { for (const t of timers) clearTimeout(t); for (const s of sockets) s.destroy(); server.close(res); }),
       });
     });
   });
 }
 
-function spawnMcpClient(envOverrides = {}, cwd = process.cwd()) {
-  const child = spawn(process.execPath, [MCP_SERVER_PATH], { cwd, env: { ...process.env, ...envOverrides }, stdio: ['pipe', 'pipe', 'pipe'] });
+function spawnMcpClient(envOverrides = {}, cwd = process.cwd(), entryScript = MCP_SERVER_PATH) {
+  const child = spawn(process.execPath, [entryScript], { cwd, env: { ...process.env, ...envOverrides }, stdio: ['pipe', 'pipe', 'pipe'] });
   let buf = Buffer.alloc(0);
   const waiters = [];
   const queue = [];
@@ -250,26 +280,34 @@ function spawnMcpClient(envOverrides = {}, cwd = process.cwd()) {
   return { child, next, sendNdjson, sendFramed, close };
 }
 
-test('POS-CDP-MOCK: zero-Playwright CDP handshake captures channels and composes 1920x1080 sheet', async () => {
+test('POS-CDP-MOCK: zero-Playwright CDP discovers page target from browser WS, normalizes beauty URL, waits readiness, composes 1920x1080 sheet', async () => {
   const cdp = await startMockCdpServer();
   try {
     await withTmpCwd(async (tmp) => {
       const res = await runLookdevCapture({
-        request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/scene', camera_rig_id: 'CDP-01', output_path: 'cdp-sheet.png' },
-        driverOptions: { cdpEndpoint: cdp.endpoint, timeoutMs: 5000 },
+        request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/scene?lookdev_channel=normal&foo=1', camera_rig_id: 'CDP-01', output_path: 'cdp-sheet.png' },
+        driverOptions: { cdpEndpoint: cdp.browserEndpoint, timeoutMs: 5000 },
       });
       assert.equal(res.pass, true);
       assert.equal(res.contact_sheet.width, 1920);
       assert.equal(res.contact_sheet.height, 1080);
       assert.ok(fs.existsSync(path.join(tmp, 'cdp-sheet.png')));
       assert.equal(decodePng(fs.readFileSync(path.join(tmp, 'cdp-sheet.png'))).width, 1920);
+      assert.deepEqual(cdp.wsPaths, ['/devtools/page/1']);
       assert.deepEqual(cdp.navigated, [
-        'http://127.0.0.1:4173/scene',
-        'http://127.0.0.1:4173/scene?lookdev_channel=normal',
-        'http://127.0.0.1:4173/scene?lookdev_channel=depth',
-        'http://127.0.0.1:4173/scene?lookdev_channel=wireframe',
+        'http://127.0.0.1:4173/scene?foo=1',
+        'http://127.0.0.1:4173/scene?lookdev_channel=normal&foo=1',
+        'http://127.0.0.1:4173/scene?lookdev_channel=depth&foo=1',
+        'http://127.0.0.1:4173/scene?lookdev_channel=wireframe&foo=1',
       ]);
-      assert.ok(cdp.methods.includes('Page.navigate') && cdp.methods.includes('Page.captureScreenshot'));
+      assert.deepEqual(cdp.methods, [
+        'Page.enable',
+        'Page.navigate', 'Runtime.evaluate', 'Page.captureScreenshot',
+        'Page.navigate', 'Runtime.evaluate', 'Page.captureScreenshot',
+        'Page.navigate', 'Runtime.evaluate', 'Page.captureScreenshot',
+        'Page.navigate', 'Runtime.evaluate', 'Page.captureScreenshot',
+      ]);
+      assert.equal(cdp.events.filter((e) => e === 'Page.loadEventFired').length, 4);
       posSeen.add('POS-CDP-MOCK');
     });
   } finally {
@@ -283,11 +321,11 @@ test('POS-EXT-BOB: isolated bob_script external subprocess captures channels and
     fs.mkdirSync(binDir);
     fs.mkdirSync(path.join(tmp, 'scenes'));
     fs.writeFileSync(path.join(tmp, 'scenes', 'hero.bob'), '// stub bob scene\n');
-    const stub = writeStubDriver(binDir, 'bob-stub', makeStandardStubScript());
+    const stub = writeStubScript(binDir, 'bob-stub', makeStandardStubScript());
     const beforeTmps = new Set(fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('beiming-lookdev-drv-')));
     const res = await runLookdevCapture({
       request: { target_type: 'bob_script', source: 'scenes/hero.bob', camera_rig_id: 'BOB-01', output_path: 'bob.png' },
-      driverOptions: { bobBin: stub, timeoutMs: 5000, workspaceRoot: tmp },
+      driverOptions: { bobBin: process.execPath, bobArgsBuilder: nodeStubArgs(stub), timeoutMs: 5000, workspaceRoot: tmp },
     });
     assert.equal(res.pass, true);
     assert.equal(res.contact_sheet.width, 1920);
@@ -305,16 +343,16 @@ test('POS-EXT-BLENDER: isolated blender_py external subprocess passes --backgrou
     fs.mkdirSync(binDir);
     fs.mkdirSync(path.join(tmp, 'scripts'));
     fs.writeFileSync(path.join(tmp, 'scripts', 'render.py'), '# stub blender script\n');
-    const stub = writeStubDriver(binDir, 'blender-stub', `${makeStandardStubScript()}
+    const stub = writeStubScript(binDir, 'blender-stub', `${makeStandardStubScript()}
 fs.writeFileSync(${JSON.stringify(path.join(tmp, 'captured-argv.json'))}, JSON.stringify(args));
 `);
     const r1 = await runLookdevCapture({
       request: { target_type: 'blender_py', source: 'scripts/render.py', camera_rig_id: 'BL-01', output_path: 'bl1.png' },
-      driverOptions: { blenderBin: stub, timeoutMs: 5000, workspaceRoot: tmp },
+      driverOptions: { blenderBin: process.execPath, blenderArgsBuilder: nodeStubArgs(stub), timeoutMs: 5000, workspaceRoot: tmp },
     });
     const r2 = await runLookdevCapture({
       request: { target_type: 'blender_py', source: 'scripts/render.py', camera_rig_id: 'BL-01', previous_sheet_path: 'bl1.png', output_path: 'bl2.png' },
-      driverOptions: { blenderBin: stub, timeoutMs: 5000, workspaceRoot: tmp },
+      driverOptions: { blenderBin: process.execPath, blenderArgsBuilder: nodeStubArgs(stub), timeoutMs: 5000, workspaceRoot: tmp },
     });
     assert.equal(r1.pass, true);
     assert.equal(r2.pass, true);
@@ -331,14 +369,15 @@ fs.writeFileSync(${JSON.stringify(path.join(tmp, 'captured-argv.json'))}, JSON.s
   });
 });
 
-test('POS-MCP-NDJSON: real stdio subprocess handles initialize, notification, tools/list, tools/call', async () => {
+test('POS-MCP-NDJSON: real stdio subprocess handles initialize, notification, tools/list (self-contained $defs), tools/call', async () => {
   await withTmpCwd(async (tmp) => {
     const binDir = path.join(tmp, 'bin');
     fs.mkdirSync(binDir);
     fs.mkdirSync(path.join(tmp, 'scenes'));
     fs.writeFileSync(path.join(tmp, 'scenes', 'mcp.bob'), '// mcp stub\n');
-    writeStubDriver(binDir, 'bob', makeStandardStubScript());
-    const client = spawnMcpClient({ PATH: `${binDir}${path.delimiter}${process.env.PATH}` }, tmp);
+    const stub = writeStubScript(binDir, 'bob', makeStandardStubScript());
+    const launcher = makeMcpLauncher(binDir, stub);
+    const client = spawnMcpClient({}, tmp, launcher);
     try {
       client.sendNdjson(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } }));
       const init = await client.next();
@@ -349,7 +388,17 @@ test('POS-MCP-NDJSON: real stdio subprocess handles initialize, notification, to
       client.sendNdjson(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }));
       const list = await client.next();
       assert.equal(list.msg.id, 2);
-      assert.equal(list.msg.result.tools[0].name, 'lookdev_capture');
+      const tool = list.msg.result.tools[0];
+      assert.equal(tool.name, 'lookdev_capture');
+      const refs = collectSchemaRefs(tool.inputSchema);
+      assert.ok(refs.length > 0, 'expected $ref entries in inputSchema');
+      assert.ok(tool.inputSchema.$defs && typeof tool.inputSchema.$defs === 'object');
+      for (const ref of refs) {
+        assert.ok(ref.startsWith('#/$defs/'), `unexpected $ref target: ${ref}`);
+        const name = ref.slice('#/$defs/'.length);
+        assert.ok(tool.inputSchema.$defs[name] && typeof tool.inputSchema.$defs[name] === 'object' && Object.keys(tool.inputSchema.$defs[name]).length > 0, `missing $defs.${name}`);
+      }
+      assert.equal(tool.inputSchema.$defs.LookdevCaptureOutput, undefined);
 
       client.sendNdjson(JSON.stringify({
         jsonrpc: '2.0', id: 3, method: 'tools/call',
@@ -372,8 +421,9 @@ test('POS-MCP-CONTENT-LENGTH: real stdio subprocess supports Content-Length with
     fs.mkdirSync(binDir);
     fs.mkdirSync(path.join(tmp, 'scenes'));
     fs.writeFileSync(path.join(tmp, 'scenes', 'cl.bob'), '// cl stub\n');
-    writeStubDriver(binDir, 'bob', makeStandardStubScript());
-    const client = spawnMcpClient({ PATH: `${binDir}${path.delimiter}${process.env.PATH}` }, tmp);
+    const stub = writeStubScript(binDir, 'bob', makeStandardStubScript());
+    const launcher = makeMcpLauncher(binDir, stub);
+    const client = spawnMcpClient({}, tmp, launcher);
     try {
       client.sendFramed(JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'initialize', params: {} }), 'Content-Type: application/json\r\n', 19);
       const init = await client.next();
@@ -410,19 +460,20 @@ test('POS-S2A-P2-CLOSURE: MAX_PATH_OR_URL_LEN=1024 exact boundary accepted and d
 test('POS-SYMLINKED-TMPDIR-5X: 5 concurrent rounds under symlinked TMPDIR/CWD match SHA-256 with zero leaks', async () => {
   const host = fs.realpathSync(makeTmpDir('beiming-lookdev-symhost-'));
   const realWs = path.join(host, 'ws'), linkWs = path.join(host, 'ws-link'), binDir = path.join(realWs, 'bin');
-  const prevCwd = process.cwd(), prevTmp = process.env.TMPDIR;
+  const prevCwd = process.cwd(), prevTmp = process.env.TMPDIR, prevTemp = process.env.TEMP, prevTmp2 = process.env.TMP;
   try {
     fs.mkdirSync(binDir, { recursive: true });
     fs.mkdirSync(path.join(realWs, 'scenes'));
     fs.writeFileSync(path.join(realWs, 'scenes', 's.bob'), '// stress\n');
-    const stub = writeStubDriver(binDir, 'bob-stub', makeStandardStubScript());
-    fs.symlinkSync(realWs, linkWs, 'dir');
+    const stub = writeStubScript(binDir, 'bob-stub', makeStandardStubScript());
+    fs.symlinkSync(realWs, linkWs, process.platform === 'win32' ? 'junction' : 'dir');
     process.chdir(linkWs);
     process.env.TMPDIR = linkWs;
+    if (process.platform === 'win32') { process.env.TEMP = linkWs; process.env.TMP = linkWs; }
     const before = new Set(fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('beiming-lookdev-drv-')));
     const results = await Promise.all(Array.from({ length: 5 }, (_, i) => runLookdevCapture({
       request: { target_type: 'bob_script', source: 'scenes/s.bob', camera_rig_id: 'STR-5X', output_path: `out-${i}.png` },
-      driverOptions: { bobBin: stub, timeoutMs: 5000, workspaceRoot: linkWs },
+      driverOptions: { bobBin: process.execPath, bobArgsBuilder: nodeStubArgs(stub), timeoutMs: 5000, workspaceRoot: linkWs },
     })));
     assert.equal(new Set(results.map((r) => r.contact_sheet.sha256)).size, 1);
     assert.ok(results.every((r) => r.pass && r.contact_sheet.path.startsWith(realWs)));
@@ -431,7 +482,9 @@ test('POS-SYMLINKED-TMPDIR-5X: 5 concurrent rounds under symlinked TMPDIR/CWD ma
   } finally {
     process.chdir(prevCwd);
     if (prevTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = prevTmp;
-    fs.rmSync(host, { recursive: true, force: true });
+    if (prevTemp === undefined) delete process.env.TEMP; else process.env.TEMP = prevTemp;
+    if (prevTmp2 === undefined) delete process.env.TMP; else process.env.TMP = prevTmp2;
+    fs.rmSync(host, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 });
 
@@ -439,8 +492,8 @@ test('NEG-DRV-1-UNAVAILABLE-AND-MISSING-CHANNEL: missing binary, non-exec, missi
   await withTmpCwd(async (tmp) => {
     fs.mkdirSync(path.join(tmp, 'scenes'));
     fs.writeFileSync(path.join(tmp, 'scenes', 'a.bob'), '// a\n');
-    const nonExec = path.join(tmp, 'not-exec');
-    fs.writeFileSync(nonExec, '#!/bin/sh\n');
+    const nonExec = process.platform === 'win32' ? path.join(tmp, 'not-a-bin-dir') : path.join(tmp, 'not-exec');
+    if (process.platform === 'win32') fs.mkdirSync(nonExec); else fs.writeFileSync(nonExec, '#!/bin/sh\n');
     await assert.rejects(() => runLookdevCapture({
       request: { target_type: 'bob_script', source: 'scenes/a.bob', camera_rig_id: 'U1' },
       driverOptions: { bobBin: path.join(tmp, 'missing-bin'), workspaceRoot: tmp },
@@ -451,17 +504,17 @@ test('NEG-DRV-1-UNAVAILABLE-AND-MISSING-CHANNEL: missing binary, non-exec, missi
     }), (e) => e.code === 'DRIVER_UNAVAILABLE');
     await assert.rejects(() => runLookdevCapture({
       request: { target_type: 'bob_script', source: 'scenes/missing.bob', camera_rig_id: 'U3' },
-      driverOptions: { bobBin: nonExec, workspaceRoot: tmp },
+      driverOptions: { bobBin: process.execPath, workspaceRoot: tmp },
     }), (e) => e.code === 'DRIVER_FAILED');
 
-    const missStub = writeStubDriver(tmp, 'miss-ch', `
+    const missStub = writeStubScript(tmp, 'miss-ch', `
 const fs = require('node:fs'), path = require('node:path');
 const out = process.argv[process.argv.indexOf('--out-dir') + 1];
 fs.writeFileSync(path.join(out, 'beauty.png'), Buffer.from('${pngBuf(makeSolidFrame(8, 8, 90, 90, 90)).toString('base64')}', 'base64'));
 `);
     await assert.rejects(() => runLookdevCapture({
       request: { target_type: 'bob_script', source: 'scenes/a.bob', camera_rig_id: 'M1', channels: ['beauty', 'depth'] },
-      driverOptions: { bobBin: missStub, workspaceRoot: tmp },
+      driverOptions: { bobBin: process.execPath, bobArgsBuilder: nodeStubArgs(missStub), workspaceRoot: tmp },
     }), (e) => e.code === 'MISSING_CHANNEL');
 
     const cdp = await startMockCdpServer({ emptyScreenshot: true });
@@ -481,7 +534,7 @@ test('NEG-DRV-2-TIMEOUT-KILL: hanging external subprocess is killed with zero le
     fs.mkdirSync(path.join(tmp, 'scenes'));
     fs.writeFileSync(path.join(tmp, 'scenes', 'hang.bob'), '// hang\n');
     const pidFile = path.join(tmp, 'child.pid');
-    const hangStub = writeStubDriver(tmp, 'hang', `
+    const hangStub = writeStubScript(tmp, 'hang', `
 const fs = require('node:fs');
 fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
 setInterval(() => {}, 1000);
@@ -489,11 +542,11 @@ setInterval(() => {}, 1000);
     const beforeTmps = new Set(fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('beiming-lookdev-drv-')));
     await assert.rejects(() => runLookdevCapture({
       request: { target_type: 'bob_script', source: 'scenes/hang.bob', camera_rig_id: 'TMO-1' },
-      driverOptions: { bobBin: hangStub, timeoutMs: 180, workspaceRoot: tmp },
+      driverOptions: { bobBin: process.execPath, bobArgsBuilder: nodeStubArgs(hangStub), timeoutMs: 180, workspaceRoot: tmp }, // wall-clock: expect-timeout（hang 桩无限挂起，超时强杀是唯一结局）
     }), (e) => e.code === 'DRIVER_TIMEOUT');
     if (fs.existsSync(pidFile)) {
       const pid = Number(fs.readFileSync(pidFile, 'utf8'));
-      await new Promise((r) => setTimeout(r, 100));
+      await new Promise((r) => setTimeout(r, 150));
       let alive = true;
       try { process.kill(pid, 0); } catch { alive = false; }
       assert.equal(alive, false, `timed-out driver pid=${pid} still alive`);
@@ -507,19 +560,19 @@ test('NEG-DRV-3-EXIT-AND-CORRUPT-PNG: non-zero exit (with huge stderr), corrupt 
   await withTmpCwd(async (tmp) => {
     fs.mkdirSync(path.join(tmp, 'scenes'));
     fs.writeFileSync(path.join(tmp, 'scenes', 'bad.bob'), '// bad\n');
-    const failStub = writeStubDriver(tmp, 'fail', `process.stderr.write('E'.repeat(2 * 1024 * 1024)); process.exit(7);`);
+    const failStub = writeStubScript(tmp, 'fail', `process.stderr.write('E'.repeat(2 * 1024 * 1024)); process.exit(7);`);
     await assert.rejects(() => runLookdevCapture({
       request: { target_type: 'bob_script', source: 'scenes/bad.bob', camera_rig_id: 'EX-7' },
-      driverOptions: { bobBin: failStub, maxOutputBytes: 4096, workspaceRoot: tmp },
+      driverOptions: { bobBin: process.execPath, bobArgsBuilder: nodeStubArgs(failStub), maxOutputBytes: 4096, workspaceRoot: tmp },
     }), (e) => e.code === 'DRIVER_FAILED' && e.message.includes('code=7'));
 
-    const corruptStub = writeStubDriver(tmp, 'corrupt', `
+    const corruptStub = writeStubScript(tmp, 'corrupt', `
 const fs = require('node:fs'), path = require('node:path');
 fs.writeFileSync(path.join(process.argv[process.argv.indexOf('--out-dir') + 1], 'beauty.png'), 'not-a-valid-png');
 `);
     await assert.rejects(() => runLookdevCapture({
       request: { target_type: 'bob_script', source: 'scenes/bad.bob', camera_rig_id: 'BAD-PNG', channels: ['beauty'] },
-      driverOptions: { bobBin: corruptStub, workspaceRoot: tmp },
+      driverOptions: { bobBin: process.execPath, bobArgsBuilder: nodeStubArgs(corruptStub), workspaceRoot: tmp },
     }), (e) => e.code === 'CORRUPT_PNG');
 
     const cdp = await startMockCdpServer({ corruptScreenshot: true });
@@ -557,10 +610,10 @@ test('NEG-DRV-4-PROTOCOL-LEN-WIN-SYMLINK: rejects bad URLs, >1024 chars, Win/UNC
       const extScript = path.join(ext, 'evil.bob');
       fs.writeFileSync(extScript, '// evil\n');
       fs.symlinkSync(extScript, path.join(tmp, 'link.bob'));
-      const stub = writeStubDriver(tmp, 'ok-stub', makeStandardStubScript());
+      const stub = writeStubScript(tmp, 'ok-stub', makeStandardStubScript());
       await assert.rejects(() => captureExternalProcessDriver({
         request: { target_type: 'bob_script', source: 'link.bob', camera_rig_id: 'S1', channels: ['beauty'] },
-        bin: stub, workspaceRoot: tmp,
+        bin: process.execPath, argsBuilder: nodeStubArgs(stub), workspaceRoot: tmp,
       }), (e) => e.code === 'PATH_TRAVERSAL');
 
       // Symlink output channel produced by external script inside tmpDir must be blocked.
@@ -569,13 +622,13 @@ test('NEG-DRV-4-PROTOCOL-LEN-WIN-SYMLINK: rejects bad URLs, >1024 chars, Win/UNC
       fs.mkdirSync(path.join(tmp, 'scenes'));
       const realScript = path.join(tmp, 'scenes', 'symch.bob');
       fs.writeFileSync(realScript, '// ok\n');
-      const symChStub = writeStubDriver(tmp, 'symch', `
+      const symChStub = writeStubScript(tmp, 'symch', `
 const fs = require('node:fs'), path = require('node:path');
 fs.symlinkSync(${JSON.stringify(extPng)}, path.join(process.argv[process.argv.indexOf('--out-dir') + 1], 'beauty.png'));
 `);
       await assert.rejects(() => captureExternalProcessDriver({
         request: { target_type: 'bob_script', source: 'scenes/symch.bob', camera_rig_id: 'S2', channels: ['beauty'] },
-        bin: symChStub, workspaceRoot: tmp,
+        bin: process.execPath, argsBuilder: nodeStubArgs(symChStub), workspaceRoot: tmp,
       }), (e) => e.code === 'PATH_TRAVERSAL');
 
       // Hardlink on read-side previous_sheet_path and source must be rejected.
@@ -583,7 +636,7 @@ fs.symlinkSync(${JSON.stringify(extPng)}, path.join(process.argv[process.argv.in
       fs.linkSync(realScript, hlSrc);
       await assert.rejects(() => captureExternalProcessDriver({
         request: { target_type: 'bob_script', source: 'scenes/hl.bob', camera_rig_id: 'H1', channels: ['beauty'] },
-        bin: stub, workspaceRoot: tmp,
+        bin: process.execPath, argsBuilder: nodeStubArgs(stub), workspaceRoot: tmp,
       }), (e) => e.code === 'PATH_TRAVERSAL');
       const origPng = path.join(tmp, 'orig.png'), hlPng = path.join(tmp, 'hl.png');
       fs.writeFileSync(origPng, pngBuf(makeSolidFrame(8, 8, 90, 90, 90)));
@@ -709,4 +762,41 @@ test('NEG-DRV-7-GATE-BOUNDS-AND-CHANNEL-FILTER: out-of-range metrics, SSIM opts,
   // Confirm normal 5-channel path still includes all 5.
   assert.equal(composeContactSheet({ frames: extraFrames, channels: DEFAULT_CHANNELS }).slots[0].channel, 'beauty');
   negSeen.add('NEG-DRV-7-GATE-BOUNDS-AND-CHANNEL-FILTER');
+});
+
+test('NEG-CDP-NO-PAGE-TARGET: browser WS with no page target in /json/list fails closed', async () => {
+  const cdp = await startMockCdpServer({ noPageTargets: true });
+  try {
+    await assert.rejects(() => captureWebgpuUrlCdp({
+      request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/scene', camera_rig_id: 'NOPAGE', channels: ['beauty'] },
+      cdpEndpoint: cdp.browserEndpoint,
+      timeoutMs: 3000,
+    }), (e) => e.code === 'DRIVER_FAILED' && e.message.includes('no CDP page target'));
+    assert.deepEqual(cdp.wsPaths, []);
+    negSeen.add('NEG-CDP-NO-PAGE-TARGET');
+  } finally { await cdp.close(); }
+});
+
+test('NEG-CDP-READINESS-TIMEOUT: load or readiness timeout fails closed without calling captureScreenshot', async () => {
+  const cdpLoad = await startMockCdpServer({ hangLoad: true });
+  try {
+    await assert.rejects(() => captureWebgpuUrlCdp({
+      request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/scene', camera_rig_id: 'HLOAD', channels: ['beauty'] },
+      cdpEndpoint: cdpLoad.endpoint,
+      timeoutMs: 200,
+    }), (e) => e.code === 'DRIVER_TIMEOUT');
+    assert.ok(!cdpLoad.methods.includes('Page.captureScreenshot'));
+  } finally { await cdpLoad.close(); }
+
+  const cdpReady = await startMockCdpServer({ hangReady: true, loadDelayMs: 5 });
+  try {
+    await assert.rejects(() => captureWebgpuUrlCdp({
+      request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/scene', camera_rig_id: 'HREADY', channels: ['beauty'] },
+      cdpEndpoint: cdpReady.endpoint,
+      timeoutMs: 200,
+    }), (e) => e.code === 'DRIVER_TIMEOUT');
+    assert.ok(cdpReady.methods.includes('Runtime.evaluate'));
+    assert.ok(!cdpReady.methods.includes('Page.captureScreenshot'));
+    negSeen.add('NEG-CDP-READINESS-TIMEOUT');
+  } finally { await cdpReady.close(); }
 });

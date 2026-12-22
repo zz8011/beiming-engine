@@ -20,7 +20,7 @@ export const MAX_PATH_OR_URL_LEN = 1024;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 const KILL_GRACE_MS = 250;
 const WAIT_CLOSE_MS = 1500;
-const CHROMIUM_CANDIDATES = process.platform === 'win32' ? ['chromium.exe', 'chrome.exe', 'msedge.exe'] : ['chromium', 'chromium-browser', 'google-chrome'];
+const READY_EXPR = `(async()=>{if(document.readyState!=='complete')await new Promise(r=>window.addEventListener('load',r,{once:true}));if(window.__BEIMING_LOOKDEV_READY__)await Promise.resolve(window.__BEIMING_LOOKDEV_READY__);if(typeof requestAnimationFrame==='function')await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));return true;})()`;
 
 export const isUnsafeRelPath = (p) => typeof p !== 'string' || p.trim().length === 0 || p.length > MAX_PATH_OR_URL_LEN || p.includes('\0') || path.isAbsolute(p) || path.win32.isAbsolute(p) || /^[A-Za-z]:/.test(p) || /^[/\\]{2}/.test(p) || p.split(/[/\\]/).includes('..') || /^(?:\.\.\/|\.\.$)/.test(path.posix.normalize(p.replace(/\\/g, '/')));
 export function resolveSafeWorkspacePath(relPath, cwd = process.cwd(), { mustExist = false, missingCode = 'DRIVER_FAILED' } = {}) {
@@ -54,10 +54,10 @@ export function resolveExecutable(bin, label) {
   }
   const envMap = readSystemPathEnv();
   const pathVal = Object.values(envMap).find((v) => typeof v === 'string' && v.length > 0) ?? '';
-  const exts = process.platform === 'win32' ? ['.EXE', '.CMD', '.BAT', '.COM'] : [''];
+  const exts = process.platform === 'win32' ? ['.EXE', '.COM'] : [''];
   for (const dir of pathVal.split(path.delimiter)) {
     if (!dir) continue;
-    for (const ext of exts) { const cand = path.join(dir, bin.endsWith(ext) ? bin : bin + ext); if (isExecutable(cand)) return path.resolve(cand); }
+    for (const ext of exts) { const cand = path.join(dir, ext && bin.toLowerCase().endsWith(ext.toLowerCase()) ? bin : bin + ext); if (isExecutable(cand)) return path.resolve(cand); }
   }
   throw lookdevError('DRIVER_UNAVAILABLE', `${label} binary not found in PATH: ${bin}`);
 }
@@ -66,9 +66,14 @@ export function findChromiumBin(override) {
   for (const name of CHROMIUM_CANDIDATES) { try { return resolveExecutable(name, 'chromium'); } catch { /* next */ } }
   throw lookdevError('DRIVER_UNAVAILABLE', 'no system Chromium binary found (set chromiumBin or cdpEndpoint)');
 }
+const CHROMIUM_CANDIDATES = process.platform === 'win32' ? ['chromium.exe', 'chrome.exe', 'msedge.exe'] : ['chromium', 'chromium-browser', 'google-chrome'];
 function killProcessTree(child, signal = 'SIGTERM') {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
-  try { if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, signal); } catch { /* group gone */ }
+  if (process.platform === 'win32' && child.pid) {
+    try { spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { shell: false, stdio: 'ignore', windowsHide: true }).on('error', () => {}).unref(); } catch { /* ignore */ }
+  } else {
+    try { if (child.pid) process.kill(-child.pid, signal); } catch { /* group gone */ }
+  }
   try { child.kill(signal); } catch { /* already exited */ }
 }
 async function stopChild(child) {
@@ -111,6 +116,11 @@ function spawnBounded(bin, args, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, maxOutpu
 function decodeStrictPng(buf, label) {
   try { return decodePng(buf); } catch (err) { throw lookdevError('CORRUPT_PNG', `${label}: ${err.message}`); }
 }
+export function buildExternalDriverArgs(request, sourceAbs, outDir) {
+  return request.target_type === 'bob_script'
+    ? [sourceAbs, '--camera-rig', request.camera_rig_id, '--channels', request.channels.join(','), '--out-dir', outDir]
+    : ['--background', '--factory-startup', '--python-exit-code', '1', '--python', sourceAbs, '--', '--camera-rig', request.camera_rig_id, '--channels', request.channels.join(','), '--out-dir', outDir];
+}
 export async function captureExternalProcessDriver({ request, bin, argsBuilder, timeoutMs = DEFAULT_TIMEOUT_MS, workspaceRoot = process.cwd(), maxOutputBytes = MAX_OUTPUT_BYTES }) {
   if (request.target_type !== 'bob_script' && request.target_type !== 'blender_py') throw lookdevError('INVALID_TARGET_TYPE', `unsupported external driver target: ${request.target_type}`);
   const sourceAbs = resolveSafeWorkspacePath(request.source, workspaceRoot, { mustExist: true, missingCode: 'DRIVER_FAILED' });
@@ -118,11 +128,7 @@ export async function captureExternalProcessDriver({ request, bin, argsBuilder, 
   const exe = resolveExecutable(bin ?? (request.target_type === 'bob_script' ? 'bob' : 'blender'), request.target_type);
   const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-lookdev-drv-')));
   try {
-    const args = argsBuilder
-      ? argsBuilder({ sourceAbs, request, outDir: tmpDir })
-      : request.target_type === 'bob_script'
-        ? [sourceAbs, '--camera-rig', request.camera_rig_id, '--channels', request.channels.join(','), '--out-dir', tmpDir]
-        : ['--background', '--factory-startup', '--python-exit-code', '1', '--python', sourceAbs, '--', '--camera-rig', request.camera_rig_id, '--channels', request.channels.join(','), '--out-dir', tmpDir];
+    const args = argsBuilder ? argsBuilder({ sourceAbs, request, outDir: tmpDir }) : buildExternalDriverArgs(request, sourceAbs, tmpDir);
     await spawnBounded(exe, args, { cwd: tmpDir, timeoutMs, maxOutputBytes });
     const frames = {};
     for (const ch of request.channels) {
@@ -134,7 +140,7 @@ export async function captureExternalProcessDriver({ request, bin, argsBuilder, 
       frames[ch] = decodeStrictPng(readFileNoFollow(checked, { errCode: 'CORRUPT_PNG' }), ch);
     }
     return frames;
-  } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
+  } finally { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); }
 }
 function waitForDevToolsWs(child, timeoutMs) {
   return new Promise((resolve, reject) => {
@@ -148,10 +154,11 @@ function waitForDevToolsWs(child, timeoutMs) {
 }
 async function resolveCdpWsUrl(endpoint, timeoutMs, fetchImpl) {
   const u = assertUrl(endpoint, ['http:', 'https:', 'ws:', 'wss:']);
-  if (u.protocol === 'ws:' || u.protocol === 'wss:') return u.href;
+  if ((u.protocol === 'ws:' || u.protocol === 'wss:') && !u.pathname.includes('/devtools/browser/')) return u.href;
+  const httpBase = u.protocol === 'ws:' || u.protocol === 'wss:' ? `${u.protocol === 'wss:' ? 'https:' : 'http:'}//${u.host}` : u.href.replace(/\/+$/, '');
   const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), timeoutMs); t.unref?.();
   try {
-    const res = await fetchImpl(`${u.href.replace(/\/+$/, '')}/json/list`, { signal: ctrl.signal });
+    const res = await fetchImpl(`${httpBase}/json/list`, { signal: ctrl.signal });
     if (!res.ok) throw lookdevError('DRIVER_FAILED', `CDP discovery HTTP ${res.status}`);
     const targets = await res.json();
     const page = Array.isArray(targets) ? targets.find((x) => x?.type === 'page' && typeof x.webSocketDebuggerUrl === 'string') : null;
@@ -165,20 +172,31 @@ async function resolveCdpWsUrl(endpoint, timeoutMs, fetchImpl) {
 function connectCdp(wsUrl, timeoutMs, WebSocketImpl) {
   if (typeof WebSocketImpl !== 'function') throw lookdevError('DRIVER_UNAVAILABLE', 'global WebSocket unavailable (requires Node >= 22)');
   return new Promise((resolve, reject) => {
-    const ws = new WebSocketImpl(wsUrl), pending = new Map();
+    const ws = new WebSocketImpl(wsUrl), pending = new Map(), listeners = new Map(), waiters = new Set();
     if ('binaryType' in ws) ws.binaryType = 'arraybuffer';
     let seq = 0, opened = false;
     const openTimer = setTimeout(() => { try { ws.close(); } catch { /* ignore */ } reject(lookdevError('DRIVER_TIMEOUT', `CDP WebSocket open timeout (${timeoutMs}ms)`)); }, timeoutMs); openTimer.unref?.();
-    const failAll = (err) => { for (const p of pending.values()) { clearTimeout(p.t); p.rej(err); } pending.clear(); };
+    const failAll = (err) => { for (const p of pending.values()) { clearTimeout(p.t); p.rej(err); } pending.clear(); for (const w of waiters) w(err); waiters.clear(); };
+    const on = (ev, fn) => { const s = listeners.get(ev) ?? new Set(); s.add(fn); listeners.set(ev, s); return () => s.delete(fn); };
     ws.addEventListener('open', () => {
       opened = true; clearTimeout(openTimer);
       resolve({
-        send(method, params = {}) {
+        send(method, params = {}, ms = timeoutMs) {
           const id = ++seq;
           return new Promise((res, rej) => {
-            const t = setTimeout(() => { pending.delete(id); rej(lookdevError('DRIVER_TIMEOUT', `CDP ${method} timed out (${timeoutMs}ms)`)); }, timeoutMs); t.unref?.();
+            const t = setTimeout(() => { pending.delete(id); rej(lookdevError('DRIVER_TIMEOUT', `CDP ${method} timed out (${ms}ms)`)); }, ms); t.unref?.();
             pending.set(id, { res, rej, t });
             try { ws.send(JSON.stringify({ id, method, params })); } catch (e) { clearTimeout(t); pending.delete(id); rej(lookdevError('DRIVER_FAILED', `CDP send failed: ${e.message}`)); }
+          });
+        },
+        waitEvent(method, ms = timeoutMs) {
+          return new Promise((res, rej) => {
+            let done = false;
+            const fin = (fn, v) => { if (done) return; done = true; clearTimeout(t); off(); waiters.delete(onErr); fn(v); };
+            const onErr = (e) => fin(rej, e);
+            const off = on(method, (p) => fin(res, p));
+            const t = setTimeout(() => fin(rej, lookdevError('DRIVER_TIMEOUT', `CDP event ${method} timed out (${ms}ms)`)), ms); t.unref?.();
+            waiters.add(onErr);
           });
         },
         close() { failAll(lookdevError('DRIVER_FAILED', 'CDP connection closed')); try { ws.close(); } catch { /* ignore */ } },
@@ -187,6 +205,7 @@ function connectCdp(wsUrl, timeoutMs, WebSocketImpl) {
     ws.addEventListener('message', (ev) => {
       let msg;
       try { msg = JSON.parse(typeof ev.data === 'string' ? ev.data : Buffer.from(ev.data).toString('utf8')); } catch { return; }
+      if (msg?.id === undefined && typeof msg?.method === 'string') { for (const fn of listeners.get(msg.method) ?? []) fn(msg.params ?? {}); return; }
       const entry = pending.get(msg?.id); if (!entry) return;
       pending.delete(msg.id); clearTimeout(entry.t);
       if (msg.error) entry.rej(lookdevError('DRIVER_FAILED', `CDP error: ${msg.error.message ?? JSON.stringify(msg.error)}`));
@@ -199,21 +218,30 @@ function connectCdp(wsUrl, timeoutMs, WebSocketImpl) {
 export async function captureWebgpuUrlCdp({ request, chromiumBin, cdpEndpoint, timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl = globalThis.fetch, WebSocketImpl = globalThis.WebSocket }) {
   const baseUrl = assertUrl(request.source, ['http:', 'https:']);
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw lookdevError('INVALID_REQUEST', `timeoutMs must be positive, got ${String(timeoutMs)}`);
+  const deadline = Date.now() + timeoutMs;
+  const rem = () => { const r = deadline - Date.now(); if (r <= 0) throw lookdevError('DRIVER_TIMEOUT', `CDP capture exceeded ${timeoutMs}ms`); return r; };
   let child = null, profileDir = null, cdp = null;
   try {
-    const wsUrl = cdpEndpoint ? await resolveCdpWsUrl(cdpEndpoint, timeoutMs, fetchImpl) : await (async () => {
+    const rawWs = cdpEndpoint ? await resolveCdpWsUrl(cdpEndpoint, rem(), fetchImpl) : await (async () => {
       const exe = findChromiumBin(chromiumBin);
       profileDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-lookdev-cdp-')));
       child = spawn(exe, ['--headless=new', '--disable-gpu-sandbox', '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0', `--user-data-dir=${profileDir}`, 'about:blank'], { shell: false, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
-      return waitForDevToolsWs(child, timeoutMs);
+      return resolveCdpWsUrl(await waitForDevToolsWs(child, rem()), rem(), fetchImpl);
     })();
-    cdp = await connectCdp(wsUrl, timeoutMs, WebSocketImpl);
+    cdp = await connectCdp(rawWs, rem(), WebSocketImpl);
+    await cdp.send('Page.enable', {}, rem());
     const frames = {};
     for (const ch of request.channels) {
       if (ch === 'luminance_heatmap') continue;
-      const navUrl = ch === 'beauty' ? baseUrl.href : (() => { const u = new URL(baseUrl.href); u.searchParams.set('lookdev_channel', ch); return u.href; })();
-      await cdp.send('Page.navigate', { url: navUrl });
-      const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+      const nav = new URL(baseUrl.href);
+      if (ch === 'beauty') nav.searchParams.delete('lookdev_channel');
+      else nav.searchParams.set('lookdev_channel', ch);
+      const loaded = cdp.waitEvent('Page.loadEventFired', rem());
+      loaded.catch(() => {});
+      await cdp.send('Page.navigate', { url: nav.href }, rem());
+      await loaded;
+      await cdp.send('Runtime.evaluate', { expression: READY_EXPR, awaitPromise: true, returnByValue: true }, rem());
+      const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, rem());
       if (!shot || typeof shot.data !== 'string' || !shot.data.length) throw lookdevError('MISSING_CHANNEL', `CDP returned empty screenshot for channel: ${ch}`);
       frames[ch] = decodeStrictPng(Buffer.from(shot.data, 'base64'), `cdp:${ch}`);
     }
@@ -221,7 +249,7 @@ export async function captureWebgpuUrlCdp({ request, chromiumBin, cdpEndpoint, t
   } finally {
     if (cdp) cdp.close();
     if (child) await stopChild(child);
-    if (profileDir) fs.rmSync(profileDir, { recursive: true, force: true });
+    if (profileDir) fs.rmSync(profileDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 }
 export function createDefaultDrivers(opts = {}) {

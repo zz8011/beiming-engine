@@ -11,9 +11,23 @@ const ALLOWED_INPUT_KEYS = new Set(['target_type', 'source', 'camera_rig_id', 'c
 const jsonRpcOk = (id, result) => ({ jsonrpc: '2.0', id, result });
 const jsonRpcErr = (id, code, message, data) => ({ jsonrpc: '2.0', id: id ?? null, error: data === undefined ? { code, message } : { code, message, data } });
 
+function collectReferencedDefs(rootNode, allDefs) {
+  const out = {}, stack = [rootNode], seen = new Set();
+  while (stack.length) {
+    const cur = stack.pop();
+    if (!cur || typeof cur !== 'object') continue;
+    if (typeof cur.$ref === 'string' && cur.$ref.startsWith('#/$defs/')) {
+      const name = cur.$ref.slice('#/$defs/'.length);
+      if (!seen.has(name) && allDefs[name] && typeof allDefs[name] === 'object') { seen.add(name); out[name] = allDefs[name]; stack.push(allDefs[name]); }
+    }
+    for (const v of Array.isArray(cur) ? cur : Object.values(cur)) if (v && typeof v === 'object') stack.push(v);
+  }
+  return out;
+}
 function loadToolSchema() {
   const doc = JSON.parse(fs.readFileSync(SCHEMA_PATH, 'utf8'));
-  return { name: doc.properties.tool.const, description: doc.description, inputSchema: doc.$defs.LookdevCaptureInput };
+  const inputDef = doc.$defs.LookdevCaptureInput;
+  return { name: doc.properties.tool.const, description: doc.description, inputSchema: { ...inputDef, $defs: collectReferencedDefs(inputDef, doc.$defs) } };
 }
 function isPlainObject(v) {
   return Boolean(v && typeof v === 'object' && !Array.isArray(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v)));
