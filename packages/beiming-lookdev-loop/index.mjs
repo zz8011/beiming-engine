@@ -1,6 +1,7 @@
 // @beiming/lookdev-loop 统一导出与 MCP 契约编排入口（MIT，零依赖、零 Playwright、零 GPL）。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { composeContactSheet, DEFAULT_CHANNELS, generateLuminanceHeatmap, SHEET_HEIGHT, SHEET_WIDTH } from './contact-sheet.mjs';
@@ -29,6 +30,7 @@ export function validateCaptureRequest(req) {
   if (!ALLOWED_TARGET_TYPES.includes(req.target_type)) throw lookdevError('INVALID_TARGET_TYPE', `unsupported target_type: ${String(req.target_type)}`);
   const source = assertSafeSource(req.target_type, req.source);
   if (req.previous_sheet_path !== undefined && isUnsafeRelPath(req.previous_sheet_path)) throw lookdevError('PATH_TRAVERSAL', `invalid previous_sheet_path: ${req.previous_sheet_path}`);
+  if (req.output_path !== undefined && isUnsafeRelPath(req.output_path)) throw lookdevError('PATH_TRAVERSAL', `invalid output_path: ${req.output_path}`);
   if (typeof req.camera_rig_id !== 'string' || !/^[A-Za-z0-9._:-]{1,64}$/.test(req.camera_rig_id)) throw lookdevError('INVALID_CAMERA_RIG', `invalid camera_rig_id: ${String(req.camera_rig_id)}`);
   const channels = req.channels ?? [...ALLOWED_CHANNELS];
   if (!Array.isArray(channels) || channels.length === 0) throw lookdevError('INVALID_CHANNELS', 'channels must be a non-empty array');
@@ -38,7 +40,10 @@ export function validateCaptureRequest(req) {
     if (seen.has(ch)) throw lookdevError('INVALID_CHANNELS', `duplicate channel: ${ch}`);
     seen.add(ch);
   }
-  return { target_type: req.target_type, source, camera_rig_id: req.camera_rig_id, channels, thresholds: req.thresholds ?? {} };
+  const out = { target_type: req.target_type, source, camera_rig_id: req.camera_rig_id, channels, thresholds: req.thresholds ?? {} };
+  if (req.previous_sheet_path !== undefined) out.previous_sheet_path = req.previous_sheet_path;
+  if (req.output_path !== undefined) out.output_path = req.output_path;
+  return out;
 }
 // Slice 2B extension point: external process drivers for webgpu_url (system Chromium CDP), bob_script, blender_py.
 export function buildCapturePlan(req) {
@@ -58,16 +63,23 @@ export function runLookdevCapture({ request, frames, previousSheetPng = null, ou
     };
   }
   const decoded = Object.fromEntries(Object.entries(frames).map(([k, v]) => [k, toFrame(v)]));
-  if (!decoded.beauty) throw lookdevError('MISSING_CHANNEL', 'required channel missing: beauty');
-  const baseMetrics = analyzeFrameMetrics(decoded.beauty);
+  const primaryKey = decoded.beauty ? 'beauty' : valid.channels.find((ch) => ch !== 'luminance_heatmap' && decoded[ch]) ?? Object.keys(decoded).find((ch) => ch !== 'luminance_heatmap') ?? valid.channels.find((ch) => decoded[ch]);
+  if (!primaryKey) throw lookdevError('MISSING_CHANNEL', `required channel missing: ${valid.channels[0]}`);
+  const resolvedOutPath = outputPath ?? valid.output_path ?? null;
+  let prevRef = previousSheetPng;
+  if (prevRef == null && valid.previous_sheet_path !== undefined) {
+    try { prevRef = fs.readFileSync(path.resolve(valid.previous_sheet_path)); }
+    catch (err) { throw lookdevError('PNG_READ_FAILED', `cannot read previous_sheet_path: ${err.message}`); }
+  }
+  const baseMetrics = analyzeFrameMetrics(decoded[primaryKey]);
   const prelimGate = evaluateLookdevGate({ metrics: baseMetrics, thresholds: valid.thresholds });
   const sheet = composeContactSheet({ frames: decoded, cameraRigId: valid.camera_rig_id, targetType: valid.target_type, channels: valid.channels, metrics: baseMetrics, gate: prelimGate });
-  const ssimResult = previousSheetPng != null ? computeSsim(decodePng(sheet.png), toFrame(previousSheetPng)) : null;
+  const ssimResult = prevRef != null ? computeSsim(decodePng(sheet.png), toFrame(prevRef)) : null;
   const metrics = { ...baseMetrics, ssim: ssimResult ? ssimResult.ssim : null, diff_ratio: ssimResult ? ssimResult.diff_ratio : null, changed_region_ratio: ssimResult ? ssimResult.changed_region_ratio : null };
   const gate = evaluateLookdevGate({ metrics: baseMetrics, ssimResult, thresholds: valid.thresholds });
   const finalSheet = ssimResult
-    ? composeContactSheet({ frames: decoded, cameraRigId: valid.camera_rig_id, targetType: valid.target_type, channels: valid.channels, metrics, gate, outputPath })
-    : { ...sheet, path: outputPath ? writePngAtomic(outputPath, sheet.png) : null };
+    ? composeContactSheet({ frames: decoded, cameraRigId: valid.camera_rig_id, targetType: valid.target_type, channels: valid.channels, metrics, gate, outputPath: resolvedOutPath })
+    : { ...sheet, path: resolvedOutPath ? writePngAtomic(resolvedOutPath, sheet.png) : null };
   return {
     schema_version: 1, pass: gate.pass, target_type: valid.target_type, camera_rig_id: valid.camera_rig_id, channels: valid.channels,
     contact_sheet: {

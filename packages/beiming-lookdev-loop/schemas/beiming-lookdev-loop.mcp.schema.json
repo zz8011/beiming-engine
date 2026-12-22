@@ -4,6 +4,8 @@
   "title": "beiming-lookdev-loop MCP Contract (lookdev_capture)",
   "description": "Frozen MCP input/output schema for multi-camera headless LookDev capture, 2x3 1920x1080 diagnostic Contact Sheet synthesis, luminance clipping gates, and SSIM diff.",
   "type": "object",
+  "additionalProperties": false,
+  "required": ["tool", "input", "output"],
   "$defs": {
     "TargetType": {
       "type": "string",

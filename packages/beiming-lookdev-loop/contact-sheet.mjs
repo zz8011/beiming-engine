@@ -87,7 +87,8 @@ export function composeContactSheet({ frames, cameraRigId = 'default-rig', targe
   const sheet = new Uint8Array(SHEET_WIDTH * SHEET_HEIGHT * 4);
   fillRect(sheet, SHEET_WIDTH, SHEET_HEIGHT, 0, 0, SHEET_WIDTH, SHEET_HEIGHT, [18, 22, 30]);
   const resolved = { ...frames };
-  if (!resolved.luminance_heatmap && channels.includes('luminance_heatmap') && resolved.beauty) resolved.luminance_heatmap = generateLuminanceHeatmap(resolved.beauty);
+  const heatSrc = resolved.beauty ? 'beauty' : Object.keys(resolved).find((k) => k !== 'luminance_heatmap');
+  if (!resolved.luminance_heatmap && channels.includes('luminance_heatmap') && heatSrc) resolved.luminance_heatmap = generateLuminanceHeatmap(resolved[heatSrc]);
   for (const ch of channels) if (!resolved[ch]) throw lookdevError('MISSING_CHANNEL', `required channel missing: ${ch}`);
   const slots = [];
   for (let idx = 0; idx < 6; idx++) {

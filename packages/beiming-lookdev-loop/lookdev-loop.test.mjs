@@ -30,7 +30,7 @@ import {
 import { crc32, PNG_SIGNATURE } from './png-codec.mjs';
 
 const NAME_FILTERED = process.execArgv.some((a) => /^--test-(name|skip)-pattern/.test(a));
-const POS_SAMPLES = ['POS-PNG-CODEC', 'POS-CONTACT-SHEET', 'POS-LABEL-DIFF', 'POS-METRICS', 'POS-SSIM', 'POS-E2E-SCHEMA', 'POS-CONCURRENCY', 'POS-BUILD-PLAN'];
+const POS_SAMPLES = ['POS-PNG-CODEC', 'POS-CONTACT-SHEET', 'POS-LABEL-DIFF', 'POS-METRICS', 'POS-SSIM', 'POS-E2E-SCHEMA', 'POS-CONCURRENCY', 'POS-BUILD-PLAN', 'POS-SUBSET-NO-BEAUTY', 'POS-REQUEST-PATHS', 'POS-SCHEMA-ENVELOPE'];
 const NEG_SAMPLES = [
   'NEG-1-BLACK-CLIP',
   'NEG-2-WHITE-CLIP',
@@ -39,6 +39,8 @@ const NEG_SAMPLES = [
   'NEG-5-SSIM-MISMATCH-OR-CORRUPT-REF',
   'NEG-6-INVALID-TARGET-CHANNEL-PATH',
   'NEG-7-UNWRITABLE-ATOMIC-CLEANUP',
+  'NEG-8-SSIM-INVALID-WINDOW',
+  'NEG-9-SCHEMA-ENVELOPE-REJECT',
 ];
 const posSeen = new Set();
 const negSeen = new Set();
@@ -368,6 +370,9 @@ test('NEG-6-INVALID-TARGET-CHANNEL-PATH: rejects bad target, channel, traversal,
   assert.throws(() => validateCaptureRequest({ target_type: 'webgpu_url', source: 'https://example.invalid/', camera_rig_id: 'r', channels: ['beauty', 'evil'] }), (e) => e.code === 'INVALID_CHANNEL');
   assert.throws(() => validateCaptureRequest({ target_type: 'webgpu_url', source: 'https://example.invalid/', camera_rig_id: 'r', channels: ['beauty', 'beauty'] }), (e) => e.code === 'INVALID_CHANNELS');
   assert.throws(() => validateCaptureRequest({ target_type: 'webgpu_url', source: 'https://example.invalid/', camera_rig_id: 'bad rig!' }), (e) => e.code === 'INVALID_CAMERA_RIG');
+  assert.throws(() => validateCaptureRequest({ target_type: 'webgpu_url', source: 'https://example.invalid/', camera_rig_id: 'r', output_path: '../escape.png' }), (e) => e.code === 'PATH_TRAVERSAL');
+  assert.throws(() => validateCaptureRequest({ target_type: 'webgpu_url', source: 'https://example.invalid/', camera_rig_id: 'r', output_path: 'bad\0.png' }), (e) => e.code === 'PATH_TRAVERSAL');
+  assert.throws(() => validateCaptureRequest({ target_type: 'webgpu_url', source: 'https://example.invalid/', camera_rig_id: 'r', previous_sheet_path: '../prev.png' }), (e) => e.code === 'PATH_TRAVERSAL');
   markNeg('NEG-6-INVALID-TARGET-CHANNEL-PATH');
 });
 
@@ -389,4 +394,105 @@ test('NEG-7-UNWRITABLE-ATOMIC-CLEANUP: failed write leaves no partial file or te
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('NEG-8-SSIM-INVALID-WINDOW: non-positive, non-finite, or fractional windowSize fails closed', () => {
+  const a = makeSceneFrame(16, 16, 0);
+  const b = makeSceneFrame(16, 16, 2);
+  for (const bad of [0, -4, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1.5, '8']) {
+    assert.throws(() => computeSsim(a, b, { windowSize: bad }), (e) => e.code === 'INVALID_WINDOW_SIZE');
+  }
+  markNeg('NEG-8-SSIM-INVALID-WINDOW');
+});
+
+test('POS-SUBSET-NO-BEAUTY: legal subset omitting beauty renders sheet and enforces requested channels', () => {
+  const subsetFrames = { normal: makeSolidFrame(64, 36, 128, 128, 255), depth: makeSolidFrame(64, 36, 96, 96, 96) };
+  const res = runLookdevCapture({
+    request: { target_type: 'bob_script', source: 'scenes/pass.bob', camera_rig_id: 'PASS-SUB', channels: ['normal', 'depth'] },
+    frames: subsetFrames,
+  });
+  assert.equal(res.pass, true);
+  assert.equal(res.contact_sheet.width, 1920);
+  assert.equal(res.contact_sheet.height, 1080);
+  assert.equal(res.contact_sheet.slots[0].channel, 'unused');
+  assert.equal(res.contact_sheet.slots[1].channel, 'normal');
+  assert.equal(res.contact_sheet.slots[2].channel, 'depth');
+  assert.equal(res.metrics.black_clip_pct, 0);
+
+  const withHeat = runLookdevCapture({
+    request: { target_type: 'bob_script', source: 'scenes/pass.bob', camera_rig_id: 'PASS-HEAT', channels: ['normal', 'luminance_heatmap'] },
+    frames: { normal: subsetFrames.normal },
+  });
+  assert.equal(withHeat.pass, true);
+  assert.equal(withHeat.contact_sheet.slots[4].channel, 'luminance_heatmap');
+
+  assert.throws(() => runLookdevCapture({
+    request: { target_type: 'bob_script', source: 'scenes/pass.bob', camera_rig_id: 'PASS-MISS', channels: ['normal', 'depth'] },
+    frames: { normal: subsetFrames.normal },
+  }), (e) => e.code === 'MISSING_CHANNEL');
+  markPos('POS-SUBSET-NO-BEAUTY');
+});
+
+test('POS-REQUEST-PATHS: validateCaptureRequest, buildCapturePlan, and runLookdevCapture preserve paths', () => {
+  const req = {
+    target_type: 'blender_py',
+    source: 'scripts/render.py',
+    camera_rig_id: 'PATHS-01',
+    previous_sheet_path: 'prev.png',
+    output_path: 'out.png',
+  };
+  const valid = validateCaptureRequest(req);
+  assert.equal(valid.previous_sheet_path, 'prev.png');
+  assert.equal(valid.output_path, 'out.png');
+  const plan = buildCapturePlan(req);
+  assert.equal(plan.previous_sheet_path, 'prev.png');
+  assert.equal(plan.output_path, 'out.png');
+
+  const tmp = makeTmpDir();
+  const prevCwd = process.cwd();
+  try {
+    process.chdir(tmp);
+    const r1 = runLookdevCapture({
+      request: { target_type: 'blender_py', source: 'scripts/render.py', camera_rig_id: 'PATHS-01', output_path: 'prev.png' },
+      frames: makeChannelSet(128, 72, 0),
+    });
+    assert.equal(r1.pass, true);
+    assert.ok(fs.existsSync(path.join(tmp, 'prev.png')));
+
+    const r2 = runLookdevCapture({ request: req, frames: makeChannelSet(128, 72, 8) });
+    assert.equal(r2.pass, true);
+    assert.ok(fs.existsSync(path.join(tmp, 'out.png')));
+    assert.ok(r2.metrics.ssim !== null && r2.metrics.ssim < 1);
+    markPos('POS-REQUEST-PATHS');
+  } finally {
+    process.chdir(prevCwd);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+function checkTopLevelEnvelope(schema, obj) {
+  const errors = [];
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return ['not-object'];
+  for (const key of schema.required ?? []) if (!(key in obj)) errors.push(`missing:${key}`);
+  if (schema.additionalProperties === false) {
+    for (const key of Object.keys(obj)) if (!(key in schema.properties)) errors.push(`extra:${key}`);
+  }
+  if (obj.tool !== undefined && obj.tool !== schema.properties.tool.const) errors.push('bad-tool');
+  return errors;
+}
+
+test('POS-SCHEMA-ENVELOPE: top-level MCP schema requires tool, input, output with no extras', () => {
+  const schema = JSON.parse(fs.readFileSync(SCHEMA_PATH, 'utf8'));
+  assert.equal(schema.additionalProperties, false);
+  assert.deepEqual(schema.required, ['tool', 'input', 'output']);
+  assert.deepEqual(checkTopLevelEnvelope(schema, { tool: 'lookdev_capture', input: {}, output: {} }), []);
+  markPos('POS-SCHEMA-ENVELOPE');
+});
+
+test('NEG-9-SCHEMA-ENVELOPE-REJECT: empty object and unknown top-level key rejected by schema', () => {
+  const schema = JSON.parse(fs.readFileSync(SCHEMA_PATH, 'utf8'));
+  assert.deepEqual(checkTopLevelEnvelope(schema, {}), ['missing:tool', 'missing:input', 'missing:output']);
+  assert.deepEqual(checkTopLevelEnvelope(schema, { tool: 'lookdev_capture', input: {}, output: {}, extra: 1 }), ['extra:extra']);
+  assert.deepEqual(checkTopLevelEnvelope(schema, { tool: 'wrong', input: {}, output: {} }), ['bad-tool']);
+  markNeg('NEG-9-SCHEMA-ENVELOPE-REJECT');
 });

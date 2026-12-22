@@ -47,6 +47,7 @@ export function computeSsim(frameA, frameB, opts = {}) {
   assertFrame(frameA, 'current'); assertFrame(frameB, 'previous');
   if (frameA.width !== frameB.width || frameA.height !== frameB.height) throw lookdevError('DIMENSION_MISMATCH', `SSIM size mismatch: ${frameA.width}x${frameA.height} vs ${frameB.width}x${frameB.height}`);
   const { width: w, height: h, rgba: a } = frameA, b = frameB.rgba, win = opts.windowSize ?? 8, diffThresh = opts.diffThreshold ?? 6;
+  if (!Number.isInteger(win) || win < 1) throw lookdevError('INVALID_WINDOW_SIZE', `windowSize must be a positive integer, got ${String(win)}`);
   let diffPx = 0, ssimSum = 0, changed = 0, blocks = 0;
   for (let i = 0; i < w * h * 4; i += 4) if (Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2])) > diffThresh) diffPx++;
   for (let by = 0; by < h; by += win) {
