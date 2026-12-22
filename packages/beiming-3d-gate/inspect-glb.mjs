@@ -10,7 +10,7 @@ import { resolveBudget } from './budgets.mjs';
 const GLB_MAGIC = 0x46546c67, CHUNK_JSON = 0x4e4f534a, CHUNK_BIN = 0x004e4942;
 const MAX_GLB_BYTES = 128 * 1024 * 1024, MAX_JSON_CHUNK_BYTES = 16 * 1024 * 1024;
 const MAX_LIST = 5, MAX_ITEM_LEN = 36, MAX_JSON_CHARS = 1200;
-const EPS_AREA2 = 1e-12, EPS_WELD = 1e5, Z_NORMAL_DOT = 0.999, Z_AABB_PAD = 0.0005;
+const EPS_AREA2 = 1e-12, EPS_WELD = 1e5, Z_NORMAL_DOT = 0.999, Z_AABB_PAD = 0.0005, N_QUANT = 0.045;
 const MAX_INSTANCES = 4096, MAX_Z_CHECKS = 500000;
 const LIST_KEYS = ['z_fighting_pairs', 'missing_pbr_channels', 'console_webgpu_errors', 'failures'];
 const TEX_SLOTS = ['baseColorTexture', 'metallicRoughnessTexture', 'normalTexture', 'occlusionTexture', 'emissiveTexture'];
@@ -250,24 +250,27 @@ function trisOverlap2D(a, b) {
   return false;
 }
 
+const zNormKey = (qx, qy, qz) => (qx + 32) | ((qy + 32) << 6) | ((qz + 32) << 12); // undirected normal + plane d buckets
 function detectZFighting(tris, distLimit) {
-  tris.sort((a, b) => a.minX - b.minX);
-  const pairs = new Set();
-  let checks = 0, capped = false;
-  for (let i = 0; i < tris.length && !capped; i++) {
-    const a = tris[i];
-    for (let j = i + 1; j < tris.length; j++) {
+  const dQ = Math.max(distLimit, 0.001), nMap = new Map(), all = [], pairs = new Set(); let checks = 0, capped = false;
+  const pair = (al, bl) => { const self = al === bl, ax = al.axis, sameAx = ax === bl.axis; for (let i = 0; i < al.list.length && !capped; i++) {
+    const a = al.list[i], aMin = ax === 2 ? a.minZ : a.minX, aMax = ax === 2 ? a.maxZ : a.maxX;
+    for (let j = self ? i + 1 : 0; j < bl.list.length; j++) { const b = bl.list[j];
+      if (sameAx) { const bMin = ax === 2 ? b.minZ : b.minX, bMax = ax === 2 ? b.maxZ : b.maxX; if (bMin > aMax + Z_AABB_PAD) break; if (bMax < aMin - Z_AABB_PAD) continue; }
+      if (b.maxX < a.minX - Z_AABB_PAD || b.minX > a.maxX + Z_AABB_PAD || b.maxY < a.minY - Z_AABB_PAD || b.minY > a.maxY + Z_AABB_PAD || b.maxZ < a.minZ - Z_AABB_PAD || b.minZ > a.maxZ + Z_AABB_PAD) continue;
       if (++checks > MAX_Z_CHECKS) { capped = true; break; }
-      const b = tris[j];
-      if (b.minX > a.maxX + Z_AABB_PAD) break;
-      if (b.maxY < a.minY - Z_AABB_PAD || b.minY > a.maxY + Z_AABB_PAD || b.maxZ < a.minZ - Z_AABB_PAD || b.minZ > a.maxZ + Z_AABB_PAD) continue;
       if (Math.abs(a.n[0] * b.n[0] + a.n[1] * b.n[1] + a.n[2] * b.n[2]) <= Z_NORMAL_DOT) continue;
       if (Math.abs(a.n[0] * b.v[0] + a.n[1] * b.v[1] + a.n[2] * b.v[2] - a.d) >= distLimit || !trisOverlap2D(a, b)) continue;
-      pairs.add(a.id <= b.id ? `${a.id}<->${b.id}` : `${b.id}<->${a.id}`);
-    }
-  }
-  return { pairs: [...pairs].sort(), capped };
-}
+      pairs.add(a.id <= b.id ? `${a.id}<->${b.id}` : `${b.id}<->${a.id}`); } } };
+  for (const t of tris) {
+    const [nx, ny, nz] = t.n, ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz), s = (ax >= ay && ax >= az ? nx : ay >= az ? ny : nz) < 0 ? -1 : 1;
+    const qx = Math.round((nx * s) / N_QUANT) || 0, qy = Math.round((ny * s) / N_QUANT) || 0, qz = Math.round((nz * s) / N_QUANT) || 0, dq = Math.round((t.d * s) / dQ) || 0, nk = zNormKey(qx, qy, qz);
+    let dm = nMap.get(nk); if (!dm) nMap.set(nk, dm = new Map()); let bk = dm.get(dq); if (!bk) { dm.set(dq, bk = { qx, qy, qz, dq, nk, axis: Math.abs(qx) > Math.abs(qy) && Math.abs(qx) > Math.abs(qz) ? 2 : 0, list: [] }); all.push(bk); } bk.list.push(t); }
+  for (const bk of all) bk.list.sort(bk.axis === 2 ? (a, b) => a.minZ - b.minZ : (a, b) => a.minX - b.minX);
+  for (const bk of all) { if (capped) break; pair(bk, bk); const mag = [Math.abs(bk.qx), Math.abs(bk.qy), Math.abs(bk.qz)].sort((a, b) => a - b);
+    for (const hs of mag[2] - mag[1] <= 2 ? [1, -1] : [1]) for (let dx = -1; dx <= 1 && !capped; dx++) for (let dy = -1; dy <= 1 && !capped; dy++) for (let dz = -1; dz <= 1 && !capped; dz++) {
+      const nk2 = zNormKey(bk.qx * hs + dx, bk.qy * hs + dy, bk.qz * hs + dz), dm2 = nMap.get(nk2); if (!dm2 || nk2 < bk.nk) continue;
+      for (let dd = -1; dd <= 1 && !capped; dd++) { const dq2 = bk.dq * hs + dd, bk2 = dm2.get(dq2); if (bk2 && (nk2 > bk.nk || dq2 > bk.dq)) pair(bk, bk2); } } } return { pairs: [...pairs].sort(), capped }; }
 function checkContainerRules(gltf, bin, failures) {
   if (gltf.extensionsRequired !== undefined && (!Array.isArray(gltf.extensionsRequired) || gltf.extensionsRequired.length > 0)) failures.push('UNSUPPORTED_REQUIRED_EXTENSION');
   const bufs = Array.isArray(gltf.buffers) ? gltf.buffers : [], bvs = Array.isArray(gltf.bufferViews) ? gltf.bufferViews : [];

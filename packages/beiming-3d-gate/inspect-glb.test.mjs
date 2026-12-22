@@ -889,3 +889,135 @@ test('C1-P1: TRIANGLES, DRAW_CALLS, VRAM budgets and top-level catch INTERNAL_ER
   const rCatch = gateInspectGlb(writeTmp('ok-for-catch.glb', base), 'web_hero', throwingOpts);
   negCount++; assert.equal(rCatch.pass, false); assert.ok(rCatch.failures.includes('INTERNAL_ERROR'));
 });
+
+function subdividedCubeGeometry(sub) {
+  const pos = [], nrm = [], idx = [];
+  for (const f of CUBE_FACES) {
+    const [p0, p1, p2, p3] = f.v;
+    const base = pos.length / 3;
+    const bilerp = (u, v, k) => (1 - v) * ((1 - u) * p0[k] + u * p1[k]) + v * ((1 - u) * p3[k] + u * p2[k]);
+    for (let j = 0; j <= sub; j++) {
+      const v = j / sub;
+      for (let i = 0; i <= sub; i++) {
+        const u = i / sub;
+        pos.push(bilerp(u, v, 0), bilerp(u, v, 1), bilerp(u, v, 2));
+        nrm.push(...f.n);
+      }
+    }
+    const row = sub + 1;
+    for (let j = 0; j < sub; j++) {
+      for (let i = 0; i < sub; i++) {
+        const a = base + j * row + i;
+        idx.push(a, a + 1, a + row + 1, a, a + row + 1, a + row);
+      }
+    }
+  }
+  return { pos, nrm, idx };
+}
+
+// Closed watertight UV sphere grounded at y=0 (center at y=radius), with shared pole vertices.
+function uvSphereGeometry(stacks, slices, radius = 1) {
+  const pos = [0, 2 * radius, 0], nrm = [0, 1, 0], idx = [];
+  for (let s = 1; s < stacks; s++) {
+    const phi = (s / stacks) * Math.PI;
+    const sinP = Math.sin(phi), cosP = Math.cos(phi);
+    for (let k = 0; k < slices; k++) {
+      const theta = (k / slices) * 2 * Math.PI;
+      const nx = sinP * Math.cos(theta), ny = cosP, nz = sinP * Math.sin(theta);
+      pos.push(nx * radius, radius + ny * radius, nz * radius);
+      nrm.push(nx, ny, nz);
+    }
+  }
+  const south = pos.length / 3;
+  pos.push(0, 0, 0); nrm.push(0, -1, 0);
+  const ring = (s, k) => 1 + (s - 1) * slices + (k % slices);
+  for (let k = 0; k < slices; k++) idx.push(0, ring(1, k + 1), ring(1, k));
+  for (let s = 1; s < stacks - 1; s++) {
+    for (let k = 0; k < slices; k++) {
+      const a = ring(s, k), b = ring(s, k + 1), c = ring(s + 1, k + 1), d = ring(s + 1, k);
+      idx.push(a, b, c, a, c, d);
+    }
+  }
+  for (let k = 0; k < slices; k++) idx.push(south, ring(stacks - 1, k), ring(stacks - 1, k + 1));
+  return { pos, nrm, idx };
+}
+
+function makeQuad(n, d, size = 0.5) {
+  const len = Math.hypot(n[0], n[1], n[2]);
+  const un = [n[0] / len, n[1] / len, n[2] / len];
+  const ref = Math.abs(un[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+  const tx0 = ref[1] * un[2] - ref[2] * un[1], ty0 = ref[2] * un[0] - ref[0] * un[2], tz0 = ref[0] * un[1] - ref[1] * un[0];
+  const tl = Math.hypot(tx0, ty0, tz0);
+  const t = [tx0 / tl, ty0 / tl, tz0 / tl];
+  const b = [un[1] * t[2] - un[2] * t[1], un[2] * t[0] - un[0] * t[2], un[0] * t[1] - un[1] * t[0]];
+  const c = [un[0] * d, un[1] * d, un[2] * d];
+  const pt = (su, sv) => [c[0] + t[0] * su + b[0] * sv, c[1] + t[1] * su + b[1] * sv, c[2] + t[2] * su + b[2] * sv];
+  return {
+    pos: [...pt(-size, -size), ...pt(size, -size), ...pt(size, size), ...pt(-size, size)],
+    nrm: [...un, ...un, ...un, ...un],
+    idx: [0, 1, 2, 0, 2, 3],
+  };
+}
+
+test('R3-P1: high-poly watertight cube (3072 tris) and UV spheres (4900 & 19800 tris) pass with zero Z-fighting', () => {
+  const cases = [
+    ['cube-3072.glb', subdividedCubeGeometry(16), 'web_hero', 3072],
+    ['sphere-4900.glb', uvSphereGeometry(50, 50, 1), 'mobile_safe', 4900],
+    ['sphere-19800.glb', uvSphereGeometry(100, 100, 1), 'web_hero', 19800],
+  ];
+  for (const [name, geo, profile, expectedTris] of cases) {
+    const res = gateInspectGlb(writeTmp(name, buildGlbFromMesh([geo])), profile);
+    posCount++;
+    assertCompactAndSchema(res, schema);
+    assert.equal(res.pass, true, `${name} (${profile}) failed: ${JSON.stringify(res)}`);
+    assert.equal(res.triangles, expectedTris);
+    assert.equal(res.non_manifold_edges, 0);
+    assert.equal(res.flipped_normals_pct, 0);
+    assert.deepEqual(res.z_fighting_pairs, []);
+    assert.equal(res.failures.includes('Z_FIGHTING_LIMIT_EXCEEDED'), false);
+  }
+  console.log(`# r3_highpoly_denominator cube_3072=1 sphere_4900=1 sphere_19800=1`);
+});
+
+test('R3-P1: same-direction, opposite-direction, and cross-bucket-boundary coplanar Z-fighting all fail closed', () => {
+  // Include a grounded unit cube away from the planes so groundY=0 passes and only Z-fighting drives the check.
+  const anchor = cubeGeometry();
+  const shift = (g, dx) => ({ ...g, pos: g.pos.map((v, i) => (i % 3 === 0 ? v + dx : v)) });
+  const zCases = [
+    ['z-same-dir.glb', makeQuad([0, 1, 0], 0.5), makeQuad([0, 1, 0], 0.5002), 'same_dir'],
+    ['z-opp-dir.glb', makeQuad([0, 1, 0], 0.5), makeQuad([0, -1, 0], -0.5002), 'opposite_dir'],
+    ['z-d-boundary-0005.glb', makeQuad([0, 1, 0], 0.00049), makeQuad([0, 1, 0], 0.00051), 'd_boundary_00049_00051'],
+    ['z-d-boundary-0015.glb', makeQuad([0, 1, 0], 0.00149), makeQuad([0, -1, 0], -0.00151), 'd_boundary_opp_00149_00151'],
+    ['z-n-boundary.glb', makeQuad([0.0224, Math.sqrt(1 - 0.0224 ** 2), 0], 0, 0.5), makeQuad([0.0226, Math.sqrt(1 - 0.0226 ** 2), 0], 0.0001, 0.5), 'n_boundary_00224_00226'],
+    ['z-n-sign-flip.glb', makeQuad([0.0001, Math.sqrt(1 - 0.0001 ** 2), 0], 0, 0.5), makeQuad([-0.0001, Math.sqrt(1 - 0.0001 ** 2), 0], 0.0001, 0.5), 'n_sign_flip_0001'],
+    // Keep size=0.2 so corner v0 stays within distLimit=0.0005m despite the 0.065° tilt across the |nx|=|ny| hemisphere tie.
+    ['z-n-hemisphere-tie.glb', makeQuad([0.7075, -0.7067, 0], 0, 0.2), makeQuad([-0.7067, 0.7075, 0], 0.0001, 0.2), 'n_hemisphere_tie'],
+  ];
+  for (const [name, qA, qB, label] of zCases) {
+    const res = gateInspectGlb(writeTmp(name, buildGlbFromMesh([shift(anchor, 5), qA, qB])), 'web_hero');
+    negCount++;
+    assertCompactAndSchema(res, schema);
+    assert.equal(res.pass, false, `${label} unexpectedly passed`);
+    assert.ok(res.failures.includes('Z_FIGHTING'), `${label} missing Z_FIGHTING: ${JSON.stringify(res.failures)}`);
+    assert.ok(res.z_fighting_pairs.includes('mesh1:prim0<->mesh2:prim0'), `${label} missing pair: ${JSON.stringify(res.z_fighting_pairs)}`);
+  }
+  console.log(`# r3_zfight_neg_denominator cases=${zCases.length}`);
+});
+
+test('R3-P1: coplanar stacked AABB-overlapping DoS triangles fail closed with Z_FIGHTING_LIMIT_EXCEEDED', () => {
+  // 1,100 coplanar overlapping triangles => 1100*1099/2 = 604,450 > MAX_Z_CHECKS (500,000).
+  const count = 1100, pos = [], nrm = [], idx = [];
+  for (let i = 0; i < count; i++) {
+    const eps = (i % 5) * 0.00001;
+    const b = pos.length / 3;
+    pos.push(-0.5 + eps, 0.5, -0.5, 0.5, 0.5, -0.5 + eps, 0, 0.5, 0.5 - eps);
+    nrm.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+    idx.push(b, b + 1, b + 2);
+  }
+  const res = gateInspectGlb(writeTmp('z-dos-1100.glb', buildGlbFromMesh([{ pos, nrm, idx }])), 'web_hero');
+  negCount++;
+  assertCompactAndSchema(res, schema);
+  assert.equal(res.pass, false);
+  assert.ok(res.failures.includes('Z_FIGHTING_LIMIT_EXCEEDED'), `expected Z_FIGHTING_LIMIT_EXCEEDED, got ${JSON.stringify(res.failures)}`);
+  console.log(`# r3_dos_denominator stacked_tris=${count} failures=${res.failures.join(',')}`);
+});
