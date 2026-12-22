@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:beiming:schema:beiming-lookdev-loop:mcp:v1",
+  "title": "beiming-lookdev-loop MCP Contract (lookdev_capture)",
+  "description": "Frozen MCP input/output schema for multi-camera headless LookDev capture, 2x3 1920x1080 diagnostic Contact Sheet synthesis, luminance clipping gates, and SSIM diff.",
+  "type": "object",
+  "$defs": {
+    "TargetType": {
+      "type": "string",
+      "enum": ["webgpu_url", "bob_script", "blender_py"]
+    },
+    "Channel": {
+      "type": "string",
+      "enum": ["beauty", "normal", "depth", "wireframe", "luminance_heatmap"]
+    },
+    "Thresholds": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "black_clip_max_pct": { "type": "number", "exclusiveMinimum": 0, "maximum": 100, "default": 28 },
+        "white_clip_max_pct": { "type": "number", "exclusiveMinimum": 0, "maximum": 100, "default": 3 },
+        "min_ssim": { "type": "number", "minimum": -1, "maximum": 1 }
+      }
+    },
+    "LookdevCaptureInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["target_type", "source", "camera_rig_id"],
+      "properties": {
+        "target_type": { "$ref": "#/$defs/TargetType" },
+        "source": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "camera_rig_id": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,64}$" },
+        "channels": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/Channel" },
+          "default": ["beauty", "normal", "depth", "wireframe", "luminance_heatmap"]
+        },
+        "previous_sheet_path": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "output_path": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "thresholds": { "$ref": "#/$defs/Thresholds" }
+      }
+    },
+    "GateError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "string", "minLength": 1 },
+        "message": { "type": "string", "minLength": 1 }
+      }
+    },
+    "FrameMetrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "black_clip_pct",
+        "white_clip_pct",
+        "hero_bbox_ratio",
+        "mean_luminance",
+        "luminance_p95"
+      ],
+      "properties": {
+        "black_clip_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "white_clip_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "hero_bbox_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+        "mean_luminance": { "type": "number", "minimum": 0, "maximum": 1 },
+        "luminance_p95": { "type": "number", "minimum": 0, "maximum": 1 },
+        "ssim": { "type": ["number", "null"], "minimum": -1, "maximum": 1 },
+        "diff_ratio": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "changed_region_ratio": { "type": ["number", "null"], "minimum": 0, "maximum": 1 }
+      }
+    },
+    "SlotInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["index", "channel", "x", "y", "width", "height", "label"],
+      "properties": {
+        "index": { "type": "integer", "minimum": 0, "maximum": 5 },
+        "channel": { "type": "string", "minLength": 1 },
+        "x": { "type": "integer", "minimum": 0 },
+        "y": { "type": "integer", "minimum": 0 },
+        "width": { "type": "integer", "const": 640 },
+        "height": { "type": "integer", "const": 540 },
+        "label": { "type": "string", "minLength": 1 }
+      }
+    },
+    "LookdevCaptureOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "pass",
+        "target_type",
+        "camera_rig_id",
+        "channels",
+        "contact_sheet",
+        "metrics",
+        "thresholds",
+        "errors"
+      ],
+      "properties": {
+        "schema_version": { "type": "integer", "const": 1 },
+        "pass": { "type": "boolean" },
+        "target_type": { "$ref": "#/$defs/TargetType" },
+        "camera_rig_id": { "type": "string", "minLength": 1 },
+        "channels": { "type": "array", "items": { "$ref": "#/$defs/Channel" } },
+        "contact_sheet": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["format", "width", "height", "sha256", "slots"],
+          "properties": {
+            "path": { "type": ["string", "null"] },
+            "file_url": { "type": ["string", "null"] },
+            "format": { "type": "string", "const": "png" },
+            "width": { "type": "integer", "const": 1920 },
+            "height": { "type": "integer", "const": 1080 },
+            "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "slots": { "type": "array", "minItems": 6, "maxItems": 6, "items": { "$ref": "#/$defs/SlotInfo" } }
+          }
+        },
+        "metrics": { "oneOf": [{ "$ref": "#/$defs/FrameMetrics" }, { "type": "null" }] },
+        "thresholds": { "$ref": "#/$defs/Thresholds" },
+        "errors": { "type": "array", "items": { "$ref": "#/$defs/GateError" } }
+      }
+    }
+  },
+  "properties": {
+    "tool": { "const": "lookdev_capture" },
+    "input": { "$ref": "#/$defs/LookdevCaptureInput" },
+    "output": { "$ref": "#/$defs/LookdevCaptureOutput" }
+  }
+}
