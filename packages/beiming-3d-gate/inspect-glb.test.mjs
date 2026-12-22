@@ -1326,3 +1326,204 @@ test('flipped normals budget boundary: exact 0.5% (1/200) passes; 1.0% (2/200) f
   assert.ok(rOver.failures.includes('FLIPPED_NORMALS'), `expected FLIPPED_NORMALS: ${JSON.stringify(rOver.failures)}`);
   console.log('# flipped_boundary_denominator exact_05_pass=1 over_10_fail=1');
 });
+
+test('S-P1-1: explicit NORMAL does not bypass signed-volume or winding-conflict FLIPPED_NORMALS detection', () => {
+  // 1. Inside-out closed cube: CW winding + inward explicit NORMALs matching CW faces.
+  const insideOut = cubeGeometry({ invertWinding: true });
+  insideOut.nrm = insideOut.nrm.map(v => -v);
+  const rIn = gateInspectGlb(writeTmp('p1-1-insideout-nrm.glb', buildGlbFromMesh([insideOut])), 'web_hero');
+  negCount++;
+  assertCompactAndSchema(rIn, schema);
+  assert.equal(rIn.pass, false);
+  assert.equal(rIn.flipped_normals_pct, 100);
+  assert.ok(rIn.failures.includes('FLIPPED_NORMALS'), `inside-out explicit NORMAL missed: ${JSON.stringify(rIn)}`);
+
+  // 2. Single-face flipped winding + matching inward explicit NORMAL on face 0 (2 tris).
+  const oneFace = cubeGeometry({ flipFaceNormals: 0 });
+  // Swap winding of face 0's two triangles (first 6 indices) so explicit NORMAL matches face winding.
+  [oneFace.idx[1], oneFace.idx[2]] = [oneFace.idx[2], oneFace.idx[1]];
+  [oneFace.idx[4], oneFace.idx[5]] = [oneFace.idx[5], oneFace.idx[4]];
+  const rFace = gateInspectGlb(writeTmp('p1-1-oneface-nrm.glb', buildGlbFromMesh([oneFace])), 'web_hero');
+  negCount++;
+  assertCompactAndSchema(rFace, schema);
+  assert.equal(rFace.pass, false);
+  assert.ok(rFace.flipped_normals_pct > 0);
+  assert.ok(rFace.failures.includes('FLIPPED_NORMALS'), `single-face winding+NORMAL flip missed: ${JSON.stringify(rFace)}`);
+
+  // 3. Single-triangle flipped winding + matching inward explicit NORMAL.
+  const oneTri = cubeGeometry({ flipFaceNormals: 0 });
+  [oneTri.idx[1], oneTri.idx[2]] = [oneTri.idx[2], oneTri.idx[1]];
+  // Restore normal of the unflipped second triangle on face 0 (vertex 3 is only used by tri 1).
+  for (let i = 0; i < 3; i++) oneTri.nrm[3 * 3 + i] = -oneTri.nrm[3 * 3 + i];
+  const rTri = gateInspectGlb(writeTmp('p1-1-onetri-nrm.glb', buildGlbFromMesh([oneTri])), 'web_hero');
+  negCount++;
+  assertCompactAndSchema(rTri, schema);
+  assert.equal(rTri.pass, false);
+  assert.ok(rTri.failures.includes('FLIPPED_NORMALS'), `single-tri winding+NORMAL flip missed: ${JSON.stringify(rTri)}`);
+  console.log('# p1_1_winding_nrm_denominator negative=3');
+});
+
+test('S-P1-2: degenerate triangles in mode=4 cannot mask open hole boundary edges', () => {
+  // Open cube missing face 0 (+Z at z=0.5), perimeter vertices: (-0.5,0,0.5), (0.5,0,0.5), (0.5,1,0.5), (-0.5,1,0.5).
+  const holeDegen = cubeGeometry({ omitFace: 0 });
+  const base = holeDegen.pos.length / 3;
+  const ring = [[-0.5, 0, 0.5], [0.5, 0, 0.5], [0.5, 1, 0.5], [-0.5, 1, 0.5]];
+  for (const v of ring) { holeDegen.pos.push(...v); holeDegen.nrm.push(0, 0, 1); }
+  // Append (a, b, a) zero-area degenerate triangles along all 4 open boundary edges in mode=4 (TRIANGLES).
+  for (let i = 0; i < 4; i++) {
+    const a = base + i, b = base + ((i + 1) % 4);
+    holeDegen.idx.push(a, b, a);
+  }
+  const rDegen = gateInspectGlb(writeTmp('p1-2-hole-degen-aba.glb', buildGlbFromMesh([holeDegen])), 'web_hero');
+  negCount++;
+  assertCompactAndSchema(rDegen, schema);
+  assert.equal(rDegen.pass, false);
+  assert.ok(rDegen.non_manifold_edges >= 4, `expected >= 4 boundary edges, got ${rDegen.non_manifold_edges}`);
+  assert.ok(rDegen.failures.includes('NON_MANIFOLD_EDGES'), `degenerate (a,b,a) masked hole: ${JSON.stringify(rDegen)}`);
+
+  // Variant: distinct vertex indices forming collinear zero-area triangles along all 4 hole edges.
+  const holeCollinear = cubeGeometry({ omitFace: 0 });
+  const base2 = holeCollinear.pos.length / 3;
+  for (let i = 0; i < 4; i++) {
+    const pA = ring[i], pB = ring[(i + 1) % 4];
+    const pMid = [(pA[0] + pB[0]) / 2, (pA[1] + pB[1]) / 2, (pA[2] + pB[2]) / 2];
+    const b = base2 + i * 3;
+    holeCollinear.pos.push(...pA, ...pB, ...pMid);
+    holeCollinear.nrm.push(0, 0, 1, 0, 0, 1, 0, 0, 1);
+    holeCollinear.idx.push(b, b + 1, b + 2);
+  }
+  const rCol = gateInspectGlb(writeTmp('p1-2-hole-collinear.glb', buildGlbFromMesh([holeCollinear])), 'web_hero');
+  negCount++;
+  assertCompactAndSchema(rCol, schema);
+  assert.equal(rCol.pass, false);
+  assert.ok(rCol.non_manifold_edges >= 4, `expected >= 4 boundary edges, got ${rCol.non_manifold_edges}`);
+  assert.ok(rCol.failures.includes('NON_MANIFOLD_EDGES'), `collinear tri masked hole: ${JSON.stringify(rCol)}`);
+  console.log('# p1_2_degen_mask_denominator negative=2');
+});
+
+test('S-P1-3: ground contact ignores unreferenced and degenerate-only vertices in POSITION', () => {
+  // 1. Cube floating at y=5m + unreferenced (0, 0, 0) decoy vertex in POSITION buffer.
+  const floatUnref = cubeGeometry();
+  for (let i = 1; i < floatUnref.pos.length; i += 3) floatUnref.pos[i] += 5;
+  floatUnref.pos.push(0, 0, 0);
+  floatUnref.nrm.push(0, 1, 0);
+  const rUnref = gateInspectGlb(writeTmp('p1-3-float-unref.glb', buildGlbFromMesh([floatUnref])), 'web_hero');
+  negCount++;
+  assertCompactAndSchema(rUnref, schema);
+  assert.equal(rUnref.pass, false);
+  assert.ok(rUnref.ground_contact_err_mm >= 4999, `expected >= 4999mm, got ${rUnref.ground_contact_err_mm}`);
+  assert.ok(rUnref.failures.includes('GROUND_CONTACT_ERR'), `unreferenced decoy bypassed ground check: ${JSON.stringify(rUnref)}`);
+
+  // 2. Cube floating at y=5m + (0, 0, 0) vertices referenced ONLY by a collinear zero-area degenerate triangle.
+  const floatDegen = cubeGeometry();
+  for (let i = 1; i < floatDegen.pos.length; i += 3) floatDegen.pos[i] += 5;
+  const b = floatDegen.pos.length / 3;
+  floatDegen.pos.push(0, 0, 0, 0.5, 0, 0, 1, 0, 0);
+  floatDegen.nrm.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+  floatDegen.idx.push(b, b + 1, b + 2, b, b, b);
+  const rDegen = gateInspectGlb(writeTmp('p1-3-float-degen-vert.glb', buildGlbFromMesh([floatDegen])), 'web_hero');
+  negCount++;
+  assertCompactAndSchema(rDegen, schema);
+  assert.equal(rDegen.pass, false);
+  assert.ok(rDegen.ground_contact_err_mm >= 4999, `expected >= 4999mm, got ${rDegen.ground_contact_err_mm}`);
+  assert.ok(rDegen.failures.includes('GROUND_CONTACT_ERR'), `degenerate-only decoy bypassed ground check: ${JSON.stringify(rDegen)}`);
+  console.log('# p1_3_ground_ref_denominator negative=2');
+});
+
+test('S-P1-4: allows in-root ..foo.glb while rejecting escape, symlink, directory, and oversized files via fd-bounded read', () => {
+  const validBuf = buildGlbFromMesh([cubeGeometry()]);
+  // Positive: in-root filename starting with ".." must pass!
+  const dotdotFile = writeTmp('..foo.glb', validBuf);
+  const rOk = gateInspectGlb(dotdotFile, 'web_hero', { allowedRoot: tmpRoot });
+  posCount++;
+  assertCompactAndSchema(rOk, schema);
+  assert.equal(rOk.pass, true, `in-root ..foo.glb should pass: ${JSON.stringify(rOk)}`);
+  assert.deepEqual(rOk.failures, []);
+
+  // Negative 1: exact ".." and "../escape.glb" must fail closed with PATH_ESCAPE.
+  const rParent = gateInspectGlb(path.join(tmpRoot, '..'), 'web_hero', { allowedRoot: tmpRoot });
+  negCount++; assert.equal(rParent.pass, false); assert.ok(rParent.failures.includes('PATH_ESCAPE'));
+
+  const rEscape = gateInspectGlb(path.join(tmpRoot, '..', 'escape.glb'), 'web_hero', { allowedRoot: tmpRoot });
+  negCount++; assert.equal(rEscape.pass, false); assert.ok(rEscape.failures.includes('PATH_ESCAPE'));
+
+  // Negative 2: in-root symlink (even pointing to an in-root valid file) must fail closed via O_NOFOLLOW / lstat.
+  const inRootLink = path.join(tmpRoot, 'in-root-link.glb');
+  let symOk;
+  try { fs.symlinkSync(dotdotFile, inRootLink); symOk = true; } catch { symOk = false; }
+  if (symOk) {
+    const rSymIn = gateInspectGlb(inRootLink, 'web_hero', { allowedRoot: tmpRoot });
+    negCount++; assert.equal(rSymIn.pass, false); assert.ok(rSymIn.failures.includes('PATH_ESCAPE'));
+    const rSymNoRoot = gateInspectGlb(inRootLink, 'web_hero');
+    negCount++; assert.equal(rSymNoRoot.pass, false); assert.ok(rSymNoRoot.failures.includes('PATH_ESCAPE'));
+  }
+
+  // Negative 3: directory inside allowedRoot must fail closed with NOT_A_FILE.
+  const subDir = path.join(tmpRoot, 'sub-dir-target');
+  fs.mkdirSync(subDir, { recursive: true });
+  const rSubDir = gateInspectGlb(subDir, 'web_hero', { allowedRoot: tmpRoot });
+  negCount++; assert.equal(rSubDir.pass, false); assert.ok(rSubDir.failures.includes('NOT_A_FILE'));
+
+  // Negative 4: sparse oversized file (> 128 MiB) must fail closed with GLB_TOO_LARGE without OOM.
+  const hugePath = path.join(tmpRoot, 'oversized-128m.glb');
+  fs.writeFileSync(hugePath, Buffer.alloc(16));
+  fs.truncateSync(hugePath, 128 * 1024 * 1024 + 1);
+  const rHuge = gateInspectGlb(hugePath, 'web_hero', { allowedRoot: tmpRoot });
+  negCount++;
+  assertCompactAndSchema(rHuge, schema);
+  assert.equal(rHuge.pass, false);
+  assert.ok(rHuge.failures.includes('GLB_TOO_LARGE'), `oversized file expected GLB_TOO_LARGE: ${JSON.stringify(rHuge)}`);
+  console.log(`# p1_4_path_fd_denominator positive=1 negative=${symOk ? 6 : 4}`);
+});
+
+test('Codex-P1-A: referenced mesh with non-array primitives or non-object mesh fails closed alongside valid mesh', () => {
+  const base = buildGlbFromMesh([cubeGeometry()]);
+  const jLen = base.readUInt32LE(12);
+  const bin = base.subarray(20 + jLen + 8);
+  const mut = (fn, name) => {
+    const g = JSON.parse(base.subarray(20, 20 + jLen).toString('utf8'));
+    fn(g);
+    return writeTmp(name, packGlb(g, bin));
+  };
+  const cases = [
+    ['p1a-prims-null.glb', g => { g.meshes.push({ primitives: null }); g.nodes.push({ mesh: 1 }); g.scenes[0].nodes.push(1); }],
+    ['p1a-prims-obj.glb', g => { g.meshes.push({ primitives: {} }); g.nodes.push({ mesh: 1 }); g.scenes[0].nodes.push(1); }],
+    ['p1a-prims-missing.glb', g => { g.meshes.push({}); g.nodes.push({ mesh: 1 }); g.scenes[0].nodes.push(1); }],
+    ['p1a-mesh-null.glb', g => { g.meshes.push(null); g.nodes.push({ mesh: 1 }); g.scenes[0].nodes.push(1); }],
+    ['p1a-prim-entry-null.glb', g => { g.meshes.push({ primitives: [null] }); g.nodes.push({ mesh: 1 }); g.scenes[0].nodes.push(1); }],
+  ];
+  for (const [name, fn] of cases) {
+    const res = gateInspectGlb(mut(fn, name), 'web_hero');
+    negCount++;
+    assertCompactAndSchema(res, schema);
+    assert.equal(res.pass, false, `${name} unexpectedly passed: ${JSON.stringify(res)}`);
+    assert.ok(res.failures.includes('INVALID_MESH'), `${name} missing INVALID_MESH: ${JSON.stringify(res.failures)}`);
+  }
+  console.log(`# codex_p1a_mesh_prims_denominator negative=${cases.length}`);
+});
+
+test('Codex-P1-B: non-array top-level accessors, bufferViews, buffers, and meshes fail closed', () => {
+  const base = buildGlbFromMesh([cubeGeometry()]);
+  const jLen = base.readUInt32LE(12);
+  const bin = base.subarray(20 + jLen + 8);
+  const toNumObj = arr => Object.fromEntries(arr.map((v, i) => [String(i), v]));
+  const mut = (fn, name) => {
+    const g = JSON.parse(base.subarray(20, 20 + jLen).toString('utf8'));
+    fn(g);
+    return writeTmp(name, packGlb(g, bin));
+  };
+  const cases = [
+    ['p1b-accessors-obj.glb', g => { g.accessors = toNumObj(g.accessors); }],
+    ['p1b-bufferviews-obj.glb', g => { g.bufferViews = toNumObj(g.bufferViews); }],
+    ['p1b-buffers-obj.glb', g => { g.buffers = toNumObj(g.buffers); }],
+    ['p1b-meshes-obj.glb', g => { g.meshes = toNumObj(g.meshes); }],
+  ];
+  for (const [name, fn] of cases) {
+    const res = gateInspectGlb(mut(fn, name), 'web_hero');
+    negCount++;
+    assertCompactAndSchema(res, schema);
+    assert.equal(res.pass, false, `${name} unexpectedly passed: ${JSON.stringify(res)}`);
+    assert.ok(res.failures.includes('INVALID_GLTF_CONTAINER'), `${name} missing INVALID_GLTF_CONTAINER: ${JSON.stringify(res.failures)}`);
+  }
+  console.log(`# codex_p1b_container_arrays_denominator negative=${cases.length}`);
+});

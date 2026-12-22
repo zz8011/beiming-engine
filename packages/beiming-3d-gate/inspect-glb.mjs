@@ -18,14 +18,11 @@ const clampStr = (s, n = MAX_ITEM_LEN) => { const c = String(s).replace(/[\p{Cc}
 const capList = (items, limit = MAX_LIST, len = MAX_ITEM_LEN) => { const u = [...new Set((items || []).map(x => clampStr(x, len)).filter(Boolean))].sort(); return u.length <= limit ? u : [...u.slice(0, limit), `...(+${u.length - limit})`]; };
 export function compactGateResult(raw) {
   const out = {
-    pass: Boolean(raw.pass), profile: clampStr(raw.profile ?? 'unknown', 32), triangles: Math.max(0, Math.trunc(raw.triangles || 0)),
-    draw_calls: Math.max(0, Math.trunc(raw.draw_calls || 0)), vram_mb: Math.max(0, round(raw.vram_mb || 0, 2)),
-    glb_gzip_mb: Math.max(0, round(raw.glb_gzip_mb || 0, 3)), non_manifold_edges: Math.max(0, Math.trunc(raw.non_manifold_edges || 0)),
-    flipped_normals_pct: Math.min(100, Math.max(0, round(raw.flipped_normals_pct || 0, 2))),
-    z_fighting_pairs: capList(raw.z_fighting_pairs), missing_pbr_channels: capList(raw.missing_pbr_channels), console_webgpu_errors: capList(raw.console_webgpu_errors),
-    frame_p95_ms: raw.frame_p95_ms == null ? null : Math.max(0, round(raw.frame_p95_ms, 2)),
-    ground_contact_err_mm: raw.ground_contact_err_mm == null ? null : Math.max(0, round(raw.ground_contact_err_mm, 2)),
-    failures: capList(raw.failures),
+    pass: Boolean(raw.pass), profile: clampStr(raw.profile ?? 'unknown', 32), triangles: Math.max(0, Math.trunc(raw.triangles || 0)), draw_calls: Math.max(0, Math.trunc(raw.draw_calls || 0)),
+    vram_mb: Math.max(0, round(raw.vram_mb || 0, 2)), glb_gzip_mb: Math.max(0, round(raw.glb_gzip_mb || 0, 3)), non_manifold_edges: Math.max(0, Math.trunc(raw.non_manifold_edges || 0)),
+    flipped_normals_pct: Math.min(100, Math.max(0, round(raw.flipped_normals_pct || 0, 2))), z_fighting_pairs: capList(raw.z_fighting_pairs), missing_pbr_channels: capList(raw.missing_pbr_channels),
+    console_webgpu_errors: capList(raw.console_webgpu_errors), frame_p95_ms: raw.frame_p95_ms == null ? null : Math.max(0, round(raw.frame_p95_ms, 2)),
+    ground_contact_err_mm: raw.ground_contact_err_mm == null ? null : Math.max(0, round(raw.ground_contact_err_mm, 2)), failures: capList(raw.failures),
   };
   let len = MAX_ITEM_LEN;
   while (JSON.stringify(out).length > MAX_JSON_CHARS && len > 8) { len -= 4; for (const k of LIST_KEYS) out[k] = out[k].map(v => clampStr(v, len)); }
@@ -36,30 +33,45 @@ export function compactGateResult(raw) {
   }
   return out;
 }
+const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const failClosed = (profile, code, extra = {}) => compactGateResult({ pass: false, profile, ...extra, failures: [code, ...(extra.failures || [])] });
-const isEscaping = (root, target) => { const rel = path.relative(root, target); return rel.startsWith('..') || path.isAbsolute(rel); };
+const isEscaping = (root, target) => { const rel = path.relative(root, target); return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel); };
 function resolveSafePath(filePath, allowedRoot) {
   if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) return { error: 'INVALID_PATH' };
-  const resolved = path.resolve(filePath);
-  if (allowedRoot !== undefined) {
-    if (typeof allowedRoot !== 'string' || !allowedRoot.trim() || allowedRoot.includes('\0')) return { error: 'INVALID_PATH' };
-    const lexRoot = path.resolve(allowedRoot);
-    if (isEscaping(lexRoot, resolved)) return { error: 'PATH_ESCAPE' };
-    let realRoot, realTarget;
+  const resolved = path.resolve(filePath); let realRoot = null, realParent;
+  if (allowedRoot !== undefined || !path.isAbsolute(filePath)) {
+    const rawRoot = allowedRoot !== undefined ? allowedRoot : process.cwd();
+    if (typeof rawRoot !== 'string' || !rawRoot.trim() || rawRoot.includes('\0')) return { error: 'INVALID_PATH' };
+    const lexRoot = path.resolve(rawRoot); if (isEscaping(lexRoot, resolved)) return { error: 'PATH_ESCAPE' };
     try { realRoot = fs.realpathSync(lexRoot); } catch { return { error: 'INVALID_PATH' }; }
-    try { realTarget = fs.realpathSync(resolved); } catch (e) { return { error: e?.code === 'ENOENT' ? 'FILE_NOT_FOUND' : 'READ_ERROR' }; }
-    return isEscaping(realRoot, realTarget) ? { error: 'PATH_ESCAPE' } : { path: realTarget };
   }
-  if (!path.isAbsolute(filePath) && isEscaping(process.cwd(), resolved)) return { error: 'PATH_ESCAPE' };
-  try { return { path: fs.realpathSync(resolved) }; } catch (e) { return { error: e?.code === 'ENOENT' ? 'FILE_NOT_FOUND' : 'READ_ERROR' }; }
+  try { realParent = fs.realpathSync(path.dirname(resolved)); } catch (e) { return { error: e?.code === 'ENOENT' ? 'FILE_NOT_FOUND' : 'READ_ERROR' }; }
+  const target = path.join(realParent, path.basename(resolved));
+  return realRoot !== null && isEscaping(realRoot, target) ? { error: 'PATH_ESCAPE' } : { path: target };
+}
+function readSafeGlb(target) {
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  if (!fs.constants.O_NOFOLLOW) { try { if (fs.lstatSync(target).isSymbolicLink()) return { error: 'PATH_ESCAPE' }; } catch (e) { return { error: e?.code === 'ENOENT' ? 'FILE_NOT_FOUND' : 'READ_ERROR' }; } }
+  let fd;
+  try { fd = fs.openSync(target, flags); } catch (e) {
+    const c = e?.code;
+    if (c === 'ENOENT' || c === 'ELOOP' || c === 'EMLINK' || c === 'EISDIR') return { error: c === 'ENOENT' ? 'FILE_NOT_FOUND' : c === 'EISDIR' ? 'NOT_A_FILE' : 'PATH_ESCAPE' };
+    if (c === 'EPERM' || c === 'EACCES') { try { if (fs.lstatSync(target).isDirectory()) return { error: 'NOT_A_FILE' }; } catch { return { error: 'READ_ERROR' }; } }
+    return { error: 'READ_ERROR' };
+  }
+  try {
+    const st = fs.fstatSync(fd); if (!st.isFile()) return { error: 'NOT_A_FILE' };
+    if (st.size === 0 || st.size > MAX_GLB_BYTES) return { error: st.size === 0 ? 'EMPTY_FILE' : 'GLB_TOO_LARGE' };
+    const chunks = [], buf = Buffer.allocUnsafe(Math.min(65536, st.size + 1)), cap = MAX_GLB_BYTES + 1; let total = 0;
+    for (let n; (n = fs.readSync(fd, buf, 0, Math.min(buf.length, cap - total), null)) > 0;) { total += n; if (total > MAX_GLB_BYTES) return { error: 'GLB_TOO_LARGE' }; chunks.push(Buffer.from(buf.subarray(0, n))); }
+    return total === 0 ? { error: 'EMPTY_FILE' } : { raw: chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total) };
+  } catch { return { error: 'READ_ERROR' }; } finally { fs.closeSync(fd); }
 }
 function extractGlbChunks(buf) {
   if (buf.byteLength < 12) return { fatal: 'GLB_HEADER_TRUNCATED' };
-  if (buf.readUInt32LE(0) !== GLB_MAGIC) return { fatal: 'GLB_BAD_MAGIC' };
-  if (buf.readUInt32LE(4) !== 2) return { fatal: 'GLB_BAD_VERSION' };
+  if (buf.readUInt32LE(0) !== GLB_MAGIC || buf.readUInt32LE(4) !== 2) return { fatal: buf.readUInt32LE(0) !== GLB_MAGIC ? 'GLB_BAD_MAGIC' : 'GLB_BAD_VERSION' };
   const declared = buf.readUInt32LE(8), limit = Math.min(declared, buf.byteLength), errors = [];
-  if (declared !== buf.byteLength) errors.push('GLB_LENGTH_MISMATCH');
-  if (declared % 4 !== 0) errors.push('GLB_UNALIGNED_LENGTH');
+  if (declared !== buf.byteLength) errors.push('GLB_LENGTH_MISMATCH'); if (declared % 4 !== 0) errors.push('GLB_UNALIGNED_LENGTH');
   let off = 12, gltf = null, bin = null, idx = 0;
   while (off < limit) {
     if (off + 8 > limit) { errors.push('GLB_CHUNK_HEADER_TRUNCATED'); break; }
@@ -74,34 +86,29 @@ function extractGlbChunks(buf) {
     } else if (type === CHUNK_BIN) { if (bin !== null) errors.push('GLB_DUPLICATE_BIN_CHUNK'); bin = buf.subarray(off, off + len); }
     off += len; idx++;
   }
-  if (!gltf || typeof gltf !== 'object' || Array.isArray(gltf)) return { fatal: 'GLB_MISSING_JSON_CHUNK' };
+  if (!isObj(gltf)) return { fatal: 'GLB_MISSING_JSON_CHUNK' };
   if (gltf.asset?.version !== '2.0') errors.push('GLTF_BAD_VERSION');
   return { gltf, bin: bin || Buffer.alloc(0), errors };
 }
 function checkManifold(verts, indices) {
-  const edgeMap = new Map(); let signedVol6 = 0;
+  const edgeMap = new Map(); let signedVol6 = 0, boundaryEdges = 0, nonManifoldEdges = 0, windingConflicts = 0;
   for (let t = 0; t < indices.length; t += 3) {
     const a = indices[t], b = indices[t + 1], c = indices[t + 2], ax = verts[a * 3], ay = verts[a * 3 + 1], az = verts[a * 3 + 2], bx = verts[b * 3], by = verts[b * 3 + 1], bz = verts[b * 3 + 2], cx = verts[c * 3], cy = verts[c * 3 + 1], cz = verts[c * 3 + 2];
     signedVol6 += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
     for (const [u, v] of [[a, b], [b, c], [c, a]]) {
       if (u === v) continue;
-      const key = u < v ? `${u}_${v}` : `${v}_${u}`;
-      let map = edgeMap.get(key); if (!map) edgeMap.set(key, map = new Map());
+      const key = u < v ? `${u}_${v}` : `${v}_${u}`; let map = edgeMap.get(key);
+      if (!map) edgeMap.set(key, map = new Map());
       map.set(t, u < v);
     }
   }
-  let boundaryEdges = 0, nonManifoldEdges = 0, windingConflicts = 0;
   for (const map of edgeMap.values()) {
-    if (map.size === 1) boundaryEdges++;
-    else if (map.size === 2) { const [d0, d1] = map.values(); if (d0 === d1) windingConflicts++; }
-    else nonManifoldEdges++;
+    if (map.size === 1) boundaryEdges++; else if (map.size === 2) { const [d0, d1] = map.values(); if (d0 === d1) windingConflicts++; } else nonManifoldEdges++;
   }
   return { boundaryEdges, nonManifoldEdges, windingConflicts, signedVolume: signedVol6 / 6 };
 }
 function mat4Mul(a, b) {
-  const o = new Float64Array(16);
-  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
-  return o;
+  const o = new Float64Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3]; return o;
 }
 function nodeMatrix(n) {
   if (Array.isArray(n.matrix) && n.matrix.length === 16) return Float64Array.from(n.matrix);
@@ -116,8 +123,7 @@ function normalMatrix3(m) {
   return [c00 * s, c01 * s, c02 * s, -(m[1] * m[10] - m[9] * m[2]) * s, (m[0] * m[10] - m[8] * m[2]) * s, -(m[0] * m[9] - m[8] * m[1]) * s, (m[1] * m[6] - m[5] * m[2]) * s, -(m[0] * m[6] - m[4] * m[2]) * s, (m[0] * m[5] - m[4] * m[1]) * s];
 }
 function collectInstances(gltf) {
-  const isObj = v => v && typeof v === 'object' && !Array.isArray(v), isIdx = (v, n) => Number.isInteger(v) && v >= 0 && v < n;
-  const out = [], visited = new Set(), id = Float64Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]); let invalid = false, limit = false;
+  const isIdx = (v, n) => Number.isInteger(v) && v >= 0 && v < n, out = [], visited = new Set(), id = Float64Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]); let invalid = false, limit = false;
   if ((gltf.nodes !== undefined && !Array.isArray(gltf.nodes)) || (gltf.meshes !== undefined && !Array.isArray(gltf.meshes)) || (gltf.scenes !== undefined && !Array.isArray(gltf.scenes))) return { instances: out, invalid: true, limit };
   const nodes = gltf.nodes || [], meshes = gltf.meshes || [], scenes = gltf.scenes || [];
   const walk = (idx, pm) => {
@@ -136,8 +142,9 @@ function collectInstances(gltf) {
 }
 const readComp = (bin, o, ct, norm) => ct === 5126 ? bin.readFloatLE(o) : ct === 5125 ? bin.readUInt32LE(o) : ct === 5123 ? (norm ? bin.readUInt16LE(o) / 65535 : bin.readUInt16LE(o)) : ct === 5122 ? (norm ? Math.max(bin.readInt16LE(o) / 32767, -1) : bin.readInt16LE(o)) : ct === 5121 ? (norm ? bin.readUInt8(o) / 255 : bin.readUInt8(o)) : (norm ? Math.max(bin.readInt8(o) / 127, -1) : bin.readInt8(o));
 function readAccessor(gltf, bin, accIdx, wantType, allowedTypes, forIndices = false) {
-  const acc = gltf.accessors?.[accIdx], bv = gltf.bufferViews?.[acc?.bufferView];
-  if (!acc || !bv || !Number.isSafeInteger(acc.count) || acc.count < 1 || (wantType && acc.type !== wantType)) return null;
+  if (!Array.isArray(gltf.accessors) || !Array.isArray(gltf.bufferViews)) return { error: 'INVALID_GLTF_CONTAINER' };
+  const acc = Number.isInteger(accIdx) ? gltf.accessors[accIdx] : null, bv = isObj(acc) && Number.isInteger(acc.bufferView) ? gltf.bufferViews[acc.bufferView] : null;
+  if (!isObj(acc) || !isObj(bv) || !Number.isSafeInteger(acc.count) || acc.count < 1 || (wantType && acc.type !== wantType)) return null;
   if (acc.sparse !== undefined) return { error: 'UNSUPPORTED_SPARSE_ACCESSOR' };
   const buf0 = Array.isArray(gltf.buffers) ? gltf.buffers[0] : null;
   if (bv.buffer !== 0 || !buf0 || !Number.isSafeInteger(buf0.byteLength) || buf0.byteLength < 0) return { error: 'INVALID_BUFFER_REF' };
@@ -154,7 +161,6 @@ function readAccessor(gltf, bin, accIdx, wantType, allowedTypes, forIndices = fa
   for (let i = 0; i < acc.count; i++) for (let k = 0; k < ar; k++) data[i * ar + k] = readComp(bin, base + i * stride + k * cs, ct, norm);
   return { data, count: acc.count };
 }
-
 function expandTris(mode, rawCount, idxData) {
   const get = i => (idxData ? Math.trunc(idxData[i]) : i), tris = [];
   if (mode === 4) for (let t = 0; t + 2 < rawCount; t += 3) tris.push(get(t), get(t + 1), get(t + 2));
@@ -163,9 +169,9 @@ function expandTris(mode, rawCount, idxData) {
   return tris;
 }
 function checkPbr(gltf) {
-  const missing = [], mats = gltf.materials, texs = Array.isArray(gltf.textures) ? gltf.textures : [], imgs = Array.isArray(gltf.images) ? gltf.images : [];
+  const missing = [], mats = gltf.materials, meshes = Array.isArray(gltf.meshes) ? gltf.meshes : [], texs = Array.isArray(gltf.textures) ? gltf.textures : [], imgs = Array.isArray(gltf.images) ? gltf.images : [];
   const validTex = i => Number.isInteger(i) && i >= 0 && i < texs.length && Number.isInteger(texs[i]?.source) && texs[i].source >= 0 && texs[i].source < imgs.length;
-  if (!Array.isArray(mats) || mats.length === 0) return gltf.meshes?.length ? ['materials:missing'] : missing;
+  if (!Array.isArray(mats) || mats.length === 0) return meshes.length ? ['materials:missing'] : missing;
   for (let i = 0; i < mats.length; i++) {
     const m = mats[i], pbr = m?.pbrMetallicRoughness;
     if (!pbr || typeof pbr !== 'object') { missing.push(`mat${i}:pbrMetallicRoughness`); continue; }
@@ -173,23 +179,21 @@ function checkPbr(gltf) {
     if (pbr.metallicFactor === undefined && pbr.roughnessFactor === undefined && pbr.metallicRoughnessTexture === undefined) missing.push(`mat${i}:metallicRoughness`);
     for (const s of TEX_SLOTS) { const t = s === 'baseColorTexture' || s === 'metallicRoughnessTexture' ? pbr[s] : m[s]; if (t !== undefined && !validTex(t?.index)) missing.push(`mat${i}:${s}`); }
   }
-  for (let m = 0; m < (gltf.meshes?.length || 0); m++) for (let p = 0; p < (gltf.meshes[m]?.primitives?.length || 0); p++) {
-    const mi = gltf.meshes[m].primitives[p]?.material;
+  for (let m = 0; m < meshes.length; m++) if (Array.isArray(meshes[m]?.primitives)) for (let p = 0; p < meshes[m].primitives.length; p++) {
+    const mi = meshes[m].primitives[p]?.material;
     if (!Number.isInteger(mi) || mi < 0 || mi >= mats.length) missing.push(`mesh${m}:prim${p}:material`);
   }
   return missing;
 }
 function estimateVramMb(gltf, bin, rawBytes) {
-  let bytes = 0;
-  for (const bv of gltf.bufferViews || []) bytes += Math.max(0, bv?.byteLength || 0);
-  for (const img of gltf.images || []) {
-    const bv = gltf.bufferViews?.[img?.bufferView], off = bv?.byteOffset || 0;
-    if (bv) bytes += off + 24 <= bin.byteLength && bin.readUInt32BE(off) === 0x89504e47 ? bin.readUInt32BE(off + 16) * bin.readUInt32BE(off + 20) * 4 * 1.33 : Math.max(0, bv.byteLength || 0) * 4 * 1.33;
-  }
+  let bytes = 0; const bvs = Array.isArray(gltf.bufferViews) ? gltf.bufferViews : [], imgs = Array.isArray(gltf.images) ? gltf.images : [];
+  for (const bv of bvs) bytes += Math.max(0, bv?.byteLength || 0);
+  for (const img of imgs) { const bv = Number.isInteger(img?.bufferView) ? bvs[img.bufferView] : null, off = bv?.byteOffset || 0; if (bv) bytes += off + 24 <= bin.byteLength && bin.readUInt32BE(off) === 0x89504e47 ? bin.readUInt32BE(off + 16) * bin.readUInt32BE(off + 20) * 4 * 1.33 : Math.max(0, bv.byteLength || 0) * 4 * 1.33; }
   return Math.max(bytes, rawBytes) / (1024 * 1024);
 }
 function checkContainerRules(gltf, bin, failures) {
   if (gltf.extensionsRequired !== undefined && (!Array.isArray(gltf.extensionsRequired) || gltf.extensionsRequired.length > 0)) failures.push('UNSUPPORTED_REQUIRED_EXTENSION');
+  for (const k of ['buffers', 'bufferViews', 'accessors', 'meshes']) if (gltf[k] !== undefined && !Array.isArray(gltf[k])) failures.push('INVALID_GLTF_CONTAINER');
   const bufs = Array.isArray(gltf.buffers) ? gltf.buffers : [], bvs = Array.isArray(gltf.bufferViews) ? gltf.bufferViews : [];
   for (const b of bufs) if (b?.uri !== undefined) failures.push('EXTERNAL_URI_FORBIDDEN');
   const buf0Len = Number.isSafeInteger(bufs[0]?.byteLength) && bufs[0].byteLength >= 0 ? bufs[0].byteLength : -1;
@@ -207,7 +211,6 @@ function checkContainerRules(gltf, bin, failures) {
     else if (!Number.isInteger(img.bufferView) || img.bufferView < 0 || img.bufferView >= bvs.length || !(bvs[img.bufferView]?.byteLength > 0)) failures.push('INVALID_IMAGE');
   }
 }
-
 function inspectPrimitive(gltf, bin, prim, inst, pIdx, state, mesh) {
   const mode = prim.mode === undefined ? 4 : prim.mode;
   if (mode !== 4 && mode !== 5 && mode !== 6) { state.failures.push('UNSUPPORTED_PRIMITIVE_MODE'); return; }
@@ -232,45 +235,39 @@ function inspectPrimitive(gltf, bin, prim, inst, pIdx, state, mesh) {
     const x = pos.data[i * 3], y = pos.data[i * 3 + 1], z = pos.data[i * 3 + 2], wx = m[0] * x + m[4] * y + m[8] * z + m[12], wy = m[1] * x + m[5] * y + m[9] * z + m[13], wz = m[2] * x + m[6] * y + m[10] * z + m[14];
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) || !Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) { state.failures.push('NON_FINITE_POSITION'); return; }
     worldPos[i * 3] = wx; worldPos[i * 3 + 1] = wy; worldPos[i * 3 + 2] = wz;
-    if (wy < state.minY) state.minY = wy;
-    const wk = `${Math.round(wx * EPS_WELD)},${Math.round(wy * EPS_WELD)},${Math.round(wz * EPS_WELD)}`;
-    let wi = mesh.weldMap.get(wk); if (wi === undefined) { wi = mesh.verts.length / 3; mesh.weldMap.set(wk, wi); mesh.verts.push(wx, wy, wz); }
+    const wk = `${Math.round(wx * EPS_WELD)},${Math.round(wy * EPS_WELD)},${Math.round(wz * EPS_WELD)}`; let wi = mesh.weldMap.get(wk);
+    if (wi === undefined) { wi = mesh.verts.length / 3; mesh.weldMap.set(wk, wi); mesh.verts.push(wx, wy, wz); }
     remap[i] = wi;
   }
   const tris = expandTris(mode, idxAcc ? idxAcc.count : pos.count, idxAcc?.data), triCount = tris.length / 3;
   for (let t = 0; t < tris.length; t += 3) {
     const i0 = tris[t], i1 = tris[t + 1], i2 = tris[t + 2];
     if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= pos.count || i1 >= pos.count || i2 >= pos.count) { state.failures.push('INDEX_OUT_OF_BOUNDS'); return; }
-    if (mode !== 4 && (i0 === i1 || i1 === i2 || i2 === i0)) continue;
-    mesh.indices.push(remap[i0], remap[i1], remap[i2]);
+    const w0 = remap[i0], w1 = remap[i1], w2 = remap[i2]; if (i0 === i1 || i1 === i2 || i2 === i0 || w0 === w1 || w1 === w2 || w2 === w0) continue;
     const ax = worldPos[i0 * 3], ay = worldPos[i0 * 3 + 1], az = worldPos[i0 * 3 + 2], bx = worldPos[i1 * 3], by = worldPos[i1 * 3 + 1], bz = worldPos[i1 * 3 + 2], cx = worldPos[i2 * 3], cy = worldPos[i2 * 3 + 1], cz = worldPos[i2 * 3 + 2];
     const gx = (by - ay) * (cz - az) - (bz - az) * (cy - ay), gy = (bz - az) * (cx - ax) - (bx - ax) * (cz - az), gz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax), len = Math.hypot(gx, gy, gz);
     if (len * len <= EPS_AREA2) continue;
-    state.allTris.push({ id, n: [gx / len, gy / len, gz / len], v: [ax, ay, az, bx, by, bz, cx, cy, cz], minX: Math.min(ax, bx, cx), maxX: Math.max(ax, bx, cx), minY: Math.min(ay, by, cy), maxY: Math.max(ay, by, cy), minZ: Math.min(az, bz, cz), maxZ: Math.max(az, bz, cz) });
-    state.checkedTris++; mesh.nonDegenTris++;
+    const tMinY = Math.min(ay, by, cy); if (tMinY < state.minY) state.minY = tMinY;
+    mesh.indices.push(w0, w1, w2); state.checkedTris++; mesh.nonDegenTris++;
+    state.allTris.push({ id, n: [gx / len, gy / len, gz / len], v: [ax, ay, az, bx, by, bz, cx, cy, cz], minX: Math.min(ax, bx, cx), maxX: Math.max(ax, bx, cx), minY: tMinY, maxY: Math.max(ay, by, cy), minZ: Math.min(az, bz, cz), maxZ: Math.max(az, bz, cz) });
     if (nrm) {
       let sx = 0, sy = 0, sz = 0;
       for (const vi of [i0, i1, i2]) { const vx = nrm.data[vi * 3], vy = nrm.data[vi * 3 + 1], vz = nrm.data[vi * 3 + 2]; sx += nm[0] * vx + nm[3] * vy + nm[6] * vz; sy += nm[1] * vx + nm[4] * vy + nm[7] * vz; sz += nm[2] * vx + nm[5] * vy + nm[8] * vz; }
       if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(sz)) { state.failures.push('NON_FINITE_NORMAL'); return; }
-      if (gx * sx + gy * sy + gz * sz < 0) state.flippedTris++;
+      if (gx * sx + gy * sy + gz * sz < 0) mesh.normalFlipped++;
     }
   }
-  if (!nrm && triCount > 0) mesh.noNormalTris += triCount;
   state.triangles += triCount; state.drawCalls += 1;
 }
 export function gateInspectGlb(filePath, budgetProfile = 'web_hero', options = {}) {
   const safeProfile = typeof budgetProfile === 'string' ? budgetProfile : 'invalid';
   try {
-    const budget = resolveBudget(budgetProfile);
-    if (!budget) return failClosed(safeProfile, 'INVALID_PROFILE');
+    const budget = resolveBudget(budgetProfile); if (!budget) return failClosed(safeProfile, 'INVALID_PROFILE');
     const groundY = options?.groundY === undefined ? 0 : options.groundY;
     if (typeof groundY !== 'number' || !Number.isFinite(groundY)) return failClosed(budgetProfile, 'INVALID_GROUND_Y');
-    const resolved = resolveSafePath(filePath, options?.allowedRoot);
-    if (resolved.error) return failClosed(budgetProfile, resolved.error);
-    let stat; try { stat = fs.statSync(resolved.path); } catch { return failClosed(budgetProfile, 'READ_ERROR'); }
-    if (!stat.isFile()) return failClosed(budgetProfile, 'NOT_A_FILE');
-    if (stat.size === 0 || stat.size > MAX_GLB_BYTES) return failClosed(budgetProfile, stat.size === 0 ? 'EMPTY_FILE' : 'FILE_TOO_LARGE');
-    const raw = fs.readFileSync(resolved.path), glbGzipMb = zlib.gzipSync(raw).length / (1024 * 1024), chunks = extractGlbChunks(raw);
+    const resolved = resolveSafePath(filePath, options?.allowedRoot); if (resolved.error) return failClosed(budgetProfile, resolved.error);
+    const loaded = readSafeGlb(resolved.path); if (loaded.error) return failClosed(budgetProfile, loaded.error);
+    const raw = loaded.raw, glbGzipMb = zlib.gzipSync(raw).length / (1024 * 1024), chunks = extractGlbChunks(raw);
     if (chunks.fatal) return failClosed(budgetProfile, chunks.fatal, { glb_gzip_mb: glbGzipMb });
     const state = { triangles: 0, drawCalls: 0, nonManifoldEdges: 0, flippedTris: 0, checkedTris: 0, minY: Infinity, allTris: [], failures: [...chunks.errors] };
     checkContainerRules(chunks.gltf, chunks.bin, state.failures);
@@ -278,20 +275,20 @@ export function gateInspectGlb(filePath, budgetProfile = 'web_hero', options = {
     const { instances, invalid, limit } = collectInstances(chunks.gltf);
     if (invalid) state.failures.push('INVALID_SCENE_GRAPH'); if (limit) state.failures.push('INSTANCE_LIMIT_EXCEEDED');
     for (const inst of instances) {
-      const prims = chunks.gltf.meshes?.[inst.meshIdx]?.primitives || [], mesh = { weldMap: new Map(), verts: [], indices: [], noNormalTris: 0, nonDegenTris: 0 };
-      for (let p = 0; p < prims.length; p++) inspectPrimitive(chunks.gltf, chunks.bin, prims[p], inst, p, state, mesh);
+      const meshDef = chunks.gltf.meshes?.[inst.meshIdx];
+      if (!isObj(meshDef) || !Array.isArray(meshDef.primitives)) { state.failures.push('INVALID_MESH'); continue; }
+      const prims = meshDef.primitives, mesh = { weldMap: new Map(), verts: [], indices: [], nonDegenTris: 0, normalFlipped: 0 };
+      for (let p = 0; p < prims.length; p++) { if (!isObj(prims[p])) state.failures.push('INVALID_MESH'); else inspectPrimitive(chunks.gltf, chunks.bin, prims[p], inst, p, state, mesh); }
       if (prims.length > 0 && mesh.nonDegenTris === 0) state.failures.push('DEGENERATE_GEOMETRY');
       if (mesh.indices.length > 0) {
         const mRes = checkManifold(mesh.verts, mesh.indices);
         state.nonManifoldEdges += (budget.allow_open ? 0 : mRes.boundaryEdges) + mRes.nonManifoldEdges;
-        if (mesh.noNormalTris > 0) {
-          if (mRes.windingConflicts > 0) state.flippedTris += Math.min(mesh.noNormalTris, Math.max(1, Math.ceil(mRes.windingConflicts / 2)));
-          else if (mRes.boundaryEdges === 0 && mRes.nonManifoldEdges === 0 && mRes.signedVolume < 0) state.flippedTris += mesh.noNormalTris;
-        }
+        let wf = mRes.windingConflicts > 0 ? Math.min(mesh.nonDegenTris, Math.max(1, Math.ceil(mRes.windingConflicts / 2))) : 0;
+        if (mRes.boundaryEdges === 0 && mRes.nonManifoldEdges === 0 && mesh.nonDegenTris > 0 && mRes.signedVolume < 0) wf = mesh.nonDegenTris;
+        state.flippedTris += Math.max(mesh.normalFlipped, wf);
       }
     }
-    const { gltf, bin } = chunks;
-    const vramMb = estimateVramMb(gltf, bin, raw.byteLength), flippedNormalsPct = state.checkedTris > 0 ? (state.flippedTris / state.checkedTris) * 100 : 0;
+    const { gltf, bin } = chunks, vramMb = estimateVramMb(gltf, bin, raw.byteLength), flippedNormalsPct = state.checkedTris > 0 ? (state.flippedTris / state.checkedTris) * 100 : 0;
     const zRes = detectZFighting(state.allTris, budget.z_fighting_dist_m), zFightingPairs = zRes.pairs, missingPbrChannels = checkPbr(gltf);
     const groundContactErrMm = Number.isFinite(state.minY) ? Math.abs((state.minY - groundY) * 1000) : null;
     if (zRes.capped) state.failures.push('Z_FIGHTING_LIMIT_EXCEEDED');
