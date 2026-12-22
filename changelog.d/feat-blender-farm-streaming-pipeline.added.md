@@ -1,0 +1,1 @@
+- 新增 `tools/blender-farm/stream-profile.mjs` 与 `tools/blender-farm/stream_pipeline.py`（挂载至 `tools/blender-farm/cli.mjs --profile streaming`），提供 Blender 5.2 HTJ2K32 流式单上下文 GPU OIDN + float32 OCIO 配置护栏、OpenEXR 3.4 规范校验与无死锁 FFmpeg 流式封装，默认 `heterogeneous` 路径完全兼容。
