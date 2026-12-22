@@ -613,7 +613,7 @@ test('R1-P1: normalized BYTE/SHORT NORMAL accessors pass when valid and fail whe
   // glTF 2.0 clamps signed BYTE -128 -> -1.0 (not -128/127), so +127 and -128 cancel exactly to 0.
   const clampGeo = cubeGeometry();
   const clampNrm = new Int8Array(clampGeo.nrm.map(v => Math.round(v * 127)));
-  clampNrm[2] = -128; clampNrm[5] = 127; clampNrm[8] = 0; // face 0 (+Z) tri 0: (-1 + 1 + 0) = 0, raw sum = -1
+  clampNrm[2] = -128; clampNrm[5] = 127; clampNrm[7] = 127; clampNrm[8] = 0; // face 0 (+Z) tri 0: all unit length, Z sum (-1 + 1 + 0) = 0, raw sum = -1
   const clampFile = writeTmp('nrm-byte-clamp.glb', buildRawGlbWithCustomPrims(({ addAcc }) => {
     const pos = addAcc(Buffer.from(new Float32Array(clampGeo.pos).buffer), 34962, { componentType: 5126, count: clampGeo.pos.length / 3, type: 'VEC3' });
     const nrm = addAcc(Buffer.from(clampNrm.buffer), 34962, { componentType: 5120, normalized: true, count: clampGeo.nrm.length / 3, type: 'VEC3' });
@@ -703,7 +703,7 @@ test('R2-P1: non-GLB buffer refs, external buffer uri, and out-of-bounds buffer 
   negCount++; assert.equal(rBuf1.pass, false); assert.ok(rBuf1.failures.includes('INVALID_BUFFER_REF'));
 
   const rUri = gateInspectGlb(makeMutGlb(g => { g.buffers[0].uri = 'external.bin'; }, 'buf-uri.glb'), 'web_hero');
-  negCount++; assert.equal(rUri.pass, false); assert.ok(rUri.failures.includes('INVALID_BUFFER_REF'));
+  negCount++; assert.equal(rUri.pass, false); assert.ok(rUri.failures.includes('EXTERNAL_URI_FORBIDDEN'));
 
   const rOob = gateInspectGlb(makeMutGlb((g, bin) => { g.buffers[0].byteLength = bin.byteLength + 64; }, 'buf-oob.glb'), 'web_hero');
   negCount++; assert.equal(rOob.pass, false); assert.ok(rOob.failures.includes('BUFFER_OUT_OF_BOUNDS'));
@@ -756,4 +756,121 @@ test('R2-P2: disjoint adjacent coplanar triangles split across primitives do not
   assert.equal(res.pass, true, `disjoint split diagonal should pass: ${JSON.stringify(res)}`);
   assert.deepEqual(res.z_fighting_pairs, []);
   assert.equal(res.non_manifold_edges, 0);
+});
+
+test('C1-P1: zero-length normal, FLOAT+NaN indices, and short NORMAL accessor fail closed', () => {
+  const zeroN = cubeGeometry();
+  zeroN.nrm[0] = 0; zeroN.nrm[1] = 0; zeroN.nrm[2] = 0;
+  const rZero = gateInspectGlb(writeTmp('zero-nrm.glb', buildGlbFromMesh([zeroN])), 'web_hero');
+  negCount++; assert.equal(rZero.pass, false); assert.ok(rZero.failures.includes('INVALID_NORMAL_ACCESSOR'));
+
+  const nanIdx = writeTmp('nan-float-idx.glb', buildRawGlbWithCustomPrims(({ addAcc }) => {
+    const geo = cubeGeometry();
+    const pos = addAcc(Buffer.from(new Float32Array(geo.pos).buffer), 34962, { componentType: 5126, count: geo.pos.length / 3, type: 'VEC3' });
+    const idx = addAcc(Buffer.from(new Float32Array([Number.NaN, 1, 2]).buffer), 34963, { componentType: 5126, count: 3, type: 'SCALAR' });
+    return [{ attributes: { POSITION: pos }, indices: idx, material: 0 }];
+  }));
+  const rNanIdx = gateInspectGlb(nanIdx, 'web_hero');
+  negCount++; assert.equal(rNanIdx.pass, false); assert.ok(rNanIdx.failures.includes('INVALID_INDEX_ACCESSOR'));
+
+  const shortNrm = writeTmp('short-nrm.glb', buildRawGlbWithCustomPrims(({ addAcc }) => {
+    const geo = cubeGeometry();
+    const pos = addAcc(Buffer.from(new Float32Array(geo.pos).buffer), 34962, { componentType: 5126, count: geo.pos.length / 3, type: 'VEC3' });
+    const nrm = addAcc(Buffer.from(new Float32Array([0, 1, 0]).buffer), 34962, { componentType: 5126, count: 1, type: 'VEC3' });
+    return [{ attributes: { POSITION: pos, NORMAL: nrm }, material: 0 }];
+  }));
+  const rShort = gateInspectGlb(shortNrm, 'web_hero');
+  negCount++; assert.equal(rShort.pass, false); assert.ok(rShort.failures.includes('INVALID_NORMAL_ACCESSOR'));
+});
+
+test('C1-P1: diamond DAG multi-parent finishes <100ms fail-closed and instance limit is enforced', () => {
+  const geo = cubeGeometry();
+  const base = buildGlbFromMesh([geo]);
+  const jLen = base.readUInt32LE(12);
+  const bin = base.subarray(20 + jLen + 8);
+  const mut = (fn, name) => {
+    const g = JSON.parse(base.subarray(20, 20 + jLen).toString('utf8'));
+    fn(g);
+    return writeTmp(name, packGlb(g, bin));
+  };
+  // Depth-24 diamond DAG would expand to 2^24 instances without global visited set.
+  const dagFile = mut(g => {
+    g.nodes = Array.from({ length: 25 }, (_, i) => (i < 24 ? { children: [i + 1, i + 1] } : { mesh: 0 }));
+    g.scenes = [{ nodes: [0] }];
+  }, 'diamond-dag.glb');
+  const t0 = performance.now();
+  const rDag = gateInspectGlb(dagFile, 'web_hero');
+  const dt = performance.now() - t0;
+  negCount++; assert.ok(dt < 100, `diamond DAG took ${dt}ms`);
+  assert.equal(rDag.pass, false); assert.ok(rDag.failures.includes('INVALID_SCENE_GRAPH'));
+
+  const limitFile = mut(g => {
+    g.nodes = Array.from({ length: 4097 }, () => ({ mesh: 0 }));
+    g.scenes = [{ nodes: g.nodes.map((_, i) => i) }];
+  }, 'instance-limit.glb');
+  const rLim = gateInspectGlb(limitFile, 'web_scene');
+  negCount++; assert.equal(rLim.pass, false); assert.ok(rLim.failures.includes('INSTANCE_LIMIT_EXCEEDED'));
+});
+
+test('C1-P1: external image URI, empty image, bufferView overflow, sparse accessor, and extensionsRequired fail closed', () => {
+  const geo = cubeGeometry();
+  const base = buildGlbFromMesh([geo]);
+  const jLen = base.readUInt32LE(12);
+  const bin = base.subarray(20 + jLen + 8);
+  const mut = (fn, name) => {
+    const g = JSON.parse(base.subarray(20, 20 + jLen).toString('utf8'));
+    fn(g);
+    return writeTmp(name, packGlb(g, bin));
+  };
+  const rExtImg = gateInspectGlb(mut(g => { g.images = [{ uri: 'tex.png' }]; }, 'ext-img.glb'), 'web_hero');
+  negCount++; assert.equal(rExtImg.pass, false); assert.ok(rExtImg.failures.includes('EXTERNAL_URI_FORBIDDEN'));
+
+  const rEmptyImg = gateInspectGlb(mut(g => { g.images = [{}]; }, 'empty-img.glb'), 'web_hero');
+  negCount++; assert.equal(rEmptyImg.pass, false); assert.ok(rEmptyImg.failures.includes('INVALID_IMAGE'));
+
+  const rBvOob = gateInspectGlb(mut(g => { g.bufferViews[0].byteLength = g.buffers[0].byteLength + 16; }, 'bv-oob.glb'), 'web_hero');
+  negCount++; assert.equal(rBvOob.pass, false); assert.ok(rBvOob.failures.includes('BUFFER_OUT_OF_BOUNDS'));
+
+  const rSparse = gateInspectGlb(mut(g => { g.accessors[0].sparse = { count: 1 }; }, 'sparse.glb'), 'web_hero');
+  negCount++; assert.equal(rSparse.pass, false); assert.ok(rSparse.failures.includes('UNSUPPORTED_SPARSE_ACCESSOR'));
+
+  const rReqExt = gateInspectGlb(mut(g => { g.extensionsRequired = ['KHR_draco_mesh_compression']; }, 'req-ext.glb'), 'web_hero');
+  negCount++; assert.equal(rReqExt.pass, false); assert.ok(rReqExt.failures.includes('UNSUPPORTED_REQUIRED_EXTENSION'));
+});
+
+test('C1-P1: TRIANGLES, DRAW_CALLS, VRAM budgets and top-level catch INTERNAL_ERROR fail closed', () => {
+  const geo = cubeGeometry();
+  const base = buildGlbFromMesh([geo]);
+  const jLen = base.readUInt32LE(12);
+  const bin = base.subarray(20 + jLen + 8);
+  const mut = (fn, name) => {
+    const g = JSON.parse(base.subarray(20, 20 + jLen).toString('utf8'));
+    fn(g);
+    return writeTmp(name, packGlb(g, bin));
+  };
+  // mobile_safe: max_triangles=15000, max_draw_calls=40, max_vram_mb=32.
+  const rDraw = gateInspectGlb(mut(g => {
+    g.meshes = Array.from({ length: 41 }, () => g.meshes[0]);
+    g.nodes = g.meshes.map((_, i) => ({ mesh: i, translation: [i * 2, 0, 0] }));
+    g.scenes = [{ nodes: g.nodes.map((_, i) => i) }];
+  }, 'draw-over.glb'), 'mobile_safe');
+  negCount++; assert.equal(rDraw.pass, false); assert.ok(rDraw.failures.includes('DRAW_CALLS_OVER_BUDGET'));
+
+  const rTri = gateInspectGlb(mut(g => {
+    g.meshes = Array.from({ length: 1251 }, () => g.meshes[0]); // 1251 * 12 = 15012 tris > 15000
+    g.nodes = g.meshes.map((_, i) => ({ mesh: i, translation: [i * 2, 0, 0] }));
+    g.scenes = [{ nodes: g.nodes.map((_, i) => i) }];
+  }, 'tri-over.glb'), 'mobile_safe');
+  negCount++; assert.equal(rTri.pass, false); assert.ok(rTri.failures.includes('TRIANGLES_OVER_BUDGET'));
+
+  const rVram = gateInspectGlb(writeTmp('vram-over.glb', buildGlbFromMesh([geo], {
+    images: [{ data: fakePngHeader(4096, 4096), mimeType: 'image/png' }], // ~85.1 MB VRAM > 32 MB
+    textures: [{ source: 0 }],
+    materials: [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicRoughnessTexture: { index: 0 } } }],
+  })), 'mobile_safe');
+  negCount++; assert.equal(rVram.pass, false); assert.ok(rVram.failures.includes('VRAM_OVER_BUDGET'));
+
+  const throwingOpts = Object.defineProperty({}, 'groundY', { get() { throw new Error('boom'); } });
+  const rCatch = gateInspectGlb(writeTmp('ok-for-catch.glb', base), 'web_hero', throwingOpts);
+  negCount++; assert.equal(rCatch.pass, false); assert.ok(rCatch.failures.includes('INTERNAL_ERROR'));
 });

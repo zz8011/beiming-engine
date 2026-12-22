@@ -11,18 +11,13 @@ const GLB_MAGIC = 0x46546c67, CHUNK_JSON = 0x4e4f534a, CHUNK_BIN = 0x004e4942;
 const MAX_GLB_BYTES = 128 * 1024 * 1024, MAX_JSON_CHUNK_BYTES = 16 * 1024 * 1024;
 const MAX_LIST = 5, MAX_ITEM_LEN = 36, MAX_JSON_CHARS = 1200;
 const EPS_AREA2 = 1e-12, EPS_WELD = 1e5, Z_NORMAL_DOT = 0.999, Z_AABB_PAD = 0.0005;
+const MAX_INSTANCES = 4096, MAX_Z_CHECKS = 500000;
 const LIST_KEYS = ['z_fighting_pairs', 'missing_pbr_channels', 'console_webgpu_errors', 'failures'];
 const TEX_SLOTS = ['baseColorTexture', 'metallicRoughnessTexture', 'normalTexture', 'occlusionTexture', 'emissiveTexture'];
 
 const round = (v, d = 2) => (Number.isFinite(v) ? Number(v.toFixed(d)) : 0);
-const clampStr = (s, n = MAX_ITEM_LEN) => {
-  const clean = String(s).replace(/[\p{Cc}\r\n\t]+/gu, ' ').trim();
-  return clean.length > n ? `${clean.slice(0, Math.max(1, n - 1))}…` : clean;
-};
-const capList = (items, limit = MAX_LIST, len = MAX_ITEM_LEN) => {
-  const uniq = [...new Set((items || []).map(x => clampStr(x, len)).filter(Boolean))].sort();
-  return uniq.length <= limit ? uniq : [...uniq.slice(0, limit), `...(+${uniq.length - limit})`];
-};
+const clampStr = (s, n = MAX_ITEM_LEN) => { const c = String(s).replace(/[\p{Cc}\r\n\t]+/gu, ' ').trim(); return c.length > n ? `${c.slice(0, Math.max(1, n - 1))}…` : c; };
+const capList = (items, limit = MAX_LIST, len = MAX_ITEM_LEN) => { const u = [...new Set((items || []).map(x => clampStr(x, len)).filter(Boolean))].sort(); return u.length <= limit ? u : [...u.slice(0, limit), `...(+${u.length - limit})`]; };
 
 export function compactGateResult(raw) {
   const out = {
@@ -38,10 +33,7 @@ export function compactGateResult(raw) {
     failures: capList(raw.failures),
   };
   let len = MAX_ITEM_LEN;
-  while (JSON.stringify(out).length > MAX_JSON_CHARS && len > 8) {
-    len -= 4;
-    for (const k of LIST_KEYS) out[k] = out[k].map(v => clampStr(v, len));
-  }
+  while (JSON.stringify(out).length > MAX_JSON_CHARS && len > 8) { len -= 4; for (const k of LIST_KEYS) out[k] = out[k].map(v => clampStr(v, len)); }
   while (JSON.stringify(out).length > MAX_JSON_CHARS) {
     const k = LIST_KEYS.reduce((a, b) => (out[b].length > out[a].length ? b : a));
     if (out[k].length <= 1) break;
@@ -51,13 +43,8 @@ export function compactGateResult(raw) {
   }
   return out;
 }
-
-const failClosed = (profile, code, extra = {}) =>
-  compactGateResult({ pass: false, profile, ...extra, failures: [code, ...(extra.failures || [])] });
-const isEscaping = (root, target) => {
-  const rel = path.relative(root, target);
-  return rel.startsWith('..') || path.isAbsolute(rel);
-};
+const failClosed = (profile, code, extra = {}) => compactGateResult({ pass: false, profile, ...extra, failures: [code, ...(extra.failures || [])] });
+const isEscaping = (root, target) => { const rel = path.relative(root, target); return rel.startsWith('..') || path.isAbsolute(rel); };
 
 function resolveSafePath(filePath, allowedRoot) {
   if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) return { error: 'INVALID_PATH' };
@@ -125,19 +112,14 @@ function checkManifold(verts, indices) {
   let boundaryEdges = 0, nonManifoldEdges = 0, windingConflicts = 0;
   for (const map of edgeMap.values()) {
     if (map.size === 1) boundaryEdges++;
-    else if (map.size === 2) {
-      const [d0, d1] = map.values();
-      if (d0 === d1) windingConflicts++;
-    } else nonManifoldEdges++;
+    else if (map.size === 2) { const [d0, d1] = map.values(); if (d0 === d1) windingConflicts++; }
+    else nonManifoldEdges++;
   }
   return { boundaryEdges, nonManifoldEdges, windingConflicts, signedVolume: signedVol6 / 6 };
 }
-
 function mat4Mul(a, b) {
   const o = new Float64Array(16);
-  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
-    o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
-  }
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
   return o;
 }
 
@@ -156,23 +138,28 @@ function normalMatrix3(m) {
 
 function collectInstances(gltf) {
   const nodes = Array.isArray(gltf.nodes) ? gltf.nodes : [], meshes = Array.isArray(gltf.meshes) ? gltf.meshes : [];
-  const out = [], id = Float64Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
-  let cycle = false;
-  const walk = (idx, pm, stack) => {
-    if (!Number.isInteger(idx) || idx < 0 || idx >= nodes.length) return;
-    if (stack.has(idx)) { cycle = true; return; }
-    stack.add(idx);
+  const out = [], visited = new Set(), id = Float64Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  let invalid = false, limit = false;
+  const walk = (idx, pm) => {
+    if (invalid || limit || !Number.isInteger(idx) || idx < 0 || idx >= nodes.length) return;
+    if (visited.has(idx)) { invalid = true; return; }
+    visited.add(idx);
     const n = nodes[idx] || {}, m = mat4Mul(pm, nodeMatrix(n));
-    if (Number.isInteger(n.mesh) && n.mesh >= 0 && n.mesh < meshes.length) out.push({ meshIdx: n.mesh, matrix: m });
-    if (Array.isArray(n.children)) for (const c of n.children) walk(c, m, stack);
-    stack.delete(idx);
+    if (Number.isInteger(n.mesh) && n.mesh >= 0 && n.mesh < meshes.length) {
+      if (out.length >= MAX_INSTANCES) { limit = true; return; }
+      out.push({ meshIdx: n.mesh, matrix: m });
+    }
+    if (Array.isArray(n.children)) for (const c of n.children) walk(c, m);
   };
   if (nodes.length > 0) {
     const sIdx = Number.isInteger(gltf.scene) ? gltf.scene : 0;
     const roots = Array.isArray(gltf.scenes?.[sIdx]?.nodes) ? gltf.scenes[sIdx].nodes : nodes.map((_, i) => i);
-    for (const r of roots) walk(r, id, new Set());
-  } else for (let i = 0; i < meshes.length; i++) out.push({ meshIdx: i, matrix: id });
-  return { instances: out, cycle };
+    for (const r of roots) walk(r, id);
+  } else for (let i = 0; i < meshes.length; i++) {
+    if (out.length >= MAX_INSTANCES) { limit = true; break; }
+    out.push({ meshIdx: i, matrix: id });
+  }
+  return { instances: out, invalid, limit };
 }
 
 const readComp = (bin, o, ct, norm) => {
@@ -187,8 +174,10 @@ const readComp = (bin, o, ct, norm) => {
 function readAccessor(gltf, bin, accIdx, wantType, allowedTypes) {
   const acc = gltf.accessors?.[accIdx], bv = gltf.bufferViews?.[acc?.bufferView];
   if (!acc || !bv || !Number.isSafeInteger(acc.count) || acc.count < 1 || (wantType && acc.type !== wantType)) return null;
+  if (acc.sparse !== undefined) return { error: 'UNSUPPORTED_SPARSE_ACCESSOR' };
   const buf0 = Array.isArray(gltf.buffers) ? gltf.buffers[0] : null;
-  if (bv.buffer !== 0 || !buf0 || buf0.uri !== undefined || !Number.isSafeInteger(buf0.byteLength) || buf0.byteLength < 0) return { error: 'INVALID_BUFFER_REF' };
+  if (bv.buffer !== 0 || !buf0 || !Number.isSafeInteger(buf0.byteLength) || buf0.byteLength < 0) return { error: 'INVALID_BUFFER_REF' };
+  if (buf0.uri !== undefined) return { error: 'EXTERNAL_URI_FORBIDDEN' };
   const bvOff = bv.byteOffset || 0, accOff = acc.byteOffset || 0;
   if (!Number.isSafeInteger(bvOff) || !Number.isSafeInteger(accOff) || bvOff < 0 || accOff < 0 || !Number.isSafeInteger(bv.byteLength) || bv.byteLength < 0) return { error: 'BUFFER_OUT_OF_BOUNDS' };
   if (buf0.byteLength > bin.byteLength || bvOff + bv.byteLength > buf0.byteLength) return { error: 'BUFFER_OUT_OF_BOUNDS' };
@@ -253,8 +242,7 @@ const segCross2 = (a, i, b, j) => {
   return orient2(x1, y1, x2, y2, x3, y3) * orient2(x1, y1, x2, y2, x4, y4) < -1e-18 && orient2(x3, y3, x4, y4, x1, y1) * orient2(x3, y3, x4, y4, x2, y2) < -1e-18;
 };
 function trisOverlap2D(a, b) {
-  const ax = Math.abs(a.n[0]), ay = Math.abs(a.n[1]), az = Math.abs(a.n[2]);
-  const [u, v] = ax >= ay && ax >= az ? [1, 2] : ay >= az ? [0, 2] : [0, 1];
+  const ax = Math.abs(a.n[0]), ay = Math.abs(a.n[1]), az = Math.abs(a.n[2]), [u, v] = ax >= ay && ax >= az ? [1, 2] : ay >= az ? [0, 2] : [0, 1];
   const p = [a.v[u], a.v[v], a.v[3 + u], a.v[3 + v], a.v[6 + u], a.v[6 + v]], q = [b.v[u], b.v[v], b.v[3 + u], b.v[3 + v], b.v[6 + u], b.v[6 + v]];
   const pts = t => [[t[0], t[1]], [t[2], t[3]], [t[4], t[5]], [(t[0] + t[2]) / 2, (t[1] + t[3]) / 2], [(t[2] + t[4]) / 2, (t[3] + t[5]) / 2], [(t[4] + t[0]) / 2, (t[5] + t[1]) / 2], [(t[0] + t[2] + t[4]) / 3, (t[1] + t[3] + t[5]) / 3]];
   if (pts(p).some(([x, y]) => ptInTri2(x, y, q)) || pts(q).some(([x, y]) => ptInTri2(x, y, p))) return true;
@@ -265,19 +253,38 @@ function trisOverlap2D(a, b) {
 function detectZFighting(tris, distLimit) {
   tris.sort((a, b) => a.minX - b.minX);
   const pairs = new Set();
-  for (let i = 0; i < tris.length; i++) {
+  let checks = 0, capped = false;
+  for (let i = 0; i < tris.length && !capped; i++) {
     const a = tris[i];
     for (let j = i + 1; j < tris.length; j++) {
+      if (++checks > MAX_Z_CHECKS) { capped = true; break; }
       const b = tris[j];
       if (b.minX > a.maxX + Z_AABB_PAD) break;
       if (b.maxY < a.minY - Z_AABB_PAD || b.minY > a.maxY + Z_AABB_PAD || b.maxZ < a.minZ - Z_AABB_PAD || b.minZ > a.maxZ + Z_AABB_PAD) continue;
       if (Math.abs(a.n[0] * b.n[0] + a.n[1] * b.n[1] + a.n[2] * b.n[2]) <= Z_NORMAL_DOT) continue;
-      if (Math.abs(a.n[0] * b.v[0] + a.n[1] * b.v[1] + a.n[2] * b.v[2] - a.d) >= distLimit) continue;
-      if (!trisOverlap2D(a, b)) continue;
+      if (Math.abs(a.n[0] * b.v[0] + a.n[1] * b.v[1] + a.n[2] * b.v[2] - a.d) >= distLimit || !trisOverlap2D(a, b)) continue;
       pairs.add(a.id <= b.id ? `${a.id}<->${b.id}` : `${b.id}<->${a.id}`);
     }
   }
-  return [...pairs].sort();
+  return { pairs: [...pairs].sort(), capped };
+}
+function checkContainerRules(gltf, bin, failures) {
+  if (gltf.extensionsRequired !== undefined && (!Array.isArray(gltf.extensionsRequired) || gltf.extensionsRequired.length > 0)) failures.push('UNSUPPORTED_REQUIRED_EXTENSION');
+  const bufs = Array.isArray(gltf.buffers) ? gltf.buffers : [], bvs = Array.isArray(gltf.bufferViews) ? gltf.bufferViews : [];
+  for (let i = 0; i < bufs.length; i++) if (bufs[i]?.uri !== undefined) failures.push('EXTERNAL_URI_FORBIDDEN');
+  const buf0Len = Number.isSafeInteger(bufs[0]?.byteLength) && bufs[0].byteLength >= 0 ? bufs[0].byteLength : -1;
+  if (bufs.length > 0 && (buf0Len < 0 || buf0Len > bin.byteLength)) failures.push('BUFFER_OUT_OF_BOUNDS');
+  for (const bv of bvs) {
+    const off = bv?.byteOffset || 0;
+    if (bv?.buffer !== 0) failures.push('INVALID_BUFFER_REF');
+    else if (!Number.isSafeInteger(off) || off < 0 || !Number.isSafeInteger(bv.byteLength) || bv.byteLength < 0 || off + bv.byteLength > buf0Len) failures.push('BUFFER_OUT_OF_BOUNDS');
+  }
+  for (const acc of Array.isArray(gltf.accessors) ? gltf.accessors : []) if (acc?.sparse !== undefined) failures.push('UNSUPPORTED_SPARSE_ACCESSOR');
+  for (const img of Array.isArray(gltf.images) ? gltf.images : []) {
+    if (!img || typeof img !== 'object') { failures.push('INVALID_IMAGE'); continue; }
+    if (img.uri !== undefined) failures.push('EXTERNAL_URI_FORBIDDEN');
+    else if (!Number.isInteger(img.bufferView) || img.bufferView < 0 || img.bufferView >= bvs.length || !(bvs[img.bufferView]?.byteLength > 0)) failures.push('INVALID_IMAGE');
+  }
 }
 
 function inspectPrimitive(gltf, bin, prim, inst, pIdx, state, mesh) {
@@ -289,7 +296,11 @@ function inspectPrimitive(gltf, bin, prim, inst, pIdx, state, mesh) {
   if (prim.attributes?.NORMAL !== undefined) {
     nrm = readAccessor(gltf, bin, prim.attributes.NORMAL, 'VEC3', [5120, 5121, 5122, 5123, 5126]);
     if (!nrm || nrm.error || nrm.count !== pos.count) { state.failures.push(nrm?.error || 'INVALID_NORMAL_ACCESSOR'); return; }
-    for (let i = 0; i < nrm.data.length; i++) if (!Number.isFinite(nrm.data[i])) { state.failures.push('NON_FINITE_NORMAL'); return; }
+    for (let i = 0; i < nrm.count; i++) {
+      const nx = nrm.data[i * 3], ny = nrm.data[i * 3 + 1], nz = nrm.data[i * 3 + 2];
+      if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nz)) { state.failures.push('NON_FINITE_NORMAL'); return; }
+      if (Math.hypot(nx, ny, nz) < 1e-12) { state.failures.push('INVALID_NORMAL_ACCESSOR'); return; }
+    }
   }
   if (prim.indices !== undefined) {
     idxAcc = readAccessor(gltf, bin, prim.indices, 'SCALAR', [5121, 5123, 5125]);
@@ -315,8 +326,8 @@ function inspectPrimitive(gltf, bin, prim, inst, pIdx, state, mesh) {
     mesh.indices.push(remap[i0], remap[i1], remap[i2]);
     const ax = worldPos[i0 * 3], ay = worldPos[i0 * 3 + 1], az = worldPos[i0 * 3 + 2], bx = worldPos[i1 * 3], by = worldPos[i1 * 3 + 1], bz = worldPos[i1 * 3 + 2], cx = worldPos[i2 * 3], cy = worldPos[i2 * 3 + 1], cz = worldPos[i2 * 3 + 2];
     const gx = (by - ay) * (cz - az) - (bz - az) * (cy - ay), gy = (bz - az) * (cx - ax) - (bx - ax) * (cz - az), gz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-    const len = Math.hypot(gx, gy, gz);
-    if (len * len <= EPS_AREA2) continue;
+  const len = Math.hypot(gx, gy, gz);
+  if (len * len <= EPS_AREA2) continue;
     const nx = gx / len, ny = gy / len, nz = gz / len;
     state.allTris.push({
       id, n: [nx, ny, nz], d: nx * ax + ny * ay + nz * az, v: [ax, ay, az, bx, by, bz, cx, cy, cz],
@@ -351,14 +362,14 @@ export function gateInspectGlb(filePath, budgetProfile = 'web_hero', options = {
     if (!stat.isFile()) return failClosed(budgetProfile, 'NOT_A_FILE');
     if (stat.size === 0) return failClosed(budgetProfile, 'EMPTY_FILE');
     if (stat.size > MAX_GLB_BYTES) return failClosed(budgetProfile, 'FILE_TOO_LARGE');
-    const raw = fs.readFileSync(resolved.path);
-    const glbGzipMb = zlib.gzipSync(raw).length / (1024 * 1024);
-    const chunks = extractGlbChunks(raw);
+    const raw = fs.readFileSync(resolved.path), glbGzipMb = zlib.gzipSync(raw).length / (1024 * 1024), chunks = extractGlbChunks(raw);
     if (chunks.fatal) return failClosed(budgetProfile, chunks.fatal, { glb_gzip_mb: glbGzipMb });
     const state = { triangles: 0, drawCalls: 0, nonManifoldEdges: 0, flippedTris: 0, checkedTris: 0, minY: Infinity, allTris: [], failures: [...chunks.errors] };
+    checkContainerRules(chunks.gltf, chunks.bin, state.failures);
     if (glbGzipMb > budget.max_glb_gzip_mb) state.failures.push('GLB_GZIP_OVER_BUDGET');
-    const { instances, cycle } = collectInstances(chunks.gltf);
-    if (cycle) state.failures.push('SCENE_CYCLE');
+    const { instances, invalid, limit } = collectInstances(chunks.gltf);
+    if (invalid) state.failures.push('INVALID_SCENE_GRAPH');
+    if (limit) state.failures.push('INSTANCE_LIMIT_EXCEEDED');
     for (const inst of instances) {
       const prims = chunks.gltf.meshes?.[inst.meshIdx]?.primitives || [];
       const mesh = { weldMap: new Map(), verts: [], indices: [], noNormalTris: 0, nonDegenTris: 0 };
@@ -375,9 +386,9 @@ export function gateInspectGlb(filePath, budgetProfile = 'web_hero', options = {
     }
     const vramMb = estimateVramMb(chunks.gltf, chunks.bin, raw.byteLength);
     const flippedNormalsPct = state.checkedTris > 0 ? (state.flippedTris / state.checkedTris) * 100 : 0;
-    const zFightingPairs = detectZFighting(state.allTris, budget.z_fighting_dist_m);
-    const missingPbrChannels = checkPbr(chunks.gltf);
-    const groundContactErrMm = Number.isFinite(state.minY) ? Math.abs((state.minY - groundY) * 1000) : null;
+    const zRes = detectZFighting(state.allTris, budget.z_fighting_dist_m), zFightingPairs = zRes.pairs;
+    if (zRes.capped) state.failures.push('Z_FIGHTING_LIMIT_EXCEEDED');
+    const missingPbrChannels = checkPbr(chunks.gltf), groundContactErrMm = Number.isFinite(state.minY) ? Math.abs((state.minY - groundY) * 1000) : null;
     if (groundContactErrMm === null || state.checkedTris === 0) state.failures.push('EMPTY_GEOMETRY');
     else if (groundContactErrMm > budget.max_ground_contact_err_mm) state.failures.push('GROUND_CONTACT_ERR');
     if (state.triangles > budget.max_triangles) state.failures.push('TRIANGLES_OVER_BUDGET');
@@ -388,13 +399,9 @@ export function gateInspectGlb(filePath, budgetProfile = 'web_hero', options = {
     if (zFightingPairs.length > 0) state.failures.push('Z_FIGHTING');
     if (missingPbrChannels.length > 0) state.failures.push('MISSING_PBR_CHANNELS');
     return compactGateResult({
-      pass: state.failures.length === 0, profile: budgetProfile,
-      triangles: state.triangles, draw_calls: state.drawCalls, vram_mb: vramMb, glb_gzip_mb: glbGzipMb,
-      non_manifold_edges: state.nonManifoldEdges, flipped_normals_pct: flippedNormalsPct,
-      z_fighting_pairs: zFightingPairs, missing_pbr_channels: missingPbrChannels,
+      pass: state.failures.length === 0, profile: budgetProfile, triangles: state.triangles, draw_calls: state.drawCalls, vram_mb: vramMb, glb_gzip_mb: glbGzipMb,
+      non_manifold_edges: state.nonManifoldEdges, flipped_normals_pct: flippedNormalsPct, z_fighting_pairs: zFightingPairs, missing_pbr_channels: missingPbrChannels,
       console_webgpu_errors: [], frame_p95_ms: null, ground_contact_err_mm: groundContactErrMm, failures: state.failures,
     });
-  } catch {
-    return failClosed(safeProfile, 'INTERNAL_ERROR');
-  }
+  } catch { return failClosed(safeProfile, 'INTERNAL_ERROR'); }
 }
