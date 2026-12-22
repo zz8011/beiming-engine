@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import crypto from 'node:crypto';
+import { assertFrame } from './metrics.mjs';
 import { encodePng, lookdevError, writePngAtomic } from './png-codec.mjs';
 
 export const SHEET_WIDTH = 1920;
 export const SHEET_HEIGHT = 1080;
 export const SLOT_WIDTH = 640;
 export const SLOT_HEIGHT = 540;
+export const SUMMARY_SLOT_RECT = Object.freeze({ x: SLOT_WIDTH * 2, y: SLOT_HEIGHT, width: SLOT_WIDTH, height: SLOT_HEIGHT });
 export const DEFAULT_CHANNELS = Object.freeze(['beauty', 'normal', 'depth', 'wireframe', 'luminance_heatmap']);
 // 5x7 bitmap glyphs (each number is a 5-bit row, MSB on the left).
 const FONT_5X7 = {
@@ -26,6 +28,7 @@ const FONT_5X7 = {
 };
 const HEAT_STOPS = [[0.02, 0, 0, 255], [0.25, 0, 255, 255], [0.5, 0, 255, 0], [0.75, 255, 255, 0], [0.96, 255, 0, 0]];
 export function generateLuminanceHeatmap(frame) {
+  assertFrame(frame, 'heatmap');
   const { width, height, rgba } = frame, out = new Uint8Array(width * height * 4);
   for (let i = 0; i < width * height * 4; i += 4) {
     const l = (0.2126 * rgba[i] + 0.7152 * rgba[i + 1] + 0.0722 * rgba[i + 2]) / 255;
@@ -87,6 +90,7 @@ export function composeContactSheet({ frames, cameraRigId = 'default-rig', targe
   const sheet = new Uint8Array(SHEET_WIDTH * SHEET_HEIGHT * 4);
   fillRect(sheet, SHEET_WIDTH, SHEET_HEIGHT, 0, 0, SHEET_WIDTH, SHEET_HEIGHT, [18, 22, 30]);
   const resolved = { ...frames };
+  for (const [k, f] of Object.entries(resolved)) assertFrame(f, k);
   const heatSrc = resolved.beauty ? 'beauty' : Object.keys(resolved).find((k) => k !== 'luminance_heatmap');
   if (!resolved.luminance_heatmap && channels.includes('luminance_heatmap') && heatSrc) resolved.luminance_heatmap = generateLuminanceHeatmap(resolved[heatSrc]);
   for (const ch of channels) if (!resolved[ch]) throw lookdevError('MISSING_CHANNEL', `required channel missing: ${ch}`);

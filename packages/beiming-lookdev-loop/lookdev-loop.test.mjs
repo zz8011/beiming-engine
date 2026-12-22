@@ -24,13 +24,15 @@ import {
   SCHEMA_PATH,
   SHEET_HEIGHT,
   SHEET_WIDTH,
+  SUMMARY_SLOT_RECT,
   validateCaptureRequest,
+  validateThresholds,
   writePngAtomic,
 } from './index.mjs';
 import { crc32, PNG_SIGNATURE } from './png-codec.mjs';
 
 const NAME_FILTERED = process.execArgv.some((a) => /^--test-(name|skip)-pattern/.test(a));
-const POS_SAMPLES = ['POS-PNG-CODEC', 'POS-CONTACT-SHEET', 'POS-LABEL-DIFF', 'POS-METRICS', 'POS-SSIM', 'POS-E2E-SCHEMA', 'POS-CONCURRENCY', 'POS-BUILD-PLAN', 'POS-SUBSET-NO-BEAUTY', 'POS-REQUEST-PATHS', 'POS-SCHEMA-ENVELOPE'];
+const POS_SAMPLES = ['POS-PNG-CODEC', 'POS-CONTACT-SHEET', 'POS-LABEL-DIFF', 'POS-METRICS', 'POS-SSIM', 'POS-E2E-SCHEMA', 'POS-CONCURRENCY', 'POS-BUILD-PLAN', 'POS-SUBSET-NO-BEAUTY', 'POS-REQUEST-PATHS', 'POS-SCHEMA-ENVELOPE', 'POS-SSIM-SLOT5-ISOLATION'];
 const NEG_SAMPLES = [
   'NEG-1-BLACK-CLIP',
   'NEG-2-WHITE-CLIP',
@@ -41,6 +43,8 @@ const NEG_SAMPLES = [
   'NEG-7-UNWRITABLE-ATOMIC-CLEANUP',
   'NEG-8-SSIM-INVALID-WINDOW',
   'NEG-9-SCHEMA-ENVELOPE-REJECT',
+  'NEG-10-INVALID-THRESHOLDS',
+  'NEG-11-CORRUPT-NON-PRIMARY-AND-HEATMAP-OOM',
 ];
 const posSeen = new Set();
 const negSeen = new Set();
@@ -495,4 +499,90 @@ test('NEG-9-SCHEMA-ENVELOPE-REJECT: empty object and unknown top-level key rejec
   assert.deepEqual(checkTopLevelEnvelope(schema, { tool: 'lookdev_capture', input: {}, output: {}, extra: 1 }), ['extra:extra']);
   assert.deepEqual(checkTopLevelEnvelope(schema, { tool: 'wrong', input: {}, output: {} }), ['bad-tool']);
   markNeg('NEG-9-SCHEMA-ENVELOPE-REJECT');
+});
+
+test('NEG-10-INVALID-THRESHOLDS: illegal min_ssim, non-plain-object, unknown key, and negative clip thresholds fail closed', () => {
+  const baseReq = { target_type: 'webgpu_url', source: 'https://example.invalid/', camera_rig_id: 'TH-01' };
+  const okMetrics = { black_clip_pct: 1, white_clip_pct: 0 };
+  const okSsim = { ssim: 0.5 };
+  const badList = [
+    { min_ssim: null }, { min_ssim: Number.NaN }, { min_ssim: 'abc' },
+    { min_ssim: -2 }, { min_ssim: Number.NEGATIVE_INFINITY }, { min_ssim: 2 }, { min_ssim: Number.POSITIVE_INFINITY },
+    null, [], 'bad', new Date(),
+    { unknown_key: 1 }, { max_black_clip_pct: 10 },
+    { black_clip_max_pct: -1 }, { black_clip_max_pct: 0 }, { black_clip_max_pct: 101 },
+    { white_clip_max_pct: -0.5 }, { white_clip_max_pct: null },
+  ];
+  for (const t of badList) {
+    assert.throws(() => validateThresholds(t), (e) => e.code === 'INVALID_THRESHOLDS');
+    assert.throws(() => validateCaptureRequest({ ...baseReq, thresholds: t }), (e) => e.code === 'INVALID_THRESHOLDS');
+    const g = evaluateLookdevGate({ metrics: okMetrics, ssimResult: okSsim, thresholds: t });
+    assert.equal(g.pass, false);
+    assert.equal(g.errors[0].code, 'INVALID_THRESHOLDS');
+  }
+  const nullProto = Object.assign(Object.create(null), { min_ssim: 0.5 });
+  assert.equal(validateThresholds(nullProto).min_ssim, 0.5);
+  markNeg('NEG-10-INVALID-THRESHOLDS');
+});
+
+test('NEG-11-CORRUPT-NON-PRIMARY-AND-HEATMAP-OOM: corrupt secondary channels and oversized heatmap fail closed', () => {
+  const req = { target_type: 'bob_script', source: 'scenes/a.bob', camera_rig_id: 'SEC-01' };
+  const badFrames = [
+    { ...makeChannelSet(32, 32), normal: { width: 32, height: 32, rgba: new Uint8Array(10) } },
+    { ...makeChannelSet(32, 32), depth: { width: 32, height: 32, rgba: new Array(32 * 32 * 4).fill(0) } },
+    { ...makeChannelSet(32, 32), wireframe: { width: 0, height: 32, rgba: new Uint8Array(0) } },
+  ];
+  for (const frames of badFrames) {
+    assert.throws(() => composeContactSheet({ frames, cameraRigId: 'SEC-01', channels: DEFAULT_CHANNELS }), (e) => e.code === 'INVALID_FRAME');
+    assert.throws(() => runLookdevCapture({ request: req, frames }), (e) => e.code === 'INVALID_FRAME');
+  }
+  assert.throws(() => generateLuminanceHeatmap({ width: 9000, height: 1, rgba: new Uint8Array(9000 * 4) }), (e) => e.code === 'INVALID_FRAME');
+  markNeg('NEG-11-CORRUPT-NON-PRIMARY-AND-HEATMAP-OOM');
+});
+
+test('POS-SSIM-SLOT5-ISOLATION: identical multi-round captures pass min_ssim=1 and ignore Slot 5 text', () => {
+  const tmp = makeTmpDir();
+  try {
+    const frames = makeChannelSet(128, 72, 0);
+    const reqBase = { target_type: 'webgpu_url', source: 'https://example.invalid/', camera_rig_id: 'ISO-01' };
+    const reqStrict = { ...reqBase, thresholds: { min_ssim: 1 } };
+    const p1 = path.join(tmp, 'r1.png');
+    const p2 = path.join(tmp, 'r2.png');
+    const p3 = path.join(tmp, 'r3.png');
+
+    const r1 = runLookdevCapture({ request: reqBase, frames, outputPath: p1 });
+    assert.equal(r1.pass, true);
+
+    const r2 = runLookdevCapture({ request: reqStrict, frames, previousSheetPng: fs.readFileSync(p1), outputPath: p2 });
+    assert.equal(r2.pass, true);
+    assert.equal(r2.metrics.ssim, 1);
+    assert.equal(r2.metrics.diff_ratio, 0);
+    assert.equal(r2.metrics.changed_region_ratio, 0);
+
+    // Mutate only Slot 5 dynamic summary region on previous sheet -> SSIM stays 1.0
+    const prevDec = decodePng(fs.readFileSync(p2));
+    for (let y = SUMMARY_SLOT_RECT.y + 40; y < SUMMARY_SLOT_RECT.y + 200; y++) {
+      for (let x = SUMMARY_SLOT_RECT.x + 40; x < SUMMARY_SLOT_RECT.x + 400; x++) {
+        const i = (y * SHEET_WIDTH + x) * 4;
+        prevDec.rgba[i] = 255; prevDec.rgba[i + 1] = 0; prevDec.rgba[i + 2] = 0;
+      }
+    }
+    const mutatedRef = encodePng(prevDec.width, prevDec.height, prevDec.rgba);
+    const r3 = runLookdevCapture({ request: reqStrict, frames, previousSheetPng: mutatedRef, outputPath: p3 });
+    assert.equal(r3.pass, true);
+    assert.equal(r3.metrics.ssim, 1);
+
+    // Modify actual visual pixel in Slot 0..4 -> fails min_ssim: 1
+    const changed = makeChannelSet(128, 72, 10);
+    const r4 = runLookdevCapture({ request: reqStrict, frames: changed, previousSheetPng: fs.readFileSync(p2) });
+    assert.equal(r4.pass, false);
+    assert.ok(r4.metrics.ssim < 1);
+    assert.ok(r4.errors.some((e) => e.code === 'SSIM_BELOW_MIN'));
+
+    // Excluding entire image must fail closed instead of returning NaN/0
+    assert.throws(() => computeSsim(makeSceneFrame(16, 16), makeSceneFrame(16, 16), { excludeRect: { x: 0, y: 0, width: 16, height: 16 } }), (e) => e.code === 'INVALID_FRAME');
+    markPos('POS-SSIM-SLOT5-ISOLATION');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
