@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -526,6 +527,76 @@ test('negative 7-class fail-closed matrix', () => {
       () => decodeMediaToRgb16ViaFfmpeg(insidePng, { width: 16, height: 16, ffmpegBin: process.execPath }),
       e => e instanceof VisualDiffError && e.code === 'FFMPEG_FAILED',
     ); markNeg(7);
+  });
+});
+
+test('positive & negative: real spawnSync benign EPIPE early-close exemption on large pipe:0 input', () => {
+  const w = 4, h = 4;
+  const frameData = new Uint16Array(w * h * 3);
+  for (let i = 0; i < frameData.length; i++) frameData[i] = (i * 1361 + 17) & 0xffff;
+  const validPam = encodePamRgb48Be(w, h, frameData);
+  const truncPam = validPam.subarray(0, validPam.length - 2);
+  const badHdrPam = Buffer.from('P6\n4 4\n65535\n', 'ascii');
+  const shQuote = s => `'${String(s).replaceAll("'", "'\\''")}'`;
+
+  withTempDir('bm-vdiff-epipe-', dir => {
+    // >= 256 KiB exceeds default pipe buffers (Linux 64KiB / macOS 16KiB / Windows 4KiB) to force real OS EPIPE/ECONNRESET/EOF.
+    const bigInputPath = path.join(dir, 'big-input.bin');
+    fs.writeFileSync(bigInputPath, Buffer.alloc(512 * 1024, 0x42));
+
+    const invokeChild = (name, payload, exitCode) => {
+      const jsPath = path.join(dir, `${name}.mjs`);
+      const body = `const buf = Buffer.from(${JSON.stringify(payload.toString('base64'))}, 'base64');\nprocess.stdout.write(buf, () => process.exit(${exitCode}));\n`;
+      fs.writeFileSync(jsPath, body);
+      if (process.platform === 'win32') {
+        return decodeMediaToRgb16ViaFfmpeg(bigInputPath, {
+          width: w,
+          height: h,
+          frameCount: 1,
+          allowedRoot: dir,
+          runCommand: (_bin, _args, opts) => spawnSync(process.execPath, [jsPath], opts),
+        });
+      }
+      const wrapperPath = path.join(dir, `${name}.sh`);
+      fs.writeFileSync(wrapperPath, `#!/bin/sh\nexec ${shQuote(process.execPath)} ${shQuote(jsPath)}\n`);
+      fs.chmodSync(wrapperPath, 0o755);
+      return decodeMediaToRgb16ViaFfmpeg(bigInputPath, {
+        width: w,
+        height: h,
+        frameCount: 1,
+        allowedRoot: dir,
+        ffmpegBin: wrapperPath,
+      });
+    };
+
+    // Positive: child skips stdin, emits valid 16-bit rgb48be PAM, exits 0 -> benign early-close exempted & exact pixels decoded.
+    const frames = invokeChild('valid-early-exit', validPam, 0);
+    assert.equal(frames.length, 1);
+    assert.equal(frames[0].width, w);
+    assert.equal(frames[0].height, h);
+    assert.deepEqual(frames[0].data, frameData);
+    markPos(1);
+
+    // Negative (a): same large-stdin early close + valid PAM, but exit(1) -> must remain fail-closed.
+    assert.throws(
+      () => invokeChild('exit1-early-exit', validPam, 1),
+      e => e instanceof VisualDiffError && e.code === 'FFMPEG_FAILED',
+    );
+    markNeg(7);
+
+    // Negative (b): same large-stdin early close + exit(0), but truncated PAM -> must remain fail-closed.
+    assert.throws(
+      () => invokeChild('trunc-early-exit', truncPam, 0),
+      e => e instanceof VisualDiffError && e.code === 'FFMPEG_FAILED',
+    );
+    markNeg(7);
+
+    // Negative (c): same large-stdin early close + exit(0), but corrupt PAM header -> must remain fail-closed.
+    assert.throws(
+      () => invokeChild('corrupt-early-exit', badHdrPam, 0),
+      e => e instanceof VisualDiffError && e.code === 'FFMPEG_FAILED',
+    );
+    markNeg(7);
   });
 });
 

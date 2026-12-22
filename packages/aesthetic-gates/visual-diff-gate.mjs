@@ -253,7 +253,7 @@ export function decodeMediaToRgb16ViaFfmpeg(filePath, options = {}) {
   const runCmd = options.runCommand ?? spawnSync;
   if (typeof runCmd !== 'function') throw fail('INVALID_INPUT', 'runCommand must be a function');
   const proc = runCmd(ffmpegBin, args, { input: mediaBuf, shell: false, timeout: timeoutMs, maxBuffer: options.maxBuffer ?? (expectedBytes + frameCount * 256 + 1024), encoding: 'buffer' });
-  if (proc.error) throw fail(proc.error.code === 'ENOENT' ? 'FFMPEG_UNAVAILABLE' : 'FFMPEG_FAILED', `ffmpeg failed (${proc.error.code || proc.error.message})`);
+  if (proc.error && !(proc.status === 0 && !proc.signal && ['EPIPE', 'ECONNRESET', 'EOF'].includes(proc.error.code))) throw fail(proc.error.code === 'ENOENT' ? 'FFMPEG_UNAVAILABLE' : 'FFMPEG_FAILED', `ffmpeg failed (${proc.error.code || proc.error.message})`);
   if (proc.signal) throw fail('FFMPEG_FAILED', `ffmpeg terminated by signal ${proc.signal}`);
   if (proc.status !== 0) throw fail('FFMPEG_FAILED', `ffmpeg exited with status ${proc.status}${proc.stderr?.length ? `: ${proc.stderr.toString('utf8').trim().slice(0, 240)}` : ''}`);
   if (!proc.stdout?.length) throw fail('FFMPEG_FAILED', 'ffmpeg produced empty PAM output');
