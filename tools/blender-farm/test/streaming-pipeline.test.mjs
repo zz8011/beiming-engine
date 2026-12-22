@@ -289,7 +289,7 @@ with tempfile.TemporaryDirectory() as tmp:
     write_exr(fperm)
     orig_open = builtins.open
     def deny_open(p, *a, **kw):
-        if os.path.abspath(os.fspath(p)) == os.path.abspath(fperm):
+        if isinstance(p, (str, os.PathLike)) and os.path.basename(os.fspath(p)) == os.path.basename(fperm):
             raise PermissionError("denied")
         return orig_open(p, *a, **kw)
     builtins.open = deny_open
