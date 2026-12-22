@@ -47,6 +47,20 @@ const sampleRecipe = {
   steps: [{ op: 'slide', target: 'pad', onto: 'floor', dir: [0, -1, 0] }],
 };
 
+/** Windows 上 PE/AV 短时占锁常在退出后触发瞬态 EBUSY/EPERM/EACCES；仅对这些码有限退避重试，非瞬态或耗尽后原样抛出。 */
+const TRANSIENT_RM_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
+async function rmWithRetry(target, { recursive = true, force = true, maxRetries = 10, retryDelay = 50, rmImpl = rm } = {}) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rmImpl(target, { recursive, force });
+      return;
+    } catch (err) {
+      if (!TRANSIENT_RM_CODES.has(err?.code) || attempt >= maxRetries) throw err;
+      await new Promise((resolve) => setTimeout(resolve, retryDelay * (attempt + 1)));
+    }
+  }
+}
+
 test('assembly.dsl 卡入口与 core/backends/blender/bake.mjs 指向同一实现', () => {
   assert.equal(evaluate, bakeAssembly);
   assert.equal(cardBake.bakeAssembly, bakeAssembly);
@@ -56,7 +70,7 @@ test('assembly.dsl 卡入口与 core/backends/blender/bake.mjs 指向同一实�
 
 test('bakeAssembly 与 loadBakedAssembly 支持离线 Python 求解并原子落盘', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'core-bake-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rmWithRetry(dir));
   const outPath = join(dir, 'asm.baked.json');
   const baked = await bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, outPath, engine: 'python', pythonBin: fixturePython() });
   assert.equal(baked.format, 'asm-baked/0.1');
@@ -69,7 +83,7 @@ test('bakeAssembly 与 loadBakedAssembly 支持离线 Python 求解并原子落�
 
 test('bakeAssembly 参数校验与显式 env 注入在无效 Blender 路径下准确回退或报错', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'core-bake-err-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rmWithRetry(dir));
   await assert.rejects(() => bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'invalid' }), TypeError);
   await assert.rejects(() => bakeAssembly({ recipe: null, meshes: sampleMeshes, engine: 'python' }), TypeError);
 
@@ -119,7 +133,7 @@ test('bakeAssembly 参数校验与显式 env 注入在无效 Blender 路径下�
 
 test('未设 BLENDER_BIN/BEIMING_BLENDER 且省略 env 时，默认环境保留 PATH 发现 Blender', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'core-bake-path-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rmWithRetry(dir));
 
   const prevPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
   const prevPathEntries = Object.entries(process.env).filter(([k]) => k.toLowerCase() === 'path');
@@ -154,7 +168,7 @@ test('未设 BLENDER_BIN/BEIMING_BLENDER 且省略 env 时，默认环境保留 
         () => bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'blender' }),
         /Assembly bake failed/,
       );
-      await rm(fakeExe);
+      await rmWithRetry(fakeExe, { recursive: false, force: false });
       await assert.rejects(
         () => bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'blender' }),
         /Blender not found/,
@@ -255,7 +269,7 @@ test('P1-1B：宿主机有未登记的 BEIMING_* 变量时，显式 BEIMING_PYTH
 test('P1-1B：PATH 上没有 Python 时，共存未登记变量下显式 BEIMING_PYTHON 仍能完成烘焙', async (t) => {
   const pyAbs = fixturePython();
   const dir = await mkdtemp(join(tmpdir(), 'core-bake-unknown-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rmWithRetry(dir));
   const baked = await withHostEnv({ PATH: dir, BEIMING_R3D_BIN: '/nonexistent/r3d', BEIMING_PYTHON: pyAbs }, () =>
     bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'python' }));
   assert.deepEqual(baked.parts.pad.matrix4x4.slice(0, 3).map((r) => r[3]), [0, -0.125, 0]);
@@ -263,7 +277,7 @@ test('P1-1B：PATH 上没有 Python 时，共存未登记变量下显式 BEIMING
 
 test('P1-1B：未设显式路径时，共存未登记变量下仍保留 PATH 发现 Blender', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'core-bake-unknown-path-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rmWithRetry(dir));
   // PATH 上放一个必然失败且带明确运行证据的假 Blender，确保目标可执行文件真实启动而非吞掉 ENOENT。
   const fake = join(dir, process.platform === 'win32' ? 'blender.exe' : 'blender');
   const markerFile = join(dir, 'path-blender.marker');
@@ -355,7 +369,7 @@ test('withHostEnv 大小写无关清理宿主环境变量并在退出后原样�
 
 test('省略 env 时保留宿主运行期变量并注入 PYTHONIOENCODING=utf-8 与 PYTHONDONTWRITEBYTECODE=1，且预置 BLENDER_BIN 下隔离稳定', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'core-bake-default-env-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rmWithRetry(dir));
   const pyAbs = fixturePython();
 
   const savedBlenderBins = Object.fromEntries(
@@ -435,7 +449,7 @@ test('省略 env 时保留宿主运行期变量并注入 PYTHONIOENCODING=utf-8 
 
 test('省略 env 时在 POSIX 宿主上共存 PYTHON 与小写 python 及 pythonioencoding，子进程不误删小写宿主变量', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'core-bake-posix-case-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rmWithRetry(dir));
   const pyAbs = fixturePython();
 
   if (process.platform === 'win32') {
@@ -484,4 +498,50 @@ sys.exit(subprocess.call([${JSON.stringify(pyAbs)}, '-B', driver, *rest]))
   } finally {
     if (prevPlatform) Object.defineProperty(process, 'platform', prevPlatform);
   }
+});
+
+test('rmWithRetry 仅在 Windows 瞬态 EBUSY/EPERM/EACCES 时有限退避重试，旧式单次删除必挂且不吞真实错误', async (t) => {
+  const makeErr = (code, message = `${code}: simulated unlink failure`) =>
+    Object.assign(new Error(message), { code, errno: code === 'EBUSY' ? -4082 : -1, syscall: 'unlink' });
+  const transientCases = [
+    { code: 'EBUSY', failTimes: 2, recursive: true, force: true },
+    { code: 'EBUSY', failTimes: 1, recursive: false, force: false },
+    { code: 'EPERM', failTimes: 1, recursive: true, force: true },
+    { code: 'EACCES', failTimes: 1, recursive: true, force: true },
+  ];
+  const fatalCodes = ['ENOENT', 'EINVAL', 'EROFS'];
+  assert.ok(transientCases.length > 0 && fatalCodes.length > 0, '样本数为 0 时判失败');
+
+  // 证明旧逻辑（maxRetries=0 单次 rm）在 EBUSY 下必挂
+  let oldCalls = 0;
+  const oldRm = async () => { oldCalls += 1; if (oldCalls === 1) throw makeErr('EBUSY'); };
+  await assert.rejects(() => rmWithRetry('fake/blender.exe', { maxRetries: 0, retryDelay: 1, rmImpl: oldRm }), { code: 'EBUSY' });
+  assert.equal(oldCalls, 1);
+
+  for (const c of transientCases) {
+    let calls = 0;
+    const seenOpts = [];
+    const flakyRm = async (_target, opts) => {
+      calls += 1;
+      seenOpts.push(opts);
+      if (calls <= c.failTimes) throw makeErr(c.code);
+    };
+    await rmWithRetry('fake/blender.exe', { recursive: c.recursive, force: c.force, maxRetries: 3, retryDelay: 1, rmImpl: flakyRm });
+    assert.equal(calls, c.failTimes + 1, `${c.code} 应重试至第 ${c.failTimes + 1} 次成功`);
+    assert.ok(seenOpts.every((o) => o.recursive === c.recursive && o.force === c.force));
+  }
+
+  for (const code of fatalCodes) {
+    let calls = 0;
+    const fatalRm = async () => { calls += 1; throw makeErr(code); };
+    await assert.rejects(() => rmWithRetry('fake/blender.exe', { maxRetries: 3, retryDelay: 1, rmImpl: fatalRm }), { code });
+    assert.equal(calls, 1, `非瞬态错误 ${code} 必须首错即抛、零重试`);
+  }
+
+  let exhaustedCalls = 0;
+  const alwaysBusy = async () => { exhaustedCalls += 1; throw makeErr('EBUSY'); };
+  await assert.rejects(() => rmWithRetry('fake/blender.exe', { maxRetries: 2, retryDelay: 1, rmImpl: alwaysBusy }), { code: 'EBUSY' });
+  assert.equal(exhaustedCalls, 3, '瞬态 EBUSY 耗尽重试后必须原样抛出');
+
+  t.diagnostic(`rmWithRetry 样本：瞬态恢复 ${transientCases.length} 例 + 非瞬态必红 ${fatalCodes.length} 例 + 旧逻辑必挂 1 例 + 重试耗尽 1 例`);
 });
