@@ -1,0 +1,1 @@
+- 新增 `tools/blender-farm/negative-gates.mjs` 7 类 Fail-Closed 负样本校验门禁（`O_NOFOLLOW` 与软链根安全收敛、确定性 `mustPass` 白名单、OpenEXR 3.4 `HTJ2K32` 32 行/块载荷校验与精确残留边界匹配）及配套回归单测，不影响现有出片流程与画面。
