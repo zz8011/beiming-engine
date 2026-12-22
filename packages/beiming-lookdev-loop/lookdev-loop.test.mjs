@@ -33,7 +33,7 @@ import {
 import { crc32, PNG_SIGNATURE } from './png-codec.mjs';
 
 const NAME_FILTERED = process.execArgv.some((a) => /^--test-(name|skip)-pattern/.test(a));
-const POS_SAMPLES = ['POS-PNG-CODEC', 'POS-CONTACT-SHEET', 'POS-LABEL-DIFF', 'POS-METRICS', 'POS-SSIM', 'POS-E2E-SCHEMA', 'POS-CONCURRENCY', 'POS-BUILD-PLAN', 'POS-SUBSET-NO-BEAUTY', 'POS-REQUEST-PATHS', 'POS-SCHEMA-ENVELOPE', 'POS-SSIM-SLOT5-ISOLATION', 'POS-OUTPUTPATH-OVERRIDE'];
+const POS_SAMPLES = ['POS-PNG-CODEC', 'POS-CONTACT-SHEET', 'POS-LABEL-DIFF', 'POS-METRICS', 'POS-SSIM', 'POS-E2E-SCHEMA', 'POS-CONCURRENCY', 'POS-BUILD-PLAN', 'POS-SUBSET-NO-BEAUTY', 'POS-REQUEST-PATHS', 'POS-SCHEMA-ENVELOPE', 'POS-SSIM-SLOT5-ISOLATION', 'POS-OUTPUTPATH-OVERRIDE', 'POS-SYMLINKED-CWD'];
 const NEG_SAMPLES = [
   'NEG-1-BLACK-CLIP',
   'NEG-2-WHITE-CLIP',
@@ -132,16 +132,16 @@ function makeTmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-lookdev-'));
 }
 
-// runLookdevCapture 的 outputPath 走 fail-closed 相对路径策略；正测需在临时目录内切 cwd 使用相对路径。
+// runLookdevCapture 的 outputPath 走 fail-closed 相对路径策略；先 realpath 规范化以对齐 macOS /var->/private/var 或 symlinked TMPDIR。
 async function withTmpCwd(fn) {
-  const tmp = makeTmpDir();
+  const realTmp = fs.realpathSync(makeTmpDir());
   const prev = process.cwd();
-  process.chdir(tmp);
+  process.chdir(realTmp);
   try {
-    return await fn(tmp);
+    return await fn(realTmp);
   } finally {
     process.chdir(prev);
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(realTmp, { recursive: true, force: true });
   }
 }
 
@@ -627,6 +627,49 @@ test('POS-OUTPUTPATH-OVERRIDE: safe relative outputPath overrides request.output
     assert.ok(!fs.existsSync(path.join(tmp, 'request-default.png')));
     markPos('POS-OUTPUTPATH-OVERRIDE');
   });
+});
+
+test('POS-SYMLINKED-CWD: symlinked TMPDIR/CWD resolves physical paths cleanly and still blocks external symlinks', () => {
+  const hostDir = fs.realpathSync(makeTmpDir());
+  const realWs = path.join(hostDir, 'real-ws');
+  const extDir = path.join(hostDir, 'outside');
+  const linkWs = path.join(hostDir, 'symlink-ws');
+  const prev = process.cwd();
+  try {
+    fs.mkdirSync(realWs);
+    fs.mkdirSync(extDir);
+    fs.symlinkSync(realWs, linkWs, 'dir');
+    const extPng = path.join(extDir, 'ext.png');
+    fs.writeFileSync(extPng, encodePng(8, 8, makeSolidFrame(8, 8, 90, 90, 90).rgba));
+    fs.symlinkSync(extDir, path.join(realWs, 'ext-link'), 'dir');
+    fs.symlinkSync(extPng, path.join(realWs, 'ext-file.png'));
+    fs.symlinkSync(path.join(extDir, 'ghost.png'), path.join(realWs, 'dangling.png'));
+
+    process.chdir(linkWs);
+    const req = { target_type: 'webgpu_url', source: 'https://example.invalid/', camera_rig_id: 'SYM-CWD' };
+    const r1 = runLookdevCapture({ request: { ...req, output_path: 'sheet-v1.png' }, frames: makeChannelSet(64, 36, 0) });
+    assert.equal(r1.pass, true);
+    assert.equal(r1.contact_sheet.path, path.join(realWs, 'sheet-v1.png'));
+    assert.equal(r1.contact_sheet.file_url, pathToFileURL(path.join(realWs, 'sheet-v1.png')).href);
+    assert.ok(fs.existsSync(path.join(realWs, 'sheet-v1.png')));
+
+    const r2 = runLookdevCapture({ request: { ...req, previous_sheet_path: 'sheet-v1.png', output_path: 'sheet-v2.png' }, frames: makeChannelSet(64, 36, 8) });
+    assert.equal(r2.pass, true);
+    assert.equal(r2.contact_sheet.path, path.join(realWs, 'sheet-v2.png'));
+    assert.ok(r2.metrics.ssim !== null && r2.metrics.ssim < 1);
+    assert.equal(resolveSafeWorkspacePath('sheet-v1.png'), path.join(realWs, 'sheet-v1.png'));
+    assert.equal(resolveSafeWorkspacePath('sheet-v1.png', linkWs), path.join(realWs, 'sheet-v1.png'));
+
+    assert.throws(() => runLookdevCapture({ request: req, frames: makeChannelSet(32, 32), outputPath: 'ext-link/pwn.png' }), (e) => e.code === 'PATH_TRAVERSAL');
+    assert.throws(() => runLookdevCapture({ request: { ...req, previous_sheet_path: 'ext-file.png' }, frames: makeChannelSet(32, 32) }), (e) => e.code === 'PATH_TRAVERSAL');
+    assert.throws(() => runLookdevCapture({ request: req, frames: makeChannelSet(32, 32), outputPath: 'dangling.png' }), (e) => e.code === 'PATH_TRAVERSAL');
+    assert.ok(!fs.existsSync(path.join(extDir, 'pwn.png')));
+    assert.ok(!fs.existsSync(path.join(extDir, 'ghost.png')));
+    markPos('POS-SYMLINKED-CWD');
+  } finally {
+    process.chdir(prev);
+    fs.rmSync(hostDir, { recursive: true, force: true });
+  }
 });
 
 test('NEG-13-SYMLINK-OUT-DIR: write-side symlink directory escape fails closed for outputPath and request.output_path', async () => {
