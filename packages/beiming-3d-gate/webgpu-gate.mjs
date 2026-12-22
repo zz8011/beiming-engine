@@ -16,6 +16,9 @@ const hasCtrl = s => /\p{Cc}/u.test(s);
 const tryRun = fn => { try { fn(); } catch { /* best-effort cleanup */ } };
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isFin = v => typeof v === 'number' && Number.isFinite(v);
+const isNonNegInt = v => Number.isSafeInteger(v) && v >= 0;
+const isNonNegFin = v => isFin(v) && v >= 0;
+const isStrArr = v => Array.isArray(v) && v.every(s => typeof s === 'string' && s.trim().length > 0);
 const fail = (profile, code, extra = {}) => compactGateResult({ pass: false, profile, ...extra, failures: [code, ...(extra.failures || [])] });
 const coded = (code, msg = code) => Object.assign(new Error(msg), { code });
 const waitMs = (ms, sig) => new Promise(res => {
@@ -125,22 +128,26 @@ function spawnChromium(bin, spawnFn, dir, sig) {
   return { child, exited, wsPromise };
 }
 function evalTelemetry(raw, budget, minFps, explicitMinFps, maxDrawCalls, errs) {
+  const badErrs = raw.console_webgpu_errors !== undefined && !Array.isArray(raw.console_webgpu_errors);
   const allErrs = [...errs, ...(Array.isArray(raw.console_webgpu_errors) ? raw.console_webgpu_errors.map(String) : [])];
-  const rFps = isFin(raw.fps) && raw.fps > 0 ? raw.fps : null, rP95 = isFin(raw.frame_p95_ms) && raw.frame_p95_ms > 0 ? raw.frame_p95_ms : null;
-  if (!Number.isSafeInteger(raw.draw_calls) || raw.draw_calls < 0 || (rFps === null && rP95 === null)) return { missing: true, errs: allErrs };
-  const p95 = rP95 ?? 1000 / rFps, fps = rFps ?? 1000 / p95;
-  const tris = Number.isSafeInteger(raw.triangles) && raw.triangles >= 0 ? raw.triangles : 0;
-  const vram = isFin(raw.vram_mb) && raw.vram_mb >= 0 ? raw.vram_mb : 0;
-  const gzip = isFin(raw.glb_gzip_mb) && raw.glb_gzip_mb >= 0 ? raw.glb_gzip_mb : 0;
-  const nonMan = Number.isSafeInteger(raw.non_manifold_edges) && raw.non_manifold_edges >= 0 ? raw.non_manifold_edges : 0;
-  const flip = isFin(raw.flipped_normals_pct) && raw.flipped_normals_pct >= 0 ? raw.flipped_normals_pct : 0;
-  const zPairs = Array.isArray(raw.z_fighting_pairs) ? raw.z_fighting_pairs : [];
-  const pbr = Array.isArray(raw.missing_pbr_channels) ? raw.missing_pbr_channels : [];
-  const ground = isFin(raw.ground_contact_err_mm) && raw.ground_contact_err_mm >= 0 ? raw.ground_contact_err_mm : null;
+  const hasFps = raw.fps !== undefined, hasP95 = raw.frame_p95_ms !== undefined;
+  const badTime = (!hasFps && !hasP95) || (hasFps && !(isFin(raw.fps) && raw.fps > 0)) || (hasP95 && !(isFin(raw.frame_p95_ms) && raw.frame_p95_ms > 0));
+  const checkGzip = isFin(budget.max_glb_gzip_mb) || raw.glb_gzip_mb !== undefined;
+  const badGround = raw.ground_contact_err_mm !== null && !isNonNegFin(raw.ground_contact_err_mm);
+  if (badErrs || badTime || !isNonNegInt(raw.draw_calls) || !isNonNegInt(raw.triangles) || !isNonNegFin(raw.vram_mb)
+    || (checkGzip && !isNonNegFin(raw.glb_gzip_mb)) || !isNonNegInt(raw.non_manifold_edges)
+    || !isNonNegFin(raw.flipped_normals_pct) || raw.flipped_normals_pct > 100
+    || !isStrArr(raw.z_fighting_pairs) || !isStrArr(raw.missing_pbr_channels) || badGround) {
+    return { missing: true, errs: allErrs };
+  }
+  const p95 = hasP95 ? raw.frame_p95_ms : 1000 / raw.fps, fps = hasFps ? raw.fps : 1000 / p95;
+  const { triangles: tris, vram_mb: vram, non_manifold_edges: nonMan, flipped_normals_pct: flip, z_fighting_pairs: zPairs, missing_pbr_channels: pbr, ground_contact_err_mm: ground } = raw;
+  const gzip = checkGzip ? raw.glb_gzip_mb : 0;
   const failures = [];
   for (const [cond, code] of [
     [fps < minFps || (!explicitMinFps && p95 > budget.max_frame_p95_ms), 'FPS_BELOW_BUDGET'],
     [raw.draw_calls > maxDrawCalls, 'DRAW_CALLS_EXCEEDED'], [tris > budget.max_triangles, 'TRIANGLES_EXCEEDED'], [vram > budget.max_vram_mb, 'VRAM_EXCEEDED'],
+    [isFin(budget.max_glb_gzip_mb) && gzip > budget.max_glb_gzip_mb, 'GLB_GZIP_OVER_BUDGET'],
     [nonMan > 0, 'NON_MANIFOLD_EDGES'], [flip > budget.max_flipped_normals_pct, 'FLIPPED_NORMALS'], [zPairs.length > 0, 'Z_FIGHTING'],
     [pbr.length > 0, 'MISSING_PBR_CHANNELS'], [ground !== null && ground > budget.max_ground_contact_err_mm, 'GROUND_CONTACT_ERR'], [allErrs.length > 0, 'WEBGPU_CONSOLE_ERROR'],
   ]) if (cond) failures.push(code);
@@ -176,16 +183,19 @@ export async function gateInspectWebgpuScene(input = {}, options = {}) {
     if (nav?.errorText) result = fail(profile, 'CDP_ERROR', { console_webgpu_errors: [...errs, String(nav.errorText)] });
     else {
       const expr = `(async () => { const p = ${JSON.stringify(presets)}, g = globalThis.__beimingGate; if (g && typeof g.setCamera === 'function') for (const c of p) await g.setCamera(c); const t = g && typeof g.getTelemetry === 'function' ? await g.getTelemetry() : (globalThis.__BEIMING_GATE_TELEMETRY__ ?? null); return { ready: document.readyState, telemetry: t }; })()`;
-      let tel = null;
-      for (let i = 0; i < 200; i++) {
-        if (ac.signal.aborted) throw coded('CDP_TIMEOUT');
+      let tel = null, evaluated = false;
+      while (!ac.signal.aborted) {
         const ev = await cdp.send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });
+        evaluated = true;
         if (ev?.exceptionDetails) { errs.push(ev.exceptionDetails.exception?.description || ev.exceptionDetails.text || 'Eval exception'); break; }
         const v = ev?.result?.value;
-        if (isObj(v?.telemetry)) { tel = v.telemetry; break; }
-        if (v?.ready === 'complete' && i >= 2) break;
+        if (v?.telemetry !== null && v?.telemetry !== undefined) {
+          if (isObj(v.telemetry)) tel = v.telemetry;
+          break;
+        }
         await waitMs(50, ac.signal);
       }
+      if (!tel && !evaluated && ac.signal.aborted) throw coded('CDP_TIMEOUT');
       if (!tel) result = fail(profile, errs.length ? 'WEBGPU_CONSOLE_ERROR' : 'MISSING_TELEMETRY', { console_webgpu_errors: errs });
       else { const j = evalTelemetry(tel, budget, minFps, explicitMinFps, maxDraw, errs); result = j.missing ? fail(profile, j.errs.length ? 'WEBGPU_CONSOLE_ERROR' : 'MISSING_TELEMETRY', { console_webgpu_errors: j.errs }) : compactGateResult({ profile, ...j.result }); }
     }
@@ -195,7 +205,7 @@ export async function gateInspectWebgpuScene(input = {}, options = {}) {
     clearTimeout(timer); cdp?.close();
     const unreaped = child ? !(await stopTree(child, exited)) : false;
     child?.stdout?.destroy(); child?.stderr?.destroy();
-    if (userDir && !unreaped) tryRun(() => fs.rmSync(userDir, { recursive: true, force: true }));
+    if (userDir && !unreaped) tryRun(() => fs.rmSync(userDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
     if (unreaped) result = fail(profile, 'CDP_TIMEOUT', { console_webgpu_errors: [...errs, 'PROCESS_REAP_UNCONFIRMED'] });
   }
   return result;

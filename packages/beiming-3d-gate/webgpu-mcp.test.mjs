@@ -25,6 +25,19 @@ const MCP_BIN = path.join(HERE, 'mcp-server.mjs');
 const SCHEMA = JSON.parse(fs.readFileSync(SCHEMA_PATH, 'utf8'));
 const RESULT_KEYS = Object.keys(SCHEMA.$defs.gateResult.properties).sort();
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+const FULL_TELEMETRY = Object.freeze({
+  fps: 60,
+  frame_p95_ms: 16.4,
+  draw_calls: 24,
+  triangles: 12000,
+  vram_mb: 16,
+  glb_gzip_mb: 1.2,
+  non_manifold_edges: 0,
+  flipped_normals_pct: 0,
+  z_fighting_pairs: [],
+  missing_pbr_channels: [],
+  ground_contact_err_mm: 0.4,
+});
 
 let tmpRoot;
 let posCount = 0;
@@ -80,6 +93,7 @@ function sendWsText(socket, obj) {
 async function createMockCdpServer(behavior = {}) {
   const calls = [];
   const sockets = new Set();
+  let evalCount = 0;
   let port = 0;
   const server = http.createServer((req, res) => {
     if (req.url === '/json/list') {
@@ -134,13 +148,16 @@ async function createMockCdpServer(behavior = {}) {
           return;
         }
         if (msg.method === 'Runtime.evaluate') {
+          evalCount++;
           if (behavior.evalException) {
             sendWsText(socket, { id: msg.id, result: { exceptionDetails: { text: behavior.evalException } } });
             return;
           }
-          const value = behavior.telemetry === undefined
-            ? { ready: 'complete', telemetry: { fps: 60, frame_p95_ms: 16.4, draw_calls: 24, triangles: 12000, vram_mb: 16, ground_contact_err_mm: 0.4 } }
-            : { ready: 'complete', telemetry: behavior.telemetry };
+          const delayed = behavior.delayedTelemetry;
+          const telemetry = delayed
+            ? (evalCount <= delayed.afterPolls ? null : delayed.telemetry)
+            : (behavior.telemetry === undefined ? { ...FULL_TELEMETRY } : behavior.telemetry);
+          const value = { ready: 'complete', telemetry };
           sendWsText(socket, { id: msg.id, result: { result: { type: 'object', value } } });
           return;
         }
@@ -155,6 +172,7 @@ async function createMockCdpServer(behavior = {}) {
     httpEndpoint: `http://127.0.0.1:${port}`,
     wsEndpoint: `ws://127.0.0.1:${port}/devtools/page/mock-1`,
     calls,
+    getEvalCount: () => evalCount,
     async close() {
       for (const s of sockets) s.destroy();
       await new Promise(resolve => server.close(resolve));
@@ -268,7 +286,42 @@ test('positive: mock HTTP+WS CDP handshake, camera presets, telemetry & compact 
   }
 });
 
-test('negative class 1: missing Chromium binary and missing telemetry fail closed', async () => {
+test('positive: delayed telemetry after document.readyState complete, single timing metric & null ground', async () => {
+  const cdpDelayed = await createMockCdpServer({
+    delayedTelemetry: { afterPolls: 6, telemetry: { ...FULL_TELEMETRY } },
+  });
+  try {
+    const res = await gateInspectWebgpuScene(
+      { url: 'http://127.0.0.1:8080/scene.html', budget_profile: 'web_hero', timeout_ms: 5000 },
+      { cdpEndpoint: cdpDelayed.httpEndpoint },
+    );
+    posCount++;
+    assertCompactSchema(res);
+    assert.equal(res.pass, true, JSON.stringify(res));
+    assert.ok(cdpDelayed.getEvalCount() >= 7, `expected >=7 polls, got ${cdpDelayed.getEvalCount()}`);
+    assert.deepEqual(res.failures, []);
+  } finally {
+    await cdpDelayed.close();
+  }
+
+  const behavior = { telemetry: null };
+  const cdp = await createMockCdpServer(behavior);
+  try {
+    const fpsOnly = { ...FULL_TELEMETRY }; delete fpsOnly.frame_p95_ms;
+    const p95Only = { ...FULL_TELEMETRY }; delete p95Only.fps;
+    for (const tel of [fpsOnly, p95Only, { ...FULL_TELEMETRY, ground_contact_err_mm: null }]) {
+      behavior.telemetry = tel;
+      const res = await gateInspectWebgpuScene({ url: 'http://127.0.0.1:8080/' }, { cdpEndpoint: cdp.httpEndpoint });
+      posCount++;
+      assertCompactSchema(res);
+      assert.equal(res.pass, true, JSON.stringify(res));
+    }
+  } finally {
+    await cdp.close();
+  }
+});
+
+test('negative class 1: missing Chromium binary, missing/omitted/malformed budgeted telemetry fail closed', async () => {
   negClasses.add(1);
   const rNoBin = await gateInspectWebgpuScene(
     { url: 'http://127.0.0.1:8080/' },
@@ -280,31 +333,82 @@ test('negative class 1: missing Chromium binary and missing telemetry fail close
   assert.ok(rNoBin.failures.includes('CHROMIUM_UNAVAILABLE'));
 
   const cdpNull = await createMockCdpServer({ telemetry: null });
-  const cdpBadTel = await createMockCdpServer({ telemetry: { draw_calls: -1, fps: 0 } });
+  const telBehavior = { telemetry: { draw_calls: -1, fps: 0 } };
+  const cdpBadTel = await createMockCdpServer(telBehavior);
   try {
-    const rNull = await gateInspectWebgpuScene({ url: 'http://127.0.0.1:8080/' }, { cdpEndpoint: cdpNull.httpEndpoint });
+    const rNull = await gateInspectWebgpuScene(
+      { url: 'http://127.0.0.1:8080/', timeout_ms: 1000 },
+      { cdpEndpoint: cdpNull.httpEndpoint },
+    );
     negCount++;
     assertCompactSchema(rNull);
     assert.equal(rNull.pass, false);
-    assert.ok(rNull.failures.includes('MISSING_TELEMETRY'));
+    assert.ok(cdpNull.getEvalCount() >= 1, 'expected at least 1 normal Runtime.evaluate');
+    assert.ok(rNull.failures.includes('MISSING_TELEMETRY'), JSON.stringify(rNull.failures));
+    assert.ok(!rNull.failures.includes('CDP_TIMEOUT'), JSON.stringify(rNull.failures));
 
-    const rBad = await gateInspectWebgpuScene({ url: 'http://127.0.0.1:8080/' }, { cdpEndpoint: cdpBadTel.wsEndpoint });
-    negCount++;
-    assertCompactSchema(rBad);
-    assert.equal(rBad.pass, false);
-    assert.ok(rBad.failures.includes('MISSING_TELEMETRY'));
+    const omitFields = [
+      'triangles', 'vram_mb', 'glb_gzip_mb', 'non_manifold_edges',
+      'flipped_normals_pct', 'z_fighting_pairs', 'missing_pbr_channels', 'ground_contact_err_mm',
+    ];
+    const badCases = [
+      { draw_calls: -1, fps: 0 },
+      'non-object',
+      42,
+      [],
+      ...omitFields.map(k => { const c = { ...FULL_TELEMETRY }; delete c[k]; return c; }),
+      (() => { const c = { ...FULL_TELEMETRY }; delete c.fps; delete c.frame_p95_ms; return c; })(),
+      { ...FULL_TELEMETRY, fps: 0 },
+      { ...FULL_TELEMETRY, frame_p95_ms: 0 },
+      { ...FULL_TELEMETRY, frame_p95_ms: null },
+      { ...FULL_TELEMETRY, fps: null },
+      { ...FULL_TELEMETRY, draw_calls: 1.5 },
+      { ...FULL_TELEMETRY, triangles: -1 },
+      { ...FULL_TELEMETRY, triangles: 12.5 },
+      { ...FULL_TELEMETRY, vram_mb: -1 },
+      { ...FULL_TELEMETRY, vram_mb: '16' },
+      { ...FULL_TELEMETRY, glb_gzip_mb: -0.1 },
+      { ...FULL_TELEMETRY, glb_gzip_mb: '1.2' },
+      { ...FULL_TELEMETRY, non_manifold_edges: -1 },
+      { ...FULL_TELEMETRY, non_manifold_edges: 0.5 },
+      { ...FULL_TELEMETRY, flipped_normals_pct: -0.1 },
+      { ...FULL_TELEMETRY, flipped_normals_pct: 100.1 },
+      { ...FULL_TELEMETRY, z_fighting_pairs: [''] },
+      { ...FULL_TELEMETRY, z_fighting_pairs: ['   '] },
+      { ...FULL_TELEMETRY, z_fighting_pairs: [123] },
+      { ...FULL_TELEMETRY, z_fighting_pairs: 'pair' },
+      { ...FULL_TELEMETRY, missing_pbr_channels: [''] },
+      { ...FULL_TELEMETRY, missing_pbr_channels: [1] },
+      { ...FULL_TELEMETRY, missing_pbr_channels: {} },
+      { ...FULL_TELEMETRY, ground_contact_err_mm: -0.1 },
+      { ...FULL_TELEMETRY, ground_contact_err_mm: '0.4' },
+      { ...FULL_TELEMETRY, console_webgpu_errors: 'err' },
+      { ...FULL_TELEMETRY, console_webgpu_errors: {} },
+      { ...FULL_TELEMETRY, console_webgpu_errors: null },
+    ];
+    for (const bad of badCases) {
+      telBehavior.telemetry = bad;
+      const rBad = await gateInspectWebgpuScene(
+        { url: 'http://127.0.0.1:8080/' },
+        { cdpEndpoint: cdpBadTel.wsEndpoint },
+      );
+      negCount++;
+      assertCompactSchema(rBad);
+      assert.equal(rBad.pass, false, `expected fail for ${JSON.stringify(bad)}`);
+      assert.ok(rBad.failures.includes('MISSING_TELEMETRY'), `expected MISSING_TELEMETRY for ${JSON.stringify(bad)}, got ${JSON.stringify(rBad.failures)}`);
+    }
   } finally {
     await cdpNull.close();
     await cdpBadTel.close();
   }
 });
 
-test('negative class 2: CDP timeout kills real subprocess, cleans tmpdir (incl symlink TMPDIR), and flags unconfirmed reap', async () => {
+test('negative class 2: CDP timeout kills real subprocess, cleans tmpdir (incl symlink TMPDIR/TEMP/TMP), and flags unconfirmed reap', async () => {
   negClasses.add(2);
   const realTmp = fs.mkdtempSync(path.join(tmpRoot, 'real-tmp-'));
   const linkTmp = path.join(tmpRoot, 'link-tmp');
-  fs.symlinkSync(realTmp, linkTmp, 'dir');
-  const prevTmp = process.env.TMPDIR;
+  fs.symlinkSync(realTmp, linkTmp, process.platform === 'win32' ? 'junction' : 'dir');
+  const prevEnv = { TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP };
 
   const cdpHang = await createMockCdpServer({ hangEvaluate: true });
   try {
@@ -318,27 +422,32 @@ test('negative class 2: CDP timeout kills real subprocess, cleans tmpdir (incl s
     assert.equal(rHang.pass, false);
     assert.ok(rHang.failures.includes('CDP_TIMEOUT'));
 
-    // 2b. Spawn a real hanging fake Chromium stub under symlinked TMPDIR; confirm killed & tmpdir cleaned.
-    const fakeBin = path.join(tmpRoot, process.platform === 'win32' ? 'fake-chrome.cmd' : 'fake-chrome.sh');
+    // 2b. Spawn a real hanging .mjs stub via process.execPath under symlinked TMPDIR/TEMP/TMP; confirm killed & tmpdir cleaned.
+    const stubScript = path.join(tmpRoot, 'fake-chrome-stub.mjs');
     const pidFile = path.join(tmpRoot, 'fake-chrome.pid');
-    const script = process.platform === 'win32'
-      ? `@echo off\r\n"${process.execPath}" -e "require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); process.stderr.write('DevTools listening on ws://127.0.0.1:${cdpHang.port}/devtools/browser/fake\\n'); setInterval(()=>{},1000);"\r\n`
-      : `#!/usr/bin/env sh\nexec "${process.execPath}" -e "require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); process.stderr.write('DevTools listening on ws://127.0.0.1:${cdpHang.port}/devtools/browser/fake\\n'); setInterval(()=>{},1000);"\n`;
-    fs.writeFileSync(fakeBin, script, { mode: 0o755 });
+    fs.rmSync(pidFile, { force: true });
+    fs.writeFileSync(
+      stubScript,
+      `import fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nprocess.stderr.write('DevTools listening on ws://127.0.0.1:${cdpHang.port}/devtools/browser/fake\\n');\nsetInterval(() => {}, 1000);\n`,
+    );
     process.env.TMPDIR = linkTmp;
+    process.env.TEMP = linkTmp;
+    process.env.TMP = linkTmp;
     const rSpawn = await gateInspectWebgpuScene(
       { url: 'http://127.0.0.1:8080/', timeout_ms: 1000 },
-      { chromiumBin: fakeBin },
+      {
+        chromiumBin: process.execPath,
+        spawnFn: (_bin, _args, opts) => spawn(process.execPath, [stubScript], opts),
+      },
     );
     negCount++;
     assertCompactSchema(rSpawn);
     assert.equal(rSpawn.pass, false);
-    assert.ok(rSpawn.failures.includes('CDP_TIMEOUT'));
+    assert.ok(rSpawn.failures.includes('CDP_TIMEOUT'), JSON.stringify(rSpawn));
     assert.equal(fs.readdirSync(realTmp).filter(n => n.startsWith('bm-3d-cdp-')).length, 0, 'leftover tmpdir found');
-    if (fs.existsSync(pidFile)) {
-      const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
-      assert.throws(() => process.kill(pid, 0), 'fake chromium process still alive');
-    }
+    assert.ok(fs.existsSync(pidFile), 'fake chromium stub did not write pid file');
+    const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+    assert.throws(() => process.kill(pid, 0), 'fake chromium process still alive');
 
     // 2c. Reap unconfirmed path must NOT report pass: true (signals PROCESS_REAP_UNCONFIRMED).
     const fakeChild = Object.assign(new EventEmitter(), {
@@ -350,7 +459,7 @@ test('negative class 2: CDP timeout kills real subprocess, cleans tmpdir (incl s
     const rUnreaped = await gateInspectWebgpuScene(
       { url: 'http://127.0.0.1:8080/', timeout_ms: 1000 },
       {
-        chromiumBin: fakeBin,
+        chromiumBin: process.execPath,
         spawnFn: () => {
           queueMicrotask(() => fakeChild.stderr.emit('data', Buffer.from(`DevTools listening on ws://127.0.0.1:${cdpHang.port}/devtools/browser/x\n`)));
           return fakeChild;
@@ -362,8 +471,10 @@ test('negative class 2: CDP timeout kills real subprocess, cleans tmpdir (incl s
     assert.equal(rUnreaped.pass, false);
     assert.ok(rUnreaped.console_webgpu_errors.includes('PROCESS_REAP_UNCONFIRMED'), JSON.stringify(rUnreaped));
   } finally {
-    if (prevTmp === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = prevTmp;
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
     await cdpHang.close();
   }
 });
@@ -396,7 +507,15 @@ test('negative class 3: console/WebGPU errors, exceptions, Log errors, nav error
 test('negative class 4: budget violations and invalid URL/presets/thresholds fail closed', async () => {
   negClasses.add(4);
   const cdpOver = await createMockCdpServer({
-    telemetry: { fps: 24, frame_p95_ms: 41.6, draw_calls: 150, triangles: 90000, vram_mb: 128 },
+    telemetry: {
+      ...FULL_TELEMETRY,
+      fps: 24,
+      frame_p95_ms: 41.6,
+      draw_calls: 150,
+      triangles: 90000,
+      vram_mb: 128,
+      glb_gzip_mb: 9,
+    },
   });
   try {
     const rOver = await gateInspectWebgpuScene(
@@ -406,7 +525,7 @@ test('negative class 4: budget violations and invalid URL/presets/thresholds fai
     negCount++;
     assertCompactSchema(rOver);
     assert.equal(rOver.pass, false);
-    for (const code of ['FPS_BELOW_BUDGET', 'DRAW_CALLS_EXCEEDED', 'TRIANGLES_EXCEEDED', 'VRAM_EXCEEDED']) {
+    for (const code of ['FPS_BELOW_BUDGET', 'DRAW_CALLS_EXCEEDED', 'TRIANGLES_EXCEEDED', 'VRAM_EXCEEDED', 'GLB_GZIP_OVER_BUDGET']) {
       assert.ok(rOver.failures.includes(code), `missing ${code}: ${JSON.stringify(rOver.failures)}`);
     }
   } finally {
@@ -515,6 +634,7 @@ test('negative classes 6 & 7: compactGateResult bounds and WebGPU error list sat
   negClasses.add(7);
   const cdpFlood = await createMockCdpServer({
     telemetry: {
+      ...FULL_TELEMETRY,
       fps: 10,
       draw_calls: 999,
       triangles: 999999,
