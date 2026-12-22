@@ -203,13 +203,15 @@ export function renderSuite(names = ['base']) {
   const final = (part, p) => { look.render(part.scene, part.camera, p); renderer.setRenderTarget(null); const px = new Uint8Array(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px); return px; };
   const idMap = part => { ids.render(part.scene, part.camera, rt); const px = new Uint16Array(W * H * 4); renderer.readRenderTargetPixels(rt, 0, 0, W, H, px); renderer.setRenderTarget(null); return px; };
   const frames = {};
+  let basePart = null;
   for (const name of names) {
     if (name === 'base') {
-      const part = build();
-      frames.base = Object.fromEntries(STAGES.map(s => [s.id, final(part, s.p)]));   // 先渲整条后期链，再单独渲 ID 图（成片里也是主场景先编译）
-      frames.base.id = idMap(part);
+      basePart = build();
+      frames.base = Object.fromEntries(STAGES.map(s => [s.id, final(basePart, s.p)]));   // 先渲整条后期链，再单独渲 ID 图（成片里也是主场景先编译）
+      frames.base.id = idMap(basePart);
     } else {
-      const v = VARIANTS[name], part = build(v);
+      // 仅改后期参数的消融/负对照复用 base 标定场景（避免重复建材质与编译着色器）；ID 变体与 identity 正对照照旧重建场景
+      const v = VARIANTS[name], part = (!v.ids && v.kind !== 'identity' && basePart) ? basePart : build(v);
       frames[name] = v.pass === 'id' ? { id: idMap(part) } : { final: final(part, withLook(v.look)) };
     }
   }
@@ -217,11 +219,21 @@ export function renderSuite(names = ['base']) {
 }
 
 export function patchBuild() {
-  const stage = fn => { const renderer = createRenderer(); try { fn(renderer, build()); return null; } catch (e) { return String(e && e.message || e); } finally { renderer.dispose(); renderer.forceContextLoss(); } };
+  const stage = fn => {
+    const renderer = createRenderer();
+    const disposables = [];
+    try { fn(renderer, build(), d => disposables.push(d)); return null; }
+    catch (e) { return String(e && e.message || e); }
+    finally {
+      for (const d of disposables) { try { d.dispose?.(); } catch { /* 清理失败不掩盖结果 */ } }
+      renderer.dispose();
+      renderer.forceContextLoss();
+    }
+  };
   return { revision: THREE.REVISION, stages: {
     compile: stage((renderer, part) => renderer.compile(part.scene, part.camera)),
-    look: stage((renderer, part) => lookOf(renderer).render(part.scene, part.camera, P_BASE)),
-    ids: stage((renderer, part) => createIdPass(renderer).render(part.scene, part.camera, idTarget())),
+    look: stage((renderer, part, track) => { const look = lookOf(renderer); track(look); look.render(part.scene, part.camera, P_BASE); }),
+    ids: stage((renderer, part, track) => { const ids = createIdPass(renderer), rt = idTarget(); track(ids); track(rt); ids.render(part.scene, part.camera, rt); }),
   } };
 }
 
