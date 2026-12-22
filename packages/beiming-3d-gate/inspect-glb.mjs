@@ -13,6 +13,7 @@ const MAX_LIST = 5, MAX_ITEM_LEN = 36, MAX_JSON_CHARS = 1200, EPS_AREA2 = 1e-12,
 const LIST_KEYS = ['z_fighting_pairs', 'missing_pbr_channels', 'console_webgpu_errors', 'failures'];
 const TEX_SLOTS = ['baseColorTexture', 'metallicRoughnessTexture', 'normalTexture', 'occlusionTexture', 'emissiveTexture'];
 const validByteStride = bs => Number.isInteger(bs) && bs >= 4 && bs <= 252 && bs % 4 === 0;
+const optUInt = v => (v === undefined ? 0 : Number.isSafeInteger(v) && v >= 0 ? v : -1);
 const round = (v, d = 2) => (Number.isFinite(v) ? Number(v.toFixed(d)) : 0);
 const clampStr = (s, n = MAX_ITEM_LEN) => { const c = String(s).replace(/[\p{Cc}\r\n\t]+/gu, ' ').trim(); return c.length > n ? `${c.slice(0, Math.max(1, n - 1))}…` : c; };
 const capList = (items, limit = MAX_LIST, len = MAX_ITEM_LEN) => { const u = [...new Set((items || []).map(x => clampStr(x, len)).filter(Boolean))].sort(); return u.length <= limit ? u : [...u.slice(0, limit), `...(+${u.length - limit})`]; };
@@ -149,8 +150,8 @@ function readAccessor(gltf, bin, accIdx, wantType, allowedTypes, forIndices = fa
   const buf0 = Array.isArray(gltf.buffers) ? gltf.buffers[0] : null;
   if (bv.buffer !== 0 || !buf0 || !Number.isSafeInteger(buf0.byteLength) || buf0.byteLength < 0) return { error: 'INVALID_BUFFER_REF' };
   if (buf0.uri !== undefined) return { error: 'EXTERNAL_URI_FORBIDDEN' };
-  const bvOff = bv.byteOffset || 0, accOff = acc.byteOffset || 0;
-  if (!Number.isSafeInteger(bvOff) || !Number.isSafeInteger(accOff) || bvOff < 0 || accOff < 0 || !Number.isSafeInteger(bv.byteLength) || bv.byteLength < 0 || buf0.byteLength > bin.byteLength || bvOff + bv.byteLength > buf0.byteLength) return { error: 'BUFFER_OUT_OF_BOUNDS' };
+  const bvOff = optUInt(bv.byteOffset), accOff = optUInt(acc.byteOffset);
+  if (bvOff < 0 || accOff < 0 || !Number.isSafeInteger(bv.byteLength) || bv.byteLength < 0 || buf0.byteLength > bin.byteLength || bvOff + bv.byteLength > buf0.byteLength) return { error: 'BUFFER_OUT_OF_BOUNDS' };
   const ct = acc.componentType, cs = ct === 5126 || ct === 5125 ? 4 : ct === 5122 || ct === 5123 ? 2 : ct === 5120 || ct === 5121 ? 1 : 0, ar = acc.type === 'VEC3' ? 3 : acc.type === 'SCALAR' ? 1 : 0;
   if ((allowedTypes && !allowedTypes.includes(ct)) || !cs || !ar) return null;
   const elemBytes = cs * ar;
@@ -188,7 +189,7 @@ function checkPbr(gltf) {
 function estimateVramMb(gltf, bin, rawBytes) {
   let bytes = 0; const bvs = Array.isArray(gltf.bufferViews) ? gltf.bufferViews : [], imgs = Array.isArray(gltf.images) ? gltf.images : [];
   for (const bv of bvs) bytes += Math.max(0, bv?.byteLength || 0);
-  for (const img of imgs) { const bv = Number.isInteger(img?.bufferView) ? bvs[img.bufferView] : null, off = bv?.byteOffset || 0; if (bv) bytes += off + 24 <= bin.byteLength && bin.readUInt32BE(off) === 0x89504e47 ? bin.readUInt32BE(off + 16) * bin.readUInt32BE(off + 20) * 4 * 1.33 : Math.max(0, bv.byteLength || 0) * 4 * 1.33; }
+  for (const img of imgs) { const bv = Number.isInteger(img?.bufferView) ? bvs[img.bufferView] : null, off = bv ? optUInt(bv.byteOffset) : -1; if (bv) bytes += off >= 0 && off + 24 <= bin.byteLength && bin.readUInt32BE(off) === 0x89504e47 ? bin.readUInt32BE(off + 16) * bin.readUInt32BE(off + 20) * 4 * 1.33 : Math.max(0, Number.isSafeInteger(bv.byteLength) ? bv.byteLength : 0) * 4 * 1.33; }
   return Math.max(bytes, rawBytes) / (1024 * 1024);
 }
 function checkContainerRules(gltf, bin, failures) {
@@ -199,12 +200,12 @@ function checkContainerRules(gltf, bin, failures) {
   const buf0Len = Number.isSafeInteger(bufs[0]?.byteLength) && bufs[0].byteLength >= 0 ? bufs[0].byteLength : -1;
   if (bufs.length > 0 && (buf0Len < 0 || buf0Len > bin.byteLength)) failures.push('BUFFER_OUT_OF_BOUNDS');
   for (const bv of bvs) {
-    const off = bv?.byteOffset || 0;
+    const off = optUInt(bv?.byteOffset);
     if (bv?.buffer !== 0) failures.push('INVALID_BUFFER_REF');
-    else if (!Number.isSafeInteger(off) || off < 0 || !Number.isSafeInteger(bv.byteLength) || bv.byteLength < 0 || off + bv.byteLength > buf0Len) failures.push('BUFFER_OUT_OF_BOUNDS');
+    else if (off < 0 || !Number.isSafeInteger(bv.byteLength) || bv.byteLength < 0 || off + bv.byteLength > buf0Len) failures.push('BUFFER_OUT_OF_BOUNDS');
     if (bv?.byteStride !== undefined && !validByteStride(bv.byteStride)) failures.push('INVALID_BYTE_STRIDE');
   }
-  for (const acc of Array.isArray(gltf.accessors) ? gltf.accessors : []) if (acc?.sparse !== undefined) failures.push('UNSUPPORTED_SPARSE_ACCESSOR');
+  for (const acc of Array.isArray(gltf.accessors) ? gltf.accessors : []) { if (acc?.sparse !== undefined) failures.push('UNSUPPORTED_SPARSE_ACCESSOR'); if (optUInt(acc?.byteOffset) < 0) failures.push('BUFFER_OUT_OF_BOUNDS'); }
   for (const img of Array.isArray(gltf.images) ? gltf.images : []) {
     if (!img || typeof img !== 'object') failures.push('INVALID_IMAGE');
     else if (img.uri !== undefined) failures.push('EXTERNAL_URI_FORBIDDEN');

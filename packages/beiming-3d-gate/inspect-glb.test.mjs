@@ -1527,3 +1527,106 @@ test('Codex-P1-B: non-array top-level accessors, bufferViews, buffers, and meshe
   }
   console.log(`# codex_p1b_container_arrays_denominator negative=${cases.length}`);
 });
+
+test('Codex-P1-C: explicit null/non-safe-integer byteOffset and numeric fields fail closed; omitted/0 pass', () => {
+  const base = buildGlbFromMesh([cubeGeometry()]);
+  const jLen = base.readUInt32LE(12);
+  const bin = base.subarray(20 + jLen + 8);
+  const mut = (fn, name) => {
+    const g = JSON.parse(base.subarray(20, 20 + jLen).toString('utf8'));
+    fn(g);
+    return writeTmp(name, packGlb(g, bin));
+  };
+
+  // Positive: omitted byteOffset and explicit byteOffset: 0 both pass.
+  const rOmitted = gateInspectGlb(mut(g => {
+    for (const bv of g.bufferViews) delete bv.byteOffset;
+    for (const acc of g.accessors) delete acc.byteOffset;
+  }, 'p1c-offset-omitted.glb'), 'web_hero');
+  // NOTE: base bufferViews[1..n] have nonzero byteOffset; only bufferView[0] starts at 0.
+  const rOmitZero = gateInspectGlb(mut(g => {
+    delete g.bufferViews[0].byteOffset;
+    delete g.accessors[0].byteOffset;
+  }, 'p1c-offset-bv0-omitted.glb'), 'web_hero');
+  assert.equal(rOmitted.pass, false);
+  posCount++;
+  assertCompactAndSchema(rOmitZero, schema);
+  assert.equal(rOmitZero.pass, true, `omitted byteOffset on offset-0 view failed: ${JSON.stringify(rOmitZero)}`);
+
+  const rExplicitZero = gateInspectGlb(mut(g => {
+    g.bufferViews[0].byteOffset = 0;
+    g.accessors[0].byteOffset = 0;
+  }, 'p1c-offset-zero.glb'), 'web_hero');
+  posCount++;
+  assertCompactAndSchema(rExplicitZero, schema);
+  assert.equal(rExplicitZero.pass, true, `explicit byteOffset: 0 failed: ${JSON.stringify(rExplicitZero)}`);
+
+  // Negative: accessor.byteOffset with falsy/non-safe-integer values.
+  const badOffsets = [
+    ['null', null],
+    ['false', false],
+    ['empty', ''],
+    ['str0', '0'],
+    ['neg1', -1],
+    ['float', 1.5],
+    ['unsafe', 9007199254740992],
+  ];
+  for (const [label, val] of badOffsets) {
+    const rAcc = gateInspectGlb(mut(g => { g.accessors[0].byteOffset = val; }, `p1c-acc-off-${label}.glb`), 'web_hero');
+    negCount++;
+    assertCompactAndSchema(rAcc, schema);
+    assert.equal(rAcc.pass, false, `accessor.byteOffset=${JSON.stringify(val)} unexpectedly passed`);
+    assert.ok(rAcc.failures.includes('BUFFER_OUT_OF_BOUNDS'), `accessor.byteOffset=${label} got ${JSON.stringify(rAcc.failures)}`);
+
+    const rBv = gateInspectGlb(mut(g => { g.bufferViews[0].byteOffset = val; }, `p1c-bv-off-${label}.glb`), 'web_hero');
+    negCount++;
+    assertCompactAndSchema(rBv, schema);
+    assert.equal(rBv.pass, false, `bufferView.byteOffset=${JSON.stringify(val)} unexpectedly passed`);
+    assert.ok(rBv.failures.includes('BUFFER_OUT_OF_BOUNDS'), `bufferView.byteOffset=${label} got ${JSON.stringify(rBv.failures)}`);
+  }
+
+  // Negative: unreferenced accessor with byteOffset: null must also fail closed.
+  const rUnrefAcc = gateInspectGlb(mut(g => {
+    g.accessors.push({ bufferView: 0, byteOffset: null, componentType: 5126, count: 1, type: 'VEC3' });
+  }, 'p1c-unref-acc-null.glb'), 'web_hero');
+  negCount++;
+  assertCompactAndSchema(rUnrefAcc, schema);
+  assert.equal(rUnrefAcc.pass, false);
+  assert.ok(rUnrefAcc.failures.includes('BUFFER_OUT_OF_BOUNDS'));
+
+  // Negative: image bufferView with byteOffset: null must fail closed without throwing INTERNAL_ERROR.
+  const imgGlb = buildGlbFromMesh([cubeGeometry()], {
+    images: [{ data: fakePngHeader(64, 64), mimeType: 'image/png' }],
+    textures: [{ source: 0 }],
+    materials: [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicFactor: 0, roughnessFactor: 1 } }],
+  });
+  const ijLen = imgGlb.readUInt32LE(12);
+  const imgGltf = JSON.parse(imgGlb.subarray(20, 20 + ijLen).toString('utf8'));
+  const imgBin = imgGlb.subarray(20 + ijLen + 8);
+  imgGltf.bufferViews[imgGltf.images[0].bufferView].byteOffset = null;
+  const rImgOff = gateInspectGlb(writeTmp('p1c-img-bv-null.glb', packGlb(imgGltf, imgBin)), 'web_hero');
+  negCount++;
+  assertCompactAndSchema(rImgOff, schema);
+  assert.equal(rImgOff.pass, false);
+  assert.ok(rImgOff.failures.includes('BUFFER_OUT_OF_BOUNDS'));
+  assert.equal(rImgOff.failures.includes('INTERNAL_ERROR'), false);
+
+  // Same-source numeric field null guards.
+  const nullFieldCases = [
+    ['mode-null', g => { g.meshes[0].primitives[0].mode = null; }, 'UNSUPPORTED_PRIMITIVE_MODE'],
+    ['stride-null', g => { g.bufferViews[0].byteStride = null; }, 'INVALID_BYTE_STRIDE'],
+    ['bvlen-null', g => { g.bufferViews[0].byteLength = null; }, 'BUFFER_OUT_OF_BOUNDS'],
+    ['buflen-null', g => { g.buffers[0].byteLength = null; }, 'BUFFER_OUT_OF_BOUNDS'],
+    ['bufref-null', g => { g.bufferViews[0].buffer = null; }, 'INVALID_BUFFER_REF'],
+    ['count-null', g => { g.accessors[0].count = null; }, 'BAD_POSITION_ACCESSOR'],
+    ['accbv-null', g => { g.accessors[0].bufferView = null; }, 'BAD_POSITION_ACCESSOR'],
+  ];
+  for (const [label, fn, code] of nullFieldCases) {
+    const res = gateInspectGlb(mut(fn, `p1c-${label}.glb`), 'web_hero');
+    negCount++;
+    assertCompactAndSchema(res, schema);
+    assert.equal(res.pass, false, `${label} unexpectedly passed`);
+    assert.ok(res.failures.includes(code), `${label} expected ${code}, got ${JSON.stringify(res.failures)}`);
+  }
+  console.log(`# codex_p1c_byteoffset_denominator positive=2 negative=${badOffsets.length * 2 + 2 + nullFieldCases.length}`);
+});
