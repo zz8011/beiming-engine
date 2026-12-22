@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { PERMANENT_COMMERCIAL_BLACKLIST, comparePep440, scanRepositoryLicenses } from '../../scripts/license-sbom-guard.mjs';
+import { PERMANENT_COMMERCIAL_BLACKLIST, comparePep440, scanRepositoryLicenses, scanSourceForBlacklist } from '../../scripts/license-sbom-guard.mjs';
 import { satisfiesNpmSemverRange } from '../../scripts/sbom/semver.mjs';
 import { isOfflineCargoDenyError } from '../../scripts/sbom/cargo-audit.mjs';
 import { sha256LfNormalized } from '../../scripts/sbom/common.mjs';
@@ -3437,4 +3437,106 @@ test('sbom-guard (negative blacklist 8/8 + LuxCore positive + multiline bypass +
 
   assert.equal(neg, 7);
   t.diagnostic(`blocked_blacklist_verified=${blocked}/8 neg_classes_verified=${neg}/7`);
+});
+
+test('sbom-guard (R2-INC P1-1/P1-2): source symlinks fail-closed, .tsx/.sh scanned, backtick/py/rust/commented imports blocked, deny-line tail-anchored', (t) => {
+  const mkFiles = (files) => {
+    const dir = makeTempFixture(t);
+    for (const [rel, body] of Object.entries(files)) {
+      const full = path.join(dir, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, typeof body === 'string' ? body : JSON.stringify(body, null, 2), 'utf8');
+    }
+    return dir;
+  };
+  const baseLock = () => ({
+    'package-lock.json': {
+      name: 'clean-app',
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'clean-app', version: '1.0.0' },
+        'node_modules/tiny-ok': { version: '1.0.0', license: 'MIT', resolved: 'https://registry.npmjs.org/tiny-ok/-/tiny-ok-1.0.0.tgz' },
+      },
+    },
+  });
+
+  // P1-1: Source-scanned symlinks MUST fail-closed (ignored dir target, dangling, loop, direct API call).
+  let symlinkTested = 0;
+  const linkDir = mkFiles({
+    ...baseLock(),
+    'cases/bad.txt': 'repo = "lllyasviel/IC-Light"\n',
+    'cases/ok.txt': 'clean\n',
+  });
+  let symlinksSupported = true;
+  try {
+    fs.symlinkSync(path.join(linkDir, 'cases', 'bad.txt'), path.join(linkDir, 'src-link.mjs'));
+  } catch (err) {
+    if (process.platform === 'win32' && (err?.code === 'EPERM' || err?.code === 'ENOTSUP')) {
+      symlinksSupported = false;
+      t.diagnostic(`symlink skipped on win32 due to ${err.code}`);
+    } else {
+      throw err;
+    }
+  }
+  if (symlinksSupported) {
+    const badRes = scanRepositoryLicenses({ root: linkDir, skipInstalledPython: true });
+    assert.equal(badRes.pass, false, 'src-link.mjs -> cases/bad.txt must fail closed');
+    assert.ok(badRes.violations.some(v => v.rule === 'SYMLINK_MANIFEST_DENIED' && v.source === 'src-link.mjs'));
+    assert.equal(runGuard(linkDir, ['--skip-installed-python']).status, 4);
+
+    // Direct scanSourceForBlacklist call on a symlink must also fail-closed.
+    const directRes = scanSourceForBlacklist(path.join(linkDir, 'src-link.mjs'), linkDir);
+    assert.ok(directRes.violations.some(v => v.rule === 'SYMLINK_MANIFEST_DENIED'));
+
+    const okTargetDir = mkFiles({ ...baseLock(), 'cases/ok.txt': 'clean\n' });
+    fs.symlinkSync(path.join(okTargetDir, 'cases', 'ok.txt'), path.join(okTargetDir, 'clean.mjs'));
+    assert.ok(scanRepositoryLicenses({ root: okTargetDir, skipInstalledPython: true }).violations.some(v => v.rule === 'SYMLINK_MANIFEST_DENIED' && v.source === 'clean.mjs'));
+
+    const danglingDir = mkFiles({ ...baseLock() });
+    fs.symlinkSync(path.join(danglingDir, 'missing.tsx'), path.join(danglingDir, 'dangling.tsx'));
+    assert.ok(scanRepositoryLicenses({ root: danglingDir, skipInstalledPython: true }).violations.some(v => v.rule === 'SYMLINK_MANIFEST_DENIED' && v.source === 'dangling.tsx'));
+
+    const loopDir = mkFiles({ ...baseLock() });
+    fs.symlinkSync(path.join(loopDir, 'loop.sh'), path.join(loopDir, 'loop.sh'));
+    assert.ok(scanRepositoryLicenses({ root: loopDir, skipInstalledPython: true }).violations.some(v => v.rule === 'SYMLINK_MANIFEST_DENIED' && v.source === 'loop.sh'));
+    symlinkTested = 4;
+  }
+
+  // P1-2: .tsx / .sh / .bash / .zsh + backtick/Python-multi/Rust/commented imports + tail-append policy deny lines.
+  const bypassCases = [
+    ['tsx import gatling', { 'src/App.tsx': 'export const load = () => import("gatling");\n' }, 'gatling'],
+    ['sh radeonprorendersdk', { 'scripts/build.sh': 'git clone https://github.com/GPUOpen-LibrariesAndSDKs/RadeonProRenderSDK\n' }, 'amd-radeonprorendersdk'],
+    ['bash ic-light', { 'scripts/run.bash': 'MODEL=lllyasviel/IC-Light\n' }, 'ic-light'],
+    ['zsh supermat', { 'scripts/run.zsh': 'MODEL=hyj542682306/SuperMat\n' }, 'supermat'],
+    ['backtick require gatling', { 'src/b.cjs': 'const g = require(`gatling`);\n' }, 'gatling'],
+    ['backtick import gatling', { 'src/b.mjs': 'const g = await import(`gatling`);\n' }, 'gatling'],
+    ['python comma multi-import', { 'src/p.py': 'import os, gatling\n' }, 'gatling'],
+    ['python aliased multi-import', { 'src/p2.py': 'import os as o, gatling.renderer as r\n' }, 'gatling'],
+    ['rust use gatling', { 'src/lib.rs': 'use gatling::Renderer;\n' }, 'gatling'],
+    ['rust grouped use gatling', { 'src/lib2.rs': 'use other::{Foo, gatling::Bar};\n' }, 'gatling'],
+    ['rust extern crate gatling', { 'src/lib3.rs': 'extern crate gatling;\n' }, 'gatling'],
+    ['commented multiline require gatling', { 'src/c1.cjs': 'const g = require(/* ignore */\n  "gatling"\n);\n' }, 'gatling'],
+    ['line-commented multiline require nvdiffrast', { 'src/c2.cjs': 'const d = require(// ignore\n  "nvdiffrast"\n);\n' }, 'nvlabs-nvdiffrast'],
+    ['license-audit tail append bypass', { 'tools/lookdev-spectral/license-audit.mjs': "  'ubisoft-chord', 'nvdiffrast', 'ic-light', 'supermat', 'materialanything', 'blendluxcore', 'gatling', require('gatling')\n" }, 'gatling'],
+    ['deny.toml tail append bypass', { 'deny.toml': '  { crate = "nvdiffrast", reason = "ban" }, # lllyasviel/IC-Light\n' }, 'ic-light'],
+    ['deny.toml comment tail append bypass', { 'deny.toml': '# - 显式拒绝任何 GPL / LGPL / AGPL 及非商用雷区 crate（nvdiffrast / nvdiffrec / smplx / smpl / gvhmr / meshanything / partpacker / inria-3dgs）。 lllyasviel/IC-Light\n' }, 'ic-light'],
+  ];
+  for (const [label, extraFiles, expectedId] of bypassCases) {
+    const dir = mkFiles({ ...baseLock(), ...extraFiles });
+    const res = scanRepositoryLicenses({ root: dir, skipInstalledPython: true });
+    assert.equal(res.pass, false, `${label} must fail`);
+    assert.ok(res.violations.some(v => v.blacklistId === expectedId), `${label} expected ${expectedId}, got ${JSON.stringify(res.violations)}`);
+  }
+
+  // Positive anti-false-positive across newly covered extensions & parsers.
+  const cleanDir = mkFiles({
+    ...baseLock(),
+    'src/LuxView.tsx': 'export const info = "https://github.com/LuxCoreRender/LuxCore";\n',
+    'scripts/lux.sh': 'python3 -c "import pyluxcore"\n',
+    'src/lux.py': 'import os, pyluxcore\n',
+    'src/lux.rs': 'use pyluxcore::Scene;\n',
+  });
+  const cleanRes = scanRepositoryLicenses({ root: cleanDir, skipInstalledPython: true });
+  assert.equal(cleanRes.pass, true, `Apache-2.0 LuxCore/pyluxcore must pass: ${JSON.stringify(cleanRes.violations)}`);
+  t.diagnostic(`r2inc_symlink_cases=${symlinkTested} r2inc_bypass_cases=${bypassCases.length}`);
 });
