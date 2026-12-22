@@ -1327,7 +1327,7 @@ test('flipped normals budget boundary: exact 0.5% (1/200) passes; 1.0% (2/200) f
   console.log('# flipped_boundary_denominator exact_05_pass=1 over_10_fail=1');
 });
 
-test('S-P1-1: explicit NORMAL does not bypass signed-volume or winding-conflict FLIPPED_NORMALS detection', () => {
+test('explicit NORMAL does not bypass signed-volume or winding-conflict FLIPPED_NORMALS detection', () => {
   // 1. Inside-out closed cube: CW winding + inward explicit NORMALs matching CW faces.
   const insideOut = cubeGeometry({ invertWinding: true });
   insideOut.nrm = insideOut.nrm.map(v => -v);
@@ -1363,7 +1363,7 @@ test('S-P1-1: explicit NORMAL does not bypass signed-volume or winding-conflict 
   console.log('# p1_1_winding_nrm_denominator negative=3');
 });
 
-test('S-P1-2: degenerate triangles in mode=4 cannot mask open hole boundary edges', () => {
+test('degenerate triangles in mode=4 cannot mask open hole boundary edges', () => {
   // Open cube missing face 0 (+Z at z=0.5), perimeter vertices: (-0.5,0,0.5), (0.5,0,0.5), (0.5,1,0.5), (-0.5,1,0.5).
   const holeDegen = cubeGeometry({ omitFace: 0 });
   const base = holeDegen.pos.length / 3;
@@ -1383,11 +1383,11 @@ test('S-P1-2: degenerate triangles in mode=4 cannot mask open hole boundary edge
 
   // Variant: distinct vertex indices forming collinear zero-area triangles along all 4 hole edges.
   const holeCollinear = cubeGeometry({ omitFace: 0 });
-  const base2 = holeCollinear.pos.length / 3;
+  const vertBase = holeCollinear.pos.length / 3;
   for (let i = 0; i < 4; i++) {
     const pA = ring[i], pB = ring[(i + 1) % 4];
     const pMid = [(pA[0] + pB[0]) / 2, (pA[1] + pB[1]) / 2, (pA[2] + pB[2]) / 2];
-    const b = base2 + i * 3;
+    const b = vertBase + i * 3;
     holeCollinear.pos.push(...pA, ...pB, ...pMid);
     holeCollinear.nrm.push(0, 0, 1, 0, 0, 1, 0, 0, 1);
     holeCollinear.idx.push(b, b + 1, b + 2);
@@ -1401,7 +1401,7 @@ test('S-P1-2: degenerate triangles in mode=4 cannot mask open hole boundary edge
   console.log('# p1_2_degen_mask_denominator negative=2');
 });
 
-test('S-P1-3: ground contact ignores unreferenced and degenerate-only vertices in POSITION', () => {
+test('ground contact ignores unreferenced and degenerate-only vertices in POSITION', () => {
   // 1. Cube floating at y=5m + unreferenced (0, 0, 0) decoy vertex in POSITION buffer.
   const floatUnref = cubeGeometry();
   for (let i = 1; i < floatUnref.pos.length; i += 3) floatUnref.pos[i] += 5;
@@ -1430,7 +1430,7 @@ test('S-P1-3: ground contact ignores unreferenced and degenerate-only vertices i
   console.log('# p1_3_ground_ref_denominator negative=2');
 });
 
-test('S-P1-4: allows in-root ..foo.glb while rejecting escape, symlink, directory, and oversized files via fd-bounded read', () => {
+test('allows in-root ..foo.glb while rejecting escape, symlink, directory, and oversized files via fd-bounded read', () => {
   const validBuf = buildGlbFromMesh([cubeGeometry()]);
   // Positive: in-root filename starting with ".." must pass!
   const dotdotFile = writeTmp('..foo.glb', validBuf);
@@ -1476,7 +1476,7 @@ test('S-P1-4: allows in-root ..foo.glb while rejecting escape, symlink, director
   console.log(`# p1_4_path_fd_denominator positive=1 negative=${symOk ? 6 : 4}`);
 });
 
-test('Codex-P1-A: referenced mesh with non-array primitives or non-object mesh fails closed alongside valid mesh', () => {
+test('referenced mesh with non-array primitives or non-object mesh fails closed alongside valid mesh', () => {
   const base = buildGlbFromMesh([cubeGeometry()]);
   const jLen = base.readUInt32LE(12);
   const bin = base.subarray(20 + jLen + 8);
@@ -1502,7 +1502,7 @@ test('Codex-P1-A: referenced mesh with non-array primitives or non-object mesh f
   console.log(`# codex_p1a_mesh_prims_denominator negative=${cases.length}`);
 });
 
-test('Codex-P1-B: non-array top-level accessors, bufferViews, buffers, and meshes fail closed', () => {
+test('non-array top-level accessors, bufferViews, buffers, and meshes fail closed', () => {
   const base = buildGlbFromMesh([cubeGeometry()]);
   const jLen = base.readUInt32LE(12);
   const bin = base.subarray(20 + jLen + 8);
@@ -1528,7 +1528,7 @@ test('Codex-P1-B: non-array top-level accessors, bufferViews, buffers, and meshe
   console.log(`# codex_p1b_container_arrays_denominator negative=${cases.length}`);
 });
 
-test('Codex-P1-C: explicit null/non-safe-integer byteOffset and numeric fields fail closed; omitted/0 pass', () => {
+test('explicit null/non-safe-integer byteOffset and numeric fields fail closed; omitted/0 pass', () => {
   const base = buildGlbFromMesh([cubeGeometry()]);
   const jLen = base.readUInt32LE(12);
   const bin = base.subarray(20 + jLen + 8);
@@ -1628,5 +1628,105 @@ test('Codex-P1-C: explicit null/non-safe-integer byteOffset and numeric fields f
     assert.equal(res.pass, false, `${label} unexpectedly passed`);
     assert.ok(res.failures.includes(code), `${label} expected ${code}, got ${JSON.stringify(res.failures)}`);
   }
-  console.log(`# codex_p1c_byteoffset_denominator positive=2 negative=${badOffsets.length * 2 + 2 + nullFieldCases.length}`);
+  console.log(`# byteoffset_numeric_denominator positive=2 negative=${badOffsets.length * 2 + 2 + nullFieldCases.length}`);
+});
+
+test('extreme finite scale overflow fails closed (1e104 volume and 1e160 cross product)', () => {
+  for (const s of [1e104, 1e160]) {
+    const file = writeTmp(`scale-overflow-${s}.glb`, buildGlbFromMesh([cubeGeometry()], { nodeTransforms: [{ scale: [s, s, s] }] }));
+    const res = gateInspectGlb(file, 'web_hero');
+    negCount++;
+    assertCompactAndSchema(res, schema);
+    assert.equal(res.pass, false, `scale=${s} unexpectedly passed: ${JSON.stringify(res)}`);
+    assert.ok(res.failures.includes('NON_FINITE_POSITION'), `scale=${s} expected NON_FINITE_POSITION, got ${JSON.stringify(res.failures)}`);
+  }
+  // Finite matrix det (1e306) with 10x mesh vertices so only signedVolume overflows to Infinity.
+  const bigCube = cubeGeometry();
+  bigCube.pos = bigCube.pos.map(v => v * 10);
+  const rVol = gateInspectGlb(writeTmp('scale-overflow-vol-only.glb', buildGlbFromMesh([bigCube], { nodeTransforms: [{ scale: [1e102, 1e102, 1e102] }] })), 'web_hero');
+  negCount++;
+  assertCompactAndSchema(rVol, schema);
+  assert.equal(rVol.pass, false, `volume-only overflow unexpectedly passed: ${JSON.stringify(rVol)}`);
+  assert.ok(rVol.failures.includes('NON_FINITE_POSITION'), `volume-only overflow got ${JSON.stringify(rVol.failures)}`);
+  console.log('# scale_overflow_denominator negative=3');
+});
+
+test('empty mesh primitives array fails closed with INVALID_MESH', () => {
+  const base = buildGlbFromMesh([cubeGeometry()]);
+  const jLen = base.readUInt32LE(12);
+  const bin = base.subarray(20 + jLen + 8);
+  const g = JSON.parse(base.subarray(20, 20 + jLen).toString('utf8'));
+  g.meshes.push({ primitives: [] });
+  g.nodes.push({ mesh: 1 });
+  g.scenes[0].nodes.push(1);
+  const res = gateInspectGlb(writeTmp('empty-primitives.glb', packGlb(g, bin)), 'web_hero');
+  negCount++;
+  assertCompactAndSchema(res, schema);
+  assert.equal(res.pass, false);
+  assert.ok(res.failures.includes('INVALID_MESH'), `expected INVALID_MESH, got ${JSON.stringify(res.failures)}`);
+  console.log('# empty_primitives_denominator negative=1');
+});
+
+test('unnormalized integer NORMAL accessors fail closed across BYTE/UBYTE/SHORT/USHORT', () => {
+  const cases = [
+    [5120, Int8Array, 'byte', 127],
+    [5121, Uint8Array, 'ubyte', 255],
+    [5122, Int16Array, 'short', 32767],
+    [5123, Uint16Array, 'ushort', 65535],
+  ];
+  for (const [ct, Arr, label, maxVal] of cases) {
+    const geo = cubeGeometry();
+    const raw = Arr.from(geo.nrm.map(v => ct === 5121 || ct === 5123 ? Math.round((v * 0.5 + 0.5) * maxVal) : Math.round(v * maxVal)));
+    const file = writeTmp(`unnorm-nrm-${label}.glb`, buildRawGlbWithCustomPrims(({ addAcc }) => {
+      const pos = addAcc(Buffer.from(new Float32Array(geo.pos).buffer), 34962, { componentType: 5126, count: geo.pos.length / 3, type: 'VEC3' });
+      const nrm = addAcc(Buffer.from(raw.buffer), 34962, { componentType: ct, count: geo.nrm.length / 3, type: 'VEC3' });
+      const idx = addAcc(Buffer.from(new Uint16Array(geo.idx).buffer), 34963, { componentType: 5123, count: geo.idx.length, type: 'SCALAR' });
+      return [{ attributes: { POSITION: pos, NORMAL: nrm }, indices: idx, material: 0 }];
+    }));
+    const res = gateInspectGlb(file, 'web_hero');
+    negCount++;
+    assertCompactAndSchema(res, schema);
+    assert.equal(res.pass, false, `unnormalized ${label} NORMAL passed: ${JSON.stringify(res)}`);
+    assert.ok(res.failures.includes('INVALID_NORMAL_ACCESSOR'), `${label} got ${JSON.stringify(res.failures)}`);
+  }
+  console.log(`# unnormalized_normal_denominator negative=${cases.length}`);
+});
+
+test('TRS vector length/finite checks and affine 16-element matrix validation', () => {
+  const base = buildGlbFromMesh([cubeGeometry()]);
+  const jLen = base.readUInt32LE(12);
+  const bin = base.subarray(20 + jLen + 8);
+  const mut = (fn, name) => {
+    const g = JSON.parse(base.subarray(20, 20 + jLen).toString('utf8'));
+    fn(g);
+    return writeTmp(name, packGlb(g, bin));
+  };
+  const rOk = gateInspectGlb(mut(g => {
+    g.nodes[0] = { mesh: 0, matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 2, 0, -1, 1] };
+  }, 'valid-affine-matrix.glb'), 'web_hero');
+  posCount++;
+  assertCompactAndSchema(rOk, schema);
+  assert.equal(rOk.pass, true, `valid affine matrix failed: ${JSON.stringify(rOk)}`);
+
+  const badNodes = [
+    ['trans-short', n => { n.translation = [1]; }],
+    ['rot-short', n => { n.rotation = [0, 0, 1]; }],
+    ['rot-zero', n => { n.rotation = [0, 0, 0, 0]; }],
+    ['scale-short', n => { n.scale = [2]; }],
+    ['scale-null', n => { n.scale = [1, null, 1]; }],
+    ['mat-m15', n => { n.matrix = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2]; }],
+    ['mat-m3', n => { n.matrix = [1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]; }],
+    ['mat-m7', n => { n.matrix = [1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1]; }],
+    ['mat-m11', n => { n.matrix = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1]; }],
+    ['mat-len15', n => { n.matrix = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0]; }],
+    ['mat-null', n => { n.matrix = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, null, 0, 0, 1]; }],
+  ];
+  for (const [label, fn] of badNodes) {
+    const res = gateInspectGlb(mut(g => fn(g.nodes[0]), `bad-node-${label}.glb`), 'web_hero');
+    negCount++;
+    assertCompactAndSchema(res, schema);
+    assert.equal(res.pass, false, `${label} unexpectedly passed: ${JSON.stringify(res)}`);
+    assert.ok(res.failures.includes('INVALID_SCENE_GRAPH'), `${label} expected INVALID_SCENE_GRAPH, got ${JSON.stringify(res.failures)}`);
+  }
+  console.log(`# trs_matrix_denominator positive=1 negative=${badNodes.length}`);
 });

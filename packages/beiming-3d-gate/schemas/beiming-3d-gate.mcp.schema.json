@@ -91,7 +91,7 @@
     },
     {
       "name": "gate_inspect_webgpu_scene",
-      "description": "Headless system Chromium CDP inspection for live WebGPU scenes (Slice 1B contract placeholder). Zero Playwright dependency; returns the same compact gateResult shape.",
+      "description": "Headless system Chromium CDP inspection for live WebGPU scenes. Zero Playwright dependency; returns the same compact gateResult shape.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
