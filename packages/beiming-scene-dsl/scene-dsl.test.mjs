@@ -1,0 +1,399 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import {
+  IR_BLOCKS,
+  MAX_IR_TOKENS,
+  SCHEMA_PATH,
+  SCHEMA_URL,
+  SceneDslError,
+  applyJsonPatch,
+  compileSceneToTsl,
+  computeSnapshotId,
+  createSceneStore,
+  estimateTokens,
+  kelvinToHex,
+  sceneCreate,
+  sceneGet,
+  scenePatch,
+  sceneRollback,
+  validateSceneIr,
+} from './index.mjs';
+
+function makeBaseIr() {
+  return {
+    space_lighting: {
+      gi_lightmap_uri: 'assets/lightmaps/hall_gi.exr',
+      exposure: 1.15,
+      ambient_kelvin: 5600,
+      key_lights: [
+        { id: 'key_main', color_hex: '#fff2dc', intensity: 4.5, position: [6, 9, 5] },
+        { id: 'rim_cool', color_hex: '#7eb6ff', intensity: 1.8, position: [-5, 4, -6] },
+      ],
+      fog: { color_hex: '#0c1824', density: 0.018 },
+    },
+    hero_character: {
+      glb_uri: 'assets/characters/hero.glb',
+      gnm_expressions: { smile: 0.25, brow_up: 0.1, blink_l: 0 },
+      breathing_hz: 0.28,
+      gaze_target: [0, 1.55, 3.2],
+      sss_skin: { scatter_color_hex: '#ff9678', thickness: 0.45, subsurface_scale: 0.85 },
+    },
+    water_caustics: {
+      enabled: true,
+      grid_size: 256,
+      wave_speed: 1.2,
+      damping: 0.96,
+      caustic_intensity: 1.65,
+      caustic_kelvin: 6800,
+      receive_mask_targets: ['pool_floor', 'pillar_base'],
+    },
+    kun_volume_ribbons: {
+      enabled: true,
+      particle_count: 16384,
+      curl_freq: 0.45,
+      curl_amp: 2.1,
+      spline_points: [[-8, 3, -4], [-2, 6, -1], [3, 4, 2], [9, 7, 5]],
+      volume_glow: { color_hex: '#4dd8ff', opacity: 0.72, density: 1.4 },
+    },
+  };
+}
+
+function extractSection(tsl, block) {
+  const start = `// BEGIN:${block}`;
+  const end = `// END:${block}`;
+  const i = tsl.indexOf(start);
+  const j = tsl.indexOf(end);
+  assert.ok(i >= 0 && j > i, `missing TSL section markers for ${block}`);
+  return tsl.slice(i, j + end.length);
+}
+
+describe('beiming-scene-dsl schema & token budget', () => {
+  it('exports valid Windows-safe schema URL/path and stays strictly <= 1200 tokens', () => {
+    assert.equal(SCHEMA_URL, pathToFileURL(SCHEMA_PATH).href);
+    const schema = JSON.parse(fs.readFileSync(SCHEMA_PATH, 'utf8'));
+    assert.deepEqual(schema.required, IR_BLOCKS);
+    assert.equal(schema.additionalProperties, false);
+    const ir = makeBaseIr();
+    const res = validateSceneIr(ir);
+    const tokens = estimateTokens(JSON.stringify(ir));
+    assert.equal(tokens, Math.ceil(JSON.stringify(ir).length / 3.5));
+    assert.equal(res.tokens, tokens);
+    assert.ok(tokens <= MAX_IR_TOKENS, `IR tokens ${tokens} exceeded ${MAX_IR_TOKENS}`);
+    console.log(`# ir_tokens=${tokens}/${MAX_IR_TOKENS} bytes=${res.bytes}`);
+
+    const bloated = makeBaseIr();
+    bloated.hero_character.gnm_expressions = {};
+    for (let i = 0; i < 64; i++) bloated.hero_character.gnm_expressions[`long_expression_channel_name_exceeding_budget_${String(i).padStart(2, '0')}`] = 0.5;
+    bloated.water_caustics.receive_mask_targets = Array.from({ length: 64 }, (_, i) => `receive_mask_surface_target_name_${String(i).padStart(2, '0')}`);
+    assert.throws(() => validateSceneIr(bloated), { name: 'SceneDslError', code: 'IR_TOKEN_BUDGET' });
+  });
+
+  it('compiles deterministic valid Three.js r188 TSL ES module', () => {
+    const irA = makeBaseIr();
+    const irB = makeBaseIr();
+    irB.hero_character.gnm_expressions = { blink_l: 0, smile: 0.25, brow_up: 0.1 };
+    const tslA = compileSceneToTsl(irA);
+    const tslB = compileSceneToTsl(irB);
+    assert.equal(tslA, tslB);
+    assert.equal(computeSnapshotId(irA), computeSnapshotId(irB));
+    for (const token of [
+      "import * as THREE from 'three/webgpu';",
+      "import { color, float, uniform, vec3, Fn } from 'three/tsl';",
+      'export function buildSpaceLighting(scene)',
+      'export function buildHeroCharacter(scene)',
+      'export function buildWaterCaustics(scene)',
+      'export function buildKunVolumeRibbons(scene)',
+      'export function createSceneGraph(scene, renderer)',
+      'new THREE.MeshSSSNodeMaterial()',
+      'new THREE.VolumeNodeMaterial()',
+    ]) {
+      assert.ok(tslA.includes(token), `missing expected TSL token: ${token}`);
+    }
+    const syntax = spawnSync(process.execPath, ['--input-type=module', '--check'], {
+      input: tslA,
+      encoding: 'utf8',
+    });
+    assert.equal(syntax.status, 0, `generated TSL failed ES module syntax check: ${syntax.stderr}`);
+    assert.match(kelvinToHex(2800), /^#[0-9a-f]{6}$/);
+    assert.match(kelvinToHex(6500), /^#[0-9a-f]{6}$/);
+    assert.match(kelvinToHex(12000), /^#[0-9a-f]{6}$/);
+    assert.notEqual(kelvinToHex(2800), kelvinToHex(12000));
+  });
+});
+
+describe('beiming-scene-dsl 10 consecutive edits & atomic rollback', () => {
+  it('preserves byte-identical untouched blocks across 10 patches and rolls back cleanly', () => {
+    const store = createSceneStore();
+    const history = [store.sceneCreate(makeBaseIr())];
+    const edits = [
+      ['hero_character', [{ op: 'replace', path: '/hero_character/breathing_hz', value: 0.34 }]],
+      ['water_caustics', [{ op: 'replace', path: '/water_caustics/caustic_kelvin', value: 7400 }]],
+      ['kun_volume_ribbons', [{ op: 'replace', path: '/kun_volume_ribbons/particle_count', value: 32768 }]],
+      ['space_lighting', [{ op: 'replace', path: '/space_lighting/key_lights/0/intensity', value: 5.2 }]],
+      ['hero_character', [{ op: 'replace', path: '/hero_character/gaze_target', value: [0.4, 1.62, 2.8] }]],
+      ['space_lighting', [{ op: 'replace', path: '/space_lighting/fog/density', value: 0.025 }]],
+      ['water_caustics', [{ op: 'replace', path: '/water_caustics/wave_speed', value: 1.6 }]],
+      ['kun_volume_ribbons', [{ op: 'replace', path: '/kun_volume_ribbons/curl_amp', value: 3.0 }]],
+      ['hero_character', [{ op: 'add', path: '/hero_character/gnm_expressions/jaw_open', value: 0.15 }]],
+      ['space_lighting', [{ op: 'replace', path: '/space_lighting/exposure', value: 1.35 }]],
+    ];
+    assert.equal(edits.length, 10);
+
+    for (let i = 0; i < edits.length; i++) {
+      const [changedBlock, patch] = edits[i];
+      const prev = history[i];
+      const next = store.scenePatch(prev.snapshot_id, patch);
+      assert.notEqual(next.snapshot_id, prev.snapshot_id);
+      assert.equal(next.parent_id, prev.snapshot_id);
+      for (const block of IR_BLOCKS) {
+        if (block === changedBlock) {
+          assert.notEqual(JSON.stringify(next.ir[block]), JSON.stringify(prev.ir[block]));
+          assert.notEqual(extractSection(next.tsl, block), extractSection(prev.tsl, block));
+        } else {
+          assert.equal(JSON.stringify(next.ir[block]), JSON.stringify(prev.ir[block]));
+          assert.equal(extractSection(next.tsl, block), extractSection(prev.tsl, block));
+        }
+      }
+      history.push(next);
+
+      if (i === 4) {
+        const snap5 = next;
+        assert.throws(() => store.scenePatch(snap5.snapshot_id, [
+          { op: 'replace', path: '/hero_character/breathing_hz', value: 0.9 },
+          { op: 'replace', path: '/water_caustics/caustic_kelvin', value: 500 },
+        ]), SceneDslError);
+        assert.equal(store.getCurrentSnapshotId(), snap5.snapshot_id);
+        const reloaded5 = store.sceneGet(snap5.snapshot_id);
+        assert.equal(JSON.stringify(reloaded5.ir), JSON.stringify(snap5.ir));
+        assert.equal(reloaded5.tsl, snap5.tsl);
+      }
+    }
+
+    // Mutating returned IR must never corrupt store snapshots
+    const mutated = store.sceneGet(history[3].snapshot_id);
+    mutated.ir.space_lighting.exposure = 99;
+    assert.equal(store.sceneGet(history[3].snapshot_id).ir.space_lighting.exposure, 1.15);
+
+    const rb3 = store.sceneRollback(history[3].snapshot_id);
+    assert.equal(rb3.snapshot_id, history[3].snapshot_id);
+    assert.equal(rb3.tsl, history[3].tsl);
+    assert.equal(JSON.stringify(rb3.ir), JSON.stringify(history[3].ir));
+    assert.equal(store.getCurrentSnapshotId(), history[3].snapshot_id);
+
+    const rb0 = store.sceneRollback(history[0].snapshot_id);
+    assert.equal(rb0.snapshot_id, history[0].snapshot_id);
+    assert.equal(rb0.tsl, history[0].tsl);
+    assert.equal(JSON.stringify(rb0.ir), JSON.stringify(history[0].ir));
+    assert.equal(store.listSnapshots().length, 11);
+  });
+
+  it('supports default singleton store API and RFC 6902 move/copy/remove/test ops', () => {
+    const s0 = sceneCreate(makeBaseIr());
+    const s1 = scenePatch(s0.snapshot_id, [
+      { op: 'test', path: '/space_lighting/exposure', value: 1.15 },
+      { op: 'add', path: '/water_caustics/receive_mask_targets/-', value: 'step_stone' },
+      { op: 'copy', path: '/hero_character/gnm_expressions/smile_copy', from: '/hero_character/gnm_expressions/smile' },
+      { op: 'move', path: '/water_caustics/receive_mask_targets/0', from: '/water_caustics/receive_mask_targets/2' },
+      { op: 'remove', path: '/hero_character/gnm_expressions/blink_l' },
+    ]);
+    assert.equal(s1.ir.water_caustics.receive_mask_targets[0], 'step_stone');
+    assert.equal(s1.ir.hero_character.gnm_expressions.smile_copy, 0.25);
+    assert.equal('blink_l' in s1.ir.hero_character.gnm_expressions, false);
+    assert.equal(sceneGet(s0.snapshot_id).ir.water_caustics.receive_mask_targets.length, 2);
+    assert.equal(sceneRollback(s0.snapshot_id).tsl, s0.tsl);
+    assert.throws(() => applyJsonPatch(makeBaseIr(), [
+      { op: 'move', path: '/space_lighting/fog/density', from: '/space_lighting/fog' },
+    ]), SceneDslError);
+  });
+
+  it('allows disabled kun_volume_ribbons with empty spline_points and rejects enabled < 2', () => {
+    const ir = makeBaseIr();
+    ir.kun_volume_ribbons.enabled = false;
+    ir.kun_volume_ribbons.spline_points = [];
+    assert.ok(validateSceneIr(ir).tokens <= MAX_IR_TOKENS);
+    ir.kun_volume_ribbons.enabled = true;
+    ir.kun_volume_ribbons.spline_points = [[0, 0, 0]];
+    assert.throws(() => validateSceneIr(ir), SceneDslError);
+  });
+});
+
+describe('beiming-scene-dsl 7-class fail-closed negative gates', () => {
+  it('class 1: rejects missing required blocks and unknown fields', () => {
+    const missing = makeBaseIr();
+    delete missing.water_caustics;
+    assert.throws(() => validateSceneIr(missing), { name: 'SceneDslError', code: 'IR_MISSING_KEY' });
+
+    const extra = makeBaseIr();
+    extra.unknown_block = {};
+    assert.throws(() => validateSceneIr(extra), { name: 'SceneDslError', code: 'IR_UNKNOWN_KEY' });
+
+    const extraNested = makeBaseIr();
+    extraNested.space_lighting.fog.secret = 1;
+    assert.throws(() => validateSceneIr(extraNested), { name: 'SceneDslError', code: 'IR_UNKNOWN_KEY' });
+
+    const store = createSceneStore();
+    const s0 = store.sceneCreate(makeBaseIr());
+    assert.throws(() => store.scenePatch(s0.snapshot_id, [
+      { op: 'add', path: '/space_lighting/unexpected', value: true },
+    ]), { code: 'IR_UNKNOWN_KEY' });
+  });
+
+  it('class 2: rejects out-of-range, fractional-int, NaN, and Infinity numbers', () => {
+    const cases = [
+      (ir) => { ir.kun_volume_ribbons.particle_count = -1; },
+      (ir) => { ir.kun_volume_ribbons.particle_count = 10.5; },
+      (ir) => { ir.space_lighting.exposure = Number.NaN; },
+      (ir) => { ir.space_lighting.exposure = Number.POSITIVE_INFINITY; },
+      (ir) => { ir.hero_character.breathing_hz = Number.NEGATIVE_INFINITY; },
+      (ir) => { ir.space_lighting.ambient_kelvin = 500; },
+      (ir) => { ir.water_caustics.caustic_kelvin = 30000; },
+      (ir) => { ir.water_caustics.damping = 1.2; },
+      (ir) => { ir.hero_character.gaze_target = [0, 1]; },
+    ];
+    for (const mutate of cases) {
+      const ir = makeBaseIr();
+      mutate(ir);
+      assert.throws(() => validateSceneIr(ir), SceneDslError);
+    }
+    assert.throws(() => kelvinToHex(Number.NaN), SceneDslError);
+  });
+
+  it('class 3: blocks RFC 6902 prototype pollution paths and payload keys', () => {
+    const store = createSceneStore();
+    const s0 = store.sceneCreate(makeBaseIr());
+    for (const p of ['/__proto__/polluted', '/constructor/prototype', '/space_lighting/__proto__/x', '/hero_character/gnm_expressions/constructor']) {
+      assert.throws(() => store.scenePatch(s0.snapshot_id, [
+        { op: 'add', path: p, value: true },
+      ]), { name: 'SceneDslError', code: 'PROTO_POLLUTION' });
+    }
+    assert.throws(() => store.scenePatch(s0.snapshot_id, [
+      { op: 'add', path: '/space_lighting/~2bad', value: true },
+    ]), { name: 'SceneDslError', code: 'PATCH_PATH' });
+    const payload = JSON.parse('{"__proto__":{"polluted":true}}');
+    assert.throws(() => store.scenePatch(s0.snapshot_id, [
+      { op: 'replace', path: '/hero_character/gnm_expressions', value: payload },
+    ]), { code: 'PROTO_POLLUTION' });
+    assert.equal(({}).polluted, undefined);
+  });
+
+  it('class 4: blocks JS code injection and path traversal in strings', () => {
+    const injections = [
+      (ir) => { ir.space_lighting.gi_lightmap_uri = 'assets/a");process.exit(1);//.exr'; },
+      (ir) => { ir.hero_character.glb_uri = 'assets/${globalThis}.glb'; },
+      (ir) => { ir.hero_character.glb_uri = 'javascript:alert(1)'; },
+      (ir) => { ir.hero_character.glb_uri = '../secrets/hero.glb'; },
+      (ir) => { ir.hero_character.glb_uri = 'assets/hero\u2028.glb'; },
+      (ir) => { ir.space_lighting.key_lights[0].id = 'k`;evil()'; },
+      (ir) => { ir.space_lighting.fog.color_hex = '#000000;alert(1)'; },
+      (ir) => { ir.water_caustics.receive_mask_targets = ['ok', 'bad</script>']; },
+      (ir) => { ir.hero_character.gnm_expressions = { 'bad"key': 0.5 }; },
+    ];
+    for (const mutate of injections) {
+      const ir = makeBaseIr();
+      mutate(ir);
+      assert.throws(() => compileSceneToTsl(ir), SceneDslError);
+    }
+  });
+
+  it('class 5: rejects unknown, malformed, and path-escaping snapshot_id', () => {
+    const store = createSceneStore();
+    store.sceneCreate(makeBaseIr());
+    const badIds = [
+      '',
+      'snap_missing',
+      '../../etc/passwd',
+      `snap_${'0'.repeat(64)}`,
+      null,
+    ];
+    for (const id of badIds) {
+      assert.throws(() => store.sceneRollback(id), SceneDslError);
+      assert.throws(() => store.scenePatch(id, [{ op: 'replace', path: '/space_lighting/exposure', value: 2 }]), SceneDslError);
+      assert.throws(() => store.sceneGet(id), SceneDslError);
+    }
+  });
+
+  it('class 6: rolls back compound patch atomically when a later op fails', () => {
+    const store = createSceneStore();
+    const s0 = store.sceneCreate(makeBaseIr());
+    const before = store.sceneGet(s0.snapshot_id);
+    assert.throws(() => store.scenePatch(s0.snapshot_id, [
+      { op: 'replace', path: '/space_lighting/exposure', value: 2.5 },
+      { op: 'replace', path: '/hero_character/breathing_hz', value: 0.7 },
+      { op: 'test', path: '/water_caustics/grid_size', value: 999 },
+    ]), { code: 'PATCH_TEST_FAILED' });
+    assert.throws(() => store.scenePatch(s0.snapshot_id, [
+      { op: 'replace', path: '/space_lighting/exposure', value: 2.5 },
+      { op: 'remove', path: '/space_lighting/does_not_exist' },
+    ]), { code: 'PATCH_PATH' });
+    assert.equal(store.getCurrentSnapshotId(), s0.snapshot_id);
+    assert.equal(JSON.stringify(store.sceneGet(s0.snapshot_id).ir), JSON.stringify(before.ir));
+    assert.equal(store.listSnapshots().length, 1);
+  });
+
+  it('class 7: rejects empty/non-array patches and invalid/corrupt persistent stores', () => {
+    const store = createSceneStore();
+    const s0 = store.sceneCreate(makeBaseIr());
+    for (const badPatch of [[], null, {}, 'replace', 42, [{ op: 'bogus', path: '/space_lighting/exposure', value: 1 }]]) {
+      assert.throws(() => store.scenePatch(s0.snapshot_id, badPatch), SceneDslError);
+    }
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-scene-dsl-neg-'));
+    try {
+      const blockingFile = path.join(tmp, 'not-a-dir');
+      fs.writeFileSync(blockingFile, 'x', 'utf8');
+      assert.throws(() => createSceneStore({ persistDir: blockingFile }), { code: 'STORE_IO' });
+      assert.throws(() => createSceneStore({ persistDir: '' }), { code: 'STORE_CONFIG' });
+
+      const dir = path.join(tmp, 'store');
+      const pstore = createSceneStore({ persistDir: dir });
+      const ps0 = pstore.sceneCreate(makeBaseIr());
+      const snapFile = path.join(dir, `${ps0.snapshot_id}.json`);
+      const original = JSON.parse(fs.readFileSync(snapFile, 'utf8'));
+
+      // Tamper checksum
+      original.ir.space_lighting.exposure = 9.9;
+      fs.writeFileSync(snapFile, JSON.stringify(original), 'utf8');
+      assert.throws(() => createSceneStore({ persistDir: dir }).sceneGet(ps0.snapshot_id), { code: 'SNAP_CORRUPT' });
+
+      // Corrupt JSON syntax
+      fs.writeFileSync(snapFile, '{broken', 'utf8');
+      assert.throws(() => createSceneStore({ persistDir: dir }).sceneRollback(ps0.snapshot_id), { code: 'SNAP_CORRUPT' });
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('beiming-scene-dsl concurrent persistence stability', () => {
+  it('survives 5-round concurrent patch/read/rollback with zero corruption', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-scene-dsl-stress-'));
+    try {
+      const dir = path.join(tmp, 'snapshots');
+      const writer = createSceneStore({ persistDir: dir });
+      const base = writer.sceneCreate(makeBaseIr());
+      for (let round = 0; round < 5; round++) {
+        const results = await Promise.all(Array.from({ length: 8 }, async (_, idx) => {
+          const s = createSceneStore({ persistDir: dir });
+          const next = s.scenePatch(base.snapshot_id, [
+            { op: 'replace', path: '/space_lighting/exposure', value: Number((1 + round * 0.2 + idx * 0.01).toFixed(4)) },
+          ]);
+          const fetched = createSceneStore({ persistDir: dir }).sceneGet(next.snapshot_id);
+          assert.equal(fetched.tsl, next.tsl);
+          return next.snapshot_id;
+        }));
+        assert.equal(new Set(results).size, 8);
+        assert.equal(writer.sceneRollback(base.snapshot_id).tsl, base.tsl);
+      }
+      console.log('# stress_rounds=5/5 concurrent_ops=40');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});

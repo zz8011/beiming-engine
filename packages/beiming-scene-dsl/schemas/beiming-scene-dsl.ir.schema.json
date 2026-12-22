@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://beiming.engine/schemas/beiming-scene-dsl.ir.schema.json",
+  "title": "Beiming Declarative Scene IR v1",
+  "description": "Compact <=1200-token 4-block declarative scene IR compiled to Three.js r188 TSL.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "space_lighting",
+    "hero_character",
+    "water_caustics",
+    "kun_volume_ribbons"
+  ],
+  "$defs": {
+    "hexColor": {
+      "type": "string",
+      "pattern": "^#[0-9a-fA-F]{6}$"
+    },
+    "vec3": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "number", "minimum": -10000, "maximum": 10000 },
+        { "type": "number", "minimum": -10000, "maximum": 10000 },
+        { "type": "number", "minimum": -10000, "maximum": 10000 }
+      ],
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "safeUri": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^(?:https?://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/[A-Za-z0-9._~/-]*|/?[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)$"
+    },
+    "safeId": {
+      "type": "string",
+      "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,47}$"
+    }
+  },
+  "properties": {
+    "space_lighting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["gi_lightmap_uri", "exposure", "ambient_kelvin", "key_lights", "fog"],
+      "properties": {
+        "gi_lightmap_uri": { "$ref": "#/$defs/safeUri" },
+        "exposure": { "type": "number", "minimum": 0, "maximum": 16 },
+        "ambient_kelvin": { "type": "number", "minimum": 1000, "maximum": 20000 },
+        "key_lights": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "color_hex", "intensity", "position"],
+            "properties": {
+              "id": { "$ref": "#/$defs/safeId" },
+              "color_hex": { "$ref": "#/$defs/hexColor" },
+              "intensity": { "type": "number", "minimum": 0, "maximum": 1000 },
+              "position": { "$ref": "#/$defs/vec3" }
+            }
+          }
+        },
+        "fog": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["color_hex", "density"],
+          "properties": {
+            "color_hex": { "$ref": "#/$defs/hexColor" },
+            "density": { "type": "number", "minimum": 0, "maximum": 10 }
+          }
+        }
+      }
+    },
+    "hero_character": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["glb_uri", "gnm_expressions", "breathing_hz", "gaze_target", "sss_skin"],
+      "properties": {
+        "glb_uri": { "$ref": "#/$defs/safeUri" },
+        "gnm_expressions": {
+          "type": "object",
+          "maxProperties": 64,
+          "propertyNames": { "pattern": "^[a-zA-Z][a-zA-Z0-9_.-]{0,47}$" },
+          "additionalProperties": { "type": "number", "minimum": 0, "maximum": 1 }
+        },
+        "breathing_hz": { "type": "number", "minimum": 0, "maximum": 5 },
+        "gaze_target": { "$ref": "#/$defs/vec3" },
+        "sss_skin": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scatter_color_hex", "thickness", "subsurface_scale"],
+          "properties": {
+            "scatter_color_hex": { "$ref": "#/$defs/hexColor" },
+            "thickness": { "type": "number", "minimum": 0, "maximum": 10 },
+            "subsurface_scale": { "type": "number", "minimum": 0, "maximum": 10 }
+          }
+        }
+      }
+    },
+    "water_caustics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "grid_size", "wave_speed", "damping", "caustic_intensity", "caustic_kelvin", "receive_mask_targets"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "grid_size": { "type": "integer", "minimum": 8, "maximum": 1024 },
+        "wave_speed": { "type": "number", "minimum": 0, "maximum": 20 },
+        "damping": { "type": "number", "minimum": 0, "maximum": 1 },
+        "caustic_intensity": { "type": "number", "minimum": 0, "maximum": 20 },
+        "caustic_kelvin": { "type": "number", "minimum": 1000, "maximum": 20000 },
+        "receive_mask_targets": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,63}$" }
+        }
+      }
+    },
+    "kun_volume_ribbons": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "particle_count", "curl_freq", "curl_amp", "spline_points", "volume_glow"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "particle_count": { "type": "integer", "minimum": 0, "maximum": 200000 },
+        "curl_freq": { "type": "number", "minimum": 0, "maximum": 50 },
+        "curl_amp": { "type": "number", "minimum": 0, "maximum": 100 },
+        "spline_points": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/vec3" }
+        },
+        "volume_glow": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["color_hex", "opacity", "density"],
+          "properties": {
+            "color_hex": { "$ref": "#/$defs/hexColor" },
+            "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+            "density": { "type": "number", "minimum": 0, "maximum": 10 }
+          }
+        }
+      }
+    }
+  }
+}
