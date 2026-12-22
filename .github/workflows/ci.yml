@@ -11,7 +11,7 @@
 #                  时只跑受影响的分片（core/* 结合 --tia 静态文件级依赖图精准收窄），且零直达/传递影响金标准 pixelPaths / 冒烟 smokePaths 时跳过 render (golden) / render (smoke)；其余路径（根配置、工作流、共享脚本、未知目录、engine/……）、
 #                  空变更、读不到目标树一律全量（fail-closed）。仓库变量 CI_FULL_ONLY 设为字符串 "true" 时一律全量（同时关闭分流与 Draft 延后，不用回滚代码）。
 #                  另给出运行器路由 use_isolated_render（false / true / hybrid）/ use_isolated_unit（兼容保留，unit-matrix 已固定使用免费零排队的托管 ubuntu-24.04）/ windows_runs_on / macos_runs_on / light_runs_on（默认关闭，render 留在托管 ubuntu-24.04，
-#                  windows-paths-matrix 留在托管 ["windows-2025"]，env-smoke (macos-26) 留在托管 ["macos-26"]，五个纯轻量汇总门留在托管 ["ubuntu-24.04"]）：仓库变量 ENABLE_ISOLATED_CI_RUNNERS 设为 "true"（12 路 render 全自托管）或 "hybrid"（4 路无 cc 依赖的 golden/smoke/tests-audio-a/tests-beiming-a 走自托管、其余 8 路含带 cc 的 tests-beiming-b/c、tests-audio-b 与 tests-rest-a/b 走免费托管 ubuntu-24.04），
+#                  windows-paths-matrix 留在托管 ["windows-2025"]，env-smoke (macos-26) 留在托管 ["macos-15"]（支持 vars.HOSTED_MACOS_RUNNER 白名单覆写 macos-15/macos-26，非法值 fail-closed），五个纯轻量汇总门留在托管 ["ubuntu-24.04"]）：仓库变量 ENABLE_ISOLATED_CI_RUNNERS 设为 "true"（12 路 render 全自托管）或 "hybrid"（4 路无 cc 依赖的 golden/smoke/tests-audio-a/tests-beiming-a 走自托管、其余 8 路含带 cc 的 tests-beiming-b/c、tests-audio-b 与 tests-rest-a/b 走免费托管 ubuntu-24.04），
 #                  ENABLE_ISOLATED_WIN_CI_RUNNERS 设为 "true"，ENABLE_ISOLATED_MACOS_CI_RUNNER 设为 "true"，以及 ENABLE_LIGHT_CI_RUNNER 设为 "true" 时，
 #                  仅直接触发（inputs.from_call 为空）且来源可信时分别路由到隔离自托管运行器 [self-hosted, linux, x64, ci-isolated-cpu]、
 #                  [self-hosted, windows, x64, ci-isolated-win]、[self-hosted, macOS, ARM64, ci-isolated-macos] 与独立轻量自托管运行器 [self-hosted, linux, x64, ci-light-cpu]（仅限五个纯轻量非渲染汇总门 unit/smoke-render/env-smoke/windows-paths/rust-gate，绝不接管 render/windows-paths-matrix/Playwright/FFmpeg 重型作业）：同仓维护者 PR（head 与本仓完全同名、作者是 User 且关联为
@@ -49,7 +49,7 @@
 #                  路由到自托管隔离容器时无 sudo、不写 /etc/apt：系统共享库由不可变镜像预装，只用 playwright-core 装 headless shell。
 #   smoke-render   汇总 unit-node24 与 render 各路：都通过才绿。检查名与产物名（smoke-render）沿用拆分前，
 #                  分支保护只需要选它，不会漏掉任何一路。
-#   env-smoke      Linux、macOS、Windows 三平台：按锁文件一键装环境（tools/env/setup.mjs）并跑环境自检（tools/env/doctor.mjs）；macOS 运行器由 filter.outputs.macos_runs_on 决定（默认 ["macos-26"]，ENABLE_ISOLATED_MACOS_CI_RUNNER=true 且来源可信时路由至 ["self-hosted","macOS","ARM64","ci-isolated-macos"]）。
+#   env-smoke      Linux、macOS、Windows 三平台：按锁文件一键装环境（tools/env/setup.mjs）并跑环境自检（tools/env/doctor.mjs）；macOS 运行器由 filter.outputs.macos_runs_on 决定（默认 GA ["macos-15"]，vars.HOSTED_MACOS_RUNNER 仅接受白名单 macos-15/macos-26 零代码回切且非法值 fail-closed；ENABLE_ISOLATED_MACOS_CI_RUNNER=true 且来源可信时路由至 ["self-hosted","macOS","ARM64","ci-isolated-macos"]）。
 #   windows-paths-matrix  Windows Server 2025 + PowerShell、去掉 Git Bash，各路并行（matrix.part）：由 filter.outputs.run_windows 门控，
 #                  运行器由 filter.outputs.windows_runs_on 决定（默认 ["windows-2025"]）；测试按 LPT 分 13 路（tests-rest-a/b 分 ci，tests-beiming-a/b 分 beiming，tests-core-media-a/b 按域划分，tests-audio-py-a/b/c 三分音频 Python，tests-other 保留 --skip 兜底与完整历史），core 一路只跑检查与路径编码（目录联接、中文与空格路径、GBK 管道）；
 #                  矩阵取自 filter.outputs.plan，直接 PR 至少跑 core 与命中改动域的测试片，其余情况十四路全跑。
@@ -183,7 +183,7 @@ jobs:
       # render、unit-matrix、windows-paths-matrix、env-smoke (macos-26) 与五个纯轻量汇总门的运行器路由（默认关闭，fail-closed，共用同一可信来源判定）：必须是 filter 的第一步，排在 checkout 与 classify 之前，判定时工作区零检出、
       # 没有任何 PR 代码先执行过（不可能先污染 $GITHUB_ENV / $BASH_ENV）；纯内联 bash，不依赖检出，外部上下文一律先进 env
       # （变量名避开平台保留的 GITHUB_*），不在 run 里展开。只有以下三条同时成立才路由到对应隔离运行器，其余一律留在托管运行器：
-      #   1) 对应仓库变量 ENABLE_ISOLATED_CI_RUNNERS / ENABLE_ISOLATED_WIN_CI_RUNNERS / ENABLE_ISOLATED_MACOS_CI_RUNNER / ENABLE_LIGHT_CI_RUNNER 恰为字符串 "true"（没设、false、TRUE、1 都算关）；
+      #   1) 对应仓库变量 ENABLE_ISOLATED_CI_RUNNERS / ENABLE_ISOLATED_WIN_CI_RUNNERS / ENABLE_ISOLATED_MACOS_CI_RUNNER / ENABLE_LIGHT_CI_RUNNER 恰为字符串 "true"（没设、false、TRUE、1 都算关）；HOSTED_MACOS_RUNNER 为空默认 macos-15，非空仅接受白名单 macos-15 / macos-26（其余 fail-closed 报错退出）；
       #   2) 直接触发：inputs.from_call 为空（任何非空值都按 workflow_call 复用处理，release.yml 发版始终留在托管权威基线）；
       #   3) 触发来源可信：push main、workflow_dispatch，或 head 与本仓完全同名、作者是 User 且关联为 OWNER / MEMBER / COLLABORATOR 的 PR
       #      （fork PR 与 Bot 一律不接）。
@@ -196,6 +196,7 @@ jobs:
           ENABLE_ISOLATED_CI_RUNNERS: ${{ vars.ENABLE_ISOLATED_CI_RUNNERS }}
           ENABLE_ISOLATED_WIN_CI_RUNNERS: ${{ vars.ENABLE_ISOLATED_WIN_CI_RUNNERS }}
           ENABLE_ISOLATED_MACOS_CI_RUNNER: ${{ vars.ENABLE_ISOLATED_MACOS_CI_RUNNER }}
+          HOSTED_MACOS_RUNNER: ${{ vars.HOSTED_MACOS_RUNNER }}
           ENABLE_LIGHT_CI_RUNNER: ${{ vars.ENABLE_LIGHT_CI_RUNNER }}
           EVENT_NAME: ${{ github.event_name }}
           FROM_CALL: ${{ inputs.from_call }}
@@ -233,7 +234,15 @@ jobs:
           if [ "$ENABLE_ISOLATED_WIN_CI_RUNNERS" = "true" ] && [ "$trusted" = "true" ]; then
             windows_runs_on='["self-hosted","windows","x64","ci-isolated-win"]'
           fi
-          macos_runs_on='["macos-26"]'
+          hosted_macos_runner="${HOSTED_MACOS_RUNNER:-macos-15}"
+          case "$hosted_macos_runner" in
+            macos-15|macos-26) ;;
+            *)
+              printf '::error::HOSTED_MACOS_RUNNER 非法值（仅允许 macos-15 或 macos-26）：%q\n' "$hosted_macos_runner"
+              exit 1
+              ;;
+          esac
+          macos_runs_on="[\"$hosted_macos_runner\"]"
           if [ "$ENABLE_ISOLATED_MACOS_CI_RUNNER" = "true" ] && [ "$trusted" = "true" ]; then
             macos_runs_on='["self-hosted","macOS","ARM64","ci-isolated-macos"]'
           fi
@@ -261,7 +270,7 @@ jobs:
           if [ "$macos_runs_on" = '["self-hosted","macOS","ARM64","ci-isolated-macos"]' ]; then
             echo "env-smoke (macos-26) → 隔离自托管运行器（self-hosted,macOS,ARM64,ci-isolated-macos）"
           else
-            echo "env-smoke (macos-26) → GitHub 托管 macos-26（开关未开、workflow_call 复用或触发来源不在白名单）"
+            echo "env-smoke (macos-26) → GitHub 托管 $hosted_macos_runner（开关未开、workflow_call 复用或触发来源不在白名单）"
           fi
           if [ "$light_runs_on" = '["self-hosted","linux","x64","ci-light-cpu"]' ]; then
             echo "light-gates → 独立轻量自托管运行器（self-hosted,linux,x64,ci-light-cpu）"
@@ -1258,7 +1267,7 @@ jobs:
     name: env-smoke (${{ matrix.os }})
     needs: filter
     if: needs.filter.outputs.run_env_smoke == 'true' && needs.filter.outputs.is_draft != 'true'
-    # macos-26 保持任务名与产物名不变（对齐 env-smoke 汇总门 EXPECTED_LEGS）；默认 GitHub 托管 ["macos-26"]，
+    # macos-26 保持任务名与产物名不变（对齐 env-smoke 汇总门 EXPECTED_LEGS）；默认 GitHub 托管 GA ["macos-15"]（vars.HOSTED_MACOS_RUNNER 仅接受白名单 macos-15/macos-26 零代码回切，非法值 fail-closed），
     # 仅当 ENABLE_ISOLATED_MACOS_CI_RUNNER="true" 且来源可信时由 filter.outputs.macos_runs_on 路由至隔离自托管运行器
     runs-on: ${{ fromJSON(matrix.runs_on) }}
     timeout-minutes: 30
@@ -1269,7 +1278,7 @@ jobs:
           - os: ubuntu-24.04
             runs_on: '["ubuntu-24.04"]'
           - os: macos-26
-            runs_on: ${{ needs.filter.outputs.macos_runs_on || '["macos-26"]' }}
+            runs_on: ${{ needs.filter.outputs.macos_runs_on || '["macos-15"]' }}
           - os: windows-2025
             runs_on: '["windows-2025"]'
     defaults:

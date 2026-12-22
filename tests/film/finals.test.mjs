@@ -1,6 +1,6 @@
 // 终渲摘要、「重出终渲前上一版要有结论」与片型表（film stats）的契约测试（不渲染，秒级）：node --test tests/film/finals.test.mjs
 //   终渲摘要：终渲出了成片，运行记录与机器 QA 结论的摘要写进 <作品>/review/runs/<run-id>.json，随作品提交（成片不提交）；
-//   重出终渲：同一档位的上一版机器 QA 通过却没有任何结论（用户认可 / 用户打回 / agent 的审片意见）时拒绝，退出码 4，不建运行目录；
+//   重出终渲：同一档位的上一版机器 QA 不是明确没过、却没有任何结论（用户认可 / 用户打回 / agent 的审片意见）时拒绝，退出码 4，不建运行目录；
 //   片型表：只读，按路线与作品站分类汇总一个目录下全部作品的终渲、机器 QA 与审片记录。
 // 出片本身要渲染，这里先占住作品锁，把 build 停在闸门之后、开运行目录之前：过了闸门的拿不到锁（退出码 5），被闸门拦下的是 4。
 import { test, after } from 'node:test';
@@ -137,6 +137,21 @@ test('重出终渲：同一档位的上一版机器 QA 通过却没有结论 →
   assertBlocked(final(w, ['--delivery-mode', 'automatic']), v1.id, '显式 automatic 同样拦');
   assertPastGate(runCli(['build', w.rel, '--profile', PROFILE, '--json']), '工作版（不加 --final）');
   assertPastGate(runCli(['animatic', w.rel, '--json']), '动态预演');
+});
+
+test('重出终渲：上一版机器 QA 没给出结论（not-run）或运行记录不全（blocked）：出片程序写出的摘要读得回来，和没过一样不要求结论，作品不会卡死', () => {
+  for (const state of ['not-run', 'blocked']) {
+    const w = work();
+    holdLock(w);
+    const f = fakeFinal(w, '20261221-020000-abcdef12');
+    const run = { ...f.run, ...(state === 'not-run' ? { status: 'blocked', technicalAcceptance: { status: 'not-run', evidence: [], failed: [] } } : { status: 'blocked' }) };
+    fs.writeFileSync(path.join(f.dir, 'run.json'), `${JSON.stringify(run, null, 2)}\n`);
+    assert.equal(writeFinalSummary(w.dir, run).summary.qa.status, state, '出片程序写出的就是这个结论');
+    assert.deepEqual(readFinalSummaries(w.dir).errors, [], `出片程序自己写出的摘要（${state}）不能被当成坏数据`);
+    assertPastGate(final(w), `上一版 ${state}`);
+    const st = runCli(['status', w.rel]);
+    assert.match(st.stdout, new RegExp(`机器 QA ${state} · 重出前不需要另记结论`), st.stdout);
+  }
 });
 
 test('重出终渲：上一版有了结论就放行——agent 的审片意见、用户打回（问题条目记到帧与层）、用户认可，任一种都算', () => {
@@ -549,8 +564,6 @@ test('P1-1/P1-2/P1-4 fail-closed：损坏/不可读/非法 qa.status/跨作品�
     ['qa.status=PASSED', JSON.stringify(validShape({ qa: { status: 'PASSED' } }))],
     ['qa.status=ok', JSON.stringify(validShape({ qa: { status: 'ok' } }))],
     ['qa.status=""', JSON.stringify(validShape({ qa: { status: '' } }))],
-    ['qa.status=not-run', JSON.stringify(validShape({ qa: { status: 'not-run' } }))],
-    ['qa.status=blocked', JSON.stringify(validShape({ qa: { status: 'blocked' } }))],
     ['缺失 film', JSON.stringify({ schemaVersion: 1, runId: '20261222-020000-bad00000', profile: PROFILE, files: [{ file: 'master.mp4', kind: 'master', sha256: sha256('bad') }], qa: { status: 'failed' } })],
     ['跨作品 film', JSON.stringify(validShape({ film: 'other-film' }))],
   ];

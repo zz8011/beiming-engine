@@ -354,7 +354,8 @@ export function finalReviewsFor(records, shas) {
 }
 
 export const FINAL_SUMMARIES_DIR = 'review/runs';
-const FINAL_QA_ALLOWED_STATUSES = Object.freeze(['passed', 'failed']);
+// 出片程序（tools/film/lib/finals.mjs 的 finalSummary）会写出的四种；not-run / blocked 的版本不能拿来审（review.mjs 只认 passed），所以和 failed 一样不要求结论
+const FINAL_QA_ALLOWED_STATUSES = Object.freeze(['passed', 'failed', 'not-run', 'blocked']);
 const isPlainObj = v => v !== null && typeof v === 'object' && !Array.isArray(v)
   && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
 
@@ -439,8 +440,8 @@ export function readFinalSummaries(filmDir) {
 /**
  * 重出终渲前的判定（D08 的修订；不分交付模式，不是人工闸）：同一交付档位最近一版终渲（以摘要为准）机器 QA 通过，
  * 却没有任何看过它的 final 审片记录（用户的认可 / 否定，或 agent 的代理审片）时 blocked——为什么重出、上一版哪里不行，要先记下来。
- * 任何损坏/不可读/非法结构/非法 qa.status/归属作品不匹配/非法 profile 均 fail-closed 返回 blocked=true 并附原因。
- * 上一版机器 QA 没过（failed）不拦（原因已在摘要里）；这个档位没有摘要（没出过，或这条规则之前的旧终渲）返回 null。
+ * 任何损坏/不可读/非法结构/不在四种之内的 qa.status/归属作品不匹配/非法 profile 均 fail-closed 返回 blocked=true 并附原因。
+ * 上一版机器 QA 不是通过（failed / not-run / blocked）不拦：没过的原因已在摘要里，没给出结论的那一版本来就不能拿来审；这个档位没有摘要（没出过，或这条规则之前的旧终渲）返回 null。
  * @returns {{ runId: string | null, profile: string | null, qa: string, reviews: string[], blocked: boolean, reason?: string, diagnostics?: object[] } | null}
  */
 export function previousFinalVerdict(filmDir, profile, records, { filmId = null } = {}) {
@@ -468,11 +469,7 @@ export function previousFinalVerdict(filmDir, profile, records, { filmId = null 
   const prev = entries.filter(x => x.summary.profile === targetProfile).at(-1)?.summary;
   if (!prev) return null;
   const qa = prev.qa.status;
-  if (qa === 'failed') return { runId: prev.runId, profile: targetProfile, qa, reviews: [], blocked: false };
-  if (qa !== 'passed') {
-    const reason = `上一版终渲 ${prev.runId} 的 qa.status 非法（收到 ${JSON.stringify(qa)}）`;
-    return { runId: prev.runId, profile: targetProfile, qa, reviews: [], blocked: true, reason, diagnostics: [{ file: null, name: `${prev.runId}.json`, code: 'final-summary-qa-invalid', reason }] };
-  }
+  if (qa !== 'passed') return { runId: prev.runId, profile: targetProfile, qa, reviews: [], blocked: false };
   const reviews = finalReviewsFor(records, new Set(prev.files.map(f => f.sha256))).map(r => `review/${r.name}`);
   return { runId: prev.runId, profile: targetProfile, qa, reviews, blocked: !reviews.length };
 }
