@@ -1,0 +1,21 @@
+{
+  "name": "@beiming/scene-dsl",
+  "version": "0.1.0",
+  "description": "Declarative <=1200-token Scene IR, deterministic Three.js r188 TSL compiler, and transactional RFC 6902 JSON Patch snapshot store — MIT, zero dependencies",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": "./index.mjs",
+    "./validator": "./ir-validator.mjs",
+    "./compiler": "./tsl-compiler.mjs",
+    "./store": "./store.mjs",
+    "./schema": "./schemas/beiming-scene-dsl.ir.schema.json"
+  },
+  "scripts": {
+    "test": "node --test scene-dsl.test.mjs"
+  }
+}
