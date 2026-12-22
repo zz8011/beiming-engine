@@ -6,9 +6,9 @@ const LOSSLESS = new Set(['NONE', 'RLE', 'ZIPS', 'ZIP', 'PIZ', 'HTJ2K32', 'HTJ2K
 const BAD_BACKENDS = new Set(['', 'NONE', 'NULL', 'UNKNOWN']);
 const BOOLS = ['persistentData', 'singleContextGpuOidn', 'ocioFloat32', 'volumeBiased',
   'useLightTree', 'hasExternalImageTextures', 'useTextureCache', 'strictQualityGuard'];
-const STRICT_EQ = [['singleContextGpuOidn', true], ['ocioFloat32', true], ['ditherIntensity', 0],
-  ['volumeBiased', false], ['useLightTree', true], ['denoiser', 'OIDN'],
-  ['oidnQuality', 'HIGH'], ['oidnPrefilter', 'ACCURATE']];
+const STRICT_EQ = [['persistentData', true], ['singleContextGpuOidn', true], ['ocioFloat32', true],
+  ['ditherIntensity', 0], ['volumeBiased', false], ['useLightTree', true],
+  ['denoiser', 'OIDN'], ['oidnQuality', 'HIGH'], ['oidnPrefilter', 'ACCURATE']];
 
 export const STREAM_PROFILE_DEFAULTS = Object.freeze({
   exrFormat: 'OPEN_EXR_MULTILAYER', colorDepth: 16, exrCodec: 'HTJ2K32', persistentData: true,
@@ -49,7 +49,7 @@ export function validateStreamingProfile(input = {}) {
   chk(typeof p.exrCodec === 'string' && !LOSSY.has(p.exrCodec) && LOSSLESS.has(p.exrCodec),
     'exrCodec', 'lossless', p.exrCodec);
   chk(p.exrFormat === 'OPEN_EXR_MULTILAYER', 'exrFormat', 'OPEN_EXR_MULTILAYER', p.exrFormat);
-  chk(p.colorDepth === 16 || p.colorDepth === 32, 'colorDepth', '16|32', p.colorDepth);
+  chk(p.colorDepth === 16, 'colorDepth', '16', p.colorDepth);
   chk(Number.isSafeInteger(p.overlapFrames) && p.overlapFrames >= 0, 'overlapFrames', '>=0', p.overlapFrames);
   const d = p.ditherIntensity;
   chk(typeof d === 'number' && Number.isFinite(d) && d >= 0, 'ditherIntensity', '0', d);

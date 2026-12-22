@@ -7,6 +7,7 @@ EXR_MAGIC = b"\x76\x2f\x31\x01"
 LOSSY_CODECS = frozenset({5, 6, 7, 8, 9})
 LINES_PER_CHUNK = {0: 1, 1: 1, 2: 1, 3: 16, 4: 32, 10: 256, 11: 32}
 BAD_FLAGS, OK_FLAGS = 0x200 | 0x800 | 0x1000, 0x200 | 0x400 | 0x800 | 0x1000
+SYS_LINK_ROOTS = frozenset({"/tmp", "/var", "/etc", "/home"})
 
 class PipelineError(RuntimeError):
     def __init__(self, code: str, message: str):
@@ -40,8 +41,13 @@ def _check_safe_path(target, root_dir=None, code: str = "corrupt_or_illegal_exr"
     if not raw or "\x00" in raw: raise PipelineError(code, "empty or NUL path")
     ap = _win_long(os.path.abspath(raw))
     if root_dir is None:
-        if os.path.islink(ap): raise PipelineError(code, "symlink target forbidden")
-        return ap
+        cur = ap
+        while True:
+            if (cur == ap or cur not in SYS_LINK_ROOTS) and os.path.islink(cur):
+                raise PipelineError(code, "symlink in path forbidden")
+            parent = os.path.dirname(cur)
+            if parent == cur: return ap
+            cur = parent
     ra = _win_long(os.path.abspath(os.fspath(root_dir)))
     rr = os.path.realpath(ra)
     na, nra, nrr = os.path.normcase(ap), os.path.normcase(ra), os.path.normcase(rr)

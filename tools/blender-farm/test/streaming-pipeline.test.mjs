@@ -98,6 +98,8 @@ test('stream-profile rejects every forbidden override and bad type', () => {
     { exrCodec: 'UNKNOWN_CODEC' },
     { exrFormat: 'OPEN_EXR' },
     { colorDepth: 8 },
+    { colorDepth: 32 },
+    { persistentData: false },
     { useTextureCache: true, hasExternalImageTextures: false },
     { useTextureCache: 1 },
     { volumeBiased: 0 },
@@ -281,10 +283,21 @@ with tempfile.TemporaryDirectory() as tmp:
     write_exr(fcross, channels=("LayerA.R", "LayerB.G", "LayerB.B"))
     expect_err("corrupt_or_illegal_exr", lambda: sp.inspect_exr_header(fcross, root_dir=tmp), "cross-layer")
 
-    # 7. PermissionError wrapped as PipelineError (skip when running as root)
-    if os.geteuid() != 0:
-        fperm = os.path.join(tmp, "perm.exr")
-        write_exr(fperm)
+    # 7. PermissionError wrapped as PipelineError (cross-platform monkeypatch + POSIX chmod 000)
+    import builtins
+    fperm = os.path.join(tmp, "perm.exr")
+    write_exr(fperm)
+    orig_open = builtins.open
+    def deny_open(p, *a, **kw):
+        if os.path.abspath(os.fspath(p)) == os.path.abspath(fperm):
+            raise PermissionError("denied")
+        return orig_open(p, *a, **kw)
+    builtins.open = deny_open
+    try:
+        expect_err("corrupt_or_illegal_exr", lambda: sp.inspect_exr_header(fperm, root_dir=tmp), "monkeypatch perm")
+    finally:
+        builtins.open = orig_open
+    if os.name != "nt" and getattr(os, "geteuid", lambda: 1)() != 0:
         os.chmod(fperm, 0)
         try:
             expect_err("corrupt_or_illegal_exr", lambda: sp.inspect_exr_header(fperm, root_dir=tmp), "chmod 000")
@@ -299,7 +312,10 @@ with tempfile.TemporaryDirectory() as tmp:
     fok = os.path.join(real_root, "sub", "ok.exr")
     write_exr(fok)
     assert sp.inspect_exr_header(os.path.join(sym_root, "sub", "ok.exr"), root_dir=sym_root)["width"] == 4
-    assert sp.inspect_exr_header(os.path.join(sym_root, "sub", "ok.exr"), root_dir=None)["width"] == 4
+    assert sp.inspect_exr_header(fok, root_dir=None)["width"] == 4
+    expect_err("corrupt_or_illegal_exr",
+               lambda: sp.inspect_exr_header(os.path.join(sym_root, "sub", "ok.exr"), root_dir=None),
+               "non-sys parent sym no root")
     leaf_sym = os.path.join(real_root, "leaf.exr")
     os.symlink(fok, leaf_sym)
     expect_err("corrupt_or_illegal_exr", lambda: sp.inspect_exr_header(leaf_sym, root_dir=real_root), "leaf sym")
@@ -308,6 +324,8 @@ with tempfile.TemporaryDirectory() as tmp:
     os.symlink(os.path.join(real_root, "sub"), mid_sym)
     expect_err("corrupt_or_illegal_exr",
                lambda: sp.inspect_exr_header(os.path.join(mid_sym, "ok.exr"), root_dir=real_root), "mid sym")
+    expect_err("corrupt_or_illegal_exr",
+               lambda: sp.inspect_exr_header(os.path.join(mid_sym, "ok.exr"), root_dir=None), "mid sym no root")
     dang_sym = os.path.join(real_root, "dang")
     os.symlink(os.path.join(real_root, "nope"), dang_sym)
     expect_err("corrupt_or_illegal_exr",
