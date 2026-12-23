@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 
 export const STYLE_INDEX_EXIT_CODES = {
   E_EXCLUDED_THIRD_PARTY_ASSET: 'E_EXCLUDED_THIRD_PARTY_ASSET',
@@ -59,7 +59,7 @@ export function findStyles(catalog, opts = {}) {
       for (const [k, v] of Object.entries(facets)) if (s.facets?.[k] !== v) { ok = false; break; }
       if (!ok) continue;
     }
-    let score = 0;
+    let score;
     if (toks.length) {
       const hay = [s.name, s.summary, ...(s.clues ?? []), ...(s.tags ?? [])].filter(Boolean).join(' ').toLowerCase();
       const hits = toks.filter(t => hay.includes(t)).length;
@@ -136,8 +136,6 @@ export function extractStyle(catalog, id, targetDir, opts = {}) {
     if (typeof opts.beforeRename === 'function') opts.beforeRename(); // 测试注入：模拟半途出错
     renameSync(tmp, tgt);
     return { id: s.id, target_dir: tgt, files: copied.length };
-  } catch (e) {
-    throw e;
   } finally {
     rmSync(tmp, { recursive: true, force: true }); // 失败回滚：临时目录零残留
   }
