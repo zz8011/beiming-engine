@@ -97,7 +97,8 @@ function readSpecFile(filePath, allowedRoot) {
   }
   let fd;
   try {
-    fd = openSync(resolved, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    // O_NONBLOCK 防无写端 POSIX FIFO 在 openSync 阶段永久阻塞事件循环，交由 fstatSync(fd).isFile() 立即拒绝。
+    fd = openSync(resolved, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   } catch (cause) {
     if (cause?.code === 'ELOOP') throw symlinkForbidden('非符号链接的普通 JSON 文件');
     throw invalidInput(filePath, '存在且可读的 DirectorSpec JSON 文件', `无法访问输入文件: ${cause?.code ?? cause?.message}`);
@@ -250,40 +251,54 @@ function assertWritableOutDir(outDir, allowedRoot) {
   return finalReal;
 }
 
+async function statLockIfExists(lockPath, stage) {
+  let st;
+  try {
+    st = await lstat(lockPath);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return null;
+    throw new CoreError({ code: 'DIRECTORSPEC_OUTDIR_LOCK_FAILED', path: '/outDir', received: err?.code ?? err?.message, expected: '可检查的目录排他锁文件', message: `输出目录锁${stage}失败: ${err?.message ?? err}` });
+  }
+  // lstat 不跟随：悬空/外指软链、目录、FIFO 一律 Fail-Closed，绝不重试、绝不 unlink 外部目标。
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new CoreError({ code: 'DIRECTORSPEC_SYMLINK_FORBIDDEN', path: '/outDir', received: OUTDIR_LOCK_NAME, expected: '普通目录锁文件（禁止符号链接或目录）' });
+  }
+  return st;
+}
+
 /** 原子创建 outDir 排他锁；返回持有中的句柄，调用方必须在 finally 走 releaseOutDirLock。 */
 async function acquireOutDirLock(dir) {
   const lockPath = path.join(dir, OUTDIR_LOCK_NAME);
   const meta = `${JSON.stringify({ pid: process.pid, hostname: hostname(), created_at: new Date().toISOString() })}\n`;
   const deadline = Date.now() + LOCK_TIMEOUT_MS;
   for (let attempt = 0; ; attempt++) {
+    // 预检 lstat（不跟随）：Windows NTFS 下 open('wx') 会跟随悬空软链并创建外部目标文件，必须先于 open 截断。
+    await statLockIfExists(lockPath, '预检');
     let handle;
     try {
       handle = await open(lockPath, 'wx', 0o666);
+      // 极端竞态复核：若 open 前瞬间被替换为软链或非普通文件，立即关句柄并 Fail-Closed（绝不 unlink）。
+      await statLockIfExists(lockPath, '复核');
       await handle.writeFile(meta, 'utf8');
       await handle.sync();
       return { lockPath, handle };
     } catch (err) {
       try { await handle?.close(); } catch { /* 保留主错误 */ }
-      if (err?.code !== 'EEXIST') {
-        throw new CoreError({ code: 'DIRECTORSPEC_OUTDIR_LOCK_FAILED', path: '/outDir', received: err?.code ?? err?.message, expected: '可创建的目录排他锁文件', message: `输出目录锁创建失败: ${err?.message ?? err}` });
+      if (err instanceof CoreError) throw err;
+      const errCode = err?.code;
+      if (errCode !== 'EEXIST') {
+        // Windows 上目录或软链占锁可能抛 EPERM / EACCES / EISDIR 而非 EEXIST，先 lstat 区分。
+        if (errCode === 'EPERM' || errCode === 'EACCES' || errCode === 'EISDIR') {
+          await statLockIfExists(lockPath, '检查');
+        }
+        throw new CoreError({ code: 'DIRECTORSPEC_OUTDIR_LOCK_FAILED', path: '/outDir', received: errCode ?? err?.message, expected: '可创建的目录排他锁文件', message: `输出目录锁创建失败: ${err?.message ?? err}` });
       }
       const remain = deadline - Date.now();
       if (remain <= 0) {
         throw new CoreError({ code: 'DIRECTORSPEC_OUTDIR_LOCK_TIMEOUT', path: '/outDir', received: OUTDIR_LOCK_NAME, expected: `其它写入者在 ${LOCK_TIMEOUT_MS}ms 内释放锁（或清理 stale 锁）`, message: '获取输出目录排他锁超时（另一进程长时间占用同一 outDir）' });
       }
-      let st;
-      try {
-        st = await lstat(lockPath);
-      } catch (staleErr) {
-        if (staleErr?.code !== 'ENOENT') {
-          throw new CoreError({ code: 'DIRECTORSPEC_OUTDIR_LOCK_FAILED', path: '/outDir', received: staleErr.code ?? staleErr.message, expected: '可检查的目录排他锁文件', message: `输出目录锁检查失败: ${staleErr.message}` });
-        }
-        continue; // 锁恰被释放，立即重试
-      }
-      // lstat 不跟随：悬空/外指软链、目录、FIFO 一律 Fail-Closed，绝不重试、绝不 unlink 外部目标。
-      if (st.isSymbolicLink() || !st.isFile()) {
-        throw new CoreError({ code: 'DIRECTORSPEC_SYMLINK_FORBIDDEN', path: '/outDir', received: OUTDIR_LOCK_NAME, expected: '普通目录锁文件（禁止符号链接或目录）' });
-      }
+      const st = await statLockIfExists(lockPath, '检查');
+      if (!st) continue; // 锁恰被释放，立即重试
       if (Date.now() - Number(st.mtimeMs) > LOCK_STALE_MS) { await unlink(lockPath); continue; } // stale 锁强拆后立即重试
       const backoff = Math.min(LOCK_RETRY_MIN_MS * 2 ** attempt + Math.floor(Math.random() * LOCK_RETRY_MIN_MS), LOCK_RETRY_MAX_MS, Math.max(remain, 1));
       await sleep(Math.max(1, backoff));

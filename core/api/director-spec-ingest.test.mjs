@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +13,8 @@ import { CoreError } from '../kernel/errors.mjs';
 import { compileDirectorSpecToFilmIR } from '../kernel/director-spec.mjs';
 import * as apiBarrel from './index.mjs';
 import { INGEST_RECEIPT_VERSION, MAX_SPEC_BYTES, ingestDirectorSpec } from './director-spec-ingest.mjs';
+
+export const BEIMING_TEST_SERIAL = '测试 12 对锁路径异常 Fail-Closed 耗时做墙钟上界断言（<500ms）以防退化回 30s 忙等，需独占处理器避免并发抖动';
 
 const execFileAsync = promisify(execFile);
 const INGEST_CLI = fileURLToPath(new URL('./director-spec-ingest.mjs', import.meta.url));
@@ -429,8 +431,11 @@ test('12. 负测（P1-1）：outDir 锁路径被悬空软链 / 外部文件软�
     const spec = scripterPr50Fixture();
     const external = path.join(dir, 'external.txt');
     writeFileSync(external, 'external-sentinel');
+    const danglingTarget = path.join(dir, 'no-such-target');
+    const danglingMissingParent = path.join(dir, 'no-such-dir');
     const cases = [
-      ['dangling', (out) => symlinkSync(path.join(dir, 'no-such-target'), path.join(out, LOCK_NAME))],
+      ['dangling', (out) => symlinkSync(danglingTarget, path.join(out, LOCK_NAME))],
+      ['dangling-missing-parent', (out) => symlinkSync(path.join(danglingMissingParent, 'target'), path.join(out, LOCK_NAME))],
       ['external-file', (out) => symlinkSync(external, path.join(out, LOCK_NAME))],
       ['directory', (out) => mkdirSync(path.join(out, LOCK_NAME))],
     ];
@@ -445,6 +450,8 @@ test('12. 负测（P1-1）：outDir 锁路径被悬空软链 / 外部文件软�
       assert.ok(timings[label] < 500, `${label} 锁必须立即失败，实际 ${timings[label]}ms`);
       assert.deepEqual(readdirSync(out), [LOCK_NAME], `${label} 失败后不得产出三件套`);
     }
+    assert.equal(existsSync(danglingTarget), false, '悬空软链目标文件不得被创建');
+    assert.equal(existsSync(danglingMissingParent), false, '悬空软链缺失父目录不得被创建');
     assert.equal(readFileSync(external, 'utf8'), 'external-sentinel', '外部文件不得被改写或删除');
     console.log(`p1_1_lock_ms=${JSON.stringify(timings)} samples=${cases.length}`);
   });
@@ -512,6 +519,15 @@ test('14. 负测（P1-3）：超大输入、软链输入（直接/父目录）�
       await rejectsCore(`object input allowedRoot=${String(bad)}`, () => ingestDirectorSpec(scripterPr50Fixture(), { allowedRoot: bad }), 'INVALID_ARGUMENT'); neg += 1;
     }
     await rejectsCore('outDir bad allowedRoot', () => ingestDirectorSpec(scripterPr50Fixture(), { outDir: allowedRoot, allowedRoot: 123 }), 'INVALID_ARGUMENT'); neg += 1;
+    if (process.platform !== 'win32') {
+      const fifoPath = path.join(allowedRoot, 'spec.fifo');
+      await execFileAsync('mkfifo', [fifoPath]);
+      const t0 = performance.now();
+      await rejectsCore('posix fifo input', () => ingestDirectorSpec(fifoPath, { allowedRoot }), ARG);
+      const fifoMs = Math.round(performance.now() - t0);
+      assert.ok(fifoMs < 500, `POSIX FIFO 输入必须立即拒绝且不挂起，实际 ${fifoMs}ms`);
+      neg += 1;
+    }
     assert.ok(neg >= 28, `负测样本分母必须 >= 28，实际 ${neg}`);
     console.log(`p1_3_neg_samples=${neg} max_spec_bytes=${MAX_SPEC_BYTES}`);
   });
