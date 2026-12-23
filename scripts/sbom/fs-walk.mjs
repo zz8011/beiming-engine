@@ -16,7 +16,24 @@ function buildAllowedSymlinkMap(policy) {
   return map;
 }
 
-export function walkRepoFiles(root, { policy = null, sourceExtRe = null } = {}) {
+export const DEFAULT_SOURCE_SCAN_EXT_RE = /\.(?:py|pyi|mjs|cjs|js|ts|tsx|sh|bash|zsh|go|rs|yaml|yml|toml|json)$/i;
+
+export function walkRepoFiles(root, { policy = null, sourceExtRe = DEFAULT_SOURCE_SCAN_EXT_RE } = {}) {
+  const effectiveSourceExtRe = sourceExtRe == null ? DEFAULT_SOURCE_SCAN_EXT_RE : sourceExtRe;
+  if (!(effectiveSourceExtRe instanceof RegExp)) {
+    return {
+      files: [],
+      violations: [{
+        rule: 'MANIFEST_PARSE_ERROR',
+        ecosystem: 'all',
+        package: '(walk)',
+        version: '',
+        license: '',
+        source: '.',
+        message: 'walkRepoFiles sourceExtRe must be a RegExp',
+      }],
+    };
+  }
   const absRoot = path.resolve(root);
   let realRoot;
   try {
@@ -71,7 +88,7 @@ export function walkRepoFiles(root, { policy = null, sourceExtRe = null } = {}) 
           continue;
         }
         // Source-scanned symlinks are unconditionally fail-closed (prevents bypassing blacklist via ignored dir/unscanned target).
-        if (sourceExtRe && sourceExtRe.test(ent.name)) {
+        if (effectiveSourceExtRe.test(ent.name)) {
           pushSymlinkViolation(childRel, 'source-scanned file must not be a symbolic link (source_symlink_not_allowed)');
           continue;
         }
