@@ -729,9 +729,11 @@ test('R4 P1-1 gbrpf32le 线性转 sRGB OETF 归一化（含直测与双镜头 MP
   }
 });
 
-test('R4 P1-2 声明 WAV 按 totalSamples 裁切、-shortest 锁流长且片外尾音不污染响度', async (t) => {
+test('R4 P1-2 声明 WAV 按 totalSamples 裁切、音轨按目标时长 apad+atrim 对齐且片外尾音不污染响度', async (t) => {
+  // 有目标时长时以 apad+atrim 精确对齐（替代会静默截断视频的裸 -shortest）；未给定时长（流式无音轨探测）保持 -shortest 兜底
+  assert.ok(containerCodecArgs('.mp4', 'p.mp4', { available: true, h264: 'libx264', vp: null, aac: 'aac', webmAudio: null }, 'a.wav', 48000, { targetDurationSec: 1 }).join(' ').includes('apad,atrim=end=1'));
+  assert.ok(containerCodecArgs('.webm', 'p.webm', { available: true, h264: null, vp: 'libvpx', aac: null, webmAudio: 'libopus' }, 'a.wav', 48000, { targetDurationSec: 1 }).join(' ').includes('apad,atrim=end=1'));
   assert.ok(containerCodecArgs('.mp4', 'p.mp4', { available: true, h264: 'libx264', vp: null, aac: 'aac', webmAudio: null }, 'a.wav', 48000).includes('-shortest'));
-  assert.ok(containerCodecArgs('.webm', 'p.webm', { available: true, h264: null, vp: 'libvpx', aac: null, webmAudio: 'libopus' }, 'a.wav', 48000).includes('-shortest'));
   const dir = await tmp(t, 'bm-r4-p1-2-');
   const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
   const shortPcm = Float32Array.from({ length: 48000 }, (_, i) => Math.sin((2 * Math.PI * 440 * i) / 48000) * 0.063);
