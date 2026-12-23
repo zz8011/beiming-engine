@@ -72,12 +72,34 @@ function getArgVal(args, flag) {
   return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : null;
 }
 
+function makeGlb(doc = { asset: { version: '2.0' } }, bin = null) {
+  const rawJson = Buffer.from(JSON.stringify(doc), 'utf8');
+  const jsonBuf = Buffer.concat([rawJson, Buffer.alloc((4 - (rawJson.length % 4)) % 4, 0x20)]);
+  const hdr = Buffer.alloc(12);
+  const jh = Buffer.alloc(8);
+  jh.writeUInt32LE(jsonBuf.length, 0);
+  jh.writeUInt32LE(0x4e4f534a, 4);
+  const parts = [hdr, jh, jsonBuf];
+  if (bin) {
+    const binBuf = Buffer.concat([bin, Buffer.alloc((4 - (bin.length % 4)) % 4, 0)]);
+    const bh = Buffer.alloc(8);
+    bh.writeUInt32LE(binBuf.length, 0);
+    bh.writeUInt32LE(0x004e4942, 4);
+    parts.push(bh, binBuf);
+  }
+  const total = parts.reduce((s, p) => s + p.length, 0);
+  hdr.writeUInt32LE(0x46546c67, 0);
+  hdr.writeUInt32LE(2, 4);
+  hdr.writeUInt32LE(total, 8);
+  return Buffer.concat(parts);
+}
+
 test('positive samples: exports, normalization, stub E2E, flags, multi-frame, threshold & CLI', () => {
   const dir = makeTempDir();
   try {
     const input = path.join(dir, 'scene.glb');
     const outReport = path.join(dir, 'out.json');
-    fs.writeFileSync(input, 'stub-glb');
+    fs.writeFileSync(input, makeGlb({ asset: { version: '2.0' }, buffers: [{ byteLength: 4 }], images: [{ uri: 'data:image/png;base64,iVBORw0KGgo=' }] }, Buffer.alloc(4)));
 
     pos(() => {
       assert.equal(BVH_GATE_SCHEMA_VERSION, 'beiming.bvh-interpenetration-gate.v1');
@@ -164,8 +186,10 @@ test('positive samples: exports, normalization, stub E2E, flags, multi-frame, th
     });
 
     pos(() => {
-      const res = runBvhInterpenetrationGate(input, { allowedRoot: dir, runCommand: passStub });
+      let rootArgs = null;
+      const res = runBvhInterpenetrationGate(input, { allowedRoot: dir, runCommand: (_b, a, o) => { rootArgs = a; return passStub(_b, a, o); } });
       assert.equal(res.ok, true);
+      assert.equal(getArgVal(rootArgs, '--allowed-root'), fs.realpathSync(dir));
     });
 
     pos(() => {
@@ -186,6 +210,17 @@ test('positive samples: exports, normalization, stub E2E, flags, multi-frame, th
       const res = runBvhInterpenetrationGate(validGltf, { allowedRoot: dir, runCommand: passStub });
       assert.equal(res.ok, true);
     });
+
+    pos(() => {
+      const localTex = path.join(dir, 'local.png');
+      const localMtl = path.join(dir, 'local.mtl');
+      const localObj = path.join(dir, 'local.obj');
+      fs.writeFileSync(localTex, Buffer.alloc(8));
+      fs.writeFileSync(localMtl, 'newmtl M\nmap_Kd -s 1 1 1 -o 0 0 0 local.png\n');
+      fs.writeFileSync(localObj, 'mtllib local.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n');
+      const res = runBvhInterpenetrationGate(localObj, { allowedRoot: dir, runCommand: passStub });
+      assert.equal(res.ok, true);
+    });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -204,10 +239,10 @@ test('negative classes 1-7: fail-closed coverage across all 7 required classes',
     const symlinkOut = path.join(root, 'out-link.json');
     const danglingOut = path.join(root, 'dangling.json');
     const staleReport = path.join(root, 'stale.json');
-    fs.writeFileSync(validInput, 'ok');
-    fs.writeFileSync(outsideInput, 'outside');
+    fs.writeFileSync(validInput, makeGlb());
+    fs.writeFileSync(outsideInput, makeGlb());
     fs.mkdirSync(subDir);
-    fs.writeFileSync(hardlinkSrc, 'hard');
+    fs.writeFileSync(hardlinkSrc, makeGlb());
     fs.linkSync(hardlinkSrc, hardlinkDst);
     let canSymlink = true;
     try {
@@ -487,6 +522,72 @@ test('negative classes 1-7: fail-closed coverage across all 7 required classes',
       fs.symlinkSync(extBin, slExt);
       neg(4, () => assertGltfBlocked('esc-sym.gltf', { asset: { version: '2.0' }, buffers: [{ byteLength: 16, uri: 'sym-ext.bin' }] }));
     }
+
+    // R3 P1-1: .glb binary JSON chunk (0x4E4F534A) external URI & header sandbox
+    const assertGlbBlocked = (name, buf, expectedCode = 'PATH_ESCAPE') => {
+      const p = path.join(root, name);
+      fs.writeFileSync(p, buf);
+      let ran = false;
+      const res = runBvhInterpenetrationGate(p, { allowedRoot: root, runCommand: () => { ran = true; return { status: 0, stdout: '', stderr: '' }; } });
+      assert.equal(res.ok, false);
+      assert.equal(res.code, expectedCode, `${name} expected ${expectedCode}, got ${res.code}`);
+      assert.equal(ran, false, `Blender must not run for blocked GLB ${name}`);
+    };
+    neg(4, () => assertGlbBlocked('esc-rel.glb', makeGlb({ asset: { version: '2.0' }, buffers: [{ byteLength: 16, uri: '../outside/ext.bin' }] })));
+    neg(4, () => assertGlbBlocked('esc-abs.glb', makeGlb({ asset: { version: '2.0' }, images: [{ uri: '/etc/passwd' }] })));
+    neg(4, () => assertGlbBlocked('esc-file.glb', makeGlb({ asset: { version: '2.0' }, images: [{ uri: 'file:///etc/passwd' }] })));
+    neg(4, () => assertGlbBlocked('esc-pct.glb', makeGlb({ asset: { version: '2.0' }, buffers: [{ byteLength: 16, uri: '%2e%2e/outside.bin' }] })));
+    neg(4, () => assertGlbBlocked('esc-bs.glb', makeGlb({ asset: { version: '2.0' }, buffers: [{ byteLength: 16, uri: 'sub\\..\\outside.bin' }] })));
+    neg(4, () => assertGlbBlocked('esc-hard.glb', makeGlb({ asset: { version: '2.0' }, buffers: [{ byteLength: 16, uri: 'hard-ext.bin' }] })));
+    if (canSymlink) neg(4, () => assertGlbBlocked('esc-sym.glb', makeGlb({ asset: { version: '2.0' }, buffers: [{ byteLength: 16, uri: 'sym-ext.bin' }] })));
+    neg(6, () => assertGlbBlocked('trunc.glb', Buffer.from('glTF'), 'INVALID_INPUT'));
+    neg(6, () => { const b = makeGlb(); b.writeUInt32LE(0xdeadbeef, 0); assertGlbBlocked('bad-magic.glb', b, 'INVALID_INPUT'); });
+    neg(6, () => { const b = makeGlb(); b.writeUInt32LE(1, 4); assertGlbBlocked('bad-ver.glb', b, 'INVALID_INPUT'); });
+    neg(6, () => { const b = makeGlb(); b.writeUInt32LE(0x004e4942, 16); assertGlbBlocked('bad-chunk.glb', b, 'INVALID_INPUT'); });
+    neg(6, () => { const b = makeGlb(); b.writeUInt32LE(b.length + 100, 12); assertGlbBlocked('oob-chunk.glb', b, 'INVALID_INPUT'); });
+
+    // R3 P1-2: .obj mtllib & .mtl map_* recursive path containment (pre-Blender)
+    const extMtl = path.join(outside, 'leak.mtl');
+    const extTex = path.join(outside, 'tex.png');
+    fs.writeFileSync(extMtl, 'newmtl Leak\nKd 1 0 0\n');
+    fs.writeFileSync(extTex, Buffer.alloc(8));
+    const assertObjBlocked = (name, objText, expectedCode = 'PATH_ESCAPE') => {
+      const p = path.join(root, name);
+      fs.writeFileSync(p, objText, 'utf8');
+      let ran = false;
+      const res = runBvhInterpenetrationGate(p, { allowedRoot: root, runCommand: () => { ran = true; return { status: 0, stdout: '', stderr: '' }; } });
+      assert.equal(res.ok, false);
+      assert.equal(res.code, expectedCode, `${name} expected ${expectedCode}, got ${res.code}`);
+      assert.equal(ran, false, `Blender must not run for blocked OBJ ${name}`);
+    };
+    neg(4, () => assertObjBlocked('esc-mtllib-rel.obj', 'mtllib ../outside/leak.mtl\nv 0 0 0\n'));
+    neg(4, () => assertObjBlocked('esc-mtllib-abs.obj', `mtllib ${extMtl}\nv 0 0 0\n`));
+    neg(4, () => assertObjBlocked('esc-mtllib-cont.obj', 'mtllib \\\n../outside/leak.mtl\nv 0 0 0\n'));
+    neg(4, () => assertObjBlocked('esc-mtllib-multi.obj', 'mtllib ok.mtl ../outside/leak.mtl\nv 0 0 0\n'));
+    const hlMtl = path.join(root, 'hard.mtl');
+    fs.linkSync(extMtl, hlMtl);
+    neg(4, () => assertObjBlocked('esc-mtllib-hard.obj', 'mtllib hard.mtl\nv 0 0 0\n'));
+    if (canSymlink) {
+      fs.symlinkSync(extMtl, path.join(root, 'sym.mtl'));
+      neg(4, () => assertObjBlocked('esc-mtllib-sym.obj', 'mtllib sym.mtl\nv 0 0 0\n'));
+    }
+    fs.writeFileSync(path.join(root, 'bad-kd.mtl'), 'newmtl M\nmap_Kd ../outside/tex.png\n');
+    neg(4, () => assertObjBlocked('esc-mtl-kd.obj', 'mtllib bad-kd.mtl\nv 0 0 0\n'));
+    fs.writeFileSync(path.join(root, 'bad-opts.mtl'), 'newmtl M\nmap_Bump -bm 1.5 -s 1 1 1 -o 0 0 0 ../outside/tex.png\n');
+    neg(4, () => assertObjBlocked('esc-mtl-opts.obj', 'mtllib bad-opts.mtl\nv 0 0 0\n'));
+    fs.writeFileSync(path.join(root, 'bad-fakeopt.mtl'), 'newmtl M\nbump -bm ../outside/tex.png\n');
+    neg(4, () => assertObjBlocked('esc-mtl-fakeopt.obj', 'mtllib bad-fakeopt.mtl\nv 0 0 0\n'));
+    fs.writeFileSync(path.join(root, 'bad-refl.mtl'), 'newmtl M\nrefl -type sphere /etc/passwd\n');
+    neg(4, () => assertObjBlocked('esc-mtl-refl.obj', 'mtllib bad-refl.mtl\nv 0 0 0\n'));
+    const hlTex = path.join(root, 'hard-tex.png');
+    fs.linkSync(extTex, hlTex);
+    fs.writeFileSync(path.join(root, 'bad-hardtex.mtl'), 'newmtl M\nmap_Pr hard-tex.png\n');
+    neg(4, () => assertObjBlocked('esc-mtl-hardtex.obj', 'mtllib bad-hardtex.mtl\nv 0 0 0\n'));
+    if (canSymlink) {
+      fs.symlinkSync(extTex, path.join(root, 'sym-tex.png'));
+      fs.writeFileSync(path.join(root, 'bad-symtex.mtl'), 'newmtl M\nmap_Kd sym-tex.png\n');
+      neg(4, () => assertObjBlocked('esc-mtl-symtex.obj', 'mtllib bad-symtex.mtl\nv 0 0 0\n'));
+    }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(outside, { recursive: true, force: true });
@@ -498,7 +599,7 @@ test('5-round concurrent stability & zero leaked temp dirs', async () => {
   const before = listGateTempDirs();
   try {
     const input = path.join(dir, 'c.glb');
-    fs.writeFileSync(input, 'c');
+    fs.writeFileSync(input, makeGlb());
     const passStub = makeExecPathStub(dir, 'cpass', `
       import fs from 'node:fs';
       const args = process.argv.slice(2);
@@ -609,6 +710,53 @@ bpy.context.collection.objects.link(bpy.data.objects.new("WallX", w1))
 w2 = bpy.data.meshes.new("WallY"); w2.from_pydata([(-1,0,0),(1,0,0),(1,0,2),(-1,0,2)], [], [(0,1,2,3)])
 bpy.context.collection.objects.link(bpy.data.objects.new("WallY", w2))
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "walls_cross.blend"))
+
+# R3 P1-1 & P1-2: allowedRoot sandbox fixtures (.glb, .obj+.mtl, .blend libraries)
+sbx = os.path.join(out_dir, "sandbox"); ext_dir = os.path.join(out_dir, "outside")
+os.makedirs(sbx, exist_ok=True); os.makedirs(ext_dir, exist_ok=True)
+reset(); add_cube("CubeA", (0, 0, 0)); add_cube("CubeB", (2.0, 0, 0))
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, "sep.blend"))
+bpy.ops.export_scene.gltf(filepath=os.path.join(sbx, "sep.glb"), export_format="GLB")
+bpy.ops.wm.obj_export(filepath=os.path.join(sbx, "sep.obj"))
+
+reset(); add_cube("CubeA", (0, 0, 0)); add_cube("CubeB", (0.5, 0, 0))
+bpy.ops.export_scene.gltf(filepath=os.path.join(sbx, "hit.glb"), export_format="GLB")
+
+reset(); add_cube("ExtLibCube", (0, 0, 0))
+ext_lib = os.path.join(ext_dir, "ext_lib.blend")
+bpy.ops.wm.save_as_mainfile(filepath=ext_lib)
+
+reset(); add_cube("LocalCube", (2.0, 0, 0))
+with bpy.data.libraries.load(ext_lib, link=True) as (df, dt): dt.objects = ["ExtLibCube"]
+for o in dt.objects: bpy.context.collection.objects.link(o)
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, "linked_outside.blend"))
+
+reset(); add_cube("MidCube", (4.0, 0, 0))
+with bpy.data.libraries.load(ext_lib, link=True) as (df, dt): dt.objects = ["ExtLibCube"]
+for o in dt.objects: bpy.context.collection.objects.link(o)
+mid_lib = os.path.join(sbx, "mid_lib.blend")
+bpy.ops.wm.save_as_mainfile(filepath=mid_lib)
+
+reset(); add_cube("TopCube", (6.0, 0, 0))
+with bpy.data.libraries.load(mid_lib, link=True) as (df, dt): dt.objects = ["MidCube"]
+for o in dt.objects: bpy.context.collection.objects.link(o)
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, "linked_transitive.blend"))
+
+reset(); add_cube("CleanLibCube", (0, 0, 0))
+clean_lib = os.path.join(sbx, "clean_lib.blend")
+bpy.ops.wm.save_as_mainfile(filepath=clean_lib)
+
+reset(); add_cube("HostCube", (2.0, 0, 0))
+with bpy.data.libraries.load(clean_lib, link=True) as (df, dt): dt.objects = ["CleanLibCube"]
+for o in dt.objects: bpy.context.collection.objects.link(o)
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, "linked_local.blend"))
+
+reset(); add_cube("ImgCubeA", (0, 0, 0)); add_cube("ImgCubeB", (2.0, 0, 0))
+img = bpy.data.images.new("ExtImg", width=2, height=2)
+img.filepath_raw = os.path.join(ext_dir, "ext_tex.png")
+img.file_format = "PNG"; img.save()
+img.source = "FILE"; img.filepath = img.filepath_raw; img.use_fake_user = True
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, "ext_image.blend"))
 `);
     const gen = spawnSync(info.binary, ['--background', '--factory-startup', '--disable-autoexec', '--python-exit-code', '3', '--python', genPy, '--', dir], { shell: false, encoding: 'utf8', timeout: 60000 });
     assert.equal(gen.status, 0, `fixture gen failed: ${gen.stderr}`);
@@ -707,6 +855,65 @@ bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "walls_cross.blend"))
     }
     assert.equal(killed, mutTargets.length);
     process.stdout.write(`BVH_MUTATION_SCORE killed=${killed}/${mutTargets.length} (100%) mutant=_edges_cross_tri->False\n`);
+
+    // R3 P1-1 & P1-2: real Blender 5.2.3 LTS allowedRoot sandbox negative + positive regressions (.glb, .obj+.mtl, .blend)
+    const sbx = path.join(dir, 'sandbox');
+    const extDir = path.join(dir, 'outside');
+    fs.writeFileSync(path.join(extDir, 'leak.bin'), Buffer.alloc(16));
+    fs.writeFileSync(path.join(extDir, 'leak.mtl'), 'newmtl Leak\nKd 1 0 0\n');
+    const escGlbRel = path.join(sbx, 'esc_rel.glb');
+    const escGlbAbs = path.join(sbx, 'esc_abs.glb');
+    fs.writeFileSync(escGlbRel, makeGlb({ asset: { version: '2.0' }, buffers: [{ byteLength: 16, uri: '../outside/leak.bin' }] }));
+    fs.writeFileSync(escGlbAbs, makeGlb({ asset: { version: '2.0' }, images: [{ uri: path.join(extDir, 'ext_tex.png') }] }));
+    for (const badGlb of [escGlbRel, escGlbAbs]) {
+      const r = runBvhInterpenetrationGate(badGlb, { blenderBin: info.binary, allowedRoot: sbx });
+      assert.equal(r.ok, false);
+      assert.equal(r.code, 'PATH_ESCAPE', `${path.basename(badGlb)} expected PATH_ESCAPE, got ${JSON.stringify(r)}`);
+    }
+    const pyGlbRpt = path.join(dir, 'py-glb-esc.json');
+    const pyGlbRun = spawnSync(info.binary, ['--background', '--factory-startup', '--disable-autoexec', '--python-exit-code', '3', '--python', PY_PATH, '--', '--input', escGlbRel, '--report', pyGlbRpt, '--allowed-root', sbx], { shell: false, encoding: 'utf8', timeout: 60000 });
+    assert.equal(pyGlbRun.status, 3);
+    assert.equal(JSON.parse(fs.readFileSync(pyGlbRpt, 'utf8')).code, 'PATH_ESCAPE');
+
+    const escObjMtl = path.join(sbx, 'esc_mtllib.obj');
+    fs.writeFileSync(escObjMtl, 'mtllib ../outside/leak.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n');
+    const rObjMtl = runBvhInterpenetrationGate(escObjMtl, { blenderBin: info.binary, allowedRoot: sbx });
+    assert.equal(rObjMtl.ok, false);
+    assert.equal(rObjMtl.code, 'PATH_ESCAPE');
+
+    fs.writeFileSync(path.join(sbx, 'bad_map.mtl'), 'newmtl Bad\nmap_Kd ../outside/ext_tex.png\n');
+    const escObjMap = path.join(sbx, 'esc_mtl_map.obj');
+    fs.writeFileSync(escObjMap, 'mtllib bad_map.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n');
+    const rObjMap = runBvhInterpenetrationGate(escObjMap, { blenderBin: info.binary, allowedRoot: sbx });
+    assert.equal(rObjMap.ok, false);
+    assert.equal(rObjMap.code, 'PATH_ESCAPE');
+
+    for (const badBlend of ['linked_outside.blend', 'linked_transitive.blend', 'ext_image.blend']) {
+      const r = runBvhInterpenetrationGate(path.join(sbx, badBlend), { blenderBin: info.binary, allowedRoot: sbx });
+      assert.equal(r.ok, false, `${badBlend} must fail: ${JSON.stringify(r)}`);
+      assert.equal(r.code, 'PATH_ESCAPE', `${badBlend} expected PATH_ESCAPE, got ${JSON.stringify(r)}`);
+      assert.equal(r.exitCode, 3);
+    }
+
+    // Positive regressions inside allowedRoot on real Blender 5.2.3 LTS (.glb, .obj+.mtl, .blend)
+    const okGlb = runBvhInterpenetrationGate(path.join(sbx, 'sep.glb'), { blenderBin: info.binary, allowedRoot: sbx });
+    assert.equal(okGlb.ok, true, `valid GLB should pass: ${JSON.stringify(okGlb)}`);
+    assert.equal(okGlb.report.total_intersections, 0);
+    const hitGlb = runBvhInterpenetrationGate(path.join(sbx, 'hit.glb'), { blenderBin: info.binary, allowedRoot: sbx });
+    assert.equal(hitGlb.ok, false);
+    assert.equal(hitGlb.code, 'INTERPENETRATION_DETECTED');
+
+    fs.copyFileSync(path.join(extDir, 'ext_tex.png'), path.join(sbx, 'local_tex.png'));
+    fs.appendFileSync(path.join(sbx, 'sep.mtl'), '\nmap_Kd local_tex.png\n');
+    const okObj = runBvhInterpenetrationGate(path.join(sbx, 'sep.obj'), { blenderBin: info.binary, allowedRoot: sbx });
+    assert.equal(okObj.ok, true, `valid OBJ+MTL inside allowedRoot should pass: ${JSON.stringify(okObj)}`);
+    assert.equal(okObj.report.total_intersections, 0);
+
+    for (const goodBlend of ['sep.blend', 'linked_local.blend']) {
+      const r = runBvhInterpenetrationGate(path.join(sbx, goodBlend), { blenderBin: info.binary, allowedRoot: sbx });
+      assert.equal(r.ok, true, `${goodBlend} inside allowedRoot should pass: ${JSON.stringify(r)}`);
+      assert.equal(r.report.total_intersections, 0);
+    }
 
     process.stdout.write(`BVH_REAL_BLENDER_VERIFIED=true version=${info.version}\n`);
   } finally {

@@ -8,10 +8,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url'; import { processEnv } f
 export const BVH_GATE_SCHEMA_VERSION = 'beiming.bvh-interpenetration-gate.v1';
 export const BVH_GATE_EXIT_CODES = Object.freeze({ OK: 0, USAGE: 2, RUNTIME_ERROR: 3, FAIL: 4 });
 export const DEFAULT_BVH_OPTIONS = Object.freeze({ maxIntersections: 0, epsilon: 0, timeoutMs: 60000, maxFrames: 1000, allowSingleObject: false });
-const ALLOWED_INPUT_EXTS = new Set(['.blend', '.glb', '.gltf', '.obj']), MAX_PATH_LENGTH = 1024, MAX_FRAMES = 1000, MAX_BUFFER = 4 * 1024 * 1024;
+const ALLOWED_INPUT_EXTS = new Set(['.blend', '.glb', '.gltf', '.obj']), MAX_PATH_LENGTH = 1024, MAX_FRAMES = 1000, MAX_BUFFER = 4 * 1024 * 1024, MAX_META_BYTES = 16 * 1024 * 1024, MAX_MTL_FILES = 64;
 const FAIL_CODES = new Set(['INTERPENETRATION_DETECTED', 'EMPTY_SCENE', 'INSUFFICIENT_OBJECTS', 'NON_FINITE_VERTEX']);
 const SAFE_ENV_KEYS = new Set(['PATH', 'HOME', 'USERPROFILE', 'TMPDIR', 'TEMP', 'TMP', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'LANG', 'LC_ALL', 'XDG_RUNTIME_DIR']);
 const SCRIPT_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'bvh-interpenetration-gate.py'), SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const MTL_TEX_RE = /^(?:map_[a-z0-9_]+|bump|disp|decal|refl|norm|kn)$/i, MTL_OPT_RE = /^(?:-(?:o|s|t)(?:\s+[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?){1,3}|-mm(?:\s+[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?){1,2}|-(?:bm|boost|texres)\s+[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|-(?:blendu|blendv|cc|clamp)\s+(?:on|off)|-imfchan\s+[rgbmlz]|-type\s+(?:sphere|cube_(?:top|bottom|front|back|left|right)))(?=\s|$)\s*/i;
 // Sync watchdog: kills entire live process tree BEFORE direct child exits on Windows (taskkill /T /F) and kills -pgid until ESRCH on POSIX without hanging on inherited stdio pipes.
 const TREE_WATCHDOG = `import{spawn,spawnSync}from'node:child_process';const{bin,args,timeout,maxBuffer}=JSON.parse(process.argv[1]),win=process.platform==='win32';const c=spawn(bin,args,{shell:false,detached:!win,windowsHide:true,stdio:['ignore','pipe','pipe']});let out='',err='',bytes=0,reason=null,done=false;const reap=()=>{if(win||!c.pid)return;for(let i=0;i<25;i++){try{process.kill(-c.pid,'SIGKILL');}catch{break;}try{process.kill(-c.pid,0);}catch{break;}Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20);}};const fin=p=>{if(done)return;done=true;clearTimeout(t);if(reason)reap();process.stdout.end(JSON.stringify(p),()=>process.exit(0));};const killTree=()=>{if(c.pid){if(win){try{spawnSync('taskkill',['/PID',String(c.pid),'/T','/F'],{shell:false,stdio:'ignore',windowsHide:true,timeout:4000});}catch{}}else{try{process.kill(-c.pid,'SIGKILL');}catch{}}try{c.kill('SIGKILL');}catch{}}c.stdout?.destroy();c.stderr?.destroy();if(c.exitCode!==null||c.signalCode!==null)fin({status:c.exitCode,signal:c.signalCode||'SIGKILL',stdout:out,stderr:err,error:{code:reason,message:reason}});};const t=setTimeout(()=>{reason='ETIMEDOUT';killTree();},timeout);const cap=isE=>ch=>{if(reason)return;bytes+=ch.length;if(bytes>maxBuffer){reason='ENOBUFS';killTree();return;}if(isE)err+=ch.toString('utf8');else out+=ch.toString('utf8');};c.stdout.on('data',cap(false));c.stderr.on('data',cap(true));c.on('error',e=>fin({status:null,signal:null,stdout:out,stderr:err,error:{code:e.code||'SPAWN_ERR',message:e.message}}));c.on('exit',(code,sig)=>{if(reason)fin({status:code,signal:sig||'SIGKILL',stdout:out,stderr:err,error:{code:reason,message:reason}});});c.on('close',(code,sig)=>fin({status:code,signal:sig,stdout:out,stderr:err,error:reason?{code:reason,message:reason}:null}));`;
 export class BvhGateError extends Error { constructor(code, message, details = null) { super(message); this.name = 'BvhGateError'; this.code = code; this.details = details; } }
@@ -99,33 +100,41 @@ function validateSafePath(rawPath, { label, allowedExts = null, allowedRoot = nu
   }
   return absTarget;
 }
-function validateGltfExternalUris(safeInput, allowedRoot) {
-  if (path.extname(safeInput).toLowerCase() !== '.gltf') return;
-  let doc;
-  try { doc = JSON.parse(fs.readFileSync(safeInput, 'utf8')); } catch (e) { throw new BvhGateError('INVALID_INPUT', `invalid glTF JSON: ${e.message}`); }
+function checkContainedRef(rawRef, baseDir, realBound, strictRoot, label, uri = false) {
+  let norm = rawRef, rt = null; if (uri) { try { norm = decodeURIComponent(rawRef); } catch { throw new BvhGateError('PATH_ESCAPE', `invalid percent-encoding in ${label}`); } }
+  const tr = norm.trim(); if ((uri && (rawRef.includes('\\') || norm.includes('\\'))) || norm.includes('\0') || /^\\\\|^\/\//.test(rawRef) || /^[a-zA-Z]:/.test(rawRef) || SCHEME_RE.test(rawRef) || SCHEME_RE.test(norm) || SCHEME_RE.test(tr) || path.isAbsolute(rawRef) || path.isAbsolute(norm) || norm.startsWith('/') || norm.startsWith('\\') || tr.startsWith('/') || norm.split(/[\\/]+/).includes('..') || tr.split(/[\\/]+/).includes('..')) throw new BvhGateError('PATH_ESCAPE', `unsafe ${label}`);
+  if (!uri) norm = rawRef.replace(/\\/g, '/');
+  for (const rel of (!uri && process.platform !== 'win32' && rawRef !== norm) ? [norm, rawRef] : [norm]) {
+    const resolved = path.resolve(baseDir, rel); if (!isInsideRoot(resolved, realBound)) throw new BvhGateError('PATH_ESCAPE', `${label} escapes boundary`);
+    let lstat = null; try { lstat = fs.lstatSync(resolved); } catch (e) { if (e?.code !== 'ENOENT') throw new BvhGateError('INVALID_INPUT', `${label} unreadable`); }
+    if (!lstat) { if (!isInsideRoot(realAncestor(path.dirname(resolved)), realBound)) throw new BvhGateError('PATH_ESCAPE', `${label} parent escapes boundary`); continue; }
+    let real; try { real = fs.realpathSync(resolved); } catch { throw new BvhGateError('PATH_ESCAPE', `${label} dangling symlink`); }
+    if (!isInsideRoot(real, realBound) || (strictRoot && (lstat.nlink > 1 || fs.lstatSync(real).nlink > 1))) throw new BvhGateError('PATH_ESCAPE', `${label} symlink or hardlink escapes boundary`);
+    if (!fs.statSync(real).isFile()) throw new BvhGateError('INVALID_INPUT', `${label} is not a regular file`); else rt = rt ?? real;
+  }
+  return rt;
+}
+function validateExternalAssets(safeInput, allowedRoot) {
+  const ext = path.extname(safeInput).toLowerCase(); if (ext !== '.gltf' && ext !== '.glb' && ext !== '.obj') return;
+  const realBase = fs.realpathSync(path.dirname(safeInput)), realBound = allowedRoot != null ? fs.realpathSync(path.resolve(allowedRoot)) : realBase, strictRoot = allowedRoot != null;
+  if (ext === '.obj') {
+    const readLines = p => fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '').replace(/\\(?:\r\n|\r|\n)/g, ' ').split(/\r\n|\r|\n/), stripOpts = raw => { let s = raw, m; while ((m = MTL_OPT_RE.exec(s))) s = s.slice(m[0].length); return s.trim(); }, queue = [], visited = new Set();
+    for (const line of readLines(safeInput)) { const t = line.trim(), m = t && !t.startsWith('#') ? /^mtllib\s+(.+)$/i.exec(t) : null; if (!m) continue; const rest = m[1].trim(), stripped = rest.split('#', 1)[0].trim(); for (const c of new Set([rest, ...(stripped ? [stripped, ...stripped.split(/\s+/)] : [])])) { const rt = checkContainedRef(c, realBase, realBound, strictRoot, 'OBJ mtllib'); if (rt && !visited.has(rt)) { if (visited.size >= MAX_MTL_FILES) throw new BvhGateError('INVALID_INPUT', 'too many MTL files'); visited.add(rt); queue.push(rt); } } }
+    while (queue.length) { const mtlPath = queue.shift(), mtlDir = fs.realpathSync(path.dirname(mtlPath)); if (fs.statSync(mtlPath).size > MAX_META_BYTES) throw new BvhGateError('INVALID_INPUT', 'MTL file exceeds size limit'); for (const line of readLines(mtlPath)) { const t = line.trim(), m = t && !t.startsWith('#') ? /^(\S+)\s+(.+)$/.exec(t) : null; if (!m || !MTL_TEX_RE.test(m[1])) continue; const rawArg = m[2].trim(), full = stripOpts(rawArg), cands = new Set([full, stripOpts(rawArg.split('#', 1)[0].trim())].filter(Boolean)); if (full.startsWith('-')) for (const tok of full.split(/\s+/)) if (tok && !tok.startsWith('-')) cands.add(tok); for (const ref of cands) checkContainedRef(ref, mtlDir, realBound, strictRoot, `MTL ${m[1]}`); } }
+    return;
+  }
+  let doc, fd = null;
+  try {
+    if (ext === '.glb') {
+      fd = fs.openSync(safeInput, 'r'); const size = fs.fstatSync(fd).size, hdr = Buffer.alloc(20); if (size < 20 || fs.readSync(fd, hdr, 0, 20, 0) !== 20) throw new BvhGateError('INVALID_INPUT', 'truncated GLB header');
+      const [magic, ver, total, cLen, cType] = [0, 4, 8, 12, 16].map(o => hdr.readUInt32LE(o)); if (magic !== 0x46546c67 || ver !== 2 || total < 20 || total !== size || cType !== 0x4e4f534a || cLen === 0 || cLen > total - 20 || cLen > MAX_META_BYTES) throw new BvhGateError('INVALID_INPUT', 'invalid GLB header or JSON chunk');
+      const buf = Buffer.alloc(cLen); if (fs.readSync(fd, buf, 0, cLen, 20) !== cLen) throw new BvhGateError('INVALID_INPUT', 'truncated GLB JSON chunk'); else doc = JSON.parse(buf.toString('utf8'));
+    } else doc = JSON.parse(fs.readFileSync(safeInput, 'utf8'));
+  } catch (e) { if (e instanceof BvhGateError) throw e; throw new BvhGateError('INVALID_INPUT', `invalid glTF JSON: ${e.message}`); } finally { if (fd !== null) fs.closeSync(fd); }
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw new BvhGateError('INVALID_INPUT', 'glTF root must be an object');
-  const baseDir = path.dirname(safeInput), absBound = allowedRoot != null ? path.resolve(allowedRoot) : baseDir, realBound = fs.realpathSync(absBound);
   for (const kind of ['buffers', 'images']) {
-    const list = doc[kind];
-    if (list === undefined) continue;
-    if (!Array.isArray(list)) throw new BvhGateError('INVALID_INPUT', `glTF ${kind} must be an array`);
-    for (const item of list) {
-      if (!item || typeof item !== 'object' || Array.isArray(item)) throw new BvhGateError('INVALID_INPUT', `invalid glTF ${kind} entry`);
-      if (item.uri === undefined) continue;
-      if (typeof item.uri !== 'string' || !item.uri.length) throw new BvhGateError('INVALID_INPUT', `invalid glTF ${kind} uri`);
-      if (/^data:/i.test(item.uri)) { if (item.uri.includes('\0')) throw new BvhGateError('PATH_ESCAPE', `NUL in glTF ${kind} data uri`); continue; }
-      let dec, lstat = null;
-      try { dec = decodeURIComponent(item.uri); } catch { throw new BvhGateError('PATH_ESCAPE', `invalid percent-encoding in glTF ${kind} uri`); }
-      if (SCHEME_RE.test(item.uri) || item.uri.includes('\\') || dec.includes('\0') || dec.includes('\\') || SCHEME_RE.test(dec) || path.isAbsolute(item.uri) || path.isAbsolute(dec) || dec.startsWith('/') || dec.split(/[\\/]+/).includes('..')) throw new BvhGateError('PATH_ESCAPE', `unsafe glTF ${kind} external uri`);
-      const resolved = path.resolve(baseDir, dec);
-      if (!isInsideRoot(resolved, absBound)) throw new BvhGateError('PATH_ESCAPE', `glTF ${kind} uri escapes boundary`);
-      try { lstat = fs.lstatSync(resolved); } catch (e) { if (e?.code !== 'ENOENT') throw new BvhGateError('INVALID_INPUT', `glTF ${kind} uri unreadable`); }
-      if (lstat) {
-        let rt; try { rt = fs.realpathSync(resolved); } catch { throw new BvhGateError('PATH_ESCAPE', `glTF ${kind} dangling symlink`); }
-        if (!isInsideRoot(rt, realBound) || (allowedRoot != null && (lstat.nlink > 1 || fs.lstatSync(rt).nlink > 1))) throw new BvhGateError('PATH_ESCAPE', `glTF ${kind} symlink or hardlink escapes boundary`);
-        if (!fs.statSync(rt).isFile()) throw new BvhGateError('INVALID_INPUT', `glTF ${kind} uri is not a regular file`);
-      } else if (!isInsideRoot(realAncestor(path.dirname(resolved)), realBound)) throw new BvhGateError('PATH_ESCAPE', `glTF ${kind} parent escapes boundary`);
-    }
+    const list = doc[kind]; if (list === undefined) continue; if (!Array.isArray(list)) throw new BvhGateError('INVALID_INPUT', `glTF ${kind} must be an array`);
+    for (const item of list) { if (!item || typeof item !== 'object' || Array.isArray(item)) throw new BvhGateError('INVALID_INPUT', `invalid glTF ${kind} entry`); if (item.uri === undefined) continue; if (typeof item.uri !== 'string' || !item.uri.length) throw new BvhGateError('INVALID_INPUT', `invalid glTF ${kind} uri`); if (/^data:/i.test(item.uri)) { if (item.uri.includes('\0')) throw new BvhGateError('PATH_ESCAPE', `NUL in glTF ${kind} data uri`); } else checkContainedRef(item.uri, realBase, realBound, strictRoot, `glTF ${kind} external uri`, true); }
   }
 }
 export function validateBvhReport(report, options = {}) {
@@ -133,7 +142,7 @@ export function validateBvhReport(report, options = {}) {
   if (!isNonNegInt(maxIntersections)) return failResult('INVALID_OPTION', 'maxIntersections must be a finite non-negative integer', report);
   if (!report || typeof report !== 'object' || Array.isArray(report) || report.schema_version !== BVH_GATE_SCHEMA_VERSION || typeof report.ok !== 'boolean') return failResult('CORRUPT_REPORT', 'invalid report envelope', report);
   if (report.ok && report.code !== 'OK') return failResult('CORRUPT_REPORT', 'contradictory ok=true code', report);
-  if (!report.ok && report.code !== 'INTERPENETRATION_DETECTED') return failResult(report.code === 'OK' ? 'CORRUPT_REPORT' : FAIL_CODES.has(report.code) ? report.code : 'BLENDER_FAILED', report.message || report.code || 'failed', report);
+  if (!report.ok && report.code !== 'INTERPENETRATION_DETECTED') return failResult(report.code === 'OK' ? 'CORRUPT_REPORT' : (FAIL_CODES.has(report.code) || report.code === 'PATH_ESCAPE') ? report.code : 'BLENDER_FAILED', report.message || report.code || 'failed', report);
   if (!['frame_count', 'object_count', 'checked_pairs', 'ignored_pairs_matched', 'total_intersections'].every(k => isNonNegInt(report[k])) || !Number.isSafeInteger(report.worst_frame) || !Array.isArray(report.frames) || !Array.isArray(report.pairs)) return failResult('CORRUPT_REPORT', 'missing or invalid report fields', report);
   if (report.frame_count < 1 || report.object_count === 0) return failResult('EMPTY_SCENE', 'report has zero frames or zero mesh objects', report);
   if (report.object_count < 2 && !allowSingle) return failResult('INSUFFICIENT_OBJECTS', 'requires >=2 mesh objects', report);
@@ -176,7 +185,7 @@ export function runBvhInterpenetrationGate(inputPath, options = {}) {
     const maxIntersections = options.maxIntersections ?? DEFAULT_BVH_OPTIONS.maxIntersections, epsilon = options.epsilon ?? DEFAULT_BVH_OPTIONS.epsilon, timeoutMs = options.timeoutMs ?? DEFAULT_BVH_OPTIONS.timeoutMs, maxFrames = options.maxFrames ?? DEFAULT_BVH_OPTIONS.maxFrames, allowSingleObject = Boolean(options.allowSingleObject ?? DEFAULT_BVH_OPTIONS.allowSingleObject);
     if (!isNonNegInt(maxIntersections) || typeof epsilon !== 'number' || !Number.isFinite(epsilon) || epsilon < 0 || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || !Number.isSafeInteger(maxFrames) || maxFrames < 1 || maxFrames > MAX_FRAMES) throw new BvhGateError('INVALID_INPUT', 'invalid numeric option');
     const ignorePairs = normalizeIgnorePairs(options.ignorePairs), framesSpec = validateFramesSpec(options.frames, maxFrames), safeInput = validateSafePath(inputPath, { label: 'inputPath', allowedExts: ALLOWED_INPUT_EXTS, allowedRoot: options.allowedRoot, mustExist: true });
-    validateGltfExternalUris(safeInput, options.allowedRoot);
+    validateExternalAssets(safeInput, options.allowedRoot);
     if (options.reportPath != null) { safeReportPath = validateSafePath(options.reportPath, { label: 'reportPath', allowedRoot: options.allowedRoot, isOutput: true }); assertReportNotInput(safeReportPath, safeInput); fs.rmSync(safeReportPath, { force: true }); }
     for (const [arr, flag] of [[options.includeObjects, '--include-objects-json'], [options.excludeObjects, '--exclude-objects-json']]) if (arr != null && (!Array.isArray(arr) || !arr.every(s => typeof s === 'string' && s.trim() && !s.includes('\0')))) throw new BvhGateError('INVALID_INPUT', `invalid ${flag}`);
     if (options.includeObjects != null && options.includeObjects.length === 0) return failResult('EMPTY_SCENE', 'includeObjects whitelist is empty');
@@ -184,6 +193,7 @@ export function runBvhInterpenetrationGate(inputPath, options = {}) {
     if (typeof blenderBin !== 'string' || !blenderBin.trim() || blenderBin.includes('\0') || (runCmd !== null && typeof runCmd !== 'function')) throw new BvhGateError('INVALID_INPUT', 'invalid blenderBin or runCommand');
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-bvh-gate-'));
     const tmpReport = path.join(tmpDir, 'report.json'), args = ['--background', '--factory-startup', '--disable-autoexec', '--python-exit-code', '3', '--python', SCRIPT_PATH, '--', '--input', safeInput, '--report', tmpReport, '--max-intersections', String(maxIntersections), '--max-frames', String(maxFrames), '--epsilon', String(epsilon), '--ignore-pairs', JSON.stringify(ignorePairs)];
+    if (options.allowedRoot != null) args.push('--allowed-root', fs.realpathSync(path.resolve(options.allowedRoot)));
     if (framesSpec !== null) args.push('--frames', framesSpec);
     if (options.includeObjects != null) args.push('--include-objects-json', JSON.stringify(options.includeObjects));
     if (options.excludeObjects != null) args.push('--exclude-objects-json', JSON.stringify(options.excludeObjects));

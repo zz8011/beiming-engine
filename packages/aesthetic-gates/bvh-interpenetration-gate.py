@@ -1,19 +1,19 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 """Clean-room headless Blender BVH multi-object interpenetration gate."""
-import json, math, os, re, sys, tempfile, urllib.parse
+import json, math, os, re, struct, sys, tempfile, urllib.parse
 import bpy
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 SCHEMA_VERSION, EXIT_OK, EXIT_USAGE, EXIT_RUNTIME, EXIT_FAIL, MAX_FRAMES = "beiming.bvh-interpenetration-gate.v1", 0, 2, 3, 4, 1000
 ALLOWED_EXTS, SCHEME_RE = {".blend", ".glb", ".gltf", ".obj"}, re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
-VALUE_FLAGS = {"--input", "--report", "--frames", "--ignore-pairs", "--max-intersections", "--max-frames", "--epsilon", "--include-objects", "--exclude-objects", "--include-objects-json", "--exclude-objects-json"}
+VALUE_FLAGS = {"--input", "--report", "--frames", "--ignore-pairs", "--max-intersections", "--max-frames", "--epsilon", "--include-objects", "--exclude-objects", "--include-objects-json", "--exclude-objects-json", "--allowed-root"}
 RAY_PAIRS = [(d, -d) for d in (Vector(v).normalized() for v in ((0.577, 0.412, 0.705), (0.313, 0.819, -0.481), (-0.742, 0.289, 0.605)))]
 class GateError(Exception):
     def __init__(self, code, message, exit_code=EXIT_RUNTIME): super().__init__(message); self.code, self.exit_code = code, exit_code
 def parse_args(argv):
-    opts = {"input": None, "report": None, "frames": None, "ignore_pairs": "[]", "max_intersections": 0, "max_frames": MAX_FRAMES, "epsilon": 0.0, "include_objects": None, "exclude_objects": None, "include_objects_json": None, "exclude_objects_json": None, "allow_single_object": False}
+    opts = {"input": None, "report": None, "frames": None, "ignore_pairs": "[]", "max_intersections": 0, "max_frames": MAX_FRAMES, "epsilon": 0.0, "include_objects": None, "exclude_objects": None, "include_objects_json": None, "exclude_objects_json": None, "allowed_root": None, "allow_single_object": False}
     raw, i = (argv[argv.index("--") + 1:] if "--" in argv else argv[1:]), 0
     while i < len(raw):
         arg = raw[i]
@@ -68,33 +68,73 @@ def write_report_atomic(report_path, payload):
     except Exception:
         if os.path.exists(tmp_path): os.unlink(tmp_path)
         raise
-def _check_gltf_uris(input_path):
+def _check_contained(cand, real_root, strict, label):
+    real = os.path.realpath(cand)
+    try: inside = os.path.commonpath([real, real_root]) == real_root
+    except ValueError: inside = False
+    if not inside: raise GateError("PATH_ESCAPE", f"{label} escapes allowedRoot", EXIT_RUNTIME)
+    if not os.path.lexists(cand): return None
+    if (os.path.islink(cand) and not os.path.exists(cand)) or (strict and (os.lstat(cand).st_nlink > 1 or os.lstat(real).st_nlink > 1)): raise GateError("PATH_ESCAPE", f"{label} symlink or hardlink rejected", EXIT_RUNTIME)
+    if not os.path.isfile(real): raise GateError("INVALID_INPUT", f"{label} is not a regular file", EXIT_USAGE)
+    return real
+def _check_gltf_uris(input_path, real_root=None):
+    is_glb = os.path.splitext(input_path)[1].lower() == ".glb"; base = os.path.realpath(os.path.dirname(os.path.abspath(input_path))); bound = real_root or base
     try:
-        with open(input_path, encoding="utf-8") as fh: doc = json.load(fh)
-    except (OSError, json.JSONDecodeError) as exc: raise GateError("INVALID_INPUT", f"Invalid glTF JSON: {exc}", EXIT_USAGE) from exc
+        with open(input_path, "rb" if is_glb else "r", **({} if is_glb else {"encoding": "utf-8"})) as fh:
+            if not is_glb: doc = json.load(fh)
+            else:
+                size, hdr = os.fstat(fh.fileno()).st_size, fh.read(20); m, v, tot, cl, ct = struct.unpack("<5I", hdr) if len(hdr) == 20 else (0, 0, 0, 0, 0)
+                if size < 20 or m != 0x46546C67 or v != 2 or tot != size or ct != 0x4E4F534A or not (0 < cl <= min(tot - 20, 16 * 1024 * 1024)): raise GateError("INVALID_INPUT", "Invalid GLB header or JSON chunk", EXIT_USAGE)
+                raw = fh.read(cl); doc = json.loads(raw.decode("utf-8")) if len(raw) == cl else None
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc: raise GateError("INVALID_INPUT", f"Invalid glTF JSON: {exc}", EXIT_USAGE) from exc
     if not isinstance(doc, dict): raise GateError("INVALID_INPUT", "glTF root must be an object", EXIT_USAGE)
-    base = os.path.realpath(os.path.dirname(os.path.abspath(input_path)))
     for key in ("buffers", "images"):
-        arr = doc.get(key)
-        if arr is None: continue
+        if (arr := doc.get(key)) is None: continue
         if not isinstance(arr, list): raise GateError("INVALID_INPUT", f"glTF {key} must be an array", EXIT_USAGE)
         for item in arr:
             if not isinstance(item, dict): raise GateError("INVALID_INPUT", f"Invalid glTF {key} entry", EXIT_USAGE)
-            uri = item.get("uri")
-            if uri is None: continue
+            if (uri := item.get("uri")) is None: continue
             if not isinstance(uri, str) or not uri: raise GateError("INVALID_INPUT", f"Invalid glTF {key} uri", EXIT_USAGE)
             if uri.lower().startswith("data:"):
                 if "\x00" in uri: raise GateError("PATH_ESCAPE", "NUL in glTF data URI", EXIT_RUNTIME)
             else:
-                dec = urllib.parse.unquote(uri)
-                if "\x00" in dec or "\\" in uri or "\\" in dec or SCHEME_RE.match(uri) or SCHEME_RE.match(dec) or os.path.isabs(uri) or os.path.isabs(dec) or dec.startswith("/") or ".." in dec.replace("\\", "/").split("/") or not os.path.realpath(os.path.join(base, dec)).startswith(base + os.sep): raise GateError("PATH_ESCAPE", f"Unsafe glTF {key} uri", EXIT_RUNTIME)
-def load_input(input_path):
+                dec = urllib.parse.unquote(uri); tr = dec.strip()
+                if "\x00" in dec or "\\" in uri or "\\" in dec or SCHEME_RE.match(uri) or SCHEME_RE.match(dec) or SCHEME_RE.match(tr) or os.path.isabs(uri) or os.path.isabs(dec) or dec.startswith("/") or tr.startswith("/") or ".." in dec.replace("\\", "/").split("/") or ".." in tr.replace("\\", "/").split("/"): raise GateError("PATH_ESCAPE", f"Unsafe glTF {key} uri", EXIT_RUNTIME)
+                _check_contained(os.path.join(base, dec), bound, real_root is not None, f"glTF {key} uri")
+def _check_blend_sandbox(input_path, real_root, post=False):
+    bbase = os.path.dirname(input_path)
+    def resolve_fp(raw_fp, bdir, lib=None):
+        if not isinstance(raw_fp, str) or not raw_fp.strip() or "\x00" in raw_fp: raise GateError("PATH_ESCAPE", "Unsafe external path", EXIT_RUNTIME)
+        if raw_fp.startswith("//"):
+            rel = raw_fp[2:].replace("\\", "/")
+            if rel.startswith("/") or re.match(r"^[a-zA-Z]:", rel): raise GateError("PATH_ESCAPE", "Unsafe relative path", EXIT_RUNTIME)
+            return os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(bpy.path.abspath(lib.filepath, library=getattr(lib, "parent", None)))) if lib else bdir, rel))
+        if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]+:", raw_fp) or (os.name != "nt" and re.match(r"^[a-zA-Z]:", raw_fp)): raise GateError("PATH_ESCAPE", "Unsafe external scheme", EXIT_RUNTIME)
+        return os.path.abspath(bpy.path.abspath(raw_fp, start=bdir, library=lib))
+    if post:
+        for lib in bpy.data.libraries: _check_contained(resolve_fp(lib.filepath, bbase, getattr(lib, "parent", None)), real_root, True, "blend library")
+        for db, lbl in [*((i, "external image") for i in bpy.data.images if not getattr(i, "packed_file", None) and getattr(i, "source", "") not in ("GENERATED", "VIEWER")), *((c, "external cache_file") for c in bpy.data.cache_files)]:
+            if (fp := getattr(db, "filepath", "")) and fp != "<builtin>": _check_contained(resolve_fp(fp, bbase, getattr(db, "library", None)), real_root, True, lbl)
+        return
+    queue, seen = [input_path], {os.path.realpath(input_path)}
+    while queue:
+        cur = queue.pop(0)
+        try:
+            with bpy.data.libraries.load(cur, link=False) as (df, _dt): libs = [getattr(x, "filepath", x) for x in df.libraries]
+        except (OSError, RuntimeError) as exc: raise GateError("INVALID_INPUT", f"Cannot inspect .blend: {exc}", EXIT_USAGE) from exc
+        for fp in libs:
+            if (real_lib := _check_contained(resolve_fp(fp, os.path.dirname(cur)), real_root, True, "blend library")) and real_lib not in seen:
+                if len(seen) >= 64: raise GateError("INVALID_INPUT", "Too many linked .blend libraries", EXIT_USAGE)
+                seen.add(real_lib); queue.append(real_lib)
+def load_input(input_path, real_root=None):
     if not os.path.isfile(input_path): raise GateError("MISSING_INPUT", f"Input file not found: {input_path}", EXIT_RUNTIME)
     ext = os.path.splitext(input_path)[1].lower()
     if ext not in ALLOWED_EXTS: raise GateError("INVALID_INPUT", f"Unsupported input extension: {ext}", EXIT_USAGE)
-    if ext == ".gltf": _check_gltf_uris(input_path)
+    if ext in (".gltf", ".glb"): _check_gltf_uris(input_path, real_root)
+    elif ext == ".blend" and real_root is not None: _check_blend_sandbox(input_path, real_root)
     if ext == ".blend": bpy.ops.wm.open_mainfile(filepath=input_path, load_ui=False)
     else: bpy.ops.wm.read_factory_settings(use_empty=True); (bpy.ops.import_scene.gltf if ext in (".glb", ".gltf") else bpy.ops.wm.obj_import)(filepath=input_path)
+    if real_root is not None: _check_blend_sandbox(input_path, real_root, post=True)
 def extract_frame_meshes(scene, depsgraph, inc, exc, frame):
     items = []
     for obj in sorted(scene.objects, key=lambda o: o.name):
@@ -177,7 +217,11 @@ def _is_contained(src, dst_bvh, tol):
         if _pt_inside(dst_bvh, fc, tol) or (n.length > 1e-12 and _pt_inside(src["bvh"], fc - n.normalized() * inset, tol) and _pt_inside(dst_bvh, fc - n.normalized() * inset, tol)): return True
     return False
 def audit(opts):
-    load_input(opts["input"]); scene = bpy.context.scene
+    real_root = None
+    if opts["allowed_root"] is not None:
+        if not opts["allowed_root"].strip() or "\x00" in opts["allowed_root"] or not os.path.isdir(opts["allowed_root"]): raise GateError("INVALID_INPUT", "Invalid --allowed-root", EXIT_USAGE)
+        real_root = os.path.realpath(opts["allowed_root"]); _check_contained(opts["input"], real_root, True, "inputPath")
+    load_input(opts["input"], real_root); scene = bpy.context.scene
     frames, ignore_pairs = parse_frames(opts["frames"], scene.frame_current, opts["max_frames"]), parse_ignore_pairs(opts["ignore_pairs"])
     inc, exc, eps = parse_obj_filter(opts["include_objects_json"], opts["include_objects"]), parse_obj_filter(opts["exclude_objects_json"], opts["exclude_objects"]), opts["epsilon"]
     tol, frame_reports, hit_pairs, total_checked, total_ignored, total_hits = max(eps, 1e-6), [], [], 0, 0, 0
