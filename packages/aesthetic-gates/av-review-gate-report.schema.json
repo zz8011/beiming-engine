@@ -136,9 +136,30 @@
       "then": {
         "properties": {
           "exact_export": {
-            "properties": {
-              "true_peak_dbtp": { "type": "number", "maximum": -1.0 }
+            "if": { "properties": { "audio_streams": { "minimum": 1 } }, "required": ["audio_streams"] },
+            "then": {
+              "properties": { "true_peak_dbtp": { "type": "number", "maximum": -1.0 } },
+              "required": ["true_peak_dbtp"]
             }
+          },
+          "stage_b_dynamic_sweeps": {
+            "properties": {
+              "cadence_mismatch": { "properties": { "status": { "enum": ["PASS", "N/A"] } } },
+              "foot_sliding": { "properties": { "status": { "enum": ["PASS", "N/A"] } } },
+              "hand_key_contact_and_rig": {
+                "properties": {
+                  "status": { "enum": ["PASS", "N/A"] },
+                  "max_bone_drift_pct": { "type": ["number", "null"], "maximum": 1.0 }
+                }
+              },
+              "audio_visual_sync": { "properties": { "status": { "enum": ["PASS", "N/A"] } } }
+            },
+            "anyOf": [
+              { "properties": { "cadence_mismatch": { "properties": { "status": { "const": "PASS" } }, "required": ["status"] } }, "required": ["cadence_mismatch"] },
+              { "properties": { "foot_sliding": { "properties": { "status": { "const": "PASS" } }, "required": ["status"] } }, "required": ["foot_sliding"] },
+              { "properties": { "hand_key_contact_and_rig": { "properties": { "status": { "const": "PASS" } }, "required": ["status"] } }, "required": ["hand_key_contact_and_rig"] },
+              { "properties": { "audio_visual_sync": { "properties": { "status": { "const": "PASS" } }, "required": ["status"] } }, "required": ["audio_visual_sync"] }
+            ]
           },
           "approved_shot_protection": {
             "properties": {
@@ -150,6 +171,17 @@
                   "properties": { "preserved": { "const": true } }
                 }
               }
+            }
+          }
+        },
+        "if": {
+          "properties": { "exact_export": { "properties": { "audio_streams": { "minimum": 1 } }, "required": ["audio_streams"] } },
+          "required": ["exact_export"]
+        },
+        "then": {
+          "properties": {
+            "stage_b_dynamic_sweeps": {
+              "properties": { "audio_visual_sync": { "properties": { "status": { "const": "PASS" } }, "required": ["status"] } }
             }
           }
         }

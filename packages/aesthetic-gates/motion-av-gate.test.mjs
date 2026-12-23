@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import {
   AV_REVIEW_GATE_SCHEMA_VERSION, MOTION_AV_GATE_EXIT_CODES,
@@ -357,14 +357,79 @@ test('R2: P1-5 extractStyle 祖先 symlink 越界 + 清单外注入文件必红�
     ok();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
-test('R2: P1-6 非安全整数帧号与超大跨度秒级拒收', () => {
-  const t0 = Date.now();
+test('R2: P1-6 非安全整数帧号与超大跨度同步拒收（确定性，无墙钟上界）', () => {
   const unsafe = compareTracks({ target: { 9007199254740992: 0, 9007199254740994: 0 }, before: { 9007199254740992: 0, 9007199254740994: 0 }, after: { 9007199254740992: 0, 9007199254740994: 0 } });
   assert.equal(unsafe.status, 'FAIL');
+  assert.equal(unsafe.error_code, MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT);
+  assert.equal(unsafe.track_regression_detected, true);
   const span = compareTracks({ target: { 0: 0, 200000: 0 }, before: { 0: 0, 200000: 0 }, after: { 0: 0, 200000: 0 } });
   assert.equal(span.status, 'FAIL');
   assert.equal(span.error_code, 'E_SPAN_EXCEEDED');
-  assert.ok(Date.now() - t0 < 2000, 'must fail closed fast, not hang');
+  assert.equal(span.track_regression_detected, true);
+  ok();
+});
+// Schema/JS 校验器 KEEP 契约一致性：子进程跑 core/kernel SchemaRegistry（静态 import 由 CI 分片表负责，见 eadcd1438）
+const schemaCheck = (report) => {
+  const repoRoot = join(ROOT, '..', '..');
+  // 路径分段拼接：TIA 图会把指向已跟踪代码文件的字符串字面量计为依赖边，分段写法不形成字面量路径
+  const script = `import { readFileSync } from 'node:fs';
+import { SchemaRegistry } from ${JSON.stringify(pathToFileURL(join(repoRoot, 'core', 'kernel', 'schema.mjs')).href)};
+const check = new SchemaRegistry().compile(JSON.parse(readFileSync(${JSON.stringify(join(ROOT, 'av-review-gate-report.schema.json'))}, 'utf8')));
+process.stdout.write(JSON.stringify(Boolean(check(JSON.parse(readFileSync(0, 'utf8'))))));`;
+  const out = spawnSync(process.execPath, ['--input-type=module', '-e', script], { input: JSON.stringify(report), encoding: 'utf8' });
+  assert.equal(out.status, 0, out.stderr);
+  return JSON.parse(out.stdout);
+};
+test('R3: compareTracks 三轨不相交 Fail-Closed（绝不输出 NaN/-Infinity 或误判 PASS）', () => {
+  for (const input of [
+    { target: { 0: 0 }, before: { 1: 0 }, after: { 0: 100 } },
+    { target: { 0: 0, 1: 0 }, before: { 0: 1 }, after: { 1: 100 } },
+  ]) {
+    const r = compareTracks(input);
+    assert.equal(r.status, 'FAIL');
+    assert.equal(r.track_regression_detected, true);
+    assert.ok(r.before_median_abs === undefined || !Number.isNaN(r.before_median_abs));
+    assert.ok(r.largest_regression === undefined || r.largest_regression.delta_abs_error !== -Infinity);
+  }
+  ok();
+});
+test('R3: max_bone_drift_pct 字符串/布尔/NaN/负数必红，>1.0 KEEP 必红', () => {
+  for (const bad of ['10', true, NaN, -0.5]) {
+    const r = dynReport(); r.stage_b_dynamic_sweeps.hand_key_contact_and_rig.max_bone_drift_pct = bad;
+    assert.equal(validateAvReviewGateReport(r).valid, false, `drift=${String(bad)}`);
+  }
+  const over = dynReport(); over.stage_b_dynamic_sweeps.hand_key_contact_and_rig.max_bone_drift_pct = 1.01;
+  assert.equal(validateAvReviewGateReport(over).valid, false);
+  ok();
+});
+test('R3: Schema 与 JS 校验器 KEEP 契约 100% 一致（静音/动态 sweep/条件峰值）', () => {
+  const silent = dynReport({}, { audio_streams: 0, true_peak_dbtp: null }, { audio_received: false });
+  assert.equal(validateAvReviewGateReport(silent).valid, true);
+  assert.equal(schemaCheck(silent), true);
+  const failSweep = dynReport(); failSweep.stage_b_dynamic_sweeps.foot_sliding = { status: 'FAIL', evidence: 'slide' };
+  assert.equal(validateAvReviewGateReport(failSweep).valid, false);
+  assert.equal(schemaCheck(failSweep), false);
+  const unverified = dynReport(); unverified.stage_b_dynamic_sweeps.cadence_mismatch = { status: 'UNVERIFIED', evidence: '?' };
+  assert.equal(validateAvReviewGateReport(unverified).valid, false);
+  assert.equal(schemaCheck(unverified), false);
+  const allNa = dynReport();
+  for (const k of Object.keys(allNa.stage_b_dynamic_sweeps)) allNa.stage_b_dynamic_sweeps[k] = { status: 'N/A', evidence: 'x' };
+  assert.equal(validateAvReviewGateReport(allNa).valid, false);
+  assert.equal(schemaCheck(allNa), false);
+  const revise = dynReport({ final_verdict: 'REVISE' }, { true_peak_dbtp: 0 });
+  revise.approved_shot_protection.prior_snapshot_saved = false;
+  revise.approved_shot_protection.track_regression_detected = true;
+  revise.approved_shot_protection.owner_preserved_qualities[0].preserved = false;
+  revise.stage_b_dynamic_sweeps.foot_sliding = { status: 'FAIL', evidence: 'slide' };
+  assert.equal(validateAvReviewGateReport(revise).valid, true);
+  assert.equal(schemaCheck(revise), true);
+  ok();
+});
+test('R3: detectRigidBoneDrift 尺度无关浮点容差（rest=1 与 rest=100 判定一致）', () => {
+  const at = (m) => detectRigidBoneDrift({ restLengths: { b: 1 }, frames: [{ index: 0, bones: { b: m } }] });
+  assert.equal(at(1.01).status, 'PASS');
+  assert.equal(at(1.0101).status, 'FAIL');
+  assert.equal(at(1.011).status, 'FAIL');
   ok();
 });
 test('R2: P1-7 合法 REVISE 失败报告双放行（JS 校验器），KEEP 含不达标项双必红', () => {

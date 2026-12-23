@@ -49,6 +49,8 @@ export function detectRigidBoneDrift(input) {
     if (!isNum(len) || len <= 0) return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, `rest length of ${id} invalid`);
   }
   const skip = new Set(allowedSquashStretchBones);
+  // 浮点容差：drift 与阈值比较统一加 1e-9，使 1 vs 1.01 与 100 vs 101 判定一致（尺度无关）
+  const limit = maxDriftPct + 1e-9;
   const flagged = []; let worst = 0, worstBone = null, checked = 0;
   for (const f of frames) {
     for (const id of bones) {
@@ -58,11 +60,11 @@ export function detectRigidBoneDrift(input) {
       if (!isNum(len) || len < 0) return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, `bone ${id} length invalid at frame ${f?.index}`);
       const drift = (Math.abs(len - rest[id]) / rest[id]) * 100;
       if (drift > worst) { worst = drift; worstBone = id; }
-      if (drift > maxDriftPct) flagged.push(f.timestamp_s ?? f.index);
+      if (drift > limit) flagged.push(f.timestamp_s ?? f.index);
     }
   }
   if (checked === 0) return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, 'no rigid bones checked (all bones exempted)');
-  return { status: worst > maxDriftPct ? 'FAIL' : 'PASS', max_bone_drift_pct: Number(worst.toFixed(4)), worst_bone: worstBone, flagged_timestamps_s: worst > maxDriftPct ? flagged : [] };
+  return { status: worst > limit ? 'FAIL' : 'PASS', max_bone_drift_pct: Number(worst.toFixed(4)), worst_bone: worstBone, flagged_timestamps_s: worst > limit ? flagged : [] };
 }
 // ---- 3. 帧间单点回退 compare_tracks ----
 // 严格守卫：帧号必须安全整数、样本必须 typeof number 且有限，绝不 Number() 强转（Number(null)===0 会掩盖缺失）。
@@ -83,6 +85,8 @@ export function compareTracks(input) {
   }
   const paired = [...aft.keys()].filter(f => tgt.has(f));
   if (paired.length === 0) return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, 'no paired frames', { track_regression_detected: true });
+  // 三轨重叠基线：必须至少存在 1 个同时落在 target/before/after 的配对帧，否则中位数/回退量无定义（NaN/-Infinity），Fail-Closed
+  if (!paired.some(f => bef.has(f))) return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, 'no frames common to target/before/after tracks', { track_regression_detected: true });
   const abs = paired.map(f => Math.abs(aft.get(f) - tgt.get(f))).sort((a, b) => a - b);
   const median = (a) => a.length % 2 ? a[(a.length - 1) / 2] : (a[a.length / 2 - 1] + a[a.length / 2]) / 2;
   const bAbs = [...bef.keys()].filter(f => tgt.has(f)).map(f => Math.abs(bef.get(f) - tgt.get(f))).sort((a, b) => a - b);
@@ -218,7 +222,11 @@ export function validateAvReviewGateReport(report, opts = {}) {
       if (!['cadence_mismatch', 'foot_sliding', 'hand_key_contact_and_rig'].some(k => dyn[k]?.status === 'PASS')) errors.push('KEEP forbidden: no dynamic visual sweep PASS');
     }
     const rig = dyn.hand_key_contact_and_rig;
-    if (rig && isNum(rig.max_bone_drift_pct) && rig.max_bone_drift_pct > 1.0) errors.push('KEEP forbidden: max_bone_drift_pct > 1.0');
+    if (rig && rig.max_bone_drift_pct !== null && rig.max_bone_drift_pct !== undefined) {
+      // 类型 Fail-Closed：字符串/布尔/NaN/负数一律必红，与 schema type:["number","null"] 对齐
+      if (!isNum(rig.max_bone_drift_pct) || rig.max_bone_drift_pct < 0) errors.push('stage_b hand_key_contact_and_rig.max_bone_drift_pct must be a finite number >= 0');
+      else if (rig.max_bone_drift_pct > 1.0) errors.push('KEEP forbidden: max_bone_drift_pct > 1.0');
+    }
   }
   if (keep && ex?.audio_streams > 0 && !(isNum(ex.true_peak_dbtp) && ex.true_peak_dbtp <= -1.0)) errors.push('KEEP forbidden: true_peak_dbtp must be a finite number <= -1.0 when audio_streams > 0');
   if (keep && asp && (asp.prior_snapshot_saved !== true || asp.adjoining_joins_checked !== true || asp.track_regression_detected !== false || !asp.owner_preserved_qualities.every(q => q.preserved))) {
