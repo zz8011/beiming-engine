@@ -1,8 +1,8 @@
 // 北冥引擎 · 发布包干跑与离线空白目录冒烟门禁：npm pack 干跑 → 清单与落盘文件双向核验（许可以 REUSE.toml 为单源真值）
-// → 独立空白临时目录解包 → 八动词 MCP 冒烟（零幻影依赖）。Windows 上统一经 process.execPath 直跑 npm-cli.js（Node 22+ EINVAL）。
+// → 独立空白临时目录解包 → 八动词 MCP 冒烟（零幻影依赖）；--install 再真装一遍，照使用者的步骤把一支片从新建做到出正式版。Windows 上统一经 process.execPath 直跑 npm-cli.js（Node 22+ EINVAL）。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,6 +11,7 @@ import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { headerInfo, licenseIds, parseReuseToml } from './compliance/lib/reuse.mjs';
 import { CliError, defineCommand, EXIT, isMain, runCli } from '../core/foundation/cli.mjs';
+import { tarBin } from '../engine/native/install.mjs';
 
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -51,7 +52,6 @@ export const FORBIDDEN_PACK_PREFIXES = Object.freeze([
   'evals/',
   'lab/',
   'audio/',
-  'routes/',
   // 只给维护者用的工具：仓库检查、评测、基线与金标准、夜间任务、合规扫描、CI 辅助
   'tools/repo-check/',
   'tools/eval/',
@@ -73,7 +73,8 @@ const FORBIDDEN_FILE_PATTERNS = Object.freeze([
   /\.(?:pem|key|p12|pfx|jks|keystore|tgz)$/i,
   /(?:^|\/)\.npmrc$/i,
   /(?:^|\/)__bench__\//i,
-  /(?:[._-](?:test|spec))\.[^/]+$/i,
+  /(?:[._-](?:test|spec))\.(?!md$)[^/]+$/i,
+  /(?:^|\/)test_[^/]+\.py$/i,
 ]);
 
 const TEXT_SCAN_EXTENSIONS = new Set([
@@ -351,11 +352,14 @@ export function resolveNpmCliJs({
   return null;
 }
 
-/** 隔离冒烟与 npm pack 子进程的环境：清空 NODE_PATH，并大小写无关摘掉 NODE_OPTIONS（--import / --require 预加载会穿透隔离）。 */
+/**
+ * 隔离冒烟与 npm pack 子进程的环境：清空 NODE_PATH，并大小写无关摘掉 NODE_OPTIONS（--import / --require 预加载会穿透隔离）
+ * 和 PYTHONDONTWRITEBYTECODE（使用者的机器上一般没设，留着会盖住「命令往安装目录里写缓存」）。
+ */
 function buildIsolatedEnv() {
   const childEnv = { ...process.env, NODE_PATH: '' };
   for (const key of Object.keys(childEnv)) {
-    if (key.toUpperCase() === 'NODE_OPTIONS') delete childEnv[key];
+    if (['NODE_OPTIONS', 'PYTHONDONTWRITEBYTECODE'].includes(key.toUpperCase())) delete childEnv[key];
   }
   return childEnv;
 }
@@ -422,7 +426,7 @@ export function smokePackedPackages({ root = DEFAULT_ROOT, smokeModules = null, 
       throw new CliError('contract.pack-missing-tgz', `打包产物不存在：${meta.filename}`);
     }
 
-    const tarRun = spawnSync('tar', ['-xzf', tgzPath, '-C', extractDir], { encoding: 'utf8', timeout: 60_000 });
+    const tarRun = spawnSync(tarBin(), ['-xzf', tgzPath, '-C', extractDir], { encoding: 'utf8', timeout: 60_000 });
     if (tarRun.error || tarRun.status !== 0) {
       throw new CliError('contract.tar-extract-failed', `解包失败：${(tarRun.stderr || tarRun.error?.message || '').trim()}`);
     }
@@ -581,11 +585,56 @@ function mcpSession(child) {
   return { request, call };
 }
 
+/** 照使用者的步骤做片。文件夹名带中文和空格：Windows 上最容易坏的写法。任何一步不对都经 step 抛错。 */
+function makeFilms({ step, said, beiming, dir }) {
+  mkdirSync(dir);
+  const run = (args) => beiming(args, { cwd: dir, timeout: 1_500_000 });
+  const ok = (name, args) => { const r = run(args); step(name, r.status === 0, said(r)); return r; };
+  const film = (name) => path.join(dir, 'films', name);
+
+  ok('beiming setup 建做片目录', ['setup']);
+  ok('做片目录里体检 C 路线合格', ['doctor', '--route', 'c']);
+
+  ok('C 路线新建', ['new', 'c', 'smoke-c', '--title', '装包冒烟']);
+  ok('C 路线检查', ['film', 'check', 'films/smoke-c']);
+  const final = ['film', 'build', 'films/smoke-c', '--final'];
+  ok('C 路线出正式版', final);
+  const runId = readFileSync(path.join(film('smoke-c'), 'out', 'latest'), 'utf8').trim();
+  const summary = JSON.parse(readFileSync(path.join(film('smoke-c'), 'review', 'runs', `${runId}.json`), 'utf8'));
+  const master = createHash('sha256').update(readFileSync(path.join(film('smoke-c'), 'out', runId, summary.output.file))).digest('hex');
+  step('正式版自动留下摘要，机器检查通过，指纹和成片一致',
+    summary.qa.status === 'passed' && summary.output.width === 1920 && summary.output.height === 1080 && summary.output.sha256 === master, summary);
+  const again = run(final);
+  step('上一版没人下结论就重出：被拒绝并说明怎么记', again.status === 4 && /previous-final-unreviewed/.test(again.stderr) && /beiming film review note/.test(again.stderr), said(again));
+  ok('给上一版记意见', ['film', 'review', 'note', 'final', 'films/smoke-c', '--run', runId, '--note', '装包冒烟：开头再快一点']);
+  ok('记了意见就能重出', final);
+
+  // 另外三条路线：A 出一支小画幅的；B、D 的渲染程序不随包，检查要说清缺什么、怎么补
+  ok('A 路线新建（取共享图）', ['new', 'a', 'smoke-a', '--title', '装包冒烟']);
+  ok('A 路线取字体', ['fonts', 'fetch', '--only', 'ma-shan-zheng,noto-sans-sc']);
+  ok('A 路线生成字体子集', ['fonts', 'subset', 'films/smoke-a']);
+  ok('A 路线出小画幅', ['film', 'build', 'films/smoke-a', '--size', '384x216']);
+  ok('B 路线新建（取共享图）', ['new', 'b', 'smoke-b', '--title', '装包冒烟']);
+  ok('B 路线备素材', ['b', 'prepare', 'films/smoke-b']);
+  ok('D 路线新建', ['new', 'd', 'smoke-d', '--title', '装包冒烟']);
+  for (const [name, variable] of [['smoke-b', 'R3D_BIN'], ['smoke-d', 'BEIMING_PT_BIN']]) {
+    const r = run(['film', 'check', `films/${name}`]);
+    step(`${name}：检查通过，或只差渲染程序并说了怎么补`, r.status === 0 || (r.status === 3 && r.stderr.includes(variable)), said(r));
+  }
+
+  const stats = JSON.parse(ok('全部作品汇成一张表', ['film', 'stats', '--json']).stdout);
+  const listed = JSON.stringify(stats.data);
+  step('表里有四部作品', ['smoke-a', 'smoke-b', 'smoke-c', 'smoke-d'].every((n) => listed.includes(n)), stats.data);
+  return { runId, output: summary.output };
+}
+
 /**
- * 装包冒烟：把打出来的包装进系统临时目录下的空目录，另建使用者的工作目录与 BEIMING_HOME，按使用者的用法敲 beiming。
- * 没有显卡（beiming-webgpu 不可用）或没有 ffmpeg / ffprobe 时，出片几步记进 skipped，不算通过。
+ * 装包冒烟：把打出来的包装进系统临时目录下的空目录，另建使用者的工作目录与 BEIMING_HOME，按使用者的用法敲 beiming：
+ * 体检与能力清单 → 普通文件夹里的提示 → beiming setup → 四条路线新建与检查 → C 出正式版、记意见、再出、汇总 → A 出小画幅 → 经 mcp connect 出片。
+ * 经 mcp connect 出片要显卡（beiming-webgpu）：没有时记进 skipped，不算通过；webgpu: false 时不跑，也记进 skipped（allowed）。
+ * 只有软件渲染的机器自己设 BEIMING_GPU=software-ok 放行。
  */
-export async function installSmoke({ tgzPath, packageName, npmCliJs, baseDir }) {
+export async function installSmoke({ tgzPath, packageName, npmCliJs, baseDir, log, webgpu: withWebgpu = true }) {
   const prefix = path.join(baseDir, 'prefix');
   const work = path.join(baseDir, 'work');
   const home = path.join(baseDir, 'home');
@@ -596,6 +645,7 @@ export async function installSmoke({ tgzPath, packageName, npmCliJs, baseDir }) 
   const skipped = [];
   const step = (name, ok, detail) => {
     steps.push({ step: name, ok, detail });
+    log.info(`  ${ok ? '通过' : '没过'}  ${name}`); // 做一步打一步：超时被掐断或中途失败时，日志里看得出停在哪
     if (!ok) throw new CliError('contract.install-smoke-failed', `装包冒烟「${name}」没通过：${typeof detail === 'string' ? detail : JSON.stringify(detail)}`, { data: { steps, skipped } });
   };
 
@@ -608,17 +658,18 @@ export async function installSmoke({ tgzPath, packageName, npmCliJs, baseDir }) 
   step('装出来的 beiming 入口', existsSync(cli), cli);
   const pkgBefore = listTree(pkgDir);
   const env = { ...buildIsolatedEnv(), BEIMING_HOME: home };
-  const beiming = (args) => spawnSync(process.execPath, [cli, ...args], { cwd: work, env, encoding: 'utf8', timeout: 180_000, maxBuffer: 64 * 1024 * 1024, windowsHide: true });
+  const beiming = (args, { cwd = work, timeout = 180_000 } = {}) => spawnSync(process.execPath, [cli, ...args], { cwd, env, encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024, windowsHide: true });
+  const said = (r) => ({ exitCode: r.status, stderr: String(r.stderr || r.error?.message || '').trim().slice(-600) });
 
   const doctor = beiming(['doctor', '--json']);
   let report = null;
   try { report = JSON.parse(doctor.stdout); } catch { /* 下面判失败 */ }
   const failedRequired = (report?.checks ?? []).filter((c) => c.required && c.status === 'fail').map((c) => c.id);
   step('beiming doctor --json 跑完', Boolean(report) && [0, 3].includes(doctor.status), { exitCode: doctor.status, failedRequired, stderr: doctor.stderr.trim().slice(-300) });
-  // 锁文件、浏览器、Python 环境、仓库字体只有仓库检出里才有；装包后报它们不合格，给的修法（beiming setup、git checkout、npm ci、换地方检出）在包里做不了。
+  // 锁文件、浏览器、Python 环境、仓库字体在做片目录或仓库检出里才有；在普通文件夹里报它们不合格，给的修法（beiming setup、git checkout、npm ci、换地方检出）在包里做不了。
   // 按修法的文字判，不照抄体检里那张跳过表：表漏了一项时这里才看得出来
   const checkoutOnly = (report?.checks ?? []).filter((c) => c.required && c.status === 'fail' && /beiming setup|git checkout|npm ci|检出/.test(c.fix ?? '')).map((c) => c.id);
-  step('beiming doctor 不把仓库检出才有的项报成不合格', checkoutOnly.length === 0, checkoutOnly);
+  step('普通文件夹里 beiming doctor 不把做片目录才有的项报成不合格', checkoutOnly.length === 0, checkoutOnly);
 
   const capsRun = beiming(['capabilities', '--json']);
   let caps = null;
@@ -626,12 +677,12 @@ export async function installSmoke({ tgzPath, packageName, npmCliJs, baseDir }) 
   const webgpu = caps?.backends?.find((b) => b.id === 'beiming-webgpu');
   step('beiming capabilities --json 跑完', capsRun.status === 0 && Boolean(caps), { exitCode: capsRun.status, webgpuAvailable: webgpu?.available ?? null });
 
-  // 子命令表里标了装包可用的每一条都要起得来：从装出来的那份表里取名单，不在这里另抄一份
+  // 帮助里列为装好能用的每一条都要起得来：从装出来的那份表里取名单，不在这里另抄一份
   // （入口顶层读了一个没打进包的文件时，连 --help 都会崩；只验 doctor 和 capabilities 验不出来）
-  const { anywhereCommands } = await import(pathToFileURL(cli).href);
-  const helpFailed = anywhereCommands().map((name) => [name, beiming([...name.split(' '), '--help'])])
+  const { packagedCommands } = await import(pathToFileURL(cli).href);
+  const helpFailed = packagedCommands().map((name) => [name, beiming([...name.split(' '), '--help'])])
     .filter(([, r]) => r.status !== 0).map(([name, r]) => ({ command: name, exitCode: r.status, stderr: String(r.stderr).trim().slice(-300) }));
-  step('装包可用的每条子命令 --help 都正常退出', anywhereCommands().length > 0 && helpFailed.length === 0, helpFailed);
+  step('装好能用的每条子命令 --help 都正常退出', packagedCommands().length > 0 && helpFailed.length === 0, helpFailed);
   const pluginList = beiming(['plugin', 'list', '--json']);
   let listed = null;
   try { listed = JSON.parse(pluginList.stdout); } catch { /* 下面判失败 */ }
@@ -655,9 +706,9 @@ export async function installSmoke({ tgzPath, packageName, npmCliJs, baseDir }) 
     { exitCode: installDry.status, status: installPlan?.data?.status, stderr: installDry.stderr.trim().slice(-300) },
   );
 
-  const refused = beiming(['new', 'a', 'smoke']);
-  step('beiming new a smoke 被拒绝', refused.status === 3 && /仓库检出/.test(refused.stderr) && /beiming doctor/.test(refused.stderr), { exitCode: refused.status, stderr: refused.stderr.trim() });
-  step('拒绝后包的安装目录没有多出文件', JSON.stringify(listTree(pkgDir)) === JSON.stringify(pkgBefore), '');
+  const refused = beiming(['new', 'c', 'smoke']);
+  step('普通文件夹里 beiming new 说先运行 beiming setup，不写文件', refused.status === 3 && /beiming setup/.test(refused.stderr) && listTree(work).length === 0, said(refused));
+  const filmSteps = makeFilms({ step, said, beiming, dir: path.join(baseDir, '我的 片子') });
 
   const doctorFailed = (id) => (report?.checks ?? []).find((c) => c.id === id && c.status === 'fail');
   const gpuFailed = doctorFailed('offscreen.gpu');
@@ -677,8 +728,9 @@ export async function installSmoke({ tgzPath, packageName, npmCliJs, baseDir }) 
     step('beiming mcp connect 握手', Boolean(init.result?.protocolVersion), init.error ?? '');
     const opened = await mcp.call('compile', { op: 'open', id: 'smoke', spec: SMOKE_SPEC });
     step('compile（op: open）交最小影片文档', opened.rev === 1, opened);
-    if (missing.length) {
-      for (const name of ['probe 试渲一帧', 'run 出片', 'job 等到结束', '成片可读']) skipped.push({ step: name, reason: `环境不满足，跳过：${missing.join('；')}` });
+    if (!withWebgpu || missing.length) {
+      const reason = withWebgpu ? `环境不满足：${missing.join('；')}` : '指定了 --without-webgpu';
+      for (const name of ['probe 试渲一帧', 'run 出片', 'job 等到结束', '成片可读']) skipped.push({ step: `经 mcp connect 出片，${name}`, reason, allowed: !withWebgpu });
     } else {
       writeFileSync(path.join(home, 'films', 'smoke', 's01.mjs'), SMOKE_MODULE);
       const probe = await mcp.call('probe', { filmId: 'smoke', shotId: 's01', frame: 6 }, 300_000);
@@ -715,21 +767,23 @@ export async function installSmoke({ tgzPath, packageName, npmCliJs, baseDir }) 
   step('常驻进程已停', Boolean(stopped.exit) && !stopped.alive, stopped.exit ?? `15 秒没退出，已强制结束：${stderr.trim().slice(-300)}`);
   step('工作目录没有多出文件', listTree(work).length === 0, listTree(work));
   step('包的安装目录没有多出文件', JSON.stringify(listTree(pkgDir)) === JSON.stringify(pkgBefore), listTree(pkgDir).filter((f) => !pkgBefore.includes(f)));
-  return { steps, skipped, video, doctor: { exitCode: doctor.status, failedRequired }, webgpuAvailable: webgpu?.available ?? null };
+  return { steps, skipped, video, films: filmSteps, doctor: { exitCode: doctor.status, failedRequired }, webgpuAvailable: webgpu?.available ?? null };
 }
 
 const command = defineCommand({
   name: 'smoke-packed-packages',
   summary: '执行 npm pack 干跑、打包白名单/泄露核验与独立空白目录八动词 MCP 零幻影依赖冒烟',
-  usage: ['node tools/smoke-packed-packages.mjs [--root <目录>] [--json]'],
+  usage: ['node tools/smoke-packed-packages.mjs [--root <目录>] [--install [--without-webgpu]] [--json]'],
   options: {
     root: { type: 'string', arg: '<目录>', describe: '待打包校验的仓库根目录（默认当前仓库根）' },
-    install: { type: 'boolean', describe: '再把包装进临时空目录（会从 npm 源下载包声明的依赖），按使用者的用法跑体检、能力清单、装包拒绝与经 mcp connect 出片' },
+    install: { type: 'boolean', describe: '再把包装进临时空目录（会从 npm 源下载包声明的依赖），照使用者的步骤建做片目录、四条路线新建、出一支正式版、记意见，再经 mcp connect 出片' },
+    'without-webgpu': { type: 'boolean', describe: '配合 --install：没有显卡的机器上不跑经 mcp connect 出片的几步（默认要跑，跑不了退出码 3）' },
   },
   examples: [
     'node tools/smoke-packed-packages.mjs --json',
     'node tools/smoke-packed-packages.mjs --root /path/to/repo --json',
     'node tools/smoke-packed-packages.mjs --install --json',
+    'BEIMING_ANGLE=swiftshader BEIMING_GPU=software-ok node tools/smoke-packed-packages.mjs --install --without-webgpu   # 没有显卡的机器',
   ],
   run: async (ctx) => {
     const tempDirs = new Set();
@@ -749,11 +803,10 @@ const command = defineCommand({
         + `0 forbidden/leaks, ${data.verifiedVerbs.length} MCP verbs verified in isolated temp dir`,
       );
       if (installDir) {
-        data.install = await installSmoke({ tgzPath: path.join(installDir, data.tarballFile), packageName: data.packageName, npmCliJs: resolveNpmCliJs(), baseDir: installDir });
-        for (const s of data.install.steps) ctx.log.info(`  ${s.ok ? '通过' : '没过'}  ${s.step}`);
+        data.install = await installSmoke({ tgzPath: path.join(installDir, data.tarballFile), packageName: data.packageName, npmCliJs: resolveNpmCliJs(), baseDir: installDir, log: ctx.log, webgpu: !ctx.opts['without-webgpu'] });
         for (const s of data.install.skipped) ctx.log.warn(`  跳过  ${s.step}：${s.reason}`);
-        // 出片几步跳过时不算通过：退出码 3（环境不满足）
-        if (data.install.skipped.length) return { exitCode: EXIT.ENVIRONMENT, data };
+        // 该跑却跑不了的不算通过：退出码 3（环境不满足）
+        if (data.install.skipped.some((s) => !s.allowed)) return { exitCode: EXIT.ENVIRONMENT, data };
       }
       return { exitCode: EXIT.OK, data };
     } finally {

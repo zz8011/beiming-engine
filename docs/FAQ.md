@@ -9,19 +9,19 @@
 ## 一、安装与环境体检
 
 ### 1. 找不到 `beiming` 命令
-- **原因**：在源码仓库里开发时还没有把 `beiming` 链接到全局 PATH。
-- **解决**：在仓库根目录运行一次 `npm link`，之后即可直接执行 `beiming doctor` 等命令；不想修改全局链接时，把命令里的 `beiming` 替换成 `node tools/cli.mjs`（例如 `node tools/cli.mjs doctor`）。
+- **原因**：还没有从 npm 全局安装；或者在源码仓库里开发，还没有把 `beiming` 链接到全局 PATH。
+- **解决**：只做片的运行 `npm install -g beiming-engine-server`。在仓库里开发的，在仓库根目录运行一次 `npm link`，之后即可直接执行 `beiming doctor` 等命令；不想修改全局链接时，把命令里的 `beiming` 替换成 `node tools/cli.mjs`（例如 `node tools/cli.mjs doctor`）。
 
 ### 2. `ModuleNotFoundError: No module named 'numpy'`（或其他 Python 包缺失）
-- **原因**：调用到了系统 Python，而不是仓库由 `beiming setup` 建好的 `.venv`。
+- **原因**：调用到了系统 Python，而不是做片目录或仓库里由 `beiming setup` 建好的 `.venv`。
 - **解决**：
-  1. 在仓库根目录运行 `beiming setup`。
-  2. 调用仓库 Python 脚本一律经 `node tools/env/py.mjs <脚本>`，不要直接写 `python` / `python3`。
-  3. 如果系统全局环境变量里设了 `PYTHON`，它会覆盖仓库 `.venv`；取消该变量后重跑 `beiming doctor`。
+  1. 在做片目录（或仓库根目录）里运行 `beiming setup`。
+  2. 调用 Python 脚本一律经 `node tools/env/py.mjs <脚本>`，不要直接写 `python` / `python3`。
+  3. 如果系统全局环境变量里设了 `PYTHON`，它会覆盖 `.venv`；取消该变量后重跑 `beiming doctor`。
 
 ### 3. `error: externally-managed-environment`
 - **原因**：在 Homebrew 或新版 Linux 发行版自带的 Python 上直接执行了 `pip install -r requirements.txt`。
-- **解决**：不要向系统 Python 安装依赖；在仓库根目录执行 `beiming setup`，由工具自动创建并同步隔离的 `.venv`。
+- **解决**：不要向系统 Python 安装依赖；在做片目录（或仓库根目录）里执行 `beiming setup`，由工具自动创建并同步隔离的 `.venv`。
 
 ### 4. Windows 上运行 `python3` 打开微软应用商店，或报 `UnicodeEncodeError: 'gbk'`
 - **原因**：Windows 默认的 `python3` 只是应用商店空壳；直接重定向中文输出时默认编码是 GBK。
@@ -120,8 +120,8 @@
 - **解决**：所有逐帧变化的共享 uniform 须在每帧全量写入（例如经 `setToon` 统一写全），确保任意帧单独、乱序渲染结果逐字节一致。
 
 ### 18. B 路线：预检或 `beiming doctor --route b` 退出码 3
-- **原因**：常见有三类——① 未设置 `R3D_BIN` 或指向的文件失效；② 修改了 `packages/r3d/` 源码，但 `engine/native/runtime.lock.json` 的 `sourceTree` 或已编译运行时的 `.beiming-runtime.json` 哈希与当前工作树不一致；③ 在 `git archive` 导出目录或仓库外拷贝中运行（B 路线要求作品位于 git 工作树内）。
-- **解决**：确认目录是 `git clone` / `git worktree` 检出，按 [D21](DECISIONS.md#D21) 重建并设置 `R3D_BIN`：
+- **原因**：常见有三类——① 渲染程序还没装，或 `R3D_BIN` 指向的文件失效；② 修改了 `packages/r3d/` 源码，但 `engine/native/runtime.lock.json` 的 `sourceTree` 或已编译运行时的 `.beiming-runtime.json` 哈希与当前工作树不一致；③ 作品不在 git 工作树里（例如 `git archive` 导出的目录；做片目录由 `beiming setup` 建好 git，没装 git 时会跳过）。
+- **解决**：只做片的，装好 git 后在做片目录里重跑 `beiming setup`，再运行 `beiming install r3d`，装好后自动找到，不用设变量。改运行时源码的，确认目录是 `git clone` / `git worktree` 检出，按 [D21](DECISIONS.md#D21) 重建并设置 `R3D_BIN`：
   ```bash
   node engine/native/runtime.mjs build              # 若改过 packages/r3d 源码，加 --update-lock
   export R3D_BIN=<build 输出的可执行文件完整路径>

@@ -1,0 +1,23 @@
+# beiming setup 写的，归你，可以改。只跟踪 films/ 里的作品；引擎文件来自安装包，换台机器运行 beiming setup 就有。
+/*
+!/films/
+!/.gitignore
+!/AGENTS.md
+!/CLAUDE.md
+.DS_Store
+__pycache__/
+# 成片、音视频和帧序列都不提交
+films/.new-*/
+films/*/out/
+films/*/audio_cache/
+films/**/*.lock
+films/**/*.mp4
+films/**/*.mov
+films/**/*.mkv
+films/**/*.webm
+films/**/*.wav
+films/**/*.flac
+films/**/*.aac
+films/**/*.m4a
+films/**/frames/
+films/**/stills/

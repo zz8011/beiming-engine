@@ -1,6 +1,6 @@
 # 模型怎么进短片
 
-典型链路：建模导出水密 `.glb` → 多视角绘制贴图 → 放进作品出片（或同步给 Blender / Unreal）。做片的完整流程见 beiming-film 技能。
+典型链路：建模导出水密 `.glb` → 多视角绘制贴图 → 放进作品出片（或同步给 Blender / Unreal）。做片的完整流程、做片目录怎么建见 beiming-film 技能；下面的 `beiming` 命令都在做片目录或引擎仓库里敲。
 
 ## 1. 导出
 
@@ -15,7 +15,7 @@ beiming qa projection --projection <输出目录>/projection.json   # 投射质�
 
 在作品里做、可能花钱时走「先算账、人批准、再动手」。开始前备好三样：
 
-- 模型放进仓库里的作品目录（`films/<名字>/prop.glb`），仓库外的路径会被拒绝
+- 模型放进作品目录（`films/<名字>/prop.glb`），做片目录之外的路径会被拒绝
 - 默认用本机的 ComfyUI 出图，要给一份工作流文件（`--workflow`）；只想不花钱试一遍，把 `--workflow …` 换成 `--backend procedural`
 - 用 AI 出图的作品，`film.json` 里要先写上 `"aigc": { "contains": true, "kinds": ["visual"], "tools": ["ComfyUI"], "note": "<哪些画面是 AI 生成的>" }`
 

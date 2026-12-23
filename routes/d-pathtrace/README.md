@@ -15,7 +15,9 @@
 
 ## 最快上手
 
-在仓库根目录执行（首次装环境先跑一次 `npm ci && beiming setup`）：
+渲染程序 `threert-render` 不随引擎提供：手上有 `0.1.1-beiming.1` 这一版的才能出片，没有就先用 A、B、C 路线。
+
+在做片目录或引擎仓库的根目录里执行（首次装环境先跑一次 `beiming setup`）：
 
 ```bash
 # macOS / Linux（未设 BEIMING_PT_BIN 时自动查找 ~/.cache/beiming/pathtrace/<版本>/bin/threert-render）
@@ -41,7 +43,7 @@ beiming film build films/my-film --final           # 终渲（须先有 look 与
 beiming film status films/my-film                  # 查看闸门、最近运行与下一步
 ```
 
-每道闸都停下来请用户审看；用户原话用 `beiming film review approve <闸> films/my-film --quote "<用户原话>" --source "<出处>" --reviewer "<审阅人>"` 记录。**agent 不得自己批准闸门**，代理自查结论用 `review note` 记为 `comment`。「已交付」「用户已认可」只在 `status` 显示 `accepted` 时写。远端大算力显卡终渲直接复用 `node tools/remote/cli.mjs render <机器名> films/my-film`，不写私有传输脚本。
+每道闸都停下来请用户审看；用户原话用 `beiming film review approve <闸> films/my-film --quote "<用户原话>" --source "<出处>" --reviewer "<审阅人>"` 记录。**agent 不得自己批准闸门**，代理自查结论用 `review note` 记为 `comment`。「已交付」「用户已认可」只在 `status` 显示 `accepted` 时写。要让另一台大显卡的机器终渲：作品放在引擎仓库里的，用 `node tools/remote/cli.mjs render <机器名> films/my-film`，不写私有传输脚本；从 npm 装的，在那台机器上也运行一次 `beiming setup`，把 `films/my-film/` 拷过去再出。
 
 ## 一部作品的目录
 
@@ -105,7 +107,7 @@ films/<名字>/
 1. **环境与运行时核验**：`beiming doctor --route d` 与 `node engine/pathtrace/runtime.mjs status` 退出码 `0`，锁文件哈希一致。
 2. **统一出片与机器 QA 硬门**：`beiming film build films/<名>` 退出码 `0`，运行目录生成 `master.mp4`、`web.mp4`、`poster.jpg`、`contact.jpg`、`run.json` 与 `qa/report.json`（交付规格、BT.709 `tv` 四项色彩标签、−14 LUFS 响度与真峰值、黑场/静帧/闪帧/切点、三维文字安全区与对比度、声画同步全部通过）。
 3. **确定性与接缝一致性**：同一提交连续两次 `build --no-cache` 解码帧哈希（`framemd5`）逐帧一致；`beiming film render films/<名> --shot S02` 局部重渲与全量渲染在切点前后逐像素一致。
-4. **仓库护栏与合规扫描**：`npm run check:repo -- --only route-d` 与 `npm run comp:scan` 退出码 `0`。
+4. **仓库护栏与合规扫描**（作品放在引擎仓库里才要）：`npm run check:repo -- --only route-d` 与 `npm run comp:scan` 退出码 `0`。
 5. **人工审片（D08）**：机器 QA 通过只代表「代理检查通过」；全速带声观看整片并按 [RUBRIC.md](../../docs/quality/RUBRIC.md) 记下用户原话批准 `final` 闸后，才可写「已交付 / 用户已认可」。
 
 ## 边界与常见坑

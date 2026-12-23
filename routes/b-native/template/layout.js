@@ -1,6 +1,6 @@
-// {{TITLE}} · 机位与版式（纯数据 + 纯函数，不 import 运行时）：film.tsx 用它摆东西，tests/native 用 engine/native/view.js
+// {{TITLE}} · 机位与版式（纯数据 + 纯函数，不 import 运行时）：film.tsx 用它摆东西。模版原样由 tests/native 用 engine/native/view.js
 // 投影核对——片名不压主体、在安全区里，云海面片的两端（mist_low 是横向四方连续图，端头是硬切口）始终在画外。
-// 改这里的数字后跑：node --test tests/native（在仓库根目录）。
+// 改了这里的数字就出几帧自己看：beiming film stills films/{{NAME}} --frames 0,54,107
 //   layout({ W, H, DUR }) → { shots, subject, mists, title(chars), backdrop }
 //     shots     一个镜头：缓推（ss 缓动），机位瞄在主体左侧，主体落在右三分线
 //     subject   主体（浮标）的世界包围盒顶点：用来算屏幕框

@@ -10,57 +10,62 @@
 // 这样各子命令自己的 --json / --help / 退出码约定全部保持不变。
 
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { CliError, EXIT, EXIT_MEANING, defineCommand, formatHelp, isMain, runCli } from '../core/foundation/cli.mjs';
+import { CliError, EXIT, EXIT_MEANING, defineCommand, formatHelp, isMain, runCli, wantsLiteralHelp } from '../core/foundation/cli.mjs';
+import { MARKER, findHome, isSafeWorkspacePath, isValidSemver, readWorkspace } from '../core/foundation/workspace.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // 子命令 → { where, file: 相对仓库根的入口脚本, args: 前置固定参数, doc: 一句话说明 }；
 // 带 group 的是「组」：组名加动作（beiming audio sfx …），动作表的写法同上。
-// where：'anywhere' 是装包后也能用（发行包只带这几条的引用闭包，见 tools/pack-files.mjs）；
-// 'checkout' 是要在北冥仓库检出里用（作品工程按仓库结构引用引擎），装包状态下直接拒绝。
+// where 说这条命令在哪里能用；前两类都随安装包发出去（tools/pack-files.mjs 按这个标记算安装包带哪些文件）：
+//   'anywhere'  任何目录；local: true 的在做片目录里改用那里的一份（体检查的是那个目录）
+//   'films'     做片用：做片目录（beiming setup 建的，见 core/foundation/workspace.mjs）或仓库检出里
+//   'checkout'  维护引擎用：只在仓库检出里，不进安装包；instead 写使用者该用什么
 export const COMMANDS = {
-  doctor:        { where: 'anywhere', file: 'tools/env/doctor.mjs',             doc: '体检本机环境（Blender / ffmpeg / Python / GPU），缺啥报啥' },
-  setup:         { where: 'checkout', file: 'tools/env/setup.mjs',              doc: '一键装环境：npm 依赖、无头浏览器、仓库内 Python 虚拟环境、git 钩子' },
+  doctor:        { where: 'anywhere', local: true, readOnly: true, file: 'tools/env/doctor.mjs', doc: '体检本机环境（Blender / ffmpeg / Python / GPU），缺啥报啥' },
+  setup:         { where: 'films', file: 'tools/env/setup.mjs',                 doc: '把当前文件夹变成做片目录，并装好无头浏览器与 Python 环境（在仓库里是装依赖、浏览器、Python 与 git 钩子）' },
   capabilities:  { where: 'anywhere', file: 'beiming/api/render-cli.mjs', args: ['capabilities'], doc: '能力清单，和 MCP capabilities 工具同一份（--json 机器读，--view router|full）',
     help: '用法：beiming capabilities [--view router|full] [--json] [--data-dir <目录>]\n\n和 beiming mcp connect 连上后 capabilities 工具返回的是同一份；--view 同工具的同名参数（默认 full），--json 只输出那一个 JSON 对象。\n--data-dir 指定数据目录（已登记的插件从那里读；不给就用 BEIMING_HOME，再不然是家目录下的 .beiming）。' },
-  new:           { where: 'checkout', file: 'tools/new-film.mjs',               doc: '新建一部影片工程' },
-  film:          { where: 'checkout', file: 'tools/film/cli.mjs',               doc: '影片流水线：plan / check / build / render / qa / review…' },
-  qa:            { where: 'checkout', file: 'tools/qa/cli.mjs',                 doc: '机器 QA：对成片、静帧、贴图投射单独跑某一项检查' },
-  paint:         { where: 'checkout', file: 'tools/paint/cli.mjs',              doc: '给带贴图坐标的模型多视角出图并投到贴图上' },
-  offscreen:     { where: 'checkout', file: 'engine/offscreen/cli.mjs',         doc: '离屏出片：render / stills / probe / profile / batch' },
+  new:           { where: 'films', file: 'tools/new-film.mjs',               doc: '新建一部影片工程' },
+  film:          { where: 'films', file: 'tools/film/cli.mjs',               doc: '影片流水线：plan / check / build / render / qa / review…' },
+  qa:            { where: 'films', file: 'tools/qa/cli.mjs',                 doc: '机器 QA：对成片、静帧、贴图投射单独跑某一项检查' },
+  paint:         { where: 'films', file: 'tools/paint/cli.mjs',              doc: '给带贴图坐标的模型多视角出图并投到贴图上' },
+  offscreen:     { where: 'films', file: 'engine/offscreen/cli.mjs',         doc: '离屏出片：render / stills / probe / profile / batch' },
   audio: { doc: '声音：构建、QA、配音、配乐、音效库', group: {
-    build: { where: 'checkout', file: 'tools/audio/build.mjs',                    doc: '构建作品的声音' },
-    qa:    { where: 'checkout', file: 'tools/audio/qa.mjs',                       doc: '声音 QA 门（响度、峰值、声画同步）' },
-    voice: { where: 'checkout', file: 'tools/audio/voice.mjs',                    doc: '配音、字幕与口型' },
-    music: { where: 'checkout', file: 'tools/audio/music.mjs',                    doc: '配乐：guide / build / probe' },
-    sfx:   { where: 'checkout', file: 'tools/env/py.mjs', args: ['tools/sfx_library.py'], doc: '自带音效库：配置、建索引、检索、取用' },
+    build: { where: 'checkout', file: 'tools/audio/build.mjs',                    doc: '重建《北冥》自己的声音', instead: '作品的声音随 beiming film build 一起做' },
+    qa:    { where: 'films', file: 'tools/audio/qa.mjs',                       doc: '声音 QA 门（响度、峰值、声画同步）' },
+    voice: { where: 'films', file: 'tools/audio/voice.mjs',                    doc: '配音、字幕与口型' },
+    music: { where: 'films', file: 'tools/audio/music.mjs',                    doc: '配乐：guide / build / probe' },
+    sfx:   { where: 'films', file: 'tools/env/py.mjs', args: ['tools/sfx_library.py'], doc: '自带音效库：配置、建索引、检索、取用' },
   } },
   fonts: { doc: 'A 路线字体：取锁定字体、按作品做子集', group: {
-    fetch:  { where: 'checkout', file: 'tools/fonts/fetch.mjs',                   doc: '取锁定版本的开源字体到本机缓存' },
-    subset: { where: 'checkout', file: 'tools/fonts/subset.mjs',                  doc: '按作品用到的字做字体子集（A 作品出片前必跑）' },
+    fetch:  { where: 'films', file: 'tools/fonts/fetch.mjs',                   doc: '取锁定版本的开源字体到本机缓存' },
+    subset: { where: 'films', file: 'tools/fonts/subset.mjs',                  doc: '按作品用到的字做字体子集（A 作品出片前必跑）' },
   } },
-  plates: { doc: 'A 路线底板与贴图规划', group: {
-    check:     { where: 'checkout', file: 'tools/plates/check.mjs',               doc: '检查底板' },
-    bleed:     { where: 'checkout', file: 'tools/plates/bleed.mjs',               doc: '给底板补出血边' },
-    'uv-plan': { where: 'checkout', file: 'tools/plates/uv-plan.mjs',             doc: '贴图坐标体检、重展与排页（实验）' },
+  plates: { doc: 'A、B 路线的共享底板与贴图规划', group: {
+    fetch:     { where: 'films', file: 'tools/plates/fetch.mjs',                  doc: '取回共享底板与画风参考图（安装包里不带图）' },
+    check:     { where: 'films', file: 'tools/plates/check.mjs',               doc: '检查底板' },
+    bleed:     { where: 'films', file: 'tools/plates/bleed.mjs',               doc: '给底板补出血边' },
+    'uv-plan': { where: 'films', file: 'tools/plates/uv-plan.mjs',             doc: '贴图坐标体检、重展与排页（实验）' },
   } },
   dcc: { doc: '把绘制好的模型和贴图整理成 Blender / Unreal 导入包（实验）', group: {
-    sync: { where: 'checkout', file: 'tools/dcc/sync.mjs',                        doc: '写出 DCC 导入脚本包' },
+    sync: { where: 'films', file: 'tools/dcc/sync.mjs',                        doc: '写出 DCC 导入脚本包' },
   } },
   b: { doc: 'B 路线原生运行时：预检、出片、素材准备、构建运行时', group: {
-    preflight:       { where: 'checkout', file: 'engine/render/native.mjs', args: ['--check-only'], doc: '只做预检，不出片' },
-    render:          { where: 'checkout', file: 'engine/render/native.mjs',       doc: '原生运行时出片' },
-    prepare:         { where: 'checkout', file: 'engine/native/prepare.mjs',      doc: '准备原生素材清单' },
-    runtime:         { where: 'checkout', file: 'engine/native/runtime.mjs',      doc: '查看或检查原生运行时' },
-    'build-runtime': { where: 'checkout', file: 'engine/native/runtime.mjs', args: ['build'], doc: '从仓内源码构建运行时到仓外缓存' },
+    preflight:       { where: 'films', file: 'engine/render/native.mjs', args: ['--check-only'], doc: '只做预检，不出片' },
+    render:          { where: 'films', file: 'engine/render/native.mjs',       doc: '原生运行时出片' },
+    prepare:         { where: 'films', file: 'engine/native/prepare.mjs',      doc: '准备原生素材清单' },
+    runtime:         { where: 'films', file: 'engine/native/runtime.mjs',      doc: '查看或检查原生运行时' },
+    'build-runtime': { where: 'checkout', file: 'engine/native/runtime.mjs', args: ['build'], doc: '从仓内源码构建运行时到仓外缓存', instead: '先看有没有现成的：beiming install r3d；还没有就克隆引擎仓库，在里面构建' },
   } },
   c: { doc: 'C 路线代码动画：风格清单与运行时', group: {
-    styles:  { where: 'checkout', file: 'tools/c-styles.mjs',                     doc: '列出与查找 C 路线风格' },
-    setup:   { where: 'checkout', file: 'tools/c-runtime.mjs', args: ['setup'],   doc: '装 C 路线运行时' },
-    runtime: { where: 'checkout', file: 'tools/c-runtime.mjs',                    doc: '查看 C 路线运行时' },
+    styles:  { where: 'checkout', file: 'tools/c-styles.mjs',                     doc: '列出与查找 C 路线风格', instead: '找风格用 beiming content find <关键词> --kind style' },
+    setup:   { where: 'checkout', file: 'tools/c-runtime.mjs', args: ['setup'],   doc: '装 C 路线运行时', instead: '重跑案例库里的历史作品才用得到它，beiming new c 建的作品不用' },
+    runtime: { where: 'checkout', file: 'tools/c-runtime.mjs',                    doc: '查看 C 路线运行时', instead: '重跑案例库里的历史作品才用得到它，beiming new c 建的作品不用' },
   } },
   check:         { where: 'checkout', file: 'tools/check-all.mjs',              doc: '全仓闸门自检' },
   mcp: { doc: 'MCP：连本机常驻进程（八个工具，试渲与出片可用），或把这条连接登记到 agent 工具', group: {
@@ -86,16 +91,21 @@ export const COMMANDS = {
 export const commandEntries = (table = COMMANDS) => Object.entries(table)
   .flatMap(([name, c]) => (c.group ? Object.entries(c.group).map(([a, t]) => [`${name} ${a}`, t]) : [[name, c]]));
 
-/** 装包后能用的命令写法，从表里现算。 */
-export const anywhereCommands = (table = COMMANDS) => commandEntries(table).filter(([, c]) => c.where === 'anywhere').map(([n]) => n);
+/** 随安装包发出去的命令写法，从表里现算。 */
+export const packagedCommands = (table = COMMANDS) => commandEntries(table).filter(([, c]) => c.where !== 'checkout').map(([n]) => n);
 
 /** 入口装在某个 node_modules 之内就是装包状态；仓库检出和 npm link（解析到检出的真实路径）都不是。 */
 export const isInstalledPackage = (root = ROOT) => root.split(path.sep).includes('node_modules');
 
-/** 帮助里一个子命令占的行：组多一行列出它的动作。 */
-const helpLines = (name, c) => (c.group
-  ? [`  ${`${name} <动作>`.padEnd(12)}${c.doc}`  /* 「动作」两个字各占两格 */, `  ${''.padEnd(14)}动作：${Object.keys(c.group).join(' / ')}`]
-  : [`  ${name.padEnd(14)}${c.doc}`]);
+const REPO_ONLY = '只在引擎仓库里用';
+/** 帮助里一个子命令占的行：组多一行列出它的动作；不随安装包发的标明只在引擎仓库里用。 */
+const helpLines = (name, c) => {
+  if (!c.group) return [`  ${name.padEnd(14)}${c.doc}${c.where === 'checkout' ? `（${REPO_ONLY}）` : ''}`];
+  const names = (only) => Object.entries(c.group).filter(([, t]) => (t.where === 'checkout') === only).map(([a]) => a).join(' / ');
+  const [use, repo] = [names(false), names(true)];
+  return [`  ${`${name} <动作>`.padEnd(12)}${c.doc}`  /* 「动作」两个字各占两格 */,
+    `  ${''.padEnd(14)}${[use && `动作：${use}`, repo && `${REPO_ONLY}：${repo}`].filter(Boolean).join('；')}`];
+};
 
 /** 和 want 最像的名字（编辑距离不超过 2，或前缀相同）；没有返回 null。 */
 /** 只认表里自己的键：toString、constructor 这类名字不当成子命令或动作。 */
@@ -119,7 +129,7 @@ const TOP_DESCRIPTION = [
   '',
   ...Object.entries(COMMANDS).flatMap(([name, c]) => helpLines(name, c)),
   '',
-  '选项写在子命令之后（如 `beiming film build films/我的片 --json`）；`beiming <子命令> --help` 看子命令说明。',
+  '选项写在子命令之后（如 `beiming film build films/my-film --json`）；`beiming <子命令> --help` 看子命令说明。',
   '退出码与 docs/CLI.md 一致；--json 时子命令 stdout 只有一个 JSON 对象。',
 ];
 
@@ -134,9 +144,9 @@ export const topCommand = defineCommand({
   ],
   examples: [
     'beiming doctor',
-    'beiming capabilities',
-    'beiming new c 我的片 --title 晨渡',
-    'beiming film build films/我的片',
+    'beiming setup',
+    'beiming new c my-film --title 晨渡',
+    'beiming film build films/my-film',
     'beiming mcp connect',
   ],
   exitCodes: EXIT_MEANING,
@@ -158,17 +168,18 @@ export const topCommand = defineCommand({
   },
 });
 
-/** spawn `node <目标脚本> [固定参数…] [用户参数…]`，stdio 直通，转发信号，带回退出码。 */
-export function spawnTarget(entry, rest, io) {
-  const target = path.resolve(ROOT, entry.file);
+/** spawn `node <目标脚本> [固定参数…] [用户参数…]`，stdio 直通，转发信号，带回退出码。root 是用哪一份引擎（默认自己这份）。 */
+export function spawnTarget(entry, rest, io, root = ROOT) {
+  const target = path.resolve(root, entry.file);
   const argv = [...(entry.args ?? []), ...rest];
   const child = spawn(process.execPath, [target, ...argv], {
     stdio: 'inherit',
-    cwd: entry.cwd === 'caller' ? (io?.cwd ?? process.cwd()) : ROOT,
-    // 默认子进程在仓库根跑；标了 cwd: 'caller' 的命令（如 for3d、install r3d）直接在使用者当前目录跑；
+    cwd: entry.cwd === 'caller' ? (io?.cwd ?? process.cwd()) : root,
+    // 默认子进程在仓库根（或做片目录根）跑；标了 cwd: 'caller' 的命令（如 for3d、install r3d）直接在使用者当前目录跑；
     // BEIMING_CWD 始终留下使用者敲命令时所在的目录（beiming mcp setup cursor 写那里的 .cursor/mcp.json）。
     // 放在后面：环境里带着的旧值不算数，否则会写到别的项目里去
-    env: { ...(io?.env ?? process.env), BEIMING_CWD: io?.cwd ?? process.cwd() },
+    // 用的是安装目录里的那份时，让 Python 不写字节码缓存（__pycache__）：安装目录归 npm 管，命令不往里写东西
+    env: { ...(io?.env ?? process.env), BEIMING_CWD: io?.cwd ?? process.cwd(), ...(isInstalledPackage(root) && { PYTHONDONTWRITEBYTECODE: '1' }) },
   });
   const forward = (signal) => { try { child.kill(signal); } catch { /* 已退出 */ } };
   process.on('SIGINT', forward);
@@ -211,7 +222,7 @@ function runGroup(name, entry, [action, ...rest], io) {
   const help = [
     `beiming ${name}：${entry.doc}`, '',
     `用法：beiming ${name} <动作> [参数…]`, '', '动作：',
-    ...actions.map(a => `  ${a.padEnd(16)}${entry.group[a].doc}`), '',
+    ...actions.map(a => `  ${a.padEnd(16)}${entry.group[a].doc}${entry.group[a].where === 'checkout' ? `（${REPO_ONLY}）` : ''}`), '',
     `每个动作的参数：beiming ${name} <动作> --help`, '',
   ].join('\n');
   if (action === undefined || action === '--help' || action === '-h') {
@@ -229,21 +240,79 @@ function runGroup(name, entry, [action, ...rest], io) {
   return runEntry(`${name} ${action}`, target, rest, io);
 }
 
-/** 装包状态下只放行「随处可用」的命令；其余不起子进程，退出码 3。io.installed 供测试注入。 */
-function runEntry(label, entry, rest, io) {
+function isSafeLocalScript(root, rel) {
+  if (!isSafeWorkspacePath(rel)) return false;
+  const parts = rel.split('/');
+  let cur = path.resolve(root);
+  for (let i = 0; i < parts.length; i++) {
+    cur = path.join(cur, parts[i]);
+    const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+    if (!st || st.isSymbolicLink()) return false;
+    if (i < parts.length - 1 && !st.isDirectory()) return false;
+  }
+  return fs.statSync(cur).isFile();
+}
+
+/**
+ * 决定用哪一份引擎跑：自己就在仓库检出里（含 npm link），一律用自己；装在 node_modules 里时看人在哪里——
+ * 仓库检出里用仓库那份，做片目录里用做片目录那份（版本先对齐），两处都不是就说明先建做片目录。io.installed 供测试注入。
+ */
+async function runEntry(label, entry, rest, io) {
   // 入口脚本自己的 --help 讲的是别的写法时，由这里给出使用者该看的那一份
-  if (entry.help && rest.some(a => a === '--help' || a === '-h')) {
+  if (entry.help && wantsLiteralHelp(rest, { stopAtDelimiter: true })) {
     (io.stdout ?? process.stdout).write(entry.help.endsWith('\n') ? entry.help : `${entry.help}\n`);
     process.exitCode = EXIT.OK;
     return EXIT.OK;
   }
-  if (entry.where !== 'anywhere' && (io.installed ?? isInstalledPackage())) {
-    (io.stderr ?? process.stderr).write(`beiming ${label}：这条命令要在北冥仓库检出里用（作品工程按仓库结构引用引擎，装包状态下新建的作品会落进包的安装目录，升级或重装时被删掉）。\n`
-      + `装包后可用：${anywhereCommands().map(n => `beiming ${n}`).join('、')}。要用全部命令：克隆北冥仓库，在检出里 npm link 或 node tools/cli.mjs。\n`);
-    process.exitCode = EXIT.ENVIRONMENT;
-    return EXIT.ENVIRONMENT;
+  const refuse = (code, message, hint) => {
+    (io.stderr ?? process.stderr).write(`beiming ${label}：${message}\n${hint ? `${hint}\n` : ''}`);
+    process.exitCode = code;
+    return code;
+  };
+  const installed = io.installed ?? isInstalledPackage();
+  const packaged = installed || fs.existsSync(path.join(ROOT, MARKER));
+  if (!packaged) return spawnTarget(entry, rest, io);
+  const local = entry.where !== 'anywhere' || entry.local;
+  const home = !installed ? { kind: 'workspace', root: ROOT } : local ? findHome(io.cwd ?? process.cwd()) : null;
+  if (home?.kind === 'checkout') return spawnTarget({ file: 'tools/cli.mjs', args: label.split(' '), cwd: 'caller' }, rest, io, home.root);
+  if (entry.where === 'checkout') {
+    return refuse(EXIT.ENVIRONMENT, '这条命令只在北冥引擎仓库里能用', `${entry.instead ? `${entry.instead}。` : ''}做片用得到的命令见 beiming --help`);
   }
-  return spawnTarget(entry, rest, io);
+  // --help / -h 在任何版本或损坏的做片目录里都直接用安装包那一份展示帮助，不触发 ensureCurrent 写盘
+  if (wantsLiteralHelp(rest, { stopAtDelimiter: true })) return spawnTarget(entry, rest, io, ROOT);
+  // setup 自己决定放在哪里
+  if (label === 'setup' || !home) {
+    if (home || entry.where === 'anywhere' || label === 'setup') return spawnTarget(entry, rest, io);
+    return refuse(EXIT.ENVIRONMENT, '这里还不是做片目录', '进到想放片子的文件夹，先运行一次 beiming setup，再运行这条命令。作品放在那里的 films/，升级或重装 beiming 都不会动它们。');
+  }
+  if (entry.readOnly) {
+    // 只读命令（如 doctor）绝不触发 ensureCurrent 写盘，也不因版本漂移/损坏破坏 --json 信封契约
+    if (installed) {
+      let note = null;
+      try {
+        const ws = readWorkspace(home.root);
+        const installedVer = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+        if (ws && isValidSemver(installedVer) && ws.version !== installedVer) {
+          note = `做片目录版本为 ${ws.version}（本机 ${installedVer}），本次按只读检查，未修改目录文件；如需同步请运行 beiming setup`;
+        }
+      } catch (e) {
+        note = `做片目录标记不可用（${e.message}），本次按只读检查，未修改目录文件；如需修复请运行 beiming setup`;
+      }
+      if (note) (io.stderr ?? process.stderr).write(`beiming：${note}\n`);
+    }
+    return spawnTarget(entry, rest, io, isSafeLocalScript(home.root, entry.file) ? home.root : ROOT);
+  }
+  if (installed) {
+    const { ensureCurrent } = await import('./env/lib/workspace.mjs');
+    try {
+      const note = await ensureCurrent(home.root, ROOT);
+      if (note) (io.stderr ?? process.stderr).write(`beiming：${note}\n`);
+    } catch (e) {
+      if (!e.hint) throw e;
+      return refuse(e.exitCode, e.message, e.hint);
+    }
+  }
+  return spawnTarget(entry, rest, io, home.root);
 }
 
 if (isMain(import.meta.url)) {

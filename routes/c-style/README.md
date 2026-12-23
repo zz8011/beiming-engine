@@ -2,7 +2,7 @@
 
 终渲默认自动交付模式：`beiming film build films/<名字> --final` 无需 look / animatic 用户原话，机器 QA 照常执行。需要逐步人工审阅时加 `--delivery-mode review`，沿用 look → animatic → final 记录；只有真实成片认可才可写 accepted。
 
-写给第一次进仓库的 agent：读完这一页，就能用 C 模版出一部片、从 86 式里挑风格，或者复刻一部历史作品。命令都在仓库根目录执行，路径都相对仓库根。
+写给第一次进仓库的 agent：读完这一页，就能用 C 模版出一部片、从 86 式里挑风格，或者复刻一部历史作品。命令都在做片目录或引擎仓库的根目录执行，路径都相对这个根目录；历史复刻只在引擎仓库里做。
 
 ## 这条路线是什么
 
@@ -39,6 +39,8 @@ beiming film qa films/my-film                          # 补跑/重跑机器 QA�
 
 ### 挑风格
 
+从 npm 装好的用 `beiming content find <关键词> --kind style`。在引擎仓库里还能查归档的 86 式：
+
 ```bash
 node tools/c-styles.mjs find brand event typography          # 按题材、名称、画面描述排序给候选（中英文都行）
 node tools/c-styles.mjs find poetry --tech canvas2d --made    # 只要 Canvas 2D、我们做过的
@@ -64,7 +66,7 @@ node tools/c-styles.mjs find poetry --tech canvas2d --made    # 只要 Canvas 2D
 
 ### 历史复刻
 
-完整步骤、三类案例与实测记录见 [REPLICATE.md](REPLICATE.md)，概要如下：
+只在引擎仓库里做（归档的历史作品不随 npm 包发）。完整步骤、三类案例与实测记录见 [REPLICATE.md](REPLICATE.md)，概要如下：
 
 1. `node tools/c-runtime.mjs setup`：按固定提交建隔离运行时。
 2. `node tools/env/py.mjs tools/casebook.py restore <案例> --download --lemo out/runtime/lemo-bebbbe1a`：还原作品。
@@ -89,7 +91,7 @@ films/<名字>/
   out/          生成物：<run-id>/（master.mp4、web.mp4、poster.jpg、contact.jpg、player.html、run.json、qa/、work/、logs/）与 latest 指针文件（仅存最近一次完整 build 的 run-id）
 ```
 
-模版里引用引擎用 `../../engine/...`，片名字体用 `../../routes/c-style/fonts/...`，所以作品必须放在 `films/<名字>/` 这一层（页面服务器以仓库根为根）。成片和中间文件只放在 `out/`，不提交。
+模版里引用引擎用 `../../engine/...`，片名字体用 `../../routes/c-style/fonts/...`，所以作品必须放在 `films/<名字>/` 这一层（页面服务器只服务做片目录或引擎仓库的根目录）。成片和中间文件只放在 `out/`，不提交。
 
 ## 能力清单
 
@@ -157,7 +159,7 @@ films/<名字>/
   - `cuecheck: { grid, tolMs, silence, quietDb }`。
   - `credits` 写字体与借鉴方法的来源与许可；`aigc` 写是否含 AI 生成内容（D11）。
   - `dur` / `fps` / `size` 是兼容镜像，`build.mjs` 还在读，改片长或画幅时与 `output` 一起改。
-- **mix.py**：在仓库根目录用 `$BEIMING_PY films/<名字>/mix.py` 运行，读 `events.json` / `timeline.json`，写出：
+- **mix.py**：在做片目录或引擎仓库的根目录用 `$BEIMING_PY films/<名字>/mix.py` 运行，读 `events.json` / `timeline.json`，写出：
   - `out/mix.wav`（48 kHz 立体声）
   - `out/stems/*.wav`
   - `out/score_onsets.json`（`{onsets: {cue: 秒}, notes: [秒...]}`）
@@ -199,7 +201,7 @@ films/<名字>/
 - **逐帧比对时 `--workers` 要相同。** 分段数不同，关键帧的位置就不同，解码后的像素也会不同（画面本身是确定的：`still.mjs` 乱序重渲逐字节一致）。
 - **FLOAT 子类型的 WAV 文件头带时间戳**，两次写出的字节不同。比对声音时读样本，不比文件哈希。模版写的是 PCM_24。
 - **打点必须在整帧上。** 选每拍正好是整数帧的速度，拍内分数用 1/2、1/4；`timeline.js` 和 cuecheck 都会报出偏差。
-- **作品目录必须在仓库内**（`page.mjs` 只服务仓库根），放在 `films/<名字>/`，引擎用 `../../engine/` 引用。
+- **作品目录必须在做片目录或引擎仓库里**（`page.mjs` 只服务它们的根目录），放在 `films/<名字>/`，引擎用 `../../engine/` 引用。
 - **执行面不等于画法**：STYLES.md 的执行面是检测源码得到的，列着 WebGL 不代表画面主体画在 WebGL 上。落地前读示例源码确认。
 
 ## 参考作品

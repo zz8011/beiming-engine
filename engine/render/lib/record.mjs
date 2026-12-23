@@ -3,7 +3,7 @@
 // passed / accepted 由 QA 门与人工评审之后的出片编排改写。technicalAcceptance 一律 not-run（交给 QA 判定），
 // creativeAcceptance 一律 not-reviewed（交给人工评审）。写完用作品描述包的校验器自检（engine/production/film.js 落地后
 // 优先用它，否则 project.js 的 validateRenderResult），结果记进 selfCheck（只提示、不影响退出码：口径由作品描述包维护）。
-//   environment(root)          { sourceCommit, dirty, tools{ node, playwright, three, ffmpeg }, host{ platform, arch, release, cpus, memGB } }
+//   environment(root)          { sourceCommit, sourceShort, dirty, tools{ node, playwright, three, ffmpeg }, host{ platform, arch, release, cpus, memGB } }
 //   runId(env, date)           YYYYMMDD-HHMMSS-<短提交>[-dirty]（附录 C4）
 //   writeLatest(outRoot, id)   写指针文件 <outRoot>/latest（内容是运行号，不用符号链接；附录 C4）
 //   baseRecord({...})          记录骨架
@@ -15,6 +15,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { packagedEngine } from '../../../core/foundation/workspace.mjs';
 
 const readJson = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
 
@@ -24,11 +25,14 @@ export function git(root, args) {
 }
 
 export function environment(root, { ffmpegVersion = null } = {}) {
-  const head = git(root, ['rev-parse', 'HEAD']);
-  const status = head === null ? null : git(root, ['status', '--porcelain', '--untracked-files=normal']);
+  // 做片目录里记装进来的引擎版本，不能记成使用者自己仓库的提交
+  const packed = packagedEngine(root);
+  const head = packed ? packed.commit : git(root, ['rev-parse', 'HEAD'])?.trim() || null;
+  const status = packed || head === null ? null : git(root, ['status', '--porcelain', '--untracked-files=normal']);
   return {
-    sourceCommit: head ? head.trim() : null,
-    dirty: status === null ? null : status.trim().length > 0,
+    sourceCommit: head,
+    sourceShort: packed?.short ?? head?.slice(0, 7) ?? null,
+    dirty: packed ? packed.dirty : status === null ? null : status.trim().length > 0,
     tools: {
       node: process.version,
       playwright: readJson(path.join(root, 'node_modules', 'playwright-core', 'package.json'))?.version ?? null,
@@ -42,7 +46,7 @@ export function environment(root, { ffmpegVersion = null } = {}) {
 export function runId(env, date = new Date()) {
   const p = n => String(n).padStart(2, '0');
   const stamp = `${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}-${p(date.getHours())}${p(date.getMinutes())}${p(date.getSeconds())}`;
-  return `${stamp}-${env.sourceCommit ? env.sourceCommit.slice(0, 7) : 'nogit'}${env.dirty ? '-dirty' : ''}`;
+  return `${stamp}-${env.sourceShort ?? 'nogit'}${env.dirty ? '-dirty' : ''}`;
 }
 
 export function sha256File(file) {
@@ -59,7 +63,7 @@ const inside = r => r !== '' && !(r === '..' || r.startsWith('..' + path.sep) ||
 function realish(p) {
   const rest = [];
   for (let a = path.resolve(p); ; a = path.dirname(a)) {
-    try { return path.join(fs.realpathSync(a), ...rest.reverse()); } catch {}
+    try { return path.join(fs.realpathSync(a), ...rest.reverse()); } catch { /* 这一级还不存在，往上找 */ }
     if (path.dirname(a) === a) return path.resolve(p);
     rest.push(path.basename(a));
   }

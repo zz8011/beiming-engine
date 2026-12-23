@@ -19,6 +19,7 @@ import { deliverSteps } from '../lib/deliver.mjs';
 import { nativeSteps } from '../lib/native-steps.mjs';
 import { pathtraceSteps } from '../lib/pathtrace-steps.mjs';
 import { pageSteps } from '../../../engine/render/build.mjs';
+import { resolveGpuPolicy } from '../../../engine/render/lib/gpu.mjs';
 import { gateStatus, assertFinalAllowed, assertPreviousFinalReviewed, previousFinal as previousFinalOf, recordWaivers, GATES } from '../lib/gates.mjs';
 import { writeFinalSummary } from '../lib/finals.mjs';
 import { envelope } from '../lib/output.mjs';
@@ -34,7 +35,7 @@ const COMMON = {
   '--audio': { type: 'string', arg: '<none|x.wav|x.py>', help: '覆盖 film.json 的声音：none、现成混音或声音脚本' },
   '--page': { type: 'string', arg: '<目录>', help: '页面目录（默认作品目录；《北冥》样片是仓库根 .）' },
   '--out-root': { type: 'string', arg: '<目录>', help: '运行目录的上层（默认 <作品>/out）' },
-  '--gpu': { type: 'enum', values: ['required', 'any', 'software-ok'], arg: '<required|any|software-ok>', help: '落到软件渲染时：required 退出码 3（默认），any / software-ok 放行并记警告' },
+  '--gpu': { type: 'enum', values: ['required', 'any', 'software-ok'], arg: '<required|any|software-ok>', help: '落到软件渲染时：required 退出码 3（默认，读 BEIMING_GPU），any / software-ok 放行并记警告' },
   '--timeout': { type: 'int', min: 10, arg: '<秒>', help: '单步超时（默认按帧数估算）' },
   '--stall': { type: 'int', min: 30, arg: '<秒>', help: '单步无输出看门狗（默认 300–600 秒）' },
   '--embed': { type: 'enum', values: ['auto', 'always', 'never'], arg: '<auto|always|never>', help: '播放页是否内嵌视频（auto：40 MB 以内内嵌）' },
@@ -162,7 +163,7 @@ export async function runBuild(kind, opts, positionals, command = kind) {
 
   // 先把用法与契约全部查完（作品描述、页面目录、档位、--size / --final、步骤名），再写审片记录、判闸门、开运行目录：
   // 任何一项不过都在这里退出（2 / 4），review/ 里不会多出记录，也不建运行目录
-  const o = { workers: 4, gpu: 'required', ...opts };
+  const o = { workers: 4, ...opts, gpu: resolveGpuPolicy(opts.gpu) };
   const plan = planSession({ kind, filmArg: positionals[0], opts: o });
   const renderer = resolveRenderer(plan.film, o.renderer);
   if (o.renderer === undefined && renderer === 'offscreen') o.renderer = 'offscreen';

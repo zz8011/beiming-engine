@@ -25,7 +25,7 @@
 //   缺失、源码树漂移、构建过期、版本或哈希不符 → exit 3（env.*）。
 // 退出码：0 · 1 构建失败或刚编出的运行时打不了包 · 2 用法错误 · 3 运行时 / 源码 / 工具缺失或核对失败 · 124 构建超时。
 import { access, chmod, constants, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { closeSync, createReadStream, existsSync, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { basename, dirname, isAbsolute, join, posix, resolve, win32 } from 'node:path';
 import { THEME_ASSET, hashSdkTree, stageRuntimeAssets } from './runtime-assets.mjs';
@@ -62,7 +62,15 @@ async function renameWithRetry(src, dst, { renameFn = rename, maxRetries = LOCK_
     }
   }
 }
-const BUILD_HINT = '运行 node engine/native/runtime.mjs build（或 beiming b build-runtime），再按输出设置 R3D_BIN';
+/** 缺原生渲染程序时怎么办。仓库检出里有源码就地构建；从安装包来的没有源码：有适合本机的现成的就装，没有就到仓库检出里构建。 */
+export const buildHint = (root = REPO_ROOT) => {
+  if (existsSync(join(root, 'packages/r3d/Cargo.toml'))) return '运行 node engine/native/runtime.mjs build（或 beiming b build-runtime），再按输出设置 R3D_BIN';
+  let entry;
+  try { entry = JSON.parse(readFileSync(join(root, 'engine/native/runtime-release.json'), 'utf8')).platforms[releasePlatformKey()]; } catch { /* 当作没有现成的 */ }
+  return entry?.binarySha256 ? '运行 beiming install r3d 装现成的，装好后会自动找到，不用设 R3D_BIN'
+    : '这一版没有适合本机的现成渲染程序：在北冥仓库的检出里运行 beiming b build-runtime 构建一份，再把环境变量 R3D_BIN 设成它的完整路径';
+};
+export const BUILD_HINT = buildHint();
 const RELEASE_HINT = '运行 node engine/native/install.mjs（或 beiming install r3d）重新安装预编译运行时，或按输出设置 R3D_BIN';
 const PENDING_RELEASE_HINT = '请从已安装的 beiming-engine-server 运行（确保其位于 PATH / npm_config_prefix / node_modules 且包含匹配版本的 ready 发版清单），或显式传入有效的外部 runtime-release.json（releaseManifestPath），或运行 node engine/native/runtime.mjs build 从源码构建';
 const EXTERNAL_PKG_NAME = 'beiming-engine-server';
@@ -482,7 +490,7 @@ export function defaultReleaseCacheDirs(version, { env = process.env, platform =
 
 // 在默认缓存中自动发现已通过发版模式（installMode === 'release'）安装的运行时；
 // 只认带 .beiming-runtime.json 且 installMode === 'release' 的落盘目录，不会误命中旧源码构建缓存。
-export async function discoverCachedRuntime({
+export function discoverCachedRuntime({
   env = process.env,
   lock = null,
   version = null,
@@ -499,7 +507,7 @@ export async function discoverCachedRuntime({
     if (!existsSync(markPath) || !existsSync(exePath)) continue;
     let meta;
     try {
-      meta = JSON.parse(await readFile(markPath, 'utf8'));
+      meta = JSON.parse(readFileSync(markPath, 'utf8'));
     } catch {
       continue;
     }
@@ -600,7 +608,7 @@ export async function resolveRuntime({
   const rawEnv = typeof env?.R3D_BIN === 'string' && env.R3D_BIN.trim() ? env.R3D_BIN.trim() : '';
   let exe = rawEnv ? resolve(cwd, rawEnv) : null;
   if (!exe) {
-    const discovered = await discoverCachedRuntime({
+    const discovered = discoverCachedRuntime({
       env,
       lock,
       binaryName: lock.binaryName || DEFAULT_BINARY_NAME,
@@ -608,7 +616,7 @@ export async function resolveRuntime({
     if (discovered) exe = discovered.exe;
   }
   if (!exe) {
-    throw fail(EXIT.ENV, 'no-runtime', '没有设置 R3D_BIN，且默认缓存中未找到已安装的原生运行时（需要先自动安装或从仓内源码 packages/r3d 构建）', BUILD_HINT);
+    throw fail(EXIT.ENV, 'no-runtime', '没有设置 R3D_BIN，默认缓存里也没有装好的原生运行时', BUILD_HINT);
   }
   const real = await resolveRuntimeBinaryPath(exe, { allowMissing: false, requireExecutable: true });
   const prefix = resolve(dirname(real), '..');

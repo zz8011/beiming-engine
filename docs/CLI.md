@@ -108,25 +108,32 @@
 
 使用者只记 `beiming <子命令>`（`package.json` 的 `bin`，入口 `tools/cli.mjs`）。在仓库里用先 `npm link` 一次；不想链接就写 `node tools/cli.mjs <子命令>`。`beiming --help` 一屏列全；带「动作」的是组（如 `beiming audio sfx`），`beiming <组>` 列出这一组的动作。子命令只是转发：参数、`--help`、`--json` 与退出码都是目标入口自己的，子进程的退出码和信号原样带回。契约测试对每个子命令的入口照第 1–4 节逐个验证；这张表和 `tools/cli.mjs` 不一致时 `core.cli-registry` 检查报错。
 
-**装包后能用哪几条**：`tools/cli.mjs` 子命令表里每一项都标了 `where`：`anywhere`（随处可用：`doctor`、`capabilities`、`for3d`、`install r3d`、`content`、`mcp connect`、`mcp setup`、`plugin add|list|remove`）或 `checkout`（要在仓库检出里用）。从 npm 装的 `beiming`（入口在某个 `node_modules` 之内）敲 `checkout` 的命令不起子进程、退出码 3，提示改用仓库检出；仓库检出里（含 `npm link`）照常转发。发行包只带 `anywhere` 命令的引用闭包（`node tools/pack-files.mjs` 生成，见 [RELEASING.md](RELEASING.md)），改了标记重跑一次即可。
+**在哪里能用**：`tools/cli.mjs` 子命令表里每一项都标了 `where`。
+
+- `anywhere`（在哪里都能用）：`doctor`、`capabilities`、`for3d`、`install r3d`、`content`、`mcp connect`、`mcp setup`、`plugin add|list|remove`。
+- `films`（在做片目录或仓库检出里用）：新建、出片、质检、声音、字体、底板、贴图、离屏和 B 路线这些做片命令。做片目录是从 npm 装好的人在自己选的文件夹里运行一次 `beiming setup` 建的：引擎文件由安装包放进来，`films/` 归使用者。在别的文件夹里敲不起子进程，退出码 3，提示先运行 `beiming setup`；`--help` 在哪里都能看。
+- `checkout`（只在引擎仓库里用）：维护引擎用的命令，表里写着「只在引擎仓库里用」的几条。它们不随包发，装好的人敲了退出码 3，有别的办法时一并说明。
+
+从 npm 装的 `beiming` 先从当前文件夹往上找仓库检出或做片目录，找到就用那里的引擎；做片目录里的引擎比装的旧，先换成装的这版并提示一行，比装的新就拒绝（退出码 3）。发行包带前两类命令的引用闭包（`node tools/pack-files.mjs` 生成，见 [RELEASING.md](RELEASING.md)），改了标记或入口的引用重跑一次即可。
 
 | 子命令 | 入口 | 属主 | 状态 |
 |---|---|---|---|
 | `beiming doctor` | `tools/env/doctor.mjs` | 环境 | 已接入：唯一的环境体检（`--route`、`--gpu`、`--quick`、`--out`） |
-| `beiming setup` | `tools/env/setup.mjs` | 环境 | 已接入；npm 脚本 `setup` 也留着（`.githooks/` 的提示里写的是它，只读区不改） |
+| `beiming setup` | `tools/env/setup.mjs` | 环境 | 已接入：从 npm 装好的，把当前文件夹变成做片目录并装好浏览器与 Python 环境；在仓库里装依赖、浏览器、Python 环境与 git 钩子；npm 脚本 `setup` 也留着（`.githooks/` 的提示里写的是它，只读区不改） |
 | `beiming capabilities` | `beiming/api/render-cli.mjs capabilities` | 接口 | 能力清单，和 MCP `capabilities` 工具同一份（`--json` 机器读，`--view router\|full`，含内容包安装状态与各类条目数）；参数解析是自带的，契约测试登记为已知例外 |
 | `beiming new` | `tools/new-film.mjs` | 治理骨架 | 已接入（支持 `--backend webgpu` 生成 A/C 同源离屏作品，D12） |
 | `beiming film` | `tools/film/cli.mjs` | 出片编排 | 已接入：四条路线统一的 `beiming film build films/<名字>`（子命令 new / check / stills / animatic / build / mix / assemble / render / review / status / stats / qa / plan / job-status / job-cancel / paint-plan / paint-approve / paint-act / paint-status；终渲在作品目录留一份摘要 `review/runs/<run-id>.json`（成片指纹与机器 QA 结论，随作品提交），同一档位重出终渲前上一版要先有审片结论（agent 的 `review note final` 也算）；`stats` 把一个目录下全部作品的终渲摘要与审片记录按路线和作品分类汇成片型表；`job-status`、`job-cancel` 查看和取消作品的后台任务，状态在 `<作品>/out/jobs/`；绘制贴图先 `paint-plan` 出带估算的计划，花钱的计划要 `paint-approve` 记下人的原话才能 `paint-act` 在后台执行，审批单和花费台账在 `<作品>/approvals/`；批准花钱的 `paint-approve` 只能来自人的原话；终渲默认自动模式，`--delivery-mode review` 启用人工创作闸；A/C 支持 `audio.telemetry: true` 导出 `kinematics.json` / `BEIMING_KINEMATICS`、`dialogue.json` 自动合成 `BEIMING_DIALOGUE_DIR`、`BEIMING_AUDIO_STEMS` 分轨收集，以及 `mix` 阶段 `engine.audio.qa` 前置快败硬门 `audio/qa.json`） |
 | `beiming qa` | `tools/qa/cli.mjs` | 机器 QA | 已接入 |
 | `beiming paint` | `tools/paint/cli.mjs` | 绘制贴图 | 已接入：`beiming paint <模型.glb> --backend procedural\|comfyui` 在本机逐视角给带贴图坐标的模型出图、投到贴图上并整合接缝，写出 `atlas.png`、`provenance.json`（用 AI 出图时写明 AI 生成标识）和投射质检记录 `projection.json`（画坏的视角判为离群并降权、不重画；`beiming qa projection --projection <文件>` 读它）；中途断了用同一条命令重跑会接着画，已完成的再跑直接返回、不要求出图服务开着；出图服务和共享显卡的查询只连本机回环地址，模型里的外链贴图不请求；投射阶段估计要用的内存超过本机七成时不开画；`--max-calls <张数>` 限定这次最多向出图后端要几张图，到了上限还有视角没画就停、已画的留着。退出码 0 / 1 / 2（含内存不够）/ 3（本机出图服务没开、没有浏览器、缺工作流）/ 4（模型读不出、没有网格、没有贴图坐标，工作流不合格，或到了 `--max-calls` 的上限还有视角没画）/ 5（同目录有人在画、渲染槽位满、共享显卡忙）/ 124 / 130 / 143 |
 | `beiming offscreen` | `engine/offscreen/cli.mjs` | 离屏出片 | 已接入：`render` 视频（默认 `--mode pro`：x264 High + rgba 读回，终渲交付；`--mode fast` 为 NVENC 预览档，无 NVENC 时退回 pro；`--encoder x264\|nvenc` 可显式覆盖，`--pix-fmt yuv420p` 走 GPU 打包；`--frame-hashes auto|on|off` 控制逐帧 sha256：`--json` 下 auto 仍计算，`off` 时 `frameHashes` 为 `null`）、`stills` 无损静帧、`probe` 契约与事件探测、`profile` GPU 分段计时、`batch` 单卡异构并发调度、对拍与并发基准；`beiming film animatic\|build <作品> [--renderer offscreen] [--mode pro\|fast] [--encoder x264\|nvenc]`、`beiming film stills\|render <作品> [--renderer offscreen]`（`backend=webgpu` 默认走离屏；`check` 不接受这三个选项，作品为 `backend=webgpu` 或含 `offscreen.mjs` 时自动探测离屏入口）；`npm run offscreen:farm` 为切片分发编排器（WP3：按镜头切点分片、`--transport local` 多槽位并发、`ffmpeg concat -c copy` 无损合并并核验帧数/PTS/色彩标记/逐段 sha256，`offscreen render` 新增 `--gop` / `--timescale` 统一各片编码与时间基），详见 [离屏出片](offscreen/README.md) |
-| `beiming audio build` | `tools/audio/build.mjs` | 声音 | 已接入 |
+| `beiming audio build` | `tools/audio/build.mjs` | 声音 | 已接入；只在引擎仓库里用：重建《北冥》自己的声音。作品的声音随 `beiming film build` 一起做 |
 | `beiming audio qa` | `tools/audio/qa.mjs` | 声音 | 已接入：可选 `--kinematics` / `--video` 启用纯 CPU 运动学对冲击同步 `audio.sync`，不传时行为与退出码不变 |
 | `beiming audio voice` | `tools/audio/voice.mjs` | 声音 | 已接入 |
 | `beiming audio music` | `tools/audio/music.mjs` | 声音 | 已接入：程序化情绪导引乐谱与 ACE-Step 1.5 / Suno v6 Cover 配乐生成 `guide\|build\|probe`，acestep 读 `BEIMING_ACESTEP_URL` 或 `--endpoint` / `--ssh`，suno 读 `BEIMING_SUNO_MCP_URL` |
 | `beiming audio sfx` | `tools/sfx_library.py` 经 `tools/env/py.mjs` | 声音 | 通用 BYO 音效库配置、扫盘建本地 FTS5 索引、检索与解析（`init-config\|scan\|status\|search\|info\|fetch\|manifest\|index`）；已用 `engine/audio/_cli` 的 `run` 与信封，经 `py.mjs` 启动的写法契约测试还认不出，帮助页缺「用法」「退出码」两段，登记为已知例外 |
 | `beiming fonts fetch` | `tools/fonts/fetch.mjs` | A 路线 | 已接入 |
 | `beiming fonts subset` | `tools/fonts/subset.mjs` | A 路线 | 已接入；A 作品出片前先 `beiming fonts subset films/<名字>` |
+| `beiming plates fetch` | `tools/plates/fetch.mjs` | A、B 路线 | 已接入：取回共享底板与参考图（安装包不带图），按登记的指纹核对；`beiming new` 会自动取这次用到的几张 |
 | `beiming plates check` | `tools/plates/check.mjs` | A 路线 | 已接入 |
 | `beiming plates bleed` | `tools/plates/bleed.mjs` | A 路线 | 已接入 |
 | `beiming plates uv-plan` | `tools/plates/uv-plan.mjs` | 贴图规划 | 已接入（实验）：给网格的贴图坐标做体检，健康的片保留、有问题的重展，把相邻的长条面拼成条带，按权重分配贴图密度，过大的片切块，排进 1、4 或 16 页；通过重叠、翻面、越界三项验收，并逐面核对切块前后面积守恒后写出 `uv-plan.json`（不过就退出 4、不写文件）。输出的 `uv-plan.json` 就是输入文件时报 `usage.out-is-input`（退出 2），加了 `--force` 也不覆盖。`--json` 的 `data` 有 `health`、`unwrap`、`strips`、`weighted`、`split`、`pages`、`grid`、`islands`、`gain`、`fill`、`fingerprint`、`metrics`；用法 `beiming plates uv-plan <网格.json> --out <目录> [--pages 1\|4\|16] [--unwrap auto\|always\|never] [--dry-run] [--force] [--json]` |
@@ -135,11 +142,11 @@
 | `beiming b render` | `engine/render/native.mjs` | B 路线 | 已接入 |
 | `beiming b prepare` | `engine/native/prepare.mjs` | B 路线 | 已接入 |
 | `beiming b runtime` | `engine/native/runtime.mjs` | B 路线 | 已接入 |
-| `beiming b build-runtime` | `engine/native/runtime.mjs build` | B 路线 | 已接入：从仓内 `packages/r3d/` 构建运行时到仓外缓存 |
-| `beiming c styles` | `tools/c-styles.mjs` | C 路线 | 已接入 |
-| `beiming c setup` | `tools/c-runtime.mjs setup` | C 路线 | 已接入 |
-| `beiming c runtime` | `tools/c-runtime.mjs` | C 路线 | 已接入 |
-| `beiming check` | `tools/check-all.mjs` | 测试与 CI | 已接入：全仓闸门自检（同 npm 脚本 `check`） |
+| `beiming b build-runtime` | `engine/native/runtime.mjs build` | B 路线 | 已接入；只在引擎仓库里用：从仓内 `packages/r3d/` 构建运行时到仓外缓存。装好的人用 `beiming install r3d` |
+| `beiming c styles` | `tools/c-styles.mjs` | C 路线 | 已接入；只在引擎仓库里用：列出与查找归档的 86 式。装好的人用 `beiming content find <关键词> --kind style` |
+| `beiming c setup` | `tools/c-runtime.mjs setup` | C 路线 | 已接入；只在引擎仓库里用：装重跑案例库历史作品要的工具，`beiming new c` 建的作品不用 |
+| `beiming c runtime` | `tools/c-runtime.mjs` | C 路线 | 已接入；只在引擎仓库里用：查看上面那套工具 |
+| `beiming check` | `tools/check-all.mjs` | 测试与 CI | 已接入；只在引擎仓库里用：全仓闸门自检（同 npm 脚本 `check`） |
 | `beiming for3d` | `packages/for3d/bin/beiming-for3d.mjs` | 三维建模 | 随主包内置分发的无头三维建模 CLI 与 MCP 入口（`eval`、`spec`、`mcp` 等，参数按调用方工作目录原样转发，零 Rust 工具链依赖）；契约测试登记为已知例外 |
 | `beiming install r3d` | `engine/native/install.mjs` | B 路线 | 已接入：从 GitHub Releases、镜像（`BEIMING_R3D_MIRROR` / `--mirror`）或离线归档（`--from`）拉取、核验四项 SHA-256 并原子安装 B 路线预编译原生运行时（`beiming-r3d`）到默认缓存（`<缓存>/beiming/r3d/<版本>/<平台>/`）；支持 `--dry-run`、`--force`、`--format`、`--postinstall`、`--json` |
 | `beiming content` | `tools/content-index.mjs` | 内容 | 已接入：参数原样转给主仓的 npm 内容包 `beiming-engine`（`find <关键词…>`、`get <编号> --to <空目录>`）；内容包是引擎包的依赖，一起装上 |
@@ -148,7 +155,7 @@
 | `beiming plugin add` | `beiming/api/plugin-cli.mjs add` | 插件 | 已接入：`beiming plugin add <目录>` 读目录里的 `plugin.json`，核对清单（`plugin-manifest/1.0`）、种类与隔离方式（这一版只装 `render-backend` + `in-process`，别的报不支持、退出码 4）、入口文件摘要与清单摘要锁（对不上退出码 4），通过后写进 `$BEIMING_HOME/plugins.json`；相对路径按 `BEIMING_CWD` 算，目录不在退出码 2；写法见 [PLUGINS.md](PLUGINS.md) |
 | `beiming plugin list` | `beiming/api/plugin-cli.mjs list` | 插件 | 已接入：已登记的插件和状态（可用、摘要变了、目录不见了、种类暂不支持、清单不合规），`--json` 给机器 |
 | `beiming plugin remove` | `beiming/api/plugin-cli.mjs remove` | 插件 | 已接入：`beiming plugin remove <id>` 去掉登记，不删插件目录里的文件；没登记过退出码 2 |
-| `beiming smoke` | `tools/smoke-packed-packages.mjs` | 发行 | 已接入：发行包干跑 + 空白目录冒烟门禁；`--install` 再把包装进临时目录，按使用者的用法跑体检、能力清单、装包拒绝与经 `beiming mcp connect` 真出一段片（没有显卡或 ffmpeg 时标成跳过） |
+| `beiming smoke` | `tools/smoke-packed-packages.mjs` | 发行 | 已接入；只在引擎仓库里用：发行包干跑 + 空白目录冒烟门禁；`--install` 再把包装进临时目录，照使用者的步骤做片：`beiming setup`、四条路线新建与检查、C 路线出正式版、没人下结论不让重出、记意见后重出、汇成片型表、A 路线出小画幅，最后经 `beiming mcp connect` 出一段片。经 mcp 出片要显卡，跑不了退出码 3；没有显卡的机器加 `--without-webgpu`，这几步标成跳过 |
 
 ### 9.2 npm 脚本
 `package.json` 的 91 个脚本按以下 10 组连续排列，只给开发和维护用；面向使用者的命令已改走 9.1 的 `beiming <子命令>`（2026-12 从 npm 脚本挪过去 27 条，各子命令对应的入口文件见 9.1 的表）。旧预览壳 `serve`、`site:serve` 已随 Stage 3 统一工作台切换退役：
@@ -238,7 +245,7 @@ beiming new <a|b|c|d> <名字> [--title 片名] [--profile 档位] [--backend �
 
 - **名字**：小写字母、数字、连字符，字母或数字开头，最长 64；同时是目录名、film.json 的 `id` 与输出文件名。不得是 Windows 保留名，不得含上游项目名。片名用 `--title` 另给（不能含 `` " ' ` \ < > `` 与控制字符）。
 - **占位符**：模版里只允许 `{{NAME}}` 与 `{{TITLE}}`。占位符＝两层花括号包住的大写标识符，中间没有空格，所以 JSX 的 `style={{ color: P.ink }}` 不受影响；替换后还残留 `{{大写标识符}}` 就退出 4、什么都不写。
-- **复制**：模版的全部文件，包括点文件（B 模版的 `.gitignore`）；跳过 `out/`、`node_modules/`、`__pycache__/` 与模版自己 `.gitignore` 里列出的生成物目录。
+- **复制**：模版的全部文件，模版的 `gitignore.txt` 写成作品的 `.gitignore`；跳过 `out/`、`node_modules/`、`__pycache__/` 与 `gitignore.txt` 里列出的生成物目录。
 - **film.json v2**（模版和生成的作品均使用第 2 版，附录 C6）：`schemaVersion` 2、`id`＝名字、`route`＝注册表 id、`backend`、`output`（交付档位：`--profile` > 模版声明 > 注册表默认 `web-1080p24`）、`shots`（模版没写就整片一个镜头 `S1`）、`events`、`audio`、`deliveries`、`style`、`credits`、`aigc`（D11）、`gates`（look、animatic、final 三道，D08），以及路线自己的段（B 的 `native`、C 的 `cuecheck`）。旧 v1 模版可先用 `node engine/production/film.js upgrade <模版目录> --template --write` 迁移，再按提示补齐字段；迁移会把 `poster`（秒）换成 `posterFrame`（帧）。模版里有 `dur`、`fps`、`size`（v1 写法）时保留为兼容镜像，数值按 `output` 重写，供现有出片脚本读取；改时长或画幅要两处一起改。排版与 `engine/production/io.js` 的 `formatJson` 相同。
 - **换帧率**：`--profile` 的帧率与模版不同时，镜头、事件、停顿、海报帧按比例换算并提示；按节拍（`beat`）写的事件不自动换算，退出 4。
 - **校验后落盘**：先写进 `films/.new-*` 暂存目录；有 `engine/production/film.js` 时在暂存目录上跑 `film.js check --json`，通过才整体改名为 `films/<名字>/`；不通过退出 4、校验器自身出错退出 1，两种情况都不留目录。`--dry-run` 不写任何文件，也不调用校验器。

@@ -18,6 +18,8 @@ import { fontsCheck } from '../lib/fonts.mjs';
 import { resolveProfile, framesAt } from '../lib/profiles.mjs';
 import { exec } from '../lib/proc.mjs';
 import { r3dInfo } from '../lib/native-steps.mjs';
+import { BUILD_HINT } from '../../../engine/native/runtime.mjs';
+import { resolveGpuPolicy } from '../../../engine/render/lib/gpu.mjs';
 import { envelope } from '../lib/output.mjs';
 import { onInterrupt } from '../lib/session.mjs';
 
@@ -55,6 +57,8 @@ export async function checkCommand(opts, positionals) {
   const warnings = [...film.warnings];
   const checks = [];
   const add = (id, status, message, extra = {}) => checks.push({ id, status, message, ...extra });
+  // 没有显卡的机器（CI、虚拟机）自己设 BEIMING_GPU 放行软件渲染：页面与离屏两条路同一个判断
+  const softOk = resolveGpuPolicy() !== 'required';
 
   // 1 作品描述（P05）
   if (fs.existsSync(P05)) {
@@ -86,7 +90,7 @@ export async function checkCommand(opts, positionals) {
   if (fonts) add('fonts', fonts.ok ? 'pass' : fonts.exitCode === EXIT.CONTRACT ? 'fail' : 'env', fonts.message, fonts.ok ? {} : { hint: fonts.hint });
   if (film.route === 'b') {
     const r = r3dInfo();
-    if (!r.ok) add('native', 'env', r.reason === 'unset' ? '没有设 R3D_BIN：需要先从仓内 packages/r3d 构建 B 路线原生运行时' : `R3D_BIN 不可用（${r.reason}）`, { hint: '先运行 node engine/native/runtime.mjs build（或 beiming b build-runtime），再按输出设置 R3D_BIN' });
+    if (!r.ok) add('native', 'env', r.reason === 'unset' ? 'B 路线出片要用的原生渲染程序还没装' : `原生渲染程序不可用（${r.reason}：${r.bin}）`, { hint: BUILD_HINT });
     else {
       try {
         const res = await exec(process.execPath, [path.join(ROOT, 'engine/render/native.mjs'), film.dir, '--check-only'], { cwd: ROOT, quiet: true, timeoutSec: 120, okCodes: [0, 1, 2, 3], label: 'native.mjs --check-only', sweep: false });
@@ -155,7 +159,7 @@ export async function checkCommand(opts, positionals) {
       else {
         const fps = profile?.fps || film.fps, got = Math.round(p.dur * fps);
         add('page', got === frames ? 'pass' : 'fail', got === frames ? `页面约定满足：DUR ${p.dur} 秒 = ${got} 帧，TEXTS ${p.hasTexts ? '有' : '无'}` : `页面 DUR ${p.dur} 秒 = ${got} 帧，作品描述要求 ${frames} 帧`, { dur: p.dur, hasTexts: p.hasTexts, evCount: p.evCount });
-        add('gpu', p.software ? 'env' : 'pass', p.software ? `WebGL 落到了软件渲染（${String(p.gpu).slice(0, 80)}）` : `GPU：${p.gpu || '未知'}`, p.software ? { hint: 'macOS 设 BEIMING_ANGLE=metal，RTX 机器设 BEIMING_ANGLE=vulkan' } : {});
+        add('gpu', p.software ? (softOk ? 'info' : 'env') : 'pass', p.software ? `WebGL 落到了软件渲染（${String(p.gpu).slice(0, 80)}）` : `GPU：${p.gpu || '未知'}`, p.software && !softOk ? { hint: 'macOS 设 BEIMING_ANGLE=metal，RTX 机器设 BEIMING_ANGLE=vulkan' } : {});
         if (p.fps && p.fps !== fps) add('page-fps', 'warn', `页面自报 ${p.fps} fps，档位是 ${fps} fps`);
         if (!p.hasTexts) add('texts', 'warn', '页面没有 window.TEXTS(t)：文字检查无从做起');
       }
@@ -181,7 +185,6 @@ export async function checkCommand(opts, positionals) {
           const ad = j.data?.adapter;
           const gpuName = [ad?.vendor, ad?.architecture].filter(Boolean).join(' ') || ad?.description || '未知';
           add('offscreen', 'pass', `离屏契约满足：build(ctx) → render(f)，TEXTS ${j.data.hasTexts ? '有' : '无'}（Dawn：${gpuName}）`, { hasTexts: !!j.data.hasTexts });
-          const softOk = /^(any|software-ok)$/i.test(String(process.env.BEIMING_GPU || '').trim());
           if (j.data?.software) add('offscreen-gpu', softOk ? 'info' : 'env', `Dawn 落到了软件适配器（${gpuName}）`, softOk ? {} : { hint: '检查 NVIDIA 驱动与 Vulkan ICD（CI 可设 BEIMING_GPU=software-ok）' });
         } else if (res.code === 3) {
           add('offscreen', 'env', `离屏环境未就绪：${j?.error?.message || res.stderr.trim()}`);

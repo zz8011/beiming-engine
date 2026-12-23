@@ -123,7 +123,7 @@ test('没有 tools/qa：QA 报告一律不放行——状态停在 rendered（�
   assert.equal(v.status, 3, v.stdout + v.stderr);
   assert.equal(v.json.ok, false);
   assert.equal(v.json.error.code, 'env.qa-validator-missing');
-  assert.match(v.json.error.hint, /完整的仓库检出/);
+  assert.match(v.json.error.hint, /先补齐缺的文件/);
   assert.equal(v.json.runJson, f.runJson);
 
   // 闸门照常：能不能终渲只看审片记录；能不能写「已交付」卡在 QA 这一步，提示指向它

@@ -4,7 +4,7 @@
 
 ## 这条路线是什么
 
-**北冥原生 · BNE**（Beiming Native Edition，北冥原生版）是本仓库的通用原生渲染路线，定位 **render anything**：作品写成一个 TSX 编排文件，由原生 GPU 运行时逐帧、确定性地渲出来；程序化造型、外部模型、绘画底板、视频、A / C 路线的页面作品都能进同一个原生场景，不必套北冥画风。依据[决定记录 D21](../../docs/DECISIONS.md#D21)（取代 D18 的 B 路线迁出条款与 D03 对应限制），B 路线保留在本仓库内，原生运行时源码位于仓内 `packages/r3d/`（`beiming-r3d`），经 `node engine/native/runtime.mjs build` 构建到仓库外缓存目录并由 `R3D_BIN` 指向，编译产物不提交进 git。构建与目录边界见下文「边界与常见坑」与 [docs/rights/fsl-boundary.md](../../docs/rights/fsl-boundary.md)。
+**北冥原生 · BNE**（Beiming Native Edition，北冥原生版）是本仓库的通用原生渲染路线，定位 **render anything**：作品写成一个 TSX 编排文件，由原生 GPU 运行时逐帧、确定性地渲出来；程序化造型、外部模型、绘画底板、视频、A / C 路线的页面作品都能进同一个原生场景，不必套北冥画风。依据[决定记录 D21](../../docs/DECISIONS.md#D21)（取代 D18 的 B 路线迁出条款与 D03 对应限制），B 路线保留在本仓库内，原生运行时源码位于仓内 `packages/r3d/`（`beiming-r3d`），发版时编好三个平台的渲染程序，由 `beiming install r3d` 装；改运行时源码的经 `node engine/native/runtime.mjs build` 构建到仓库外缓存目录并由 `R3D_BIN` 指向，编译产物不提交进 git。构建与目录边界见下文「边界与常见坑」与 [docs/rights/fsl-boundary.md](../../docs/rights/fsl-boundary.md)。
 
 - **执行面**：React/TypeScript 编排（TSX 统一 `import … from 'beiming-r3d'`）→ Rust 引擎（三维走 Bevy，页面层走原生排版）→ GPU 合成 → 编码。画面只由帧号决定（`useCurrentFrame()`），同一帧重渲在可复现误差内一致。
 - **仓库里的部分**：`packages/r3d/`（仓内原生运行时与 SDK 源码）、`engine/native/`（TSX 组件库 + 准备阶段工具 + 资产桥 + 交付 + 构建锁脚本）、`engine/render/native.mjs`（唯一出片入口）、`routes/b-native/template/`（最小作品模版）、`routes/b-native/recipes/`（四类画面配方样张）、`examples/r3d/`（《北冥》10 秒例片；目录名保留兼容）。
@@ -13,18 +13,25 @@
 
 ## 最快上手
 
-在仓库根目录（需要 Cargo 与 Bun 1.4 或更新版本；macOS 第一次构建前先运行一次 `xcodebuild -downloadComponent MetalToolchain`，Xcode 26 默认不带 Metal 工具链；macOS / Linux 用 export，Windows PowerShell 用 `$env:R3D_BIN = '…'`；不需要 Git Bash）：
+在做片目录或引擎仓库的根目录里：
 
 ```sh
-beiming setup                                         # node 依赖、无头 Chromium、仓库内 .venv（声音脚本的 numpy / scipy / soundfile / numba）
+beiming setup                                         # 无头 Chromium、目录内的 .venv（声音脚本的 numpy / scipy / soundfile / numba）；在引擎仓库里还装 node 依赖
+beiming install r3d                                   # 渲染程序：装 npm 包时已自动装过，没装上才要补跑；装好自动找到，不用设 R3D_BIN
+beiming doctor --route b                              # 逐项核对；缺什么按它给的命令补
+
+beiming new b my-film --title 我的片子                 # 从 routes/b-native/template 复制到 films/my-film/（名字只用小写 ASCII）
+beiming b prepare films/my-film                       # 素材进 media/：底板（含软边）、道具 GLB（Idle 动作）、声音，写 prepared.json
+beiming b preflight films/my-film                     # 预检：源码树与运行时哈希、git 工作树、FFmpeg、素材哈希；不启动 GPU
+beiming film stills films/my-film --frames 0,30,107   # 先看几帧 → films/my-film/out/<run-id>/stills/f<帧号>.png 和联系表 contact.jpg
+beiming film build films/my-film                      # 出片 + 成片检查 + 机器 QA → films/my-film/out/<run-id>/；终渲加 --final
+```
+
+改运行时源码（`packages/r3d/`）的才自己编译，在引擎仓库的根目录里（需要 Cargo 与 Bun 1.4 或更新版本；macOS 第一次构建前先运行一次 `xcodebuild -downloadComponent MetalToolchain`，Xcode 26 默认不带 Metal 工具链；macOS / Linux 用 export，Windows PowerShell 用 `$env:R3D_BIN = '…'`；不需要 Git Bash）：
+
+```sh
 node engine/native/runtime.mjs build                  # 从仓内 packages/r3d/ 构建运行时到仓外缓存并暂存 SDK，打印 R3D_BIN 应设的值
 export R3D_BIN=/absolute/path/to/bin/beiming-r3d
-
-node tools/new-film.mjs b my-film --title 我的片子     # 从 routes/b-native/template 复制到 films/my-film/（名字只用小写 ASCII）
-node engine/native/prepare.mjs films/my-film           # 素材进 media/：底板（含软边）、道具 GLB（Idle 动作）、声音，写 prepared.json
-node engine/render/native.mjs films/my-film --check-only    # 预检：源码树与运行时哈希、git 工作树、FFmpeg、素材哈希；不启动 GPU
-node engine/render/native.mjs films/my-film --at 0,30,107   # 草图帧 → films/my-film/out/<run-id>/stills/f<帧号>.png
-node engine/render/native.mjs films/my-film                 # 出片 + 成片检查 + 机器 QA → films/my-film/out/<run-id>/
 node tools/run-tests.mjs --only native                 # 版式逐帧核对与工具单测（不启动 GPU）
 ```
 
@@ -71,7 +78,7 @@ films/<名字>/
 - **素材路径**：`staticFile('x')` = 作品 `media/x`；`ShaderMesh` 的纹理写 `'media/x.png'`。渲染入口按 film.json 与源码里的字面量逐个检查素材，并核对 `media/prepared.json` 的 sha256（prepare 之后被改过 → exit 4）。
 - **资产桥**：`export(args)` 返回 `Object3D` 或 `{ group | scene | root | object, length?, pose?(t) }`；动作只在 `pose(t)` 改子节点；`loop` 时最后一帧用 `pose(0)`。先写 `.part`，回读与结构检查都过才换名。
 - **序列帧**：图集 `{ grid, frames, fps, cell, source, sha256 }`；逐帧目录 `{ output: "frames", frames, fps, size, source }`。第 n 帧 = `floor((t − start) · fps)`。
-- **声音**：`audio.script` 由 prepare 调用，环境变量 `BNE_OUT`、`BNE_DUR`、`BNE_FILM`，`PYTHONPATH` = 仓库根；脚本自己母带到 −14 LUFS、真峰值限 −1.5 dBTP，渲染入口只做线性增益核对（峰值与响度之比太大 → exit 4）。没有 `audio` 时母版无声、网页版补静音立体声。
+- **声音**：`audio.script` 由 prepare 调用，环境变量 `BNE_OUT`、`BNE_DUR`、`BNE_FILM`，`PYTHONPATH` = 做片目录（或引擎仓库）的根；脚本自己母带到 −14 LUFS、真峰值限 −1.5 dBTP，渲染入口只做线性增益核对（峰值与响度之比太大 → exit 4）。没有 `audio` 时母版无声、网页版补静音立体声。
 
 `film.json` 的 native 段（路径相对作品目录，`to` 是 `media/` 下的名字）：
 
@@ -115,7 +122,7 @@ films/<名字>/
 | 工具与版式 | `node tools/run-tests.mjs --only native` | 全过（97 项，约 5–10 秒：资产桥重导出与基准逐字节比对、R01 睑缘墨线断言、逐帧版式、云堤收边的找边回归、预检拒绝路径、GPU 守卫与成片检查两道闸、失败信封、命令约定、仓库规则） |
 | 仓库规则 | `node tools/repo-check.mjs --only route-b` | 八条 0 错误 0 提示（`engine/native/runtime.lock.json` 锁定的 `packages/r3d` 源码树哈希与当前提交一致，入口 `VALIDATED` 版本一致） |
 | 中断与清理 | 出片中途 Ctrl+C | exit 130，原生进程被整组终止，`.part` 删除，run.json 记 interrupted |
-| 缺运行时 | `node engine/render/native.mjs films/<名字> --check-only`（不设 `R3D_BIN`） | exit 3，stderr 两行：`错误[env.no-runtime]：…` 与 `提示：…node engine/native/runtime.mjs build` |
+| 缺运行时 | `beiming b preflight films/<名字>`（没装过渲染程序，也不设 `R3D_BIN`） | exit 3，stderr 两行：`错误[env.no-runtime]：…` 与 `提示：…`（装好的包里是 `beiming install r3d`，引擎仓库里是 `node engine/native/runtime.mjs build`） |
 | 预检拒绝 | `tests/native/preflight.test.mjs`（假运行时） | 不在 git 工作树 exit 3；素材被改 exit 4；素材清单改了没重新准备 exit 4（提示 `--only <类>`） |
 | 两道闸 | `tests/native/gates.test.mjs`（假运行时 + FFmpeg 造片） | ComfyUI 队列忙时草图帧也 exit 5、不建运行目录；成片检查 P1 → exit 4、`checks.r3dCheck.ok = false`；失败信封带 `runJson` 与成片 |
 | 模版出片 | `new-film b` → `prepare` → `native.mjs` | exit 0：1920×1080 / 24fps / 108 帧，web-1080p24，−14.1 LUFS / −1.5 dBTP，`check.json`（`beiming-r3d floor`）文字全过（含对比度 ≥ 3:1），机器 QA 通过（29 过 2 提示），run.json `status: passed`、`selfCheck.ok` |
@@ -132,7 +139,7 @@ films/<名字>/
   3. `engine/native/`、`routes/b-native/`、`examples/r3d/` 保持纯 TS / JS / Python 编排与资产桥代码，不放 `.rs` / `.wesl` / `.wgsl` 文件；TSX 作品与组件库统一 `import … from 'beiming-r3d'`（及 `'beiming-r3d/*'`）。
   4. 对外命名沿用 D04，统一写「北冥原生 · BNE」，产品名不带 RTX；`packages/r3d/`、`examples/r3d/`、`docs/r3d/` 与 `R3D_BIN` 为兼容保留名。
   5. 修改 `packages/r3d/` 源码后，必须用 `node engine/native/runtime.mjs build --update-lock` 重新构建并同步更新 `engine/native/runtime.lock.json` 的 `sourceTree`，再重跑本手册「验收」。
-- **作品必须在 git 工作树里**：运行时按 git 工作树认「项目目录」，在 `git archive` 导出的目录或仓库外的拷贝里渲染会在预检阶段以 exit 3 拒绝。作品放仓库检出的 `films/<名字>/`，CI 或临时检出用 `git clone` / `git worktree`，不用 `git archive`。
+- **作品必须在 git 工作树里**：运行时按 git 工作树认「项目目录」，在 `git archive` 导出的目录里渲染会在预检阶段以 exit 3 拒绝。作品放做片目录（`beiming setup` 会建好 git）或仓库检出的 `films/<名字>/`，CI 或临时检出用 `git clone` / `git worktree`，不用 `git archive`。
 - **辅助模块不能 import 作品目录之外**：运行时把作品模块复制到临时目录打包，只有入口 `film.tsx` 的外部相对 import 被改写；`layout.js` 之类再 import `../../engine/…` 会 REFUSED。辅助模块写成纯函数，需要的引擎函数由 `film.tsx` 传进去；也不能 import three。
 - **GLB 不带屏幕后期**：墨线、Kuwahara、视角相关卡通光都不在模型里，原生端用 `ToonMaterial` 重新给光；覆盖时保留 `baseColorTexture` 与 `COLOR_0`（带贴图 / 顶点色的部位不写 `base_color`）。
 - **同名实体跨帧沿用**：运行时按 `name` 跨帧沿用实体；同一个模型在不同镜头换材质覆盖时，每个镜头给不同的 `name`，否则后面镜头的覆盖不生效。全局卡通覆盖只换明暗处理、不换各材质自己的颜色，换色要按材质名逐个给（`parts`）。

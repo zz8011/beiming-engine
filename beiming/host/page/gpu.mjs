@@ -15,7 +15,7 @@ export const listManagedEntries = () => [...managedPids.values()];
 export const listManagedPids = () => [...managedPids.keys()];
 export const onManagedPidChange = (fn) => { pidListeners.add(fn); return () => { pidListeners.delete(fn); }; };
 
-const PLAYWRIGHT_HINT = '在仓库根运行 npm ci（或 beiming setup），装好锁定版本的 npm 依赖与 headless shell';
+const PLAYWRIGHT_HINT = '在仓库根运行 npm ci（或 beiming setup），装好锁定版本的 npm 依赖与 headless shell；从 npm 装的重装 beiming-engine-server，不要加 --omit=optional';
 const missingPlaywright = e => e?.code === 'ERR_MODULE_NOT_FOUND' || e?.code === 'MODULE_NOT_FOUND';
 
 async function chromiumLib() {

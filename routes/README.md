@@ -27,7 +27,7 @@
 ## 一部作品怎么做
 
 1. **定调**：按 [导演方法](directing/README.md) 写阐述、出对标；结构与对标给用户确认（⛔1）。路线手册的「这条路线是什么」「边界与常见坑」先读。
-2. **生成作品**：在仓库根目录执行
+2. **生成作品**：在做片目录（从 npm 装好的，进到放片子的文件夹运行一次 `beiming setup` 就是）或引擎仓库的根目录里执行
 
    ```sh
    beiming new a my-film --title 我的短片        # 或 b / c / d；等价于 node tools/new-film.mjs <a|b|c|d> my-film --title 我的短片
@@ -36,13 +36,13 @@
    它把模版复制到 `films/my-film/`，生成 `film.json`（v2：id、交付档位默认 `web-1080p24`、三道创作闸门、AIGC 标识），拒绝覆盖已有目录，并打印这条路线的下一步命令；`--dry-run` 只列不写，`--json` 给机器读。
 3. **改作品**：只改 `films/my-film/` 里的文件。共享能力缺了先查手册「能力清单」；确实要加，放进 `engine/` 对应层，模块开头写中文注释（做什么 + 接口），不写死某部片的常量。
 4. **过三道闸**（D08）：先出风格关键帧给用户定画风（look），再做由正片时间轴驱动的动态预演（animatic），两道都拿到用户确认，才终渲（final）。豁免要引用用户原话并注明出处，agent 不能自己批准；「已交付」「用户已认可」只能写用户亲口确认过的。阶段、产物、闸门与审片标尺见 [docs/creative-review/SOP.md](../docs/creative-review/SOP.md)。
-5. **出片与验收**：统一用 `beiming film` 出片（见下表）；按手册「验收」一节核对，再跑 `npm run check:repo`。
+5. **出片与验收**：统一用 `beiming film` 出片（见下表）；按手册「验收」一节核对；作品放在引擎仓库里的，再跑 `npm run check:repo`。
 6. **提交**：只提交源码、模版、文档；产物只写到 `films/<名字>/out/`，不提交。作品目录 `review/` 里的审片记录与每版终渲的摘要（`review/runs/`）随作品提交。提交说明写中文，写清实际跑过的验收命令。
 
 | 路线 | 先看关键帧 | 出片 |
 |---|---|---|
 | A | `beiming film stills films/my-film` | `beiming film build films/my-film`（`--renderer offscreen` 走离屏） |
-| B | `node engine/native/prepare.mjs films/my-film`，再 `node engine/render/native.mjs films/my-film --at 0,36,71` | `beiming film build films/my-film`（需 `R3D_BIN`） |
+| B | `node engine/native/prepare.mjs films/my-film`，再 `node engine/render/native.mjs films/my-film --at 0,36,71` | `beiming film build films/my-film`（渲染程序没装过的先 `beiming install r3d`） |
 | C | `beiming film stills films/my-film` | `beiming film build films/my-film`（`--renderer offscreen` 走离屏） |
 | D | `beiming film stills films/my-film` | `beiming film build films/my-film`（需本地光追缓存或 `BEIMING_PT_BIN`） |
 
@@ -73,6 +73,7 @@
 
 ```sh
 beiming new <a|b|c|d> <名字> [--title 片名] [--dry-run] [--json] # 新建作品，打印下一步
+# 下面几条维护引擎用，只在引擎仓库里有
 npm run check:repo                       # 仓库规范检查（只读）；--only core、--json、--list、--strict
 npm run cases:list && npm run cases:check  # C 的案例目录与快照校验
 npm run beiming:build                    # 重建《北冥》样片（A）

@@ -37,15 +37,18 @@ export class Registry {
   allTokens() { return this.routes.flatMap(r => [r.id, ...(r.aliases ?? [])]); }
 }
 
-/** 读并校验注册表；不合格时抛 CliError(contract.registry)，提示跑 check:repo 看详情。 */
+/** 引擎自带的注册表或模版坏了时给的办法：做片目录里的引擎文件由 setup 恢复，仓库里归 git 管。 */
+export const RESTORE = '做片目录里运行 beiming setup 恢复；引擎仓库里跑 npm run check:repo 看哪里不对';
+
+/** 读并校验注册表；不合格时抛 CliError(contract.registry)。 */
 export function loadRegistry(root) {
   const { raw, error } = readRegistry(root);
-  if (error) throw new CliError('contract.registry', `路线注册表读不出来：${error}`, { hint: `恢复 ${REGISTRY_PATH}（git checkout -- ${REGISTRY_PATH}），再跑 npm run check:repo` });
+  if (error) throw new CliError('contract.registry', `路线注册表读不出来：${error}`, { hint: RESTORE });
   const dPresent = !root || existsSync(join(root, 'routes/d-pathtrace'));
   const diags = validateRegistry(raw, { root }).filter(d => dPresent || !/routes\/d-pathtrace/.test(d.message));
   if (diags.length) {
     const head = diags.slice(0, 5).map(d => `${d.path}：${d.message}`).join('；');
-    throw new CliError('contract.registry', `路线注册表 ${REGISTRY_PATH} 不合格（${diags.length} 处）：${head}${diags.length > 5 ? '……' : ''}`, { hint: '跑 npm run check:repo 看全部诊断，修好注册表再重试' });
+    throw new CliError('contract.registry', `路线注册表 ${REGISTRY_PATH} 不合格（${diags.length} 处）：${head}${diags.length > 5 ? '……' : ''}`, { hint: RESTORE });
   }
   return new Registry(raw);
 }

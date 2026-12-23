@@ -50,6 +50,8 @@ beiming film stills films/<名> --times 1.5,6.5 --query sil=1          # 剪影�
 
 ## 6. 逐层扫参
 
+扫参工具只在引擎仓库里，没有随 npm 包发；从 npm 装的人改一层参数就用 `beiming film stills films/<名>` 出同一帧对照。
+
 按六步顺序，每步只动一层、留一组对照（`docs/routes/beiming-style.md:140-147`）：灰模与轮廓 → 反照率（关后期）→ 分档与投影 → 边缘光与表面纹理 → 底板、雾与空间 → 线宽、笔触、纸纹与颗粒。用扫参工具出网格，不要改一个数渲一张：
 
 ```sh

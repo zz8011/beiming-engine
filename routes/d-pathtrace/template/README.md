@@ -2,7 +2,7 @@
 
 北冥光追 · 物理路径追踪（D 路线）作品，由 `routes/d-pathtrace/template` 生成。路线手册：[routes/d-pathtrace/README.md](/routes/d-pathtrace/README.md)。
 
-出片（在仓库根目录按顺序执行；每道闸停下来请用户看，原话用 `beiming film review approve <闸> films/{{NAME}} --quote … --source … --reviewer …` 记录）：
+出片（在做片目录或引擎仓库的根目录按顺序执行；每道闸停下来请用户看，原话用 `beiming film review approve <闸> films/{{NAME}} --quote … --source … --reviewer …` 记录）：
 
 1. 只读检查：`beiming film check films/{{NAME}}`
 2. 风格关键帧（look 闸）：`beiming film stills films/{{NAME}}`

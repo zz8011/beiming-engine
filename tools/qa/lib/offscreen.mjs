@@ -103,7 +103,7 @@ export async function openOffscreen({ root, pageDir, width, height, fps, film = 
     } catch (e) {
       const err = toOffscreenCliError(e);
       throw new QaError('env.offscreen', `离屏宿主不可用：${err.message}`, {
-        hint: err.hint || '在仓库根目录运行 npm install --include=optional --ignore-scripts 并确认 WebGPU 驱动可用',
+        hint: err.hint || '在仓库根运行 npm install --include=optional --ignore-scripts；从 npm 装的重装 beiming-engine-server，不要加 --omit=optional；并确认 WebGPU 驱动可用',
         exitCode: EXIT.ENV,
       });
     }

@@ -1,5 +1,5 @@
 // 北冥仓库 · A / C 路线 `--backend webgpu` 同源作品脚手架（由 tools/new-film.mjs 在内存阶段调用，不改动受金标准保护的路线模版目录）：
-//   applyWebgpuScaffold(root, routeId, files) → files
+//   applyWebgpuScaffold(root, route, files) → files
 //     A 路线：保留模版的 sound.py 与 film.json 时间/画风骨架，切换 backend = "webgpu"、entry = "offscreen.mjs"，
 //            注入基于 engine/offscreen 同源接口的多镜头 TSL 作品文件（offscreen.mjs / story.js / world.js / title.js / shots/s1.js / shots/s2.js / README.md）；
 //     C 路线：保留模版的节拍时间表与水墨/宣纸/钤印模块（timeline.js / film.js / brush.js / paper.js / seal.js / mix.py），
@@ -145,10 +145,11 @@ const A_README_MD = `# {{TITLE}}（A 路线 · WebGPU 同源离屏）
 
 本片由 \`new-film a {{NAME}} --backend webgpu\` 生成（决定 D12）：同一份 \`offscreen.mjs\` 在 Chrome 的 WebGPU 工作台实时预览，在 Node + Dawn 里免浏览器高速出片。
 
-## 常用命令（在仓库根目录执行）
+## 常用命令（在做片目录或引擎仓库的根目录执行）
 
 \`\`\`sh
-node tools/fonts/subset.mjs films/{{NAME}}                     # 生成本片字体子集（改了 film.json 的 texts 后重跑）
+beiming fonts fetch --only ma-shan-zheng,noto-sans-sc   # 本机首次执行一次：取两款开源字体（约 24 MB，要联网）
+beiming fonts subset  films/{{NAME}}                           # 生成本片字体子集（改了 film.json 的 texts 后重跑）
 beiming film check    films/{{NAME}}                           # 只读契约与作品描述检查
 beiming film stills   films/{{NAME}}                           # 风格关键帧（look 闸）
 beiming film animatic films/{{NAME}}                           # 半分辨率动态预演（animatic 闸）
@@ -162,7 +163,7 @@ const C_README_MD = `# {{TITLE}}（C 路线 · WebGPU 同源离屏）
 
 本片由 \`new-film c {{NAME}} --backend webgpu\` 生成（决定 D12）：保留 C 路线的节拍时间表（\`film.json\` 的 \`tempo\` + \`cues\` → \`timeline.js\`）与程序化水墨画法（\`film.js\`），经 \`createCanvasFilm\` 在 Chrome WebGPU 实时预览、在 Node + Dawn 免浏览器出片。
 
-## 常用命令（在仓库根目录执行）
+## 常用命令（在做片目录或引擎仓库的根目录执行）
 
 \`\`\`sh
 beiming film check    films/{{NAME}}                           # 只读契约与作品描述检查
@@ -179,19 +180,14 @@ function mkEntry(rel, content) {
   return { rel, abs: `<webgpu-scaffold>/${rel}`, mode: 0o644, buf };
 }
 
-export function applyWebgpuScaffold(root, routeId, files) {
-  if (routeId === 'a') {
+export function applyWebgpuScaffold(root, route, files) {
+  if (route.id === 'a') {
     const fjItem = files.find(f => f.rel === 'film.json');
     const tplJson = JSON.parse(fjItem.buf.toString('utf8'));
     tplJson.backend = 'webgpu';
     tplJson.entry = 'offscreen.mjs';
     tplJson.next = [
-      {
-        stage: 'build',
-        title: '生成本片字体子集：按 texts 从锁定的 OFL 字体子集化，缺字直接失败（改了 texts 就重跑）',
-        run: ['node', 'tools/fonts/subset.mjs', '{dir}'],
-        requires: ['python'],
-      },
+      ...route.next.filter(s => s.run[1] === 'fonts'),   // 取字体、生成子集：和页面版一样
       {
         stage: 'check',
         title: '只读检查：作品描述、离屏契约探测、档位、镜头表与闸门（免浏览器）',
@@ -236,7 +232,7 @@ export function applyWebgpuScaffold(root, routeId, files) {
     ].sort((a, b) => a.rel.localeCompare(b.rel));
   }
 
-  if (routeId === 'c') {
+  if (route.id === 'c') {
     const fjItem = files.find(f => f.rel === 'film.json');
     const tplJson = JSON.parse(fjItem.buf.toString('utf8'));
     delete tplJson.$comment;
@@ -293,5 +289,5 @@ export function applyWebgpuScaffold(root, routeId, files) {
     ].sort((a, b) => a.rel.localeCompare(b.rel));
   }
 
-  throw new Error(`路线 ${routeId} 不支持 webgpu 脚手架`);
+  throw new Error(`路线 ${route.id} 不支持 webgpu 脚手架`);
 }

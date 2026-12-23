@@ -2,9 +2,17 @@
 
 > 读者｜第一次在 macOS、Windows（PowerShell）或 Linux 上跑本仓库的人与 agent　状态｜生效　依据｜[决定 D09、D10](DECISIONS.md#D09)；要求的唯一来源是 [`tools/env/spec.json`](../tools/env/spec.json)，本页的版本表与环境变量表由 `repo-check` 的 env 规则对照它校验
 
-## 四条命令
+## 装好环境
 
-在仓库根目录执行，bash、zsh 与 PowerShell 写法相同：
+bash、zsh 与 PowerShell 写法相同。只做片的从 npm 装，进到放片子的文件夹里执行后两条：
+
+```
+npm install -g beiming-engine-server
+beiming setup
+beiming doctor --route a
+```
+
+要改引擎的检出仓库，在仓库根目录执行：
 
 ```
 npm ci
@@ -14,9 +22,9 @@ beiming doctor --route a
 ```
 
 - `npm link` 让 `beiming` 命令可用，只需一次；不想链接就把下面的 `beiming` 换成 `node tools/cli.mjs`。
-- `beiming setup` 建好全部依赖：npm 包、锁定版本的无头浏览器、仓库内的 Python 3.12 虚拟环境 `.venv`。它是幂等的，第二次运行不下载任何东西。
+- `beiming setup` 建好全部依赖：锁定版本的无头浏览器、所在目录内的 Python 3.12 虚拟环境 `.venv`；从 npm 装好的，还把当前文件夹变成做片目录（放进引擎文件，`films/` 归你），在仓库里还装 npm 包。它是幂等的，第二次运行不下载任何东西。
 - `beiming doctor` 只读体检。每一项给出「修复」命令，必需项不合格时退出码 3；照着修完再跑，直到退出码 0。`--route a|b|c|d` 只看某条路线需要的项。它也核对环境变量取值是否合规（`env.config`，和 core 启动时同一张登记表）、凭据目录 `~/.beiming` 与令牌文件的权限（`perm.home`、`perm.token`），并探测本机回环上的 ComfyUI（`loopback.*`，可选，`--quick` 不探测）。
-- 脚本注册之前，直接运行同一个文件：`node tools/env/setup.mjs`、`node tools/env/doctor.mjs`。
+- 仓库里脚本注册之前，直接运行同一个文件：`node tools/env/setup.mjs`、`node tools/env/doctor.mjs`。
 
 新环境第一次跑 setup 大约 3 分钟：2026-11-10 在 macOS arm64 的全新克隆上实测 2 分 58 秒，其中下载浏览器 60 秒，Python 依赖下载 45 秒，加上第一次导入 70 秒（见「第一次为什么慢」）。第二次运行 0.8 秒，什么都不下载。doctor 第一次约 4 秒（含一次浏览器冷启动），之后约 2 秒。
 
@@ -29,7 +37,7 @@ beiming doctor --route a
 | 无头浏览器 | chromium-headless-shell r1243（153.0.8010.12） | playwright-core 1.63.0 自带的版本表；setup 用仓库里的 playwright-core 安装 | `browser.headless-shell`、`browser.launch`、`gpu.renderer` |
 | FFmpeg 与 ffprobe | 7 以上；必须有 libx264、aac 编码器，loudnorm、ebur128、apad、aresample、scale、format、fps、noise 滤镜，mp4 封装，concat 与 image2pipe 读入 | 系统安装（各平台命令见下文） | `ffmpeg.version`、`ffmpeg.components`、`ffprobe.version` |
 | Python | 3.12 | `.python-version`；`requirements.in` → `requirements.lock`（macOS arm64、Windows x64、Linux x64，带哈希，只用二进制轮子） | `python.interpreter`、`python.packages` |
-| 原生运行时（B 路线） | `0.1.0-checkout`（仓内 `packages/r3d/` 源码构建，需 Cargo 与 Bun） | `node engine/native/runtime.mjs build` 构建到仓外缓存并用 `R3D_BIN` 指向 `bin/beiming-r3d`；`engine/native/runtime.lock.json` 锁定 `packages/r3d` 的 `sourceTree` git 树哈希，核对 `.beiming-runtime.json`、`share/beiming_r3d/VERSION` 与可执行文件及动态库 sha256 | `r3d.runtime`（`--route b`） |
+| 原生运行时（B 路线） | `0.1.0-checkout`（发版编好的由 `beiming install r3d` 装；改运行时源码的从仓内 `packages/r3d/` 构建，需 Cargo 与 Bun） | 发版编好的按 `engine/native/runtime-release.json` 核对 sha256，不用设变量；自己构建的由 `node engine/native/runtime.mjs build` 放到仓外缓存并用 `R3D_BIN` 指向 `bin/beiming-r3d`；`engine/native/runtime.lock.json` 锁定 `packages/r3d` 的 `sourceTree` git 树哈希，核对 `.beiming-runtime.json`、`share/beiming_r3d/VERSION` 与可执行文件及动态库 sha256 | `r3d.runtime`（`--route b`） |
 | 路径追踪运行时（D 路线） | 0.1.1-beiming.1 | `BEIMING_PT_BIN` 或默认缓存 `~/.cache/beiming/pathtrace/<版本>/bin/threert-render`；可执行文件的 sha256 与 `engine/pathtrace/runtime.lock.json` 按平台锁定值核对 | `pathtrace.runtime`（`--route d`） |
 | Blender（帧源 / 标准答案机 / 资产工具） | 5.2.3（LTS 主锁）；历史参考 4.5.16（5090 OIDN 2.3.3 档所用；01 重制片当时出片用 4.5.11，仅作历史记录，见 [D15](DECISIONS.md#D15)） | `BEIMING_BLENDER`、macOS `/Applications/Blender.app` 或 PATH；可执行文件的 sha256 与 `tools/env/spec.json` 的 `blender.knownBinaries` 按平台登记值核对（未采集或不一致则告警）；Linux x64 可用 `node tools/env/fetch-blender.mjs --dir <目录>` 取官方包并核对包与主程序两个 sha256（CI 的 `blender` 任务就这样装） | `blender.runtime` |
 
@@ -42,8 +50,10 @@ QA 还会用到 blackdetect、freezedetect、signalstats、select、gblur、ssim
 | 平台 | 状态 | GPU 后端（`BEIMING_ANGLE`） | 说明 |
 |---|---|---|---|
 | macOS arm64 | 2026-11-10 全新克隆实测：只装 Node 时 doctor 退出 3 并给出修复顺序；setup 之后 doctor `--gpu required` 退出 0 | `metal`（默认） | 主力开发机 |
-| Windows x64（NVIDIA RTX 工作站） | 锁文件已按此平台解析（都有二进制轮子）；`core.autocrlf=true` 的全新克隆在 macOS 上模拟实测（归档以外没有 CRLF）；setup 与 doctor 尚待在工作站上实测 | `vulkan` | 主力出片机，见 [RTX 工作站](RTX工作站.md)；常规出片封装（`engine/render/lib/mux.mjs`）与声音重建（`audio/build.py`）已默认走 Node / Python，不再要求把 `Git\bin` 加进 PATH |
-| Linux x64 | 锁文件已按此平台解析；CI 目标平台 | 有 NVIDIA 用 `vulkan`；没有显卡时用 `swiftshader`，按软件渲染记录 | 需要系统库与中文字体 |
+| Windows x64（NVIDIA RTX 工作站） | 锁文件已按此平台解析（都有二进制轮子）；`core.autocrlf=true` 的全新克隆在 macOS 上模拟实测（归档以外没有 CRLF）；改到环境或随包文件的合并请求，流水线都在没有显卡的 Windows Server 2025 上实测 `setup`、`doctor`，并用 npm 装好的包在带中文和空格的文件夹里出 A、C 路线的片（软件渲染，`env-smoke`）；工作站上尚待实测 | `vulkan` | 主力出片机，见 [RTX 工作站](RTX工作站.md)；常规出片封装（`engine/render/lib/mux.mjs`）与声音重建（`audio/build.py`）已默认走 Node / Python，不再要求把 `Git\bin` 加进 PATH |
+| Linux x64 | 锁文件已按此平台解析；改到环境或随包文件的合并请求，流水线都实测 `setup`、`doctor`，并用 npm 装好的包出 A、C 路线的片（软件渲染，`env-smoke`） | 有 NVIDIA 用 `vulkan`；没有显卡时用 `swiftshader`，按软件渲染记录 | 需要系统库与中文字体 |
+
+下面三节里的 `npm ci`、`npm link` 只有检出仓库时才要；从 npm 装好的，装完系统软件后进到放片子的文件夹，从 `beiming setup` 开始。
 
 ## 安装：macOS
 
@@ -84,8 +94,8 @@ npm ci && npm link && beiming setup && beiming doctor --route a
 - **换行**：仓库的 `.gitattributes` 已经让文本一律按 LF 检出，`core.autocrlf` 设成什么都不影响；上面那条 `git config core.autocrlf false` 是给旧检出的保险。
 - **Python**：Windows 上通常没有 `python3` 命令，`python` 可能只是应用商店的空壳。仓库的 npm 脚本与文档统一经 `node tools/env/py.mjs` 启动 Python，它会找到 `.venv`；自己调用时也这样写：`node tools/env/py.mjs tools/casebook.py list`。
 - **中文输出**：`py.mjs` 固定 `PYTHONUTF8=1`、`PYTHONIOENCODING=utf-8`，重定向到文件或管道时不会再报 `UnicodeEncodeError: 'gbk'`（用 `PYTHONIOENCODING=gbk` 模拟中文 Windows 实测：`node tools/env/py.mjs tools/casebook.py list > x.txt` 退出 0，直接用 Python 运行退出 1）。直接调用 Python 时先设 `$env:PYTHONUTF8 = '1'`。
-- **sh（仅兼容壳与 `.sh` 声音脚本用）**：常规 A/B/C/D 出片与声音重建不再依赖 `sh`——A 模版的 `build.sh` 已删，`engine/render/build.mjs` 与 `audio/check.py` 已默认走 Node 版封装 `engine/render/lib/mux.mjs`，B 的 `native.mjs` 直接调 ffmpeg，音频重建走 `audio/build.py`（`beiming audio build`），`tools/film/lib/session.mjs` 仅在声音脚本为 `.sh` 时才把 `sh` 列入预检（清单见下文「sh 入口盘点」）。只有在直接运行保留的 `.sh` 兼容壳，或运行带 `.sh` 声音脚本的命令（例如 `npm run beiming:build` 默认传 `--audio audio/build.sh`；新作品用 `.py` 声音脚本不需要）时才需要 POSIX `sh`。装 Git for Windows 后工具会经 `findSh()` 自动找到 `Git\bin\sh.exe`，**不要求**把 `Git\bin` 加进 PATH（也不要把 `Git\usr\bin` 加进 PATH：那里的 `find`、`sort` 会盖掉 Windows 自带的同名命令，而且直接用 `usr\bin\sh.exe` 时脚本里找不到 sed、awk）。Git 装在非默认位置时设 `$env:BEIMING_SH`。
-- **PowerShell 拦截 npm**：报「此系统上禁止运行脚本」时，把命令里的 `npm` 换成 `npm.cmd`，或者由你自己决定是否执行 `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`。
+- **sh（仅兼容壳与 `.sh` 声音脚本用）**：常规 A/B/C/D 出片与声音重建不再依赖 `sh`——A 模版的 `build.sh` 已删，`engine/render/build.mjs` 与 `audio/check.py` 已默认走 Node 版封装 `engine/render/lib/mux.mjs`，B 的 `native.mjs` 直接调 ffmpeg，《北冥》自己的声音走 `audio/build.py`（`beiming audio build`，只在引擎仓库里用），`tools/film/lib/session.mjs` 仅在声音脚本为 `.sh` 时才把 `sh` 列入预检（清单见下文「sh 入口盘点」）。只有在直接运行保留的 `.sh` 兼容壳，或运行带 `.sh` 声音脚本的命令（例如 `npm run beiming:build` 默认传 `--audio audio/build.sh`；新作品用 `.py` 声音脚本不需要）时才需要 POSIX `sh`。装 Git for Windows 后工具会经 `findSh()` 自动找到 `Git\bin\sh.exe`，**不要求**把 `Git\bin` 加进 PATH（也不要把 `Git\usr\bin` 加进 PATH：那里的 `find`、`sort` 会盖掉 Windows 自带的同名命令，而且直接用 `usr\bin\sh.exe` 时脚本里找不到 sed、awk）。Git 装在非默认位置时设 `$env:BEIMING_SH`。
+- **PowerShell 拦截 npm、beiming**：报「此系统上禁止运行脚本」时，把命令里的 `npm`、`beiming` 换成 `npm.cmd`、`beiming.cmd`，或者由你自己决定是否执行 `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`。
 - 设环境变量用 `$env:名字 = '值'`（只对当前窗口有效），不要照抄 bash 的 `名字=值 命令` 写法。
 
 ## 安装：Linux
@@ -109,10 +119,12 @@ beiming doctor --route a
 
 | 步骤 | 做什么 | 什么时候跳过 |
 |---|---|---|
-| npm | `npm ci` | `node_modules` 与 `package-lock.json` 一致；`node_modules` 是指向别处的链接时拒绝改动并退出 3 |
+| 引擎（做片目录） | 把引擎文件从安装包放进当前文件夹，`node_modules` 链接到安装包的依赖；文件夹里已有同名的别的文件就列出来、什么都不写 | 已经是装的这一版 |
+| npm（仓库） | `npm ci` | `node_modules` 与 `package-lock.json` 一致；`node_modules` 是指向别处的链接时拒绝改动并退出 3 |
 | 浏览器 | `node node_modules/playwright-core/cli.js install chromium-headless-shell`，Linux 加 `--with-deps` 时带系统库 | r1243 已装全（有 `INSTALLATION_COMPLETE` 标记） |
 | Python | 有 uv：`uv venv --python 3.12 .venv`，再 `uv pip sync --require-hashes --only-binary :all: --compile-bytecode requirements.lock`；没有 uv：`python3.12 -m venv .venv`，再 `pip install --require-hashes --only-binary :all: -r requirements.lock`；装完导入一次核心模块；`.venv` 里写一个 `.gitignore`，整个虚拟环境不进 git | `.venv` 是 setup 建的、Python 3.12、记录的锁文件哈希与现在一致，且核对通过 |
-| 钩子 | `git config core.hooksPath .githooks` | 仓库里没有 `.githooks/`，或已经设好 |
+| git（做片目录） | `git init`，只跟踪 `films/`；B 路线的渲染程序按 git 目录认作品放在哪 | 已经在 git 仓库里，或没有装 git |
+| 钩子（仓库） | `git config core.hooksPath .githooks` | 仓库里没有 `.githooks/`，或已经设好 |
 
 - `--dry-run` 只列出每一步会做什么，不下载、不写文件。`--json` 输出 C2 信封（`steps` 字段是每一步的结果）。
 - `.venv` 不是 setup 建的、又不能用（例如 Python 版本不对）时，setup 不会擅自删除，会退出 3 并提示 `--recreate-venv`。
@@ -215,7 +227,7 @@ doctor 的 `env.vars` 一项会列出当前生效的变量，并提示 `BEIMING_
 | `BEIMING_SFX_OFFLINE` | 声音 | 设为 `1` 时强制统一声源路由层离线运行，跳过 `tier2_freesound` 等在线拉取源并平滑回退 | 不设（默认仅在显式提供在线源时触发） |
 | `BEIMING_FONT_CACHE` | 字体（tools/fonts） | 原始 OFL 字体的缓存目录（`fetch` 下载、`subset` 子集化都读它）；多个检出可以共用一份 | 仓库根的 `.cache/fonts`（已被 git 忽略） |
 | `BEIMING_SH` | 过渡期 sh | POSIX sh 的完整路径（Windows 上 Git for Windows 装在非默认位置时用）；常规出片已默认走 Node / Python，仅直接调用 `.sh` 兼容壳或 `.sh` 声音脚本时需要 | PATH 里的 sh；Windows 上自动查找 Git for Windows 的 `bin\sh.exe` |
-| `R3D_BIN` | B 路线 | 原生运行时（`beiming-r3d`）可执行文件完整路径；不设时自动发现 `beiming install r3d` 安装到默认缓存的发版运行时（安装目录含 `bin/`、`share/beiming_r3d/VERSION` 与 `.beiming-runtime.json`） | 不设（未安装发版缓存时需 `beiming install r3d` 或 `beiming b build-runtime`） |
+| `R3D_BIN` | B 路线 | 原生运行时（`beiming-r3d`）可执行文件完整路径；不设时自动发现 `beiming install r3d` 安装到默认缓存的发版运行时（安装目录含 `bin/`、`share/beiming_r3d/VERSION` 与 `.beiming-runtime.json`） | 不设（还没装时运行 `beiming install r3d`；在引擎仓库里也可以用 `beiming b build-runtime` 自己构建再设） |
 | `BEIMING_R3D_MIRROR` | B 路线 | `beiming install r3d` 与 `postinstall` 拉取预编译 `beiming-r3d` 归档的镜像基址覆写（`--mirror` 优先；仍按 `engine/native/runtime-release.json` 严格校验 SHA-256） | 不设（默认 GitHub Releases `releaseBase`） |
 | `BEIMING_SKIP_R3D_INSTALL` | B 路线 | 设为 `1` / `true` 时，npm `postinstall` 阶段跳过自动拉取预编译 `beiming-r3d`（不影响之后手动执行 `beiming install r3d`） | 不设 |
 | `BEIMING_R3D_AUDIO_MUTE` | B 路线 | 原生运行时静音开关；`native.mjs` 默认传 `1` 使渲染与测试保持静音，设 `0` 取消静音 | `1`（由 `native.mjs` 补全） |
@@ -389,7 +401,7 @@ beiming setup
 | 入口 | 属主 | 谁在调用 | 替代方案 |
 |---|---|---|---|
 | `build.sh` | P06 | `sh build.sh`；`tests/production/render-pipeline.test.mjs` | `npm run beiming:build`（即 `node tools/film/beiming.mjs`，等价于 `node tools/film/cli.mjs build films/beiming-10s --page films/beiming-10s --out-root out/beiming --profile beiming-1040p24 --audio audio/build.sh`）；`build.sh` 现为调用它的兼容壳 |
-| `audio/build.sh` | P11 | `sh audio/build.sh`；`tools/film/beiming.mjs`（默认传 `--audio audio/build.sh`） | `beiming audio build`（即 `node tools/audio/build.mjs`）或 `node tools/env/py.mjs audio/build.py`；`audio/check.py` 已默认走 Node 版封装 `engine/render/lib/mux.mjs`；`audio/build.sh` 现为调用 `audio/build.py` 的兼容壳 |
+| `audio/build.sh` | P11 | `sh audio/build.sh`；`tools/film/beiming.mjs`（默认传 `--audio audio/build.sh`） | 在引擎仓库里用 `beiming audio build`（即 `node tools/audio/build.mjs`）或 `node tools/env/py.mjs audio/build.py`；`audio/check.py` 已默认走 Node 版封装 `engine/render/lib/mux.mjs`；`audio/build.sh` 现为调用 `audio/build.py` 的兼容壳 |
 | `engine/render/mux.sh` | P04 | `sh engine/render/mux.sh`；`tests/production/render-pipeline.test.mjs`（`engine/render/build.mjs` 与 `audio/check.py` 已默认走 `engine/render/lib/mux.mjs`，`engine/render/native.mjs` 直接调 ffmpeg） | `node engine/render/lib/mux.mjs`（已默认生效：参数与退出码不变；ffmpeg 经 `FFMPEG` / `FFPROBE` 解析；两遍响度用 ebur128 的结果在 Node 里按档位算）；`mux.sh` 现为调用它的兼容壳 |
 
 给改写这些入口的人，`tools/env/` 里有现成的跨平台积木，不要再各写一套：

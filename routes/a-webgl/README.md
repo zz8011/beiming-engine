@@ -16,19 +16,19 @@
 
 ## 最快上手
 
-第一次在这台机器上做（各一次，在仓库根目录）：
+第一次在这台机器上做（各一次，在做片目录或引擎仓库的根目录里）：
 
 ```sh
-npm ci && beiming setup          # Node 依赖、锁定版本的无头浏览器、Python 环境 .venv（声音与字体子集化都用它）
+beiming setup                    # 锁定版本的无头浏览器、Python 环境 .venv（声音与字体子集化都用它）；在引擎仓库里还装 Node 依赖
 beiming doctor --route a         # 逐项核对；缺什么按它给的命令补
-node tools/fonts/fetch.mjs       # 按 fonts/fonts.lock.json 取完整 OFL 字体（约 24 MB，进 .cache/fonts/，不进 git），逐字节核对 sha256
+beiming fonts fetch --only ma-shan-zheng,noto-sans-sc   # 模版用的两款 OFL 字体（约 24 MB，进 .cache/fonts/，不进 git），逐字节核对 sha256；换别的字体见 fonts/fonts.lock.json
 ```
 
 做一部片（`beiming film <子命令> --help` 看全部参数）：
 
 ```sh
 beiming new a my-film --title 晨渡                        # 模版 → films/my-film/（作品名用小写 ASCII，片名用 --title）
-node tools/fonts/subset.mjs films/my-film                 # 按 film.json 的 texts 生成本片字体子集；缺字直接失败
+beiming fonts subset films/my-film                        # 按 film.json 的 texts 生成本片字体子集；缺字直接失败
 beiming film check films/my-film                          # 只读检查：作品描述、页面契约、档位、镜头表、闸门
 beiming film stills films/my-film                         # 风格关键帧 + 联系表 → 给用户看（look 闸）
 beiming film animatic films/my-film                       # 半分辨率动态预演 → 给用户看（animatic 闸）
@@ -60,7 +60,7 @@ beiming film status films/my-film                         # 任何时候：闸�
 ```
 films/<名字>/
   film.json      作品描述 v2：唯一的时间与规格来源（下面「契约」）；页面、声音、QA 都读它
-  index.html     页面入口：importmap 把 three 指到仓库根的 /node_modules，再加载 main.js
+  index.html     页面入口：importmap 把 three 指到根目录的 /node_modules，再加载 main.js
   main.js        入口：读 film.json → 字体子集 → 画风注册表 → 按镜头表加载镜头模块 → 显示层（片名、副标题）
   world.js       各镜头共用的世界：色指定、材质（含皴与层理）、三维主体、水面、太阳与罩色、手绘层、构图反算机位
   shots/s1.js …  一个镜头一个模块：build({ shot, fps, DW, DH, K, preset, mixLook, sun, eventFrame }) → { scene, camera, update, look }
@@ -72,7 +72,7 @@ films/<名字>/
   out/           成片与中间文件，不提交
 ```
 
-片子长了照这个结构加镜头：`film.json` 加一行 `shots`，`shots/` 加一个模块。自有底板放 `films/<名字>/plates/` 并配 `plates.json`：字段见 [assets/plates/plates.schema.json](../../assets/plates/plates.schema.json)，做法见 [assets/plates/RECIPE.md](../../assets/plates/RECIPE.md)，AI 生成的底板按 [docs/rights/aigc.md](../../docs/rights/aigc.md)「来源链」逐张写「来源」（不知道的写「待补」），`node tools/plates/check.mjs films/<名字>/plates/plates.json` 准入。路径一律按 `films/<名字>/` 的深度写：引擎 `../../engine/`，three 走 importmap 的 `/node_modules/...`。
+片子长了照这个结构加镜头：`film.json` 加一行 `shots`，`shots/` 加一个模块。自有底板放 `films/<名字>/plates/` 并配 `plates.json`：字段见 [assets/plates/plates.schema.json](https://github.com/zz8011/beiming-engine/blob/main/assets/plates/plates.schema.json)，做法见 [assets/plates/RECIPE.md](https://github.com/zz8011/beiming-engine/blob/main/assets/plates/RECIPE.md)，AI 生成的底板按 [docs/rights/aigc.md](../../docs/rights/aigc.md)「来源链」逐张写「来源」（不知道的写「待补」），`node tools/plates/check.mjs films/<名字>/plates/plates.json` 准入。路径一律按 `films/<名字>/` 的深度写：引擎 `../../engine/`，three 走 importmap 的 `/node_modules/...`。
 
 ## 能力清单
 
@@ -89,7 +89,7 @@ films/<名字>/
 | 显示层文字与片名 | [VISUAL-DESIGN §6](../directing/VISUAL-DESIGN.md) | `engine/overlay/text.js`、`engine/overlay/brush.js`（逐笔书写，需笔画骨架）、模版 `title.js`（洇墨题写，任何字）、`engine/overlay/cjk.js`（中文断行、禁则、标点挤压，实验）、`engine/overlay/kinetic.js`（12 个逐字 / 逐碎片动效，实验） | 《北冥》片名 `films/beiming-10s/src/hud.js`；模版片名 |
 | 画风登记、预设、镜头级允许调整 | [STYLE-LOCK.md](../directing/templates/STYLE-LOCK.md)、[LOOKDEV.md](LOOKDEV.md) | `engine/style/`（`loadStyle`、`resolveLook`、`mixLook`、`checkOverrides`） | 模版 `main.js` |
 | 字体：锁定原始字体、按作品子集化、缺字门禁 | 本手册「契约」 | `tools/fonts/`（fetch、subset）、`engine/style/fonts.js` | 模版 `fonts/` |
-| 底板登记与准入（边策略、来源链、原图尺寸、色彩空间、直线淡出、出血） | [two-five-d §2](../directing/craft/two-five-d.md)、[RECIPE.md](../../assets/plates/RECIPE.md) | `tools/plates/check.mjs`、`tools/plates/bleed.mjs`、`assets/plates/plates.json` | 13 张《北冥》底板 |
+| 底板登记与准入（边策略、来源链、原图尺寸、色彩空间、直线淡出、出血） | [two-five-d §2](../directing/craft/two-five-d.md)、[RECIPE.md](https://github.com/zz8011/beiming-engine/blob/main/assets/plates/RECIPE.md) | `tools/plates/check.mjs`、`tools/plates/bleed.mjs`、`assets/plates/plates.json` | 13 张《北冥》底板 |
 | 定调扫参（参数网格、无损 PNG、每格参数 JSON） | [LOOKDEV.md](LOOKDEV.md) | `tools/lookdev/sweep.mjs` | `lab/look.js` 的查询参数 |
 | 程序化声音、声画对位、响度收口 | [DIRECTING 步骤 8](../directing/DIRECTING.md) | `engine/audio/`（dsp、synth、ambience、mixing、meter） | 模版 `sound.py`；`audio/` |
 
@@ -102,7 +102,7 @@ films/<名字>/
 - `shots[] { id, in, out, module, evaluation, lookPreset, lookOverrides? }`：半开区间 `[in, out)` 首尾相接覆盖全片；`lookPreset` 写成 `<画风>@v<版本>/<预设>`，必须在 `engine/style/registry.json` 里登记；`lookOverrides` 只能改画风 `allowedOverrides` 允许的字段与范围，越界页面直接报错。
 - `events[] { id, frame, shot, audio, visual }`：画面、声音、字幕读同一张事件表；事件帧是**结果帧**——画面在这一帧已经变了（太阳露头、第一笔墨落纸），声音同帧或晚一帧内起音，不能抢在画面前面（QA 的 `sync.events`）。
 - `texts[] { id, text, font }`：画面文字白名单——页面只画这里登记的字，字体子集也按它生成。`fonts[] { family, source, weight?, extra? }`：字族 → `fonts/fonts.lock.json` 里锁定的原始字体；页面画字的字重从这里读。
-- `style { id, version, lock, baseline }`、`audio`、`deliveries`、`assets`、`credits`、`aigc`（含 AI 生成画面时写明，D11）、`gates`、`next`（模版给 new-film 的下一步，生成的作品里不保留）。不要加没有消费者的时间字段。
+- `style { id, version, lock, baseline }`、`audio`、`deliveries`、`assets`、`credits`、`aigc`（含 AI 生成画面时写明，D11）、`gates`。不要加没有消费者的时间字段。
 
 **页面约定 v1**（附录 C5；模版的 `main.js` 已兑现）
 - `window.DUR` = frameCount ÷ fps；`window.FPS`；`window.render(t)` 确定；`window.READY`；`window.TEXTS(t)` → `[{ id, text, box: [x, y, w, h], alpha, font }]`；另给 `window.TIMELINE`（镜头表与事件表，单位：帧）。
@@ -124,7 +124,7 @@ films/<名字>/
 技术验收由机器判定，审美验收由人判定，两者互不代替（状态三分离：已输出 / 技术检查通过 / 用户认可）。
 
 1. **统一出片与机器 QA**：`beiming film build films/<名>` 跑完 QA 全部硬门（规格、BT.709 tv 标注、响度、黑场与闪帧、切点、读字时长与安全区、对比度、缺字、声画对位、底板露边、AIGC 标识）；任何硬门失败退出码 4，逐项见 `out/<运行号>/qa/report.json`。单独复查：`beiming film qa films/<名>`。
-2. **字体与画风**：`node tools/fonts/subset.mjs films/<名> --check` 退出码 0；`node tools/repo-check.mjs --only route-a` 无错误（画风、lookPreset、镜头表、字体清单、底板登记）。
+2. **字体与画风**：`beiming fonts subset films/<名> --check` 退出码 0；在引擎仓库里再跑 `node tools/repo-check.mjs --only route-a`，无错误（画风、lookPreset、镜头表、字体清单、底板登记）。
 3. **声画对位**：`sound.py` 自己在混音上测每个事件的起音，声音早于画面或晚 1 帧以上退出码 4；输出的 JSON 里 `errFrames` 记下实际误差。
 4. **代理审片**（agent 可做，结论只能写「代理检查通过」，用 `beiming film review note` 记）：
    - 联系表与切点 ±3 帧：运行目录里的 `contact.jpg`；
@@ -132,13 +132,13 @@ films/<名字>/
    - 剪影：`--query sil=1`，缩到 160 px 宽仍认得出主体；
    - 明度：`ffmpeg -i <帧>.jpg -vf "format=gray,scale=240:-2,gblur=sigma=2" <缩略图>.png`，主体仍是第一落点；
    - 六维自评（风格还原、质感、叙事清楚、镜头与节奏、构图与留白、声画与文字，各 10 分，6 分 = 方向对但粗糙，8 分 = 小修可交付），标尺见 [docs/quality/RUBRIC.md](../../docs/quality/RUBRIC.md)。
-5. **确定性**（改了时间相关代码或共用材质时必做）：`node tools/baseline/determinism.mjs films/<名>`——新页面单帧、乱序、从头顺序三种渲法的像素哈希一致（默认覆盖切点前后）。
+5. **确定性**（改了时间相关代码或共用材质时必做，工具只在引擎仓库里有）：`node tools/baseline/determinism.mjs films/<名>`——新页面单帧、乱序、从头顺序三种渲法的像素哈希一致（默认覆盖切点前后）。
 6. **人工观看**：用户或指定审片人全速带声看完整片，原话记进 final 闸。
 
 ## 边界与常见坑
 
 - **模版不能原地打开**：`routes/a-webgl/template/` 的相对路径按 `films/<名字>/` 的深度写，先 `beiming new` 再渲染。
-- **没跑子集化就渲染**：页面报「找不到字体清单」并非零退出——先 `node tools/fonts/subset.mjs films/<名>`。缓存里没有原始字体时它提示先跑 `node tools/fonts/fetch.mjs`（要代理时设 `HTTPS_PROXY` 并加 `NODE_USE_ENV_PROXY=1`；内网可把锁定清单里的文件拷进 `.cache/fonts/`，哈希对就行）；Python 缺 fontTools 时退出码 3 并给出安装命令。
+- **没跑子集化就渲染**：页面报「找不到字体清单」并非零退出——先 `beiming fonts subset films/<名>`。缓存里没有原始字体时先跑 `beiming fonts fetch`（要代理时设 `HTTPS_PROXY` 并加 `NODE_USE_ENV_PROXY=1`；内网可把锁定清单里的文件拷进 `.cache/fonts/`，哈希对就行）；Python 缺 fontTools 时退出码 3 并给出安装命令。
 - **浅色字压亮天读不出来**：晨空、日出天大多比中灰亮，白字对比度到不了 3:1（QA 硬门）。模版用墨色题款；要浅色字，就给字找暗的落点（暗水面、山体旁的暗天）或在**场景里**垫一块暗的云影——字自己的光晕、阴影不算背景，QA 照样判不过。
 - **事件帧是结果帧**：画面在事件帧必须已经变了（模版的片名在 `title-in` 那一帧就有第一笔淡墨），声音同帧起音；缓起的声音（铺底、洇墨的沙沙声）量不出起音，要配一下起音清楚的声音（模版的落笔声）。
 - **直接调渲染器要带画幅**：`still.mjs` / `video.mjs` 默认 1920×1040；本模版按 16:9 构图，直接调用时带 `--size 1920x1080`（或它的整数倍），否则页面报画幅比不对。统一出片按 film.json 自动带上。
@@ -177,4 +177,4 @@ films/<名字>/
 - **《北冥》10 秒样片** `films/beiming-10s/src/`（根 `src/` 仅保留兼容转发）：镜头 A（黄浦江大远景，十几层底板的透视视差、一拍三的鲲、一拍二的鸽群）/ B（人物逆光近景，Canvas 2D 人物 + 抠像面片）/ C（第一视角仰望，穹顶面片、近景鲲、眼镜显示层）；后期配方 `films/beiming-10s/src/look.js`，色板与材质预设 `films/beiming-10s/src/toon.js`，声音 `audio/`。参考帧 `media/shot_*.jpg`，画风登记为 `beiming-original@v1`。
 - **造型与材质变体**：六种鲲（`media/styles.jpg`），模块与自测页的对照、认可状态见 `engine/style/registry.json` 的 `variants.kun`。
 - **模块自测页** `lab/`：经根目录 `index.html?test=<名字>` 打开，例如 `node engine/render/still.mjs . 1.0 --query test=look --out out/lab`；每页验证什么、是否走正片后期见 [lab/README.md](../../lab/README.md)。
-- **深入阅读**：[北冥风格手册](../../docs/routes/beiming-style.md)（真实参数、变量实验）、[渲染与 4K](../../docs/渲染与4K.md)、[导演方法](../directing/README.md)。
+- **深入阅读**：[北冥风格手册](../../docs/routes/beiming-style.md)（真实参数、变量实验）、[渲染与 4K](https://github.com/zz8011/beiming-engine/blob/main/docs/渲染与4K.md)、[导演方法](../directing/README.md)。

@@ -407,7 +407,7 @@ test('空变更列表 fail-closed：输出 run_render=true 与 run_windows=true�
   assert.equal(r2.run_windows, true);
 });
 
-test('env-smoke 门控（run_env_smoke）：仅纯文档/作品站或未触及环境/依赖/工作流/根配置的可分流/仅测试 PR 为 false，其余一律 Fail-Closed true', () => {
+test('env-smoke 门控（run_env_smoke）：仅纯文档/作品站或未触及环境/依赖/工作流/根配置/随包文件的可分流/仅测试 PR 为 false，其余一律 Fail-Closed true', () => {
   for (const paths of [
     ['README.md', 'docs/CLI.md', 'site/index.html'],
     ['beiming/api/x.mjs'],
@@ -427,6 +427,8 @@ test('env-smoke 门控（run_env_smoke）：仅纯文档/作品站或未触及�
     'package.json', 'package-lock.json', 'requirements.txt', 'requirements.in', 'requirements.lock',
     'tests/ci/requirements-lint.txt', 'pyproject.toml', 'fonts/fonts.lock.json',
     '.github/workflows/ci.yml', '.github/workflows/release.yml', '.gitattributes', '.nvmrc',
+    // 随 npm 包发给使用者的文件：平时可分流的区域也要真装一遍、真做一支片
+    'core/jobs/local-executor.mjs', 'core/kernel/errors.mjs', 'routes/a-webgl/template/film.json', 'engine/audio/cuecheck.py',
   ];
   for (const p of mustRunEnv) {
     assert.equal(isEnvSmokeSensitivePath(p, { gitNull: true }), true, `应判 env-smoke 敏感：${p}`);
@@ -617,7 +619,7 @@ test('纯 Node 非渲染后端逻辑分流：tests/chaos、tests/invariants 跳 
     assert.equal(rJobs.pure_backend_only, false, `${paths.join(', ')} 不是纯 Node 非渲染后端路径`);
     assert.equal(rJobs.run_render, true, `${paths.join(', ')} 必须保留 render`);
     assert.equal(rJobs.run_windows, true, paths.join(', '));
-    assert.equal(rJobs.run_env_smoke, false, paths.join(', '));
+    assert.equal(rJobs.run_env_smoke, paths[0] === 'core/jobs/local-executor.mjs', `${paths.join(', ')}：随包发的文件才要真装一遍`);
     assert.equal(rJobs.run_rust, false, paths.join(', '));
     assert.ok(rJobs.plan.render.some(l => l.part === 'tests-rest-b'), `${paths.join(', ')} 必须跑含 FFmpeg 的 render (tests-rest-b)`);
     assert.ok(rJobs.plan.render.some(l => l.part === 'tests-render-env'), `${paths.join(', ')} 必须跑受影响的 render (tests-render-env)`);
@@ -1133,6 +1135,8 @@ test('env-smoke macOS 腿 fail-closed 精准路径分流（run_env_smoke_macos�
     'scripts/sbom/package.json',
     'core/foundation/python.mjs',
     'core/foundation/cli.mjs',
+    'core/foundation/workspace.mjs',
+    'tools/smoke-packed-packages.mjs',
     'cases/catalog.json',
     // 大小写与 Windows 反斜杠边界（gitNull=false 规范化后不得绕过）
     'TOOLS/ENV/DOCTOR.MJS',

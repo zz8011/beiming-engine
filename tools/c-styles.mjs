@@ -338,7 +338,7 @@ export function render(data) {
   const L = libs.find(l => l.id === 'lemo'), S = libs.find(l => l.id === 'sy');
   const md = `# 北冥代码动画风格 · 86 式：风格索引
 
-> 本文件由 \`node tools/c-styles.mjs\` 生成，**不要手改**；快照或案例目录变了就重跑，\`node tools/c-styles.mjs --check\` 校验是否最新。机器可读版本：[styles.json](styles.json)。按题材找候选：\`node tools/c-styles.mjs find <关键词…>\`。
+> 本文件由 \`node tools/c-styles.mjs\` 生成，**不要手改**；快照或案例目录变了就重跑，\`node tools/c-styles.mjs --check\` 校验是否最新。机器可读版本：[styles.json](styles.json)。按题材找候选：\`beiming content find <关键词> --kind style\`；在引擎仓库里也可以用 \`node tools/c-styles.mjs find <关键词…>\`。
 
 共 **${styles.length}** 式，全部来自两套第三方 MIT 风格库的固定快照：Lemo 风格库 ${counts.lemo} 种（[\`${L.path}\`](../../${L.path}/)，${L.name}@${L.commit.slice(0, 7)}，MIT，${L.author}）＋ SY 风格库 ${counts.sy} 种（[\`${S.path}\`](../../${S.path}/)，${S.name}@${S.commit.slice(0, 7)}，MIT，${S.author}）。"86 式"是索引的名字，画法本身不是我们原创：作品用到哪一式，署名里写"<风格名>，方法来自 <库>@<提交>（MIT）"。其中 ${counts.made} 式我们按它做过风格实验、有历史成片（[cases/](../../cases/README.md)）。两套库的导演与技术手册：${L.guides.map(g => link(path.basename(g), g)).join('、')}（Lemo）；${S.guides.map(g => link(path.basename(g), g)).join('、')}（SY）。
 

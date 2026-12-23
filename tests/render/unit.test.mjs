@@ -167,8 +167,9 @@ test('交付档位：读取与兜底走 engine/production/profiles.mjs（profile
     assert.deepEqual([p.width, p.height, p.fps, p.video.crf, p.video.preset], [1920, 1080, 24, 16, 'medium']);
     assert.deepEqual([p.audio.targetLUFS, p.audio.toleranceLU, p.audio.truePeakDbTP], [-16, 0.5, -2]);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
-  assert.match(runId({ sourceCommit: 'abcdef0123456789', dirty: true }, new Date(2026, 10, 10, 9, 5, 7)), /^20261110-090507-abcdef0-dirty$/);
-  assert.match(runId({ sourceCommit: 'abcdef0123456789', dirty: false }), /^\d{8}-\d{6}-[0-9a-f]{7}$/);
+  assert.match(runId({ sourceShort: 'abcdef0', dirty: true }, new Date(2026, 10, 10, 9, 5, 7)), /^20261110-090507-abcdef0-dirty$/);
+  assert.match(runId({ sourceShort: 'abcdef0', dirty: false }), /^\d{8}-\d{6}-[0-9a-f]{7}$/);
+  assert.match(runId({ sourceShort: null, dirty: null }), /^\d{8}-\d{6}-nogit$/);
 });
 
 test('静态服务器：只听 127.0.0.1；点文件 404、越界与链接逃逸 403、Host 不对 403、只收 GET / HEAD、目录给 index.html、支持 Range', async () => {

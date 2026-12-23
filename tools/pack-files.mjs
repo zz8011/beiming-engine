@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 北冥引擎 · 发行包清单生成：从 tools/cli.mjs 子命令表里标成「随处可用」（where: 'anywhere'）的命令出发，
+// 北冥引擎 · 发行包清单生成：从 tools/cli.mjs 子命令表里随安装包发的命令（where 不是 'checkout'）出发，
 // 沿静态 import（复用 tools/check-editor-boundaries.mjs 的解析）算引用闭包，加上 pack-files.extra.json 的名单，
 // 写进 package.json 的 files。改了子命令的 where 标记、或入口链路多 import 了文件，重跑一次即可。
 //   node tools/pack-files.mjs           算出清单写进 package.json
@@ -8,6 +8,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { isBuiltin } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyzeModuleAst, resolveLocalModule } from './check-editor-boundaries.mjs';
@@ -21,18 +22,21 @@ const TEST_RE = /(?:[._-](?:test|spec))\.[^/]+$/;
 // 代码里常见的「按自己所在位置读一个文件」写法：new URL('./相对路径', import.meta.url)。指到文件的算进闭包（指到目录的仍靠名单）。
 const URL_REF_RE = /new URL\(\s*(['"`])(\.{1,2}\/[^'"`$\n]+)\1\s*,\s*import\.meta\.url\s*\)/g;
 
-/** 「随处可用」命令的入口：tools/cli.mjs 本身、每条命令的入口脚本、前置参数里指向仓内文件的脚本。 */
-export function anywhereRoots(root = DEFAULT_ROOT, entries = commandEntries()) {
+// 模版里的 ../../engine/ 是按复制到 films/<名字>/ 之后写的，在模版目录里找不到就按那个位置再找一次
+const TEMPLATE_RE = /^routes\/[^/]+\/template\//;
+
+/** 随安装包发的命令的入口：tools/cli.mjs 本身、每条命令的入口脚本、前置参数里指向仓内文件的脚本。 */
+export function packagedRoots(root = DEFAULT_ROOT, entries = commandEntries()) {
   const roots = ['tools/cli.mjs'];
-  for (const [, c] of entries.filter(([, e]) => e.where === 'anywhere')) {
+  for (const [, c] of entries.filter(([, e]) => e.where !== 'checkout')) {
     roots.push(c.file, ...(c.args ?? []).filter((a) => fs.existsSync(path.join(root, a)) && fs.statSync(path.join(root, a)).isFile()));
   }
   return roots;
 }
 
-/** 名单里一条路径写法对应的仓内已跟踪文件（去掉测试文件）；一个都对不上算错，免得名单悄悄失效。 */
-function expandExtra(root, pattern) {
-  const r = spawnSync('git', ['ls-files', '-z', '--', pattern], { cwd: root, encoding: 'utf8', windowsHide: true });
+/** 名单里一条路径写法对应的仓内已跟踪文件（去掉测试文件和 except 列的）；一个都对不上算错，免得名单悄悄失效。 */
+function expandExtra(root, { path: pattern, except = [] }) {
+  const r = spawnSync('git', ['ls-files', '-z', '--', pattern, ...except.map((p) => `:(exclude)${p}`)], { cwd: root, encoding: 'utf8', windowsHide: true });
   if (r.error || r.status !== 0) throw new CliError('contract.git-unavailable', `git ls-files 失败：${(r.stderr || r.error?.message || '').trim()}`);
   const files = r.stdout.split('\0').filter((f) => f && !TEST_RE.test(f));
   if (!files.length) throw new CliError('contract.pack-extra-missing', `${EXTRA_FILE} 里的「${pattern}」对不上任何已跟踪文件`, { hint: '文件挪了就改名单，不再需要就删掉这一条' });
@@ -40,18 +44,21 @@ function expandExtra(root, pattern) {
 }
 
 /** 算发行包清单：入口闭包 + 名单。返回排好序的文件列表与闭包用到的第三方包名。 */
-export function computePackFiles({ root: given = DEFAULT_ROOT, roots = anywhereRoots(given), extra = null } = {}) {
+export function computePackFiles({ root: given = DEFAULT_ROOT, roots = packagedRoots(given), extra = null } = {}) {
   // 解析器按真实路径算相对位置：根目录本身在符号链接下（macOS 的临时目录）时先取真实路径
   const root = fs.realpathSync(given);
   const list = extra ?? JSON.parse(fs.readFileSync(path.join(root, EXTRA_FILE), 'utf8')).extra;
   const files = new Set();
   const packages = new Set();
   const queue = [...roots];
-  for (const item of list) queue.push(...expandExtra(root, item.path));
+  for (const item of list) queue.push(...expandExtra(root, item));
   while (queue.length) {
     const rel = queue.shift();
     if (files.has(rel)) continue;
     if (!fs.existsSync(path.join(root, rel))) throw new CliError('contract.pack-entry-missing', `发行包入口不存在：${rel}`);
+    if (/[^\x20-\x7e]/.test(rel)) {
+      throw new CliError('contract.pack-non-ascii-name', `随包文件名里有英文以外的字符：${rel}`, { hint: '英文版 Windows 自带的 tar 解不开这样的包；改成英文名，或者不随包发、在手册里写成网址' });
+    }
     files.add(rel);
     if (!JS_RE.test(rel)) continue;
     const source = fs.readFileSync(path.join(root, rel), 'utf8');
@@ -65,10 +72,12 @@ export function computePackFiles({ root: given = DEFAULT_ROOT, roots = anywhereR
     const broken = bypasses.find((b) => b.kind === 'parse-error');
     if (broken) throw new CliError('contract.pack-parse-error', `${rel}:${broken.line} ${broken.message}`);
     for (const { specifier, line } of specifiers) {
-      if (specifier.startsWith('node:')) continue;
-      if (specifier.startsWith('./') || specifier.startsWith('../')) {
-        const resolved = resolveLocalModule(root, rel, specifier);
-        if (!resolved?.rel || resolved.outsideRepo) throw new CliError('contract.pack-unresolved', `${rel}:${line} 的 import「${specifier}」找不到仓内文件`);
+      if (isBuiltin(specifier)) continue;
+      // 浏览器页面里以 / 开头的引用从仓库根算（本地网页服务器就是这么给的）
+      if (specifier.startsWith('/')) queue.push(specifier.slice(1));
+      else if (specifier.startsWith('./') || specifier.startsWith('../')) {
+        const resolved = [rel, rel.replace(TEMPLATE_RE, 'films/_/')].map((from) => resolveLocalModule(root, from, specifier)).find((r) => r?.rel && !r.outsideRepo);
+        if (!resolved) throw new CliError('contract.pack-unresolved', `${rel}:${line} 的 import「${specifier}」找不到仓内文件`);
         queue.push(resolved.rel);
       } else {
         packages.add(specifier.startsWith('@') ? specifier.split('/').slice(0, 2).join('/') : specifier.split('/')[0]);
@@ -86,7 +95,7 @@ export function undeclaredPackages(pkg, packages) {
 
 export const command = defineCommand({
   name: 'pack-files',
-  summary: '从「随处可用」的命令算发行包的引用闭包，写进 package.json 的 files（--check 只比对）',
+  summary: '从随安装包发的命令算发行包的引用闭包，写进 package.json 的 files（--check 只比对）',
   usage: ['node tools/pack-files.mjs [--check] [--root <目录>] [--json]'],
   options: {
     check: { type: 'boolean', describe: '只比对 package.json 的 files 与算出的清单，不一致退出 4' },
@@ -102,7 +111,7 @@ export const command = defineCommand({
     const missingDeps = undeclaredPackages(pkg, packages);
     if (missingDeps.length) {
       throw new CliError('contract.pack-undeclared-dependency', `发行包代码 import 了没在 dependencies / optionalDependencies 里声明的包：${missingDeps.join('、')}`, {
-        exitCode: EXIT.CONTRACT, hint: '运行时要用的包声明进 dependencies（可缺的进 optionalDependencies），或者别让随处可用的命令引到它',
+        exitCode: EXIT.CONTRACT, hint: '运行时要用的包声明进 dependencies（可缺的进 optionalDependencies），或者别让随安装包发的命令引到它',
       });
     }
     const current = Array.isArray(pkg.files) ? pkg.files : [];

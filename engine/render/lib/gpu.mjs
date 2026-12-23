@@ -18,7 +18,7 @@ import { RenderError } from './errors.mjs';
 // playwright-core 用到时才加载：封装（lib/mux.mjs）、--help、参数校验都不需要装好 npm 依赖
 async function chromiumLib() {
   try { return (await import('playwright-core')).chromium; } catch (e) {
-    throw new RenderError('env.playwright-missing', `加载不了 playwright-core（${String(e?.message ?? e).split('\n')[0]}）`, { hint: '在仓库根运行 npm ci（或 beiming setup），装好锁定版本的 npm 依赖与 headless shell' });
+    throw new RenderError('env.playwright-missing', `加载不了 playwright-core（${String(e?.message ?? e).split('\n')[0]}）`, { hint: '在仓库根运行 npm ci（或 beiming setup），装好锁定版本的 npm 依赖与 headless shell；从 npm 装的重装 beiming-engine-server，不要加 --omit=optional' });
   }
 }
 

@@ -65,7 +65,7 @@ three 只在 `requestAnimationFrame` 回调里推进节点帧号，场景 pass �
 | `webgpu`（Dawn 官方 Node 绑定） | 0.6.2 | npm 元数据 MIT；包内 LICENSE.md 实际为 BSD-3-Clause，按原文履行义务 | 出片宿主的 GPU 设备 |
 | `three`（根依赖） | 0.187.0 | MIT | 页面渲染、WebGPU 预览与离屏出片 |
 
-页面与离屏共用根目录 `dependencies` 中的 `three@0.187.0`。离屏宿主从同一个包的 `three/webgpu` 和 `three/tsl` 入口加载 `THREE` 和 `TSL`。上表中只有 `webgpu` 属于 `optionalDependencies`，缺少它时 Node 离屏出片会提示安装方法并以退出码 3 退出。在仓库根目录运行 `npm ci --include=optional --ignore-scripts` 可按锁文件装齐依赖。
+页面与离屏共用根目录 `dependencies` 中的 `three@0.187.0`。离屏宿主从同一个包的 `three/webgpu` 和 `three/tsl` 入口加载 `THREE` 和 `TSL`。上表中只有 `webgpu` 属于 `optionalDependencies`，缺少它时 Node 离屏出片会提示安装方法并以退出码 3 退出。从 npm 装的重装 `beiming-engine-server`，不要加 `--omit=optional`；引擎仓库里运行 `npm ci --include=optional --ignore-scripts` 按锁文件装齐。
 
 `webgpu` 包解压后约 131 MiB（五个平台的 `dawn.node` 都在包里）。链路上没有 R3D 与 vork，也不 import `engine/native/`：以后若做「客户提交作品描述与参数、系统自动出片」的线上服务，这条链路不受它们的许可限制。
 

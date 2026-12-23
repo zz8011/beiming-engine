@@ -1,4 +1,4 @@
-// tools/new-film.mjs 的测试：在临时沙盒（复制 tools/new-film.mjs、tools/lib、routes、fonts、package.json）里跑，
+// tools/new-film.mjs 的测试：在临时沙盒（复制 tools/new-film.mjs 与它引用的模块、routes、fonts、package.json；共享图用链接）里跑，
 // 不碰真实仓库的 films/。覆盖：演练不写盘、v2 film.json（镜头表、海报帧、兼容镜像、稳定排版）、点文件、JSX 花括号、
 // 下一步命令、占位符残留、档位与帧率换算、重复生成、字体许可、暂存目录里的校验（不过不落盘）、写盘失败不留残留；
 // 仓库里已有作品描述校验器 engine/production/film.js 时，三条路线各生成一部并用它复核（联调）。
@@ -29,12 +29,13 @@ function sandbox({ withEngine = false } = {}) {
   fs.cpSync(path.join(ROOT, 'engine/production/profiles.mjs'), path.join(dir, 'engine/production/profiles.mjs'));
   fs.cpSync(path.join(ROOT, 'routes'), path.join(dir, 'routes'), { recursive: true });
   fs.cpSync(path.join(ROOT, 'fonts'), path.join(dir, 'fonts'), { recursive: true });
+  for (const f of ['tools/env/lib/pkg.mjs', 'tools/plates/fetch.mjs', 'tools/fonts', 'engine/assets', 'engine/style/beiming-original.v1.json']) fs.cpSync(path.join(ROOT, f), path.join(dir, f), { recursive: true });
+  // 共享图（底板、画风参考图）用目录链接，免得测试去联网取（Windows 上 junction 不要管理员权限）
+  for (const d of ['assets', 'media']) fs.symlinkSync(path.join(ROOT, d), path.join(dir, d), 'junction');
   fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(dir, 'package.json'));
   if (withEngine) {
-    // 联调：真实的引擎目录（含作品描述包）复制进来，共享素材 assets/ 用目录链接（Windows 上 junction 不要管理员权限）
+    // 联调：真实的引擎目录（含作品描述包）复制进来
     fs.cpSync(path.join(ROOT, 'engine'), path.join(dir, 'engine'), { recursive: true });
-    fs.symlinkSync(path.join(ROOT, 'assets'), path.join(dir, 'assets'), 'junction');
-    fs.symlinkSync(path.join(ROOT, 'media'), path.join(dir, 'media'), 'junction');   // A 模版的 style.baseline 指向 media/shot_1.6.jpg
   } else {
     const reg = JSON.parse(fs.readFileSync(path.join(ROOT, 'routes/routes.json'), 'utf8'));
     for (const r of Object.values(reg.renderers)) {
@@ -111,7 +112,7 @@ test('--dry-run --json：退出 0、不写盘、给出文件清单、v2 film.jso
   assert.equal(r.json.ok, true);
   assert.deepEqual(r.json.outputs, []);
   const files = r.json.data.files.map(f => f.path);
-  assert.ok(files.includes('films/t8/.gitignore'), '点文件要复制');
+  assert.ok(files.includes('films/t8/.gitignore') && !files.includes('films/t8/gitignore.txt'), '模版的 gitignore.txt 写成作品的 .gitignore');
   assert.ok(files.every(f => !f.includes('/media/') && !f.includes('/out/')));
   const fj = r.json.data.filmJson;
   assert.equal(fj.schemaVersion, 2);
@@ -127,7 +128,7 @@ test('--dry-run --json：退出 0、不写盘、给出文件清单、v2 film.jso
   assert.equal(fj.aigc.contains, true);
   assert.equal(fj.native.output, undefined, '产物统一写进 <作品>/out/<run-id>/，不再写 native.output');
   assert.equal(fj.next, undefined, '生成的 film.json 不保留 next');
-  assert.deepEqual(r.json.data.next[0].argv, ['node', 'engine/native/prepare.mjs', 'films/t8'], 'B 的第一步是 prepare');
+  assert.deepEqual(r.json.data.next[0].argv, ['beiming', 'b', 'prepare', 'films/t8'], 'B 的第一步是 prepare');
   assert.equal(r.json.data.validation.status, 'skipped', '演练不调用校验器');
 });
 
@@ -150,7 +151,7 @@ test('正式生成 A：v2 + 两镜头 + 事件 + 画风 + 文字与字体、稳�
   assert.deepEqual(listFilms(dir), ['dawn'], '不留 .new-* 暂存目录');
   assert.equal(r.json.outputs.length, r.json.data.files.length);
   assert.ok(r.json.outputs.find(o => o.path === 'films/dawn/film.json').kind === 'film-json');
-  assert.match(r.json.data.next[0].display, /^node tools\/fonts\/subset\.mjs films\/dawn/, '第一步是按本片文字生成字体子集');
+  assert.deepEqual(r.json.data.next.slice(0, 2).map(s => s.display), ['beiming fonts fetch --only ma-shan-zheng,noto-sans-sc', 'beiming fonts subset films/dawn'], '先取字体，再按本片文字生成子集');
 });
 
 test('C：模版的 posterFrame（帧）与 cuecheck 原样带过来，不出现 v1 的 poster（秒）', () => {
@@ -324,15 +325,15 @@ test('模版带字体：与 fonts/ 同一份时附上 fonts/LICENSE.md；来历�
 
 test('作品描述校验器在暂存目录上跑：通过才落盘；不过退出 4、什么都不留；校验器自身出错退出 1、超时退出 124', () => {
   const dir = sandbox();
-  fakeValidator(dir, { exit: 0, diagnostics: [{ level: 'warning', code: 'legacy-mirror', path: '$', message: '<目录> 保留了兼容镜像' }] });
+  fakeValidator(dir, { exit: 0, diagnostics: [{ level: 'warning', code: 'unknown-field', path: '$', message: '<目录> 有不认识的字段' }, { level: 'warning', code: 'legacy-mirror', path: '$', message: '保留了兼容镜像' }] });
   const ok = newFilm(dir, ['a', 'v1', '--json']);
   assert.equal(ok.code, 0, ok.err);
   assert.equal(ok.json.data.validation.status, 'passed');
   assert.deepEqual(ok.json.data.validation.command, ['node', 'engine/production/film.js', 'check', 'films/v1', '--json']);
-  const w = ok.json.warnings.find(x => x.code === 'film-check.legacy-mirror');
+  const w = ok.json.warnings.find(x => x.code === 'film-check.unknown-field');
   assert.ok(w, '校验器的提示转成警告');
-  assert.match(w.message, /films\/v1 保留了兼容镜像/, '暂存目录名换回最终目录名');
-  assert.ok(!ok.json.warnings.some(x => x.code === 'film-check.id-dir-mismatch'), '暂存目录名带来的提示要滤掉');
+  assert.match(w.message, /films\/v1 有不认识的字段/, '暂存目录名换回最终目录名');
+  assert.ok(!ok.json.warnings.some(x => ['film-check.id-dir-mismatch', 'film-check.legacy-mirror'].includes(x.code)), '暂存目录名、模版自带兼容字段带来的提示要滤掉');
 
   fakeValidator(dir, { exit: 4, diagnostics: [{ level: 'error', code: 'shots-coverage', path: 'shots[0].out', message: '镜头表没有覆盖整片', hint: '改 out' }] });
   const bad = newFilm(dir, ['a', 'v2', '--json']);
@@ -382,7 +383,7 @@ test('校验中途收到 SIGTERM：先杀掉校验器、删掉暂存目录，再
   assert.throws(() => process.kill(vpid, 0), e => e.code === 'ESRCH', '校验器进程不能残留');
 });
 
-test('模版 .gitignore 列出的生成物与符号链接不复制', { skip: process.platform === 'win32' ? '建符号链接要管理员权限' : false }, () => {
+test('模版 gitignore.txt 列出的生成物与符号链接不复制', { skip: process.platform === 'win32' ? '建符号链接要管理员权限' : false }, () => {
   const dir = sandbox();
   const tpl = path.join(dir, 'routes/b-native/template');
   fs.mkdirSync(path.join(tpl, 'media'));

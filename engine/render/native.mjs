@@ -36,8 +36,9 @@ import { CliError, EXIT, bind, cleanupAll, exitWith, fail, getWarnings, log, onC
 import { defineCommand, isMain, OUTPUTS_MANIFEST_ENV, runCli } from '../../core/foundation/cli.mjs';
 import { ffmpegBins } from '../../core/foundation/config.mjs';
 import { parseVersion as parseFfmpegVersion } from '../../core/foundation/ffmpeg.mjs';
+import { packagedEngine } from '../../core/foundation/workspace.mjs';
 import { declaredAssets, hashAsset, readFilmSpec, referencedAssets, sourceFiles } from '../native/film.mjs';
-import { cleanGitEnv, resolveRuntime, runtimeExecEnv } from '../native/runtime.mjs';
+import { BUILD_HINT, cleanGitEnv, resolveRuntime, runtimeExecEnv } from '../native/runtime.mjs';
 import { SPEC_KINDS, specHash } from '../native/prepare.mjs';
 import * as D from '../native/delivery.mjs';
 import { probeSharedGpu } from './lib/slots.mjs';
@@ -117,11 +118,12 @@ async function ffmpegInfo() {
 }
 
 // 原生运行时按 git 工作树认「项目目录」：作品不在工作树里（例如 git archive 导出的目录）时运行时会 REFUSED，提前说清楚
+const WORKTREE_HINT = '做片目录里装好 git 再运行一次 beiming setup（它会建好 git 仓库）；仓库里在 git 检出的 films/<名字>/ 里做，git archive 导出的目录先 git init 再用';
 function checkWorktree(dir) {
   let r;
   try { r = runQuick('git', ['-C', dir, 'rev-parse', '--show-toplevel'], { env: cleanGitEnv(process.env), timeoutMs: 10000, label: 'git' }); }
   catch (e) { if (e.exitCode === EXIT.ENV) throw fail(EXIT.ENV, 'git', '找不到 git：原生运行时要求作品在 git 工作树里', '装好 git 并放进 PATH'); throw e; }
-  if (r.status !== 0) throw fail(EXIT.ENV, 'not-worktree', `作品目录不在 git 工作树里（${repoRel(dir)}）：原生运行时会以「outside r3d's home and the project's folder」拒绝渲染`, '在仓库的 git 检出里做作品（films/<名字>/）；git archive 导出的目录先 git init 再用');
+  if (r.status !== 0) throw fail(EXIT.ENV, 'not-worktree', `作品目录不在 git 工作树里（${repoRel(dir)}）：原生运行时会以「outside r3d's home and the project's folder」拒绝渲染`, WORKTREE_HINT);
 }
 
 async function checkAssets(spec) {
@@ -206,6 +208,8 @@ function gpuNames() {
 
 // ───────── 运行目录 ─────────
 function gitInfo() {
+  const packed = packagedEngine(ROOT);   // 做片目录：引擎来自安装包，记它的版本
+  if (packed) return packed;
   try {
     const gitEnv = cleanGitEnv(process.env);
     const c = runQuick('git', ['-C', ROOT, 'rev-parse', '--short=7', 'HEAD'], { env: gitEnv, timeoutMs: 5000 });
@@ -276,7 +280,7 @@ export async function r3dRender(rt, spec, args, { label, logFile, timeoutMs, env
   });
   if (r.code !== 0) {
     const refused = /REFUSED[^\n]*/.exec(`${r.stdout}\n${r.stderr}`.replace(ANSI, ''));
-    if (refused && /outside .*project's folder/.test(refused[0])) throw fail(EXIT.ENV, 'not-worktree', `原生运行时拒绝了这个作品目录：${refused[0].trim()}`, '在仓库的 git 检出里做作品（films/<名字>/）；git archive 导出的目录先 git init 再用');
+    if (refused && /outside .*project's folder/.test(refused[0])) throw fail(EXIT.ENV, 'not-worktree', `原生运行时拒绝了这个作品目录：${refused[0].trim()}`, WORKTREE_HINT);
     throw fail(EXIT.FAIL, 'native-render', `${label}失败（运行时退出码 ${r.code ?? r.signal}）${refused ? `：${refused[0].trim()}` : errors[0] ? `：${errors[0].split('\n').slice(0, 4).join(' ')}` : ''}`, `完整日志：${repoRel(logFile)}`);
   }
   if (errors.length) throw fail(EXIT.FAIL, 'native-error', `${label}日志里有 ERROR（运行时仍返回 0，画面可能缺了一层）：${errors[0].split('\n').slice(0, 6).join(' ⏎ ')}`, `完整日志：${repoRel(logFile)}；着色器报错先修对应的 WESL`);
@@ -353,7 +357,7 @@ export const command = defineCommand({
     '不带选项时：预检 → GPU 守卫 → 原生渲染 → 母版 master.mp4（原生视频轨逐位复制）+ 网页版 web.mp4（D07 交付档）',
     '→ 逐帧哈希、联系表、播放页 → 运行时自带的成片检查（floor）→ 机器 QA 门；产物在 <作品>/out/<run-id>/，out/latest 指向最近一次成功的运行。',
     `交付档位：${Object.keys(D.PROFILES).join(' / ')}（默认取 film.json，没有就按尺寸与帧率推断）。`,
-    '环境变量：R3D_BIN（必需，先运行 node engine/native/runtime.mjs build 从仓内 packages/r3d 构建）、FFMPEG、FFPROBE、',
+    `环境变量：R3D_BIN（必需；${BUILD_HINT}）、FFMPEG、FFPROBE、`,
     'WGPU_BACKEND（Windows 默认 vulkan）、COMFY_URL、BEIMING_R3D_AUDIO_MUTE（默认 1）、BEIMING_R3D_GOAL_RENDER（默认 0）。作品要在 git 工作树里。',
   ],
   positionals: [{ name: 'film', label: '<作品目录>', describe: 'films/<名字>（film.json 的 route 是 "b"）' }],
@@ -425,7 +429,7 @@ async function run(ctx) {
   if (a['check-only']) {
     let help;
     try { help = runQuick(runtimeExecutable(rt), ['--help'], { env: runtimeExecEnv(process.env, { BEIMING_R3D_AUDIO_MUTE: process.env.BEIMING_R3D_AUDIO_MUTE ?? '1' }), timeoutMs: 30000, label: '原生运行时' }); }
-    catch (e) { if (e.exitCode === EXIT.TIMEOUT) throw e; throw fail(EXIT.ENV, 'runtime-exec', `原生运行时无法启动：${e.message}`, '检查执行权限，或重新安装/构建：node engine/native/install.mjs 或 node engine/native/runtime.mjs build'); }
+    catch (e) { if (e.exitCode === EXIT.TIMEOUT) throw e; throw fail(EXIT.ENV, 'runtime-exec', `原生运行时无法启动：${e.message}`, `检查执行权限；${BUILD_HINT}`); }
     if (help.status !== 0 && !/usage/i.test(help.stdout + help.stderr)) throw fail(EXIT.ENV, 'runtime-exec', `原生运行时无法启动（退出码 ${help.status}）：${(help.stderr || help.stdout).trim().slice(0, 200)}`);
     log('只做了预检，没有启动 GPU 渲染。');
     return { data: { runtime, profile: p.name, frames: spec.frames, assets: assets.hashes } };

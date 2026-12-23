@@ -16,9 +16,10 @@ import { runSteps } from '../lib/pipeline.mjs';
 import { frameCacheDir, linkOrCopy } from '../lib/cache.mjs';
 import { writeContactSheet } from '../lib/deliver.mjs';
 import { imageSize } from '../lib/media.mjs';
-import { nativeStills, nativeKey, r3dInfo, prepare as nativePrepare } from '../lib/native-steps.mjs';
+import { nativeStills, nativeKey, cachedStillsDevice, r3dInfo, prepare as nativePrepare } from '../lib/native-steps.mjs';
 import { renderPathtraceFrames } from '../lib/pathtrace-steps.mjs';
 import { probe as pageProbe, pageTrees } from '../../../engine/render/build.mjs';
+import { resolveGpuPolicy } from '../../../engine/render/lib/gpu.mjs';
 import { envelope } from '../lib/output.mjs';
 import { withRunJson } from './build.mjs';
 
@@ -34,7 +35,7 @@ const COMMON = {
   '--workers': { type: 'int', min: 1, max: 16, arg: '<n>', help: '并行渲染路数（默认 2；帧少时自动减少）' },
   '--page': { type: 'string', arg: '<目录>', help: '页面目录（默认作品目录）' },
   '--out-root': { type: 'string', arg: '<目录>', help: '运行目录的上层（默认 <作品>/out）' },
-  '--gpu': { type: 'enum', values: ['required', 'any', 'software-ok'], arg: '<required|any|software-ok>', help: '落到软件渲染时是否放行（默认 required）' },
+  '--gpu': { type: 'enum', values: ['required', 'any', 'software-ok'], arg: '<required|any|software-ok>', help: '落到软件渲染时是否放行（默认 required，读 BEIMING_GPU）' },
   '--no-cache': { type: 'bool', help: '不复用已渲过的帧' },
   '--timeout': { type: 'int', min: 10, arg: '<秒>', help: '每路渲染的超时' },
 };
@@ -143,7 +144,7 @@ export async function runFrames(kind, opts, positionals) {
     gateBasis = { checked: opts.deliveryMode === 'review', mode: opts.deliveryMode || 'automatic', by: status.by, basis: assertFinalAllowed(film, status, opts) };
   }
   if (kind === 'render' && !opts.frames && !opts.shot) throw usage('render 要给 --frames <帧段> 或 --shot <镜头 id>', '例：beiming film render films/my-film --frames 72:120；整片终渲用 beiming film build <作品目录> --final');
-  const o = { gpu: 'required', ...opts };
+  const o = { ...opts, gpu: resolveGpuPolicy(opts.gpu) };
   const plan = planSession({ kind, filmArg: positionals[0], opts: o });
   if (o.renderer === undefined && plan.film.backend === 'webgpu' && plan.film.route !== 'b' && plan.film.route !== 'd') o.renderer = 'offscreen';
   if (o.renderer === 'offscreen' && plan.film.route !== 'b' && plan.film.route !== 'd') {
@@ -182,6 +183,7 @@ export async function runFrames(kind, opts, positionals) {
       const todo = opts.noCache ? frames : frames.filter(f => !fs.existsSync(path.join(cdir, `f${String(f).padStart(6, '0')}.${ext}`)));
       ctx.currentStep = 'native-stills';
       if (todo.length) { await nativeStills(ctx, todo, cdir); rendered = todo.length; }
+      else ctx.nativeDevice = cachedStillsDevice(cdir);
       for (const f of frames) linkOrCopy(path.join(cdir, `f${String(f).padStart(6, '0')}.${ext}`), path.join(dest, `f${String(f).padStart(6, '0')}.${ext}`));
       extra.ext = ext;
     } else if (ctx.film.route === 'd') {

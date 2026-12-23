@@ -146,7 +146,7 @@ export function moduleClosure(module, { root = REPO_ROOT } = {}) {
     if (seen.has(rel)) return;
     seen.add(rel);
     const abs = join(root, ...rel.split('/'));
-    if (!existsSync(abs)) throw new AssetError('asset-file-missing', `资产文件不存在：${rel}`, { hint: '文件被移动或删除了：恢复它，或改注册表（engine/assets/manifest.js）' });
+    if (!existsSync(abs)) throw new AssetError('asset-file-missing', `资产文件不存在：${rel}`, { hint: '《北冥》的源码不随安装包：从 npm 装的，用到它的作品放到仓库检出里做。仓库里是文件被移动或删除了：恢复它，或改注册表（engine/assets/manifest.js）' });
     order.push(rel);
     const text = readFileSync(abs, 'utf8');
     for (const m of text.matchAll(/^\s*(?:import|export)\s[^'"]*?from\s*['"](\.{1,2}\/[^'"]+)['"]/gm)) {
@@ -165,7 +165,7 @@ export function filesOf(entry, { root = REPO_ROOT } = {}) {
 export function hashAsset(entry, { root = REPO_ROOT } = {}) {
   const files = filesOf(entry, { root }).map(rel => {
     const abs = join(root, ...rel.split('/'));
-    if (!existsSync(abs) || !statSync(abs).isFile()) throw new AssetError('asset-file-missing', `资产 ${entry.id} 的文件不存在：${rel}`, { hint: '恢复文件，或改注册表' });
+    if (!existsSync(abs) || !statSync(abs).isFile()) throw new AssetError('asset-file-missing', `资产 ${entry.id} 的文件不存在：${rel}`, { hint: entry.kind === 'plate' ? `安装包不带图：beiming plates fetch ${posix.parse(rel).name}；在仓库检出里恢复这个文件` : '恢复文件，或改注册表' });
     let buf = readFileSync(abs);
     if (TEXT_EXT.test(rel)) buf = Buffer.from(buf.toString('utf8').replace(/\r\n/g, '\n'), 'utf8');
     return { path: rel, sha256: sha(buf), size: buf.length };

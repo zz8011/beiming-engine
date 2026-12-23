@@ -159,6 +159,8 @@ test('film new：参数先按同一套规则检查，再交给 new-film；--dry-
   assert.equal(dry.code, 0, dry.stderr);
   assert.equal(dry.json.command, 'film new');
   assert.equal(dry.json.data.film.dir, 'films/p06-dry');
+  const same = JSON.parse(spawnSync(process.execPath, [path.join(ROOT, 'tools/new-film.mjs'), 'a', 'p06-dry', '--dry-run', '--json'], { cwd: ROOT, encoding: 'utf8' }).stdout);
+  assert.deepEqual(runCli(['new', 'a', 'p06-dry', '--dry-run', '--json']).json.data.next, same.data.next, '两个新建入口给的下一步要一样');
   assert.deepEqual(newEntries(films, path.join(ROOT, 'films')).filter(notSibling), []);
   const bad = runCli(['new', 'z', 'p06-dry', '--json']);
   assert.equal(bad.code, 2);

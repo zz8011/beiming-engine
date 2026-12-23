@@ -482,7 +482,7 @@ export function validateFilm(input, opts = {}) {
     if (f.fps !== undefined && f.fps !== o.fps) bad.push(`fps=${JSON.stringify(f.fps)}（应为 ${o.fps}）`);
     if (f.size !== undefined && !(Array.isArray(f.size) && f.size[0] === o.width && f.size[1] === o.height && f.size.length === 2)) bad.push(`size=${JSON.stringify(f.size)}（应为 [${o.width}, ${o.height}]）`);
     if (bad.length) err('legacy-mirror-mismatch', '$', `v1 兼容镜像字段与 output 不一致：${bad.join('；')}`, '镜像字段只是 output 的抄本：删掉，或改成与 output 相同（retime 会同步改 dur）');
-    else warn('legacy-mirror', '$', `保留了 v1 兼容镜像字段 ${mirrors.join('、')}（与 output 一致）`, '过渡期给旧版 tools/repo-check.mjs 与 engine/render/build.mjs 读；它们改读 film.js 后删除');
+    else warn('legacy-mirror', '$', `保留了 v1 兼容镜像字段 ${mirrors.join('、')}（与 output 一致）`, '可以不管；改时长或画幅时这几项和 output 两处一起改，或者直接删掉这几项');
   }
 
   // 7. 路径基准

@@ -2,7 +2,7 @@
 #   filter         轻量路径分类（仅直接 pull_request 计算三点差异）：纯文档（含 AGENTS.md / README.md / changelog.d/*.md）/ 作品站 PR 跳过 unit-node24 / render / env-smoke-matrix / windows-paths-matrix（docs_or_site_only=true, run_render=false），
 #                  纯 Node 非渲染后端逻辑 PR（core/jobs/、tests/chaos/、tests/invariants/ 等，零触及 engine/beiming/packages/基线/工作流/构建配置）跳过 10 路 render 矩阵（docs_or_site_only=false, run_render=false），仍完整保留 check / unit-matrix / unit-node24 / 对应 windows-paths 分片（core/api/ 承载 FFmpeg 媒体链路，不在此列：改它必跑含 FFmpeg 的 render (tests-rest)），
 #                  仅触及非跨平台文档/许可/作品站静态资源/样式元数据/案例说明的 PR 跳过 windows-paths-matrix（run_windows=false），
-#                  纯文档/作品站或完全命中可分流区域/纯后端逻辑/仅改测试且零触及 tools/env、依赖锁文件、工作流与根配置的 PR 跳过 env-smoke-matrix（run_env_smoke=false），
+#                  纯文档/作品站或完全命中可分流区域/纯后端逻辑/仅改测试且零触及 tools/env、依赖锁文件、工作流、根配置与随 npm 包发的文件的 PR 跳过 env-smoke-matrix（run_env_smoke=false），
 #                  零触及 Rust 内核目录、.rs / Cargo.* / rust-toolchain / .cargo/ / 工作流的 PR 跳过 rust (core-render)（run_rust=false，汇总门 rust-gate 放行），
 #                  Draft PR（github.event.pull_request.draft == true 且未设 CI_FULL_ONLY=true）输出 is_draft=true：迭代期仅跑托管 check + unit (Node 22) + unit-node24，延后重型 render / windows / env-smoke / rust / blender（0 自托管槽位），
 #                  被延后的汇总门（smoke-render / windows-paths / env-smoke / rust-gate）显式 exit 1 绝不伪造绿灯，PR 转为 Ready for review 时由 on.pull_request.types 的 ready_for_review 强制触发完整门禁；
@@ -49,7 +49,7 @@
 #                  路由到自托管隔离容器时无 sudo、不写 /etc/apt：系统共享库由不可变镜像预装，只用 playwright-core 装 headless shell。
 #   smoke-render   汇总 unit-node24 与 render 各路：都通过才绿。检查名与产物名（smoke-render）沿用拆分前，
 #                  分支保护只需要选它，不会漏掉任何一路。
-#   env-smoke      Linux、macOS、Windows 三平台：按锁文件一键装环境（tools/env/setup.mjs）并跑环境自检（tools/env/doctor.mjs）；macOS 运行器由 filter.outputs.macos_runs_on 决定（默认 GA ["macos-15"]，vars.HOSTED_MACOS_RUNNER 仅接受白名单 macos-15/macos-26 零代码回切且非法值 fail-closed；ENABLE_ISOLATED_MACOS_CI_RUNNER=true 且来源可信时路由至 ["self-hosted","macOS","ARM64","ci-isolated-macos"]）。
+#   env-smoke      Linux、macOS、Windows 三平台：按锁文件一键装环境（tools/env/setup.mjs）、跑环境自检（tools/env/doctor.mjs），再把包装进空目录真做一支片（tools/smoke-packed-packages.mjs --install）；macOS 运行器由 filter.outputs.macos_runs_on 决定（默认 GA ["macos-15"]，vars.HOSTED_MACOS_RUNNER 仅接受白名单 macos-15/macos-26 零代码回切且非法值 fail-closed；ENABLE_ISOLATED_MACOS_CI_RUNNER=true 且来源可信时路由至 ["self-hosted","macOS","ARM64","ci-isolated-macos"]）。
 #   windows-paths-matrix  Windows Server 2025 + PowerShell、去掉 Git Bash，各路并行（matrix.part）：由 filter.outputs.run_windows 门控，
 #                  运行器由 filter.outputs.windows_runs_on 决定（默认 ["windows-2025"]）；测试按 LPT 分 13 路（tests-rest-a/b 分 ci，tests-beiming-a/b 分 beiming，tests-core-media-a/b 按域划分，tests-audio-py-a/b/c 三分音频 Python，tests-other 保留 --skip 兜底与完整历史），core 一路只跑检查与路径编码（目录联接、中文与空格路径、GBK 管道）；
 #                  矩阵取自 filter.outputs.plan，直接 PR 至少跑 core 与命中改动域的测试片，其余情况十四路全跑。
@@ -1266,7 +1266,8 @@ jobs:
             node tests/ci/gate-legs.mjs
           fi
 
-  # 三平台按锁文件装环境、跑环境自检（tools/env 是环境工作包的入口，还没合入时这两步跳过，job 照样绿）
+  # 三平台按锁文件装环境、跑环境自检（tools/env 是环境工作包的入口，还没合入时这两步跳过，job 照样绿），
+  # 再把 npm 包打出来、装上，照使用者的步骤做一支片：别的任务测的都是仓库检出，漏打进包的命令只有这里看得出来
   env-smoke-matrix:
     name: env-smoke (${{ matrix.os }})
     needs: filter
@@ -1378,6 +1379,11 @@ jobs:
           node tools/env/doctor.mjs --route a --json > out/ci/doctor-a.json || rc=$?
           node tools/env/doctor.mjs --route c --json > out/ci/doctor-c.json || rc=$?
           exit $rc
+      - name: 装好的包真做一支片（beiming setup → 四条路线新建 → 出正式版、记意见、再出）
+        env:
+          BEIMING_ANGLE: swiftshader   # 托管机器没有显卡，软件渲染放行；经 mcp connect 的 WebGPU 出片由 release.yml 跑
+          BEIMING_GPU: software-ok
+        run: node tools/smoke-packed-packages.mjs --install --without-webgpu --json > out/ci/install-smoke.json
       - name: 上传自检结果
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1450,7 +1456,7 @@ jobs:
           esac
           test "$FILTER_RESULT" = success
           if [ "$RUN_ENV_SMOKE" = false ] && [ "$ENV_RESULT" = skipped ]; then
-            echo "PR 仅触及纯文档/作品站或未触及环境/依赖/工作流/根配置的可分流路径（run_env_smoke=false），已跳过 env-smoke-matrix 并放行必需汇总门"
+            echo "PR 仅触及纯文档/作品站或未触及环境/依赖/工作流/根配置/随包文件的可分流路径（run_env_smoke=false），已跳过 env-smoke-matrix 并放行必需汇总门"
             exit 0
           fi
           if [ "${IS_DRAFT:-false}" = true ] && [ "$RUN_ENV_SMOKE" = true ] && [ "$ENV_RESULT" = skipped ]; then

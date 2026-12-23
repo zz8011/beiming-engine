@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "$comment": "dur / fps / size 是 v1 兼容镜像：现有出片脚本还在读，数值与 output 一致；改时长或画幅时两处一起改（npm run check:repo 与 film.js check 会核对）",
+  "$comment": "dur / fps / size 是 v1 兼容镜像：现有出片脚本还在读，数值与 output 一致；改时长或画幅时两处一起改（beiming film check 会核对）",
   "id": "{{NAME}}",
   "title": "{{TITLE}}",
   "route": "d",

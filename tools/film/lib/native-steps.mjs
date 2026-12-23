@@ -5,11 +5,12 @@
 //              声音按 BS.1770 线性增益编 AAC）；网页版、AIGC 标识、联系表、机器 QA 由编排器的交付步骤统一做。
 //              预演用 --quality draft 出 animatic.mp4。实测设备、图形后端、编码器取 native/run.json。
 // B 的画幅与帧率来自 film.json（native.mjs 与 film.tsx 都读它），档位不一致时拒绝（退出码 4），不偷偷改画面尺寸。
-// 仓内源码运行时由 node engine/native/runtime.mjs build 构建到仓库外缓存：R3D_BIN 未设或过期时一行中文指引 + 退出码 3。
+// 渲染程序先认 R3D_BIN，没设就找 beiming install r3d（装包时也会自动跑）装在默认缓存里的那份；都没有或已过期时一行中文指引 + 退出码 3。
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT } from './repo.mjs';
 import { addUsageRecord } from './session.mjs';
+import { BUILD_HINT, discoverCachedRuntime } from '../../../engine/native/runtime.mjs';
 
 const NATIVE = path.join(ROOT, 'engine/render/native.mjs');
 const PREPARE = path.join(ROOT, 'engine/native/prepare.mjs');
@@ -17,7 +18,7 @@ const LOCK_FILE = path.join(ROOT, 'engine/native/runtime.lock.json');
 const FILM_EXCLUDE = ['out', 'review', 'events.json', 'timeline.json'];
 
 export function r3dInfo({ env = process.env, lockFile = LOCK_FILE, cwd = ROOT } = {}) {
-  const rawBin = env.R3D_BIN;
+  const rawBin = env.R3D_BIN || discoverCachedRuntime({ env, lock: readJson(lockFile) })?.exe;
   if (!rawBin) return { ok: false, reason: 'unset' };
   const bin = path.resolve(cwd, rawBin);
   if (!fs.existsSync(bin)) return { ok: false, reason: 'missing', bin };
@@ -45,7 +46,7 @@ export function requireRaea(ctx) {
   const r = r3dInfo({ env: ctx.env || process.env });
   if (r.ok) return r;
   const why = r.reason === 'unset'
-    ? '没有设 R3D_BIN'
+    ? '没有设 R3D_BIN，也没找到用 beiming install r3d 装好的'
     : r.reason === 'missing'
       ? `R3D_BIN 指向的文件不存在：${r.bin}`
       : r.reason === 'no-version'
@@ -58,7 +59,7 @@ export function requireRaea(ctx) {
               ? `R3D_BIN 版本是 ${r.version}，runtime.lock.json 锁定为 ${r.expectedVersion}`
               : `R3D_BIN 源码树 ${r.sourceTree || '缺失'} 与 runtime.lock.json（${r.expectedSourceTree}）不一致（已过期）`;
   ctx.fail(3, 'r3d-missing', `B 路线原生运行时不可用（${why}）`,
-    '先从仓内源码构建：node engine/native/runtime.mjs build（或 beiming b build-runtime），再按输出设置 R3D_BIN（macOS / Linux：`export R3D_BIN="<路径>"`；PowerShell：`$env:R3D_BIN = "<路径>"`）');
+    BUILD_HINT);
 }
 
 // 从运行时日志里认出实际设备、图形后端与编码器（日志没写的不猜，写 null）
@@ -121,6 +122,9 @@ const preflight = {
   },
 };
 
+// 原生渲染器在自己的 run.json 里记的实测显卡、图形后端与编码器
+const measuredDevice = rec => ({ device: rec.actualDevice || null, backend: rec.actualGraphicsBackend || null, encoder: rec.encoders?.master || null });
+
 function nativeStep({ kind }) {
   const draft = kind === 'animatic';
   const outName = draft ? 'animatic.mp4' : 'master.mp4';
@@ -146,7 +150,7 @@ function nativeStep({ kind }) {
       if (!fs.existsSync(src)) ctx.fail(1, 'native-output', '原生渲染跑完了，但运行目录里没有 master.mp4', `看 ${ctx.rel(path.join(nd, 'render.log'))}`);
       fs.renameSync(src, path.join(ctx.run.dir, outName));
       const rec = readJson(path.join(nd, 'run.json')) || {};
-      const dev = { device: rec.actualDevice || null, backend: rec.actualGraphicsBackend || null, encoder: rec.encoders?.master || null };
+      const dev = measuredDevice(rec);
       ctx.nativeDevice = dev;
       ctx.gpu = dev.device;
       return { gpu: dev.device, device: dev, renderSeconds: rec.timing?.render ?? null, checks: rec.checks ?? null, runtime: rec.tools?.r3d ?? null };
@@ -157,6 +161,10 @@ function nativeStep({ kind }) {
 export function nativeSteps({ kind = 'build' } = {}) {
   return [prepare, preflight, nativeStep({ kind })];
 }
+
+// 和缓存的帧放在一起：下次全部复用时照样报得出这些帧是哪块显卡渲的
+const DEVICE_FILE = 'device.json';
+export const cachedStillsDevice = dir => readJson(path.join(dir, DEVICE_FILE));
 
 // B 的静帧：native.mjs --at 写到 <run-dir>/stills/f<帧号>.png（帧号补到 6 位），一次最多 200 帧。
 // 每批用独立的 work/native-stills-<idx> 运行目录，收尾只清 stills/、保留 run.json 供 closeSession 汇总显卡秒定稿
@@ -179,6 +187,8 @@ export async function nativeStills(ctx, frames, destDir) {
         fs.renameSync(src, dst);
         done.set(f, dst);
       }
+      ctx.nativeDevice = measuredDevice(readJson(path.join(batchDir, 'run.json')) || {});
+      fs.writeFileSync(path.join(destDir, DEVICE_FILE), JSON.stringify(ctx.nativeDevice));
     } finally {
       fs.rmSync(path.join(batchDir, 'stills'), { recursive: true, force: true });
     }
@@ -188,7 +198,7 @@ export async function nativeStills(ctx, frames, destDir) {
 
 export function nativeKey(ctx) {
   const rt = r3dInfo({ env: ctx.env || process.env });
-  return ctx.hashJson({ step: 'native-stills@1', film: ctx.hashTree(ctx.film.dir, { exclude: FILM_EXCLUDE }), native: ctx.hashTree(path.join(ROOT, 'engine/native')), entry: ctx.fileHash(NATIVE), r3d: rt.version || null, sourceTree: rt.sourceTree || null, binarySha256: rt.binarySha256 || null, platform: `${process.platform}-${process.arch}` });
+  return ctx.hashJson({ step: 'native-stills@2', film: ctx.hashTree(ctx.film.dir, { exclude: FILM_EXCLUDE }), native: ctx.hashTree(path.join(ROOT, 'engine/native')), entry: ctx.fileHash(NATIVE), r3d: rt.version || null, sourceTree: rt.sourceTree || null, binarySha256: rt.binarySha256 || null, platform: `${process.platform}-${process.arch}` });
 }
 
 function readJson(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } }

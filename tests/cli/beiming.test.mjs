@@ -10,7 +10,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { anywhereCommands, commandEntries, COMMANDS, isInstalledPackage, nearest } from '../../tools/cli.mjs';
+import { MARKER } from '../../core/foundation/workspace.mjs';
+import { packagedCommands, commandEntries, COMMANDS, isInstalledPackage, nearest } from '../../tools/cli.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CLI = path.join(ROOT, 'tools', 'cli.mjs');
@@ -43,7 +44,10 @@ test('顶层帮助一屏看完，列出每个子命令和组的动作', () => {
   assert.equal(r.status, 0, r.stderr);
   for (const [name, c] of Object.entries(COMMANDS)) {
     assert.match(r.stdout, new RegExp(`^  ${name} `, 'm'));
-    if (c.group) assert.ok(r.stdout.includes(`动作：${Object.keys(c.group).join(' / ')}`), name);
+    for (const [where, only] of [['动作', false], ['只在引擎仓库里用', true]]) {
+      const names = Object.entries(c.group ?? {}).filter(([, e]) => (e.where === 'checkout') === only).map(([a]) => a);
+      if (names.length) assert.ok(r.stdout.includes(`${where}：${names.join(' / ')}`), name);
+    }
   }
   assert.ok(r.stdout.split('\n').length <= 60, `帮助 ${r.stdout.split('\n').length} 行`);
 });
@@ -123,10 +127,13 @@ test('入口收到的 SIGINT / SIGTERM 转给子进程，按信号带回退出�
   }
 });
 
-// ── 装包状态：只放行「随处可用」的命令；判断经 io.installed 注入，不用真装 ──
-test('子命令表每一项都标了 where；随处可用的包含体检、能力清单、MCP、插件、内容索引、beiming-for3D 建模与运行时安装', () => {
-  for (const [name, entry] of commandEntries()) assert.ok(['anywhere', 'checkout'].includes(entry.where), `${name} 没标 where（anywhere 或 checkout）`);
-  assert.deepEqual(anywhereCommands(), ['doctor', 'capabilities', 'mcp connect', 'mcp setup', 'plugin add', 'plugin list', 'plugin remove', 'content', 'for3d', 'install r3d']);
+// ── 装包状态：做片命令在做片目录里用，维护引擎的命令不随包发；判断经 io.installed 注入，不用真装 ──
+test('子命令表每一项都标了 where；只有维护引擎用的命令不随安装包发，而且都说了使用者该用什么', () => {
+  for (const [name, entry] of commandEntries()) assert.ok(['anywhere', 'films', 'checkout'].includes(entry.where), `${name} 没标 where（anywhere、films 或 checkout）`);
+  const packaged = packagedCommands();
+  const repoOnly = commandEntries().map(([n]) => n).filter((n) => !packaged.includes(n));
+  assert.deepEqual(repoOnly, ['audio build', 'b build-runtime', 'c styles', 'c setup', 'c runtime', 'check', 'smoke'], '做片用得到的命令不许退回「只在仓库里能用」');
+  for (const [name, entry] of commandEntries()) if (entry.where === 'checkout' && !['check', 'smoke'].includes(name)) assert.ok(entry.instead, `${name} 没写使用者该用什么`);
 });
 
 test('cwd: caller 标记的子命令（beiming for3d / install r3d）直接在使用者当前目录运行，不落进包目录', () => {
@@ -155,16 +162,34 @@ fs.writeFileSync(WRAP_INSTALLED, [
 ].join('\n'));
 const runInstalled = (args, cwd) => spawnSync(process.execPath, [WRAP_INSTALLED, ...args], { cwd, encoding: 'utf8', timeout: 30_000 });
 
-test('装包状态下要在仓库检出里用的命令：不起子进程，退出码 3，提示仓库检出与可用命令；随处可用的照常转发', () => {
+test('装好后在普通文件夹里：做片命令退出码 3、说先运行 beiming setup；维护引擎的命令说只在仓库里能用；--help 和随处可用的照常', () => {
   const cwd = fs.mkdtempSync(path.join(TMP, 'cwd-'));
-  for (const args of [['new', 'a', 'smoke'], ['film', 'build', 'films/x'], ['audio', 'sfx', '--help'], ['check']]) {
+  for (const [args, says] of [[['new', 'a', 'smoke'], /不是做片目录[\s\S]*beiming setup/], [['film', 'build', 'films/x'], /beiming setup/], [['check'], /只在北冥引擎仓库里能用/], [['c', 'styles'], /beiming content find/]]) {
     const r = runInstalled(args, cwd);
     assert.equal(r.status, 3, `${args.join(' ')}：${r.stderr}`);
-    assert.match(r.stderr, /仓库检出/);
-    assert.match(r.stderr, /beiming doctor、beiming capabilities、beiming mcp connect、beiming mcp setup/);
+    assert.match(r.stderr, says);
   }
+  assert.equal(runInstalled(['film', '--help'], cwd).status, 0);
   assert.deepEqual(fs.readdirSync(cwd), [], '被拒绝的命令不在工作目录留下文件');
   assert.equal(runInstalled(['fake', 'exit', '7'], cwd).status, 7, '随处可用的命令照常转发并带回退出码');
+});
+
+test('装好后人在做片目录或仓库检出里（含子文件夹）：用那里的一份引擎，参数和退出码原样传', () => {
+  const { version, name } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const echo = (who) => `process.stdout.write(${JSON.stringify(who)} + ' ' + process.argv.slice(2).join(' '));process.exit(7);\n`;
+  const make = (kind, files) => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(TMP, `${kind}-`)));
+    for (const [rel, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), text); }
+    fs.mkdirSync(path.join(root, 'films', 'x'), { recursive: true });
+    return path.join(root, 'films', 'x');
+  };
+  const workspace = make('workspace', { [MARKER]: JSON.stringify({ version, files: {} }), 'tools/new-film.mjs': echo('做片目录的') });
+  const checkout = make('checkout', { 'package.json': JSON.stringify({ name }), 'package-lock.json': '{}', 'tools/cli.mjs': echo('仓库的') });
+  for (const [cwd, out] of [[workspace, '做片目录的 c demo'], [checkout, '仓库的 new c demo']]) {
+    const r = runInstalled(['new', 'c', 'demo'], cwd);
+    assert.equal(r.status, 7, r.stderr);
+    assert.equal(r.stdout, out);
+  }
 });
 
 test('beiming mcp connect --data-dir 的相对路径按敲命令时所在的目录解析', () => {

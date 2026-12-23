@@ -9,7 +9,7 @@
 | **C · 北冥代码动画风格 · 86 式** | 一个网页 + 一份 `film.json` + 一个声音脚本；多数是 Canvas 2D，一条时间线同时驱动画面和声音 |
 | **D · 北冥光追 · 物理路径追踪** | 硬件光追逐帧出无损序列再封装，物理正确、商业可用 |
 
-用户只说了风格（水墨、浮世绘、白板讲解……）时，先用 `index` 工具搜 `content` 命名空间（`namespaces: ["content"]`，或命令行 `beiming content find <关键词>`）查内容包里的自研风格与工艺卡，需要文件时用 `beiming content get <编号> --to <空目录>` 取出；仓库检出里查外部 86 式仍可用 `beiming c styles find <题材或风格词>`，向用户报编号、理由、来源许可。
+用户只说了风格（水墨、浮世绘、白板讲解……）时，先用 `index` 工具搜 `content` 命名空间（`namespaces: ["content"]`，或命令行 `beiming content find <关键词>`）查内容包里的自研风格与工艺卡，需要文件时用 `beiming content get <编号> --to <空目录>` 取出；在引擎仓库里查外部 86 式还可以用 `beiming c styles find <题材或风格词>`，向用户报编号、理由、来源许可。
 
 ## 各路线先跑什么
 
@@ -17,6 +17,7 @@
 
 **A**
 ```sh
+beiming fonts fetch --only ma-shan-zheng,noto-sans-sc   # 只有第一次：取回模版用的两款开源字体（约 24 MB，要联网）
 beiming new a my-film --title 晨渡
 beiming fonts subset films/my-film        # 按片中用到的字做字体子集；改了字幕或片名要重跑，缺字直接失败
 beiming film check films/my-film
@@ -27,7 +28,7 @@ beiming film build films/my-film --final
 
 **B**
 ```sh
-beiming b build-runtime                   # 第一次：构建原生运行时到仓库外缓存，按它打印的值设 R3D_BIN
+beiming install r3d                       # 渲染程序：装 npm 包时已自动装过，没装上才要补跑；装好自动找到
 beiming new b my-film --title 我的片子
 beiming b prepare films/my-film           # 素材（底板、模型、声音）准备进作品的 media/
 beiming b preflight films/my-film         # 只预检，不启动 GPU

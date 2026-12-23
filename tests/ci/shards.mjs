@@ -485,7 +485,7 @@ export const ENV_SMOKE_MACOS_SENSITIVE_PREFIXES = Object.freeze([
   'fonts/',
 ]);
 const ENV_SMOKE_MACOS_SENSITIVE_EXACT_RE =
-  /^(?:tools\/casebook\.py|engine\/render\/(?:lib\/gpu|page|native)\.mjs|core\/foundation\/(?:python|ffmpeg|cli)\.mjs|\.github\/dependabot\.yml)$/i;
+  /^(?:tools\/(?:casebook\.py|smoke-packed-packages\.mjs)|engine\/render\/(?:lib\/gpu|page|native)\.mjs|core\/foundation\/(?:python|ffmpeg|cli|workspace)\.mjs|\.github\/dependabot\.yml)$/i;
 const ENV_SMOKE_MACOS_R3D_BACKEND_RE = /^core\/backends\/r3d/i;
 const ENV_SMOKE_MACOS_CARGO_DIR_RE = /(?:^|\/)\.cargo\//i;
 const ENV_SMOKE_MACOS_SENSITIVE_BASENAME_RE =

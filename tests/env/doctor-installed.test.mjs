@@ -5,11 +5,14 @@
 //   3. 装包态下 repo.writable（含只读全局目录）与 git.eol 跳过，r3d.runtime / audio.samples 不提示包内不存在的仓库脚本。
 //   node --test tests/env/doctor-installed.test.mjs
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { MARKER } from '../../core/foundation/workspace.mjs';
+import { releasePlatformKey } from '../../engine/native/runtime.mjs';
 import { doctor } from '../../tools/env/doctor.mjs';
 import { browsersDir } from '../../tools/env/lib/browser.mjs';
 import {
@@ -173,6 +176,8 @@ test('P1-2a：本地 hoisting 布局下 offscreen.deps（含 three）、playwrig
 
 test('P1-2b/c：装包态下 repo.writable（含只读目录）与 git.eol 跳过，r3d.runtime 与 audio.samples 不提示不存在的仓内脚本', async (t) => {
   const { pkgRoot, env } = makeInstalledPkgFixture(t, { hoisted: false });
+  const { pkgRoot: withRuntime } = makeInstalledPkgFixture(t);
+  writeJson(path.join(withRuntime, 'engine/native/runtime-release.json'), { platforms: { [releasePlatformKey()]: { binarySha256: '0'.repeat(64) } } });
   if (process.platform !== 'win32') fs.chmodSync(pkgRoot, 0o555);
 
   const writable = checkWritable(pkgRoot);
@@ -184,11 +189,14 @@ test('P1-2b/c：装包态下 repo.writable（含只读目录）与 git.eol 跳�
   const eol = await checkGitEol(pkgRoot);
   assert.equal(eol.status, 'skip');
 
-  const r3d = await checkR3d(pkgRoot, SPEC, { env: {}, required: false });
-  assert.equal(r3d.status, 'info');
-  assert.doesNotMatch(r3d.fix ?? '', /engine\/native\/runtime\.mjs/);
-  assert.match(r3d.fix ?? '', /beiming install r3d/);
-  assert.match(r3d.fix ?? '', /R3D_BIN/);
+  // 清单里有适合本机的现成渲染程序就教 beiming install r3d，没有就直说没有
+  for (const [root, says] of [[withRuntime, /beiming install r3d/], [pkgRoot, /没有适合本机的现成渲染程序/]]) {
+    const r3d = await checkR3d(root, SPEC, { env: {}, required: false });
+    assert.equal(r3d.status, 'info');
+    assert.match(r3d.fix ?? '', says);
+    assert.match(r3d.fix ?? '', /R3D_BIN/);
+    assert.doesNotMatch(r3d.fix ?? '', /engine\/native\/runtime\.mjs/);
+  }
 
   const samples = checkSamples({}, { installed: true });
   assert.equal(samples.status, 'info');
@@ -199,4 +207,80 @@ test('P1-2b/c：装包态下 repo.writable（含只读目录）与 git.eol 跳�
   assert.equal(byId['repo.writable'].status, 'skip');
   assert.doesNotMatch(byId['r3d.runtime'].fix ?? '', /engine\/native\/runtime\.mjs/);
   assert.doesNotMatch(`${byId['audio.samples'].found ?? ''} ${byId['audio.samples'].detail ?? ''}`, /audio\/build\.sh|score_cache\.npz/);
+});
+
+function snapshotTree(dir) {
+  const out = {};
+  const walk = (cur) => {
+    for (const ent of fs.readdirSync(cur, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const abs = path.join(cur, ent.name);
+      const rel = path.relative(dir, abs).split(path.sep).join('/');
+      if (ent.isSymbolicLink()) out[rel] = `symlink:${fs.readlinkSync(abs)}`;
+      else if (ent.isDirectory()) { out[rel] = 'dir'; walk(abs); }
+      else out[rel] = fs.readFileSync(abs, 'utf8');
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+test('P1-2：新版/旧版/损坏/恶意做片目录下 --help 与只读 doctor（含 --json）均不触发 ensureCurrent 写盘', (t) => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bm-cli-ro-')));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const cliPath = path.join(REPO_ROOT, 'tools', 'cli.mjs');
+  const wrap = path.join(base, 'wrap.mjs');
+  fs.writeFileSync(
+    wrap,
+    [
+      `import { main } from ${JSON.stringify(pathToFileURL(cliPath).href)};`,
+      'await main(process.argv.slice(2), { installed: true });',
+      '',
+    ].join('\n'),
+  );
+  const run = (args, cwd) => spawnSync(process.execPath, [wrap, ...args], { cwd, encoding: 'utf8', timeout: 60_000 });
+  const states = [
+    ['newer', JSON.stringify({ version: '9.9.9', files: {} })],
+    ['older', JSON.stringify({ version: '0.1.0', files: { 'engine/old.js': '0'.repeat(64) } })],
+    ['corrupt', '{ 半截'],
+    ['malicious', JSON.stringify({ version: '0.0.1-/../../../poc', files: { '../victim.txt': 'a'.repeat(64) } })],
+  ];
+  assert.equal(states.length, 4);
+  for (const [label, marker] of states) {
+    const ws = path.join(base, `ws-${label}`);
+    fs.mkdirSync(path.join(ws, 'engine'), { recursive: true });
+    fs.mkdirSync(path.join(ws, 'films', 'demo'), { recursive: true });
+    fs.writeFileSync(path.join(ws, MARKER), marker);
+    fs.writeFileSync(path.join(ws, 'engine', 'old.js'), 'user-modified\n');
+    fs.writeFileSync(path.join(ws, 'films', 'demo', 'film.json'), '{"ok":true}\n');
+    const before = snapshotTree(ws);
+
+    for (const cmd of [['new', '--help'], ['film', '--help'], ['doctor', '--help'], ['new', '-h']]) {
+      const r = run(cmd, ws);
+      assert.equal(r.status, 0, `${label} ${cmd.join(' ')}: ${r.stderr}`);
+      assert.ok(r.stdout.trim().length > 0, `${label} ${cmd.join(' ')} 应输出帮助`);
+      assert.equal(fs.existsSync(path.join(ws, 'engine-backup')), false, `${label} ${cmd.join(' ')} 不得创建 engine-backup`);
+      assert.deepEqual(snapshotTree(ws), before, `${label} ${cmd.join(' ')} 不得改动做片目录`);
+    }
+
+    const rHuman = run(['doctor', '--quick'], ws);
+    assert.ok(rHuman.status === 0 || rHuman.status === 3, `${label} doctor 退出码应为 0/3，实际 ${rHuman.status}: ${rHuman.stderr}`);
+    assert.match(rHuman.stderr, /beiming setup/, `${label} doctor 应提示修复命令`);
+    assert.equal(fs.existsSync(path.join(ws, 'engine-backup')), false, `${label} doctor 不得创建 engine-backup`);
+    assert.deepEqual(snapshotTree(ws), before, `${label} doctor 不得改动做片目录`);
+
+    const rJson = run(['doctor', '--quick', '--json'], ws);
+    assert.ok(rJson.status === 0 || rJson.status === 3, `${label} doctor --json 退出码应为 0/3，实际 ${rJson.status}: ${rJson.stderr}`);
+    const parsed = JSON.parse(rJson.stdout);
+    assert.equal(parsed.schemaVersion, 1, `${label} doctor --json 应返回 C2 信封`);
+    assert.equal(parsed.exitCode, rJson.status, `${label} doctor --json 信封 exitCode 应与进程退出码一致`);
+    assert.ok(Array.isArray(parsed.checks), `${label} doctor --json 应含 checks 数组`);
+    assert.match(rJson.stderr, /beiming setup/, `${label} doctor --json stderr 应提示修复命令`);
+    assert.equal(fs.existsSync(path.join(ws, 'engine-backup')), false, `${label} doctor --json 不得创建 engine-backup`);
+    assert.deepEqual(snapshotTree(ws), before, `${label} doctor --json 不得改动做片目录`);
+  }
+
+  // `-- --help` 不是命令帮助标志：在损坏做片目录里仍应走正常检查并 fail-closed
+  const corruptWs = path.join(base, 'ws-corrupt');
+  const rDelim = run(['new', 'c', 'demo', '--', '--help'], corruptWs);
+  assert.equal(rDelim.status, 4, `-- --help 应被视为位置参数而非帮助：${rDelim.stderr}`);
 });

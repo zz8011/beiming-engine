@@ -28,9 +28,11 @@ function cleanRepo() {
   const reg = JSON.parse(fs.readFileSync(path.join(ROOT, 'routes/routes.json'), 'utf8'));
   w('routes/routes.json', `${JSON.stringify(reg, null, 2)}\n`);
   w('package.json', `${JSON.stringify({ name: 'fixture', private: true, type: 'module', scripts: { cli: 'node tools/cli.mjs', 'check:repo': 'node tools/repo-check.mjs' } }, null, 2)}\n`);
-  w(['tools', 'cli.mjs'].join('/'), "// 夹具占位：统一入口的子命令表\nexport const COMMANDS = { doctor: { file: 'x.mjs', doc: '体检' }, audio: { doc: '声音', group: { sfx: { file: 'y.mjs', doc: '音效' } } } };\n");
-  w('docs/CLI.md', '# 命令\n\n## 9. 命令清单\n\n### 9.1 `beiming` 子命令\n\n| 子命令 | 入口 |\n|---|---|\n| `beiming doctor` | `x.mjs` |\n| `beiming audio sfx` | `y.mjs` |\n\n### 9.2 npm 脚本\n\n`package.json` 的 2 个脚本：\n\n| 分组 | 数量 | 常用入口 |\n|---|---|---|\n| 1. 全部 | 2 | `cli` |\n');
+  w(['tools', 'cli.mjs'].join('/'), "// 夹具占位：统一入口的子命令表\nexport const COMMANDS = { doctor: { file: 'x.mjs', doc: '体检' }, new: { file: 'n.mjs', doc: '新建' }, audio: { doc: '声音', group: { sfx: { file: 'y.mjs', doc: '音效' } } }, check: { where: 'checkout', file: 'z.mjs', doc: '自检' } };\n");
+  w('docs/CLI.md', '# 命令\n\n## 9. 命令清单\n\n### 9.1 `beiming` 子命令\n\n| 子命令 | 入口 |\n|---|---|\n| `beiming doctor` | `x.mjs` |\n| `beiming new` | `n.mjs` |\n| `beiming audio sfx` | `y.mjs` |\n| `beiming check` | `z.mjs` |\n\n### 9.2 npm 脚本\n\n`package.json` 的 2 个脚本：\n\n| 分组 | 数量 | 常用入口 |\n|---|---|---|\n| 1. 全部 | 2 | `cli` |\n');
   w('tools/repo-check.mjs', '// 夹具占位：仓库规范检查\n');
+  // 写明了只在引擎仓库里能用的放行；已发布的段落是历史，不查
+  w('CHANGELOG.md', '# 更新日志\n\n## [Unreleased]\n\n### Added\n\n- `beiming check` 更快了（只在引擎仓库里能用）。\n\n## [1.0.0] - 2026-11-04\n\n### Added\n\n- `beiming gone` 首次发布。\n');
   for (const r of Object.values(reg.renderers)) {
     if (/\.(mjs|js)$/.test(r.entry)) w(r.entry, `// 夹具占位：${r.title}\nexport {};\n`);
     else w(`${r.entry}/page.mjs`, `// 夹具占位：${r.title}\nexport {};\n`);

@@ -55,7 +55,7 @@ export function validateLock(lock, { root = ROOT } = {}) {
 export function loadLock(file = LOCK_FILE, { root = ROOT } = {}) {
   let lock;
   try { lock = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {
-    throw new CliError('contract.fonts-lock', `读不了字体锁定清单 ${rel(file)}：${e.message}`, '它应在 fonts/fonts.lock.json：git checkout -- fonts/fonts.lock.json 恢复');
+    throw new CliError('contract.fonts-lock', `读不了字体锁定清单 ${rel(file)}：${e.message}`, '做片目录里运行 beiming setup 恢复；引擎仓库里 git checkout -- fonts/fonts.lock.json');
   }
   const p = validateLock(lock, { root });
   if (p.length) throw new CliError('contract.fonts-lock', `字体锁定清单不合格：${p.join('；')}`, '按 fonts/fonts.lock.json 开头的说明修正（新字体：OFL、带 sha256 与 https 镜像）');

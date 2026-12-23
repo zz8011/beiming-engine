@@ -205,7 +205,7 @@ export async function resolvePathtrace(options = {}) {
     throw new CliError(
       'env.pathtrace-missing',
       `未找到 D 路线光追渲染器可执行文件（版本 ${lk.version}，平台 ${platform}）`,
-      `将锁定构建放入 ${cacheDisplay}/${relBinary}，或设置环境变量 BEIMING_PT_BIN 指向 threert-render`,
+      `这个渲染程序不随引擎提供。手上有 ${lk.version} 的，放到 ${cacheDisplay}/${relBinary}，或把环境变量 BEIMING_PT_BIN 设成它的完整路径；没有就先用 A、B、C 路线`,
     );
   }
 

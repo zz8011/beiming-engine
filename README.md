@@ -51,8 +51,8 @@
 
 | 今天能用 | 还做不到 |
 |---|---|
-| `npm install -g beiming-engine-server` 装好就能体检本机、内置无头三维建模（`beiming for3d`）、拉取 B 路线预编译原生运行时并把北冥接到 agent 上 | 装包后不能新建作品工程目录，这些要检出仓库 |
-| 检出仓库后用 `beiming` 一个命令做片：四条出片路线、声音、自动质检 | B 路线需运行 `beiming install r3d` 装预编译包（或本机编译），D 路线要另备路径追踪运行时 |
+| `npm install -g beiming-engine-server` 装好就能做片：在放片子的文件夹里运行一次 `beiming setup`，四条出片路线、声音、自动质检和审片记录都用 `beiming` 一个命令 | D 路线要另备路径追踪运行时；北冥自己的模型（鲲、鹏等）是《北冥》的源码，只在仓库里有 |
+| 同一个包还能体检本机、做无头三维建模（`beiming for3d`），并把北冥接到 agent 上 | B 路线的渲染程序装包时自动拉取，拉不到要补跑一次 `beiming install r3d` |
 | agent 经 `beiming mcp connect` 的八个工具建工作区、试渲一帧、出整片 | 这条连接只接通了出片；验收、交付、审片等动作还没接上（[逐项清单](https://github.com/zz8011/beiming-engine/blob/main/beiming/api/RENDER.md)） |
 | 不用显卡就能跑的三维建模内核，本机多视角贴图绘制；全部在本机或自建 CI 上离线运行 | 不提供云端托管，也不是拖拽式的剪辑或建模软件 |
 
@@ -74,16 +74,16 @@
 
 四条路都从同一步开始：让本机有 `beiming` 命令。需要 Node.js >= 22（推荐 24，见 `.nvmrc`）和 FFmpeg >= 7（带 libx264），各平台的装法见 [docs/SETUP.md](https://github.com/zz8011/beiming-engine/blob/main/docs/SETUP.md)。
 
-只想接到 agent 上（第 1 条路），装 npm 包就够：
+接到 agent 上、做片、建模（第 1、2、3 条路），装 npm 包就够：
 
 ```sh
 npm install -g beiming-engine-server
 beiming doctor    # 只读体检：缺什么，逐条给出修复命令
 ```
 
-装包后能用的是 `beiming doctor`、`beiming capabilities`、`beiming for3d`、`beiming install r3d`、`beiming content`、`beiming mcp connect`、`beiming mcp setup` 和 `beiming plugin`；装包时 `postinstall` 会自动尝试拉取当前平台的 B 路线预编译原生运行时（失败或离线不阻断安装，可随时补跑 `beiming install r3d`）；其余命令会提示去仓库检出里用。
+装包时 `postinstall` 会自动尝试拉取当前平台的 B 路线预编译原生运行时（失败或离线不阻断安装，可随时补跑 `beiming install r3d`）。做片还要 uv 或 Python 3.12，声音和字体用。
 
-自己做片、建模、重建样片（第 2、3、4 条路）要检出仓库，另需 Python 3.12：
+改引擎、重建样片（第 4 条路）要检出仓库：
 
 ```sh
 git clone https://github.com/zz8011/beiming-engine && cd beiming-engine
@@ -113,19 +113,22 @@ beiming doctor
 ### 2. 自己用命令行做一部片
 
 ```sh
+mkdir my-films                               # 放片子的文件夹，放在哪里、叫什么都行
+cd my-films
+beiming setup                                # 只需一次：放进引擎文件，装好无头浏览器和 Python 环境
 beiming new a my-film --title 晨渡           # 从路线模版生成 films/my-film/；b、c、d 同理
-beiming fonts fetch                          # 仅 A 路线首次需要：取回锁定的字体（不进 git）
+beiming fonts fetch --only ma-shan-zheng,noto-sans-sc   # 仅 A 路线首次需要：取回模版用的两款字体（约 24 MB，不进 git）
 beiming fonts subset films/my-film           # 仅 A 路线需要：按片中文字生成子集
 beiming film build films/my-film             # 出工作版，产物在 films/my-film/out/<run-id>/
 beiming film build films/my-film --final     # 终渲并跑自动质检
 ```
 
-作品目录建在仓库的 `films/` 下，所以这条路要在仓库检出里走。B 路线第一次出片前先跑 `beiming b build-runtime` 编译原生运行时（要 Rust、Bun 和显卡驱动）；D 路线要另备路径追踪运行时并用 `BEIMING_PT_BIN` 指过去。选哪条路线看 [routes/README.md](https://github.com/zz8011/beiming-engine/blob/main/routes/README.md)，全部子命令看 `beiming --help` 和 [docs/CLI.md](https://github.com/zz8011/beiming-engine/blob/main/docs/CLI.md)。
+`films/` 里的作品归你。装了新版引擎后，第一次在这个文件夹里敲 `beiming` 会自动换上新的引擎文件，不碰 `films/`；重装、卸载也不碰。检出了仓库的，直接在仓库里从 `beiming new` 开始。B 路线用的渲染程序装包时已经拉好；在引擎仓库里也可以用 `beiming b build-runtime` 自己编译（要 Rust、Bun 和显卡驱动）。D 路线的渲染程序不随引擎提供，手上有的用 `BEIMING_PT_BIN` 指过去。选哪条路线看 [routes/README.md](https://github.com/zz8011/beiming-engine/blob/main/routes/README.md)，全部子命令看 `beiming --help` 和 [docs/CLI.md](https://github.com/zz8011/beiming-engine/blob/main/docs/CLI.md)。
 
 ### 3. 三维建模与贴图
 
 ```sh
-npm run for3d:smoke                              # 验证仓库里的三维建模内核（Rust/WASM，不用显卡）
+npm run for3d:smoke                              # 只在引擎仓库里：验证三维建模内核（Rust/WASM，不用显卡）
 beiming for3d spec                               # 看内置三维建模管线的语法说明（装包即用）
 beiming paint --help                             # 本机多视角贴图绘制
 beiming film paint-plan --help                   # 作品里的绘制计划、审批与后台执行
@@ -136,7 +139,7 @@ beiming dcc sync --help                          # 导出给 Blender / Unreal �
 
 ### 4. 看成片、重建样片
 
-作品站可在本机离线构建并预览（见 [site/CONTRACT.md](https://github.com/zz8011/beiming-engine/blob/main/site/CONTRACT.md)），工程与授权记录在[案例库](https://github.com/zz8011/beiming-engine/blob/main/cases/INDEX.md)。
+作品站可在本机离线构建并预览（见 [site/CONTRACT.md](https://github.com/zz8011/beiming-engine/blob/main/site/CONTRACT.md)），工程与授权记录在[案例库](https://github.com/zz8011/beiming-engine/blob/main/cases/INDEX.md)。下面几条命令只在引擎仓库里有：
 
 ```sh
 npm run beiming:build                                      # 重建 10 秒《北冥》样片 out/beiming.mp4（加 -- --4k 出 3840x2080）
@@ -165,7 +168,7 @@ npm run cases:restore -- style-02-watercolor --source-only # 还原一条归档�
 
 不靠碰运气的生成结果，只靠可校验的工程约束：
 
-- **只认帧号**：影片代码不读墙钟，随机数使用固定种子，任何一帧都能单独重渲或多路并行；多路分段出片前用 `npm run determinism -- films/my-film --seams --workers 4` 核对接缝。
+- **只认帧号**：影片代码不读墙钟，随机数使用固定种子，任何一帧都能单独重渲或多路并行；多路分段出片前，在引擎仓库里可以用 `npm run determinism -- films/my-film --seams --workers 4` 核对接缝。
 - **一份作品描述**：镜头与事件一律整数帧，作品描述是唯一的时间来源（[engine/production](https://github.com/zz8011/beiming-engine/blob/main/engine/production/README.md)）。
 - **自动质检**：出片链末尾自动核对帧数、尺寸、音轨、解码与页面文字（[判据](https://github.com/zz8011/beiming-engine/blob/main/docs/quality/QA-GATE.md)）。
 - **画面基线**：改动共享画面须与登记的基准帧逐像素比对，有意变更须人工审批（[规则](https://github.com/zz8011/beiming-engine/blob/main/docs/style-baselines/POLICY.md)）。
@@ -223,7 +226,7 @@ npm run comp:scan        # 扫描凭据、本机路径与许可边界
 ## 权利与许可
 
 - 仓库自有代码以 [MIT](LICENSE) 发布。第三方代码、字体与采样的来源和许可逐项列在 [THIRD-PARTY.md](THIRD-PARTY.md)。
-- 北冥原生 · BNE 的原生运行时源码位于仓内 `packages/r3d/`（`beiming-r3d`），经 `beiming b build-runtime` 构建到仓外缓存目录并由 `R3D_BIN` 指向，编译产物不提交进 git（见 [REUSE.toml](https://github.com/zz8011/beiming-engine/blob/main/REUSE.toml)、[D21](https://github.com/zz8011/beiming-engine/blob/main/docs/DECISIONS.md#D21) 与 [docs/rights/fsl-boundary.md](https://github.com/zz8011/beiming-engine/blob/main/docs/rights/fsl-boundary.md)）。
+- 北冥原生 · BNE 的原生运行时源码位于仓内 `packages/r3d/`（`beiming-r3d`），在引擎仓库里经 `beiming b build-runtime` 构建到仓外缓存目录并由 `R3D_BIN` 指向，编译产物不提交进 git（见 [REUSE.toml](https://github.com/zz8011/beiming-engine/blob/main/REUSE.toml)、[D21](https://github.com/zz8011/beiming-engine/blob/main/docs/DECISIONS.md#D21) 与 [docs/rights/fsl-boundary.md](https://github.com/zz8011/beiming-engine/blob/main/docs/rights/fsl-boundary.md)）。
 - 仓内 3D 建模子包 `packages/for3d/` 的许可边界与构建说明见 [packages/for3d/README.md](https://github.com/zz8011/beiming-engine/blob/main/packages/for3d/README.md) 与 [REUSE.toml](https://github.com/zz8011/beiming-engine/blob/main/REUSE.toml)。
 - 北冥光追 · 物理路径追踪调用第三方开源路径追踪运行时 ThreeRT（meshy-dev/ThreeRT，MIT），运行包不随仓库分发。新系统核心帧源的路径追踪内核派生自 ThreeRT（MIT，版权归 Meshy LLC）与 Blender Cycles（BSD-3-Clause 与 Apache-2.0，版权归各文件头注明的作者）。
 - 《北冥》样片登记的图像素材只有 13 张底板（AI 生成后人工整理，来源见 [assets/plates/plates.json](https://github.com/zz8011/beiming-engine/blob/main/assets/plates/plates.json)），配乐采用 CC0 采样乐器代码编排（见 [audio/CREDITS](https://github.com/zz8011/beiming-engine/blob/main/audio/CREDITS)）；含 AI 生成内容的作品按 [docs/rights/aigc.md](https://github.com/zz8011/beiming-engine/blob/main/docs/rights/aigc.md) 标识。

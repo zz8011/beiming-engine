@@ -290,9 +290,8 @@ test('golden / smoke 像素与出片路径静态不变量：任一可直达或�
   }
 });
 
-test('文件级 TIA 对 core/foundation 与 core/backends 精确判定 golden/smoke：非出片链路 5 个独立文件在 --tia 下不触发，出片链路文件双模式均触发', () => {
+test('文件级 TIA 对 core/foundation 与 core/backends 精确判定 golden/smoke：非出片链路 4 个独立文件在 --tia 下不触发，出片链路文件双模式均触发', () => {
   const nonRenderFiles = [
-    'core/foundation/atomic-fs.mjs',
     'core/foundation/index.mjs',
     'core/foundation/repro.mjs',
     'core/foundation/sqlite-runtime.mjs',
