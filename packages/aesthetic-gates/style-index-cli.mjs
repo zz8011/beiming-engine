@@ -2,30 +2,20 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-
 export const STYLE_INDEX_EXIT_CODES = {
-  E_EXCLUDED_THIRD_PARTY_ASSET: 'E_EXCLUDED_THIRD_PARTY_ASSET',
-  E_EXTERNAL_VIDEO_PACK_FORBIDDEN: 'E_EXTERNAL_VIDEO_PACK_FORBIDDEN',
-  E_NOT_FOUND: 'E_NOT_FOUND',
-  E_TARGET_EXISTS: 'E_TARGET_EXISTS',
-  E_SYMLINK_FORBIDDEN: 'E_SYMLINK_FORBIDDEN',
-  E_PATH_ESCAPE: 'E_PATH_ESCAPE',
-  E_SHA256_MISMATCH: 'E_SHA256_MISMATCH',
-  E_INVALID_CATALOG: 'E_INVALID_CATALOG',
+  E_EXCLUDED_THIRD_PARTY_ASSET: 'E_EXCLUDED_THIRD_PARTY_ASSET', E_EXTERNAL_VIDEO_PACK_FORBIDDEN: 'E_EXTERNAL_VIDEO_PACK_FORBIDDEN', E_NOT_FOUND: 'E_NOT_FOUND',
+  E_TARGET_EXISTS: 'E_TARGET_EXISTS', E_SYMLINK_FORBIDDEN: 'E_SYMLINK_FORBIDDEN', E_PATH_ESCAPE: 'E_PATH_ESCAPE',
+  E_SHA256_MISMATCH: 'E_SHA256_MISMATCH', E_UNLISTED_FILE_FORBIDDEN: 'E_UNLISTED_FILE_FORBIDDEN', E_INVALID_CATALOG: 'E_INVALID_CATALOG',
 };
 const EXCLUDED_RE = /openai|sora|apple[-_ ]?keynote/i;
 const WHITELIST = new Set(['.py', '.mjs', '.js', '.glsl', '.wgsl', '.cpp', '.hpp', '.h', '.sh', '.json', '.md', '.webp']);
 const SKIP_DIRS = new Set(['scratch', 'clips', '__pycache__']);
-
 const die = (code, message) => { const e = new Error(`${code}: ${message}`); e.code = code; throw e; };
-
 function loadCatalog(catalog) {
-  const cat = typeof catalog === 'string'
-    ? JSON.parse(catalog === '-' ? readFileSync(0, 'utf8') : readFileSync(catalog, 'utf8'))
-    : catalog;
+  const cat = typeof catalog === 'string' ? JSON.parse(catalog === '-' ? readFileSync(0, 'utf8') : readFileSync(catalog, 'utf8')) : catalog;
   if (!cat || !Array.isArray(cat.styles)) die(STYLE_INDEX_EXIT_CODES.E_INVALID_CATALOG, 'catalog must be { styles: [...] }');
   return cat;
 }
@@ -35,16 +25,11 @@ function guardStyle(s, srcLabel) {
   const blob = `${s.id ?? ''} ${s.name ?? ''} ${s.source_dir ?? ''} ${srcLabel ?? ''}`;
   if (s.excluded_third_party === true || EXCLUDED_RE.test(blob)) die(STYLE_INDEX_EXIT_CODES.E_EXCLUDED_THIRD_PARTY_ASSET, `excluded third-party asset: ${s.id}`);
   if (Number.isFinite(s.external_video_pack_bytes) && s.external_video_pack_bytes > 0) die(STYLE_INDEX_EXIT_CODES.E_EXTERNAL_VIDEO_PACK_FORBIDDEN, `external video pack declared: ${s.id}`);
-  for (const k of ['download_url', 'video_pack_url', 'external_pack_url']) {
-    if (typeof s[k] === 'string' && /^https?:\/\//.test(s[k])) die(STYLE_INDEX_EXIT_CODES.E_EXTERNAL_VIDEO_PACK_FORBIDDEN, `remote download url declared: ${s.id}`);
-  }
-  for (const key of Object.keys(s)) {
-    if (key === '__proto__' || key === 'constructor' || key === 'prototype') die(STYLE_INDEX_EXIT_CODES.E_INVALID_CATALOG, `prototype pollution key: ${key}`);
-  }
+  for (const k of ['download_url', 'video_pack_url', 'external_pack_url']) if (typeof s[k] === 'string' && /^https?:\/\//.test(s[k])) die(STYLE_INDEX_EXIT_CODES.E_EXTERNAL_VIDEO_PACK_FORBIDDEN, `remote download url declared: ${s.id}`);
+  for (const key of Object.keys(s)) if (key === '__proto__' || key === 'constructor' || key === 'prototype') die(STYLE_INDEX_EXIT_CODES.E_INVALID_CATALOG, `prototype pollution key: ${key}`);
   return s;
 }
 const tokenize = (q) => String(q ?? '').toLowerCase().split(/[\s\p{P}]+/u).filter(Boolean);
-
 // ---- find：Top-3 硬上限 + 相对阈值 ----
 export function findStyles(catalog, opts = {}) {
   const cat = loadCatalog(catalog);
@@ -74,7 +59,6 @@ export function findStyles(catalog, opts = {}) {
   if (top.length === 0) return [];
   return top.filter((t, i) => i === 0 || t.score >= 0.38 * top[0].score).map(t => ({ id: t.style.id, name: t.style.name, score: Number(t.score.toFixed(4)), facets: t.style.facets ?? null }));
 }
-
 // ---- show：严格单条风格卡片 ----
 export function showStyle(catalog, id) {
   const cat = loadCatalog(catalog);
@@ -83,13 +67,11 @@ export function showStyle(catalog, id) {
   guardStyle(s);
   return { ...s };
 }
-
 // ---- code：4 字段最小编辑面 ----
 export function codeMapStyle(catalog, id) {
   const s = showStyle(catalog, id);
   return { id: s.id, entry_point: s.entry_point ?? null, shared: s.shared ?? null, keep: s.keep ?? null, change: s.change ?? null };
 }
-
 // ---- extract：只读源 + SHA-256 + 白名单 + 原子落盘 + 失败回滚 ----
 const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex');
 function* walk(dir) {
@@ -110,6 +92,16 @@ export function extractStyle(catalog, id, targetDir, opts = {}) {
   if (srcRaw.split(/[\\/]+/).includes('..')) die(STYLE_INDEX_EXIT_CODES.E_PATH_ESCAPE, `source_dir escapes: ${srcRaw}`);
   // 遍历前用 lstatSync（不跟随链接）检查 source_dir 自身，symlink 一律拒收
   if (lstatSync(src, { throwIfNoEntry: false })?.isSymbolicLink()) die(STYLE_INDEX_EXIT_CODES.E_SYMLINK_FORBIDDEN, `symlink forbidden: ${src}`);
+  // 若给定 allowedBaseDir：realpath containment 防逃逸 + 逐级祖先 lstat 检查（止于 base 的 realpath）
+  if (opts.allowedBaseDir) {
+    const baseReal = realpathSync(resolve(opts.allowedBaseDir));
+    const srcReal = realpathSync(src, { throwIfNoEntry: false });
+    if (!srcReal || !srcReal.startsWith(baseReal + sep)) die(STYLE_INDEX_EXIT_CODES.E_PATH_ESCAPE, `source_dir escapes allowedBaseDir: ${srcRaw}`);
+    for (let d = src; ; d = dirname(d)) {
+      if (lstatSync(d).isSymbolicLink()) die(STYLE_INDEX_EXIT_CODES.E_SYMLINK_FORBIDDEN, `symlink forbidden: ${d}`);
+      if (realpathSync(d) === baseReal || dirname(d) === d) break;
+    }
+  }
   const tgt = resolve(targetDir);
   if (lstatSync(tgt, { throwIfNoEntry: false })) die(STYLE_INDEX_EXIT_CODES.E_TARGET_EXISTS, `target already exists: ${targetDir}`);
   if (!statSync(src, { throwIfNoEntry: false })?.isDirectory()) die(STYLE_INDEX_EXIT_CODES.E_NOT_FOUND, `source_dir missing: ${srcRaw}`);
@@ -120,8 +112,8 @@ export function extractStyle(catalog, id, targetDir, opts = {}) {
     mkdirSync(tmp, { recursive: true });
     for (const p of walk(src)) {
       if (!WHITELIST.has(basename(p).slice(basename(p).lastIndexOf('.')))) continue;
-      const rel = p.slice(src.length).replace(/^[/\\]+/, '');
-      if (rel.split(/[\\/]+/).includes('..')) die(STYLE_INDEX_EXIT_CODES.E_PATH_ESCAPE, `relative escape: ${rel}`);
+      const rel = p.slice(src.length).replace(/^[/\\]+/, '').split(/[\\/]+/).join('/'); // POSIX 键，Windows/POSIX 一致
+      if (rel.split('/').includes('..')) die(STYLE_INDEX_EXIT_CODES.E_PATH_ESCAPE, `relative escape: ${rel}`);
       const dst = join(tmp, rel);
       mkdirSync(dirname(dst), { recursive: true });
       copyFileSync(p, dst);
@@ -129,11 +121,10 @@ export function extractStyle(catalog, id, targetDir, opts = {}) {
     }
     if (copied.length === 0) die(STYLE_INDEX_EXIT_CODES.E_NOT_FOUND, `no whitelisted files under ${srcRaw}`);
     if (manifest) {
+      for (const c of copied) if (!Object.hasOwn(manifest, c.rel)) die(STYLE_INDEX_EXIT_CODES.E_UNLISTED_FILE_FORBIDDEN, `file not in file_sha256 manifest: ${c.rel}`);
       for (const [rel, want] of Object.entries(manifest)) {
         const entry = copied.find(c => c.rel === rel);
-        if (!entry) die(STYLE_INDEX_EXIT_CODES.E_SHA256_MISMATCH, `manifest file missing in copy: ${rel}`);
-        const got = sha256(entry.dst);
-        if (got !== want) die(STYLE_INDEX_EXIT_CODES.E_SHA256_MISMATCH, `sha256 mismatch: ${rel}`);
+        if (!entry || sha256(entry.dst) !== want) die(STYLE_INDEX_EXIT_CODES.E_SHA256_MISMATCH, `sha256 mismatch or missing in copy: ${rel}`);
       }
     }
     if (typeof opts.beforeRename === 'function') opts.beforeRename(); // 测试注入：模拟半途出错
@@ -143,7 +134,6 @@ export function extractStyle(catalog, id, targetDir, opts = {}) {
     rmSync(tmp, { recursive: true, force: true }); // 失败回滚：临时目录零残留
   }
 }
-
 // ---- 独立 CLI：先解析 flags 与参数值，剩余位置参数才作为 query ----
 const FLAG_VALUE = new Set(['--catalog', '--query', '--limit', '--facets']);
 export function runCli(argv) {

@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -46,8 +47,8 @@ const dynReport = (over = {}, exOver = {}, riOver = {}) => ({
     owner_preserved_qualities: [{ quality: 'palette', preserved: true }], track_regression_detected: false,
   },
   dimension_verdicts: {
-    story: { verdict: 'KEEP' }, photography: { verdict: 'KEEP' }, performance: { verdict: 'KEEP' },
-    sound: { verdict: 'KEEP' }, exact_export: { verdict: 'KEEP' },
+    story: { verdict: 'PASS' }, photography: { verdict: 'PASS' }, performance: { verdict: 'PASS' },
+    sound: { verdict: 'PASS' }, exact_export: { verdict: 'PASS' },
   },
   strongest_objection: null,
   final_verdict: 'KEEP',
@@ -282,6 +283,124 @@ test('regression: CLI 在含空格路径与 flags 优先解析下可运行', () 
     assert.equal(showOut.status, 0, showOut.stderr);
     ok();
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---------- R2 Cycle-1 盲审 P1 闭合：8 条阻塞项必红/必过回归 + 10/10 反事实变异击杀 ----------
+test('R2: P1-1 未知键注入（顶层 + 嵌套）必红，维度严格白名单', () => {
+  const t = dynReport(); t.hpsv3_score = 0.9;
+  assert.equal(validateAvReviewGateReport(t).valid, false);
+  const n = dynReport(); n.stage_b_dynamic_sweeps.videoscore2 = 0.8;
+  assert.equal(validateAvReviewGateReport(n).valid, false);
+  const d = dynReport(); d.dimension_verdicts.sound = { verdict: 'FAIL' };
+  assert.equal(validateAvReviewGateReport(d).valid, false);
+  const extra = dynReport(); extra.dimension_verdicts.extra_dim = { verdict: 'PASS' };
+  assert.equal(validateAvReviewGateReport(extra).valid, false);
+  ok();
+});
+test('R2: P1-2 KEEP 放行逃逸必红（全 N/A / true_peak 缺失 / 短帧 / 全骨骼豁免）', () => {
+  const na = dynReport();
+  for (const k of Object.keys(na.stage_b_dynamic_sweeps)) na.stage_b_dynamic_sweeps[k] = { status: 'N/A', evidence: 'x' };
+  assert.equal(validateAvReviewGateReport(na).valid, false);
+  const np = dynReport({}, { true_peak_dbtp: null });
+  assert.equal(validateAvReviewGateReport(np).valid, false);
+  assert.equal(detectCadenceMismatch({ masterFps: 24, frames: [{}] }).status, 'FAIL');
+  assert.equal(detectCadenceMismatch({ masterFps: 24, frames: null }).status, 'FAIL');
+  const allExempt = detectRigidBoneDrift({ restLengths: { a: 1, b: 2 }, frames: [{ index: 0, bones: { a: 1, b: 2 } }], allowedSquashStretchBones: ['a', 'b'] });
+  assert.equal(allExempt.status, 'FAIL');
+  ok();
+});
+test('R2: P1-3 CLI --expected-sha256 空串/缺值必红（非零退出）', () => {
+  const rep = JSON.stringify(dynReport());
+  assert.notEqual(cli('motion-av-gate.mjs', ['validate-report', '-', '--expected-sha256', ''], rep).status, 0);
+  assert.notEqual(cli('motion-av-gate.mjs', ['validate-report', '-', '--expected-sha256'], rep).status, 0);
+  assert.equal(cli('motion-av-gate.mjs', ['validate-report', '-', '--expected-sha256', SHA], rep).status, 0);
+  ok();
+});
+test('R2: P1-4 严格数值守卫（Number(null) 攻击 / 缺基线 / 空 before）必红', () => {
+  const nullAtk = compareTracks({ target: { 0: 0, 1: 0 }, before: { 0: 0, 1: 0 }, after: { 0: 0, 1: null } });
+  assert.equal(nullAtk.status, 'FAIL');
+  assert.equal(nullAtk.track_regression_detected, true);
+  const missingBefore = compareTracks({ target: { 0: 0, 1: 0 }, before: { 0: 0 }, after: { 0: 0, 1: 0 }, decisiveFrames: [1] });
+  assert.equal(missingBefore.status, 'FAIL');
+  assert.ok(missingBefore.unpaired.includes(1));
+  assert.equal(compareTracks({ target: { 0: 0 }, before: {}, after: { 0: 0 } }).status, 'FAIL');
+  ok();
+});
+test('R2: P1-5 extractStyle 祖先 symlink 越界 + 清单外注入文件必红，POSIX 子目录键必过', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'style-r2-'));
+  try {
+    const base = join(dir, 'base'); mkdirSync(base);
+    const realSrc = join(dir, 'outside'); mkdirSync(realSrc);
+    writeFileSync(join(realSrc, 'a.mjs'), 'export const a = 1;');
+    const linkInBase = join(base, 'link'); symlinkSync(realSrc, linkInBase, 'dir');
+    assert.throws(() => extractStyle({ styles: [{ id: 's1', source_dir: linkInBase }] }, 's1', join(dir, 'out1'), { allowedBaseDir: base }),
+      (e) => e.code === STYLE_INDEX_EXIT_CODES.E_SYMLINK_FORBIDDEN);
+    // 直接 realpath 逃逸（无 symlink 分量但落在 base 外）→ E_PATH_ESCAPE
+    assert.throws(() => extractStyle({ styles: [{ id: 's1', source_dir: realSrc }] }, 's1', join(dir, 'out2'), { allowedBaseDir: base }),
+      (e) => e.code === STYLE_INDEX_EXIT_CODES.E_PATH_ESCAPE);
+    // 清单外注入文件必红 + 回滚零残留
+    const srcDir = join(base, 'src'); mkdirSync(srcDir);
+    writeFileSync(join(srcDir, 'a.mjs'), 'export const a = 1;');
+    writeFileSync(join(srcDir, 'injected.mjs'), 'export const evil = 1;');
+    const sha = (p) => createHash('sha256').update(readFileSync(p)).digest('hex');
+    const manifest = { 'a.mjs': sha(join(srcDir, 'a.mjs')) };
+    assert.throws(() => extractStyle({ styles: [{ id: 's1', source_dir: srcDir, file_sha256: manifest }] }, 's1', join(dir, 'out3')),
+      (e) => e.code === STYLE_INDEX_EXIT_CODES.E_UNLISTED_FILE_FORBIDDEN);
+    assert.equal(existsSync(join(dir, 'out3')), false);
+    // 子目录 manifest 键用 POSIX '/' 命中（源为父目录，文件在子目录中）
+    const src2 = join(base, 'src2'); mkdirSync(src2);
+    const sub2 = join(src2, 'sub'); mkdirSync(sub2);
+    writeFileSync(join(sub2, 'b.mjs'), 'export const b = 1;');
+    const manifest2 = { 'sub/b.mjs': sha(join(sub2, 'b.mjs')) };
+    const ex = extractStyle({ styles: [{ id: 's1', source_dir: src2, file_sha256: manifest2 }] }, 's1', join(dir, 'out4'));
+    assert.equal(ex.files, 1);
+    ok();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+test('R2: P1-6 非安全整数帧号与超大跨度秒级拒收', () => {
+  const t0 = Date.now();
+  const unsafe = compareTracks({ target: { 9007199254740992: 0, 9007199254740994: 0 }, before: { 9007199254740992: 0, 9007199254740994: 0 }, after: { 9007199254740992: 0, 9007199254740994: 0 } });
+  assert.equal(unsafe.status, 'FAIL');
+  const span = compareTracks({ target: { 0: 0, 200000: 0 }, before: { 0: 0, 200000: 0 }, after: { 0: 0, 200000: 0 } });
+  assert.equal(span.status, 'FAIL');
+  assert.equal(span.error_code, 'E_SPAN_EXCEEDED');
+  assert.ok(Date.now() - t0 < 2000, 'must fail closed fast, not hang');
+  ok();
+});
+test('R2: P1-7 合法 REVISE 失败报告双放行（JS 校验器），KEEP 含不达标项双必红', () => {
+  const revise = dynReport({ final_verdict: 'REVISE' }, { true_peak_dbtp: 0 });
+  revise.approved_shot_protection.prior_snapshot_saved = false;
+  revise.approved_shot_protection.track_regression_detected = true;
+  revise.approved_shot_protection.owner_preserved_qualities[0].preserved = false;
+  assert.equal(validateAvReviewGateReport(revise).valid, true);
+  const keepBad = dynReport({}, { true_peak_dbtp: 0 });
+  assert.equal(validateAvReviewGateReport(keepBad).valid, false);
+  ok();
+});
+test('R2: P1-8 10/10 门禁反事实变异击杀自检', () => {
+  const kills = [];
+  const k = (name, cond) => { assert.ok(cond, `mutation kill: ${name}`); kills.push(name); };
+  k('M1 bone drift 1.00% PASS vs 1.01% FAIL', detectRigidBoneDrift({ restLengths: { b: 100 }, frames: [{ index: 0, bones: { b: 101.0 } }] }).status === 'PASS' && detectRigidBoneDrift({ restLengths: { b: 100 }, frames: [{ index: 0, bones: { b: 101.01 } }] }).status === 'FAIL');
+  const m2 = compareTracks({ target: { 0: 0, 1: 1, 2: 2 }, before: { 0: 0, 1: 3, 2: 3 }, after: { 0: 0, 1: 1, 2: 5 } });
+  k('M2 median improves but single-frame regression FAIL', m2.median_abs < m2.before_median_abs && m2.track_regression_detected === true);
+  k('M3 silent_downgrade true 必红', validateAvReviewGateReport(dynReport({}, {}, { silent_downgrade: true })).valid === false);
+  k('M4 audio_received false (audio_streams>0) KEEP 必红', validateAvReviewGateReport(dynReport({}, {}, { audio_received: false })).valid === false);
+  k('M5 true_peak -0.5 / 0 / null KEEP 必红', [-0.5, 0, null].every(tp => validateAvReviewGateReport(dynReport({}, { true_peak_dbtp: tp })).valid === false));
+  k('M6 E_PROJECTED_LEAP 必红', detectCadenceMismatch({ masterFps: 24, frames: [{ index: 0, poseHash: 'a' }, { index: 1, poseHash: 'b', screenJumpPx: 500 }] }).status === 'FAIL');
+  const m7 = dynReport(); m7.stage_b_dynamic_sweeps.foot_sliding = { status: 'FAIL', evidence: 'slide' };
+  const m7b = dynReport(); for (const key of Object.keys(m7b.stage_b_dynamic_sweeps)) m7b.stage_b_dynamic_sweeps[key] = { status: 'N/A', evidence: 'x' };
+  k('M7 stage_b FAIL / 全 N/A KEEP 必红', validateAvReviewGateReport(m7).valid === false && validateAvReviewGateReport(m7b).valid === false);
+  const m8 = dynReport(); m8.dimension_verdicts.sound = { verdict: 'REVISE' };
+  const m8b = dynReport(); m8b.dimension_verdicts.photography = { verdict: 'UNVERIFIED' };
+  k('M8 dimension REVISE/UNVERIFIED/FAIL KEEP 必红', [m8, m8b].every(r => validateAvReviewGateReport(r).valid === false) && validateAvReviewGateReport(dynReport({}, {}, {}), ).valid === true);
+  const m9 = dynReport({ strongest_objection: { timestamp_s: 1, dimension: 'sound', severity: 'P0', description: 'boom' } });
+  const m9b = dynReport({ strongest_objection: { timestamp_s: 1, dimension: 'sound', severity: 'P1', description: 'boom' } });
+  k('M9 strongest_objection P0/P1 KEEP 必红', validateAvReviewGateReport(m9).valid === false && validateAvReviewGateReport(m9b).valid === false);
+  const m10 = dynReport(); m10.stage_b_dynamic_sweeps.hand_key_contact_and_rig.max_bone_drift_pct = 1.01;
+  k('M10 report max_bone_drift_pct 1.01 KEEP 必红', validateAvReviewGateReport(m10).valid === false);
+  assert.equal(kills.length, 10);
+  console.log(`mutation_kills=${kills.length}/10: ${kills.join(' | ')}`);
+  ok();
 });
 
 // ---------- 统计 ----------

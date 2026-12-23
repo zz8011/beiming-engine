@@ -31,7 +31,7 @@
         "resolution": { "type": "string", "minLength": 3 },
         "audio_streams": { "type": "integer", "minimum": 0 },
         "lufs_integrated": { "type": "number" },
-        "true_peak_dbtp": { "type": ["number", "null"], "maximum": -1.0 },
+        "true_peak_dbtp": { "type": ["number", "null"] },
         "inspected_ranges": {
           "type": "array",
           "minItems": 1,
@@ -87,8 +87,8 @@
       "additionalProperties": false,
       "required": ["prior_snapshot_saved", "adjoining_joins_checked", "neighbor_approved_shots_checked", "owner_preserved_qualities", "track_regression_detected"],
       "properties": {
-        "prior_snapshot_saved": { "const": true },
-        "adjoining_joins_checked": { "const": true },
+        "prior_snapshot_saved": { "type": "boolean" },
+        "adjoining_joins_checked": { "type": "boolean" },
         "neighbor_approved_shots_checked": { "type": "array", "items": { "type": "string" } },
         "owner_preserved_qualities": {
           "type": "array",
@@ -98,11 +98,11 @@
             "required": ["quality", "preserved"],
             "properties": {
               "quality": { "type": "string" },
-              "preserved": { "const": true }
+              "preserved": { "type": "boolean" }
             }
           }
         },
-        "track_regression_detected": { "const": false }
+        "track_regression_detected": { "type": "boolean" }
       }
     },
     "dimension_verdicts": {
@@ -130,6 +130,32 @@
     },
     "final_verdict": { "enum": ["KEEP", "REVISE", "RETHINK", "UNVERIFIED"] }
   },
+  "allOf": [
+    {
+      "if": { "properties": { "final_verdict": { "const": "KEEP" } }, "required": ["final_verdict"] },
+      "then": {
+        "properties": {
+          "exact_export": {
+            "properties": {
+              "true_peak_dbtp": { "type": "number", "maximum": -1.0 }
+            }
+          },
+          "approved_shot_protection": {
+            "properties": {
+              "prior_snapshot_saved": { "const": true },
+              "adjoining_joins_checked": { "const": true },
+              "track_regression_detected": { "const": false },
+              "owner_preserved_qualities": {
+                "items": {
+                  "properties": { "preserved": { "const": true } }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
   "$defs": {
     "sweep": {
       "type": "object",
