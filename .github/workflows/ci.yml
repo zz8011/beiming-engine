@@ -171,6 +171,8 @@ jobs:
       run_render: ${{ steps.classify.outputs.run_render }}
       run_windows: ${{ steps.classify.outputs.run_windows }}
       run_env_smoke: ${{ steps.classify.outputs.run_env_smoke }}
+      run_env_smoke_macos: ${{ steps.classify.outputs.run_env_smoke_macos }}
+      env_smoke_macos_reason: ${{ steps.classify.outputs.env_smoke_macos_reason }}
       run_rust: ${{ steps.classify.outputs.run_rust }}
       is_draft: ${{ steps.classify.outputs.is_draft }}
       plan: ${{ steps.classify.outputs.plan }}
@@ -297,14 +299,16 @@ jobs:
           set -euo pipefail
           # 仓库变量 CI_FULL_ONLY 恰为字符串 "true"：不分流且不延后 Draft 的回滚开关
           if [ "$EVENT_NAME" != "pull_request" ] || [ -n "$FROM_CALL" ] || [ -z "$BASE_SHA" ] || [ -z "$HEAD_SHA" ] || [ "$CI_FULL_ONLY" = "true" ]; then
-            node tests/ci/ci-filter.mjs --full --render-runner "$RENDER_RUNNER_MODE" >> "$GITHUB_OUTPUT"
+            full_flags=()
+            if [ "$CI_FULL_ONLY" = "true" ]; then full_flags+=(--ci-full-only); fi
+            node tests/ci/ci-filter.mjs --full "${full_flags[@]}" --event "$EVENT_NAME" --render-runner "$RENDER_RUNNER_MODE" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           draft_flag=()
           if [ "$PR_DRAFT" = "true" ]; then
             draft_flag+=(--draft)
           fi
-          git diff -z --name-only --no-renames "$BASE_SHA...$HEAD_SHA" | node tests/ci/ci-filter.mjs --null --tree-ref HEAD --tia "${draft_flag[@]}" --render-runner "$RENDER_RUNNER_MODE" >> "$GITHUB_OUTPUT"
+          git diff -z --name-only --no-renames "$BASE_SHA...$HEAD_SHA" | node tests/ci/ci-filter.mjs --null --tree-ref HEAD --tia "${draft_flag[@]}" --event "$EVENT_NAME" --render-runner "$RENDER_RUNNER_MODE" >> "$GITHUB_OUTPUT"
 
   # 北冥：Rust 光追内核（beiming/sources/core/path）的强阻断：编译检查与库测试都必须过，没有任何 continue-on-error。
   # 工具链由仓内 rust-toolchain.toml 固定（rustup 进了目录就照它装），不在这里另钉版本。
@@ -1269,19 +1273,14 @@ jobs:
     needs: filter
     if: needs.filter.outputs.run_env_smoke == 'true' && needs.filter.outputs.is_draft != 'true'
     # macos-26 保持任务名与产物名不变（对齐 env-smoke 汇总门 EXPECTED_LEGS）；默认 GitHub 托管 GA ["macos-15"]（vars.HOSTED_MACOS_RUNNER 仅接受白名单 macos-15/macos-26 零代码回切，非法值 fail-closed），
-    # 仅当 ENABLE_ISOLATED_MACOS_CI_RUNNER="true" 且来源可信时由 filter.outputs.macos_runs_on 路由至隔离自托管运行器
-    runs-on: ${{ fromJSON(matrix.runs_on) }}
+    # 仅当 ENABLE_ISOLATED_MACOS_CI_RUNNER="true" 且来源可信时由 filter.outputs.macos_runs_on 路由至隔离自托管运行器；
+    # 仅直接 pull_request（非 workflow_call 且非 CI_FULL_ONLY=true）且 filter.outputs.run_env_smoke_macos == 'false' 时精准跳过 macos-26，Linux/Windows 两腿始终执行（fail-closed）
+    runs-on: ${{ matrix.os == 'macos-26' && fromJSON(needs.filter.outputs.macos_runs_on || '["macos-15"]') || (matrix.os == 'windows-2025' && fromJSON('["windows-2025"]') || fromJSON('["ubuntu-24.04"]')) }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            runs_on: '["ubuntu-24.04"]'
-          - os: macos-26
-            runs_on: ${{ needs.filter.outputs.macos_runs_on || '["macos-15"]' }}
-          - os: windows-2025
-            runs_on: '["windows-2025"]'
+        include: ${{ github.event_name == 'pull_request' && toJSON(inputs.from_call) == 'null' && vars.CI_FULL_ONLY != 'true' && needs.filter.outputs.run_env_smoke_macos == 'false' && fromJSON('[{"os":"ubuntu-24.04"},{"os":"windows-2025"}]') || fromJSON('[{"os":"ubuntu-24.04"},{"os":"macos-26"},{"os":"windows-2025"}]') }}
     defaults:
       run:
         shell: bash
@@ -1430,11 +1429,16 @@ jobs:
         run: |
           echo "::error::工作流已取消，env-smoke 汇总门不得通过"
           exit 1
-      - name: env-smoke 三平台都要通过（纯文档/作品站或未触及环境/依赖的可分流 PR 按 run_env_smoke=false 跳过时放行；任一路取消必拒）
+      - name: env-smoke 三平台都要通过（纯文档/作品站或未触及环境/依赖的可分流 PR 按 run_env_smoke=false 跳过整矩阵；仅未触及 macOS 敏感路径的直接 PR 按 run_env_smoke_macos=false 精准跳过 macos-26 并强制核验 Linux/Windows；任一路取消必拒）
         if: always() && !cancelled()
         env:
           FILTER_RESULT: ${{ needs.filter.result }}
           RUN_ENV_SMOKE: ${{ needs.filter.outputs.run_env_smoke }}
+          RUN_ENV_SMOKE_MACOS: ${{ needs.filter.outputs.run_env_smoke_macos }}
+          ENV_SMOKE_MACOS_REASON: ${{ needs.filter.outputs.env_smoke_macos_reason }}
+          EVENT_NAME: ${{ github.event_name }}
+          FROM_CALL: ${{ inputs.from_call }}
+          CI_FULL_ONLY: ${{ vars.CI_FULL_ONLY }}
           IS_DRAFT: ${{ needs.filter.outputs.is_draft }}
           ENV_RESULT: ${{ needs.env-smoke-matrix.result }}
           NEEDS_RESULTS: ${{ toJson(needs.*.result) }}
@@ -1446,7 +1450,7 @@ jobs:
             env-smoke (windows-2025)
         run: |
           set -euo pipefail
-          echo "filter: $FILTER_RESULT, run_env_smoke: $RUN_ENV_SMOKE, is_draft: $IS_DRAFT, env-smoke-matrix: $ENV_RESULT"
+          echo "event: ${EVENT_NAME:-unknown}, filter: $FILTER_RESULT, run_env_smoke: $RUN_ENV_SMOKE, run_env_smoke_macos: ${RUN_ENV_SMOKE_MACOS:-}, is_draft: $IS_DRAFT, env-smoke-matrix: $ENV_RESULT"
           case "${NEEDS_RESULTS:-}" in
             *cancelled*|*failure*) echo "::error::上游依赖存在 cancelled 或 failure（$NEEDS_RESULTS）"; exit 1 ;;
           esac
@@ -1460,6 +1464,25 @@ jobs:
             exit 1
           fi
           test "$ENV_RESULT" = success
+          if [ "${RUN_ENV_SMOKE_MACOS:-}" = false ]; then
+            if [ "${EVENT_NAME:-}" != "pull_request" ] && [ "${EVENT_NAME:-}" != "pull_request_target" ]; then
+              echo "::error::非 PR 触发事件（${EVENT_NAME:-unknown}）禁止跳过 env-smoke (macos-26)（fail-closed 拒绝放行）"
+              exit 1
+            fi
+            if [ -n "${FROM_CALL:-}" ] || [ "${CI_FULL_ONLY:-}" = "true" ]; then
+              echo "::error::workflow_call 或 CI_FULL_ONLY=true 禁止跳过 env-smoke (macos-26)（fail-closed 拒绝放行）"
+              exit 1
+            fi
+            if [ -z "${ENV_SMOKE_MACOS_REASON:-}" ]; then
+              echo "::error::run_env_smoke_macos=false 但缺少跳过原因 ENV_SMOKE_MACOS_REASON（fail-closed 拒绝放行）"
+              exit 1
+            fi
+            echo "触发事件=${EVENT_NAME}：精准跳过 env-smoke (macos-26)（原因：$ENV_SMOKE_MACOS_REASON），继续强制核验 Linux 与 Windows 两腿"
+            export EXPECTED_LEGS="$(printf '%s\n' "$EXPECTED_LEGS" | grep -v '^env-smoke (macos-26)$')"
+          elif [ "${RUN_ENV_SMOKE_MACOS:-}" != true ]; then
+            echo "::error::run_env_smoke_macos 非法或缺失（'${RUN_ENV_SMOKE_MACOS:-}'），fail-closed 拒绝放行"
+            exit 1
+          fi
           if [ -n "${JOBS_JSON_FILE:-}" ] || [ "${GITHUB_ACTIONS:-}" = true ]; then
             node tests/ci/gate-legs.mjs
           fi

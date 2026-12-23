@@ -11,7 +11,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { parse as parseYaml } from '../../core/foundation/yaml.mjs';
-import { classifyCiPaths, findCaseCollisions, isEnvSmokeSensitivePath, isPureBackendNodePath, isPureDocOrSitePath, isRustSkippablePath, isWindowsSkippablePath } from './ci-filter.mjs';
+import {
+  classifyCiPaths,
+  findCaseCollisions,
+  isEnvSmokeMacosSensitivePath,
+  isEnvSmokeSensitivePath,
+  isPureBackendNodePath,
+  isPureDocOrSitePath,
+  isRustSkippablePath,
+  isWindowsSkippablePath,
+  planEnvSmokeMacos,
+} from './ci-filter.mjs';
 import { makeRepo, REPO } from './helpers.mjs';
 
 const CLI = path.join(REPO, 'tests/ci/ci-filter.mjs');
@@ -715,8 +725,8 @@ test('纯 Node 非渲染后端逻辑分流：tests/chaos、tests/invariants 跳 
   assert.doesNotMatch(JSON.stringify(fullPlan), /ci-light-cpu/, '矩阵计划（unit/render/windows）绝不得路由到 ci-light-cpu');
 });
 
-// 前六行是 GITHUB_OUTPUT 键值，第七行 plan=<JSON>（分片计划，由 ci-plan.test.mjs 核对）
-const kvLines = r => r.stdout.replace(/^plan=.*\n/m, '');
+// 前八行是 GITHUB_OUTPUT 键值（含 run_env_smoke_macos 与 env_smoke_macos_reason），第九行 plan=<JSON>（分片计划，由 ci-plan.test.mjs 核对）
+const kvLines = r => r.stdout.replace(/^plan=.*\n/m, '').replace(/^env_smoke_macos_reason=.+\n/m, 'env_smoke_macos_reason=<non-empty>\n');
 
 test('Draft PR 快检门控（is_draft）：仅非空直接 PR 且未树出错时为 true，--full / 空变更 / treeError 一律 Fail-Closed 为 false', () => {
   const dCode = classifyCiPaths(['engine/render/video.mjs'], { gitNull: true, draft: true });
@@ -764,7 +774,7 @@ test('Draft PR 快检门控（is_draft）：仅非空直接 PR 且未树出错�
   }
 });
 
-test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出六行 GITHUB_OUTPUT 键值与一行 plan=', t => {
+test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出八行 GITHUB_OUTPUT 键值与一行 plan=', t => {
   const { root, cleanup } = makeRepo({
     'README.md': '初版\n',
     'docs/中文说明.md': '初版\n',
@@ -785,12 +795,12 @@ test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出六行
   const diffBuf = execFileSync('git', ['-C', root, 'diff', '-z', '--name-only', '--no-renames', `${base}...${head}`]);
   const r1 = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', 'HEAD'], { cwd: root, input: diffBuf, encoding: 'utf8' });
   assert.equal(r1.status, 0, r1.stderr);
-  assert.equal(kvLines(r1), 'docs_or_site_only=true\nrun_render=false\nrun_windows=false\nrun_env_smoke=false\nrun_rust=false\nis_draft=false\n');
+  assert.equal(kvLines(r1), 'docs_or_site_only=true\nrun_render=false\nrun_windows=false\nrun_env_smoke=false\nrun_env_smoke_macos=false\nenv_smoke_macos_reason=<non-empty>\nrun_rust=false\nis_draft=false\n');
 
   // --tree-ref 指向不存在引用时 fail-closed（不得跳过，is_draft=false）
   const rBadRef = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', 'refs/heads/does-not-exist', '--draft'], { cwd: root, input: diffBuf, encoding: 'utf8' });
   assert.equal(rBadRef.status, 0, rBadRef.stderr);
-  assert.equal(kvLines(rBadRef), 'docs_or_site_only=false\nrun_render=true\nrun_windows=true\nrun_env_smoke=true\nrun_rust=true\nis_draft=false\n');
+  assert.equal(kvLines(rBadRef), 'docs_or_site_only=false\nrun_render=true\nrun_windows=true\nrun_env_smoke=true\nrun_env_smoke_macos=true\nenv_smoke_macos_reason=<non-empty>\nrun_rust=true\nis_draft=false\n');
 
   // 真实 git 树中同时存在 docs/CLI.md 与 docs/cli.md/readme.md（经索引构树，兼容大小写不敏感宿主文件系统）→ --tree-ref 必须拦截
   const blobCli = execFileSync('git', ['-C', root, 'hash-object', '-w', '--stdin'], { input: '# CLI\n', encoding: 'utf8' }).trim();
@@ -812,10 +822,10 @@ test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出六行
   const diffCol = execFileSync('git', ['-C', root, 'diff', '-z', '--name-only', '--no-renames', `${baseColCommit}...${headColCommit}`]);
   const rCol = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', headColCommit], { cwd: root, input: diffCol, encoding: 'utf8' });
   assert.equal(rCol.status, 0, rCol.stderr);
-  assert.equal(kvLines(rCol), 'docs_or_site_only=false\nrun_render=true\nrun_windows=true\nrun_env_smoke=true\nrun_rust=true\nis_draft=false\n');
+  assert.equal(kvLines(rCol), 'docs_or_site_only=false\nrun_render=true\nrun_windows=true\nrun_env_smoke=true\nrun_env_smoke_macos=true\nenv_smoke_macos_reason=<non-empty>\nrun_rust=true\nis_draft=false\n');
   assert.match(rCol.stderr, /大小写/);
 
-  // 混入许可/导演文档/案例说明 → 触发渲染与全量检查，但仍安全跳过 Windows CI
+  // 混入许可/导演文档/案例说明 → 触发渲染与全量检查，但仍安全跳过 Windows CI 与 macOS env-smoke
   fs.mkdirSync(path.join(root, 'routes/directing'), { recursive: true });
   fs.mkdirSync(path.join(root, 'cases'), { recursive: true });
   fs.writeFileSync(path.join(root, 'REUSE.toml'), 'version = 1\n');
@@ -827,9 +837,9 @@ test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出六行
   const diffBuf2 = execFileSync('git', ['-C', root, 'diff', '-z', '--name-only', '--no-renames', `${base}...${head2}`]);
   const r2 = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', 'HEAD'], { cwd: root, input: diffBuf2, encoding: 'utf8' });
   assert.equal(r2.status, 0, r2.stderr);
-  assert.equal(kvLines(r2), 'docs_or_site_only=false\nrun_render=true\nrun_windows=false\nrun_env_smoke=true\nrun_rust=false\nis_draft=false\n');
+  assert.equal(kvLines(r2), 'docs_or_site_only=false\nrun_render=true\nrun_windows=false\nrun_env_smoke=true\nrun_env_smoke_macos=false\nenv_smoke_macos_reason=<non-empty>\nrun_rust=false\nis_draft=false\n');
 
-  // 再混入一个代码文件 → 必须切回 run_render=true 且 run_windows=true；非 Rust 代码不触及内核，run_rust 仍为 false
+  // 再混入一个普通 JS 工具代码文件 → 必须切回 run_render=true 且 run_windows=true；非 Rust、非 macOS 环境敏感，run_rust 与 run_env_smoke_macos 均为 false
   fs.mkdirSync(path.join(root, 'tools'), { recursive: true });
   fs.writeFileSync(path.join(root, 'tools/x.mjs'), 'export const x = 1;\n');
   git('add', '.');
@@ -838,12 +848,12 @@ test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出六行
   const diffBuf3 = execFileSync('git', ['-C', root, 'diff', '-z', '--name-only', '--no-renames', `${base}...${head3}`]);
   const r3 = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', 'HEAD'], { cwd: root, input: diffBuf3, encoding: 'utf8' });
   assert.equal(r3.status, 0, r3.stderr);
-  assert.equal(kvLines(r3), 'docs_or_site_only=false\nrun_render=true\nrun_windows=true\nrun_env_smoke=true\nrun_rust=false\nis_draft=false\n');
+  assert.equal(kvLines(r3), 'docs_or_site_only=false\nrun_render=true\nrun_windows=true\nrun_env_smoke=true\nrun_env_smoke_macos=false\nenv_smoke_macos_reason=<non-empty>\nrun_rust=false\nis_draft=false\n');
 
   // 同一代码提交传 --draft → 输出 is_draft=true 且保留 run_render=true / run_windows=true / run_env_smoke=true
   const r3Draft = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', 'HEAD', '--draft'], { cwd: root, input: diffBuf3, encoding: 'utf8' });
   assert.equal(r3Draft.status, 0, r3Draft.stderr);
-  assert.equal(kvLines(r3Draft), 'docs_or_site_only=false\nrun_render=true\nrun_windows=true\nrun_env_smoke=true\nrun_rust=false\nis_draft=true\n');
+  assert.equal(kvLines(r3Draft), 'docs_or_site_only=false\nrun_render=true\nrun_windows=true\nrun_env_smoke=true\nrun_env_smoke_macos=false\nenv_smoke_macos_reason=<non-empty>\nrun_rust=false\nis_draft=true\n');
 
   // 纯后端 tests/chaos + AGENTS.md + changelog.d 片段通过 CLI --null 管道输出 run_render=false, run_windows=true
   git('checkout', '-q', '-b', 'pure-backend-pr', base);
@@ -858,7 +868,7 @@ test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出六行
   const diffBuf4 = execFileSync('git', ['-C', root, 'diff', '-z', '--name-only', '--no-renames', `${base}...${head4}`]);
   const r4 = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', 'HEAD', '--render-runner', 'hybrid'], { cwd: root, input: diffBuf4, encoding: 'utf8' });
   assert.equal(r4.status, 0, r4.stderr);
-  assert.equal(kvLines(r4), 'docs_or_site_only=false\nrun_render=false\nrun_windows=true\nrun_env_smoke=false\nrun_rust=false\nis_draft=false\n');
+  assert.equal(kvLines(r4), 'docs_or_site_only=false\nrun_render=false\nrun_windows=true\nrun_env_smoke=false\nrun_env_smoke_macos=false\nenv_smoke_macos_reason=<non-empty>\nrun_rust=false\nis_draft=false\n');
 });
 
 test('ENABLE_LIGHT_CI_RUNNER fail-closed 回归：fork PR / 变量未开 / 变量非精确 true 一律回落 ["ubuntu-24.04"]，仅可信来源且精确 true 才路由至 ci-light-cpu', () => {
@@ -938,12 +948,14 @@ test('ENABLE_ISOLATED_MACOS_CI_RUNNER 与 HOSTED_MACOS_RUNNER fail-closed 回归
 
   const envSmokeMatrix = ci.jobs['env-smoke-matrix'];
   assert.equal(envSmokeMatrix.name, 'env-smoke (${{ matrix.os }})');
-  assert.equal(envSmokeMatrix['runs-on'], '${{ fromJSON(matrix.runs_on) }}');
-  assert.deepEqual(envSmokeMatrix.strategy.matrix.include, [
-    { os: 'ubuntu-24.04', runs_on: '["ubuntu-24.04"]' },
-    { os: 'macos-26', runs_on: '${{ needs.filter.outputs.macos_runs_on || \'["macos-15"]\' }}' },
-    { os: 'windows-2025', runs_on: '["windows-2025"]' },
-  ]);
+  assert.equal(
+    envSmokeMatrix['runs-on'],
+    "${{ matrix.os == 'macos-26' && fromJSON(needs.filter.outputs.macos_runs_on || '[\"macos-15\"]') || (matrix.os == 'windows-2025' && fromJSON('[\"windows-2025\"]') || fromJSON('[\"ubuntu-24.04\"]')) }}",
+  );
+  assert.equal(
+    envSmokeMatrix.strategy.matrix.include,
+    "${{ github.event_name == 'pull_request' && toJSON(inputs.from_call) == 'null' && vars.CI_FULL_ONLY != 'true' && needs.filter.outputs.run_env_smoke_macos == 'false' && fromJSON('[{\"os\":\"ubuntu-24.04\"},{\"os\":\"windows-2025\"}]') || fromJSON('[{\"os\":\"ubuntu-24.04\"},{\"os\":\"macos-26\"},{\"os\":\"windows-2025\"}]') }}",
+  );
   const envSmokeGate = ci.jobs['env-smoke'];
   const expectedLegsStep = envSmokeGate.steps.find(s => s.env?.EXPECTED_LEGS);
   assert.ok(expectedLegsStep, 'env-smoke 缺少 EXPECTED_LEGS');
@@ -1021,4 +1033,232 @@ test('ENABLE_ISOLATED_MACOS_CI_RUNNER 与 HOSTED_MACOS_RUNNER fail-closed 回归
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('env-smoke macOS 腿 fail-closed 精准路径分流（run_env_smoke_macos）：覆盖全部必跑触发、4 个挂起 PR / item:2576 精准跳过、scripts/ 完整清单与跨平台路径边界', () => {
+  const j = (...segs) => segs.join('/');
+  let mustRunCount = 0;
+  let skipCount = 0;
+
+  // 1) 非 PR 事件与 CI_FULL_ONLY / full 一律 100% 必跑 macOS（哪怕只改纯业务包或 README）
+  for (const [label, opts] of [
+    ['push main + aesthetic-gates', { eventName: 'push' }],
+    ['push main + README', { eventName: 'push' }],
+    ['schedule', { eventName: 'schedule' }],
+    ['workflow_dispatch', { eventName: 'workflow_dispatch' }],
+    ['workflow_call (release.yml)', { eventName: 'workflow_call' }],
+    ['未知事件', { eventName: 'merge_group' }],
+    ['空事件名', { eventName: '' }],
+    ['CI_FULL_ONLY=true (boolean)', { eventName: 'pull_request', ciFullOnly: true }],
+    ['CI_FULL_ONLY=true (string)', { eventName: 'pull_request', ciFullOnly: 'true' }],
+    ['full=true', { eventName: 'pull_request', full: true }],
+  ]) {
+    const sample = label.includes('README') ? ['README.md'] : [j('packages', 'aesthetic-gates', 'index.mjs')];
+    const r = planEnvSmokeMacos(sample, opts);
+    assert.equal(r.run_env_smoke_macos, true, `[${label}] 必须强制运行 macOS`);
+    assert.ok(r.env_smoke_macos_reason && !/[\r\n]/.test(r.env_smoke_macos_reason), `[${label}] 须带单行非空 reason`);
+    const c = classifyCiPaths(sample, opts);
+    assert.equal(c.run_env_smoke_macos, true, `[${label}] classifyCiPaths 必须同步输出 run_env_smoke_macos=true`);
+    mustRunCount++;
+  }
+
+  // 2) Fail-Closed 兜底：空变更 / null / undefined / 非数组 / 非字符串 / treeError / 大小写冲突 / 非法路径
+  for (const [label, paths, opts] of [
+    ['空数组', [], {}],
+    ['全空字符串', ['', ''], {}],
+    ['null 输入', null, {}],
+    ['undefined 输入', undefined, {}],
+    ['非数组输入', 'README.md', {}],
+    ['非字符串元素', [j('packages', 'aesthetic-gates', 'index.mjs'), 123], {}],
+    ['treeError=true', [j('packages', 'aesthetic-gates', 'index.mjs')], { treeError: true }],
+    ['大小写冲突', ['docs/cli.md'], { caseCollisions: [{ path: 'docs/cli.md', detail: 'collision' }] }],
+    ['路径穿越', ['../package.json'], {}],
+    ['空段双斜杠', ['packages//aesthetic-gates/index.mjs'], {}],
+    ['Windows 保留设备名', ['packages/aesthetic-gates/CON.mjs'], {}],
+    ['gitNull 反斜杠字面量', ['packages\\aesthetic-gates\\index.mjs'], { gitNull: true }],
+  ]) {
+    const r = planEnvSmokeMacos(paths, opts);
+    assert.equal(r.run_env_smoke_macos, true, `fail-closed [${label}] 必须强制运行 macOS`);
+    assert.ok(r.env_smoke_macos_reason.length > 0, `fail-closed [${label}] 须带非空 reason`);
+    mustRunCount++;
+  }
+
+  // 3) 直接 PR 命中装机/环境/原生运行时/工作流/根配置/未知 scripts/ 必跑 macOS（含大小写与 Windows 反斜杠边界）
+  const mustRunPaths = [
+    'tools/env/doctor.mjs',
+    'tools/env/setup.mjs',
+    'tools/env/spec.json',
+    'tools/env/lib/browser.mjs',
+    'tools/casebook.py',
+    'tools/ci/clean-microsoft-apt-sources.mjs',
+    'package.json',
+    'package-lock.json',
+    '.nvmrc',
+    '.node-version',
+    '.npmrc',
+    '.python-version',
+    'requirements.lock',
+    'requirements.in',
+    'requirements.txt',
+    '.gitattributes',
+    'build.sh',
+    'engine/native/install.mjs',
+    'engine/native/runtime.mjs',
+    'engine/pathtrace/runtime.mjs',
+    'engine/render/lib/gpu.mjs',
+    'engine/render/page.mjs',
+    'core/backends/r3d/metal.mjs',
+    'core/backends/r3d.mjs',
+    'core/backends/r3d-worker.mjs',
+    'core/backends/r3d-foo/probe.mjs', // 前缀边界防误放行：r3d* 家族均须命中
+    'native/addon.cc',
+    'native/index.mjs',
+    'packages/r3d/package.json',
+    'packages/for3d/package.json',
+    'packages/for3d/Cargo.toml',
+    'packages/beiming-lookdev-loop/package-lock.json',
+    'packages/beiming-lookdev-loop/sub/package.json',
+    'docs/package.json',
+    'beiming/sources/core/path/src/lib.rs',
+    '.github/workflows/ci.yml',
+    '.github/workflows/release.yml',
+    '.github/actions/setup/action.yml',
+    '.githooks/pre-commit',
+    'tests/ci/shards.mjs',
+    'tests/ci/ci-filter.mjs',
+    'tests/ci/workflows.test.mjs',
+    'fonts/fonts.lock.json',
+    'scripts/setup.sh',
+    'scripts/install-macos.mjs',
+    'scripts/ci-bootstrap.py',
+    'scripts/sbom/install.sh',
+    'scripts/sbom/package.json',
+    'core/foundation/python.mjs',
+    'core/foundation/cli.mjs',
+    'cases/catalog.json',
+    // 大小写与 Windows 反斜杠边界（gitNull=false 规范化后不得绕过）
+    'TOOLS/ENV/DOCTOR.MJS',
+    'PACKAGE.JSON',
+    'CORE/BACKENDS/R3D/METAL.MJS',
+    'CORE/BACKENDS/R3D-FOO/X.MJS',
+    '.GITHUB/WORKFLOWS/CI.YML',
+    'TESTS/CI/SHARDS.MJS',
+    'tools\\env\\setup.mjs',
+    'engine\\native\\install.mjs',
+    'core\\backends\\r3d\\metal.mjs',
+    'core\\backends\\r3d-foo\\x.mjs',
+    '.github\\workflows\\ci.yml',
+    'tests\\ci\\shards.mjs',
+    'scripts\\setup.sh',
+  ];
+  for (const p of mustRunPaths) {
+    assert.equal(isEnvSmokeMacosSensitivePath(p), true, `应判 macOS env-smoke 敏感：${p}`);
+    const r = classifyCiPaths([j('packages', 'aesthetic-gates', 'index.mjs'), p]);
+    assert.equal(r.run_env_smoke_macos, true, `混入 ${p} 必须触发 macOS env-smoke`);
+    assert.ok(r.env_smoke_macos_reason && !/[\r\n]/.test(r.env_smoke_macos_reason), `${p} 须给出单行非空 reason`);
+    // core/backends/r3d*、engine/native/、native/、.github/actions/ 也必须保证外层 run_env_smoke=true，避免整矩阵被跳过
+    if (/^(?:core[\\/]+backends[\\/]+r3d|engine[\\/]+native[\\/]+|native[\\/]+|\.github[\\/]+actions[\\/]+|tools[\\/]+env[\\/]+)/i.test(p)) {
+      assert.equal(r.run_env_smoke, true, `${p} 必须同时保持 run_env_smoke=true 以防外层跳过 env-smoke-matrix`);
+    }
+    mustRunCount++;
+  }
+
+  // CLI --full 与 --ci-full-only / --event push 一律输出 run_env_smoke_macos=true
+  for (const cliArgs of [
+    ['--full', '--event', 'push'],
+    ['--full', '--ci-full-only', '--event', 'pull_request'],
+    ['--full', '--event', 'schedule'],
+    ['--full', '--event', 'workflow_call'],
+    ['--null', '--event', 'push'],
+  ]) {
+    const out = spawnSync(process.execPath, [CLI, ...cliArgs], {
+      cwd: REPO,
+      input: Buffer.from(`${j('packages', 'aesthetic-gates', 'index.mjs')}\0`),
+      encoding: 'utf8',
+    });
+    assert.equal(out.status, 0, out.stderr);
+    assert.match(out.stdout, /^run_env_smoke_macos=true$/m, `CLI ${cliArgs.join(' ')} 必须输出 run_env_smoke_macos=true`);
+    assert.match(out.stdout, /^env_smoke_macos_reason=.+$/m, `CLI ${cliArgs.join(' ')} 必须输出非空 reason`);
+    mustRunCount++;
+  }
+
+  // 4) 精准跳过场景：4 个挂起 PR（#328/#329/#334/#335）+ item:2576（未改根 package.json）+ scripts/ 全量已跟踪合规脚本
+  const skipScenarios = [
+    ['PR #328 (aesthetic-gates)', [
+      j('packages', 'aesthetic-gates', 'index.mjs'),
+      j('packages', 'aesthetic-gates', 'visual-diff-gate.mjs'),
+      j('packages', 'aesthetic-gates', 'visual-diff-gate.test.mjs'),
+    ]],
+    ['PR #329 (beiming-lookdev-loop + mcp-entries)', [
+      j('packages', 'beiming-lookdev-loop', 'contact-sheet.mjs'),
+      j('packages', 'beiming-lookdev-loop', 'drivers-mcp.test.mjs'),
+      j('packages', 'beiming-lookdev-loop', 'drivers.mjs'),
+      j('packages', 'beiming-lookdev-loop', 'index.mjs'),
+      j('packages', 'beiming-lookdev-loop', 'lookdev-loop.test.mjs'),
+      j('packages', 'beiming-lookdev-loop', 'mcp-server.mjs'),
+      j('packages', 'beiming-lookdev-loop', 'metrics.mjs'),
+      j('packages', 'beiming-lookdev-loop', 'package.json'),
+      j('packages', 'beiming-lookdev-loop', 'png-codec.mjs'),
+      j('tools', 'repo-check', 'rules', 'agent', 'mcp-entries.mjs'),
+    ]],
+    ['PR #334 (beiming-3d-gate + mcp-entries)', [
+      j('packages', 'beiming-3d-gate', 'index.mjs'),
+      j('packages', 'beiming-3d-gate', 'inspect-glb.mjs'),
+      j('packages', 'beiming-3d-gate', 'inspect-glb.test.mjs'),
+      j('packages', 'beiming-3d-gate', 'mcp-server.mjs'),
+      j('packages', 'beiming-3d-gate', 'package.json'),
+      j('packages', 'beiming-3d-gate', 'schemas', 'beiming-3d-gate.mcp.schema.json'),
+      j('packages', 'beiming-3d-gate', 'webgpu-gate.mjs'),
+      j('packages', 'beiming-3d-gate', 'webgpu-mcp.test.mjs'),
+      j('tools', 'repo-check', 'rules', 'agent', 'mcp-entries.mjs'),
+    ]],
+    ['PR #335 (scene-dsl + core/kernel/schema + scripts/sbom)', [
+      j('core', 'kernel', 'schema.mjs'),
+      j('packages', 'beiming-scene-dsl', 'ir-validator.mjs'),
+      j('packages', 'beiming-scene-dsl', 'scene-dsl.test.mjs'),
+      j('packages', 'beiming-scene-dsl', 'schemas', 'beiming-scene-dsl.ir.schema.json'),
+      j('packages', 'beiming-scene-dsl', 'tsl-compiler.mjs'),
+      j('scripts', 'license-sbom-guard.mjs'),
+      j('scripts', 'sbom', 'fs-walk.mjs'),
+      j('tests', 'comp', 'license-sbom-guard.test.mjs'),
+    ]],
+    ['item:2576 (纯 JS 渲染入口与 beiming-page 宿主注入，未改 r3d* / 根 package.json)', [
+      j('core', 'backends', 'index.mjs'),
+      j('core', 'backends', 'page', 'binary-channel.mjs'),
+      j('beiming', 'api', 'render-cli.mjs'),
+      j('beiming', 'host', 'page', 'measure.js'),
+      j('beiming', 'kernel', 'cli.mjs'),
+    ]],
+    ['Windows 反斜杠格式的非敏感路径（gitNull=false）', [
+      'packages\\aesthetic-gates\\index.mjs',
+      'scripts\\sbom\\fs-walk.mjs',
+    ]],
+  ];
+  for (const [label, files] of skipScenarios) {
+    const r = classifyCiPaths(files, { gitNull: !label.includes('反斜杠') });
+    assert.equal(r.run_env_smoke_macos, false, `[${label}] 应精准跳过 macOS，却命中：${r.macos_blocking.join(', ')}`);
+    assert.ok(r.env_smoke_macos_reason && !/[\r\n]/.test(r.env_smoke_macos_reason), `[${label}] 跳过时必须给出单行非空 reason`);
+    assert.deepEqual(r.macos_blocking, [], `[${label}] macos_blocking 应为空`);
+    skipCount++;
+  }
+  // item:2576 若同步修改根 package.json，则按规则必跑 macOS
+  const item2576WithRootPkg = classifyCiPaths([
+    j('core', 'backends', 'index.mjs'),
+    j('beiming', 'host', 'page', 'measure.js'),
+    'package.json',
+  ], { gitNull: true });
+  assert.equal(item2576WithRootPkg.run_env_smoke_macos, true, 'item:2576 若改动根 package.json 必须触发 macOS');
+  mustRunCount++;
+
+  // 实查仓库当前 scripts/ 全部已跟踪文件：确认非空（0 样本判 FAIL）且全部属于已审计纯合规白名单
+  const trackedScripts = execFileSync('git', ['ls-files', '-z', '--', 'scripts'], { cwd: REPO, encoding: 'utf8' })
+    .split('\0')
+    .filter(Boolean);
+  assert.ok(trackedScripts.length >= 11, `scripts/ 真实已跟踪文件数异常偏少：${trackedScripts.length}`);
+  const scriptsPlan = planEnvSmokeMacos(trackedScripts, { gitNull: true });
+  assert.equal(scriptsPlan.run_env_smoke_macos, false, `现有纯合规 scripts/ 清单不应误触发 macOS：${scriptsPlan.macos_blocking.join(', ')}`);
+  skipCount += trackedScripts.length;
+
+  assert.ok(mustRunCount >= 80 && skipCount >= 17, `样本分母不足：mustRun=${mustRunCount}, skip=${skipCount}`);
+  console.log(`ENV_SMOKE_MACOS_FILTER must_run=${mustRunCount} precise_skip=${skipCount} tracked_scripts=${trackedScripts.length}`);
 });
