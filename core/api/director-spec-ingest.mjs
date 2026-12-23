@@ -21,8 +21,7 @@ import { compileFilmIR } from '../kernel/film-ir.mjs';
 
 export const INGEST_RECEIPT_VERSION = 'beiming.directorspec.ingest_receipt.v1';
 
-// Cross-Process Output Directory Lock：outDir 内原子创建锁文件（open 'wx'），写入 PID/主机/时间戳元数据，
-// EEXIST 短退避重试至超时 fail-closed，mtime 超 LOCK_STALE_MS 判定 stale 强拆；释放先关 fd 再 unlink（Windows 退避 EPERM/EBUSY/EACCES）。
+// Cross-Process Output Directory Lock：outDir 内原子锁文件（open 'wx' + PID/时间戳元数据），EEXIST 退避重试至超时 fail-closed，mtime 过期强拆 stale，finally 先关 fd 再 unlink（Windows 退避 EPERM/EBUSY/EACCES）。
 const OUTDIR_LOCK_NAME = '.beiming-ingest.lock';
 const LOCK_TIMEOUT_MS = 30_000;
 const LOCK_STALE_MS = 30_000;
@@ -118,9 +117,7 @@ async function acquireOutDirLock(dir) {
       try {
         const st = await stat(lockPath);
         if (Date.now() - Number(st.mtimeMs) > LOCK_STALE_MS) { await unlink(lockPath); continue; } // stale 锁强拆后立即重试
-      } catch (staleErr) {
-        if (staleErr?.code === 'ENOENT') continue; // 锁恰被释放，立即重试
-      }
+      } catch (staleErr) { if (staleErr?.code === 'ENOENT') continue; /* 锁恰被释放，立即重试 */ }
       const backoff = Math.min(LOCK_RETRY_MIN_MS * 2 ** attempt + Math.floor(Math.random() * LOCK_RETRY_MIN_MS), LOCK_RETRY_MAX_MS, Math.max(remain, 1));
       await sleep(Math.max(1, backoff));
     }
