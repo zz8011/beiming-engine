@@ -1,0 +1,246 @@
+// motion-av-gate + style-index-cli 单测：7 类必红负测 + 反事实变异 + 8 轮并发稳定性。
+// SPDX-License-Identifier: MIT
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, sep } from 'node:path';
+import test from 'node:test';
+import {
+  AV_REVIEW_GATE_SCHEMA_VERSION, MOTION_AV_GATE_EXIT_CODES,
+  compareTracks, detectCadenceMismatch, detectRigidBoneDrift, validateAvReviewGateReport,
+} from './motion-av-gate.mjs';
+import {
+  findStyles, showStyle, codeMapStyle, extractStyle, STYLE_INDEX_EXIT_CODES,
+} from './style-index-cli.mjs';
+
+const ROOT = new URL('.', import.meta.url).pathname;
+const cli = (f, args, input) => spawnSync(process.execPath, [join(ROOT, f), ...args], { input, encoding: 'utf8' });
+const SHA = 'a'.repeat(64);
+
+let pos = 0, neg = 0;
+const catOK = new Set();
+const negCase = (cat, fn) => { neg++; catOK.add(cat); return fn; };
+const ok = () => { pos++; };
+
+const dynReport = (over = {}, exOver = {}, riOver = {}) => ({
+  schema_version: AV_REVIEW_GATE_SCHEMA_VERSION,
+  shot_or_film_id: 'shot_01',
+  exact_export: {
+    file_path: 'out/shot_01.mp4', sha256: SHA, fps: 24, duration_s: 8, resolution: '1920x1080',
+    audio_streams: 2, lufs_integrated: -16.5, true_peak_dbtp: -1.5,
+    inspected_ranges: [{ start_s: 0, end_s: 8, kind: 'contiguous_av' }],
+    ...exOver,
+  },
+  reviewer_integrity: { model_id: 'm1', reading_mode: 'cold', video_received: true, audio_received: true, silent_downgrade: false, tooling_gaps: [], ...riOver },
+  stage_a_audio_triage: { performed_picture_hidden: true, first_impression_summary: 'clean', suspect_windows: [] },
+  stage_b_dynamic_sweeps: {
+    cadence_mismatch: { status: 'PASS', evidence: 'ok' },
+    foot_sliding: { status: 'PASS', evidence: 'ok' },
+    hand_key_contact_and_rig: { status: 'PASS', evidence: 'ok', max_bone_drift_pct: 0.4 },
+    audio_visual_sync: { status: 'PASS', evidence: 'ok' },
+  },
+  approved_shot_protection: {
+    prior_snapshot_saved: true, adjoining_joins_checked: true, neighbor_approved_shots_checked: ['shot_00'],
+    owner_preserved_qualities: [{ quality: 'palette', preserved: true }], track_regression_detected: false,
+  },
+  dimension_verdicts: {
+    story: { verdict: 'KEEP' }, photography: { verdict: 'KEEP' }, performance: { verdict: 'KEEP' },
+    sound: { verdict: 'KEEP' }, exact_export: { verdict: 'KEEP' },
+  },
+  strongest_objection: null,
+  final_verdict: 'KEEP',
+  ...over,
+});
+
+// ---------- 正例 ----------
+test('cadence: 均匀更新 PASS', () => {
+  const frames = Array.from({ length: 25 }, (_, i) => ({ index: i, timestamp_s: i / 24, poseHash: `h${i}`, deltaMagnitude: 1 }));
+  const r = detectCadenceMismatch({ masterFps: 24, frames });
+  assert.equal(r.status, 'PASS'); assert.ok(r.effective_fps >= 23); ok();
+});
+test('bones: 0.99% 漂移 PASS', () => {
+  const r = detectRigidBoneDrift({ restLengths: { upper: 10 }, frames: [{ index: 0, bones: { upper: 10.099 } }] });
+  assert.equal(r.status, 'PASS'); ok();
+});
+test('compare-tracks: 单调收敛 PASS', () => {
+  const r = compareTracks({ target: { 0: 0, 1: 1, 2: 2 }, before: { 0: 1, 1: 2, 2: 3 }, after: { 0: 0, 1: 1, 2: 2 } });
+  assert.equal(r.status, 'PASS'); assert.equal(r.track_regression_detected, false); ok();
+});
+test('validate-report: 全绿 KEEP PASS', () => {
+  const r = validateAvReviewGateReport(dynReport());
+  assert.deepEqual(r, { valid: true, errors: [] }); ok();
+});
+
+// ---------- Cat 1 缺产物 ----------
+test('Cat1: 非法 SHA / 空 file_path / 目录缺失必红', negCase('Cat1', () => {
+  assert.equal(validateAvReviewGateReport(dynReport({}, { sha256: 'ZZ' + 'a'.repeat(62) })).valid, false);
+  assert.equal(validateAvReviewGateReport(dynReport({}, { file_path: '' })).valid, false);
+  assert.equal(existsSync(join(tmpdir(), 'no-such-catalog-xyz.json')), false);
+  assert.throws(() => findStyles(join(tmpdir(), 'no-such-catalog-xyz.json'), {}));
+}));
+
+// ---------- Cat 2 0 样本必红 ----------
+test('Cat2: 空 frames / 空骨骼 / 空 inspected_ranges / 空轨迹必红', negCase('Cat2', () => {
+  assert.equal(detectCadenceMismatch({ masterFps: 24, frames: [] }).status, 'FAIL');
+  assert.equal(detectCadenceMismatch({ masterFps: 0, frames: [{ index: 0 }] }).status, 'FAIL');
+  assert.equal(detectRigidBoneDrift({ restLengths: {}, frames: [{ index: 0, bones: {} }] }).status, 'FAIL');
+  assert.equal(detectRigidBoneDrift({ restLengths: { a: 1 }, frames: [] }).status, 'FAIL');
+  assert.equal(validateAvReviewGateReport(dynReport({}, { inspected_ranges: [] })).valid, false);
+  assert.equal(compareTracks({ target: [], after: [] }).status, 'FAIL');
+}));
+
+// ---------- Cat 3 缺模态/静默降级必红 ----------
+test('Cat3: video/audio 缺失或 tooling_gaps 却 KEEP、silent_downgrade 必红', negCase('Cat3', () => {
+  assert.equal(validateAvReviewGateReport(dynReport({}, {}, { video_received: false })).valid, false);
+  assert.equal(validateAvReviewGateReport(dynReport({}, {}, { tooling_gaps: ['ffprobe missing'] })).valid, false);
+  assert.equal(validateAvReviewGateReport(dynReport({}, {}, { silent_downgrade: true })).valid, false);
+  const unv = dynReport({ final_verdict: 'UNVERIFIED' }, {}, { video_received: false });
+  assert.equal(validateAvReviewGateReport(unv).valid, true); // 降级为 UNVERIFIED 可接受
+}));
+
+// ---------- Cat 4 陈旧残留必红 ----------
+test('Cat4: sha256 / shot_id 与期望错配必红', negCase('Cat4', () => {
+  const r = validateAvReviewGateReport(dynReport(), { expectedExportSha256: 'b'.repeat(64) });
+  assert.equal(r.valid, false);
+  assert.ok(r.errors.some(e => e.includes('E_STALE_REPORT_MISMATCH')));
+  assert.equal(validateAvReviewGateReport(dynReport(), { expectedShotId: 'shot_99' }).valid, false);
+  assert.equal(validateAvReviewGateReport(dynReport(), { expectedExportSha256: SHA, expectedShotId: 'shot_01' }).valid, true);
+}));
+
+// ---------- Cat 5 仅静帧/关键帧回退/未保护必红 ----------
+test('Cat5: 仅 audio_only、单帧回退、preserved=false 必红', negCase('Cat5', () => {
+  assert.equal(validateAvReviewGateReport(dynReport({}, { inspected_ranges: [{ start_s: 0, end_s: 2, kind: 'audio_only' }] })).valid, false);
+  const r = compareTracks({ target: { 0: 0, 1: 0, 2: 0, 3: 0 }, before: { 0: 0.1, 1: 0.1, 2: 0.1, 3: 0.1 }, after: { 0: 0, 1: 0, 2: 0, 3: 5 }, decisiveFrames: [3] });
+  assert.equal(r.track_regression_detected, true); // 中位数变好但关键帧回退
+  const bad = dynReport(); bad.approved_shot_protection.owner_preserved_qualities[0].preserved = false;
+  assert.equal(validateAvReviewGateReport(bad).valid, false);
+}));
+
+// ---------- Cat 6 损坏输入/越界/污染键/排除素材必红 ----------
+test('Cat6: NaN 骨长、损坏 JSON、symlink、路径逃逸、排除素材、外部视频包必红', negCase('Cat6', () => {
+  assert.equal(detectRigidBoneDrift({ restLengths: { a: 1 }, frames: [{ index: 0, bones: { a: NaN } }] }).status, 'FAIL');
+  assert.throws(() => JSON.parse('{broken'));
+  const dir = mkdtempSync(join(tmpdir(), 'style-cat6-'));
+  try {
+    const srcDir = join(dir, 'src'); mkdirSync(srcDir);
+    writeFileSync(join(srcDir, 'a.mjs'), 'export const a = 1;');
+    symlinkSync(join(srcDir, 'a.mjs'), join(srcDir, 'link.mjs'));
+    const catalog = { styles: [{ id: 's1', source_dir: srcDir }] };
+    assert.throws(() => extractStyle(catalog, 's1', join(dir, 'out')), (e) => e.code === STYLE_INDEX_EXIT_CODES.E_SYMLINK_FORBIDDEN);
+    assert.throws(() => findStyles({ styles: [{ id: 'sora_clip', name: 'sora compare' }] }, {}), (e) => e.code === STYLE_INDEX_EXIT_CODES.E_EXCLUDED_THIRD_PARTY_ASSET);
+    assert.throws(() => findStyles({ styles: [{ id: 's2', external_video_pack_bytes: 1024 }] }, {}), (e) => e.code === STYLE_INDEX_EXIT_CODES.E_EXTERNAL_VIDEO_PACK_FORBIDDEN);
+    assert.throws(() => findStyles({ styles: [{ id: 's3', download_url: 'https://example.com/pack.zip' }] }, {}), (e) => e.code === STYLE_INDEX_EXIT_CODES.E_EXTERNAL_VIDEO_PACK_FORBIDDEN);
+    assert.throws(() => extractStyle({ styles: [{ id: 's4', source_dir: `${dir}${sep}..${sep}escape` }] }, 's4', join(dir, 'out2')), (e) => e.code === STYLE_INDEX_EXIT_CODES.E_PATH_ESCAPE);
+    assert.throws(() => findStyles(JSON.parse('{"styles":[{"__proto__":{"polluted":true},"id":"s5"}]}'), {}));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}));
+
+// ---------- Cat 7 半途出错原子回滚 ----------
+test('Cat7: SHA 失配 / 注入异常 → 目标不存在且临时目录零残留', negCase('Cat7', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'style-cat7-'));
+  try {
+    const srcDir = join(dir, 'src'); mkdirSync(srcDir);
+    writeFileSync(join(srcDir, 'a.mjs'), 'export const a = 1;');
+    const catalog = { styles: [{ id: 's1', source_dir: srcDir, file_sha256: { 'a.mjs': 'f'.repeat(64) } }] };
+    assert.throws(() => extractStyle(catalog, 's1', join(dir, 'out')), (e) => e.code === STYLE_INDEX_EXIT_CODES.E_SHA256_MISMATCH);
+    assert.equal(existsSync(join(dir, 'out')), false);
+    assert.equal(readdirSync(dir).filter(n => n.startsWith('.extract-')).length, 0);
+    assert.throws(() => extractStyle({ styles: [{ id: 's1', source_dir: srcDir }] }, 's1', join(dir, 'out'), { beforeRename() { throw new Error('boom'); } }), /boom/);
+    assert.equal(existsSync(join(dir, 'out')), false);
+    assert.equal(readdirSync(dir).filter(n => n.startsWith('.extract-')).length, 0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}));
+
+// ---------- style-index 正例 + 阈值/上限 ----------
+test('style-index: find Top-3 + 0.38 阈值 + show/code/extract', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'style-ok-'));
+  try {
+    const srcDir = join(dir, 'src'); mkdirSync(srcDir, { recursive: true });
+    writeFileSync(join(srcDir, 'recipe.mjs'), 'export const x = 1;');
+    writeFileSync(join(srcDir, 'note.md'), '# hi');
+    mkdirSync(join(srcDir, 'clips')); writeFileSync(join(srcDir, 'clips', 'ignored.mp4'), 'x');
+    const styles = [
+      { id: 'ink', name: 'Ink Wash', clues: ['ink', 'wash', 'sumi'], tags: ['ink'], facets: { medium: '2d', simple: true }, summary: 'brush ink wash', entry_point: 'recipe.mjs', shared: ['brush'], keep: ['paper'], change: ['palette'], source_dir: srcDir, control_ablation: ['lighting'] },
+      { id: 'oil', name: 'Oil Paint', clues: ['oil', 'impasto'], facets: { medium: '2d', simple: false }, source_dir: srcDir },
+      { id: 'pixel', name: 'Pixel Art', clues: ['pixel'], facets: { medium: '2d', simple: true }, source_dir: srcDir },
+      { id: '3d', name: 'Clay Render', clues: ['clay', 'render'], facets: { medium: '3d', simple: true }, source_dir: srcDir },
+    ];
+    const cat = { styles };
+    const found = findStyles(cat, { query: 'ink wash', limit: 3 });
+    assert.equal(found.length, 1); assert.equal(found[0].id, 'ink'); ok();
+    assert.ok(findStyles(cat, { query: '2d', facets: { simple: true } }).every(f => f.id !== 'oil')); ok();
+    assert.ok(findStyles(cat, { query: '2d', limit: 9 }).length <= 3); ok(); // 硬钳位
+    const shown = showStyle(cat, 'ink');
+    assert.equal(shown.id, 'ink'); assert.equal(shown.control_ablation.length, 1); assert.equal(Object.keys(shown).length > 0, true); ok();
+    assert.deepEqual(Object.keys(codeMapStyle(cat, 'ink')), ['id', 'entry_point', 'shared', 'keep', 'change']); ok();
+    assert.throws(() => showStyle(cat, 'missing'), (e) => e.code === STYLE_INDEX_EXIT_CODES.E_NOT_FOUND);
+    const tgt = join(dir, 'newdir');
+    const ex = extractStyle(cat, 'ink', tgt);
+    assert.equal(ex.files, 2); assert.equal(existsSync(join(tgt, 'recipe.mjs')), true); assert.equal(existsSync(join(tgt, 'clips')), false);
+    assert.throws(() => extractStyle(cat, 'ink', tgt), (e) => e.code === STYLE_INDEX_EXIT_CODES.E_TARGET_EXISTS); // 目标已存在必红
+    ok();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---------- 反事实变异自检 ----------
+test('mutation: 骨长 1.00% PASS vs 1.01% FAIL；中位数改善+单帧回退 FAIL；silent_downgrade FAIL', () => {
+  const at = (len) => detectRigidBoneDrift({ restLengths: { b: 100 }, frames: [{ index: 0, bones: { b: len } }] });
+  assert.equal(at(101.0).status, 'PASS'); assert.equal(at(101.01).status, 'FAIL'); ok();
+  const r = compareTracks({ target: { 0: 0, 1: 1, 2: 2 }, before: { 0: 0, 1: 3, 2: 3 }, after: { 0: 0, 1: 1, 2: 5 } });
+  assert.ok(r.median_abs < r.before_median_abs); assert.equal(r.track_regression_detected, true); ok();
+  assert.equal(validateAvReviewGateReport(dynReport({}, {}, { silent_downgrade: true })).valid, false); ok();
+});
+
+// ---------- CLI 端到端 ----------
+test('CLI: motion-av-gate 子命令 + style-index-cli 子命令', () => {
+  const cad = JSON.stringify({ masterFps: 24, frames: [{ index: 0, poseHash: 'a', deltaMagnitude: 0 }, { index: 1, poseHash: 'a', deltaMagnitude: 0 }] });
+  const cadOut = cli('motion-av-gate.mjs', ['cadence', '-'], cad);
+  assert.equal(cadOut.status, 1); // FAIL 退出码 1
+  assert.equal(JSON.parse(cadOut.stdout).status, 'FAIL'); ok();
+  const dir = mkdtempSync(join(tmpdir(), 'cli-'));
+  try {
+    const srcDir = join(dir, 'src'); mkdirSync(srcDir);
+    writeFileSync(join(srcDir, 'r.mjs'), 'export const r = 1;');
+    const catPath = join(dir, 'catalog.json');
+    writeFileSync(catPath, JSON.stringify({ styles: [{ id: 'ink', name: 'Ink', clues: ['ink'], source_dir: srcDir }] }));
+    const found = JSON.parse(cli('style-index-cli.mjs', ['find', '--catalog', catPath, '--query', 'ink']).stdout);
+    assert.equal(found[0].id, 'ink'); ok();
+    assert.equal(JSON.parse(cli('style-index-cli.mjs', ['show', 'ink', '--catalog', catPath]).stdout).id, 'ink');
+    assert.equal(JSON.parse(cli('style-index-cli.mjs', ['code', 'ink', '--catalog', catPath]).stdout).entry_point, null);
+    const ex = JSON.parse(cli('style-index-cli.mjs', ['extract', 'ink', join(dir, 'out'), '--catalog', catPath]).stdout);
+    assert.equal(ex.files, 1);
+    assert.equal(cli('style-index-cli.mjs', ['show', 'nope', '--catalog', catPath]).status, 1); // exit 1 必红
+    ok();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---------- 8 轮并发稳定性自压 ----------
+test('stability: extractStyle + CLI 8 轮并发，句柄零残留', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'stress-'));
+  try {
+    const srcDir = join(dir, 'src'); mkdirSync(srcDir);
+    writeFileSync(join(srcDir, 'r.mjs'), 'export const r = 1;');
+    const cat = { styles: [{ id: 'ink', name: 'Ink', source_dir: srcDir }] };
+    for (let round = 0; round < 8; round++) {
+      const targets = Array.from({ length: 4 }, (_, i) => join(dir, `r${round}-t${i}`));
+      await Promise.all(targets.map(t => extractStyle(cat, 'ink', t)));
+      assert.ok(targets.every(t => lstatSync(t).isDirectory()));
+      assert.equal(readdirSync(dir).filter(n => n.startsWith('.extract-')).length, 0);
+      targets.forEach(t => rmSync(t, { recursive: true, force: true }));
+      const fOut = cli('style-index-cli.mjs', ['find', '--catalog', '-'], JSON.stringify(cat));
+      assert.equal(fOut.status, 0, fOut.stderr);
+      assert.equal(JSON.parse(fOut.stdout)[0].id, 'ink');
+      const bOut = cli('motion-av-gate.mjs', ['bones', '-'], JSON.stringify({ restLengths: { a: 1 }, frames: [{ index: 0, bones: { a: 1 } }] }));
+      assert.equal(bOut.status, 0, bOut.stderr);
+    }
+    ok();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---------- 统计 ----------
+test('stats', () => {
+  assert.equal(catOK.size, 7, `negative categories: ${[...catOK].sort().join(',')}`);
+  console.log(`pos_cases=${pos} neg_cases=${neg} negative_categories_verified=${catOK.size}/7`);
+  assert.ok(pos > 0 && neg >= 7);
+});

@@ -51,3 +51,20 @@ export {
   detectBlenderBinary,
   runBvhInterpenetrationGate,
 } from './bvh-gate.mjs';
+
+export {
+  STYLE_INDEX_EXIT_CODES,
+  findStyles,
+  showStyle,
+  codeMapStyle,
+  extractStyle,
+} from './style-index-cli.mjs';
+
+export {
+  AV_REVIEW_GATE_SCHEMA_VERSION,
+  MOTION_AV_GATE_EXIT_CODES,
+  detectCadenceMismatch,
+  detectRigidBoneDrift,
+  compareTracks,
+  validateAvReviewGateReport,
+} from './motion-av-gate.mjs';

@@ -1,0 +1,164 @@
+{
+  "$id": "https://beiming-engine.org/schemas/av-review-gate-report.v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "av-review-gate-report",
+  "version": "1.0.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "shot_or_film_id",
+    "exact_export",
+    "reviewer_integrity",
+    "stage_a_audio_triage",
+    "stage_b_dynamic_sweeps",
+    "approved_shot_protection",
+    "dimension_verdicts",
+    "strongest_objection",
+    "final_verdict"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "shot_or_film_id": { "type": "string", "minLength": 1 },
+    "exact_export": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file_path", "sha256", "fps", "duration_s", "resolution", "audio_streams", "lufs_integrated", "true_peak_dbtp", "inspected_ranges"],
+      "properties": {
+        "file_path": { "type": "string", "minLength": 1 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "fps": { "type": "number", "exclusiveMinimum": 0 },
+        "duration_s": { "type": "number", "exclusiveMinimum": 0 },
+        "resolution": { "type": "string", "pattern": "^\\d+x\\d+$" },
+        "audio_streams": { "type": "integer", "minimum": 0 },
+        "lufs_integrated": { "type": "number" },
+        "true_peak_dbtp": { "type": ["number", "null"], "maximum": -1.0 },
+        "inspected_ranges": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["start_s", "end_s", "kind"],
+            "properties": {
+              "start_s": { "type": "number", "minimum": 0 },
+              "end_s": { "type": "number" },
+              "kind": { "enum": ["contiguous_av", "source_cadence_native_frames", "audio_only"] }
+            }
+          }
+        }
+      }
+    },
+    "reviewer_integrity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model_id", "reading_mode", "video_received", "audio_received", "silent_downgrade", "tooling_gaps"],
+      "properties": {
+        "model_id": { "type": "string", "minLength": 1 },
+        "reading_mode": { "enum": ["cold", "informed"] },
+        "video_received": { "type": "boolean" },
+        "audio_received": { "type": "boolean" },
+        "silent_downgrade": { "const": false },
+        "tooling_gaps": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "stage_a_audio_triage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["performed_picture_hidden", "first_impression_summary", "suspect_windows"],
+      "properties": {
+        "performed_picture_hidden": { "type": "boolean" },
+        "first_impression_summary": { "type": "string" },
+        "suspect_windows": { "type": "array", "items": { "type": "object" } }
+      }
+    },
+    "stage_b_dynamic_sweeps": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cadence_mismatch", "foot_sliding", "hand_key_contact_and_rig", "audio_visual_sync"],
+      "properties": {
+        "cadence_mismatch": { "$ref": "#/$defs/sweep" },
+        "foot_sliding": { "$ref": "#/$defs/sweep" },
+        "hand_key_contact_and_rig": { "$ref": "#/$defs/sweepRig" },
+        "audio_visual_sync": { "$ref": "#/$defs/sweep" }
+      }
+    },
+    "approved_shot_protection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["prior_snapshot_saved", "adjoining_joins_checked", "neighbor_approved_shots_checked", "owner_preserved_qualities", "track_regression_detected"],
+      "properties": {
+        "prior_snapshot_saved": { "const": true },
+        "adjoining_joins_checked": { "const": true },
+        "neighbor_approved_shots_checked": { "type": "array", "items": { "type": "string" } },
+        "owner_preserved_qualities": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["quality", "preserved"],
+            "properties": {
+              "quality": { "type": "string" },
+              "preserved": { "const": true }
+            }
+          }
+        },
+        "track_regression_detected": { "const": false }
+      }
+    },
+    "dimension_verdicts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["story", "photography", "performance", "sound", "exact_export"],
+      "properties": {
+        "story": { "$ref": "#/$defs/dimension" },
+        "photography": { "$ref": "#/$defs/dimension" },
+        "performance": { "$ref": "#/$defs/dimension" },
+        "sound": { "$ref": "#/$defs/dimension" },
+        "exact_export": { "$ref": "#/$defs/dimension" }
+      }
+    },
+    "strongest_objection": {
+      "type": ["null", "object"],
+      "additionalProperties": false,
+      "required": ["timestamp_s", "dimension", "severity", "description"],
+      "properties": {
+        "timestamp_s": { "type": "number" },
+        "dimension": { "type": "string" },
+        "severity": { "enum": ["P0", "P1", "P2"] },
+        "description": { "type": "string" }
+      }
+    },
+    "final_verdict": { "enum": ["KEEP", "REVISE", "RETHINK", "UNVERIFIED"] }
+  },
+  "$defs": {
+    "sweep": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "evidence"],
+      "properties": {
+        "status": { "enum": ["PASS", "FAIL", "N/A", "UNVERIFIED"] },
+        "evidence": { "type": "string" },
+        "flagged_timestamps_s": { "type": "array", "items": { "type": "number" } }
+      }
+    },
+    "sweepRig": {
+      "allOf": [
+        { "$ref": "#/$defs/sweep" },
+        {
+          "properties": {
+            "max_bone_drift_pct": { "type": "number", "maximum": 1.0 }
+          }
+        }
+      ]
+    },
+    "dimension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["verdict"],
+      "properties": {
+        "verdict": { "type": "string" }
+      }
+    }
+  }
+}
