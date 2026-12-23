@@ -12,9 +12,11 @@
     ".": "./index.mjs",
     "./budgets": "./budgets.mjs",
     "./inspect-glb": "./inspect-glb.mjs",
+    "./webgpu-gate": "./webgpu-gate.mjs",
+    "./mcp-server": "./mcp-server.mjs",
     "./schema": "./schemas/beiming-3d-gate.mcp.schema.json"
   },
   "scripts": {
-    "test": "node --test inspect-glb.test.mjs"
+    "test": "node --test inspect-glb.test.mjs webgpu-mcp.test.mjs"
   }
 }

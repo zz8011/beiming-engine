@@ -95,7 +95,9 @@ function checkManifold(verts, indices) {
   const edgeMap = new Map(); let signedVol6 = 0, boundaryEdges = 0, nonManifoldEdges = 0, windingConflicts = 0;
   for (let t = 0; t < indices.length; t += 3) {
     const a = indices[t], b = indices[t + 1], c = indices[t + 2], ax = verts[a * 3], ay = verts[a * 3 + 1], az = verts[a * 3 + 2], bx = verts[b * 3], by = verts[b * 3 + 1], bz = verts[b * 3 + 2], cx = verts[c * 3], cy = verts[c * 3 + 1], cz = verts[c * 3 + 2];
-    signedVol6 += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
+    const tv = ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
+    signedVol6 += tv;
+    if (!Number.isFinite(tv) || !Number.isFinite(signedVol6)) signedVol6 = NaN;
     for (const [u, v] of [[a, b], [b, c], [c, a]]) {
       if (u === v) continue;
       const key = u < v ? `${u}_${v}` : `${v}_${u}`; let map = edgeMap.get(key);
@@ -111,17 +113,25 @@ function checkManifold(verts, indices) {
 function mat4Mul(a, b) {
   const o = new Float64Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3]; return o;
 }
+const isVec = (v, n) => Array.isArray(v) && v.length === n && v.every(x => typeof x === 'number' && Number.isFinite(x));
 function nodeMatrix(n) {
-  if (Array.isArray(n.matrix) && n.matrix.length === 16) return Float64Array.from(n.matrix);
+  if (n.matrix !== undefined) {
+    if (!isVec(n.matrix, 16) || n.matrix[3] !== 0 || n.matrix[7] !== 0 || n.matrix[11] !== 0 || n.matrix[15] !== 1) return null;
+    return Float64Array.from(n.matrix);
+  }
+  if ((n.translation !== undefined && !isVec(n.translation, 3)) || (n.rotation !== undefined && (!isVec(n.rotation, 4) || !Number.isFinite(Math.hypot(...n.rotation)) || Math.hypot(...n.rotation) < 1e-12)) || (n.scale !== undefined && !isVec(n.scale, 3))) return null;
   const [tx = 0, ty = 0, tz = 0] = n.translation || [], [qx = 0, qy = 0, qz = 0, qw = 1] = n.rotation || [], [sx = 1, sy = 1, sz = 1] = n.scale || [];
   const xx = qx * qx, yy = qy * qy, zz = qz * qz, xy = qx * qy, xz = qx * qz, yz = qy * qz, wx = qw * qx, wy = qw * qy, wz = qw * qz;
-  return Float64Array.from([(1 - 2 * (yy + zz)) * sx, 2 * (xy + wz) * sx, 2 * (xz - wy) * sx, 0, 2 * (xy - wz) * sy, (1 - 2 * (xx + zz)) * sy, 2 * (yz + wx) * sy, 0, 2 * (xz + wy) * sz, 2 * (yz - wx) * sz, (1 - 2 * (xx + yy)) * sz, 0, tx, ty, tz, 1]);
+  const out = Float64Array.from([(1 - 2 * (yy + zz)) * sx, 2 * (xy + wz) * sx, 2 * (xz - wy) * sx, 0, 2 * (xy - wz) * sy, (1 - 2 * (xx + zz)) * sy, 2 * (yz + wx) * sy, 0, 2 * (xz + wy) * sz, 2 * (yz - wx) * sz, (1 - 2 * (xx + yy)) * sz, 0, tx, ty, tz, 1]);
+  return out.every(Number.isFinite) ? out : null;
 }
 function normalMatrix3(m) {
   const c00 = m[5] * m[10] - m[9] * m[6], c01 = -(m[4] * m[10] - m[8] * m[6]), c02 = m[4] * m[9] - m[8] * m[5], det = m[0] * c00 + m[1] * c01 + m[2] * c02;
-  if (!Number.isFinite(det) || Math.abs(det) < 1e-12) return [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  if (!Number.isFinite(det)) return null;
+  if (Math.abs(det) < 1e-12) return [1, 0, 0, 0, 1, 0, 0, 0, 1];
   const s = 1 / det;
-  return [c00 * s, c01 * s, c02 * s, -(m[1] * m[10] - m[9] * m[2]) * s, (m[0] * m[10] - m[8] * m[2]) * s, -(m[0] * m[9] - m[8] * m[1]) * s, (m[1] * m[6] - m[5] * m[2]) * s, -(m[0] * m[6] - m[4] * m[2]) * s, (m[0] * m[5] - m[4] * m[1]) * s];
+  const nm = [c00 * s, c01 * s, c02 * s, -(m[1] * m[10] - m[9] * m[2]) * s, (m[0] * m[10] - m[8] * m[2]) * s, -(m[0] * m[9] - m[8] * m[1]) * s, (m[1] * m[6] - m[5] * m[2]) * s, -(m[0] * m[6] - m[4] * m[2]) * s, (m[0] * m[5] - m[4] * m[1]) * s];
+  return nm.every(Number.isFinite) ? nm : null;
 }
 function collectInstances(gltf) {
   const isIdx = (v, n) => Number.isInteger(v) && v >= 0 && v < n, out = [], visited = new Set(), id = Float64Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]); let invalid = false, limit = false;
@@ -131,7 +141,10 @@ function collectInstances(gltf) {
     if (invalid || limit) return;
     if (!isIdx(idx, nodes.length) || visited.has(idx) || !isObj(nodes[idx])) { invalid = true; return; }
     visited.add(idx);
-    const n = nodes[idx], m = mat4Mul(pm, nodeMatrix(n));
+    const n = nodes[idx], lm = nodeMatrix(n);
+    if (!lm) { invalid = true; return; }
+    const m = mat4Mul(pm, lm);
+    if (!m.every(Number.isFinite)) { invalid = true; return; }
     if (n.mesh !== undefined) { if (!isIdx(n.mesh, meshes.length)) { invalid = true; return; } if (out.length >= MAX_INSTANCES) { limit = true; return; } out.push({ meshIdx: n.mesh, matrix: m }); }
     if (n.children !== undefined) { if (!Array.isArray(n.children)) { invalid = true; return; } for (const c of n.children) walk(c, m); }
   };
@@ -215,10 +228,14 @@ function checkContainerRules(gltf, bin, failures) {
 function inspectPrimitive(gltf, bin, prim, inst, pIdx, state, mesh) {
   const mode = prim.mode === undefined ? 4 : prim.mode;
   if (mode !== 4 && mode !== 5 && mode !== 6) { state.failures.push('UNSUPPORTED_PRIMITIVE_MODE'); return; }
-  const m = inst.matrix, nm = normalMatrix3(m), pos = readAccessor(gltf, bin, prim.attributes?.POSITION, 'VEC3', [5126]);
+  const m = inst.matrix, nm = normalMatrix3(m);
+  if (!nm) { state.failures.push('NON_FINITE_POSITION'); return; }
+  const pos = readAccessor(gltf, bin, prim.attributes?.POSITION, 'VEC3', [5126]);
   if (!pos || pos.error) { state.failures.push(pos?.error || 'BAD_POSITION_ACCESSOR'); return; }
   let nrm = null, idxAcc = null;
   if (prim.attributes?.NORMAL !== undefined) {
+    const nrmMeta = Number.isInteger(prim.attributes.NORMAL) ? gltf.accessors?.[prim.attributes.NORMAL] : null;
+    if (isObj(nrmMeta) && [5120, 5121, 5122, 5123].includes(nrmMeta.componentType) && nrmMeta.normalized !== true) { state.failures.push('INVALID_NORMAL_ACCESSOR'); return; }
     nrm = readAccessor(gltf, bin, prim.attributes.NORMAL, 'VEC3', [5120, 5121, 5122, 5123, 5126]);
     if (!nrm || nrm.error || nrm.count !== pos.count) { state.failures.push(nrm?.error || 'INVALID_NORMAL_ACCESSOR'); return; }
     for (let i = 0; i < nrm.count; i++) {
@@ -234,7 +251,7 @@ function inspectPrimitive(gltf, bin, prim, inst, pIdx, state, mesh) {
   const id = `mesh${inst.meshIdx}:prim${pIdx}`, worldPos = new Float64Array(pos.count * 3), remap = new Int32Array(pos.count);
   for (let i = 0; i < pos.count; i++) {
     const x = pos.data[i * 3], y = pos.data[i * 3 + 1], z = pos.data[i * 3 + 2], wx = m[0] * x + m[4] * y + m[8] * z + m[12], wy = m[1] * x + m[5] * y + m[9] * z + m[13], wz = m[2] * x + m[6] * y + m[10] * z + m[14];
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) || !Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) { state.failures.push('NON_FINITE_POSITION'); return; }
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) || !Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz) || !Number.isFinite(wx * EPS_WELD) || !Number.isFinite(wy * EPS_WELD) || !Number.isFinite(wz * EPS_WELD)) { state.failures.push('NON_FINITE_POSITION'); return; }
     worldPos[i * 3] = wx; worldPos[i * 3 + 1] = wy; worldPos[i * 3 + 2] = wz;
     const wk = `${Math.round(wx * EPS_WELD)},${Math.round(wy * EPS_WELD)},${Math.round(wz * EPS_WELD)}`; let wi = mesh.weldMap.get(wk);
     if (wi === undefined) { wi = mesh.verts.length / 3; mesh.weldMap.set(wk, wi); mesh.verts.push(wx, wy, wz); }
@@ -247,6 +264,7 @@ function inspectPrimitive(gltf, bin, prim, inst, pIdx, state, mesh) {
     const w0 = remap[i0], w1 = remap[i1], w2 = remap[i2]; if (i0 === i1 || i1 === i2 || i2 === i0 || w0 === w1 || w1 === w2 || w2 === w0) continue;
     const ax = worldPos[i0 * 3], ay = worldPos[i0 * 3 + 1], az = worldPos[i0 * 3 + 2], bx = worldPos[i1 * 3], by = worldPos[i1 * 3 + 1], bz = worldPos[i1 * 3 + 2], cx = worldPos[i2 * 3], cy = worldPos[i2 * 3 + 1], cz = worldPos[i2 * 3 + 2];
     const gx = (by - ay) * (cz - az) - (bz - az) * (cy - ay), gy = (bz - az) * (cx - ax) - (bx - ax) * (cz - az), gz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax), len = Math.hypot(gx, gy, gz);
+    if (!Number.isFinite(gx) || !Number.isFinite(gy) || !Number.isFinite(gz) || !Number.isFinite(len)) { state.failures.push('NON_FINITE_POSITION'); return; }
     if (len * len <= EPS_AREA2) continue;
     const tMinY = Math.min(ay, by, cy); if (tMinY < state.minY) state.minY = tMinY;
     mesh.indices.push(w0, w1, w2); state.checkedTris++; mesh.nonDegenTris++;
@@ -254,8 +272,9 @@ function inspectPrimitive(gltf, bin, prim, inst, pIdx, state, mesh) {
     if (nrm) {
       let sx = 0, sy = 0, sz = 0;
       for (const vi of [i0, i1, i2]) { const vx = nrm.data[vi * 3], vy = nrm.data[vi * 3 + 1], vz = nrm.data[vi * 3 + 2]; sx += nm[0] * vx + nm[3] * vy + nm[6] * vz; sy += nm[1] * vx + nm[4] * vy + nm[7] * vz; sz += nm[2] * vx + nm[5] * vy + nm[8] * vz; }
-      if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(sz)) { state.failures.push('NON_FINITE_NORMAL'); return; }
-      if (gx * sx + gy * sy + gz * sz < 0) mesh.normalFlipped++;
+      const dot = gx * sx + gy * sy + gz * sz;
+      if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(sz) || !Number.isFinite(dot)) { state.failures.push('NON_FINITE_NORMAL'); return; }
+      if (dot < 0) mesh.normalFlipped++;
     }
   }
   state.triangles += triCount; state.drawCalls += 1;
@@ -277,12 +296,13 @@ export function gateInspectGlb(filePath, budgetProfile = 'web_hero', options = {
     if (invalid) state.failures.push('INVALID_SCENE_GRAPH'); if (limit) state.failures.push('INSTANCE_LIMIT_EXCEEDED');
     for (const inst of instances) {
       const meshDef = chunks.gltf.meshes?.[inst.meshIdx];
-      if (!isObj(meshDef) || !Array.isArray(meshDef.primitives)) { state.failures.push('INVALID_MESH'); continue; }
+      if (!isObj(meshDef) || !Array.isArray(meshDef.primitives) || meshDef.primitives.length === 0) { state.failures.push('INVALID_MESH'); continue; }
       const prims = meshDef.primitives, mesh = { weldMap: new Map(), verts: [], indices: [], nonDegenTris: 0, normalFlipped: 0 };
       for (let p = 0; p < prims.length; p++) { if (!isObj(prims[p])) state.failures.push('INVALID_MESH'); else inspectPrimitive(chunks.gltf, chunks.bin, prims[p], inst, p, state, mesh); }
       if (prims.length > 0 && mesh.nonDegenTris === 0) state.failures.push('DEGENERATE_GEOMETRY');
       if (mesh.indices.length > 0) {
         const mRes = checkManifold(mesh.verts, mesh.indices);
+        if (!Number.isFinite(mRes.signedVolume)) state.failures.push('NON_FINITE_POSITION');
         state.nonManifoldEdges += (budget.allow_open ? 0 : mRes.boundaryEdges) + mRes.nonManifoldEdges;
         let wf = mRes.windingConflicts > 0 ? Math.min(mesh.nonDegenTris, Math.max(1, Math.ceil(mRes.windingConflicts / 2))) : 0;
         if (mRes.boundaryEdges === 0 && mRes.nonManifoldEdges === 0 && mesh.nonDegenTris > 0 && mRes.signedVolume < 0) wf = mesh.nonDegenTris;
@@ -292,6 +312,7 @@ export function gateInspectGlb(filePath, budgetProfile = 'web_hero', options = {
     const { gltf, bin } = chunks, vramMb = estimateVramMb(gltf, bin, raw.byteLength), flippedNormalsPct = state.checkedTris > 0 ? (state.flippedTris / state.checkedTris) * 100 : 0;
     const zRes = detectZFighting(state.allTris, budget.z_fighting_dist_m), zFightingPairs = zRes.pairs, missingPbrChannels = checkPbr(gltf);
     const groundContactErrMm = Number.isFinite(state.minY) ? Math.abs((state.minY - groundY) * 1000) : null;
+    if (groundContactErrMm !== null && !Number.isFinite(groundContactErrMm)) state.failures.push('NON_FINITE_POSITION');
     if (zRes.capped) state.failures.push('Z_FIGHTING_LIMIT_EXCEEDED');
     if (groundContactErrMm === null || state.checkedTris === 0) state.failures.push('EMPTY_GEOMETRY');
     else if (groundContactErrMm > budget.max_ground_contact_err_mm) state.failures.push('GROUND_CONTACT_ERR');
