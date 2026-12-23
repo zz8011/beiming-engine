@@ -21,6 +21,9 @@ export function assertFramePacket(packet) {
   positiveInteger(packet.width, 'width');
   positiveInteger(packet.height, 'height');
   if (!COLOR_SPACES.has(packet.colorSpace)) fail(`colorSpace 必须是 ${[...COLOR_SPACES].join(' 或 ')}，给的是 ${String(packet.colorSpace)}`);
+  if (packet.colorRef !== undefined && packet.colorRef !== 'scene' && packet.colorRef !== 'display') {
+    fail(`colorRef 必须是 scene 或 display，给的是 ${String(packet.colorRef)}`);
+  }
   if (!FORMATS.has(packet.format)) fail(`format 必须是 ${[...FORMATS].join('、')}，给的是 ${String(packet.format)}`);
   const PixelType = PIXEL_TYPES[packet.format];
   if (!ArrayBuffer.isView(packet.pixels) || !(packet.pixels instanceof PixelType)) fail(`${packet.format} 的 pixels 必须是 ${PixelType.name}`);

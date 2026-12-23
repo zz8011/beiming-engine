@@ -93,15 +93,25 @@ function linearU8ToSrgbFloat(v, linear) {
   return linear ? linearToSrgbChannel(c) : c;
 }
 
-function mapFloatRgb(r, g, b, linear) {
-  return linear
-    ? agxEval([r, g, b], { look: 'mhc', encodeSrgb: true })
-    : [clampUnitFinite(r), clampUnitFinite(g), clampUnitFinite(b)];
+function mapFloatRgb(r, g, b, linear, displayReferred) {
+  if (!linear) return [clampUnitFinite(r), clampUnitFinite(g), clampUnitFinite(b)];
+  if (displayReferred) {
+    return [
+      linearToSrgbChannel(clampUnitFinite(r)),
+      linearToSrgbChannel(clampUnitFinite(g)),
+      linearToSrgbChannel(clampUnitFinite(b)),
+    ];
+  }
+  return agxEval([r, g, b], { look: 'mhc', encodeSrgb: true });
 }
 
 export function packetToMuxBytes(packet, targetPixFmt) {
   const count = packet.width * packet.height;
   const linear = packet.colorSpace === 'linear-rec709';
+  if (packet.colorRef !== undefined && packet.colorRef !== 'scene' && packet.colorRef !== 'display') {
+    throw invalid('colorRef 必须是 scene 或 display', '/colorRef', packet.colorRef);
+  }
+  const displayReferred = packet.colorRef === 'display';
   if (packet.format === 'rgba16f' || packet.format === 'gbrpf32le') {
     assertFinitePixels(packet.format, packet.pixels, '/pixels');
   }
@@ -124,6 +134,7 @@ export function packetToMuxBytes(packet, targetPixFmt) {
           float16ToFloat32(packet.pixels[o + 1]),
           float16ToFloat32(packet.pixels[o + 2]),
           linear,
+          displayReferred,
         );
         out[o] = Math.round(sr * 255);
         out[o + 1] = Math.round(sg * 255);
@@ -136,7 +147,7 @@ export function packetToMuxBytes(packet, targetPixFmt) {
       const planeB = count, planeR = count * 2;
       for (let i = 0; i < count; i++) {
         const o = i * 4;
-        const [sr, sg, sb] = mapFloatRgb(packet.pixels[planeR + i], packet.pixels[i], packet.pixels[planeB + i], linear);
+        const [sr, sg, sb] = mapFloatRgb(packet.pixels[planeR + i], packet.pixels[i], packet.pixels[planeB + i], linear, displayReferred);
         out[o] = Math.round(sr * 255);
         out[o + 1] = Math.round(sg * 255);
         out[o + 2] = Math.round(sb * 255);
@@ -149,7 +160,7 @@ export function packetToMuxBytes(packet, targetPixFmt) {
     if (packet.format === 'gbrpf32le') {
       const planeB = count, planeR = count * 2;
       for (let i = 0; i < count; i++) {
-        const [sr, sg, sb] = mapFloatRgb(packet.pixels[planeR + i], packet.pixels[i], packet.pixels[planeB + i], linear);
+        const [sr, sg, sb] = mapFloatRgb(packet.pixels[planeR + i], packet.pixels[i], packet.pixels[planeB + i], linear, displayReferred);
         planar[i] = sg;
         planar[planeB + i] = sb;
         planar[planeR + i] = sr;
@@ -164,6 +175,7 @@ export function packetToMuxBytes(packet, targetPixFmt) {
           float16ToFloat32(packet.pixels[o + 1]),
           float16ToFloat32(packet.pixels[o + 2]),
           linear,
+          displayReferred,
         );
         planar[i] = sg;
         planar[count + i] = sb;

@@ -341,6 +341,75 @@ test('E-P0-3 POS-1: packetToMuxBytes 与 webgpu/backend 线性 HDR 导出走 AgX
     assert.deepEqual([...pkt.pixels], [...agxBytes([2.0, 4.0, 8.0]), 255]);
     stats.pos_cases++;
   }
+  // 负向：非法 colorRef 必须被 validateFramePacket / assertFramePacket / packetToMuxBytes 拒收
+  const badRefPkt = mkHalfPacket([0x3c00, 0x3c00, 0x3c00, 0x3c00], { colorRef: 'invalid-ref' });
+  assert.throws(() => validateFramePacket(badRefPkt), (err) => err instanceof CoreError);
+  assert.throws(() => assertFramePacket(badRefPkt), (err) => err.code === 'contract.bad-frame-packet');
+  assert.throws(() => packetToMuxBytes(badRefPkt, 'rgba'), (err) => err instanceof CoreError);
+  stats.neg_cases += 3;
+
+  // 负向：display-referred rgba16f 含 NaN/±Inf 依然必须 100% Fail-Closed 抛 VERIFY_PIXEL_NON_FINITE
+  const badDisplayNan = mkHalfPacket([0x7e00, 0x3c00, 0x3c00, 0x3c00], { colorRef: 'display' });
+  assert.throws(() => validateFramePacket(badDisplayNan), isNonFiniteError);
+  assert.throws(() => assertFramePacket(badDisplayNan), isNonFiniteError);
+  assert.throws(() => packetToMuxBytes(badDisplayNan, 'rgba'), isNonFiniteError);
+  assert.throws(() => packetToMuxBytes(badDisplayNan, 'gbrpf32le'), isNonFiniteError);
+  stats.neg_cases += 4;
+});
+
+test('E-P0-3 CODEX-R1: display-encoded sRGB 经 WebGPU rgba16f → packetToMuxBytes 绝不二次 AgX，与 rgba8 色彩一致（±1 LSB）', async (t) => {
+  const samples = [
+    [255, 255, 255, 255],
+    [128, 128, 128, 255],
+    [188, 0, 255, 255],
+    [0, 0, 0, 255],
+  ];
+  // 覆盖两种离屏宿主返回形态：裸 Uint8Array 与结构化 { format: 'rgba8', colorSpace: 'srgb', pixels }
+  const rawModes = [
+    (px) => new Uint8Array(px),
+    (px) => ({ width: 1, height: 1, colorSpace: 'srgb', format: 'rgba8', pixels: new Uint8Array(px) }),
+  ];
+
+  for (const wrapRaw of rawModes) {
+    const backend = createWebGpuRenderBackend({
+      openOffscreenHost: async () => ({
+        load: async () => ({}),
+        renderFrame: async (_work, frame) => wrapRaw(samples[frame]),
+        dispose: async () => {},
+      }),
+    });
+    const session = await backend.open({ output: { size: [1, 1], fps: 24 }, module: 'm.mjs' });
+    t.after(() => session.close());
+
+    for (let i = 0; i < samples.length; i++) {
+      const pkt8 = await session.renderFrame(i, { format: 'rgba8' });
+      const pkt16 = await session.renderFrame(i, { format: 'rgba16f' });
+      assert.equal(pkt16.colorSpace, 'linear-rec709');
+      assert.equal(pkt16.colorRef, 'display');
+      assert.equal(validateFramePacket(pkt16), pkt16);
+      assert.equal(assertFramePacket(pkt16), pkt16);
+
+      const bytes8 = [...packetToMuxBytes(pkt8, 'rgba')];
+      const bytes16 = [...packetToMuxBytes(pkt16, 'rgba')];
+      for (let c = 0; c < 4; c++) {
+        assert.ok(
+          Math.abs(bytes16[c] - bytes8[c]) <= 1,
+          `样本 ${JSON.stringify(samples[i])} 通道 ${c} 发生二次 tone-mapping 偏色：rgba8=${bytes8[c]} vs rgba16f=${bytes16[c]}`,
+        );
+      }
+      if (i === 0) assert.deepEqual(bytes16, [255, 255, 255, 255], '纯白 255 绝不可被二次 AgX 压灰为 194');
+      if (i === 1) assert.ok(Math.abs(bytes16[0] - 128) <= 1, `中灰 128 不可压成 122，实际 ${bytes16[0]}`);
+
+      const planar8Buf = packetToMuxBytes(pkt8, 'gbrpf32le');
+      const planar16Buf = packetToMuxBytes(pkt16, 'gbrpf32le');
+      const planar8 = new Float32Array(planar8Buf.buffer, planar8Buf.byteOffset, planar8Buf.byteLength / 4);
+      const planar16 = new Float32Array(planar16Buf.buffer, planar16Buf.byteOffset, planar16Buf.byteLength / 4);
+      for (let c = 0; c < 3; c++) {
+        assert.ok(Math.abs(planar16[c] - planar8[c]) <= 1 / 255 + 1e-4, `gbrpf32le 通道 ${c} 偏差过大：${planar8[c]} vs ${planar16[c]}`);
+      }
+      stats.pos_cases++;
+    }
+  }
 });
 
 test('E-P0-3 POS-2: 正常有限边界值与黑帧对比零回归，输出真实样本分母', () => {

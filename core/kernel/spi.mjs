@@ -214,6 +214,9 @@ export function validateFramePacket(packet) {
   requireValue(nonnegative(packet.frame), '/frame', packet.frame, '非负整数帧');
   for (const key of ['width', 'height']) requireValue(positive(packet[key]), `/${key}`, packet[key], '正整数像素');
   requireValue(['linear-rec709', 'srgb'].includes(packet.colorSpace), '/colorSpace', packet.colorSpace, 'linear-rec709 或 srgb');
+  if (packet.colorRef !== undefined) {
+    requireValue(packet.colorRef === 'scene' || packet.colorRef === 'display', '/colorRef', packet.colorRef, 'scene 或 display');
+  }
   const formats = { rgba8: Uint8Array, rgba16f: Uint16Array, gbrpf32le: Float32Array };
   requireValue(typeof packet.format === 'string' && Object.hasOwn(formats, packet.format), '/format', packet.format, 'rgba8、rgba16f 或 gbrpf32le');
   const channels = packet.format === 'gbrpf32le' ? 3 : 4;
