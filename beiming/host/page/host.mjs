@@ -7,6 +7,7 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RenderError } from './errors.mjs';
+import { launchPageHost, validatePageHost } from './page-host.mjs';
 import { closeBrowserBounded, launchBrowser, raceAbort, raceDeadline, resolveAngle } from './gpu.mjs';
 import { hashCardContents, validateCard } from '../../cards/index.mjs';
 import { caps } from '../../sources/three/caps.mjs';
@@ -139,7 +140,9 @@ const closePageBounded = (page, timeoutMs = 5_000) => (
  * 起一个 three 帧源：一个浏览器进程。交回 { caps, open, stop }：caps 和 open 是帧源接口，stop 关掉这个进程（起、停进程不属于帧源接口）。
  * cards 是提供给这个帧源的卡目录（见 loadCards）；默认关闭 Playwright 信号接管（handleSignals=false），支持 signal 中止与单调时钟收尾上限。
  */
-export async function startSource({ cards = [], handleSignals = false, signal, stopTimeoutMs = DEFAULT_STOP_TIMEOUT_MS, onCleanupStatus } = {}) {
+export async function startSource({ cards = [], handleSignals = false, signal, stopTimeoutMs = DEFAULT_STOP_TIMEOUT_MS, onCleanupStatus, pageHost } = {}) {
+  // 注入宿主先过契约校验：非法 pageHost 在起服务、起浏览器等任何副作用之前 fail-closed
+  const externalHost = pageHost === undefined ? null : validatePageHost(pageHost);
   const { angle } = resolveAngle();
   const stopLimit = positiveMs(stopTimeoutMs, DEFAULT_STOP_TIMEOUT_MS);
   signal?.throwIfAborted();
@@ -151,7 +154,10 @@ export async function startSource({ cards = [], handleSignals = false, signal, s
   // 统一经 gpu.mjs 启动浏览器（launchServer + connect 持有受管进程句柄，默认关闭信号接管）
   let browser;
   try {
-    browser = await launchBrowser({ angle, handleSignals, extraArgs: ['--mute-audio'], signal, stopTimeoutMs: stopLimit, onCleanupStatus });
+    // 注入了 pageHost 就走外部宿主（透传 signal/超时），否则维持仓内 launchBrowser 原行为
+    browser = externalHost
+      ? await launchPageHost(externalHost, { angle, handleSignals, signal, stopTimeoutMs: stopLimit, onCleanupStatus })
+      : await launchBrowser({ angle, handleSignals, extraArgs: ['--mute-audio'], signal, stopTimeoutMs: stopLimit, onCleanupStatus });
   } catch (e) {
     await server.close().catch(() => {
       onCleanupStatus?.({ incomplete: true, timedOut: false, error: 'static-server-close-failed' });
