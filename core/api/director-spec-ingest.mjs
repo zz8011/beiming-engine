@@ -23,11 +23,14 @@ export const INGEST_RECEIPT_VERSION = 'beiming.directorspec.ingest_receipt.v1';
 // 输入 JSON 体积上限：按句柄 fstat + 有界 readSync 双重把关，打开期间膨胀也读不进内存。
 export const MAX_SPEC_BYTES = 8 * 1024 * 1024;
 
-// Cross-Process Output Directory Lock：outDir 内原子锁文件（open 'wx' + PID/时间戳元数据），EEXIST 退避重试至超时 fail-closed，mtime 过期强拆 stale，finally 先关 fd 再 unlink（Windows 退避 EPERM/EBUSY/EACCES）。
+// Cross-Process Output Directory Lock：outDir 内原子锁文件（open 'wx' + PID/时间戳元数据），EEXIST 退避重试至超时 fail-closed，mtime 过期强拆 stale，finally 先关 fd 再 unlink（仅 win32 对 delete-pending EPERM/EBUSY/EACCES 做有界退避）。
 const OUTDIR_LOCK_NAME = '.beiming-ingest.lock';
 const LOCK_TIMEOUT_MS = 30_000;
 const LOCK_STALE_MS = 30_000;
 const LOCK_RETRY_MIN_MS = 4, LOCK_RETRY_MAX_MS = 60;
+const WINDOWS_TRANSIENT_LOCK_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const WIN_LOCK_RETRY_DELAYS_MS = Object.freeze([0, 2, 5, 10, 20, 40, 80, 120]);
+const DEFAULT_LOCK_FS = Object.freeze({ lstat, open, unlink });
 
 const sha256Hex = data => createHash('sha256').update(data).digest('hex');
 
@@ -251,34 +254,59 @@ function assertWritableOutDir(outDir, allowedRoot) {
   return finalReal;
 }
 
-async function statLockIfExists(lockPath, stage) {
+function lockError(code, received, expected, message) {
+  return new CoreError({ code, path: '/outDir', received, expected, ...(message ? { message } : {}) });
+}
+
+async function waitLockRetry(delayMs, sleepFn) {
+  // 首批零延迟走 setImmediate，避开 Windows 15.6ms 定时器量化让句柄尽快 close。
+  if (delayMs === 0 && sleepFn === sleep) {
+    await new Promise((resolve) => setImmediate(resolve));
+    return;
+  }
+  await sleepFn(delayMs);
+}
+
+async function probeLockState(lockPath, stage, fsOps, isWindows) {
   let st;
   try {
-    st = await lstat(lockPath);
+    st = await fsOps.lstat(lockPath);
   } catch (err) {
-    if (err?.code === 'ENOENT') return null;
-    throw new CoreError({ code: 'DIRECTORSPEC_OUTDIR_LOCK_FAILED', path: '/outDir', received: err?.code ?? err?.message, expected: '可检查的目录排他锁文件', message: `输出目录锁${stage}失败: ${err?.message ?? err}` });
+    if (err?.code === 'ENOENT') return { kind: 'missing', stat: null, err: null };
+    if (isWindows && WINDOWS_TRANSIENT_LOCK_CODES.has(err?.code)) return { kind: 'transient', stat: null, err };
+    throw lockError('DIRECTORSPEC_OUTDIR_LOCK_FAILED', err?.code ?? err?.message, '可检查的目录排他锁文件', `输出目录锁${stage}失败: ${err?.message ?? err}`);
   }
   // lstat 不跟随：悬空/外指软链、目录、FIFO 一律 Fail-Closed，绝不重试、绝不 unlink 外部目标。
   if (st.isSymbolicLink() || !st.isFile()) {
-    throw new CoreError({ code: 'DIRECTORSPEC_SYMLINK_FORBIDDEN', path: '/outDir', received: OUTDIR_LOCK_NAME, expected: '普通目录锁文件（禁止符号链接或目录）' });
+    throw lockError('DIRECTORSPEC_SYMLINK_FORBIDDEN', OUTDIR_LOCK_NAME, '普通目录锁文件（禁止符号链接或目录）');
   }
-  return st;
+  return { kind: 'file', stat: st, err: null };
 }
 
 /** 原子创建 outDir 排他锁；返回持有中的句柄，调用方必须在 finally 走 releaseOutDirLock。 */
-async function acquireOutDirLock(dir) {
+export async function acquireOutDirLock(dir, { fsOps = DEFAULT_LOCK_FS, platform = process.platform, sleepFn = sleep, now = Date.now } = {}) {
+  const isWindows = platform === 'win32';
   const lockPath = path.join(dir, OUTDIR_LOCK_NAME);
   const meta = `${JSON.stringify({ pid: process.pid, hostname: hostname(), created_at: new Date().toISOString() })}\n`;
-  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  const deadline = now() + LOCK_TIMEOUT_MS;
+  let winTransientAttempt = 0;
+  const retryWinTransient = async (err, expected, label) => {
+    const remain = deadline - now();
+    if (!isWindows || !WINDOWS_TRANSIENT_LOCK_CODES.has(err?.code) || winTransientAttempt >= WIN_LOCK_RETRY_DELAYS_MS.length || remain <= 0) {
+      throw lockError('DIRECTORSPEC_OUTDIR_LOCK_FAILED', err?.code ?? err?.message, expected, `${label}: ${err?.message ?? err}`);
+    }
+    const waitMs = Math.min(WIN_LOCK_RETRY_DELAYS_MS[winTransientAttempt++], Math.max(remain, 1));
+    await waitLockRetry(waitMs, sleepFn);
+  };
   for (let attempt = 0; ; attempt++) {
     // 预检 lstat（不跟随）：Windows NTFS 下 open('wx') 会跟随悬空软链并创建外部目标文件，必须先于 open 截断。
-    await statLockIfExists(lockPath, '预检');
+    const pre = await probeLockState(lockPath, '预检', fsOps, isWindows);
+    if (pre.kind === 'transient') { await retryWinTransient(pre.err, '可检查的目录排他锁文件', '输出目录锁预检失败'); continue; }
     let handle;
     try {
-      handle = await open(lockPath, 'wx', 0o666);
+      handle = await fsOps.open(lockPath, 'wx', 0o666);
       // 极端竞态复核：若 open 前瞬间被替换为软链或非普通文件，立即关句柄并 Fail-Closed（绝不 unlink）。
-      await statLockIfExists(lockPath, '复核');
+      await probeLockState(lockPath, '复核', fsOps, false);
       await handle.writeFile(meta, 'utf8');
       await handle.sync();
       return { lockPath, handle };
@@ -287,44 +315,46 @@ async function acquireOutDirLock(dir) {
       if (err instanceof CoreError) throw err;
       const errCode = err?.code;
       if (errCode !== 'EEXIST') {
-        // Windows 上目录或软链占锁可能抛 EPERM / EACCES / EISDIR 而非 EEXIST，先 lstat 区分。
-        if (errCode === 'EPERM' || errCode === 'EACCES' || errCode === 'EISDIR') {
-          await statLockIfExists(lockPath, '检查');
+        // Windows 上目录/软链占锁或 NTFS delete-pending 均可能抛 EPERM/EBUSY/EACCES，先 lstat 区分非普通文件。
+        if (errCode === 'EPERM' || errCode === 'EBUSY' || errCode === 'EACCES' || errCode === 'EISDIR') {
+          await probeLockState(lockPath, '检查', fsOps, isWindows);
         }
-        throw new CoreError({ code: 'DIRECTORSPEC_OUTDIR_LOCK_FAILED', path: '/outDir', received: errCode ?? err?.message, expected: '可创建的目录排他锁文件', message: `输出目录锁创建失败: ${err?.message ?? err}` });
+        await retryWinTransient(err, '可创建的目录排他锁文件', '输出目录锁创建失败');
+        continue;
       }
-      const remain = deadline - Date.now();
+      const remain = deadline - now();
       if (remain <= 0) {
-        throw new CoreError({ code: 'DIRECTORSPEC_OUTDIR_LOCK_TIMEOUT', path: '/outDir', received: OUTDIR_LOCK_NAME, expected: `其它写入者在 ${LOCK_TIMEOUT_MS}ms 内释放锁（或清理 stale 锁）`, message: '获取输出目录排他锁超时（另一进程长时间占用同一 outDir）' });
+        throw lockError('DIRECTORSPEC_OUTDIR_LOCK_TIMEOUT', OUTDIR_LOCK_NAME, `其它写入者在 ${LOCK_TIMEOUT_MS}ms 内释放锁（或清理 stale 锁）`, '获取输出目录排他锁超时（另一进程长时间占用同一 outDir）');
       }
-      const st = await statLockIfExists(lockPath, '检查');
-      if (!st) continue; // 锁恰被释放，立即重试
-      if (Date.now() - Number(st.mtimeMs) > LOCK_STALE_MS) {
+      const check = await probeLockState(lockPath, '检查', fsOps, isWindows);
+      if (check.kind === 'missing') continue; // 锁恰被释放，立即重试
+      if (check.kind === 'transient') { await retryWinTransient(check.err, '可检查的目录排他锁文件', '输出目录锁检查失败'); continue; }
+      if (now() - Number(check.stat.mtimeMs) > LOCK_STALE_MS) {
         try {
-          await unlink(lockPath);
+          await fsOps.unlink(lockPath);
           continue;
         } catch (unlinkErr) {
           if (unlinkErr?.code === 'ENOENT') continue; // 另一并发者已先清理 stale 锁，立即重试
-          if (!['EPERM', 'EBUSY', 'EACCES'].includes(unlinkErr?.code)) {
-            throw new CoreError({ code: 'DIRECTORSPEC_OUTDIR_LOCK_FAILED', path: '/outDir', received: unlinkErr?.code ?? unlinkErr?.message, expected: '可清理的过期目录排他锁文件', message: `清理过期输出目录锁失败: ${unlinkErr?.message ?? unlinkErr}` });
-          }
-          // Windows EPERM/EBUSY/EACCES 句柄释放滞后：落入下方退避重试
+          await retryWinTransient(unlinkErr, '可清理的过期目录排他锁文件', '清理过期输出目录锁失败');
+          continue;
         }
       }
+      winTransientAttempt = 0;
       const backoff = Math.min(LOCK_RETRY_MIN_MS * 2 ** attempt + Math.floor(Math.random() * LOCK_RETRY_MIN_MS), LOCK_RETRY_MAX_MS, Math.max(remain, 1));
-      await sleep(Math.max(1, backoff));
+      await sleepFn(Math.max(1, backoff));
     }
   }
 }
 
-/** 无条件释放锁：先关 fd 再删锁文件，Windows 句柄释放滞后按 EPERM/EBUSY/EACCES 退避重试，确保零残留锁文件。 */
-async function releaseOutDirLock(lock) {
+/** 无条件释放锁：先关 fd 再删锁文件，仅 win32 句柄释放滞后按 EPERM/EBUSY/EACCES 退避重试，确保零残留锁文件。 */
+export async function releaseOutDirLock(lock, { fsOps = DEFAULT_LOCK_FS, platform = process.platform, sleepFn = sleep } = {}) {
+  const isWindows = platform === 'win32';
   try { await lock.handle.close(); } catch { /* 释放尽力而为；极端残留由 stale 检测兜底 */ }
   for (let attempt = 0; attempt < 6; attempt++) {
-    try { await unlink(lock.lockPath); return; } catch (err) {
+    try { await fsOps.unlink(lock.lockPath); return; } catch (err) {
       if (err?.code === 'ENOENT') return;
-      if (!['EPERM', 'EBUSY', 'EACCES'].includes(err?.code) || attempt === 5) return;
-      await sleep(5 * (attempt + 1));
+      if (!isWindows || !WINDOWS_TRANSIENT_LOCK_CODES.has(err?.code) || attempt === 5) return;
+      await sleepFn(5 * (attempt + 1));
     }
   }
 }

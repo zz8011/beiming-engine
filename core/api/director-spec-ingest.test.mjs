@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { lstat as lstatAsync, open as openAsync, unlink as unlinkAsync } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +13,7 @@ import test from 'node:test';
 import { CoreError } from '../kernel/errors.mjs';
 import { compileDirectorSpecToFilmIR } from '../kernel/director-spec.mjs';
 import * as apiBarrel from './index.mjs';
-import { INGEST_RECEIPT_VERSION, MAX_SPEC_BYTES, ingestDirectorSpec } from './director-spec-ingest.mjs';
+import { INGEST_RECEIPT_VERSION, MAX_SPEC_BYTES, acquireOutDirLock, ingestDirectorSpec, releaseOutDirLock } from './director-spec-ingest.mjs';
 
 export const BEIMING_TEST_SERIAL = '测试 12 对锁路径异常 Fail-Closed 耗时做墙钟上界断言（<500ms）以防退化回 30s 忙等，需独占处理器避免并发抖动';
 
@@ -579,6 +580,189 @@ test('15. 回归（Cycle 4 P1）：10 轮×4 并发 stale 锁竞争恢复，40/4
     }
     assert.equal(totalSamples, ROUNDS * PER_ROUND, '0 样本判 FAIL：必须跑满 40 次真实并发 stale 锁样本');
     console.log(`stale_lock_rounds=${ROUNDS} stale_lock_samples=${totalSamples} raw_enoent=${rawEnoent} tears=${tears} lock_residue=${lockResidue}`);
+  });
+});
+
+function fsErr(code, message) {
+  return Object.assign(new Error(`${code}: ${message}`), { code });
+}
+
+test('16. 回归（Windows NTFS delete-pending）：win32 下 open(wx) 前 2 次返回 EPERM 第 3 次成功，且严格先 close 再 unlink、零锁残留', async () => {
+  await withTempDir(async (dir) => {
+    const outDir = path.join(dir, 'win-transient-out');
+    mkdirSync(outDir, { recursive: true });
+    const trace = [];
+    const sleepDelays = [];
+    let openCalls = 0;
+    let lstatTransientLeft = 1;
+    const fsOps = {
+      lstat: async (p) => {
+        if (lstatTransientLeft > 0) {
+          lstatTransientLeft -= 1;
+          trace.push('lstat:EPERM');
+          throw fsErr('EPERM', `operation not permitted, lstat '${p}'`);
+        }
+        return lstatAsync(p);
+      },
+      open: async (p, flags, mode) => {
+        openCalls += 1;
+        if (openCalls <= 2) {
+          trace.push('open:EPERM');
+          throw fsErr('EPERM', `operation not permitted, open '${p}'`);
+        }
+        const fh = await openAsync(p, flags, mode);
+        trace.push('open:ok');
+        const origClose = fh.close.bind(fh);
+        fh.close = async () => {
+          trace.push('close');
+          return origClose();
+        };
+        return fh;
+      },
+      unlink: async (p) => {
+        trace.push('unlink');
+        return unlinkAsync(p);
+      },
+    };
+    const lock = await acquireOutDirLock(outDir, {
+      fsOps,
+      platform: 'win32',
+      sleepFn: async (ms) => { sleepDelays.push(ms); },
+    });
+    assert.equal(openCalls, 3, 'win32 前 2 次 delete-pending EPERM 后第 3 次必须成功');
+    assert.equal(sleepDelays.length, 3, '1 次 lstat EPERM + 2 次 open EPERM 应各退避 1 次');
+    assert.deepEqual(readdirSync(outDir), [LOCK_NAME], '持锁期间锁文件必须存在');
+    await releaseOutDirLock(lock, { fsOps, platform: 'win32', sleepFn: async (ms) => { sleepDelays.push(ms); } });
+    assert.equal(trace.indexOf('close') < trace.indexOf('unlink'), true, `必须先 close() 再 unlink(): ${trace.join(' -> ')}`);
+    assert.deepEqual(readdirSync(outDir), [], '释放锁后必须零锁残留');
+
+    let ebusyCalls = 0;
+    const ebusyDelays = [];
+    const ebusyFs = {
+      lstat: lstatAsync,
+      open: async (p, flags, mode) => {
+        ebusyCalls += 1;
+        if (ebusyCalls === 1) throw fsErr('EBUSY', `resource busy, open '${p}'`);
+        return openAsync(p, flags, mode);
+      },
+      unlink: unlinkAsync,
+    };
+    const lock2 = await acquireOutDirLock(outDir, { fsOps: ebusyFs, platform: 'win32', sleepFn: async (ms) => { ebusyDelays.push(ms); } });
+    assert.equal(ebusyCalls, 2);
+    assert.equal(ebusyDelays.length, 1);
+    await releaseOutDirLock(lock2, { fsOps: ebusyFs, platform: 'win32', sleepFn: async () => {} });
+    assert.deepEqual(readdirSync(outDir), [], 'EBUSY 恢复后释放锁必须零锁残留');
+    console.log(`win_delete_pending_samples=2 open_eperm_calls=${openCalls} ebusy_calls=${ebusyCalls} close_before_unlink=true lock_residue=0`);
+  });
+});
+
+test('17. 负测（Fail-Closed）：非 win32 遇到 EPERM 立即拒绝，win32 持续 EPERM 在有界预算内返回 DIRECTORSPEC_OUTDIR_LOCK_FAILED', async () => {
+  await withTempDir(async (dir) => {
+    const outDir = path.join(dir, 'win-failclosed-out');
+    const symOut = path.join(dir, 'sym-lock-out');
+    mkdirSync(outDir, { recursive: true });
+    mkdirSync(symOut, { recursive: true });
+    symlinkSync(path.join(dir, 'no-such-target'), path.join(symOut, LOCK_NAME));
+    let negSamples = 0;
+
+    // 非 win32（linux / darwin）遇 EPERM / EACCES 必须 0 重试立刻 Fail-Closed。
+    for (const [platform, code] of [['linux', 'EPERM'], ['darwin', 'EACCES']]) {
+      let calls = 0, sleeps = 0;
+      const fsOps = {
+        lstat: lstatAsync,
+        open: async (p) => { calls += 1; throw fsErr(code, `denied, open '${p}'`); },
+        unlink: unlinkAsync,
+      };
+      await rejectsCore(`${platform}-${code}`, () => acquireOutDirLock(outDir, { fsOps, platform, sleepFn: async () => { sleeps += 1; } }), 'DIRECTORSPEC_OUTDIR_LOCK_FAILED');
+      assert.equal(calls, 1, `${platform} ${code} 不得重试`);
+      assert.equal(sleeps, 0, `${platform} ${code} 不得退避等待`);
+      negSamples += 1;
+    }
+
+    // win32 持续 EPERM（真正无写权限目录）必须在有界重试后 Fail-Closed 抛 DIRECTORSPEC_OUTDIR_LOCK_FAILED。
+    {
+      let calls = 0, sleeps = 0;
+      const fsOps = {
+        lstat: lstatAsync,
+        open: async (p) => { calls += 1; throw fsErr('EPERM', `operation not permitted, open '${p}'`); },
+        unlink: unlinkAsync,
+      };
+      await rejectsCore('win32-persistent-open-eperm', () => acquireOutDirLock(outDir, { fsOps, platform: 'win32', sleepFn: async () => { sleeps += 1; } }), 'DIRECTORSPEC_OUTDIR_LOCK_FAILED');
+      assert.ok(calls > 1 && calls <= 10, `win32 持续 EPERM 必须有界重试（实测 calls=${calls}）`);
+      assert.equal(sleeps, calls - 1);
+      negSamples += 1;
+    }
+
+    // win32 open 抛 EPERM 但 lstat 显示锁路径为软链：必须 0 重试立即抛 DIRECTORSPEC_SYMLINK_FORBIDDEN。
+    {
+      let calls = 0, sleeps = 0;
+      const fsOps = {
+        lstat: lstatAsync,
+        open: async (p) => { calls += 1; throw fsErr('EPERM', `operation not permitted, open '${p}'`); },
+        unlink: unlinkAsync,
+      };
+      await rejectsCore('win32-symlink-eperm', () => acquireOutDirLock(symOut, { fsOps, platform: 'win32', sleepFn: async () => { sleeps += 1; } }), 'DIRECTORSPEC_SYMLINK_FORBIDDEN');
+      assert.equal(calls, 0, '预检 lstat 应先于 open 拦截软链');
+      assert.equal(sleeps, 0);
+      negSamples += 1;
+    }
+
+    // win32 open 抛 EPERM 且竞态期间被换成软链（复核 lstat 发现软链）：必须 0 重试立即拦截。
+    {
+      let lstatCalls = 0, openCalls = 0, sleeps = 0;
+      const fsOps = {
+        lstat: async () => {
+          lstatCalls += 1;
+          if (lstatCalls === 1) throw fsErr('ENOENT', 'missing');
+          return { isSymbolicLink: () => true, isFile: () => false };
+        },
+        open: async (p) => { openCalls += 1; throw fsErr('EPERM', `operation not permitted, open '${p}'`); },
+        unlink: unlinkAsync,
+      };
+      await rejectsCore('win32-race-symlink-eperm', () => acquireOutDirLock(outDir, { fsOps, platform: 'win32', sleepFn: async () => { sleeps += 1; } }), 'DIRECTORSPEC_SYMLINK_FORBIDDEN');
+      assert.equal(openCalls, 1);
+      assert.equal(sleeps, 0);
+      negSamples += 1;
+    }
+
+    // win32 lstat 持续 EPERM：有界重试后抛 DIRECTORSPEC_OUTDIR_LOCK_FAILED。
+    {
+      let calls = 0, sleeps = 0;
+      const fsOps = {
+        lstat: async (p) => { calls += 1; throw fsErr('EPERM', `operation not permitted, lstat '${p}'`); },
+        open: openAsync,
+        unlink: unlinkAsync,
+      };
+      await rejectsCore('win32-persistent-lstat-eperm', () => acquireOutDirLock(outDir, { fsOps, platform: 'win32', sleepFn: async () => { sleeps += 1; } }), 'DIRECTORSPEC_OUTDIR_LOCK_FAILED');
+      assert.ok(calls > 1 && calls <= 10, `win32 持续 lstat EPERM 必须有界重试（实测 calls=${calls}）`);
+      assert.equal(sleeps, calls - 1);
+      negSamples += 1;
+    }
+
+    // stale 锁 unlink 持续 EPERM：linux 0 重试即拒；win32 有界重试后拒绝，绝不空转 30s。
+    const staleDate = new Date(Date.now() - 120_000);
+    const lockPath = path.join(outDir, LOCK_NAME);
+    writeFileSync(lockPath, JSON.stringify({ pid: 999999 }));
+    utimesSync(lockPath, staleDate, staleDate);
+    for (const platform of ['linux', 'win32']) {
+      let unlinkCalls = 0, sleeps = 0;
+      const fsOps = {
+        lstat: lstatAsync,
+        open: openAsync,
+        unlink: async (p) => { unlinkCalls += 1; throw fsErr('EPERM', `operation not permitted, unlink '${p}'`); },
+      };
+      await rejectsCore(`stale-unlink-${platform}`, () => acquireOutDirLock(outDir, { fsOps, platform, sleepFn: async () => { sleeps += 1; } }), 'DIRECTORSPEC_OUTDIR_LOCK_FAILED');
+      if (platform === 'linux') {
+        assert.equal(unlinkCalls, 1);
+        assert.equal(sleeps, 0);
+      } else {
+        assert.ok(unlinkCalls > 1 && unlinkCalls <= 10, `win32 stale unlink 必须有界重试（实测 unlinkCalls=${unlinkCalls}）`);
+        assert.equal(sleeps, unlinkCalls - 1);
+      }
+      negSamples += 1;
+    }
+    assert.equal(negSamples, 8, '0 样本判 FAIL');
+    console.log(`win_lock_failclosed_samples=${negSamples} non_win32_retries=0 win32_bounded=true`);
   });
 });
 
