@@ -268,13 +268,59 @@ test('E-P0-2 Codex#2 复测子进程异步执行，期间事件循环定时器�
   const mp4 = path.join(dir, 'long.mp4');
   await render(spec, { backendRegistry: reg, out: mp4 });
   const plan = compile(spec, { backendRegistry: reg }).plan;
+  // 机器无关的非阻塞断言：同步实现会把整个复测跑成一次长阻塞（ticks≈1 且 maxGap≈总耗时），
+  // 异步实现无论快慢机 timer 都以 ~10ms 间隔持续触发（maxGap 远小于总耗时）。
   let ticks = 0;
-  const timer = setInterval(() => { ticks += 1; }, 25);
+  let lastTickAt = Date.now();
+  let maxTimerGapMs = 0;
+  const timer = setInterval(() => {
+    const now = Date.now();
+    maxTimerGapMs = Math.max(maxTimerGapMs, now - lastTickAt);
+    lastTickAt = now;
+    ticks += 1;
+  }, 10);
+  const startedAt = Date.now();
   try {
     const report = await verifyContainerDelivery({ ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', filePath: mp4, plan, expectAudio: true });
     assert.equal(report.frames, plan.output.frames);
   } finally {
     clearInterval(timer);
   }
-  assert.ok(ticks >= 10, `复测期间事件循环必须持续触发（实测 ${ticks} 次 25ms tick），同步阻塞会将其压到个位数`);
+  const elapsedMs = Date.now() - startedAt;
+  assert.ok(ticks >= 2, `复测期间事件循环必须持续触发（实测 ${ticks} 次 10ms tick）`);
+  assert.ok(
+    maxTimerGapMs < Math.max(120, elapsedMs * 0.6),
+    `事件循环被阻塞 ${maxTimerGapMs}ms（复测总耗时 ${elapsedMs}ms）：同步阻塞实现下 gap≈总耗时必红`,
+  );
+});
+
+// ── 7) Codex：推导目标采样数必须作为上限，母带前截断片外尾音 ─────────────────
+test('E-P0-2 Codex#3 2s 计划 + 4s 前弱后强 WAV：片外尾音母带前截断，交付段实测落在目标响度', { skip: !hasFfmpeg || !hasFfprobe }, async (t) => {
+  const dir = await tmp(t);
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend()] });
+  // 前 2s 弱（0.063）、后 2s 强（0.8）：若整条 4s 做母带再裁剪，交付段（前 2s）会被压到 -33.66 LUFS；
+  // 正确行为是加载阶段就按 plan 推导的 96000 采样截断，再母带到 -14 LUFS。
+  const pcm = new Float32Array(4 * 48000);
+  for (let i = 0; i < 2 * 48000; i++) pcm[i] = Math.sin((2 * Math.PI * 440 * i) / 48000) * 0.063;
+  for (let i = 2 * 48000; i < pcm.length; i++) pcm[i] = Math.sin((2 * Math.PI * 880 * i) / 48000) * 0.8;
+  const wav = path.join(dir, 'front-weak-back-strong.wav');
+  await fs.writeFile(wav, makeWavBuffer(pcm));
+  const spec = baseSpec({
+    output: { size: [32, 32], fps: '24/1', frames: 48 },
+    shots: [{ id: 's0', in: 0, out: 48, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
+    audio: { mode: 'track', tracks: [{ path: wav, atFrame: 0 }] },
+  });
+  const compiled = compile(spec, { backendRegistry: reg });
+  const plan = structuredClone(compiled.plan);
+  delete plan.audioPlan.totalSamples; // 反例前提：契约缺 totalSamples，靠 plan.output 推导
+  const mp4 = path.join(dir, 'trim.mp4');
+  const res = await render(plan, { backendRegistry: reg, out: mp4 });
+  assert.equal(res.ok, true);
+  assert.equal(res.audio.left.length, 2 * 48000, '混音必须在母带前截断到计划片长');
+  assert.ok(Math.abs(res.delivery.lufs - plan.audioPlan.loudness) <= 1, `交付段实测 ${res.delivery.lufs} LUFS 必须落在目标 ${plan.audioPlan.loudness} ±1`);
+  // 加载层直验：截断后混音不含片外强音尾
+  const loaded = await loadDeclaredTracks(plan, {});
+  assert.equal(loaded.left.length, 2 * 48000);
+  const tailRms = Math.sqrt(loaded.left.slice(-4800).reduce((s, v) => s + v * v, 0) / 4800);
+  assert.ok(tailRms < 0.2, `片尾 0.1s RMS 必须仍是弱音电平（实测 ${tailRms.toFixed(3)}），不允许混入 0.8 强度的片外尾音`);
 });
