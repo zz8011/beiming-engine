@@ -198,9 +198,10 @@ class SyncKernelTests(unittest.TestCase):
         r_conf = H.run(['python', '-m', 'engine.audio.sync_kernel', '--audio', sfx_wav, '--kinematics', self.kin_path, '--video', fake_mp4, '--json'])
         self.assertEqual(r_conf.returncode, 2)
 
-        # 3) 全静音音频返回低置信度 warn，无 NaN/崩溃
+        # 3) 全静音音频：门禁模式不再假通过，直接判 fail（ok=False），无 NaN/崩溃
         r_sil = SK.evaluate_sync(np.zeros_like(self.sfx), sr=D.SR, kinematics=self.kin, input_track='sfx')
-        self.assertEqual(r_sil['status'], 'warn')
+        self.assertEqual(r_sil['status'], 'fail')
+        self.assertFalse(r_sil['ok'])
         self.assertFalse(r_sil['valid'])
         self.assertEqual(r_sil['peak_corr'], 0.0)
 
@@ -236,7 +237,8 @@ class SyncKernelTests(unittest.TestCase):
             for aud, kin_i in ((self.sfx, self.kin), (sfx20, kin20)):
                 r_out = SK.evaluate_sync(_shift_audio(aud, 12.0), sr=D.SR, kinematics=kin_i, input_track='sfx')
                 self.assertEqual(r_out['n_frames'], int(round(kin_i['dur'] * kin_i['fps'])), r_out)
-                self.assertLessEqual(abs(r_out['offset_frames']), 8.5, r_out)
+                # 真偏移落在 0.35 s 搜索窗外：宽窗取峰后如实报出 ~12 帧（旧版钳在窗边 8.4 帧）
+                self.assertLess(abs(r_out['offset_frames'] - 12.0), 1.0, r_out)
                 self.assertEqual(r_out['status'], 'fail', r_out)
         self.assertEqual(flux_spy.call_count, 2, '每次评测只算一遍 onset flux：工作量随素材时长线性，不按滞后数重复计算')
         again = SK.evaluate_sync(self.sfx, sr=D.SR, kinematics=self.kin, input_track='sfx')
@@ -394,10 +396,10 @@ class SyncKernelTests(unittest.TestCase):
             xc = SK.xcorr_offset_frames(np.array([0.0, 1.0, 0.0, 0.5, 0.0]), np.array([0.0, float('nan'), 1.0, 0.0, 0.0]))
             self.assertFalse(xc['valid'])
             self.assertTrue(all(np.isfinite(xc[k]) for k in ('offset_frames', 'offset_ms', 'peak_corr', 'peak_snr')))
-            r_nan = SK.evaluate_sync(bad_aud, sr=D.SR, kinematics=self.kin, input_track='sfx')
-            self.assertEqual(r_nan['status'], 'warn')
-            self.assertFalse(r_nan['valid'])
-            json.dumps(r_nan, allow_nan=False)
+            # NaN/Inf 音轨立即抛 ValueError，不再静默当全零 flux 走 warn 假通过
+            with self.assertRaises(ValueError) as cm_nan:
+                SK.evaluate_sync(bad_aud, sr=D.SR, kinematics=self.kin, input_track='sfx')
+            self.assertIn('non-finite audio sample', str(cm_nan.exception))
 
         # float WAV（SoundFile FLOAT）保留 NaN 经 sync_kernel CLI 检查不崩 --report
         import soundfile as sf
@@ -405,10 +407,10 @@ class SyncKernelTests(unittest.TestCase):
         sf.write(wav_nan_f, np.column_stack([aud_nan, aud_nan]), D.SR, subtype='FLOAT')
         rep_nan = os.path.join(self.td, 'nan_sync_report.json')
         r_cli_nan = H.run(['python', '-m', 'engine.audio.sync_kernel', '--audio', wav_nan_f, '--kinematics', self.kin_path, '--report', rep_nan, '--json'])
-        self.assertEqual(r_cli_nan.returncode, 0, r_cli_nan.stderr)
+        self.assertNotEqual(r_cli_nan.returncode, 0, r_cli_nan.stdout)
         env_nan = H.envelope(r_cli_nan)
-        self.assertFalse(env_nan['data']['valid'])
-        json.dumps(H.read_json(rep_nan), allow_nan=False)
+        self.assertEqual(env_nan['error']['code'], 'contract.sync-input', env_nan)
+        self.assertFalse(os.path.exists(rep_nan), 'NaN 音轨被拒，不应落同步报告')
 
         # CLI 对含 NaN kinematics 与显式 fps=0 均返回 exit 4（contract.sync-input）
         wav_sfx = H.write_wav(os.path.join(self.td, 'sfx_check.wav'), np.column_stack([self.sfx, self.sfx]))
@@ -466,7 +468,12 @@ class SyncKernelTests(unittest.TestCase):
             with open(stub_bin, 'w', encoding='utf-8') as f:
                 f.write('#!/bin/sh\nsleep 30\n')
             os.chmod(stub_bin, 0o755)
-        with mock.patch('engine.audio._env.ffmpeg', return_value=stub_bin), mock.patch('engine.audio._env.ffprobe', return_value=''):
+        # 帧率探测不再静默回退 24 fps：ffprobe 缺失会先抛 RuntimeError，所以给它一个立刻返回合法帧率的桩
+        probe_ok = os.path.join(self.td, 'ffprobe_ok.sh')
+        with open(probe_ok, 'w', encoding='utf-8') as f:
+            f.write('#!/bin/sh\necho \'{"streams": [{"avg_frame_rate": "24/1"}]}\'\n')
+        os.chmod(probe_ok, 0o755)
+        with mock.patch('engine.audio._env.ffmpeg', return_value=stub_bin), mock.patch('engine.audio._env.ffprobe', return_value=probe_ok):
             with self.assertRaises(TimeoutError):
                 SK.extract_video_frames(fake_vid, timeout_s=0.15)
 

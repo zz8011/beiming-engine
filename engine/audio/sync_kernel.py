@@ -45,6 +45,7 @@ DRIFT_FAIL_24FPS = 1.5
 DRIFT_WARN_12FPS = 1.1
 DRIFT_FAIL_12FPS = 1.5
 MIN_PEAK_CORR = 0.10
+OUT_OF_WINDOW_CORR_MARGIN = 0.05
 
 
 class FfmpegUnavailableError(RuntimeError):
@@ -337,26 +338,28 @@ def motion_from_kinematics(kin: dict, *, path: str = 'auto') -> tuple[np.ndarray
 
 
 def _probe_video_fps(video_path: str) -> float:
+    # 这里不回退 24 fps：帧率猜错会把偏移换算成错的毫秒数并给出假通过。
     ffp = _resolve_bin(_env.ffprobe())
     if not ffp:
-        return DEFAULT_FPS
+        raise RuntimeError(f'找不到 ffprobe（当前设置：{_env.ffprobe()!r}），无法探测视频帧率：{video_path}')
     try:
         res = _env.run([
             ffp, '-v', 'error', '-select_streams', 'v:0',
             '-show_entries', 'stream=avg_frame_rate,r_frame_rate',
             '-of', 'json', video_path,
         ], capture_output=True, timeout=20)
-        if res.returncode != 0:
-            return DEFAULT_FPS
         meta = json.loads((res.stdout or b'{}').decode('utf-8', errors='replace'))
-        streams = meta.get('streams') or []
-        if not streams:
-            return DEFAULT_FPS
-        st0 = streams[0]
+    except Exception as e:
+        raise RuntimeError(f'探测视频帧率失败：{video_path}：{type(e).__name__}: {e}') from None
+    streams = meta.get('streams') or [] if isinstance(meta, dict) else []
+    fps = 0.0
+    if res.returncode == 0 and streams:
+        st0 = streams[0] or {}
         fps = _parse_fps(st0.get('avg_frame_rate')) or _parse_fps(st0.get('r_frame_rate'))
-        return fps if fps > 0.0 else DEFAULT_FPS
-    except Exception:
-        return DEFAULT_FPS
+    if fps <= 0.0:
+        err = (res.stderr or b'').decode('utf-8', errors='replace').strip()[-300:]
+        raise RuntimeError(f'无法从视频读到合法帧率：{video_path}（ffprobe 退出码 {res.returncode}{": " + err if err else ""}）')
+    return fps
 
 
 def extract_video_frames(
@@ -642,6 +645,9 @@ def evaluate_sync(
         raise ValueError(f"video_metric 仅支持 'd1' / 'd2p'，收到 {video_metric!r}")
     if input_track not in ('auto', 'sfx', 'mix', 'stem', 'audio'):
         raise ValueError(f"input_track 仅支持 'auto' / 'sfx' / 'mix' / 'stem' / 'audio'，收到 {input_track!r}")
+    audio_arr = np.asarray(audio, dtype=np.float64).reshape(-1)
+    if not np.all(np.isfinite(audio_arr)):
+        raise ValueError('non-finite audio sample（audio 含 NaN/Inf）')
 
     t0 = time.perf_counter()
     resolved_track = 'sfx' if input_track == 'stem' else ('unknown' if input_track == 'auto' else input_track)
@@ -701,7 +707,14 @@ def evaluate_sync(
     if warn_thr > fail_thr:
         warn_thr = fail_thr
 
-    res = estimate_offset_frames(m_use, audio, sr=sr, fps=eff_fps, max_lag_s=max_lag_s)
+    flux = onset_flux(audio_arr, sr, fps=eff_fps, n_frames=len(m_use))
+    res = xcorr_offset_frames(m_use, flux, fps=eff_fps, max_lag_s=max_lag_s)
+    # 真偏移落在搜索窗外（如 +600 ms）时，窗内只剩噪声峰；宽窗里有明显更强的峰就采信它，让超窗失步按偏移超限判失败。
+    out_of_window = False
+    wide = xcorr_offset_frames(m_use, flux, fps=eff_fps, max_lag_s=max(1.0, float(max_lag_s)))
+    if wide['valid'] and (not res.get('valid') or wide['peak_corr'] > float(res['peak_corr']) + OUT_OF_WINDOW_CORR_MARGIN):
+        out_of_window = True
+        res = wide
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
     off_f = float(res.get('offset_frames', 0.0))
@@ -730,8 +743,10 @@ def evaluate_sync(
         )
 
     abs_off = abs(off_f)
+    if out_of_window:
+        warnings_list.append(f'偏移峰落在 {float(max_lag_s):.2f} s 搜索窗外，按 1.00 s 宽窗取峰')
     if not is_valid or not math.isfinite(peak_corr) or peak_corr < float(min_peak_corr):
-        status = 'warn'
+        status = 'fail'
         msg = (
             f"音画相关置信度不足（peak_corr={peak_corr:.4f} < {min_peak_corr:.2f}，"
             f"路径 {resolved_path} / {resolved_track}），请结合人工试听或 sfx 分轨复核"

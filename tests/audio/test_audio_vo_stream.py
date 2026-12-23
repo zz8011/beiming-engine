@@ -278,6 +278,7 @@ class VoFourStemAndStreamTests(unittest.TestCase):
         finally:
             sf.SoundFile = real
         self.assertIsNotNone(res)
+        self.assertEqual(res['status'], 'fail', res)  # 采样率失配的伴奏分轨不再被静默丢弃
         self.assertEqual(len(opened), 3)
         self.assertEqual([f.closed for f in opened], [True] * 3)
 

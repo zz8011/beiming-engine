@@ -29,7 +29,8 @@
                           --strict-masking 或 film.json audio.strictMasking 才启用收紧门限（普通 −5/−12、hero −1/−8）
                           以及 music_dominance / music_buried 双向乐效守卫
   audio.dialogue    hard 1–4 kHz 信噪比 < −2 dB 或对白样本削波；soft 信噪比 ∈ [−2, +2) dB（dialogue_masked）或有声窗 RMS 越出 [−28, −11] dBFS
-                          存在非静音 stems/vo.wav（或 dialogue.wav）时核对有声段共振峰清晰度与电平
+                          存在非静音 stems/vo.wav（或 dialogue.wav）时核对有声段共振峰清晰度与电平；对白或伴奏分轨读不了 / 采样率 ≠ 混音时判 hard fail，不跳过
+  audio.stems      hard 有分轨且其中一条读不了、被截短或采样率 ≠ 混音：分轨类检查的前提不成立，不补零、不丢分轨
   audio.sync        opt-in 传 --kinematics 或 --video 时启用纯 CPU 运动学对冲击同步核（优先 sfx 分轨，兼容 mix 全混音；
                           24 fps 偏移 ≥ 1.5f 失败；12 fps 一拍二自动启用零相移 [0.25, 0.5, 0.25] 守卫与 1.1f 告警门限）
 另报（不判）：响度范围 LRA、最大瞬时 / 短时响度、频段能量、声场相关、样本峰值。
@@ -377,6 +378,64 @@ def _load_sidecar_fg_events(film, fa, wav_abs, stem_dir):
     return merged
 
 
+def _wav_truncated(path):
+    """WAV 的 data 块声明长度超过文件实际剩余字节。libsndfile 打开截短的 WAV 时会把帧数悄悄改小、读取也不报错，只能自己看块头。"""
+    import struct
+    size = os.path.getsize(path)
+    with open(path, 'rb') as f:
+        head = f.read(12)
+        if len(head) < 12 or head[:4] != b'RIFF' or head[8:12] != b'WAVE':
+            return False
+        pos = 12
+        while pos + 8 <= size:
+            f.seek(pos)
+            hdr = f.read(8)
+            if len(hdr) < 8:
+                return True
+            cid, clen = hdr[:4], struct.unpack('<I', hdr[4:8])[0]
+            if cid == b'data':
+                return pos + 8 + clen > size
+            pos += 8 + clen + (clen & 1)
+    return False
+
+
+def _stem_problems(stem_map, sr):
+    """逐条分轨：能打开、采样率 = 混音、长度非空、尾部可解码且有限。返回 [(stem, 原因)]。"""
+    import soundfile as sf
+    out = []
+    for k, p in sorted(stem_map.items()):
+        try:
+            if _wav_truncated(p):
+                out.append((k, '文件被截短（data 块没写完）'))
+                continue
+            with sf.SoundFile(p) as f:
+                n = len(f)
+                if f.samplerate != int(sr):
+                    out.append((k, f'采样率 {f.samplerate} Hz ≠ 混音 {int(sr)} Hz'))
+                    continue
+                if n <= 0:
+                    out.append((k, '空文件（0 个样本）'))
+                    continue
+                f.seek(max(0, n - 256))
+                tail = f.read(256, dtype='float64', always_2d=True)
+            if len(tail) < min(256, n) or not np.all(np.isfinite(tail)):
+                out.append((k, f'数据不完整或含 NaN/inf（末尾只读到 {len(tail)} 个样本）'))
+        except Exception as e:
+            out.append((k, f'读取失败：{e}'))
+    return out
+
+
+def _stems_fail(problems, stem_dir, check_id, title, expected, **evidence):
+    msg = '；'.join(f'分轨 {k}.wav {why}' for k, why in problems[:6])
+    return _chk(
+        check_id, title, 'fail', '分轨不可用，无法测量', expected,
+        dict(evidence, stemDir=_rel(stem_dir) if stem_dir else None, stemProblems=[{'stem': k, 'reason': why} for k, why in problems]),
+        msg + '（fail-closed：不跳过坏分轨、不补零）',
+        hint='重导出分轨：与混音同为 48000 Hz，写完再跑 QA（文件可能没写完）',
+        severity='hard',
+    )
+
+
 def check_masking(wav, film, sr=None, n_total=None, master_lufs=None, strict_masking=False, precise_window=False):
     """分轨临界频带听觉窥视掩蔽检查（Auditory Glimpse SNR）。
     默认与既有成片一致：soft < −8 dB / hard < −16 dB，且需要作品声明前景事件
@@ -421,6 +480,9 @@ def check_masking(wav, film, sr=None, n_total=None, master_lufs=None, strict_mas
             break
     if not stem_map:
         return None
+    problems = _stem_problems(stem_map, sr)
+    if problems:
+        return _stems_fail(problems, stem_dir, 'audio.stems', '分轨可读、采样率与混音一致（分轨检查的前提）', '每条分轨可解码 · 48000 Hz · 与混音采样率一致')
     fg_stems = [k for k in stem_map if k.lower() not in _BED_STEMS]
     sfx_fg_stems = [k for k in fg_stems if k.lower() not in ('vo', 'dialogue', 'voice')]
     if not fg_stems:
@@ -457,6 +519,7 @@ def check_masking(wav, film, sr=None, n_total=None, master_lufs=None, strict_mas
             except Exception:
                 cue_tab = {}
 
+    bad_reads = []
     all_events = _load_sidecar_fg_events(film, fa, wav_abs, stem_dir)
     if extra_cues:
         known_ids = {str(e.get('id') or e.get('audio') or '') for e in all_events}
@@ -479,7 +542,8 @@ def check_masking(wav, film, sr=None, n_total=None, master_lufs=None, strict_mas
             if len(m) < b - a:
                 m = np.pad(m, (0, (b - a) - len(m)))
             return m
-        except Exception:
+        except Exception as e:
+            bad_reads.append((os.path.splitext(os.path.basename(path))[0], f'读取失败：{e}'))
             return np.zeros(max(0, b - a))
 
     fps = film['fps']
@@ -635,6 +699,9 @@ def check_masking(wav, film, sr=None, n_total=None, master_lufs=None, strict_mas
     if buried_info is not None:
         evidence['musicBuried'] = buried_info
 
+    if bad_reads:
+        return _stems_fail(bad_reads, stem_dir, 'audio.stems', '分轨可读、采样率与混音一致（分轨检查的前提）',
+                           '每条分轨可解码 · 48000 Hz · 与混音采样率一致')
     hint_msg = None
     if buried_warn:
         hint_msg = (
@@ -686,6 +753,10 @@ DIALOGUE_MIN_RMS_DBFS = -28.0
 DIALOGUE_MAX_RMS_DBFS = -11.0
 
 
+class _StemError(Exception):
+    """分轨与混音采样率不一致：对白门不能静默跳过。"""
+
+
 def _check_dialogue(wav, film, sr):
     """对白清晰度门禁（Dialogue Intelligibility Gate）：
     当存在 stems/vo.wav 或 stems/dialogue.wav 且含 ≥100 ms 有声段（50 ms 窗 RMS > −42 dBFS）时，
@@ -693,6 +764,17 @@ def _check_dialogue(wav, film, sr):
     并核对对白有声段电平与峰值削波。无对白分轨或对白全静音时不产出此检查项。"""
     import math
     import soundfile as sf
+
+    def _fail(msg, acc_source=None):
+        return _chk(
+            'audio.dialogue', '对白共振峰清晰度与有声段电平（分轨）', 'fail', '对白/伴奏分轨不可用，无法测量',
+            f'1–4 kHz SNR ≥ +{DIALOGUE_PASS_SNR_DB:g} dB、有声段 RMS ∈ [{DIALOGUE_MIN_RMS_DBFS:g}, {DIALOGUE_MAX_RMS_DBFS:g}] dBFS、0 削波；'
+            '分轨可解码且采样率 = 混音',
+            {'voStem': _rel(vo_path) if vo_path else None, 'accompanimentSource': acc_source, 'stemError': msg},
+            msg + '（fail-closed：不跳过检查、不丢弃伴奏分轨）',
+            hint='重导出对白与伴奏分轨：与混音同为 48000 Hz，写完再跑 QA（文件可能没写完）',
+            severity='hard',
+        )
 
     fa = (film or {}).get('audio') or {}
     cand_dirs = []
@@ -752,20 +834,17 @@ def _check_dialogue(wav, film, sr):
     f_vo = None
     f_mix = None
     f_accs = []
+    stem_err = None
     try:
         f_vo = sf.SoundFile(vo_path)
         if f_vo.samplerate != sr:
-            return None
+            raise _StemError(f'对白分轨 {os.path.basename(vo_path)} 采样率 {f_vo.samplerate} Hz ≠ 混音 {sr} Hz')
         if use_acc_stems:
             for p in acc_paths:
                 fa_h = sf.SoundFile(p)
-                if fa_h.samplerate == sr:
-                    f_accs.append(fa_h)
-                else:
-                    fa_h.close()
-            if not f_accs:
-                use_acc_stems = False
-                acc_source = 'mix_minus_vo'
+                f_accs.append(fa_h)
+                if fa_h.samplerate != sr:
+                    stem_err = stem_err or f'伴奏分轨 {os.path.basename(p)} 采样率 {fa_h.samplerate} Hz ≠ 混音 {sr} Hz'
         if not use_acc_stems:
             f_mix = sf.SoundFile(wav)
 
@@ -776,6 +855,8 @@ def _check_dialogue(wav, film, sr):
             if len(v_seg) == 0:
                 break
             v_seg = _to_st(v_seg)
+            if not np.all(np.isfinite(v_seg)):
+                raise ValueError('对白分轨含 NaN/inf')
             m_len = len(v_seg)
 
             av = np.abs(v_seg)
@@ -818,8 +899,10 @@ def _check_dialogue(wav, film, sr):
                     e_acc_1k_4k += float(0.5 * sp_a[:, m14, :].sum())
             vo_rest = v_buf[nw * win_n:]
             acc_rest = a_buf[nw * win_n:]
-    except Exception:
-        return None
+    except _StemError as e:
+        stem_err = str(e)
+    except Exception as e:
+        stem_err = f'读分轨失败：{type(e).__name__}: {e}'
     finally:
         for fh in [f_vo, f_mix, *f_accs]:
             if fh is not None:
@@ -827,6 +910,8 @@ def _check_dialogue(wav, film, sr):
                     fh.close()
                 except Exception:
                     pass
+    if stem_err:
+        return _fail(stem_err, acc_source)
 
     active_sec = round(active_wins * (win_n / float(sr)), 3)
     if active_sec < 0.100 - 1e-9:
