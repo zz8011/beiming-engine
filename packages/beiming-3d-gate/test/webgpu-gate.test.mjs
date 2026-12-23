@@ -54,8 +54,14 @@ function sendWsText(socket, obj) {
 
 async function createMockCdpServer(behavior = {}) {
   const sockets = new Set();
+  const timers = new Set();
   let evalCount = 0;
   let port = 0;
+  const schedule = (fn, ms) => {
+    const t = setTimeout(() => { timers.delete(t); fn(); }, ms);
+    timers.add(t);
+    return t;
+  };
   const server = http.createServer((req, res) => {
     if (req.url === '/json/list') {
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -90,18 +96,30 @@ async function createMockCdpServer(behavior = {}) {
         if (opcode !== 0x1) continue;
         const msg = JSON.parse(body.toString('utf8'));
         if (msg.method === 'Page.navigate') {
+          if (behavior.consoleError) {
+            sendWsText(socket, { method: 'Runtime.consoleAPICalled', params: { type: 'error', args: [{ value: behavior.consoleError }] } });
+          }
           sendWsText(socket, { id: msg.id, result: { frameId: 'f1' } });
           return;
         }
         if (msg.method === 'Runtime.evaluate') {
           evalCount++;
+          if (behavior.hangOnPoll === evalCount) return;
+          if (behavior.disconnectOnPoll === evalCount) {
+            socket.destroy();
+            return;
+          }
           if (behavior.disconnectAfterFirstPoll && evalCount === 1) {
             sendWsText(socket, { id: msg.id, result: { result: { type: 'object', value: { ready: 'loading', telemetry: null } } } });
-            setTimeout(() => socket.destroy(), behavior.disconnectDelayMs ?? 15);
+            schedule(() => socket.destroy(), behavior.disconnectDelayMs ?? 15);
             return;
           }
           const telemetry = behavior.telemetry === undefined ? { ...BASE_TELEMETRY } : behavior.telemetry;
-          sendWsText(socket, { id: msg.id, result: { result: { type: 'object', value: { ready: 'complete', telemetry } } } });
+          const reply = () => {
+            if (!socket.destroyed) sendWsText(socket, { id: msg.id, result: { result: { type: 'object', value: { ready: 'complete', telemetry } } } });
+          };
+          if (behavior.evalDelayMs) schedule(reply, behavior.evalDelayMs);
+          else reply();
           return;
         }
         sendWsText(socket, { id: msg.id, result: {} });
@@ -115,6 +133,8 @@ async function createMockCdpServer(behavior = {}) {
     httpEndpoint: `http://127.0.0.1:${port}`,
     getEvalCount: () => evalCount,
     async close() {
+      for (const t of timers) clearTimeout(t);
+      timers.clear();
       for (const s of sockets) s.destroy();
       await new Promise(resolve => server.close(resolve));
     },
@@ -494,4 +514,73 @@ test('P1-3c: Windows stopTree still invokes taskkill /T after leader early exit 
     spawnSyncFn() { return { error: new Error('EACCES'), status: null }; },
   });
   assert.equal(failError, false);
+});
+
+test('P0 run-51244884659: timeout abort landing mid-poll after >=1 null-telemetry eval reports MISSING_TELEMETRY/console error, never CDP_TIMEOUT', async () => {
+  // 1. Deterministic mid-poll abort: poll #1 returns null telemetry, poll #2 is in-flight when timeout_ms fires.
+  const cdpMidPoll = await createMockCdpServer({ telemetry: null, hangOnPoll: 2 });
+  // 2. Slow-response null-telemetry polling (simulates Windows CI loopback/timer-tick phase alignment).
+  const cdpSlowNull = await createMockCdpServer({ telemetry: null, evalDelayMs: 25 });
+  // 3. Mid-poll abort with prior WebGPU console error must preserve WEBGPU_CONSOLE_ERROR.
+  const cdpConsoleErr = await createMockCdpServer({ telemetry: null, hangOnPoll: 2, consoleError: 'WebGPU validation error: mid-poll' });
+  // 4. Fail-closed control: poll #1 itself hanging (evaluated === false) must still report CDP_TIMEOUT.
+  const cdpHangFirst = await createMockCdpServer({ telemetry: null, hangOnPoll: 1 });
+  // 5. Fail-closed control: real CDP disconnect during poll #2 (before timeout) must still report CDP_ERROR.
+  const cdpDropSecond = await createMockCdpServer({ telemetry: null, disconnectOnPoll: 2 });
+  try {
+    const [rMid, rSlow, rErr, rFirst, rDrop] = await Promise.all([
+      gateInspectWebgpuScene(
+        { url: 'http://127.0.0.1:8080/scene.html', timeout_ms: 1000 },
+        { cdpEndpoint: cdpMidPoll.httpEndpoint },
+      ),
+      gateInspectWebgpuScene(
+        { url: 'http://127.0.0.1:8080/scene.html', timeout_ms: 1000 },
+        { cdpEndpoint: cdpSlowNull.httpEndpoint },
+      ),
+      gateInspectWebgpuScene(
+        { url: 'http://127.0.0.1:8080/scene.html', timeout_ms: 1000 },
+        { cdpEndpoint: cdpConsoleErr.httpEndpoint },
+      ),
+      gateInspectWebgpuScene(
+        { url: 'http://127.0.0.1:8080/scene.html', timeout_ms: 1000 },
+        { cdpEndpoint: cdpHangFirst.httpEndpoint },
+      ),
+      gateInspectWebgpuScene(
+        { url: 'http://127.0.0.1:8080/scene.html', timeout_ms: 30000 },
+        { cdpEndpoint: cdpDropSecond.httpEndpoint },
+      ),
+    ]);
+    assert.equal(rMid.pass, false);
+    assert.equal(cdpMidPoll.getEvalCount(), 2);
+    assert.ok(rMid.failures.includes('MISSING_TELEMETRY'), JSON.stringify(rMid.failures));
+    assert.ok(!rMid.failures.includes('CDP_TIMEOUT'), JSON.stringify(rMid.failures));
+
+    assert.equal(rSlow.pass, false);
+    assert.ok(cdpSlowNull.getEvalCount() >= 2, `expected >=2 evals, got ${cdpSlowNull.getEvalCount()}`);
+    assert.ok(rSlow.failures.includes('MISSING_TELEMETRY'), JSON.stringify(rSlow.failures));
+    assert.ok(!rSlow.failures.includes('CDP_TIMEOUT'), JSON.stringify(rSlow.failures));
+
+    assert.equal(rErr.pass, false);
+    assert.ok(rErr.failures.includes('WEBGPU_CONSOLE_ERROR'), JSON.stringify(rErr.failures));
+    assert.ok(!rErr.failures.includes('CDP_TIMEOUT'), JSON.stringify(rErr.failures));
+
+    assert.equal(rFirst.pass, false);
+    assert.equal(cdpHangFirst.getEvalCount(), 1);
+    assert.ok(rFirst.failures.includes('CDP_TIMEOUT'), JSON.stringify(rFirst.failures));
+    assert.ok(!rFirst.failures.includes('MISSING_TELEMETRY'), JSON.stringify(rFirst.failures));
+
+    assert.equal(rDrop.pass, false);
+    assert.equal(cdpDropSecond.getEvalCount(), 2);
+    assert.ok(rDrop.failures.includes('CDP_ERROR'), JSON.stringify(rDrop.failures));
+    assert.ok(!rDrop.failures.includes('MISSING_TELEMETRY'), JSON.stringify(rDrop.failures));
+    assert.ok(!rDrop.failures.includes('CDP_TIMEOUT'), JSON.stringify(rDrop.failures));
+  } finally {
+    await Promise.all([
+      cdpMidPoll.close(),
+      cdpSlowNull.close(),
+      cdpConsoleErr.close(),
+      cdpHangFirst.close(),
+      cdpDropSecond.close(),
+    ]);
+  }
 });

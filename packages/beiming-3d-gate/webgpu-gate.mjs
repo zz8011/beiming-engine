@@ -279,7 +279,14 @@ export async function gateInspectWebgpuScene(input = {}, options = {}) {
       const expr = `(async () => { const p = ${JSON.stringify(presets)}, g = globalThis.__beimingGate; if (g && typeof g.setCamera === 'function') for (const c of p) await g.setCamera(c); const t = g && typeof g.getTelemetry === 'function' ? await g.getTelemetry() : (globalThis.__BEIMING_GATE_TELEMETRY__ ?? null); return { ready: document.readyState, telemetry: t }; })()`;
       let tel = null, evaluated = false;
       while (!ac.signal.aborted && !cdp.isClosed()) {
-        const ev = await cdp.send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });
+        let ev;
+        try {
+          ev = await cdp.send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });
+        } catch (e) {
+          // After >=1 normal null-telemetry eval, an outer timeout abort landing mid-poll is MISSING_TELEMETRY (or prior console errors), not CDP_TIMEOUT.
+          if (evaluated && ac.signal.aborted && e?.code === 'CDP_TIMEOUT') break;
+          throw e;
+        }
         evaluated = true;
         if (ev?.exceptionDetails) { errs.push(ev.exceptionDetails.exception?.description || ev.exceptionDetails.text || 'Eval exception'); break; }
         const v = ev?.result?.value;
