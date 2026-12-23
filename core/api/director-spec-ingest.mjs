@@ -2,14 +2,14 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 // DirectorSpec v2 独立一键直吞 CLI 与 API：Fail-Closed 校验、编译 FilmIR / OTIO 并事务性原子落盘。
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
 import { open, stat, unlink } from 'node:fs/promises';
-import { hostname } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { pathToFileURL } from 'node:url';
 import { atomicWriteFile, atomicWriteJson } from '../foundation/atomic-fs.mjs';
+import { isMain } from '../foundation/cli.mjs';
 import {
   compileDirectorSpecToFilmIR,
   compileDirectorSpecToOtio,
@@ -80,17 +80,111 @@ function readSpecFile(filePath, allowedRoot) {
   return { spec: parsed, inputPath: real, inputSha256: sha256Hex(raw) };
 }
 
-function assertWritableOutDir(outDir) {
-  const resolved = path.resolve(outDir);
-  if (existsSync(resolved)) {
-    const st = lstatSync(resolved);
-    if (st.isSymbolicLink() || !st.isDirectory()) {
-      throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/outDir', received: outDir, expected: '普通目录路径（禁止符号链接或常规文件）' });
+function isWithinRoot(realRoot, candidate) {
+  const rel = path.relative(realRoot, candidate);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+// 仅放行系统临时目录之上的 OS 级符号链接（如 macOS /var -> /private/var、/tmp -> /private/tmp），避免误伤合法 mkdtempSync 路径。
+function tmpSystemAncestors() {
+  const allowed = new Set();
+  if (process.platform === 'darwin') {
+    allowed.add('/tmp');
+    allowed.add('/var');
+  }
+  const tmpAbs = path.resolve(tmpdir());
+  let realTmp;
+  try { realTmp = realpathSync(tmpAbs); } catch { return allowed; }
+  if (realTmp !== tmpAbs) {
+    let cur = tmpAbs;
+    while (true) {
+      try { if (lstatSync(cur).isSymbolicLink()) allowed.add(cur); } catch { /* 忽略不可达祖先 */ }
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
     }
-  } else {
+  }
+  return allowed;
+}
+
+function assertWritableOutDir(outDir, allowedRoot) {
+  if (typeof outDir !== 'string' || outDir.trim().length === 0 || outDir.includes('\0')) {
+    throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/outDir', received: outDir, expected: '非空且不含空字节的输出目录路径' });
+  }
+  let absRoot, realRoot;
+  if (allowedRoot !== undefined) {
+    if (typeof allowedRoot !== 'string' || allowedRoot.trim().length === 0 || allowedRoot.includes('\0')) {
+      throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/allowedRoot', received: allowedRoot, expected: '非空且存在的允许根目录路径' });
+    }
+    try {
+      absRoot = path.resolve(allowedRoot);
+      realRoot = realpathSync(absRoot);
+      if (!lstatSync(realRoot).isDirectory()) {
+        throw new Error('NOT_DIRECTORY');
+      }
+    } catch (cause) {
+      throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/allowedRoot', received: allowedRoot, expected: '存在的允许根目录目录', message: `无法访问 allowedRoot: ${cause?.code ?? cause?.message}` });
+    }
+  }
+  const resolved = path.resolve(outDir);
+  if (allowedRoot !== undefined && !isWithinRoot(absRoot, resolved) && !isWithinRoot(realRoot, resolved)) {
+    throw new CoreError({ code: 'DIRECTORSPEC_SYMLINK_FORBIDDEN', path: '/outDir', received: outDir, expected: '位于 allowedRoot 内的输出目录' });
+  }
+  const missingSegs = [];
+  let deepestExisting = null;
+  let cur = resolved;
+  const sysAncestors = allowedRoot === undefined ? tmpSystemAncestors() : null;
+  // 绕过 existsSync 直接逐级 lstatSync，拦截悬空 symlink 与任意父级 symlink 逃逸。
+  while (true) {
+    let st = null;
+    try {
+      st = lstatSync(cur);
+    } catch (err) {
+      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') {
+        throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/outDir', received: outDir, expected: '可访问的普通目录路径', message: `无法访问输出目录: ${err?.code ?? err?.message}` });
+      }
+    }
+    if (st) {
+      if (!deepestExisting) deepestExisting = cur;
+      const isRootBoundary = cur !== resolved && allowedRoot !== undefined && (cur === absRoot || cur === realRoot);
+      const isSysLinkAllowed = cur !== resolved && sysAncestors !== null && sysAncestors.has(cur);
+      if (st.isSymbolicLink()) {
+        if (!isRootBoundary && !isSysLinkAllowed) {
+          throw new CoreError({ code: 'DIRECTORSPEC_SYMLINK_FORBIDDEN', path: '/outDir', received: outDir, expected: '路径链路不含符号链接的普通目录' });
+        }
+      } else if (!st.isDirectory()) {
+        throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/outDir', received: outDir, expected: '普通目录路径（禁止常规文件或其他特殊文件）' });
+      }
+      if (isRootBoundary) break;
+    } else {
+      missingSegs.unshift(path.basename(cur));
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  if (!deepestExisting) {
+    throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/outDir', received: outDir, expected: '具有存在父目录的输出路径' });
+  }
+  const targetReal = path.join(realpathSync(deepestExisting), ...missingSegs);
+  if (allowedRoot !== undefined && !isWithinRoot(realRoot, targetReal)) {
+    throw new CoreError({ code: 'DIRECTORSPEC_SYMLINK_FORBIDDEN', path: '/outDir', received: outDir, expected: '位于 allowedRoot 内的输出目录' });
+  }
+  if (missingSegs.length > 0) {
     mkdirSync(resolved, { recursive: true });
   }
-  return resolved;
+  const postStat = lstatSync(resolved);
+  if (postStat.isSymbolicLink()) {
+    throw new CoreError({ code: 'DIRECTORSPEC_SYMLINK_FORBIDDEN', path: '/outDir', received: outDir, expected: '非符号链接的普通目录路径' });
+  }
+  if (!postStat.isDirectory()) {
+    throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/outDir', received: outDir, expected: '普通目录路径（禁止常规文件或其他特殊文件）' });
+  }
+  const finalReal = realpathSync(resolved);
+  if (allowedRoot !== undefined && !isWithinRoot(realRoot, finalReal)) {
+    throw new CoreError({ code: 'DIRECTORSPEC_SYMLINK_FORBIDDEN', path: '/outDir', received: outDir, expected: '位于 allowedRoot 内的输出目录' });
+  }
+  return finalReal;
 }
 
 /** 原子创建 outDir 排他锁；返回持有中的句柄，调用方必须在 finally 走 releaseOutDirLock。 */
@@ -137,8 +231,8 @@ async function releaseOutDirLock(lock) {
 }
 
 /** 以 outDir 目录级排他锁保护整个 backup -> stage/write -> receipt -> rollback 事务（跨进程/协程安全）。 */
-async function withOutDirLock(outDir, fn) {
-  const dir = assertWritableOutDir(outDir);
+async function withOutDirLock(outDir, fn, allowedRoot) {
+  const dir = assertWritableOutDir(outDir, allowedRoot);
   const lock = await acquireOutDirLock(dir);
   try {
     return await fn(dir);
@@ -148,8 +242,8 @@ async function withOutDirLock(outDir, fn) {
 }
 
 // 预检全部目标文件并备份已有内容；任意步骤失败时恢复被覆盖文件并删除新建文件，保证输出三件套整体原子。
-async function writeOutputsAtomic(outDir, entries) {
-  const dir = assertWritableOutDir(outDir);
+async function writeOutputsAtomic(outDir, entries, allowedRoot) {
+  const dir = assertWritableOutDir(outDir, allowedRoot);
   const backups = new Map();
   for (const [name] of entries) {
     const target = path.join(dir, name);
@@ -233,7 +327,7 @@ export async function ingestDirectorSpec(inputSpecOrPath, options = {}) {
       ['film-ir.json', filmIrPayload],
       ['timeline.otio', otio],
       ['ingest-receipt.json', receipt],
-    ]));
+    ], allowedRoot), allowedRoot);
   }
   return { ok: true, outDir: resolvedOutDir, receipt, filmIr: filmIrPayload, otio };
 }
@@ -279,7 +373,6 @@ async function runCli(argv) {
   }
 }
 
-const isEntrypoint = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
-if (isEntrypoint) {
+if (isMain(import.meta.url)) {
   process.exitCode = await runCli(process.argv.slice(2));
 }

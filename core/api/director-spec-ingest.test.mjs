@@ -25,9 +25,9 @@ function withTempDir(fn) {
     .finally(() => rmSync(dir, { recursive: true, force: true }));
 }
 
-async function runIngestCli(args) {
+async function runIngestCli(args, { cli = INGEST_CLI, cwd } = {}) {
   try {
-    const { stdout, stderr } = await execFileAsync(process.execPath, [INGEST_CLI, ...args], { timeout: 15000 });
+    const { stdout, stderr } = await execFileAsync(process.execPath, [cli, ...args], { timeout: 15000, ...(cwd ? { cwd } : {}) });
     return { code: 0, stdout, stderr };
   } catch (err) {
     return { code: typeof err.code === 'number' ? err.code : 1, stdout: err.stdout ?? '', stderr: err.stderr ?? '' };
@@ -168,10 +168,13 @@ test('03. 负测：CLI 输出目录指向常规文件或符号链接时 Fail-Clo
     writeFileSync(specPath, JSON.stringify(scripterPr50Fixture()));
     writeFileSync(blockingFile, 'occupied');
     symlinkSync(dir, symOut);
+    const expectedCodes = { [blockingFile]: 'INVALID_ARGUMENT', [symOut]: 'DIRECTORSPEC_SYMLINK_FORBIDDEN' };
     for (const out of [blockingFile, symOut]) {
       const res = await runIngestCli(['--input', specPath, '--out-dir', out, '--json']);
       assert.notEqual(res.code, 0);
-      assert.equal(JSON.parse(res.stderr).ok, false);
+      const errObj = JSON.parse(res.stderr);
+      assert.equal(errObj.ok, false);
+      assert.equal(errObj.error?.code, expectedCodes[out]);
     }
     assert.equal(readFileSync(blockingFile, 'utf8'), 'occupied');
   });
@@ -279,6 +282,135 @@ test('08. 8 轮并发 CLI 稳定性自压（Codex R2 Fix-1）：每轮 4 个真�
     }
     assert.equal(cliSamples, ROUNDS * PER_ROUND, '0 样本判 FAIL：必须跑满真实并发样本');
     console.log(`concurrent_same_dir_rounds=${ROUNDS} participants_per_round=${PER_ROUND} cli_samples=${cliSamples} tears=0 lock_residue=0`);
+  });
+});
+
+test('09. 负测（P1-3）：空/空白 outDir、悬空 symlink、父目录 symlink 逃逸与 allowedRoot 越界全部 Fail-Closed 且零副作用', async () => {
+  await withTempDir(async (dir) => {
+    const spec = scripterPr50Fixture();
+    const specPath = path.join(dir, 'director.spec.v2.json');
+    const cleanCwd = path.join(dir, 'clean-cwd');
+    const externalDir = path.join(dir, 'external');
+    const allowedRoot = path.join(dir, 'allowed');
+    const siblingDir = path.join(dir, 'allowed-sibling');
+    const linkDir = path.join(dir, 'link-dir');
+    const linkInRoot = path.join(allowedRoot, 'link-in-root');
+    const danglingLink = path.join(dir, 'dangling-out');
+    const nonexistentTarget = path.join(dir, 'no-such-dir');
+    const outsideViaDotDot = path.join(allowedRoot, '..', 'outside-dotdot');
+    mkdirSync(cleanCwd, { recursive: true });
+    mkdirSync(path.join(externalDir, 'existing-nested'), { recursive: true });
+    mkdirSync(allowedRoot, { recursive: true });
+    writeFileSync(specPath, JSON.stringify(spec));
+    symlinkSync(externalDir, linkDir);
+    symlinkSync(externalDir, linkInRoot);
+    symlinkSync(nonexistentTarget, danglingLink);
+
+    let negSamples = 0;
+    const assertRejectsCode = async (label, fn, code) => {
+      await assert.rejects(fn, (e) => {
+        assert.ok(e instanceof CoreError, `${label} 必须抛 CoreError，实际收到: ${e}`);
+        assert.equal(e.code, code, `${label} 错误码不匹配`);
+        return true;
+      });
+      negSamples += 1;
+    };
+
+    for (const badOut of ['', '   ', '\t\n', 'bad\0out', 123]) {
+      await assertRejectsCode(`empty/invalid outDir=${JSON.stringify(badOut)}`, () => ingestDirectorSpec(spec, { outDir: badOut }), 'INVALID_ARGUMENT');
+    }
+    for (const badOut of ['', '   ']) {
+      const cli = await runIngestCli(['--input', specPath, '--out-dir', badOut, '--json'], { cwd: cleanCwd });
+      assert.notEqual(cli.code, 0, `CLI outDir=${JSON.stringify(badOut)} 必须非 0 退出`);
+      const errObj = JSON.parse(cli.stderr);
+      assert.equal(errObj.ok, false);
+      assert.equal(errObj.error?.code, 'INVALID_ARGUMENT');
+      negSamples += 1;
+    }
+    assert.deepEqual(readdirSync(cleanCwd), [], '空/空白 outDir 绝不得污染 process.cwd()');
+
+    await assertRejectsCode('dangling symlink outDir (API)', () => ingestDirectorSpec(spec, { outDir: danglingLink }), 'DIRECTORSPEC_SYMLINK_FORBIDDEN');
+    const danglingCli = await runIngestCli(['--input', specPath, '--out-dir', danglingLink, '--json']);
+    assert.notEqual(danglingCli.code, 0);
+    assert.equal(JSON.parse(danglingCli.stderr).error?.code, 'DIRECTORSPEC_SYMLINK_FORBIDDEN');
+    negSamples += 1;
+
+    await assertRejectsCode('parent symlink escape', () => ingestDirectorSpec(spec, { outDir: path.join(linkDir, 'escaped') }), 'DIRECTORSPEC_SYMLINK_FORBIDDEN');
+    await assertRejectsCode('parent symlink nested missing escape', () => ingestDirectorSpec(spec, { outDir: path.join(linkDir, 'nested', 'escaped') }), 'DIRECTORSPEC_SYMLINK_FORBIDDEN');
+    await assertRejectsCode('parent symlink nested existing escape', () => ingestDirectorSpec(spec, { outDir: path.join(linkDir, 'existing-nested', 'escaped') }), 'DIRECTORSPEC_SYMLINK_FORBIDDEN');
+    assert.deepEqual(readdirSync(externalDir).sort(), ['existing-nested'], '父目录 symlink 逃逸绝不得在外部创建目录或文件');
+    assert.deepEqual(readdirSync(path.join(externalDir, 'existing-nested')), [], '父目录 symlink 嵌套逃逸绝不得在外部创建目录或文件');
+
+    await assertRejectsCode('allowedRoot direct .. escape', () => ingestDirectorSpec(spec, { outDir: outsideViaDotDot, allowedRoot }), 'DIRECTORSPEC_SYMLINK_FORBIDDEN');
+    await assertRejectsCode('allowedRoot sibling prefix escape', () => ingestDirectorSpec(spec, { outDir: path.join(siblingDir, 'out'), allowedRoot }), 'DIRECTORSPEC_SYMLINK_FORBIDDEN');
+    await assertRejectsCode('allowedRoot symlink escape', () => ingestDirectorSpec(spec, { outDir: path.join(linkInRoot, 'escaped'), allowedRoot }), 'DIRECTORSPEC_SYMLINK_FORBIDDEN');
+    assert.equal(readdirSync(dir).includes('outside-dotdot'), false, '越界目录不得被创建');
+    assert.equal(readdirSync(dir).includes('allowed-sibling'), false, '前缀相似越界目录不得被创建');
+    assert.deepEqual(readdirSync(externalDir).sort(), ['existing-nested'], 'allowedRoot symlink 逃逸不得写入外部目录');
+
+    const validOut = path.join(allowedRoot, 'sub', 'valid-out');
+    const ok = await ingestDirectorSpec(spec, { outDir: validOut, allowedRoot });
+    assert.equal(ok.ok, true);
+    assertZeroResidue(validOut);
+
+    const badAnchor = JSON.parse(JSON.stringify(spec));
+    badAnchor.shots[0].audio_beat_map.symbolic_tts_anchors[0].shot_id = 'S999';
+    await assertRejectsCode('P1-1 cross-shot S999', () => ingestDirectorSpec(badAnchor), 'INVALID_VALUE');
+
+    assert.ok(negSamples >= 12, `P1-3 负测样本分母必须 >= 12，实际 ${negSamples}`);
+    console.log(`p1_3_neg_samples=${negSamples} cwd_polluted=0 external_writes=0`);
+  });
+});
+
+test('10. 负测与正测（P1-4）：经符号链接执行 CLI 必须 Fail-Closed 拦截未知参数且合法调用正常返回 JSON', async () => {
+  await withTempDir(async (dir) => {
+    const cliLink = path.join(dir, 'link-ingest.mjs');
+    const specPath = path.join(dir, 'director.spec.v2.json');
+    const outDir = path.join(dir, 'out');
+    symlinkSync(INGEST_CLI, cliLink);
+    writeFileSync(specPath, JSON.stringify(scripterPr50Fixture()));
+
+    const bad = await runIngestCli(['--unknown-flag', '--json'], { cli: cliLink });
+    assert.notEqual(bad.code, 0, '经 symlink 执行 --unknown-flag 绝不得静默 exit 0');
+    const errObj = JSON.parse(bad.stderr);
+    assert.equal(errObj.ok, false);
+    assert.equal(errObj.error?.code, 'INVALID_ARGUMENT');
+
+    const ok = await runIngestCli(['--input', specPath, '--out-dir', outDir, '--json'], { cli: cliLink });
+    assert.equal(ok.code, 0, ok.stderr);
+    const summary = JSON.parse(ok.stdout);
+    assert.equal(summary.ok, true);
+    assert.equal(summary.validate_film_ir, 'pass');
+    assertZeroResidue(outDir);
+    console.log('p1_4_symlink_cli_neg=pass p1_4_symlink_cli_pos=pass');
+  });
+});
+
+test('11. 复验（P1-2）：同 outDir 30 轮并发双写（进程内 + CLI 子进程竞争）0 次 receipt SHA-256 撕裂且 0 锁残留', async () => {
+  const ROUNDS = 30;
+  await withTempDir(async (dir) => {
+    const outDir = path.join(dir, 'shared-out-30');
+    for (let round = 0; round < ROUNDS; round++) {
+      const inProcId = `p12-r${round}-inproc`;
+      const inProcTitle = `P12 Round ${round} InProc`;
+      const cliId = `p12-r${round}-cli`;
+      const cliTitle = `P12 Round ${round} CLI`;
+      const specPath = path.join(dir, `p12-r${round}-cli.json`);
+      writeFileSync(specPath, JSON.stringify(variantSpec(cliId, cliTitle)));
+      const candidates = [
+        { film_id: inProcId, title: inProcTitle },
+        { film_id: cliId, title: cliTitle },
+      ];
+      const [inProcRes, cliRes] = await Promise.all([
+        ingestDirectorSpec(variantSpec(inProcId, inProcTitle), { outDir }),
+        runIngestCli(['--input', specPath, '--out-dir', outDir, '--json']),
+      ]);
+      assert.equal(inProcRes.ok, true);
+      assert.equal(cliRes.code, 0, `round ${round} cli stderr: ${cliRes.stderr}`);
+      assertConsistentTriple(outDir, candidates);
+      assertZeroResidue(outDir);
+    }
+    console.log(`p1_2_concurrent_rounds=${ROUNDS} tears=0 lock_residue=0`);
   });
 });
 
