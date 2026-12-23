@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 import { createHash } from 'node:crypto';
 import { measureLoudness, truePeakDb, parseRational } from '../../packages/audio/index.mjs';
-import { assertFinitePixels } from '../kernel/spi.mjs';
+import { CoreError } from '../kernel/errors.mjs';
+import { assertFinitePixels, assertFinitePixelValue } from '../kernel/spi.mjs';
 import { invalid } from './errors-helper.mjs';
 
 export function hashBytes(bytes) {
@@ -19,6 +20,37 @@ export function float16ToFloat32(bits) {
   return sign * (1 + frac / 1024) * 2 ** (exp - 15);
 }
 
+function arrayToPixelView(format, raw) {
+  if (format === 'rgba16f' || format === 'rgba8') {
+    const max = format === 'rgba16f' ? 0xffff : 255;
+    const out = format === 'rgba16f' ? new Uint16Array(raw.length) : new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) {
+      if (!(i in raw)) {
+        throw new CoreError({ code: 'INVALID_VALUE', path: `/pixels/${i}`, received: 'empty', expected: `0..${max} 的有限整数` });
+      }
+      const v = raw[i];
+      if (typeof v === 'number' && !Number.isFinite(v)) assertFinitePixelValue(v, `/pixels/${i}`);
+      if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > max) {
+        throw new CoreError({ code: 'INVALID_VALUE', path: `/pixels/${i}`, received: String(v), expected: `0..${max} 的有限整数` });
+      }
+      out[i] = v;
+    }
+    return out;
+  }
+  if (format === 'gbrpf32le' || format === 'rgba32f') {
+    const out = new Float32Array(raw.length);
+    for (let i = 0; i < raw.length; i++) {
+      if (!(i in raw) || typeof raw[i] !== 'number') {
+        throw new CoreError({ code: 'INVALID_VALUE', path: `/pixels/${i}`, received: i in raw ? String(raw[i]) : 'empty', expected: '有限浮点数值' });
+      }
+      assertFinitePixelValue(raw[i], `/pixels/${i}`);
+      out[i] = raw[i];
+    }
+    return out;
+  }
+  throw invalid(`不支持的像素格式 ${format}`, '/format', format);
+}
+
 /** 把 TypedArray / JSON Array / base64 解为严格匹配格式的对应像素视图并强校视图类型、对齐、最小长度与有限性。 */
 export function normalizePixels(frame) {
   if (!frame) return null;
@@ -29,10 +61,7 @@ export function normalizePixels(frame) {
     if (ArrayBuffer.isView(raw)) {
       view = raw;
     } else if (Array.isArray(raw)) {
-      if (format === 'rgba16f') view = Uint16Array.from(raw);
-      else if (format === 'gbrpf32le' || format === 'rgba32f') view = Float32Array.from(raw);
-      else if (format === 'rgba8') view = Uint8Array.from(raw);
-      else throw invalid(`不支持的像素格式 ${format}`, '/format', format);
+      view = arrayToPixelView(format, raw);
     } else {
       throw invalid('pixels 必须是匹配格式的 TypedArray 或数组', '/pixels', typeof raw);
     }
@@ -58,7 +87,7 @@ export function normalizePixels(frame) {
   } else {
     return null;
   }
-  const hasDims = frame.width !== undefined || frame.height !== undefined;
+  const hasDims = Object.hasOwn(frame, 'width') || Object.hasOwn(frame, 'height');
   return assertFinitePixels(format, view, '/pixels', hasDims ? { width: frame.width, height: frame.height } : undefined);
 }
 

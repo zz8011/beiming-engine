@@ -218,7 +218,7 @@ export function assertFinitePixels(format, pixels, pathOrOpts = '/pixels', maybe
       expected: `按 ${spec.bytesPerElement} 字节对齐的 ${spec.label}`,
     });
   }
-  if (opts && (opts.width !== undefined || opts.height !== undefined)) {
+  if (opts && (Object.hasOwn(opts, 'width') || Object.hasOwn(opts, 'height'))) {
     requireValue(positive(opts.width), '/width', opts.width, '正整数像素', 'INVALID_VALUE');
     requireValue(positive(opts.height), '/height', opts.height, '正整数像素', 'INVALID_VALUE');
     const minElements = opts.width * opts.height * spec.channels;

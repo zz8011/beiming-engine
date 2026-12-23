@@ -513,6 +513,98 @@ test('E-P0-3 R2-P1-1: 错位 TypedArray/Buffer 视图与截断短缓冲全链路
   stats.pos_cases += 5;
 });
 
+test('E-P0-3 C3-P1-1: normalizePixels 对普通 JS Array 严格校验类型/范围/有限性与稀疏空洞（杜绝 TypedArray.from 静默归零）', async () => {
+  const isInvalidValue = (err) => err instanceof CoreError && err.code === 'INVALID_VALUE';
+  const sparse4 = new Array(4);
+  sparse4[3] = 0x3c00;
+  const sparse3 = new Array(3);
+  sparse3[2] = 1.0;
+
+  // 1) rgba16f Array: NaN / ±Inf -> VERIFY_PIXEL_NON_FINITE；非法字符串/null/越界/小数/稀疏空洞 -> INVALID_VALUE
+  assert.throws(() => normalizePixels({ width: 1, height: 1, format: 'rgba16f', pixels: [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0x3c00] }), isNonFiniteError);
+  assert.throws(() => normalizePixels({ width: 1, height: 1, format: 'rgba16f', pixels: [0x7e00, 0, 0, 0x3c00] }), isNonFiniteError);
+  stats.neg_cases += 2;
+  for (const badArr of [
+    ['NaN', 'Infinity', null, 0x3c00],
+    [65536, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [1.5, 0, 0, 0],
+    [undefined, 0, 0, 0],
+    sparse4,
+  ]) {
+    assert.throws(() => normalizePixels({ width: 1, height: 1, format: 'rgba16f', pixels: badArr }), isInvalidValue);
+    stats.neg_cases++;
+  }
+
+  // 2) rgba8 Array: NaN/±Inf -> VERIFY_PIXEL_NON_FINITE；null/越界/小数/稀疏空洞 -> INVALID_VALUE
+  assert.throws(() => normalizePixels({ width: 1, height: 1, format: 'rgba8', pixels: [Number.NaN, 0, 0, 255] }), isNonFiniteError);
+  assert.throws(() => normalizePixels({ width: 1, height: 1, format: 'rgba8', pixels: [Number.POSITIVE_INFINITY, 0, 0, 255] }), isNonFiniteError);
+  stats.neg_cases += 2;
+  for (const badArr of [
+    [null, 0, 0, 255],
+    [256, 0, 0, 255],
+    [-1, 0, 0, 255],
+    [12.5, 0, 0, 255],
+    sparse4,
+  ]) {
+    assert.throws(() => normalizePixels({ width: 1, height: 1, format: 'rgba8', pixels: badArr }), isInvalidValue);
+    stats.neg_cases++;
+  }
+
+  // 3) gbrpf32le / rgba32f Array: null/字符串/稀疏空洞 -> INVALID_VALUE；NaN/±Inf -> VERIFY_PIXEL_NON_FINITE（绝不静默归零返 psnr: Infinity）
+  const gbrZero = mkGbrPacket([0, 0, 0]);
+  for (const [format, badNull, badStr, badNan, badSparse] of [
+    ['gbrpf32le', [null, null, null], ['NaN', 0, 0], [Number.NaN, 0, 0], sparse3],
+    ['rgba32f', [null, null, null, null], ['NaN', 0, 0, 1], [Number.NaN, 0, 0, 1], sparse4],
+  ]) {
+    assert.throws(() => normalizePixels({ width: 1, height: 1, format, pixels: badNull }), isInvalidValue);
+    assert.throws(() => normalizePixels({ width: 1, height: 1, format, pixels: badStr }), isInvalidValue);
+    assert.throws(() => normalizePixels({ width: 1, height: 1, format, pixels: badSparse }), isInvalidValue);
+    assert.throws(() => normalizePixels({ width: 1, height: 1, format, pixels: badNan }), isNonFiniteError);
+    stats.neg_cases += 4;
+  }
+  const fakeNullFrame = { frame: 0, width: 1, height: 1, colorSpace: 'linear-rec709', format: 'gbrpf32le', pixels: [null, null, null] };
+  assert.throws(() => compareFrameMetrics(fakeNullFrame, gbrZero), isInvalidValue);
+  await assert.rejects(() => inspect({ frames: [fakeNullFrame] }), isInvalidValue);
+  stats.neg_cases += 2;
+
+  // 正测：合法普通数组仍正常解码
+  assert.deepEqual([...normalizePixels({ width: 1, height: 1, format: 'rgba16f', pixels: [0x3c00, 0x3800, 0, 0x3c00] })], [0x3c00, 0x3800, 0, 0x3c00]);
+  assert.deepEqual([...normalizePixels({ width: 1, height: 1, format: 'rgba8', pixels: [0, 128, 255, 255] })], [0, 128, 255, 255]);
+  assert.deepEqual([...normalizePixels({ width: 1, height: 1, format: 'gbrpf32le', pixels: [0.25, 0.5, 0.75] })], [0.25, 0.5, 0.75]);
+  stats.pos_cases += 3;
+});
+
+test('E-P0-3 C3-P1-2: 省略 width/height 或传入 { width: undefined, height: undefined } 全链路 Fail-Closed 抛 CoreError', async () => {
+  const isInvalidValue = (err) => err instanceof CoreError && err.code === 'INVALID_VALUE';
+
+  // 1) assertFinitePixels 显式带 width/height 键但值为 undefined 必须抛 CoreError('INVALID_VALUE')；不传 opts 仍正常通过
+  assert.throws(() => assertFinitePixels('rgba8', new Uint8Array(4), { width: undefined, height: undefined }), isInvalidValue);
+  assert.throws(() => assertFinitePixels('rgba8', new Uint8Array(4), '/pixels', { width: undefined, height: undefined }), isInvalidValue);
+  assert.throws(() => assertFinitePixels('rgba16f', new Uint16Array(4), { width: undefined }), isInvalidValue);
+  assert.throws(() => assertFinitePixels('gbrpf32le', new Float32Array(3), { height: undefined }), isInvalidValue);
+  stats.neg_cases += 4;
+  assert.ok(assertFinitePixels('rgba8', new Uint8Array(4)));
+  assert.ok(assertFinitePixels('rgba8', new Uint8Array(4), '/pixels', undefined));
+  stats.pos_cases += 2;
+
+  // 2) 省略 width/height 的帧对象传给 packetToMuxBytes / exposure / compareFrameMetrics / inspect 全部 Fail-Closed 抛 CoreError
+  const noDimFrames = [
+    { frame: 0, colorSpace: 'srgb', format: 'rgba8', pixels: new Uint8Array(4) },
+    { frame: 0, colorSpace: 'linear-rec709', format: 'rgba16f', pixels: new Uint16Array(4) },
+    { frame: 0, colorSpace: 'linear-rec709', format: 'gbrpf32le', pixels: new Float32Array(3) },
+  ];
+  const validHalf = mkHalfPacket([0, 0, 0, 0x3c00]);
+  for (const frame of noDimFrames) {
+    assert.throws(() => packetToMuxBytes(frame, 'rgba'), isInvalidValue);
+    assert.throws(() => packetToMuxBytes(frame, 'gbrpf32le'), isInvalidValue);
+    assert.throws(() => exposure(frame), isInvalidValue);
+    assert.throws(() => compareFrameMetrics(frame, validHalf), isInvalidValue);
+    await assert.rejects(() => inspect({ frames: [frame] }), isInvalidValue);
+    stats.neg_cases += 5;
+  }
+});
+
 test('E-P0-3 POS-2: 正常有限边界值与黑帧对比零回归，输出真实样本分母', () => {
   // 最大有限 binary16 (65504 = 0x7bff)、最小负有限 (-65504 = 0xfbff)、次正规 (0x0001)、±0 (0x0000 / 0x8000) 均须通过
   const finiteHalf = mkHalfPacket([0x7bff, 0xfbff, 0x0001, 0x8000]);
