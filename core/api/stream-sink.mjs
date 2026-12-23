@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { plainRecord } from '../kernel/errors.mjs';
 import { openRawVideoMux } from '../comp/stream-mux.mjs';
 import { topLevelBoxesFile } from '../comp/faststart.mjs';
@@ -11,6 +12,8 @@ import { renameWithRetry } from '../foundation/atomic-fs.mjs';
 import { ffmpegBins, ffmpegPath } from '../foundation/config.mjs';
 import { assertPlainObject, envMissing, invalid } from './errors-helper.mjs';
 import { containerCodecArgs, encodeStereoFloatWav, packetToMuxBytes, probeFfmpegEncoders } from './mux-codec.mjs';
+
+const execFileAsync = promisify(execFile);
 
 const LOCK_HASH_RE = /^sha256:[0-9a-f]{64}$/;
 const FPS_RE = /^[1-9]\d*\/[1-9]\d*$/;
@@ -130,14 +133,18 @@ export function copyChunkBytes(data) {
  * - ffprobe -count_frames 实测视频流帧数必须 === plan.output.frames（防 -shortest 静默截断后谎报）；
  * - 计划声明有音轨而容器无音轨 → Fail-Closed；有音轨时跑 ebur128 复测编码后 Integrated LUFS / True Peak，
  *   超 plan.audioPlan.loudness/truePeak 门限即报错（绝不掩盖 AAC 编码漂移）。
+ * 全程异步子进程（不透出同步阻塞，并发 render() 的租约续期定时器不被卡住），signal 可中止复测。
  * 返回实测报告；任何一步失败抛 code=VERIFY_DELIVERY 的错误。
  */
-export function verifyContainerDelivery({ ffmpeg, ffprobe, filePath, plan, expectAudio }) {
-  const probe = spawnSync(ffprobe, ['-v', 'error', '-count_frames', '-show_entries', 'stream=codec_type,nb_read_frames,duration', '-of', 'json', filePath], { encoding: 'utf8', timeout: 60000, windowsHide: true });
-  if (probe.error || probe.status !== 0) {
-    throw envMissing('VERIFY_DELIVERY', '落盘产物复测需要可用 ffprobe', '/out', probe.error?.message ?? probe.stderr?.trim());
+export async function verifyContainerDelivery({ ffmpeg, ffprobe, filePath, plan, expectAudio, signal }) {
+  let probe;
+  try {
+    probe = await execFileAsync(ffprobe, ['-v', 'error', '-count_frames', '-show_entries', 'stream=codec_type,nb_read_frames,duration:format=duration', '-of', 'json', filePath], { encoding: 'utf8', timeout: 60000, maxBuffer: 32 * 1024 * 1024, windowsHide: true, signal });
+  } catch (err) {
+    throw envMissing('VERIFY_DELIVERY', '落盘产物复测需要可用 ffprobe', '/out', err?.message ?? String(err));
   }
-  const streams = JSON.parse(probe.stdout || '{"streams":[]}').streams ?? [];
+  const probeDoc = JSON.parse(probe.stdout || '{"streams":[]}');
+  const streams = probeDoc.streams ?? [];
   const video = streams.find((s) => s.codec_type === 'video');
   const audio = streams.find((s) => s.codec_type === 'audio');
   const report = { frames: video ? Number(video.nb_read_frames) : null, hasAudio: Boolean(audio) };
@@ -146,9 +153,11 @@ export function verifyContainerDelivery({ ffmpeg, ffprobe, filePath, plan, expec
   }
   if (expectAudio && !audio) throw envMissing('VERIFY_DELIVERY', '计划声明有音轨但落盘容器无音轨', '/out', filePath);
   if (!audio) return report;
-  const loud = spawnSync(ffmpeg, ['-hide_banner', '-nostdin', '-i', filePath, '-map', '0:a:0', '-vn', '-af', 'ebur128=peak=true', '-f', 'null', '-'], { encoding: 'utf8', timeout: 120000, maxBuffer: 32 * 1024 * 1024, windowsHide: true });
-  if (loud.error || loud.status !== 0) {
-    throw envMissing('VERIFY_DELIVERY', '落盘音轨 ebur128 复测失败', '/out', loud.error?.message ?? loud.stderr?.trim());
+  let loud;
+  try {
+    loud = await execFileAsync(ffmpeg, ['-hide_banner', '-nostdin', '-i', filePath, '-map', '0:a:0', '-vn', '-af', 'ebur128=peak=true', '-f', 'null', '-'], { encoding: 'utf8', timeout: 120000, maxBuffer: 32 * 1024 * 1024, windowsHide: true, signal });
+  } catch (err) {
+    throw envMissing('VERIFY_DELIVERY', '落盘音轨 ebur128 复测失败', '/out', err?.message ?? String(err));
   }
   const summary = /Summary:[\s\S]*?I:\s*(-?[\d.]+|-inf)\s*LUFS[\s\S]*?Peak:\s*(-?[\d.]+|-inf)\s*dB/.exec(loud.stderr || '');
   if (!summary) throw envMissing('VERIFY_DELIVERY', '落盘音轨 ebur128 复测无 Summary 输出', '/out', (loud.stderr || '').trim().slice(-400));
@@ -161,11 +170,20 @@ export function verifyContainerDelivery({ ffmpeg, ffprobe, filePath, plan, expec
   report.targets = { loudness: targetLoudness, truePeak: targetPeak };
   // BS.1770 积分以 400ms 块为窗：不足 1s 的短音轨 Integrated LUFS 是零填充测量伪影（编码前后都会失真），
   // 跳过积分门只保真峰值门；真交付片（秒级）不受影响。True Peak 是采样级量，任何时长都有效。
-  const audioDuration = Number(audio.duration ?? 0);
-  if (audioDuration >= 1 && Math.abs(integrated - targetLoudness) > 1 + 1e-9) {
+  // 防 Fail-Open：仅当「实测流时长 < 1s」且「计划时长 < 1s」才允许跳过；流缺 duration 时回退容器总时长，
+  // 再退 plan.output.frames/fps，仍不可得按长片执行门禁（绝不把「缺失」当「短」）。
+  const streamDuration = Number(audio.duration);
+  const formatDuration = Number(probeDoc.format?.duration);
+  const planDuration = planTargetDurationSec(plan);
+  const measuredDuration = Number.isFinite(streamDuration) && streamDuration > 0
+    ? streamDuration
+    : Number.isFinite(formatDuration) && formatDuration > 0 ? formatDuration : planDuration;
+  const isShortClip = Number.isFinite(measuredDuration) && measuredDuration < 1
+    && Number.isFinite(planDuration) && planDuration < 1;
+  if (!isShortClip && Math.abs(integrated - targetLoudness) > 1 + 1e-9) {
     throw envMissing('VERIFY_DELIVERY', `编码后 Integrated LUFS ${integrated.toFixed(1)} 偏离目标 ${targetLoudness} 超过 1 LU`, '/out', report);
   }
-  if (audioDuration < 1) report.lufsSkippedShortClip = true;
+  if (isShortClip) report.lufsSkippedShortClip = true;
   if (truePeak > targetPeak + 1e-9) {
     throw envMissing('VERIFY_DELIVERY', `编码后 True Peak ${truePeak.toFixed(1)} dBTP 超过门限 ${targetPeak} dBTP`, '/out', report);
   }
@@ -357,7 +375,7 @@ export function createOutputSink(plan, opts = {}) {
             throw invalid('封装产物缺少有效 MP4 ftyp 盒', '/out', targetOut);
           }
           // Post-Encode 复测：帧数 / 音轨存在性 / AAC 响度真峰值，任何违约 Fail-Closed，绝不带病 rename 成交付产物。
-          deliveryReport = verifyContainerDelivery({ ffmpeg: ffmpegBin, ffprobe: ffprobeBin, filePath: tempOut, plan, expectAudio: Boolean(masteredAudio) });
+          deliveryReport = await verifyContainerDelivery({ ffmpeg: ffmpegBin, ffprobe: ffprobeBin, filePath: tempOut, plan, expectAudio: Boolean(masteredAudio), signal });
           await renameWithRetry(tempOut, targetOut, signal);
           tempOut = null;
           return targetOut;

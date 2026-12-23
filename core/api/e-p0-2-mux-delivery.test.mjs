@@ -200,24 +200,81 @@ test('E-P0-2 post-encode 复测：帧数不符 / 缺音轨 / 响度真峰值超�
 
   const plan = compile(spec, { backendRegistry: reg }).plan;
   // 负测 a：帧数不符（模拟截断坏容器 / 谎报帧数）
-  assert.throws(
+  assert.rejects(
     () => verifyContainerDelivery({ ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', filePath: mp4, plan: { ...plan, output: { ...plan.output, frames: plan.output.frames + 10 } }, expectAudio: true }),
     (err) => err.code === 'VERIFY_DELIVERY' && /帧数/.test(err.message),
   );
   // 纯视频合法场景：expectAudio=false 时不做音轨强制
-  const silent = verifyContainerDelivery({ ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', filePath: mp4, plan: { ...plan, audioPlan: { ...plan.audioPlan, mode: 'none' } }, expectAudio: false });
+  const silent = await verifyContainerDelivery({ ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', filePath: mp4, plan: { ...plan, audioPlan: { ...plan.audioPlan, mode: 'none' } }, expectAudio: false });
   assert.equal(silent.frames, plan.output.frames);
   // 负测 c：响度门限设为不可能达标的 0 LUFS → 复测必须抓出违约
-  assert.throws(
+  assert.rejects(
     () => verifyContainerDelivery({ ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', filePath: mp4, plan: { ...plan, audioPlan: { ...plan.audioPlan, loudness: 0 } }, expectAudio: true }),
     (err) => err.code === 'VERIFY_DELIVERY' && /LUFS/.test(err.message),
   );
   // 负测 d：真峰值门限压到 -60 dBTP → 复测必须抓出违约
-  assert.throws(
+  assert.rejects(
     () => verifyContainerDelivery({ ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', filePath: mp4, plan: { ...plan, audioPlan: { ...plan.audioPlan, truePeak: -60 } }, expectAudio: true }),
     (err) => err.code === 'VERIFY_DELIVERY' && /dBTP/.test(err.message),
   );
   // 正测：同产物按 plan 目标复测通过
-  const report = verifyContainerDelivery({ ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', filePath: mp4, plan, expectAudio: true });
+  const report = await verifyContainerDelivery({ ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', filePath: mp4, plan, expectAudio: true });
   assert.equal(report.frames, plan.output.frames);
+});
+
+// ── 5) Codex Finding 1：音频流缺 duration 时不得 Fail-Open 跳过响度门 ────────
+test('E-P0-2 Codex#1 Matroska 音频流缺 duration 的长片仍执行 LUFS 门禁，严重偏响必拦', { skip: !hasFfmpeg || !hasFfprobe }, async (t) => {
+  const dir = await tmp(t);
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend()] });
+  const pcm = Float32Array.from({ length: 96000 }, (_, i) => Math.sin((2 * Math.PI * 440 * i) / 48000) * 0.2);
+  const wav = path.join(dir, 'tone.wav');
+  await fs.writeFile(wav, makeWavBuffer(pcm));
+  const spec = baseSpec({
+    output: { size: [32, 32], fps: '24/1', frames: 48 },
+    shots: [{ id: 's0', in: 0, out: 48, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
+    audio: { mode: 'track', tracks: [{ path: wav, atFrame: 0 }] },
+  });
+  const mkv = path.join(dir, 'probe.mkv');
+  const res = await render(spec, { backendRegistry: reg, out: mkv });
+  assert.equal(res.ok, true);
+  // Matroska 音频流通常不带 duration 字段：确认负测前提成立（缺 duration 才会触发旧 Fail-Open）
+  const [a] = ffprobeJson(mkv, 'stream=codec_type,duration').streams.filter((s) => s.codec_type === 'audio');
+  assert.equal(a.duration, undefined, '前提：Matroska 音频流无 duration 字段');
+  const plan = compile(spec, { backendRegistry: reg }).plan;
+  // 必红：把响度目标设为不可能达标的 0 LUFS，缺 duration 也不许跳过 → 必须 VERIFY_DELIVERY 拦截
+  await assert.rejects(
+    () => verifyContainerDelivery({ ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', filePath: mkv, plan: { ...plan, audioPlan: { ...plan.audioPlan, loudness: 0 } }, expectAudio: true }),
+    (err) => err.code === 'VERIFY_DELIVERY' && /LUFS/.test(err.message),
+  );
+  // 正测：目标合法时按容器/计划时长执行门禁并通过，且不得标 lufsSkippedShortClip
+  const report = await verifyContainerDelivery({ ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', filePath: mkv, plan, expectAudio: true });
+  assert.equal(report.frames, plan.output.frames);
+  assert.ok(!report.lufsSkippedShortClip, '2s 长片绝不允许跳过 LUFS 门');
+});
+
+// ── 6) Codex Finding 2：复测全程异步，事件循环 timer 不被阻塞 ─────────────────
+test('E-P0-2 Codex#2 复测子进程异步执行，期间事件循环定时器正常触发（并发租约不误超时）', { skip: !hasFfmpeg || !hasFfprobe }, async (t) => {
+  const dir = await tmp(t);
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend()] });
+  // 30s 音轨：ebur128 整文件复测足够长，能暴露任何同步阻塞
+  const pcm = Float32Array.from({ length: 30 * 48000 }, (_, i) => Math.sin((2 * Math.PI * 440 * i) / 48000) * 0.2);
+  const wav = path.join(dir, 'long.wav');
+  await fs.writeFile(wav, makeWavBuffer(pcm));
+  const spec = baseSpec({
+    output: { size: [32, 32], fps: '24/1', frames: 720 },
+    shots: [{ id: 's0', in: 0, out: 720, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
+    audio: { mode: 'track', tracks: [{ path: wav, atFrame: 0 }] },
+  });
+  const mp4 = path.join(dir, 'long.mp4');
+  await render(spec, { backendRegistry: reg, out: mp4 });
+  const plan = compile(spec, { backendRegistry: reg }).plan;
+  let ticks = 0;
+  const timer = setInterval(() => { ticks += 1; }, 25);
+  try {
+    const report = await verifyContainerDelivery({ ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', filePath: mp4, plan, expectAudio: true });
+    assert.equal(report.frames, plan.output.frames);
+  } finally {
+    clearInterval(timer);
+  }
+  assert.ok(ticks >= 10, `复测期间事件循环必须持续触发（实测 ${ticks} 次 25ms tick），同步阻塞会将其压到个位数`);
 });
