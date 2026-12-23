@@ -634,7 +634,7 @@ function makeFilms({ step, said, beiming, dir }) {
  * 经 mcp connect 出片要显卡（beiming-webgpu）：没有时记进 skipped，不算通过；webgpu: false 时不跑，也记进 skipped（allowed）。
  * 只有软件渲染的机器自己设 BEIMING_GPU=software-ok 放行。
  */
-export async function installSmoke({ tgzPath, packageName, npmCliJs, baseDir, webgpu: withWebgpu = true }) {
+export async function installSmoke({ tgzPath, packageName, npmCliJs, baseDir, log, webgpu: withWebgpu = true }) {
   const prefix = path.join(baseDir, 'prefix');
   const work = path.join(baseDir, 'work');
   const home = path.join(baseDir, 'home');
@@ -645,6 +645,7 @@ export async function installSmoke({ tgzPath, packageName, npmCliJs, baseDir, we
   const skipped = [];
   const step = (name, ok, detail) => {
     steps.push({ step: name, ok, detail });
+    log.info(`  ${ok ? '通过' : '没过'}  ${name}`); // 做一步打一步：超时被掐断或中途失败时，日志里看得出停在哪
     if (!ok) throw new CliError('contract.install-smoke-failed', `装包冒烟「${name}」没通过：${typeof detail === 'string' ? detail : JSON.stringify(detail)}`, { data: { steps, skipped } });
   };
 
@@ -802,8 +803,7 @@ const command = defineCommand({
         + `0 forbidden/leaks, ${data.verifiedVerbs.length} MCP verbs verified in isolated temp dir`,
       );
       if (installDir) {
-        data.install = await installSmoke({ tgzPath: path.join(installDir, data.tarballFile), packageName: data.packageName, npmCliJs: resolveNpmCliJs(), baseDir: installDir, webgpu: !ctx.opts['without-webgpu'] });
-        for (const s of data.install.steps) ctx.log.info(`  ${s.ok ? '通过' : '没过'}  ${s.step}`);
+        data.install = await installSmoke({ tgzPath: path.join(installDir, data.tarballFile), packageName: data.packageName, npmCliJs: resolveNpmCliJs(), baseDir: installDir, log: ctx.log, webgpu: !ctx.opts['without-webgpu'] });
         for (const s of data.install.skipped) ctx.log.warn(`  跳过  ${s.step}：${s.reason}`);
         // 该跑却跑不了的不算通过：退出码 3（环境不满足）
         if (data.install.skipped.some((s) => !s.allowed)) return { exitCode: EXIT.ENVIRONMENT, data };

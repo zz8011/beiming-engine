@@ -1135,6 +1135,8 @@ test('env-smoke macOS 腿 fail-closed 精准路径分流（run_env_smoke_macos�
     'scripts/sbom/package.json',
     'core/foundation/python.mjs',
     'core/foundation/cli.mjs',
+    'core/foundation/workspace.mjs',
+    'tools/smoke-packed-packages.mjs',
     'cases/catalog.json',
     // 大小写与 Windows 反斜杠边界（gitNull=false 规范化后不得绕过）
     'TOOLS/ENV/DOCTOR.MJS',

@@ -50,8 +50,8 @@ QA 还会用到 blackdetect、freezedetect、signalstats、select、gblur、ssim
 | 平台 | 状态 | GPU 后端（`BEIMING_ANGLE`） | 说明 |
 |---|---|---|---|
 | macOS arm64 | 2026-11-10 全新克隆实测：只装 Node 时 doctor 退出 3 并给出修复顺序；setup 之后 doctor `--gpu required` 退出 0 | `metal`（默认） | 主力开发机 |
-| Windows x64（NVIDIA RTX 工作站） | 锁文件已按此平台解析（都有二进制轮子）；`core.autocrlf=true` 的全新克隆在 macOS 上模拟实测（归档以外没有 CRLF）；setup 与 doctor 尚待在工作站上实测 | `vulkan` | 主力出片机，见 [RTX 工作站](RTX工作站.md)；常规出片封装（`engine/render/lib/mux.mjs`）与声音重建（`audio/build.py`）已默认走 Node / Python，不再要求把 `Git\bin` 加进 PATH |
-| Linux x64 | 锁文件已按此平台解析；CI 目标平台 | 有 NVIDIA 用 `vulkan`；没有显卡时用 `swiftshader`，按软件渲染记录 | 需要系统库与中文字体 |
+| Windows x64（NVIDIA RTX 工作站） | 锁文件已按此平台解析（都有二进制轮子）；`core.autocrlf=true` 的全新克隆在 macOS 上模拟实测（归档以外没有 CRLF）；改到环境或随包文件的合并请求，流水线都在没有显卡的 Windows Server 2025 上实测 `setup`、`doctor`，并用 npm 装好的包在带中文和空格的文件夹里出 A、C 路线的片（软件渲染，`env-smoke`）；工作站上尚待实测 | `vulkan` | 主力出片机，见 [RTX 工作站](RTX工作站.md)；常规出片封装（`engine/render/lib/mux.mjs`）与声音重建（`audio/build.py`）已默认走 Node / Python，不再要求把 `Git\bin` 加进 PATH |
+| Linux x64 | 锁文件已按此平台解析；改到环境或随包文件的合并请求，流水线都实测 `setup`、`doctor`，并用 npm 装好的包出 A、C 路线的片（软件渲染，`env-smoke`） | 有 NVIDIA 用 `vulkan`；没有显卡时用 `swiftshader`，按软件渲染记录 | 需要系统库与中文字体 |
 
 下面三节里的 `npm ci`、`npm link` 只有检出仓库时才要；从 npm 装好的，装完系统软件后进到放片子的文件夹，从 `beiming setup` 开始。
 
@@ -95,7 +95,7 @@ npm ci && npm link && beiming setup && beiming doctor --route a
 - **Python**：Windows 上通常没有 `python3` 命令，`python` 可能只是应用商店的空壳。仓库的 npm 脚本与文档统一经 `node tools/env/py.mjs` 启动 Python，它会找到 `.venv`；自己调用时也这样写：`node tools/env/py.mjs tools/casebook.py list`。
 - **中文输出**：`py.mjs` 固定 `PYTHONUTF8=1`、`PYTHONIOENCODING=utf-8`，重定向到文件或管道时不会再报 `UnicodeEncodeError: 'gbk'`（用 `PYTHONIOENCODING=gbk` 模拟中文 Windows 实测：`node tools/env/py.mjs tools/casebook.py list > x.txt` 退出 0，直接用 Python 运行退出 1）。直接调用 Python 时先设 `$env:PYTHONUTF8 = '1'`。
 - **sh（仅兼容壳与 `.sh` 声音脚本用）**：常规 A/B/C/D 出片与声音重建不再依赖 `sh`——A 模版的 `build.sh` 已删，`engine/render/build.mjs` 与 `audio/check.py` 已默认走 Node 版封装 `engine/render/lib/mux.mjs`，B 的 `native.mjs` 直接调 ffmpeg，《北冥》自己的声音走 `audio/build.py`（`beiming audio build`，只在引擎仓库里用），`tools/film/lib/session.mjs` 仅在声音脚本为 `.sh` 时才把 `sh` 列入预检（清单见下文「sh 入口盘点」）。只有在直接运行保留的 `.sh` 兼容壳，或运行带 `.sh` 声音脚本的命令（例如 `npm run beiming:build` 默认传 `--audio audio/build.sh`；新作品用 `.py` 声音脚本不需要）时才需要 POSIX `sh`。装 Git for Windows 后工具会经 `findSh()` 自动找到 `Git\bin\sh.exe`，**不要求**把 `Git\bin` 加进 PATH（也不要把 `Git\usr\bin` 加进 PATH：那里的 `find`、`sort` 会盖掉 Windows 自带的同名命令，而且直接用 `usr\bin\sh.exe` 时脚本里找不到 sed、awk）。Git 装在非默认位置时设 `$env:BEIMING_SH`。
-- **PowerShell 拦截 npm**：报「此系统上禁止运行脚本」时，把命令里的 `npm` 换成 `npm.cmd`，或者由你自己决定是否执行 `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`。
+- **PowerShell 拦截 npm、beiming**：报「此系统上禁止运行脚本」时，把命令里的 `npm`、`beiming` 换成 `npm.cmd`、`beiming.cmd`，或者由你自己决定是否执行 `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`。
 - 设环境变量用 `$env:名字 = '值'`（只对当前窗口有效），不要照抄 bash 的 `名字=值 命令` 写法。
 
 ## 安装：Linux

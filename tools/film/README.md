@@ -221,8 +221,8 @@ films/<名>/review/
 ## 9. 跨平台
 
 - macOS（Apple Silicon，Metal）：全部命令实测（单元、契约、端到端 A / B / C、真 QA 的竖屏口径）。
-- Linux：设计上全部命令可用（只用 Node、ffmpeg、Python 与无头 Chrome，不依赖 shell 语法），**尚未实测**，交给 P09 的 CI（ubuntu 作业）跑 `node --test tests/film/*.test.mjs` 与 `node tests/film/e2e-run.mjs`。
-- Windows（PowerShell）：**尚未实测**（交给 P09 的 CI）。设计上编排器本身、页面渲染、联系表、播放页、QA 都不经 shell；**音画封装 `engine/render/mux.sh` 与 `.sh` 声音脚本（如《北冥》的 `audio/build.sh`）目前仍要 POSIX sh**，预检会说清；Git for Windows 装在默认位置时自动找到，不用改 PATH。渲染器 v2 的 Node 封装合入后去掉这个依赖。PowerShell 设环境变量：`$env:PYTHON="<盘符>:\<路径>\python.exe"; beiming film build films\my-film`。
+- Linux：改到环境或随包文件的合并请求，流水线都实测（`env-smoke`，没有显卡、软件渲染）：从 npm 装好的包里新建四条路线，C 路线出正式版、记意见、再出，A 路线出小画幅。
+- Windows：同一套步骤、同样的时候在流水线上实测，文件夹名带中文和空格。编排器、页面渲染、音画封装、联系表、播放页、QA 都不经 shell；只有 `.sh` 声音脚本（如《北冥》的 `audio/build.sh`）要 POSIX sh，预检会说清，Git for Windows 装在默认位置时自动找到，不用改 PATH。有 NVIDIA 显卡的 Windows 机器上还没有用装好的包实测过。PowerShell 设环境变量：`$env:PYTHON="<盘符>:\<路径>\python.exe"; beiming film build films\my-film`。
 - 子进程整棵树清理：POSIX 上按进程组与父子关系结束（含 Playwright 自建进程组的浏览器），Windows 上 `taskkill /T /F`。子进程的 TMPDIR 指到运行目录（`work/tmp`，结束整体删除），浏览器配置目录也在其中。
 - B 路线的作品目录必须**真实位于**仓库的 `films/` 下：原生运行时按真实路径打包 `film.tsx`，指向仓库外的链接会找不到 `../../engine/native`，编排器提前以用法错误拒绝。
 

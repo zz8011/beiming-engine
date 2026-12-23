@@ -162,7 +162,7 @@ node tools/env/doctor.mjs --route c --json
 BEIMING_ANGLE=swiftshader BEIMING_GPU=software-ok node tools/smoke-packed-packages.mjs --install --without-webgpu --json
 ```
 
-最后一条把包打出来、装进空目录，照使用者的步骤真做一支片：`beiming setup`、四条路线新建与检查、C 路线出 1920×1080 正式版并过机器 QA、没人下结论不让重出、记意见后重出、汇成片型表、A 路线出小画幅。托管机器没有显卡，经 `beiming mcp connect` 的 WebGPU 出片标成「跳过」，由 `release.yml` 在发版前跑。改到随包文件（`package.json` 的 `files`）的合并请求一定会跑到这里。
+最后一条把包打出来、装进空目录，照使用者的步骤真做一支片：`beiming setup`、四条路线新建与检查、C 路线出 1920×1080 正式版并过机器 QA、没人下结论不让重出、记意见后重出、汇成片型表、A 路线出小画幅。托管机器没有显卡，经 `beiming mcp connect` 的 WebGPU 出片标成「跳过」，由 `release.yml` 在发版前跑。改到随包文件（`package.json` 的 `files`）的合并请求一定会跑到这里。macOS 那一路，直接合并请求只在碰到装机、环境、原生程序、工作流时跑（`shards.mjs` 的 `isEnvSmokeMacosSensitivePath`）；合进主干、发版、定时和手动触发时三个平台都跑。
 
 env-smoke-matrix（三平台自检，由非矩阵汇总门 `env-smoke` 收口）与 windows-paths-matrix 都没有 `continue-on-error`：红了就是红，偶发红灯找根因修、不加重试。建议在分支保护里把 `env-smoke`（非矩阵汇总门）与 `windows-paths` 加为必需检查。
 
