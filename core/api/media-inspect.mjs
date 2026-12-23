@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 import { createHash } from 'node:crypto';
 import { measureLoudness, truePeakDb, parseRational } from '../../packages/audio/index.mjs';
+import { assertFinitePixels } from '../kernel/spi.mjs';
 import { invalid } from './errors-helper.mjs';
 
 export function hashBytes(bytes) {
@@ -56,11 +57,7 @@ export function pixelHash(frame) {
   return hashBytes(Buffer.from(view.buffer, view.byteOffset, view.byteLength));
 }
 
-function finiteOrZero(v) {
-  return Number.isFinite(v) ? v : 0;
-}
-
-/** 将任意支持格式像素解码为归一化 RGBA Float64 平面（r, g, b, a 各长 count）。 */
+/** 将任意支持格式像素解码为归一化 RGBA Float64 平面（r, g, b, a 各长 count）；浮点非有限值 Fail-Closed。 */
 function decodeFrameRgba(frame) {
   const view = normalizePixels(frame);
   if (!view) return null;
@@ -78,20 +75,22 @@ function decodeFrameRgba(frame) {
     }
   } else if (format === 'rgba16f') {
     if (view.length < count * 4) return null;
+    assertFinitePixels('rgba16f', view.subarray(0, count * 4), '/pixels');
     for (let i = 0; i < count; i++) {
       const o = i * 4;
-      r[i] = finiteOrZero(float16ToFloat32(view[o]));
-      g[i] = finiteOrZero(float16ToFloat32(view[o + 1]));
-      b[i] = finiteOrZero(float16ToFloat32(view[o + 2]));
-      a[i] = finiteOrZero(float16ToFloat32(view[o + 3]));
+      r[i] = float16ToFloat32(view[o]);
+      g[i] = float16ToFloat32(view[o + 1]);
+      b[i] = float16ToFloat32(view[o + 2]);
+      a[i] = float16ToFloat32(view[o + 3]);
     }
   } else if (format === 'gbrpf32le') {
     if (view.length < count * 3) return null;
+    assertFinitePixels('gbrpf32le', view.subarray(0, count * 3), '/pixels');
     const planeB = count, planeR = count * 2;
     for (let i = 0; i < count; i++) {
-      g[i] = finiteOrZero(view[i]);
-      b[i] = finiteOrZero(view[planeB + i]);
-      r[i] = finiteOrZero(view[planeR + i]);
+      g[i] = view[i];
+      b[i] = view[planeB + i];
+      r[i] = view[planeR + i];
       a[i] = 1;
     }
   } else {
@@ -276,7 +275,13 @@ export function videoInfo(frames, plan) {
   const list = Array.isArray(frames) ? frames : [];
   const hashes = list.map((frame) => pixelHash(frame));
   const blackFrames = list.filter((frame) => {
-    const exp = frame?.meta?.exposure ?? (normalizePixels(frame) ? exposure(frame) : null);
+    const view = normalizePixels(frame);
+    if (view && (frame?.format === 'rgba16f' || frame?.format === 'gbrpf32le')) {
+      const count = Number.isInteger(frame.width) && Number.isInteger(frame.height) ? frame.width * frame.height : 0;
+      const expected = count * (frame.format === 'gbrpf32le' ? 3 : 4);
+      if (expected > 0 && view.length >= expected) assertFinitePixels(frame.format, view.subarray(0, expected), '/pixels');
+    }
+    const exp = frame?.meta?.exposure ?? (view ? exposure(frame) : null);
     return Boolean(exp?.isBlack);
   }).map((frame) => frame.frame);
   const freezeFrames = list.filter((frame, i) => i > 0 && hashes[i] === hashes[i - 1]).map((frame) => frame.frame);
@@ -343,10 +348,10 @@ export function effectiveColorSpace(frame) {
 }
 
 export function compareFrameMetrics(a, b) {
+  const da = decodeFrameRgba(a), db = decodeFrameRgba(b);
   if (a.width !== b.width || a.height !== b.height) return { psnr: 0, ssim: 0, identical: false };
   const csA = effectiveColorSpace(a);
   const csB = effectiveColorSpace(b);
-  const da = decodeFrameRgba(a), db = decodeFrameRgba(b);
   if (!da || !db) {
     const sameHash = Boolean(csA === csB && a.sha256 && b.sha256 && a.sha256 === b.sha256);
     return sameHash ? { psnr: Infinity, ssim: 1, identical: true } : { psnr: 0, ssim: 0, identical: false };

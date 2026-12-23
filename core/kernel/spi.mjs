@@ -161,6 +161,54 @@ export function createRenderBackendRegistry({ builtins = true, backends = [] } =
   return registry(validateRenderBackend, backends, builtins ? descriptors : []);
 }
 
+export function assertFinitePixelValue(value, path = '/pixels') {
+  if (!Number.isFinite(value)) {
+    throw new CoreError({
+      code: 'VERIFY_PIXEL_NON_FINITE',
+      path,
+      received: String(value),
+      expected: '有限像素数值',
+      message: `${path} 含有非有限像素值 ${String(value)}`,
+    });
+  }
+  return value;
+}
+
+export function assertFinitePixels(format, pixels, path = '/pixels') {
+  if (format === 'rgba16f' || pixels instanceof Uint16Array) {
+    for (let i = 0; i < pixels.length; i++) {
+      const h = pixels[i];
+      if ((h & 0x7c00) === 0x7c00) {
+        const kind = (h & 0x03ff) !== 0 ? 'NaN' : ((h & 0x8000) ? '-Infinity' : 'Infinity');
+        const hex = `0x${h.toString(16).padStart(4, '0')}`;
+        throw new CoreError({
+          code: 'VERIFY_PIXEL_NON_FINITE',
+          path: `${path}/${i}`,
+          received: `${kind}(${hex})`,
+          expected: '有限像素数值',
+          message: `${path}/${i} 含有非有限 float16 像素值 ${kind}（${hex}）`,
+        });
+      }
+    }
+    return pixels;
+  }
+  if (format === 'gbrpf32le' || format === 'rgba32f' || pixels instanceof Float32Array || pixels instanceof Float64Array) {
+    for (let i = 0; i < pixels.length; i++) {
+      const v = pixels[i];
+      if (!Number.isFinite(v)) {
+        throw new CoreError({
+          code: 'VERIFY_PIXEL_NON_FINITE',
+          path: `${path}/${i}`,
+          received: String(v),
+          expected: '有限像素数值',
+          message: `${path}/${i} 含有非有限浮点像素值 ${String(v)}`,
+        });
+      }
+    }
+  }
+  return pixels;
+}
+
 export function validateFramePacket(packet) {
   checkPayload(packet);
   requireValue(nonnegative(packet.frame), '/frame', packet.frame, '非负整数帧');
@@ -171,6 +219,7 @@ export function validateFramePacket(packet) {
   const channels = packet.format === 'gbrpf32le' ? 3 : 4;
   requireValue(packet.pixels instanceof formats[packet.format] && packet.pixels.length === channels * packet.width * packet.height,
     '/pixels', packet.pixels?.length, '与帧尺寸、格式匹配的像素缓冲区');
+  assertFinitePixels(packet.format, packet.pixels, '/pixels');
   if (packet.aux !== undefined) {
     requireValue(packet.aux instanceof Map, '/aux', packet.aux, 'AOV Map');
     const pixels = packet.width * packet.height;

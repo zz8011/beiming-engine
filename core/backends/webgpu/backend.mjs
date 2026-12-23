@@ -1,4 +1,6 @@
 // WebGPU RenderBackend 适配层：把离屏宿主会话收成统一 FramePacket，不经过字符串或中间文件。
+import { assertFinitePixels, assertFinitePixelValue } from '../../kernel/spi.mjs';
+import { agxEval, linearToSrgbChannel } from '../../media/color/agx.mjs';
 import { createFramePacket, float32ToFloat16, rgba16fFromFloat32 } from '../frame-packet.mjs';
 
 const AOV = ['depth', 'normal', 'objectId'];
@@ -12,18 +14,17 @@ function validateFormat(format) {
   }
 }
 
-function clampUnit(value) {
-  return value > 0 ? Math.min(value, 1) : 0;
+function clampUnitFinite(value, path = '/pixels') {
+  assertFinitePixelValue(value, path);
+  return value <= 0 ? 0 : value >= 1 ? 1 : value;
 }
 
 function linearToSrgb8(value) {
-  const c = clampUnit(value);
-  const srgb = c <= 0.0031308 ? 12.92 * c : 1.055 * (c ** (1 / 2.4)) - 0.055;
-  return Math.round(srgb * 255);
+  return Math.round(linearToSrgbChannel(clampUnitFinite(value)) * 255);
 }
 
-function linearAlphaToU8(value) {
-  return Math.round(clampUnit(value) * 255);
+function linearAlphaToU8(value, index) {
+  return Math.round(clampUnitFinite(value, `/pixels/${index}`) * 255);
 }
 
 function srgb8ToLinear(byte) {
@@ -44,12 +45,14 @@ function rgba8FromLinearFloat32(colorF32) {
   if (!(colorF32 instanceof Float32Array) || colorF32.length % 4 !== 0) {
     throw new TypeError('rgba8FromLinearFloat32 需要长度为 4 的倍数的 Float32Array');
   }
+  assertFinitePixels('rgba32f', colorF32, '/pixels');
   const out = new Uint8Array(colorF32.length);
   for (let i = 0; i < colorF32.length; i += 4) {
-    out[i] = linearToSrgb8(colorF32[i]);
-    out[i + 1] = linearToSrgb8(colorF32[i + 1]);
-    out[i + 2] = linearToSrgb8(colorF32[i + 2]);
-    out[i + 3] = linearAlphaToU8(colorF32[i + 3]);
+    const [sr, sg, sb] = agxEval([colorF32[i], colorF32[i + 1], colorF32[i + 2]], { look: 'mhc', encodeSrgb: true });
+    out[i] = Math.round(sr * 255);
+    out[i + 1] = Math.round(sg * 255);
+    out[i + 2] = Math.round(sb * 255);
+    out[i + 3] = linearAlphaToU8(colorF32[i + 3], i + 3);
   }
   return out;
 }
@@ -58,12 +61,18 @@ function rgba8FromRgba16f(pixels) {
   if (!(pixels instanceof Uint16Array) || pixels.length % 4 !== 0) {
     throw new TypeError('rgba8FromRgba16f 需要长度为 4 的倍数的 Uint16Array');
   }
+  assertFinitePixels('rgba16f', pixels, '/pixels');
   const out = new Uint8Array(pixels.length);
   for (let i = 0; i < pixels.length; i += 4) {
-    out[i] = linearToSrgb8(float16ToFloat32(pixels[i]));
-    out[i + 1] = linearToSrgb8(float16ToFloat32(pixels[i + 1]));
-    out[i + 2] = linearToSrgb8(float16ToFloat32(pixels[i + 2]));
-    out[i + 3] = linearAlphaToU8(float16ToFloat32(pixels[i + 3]));
+    const [sr, sg, sb] = agxEval([
+      float16ToFloat32(pixels[i]),
+      float16ToFloat32(pixels[i + 1]),
+      float16ToFloat32(pixels[i + 2]),
+    ], { look: 'mhc', encodeSrgb: true });
+    out[i] = Math.round(sr * 255);
+    out[i + 1] = Math.round(sg * 255);
+    out[i + 2] = Math.round(sb * 255);
+    out[i + 3] = linearAlphaToU8(float16ToFloat32(pixels[i + 3]), i + 3);
   }
   return out;
 }
@@ -73,12 +82,14 @@ function rgba8FromGbrpf32le(pixels, width, height) {
   if (!(pixels instanceof Float32Array) || pixels.length !== count * 3) {
     throw new TypeError('rgba8FromGbrpf32le 需要长度为 3*W*H 的 Float32Array');
   }
+  assertFinitePixels('gbrpf32le', pixels, '/pixels');
   const out = new Uint8Array(count * 4);
   for (let i = 0; i < count; i++) {
     const j = i * 4;
-    out[j] = linearToSrgb8(pixels[count * 2 + i]);
-    out[j + 1] = linearToSrgb8(pixels[i]);
-    out[j + 2] = linearToSrgb8(pixels[count + i]);
+    const [sr, sg, sb] = agxEval([pixels[count * 2 + i], pixels[i], pixels[count + i]], { look: 'mhc', encodeSrgb: true });
+    out[j] = Math.round(sr * 255);
+    out[j + 1] = Math.round(sg * 255);
+    out[j + 2] = Math.round(sb * 255);
     out[j + 3] = 255;
   }
   return out;
@@ -90,6 +101,7 @@ function rgba16fFromGbrpf32le(pixels, width, height) {
   if (!(pixels instanceof Float32Array) || pixels.length !== count * 3) {
     throw new TypeError('rgba16fFromGbrpf32le 需要长度为 3*W*H 的 Float32Array');
   }
+  assertFinitePixels('gbrpf32le', pixels, '/pixels');
   const out = new Uint16Array(count * 4);
   for (let i = 0; i < count; i++) {
     const j = i * 4;
@@ -98,7 +110,7 @@ function rgba16fFromGbrpf32le(pixels, width, height) {
     out[j + 2] = float32ToFloat16(pixels[count + i]);
     out[j + 3] = 0x3c00;
   }
-  return out;
+  return assertFinitePixels('rgba16f', out, '/pixels');
 }
 
 function rgba16fFromSrgb8(pixels) {

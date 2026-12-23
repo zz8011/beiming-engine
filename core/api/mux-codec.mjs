@@ -1,6 +1,8 @@
 // 北冥引擎 · FFmpeg 容器编码探测、音频 WAV 序列化与异构像素格式归一化转换。
 // SPDX-License-Identifier: MIT
 import { spawnSync } from 'node:child_process';
+import { assertFinitePixels, assertFinitePixelValue } from '../kernel/spi.mjs';
+import { agxEval, linearToSrgbChannel } from '../media/color/agx.mjs';
 import { envMissing, invalid } from './errors-helper.mjs';
 import { float16ToFloat32 } from './media-inspect.mjs';
 
@@ -81,29 +83,35 @@ export function containerCodecArgs(ext, tempOut, encoders, audioInputPath = null
   return [...audioInArgs, '-c:v', encoders.h264, '-pix_fmt', 'yuv420p', ...tune, ...audioCodec, ...faststart, '-f', format, '-y', tempOut];
 }
 
-function clampUnit(v) {
-  return Number.isFinite(v) ? (v <= 0 ? 0 : v >= 1 ? 1 : v) : 0;
+function clampUnitFinite(v) {
+  assertFinitePixelValue(v, '/pixels');
+  return v <= 0 ? 0 : v >= 1 ? 1 : v;
 }
 
-function toSrgbFloat(v, linear) {
-  const c = clampUnit(v);
-  return linear ? clampUnit(c <= 0.0031308 ? 12.92 * c : 1.055 * (c ** (1 / 2.4)) - 0.055) : c;
+function linearU8ToSrgbFloat(v, linear) {
+  const c = clampUnitFinite(v);
+  return linear ? linearToSrgbChannel(c) : c;
 }
 
-function toSrgbByte(v, linear) {
-  return Math.round(toSrgbFloat(v, linear) * 255);
+function mapFloatRgb(r, g, b, linear) {
+  return linear
+    ? agxEval([r, g, b], { look: 'mhc', encodeSrgb: true })
+    : [clampUnitFinite(r), clampUnitFinite(g), clampUnitFinite(b)];
 }
 
 export function packetToMuxBytes(packet, targetPixFmt) {
   const count = packet.width * packet.height;
   const linear = packet.colorSpace === 'linear-rec709';
+  if (packet.format === 'rgba16f' || packet.format === 'gbrpf32le') {
+    assertFinitePixels(packet.format, packet.pixels, '/pixels');
+  }
   if (targetPixFmt === 'rgba') {
     if (packet.format === 'rgba8') {
       const bytes = Buffer.from(packet.pixels.buffer, packet.pixels.byteOffset, packet.pixels.byteLength);
       if (!linear) return bytes;
       const encoded = Buffer.from(bytes);
       for (let i = 0; i < encoded.length; i += 4) {
-        for (let c = 0; c < 3; c++) encoded[i + c] = toSrgbByte(bytes[i + c] / 255, true);
+        for (let c = 0; c < 3; c++) encoded[i + c] = Math.round(linearU8ToSrgbFloat(bytes[i + c] / 255, true) * 255);
       }
       return encoded;
     }
@@ -111,10 +119,16 @@ export function packetToMuxBytes(packet, targetPixFmt) {
     if (packet.format === 'rgba16f') {
       for (let i = 0; i < count; i++) {
         const o = i * 4;
-        out[o] = toSrgbByte(float16ToFloat32(packet.pixels[o]), linear);
-        out[o + 1] = toSrgbByte(float16ToFloat32(packet.pixels[o + 1]), linear);
-        out[o + 2] = toSrgbByte(float16ToFloat32(packet.pixels[o + 2]), linear);
-        out[o + 3] = toSrgbByte(float16ToFloat32(packet.pixels[o + 3]), false);
+        const [sr, sg, sb] = mapFloatRgb(
+          float16ToFloat32(packet.pixels[o]),
+          float16ToFloat32(packet.pixels[o + 1]),
+          float16ToFloat32(packet.pixels[o + 2]),
+          linear,
+        );
+        out[o] = Math.round(sr * 255);
+        out[o + 1] = Math.round(sg * 255);
+        out[o + 2] = Math.round(sb * 255);
+        out[o + 3] = Math.round(clampUnitFinite(float16ToFloat32(packet.pixels[o + 3])) * 255);
       }
       return out;
     }
@@ -122,9 +136,10 @@ export function packetToMuxBytes(packet, targetPixFmt) {
       const planeB = count, planeR = count * 2;
       for (let i = 0; i < count; i++) {
         const o = i * 4;
-        out[o] = toSrgbByte(packet.pixels[planeR + i], linear);
-        out[o + 1] = toSrgbByte(packet.pixels[i], linear);
-        out[o + 2] = toSrgbByte(packet.pixels[planeB + i], linear);
+        const [sr, sg, sb] = mapFloatRgb(packet.pixels[planeR + i], packet.pixels[i], packet.pixels[planeB + i], linear);
+        out[o] = Math.round(sr * 255);
+        out[o + 1] = Math.round(sg * 255);
+        out[o + 2] = Math.round(sb * 255);
         out[o + 3] = 255;
       }
       return out;
@@ -132,24 +147,36 @@ export function packetToMuxBytes(packet, targetPixFmt) {
   } else if (targetPixFmt === 'gbrpf32le') {
     const planar = new Float32Array(count * 3);
     if (packet.format === 'gbrpf32le') {
-      for (let i = 0; i < count * 3; i++) planar[i] = toSrgbFloat(packet.pixels[i], linear);
+      const planeB = count, planeR = count * 2;
+      for (let i = 0; i < count; i++) {
+        const [sr, sg, sb] = mapFloatRgb(packet.pixels[planeR + i], packet.pixels[i], packet.pixels[planeB + i], linear);
+        planar[i] = sg;
+        planar[planeB + i] = sb;
+        planar[planeR + i] = sr;
+      }
       return Buffer.from(planar.buffer, planar.byteOffset, planar.byteLength);
     }
     if (packet.format === 'rgba16f') {
       for (let i = 0; i < count; i++) {
         const o = i * 4;
-        planar[i] = toSrgbFloat(float16ToFloat32(packet.pixels[o + 1]), linear);
-        planar[count + i] = toSrgbFloat(float16ToFloat32(packet.pixels[o + 2]), linear);
-        planar[count * 2 + i] = toSrgbFloat(float16ToFloat32(packet.pixels[o]), linear);
+        const [sr, sg, sb] = mapFloatRgb(
+          float16ToFloat32(packet.pixels[o]),
+          float16ToFloat32(packet.pixels[o + 1]),
+          float16ToFloat32(packet.pixels[o + 2]),
+          linear,
+        );
+        planar[i] = sg;
+        planar[count + i] = sb;
+        planar[count * 2 + i] = sr;
       }
       return Buffer.from(planar.buffer, planar.byteOffset, planar.byteLength);
     }
     if (packet.format === 'rgba8') {
       for (let i = 0; i < count; i++) {
         const o = i * 4;
-        planar[i] = toSrgbFloat(packet.pixels[o + 1] / 255, linear);
-        planar[count + i] = toSrgbFloat(packet.pixels[o + 2] / 255, linear);
-        planar[count * 2 + i] = toSrgbFloat(packet.pixels[o] / 255, linear);
+        planar[i] = linearU8ToSrgbFloat(packet.pixels[o + 1] / 255, linear);
+        planar[count + i] = linearU8ToSrgbFloat(packet.pixels[o + 2] / 255, linear);
+        planar[count * 2 + i] = linearU8ToSrgbFloat(packet.pixels[o] / 255, linear);
       }
       return Buffer.from(planar.buffer, planar.byteOffset, planar.byteLength);
     }
