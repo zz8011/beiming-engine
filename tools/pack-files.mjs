@@ -56,6 +56,9 @@ export function computePackFiles({ root: given = DEFAULT_ROOT, roots = packagedR
     const rel = queue.shift();
     if (files.has(rel)) continue;
     if (!fs.existsSync(path.join(root, rel))) throw new CliError('contract.pack-entry-missing', `发行包入口不存在：${rel}`);
+    if (/[^\x20-\x7e]/.test(rel)) {
+      throw new CliError('contract.pack-non-ascii-name', `随包文件名里有英文以外的字符：${rel}`, { hint: '英文版 Windows 自带的 tar 解不开这样的包；改成英文名，或者不随包发、在手册里写成网址' });
+    }
     files.add(rel);
     if (!JS_RE.test(rel)) continue;
     const source = fs.readFileSync(path.join(root, rel), 'utf8');

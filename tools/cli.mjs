@@ -178,7 +178,8 @@ export function spawnTarget(entry, rest, io, root = ROOT) {
     // 默认子进程在仓库根（或做片目录根）跑；标了 cwd: 'caller' 的命令（如 for3d、install r3d）直接在使用者当前目录跑；
     // BEIMING_CWD 始终留下使用者敲命令时所在的目录（beiming mcp setup cursor 写那里的 .cursor/mcp.json）。
     // 放在后面：环境里带着的旧值不算数，否则会写到别的项目里去
-    env: { ...(io?.env ?? process.env), BEIMING_CWD: io?.cwd ?? process.cwd() },
+    // 用的是安装目录里的那份时，让 Python 不写字节码缓存（__pycache__）：安装目录归 npm 管，命令不往里写东西
+    env: { ...(io?.env ?? process.env), BEIMING_CWD: io?.cwd ?? process.cwd(), ...(isInstalledPackage(root) && { PYTHONDONTWRITEBYTECODE: '1' }) },
   });
   const forward = (signal) => { try { child.kill(signal); } catch { /* 已退出 */ } };
   process.on('SIGINT', forward);

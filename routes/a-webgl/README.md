@@ -177,4 +177,4 @@ films/<名字>/
 - **《北冥》10 秒样片** `films/beiming-10s/src/`（根 `src/` 仅保留兼容转发）：镜头 A（黄浦江大远景，十几层底板的透视视差、一拍三的鲲、一拍二的鸽群）/ B（人物逆光近景，Canvas 2D 人物 + 抠像面片）/ C（第一视角仰望，穹顶面片、近景鲲、眼镜显示层）；后期配方 `films/beiming-10s/src/look.js`，色板与材质预设 `films/beiming-10s/src/toon.js`，声音 `audio/`。参考帧 `media/shot_*.jpg`，画风登记为 `beiming-original@v1`。
 - **造型与材质变体**：六种鲲（`media/styles.jpg`），模块与自测页的对照、认可状态见 `engine/style/registry.json` 的 `variants.kun`。
 - **模块自测页** `lab/`：经根目录 `index.html?test=<名字>` 打开，例如 `node engine/render/still.mjs . 1.0 --query test=look --out out/lab`；每页验证什么、是否走正片后期见 [lab/README.md](../../lab/README.md)。
-- **深入阅读**：[北冥风格手册](../../docs/routes/beiming-style.md)（真实参数、变量实验）、[渲染与 4K](../../docs/渲染与4K.md)、[导演方法](../directing/README.md)。
+- **深入阅读**：[北冥风格手册](../../docs/routes/beiming-style.md)（真实参数、变量实验）、[渲染与 4K](https://github.com/zz8011/beiming-engine/blob/main/docs/渲染与4K.md)、[导演方法](../directing/README.md)。

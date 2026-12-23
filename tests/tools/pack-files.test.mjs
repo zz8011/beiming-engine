@@ -47,11 +47,14 @@ test('按自身位置读的文件（new URL(相对路径, import.meta.url)）也
   assert.deepEqual(files, ['bin/entry.mjs', 'lib/a.mjs', 'lib/table.json']);
 });
 
-test('名单对不上任何文件、import 找不到文件都报错', (t) => {
+test('名单对不上任何文件、import 找不到文件、随包文件名不是英文，都报错', (t) => {
   const { dir, write } = fixture(t);
   assert.throws(() => computePackFiles({ root: dir, roots: ['bin/entry.mjs'], extra: [{ path: 'nope/*', why: '测试' }] }), /对不上任何已跟踪文件/);
   write('bin/entry.mjs', "import './missing.mjs';\n");
   assert.throws(() => computePackFiles({ root: dir, roots: ['bin/entry.mjs'], extra: [] }), /找不到仓内文件/);
+  write('assets/说明.txt', 'x\n');
+  spawnSync('git', ['add', '.'], { cwd: dir });
+  assert.throws(() => computePackFiles({ root: dir, roots: [], extra: [{ path: 'assets/*', why: '测试' }] }), /英文以外的字符/);
 });
 
 test('入口链路新 import 一个文件而不更新清单：--check 退出 4 并说明跑哪条命令；更新后通过', (t) => {

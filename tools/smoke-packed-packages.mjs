@@ -11,6 +11,7 @@ import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { headerInfo, licenseIds, parseReuseToml } from './compliance/lib/reuse.mjs';
 import { CliError, defineCommand, EXIT, isMain, runCli } from '../core/foundation/cli.mjs';
+import { tarBin } from '../engine/native/install.mjs';
 
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -351,11 +352,14 @@ export function resolveNpmCliJs({
   return null;
 }
 
-/** 隔离冒烟与 npm pack 子进程的环境：清空 NODE_PATH，并大小写无关摘掉 NODE_OPTIONS（--import / --require 预加载会穿透隔离）。 */
+/**
+ * 隔离冒烟与 npm pack 子进程的环境：清空 NODE_PATH，并大小写无关摘掉 NODE_OPTIONS（--import / --require 预加载会穿透隔离）
+ * 和 PYTHONDONTWRITEBYTECODE（使用者的机器上一般没设，留着会盖住「命令往安装目录里写缓存」）。
+ */
 function buildIsolatedEnv() {
   const childEnv = { ...process.env, NODE_PATH: '' };
   for (const key of Object.keys(childEnv)) {
-    if (key.toUpperCase() === 'NODE_OPTIONS') delete childEnv[key];
+    if (['NODE_OPTIONS', 'PYTHONDONTWRITEBYTECODE'].includes(key.toUpperCase())) delete childEnv[key];
   }
   return childEnv;
 }
@@ -422,7 +426,7 @@ export function smokePackedPackages({ root = DEFAULT_ROOT, smokeModules = null, 
       throw new CliError('contract.pack-missing-tgz', `打包产物不存在：${meta.filename}`);
     }
 
-    const tarRun = spawnSync('tar', ['-xzf', tgzPath, '-C', extractDir], { encoding: 'utf8', timeout: 60_000 });
+    const tarRun = spawnSync(tarBin(), ['-xzf', tgzPath, '-C', extractDir], { encoding: 'utf8', timeout: 60_000 });
     if (tarRun.error || tarRun.status !== 0) {
       throw new CliError('contract.tar-extract-failed', `解包失败：${(tarRun.stderr || tarRun.error?.message || '').trim()}`);
     }

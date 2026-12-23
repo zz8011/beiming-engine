@@ -77,7 +77,6 @@
     { "path": "docs/routes/validation-and-rtx.md", "why": "手册和命令的提示指向它" },
     { "path": "docs/routes/work-breakdown.md", "why": "手册和命令的提示指向它" },
     { "path": "docs/style-baselines/POLICY.md", "why": "手册和命令的提示指向它" },
-    { "path": "docs/渲染与4K.md", "why": "手册和命令的提示指向它" },
     { "path": "docs/creative-review/review.template.md", "why": "手册和命令的提示指向它" },
     { "path": "docs/creative-review/issue.schema.json", "why": "手册和命令的提示指向它" },
     { "path": "beiming/api/RENDER.md", "why": "手册和命令的提示指向它" }
