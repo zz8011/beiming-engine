@@ -2,14 +2,72 @@
 //   parseFrameList(spec)       静帧列表（支持 0,48,96 与 a:b[:step] 混写，按出现顺序去重）
 //   parseFrameRange(spec)      渲染帧区间 a:b → [from, to]（安全非负整数且止 > 起）
 //   parseSize(size)            画幅 WxH → [w, h]（≥ 16 的安全偶整数，yuv420p 的要求）
-//   resolveWork(work, cwd)     作品模块的真实路径（解析符号链接，限定在仓库内且必须是文件；只读，不执行作品）
+//   resolveWork(work, cwd, o)  作品模块的真实路径（解析符号链接，限定在受控工作根内且必须是文件；只读，不执行作品）
+//   resolveWorkRoot(flag, o)   解析受控工作根（--work-root > BEIMING_OFFSCREEN_WORK_ROOT > BEIMING_FILMS_ROOT > 包根 ROOT）
+//   isPathWithin(target, base) 跨平台安全的目录包含判定（防 .. 穿越、前缀碰撞如 /films vs /films2、Windows 大小写/分隔符）
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { usageError } from '../../core/foundation/cli.mjs';
 
-const ROOT = fs.realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'));
+const realpathSync = fs.realpathSync.native ?? fs.realpathSync;
+const ROOT = realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'));
+
+/** 跨平台判断 target 是否位于 base 目录内（或等于 base）；调用方须先 canonicalize（realpath）以拦截 symlink 逃逸。 */
+export function isPathWithin(target, base, platform = process.platform) {
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  const norm = p => (platform === 'win32' ? String(p).replace(/\//g, '\\').toLowerCase() : String(p));
+  const rel = pathMod.relative(pathMod.resolve(norm(base)), pathMod.resolve(norm(target)));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${pathMod.sep}`) && !rel.startsWith('../') && !pathMod.isAbsolute(rel));
+}
+
+function validateWorkRootDir(candidate, sourceLabel, cwd) {
+  if (typeof candidate !== 'string' || !candidate.trim() || candidate.includes('\0')) {
+    throw usageError('bad-work-root', `${sourceLabel} 必须是非空且不含 NUL 的目录路径`, '请指定已存在的受控作品根目录');
+  }
+  let real;
+  try {
+    real = realpathSync(path.resolve(cwd, candidate.trim()));
+  } catch {
+    throw usageError('bad-work-root', `找不到 ${sourceLabel} 指定的目录：${candidate}`, '请确认目录存在且可访问');
+  }
+  let st;
+  try {
+    st = fs.statSync(real);
+  } catch {
+    throw usageError('bad-work-root', `无法读取 ${sourceLabel} 指定的目录：${candidate}`, '请确认目录权限正确');
+  }
+  if (!st.isDirectory()) {
+    throw usageError('bad-work-root', `${sourceLabel} 指定的路径不是目录：${candidate}`, '请指定包含作品模块的目录');
+  }
+  return real;
+}
+
+/**
+ * 解析并校验离屏出片受控工作根（优先级：CLI --work-root > BEIMING_OFFSCREEN_WORK_ROOT > BEIMING_FILMS_ROOT > defaultRoot）。
+ * 显式传入的 --work-root 为空/空白直接报 usage.bad-work-root；环境变量为空/空白时视作未设置（绝不把 "" 解析为 cwd）。
+ */
+export function resolveWorkRoot(flagValue, { env = process.env, cwd = process.cwd(), defaultRoot = ROOT } = {}) {
+  if (flagValue !== undefined && flagValue !== null) {
+    return validateWorkRootDir(flagValue, '--work-root', cwd);
+  }
+  const offscreenEnv = env?.BEIMING_OFFSCREEN_WORK_ROOT;
+  if (typeof offscreenEnv === 'string' && offscreenEnv.includes('\0')) {
+    return validateWorkRootDir(offscreenEnv, 'BEIMING_OFFSCREEN_WORK_ROOT', cwd);
+  }
+  if (typeof offscreenEnv === 'string' && offscreenEnv.trim()) {
+    return validateWorkRootDir(offscreenEnv, 'BEIMING_OFFSCREEN_WORK_ROOT', cwd);
+  }
+  const filmsEnv = env?.BEIMING_FILMS_ROOT;
+  if (typeof filmsEnv === 'string' && filmsEnv.includes('\0')) {
+    return validateWorkRootDir(filmsEnv, 'BEIMING_FILMS_ROOT', cwd);
+  }
+  if (typeof filmsEnv === 'string' && filmsEnv.trim()) {
+    return validateWorkRootDir(filmsEnv, 'BEIMING_FILMS_ROOT', cwd);
+  }
+  return realpathSync(path.resolve(defaultRoot));
+}
 
 /** 解析静帧列表（支持 0,48,96 与 a:b[:step] 混写，按出现顺序去重） */
 export function parseFrameList(spec) {
@@ -54,16 +112,21 @@ export function parseFrameRange(spec, { label = '--frames', hint = '例如 --fra
   return [from, to];
 }
 
-/** 作品模块的真实路径（解析符号链接）；空路径 → usage.missing-work，不存在 → usage.work-not-found，不在仓库里 → usage.work-outside-repo，非文件 → usage.bad-value。只读，不执行作品 */
-export function resolveWork(work, cwd = process.cwd()) {
+/** 作品模块的真实路径（解析符号链接）；空路径 → usage.missing-work，不存在 → usage.work-not-found，不在受控根目录里 → usage.work-outside-repo，非文件 → usage.bad-value。只读，不执行作品 */
+export function resolveWork(work, cwd = process.cwd(), { workRoot = null, env = process.env } = {}) {
+  const root = workRoot !== undefined && workRoot !== null
+    ? resolveWorkRoot(workRoot, { env, cwd })
+    : resolveWorkRoot(undefined, { env, cwd });
   if (typeof work !== 'string' || !work.trim()) {
     throw usageError('missing-work', '缺少作品模块路径', '路径相对当前目录；演示作品是 tests/offscreen/fixtures/demo-ink.mjs');
   }
+  if (work.includes('\0')) {
+    throw usageError('work-not-found', '作品模块路径包含非法字符', '请指定合法的作品模块文件路径');
+  }
   let file;
-  try { file = fs.realpathSync(path.resolve(cwd, work)); } catch { throw usageError('work-not-found', `找不到作品模块：${work}`, '路径相对当前目录；演示作品是 tests/offscreen/fixtures/demo-ink.mjs'); }
-  const rel = path.relative(ROOT, file);
-  if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
-    throw usageError('work-outside-repo', `作品模块不在仓库里：${file}（解析符号链接之后）`, '离屏出片只执行仓库里的作品；把它放进 films/<名字>/');
+  try { file = realpathSync(path.resolve(cwd, work)); } catch { throw usageError('work-not-found', `找不到作品模块：${work}`, '路径相对当前目录；演示作品是 tests/offscreen/fixtures/demo-ink.mjs'); }
+  if (!isPathWithin(file, root)) {
+    throw usageError('work-outside-repo', `作品模块不在允许目录里：${file}（允许根目录：${root}，解析符号链接之后）`, '离屏出片只执行受控根目录里的作品；把它放进该目录，或用 --work-root / BEIMING_OFFSCREEN_WORK_ROOT / BEIMING_FILMS_ROOT 指定');
   }
   if (!fs.statSync(file).isFile()) {
     throw usageError('bad-value', `作品模块路径不是文件：${work}`, '请指定作品模块文件，例如 tests/offscreen/fixtures/demo-ink.mjs');

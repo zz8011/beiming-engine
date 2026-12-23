@@ -13,6 +13,9 @@
   "exports": {
     "./fullfilm": "./beiming/api/fullfilm.mjs",
     "./page-host": "./beiming/host/page/page-host.mjs",
+    "./core/backends/index.mjs": "./core/backends/index.mjs",
+    "./core/api/server.mjs": "./core/api/server.mjs",
+    "./engine/offscreen/cli.mjs": "./engine/offscreen/cli.mjs",
     "./package.json": "./package.json"
   },
   "engines": {

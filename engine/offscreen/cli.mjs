@@ -18,11 +18,11 @@ import { checkUsageTargetSafety, createGpuMeter, resolveCanonicalPath, writeUsag
 import { loadGpu, loadWorkModule, toOffscreenCliError } from './load.mjs';
 import { createHost } from '../../core/backends/webgpu/host.mjs';
 import { AMF_MASTER_QP, ENCODER_CHOICES, MASTER_CQ, MODES, startEncodeProbe } from './encode.mjs';
-import { parseFrameList, parseFrameRange, parseSize, resolveWork } from './args.mjs';
+import { isPathWithin, parseFrameList, parseFrameRange, parseSize, resolveWork, resolveWorkRoot } from './args.mjs';
 import { parseBatchJobs, runBatch } from './batch.mjs';
 import { createDaemonServer, defaultSocketPath, executeOffscreenJob, resolveDaemonTarget, sendDaemonRequest } from './daemon.mjs';
 
-export { parseFrameList, parseSize, resolveWork };
+export { isPathWithin, parseFrameList, parseSize, resolveWork, resolveWorkRoot };
 
 // --socket：命名管道原样用，文件路径按当前目录解析
 const socketArg = (s, cwd = process.cwd()) => (s.startsWith('\\\\.\\pipe\\') ? s : path.resolve(cwd, s));
@@ -78,14 +78,14 @@ function assertUsagePathSafe(usageFile, a, opts, cwd) {
 }
 
 /** 校验参数（只读文件系统，不执行作品）；返回解析好的值，有问题抛用法错误 */
-export function resolveArgs({ sub, work, extra = [] }, opts, cwd = process.cwd()) {
+export function resolveArgs({ sub, work, extra = [] }, opts, cwd = process.cwd(), env = process.env) {
   if (sub === 'pool-ipc') {
     throw usageError('bad-value', 'pool-ipc 必须作为首个子命令调用，且仅支持 --film-root、--out-root、--encoder', '用法：node engine/offscreen/cli.mjs pool-ipc [--film-root <作品根目录>] [--out-root <输出根目录>] [--encoder <名字>]');
   }
   if (!['render', 'stills', 'probe', 'profile', 'batch', 'daemon'].includes(sub)) throw usageError('bad-subcommand', `未知子命令 ${sub}`, '可用：render、stills、probe、profile、batch、daemon、pool-ipc');
   if (sub === 'daemon') {
     const items = [work, ...extra].filter(Boolean);
-    if (items.length) throw usageError('extra-argument', `daemon 不接受多余位置参数：${items.map(x => `「${x}」`).join(' ')}`, '用法：node engine/offscreen/cli.mjs daemon [--socket <路径>] [--idle-timeout 600] [--max-cached-works 4] [--action start|status|stop]');
+    if (items.length) throw usageError('extra-argument', `daemon 不接受多余位置参数：${items.map(x => `「${x}」`).join(' ')}`, '用法：node engine/offscreen/cli.mjs daemon [--socket <路径>] [--work-root <目录>] [--idle-timeout 600] [--max-cached-works 4] [--action start|status|stop]');
     const action = opts.action || 'start';
     if (!['start', 'status', 'stop'].includes(action)) throw usageError('bad-value', `--action 只能是 start、status 或 stop，收到「${action}」`, null);
     const idleTimeout = opts['idle-timeout'] ?? 600;
@@ -93,8 +93,13 @@ export function resolveArgs({ sub, work, extra = [] }, opts, cwd = process.cwd()
     const maxCachedWorks = opts['max-cached-works'] ?? 4;
     if (!(maxCachedWorks >= 0)) throw usageError('bad-value', `--max-cached-works 要 ≥ 0，收到 ${maxCachedWorks}`, null);
     const socket = opts.socket ? socketArg(opts.socket, cwd) : defaultSocketPath();
-    return { sub: 'daemon', action, socket, idleTimeout, maxCachedWorks };
+    const hasWorkRootFlag = opts['work-root'] !== undefined && opts['work-root'] !== null;
+    const workRoot = action === 'start' || hasWorkRootFlag
+      ? resolveWorkRoot(opts['work-root'], { env, cwd })
+      : null;
+    return { sub: 'daemon', action, socket, idleTimeout, maxCachedWorks, workRoot };
   }
+  const workRoot = resolveWorkRoot(opts['work-root'], { env, cwd });
   if (sub === 'batch') {
     const items = [work, ...extra].filter(Boolean);
     if (!items.length) throw usageError('missing-work', 'batch 需要 <清单.json> 或至少一个 <作品.mjs>', '例如 offscreen batch jobs.json，或 offscreen batch a.mjs b.mjs --out-dir out/batch --frames 0:48');
@@ -109,7 +114,7 @@ export function resolveArgs({ sub, work, extra = [] }, opts, cwd = process.cwd()
       let raw;
       try { raw = JSON.parse(fs.readFileSync(mf, 'utf8')); }
       catch (e) { throw usageError('bad-manifest', `批量清单不是合法 JSON：${e.message}`, null); }
-      return { sub: 'batch', manifestFile: mf, jobs: parseBatchJobs(raw, { cwd, manifestDir: path.dirname(mf), defaults }) };
+      return { sub: 'batch', manifestFile: mf, workRoot, jobs: parseBatchJobs(raw, { cwd, manifestDir: path.dirname(mf), defaults, workRoot }) };
     }
     if (!opts['out-dir']) throw usageError('missing-out', '多作品直接调用 batch 需要 --out-dir <输出目录>', '或把每项的 out 写进清单 JSON');
     const outDir = path.resolve(cwd, opts['out-dir']);
@@ -127,28 +132,28 @@ export function resolveArgs({ sub, work, extra = [] }, opts, cwd = process.cwd()
       const name = counts.get(s) > 1 ? `${s}-${n}` : s;
       return { id: name, mode: 'render', work: w, out: path.join(outDir, `${name}.mp4`) };
     });
-    return { sub: 'batch', jobs: parseBatchJobs(specs, { cwd, defaults }) };
+    return { sub: 'batch', workRoot, jobs: parseBatchJobs(specs, { cwd, defaults, workRoot }) };
   }
   if (extra.length) throw usageError('extra-argument', `多余的参数：${extra.map(x => `「${x}」`).join(' ')}`, `用法：node engine/offscreen/cli.mjs ${sub} <作品.mjs> [选项]`);
   if (!work) throw usageError('missing-work', `${sub} 需要 <作品.mjs>`, '例如 tests/offscreen/fixtures/demo-ink.mjs');
   const [width, height] = parseSize(opts.size);
   if (!(opts.fps >= 1)) throw usageError('bad-value', `--fps 要 ≥ 1，收到 ${opts.fps}`, null);
   if (!(opts.inflight >= 1)) throw usageError('bad-value', `--inflight 要 ≥ 1，收到 ${opts.inflight}`, null);
-  const file = resolveWork(work, cwd);
-  if (sub === 'probe') return { sub, file, width, height, fps: opts.fps, inflight: opts.inflight };
+  const file = resolveWork(work, cwd, { workRoot, env });
+  if (sub === 'probe') return { sub, file, workRoot, width, height, fps: opts.fps, inflight: opts.inflight };
   if (sub === 'profile') {
     if (!opts.frames) throw usageError('missing-frames', 'profile 需要 --frames <帧列表或区间>', '例如 --frames 0,48,96（不同镜头各取几帧）');
-    return { sub, file, frameList: parseFrameList(opts.frames), width, height, fps: opts.fps };
+    return { sub, file, workRoot, frameList: parseFrameList(opts.frames), width, height, fps: opts.fps };
   }
   if (!opts.out) throw usageError('missing-out', `${sub} 需要 --out ${sub === 'render' ? '<文件.mp4>' : '<目录>'}`, null);
   const out = path.resolve(cwd, opts.out);
   if (sub === 'stills') {
     if (!opts.frames) throw usageError('missing-frames', 'stills 需要 --frames <帧列表或区间>', '例如 --frames 0,48,96');
-    return { sub, file, out, frameList: parseFrameList(opts.frames), width, height, fps: opts.fps, inflight: opts.inflight };
+    return { sub, file, workRoot, out, frameList: parseFrameList(opts.frames), width, height, fps: opts.fps, inflight: opts.inflight };
   }
   if (!opts.frames) throw usageError('missing-frames', 'render 需要 --frames a:b（含 a 不含 b 的整数帧号）', '例如 --frames 0:96');
   const [from, to] = parseFrameRange(opts.frames);
-  return { sub, file, out, from, to, width, height, fps: opts.fps, inflight: opts.inflight };
+  return { sub, file, workRoot, out, from, to, width, height, fps: opts.fps, inflight: opts.inflight };
 }
 
 export const command = defineCommand({
@@ -160,7 +165,7 @@ export const command = defineCommand({
     'node engine/offscreen/cli.mjs probe  <作品.mjs> [--size WxH] [--fps 24] [--query k=v&…] [--daemon off|auto|on|<socket>] [--json]',
     `node engine/offscreen/cli.mjs profile <作品.mjs> --frames 0,48,96|a:b[:step] [--size WxH] [--fps 24] [--mode pro|fast] [--encoder ${ENCODER_CHOICES.join('|')}] [--pix-fmt rgba|yuv420p] [--crf 14] [--preset medium] [--cq 7] [--qp 12] [--query k=v&…] [--daemon off|auto|on|<socket>] [--json]`,
     'node engine/offscreen/cli.mjs batch  <清单.json | 作品.mjs…> [--out-dir <目录>] [--concurrency 4] [--max-encoders 4] [--fail-fast] [--no-cache] [--usage <文件>] [--json]',
-    'node engine/offscreen/cli.mjs daemon [--socket <路径>] [--idle-timeout 600] [--max-cached-works 4] [--action start|status|stop] [--json]',
+    'node engine/offscreen/cli.mjs daemon [--socket <路径>] [--work-root <目录>] [--idle-timeout 600] [--max-cached-works 4] [--action start|status|stop] [--json]',
     `node engine/offscreen/cli.mjs pool-ipc [--film-root <作品根目录>] [--out-root <输出根目录>] [--encoder ${ENCODER_CHOICES.join('|')}]`,
   ],
   description: [
@@ -175,10 +180,11 @@ export const command = defineCommand({
   ],
   positionals: [
     { name: 'sub', label: '<render|stills|probe|profile|batch|daemon|pool-ipc>', describe: '子命令', required: true },
-    { name: 'work', label: '<作品.mjs | 清单.json>', describe: '作品模块（仓库内）或批量清单', required: false },
+    { name: 'work', label: '<作品.mjs | 清单.json>', describe: '作品模块（须位于受控根目录内，默认包根目录）或批量清单', required: false },
     { name: 'extra', label: '[更多作品…]', describe: 'batch 模式下直接列出多个作品模块', required: false, variadic: true },
   ],
   options: {
+    'work-root': { type: 'string', arg: '<目录>', describe: '受控作品根目录（默认包根目录；也可设 BEIMING_OFFSCREEN_WORK_ROOT 或 BEIMING_FILMS_ROOT；优先级：--work-root > BEIMING_OFFSCREEN_WORK_ROOT > BEIMING_FILMS_ROOT > 包根目录）' },
     out: { type: 'string', arg: '<路径>', describe: 'render 输出文件（.mp4）或 stills 输出目录' },
     'out-dir': { type: 'string', arg: '<目录>', describe: 'batch 多作品模式下的输出目录' },
     'events-out': { type: 'string', arg: '<目录>', describe: 'probe 时把模块导出的 EV / TIMELINE 写成 events.json 与 timeline.json' },
@@ -218,7 +224,7 @@ export const command = defineCommand({
     'node engine/offscreen/cli.mjs daemon --idle-timeout 600 --max-cached-works 4',
   ],
   async run(ctx) {
-    const a = resolveArgs(ctx.args, ctx.opts);
+    const a = resolveArgs(ctx.args, ctx.opts, process.cwd(), ctx.env);
     const t0 = process.hrtime.bigint();
 
     if (a.sub === 'daemon') {
@@ -239,6 +245,7 @@ export const command = defineCommand({
         socketPath: a.socket,
         idleTimeoutSec: a.idleTimeout,
         maxCachedWorks: a.maxCachedWorks,
+        workRoot: a.workRoot,
         onLog: msg => ctx.log.info(msg),
       });
       const undo = ctx.onCleanup(() => srv.close());

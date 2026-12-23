@@ -432,6 +432,24 @@
       ]
     },
     {
+      "name": "BEIMING_OFFSCREEN_WORK_ROOT",
+      "group": "离屏出片（engine/offscreen）",
+      "purpose": "指定离屏出片（render/stills/probe/profile/batch/daemon）允许读取作品模块的受控外部根目录；空字符串或纯空白视作未设置（绝不解析为 cwd），CLI --work-root 优先",
+      "default": "不设（默认回退包根目录）",
+      "readBy": [
+        "engine/offscreen/args.mjs"
+      ]
+    },
+    {
+      "name": "BEIMING_FILMS_ROOT",
+      "group": "离屏出片（engine/offscreen）",
+      "purpose": "BEIMING_OFFSCREEN_WORK_ROOT 未设时使用的受控作品根目录回退变量（优先级：--work-root > BEIMING_OFFSCREEN_WORK_ROOT > BEIMING_FILMS_ROOT > 包根目录）；空字符串或纯空白视作未设置（绝不解析为 cwd）",
+      "default": "不设（默认回退包根目录）",
+      "readBy": [
+        "engine/offscreen/args.mjs"
+      ]
+    },
+    {
       "name": "BEIMING_OFFSCREEN_DAEMON",
       "group": "离屏出片（engine/offscreen）",
       "purpose": "控制 offscreen render/stills/probe/profile 默认是否连本机常驻守护进程：1/auto 连不上退回冷启动，on/required 必须连上，或直接写 socket 路径；CLI --daemon 优先",
