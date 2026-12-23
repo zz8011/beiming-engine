@@ -276,11 +276,13 @@ test('ci.yml：十四个 job 都在（含路径过滤 filter、Rust 内核 rust 
   assert.match(jobs.filter, /PR_DRAFT: \$\{\{ github\.event\.pull_request\.draft \}\}/);
   assert.match(jobs.filter, /RENDER_RUNNER_MODE: \$\{\{ steps\.runner\.outputs\.use_isolated_render \}\}/);
   assert.match(jobs.filter, /\[ -n "\$FROM_CALL" \]/, 'classify 与 runner 一致：任何非空 FROM_CALL 都按 workflow_call 复用全量执行');
-  assert.match(jobs.filter, /\[ "\$CI_FULL_ONLY" = "true" \]; then\n {12}node tests\/ci\/ci-filter\.mjs --full --render-runner "\$RENDER_RUNNER_MODE" >> "\$GITHUB_OUTPUT"\n/);
+  assert.match(jobs.filter, /\[ "\$CI_FULL_ONLY" = "true" \]; then\n {12}full_flags=\(\)\n {12}if \[ "\$CI_FULL_ONLY" = "true" \]; then full_flags\+=\(--ci-full-only\); fi\n {12}node tests\/ci\/ci-filter\.mjs --full "\$\{full_flags\[@\]\}" --event "\$EVENT_NAME" --render-runner "\$RENDER_RUNNER_MODE" >> "\$GITHUB_OUTPUT"\n/);
   assert.match(jobs.filter, /docs_or_site_only: \$\{\{ steps\.classify\.outputs\.docs_or_site_only \}\}/);
   assert.match(jobs.filter, /run_render: \$\{\{ steps\.classify\.outputs\.run_render \}\}/);
   assert.match(jobs.filter, /run_windows: \$\{\{ steps\.classify\.outputs\.run_windows \}\}/);
   assert.match(jobs.filter, /run_env_smoke: \$\{\{ steps\.classify\.outputs\.run_env_smoke \}\}/);
+  assert.match(jobs.filter, /run_env_smoke_macos: \$\{\{ steps\.classify\.outputs\.run_env_smoke_macos \}\}/);
+  assert.match(jobs.filter, /env_smoke_macos_reason: \$\{\{ steps\.classify\.outputs\.env_smoke_macos_reason \}\}/);
   assert.match(jobs.filter, /run_rust: \$\{\{ steps\.classify\.outputs\.run_rust \}\}/);
   assert.match(jobs.filter, /is_draft: \$\{\{ steps\.classify\.outputs\.is_draft \}\}/);
   assert.match(jobs.filter, /- id: classify\b|id: classify\b/);
@@ -289,7 +291,7 @@ test('ci.yml：十四个 job 都在（含路径过滤 filter、Rust 内核 rust 
   assert.match(jobs.filter, /HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}/);
   assert.match(jobs.filter, /set -euo pipefail/);
   assert.match(jobs.filter, /plan: \$\{\{ steps\.classify\.outputs\.plan \}\}/);
-  assert.match(jobs.filter, /git diff -z --name-only --no-renames "\$BASE_SHA\.\.\.\$HEAD_SHA" \| node tests\/ci\/ci-filter\.mjs --null --tree-ref HEAD --tia "\$\{draft_flag\[@\]\}" --render-runner "\$RENDER_RUNNER_MODE" >> "\$GITHUB_OUTPUT"/);
+  assert.match(jobs.filter, /git diff -z --name-only --no-renames "\$BASE_SHA\.\.\.\$HEAD_SHA" \| node tests\/ci\/ci-filter\.mjs --null --tree-ref HEAD --tia "\$\{draft_flag\[@\]\}" --event "\$EVENT_NAME" --render-runner "\$RENDER_RUNNER_MODE" >> "\$GITHUB_OUTPUT"/);
   assert.match(text, /\n {6}from_call:\n(?: {8}.*\n)*? {8}type: boolean\n(?: {8}.*\n)*? {8}default: true\n/, 'ci.yml 的 workflow_call 要有布尔哨兵 from_call，默认 true');
   assert.match(jobs['unit-node24'], /needs: filter\b/, 'unit-node24 要依赖 filter');
   assert.match(jobs['unit-node24'], /if: needs\.filter\.outputs\.docs_or_site_only != 'true'/, 'unit-node24 仅对纯文档/作品站 PR 跳过，纯后端逻辑与 Draft PR 仍须保留运行');
@@ -311,14 +313,14 @@ test('ci.yml：十四个 job 都在（含路径过滤 filter、Rust 内核 rust 
   assert.match(jobs['unit-node24'], /node tools\/run-tests\.mjs --parallel --timeout 900 --require python\b/);
   assert.doesNotMatch(jobs['unit-node24'], /playwright-core|FFMPEG_URL|beiming-ffmpeg|beiming-apt|tools\/fonts\/fetch\.mjs/, 'unit-node24 不得安装浏览器、FFmpeg 或字体');
   assert.equal(ciJobs['env-smoke-matrix'].name, 'env-smoke (${{ matrix.os }})', 'env-smoke-matrix 任务名须保持 env-smoke (${{ matrix.os }})');
-  assert.equal(ciJobs['env-smoke-matrix']['runs-on'], '${{ fromJSON(matrix.runs_on) }}', 'env-smoke-matrix 须经 fromJSON(matrix.runs_on) 选择运行器');
+  assert.equal(
+    ciJobs['env-smoke-matrix']['runs-on'],
+    "${{ matrix.os == 'macos-26' && fromJSON(needs.filter.outputs.macos_runs_on || '[\"macos-15\"]') || (matrix.os == 'windows-2025' && fromJSON('[\"windows-2025\"]') || fromJSON('[\"ubuntu-24.04\"]')) }}",
+    'env-smoke-matrix 须按 matrix.os 固定 Linux/Windows 托管运行器，仅为 macos-26 接入 filter.outputs.macos_runs_on（fail-closed 回落 ["macos-15"]）',
+  );
   assert.deepEqual(ciJobs['env-smoke-matrix'].strategy.matrix, {
-    include: [
-      { os: 'ubuntu-24.04', runs_on: '["ubuntu-24.04"]' },
-      { os: 'macos-26', runs_on: '${{ needs.filter.outputs.macos_runs_on || \'["macos-15"]\' }}' },
-      { os: 'windows-2025', runs_on: '["windows-2025"]' },
-    ],
-  }, 'env-smoke-matrix 须用 include 保持三平台 os 名称不变并为 macos-26 接入 filter.outputs.macos_runs_on');
+    include: "${{ github.event_name == 'pull_request' && toJSON(inputs.from_call) == 'null' && vars.CI_FULL_ONLY != 'true' && needs.filter.outputs.run_env_smoke_macos == 'false' && fromJSON('[{\"os\":\"ubuntu-24.04\"},{\"os\":\"windows-2025\"}]') || fromJSON('[{\"os\":\"ubuntu-24.04\"},{\"os\":\"macos-26\"},{\"os\":\"windows-2025\"}]') }}",
+  }, 'env-smoke-matrix 须仅在直接 PR 且非 workflow_call / 非 CI_FULL_ONLY / run_env_smoke_macos==false 时跳过 macos-26，其余情况始终三平台全跑');
   assert.equal(ciJobs['env-smoke-matrix'].steps.find(s => String(s.uses).startsWith('actions/upload-artifact@'))?.with?.name, 'env-smoke-${{ matrix.os }}', 'env-smoke-matrix 产物名须保持 env-smoke-${{ matrix.os }}');
   assert.match(jobs['env-smoke-matrix'], /hashFiles\('tools\/env\/doctor\.mjs'\) != ''/);
   assert.match(jobs['env-smoke'], /needs: \[filter, env-smoke-matrix\]/);
@@ -326,6 +328,8 @@ test('ci.yml：十四个 job 都在（含路径过滤 filter、Rust 内核 rust 
   assert.match(jobs['env-smoke'], /test "\$FILTER_RESULT" = success/);
   assert.match(jobs['env-smoke'], /test "\$ENV_RESULT" = success/);
   assert.match(jobs['env-smoke'], /RUN_ENV_SMOKE: \$\{\{ needs\.filter\.outputs\.run_env_smoke \}\}/);
+  assert.match(jobs['env-smoke'], /RUN_ENV_SMOKE_MACOS: \$\{\{ needs\.filter\.outputs\.run_env_smoke_macos \}\}/);
+  assert.match(jobs['env-smoke'], /ENV_SMOKE_MACOS_REASON: \$\{\{ needs\.filter\.outputs\.env_smoke_macos_reason \}\}/);
   assert.match(jobs['env-smoke'], /if \[ "\$RUN_ENV_SMOKE" = false \] && \[ "\$ENV_RESULT" = skipped \]/);
   assert.match(jobs['windows-paths'], /RUN_WINDOWS: \$\{\{ needs\.filter\.outputs\.run_windows \}\}/);
   assert.match(jobs['windows-paths'], /if \[ "\$RUN_WINDOWS" = false \] && \[ "\$WINDOWS_RESULT" = skipped \]/);
@@ -376,8 +380,16 @@ test('ci.yml：十四个 job 都在（含路径过滤 filter、Rust 内核 rust 
     const checkTail = script.slice(checkStart);
     if (sharedCheckLegsTail === null) sharedCheckLegsTail = checkTail;
     else assert.equal(checkTail, sharedCheckLegsTail, `${jobName} 的 调用共用脚本的写法必须与其他汇总门保持逐字一致`);
-    const okExtra = extraResultVar ? { [extraResultVar]: 'success', DOCS_OR_SITE_ONLY: 'false' } : {};
-    const skipExtra = extraResultVar ? { [extraResultVar]: 'skipped', DOCS_OR_SITE_ONLY: 'true' } : {};
+    const okExtra = extraResultVar
+      ? { [extraResultVar]: 'success', DOCS_OR_SITE_ONLY: 'false' }
+      : jobName === 'env-smoke'
+        ? { RUN_ENV_SMOKE_MACOS: 'true', ENV_SMOKE_MACOS_REASON: 'full-ci', EVENT_NAME: 'pull_request', FROM_CALL: '', CI_FULL_ONLY: '' }
+        : {};
+    const skipExtra = extraResultVar
+      ? { [extraResultVar]: 'skipped', DOCS_OR_SITE_ONLY: 'true' }
+      : jobName === 'env-smoke'
+        ? { RUN_ENV_SMOKE_MACOS: 'false', ENV_SMOKE_MACOS_REASON: 'pure-docs', EVENT_NAME: 'pull_request', FROM_CALL: '', CI_FULL_ONLY: '' }
+        : {};
     const baseEnv = {
       ...process.env,
       GITHUB_ACTIONS: '',
@@ -943,10 +955,10 @@ test('ci.yml：render、unit-matrix 与 windows-paths-matrix 的运行器路由�
 
   // filter：classify 步骤与时限不动，只追加 plan 与三个路由输出、排在最前的 runner 步骤；检出步骤不带条件（classify 要跑仓库脚本）
   assert.match(jobs.filter, /timeout-minutes: 5\b/);
-  for (const k of ['docs_or_site_only', 'is_draft', 'plan', 'run_env_smoke', 'run_render', 'run_rust', 'run_windows']) {
+  for (const k of ['docs_or_site_only', 'env_smoke_macos_reason', 'is_draft', 'plan', 'run_env_smoke', 'run_env_smoke_macos', 'run_render', 'run_rust', 'run_windows']) {
     assert.equal(parsed.jobs.filter.outputs[k], `\${{ steps.classify.outputs.${k} }}`, `${k} 仍由 classify 给出`);
   }
-  assert.deepEqual(Object.keys(parsed.jobs.filter.outputs).sort(), ['docs_or_site_only', 'is_draft', 'light_runs_on', 'macos_runs_on', 'plan', 'run_env_smoke', 'run_render', 'run_rust', 'run_windows', 'use_isolated_render', 'use_isolated_unit', 'windows_runs_on']);
+  assert.deepEqual(Object.keys(parsed.jobs.filter.outputs).sort(), ['docs_or_site_only', 'env_smoke_macos_reason', 'is_draft', 'light_runs_on', 'macos_runs_on', 'plan', 'run_env_smoke', 'run_env_smoke_macos', 'run_render', 'run_rust', 'run_windows', 'use_isolated_render', 'use_isolated_unit', 'windows_runs_on']);
   assert.match(jobs.filter, /use_isolated_render: \$\{\{ steps\.runner\.outputs\.use_isolated_render \}\}/);
   assert.match(jobs.filter, /use_isolated_unit: \$\{\{ steps\.runner\.outputs\.use_isolated_unit \}\}/);
   assert.match(jobs.filter, /windows_runs_on: \$\{\{ steps\.runner\.outputs\.windows_runs_on \}\}/);
@@ -1087,7 +1099,10 @@ test('ci.yml：render、unit-matrix 与 windows-paths-matrix 的运行器路由�
     assert.equal(parsed.jobs[k]['runs-on'], `\${{ ${LIGHT_RUNS_ON_EXPR} }}`, `纯轻量汇总门 ${k} 须经 fromJSON 读取 filter.outputs.light_runs_on 并 fail-closed 回落 ["ubuntu-24.04"]`);
   }
   assert.equal(parsed.jobs['windows-paths-matrix']['runs-on'], `\${{ ${WIN_RUNS_ON_EXPR} }}`);
-  assert.equal(parsed.jobs['env-smoke-matrix']['runs-on'], '${{ fromJSON(matrix.runs_on) }}');
+  assert.equal(
+    parsed.jobs['env-smoke-matrix']['runs-on'],
+    "${{ matrix.os == 'macos-26' && fromJSON(needs.filter.outputs.macos_runs_on || '[\"macos-15\"]') || (matrix.os == 'windows-2025' && fromJSON('[\"windows-2025\"]') || fromJSON('[\"ubuntu-24.04\"]')) }}",
+  );
   for (const [k, v] of Object.entries(jobs)) {
     if (k !== 'filter' && k !== 'render') assert.doesNotMatch(v, /use_isolated_render/, `只有 render 按 use_isolated_render 路由，${k} 不得引用`);
     if (k !== 'filter') assert.doesNotMatch(v, /use_isolated_unit/, `unit-matrix 已固定托管 ubuntu-24.04，仅 filter 保留 use_isolated_unit 兼容输出，${k} 不得引用`);
@@ -5406,5 +5421,152 @@ test('clean-microsoft-apt-sources：--sudo 特权读后目标被换成符号链�
       try { fs.chmodSync(target, 0o644); } catch { /* 已被替换或删除 */ }
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  }
+});
+
+test('ci.yml：env-smoke macOS 精准路径分流静态与可执行契约（push main 零 paths 过滤、汇总门名不变、Linux/Windows 必跑、run_env_smoke_macos=true 绝不放行 macOS skipped/cancelled/failure、无 continue-on-error/重试/放宽超时）', () => {
+  const text = read('.github/workflows/ci.yml');
+  const parsed = parseYaml(text, { strict: true, uniqueKeys: true });
+
+  // 1) push: main 绝不允许加 paths / paths-ignore
+  assert.deepEqual(parsed.on.push, { branches: ['main'] }, 'on.push 只能限 branches: [main]，严禁添加 paths / paths-ignore');
+  assert.equal(parsed.on.push.paths, undefined);
+  assert.equal(parsed.on.push['paths-ignore'], undefined);
+
+  // 2) env-smoke 汇总门名、超时与无 continue-on-error / 重试契约不变
+  const matrixJob = parsed.jobs['env-smoke-matrix'];
+  const gateJob = parsed.jobs['env-smoke'];
+  assert.equal(gateJob.name, 'env-smoke', '分支保护必需检查名 env-smoke 必须保持不变');
+  assert.equal(matrixJob['timeout-minutes'], 30, 'env-smoke-matrix 超时上限保持 30 分钟不放宽');
+  assert.equal(gateJob['timeout-minutes'], 5, 'env-smoke 汇总门超时上限保持 5 分钟不放宽');
+  assert.equal(matrixJob['continue-on-error'], undefined, 'env-smoke-matrix 禁止 continue-on-error');
+  assert.equal(gateJob['continue-on-error'], undefined, 'env-smoke 汇总门禁止 continue-on-error');
+  for (const s of [...matrixJob.steps, ...gateJob.steps]) {
+    assert.equal(s['continue-on-error'], undefined, `步骤 ${s.name ?? s.uses} 禁止 continue-on-error`);
+    assert.doesNotMatch(String(s.uses ?? ''), /retry/i, `步骤 ${s.name ?? s.uses} 禁止引入重试 action`);
+  }
+
+  // 3) 求值 env-smoke-matrix 的动态 include 表达式：验证所有非 PR / workflow_call / CI_FULL_ONLY / fail-closed 必含 3 腿，仅直接 PR 且 run_env_smoke_macos=false 精准跳过 macos-26（Linux & Windows 始终存在）
+  const includeExpr = matrixJob.strategy.matrix.include.replace(/^\$\{\{\s*|\s*\}\}$/g, '');
+  const evalInclude = ({ eventName, fromCall, ciFullOnly, runMacos }) => new Function(
+    'github', 'inputs', 'vars', 'needs', 'toJSON', 'fromJSON',
+    `return ${includeExpr};`,
+  )(
+    { event_name: eventName },
+    { from_call: fromCall },
+    { CI_FULL_ONLY: ciFullOnly },
+    { filter: { outputs: { run_env_smoke_macos: runMacos } } },
+    JSON.stringify,
+    JSON.parse,
+  );
+  const ALL_3 = ['ubuntu-24.04', 'macos-26', 'windows-2025'];
+  const LINUX_WIN_2 = ['ubuntu-24.04', 'windows-2025'];
+  const matrixCases = [
+    ['直接 PR + run_env_smoke_macos=false → 跳过 macos-26，保留 Linux & Windows', { eventName: 'pull_request', fromCall: null, ciFullOnly: '', runMacos: 'false' }, LINUX_WIN_2],
+    ['直接 PR + run_env_smoke_macos=true → 三平台全跑', { eventName: 'pull_request', fromCall: null, ciFullOnly: '', runMacos: 'true' }, ALL_3],
+    ['直接 PR + run_env_smoke_macos 缺失 → fail-closed 三平台全跑', { eventName: 'pull_request', fromCall: null, ciFullOnly: '', runMacos: '' }, ALL_3],
+    ['直接 PR + run_env_smoke_macos 非法 → fail-closed 三平台全跑', { eventName: 'pull_request', fromCall: null, ciFullOnly: '', runMacos: '0' }, ALL_3],
+    ['push main（即使 run_env_smoke_macos=false）→ 三平台全跑', { eventName: 'push', fromCall: null, ciFullOnly: '', runMacos: 'false' }, ALL_3],
+    ['schedule（即使 run_env_smoke_macos=false）→ 三平台全跑', { eventName: 'schedule', fromCall: null, ciFullOnly: '', runMacos: 'false' }, ALL_3],
+    ['workflow_dispatch（即使 run_env_smoke_macos=false）→ 三平台全跑', { eventName: 'workflow_dispatch', fromCall: null, ciFullOnly: '', runMacos: 'false' }, ALL_3],
+    ['workflow_call from_call=true → 三平台全跑', { eventName: 'pull_request', fromCall: true, ciFullOnly: '', runMacos: 'false' }, ALL_3],
+    ['workflow_call from_call=false → 三平台全跑', { eventName: 'pull_request', fromCall: false, ciFullOnly: '', runMacos: 'false' }, ALL_3],
+    ['CI_FULL_ONLY=true → 三平台全跑', { eventName: 'pull_request', fromCall: null, ciFullOnly: 'true', runMacos: 'false' }, ALL_3],
+  ];
+  for (const [label, ctx, want] of matrixCases) {
+    const legs = evalInclude(ctx).map(x => x.os);
+    assert.deepEqual(legs, want, `[${label}] 期望 ${JSON.stringify(want)}，实际 ${JSON.stringify(legs)}`);
+    assert.ok(legs.includes('ubuntu-24.04') && legs.includes('windows-2025'), `[${label}] Linux 与 Windows 必须 100% 保留`);
+  }
+
+  // 4) 求值 env-smoke-matrix 的 runs-on 表达式
+  const runsOnExpr = matrixJob['runs-on'].replace(/^\$\{\{\s*|\s*\}\}$/g, '');
+  const evalRunsOn = (osName, macosRunsOn) => new Function('matrix', 'needs', 'fromJSON', `return ${runsOnExpr};`)(
+    { os: osName },
+    { filter: { outputs: { macos_runs_on: macosRunsOn } } },
+    JSON.parse,
+  );
+  assert.deepEqual(evalRunsOn('ubuntu-24.04', '["self-hosted","macOS","ARM64","ci-isolated-macos"]'), ['ubuntu-24.04']);
+  assert.deepEqual(evalRunsOn('windows-2025', '["self-hosted","macOS","ARM64","ci-isolated-macos"]'), ['windows-2025']);
+  assert.deepEqual(evalRunsOn('macos-26', ''), ['macos-15']);
+  assert.deepEqual(evalRunsOn('macos-26', '["macos-26"]'), ['macos-26']);
+  assert.deepEqual(evalRunsOn('macos-26', '["self-hosted","macOS","ARM64","ci-isolated-macos"]'), ['self-hosted', 'macOS', 'ARM64', 'ci-isolated-macos']);
+
+  // 5) 真实执行 env-smoke 汇总门 bash 脚本（离线 JOBS_JSON_FILE），验证精准跳过放行与全部 fail-closed 拦截路径
+  if (process.platform === 'win32') return;
+  const [, gateScript] = gateScripts(gateJob);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-env-smoke-macos-gate-'));
+  try {
+    const writeJobs = (name, jobs) => {
+      const f = path.join(tmpDir, `${name}.json`);
+      fs.writeFileSync(f, JSON.stringify([{ jobs }]));
+      return f;
+    };
+    const linuxOk = { id: 1, run_attempt: 1, name: 'env-smoke (ubuntu-24.04)', status: 'completed', conclusion: 'success' };
+    const macOk = { id: 2, run_attempt: 1, name: 'env-smoke (macos-26)', status: 'completed', conclusion: 'success' };
+    const winOk = { id: 3, run_attempt: 1, name: 'env-smoke (windows-2025)', status: 'completed', conclusion: 'success' };
+    const selfRun = { id: 99, run_attempt: 1, name: 'env-smoke', status: 'in_progress', conclusion: null };
+    const baseEnv = {
+      ...process.env,
+      GITHUB_ACTIONS: '',
+      FILTER_RESULT: 'success',
+      RUN_ENV_SMOKE: 'true',
+      RUN_ENV_SMOKE_MACOS: 'false',
+      ENV_SMOKE_MACOS_REASON: '直接 PR 变更（3 个文件）零触及 macOS 敏感路径',
+      EVENT_NAME: 'pull_request',
+      FROM_CALL: '',
+      CI_FULL_ONLY: '',
+      IS_DRAFT: 'false',
+      ENV_RESULT: 'success',
+      NEEDS_RESULTS: '["success","success"]',
+      GATE_PREFIX: 'env-smoke',
+      EXPECTED_LEGS: 'env-smoke (ubuntu-24.04)\nenv-smoke (macos-26)\nenv-smoke (windows-2025)',
+    };
+    const runGate = (tag, jobs, overrides = {}) => {
+      const f = writeJobs(tag, jobs);
+      return spawnSync('bash', ['-c', gateScript], {
+        cwd: REPO,
+        env: { ...baseEnv, JOBS_JSON_FILE: f, ...overrides },
+        encoding: 'utf8',
+      });
+    };
+
+    // 正向：精准跳过 macOS 时，Linux + Windows 均 success → 退出 0 且清晰打印触发事件与跳过原因
+    const rSkipOk = runGate('skip-macos-ok', [linuxOk, winOk, selfRun]);
+    assert.equal(rSkipOk.status, 0, `精准跳过 macOS 放行失败：${rSkipOk.stdout} ${rSkipOk.stderr}`);
+    assert.match(rSkipOk.stdout, /触发事件=pull_request.*精准跳过 env-smoke \(macos-26\).*直接 PR 变更/);
+
+    // 负向（精准跳过模式下绝不吞红）
+    for (const [tag, jobs, overrides] of [
+      ['skip-linux-failure', [{ ...linuxOk, conclusion: 'failure' }, winOk, selfRun], {}],
+      ['skip-win-cancelled', [linuxOk, { ...winOk, conclusion: 'cancelled' }, selfRun], {}],
+      ['skip-win-missing', [linuxOk, selfRun], {}],
+      ['skip-stray-macos-cancelled', [linuxOk, { ...macOk, conclusion: 'cancelled' }, winOk, selfRun], {}],
+      ['skip-empty-reason', [linuxOk, winOk, selfRun], { ENV_SMOKE_MACOS_REASON: '' }],
+      ['skip-non-pr-push', [linuxOk, winOk, selfRun], { EVENT_NAME: 'push' }],
+      ['skip-non-pr-schedule', [linuxOk, winOk, selfRun], { EVENT_NAME: 'schedule' }],
+      ['skip-non-pr-dispatch', [linuxOk, winOk, selfRun], { EVENT_NAME: 'workflow_dispatch' }],
+      ['skip-non-pr-call', [linuxOk, winOk, selfRun], { EVENT_NAME: 'workflow_call' }],
+      ['skip-from-call-true', [linuxOk, winOk, selfRun], { FROM_CALL: 'true' }],
+      ['skip-from-call-false', [linuxOk, winOk, selfRun], { FROM_CALL: 'false' }],
+      ['skip-ci-full-only', [linuxOk, winOk, selfRun], { CI_FULL_ONLY: 'true' }],
+      // run_env_smoke_macos=true 时：macOS skipped / cancelled / failure / missing 一律判 FAIL
+      ['req-macos-skipped', [linuxOk, { ...macOk, conclusion: 'skipped' }, winOk, selfRun], { RUN_ENV_SMOKE_MACOS: 'true' }],
+      ['req-macos-cancelled', [linuxOk, { ...macOk, conclusion: 'cancelled' }, winOk, selfRun], { RUN_ENV_SMOKE_MACOS: 'true' }],
+      ['req-macos-failure', [linuxOk, { ...macOk, conclusion: 'failure' }, winOk, selfRun], { RUN_ENV_SMOKE_MACOS: 'true' }],
+      ['req-macos-missing', [linuxOk, winOk, selfRun], { RUN_ENV_SMOKE_MACOS: 'true' }],
+      // run_env_smoke_macos 缺失或非法 → fail-closed 拒绝
+      ['req-macos-flag-empty', [linuxOk, macOk, winOk, selfRun], { RUN_ENV_SMOKE_MACOS: '' }],
+      ['req-macos-flag-invalid', [linuxOk, macOk, winOk, selfRun], { RUN_ENV_SMOKE_MACOS: 'FALSE' }],
+    ]) {
+      const res = runGate(tag, jobs, overrides);
+      assert.equal(res.status, 1, `[${tag}] 必须 fail-closed 退出 1：${res.stdout} ${res.stderr}`);
+    }
+
+    // 正向：run_env_smoke_macos=true 且三腿全 success → 退出 0
+    const rReqOk = runGate('req-macos-ok', [linuxOk, macOk, winOk, selfRun], { RUN_ENV_SMOKE_MACOS: 'true' });
+    assert.equal(rReqOk.status, 0, `三腿全过应退出 0：${rReqOk.stdout} ${rReqOk.stderr}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
