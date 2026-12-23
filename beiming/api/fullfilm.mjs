@@ -92,10 +92,12 @@ export async function renderFullFilm({ filmIR, backend, outDir, signal } = {}) {
         for (let f = shot.in; f < shot.out; f++) {
           signal?.throwIfAborted();
           const result = await session.render(f, { signal });
+          signal?.throwIfAborted();
           const text = canonical({ shot: shot.id, frame: f, result });
+          const payload = `${text}\n`;
           const file = `frames/f${pad(f)}.json`; // manifest 的 file 字段保持 POSIX 格式以保跨平台确定性
-          await writeFile(join(staged, file), `${text}\n`);
-          frames.push({ frame: f, file, sha256: `sha256:${sha256(text)}` });
+          await writeFile(join(staged, file), payload);
+          frames.push({ frame: f, file, sha256: `sha256:${sha256(payload)}` });
         }
       } finally {
         // close 是可选契约：只在它是函数时收尾，同步/异步抛错一律吞掉不掩盖主渲染异常
@@ -103,6 +105,7 @@ export async function renderFullFilm({ filmIR, backend, outDir, signal } = {}) {
           await Promise.resolve().then(() => session.close()).catch(() => {});
         }
       }
+      signal?.throwIfAborted();
       shots.push({ id: shot.id ?? null, in: shot.in, out: shot.out, frames });
     }
     const manifest = {
@@ -110,6 +113,7 @@ export async function renderFullFilm({ filmIR, backend, outDir, signal } = {}) {
       output: plan.output, totalFrames: plan.output.frames, shots,
     };
     await writeFile(join(staged, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+    signal?.throwIfAborted();
     await rename(staged, outDir);
     return manifest;
   } catch (e) {

@@ -2,12 +2,14 @@
 // 正样本分母 7：① tarball 隔离内经公开入口跑通整片闭环；② 多镜 FilmIR 确定性 manifest/帧；③ pageHost 注入真实被调用；
 //              ④ 默认无 pageHost 回退不炸；⑤ 省略 close 的合法 session 完整产出 manifest；⑥ npm pack 隔离解压子进程实跑；
 //              ⑦ nested outDir（父目录预先不存在）完整产出且无暂存残留。
-// 负样本分母 12：非法 pageHost×7、缺镜头×2、路径穿越、相对路径、损坏 IR、中途取消（含残留校验）、
+// 负样本分母 14：非法 pageHost×7、缺镜头×2、路径穿越、相对路径、损坏 IR、中途取消（含残留校验）、
+//              最后一帧 render 期间 abort、最后一镜 close 期间 abort、
 //              预存在 .staged 脏目录不被混入/误删、launchPageHost 返回 null/数组句柄、backend 契约×3、
 //              class 实例 pageHost 在副作用前拒绝。
 // SPDX-License-Identifier: MIT
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -134,6 +136,71 @@ test('负：中途取消（AbortSignal）fail-closed 且无残留坏产物', asy
   await rm(dir, { recursive: true, force: true });
 });
 
+test('负：最后一帧 render 期间触发 abort 且后端正常返回时 fail-closed 且无残留', async () => {
+  const dir = await tmp();
+  try {
+    const outDir = join(dir, 'late-render');
+    const ac = new AbortController();
+    const lastFrame = twoShotIr.output.frames - 1;
+    let lastCalled = false;
+    const backend = {
+      async open() {
+        return {
+          async render(f) {
+            if (f === lastFrame) {
+              lastCalled = true;
+              ac.abort(new Error('late-render-abort'));
+            }
+            return { f };
+          },
+          async close() {},
+        };
+      },
+    };
+    await assert.rejects(
+      () => renderFullFilm({ filmIR: twoShotIr, backend, outDir, signal: ac.signal }),
+      (e) => e instanceof Error && e.message === 'late-render-abort',
+    );
+    assert.equal(lastCalled, true, '必须确实走到最后一帧 render');
+    assert.ok(!existsSync(outDir), '取消后不得发布 outDir');
+    assert.deepEqual(await leftoverStagings(dir), [], '取消后不得留暂存目录');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('负：最后一镜 session.close 期间触发 abort 且 close 正常返回时 fail-closed 且无残留', async () => {
+  const dir = await tmp();
+  try {
+    const outDir = join(dir, 'late-close');
+    const ac = new AbortController();
+    const lastShotId = twoShotIr.shots.at(-1).id;
+    let closeCalled = false;
+    const backend = {
+      async open(shot) {
+        return {
+          async render(f) { return { f }; },
+          async close() {
+            if (shot.id === lastShotId) {
+              closeCalled = true;
+              ac.abort(new Error('late-close-abort'));
+            }
+          },
+        };
+      },
+    };
+    await assert.rejects(
+      () => renderFullFilm({ filmIR: twoShotIr, backend, outDir, signal: ac.signal }),
+      (e) => e instanceof Error && e.message === 'late-close-abort',
+    );
+    assert.equal(closeCalled, true, '必须确实走到最后一镜 session.close');
+    assert.ok(!existsSync(outDir), '取消后不得发布 outDir');
+    assert.deepEqual(await leftoverStagings(dir), [], '取消后不得留暂存目录');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('正：省略 close 的合法 session 完整产出 manifest 且不抛错', async () => {
   const dir = await tmp();
   const outDir = join(dir, 'noclose');
@@ -177,7 +244,14 @@ test('正：多镜 FilmIR 整片闭环，manifest 与逐帧汇总确定', async 
     assert.equal(manifest.shots.length, 2);
     assert.equal(manifest.shots[0].frames.length, 2);
     assert.equal(manifest.shots[1].frames.length, 4);
-    for (const shot of manifest.shots) for (const fr of shot.frames) assert.match(fr.sha256, /^sha256:[0-9a-f]{64}$/);
+    for (const shot of manifest.shots) {
+      for (const fr of shot.frames) {
+        assert.match(fr.sha256, /^sha256:[0-9a-f]{64}$/);
+        const buf = await readFile(join(outDir, fr.file));
+        const digest = createHash('sha256').update(buf).digest('hex');
+        assert.equal(`sha256:${digest}`, fr.sha256, `${fr.file} 落盘字节摘要必须与 manifest 一致`);
+      }
+    }
     const onDisk = JSON.parse(await readFile(join(outDir, 'manifest.json'), 'utf8'));
     assert.equal(onDisk.lockHash, manifest.lockHash, '落盘 manifest 与返回值一致');
     return manifest;
