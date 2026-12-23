@@ -21,11 +21,16 @@ const isNonNegFin = v => isFin(v) && v >= 0;
 const isStrArr = v => Array.isArray(v) && v.every(s => typeof s === 'string' && s.trim().length > 0);
 const fail = (profile, code, extra = {}) => compactGateResult({ pass: false, profile, ...extra, failures: [code, ...(extra.failures || [])] });
 const coded = (code, msg = code) => Object.assign(new Error(msg), { code });
-const waitMs = (ms, sig) => new Promise(res => {
-  if (sig?.aborted) { res(); return; }
-  const done = () => { clearTimeout(t); res(); };
-  const t = setTimeout(() => { sig?.removeEventListener('abort', done); res(); }, ms);
-  sig?.addEventListener('abort', done, { once: true });
+const waitMs = (ms, ...sigs) => new Promise(res => {
+  const active = sigs.filter(Boolean);
+  if (active.some(s => s.aborted)) { res(); return; }
+  const done = () => {
+    clearTimeout(t);
+    for (const s of active) s.removeEventListener('abort', done);
+    res();
+  };
+  const t = setTimeout(done, ms);
+  for (const s of active) s.addEventListener('abort', done, { once: true });
 });
 
 function parseUrl(raw, protocols) {
@@ -56,19 +61,52 @@ function findChromium(explicit, env) {
   for (const dir of sysPath.split(path.delimiter).filter(Boolean)) for (const n of bins) { const c = path.join(dir, n); if (isExec(c)) return c; }
   return null;
 }
-async function stopTree(child, exited) {
-  if (!child?.pid || exited.done) return true;
+function isGroupGone(pgid) {
+  try {
+    process.kill(-pgid, 0);
+    return false;
+  } catch (err) {
+    return err?.code === 'ESRCH';
+  }
+}
+export async function stopTree(child, exited) {
+  if (!Number.isInteger(child?.pid) || child.pid <= 1) return true;
+  const isLeaderDone = () => Boolean(
+    exited?.done
+    || (child.exitCode !== null && child.exitCode !== undefined)
+    || (child.signalCode !== null && child.signalCode !== undefined),
+  );
   const awaitExit = ms => new Promise(res => {
-    if (exited.done) { res(true); return; }
+    if (isLeaderDone()) { res(true); return; }
     const done = () => { clearTimeout(t); res(true); };
-    const t = setTimeout(() => { child.removeListener('exit', done); child.removeListener('close', done); res(exited.done); }, ms);
-    child.once('exit', done); child.once('close', done);
+    const t = setTimeout(() => { child.removeListener?.('exit', done); child.removeListener?.('close', done); res(isLeaderDone()); }, ms);
+    child.once?.('exit', done); child.once?.('close', done);
   });
-  if (process.platform === 'win32') { spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' }); return awaitExit(600); }
-  try { process.kill(-child.pid, 'SIGTERM'); } catch { tryRun(() => child.kill('SIGTERM')); }
-  if (await awaitExit(400)) return true;
-  try { process.kill(-child.pid, 'SIGKILL'); } catch { tryRun(() => child.kill('SIGKILL')); }
-  return awaitExit(400);
+  if (process.platform === 'win32') {
+    if (isLeaderDone()) return true;
+    spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' });
+    return awaitExit(600);
+  }
+  // POSIX: always signal and confirm -pgid ESRCH even if the group leader already exited (prevents orphan grandchildren).
+  const pgid = child.pid;
+  const signalGroup = sig => {
+    try { process.kill(-pgid, sig); } catch (err) {
+      if (err?.code !== 'ESRCH' || !isLeaderDone()) tryRun(() => child.kill?.(sig));
+    }
+  };
+  const awaitGroupGone = async ms => {
+    const deadline = Date.now() + ms;
+    while (true) {
+      if (isLeaderDone() && isGroupGone(pgid)) return true;
+      const rem = deadline - Date.now();
+      if (rem <= 0) return isLeaderDone() && isGroupGone(pgid);
+      await waitMs(Math.min(20, rem));
+    }
+  };
+  signalGroup('SIGTERM');
+  if (await awaitGroupGone(400)) return true;
+  signalGroup('SIGKILL');
+  return awaitGroupGone(400);
 }
 async function resolvePageWs(endpoint, fetchFn, sig) {
   const u = parseUrl(endpoint, ['http:', 'https:', 'ws:', 'wss:']);
@@ -85,19 +123,45 @@ async function resolvePageWs(endpoint, fetchFn, sig) {
 }
 function openCdp(wsUrl, wsFactory, errs, sig) {
   return new Promise((resolve, reject) => {
-    let settled = false, seq = 0; const pending = new Map(), ws = wsFactory(wsUrl);
+    let settled = false, closed = false, closeErr = null, seq = 0;
+    const pending = new Map(), dc = new AbortController(), ws = wsFactory(wsUrl);
     const failAll = e => { for (const p of pending.values()) p.reject(e); pending.clear(); if (!settled) { settled = true; reject(e); } };
-    const onAbort = () => { tryRun(() => ws.close()); failAll(coded('CDP_TIMEOUT')); };
+    const onDisconnect = err => {
+      if (closed) return;
+      closed = true;
+      closeErr = err;
+      off();
+      dc.abort(err);
+      failAll(err);
+    };
+    const onAbort = () => { tryRun(() => ws.close()); onDisconnect(coded('CDP_TIMEOUT')); };
     const off = () => sig.removeEventListener('abort', onAbort);
+    if (sig.aborted) { onAbort(); return; }
     sig.addEventListener('abort', onAbort, { once: true });
     ws.addEventListener('open', () => {
-      if (settled) return; settled = true;
+      if (settled || closed) return; settled = true;
       resolve({
-        send: (method, params = {}) => sig.aborted ? Promise.reject(coded('CDP_TIMEOUT')) : new Promise((res, rej) => {
-          const id = ++seq; pending.set(id, { resolve: res, reject: rej });
-          try { ws.send(JSON.stringify({ id, method, params })); } catch (e) { pending.delete(id); rej(coded('CDP_ERROR', e?.message)); }
-        }),
-        close: () => { off(); tryRun(() => ws.close()); },
+        signal: dc.signal,
+        isClosed: () => closed,
+        closeError: () => closeErr,
+        send: (method, params = {}) => {
+          if (sig.aborted) return Promise.reject(coded('CDP_TIMEOUT'));
+          if (closed) return Promise.reject(closeErr || coded('CDP_ERROR', 'CDP socket closed'));
+          if (typeof ws.readyState === 'number' && ws.readyState !== 1) {
+            onDisconnect(coded('CDP_ERROR', 'CDP socket not open'));
+            return Promise.reject(closeErr);
+          }
+          return new Promise((res, rej) => {
+            const id = ++seq; pending.set(id, { resolve: res, reject: rej });
+            try { ws.send(JSON.stringify({ id, method, params })); } catch (e) { pending.delete(id); rej(coded('CDP_ERROR', e?.message)); }
+          });
+        },
+        close: () => {
+          if (!closed) { closed = true; closeErr = coded('CDP_ERROR', 'CDP closed'); dc.abort(closeErr); }
+          off();
+          tryRun(() => ws.close());
+          failAll(closeErr);
+        },
       });
     });
     ws.addEventListener('message', evt => {
@@ -107,8 +171,8 @@ function openCdp(wsUrl, wsFactory, errs, sig) {
       else if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error') { const t = (msg.params.args || []).map(a => a?.value ?? a?.description ?? '').filter(Boolean).join(' '); if (t) errs.push(t); }
       else if (msg.method === 'Log.entryAdded' && msg.params?.entry && (msg.params.entry.level === 'error' || /webgpu|gpu device|validation error/i.test(String(msg.params.entry.text || '')))) errs.push(String(msg.params.entry.text || 'Log error'));
     });
-    ws.addEventListener('error', () => { off(); failAll(coded(sig.aborted ? 'CDP_TIMEOUT' : 'CDP_ERROR')); });
-    ws.addEventListener('close', () => { off(); failAll(coded(sig.aborted ? 'CDP_TIMEOUT' : 'CDP_ERROR')); });
+    ws.addEventListener('error', () => onDisconnect(coded(sig.aborted ? 'CDP_TIMEOUT' : 'CDP_ERROR')));
+    ws.addEventListener('close', () => onDisconnect(coded(sig.aborted ? 'CDP_TIMEOUT' : 'CDP_ERROR')));
   });
 }
 function spawnChromium(bin, spawnFn, dir, sig) {
@@ -127,7 +191,7 @@ function spawnChromium(bin, spawnFn, dir, sig) {
   });
   return { child, exited, wsPromise };
 }
-function evalTelemetry(raw, budget, minFps, explicitMinFps, maxDrawCalls, errs) {
+function evalTelemetry(raw, budget, minFps, maxFrameP95Ms, maxDrawCalls, errs) {
   const badErrs = raw.console_webgpu_errors !== undefined && !Array.isArray(raw.console_webgpu_errors);
   const allErrs = [...errs, ...(Array.isArray(raw.console_webgpu_errors) ? raw.console_webgpu_errors.map(String) : [])];
   const hasFps = raw.fps !== undefined, hasP95 = raw.frame_p95_ms !== undefined;
@@ -144,8 +208,12 @@ function evalTelemetry(raw, budget, minFps, explicitMinFps, maxDrawCalls, errs) 
   const { triangles: tris, vram_mb: vram, non_manifold_edges: nonMan, flipped_normals_pct: flip, z_fighting_pairs: zPairs, missing_pbr_channels: pbr, ground_contact_err_mm: ground } = raw;
   const gzip = checkGzip ? raw.glb_gzip_mb : 0;
   const failures = [];
+  // Enforce min_fps and max_frame_p95_ms independently; emit one timing code when both trip to stay within compactGateResult's 5-item cap.
+  const fpsFailed = fps < minFps;
+  const p95Failed = p95 > maxFrameP95Ms;
   for (const [cond, code] of [
-    [fps < minFps || (!explicitMinFps && p95 > budget.max_frame_p95_ms), 'FPS_BELOW_BUDGET'],
+    [fpsFailed, 'FPS_BELOW_BUDGET'],
+    [!fpsFailed && p95Failed, 'FRAME_P95_EXCEEDED'],
     [raw.draw_calls > maxDrawCalls, 'DRAW_CALLS_EXCEEDED'], [tris > budget.max_triangles, 'TRIANGLES_EXCEEDED'], [vram > budget.max_vram_mb, 'VRAM_EXCEEDED'],
     [isFin(budget.max_glb_gzip_mb) && gzip > budget.max_glb_gzip_mb, 'GLB_GZIP_OVER_BUDGET'],
     [nonMan > 0, 'NON_MANIFOLD_EDGES'], [flip > budget.max_flipped_normals_pct, 'FLIPPED_NORMALS'], [zPairs.length > 0, 'Z_FIGHTING'],
@@ -160,8 +228,10 @@ export async function gateInspectWebgpuScene(input = {}, options = {}) {
   const budget = resolveBudget(profile); if (!budget) return fail(safeProf, 'INVALID_PROFILE');
   const sceneUrl = parseUrl(input.url, ['http:', 'https:']); if (!sceneUrl) return fail(profile, 'INVALID_URL');
   const presets = validPresets(input.camera_presets); if (!presets) return fail(profile, 'INVALID_CAMERA_PRESETS');
-  const explicitMinFps = input.min_fps !== undefined, minFps = explicitMinFps ? input.min_fps : budget.min_fps;
+  const minFps = input.min_fps !== undefined ? input.min_fps : budget.min_fps;
   if (!isFin(minFps) || minFps <= 0) return fail(profile, 'INVALID_MIN_FPS');
+  const maxFrameP95Ms = input.max_frame_p95_ms !== undefined ? input.max_frame_p95_ms : budget.max_frame_p95_ms;
+  if (!isFin(maxFrameP95Ms) || maxFrameP95Ms <= 0) return fail(profile, 'INVALID_MAX_FRAME_P95_MS');
   const maxDraw = input.max_draw_calls !== undefined ? input.max_draw_calls : budget.max_draw_calls;
   if (!Number.isSafeInteger(maxDraw) || maxDraw < 1) return fail(profile, 'INVALID_MAX_DRAW_CALLS');
   const timeoutMs = input.timeout_ms !== undefined ? input.timeout_ms : (options.timeoutMs ?? 30000);
@@ -184,7 +254,7 @@ export async function gateInspectWebgpuScene(input = {}, options = {}) {
     else {
       const expr = `(async () => { const p = ${JSON.stringify(presets)}, g = globalThis.__beimingGate; if (g && typeof g.setCamera === 'function') for (const c of p) await g.setCamera(c); const t = g && typeof g.getTelemetry === 'function' ? await g.getTelemetry() : (globalThis.__BEIMING_GATE_TELEMETRY__ ?? null); return { ready: document.readyState, telemetry: t }; })()`;
       let tel = null, evaluated = false;
-      while (!ac.signal.aborted) {
+      while (!ac.signal.aborted && !cdp.isClosed()) {
         const ev = await cdp.send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });
         evaluated = true;
         if (ev?.exceptionDetails) { errs.push(ev.exceptionDetails.exception?.description || ev.exceptionDetails.text || 'Eval exception'); break; }
@@ -193,11 +263,12 @@ export async function gateInspectWebgpuScene(input = {}, options = {}) {
           if (isObj(v.telemetry)) tel = v.telemetry;
           break;
         }
-        await waitMs(50, ac.signal);
+        await waitMs(50, ac.signal, cdp.signal);
       }
+      if (!tel && cdp.isClosed() && !ac.signal.aborted) throw cdp.closeError() || coded('CDP_ERROR');
       if (!tel && !evaluated && ac.signal.aborted) throw coded('CDP_TIMEOUT');
       if (!tel) result = fail(profile, errs.length ? 'WEBGPU_CONSOLE_ERROR' : 'MISSING_TELEMETRY', { console_webgpu_errors: errs });
-      else { const j = evalTelemetry(tel, budget, minFps, explicitMinFps, maxDraw, errs); result = j.missing ? fail(profile, j.errs.length ? 'WEBGPU_CONSOLE_ERROR' : 'MISSING_TELEMETRY', { console_webgpu_errors: j.errs }) : compactGateResult({ profile, ...j.result }); }
+      else { const j = evalTelemetry(tel, budget, minFps, maxFrameP95Ms, maxDraw, errs); result = j.missing ? fail(profile, j.errs.length ? 'WEBGPU_CONSOLE_ERROR' : 'MISSING_TELEMETRY', { console_webgpu_errors: j.errs }) : compactGateResult({ profile, ...j.result }); }
     }
   } catch (e) {
     result = fail(profile, ac.signal.aborted || e?.code === 'CDP_TIMEOUT' || e?.name === 'AbortError' ? 'CDP_TIMEOUT' : (e?.code === 'CHROMIUM_UNAVAILABLE' ? 'CHROMIUM_UNAVAILABLE' : 'CDP_ERROR'), { console_webgpu_errors: errs });

@@ -10,9 +10,34 @@ import { resolveBudget } from './budgets.mjs';
 import { gateInspectGlb } from './inspect-glb.mjs';
 import { gateInspectWebgpuScene } from './webgpu-gate.mjs';
 
-const DEFAULT_MAX_FRAME = 256 * 1024, HEADER_DELIM = Buffer.from('\r\n\r\n');
+export const DEFAULT_MAX_FRAME = 256 * 1024;
+const HEADER_DELIM = Buffer.from('\r\n\r\n');
 const FROZEN_SCHEMA = JSON.parse(fs.readFileSync(new URL('./schemas/beiming-3d-gate.mcp.schema.json', import.meta.url), 'utf8'));
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+function withLocalDefs(schema, rootDefs) {
+  if (!isObj(schema) || !isObj(rootDefs)) return schema;
+  const defs = {};
+  const visit = node => {
+    if (Array.isArray(node)) { for (const item of node) visit(item); return; }
+    if (!isObj(node)) return;
+    if (typeof node.$ref === 'string' && node.$ref.startsWith('#/$defs/')) {
+      const name = node.$ref.slice('#/$defs/'.length);
+      if (!Object.hasOwn(defs, name) && Object.hasOwn(rootDefs, name)) {
+        defs[name] = structuredClone(rootDefs[name]);
+        visit(defs[name]);
+      }
+    }
+    for (const v of Object.values(node)) visit(v);
+  };
+  const copy = structuredClone(schema);
+  visit(copy);
+  return Object.keys(defs).length ? { ...copy, $defs: { ...(isObj(copy.$defs) ? copy.$defs : {}), ...defs } } : copy;
+}
+const FROZEN_TOOLS = FROZEN_SCHEMA.tools.map(tool => ({
+  ...tool,
+  inputSchema: withLocalDefs(tool.inputSchema, FROZEN_SCHEMA.$defs),
+  ...(tool.outputSchema ? { outputSchema: withLocalDefs(tool.outputSchema, FROZEN_SCHEMA.$defs) } : {}),
+}));
 const hasId = v => v === null || typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v));
 const rpcErr = (id, code, message) => ({ jsonrpc: '2.0', id: hasId(id) ? id : null, error: { code, message } });
 const GLB_KEYS = new Set(['path', 'budget_profile', 'ground_y', 'allowed_root']);
@@ -44,7 +69,7 @@ export function createGateMcpHandler({ inspectGlb = gateInspectGlb, inspectWebgp
     const { id, method, params } = msg;
     if (method === 'initialize') return { jsonrpc: '2.0', id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'beiming-3d-gate', version } } };
     if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
-    if (method === 'tools/list') return { jsonrpc: '2.0', id, result: { tools: FROZEN_SCHEMA.tools } };
+    if (method === 'tools/list') return { jsonrpc: '2.0', id, result: { tools: FROZEN_TOOLS } };
     if (method === 'tools/call') {
       if (!isObj(params) || typeof params.name !== 'string') return rpcErr(id, -32602, 'Invalid params');
       const args = params.arguments === undefined ? {} : params.arguments;
@@ -69,7 +94,7 @@ const encodeFrame = (obj, mode) => {
 };
 export function startGateMcpStdio({ input = process.stdin, output = process.stdout, maxFrameBytes = DEFAULT_MAX_FRAME, ...handlerOpts } = {}) {
   const handle = createGateMcpHandler(handlerOpts);
-  let buf = Buffer.alloc(0), skipBytes = 0, skipLine = false, queue = Promise.resolve();
+  let buf = Buffer.alloc(0), skipBytes = 0, skipLine = false, stopped = false, settled = false, queue = Promise.resolve();
   const write = (obj, mode) => { try { output.write(encodeFrame(obj, mode)); } catch { /* closed stream */ } };
   const dispatch = (raw, mode) => {
     queue = queue.then(async () => {
@@ -77,35 +102,69 @@ export function startGateMcpStdio({ input = process.stdin, output = process.stdo
       const resp = await handle(msg); if (resp !== null) write(resp, mode);
     });
   };
-  const drain = () => {
-    while (buf.byteLength > 0) {
-      if (skipBytes > 0) { const d = Math.min(skipBytes, buf.byteLength); skipBytes -= d; buf = buf.subarray(d); continue; }
-      if (skipLine) { const nl = buf.indexOf(0x0a); if (nl === -1) { buf = Buffer.alloc(0); return; } skipLine = false; buf = buf.subarray(nl + 1); continue; }
-      while (buf.byteLength > 0 && (buf[0] === 0x0d || buf[0] === 0x0a)) buf = buf.subarray(1);
-      if (buf.byteLength === 0) return;
-      if (/^content-(?:length|type)\s*:/i.test(buf.subarray(0, Math.min(32, buf.byteLength)).toString('ascii'))) {
-        const sep = buf.indexOf(HEADER_DELIM);
-        if (sep === -1) { if (buf.byteLength > Math.min(4096, maxFrameBytes)) { write(rpcErr(null, -32600, 'Frame header too large'), 'cl'); skipLine = true; buf = Buffer.alloc(0); } return; }
-        const m = /^content-length\s*:\s*(\d+)\s*$/im.exec(buf.subarray(0, sep).toString('ascii')), len = m ? Number(m[1]) : -1;
-        if (!Number.isSafeInteger(len) || len < 0 || len > maxFrameBytes) { buf = buf.subarray(sep + 4); write(rpcErr(null, -32600, len > maxFrameBytes ? 'Frame too large' : 'Invalid Content-Length'), 'cl'); if (len > 0) skipBytes = len; continue; }
-        if (buf.byteLength < sep + 4 + len) return;
-        dispatch(buf.subarray(sep + 4, sep + 4 + len), 'cl'); buf = buf.subarray(sep + 4 + len); continue;
-      }
-      const nl = buf.indexOf(0x0a);
-      if (nl === -1) { if (buf.byteLength > maxFrameBytes) { write(rpcErr(null, -32600, 'Frame too large'), 'ndjson'); skipLine = true; buf = Buffer.alloc(0); } return; }
-      const line = buf.subarray(0, nl); buf = buf.subarray(nl + 1);
-      if (line.byteLength > maxFrameBytes) { write(rpcErr(null, -32600, 'Frame too large'), 'ndjson'); continue; }
-      const trimmed = line.toString('utf8').trim(); if (trimmed) dispatch(Buffer.from(trimmed, 'utf8'), 'ndjson');
-    }
-  };
   return new Promise(resolve => {
-    output.on?.('error', () => {});
-    input.on('data', chunk => {
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      input.off?.('data', onData);
+      input.off?.('end', onEnd);
+      queue.finally(() => resolve());
+    };
+    const abortStream = message => {
+      stopped = true;
+      buf = Buffer.alloc(0);
+      skipBytes = 0;
+      skipLine = false;
+      queue = queue.then(() => { write(rpcErr(null, -32600, message), 'cl'); });
+      input.off?.('data', onData);
+      input.off?.('end', onEnd);
+      if (typeof input.pause === 'function') { try { input.pause(); } catch { /* closed stream */ } }
+      if (input === process.stdin) input.unref?.();
+      finish();
+    };
+    const drain = () => {
+      while (!stopped && buf.byteLength > 0) {
+        if (skipBytes > 0) { const d = Math.min(skipBytes, buf.byteLength); skipBytes -= d; buf = buf.subarray(d); continue; }
+        if (skipLine) { const nl = buf.indexOf(0x0a); if (nl === -1) { buf = Buffer.alloc(0); return; } skipLine = false; buf = buf.subarray(nl + 1); continue; }
+        while (buf.byteLength > 0 && (buf[0] === 0x0d || buf[0] === 0x0a)) buf = buf.subarray(1);
+        if (buf.byteLength === 0) return;
+        if (/^content-(?:length|type)\s*:/i.test(buf.subarray(0, Math.min(32, buf.byteLength)).toString('ascii'))) {
+          const sep = buf.indexOf(HEADER_DELIM);
+          if (sep === -1) { if (buf.byteLength > Math.min(4096, maxFrameBytes)) { write(rpcErr(null, -32600, 'Frame header too large'), 'cl'); skipLine = true; buf = Buffer.alloc(0); } return; }
+          const headerText = buf.subarray(0, sep).toString('ascii');
+          const clMatches = [...headerText.matchAll(/^content-length\s*:\s*([^\r\n]*)$/gim)];
+          const rawLen = clMatches.length === 1 ? clMatches[0][1].trim() : '';
+          const len = /^\d+$/.test(rawLen) ? Number(rawLen) : -1;
+          const validSafeInt = len >= 0 && Number.isSafeInteger(len) && String(len) === rawLen.replace(/^0+(?=\d)/, '');
+          if (!validSafeInt) { abortStream('Invalid Content-Length'); return; }
+          if (len > maxFrameBytes) {
+            // Hard skip ceiling at DEFAULT_MAX_FRAME prevents unbounded skipBytes DoS while preserving bounded small-limit recovery.
+            if (len > DEFAULT_MAX_FRAME) { abortStream('Frame too large'); return; }
+            buf = buf.subarray(sep + 4);
+            write(rpcErr(null, -32600, 'Frame too large'), 'cl');
+            skipBytes = len;
+            continue;
+          }
+          if (buf.byteLength < sep + 4 + len) return;
+          dispatch(buf.subarray(sep + 4, sep + 4 + len), 'cl'); buf = buf.subarray(sep + 4 + len); continue;
+        }
+        const nl = buf.indexOf(0x0a);
+        if (nl === -1) { if (buf.byteLength > maxFrameBytes) { write(rpcErr(null, -32600, 'Frame too large'), 'ndjson'); skipLine = true; buf = Buffer.alloc(0); } return; }
+        const line = buf.subarray(0, nl); buf = buf.subarray(nl + 1);
+        if (line.byteLength > maxFrameBytes) { write(rpcErr(null, -32600, 'Frame too large'), 'ndjson'); continue; }
+        const trimmed = line.toString('utf8').trim(); if (trimmed) dispatch(Buffer.from(trimmed, 'utf8'), 'ndjson');
+      }
+    };
+    const onData = chunk => {
+      if (stopped) return;
       if (skipBytes > 0) { const d = Math.min(skipBytes, chunk.byteLength); skipBytes -= d; chunk = chunk.subarray(d); if (!chunk.byteLength) return; }
       buf = buf.byteLength ? Buffer.concat([buf, chunk]) : Buffer.from(chunk);
       drain();
-    });
-    input.once('end', () => { queue.finally(() => resolve()); });
+    };
+    const onEnd = () => finish();
+    output.on?.('error', () => {});
+    input.on('data', onData);
+    input.once('end', onEnd);
   });
 }
 
