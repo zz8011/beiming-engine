@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 export const STYLE_INDEX_EXIT_CODES = {
   E_EXCLUDED_THIRD_PARTY_ASSET: 'E_EXCLUDED_THIRD_PARTY_ASSET', E_EXTERNAL_VIDEO_PACK_FORBIDDEN: 'E_EXTERNAL_VIDEO_PACK_FORBIDDEN', E_NOT_FOUND: 'E_NOT_FOUND',
   E_TARGET_EXISTS: 'E_TARGET_EXISTS', E_SYMLINK_FORBIDDEN: 'E_SYMLINK_FORBIDDEN', E_PATH_ESCAPE: 'E_PATH_ESCAPE',
   E_SHA256_MISMATCH: 'E_SHA256_MISMATCH', E_UNLISTED_FILE_FORBIDDEN: 'E_UNLISTED_FILE_FORBIDDEN', E_INVALID_CATALOG: 'E_INVALID_CATALOG',
+  E_UNKNOWN_FLAG: 'E_UNKNOWN_FLAG',
 };
 const EXCLUDED_RE = /openai|sora|apple[-_ ]?keynote/i;
 const WHITELIST = new Set(['.py', '.mjs', '.js', '.glsl', '.wgsl', '.cpp', '.hpp', '.h', '.sh', '.json', '.md', '.webp']);
@@ -84,35 +86,96 @@ function* walk(dir) {
     else if (st.isFile()) yield p;
   }
 }
+function pathPrefixes(absPath) {
+  const chain = [];
+  let cur = absPath;
+  while (true) {
+    chain.push(cur);
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return chain.reverse();
+}
+// 仅豁免 OS 系统临时目录祖先软链（如 macOS /var -> /private/var、/tmp -> /private/tmp）；其下任何用户/测试软链一律拒收
+function getOsSymlinkPrefixes() {
+  const allowed = new Set();
+  const seeds = process.platform === 'darwin' ? [resolve(tmpdir()), '/tmp'] : [resolve(tmpdir())];
+  for (const seed of seeds) {
+    for (const cur of pathPrefixes(seed)) {
+      try {
+        if (lstatSync(cur).isSymbolicLink()) allowed.add(cur);
+      } catch {
+        break;
+      }
+    }
+  }
+  return allowed;
+}
+function safeLstat(absPath) {
+  try {
+    return lstatSync(absPath);
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return null;
+    throw err;
+  }
+}
+function safeRealpath(absPath, label) {
+  try {
+    return realpathSync(absPath);
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') die(STYLE_INDEX_EXIT_CODES.E_NOT_FOUND, `${label} missing: ${absPath}`);
+    throw err;
+  }
+}
+function assertNoAncestralSymlinks(absPath, allowedPrefixes) {
+  for (const cur of pathPrefixes(absPath)) {
+    let st;
+    try {
+      st = lstatSync(cur);
+    } catch (err) {
+      if (err?.code === 'ENOENT') return;
+      if (err?.code === 'ENOTDIR') die(STYLE_INDEX_EXIT_CODES.E_NOT_FOUND, `path component is not a directory: ${absPath}`);
+      throw err;
+    }
+    if (st.isSymbolicLink() && !allowedPrefixes.has(cur)) {
+      die(STYLE_INDEX_EXIT_CODES.E_SYMLINK_FORBIDDEN, `symlink forbidden: ${cur}`);
+    }
+  }
+}
 export function extractStyle(catalog, id, targetDir, opts = {}) {
   const s = showStyle(catalog, id);
   const srcRaw = s.source_dir;
-  if (!srcRaw) die(STYLE_INDEX_EXIT_CODES.E_INVALID_CATALOG, `style ${id} missing source_dir`);
+  if (typeof srcRaw !== 'string' || srcRaw.length === 0) die(STYLE_INDEX_EXIT_CODES.E_INVALID_CATALOG, `style ${id} missing source_dir`);
+  if (typeof targetDir !== 'string' || targetDir.length === 0) die(STYLE_INDEX_EXIT_CODES.E_INVALID_CATALOG, 'targetDir required');
   const src = resolve(srcRaw);
-  if (srcRaw.split(/[\\/]+/).includes('..')) die(STYLE_INDEX_EXIT_CODES.E_PATH_ESCAPE, `source_dir escapes: ${srcRaw}`);
-  // 遍历前用 lstatSync（不跟随链接）检查 source_dir 自身，symlink 一律拒收
-  if (lstatSync(src, { throwIfNoEntry: false })?.isSymbolicLink()) die(STYLE_INDEX_EXIT_CODES.E_SYMLINK_FORBIDDEN, `symlink forbidden: ${src}`);
-  // 若给定 allowedBaseDir：realpath containment 防逃逸 + 逐级祖先 lstat 检查（止于 base 的 realpath）
-  if (opts.allowedBaseDir) {
-    const baseReal = realpathSync(resolve(opts.allowedBaseDir));
-    const srcReal = realpathSync(src, { throwIfNoEntry: false });
-    if (!srcReal || !srcReal.startsWith(baseReal + sep)) die(STYLE_INDEX_EXIT_CODES.E_PATH_ESCAPE, `source_dir escapes allowedBaseDir: ${srcRaw}`);
-    for (let d = src; ; d = dirname(d)) {
-      if (lstatSync(d).isSymbolicLink()) die(STYLE_INDEX_EXIT_CODES.E_SYMLINK_FORBIDDEN, `symlink forbidden: ${d}`);
-      if (realpathSync(d) === baseReal || dirname(d) === d) break;
-    }
-  }
   const tgt = resolve(targetDir);
-  if (lstatSync(tgt, { throwIfNoEntry: false })) die(STYLE_INDEX_EXIT_CODES.E_TARGET_EXISTS, `target already exists: ${targetDir}`);
-  if (!statSync(src, { throwIfNoEntry: false })?.isDirectory()) die(STYLE_INDEX_EXIT_CODES.E_NOT_FOUND, `source_dir missing: ${srcRaw}`);
+  if (srcRaw.split(/[\\/]+/).includes('..')) die(STYLE_INDEX_EXIT_CODES.E_PATH_ESCAPE, `source_dir escapes: ${srcRaw}`);
+  const allowedSymlinkPrefixes = getOsSymlinkPrefixes();
+  // 无论是否提供 allowedBaseDir，均从根逐级 lstatSync 检查 source_dir 及 targetDir 的已存在祖先链，阻断祖先 symlink 逃逸
+  assertNoAncestralSymlinks(src, allowedSymlinkPrefixes);
+  const srcReal = safeRealpath(src, 'source_dir');
+  if (Object.hasOwn(opts, 'allowedBaseDir') && opts.allowedBaseDir !== undefined) {
+    if (typeof opts.allowedBaseDir !== 'string' || opts.allowedBaseDir.length === 0) {
+      die(STYLE_INDEX_EXIT_CODES.E_INVALID_CATALOG, 'allowedBaseDir must be a non-empty string');
+    }
+    const baseResolved = resolve(opts.allowedBaseDir);
+    assertNoAncestralSymlinks(baseResolved, allowedSymlinkPrefixes);
+    const baseReal = safeRealpath(baseResolved, 'allowedBaseDir');
+    const basePrefix = baseReal.endsWith(sep) ? baseReal : baseReal + sep;
+    if (!srcReal.startsWith(basePrefix)) die(STYLE_INDEX_EXIT_CODES.E_PATH_ESCAPE, `source_dir escapes allowedBaseDir: ${srcRaw}`);
+  }
+  if (!safeLstat(srcReal)?.isDirectory()) die(STYLE_INDEX_EXIT_CODES.E_NOT_FOUND, `source_dir missing: ${srcRaw}`);
+  assertNoAncestralSymlinks(tgt, allowedSymlinkPrefixes);
+  if (safeLstat(tgt)) die(STYLE_INDEX_EXIT_CODES.E_TARGET_EXISTS, `target already exists: ${targetDir}`);
   const manifest = s.file_sha256 ?? null;
   const tmp = join(dirname(tgt), `.extract-${basename(tgt)}-${randomUUID()}`);
   const copied = [];
   try {
     mkdirSync(tmp, { recursive: true });
-    for (const p of walk(src)) {
+    for (const p of walk(srcReal)) {
       if (!WHITELIST.has(basename(p).slice(basename(p).lastIndexOf('.')))) continue;
-      const rel = p.slice(src.length).replace(/^[/\\]+/, '').split(/[\\/]+/).join('/'); // POSIX 键，Windows/POSIX 一致
+      const rel = p.slice(srcReal.length).replace(/^[/\\]+/, '').split(/[\\/]+/).join('/'); // POSIX 键，Windows/POSIX 一致
       if (rel.split('/').includes('..')) die(STYLE_INDEX_EXIT_CODES.E_PATH_ESCAPE, `relative escape: ${rel}`);
       const dst = join(tmp, rel);
       mkdirSync(dirname(dst), { recursive: true });
@@ -134,18 +197,49 @@ export function extractStyle(catalog, id, targetDir, opts = {}) {
     rmSync(tmp, { recursive: true, force: true }); // 失败回滚：临时目录零残留
   }
 }
-// ---- 独立 CLI：先解析 flags 与参数值，剩余位置参数才作为 query ----
-const FLAG_VALUE = new Set(['--catalog', '--query', '--limit', '--facets']);
-export function runCli(argv) {
-  const [cmd, ...raw] = argv;
+// ---- 独立 CLI：严格 flags 解析（支持 --flag val 与 --flag=val，未知/缺值 flag 一律 Fail-Closed）----
+const CMD_FLAGS = {
+  find: { value: new Set(['--catalog', '--query', '--limit', '--facets']), bool: new Set(['--simple']) },
+  show: { value: new Set(['--catalog']), bool: new Set() },
+  code: { value: new Set(['--catalog']), bool: new Set() },
+  extract: { value: new Set(['--catalog', '--allowed-base-dir']), bool: new Set() },
+};
+function parseStyleCliArgs(cmd, raw) {
+  const spec = CMD_FLAGS[cmd];
   const opts = {}; const pos = [];
+  if (!spec) return { opts, pos };
   for (let i = 0; i < raw.length; i++) {
     const a = raw[i];
-    if (FLAG_VALUE.has(a)) opts[a] = raw[++i];
-    else if (a === '--simple') opts['--simple'] = true;
-    else pos.push(a);
+    if (spec.bool.has(a)) {
+      opts[a] = true;
+    } else if (a.startsWith('-') && a !== '-') {
+      const eq = a.indexOf('=');
+      const flag = eq === -1 ? a : a.slice(0, eq);
+      if (!spec.value.has(flag)) die(STYLE_INDEX_EXIT_CODES.E_UNKNOWN_FLAG, `unknown flag: ${flag}`);
+      let val;
+      if (eq !== -1) {
+        val = a.slice(eq + 1);
+      } else {
+        const next = raw[i + 1];
+        if (typeof next !== 'string' || (next.startsWith('-') && next !== '-')) {
+          die(STYLE_INDEX_EXIT_CODES.E_INVALID_CATALOG, `flag ${flag} requires a value`);
+        }
+        val = next;
+        i++;
+      }
+      if (flag !== '--query' && val.length === 0) die(STYLE_INDEX_EXIT_CODES.E_INVALID_CATALOG, `flag ${flag} requires a non-empty value`);
+      if (Object.hasOwn(opts, flag)) die(STYLE_INDEX_EXIT_CODES.E_INVALID_CATALOG, `duplicate flag: ${flag}`);
+      opts[flag] = val;
+    } else {
+      pos.push(a);
+    }
   }
+  return { opts, pos };
+}
+export function runCli(argv) {
+  const [cmd, ...raw] = argv;
   try {
+    const { opts, pos } = parseStyleCliArgs(cmd, raw);
     if (cmd === 'find') {
       console.log(JSON.stringify(findStyles(opts['--catalog'] ?? pos[0], {
         query: opts['--query'] ?? (opts['--catalog'] !== undefined ? (pos[0] ?? '') : (pos[1] ?? '')),
@@ -157,8 +251,12 @@ export function runCli(argv) {
     }
     if (cmd === 'show') { console.log(JSON.stringify(showStyle(opts['--catalog'] ?? pos[1], pos[0]), null, 2)); return 0; }
     if (cmd === 'code') { console.log(JSON.stringify(codeMapStyle(opts['--catalog'] ?? pos[1], pos[0]), null, 2)); return 0; }
-    if (cmd === 'extract') { console.log(JSON.stringify(extractStyle(opts['--catalog'] ?? pos[2], pos[0], pos[1]), null, 2)); return 0; }
-    console.error('usage: style-index-cli.mjs <find|show|code|extract> [args...] [--catalog path]');
+    if (cmd === 'extract') {
+      const extractOpts = opts['--allowed-base-dir'] ? { allowedBaseDir: opts['--allowed-base-dir'] } : {};
+      console.log(JSON.stringify(extractStyle(opts['--catalog'] ?? pos[2], pos[0], pos[1], extractOpts), null, 2));
+      return 0;
+    }
+    console.error('usage: style-index-cli.mjs <find|show|code|extract> [args...] [--catalog path] [--allowed-base-dir dir]');
     return 2;
   } catch (e) {
     console.error(JSON.stringify({ status: 'FAIL', error_code: e.code ?? 'E_INVALID_INPUT', message: String(e.message ?? e) }));

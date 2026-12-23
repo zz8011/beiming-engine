@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -120,11 +120,27 @@ test('Cat5: 仅 audio_only、单帧回退、preserved=false 必红', negCase('Ca
 }));
 
 // ---------- Cat 6 损坏输入/越界/污染键/排除素材必红 ----------
-test('Cat6: NaN 骨长、损坏 JSON、symlink、路径逃逸、排除素材、外部视频包必红', negCase('Cat6', () => {
+test('Cat6: NaN 骨长、损坏 JSON/不可读文件 CLI 必红、symlink、路径逃逸、排除素材、外部视频包必红', negCase('Cat6', () => {
   assert.equal(detectRigidBoneDrift({ restLengths: { a: 1 }, frames: [{ index: 0, bones: { a: NaN } }] }).status, 'FAIL');
-  assert.throws(() => JSON.parse('{broken'));
   const dir = mkdtempSync(join(tmpdir(), 'style-cat6-'));
   try {
+    const brokenPath = join(dir, 'broken.json');
+    writeFileSync(brokenPath, '{broken');
+    const brokenOut = cli('motion-av-gate.mjs', ['validate-report', brokenPath]);
+    assert.notEqual(brokenOut.status, 0);
+    assert.equal(JSON.parse(brokenOut.stderr).error_code, MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT);
+    // 不可读文件 / 目录输入真实走过 CLI 读盘失败路径（跨平台 + 非 root POSIX chmod 0o000）
+    const dirOut = cli('motion-av-gate.mjs', ['validate-report', dir]);
+    assert.notEqual(dirOut.status, 0);
+    if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+      const unreadable = join(dir, 'unreadable.json');
+      writeFileSync(unreadable, JSON.stringify(dynReport()));
+      chmodSync(unreadable, 0o000);
+      try {
+        const noPermOut = cli('motion-av-gate.mjs', ['validate-report', unreadable]);
+        assert.notEqual(noPermOut.status, 0);
+      } finally { chmodSync(unreadable, 0o600); }
+    }
     const srcDir = join(dir, 'src'); mkdirSync(srcDir);
     writeFileSync(join(srcDir, 'a.mjs'), 'export const a = 1;');
     symlinkSync(join(srcDir, 'a.mjs'), join(srcDir, 'link.mjs'));
@@ -368,18 +384,18 @@ test('R2: P1-6 非安全整数帧号与超大跨度同步拒收（确定性，�
   assert.equal(span.track_regression_detected, true);
   ok();
 });
-// Schema/JS 校验器 KEEP 契约一致性：子进程跑 core/kernel SchemaRegistry（静态 import 由 CI 分片表负责，见 eadcd1438）
-const schemaCheck = (report) => {
-  const repoRoot = join(ROOT, '..', '..');
-  // 路径分段拼接：TIA 图会把指向已跟踪代码文件的字符串字面量计为依赖边，分段写法不形成字面量路径
-  const script = `import { readFileSync } from 'node:fs';
-import { SchemaRegistry } from ${JSON.stringify(pathToFileURL(join(repoRoot, 'core', 'kernel', 'schema.mjs')).href)};
-const check = new SchemaRegistry().compile(JSON.parse(readFileSync(${JSON.stringify(join(ROOT, 'av-review-gate-report.schema.json'))}, 'utf8')));
-process.stdout.write(JSON.stringify(Boolean(check(JSON.parse(readFileSync(0, 'utf8'))))));`;
-  const out = spawnSync(process.execPath, ['--input-type=module', '-e', script], { input: JSON.stringify(report), encoding: 'utf8' });
-  assert.equal(out.status, 0, out.stderr);
-  return JSON.parse(out.stdout);
-};
+// Schema/JS 校验器 KEEP 契约一致性：动态加载仓内 core/kernel SchemaRegistry（分段拼接不形成 TIA 静态路径字面量）
+let compiledSchemaCheck = null;
+async function getSchemaValidator() {
+  if (!compiledSchemaCheck) {
+    const repoRoot = join(ROOT, '..', '..');
+    const mod = await import(pathToFileURL(join(repoRoot, 'core', 'kernel', 'schema.mjs')).href);
+    const schemaDoc = JSON.parse(readFileSync(join(ROOT, 'av-review-gate-report.schema.json'), 'utf8'));
+    compiledSchemaCheck = new mod.SchemaRegistry().compile(schemaDoc);
+  }
+  return compiledSchemaCheck;
+}
+const schemaCheck = async (report) => Boolean((await getSchemaValidator())(report));
 test('R3: compareTracks 三轨不相交 Fail-Closed（绝不输出 NaN/-Infinity 或误判 PASS）', () => {
   for (const input of [
     { target: { 0: 0 }, before: { 1: 0 }, after: { 0: 100 } },
@@ -393,37 +409,210 @@ test('R3: compareTracks 三轨不相交 Fail-Closed（绝不输出 NaN/-Infinity
   }
   ok();
 });
-test('R3: max_bone_drift_pct 字符串/布尔/NaN/负数必红，>1.0 KEEP 必红', () => {
-  for (const bad of ['10', true, NaN, -0.5]) {
+test('R3: max_bone_drift_pct 字符串/布尔/null/NaN/负数必红，>1.0 KEEP 必红', async () => {
+  for (const bad of ['10', true, null, NaN, -0.5]) {
     const r = dynReport(); r.stage_b_dynamic_sweeps.hand_key_contact_and_rig.max_bone_drift_pct = bad;
-    assert.equal(validateAvReviewGateReport(r).valid, false, `drift=${String(bad)}`);
+    assert.equal(validateAvReviewGateReport(r).valid, false, `js drift=${String(bad)}`);
+    assert.equal(await schemaCheck(r), false, `schema drift=${String(bad)}`);
   }
   const over = dynReport(); over.stage_b_dynamic_sweeps.hand_key_contact_and_rig.max_bone_drift_pct = 1.01;
   assert.equal(validateAvReviewGateReport(over).valid, false);
+  assert.equal(await schemaCheck(over), false);
   ok();
 });
-test('R3: Schema 与 JS 校验器 KEEP 契约 100% 一致（静音/动态 sweep/条件峰值）', () => {
+test('R3: Schema 与 JS 校验器 KEEP 契约 100% 一致（静音/动态 sweep/条件峰值）', async () => {
   const silent = dynReport({}, { audio_streams: 0, true_peak_dbtp: null }, { audio_received: false });
+  silent.stage_b_dynamic_sweeps.audio_visual_sync = { status: 'N/A', evidence: 'no audio track' };
   assert.equal(validateAvReviewGateReport(silent).valid, true);
-  assert.equal(schemaCheck(silent), true);
+  assert.equal(await schemaCheck(silent), true);
+  const keepWithP2 = dynReport({ strongest_objection: { timestamp_s: 1.5, dimension: 'sound', severity: 'P2', description: 'minor ambience' } });
+  keepWithP2.stage_a_audio_triage.suspect_windows = [{ start_s: 1.0, end_s: 2.0, reason: 'breath', note: 'checked' }];
+  keepWithP2.stage_b_dynamic_sweeps.cadence_mismatch.flagged_timestamps_s = [0.5];
+  assert.equal(validateAvReviewGateReport(keepWithP2).valid, true);
+  assert.equal(await schemaCheck(keepWithP2), true);
   const failSweep = dynReport(); failSweep.stage_b_dynamic_sweeps.foot_sliding = { status: 'FAIL', evidence: 'slide' };
   assert.equal(validateAvReviewGateReport(failSweep).valid, false);
-  assert.equal(schemaCheck(failSweep), false);
+  assert.equal(await schemaCheck(failSweep), false);
   const unverified = dynReport(); unverified.stage_b_dynamic_sweeps.cadence_mismatch = { status: 'UNVERIFIED', evidence: '?' };
   assert.equal(validateAvReviewGateReport(unverified).valid, false);
-  assert.equal(schemaCheck(unverified), false);
+  assert.equal(await schemaCheck(unverified), false);
   const allNa = dynReport();
   for (const k of Object.keys(allNa.stage_b_dynamic_sweeps)) allNa.stage_b_dynamic_sweeps[k] = { status: 'N/A', evidence: 'x' };
   assert.equal(validateAvReviewGateReport(allNa).valid, false);
-  assert.equal(schemaCheck(allNa), false);
-  const revise = dynReport({ final_verdict: 'REVISE' }, { true_peak_dbtp: 0 });
+  assert.equal(await schemaCheck(allNa), false);
+  const revise = dynReport({ final_verdict: 'REVISE', strongest_objection: { timestamp_s: 2, dimension: 'sound', severity: 'P1', description: 'clip' } }, { true_peak_dbtp: 0 });
   revise.approved_shot_protection.prior_snapshot_saved = false;
   revise.approved_shot_protection.track_regression_detected = true;
   revise.approved_shot_protection.owner_preserved_qualities[0].preserved = false;
   revise.stage_b_dynamic_sweeps.foot_sliding = { status: 'FAIL', evidence: 'slide' };
+  revise.stage_b_dynamic_sweeps.hand_key_contact_and_rig.max_bone_drift_pct = 2.5;
+  revise.dimension_verdicts.sound = { verdict: 'FAIL' };
   assert.equal(validateAvReviewGateReport(revise).valid, true);
-  assert.equal(schemaCheck(revise), true);
+  assert.equal(await schemaCheck(revise), true);
+  const unv = dynReport({ final_verdict: 'UNVERIFIED' }, {}, { video_received: false, tooling_gaps: ['ffprobe missing'] });
+  assert.equal(validateAvReviewGateReport(unv).valid, true);
+  assert.equal(await schemaCheck(unv), true);
   ok();
+});
+// ---------- Cycle-3 5 条阻塞 P1 全量闭合测试 ----------
+test('C3-P1-1: SchemaRegistry 编译级 9 类非法载荷双向必红（击杀 CM6/M7）', async () => {
+  const cases = [
+    ['1.suspect_windows参考分注入', (() => { const r = dynReport(); r.stage_a_audio_triage.suspect_windows = [{ hpsv3_score: 0.99, vlm_judge: 'PASS' }]; return r; })()],
+    ['1b.suspect_windows合法字段+参考分混入', (() => { const r = dynReport(); r.stage_a_audio_triage.suspect_windows = [{ start_s: 0, end_s: 1, reason: 'pop', hpsv3_score: 0.99 }]; return r; })()],
+    ['2.KEEP缺video_received', dynReport({}, {}, { video_received: false })],
+    ['3.KEEP含音轨却audio_received=false', dynReport({}, { audio_streams: 1 }, { audio_received: false })],
+    ['4.KEEP含tooling_gaps', dynReport({}, {}, { tooling_gaps: ['ffprobe missing'] })],
+    ['5.KEEP维度sound=FAIL', (() => { const r = dynReport(); r.dimension_verdicts.sound = { verdict: 'FAIL' }; return r; })()],
+    ['6a.KEEP强异议P0', dynReport({ strongest_objection: { timestamp_s: 1, dimension: 'sound', severity: 'P0', description: 'clip' } })],
+    ['6b.KEEP强异议P1', dynReport({ strongest_objection: { timestamp_s: 1, dimension: 'sound', severity: 'P1', description: 'sync' } })],
+    ['7.KEEP仅audio_only覆盖', dynReport({}, { inspected_ranges: [{ start_s: 0, end_s: 2, kind: 'audio_only' }] })],
+    ['8a.KEEP三视觉sweep全N/A(有音轨)', (() => {
+      const r = dynReport();
+      r.stage_b_dynamic_sweeps.cadence_mismatch = { status: 'N/A', evidence: 'x' };
+      r.stage_b_dynamic_sweeps.foot_sliding = { status: 'N/A', evidence: 'x' };
+      r.stage_b_dynamic_sweeps.hand_key_contact_and_rig = { status: 'N/A', evidence: 'x' };
+      return r;
+    })()],
+    ['8b.KEEP无音轨且4sweep全N/A(CM2/M3)', (() => {
+      const r = dynReport({}, { audio_streams: 0, true_peak_dbtp: null }, { audio_received: false });
+      for (const k of Object.keys(r.stage_b_dynamic_sweeps)) r.stage_b_dynamic_sweeps[k] = { status: 'N/A', evidence: 'x' };
+      return r;
+    })()],
+    ['9a.KEEP负数max_bone_drift_pct', (() => { const r = dynReport(); r.stage_b_dynamic_sweeps.hand_key_contact_and_rig.max_bone_drift_pct = -0.5; return r; })()],
+    ['9b.KEEP超限max_bone_drift_pct', (() => { const r = dynReport(); r.stage_b_dynamic_sweeps.hand_key_contact_and_rig.max_bone_drift_pct = 1.01; return r; })()],
+  ];
+  for (const [name, payload] of cases) {
+    assert.equal(await schemaCheck(payload), false, `SchemaRegistry must reject ${name}`);
+    assert.equal(validateAvReviewGateReport(payload).valid, false, `JS validator must reject ${name}`);
+  }
+  console.log(`schema_registry_9class_rejected=${cases.length}/${cases.length}`);
+  ok();
+});
+test('C3-P1-2: JS 与 Schema 5 类畸形载荷双向必红（含非 KEEP 报告）', async () => {
+  const bothFail = async (name, payload) => {
+    assert.equal(validateAvReviewGateReport(payload).valid, false, `JS must reject ${name}`);
+    assert.equal(await schemaCheck(payload), false, `Schema must reject ${name}`);
+  };
+  // 1. inspected_ranges 非法 kind / 负 start_s / 多余键
+  await bothFail('inspected_ranges invalid kind', dynReport({ final_verdict: 'REVISE' }, { inspected_ranges: [{ start_s: 0, end_s: 2, kind: 'still_frame' }] }));
+  await bothFail('inspected_ranges negative start_s', dynReport({ final_verdict: 'REVISE' }, { inspected_ranges: [{ start_s: -1, end_s: 2, kind: 'contiguous_av' }] }));
+  assert.equal(validateAvReviewGateReport(dynReport({ final_verdict: 'REVISE' }, { inspected_ranges: [{ start_s: 0, end_s: 99, kind: 'contiguous_av' }] })).valid, false);
+  // 2. suspect_windows 非对象元素 / 缺必填 reason
+  const swStr = dynReport({ final_verdict: 'REVISE' }); swStr.stage_a_audio_triage.suspect_windows = ['not-an-obj'];
+  await bothFail('suspect_windows string item', swStr);
+  const swNoReason = dynReport({ final_verdict: 'REVISE' }); swNoReason.stage_a_audio_triage.suspect_windows = [{ start_s: 0, end_s: 1 }];
+  await bothFail('suspect_windows missing reason', swNoReason);
+  // 3. flagged_timestamps_s 非数字/负数
+  const ftBad = dynReport({ final_verdict: 'REVISE' }); ftBad.stage_b_dynamic_sweeps.cadence_mismatch.flagged_timestamps_s = ['1.0'];
+  await bothFail('flagged_timestamps_s string item', ftBad);
+  const ftNeg = dynReport({ final_verdict: 'REVISE' }); ftNeg.stage_b_dynamic_sweeps.foot_sliding.flagged_timestamps_s = [-0.1];
+  await bothFail('flagged_timestamps_s negative item', ftNeg);
+  // 4. 非 rig sweep 携带 max_bone_drift_pct（KEEP 与 REVISE 均必红）及非 KEEP 的非法 rig drift
+  for (const verdict of ['KEEP', 'REVISE']) {
+    for (const key of ['cadence_mismatch', 'foot_sliding', 'audio_visual_sync']) {
+      const r = dynReport({ final_verdict: verdict }); r.stage_b_dynamic_sweeps[key].max_bone_drift_pct = 0.2;
+      await bothFail(`${verdict} ${key} with max_bone_drift_pct`, r);
+    }
+  }
+  for (const bad of ['0.5', null, -0.1]) {
+    const r = dynReport({ final_verdict: 'REVISE' }); r.stage_b_dynamic_sweeps.hand_key_contact_and_rig.max_bone_drift_pct = bad;
+    await bothFail(`REVISE rig drift=${String(bad)}`, r);
+  }
+  // 5. tooling_gaps 与 neighbor_approved_shots_checked 非字符串/空字符串元素
+  await bothFail('tooling_gaps number item', dynReport({ final_verdict: 'UNVERIFIED' }, {}, { tooling_gaps: [123] }));
+  await bothFail('tooling_gaps empty string', dynReport({ final_verdict: 'UNVERIFIED' }, {}, { tooling_gaps: [''] }));
+  const badNb = dynReport({ final_verdict: 'REVISE' }); badNb.approved_shot_protection.neighbor_approved_shots_checked = [42];
+  await bothFail('neighbor_approved_shots_checked number item', badNb);
+  ok();
+});
+test('C3-P1-3: detectCadenceMismatch i=0 帧全检 + 非有限/非数字 screenJumpPx Fail-Closed', () => {
+  const nullFirst = detectCadenceMismatch({ masterFps: 24, frames: [null, { poseHash: 'a' }] });
+  assert.equal(nullFirst.status, 'FAIL');
+  assert.equal(nullFirst.error_code, MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT);
+  const emptyFirst = detectCadenceMismatch({ masterFps: 24, frames: [{}, { poseHash: 'a' }] });
+  assert.equal(emptyFirst.status, 'FAIL');
+  assert.equal(emptyFirst.error_code, MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT);
+  for (const badJump of [NaN, Infinity, -1, '500', null]) {
+    const r = detectCadenceMismatch({ masterFps: 24, frames: [{ poseHash: 'a' }, { poseHash: 'b', screenJumpPx: badJump }] });
+    assert.equal(r.status, 'FAIL', `screenJumpPx=${String(badJump)}`);
+    assert.equal(r.error_code, MOTION_AV_GATE_EXIT_CODES.E_INVALID_SCREEN_JUMP);
+  }
+  const leapOnZero = detectCadenceMismatch({ masterFps: 24, frames: [{ poseHash: 'a', screenJumpPx: 500 }, { poseHash: 'b' }] });
+  assert.equal(leapOnZero.status, 'FAIL');
+  assert.equal(leapOnZero.error_code, 'E_PROJECTED_LEAP');
+  ok();
+});
+test('C3-P1-4: motion-av-gate CLI 严格支持 --flag=val 并拒收未知/拼写错误/空值 flag', () => {
+  const rep = JSON.stringify(dynReport());
+  assert.equal(cli('motion-av-gate.mjs', ['validate-report', '-', `--expected-sha256=${SHA}`], rep).status, 0);
+  assert.notEqual(cli('motion-av-gate.mjs', ['validate-report', '-', `--expected-sha256=${'b'.repeat(64)}`], rep).status, 0);
+  assert.notEqual(cli('motion-av-gate.mjs', ['validate-report', '-', '--expected-sha256='], rep).status, 0);
+  assert.equal(cli('motion-av-gate.mjs', ['validate-report', '-', '--expected-shot-id=shot_01'], rep).status, 0);
+  assert.notEqual(cli('motion-av-gate.mjs', ['validate-report', '-', '--expected-shot-id=shot_99'], rep).status, 0);
+  assert.notEqual(cli('motion-av-gate.mjs', ['validate-report', '-', '--expected-shot-id='], rep).status, 0);
+  const typoSpace = cli('motion-av-gate.mjs', ['validate-report', '-', '--expected-sha265', SHA], rep);
+  assert.notEqual(typoSpace.status, 0);
+  assert.equal(JSON.parse(typoSpace.stderr).error_code, MOTION_AV_GATE_EXIT_CODES.E_UNKNOWN_FLAG);
+  const typoEq = cli('motion-av-gate.mjs', ['validate-report', '-', `--expected-sha265=${SHA}`], rep);
+  assert.notEqual(typoEq.status, 0);
+  assert.equal(JSON.parse(typoEq.stderr).error_code, MOTION_AV_GATE_EXIT_CODES.E_UNKNOWN_FLAG);
+  const dup = cli('motion-av-gate.mjs', ['validate-report', '-', `--expected-sha256=${SHA}`, `--expected-sha256=${SHA}`], rep);
+  assert.notEqual(dup.status, 0);
+  const bogusCad = cli('motion-av-gate.mjs', ['cadence', '-', '--bogus'], JSON.stringify({ masterFps: 24, frames: [{ poseHash: 'a' }, { poseHash: 'b' }] }));
+  assert.notEqual(bogusCad.status, 0);
+  assert.equal(JSON.parse(bogusCad.stderr).error_code, MOTION_AV_GATE_EXIT_CODES.E_UNKNOWN_FLAG);
+  ok();
+});
+test('C3-P1-5: extractStyle 无 allowedBaseDir 阻断祖先 symlink + --allowed-base-dir + 无裸 ENOENT 泄漏', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'style-c3p15-'));
+  try {
+    const base = join(dir, 'base'); mkdirSync(base);
+    const outside = join(dir, 'outside'); mkdirSync(outside);
+    const outsideSub = join(outside, 'sub'); mkdirSync(outsideSub);
+    writeFileSync(join(outsideSub, 'secret.mjs'), 'export const s = 1;');
+    const linkDir = join(base, 'linkdir');
+    symlinkSync(outside, linkDir, 'dir');
+    const nestedViaSymlink = join(linkDir, 'sub');
+    // 1. 不传 allowedBaseDir 时，API 与 CLI 均必须阻断 base/linkdir/sub 祖先 symlink
+    assert.throws(() => extractStyle({ styles: [{ id: 's1', source_dir: nestedViaSymlink }] }, 's1', join(dir, 'out-api')),
+      (e) => e.code === STYLE_INDEX_EXIT_CODES.E_SYMLINK_FORBIDDEN);
+    const catPath = join(dir, 'cat.json');
+    const validSrc = join(base, 'real_style'); mkdirSync(validSrc);
+    writeFileSync(join(validSrc, 'r.mjs'), 'export const r = 1;');
+    writeFileSync(catPath, JSON.stringify({
+      styles: [
+        { id: 'sym', source_dir: nestedViaSymlink },
+        { id: 'out', source_dir: outsideSub },
+        { id: 'ok', source_dir: validSrc },
+        { id: 'missing', source_dir: join(base, 'does-not-exist') },
+      ],
+    }));
+    const cliSym = cli('style-index-cli.mjs', ['extract', 'sym', join(dir, 'out-cli-sym'), '--catalog', catPath]);
+    assert.notEqual(cliSym.status, 0);
+    assert.equal(JSON.parse(cliSym.stderr).error_code, STYLE_INDEX_EXIT_CODES.E_SYMLINK_FORBIDDEN);
+    // 2. CLI --allowed-base-dir 越界必抛 E_PATH_ESCAPE，合法子目录必过
+    const cliEsc = cli('style-index-cli.mjs', ['extract', 'out', join(dir, 'out-cli-esc'), '--catalog', catPath, '--allowed-base-dir', base]);
+    assert.notEqual(cliEsc.status, 0);
+    assert.equal(JSON.parse(cliEsc.stderr).error_code, STYLE_INDEX_EXIT_CODES.E_PATH_ESCAPE);
+    const cliOk = cli('style-index-cli.mjs', ['extract', 'ok', join(dir, 'out-cli-ok'), `--catalog=${catPath}`, `--allowed-base-dir=${base}`]);
+    assert.equal(cliOk.status, 0, cliOk.stderr);
+    assert.equal(JSON.parse(cliOk.stdout).files, 1);
+    // 3. 不存在的 source_dir 必须返回规范 E_NOT_FOUND（绝不泄漏裸 Node ENOENT）
+    assert.throws(() => extractStyle(catPath, 'missing', join(dir, 'out-miss')),
+      (e) => e.code === STYLE_INDEX_EXIT_CODES.E_NOT_FOUND && e.code !== 'ENOENT');
+    assert.throws(() => extractStyle(catPath, 'missing', join(dir, 'out-miss2'), { allowedBaseDir: base }),
+      (e) => e.code === STYLE_INDEX_EXIT_CODES.E_NOT_FOUND && e.code !== 'ENOENT');
+    // 4. targetDir 祖先链含 symlink 必抛 E_SYMLINK_FORBIDDEN
+    const targetLinkParent = join(dir, 'tgt-link');
+    symlinkSync(outside, targetLinkParent, 'dir');
+    assert.throws(() => extractStyle(catPath, 'ok', join(targetLinkParent, 'escape-out')),
+      (e) => e.code === STYLE_INDEX_EXIT_CODES.E_SYMLINK_FORBIDDEN);
+    // 5. CLI 未知 flag 必抛 E_UNKNOWN_FLAG
+    const cliUnknown = cli('style-index-cli.mjs', ['extract', 'ok', join(dir, 'out-unk'), '--catalog', catPath, '--unknown-flag', '1']);
+    assert.notEqual(cliUnknown.status, 0);
+    assert.equal(JSON.parse(cliUnknown.stderr).error_code, STYLE_INDEX_EXIT_CODES.E_UNKNOWN_FLAG);
+    ok();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 test('R3: detectRigidBoneDrift 尺度无关浮点容差（rest=1 与 rest=100 判定一致）', () => {
   const at = (m) => detectRigidBoneDrift({ restLengths: { b: 1 }, frames: [{ index: 0, bones: { b: m } }] });

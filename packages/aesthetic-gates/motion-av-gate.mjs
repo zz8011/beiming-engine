@@ -8,6 +8,7 @@ export const AV_REVIEW_GATE_SCHEMA_VERSION = '1.0.0';
 export const MOTION_AV_GATE_EXIT_CODES = {
   E_INVALID_INPUT: 'E_INVALID_INPUT', E_TRACK_REGRESSION: 'E_TRACK_REGRESSION',
   E_STALE_REPORT_MISMATCH: 'E_STALE_REPORT_MISMATCH', E_REPORT_INVALID: 'E_REPORT_INVALID',
+  E_INVALID_SCREEN_JUMP: 'E_INVALID_SCREEN_JUMP', E_UNKNOWN_FLAG: 'E_UNKNOWN_FLAG',
 };
 const fail = (code, message, extra = {}) => ({ status: 'FAIL', error_code: code, message, ...extra });
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -16,18 +17,31 @@ export function detectCadenceMismatch(input) {
   const { masterFps, frames, maxProjectedLeapPx = 80, minEffectiveRatio = 0.75 } = input ?? {};
   if (!isNum(masterFps) || masterFps <= 0) return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, 'masterFps must be a positive finite number');
   if (!Array.isArray(frames) || frames.length < 2) return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, 'frames must be an array of >= 2 frames');
-  if (!isNum(maxProjectedLeapPx) || !isNum(minEffectiveRatio)) return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, 'maxProjectedLeapPx/minEffectiveRatio must be finite numbers');
+  if (!isNum(maxProjectedLeapPx) || maxProjectedLeapPx < 0 || !isNum(minEffectiveRatio) || minEffectiveRatio < 0) return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, 'maxProjectedLeapPx/minEffectiveRatio must be non-negative finite numbers');
   const EPS = 1e-6; const flagged = [];
   let changed = 0, hold = 0, maxHold = 0;
-  for (let i = 1; i < frames.length; i++) {
-    const f = frames[i], p = frames[i - 1];
-    // 每个元素必须是非 null 普通对象且具备有效运动证据（非空 poseHash 或有限 deltaMagnitude），缺失即 Fail-Closed
+  // 从 i = 0 全量校验每一帧，杜绝 frames[0] 为 null/空对象或非有限 screenJumpPx 静默逃逸
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i];
     if (!f || typeof f !== 'object' || Array.isArray(f)) return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, `frames[${i}] invalid`);
-    const hasEvidence = (typeof f.poseHash === 'string' && f.poseHash.length > 0) || isNum(f.deltaMagnitude);
+    if (f.timestamp_s !== undefined && (!isNum(f.timestamp_s) || f.timestamp_s < 0)) return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, `frames[${i}].timestamp_s invalid`);
+    if (f.screenJumpPx !== undefined && (!isNum(f.screenJumpPx) || f.screenJumpPx < 0)) {
+      return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_SCREEN_JUMP, `frames[${i}].screenJumpPx must be a non-negative finite number`);
+    }
+    if (f.poseHash !== undefined && !(typeof f.poseHash === 'string' && f.poseHash.length > 0)) {
+      return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, `frames[${i}].poseHash must be a non-empty string`);
+    }
+    if (f.deltaMagnitude !== undefined && (!isNum(f.deltaMagnitude) || f.deltaMagnitude < 0)) {
+      return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, `frames[${i}].deltaMagnitude must be a non-negative finite number`);
+    }
+    const hasEvidence = (typeof f.poseHash === 'string' && f.poseHash.length > 0) || (isNum(f.deltaMagnitude) && f.deltaMagnitude >= 0);
     if (!hasEvidence) return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, `frames[${i}] lacks poseHash/deltaMagnitude evidence`);
-    const still = (f.poseHash !== undefined && f.poseHash === p.poseHash) || (isNum(f.deltaMagnitude) && f.deltaMagnitude <= EPS);
-    if (still) { hold++; maxHold = Math.max(maxHold, hold); if (hold === 1) flagged.push(f.timestamp_s ?? i); }
-    else { hold = 0; changed++; }
+    if (i > 0) {
+      const p = frames[i - 1];
+      const still = (f.poseHash !== undefined && f.poseHash === p.poseHash) || (isNum(f.deltaMagnitude) && f.deltaMagnitude <= EPS);
+      if (still) { hold++; maxHold = Math.max(maxHold, hold); if (hold === 1) flagged.push(f.timestamp_s ?? i); }
+      else { hold = 0; changed++; }
+    }
     if (isNum(f.screenJumpPx) && f.screenJumpPx > maxProjectedLeapPx) {
       return fail('E_PROJECTED_LEAP', 'projected single-frame leap detected',
         { flagged_timestamps_s: [f.timestamp_s ?? i], screen_jump_px: f.screenJumpPx, max_hold_frames: maxHold });
@@ -122,13 +136,16 @@ export function compareTracks(input) {
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const RES_RE = /^\d+x\d+$/;
 // 与 schema additionalProperties: false 100% 对齐的白名单键表
+const RANGE_KINDS = ['contiguous_av', 'source_cadence_native_frames', 'audio_only'];
+const VISUAL_SWEEP_KEYS = ['cadence_mismatch', 'foot_sliding', 'hand_key_contact_and_rig'];
 const ALLOWED_KEYS = {
   '': ['schema_version', 'shot_or_film_id', 'exact_export', 'reviewer_integrity', 'stage_a_audio_triage', 'stage_b_dynamic_sweeps', 'approved_shot_protection', 'dimension_verdicts', 'strongest_objection', 'final_verdict'],
   exact_export: ['file_path', 'sha256', 'fps', 'duration_s', 'resolution', 'audio_streams', 'lufs_integrated', 'true_peak_dbtp', 'inspected_ranges'],
   inspected_range: ['start_s', 'end_s', 'kind'], reviewer_integrity: ['model_id', 'reading_mode', 'video_received', 'audio_received', 'silent_downgrade', 'tooling_gaps'],
   stage_a_audio_triage: ['performed_picture_hidden', 'first_impression_summary', 'suspect_windows'], stage_b_dynamic_sweeps: ['cadence_mismatch', 'foot_sliding', 'hand_key_contact_and_rig', 'audio_visual_sync'],
   dimension_verdicts: ['story', 'photography', 'performance', 'sound', 'exact_export'], suspect_window: ['start_s', 'end_s', 'kind', 'reason', 'note'],
-  sweep: ['status', 'evidence', 'max_bone_drift_pct', 'flagged_timestamps_s'],
+  sweep: ['status', 'evidence', 'flagged_timestamps_s'],
+  rig_sweep: ['status', 'evidence', 'max_bone_drift_pct', 'flagged_timestamps_s'],
   approved_shot_protection: ['prior_snapshot_saved', 'adjoining_joins_checked', 'neighbor_approved_shots_checked', 'owner_preserved_qualities', 'track_regression_detected'], preserved_quality: ['quality', 'preserved'],
   dimension: ['verdict'],
   objection: ['timestamp_s', 'dimension', 'severity', 'description'],
@@ -148,7 +165,7 @@ export function validateAvReviewGateReport(report, opts = {}) {
   if (req(isObj(ex), 'exact_export required')) {
     checkKeys(ex, 'exact_export', 'exact_export.');
     req(typeof ex.file_path === 'string' && ex.file_path.length > 0, 'exact_export.file_path required');
-    req(SHA256_RE.test(ex.sha256), 'exact_export.sha256 must be 64 lowercase hex');
+    req(typeof ex.sha256 === 'string' && SHA256_RE.test(ex.sha256), 'exact_export.sha256 must be 64 lowercase hex');
     req(isNum(ex.fps) && ex.fps > 0, 'exact_export.fps > 0');
     req(isNum(ex.duration_s) && ex.duration_s > 0, 'exact_export.duration_s > 0');
     req(typeof ex.resolution === 'string' && RES_RE.test(ex.resolution), 'exact_export.resolution must match ^\\d+x\\d+$');
@@ -156,8 +173,11 @@ export function validateAvReviewGateReport(report, opts = {}) {
     req(ex.true_peak_dbtp === null || isNum(ex.true_peak_dbtp), 'exact_export.true_peak_dbtp must be number or null');
     req(Array.isArray(ex.inspected_ranges) && ex.inspected_ranges.length > 0, 'exact_export.inspected_ranges must be non-empty');
     if (Array.isArray(ex.inspected_ranges)) for (const [i, g] of ex.inspected_ranges.entries()) {
-      if (!req(isObj(g) && isNum(g.start_s) && isNum(g.end_s) && g.end_s > g.start_s, `inspected_ranges[${i}] invalid`)) continue;
+      if (!req(isObj(g), `inspected_ranges[${i}] must be an object`)) continue;
       checkKeys(g, 'inspected_range', `inspected_ranges[${i}].`);
+      req(isNum(g.start_s) && g.start_s >= 0 && isNum(g.end_s) && g.end_s > g.start_s, `inspected_ranges[${i}] start_s/end_s invalid`);
+      if (isNum(ex.duration_s) && ex.duration_s > 0 && isNum(g.end_s)) req(g.end_s <= ex.duration_s + 1e-6, `inspected_ranges[${i}].end_s exceeds duration_s`);
+      req(RANGE_KINDS.includes(g.kind), `inspected_ranges[${i}].kind invalid`);
     }
   }
   const ri = r.reviewer_integrity;
@@ -165,13 +185,21 @@ export function validateAvReviewGateReport(report, opts = {}) {
     checkKeys(ri, 'reviewer_integrity', 'reviewer_integrity.');
     req(typeof ri.model_id === 'string' && ri.model_id.length > 0, 'reviewer_integrity.model_id required');
     req(ri.reading_mode === 'cold' || ri.reading_mode === 'informed', 'reading_mode must be cold|informed');
-    req(typeof ri.video_received === 'boolean' && typeof ri.audio_received === 'boolean' && Array.isArray(ri.tooling_gaps), 'reviewer_integrity booleans/tooling_gaps invalid');
+    req(typeof ri.video_received === 'boolean' && typeof ri.audio_received === 'boolean', 'reviewer_integrity booleans invalid');
+    req(Array.isArray(ri.tooling_gaps) && ri.tooling_gaps.every(s => typeof s === 'string' && s.length > 0), 'reviewer_integrity.tooling_gaps must be an array of non-empty strings');
   }
   const sa = r.stage_a_audio_triage;
   if (req(isObj(sa), 'stage_a_audio_triage required')) {
     checkKeys(sa, 'stage_a_audio_triage', 'stage_a_audio_triage.');
     req(typeof sa.performed_picture_hidden === 'boolean' && typeof sa.first_impression_summary === 'string' && Array.isArray(sa.suspect_windows), 'stage_a_audio_triage fields invalid');
-    if (Array.isArray(sa.suspect_windows)) for (const [i, w] of sa.suspect_windows.entries()) if (isObj(w)) checkKeys(w, 'suspect_window', `suspect_windows[${i}].`);
+    if (Array.isArray(sa.suspect_windows)) for (const [i, w] of sa.suspect_windows.entries()) {
+      if (!req(isObj(w), `suspect_windows[${i}] must be an object`)) continue;
+      checkKeys(w, 'suspect_window', `suspect_windows[${i}].`);
+      req(isNum(w.start_s) && w.start_s >= 0 && isNum(w.end_s) && w.end_s > w.start_s, `suspect_windows[${i}] start_s/end_s invalid`);
+      req(typeof w.reason === 'string' && w.reason.length > 0, `suspect_windows[${i}].reason required`);
+      if (w.kind !== undefined) req(typeof w.kind === 'string' && w.kind.length > 0, `suspect_windows[${i}].kind invalid`);
+      if (w.note !== undefined) req(typeof w.note === 'string', `suspect_windows[${i}].note invalid`);
+    }
   }
   const dyn = r.stage_b_dynamic_sweeps;
   const DYN_KEYS = ['cadence_mismatch', 'foot_sliding', 'hand_key_contact_and_rig', 'audio_visual_sync'];
@@ -180,17 +208,24 @@ export function validateAvReviewGateReport(report, opts = {}) {
     for (const k of DYN_KEYS) {
       const d = dyn[k];
       if (!req(isObj(d), `stage_b_dynamic_sweeps.${k} required`)) continue;
-      checkKeys(d, 'sweep', `stage_b_dynamic_sweeps.${k}.`);
+      checkKeys(d, k === 'hand_key_contact_and_rig' ? 'rig_sweep' : 'sweep', `stage_b_dynamic_sweeps.${k}.`);
       req(['PASS', 'FAIL', 'N/A', 'UNVERIFIED'].includes(d.status) && typeof d.evidence === 'string', `${k}.status/evidence invalid`);
+      if (d.flagged_timestamps_s !== undefined) {
+        req(Array.isArray(d.flagged_timestamps_s) && d.flagged_timestamps_s.every(t => isNum(t) && t >= 0), `stage_b_dynamic_sweeps.${k}.flagged_timestamps_s must be array of finite numbers >= 0`);
+      }
+      if (k === 'hand_key_contact_and_rig' && d.max_bone_drift_pct !== undefined) {
+        req(isNum(d.max_bone_drift_pct) && d.max_bone_drift_pct >= 0, 'stage_b hand_key_contact_and_rig.max_bone_drift_pct must be a finite number >= 0');
+      }
     }
   }
   const asp = r.approved_shot_protection;
   if (req(isObj(asp), 'approved_shot_protection required')) {
     checkKeys(asp, 'approved_shot_protection', 'approved_shot_protection.');
     req(typeof asp.prior_snapshot_saved === 'boolean' && typeof asp.adjoining_joins_checked === 'boolean' && typeof asp.track_regression_detected === 'boolean', 'approved_shot_protection booleans invalid');
-    req(Array.isArray(asp.neighbor_approved_shots_checked) && Array.isArray(asp.owner_preserved_qualities), 'neighbor/owner arrays required');
+    req(Array.isArray(asp.neighbor_approved_shots_checked) && asp.neighbor_approved_shots_checked.every(s => typeof s === 'string' && s.length > 0), 'neighbor_approved_shots_checked must be an array of non-empty strings');
+    req(Array.isArray(asp.owner_preserved_qualities), 'owner_preserved_qualities array required');
     if (Array.isArray(asp.owner_preserved_qualities)) for (const [i, q] of asp.owner_preserved_qualities.entries()) {
-      if (!req(isObj(q) && typeof q.quality === 'string' && typeof q.preserved === 'boolean', `owner_preserved_qualities[${i}] invalid`)) continue;
+      if (!req(isObj(q) && typeof q.quality === 'string' && q.quality.length > 0 && typeof q.preserved === 'boolean', `owner_preserved_qualities[${i}] invalid`)) continue;
       checkKeys(q, 'preserved_quality', `owner_preserved_qualities[${i}].`);
     }
   }
@@ -202,12 +237,12 @@ export function validateAvReviewGateReport(report, opts = {}) {
     for (const k of DIM_KEYS) if (isObj(dv[k])) { checkKeys(dv[k], 'dimension', `dimension_verdicts.${k}.`); req(typeof dv[k].verdict === 'string' && dv[k].verdict.length > 0, `${k}.verdict required`); }
   }
   const so = r.strongest_objection;
-  req(so === null || (isObj(so) && isNum(so.timestamp_s) && typeof so.dimension === 'string' && ['P0', 'P1', 'P2'].includes(so.severity) && typeof so.description === 'string'), 'strongest_objection invalid');
+  req(so === null || (isObj(so) && isNum(so.timestamp_s) && so.timestamp_s >= 0 && typeof so.dimension === 'string' && so.dimension.length > 0 && ['P0', 'P1', 'P2'].includes(so.severity) && typeof so.description === 'string' && so.description.length > 0), 'strongest_objection invalid');
   if (isObj(so)) checkKeys(so, 'objection', 'strongest_objection.');
   req(['KEEP', 'REVISE', 'RETHINK', 'UNVERIFIED'].includes(r.final_verdict), 'final_verdict invalid');
   // 语义 Fail-Closed 铁律（KEEP-only 阈值）
   if (ri && ri.silent_downgrade !== false) errors.push('silent_downgrade must be false');
-  if (keep && ri && (ri.video_received !== true || (ex?.audio_streams > 0 && ri.audio_received !== true) || ri.tooling_gaps.length > 0)) {
+  if (keep && ri && (ri.video_received !== true || (ex?.audio_streams > 0 && ri.audio_received !== true) || (Array.isArray(ri.tooling_gaps) && ri.tooling_gaps.length > 0))) {
     errors.push('KEEP forbidden with missing modality or tooling gaps (must be UNVERIFIED)');
   }
   if (keep && ex?.inspected_ranges?.length) {
@@ -216,20 +251,17 @@ export function validateAvReviewGateReport(report, opts = {}) {
   }
   if (keep && dyn) {
     for (const k of DYN_KEYS) if (dyn[k] && (dyn[k].status === 'FAIL' || dyn[k].status === 'UNVERIFIED')) errors.push(`KEEP forbidden: stage_b ${k} is ${dyn[k].status}`);
-    if (!DYN_KEYS.map(k => dyn[k]?.status).includes('PASS')) errors.push('KEEP forbidden: stage_b_dynamic_sweeps all N/A');
-    if (ex?.audio_streams > 0) {
-      if (dyn.audio_visual_sync?.status === 'N/A') errors.push('KEEP forbidden: audio_visual_sync N/A with audio_streams > 0');
-      if (!['cadence_mismatch', 'foot_sliding', 'hand_key_contact_and_rig'].some(k => dyn[k]?.status === 'PASS')) errors.push('KEEP forbidden: no dynamic visual sweep PASS');
+    if (!VISUAL_SWEEP_KEYS.some(k => dyn[k]?.status === 'PASS')) errors.push('KEEP forbidden: at least one visual dynamic sweep must be PASS');
+    if (ex?.audio_streams > 0 && dyn.audio_visual_sync?.status !== 'PASS') {
+      errors.push('KEEP forbidden: audio_visual_sync must be PASS when audio_streams > 0');
     }
     const rig = dyn.hand_key_contact_and_rig;
-    if (rig && rig.max_bone_drift_pct !== null && rig.max_bone_drift_pct !== undefined) {
-      // 类型 Fail-Closed：字符串/布尔/NaN/负数一律必红，与 schema type:["number","null"] 对齐
-      if (!isNum(rig.max_bone_drift_pct) || rig.max_bone_drift_pct < 0) errors.push('stage_b hand_key_contact_and_rig.max_bone_drift_pct must be a finite number >= 0');
-      else if (rig.max_bone_drift_pct > 1.0) errors.push('KEEP forbidden: max_bone_drift_pct > 1.0');
+    if (rig && isNum(rig.max_bone_drift_pct) && rig.max_bone_drift_pct > 1.0) {
+      errors.push('KEEP forbidden: max_bone_drift_pct > 1.0');
     }
   }
   if (keep && ex?.audio_streams > 0 && !(isNum(ex.true_peak_dbtp) && ex.true_peak_dbtp <= -1.0)) errors.push('KEEP forbidden: true_peak_dbtp must be a finite number <= -1.0 when audio_streams > 0');
-  if (keep && asp && (asp.prior_snapshot_saved !== true || asp.adjoining_joins_checked !== true || asp.track_regression_detected !== false || !asp.owner_preserved_qualities.every(q => q.preserved))) {
+  if (keep && asp && (asp.prior_snapshot_saved !== true || asp.adjoining_joins_checked !== true || asp.track_regression_detected !== false || !Array.isArray(asp.owner_preserved_qualities) || !asp.owner_preserved_qualities.every(q => q?.preserved === true))) {
     errors.push('KEEP forbidden: approved-shot protection incomplete');
   }
   if (keep && so && (so.severity === 'P0' || so.severity === 'P1')) errors.push('KEEP forbidden: strongest_objection P0/P1');
@@ -241,29 +273,58 @@ export function validateAvReviewGateReport(report, opts = {}) {
 }
 // ---- 独立 CLI ----
 const readJson = (p) => JSON.parse(p === '-' ? readFileSync(0, 'utf8') : readFileSync(p, 'utf8'));
+const cliErr = (code, message) => { const e = new Error(message); e.code = code; return e; };
+const VALIDATE_REPORT_FLAGS = new Map([
+  ['--expected-sha256', 'expectedExportSha256'],
+  ['--expected-shot-id', 'expectedShotId'],
+]);
+function parseCliArgs(rest, allowedFlags) {
+  const opts = {};
+  const pos = [];
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (a.startsWith('-') && a !== '-') {
+      const eq = a.indexOf('=');
+      const flag = eq === -1 ? a : a.slice(0, eq);
+      if (!allowedFlags.has(flag)) throw cliErr(MOTION_AV_GATE_EXIT_CODES.E_UNKNOWN_FLAG, `unknown flag: ${flag}`);
+      let val;
+      if (eq !== -1) {
+        val = a.slice(eq + 1);
+      } else {
+        const next = rest[i + 1];
+        if (typeof next !== 'string' || (next.startsWith('-') && next !== '-')) {
+          throw cliErr(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, `flag ${flag} requires a non-empty value`);
+        }
+        val = next;
+        i++;
+      }
+      if (val.length === 0) throw cliErr(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, `flag ${flag} requires a non-empty value`);
+      const optKey = allowedFlags.get(flag);
+      if (Object.hasOwn(opts, optKey)) throw cliErr(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, `duplicate flag: ${flag}`);
+      opts[optKey] = val;
+    } else {
+      pos.push(a);
+    }
+  }
+  if (pos.length > 1) throw cliErr(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, `unexpected extra positional argument: ${pos[1]}`);
+  return { inputPath: pos[0] ?? '-', opts };
+}
 export function runCli(argv) {
   const [cmd, ...rest] = argv;
   try {
-    if (cmd === 'cadence') { const r = detectCadenceMismatch(readJson(rest[0] ?? '-')); console.log(JSON.stringify(r, null, 2)); return r.status === 'PASS' ? 0 : 1; }
-    if (cmd === 'bones') { const r = detectRigidBoneDrift(readJson(rest[0] ?? '-')); console.log(JSON.stringify(r, null, 2)); return r.status === 'PASS' ? 0 : 1; }
-    if (cmd === 'compare-tracks') { const r = compareTracks(readJson(rest[0] ?? '-')); console.log(JSON.stringify(r, null, 2)); return r.status === 'PASS' ? 0 : 1; }
+    if (cmd === 'cadence') { const { inputPath } = parseCliArgs(rest, new Map()); const r = detectCadenceMismatch(readJson(inputPath)); console.log(JSON.stringify(r, null, 2)); return r.status === 'PASS' ? 0 : 1; }
+    if (cmd === 'bones') { const { inputPath } = parseCliArgs(rest, new Map()); const r = detectRigidBoneDrift(readJson(inputPath)); console.log(JSON.stringify(r, null, 2)); return r.status === 'PASS' ? 0 : 1; }
+    if (cmd === 'compare-tracks') { const { inputPath } = parseCliArgs(rest, new Map()); const r = compareTracks(readJson(inputPath)); console.log(JSON.stringify(r, null, 2)); return r.status === 'PASS' ? 0 : 1; }
     if (cmd === 'validate-report') {
-      const opts = {};
-      for (const [i, a] of rest.entries()) {
-        // 一旦出现 --expected-sha256/--expected-shot-id（含缺值/空串/紧跟 flag）一律按空值严格校验，绝不静默跳过
-        if (a === '--expected-sha256' || a === '--expected-shot-id') {
-          const v = rest[i + 1];
-          opts[a === '--expected-sha256' ? 'expectedExportSha256' : 'expectedShotId'] = typeof v === 'string' && v !== '' && !v.startsWith('--') ? v : '';
-        }
-      }
-      const r = validateAvReviewGateReport(readJson(rest[0] ?? '-'), opts);
+      const { inputPath, opts } = parseCliArgs(rest, VALIDATE_REPORT_FLAGS);
+      const r = validateAvReviewGateReport(readJson(inputPath), opts);
       console.log(JSON.stringify(r, null, 2));
       return r.valid ? 0 : 1;
     }
     console.error('usage: motion-av-gate.mjs <cadence|bones|compare-tracks|validate-report> <json-file|->');
     return 2;
   } catch (e) {
-    console.error(JSON.stringify({ status: 'FAIL', error_code: 'E_INVALID_INPUT', message: String(e.message ?? e) }));
+    console.error(JSON.stringify({ status: 'FAIL', error_code: e.code ?? MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, message: String(e.message ?? e) }));
     return 1;
   }
 }

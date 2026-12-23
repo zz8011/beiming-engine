@@ -41,7 +41,7 @@
             "required": ["start_s", "end_s", "kind"],
             "properties": {
               "start_s": { "type": "number", "minimum": 0 },
-              "end_s": { "type": "number" },
+              "end_s": { "type": "number", "exclusiveMinimum": 0 },
               "kind": { "enum": ["contiguous_av", "source_cadence_native_frames", "audio_only"] }
             }
           }
@@ -58,7 +58,7 @@
         "video_received": { "type": "boolean" },
         "audio_received": { "type": "boolean" },
         "silent_downgrade": { "const": false },
-        "tooling_gaps": { "type": "array", "items": { "type": "string" } }
+        "tooling_gaps": { "type": "array", "items": { "type": "string", "minLength": 1 } }
       }
     },
     "stage_a_audio_triage": {
@@ -68,7 +68,21 @@
       "properties": {
         "performed_picture_hidden": { "type": "boolean" },
         "first_impression_summary": { "type": "string" },
-        "suspect_windows": { "type": "array", "items": { "type": "object" } }
+        "suspect_windows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["start_s", "end_s", "reason"],
+            "properties": {
+              "start_s": { "type": "number", "minimum": 0 },
+              "end_s": { "type": "number", "exclusiveMinimum": 0 },
+              "kind": { "type": "string", "minLength": 1 },
+              "reason": { "type": "string", "minLength": 1 },
+              "note": { "type": "string" }
+            }
+          }
+        }
       }
     },
     "stage_b_dynamic_sweeps": {
@@ -78,7 +92,7 @@
       "properties": {
         "cadence_mismatch": { "$ref": "#/$defs/sweep" },
         "foot_sliding": { "$ref": "#/$defs/sweep" },
-        "hand_key_contact_and_rig": { "$ref": "#/$defs/sweep" },
+        "hand_key_contact_and_rig": { "$ref": "#/$defs/rig_sweep" },
         "audio_visual_sync": { "$ref": "#/$defs/sweep" }
       }
     },
@@ -89,7 +103,7 @@
       "properties": {
         "prior_snapshot_saved": { "type": "boolean" },
         "adjoining_joins_checked": { "type": "boolean" },
-        "neighbor_approved_shots_checked": { "type": "array", "items": { "type": "string" } },
+        "neighbor_approved_shots_checked": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "owner_preserved_qualities": {
           "type": "array",
           "items": {
@@ -97,7 +111,7 @@
             "additionalProperties": false,
             "required": ["quality", "preserved"],
             "properties": {
-              "quality": { "type": "string" },
+              "quality": { "type": "string", "minLength": 1 },
               "preserved": { "type": "boolean" }
             }
           }
@@ -122,10 +136,10 @@
       "additionalProperties": false,
       "required": ["timestamp_s", "dimension", "severity", "description"],
       "properties": {
-        "timestamp_s": { "type": "number" },
-        "dimension": { "type": "string" },
+        "timestamp_s": { "type": "number", "minimum": 0 },
+        "dimension": { "type": "string", "minLength": 1 },
         "severity": { "enum": ["P0", "P1", "P2"] },
-        "description": { "type": "string" }
+        "description": { "type": "string", "minLength": 1 }
       }
     },
     "final_verdict": { "enum": ["KEEP", "REVISE", "RETHINK", "UNVERIFIED"] }
@@ -135,12 +149,26 @@
       "if": { "properties": { "final_verdict": { "const": "KEEP" } }, "required": ["final_verdict"] },
       "then": {
         "properties": {
+          "reviewer_integrity": {
+            "properties": {
+              "video_received": { "const": true },
+              "tooling_gaps": { "maxItems": 0 }
+            },
+            "required": ["video_received", "tooling_gaps"]
+          },
           "exact_export": {
-            "if": { "properties": { "audio_streams": { "minimum": 1 } }, "required": ["audio_streams"] },
-            "then": {
-              "properties": { "true_peak_dbtp": { "type": "number", "maximum": -1.0 } },
-              "required": ["true_peak_dbtp"]
-            }
+            "properties": {
+              "inspected_ranges": {
+                "contains": {
+                  "type": "object",
+                  "required": ["kind"],
+                  "properties": {
+                    "kind": { "enum": ["contiguous_av", "source_cadence_native_frames"] }
+                  }
+                }
+              }
+            },
+            "required": ["inspected_ranges"]
           },
           "stage_b_dynamic_sweeps": {
             "properties": {
@@ -149,7 +177,7 @@
               "hand_key_contact_and_rig": {
                 "properties": {
                   "status": { "enum": ["PASS", "N/A"] },
-                  "max_bone_drift_pct": { "type": ["number", "null"], "maximum": 1.0 }
+                  "max_bone_drift_pct": { "type": "number", "minimum": 0, "maximum": 1.0 }
                 }
               },
               "audio_visual_sync": { "properties": { "status": { "enum": ["PASS", "N/A"] } } }
@@ -157,8 +185,7 @@
             "anyOf": [
               { "properties": { "cadence_mismatch": { "properties": { "status": { "const": "PASS" } }, "required": ["status"] } }, "required": ["cadence_mismatch"] },
               { "properties": { "foot_sliding": { "properties": { "status": { "const": "PASS" } }, "required": ["status"] } }, "required": ["foot_sliding"] },
-              { "properties": { "hand_key_contact_and_rig": { "properties": { "status": { "const": "PASS" } }, "required": ["status"] } }, "required": ["hand_key_contact_and_rig"] },
-              { "properties": { "audio_visual_sync": { "properties": { "status": { "const": "PASS" } }, "required": ["status"] } }, "required": ["audio_visual_sync"] }
+              { "properties": { "hand_key_contact_and_rig": { "properties": { "status": { "const": "PASS" } }, "required": ["status"] } }, "required": ["hand_key_contact_and_rig"] }
             ]
           },
           "approved_shot_protection": {
@@ -172,6 +199,21 @@
                 }
               }
             }
+          },
+          "dimension_verdicts": {
+            "properties": {
+              "story": { "properties": { "verdict": { "const": "PASS" } }, "required": ["verdict"] },
+              "photography": { "properties": { "verdict": { "const": "PASS" } }, "required": ["verdict"] },
+              "performance": { "properties": { "verdict": { "const": "PASS" } }, "required": ["verdict"] },
+              "sound": { "properties": { "verdict": { "const": "PASS" } }, "required": ["verdict"] },
+              "exact_export": { "properties": { "verdict": { "const": "PASS" } }, "required": ["verdict"] }
+            }
+          },
+          "strongest_objection": {
+            "anyOf": [
+              { "type": "null" },
+              { "type": "object", "required": ["severity"], "properties": { "severity": { "const": "P2" } } }
+            ]
           }
         },
         "if": {
@@ -180,8 +222,17 @@
         },
         "then": {
           "properties": {
+            "reviewer_integrity": {
+              "properties": { "audio_received": { "const": true } },
+              "required": ["audio_received"]
+            },
+            "exact_export": {
+              "properties": { "true_peak_dbtp": { "type": "number", "maximum": -1.0 } },
+              "required": ["true_peak_dbtp"]
+            },
             "stage_b_dynamic_sweeps": {
-              "properties": { "audio_visual_sync": { "properties": { "status": { "const": "PASS" } }, "required": ["status"] } }
+              "properties": { "audio_visual_sync": { "properties": { "status": { "const": "PASS" } }, "required": ["status"] } },
+              "required": ["audio_visual_sync"]
             }
           }
         }
@@ -196,8 +247,18 @@
       "properties": {
         "status": { "enum": ["PASS", "FAIL", "N/A", "UNVERIFIED"] },
         "evidence": { "type": "string" },
-        "max_bone_drift_pct": { "type": ["number", "null"] },
-        "flagged_timestamps_s": { "type": "array", "items": { "type": "number" } }
+        "flagged_timestamps_s": { "type": "array", "items": { "type": "number", "minimum": 0 } }
+      }
+    },
+    "rig_sweep": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "evidence"],
+      "properties": {
+        "status": { "enum": ["PASS", "FAIL", "N/A", "UNVERIFIED"] },
+        "evidence": { "type": "string" },
+        "max_bone_drift_pct": { "type": "number", "minimum": 0 },
+        "flagged_timestamps_s": { "type": "array", "items": { "type": "number", "minimum": 0 } }
       }
     },
     "dimension": {
@@ -205,7 +266,7 @@
       "additionalProperties": false,
       "required": ["verdict"],
       "properties": {
-        "verdict": { "type": "string" }
+        "verdict": { "type": "string", "minLength": 1 }
       }
     }
   }
