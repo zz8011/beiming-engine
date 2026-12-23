@@ -221,7 +221,7 @@ export async function loadDeclaredTracks(plan, opts) {
   // 超长 WAV 必须在这里截断到片内，绝不做整条母带后再裁——否则片外尾音参与响度归一化，
   // 交付段实测会偏离目标 LUFS（Codex：2s 计划 + 4s 前弱后强 WAV 母带后交付段 -33.66 LUFS）。
   const hasDeclaredLimit = plan.audioPlan?.totalSamples !== undefined && plan.audioPlan?.totalSamples !== null;
-  let limit = null;
+  let limit;
   if (hasDeclaredLimit) {
     limit = Number(plan.audioPlan.totalSamples);
     if (!Number.isSafeInteger(limit) || limit < 0) {
