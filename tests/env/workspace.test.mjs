@@ -2,6 +2,7 @@
 //   首次放入引擎文件、重名就一个都不写、升级换文件但不碰 films/、改过的引擎文件另存、缺了的补回、标记坏了能救回来、装的更旧就拒绝、依赖用链接连上、运行记录里写引擎版本。
 //   node --test tests/env/workspace.test.mjs
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -101,6 +102,8 @@ test('依赖用目录链接连上：安装位置变了就改指过去；使用�
   assert.equal(linkDependencies(home, pkg).changed, true);
   assert.equal(JSON.parse(read(home, 'node_modules/three/package.json')).name, 'three');
   assert.equal(linkDependencies(home, pkg).changed, false);
+  // 目录联接（0xa0000003）普通账号就能建，换成符号链接要管理员权限；流水线的账号是管理员，不查类型看不出来
+  if (process.platform === 'win32') assert.match(spawnSync('fsutil', ['reparsepoint', 'query', path.join(home, 'node_modules')], { encoding: 'utf8' }).stdout, /0xa0000003/i);
   const moved = fakePackage(base, '1.0.1');
   fs.rmSync(path.join(pkg, '..', '..'), { recursive: true });
   assert.equal(linkDependencies(home, moved).changed, true, '原来的安装位置没了，链接改指新的');
