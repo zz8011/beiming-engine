@@ -1,6 +1,8 @@
 {
   "$comment": "发行包「另外要带上的路径」：tools/pack-files.mjs 沿静态 import 算不到的文件（按字符串拼路径读的数据、起子进程指向的脚本、给 agent 工具读的清单）。每条 path 是 git ls-files 的路径写法（可带 *），why 写为什么要带；.js/.mjs 会接着沿 import 往下算。",
   "extra": [
+    { "path": "beiming/api/fullfilm.mjs", "why": "v2.2.0 公开入口 beiming-engine-server/fullfilm（package.json exports 指向，外部整片渲染编程契约）" },
+    { "path": "beiming/host/page/page-host.mjs", "why": "v2.2.0 公开入口 beiming-engine-server/page-host（package.json exports 指向，可注入 beiming-page 宿主契约）" },
     { "path": "tools/env/spec.json", "why": "beiming doctor 运行时按路径读的环境要求（tools/env/lib/checks.mjs 的 loadSpec）" },
     { "path": "core/api/workbench/*", "why": "mcp connect 起的常驻进程按目录提供工作台网页（core/api/server.mjs 的 DEFAULT_WORKBENCH_DIR）" },
     { "path": "core/backends/blender-worker.mjs", "why": "Blender 后端起子进程跑的脚本（core/backends/blender.mjs 的 BLENDER_WORKER_PATH）" },

@@ -1,0 +1,183 @@
+// V3-C5 v2.2.0 公开契约验收：纯 npm 整片渲染入口 + 可注入 beiming-page 宿主适配器 + npm pack 隔离验证。
+// 正样本分母 4：① tarball 隔离内经公开入口跑通整片闭环；② 多镜 FilmIR 确定性 manifest/帧；③ pageHost 注入真实被调用；④ 默认无 pageHost 回退不炸。
+// 负样本分母 7：非法 pageHost×4、缺镜头、路径穿越、损坏 IR、中途取消（含残留校验）。
+// SPDX-License-Identifier: MIT
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { renderFullFilm, validateRenderBackendAdapter, FullFilmError } from '../../beiming/api/fullfilm.mjs';
+import { validatePageHost, launchPageHost, PageHostError } from '../../beiming/host/page/page-host.mjs';
+import { startSource } from '../../beiming/host/page/host.mjs';
+
+const REPO = resolve(fileURLToPath(new URL('.', import.meta.url)), '..', '..');
+const tmp = () => mkdtemp(join(tmpdir(), 'v220-fullfilm-'));
+
+const twoShotIr = {
+  irVersion: '1.0', id: 'v220-accept', seed: 7,
+  output: { size: [64, 36], fps: '24/1', frames: 6 },
+  shots: [
+    { id: 'intro', in: 0, out: 2, backend: 'page', module: 'intro.mjs', colorRef: 'srgb' },
+    { id: 'outro', in: 2, out: 6, backend: 'page', module: 'outro.mjs', colorRef: 'srgb' },
+  ],
+};
+
+// 确定性 mock 后端：每帧产出由 (shotId, f) 决定的纯数据，不含任何环境随机性
+const mockBackend = () => {
+  const opened = [];
+  return {
+    opened,
+    async open(shot) {
+      opened.push(shot.id);
+      return {
+        async render(f) { return { pixels: [shot.id.length, f] }; },
+        async close() {},
+      };
+    },
+  };
+};
+
+test('负：非法 pageHost（空对象/非对象/缺 launch/launch 非函数/字符串命令钩子）fail-closed', () => {
+  const bads = [{}, null, 42, 'host', { launch: 'rm -rf /' }, { launch: {} }, { launch: () => {}, extra: 'a;curl x' }];
+  for (const bad of bads) {
+    assert.throws(() => validatePageHost(bad), (e) => e instanceof PageHostError && e.code === 'pagehost.invalid', JSON.stringify(bad));
+  }
+  assert.equal(bads.length, 7);
+});
+
+test('负：pageHost.launch 同步/异步抛错包成 pagehost.launch-failed', async () => {
+  await assert.rejects(() => launchPageHost({ launch: () => { throw new Error('sync boom'); } }), (e) => e.code === 'pagehost.launch-failed');
+  await assert.rejects(() => launchPageHost({ launch: async () => { throw new Error('async boom'); } }), (e) => e.code === 'pagehost.launch-failed');
+  await assert.rejects(() => launchPageHost({ launch: async () => ({}) }), (e) => e.code === 'pagehost.invalid');
+});
+
+test('负：startSource 收到非法 pageHost 在副作用前拒绝', async () => {
+  await assert.rejects(() => startSource({ pageHost: {} }), (e) => e.code === 'pagehost.invalid');
+});
+
+test('正：pageHost 注入的宿主被真实调用，stop 走宿主句柄关闭', async () => {
+  const calls = { launch: 0, close: 0 };
+  const pageHost = {
+    async launch(opts) {
+      calls.launch++;
+      assert.ok(opts && typeof opts === 'object', 'launch 收到透传 opts');
+      return { async newPage() { throw new Error('本用例不开页面'); }, async close() { calls.close++; } };
+    },
+  };
+  const source = await startSource({ cards: [], pageHost });
+  assert.equal(calls.launch, 1);
+  assert.equal(typeof source.caps, 'function');
+  await source.stop();
+  assert.equal(calls.close, 1);
+});
+
+test('正：默认未注入 pageHost 平滑回退（不传该选项即原有路径，不抛契约错）', async () => {
+  // 不启动真实浏览器：只验证 startSource 的签名回退——传非法以外的调用会在 launchBrowser 处因环境缺浏览器失败，
+  // 这里用 signal 预先中止证明代码走的是原有 env 路径而非 pageHost 分支
+  const ac = new AbortController();
+  ac.abort(new Error('pre-aborted'));
+  await assert.rejects(() => startSource({ cards: [], signal: ac.signal }), /pre-aborted/);
+});
+
+test('负：缺镜头/空镜头/损坏 IR/路径穿越/相对路径 fail-closed', async () => {
+  const dir = await tmp();
+  const backend = mockBackend();
+  const base = { irVersion: '1.0', seed: 0, output: { size: [64, 36], fps: '24/1', frames: 2 } };
+  await assert.rejects(() => renderFullFilm({ filmIR: { ...base, shots: [] }, backend, outDir: join(dir, 'a') }), (e) => e.code === 'filmir.invalid');
+  await assert.rejects(() => renderFullFilm({ filmIR: { ...base }, backend, outDir: join(dir, 'b') }), (e) => e.code === 'filmir.invalid');
+  await assert.rejects(() => renderFullFilm({
+    filmIR: { ...base, output: { ...base.output, fps: 'nope' }, shots: twoShotIr.shots.slice(0, 1) },
+    backend, outDir: join(dir, 'c'),
+  }), (e) => e.code === 'filmir.invalid');
+  await assert.rejects(() => renderFullFilm({ filmIR: twoShotIr, backend, outDir: `${dir}${dir.startsWith('/') ? '/' : ''}sub/../escape` }), (e) => e.code === 'output.invalid');
+  await assert.rejects(() => renderFullFilm({ filmIR: twoShotIr, backend, outDir: 'relative/out' }), (e) => e.code === 'output.invalid');
+  assert.ok(!existsSync(join(dir, 'escape')), '失败的渲染不得留产物');
+  assert.ok(!existsSync(join(dir, 'c.staged')), '失败渲染不得留暂存目录');
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('负：中途取消（AbortSignal）fail-closed 且无残留坏产物', async () => {
+  const dir = await tmp();
+  const outDir = join(dir, 'film');
+  const ac = new AbortController();
+  const backend = {
+    async open() {
+      return {
+        async render(f) { if (f === 1) ac.abort(); return { f }; },
+        async close() {},
+      };
+    },
+  };
+  await assert.rejects(() => renderFullFilm({ filmIR: twoShotIr, backend, outDir, signal: ac.signal }), (e) => e.name === 'AbortError' || e.code === 'ABORT_ERR');
+  assert.ok(!existsSync(outDir), '取消后不得有坏产物目录');
+  assert.ok(!existsSync(`${outDir}.staged`), '取消后不得留暂存目录');
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('正：多镜 FilmIR 整片闭环，manifest 与逐帧汇总确定', async () => {
+  const dir = await tmp();
+  const run = async (tag) => {
+    const outDir = join(dir, tag);
+    const backend = mockBackend();
+    const manifest = await renderFullFilm({ filmIR: twoShotIr, backend, outDir });
+    assert.deepEqual(backend.opened, ['intro', 'outro']);
+    assert.equal(manifest.totalFrames, 6);
+    assert.equal(manifest.shots.length, 2);
+    assert.equal(manifest.shots[0].frames.length, 2);
+    assert.equal(manifest.shots[1].frames.length, 4);
+    for (const shot of manifest.shots) for (const fr of shot.frames) assert.match(fr.sha256, /^sha256:[0-9a-f]{64}$/);
+    const onDisk = JSON.parse(await readFile(join(outDir, 'manifest.json'), 'utf8'));
+    assert.equal(onDisk.lockHash, manifest.lockHash, '落盘 manifest 与返回值一致');
+    return manifest;
+  };
+  const m1 = await run('r1'), m2 = await run('r2');
+  assert.equal(m1.lockHash, m2.lockHash, '同输入同种子两次整片渲染 lockHash 必须一致');
+  assert.deepEqual(m1.shots.map((s) => s.frames.map((f) => f.sha256)), m2.shots.map((s) => s.frames.map((f) => f.sha256)));
+  // 已存在的 outDir 拒绝覆盖
+  await assert.rejects(() => renderFullFilm({ filmIR: twoShotIr, backend: mockBackend(), outDir: join(dir, 'r1') }), (e) => e.code === 'output.exists');
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('负：backend 契约校验（非对象/缺 open/字符串命令钩子）', () => {
+  assert.throws(() => validateRenderBackendAdapter(null), (e) => e instanceof FullFilmError && e.code === 'backend.invalid');
+  assert.throws(() => validateRenderBackendAdapter({}), (e) => e.code === 'backend.invalid');
+  assert.throws(() => validateRenderBackendAdapter({ open() {}, cmd: 'a;b' }), (e) => e.code === 'backend.invalid');
+});
+
+const packFiles = () => {
+  const out = execFileSync('npm', ['pack', '--dry-run', '--json'], { cwd: REPO, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+  return JSON.parse(out)[0].files.map((f) => f.path);
+};
+
+test('正：npm pack --dry-run 公开入口 100% 落进 tarball，隔离解压可直接 import 跑整片', async () => {
+  const files = packFiles();
+  const required = [
+    'beiming/api/fullfilm.mjs', 'beiming/host/page/page-host.mjs',
+    'core/kernel/errors.mjs', 'core/kernel/film-ir.mjs', 'core/kernel/spi.mjs', 'core/kernel/time.mjs',
+    'core/foundation/redact-json.mjs',
+  ];
+  for (const r of required) assert.ok(files.includes(r), `tarball 缺公开入口文件 ${r}`);
+  // 隔离安装验证：真实 npm pack 到临时目录解压，用子进程 import 公开入口跑整片闭环
+  const dir = await tmp();
+  const packed = execFileSync('npm', ['pack', '--pack-destination', dir], { cwd: REPO, encoding: 'utf8' }).trim().split('\n').at(-1).trim();
+  execFileSync('tar', ['-xzf', join(dir, packed), '-C', dir]);
+  const script = join(dir, 'isolated.mjs');
+  await import('node:fs/promises').then((fs) => fs.writeFile(script, `
+import { renderFullFilm } from '${dir}/package/beiming/api/fullfilm.mjs';
+const ir = { irVersion: '1.0', seed: 1, output: { size: [32, 18], fps: '24/1', frames: 2 },
+  shots: [{ id: 's', in: 0, out: 2, backend: 'page', module: 's.mjs', colorRef: 'srgb' }] };
+const backend = { async open() { return { async render(f) { return { f }; }, async close() {} }; } };
+const m = await renderFullFilm({ filmIR: ir, backend, outDir: process.argv[2] });
+if (m.totalFrames !== 2 || m.shots.length !== 1) throw new Error('manifest 结构不符');
+console.log('ISOLATED_OK ' + m.lockHash);
+`));
+  const outDir = join(dir, 'out');
+  const res = execFileSync(process.execPath, [script, outDir], { encoding: 'utf8' });
+  assert.match(res, /ISOLATED_OK sha256:[0-9a-f]{64}/);
+  assert.ok(existsSync(join(outDir, 'manifest.json')));
+  await rm(dir, { recursive: true, force: true });
+});
