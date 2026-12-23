@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { CoreError, plainRecord } from '../kernel/errors.mjs';
+import { frameToSampleIndex } from '../kernel/time.mjs';
 import { createRenderBackendRegistry, validateFramePacket } from '../kernel/spi.mjs';
 import { openRawVideoMux } from '../comp/stream-mux.mjs';
 import { topLevelBoxesFile } from '../comp/faststart.mjs';
@@ -222,6 +223,16 @@ export async function loadDeclaredTracks(plan, opts) {
     throw invalid('audioPlan.totalSamples 必须是非负安全整数', '/audioPlan/totalSamples', plan.audioPlan.totalSamples);
   }
   let maxSamples = hasLimit ? limit : 0;
+  if (!hasLimit) {
+    // 契约缺 totalSamples 时按片长（plan.output.frames/fps）推导目标采样数：短音轨补静音、超长音轨裁剪，
+    // 杜绝下游 -shortest 静默截断视频后谎报 ok:true。
+    try {
+      const target = frameToSampleIndex(plan.output.frames, plan.output.fps, targetSampleRate);
+      maxSamples = Math.max(maxSamples, target);
+    } catch {
+      throw invalid('plan.output.frames/fps 无法推导音轨目标采样数，请在 audioPlan 声明 totalSamples', '/audioPlan/totalSamples', undefined);
+    }
+  }
   for (let i = 0; i < tracks.length; i++) {
     const track = tracks[i];
     const at = `/audio/tracks/${i}/path`;

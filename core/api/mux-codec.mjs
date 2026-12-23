@@ -15,8 +15,7 @@ export function probeFfmpegEncoders(bin) {
   const info = {
     available: ok,
     h264: /^\s*V\S+\s+libx264\b/m.test(text) ? 'libx264'
-      : /^\s*V\S+\s+libopenh264\b/m.test(text) ? 'libopenh264'
-        : /^\s*V\S+\s+mpeg4\b/m.test(text) ? 'mpeg4' : null,
+      : /^\s*V\S+\s+libopenh264\b/m.test(text) ? 'libopenh264' : null,
     vp: /^\s*V\S+\s+libvpx\b/m.test(text) ? 'libvpx'
       : /^\s*V\S+\s+libvpx-vp9\b/m.test(text) ? 'libvpx-vp9' : null,
     aac: /^\s*A\S+\s+aac\b/m.test(text) ? 'aac'
@@ -57,7 +56,17 @@ export function encodeStereoFloatWav(audio) {
   return buf;
 }
 
-export function containerCodecArgs(ext, tempOut, encoders, audioInputPath = null, audioRate = 48000) {
+/**
+ * 计算容器封装参数。
+ * opts.colorSpace 默认 bt709：强制 scale 做 full→tv 范围 + bt709 矩阵转换并写齐 4 项 VUI 标签；
+ * opts.targetDurationSec 给定后，音轨以 apad + atrim 精确对齐目标时长，替代会静默截断视频的裸 -shortest。
+ */
+export function containerCodecArgs(ext, tempOut, encoders, audioInputPath = null, audioRate = 48000, opts = {}) {
+  const { colorSpace = 'bt709', targetDurationSec = null } = opts ?? {};
+  const audioAlign = (codecArgs) => {
+    if (targetDurationSec === null || targetDurationSec === undefined) return [...codecArgs, '-shortest'];
+    return [...codecArgs, '-af', `apad,atrim=end=${targetDurationSec}`];
+  };
   const audioInArgs = audioInputPath ? ['-f', 'wav', '-i', audioInputPath, '-map', '0:v:0', '-map', '1:a:0'] : [];
   if (ext === '.webm') {
     if (!encoders.vp) throw envMissing('ENV_FFMPEG_MISSING', 'ffmpeg 缺少 libvpx 编码器，无法封装 WebM', '/out', ext);
@@ -65,20 +74,26 @@ export function containerCodecArgs(ext, tempOut, encoders, audioInputPath = null
     if (audioInputPath) {
       if (!encoders.webmAudio) throw envMissing('ENV_FFMPEG_MISSING', 'ffmpeg 缺少 libopus/libvorbis 编码器，无法封装含音轨 WebM', '/out', ext);
       const opusRate = encoders.webmAudio === 'libopus' && !OPUS_NATIVE_RATES.has(Math.round(audioRate)) ? ['-ar', '48000'] : [];
-      audioCodec = ['-c:a', encoders.webmAudio, '-b:a', '192k', ...opusRate, '-shortest'];
+      audioCodec = audioAlign(['-c:a', encoders.webmAudio, '-b:a', '192k', ...opusRate]);
     }
     return [...audioInArgs, '-c:v', encoders.vp, '-pix_fmt', 'yuv420p', '-b:v', '1M', ...audioCodec, '-f', 'webm', '-y', tempOut];
   }
-  if (!encoders.h264) throw envMissing('ENV_FFMPEG_MISSING', 'ffmpeg 缺少可用视频编码器（libx264/mpeg4）', '/out', ext);
+  // Fail-Closed：找不到 H.264 编码器直接报错，绝不静默降级 mpeg4（VUI 与交付门全部失效）。
+  if (!encoders.h264) throw envMissing('ENV_FFMPEG_MISSING', 'ffmpeg 缺少可用 H.264 编码器（libx264/libopenh264），无法封装 ' + ext + '（不降级 mpeg4）', '/out', ext);
   let audioCodec = [];
   if (audioInputPath) {
     if (!encoders.aac) throw envMissing('ENV_FFMPEG_MISSING', 'ffmpeg 缺少 AAC 编码器，无法封装含音轨容器', '/out', ext);
-    audioCodec = ['-c:a', encoders.aac, '-b:a', '192k', '-shortest'];
+    audioCodec = audioAlign(['-c:a', encoders.aac, '-b:a', '192k']);
   }
   const format = ext === '.mkv' ? 'matroska' : ext === '.mov' ? 'mov' : 'mp4';
   const faststart = (format === 'mp4' || format === 'mov') ? ['-movflags', '+faststart'] : [];
   const tune = encoders.h264 === 'libx264' ? ['-crf', '18', '-preset', 'ultrafast'] : [];
-  return [...audioInArgs, '-c:v', encoders.h264, '-pix_fmt', 'yuv420p', ...tune, ...audioCodec, ...faststart, '-f', format, '-y', tempOut];
+  // BT.709 TV VUI Parity：像素（scale 真转换）与标签（setparams + 编码器级）一起写，缺一不可（FFmpeg 8 实测只写标签会丢 primaries/trc）。
+  const bt709 = colorSpace === 'bt709' ? [
+    '-vf', 'scale=in_range=full:out_range=tv:out_color_matrix=bt709,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
+    '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+  ] : [];
+  return [...audioInArgs, '-c:v', encoders.h264, '-pix_fmt', 'yuv420p', ...bt709, ...tune, ...audioCodec, ...faststart, '-f', format, '-y', tempOut];
 }
 
 function clampUnit(v) {

@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: MIT
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { plainRecord } from '../kernel/errors.mjs';
 import { openRawVideoMux } from '../comp/stream-mux.mjs';
 import { topLevelBoxesFile } from '../comp/faststart.mjs';
 import { atomicTempPath } from '../foundation/index.mjs';
 import { renameWithRetry } from '../foundation/atomic-fs.mjs';
-import { ffmpegPath } from '../foundation/config.mjs';
+import { ffmpegBins, ffmpegPath } from '../foundation/config.mjs';
 import { assertPlainObject, envMissing, invalid } from './errors-helper.mjs';
 import { containerCodecArgs, encodeStereoFloatWav, packetToMuxBytes, probeFfmpegEncoders } from './mux-codec.mjs';
 
@@ -124,6 +125,62 @@ export function copyChunkBytes(data) {
   throw invalid('muxFn 返回值必须是 Buffer、TypedArray、ArrayBuffer 或字符串', '/muxFn', typeof data);
 }
 
+/**
+ * 落盘产物 Post-Encode 复测（Exact Frame-Count Delivery Gate + AAC EBU R128 Verification）：
+ * - ffprobe -count_frames 实测视频流帧数必须 === plan.output.frames（防 -shortest 静默截断后谎报）；
+ * - 计划声明有音轨而容器无音轨 → Fail-Closed；有音轨时跑 ebur128 复测编码后 Integrated LUFS / True Peak，
+ *   超 plan.audioPlan.loudness/truePeak 门限即报错（绝不掩盖 AAC 编码漂移）。
+ * 返回实测报告；任何一步失败抛 code=VERIFY_DELIVERY 的错误。
+ */
+export function verifyContainerDelivery({ ffmpeg, ffprobe, filePath, plan, expectAudio }) {
+  const probe = spawnSync(ffprobe, ['-v', 'error', '-count_frames', '-show_entries', 'stream=codec_type,nb_read_frames,duration', '-of', 'json', filePath], { encoding: 'utf8', timeout: 60000, windowsHide: true });
+  if (probe.error || probe.status !== 0) {
+    throw envMissing('VERIFY_DELIVERY', '落盘产物复测需要可用 ffprobe', '/out', probe.error?.message ?? probe.stderr?.trim());
+  }
+  const streams = JSON.parse(probe.stdout || '{"streams":[]}').streams ?? [];
+  const video = streams.find((s) => s.codec_type === 'video');
+  const audio = streams.find((s) => s.codec_type === 'audio');
+  const report = { frames: video ? Number(video.nb_read_frames) : null, hasAudio: Boolean(audio) };
+  if (!video || report.frames !== plan.output.frames) {
+    throw envMissing('VERIFY_DELIVERY', `落盘视频帧数必须 === plan.output.frames=${plan.output.frames}（实测 ${report.frames}）`, '/out', filePath);
+  }
+  if (expectAudio && !audio) throw envMissing('VERIFY_DELIVERY', '计划声明有音轨但落盘容器无音轨', '/out', filePath);
+  if (!audio) return report;
+  const loud = spawnSync(ffmpeg, ['-hide_banner', '-nostdin', '-i', filePath, '-map', '0:a:0', '-vn', '-af', 'ebur128=peak=true', '-f', 'null', '-'], { encoding: 'utf8', timeout: 120000, maxBuffer: 32 * 1024 * 1024, windowsHide: true });
+  if (loud.error || loud.status !== 0) {
+    throw envMissing('VERIFY_DELIVERY', '落盘音轨 ebur128 复测失败', '/out', loud.error?.message ?? loud.stderr?.trim());
+  }
+  const summary = /Summary:[\s\S]*?I:\s*(-?[\d.]+|-inf)\s*LUFS[\s\S]*?Peak:\s*(-?[\d.]+|-inf)\s*dB/.exec(loud.stderr || '');
+  if (!summary) throw envMissing('VERIFY_DELIVERY', '落盘音轨 ebur128 复测无 Summary 输出', '/out', (loud.stderr || '').trim().slice(-400));
+  const integrated = Number(summary[1]);
+  const truePeak = Number(summary[2]);
+  const targetLoudness = plan.audioPlan?.loudness ?? -14;
+  const targetPeak = plan.audioPlan?.truePeak ?? -1;
+  report.lufs = integrated;
+  report.truePeakDbtp = truePeak;
+  report.targets = { loudness: targetLoudness, truePeak: targetPeak };
+  // BS.1770 积分以 400ms 块为窗：不足 1s 的短音轨 Integrated LUFS 是零填充测量伪影（编码前后都会失真），
+  // 跳过积分门只保真峰值门；真交付片（秒级）不受影响。True Peak 是采样级量，任何时长都有效。
+  const audioDuration = Number(audio.duration ?? 0);
+  if (audioDuration >= 1 && Math.abs(integrated - targetLoudness) > 1 + 1e-9) {
+    throw envMissing('VERIFY_DELIVERY', `编码后 Integrated LUFS ${integrated.toFixed(1)} 偏离目标 ${targetLoudness} 超过 1 LU`, '/out', report);
+  }
+  if (audioDuration < 1) report.lufsSkippedShortClip = true;
+  if (truePeak > targetPeak + 1e-9) {
+    throw envMissing('VERIFY_DELIVERY', `编码后 True Peak ${truePeak.toFixed(1)} dBTP 超过门限 ${targetPeak} dBTP`, '/out', report);
+  }
+  return report;
+}
+
+/**
+ * 由 plan.output.frames/fps 推导目标时长（秒），用于音轨 apad+atrim 精确对齐。
+ */
+export function planTargetDurationSec(plan) {
+  const [num, den] = String(plan.output.fps).split('/').map(Number);
+  if (!Number.isFinite(num) || !Number.isFinite(den) || num <= 0) return null;
+  return (plan.output.frames * den) / num;
+}
+
 async function cleanupFile(filePath) {
   if (!filePath) return;
   try {
@@ -186,14 +243,17 @@ export function createOutputSink(plan, opts = {}) {
 
   let ffmpegBin = null;
   let encoders = null;
+  let ffprobeBin = null;
+  const muxOpts = { colorSpace: plan.output.colorSpace ?? 'bt709', targetDurationSec: masteredAudio ? planTargetDurationSec(plan) : null };
   if (useFfmpeg) {
     ffmpegBin = opts.ffmpeg ?? ffmpegPath;
+    ffprobeBin = opts.ffprobe ?? ffmpegBins().ffprobe;
     encoders = probeFfmpegEncoders(ffmpegBin);
     if (!encoders.available) {
       throw envMissing('ENV_FFMPEG_MISSING', '需要可用的 ffmpeg 可执行文件（或显式提供 muxFn）', '/out', ffmpegBin);
     }
     // 提前校验视频与音频编码器是否齐备，避免渲染完才失败或静默丢音轨。
-    containerCodecArgs(ext, 'probe', encoders, masteredAudio ? 'probe.wav' : null, masteredAudio?.sampleRate ?? 48000);
+    containerCodecArgs(ext, 'probe', encoders, masteredAudio ? 'probe.wav' : null, masteredAudio?.sampleRate ?? 48000, muxOpts);
   }
 
   let handle = null;
@@ -204,6 +264,7 @@ export function createOutputSink(plan, opts = {}) {
   let muxPixFmt = null;
   let muxWidth = null;
   let muxHeight = null;
+  let deliveryReport = null;
   let closed = false;
 
   async function ensureFileHandle() {
@@ -224,6 +285,11 @@ export function createOutputSink(plan, opts = {}) {
   }
 
   return {
+    /** finish() 落盘复测（ffprobe 帧数 + ebur128 响度/真峰值）的实测报告，无 ffmpeg 落盘时为 null。 */
+    get deliveryReport() {
+      return deliveryReport;
+    },
+
     async writePacket(packet, context) {
       if (closed) return;
       if (muxFn) {
@@ -267,7 +333,7 @@ export function createOutputSink(plan, opts = {}) {
           muxPixFmt = (hasLinearShot || packet.format !== 'rgba8') ? 'gbrpf32le' : 'rgba';
           muxWidth = packet.width;
           muxHeight = packet.height;
-          const args = containerCodecArgs(ext, tempOut, encoders, tempAudio, masteredAudio?.sampleRate ?? 48000);
+          const args = containerCodecArgs(ext, tempOut, encoders, tempAudio, masteredAudio?.sampleRate ?? 48000, muxOpts);
           mux = openRawVideoMux({ ffmpeg: ffmpegBin, width: muxWidth, height: muxHeight, fps: plan.output.fps, pixFmt: muxPixFmt, args });
         }
         if (closed || !mux) return;
@@ -290,6 +356,8 @@ export function createOutputSink(plan, opts = {}) {
           if ((ext === '.mp4' || ext === '.m4v' || ext === '.mov') && !topLevelBoxesFile(tempOut).includes('ftyp')) {
             throw invalid('封装产物缺少有效 MP4 ftyp 盒', '/out', targetOut);
           }
+          // Post-Encode 复测：帧数 / 音轨存在性 / AAC 响度真峰值，任何违约 Fail-Closed，绝不带病 rename 成交付产物。
+          deliveryReport = verifyContainerDelivery({ ffmpeg: ffmpegBin, ffprobe: ffprobeBin, filePath: tempOut, plan, expectAudio: Boolean(masteredAudio) });
           await renameWithRetry(tempOut, targetOut, signal);
           tempOut = null;
           return targetOut;

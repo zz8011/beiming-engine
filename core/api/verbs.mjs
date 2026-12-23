@@ -177,6 +177,7 @@ export async function render(planOrSpec, opts = {}) {
       onAbort: (reason) => sink?.abort(reason),
     });
     const writtenPath = await sink.finish();
+    const deliveryReport = sink.deliveryReport;
     sink = null;
     const output = {
       ok: true,
@@ -187,6 +188,7 @@ export async function render(planOrSpec, opts = {}) {
       frames: result.frames,
       audio,
       ...(writtenPath ? { out: writtenPath } : {}),
+      ...(deliveryReport ? { delivery: deliveryReport } : {}),
     };
     output.inspection = await inspect(output, { spec: plan });
     if (writtenPath && /\.(?:mp4|mov|m4v)$/i.test(writtenPath)) {
