@@ -7,22 +7,14 @@ import bpy
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 from mathutils.geometry import intersect_line_plane
-
-SCHEMA_VERSION = "beiming.bvh-interpenetration-gate.v1"
-EXIT_OK, EXIT_USAGE, EXIT_RUNTIME, EXIT_FAIL = 0, 2, 3, 4
+SCHEMA_VERSION, EXIT_OK, EXIT_USAGE, EXIT_RUNTIME, EXIT_FAIL, MAX_FRAMES = "beiming.bvh-interpenetration-gate.v1", 0, 2, 3, 4, 1000
 ALLOWED_EXTS = {".blend", ".glb", ".gltf", ".obj"}
-MAX_FRAMES = 1000
-VALUE_FLAGS = {"--input", "--report", "--frames", "--ignore-pairs", "--max-intersections", "--max-frames", "--epsilon", "--include-objects", "--exclude-objects"}
-_DIRS = [Vector(v).normalized() for v in ((0.819152, 0.371391, 0.436947), (-0.316228, 0.894427, 0.316228), (0.267261, -0.534522, 0.801784))]
-RAY_DIRS = [s * d for d in _DIRS for s in (1.0, -1.0)]
-
-
+VALUE_FLAGS = {"--input", "--report", "--frames", "--ignore-pairs", "--max-intersections", "--max-frames", "--epsilon", "--include-objects", "--exclude-objects", "--include-objects-json", "--exclude-objects-json"}
+RAY_DIRS = [s * Vector(v).normalized() for v in ((0.819152, 0.371391, 0.436947), (-0.316228, 0.894427, 0.316228), (0.267261, -0.534522, 0.801784)) for s in (1.0, -1.0)]
 class GateError(Exception):
-    def __init__(self, code, message, exit_code=EXIT_RUNTIME):
-        super().__init__(message); self.code, self.exit_code = code, exit_code
-
+    def __init__(self, code, message, exit_code=EXIT_RUNTIME): super().__init__(message); self.code, self.exit_code = code, exit_code
 def parse_args(argv):
-    opts = {"input": None, "report": None, "frames": None, "ignore_pairs": "[]", "max_intersections": 0, "max_frames": MAX_FRAMES, "epsilon": 0.0, "include_objects": None, "exclude_objects": None, "allow_single_object": False}
+    opts = {"input": None, "report": None, "frames": None, "ignore_pairs": "[]", "max_intersections": 0, "max_frames": MAX_FRAMES, "epsilon": 0.0, "include_objects": None, "exclude_objects": None, "include_objects_json": None, "exclude_objects_json": None, "allow_single_object": False}
     raw, i = (argv[argv.index("--") + 1:] if "--" in argv else argv[1:]), 0
     while i < len(raw):
         arg = raw[i]
@@ -32,8 +24,7 @@ def parse_args(argv):
     if not opts["input"] or not opts["report"]: raise GateError("INVALID_INPUT", "--input and --report are required", EXIT_USAGE)
     try: opts["max_intersections"], opts["max_frames"], opts["epsilon"] = int(opts["max_intersections"]), int(opts["max_frames"]), float(opts["epsilon"])
     except ValueError as exc: raise GateError("INVALID_INPUT", f"Invalid numeric option: {exc}", EXIT_USAGE) from exc
-    if opts["max_intersections"] < 0 or not (1 <= opts["max_frames"] <= MAX_FRAMES) or not math.isfinite(opts["epsilon"]) or opts["epsilon"] < 0.0:
-        raise GateError("INVALID_INPUT", f"max_intersections>=0, max_frames in [1,{MAX_FRAMES}], epsilon finite>=0", EXIT_USAGE)
+    if opts["max_intersections"] < 0 or not (1 <= opts["max_frames"] <= MAX_FRAMES) or not math.isfinite(opts["epsilon"]) or opts["epsilon"] < 0.0: raise GateError("INVALID_INPUT", f"max_intersections>=0, max_frames in [1,{MAX_FRAMES}], epsilon finite>=0", EXIT_USAGE)
     return opts
 def parse_frames(spec, default_frame, max_frames=MAX_FRAMES):
     if spec is None or not str(spec).strip(): return [int(default_frame)]
@@ -64,8 +55,13 @@ def parse_ignore_pairs(raw_json):
         if a == b: raise GateError("INVALID_INPUT", f"Self ignore pair not allowed: {a}", EXIT_USAGE)
         out.add((a, b) if a < b else (b, a))
     return out
-def parse_csv_set(raw):
-    return {x.strip() for x in str(raw).split(",") if x.strip()} if raw and str(raw).strip() else None
+def parse_obj_filter(raw_json, raw_csv):
+    if raw_json is not None:
+        try: data = json.loads(raw_json)
+        except json.JSONDecodeError as exc: raise GateError("INVALID_INPUT", f"Invalid object filter JSON: {exc}", EXIT_USAGE) from exc
+        if not isinstance(data, list) or not all(isinstance(x, str) and x.strip() for x in data): raise GateError("INVALID_INPUT", "Object filter JSON must be a list of strings", EXIT_USAGE)
+        return set(data)
+    return {x.strip() for x in str(raw_csv).split(",") if x.strip()} if raw_csv and str(raw_csv).strip() else None
 def write_report_atomic(report_path, payload):
     abs_path, parent = os.path.abspath(report_path), os.path.dirname(os.path.abspath(report_path))
     os.makedirs(parent, exist_ok=True)
@@ -143,7 +139,7 @@ def audit(opts):
     load_input(opts["input"])
     scene = bpy.context.scene
     frames, ignore_pairs = parse_frames(opts["frames"], scene.frame_current, opts["max_frames"]), parse_ignore_pairs(opts["ignore_pairs"])
-    inc, exc, eps = parse_csv_set(opts["include_objects"]), parse_csv_set(opts["exclude_objects"]), opts["epsilon"]
+    inc, exc, eps = parse_obj_filter(opts["include_objects_json"], opts["include_objects"]), parse_obj_filter(opts["exclude_objects_json"], opts["exclude_objects"]), opts["epsilon"]
     tol = max(eps, 1e-6)
     frame_reports, hit_pairs = [], []
     total_checked = total_ignored = total_hits = 0
@@ -182,7 +178,6 @@ def audit(opts):
         "checked_pairs": total_checked, "ignored_pairs_matched": total_ignored, "total_intersections": total_hits,
         "worst_frame": worst_frame, "worst_pair": worst_pair, "frames": frame_reports, "pairs": hit_pairs,
     }, (EXIT_OK if passed else EXIT_FAIL)
-
 def main():
     report_path = None
     try:
@@ -194,8 +189,5 @@ def main():
             try: write_report_atomic(report_path, payload)
             except OSError as wexc: sys.stderr.write(f"[REPORT_WRITE_FAILED] {wexc}\n")
         sys.stderr.write(f"[{exc.code}] {exc}\n"); sys.exit(exc.exit_code)
-    except Exception as exc:
-        sys.stderr.write(f"[BLENDER_FAILED] {exc}\n"); sys.exit(EXIT_RUNTIME)
-
-if __name__ == "__main__":
-    main()
+    except Exception as exc: sys.stderr.write(f"[BLENDER_FAILED] {exc}\n"); sys.exit(EXIT_RUNTIME)
+if __name__ == "__main__": main()

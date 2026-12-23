@@ -13,20 +13,18 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 export const BVH_GATE_SCHEMA_VERSION = 'beiming.bvh-interpenetration-gate.v1';
 export const BVH_GATE_EXIT_CODES = Object.freeze({ OK: 0, USAGE: 2, RUNTIME_ERROR: 3, FAIL: 4 });
 export const DEFAULT_BVH_OPTIONS = Object.freeze({ maxIntersections: 0, epsilon: 0, timeoutMs: 60000, maxFrames: 1000, allowSingleObject: false });
-
-const ALLOWED_INPUT_EXTS = new Set(['.blend', '.glb', '.gltf', '.obj']);
-const MAX_PATH_LENGTH = 1024, MAX_FRAMES = 1000;
+const ALLOWED_INPUT_EXTS = new Set(['.blend', '.glb', '.gltf', '.obj']), MAX_PATH_LENGTH = 1024, MAX_FRAMES = 1000;
 const FAIL_CODES = new Set(['INTERPENETRATION_DETECTED', 'EMPTY_SCENE', 'INSUFFICIENT_OBJECTS', 'NON_FINITE_VERTEX']);
 const SCRIPT_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'bvh-interpenetration-gate.py');
-
 export class BvhGateError extends Error {
   constructor(code, message, details = null) { super(message); this.name = 'BvhGateError'; this.code = code; this.details = details; }
 }
 
 const isNonNegInt = v => Number.isSafeInteger(v) && v >= 0, cmpStr = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const isInsideRoot = (t, r) => { const rel = path.relative(r, t); return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)); };
-const exitCodeFor = c => c === 'OK' ? 0 : (c === 'INVALID_INPUT' || c === 'MISSING_INPUT') ? 2 : FAIL_CODES.has(c) ? 4 : 3;
+const exitCodeFor = c => c === 'OK' ? 0 : (c === 'INVALID_INPUT' || c === 'INVALID_OPTION' || c === 'MISSING_INPUT') ? 2 : FAIL_CODES.has(c) ? 4 : 3;
 const failResult = (code, message, report = null) => ({ ok: false, code, message, exitCode: exitCodeFor(code), report });
+const normPath = p => (process.platform === 'win32' ? p.toLowerCase() : p);
 
 export function normalizeIgnorePairs(ignorePairs) {
   if (ignorePairs == null) return [];
@@ -107,7 +105,8 @@ function validateSafePath(rawPath, { label, allowedExts = null, allowedRoot = nu
 }
 
 export function validateBvhReport(report, options = {}) {
-  const maxIntersections = options.maxIntersections ?? DEFAULT_BVH_OPTIONS.maxIntersections;
+  const maxIntersections = options.maxIntersections === undefined ? DEFAULT_BVH_OPTIONS.maxIntersections : options.maxIntersections;
+  if (!isNonNegInt(maxIntersections)) return failResult('INVALID_OPTION', 'maxIntersections must be a finite non-negative integer', report);
   const allowSingle = Boolean(options.allowSingleObject ?? DEFAULT_BVH_OPTIONS.allowSingleObject);
   if (!report || typeof report !== 'object' || Array.isArray(report)) return failResult('CORRUPT_REPORT', 'report must be an object');
   if (report.schema_version !== BVH_GATE_SCHEMA_VERSION) return failResult('CORRUPT_REPORT', 'invalid schema_version', report);
@@ -138,15 +137,13 @@ export function validateBvhReport(report, options = {}) {
 }
 
 export function detectBlenderBinary(options = {}) {
-  const binary = options.blenderBin ?? 'blender';
-  const runCmd = options.runCommand ?? spawnSync;
+  const binary = options.blenderBin ?? 'blender', runCmd = options.runCommand ?? spawnSync;
   if (typeof binary !== 'string' || !binary.trim() || binary.includes('\0')) return { available: false, binary: String(binary ?? ''), version: null, error: 'INVALID_BINARY' };
   const r = runCmd(binary, ['--version'], { shell: false, encoding: 'utf8', timeout: 5000, windowsHide: true });
   if (r.error || r.status !== 0) return { available: false, binary, version: null, error: r.error?.code || `EXIT_${r.status}` };
   const match = /Blender\s+([0-9]+(?:\.[0-9]+)*)/i.exec(r.stdout || '');
   return { available: true, binary, version: match ? match[1] : 'unknown' };
 }
-
 function writeAtomic(filePath, content) {
   const dir = path.dirname(filePath), tmp = path.join(dir, `.bvh-gate-${process.pid}-${randomBytes(6).toString('hex')}.tmp`);
   let fd;
@@ -154,32 +151,42 @@ function writeAtomic(filePath, content) {
   catch (err) { if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* ignore */ } } try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ } throw err; }
 }
 
+function assertReportNotInput(reportPath, inputPath) {
+  const inStat = fs.statSync(inputPath), inReal = fs.realpathSync(inputPath), pDir = path.dirname(reportPath);
+  if (normPath(path.resolve(reportPath)) === normPath(path.resolve(inputPath))) throw new BvhGateError('INVALID_OPTION', 'reportPath must not overwrite inputPath');
+  if (fs.existsSync(pDir) && normPath(path.join(fs.realpathSync(pDir), path.basename(reportPath))) === normPath(inReal)) throw new BvhGateError('INVALID_OPTION', 'reportPath aliases inputPath');
+  let st = null;
+  try { st = fs.lstatSync(reportPath); } catch (e) { if (e?.code !== 'ENOENT') throw new BvhGateError('INVALID_INPUT', `reportPath unreadable: ${e?.code || e?.message}`); }
+  if (st) {
+    let rReal = null, rStat = st;
+    try { rReal = fs.realpathSync(reportPath); rStat = fs.statSync(reportPath); } catch { /* ignore dangling */ }
+    if ((rReal && normPath(rReal) === normPath(inReal)) || (rStat.ino && inStat.ino && rStat.dev === inStat.dev && rStat.ino === inStat.ino)) throw new BvhGateError('INVALID_OPTION', 'reportPath references inputPath');
+  }
+}
 export function runBvhInterpenetrationGate(inputPath, options = {}) {
-  let safeReportPath = null;
-  let tmpDir = null;
+  let safeReportPath = null, tmpDir = null;
   try {
-    const maxIntersections = options.maxIntersections ?? DEFAULT_BVH_OPTIONS.maxIntersections;
-    const epsilon = options.epsilon ?? DEFAULT_BVH_OPTIONS.epsilon;
-    const timeoutMs = options.timeoutMs ?? DEFAULT_BVH_OPTIONS.timeoutMs;
-    const maxFrames = options.maxFrames ?? DEFAULT_BVH_OPTIONS.maxFrames;
+    const maxIntersections = options.maxIntersections ?? DEFAULT_BVH_OPTIONS.maxIntersections, epsilon = options.epsilon ?? DEFAULT_BVH_OPTIONS.epsilon;
+    const timeoutMs = options.timeoutMs ?? DEFAULT_BVH_OPTIONS.timeoutMs, maxFrames = options.maxFrames ?? DEFAULT_BVH_OPTIONS.maxFrames;
     const allowSingleObject = Boolean(options.allowSingleObject ?? DEFAULT_BVH_OPTIONS.allowSingleObject);
     if (!isNonNegInt(maxIntersections)) throw new BvhGateError('INVALID_INPUT', 'maxIntersections must be a non-negative integer');
     if (typeof epsilon !== 'number' || !Number.isFinite(epsilon) || epsilon < 0) throw new BvhGateError('INVALID_INPUT', 'epsilon must be a finite number >= 0');
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new BvhGateError('INVALID_INPUT', 'timeoutMs must be a positive integer');
     if (!Number.isSafeInteger(maxFrames) || maxFrames < 1 || maxFrames > MAX_FRAMES) throw new BvhGateError('INVALID_INPUT', `maxFrames must be in [1, ${MAX_FRAMES}]`);
-    const ignorePairs = normalizeIgnorePairs(options.ignorePairs);
-    const framesSpec = validateFramesSpec(options.frames, maxFrames);
+    const ignorePairs = normalizeIgnorePairs(options.ignorePairs), framesSpec = validateFramesSpec(options.frames, maxFrames);
     const safeInput = validateSafePath(inputPath, { label: 'inputPath', allowedExts: ALLOWED_INPUT_EXTS, allowedRoot: options.allowedRoot, mustExist: true });
-    if (options.reportPath != null) { safeReportPath = validateSafePath(options.reportPath, { label: 'reportPath', allowedRoot: options.allowedRoot, isOutput: true }); fs.rmSync(safeReportPath, { force: true }); }
-    const blenderBin = options.blenderBin ?? 'blender';
-    const runCmd = options.runCommand ?? spawnSync;
+    if (options.reportPath != null) { safeReportPath = validateSafePath(options.reportPath, { label: 'reportPath', allowedRoot: options.allowedRoot, isOutput: true }); assertReportNotInput(safeReportPath, safeInput); fs.rmSync(safeReportPath, { force: true }); }
+    const blenderBin = options.blenderBin ?? 'blender', runCmd = options.runCommand ?? spawnSync;
     if (typeof blenderBin !== 'string' || !blenderBin.trim() || blenderBin.includes('\0') || typeof runCmd !== 'function') throw new BvhGateError('INVALID_INPUT', 'invalid blenderBin or runCommand');
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-bvh-gate-'));
     const tmpReport = path.join(tmpDir, 'report.json');
     const args = ['--background', '--factory-startup', '--disable-autoexec', '--python-exit-code', '3', '--python', SCRIPT_PATH, '--', '--input', safeInput, '--report', tmpReport, '--max-intersections', String(maxIntersections), '--max-frames', String(maxFrames), '--epsilon', String(epsilon), '--ignore-pairs', JSON.stringify(ignorePairs)];
     if (framesSpec !== null) args.push('--frames', framesSpec);
-    if (Array.isArray(options.includeObjects) && options.includeObjects.length) args.push('--include-objects', options.includeObjects.join(','));
-    if (Array.isArray(options.excludeObjects) && options.excludeObjects.length) args.push('--exclude-objects', options.excludeObjects.join(','));
+    for (const [arr, flag] of [[options.includeObjects, '--include-objects-json'], [options.excludeObjects, '--exclude-objects-json']]) {
+      if (arr == null) continue;
+      if (!Array.isArray(arr) || !arr.every(s => typeof s === 'string' && s.trim() && !s.includes('\0'))) throw new BvhGateError('INVALID_INPUT', `invalid ${flag}`);
+      if (arr.length) args.push(flag, JSON.stringify(arr));
+    }
     if (allowSingleObject) args.push('--allow-single-object');
     const res = runCmd(blenderBin, args, { shell: false, encoding: 'utf8', timeout: timeoutMs, windowsHide: true });
     if (res.error) return failResult(res.error.code === 'ENOENT' ? 'BLENDER_UNAVAILABLE' : res.error.code === 'ETIMEDOUT' ? 'BLENDER_TIMEOUT' : 'BLENDER_FAILED', `Blender error: ${res.error.code || res.error.message}`);
@@ -188,15 +195,15 @@ export function runBvhInterpenetrationGate(inputPath, options = {}) {
     let parsed;
     try { parsed = JSON.parse(fs.readFileSync(tmpReport, 'utf8')); } catch (err) { return failResult('CORRUPT_REPORT', `Failed to parse report JSON: ${err.message}`); }
     const verdict = validateBvhReport(parsed, { maxIntersections, allowSingleObject });
-    if (!verdict.ok) return verdict;
+    if (!verdict.ok) {
+      if (safeReportPath && FAIL_CODES.has(verdict.code) && verdict.report) writeAtomic(safeReportPath, JSON.stringify({ ...verdict.report, ok: false, code: verdict.code }));
+      return verdict;
+    }
     if (res.status !== 0) return failResult(res.status === 4 ? 'INTERPENETRATION_DETECTED' : 'BLENDER_FAILED', `Blender exited ${res.status} despite valid report`, verdict.report);
     if (safeReportPath) writeAtomic(safeReportPath, JSON.stringify(verdict.report));
     return verdict;
-  } catch (err) {
-    return err instanceof BvhGateError ? failResult(err.code, err.message) : failResult('BLENDER_FAILED', String(err?.message || err));
-  } finally {
-    if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+  } catch (err) { return err instanceof BvhGateError ? failResult(err.code, err.message) : failResult('BLENDER_FAILED', String(err?.message || err)); }
+  finally { if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true }); }
 }
 
 const CLI_FLAGS = {
@@ -212,17 +219,13 @@ function main(argv) {
     process.stdout.write('Usage: node packages/aesthetic-gates/bvh-gate.mjs --input <file> [--report <json>] [--frames <spec>] [--ignore-pairs <json>] [--max-intersections <n>] [--epsilon <f>] [--blender-bin <path>] [--allowed-root <dir>] [--allow-single-object]\n');
     return args.length ? 0 : 2;
   }
-  const opts = {};
+  const opts = {}, bad = msg => { process.stdout.write(`${JSON.stringify(failResult('INVALID_INPUT', msg))}\n`); return 2; }, JSON_FLAGS = { '--ignore-pairs': 'ignorePairs', '--include-objects-json': 'includeObjects', '--exclude-objects-json': 'excludeObjects' };
   let input = null;
-  const bad = msg => { process.stdout.write(`${JSON.stringify(failResult('INVALID_INPUT', msg))}\n`); return 2; };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--allow-single-object') { opts.allowSingleObject = true; continue; }
     if (a === '--input' && i + 1 < args.length) { input = args[++i]; continue; }
-    if (a === '--ignore-pairs' && i + 1 < args.length) {
-      try { opts.ignorePairs = JSON.parse(args[++i]); } catch { return bad('invalid --ignore-pairs JSON'); }
-      continue;
-    }
+    if (JSON_FLAGS[a] && i + 1 < args.length) { try { opts[JSON_FLAGS[a]] = JSON.parse(args[++i]); } catch { return bad(`invalid ${a} JSON`); } continue; }
     if (CLI_FLAGS[a] && i + 1 < args.length) { const [k, fn] = CLI_FLAGS[a]; opts[k] = fn(args[++i]); continue; }
     if (!a.startsWith('-') && !input) { input = a; continue; }
     return bad(`invalid or unexpected argument: ${a}`);
@@ -231,7 +234,4 @@ function main(argv) {
   process.stdout.write(`${JSON.stringify(result)}\n`);
   return result.exitCode;
 }
-
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  process.exitCode = main(process.argv);
-}
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) process.exitCode = main(process.argv);

@@ -103,6 +103,8 @@ test('positive samples: exports, normalization, stub E2E, flags, multi-frame, th
       const res = runBvhInterpenetrationGate(input, {
         reportPath: outReport,
         ignorePairs: [['B', 'A']],
+        includeObjects: ['Chair,Red', 'Table'],
+        excludeObjects: ['Helper,Tmp'],
         frames: '1,2,3',
         runCommand: (_bin, args, opts) => {
           capturedArgs = args;
@@ -121,6 +123,8 @@ test('positive samples: exports, normalization, stub E2E, flags, multi-frame, th
       assert.equal(capturedArgs[pyIdx + 1], PY_PATH);
       assert.ok(capturedArgs.includes('--'));
       assert.equal(getArgVal(capturedArgs, '--ignore-pairs'), '[["A","B"]]');
+      assert.equal(getArgVal(capturedArgs, '--include-objects-json'), '["Chair,Red","Table"]');
+      assert.equal(getArgVal(capturedArgs, '--exclude-objects-json'), '["Helper,Tmp"]');
       assert.equal(getArgVal(capturedArgs, '--frames'), '1,2,3');
       assert.equal(getArgVal(capturedArgs, '--max-frames'), '1000');
     });
@@ -190,10 +194,16 @@ test('negative classes 1-7: fail-closed coverage across all 7 required classes',
     fs.writeFileSync(outsideInput, 'outside');
     fs.mkdirSync(subDir);
     fs.writeFileSync(hardlinkSrc, 'hard');
-    fs.symlinkSync(outsideInput, symlinkIn);
     fs.linkSync(hardlinkSrc, hardlinkDst);
-    fs.symlinkSync(path.join(outside, 'report.json'), symlinkOut);
-    fs.symlinkSync(path.join(outside, 'missing-target.json'), danglingOut);
+    let canSymlink = true;
+    try {
+      fs.symlinkSync(outsideInput, symlinkIn);
+      fs.symlinkSync(path.join(outside, 'report.json'), symlinkOut);
+      fs.symlinkSync(path.join(outside, 'missing-target.json'), danglingOut);
+    } catch (e) {
+      if (process.platform === 'win32' && e.code === 'EPERM') canSymlink = false;
+      else throw e;
+    }
 
     // Class 1: Missing artifacts
     neg(1, () => assert.equal(runBvhInterpenetrationGate(path.join(root, 'missing.glb')).code, 'MISSING_INPUT'));
@@ -211,7 +221,7 @@ test('negative classes 1-7: fail-closed coverage across all 7 required classes',
     neg(3, () => assert.equal(runBvhInterpenetrationGate(validInput, { blenderBin: '/nonexistent/blender-missing-bin' }).code, 'BLENDER_UNAVAILABLE'));
     neg(3, () => assert.equal(detectBlenderBinary({ blenderBin: '/nonexistent/blender-missing-bin' }).available, false));
 
-    // Class 4: Stale PASS report & path escapes (traversal, symlink, hardlink, output symlink/dangling)
+    // Class 4: Stale PASS report, anti-overwrite input guards, & path escapes
     const crashStub = makeExecPathStub(root, 'crash', 'process.exit(1);');
     neg(4, () => {
       fs.writeFileSync(staleReport, JSON.stringify(makeReport()));
@@ -219,11 +229,40 @@ test('negative classes 1-7: fail-closed coverage across all 7 required classes',
       assert.equal(res.ok, false);
       assert.equal(fs.existsSync(staleReport), false, 'stale PASS report must be removed');
     });
+    neg(4, () => {
+      const beforeBytes = fs.readFileSync(validInput, 'utf8');
+      const sameRes = runBvhInterpenetrationGate(validInput, { reportPath: validInput, runCommand: crashStub });
+      assert.equal(sameRes.ok, false);
+      assert.equal(sameRes.code, 'INVALID_OPTION');
+      assert.equal(fs.readFileSync(validInput, 'utf8'), beforeBytes, 'input asset must not be deleted');
+    });
+    neg(4, () => {
+      const beforeBytes = fs.readFileSync(validInput, 'utf8');
+      const hlReport = path.join(root, 'input-hardlink.json');
+      fs.linkSync(validInput, hlReport);
+      const hlRes = runBvhInterpenetrationGate(validInput, { reportPath: hlReport, runCommand: crashStub });
+      assert.equal(hlRes.ok, false);
+      assert.equal(hlRes.code, 'INVALID_OPTION');
+      assert.equal(fs.readFileSync(validInput, 'utf8'), beforeBytes, 'hardlinked input must not be deleted');
+      fs.rmSync(hlReport, { force: true });
+    });
+    neg(4, () => {
+      const beforeBytes = fs.readFileSync(validInput, 'utf8');
+      const slReport = path.join(root, 'input-symlink.json');
+      let made = false;
+      try { fs.symlinkSync(validInput, slReport); made = true; } catch (e) { if (process.platform !== 'win32' || e.code !== 'EPERM') throw e; }
+      if (made) {
+        const slRes = runBvhInterpenetrationGate(validInput, { reportPath: slReport, runCommand: crashStub });
+        assert.equal(slRes.ok, false);
+        assert.equal(fs.readFileSync(validInput, 'utf8'), beforeBytes, 'symlinked input must not be deleted');
+        fs.rmSync(slReport, { force: true });
+      }
+    });
     neg(4, () => assert.equal(runBvhInterpenetrationGate('../escape.glb', { allowedRoot: root }).code, 'PATH_ESCAPE'));
-    neg(4, () => assert.equal(runBvhInterpenetrationGate(symlinkIn, { allowedRoot: root }).code, 'PATH_ESCAPE'));
+    if (canSymlink) neg(4, () => assert.equal(runBvhInterpenetrationGate(symlinkIn, { allowedRoot: root }).code, 'PATH_ESCAPE'));
     neg(4, () => assert.equal(runBvhInterpenetrationGate(hardlinkDst, { allowedRoot: root }).code, 'PATH_ESCAPE'));
-    neg(4, () => assert.equal(runBvhInterpenetrationGate(validInput, { reportPath: symlinkOut, allowedRoot: root }).code, 'PATH_ESCAPE'));
-    neg(4, () => assert.equal(runBvhInterpenetrationGate(validInput, { reportPath: danglingOut, allowedRoot: root }).code, 'PATH_ESCAPE'));
+    if (canSymlink) neg(4, () => assert.equal(runBvhInterpenetrationGate(validInput, { reportPath: symlinkOut, allowedRoot: root }).code, 'PATH_ESCAPE'));
+    if (canSymlink) neg(4, () => assert.equal(runBvhInterpenetrationGate(validInput, { reportPath: danglingOut, allowedRoot: root }).code, 'PATH_ESCAPE'));
 
     // Class 5: Reference-only / missing required fields
     neg(5, () => { const r = makeReport(); delete r.schema_version; assert.equal(validateBvhReport(r).code, 'CORRUPT_REPORT'); });
@@ -255,6 +294,17 @@ test('negative classes 1-7: fail-closed coverage across all 7 required classes',
     neg(6, () => assert.equal(validateBvhReport(makeReport({ ok: null })).code, 'CORRUPT_REPORT'));
     neg(6, () => assert.equal(validateBvhReport(makeReport({ ok: true, code: 'INTERPENETRATION_DETECTED' })).code, 'CORRUPT_REPORT'));
     neg(6, () => assert.equal(validateBvhReport(makeReport({ ok: false, code: 'OK' })).code, 'CORRUPT_REPORT'));
+    neg(6, () => assert.equal(validateBvhReport(makeReport(), { maxIntersections: Number.NaN }).code, 'INVALID_OPTION'));
+    neg(6, () => assert.equal(validateBvhReport(makeReport(), { maxIntersections: Number.POSITIVE_INFINITY }).code, 'INVALID_OPTION'));
+    neg(6, () => assert.equal(validateBvhReport(makeReport(), { maxIntersections: -1 }).code, 'INVALID_OPTION'));
+    neg(6, () => assert.equal(validateBvhReport(makeReport(), { maxIntersections: '0' }).code, 'INVALID_OPTION'));
+    neg(6, () => assert.equal(validateBvhReport(makeReport(), { maxIntersections: null }).code, 'INVALID_OPTION'));
+    neg(6, () => {
+      fs.writeFileSync(staleReport, JSON.stringify(makeReport()));
+      const cRes = runBvhInterpenetrationGate(validInput, { reportPath: staleReport, runCommand: corruptStub });
+      assert.equal(cRes.code, 'CORRUPT_REPORT');
+      assert.equal(fs.existsSync(staleReport), false, 'corrupt run must not leave stale PASS report');
+    });
     neg(6, () => assert.throws(() => normalizeIgnorePairs([['A', 'A']]), BvhGateError));
     neg(6, () => assert.equal(validateBvhReport(makeReport({ total_intersections: 5 })).code, 'CORRUPT_REPORT'));
     neg(6, () => assert.equal(validateBvhReport(makeReport({ ok: false, code: 'INTERPENETRATION_DETECTED', total_intersections: 0 })).code, 'CORRUPT_REPORT'));
@@ -281,9 +331,15 @@ test('negative classes 1-7: fail-closed coverage across all 7 required classes',
     const emptyExit0Stub = makeExecPathStub(root, 'empty0', 'process.exit(0);');
     neg(7, () => assert.equal(runBvhInterpenetrationGate(validInput, { runCommand: crashStub }).code, 'BLENDER_FAILED'));
     neg(7, () => {
-      const res = runBvhInterpenetrationGate(validInput, { runCommand: hitStub(4) });
+      const diagOut = path.join(root, 'diag-hit.json');
+      const res = runBvhInterpenetrationGate(validInput, { reportPath: diagOut, runCommand: hitStub(4) });
       assert.equal(res.code, 'INTERPENETRATION_DETECTED');
       assert.equal(res.exitCode, 4);
+      assert.ok(fs.existsSync(diagOut), 'valid failure diagnostic report must be preserved');
+      const saved = JSON.parse(fs.readFileSync(diagOut, 'utf8'));
+      assert.equal(saved.ok, false);
+      assert.equal(saved.code, 'INTERPENETRATION_DETECTED');
+      assert.equal(saved.total_intersections, 4);
     });
     neg(7, () => assert.equal(runBvhInterpenetrationGate(validInput, { runCommand: partialStub }).code, 'CORRUPT_REPORT'));
     neg(7, () => assert.equal(runBvhInterpenetrationGate(validInput, { runCommand: () => ({ error: Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }), status: null, signal: null }) }).code, 'BLENDER_TIMEOUT'));
@@ -365,6 +421,9 @@ bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "nested.blend"))
 reset(); add_cube("CubeA", (0, 0, 0)); add_cube("CubeB", (0.997, 0, 0))
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "hit3mm.blend"))
 
+reset(); add_cube("Chair,Red", (0, 0, 0)); add_cube("Chair,Blue", (0.5, 0, 0)); add_cube("FarObj", (5.0, 0, 0))
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "comma_names.blend"))
+
 reset(); add_cube("CubeA", (0, 0, 0)); b = add_cube("CubeB", (2.0, 0, 0))
 b.location = (2.0, 0, 0); b.keyframe_insert(data_path="location", frame=1)
 b.location = (0.5, 0, 0); b.keyframe_insert(data_path="location", frame=2)
@@ -416,6 +475,14 @@ bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "empty.blend"))
 
     const emptyRes = runBvhInterpenetrationGate(path.join(dir, 'empty.blend'), { blenderBin: info.binary });
     assert.equal(emptyRes.ok, false); assert.equal(emptyRes.code, 'EMPTY_SCENE');
+
+    const commaRes = runBvhInterpenetrationGate(path.join(dir, 'comma_names.blend'), {
+      blenderBin: info.binary,
+      includeObjects: ['Chair,Red', 'Chair,Blue'],
+    });
+    assert.equal(commaRes.ok, false, `comma-named colliding objects should fail: ${JSON.stringify(commaRes)}`);
+    assert.equal(commaRes.code, 'INTERPENETRATION_DETECTED');
+    assert.equal(commaRes.report.object_count, 2);
 
     process.stdout.write(`BVH_REAL_BLENDER_VERIFIED=true version=${info.version}\n`);
   } finally {
