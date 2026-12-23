@@ -24,7 +24,7 @@ import { ROOT } from '../../core/foundation/python.mjs';
 import * as C from './lib/checks.mjs';
 import { checkEnvConfig } from './lib/env-config.mjs';
 
-const HELP = `北冥仓库 · 环境自检（只读）
+const HELP = `北冥 · 环境自检（只读）
 
 用法：
   beiming doctor [选项]
@@ -48,8 +48,8 @@ export async function doctor({ routes = [], gpuMode = 'software-ok', quick = fal
   const spec = C.loadSpec(root);
   const want = r => routes.length === 0 || routes.includes(r);
   const needWebgl = routes.length === 0 || routes.includes('a') || routes.includes('b');
-  // 从 npm 装的包（入口在某个 node_modules 之内）里没有锁文件、浏览器、Python 环境、字体和案例库：这几项只对仓库检出有意义。
-  // 装包状态前置判定：npm.lock 直接跳过、不阻断 browser.launch，后续不合格的仓库检出项也标成不检查。
+  // 刚从 npm 装好、还没建做片目录时（入口在某个 node_modules 之内），浏览器、Python 环境这几项还没到该有的时候：
+  // npm.lock 直接跳过、不阻断 browser.launch，其余不合格的标成不检查。在做片目录里跑的是那里的一份，照常逐项查。
   const installed = C.isInstalledPackage(root);
   const t0 = Date.now();
   const npmCheck = C.checkNpm(root);
@@ -69,8 +69,8 @@ export async function doctor({ routes = [], gpuMode = 'software-ok', quick = fal
     Promise.resolve(C.checkFonts(root, spec)),
     C.checkGitEol(root).then(c => [c]),
     want('c') && !quick
-      ? (installed
-        ? Promise.resolve([C.mk('cases.snapshot', 'C 路线案例库与风格库快照', { status: 'skip', required: false, found: '装包状态下不检查：按四条路线做片要用仓库检出' })])
+      ? (C.isPackaged(root)
+        ? Promise.resolve([C.mk('cases.snapshot', 'C 路线案例库与风格库快照', { status: 'skip', required: false, found: '不检查：案例库不随安装包，查风格用 beiming content find <关键词> --kind style' })])
         : C.checkCases(root, env, { required: routes.includes('c') }).then(c => [c]))
       : Promise.resolve([]),
     C.checkR3d(root, spec, { env, required: routes.includes('b') }).then(c => (want('b') ? [c] : [])),
@@ -80,9 +80,9 @@ export async function doctor({ routes = [], gpuMode = 'software-ok', quick = fal
     quick ? Promise.resolve([]) : C.checkLoopback(env),
   ];
   const parallel = (await Promise.all(tasks)).flat();
-  const checks = [...sync, ...parallel, C.checkSh(spec, root), C.checkDisk(root, spec), C.checkWritable(root), C.checkSamples(env, { installed }), C.checkEnvVars(spec, env), ...C.checkCredentialPerms(env)]
-    .map(c => (installed && CHECKOUT_ONLY.has(c.id) && c.status === 'fail'
-      ? C.mk(c.id, c.title, { status: 'skip', required: false, found: '装包状态下不检查：按四条路线做片要用仓库检出' }) : c));
+  const checks = [...sync, ...parallel, C.checkSh(spec, root), C.checkDisk(root, spec), C.checkWritable(root), C.checkSamples(env, { installed: C.isPackaged(root) }), C.checkEnvVars(spec, env), ...C.checkCredentialPerms(env)]
+    .map(c => (installed && AFTER_SETUP.has(c.id) && c.status === 'fail'
+      ? C.mk(c.id, c.title, { status: 'skip', required: false, found: '还没有做片目录，先不检查：进到想放片子的文件夹运行 beiming setup，再在那里体检' }) : c));
   const failedRequired = checks.filter(c => c.status === 'fail' && c.required);
   const summary = {
     total: checks.length, passed: checks.filter(c => c.status === 'pass').length,
@@ -92,8 +92,8 @@ export async function doctor({ routes = [], gpuMode = 'software-ok', quick = fal
   return { checks, summary, failedRequired };
 }
 
-// 这些项查的是仓库检出里的东西（锁文件、无头浏览器、Python 环境、仓库字体、案例快照、仓库目录可写），给的修法在装好的包里做不了
-const CHECKOUT_ONLY = new Set(['npm.lock', 'playwright.core', 'browser.headless-shell', 'python.interpreter', 'python.packages', 'fonts.repo', 'cases.snapshot', 'repo.writable']);
+// 这些项要等 beiming setup 建好做片目录（或装好仓库检出的环境）才该有
+const AFTER_SETUP = new Set(['npm.lock', 'playwright.core', 'browser.headless-shell', 'python.interpreter', 'python.packages', 'fonts.repo', 'cases.snapshot', 'repo.writable']);
 
 // 把不合格项的修复命令排成一个可以照着执行的顺序：先装系统级的东西（brew / winget / apt / uv / nvm），
 // 再 beiming setup（它包含 npm ci、浏览器与 Python 环境，所以「npm ci」「beiming setup」类的修复合并成这一步），最后是其它。
@@ -118,7 +118,7 @@ const rerun = routes => `beiming doctor${routes.length ? ` --route ${routes.join
 
 function human({ checks, summary, failedRequired }, routes) {
   const tag = { pass: 'OK  ', fail: 'FAIL', warn: 'WARN', info: 'INFO', skip: 'SKIP' };
-  const head = `北冥仓库 · 环境自检  ${PLATFORM_NAME[process.platform] || process.platform} ${os.arch()} · Node ${process.versions.node} · ${routes.length ? `路线 ${routes.join('、')}` : '通用项'}`;
+  const head = `北冥 · 环境自检  ${PLATFORM_NAME[process.platform] || process.platform} ${os.arch()} · Node ${process.versions.node} · ${routes.length ? `路线 ${routes.join('、')}` : '通用项'}`;
   const lines = [head, ''];
   for (const c of checks) {
     lines.push(`  ${tag[c.status]}  ${c.id.padEnd(24)} ${c.title}${c.required || c.status !== 'fail' ? '' : '（可选）'}：${c.found ?? ''}`);

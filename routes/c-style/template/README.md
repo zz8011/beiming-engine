@@ -19,7 +19,7 @@
 
 ## 出片
 
-在仓库根目录：
+在做片目录或引擎仓库的根目录：
 
 ```sh
 beiming film stills films/{{NAME}}                                                                                 # 关键帧 + 联系表（look 闸）

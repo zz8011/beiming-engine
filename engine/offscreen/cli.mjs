@@ -171,7 +171,7 @@ export const command = defineCommand({
     '  offscreen batch  <清单.json | 作品.mjs…>：单进程共用一个 GPUDevice 并发调度多作业（含编码限流与故障隔离）',
     '  offscreen daemon：启动或管理常驻渲染守护进程（本机 IPC：类 Unix 为私有 0700 目录里的 0600 socket，Windows 为命名管道且只有系统默认访问控制；复用 GPUDevice 与作品缓存，客户端用 --daemon 显式接入；改了 engine/ 要重启守护进程）',
     '  offscreen pool-ipc：标准输入输出每行一个 JSON，支持 ping、render_frame、render_shard 和 shutdown。作品根目录默认为仓库 films，外部作品只指定可信目录。分段自动探测 NVENC、AMF、VAAPI、VideoToolbox，缺卡时使用 libx264。',
-    '  需要可选依赖 webgpu（npm install --include=optional --ignore-scripts）',
+    '  需要可选依赖 webgpu（仓库里 npm install --include=optional --ignore-scripts；从 npm 装的重装 beiming-engine-server，不要加 --omit=optional）',
   ],
   positionals: [
     { name: 'sub', label: '<render|stills|probe|profile|batch|daemon|pool-ipc>', describe: '子命令', required: true },

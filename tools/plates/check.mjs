@@ -16,8 +16,8 @@ export const command = defineCommand({
   summary: '底板准入检查：登记字段与来源链 → 文件与尺寸 → 透明与色彩配置 → 四条边对得上 edgePolicy → 纹素密度',
   usage: ['node tools/plates/check.mjs [<plates.json> …] [--only <名字,…>] [--profile <档位,…>] [--quick] [--json]'],
   description: [
-    '默认检查 assets/plates/plates.json；作品自带底板时传 films/<名>/plates/plates.json。字段说明见 assets/plates/plates.schema.json，',
-    '做底板的配方与六道后处理见 assets/plates/RECIPE.md；AI 生成的底板按 docs/rights/aigc.md 写「来源」（不知道的写「待补」）。',
+    '默认检查 assets/plates/plates.json；作品自带底板时传 films/<名>/plates/plates.json。字段说明（plates.schema.json）、',
+    '做底板的配方与六道后处理（RECIPE.md）在引擎仓库的 assets/plates/，安装包不带；AI 生成的底板按 docs/rights/aigc.md 写「来源」（不知道的写「待补」）。',
   ],
   positionals: [{ name: 'files', label: '<plates.json>', describe: '登记表路径，可写多个', required: false, variadic: true }],
   options: {
@@ -65,7 +65,7 @@ export const command = defineCommand({
       nErr += r.errors.length;
     }
     const data = results.map(r => ({ file: rel(r.file), errors: r.errors, warnings: r.warnings, info: r.info, plates: r.plates.map(({ name, errors, warnings, info, edges }) => ({ name, ok: !errors.length, errors, warnings, info, edges })) }));
-    if (nErr) throw new CliError('contract.plates', `${nErr} 项不合格`, { hint: '按每张后面的说明改 plates.json 或底板文件；边策略含义见 assets/plates/plates.schema.json', data });
+    if (nErr) throw new CliError('contract.plates', `${nErr} 项不合格`, { hint: '按每张后面的说明改 plates.json 或底板文件；边策略含义见引擎仓库的 assets/plates/plates.schema.json', data });
     ctx.out(`✓ ${results.reduce((n, r) => n + r.plates.length, 0)} 张底板通过准入`);
     return { data };
   },

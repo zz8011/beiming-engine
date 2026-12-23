@@ -6,11 +6,12 @@
 
 ## 1. 这一版的包里有什么
 
-包名 `beiming-engine-server`，装好后命令叫 `beiming`。（`beiming-engine` 是主仓发的内容包，装好后用 `beiming content` 找和取。）第一版的范围是「给 agent 的这扇门」：
+包名 `beiming-engine-server`，装好后命令叫 `beiming`。（`beiming-engine` 是主仓发的内容包，装好后用 `beiming content` 找和取。）装好就能做片，也能把北冥接到 agent 上：
 
 | 装包后能用 | 做什么 |
 |---|---|
-| `beiming doctor` | 体检本机缺什么。装包状态下，几项只在仓库检出里才有的检查（锁文件、仓内 Python、仓内字体等）标成「不检查」，不算不合格 |
+| `beiming setup` | 把放片子的文件夹变成做片目录，之后在里面用 `beiming new`、`beiming film`、`beiming qa` 等全部做片命令；装了新版引擎文件自动跟着换，`films/` 不动 |
+| `beiming doctor` | 体检本机缺什么。还没建做片目录时，要等 `beiming setup` 之后才有的几项（浏览器、Python 环境等）标成「不检查」，不算不合格 |
 | `beiming capabilities` | 能做什么、不能做什么，和 MCP 的 capabilities 工具同一份（含内置 beiming-for3D 建模状态与已验证的预编译原生运行时状态） |
 | `beiming for3d` | 随主包内置分发的无头三维建模 CLI 与 MCP（`beiming for3d eval` / `spec` / `mcp`），基于内置 MIT WASM，零 Rust 工具链与显卡依赖 |
 | `beiming install r3d` | 从 GitHub Releases、镜像（`BEIMING_R3D_MIRROR` / `--mirror`）或本地归档（`--from`）拉取、核验四项 SHA-256 并原子安装 B 路线预编译原生运行时（`beiming-r3d`）到默认缓存；主包 `postinstall` 也会自动尝试静默安装（失败不阻断装包） |
@@ -19,9 +20,13 @@
 | `beiming content find` / `get` | 到主仓的内容包 `beiming-engine` 里找和取风格、卡、手册、路线模版；内容包是引擎包的依赖，一起装上 |
 | `beiming plugin add` / `list` / `remove` | 登记别人写的渲染后端插件，写法见仓库的 `docs/PLUGINS.md` |
 
-其余命令（`new`、`film`、`audio` 等）在装包状态下直接拒绝，退出码 3，提示去仓库检出里用。原因：四条路线的作品工程现在只能在仓库检出里做——作品模版用相对路径引用引擎（比如 `routes/a-webgl/template/main.js` 里的 `../../engine/…`），新建作品写进仓库根的 `films/`，流水线、质检、守卫都按这个结构走。装包状态下照做，作品会落进包的安装目录，升级或重装时被整个删掉。让四条路线在仓库外工作是另一项改造。
+上面这些在哪里都能用。做片的命令（`new`、`film`、`qa`、`paint`、`offscreen`、`fonts`、`plates`、`b` 等）在**做片目录**里用：使用者进到想放片子的文件夹，运行一次 `beiming setup`，引擎文件从安装包放进来，`films/` 里的作品归使用者。作品模版用相对路径引用引擎（比如 `routes/a-webgl/template/main.js` 里的 `../../engine/…`），所以引擎文件要和 `films/` 放在同一个文件夹里；放在安装目录之外，升级、重装、卸载都碰不到作品。装了新版后，第一次在做片目录里敲 `beiming` 会自动换上新的引擎文件，使用者改过的那几份另存到 `engine-backup/`。
 
-哪条命令装包后能用，由 `tools/cli.mjs` 子命令表里每一项的 `where` 决定（`anywhere` 或 `checkout`）。包里带哪些文件由 `node tools/pack-files.mjs` 从 `anywhere` 的命令出发算出来写进 `package.json` 的 `files`；按路径读、静态分析看不到的文件写在 `tools/pack-files.extra.json`，每条带理由。改了标记或入口多 import 了文件，重跑这条命令再提交；推送前检查里的 `node tools/pack-files.mjs --check` 会拦住忘了重跑的情况。
+维护引擎用的几条（`check`、`smoke`、`b build-runtime`、`audio build`、`c styles|setup|runtime`）不随包发，敲了退出码 3，有别的办法时一并说明。
+
+哪条命令在哪里能用，由 `tools/cli.mjs` 子命令表里每一项的 `where` 决定（`anywhere`、`films` 或 `checkout`）。包里带哪些文件由 `node tools/pack-files.mjs` 从前两类命令出发算出来写进 `package.json` 的 `files`；按路径读、静态分析看不到的文件写在 `tools/pack-files.extra.json`，每条带理由。改了标记或入口多 import 了文件，重跑这条命令再提交；推送前检查里的 `node tools/pack-files.mjs --check` 会拦住忘了重跑的情况。
+
+更新说明是给装包的人看的：里面写到的 `beiming` 命令，装好用不了又没写明「只在引擎仓库里能用」，`node tools/repo-check.mjs --only core.doc-commands` 会报错。
 
 ## 2. 第一次发版前要准备的
 
@@ -90,7 +95,7 @@ Release PR 合入 `main` 后，执行正式发布：
 6. 审批通过后，`publish-release` 按以下不可逆顺序执行：
    - **第一步**先校验 `production-release` 环境密钥 `NPM_TOKEN` 非空（为空则立即以退出码 3 失败，不打标签、不建 Release、不发包）。
    - 核验 `HEAD` 在 `origin/main` 历史内、版本号与 `guard` 一致、标签 `v<版本>` 仍未占用；在 runner 本地组装 `runtime-release.json`、`out/release/assets/*` 与 `SHA256SUMS`（仅用于打进 npm 包与上传 Release，绝不推回 `main`）。
-   - 跑版本一致性检查、更新说明生成与长度核验、`npm pack` 及 `tools/smoke-packed-packages.mjs --install` 真出片冒烟（出片被跳过退出 3 视为失败、不发布）。
+   - 跑版本一致性检查、更新说明生成与长度核验、`npm pack` 及 `tools/smoke-packed-packages.mjs --install`：把包装进空目录，照使用者的步骤从 `beiming setup` 做到出正式版、记审片意见、重出、汇总，再经 `beiming mcp connect` 出一段片（出片被跳过退出 3 视为失败、不发布）。同一套步骤在每个改到随包文件的合并请求上也会跑（`env-smoke`，三个平台，没有显卡，不含经 mcp 出片）。
    - 对当前 `HEAD` 打 `v<版本>` 标签并仅推送标签 `git push origin "v$VERSION"` → 创建 Draft Release 上传全部预编译资产（含 `beiming-for3d-v<版本>.wasm`、三平台 `r3d` 归档与 `SHA256SUMS`）→ 校验后 `gh release edit --draft=false` 转正式公开（预发布版自动标记 `--prerelease`）。
    - 临时去掉运行器本地 `package.json` 的 `private: true`，执行 `npm publish --provenance --access public --tag <next|latest> --ignore-scripts`（此时 GitHub Release 资产已公开就绪，杜绝 `postinstall` 404 竞态），完成后还原 `package.json`。
 

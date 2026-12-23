@@ -101,6 +101,7 @@ test('validatePackedFiles 严厉拦截 cases/films/site/out/.git/r3d/非宽松�
     'LICENSES/LicenseRef-AllRightsReserved.txt',
     'core/kernel/sample.test.mjs',
     'core/kernel/__bench__/perf.bench.mjs',
+    'engine/audio/test_mix.py',
   ];
   const res = validatePackedFiles(['package.json', MCP_ENTRY, ...forbiddenSamples]);
   assert.equal(res.ok, false);
@@ -479,8 +480,8 @@ test('文件头声明了非宽松许可的文件放在默认 MIT 的目录里也
   assert.equal(res.violations.some((v) => v.file === 'core/ok.mjs'), false);
 });
 
-test('维护者工具与路线目录不许进发行包', () => {
-  for (const rel of ['routes/a-webgl/template/main.js', 'tools/repo-check/rules/x.mjs', 'tools/eval/run.mjs', 'tools/baseline/golden.mjs', 'tools/nightly/x.mjs', 'tools/compliance/scan.mjs', 'tools/ci/x.mjs']) {
+test('维护者工具不许进发行包', () => {
+  for (const rel of ['tools/repo-check/rules/x.mjs', 'tools/eval/run.mjs', 'tools/baseline/golden.mjs', 'tools/nightly/x.mjs', 'tools/compliance/scan.mjs', 'tools/ci/x.mjs']) {
     assert.ok(validatePackedFiles([rel]).violations.some((v) => v.rule === 'forbidden-prefix'), rel);
   }
 });

@@ -552,6 +552,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
       - name: 装依赖、FFmpeg（锁定版本，校验 sha256）与软件 Vulkan（出片冒烟用）
         run: |
           set -euo pipefail
@@ -654,7 +657,10 @@ jobs:
             const lines = [`#### 发行包 ${m.filename}`, "", `${m.entryCount} 个文件，压缩后 ${m.size} 字节，解开 ${m.unpackedSize} 字节`, "", "```", ...m.files.map(f => `${String(f.size).padStart(9)}  ${f.path}`), "```"];
             require("fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
             console.log(lines.join("\n"));'
-      - name: 打包冒烟（装进空目录，体检、能力清单、装包拒绝、经 mcp connect 真出片）
+      - name: 打包冒烟（装进空目录，照使用者的步骤从新建做到出正式版，再经 mcp connect 出片）
+        env:
+          BEIMING_ANGLE: swiftshader
+          BEIMING_GPU: software-ok
         run: |
           set -euo pipefail
           code=0
@@ -705,6 +711,9 @@ jobs:
         with:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
       - name: 装依赖、FFmpeg（锁定版本，校验 sha256）与软件 Vulkan（出片冒烟用）
         run: |
           set -euo pipefail
@@ -818,7 +827,10 @@ jobs:
             const lines = [`#### 发行包 ${m.filename}`, "", `${m.entryCount} 个文件，压缩后 ${m.size} 字节，解开 ${m.unpackedSize} 字节`, "", "```", ...m.files.map(f => `${String(f.size).padStart(9)}  ${f.path}`), "```"];
             require("fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
             console.log(lines.join("\n"));'
-      - name: 打包冒烟（装进空目录，体检、能力清单、装包拒绝、经 mcp connect 真出片）
+      - name: 打包冒烟（装进空目录，照使用者的步骤从新建做到出正式版，再经 mcp connect 出片）
+        env:
+          BEIMING_ANGLE: swiftshader
+          BEIMING_GPU: software-ok
         run: |
           set -euo pipefail
           code=0

@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { FALLBACK_PROFILES, PROFILES_PATH, loadProfiles } from '../../engine/production/profiles.mjs';
 import { expandSteps, filmVars, formatStep, loadRegistry, validateRegistry, validateSteps } from '../../tools/lib/routes.mjs';
 import { filmJsonProblems, findPlaceholders, nameProblem, titleProblem } from '../../tools/lib/filmspec.mjs';
+import { commandEntries, packagedCommands } from '../../tools/cli.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const raw = JSON.parse(fs.readFileSync(path.join(ROOT, 'routes/routes.json'), 'utf8'));
@@ -91,16 +92,34 @@ test('下一步命令：B 的 prepare 在第一步；变量展开；POSIX 与 Po
   const vars = filmVars({ dir: 'films/t8', name: 't8', dur: 3, fps: 24, width: 1920, height: 1080 });
   assert.deepEqual([vars.mid, vars.last, vars.midFrame, vars.lastFrame, vars.size], ['1.5', '2.958', '36', '71', '1920x1080']);
   const b = expandSteps(reg.get('b').next, vars);
-  assert.deepEqual(b[0].argv, ['node', 'engine/native/prepare.mjs', 'films/t8']);
-  assert.deepEqual(b.find(s => s.argv.includes('--at')).argv.at(-1), '0,36,71');
+  assert.deepEqual(b[0].argv, ['beiming', 'b', 'prepare', 'films/t8']);
+  assert.deepEqual(b.find(s => s.argv.includes('--frames')).argv.at(-1), '0,36,71');
   const a = expandSteps(reg.get('a').next, vars);
-  assert.equal(formatStep(a[0], { platform: 'linux' }).command, 'node engine/render/still.mjs films/t8 0 1.5 2.958 --size 1920x1080 --out films/t8/out/stills');
+  assert.equal(formatStep(a[1], { platform: 'linux' }).command, 'beiming fonts subset films/t8');
   const nix = formatStep(b[1], { platform: 'darwin' }).notes.join('\n');
   const win = formatStep(b[1], { platform: 'win32' }).notes.join('\n');
   assert.match(nix, /export R3D_BIN=/);
   assert.match(win, /\$env:R3D_BIN = /);
-  assert.match(formatStep(a[1], { platform: 'win32' }).notes.join('\n'), /Git Bash/);
+  assert.match(formatStep({ argv: ['sh', 'films/t8/build.sh'], env: [] }, { platform: 'win32' }).notes.join('\n'), /Git Bash/);
   for (const r of reg.routes) assert.deepEqual(validateSteps(r.next), [], r.id);
+});
+
+test('新建后打印的步骤、跟着作品走的说明：有 beiming 命令的脚本都写 beiming，不写 node 路径；打印的 beiming 命令装好就能用', () => {
+  for (const r of loadRegistry(ROOT).routes) for (const s of r.next.filter(x => x.run[0] === 'beiming')) {
+    const line = s.run.slice(1).join(' ');
+    assert.ok(packagedCommands().some(c => line === c || line.startsWith(`${c} `)), `${r.id} 路线打印了装好用不了的 beiming ${line}`);
+  }
+  const commands = new Map(commandEntries().filter(([, c]) => c.where !== 'checkout' && !c.args).map(([name, c]) => [c.file, `beiming ${name}`]));
+  const texts = [['webgpu 脚手架', fs.readFileSync(path.join(ROOT, 'tools/lib/webgpu-scaffold.mjs'), 'utf8')]];
+  for (const r of loadRegistry(ROOT).routes) {
+    texts.push([`routes.json 里 ${r.id} 的 next`, r.next.map(s => s.run.join(' ')).join('\n')]);
+    for (const f of fs.readdirSync(path.join(ROOT, r.template), { recursive: true })) {
+      if (/\.(md|m?js|tsx?|py|json|html)$/.test(f)) texts.push([`${r.template}/${f}`, fs.readFileSync(path.join(ROOT, r.template, f), 'utf8')]);
+    }
+  }
+  const bad = texts.flatMap(([where, text]) => [...text.matchAll(/node ((?:tools|engine)\/[\w./-]+\.mjs)/g)]
+    .filter(m => commands.has(m[1])).map(m => `${where}：node ${m[1]} 改成 ${commands.get(m[1])}`));
+  assert.deepEqual(bad, []);
 });
 
 test('交付档位：兜底表与 D07 一致；有 profiles.json 时两边画幅帧率不冲突', () => {

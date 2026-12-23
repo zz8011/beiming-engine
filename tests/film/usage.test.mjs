@@ -19,7 +19,8 @@ import {
 } from '../../tools/film/lib/session.mjs';
 import { exec, killAll } from '../../tools/film/lib/proc.mjs';
 import { pathtraceFrameMs, renderPathtraceFrames, createPathtraceStep } from '../../tools/film/lib/pathtrace-steps.mjs';
-import { nativeSteps, nativeStills, r3dInfo } from '../../tools/film/lib/native-steps.mjs';
+import { cachedStillsDevice, nativeSteps, nativeStills, r3dInfo } from '../../tools/film/lib/native-steps.mjs';
+import { defaultReleaseCacheDirs } from '../../engine/native/runtime.mjs';
 import { preflight as envPreflight } from '../../tools/env/preflight.mjs';
 import { browserOk } from '../ci/browser.mjs';
 import { ROOT, CLI, runCli, makeWork, cleanupTestRoot, hasTool, removeLink } from './helpers.mjs';
@@ -545,6 +546,27 @@ test('光追 D 路线：正常完成精确计 trace_ms+readback_ms、缓存复�
   }
 });
 
+test('B 路线渲染程序：没设 R3D_BIN 时自动用 beiming install r3d 装好的那份；版本换了说过期，没装过说没有', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-b-auto-'));
+  try {
+    const lock = JSON.parse(fs.readFileSync(path.join(ROOT, 'engine/native/runtime.lock.json'), 'utf8'));
+    const env = { XDG_CACHE_HOME: dir, LOCALAPPDATA: dir };
+    assert.equal(r3dInfo({ env }).reason, 'unset');
+    const [home] = defaultReleaseCacheDirs(lock.version, { env });
+    const exe = path.join(home, 'bin', process.platform === 'win32' ? 'beiming-r3d.exe' : 'beiming-r3d');
+    const put = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
+    const mark = (sourceTree) => put(path.join(home, '.beiming-runtime.json'), JSON.stringify({ installMode: 'release', sourceTree, binarySha256: '0'.repeat(64) }));
+    put(exe, '');
+    put(path.join(home, 'share/beiming_r3d/VERSION'), `${lock.version}\n`);
+    mark(lock.sourceTree);
+    const found = r3dInfo({ env });
+    assert.deepEqual([found.ok, found.bin], [true, exe]);
+    mark('f'.repeat(40));
+    assert.equal(r3dInfo({ env }).reason, 'stale');
+    assert.equal(r3dInfo({ env: { ...env, R3D_BIN: path.join(dir, 'none') } }).reason, 'missing', '自己设了 R3D_BIN 就只认它');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('原生 B 路线（native-steps.mjs）：登记 native/run.json 与多批静帧记录、启用 ipcStop、缓存复用报 0', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-b-steps-'));
   const origRaea = process.env.R3D_BIN;
@@ -610,13 +632,15 @@ test('原生 B 路线（native-steps.mjs）：登记 native/run.json 与多批�
       const frames = args[args.indexOf('--at') + 1].split(',').map(Number);
       fs.mkdirSync(path.join(rd, 'stills'), { recursive: true });
       for (const f of frames) fs.writeFileSync(path.join(rd, 'stills', `f${String(f).padStart(6, '0')}.png`), 'png');
-      fs.writeFileSync(path.join(rd, 'run.json'), JSON.stringify({ usage: { gpuSeconds: 0.5, renderedFrames: frames.length, final: true } }));
+      fs.writeFileSync(path.join(rd, 'run.json'), JSON.stringify({ actualDevice: 'MockGPU', actualGraphicsBackend: 'metal', usage: { gpuSeconds: 0.5, renderedFrames: frames.length, final: true } }));
       return { code: 0, stdout: '', stderr: '', seconds: 0.1, exited: true };
     };
     const many = Array.from({ length: 205 }, (_, i) => i);
     await nativeStills(ctx3, many, path.join(dir, 'dest'));
     assert.equal(calls3.length, 2);
     assert.ok(calls3.every(c => c.ipcStop === true));
+    assert.deepEqual(ctx3.nativeDevice, { device: 'MockGPU', backend: 'metal', encoder: null }, '关键帧也要记实际用的显卡，不然运行记录不全');
+    assert.deepEqual(cachedStillsDevice(path.join(dir, 'dest')), ctx3.nativeDevice, '全部复用缓存帧时从这里取');
     await closeSession(ctx3, { complete: true });
     assert.deepEqual(ctx3.usage, { gpuSeconds: 1, renderedFrames: 205 });
   } finally {

@@ -146,7 +146,7 @@ export async function prepare(dir, { only = null, preview = false, timeout = nul
     if (p.code !== 0) {
       await rm(part, { force: true });
       const miss = /ModuleNotFoundError: No module named '([^']+)'/.exec(p.stderr);
-      if (miss) throw fail(EXIT.ENV, 'python-deps', `声音脚本缺 Python 包 ${miss[1]}（用的是 ${label}）`, '在仓库根运行 beiming setup（建 .venv 并按 requirements.lock 安装），或用 BEIMING_PYTHON 指向已装好依赖的解释器');
+      if (miss) throw fail(EXIT.ENV, 'python-deps', `声音脚本缺 Python 包 ${miss[1]}（用的是 ${label}）`, '运行 beiming setup（建 .venv 并按 requirements.lock 安装），或用 BEIMING_PYTHON 指向已装好依赖的解释器');
       throw fail(EXIT.FAIL, 'audio', `声音脚本失败（${label}，退出码 ${p.code}）：${p.stderr.trim().split('\n').slice(-3).join(' ')}`, `单独运行看完整报错：node tools/env/py.mjs ${posix(relative(ROOT, script))}`);
     }
     if (!existsSync(part)) throw fail(EXIT.CONTRACT, 'audio', `声音脚本没有写出 BNE_OUT 指定的文件`, '脚本要把结果写到环境变量 BNE_OUT 给的路径');

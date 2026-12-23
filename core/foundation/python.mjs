@@ -172,7 +172,7 @@ export async function resolvePython({ env = buildChildEnv(), root = ROOT, platfo
       ok: false,
       tried,
       error: '没有找到可用的 Python 解释器',
-      hint: '在仓库根目录运行 beiming setup（会用 uv 或 Python 3.12 建 .venv）；只想指定已有解释器时设 BEIMING_PYTHON=<完整路径>',
+      hint: '运行 beiming setup（会用 uv 或 Python 3.12 建 .venv）；只想指定已有解释器时设 BEIMING_PYTHON=<完整路径>',
     };
   }
   if (probe === probePython) cache.set(key, result);

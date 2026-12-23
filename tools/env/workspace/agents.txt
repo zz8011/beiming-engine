@@ -1,0 +1,10 @@
+# 做片目录：给 agent 的入口
+
+这个文件夹是 `beiming setup` 建的，用来做片。本文件归使用者，升级不会改它，可以往里加自己的规矩。
+
+- **只写 `films/<名字>/`**，产物在 `films/<名字>/out/`。其余都是引擎文件，装了新版 beiming 会自动换；改过的会另存到 `engine-backup/`，别在里面改。
+- 开工先跑 `beiming doctor`（本机缺什么）和 `beiming capabilities`（能做什么、不能做什么）。
+- 做片照 `skills/beiming-film/SKILL.md`：选路线、建作品、写内容、出片、看质检、返修、记审片意见。选路线看 `routes/README.md`，全部命令看 `beiming --help`。
+- 手册里的 `npm run …`、`node tests/…`、`node tools/run-tests.mjs`、`node tools/repo-check.mjs` 是维护引擎用的，这里没有，做片也用不到。
+- 手册里链到 `cases/`、`examples/` 的案例不在这里：用 `beiming content find <关键词>` 找，`beiming content get <编号> --to <空目录>` 取。
+- 涉及花钱的 `beiming film paint-approve`，agent 不许自批；`beiming film review approve` 只记用户亲口说的原话。

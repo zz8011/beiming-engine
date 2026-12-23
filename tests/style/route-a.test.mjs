@@ -15,10 +15,12 @@ import { shotTable } from '../../engine/stage/film.js';
 import { frameOf } from '../../engine/core/clock.js';
 import { exposureTimes } from '../../engine/render/lib/yuv.mjs';
 import { buildSpec } from '../../tools/film/commands/build.mjs';
+import { loadRegistry } from '../../tools/lib/routes.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const RULES_DIR = path.join(ROOT, 'tools/repo-check/rules');
 const TPL = JSON.parse(fs.readFileSync(path.join(ROOT, 'routes/a-webgl/template/film.json'), 'utf8'));
+const NEXT = loadRegistry(ROOT).routes.find(r => r.id === 'a').next;   // 新建后打印的步骤，只写在 routes/routes.json
 const { rules } = await loadRules(RULES_DIR);
 const A = rules.filter(r => r.domain === 'route-a');
 const rule = id => A.find(r => r.id === id);
@@ -189,8 +191,8 @@ test('模版 film.json 是 v2 且自洽：画幅 1920×1080 web-1080p24、事件
   assert.equal(TPL.aigc.contains, true, '天空底板是 AI 生成，要写明（D11）');
   assert.ok(TPL.style.baseline && TPL.style.lock, 'A 路线写视觉基准与风格锁定文件（P05 的 style-baseline-missing）');
   assert.ok(!('dur' in TPL) && !('size' in TPL) && !('poster' in TPL), 'v1 的 dur / size / poster 不再出现');
-  const runs = (TPL.next || []).map(s => s.run.join(' '));
-  assert.ok(runs.some(r => r.startsWith('node tools/fonts/subset.mjs')), '下一步先生成本片字体子集');
+  const runs = NEXT.map(s => s.run.join(' '));
+  assert.ok(runs.some(r => r.startsWith('beiming fonts subset')), '下一步先生成本片字体子集');
   assert.ok(runs.some(r => /^beiming film build /.test(r)), '出片走统一入口 beiming film build');
   assert.ok(!runs.some(r => /build\.sh/.test(r)), '模版不再带 build.sh');
 });
@@ -346,7 +348,6 @@ test('A 路线手册与模版说明对齐 build 的默认自动交付口径：�
 
   const routeDoc = fs.readFileSync(path.join(ROOT, 'routes/a-webgl/README.md'), 'utf8');
   const tplDoc = fs.readFileSync(path.join(ROOT, 'routes/a-webgl/template/README.md'), 'utf8');
-  const tplFilm = JSON.parse(fs.readFileSync(path.join(ROOT, 'routes/a-webgl/template/film.json'), 'utf8'));
 
   // 1. A 路线手册：不得暗示 --final 默认必拦人工前置闸，三道闸说明与表格须标明 --delivery-mode review
   assert.doesNotMatch(routeDoc, /不加\s*`--final`\s*的工作版不查闸门/, '路线手册不应暗示仅工作版不查人工前置闸');
@@ -362,9 +363,9 @@ test('A 路线手册与模版说明对齐 build 的默认自动交付口径：�
   assert.match(tplDoc, /--delivery-mode review/, '模版 README 应写明人工审阅模式需加 --delivery-mode review');
   assert.doesNotMatch(tplDoc, /不加\s*`--final`\s*是不查闸门的工作版/, '模版 README 不应暗示 --final 默认必查人工前置闸');
 
-  // 3. 模版 film.json 的 next[build] 提示：须区分默认 --final 与 --delivery-mode review
-  const buildNext = (tplFilm.next || []).find(s => Array.isArray(s.run) && s.run.includes('build'));
-  assert.ok(buildNext, '模版 film.json 的 next 应包含 build 步骤');
-  assert.match(buildNext.title, /--delivery-mode review/, '模版 film.json 的 build 说明应写明人工闸需加 --delivery-mode review');
-  assert.doesNotMatch(buildNext.title, /终渲加 --final，要先过 look 与 animatic 闸/, '模版 film.json 不应写 --final 默认先过人工前置闸');
+  // 3. 新建后打印的出片那一步：须区分默认 --final 与 --delivery-mode review
+  const buildNext = NEXT.find(s => s.run.includes('build'));
+  assert.ok(buildNext, '新建后打印的步骤应包含 build');
+  assert.match(buildNext.title, /--delivery-mode review/, 'build 那一步应写明人工闸需加 --delivery-mode review');
+  assert.doesNotMatch(buildNext.title, /终渲加 --final，要先过 look 与 animatic 闸/, 'build 那一步不应写 --final 默认先过人工前置闸');
 });

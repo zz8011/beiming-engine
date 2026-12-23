@@ -4,7 +4,9 @@
 
 按下面七步，在一台干净的 macOS、Windows 或 Linux 机器上把环境搭起来，跑通第一部短片出片，并可选择接入 AI 助手（MCP）。
 
-只想把北冥接到 AI 助手上、不自己做片的，不用走这七步：`npm install -g beiming-engine-server` 之后按 [README 的「接到你的 agent 上」](../README.md#1-接到你的-agent-上)登记即可。本页讲的是检出仓库做片。
+只想把北冥接到 AI 助手上、不自己做片的，不用走这七步：`npm install -g beiming-engine-server` 之后按 [README 的「接到你的 agent 上」](../README.md#1-接到你的-agent-上)登记即可。
+
+做片有两种装法：**只做片**，从 npm 装，不用克隆仓库；**还要改引擎**，检出仓库。只有第 2 步不一样，其余几步两种装法都照做。
 
 ---
 
@@ -48,9 +50,20 @@ sudo apt-get install -y fonts-noto-cjk
 
 ---
 
-## 第 2 步：克隆仓库并一键配齐依赖
+## 第 2 步：装好北冥并一键配齐依赖
 
-在仓库根目录执行（重复执行不会重复下载）：
+**只做片**：从 npm 装，再建一个放片子的文件夹（放在哪里、叫什么都行，路径里有中文和空格也可以）：
+
+```bash
+npm install -g beiming-engine-server
+mkdir my-films
+cd my-films
+beiming setup            # Linux 若缺浏览器系统库，改用 beiming setup --with-deps
+```
+
+这个文件夹就成了做片目录，后面几步都在里面执行。引擎文件由安装包放进来，`films/` 里的作品归你：以后装了新版，第一次在这里敲 `beiming` 会自动换上新的引擎文件，不碰 `films/`；重装、卸载也不碰。
+
+**还要改引擎**：克隆仓库，在仓库根目录执行：
 
 ```bash
 npm ci
@@ -58,7 +71,7 @@ npm link                 # 注册本地 beiming 命令（不执行 link 也可�
 beiming setup            # Linux 若缺浏览器系统库，改用 beiming setup --with-deps
 ```
 
-`beiming setup` 会自动完成：核对 npm 锁文件、安装锁定版本的 `chromium-headless-shell`、在仓库内创建 Python 3.12 虚拟环境 `.venv` 并按哈希锁同步全部依赖、启用 `.githooks`。这一步要联网（下载浏览器、Python 3.12 和依赖），没有网络时做不了；只经 `beiming mcp connect` 用八个工具试渲和出片不需要 Python。
+`beiming setup` 会自动完成：安装锁定版本的 `chromium-headless-shell`，在目录内创建 Python 3.12 虚拟环境 `.venv` 并按哈希锁同步全部依赖；在仓库里还核对 npm 锁文件、启用 `.githooks`。重复执行不会重复下载。这一步要联网（下载浏览器、Python 3.12 和依赖），没有网络时做不了；只经 `beiming mcp connect` 用八个工具试渲和出片不需要 Python。
 
 > 不要手动执行 `npx playwright install` 或在系统 Python 里直接 `pip install -r requirements.txt`；原因见 [docs/FAQ.md](FAQ.md)。
 
@@ -95,10 +108,10 @@ beiming new c my-film --title 晨渡      # 路线可选 a / b / c / d；作品�
 - **C 路线（代码动画 86 式）**：无需额外准备，直接跳到第 6 步。
 - **A 路线（WebGL 三渲二）**：首次需缓存原始字体并给作品生成字体子集：
   ```bash
-  beiming fonts fetch                     # 本机首次执行一次
+  beiming fonts fetch --only ma-shan-zheng,noto-sans-sc   # 本机首次执行一次：模版用的两款字体，约 24 MB
   beiming fonts subset films/my-film      # 作品改了文字时重跑
   ```
-- **B 路线（北冥原生 · BNE）**：先安装 Rust 工具链与 Bun（1.4 及以上）——Rust 从 **rustup**（`https://rustup.rs`）安装，Bun 从 **Bun 官网**（`https://bun.sh`）安装（macOS 首次构建若缺 Metal 工具链需先执行 `xcodebuild -downloadComponent MetalToolchain`）；装完可运行 `cargo --version` 与 `bun --version` 确认两者均在 `PATH` 中。随后将仓内 `packages/r3d/` 编译到仓外缓存并配置 `R3D_BIN`（编译产物不入库，见 [D21](DECISIONS.md#D21)），完成后用 `beiming doctor --route b` 确认体检通过（退出码 `0`）：
+- **B 路线（北冥原生 · BNE）**：渲染程序在装 npm 包时会自动装好；没装上的补跑一次 `beiming install r3d`，再用 `beiming doctor --route b` 核对。要改运行时源码的才需要自己编译：先安装 Rust 工具链与 Bun（1.4 及以上）——Rust 从 **rustup**（`https://rustup.rs`）安装，Bun 从 **Bun 官网**（`https://bun.sh`）安装（macOS 首次构建若缺 Metal 工具链需先执行 `xcodebuild -downloadComponent MetalToolchain`）；装完可运行 `cargo --version` 与 `bun --version` 确认两者均在 `PATH` 中。随后将仓内 `packages/r3d/` 编译到仓外缓存并配置 `R3D_BIN`（编译产物不入库，见 [D21](DECISIONS.md#D21)），完成后用 `beiming doctor --route b` 确认体检通过（退出码 `0`）：
   ```bash
   node engine/native/runtime.mjs build
   export R3D_BIN=<上一步输出的可执行文件完整路径>

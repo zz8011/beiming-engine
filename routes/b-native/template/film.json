@@ -32,36 +32,5 @@
     ],
     "sequences": [],
     "audio": { "script": "sound.py", "out": "mix.wav" }
-  },
-  "next": [
-    {
-      "stage": "build",
-      "title": "准备素材：底板（烘软边）、道具 GLB（Idle 动作）、声音，写 media/prepared.json",
-      "run": ["node", "engine/native/prepare.mjs", "{dir}"],
-      "requires": ["python", "chrome"]
-    },
-    {
-      "stage": "check",
-      "title": "预检：运行时版本与哈希、git 工作树、FFmpeg、素材哈希（不启动 GPU）",
-      "run": ["node", "engine/render/native.mjs", "{dir}", "--check-only"],
-      "env": { "R3D_BIN": { "describe": "仓内源码构建的原生运行时可执行文件（beiming-r3d）完整路径；运行 node engine/native/runtime.mjs build（或 beiming b build-runtime）构建", "required": true } },
-      "requires": ["r3d", "ffmpeg"]
-    },
-    {
-      "stage": "look",
-      "title": "先渲三帧草图给用户定画风（look 闸），PNG 在 {dir}/out/<run-id>/stills/",
-      "run": ["node", "engine/render/native.mjs", "{dir}", "--at", "0,{midFrame},{lastFrame}"],
-      "env": { "R3D_BIN": { "describe": "同上", "required": true } },
-      "requires": ["r3d", "gpu"]
-    },
-    {
-      "stage": "final",
-      "title": "出片：原生母版 + 网页版 + 成片检查 + 机器 QA，产物在 {dir}/out/<run-id>/，out/latest 写着最近一次的 run-id",
-      "run": ["node", "engine/render/native.mjs", "{dir}"],
-      "env": { "R3D_BIN": { "describe": "同上", "required": true } },
-      "requires": ["r3d", "gpu", "ffmpeg", "python"],
-      "output": "{dir}/out/latest"
-    },
-    { "stage": "check", "title": "改完后跑仓库规范检查", "run": ["npm", "run", "check:repo"] }
-  ]
+  }
 }

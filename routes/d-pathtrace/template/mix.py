@@ -7,7 +7,7 @@
   · reveal-lock（第 40 帧，S02）：低频锻砧落锁闷击 + 澄澈晶圆高频锁定瞬态同帧起音，随后展开 D 大三和弦金属余韵
   · 响度与自检：母带归一至 −14.0 LUFS、真峰值 ≤ −1.5 dBTP；写出前自检总样本数与两处事件的起音误差（≤ 1 帧）。
 
-运行：统一出片自动调用（写至 BEIMING_AUDIO_OUT）；单独运行在仓库根目录执行：
+运行：统一出片自动调用（写至 BEIMING_AUDIO_OUT）；单独运行在做片目录或引擎仓库的根目录执行：
   node tools/env/py.mjs films/{{NAME}}/mix.py [films/{{NAME}}] [--out <wav>]
 """
 import argparse
@@ -51,7 +51,7 @@ def build(film_dir):
         from engine.audio.mixing import loudness_to, match_level
         from engine.audio.resolve_sfx import load_template_cue
     except ImportError as e:
-        die(3, f'缺 Python 依赖：{e}', '在仓库根目录运行 beiming setup，再用 node tools/env/py.mjs 启动')
+        die(3, f'缺 Python 依赖：{e}', '在做片目录或引擎仓库的根目录运行 beiming setup，再用 node tools/env/py.mjs 启动')
 
     film, fps, nf, ev, cuts = load_film(film_dir)
     for k, got, want in (('BEIMING_FPS', os.environ.get('BEIMING_FPS'), fps), ('BEIMING_FRAMES', os.environ.get('BEIMING_FRAMES'), nf)):

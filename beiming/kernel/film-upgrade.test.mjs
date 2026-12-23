@@ -99,7 +99,7 @@ describe('三条路线的作品模版', () => {
     assert.deepEqual(left, [
       'aigc', 'assets', 'audio/script', 'credits', 'deliveries',
       'events/sun-break/note', 'events/sun-break/visual', 'events/title-in/note', 'events/title-in/visual',
-      'fonts', 'gates', 'next', 'output/profile', 'style/baseline', 'style/id', 'style/lock', 'style/note', 'style/version', 'texts',
+      'fonts', 'gates', 'output/profile', 'style/baseline', 'style/id', 'style/lock', 'style/note', 'style/version', 'texts',
     ]);
   });
 

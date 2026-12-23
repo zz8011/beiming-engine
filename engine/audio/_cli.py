@@ -27,7 +27,7 @@ def _load():
     if mod is not None:
         return mod
     if not os.path.exists(LIB):
-        raise ImportError(f'找不到命令约定库 {LIB}：engine/audio 的命令要在完整的仓库检出里运行（tools/lib/cli.py 随仓库提供）')
+        raise ImportError(f'找不到命令约定库 {LIB}：缺的文件在做片目录里运行 beiming setup 补回，仓库里 git checkout -- tools/lib')
     spec = importlib.util.spec_from_file_location(_NAME, LIB)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[_NAME] = mod

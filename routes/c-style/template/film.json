@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "$comment": "时间只写在这里：output.frameCount 与 fps 定片长，tempo（节拍段落）与 cues（画面打点 [段落, 小节, 拍, 拍内分数]）定节奏，timeline.js 从它们推导一切。dur / fps / size 是 v1 兼容镜像（engine/render/build.mjs 还在读），改片长或画幅时与 output 一起改；npm run check:repo 会核对。",
+  "$comment": "时间只写在这里：output.frameCount 与 fps 定片长，tempo（节拍段落）与 cues（画面打点 [段落, 小节, 拍, 拍内分数]）定节奏，timeline.js 从它们推导一切。dur / fps / size 是 v1 兼容镜像（engine/render/build.mjs 还在读），改片长或画幅时与 output 一起改；beiming film check 会核对。",
   "id": "{{NAME}}",
   "title": "{{TITLE}}",
   "route": "c",

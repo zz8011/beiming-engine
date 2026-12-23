@@ -1,6 +1,6 @@
-// 北冥仓库 · film new：转调 tools/new-film.mjs（治理骨架维护）新建作品，成功后给出 film 的下一步命令。
+// 北冥仓库 · film new：转调 tools/new-film.mjs（治理骨架维护）新建作品，打印的下一步和 beiming new 一样。
 // 参数在这里先按同一套规则严格解析（未知选项退出码 2），再原样交给 new-film；new-film 的 --json 信封里的
-// outputs、warnings、error 原样转交，data 另加 next（统一出片命令的下一步）。成败只看它的退出码，不解析中文输出。
+// outputs、warnings、error、data 原样转交。成败只看它的退出码，不解析中文输出。
 import fs from 'node:fs';
 import path from 'node:path';
 import { EXIT, FilmError } from '../lib/exit.mjs';
@@ -24,25 +24,10 @@ export const newSpec = {
 export const NEW_DOC = {
   summary: '新建作品：转调 node tools/new-film.mjs（把 routes/<路线>/template 复制到 films/<名字>/ 并生成 film.json v2）',
   usage: ['beiming film new <a|b|c|d> <名字> [--title 片名] [--profile 档位] [--backend 后端] [--dry-run] [--json]'],
-  description: [
-    '之后的顺序：',
-    '  beiming film check    films/<名字>         只读检查',
-    '  beiming film stills   films/<名字>         风格关键帧 → 用户看 → review approve look',
-    '  beiming film animatic films/<名字>         动态预演 → 用户看 → review approve animatic',
-    '  beiming film build    films/<名字> --final 终渲 → 用户看 → review approve final',
-  ],
+  description: ['和 beiming new 一样：缺共享底板时自动取回，建好后打印这条路线接下来要跑的命令。'],
   examples: ['beiming film new c my-film --title 晨渡'],
   exitCodes: { 0: '成功', 2: '用法错误（含目标已存在）', 3: '缺环境', 4: '模版或作品描述不合格' },
 };
-
-export function nextCommands(dir) {
-  return [
-    `beiming film check ${dir}`,
-    `beiming film stills ${dir}`,
-    `beiming film animatic ${dir}`,
-    `beiming film build ${dir} --final`,
-  ];
-}
 
 export async function newCommand(opts, positionals) {
   if (!fs.existsSync(NEW)) throw new FilmError(EXIT.ENV, 'new-film-missing', 'tools/new-film.mjs 不存在', '检查仓库是否完整');
@@ -53,7 +38,8 @@ export async function newCommand(opts, positionals) {
   if (opts.backend !== undefined) pass.push('--backend', opts.backend);
   if (opts.dryRun) pass.push('--dry-run');
   if (opts.checkTimeout !== undefined) pass.push('--check-timeout', String(opts.checkTimeout));
-  const r = await exec(process.execPath, [NEW, ...pass, '--json'], { cwd: ROOT, quiet: true, timeoutSec: 180, label: 'tools/new-film.mjs', okCodes: [0, 1, 2, 3, 4, 124], sweep: false });
+  // 不另设总时限：取图和校验在 new-film 里各有自己的时限，网慢时别在这里提前掐断
+  const r = await exec(process.execPath, [NEW, ...pass, '--json'], { cwd: ROOT, quiet: true, label: 'tools/new-film.mjs', okCodes: [0, 1, 2, 3, 4, 124], sweep: false });
   let j = null;
   try { j = JSON.parse(r.stdout); } catch { /* 下面按失败处理 */ }
   for (const w of j?.warnings || []) process.stderr.write(`警告[${w.code}]：${w.message}\n${w.hint ? `提示：${w.hint}\n` : ''}`);
@@ -64,11 +50,11 @@ export async function newCommand(opts, positionals) {
     fe.warnings = j?.warnings || [];
     throw fe;
   }
-  const next = opts.dryRun ? [] : nextCommands(dir);
+  const next = opts.dryRun ? [] : j.data.next;
   const human = [
     opts.dryRun ? `演练：将新建 ${dir}（${j.data.film.title}，${j.data.route?.brand || route}）` : `已新建 ${dir}（${j.data.film.title}，${j.data.route?.brand || route}）`,
     `  档位 ${j.data.film.profile} · ${j.data.film.width}×${j.data.film.height}@${j.data.film.fps} · ${j.data.film.frameCount} 帧`,
-    ...(next.length ? ['下一步（统一出片命令）：', ...next.map(c => `  ${c}`)] : []),
+    ...(next.length ? ['下一步：', ...next.map(s => `  ${s.display}   # ${s.title}`)] : []),
   ].join('\n');
-  return { env: envelope({ command: 'film new', outputs: j.outputs || [], warnings: j.warnings || [], data: { ...j.data, next } }), human };
+  return { env: envelope({ command: 'film new', outputs: j.outputs || [], warnings: j.warnings || [], data: j.data }), human };
 }

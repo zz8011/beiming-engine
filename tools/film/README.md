@@ -109,7 +109,7 @@ films/<名>/review/
 - **开工前预检**：建运行目录后、渲染第一帧之前调 `tools/env/preflight.mjs`（约 1 秒，不启动浏览器）：全部要 ffmpeg、python（另查 Pillow）、browser；A / C 出片有声时要 sh（`mux.sh`）；要跑声音脚本、拍点核对或 B 的素材准备时要 `python:audio`；B 要 `r3d`。缺什么一次说清，退出码 3。
 - **缓存**：带输入哈希的步骤（mix、cuecheck、video、mux、web、prepare、native）输入没变就复用。video 的键包括作品目录、页面会 import 的 engine 层（core、form、shade、stage、look、paint、overlay、assets）、fonts、assets、src、渲染器文件、传给 video.mjs 的参数、Playwright 与浏览器版本、`BEIMING_ANGLE`、平台。`--no-cache` 全部重跑；`--from X` 从 X 起强制重跑，X 之前带哈希的步骤必须能复用（否则用法错误并说明是哪一步）。
 - **页面帧率**：video.mjs 按 `window.FPS`（没声明按 24）量化一拍二 / 一拍三。与档位帧率不同时，终渲退出码 4；工作版告警并加 `--any-fps`。
-- **软件渲染**：WebGL 落到 SwiftShader / llvmpipe / WARP 时，`--gpu required`（默认）退出码 3；`--gpu any` 或 `software-ok`（CI 冒烟）放行并在 run.json 记 `softwareFallback`。
+- **软件渲染**：WebGL 落到 SwiftShader / llvmpipe / WARP 时，`--gpu required`（默认）退出码 3；`--gpu any` 或 `software-ok`（CI 冒烟、没有显卡的机器）放行并在 run.json 记 `softwareFallback`。没写 `--gpu` 时读环境变量 `BEIMING_GPU`，`check` 也按它判。
 - **画面遥测、自动对白与前置声音 QA（A、C）**：
   - **按需逐帧遥测（`audio.telemetry = true`）**：`probe` 向 `events.mjs` 传 `--telemetry`（及可选 `audio.telemetryScale`），把全屏运动能量与 `window.AUDIO_TELEMETRY` 角色快照写出为 `<运行目录>/kinematics.json`，并通过 `BEIMING_KINEMATICS`（同时临时放一份到作品目录兼容 `cues.load(HERE).kinematics`，运行结束还原）交给声音脚本；未开启时保持常规快探速度。
   - **自动对白构建（`dialogue.json`）**：`audio.mode = "script"` 且作品目录存在 `dialogue.json`（未设 `audio.dialogue = false`）时，`mix` 将其纳入缓存键，在跑声音脚本前自动执行 `python -m engine.audio.voice build` 输出到 `<运行目录>/audio/dialogue/`（缓存于 `<outRoot>/cache/voice`，`animatic` 自动切 `--provider synthetic`），并通过 `BEIMING_DIALOGUE_DIR` 传给声音脚本。配乐可在开工阶段用 `beiming audio music build <作品>` 生成导引轨或 ACE-Step 1.5 Cover 配乐（含 AIGC 标识描述符）。
@@ -191,7 +191,7 @@ films/<名>/review/
 
 - `qa.status`：`passed`（机器 QA 通过且运行记录完整）· `failed`（`failed` 列出没过的检查项）· `not-run`（成片出了但机器 QA 没能跑起来，例如 QA 工具不完整；`--final` 不能用 `--no-qa` 跳过）· `blocked`（QA 做完但运行记录不全）。
 - 重出终渲的规则（§1）按它判：取同一档位最近的一份摘要，`qa.status` 是 `passed` 才要求有结论；结论是 `review/` 里 `reviewed[].sha256` 对得上 `files[].sha256` 的 final 记录（approve / reject / comment）。放行的依据记进新一版 run.json 的 `gates.previousFinal`（`{ runId, qa, reviews[] }`：上一版是哪次运行、它的机器 QA 结论、算作结论的审片记录）。判定只有一份，在 `engine/production/review.js` 的 `previousFinalVerdict`：`node engine/production/film.js gate <作品> final` 给同样的答案，`beiming film status` 列出入库的最近一版有没有结论（运行目录不在本机时也看得到）。
-- 那次的运行目录不在本机（换了检出）时，`review … final --run <run-id>` 按摘要里的指纹绑定（警告 `run-not-local`，不回写 run.json）。用户的原话只记到用户看过的那一版：`approve` / `reject` 不带 `--run` 时不会记到本机没有运行目录的那一版，最近一版只有摘要时退出码 2、要写明是哪一版；agent 的 `note` 不带 `--run` 照旧取最近一版。`--run` 写明的运行找不到时三种动作都退出码 2、不写记录。远程出片（`beiming remote render`）时摘要在信封 `outputs` 里（kind `final-summary`），跟着取回到发起出片的那份检出；远端只看得到已提交的内容，上一版的摘要与审片记录要先提交。
+- 那次的运行目录不在本机（换了检出）时，`review … final --run <run-id>` 按摘要里的指纹绑定（警告 `run-not-local`，不回写 run.json）。用户的原话只记到用户看过的那一版：`approve` / `reject` 不带 `--run` 时不会记到本机没有运行目录的那一版，最近一版只有摘要时退出码 2、要写明是哪一版；agent 的 `note` 不带 `--run` 照旧取最近一版。`--run` 写明的运行找不到时三种动作都退出码 2、不写记录。远程出片（引擎仓库里的 `node tools/remote/cli.mjs render`）时摘要在信封 `outputs` 里（kind `final-summary`），跟着取回到发起出片的那份检出；远端只看得到已提交的内容，上一版的摘要与审片记录要先提交。
 
 **片型表**：`beiming film stats [目录]` 只读这两样入库的东西（摘要与审片记录，不读 `out/`），所以对仓库外放作品的目录也能跑。片型 = 路线（film.json 的 `route`）+ 作品分类（默认 `site/data/works-meta.json` 的 `family`，`--meta` 换别的分类表）；分类表里没有的作品归「未分类」并点名。每条路线一行小计，路线下每个分类（一种片型）各一行，都给：作品几部、终渲几版、机器 QA 通过几版、用户认可几部、打回几条、打回集中在哪几层；另列「机器 QA 通过却被用户打回」的版本。审片记录算不算数与闸门同一口径（不合格的、属于别的作品的不计入，另报条数）；读不懂的、属于别的作品的摘要也不计入，警告里点名文件。目录与 `--meta` 的相对路径按敲命令时所在的目录算。摘要从这条规则起才有，之前的旧终渲不计入版数。
 

@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { isInstalledPackage, resolvePackageJson } from './pkg.mjs';
+import { isInstalledPackage, isPackaged, resolvePackageJson } from './pkg.mjs';
 import { run, which } from './proc.mjs';
 import { resolveBeimingHome } from '../../../core/foundation/config.mjs';
 import { resolvePython, pythonEnv, venvPython } from '../../../core/foundation/python.mjs';
@@ -17,6 +17,7 @@ import { probeFfmpeg, missingComponents, ffmpegBins } from './ffmpeg.mjs';
 import { headlessShell, resolveAngle, probeGpu, classifyRenderer, nvidiaSmi } from './browser.mjs';
 import { findSh, shFix } from './sh.mjs';
 import { probeLoopbackEndpoint } from './loopback.mjs';
+import { buildHint } from '../../../engine/native/runtime.mjs';
 
 export const loadSpec = root => JSON.parse(fs.readFileSync(path.join(root, 'tools/env/spec.json'), 'utf8'));
 export const pf = (map, platform = process.platform) => (map ? map[platform] || map.linux || null : null);
@@ -57,6 +58,12 @@ export function checkNpm(root) {
     });
   }
   const pkg = readJson(path.join(root, 'package.json'));
+  if (isPackaged(root)) {   // 做片目录：依赖随安装包走，node_modules 链接过去；只核对连得上
+    const names = Object.keys(pkg.dependencies || {});
+    const lost = names.filter(n => !fs.existsSync(path.join(root, 'node_modules', n, 'package.json')));
+    return mk('npm.lock', '引擎依赖', { status: lost.length ? 'fail' : 'pass', found: lost.length ? `连不上安装包里的 ${lost.join('、')}` : `${names.length} 个依赖连得上`,
+      expected: 'node_modules 指向安装包的依赖目录', fix: lost.length ? 'beiming setup' : null });
+  }
   const lockPath = path.join(root, 'package-lock.json');
   if (!fs.existsSync(lockPath)) return mk('npm.lock', 'npm 依赖与锁文件', { status: 'fail', found: '没有 package-lock.json', fix: '从仓库恢复 package-lock.json（git checkout -- package-lock.json）' });
   const lock = readJson(lockPath);
@@ -99,7 +106,8 @@ export function checkPlaywright(root, spec) {
   return mk('playwright.core', 'playwright-core 版本', {
     status: ok ? 'pass' : 'fail', found: v ? `${v}（${spec.playwright.browser} r${rev}）` : '没装',
     expected: `${spec.playwright.version}（${spec.playwright.browser} r${spec.playwright.revision} / ${spec.playwright.browserVersion}）`,
-    fix: ok ? null : 'npm ci', detail: ok ? null : '版本由 package-lock.json 固定；不要用 npx playwright install（会拉到别的版本）',
+    fix: ok ? null : isPackaged(root) ? '重新安装 beiming-engine-server（保留 optionalDependencies，勿加 --omit=optional）' : 'npm ci',
+    detail: ok ? null : '版本是锁定的；不要用 npx playwright install（会拉到别的版本）',
   });
 }
 
@@ -263,7 +271,7 @@ export async function checkPython(root, spec, { env = process.env, imports = tru
   let lockText = null;
   try { lockText = fs.readFileSync(lockPath, 'utf8'); } catch { /* 下面报缺失 */ }
   if (lockText === null) {
-    out.push(mk('python.packages', 'Python 依赖（requirements.lock）', { status: 'fail', found: `缺少 ${spec.python.lock}`, fix: `git checkout -- ${spec.python.lock}（维护者改依赖后用 node tools/env/lock.mjs 重新生成）` }));
+    out.push(mk('python.packages', 'Python 依赖（requirements.lock）', { status: 'fail', found: `缺少 ${spec.python.lock}`, fix: isPackaged(root) ? 'beiming setup' : `git checkout -- ${spec.python.lock}（维护者改依赖后用 node tools/env/lock.mjs 重新生成）` }));
     return { checks: out, py };
   }
   const lock = parseLock(lockText);
@@ -297,7 +305,7 @@ export async function checkPython(root, spec, { env = process.env, imports = tru
 
 // ── 仓库与磁盘 ──
 export async function checkGitEol(root) {
-  if (isInstalledPackage(root)) return mk('git.eol', '工作区换行', { status: 'skip', required: false, found: '装包状态下不检查：不是仓库检出' });
+  if (isPackaged(root)) return mk('git.eol', '工作区换行', { status: 'skip', required: false, found: '不检查：引擎文件来自安装包，不是仓库检出' });
   const attrs = fs.existsSync(path.join(root, '.gitattributes'));
   const r = await run('git', ['-c', 'core.quotepath=off', 'ls-files', '--eol', '-z'], { cwd: root, timeout: 30_000 });
   if (r.error || r.code !== 0) return mk('git.eol', '工作区换行', { status: 'skip', required: false, found: '不是 git 检出（或没有 git），跳过' });
@@ -339,7 +347,8 @@ export function checkWritable(root) {
   }
   let ok = true;
   try { fs.accessSync(root, fs.constants.W_OK); } catch { ok = false; }
-  return mk('repo.writable', '仓库目录可写', { status: ok ? 'pass' : 'fail', found: root, fix: ok ? null : '换到有写权限的位置检出仓库' });
+  const label = isPackaged(root) ? '做片目录' : '仓库目录';
+  return mk('repo.writable', `${label}可写`, { status: ok ? 'pass' : 'fail', found: root, fix: ok ? null : `把${label}放到有写权限的位置` });
 }
 
 export function checkFonts(root, spec) {
@@ -353,7 +362,7 @@ export function checkFonts(root, spec) {
   }
   out.push(mk('fonts.repo', '仓库字体子集', { status: miss.length || lfs.length ? 'fail' : 'pass',
     found: miss.length ? `缺少 ${miss.join('、')}` : lfs.length ? `${lfs.join('、')} 是 LFS 指针，不是字体` : `${spec.fonts.files.length} 个字体文件齐全`,
-    fix: miss.length || lfs.length ? 'git checkout -- fonts/（或重新克隆）' : null }));
+    fix: miss.length || lfs.length ? (isPackaged(root) ? 'beiming setup' : 'git checkout -- fonts/（或重新克隆）') : null }));
   if (process.platform === 'linux') {
     const fc = which('fc-list');
     return (async () => {
@@ -431,7 +440,7 @@ export function checkOffscreenDeps(root) {
     else missing.push(`${name} ${got || '未装'}（期望 ${wantVer}）`);
   }
   const ok = missing.length === 0 && found.length === names.length;
-  const installed = isInstalledPackage(root);
+  const installed = isPackaged(root);
   return mk('offscreen.deps', '离屏出片依赖（WebGPU / Dawn / Skia）', {
     status: ok ? 'pass' : 'info',
     required: false,
@@ -502,9 +511,9 @@ export function r3dValidatedVersion(root, spec) {
 
 export async function checkR3d(root, spec, { env = process.env, required = true, sourceTree, lock } = {}) {
   const want = r3dValidatedVersion(root, spec);
-  const installed = isInstalledPackage(root);
+  const installed = isPackaged(root);
   const buildCmd = spec.r3d?.buildCommand || 'node engine/native/runtime.mjs build';
-  const installedFix = '运行 beiming install r3d 拉取并校验预编译原生运行时，或设置环境变量 R3D_BIN 指向已有可执行文件';
+  const installedFix = buildHint(root);
   const bin = env.R3D_BIN;
   const base = {
     required,
@@ -608,8 +617,8 @@ export async function checkPathtrace(root, spec, { env = process.env, required =
   }
   const explicitBin = env.BEIMING_PT_BIN;
   const fixCmd = process.platform === 'win32'
-    ? `$env:BEIMING_PT_BIN = '<安装目录>\\bin\\threert-render.exe'（或解压到 %LOCALAPPDATA%\\beiming\\pathtrace\\${want}\\；见 THIRD-PARTY.md）`
-    : `export BEIMING_PT_BIN='<安装目录>/bin/threert-render'（或安装到 ~/.cache/beiming/pathtrace/${want}/；见 THIRD-PARTY.md）`;
+    ? `D 路线的渲染程序不随引擎提供；手上有 ${want} 的：$env:BEIMING_PT_BIN = '<安装目录>\\bin\\threert-render.exe'（或解压到 %LOCALAPPDATA%\\beiming\\pathtrace\\${want}\\）`
+    : `D 路线的渲染程序不随引擎提供；手上有 ${want} 的：export BEIMING_PT_BIN='<安装目录>/bin/threert-render'（或放到 ~/.cache/beiming/pathtrace/${want}/）`;
   const base = { required, expected: `光追运行时 ${want}（engine/pathtrace/runtime.lock.json）` };
 
   const rtModFile = path.join(root, 'engine/pathtrace/runtime.mjs');
@@ -914,4 +923,4 @@ function loopbackCheck(id, title, p, envName, startFix) {
   return mk(id, title, { status: 'pass', required: false, found: `${p.endpoint} 在线（HTTP ${p.statusCode}）`, data });
 }
 
-export { isInstalledPackage, resolvePackageJson, venvPython, os };
+export { isInstalledPackage, isPackaged, resolvePackageJson, venvPython, os };

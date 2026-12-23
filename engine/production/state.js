@@ -150,7 +150,7 @@ export function validateQaReport(report, { film = null, runShas = null } = {}) {
   if (!isObj(report)) { err('qa-invalid', '$', 'qa/report.json 必须是 JSON 对象'); return { ok: false, diagnostics, passed: false }; }
   if (!qaReportLib) {
     err('qa-validator-missing', '$', `这份检出没有机器 QA 的报告校验器 ${QA_VALIDATOR.path}，判不了 QA 报告：不放行`,
-      'QA 报告只认机器 QA 自己的口径：在完整的仓库检出里重跑（缺的文件用 git checkout -- tools/qa 恢复）');
+      'QA 报告只认机器 QA 自己的口径：先补齐缺的文件再重跑（做片目录里运行 beiming setup，仓库里 git checkout -- tools/qa）');
   } else for (const e of qaReportLib.validateReport(report).errors) {
     const i = e.indexOf('：');
     err('qa-report-invalid', i > 0 ? e.slice(0, i) : '$', i > 0 ? e.slice(i + 1) : e, '报告由 node tools/qa/cli.mjs report <成片> 生成，不要手写；结构见 docs/quality/QA-GATE.md');

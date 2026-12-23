@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """{{TITLE}} 的声音：远风 + 远处水面 + 片名落定时一声玻璃铃 + 很低的持续音，全部用 engine/audio。
-由 engine/native/prepare.mjs 调用：PYTHONPATH = 仓库根，BNE_OUT = 输出 wav，BNE_DUR = 片长（秒），BNE_FILM = 作品目录。
+由 engine/native/prepare.mjs 调用：PYTHONPATH = 做片目录（或引擎仓库）的根，BNE_OUT = 输出 wav，BNE_DUR = 片长（秒），BNE_FILM = 作品目录。
 玻璃铃的时刻读 film.json 的 events（id = "title" 的帧号）——画面与声音用同一个帧号，改一处两边一起动。
 混音直接定到 −14 LUFS、真峰值限制在 −1.5 dBTP（engine.audio.mixing.loudness_to 带真峰值限制器）；渲染入口再按实测
 做纯线性增益核对——峰值与响度之比太大时它拒绝出片（exit 4），所以限峰要在这里做。"""

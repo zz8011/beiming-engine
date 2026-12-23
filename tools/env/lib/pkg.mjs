@@ -1,16 +1,22 @@
-// 北冥仓库 · 包路径解析工具：判断当前是否处于 npm 装包态、沿 Node 模块解析链定位依赖包的 package.json。
+// 北冥仓库 · 包路径解析工具：判断引擎是从 npm 装的还是仓库检出、沿 Node 模块解析链定位依赖包的 package.json。
 //
 // 接口：
 //   isInstalledPackage(root)         根目录落在 node_modules 之内即为从 npm 装出来的包（而非仓库检出）
+//   isPackaged(root)                 引擎来自安装包：装包状态，或安装包放好的做片目录（都没有锁文件、案例库和运行时源码）
 //   resolvePackageJson(root, name)   从 root（含符号链接目标 realpath 去重候选）起向上定位依赖包的 package.json
 //                                    （支持 hoisting、pnpm 与隐藏 ./package.json 的 exports），找不到返回 null
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
+import { MARKER } from '../../../core/foundation/workspace.mjs';
+
 /** 根目录落在 node_modules 之内即为从 npm 装出来的包（而非仓库检出）。 */
 export const isInstalledPackage = root => Boolean(root)
   && (String(root).split(/[\\/]/).includes('node_modules') || path.resolve(root).split(path.sep).includes('node_modules'));
+
+/** 引擎来自安装包：装包状态，或 beiming setup 建的做片目录。 */
+export const isPackaged = root => isInstalledPackage(root) || (Boolean(root) && fs.existsSync(path.join(root, MARKER)));
 
 /** 从 root 起沿 Node 模块解析链向上定位依赖包的 package.json（支持符号链接 root、hoisting、pnpm 与隐藏 ./package.json 的 exports）。 */
 export function resolvePackageJson(root, name) {

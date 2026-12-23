@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { releasePlatformKey } from '../../engine/native/runtime.mjs';
 import { doctor } from '../../tools/env/doctor.mjs';
 import { browsersDir } from '../../tools/env/lib/browser.mjs';
 import {
@@ -173,6 +174,8 @@ test('P1-2a：本地 hoisting 布局下 offscreen.deps（含 three）、playwrig
 
 test('P1-2b/c：装包态下 repo.writable（含只读目录）与 git.eol 跳过，r3d.runtime 与 audio.samples 不提示不存在的仓内脚本', async (t) => {
   const { pkgRoot, env } = makeInstalledPkgFixture(t, { hoisted: false });
+  const { pkgRoot: withRuntime } = makeInstalledPkgFixture(t);
+  writeJson(path.join(withRuntime, 'engine/native/runtime-release.json'), { platforms: { [releasePlatformKey()]: { binarySha256: '0'.repeat(64) } } });
   if (process.platform !== 'win32') fs.chmodSync(pkgRoot, 0o555);
 
   const writable = checkWritable(pkgRoot);
@@ -184,11 +187,14 @@ test('P1-2b/c：装包态下 repo.writable（含只读目录）与 git.eol 跳�
   const eol = await checkGitEol(pkgRoot);
   assert.equal(eol.status, 'skip');
 
-  const r3d = await checkR3d(pkgRoot, SPEC, { env: {}, required: false });
-  assert.equal(r3d.status, 'info');
-  assert.doesNotMatch(r3d.fix ?? '', /engine\/native\/runtime\.mjs/);
-  assert.match(r3d.fix ?? '', /beiming install r3d/);
-  assert.match(r3d.fix ?? '', /R3D_BIN/);
+  // 清单里有适合本机的现成渲染程序就教 beiming install r3d，没有就直说没有
+  for (const [root, says] of [[withRuntime, /beiming install r3d/], [pkgRoot, /没有适合本机的现成渲染程序/]]) {
+    const r3d = await checkR3d(root, SPEC, { env: {}, required: false });
+    assert.equal(r3d.status, 'info');
+    assert.match(r3d.fix ?? '', says);
+    assert.match(r3d.fix ?? '', /R3D_BIN/);
+    assert.doesNotMatch(r3d.fix ?? '', /engine\/native\/runtime\.mjs/);
+  }
 
   const samples = checkSamples({}, { installed: true });
   assert.equal(samples.status, 'info');

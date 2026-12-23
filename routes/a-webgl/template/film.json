@@ -46,34 +46,5 @@
     { "what": "文字字体子集 Noto Sans SC 2.004", "owner": "Adobe（Reserved Font Name 'Source'）", "license": "OFL-1.1", "source": "fonts/fonts.lock.json" }
   ],
   "aigc": { "contains": true, "note": "天空底板（assets/plates/sky_dawn.png）为 AI 生成后人工整理；片尾或说明写「含 AI 生成画面」" },
-  "gates": { "look": "required", "animatic": "required", "final": "required" },
-  "next": [
-    {
-      "stage": "build",
-      "title": "生成本片字体子集：按 texts 从锁定的 OFL 字体子集化，缺字直接失败（改了 texts 就重跑）",
-      "run": ["node", "tools/fonts/subset.mjs", "{dir}"],
-      "requires": ["python"]
-    },
-    { "stage": "check", "title": "只读检查：作品描述、页面契约、档位、镜头表与闸门", "run": ["beiming", "film", "check", "{dir}"], "requires": ["chrome"] },
-    {
-      "stage": "look",
-      "title": "风格关键帧与联系表，给用户定画风（D08 的 look 闸；用户认可之前不把片子做长）",
-      "run": ["beiming", "film", "stills", "{dir}"],
-      "requires": ["chrome", "ffmpeg"]
-    },
-    {
-      "stage": "animatic",
-      "title": "半分辨率动态预演（时长、切点、声音事件同正片），给用户确认节奏（animatic 闸）",
-      "run": ["beiming", "film", "animatic", "{dir}"],
-      "requires": ["chrome", "ffmpeg", "python"]
-    },
-    {
-      "stage": "build",
-      "title": "出片：声音 → 逐帧 → 封装 → 网页版 → 机器 QA（工作版；终渲加 --final 默认自动交付不拦人工前置闸，需先过 look 与 animatic 闸时另加 --delivery-mode review）",
-      "run": ["beiming", "film", "build", "{dir}"],
-      "requires": ["chrome", "ffmpeg", "python"],
-      "output": "{dir}/out/latest"
-    },
-    { "stage": "check", "title": "改完后跑仓库规范检查（A 路线规则：画风、镜头表、字体、底板）", "run": ["npm", "run", "check:repo", "--", "--only", "route-a"] }
-  ]
+  "gates": { "look": "required", "animatic": "required", "final": "required" }
 }

@@ -99,7 +99,7 @@ export async function loadGpu() {
     dawn = await import('webgpu');
   } catch (e) {
     throw new CliError('env.offscreen-deps', `加载不了离屏出片的依赖（${String(e?.message ?? e).split('\n')[0]}）`, {
-      hint: '在仓库根运行 npm install --include=optional --ignore-scripts（需要可选依赖 webgpu）',
+      hint: '在仓库根运行 npm install --include=optional --ignore-scripts；从 npm 装的重装 beiming-engine-server，不要加 --omit=optional（需要可选依赖 webgpu）',
     });
   }
   Object.assign(globalThis, dawn.globals);

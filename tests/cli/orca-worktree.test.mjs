@@ -109,7 +109,7 @@ function assertNoDuplicateYamlKeys(node, trail = '$') {
 
 function makeSetupWorkspace(t) {
   const ws = makeTempDir(t, 'beiming-setup-ws-');
-  for (const dir of ['tools/env', 'tools/lib', 'engine/render/lib', 'core/foundation']) {
+  for (const dir of ['tools/env', 'tools/lib', 'engine/native', 'engine/render/lib', 'core/foundation']) {
     fs.cpSync(path.join(REPO, dir), path.join(ws, dir), { recursive: true });
   }
   for (const file of ['package.json', 'package-lock.json', 'requirements.lock']) {
@@ -124,6 +124,7 @@ const STUB_CHECKS = `import fs from 'node:fs';
 import path from 'node:path';
 export const loadSpec = root => JSON.parse(fs.readFileSync(path.join(root, 'tools/env/spec.json'), 'utf8'));
 export const pf = map => (map ? map[process.platform] || map.linux || null : null);
+export const isInstalledPackage = () => false;
 export function checkNode(spec) { return { ok: true, found: process.version, expected: spec.node.recommended }; }
 export function checkNpm() { return { ok: true, found: '桩：已与锁文件一致' }; }
 export function checkHeadlessShell() { return { ok: true, found: '桩：已安装' }; }

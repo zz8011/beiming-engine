@@ -1,7 +1,7 @@
 // 北冥仓库 · 出片编排 · 仓库与环境信息：仓库根、路径换算、git 提交与改动、工具版本指纹、内容哈希。
 //   ROOT                       仓库根（由本文件位置推出，不依赖当前目录）
 //   rel(p) / abs(r)            绝对路径 ↔ 仓库相对路径（一律用 / 分隔，跨平台可比）
-//   gitInfo()                  { commit, short, dirty }；不是 git 检出时三者都是 null（run-id 用 nogit）
+//   gitInfo()                  { commit, short, dirty }；做片目录里是装进来的引擎版本；两者都不是时三者都是 null（run-id 用 nogit）
 //   toolVersions(opts)         { node, playwright, browser, ffmpeg, python?, r3d? }，写进 run.json 的 tools
 //   sha256File(p) / hashTree(dir, { exclude }) / hashJson(v)   内容哈希；hashTree 按相对路径排序，跨机器稳定
 //   findPython(env)            选 Python：统一走 tools/env/py.mjs 的查找顺序（BEIMING_PYTHON → BEIMING_PY → PYTHON → .venv → python3 → python → py -3.12）
@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resolvePython } from '../../../core/foundation/python.mjs';
+import { packagedEngine } from '../../../core/foundation/workspace.mjs';
 import { ffmpegBins as envFfmpegBins } from '../../env/lib/ffmpeg.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -22,6 +23,7 @@ export const posix = p => p.split(path.sep).join('/');
 
 let gitCache = null;
 export function gitInfo() {
+  gitCache ??= packagedEngine(ROOT);
   if (gitCache) return gitCache;
   const git = a => execFileSync('git', a, { cwd: ROOT, encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   try {

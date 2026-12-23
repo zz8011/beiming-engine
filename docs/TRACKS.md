@@ -20,9 +20,9 @@
 
 | 项 | 内容 |
 |---|---|
-| 执行面 | 仓内 `packages/r3d/`（`beiming-r3d`，Rust + Bevy，原生 GPU）源码构建的运行时（`0.1.0-checkout`）；经 `node engine/native/runtime.mjs build` 输出到仓外缓存并由 `R3D_BIN` 指向；编码器按实际记录 |
+| 执行面 | 仓内 `packages/r3d/`（`beiming-r3d`，Rust + Bevy，原生 GPU）源码构建的运行时（`0.1.0-checkout`）；发版编好的由 `beiming install r3d` 装进默认缓存，自己构建的经 `node engine/native/runtime.mjs build` 输出到仓外缓存并由 `R3D_BIN` 指向；编码器按实际记录 |
 | 代码入口 | `packages/r3d/`（仓内原生运行时与 SDK 源码）、`engine/native/`（TSX 组件库、准备阶段、资产桥、交付、构建锁脚本）、`engine/render/native.mjs`（唯一出片入口）、`routes/b-native/template/`；`examples/r3d/` 是《北冥》10 秒例片 |
-| 命令 | `beiming b build-runtime`（`node engine/native/runtime.mjs build`）构建运行时；`beiming film build films/<名字>` 出片；底层 `beiming b prepare`、`beiming b preflight`、`beiming b render`；`engine/native/runtime.lock.json` 锁定 `packages/r3d` 的 `sourceTree` git 树哈希，`beiming b runtime status` / `hash` 核对 |
+| 命令 | `beiming install r3d` 装发版编好的运行时，在引擎仓库里也可以用 `beiming b build-runtime`（`node engine/native/runtime.mjs build`）自己构建；`beiming film build films/<名字>` 出片；底层 `beiming b prepare`、`beiming b preflight`、`beiming b render`；`engine/native/runtime.lock.json` 锁定 `packages/r3d` 的 `sourceTree` git 树哈希，`beiming b runtime status` / `hash` 核对 |
 | 资产桥 | 程序化造型 → GLB（几何、顶点色、骨骼或 morph 动画）→ 原生场景；外部 GLB、图片、视频、A / C 的页面作品也能进同一个场景 |
 | 已实现 | 仓内源码构建与源码树哈希锁；模版与例片出片；资产转换与回读验证 |
 | 验收 | 实际设备、图形后端、编码路径分别记录；不能用 WebGL 的 Vulkan 记录代替原生 GPU 证据 |

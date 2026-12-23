@@ -69,7 +69,7 @@ const TOP_DESCRIPTION = [
   '产物只写进 <作品>/out/<run-id>/（master.mp4 web.mp4 player.html contact.jpg poster.jpg run.json qa/report.json），',
   '终渲另留一份摘要 <作品>/review/runs/<run-id>.json（成片指纹与机器 QA 结论，随作品提交）；重出终渲前同一档位的上一版要先有审片结论。',
   '最近一次整条链跑完且没失败的 build 记在 out/latest（指针文件；含 --no-qa、--size 的工作版）。每个子命令都有 --help；--json 时 stdout 只有一个 JSON 对象。',
-  '《北冥》10 秒样片：npm run beiming:build（= node tools/film/beiming.mjs；sh build.sh 是同一件事的兼容壳）。',
+  '《北冥》10 秒样片（只在引擎仓库里）：npm run beiming:build（= node tools/film/beiming.mjs；sh build.sh 是同一件事的兼容壳）。',
   '说明：tools/film/README.md；命令约定：docs/CLI.md。',
 ];
 

@@ -30,6 +30,7 @@ import {
   readRegularTextFile,
   releasePlatformKey,
   sha256RegularFile,
+  BUILD_HINT,
 } from './runtime.mjs';
 
 export { RELEASE_MANIFEST_PATH, normalizeReleasePlatform, releasePlatformKey };
@@ -1457,9 +1458,9 @@ async function installRuntimeImpl({
   const entry = relManifest.platforms?.[relPlat];
   if (!entry || typeof entry !== 'object') {
     if (postinstall) {
-      return postinstallSkip('unsupported-platform', `当前平台 ${relPlat} 暂无预编译运行时包，已跳过；需要 B 路线时请从源码构建（node engine/native/runtime.mjs build）`, { platform: relPlat });
+      return postinstallSkip('unsupported-platform', `当前平台 ${relPlat} 暂无预编译运行时包，已跳过；需要 B 路线时：${BUILD_HINT}`, { platform: relPlat });
     }
-    throw fail(EXIT.ENV, 'unsupported-platform', `发版清单不含当前平台 ${relPlat}`, '请从仓内源码构建：node engine/native/runtime.mjs build');
+    throw fail(EXIT.ENV, 'unsupported-platform', `发版清单不含当前平台 ${relPlat}`, BUILD_HINT);
   }
 
   const resolvedDest = resolve(dest || defaultReleaseDest(relManifest.version, { env, platform, arch, releasePlatform: relPlat }));
@@ -1475,7 +1476,7 @@ async function installRuntimeImpl({
     if (dryRun) {
       return { status: 'pending-release', dryRun: true, installed: false, cached: false, platform: relPlat, version: relManifest.version, dest: resolvedDest };
     }
-    throw fail(EXIT.ENV, 'release-pending', `当前版本 ${relManifest.version}（${relPlat}）的发版校验和尚未就绪（${entry.status || 'pending-ci'}）`, '等待 CI 发布并填入 engine/native/runtime-release.json，或运行 node engine/native/runtime.mjs build 从源码构建');
+    throw fail(EXIT.ENV, 'release-pending', `当前版本 ${relManifest.version}（${relPlat}）的发版校验和尚未就绪（${entry.status || 'pending-ci'}）`, BUILD_HINT);
   }
 
   // 幂等缓存命中检查：已安装且校验完全一致则零网络请求直接返回

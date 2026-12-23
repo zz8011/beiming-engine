@@ -80,7 +80,7 @@ function resolveLaunchArgs() {
 export async function openPage({ root, pageDir, width, height, fps, profileId, readyTimeoutMs = 120000, shimThree = false }) {
   let chromium;
   try { ({ chromium } = await import('playwright-core')); } catch {
-    throw new QaError('env.playwright-missing', '缺少 playwright-core', { hint: '在仓库根目录运行 npm ci（或 npm install）', exitCode: EXIT.ENV });
+    throw new QaError('env.playwright-missing', '缺少 playwright-core', { hint: '在仓库根运行 npm ci；从 npm 装的重装 beiming-engine-server，不要加 --omit=optional', exitCode: EXIT.ENV });
   }
   const relDir = path.relative(root, pageDir);
   if (relDir.startsWith('..') || path.isAbsolute(relDir)) throw new QaError('usage.bad-value', `页面目录 ${pageDir} 不在服务根 ${root} 之内`, { exitCode: EXIT.USAGE });

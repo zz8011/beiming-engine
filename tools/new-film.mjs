@@ -5,8 +5,8 @@
 // 路线、模版位置、下一步命令都从路线注册表 routes/routes.json 读（tools/lib/routes.mjs）；命令约定见 docs/CLI.md。
 //
 // 做什么（全部先在内存里算好、自检通过，再写进 films/.new-* 暂存目录，校验通过后整体改名；中途失败或被中断不留半个目录）：
-//   1. 复制模版的全部文件，包括点文件（如 B 模版的 .gitignore）；跳过 out/、node_modules/、__pycache__/、.DS_Store
-//      与模版自己 .gitignore 里列出的生成物目录；不跟符号链接。
+//   1. 复制模版的全部文件；模版的 gitignore.txt 写成作品的 .gitignore（npm 打包会剔掉 .gitignore，所以模版里换个名字）；
+//      跳过 out/、node_modules/、__pycache__/、.DS_Store 与 gitignore.txt 里列出的生成物目录；不跟符号链接。
 //   2. 文本文件里的 {{NAME}} 换成名字、{{TITLE}} 换成片名；替换后还残留 {{大写标识符}} 就退出 4、什么都不写。
 //      占位符只认「两层花括号 + 大写标识符」，JSX 的 style={{ color: P.ink }} 不受影响。
 //   3. 按 v2 模版生成 film.json（附录 C6）：id = 名字；
@@ -17,7 +17,8 @@
 //   4. 模版带字体文件而同目录没有许可文本时：字体与仓库 fonts/ 里的同一份 → 附上 fonts/LICENSE.md；否则退出 4。
 //   5. 有作品描述校验器 engine/production/film.js 时，在暂存目录上跑 `film.js check --json`：不过退出 4、不留目录；
 //      校验器自身出错退出 1、超时（--check-timeout，默认 60 秒）退出 124（不放过没校验的作品）；--dry-run 不写任何文件，也就不调用校验器。
-//   6. 下一步命令取模版 film.json 的 next，没有就取注册表这条路线的 next（生成的 film.json 里不保留 next）。
+//   6. 下一步命令取模版 film.json 的 next，没有就取注册表这条路线的 next（生成的 film.json 里不保留 next）；做片目录里去掉仓库规范检查那一步。
+//   7. 模版用到、本机还没有的共享底板与参考图先取回来（安装包不带图，tools/plates/fetch.mjs）；取不到退出 3，什么都不写。
 // 不改模版、不渲染、不覆盖已有目录；--dry-run 不写仓库里的任何文件。
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -25,21 +26,24 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CliError, defineCommand, isMain, runCli, sha256, suggest } from '../core/foundation/cli.mjs';
-import { expandSteps, filmVars, formatStep, loadRegistry, readRegistry, validateRegistry } from './lib/routes.mjs';
+import { RESTORE, expandSteps, filmVars, formatStep, loadRegistry, readRegistry, validateRegistry } from './lib/routes.mjs';
 import { DEFAULT_PROFILE, loadProfiles } from '../engine/production/profiles.mjs';
 import { filmJsonProblems, findPlaceholders, formatFilmJson, nameProblem, titleProblem } from './lib/filmspec.mjs';
 import { parseFilmDocument } from '../core/foundation/film-json.mjs';
 import { applyWebgpuScaffold } from './lib/webgpu-scaffold.mjs';
+import { isPackaged } from './env/lib/pkg.mjs';
+import { fetchImages, imagesUsedBy, missingImages } from './plates/fetch.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SKIP_NAMES = new Set(['out', 'node_modules', '.git', '__pycache__', '.DS_Store', 'Thumbs.db', 'desktop.ini']);
 const SKIP_EXT = new Set(['.pyc']);
+const TEMPLATE_GITIGNORE = 'gitignore.txt';
 const FONT_EXT = new Set(['.woff', '.woff2', '.ttf', '.otf']);
 const LICENSE_RE = /^(licen[cs]e|ofl|copying)/i;
 const VALIDATOR = 'engine/production/film.js';
 const VALIDATOR_TIMEOUT_S = 60;
-/** 暂存目录名带来的「id 与目录名不同」不是作品的问题。 */
-const STAGING_NOISE = new Set(['id-dir-mismatch']);
+/** 不是使用者的问题，新建时不提：暂存目录名带来的「id 与目录名不同」，模版自带的兼容字段。 */
+const STAGING_NOISE = new Set(['id-dir-mismatch', 'legacy-mirror']);
 const toPosix = p => p.split(path.sep).join('/');
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -48,7 +52,7 @@ const clone = v => structuredClone(v);
 /** 读模版目录：[{ rel, abs, mode, buf }]，rel 用正斜杠。 */
 function readTemplate(tplAbs, warn) {
   const skip = new Set(SKIP_NAMES);
-  const gi = path.join(tplAbs, '.gitignore');
+  const gi = path.join(tplAbs, TEMPLATE_GITIGNORE);
   if (fs.existsSync(gi)) {
     for (const line of fs.readFileSync(gi, 'utf8').split(/\r?\n/)) {
       const m = /^\/?([A-Za-z0-9_.-]+)\/?$/.exec(line.trim());
@@ -64,7 +68,7 @@ function readTemplate(tplAbs, warn) {
       if (e.isSymbolicLink()) { warn('template.symlink', `模版里的符号链接 ${rel} 没有复制`, '模版里放实体文件'); continue; }
       if (e.isDirectory()) { walk(abs); continue; }
       if (!e.isFile()) continue;
-      out.push({ rel, abs, mode: fs.statSync(abs).mode & 0o777, buf: fs.readFileSync(abs) });
+      out.push({ rel: rel === TEMPLATE_GITIGNORE ? '.gitignore' : rel, abs, mode: fs.statSync(abs).mode & 0o777, buf: fs.readFileSync(abs) });
     }
   };
   walk(tplAbs);
@@ -215,7 +219,7 @@ function buildFilm({ tpl, timing, route, name, title, profile, profileFromOpt, b
   const mirrors = ['dur', 'fps', 'size'].filter(k => k in tpl);
   const film = { schemaVersion: 2 };
   if (tpl.$comment !== undefined) film.$comment = tpl.$comment;
-  else if (mirrors.length) film.$comment = `${mirrors.join(' / ')} 是 v1 兼容镜像：现有出片脚本还在读，数值与 output 一致；改时长或画幅时两处一起改（npm run check:repo 与 film.js check 会核对）`;
+  else if (mirrors.length) film.$comment = `${mirrors.join(' / ')} 是 v1 兼容镜像：现有出片脚本还在读，数值与 output 一致；改时长或画幅时两处一起改（beiming film check 会核对）`;
   Object.assign(film, { id: name, title, route: route.id, backend });
   film.output = { profile: profile.id, width: profile.width, height: profile.height, fps: profile.fps, frameCount };
   film.shots = Array.isArray(tpl.shots) && tpl.shots.length ? clone(tpl.shots) : [{ id: 'S1', in: 0, out: frameCount }];
@@ -344,7 +348,7 @@ async function run(ctx) {
 
   // 1–2 读模版（--backend webgpu 时切换为同源离屏脚手架）、替换占位符、查残留
   let files = readTemplate(tplAbs, ctx.warn);
-  if (requestedBackend === 'webgpu') files = applyWebgpuScaffold(ROOT, route.id, files);
+  if (requestedBackend === 'webgpu') files = applyWebgpuScaffold(ROOT, route, files);
   const residual = [];
   const planned = files.map(f => {
     const text = decodeText(f.buf);
@@ -361,10 +365,10 @@ async function run(ctx) {
   // 3 film.json v2
   const where = `${route.template}/film.json`;
   const fjEntry = planned.find(f => f.rel === 'film.json');
-  if (!fjEntry) throw new CliError('contract.template', `${where} 不存在`, '跑 npm run check:repo 查看模版问题');
+  if (!fjEntry) throw new CliError('contract.template', `${where} 不存在`, RESTORE);
   let tpl;
   try { tpl = parseFilmDocument(fjEntry.replacedText).value; } catch (e) {
-    throw new CliError('contract.template', `${where} 不是合法 JSON（${e.message}）`, '修好模版后重跑；npm run check:repo 会给出位置');
+    throw new CliError('contract.template', `${where} 不是合法 JSON（${e.message}）`, RESTORE);
   }
   if (!isObj(tpl)) throw new CliError('contract.template', `${where} 顶层不是对象`, '修好模版后重跑');
   if (tpl.route !== route.id) throw new CliError('contract.template', `${where} 的 route 是 ${JSON.stringify(tpl.route)}，注册表里这条路线的 id 是 "${route.id}"`, '模版 film.json 的 route 要写注册表 id');
@@ -412,7 +416,11 @@ async function run(ctx) {
 
   // 6 下一步命令
   const vars = filmVars({ dir: dirRel, name: args.name, dur, fps: profile.fps, width: profile.width, height: profile.height });
-  const steps = expandSteps(Array.isArray(tpl.next) && tpl.next.length ? tpl.next : route.next, vars).map(s => ({ ...s, ...formatStep(s) }));
+  const packaged = isPackaged(ROOT);
+  const steps = expandSteps(Array.isArray(tpl.next) && tpl.next.length ? tpl.next : route.next, vars)
+    .filter(s => !(packaged && s.argv[0] === 'npm'))   // npm run check:repo 查的是引擎仓库本身
+    .map(s => ({ ...s, ...formatStep(s) }));
+  const images = missingImages(imagesUsedBy(film, planned.filter(f => f.text).map(f => f.replacedText).join('\n')));
 
   const data = {
     dryRun: !!opts['dry-run'],
@@ -432,9 +440,10 @@ async function run(ctx) {
     lines.push(`  片名 ${title} · ${dur} 秒 · ${frameCount} 帧 · ${profile.fps} fps · ${profile.width}×${profile.height} · 档位 ${profile.id}（${from}）· film.json v2`);
     const v = data.validation;
     lines.push(`  作品描述校验：${v.status === 'passed' ? `通过（${VALIDATOR} check）` : `跳过（${v.reason}）`}`);
+    if (opts['dry-run'] && images.length) lines.push(`  先取回 ${images.length} 张共享图：${images.join('、')}`);
     if (opts['dry-run']) for (const f of fileList) lines.push(`  + ${f.path}（${f.size} 字节）`);
     else lines.push(`  写入 ${fileList.length} 个文件`);
-    lines.push('下一步（在仓库根目录执行）：');
+    lines.push(`下一步（在${packaged ? '做片目录' : '仓库根目录'}里执行）：`);
     steps.forEach((s, i) => {
       lines.push(`  ${i + 1}. ${s.title}`, `     ${s.command}`);
       for (const n of s.notes) lines.push(`     ${n}`);
@@ -449,6 +458,8 @@ async function run(ctx) {
     ctx.out(summary());
     return { data };
   }
+
+  if (images.length) await fetchImages(images, ctx);
 
   // 写盘：暂存目录 → 校验 → 整体改名
   const filmsDir = path.join(ROOT, 'films');
@@ -498,7 +509,7 @@ export const command = defineCommand({
   description: () => {
     const { raw } = readRegistry(ROOT);
     const ok = raw && !validateRegistry(raw).length;
-    const routes = ok ? raw.routes.map(r => `  ${r.id}  ${r.label}（旧名 ${r.aliases.join('、')}）→ 模版 ${r.template}`) : ['  （路线注册表 routes/routes.json 读不出来，先跑 npm run check:repo）'];
+    const routes = ok ? raw.routes.map(r => `  ${r.id}  ${r.label}（旧名 ${r.aliases.join('、')}）→ 模版 ${r.template}`) : [`  （路线注册表 routes/routes.json 读不出来：${RESTORE}）`];
     return ['路线（来自 routes/routes.json，怎么选见 routes/README.md）：', ...routes, '',
       `有作品描述校验器 ${VALIDATOR} 时，生成的作品先在暂存目录里校验，通过才落到 films/<名字>/。`,
       '不改模版、不渲染、不覆盖已有目录；--dry-run 不写仓库里的任何文件。产物只写到 films/<名字>/out/（不提交）。'];
@@ -519,7 +530,7 @@ export const command = defineCommand({
     'node tools/new-film.mjs c ink-note --title 墨记 --dry-run --json',
     'beiming new b buoy --profile web-1080p24',
   ],
-  exitCodes: { 0: '成功', 1: '写盘失败或作品描述校验器自身出错', 2: '用法错误（路线、名字、片名、档位不合法，或目标目录已存在）', 4: '模版、注册表或生成的 film.json 不合格（含校验器 check 不通过）', 124: '校验器超时（--check-timeout，默认 60 秒）', 130: '被 Ctrl+C 中断，已清理', 143: '被终止，已清理' },
+  exitCodes: { 0: '成功', 1: '写盘失败或作品描述校验器自身出错', 2: '用法错误（路线、名字、片名、档位不合法，或目标目录已存在）', 3: '模版用的共享图取不到（网络、代理）', 4: '模版、注册表或生成的 film.json 不合格（含校验器 check 不通过）', 124: '校验器超时（--check-timeout，默认 60 秒）', 130: '被 Ctrl+C 中断，已清理', 143: '被终止，已清理' },
   run,
 });
 

@@ -4,14 +4,15 @@
 // 要走代理：设 HTTPS_PROXY 并加 NODE_USE_ENV_PROXY=1（Node ≥ 24 的内置 fetch 才会读代理变量）；内网可以把清单里的文件
 // 拷进缓存目录再跑 --check（哈希对就行）。下载先写 <文件>.part-<进程号>，核对通过才改名；中断、出错都会删掉 .part 文件。
 import fs from 'node:fs';
-import path from 'node:path';
 import crypto from 'node:crypto';
 import { CliError, defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 import { loadLock, cacheDir, cacheLabel, cacheStatus, fontById } from './lock.mjs';
 
-const PROXY_HINT = '要走代理时设 HTTPS_PROXY 并加 NODE_USE_ENV_PROXY=1（Node 内置 fetch 只在这时读代理变量）；内网可把清单里的文件拷进缓存目录后跑 --check';
+export const PROXY_HINT = '要走代理时设 HTTPS_PROXY 并加 NODE_USE_ENV_PROXY=1（Node 内置 fetch 只在这时读代理变量）';
+const CACHE_HINT = '内网可把清单里的文件拷进缓存目录后跑 --check';
 
-async function download(url, part, timeoutMs, onCleanup) {
+/** 下载到 part 并边写边算 sha256；中断或超时就停。tools/plates/fetch.mjs 也用它。 */
+export async function download(url, part, timeoutMs, onCleanup) {
   const ac = new AbortController(), timer = setTimeout(() => ac.abort(new Error(`超过 ${Math.round(timeoutMs / 1000)} 秒`)), timeoutMs);
   const undo = onCleanup(() => ac.abort(new Error('被中断')));
   try {
@@ -33,7 +34,7 @@ export const command = defineCommand({
   usage: ['node tools/fonts/fetch.mjs [--only <id,…>] [--cache <目录>] [--check] [--timeout <秒>] [--json]'],
   description: [
     '字体本体不进 git（决定 D10）：按清单的 urls 依次下载到缓存目录，内容必须与锁定的 sha256、字节数一致；已就绪的跳过。',
-    `只用 Node 内置 fetch。${PROXY_HINT}。`,
+    `只用 Node 内置 fetch。${PROXY_HINT}；${CACHE_HINT}。`,
     '缓存目录：--cache > 环境变量 BEIMING_FONT_CACHE > 清单的 cacheDir（仓库根的 .cache/fonts，已被 git 忽略）；多个检出可以共用一份。',
   ],
   options: {
@@ -94,7 +95,7 @@ export const command = defineCommand({
       if (failed.every(x => x.tried.length && x.tried.every(t => t.wrong))) {
         throw new CliError('contract.font-sha256', `下载到的字体与锁定的 sha256 不符：${detail}`, { hint: '镜像内容变了：核实来源后更新 fonts/fonts.lock.json（新版本要重新登记版本号、字节数与 sha256）', data });
       }
-      throw new CliError('env.font-download', `有字体没下载成功：${detail}`, { hint: `检查网络；${PROXY_HINT}`, data });
+      throw new CliError('env.font-download', `有字体没下载成功：${detail}`, { hint: `检查网络；${PROXY_HINT}；${CACHE_HINT}`, data });
     }
     return { data, outputs };
   },

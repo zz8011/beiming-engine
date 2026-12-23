@@ -264,7 +264,9 @@ export function isRustSkippablePath(raw, { gitNull = false } = {}) {
   return true;
 }
 
-// 触及三平台环境装机与自检链路的路径（命中任一条即强制 run_env_smoke=true，Fail-Closed）
+// 触及三平台环境装机、自检与「装好的包真做一支片」的路径（命中任一条即强制 run_env_smoke=true，Fail-Closed）：
+// 装机脚本、依赖与根配置、工作流，以及随 npm 包发给使用者的文件（package.json 的 files；说明文档除外）
+const PACKED_FILES = new Set(JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).files.filter(f => !f.endsWith('.md')));
 const ENV_SMOKE_REQUIREMENTS_RE = /^requirements[^/]*\.(?:in|lock|txt)$/i;
 export function isEnvSmokeSensitivePath(raw, { gitNull = false } = {}) {
   const p = normalizeRepoPath(raw, { gitNull });
@@ -274,7 +276,7 @@ export function isEnvSmokeSensitivePath(raw, { gitNull = false } = {}) {
   const base = p.slice(p.lastIndexOf('/') + 1);
   if (BUILD_OR_DEP_BASENAME_RE.test(base) || ENV_SMOKE_REQUIREMENTS_RE.test(base)) return true;
   if (!p.includes('/') && !ROOT_PURE_DOCS.has(p)) return true;
-  return false;
+  return PACKED_FILES.has(p);
 }
 
 // 纯 Node 非渲染后端逻辑域白名单：目前仅纳入 tests/chaos/、tests/invariants/。

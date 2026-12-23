@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """《{{TITLE}}》声音：拨弦（类古琴，D 宫五声）落在画面打点上，拟音跟着笔走（毛笔擦纸、笔头触纸、钤印），房间底噪托底。
 时刻全部来自页面导出的 events.json / timeline.json（engine/render/events.mjs 写出），全部合成、不用外部采样。
-运行：在仓库根目录 node tools/env/py.mjs films/{{NAME}}/mix.py（需要 numpy、scipy、numba、soundfile）；engine/render/build.mjs 会自动调用。
+运行：在做片目录或引擎仓库的根目录 node tools/env/py.mjs films/{{NAME}}/mix.py（需要 numpy、scipy、numba、soundfile）；engine/render/build.mjs 会自动调用。
 写出：BEIMING_AUDIO_OUT（未设时 out/mix.wav；48 kHz 立体声 24 bit，master_chain 定到 −14 LUFS、真峰值 ≤ −1.5 dBTP）、
       BEIMING_AUDIO_STEMS（未设时 <mix.wav 所在目录>/stems/{music,foley,amb}.wav）、
       <mix.wav 所在目录>/score_onsets.json（哪个音对哪个画面打点，cuecheck 读它）。
@@ -22,7 +22,7 @@ import numpy as np
 import soundfile as sf
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.abspath(os.path.join(HERE, '..', '..')))   # 仓库根：engine/ 在这里
+sys.path.insert(0, os.path.abspath(os.path.join(HERE, '..', '..')))   # 做片目录或引擎仓库的根：engine/ 在这里
 from engine.audio import cues as CU, load_template_cue
 from engine.audio.dsp import SR, N, T, rng, bp, lp, hp, peq, shelf, fade, pink, place, smoothstep, make_ir, reverb, rms, db, undb, norm
 from engine.audio.editorial import sculpt_stem_eq, volume_curve

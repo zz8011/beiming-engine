@@ -15,7 +15,7 @@
       "title": "原生渲染入口",
       "entry": "engine/render/native.mjs",
       "tools": ["engine/native/prepare.mjs", "engine/render/native.mjs"],
-      "runtime": "beiming-r3d 仓内源码运行时 0.1.0-checkout（packages/r3d，Rust + Bevy），由 node engine/native/runtime.mjs build 构建到仓库外缓存，用环境变量 R3D_BIN 指向可执行文件",
+      "runtime": "beiming-r3d 仓内源码运行时 0.1.0-checkout（packages/r3d，Rust + Bevy），发版编好的由 beiming install r3d 装进默认缓存并自动找到；自己构建的由 node engine/native/runtime.mjs build 放到仓库外缓存，用环境变量 R3D_BIN 指向可执行文件",
       "contract": "作品 film.tsx 只读 useCurrentFrame()；素材由 prepare 放进作品的 media/"
     },
     "offscreen": {
@@ -59,15 +59,26 @@
         ]
       },
       "next": [
-        { "stage": "look", "title": "先出三张关键帧（开头、中段、结尾），给用户定画风（D08 的 look 闸）",
-          "run": ["node", "engine/render/still.mjs", "{dir}", "0", "{mid}", "{last}", "--size", "{size}", "--out", "{dir}/out/stills"],
+        { "stage": "build", "title": "取两款开源字体到本机缓存（约 24 MB，要联网；取过就跳过）",
+          "run": ["beiming", "fonts", "fetch", "--only", "ma-shan-zheng,noto-sans-sc"] },
+        { "stage": "build", "title": "生成本片字体子集：按 texts 从锁定的 OFL 字体子集化，缺字直接失败（改了 texts 就重跑）",
+          "run": ["beiming", "fonts", "subset", "{dir}"],
+          "requires": ["python"] },
+        { "stage": "check", "title": "只读检查：作品描述、页面契约、档位、镜头表与闸门",
+          "run": ["beiming", "film", "check", "{dir}"],
           "requires": ["chrome"] },
-        { "stage": "build", "title": "一键出片：关键帧 → 声音 → 逐帧视频 → 音画封装 → ffprobe 核对",
-          "run": ["sh", "{dir}/build.sh"],
-          "env": { "PYTHON": { "describe": "装了 requirements.txt 的 Python（numpy、scipy、numba、soundfile）", "default": "python3" } },
-          "requires": ["sh", "python", "ffmpeg", "chrome"],
-          "output": "{dir}/out/film.mp4" },
-        { "stage": "check", "title": "改完后跑仓库规范检查", "run": ["npm", "run", "check:repo"] }
+        { "stage": "look", "title": "风格关键帧与联系表，给用户定画风（D08 的 look 闸；用户认可之前不把片子做长）",
+          "run": ["beiming", "film", "stills", "{dir}"],
+          "requires": ["chrome", "ffmpeg"] },
+        { "stage": "animatic", "title": "半分辨率动态预演（时长、切点、声音事件同正片），给用户确认节奏（animatic 闸）",
+          "run": ["beiming", "film", "animatic", "{dir}"],
+          "requires": ["chrome", "ffmpeg", "python"] },
+        { "stage": "build", "title": "出片：声音 → 逐帧 → 封装 → 网页版 → 机器 QA（工作版；终渲加 --final 默认自动交付不拦人工前置闸，需先过 look 与 animatic 闸时另加 --delivery-mode review）",
+          "run": ["beiming", "film", "build", "{dir}"],
+          "requires": ["chrome", "ffmpeg", "python"],
+          "output": "{dir}/out/latest" },
+        { "stage": "check", "title": "改完后跑仓库规范检查（A 路线规则：画风、镜头表、字体、底板）",
+          "run": ["npm", "run", "check:repo", "--", "--only", "route-a"] }
       ]
     },
     {
@@ -130,24 +141,22 @@
         ]
       },
       "next": [
-        { "stage": "build", "title": "准备素材：复制底板、导出道具 GLB（带 Idle 动作）、生成声音，写 media/prepared.json",
-          "run": ["node", "engine/native/prepare.mjs", "{dir}"],
-          "env": { "PYTHON": { "describe": "装了 requirements.txt 的 Python（numpy、scipy、soundfile、numba）", "default": "python3" } },
+        { "stage": "build", "title": "准备素材：底板（烘软边）、道具 GLB（Idle 动作）、声音，写 media/prepared.json",
+          "run": ["beiming", "b", "prepare", "{dir}"],
           "requires": ["python", "chrome"] },
-        { "stage": "check", "title": "预检：运行时版本、命令与素材（不启动 GPU）",
-          "run": ["node", "engine/render/native.mjs", "{dir}", "--check-only"],
-          "env": { "R3D_BIN": { "describe": "beiming-r3d 原生运行时可执行文件的绝对路径（0.1.0-checkout，由 node engine/native/runtime.mjs build 构建到仓外缓存）", "required": true } },
+        { "stage": "check", "title": "预检：运行时版本与哈希、git 工作树、FFmpeg、素材哈希（不启动 GPU）",
+          "run": ["beiming", "b", "preflight", "{dir}"],
+          "env": { "R3D_BIN": { "describe": "渲染程序用 beiming install r3d 装（装 npm 包时已自动装过），装好自动找到，不用设；自己编译的才填它的完整路径", "required": false } },
           "requires": ["r3d", "ffmpeg"] },
-        { "stage": "look", "title": "先渲三帧给用户定画风（D08 的 look 闸），PNG 在 {dir}/out/stills/",
-          "run": ["node", "engine/render/native.mjs", "{dir}", "--at", "0,{midFrame},{lastFrame}"],
-          "env": { "R3D_BIN": { "describe": "同上", "required": true } },
+        { "stage": "look", "title": "先渲三帧草图给用户定画风（look 闸），PNG 在 {dir}/out/<run-id>/stills/",
+          "run": ["beiming", "film", "stills", "{dir}", "--frames", "0,{midFrame},{lastFrame}"],
           "requires": ["r3d", "gpu"] },
-        { "stage": "build", "title": "出片：原生渲染 → 封装 → ffprobe 核对，技术报告写到 out/technical.json",
-          "run": ["node", "engine/render/native.mjs", "{dir}"],
-          "env": { "R3D_BIN": { "describe": "同上", "required": true } },
-          "requires": ["r3d", "gpu", "ffmpeg"],
-          "output": "{dir}/out/{name}.mp4" },
-        { "stage": "check", "title": "改完后跑仓库规范检查", "run": ["npm", "run", "check:repo"] }
+        { "stage": "build", "title": "出片：原生母版 + 网页版 + 成片检查 + 机器 QA（工作版；终渲加 --final），产物在 {dir}/out/<run-id>/，out/latest 写着最近一次的 run-id",
+          "run": ["beiming", "film", "build", "{dir}"],
+          "requires": ["r3d", "gpu", "ffmpeg", "python"],
+          "output": "{dir}/out/latest" },
+        { "stage": "check", "title": "改完后跑仓库规范检查",
+          "run": ["npm", "run", "check:repo"] }
       ]
     },
     {
@@ -192,13 +201,12 @@
       },
       "next": [
         { "stage": "look", "title": "先出三张关键帧给用户定画风（D08 的 look 闸）",
-          "run": ["node", "engine/render/still.mjs", "{dir}", "0.5", "{mid}", "{last}", "--size", "{size}", "--out", "{dir}/out/stills"],
-          "requires": ["chrome"] },
-        { "stage": "build", "title": "出片：事件表 → 混音 → 拍点核对 → 逐帧视频 → 封装（−14 LUFS）→ 海报 → 规格核对",
-          "run": ["node", "engine/render/build.mjs", "{dir}"],
-          "env": { "BEIMING_PY": { "describe": "装了 requirements.txt 的 Python（numpy、scipy、numba、soundfile）", "default": "python3" } },
-          "requires": ["python", "ffmpeg", "chrome"],
-          "output": "{dir}/out/{name}.mp4" },
+          "run": ["beiming", "film", "stills", "{dir}"],
+          "requires": ["chrome", "gpu"] },
+        { "stage": "build", "title": "出片（工作版）：混音 → 逐帧视频 → 封装（−14 LUFS）→ 海报 → 联系表 → 机器 QA",
+          "run": ["beiming", "film", "build", "{dir}"],
+          "requires": ["python", "ffmpeg", "chrome", "gpu"],
+          "output": "{dir}/out/latest" },
         { "stage": "check", "title": "改完后跑仓库规范检查", "run": ["npm", "run", "check:repo"] }
       ]
     },

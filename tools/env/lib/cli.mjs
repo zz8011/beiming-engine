@@ -17,7 +17,7 @@
 //       message 换掉中断的错误说明；它自己负责限时。之后 run 再返回的结果不再输出
 //
 // 还没对齐的：各命令自己的错误码（如 env-check-failed）仍是扁平写法，C2 要求点分前缀，改造时一并换。
-import { EXIT as BASE_EXIT, commandEnvelope, describeNodeParseArgsError, isMain, parseNodeArgs, wantsLiteralHelp } from '../../../core/foundation/cli.mjs';
+import { CliError as BaseCliError, EXIT as BASE_EXIT, commandEnvelope, describeNodeParseArgsError, isMain, parseNodeArgs, wantsLiteralHelp } from '../../../core/foundation/cli.mjs';
 
 export { isMain };
 
@@ -74,8 +74,11 @@ export function writeAndExit(text, code, after = null) {
 
 export const log = (...a) => process.stderr.write(a.join(' ') + '\n');
 
+// core/ 里的模块抛的是 core/foundation/cli.mjs 的 CliError，字段一样，同样按它自己的退出码与提示报
+const known = (e) => e instanceof CliError || e instanceof BaseCliError;
+
 function errorObject(e) {
-  if (e instanceof CliError) return { code: e.code, message: e.message, hint: e.hint };
+  if (known(e)) return { code: e.code, message: e.message, hint: e.hint };
   return { code: 'internal', message: e?.message ?? String(e), hint: '这是工具自身的错误：带上完整输出与平台信息报告给维护者' };
 }
 
@@ -123,7 +126,7 @@ export async function runCli({ command, argv = process.argv.slice(2), help, opti
   } catch (e) {
     if (interrupting) return;
     // e.extra：失败时仍要带回的数据（例如 setup 已完成的步骤）
-    return finish(e instanceof CliError ? e.exitCode : EXIT.FAIL, { error: errorObject(e), extra: e?.extra || {} });
+    return finish(known(e) ? e.exitCode : EXIT.FAIL, { error: errorObject(e), extra: e?.extra || {} });
   }
 }
 
