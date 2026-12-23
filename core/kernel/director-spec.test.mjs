@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import test from 'node:test';
 import { CoreError, formatErrorEnvelope, mapCanonicalErrorCode } from './errors.mjs';
 import { compileFilmIR } from './film-ir.mjs';
@@ -13,17 +18,182 @@ import * as kernelBarrel from './index.mjs';
 import {
   CONTRAST_CURVE_PRESETS, DIRECTOR_EXTENSION_GROUPS, DIRECTOR_SPEC_EXTENSION_NS, DIRECTOR_SPEC_SCHEMA,
   DIRECTOR_SPEC_VERSION, FROZEN_PATHTRACE_BACKENDS, HYBRID_REF_CLASSES, RENDER_TIER_BACKENDS,
-  compileDirectorSpecToFilmIR, compileDirectorSpecToOtio, computeStoryDigest,
+  compileDirectorSpecToFilmIR, compileDirectorSpecToOTIO, compileDirectorSpecToOtio, computeStoryDigest,
   createDirectorSpecBackendRegistry, validateDirectorSpec,
 } from './director-spec.mjs';
+import { INGEST_RECEIPT_VERSION, ingestDirectorSpec } from './director-spec-ingest.mjs';
 
+const execFileAsync = promisify(execFile);
+const INGEST_CLI = fileURLToPath(new URL('./director-spec-ingest.mjs', import.meta.url));
 const STORY_TEXT = 'A lone lantern boat drifts across a misty river before dawn.';
 const STORY_DIGEST = computeStoryDigest(STORY_TEXT);
-const EXPECTED_CASES = 20;
+const EXPECTED_CASES = 30;
 let directorSpecCasesVerified = 0;
+let posCasesVerified = 0;
+let negCasesVerified = 0;
+let scripterParityVerified = false;
 
-function verifiedTest(name, fn) {
-  test(name, async (t) => { await fn(t); directorSpecCasesVerified += 1; });
+function verifiedTest(name, fn, kind = 'pos') {
+  test(name, async (t) => {
+    await fn(t);
+    directorSpecCasesVerified += 1;
+    if (kind === 'neg') negCasesVerified += 1;
+    else posCasesVerified += 1;
+  });
+}
+
+function sha256File(filePath) {
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+}
+
+function withTempDir(fn) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'bm-directorspec-'));
+  const cleanup = () => rmSync(dir, { recursive: true, force: true });
+  return Promise.resolve()
+    .then(() => fn(dir))
+    .finally(cleanup);
+}
+
+async function runIngestCli(args) {
+  try {
+    const { stdout, stderr } = await execFileAsync(process.execPath, [INGEST_CLI, ...args], { timeout: 15000 });
+    return { code: 0, stdout, stderr };
+  } catch (err) {
+    return { code: typeof err.code === 'number' ? err.code : 1, stdout: err.stdout ?? '', stderr: err.stderr ?? '' };
+  }
+}
+
+function scripterPr50Fixture(overrides = {}) {
+  return {
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    schema_version: 'beiming.directorspec.v2',
+    film_id: 'harbor-lantern-study',
+    spec_revision: 1,
+    project_title: 'Harbor Lantern Study',
+    pack_id: 'commercial_tvc',
+    aspect_ratio: '16:9',
+    resolution: [1920, 1080],
+    fps: 24,
+    frame_count: 240,
+    total_duration_sec: 10,
+    story_digest_sha256: '3cd46429199a081993847c01e6532ad27e3a8c34571cbeb2bfdf2f34d6d8542e',
+    shots: [
+      {
+        shot_id: 'S001',
+        scene_number: 1,
+        beat_id: 'B001',
+        beat_title: 'Opening Hook',
+        narrative_intent: 'HOOK',
+        duration_sec: 6,
+        in_frame: 0,
+        out_frame: 144,
+        duration_frames: 144,
+        visual_prompt: '[INT. WATCHTOWER - NIGHT | HOOK | Dolly] Opening Hook — Rain beads on brass compass glass.',
+        dialogue_lines: [
+          { character: 'LIN', text: 'Hold steady and listen to the harbor bell.' },
+        ],
+        optics: {
+          focal_length_mm: 85,
+          aperture_f: 2.0,
+          depth_of_field_target: 'eyes_shallow',
+          camera_rig: 'dolly',
+        },
+        lighting_mood: {
+          key_fill_ratio: '2:1',
+          color_temp_k: 4300,
+          palette_hex: ['#1B2230', '#D9A441', '#EEF1F6'],
+          contrast_curve: 'hard_high',
+        },
+        audio_beat_map: {
+          symbolic_tts_anchors: [
+            {
+              anchor_id: 'L001',
+              beat_id: 'B001',
+              shot_id: 'S001',
+              frame: 0,
+              text: 'Hold steady and listen to the harbor bell.',
+              tts_text: 'Hold steady and listen to the harbor bell.',
+              budget_duration_sec: 6.0,
+              speech_rate: 4.0,
+              target_offset_sec: 0.0,
+              target_phase: 'setup',
+              estimated_duration_sec: 3.04,
+            },
+          ],
+          bgm_energy_curve: [
+            { time_sec: 0.0, energy: 0.4 },
+            { time_sec: 6.0, energy: 0.9 },
+          ],
+          sfx_cue_ids: ['SFX_S001_00_steady_rain', 'SFX_S001_01_brass_resonance'],
+        },
+        spatial_constraints: {
+          required_3d_assets: [],
+          blocking_zone: 'center_close_third',
+          render_tier: 'proxy_l1_animatic',
+          ref_class: 'l1_blockout',
+        },
+        compliance_anchor_refs: ['L1_CLEAN_COPY'],
+      },
+      {
+        shot_id: 'S002',
+        scene_number: 2,
+        beat_id: 'B002',
+        beat_title: 'Lantern Payoff',
+        narrative_intent: 'PAYOFF',
+        duration_sec: 4,
+        in_frame: 144,
+        out_frame: 240,
+        duration_frames: 96,
+        visual_prompt: '[EXT. HARBOR PIER - NIGHT | PAYOFF | Crane] Lantern Payoff — Warm lantern light cuts through sea mist.',
+        dialogue_lines: [
+          { character: 'LIN', text: 'We are clear.' },
+        ],
+        optics: {
+          focal_length_mm: 50,
+          aperture_f: 5.6,
+          depth_of_field_target: 'hero_subject',
+          camera_rig: 'crane',
+        },
+        lighting_mood: {
+          key_fill_ratio: '2:1',
+          color_temp_k: 5600,
+          palette_hex: ['#1E2A38', '#D9A441', '#FFF4D6'],
+          contrast_curve: 'neutral_linear',
+        },
+        audio_beat_map: {
+          symbolic_tts_anchors: [
+            {
+              anchor_id: 'L001',
+              beat_id: 'B002',
+              shot_id: 'S002',
+              frame: 144,
+              text: 'We are clear.',
+              tts_text: 'We are clear.',
+              budget_duration_sec: 4.0,
+              speech_rate: 4.0,
+              target_offset_sec: 0.0,
+              target_phase: 'setup',
+              estimated_duration_sec: 1.14,
+            },
+          ],
+          bgm_energy_curve: [
+            { time_sec: 0.0, energy: 0.6 },
+            { time_sec: 4.0, energy: 0.5 },
+          ],
+          sfx_cue_ids: ['SFX_S002_00_foghorn', 'SFX_S002_01_water_lap'],
+        },
+        spatial_constraints: {
+          required_3d_assets: [],
+          blocking_zone: 'center_resolved',
+          render_tier: 'proxy_l1_animatic',
+          ref_class: 'l1_blockout',
+        },
+        compliance_anchor_refs: [],
+      },
+    ],
+    appendix_anchors: ['Verified indoor lighting rig.'],
+    ...overrides,
+  };
 }
 
 function baseSpec(overrides = {}) {
@@ -92,9 +262,12 @@ verifiedTest('01. 正向编译（整数 24fps + 5 组导演字段 + 真实 compi
   const recompiled = compileFilmIR({
     irVersion: plan.irVersion, id: plan.id, seed: plan.seed,
     output: { size: [...plan.output.size], fps: plan.output.fps, frames: plan.output.frames, colorSpace: plan.output.colorSpace },
-    shots: plan.shots.map(({ deviceClass: _d, canonicalBackend: _c, ...rest }) => rest), extensions: plan.extensions,
+    shots: plan.shots.map(({ deviceClass: _d, canonicalBackend: _c, ...rest }) => rest),
+    events: plan.events.map(({ frame: _f, sampleIndex: _s, ...ev }) => ev),
+    extensions: plan.extensions,
   }, { backends: createDirectorSpecBackendRegistry() });
   assert.equal(recompiled.lockHash, plan.lockHash);
+  assert.deepEqual(plan.events.map(e => [e.id, e.frame]), [['s001_tts_0_line_01', 12]]);
 });
 
 verifiedTest('02. 正向编译（字符串整数 "24" 与有理数 "30000/1001" fps 零漂移量化）', () => {
@@ -374,19 +547,25 @@ verifiedTest('17. core/kernel/index.mjs 桶导出完整可用且 RENDER_TIER_BAC
   assert.equal(kernelBarrel.DIRECTOR_SPEC_VERSION, DIRECTOR_SPEC_VERSION);
   assert.equal(kernelBarrel.compileDirectorSpecToFilmIR, compileDirectorSpecToFilmIR);
   assert.equal(kernelBarrel.compileDirectorSpecToOtio, compileDirectorSpecToOtio);
+  assert.equal(kernelBarrel.compileDirectorSpecToOTIO, compileDirectorSpecToOTIO);
   assert.equal(kernelBarrel.validateDirectorSpec, validateDirectorSpec);
+  assert.equal(kernelBarrel.ingestDirectorSpec, ingestDirectorSpec);
   assert.deepEqual(RENDER_TIER_BACKENDS, { proxy_l1_animatic: 'page', webgpu_final: 'beiming-webgpu', cycles_final: 'ext.blender' });
 });
 
 verifiedTest('18. MIT Clean-Room 洁净度门禁：Schema 与编译器源码含 MIT SPDX 双行头且零商业/私仓/租户泄漏', () => {
   const schemaRaw = readFileSync(fileURLToPath(new URL('./director-spec.schema.json', import.meta.url)), 'utf8');
   const codeRaw = readFileSync(fileURLToPath(new URL('./director-spec.mjs', import.meta.url)), 'utf8');
-  const [line1, line2] = codeRaw.split(/\r?\n/);
-  assert.equal(line1, `// ${'SPDX-License-'}Identifier: MIT`);
-  assert.equal(line2, `// ${'SPDX-FileCopyright'}Text: 2026 北冥引擎 Beiming Engine`);
+  const ingestRaw = readFileSync(INGEST_CLI, 'utf8');
+  for (const src of [codeRaw, ingestRaw]) {
+    const [line1, line2] = src.split(/\r?\n/);
+    assert.equal(line1, `// ${'SPDX-License-'}Identifier: MIT`);
+    assert.equal(line2, `// ${'SPDX-FileCopyright'}Text: 2026 北冥引擎 Beiming Engine`);
+  }
   const banned = new RegExp(`\\b(?:${['commer' + 'cial', 'tenant_id', 'tenantId', 'api_key', 'secret_key'].join('|')})\\b`, 'i');
   assert.equal(banned.test(schemaRaw), false, 'Schema 不得含商业/租户/密钥标识');
   assert.equal(banned.test(codeRaw), false, '编译器源码不得含商业/租户/密钥标识');
+  assert.equal(banned.test(ingestRaw), false, '直吞 CLI 源码不得含商业/租户/密钥标识');
 });
 
 verifiedTest('19. BE-PR300-P2-1：DIRECTORSPEC_* 纳入 errors.mjs 规范映射族，不降级为 INTERNAL_BUG (HTTP 500)', () => {
@@ -471,8 +650,237 @@ verifiedTest('20. BE-PR300-P2-2：shot.module 入口与 Schema 拦截目录穿�
   }
 });
 
+verifiedTest('21. 真实 Scripter.art PR #50 双镜夹具全链直吞（FilmIR + OTIO + CLI 原子落盘与 L001 去歧义）', async () => {
+  const spec = scripterPr50Fixture();
+  const validated = validateDirectorSpec(spec);
+  assert.equal(validated.film_id, 'harbor-lantern-study');
+  const plan = compileDirectorSpecToFilmIR(spec);
+  assert.equal(plan.id, 'harbor-lantern-study');
+  assert.deepEqual(plan.output, { colorSpace: 'bt709', size: [1920, 1080], fps: '24/1', frames: 240 });
+  assert.deepEqual(plan.shots.map(s => [s.id, s.in, s.out]), [['s001', 0, 144], ['s002', 144, 240]]);
+  assert.equal(plan.shots[0].extensions[DIRECTOR_SPEC_EXTENSION_NS].original_shot_id, 'S001');
+  assert.equal(plan.shots[0].extensions[DIRECTOR_SPEC_EXTENSION_NS].film_ir_shot_id, 's001');
+  assert.equal(plan.shots[1].extensions[DIRECTOR_SPEC_EXTENSION_NS].original_shot_id, 'S002');
+  assert.equal(plan.shots[1].extensions[DIRECTOR_SPEC_EXTENSION_NS].film_ir_shot_id, 's002');
+  assert.equal(plan.extensions[DIRECTOR_SPEC_EXTENSION_NS].pack_id, 'commercial_tvc');
+  assert.deepEqual(plan.extensions[DIRECTOR_SPEC_EXTENSION_NS].appendix_anchors, ['Verified indoor lighting rig.']);
+  const eventIds = plan.events.map(e => e.id);
+  assert.equal(new Set(eventIds).size, eventIds.length, '跨镜头复用 anchor_id=L001 必须生成全局唯一 event id');
+  assert.deepEqual(plan.events.map(e => [e.id, e.frame]), [
+    ['s001_stts_0_l001', 0],
+    ['s001_sfx_0_sfx_s001_00_steady_rain', 0],
+    ['s001_sfx_1_sfx_s001_01_brass_resonance', 72],
+    ['s002_stts_0_l001', 144],
+    ['s002_sfx_0_sfx_s002_00_foghorn', 144],
+    ['s002_sfx_1_sfx_s002_01_water_lap', 192],
+  ]);
+  const recompiled = compileFilmIR({
+    irVersion: plan.irVersion, id: plan.id, seed: plan.seed,
+    output: { size: [...plan.output.size], fps: plan.output.fps, frames: plan.output.frames, colorSpace: plan.output.colorSpace },
+    shots: plan.shots.map(({ deviceClass: _d, canonicalBackend: _c, ...rest }) => rest),
+    events: plan.events.map(({ frame: _f, sampleIndex: _s, ...ev }) => ev),
+    extensions: plan.extensions,
+  }, { backends: createDirectorSpecBackendRegistry() });
+  assert.equal(recompiled.lockHash, plan.lockHash);
+  assert.equal(compileDirectorSpecToOTIO, compileDirectorSpecToOtio);
+  const otio = compileDirectorSpecToOTIO(spec);
+  assert.equal(otio.tracks.children[1].markers.length, 6);
+  await withTempDir(async (dir) => {
+    const specPath = path.join(dir, 'director.spec.v2.json');
+    const outDir = path.join(dir, 'out');
+    writeFileSync(specPath, JSON.stringify(spec, null, 2));
+    const cli = await runIngestCli(['--input', specPath, '--out-dir', outDir, '--json']);
+    assert.equal(cli.code, 0, cli.stderr);
+    const summary = JSON.parse(cli.stdout);
+    assert.equal(summary.ok, true);
+    assert.equal(summary.schema_version, INGEST_RECEIPT_VERSION);
+    assert.equal(summary.validate_film_ir, 'pass');
+    assert.equal(summary.lock_hash, plan.lockHash);
+    assert.equal(summary.shots, 2);
+    assert.equal(summary.events, 6);
+    assert.deepEqual(summary.resolution, [1920, 1080]);
+    const receipt = JSON.parse(readFileSync(path.join(outDir, 'ingest-receipt.json'), 'utf8'));
+    assert.equal(receipt.outputs.film_ir.sha256, sha256File(path.join(outDir, 'film-ir.json')));
+    assert.equal(receipt.outputs.timeline_otio.sha256, sha256File(path.join(outDir, 'timeline.otio')));
+  });
+  scripterParityVerified = true;
+});
+
+verifiedTest('22. 负测 1：CLI 缺失文件、坏 JSON、符号链接逃逸与未知参数均 Fail-Closed 非 0 退出且零产物', async () => {
+  await withTempDir(async (dir) => {
+    const missing = path.join(dir, 'missing.json');
+    const badJson = path.join(dir, 'bad.json');
+    const realSpec = path.join(dir, 'real.json');
+    const symSpec = path.join(dir, 'link.json');
+    const outDir = path.join(dir, 'out');
+    writeFileSync(badJson, '{not valid json');
+    writeFileSync(realSpec, JSON.stringify(scripterPr50Fixture()));
+    symlinkSync(realSpec, symSpec);
+    for (const args of [
+      ['--input', missing, '--out-dir', outDir, '--json'],
+      ['--input', badJson, '--out-dir', outDir, '--json'],
+      ['--input', symSpec, '--out-dir', outDir, '--json'],
+      ['--input', dir, '--out-dir', outDir, '--json'],
+      ['--unknown-flag', '--json'],
+      ['--json'],
+    ]) {
+      const res = await runIngestCli(args);
+      assert.notEqual(res.code, 0, `expected non-zero for ${args.join(' ')}`);
+      const errObj = JSON.parse(res.stderr);
+      assert.equal(errObj.ok, false);
+      assert.ok(typeof errObj.error?.code === 'string');
+    }
+    assert.equal(readdirSync(dir).includes('out'), false, '失败时不得创建输出目录或残骸');
+    await assert.rejects(() => ingestDirectorSpec(symSpec), (e) => e instanceof CoreError && e.code === 'DIRECTORSPEC_SYMLINK_FORBIDDEN');
+  });
+}, 'neg');
+
+verifiedTest('23. 负测 2：空 shots（0 样本）与奇数 resolution 均 Fail-Closed 拒单', () => {
+  expectCode(() => validateDirectorSpec(scripterPr50Fixture({ shots: [] })), 'DIRECTORSPEC_SCHEMA_INVALID', '/shots');
+  expectCode(() => validateDirectorSpec(scripterPr50Fixture({ resolution: [1921, 1080] })), 'DIRECTORSPEC_SCHEMA_INVALID', '/resolution');
+  expectCode(() => validateDirectorSpec(scripterPr50Fixture({ resolution: [0, 1080] })), 'DIRECTORSPEC_SCHEMA_INVALID', '/resolution');
+}, 'neg');
+
+verifiedTest('24. 负测 3：新增层级未知脏键与 __proto__ 原型污染键一律拒单', () => {
+  const polluted = JSON.parse(JSON.stringify(scripterPr50Fixture()).replace('{', '{"__proto__":{"x":1},'));
+  assert.throws(() => validateDirectorSpec(polluted), CoreError);
+  const badSym = scripterPr50Fixture();
+  badSym.shots[0].audio_beat_map.symbolic_tts_anchors[0].extra = true;
+  expectCode(() => validateDirectorSpec(badSym), 'DIRECTORSPEC_SCHEMA_INVALID');
+  const badBgm = scripterPr50Fixture();
+  badBgm.shots[0].audio_beat_map.bgm_energy_curve[0].extra = 1;
+  expectCode(() => validateDirectorSpec(badBgm), 'DIRECTORSPEC_SCHEMA_INVALID');
+  const badDlg = scripterPr50Fixture();
+  badDlg.shots[0].dialogue_lines[0].extra = 'oops';
+  expectCode(() => validateDirectorSpec(badDlg), 'DIRECTORSPEC_SCHEMA_INVALID');
+}, 'neg');
+
+verifiedTest('25. 负测 4：hybrid_l1_ref + l3_hero 永久硬拦截（无论 allowHybridTier）、冲突拒单与 still_frame/l1_blockout 放行', () => {
+  const hybridL3 = scripterPr50Fixture();
+  hybridL3.shots[0].spatial_constraints.render_tier = 'hybrid_l1_ref';
+  hybridL3.shots[0].spatial_constraints.ref_class = 'l3_hero';
+  expectCode(() => validateDirectorSpec(hybridL3), 'DIRECTORSPEC_L3_HERO_BLOCKED', '/shots/0/ref_class');
+  expectCode(() => compileDirectorSpecToFilmIR(hybridL3, { allowHybridTier: true }), 'DIRECTORSPEC_L3_HERO_BLOCKED', '/shots/0/ref_class');
+  const hybridNoRef = scripterPr50Fixture();
+  hybridNoRef.shots[0].spatial_constraints.render_tier = 'hybrid_l1_ref';
+  delete hybridNoRef.shots[0].spatial_constraints.ref_class;
+  expectCode(() => compileDirectorSpecToFilmIR(hybridNoRef, { allowHybridTier: true, refClass: 'l3_hero' }), 'DIRECTORSPEC_L3_HERO_BLOCKED', '/shots/0/ref_class');
+  expectCode(() => compileDirectorSpecToFilmIR(hybridNoRef, { allowHybridTier: true }), 'DIRECTORSPEC_HYBRID_REF_CLASS_INVALID', '/shots/0/ref_class');
+  const tierConflict = scripterPr50Fixture();
+  tierConflict.shots[0].render_tier = 'webgpu_final';
+  expectCode(() => validateDirectorSpec(tierConflict), 'DIRECTORSPEC_RENDER_TIER_CONFLICT', '/shots/0/spatial_constraints/render_tier');
+  const refConflict = scripterPr50Fixture();
+  refConflict.shots[0].ref_class = 'still_frame';
+  expectCode(() => validateDirectorSpec(refConflict), 'DIRECTORSPEC_REF_CLASS_CONFLICT', '/shots/0/spatial_constraints/ref_class');
+  const missingTier = scripterPr50Fixture();
+  delete missingTier.shots[0].spatial_constraints.render_tier;
+  expectCode(() => validateDirectorSpec(missingTier), 'DIRECTORSPEC_SCHEMA_INVALID', '/shots/0/render_tier');
+  for (const okRef of ['still_frame', 'l1_blockout']) {
+    const okHybrid = scripterPr50Fixture();
+    okHybrid.shots[0].spatial_constraints.render_tier = 'hybrid_l1_ref';
+    okHybrid.shots[0].spatial_constraints.ref_class = okRef;
+    expectCode(() => compileDirectorSpecToFilmIR(okHybrid), 'DIRECTORSPEC_HYBRID_TIER_DISABLED', '/shots/0/render_tier');
+    const plan = compileDirectorSpecToFilmIR(okHybrid, { allowHybridTier: true });
+    assert.equal(plan.shots[0].extensions[DIRECTOR_SPEC_EXTENSION_NS].ref_class, okRef);
+  }
+}, 'neg');
+
+verifiedTest('26. 负测 5：S001/s001 碰撞与帧连续性硬拦截（首镜非 0、断档、duration_frames 错配、末镜 != frame_count、TTS 帧越界）', () => {
+  const collide = scripterPr50Fixture();
+  collide.shots[1].shot_id = 's001';
+  expectCode(() => compileDirectorSpecToFilmIR(collide), 'DIRECTORSPEC_SHOT_ID_COLLISION', '/shots/1/shot_id');
+  const badStart = scripterPr50Fixture();
+  badStart.shots[0].in_frame = 1;
+  expectCode(() => validateDirectorSpec(badStart), 'DIRECTORSPEC_FRAME_CONTINUITY_ERROR', '/shots/0/in_frame');
+  const gap = scripterPr50Fixture();
+  gap.shots[1].in_frame = 145;
+  expectCode(() => validateDirectorSpec(gap), 'DIRECTORSPEC_FRAME_CONTINUITY_ERROR', '/shots/1/in_frame');
+  const badDur = scripterPr50Fixture();
+  badDur.shots[0].duration_frames = 143;
+  expectCode(() => validateDirectorSpec(badDur), 'DIRECTORSPEC_FRAME_CONTINUITY_ERROR', '/shots/0/duration_frames');
+  const badTotal = scripterPr50Fixture({ frame_count: 300 });
+  expectCode(() => validateDirectorSpec(badTotal), 'DIRECTORSPEC_FRAME_CONTINUITY_ERROR', '/frame_count');
+  const abridged = scripterPr50Fixture({ shots: [scripterPr50Fixture().shots[0]] });
+  expectCode(() => validateDirectorSpec(abridged), 'DIRECTORSPEC_FRAME_CONTINUITY_ERROR', '/frame_count');
+  const badTtsFrame = scripterPr50Fixture();
+  badTtsFrame.shots[0].audio_beat_map.symbolic_tts_anchors[0].frame = 144;
+  expectCode(() => validateDirectorSpec(badTtsFrame), 'DIRECTORSPEC_TTS_OUT_OF_RANGE', '/shots/0/audio_beat_map/symbolic_tts_anchors/0/frame');
+}, 'neg');
+
+verifiedTest('27. 负测 6：非法 fps / 时长 / key_fill_ratio 边界必红（narration-timing 24fps/48kHz 由独立观测单测覆盖）', () => {
+  for (const badFps of [0, -24, '0/1', '24/0', NaN, Infinity]) {
+    const spec = scripterPr50Fixture({ fps: badFps });
+    if (Number.isNaN(badFps) || badFps === Infinity) {
+      assert.throws(() => validateDirectorSpec(spec), CoreError);
+    } else {
+      expectCode(() => validateDirectorSpec(spec), 'DIRECTORSPEC_SCHEMA_INVALID', '/fps');
+    }
+  }
+  for (const badDur of [0, -1, NaN, Infinity]) {
+    const spec = scripterPr50Fixture({ total_duration_sec: badDur });
+    if (Number.isNaN(badDur) || badDur === Infinity) {
+      assert.throws(() => validateDirectorSpec(spec), CoreError);
+    } else {
+      expectCode(() => validateDirectorSpec(spec), 'DIRECTORSPEC_SCHEMA_INVALID', '/total_duration_sec');
+    }
+  }
+  for (const badRatio of ['2::1', '2:', ':1', '2:1:1']) {
+    const spec = scripterPr50Fixture();
+    spec.shots[0].lighting_mood.key_fill_ratio = badRatio;
+    expectCode(() => validateDirectorSpec(spec), 'DIRECTORSPEC_SCHEMA_INVALID', '/shots/0/lighting_mood/key_fill_ratio');
+  }
+}, 'neg');
+
+verifiedTest('28. 负测 7：CLI 输出目录指向常规文件或符号链接时 Fail-Closed 非 0 退出且零残骸', async () => {
+  await withTempDir(async (dir) => {
+    const specPath = path.join(dir, 'director.spec.v2.json');
+    const blockingFile = path.join(dir, 'not-a-dir');
+    const realOut = path.join(dir, 'real-out');
+    const symOut = path.join(dir, 'sym-out');
+    writeFileSync(specPath, JSON.stringify(scripterPr50Fixture()));
+    writeFileSync(blockingFile, 'occupied');
+    symlinkSync(dir, symOut);
+    for (const out of [blockingFile, symOut]) {
+      const res = await runIngestCli(['--input', specPath, '--out-dir', out, '--json']);
+      assert.notEqual(res.code, 0);
+      assert.equal(JSON.parse(res.stderr).ok, false);
+    }
+    assert.equal(readFileSync(blockingFile, 'utf8'), 'occupied');
+    assert.equal(readdirSync(dir).includes(path.basename(realOut)), false);
+  });
+}, 'neg');
+
+verifiedTest('29. 8 轮并发 CLI 稳定性自压：输出哈希 100% 一致且零 .tmp 残骸', async () => {
+  await withTempDir(async (dir) => {
+    const specPath = path.join(dir, 'director.spec.v2.json');
+    writeFileSync(specPath, JSON.stringify(scripterPr50Fixture()));
+    const results = await Promise.all(Array.from({ length: 8 }, async (_, idx) => {
+      const outDir = path.join(dir, `run-${idx}`);
+      const res = await runIngestCli(['--input', specPath, '--out-dir', outDir, '--json']);
+      assert.equal(res.code, 0, `round ${idx} stderr: ${res.stderr}`);
+      const files = readdirSync(outDir).sort();
+      assert.deepEqual(files, ['film-ir.json', 'ingest-receipt.json', 'timeline.otio']);
+      return JSON.parse(res.stdout).lock_hash;
+    }));
+    assert.equal(new Set(results).size, 1, '8 轮并发 lock_hash 必须完全一致');
+  });
+});
+
+verifiedTest('30. string appendix_anchors 与非空白校验兼容性及 narrative_intent 枚举放行', () => {
+  const spec = scripterPr50Fixture({ appendix_anchors: ['   '] });
+  expectCode(() => validateDirectorSpec(spec), 'DIRECTORSPEC_SCHEMA_INVALID', '/appendix_anchors/0');
+  for (const intent of ['HOOK', 'ESCALATE', 'TURN', 'BREATHE', 'PAYOFF']) {
+    const s = scripterPr50Fixture();
+    s.shots[0].narrative_intent = intent;
+    assert.equal(validateDirectorSpec(s).shots[0].narrative_intent, intent);
+  }
+});
+
 test(`验证样本分母守卫：director_spec_cases_verified >= 15（精确等于 ${EXPECTED_CASES}）`, () => {
-  console.log(`director_spec_cases_verified=${directorSpecCasesVerified}`);
+  console.log(`director_spec_cases_verified=${directorSpecCasesVerified} pos_cases=${posCasesVerified} neg_cases=${negCasesVerified} scripter_parity_verified=${scripterParityVerified}`);
   assert.ok(directorSpecCasesVerified >= 15, `director_spec_cases_verified=${directorSpecCasesVerified} 必须 >= 15`);
   assert.equal(directorSpecCasesVerified, EXPECTED_CASES);
+  assert.ok(posCasesVerified > 0, 'pos_cases 必须 > 0');
+  assert.ok(negCasesVerified >= 7, 'neg_cases 必须 >= 7');
+  assert.equal(scripterParityVerified, true);
 });

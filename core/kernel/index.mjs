@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 export * from './director-spec.mjs';
+export * from './director-spec-ingest.mjs';
 export * from './errors.mjs';
 export * from './film-ir.mjs';
 export * from './id-allocator.mjs';

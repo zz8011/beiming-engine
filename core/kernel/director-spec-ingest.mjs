@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+// DirectorSpec v2 独立一键直吞 CLI 与 API：Fail-Closed 校验、编译 FilmIR / OTIO 并原子落盘。
+import { createHash } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
+import { pathToFileURL } from 'node:url';
+import { atomicWriteJson } from '../foundation/atomic-fs.mjs';
+import {
+  compileDirectorSpecToFilmIR,
+  compileDirectorSpecToOtio,
+  createDirectorSpecBackendRegistry,
+  validateDirectorSpec,
+} from './director-spec.mjs';
+import { CoreError, plainRecord } from './errors.mjs';
+import { compileFilmIR } from './film-ir.mjs';
+
+export const INGEST_RECEIPT_VERSION = 'beiming.directorspec.ingest_receipt.v1';
+
+const sha256Hex = data => createHash('sha256').update(data).digest('hex');
+
+function serializeFilmIrInput(plan) {
+  return {
+    irVersion: plan.irVersion,
+    id: plan.id,
+    seed: plan.seed,
+    output: { size: [...plan.output.size], fps: plan.output.fps, frames: plan.output.frames, colorSpace: plan.output.colorSpace },
+    shots: plan.shots.map(({ deviceClass: _d, canonicalBackend: _c, ...rest }) => rest),
+    ...(plan.events.length ? {
+      events: plan.events.map(({ frame: _f, sampleIndex: _s, ...ev }) => ev),
+    } : {}),
+    extensions: plan.extensions,
+  };
+}
+
+function jsonBytes(value) {
+  return Buffer.from(`${JSON.stringify(value, null, 2)}\n`, 'utf8');
+}
+
+function readSpecFile(filePath, allowedRoot) {
+  if (!filePath.trim()) throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/input', received: filePath, expected: '非空 DirectorSpec JSON 文件路径' });
+  const resolved = path.resolve(filePath);
+  let st;
+  try {
+    st = lstatSync(resolved);
+  } catch (cause) {
+    throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/input', received: filePath, expected: '存在且可读的 DirectorSpec JSON 文件', message: `无法访问输入文件: ${cause.code ?? cause.message}` });
+  }
+  if (st.isSymbolicLink()) {
+    throw new CoreError({ code: 'DIRECTORSPEC_SYMLINK_FORBIDDEN', path: '/input', received: filePath, expected: '非符号链接的普通 JSON 文件' });
+  }
+  if (!st.isFile()) {
+    throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/input', received: filePath, expected: '普通 JSON 文件' });
+  }
+  const real = realpathSync(resolved);
+  if (allowedRoot !== undefined) {
+    const realRoot = realpathSync(path.resolve(allowedRoot));
+    const rel = path.relative(realRoot, real);
+    if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      throw new CoreError({ code: 'DIRECTORSPEC_SYMLINK_FORBIDDEN', path: '/input', received: filePath, expected: '位于允许目录内的输入文件' });
+    }
+  }
+  const raw = readFileSync(real);
+  let parsed;
+  try {
+    parsed = JSON.parse(raw.toString('utf8'));
+  } catch (cause) {
+    throw new CoreError({ code: 'INVALID_JSON', path: '/input', received: filePath, expected: '合法 UTF-8 JSON', message: `DirectorSpec JSON 解析失败: ${cause.message}` });
+  }
+  return { spec: parsed, inputPath: real, inputSha256: sha256Hex(raw) };
+}
+
+function assertWritableOutDir(outDir) {
+  const resolved = path.resolve(outDir);
+  if (existsSync(resolved)) {
+    const st = lstatSync(resolved);
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/outDir', received: outDir, expected: '普通目录路径（禁止符号链接或常规文件）' });
+    }
+  } else {
+    mkdirSync(resolved, { recursive: true });
+  }
+  return resolved;
+}
+
+async function writeOutputsAtomic(outDir, entries) {
+  const dir = assertWritableOutDir(outDir);
+  const created = [];
+  try {
+    for (const [name, payload] of entries) {
+      const target = path.join(dir, name);
+      const existed = existsSync(target);
+      await atomicWriteJson(target, payload, { mkdir: false });
+      if (!existed) created.push(target);
+    }
+  } catch (cause) {
+    for (const file of created) {
+      try { unlinkSync(file); } catch { /* 忽略回滚清理错误，主错误优先抛出 */ }
+    }
+    throw cause;
+  }
+  return dir;
+}
+
+/** 校验并编译 DirectorSpec v2 为 FilmIR 与 OTIO 侧车，可选原子写入 outDir 并生成 ingest-receipt.json。 */
+export async function ingestDirectorSpec(inputSpecOrPath, options = {}) {
+  if (!plainRecord(options)) {
+    throw new CoreError({ code: 'DIRECTORSPEC_INVALID_OPTIONS', path: '/options', received: typeof options, expected: '选项对象' });
+  }
+  const { outDir, allowedRoot, ...compilerOpts } = options;
+  let loaded;
+  if (typeof inputSpecOrPath === 'string') {
+    loaded = readSpecFile(inputSpecOrPath, allowedRoot);
+  } else if (plainRecord(inputSpecOrPath)) {
+    loaded = { spec: inputSpecOrPath, inputPath: null, inputSha256: sha256Hex(jsonBytes(inputSpecOrPath)) };
+  } else {
+    throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/input', received: typeof inputSpecOrPath, expected: 'DirectorSpec 文件路径或纯对象' });
+  }
+  const validated = validateDirectorSpec(loaded.spec, compilerOpts);
+  const filmIr = compileDirectorSpecToFilmIR(validated, compilerOpts);
+  const revalidated = compileFilmIR(serializeFilmIrInput(filmIr), {
+    backends: compilerOpts.backends ?? createDirectorSpecBackendRegistry(),
+  });
+  if (revalidated.lockHash !== filmIr.lockHash) {
+    throw new CoreError({ code: 'VERIFY_DIGEST_MISMATCH', path: '/lockHash', received: revalidated.lockHash, expected: filmIr.lockHash });
+  }
+  const otio = compileDirectorSpecToOtio(validated, compilerOpts);
+  const filmIrPayload = JSON.parse(JSON.stringify(filmIr, (_k, v) => (typeof v === 'bigint' ? v.toString() : v)));
+  const receipt = {
+    schema_version: INGEST_RECEIPT_VERSION,
+    spec_schema_version: validated.schema_version,
+    film_id: filmIr.id,
+    input_path: loaded.inputPath,
+    input_sha256: loaded.inputSha256,
+    outputs: {
+      film_ir: { file: 'film-ir.json', sha256: sha256Hex(jsonBytes(filmIrPayload)) },
+      timeline_otio: { file: 'timeline.otio', sha256: sha256Hex(jsonBytes(otio)) },
+    },
+    shots: filmIr.shots.length,
+    events: filmIr.events.length,
+    frames: filmIr.output.frames,
+    fps: filmIr.output.fps,
+    resolution: [...filmIr.output.size],
+    lock_hash: filmIr.lockHash,
+    validate_film_ir: 'pass',
+  };
+  let resolvedOutDir = null;
+  if (outDir !== undefined) {
+    resolvedOutDir = await writeOutputsAtomic(outDir, [
+      ['film-ir.json', filmIrPayload],
+      ['timeline.otio', otio],
+      ['ingest-receipt.json', receipt],
+    ]);
+  }
+  return { ok: true, outDir: resolvedOutDir, receipt, filmIr: filmIrPayload, otio };
+}
+
+function parseCliArgs(argv) {
+  const parsed = { input: undefined, outDir: undefined, allowHybridTier: false, refClass: undefined, json: false };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--input' && i + 1 < argv.length) parsed.input = argv[++i];
+    else if (arg === '--out-dir' && i + 1 < argv.length) parsed.outDir = argv[++i];
+    else if (arg === '--ref-class' && i + 1 < argv.length) parsed.refClass = argv[++i];
+    else if (arg === '--allow-hybrid') parsed.allowHybridTier = true;
+    else if (arg === '--json') parsed.json = true;
+    else throw new CoreError({ code: 'INVALID_ARGUMENT', path: `/argv/${i}`, received: arg, expected: '--input <path> [--out-dir <dir>] [--allow-hybrid] [--ref-class <class>] [--json]' });
+  }
+  if (!parsed.input) {
+    throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/input', received: undefined, expected: '必须提供 --input <director.spec.v2.json>' });
+  }
+  return parsed;
+}
+
+async function runCli(argv) {
+  let asJson = argv.includes('--json');
+  try {
+    const args = parseCliArgs(argv);
+    asJson = args.json;
+    const result = await ingestDirectorSpec(args.input, {
+      ...(args.outDir !== undefined ? { outDir: args.outDir } : {}),
+      ...(args.allowHybridTier ? { allowHybridTier: true } : {}),
+      ...(args.refClass !== undefined ? { refClass: args.refClass } : {}),
+    });
+    const summary = { ok: true, out_dir: result.outDir, ...result.receipt };
+    process.stdout.write(asJson
+      ? `${JSON.stringify(summary)}\n`
+      : `DirectorSpec v2 ingest OK: film_id=${summary.film_id} shots=${summary.shots} events=${summary.events} frames=${summary.frames} lock_hash=${summary.lock_hash}\n`);
+    return 0;
+  } catch (err) {
+    const core = err instanceof CoreError ? err : new CoreError({ code: 'INVALID_ARGUMENT', path: '/ingest', received: err?.code ?? err?.name ?? 'error', expected: '可写输出目录与合法 DirectorSpec 输入', message: err?.message ?? String(err) });
+    const payload = { ok: false, error: core.toJSON() };
+    const out = asJson ? `${JSON.stringify(payload)}\n` : `DirectorSpec v2 ingest FAILED [${core.code}] ${core.path}: ${core.message}\n`;
+    process.stderr.write(out);
+    return core.exitCode || 1;
+  }
+}
+
+const isEntrypoint = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+if (isEntrypoint) {
+  process.exitCode = await runCli(process.argv.slice(2));
+}
