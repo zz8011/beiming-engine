@@ -41,11 +41,15 @@
 <混音名>.qa.json，--report 指定位置。
 """
 import datetime
+import logging
 import os
 import platform
 import sys
 
 import numpy as np
+
+# 只用 debug 级、不配 handler：默认不输出任何东西，--json 的 stdout 不会被日志污染
+_log = logging.getLogger(__name__)
 
 from ._cli import ArgumentParser, CliError, run, sha256_file
 from . import filmspec as F
@@ -264,8 +268,8 @@ def _measure_music_buried(stem_map, master_lufs):
         for f in handles.values():
             try:
                 f.close()
-            except Exception:
-                pass
+            except Exception as e:
+                _log.debug('关闭分轨句柄失败：%s: %s', getattr(f, 'name', '?'), e)
     mus_lufs = L_mus.integrated()
     if mus_pk < 1e-4 or not np.isfinite(mus_lufs) or mus_lufs <= -55.0:
         return None
@@ -312,7 +316,8 @@ def _measure_music_dominance(stem_map, sr):
                 else:
                     L = min(len(acc), len(arr))
                     acc = acc[:L] + arr[:L]
-            except Exception:
+            except Exception as e:
+                _log.debug('读分轨窗口能量失败，跳过 %s：%s: %s', p, type(e).__name__, e)
                 continue
         return acc
 
@@ -373,8 +378,8 @@ def _load_sidecar_fg_events(film, fa, wav_abs, stem_dir):
                 with open(sp, encoding='utf-8') as f:
                     doc = json.load(f)
                 _append_many(doc.get('events') if isinstance(doc, dict) else doc)
-            except Exception:
-                pass
+            except Exception as e:
+                _log.debug('读前景事件 sidecar 失败，跳过 %s：%s: %s', sp, type(e).__name__, e)
     return merged
 
 
@@ -908,8 +913,8 @@ def _check_dialogue(wav, film, sr):
             if fh is not None:
                 try:
                     fh.close()
-                except Exception:
-                    pass
+                except Exception as e:
+                    _log.debug('关闭分轨句柄失败：%s: %s', getattr(fh, 'name', '?'), e)
     if stem_err:
         return _fail(stem_err, acc_source)
 
@@ -1042,7 +1047,8 @@ def check_sync(
                         audio_sig, audio_sr = sig_try, sr_try
                         picked = True
                         break
-                except Exception:
+                except Exception as e:
+                    _log.debug('读同步参考分轨失败，换下一个候选 %s：%s: %s', cand_p, type(e).__name__, e)
                     continue
             if picked:
                 break
