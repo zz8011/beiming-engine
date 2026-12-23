@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 // DirectorSpec v2 独立一键直吞 CLI 与 API：Fail-Closed 校验、编译 FilmIR / OTIO 并事务性原子落盘。
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
-import { open, stat, unlink } from 'node:fs/promises';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, unlinkSync } from 'node:fs';
+import { lstat, open, unlink } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -20,6 +20,8 @@ import { CoreError, plainRecord } from '../kernel/errors.mjs';
 import { compileFilmIR } from '../kernel/film-ir.mjs';
 
 export const INGEST_RECEIPT_VERSION = 'beiming.directorspec.ingest_receipt.v1';
+// 输入 JSON 体积上限：按句柄 fstat + 有界 readSync 双重把关，打开期间膨胀也读不进内存。
+export const MAX_SPEC_BYTES = 8 * 1024 * 1024;
 
 // Cross-Process Output Directory Lock：outDir 内原子锁文件（open 'wx' + PID/时间戳元数据），EEXIST 退避重试至超时 fail-closed，mtime 过期强拆 stale，finally 先关 fd 再 unlink（Windows 退避 EPERM/EBUSY/EACCES）。
 const OUTDIR_LOCK_NAME = '.beiming-ingest.lock';
@@ -47,30 +49,102 @@ function jsonBytes(value) {
   return Buffer.from(`${JSON.stringify(value, null, 2)}\n`, 'utf8');
 }
 
-function readSpecFile(filePath, allowedRoot) {
-  if (!filePath.trim()) throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/input', received: filePath, expected: '非空 DirectorSpec JSON 文件路径' });
-  const resolved = path.resolve(filePath);
-  let st;
+function resolveAllowedRoot(allowedRoot) {
+  if (typeof allowedRoot !== 'string' || allowedRoot.trim().length === 0 || allowedRoot.includes('\0')) {
+    throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/allowedRoot', received: allowedRoot, expected: '非空且存在的允许根目录路径' });
+  }
   try {
-    st = lstatSync(resolved);
+    const absRoot = path.resolve(allowedRoot);
+    const realRoot = realpathSync(absRoot);
+    if (!lstatSync(realRoot).isDirectory()) {
+      throw new Error('NOT_DIRECTORY');
+    }
+    return { absRoot, realRoot };
   } catch (cause) {
-    throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/input', received: filePath, expected: '存在且可读的 DirectorSpec JSON 文件', message: `无法访问输入文件: ${cause.code ?? cause.message}` });
+    // 裸 Node 错误（ENOENT/TypeError 等）不得越过 API 边界。
+    throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/allowedRoot', received: allowedRoot, expected: '存在的允许根目录目录', message: `无法访问 allowedRoot: ${cause?.code ?? cause?.message}` });
   }
-  if (st.isSymbolicLink()) {
-    throw new CoreError({ code: 'DIRECTORSPEC_SYMLINK_FORBIDDEN', path: '/input', received: filePath, expected: '非符号链接的普通 JSON 文件' });
+}
+
+function readSpecFile(filePath, allowedRoot) {
+  const invalidInput = (received, expected, message) => new CoreError({ code: 'INVALID_ARGUMENT', path: '/input', received, expected, ...(message ? { message } : {}) });
+  const symlinkForbidden = (expected) => new CoreError({ code: 'DIRECTORSPEC_SYMLINK_FORBIDDEN', path: '/input', received: filePath, expected });
+  if (typeof filePath !== 'string' || filePath.trim().length === 0 || filePath.includes('\0')) {
+    throw invalidInput(filePath, '非空 DirectorSpec JSON 文件路径');
   }
-  if (!st.isFile()) {
-    throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/input', received: filePath, expected: '普通 JSON 文件' });
-  }
-  const real = realpathSync(resolved);
+  const resolved = path.resolve(filePath);
+  let root = null;
   if (allowedRoot !== undefined) {
-    const realRoot = realpathSync(path.resolve(allowedRoot));
-    const rel = path.relative(realRoot, real);
-    if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
-      throw new CoreError({ code: 'DIRECTORSPEC_SYMLINK_FORBIDDEN', path: '/input', received: filePath, expected: '位于允许目录内的输入文件' });
+    root = resolveAllowedRoot(allowedRoot);
+    if (!isWithinRoot(root.absRoot, resolved) && !isWithinRoot(root.realRoot, resolved)) {
+      throw symlinkForbidden('位于允许目录内的输入文件');
     }
   }
-  const raw = readFileSync(real);
+  // 逐级核对父目录：任一非豁免父级是符号链接即拒绝（allowedRoot 自身及之上的软链祖先不越界扫）。
+  const sysAncestors = root === null ? tmpSystemAncestors() : null;
+  for (let cur = path.dirname(resolved); ; cur = path.dirname(cur)) {
+    if (root !== null && (cur === root.absRoot || cur === root.realRoot)) break;
+    let st;
+    try {
+      st = lstatSync(cur);
+    } catch {
+      break; // 父目录不可达时交给下面的 open 报 INVALID_ARGUMENT
+    }
+    if (st.isSymbolicLink() && !(sysAncestors?.has(cur) ?? false)) {
+      throw symlinkForbidden('父目录链路不含符号链接的输入文件');
+    }
+    if (path.dirname(cur) === cur) break;
+  }
+  let fd;
+  try {
+    fd = openSync(resolved, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  } catch (cause) {
+    if (cause?.code === 'ELOOP') throw symlinkForbidden('非符号链接的普通 JSON 文件');
+    throw invalidInput(filePath, '存在且可读的 DirectorSpec JSON 文件', `无法访问输入文件: ${cause?.code ?? cause?.message}`);
+  }
+  let raw;
+  try {
+    const fst = fstatSync(fd);
+    if (!fst.isFile()) {
+      throw invalidInput(filePath, '普通 JSON 文件');
+    }
+    if (fst.size > MAX_SPEC_BYTES) {
+      throw invalidInput(`${fst.size} bytes`, `<= ${MAX_SPEC_BYTES} bytes`);
+    }
+    if (constants.O_NOFOLLOW === undefined) {
+      // Windows 无 O_NOFOLLOW：打开后用路径 lstat 与句柄 fstat 对账，路径若被换成软链/其它文件即拒绝。
+      const lst = lstatSync(resolved);
+      if (lst.isSymbolicLink()) throw symlinkForbidden('非符号链接的普通 JSON 文件');
+      if (!lst.isFile() || (fst.ino !== 0 && (lst.dev !== fst.dev || lst.ino !== fst.ino))) {
+        throw invalidInput(filePath, '普通 JSON 文件', '输入文件在打开期间被替换');
+      }
+    }
+    const buf = Buffer.allocUnsafe(Math.min(fst.size, MAX_SPEC_BYTES) + 1);
+    let total = 0;
+    for (;;) {
+      const n = readSync(fd, buf, total, buf.length - total, null);
+      if (n === 0) break;
+      total += n;
+      if (total > MAX_SPEC_BYTES) {
+        throw invalidInput(`> ${MAX_SPEC_BYTES} bytes`, `<= ${MAX_SPEC_BYTES} bytes`, '输入文件超过体积上限');
+      }
+    }
+    raw = buf.subarray(0, total);
+  } catch (cause) {
+    if (cause instanceof CoreError) throw cause;
+    throw invalidInput(filePath, '存在且可读的 DirectorSpec JSON 文件', `无法读取输入文件: ${cause?.code ?? cause?.message}`);
+  } finally {
+    closeSync(fd);
+  }
+  let real;
+  try {
+    real = realpathSync(resolved);
+  } catch (cause) {
+    throw invalidInput(filePath, '存在且可读的 DirectorSpec JSON 文件', `无法解析输入文件真实路径: ${cause?.code ?? cause?.message}`);
+  }
+  if (root !== null && (real === root.realRoot || !isWithinRoot(root.realRoot, real))) {
+    throw symlinkForbidden('位于允许目录内的输入文件');
+  }
   let parsed;
   try {
     parsed = JSON.parse(raw.toString('utf8'));
@@ -112,20 +186,7 @@ function assertWritableOutDir(outDir, allowedRoot) {
     throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/outDir', received: outDir, expected: '非空且不含空字节的输出目录路径' });
   }
   let absRoot, realRoot;
-  if (allowedRoot !== undefined) {
-    if (typeof allowedRoot !== 'string' || allowedRoot.trim().length === 0 || allowedRoot.includes('\0')) {
-      throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/allowedRoot', received: allowedRoot, expected: '非空且存在的允许根目录路径' });
-    }
-    try {
-      absRoot = path.resolve(allowedRoot);
-      realRoot = realpathSync(absRoot);
-      if (!lstatSync(realRoot).isDirectory()) {
-        throw new Error('NOT_DIRECTORY');
-      }
-    } catch (cause) {
-      throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/allowedRoot', received: allowedRoot, expected: '存在的允许根目录目录', message: `无法访问 allowedRoot: ${cause?.code ?? cause?.message}` });
-    }
-  }
+  if (allowedRoot !== undefined) ({ absRoot, realRoot } = resolveAllowedRoot(allowedRoot));
   const resolved = path.resolve(outDir);
   if (allowedRoot !== undefined && !isWithinRoot(absRoot, resolved) && !isWithinRoot(realRoot, resolved)) {
     throw new CoreError({ code: 'DIRECTORSPEC_SYMLINK_FORBIDDEN', path: '/outDir', received: outDir, expected: '位于 allowedRoot 内的输出目录' });
@@ -146,7 +207,9 @@ function assertWritableOutDir(outDir, allowedRoot) {
     }
     if (st) {
       if (!deepestExisting) deepestExisting = cur;
-      const isRootBoundary = cur !== resolved && allowedRoot !== undefined && (cur === absRoot || cur === realRoot);
+      // 到达 allowedRoot 即停止向上扫描（其上的软链祖先不属于 outDir 链路）；豁免软链检查仍要求 cur !== resolved。
+      const atAllowedRoot = allowedRoot !== undefined && (cur === absRoot || cur === realRoot);
+      const isRootBoundary = cur !== resolved && atAllowedRoot;
       const isSysLinkAllowed = cur !== resolved && sysAncestors !== null && sysAncestors.has(cur);
       if (st.isSymbolicLink()) {
         if (!isRootBoundary && !isSysLinkAllowed) {
@@ -155,7 +218,7 @@ function assertWritableOutDir(outDir, allowedRoot) {
       } else if (!st.isDirectory()) {
         throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/outDir', received: outDir, expected: '普通目录路径（禁止常规文件或其他特殊文件）' });
       }
-      if (isRootBoundary) break;
+      if (atAllowedRoot) break;
     } else {
       missingSegs.unshift(path.basename(cur));
     }
@@ -208,10 +271,20 @@ async function acquireOutDirLock(dir) {
       if (remain <= 0) {
         throw new CoreError({ code: 'DIRECTORSPEC_OUTDIR_LOCK_TIMEOUT', path: '/outDir', received: OUTDIR_LOCK_NAME, expected: `其它写入者在 ${LOCK_TIMEOUT_MS}ms 内释放锁（或清理 stale 锁）`, message: '获取输出目录排他锁超时（另一进程长时间占用同一 outDir）' });
       }
+      let st;
       try {
-        const st = await stat(lockPath);
-        if (Date.now() - Number(st.mtimeMs) > LOCK_STALE_MS) { await unlink(lockPath); continue; } // stale 锁强拆后立即重试
-      } catch (staleErr) { if (staleErr?.code === 'ENOENT') continue; /* 锁恰被释放，立即重试 */ }
+        st = await lstat(lockPath);
+      } catch (staleErr) {
+        if (staleErr?.code !== 'ENOENT') {
+          throw new CoreError({ code: 'DIRECTORSPEC_OUTDIR_LOCK_FAILED', path: '/outDir', received: staleErr.code ?? staleErr.message, expected: '可检查的目录排他锁文件', message: `输出目录锁检查失败: ${staleErr.message}` });
+        }
+        continue; // 锁恰被释放，立即重试
+      }
+      // lstat 不跟随：悬空/外指软链、目录、FIFO 一律 Fail-Closed，绝不重试、绝不 unlink 外部目标。
+      if (st.isSymbolicLink() || !st.isFile()) {
+        throw new CoreError({ code: 'DIRECTORSPEC_SYMLINK_FORBIDDEN', path: '/outDir', received: OUTDIR_LOCK_NAME, expected: '普通目录锁文件（禁止符号链接或目录）' });
+      }
+      if (Date.now() - Number(st.mtimeMs) > LOCK_STALE_MS) { await unlink(lockPath); continue; } // stale 锁强拆后立即重试
       const backoff = Math.min(LOCK_RETRY_MIN_MS * 2 ** attempt + Math.floor(Math.random() * LOCK_RETRY_MIN_MS), LOCK_RETRY_MAX_MS, Math.max(remain, 1));
       await sleep(Math.max(1, backoff));
     }
@@ -289,6 +362,7 @@ export async function ingestDirectorSpec(inputSpecOrPath, options = {}) {
   if (typeof inputSpecOrPath === 'string') {
     loaded = readSpecFile(inputSpecOrPath, allowedRoot);
   } else if (plainRecord(inputSpecOrPath)) {
+    if (allowedRoot !== undefined) resolveAllowedRoot(allowedRoot); // 对象输入不使用 allowedRoot，但非法值不得被静默忽略
     loaded = { spec: inputSpecOrPath, inputPath: null, inputSha256: sha256Hex(jsonBytes(inputSpecOrPath)) };
   } else {
     throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/input', received: typeof inputSpecOrPath, expected: 'DirectorSpec 文件路径或纯对象' });

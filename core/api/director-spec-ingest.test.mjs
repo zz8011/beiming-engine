@@ -12,7 +12,7 @@ import test from 'node:test';
 import { CoreError } from '../kernel/errors.mjs';
 import { compileDirectorSpecToFilmIR } from '../kernel/director-spec.mjs';
 import * as apiBarrel from './index.mjs';
-import { INGEST_RECEIPT_VERSION, ingestDirectorSpec } from './director-spec-ingest.mjs';
+import { INGEST_RECEIPT_VERSION, MAX_SPEC_BYTES, ingestDirectorSpec } from './director-spec-ingest.mjs';
 
 const execFileAsync = promisify(execFile);
 const INGEST_CLI = fileURLToPath(new URL('./director-spec-ingest.mjs', import.meta.url));
@@ -411,6 +411,109 @@ test('11. 复验（P1-2）：同 outDir 30 轮并发双写（进程内 + CLI 子
       assertZeroResidue(outDir);
     }
     console.log(`p1_2_concurrent_rounds=${ROUNDS} tears=0 lock_residue=0`);
+  });
+});
+
+const LOCK_NAME = '.beiming-ingest.lock';
+
+async function rejectsCore(label, fn, code) {
+  await assert.rejects(fn, (e) => {
+    assert.ok(e instanceof CoreError, `${label} 必须抛 CoreError，实际收到: ${e}`);
+    assert.equal(e.code, code, `${label} 错误码不匹配`);
+    return true;
+  });
+}
+
+test('12. 负测（P1-1）：outDir 锁路径被悬空软链 / 外部文件软链 / 目录占据时 <500ms Fail-Closed 且外部目标零改写', async () => {
+  await withTempDir(async (dir) => {
+    const spec = scripterPr50Fixture();
+    const external = path.join(dir, 'external.txt');
+    writeFileSync(external, 'external-sentinel');
+    const cases = [
+      ['dangling', (out) => symlinkSync(path.join(dir, 'no-such-target'), path.join(out, LOCK_NAME))],
+      ['external-file', (out) => symlinkSync(external, path.join(out, LOCK_NAME))],
+      ['directory', (out) => mkdirSync(path.join(out, LOCK_NAME))],
+    ];
+    const timings = {};
+    for (const [label, plant] of cases) {
+      const out = path.join(dir, `out-${label}`);
+      mkdirSync(out);
+      plant(out);
+      const t0 = performance.now();
+      await rejectsCore(label, () => ingestDirectorSpec(spec, { outDir: out }), 'DIRECTORSPEC_SYMLINK_FORBIDDEN');
+      timings[label] = Math.round(performance.now() - t0);
+      assert.ok(timings[label] < 500, `${label} 锁必须立即失败，实际 ${timings[label]}ms`);
+      assert.deepEqual(readdirSync(out), [LOCK_NAME], `${label} 失败后不得产出三件套`);
+    }
+    assert.equal(readFileSync(external, 'utf8'), 'external-sentinel', '外部文件不得被改写或删除');
+    console.log(`p1_1_lock_ms=${JSON.stringify(timings)} samples=${cases.length}`);
+  });
+});
+
+test('13. 回归（P1-2）：allowedRoot 位于软链祖先之下时 outDir === allowedRoot 与其子目录正常通过，root 内部软链仍 100% 拦截', async () => {
+  await withTempDir(async (dir) => {
+    const spec = scripterPr50Fixture();
+    const realParent = path.join(dir, 'real-parent');
+    const linkParent = path.join(dir, 'link-parent');
+    const outside = path.join(dir, 'outside');
+    mkdirSync(path.join(realParent, 'root'), { recursive: true });
+    mkdirSync(outside);
+    symlinkSync(realParent, linkParent);
+    symlinkSync(outside, path.join(realParent, 'root', 'inner-link'));
+    const specPath = path.join(realParent, 'root', 'spec.json');
+    writeFileSync(specPath, JSON.stringify(spec));
+    let pos = 0;
+    for (const allowedRoot of [path.join(linkParent, 'root'), path.join(realParent, 'root')]) {
+      for (const outDir of [allowedRoot, path.join(allowedRoot, 'nested', 'sub')]) {
+        const ok = await ingestDirectorSpec(specPath, { outDir, allowedRoot });
+        assert.equal(ok.ok, true);
+        assertConsistentTriple(outDir, [{ film_id: spec.film_id, title: spec.project_title }]);
+        pos += 1;
+      }
+      await rejectsCore('inner-link', () => ingestDirectorSpec(spec, { outDir: path.join(allowedRoot, 'inner-link'), allowedRoot }), 'DIRECTORSPEC_SYMLINK_FORBIDDEN');
+      await rejectsCore('inner-link/escaped', () => ingestDirectorSpec(spec, { outDir: path.join(allowedRoot, 'inner-link', 'escaped'), allowedRoot }), 'DIRECTORSPEC_SYMLINK_FORBIDDEN');
+      await rejectsCore('symlink spec input', () => ingestDirectorSpec(path.join(allowedRoot, 'inner-link', 'spec.json'), { allowedRoot }), 'DIRECTORSPEC_SYMLINK_FORBIDDEN');
+    }
+    assert.deepEqual(readdirSync(outside), [], 'root 内部软链不得写入外部目录');
+    assert.equal(pos, 4, '0 样本判 FAIL');
+    console.log(`p1_2_symlink_ancestor_pass=${pos} root_inner_symlink_blocked=${3 * 2} external_writes=0`);
+  });
+});
+
+test('14. 负测（P1-3）：超大输入、软链输入（直接/父目录）与非法 allowedRoot 全部抛 CoreError 零裸错泄漏', async () => {
+  await withTempDir(async (dir) => {
+    const specPath = path.join(dir, 'spec.json');
+    const allowedRoot = path.join(dir, 'allowed');
+    const linkDir = path.join(dir, 'link-dir');
+    mkdirSync(allowedRoot);
+    writeFileSync(specPath, JSON.stringify(scripterPr50Fixture()));
+    symlinkSync(allowedRoot, linkDir);
+    mkdirSync(path.join(allowedRoot, 'a-dir'));
+    symlinkSync(specPath, path.join(allowedRoot, 'direct-link.json'));
+    writeFileSync(path.join(allowedRoot, 'huge.json'), Buffer.alloc(MAX_SPEC_BYTES + 1, 0x20));
+    let neg = 0;
+    await rejectsCore('oversized', () => ingestDirectorSpec(path.join(allowedRoot, 'huge.json'), { allowedRoot }), 'INVALID_ARGUMENT'); neg += 1;
+    const SYM = 'DIRECTORSPEC_SYMLINK_FORBIDDEN', ARG = 'INVALID_ARGUMENT';
+    for (const [input, code] of [
+      [path.join(allowedRoot, 'direct-link.json'), SYM], [path.join(linkDir, 'spec.json'), SYM],
+      [path.join(dir, 'no-such.json'), SYM],
+      [path.join(allowedRoot, 'no-such.json'), ARG], [path.join(allowedRoot, 'a-dir'), ARG], ['', ARG], ['  ', ARG], ['bad\0path', ARG],
+    ]) {
+      await rejectsCore(`input=${input}`, () => ingestDirectorSpec(input, { allowedRoot }), code); neg += 1;
+    }
+    for (const input of [123, null]) {
+      await rejectsCore(`non-string input=${typeof input}`, () => ingestDirectorSpec(input), 'INVALID_ARGUMENT'); neg += 1;
+    }
+    const asFile = path.join(dir, 'as-file');
+    writeFileSync(asFile, 'x');
+    const badRoots = [path.join(dir, 'no-such-root'), asFile, 123, null, {}, '', '   ', `bad\0root`];
+    for (const bad of badRoots) {
+      await rejectsCore(`allowedRoot=${String(bad)}`, () => ingestDirectorSpec(specPath, { allowedRoot: bad }), 'INVALID_ARGUMENT'); neg += 1;
+      await rejectsCore(`object input allowedRoot=${String(bad)}`, () => ingestDirectorSpec(scripterPr50Fixture(), { allowedRoot: bad }), 'INVALID_ARGUMENT'); neg += 1;
+    }
+    await rejectsCore('outDir bad allowedRoot', () => ingestDirectorSpec(scripterPr50Fixture(), { outDir: allowedRoot, allowedRoot: 123 }), 'INVALID_ARGUMENT'); neg += 1;
+    assert.ok(neg >= 28, `负测样本分母必须 >= 28，实际 ${neg}`);
+    console.log(`p1_3_neg_samples=${neg} max_spec_bytes=${MAX_SPEC_BYTES}`);
   });
 });
 
