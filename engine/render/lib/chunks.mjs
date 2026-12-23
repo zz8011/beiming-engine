@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { openFilm, renderFrame, finalFaultCheck, ROOT } from '../page.mjs';
+import { openFilm, renderFrame, finalFaultCheck, guardFilmOp, ROOT } from '../page.mjs';
 import { RenderError } from './errors.mjs';
 import { FFMPEG, probe, streamSignature, must } from './ffmpeg.mjs';
 import { sha256, sha256File } from './record.mjs';
@@ -23,7 +23,11 @@ import { telemetrySize, telemetryOutputArgs, createVisualCollector } from './vis
 import { beginPageQaFrame, samplePageQaFrame, endPageQaFrame, finishPageQaChunk, mergePageQaChunks } from './page-qa.mjs';
 import { meterPatchChecks } from './patch-check.mjs';
 
-const sleep = ms => new Promise(r => setTimeout(r, ms).unref());
+function raceTimeout(promise, ms, fallback = undefined) {
+  let timer;
+  const timeout = new Promise(r => { timer = setTimeout(() => r(fallback), ms); });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
 const pad = n => String(n).padStart(6, '0');
 export const chunkName = (kind, a, b) => `${kind}-${pad(a)}-${pad(b)}.mp4`;
 
@@ -68,11 +72,13 @@ const describeExit = r => (r.error ? `无法运行：${r.error.message}` : r.sig
 
 // 把一帧写进 FFmpeg 的 stdin；管道满了就等 drain，同时盯着 FFmpeg 退出和中止信号，绝不无限等待
 async function feed(ff, buf, exited, signal, where) {
-  const gone = async () => new RenderError('failure.ffmpeg-exited', `FFmpeg 在${where}中途退出（${describeExit(await Promise.race([exited, sleep(5000).then(() => ({ code: '未知' }))]))}）`, {
+  if (signal.aborted) throw signal.reason;
+  const gone = async () => new RenderError('failure.ffmpeg-exited', `FFmpeg 在${where}中途退出（${describeExit(await raceTimeout(exited, 5000, { code: '未知' }))}）`, {
     hint: 'FFmpeg 自己的报错见上面；常见原因：磁盘满、编码参数不被这个 FFmpeg 支持',
   });
   if (ff.exitCode !== null || ff.signalCode !== null || ff.stdin.destroyed || !ff.stdin.writable) throw await gone();
   if (ff.stdin.write(buf)) return;
+  if (signal.aborted) throw signal.reason;
   let onDrain, onAbort;
   const why = await Promise.race([
     new Promise(r => { onDrain = () => r('drain'); ff.stdin.once('drain', onDrain); }),
@@ -103,7 +109,7 @@ async function feed(ff, buf, exited, signal, where) {
  */
 export async function renderRange(o) {
   const {
-    dir, query, w, h, fps, chunks, intermediate, outputs, workDir, reuse = false, key = null,
+    dir, w, h, fps, chunks, intermediate, outputs, workDir, reuse = false, key = null,
     openOptions, signal: outer, live, onProgress, settle = 'none', frameTimeoutMs, gpuMeter,
     samples = 1, shutter = 0.5,
   } = o;
@@ -143,7 +149,7 @@ export async function renderRange(o) {
   // 依赖文件的内容哈希：这一趟里每个文件只读一次（各路开好页面时先记下，读不到记 null）
   const memo = new Map();
   const hashOf = p => {
-    if (!memo.has(p)) { let h = null; try { h = createHash('sha256').update(fs.readFileSync(path.join(ROOT, p))).digest('hex'); } catch {} memo.set(p, h); }
+    if (!memo.has(p)) { let h = null; try { h = createHash('sha256').update(fs.readFileSync(path.join(ROOT, p))).digest('hex'); } catch { /* 缺失文件按 null 处理 */ } memo.set(p, h); }
     return memo.get(p);
   };
   const changed = d => Object.entries(d).find(([p, v]) => !Array.isArray(v) || hashOf(p) !== v[1])?.[0] ?? null;   // 第一个变了的文件
@@ -202,16 +208,16 @@ export async function renderRange(o) {
     live.add(ff);
     const exited = new Promise(r => { ff.once('close', (code, sig) => r({ code, sig })); ff.once('error', error => r({ error })); });
     ff.stdin.on('error', () => {});   // FFmpeg 中途退出时的 EPIPE：由 exited 报告
-    const stop = () => { try { ff.stdin.destroy(); } catch {} try { ff.kill('SIGKILL'); } catch {} };
+    const stop = () => { try { ff.stdin.destroy(); } catch { /* 通道已关 */ } try { ff.kill('SIGKILL'); } catch { /* 进程已退 */ } };
     signal.addEventListener('abort', stop, { once: true });
     const blockHashes = [], pageFrames = [], peaks = new Map();
     const useGpuCapture = intermediate === 'yuv420' || samples > 1;
     const cleanup = async () => {
       signal.removeEventListener('abort', stop);
       if (ff.exitCode === null && ff.signalCode === null) stop();
-      await Promise.race([exited, sleep(10000)]);
+      await raceTimeout(exited, 10000);
       live.delete(ff);
-      for (const p of [...partial, ...(qa ? [tempGray] : [])]) { try { fs.rmSync(p, { force: true }); } catch {} }
+      for (const p of [...partial, ...(qa ? [tempGray] : [])]) { try { fs.rmSync(p, { force: true }); } catch { /* 尽力清理半成品 */ } }
     };
     const finish = async meta => {
       let onAbort;
@@ -252,9 +258,17 @@ export async function renderRange(o) {
         let img;
         const recordPage = async (onPng = null) => {
           gpuMeter?.pause(k);   // 页面质检采样不算显卡秒（读回之后才采的那次，这一路已经结算，暂停与继续都不起作用）
-          try { pageFrames.push(await endPageQaFrame(film, { frame: f, fps, onPng, peaks })); } finally { gpuMeter?.resume(k); }
+          try {
+            pageFrames.push(await guardFilmOp(film, () => endPageQaFrame(film, { frame: f, fps, onPng, peaks }), {
+              timeoutMs: frameTimeoutMs, signal, where, action: '页面质检采样', code: 'timeout.frame',
+            }));
+          } finally { gpuMeter?.resume(k); }
         };
-        if (qa) await beginPageQaFrame(film);
+        if (qa) {
+          await guardFilmOp(film, () => beginPageQaFrame(film), {
+            timeoutMs: frameTimeoutMs, signal, where, action: '页面质检准备', code: 'timeout.frame',
+          });
+        }
         gpuMeter?.begin(k);                            // 出帧计时从质检初始化做完开始……
         const onReadback = () => gpuMeter?.end(k);     // ……到像素读回主机内存那一刻止（之后的检查不算）
         if (useGpuCapture) {
@@ -265,7 +279,9 @@ export async function renderRange(o) {
           });
         } else {
           await renderFrame(film, t, { timeoutMs: frameTimeoutMs, settle, where, signal });
-          img = await film.capture(intermediate, undefined, onReadback);
+          img = await guardFilmOp(film, () => film.capture(intermediate, undefined, onReadback, { timeoutMs: frameTimeoutMs, signal, where }), {
+            timeoutMs: frameTimeoutMs, signal, where, action: '截图', code: 'timeout.frame',
+          });
           film.check();
         }
         if (qa && samples === 1) await recordPage(intermediate === 'png' ? img : null);
@@ -279,7 +295,11 @@ export async function renderRange(o) {
       ff.stdin.end();
       // 帧都喂完了：等 FFmpeg 编完、核对帧数、改名交给返回的 done，worker 先去渲下一块（输入与参数不变，码流逐字节不变）
       const meta = { a, b, key, hashes: blockHashes, deps: Object.fromEntries([...film.requests].map(([p, s]) => [p, [s, hashOf(p)]])) };
-      if (qa) meta.pageQa = await finishPageQaChunk(film, pageFrames, peaks, revisit, { ...qa.plates, signal });
+      if (qa) {
+        meta.pageQa = await guardFilmOp(film, () => finishPageQaChunk(film, pageFrames, peaks, revisit, { ...qa.plates, signal }), {
+          timeoutMs: frameTimeoutMs != null ? frameTimeoutMs * 3 : 180000, signal, where: `第 ${k} 路第 ${a}–${b - 1} 帧`, action: '页面质检分块收尾', code: 'timeout.frame',
+        });
+      }
       handedOff = true;
       return { done: finish(meta).finally(cleanup) };
     } catch (e) {
@@ -342,7 +362,7 @@ export async function renderRange(o) {
         if (prev) await prev;
       }
       if (tail) await tail;
-      await finalFaultCheck(film);
+      await finalFaultCheck(film, { timeoutMs: frameTimeoutMs, signal });
     } catch (e) {
       abort(e);
       throw e;
@@ -409,7 +429,7 @@ function writeAtomic(file, text) {
     fs.writeFileSync(tmp, text);
     fs.renameSync(tmp, file);
   } catch (e) {
-    try { fs.rmSync(tmp, { force: true }); } catch {}
+    try { fs.rmSync(tmp, { force: true }); } catch { /* 尽力清理临时文件 */ }
     throw e;
   }
 }

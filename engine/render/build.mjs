@@ -284,6 +284,22 @@ export function usesOffscreenDaemon(ctx) {
   if (target.mode === 'off') return false;
   return target.mode === 'required' || process.platform === 'win32' || Boolean(target.socket && fs.existsSync(target.socket));
 }
+// 软件渲染（SwiftShader / llvmpipe / WARP）已把多路浏览器光栅与 x264 吃满 CPU；再并行拉起 Python 音频
+// 会在低核机器（如 4 vCPU Windows CI）把 engine.audio.qa 饿死超过 180s 无输出看门狗。
+export function isSoftwareVideoRender(ctx) {
+  if (ctx?.meta?.probe?.software === true) return true;
+  const angle = String(ctx?.env?.BEIMING_ANGLE ?? process.env.BEIMING_ANGLE ?? '').trim().toLowerCase();
+  return angle === 'swiftshader';
+}
+const AUDIO_BLAS_ENV_KEYS = ['OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS'];
+// 声音子进程默认限制单线程 BLAS/OpenMP（与 tools/run-tests.mjs 同口径），避免 scipy-openblas 线程池在多线程争用下自旋护航。
+export function audioPyEnv(base = {}) {
+  const env = { ...base };
+  for (const k of AUDIO_BLAS_ENV_KEYS) {
+    if (!env[k]) env[k] = '1';
+  }
+  return env;
+}
 const abortErrorOf = ctx => {
   const r = ctx?.signal?.reason;
   if (r instanceof Error) return r;
@@ -344,6 +360,7 @@ async function runDialogueBuild(ctx, audioDir) {
   ];
   const r = await ctx.exec(...ctx.py(args), {
     label: '对白与字幕生成（engine.audio.voice）',
+    env: audioPyEnv(ctx.env),
     timeoutSec: ctx.opts.timeout || 900,
     stallSec: ctx.opts.stall || 300,
     quiet: true,
@@ -375,6 +392,7 @@ async function runAudioQa(ctx, wavFile, audioDir) {
   ];
   const r = await ctx.exec(...ctx.py(args), {
     label: '声音门禁（engine.audio.qa）',
+    env: audioPyEnv(ctx.env),
     timeoutSec: 300,
     stallSec: 180,
     quiet: true,
@@ -518,14 +536,14 @@ export const mix = {
     const kinFile = ctx.art.kinematics || path.join(ctx.run.dir, 'kinematics.json');
     const kinPath = fs.existsSync(kinFile) ? kinFile : '';
     const lockFile = audioLockPathOf(ctx);
-    const env = {
+    const env = audioPyEnv({
       ...ctx.env,
       BEIMING_FILM: ctx.film.dir, BEIMING_RUN: ctx.run.dir, BEIMING_AUDIO_OUT: out,
       BEIMING_AUDIO_STEMS: stemsDir, BEIMING_DIALOGUE_DIR: dialogueDir, BEIMING_KINEMATICS: kinPath,
       BEIMING_EVENTS: ctx.art.events || '', BEIMING_TIMELINE: ctx.art.timeline || '',
       BEIMING_DUR: String(ctx.frames / ctx.fps), BEIMING_FPS: String(ctx.fps), BEIMING_FRAMES: String(ctx.frames),
       BEIMING_WIDTH: String(ctx.width), BEIMING_HEIGHT: String(ctx.height), BEIMING_PROFILE: ctx.profile.id,
-    };
+    });
     delete env.BEIMING_AUDIO_LOCK;
     if (hasFile(lockFile)) env.BEIMING_AUDIO_LOCK = path.resolve(lockFile);
     const t0 = Date.now() - 2000;
@@ -616,7 +634,7 @@ export const cuecheck = {
     if (c.grid) a.push('--grid', String(c.grid));
     if (c.tolMs != null) a.push('--tol-ms', String(c.tolMs));
     if (c.quietDb != null) a.push('--quiet-db', String(c.quietDb));
-    const r = await ctx.exec(...ctx.py(a), { label: '拍点核对', timeoutSec: 600, okCodes: [0, 1, 4], ...signalOpt(ctx) });
+    const r = await ctx.exec(...ctx.py(a), { label: '拍点核对', env: audioPyEnv(ctx.env), timeoutSec: 600, okCodes: [0, 1, 4], ...signalOpt(ctx) });
     assertNotAborted(ctx);
     fs.mkdirSync(path.join(ctx.run.dir, 'audio'), { recursive: true });
     fs.writeFileSync(path.join(ctx.run.dir, 'audio', 'cuecheck.txt'), r.stdout);
@@ -682,7 +700,7 @@ const video = {
   id: 'video', title: '逐帧渲染（engine/render/video.mjs，或 --renderer offscreen 时 engine/offscreen/cli.mjs）',
   parallelGroup: 'audio-video',
   parallelBranch: 'video',
-  parallelWhen: ctx => !usesOffscreenDaemon(ctx),
+  parallelWhen: ctx => !usesOffscreenDaemon(ctx) && !isSoftwareVideoRender(ctx),
   key: ctx => {
     if (ctx.opts.renderer !== 'offscreen') {
       return ctx.hashJson({
