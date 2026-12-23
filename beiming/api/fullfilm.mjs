@@ -71,9 +71,13 @@ export async function renderFullFilm({ filmIR, backend, outDir, signal } = {}) {
     throw new FullFilmError('filmir.invalid', `FilmIR 编译失败：${e.message}`, { cause: e });
   }
   if (existsSync(outDir)) throw new FullFilmError('output.exists', 'outDir 已存在，拒绝覆盖');
+  // nested outDir 的父目录可能尚不存在（如 /tmp/new/render/film）：先补建父目录，否则 mkdtemp 抛 ENOENT。
+  // 失败清理只删本次 staged，绝不触碰 parentDir，防误伤并发同父目录的其他渲染。
+  const parentDir = dirname(outDir);
+  await mkdir(parentDir, { recursive: true });
   // staging 用 mkdtemp 唯一目录：绝复用外部已存在的 ${outDir}.staged（防脏文件混入或误删别人的暂存）
-  const staged = await mkdtemp(join(dirname(outDir), '.fullfilm-staged-'));
-  const frameDir = `${staged}/frames`;
+  const staged = await mkdtemp(join(parentDir, '.fullfilm-staged-'));
+  const frameDir = join(staged, 'frames');
   try {
     await mkdir(frameDir, { recursive: true });
     const shots = [];
@@ -89,8 +93,8 @@ export async function renderFullFilm({ filmIR, backend, outDir, signal } = {}) {
           signal?.throwIfAborted();
           const result = await session.render(f, { signal });
           const text = canonical({ shot: shot.id, frame: f, result });
-          const file = `frames/f${pad(f)}.json`;
-          await writeFile(`${staged}/${file}`, `${text}\n`);
+          const file = `frames/f${pad(f)}.json`; // manifest 的 file 字段保持 POSIX 格式以保跨平台确定性
+          await writeFile(join(staged, file), `${text}\n`);
           frames.push({ frame: f, file, sha256: `sha256:${sha256(text)}` });
         }
       } finally {
@@ -105,7 +109,7 @@ export async function renderFullFilm({ filmIR, backend, outDir, signal } = {}) {
       entry: 'beiming/fullfilm@1', id: plan.id, lockHash: plan.lockHash,
       output: plan.output, totalFrames: plan.output.frames, shots,
     };
-    await writeFile(`${staged}/manifest.json`, `${JSON.stringify(manifest, null, 2)}\n`);
+    await writeFile(join(staged, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
     await rename(staged, outDir);
     return manifest;
   } catch (e) {

@@ -10,11 +10,19 @@ export class PageHostError extends Error {
   }
 }
 
-const plainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+// pageHost 注入体只允许普通对象：validate 后会浅拷贝 + freeze，挂在原型链上的 launch 会丢失，
+// 故 class 实例 / Object.create(customProto) 必须在副作用前拒绝，Object.create(null) 与字面量合法。
+const isPlainObject = (v) => {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return false;
+  const p = Object.getPrototypeOf(v);
+  return p === Object.prototype || p === null;
+};
+// 句柄（如 launch 返回的 browser）允许 class 实例：newPage/close 合法地挂在原型链上，只看自身可及性。
+const isObjectHandle = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /** pageHost 契约校验（fail-closed）：通过返回冻结副本，失败抛 PageHostError('pagehost.invalid')。 */
 export function validatePageHost(pageHost) {
-  if (!plainObject(pageHost)) throw new PageHostError('pagehost.invalid', 'pageHost 必须是普通对象');
+  if (!isPlainObject(pageHost)) throw new PageHostError('pagehost.invalid', 'pageHost 必须是普通对象（class 实例会因浅拷贝丢失原型链上的 launch）');
   for (const [key, value] of Object.entries(pageHost)) {
     if (typeof value === 'string' && /[;&|`$()]/.test(value)) {
       throw new PageHostError('pagehost.invalid', `pageHost.${key} 不允许携带可执行字符串`);
@@ -36,8 +44,8 @@ export async function launchPageHost(pageHost, opts = {}) {
   } catch (e) {
     throw new PageHostError('pagehost.launch-failed', `pageHost.launch 失败：${e?.message ?? e}`, { cause: e });
   }
-  if (!plainObject(browser) || typeof browser.newPage !== 'function' || typeof browser.close !== 'function') {
-    throw new PageHostError('pagehost.invalid', 'pageHost.launch 必须交回带 newPage 与 close 的 plain-object 句柄');
+  if (!isObjectHandle(browser) || typeof browser.newPage !== 'function' || typeof browser.close !== 'function') {
+    throw new PageHostError('pagehost.invalid', 'pageHost.launch 必须交回带 newPage 与 close 的句柄');
   }
   return browser;
 }
