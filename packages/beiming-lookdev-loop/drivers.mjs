@@ -31,17 +31,77 @@ export function buildSafeChildEnv(baseEnv = processEnv(), extraEnv = {}) {
   for (const src of [baseEnv, extraEnv]) for (const [k, v] of Object.entries(src ?? {})) if (typeof v === 'string' && SAFE_CHILD_ENV_KEYS.has(k.toUpperCase())) out[k] = v;
   return out;
 }
-function isAllowedHost(hostname, allowedHosts) {
-  if (allowedHosts !== undefined && allowedHosts !== null && !Array.isArray(allowedHosts)) throw lookdevError('INVALID_REQUEST', 'allowedHosts must be an array');
-  const h = String(hostname ?? '').toLowerCase().replace(/^\[|\]$/g, '');
-  if (!h || h === '0.0.0.0' || h === '::') return false;
-  return Array.isArray(allowedHosts) && allowedHosts.length ? allowedHosts.some((x) => typeof x === 'string' && x.toLowerCase().replace(/^\[|\]$/g, '') === h) : LOOPBACK_HOSTS.has(h);
+function normalizeHost(hostname) {
+  return String(hostname ?? '').toLowerCase().replace(/^\[|\]$/g, '');
 }
-function assertSafeNavUrl(raw, allowedHosts) {
-  const u = assertUrl(raw, ['http:', 'https:']);
+function hasControlChars(str) {
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f) return true;
+  }
+  return false;
+}
+// Trust Domain 1 (DevTools discovery): local spawned Chromium is strictly loopback-only; explicit cdpEndpoint defaults to loopback or explicit cdpAllowedHosts, never page allowedHosts.
+function isLoopbackHost(hostname) {
+  const h = normalizeHost(hostname);
+  return Boolean(h) && LOOPBACK_HOSTS.has(h);
+}
+function isAllowedHost(hostname, allowedHosts, label = 'allowedHosts') {
+  if (allowedHosts !== undefined && allowedHosts !== null && !Array.isArray(allowedHosts)) throw lookdevError('INVALID_REQUEST', `${label} must be an array`);
+  const h = normalizeHost(hostname);
+  if (!h || h === '0.0.0.0' || h === '::') return false;
+  return Array.isArray(allowedHosts) && allowedHosts.length ? allowedHosts.some((x) => typeof x === 'string' && normalizeHost(x) === h) : LOOPBACK_HOSTS.has(h);
+}
+function isAllowedCdpHost(hostname, { loopbackOnly = false, cdpAllowedHosts = null } = {}) {
+  return loopbackOnly ? isLoopbackHost(hostname) : isAllowedHost(hostname, cdpAllowedHosts, 'cdpAllowedHosts');
+}
+// Trust Domain 2 (Page navigation & network subresources): gated by page allowedHosts (http/https for main frame; http/https/ws/wss for Fetch.requestPaused subresources).
+function assertSafeNetworkUrl(raw, allowedHosts, protocols = ['http:', 'https:'], { maxLen = MAX_PATH_OR_URL_LEN } = {}) {
+  const u = assertUrl(raw, protocols, { maxLen });
   if (u.username || u.password) throw lookdevError('INVALID_SOURCE', 'URL credentials are disallowed');
   if (!isAllowedHost(u.hostname, allowedHosts)) throw lookdevError('INVALID_SOURCE', `SSRF blocked non-loopback host: ${u.hostname}`);
   return u;
+}
+function assertSafeNavUrl(raw, allowedHosts) {
+  return assertSafeNetworkUrl(raw, allowedHosts, ['http:', 'https:']);
+}
+// Trust Domain 3 (Browser-local non-network subresources in Fetch.requestPaused): allow validated data:, exact about:blank, and validated blob:; fail closed on all other schemes.
+function assertSafeBlobSubresourceUrl(raw, allowedHosts) {
+  if (typeof raw !== 'string' || !raw || raw !== raw.trim() || hasControlChars(raw)) throw lookdevError('INVALID_SOURCE', 'invalid blob URL');
+  let u; try { u = new URL(raw); } catch { throw lookdevError('INVALID_SOURCE', `invalid blob URL: ${raw}`); }
+  if (u.protocol !== 'blob:') throw lookdevError('INVALID_SOURCE', `disallowed URL protocol: ${u.protocol}`);
+  const inner = u.pathname;
+  if (inner.startsWith('null/')) {
+    if (!/^null\/[^/\s]+$/.test(inner) || inner === 'null/.' || inner === 'null/..') throw lookdevError('INVALID_SOURCE', `invalid opaque blob URL: ${raw}`);
+    return u;
+  }
+  const innerU = assertSafeNetworkUrl(inner, allowedHosts, ['http:', 'https:'], { maxLen: Infinity });
+  if (!innerU.pathname || innerU.pathname === '/') throw lookdevError('INVALID_SOURCE', `invalid blob URL path: ${raw}`);
+  return u;
+}
+function assertSafeDataSubresourceUrl(raw) {
+  if (typeof raw !== 'string' || !raw || raw !== raw.trim() || hasControlChars(raw)) throw lookdevError('INVALID_SOURCE', 'invalid data URL');
+  let u; try { u = new URL(raw); } catch { throw lookdevError('INVALID_SOURCE', 'invalid data URL'); }
+  if (u.protocol !== 'data:' || !u.pathname.includes(',')) throw lookdevError('INVALID_SOURCE', 'malformed data URL');
+  return u;
+}
+export function classifyPausedRequestUrl(raw, allowedHosts) {
+  if (typeof raw !== 'string' || !raw || raw !== raw.trim() || hasControlChars(raw)) throw lookdevError('INVALID_SOURCE', 'paused request URL must be a valid non-empty string');
+  if (raw === 'about:blank') return 'browser_local';
+  let u; try { u = new URL(raw); } catch { throw lookdevError('INVALID_SOURCE', `invalid URL: ${raw}`); }
+  if (u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'ws:' || u.protocol === 'wss:') {
+    assertSafeNetworkUrl(raw, allowedHosts, ['http:', 'https:', 'ws:', 'wss:'], { maxLen: Infinity });
+    return 'network';
+  }
+  if (u.protocol === 'data:') {
+    assertSafeDataSubresourceUrl(raw);
+    return 'browser_local';
+  }
+  if (u.protocol === 'blob:') {
+    assertSafeBlobSubresourceUrl(raw, allowedHosts);
+    return 'browser_local';
+  }
+  throw lookdevError('INVALID_SOURCE', `disallowed URL protocol: ${u.protocol}`);
 }
 function isFaviconNetworkNoise(entry) {
   if (entry?.source !== 'network' || typeof entry?.url !== 'string' || !/\b404\b/.test(String(entry?.text ?? ''))) return false;
@@ -130,8 +190,8 @@ async function stopChild(child) {
   clearTimeout(t); killProcessTree(child, 'SIGKILL');
   child.stdout?.destroy(); child.stderr?.destroy();
 }
-function assertUrl(raw, protocols = ['http:', 'https:']) {
-  if (typeof raw !== 'string' || !raw.trim() || raw.length > MAX_PATH_OR_URL_LEN || raw.includes('\0')) throw lookdevError('INVALID_SOURCE', `source must be a non-empty string <= ${MAX_PATH_OR_URL_LEN} chars`);
+function assertUrl(raw, protocols = ['http:', 'https:'], { maxLen = MAX_PATH_OR_URL_LEN } = {}) {
+  if (typeof raw !== 'string' || !raw.trim() || raw.length > maxLen || hasControlChars(raw)) throw lookdevError('INVALID_SOURCE', Number.isFinite(maxLen) ? `source must be a non-empty string <= ${maxLen} chars` : 'source must be a valid non-empty string');
   let u; try { u = new URL(raw); } catch { throw lookdevError('INVALID_SOURCE', `invalid URL: ${raw}`); }
   if (!protocols.includes(u.protocol)) throw lookdevError('INVALID_SOURCE', `disallowed URL protocol: ${u.protocol}`);
   return u;
@@ -207,16 +267,17 @@ function isPageTargetWsPath(pathname) {
   try { decoded = decodeURIComponent(pathname); } catch { return false; }
   return /^\/devtools\/page\/[^/\0\\\s]+$/i.test(decoded) && !/\/devtools\/page\/\.\.?$/i.test(decoded);
 }
-async function resolveCdpWsUrl(endpoint, timeoutMs, fetchImpl, allowedHosts) {
+async function resolveCdpWsUrl(endpoint, timeoutMs, fetchImpl, { loopbackOnly = false, cdpAllowedHosts = null } = {}) {
+  const hostPolicy = { loopbackOnly, cdpAllowedHosts };
   const u = assertUrl(endpoint, ['http:', 'https:', 'ws:', 'wss:']);
   if (u.username || u.password) throw lookdevError('INVALID_SOURCE', 'CDP endpoint credentials are disallowed');
-  if (!isAllowedHost(u.hostname, allowedHosts)) throw lookdevError('INVALID_SOURCE', `SSRF blocked CDP host: ${u.hostname}`);
+  if (!isAllowedCdpHost(u.hostname, hostPolicy)) throw lookdevError('INVALID_SOURCE', loopbackOnly ? `SSRF blocked non-loopback local CDP host: ${u.hostname}` : `SSRF blocked CDP host: ${u.hostname}`);
   // Only allow direct WS passthrough for explicit page target URLs; browser-level and ambiguous WS URLs must resolve via /json/list.
   if ((u.protocol === 'ws:' || u.protocol === 'wss:') && isPageTargetWsPath(u.pathname)) return u.href;
   const httpBase = u.protocol === 'ws:' || u.protocol === 'wss:'
     ? `${u.protocol === 'wss:' ? 'https:' : 'http:'}//${u.host}`
     : `${u.origin}${u.pathname.replace(/\/json(?:\/(?:version|list|protocol))?\/?$/i, '').replace(/\/+$/, '')}`;
-  const expHost = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const expHost = normalizeHost(u.hostname);
   const expHttpProto = u.protocol === 'https:' || u.protocol === 'wss:' ? 'https:' : 'http:';
   const expPort = u.port || (expHttpProto === 'https:' ? '443' : '80');
   const expWsProto = expHttpProto === 'https:' ? 'wss:' : 'ws:';
@@ -229,10 +290,14 @@ async function resolveCdpWsUrl(endpoint, timeoutMs, fetchImpl, allowedHosts) {
       throw lookdevError('DRIVER_FAILED', `CDP discovery redirect blocked (HTTP ${res.status})`);
     }
     if (typeof res.url === 'string' && res.url.length > 0) {
-      const finalU = assertUrl(res.url, ['http:', 'https:']);
-      const finalHost = finalU.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+      let finalU;
+      try { finalU = assertUrl(res.url, ['http:', 'https:']); } catch (err) {
+        res.body?.cancel?.().catch(() => {}); ctrl.abort();
+        throw err;
+      }
+      const finalHost = normalizeHost(finalU.hostname);
       const finalPort = finalU.port || (finalU.protocol === 'https:' ? '443' : '80');
-      if (finalU.username || finalU.password || finalU.protocol !== expHttpProto || !isAllowedHost(finalHost, allowedHosts) || finalHost !== expHost || finalPort !== expPort) {
+      if (finalU.username || finalU.password || finalU.protocol !== expHttpProto || !isAllowedCdpHost(finalHost, hostPolicy) || finalHost !== expHost || finalPort !== expPort) {
         res.body?.cancel?.().catch(() => {}); ctrl.abort();
         throw lookdevError('DRIVER_FAILED', `CDP discovery redirect blocked: ${finalU.origin}`);
       }
@@ -245,9 +310,9 @@ async function resolveCdpWsUrl(endpoint, timeoutMs, fetchImpl, allowedHosts) {
     const page = Array.isArray(targets) ? targets.find((x) => x?.type === 'page' && typeof x.webSocketDebuggerUrl === 'string') : null;
     if (!page) throw lookdevError('DRIVER_FAILED', 'no CDP page target with webSocketDebuggerUrl');
     const wsU = assertUrl(page.webSocketDebuggerUrl, ['ws:', 'wss:']);
-    const wsHost = wsU.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const wsHost = normalizeHost(wsU.hostname);
     const wsPort = wsU.port || (wsU.protocol === 'wss:' ? '443' : '80');
-    if (wsU.username || wsU.password || wsU.protocol !== expWsProto || !isAllowedHost(wsHost, allowedHosts) || wsHost !== expHost || wsPort !== expPort) {
+    if (wsU.username || wsU.password || wsU.protocol !== expWsProto || !isAllowedCdpHost(wsHost, hostPolicy) || wsHost !== expHost || wsPort !== expPort) {
       throw lookdevError('DRIVER_FAILED', `CDP webSocketDebuggerUrl origin mismatch: ${wsU.origin}`);
     }
     if (!isPageTargetWsPath(wsU.pathname)) {
@@ -306,19 +371,21 @@ function connectCdp(wsUrl, timeoutMs, WebSocketImpl) {
     ws.addEventListener('close', () => { const e = lookdevError('DRIVER_FAILED', 'CDP WebSocket closed unexpectedly'); if (!opened) { clearTimeout(openTimer); reject(e); } failAll(e); });
   });
 }
-export async function captureWebgpuUrlCdp({ request, chromiumBin, cdpEndpoint, isRoot, allowedHosts, timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl = globalThis.fetch, WebSocketImpl = globalThis.WebSocket }) {
+export async function captureWebgpuUrlCdp({ request, chromiumBin, cdpEndpoint, isRoot, allowedHosts, cdpAllowedHosts, timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl = globalThis.fetch, WebSocketImpl = globalThis.WebSocket }) {
   const baseUrl = assertSafeNavUrl(request.source, allowedHosts);
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw lookdevError('INVALID_REQUEST', `timeoutMs must be positive, got ${String(timeoutMs)}`);
   const deadline = Date.now() + timeoutMs;
   const rem = () => { const r = deadline - Date.now(); if (r <= 0) throw lookdevError('DRIVER_TIMEOUT', `CDP capture exceeded ${timeoutMs}ms`); return r; };
   let child = null, profileDir = null, cdp = null;
   try {
-    const rawWs = cdpEndpoint ? await resolveCdpWsUrl(cdpEndpoint, rem(), fetchImpl, allowedHosts) : await (async () => {
-      const exe = findChromiumBin(chromiumBin);
-      profileDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-lookdev-cdp-')));
-      child = spawn(exe, buildChromiumLaunchArgs(profileDir, { isRoot }), { env: buildSafeChildEnv(), shell: false, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
-      return resolveCdpWsUrl(await waitForDevToolsWs(child, rem()), rem(), fetchImpl, allowedHosts);
-    })();
+    const rawWs = cdpEndpoint
+      ? await resolveCdpWsUrl(cdpEndpoint, rem(), fetchImpl, { loopbackOnly: false, cdpAllowedHosts })
+      : await (async () => {
+        const exe = findChromiumBin(chromiumBin);
+        profileDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-lookdev-cdp-')));
+        child = spawn(exe, buildChromiumLaunchArgs(profileDir, { isRoot }), { env: buildSafeChildEnv(), shell: false, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
+        return resolveCdpWsUrl(await waitForDevToolsWs(child, rem()), rem(), fetchImpl, { loopbackOnly: true });
+      })();
     cdp = await connectCdp(rawWs, rem(), WebSocketImpl);
     await cdp.send('Network.enable', {}, rem());
     await cdp.send('Page.enable', {}, rem());
@@ -338,12 +405,12 @@ export async function captureWebgpuUrlCdp({ request, chromiumBin, cdpEndpoint, i
       ssrfAbort.catch(() => {});
       const raceSsrf = (p) => Promise.race([p, ssrfAbort]);
       const pushRuntimeErr = (msg) => { if (runtimeErrors.length < 20) runtimeErrors.push(String(msg).slice(0, 240)); };
-      // Pre-flight SSRF gate: block disallowed URLs before any TCP/HTTP egress, and await failRequest ack before closing CDP.
+      // Pre-flight SSRF gate: classify paused requests into network (http/https/ws/wss) vs browser-local (blob/data/about:blank); all other schemes fail closed.
       const offFetch = cdp.on('Fetch.requestPaused', (p) => {
         const reqId = p?.requestId;
         const ms = Math.max(1, deadline - Date.now());
         try {
-          assertSafeNavUrl(p?.request?.url, allowedHosts);
+          classifyPausedRequestUrl(p?.request?.url, allowedHosts);
         } catch (e) {
           const failP = typeof reqId === 'string'
             ? cdp.send('Fetch.failRequest', { requestId: reqId, errorReason: 'BlockedByClient' }, Math.min(ms, 2000)).catch(() => {})
@@ -413,7 +480,7 @@ export async function captureWebgpuUrlCdp({ request, chromiumBin, cdpEndpoint, i
 export function createDefaultDrivers(opts = {}) {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, ws = opts.workspaceRoot ?? process.cwd(), maxOutputBytes = opts.maxOutputBytes ?? MAX_OUTPUT_BYTES;
   return {
-    webgpu_url: (request) => captureWebgpuUrlCdp({ request, chromiumBin: opts.chromiumBin, cdpEndpoint: opts.cdpEndpoint, isRoot: opts.isRoot, allowedHosts: opts.allowedHosts, timeoutMs, fetchImpl: opts.fetchImpl, WebSocketImpl: opts.WebSocketImpl }),
+    webgpu_url: (request) => captureWebgpuUrlCdp({ request, chromiumBin: opts.chromiumBin, cdpEndpoint: opts.cdpEndpoint, isRoot: opts.isRoot, allowedHosts: opts.allowedHosts, cdpAllowedHosts: opts.cdpAllowedHosts, timeoutMs, fetchImpl: opts.fetchImpl, WebSocketImpl: opts.WebSocketImpl }),
     bob_script: (request) => captureExternalProcessDriver({ request, bin: opts.bobBin, argsBuilder: opts.bobArgsBuilder, timeoutMs, workspaceRoot: ws, maxOutputBytes }),
     blender_py: (request) => captureExternalProcessDriver({ request, bin: opts.blenderBin, argsBuilder: opts.blenderArgsBuilder, timeoutMs, workspaceRoot: ws, maxOutputBytes }),
   };

@@ -26,7 +26,7 @@ import {
   runLookdevCapture,
   validateCaptureRequest,
 } from './index.mjs';
-import { buildChromiumLaunchArgs, buildExternalDriverArgs, buildSafeChildEnv } from './drivers.mjs';
+import { buildChromiumLaunchArgs, buildExternalDriverArgs, buildSafeChildEnv, classifyPausedRequestUrl } from './drivers.mjs';
 import { startLookdevMcpStdio, SUPPORTED_PROTOCOL_VERSIONS } from './mcp-server.mjs';
 import { SLOT_HEIGHT, SLOT_WIDTH } from './contact-sheet.mjs';
 
@@ -39,6 +39,9 @@ const POS_SAMPLES = [
   'POS-EXT-BOB', 'POS-EXT-BLENDER', 'POS-MCP-NDJSON', 'POS-MCP-CONTENT-LENGTH',
   'POS-S2A-P2-CLOSURE', 'POS-SYMLINKED-TMPDIR-5X', 'POS-P1-2-WORKSPACE-ROOT-ISOLATION', 'POS-P1-5-SAFE-CHILD-ENV',
   'POS-HEATMAP-ONLY-AUTO-BEAUTY', 'POS-CDP-CHANNEL-ISOLATION', 'POS-CDP-CHROMIUM-STDERR-PAGE-TARGET',
+  'POS-DEVTOOLS-LOOPBACK-DECOUPLED-FROM-PAGE-HOSTS',
+  'POS-FETCH-PAUSED-ALLOWS-BLOB-DATA-ABOUT-BLANK',
+  'POS-FETCH-PAUSED-ALLOWS-CONFIGURED-HTTP-HOST',
 ];
 const NEG_SAMPLES = [
   'NEG-DRV-1-UNAVAILABLE-AND-MISSING-CHANNEL',
@@ -59,6 +62,8 @@ const NEG_SAMPLES = [
   'NEG-CDP-RUNTIME-ERRORS-FAIL-CLOSED',
   'NEG-CDP-DISCOVERY-REDIRECT',
   'NEG-CDP-BROWSER-WS-AND-BAD-TARGET',
+  'NEG-DEVTOOLS-LOOPBACK-NON-LOOPBACK-REJECTED',
+  'NEG-FETCH-PAUSED-BLOCKS-DANGEROUS-SCHEMES-AND-BAD-HTTP',
 ];
 const posSeen = new Set();
 const negSeen = new Set();
@@ -1511,4 +1516,348 @@ test('NEG-CDP-BROWSER-WS-AND-BAD-TARGET: ambiguous/browser WS paths require /jso
     } finally { await new Promise((res) => server.close(res)); }
   }
   negSeen.add('NEG-CDP-BROWSER-WS-AND-BAD-TARGET');
+});
+
+test('POS-DEVTOOLS-LOOPBACK-DECOUPLED-FROM-PAGE-HOSTS: local loopback DevTools discovery succeeds even when page allowedHosts excludes loopback', async () => {
+  const cdp = await startMockCdpServer({
+    pausedRequests: (url) => [{ requestId: 'req-ext-doc', url, resourceType: 'Document' }],
+  });
+  try {
+    const pageHosts = ['assets.example.test'];
+    // 1) Local spawned Chromium path: stderr loopback WS -> /json/list -> page WS must NOT be blocked by non-loopback page allowedHosts.
+    if (process.platform !== 'win32') {
+      await withTmpCwd(async (tmp) => {
+        const fakeChrome = path.join(tmp, 'fake-chromium-decoupled');
+        const line = `DevTools listening on ws://127.0.0.1:${cdp.port}/devtools/browser/decoupled\n`;
+        fs.writeFileSync(fakeChrome, `#!/usr/bin/env node\nprocess.stderr.write(${JSON.stringify(line)});\nsetInterval(() => {}, 1000);\n`);
+        fs.chmodSync(fakeChrome, 0o755);
+        const frames = await captureWebgpuUrlCdp({
+          request: { target_type: 'webgpu_url', source: 'https://assets.example.test/scene', camera_rig_id: 'DECOUPLED-SPAWN', channels: ['beauty'] },
+          chromiumBin: fakeChrome,
+          allowedHosts: pageHosts,
+          timeoutMs: 5000,
+        });
+        assert.equal(frames.beauty.width, 64);
+        assert.equal(frames.beauty.height, 36);
+        assert.equal(cdp.discoveryHits, 1);
+        assert.deepEqual(cdp.wsPaths, ['/devtools/page/1']);
+        assert.deepEqual(cdp.navigated, ['https://assets.example.test/scene']);
+      });
+    }
+
+    // 2) Explicit loopback cdpEndpoint is also decoupled from non-loopback page allowedHosts.
+    const hitsBefore = cdp.discoveryHits;
+    const framesExplicit = await captureWebgpuUrlCdp({
+      request: { target_type: 'webgpu_url', source: 'https://assets.example.test/scene', camera_rig_id: 'DECOUPLED-EP', channels: ['beauty'] },
+      cdpEndpoint: cdp.browserEndpoint,
+      allowedHosts: pageHosts,
+      timeoutMs: 5000,
+    });
+    assert.equal(framesExplicit.beauty.width, 64);
+    assert.equal(cdp.discoveryHits, hitsBefore + 1);
+    assert.ok(cdp.fetchActions.every((a) => a.method === 'Fetch.continueRequest'));
+
+    // 3) IPv6 loopback [::1] DevTools discovery also succeeds when page allowedHosts excludes loopback.
+    let ipv6FetchUrl = null;
+    let ipv6WsUrl = null;
+    class MockIpv6Ws {
+      constructor(url) {
+        ipv6WsUrl = url;
+        this._listeners = new Map();
+        queueMicrotask(() => this._emit('open', {}));
+      }
+      addEventListener(ev, fn) {
+        const list = this._listeners.get(ev) ?? [];
+        list.push(fn);
+        this._listeners.set(ev, list);
+      }
+      _emit(ev, data) { for (const fn of this._listeners.get(ev) ?? []) fn(data); }
+      send(raw) {
+        const msg = JSON.parse(raw);
+        const reply = (obj) => queueMicrotask(() => this._emit('message', { data: JSON.stringify(obj) }));
+        if (msg.method === 'Page.navigate') {
+          reply({ id: msg.id, result: { frameId: '1' } });
+          reply({ method: 'Network.responseReceived', params: { frameId: '1', type: 'Document', response: { status: 200 } } });
+          reply({ method: 'Page.loadEventFired', params: { timestamp: 1 } });
+        } else if (msg.method === 'Runtime.evaluate') {
+          const val = msg.params?.expression === 'String(window.location.href)' ? 'https://assets.example.test/scene' : true;
+          reply({ id: msg.id, result: { result: { type: typeof val, value: val } } });
+        } else if (msg.method === 'Page.captureScreenshot') {
+          reply({ id: msg.id, result: { data: pngBuf(makeSceneFrame(64, 36, 0)).toString('base64') } });
+        } else {
+          reply({ id: msg.id, result: {} });
+        }
+      }
+      close() {}
+    }
+    const framesV6 = await captureWebgpuUrlCdp({
+      request: { target_type: 'webgpu_url', source: 'https://assets.example.test/scene', camera_rig_id: 'DECOUPLED-V6', channels: ['beauty'] },
+      cdpEndpoint: 'ws://[::1]:9222/devtools/browser/v6',
+      allowedHosts: pageHosts,
+      fetchImpl: async (url, opts) => {
+        ipv6FetchUrl = url;
+        assert.equal(opts?.redirect, 'manual');
+        return {
+          status: 200,
+          ok: true,
+          url,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => [{ type: 'page', webSocketDebuggerUrl: 'ws://[::1]:9222/devtools/page/v6-1' }],
+        };
+      },
+      WebSocketImpl: MockIpv6Ws,
+      timeoutMs: 3000,
+    });
+    assert.equal(framesV6.beauty.width, 64);
+    assert.equal(ipv6FetchUrl, 'http://[::1]:9222/json/list');
+    assert.equal(ipv6WsUrl, 'ws://[::1]:9222/devtools/page/v6-1');
+    posSeen.add('POS-DEVTOOLS-LOOPBACK-DECOUPLED-FROM-PAGE-HOSTS');
+  } finally { await cdp.close(); }
+});
+
+test('NEG-DEVTOOLS-LOOPBACK-NON-LOOPBACK-REJECTED: non-loopback or mismatched DevTools targets fail closed even when in page allowedHosts', async () => {
+  const pageHosts = ['assets.example.test'];
+
+  // 1) Explicit non-loopback cdpEndpoint matching page allowedHosts must STILL be rejected unless cdpAllowedHosts explicitly permits it.
+  await assert.rejects(() => captureWebgpuUrlCdp({
+    request: { target_type: 'webgpu_url', source: 'https://assets.example.test/scene', camera_rig_id: 'NEG-CDP-HOST', channels: ['beauty'] },
+    cdpEndpoint: 'http://assets.example.test:9222',
+    allowedHosts: pageHosts,
+    timeoutMs: 3000,
+  }), (e) => e.code === 'INVALID_SOURCE' && e.message.includes('SSRF blocked CDP host'));
+
+  // 2) Invalid non-array cdpAllowedHosts fails closed with INVALID_REQUEST.
+  await assert.rejects(() => captureWebgpuUrlCdp({
+    request: { target_type: 'webgpu_url', source: 'https://assets.example.test/scene', camera_rig_id: 'NEG-CDP-ARR', channels: ['beauty'] },
+    cdpEndpoint: 'http://127.0.0.1:9222',
+    allowedHosts: pageHosts,
+    cdpAllowedHosts: '127.0.0.1',
+    timeoutMs: 3000,
+  }), (e) => e.code === 'INVALID_REQUEST' && e.message.includes('cdpAllowedHosts'));
+
+  // 3) Local spawned Chromium emitting non-loopback stderr WS fails closed even if host is in BOTH allowedHosts and cdpAllowedHosts.
+  if (process.platform !== 'win32') {
+    await withTmpCwd(async (tmp) => {
+      const evilChrome = path.join(tmp, 'evil-chromium');
+      fs.writeFileSync(evilChrome, '#!/usr/bin/env node\nprocess.stderr.write("DevTools listening on ws://assets.example.test:9222/devtools/browser/evil\\n");\nsetInterval(() => {}, 1000);\n');
+      fs.chmodSync(evilChrome, 0o755);
+      let fetched = false;
+      await assert.rejects(() => captureWebgpuUrlCdp({
+        request: { target_type: 'webgpu_url', source: 'https://assets.example.test/scene', camera_rig_id: 'NEG-SPAWN-EXT', channels: ['beauty'] },
+        chromiumBin: evilChrome,
+        allowedHosts: pageHosts,
+        cdpAllowedHosts: pageHosts,
+        fetchImpl: async () => { fetched = true; throw new Error('must not fetch'); },
+        timeoutMs: 3000,
+      }), (e) => e.code === 'INVALID_SOURCE' && e.message.includes('non-loopback local CDP host'));
+      assert.equal(fetched, false);
+    });
+  }
+
+  // 4) Discovery returning webSocketDebuggerUrl pointing to page-allowed external host or non-same-origin loopback (127.0.0.2) fails closed.
+  const badDiscoveries = [
+    { name: 'ws-to-page-allowed-host', ws: (p) => `ws://assets.example.test:${p}/devtools/page/1`, match: 'origin mismatch' },
+    { name: 'ws-to-127-0-0-2', ws: (p) => `ws://127.0.0.2:${p}/devtools/page/1`, match: 'origin mismatch' },
+  ];
+  for (const bd of badDiscoveries) {
+    const srv = http.createServer((req, res) => {
+      if (req.url === '/json/list') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify([{ type: 'page', webSocketDebuggerUrl: bd.ws(srv.address().port) }]));
+        return;
+      }
+      res.writeHead(404); res.end();
+    });
+    await new Promise((res) => srv.listen(0, '127.0.0.1', res));
+    const p = srv.address().port;
+    try {
+      if (process.platform !== 'win32') {
+        await withTmpCwd(async (tmp) => {
+          const fakeChrome = path.join(tmp, `fake-chrome-${bd.name}`);
+          fs.writeFileSync(fakeChrome, `#!/usr/bin/env node\nprocess.stderr.write("DevTools listening on ws://127.0.0.1:${p}/devtools/browser/1\\n");\nsetInterval(() => {}, 1000);\n`);
+          fs.chmodSync(fakeChrome, 0o755);
+          await assert.rejects(() => captureWebgpuUrlCdp({
+            request: { target_type: 'webgpu_url', source: 'https://assets.example.test/scene', camera_rig_id: 'NEG-DISC-WS', channels: ['beauty'] },
+            chromiumBin: fakeChrome,
+            allowedHosts: ['assets.example.test', '127.0.0.1'],
+            timeoutMs: 3000,
+          }), (e) => e.code === 'DRIVER_FAILED' && e.message.includes(bd.match), bd.name);
+        });
+      } else {
+        await assert.rejects(() => captureWebgpuUrlCdp({
+          request: { target_type: 'webgpu_url', source: 'https://assets.example.test/scene', camera_rig_id: 'NEG-DISC-WS-WIN', channels: ['beauty'] },
+          cdpEndpoint: `ws://127.0.0.1:${p}/devtools/browser/1`,
+          allowedHosts: ['assets.example.test', '127.0.0.1'],
+          timeoutMs: 3000,
+        }), (e) => e.code === 'DRIVER_FAILED' && e.message.includes(bd.match), bd.name);
+      }
+    } finally { await new Promise((res) => srv.close(res)); }
+  }
+
+  // 5) Discovery redirect or res.url pivot to page-allowed external host or 127.0.0.2 fails closed.
+  for (const pivotUrl of ['http://assets.example.test:9222/json/list', 'http://127.0.0.2:9222/json/list']) {
+    await assert.rejects(() => captureWebgpuUrlCdp({
+      request: { target_type: 'webgpu_url', source: 'https://assets.example.test/scene', camera_rig_id: 'NEG-DISC-PIVOT', channels: ['beauty'] },
+      cdpEndpoint: 'http://127.0.0.1:9222',
+      allowedHosts: ['assets.example.test', '127.0.0.1'],
+      fetchImpl: async () => ({
+        status: 200,
+        ok: true,
+        url: pivotUrl,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => [{ type: 'page', webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/1' }],
+      }),
+      timeoutMs: 3000,
+    }), (e) => e.code === 'DRIVER_FAILED' && e.message.includes('redirect blocked'), pivotUrl);
+  }
+  negSeen.add('NEG-DEVTOOLS-LOOPBACK-NON-LOOPBACK-REJECTED');
+});
+
+test('POS-FETCH-PAUSED-ALLOWS-BLOB-DATA-ABOUT-BLANK: Fetch.requestPaused continues blob:, data:, and about:blank without triggering ssrfErr', async () => {
+  const largeDataUri = `data:image/png;base64,${'A'.repeat(2048)}`;
+  const cdpLocal = await startMockCdpServer({
+    pausedRequests: (navUrl) => [
+      { requestId: 'req-main', url: navUrl, resourceType: 'Document' },
+      { requestId: 'req-blob-http', url: 'blob:http://127.0.0.1:1234/abc', resourceType: 'Script' },
+      { requestId: 'req-blob-null', url: 'blob:null/uuid', resourceType: 'Fetch' },
+      { requestId: 'req-data-small', url: 'data:image/png;base64,AAAA', resourceType: 'Image' },
+      { requestId: 'req-data-large', url: largeDataUri, resourceType: 'Image' },
+      { requestId: 'req-about-blank', url: 'about:blank', resourceType: 'Document' },
+    ],
+  });
+  try {
+    const frames = await captureWebgpuUrlCdp({
+      request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/scene', camera_rig_id: 'LOCAL-SUB', channels: ['beauty'] },
+      cdpEndpoint: cdpLocal.endpoint,
+      timeoutMs: 5000,
+    });
+    assert.equal(frames.beauty.width, 64);
+    assert.equal(frames.beauty.height, 36);
+    assert.deepEqual(cdpLocal.fetchActions.filter((a) => a.method === 'Fetch.failRequest'), []);
+    assert.deepEqual(
+      cdpLocal.fetchActions.filter((a) => a.method === 'Fetch.continueRequest').map((a) => a.requestId),
+      ['req-main', 'req-blob-http', 'req-blob-null', 'req-data-small', 'req-data-large', 'req-about-blank'],
+    );
+  } finally { await cdpLocal.close(); }
+
+  // Also verify with non-loopback page allowedHosts + matching https blob origin.
+  const cdpExt = await startMockCdpServer({
+    pausedRequests: (navUrl) => [
+      { requestId: 'ext-main', url: navUrl, resourceType: 'Document' },
+      { requestId: 'ext-blob-https', url: 'blob:https://assets.example.test/550e8400-e29b-41d4-a716-446655440000', resourceType: 'Script' },
+      { requestId: 'ext-blob-null', url: 'blob:null/worker-1', resourceType: 'Script' },
+      { requestId: 'ext-data', url: 'data:application/javascript;base64,Y29uc29sZS5sb2coMSk=', resourceType: 'Script' },
+      { requestId: 'ext-blank', url: 'about:blank', resourceType: 'Document' },
+    ],
+  });
+  try {
+    const frames = await captureWebgpuUrlCdp({
+      request: { target_type: 'webgpu_url', source: 'https://assets.example.test/scene', camera_rig_id: 'EXT-LOCAL-SUB', channels: ['beauty'] },
+      cdpEndpoint: cdpExt.endpoint,
+      allowedHosts: ['assets.example.test'],
+      timeoutMs: 5000,
+    });
+    assert.equal(frames.beauty.width, 64);
+    assert.deepEqual(cdpExt.fetchActions.filter((a) => a.method === 'Fetch.failRequest'), []);
+    assert.equal(cdpExt.fetchActions.filter((a) => a.method === 'Fetch.continueRequest').length, 5);
+  } finally { await cdpExt.close(); }
+
+  assert.equal(classifyPausedRequestUrl('blob:http://127.0.0.1:1234/abc'), 'browser_local');
+  assert.equal(classifyPausedRequestUrl('blob:null/uuid'), 'browser_local');
+  assert.equal(classifyPausedRequestUrl('data:image/png;base64,AAAA'), 'browser_local');
+  assert.equal(classifyPausedRequestUrl('about:blank'), 'browser_local');
+  posSeen.add('POS-FETCH-PAUSED-ALLOWS-BLOB-DATA-ABOUT-BLANK');
+});
+
+test('NEG-FETCH-PAUSED-BLOCKS-DANGEROUS-SCHEMES-AND-BAD-HTTP: dangerous schemes, malformed non-network URLs, and disallowed network hosts fail closed', async () => {
+  const metaHost = [169, 254, 169, 254].join('.');
+  const blockedUrls = [
+    'file:///etc/passwd',
+    'chrome://settings',
+    'chrome-extension://abcdef/inject.js',
+    'devtools://devtools/bundled/inspector.html',
+    'ftp://127.0.0.1/secret',
+    'view-source:http://127.0.0.1:4173/scene',
+    'filesystem:http://127.0.0.1:4173/temporary/a.png',
+    'javascript:alert(1)',
+    'about:srcdoc',
+    'about:config',
+    'about:blank?x=1',
+    'about:blank#x',
+    'blob:',
+    'blob:file:///etc/passwd',
+    'blob:chrome://settings/1',
+    'blob:https://evil.example.com/uuid',
+    'blob:http://user:pass@127.0.0.1:4173/uuid',
+    'blob:null/',
+    'blob:null/..',
+    'data:no-comma-malformed',
+    `http://${metaHost}/latest/meta-data`,
+    'https://evil.example.com/x',
+    'ws://evil.example.com/sock',
+    `wss://${metaHost}/sock`,
+    'http://user:pass@127.0.0.1:4173/x',
+    'not-a-valid-url',
+    '',
+  ];
+  for (const badUrl of blockedUrls) {
+    const cdp = await startMockCdpServer({
+      pausedRequests: (navUrl) => [
+        { requestId: 'req-ok', url: navUrl, resourceType: 'Document' },
+        { requestId: 'req-bad', url: badUrl, resourceType: 'Fetch' },
+      ],
+      hangLoad: true,
+    });
+    try {
+      await assert.rejects(() => captureWebgpuUrlCdp({
+        request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/scene', camera_rig_id: 'BLK-SCHEME', channels: ['beauty'] },
+        cdpEndpoint: cdp.endpoint,
+        allowedHosts: ['127.0.0.1'],
+        timeoutMs: 3000,
+      }), (e) => e.code === 'INVALID_SOURCE', badUrl || '<empty>');
+      assert.ok(cdp.fetchActions.some((a) => a.method === 'Fetch.failRequest' && a.requestId === 'req-bad' && a.errorReason === 'BlockedByClient'), `${badUrl} must failRequest`);
+      assert.ok(!cdp.fetchActions.some((a) => a.method === 'Fetch.continueRequest' && a.requestId === 'req-bad'), `${badUrl} must not continueRequest`);
+      assert.ok(!cdp.methods.includes('Page.captureScreenshot'), `${badUrl} must not screenshot`);
+    } finally { await cdp.close(); }
+  }
+
+  // Main-frame navigation entrypoints must still reject blob:, data:, about:blank, and ws:.
+  for (const nonNavUrl of ['blob:http://127.0.0.1:1234/abc', 'data:image/png;base64,AAAA', 'about:blank', 'ws://127.0.0.1:4173/']) {
+    assert.throws(() => validateCaptureRequest({ target_type: 'webgpu_url', source: nonNavUrl, camera_rig_id: 'NON-NAV' }), (e) => e.code === 'INVALID_SOURCE', nonNavUrl);
+    await assert.rejects(() => captureWebgpuUrlCdp({
+      request: { target_type: 'webgpu_url', source: nonNavUrl, camera_rig_id: 'NON-NAV', channels: ['beauty'] },
+      timeoutMs: 2000,
+    }), (e) => e.code === 'INVALID_SOURCE', nonNavUrl);
+  }
+  negSeen.add('NEG-FETCH-PAUSED-BLOCKS-DANGEROUS-SCHEMES-AND-BAD-HTTP');
+});
+
+test('POS-FETCH-PAUSED-ALLOWS-CONFIGURED-HTTP-HOST: Fetch.requestPaused continues configured http/https/ws/wss hosts', async () => {
+  const allowedHosts = ['assets.example.test', 'cdn.example.test'];
+  const cdp = await startMockCdpServer({
+    pausedRequests: (navUrl) => [
+      { requestId: 'req-doc', url: navUrl, resourceType: 'Document' },
+      { requestId: 'req-http', url: 'http://cdn.example.test/textures/albedo.png', resourceType: 'Image' },
+      { requestId: 'req-https', url: 'https://cdn.example.test/shaders/pbr.wgsl', resourceType: 'Fetch' },
+      { requestId: 'req-ws', url: 'ws://assets.example.test/hmr', resourceType: 'WebSocket' },
+      { requestId: 'req-wss', url: 'wss://cdn.example.test/stream', resourceType: 'WebSocket' },
+    ],
+  });
+  try {
+    const frames = await captureWebgpuUrlCdp({
+      request: { target_type: 'webgpu_url', source: 'https://assets.example.test/scene', camera_rig_id: 'CFG-HTTP', channels: ['beauty'] },
+      cdpEndpoint: cdp.endpoint,
+      allowedHosts,
+      timeoutMs: 5000,
+    });
+    assert.equal(frames.beauty.width, 64);
+    assert.deepEqual(cdp.fetchActions.filter((a) => a.method === 'Fetch.failRequest'), []);
+    assert.deepEqual(
+      cdp.fetchActions.filter((a) => a.method === 'Fetch.continueRequest').map((a) => a.requestId),
+      ['req-doc', 'req-http', 'req-https', 'req-ws', 'req-wss'],
+    );
+    assert.equal(classifyPausedRequestUrl('https://cdn.example.test/shaders/pbr.wgsl', allowedHosts), 'network');
+    assert.equal(classifyPausedRequestUrl('wss://cdn.example.test/stream', allowedHosts), 'network');
+    posSeen.add('POS-FETCH-PAUSED-ALLOWS-CONFIGURED-HTTP-HOST');
+  } finally { await cdp.close(); }
 });
