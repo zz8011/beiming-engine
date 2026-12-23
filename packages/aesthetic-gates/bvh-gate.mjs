@@ -15,7 +15,7 @@ export const BVH_GATE_EXIT_CODES = Object.freeze({ OK: 0, USAGE: 2, RUNTIME_ERRO
 export const DEFAULT_BVH_OPTIONS = Object.freeze({ maxIntersections: 0, epsilon: 0, timeoutMs: 60000, maxFrames: 1000, allowSingleObject: false });
 
 const ALLOWED_INPUT_EXTS = new Set(['.blend', '.glb', '.gltf', '.obj']);
-const MAX_PATH_LENGTH = 1024;
+const MAX_PATH_LENGTH = 1024, MAX_FRAMES = 1000;
 const FAIL_CODES = new Set(['INTERPENETRATION_DETECTED', 'EMPTY_SCENE', 'INSUFFICIENT_OBJECTS', 'NON_FINITE_VERTEX']);
 const SCRIPT_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'bvh-interpenetration-gate.py');
 
@@ -111,7 +111,9 @@ export function validateBvhReport(report, options = {}) {
   const allowSingle = Boolean(options.allowSingleObject ?? DEFAULT_BVH_OPTIONS.allowSingleObject);
   if (!report || typeof report !== 'object' || Array.isArray(report)) return failResult('CORRUPT_REPORT', 'report must be an object');
   if (report.schema_version !== BVH_GATE_SCHEMA_VERSION) return failResult('CORRUPT_REPORT', 'invalid schema_version', report);
-  if (report.ok === false && report.code !== 'INTERPENETRATION_DETECTED') return failResult(FAIL_CODES.has(report.code) ? report.code : 'BLENDER_FAILED', report.message || report.code || 'failed', report);
+  if (typeof report.ok !== 'boolean') return failResult('CORRUPT_REPORT', 'missing or non-boolean ok', report);
+  if (report.ok === true && report.code !== 'OK') return failResult('CORRUPT_REPORT', 'contradictory ok=true code', report);
+  if (report.ok === false && report.code !== 'INTERPENETRATION_DETECTED') return failResult(report.code === 'OK' ? 'CORRUPT_REPORT' : FAIL_CODES.has(report.code) ? report.code : 'BLENDER_FAILED', report.message || report.code || 'failed', report);
   for (const k of ['frame_count', 'object_count', 'checked_pairs', 'ignored_pairs_matched', 'total_intersections']) if (!isNonNegInt(report[k])) return failResult('CORRUPT_REPORT', `invalid field: ${k}`, report);
   if (!Number.isSafeInteger(report.worst_frame) || !Array.isArray(report.frames) || !Array.isArray(report.pairs)) return failResult('CORRUPT_REPORT', 'missing worst_frame, frames, or pairs', report);
   if (report.frame_count < 1) return failResult('EMPTY_SCENE', 'report has zero frames', report);
@@ -164,7 +166,7 @@ export function runBvhInterpenetrationGate(inputPath, options = {}) {
     if (!isNonNegInt(maxIntersections)) throw new BvhGateError('INVALID_INPUT', 'maxIntersections must be a non-negative integer');
     if (typeof epsilon !== 'number' || !Number.isFinite(epsilon) || epsilon < 0) throw new BvhGateError('INVALID_INPUT', 'epsilon must be a finite number >= 0');
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new BvhGateError('INVALID_INPUT', 'timeoutMs must be a positive integer');
-    if (!Number.isSafeInteger(maxFrames) || maxFrames < 1 || maxFrames > 10000) throw new BvhGateError('INVALID_INPUT', 'maxFrames must be in [1, 10000]');
+    if (!Number.isSafeInteger(maxFrames) || maxFrames < 1 || maxFrames > MAX_FRAMES) throw new BvhGateError('INVALID_INPUT', `maxFrames must be in [1, ${MAX_FRAMES}]`);
     const ignorePairs = normalizeIgnorePairs(options.ignorePairs);
     const framesSpec = validateFramesSpec(options.frames, maxFrames);
     const safeInput = validateSafePath(inputPath, { label: 'inputPath', allowedExts: ALLOWED_INPUT_EXTS, allowedRoot: options.allowedRoot, mustExist: true });
@@ -174,7 +176,7 @@ export function runBvhInterpenetrationGate(inputPath, options = {}) {
     if (typeof blenderBin !== 'string' || !blenderBin.trim() || blenderBin.includes('\0') || typeof runCmd !== 'function') throw new BvhGateError('INVALID_INPUT', 'invalid blenderBin or runCommand');
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-bvh-gate-'));
     const tmpReport = path.join(tmpDir, 'report.json');
-    const args = ['--background', '--factory-startup', '--disable-autoexec', '--python-exit-code', '3', '--python', SCRIPT_PATH, '--', '--input', safeInput, '--report', tmpReport, '--max-intersections', String(maxIntersections), '--epsilon', String(epsilon), '--ignore-pairs', JSON.stringify(ignorePairs)];
+    const args = ['--background', '--factory-startup', '--disable-autoexec', '--python-exit-code', '3', '--python', SCRIPT_PATH, '--', '--input', safeInput, '--report', tmpReport, '--max-intersections', String(maxIntersections), '--max-frames', String(maxFrames), '--epsilon', String(epsilon), '--ignore-pairs', JSON.stringify(ignorePairs)];
     if (framesSpec !== null) args.push('--frames', framesSpec);
     if (Array.isArray(options.includeObjects) && options.includeObjects.length) args.push('--include-objects', options.includeObjects.join(','));
     if (Array.isArray(options.excludeObjects) && options.excludeObjects.length) args.push('--exclude-objects', options.excludeObjects.join(','));

@@ -122,6 +122,7 @@ test('positive samples: exports, normalization, stub E2E, flags, multi-frame, th
       assert.ok(capturedArgs.includes('--'));
       assert.equal(getArgVal(capturedArgs, '--ignore-pairs'), '[["A","B"]]');
       assert.equal(getArgVal(capturedArgs, '--frames'), '1,2,3');
+      assert.equal(getArgVal(capturedArgs, '--max-frames'), '1000');
     });
 
     pos(() => {
@@ -226,6 +227,7 @@ test('negative classes 1-7: fail-closed coverage across all 7 required classes',
 
     // Class 5: Reference-only / missing required fields
     neg(5, () => { const r = makeReport(); delete r.schema_version; assert.equal(validateBvhReport(r).code, 'CORRUPT_REPORT'); });
+    neg(5, () => { const r = makeReport(); delete r.ok; assert.equal(validateBvhReport(r).code, 'CORRUPT_REPORT'); });
     neg(5, () => { const r = makeReport(); delete r.checked_pairs; assert.equal(validateBvhReport(r).code, 'CORRUPT_REPORT'); });
     neg(5, () => { const r = makeReport(); delete r.pairs; assert.equal(validateBvhReport(r).code, 'CORRUPT_REPORT'); });
     neg(5, () => { const r = makeReport(); delete r.worst_frame; assert.equal(validateBvhReport(r).code, 'CORRUPT_REPORT'); });
@@ -247,6 +249,12 @@ test('negative classes 1-7: fail-closed coverage across all 7 required classes',
     neg(6, () => assert.equal(runBvhInterpenetrationGate(validInput, { epsilon: -0.1 }).code, 'INVALID_INPUT'));
     neg(6, () => assert.equal(runBvhInterpenetrationGate(validInput, { maxIntersections: 1.2 }).code, 'INVALID_INPUT'));
     neg(6, () => assert.equal(runBvhInterpenetrationGate(validInput, { frames: '1:50', maxFrames: 10 }).code, 'INVALID_INPUT'));
+    neg(6, () => assert.equal(runBvhInterpenetrationGate(validInput, { maxFrames: 1001 }).code, 'INVALID_INPUT'));
+    neg(6, () => assert.equal(validateBvhReport(makeReport({ ok: 'true' })).code, 'CORRUPT_REPORT'));
+    neg(6, () => assert.equal(validateBvhReport(makeReport({ ok: 1 })).code, 'CORRUPT_REPORT'));
+    neg(6, () => assert.equal(validateBvhReport(makeReport({ ok: null })).code, 'CORRUPT_REPORT'));
+    neg(6, () => assert.equal(validateBvhReport(makeReport({ ok: true, code: 'INTERPENETRATION_DETECTED' })).code, 'CORRUPT_REPORT'));
+    neg(6, () => assert.equal(validateBvhReport(makeReport({ ok: false, code: 'OK' })).code, 'CORRUPT_REPORT'));
     neg(6, () => assert.throws(() => normalizeIgnorePairs([['A', 'A']]), BvhGateError));
     neg(6, () => assert.equal(validateBvhReport(makeReport({ total_intersections: 5 })).code, 'CORRUPT_REPORT'));
     neg(6, () => assert.equal(validateBvhReport(makeReport({ ok: false, code: 'INTERPENETRATION_DETECTED', total_intersections: 0 })).code, 'CORRUPT_REPORT'));
@@ -343,6 +351,17 @@ reset(); add_cube("CubeA", (0, 0, 0)); add_cube("CubeB", (2.0, 0, 0))
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "sep.blend"))
 bpy.ops.wm.obj_export(filepath=os.path.join(out_dir, "sep.obj"))
 
+reset(); add_cube("CubeA", (0.5, 0.5, 0.5)); add_cube("CubeB", (0.5, 0.5, 1.5))
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "flush_cubes.blend"))
+
+reset(); add_cube("CubeA", (0, 0, 0.5))
+bpy.ops.mesh.primitive_plane_add(size=10.0, location=(0, 0, 0))
+bpy.context.active_object.name = "FloorPlane"
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "flush_plane.blend"))
+
+reset(); add_cube("OuterCube", (0, 0, 0), size=2.0); add_cube("InnerCube", (0, 0, 0), size=0.4)
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "nested.blend"))
+
 reset(); add_cube("CubeA", (0, 0, 0)); add_cube("CubeB", (0.997, 0, 0))
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "hit3mm.blend"))
 
@@ -366,6 +385,20 @@ bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "empty.blend"))
 
     const objRes = runBvhInterpenetrationGate(path.join(dir, 'sep.obj'), { blenderBin: info.binary });
     assert.equal(objRes.ok, true); assert.equal(objRes.report.total_intersections, 0);
+
+    const flushCubesRes = runBvhInterpenetrationGate(path.join(dir, 'flush_cubes.blend'), { blenderBin: info.binary });
+    assert.equal(flushCubesRes.ok, true, `flush cubes should pass: ${JSON.stringify(flushCubesRes)}`);
+    assert.equal(flushCubesRes.report.total_intersections, 0);
+
+    const flushPlaneRes = runBvhInterpenetrationGate(path.join(dir, 'flush_plane.blend'), { blenderBin: info.binary });
+    assert.equal(flushPlaneRes.ok, true, `cube flush on plane should pass: ${JSON.stringify(flushPlaneRes)}`);
+    assert.equal(flushPlaneRes.report.total_intersections, 0);
+
+    const nestedRes = runBvhInterpenetrationGate(path.join(dir, 'nested.blend'), { blenderBin: info.binary });
+    assert.equal(nestedRes.ok, false, `nested cube should fail: ${JSON.stringify(nestedRes)}`);
+    assert.equal(nestedRes.code, 'INTERPENETRATION_DETECTED');
+    assert.ok(nestedRes.report.total_intersections >= 1);
+    assert.equal(nestedRes.report.pairs[0].containment, true);
 
     const hitRes = runBvhInterpenetrationGate(path.join(dir, 'hit3mm.blend'), { blenderBin: info.binary });
     assert.equal(hitRes.ok, false); assert.equal(hitRes.code, 'INTERPENETRATION_DETECTED');

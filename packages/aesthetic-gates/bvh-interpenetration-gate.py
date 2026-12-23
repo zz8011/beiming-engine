@@ -4,13 +4,17 @@
 
 import json, math, os, sys, tempfile
 import bpy
+from mathutils import Vector
 from mathutils.bvhtree import BVHTree
+from mathutils.geometry import intersect_line_plane
 
 SCHEMA_VERSION = "beiming.bvh-interpenetration-gate.v1"
 EXIT_OK, EXIT_USAGE, EXIT_RUNTIME, EXIT_FAIL = 0, 2, 3, 4
 ALLOWED_EXTS = {".blend", ".glb", ".gltf", ".obj"}
 MAX_FRAMES = 1000
-VALUE_FLAGS = {"--input", "--report", "--frames", "--ignore-pairs", "--max-intersections", "--epsilon", "--include-objects", "--exclude-objects"}
+VALUE_FLAGS = {"--input", "--report", "--frames", "--ignore-pairs", "--max-intersections", "--max-frames", "--epsilon", "--include-objects", "--exclude-objects"}
+_DIRS = [Vector(v).normalized() for v in ((0.819152, 0.371391, 0.436947), (-0.316228, 0.894427, 0.316228), (0.267261, -0.534522, 0.801784))]
+RAY_DIRS = [s * d for d in _DIRS for s in (1.0, -1.0)]
 
 
 class GateError(Exception):
@@ -18,22 +22,20 @@ class GateError(Exception):
         super().__init__(message); self.code, self.exit_code = code, exit_code
 
 def parse_args(argv):
-    opts = {"input": None, "report": None, "frames": None, "ignore_pairs": "[]", "max_intersections": 0, "epsilon": 0.0, "include_objects": None, "exclude_objects": None, "allow_single_object": False}
-    raw = argv[argv.index("--") + 1:] if "--" in argv else argv[1:]
-    i = 0
+    opts = {"input": None, "report": None, "frames": None, "ignore_pairs": "[]", "max_intersections": 0, "max_frames": MAX_FRAMES, "epsilon": 0.0, "include_objects": None, "exclude_objects": None, "allow_single_object": False}
+    raw, i = (argv[argv.index("--") + 1:] if "--" in argv else argv[1:]), 0
     while i < len(raw):
         arg = raw[i]
         if arg == "--allow-single-object": opts["allow_single_object"] = True; i += 1; continue
         if arg not in VALUE_FLAGS or i + 1 >= len(raw): raise GateError("INVALID_INPUT", f"Unknown or incomplete flag: {arg}", EXIT_USAGE)
         opts[arg[2:].replace("-", "_")] = raw[i + 1]; i += 2
     if not opts["input"] or not opts["report"]: raise GateError("INVALID_INPUT", "--input and --report are required", EXIT_USAGE)
-    try: opts["max_intersections"], opts["epsilon"] = int(opts["max_intersections"]), float(opts["epsilon"])
+    try: opts["max_intersections"], opts["max_frames"], opts["epsilon"] = int(opts["max_intersections"]), int(opts["max_frames"]), float(opts["epsilon"])
     except ValueError as exc: raise GateError("INVALID_INPUT", f"Invalid numeric option: {exc}", EXIT_USAGE) from exc
-    if opts["max_intersections"] < 0 or not math.isfinite(opts["epsilon"]) or opts["epsilon"] < 0.0:
-        raise GateError("INVALID_INPUT", "max_intersections and epsilon must be finite and >= 0", EXIT_USAGE)
+    if opts["max_intersections"] < 0 or not (1 <= opts["max_frames"] <= MAX_FRAMES) or not math.isfinite(opts["epsilon"]) or opts["epsilon"] < 0.0:
+        raise GateError("INVALID_INPUT", f"max_intersections>=0, max_frames in [1,{MAX_FRAMES}], epsilon finite>=0", EXIT_USAGE)
     return opts
-
-def parse_frames(spec, default_frame):
+def parse_frames(spec, default_frame, max_frames=MAX_FRAMES):
     if spec is None or not str(spec).strip(): return [int(default_frame)]
     text = str(spec).strip()
     try:
@@ -48,9 +50,8 @@ def parse_frames(spec, default_frame):
             frames = [int(t.strip()) for t in raw_toks if t.strip() != ""]
             if len(frames) != len(raw_toks): raise ValueError("empty token")
     except ValueError as exc: raise GateError("INVALID_INPUT", f"Invalid frames spec: {text}", EXIT_USAGE) from exc
-    if not (1 <= len(frames) <= MAX_FRAMES): raise GateError("INVALID_INPUT", f"Frame count must be in [1, {MAX_FRAMES}]", EXIT_USAGE)
+    if not (1 <= len(frames) <= max_frames): raise GateError("INVALID_INPUT", f"Frame count must be in [1, {max_frames}]", EXIT_USAGE)
     return frames
-
 def parse_ignore_pairs(raw_json):
     try: data = json.loads(raw_json)
     except json.JSONDecodeError as exc: raise GateError("INVALID_INPUT", f"Invalid --ignore-pairs JSON: {exc}", EXIT_USAGE) from exc
@@ -63,13 +64,10 @@ def parse_ignore_pairs(raw_json):
         if a == b: raise GateError("INVALID_INPUT", f"Self ignore pair not allowed: {a}", EXIT_USAGE)
         out.add((a, b) if a < b else (b, a))
     return out
-
 def parse_csv_set(raw):
     return {x.strip() for x in str(raw).split(",") if x.strip()} if raw and str(raw).strip() else None
-
 def write_report_atomic(report_path, payload):
-    abs_path = os.path.abspath(report_path)
-    parent = os.path.dirname(abs_path)
+    abs_path, parent = os.path.abspath(report_path), os.path.dirname(os.path.abspath(report_path))
     os.makedirs(parent, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(prefix=".bvh-report-", suffix=".tmp", dir=parent)
     try:
@@ -79,7 +77,6 @@ def write_report_atomic(report_path, payload):
     except Exception:
         if os.path.exists(tmp_path): os.unlink(tmp_path)
         raise
-
 def load_input(input_path):
     if not os.path.isfile(input_path): raise GateError("MISSING_INPUT", f"Input file not found: {input_path}", EXIT_RUNTIME)
     ext = os.path.splitext(input_path)[1].lower()
@@ -88,7 +85,6 @@ def load_input(input_path):
     else:
         bpy.ops.wm.read_factory_settings(use_empty=True)
         (bpy.ops.import_scene.gltf if ext in (".glb", ".gltf") else bpy.ops.wm.obj_import)(filepath=input_path)
-
 def extract_frame_meshes(scene, depsgraph, inc, exc, frame):
     items = []
     for obj in sorted(scene.objects, key=lambda o: o.name):
@@ -115,11 +111,40 @@ def extract_frame_meshes(scene, depsgraph, inc, exc, frame):
 def aabb_overlap(a, b, eps):
     return all(a["max"][k] + eps >= b["min"][k] and b["max"][k] + eps >= a["min"][k] for k in range(3))
 
+def _edges_cross_tri(edges_a, tb, tol):
+    n = (tb[1] - tb[0]).cross(tb[2] - tb[0])
+    if n.length <= 1e-12: return False
+    n.normalize()
+    for p0, p1 in edges_a:
+        d0, d1 = (p0 - tb[0]).dot(n), (p1 - tb[0]).dot(n)
+        if d0 * d1 < 0.0 and min(abs(d0), abs(d1)) > tol:
+            hit = intersect_line_plane(p0, p1, tb[0], n)
+            if hit is not None and all(((tb[(k + 1) % 3] - tb[k]).cross(hit - tb[k])).dot(n) > tol * (tb[(k + 1) % 3] - tb[k]).length for k in range(3)):
+                return True
+    return False
+def _strict_tri_overlap(a, ia, b, ib, tol):
+    ta, tb = [Vector(a["verts"][k]) for k in a["tris"][ia]], [Vector(b["verts"][k]) for k in b["tris"][ib]]
+    return _edges_cross_tri(((ta[0], ta[1]), (ta[1], ta[2]), (ta[2], ta[0])), tb, tol) or _edges_cross_tri(((tb[0], tb[1]), (tb[1], tb[2]), (tb[2], tb[0])), ta, tol)
+def _ray_odd(bvh, pt, d):
+    orig, hits, last = pt, 0, None
+    for _ in range(64):
+        loc = bvh.ray_cast(orig, d)[0]
+        if loc is None: break
+        if last is None or (loc - last).length > 1e-6: hits += 1
+        last, orig = loc, loc + d * 1e-5
+    return hits % 2 == 1
+def _is_contained(src, dst_bvh, tol):
+    vs, ts = src["verts"], src["tris"]
+    fpts = [(Vector(vs[t[0]]) + Vector(vs[t[1]]) + Vector(vs[t[2]])) / 3.0 for t in ts[::max(1, len(ts) // 24)]]
+    pts = [sum((Vector(v) for v in vs), Vector()) / len(vs)] + fpts + [Vector(v) for v in vs[::max(1, len(vs) // 16)]]
+    return any((dist := dst_bvh.find_nearest(pt)[3]) is not None and dist > tol and all(_ray_odd(dst_bvh, pt, d) for d in RAY_DIRS) for pt in pts)
+
 def audit(opts):
     load_input(opts["input"])
     scene = bpy.context.scene
-    frames, ignore_pairs = parse_frames(opts["frames"], scene.frame_current), parse_ignore_pairs(opts["ignore_pairs"])
+    frames, ignore_pairs = parse_frames(opts["frames"], scene.frame_current, opts["max_frames"]), parse_ignore_pairs(opts["ignore_pairs"])
     inc, exc, eps = parse_csv_set(opts["include_objects"]), parse_csv_set(opts["exclude_objects"]), opts["epsilon"]
+    tol = max(eps, 1e-6)
     frame_reports, hit_pairs = [], []
     total_checked = total_ignored = total_hits = 0
     worst_frame, worst_frame_hits, worst_pair, min_objs = frames[0], -1, None, math.inf
@@ -136,12 +161,14 @@ def audit(opts):
                 key = (a["name"], b["name"]) if a["name"] < b["name"] else (b["name"], a["name"])
                 if key in ignore_pairs: f_ign += 1; continue
                 f_chk += 1
-                if not aabb_overlap(a, b, eps): continue
-                if a["bvh"] is None: a["bvh"] = BVHTree.FromPolygons(a["verts"], a["tris"], epsilon=eps)
-                if b["bvh"] is None: b["bvh"] = BVHTree.FromPolygons(b["verts"], b["tris"], epsilon=eps)
-                cnt = len(a["bvh"].overlap(b["bvh"]))
+                if not aabb_overlap(a, b, tol): continue
+                if a["bvh"] is None: a["bvh"] = BVHTree.FromPolygons(a["verts"], a["tris"], epsilon=0.0)
+                if b["bvh"] is None: b["bvh"] = BVHTree.FromPolygons(b["verts"], b["tris"], epsilon=0.0)
+                cnt = sum(1 for ia, ib in a["bvh"].overlap(b["bvh"]) if _strict_tri_overlap(a, ia, b, ib, tol))
+                containment = cnt == 0 and (_is_contained(a, b["bvh"], tol) or _is_contained(b, a["bvh"], tol))
+                if containment: cnt = 1
                 if cnt > 0:
-                    entry = {"a": key[0], "b": key[1], "frame": frame, "intersections": cnt}
+                    entry = {"a": key[0], "b": key[1], "frame": frame, "intersections": cnt, **({"containment": True} if containment else {})}
                     hit_pairs.append(entry); f_hit += cnt
                     if worst_pair is None or cnt > worst_pair["intersections"]: worst_pair = entry
         total_checked += f_chk; total_ignored += f_ign; total_hits += f_hit
@@ -165,7 +192,7 @@ def main():
         if report_path:
             payload = {"schema_version": SCHEMA_VERSION, "ok": False, "code": exc.code, "message": str(exc), "frame_count": 0, "object_count": 0, "checked_pairs": 0, "ignored_pairs_matched": 0, "total_intersections": 0, "worst_frame": 0, "worst_pair": None, "frames": [], "pairs": []}
             try: write_report_atomic(report_path, payload)
-            except Exception: pass
+            except OSError as wexc: sys.stderr.write(f"[REPORT_WRITE_FAILED] {wexc}\n")
         sys.stderr.write(f"[{exc.code}] {exc}\n"); sys.exit(exc.exit_code)
     except Exception as exc:
         sys.stderr.write(f"[BLENDER_FAILED] {exc}\n"); sys.exit(EXIT_RUNTIME)
