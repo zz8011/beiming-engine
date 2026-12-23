@@ -27,7 +27,7 @@ import numpy as np
 from scipy.signal import butter, sosfiltfilt
 
 from .dsp import SR, N, smoothstep, undb, db, place, stereo, hp, shelf, tp_limit, fade, rms, _follow
-from .meter import momentary_max, integrated, true_peak, band_energy
+from .meter import momentary_max, integrated, true_peak, band_energy, _require_finite
 from .stream import Loudness
 
 
@@ -89,6 +89,7 @@ def tame_low(mix, band='20-120', ceil=-3.5, aim=-3.8, f=115, s=0.7, iters=4):
 def loudness_to(mix, lufs, tp, look=0.005, rel=0.12, tol=0.03, iters=8):
     if iters < 1:
         raise ValueError(f'loudness_to：iters 至少是 1（给的是 {iters}）')
+    _require_finite(mix)             # 母带入口 Fail-Closed：坏样本绝不写进返回的 PCM（对齐 JS master.mjs 契约）
     cur = integrated(mix)
     if not cur > -70.0:
         raise ValueError(f'loudness_to：整段混音没有可测的信号（积分响度 {cur}），无法定到 {lufs} LUFS')
@@ -208,6 +209,7 @@ def _master_chain_core(
     air_db: float = 0.5,
 ):
     y = np.asarray(st, dtype=float).copy()
+    _require_finite(y)               # 母带链入口 Fail-Closed：坏样本不得穿过四步链写盘
     if y.ndim == 1:
         y = stereo(y, 0.0)
     n = len(y)
