@@ -14,9 +14,9 @@ import { parseRationalFps } from './time.mjs';
 export const DIRECTOR_SPEC_VERSION = 'beiming.directorspec.v2';
 export const DIRECTOR_SPEC_EXTENSION_NS = 'beiming.directorspec';
 export const DIRECTOR_EXTENSION_GROUPS = Object.freeze(['optics', 'lighting_mood', 'audio_beat_map', 'spatial_constraints', 'narrative_intent']);
-export const CONTRAST_CURVE_PRESETS = Object.freeze(['linear_neutral', 'filmic_soft', 'filmic_medium', 'filmic_punch', 'noir_steep', 'anime_cel_step', 'ink_wash_matte', 'pastel_lift']);
+export const CONTRAST_CURVE_PRESETS = Object.freeze(['linear_neutral', 'filmic_soft', 'filmic_medium', 'filmic_punch', 'noir_steep', 'anime_cel_step', 'ink_wash_matte', 'pastel_lift', 'soft_low', 'neutral_linear', 'hard_high']);
 export const RENDER_TIER_BACKENDS = Object.freeze({ proxy_l1_animatic: 'page', webgpu_final: 'beiming-webgpu', cycles_final: 'ext.blender' });
-export const HYBRID_REF_CLASSES = Object.freeze(['layout_guide', 'palette_ref', 'silhouette_ref', 'motion_ref']);
+export const HYBRID_REF_CLASSES = Object.freeze(['layout_guide', 'palette_ref', 'silhouette_ref', 'motion_ref', 'still_frame', 'l1_blockout']);
 export const FROZEN_PATHTRACE_BACKENDS = Object.freeze(['beiming-pt', 'beiming-vork', 'beiming-core-pt', 'pathtrace', 'ext.pt', 'core', 'vork', 'ext.vork']);
 
 const FROZEN_SET = new Set(FROZEN_PATHTRACE_BACKENDS);
@@ -28,7 +28,10 @@ const ASPECT_RATIO_SIZES = Object.freeze({
   '1:1': [1080, 1080], '21:9': [2520, 1080], '2.39:1': [2580, 1080], '1.85:1': [1998, 1080], '3:2': [1620, 1080], '2:3': [1080, 1620],
 });
 const ASPECT_RATIO_RE = /^(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*):(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)$/;
+const KEY_FILL_RATIO_RE = /^\d+:\d+$/;
 const FILM_IR_SHOT_ID_RE = /^[a-z][a-z0-9_-]*$/;
+const DOC_OPTIONAL_EXT_KEYS = ['film_id', 'spec_revision', 'pack_id', 'resolution', 'frame_count', 'total_duration_sec', 'previous_digest_sha256', 'appendix_anchors'];
+const SHOT_OPTIONAL_EXT_KEYS = ['scene_number', 'beat_id', 'beat_title', 'in_frame', 'out_frame', 'duration_frames', 'visual_prompt', 'dialogue_lines', 'on_screen_text', 'compliance_anchor_refs'];
 
 const SCHEMA_PATH = fileURLToPath(new URL('./director-spec.schema.json', import.meta.url));
 export const DIRECTOR_SPEC_SCHEMA = copyJson(JSON.parse(readFileSync(SCHEMA_PATH, 'utf8')));
@@ -49,6 +52,8 @@ function deepSortFreeze(value) {
 const canonicalJson = value => (value === null || typeof value !== 'object' ? JSON.stringify(value)
   : Array.isArray(value) ? `[${value.map(canonicalJson).join(',')}]`
     : `{${Object.keys(value).sort().map(k => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`);
+
+const normalizeEventToken = raw => String(raw).toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'item';
 
 function gcdBigInt(a, b) {
   let x = a < 0n ? -a : a, y = b < 0n ? -b : b;
@@ -167,32 +172,64 @@ function checkOptions(options) {
   return options;
 }
 
-function resolveSize(aspectRatio, optSize) {
+function resolveSize(aspectRatio, optSize, docResolution) {
   if (optSize !== undefined) return optSize;
+  if (docResolution !== undefined) return [...docResolution];
   if (Object.hasOwn(ASPECT_RATIO_SIZES, aspectRatio)) return ASPECT_RATIO_SIZES[aspectRatio];
   const [w, h] = aspectRatio.split(':').map(Number);
   if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0 || w / h > 100 || h / w > 100) {
-    fail('DIRECTORSPEC_SCHEMA_INVALID', '/aspect_ratio', aspectRatio, '合理正有理宽高比 W:H');
+    fail('DIRECTORSPEC_SCHEMA_INVALID', '/aspect_ratio', aspectRatio, '正有理宽高比 W:H');
   }
   const even = n => Math.max(2, Math.round(n / 2) * 2);
   return w >= h ? [even((1080 * w) / h), 1080] : [1080, even((1080 * h) / w)];
 }
 
-function resolveShotBackend(shot, path, options) {
-  if (shot.render_tier === 'hybrid_l1_ref') {
-    if (options.allowHybridTier !== true) fail('DIRECTORSPEC_HYBRID_TIER_DISABLED', `${path}/render_tier`, shot.render_tier, '显式 allowHybridTier: true（默认 Fail-Closed）');
-    const refClass = shot.ref_class ?? options.refClass;
-    if (shot.ref_class !== undefined && options.refClass !== undefined && shot.ref_class !== options.refClass) {
-      fail('DIRECTORSPEC_HYBRID_REF_CLASS_INVALID', `${path}/ref_class`, shot.ref_class, options.refClass);
+function resolveShotTierAndBackend(shot, path, options) {
+  const spTier = shot.spatial_constraints?.render_tier;
+  if (shot.render_tier !== undefined && spTier !== undefined && shot.render_tier !== spTier) {
+    fail('DIRECTORSPEC_RENDER_TIER_CONFLICT', `${path}/spatial_constraints/render_tier`, spTier, shot.render_tier);
+  }
+  const renderTier = shot.render_tier ?? spTier;
+  if (renderTier === undefined) fail('DIRECTORSPEC_SCHEMA_INVALID', `${path}/render_tier`, undefined, 'render_tier（镜头顶层或 spatial_constraints.render_tier）');
+  const spRef = shot.spatial_constraints?.ref_class;
+  if (shot.ref_class !== undefined && spRef !== undefined && shot.ref_class !== spRef) {
+    fail('DIRECTORSPEC_REF_CLASS_CONFLICT', `${path}/spatial_constraints/ref_class`, spRef, shot.ref_class);
+  }
+  const shotRef = shot.ref_class ?? spRef;
+  if (renderTier === 'hybrid_l1_ref') {
+    if (shotRef === 'l3_hero' || options.refClass === 'l3_hero') {
+      fail('DIRECTORSPEC_L3_HERO_BLOCKED', `${path}/ref_class`, 'l3_hero', 'hybrid_l1_ref 永久禁止使用 l3_hero');
     }
+    if (options.allowHybridTier !== true) fail('DIRECTORSPEC_HYBRID_TIER_DISABLED', `${path}/render_tier`, renderTier, '显式 allowHybridTier: true（默认 Fail-Closed）');
+    if (shotRef !== undefined && options.refClass !== undefined && shotRef !== options.refClass) {
+      fail('DIRECTORSPEC_HYBRID_REF_CLASS_INVALID', `${path}/ref_class`, shotRef, options.refClass);
+    }
+    const refClass = shotRef ?? options.refClass;
     if (typeof refClass !== 'string' || !HYBRID_REF_CLASSES.includes(refClass)) {
       fail('DIRECTORSPEC_HYBRID_REF_CLASS_INVALID', `${path}/ref_class`, refClass, HYBRID_REF_CLASSES.join(', '));
     }
     const candidate = options.hybridBackend ?? (options.tierBackends && Object.hasOwn(options.tierBackends, 'hybrid_l1_ref') ? options.tierBackends.hybrid_l1_ref : 'beiming-webgpu');
-    return { backend: assertBackendAllowed(candidate, `${path}/render_tier`), refClass };
+    return { renderTier, backend: assertBackendAllowed(candidate, `${path}/render_tier`), refClass };
   }
-  const candidate = options.tierBackends && Object.hasOwn(options.tierBackends, shot.render_tier) ? options.tierBackends[shot.render_tier] : RENDER_TIER_BACKENDS[shot.render_tier];
-  return { backend: assertBackendAllowed(candidate, `${path}/render_tier`), refClass: shot.ref_class };
+  const candidate = options.tierBackends && Object.hasOwn(options.tierBackends, renderTier) ? options.tierBackends[renderTier] : RENDER_TIER_BACKENDS[renderTier];
+  return { renderTier, backend: assertBackendAllowed(candidate, `${path}/render_tier`), refClass: shotRef };
+}
+
+function checkShotFrames(shot, i, at, start, out) {
+  if (shot.in_frame !== undefined) {
+    if (i === 0 && shot.in_frame !== 0) fail('DIRECTORSPEC_FRAME_CONTINUITY_ERROR', `${at}/in_frame`, shot.in_frame, '0（首镜必须从 0 帧开始）');
+    if (shot.in_frame !== start) fail('DIRECTORSPEC_FRAME_CONTINUITY_ERROR', `${at}/in_frame`, shot.in_frame, `连续起点 ${start}`);
+  }
+  const effIn = shot.in_frame ?? start;
+  if (shot.out_frame !== undefined) {
+    if (shot.out_frame <= effIn) fail('DIRECTORSPEC_FRAME_CONTINUITY_ERROR', `${at}/out_frame`, shot.out_frame, `大于 in_frame (${effIn})`);
+    if (shot.out_frame !== out) fail('DIRECTORSPEC_FRAME_CONTINUITY_ERROR', `${at}/out_frame`, shot.out_frame, `量化终点 ${out}`);
+    if (shot.duration_frames !== undefined && shot.out_frame - effIn !== shot.duration_frames) {
+      fail('DIRECTORSPEC_FRAME_CONTINUITY_ERROR', `${at}/duration_frames`, shot.duration_frames, `out_frame - in_frame (${shot.out_frame - effIn})`);
+    }
+  } else if (shot.duration_frames !== undefined && out - start !== shot.duration_frames) {
+    fail('DIRECTORSPEC_FRAME_CONTINUITY_ERROR', `${at}/duration_frames`, shot.duration_frames, `量化帧数 ${out - start}`);
+  }
 }
 
 function prepareSpec(spec, rawOptions = {}) {
@@ -207,6 +244,10 @@ function prepareSpec(spec, rawOptions = {}) {
   }
   const nonBlank = (v, p) => { if (v !== undefined && !v.trim()) fail('DIRECTORSPEC_SCHEMA_INVALID', p, v, '非空非空白字符串'); };
   nonBlank(clean.project_title, '/project_title');
+  nonBlank(clean.pack_id, '/pack_id');
+  if (clean.resolution !== undefined && clean.resolution.some(n => !Number.isSafeInteger(n) || n < 2 || n % 2 !== 0)) {
+    fail('DIRECTORSPEC_SCHEMA_INVALID', '/resolution', clean.resolution, '两个偶数正整数 [W, H]（>=2）');
+  }
   if (!ASPECT_RATIO_RE.test(clean.aspect_ratio)) fail('DIRECTORSPEC_SCHEMA_INVALID', '/aspect_ratio', clean.aspect_ratio, '正有理宽高比 W:H');
   let fps;
   try { fps = parseRationalFps(clean.fps); }
@@ -218,7 +259,9 @@ function prepareSpec(spec, rawOptions = {}) {
   }
   const anchorIds = new Set();
   clean.appendix_anchors?.forEach((anchor, i) => {
-    const at = `/appendix_anchors/${i}`, norm = anchor.anchor_id.toLowerCase();
+    const at = `/appendix_anchors/${i}`;
+    if (typeof anchor === 'string') { nonBlank(anchor, at); return; }
+    const norm = anchor.anchor_id.toLowerCase();
     if (!anchor.summary.trim()) fail('DIRECTORSPEC_SCHEMA_INVALID', `${at}/summary`, anchor.summary, '非空摘要');
     if (unsafeKey(norm) || anchorIds.has(norm)) fail('DIRECTORSPEC_ANCHOR_ID_COLLISION', `${at}/anchor_id`, anchor.anchor_id, '唯一安全锚点标识');
     anchorIds.add(norm);
@@ -231,13 +274,28 @@ function prepareSpec(spec, rawOptions = {}) {
     if (seenShots.has(id)) fail('DIRECTORSPEC_SHOT_ID_COLLISION', `${at}/shot_id`, shot.shot_id, '规范化后唯一的镜头标识');
     seenShots.add(id);
     assertSafeShotModule(shot.module, `${at}/module`);
-    nonBlank(shot.narrative_intent?.emotion, `${at}/narrative_intent/emotion`);
-    nonBlank(shot.narrative_intent?.continuity_note, `${at}/narrative_intent/continuity_note`);
-    const { backend, refClass } = resolveShotBackend(shot, at, options);
+    if (shot.lighting_mood?.key_fill_ratio !== undefined && !KEY_FILL_RATIO_RE.test(shot.lighting_mood.key_fill_ratio)) {
+      fail('DIRECTORSPEC_SCHEMA_INVALID', `${at}/lighting_mood/key_fill_ratio`, shot.lighting_mood.key_fill_ratio, '形如 N:M 的键辅光比');
+    }
+    nonBlank(shot.beat_title, `${at}/beat_title`);
+    nonBlank(shot.visual_prompt, `${at}/visual_prompt`);
+    nonBlank(shot.on_screen_text, `${at}/on_screen_text`);
+    shot.dialogue_lines?.forEach((d, j) => {
+      nonBlank(d.character, `${at}/dialogue_lines/${j}/character`);
+      nonBlank(d.parenthetical, `${at}/dialogue_lines/${j}/parenthetical`);
+      nonBlank(d.text, `${at}/dialogue_lines/${j}/text`);
+    });
+    shot.compliance_anchor_refs?.forEach((ref, j) => nonBlank(ref, `${at}/compliance_anchor_refs/${j}`));
+    if (plainRecord(shot.narrative_intent)) {
+      nonBlank(shot.narrative_intent.emotion, `${at}/narrative_intent/emotion`);
+      nonBlank(shot.narrative_intent.continuity_note, `${at}/narrative_intent/continuity_note`);
+    }
+    const { renderTier, backend, refClass } = resolveShotTierAndBackend(shot, at, options);
     cumTime = addRational(cumTime, decimalToRational(shot.duration_sec, `${at}/duration_sec`));
     const out = roundRationalFrames(cumTime, fps, `${at}/duration_sec`);
     if (out <= cursor) fail('DIRECTORSPEC_SHOT_DURATION_TOO_SHORT', `${at}/duration_sec`, shot.duration_sec, '量化后至少 1 帧的正时长');
     const start = cursor;
+    checkShotFrames(shot, i, at, start, out);
     cursor = out;
     shot.audio_beat_map?.beats?.forEach((b, j) => {
       nonBlank(b.label, `${at}/audio_beat_map/beats/${j}/label`);
@@ -252,39 +310,110 @@ function prepareSpec(spec, rawOptions = {}) {
       nonBlank(t.text_token, `${at}/audio_beat_map/tts_anchors/${j}/text_token`);
       if (t.at_sec > shot.duration_sec) fail('DIRECTORSPEC_TTS_OUT_OF_RANGE', `${at}/audio_beat_map/tts_anchors/${j}/at_sec`, t.at_sec, `<= ${shot.duration_sec}`);
     });
+    const seenSymTts = new Set();
+    shot.audio_beat_map?.symbolic_tts_anchors?.forEach((t, j) => {
+      const key = t.anchor_id.toLowerCase();
+      if (unsafeKey(key) || seenSymTts.has(key)) fail('DIRECTORSPEC_ANCHOR_ID_COLLISION', `${at}/audio_beat_map/symbolic_tts_anchors/${j}/anchor_id`, t.anchor_id, '镜头内唯一符号化 TTS 锚点标识');
+      seenSymTts.add(key);
+      nonBlank(t.text, `${at}/audio_beat_map/symbolic_tts_anchors/${j}/text`);
+      nonBlank(t.tts_text, `${at}/audio_beat_map/symbolic_tts_anchors/${j}/tts_text`);
+      if (t.frame !== undefined && (t.frame < start || t.frame >= out)) {
+        fail('DIRECTORSPEC_TTS_OUT_OF_RANGE', `${at}/audio_beat_map/symbolic_tts_anchors/${j}/frame`, t.frame, `[${start}, ${out})`);
+      }
+      if (t.target_offset_sec !== undefined && t.target_offset_sec > shot.duration_sec) {
+        fail('DIRECTORSPEC_TTS_OUT_OF_RANGE', `${at}/audio_beat_map/symbolic_tts_anchors/${j}/target_offset_sec`, t.target_offset_sec, `<= ${shot.duration_sec}`);
+      }
+      // Fail-Closed Conflict Rejection：anchor 显式声明 shot_id 时，规范化后必须与所属 shot 同标识，绝不静默改写或放行。
+      if (t.shot_id !== undefined) {
+        const anchorNorm = t.shot_id.toLowerCase();
+        if (unsafeKey(anchorNorm) || anchorNorm !== id) {
+          fail('INVALID_VALUE', `${at}/audio_beat_map/symbolic_tts_anchors/${j}/shot_id`, t.shot_id, `所属镜头 ${shot.shot_id} 的规范化标识（或省略 shot_id 字段）`);
+        }
+      }
+    });
+    shot.audio_beat_map?.bgm_energy_curve?.forEach((pt, j) => {
+      if (pt.time_sec > shot.duration_sec) fail('DIRECTORSPEC_BEAT_OUT_OF_RANGE', `${at}/audio_beat_map/bgm_energy_curve/${j}/time_sec`, pt.time_sec, `<= ${shot.duration_sec}`);
+    });
+    shot.audio_beat_map?.sfx_cue_ids?.forEach((cue, j) => nonBlank(cue, `${at}/audio_beat_map/sfx_cue_ids/${j}`));
     shot.spatial_constraints?.anchor_refs?.forEach((ref, j) => {
       const key = ref.toLowerCase();
       if (unsafeKey(key) || !anchorIds.has(key)) fail('DIRECTORSPEC_UNKNOWN_ANCHOR_REF', `${at}/spatial_constraints/anchor_refs/${j}`, ref, '已登记的安全附录锚点标识');
     });
-    return { shot, id, in: start, out, backend, refClass };
+    return { shot, id, in: start, out, renderTier, backend, refClass };
   });
-  clean.appendix_anchors?.forEach((anchor, i) => anchor.shot_ids?.forEach((sid, j) => {
-    const key = sid.toLowerCase();
-    if (unsafeKey(key) || !seenShots.has(key)) fail('DIRECTORSPEC_UNKNOWN_SHOT_REF', `/appendix_anchors/${i}/shot_ids/${j}`, sid, '已声明的镜头标识');
-  }));
-  return { clean, options, fps, fpsText: `${fps.num}/${fps.den}`, size: resolveSize(clean.aspect_ratio, options.size), shots, totalFrames: cursor };
+  if (clean.frame_count !== undefined && cursor !== clean.frame_count) {
+    fail('DIRECTORSPEC_FRAME_CONTINUITY_ERROR', '/frame_count', clean.frame_count, `末镜 out_frame (${cursor})`);
+  }
+  clean.appendix_anchors?.forEach((anchor, i) => {
+    if (typeof anchor === 'string') return;
+    anchor.shot_ids?.forEach((sid, j) => {
+      const key = sid.toLowerCase();
+      if (unsafeKey(key) || !seenShots.has(key)) fail('DIRECTORSPEC_UNKNOWN_SHOT_REF', `/appendix_anchors/${i}/shot_ids/${j}`, sid, '已声明的镜头标识');
+    });
+  });
+  return { clean, options, fps, fpsText: `${fps.num}/${fps.den}`, size: resolveSize(clean.aspect_ratio, options.size, clean.resolution), shots, totalFrames: cursor };
 }
 
-function compilePreparedToFilmIR({ clean, options: opts, fpsText, size, shots, totalFrames }) {
-  const slug = clean.project_title.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'directorspec-film';
+function buildFilmIrEvents(shots, fps) {
+  const events = [];
+  shots.forEach(({ shot, id, in: start, out }, i) => {
+    const shotFrames = out - start, abm = shot.audio_beat_map;
+    if (!abm) return;
+    const localFrame = (sec, path) => Math.min(shotFrames - 1, roundRationalFrames(decimalToRational(sec, path), fps, path));
+    (abm.tts_anchors ?? []).forEach((t, j) => {
+      events.push({
+        id: `ds_s${i}_tts_${j}_${normalizeEventToken(t.anchor_id)}`,
+        at: start + localFrame(t.at_sec, `/shots/${i}/audio_beat_map/tts_anchors/${j}/at_sec`),
+        data: { kind: 'tts_anchor', ...t, shot_id: id, original_shot_id: shot.shot_id },
+      });
+    });
+    (abm.symbolic_tts_anchors ?? []).forEach((t, j) => {
+      const at = t.frame !== undefined ? t.frame
+        : start + localFrame(t.target_offset_sec ?? 0, `/shots/${i}/audio_beat_map/symbolic_tts_anchors/${j}/target_offset_sec`);
+      events.push({
+        id: `ds_s${i}_stts_${j}_${normalizeEventToken(t.anchor_id)}`,
+        at,
+        // Canonical FilmIR shot_id：...t 在前，规范化 id 显式后赋值，源标识保留 source_shot_id，防原始 shot_id 覆写。
+        data: { kind: 'symbolic_tts_anchor', ...t, shot_id: id, original_shot_id: shot.shot_id, source_shot_id: t.shot_id ?? shot.shot_id },
+      });
+    });
+    const sfxList = abm.sfx_cue_ids ?? [];
+    sfxList.forEach((cueId, j) => {
+      const at = start + Math.min(shotFrames - 1, Math.floor((j * shotFrames) / sfxList.length));
+      events.push({
+        id: `ds_s${i}_sfx_${j}_${normalizeEventToken(cueId)}`,
+        at,
+        audio: { sfx: cueId, sync: 'onset' },
+        data: { kind: 'sfx_cue', shot_id: id, original_shot_id: shot.shot_id, cue_id: cueId },
+      });
+    });
+  });
+  return events;
+}
+
+function compilePreparedToFilmIR({ clean, options: opts, fps, fpsText, size, shots, totalFrames }) {
+  const slug = clean.film_id ?? (clean.project_title.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'directorspec-film');
   const docExt = {
     schema_version: clean.schema_version, project_title: clean.project_title,
-    aspect_ratio: clean.aspect_ratio, story_digest_sha256: clean.story_digest_sha256,
-    ...(clean.appendix_anchors !== undefined ? { appendix_anchors: clean.appendix_anchors } : {}),
+    aspect_ratio: clean.aspect_ratio, fps: fpsText, story_digest_sha256: clean.story_digest_sha256,
   };
-  const irShots = shots.map(({ shot, id, in: start, out, backend, refClass }) => {
-    const ext = { original_shot_id: shot.shot_id, render_tier: shot.render_tier, duration_sec: shot.duration_sec, ...(refClass !== undefined ? { ref_class: refClass } : {}) };
+  for (const key of DOC_OPTIONAL_EXT_KEYS) if (clean[key] !== undefined) docExt[key] = clean[key];
+  const irShots = shots.map(({ shot, id, in: start, out, renderTier, backend, refClass }) => {
+    const ext = { original_shot_id: shot.shot_id, film_ir_shot_id: id, render_tier: renderTier, duration_sec: shot.duration_sec, ...(refClass !== undefined ? { ref_class: refClass } : {}) };
+    for (const key of SHOT_OPTIONAL_EXT_KEYS) if (shot[key] !== undefined) ext[key] = shot[key];
     for (const group of DIRECTOR_EXTENSION_GROUPS) if (shot[group] !== undefined) ext[group] = shot[group];
     return {
       id, in: start, out, backend,
       module: shot.module ?? `shots/${id}.mjs`,
-      colorRef: shot.color_ref ?? (shot.render_tier === 'proxy_l1_animatic' ? 'srgb' : 'linear'),
+      colorRef: shot.color_ref ?? (renderTier === 'proxy_l1_animatic' ? 'srgb' : 'linear'),
       extensions: { [DIRECTOR_SPEC_EXTENSION_NS]: ext },
     };
   });
+  const events = buildFilmIrEvents(shots, fps);
   const plan = compileFilmIR({
     irVersion: '1.0', id: opts.id ?? slug, seed: opts.seed ?? 0,
     output: { size, fps: fpsText, frames: totalFrames }, shots: irShots,
+    ...(events.length ? { events } : {}),
     extensions: { [DIRECTOR_SPEC_EXTENSION_NS]: docExt },
   }, { backends: opts.backends ?? defaultDirectorBackends });
   plan.shots.forEach((s, i) => assertBackendAllowed(s.canonicalBackend, `/shots/${i}/backend`));
@@ -294,10 +423,10 @@ function compilePreparedToFilmIR({ clean, options: opts, fpsText, size, shots, t
 /** 校验 DirectorSpec v2 并返回深冻结的规范化副本（零输入变异、Fail-Closed）。 */
 export const validateDirectorSpec = (spec, options = {}) => prepareSpec(spec, options).clean;
 
-/** 确定性编译 DirectorSpec v2 -> 经 film-ir.mjs 真实校验的 FilmIR 计划（5 组导演字段落入 extensions）。 */
+/** 确定性编译 DirectorSpec v2 -> 经 film-ir.mjs 真实校验的 FilmIR 计划（5 组导演字段落入 extensions，音频锚点落入 events）。 */
 export const compileDirectorSpecToFilmIR = (spec, options = {}) => compilePreparedToFilmIR(prepareSpec(spec, options));
 
-/** 确定性编译 DirectorSpec v2 -> OTIO v0.18.1 兼容侧车（复用 otio-spine.mjs，保留帧区间、节拍/TTS 锚点与导演元数据）。 */
+/** 确定性编译 DirectorSpec v2 -> OTIO v0.18.1 兼容侧车（复用 otio-spine.mjs，保留帧区间、节拍/TTS/SFX 锚点与导演元数据）。 */
 export function compileDirectorSpecToOtio(spec, options = {}) {
   const prepared = prepareSpec(spec, options);
   const compiled = compilePreparedToFilmIR(prepared);
@@ -311,18 +440,26 @@ export function compileDirectorSpecToOtio(spec, options = {}) {
   const audioClips = [], trackMarkers = [];
   const videoClips = base.tracks.children[0].children.map((clip, i) => {
     const { shot, id, in: shotIn, out: shotOut } = prepared.shots[i];
-    const shotFrames = shotOut - shotIn, rawCues = [];
+    const shotFrames = shotOut - shotIn, rawCues = [], abm = shot.audio_beat_map;
     const quantizeLocal = (sec, path) => Math.min(shotFrames - 1, roundRationalFrames(decimalToRational(sec, path), prepared.fps, path));
-    (shot.audio_beat_map?.beats ?? []).forEach((beat, j) => {
+    (abm?.beats ?? []).forEach((beat, j) => {
       const local = quantizeLocal(beat.at_sec, `/shots/${i}/audio_beat_map/beats/${j}/at_sec`);
-      rawCues.push({ local, global: shotIn + local, name: `${id}:beat:${j}`, color: 'CYAN', payload: { cue_type: 'beat', shot_id: id, ...beat } });
+      rawCues.push({ local, global: shotIn + local, name: `${id}:beat:${j}`, color: 'CYAN', payload: { cue_type: 'beat', ...beat, shot_id: id } });
     });
-    (shot.audio_beat_map?.tts_anchors ?? []).forEach((tts, j) => {
+    (abm?.tts_anchors ?? []).forEach((tts, j) => {
       const local = quantizeLocal(tts.at_sec, `/shots/${i}/audio_beat_map/tts_anchors/${j}/at_sec`);
-      rawCues.push({ local, global: shotIn + local, name: `${id}:tts:${tts.anchor_id}`, color: 'GREEN', payload: { cue_type: 'tts_anchor', shot_id: id, ...tts } });
+      rawCues.push({ local, global: shotIn + local, name: `${id}:tts:${tts.anchor_id}`, color: 'GREEN', payload: { cue_type: 'tts_anchor', ...tts, shot_id: id } });
+    });
+    (abm?.symbolic_tts_anchors ?? []).forEach((tts, j) => {
+      const global = tts.frame !== undefined ? tts.frame : shotIn + quantizeLocal(tts.target_offset_sec ?? 0, `/shots/${i}/audio_beat_map/symbolic_tts_anchors/${j}/target_offset_sec`);
+      rawCues.push({ local: global - shotIn, global, name: `${id}:stts:${tts.anchor_id}`, color: 'GREEN', payload: { cue_type: 'symbolic_tts_anchor', ...tts, shot_id: id, source_shot_id: tts.shot_id ?? shot.shot_id } });
+    });
+    const sfxList = abm?.sfx_cue_ids ?? [];
+    sfxList.forEach((cueId, j) => {
+      const local = Math.min(shotFrames - 1, Math.floor((j * shotFrames) / sfxList.length));
+      rawCues.push({ local, global: shotIn + local, name: `${id}:sfx:${j}`, color: 'ORANGE', payload: { cue_type: 'sfx_cue', shot_id: id, cue_id: cueId } });
     });
     rawCues.sort((a, b) => a.local - b.local || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    // OTIO Clip.2 markers 与 source_range=[shotIn, shotOut) 同属媒体帧坐标系（遵循 otio-spine.mjs），marked_range 必须落在 [shotIn, shotOut) 内。
     const clipMarkers = rawCues.map(c => ({
       OTIO_SCHEMA: 'Marker.2', name: c.name, color: c.color, marked_range: tr(c.global, 1),
       metadata: { [DIRECTOR_SPEC_EXTENSION_NS]: c.payload },
@@ -331,7 +468,7 @@ export function compileDirectorSpecToOtio(spec, options = {}) {
     audioClips.push({
       OTIO_SCHEMA: 'Clip.2', name: `${id}:audio`, source_range: tr(shotIn, shotFrames),
       ...(clipMarkers.length ? { markers: clipMarkers } : {}),
-      metadata: { [DIRECTOR_SPEC_EXTENSION_NS]: { shot_id: id, ...(shot.audio_beat_map ? { audio_beat_map: shot.audio_beat_map } : {}) } },
+      metadata: { [DIRECTOR_SPEC_EXTENSION_NS]: { shot_id: id, ...(abm ? { audio_beat_map: abm } : {}) } },
     });
     return clipMarkers.length ? { ...clip, markers: clipMarkers } : clip;
   });
@@ -343,3 +480,5 @@ export function compileDirectorSpecToOtio(spec, options = {}) {
     tracks: { ...base.tracks, children: tracks },
   });
 }
+
+export const compileDirectorSpecToOTIO = compileDirectorSpecToOtio;
