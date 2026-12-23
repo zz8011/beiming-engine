@@ -19,7 +19,7 @@ import {
 
 const STORY_TEXT = 'A lone lantern boat drifts across a misty river before dawn.';
 const STORY_DIGEST = computeStoryDigest(STORY_TEXT);
-const EXPECTED_CASES = 28;
+const EXPECTED_CASES = 30;
 let directorSpecCasesVerified = 0;
 let posCasesVerified = 0;
 let negCasesVerified = 0;
@@ -805,6 +805,45 @@ verifiedTest('28. string appendix_anchors 与非空白校验兼容性及 narrati
     assert.equal(validateDirectorSpec(s).shots[0].narrative_intent, intent);
   }
 });
+
+verifiedTest('29. 正向回归（Codex R2 Fix-2）：symbolic_tts_anchors 大写 shot_id 归一到 s001/s002，source_shot_id 保留原始 S001/S002（FilmIR event 与 OTIO marker 同步一致）', () => {
+  const spec = scripterPr50Fixture();
+  const plan = compileDirectorSpecToFilmIR(spec);
+  assert.equal(plan.shots[0].id, 's001');
+  assert.equal(plan.shots[1].id, 's002');
+  const sttsEvents = plan.events.filter(e => e.data?.kind === 'symbolic_tts_anchor');
+  assert.equal(sttsEvents.length, 2);
+  const e0 = sttsEvents.find(e => e.frame === 0), e1 = sttsEvents.find(e => e.frame === 144);
+  assert.equal(e0.data.shot_id, 's001');
+  assert.equal(e0.data.source_shot_id, 'S001');
+  assert.equal(e1.data.shot_id, 's002');
+  assert.equal(e1.data.source_shot_id, 'S002');
+  const recompiled = compileFilmIR({
+    irVersion: plan.irVersion, id: plan.id, seed: plan.seed,
+    output: { size: [...plan.output.size], fps: plan.output.fps, frames: plan.output.frames, colorSpace: plan.output.colorSpace },
+    shots: plan.shots.map(({ deviceClass: _d, canonicalBackend: _c, ...rest }) => rest),
+    events: plan.events.map(({ frame: _f, sampleIndex: _s, ...ev }) => ev),
+    extensions: plan.extensions,
+  }, { backends: createDirectorSpecBackendRegistry() });
+  assert.equal(recompiled.lockHash, plan.lockHash);
+  const markers = compileDirectorSpecToOTIO(spec).tracks.children[1].markers;
+  const m0 = markers.find(m => m.name === 's001:stts:L001'), m1 = markers.find(m => m.name === 's002:stts:L001');
+  assert.equal(m0.metadata[DIRECTOR_SPEC_EXTENSION_NS].shot_id, 's001');
+  assert.equal(m0.metadata[DIRECTOR_SPEC_EXTENSION_NS].source_shot_id, 'S001');
+  assert.equal(m1.metadata[DIRECTOR_SPEC_EXTENSION_NS].shot_id, 's002');
+  assert.equal(m1.metadata[DIRECTOR_SPEC_EXTENSION_NS].source_shot_id, 'S002');
+});
+
+verifiedTest('30. 负测（Codex R2 Fix-2）：symbolic_tts_anchors 显式声明与所属镜头冲突的 shot_id 一律 Fail-Closed（INVALID_VALUE + 精确 JSON Pointer，validate 与 compile 双通道）', () => {
+  const conflict = scripterPr50Fixture();
+  conflict.shots[0].audio_beat_map.symbolic_tts_anchors[0].shot_id = 'S002';
+  expectCode(() => validateDirectorSpec(conflict), 'INVALID_VALUE', '/shots/0/audio_beat_map/symbolic_tts_anchors/0/shot_id');
+  expectCode(() => compileDirectorSpecToFilmIR(conflict), 'INVALID_VALUE', '/shots/0/audio_beat_map/symbolic_tts_anchors/0/shot_id');
+  const caseVariant = scripterPr50Fixture();
+  caseVariant.shots[1].audio_beat_map.symbolic_tts_anchors[0].shot_id = 's001';
+  expectCode(() => validateDirectorSpec(caseVariant), 'INVALID_VALUE', '/shots/1/audio_beat_map/symbolic_tts_anchors/0/shot_id');
+  expectCode(() => compileDirectorSpecToOTIO(caseVariant), 'INVALID_VALUE', '/shots/1/audio_beat_map/symbolic_tts_anchors/0/shot_id');
+}, 'neg');
 
 test(`验证样本分母守卫：director_spec_cases_verified >= 15（精确等于 ${EXPECTED_CASES}）`, () => {
   console.log(`director_spec_cases_verified=${directorSpecCasesVerified} pos_cases=${posCasesVerified} neg_cases=${negCasesVerified} scripter_parity_verified=${scripterParityVerified}`);

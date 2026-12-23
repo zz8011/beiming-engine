@@ -323,6 +323,13 @@ function prepareSpec(spec, rawOptions = {}) {
       if (t.target_offset_sec !== undefined && t.target_offset_sec > shot.duration_sec) {
         fail('DIRECTORSPEC_TTS_OUT_OF_RANGE', `${at}/audio_beat_map/symbolic_tts_anchors/${j}/target_offset_sec`, t.target_offset_sec, `<= ${shot.duration_sec}`);
       }
+      // Fail-Closed Conflict Rejection：anchor 显式声明 shot_id 时，规范化后必须与所属 shot 同标识，绝不静默改写或放行。
+      if (t.shot_id !== undefined) {
+        const anchorNorm = t.shot_id.toLowerCase();
+        if (unsafeKey(anchorNorm) || anchorNorm !== id) {
+          fail('INVALID_VALUE', `${at}/audio_beat_map/symbolic_tts_anchors/${j}/shot_id`, t.shot_id, `所属镜头 ${shot.shot_id} 的规范化标识（或省略 shot_id 字段）`);
+        }
+      }
     });
     shot.audio_beat_map?.bgm_energy_curve?.forEach((pt, j) => {
       if (pt.time_sec > shot.duration_sec) fail('DIRECTORSPEC_BEAT_OUT_OF_RANGE', `${at}/audio_beat_map/bgm_energy_curve/${j}/time_sec`, pt.time_sec, `<= ${shot.duration_sec}`);
@@ -357,7 +364,7 @@ function buildFilmIrEvents(shots, fps) {
       events.push({
         id: `ds_s${i}_tts_${j}_${normalizeEventToken(t.anchor_id)}`,
         at: start + localFrame(t.at_sec, `/shots/${i}/audio_beat_map/tts_anchors/${j}/at_sec`),
-        data: { kind: 'tts_anchor', shot_id: id, original_shot_id: shot.shot_id, ...t },
+        data: { kind: 'tts_anchor', ...t, shot_id: id, original_shot_id: shot.shot_id },
       });
     });
     (abm.symbolic_tts_anchors ?? []).forEach((t, j) => {
@@ -366,7 +373,8 @@ function buildFilmIrEvents(shots, fps) {
       events.push({
         id: `ds_s${i}_stts_${j}_${normalizeEventToken(t.anchor_id)}`,
         at,
-        data: { kind: 'symbolic_tts_anchor', shot_id: id, original_shot_id: shot.shot_id, ...t },
+        // Canonical FilmIR shot_id：...t 在前，规范化 id 显式后赋值，源标识保留 source_shot_id，防原始 shot_id 覆写。
+        data: { kind: 'symbolic_tts_anchor', ...t, shot_id: id, original_shot_id: shot.shot_id, source_shot_id: t.shot_id ?? shot.shot_id },
       });
     });
     const sfxList = abm.sfx_cue_ids ?? [];
@@ -436,15 +444,15 @@ export function compileDirectorSpecToOtio(spec, options = {}) {
     const quantizeLocal = (sec, path) => Math.min(shotFrames - 1, roundRationalFrames(decimalToRational(sec, path), prepared.fps, path));
     (abm?.beats ?? []).forEach((beat, j) => {
       const local = quantizeLocal(beat.at_sec, `/shots/${i}/audio_beat_map/beats/${j}/at_sec`);
-      rawCues.push({ local, global: shotIn + local, name: `${id}:beat:${j}`, color: 'CYAN', payload: { cue_type: 'beat', shot_id: id, ...beat } });
+      rawCues.push({ local, global: shotIn + local, name: `${id}:beat:${j}`, color: 'CYAN', payload: { cue_type: 'beat', ...beat, shot_id: id } });
     });
     (abm?.tts_anchors ?? []).forEach((tts, j) => {
       const local = quantizeLocal(tts.at_sec, `/shots/${i}/audio_beat_map/tts_anchors/${j}/at_sec`);
-      rawCues.push({ local, global: shotIn + local, name: `${id}:tts:${tts.anchor_id}`, color: 'GREEN', payload: { cue_type: 'tts_anchor', shot_id: id, ...tts } });
+      rawCues.push({ local, global: shotIn + local, name: `${id}:tts:${tts.anchor_id}`, color: 'GREEN', payload: { cue_type: 'tts_anchor', ...tts, shot_id: id } });
     });
     (abm?.symbolic_tts_anchors ?? []).forEach((tts, j) => {
       const global = tts.frame !== undefined ? tts.frame : shotIn + quantizeLocal(tts.target_offset_sec ?? 0, `/shots/${i}/audio_beat_map/symbolic_tts_anchors/${j}/target_offset_sec`);
-      rawCues.push({ local: global - shotIn, global, name: `${id}:stts:${tts.anchor_id}`, color: 'GREEN', payload: { cue_type: 'symbolic_tts_anchor', shot_id: id, ...tts } });
+      rawCues.push({ local: global - shotIn, global, name: `${id}:stts:${tts.anchor_id}`, color: 'GREEN', payload: { cue_type: 'symbolic_tts_anchor', ...tts, shot_id: id, source_shot_id: tts.shot_id ?? shot.shot_id } });
     });
     const sfxList = abm?.sfx_cue_ids ?? [];
     sfxList.forEach((cueId, j) => {

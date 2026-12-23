@@ -213,6 +213,75 @@ test('05. 8 轮并发 CLI 稳定性自压：输出哈希 100% 一致且零 .tmp 
   });
 });
 
+function assertConsistentTriple(outDir, candidates) {
+  const receipt = JSON.parse(readFileSync(path.join(outDir, 'ingest-receipt.json'), 'utf8'));
+  const filmIr = JSON.parse(readFileSync(path.join(outDir, 'film-ir.json'), 'utf8'));
+  const otio = JSON.parse(readFileSync(path.join(outDir, 'timeline.otio'), 'utf8'));
+  assert.equal(receipt.outputs.film_ir.sha256, sha256File(path.join(outDir, 'film-ir.json')), 'film-ir.json 哈希必须与 receipt 记录一致');
+  assert.equal(receipt.outputs.timeline_otio.sha256, sha256File(path.join(outDir, 'timeline.otio')), 'timeline.otio 哈希必须与 receipt 记录一致');
+  assert.equal(filmIr.id, receipt.film_id, 'film-ir.json id 必须等于 receipt film_id');
+  const title = filmIr.extensions?.['beiming.directorspec']?.project_title;
+  assert.equal(otio.metadata?.['beiming.directorspec']?.project_title, title, 'timeline.otio 标题必须与 film-ir.json 同属一份 spec');
+  const winner = candidates.find(c => c.film_id === receipt.film_id && c.title === title);
+  assert.ok(winner, `磁盘三件套必须 100% 属于同一份完整 spec（film_id=${receipt.film_id} title=${title}）`);
+  return { receipt, winner };
+}
+
+function assertZeroResidue(outDir) {
+  const names = readdirSync(outDir).sort();
+  assert.deepEqual(names, ['film-ir.json', 'ingest-receipt.json', 'timeline.otio'], `outDir 不得残留锁文件或临时文件: ${names.join(', ')}`);
+}
+
+function variantSpec(filmId, title) {
+  const spec = JSON.parse(JSON.stringify(scripterPr50Fixture()));
+  spec.film_id = filmId;
+  spec.project_title = title;
+  return spec;
+}
+
+test('07. 同 outDir 进程内并发（Codex R2 Fix-1）：8 个 ingestDirectorSpec 竞争写入，落盘三件套哈希 100% 属于同一份 spec 且零锁残留', async () => {
+  await withTempDir(async (dir) => {
+    const outDir = path.join(dir, 'shared-out');
+    const participants = Array.from({ length: 8 }, (_, i) => {
+      const filmId = `conc-inproc-film-${i}`;
+      return { spec: variantSpec(filmId, `InProc Title ${i}`), film_id: filmId, title: `InProc Title ${i}` };
+    });
+    const results = await Promise.all(participants.map(p => ingestDirectorSpec(p.spec, { outDir })));
+    assert.equal(new Set(results.map(r => r.receipt.film_id)).size, 8, '8 个并发调用必须全部成功且 film_id 各不相同');
+    const { receipt, winner } = assertConsistentTriple(outDir, participants);
+    const winnerResult = results.find(r => r.receipt.film_id === winner.film_id);
+    assert.deepEqual(receipt, winnerResult.receipt, '磁盘 receipt 必须与胜者进程内回执完全一致');
+    assert.deepEqual(JSON.parse(readFileSync(path.join(outDir, 'film-ir.json'), 'utf8')), winnerResult.filmIr, '磁盘 film-ir.json 必须与胜者进程内 FilmIR 完全一致');
+    assertZeroResidue(outDir);
+  });
+});
+
+test('08. 8 轮并发 CLI 稳定性自压（Codex R2 Fix-1）：每轮 4 个真实子进程竞争写入同一 outDir 的不同 spec，三件套零撕裂零锁残留', async () => {
+  const ROUNDS = 8, PER_ROUND = 4;
+  let cliSamples = 0;
+  await withTempDir(async (dir) => {
+    const outDir = path.join(dir, 'shared-out');
+    for (let round = 0; round < ROUNDS; round++) {
+      const candidates = [], procs = [];
+      for (let p = 0; p < PER_ROUND; p++) {
+        const filmId = `r${round}-film-${p}`;
+        const title = `Round ${round} Title ${p}`;
+        const specPath = path.join(dir, `spec-r${round}-${p}.json`);
+        writeFileSync(specPath, JSON.stringify(variantSpec(filmId, title)));
+        candidates.push({ film_id: filmId, title });
+        procs.push(runIngestCli(['--input', specPath, '--out-dir', outDir, '--json']));
+      }
+      const exits = await Promise.all(procs);
+      for (const [i, res] of exits.entries()) assert.equal(res.code, 0, `round ${round} proc ${i} stderr: ${res.stderr}`);
+      assertConsistentTriple(outDir, candidates);
+      assertZeroResidue(outDir);
+      cliSamples += PER_ROUND;
+    }
+    assert.equal(cliSamples, ROUNDS * PER_ROUND, '0 样本判 FAIL：必须跑满真实并发样本');
+    console.log(`concurrent_same_dir_rounds=${ROUNDS} participants_per_round=${PER_ROUND} cli_samples=${cliSamples} tears=0 lock_residue=0`);
+  });
+});
+
 test('06. MIT Clean-Room 洁净度门禁：director-spec-ingest.mjs 含 MIT SPDX 双行头且零商业/私仓/租户泄漏', () => {
   const ingestRaw = readFileSync(INGEST_CLI, 'utf8');
   const [line1, line2] = ingestRaw.split(/\r?\n/);

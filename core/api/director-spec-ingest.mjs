@@ -3,8 +3,11 @@
 // DirectorSpec v2 独立一键直吞 CLI 与 API：Fail-Closed 校验、编译 FilmIR / OTIO 并事务性原子落盘。
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
+import { open, stat, unlink } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { atomicWriteFile, atomicWriteJson } from '../foundation/atomic-fs.mjs';
 import {
@@ -17,6 +20,13 @@ import { CoreError, plainRecord } from '../kernel/errors.mjs';
 import { compileFilmIR } from '../kernel/film-ir.mjs';
 
 export const INGEST_RECEIPT_VERSION = 'beiming.directorspec.ingest_receipt.v1';
+
+// Cross-Process Output Directory Lock：outDir 内原子创建锁文件（open 'wx'），写入 PID/主机/时间戳元数据，
+// EEXIST 短退避重试至超时 fail-closed，mtime 超 LOCK_STALE_MS 判定 stale 强拆；释放先关 fd 再 unlink（Windows 退避 EPERM/EBUSY/EACCES）。
+const OUTDIR_LOCK_NAME = '.beiming-ingest.lock';
+const LOCK_TIMEOUT_MS = 30_000;
+const LOCK_STALE_MS = 30_000;
+const LOCK_RETRY_MIN_MS = 4, LOCK_RETRY_MAX_MS = 60;
 
 const sha256Hex = data => createHash('sha256').update(data).digest('hex');
 
@@ -82,6 +92,62 @@ function assertWritableOutDir(outDir) {
     mkdirSync(resolved, { recursive: true });
   }
   return resolved;
+}
+
+/** 原子创建 outDir 排他锁；返回持有中的句柄，调用方必须在 finally 走 releaseOutDirLock。 */
+async function acquireOutDirLock(dir) {
+  const lockPath = path.join(dir, OUTDIR_LOCK_NAME);
+  const meta = `${JSON.stringify({ pid: process.pid, hostname: hostname(), created_at: new Date().toISOString() })}\n`;
+  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  for (let attempt = 0; ; attempt++) {
+    let handle;
+    try {
+      handle = await open(lockPath, 'wx', 0o666);
+      await handle.writeFile(meta, 'utf8');
+      await handle.sync();
+      return { lockPath, handle };
+    } catch (err) {
+      try { await handle?.close(); } catch { /* 保留主错误 */ }
+      if (err?.code !== 'EEXIST') {
+        throw new CoreError({ code: 'DIRECTORSPEC_OUTDIR_LOCK_FAILED', path: '/outDir', received: err?.code ?? err?.message, expected: '可创建的目录排他锁文件', message: `输出目录锁创建失败: ${err?.message ?? err}` });
+      }
+      const remain = deadline - Date.now();
+      if (remain <= 0) {
+        throw new CoreError({ code: 'DIRECTORSPEC_OUTDIR_LOCK_TIMEOUT', path: '/outDir', received: OUTDIR_LOCK_NAME, expected: `其它写入者在 ${LOCK_TIMEOUT_MS}ms 内释放锁（或清理 stale 锁）`, message: '获取输出目录排他锁超时（另一进程长时间占用同一 outDir）' });
+      }
+      try {
+        const st = await stat(lockPath);
+        if (Date.now() - Number(st.mtimeMs) > LOCK_STALE_MS) { await unlink(lockPath); continue; } // stale 锁强拆后立即重试
+      } catch (staleErr) {
+        if (staleErr?.code === 'ENOENT') continue; // 锁恰被释放，立即重试
+      }
+      const backoff = Math.min(LOCK_RETRY_MIN_MS * 2 ** attempt + Math.floor(Math.random() * LOCK_RETRY_MIN_MS), LOCK_RETRY_MAX_MS, Math.max(remain, 1));
+      await sleep(Math.max(1, backoff));
+    }
+  }
+}
+
+/** 无条件释放锁：先关 fd 再删锁文件，Windows 句柄释放滞后按 EPERM/EBUSY/EACCES 退避重试，确保零残留锁文件。 */
+async function releaseOutDirLock(lock) {
+  try { await lock.handle.close(); } catch { /* 释放尽力而为；极端残留由 stale 检测兜底 */ }
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try { await unlink(lock.lockPath); return; } catch (err) {
+      if (err?.code === 'ENOENT') return;
+      if (!['EPERM', 'EBUSY', 'EACCES'].includes(err?.code) || attempt === 5) return;
+      await sleep(5 * (attempt + 1));
+    }
+  }
+}
+
+/** 以 outDir 目录级排他锁保护整个 backup -> stage/write -> receipt -> rollback 事务（跨进程/协程安全）。 */
+async function withOutDirLock(outDir, fn) {
+  const dir = assertWritableOutDir(outDir);
+  const lock = await acquireOutDirLock(dir);
+  try {
+    return await fn(dir);
+  } finally {
+    await releaseOutDirLock(lock);
+  }
 }
 
 // 预检全部目标文件并备份已有内容；任意步骤失败时恢复被覆盖文件并删除新建文件，保证输出三件套整体原子。
@@ -166,11 +232,11 @@ export async function ingestDirectorSpec(inputSpecOrPath, options = {}) {
   };
   let resolvedOutDir = null;
   if (outDir !== undefined) {
-    resolvedOutDir = await writeOutputsAtomic(outDir, [
+    resolvedOutDir = await withOutDirLock(outDir, (dir) => writeOutputsAtomic(dir, [
       ['film-ir.json', filmIrPayload],
       ['timeline.otio', otio],
       ['ingest-receipt.json', receipt],
-    ]);
+    ]));
   }
   return { ok: true, outDir: resolvedOutDir, receipt, filmIr: filmIrPayload, otio };
 }
