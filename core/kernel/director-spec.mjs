@@ -355,7 +355,7 @@ function buildFilmIrEvents(shots, fps) {
     const localFrame = (sec, path) => Math.min(shotFrames - 1, roundRationalFrames(decimalToRational(sec, path), fps, path));
     (abm.tts_anchors ?? []).forEach((t, j) => {
       events.push({
-        id: `${id}_tts_${j}_${normalizeEventToken(t.anchor_id)}`,
+        id: `ds_s${i}_tts_${j}_${normalizeEventToken(t.anchor_id)}`,
         at: start + localFrame(t.at_sec, `/shots/${i}/audio_beat_map/tts_anchors/${j}/at_sec`),
         data: { kind: 'tts_anchor', shot_id: id, original_shot_id: shot.shot_id, ...t },
       });
@@ -364,7 +364,7 @@ function buildFilmIrEvents(shots, fps) {
       const at = t.frame !== undefined ? t.frame
         : start + localFrame(t.target_offset_sec ?? 0, `/shots/${i}/audio_beat_map/symbolic_tts_anchors/${j}/target_offset_sec`);
       events.push({
-        id: `${id}_stts_${j}_${normalizeEventToken(t.anchor_id)}`,
+        id: `ds_s${i}_stts_${j}_${normalizeEventToken(t.anchor_id)}`,
         at,
         data: { kind: 'symbolic_tts_anchor', shot_id: id, original_shot_id: shot.shot_id, ...t },
       });
@@ -373,7 +373,7 @@ function buildFilmIrEvents(shots, fps) {
     sfxList.forEach((cueId, j) => {
       const at = start + Math.min(shotFrames - 1, Math.floor((j * shotFrames) / sfxList.length));
       events.push({
-        id: `${id}_sfx_${j}_${normalizeEventToken(cueId)}`,
+        id: `ds_s${i}_sfx_${j}_${normalizeEventToken(cueId)}`,
         at,
         audio: { sfx: cueId, sync: 'onset' },
         data: { kind: 'sfx_cue', shot_id: id, original_shot_id: shot.shot_id, cue_id: cueId },

@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
-// DirectorSpec v2 独立一键直吞 CLI 与 API：Fail-Closed 校验、编译 FilmIR / OTIO 并原子落盘。
+// DirectorSpec v2 独立一键直吞 CLI 与 API：Fail-Closed 校验、编译 FilmIR / OTIO 并事务性原子落盘。
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
-import { atomicWriteJson } from '../foundation/atomic-fs.mjs';
+import { atomicWriteFile, atomicWriteJson } from '../foundation/atomic-fs.mjs';
 import {
   compileDirectorSpecToFilmIR,
   compileDirectorSpecToOtio,
   createDirectorSpecBackendRegistry,
   validateDirectorSpec,
-} from './director-spec.mjs';
-import { CoreError, plainRecord } from './errors.mjs';
-import { compileFilmIR } from './film-ir.mjs';
+} from '../kernel/director-spec.mjs';
+import { CoreError, plainRecord } from '../kernel/errors.mjs';
+import { compileFilmIR } from '../kernel/film-ir.mjs';
 
 export const INGEST_RECEIPT_VERSION = 'beiming.directorspec.ingest_receipt.v1';
 
@@ -84,19 +84,38 @@ function assertWritableOutDir(outDir) {
   return resolved;
 }
 
+// 预检全部目标文件并备份已有内容；任意步骤失败时恢复被覆盖文件并删除新建文件，保证输出三件套整体原子。
 async function writeOutputsAtomic(outDir, entries) {
   const dir = assertWritableOutDir(outDir);
-  const created = [];
+  const backups = new Map();
+  for (const [name] of entries) {
+    const target = path.join(dir, name);
+    let st;
+    try { st = lstatSync(target); } catch (err) {
+      if (err?.code === 'ENOENT') continue;
+      throw err;
+    }
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new CoreError({ code: 'INVALID_ARGUMENT', path: `/outDir/${name}`, received: name, expected: '可覆盖的普通文件或不存在（禁止目录/符号链接）', message: `输出目标已存在且不是普通文件 (EISDIR): ${name}` });
+    }
+    backups.set(target, { data: readFileSync(target), mode: st.mode & 0o777 });
+  }
+  const created = [], overwritten = [];
   try {
     for (const [name, payload] of entries) {
       const target = path.join(dir, name);
-      const existed = existsSync(target);
+      const isExisting = backups.has(target);
       await atomicWriteJson(target, payload, { mkdir: false });
-      if (!existed) created.push(target);
+      if (isExisting) overwritten.push(target);
+      else created.push(target);
     }
   } catch (cause) {
+    for (const target of overwritten.reverse()) {
+      const backup = backups.get(target);
+      try { await atomicWriteFile(target, backup.data, { mode: backup.mode, mkdir: false }); } catch { /* 保留主错误 */ }
+    }
     for (const file of created) {
-      try { unlinkSync(file); } catch { /* 忽略回滚清理错误，主错误优先抛出 */ }
+      try { unlinkSync(file); } catch { /* 保留主错误 */ }
     }
     throw cause;
   }

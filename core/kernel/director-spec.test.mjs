@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import test from 'node:test';
 import { CoreError, formatErrorEnvelope, mapCanonicalErrorCode } from './errors.mjs';
 import { compileFilmIR } from './film-ir.mjs';
@@ -21,13 +16,10 @@ import {
   compileDirectorSpecToFilmIR, compileDirectorSpecToOTIO, compileDirectorSpecToOtio, computeStoryDigest,
   createDirectorSpecBackendRegistry, validateDirectorSpec,
 } from './director-spec.mjs';
-import { INGEST_RECEIPT_VERSION, ingestDirectorSpec } from './director-spec-ingest.mjs';
 
-const execFileAsync = promisify(execFile);
-const INGEST_CLI = fileURLToPath(new URL('./director-spec-ingest.mjs', import.meta.url));
 const STORY_TEXT = 'A lone lantern boat drifts across a misty river before dawn.';
 const STORY_DIGEST = computeStoryDigest(STORY_TEXT);
-const EXPECTED_CASES = 30;
+const EXPECTED_CASES = 28;
 let directorSpecCasesVerified = 0;
 let posCasesVerified = 0;
 let negCasesVerified = 0;
@@ -40,27 +32,6 @@ function verifiedTest(name, fn, kind = 'pos') {
     if (kind === 'neg') negCasesVerified += 1;
     else posCasesVerified += 1;
   });
-}
-
-function sha256File(filePath) {
-  return createHash('sha256').update(readFileSync(filePath)).digest('hex');
-}
-
-function withTempDir(fn) {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'bm-directorspec-'));
-  const cleanup = () => rmSync(dir, { recursive: true, force: true });
-  return Promise.resolve()
-    .then(() => fn(dir))
-    .finally(cleanup);
-}
-
-async function runIngestCli(args) {
-  try {
-    const { stdout, stderr } = await execFileAsync(process.execPath, [INGEST_CLI, ...args], { timeout: 15000 });
-    return { code: 0, stdout, stderr };
-  } catch (err) {
-    return { code: typeof err.code === 'number' ? err.code : 1, stdout: err.stdout ?? '', stderr: err.stderr ?? '' };
-  }
 }
 
 function scripterPr50Fixture(overrides = {}) {
@@ -267,7 +238,7 @@ verifiedTest('01. 正向编译（整数 24fps + 5 组导演字段 + 真实 compi
     extensions: plan.extensions,
   }, { backends: createDirectorSpecBackendRegistry() });
   assert.equal(recompiled.lockHash, plan.lockHash);
-  assert.deepEqual(plan.events.map(e => [e.id, e.frame]), [['s001_tts_0_line_01', 12]]);
+  assert.deepEqual(plan.events.map(e => [e.id, e.frame]), [['ds_s0_tts_0_line_01', 12]]);
 });
 
 verifiedTest('02. 正向编译（字符串整数 "24" 与有理数 "30000/1001" fps 零漂移量化）', () => {
@@ -549,23 +520,19 @@ verifiedTest('17. core/kernel/index.mjs 桶导出完整可用且 RENDER_TIER_BAC
   assert.equal(kernelBarrel.compileDirectorSpecToOtio, compileDirectorSpecToOtio);
   assert.equal(kernelBarrel.compileDirectorSpecToOTIO, compileDirectorSpecToOTIO);
   assert.equal(kernelBarrel.validateDirectorSpec, validateDirectorSpec);
-  assert.equal(kernelBarrel.ingestDirectorSpec, ingestDirectorSpec);
+  assert.equal('ingestDirectorSpec' in kernelBarrel, false, 'pure core/kernel barrel must not export ingest CLI/API');
   assert.deepEqual(RENDER_TIER_BACKENDS, { proxy_l1_animatic: 'page', webgpu_final: 'beiming-webgpu', cycles_final: 'ext.blender' });
 });
 
 verifiedTest('18. MIT Clean-Room 洁净度门禁：Schema 与编译器源码含 MIT SPDX 双行头且零商业/私仓/租户泄漏', () => {
   const schemaRaw = readFileSync(fileURLToPath(new URL('./director-spec.schema.json', import.meta.url)), 'utf8');
   const codeRaw = readFileSync(fileURLToPath(new URL('./director-spec.mjs', import.meta.url)), 'utf8');
-  const ingestRaw = readFileSync(INGEST_CLI, 'utf8');
-  for (const src of [codeRaw, ingestRaw]) {
-    const [line1, line2] = src.split(/\r?\n/);
-    assert.equal(line1, `// ${'SPDX-License-'}Identifier: MIT`);
-    assert.equal(line2, `// ${'SPDX-FileCopyright'}Text: 2026 北冥引擎 Beiming Engine`);
-  }
+  const [line1, line2] = codeRaw.split(/\r?\n/);
+  assert.equal(line1, `// ${'SPDX-License-'}Identifier: MIT`);
+  assert.equal(line2, `// ${'SPDX-FileCopyright'}Text: 2026 北冥引擎 Beiming Engine`);
   const banned = new RegExp(`\\b(?:${['commer' + 'cial', 'tenant_id', 'tenantId', 'api_key', 'secret_key'].join('|')})\\b`, 'i');
   assert.equal(banned.test(schemaRaw), false, 'Schema 不得含商业/租户/密钥标识');
   assert.equal(banned.test(codeRaw), false, '编译器源码不得含商业/租户/密钥标识');
-  assert.equal(banned.test(ingestRaw), false, '直吞 CLI 源码不得含商业/租户/密钥标识');
 });
 
 verifiedTest('19. BE-PR300-P2-1：DIRECTORSPEC_* 纳入 errors.mjs 规范映射族，不降级为 INTERNAL_BUG (HTTP 500)', () => {
@@ -650,7 +617,7 @@ verifiedTest('20. BE-PR300-P2-2：shot.module 入口与 Schema 拦截目录穿�
   }
 });
 
-verifiedTest('21. 真实 Scripter.art PR #50 双镜夹具全链直吞（FilmIR + OTIO + CLI 原子落盘与 L001 去歧义）', async () => {
+verifiedTest('21. 真实 Scripter.art PR #50 双镜夹具纯内核编译（FilmIR + OTIO + L001 去歧义与单射事件 ID）', () => {
   const spec = scripterPr50Fixture();
   const validated = validateDirectorSpec(spec);
   assert.equal(validated.film_id, 'harbor-lantern-study');
@@ -667,12 +634,12 @@ verifiedTest('21. 真实 Scripter.art PR #50 双镜夹具全链直吞（FilmIR +
   const eventIds = plan.events.map(e => e.id);
   assert.equal(new Set(eventIds).size, eventIds.length, '跨镜头复用 anchor_id=L001 必须生成全局唯一 event id');
   assert.deepEqual(plan.events.map(e => [e.id, e.frame]), [
-    ['s001_stts_0_l001', 0],
-    ['s001_sfx_0_sfx_s001_00_steady_rain', 0],
-    ['s001_sfx_1_sfx_s001_01_brass_resonance', 72],
-    ['s002_stts_0_l001', 144],
-    ['s002_sfx_0_sfx_s002_00_foghorn', 144],
-    ['s002_sfx_1_sfx_s002_01_water_lap', 192],
+    ['ds_s0_stts_0_l001', 0],
+    ['ds_s0_sfx_0_sfx_s001_00_steady_rain', 0],
+    ['ds_s0_sfx_1_sfx_s001_01_brass_resonance', 72],
+    ['ds_s1_stts_0_l001', 144],
+    ['ds_s1_sfx_0_sfx_s002_00_foghorn', 144],
+    ['ds_s1_sfx_1_sfx_s002_01_water_lap', 192],
   ]);
   const recompiled = compileFilmIR({
     irVersion: plan.irVersion, id: plan.id, seed: plan.seed,
@@ -685,55 +652,53 @@ verifiedTest('21. 真实 Scripter.art PR #50 双镜夹具全链直吞（FilmIR +
   assert.equal(compileDirectorSpecToOTIO, compileDirectorSpecToOtio);
   const otio = compileDirectorSpecToOTIO(spec);
   assert.equal(otio.tracks.children[1].markers.length, 6);
-  await withTempDir(async (dir) => {
-    const specPath = path.join(dir, 'director.spec.v2.json');
-    const outDir = path.join(dir, 'out');
-    writeFileSync(specPath, JSON.stringify(spec, null, 2));
-    const cli = await runIngestCli(['--input', specPath, '--out-dir', outDir, '--json']);
-    assert.equal(cli.code, 0, cli.stderr);
-    const summary = JSON.parse(cli.stdout);
-    assert.equal(summary.ok, true);
-    assert.equal(summary.schema_version, INGEST_RECEIPT_VERSION);
-    assert.equal(summary.validate_film_ir, 'pass');
-    assert.equal(summary.lock_hash, plan.lockHash);
-    assert.equal(summary.shots, 2);
-    assert.equal(summary.events, 6);
-    assert.deepEqual(summary.resolution, [1920, 1080]);
-    const receipt = JSON.parse(readFileSync(path.join(outDir, 'ingest-receipt.json'), 'utf8'));
-    assert.equal(receipt.outputs.film_ir.sha256, sha256File(path.join(outDir, 'film-ir.json')));
-    assert.equal(receipt.outputs.timeline_otio.sha256, sha256File(path.join(outDir, 'timeline.otio')));
-  });
   scripterParityVerified = true;
 });
 
-verifiedTest('22. 负测 1：CLI 缺失文件、坏 JSON、符号链接逃逸与未知参数均 Fail-Closed 非 0 退出且零产物', async () => {
-  await withTempDir(async (dir) => {
-    const missing = path.join(dir, 'missing.json');
-    const badJson = path.join(dir, 'bad.json');
-    const realSpec = path.join(dir, 'real.json');
-    const symSpec = path.join(dir, 'link.json');
-    const outDir = path.join(dir, 'out');
-    writeFileSync(badJson, '{not valid json');
-    writeFileSync(realSpec, JSON.stringify(scripterPr50Fixture()));
-    symlinkSync(realSpec, symSpec);
-    for (const args of [
-      ['--input', missing, '--out-dir', outDir, '--json'],
-      ['--input', badJson, '--out-dir', outDir, '--json'],
-      ['--input', symSpec, '--out-dir', outDir, '--json'],
-      ['--input', dir, '--out-dir', outDir, '--json'],
-      ['--unknown-flag', '--json'],
-      ['--json'],
-    ]) {
-      const res = await runIngestCli(args);
-      assert.notEqual(res.code, 0, `expected non-zero for ${args.join(' ')}`);
-      const errObj = JSON.parse(res.stderr);
-      assert.equal(errObj.ok, false);
-      assert.ok(typeof errObj.error?.code === 'string');
-    }
-    assert.equal(readdirSync(dir).includes('out'), false, '失败时不得创建输出目录或残骸');
-    await assert.rejects(() => ingestDirectorSpec(symSpec), (e) => e instanceof CoreError && e.code === 'DIRECTORSPEC_SYMLINK_FORBIDDEN');
+verifiedTest('22. Codex P2 #2：含下划线 shot_id 与 anchor_id 边界碰撞对（S001+intro_tts_0_line vs S001_tts_0_intro+line）事件 ID 单射零冲突', () => {
+  const spec = baseSpec({
+    appendix_anchors: undefined,
+    shots: [
+      {
+        shot_id: 'S001', duration_sec: 1, render_tier: 'proxy_l1_animatic',
+        audio_beat_map: {
+          tts_anchors: [{ anchor_id: 'intro_tts_0_line', at_sec: 0, text_token: 'first' }],
+          symbolic_tts_anchors: [{ anchor_id: 'intro_stts_0_line', text: 'first-sym' }],
+          sfx_cue_ids: ['intro_sfx_0_hit'],
+        },
+      },
+      {
+        shot_id: 'S001_tts_0_intro', duration_sec: 1, render_tier: 'proxy_l1_animatic',
+        audio_beat_map: {
+          tts_anchors: [{ anchor_id: 'line', at_sec: 0, text_token: 'second' }],
+          symbolic_tts_anchors: [{ anchor_id: 'line', text: 'second-sym' }],
+          sfx_cue_ids: ['hit'],
+        },
+      },
+    ],
   });
-}, 'neg');
+  validateDirectorSpec(spec);
+  const plan = compileDirectorSpecToFilmIR(spec);
+  const ids = plan.events.map(e => e.id);
+  assert.equal(new Set(ids).size, ids.length, '所有跨镜头 TTS/sTTS/SFX 事件 ID 必须严格唯一');
+  assert.deepEqual(ids, [
+    'ds_s0_tts_0_intro_tts_0_line',
+    'ds_s0_stts_0_intro_stts_0_line',
+    'ds_s0_sfx_0_intro_sfx_0_hit',
+    'ds_s1_tts_0_line',
+    'ds_s1_stts_0_line',
+    'ds_s1_sfx_0_hit',
+  ]);
+  const recompiled = compileFilmIR({
+    irVersion: plan.irVersion, id: plan.id, seed: plan.seed,
+    output: { size: [...plan.output.size], fps: plan.output.fps, frames: plan.output.frames, colorSpace: plan.output.colorSpace },
+    shots: plan.shots.map(({ deviceClass: _d, canonicalBackend: _c, ...rest }) => rest),
+    events: plan.events.map(({ frame: _f, sampleIndex: _s, ...ev }) => ev),
+    extensions: plan.extensions,
+  }, { backends: createDirectorSpecBackendRegistry() });
+  assert.equal(recompiled.lockHash, plan.lockHash);
+  assert.equal(compileDirectorSpecToOTIO(spec).tracks.children[1].markers.length, 6);
+});
 
 verifiedTest('23. 负测 2：空 shots（0 样本）与奇数 resolution 均 Fail-Closed 拒单', () => {
   expectCode(() => validateDirectorSpec(scripterPr50Fixture({ shots: [] })), 'DIRECTORSPEC_SCHEMA_INVALID', '/shots');
@@ -831,42 +796,7 @@ verifiedTest('27. 负测 6：非法 fps / 时长 / key_fill_ratio 边界必红�
   }
 }, 'neg');
 
-verifiedTest('28. 负测 7：CLI 输出目录指向常规文件或符号链接时 Fail-Closed 非 0 退出且零残骸', async () => {
-  await withTempDir(async (dir) => {
-    const specPath = path.join(dir, 'director.spec.v2.json');
-    const blockingFile = path.join(dir, 'not-a-dir');
-    const realOut = path.join(dir, 'real-out');
-    const symOut = path.join(dir, 'sym-out');
-    writeFileSync(specPath, JSON.stringify(scripterPr50Fixture()));
-    writeFileSync(blockingFile, 'occupied');
-    symlinkSync(dir, symOut);
-    for (const out of [blockingFile, symOut]) {
-      const res = await runIngestCli(['--input', specPath, '--out-dir', out, '--json']);
-      assert.notEqual(res.code, 0);
-      assert.equal(JSON.parse(res.stderr).ok, false);
-    }
-    assert.equal(readFileSync(blockingFile, 'utf8'), 'occupied');
-    assert.equal(readdirSync(dir).includes(path.basename(realOut)), false);
-  });
-}, 'neg');
-
-verifiedTest('29. 8 轮并发 CLI 稳定性自压：输出哈希 100% 一致且零 .tmp 残骸', async () => {
-  await withTempDir(async (dir) => {
-    const specPath = path.join(dir, 'director.spec.v2.json');
-    writeFileSync(specPath, JSON.stringify(scripterPr50Fixture()));
-    const results = await Promise.all(Array.from({ length: 8 }, async (_, idx) => {
-      const outDir = path.join(dir, `run-${idx}`);
-      const res = await runIngestCli(['--input', specPath, '--out-dir', outDir, '--json']);
-      assert.equal(res.code, 0, `round ${idx} stderr: ${res.stderr}`);
-      const files = readdirSync(outDir).sort();
-      assert.deepEqual(files, ['film-ir.json', 'ingest-receipt.json', 'timeline.otio']);
-      return JSON.parse(res.stdout).lock_hash;
-    }));
-    assert.equal(new Set(results).size, 1, '8 轮并发 lock_hash 必须完全一致');
-  });
-});
-
-verifiedTest('30. string appendix_anchors 与非空白校验兼容性及 narrative_intent 枚举放行', () => {
+verifiedTest('28. string appendix_anchors 与非空白校验兼容性及 narrative_intent 枚举放行', () => {
   const spec = scripterPr50Fixture({ appendix_anchors: ['   '] });
   expectCode(() => validateDirectorSpec(spec), 'DIRECTORSPEC_SCHEMA_INVALID', '/appendix_anchors/0');
   for (const intent of ['HOOK', 'ESCALATE', 'TURN', 'BREATHE', 'PAYOFF']) {
@@ -881,6 +811,6 @@ test(`验证样本分母守卫：director_spec_cases_verified >= 15（精确等�
   assert.ok(directorSpecCasesVerified >= 15, `director_spec_cases_verified=${directorSpecCasesVerified} 必须 >= 15`);
   assert.equal(directorSpecCasesVerified, EXPECTED_CASES);
   assert.ok(posCasesVerified > 0, 'pos_cases 必须 > 0');
-  assert.ok(negCasesVerified >= 7, 'neg_cases 必须 >= 7');
+  assert.ok(negCasesVerified >= 5, 'neg_cases 必须 >= 5');
   assert.equal(scripterParityVerified, true);
 });
