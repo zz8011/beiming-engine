@@ -4,7 +4,8 @@
 // SPDX-License-Identifier: MIT
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { isAbsolute } from 'node:path';
 import { compileFilmIR } from '../../core/kernel/film-ir.mjs';
 
@@ -70,7 +71,8 @@ export async function renderFullFilm({ filmIR, backend, outDir, signal } = {}) {
     throw new FullFilmError('filmir.invalid', `FilmIR 编译失败：${e.message}`, { cause: e });
   }
   if (existsSync(outDir)) throw new FullFilmError('output.exists', 'outDir 已存在，拒绝覆盖');
-  const staged = `${outDir}.staged`;
+  // staging 用 mkdtemp 唯一目录：绝复用外部已存在的 ${outDir}.staged（防脏文件混入或误删别人的暂存）
+  const staged = await mkdtemp(join(dirname(outDir), '.fullfilm-staged-'));
   const frameDir = `${staged}/frames`;
   try {
     await mkdir(frameDir, { recursive: true });
@@ -92,7 +94,10 @@ export async function renderFullFilm({ filmIR, backend, outDir, signal } = {}) {
           frames.push({ frame: f, file, sha256: `sha256:${sha256(text)}` });
         }
       } finally {
-        await session.close?.().catch(() => {});
+        // close 是可选契约：只在它是函数时收尾，同步/异步抛错一律吞掉不掩盖主渲染异常
+        if (typeof session.close === 'function') {
+          await Promise.resolve().then(() => session.close()).catch(() => {});
+        }
       }
       shots.push({ id: shot.id ?? null, in: shot.in, out: shot.out, frames });
     }

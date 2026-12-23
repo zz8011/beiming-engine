@@ -235,7 +235,7 @@ export function splitEngine(files) {
 // shards.test.mjs 用这份耗时核平衡，出现没登记的目录会红：挪目录、记下耗时后再改这里。
 export const BEIMING_PARTS = Object.freeze(['a', 'b', 'c']);
 export const BEIMING_QA_WEIGHT = 50.3;
-export const BEIMING_WEIGHT = { cards: 75.0, calib: 6.0, observe: 124.8, comp: 13.4, kernel: 7.9, verify: 4.7, infer: 0.4, sources: 72.0, jobs: 67.1, host: 3.9 };
+export const BEIMING_WEIGHT = { cards: 75.0, calib: 6.0, observe: 124.8, comp: 13.4, kernel: 7.9, verify: 4.7, infer: 0.4, sources: 72.0, jobs: 67.1, host: 3.9, beiming: 2.5 };
 export const BEIMING_SPLIT = Object.freeze({
   a: ['cards', 'calib'],
   b: ['observe', 'comp', 'kernel', 'verify', 'infer'],

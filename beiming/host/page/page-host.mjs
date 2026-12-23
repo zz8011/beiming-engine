@@ -36,11 +36,8 @@ export async function launchPageHost(pageHost, opts = {}) {
   } catch (e) {
     throw new PageHostError('pagehost.launch-failed', `pageHost.launch 失败：${e?.message ?? e}`, { cause: e });
   }
-  if (!plainObject(browser) && typeof browser !== 'object') {
-    throw new PageHostError('pagehost.invalid', 'pageHost.launch 必须交回浏览器句柄');
-  }
-  if (typeof browser.newPage !== 'function' || typeof browser.close !== 'function') {
-    throw new PageHostError('pagehost.invalid', 'pageHost.launch 交回的句柄必须带 newPage 与 close');
+  if (!plainObject(browser) || typeof browser.newPage !== 'function' || typeof browser.close !== 'function') {
+    throw new PageHostError('pagehost.invalid', 'pageHost.launch 必须交回带 newPage 与 close 的 plain-object 句柄');
   }
   return browser;
 }

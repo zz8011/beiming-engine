@@ -1,11 +1,13 @@
 // V3-C5 v2.2.0 公开契约验收：纯 npm 整片渲染入口 + 可注入 beiming-page 宿主适配器 + npm pack 隔离验证。
-// 正样本分母 4：① tarball 隔离内经公开入口跑通整片闭环；② 多镜 FilmIR 确定性 manifest/帧；③ pageHost 注入真实被调用；④ 默认无 pageHost 回退不炸。
-// 负样本分母 7：非法 pageHost×4、缺镜头、路径穿越、损坏 IR、中途取消（含残留校验）。
+// 正样本分母 6：① tarball 隔离内经公开入口跑通整片闭环；② 多镜 FilmIR 确定性 manifest/帧；③ pageHost 注入真实被调用；
+//              ④ 默认无 pageHost 回退不炸；⑤ 省略 close 的合法 session 完整产出 manifest；⑥ npm pack 隔离解压子进程实跑。
+// 负样本分母 11：非法 pageHost×7、缺镜头×2、路径穿越、相对路径、损坏 IR、中途取消（含残留校验）、
+//              预存在 .staged 脏目录不被混入/误删、launchPageHost 返回 null/数组句柄、backend 契约×3。
 // SPDX-License-Identifier: MIT
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -13,9 +15,18 @@ import { fileURLToPath } from 'node:url';
 import { renderFullFilm, validateRenderBackendAdapter, FullFilmError } from '../../beiming/api/fullfilm.mjs';
 import { validatePageHost, launchPageHost, PageHostError } from '../../beiming/host/page/page-host.mjs';
 import { startSource } from '../../beiming/host/page/host.mjs';
+import { resolveNpmCliJs } from '../../tools/smoke-packed-packages.mjs';
 
 const REPO = resolve(fileURLToPath(new URL('.', import.meta.url)), '..', '..');
 const tmp = () => mkdtemp(join(tmpdir(), 'v220-fullfilm-'));
+// 跨平台 npm 调用：CVE-2024-27980 下不直接 exec npm/npm.cmd，统一 process.execPath 跑 npm-cli.js
+const npmCli = resolveNpmCliJs();
+const runNpm = (args, opts = {}) => {
+  if (!npmCli) throw new Error('解析不到 npm-cli.js，无法执行 npm pack 校验');
+  return execFileSync(process.execPath, [npmCli, ...args], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, ...opts });
+};
+// 渲染自己创建的唯一暂存目录残留（mkdtemp 前缀 .fullfilm-staged-）
+const leftoverStagings = async (dir) => (await readdir(dir)).filter((n) => n.startsWith('.fullfilm-staged-'));
 
 const twoShotIr = {
   irVersion: '1.0', id: 'v220-accept', seed: 7,
@@ -49,10 +60,13 @@ test('负：非法 pageHost（空对象/非对象/缺 launch/launch 非函数/�
   assert.equal(bads.length, 7);
 });
 
-test('负：pageHost.launch 同步/异步抛错包成 pagehost.launch-failed', async () => {
+test('负：pageHost.launch 同步/异步抛错包成 pagehost.launch-failed；返回 null/非 plain-object 句柄统一 pagehost.invalid', async () => {
   await assert.rejects(() => launchPageHost({ launch: () => { throw new Error('sync boom'); } }), (e) => e.code === 'pagehost.launch-failed');
   await assert.rejects(() => launchPageHost({ launch: async () => { throw new Error('async boom'); } }), (e) => e.code === 'pagehost.launch-failed');
   await assert.rejects(() => launchPageHost({ launch: async () => ({}) }), (e) => e.code === 'pagehost.invalid');
+  await assert.rejects(() => launchPageHost({ launch: async () => null }), (e) => e.code === 'pagehost.invalid');
+  const arrayHandle = [{ newPage() {}, close() {} }];
+  await assert.rejects(() => launchPageHost({ launch: async () => arrayHandle }), (e) => e.code === 'pagehost.invalid');
 });
 
 test('负：startSource 收到非法 pageHost 在副作用前拒绝', async () => {
@@ -96,7 +110,7 @@ test('负：缺镜头/空镜头/损坏 IR/路径穿越/相对路径 fail-closed'
   await assert.rejects(() => renderFullFilm({ filmIR: twoShotIr, backend, outDir: `${dir}${dir.startsWith('/') ? '/' : ''}sub/../escape` }), (e) => e.code === 'output.invalid');
   await assert.rejects(() => renderFullFilm({ filmIR: twoShotIr, backend, outDir: 'relative/out' }), (e) => e.code === 'output.invalid');
   assert.ok(!existsSync(join(dir, 'escape')), '失败的渲染不得留产物');
-  assert.ok(!existsSync(join(dir, 'c.staged')), '失败渲染不得留暂存目录');
+  assert.deepEqual(await leftoverStagings(dir), [], '失败渲染不得留暂存目录');
   await rm(dir, { recursive: true, force: true });
 });
 
@@ -114,7 +128,39 @@ test('负：中途取消（AbortSignal）fail-closed 且无残留坏产物', asy
   };
   await assert.rejects(() => renderFullFilm({ filmIR: twoShotIr, backend, outDir, signal: ac.signal }), (e) => e.name === 'AbortError' || e.code === 'ABORT_ERR');
   assert.ok(!existsSync(outDir), '取消后不得有坏产物目录');
-  assert.ok(!existsSync(`${outDir}.staged`), '取消后不得留暂存目录');
+  assert.deepEqual(await leftoverStagings(dir), [], '取消后不得留暂存目录');
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('正：省略 close 的合法 session 完整产出 manifest 且不抛错', async () => {
+  const dir = await tmp();
+  const outDir = join(dir, 'noclose');
+  const backend = { async open() { return { async render(f) { return { f }; } }; } };
+  const manifest = await renderFullFilm({ filmIR: twoShotIr, backend, outDir });
+  assert.equal(manifest.totalFrames, 6);
+  assert.ok(existsSync(join(outDir, 'manifest.json')));
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('负：预存在的 outDir.staged 脏目录不被混入新产物，也不在失败时被误删', async () => {
+  const dir = await tmp();
+  // 成功路径：外部 .staged 脏文件既不进 outDir，也原样保留
+  const okDir = join(dir, 'ok');
+  await mkdir(`${okDir}.staged`, { recursive: true });
+  await writeFile(join(`${okDir}.staged`, 'stale.json'), '{"stale":true}\n');
+  await renderFullFilm({ filmIR: twoShotIr, backend: mockBackend(), outDir: okDir });
+  assert.equal(await readFile(join(`${okDir}.staged`, 'stale.json'), 'utf8'), '{"stale":true}\n', '外部 .staged 必须原样保留');
+  assert.ok(!existsSync(join(okDir, 'stale.json')), '脏文件不得混入新 outDir');
+  assert.ok(existsSync(join(okDir, 'manifest.json')));
+  // 失败路径：渲染中途失败时外部 .staged 也不得被清掉
+  const badDir = join(dir, 'bad');
+  await mkdir(`${badDir}.staged`, { recursive: true });
+  await writeFile(join(`${badDir}.staged`, 'keep.json'), '{"keep":true}\n');
+  const failing = { async open() { return { async render() { throw new Error('render boom'); } }; } };
+  await assert.rejects(() => renderFullFilm({ filmIR: twoShotIr, backend: failing, outDir: badDir }), /render boom/);
+  assert.ok(!existsSync(badDir), '失败不得产出 outDir');
+  assert.equal(await readFile(join(`${badDir}.staged`, 'keep.json'), 'utf8'), '{"keep":true}\n', '失败也不得误删外部 .staged');
+  assert.deepEqual(await leftoverStagings(dir), [], '本次自建暂存目录必须清干净');
   await rm(dir, { recursive: true, force: true });
 });
 
@@ -149,7 +195,7 @@ test('负：backend 契约校验（非对象/缺 open/字符串命令钩子）',
 });
 
 const packFiles = () => {
-  const out = execFileSync('npm', ['pack', '--dry-run', '--json'], { cwd: REPO, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+  const out = runNpm(['pack', '--dry-run', '--json'], { cwd: REPO });
   return JSON.parse(out)[0].files.map((f) => f.path);
 };
 
@@ -163,7 +209,7 @@ test('正：npm pack --dry-run 公开入口 100% 落进 tarball，隔离解压�
   for (const r of required) assert.ok(files.includes(r), `tarball 缺公开入口文件 ${r}`);
   // 隔离安装验证：真实 npm pack 到临时目录解压，用子进程 import 公开入口跑整片闭环
   const dir = await tmp();
-  const packed = execFileSync('npm', ['pack', '--pack-destination', dir], { cwd: REPO, encoding: 'utf8' }).trim().split('\n').at(-1).trim();
+  const packed = runNpm(['pack', '--pack-destination', dir], { cwd: REPO }).trim().split('\n').at(-1).trim();
   execFileSync('tar', ['-xzf', join(dir, packed), '-C', dir]);
   const script = join(dir, 'isolated.mjs');
   await import('node:fs/promises').then((fs) => fs.writeFile(script, `
