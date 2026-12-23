@@ -129,8 +129,10 @@ export function startGateMcpStdio({ input = process.stdin, output = process.stdo
         while (buf.byteLength > 0 && (buf[0] === 0x0d || buf[0] === 0x0a)) buf = buf.subarray(1);
         if (buf.byteLength === 0) return;
         if (/^content-(?:length|type)\s*:/i.test(buf.subarray(0, Math.min(32, buf.byteLength)).toString('ascii'))) {
+          const maxHeader = Math.min(4096, maxFrameBytes);
           const sep = buf.indexOf(HEADER_DELIM);
-          if (sep === -1) { if (buf.byteLength > Math.min(4096, maxFrameBytes)) { write(rpcErr(null, -32600, 'Frame header too large'), 'cl'); skipLine = true; buf = Buffer.alloc(0); } return; }
+          if ((sep === -1 ? buf.byteLength : sep) > maxHeader) { abortStream('Frame header too large'); return; }
+          if (sep === -1) return;
           const headerText = buf.subarray(0, sep).toString('ascii');
           const clMatches = [...headerText.matchAll(/^content-length\s*:\s*([^\r\n]*)$/gim)];
           const rawLen = clMatches.length === 1 ? clMatches[0][1].trim() : '';

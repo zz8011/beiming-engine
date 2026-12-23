@@ -333,7 +333,8 @@ test('P1-3b: POSIX stopTree treats unreaped zombie-only -pgid as reaped after SI
   );
   assert.equal(linuxLiveSurvivor, false, 'live non-zombie survivor must fail closed');
 
-  // Non-Linux POSIX (darwin): zombie-only ps output ('Z+') counts as reaped; live ps output ('S+') fails closed.
+  // Non-Linux POSIX (darwin): portable `ps -axo pgid=,stat=` filters exact PGID (ignoring unrelated/prefix PGIDs); zombie-only counts as reaped, live fails closed.
+  const darwinSignals = [];
   let darwinKilled = false;
   const darwinZombieReaped = await stopTree(
     { pid: 43212, exitCode: 0, kill() {} },
@@ -341,15 +342,24 @@ test('P1-3b: POSIX stopTree treats unreaped zombie-only -pgid as reaped after SI
     {
       platform: 'darwin',
       graceMs: 25,
-      killFn(_pid, sig) { if (sig === 'SIGKILL') darwinKilled = true; },
+      killFn(pid, sig) {
+        if (sig !== 0) darwinSignals.push([pid, sig]);
+        if (sig === 'SIGKILL') darwinKilled = true;
+      },
       spawnSyncFn(cmd, args) {
         assert.equal(cmd, 'ps');
-        assert.deepEqual(args, ['-o', 'state=', '-g', '43212']);
-        return { status: 0, stdout: darwinKilled ? 'Z+\n' : 'S+\n' };
+        assert.deepEqual(args, ['-axo', 'pgid=,stat=']);
+        return {
+          status: 0,
+          stdout: darwinKilled
+            ? '  99999 S+\n 432120 R+\n   4321 S+\n  43212 Z+\n'
+            : '  99999 Z+\n  43212 S+\n 432120 Z+\n',
+        };
       },
     },
   );
   assert.equal(darwinZombieReaped, true, 'zombie-only darwin process group after SIGKILL must count as reaped');
+  assert.deepEqual(darwinSignals, [[-43212, 'SIGTERM'], [-43212, 'SIGKILL']]);
 
   const darwinLiveSurvivor = await stopTree(
     { pid: 43213, exitCode: 0, kill() {} },
@@ -358,10 +368,93 @@ test('P1-3b: POSIX stopTree treats unreaped zombie-only -pgid as reaped after SI
       platform: 'darwin',
       graceMs: 25,
       killFn() {},
-      spawnSyncFn() { return { status: 0, stdout: 'S+\nZ+\n' }; },
+      spawnSyncFn(cmd, args) {
+        assert.equal(cmd, 'ps');
+        assert.deepEqual(args, ['-axo', 'pgid=,stat=']);
+        return { status: 0, stdout: '  99999 Z+\n  43213 S+\n  43213 Z+\n' };
+      },
     },
   );
   assert.equal(darwinLiveSurvivor, false, 'live survivor alongside zombie on darwin must fail closed');
+});
+
+test('P1-3d: non-Linux POSIX empty or unmatched ps output re-probes -pgid and fails closed unless ESRCH', async () => {
+  // Empty ps stdout while probe(-pgid, 0) still succeeds must fail closed and escalate to SIGKILL.
+  const emptySignals = [];
+  let emptyProbes = 0;
+  const emptyLiveReaped = await stopTree(
+    { pid: 43220, exitCode: 0, kill() {} },
+    { done: true },
+    {
+      platform: 'darwin',
+      graceMs: 25,
+      killFn(pid, sig) {
+        if (sig === 0) { emptyProbes++; return; }
+        emptySignals.push([pid, sig]);
+      },
+      spawnSyncFn(cmd, args) {
+        assert.equal(cmd, 'ps');
+        assert.deepEqual(args, ['-axo', 'pgid=,stat=']);
+        return { status: 0, stdout: '' };
+      },
+    },
+  );
+  assert.equal(emptyLiveReaped, false, 'empty ps output with live probe must fail closed and never return true');
+  assert.deepEqual(emptySignals, [[-43220, 'SIGTERM'], [-43220, 'SIGKILL']]);
+  assert.ok(emptyProbes >= 4, `expected re-probe after empty ps output, saw ${emptyProbes} probes`);
+
+  // Non-matching PGIDs in ps output while probe throws EPERM must also fail closed and escalate to SIGKILL.
+  const unmatchedSignals = [];
+  const unmatchedEpermReaped = await stopTree(
+    { pid: 43221, exitCode: 0, kill() {} },
+    { done: true },
+    {
+      platform: 'darwin',
+      graceMs: 25,
+      killFn(pid, sig) {
+        if (sig === 0) throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+        unmatchedSignals.push([pid, sig]);
+      },
+      spawnSyncFn(cmd, args) {
+        assert.equal(cmd, 'ps');
+        assert.deepEqual(args, ['-axo', 'pgid=,stat=']);
+        return { status: 0, stdout: '  11111 S+\n 432210 Z+\n' };
+      },
+    },
+  );
+  assert.equal(unmatchedEpermReaped, false, 'unmatched ps output with EPERM probe must fail closed');
+  assert.deepEqual(unmatchedSignals, [[-43221, 'SIGTERM'], [-43221, 'SIGKILL']]);
+
+  // Control: empty ps output followed by ESRCH on re-probe confirms the process group actually exited.
+  const esrchSignals = [];
+  let esrchProbes = 0;
+  let esrchPsCalls = 0;
+  const esrchReaped = await stopTree(
+    { pid: 43222, exitCode: 0, kill() {} },
+    { done: true },
+    {
+      platform: 'darwin',
+      graceMs: 25,
+      killFn(pid, sig) {
+        if (sig === 0) {
+          esrchProbes++;
+          if (esrchProbes >= 2) throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+          return;
+        }
+        esrchSignals.push([pid, sig]);
+      },
+      spawnSyncFn(cmd, args) {
+        assert.equal(cmd, 'ps');
+        assert.deepEqual(args, ['-axo', 'pgid=,stat=']);
+        esrchPsCalls++;
+        return { status: 0, stdout: '' };
+      },
+    },
+  );
+  assert.equal(esrchReaped, true, 'empty ps output confirmed by ESRCH on re-probe must count as reaped');
+  assert.equal(esrchPsCalls, 1);
+  assert.equal(esrchProbes, 2);
+  assert.deepEqual(esrchSignals, [[-43222, 'SIGTERM']]);
 });
 
 test('P1-3c: Windows stopTree still invokes taskkill /T after leader early exit and handles 0/128/error fail-closed', async () => {

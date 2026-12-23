@@ -64,15 +64,21 @@ function findChromium(explicit, env) {
 }
 function isPosixGroupAlive(pgid, { platform = process.platform, probe = id => process.kill(-id, 0), spawnSyncFn = spawnSync, groupAliveFn = groupAlive } = {}) {
   if (platform === 'linux') return groupAliveFn(pgid, { platform, probe });
-  try { probe(pgid); } catch (err) { return err?.code !== 'ESRCH'; }
-  // Non-Linux POSIX (e.g. macOS): inspect ps state so unreaped zombie descendants do not trigger false reap failures.
-  const ps = spawnSyncFn('ps', ['-o', 'state=', '-g', String(pgid)], { shell: false, encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] });
-  if (ps?.error) return true;
-  if (ps?.status !== 0) {
-    try { probe(pgid); return true; } catch (err) { return err?.code !== 'ESRCH'; }
+  const probeAlive = () => { try { probe(pgid); return true; } catch (err) { return err?.code !== 'ESRCH'; } };
+  if (!probeAlive()) return false;
+  // Non-Linux POSIX (e.g. macOS/BSD): query all processes with portable PGID+STAT columns, filter by exact PGID, and fail closed via re-probe on empty/error output.
+  const ps = spawnSyncFn('ps', ['-axo', 'pgid=,stat='], { shell: false, encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] });
+  if (ps?.error || ps?.status !== 0) return probeAlive();
+  const matchedStates = [];
+  for (const rawLine of String(ps.stdout || '').split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const [pgidCol, statCol = ''] = trimmed.split(/\s+/);
+    if (!/^\d+$/.test(pgidCol) || Number(pgidCol) !== pgid) continue;
+    matchedStates.push(statCol);
   }
-  const states = String(ps.stdout || '').trim().split(/\s+/).filter(Boolean);
-  return states.length > 0 && states.some(st => !/^[ZX]/i.test(st));
+  if (matchedStates.length === 0) return probeAlive();
+  return matchedStates.some(st => !/^[ZX]/i.test(st));
 }
 export async function stopTree(child, exited, opts = {}) {
   if (!Number.isInteger(child?.pid) || child.pid <= 1) return true;

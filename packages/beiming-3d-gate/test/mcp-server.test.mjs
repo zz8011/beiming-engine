@@ -241,3 +241,104 @@ test('P1-5: tools/list returns self-contained inputSchema and outputSchema with 
     );
   }
 });
+
+test('P1-6: single-chunk oversized header (>4096B) with delimiter aborts stream fail-closed without executing body or follow-up frames', async () => {
+  const pingBody = JSON.stringify({ jsonrpc: '2.0', id: 101, method: 'ping' });
+  const cases = [
+    ['16 KiB single-chunk header', `Content-Length: ${Buffer.byteLength(pingBody)}\r\nX-Pad: ${'A'.repeat(16 * 1024)}\r\n\r\n${pingBody}`],
+    ['512 KiB single-chunk header', `Content-Length: ${Buffer.byteLength(pingBody)}\r\nX-Pad: ${'B'.repeat(512 * 1024)}\r\n\r\n${pingBody}`],
+  ];
+
+  for (const [label, payload] of cases) {
+    const inp = new PassThrough();
+    const out = new PassThrough();
+    const chunks = [];
+    out.on('data', c => chunks.push(c));
+
+    // Do NOT call inp.end(): abortStream must immediately detach and resolve.
+    const done = startGateMcpStdio({ input: inp, output: out });
+    inp.write(Buffer.from(payload, 'ascii'));
+    inp.write(encodeCl({ jsonrpc: '2.0', id: 102, method: 'ping' }));
+
+    let timer;
+    await Promise.race([
+      done.finally(() => clearTimeout(timer)),
+      new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`hung on ${label}`)), 5000); }),
+    ]);
+
+    const rawOut = Buffer.concat(chunks);
+    const msgs = parseClFrames(rawOut);
+    assert.equal(msgs.length, 1, `${label}: expected single abort error, got ${JSON.stringify(msgs)}`);
+    assert.equal(msgs[0].error.code, -32600, `${label}: ${JSON.stringify(msgs[0])}`);
+    assert.equal(msgs[0].error.message, 'Frame header too large', `${label}: ${JSON.stringify(msgs[0])}`);
+    assert.equal(inp.listenerCount('data'), 0, `${label}: input listener must be detached`);
+    assert.doesNotMatch(rawOut.toString('utf8'), /"id":(?:101|102)/, `${label}: body/follow-up frame must never execute`);
+  }
+
+  // Real subprocess stdio verification for single-chunk oversized header.
+  const subPayload = `Content-Length: ${Buffer.byteLength(pingBody)}\r\nX-Pad: ${'C'.repeat(8192)}\r\n\r\n${pingBody}`;
+  const sub = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [MCP_BIN], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const out = [], err = [];
+    const guard = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      reject(new Error('subprocess hung on single-chunk oversized header'));
+    }, 5000);
+    child.stdout.on('data', c => out.push(c));
+    child.stderr.on('data', c => err.push(c));
+    child.on('error', e => { clearTimeout(guard); reject(e); });
+    child.on('close', code => {
+      clearTimeout(guard);
+      const rawOut = Buffer.concat(out);
+      resolve({ code, rawOut, msgs: parseClFrames(rawOut), stderr: Buffer.concat(err).toString('utf8') });
+    });
+    child.stdin.write(Buffer.from(subPayload, 'ascii'));
+  });
+  assert.equal(sub.code, 0, sub.stderr);
+  assert.equal(sub.msgs.length, 1, JSON.stringify(sub.msgs));
+  assert.equal(sub.msgs[0].error.code, -32600);
+  assert.equal(sub.msgs[0].error.message, 'Frame header too large');
+  assert.doesNotMatch(sub.rawOut.toString('utf8'), /"id":101/);
+});
+
+test('P1-7: chunked oversized header aborts stream fail-closed and blocks trailing NDJSON smuggling (id:666)', async () => {
+  const smuggled = '{"jsonrpc":"2.0","id":666,"method":"ping"}\n';
+  const cases = [
+    [
+      'over-cap first chunk followed by newline + NDJSON id:666',
+      [`Content-Length: 2\r\nX-Pad: ${'A'.repeat(4200)}`, `\n${smuggled}`],
+    ],
+    [
+      'split header crossing cap with inline newline + NDJSON id:666 in second chunk',
+      [`Content-Length: 2\r\nX-Pad: ${'A'.repeat(2048)}`, `${'B'.repeat(2200)}\n${smuggled}`],
+    ],
+    [
+      'split header crossing cap with delimiter + NDJSON id:666 in second chunk',
+      [`Content-Length: 2\r\nX-Pad: ${'A'.repeat(2048)}`, `${'B'.repeat(2200)}\r\n\r\n{}\n${smuggled}`],
+    ],
+  ];
+
+  for (const [label, parts] of cases) {
+    const inp = new PassThrough();
+    const out = new PassThrough();
+    const chunks = [];
+    out.on('data', c => chunks.push(c));
+
+    const done = startGateMcpStdio({ input: inp, output: out });
+    for (const part of parts) inp.write(Buffer.from(part, 'ascii'));
+
+    let timer;
+    await Promise.race([
+      done.finally(() => clearTimeout(timer)),
+      new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`hung on ${label}`)), 5000); }),
+    ]);
+
+    const rawOut = Buffer.concat(chunks);
+    const msgs = parseClFrames(rawOut);
+    assert.equal(msgs.length, 1, `${label}: expected single abort error, got ${JSON.stringify(msgs)}`);
+    assert.equal(msgs[0].error.code, -32600, `${label}: ${JSON.stringify(msgs[0])}`);
+    assert.equal(msgs[0].error.message, 'Frame header too large', `${label}: ${JSON.stringify(msgs[0])}`);
+    assert.equal(inp.listenerCount('data'), 0, `${label}: input listener must be detached`);
+    assert.doesNotMatch(rawOut.toString('utf8'), /"id":666/, `${label}: smuggled NDJSON id:666 must never execute`);
+  }
+});
