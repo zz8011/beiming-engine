@@ -16,6 +16,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { RenderError } from '../../engine/render/lib/errors.mjs';
 import * as pageMod from '../../engine/render/page.mjs';
+import * as pageQaMod from '../../engine/render/lib/page-qa.mjs';
 import * as chunksMod from '../../engine/render/lib/chunks.mjs';
 import * as buildMod from '../../engine/render/build.mjs';
 import { runSteps } from '../../tools/film/lib/pipeline.mjs';
@@ -125,19 +126,19 @@ test('2. 负测：guardFilmOp / finalFaultCheck 在挂死、AbortSignal 与页�
   samples++;
   assert.equal(getEventListeners(ac.signal, 'abort').length, 0, '超时路径不得残留 abort 监听器');
 
-  // 2b) AbortSignal 立即中断挂起的调用
+  // 2b) AbortSignal 立即中断挂起的调用（以因果握手替代机器快慢敏感的墙钟上界断言）
   const ac2 = new AbortController();
   const stopErr = new RenderError('signal.sigterm', '收到停止通知');
-  setTimeout(() => ac2.abort(stopErr), 25);
-  const t0 = performance.now();
-  await assert.rejects(
-    () => pageMod.guardFilmOp(hungFilm, () => new Promise(() => {}), {
-      timeoutMs: 5000, signal: ac2.signal, code: 'timeout.frame', where: '第 0 路第 2 帧', action: '截图',
-    }),
-    e => e === stopErr,
-  );
+  let settledBeforeAbort = false;
+  const op2 = pageMod.guardFilmOp(hungFilm, () => new Promise(() => {}), {
+    timeoutMs: 60_000, signal: ac2.signal, code: 'timeout.frame', where: '第 0 路第 2 帧', action: '截图',
+  }).finally(() => { settledBeforeAbort = true; });
+  await yieldTick();
+  assert.equal(settledBeforeAbort, false, '未发 AbortSignal 前挂起的截图应保持未决');
+  ac2.abort(stopErr);
+  await assert.rejects(() => op2, e => e === stopErr);
   samples++;
-  assert.ok(performance.now() - t0 < 1000, 'AbortSignal 必须在 1 秒内打断挂起截图');
+  assert.equal(getEventListeners(ac2.signal, 'abort').length, 0, 'AbortSignal 打断后不得残留 abort 监听器');
 
   // 2c) 页面崩溃（film.failed）立即打断挂起的调用
   const crashFilm = makeMockFilm();
@@ -168,25 +169,26 @@ test('3. 负测：renderRange 在 capture 挂死时响应 AbortSignal 与单帧�
   const dir = mkTmp();
   const live = new Set();
   try {
-    // 3a) capture 挂死时 AbortSignal 在 1 秒内打断并清理 FFmpeg 与半成品
+    // 3a) capture 挂死时 AbortSignal 通过因果握手立即打断并清理 FFmpeg 与半成品（不依赖墙钟上界）
     const ac = new AbortController();
     const stopErr = new RenderError('signal.sigterm', '收到 停止通知');
+    let captureEntered = false;
     const hungCaptureFilm = makeMockFilm({
       capture: () => {
-        setTimeout(() => ac.abort(stopErr), 40);
+        captureEntered = true;
+        setImmediate(() => ac.abort(stopErr));
         return new Promise(() => {});
       },
     });
-    const t0 = performance.now();
     await assert.rejects(
       () => chunksMod.renderRange({
         dir: '.', query: '', w: 16, h: 16, fps: 24, chunks: [[0, 2]], workers: 1,
         intermediate: 'png', outputs: [{ kind: 'master', vf: 'format=yuv420p', args: ['-c:v', 'libx264', '-preset', 'ultrafast'] }],
-        workDir: dir, openOptions: {}, firstFilm: hungCaptureFilm, signal: ac.signal, live, frameTimeoutMs: 5000,
+        workDir: dir, openOptions: {}, firstFilm: hungCaptureFilm, signal: ac.signal, live, frameTimeoutMs: 60_000,
       }),
       e => e === stopErr,
     );
-    assert.ok(performance.now() - t0 < 2000, 'capture 挂死时 AbortSignal 必须迅速打断 renderRange');
+    assert.equal(captureEntered, true, '必须已进入 capture 挂起点后由 AbortSignal 打断');
     assert.equal(live.size, 0, '中止后 live 子进程集合必须清零');
     assert.deepEqual(fs.readdirSync(dir).filter(n => n.includes('.partial')), [], '中止后不得残留 .partial 文件');
 
@@ -385,4 +387,90 @@ await runCli(cmd);
   } finally {
     rmDir(root);
   }
+});
+
+test('6. 对照 + 负测：QA 长历史顺序 replay 累计超单帧预算但不误杀，单步卡死必触发 timeout.frame', async () => {
+  const delay = ms => new Promise(r => setTimeout(r, ms));
+  let samples = 0;
+
+  // 构造满足 finishPageQaChunk 契约的最小模拟 film（零浏览器依赖）
+  const makeQaFilm = ({ evaluate = async () => ({ faces: [], set: [], errors: [], three: null, platesErr: null }) } = {}) => ({
+    ...makeMockFilm({ evaluate }),
+    origin: 'http://127.0.0.1:1',
+    gpu: 'SwiftShader',
+  });
+  const makeRowsAndPeaks = peakFrame => {
+    const row = { f: peakFrame, plates: [], contrast: [] };
+    const peaks = new Map([['t1', { row, it: { id: 't1', text: '北冥', box: [0, 0, 10, 10] }, alpha: 0.5, sampled: false }]]);
+    return { rows: [row], peaks };
+  };
+
+  // 6a) 正向对照：12 帧历史顺序 replay，每帧 35ms（均远低于单帧预算 200ms），累计 ~420ms > 单帧预算，不得误杀
+  const acOk = new AbortController();
+  const perStepTimeoutMs = 200;
+  const historyFrames = 12;
+  let replayedSteps = 0;
+  const okFilm = makeQaFilm({
+    evaluate: async fn => {
+      const src = String(fn);
+      if (src.includes('platesErr')) return { three: null, platesErr: null };
+      return { faces: [], set: [], errors: [] };
+    },
+  });
+  const okGuard = (fn, action) => pageMod.guardFilmOp(okFilm, fn, {
+    timeoutMs: perStepTimeoutMs, signal: acOk.signal, where: 'test-chunk', action, code: 'timeout.frame',
+  });
+  const { rows: okRows, peaks: okPeaks } = makeRowsAndPeaks(historyFrames - 1);
+  const okRes = await pageQaMod.finishPageQaChunk(okFilm, okRows, okPeaks, async () => {
+    for (let step = 0; step < historyFrames; step++) {
+      await pageMod.guardFilmOp(okFilm, async () => {
+        await delay(35);
+        replayedSteps++;
+      }, { timeoutMs: perStepTimeoutMs, signal: acOk.signal, where: `重放第 ${step} 帧`, action: '单帧重放', code: 'timeout.frame' });
+    }
+  }, { signal: acOk.signal, guardOp: okGuard });
+  assert.equal(replayedSteps, historyFrames, `长历史 replay 必须完整跑完 ${historyFrames} 步不误杀`);
+  assert.equal(okRes.rows.length, 1);
+  assert.equal(getEventListeners(acOk.signal, 'abort').length, 0, '长历史 replay 结束后不得残留 abort 监听器');
+  samples++;
+
+  // 6b) 负测：replay 中单步卡死必须触发 timeout.frame (exitCode=124)
+  const acHang = new AbortController();
+  const hangFilm = makeQaFilm();
+  const { rows: hRows, peaks: hPeaks } = makeRowsAndPeaks(3);
+  await assert.rejects(
+    () => pageQaMod.finishPageQaChunk(hangFilm, hRows, hPeaks, async () => {
+      await pageMod.guardFilmOp(hangFilm, () => new Promise(() => {}), {
+        timeoutMs: 40, signal: acHang.signal, where: '重放第 3 帧', action: '页面质检峰值截图', code: 'timeout.frame',
+      });
+    }, { signal: acHang.signal }),
+    e => e instanceof RenderError && e.code === 'timeout.frame' && e.exitCode === 124,
+  );
+  assert.equal(getEventListeners(acHang.signal, 'abort').length, 0);
+  samples++;
+
+  // 6c) 负测：finishPageQaChunk 内 fontInventory / platesErr 读取卡死必须触发 timeout.frame (exitCode=124)
+  const acFont = new AbortController();
+  const hungFontFilm = makeQaFilm({ evaluate: () => new Promise(() => {}) });
+  const fontGuard = (fn, action) => pageMod.guardFilmOp(hungFontFilm, fn, {
+    timeoutMs: 40, signal: acFont.signal, where: 'test-chunk', action, code: 'timeout.frame',
+  });
+  await assert.rejects(
+    () => pageQaMod.finishPageQaChunk(hungFontFilm, [{ f: 0, plates: [], contrast: [] }], new Map(), async () => {}, {
+      signal: acFont.signal, guardOp: fontGuard,
+    }),
+    e => e instanceof RenderError && e.code === 'timeout.frame' && e.exitCode === 124,
+  );
+  assert.equal(getEventListeners(acFont.signal, 'abort').length, 0);
+  samples++;
+
+  // 6d) 源码契约：chunks.mjs 不得对整段 finishPageQaChunk 施加固定总 deadline，而须逐操作守卫 replayFrame 与 guardOp
+  const chunksSrc = fs.readFileSync(path.resolve('engine/render/lib/chunks.mjs'), 'utf8');
+  assert.doesNotMatch(chunksSrc, /guardFilmOp\([^)]*finishPageQaChunk/, '不得对整段 finishPageQaChunk 施加固定总超时');
+  assert.match(chunksSrc, /finishPageQaChunk\(film,\s*pageFrames,\s*peaks,\s*revisit,\s*\{\s*\.\.\.qa\.plates,\s*signal,\s*guardOp\s*\}\)/);
+  assert.match(chunksSrc, /action:\s*'页面质检峰值截图'/);
+  samples++;
+
+  assert.equal(samples, 4, `样本分母必须为 4，实得 ${samples}`);
+  process.stderr.write(`[stall-abort-hardening] per-op QA replay guard verified samples=${samples}/4 (historyFrames=${replayedSteps}/${historyFrames})\n`);
 });

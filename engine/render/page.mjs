@@ -370,7 +370,7 @@ export async function openFilm(dir, {
     let cdp = null;
     const captureFilm = { failed, check };
     /** 截一帧：png（CDP，optimizeForSpeed，与 Playwright PNG 像素一致）或 jpeg（Playwright，quality 默认 95）；onReadback 在像素读回、补丁检查之前调用 */
-    const capture = (format = 'png', quality = 95, onReadback = null, { timeoutMs = frameTimeoutMs(), signal: capSignal = null, where = '' } = {}) =>
+    const capture = async (format = 'png', quality = 95, onReadback = null, { timeoutMs = frameTimeoutMs(), signal: capSignal = null, where = '' } = {}) =>
       guardFilmOp(captureFilm, async () => {
         let shot;
         if (format === 'png') {

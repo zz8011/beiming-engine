@@ -265,7 +265,7 @@ export async function renderRange(o) {
           } finally { gpuMeter?.resume(k); }
         };
         if (qa) {
-          await guardFilmOp(film, () => beginPageQaFrame(film), {
+          await guardFilmOp(film, async () => { await beginPageQaFrame(film); }, {
             timeoutMs: frameTimeoutMs, signal, where, action: '页面质检准备', code: 'timeout.frame',
           });
         }
@@ -279,7 +279,7 @@ export async function renderRange(o) {
           });
         } else {
           await renderFrame(film, t, { timeoutMs: frameTimeoutMs, settle, where, signal });
-          img = await guardFilmOp(film, () => film.capture(intermediate, undefined, onReadback, { timeoutMs: frameTimeoutMs, signal, where }), {
+          img = await guardFilmOp(film, () => film.capture(intermediate, undefined, onReadback), {
             timeoutMs: frameTimeoutMs, signal, where, action: '截图', code: 'timeout.frame',
           });
           film.check();
@@ -296,9 +296,9 @@ export async function renderRange(o) {
       // 帧都喂完了：等 FFmpeg 编完、核对帧数、改名交给返回的 done，worker 先去渲下一块（输入与参数不变，码流逐字节不变）
       const meta = { a, b, key, hashes: blockHashes, deps: Object.fromEntries([...film.requests].map(([p, s]) => [p, [s, hashOf(p)]])) };
       if (qa) {
-        meta.pageQa = await guardFilmOp(film, () => finishPageQaChunk(film, pageFrames, peaks, revisit, { ...qa.plates, signal }), {
-          timeoutMs: frameTimeoutMs != null ? frameTimeoutMs * 3 : 180000, signal, where: `第 ${k} 路第 ${a}–${b - 1} 帧`, action: '页面质检分块收尾', code: 'timeout.frame',
-        });
+        const chunkWhere = `第 ${k} 路第 ${a}–${b - 1} 帧`;
+        const guardOp = (fn, action) => guardFilmOp(film, fn, { timeoutMs: frameTimeoutMs, signal, where: chunkWhere, action, code: 'timeout.frame' });
+        meta.pageQa = await finishPageQaChunk(film, pageFrames, peaks, revisit, { ...qa.plates, signal, guardOp });
       }
       handedOff = true;
       return { done: finish(meta).finally(cleanup) };
@@ -317,23 +317,28 @@ export async function renderRange(o) {
     const openProbe = () => openFilm(dir, { ...openOptions, handleSignals: false, signal });
     const replayOptions = { timeoutMs: frameTimeoutMs, settle, signal };
     async function replayFrame(probe, f, take, direct) {
+      if (signal.aborted) throw signal.reason;
+      const where = `第 ${k} 路重放第 ${f} 帧`;
       const times = exposureTimes(f / fps, samples, shutter, fps, probe.contract.dur);
       // 与母版采集同一种调用：超采样才带选镜依据
-      const own = times.length > 1 ? { ...replayOptions, lock: shotLock({ frame: f, fps, pageFps: probe.contract?.pageFps }) } : replayOptions;
-      await beginPageQaFrame(probe);
+      const own = times.length > 1 ? { ...replayOptions, where, lock: shotLock({ frame: f, fps, pageFps: probe.contract?.pageFps }) } : { ...replayOptions, where };
+      await guardFilmOp(probe, () => beginPageQaFrame(probe), { timeoutMs: frameTimeoutMs, signal, where, action: '页面质检重放准备', code: 'timeout.frame' });
       await renderFrame(probe, times[0], own);
-      await samplePageQaFrame(probe, f, fps);
-      if (take) await take(probe);
+      await guardFilmOp(probe, () => samplePageQaFrame(probe, f, fps), { timeoutMs: frameTimeoutMs, signal, where, action: '页面质检重放采样', code: 'timeout.frame' });
+      if (take) await guardFilmOp(probe, () => take(probe), { timeoutMs: frameTimeoutMs, signal, where, action: '页面质检峰值截图', code: 'timeout.frame' });
       if (!direct) for (const t of times.slice(1)) await renderFrame(probe, t, own);
     }
     async function seek(target, take) {
+      if (signal.aborted) throw signal.reason;
       seekFilm ??= await openProbe();
       await replayFrame(seekFilm, target, take, true);
     }
     async function replay(target, take) {
-      // 只追本路领取的分块，跳过缓存和其他路。整条曝光历史只向前走一遍。
+      // 只追本路领取的分块，跳过缓存和其他路。整条曝光历史只向前走一遍；逐帧独立限时，不对整段历史设固定总上限。
+      if (signal.aborted) throw signal.reason;
       sequentialFilm ??= await openProbe();
       while (cursor < history.length) {
+        if (signal.aborted) throw signal.reason;
         const range = history[cursor], f = range[0]++;
         if (range[0] === range[1]) cursor++;
         if (f > target) break;
