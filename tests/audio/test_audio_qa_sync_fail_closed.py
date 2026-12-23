@@ -255,6 +255,18 @@ class SyncFailClosed(unittest.TestCase):
         low = self.ev(np.random.default_rng(1).standard_normal(len(self.sfx)) * 0.1)
         self.assertEqual((low['status'], low['ok']), ('fail', False), low)
 
+    def test_pos_stereo_input_matches_mono(self):
+        """立体声 (N, 2) 与同内容的单声道 (N,) 必须得到同一 onset flux 与同一偏移（Codex P2：展平会交错左右声道）。"""
+        _pos()
+        stereo = np.column_stack([self.sfx, self.sfx])
+        self.assertTrue(np.allclose(SK.onset_flux(stereo, SR, fps=24.0), SK.onset_flux(self.sfx, SR, fps=24.0)))
+        a = self.ev(self.sfx)
+        _pos()
+        b = self.ev(stereo)
+        self.assertEqual((a['offset_frames'], a['status'], b['status']), (b['offset_frames'], 'pass', 'pass'), (a, b))
+        _neg()
+        self.assertEqual(self.ev(_shift_audio(stereo, 3.0))['status'], 'fail')
+
     def test_neg_600ms_desync_outside_search_window_fails(self):
         """⑤ +600 ms = 14.4 帧，远在 0.35 s（8.4 帧）搜索窗外。"""
         for frames in (14.4, -14.4):

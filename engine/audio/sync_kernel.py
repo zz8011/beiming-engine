@@ -645,7 +645,9 @@ def evaluate_sync(
         raise ValueError(f"video_metric 仅支持 'd1' / 'd2p'，收到 {video_metric!r}")
     if input_track not in ('auto', 'sfx', 'mix', 'stem', 'audio'):
         raise ValueError(f"input_track 仅支持 'auto' / 'sfx' / 'mix' / 'stem' / 'audio'，收到 {input_track!r}")
-    audio_arr = np.asarray(audio, dtype=np.float64).reshape(-1)
+    audio_arr = np.asarray(audio, dtype=np.float64)
+    if audio_arr.ndim > 2:
+        audio_arr = audio_arr.reshape(-1)
     if not np.all(np.isfinite(audio_arr)):
         raise ValueError('non-finite audio sample（audio 含 NaN/Inf）')
 
@@ -707,6 +709,7 @@ def evaluate_sync(
     if warn_thr > fail_thr:
         warn_thr = fail_thr
 
+    # 保留 (样本, 声道) 维度交给 onset_flux 跨声道求均值；展平会把左右声道交错成两倍采样率的单声道
     flux = onset_flux(audio_arr, sr, fps=eff_fps, n_frames=len(m_use))
     res = xcorr_offset_frames(m_use, flux, fps=eff_fps, max_lag_s=max_lag_s)
     # 真偏移落在搜索窗外（如 +600 ms）时，窗内只剩噪声峰；宽窗里有明显更强的峰就采信它，让超窗失步按偏移超限判失败。

@@ -468,12 +468,8 @@ class SyncKernelTests(unittest.TestCase):
             with open(stub_bin, 'w', encoding='utf-8') as f:
                 f.write('#!/bin/sh\nsleep 30\n')
             os.chmod(stub_bin, 0o755)
-        # 帧率探测不再静默回退 24 fps：ffprobe 缺失会先抛 RuntimeError，所以给它一个立刻返回合法帧率的桩
-        probe_ok = os.path.join(self.td, 'ffprobe_ok.sh')
-        with open(probe_ok, 'w', encoding='utf-8') as f:
-            f.write('#!/bin/sh\necho \'{"streams": [{"avg_frame_rate": "24/1"}]}\'\n')
-        os.chmod(probe_ok, 0o755)
-        with mock.patch('engine.audio._env.ffmpeg', return_value=stub_bin), mock.patch('engine.audio._env.ffprobe', return_value=probe_ok):
+        # 帧率探测不再静默回退 24 fps：这里只测解码看门狗，帧率探测直接打桩（Windows 上 Popen 跑不了 .sh 桩）
+        with mock.patch('engine.audio._env.ffmpeg', return_value=stub_bin), mock.patch.object(SK, '_probe_video_fps', return_value=24.0):
             with self.assertRaises(TimeoutError):
                 SK.extract_video_frames(fake_vid, timeout_s=0.15)
 
