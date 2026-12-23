@@ -168,18 +168,35 @@ export const topCommand = defineCommand({
   },
 });
 
+/**
+ * 使用者写的相对路径按敲命令的目录算。子进程在根目录跑，所以把看得出是路径的先换成绝对路径：「.」「../b」「./out.mp4」，
+ * 以及这里有、根目录没有的「my-film/」。从根目录写起的 films/<名字> 照旧；没有斜杠的片名、作品名、原话不动。
+ * 输出位置（--out 这类，prev 是前一个参数）多半还没建出来，看第一段：这里有或根目录没有，就按这里算。
+ */
+export function callerPath(arg, cwd, root, prev = '') {
+  const [, flag = '', value] = /^(--[\w-]+=)?([\s\S]*)$/.exec(arg);
+  const here = path.resolve(cwd, value);
+  const dotted = /^\.\.?(?:[\\/]|$)/.test(value);
+  const onlyHere = () => /[\\/]/.test(value) && !path.isAbsolute(value) && !fs.existsSync(path.resolve(root, value)) && fs.existsSync(here);
+  const first = value.split(/[\\/]/)[0];
+  const output = () => /^--(?:out|out-dir|out-root|run-dir|report)=?$/.test(flag || prev) && !/^(?:-|$)/.test(value) && !path.isAbsolute(value)
+    && (fs.existsSync(path.resolve(cwd, first)) || !fs.existsSync(path.resolve(root, first)));
+  return cwd !== root && (dotted || onlyHere() || output()) ? flag + here : arg;
+}
+
 /** spawn `node <目标脚本> [固定参数…] [用户参数…]`，stdio 直通，转发信号，带回退出码。root 是用哪一份引擎（默认自己这份）。 */
 export function spawnTarget(entry, rest, io, root = ROOT) {
   const target = path.resolve(root, entry.file);
-  const argv = [...(entry.args ?? []), ...rest];
+  const cwd = io?.cwd ?? process.cwd(), inCaller = entry.cwd === 'caller';
+  const argv = [...(entry.args ?? []), ...(inCaller ? rest : rest.map((a, i) => callerPath(a, cwd, root, rest[i - 1])))];
   const child = spawn(process.execPath, [target, ...argv], {
     stdio: 'inherit',
-    cwd: entry.cwd === 'caller' ? (io?.cwd ?? process.cwd()) : root,
+    cwd: inCaller ? cwd : root,
     // 默认子进程在仓库根（或做片目录根）跑；标了 cwd: 'caller' 的命令（如 for3d、install r3d）直接在使用者当前目录跑；
     // BEIMING_CWD 始终留下使用者敲命令时所在的目录（beiming mcp setup cursor 写那里的 .cursor/mcp.json）。
     // 放在后面：环境里带着的旧值不算数，否则会写到别的项目里去
     // 用的是安装目录里的那份时，让 Python 不写字节码缓存（__pycache__）：安装目录归 npm 管，命令不往里写东西
-    env: { ...(io?.env ?? process.env), BEIMING_CWD: io?.cwd ?? process.cwd(), ...(isInstalledPackage(root) && { PYTHONDONTWRITEBYTECODE: '1' }) },
+    env: { ...(io?.env ?? process.env), BEIMING_CWD: cwd, ...(isInstalledPackage(root) && { PYTHONDONTWRITEBYTECODE: '1' }) },
   });
   const forward = (signal) => { try { child.kill(signal); } catch { /* 已退出 */ } };
   process.on('SIGINT', forward);

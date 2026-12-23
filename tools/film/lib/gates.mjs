@@ -194,7 +194,8 @@ export async function assertPreviousFinalReviewed(film, profileId) {
 export function sourceOf(ref, { kind = 'session', at = null } = {}, now = new Date()) {
   if (!SOURCE_KINDS.includes(kind)) throw new FilmError(EXIT.USAGE, 'source-kind', `--source-kind 只能是 ${SOURCE_KINDS.join(' / ')}，收到「${kind}」`);
   if (at && (!ISO.test(at) || Number.isNaN(Date.parse(at)))) throw new FilmError(EXIT.USAGE, 'said-at', `--said-at 要写 ISO 8601 时间（如 2026-11-10T15:32:00+08:00），收到「${at}」`);
-  return { kind, ref, at: at || isoLocal(now) };
+  // 记录随作品提交：出处是文件时写相对路径，不留本机目录
+  return { kind, ref: path.isAbsolute(ref) ? rel(ref) : ref, at: at || isoLocal(now) };
 }
 
 /** 用户看过的文件 → [{ path（相对路径基准）, sha256, kind }] */

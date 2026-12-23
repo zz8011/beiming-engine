@@ -65,7 +65,7 @@ export const command = defineCommand({
     `名字：${[...sharedImages().keys()].map(nameOf).join('、')}`,
   ],
   positionals: [{ name: 'names', label: '<名字>', describe: '底板或参考图的名字，可写多个', required: false, variadic: true }],
-  options: { timeout: { type: 'number', arg: '<秒>', min: 1, describe: '每张图的下载超时，默认 600 秒' } },
+  options: { timeout: { type: 'number', arg: '<秒>', min: 1, default: 600, describe: '每张图的下载超时' } },
   examples: ['beiming plates fetch sky_tall mist_low', 'beiming plates fetch'],
   exitCodes: { 0: '都在了', 2: '用法错误', 3: '取不到（网络、代理）', 4: '已有的图和登记的指纹不符' },
   async run(ctx) {

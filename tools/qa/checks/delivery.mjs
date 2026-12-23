@@ -265,7 +265,7 @@ export async function runDelivery({ input, profile, film = null, timeoutMs }) {
       else if (!inspected.ok) finding(ai, { key: 'invalid-aigc-tag', message: `format.tags.AIGC 不合规：${inspected.problems.join('；')}`, hint: '使用 core/foundation/aigc.mjs 的 writeAigcTag()（含 -movflags +use_metadata_tags+faststart 与写后 ffprobe 读回校验）写入 7 键扁平 AIGC 标签' });
     } else {
       ai.evidence = { mode: 'legacy-comment', ok: inspected.ok, label: inspected.label, statement: inspected.statement, problems: inspected.problems };
-      if (!inspected.ok) finding(ai, { key: inspected.comment ? 'invalid' : 'missing', message: `作品声明含 AI 生成内容，但 mp4 的 comment 隐式标识不合规：${inspected.problems.join('；')}`, hint: '优先使用 writeAigcTag() 写入 7 键扁平 AIGC 标签；或兼容使用 node tools/compliance/aigc.mjs label，并在起始画面（>=2s、>=5% 边角）叠加显式标识（docs/rights/aigc.md）' });
+      if (!inspected.ok) finding(ai, { key: inspected.comment ? 'invalid' : 'missing', message: `作品声明含 AI 生成内容，但 mp4 的 comment 隐式标识不合规：${inspected.problems.join('；')}`, hint: '优先使用 writeAigcTag() 写入 7 键扁平 AIGC 标签；在引擎仓库里也可以用 node tools/compliance/aigc.mjs label，并在起始画面（>=2s、>=5% 边角）叠加显式标识（docs/rights/aigc.md）' });
     }
   } else if (film.aigc == null) finding(ai, { key: 'undeclared', status: 'warn', message: '作品描述没有 aigc 字段，无法核对 D11 标识' });
   add(ai);

@@ -247,6 +247,8 @@ test('闸门（内置实现，与 engine/production/review.js 同格式）：没
     assert.ok(reviewProblems({ ...look, gate: 'final', decision: 'waive' }).some(p => /final 不能豁免/.test(p)));
     assert.ok(fs.readdirSync(path.join(dir, 'review')).every(n => /^(look|animatic)-\d{4}-\d{2}-\d{2}(-\d+)?\.json$/.test(n)));
     throwsCode(() => sourceOf('会话', { kind: 'telepathy' }), EXIT.USAGE);
+    assert.equal(sourceOf(path.join(ROOT, 'films/x/review/note.md')).ref, 'films/x/review/note.md', '记录随作品提交，不能写进本机目录');
+    assert.equal(sourceOf('微信/群里说的').ref, '微信/群里说的');
     throwsCode(() => sourceOf('会话', { at: '昨天' }), EXIT.USAGE);
   } finally {
     useBuiltinReviewLib(false);

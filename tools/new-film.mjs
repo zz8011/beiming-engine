@@ -349,11 +349,13 @@ async function run(ctx) {
   // 1–2 读模版（--backend webgpu 时切换为同源离屏脚手架）、替换占位符、查残留
   let files = readTemplate(tplAbs, ctx.warn);
   if (requestedBackend === 'webgpu') files = applyWebgpuScaffold(ROOT, route, files);
+  // A、C 的片名用马善政毛笔字体写，它没有间隔号「·」：画面上换成同形的「•」，film.json 的 title 仍是使用者写的那个
+  const drawn = ['a', 'c'].includes(route.id) ? title.replaceAll('·', '•') : title;
   const residual = [];
   const planned = files.map(f => {
     const text = decodeText(f.buf);
     if (text === null) return { ...f, out: f.buf, text: false };
-    const replaced = text.split('{{NAME}}').join(args.name).split('{{TITLE}}').join(title);
+    const replaced = text.split('{{NAME}}').join(args.name).split('{{TITLE}}').join(drawn);
     for (const ph of findPlaceholders(replaced)) residual.push(`${f.rel}:${ph.line} {{${ph.name}}}`);
     return { ...f, out: replaced === text ? f.buf : Buffer.from(replaced, 'utf8'), text: true, replacedText: replaced };
   });

@@ -5,7 +5,7 @@
 //   fadeWindow(t, a, b, fin, fout)   [a, b) 区间内的不透明度：a 起 fin 秒淡入，b 前 fout 秒淡出；区间外为 0
 //   <TitleReveal text t at style stagger? settle? rise? spread? until? fadeOut? rule? />
 //                                 片名「逐字落定」：每个字晚 stagger 秒起动，在 settle 秒里从下方 rise（em）处、略放大、字距略松
-//                                 的状态缓出落到位，墨晕（文字阴影）随之收紧；全部落定后可选一道细线从左向右写出（rule）。
+//                                 的状态缓出落到位，墨晕（文字阴影）随之收紧；全部落定后可选一道细线从左向右写出（rule，不写 width 就和片名一样宽）。
 //                                 until / fadeOut 给出退场。适合任何文字；要书法笔顺，用 A 路页面经 sequences 渲成逐帧 PNG
 //                                 再用 layers.tsx 的 <FrameSequence>（examples/r3d 的做法）。
 //                                 版式自己保证：落在安全区内（左右各 ≥ 5% 画宽、上下 ≥ 120/1080 画高），与主体不重叠，
@@ -27,7 +27,7 @@ export function fadeWindow(t: number, a: number, b: number, fin = 0.3, fout = 0.
   return Math.min(i, o);
 }
 
-interface Rule { width: number, thickness?: number, color?: string, delay?: number, duration?: number, gap?: number }
+interface Rule { width?: number, thickness?: number, color?: string, delay?: number, duration?: number, gap?: number }
 
 export function TitleReveal({ text, t, at, style, stagger = 0.14, settle = 0.9, rise = 0.22, spread = 0.18, until = Infinity, fadeOut = 0.4, glow = 'rgba(28,24,64,0.55)', rule }: {
   text: string, t: number, at: number, style: Record<string, unknown>, stagger?: number, settle?: number, rise?: number, spread?: number,
@@ -37,21 +37,22 @@ export function TitleReveal({ text, t, at, style, stagger = 0.14, settle = 0.9, 
   const chars = [...text], size = Number(style.fontSize ?? 64), ls = Number(style.letterSpacing ?? 0);
   const out = Number.isFinite(until) && fadeOut > 0 ? clamp((until - t) / fadeOut) : 1;
   const last = eo(clamp((t - at - (chars.length - 1) * stagger) / settle));
-  const ruleDone = at + (chars.length - 1) * stagger + settle;
+  const ruleDone = at + (chars.length - 1) * stagger + settle, drawn = rule ? eo(clamp((t - ruleDone - (rule.delay ?? 0.1)) / (rule.duration ?? 0.7))) : 0;
   return <div style={{ position: 'absolute', display: 'flex', flexDirection: 'column', alignItems: 'flex-start', opacity: out, ...style, letterSpacing: 0 }}>
-    <div style={{ display: 'flex', flexDirection: 'row' }}>
+    {/* 每个字单独成块：汉字和字母、数字常来自两种字体、上沿不同，要按基线对齐；单独一个空格会被收成零宽，要写 pre 留住 */}
+    <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'baseline' }}>
       {chars.map((ch, i) => {
         const e = eo(clamp((t - at - i * stagger) / settle));
         const blur = (1 - e) * 0.35 * size;
         return <span key={i} style={{
-          opacity: Math.pow(e, 0.8), marginRight: i < chars.length - 1 ? ls + (1 - last) * spread * size : 0,
+          whiteSpace: 'pre', opacity: Math.pow(e, 0.8), marginRight: i < chars.length - 1 ? ls + (1 - last) * spread * size : 0,
           transform: `translateY(${((1 - e) * rise * size).toFixed(2)}px) scale(${(1 + (1 - e) * 0.06).toFixed(4)})`,
           textShadow: `0 ${(0.04 * size).toFixed(1)}px ${(0.12 * size + blur).toFixed(1)}px ${glow}`,
         }}>{ch}</span>;
       })}
     </div>
     {rule && <div style={{ marginTop: rule.gap ?? 0.18 * size, height: rule.thickness ?? Math.max(2, Math.round(size * 0.035)), backgroundColor: rule.color ?? (style.color as string) ?? '#FFFFFF',
-      width: rule.width * eo(clamp((t - ruleDone - (rule.delay ?? 0.1)) / (rule.duration ?? 0.7))) }} />}
+      width: rule.width == null ? `${(100 * drawn).toFixed(3)}%` : rule.width * drawn }} />}
   </div>;
 }
 

@@ -242,7 +242,7 @@ export async function reviewCommand(opts, positionals) {
       const declared = film.events.map(e => e.id).filter(Boolean);
       const ev = opts.events ? opts.events.split(',').map(s => s.trim()).filter(Boolean) : declared;
       ca.events = ev.map(id => ({ id, declared: declared.includes(id), confirmedBy: opts.reviewer, record: file }));
-      if (opts.styleRef) ca.styleComparison = [{ against: opts.styleRef, by: opts.reviewer, record: file }];
+      if (opts.styleRef) ca.styleComparison = [{ against: rel(path.resolve(opts.styleRef)), by: opts.reviewer, record: file }];
       body.creativeAcceptance = ca;
       const tech = body.technicalAcceptance?.status;
       if (tech === 'passed') {

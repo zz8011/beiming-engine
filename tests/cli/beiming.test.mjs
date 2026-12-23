@@ -11,7 +11,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MARKER } from '../../core/foundation/workspace.mjs';
-import { packagedCommands, commandEntries, COMMANDS, isInstalledPackage, nearest } from '../../tools/cli.mjs';
+import { callerPath, packagedCommands, commandEntries, COMMANDS, isInstalledPackage, nearest } from '../../tools/cli.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CLI = path.join(ROOT, 'tools', 'cli.mjs');
@@ -190,6 +190,18 @@ test('装好后人在做片目录或仓库检出里（含子文件夹）：用�
     assert.equal(r.status, 7, r.stderr);
     assert.equal(r.stdout, out);
   }
+});
+
+test('在子文件夹里写的相对路径按敲命令的目录算；从根目录写起的照旧，片名和原话不动', () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(TMP, 'paths-'))), films = path.join(root, 'films'), ink = path.join(films, 'ink');
+  fs.mkdirSync(path.join(ink, 'out'), { recursive: true });
+  const fresh = path.join(ink, 'out', 'new');
+  for (const [cwd, arg, want, prev] of [
+    [ink, 'out/new', fresh, '--run-dir'], [ink, '--out=out/new', `--out=${fresh}`], [films, 'new.json', path.join(films, 'new.json'), '--report'],
+    [ink, 'films/ink/out/new', 'films/ink/out/new', '--run-dir'], [ink, '--json', '--json', '--report'], [ink, 'out/new', 'out/new', '--reason'],
+    [ink, '.', ink], [ink, './out/a.mp4', path.join(ink, 'out', 'a.mp4')], [ink, '../ink', ink], [ink, '--film=.', `--film=${ink}`], [films, 'ink/', ink], [ink, 'out/', path.join(ink, 'out')],
+    [ink, 'films/ink', 'films/ink'], [films, 'ink', 'ink'], [ink, '--title=春/秋', '--title=春/秋'], [ink, '.5', '.5'], [ink, '...', '...'], [ink, ink, ink], [root, '.', '.'],
+  ]) assert.equal(callerPath(arg, cwd, root, prev), want, `${path.relative(root, cwd) || '根目录'} 里写 ${prev ?? ''} ${arg}`);
 });
 
 test('beiming mcp connect --data-dir 的相对路径按敲命令时所在的目录解析', () => {
