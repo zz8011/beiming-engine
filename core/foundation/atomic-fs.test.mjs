@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import timers from 'node:timers/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { AtomicWriteError, atomicTempPath, atomicWriteFile, atomicWriteFileSync, atomicWriteJson, isAtomicTempName } from './atomic-fs.mjs';
+import { AtomicWriteError, atomicTempPath, atomicWriteFile, atomicWriteFileSync, atomicWriteJson, isAtomicTempName, renameSyncWithRetry } from './atomic-fs.mjs';
 
 async function tmp(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bm-atomic-'));
@@ -259,6 +259,37 @@ test('Windows 同步 rename 对目录仅试一次，对共享冲突至多重试�
   assert.throws(() => write(path.join(dir, 'file'), 'data'), { name: 'AtomicWriteError', code: 'EBUSY' });
   assert.equal(rename.mock.callCount(), 9);
   assert.deepEqual(await leftovers(dir), []);
+});
+
+test('E-P1-6 renameSyncWithRetry：本机一次成功 + Windows 模拟首次 EPERM/EBUSY 注入后重试成功', async t => {
+  const dir = await tmp(t);
+  const src = path.join(dir, 'a.tmp'), dst = path.join(dir, 'a');
+  // 正例（本机平台）：一次 rename 直接成功
+  await fs.writeFile(src, 'payload');
+  renameSyncWithRetry(src, dst);
+  assert.equal(await fs.readFile(dst, 'utf8'), 'payload');
+
+  // win32 模拟：首次 EPERM / EBUSY 注入失败，重试应成功（engine/offscreen 视频交接路径的原语）
+  const { renameSyncWithRetry: winRename } = await windowsAtomicFs();
+  const original = syncFs.renameSync;
+  for (const code of ['EPERM', 'EBUSY']) {
+    let calls = 0;
+    syncFs.renameSync = (...args) => {
+      calls += 1;
+      if (calls === 1) throw Object.assign(new Error(code), { code });
+      return original.apply(syncFs, args);
+    };
+    try {
+      await fs.writeFile(src, 'payload');
+      winRename(src, dst);
+      assert.equal(calls, 2, `${code} 首次失败应恰好重试一次后成功`);
+      assert.equal(await fs.readFile(dst, 'utf8'), 'payload');
+    } finally {
+      syncFs.renameSync = original;
+    }
+  }
+  assert.deepEqual(await leftovers(dir), []);
+  console.log('pos_cases=3 neg_cases=0');
 });
 
 test('Windows 重试遇到目录立刻失败，文件的退避可被 abort 唤醒', async (t) => {

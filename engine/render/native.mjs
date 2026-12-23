@@ -628,7 +628,7 @@ async function run(ctx) {
       let colorNote = '';
       const w = await encodeWithLoudness({
         label: '网页版编码', out: web, pcm, audio: audioTarget, gainDb: m.gainDb, timeoutMs: 1000 * (300 + 2 * spec.frames),
-        build: (g, part) => { const b = D.webArgs({ master, pcm, gainDb: g, out: part, p, audio: audioTarget, sourceColor: { color_space: md.color.matrix, color_range: md.color.range, color_primaries: md.color.primaries }, durSeconds: spec.dur, meta }); colorNote = b.colorNote; return b.args; },
+        build: (g, part) => { const b = D.webArgs({ master, pcm, gainDb: g, out: part, p, audio: audioTarget, sourceColor: { color_space: md.color.matrix, color_range: md.color.range, color_primaries: md.color.primaries, color_transfer: md.color.transfer }, durSeconds: spec.dur, meta }); colorNote = b.colorNote; return b.args; },
       });
       const wd = D.describeVideo(probe(web));
       const webProblems = D.judgeVideo(wd, spec, { web: true, audio: true, p });

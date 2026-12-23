@@ -19,8 +19,9 @@
 //   if (isMain(import.meta.url)) runCli(cmd);
 // run(ctx) 返回 { exitCode?, error?, data?, outputs?, warnings?, runJson? }，或抛 CliError；exitCode 缺省为 0。
 // 选项类型：boolean、string、integer、number、list（可重复，也可用 split 指定分隔符一次给多个）；string 可带 choices。
-import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync, realpathSync } from 'node:fs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs as nodeParseArgs } from 'node:util';
@@ -400,25 +401,13 @@ function writeSafe(stream, text) {
   try { stream.write(text); } catch (e) { if (e?.code !== 'EPIPE') throw e; }
 }
 
-function writeOutputsManifestFile(file, body) {
+function writeOutputsManifestFile(file, body, onWarn = () => {}) {
   if (typeof file !== 'string' || !file.trim()) return;
-  const target = file.trim();
-  const dir = dirname(target);
-  let tmp = null, fd = null;
+  // Windows 上杀毒 / 索引可能短暂锁住目标：走 atomic-fs 重试原语，失败显式 warning 不静默
   try {
-    mkdirSync(dir, { recursive: true });
-    for (let i = 0; i < 16; i++) {
-      const cand = `${target}.${process.pid}-${randomBytes(6).toString('hex')}.tmp`;
-      try { fd = openSync(cand, 'wx'); tmp = cand; break; } catch (e) { if (e?.code !== 'EEXIST') throw e; }
-    }
-    if (!tmp) return;
-    writeFileSync(fd, JSON.stringify(body) + '\n');
-    closeSync(fd);
-    fd = null;
-    renameSync(tmp, target);
-  } catch {
-    if (fd !== null) { try { closeSync(fd); } catch { /* 已关 */ } }
-    if (tmp) { try { rmSync(tmp, { force: true }); } catch { /* 尽力 */ } }
+    atomicWriteFileSync(file.trim(), JSON.stringify(body) + '\n', { mkdir: true });
+  } catch (e) {
+    onWarn(`outputs manifest 写入失败（${e?.code ?? 'UNKNOWN'}）：${e?.message ?? e}`);
   }
 }
 
@@ -457,7 +446,7 @@ export async function runCli(cmd, argv = process.argv.slice(2), io = {}) {
         ok: envObj.ok,
         outputs: envObj.outputs,
         runJson: envObj.runJson,
-      });
+      }, message => { warnings.push(message); writeSafe(stderr, `警告：${message}\n`); });
     }
     if (jsonMode) writeSafe(stdout, JSON.stringify(envObj, null, 2) + '\n');
     if (io.setExitCode !== false) process.exitCode = code;

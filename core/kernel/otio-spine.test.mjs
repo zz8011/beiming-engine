@@ -379,6 +379,49 @@ test('P1-3 轨道结构与迁轨检测：双轨迁轨、track.kind Video->Audio 
   console.log('samples_checked=10');
 });
 
+test('E-P1-4 Audio/Aux 轨指纹：source_range（start/duration）或 metadata.gainDb 变更必置 globalChanged=true，未变更=false', () => {
+  const compiled = fixtureIr(3);
+  const base = JSON.parse(JSON.stringify(filmIrToOtio(compiled)));
+  const audioClip = (start, duration, gainDb) => ({
+    OTIO_SCHEMA: 'Clip.2', name: 'music-bed',
+    source_range: {
+      OTIO_SCHEMA: 'TimeRange.1',
+      start_time: { OTIO_SCHEMA: 'RationalTime.1', value: start, rate: 24 },
+      duration: { OTIO_SCHEMA: 'RationalTime.1', value: duration, rate: 24 },
+    },
+    metadata: { 'org.wonderx.beiming': { gainDb } },
+  });
+  const withAudio = gainDb => {
+    const tl = JSON.parse(JSON.stringify(base));
+    tl.tracks.children.push({ OTIO_SCHEMA: 'Track.1', name: 'a0', kind: 'Audio', children: [audioClip(0, 36, gainDb)] });
+    return tl;
+  };
+
+  // 负例：Audio 轨逐比特相同 → 不脏
+  const sameDiff = diffOtioTimeline(withAudio(-3), withAudio(-3));
+  assert.equal(sameDiff.globalChanged, false);
+  assert.deepEqual([...sameDiff.dirty], []);
+
+  // 正例 1：Audio clip 裁剪 duration 变更
+  const durNext = withAudio(-3);
+  durNext.tracks.children[1].children[0].source_range.duration.value = 30;
+  const durDiff = diffOtioTimeline(withAudio(-3), durNext);
+  assert.equal(durDiff.globalChanged, true);
+  assert.equal(durDiff.dirty.length, 4); // 3 个镜头 + 1 个 audio 叶子，全叶标脏
+
+  // 正例 2：Audio clip 起点 start_time 变更
+  const startNext = withAudio(-3);
+  startNext.tracks.children[1].children[0].source_range.start_time.value = 12;
+  const startDiff = diffOtioTimeline(withAudio(-3), startNext);
+  assert.equal(startDiff.globalChanged, true);
+
+  // 正例 3：metadata.gainDb 变更
+  const gainDiff = diffOtioTimeline(withAudio(-3), withAudio(-6));
+  assert.equal(gainDiff.globalChanged, true);
+  assert.equal(gainDiff.dirty.length, 4);
+  console.log('samples_checked=4');
+});
+
 test('P1-4 clipTime 精确有理 rate 换算：{value:60,rate:60}@24/1 -> 24 帧，非整数/非法 rate 必抛 INVALID_OTIO_SPINE_RANGE', () => {
   const isRangeErr = error => error instanceof CoreError && error.code === 'INVALID_OTIO_SPINE_RANGE';
   const makeOtio = (fps, clips) => ({

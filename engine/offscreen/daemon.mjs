@@ -25,6 +25,7 @@ import nodeModule from 'node:module';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { CliError, exitCodeFor, usageError } from '../../core/foundation/cli.mjs';
+import { atomicWriteFileSync, renameSyncWithRetry } from '../../core/foundation/atomic-fs.mjs';
 import { encodePng } from '../../core/foundation/png.mjs';
 import { probe } from '../render/lib/ffmpeg.mjs';
 import { setFilmFps } from '../core/clock.js';
@@ -412,40 +413,28 @@ export async function executeOffscreenJob({
 
   if (method === 'stills') {
     fs.mkdirSync(params.out, { recursive: true });
-    const partials = new Set();
-    const undo = onCleanup(() => {
-      for (const p of partials) fs.rmSync(p, { force: true });
+    const hashes = params.hashFrames ? [] : null;
+    const outputs = [];
+    const t1 = process.hrtime.bigint();
+    await renderFrameList({
+      host, work, frames: params.frameList, inflight: params.inflight, gpuMeter, signal,
+      onFrame: async (f, px) => {
+        if (params.hashFrames) hashes.push(sha16(px));
+        const dst = path.join(params.out, `f${String(f).padStart(6, '0')}.png`);
+        const png = encodePng({ width: params.width, height: params.height, data: px, channels: 4 });
+        // PNG 在内存里现成：直接原子写目标（内部含 Windows EPERM/EBUSY 重试），不再自管 partial + 裸 renameSync
+        atomicWriteFileSync(dst, png);
+        outputs.push({ path: dst, sha256: shaHex(png), kind: 'image' });
+      },
     });
-    try {
-      const hashes = params.hashFrames ? [] : null;
-      const outputs = [];
-      const t1 = process.hrtime.bigint();
-      await renderFrameList({
-        host, work, frames: params.frameList, inflight: params.inflight, gpuMeter, signal,
-        onFrame: async (f, px) => {
-          if (params.hashFrames) hashes.push(sha16(px));
-          const base = `f${String(f).padStart(6, '0')}.png`;
-          const partial = path.join(params.out, `.${base}.partial-${process.pid}-${++reqSeq}`);
-          const dst = path.join(params.out, base);
-          partials.add(partial);
-          const png = encodePng({ width: params.width, height: params.height, data: px, channels: 4 });
-          fs.writeFileSync(partial, png);
-          fs.renameSync(partial, dst);
-          partials.delete(partial);
-          outputs.push({ path: dst, sha256: shaHex(png), kind: 'image' });
-        },
-      });
-      const renderS = seconds(t1);
-      const total = params.frameList.length;
-      const data = {
-        frames: total, frameNumbers: params.frameList, width: params.width, height: params.height, fps: params.fps,
-        seconds: +seconds(t0).toFixed(2), renderFps: +(total / Math.max(renderS, 1e-6)).toFixed(1), adapter, frameHashes: hashes,
-      };
-      humanLines.push(`完成静帧 ${repoRel(params.out).startsWith('..') ? params.out : repoRel(params.out)}  ${total} 帧  ${params.width}×${params.height}  ${data.seconds}s`);
-      return { data, outputs, warnings, humanLines };
-    } finally {
-      undo();
-    }
+    const renderS = seconds(t1);
+    const total = params.frameList.length;
+    const data = {
+      frames: total, frameNumbers: params.frameList, width: params.width, height: params.height, fps: params.fps,
+      seconds: +seconds(t0).toFixed(2), renderFps: +(total / Math.max(renderS, 1e-6)).toFixed(1), adapter, frameHashes: hashes,
+    };
+    humanLines.push(`完成静帧 ${repoRel(params.out).startsWith('..') ? params.out : repoRel(params.out)}  ${total} 帧  ${params.width}×${params.height}  ${data.seconds}s`);
+    return { data, outputs, warnings, humanLines };
   }
 
   if (method === 'render') {
@@ -495,7 +484,8 @@ export async function executeOffscreenJob({
       if (frames !== total) {
         throw new CliError('contract.frame-count', `编出来是 ${frames} 帧，应为 ${total} 帧`, { hint: '编码器丢帧或重复帧：带上日志报告' });
       }
-      fs.renameSync(partial, params.out);
+      // 编码器产物在 partial 里、不能整个读进内存：走 atomic-fs 同步重试原语交接，不裸 renameSync
+      renameSyncWithRetry(partial, params.out);
       const data = {
         frames: total, renderedFrames: cacheStats.rendered, reusedFrames: cacheStats.reused, noCache,
         from: params.from, to: params.to, width: params.width, height: params.height, fps: params.fps,

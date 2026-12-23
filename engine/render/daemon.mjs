@@ -18,6 +18,7 @@ import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain, runCli } from '../../core/foundation/cli.mjs';
+import { atomicWriteFileSync } from '../../core/foundation/atomic-fs.mjs';
 import { openFilm, locateFilm, renderFrame, closeServer, ROOT } from './page.mjs';
 import { RenderError, describeError } from './lib/errors.mjs';
 import { renderCommand, pickOptions, parseSize, positiveNumber } from './lib/command.mjs';
@@ -42,10 +43,8 @@ function readState(file) {
 }
 
 function writeState(file, data) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  // Windows 上独占读者可能短暂锁住目标：走 atomic-fs 的 EPERM/EBUSY 重试原语，不裸 renameSync
+  atomicWriteFileSync(file, JSON.stringify(data, null, 2), { mode: 0o600, mkdir: true });
 }
 
 function fileStamp(rel) {

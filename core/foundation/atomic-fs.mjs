@@ -50,6 +50,16 @@ export function isAtomicTempName(name) {
   return /^.+\.\d+-[0-9a-z]+-[0-9a-f]{12}\.tmp$/.test(name);
 }
 
+/** 同步 rename 交接，带 Windows EPERM/EACCES/EBUSY 重试（与 atomicWriteFile 内嵌循环同一条规则）。 */
+export function renameSyncWithRetry(temp, target) {
+  for (let attempt = 0; ; attempt++) {
+    try { syncFs.renameSync(temp, target); return; } catch (err) {
+      if (!IS_WINDOWS || !WINDOWS_RENAME_RETRY.has(err.code) || attempt >= SETIMMEDIATE_RETRIES) throw err;
+      if (attempt === 0 && syncFs.lstatSync(target, { throwIfNoEntry: false })?.isDirectory()) throw err;
+    }
+  }
+}
+
 export function atomicWriteFileSync(targetPath, data, opts = {}) {
   const target = resolveTarget(targetPath);
   const dir = path.dirname(target);
@@ -71,12 +81,7 @@ export function atomicWriteFileSync(targetPath, data, opts = {}) {
     syncFs.closeSync(fd);
     fd = undefined;
     stage = 'rename';
-    for (let attempt = 0; ; attempt++) {
-      try { syncFs.renameSync(temp, target); break; } catch (err) {
-        if (!IS_WINDOWS || !WINDOWS_RENAME_RETRY.has(err.code) || attempt >= SETIMMEDIATE_RETRIES) throw err;
-        if (attempt === 0 && syncFs.lstatSync(target, { throwIfNoEntry: false })?.isDirectory()) throw err;
-      }
-    }
+    renameSyncWithRetry(temp, target);
     created = false;
     if (!IS_WINDOWS && opts.fsyncDir !== false) {
       stage = 'fsyncDir';

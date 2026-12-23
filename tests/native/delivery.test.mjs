@@ -99,23 +99,37 @@ test('母版：视频轨逐位复制（-c:v copy），声音编 AAC 48 kHz；没
 
 test('网页版：BT.709 tv 四个色彩标签写全、yuv420p、AAC 48k；母版已是 709 tv 时不做色彩转换，全范围 / 601 时一次转换', () => {
   const p = D.profileByName('web-1080p24');
-  const tv = D.webArgs({ master: 'm.mp4', pcm: 'mix.wav', gainDb: 0, out: 'w.mp4', p, audio: p.audio, sourceColor: { color_space: 'bt709', color_range: 'tv', color_primaries: 'bt709' }, durSeconds: 3 });
+  const tv = D.webArgs({ master: 'm.mp4', pcm: 'mix.wav', gainDb: 0, out: 'w.mp4', p, audio: p.audio, sourceColor: { color_space: 'bt709', color_range: 'tv', color_primaries: 'bt709', color_transfer: 'bt709' }, durSeconds: 3 });
   const s = tv.args.join(' ');
   for (const k of ['-color_primaries bt709', '-color_trc bt709', '-colorspace bt709', '-color_range tv', '-pix_fmt yuv420p', '-ar 48000', '-c:a aac', '-profile:v high']) assert.ok(s.includes(k), k);
-  assert.ok(!s.includes('colorspace='), '已是 709 tv 时不应转换');
+  assert.ok(!s.includes('colorspace=space='), '已是 709 tv 时不应转换');
+  assert.match(s, /setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv/, '网页版滤镜链始终钉住四个 709 tv 标签');
   const full = D.webArgs({ master: 'm.mp4', pcm: null, gainDb: 0, out: 'w.mp4', p, audio: p.audio, sourceColor: { color_space: 'bt470bg', color_range: 'pc' }, durSeconds: 3 });
   assert.match(full.args.join(' '), /colorspace=space=bt709:ispace=bt470bg:range=tv:irange=pc/);
   assert.match(full.args.join(' '), /anullsrc=r=48000:cl=stereo/, '无声作品补一条静音立体声');
 });
 
-test('成片判定：帧数、尺寸、帧率、时长、音轨、色彩', () => {
+test('E-P1-3 color_transfer parity：transfer 缺标的 709/tv 母版也判定为需处理，webArgs 参数构造恒含 setparams（无 FFmpeg 亦覆盖）', () => {
   const p = D.profileByName('web-1080p24');
-  const good = { width: 1920, height: 1080, fps: 24, frames: 72, duration: 3.0, pixFmt: 'yuv420p', color: { ...p.color }, audio: { codec: 'aac', rate: 48000, channels: 2 } };
-  const want = { width: 1920, height: 1080, fps: 24, frames: 72, dur: 3 };
-  assert.deepEqual(D.judgeVideo(good, want, { web: true, audio: true, p }), []);
-  const bad = { ...good, frames: 71, pixFmt: 'yuvj420p', color: { ...p.color, range: 'pc' }, audio: null };
-  const problems = D.judgeVideo(bad, want, { web: true, audio: true, p });
-  assert.ok(problems.some(x => /71/.test(x)) && problems.some(x => /yuvj420p/.test(x)) && problems.some(x => /range/.test(x)) && problems.some(x => /AAC/.test(x)));
+  // 负例：四标齐全才是「已是 709 tv」，不做像素转换
+  assert.equal(D.colorFilter({ color_space: 'bt709', color_range: 'tv', color_primaries: 'bt709', color_transfer: 'bt709' }).filter, null);
+  // 正例：transfer 缺标（null）→ is709tv 不成立，走 colorspace 转换
+  const cf = D.colorFilter({ color_space: 'bt709', color_range: 'tv', color_primaries: 'bt709', color_transfer: null });
+  assert.match(cf.filter, /colorspace=space=bt709:ispace=bt709:range=tv:irange=tv/);
+  // 参数构造：无论母版是否已 709，webArgs 的 -vf 恒含 setparams 补齐四标
+  for (const sourceColor of [
+    { color_space: 'bt709', color_range: 'tv', color_primaries: 'bt709', color_transfer: null },
+    { color_space: 'bt709', color_range: 'tv', color_primaries: 'bt709', color_transfer: 'bt709' },
+  ]) {
+    const { args } = D.webArgs({ master: 'm.mp4', pcm: 'mix.wav', gainDb: 0, out: 'w.mp4', p, audio: p.audio, sourceColor, durSeconds: 3 });
+    const vf = args[args.indexOf('-vf') + 1];
+    assert.ok(vf.includes('setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv'), vf);
+    assert.ok(vf.endsWith('format=yuv420p'));
+  }
+  // judgeVideo 口径：产物 describeVideo 后 transfer 必须等于 bt709（模拟补齐后的探针结果）
+  const d = { width: 1920, height: 1080, fps: 24, frames: 72, duration: 3, pixFmt: 'yuv420p', color: { primaries: 'bt709', transfer: 'bt709', matrix: 'bt709', range: 'tv' }, audio: { codec: 'aac', rate: 48000, channels: 2 } };
+  assert.deepEqual(D.judgeVideo(d, { width: 1920, height: 1080, fps: 24, frames: 72, dur: 3 }, { web: true, audio: true, p }), []);
+  console.log('pos_cases=2 neg_cases=1');
 });
 
 const hasFFmpeg = spawnSync(process.env.FFMPEG || 'ffmpeg', ['-hide_banner', '-version'], { timeout: 10000 }).status === 0;
@@ -142,6 +156,42 @@ test('实编一秒：网页版参数出来的文件是 yuv420p / BT.709 tv / AAC
     assert.ok(Math.abs(m.I - p.audio.lufs) <= 1.5, `响度 ${m.I}`);   // 1 秒的短样本门限更宽一点
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('E-P1-3 实编：transfer 缺标的 bt709/tv 母版经 webArgs 产物补齐 color_transfer=bt709 且 judgeVideo 通过', { skip: !hasFFmpeg && '本机没有 FFmpeg' }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bne-web-transfer-'));
+  try {
+    const ff = process.env.FFMPEG || 'ffmpeg', fp = process.env.FFPROBE || 'ffprobe';
+    const master = join(dir, 'm.mp4'), wav = join(dir, 'a.wav'), web = join(dir, 'w.mp4');
+    // 母版只标 bt709/tv/bt709 三个标签、故意不写 color_trc（模拟 transfer: null 的母版）
+    assert.equal(spawnSync(ff, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=24:d=1', '-pix_fmt', 'yuv420p',
+      '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_range', 'tv', '-c:v', 'libx264', '-crf', '12', master], { timeout: 60000 }).status, 0);
+    assert.equal(spawnSync(ff, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'anoisesrc=c=pink:r=48000:a=0.05:d=1', '-ac', '2', wav], { timeout: 60000 }).status, 0);
+    const probe = f => JSON.parse(spawnSync(fp, D.probeArgs(f), { encoding: 'utf8', timeout: 60000 }).stdout);
+    const src = D.describeVideo(probe(master));
+    assert.equal(src.color.transfer, null, '前置条件：母版 transfer 必须真的缺标');
+    const p = { ...D.profileByName('web-1080p24'), width: 320, height: 180 };
+    const pcmLoud = D.parseEbur128(spawnSync(ff, D.loudnessArgs(wav), { encoding: 'utf8', timeout: 60000 }).stderr);
+    const plan = D.planGain(pcmLoud, p.audio);
+    const { args } = D.webArgs({ master, pcm: wav, gainDb: plan.gainDb, out: web, p, audio: p.audio, sourceColor: { color_space: src.color.matrix, color_range: src.color.range, color_primaries: src.color.primaries, color_transfer: src.color.transfer }, durSeconds: 1 });
+    const r = spawnSync(ff, args, { encoding: 'utf8', timeout: 120000 });
+    assert.equal(r.status, 0, r.stderr);
+    const d = D.describeVideo(probe(web));
+    assert.equal(d.color.transfer, 'bt709', '网页版产物必须补齐 color_transfer=bt709');
+    assert.deepEqual(D.judgeVideo(d, { width: 320, height: 180, fps: 24, frames: 24, dur: 1 }, { web: true, audio: true, p }), []);
+    console.log('pos_cases=1 neg_cases=0 (judgeVideo 零问题)');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('成片判定：帧数、尺寸、帧率、时长、音轨、色彩', () => {
+  const p = D.profileByName('web-1080p24');
+  const good = { width: 1920, height: 1080, fps: 24, frames: 72, duration: 3.0, pixFmt: 'yuv420p', color: { ...p.color }, audio: { codec: 'aac', rate: 48000, channels: 2 } };
+  const want = { width: 1920, height: 1080, fps: 24, frames: 72, dur: 3 };
+  assert.deepEqual(D.judgeVideo(good, want, { web: true, audio: true, p }), []);
+  const bad = { ...good, frames: 71, pixFmt: 'yuvj420p', color: { ...p.color, range: 'pc' }, audio: null };
+  const problems = D.judgeVideo(bad, want, { web: true, audio: true, p });
+  assert.ok(problems.some(x => /71/.test(x)) && problems.some(x => /yuvj420p/.test(x)) && problems.some(x => /range/.test(x)) && problems.some(x => /AAC/.test(x)));
+});
+
 
 // 混音输入是外部给的音频：不预读文件头，也不强制 -f wav（有的别种格式也用 RIFF/WAVE 文件头，例如 G.729 录音）。
 // 在子进程里拼参数：若预读了没有写的一方的命名管道会一直卡住，超时即失败

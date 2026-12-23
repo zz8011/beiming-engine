@@ -291,7 +291,8 @@ const clipMetaOf = clip => {
 /**
  * 叶子级增量 diff：精确识别新增 / 删除 / 改时长 / 改元数据 / 重排 / 跨轨迁移的叶子 clip，不触发无关全片重算。
  * 返回 { added, removed, changed, dirty, globalChanged }：dirty 是需失效重算的叶子 clip name 列表；
- * timeline 级全局 output（fps/size）、轨道数量、轨道 kind 或镜头归属轨道变化时置 globalChanged=true 并全叶标脏。
+ * timeline 级全局 output（fps/size）、轨道数量、轨道 kind 或镜头归属轨道变化时置 globalChanged=true 并全叶标脏；
+ * Audio/Aux 轨的 source_range（原始有理值）或 metadata 变化同样进 auxLayout 指纹并置 globalChanged=true。
  */
 export function diffOtioTimeline(prev, next) {
   const prevInspected = inspectTracks(prev);
@@ -302,7 +303,8 @@ export function diffOtioTimeline(prev, next) {
   const prevAuxLayout = [], nextAuxLayout = [];
   for (const entry of prevInspected.leaves) {
     if (entry.trackKind !== 'Video') {
-      prevAuxLayout.push(JSON.stringify([entry.trackIndex, entry.trackKind, entry.posInTrack, entry.clip.name]));
+      // Aux/Audio 轨也进指纹：裁剪（source_range 原始有理值，采样级时长不做帧取整）与 metadata（如 gainDb）任何变更都要触发全局脏
+      prevAuxLayout.push(JSON.stringify([entry.trackIndex, entry.trackKind, entry.posInTrack, entry.clip.name, canonicalJson(entry.clip.source_range ?? null), clipMetaOf(entry.clip)]));
       continue;
     }
     if (prevByName.has(entry.clip.name)) fail(entry.path, entry.clip.name, '唯一叶子 clip 名', 'INVALID_OTIO_SPINE_DUPLICATE');
@@ -314,7 +316,7 @@ export function diffOtioTimeline(prev, next) {
   }
   for (const entry of nextInspected.leaves) {
     if (entry.trackKind !== 'Video') {
-      nextAuxLayout.push(JSON.stringify([entry.trackIndex, entry.trackKind, entry.posInTrack, entry.clip.name]));
+      nextAuxLayout.push(JSON.stringify([entry.trackIndex, entry.trackKind, entry.posInTrack, entry.clip.name, canonicalJson(entry.clip.source_range ?? null), clipMetaOf(entry.clip)]));
       continue;
     }
     if (nextByName.has(entry.clip.name)) fail(entry.path, entry.clip.name, '唯一叶子 clip 名', 'INVALID_OTIO_SPINE_DUPLICATE');
