@@ -47,7 +47,7 @@ function createSemaphore(limit) {
   };
 }
 
-export function parseBatchJobs(input, { cwd = process.cwd(), manifestDir = null, defaults = {} } = {}) {
+export function parseBatchJobs(input, { cwd = process.cwd(), manifestDir = null, defaults = {}, workRoot = null } = {}) {
   const rawList = Array.isArray(input) ? input : (input && typeof input === 'object' && Array.isArray(input.jobs) ? input.jobs : null);
   if (!rawList) throw usageError('bad-manifest', '批量清单必须是作业数组或 { jobs: [...] } 对象', '见 offscreen batch --help');
   if (!rawList.length) throw usageError('empty-batch', '批量清单没有作业（jobs 为空）', '至少给 1 个作业');
@@ -61,7 +61,7 @@ export function parseBatchJobs(input, { cwd = process.cwd(), manifestDir = null,
     if (!item.work) throw usageError('missing-work', `作业 ${id} 缺少 work（作品模块路径）`, null);
     const workStr = String(item.work);
     const workBase = manifestDir && !path.isAbsolute(workStr) && fs.existsSync(path.resolve(manifestDir, workStr)) ? manifestDir : cwd;
-    const file = resolveWork(workStr, workBase);
+    const file = resolveWork(workStr, workBase, { workRoot });
     if (!item.out) throw usageError('missing-out', `作业 ${id} 缺少 out（输出路径）`, null);
     const out = path.resolve(manifestDir || cwd, String(item.out));
     const outKey = process.platform === 'win32' || process.platform === 'darwin' ? out.toLowerCase() : out;

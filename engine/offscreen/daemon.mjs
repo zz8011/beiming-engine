@@ -30,11 +30,13 @@ import { probe } from '../render/lib/ffmpeg.mjs';
 import { setFilmFps } from '../core/clock.js';
 import { loadGpu, loadWorkModule, toOffscreenCliError } from './load.mjs';
 import { createHost } from '../../core/backends/webgpu/host.mjs';
+import { isPathWithin, resolveWork, resolveWorkRoot } from './args.mjs';
 import { renderFrames, renderFrameList } from './frames.mjs';
 import { AMF_MASTER_QP, MASTER_CQ, resolveEncodeAsync, startEncodeProbe, startEncoder, timeEncoderPipe } from './encode.mjs';
 import { createGpuTimer, attachGpuTimer, detachGpuTimer } from './gputimer.mjs';
 
-const ROOT = fs.realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'));
+const realpathSync = fs.realpathSync.native ?? fs.realpathSync;
+const ROOT = realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'));
 const FILMS_DIR = path.join(ROOT, 'films');
 const sha16 = buf => createHash('sha256').update(buf).digest('hex').slice(0, 16);
 const shaHex = buf => createHash('sha256').update(buf).digest('hex');
@@ -69,7 +71,7 @@ function isSharedModulePath(filePath) {
 // --film-root 指到仓库外时，经 registerTrustedWorkRoot 登记受控作品根（调用方已校验过目录），其内作品的本地相对子模块同样透传 ?v
 const trustedWorkRoots = [];
 export function registerTrustedWorkRoot(dir) {
-  const real = fs.realpathSync(path.resolve(dir));
+  const real = realpathSync(path.resolve(dir));
   if (!trustedWorkRoots.includes(real)) trustedWorkRoots.push(real);
 }
 
@@ -91,7 +93,7 @@ export function installHotReloadHook() {
         if (child.searchParams.has('v')) return res;
         const childPath = fileURLToPath(child);
         const shared = isSharedModulePath(childPath);
-        const inRoot = childPath.startsWith(ROOT + path.sep) || trustedWorkRoots.some(r => childPath.startsWith(r + path.sep));
+        const inRoot = isPathWithin(childPath, ROOT) || trustedWorkRoots.some(r => isPathWithin(childPath, r));
         if (inRoot && !shared) {
           child.searchParams.set('v', v);
           return { ...res, url: child.href };
@@ -197,15 +199,7 @@ export function resolveDaemonTarget(flagValue, { env = process.env, platform = p
 }
 
 function ensureWorkFile(file, workRoot) {
-  let real;
-  try { real = fs.realpathSync(path.resolve(file)); } catch {
-    throw usageError('work-not-found', `找不到作品模块：${file}`, '路径须指向允许目录内存在的作品模块');
-  }
-  const rel = path.relative(workRoot, real);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
-    throw usageError('work-outside-repo', `作品模块不在允许目录里：${real}`, '离屏出片只执行允许目录里的作品');
-  }
-  return real;
+  return resolveWork(file, process.cwd(), { workRoot });
 }
 
 /** 收集一个作品目录或入口及其直接本地依赖文件的签名（路径 + 大小 + mtimeMs） */
@@ -539,6 +533,8 @@ export function createGpuRuntime({
   createHostFn = createHost,
   execJobFn = null,
 } = {}) {
+  const trustedRoot = resolveWorkRoot(workRoot, { defaultRoot: ROOT });
+  if (!isPathWithin(trustedRoot, ROOT)) registerTrustedWorkRoot(trustedRoot);
   installHotReloadHook();
   let gpu = null;
   let device = null;
@@ -624,7 +620,7 @@ export function createGpuRuntime({
 
   async function acquireWork(params) {
     const dev = await ensureDevice();
-    const file = ensureWorkFile(params.file, workRoot);
+    const file = ensureWorkFile(params.file, trustedRoot);
     const sig = computeWorkSignature(file);
     const key = JSON.stringify([file, params.width, params.height, params.fps, params.query ?? '']);
     const existing = cache.get(key);
@@ -847,6 +843,7 @@ export async function createDaemonServer({
   socketPath = defaultSocketPath(),
   idleTimeoutSec = 600,
   maxCachedWorks = 4,
+  workRoot = undefined,
   runtime = null,
   loadGpuFn,
   requestDeviceFn,
@@ -854,6 +851,9 @@ export async function createDaemonServer({
   execJobFn,
   onLog = () => {},
 } = {}) {
+  const validatedWorkRoot = workRoot !== undefined && workRoot !== null
+    ? resolveWorkRoot(workRoot, { defaultRoot: ROOT })
+    : null;
   const isPipe = isPipePath(socketPath);
   const busyError = () => new CliError('busy.daemon', `已有离屏守护进程正在监听 ${socketPath}`, {
     hint: `复用现有守护进程，或先运行 node engine/offscreen/cli.mjs daemon --socket ${socketPath} --action stop`,
@@ -935,7 +935,8 @@ export async function createDaemonServer({
       }
     }
 
-    rt = runtime ?? createGpuRuntime({ maxCachedWorks, loadGpuFn, requestDeviceFn, createHostFn, execJobFn });
+    const runtimeWorkRoot = validatedWorkRoot ?? resolveWorkRoot(undefined, { defaultRoot: ROOT });
+    rt = runtime ?? createGpuRuntime({ workRoot: runtimeWorkRoot, maxCachedWorks, loadGpuFn, requestDeviceFn, createHostFn, execJobFn });
     server = net.createServer(conn => {
       const disconnected = new AbortController();
       const signal = AbortSignal.any([shutdown.signal, disconnected.signal]);
