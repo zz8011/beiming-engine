@@ -183,3 +183,135 @@ test('pnpm 装的也能用：依赖是安装包旁边的一排链接，做片目
 test('家目录和盘的根不能直接当做片目录', () => {
   for (const dir of [os.homedir(), path.parse(os.homedir()).root]) assert.throws(() => assertUsableFolder(dir), (e) => e.code === 'usage.workspace-folder' && e.exitCode === 2);
 });
+
+const SHA_A = 'a'.repeat(64);
+
+test('P1-1：恶意或异常标记（越界路径、受保护目录、非法版本、非纯对象、非法摘要）全部 fail-closed，绝不删改目录外文件或 films/', async (t) => {
+  const { base, home } = setup(t);
+  const outside = path.join(base, 'victim-outside.txt');
+  fs.writeFileSync(outside, 'keep-outside\n');
+  const pkg = fakePackage(base, '1.1.0');
+  await syncWorkspace(home, fakePackage(base, '1.0.0'));
+  put(home, { 'films/my-film/film.json': '{"safe":true}\n' });
+
+  const badMarkers = [
+    ['parent-escape', { version: '1.0.0', files: { '../victim-outside.txt': SHA_A } }],
+    ['films-file', { version: '1.0.0', files: { 'films/my-film/film.json': SHA_A } }],
+    ['films-case', { version: '1.0.0', files: { 'FILMS/my-film/film.json': SHA_A } }],
+    ['backup-dir', { version: '1.0.0', files: { 'engine-backup/x.js': SHA_A } }],
+    ['git-dir', { version: '1.0.0', files: { '.git/config': SHA_A } }],
+    ['node-modules', { version: '1.0.0', files: { 'node_modules/three/package.json': SHA_A } }],
+    ['marker-self', { version: '1.0.0', files: { [MARKER]: SHA_A } }],
+    ['backslash', { version: '1.0.0', files: { 'engine\\a.js': SHA_A } }],
+    ['drive-letter', { version: '1.0.0', files: { 'C:victim.txt': SHA_A } }],
+    ['drive-abs', { version: '1.0.0', files: { [`C:${'/victim.txt'}`]: SHA_A } }],
+    ['nul-byte', { version: '1.0.0', files: { 'engine/a\0.js': SHA_A } }],
+    ['abs-posix', { version: '1.0.0', files: { '/etc/passwd': SHA_A } }],
+    ['empty-seg', { version: '1.0.0', files: { 'engine//a.js': SHA_A } }],
+    ['dot-seg', { version: '1.0.0', files: { 'engine/./a.js': SHA_A } }],
+    ['dotdot-seg', { version: '1.0.0', files: { 'engine/../a.js': SHA_A } }],
+    ['trailing-slash', { version: '1.0.0', files: { 'engine/a/': SHA_A } }],
+    ['empty-key', { version: '1.0.0', files: { '': SHA_A } }],
+    ['files-array', { version: '1.0.0', files: ['engine/a.js'] }],
+    ['files-null', { version: '1.0.0', files: null }],
+    ['bad-sha', { version: '1.0.0', files: { 'engine/a.js': 'not-a-sha' } }],
+    ['bad-sha-type', { version: '1.0.0', files: { 'engine/a.js': 123 } }],
+    ['ver-escape', { version: '0.0.1-/../../../poc-escaped', files: {} }],
+    ['ver-slash', { version: '1.0.0/../../escape', files: {} }],
+    ['ver-backslash', { version: '1.0.0\\escape', files: {} }],
+    ['ver-nonsemver', { version: 'latest', files: {} }],
+  ];
+  assert.ok(badMarkers.length >= 25, `负样本分母=${badMarkers.length}`);
+  for (const [label, doc] of badMarkers) {
+    put(home, { [MARKER]: JSON.stringify(doc) });
+    assert.throws(() => readWorkspace(home), (e) => e.code === 'contract.workspace-marker', `${label} 应被 readWorkspace 拒绝`);
+    await assert.rejects(ensureCurrent(home, pkg), (e) => e.code === 'contract.workspace-marker', `${label} 应被 ensureCurrent 拒绝`);
+    const plan = planSync(home, pkg);
+    assert.equal(plan.previous, null, `${label} 恢复规划不应采信非法版本`);
+    assert.deepEqual(plan.remove, [], `${label} 恢复规划不应删除恶意路径`);
+  }
+  assert.equal(fs.readFileSync(outside, 'utf8'), 'keep-outside\n');
+  assert.equal(read(home, 'films/my-film/film.json'), '{"safe":true}\n');
+
+  // 恶意 version 经 syncWorkspace 恢复时，备份目录严格落在 engine-backup/unknown-... 内
+  put(home, { [MARKER]: JSON.stringify({ version: '0.0.1-/../../../poc-escaped', files: {} }) });
+  const recovered = await syncWorkspace(home, pkg);
+  assert.match(recovered.backupDir, /^engine-backup\/unknown-\d{8}-\d{6}$/);
+  assert.equal(fs.existsSync(path.join(base, 'poc-escaped')), false);
+  assert.equal(fs.readFileSync(outside, 'utf8'), 'keep-outside\n');
+  assert.equal(read(home, 'films/my-film/film.json'), '{"safe":true}\n');
+
+  // 合法 semver build metadata 可被 readWorkspace 接受，且备份目录段仍按 [A-Za-z0-9._-] 收敛为 unknown
+  put(home, { [MARKER]: JSON.stringify({ version: '1.0.0+build.1', files: {} }), 'engine/a.js': 'modified\n' });
+  assert.equal(readWorkspace(home).version, '1.0.0+build.1');
+  const buildRecovered = await syncWorkspace(home, pkg);
+  assert.match(buildRecovered.backupDir, /^engine-backup\/unknown-\d{8}-\d{6}$/);
+
+  // changedFiles 对手工传入的越界键绝不读取目录外文件
+  const dirty = changedFiles(home, { version: '1.0.0', files: { '../victim-outside.txt': SHA_A } });
+  assert.deepEqual(dirty, ['../victim-outside.txt']);
+});
+
+test('P1-1：符号链接（目录、文件、悬空、备份目录、标记文件）一律拒绝跟随，目录外目标完好', async (t) => {
+  const { base, home } = setup(t);
+  const outside = path.join(base, 'outside-dir');
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, 'a.js'), 'outside-secret\n');
+  const pkg100 = fakePackage(base, '1.0.0');
+  const pkg110 = fakePackage(base, '1.1.0');
+  await syncWorkspace(home, pkg100);
+
+  // 1) 目录符号链接 engine -> ../outside-dir
+  fs.rmSync(path.join(home, 'engine'), { recursive: true, force: true });
+  fs.symlinkSync(outside, path.join(home, 'engine'), 'junction');
+  await assert.rejects(ensureCurrent(home, pkg110), (e) => e.code === 'contract.workspace-symlink');
+  await assert.rejects(syncWorkspace(home, pkg110), (e) => e.code === 'contract.workspace-symlink');
+  assert.equal(fs.readFileSync(path.join(outside, 'a.js'), 'utf8'), 'outside-secret\n');
+  assert.deepEqual(changedFiles(home, readWorkspace(home)).includes('engine/a.js'), true);
+  fs.unlinkSync(path.join(home, 'engine'));
+
+  // 2) engine-backup 目录符号链接 -> ../outside-dir
+  fs.mkdirSync(path.join(home, 'engine'), { recursive: true });
+  put(home, { 'engine/a.js': 'user-edited\n' });
+  fs.symlinkSync(outside, path.join(home, 'engine-backup'), 'junction');
+  await assert.rejects(syncWorkspace(home, pkg110), (e) => e.code === 'contract.workspace-symlink');
+  assert.equal(fs.readdirSync(outside).join(','), 'a.js');
+  fs.unlinkSync(path.join(home, 'engine-backup'));
+
+  // 3) 标记文件符号链接 -> ../outside-dir/marker.json
+  if (process.platform !== 'win32') {
+    const extMarker = path.join(outside, 'marker.json');
+    fs.writeFileSync(extMarker, fs.readFileSync(path.join(home, MARKER)));
+    fs.rmSync(path.join(home, MARKER));
+    fs.symlinkSync(extMarker, path.join(home, MARKER));
+    assert.throws(() => readWorkspace(home), (e) => e.code === 'contract.workspace-symlink');
+    await assert.rejects(ensureCurrent(home, pkg110), (e) => e.code === 'contract.workspace-symlink');
+    await assert.rejects(syncWorkspace(home, pkg110), (e) => e.code === 'contract.workspace-symlink');
+    fs.unlinkSync(path.join(home, MARKER));
+
+    // 4) 文件符号链接与悬空符号链接
+    put(home, { 'engine/a.js': 'a 1.0.0\n' });
+    await syncWorkspace(home, pkg100);
+    fs.rmSync(path.join(home, 'engine/a.js'));
+    fs.symlinkSync(path.join(outside, 'a.js'), path.join(home, 'engine/a.js'));
+    await assert.rejects(ensureCurrent(home, pkg110), (e) => e.code === 'contract.workspace-symlink');
+    await assert.rejects(syncWorkspace(home, pkg110), (e) => e.code === 'contract.workspace-symlink');
+    assert.equal(fs.readFileSync(path.join(outside, 'a.js'), 'utf8'), 'outside-secret\n');
+    fs.unlinkSync(path.join(home, 'engine/a.js'));
+
+    const missingTarget = path.join(outside, 'must-not-exist.js');
+    fs.symlinkSync(missingTarget, path.join(home, 'engine/a.js'));
+    await assert.rejects(ensureCurrent(home, pkg100), (e) => e.code === 'contract.workspace-symlink');
+    await assert.rejects(syncWorkspace(home, pkg100), (e) => e.code === 'contract.workspace-symlink');
+    assert.equal(fs.existsSync(missingTarget), false);
+  }
+});
+
+test('P1-1：空目录回收绝不删除做片目录根或父目录', async (t) => {
+  const { base, home } = setup(t);
+  await syncWorkspace(home, fakePackage(base, '1.0.0', { 'legacy/sub/old.js': 'old\n' }));
+  await ensureCurrent(home, fakePackage(base, '1.1.0'));
+  assert.equal(fs.existsSync(path.join(home, 'legacy')), false, '空的旧目录应被清理');
+  assert.equal(fs.existsSync(home), true, '做片目录根绝不可被删除');
+  assert.equal(fs.existsSync(base), true, '父目录绝不可被删除');
+});

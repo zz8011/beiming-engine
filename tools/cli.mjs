@@ -14,8 +14,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { CliError, EXIT, EXIT_MEANING, defineCommand, formatHelp, isMain, runCli } from '../core/foundation/cli.mjs';
-import { MARKER, findHome } from '../core/foundation/workspace.mjs';
+import { CliError, EXIT, EXIT_MEANING, defineCommand, formatHelp, isMain, runCli, wantsLiteralHelp } from '../core/foundation/cli.mjs';
+import { MARKER, findHome, isSafeWorkspacePath, isValidSemver, readWorkspace } from '../core/foundation/workspace.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -26,7 +26,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 //   'films'     做片用：做片目录（beiming setup 建的，见 core/foundation/workspace.mjs）或仓库检出里
 //   'checkout'  维护引擎用：只在仓库检出里，不进安装包；instead 写使用者该用什么
 export const COMMANDS = {
-  doctor:        { where: 'anywhere', local: true, file: 'tools/env/doctor.mjs', doc: '体检本机环境（Blender / ffmpeg / Python / GPU），缺啥报啥' },
+  doctor:        { where: 'anywhere', local: true, readOnly: true, file: 'tools/env/doctor.mjs', doc: '体检本机环境（Blender / ffmpeg / Python / GPU），缺啥报啥' },
   setup:         { where: 'films', file: 'tools/env/setup.mjs',                 doc: '把当前文件夹变成做片目录，并装好无头浏览器与 Python 环境（在仓库里是装依赖、浏览器、Python 与 git 钩子）' },
   capabilities:  { where: 'anywhere', file: 'beiming/api/render-cli.mjs', args: ['capabilities'], doc: '能力清单，和 MCP capabilities 工具同一份（--json 机器读，--view router|full）',
     help: '用法：beiming capabilities [--view router|full] [--json] [--data-dir <目录>]\n\n和 beiming mcp connect 连上后 capabilities 工具返回的是同一份；--view 同工具的同名参数（默认 full），--json 只输出那一个 JSON 对象。\n--data-dir 指定数据目录（已登记的插件从那里读；不给就用 BEIMING_HOME，再不然是家目录下的 .beiming）。' },
@@ -240,7 +240,18 @@ function runGroup(name, entry, [action, ...rest], io) {
   return runEntry(`${name} ${action}`, target, rest, io);
 }
 
-const wantsHelp = (args) => args.some((a) => a === '--help' || a === '-h');
+function isSafeLocalScript(root, rel) {
+  if (!isSafeWorkspacePath(rel)) return false;
+  const parts = rel.split('/');
+  let cur = path.resolve(root);
+  for (let i = 0; i < parts.length; i++) {
+    cur = path.join(cur, parts[i]);
+    const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+    if (!st || st.isSymbolicLink()) return false;
+    if (i < parts.length - 1 && !st.isDirectory()) return false;
+  }
+  return fs.statSync(cur).isFile();
+}
 
 /**
  * 决定用哪一份引擎跑：自己就在仓库检出里（含 npm link），一律用自己；装在 node_modules 里时看人在哪里——
@@ -248,7 +259,7 @@ const wantsHelp = (args) => args.some((a) => a === '--help' || a === '-h');
  */
 async function runEntry(label, entry, rest, io) {
   // 入口脚本自己的 --help 讲的是别的写法时，由这里给出使用者该看的那一份
-  if (entry.help && wantsHelp(rest)) {
+  if (entry.help && wantsLiteralHelp(rest, { stopAtDelimiter: true })) {
     (io.stdout ?? process.stdout).write(entry.help.endsWith('\n') ? entry.help : `${entry.help}\n`);
     process.exitCode = EXIT.OK;
     return EXIT.OK;
@@ -267,10 +278,29 @@ async function runEntry(label, entry, rest, io) {
   if (entry.where === 'checkout') {
     return refuse(EXIT.ENVIRONMENT, '这条命令只在北冥引擎仓库里能用', `${entry.instead ? `${entry.instead}。` : ''}做片用得到的命令见 beiming --help`);
   }
-  // setup 自己决定放在哪里；--help 在任何地方都能看
+  // --help / -h 在任何版本或损坏的做片目录里都直接用安装包那一份展示帮助，不触发 ensureCurrent 写盘
+  if (wantsLiteralHelp(rest, { stopAtDelimiter: true })) return spawnTarget(entry, rest, io, ROOT);
+  // setup 自己决定放在哪里
   if (label === 'setup' || !home) {
-    if (home || entry.where === 'anywhere' || label === 'setup' || wantsHelp(rest)) return spawnTarget(entry, rest, io);
+    if (home || entry.where === 'anywhere' || label === 'setup') return spawnTarget(entry, rest, io);
     return refuse(EXIT.ENVIRONMENT, '这里还不是做片目录', '进到想放片子的文件夹，先运行一次 beiming setup，再运行这条命令。作品放在那里的 films/，升级或重装 beiming 都不会动它们。');
+  }
+  if (entry.readOnly) {
+    // 只读命令（如 doctor）绝不触发 ensureCurrent 写盘，也不因版本漂移/损坏破坏 --json 信封契约
+    if (installed) {
+      let note = null;
+      try {
+        const ws = readWorkspace(home.root);
+        const installedVer = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+        if (ws && isValidSemver(installedVer) && ws.version !== installedVer) {
+          note = `做片目录版本为 ${ws.version}（本机 ${installedVer}），本次按只读检查，未修改目录文件；如需同步请运行 beiming setup`;
+        }
+      } catch (e) {
+        note = `做片目录标记不可用（${e.message}），本次按只读检查，未修改目录文件；如需修复请运行 beiming setup`;
+      }
+      if (note) (io.stderr ?? process.stderr).write(`beiming：${note}\n`);
+    }
+    return spawnTarget(entry, rest, io, isSafeLocalScript(home.root, entry.file) ? home.root : ROOT);
   }
   if (installed) {
     const { ensureCurrent } = await import('./env/lib/workspace.mjs');

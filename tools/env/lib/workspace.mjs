@@ -10,7 +10,17 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { atomicTempPath, atomicWriteJson, renameWithRetry } from '../../../core/foundation/atomic-fs.mjs';
-import { MARKER, PACKAGE, fileSha256, readWorkspace } from '../../../core/foundation/workspace.mjs';
+import {
+  BACKUP_DIR,
+  BACKUP_VERSION_RE,
+  MARKER,
+  PACKAGE,
+  fileSha256,
+  isProtectedTopLevel,
+  isSafeWorkspacePath,
+  isValidSemver,
+  readWorkspace,
+} from '../../../core/foundation/workspace.mjs';
 import { CliError, EXIT } from './cli.mjs';
 import { resolvePackageJson } from './pkg.mjs';
 
@@ -21,7 +31,56 @@ const ROOT_FILES = ['package.json', 'requirements.lock', 'requirements.txt', 'TH
 /** 只在没有时放一份，之后归使用者（可以往里加自己的规矩）。底稿不叫 AGENTS.md / CLAUDE.md：在引擎目录里会被 agent 工具当成指令自动读进去。 */
 const SEEDS = { 'AGENTS.md': 'agents.txt', 'CLAUDE.md': 'claude.txt', '.gitignore': 'gitignore.txt' };
 const SEED_DIR = 'tools/env/workspace';
-const BACKUP_DIR = 'engine-backup';
+
+function resolveWorkspaceRoot(root) {
+  return fs.realpathSync.native(path.resolve(root));
+}
+
+function isStrictlyInside(base, target) {
+  const rel = path.relative(base, target);
+  return rel !== '' && rel !== '.' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+function hasSymlinkSegment(base, rel) {
+  let cur = base;
+  for (const seg of rel.split('/')) {
+    cur = path.join(cur, seg);
+    const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+    if (!st) return false;
+    if (st.isSymbolicLink()) return true;
+  }
+  return false;
+}
+
+function assertSafePath(rootReal, rel, { label = rel, base = rootReal } = {}) {
+  if (!isSafeWorkspacePath(rel)) {
+    throw new CliError(EXIT.CONTRACT, 'contract.workspace-path', `拒绝不安全的做片目录路径：${label}`, '检查 .beiming-workspace.json 或重新运行 beiming setup');
+  }
+  if (base !== rootReal) {
+    if (!isStrictlyInside(rootReal, base)) {
+      throw new CliError(EXIT.CONTRACT, 'contract.workspace-path', `拒绝越界路径：${label}`, '检查做片目录结构后重试');
+    }
+    const baseRel = posix(path.relative(rootReal, base));
+    if (hasSymlinkSegment(rootReal, baseRel)) {
+      throw new CliError(EXIT.CONTRACT, 'contract.workspace-symlink', `拒绝跟随符号链接：${baseRel}`, '移除做片目录里的符号链接后重试');
+    }
+  }
+  const parts = rel.split('/');
+  let cur = base;
+  for (let i = 0; i < parts.length; i++) {
+    cur = path.join(cur, parts[i]);
+    if (!isStrictlyInside(base, cur)) {
+      throw new CliError(EXIT.CONTRACT, 'contract.workspace-path', `拒绝越界路径：${label}`, '检查做片目录结构后重试');
+    }
+    const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+    if (!st) break;
+    if (st.isSymbolicLink()) {
+      throw new CliError(EXIT.CONTRACT, 'contract.workspace-symlink', `拒绝跟随符号链接：${posix(path.relative(rootReal, cur))}`, '移除做片目录里的符号链接后重试');
+    }
+    if (i < parts.length - 1 && !st.isDirectory()) break;
+  }
+  return path.join(base, ...parts);
+}
 
 export function engineFiles(source) {
   const out = new Map();
@@ -39,9 +98,10 @@ export function engineFiles(source) {
   return out;
 }
 
-/** 目标位置现在是什么：文件的 sha256；没有是 null；被目录占着或上级是个文件是 'blocked'。 */
-function present(root, rel) {
-  try { return fileSha256(path.join(root, rel)); } catch (e) {
+/** 目标位置现在是什么：文件的 sha256；没有是 null；被目录占着或上级是个文件是 'blocked'；遇符号链接拒绝。 */
+function present(rootReal, rel) {
+  const abs = assertSafePath(rootReal, rel);
+  try { return fileSha256(abs); } catch (e) {
     if (e.code === 'ENOENT') return null;
     if (e.code === 'EISDIR' || e.code === 'ENOTDIR') return 'blocked';
     throw e;
@@ -49,25 +109,32 @@ function present(root, rel) {
 }
 
 export function planSync(root, source, { missingOnly = false } = {}) {
+  const rootReal = resolveWorkspaceRoot(root);
   const { version } = readJson(path.join(source, 'package.json'));
+  if (!isValidSemver(version)) {
+    throw new CliError(EXIT.CONTRACT, 'contract.workspace-version', `安装包版本号不合法：${version}`, `重新安装 ${PACKAGE}`);
+  }
   let previous;
-  // 标记坏了：分不清哪些被改过，和安装包不一样的都当成改过的，先另存再换
-  try { previous = readWorkspace(root); } catch (e) { if (e.code !== 'contract.workspace-marker') throw e; previous = { version: null, files: {} }; }
+  // 标记坏了：分不清哪些被改过，和安装包不一样的都当成改过的，先另存再换；符号链接绝不吞掉
+  try { previous = readWorkspace(rootReal); } catch (e) { if (e.code !== 'contract.workspace-marker') throw e; previous = { version: null, files: {} }; }
   const sources = engineFiles(source);
   const files = {}, write = [], backup = [], conflicts = [];
   for (const [rel, abs] of [...sources].sort(([a], [b]) => (a < b ? -1 : 1))) {
     files[rel] = fileSha256(abs);
-    const now = present(root, rel);
+    const now = present(rootReal, rel);
     if (now === files[rel]) continue;
     if (now === 'blocked' || (now && !previous)) { conflicts.push(rel); continue; }
     if (now && missingOnly) continue;
-    if (now && previous.files[rel] !== now) backup.push(rel);
+    if (now && (!Object.hasOwn(previous.files, rel) || previous.files[rel] !== now)) backup.push(rel);
     write.push(rel);
   }
   const remove = [];
   for (const rel of Object.keys(previous?.files ?? {})) {
+    if (!isSafeWorkspacePath(rel)) {
+      throw new CliError(EXIT.CONTRACT, 'contract.workspace-path', `拒绝不安全的做片目录路径：${rel}`, '检查 .beiming-workspace.json 或重新运行 beiming setup');
+    }
     if (sources.has(rel)) continue;
-    const now = present(root, rel);
+    const now = present(rootReal, rel);
     if (!now || now === 'blocked') continue;
     if (previous.files[rel] !== now) backup.push(rel);
     remove.push(rel);
@@ -78,13 +145,14 @@ export function planSync(root, source, { missingOnly = false } = {}) {
 
 export async function syncWorkspace(root, source, opts) {
   try { return await sync(root, source, opts); } catch (e) {
-    if (!e.syscall) throw e;
+    if (!e.syscall || e instanceof CliError) throw e;
     throw new CliError(EXIT.ENV, 'env.workspace-write', `引擎文件没放完：${e.message}`, '确认磁盘没满、这个文件夹能写，再运行一次，会接着放完；films/ 没有动');
   }
 }
 
 async function sync(root, source, opts) {
-  const plan = planSync(root, source, opts);
+  const rootReal = resolveWorkspaceRoot(root);
+  const plan = planSync(rootReal, source, opts);
   if (plan.conflicts.length) {
     const some = plan.conflicts.slice(0, 6).join('、') + (plan.conflicts.length > 6 ? ` 等 ${plan.conflicts.length} 个` : '');
     throw new CliError(EXIT.CONTRACT, 'contract.workspace-conflict', `这个文件夹里已经有和引擎文件重名的东西：${some}。没有写入任何文件`,
@@ -92,35 +160,53 @@ async function sync(root, source, opts) {
   }
   let backupDir = null;
   if (plan.backup.length) {
-    backupDir = `${BACKUP_DIR}/${plan.previous ?? 'unknown'}-${new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-')}`;
+    const backupVersion = isValidSemver(plan.previous) && BACKUP_VERSION_RE.test(plan.previous) ? plan.previous : 'unknown';
+    backupDir = `${BACKUP_DIR}/${backupVersion}-${new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-')}`;
+    const backupRoot = path.join(rootReal, BACKUP_DIR);
+    const backupBase = path.join(rootReal, backupDir);
+    if (!isStrictlyInside(rootReal, backupRoot) || !isStrictlyInside(backupRoot, backupBase)) {
+      throw new CliError(EXIT.CONTRACT, 'contract.workspace-path', `拒绝越界的备份目录：${backupDir}`, '检查 .beiming-workspace.json 或重新运行 beiming setup');
+    }
     for (const rel of plan.backup) {
-      const to = path.join(root, backupDir, rel);
+      const from = assertSafePath(rootReal, rel);
+      const to = assertSafePath(rootReal, rel, { label: `${backupDir}/${rel}`, base: backupBase });
       fs.mkdirSync(path.dirname(to), { recursive: true });
       // 不盖已有的：两个终端同时碰上升级时，先存下的那份才是使用者改过的
-      try { fs.copyFileSync(path.join(root, rel), to, fs.constants.COPYFILE_EXCL); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+      try { fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL); } catch (e) { if (e.code !== 'EEXIST') throw e; }
     }
   }
-  const writeMarker = () => atomicWriteJson(path.join(root, MARKER), {
-    $comment: '北冥做片目录的标记，beiming 自己维护：引擎版本和放进来的文件。films/ 是你的作品，不在这里面，升级从不改动。',
-    schemaVersion: 1, version: plan.version, files: plan.files,
-  });
+  const writeMarker = () => {
+    const markerPath = path.join(rootReal, MARKER);
+    if (fs.lstatSync(markerPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new CliError(EXIT.CONTRACT, 'contract.workspace-symlink', `拒绝写入符号链接标记：${MARKER}`, '移除该符号链接后重试');
+    }
+    return atomicWriteJson(markerPath, {
+      $comment: '北冥做片目录的标记，beiming 自己维护：引擎版本和放进来的文件。films/ 是你的作品，不在这里面，升级从不改动。',
+      schemaVersion: 1, version: plan.version, files: plan.files,
+    });
+  };
   // 头一次放：先写清单，放到一半断了、换个版本再来，也认得出哪些是自己放的。升级：最后写，没换完的还要靠旧清单认
   if (!plan.previous) await writeMarker();
   for (const rel of plan.write) {
-    const from = plan.sources.get(rel), to = path.join(root, rel), tmp = atomicTempPath(to);
+    const from = plan.sources.get(rel), to = assertSafePath(rootReal, rel), tmp = atomicTempPath(to);
     fs.mkdirSync(path.dirname(to), { recursive: true });
     fs.copyFileSync(from, tmp);
     try { await renameWithRetry(tmp, to); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
   }
   for (const rel of plan.remove) {
-    fs.rmSync(path.join(root, rel), { force: true });
-    for (let dir = path.dirname(path.join(root, rel)); dir !== root; dir = path.dirname(dir)) {
+    const target = assertSafePath(rootReal, rel);
+    fs.rmSync(target, { force: true });
+    for (let dir = path.dirname(target); isStrictlyInside(rootReal, dir); dir = path.dirname(dir)) {
+      const dirRel = posix(path.relative(rootReal, dir));
+      if (isProtectedTopLevel(dirRel.split('/')[0]) && path.dirname(dir) === rootReal) break;
+      if (hasSymlinkSegment(rootReal, dirRel)) break;
       try { fs.rmdirSync(dir); } catch { break; }   // 里面还有使用者自己的文件就留着
     }
   }
-  fs.mkdirSync(path.join(root, 'films'), { recursive: true });
+  fs.mkdirSync(path.join(rootReal, 'films'), { recursive: true });
   for (const [to, from] of Object.entries(SEEDS)) {
-    try { fs.copyFileSync(path.join(source, SEED_DIR, from), path.join(root, to), fs.constants.COPYFILE_EXCL); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    const target = assertSafePath(rootReal, to);
+    try { fs.copyFileSync(path.join(source, SEED_DIR, from), target, fs.constants.COPYFILE_EXCL); } catch (e) { if (e.code !== 'EEXIST') throw e; }
   }
   if (plan.previous) await writeMarker();
   return { ...plan, backupDir };
@@ -176,18 +262,30 @@ export function compareVersions(a, b) {
 }
 
 export async function ensureCurrent(root, source) {
-  const { version: have, files } = readWorkspace(root), installed = readJson(path.join(source, 'package.json')).version;
+  const rootReal = resolveWorkspaceRoot(root);
+  const ws = readWorkspace(rootReal);
+  if (!ws) {
+    throw new CliError(EXIT.CONTRACT, 'contract.workspace-marker', `${path.join(rootReal, MARKER)} 不存在，认不出这个做片目录是哪一版`, '再运行一次 beiming setup：引擎文件重新放一遍，和安装包不一样的先另存到 engine-backup/，films/ 不会动');
+  }
+  const { version: have, files } = ws;
+  const installed = readJson(path.join(source, 'package.json')).version;
+  if (!isValidSemver(installed)) {
+    throw new CliError(EXIT.CONTRACT, 'contract.workspace-version', `安装包版本号不合法：${installed}`, `重新安装 ${PACKAGE}`);
+  }
   const order = compareVersions(installed, have);
   if (order < 0) {
     throw new CliError(EXIT.ENV, 'env.workspace-newer', `这个做片目录用的是 ${have}，本机装的 beiming 是 ${installed}，比它旧`,
       `升级本机：npm install -g ${PACKAGE}@${have}；确实要退回 ${installed}，就在这个目录里运行 beiming setup`);
   }
   let note = null;
-  const lost = Object.keys(files).filter((rel) => !fs.existsSync(path.join(root, rel))).length;
+  const lost = Object.keys(files).filter((rel) => {
+    const abs = assertSafePath(rootReal, rel);
+    try { return !fs.lstatSync(abs, { throwIfNoEntry: false }); } catch (e) { if (e.code === 'ENOTDIR') return true; throw e; }
+  }).length;
   if (order > 0 || lost) {
-    const r = await syncWorkspace(root, source, { missingOnly: order === 0 });
+    const r = await syncWorkspace(rootReal, source, { missingOnly: order === 0 });
     note = `${order > 0 ? `引擎文件已从 ${have} 换成 ${installed}` : `引擎文件缺了 ${lost} 个，已从安装包补回`}，films/ 没有动${r.backupDir ? `；你改过的 ${r.backup.length} 个引擎文件另存在 ${r.backupDir}/` : ''}`;
   }
-  linkDependencies(root, source);
+  linkDependencies(rootReal, source);
   return note;
 }

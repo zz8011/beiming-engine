@@ -14,6 +14,33 @@ import { CliError } from './cli.mjs';
 
 export const MARKER = '.beiming-workspace.json';
 export const PACKAGE = 'beiming-engine-server';
+export const BACKUP_DIR = 'engine-backup';
+export const BACKUP_VERSION_RE = /^[A-Za-z0-9._-]+$/;
+
+const PROTECTED_TOP_LEVEL = new Set(['films', BACKUP_DIR, '.git', 'node_modules', MARKER.toLowerCase()]);
+const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+const SHA256_RE = /^[0-9a-f]{64}$/;
+
+export const isValidSemver = (v) => typeof v === 'string' && v.length > 0 && v.length <= 128 && SEMVER_RE.test(v);
+export const isValidSha256 = (v) => typeof v === 'string' && SHA256_RE.test(v);
+export const isProtectedTopLevel = (name) => typeof name === 'string' && PROTECTED_TOP_LEVEL.has(name.toLowerCase());
+
+function isPlainObject(v) {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+
+export function isSafeWorkspacePath(rel) {
+  if (typeof rel !== 'string' || rel.length === 0) return false;
+  if (rel.includes('\0') || rel.includes('\\') || /^[A-Za-z]:/.test(rel) || rel.startsWith('/') || rel.endsWith('/')) return false;
+  if (path.posix.isAbsolute(rel) || path.win32.isAbsolute(rel)) return false;
+  const parts = rel.split('/');
+  for (const seg of parts) {
+    if (seg === '' || seg === '.' || seg === '..') return false;
+  }
+  return !isProtectedTopLevel(parts[0]);
+}
 
 export const fileSha256 = (file) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
@@ -31,21 +58,50 @@ export function findHome(from) {
   }
 }
 
+function markerError(file, detail) {
+  return new CliError(
+    'contract.workspace-marker',
+    `${file} ${detail}`,
+    '再运行一次 beiming setup：引擎文件重新放一遍，和安装包不一样的先另存到 engine-backup/，films/ 不会动',
+  );
+}
+
 export function readWorkspace(root) {
   const file = path.join(root, MARKER);
+  const st = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!st) return null;
+  if (st.isSymbolicLink()) {
+    throw new CliError('contract.workspace-symlink', `${file} 是符号链接，拒绝读取`, '移除该符号链接后，再运行一次 beiming setup');
+  }
+  if (!st.isFile()) throw markerError(file, '不是普通文件，认不出这个做片目录是哪一版');
   let text;
   try { text = fs.readFileSync(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
   let doc = null;
   try { doc = JSON.parse(text); } catch { /* 下面统一报 */ }
-  if (typeof doc?.version !== 'string' || typeof doc.files !== 'object' || doc.files === null) {
-    throw new CliError('contract.workspace-marker', `${file} 读不出来，认不出这个做片目录是哪一版`, '再运行一次 beiming setup：引擎文件重新放一遍，和安装包不一样的先另存到 engine-backup/，films/ 不会动');
+  if (!isPlainObject(doc) || !isValidSemver(doc.version) || !isPlainObject(doc.files)) {
+    throw markerError(file, '读不出来，认不出这个做片目录是哪一版');
+  }
+  for (const rel of Object.keys(doc.files)) {
+    if (!isSafeWorkspacePath(rel)) throw markerError(file, `包含不安全的路径项（${rel}）`);
+    if (!isValidSha256(doc.files[rel])) throw markerError(file, `包含非法的文件摘要（${rel}）`);
   }
   return doc;
 }
 
 export function changedFiles(root, ws) {
+  let rootReal;
+  try { rootReal = fs.realpathSync.native(path.resolve(root)); } catch { return Object.keys(ws.files); }
   return Object.keys(ws.files).filter((rel) => {
-    try { return fileSha256(path.join(root, rel)) !== ws.files[rel]; } catch { return true; }
+    if (!isSafeWorkspacePath(rel)) return true;
+    const parts = rel.split('/');
+    let cur = rootReal;
+    for (let i = 0; i < parts.length; i++) {
+      cur = path.join(cur, parts[i]);
+      const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+      if (!st || st.isSymbolicLink()) return true;
+      if (i < parts.length - 1 && !st.isDirectory()) return true;
+    }
+    try { return fileSha256(cur) !== ws.files[rel]; } catch { return true; }
   });
 }
 
