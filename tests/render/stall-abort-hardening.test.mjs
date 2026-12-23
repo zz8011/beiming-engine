@@ -471,6 +471,93 @@ test('6. 对照 + 负测：QA 长历史顺序 replay 累计超单帧预算但不
   assert.match(chunksSrc, /action:\s*'页面质检峰值截图'/);
   samples++;
 
-  assert.equal(samples, 4, `样本分母必须为 4，实得 ${samples}`);
+  assert.equal(samples, 4, `样本分母必须为 ${4}，实得 ${samples}`);
   process.stderr.write(`[stall-abort-hardening] per-op QA replay guard verified samples=${samples}/4 (historyFrames=${replayedSteps}/${historyFrames})\n`);
+});
+
+test('7. 负测 + 对照：film.capture 遵守调用方配置的 frameTimeoutMs（大于 BEIMING_FRAME_TIMEOUT 不误杀，跨请求不泄漏，真卡死仍必红）', async () => {
+  const delay = ms => new Promise(r => setTimeout(r, ms));
+  const prevEnv = process.env.BEIMING_FRAME_TIMEOUT;
+  process.env.BEIMING_FRAME_TIMEOUT = '0.05'; // 50ms 默认上限
+  let samples = 0;
+
+  try {
+    // 构造走同一套 page.mjs 守卫链的模拟 film（零浏览器依赖，全平台必跑）
+    const makeGuardedFilm = (openOpts = {}) => {
+      const base = makeMockFilm();
+      const film = {
+        ...base,
+        capture: (format = 'png', quality = 95, onReadback = null, capOpts = {}) =>
+          pageMod.guardFilmCapture(film, async () => {
+            const buf = await film._rawCapture(format, quality);
+            onReadback?.();
+            return buf;
+          }, capOpts),
+        _rawCapture: async () => Buffer.from('png'),
+      };
+      pageMod.registerFilmCaptureDefaults(film, openOpts);
+      return film;
+    };
+
+    // 7a) chunks / still / daemon 路径：renderFrame 传入 frameTimeoutMs=1500ms（大于默认 50ms），
+    //     三参调用 film.capture('png', 95, onReadback) 耗时 120ms 必须成功且触发 onReadback（改前会在 50ms 误报 timeout.frame）
+    const ac1 = new AbortController();
+    const film1 = makeGuardedFilm({ signal: ac1.signal });
+    let readbackCount = 0;
+    film1._rawCapture = async () => { await delay(120); return Buffer.from('slow-ok'); };
+    await pageMod.renderFrame(film1, 0, { timeoutMs: 1500, where: '第 0 帧', signal: ac1.signal });
+    const out1 = await film1.capture('png', 95, () => { readbackCount++; });
+    assert.equal(out1.toString(), 'slow-ok');
+    assert.equal(readbackCount, 1, '成功截图必须触发 onReadback');
+    assert.equal(getEventListeners(ac1.signal, 'abort').length, 0, 'capture 返回后不得残留 abort 监听器');
+    samples++;
+
+    // 7b) daemon 同实例多请求防泄漏：同一 film 上第 2 次请求未传 timeoutMs（undefined），
+    //     必须回落到默认 50ms（不沿用第 1 次请求的 1500ms），真卡死必触发 timeout.frame (exit 124)
+    const ac2 = new AbortController();
+    film1._rawCapture = () => new Promise(() => {});
+    await pageMod.renderFrame(film1, 1, { timeoutMs: undefined, where: 'daemon-req-2', signal: ac2.signal });
+    await assert.rejects(
+      () => film1.capture('png', 92),
+      e => e instanceof RenderError && e.code === 'timeout.frame' && e.exitCode === 124 && /0\.05 秒/.test(e.message),
+    );
+    assert.equal(getEventListeners(ac2.signal, 'abort').length, 0);
+    samples++;
+
+    // 7c) openFilm({ frameTimeoutMs }) 路径（含 video --plan）：未传 renderFrame timeoutMs 时直接沿用 openOptions.frameTimeoutMs
+    const ac3 = new AbortController();
+    const film3 = makeGuardedFilm({ frameTimeoutMs: 1500, signal: ac3.signal });
+    film3._rawCapture = async () => { await delay(120); return Buffer.from('open-ok'); };
+    await pageMod.renderFrame(film3, 0, { signal: ac3.signal });
+    const out3 = await film3.capture('png');
+    assert.equal(out3.toString(), 'open-ok');
+    assert.equal(getEventListeners(ac3.signal, 'abort').length, 0);
+    samples++;
+
+    // 7d) 显式配置预算下仍真卡死（> 80ms）：必触发 timeout.frame (exit 124)，且报错点名配置预算 0.08 秒
+    const ac4 = new AbortController();
+    const film4 = makeGuardedFilm({ signal: ac4.signal });
+    film4._rawCapture = () => new Promise(() => {});
+    await pageMod.renderFrame(film4, 2, { timeoutMs: 80, where: '卡死帧', signal: ac4.signal });
+    await assert.rejects(
+      () => film4.capture('png', 95),
+      e => e instanceof RenderError && e.code === 'timeout.frame' && e.exitCode === 124 && /0\.08 秒/.test(e.message) && /卡死帧/.test(e.message),
+    );
+    assert.equal(getEventListeners(ac4.signal, 'abort').length, 0);
+    samples++;
+
+    // 7e) 源码契约：openFilm 登记并走 guardFilmCapture，video.mjs 将 --frame-timeout 透传进 openOptions.frameTimeoutMs
+    const pageSrc = fs.readFileSync(path.resolve('engine/render/page.mjs'), 'utf8');
+    const videoSrc = fs.readFileSync(path.resolve('engine/render/video.mjs'), 'utf8');
+    assert.match(pageSrc, /registerFilmCaptureDefaults\(/, 'openFilm 必须登记 capture 默认预算');
+    assert.match(pageSrc, /guardFilmCapture\(/, 'openFilm.capture 必须通过 guardFilmCapture 遵守配置预算');
+    assert.match(videoSrc, /if \(opts\['frame-timeout'\]\) openOptions\.frameTimeoutMs = opts\['frame-timeout'\] \* 1000;/, 'video.mjs 必须把 --frame-timeout 透传给 openOptions.frameTimeoutMs');
+    samples++;
+
+    assert.equal(samples, 5, `样本分母必须为 5，实得 ${samples}`);
+    process.stderr.write(`[stall-abort-hardening] capture frameTimeoutMs forwarding verified samples=${samples}/5\n`);
+  } finally {
+    if (prevEnv === undefined) delete process.env.BEIMING_FRAME_TIMEOUT;
+    else process.env.BEIMING_FRAME_TIMEOUT = prevEnv;
+  }
 });

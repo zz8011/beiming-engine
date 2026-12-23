@@ -114,6 +114,29 @@ function raceTimeout(promise, ms) {
   return Promise.race([Promise.resolve().then(() => promise).catch(() => {}), timeout]).finally(() => clearTimeout(timer));
 }
 const failureHubs = new WeakMap();
+const filmCaptureDefaults = new WeakMap();
+
+/** 记录影片实例的默认单帧预算与最近一次 renderFrame 传入的预算/信号，供 film.capture 继承而不破坏三参调用约定。 */
+export function registerFilmCaptureDefaults(film, { frameTimeoutMs: openTimeoutMs = null, signal = null } = {}) {
+  const validOpen = Number.isFinite(openTimeoutMs) && openTimeoutMs > 0 ? openTimeoutMs : null;
+  const state = { openTimeoutMs: validOpen, openSignal: signal ?? null, lastTimeoutMs: null, lastSignal: null, lastWhere: '' };
+  filmCaptureDefaults.set(film, state);
+  return state;
+}
+
+/** 以有效预算（显式 > 最近 renderFrame > openFilm > BEIMING_FRAME_TIMEOUT）守卫截图。 */
+export function guardFilmCapture(film, fn, opts = null) {
+  const { timeoutMs = null, signal = null, where = '' } = opts ?? {};
+  const state = filmCaptureDefaults.get(film);
+  const explicit = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : null;
+  const effTimeoutMs = explicit ?? state?.lastTimeoutMs ?? state?.openTimeoutMs ?? frameTimeoutMs();
+  const effSignal = signal ?? state?.lastSignal ?? state?.openSignal ?? null;
+  const effWhere = where || state?.lastWhere || '';
+  return guardFilmOp(film, fn, {
+    timeoutMs: effTimeoutMs, signal: effSignal, where: effWhere, action: '截图', code: 'timeout.frame',
+    hint: '浏览器截图或软件光栅卡住：减少 --workers 或降低画幅；重帧确实慢就调大 --frame-timeout（或 BEIMING_FRAME_TIMEOUT）',
+  });
+}
 
 function createFailureHub() {
   const hub = { settled: false, error: null, listeners: new Set() };
@@ -200,7 +223,7 @@ const stderrLog = { info: m => console.error(m), warn: m => console.error(`[提�
 export async function openFilm(dir, {
   w = 1920, h = 1040, query = '', handleSignals = true, signal, render = null,
   gpu, angle, allowNetwork = false, lenientAssets = false, allowGlErrors = false,
-  contract = true, pageQa = false, readyTimeoutMs: readyMs = readyTimeoutMs(), hintAfterMs = 15000, log = quiet, life = null,
+  contract = true, pageQa = false, readyTimeoutMs: readyMs = readyTimeoutMs(), frameTimeoutMs: defaultFrameMs = null, hintAfterMs = 15000, log = quiet, life = null,
 } = {}) {
   const { rel } = locateFilm(dir);
   const { angle: ANGLE, source: angleSource } = resolveAngle(angle);
@@ -368,10 +391,9 @@ export async function openFilm(dir, {
     }
     check();
     let cdp = null;
-    const captureFilm = { failed, check };
     /** 截一帧：png（CDP，optimizeForSpeed，与 Playwright PNG 像素一致）或 jpeg（Playwright，quality 默认 95）；onReadback 在像素读回、补丁检查之前调用 */
-    const capture = async (format = 'png', quality = 95, onReadback = null, { timeoutMs = frameTimeoutMs(), signal: capSignal = null, where = '' } = {}) =>
-      guardFilmOp(captureFilm, async () => {
+    const capture = async (format = 'png', quality = 95, onReadback = null, capOpts = {}) =>
+      guardFilmCapture(filmObj, async () => {
         let shot;
         if (format === 'png') {
           cdp ??= await page.context().newCDPSession(page);
@@ -381,11 +403,10 @@ export async function openFilm(dir, {
         // 截图不经 page.evaluate，守卫管不到：render(t) 返回之后、截图之前才冒出来的补丁错（页面里没等的异步活）在这里读，图不交回去
         await patchCheck(page);
         return shot;
-      }, {
-        timeoutMs, signal: capSignal ?? signal, where, action: '截图', code: 'timeout.frame',
-        hint: '浏览器截图或软件光栅卡住：减少 --workers 或降低画幅；重帧确实慢就调大 --frame-timeout（或 BEIMING_FRAME_TIMEOUT）',
-      });
-    return { browser, page, gpu: probe.renderer, info, contract: pageContract, check, close, failed, warnings, requests, external, capture, origin };
+      }, capOpts);
+    const filmObj = { browser, page, gpu: probe.renderer, info, contract: pageContract, check, close, failed, warnings, requests, external, capture, origin };
+    registerFilmCaptureDefaults(filmObj, { frameTimeoutMs: defaultFrameMs, signal });
+    return filmObj;
   } catch (e) {
     await close();
     if (e?.name === 'TimeoutError') throw new RenderError('timeout.page', `${phase}超时：${dir}/index.html`, { hint: '页面打开太慢：先看上面的报错；重场景冷启动确实慢就调大 --ready-timeout' });
@@ -419,8 +440,15 @@ export async function readContract(page, dir = '') {
  * 然后读上下文丢失计数；超时、抛错、上下文丢失都抛 RenderError。where 写进报错（"第 2 段第 37 帧（t=1.5417s）"）。
  * lock：重放时间超采样的样本时给它的选镜依据（lib/yuv.mjs 的 shotLock），页面收到 render(t, lock)；不给就只调 render(t)。
  */
-export async function renderFrame(film, t, { timeoutMs = frameTimeoutMs(), settle = 'none', where = `t=${t}`, signal, lock = null } = {}) {
+export async function renderFrame(film, t, { timeoutMs, settle = 'none', where = `t=${t}`, signal, lock = null } = {}) {
   if (signal?.aborted) throw signal.reason;
+  const defaults = filmCaptureDefaults.get(film);
+  const effTimeoutMs = (Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : null) ?? defaults?.openTimeoutMs ?? frameTimeoutMs();
+  if (defaults) {
+    defaults.lastTimeoutMs = effTimeoutMs;
+    defaults.lastSignal = signal ?? null;
+    defaults.lastWhere = where;
+  }
   let timer;
   let unsubAbort = () => {}, unsubFail = () => {};
   const guard = new Promise((_, reject) => {
@@ -431,10 +459,10 @@ export async function renderFrame(film, t, { timeoutMs = frameTimeoutMs(), settl
     if (!settled) {
       timer = setTimeout(() => {
         try { film.check?.(); } catch (err) { stop(err); return; }
-        stop(new RenderError('timeout.frame', `${where}：render(t) 超过 ${timeoutMs / 1000} 秒没有返回`, {
+        stop(new RenderError('timeout.frame', `${where}：render(t) 超过 ${effTimeoutMs / 1000} 秒没有返回`, {
           hint: '页面卡死（死循环、等永远不来的 Promise）：单独渲这一帧排查；重帧确实慢就调大 --frame-timeout（或 BEIMING_FRAME_TIMEOUT）',
         }));
-      }, timeoutMs);
+      }, effTimeoutMs);
     }
   });
   guard.catch(() => {});

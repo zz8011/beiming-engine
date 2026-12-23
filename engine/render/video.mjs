@@ -203,6 +203,7 @@ async function main({ opts, args, ctx, log, life, signal, setRunJson }) {
     render: { fps: fpsReq, profile: profile?.id ?? null, frameCount: film?.output?.frameCount ?? null }, log, life,
   };
   if (opts['ready-timeout']) openOptions.readyTimeoutMs = opts['ready-timeout'] * 1000;
+  if (opts['frame-timeout']) openOptions.frameTimeoutMs = opts['frame-timeout'] * 1000;
 
   // 计划模式：不写输出，不占锁
   if (opts.plan) return planMode({ dir, opts, log, signal, w, h, fpsReq, profile, film, intermediate, samples, shutter, out, web, openOptions });
