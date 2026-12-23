@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -530,6 +530,55 @@ test('14. 负测（P1-3）：超大输入、软链输入（直接/父目录）�
     }
     assert.ok(neg >= 28, `负测样本分母必须 >= 28，实际 ${neg}`);
     console.log(`p1_3_neg_samples=${neg} max_spec_bytes=${MAX_SPEC_BYTES}`);
+  });
+});
+
+test('15. 回归（Cycle 4 P1）：10 轮×4 并发 stale 锁竞争恢复，40/40 成功、0 裸 ENOENT、0 撕裂、0 锁残留', async () => {
+  const ROUNDS = 10, PER_ROUND = 4;
+  let totalSamples = 0, rawEnoent = 0, tears = 0, lockResidue = 0;
+  await withTempDir(async (dir) => {
+    const outDir = path.join(dir, 'stale-shared-out');
+    mkdirSync(outDir, { recursive: true });
+    const lockPath = path.join(outDir, LOCK_NAME);
+    const staleDate = new Date(Date.now() - 120_000);
+    for (let round = 0; round < ROUNDS; round++) {
+      writeFileSync(lockPath, JSON.stringify({ pid: 999999, hostname: 'stale-host', created_at: staleDate.toISOString() }));
+      utimesSync(lockPath, staleDate, staleDate);
+      const participants = Array.from({ length: PER_ROUND }, (_, i) => {
+        const filmId = `stale-r${round}-film-${i}`;
+        const title = `Stale Round ${round} Title ${i}`;
+        return { spec: variantSpec(filmId, title), film_id: filmId, title };
+      });
+      const settled = await Promise.allSettled(participants.map(p => ingestDirectorSpec(p.spec, { outDir })));
+      totalSamples += settled.length;
+      const fulfilled = [];
+      const failures = [];
+      for (const item of settled) {
+        if (item.status === 'fulfilled') {
+          fulfilled.push(item.value);
+        } else {
+          if (item.reason?.code === 'ENOENT' && !(item.reason instanceof CoreError)) rawEnoent += 1;
+          failures.push(item.reason);
+        }
+      }
+      assert.equal(rawEnoent, 0, `round ${round} 捕获裸 ENOENT: ${failures.map(e => `${e?.code ?? 'ERR'}:${e?.message ?? e}`).join('; ')}`);
+      assert.equal(failures.length, 0, `round ${round} 存在失败: ${failures.map(e => `${e?.code ?? 'ERR'}:${e?.message ?? e}`).join('; ')}`);
+      assert.equal(new Set(fulfilled.map(r => r.receipt.film_id)).size, PER_ROUND, `round ${round} 必须 4/4 成功且 film_id 各不相同`);
+      try {
+        assertConsistentTriple(outDir, participants);
+      } catch (err) {
+        tears += 1;
+        throw err;
+      }
+      try {
+        assertZeroResidue(outDir);
+      } catch (err) {
+        lockResidue += 1;
+        throw err;
+      }
+    }
+    assert.equal(totalSamples, ROUNDS * PER_ROUND, '0 样本判 FAIL：必须跑满 40 次真实并发 stale 锁样本');
+    console.log(`stale_lock_rounds=${ROUNDS} stale_lock_samples=${totalSamples} raw_enoent=${rawEnoent} tears=${tears} lock_residue=${lockResidue}`);
   });
 });
 

@@ -299,7 +299,18 @@ async function acquireOutDirLock(dir) {
       }
       const st = await statLockIfExists(lockPath, '检查');
       if (!st) continue; // 锁恰被释放，立即重试
-      if (Date.now() - Number(st.mtimeMs) > LOCK_STALE_MS) { await unlink(lockPath); continue; } // stale 锁强拆后立即重试
+      if (Date.now() - Number(st.mtimeMs) > LOCK_STALE_MS) {
+        try {
+          await unlink(lockPath);
+          continue;
+        } catch (unlinkErr) {
+          if (unlinkErr?.code === 'ENOENT') continue; // 另一并发者已先清理 stale 锁，立即重试
+          if (!['EPERM', 'EBUSY', 'EACCES'].includes(unlinkErr?.code)) {
+            throw new CoreError({ code: 'DIRECTORSPEC_OUTDIR_LOCK_FAILED', path: '/outDir', received: unlinkErr?.code ?? unlinkErr?.message, expected: '可清理的过期目录排他锁文件', message: `清理过期输出目录锁失败: ${unlinkErr?.message ?? unlinkErr}` });
+          }
+          // Windows EPERM/EBUSY/EACCES 句柄释放滞后：落入下方退避重试
+        }
+      }
       const backoff = Math.min(LOCK_RETRY_MIN_MS * 2 ** attempt + Math.floor(Math.random() * LOCK_RETRY_MIN_MS), LOCK_RETRY_MAX_MS, Math.max(remain, 1));
       await sleep(Math.max(1, backoff));
     }
