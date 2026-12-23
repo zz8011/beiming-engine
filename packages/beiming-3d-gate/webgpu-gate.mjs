@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { readRegisteredEnv, readSystemPathEnv } from '../../core/foundation/config.mjs';
+import { groupAlive } from '../../core/foundation/proc.mjs';
 import { resolveBudget } from './budgets.mjs';
 import { compactGateResult } from './inspect-glb.mjs';
 
@@ -61,16 +62,25 @@ function findChromium(explicit, env) {
   for (const dir of sysPath.split(path.delimiter).filter(Boolean)) for (const n of bins) { const c = path.join(dir, n); if (isExec(c)) return c; }
   return null;
 }
-function isGroupGone(pgid) {
-  try {
-    process.kill(-pgid, 0);
-    return false;
-  } catch (err) {
-    return err?.code === 'ESRCH';
+function isPosixGroupAlive(pgid, { platform = process.platform, probe = id => process.kill(-id, 0), spawnSyncFn = spawnSync, groupAliveFn = groupAlive } = {}) {
+  if (platform === 'linux') return groupAliveFn(pgid, { platform, probe });
+  try { probe(pgid); } catch (err) { return err?.code !== 'ESRCH'; }
+  // Non-Linux POSIX (e.g. macOS): inspect ps state so unreaped zombie descendants do not trigger false reap failures.
+  const ps = spawnSyncFn('ps', ['-o', 'state=', '-g', String(pgid)], { shell: false, encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] });
+  if (ps?.error) return true;
+  if (ps?.status !== 0) {
+    try { probe(pgid); return true; } catch (err) { return err?.code !== 'ESRCH'; }
   }
+  const states = String(ps.stdout || '').trim().split(/\s+/).filter(Boolean);
+  return states.length > 0 && states.some(st => !/^[ZX]/i.test(st));
 }
-export async function stopTree(child, exited) {
+export async function stopTree(child, exited, opts = {}) {
   if (!Number.isInteger(child?.pid) || child.pid <= 1) return true;
+  const platform = opts.platform ?? process.platform;
+  const spawnSyncFn = opts.spawnSyncFn ?? spawnSync;
+  const killFn = opts.killFn ?? ((pid, sig) => process.kill(pid, sig));
+  const groupAliveFn = opts.groupAliveFn ?? groupAlive;
+  const graceMs = opts.graceMs ?? 400;
   const isLeaderDone = () => Boolean(
     exited?.done
     || (child.exitCode !== null && child.exitCode !== undefined)
@@ -82,31 +92,39 @@ export async function stopTree(child, exited) {
     const t = setTimeout(() => { child.removeListener?.('exit', done); child.removeListener?.('close', done); res(isLeaderDone()); }, ms);
     child.once?.('exit', done); child.once?.('close', done);
   });
-  if (process.platform === 'win32') {
-    if (isLeaderDone()) return true;
-    spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' });
-    return awaitExit(600);
+  if (platform === 'win32') {
+    // Always run taskkill /T even when the leader already exited so surviving Windows descendants are killed before tmpdir cleanup.
+    const tk = spawnSyncFn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' });
+    const leaderExited = await awaitExit(600);
+    if (!leaderExited || tk?.error) return false;
+    return tk?.status === 0 || tk?.status === 128;
   }
-  // POSIX: always signal and confirm -pgid ESRCH even if the group leader already exited (prevents orphan grandchildren).
+  // POSIX: always signal -pgid even if the group leader already exited, and treat zombie-only groups as reaped while failing closed on live survivors.
   const pgid = child.pid;
   const signalGroup = sig => {
-    try { process.kill(-pgid, sig); } catch (err) {
+    try { killFn(-pgid, sig); } catch (err) {
       if (err?.code !== 'ESRCH' || !isLeaderDone()) tryRun(() => child.kill?.(sig));
     }
   };
+  const groupDead = () => !isPosixGroupAlive(pgid, {
+    platform,
+    probe: id => killFn(-id, 0),
+    spawnSyncFn,
+    groupAliveFn,
+  });
   const awaitGroupGone = async ms => {
     const deadline = Date.now() + ms;
     while (true) {
-      if (isLeaderDone() && isGroupGone(pgid)) return true;
+      if (isLeaderDone() && groupDead()) return true;
       const rem = deadline - Date.now();
-      if (rem <= 0) return isLeaderDone() && isGroupGone(pgid);
+      if (rem <= 0) return isLeaderDone() && groupDead();
       await waitMs(Math.min(20, rem));
     }
   };
   signalGroup('SIGTERM');
-  if (await awaitGroupGone(400)) return true;
+  if (await awaitGroupGone(graceMs)) return true;
   signalGroup('SIGKILL');
-  return awaitGroupGone(400);
+  return awaitGroupGone(graceMs);
 }
 async function resolvePageWs(endpoint, fetchFn, sig) {
   const u = parseUrl(endpoint, ['http:', 'https:', 'ws:', 'wss:']);

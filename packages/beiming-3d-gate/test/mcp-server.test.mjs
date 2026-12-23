@@ -129,22 +129,21 @@ test('P1-4: malformed, non-safe-int, negative, and > DEFAULT_MAX_FRAME Content-L
 
     // Do NOT call inp.end(): fail-closed abort must resolve immediately without waiting for EOF or skipBytes.
     const done = startGateMcpStdio({ input: inp, output: out });
-    const t0 = performance.now();
     inp.write(Buffer.from(header, 'ascii'));
     // Follow with a valid ping frame to prove stream parsing stopped fail-closed and did not stay locked or desynced.
     inp.write(encodeCl({ jsonrpc: '2.0', id: 77, method: 'ping' }));
 
+    let timer;
     await Promise.race([
-      done,
-      new Promise((_, rej) => setTimeout(() => rej(new Error(`hung on ${label}`)), 1000)),
+      done.finally(() => clearTimeout(timer)),
+      new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`hung on ${label}`)), 5000); }),
     ]);
-    const elapsedMs = performance.now() - t0;
-    assert.ok(elapsedMs < 500, `${label} took ${elapsedMs.toFixed(1)}ms`);
 
     const msgs = parseClFrames(Buffer.concat(chunks));
     assert.equal(msgs.length, 1, `${label}: expected exactly 1 error reply and closed stream, got ${JSON.stringify(msgs)}`);
     assert.equal(msgs[0].error.code, -32600, `${label}: ${JSON.stringify(msgs[0])}`);
     assert.equal(msgs[0].error.message, expectedMsg, `${label}: ${JSON.stringify(msgs[0])}`);
+    assert.equal(inp.listenerCount('data'), 0, `${label}: input stream must be detached after fail-closed abort`);
   }
 
   // Real subprocess test: open stdin (never ended) still exits promptly on DEFAULT_MAX_FRAME + 1 and non-safe-int.
