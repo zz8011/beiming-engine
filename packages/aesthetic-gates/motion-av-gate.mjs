@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 export const AV_REVIEW_GATE_SCHEMA_VERSION = '1.0.0';
 export const MOTION_AV_GATE_EXIT_CODES = {
@@ -28,8 +30,10 @@ export function detectCadenceMismatch(input) {
   for (let i = 1; i < frames.length; i++) {
     const f = frames[i], p = frames[i - 1];
     if (!f || typeof f !== 'object') return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, `frames[${i}] invalid`);
-    const still = (f.poseHash !== undefined && f.poseHash === p.poseHash) ||
-      (f.deltaMagnitude !== undefined && Number.isFinite(f.deltaMagnitude) && f.deltaMagnitude <= EPS);
+    // 每个间隔必须具备有效运动证据，缺失即 Fail-Closed（绝不把无证据帧算作姿态变化）
+    const hasEvidence = typeof f.poseHash === 'string' || Number.isFinite(f.deltaMagnitude);
+    if (!hasEvidence) return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, `frames[${i}] lacks poseHash/deltaMagnitude evidence`);    const still = (f.poseHash !== undefined && f.poseHash === p.poseHash) ||
+      (Number.isFinite(f.deltaMagnitude) && f.deltaMagnitude <= EPS);
     if (still) { hold++; maxHold = Math.max(maxHold, hold); if (hold === 1) flagged.push(f.timestamp_s ?? i); }
     else { hold = 0; changed++; }
     if (Number.isFinite(f.screenJumpPx) && f.screenJumpPx > maxProjectedLeapPx) {
@@ -76,10 +80,12 @@ export function detectRigidBoneDrift(input) {
 }
 
 // ---- 3. 帧间单点回退 compare_tracks ----
+// 数值样本一律 Number() 收敛；任一非有限值即 Fail-Closed，绝不静默跳过。
 const toPairs = (t) => {
-  if (Array.isArray(t)) return t.map(p => [Number(p.frame), Number(p.value)]);
-  if (t && typeof t === 'object') return Object.entries(t).map(([f, v]) => [Number(f), Number(v)]);
-  return [];
+  const raw = Array.isArray(t)
+    ? t.map(p => [Number(p.frame), p.value])
+    : (t && typeof t === 'object' ? Object.entries(t).map(([f, v]) => [Number(f), v]) : []);
+  return raw.map(([f, v]) => [f, Number(v)]);
 };
 export function compareTracks(input) {
   const { target, before, after, decisiveFrames = [], maxRegression = 0 } = input ?? {};
@@ -87,7 +93,10 @@ export function compareTracks(input) {
   if (tgt.size === 0 || aft.size === 0) {
     return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, 'target and after tracks must be non-empty', { track_regression_detected: true });
   }
-  const paired = [...aft.keys()].filter(f => tgt.has(f) && Number.isFinite(aft.get(f)) && Number.isFinite(tgt.get(f)));
+  for (const [name, map] of [['target', tgt], ['before', bef], ['after', aft]]) {
+    for (const [f, v] of map) if (!Number.isFinite(f) || !Number.isFinite(v)) return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, `${name} has non-numeric/non-finite sample at frame ${f}`, { track_regression_detected: true });
+  }
+  const paired = [...aft.keys()].filter(f => tgt.has(f));
   if (paired.length === 0) return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, 'no paired frames', { track_regression_detected: true });
   const abs = paired.map(f => Math.abs(aft.get(f) - tgt.get(f))).sort((a, b) => a - b);
   const median = (a) => a.length % 2 ? a[(a.length - 1) / 2] : (a[a.length / 2 - 1] + a[a.length / 2]) / 2;
@@ -241,4 +250,4 @@ export function runCli(argv) {
     return 1;
   }
 }
-if (import.meta.url === `file://${process.argv[1]}`) process.exit(runCli(process.argv.slice(2)));
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) process.exit(runCli(process.argv.slice(2)));

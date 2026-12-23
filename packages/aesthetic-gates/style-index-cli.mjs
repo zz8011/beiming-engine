@@ -4,6 +4,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 export const STYLE_INDEX_EXIT_CODES = {
   E_EXCLUDED_THIRD_PARTY_ASSET: 'E_EXCLUDED_THIRD_PARTY_ASSET',
@@ -107,6 +108,8 @@ export function extractStyle(catalog, id, targetDir, opts = {}) {
   if (!srcRaw) die(STYLE_INDEX_EXIT_CODES.E_INVALID_CATALOG, `style ${id} missing source_dir`);
   const src = resolve(srcRaw);
   if (srcRaw.split(/[\\/]+/).includes('..')) die(STYLE_INDEX_EXIT_CODES.E_PATH_ESCAPE, `source_dir escapes: ${srcRaw}`);
+  // 遍历前用 lstatSync（不跟随链接）检查 source_dir 自身，symlink 一律拒收
+  if (lstatSync(src, { throwIfNoEntry: false })?.isSymbolicLink()) die(STYLE_INDEX_EXIT_CODES.E_SYMLINK_FORBIDDEN, `symlink forbidden: ${src}`);
   const tgt = resolve(targetDir);
   if (lstatSync(tgt, { throwIfNoEntry: false })) die(STYLE_INDEX_EXIT_CODES.E_TARGET_EXISTS, `target already exists: ${targetDir}`);
   if (!statSync(src, { throwIfNoEntry: false })?.isDirectory()) die(STYLE_INDEX_EXIT_CODES.E_NOT_FOUND, `source_dir missing: ${srcRaw}`);
@@ -141,19 +144,30 @@ export function extractStyle(catalog, id, targetDir, opts = {}) {
   }
 }
 
-// ---- 独立 CLI ----
+// ---- 独立 CLI：先解析 flags 与参数值，剩余位置参数才作为 query ----
+const FLAG_VALUE = new Set(['--catalog', '--query', '--limit', '--facets']);
 export function runCli(argv) {
-  const [cmd, ...rest] = argv;
-  const opt = (name) => { const i = rest.indexOf(name); return i >= 0 ? rest[i + 1] : undefined; };
+  const [cmd, ...raw] = argv;
+  const opts = {}; const pos = [];
+  for (let i = 0; i < raw.length; i++) {
+    const a = raw[i];
+    if (FLAG_VALUE.has(a)) opts[a] = raw[++i];
+    else if (a === '--simple') opts['--simple'] = true;
+    else pos.push(a);
+  }
   try {
     if (cmd === 'find') {
-      const cat = opt('--catalog') ?? rest[0];
-      console.log(JSON.stringify(findStyles(cat, { query: opt('--query') ?? rest[1] ?? '', facets: opt('--facets') ? JSON.parse(opt('--facets')) : null, simple: rest.includes('--simple'), limit: opt('--limit') ? Number(opt('--limit')) : 3 }), null, 2));
+      console.log(JSON.stringify(findStyles(opts['--catalog'] ?? pos[0], {
+        query: opts['--query'] ?? (opts['--catalog'] !== undefined ? (pos[0] ?? '') : (pos[1] ?? '')),
+        facets: opts['--facets'] ? JSON.parse(opts['--facets']) : null,
+        simple: opts['--simple'] === true,
+        limit: opts['--limit'] ? Number(opts['--limit']) : 3,
+      }), null, 2));
       return 0;
     }
-    if (cmd === 'show') { console.log(JSON.stringify(showStyle(opt('--catalog') ?? rest[1] ?? rest[0], rest[0]), null, 2)); return 0; }
-    if (cmd === 'code') { console.log(JSON.stringify(codeMapStyle(opt('--catalog') ?? rest[1] ?? rest[0], rest[0]), null, 2)); return 0; }
-    if (cmd === 'extract') { console.log(JSON.stringify(extractStyle(opt('--catalog') ?? rest[2] ?? rest[0], rest[0], rest[1]), null, 2)); return 0; }
+    if (cmd === 'show') { console.log(JSON.stringify(showStyle(opts['--catalog'] ?? pos[1], pos[0]), null, 2)); return 0; }
+    if (cmd === 'code') { console.log(JSON.stringify(codeMapStyle(opts['--catalog'] ?? pos[1], pos[0]), null, 2)); return 0; }
+    if (cmd === 'extract') { console.log(JSON.stringify(extractStyle(opts['--catalog'] ?? pos[2], pos[0], pos[1]), null, 2)); return 0; }
     console.error('usage: style-index-cli.mjs <find|show|code|extract> [args...] [--catalog path]');
     return 2;
   } catch (e) {
@@ -161,4 +175,4 @@ export function runCli(argv) {
     return 1;
   }
 }
-if (import.meta.url === `file://${process.argv[1]}`) process.exit(runCli(process.argv.slice(2)));
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) process.exit(runCli(process.argv.slice(2)));

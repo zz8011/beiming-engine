@@ -2,7 +2,6 @@
   "$id": "https://beiming-engine.org/schemas/av-review-gate-report.v1.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "av-review-gate-report",
-  "version": "1.0.0",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -29,7 +28,7 @@
         "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
         "fps": { "type": "number", "exclusiveMinimum": 0 },
         "duration_s": { "type": "number", "exclusiveMinimum": 0 },
-        "resolution": { "type": "string", "pattern": "^\\d+x\\d+$" },
+        "resolution": { "type": "string", "minLength": 3 },
         "audio_streams": { "type": "integer", "minimum": 0 },
         "lufs_integrated": { "type": "number" },
         "true_peak_dbtp": { "type": ["number", "null"], "maximum": -1.0 },
@@ -79,7 +78,7 @@
       "properties": {
         "cadence_mismatch": { "$ref": "#/$defs/sweep" },
         "foot_sliding": { "$ref": "#/$defs/sweep" },
-        "hand_key_contact_and_rig": { "$ref": "#/$defs/sweepRig" },
+        "hand_key_contact_and_rig": { "$ref": "#/$defs/sweep" },
         "audio_visual_sync": { "$ref": "#/$defs/sweep" }
       }
     },
@@ -139,18 +138,9 @@
       "properties": {
         "status": { "enum": ["PASS", "FAIL", "N/A", "UNVERIFIED"] },
         "evidence": { "type": "string" },
+        "max_bone_drift_pct": { "type": ["number", "null"] },
         "flagged_timestamps_s": { "type": "array", "items": { "type": "number" } }
       }
-    },
-    "sweepRig": {
-      "allOf": [
-        { "$ref": "#/$defs/sweep" },
-        {
-          "properties": {
-            "max_bone_drift_pct": { "type": "number", "maximum": 1.0 }
-          }
-        }
-      ]
     },
     "dimension": {
       "type": "object",

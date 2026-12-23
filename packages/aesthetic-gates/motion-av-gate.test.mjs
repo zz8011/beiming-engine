@@ -2,19 +2,20 @@
 // SPDX-License-Identifier: MIT
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import {
-  AV_REVIEW_GATE_SCHEMA_VERSION,
+  AV_REVIEW_GATE_SCHEMA_VERSION, MOTION_AV_GATE_EXIT_CODES,
   compareTracks, detectCadenceMismatch, detectRigidBoneDrift, validateAvReviewGateReport,
 } from './motion-av-gate.mjs';
 import {
   findStyles, showStyle, codeMapStyle, extractStyle, STYLE_INDEX_EXIT_CODES,
 } from './style-index-cli.mjs';
 
-const ROOT = new URL('.', import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL('.', import.meta.url));
 const cli = (f, args, input) => spawnSync(process.execPath, [join(ROOT, f), ...args], { input, encoding: 'utf8' });
 const SHA = 'a'.repeat(64);
 
@@ -238,7 +239,62 @@ test('stability: extractStyle + CLI 8 轮并发，句柄零残留', async () => 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+// ---------- Codex/CI 回归：无证据帧、坏样本、symlink 根、CLI 含空格路径、flags 解析 ----------
+test('regression: cadence 无运动证据帧 Fail-Closed', () => {
+  const r = detectCadenceMismatch({ masterFps: 24, frames: [{}, {}] });
+  assert.equal(r.status, 'FAIL');
+  assert.equal(r.error_code, MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT);
+  ok();
+});
+test('regression: compareTracks 非数值样本 + decisiveFrames 必红', () => {
+  const r = compareTracks({ target: { 0: 0, 1: 0 }, before: { 0: 0, 1: 0 }, after: { 0: 0, 1: 'bad' }, decisiveFrames: [1] });
+  assert.equal(r.status, 'FAIL');
+  assert.equal(r.track_regression_detected, true);
+  ok();
+});
+test('regression: extractStyle 拒绝 symlink 的 source_dir 根', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'style-sym-'));
+  try {
+    const realDir = join(dir, 'real'); mkdirSync(realDir);
+    writeFileSync(join(realDir, 'a.mjs'), 'export const a = 1;');
+    const linkDir = join(dir, 'linked');
+    symlinkSync(realDir, linkDir, 'dir');
+    assert.throws(() => extractStyle({ styles: [{ id: 's1', source_dir: linkDir }] }, 's1', join(dir, 'out')),
+      (e) => e.code === STYLE_INDEX_EXIT_CODES.E_SYMLINK_FORBIDDEN);
+    ok();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+test('regression: CLI 在含空格路径与 flags 优先解析下可运行', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'style with spaces '));
+  try {
+    const srcDir = join(dir, 'src dir'); mkdirSync(srcDir);
+    writeFileSync(join(srcDir, 'r.mjs'), 'export const r = 1;');
+    const catPath = join(dir, 'my catalog.json');
+    writeFileSync(catPath, JSON.stringify({ styles: [
+      { id: 'ink', name: 'Ink', clues: ['ink'], facets: { simple: true }, source_dir: srcDir },
+      { id: 'oil', name: 'Oil', clues: ['oil'], facets: { simple: false }, source_dir: srcDir },
+    ] }));
+    const out = cli('style-index-cli.mjs', ['find', '--catalog', catPath, '--simple']);
+    assert.equal(out.status, 0, out.stderr);
+    const found = JSON.parse(out.stdout);
+    assert.deepEqual(found.map(f => f.id), ['ink']); // --simple 过滤生效，路径未被当作 query
+    const showOut = cli('motion-av-gate.mjs', ['bones', '-'], JSON.stringify({ restLengths: { a: 1 }, frames: [{ index: 0, bones: { a: 1 } }] }));
+    assert.equal(showOut.status, 0, showOut.stderr);
+    ok();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 // ---------- 统计 ----------
+test('schema: 正例含 max_bone_drift_pct 过仓内校验器，反例被拒', async () => {
+  const { SchemaRegistry } = await import('../../core/kernel/schema.mjs');
+  const doc = JSON.parse(readFileSync(join(ROOT, 'av-review-gate-report.schema.json'), 'utf8'));
+  const v = new SchemaRegistry().compile(doc);
+  assert.equal(v(dynReport()), true);
+  const bad = dynReport();
+  bad.stage_b_dynamic_sweeps.hand_key_contact_and_rig.max_bone_drift_pct = 'oops';
+  assert.equal(v(bad), false);
+  ok();
+});
 test('stats', () => {
   assert.equal(catOK.size, 7, `negative categories: ${[...catOK].sort().join(',')}`);
   console.log(`pos_cases=${pos} neg_cases=${neg} negative_categories_verified=${catOK.size}/7`);
