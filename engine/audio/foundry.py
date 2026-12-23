@@ -2,7 +2,7 @@
 """北冥引擎 · L2 声源铸造厂：按需拉起 MOSS-SoundEffect-v2.0 推理子进程，生成 48 kHz / 24 bit 单声道干声，落盘缓存，过 L3 物理取证。
 
 主控（本文件）只用标准库、numpy、soundfile 与 sfx_judge，绝不 import torch；真推理在独立子进程 foundry_worker.py 里，
-由 --python（BEIMING_AUDIO_L2_PYTHON）指向的隔离 venv 运行，主仓 .venv 不沾 torch。0C 实测（rog-5090）：峰值显存 15,722 MiB，
+由 --python（BEIMING_AUDIO_L2_PYTHON）指向的隔离 venv 运行，主仓 .venv 不沾 torch。0C 实测（RTX 5090）：峰值显存 15,722 MiB，
 进程内卸载后仍残留约 1 GiB，只有子进程退出才全部归还；跨会话同参数不逐字节相同（SNR 37 ~ 59 dB）。由此定下四条设计：
 
   1. 显存守门：拉起前查 nvidia-smi 的空闲显存，低于 --min-free-gib（默认 18）退出 5，查不到（没有 nvidia-smi、ssh 失败、输出看不懂）
@@ -25,7 +25,7 @@
   Foundry(...).run_batch(jobs) → [结果]                            批处理：结束时必然 release()
   Foundry(...).serve(输入行, 输出流)                               常驻：stdin 每行一个 JSON 请求，空闲自动卸载
 
-用法：python -m engine.audio.foundry gen|serve|probe …（npm run audio:foundry）；退出码见 --help 与 docs/CLI.md。
+用法：python -m engine.audio.foundry gen|serve|probe …（node tools/audio/foundry.mjs）；退出码见 --help 与 docs/CLI.md。
 """
 import base64
 import datetime

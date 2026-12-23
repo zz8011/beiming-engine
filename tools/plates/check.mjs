@@ -65,7 +65,7 @@ export const command = defineCommand({
       nErr += r.errors.length;
     }
     const data = results.map(r => ({ file: rel(r.file), errors: r.errors, warnings: r.warnings, info: r.info, plates: r.plates.map(({ name, errors, warnings, info, edges }) => ({ name, ok: !errors.length, errors, warnings, info, edges })) }));
-    if (nErr) throw new CliError('contract.plates', `${nErr} 项不合格`, { hint: '按每张后面的说明改 plates.json 或底板文件；边策略含义见引擎仓库的 assets/plates/plates.schema.json', data });
+    if (nErr) throw new CliError('contract.plates', `${nErr} 项不合格`, { hint: '共享底板缺文件：beiming plates fetch <名字> 取回；其他按每张后面的说明改 plates.json 或底板文件；边策略含义见引擎仓库的 assets/plates/plates.schema.json', data });
     ctx.out(`✓ ${results.reduce((n, r) => n + r.plates.length, 0)} 张底板通过准入`);
     return { data };
   },

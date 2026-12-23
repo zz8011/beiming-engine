@@ -192,7 +192,7 @@ export const command = defineCommand({
     if (missing.length) {
       throw new CliError('contract.missing-glyphs',
         `缺字：${missing.map(m => `${m.family}（${m.source}）没有 ${m.chars.map(c => `「${c.char}」${c.codepoint}`).join('、')}`).join('；')}`,
-        { hint: '改文案，或在 film.json 的 fonts 里给这个字族换一款覆盖更全的锁定字体（例如 noto-sans-sc）；页面绝不回退系统字体', data: { missing } });
+        { hint: '改文案（毛笔字体没有「·」，写「•」），或在 film.json 的 fonts 里给这个字族换一款覆盖更全的锁定字体（例如 "source": "noto-sans-sc", "weight": 500）；页面绝不回退系统字体', data: { missing } });
     }
     // 3. 子集化（Python fontTools，离线）；全部产物先在临时目录生成并复核，全部通过后再统一原子改名落盘
     const py = await findFontPython({ python: ctx.opts.python, env: ctx.env });

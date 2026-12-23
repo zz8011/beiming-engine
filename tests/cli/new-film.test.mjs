@@ -167,6 +167,19 @@ test('C：模版的 posterFrame（帧）与 cuecheck 原样带过来，不出现
   assert.deepEqual(fj.audio, { mode: 'script', script: 'mix.py', targetLUFS: -14, truePeakDbTP: -1 });
 });
 
+test('片名带间隔号：A、C 的毛笔字体没有「·」，画面上写「•」；film.json 的 title 和 B 的画面保持原样', () => {
+  const dir = sandbox(), title = '北冥·序章 2';
+  for (const route of ['a', 'b', 'c']) {
+    const r = newFilm(dir, [route, `dot-${route}`, '--title', title, '--json']);
+    assert.equal(r.code, 0, r.err);
+  }
+  const text = (route, f) => fs.readFileSync(path.join(dir, `films/dot-${route}`, f), 'utf8');
+  for (const route of ['a', 'b', 'c']) assert.equal(JSON.parse(text(route, 'film.json')).title, title);
+  assert.equal(JSON.parse(text('a', 'film.json')).texts.find(t => t.id === 'title').text, '北冥•序章 2');
+  assert.match(text('c', 'film.js'), /TITLE = '北冥•序章 2'/);
+  assert.match(text('b', 'film.tsx'), /TITLE = '北冥·序章 2'/);
+});
+
 test('重复生成退出 2 且不动已有目录', () => {
   const dir = sandbox();
   assert.equal(newFilm(dir, ['c', 'ink']).code, 0);

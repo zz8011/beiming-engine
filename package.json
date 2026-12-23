@@ -650,7 +650,6 @@
     "skills/beiming-tsl/references/subject-routing.md",
     "skills/beiming-tsl/references/workflow-and-debugging.md",
     "tools/audio/bne.mjs",
-    "tools/audio/build.mjs",
     "tools/audio/cuecheck.mjs",
     "tools/audio/erb.mjs",
     "tools/audio/fetch-samples.mjs",
@@ -691,7 +690,6 @@
     "tools/env/workspace/gitignore.txt",
     "tools/env/worktree-archive.mjs",
     "tools/film/README.md",
-    "tools/film/beiming.mjs",
     "tools/film/cli.mjs",
     "tools/film/commands/build.mjs",
     "tools/film/commands/check.mjs",
@@ -791,6 +789,7 @@
     "tools/qa/lib/waivers.mjs",
     "tools/remote/lib/shell.mjs",
     "tools/remote/lib/transport.mjs",
+    "tools/rtx/gpucheck.mjs",
     "tools/sfx_library.py"
   ],
   "scripts": {

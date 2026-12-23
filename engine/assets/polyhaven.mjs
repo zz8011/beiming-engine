@@ -148,7 +148,7 @@ export function loadPolyhavenLock({ file = LOCK_FILE, validate = true } = {}) {
   if (!existsSync(file)) throw new PolyhavenError('contract.polyhaven-lock-missing', `找不到 Poly Haven 锁文件 ${path.basename(file)}`, { hint: 'engine/assets/polyhaven.lock.json 应随仓库检出' });
   let lock;
   try { lock = JSON.parse(readFileSync(file, 'utf8')); } catch (e) {
-    throw new PolyhavenError('contract.polyhaven-lock-json', `锁文件不是合法 JSON：${e.message}`, { hint: '用 node tools/assets/polyhaven.mjs sync-lock --write 重新生成' });
+    throw new PolyhavenError('contract.polyhaven-lock-json', `锁文件不是合法 JSON：${e.message}`, { hint: '在引擎仓库里用 node tools/assets/polyhaven.mjs sync-lock --write 重新生成' });
   }
   if (validate) {
     const v = validatePolyhavenLock(lock);
@@ -169,7 +169,7 @@ export function selectRouteAssetProfile(route) {
  */
 export function resolvePolyhavenAsset(lock, id, { route = 'd', res = null, fmt = null, cacheDir = null } = {}) {
   const asset = lock?.assets?.[id];
-  if (!ID_RE.test(String(id)) || !asset) throw new PolyhavenError('contract.polyhaven-unknown', `锁清单里没有资产 ${JSON.stringify(id)}`, { hint: 'node tools/assets/polyhaven.mjs list 查看可用 id；新资产先登记进锁文件再 sync-lock' });
+  if (!ID_RE.test(String(id)) || !asset) throw new PolyhavenError('contract.polyhaven-unknown', `锁清单里没有资产 ${JSON.stringify(id)}`, { hint: '在引擎仓库里用 node tools/assets/polyhaven.mjs list 查看可用 id；新资产先登记进锁文件再 sync-lock' });
   if (asset.license !== LICENSE) throw new PolyhavenError('contract.polyhaven-license', `${id} 的许可是 ${JSON.stringify(asset.license)}，只收 ${LICENSE}`);
   const profile = selectRouteAssetProfile(route);
   if (res !== null && !RESOLUTIONS.includes(res)) throw new PolyhavenError('usage.polyhaven-res', `分辨率 ${res} 不认识`, { hint: `可用：${RESOLUTIONS.join(' / ')}` });

@@ -11,7 +11,7 @@ for (const [role, text] of [['title', TITLE], ['seal', SEAL_TEXT]]) {
   const r = report.fonts[role];
   if (r.missing.length) {
     console.error(`[字体缺字] ${role === 'title' ? '片名' : '印文'}「${text}」里的 ${r.missing.map(c => `「${c}」`).join('')} 不在字体 ${r.family} 里，`
-      + '会回落到系统字体（换机器字形就变，不能交付）：自带的马善政毛笔楷书只有简体（GB 2312 的 6763 个汉字）；'
+      + '会回落到系统字体（换机器字形就变，不能交付）：自带的马善政毛笔楷书只有简体（GB 2312 的 6763 个汉字），也没有间隔号「·」（写「•」）；'
       + '繁体或生僻字请把含这些字的 OFL 字体放进作品的 fonts/，在 film.js 的 FONTS 最前面登记；或换字。');
   }
 }

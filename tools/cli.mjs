@@ -168,18 +168,63 @@ export const topCommand = defineCommand({
   },
 });
 
+// 明确的非路径文本选项：无论 `--opt val` 还是 `--opt=val`，都原样透传，防止原话/笔记/片名被改写成含本机绝对路径的字符串
+const TEXT_OPTIONS = new Set([
+  '--quote', '--note', '--reason', '--title', '--reviewer', '--approver',
+  '--must-change', '--issues', '--events', '--source-kind', '--said-at',
+  '--prompt', '--negative', '--query', '--by', '--name', '--id', '--summary', '--text',
+]);
+const OUTPUT_OPTIONS = /^--(?:out|out-dir|out-root|run-dir|report)$/;
+
+function canonicalPath(p) {
+  let resolved = path.resolve(p);
+  try { resolved = fs.realpathSync(resolved); } catch { /* 目标可能尚不存在，退回 resolve 结果 */ }
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+/**
+ * 使用者写的相对路径按敲命令的目录算。子进程在根目录跑，所以把看得出是路径的先换成绝对路径：「.」「../b」「./out.mp4」，
+ * 以及这里有、根目录没有的「my-film/」。从根目录写起的 films/<名字> 照旧；没有斜杠的片名、作品名、以及文本选项的值原样不动。
+ * 输出位置（--out 这类，prev 是前一个参数）多半还没建出来，看第一段：这里有或根目录没有，或写的是 out/...，就按这里算。
+ */
+export function callerPath(arg, cwd, root, prev = '') {
+  if (canonicalPath(cwd) === canonicalPath(root)) return arg;
+  const [, flag = '', value] = /^(--[\w-]+=)?([\s\S]*)$/.exec(arg);
+  if ((flag && TEXT_OPTIONS.has(flag.slice(0, -1))) || (TEXT_OPTIONS.has(prev) && !(prev === '--events' && flag))) return arg;
+  const here = path.resolve(cwd, value);
+  const dotted = /^\.\.?(?:[\\/]|$)/.test(value);
+  const onlyHere = () => /[\\/]/.test(value) && !path.isAbsolute(value) && !fs.existsSync(path.resolve(root, value)) && fs.existsSync(here);
+  const first = value.split(/[\\/]/)[0];
+  const output = () => {
+    const opt = flag ? flag.slice(0, -1) : prev;
+    if (!OUTPUT_OPTIONS.test(opt) || /^(?:-|$)/.test(value) || path.isAbsolute(value)) return false;
+    if (fs.existsSync(path.resolve(cwd, first)) || !fs.existsSync(path.resolve(root, first))) return true;
+    // 子目录尚无 out/ 但仓根已有 out/ 时，相对输出路径仍按敲命令的位置落盘；--run-dir 若仓根已有该完整目标则沿用仓根
+    return first === 'out' && (opt !== '--run-dir' || !fs.existsSync(path.resolve(root, value)));
+  };
+  return dotted || onlyHere() || output() ? flag + here : arg;
+}
+
 /** spawn `node <目标脚本> [固定参数…] [用户参数…]`，stdio 直通，转发信号，带回退出码。root 是用哪一份引擎（默认自己这份）。 */
 export function spawnTarget(entry, rest, io, root = ROOT) {
   const target = path.resolve(root, entry.file);
-  const argv = [...(entry.args ?? []), ...rest];
+  const cwd = io?.cwd ?? process.cwd(), inCaller = entry.cwd === 'caller';
+  let passthrough = false;
+  const mapped = inCaller ? rest : rest.map((a, i) => {
+    if (passthrough) return a;
+    const prev = rest[i - 1] ?? '';
+    if (a === '--' && !TEXT_OPTIONS.has(prev)) { passthrough = true; return a; }
+    return callerPath(a, cwd, root, prev);
+  });
+  const argv = [...(entry.args ?? []), ...mapped];
   const child = spawn(process.execPath, [target, ...argv], {
     stdio: 'inherit',
-    cwd: entry.cwd === 'caller' ? (io?.cwd ?? process.cwd()) : root,
+    cwd: inCaller ? cwd : root,
     // 默认子进程在仓库根（或做片目录根）跑；标了 cwd: 'caller' 的命令（如 for3d、install r3d）直接在使用者当前目录跑；
     // BEIMING_CWD 始终留下使用者敲命令时所在的目录（beiming mcp setup cursor 写那里的 .cursor/mcp.json）。
     // 放在后面：环境里带着的旧值不算数，否则会写到别的项目里去
     // 用的是安装目录里的那份时，让 Python 不写字节码缓存（__pycache__）：安装目录归 npm 管，命令不往里写东西
-    env: { ...(io?.env ?? process.env), BEIMING_CWD: io?.cwd ?? process.cwd(), ...(isInstalledPackage(root) && { PYTHONDONTWRITEBYTECODE: '1' }) },
+    env: { ...(io?.env ?? process.env), BEIMING_CWD: cwd, ...(isInstalledPackage(root) && { PYTHONDONTWRITEBYTECODE: '1' }) },
   });
   const forward = (signal) => { try { child.kill(signal); } catch { /* 已退出 */ } };
   process.on('SIGINT', forward);

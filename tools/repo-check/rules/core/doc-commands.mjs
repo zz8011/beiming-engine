@@ -3,7 +3,8 @@
 //     （小写字母、数字、连字符）；<路线>、<名字> 这类占位写法不查
 //   - npm run <脚本>：脚本在 package.json 里，或是下面登记的在建命令；不在的报提示（面向使用者的命令已改走 beiming <子命令>）
 //   - beiming <子命令>：tools/cli.mjs 的命令表里有；给使用者看的文档（随 npm 包发的、还没发布的更新说明）里，装好用不了的命令要在同一行写明只在引擎仓库里能用
-//   - node <脚本>、npm run：做片的人照着敲的说明（做片技能、跟着新作品走的整份模版，连同代码注释）里，脚本要随包发，或同样写明只在引擎仓库里能用
+//   - node <脚本>、npm run：做片的人照着敲的说明（做片技能、跟着新作品走的整份模版，连同代码注释）和随包命令打印的提示（代码里的字符串，不算注释）里，
+//     脚本要随包发，或同样写明只在引擎仓库里能用
 // 文档只查代码块与行内代码；归档（cases/source、cases/vendor）与决定书不查，更新说明只查还没发布的部分、只查 beiming 命令。
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -21,6 +22,8 @@ const REPO_ONLY_RE = /(?<!或)引擎仓库|engine repository/i;   // 「做片�
 const MAKER_RE = /^(?:skills\/beiming-film\/|routes\/[^/]+\/template\/)/;
 const TEMPLATE_TEXT_RE = /^routes\/[^/]+\/template\/.*\.(?:m?js|tsx?|py|json|html|css|txt)$/;
 const SCRIPT_RE = /\bnode\s+(?:--test\s+)?((?:tools|engine|core|beiming|packages|tests)\/[\w./-]*\w)|\bnpm\s+(?:run|test)\b/g;
+
+const COMMENT_RE = /^\s*(?:\/\/|\/?\*|#)/;
 
 const isPlaceholder = t => /[<>|{}$…*]|\.\.\./.test(t) || t.startsWith('-');
 
@@ -45,7 +48,7 @@ export function unusableCommands(commands, code) {
 
 export default {
   id: 'core.doc-commands',
-  title: '文档里的命令能照抄执行（新建作品的路线与名字、npm 脚本名、beiming 子命令、做片说明里的脚本）',
+  title: '文档和提示里的命令能照抄执行（新建作品的路线与名字、npm 脚本名、beiming 子命令、做片说明与随包命令提示里的脚本）',
   async run(ctx) {
     const { ids, aliases } = routeTokens(ctx);
     const scripts = new Set(Object.keys(ctx.pkg?.scripts ?? {}));
@@ -54,15 +57,20 @@ export default {
     const packed = new Set(['README.md', 'README.en.md', ...(ctx.pkg?.files ?? [])]);
     const shipped = p => packed.has(p) || [...packed].some(x => x.startsWith(`${p}/`));
     const out = [];
-    const makerScripts = (f, line, source, code) => {
-      if (!packed.has(f) || !MAKER_RE.test(f) || REPO_ONLY_RE.test(source)) return;
+    const isMaker = f => packed.has(f) && MAKER_RE.test(f);
+    const unshippedScripts = (f, line, source, code) => {
+      if (REPO_ONLY_RE.test(source)) return;
       for (const m of code.matchAll(SCRIPT_RE)) {
         if (!m[1] || !shipped(m[1])) out.push({ level: 'error', file: f, line, message: `${m[0]} 要用的文件没有随 npm 包发，装好的人跑不了`,
           hint: '换成统一入口的子命令写法；只给维护者用的，在这一行写明「只在引擎仓库里能用」', excerpt: code.trim() });
       }
     };
     for (const f of ctx.walk('routes')) {
-      if (TEMPLATE_TEXT_RE.test(f) && ctx.inScope(f)) ctx.read(f).split('\n').forEach((l, i) => makerScripts(f, i + 1, l, l));
+      if (TEMPLATE_TEXT_RE.test(f) && ctx.inScope(f)) ctx.read(f).split('\n').forEach((l, i) => { if (isMaker(f)) unshippedScripts(f, i + 1, l, l); });
+    }
+    for (const f of packed) {
+      if (!/\.(?:m?js|tsx?|py)$/.test(f) || isMaker(f) || !ctx.exists(f) || !ctx.inScope(f)) continue;
+      ctx.read(f).split('\n').forEach((l, i) => { if (!COMMENT_RE.test(l)) unshippedScripts(f, i + 1, l, l.replace(/\/\/ .*$/, '')); });
     }
     for (const f of ctx.mdFiles()) {
       if (isArchive(f) || isDecisionDoc(f) || !ctx.inScope(f)) continue;
@@ -76,7 +84,7 @@ export default {
               hint: '给使用者用的：在 tools/cli.mjs 的命令表里改成随包发（where 不写 checkout），再跑 node tools/pack-files.mjs；只给维护者用的：在这一行写明「只在引擎仓库里能用」', excerpt: code });
           }
         }
-        makerScripts(f, line, lines[line - 1], code);
+        if (isMaker(f)) unshippedScripts(f, line, lines[line - 1], code);
         if (isChangelogDoc(f)) continue;
         for (const m of code.matchAll(NEW_RE)) {
           const [, route, name] = m;

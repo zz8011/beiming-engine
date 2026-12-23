@@ -73,7 +73,7 @@ export function loadFilm(dirArg, { page = null } = {}) {
   const dir = path.resolve(dirArg);
   const file = path.join(dir, 'film.json');
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
-    throw new FilmError(EXIT.USAGE, 'film-dir-missing', `作品目录不存在：${dirArg}`, '先 beiming new <a|b|c|d> <名字> 新建，或检查路径（相对当前目录）');
+    throw new FilmError(EXIT.USAGE, 'film-dir-missing', `作品目录不存在：${dirArg}`, '先 beiming new <a|b|c|d> <名字> 新建，或检查路径：在哪个子文件夹里敲都可以写 films/<名字>；人在作品文件夹里写 .');
   }
   if (!fs.existsSync(file)) {
     throw new FilmError(EXIT.USAGE, 'film-json-missing', `${rel(dir)} 下没有 film.json，不是作品目录`, '作品目录由 beiming new 生成；《北冥》样片的作品描述在 films/beiming-10s/');

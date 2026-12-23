@@ -14,7 +14,7 @@ import path from 'node:path';
 import { EXIT, FilmError, usage } from '../lib/exit.mjs';
 import { ROOT, rel } from '../lib/repo.mjs';
 import { loadFilm } from '../lib/spec.mjs';
-import { GATES, GATE_KIND, GATE_LABEL, STATE_LABEL, SOURCE_KINDS, gateStatus, buildRecord, writeRecord, recordWaivers, hashFiles, sourceOf, pathBaseOf, kindOfFile } from '../lib/gates.mjs';
+import { GATES, GATE_KIND, GATE_LABEL, STATE_LABEL, SOURCE_KINDS, gateStatus, buildRecord, writeRecord, recordWaivers, hashFiles, sourceOf, repoRelIfInside, pathBaseOf, kindOfFile } from '../lib/gates.mjs';
 import { readLatest, writeAtomic, listRuns, jobOf } from '../lib/rundir.mjs';
 import { readFinalSummaries } from '../lib/finals.mjs';
 import { envelope } from '../lib/output.mjs';
@@ -210,7 +210,10 @@ export async function reviewCommand(opts, positionals) {
     const bad = opts.events.split(',').map(x => x.trim()).filter(x => x && !ids.has(x));
     if (bad.length) throw usage(`--events 里有 film.json 事件表没有的 id：${bad.join('、')}`, `可用：${[...ids].join('、')}`);
   }
-  if (opts.styleRef && !fs.existsSync(path.resolve(opts.styleRef))) throw usage(`--style-ref 指的文件不存在：${opts.styleRef}`, '给风格卡、style-lock 或基线帧的路径（相对当前目录）');
+  const styleRefAbs = opts.styleRef ? path.resolve(opts.styleRef) : null;
+  if (styleRefAbs && !fs.existsSync(styleRefAbs)) throw usage(`--style-ref 指的文件不存在：${opts.styleRef}`, '给风格卡、style-lock 或基线帧的路径（相对当前目录）');
+  const styleRefRel = styleRefAbs ? repoRelIfInside(styleRefAbs) : null;
+  if (styleRefAbs && !styleRefRel) throw usage(`--style-ref 必须在仓库内（真实路径不能逃出仓库）：${path.basename(styleRefAbs)}`, '把风格卡、style-lock 或基线帧放到仓库内再引用');
   const source = sourceOf(opts.source, { kind: opts.sourceKind || 'session', at: opts.saidAt || null }, now);   // 先查写法（用法错误不必等找运行）
   const r = findRun(film, outRoot, gate, opts.run);
   // 用户的原话只记到用户看过的那一版：最近一版只有入库的摘要（运行目录不在本机）时不替用户猜，要写明 --run
@@ -242,7 +245,7 @@ export async function reviewCommand(opts, positionals) {
       const declared = film.events.map(e => e.id).filter(Boolean);
       const ev = opts.events ? opts.events.split(',').map(s => s.trim()).filter(Boolean) : declared;
       ca.events = ev.map(id => ({ id, declared: declared.includes(id), confirmedBy: opts.reviewer, record: file }));
-      if (opts.styleRef) ca.styleComparison = [{ against: opts.styleRef, by: opts.reviewer, record: file }];
+      if (opts.styleRef) ca.styleComparison = [{ against: styleRefRel, by: opts.reviewer, record: file }];
       body.creativeAcceptance = ca;
       const tech = body.technicalAcceptance?.status;
       if (tech === 'passed') {

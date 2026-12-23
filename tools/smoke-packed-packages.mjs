@@ -588,15 +588,17 @@ function mcpSession(child) {
 /** 照使用者的步骤做片。文件夹名带中文和空格：Windows 上最容易坏的写法。任何一步不对都经 step 抛错。 */
 function makeFilms({ step, said, beiming, dir }) {
   mkdirSync(dir);
-  const run = (args) => beiming(args, { cwd: dir, timeout: 1_500_000 });
-  const ok = (name, args) => { const r = run(args); step(name, r.status === 0, said(r)); return r; };
+  const run = (args, cwd = dir) => beiming(args, { cwd, timeout: 1_500_000 });
+  const ok = (name, args, cwd) => { const r = run(args, cwd); step(name, r.status === 0, said(r)); return r; };
   const film = (name) => path.join(dir, 'films', name);
+  const title = '装包·Vol.2 冒烟';   // 间隔号、字母、数字、空格都带上：片名常见，字体和版式容易在这里出错
 
   ok('beiming setup 建做片目录', ['setup']);
   ok('做片目录里体检 C 路线合格', ['doctor', '--route', 'c']);
 
-  ok('C 路线新建', ['new', 'c', 'smoke-c', '--title', '装包冒烟']);
+  ok('C 路线新建', ['new', 'c', 'smoke-c', '--title', title]);
   ok('C 路线检查', ['film', 'check', 'films/smoke-c']);
+  ok('人在作品文件夹里，路径写「.」', ['film', 'status', '.'], film('smoke-c'));
   const final = ['film', 'build', 'films/smoke-c', '--final'];
   ok('C 路线出正式版', final);
   const runId = readFileSync(path.join(film('smoke-c'), 'out', 'latest'), 'utf8').trim();
@@ -610,13 +612,14 @@ function makeFilms({ step, said, beiming, dir }) {
   ok('记了意见就能重出', final);
 
   // 另外三条路线：A 出一支小画幅的；B、D 的渲染程序不随包，检查要说清缺什么、怎么补
-  ok('A 路线新建（取共享图）', ['new', 'a', 'smoke-a', '--title', '装包冒烟']);
+  ok('A 路线新建（取共享图）', ['new', 'a', 'smoke-a', '--title', title]);
+  ok('取一张模版没用到的共享图，不带选项', ['plates', 'fetch', 'river']);
   ok('A 路线取字体', ['fonts', 'fetch', '--only', 'ma-shan-zheng,noto-sans-sc']);
   ok('A 路线生成字体子集', ['fonts', 'subset', 'films/smoke-a']);
   ok('A 路线出小画幅', ['film', 'build', 'films/smoke-a', '--size', '384x216']);
-  ok('B 路线新建（取共享图）', ['new', 'b', 'smoke-b', '--title', '装包冒烟']);
+  ok('B 路线新建（取共享图）', ['new', 'b', 'smoke-b', '--title', title]);
   ok('B 路线备素材', ['b', 'prepare', 'films/smoke-b']);
-  ok('D 路线新建', ['new', 'd', 'smoke-d', '--title', '装包冒烟']);
+  ok('D 路线新建', ['new', 'd', 'smoke-d', '--title', title]);
   for (const [name, variable] of [['smoke-b', 'R3D_BIN'], ['smoke-d', 'BEIMING_PT_BIN']]) {
     const r = run(['film', 'check', `films/${name}`]);
     step(`${name}：检查通过，或只差渲染程序并说了怎么补`, r.status === 0 || (r.status === 3 && r.stderr.includes(variable)), said(r));

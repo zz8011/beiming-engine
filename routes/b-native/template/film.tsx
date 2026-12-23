@@ -26,7 +26,7 @@ const DUR = FRAMES / FPS;
 const L = layout({ W, H, DUR });
 const CLIP = film.native.models[0].clip.duration;                       // Idle 动作一圈的秒数
 const LAND = film.events.find(e => e.id === 'title').frame / FPS;      // 第一个字落定（与玻璃铃同一时刻）
-const TITLE = '{{TITLE}}', T = L.title([...TITLE].length);
+const TITLE = '{{TITLE}}', T = L.title(TITLE);
 const [BACK, FRONT] = L.mists;
 const Mist = ({ m, t }: { m: typeof BACK, t: number }) => <PlateCard name={m.name} src={staticFile('mist.png')} t={t} position={m.position} drift={m.drift} width={m.width} />;
 
@@ -50,7 +50,7 @@ function Piece() {
     <Glow x={lamp.x} y={lamp.y} radius={lampR * 6} color={P.glow} strength={.9} core={.2} />
     <PaperOverlay src={staticFile('paper.png')} f={f} width={W} height={H} opacity={.13} />
     <Vignette width={W} height={H} strength={.24} />
-    <TitleReveal text={TITLE} t={t} at={LAND - .35} rule={{ width: T.box[2] - T.left - T.letterSpacing, color: P.caption }}
+    <TitleReveal text={TITLE} t={t} at={LAND - .35} stagger={Math.min(.14, 1.2 / [...TITLE].length)} rule={{ color: P.caption }}
       style={{ left: T.left, top: T.top, fontSize: T.size, letterSpacing: T.letterSpacing, color: P.caption, fontWeight: 500 }} />
   </AbsoluteFill>;
 }

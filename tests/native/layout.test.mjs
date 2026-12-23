@@ -25,13 +25,17 @@ for (const [W, H] of [[1920, 1080], [3840, 2160]]) {
     assert.deepEqual([width, height, fps, frames], [1920, 1080, 24, 108]);
     const DUR = frames / fps;
     const L = templateLayout({ W, H, DUR }), S = safe(W, H);
-    for (const n of [2, 4, 6]) {
-      const T = L.title(n);
-      assert.ok(inside(T.box, S), `${n} 个字的片名框 ${T.box.map(Math.round)} 出了安全区`);
+    for (const name of ['北冥', '春江花月夜', '北冥有鱼其名为鲲', '北冥·2026 Vol.2 gyp', '北冥有鱼其名为鲲鲲之大不知其几千里也', '北冥：《序章》，上篇！', 'ドラゴンクエストのぼうけんのしょ', 'SUMMER MEMORIES 2026']) {
+      const T = L.title(name);
+      assert.ok(inside(T.box, S), `「${name}」的片名框 ${T.box.map(Math.round)} 出了安全区`);
+      assert.ok(T.box[2] <= 0.56 * W, `「${name}」顶到右边的主体`);
+      // 全角字每个正好占一个字宽（外加字距），这里自己算一遍，不靠模版的估法
+      if (!/[ -~]/.test(name)) assert.ok(T.left + [...name].length * (T.size + T.letterSpacing) <= 0.57 * W, `「${name}」实际会顶到右边的主体`);
+      if ([...name].length <= 8) assert.equal(T.size, Math.round(96 * H / 1080), `「${name}」不该缩字号`);
       for (let f = 0; f < frames; f++) {
         const cam = V.shotAt(f / fps, L.shots);
         const sub = V.screenBox(L.subject.map(p => V.project(p, cam, [W, H])));
-        assert.equal(V.overlap(sub, T.box), 0, `第 ${f} 帧 ${n} 个字的片名压到主体`);
+        assert.equal(V.overlap(sub, T.box), 0, `第 ${f} 帧「${name}」压到主体`);
       }
     }
     for (const m of L.mists) for (let f = 0; f < frames; f++) {

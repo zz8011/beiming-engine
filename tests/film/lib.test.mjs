@@ -13,7 +13,8 @@ import { Legacy } from '../../tools/film/lib/legacy.mjs';
 import * as cache from '../../tools/film/lib/cache.mjs';
 import { resolveProfile, framesAt, BUILTIN } from '../../tools/film/lib/profiles.mjs';
 import { parseFilm, shotsAt, cutsOf, normalizeRoute, resolveRenderer } from '../../tools/film/lib/spec.mjs';
-import { gateStatus as rawGateStatus, assertFinalAllowed as rawAssertFinalAllowed, passes, reviewProblems, buildRecord, writeRecord, recordWaivers, sourceOf, timingSnapshot, filmView, useBuiltinReviewLib } from '../../tools/film/lib/gates.mjs';
+import { gateStatus as rawGateStatus, assertFinalAllowed as rawAssertFinalAllowed, passes, reviewProblems, buildRecord, writeRecord, recordWaivers, sourceOf, repoRelIfInside, timingSnapshot, filmView, useBuiltinReviewLib } from '../../tools/film/lib/gates.mjs';
+import { reviewCommand } from '../../tools/film/commands/review.mjs';
 import { imageSize, encoderInfo, clickTrack, timecode, framemd5 } from '../../tools/film/lib/media.mjs';
 import { rerunCommand } from '../../tools/film/lib/session.mjs';
 import { ROOT, cleanupTestRoot } from './helpers.mjs';
@@ -247,10 +248,61 @@ test('闸门（内置实现，与 engine/production/review.js 同格式）：没
     assert.ok(reviewProblems({ ...look, gate: 'final', decision: 'waive' }).some(p => /final 不能豁免/.test(p)));
     assert.ok(fs.readdirSync(path.join(dir, 'review')).every(n => /^(look|animatic)-\d{4}-\d{2}-\d{2}(-\d+)?\.json$/.test(n)));
     throwsCode(() => sourceOf('会话', { kind: 'telepathy' }), EXIT.USAGE);
+    assert.equal(sourceOf(path.join(ROOT, 'films/x/review/note.md')).ref, 'films/x/review/note.md', '记录随作品提交，不能写进本机目录');
+    assert.equal(sourceOf('微信/群里说的').ref, '微信/群里说的');
     throwsCode(() => sourceOf('会话', { at: '昨天' }), EXIT.USAGE);
   } finally {
     useBuiltinReviewLib(false);
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sourceOf 与 --style-ref（P2-1）：非文件 /... 不误改；真实仓内文件转相对路径；仓外或越界符号链接 fail-closed 拒绝落盘', async () => {
+  const outer = tmp();
+  const fakeRoot = tmp();
+  const filmDir = tmp();
+  const outerFile = path.join(outer, 'secret-note.md');
+  const innerFile = path.join(fakeRoot, 'media', 'style.png');
+  fs.mkdirSync(path.dirname(innerFile), { recursive: true });
+  fs.writeFileSync(outerFile, 'note');
+  fs.writeFileSync(innerFile, 'png');
+  fs.writeFileSync(path.join(filmDir, 'film.json'), JSON.stringify({
+    schemaVersion: 2, id: 't-style', title: 'T', route: 'c', backend: 'page',
+    output: { profile: 'web-1080p24', width: 1920, height: 1080, fps: 24, frameCount: 48 },
+    shots: [{ id: 'S1', in: 0, out: 48 }], events: [],
+  }));
+  const linkEscape = path.join(fakeRoot, 'media', 'escape.png');
+  const canLink = (() => {
+    if (process.platform === 'win32') return false;
+    try { fs.symlinkSync(outerFile, linkEscape); return true; } catch { return false; }
+  })();
+  try {
+    // 非文件出处不得被改写成 ../../wechat/group
+    assert.equal(sourceOf('/wechat/group', { kind: 'session' }).ref, '/wechat/group');
+    assert.equal(sourceOf('/chat/room/2026-12-23', { kind: 'chat' }).ref, '/chat/room/2026-12-23');
+    // 真实存在的仓内文件转 POSIX 仓内相对路径
+    assert.equal(sourceOf(path.join(ROOT, 'package.json')).ref, 'package.json');
+    // 真实存在的仓外文件：fail-closed 抛 EXIT.USAGE，且错误不泄漏宿主机父目录
+    assert.throws(
+      () => sourceOf(outerFile),
+      e => e instanceof FilmError && e.exitCode === EXIT.USAGE && e.short === 'source-outside-repo' && !e.message.includes(outer),
+    );
+    // repoRelIfInside：仓内真文件返回相对路径；根本身、不存在、仓外、越界符号链接返回 null
+    assert.equal(repoRelIfInside(innerFile, fakeRoot), 'media/style.png');
+    assert.equal(repoRelIfInside(fakeRoot, fakeRoot), null);
+    assert.equal(repoRelIfInside(path.join(fakeRoot, 'missing.png'), fakeRoot), null);
+    assert.equal(repoRelIfInside(outerFile, fakeRoot), null);
+    if (canLink) assert.equal(repoRelIfInside(linkEscape, fakeRoot), null);
+    // reviewCommand --style-ref 指向仓外文件时 fail-closed，不写任何 review 记录
+    await rejectsCode(
+      reviewCommand({ quote: '这版终渲可以', source: '会话第 9 条', reviewer: '用户', styleRef: outerFile }, ['approve', 'final', filmDir]),
+      EXIT.USAGE,
+    );
+    assert.equal(fs.existsSync(path.join(filmDir, 'review')), false, '被拒绝时不得写入审片记录');
+  } finally {
+    fs.rmSync(outer, { recursive: true, force: true });
+    fs.rmSync(fakeRoot, { recursive: true, force: true });
+    fs.rmSync(filmDir, { recursive: true, force: true });
   }
 });
 

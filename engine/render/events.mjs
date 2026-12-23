@@ -319,7 +319,7 @@ export const command = defineCommand({
       // 页面错误、缺文件、等 READY 超时、找不到页面：一行原因 + 退出码（page.mjs 的错误自带建议的退出码）
       await shut();
       const code = Number.isInteger(e?.exitCode) ? e.exitCode : 1;
-      throw new CliError(code === 2 ? 'usage.page' : code === 4 ? 'contract.page' : code === 3 ? 'env.page' : 'failure.page', String(e?.message || e).split('\n')[0], { hint: '先单独打开页面看控制台报错（浏览器开 index.html）', exitCode: code });
+      throw new CliError(code === 2 ? 'usage.page' : code === 4 ? 'contract.page' : code === 3 ? 'env.page' : 'failure.page', String(e?.message || e).split('\n')[0], { hint: e?.hint || '先单独打开页面看控制台报错（浏览器开 index.html）', exitCode: code });
     }
     await shut();
 

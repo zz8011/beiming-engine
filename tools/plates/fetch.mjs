@@ -31,6 +31,10 @@ export const missingImages = (files) => files.filter((rel) => !fs.existsSync(pat
 
 /** 取回缺的几张；ctx 是命令行上下文（日志与中断清理）。有一张取不到就抛错，已经取到的留着，重跑接着取。 */
 export async function fetchImages(files, ctx, timeoutS = 600) {
+  const effectiveTimeoutS = timeoutS ?? 600;
+  if (typeof effectiveTimeoutS !== 'number' || !Number.isFinite(effectiveTimeoutS) || effectiveTimeoutS <= 0) {
+    throw new CliError('usage.bad-timeout', `下载超时必须是正数（秒），收到：${timeoutS}`, '例：--timeout 600');
+  }
   const images = sharedImages(), refs = [`v${readJson('package.json').version}`, 'main'], failed = [];
   for (const rel of missingImages(files)) {
     const dst = path.join(ROOT, rel), part = `${dst}.part-${process.pid}`, tried = [];
@@ -40,7 +44,7 @@ export async function fetchImages(files, ctx, timeoutS = 600) {
       const url = `https://raw.githubusercontent.com/zz8011/beiming-engine/${ref}/${rel}`;
       try {
         ctx.log.info(`↓ ${rel}（${ref}）`);
-        const got = await download(url, part, timeoutS * 1000, ctx.onCleanup);
+        const got = await download(url, part, effectiveTimeoutS * 1000, ctx.onCleanup);
         if (got.sha256 !== images.get(rel)) throw new Error('内容和登记的指纹不符');
         fs.renameSync(part, dst);
         ctx.log.info(`✓ ${rel}（${(got.bytes / 1e6).toFixed(1)} MB，已核对）`);
@@ -65,7 +69,7 @@ export const command = defineCommand({
     `名字：${[...sharedImages().keys()].map(nameOf).join('、')}`,
   ],
   positionals: [{ name: 'names', label: '<名字>', describe: '底板或参考图的名字，可写多个', required: false, variadic: true }],
-  options: { timeout: { type: 'number', arg: '<秒>', min: 1, describe: '每张图的下载超时，默认 600 秒' } },
+  options: { timeout: { type: 'number', arg: '<秒>', min: 1, default: 600, describe: '每张图的下载超时，默认 600 秒' } },
   examples: ['beiming plates fetch sky_tall mist_low', 'beiming plates fetch'],
   exitCodes: { 0: '都在了', 2: '用法错误', 3: '取不到（网络、代理）', 4: '已有的图和登记的指纹不符' },
   async run(ctx) {
