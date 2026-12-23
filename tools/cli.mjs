@@ -168,27 +168,55 @@ export const topCommand = defineCommand({
   },
 });
 
+// 明确的非路径文本选项：无论 `--opt val` 还是 `--opt=val`，都原样透传，防止原话/笔记/片名被改写成含本机绝对路径的字符串
+const TEXT_OPTIONS = new Set([
+  '--quote', '--note', '--reason', '--title', '--reviewer', '--approver',
+  '--must-change', '--issues', '--events', '--source-kind', '--said-at',
+  '--prompt', '--negative', '--query', '--by', '--name', '--id', '--summary', '--text',
+]);
+const OUTPUT_OPTIONS = /^--(?:out|out-dir|out-root|run-dir|report)$/;
+
+function canonicalPath(p) {
+  let resolved = path.resolve(p);
+  try { resolved = fs.realpathSync(resolved); } catch { /* 目标可能尚不存在，退回 resolve 结果 */ }
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
 /**
  * 使用者写的相对路径按敲命令的目录算。子进程在根目录跑，所以把看得出是路径的先换成绝对路径：「.」「../b」「./out.mp4」，
- * 以及这里有、根目录没有的「my-film/」。从根目录写起的 films/<名字> 照旧；没有斜杠的片名、作品名、原话不动。
- * 输出位置（--out 这类，prev 是前一个参数）多半还没建出来，看第一段：这里有或根目录没有，就按这里算。
+ * 以及这里有、根目录没有的「my-film/」。从根目录写起的 films/<名字> 照旧；没有斜杠的片名、作品名、以及文本选项的值原样不动。
+ * 输出位置（--out 这类，prev 是前一个参数）多半还没建出来，看第一段：这里有或根目录没有，或写的是 out/...，就按这里算。
  */
 export function callerPath(arg, cwd, root, prev = '') {
+  if (canonicalPath(cwd) === canonicalPath(root)) return arg;
   const [, flag = '', value] = /^(--[\w-]+=)?([\s\S]*)$/.exec(arg);
+  if ((flag && TEXT_OPTIONS.has(flag.slice(0, -1))) || (TEXT_OPTIONS.has(prev) && !(prev === '--events' && flag))) return arg;
   const here = path.resolve(cwd, value);
   const dotted = /^\.\.?(?:[\\/]|$)/.test(value);
   const onlyHere = () => /[\\/]/.test(value) && !path.isAbsolute(value) && !fs.existsSync(path.resolve(root, value)) && fs.existsSync(here);
   const first = value.split(/[\\/]/)[0];
-  const output = () => /^--(?:out|out-dir|out-root|run-dir|report)=?$/.test(flag || prev) && !/^(?:-|$)/.test(value) && !path.isAbsolute(value)
-    && (fs.existsSync(path.resolve(cwd, first)) || !fs.existsSync(path.resolve(root, first)));
-  return cwd !== root && (dotted || onlyHere() || output()) ? flag + here : arg;
+  const output = () => {
+    const opt = flag ? flag.slice(0, -1) : prev;
+    if (!OUTPUT_OPTIONS.test(opt) || /^(?:-|$)/.test(value) || path.isAbsolute(value)) return false;
+    if (fs.existsSync(path.resolve(cwd, first)) || !fs.existsSync(path.resolve(root, first))) return true;
+    // 子目录尚无 out/ 但仓根已有 out/ 时，相对输出路径仍按敲命令的位置落盘；--run-dir 若仓根已有该完整目标则沿用仓根
+    return first === 'out' && (opt !== '--run-dir' || !fs.existsSync(path.resolve(root, value)));
+  };
+  return dotted || onlyHere() || output() ? flag + here : arg;
 }
 
 /** spawn `node <目标脚本> [固定参数…] [用户参数…]`，stdio 直通，转发信号，带回退出码。root 是用哪一份引擎（默认自己这份）。 */
 export function spawnTarget(entry, rest, io, root = ROOT) {
   const target = path.resolve(root, entry.file);
   const cwd = io?.cwd ?? process.cwd(), inCaller = entry.cwd === 'caller';
-  const argv = [...(entry.args ?? []), ...(inCaller ? rest : rest.map((a, i) => callerPath(a, cwd, root, rest[i - 1])))];
+  let passthrough = false;
+  const mapped = inCaller ? rest : rest.map((a, i) => {
+    if (passthrough) return a;
+    const prev = rest[i - 1] ?? '';
+    if (a === '--' && !TEXT_OPTIONS.has(prev)) { passthrough = true; return a; }
+    return callerPath(a, cwd, root, prev);
+  });
+  const argv = [...(entry.args ?? []), ...mapped];
   const child = spawn(process.execPath, [target, ...argv], {
     stdio: 'inherit',
     cwd: inCaller ? cwd : root,
