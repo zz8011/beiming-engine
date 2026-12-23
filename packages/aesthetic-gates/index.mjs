@@ -40,3 +40,14 @@ export {
   evaluateVisualDiff16Bit,
   evaluateSequenceVisualDiff16Bit,
 } from './visual-diff-gate.mjs';
+
+export {
+  BVH_GATE_SCHEMA_VERSION,
+  BVH_GATE_EXIT_CODES,
+  DEFAULT_BVH_OPTIONS,
+  BvhGateError,
+  normalizeIgnorePairs,
+  validateBvhReport,
+  detectBlenderBinary,
+  runBvhInterpenetrationGate,
+} from './bvh-gate.mjs';
