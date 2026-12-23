@@ -38,7 +38,7 @@ const POS_SAMPLES = [
   'POS-CDP-MOCK', 'POS-CDP-DISCOVERY-NORMALIZE', 'POS-CHROMIUM-ROOT-SANDBOX',
   'POS-EXT-BOB', 'POS-EXT-BLENDER', 'POS-MCP-NDJSON', 'POS-MCP-CONTENT-LENGTH',
   'POS-S2A-P2-CLOSURE', 'POS-SYMLINKED-TMPDIR-5X', 'POS-P1-2-WORKSPACE-ROOT-ISOLATION', 'POS-P1-5-SAFE-CHILD-ENV',
-  'POS-HEATMAP-ONLY-AUTO-BEAUTY', 'POS-CDP-CHANNEL-ISOLATION',
+  'POS-HEATMAP-ONLY-AUTO-BEAUTY', 'POS-CDP-CHANNEL-ISOLATION', 'POS-CDP-CHROMIUM-STDERR-PAGE-TARGET',
 ];
 const NEG_SAMPLES = [
   'NEG-DRV-1-UNAVAILABLE-AND-MISSING-CHANNEL',
@@ -57,6 +57,8 @@ const NEG_SAMPLES = [
   'NEG-MCP-NDJSON-SIZE-CAP',
   'NEG-CDP-FETCH-SSRF-PREFLIGHT',
   'NEG-CDP-RUNTIME-ERRORS-FAIL-CLOSED',
+  'NEG-CDP-DISCOVERY-REDIRECT',
+  'NEG-CDP-BROWSER-WS-AND-BAD-TARGET',
 ];
 const posSeen = new Set();
 const negSeen = new Set();
@@ -184,12 +186,13 @@ function startMockCdpServer({ channelPngs = null, emptyScreenshot = false, corru
     return { msgs, rest: buf.subarray(off) };
   };
 
-  let port = 0;
+  let port = 0, discoveryHits = 0;
   const sockets = new Set();
   const timers = new Set();
   const sendJson = (socket, obj) => { if (!socket.destroyed) socket.write(encodeWsText(JSON.stringify(obj))); };
   const server = http.createServer((req, res) => {
     if (req.url === '/json/list') {
+      discoveryHits += 1;
       if (bigDiscoveryBytes > 0) {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(`[{"type":"page","webSocketDebuggerUrl":"ws://127.0.0.1:${port}/devtools/page/1","pad":"${'x'.repeat(bigDiscoveryBytes)}"}]`);
@@ -273,7 +276,9 @@ function startMockCdpServer({ channelPngs = null, emptyScreenshot = false, corru
       port = server.address().port;
       resolve({
         endpoint: `http://127.0.0.1:${port}`,
+        port,
         browserEndpoint: `ws://127.0.0.1:${port}/devtools/browser/mock-1`,
+        get discoveryHits() { return discoveryHits; },
         navigated, methods, wsPaths, events, fetchActions, fetchEnableParams,
         close: () => new Promise((res) => { for (const t of timers) clearTimeout(t); for (const s of sockets) s.destroy(); server.close(res); }),
       });
@@ -1350,4 +1355,160 @@ test('POS-CDP-CHANNEL-ISOLATION: benign console/favicon noise passes and prior c
     assert.ok(cdp.fetchActions.filter((a) => a.method === 'Fetch.continueRequest').length >= 4);
     posSeen.add('POS-CDP-CHANNEL-ISOLATION');
   } finally { await cdp.close(); }
+});
+
+test('NEG-CDP-DISCOVERY-REDIRECT: HTTP 3xx, opaqueredirect, and cross-origin res.url fail closed without following Location', async () => {
+  const metaHost = [169, 254, 169, 254].join('.');
+  let evilHits = 0;
+  const evilServer = http.createServer((_req, res) => {
+    evilHits += 1;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('[]');
+  });
+  await new Promise((res) => evilServer.listen(0, '127.0.0.1', res));
+  const evilPort = evilServer.address().port;
+
+  let redirStatus = 302;
+  let redirLocation = `http://127.0.0.1:${evilPort}/latest/meta-data/`;
+  const redirServer = http.createServer((req, res) => {
+    if (req.url === '/json/list') {
+      res.writeHead(redirStatus, { location: redirLocation });
+      res.end();
+      return;
+    }
+    res.writeHead(404); res.end();
+  });
+  await new Promise((res) => redirServer.listen(0, '127.0.0.1', res));
+  const redirPort = redirServer.address().port;
+
+  try {
+    for (const status of [301, 302, 303, 307, 308]) {
+      redirStatus = status;
+      redirLocation = `http://127.0.0.1:${evilPort}/latest/meta-data/`;
+      await assert.rejects(() => captureWebgpuUrlCdp({
+        request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/scene', camera_rig_id: `RD-${status}`, channels: ['beauty'] },
+        cdpEndpoint: `http://127.0.0.1:${redirPort}`,
+        timeoutMs: 3000,
+      }), (e) => e.code === 'DRIVER_FAILED' && e.message.includes('redirect blocked') && e.message.includes(String(status)), `HTTP ${status}`);
+    }
+    redirStatus = 302;
+    redirLocation = `http://${metaHost}/latest/meta-data/`;
+    await assert.rejects(() => captureWebgpuUrlCdp({
+      request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/scene', camera_rig_id: 'RD-META', channels: ['beauty'] },
+      cdpEndpoint: `http://127.0.0.1:${redirPort}`,
+      timeoutMs: 3000,
+    }), (e) => e.code === 'DRIVER_FAILED' && e.message.includes('redirect blocked'));
+    assert.equal(evilHits, 0, 'CDP discovery must never follow redirect to target server');
+
+    // Verify fetchImpl receives redirect:'manual' and opaqueredirect is rejected.
+    let seenRedirectOpt = null;
+    await assert.rejects(() => captureWebgpuUrlCdp({
+      request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/scene', camera_rig_id: 'RD-OPQ', channels: ['beauty'] },
+      cdpEndpoint: `http://127.0.0.1:${redirPort}`,
+      fetchImpl: async (_url, opts) => { seenRedirectOpt = opts?.redirect; return { type: 'opaqueredirect', status: 0, ok: false, headers: new Headers() }; },
+      timeoutMs: 3000,
+    }), (e) => e.code === 'DRIVER_FAILED' && e.message.includes('redirect blocked'));
+    assert.equal(seenRedirectOpt, 'manual');
+
+    // Defense-in-depth: even if a custom fetchImpl ignores redirect:'manual', res.url origin mismatch fails closed.
+    await assert.rejects(() => captureWebgpuUrlCdp({
+      request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/scene', camera_rig_id: 'RD-URL', channels: ['beauty'] },
+      cdpEndpoint: `http://127.0.0.1:${redirPort}`,
+      fetchImpl: async () => ({
+        status: 200,
+        ok: true,
+        url: `http://${metaHost}/json/list`,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => [{ type: 'page', webSocketDebuggerUrl: `ws://127.0.0.1:${redirPort}/devtools/page/1` }],
+      }),
+      timeoutMs: 3000,
+    }), (e) => e.code === 'DRIVER_FAILED' && e.message.includes('redirect blocked'));
+    negSeen.add('NEG-CDP-DISCOVERY-REDIRECT');
+  } finally {
+    await new Promise((res) => redirServer.close(res));
+    await new Promise((res) => evilServer.close(res));
+  }
+});
+
+test('POS-CDP-CHROMIUM-STDERR-PAGE-TARGET: omitted cdpEndpoint resolves stderr browser WS via /json/list to page target before Page commands', async () => {
+  const cdp = await startMockCdpServer();
+  try {
+    if (process.platform !== 'win32') {
+      await withTmpCwd(async (tmp) => {
+        const fakeChrome = path.join(tmp, 'fake-chromium');
+        const halfA = `DevTools listening on ws://127.0.0.1:${String(cdp.port).slice(0, 2)}`;
+        const halfB = `${String(cdp.port).slice(2)}/devtools/browser/spawn-mock\n`;
+        fs.writeFileSync(fakeChrome, `#!/usr/bin/env node\nprocess.stderr.write(${JSON.stringify(halfA)});\nsetTimeout(() => process.stderr.write(${JSON.stringify(halfB)}), 20);\nsetInterval(() => {}, 1000);\n`);
+        fs.chmodSync(fakeChrome, 0o755);
+        const frames = await captureWebgpuUrlCdp({
+          request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/scene', camera_rig_id: 'SPAWN-1', channels: ['beauty'] },
+          chromiumBin: fakeChrome,
+          allowedHosts: ['127.0.0.1'],
+          timeoutMs: 5000,
+        });
+        assert.equal(frames.beauty.width, 64);
+        assert.equal(frames.beauty.height, 36);
+        assert.equal(cdp.discoveryHits, 1);
+        assert.deepEqual(cdp.wsPaths, ['/devtools/page/1']);
+        assert.ok(cdp.methods.indexOf('Network.enable') >= 0 && cdp.methods.indexOf('Page.enable') >= 0 && cdp.methods.indexOf('Page.navigate') >= 0);
+      });
+    } else {
+      const frames = await captureWebgpuUrlCdp({
+        request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/scene', camera_rig_id: 'SPAWN-WIN', channels: ['beauty'] },
+        cdpEndpoint: cdp.browserEndpoint,
+        allowedHosts: ['127.0.0.1'],
+        timeoutMs: 5000,
+      });
+      assert.equal(frames.beauty.width, 64);
+      assert.equal(cdp.discoveryHits, 1);
+      assert.deepEqual(cdp.wsPaths, ['/devtools/page/1']);
+    }
+    posSeen.add('POS-CDP-CHROMIUM-STDERR-PAGE-TARGET');
+  } finally { await cdp.close(); }
+});
+
+test('NEG-CDP-BROWSER-WS-AND-BAD-TARGET: ambiguous/browser WS paths require /json/list and non-page or disallowed target WS fails closed', async () => {
+  const cdpNoPage = await startMockCdpServer({ noPageTargets: true });
+  try {
+    for (const suffix of ['/devtools/browser/abc', '/DEVTOOLS/BROWSER/abc', '/devtools/browser', '/devtools/%62rowser/abc', '/']) {
+      await assert.rejects(() => captureWebgpuUrlCdp({
+        request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/scene', camera_rig_id: 'BWS-NP', channels: ['beauty'] },
+        cdpEndpoint: `ws://127.0.0.1:${cdpNoPage.port}${suffix}`,
+        timeoutMs: 3000,
+      }), (e) => e.code === 'DRIVER_FAILED' && e.message.includes('no CDP page target'), suffix);
+    }
+    assert.equal(cdpNoPage.discoveryHits, 5);
+    assert.deepEqual(cdpNoPage.wsPaths, []);
+  } finally { await cdpNoPage.close(); }
+
+  const metaHost = [169, 254, 169, 254].join('.');
+  const badTargets = [
+    { name: 'browser-ws-target', makeUrl: (p) => `ws://127.0.0.1:${p}/devtools/browser/evil`, match: 'not a page target' },
+    { name: 'meta-host-target', makeUrl: (p) => `ws://${metaHost}:${p}/devtools/page/1`, match: 'origin mismatch' },
+    { name: 'wrong-port-target', makeUrl: (p) => `ws://127.0.0.1:${p + 1}/devtools/page/1`, match: 'origin mismatch' },
+    { name: 'dotdot-target', makeUrl: (p) => `ws://127.0.0.1:${p}/devtools/page/..`, match: 'not a page target' },
+    { name: 'localhost-mismatch', makeUrl: (p) => `ws://localhost:${p}/devtools/page/1`, match: 'origin mismatch' },
+  ];
+  for (const bt of badTargets) {
+    const server = http.createServer((req, res) => {
+      if (req.url === '/json/list') {
+        const p = server.address().port;
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify([{ type: 'page', webSocketDebuggerUrl: bt.makeUrl(p) }]));
+        return;
+      }
+      res.writeHead(404); res.end();
+    });
+    await new Promise((res) => server.listen(0, '127.0.0.1', res));
+    const p = server.address().port;
+    try {
+      await assert.rejects(() => captureWebgpuUrlCdp({
+        request: { target_type: 'webgpu_url', source: 'http://127.0.0.1:4173/scene', camera_rig_id: 'BAD-TGT', channels: ['beauty'] },
+        cdpEndpoint: `ws://127.0.0.1:${p}/devtools/browser/mock`,
+        allowedHosts: ['127.0.0.1'],
+        timeoutMs: 3000,
+      }), (e) => e.code === 'DRIVER_FAILED' && e.message.includes(bt.match), bt.name);
+    } finally { await new Promise((res) => server.close(res)); }
+  }
+  negSeen.add('NEG-CDP-BROWSER-WS-AND-BAD-TARGET');
 });

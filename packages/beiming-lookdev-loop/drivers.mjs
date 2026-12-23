@@ -194,7 +194,7 @@ function waitForDevToolsWs(child, timeoutMs) {
     let settled = false, buf = '';
     const done = (fn, v) => { clearTimeout(timer); if (!settled) { settled = true; fn(v); } };
     const timer = setTimeout(() => done(reject, lookdevError('DRIVER_TIMEOUT', `chromium DevTools startup exceeded ${timeoutMs}ms`)), timeoutMs); timer.unref?.();
-    child.stderr.on('data', (c) => { buf = (buf + c.toString('utf8')).slice(-16384); const m = buf.match(/DevTools listening on (ws:\/\/[^\s]+)/); if (m) done(resolve, m[1]); });
+    child.stderr.on('data', (c) => { buf = (buf + c.toString('utf8')).slice(-16384); const m = buf.match(/DevTools listening on (ws:\/\/[^\s]+)\s/); if (m) done(resolve, m[1]); });
     child.once('error', (e) => done(reject, lookdevError('DRIVER_UNAVAILABLE', `chromium spawn failed: ${e.message}`)));
     child.once('close', (code) => done(reject, lookdevError('DRIVER_FAILED', `chromium exited before DevTools ready (code=${code})`)));
   });
@@ -202,21 +202,45 @@ function waitForDevToolsWs(child, timeoutMs) {
 export function buildChromiumLaunchArgs(profileDir, { isRoot = typeof process.getuid === 'function' && process.getuid() === 0 } = {}) {
   return ['--headless=new', '--disable-gpu-sandbox', ...(isRoot ? ['--no-sandbox'] : []), '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0', `--user-data-dir=${profileDir}`, 'about:blank'];
 }
+function isPageTargetWsPath(pathname) {
+  let decoded;
+  try { decoded = decodeURIComponent(pathname); } catch { return false; }
+  return /^\/devtools\/page\/[^/\0\\\s]+$/i.test(decoded) && !/\/devtools\/page\/\.\.?$/i.test(decoded);
+}
 async function resolveCdpWsUrl(endpoint, timeoutMs, fetchImpl, allowedHosts) {
   const u = assertUrl(endpoint, ['http:', 'https:', 'ws:', 'wss:']);
   if (u.username || u.password) throw lookdevError('INVALID_SOURCE', 'CDP endpoint credentials are disallowed');
   if (!isAllowedHost(u.hostname, allowedHosts)) throw lookdevError('INVALID_SOURCE', `SSRF blocked CDP host: ${u.hostname}`);
-  if ((u.protocol === 'ws:' || u.protocol === 'wss:') && !u.pathname.includes('/devtools/browser/')) return u.href;
+  // Only allow direct WS passthrough for explicit page target URLs; browser-level and ambiguous WS URLs must resolve via /json/list.
+  if ((u.protocol === 'ws:' || u.protocol === 'wss:') && isPageTargetWsPath(u.pathname)) return u.href;
   const httpBase = u.protocol === 'ws:' || u.protocol === 'wss:'
     ? `${u.protocol === 'wss:' ? 'https:' : 'http:'}//${u.host}`
     : `${u.origin}${u.pathname.replace(/\/json(?:\/(?:version|list|protocol))?\/?$/i, '').replace(/\/+$/, '')}`;
   const expHost = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  const expPort = u.port || (u.protocol === 'https:' || u.protocol === 'wss:' ? '443' : '80');
-  const expWsProto = u.protocol === 'https:' || u.protocol === 'wss:' ? 'wss:' : 'ws:';
+  const expHttpProto = u.protocol === 'https:' || u.protocol === 'wss:' ? 'https:' : 'http:';
+  const expPort = u.port || (expHttpProto === 'https:' ? '443' : '80');
+  const expWsProto = expHttpProto === 'https:' ? 'wss:' : 'ws:';
   const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), timeoutMs); t.unref?.();
   try {
-    const res = await fetchImpl(`${httpBase}/json/list`, { signal: ctrl.signal });
-    if (!res.ok) throw lookdevError('DRIVER_FAILED', `CDP discovery HTTP ${res.status}`);
+    // Reject all HTTP redirects during CDP discovery so an allowed loopback endpoint cannot pivot to arbitrary hosts.
+    const res = await fetchImpl(`${httpBase}/json/list`, { signal: ctrl.signal, redirect: 'manual' });
+    if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) {
+      res.body?.cancel?.().catch(() => {}); ctrl.abort();
+      throw lookdevError('DRIVER_FAILED', `CDP discovery redirect blocked (HTTP ${res.status})`);
+    }
+    if (typeof res.url === 'string' && res.url.length > 0) {
+      const finalU = assertUrl(res.url, ['http:', 'https:']);
+      const finalHost = finalU.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+      const finalPort = finalU.port || (finalU.protocol === 'https:' ? '443' : '80');
+      if (finalU.username || finalU.password || finalU.protocol !== expHttpProto || !isAllowedHost(finalHost, allowedHosts) || finalHost !== expHost || finalPort !== expPort) {
+        res.body?.cancel?.().catch(() => {}); ctrl.abort();
+        throw lookdevError('DRIVER_FAILED', `CDP discovery redirect blocked: ${finalU.origin}`);
+      }
+    }
+    if (!res.ok) {
+      res.body?.cancel?.().catch(() => {});
+      throw lookdevError('DRIVER_FAILED', `CDP discovery HTTP ${res.status}`);
+    }
     const targets = await readJsonBounded(res, MAX_CDP_DISCOVERY_BYTES, ctrl);
     const page = Array.isArray(targets) ? targets.find((x) => x?.type === 'page' && typeof x.webSocketDebuggerUrl === 'string') : null;
     if (!page) throw lookdevError('DRIVER_FAILED', 'no CDP page target with webSocketDebuggerUrl');
@@ -225,6 +249,9 @@ async function resolveCdpWsUrl(endpoint, timeoutMs, fetchImpl, allowedHosts) {
     const wsPort = wsU.port || (wsU.protocol === 'wss:' ? '443' : '80');
     if (wsU.username || wsU.password || wsU.protocol !== expWsProto || !isAllowedHost(wsHost, allowedHosts) || wsHost !== expHost || wsPort !== expPort) {
       throw lookdevError('DRIVER_FAILED', `CDP webSocketDebuggerUrl origin mismatch: ${wsU.origin}`);
+    }
+    if (!isPageTargetWsPath(wsU.pathname)) {
+      throw lookdevError('DRIVER_FAILED', `CDP webSocketDebuggerUrl is not a page target: ${wsU.pathname}`);
     }
     return wsU.href;
   } catch (err) {
