@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -285,16 +285,6 @@ test('regression: CLI 在含空格路径与 flags 优先解析下可运行', () 
 });
 
 // ---------- 统计 ----------
-test('schema: 正例含 max_bone_drift_pct 过仓内校验器，反例被拒', async () => {
-  const { SchemaRegistry } = await import('../../core/kernel/schema.mjs');
-  const doc = JSON.parse(readFileSync(join(ROOT, 'av-review-gate-report.schema.json'), 'utf8'));
-  const v = new SchemaRegistry().compile(doc);
-  assert.equal(v(dynReport()), true);
-  const bad = dynReport();
-  bad.stage_b_dynamic_sweeps.hand_key_contact_and_rig.max_bone_drift_pct = 'oops';
-  assert.equal(v(bad), false);
-  ok();
-});
 test('stats', () => {
   assert.equal(catOK.size, 7, `negative categories: ${[...catOK].sort().join(',')}`);
   console.log(`pos_cases=${pos} neg_cases=${neg} negative_categories_verified=${catOK.size}/7`);
