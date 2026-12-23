@@ -156,37 +156,37 @@ def extract_frame_meshes(scene, depsgraph, inc, exc, frame):
 
 
 def _coplanar_overlap(a, ia, ta, na, b, ib, tb, nb, tol):
-    def solid(m, tri, n):
-        fc = (tri[0] + tri[1] + tri[2]) / 3.0
-        hit = m["bvh"].ray_cast(fc - n * max(tol * 2.0, 1e-5), -n)[0]
-        step = min(max(tol * 2.0, 1e-4), (hit - fc).length * 0.5) if hit is not None else 0.0
-        return step > tol and _pt_in(m["bvh"], fc - n * step, tol) and not _pt_in(m["bvh"], fc + n * step, tol)
+    def solid(m, other, pt, n):
+        hit = m["bvh"].ray_cast(pt - n * max(tol * 2.0, 1e-5), -n)[0]
+        step = min(max(tol * 2.0, 1e-4), (hit - pt).length * 0.5) if hit is not None else 0.0
+        pin = pt - n * step
+        ok_m = step > tol and _pt_in(m["bvh"], pin, tol) and not _pt_in(m["bvh"], pt + n * step, tol)
+        return ok_m and (other is None or not _pt_in(other["bvh"], pin, tol))
 
-    drop = max(range(3), key=lambda k: abs(na[k]))
-    ax0, ax1 = (k for k in range(3) if k != drop)
-    pa, pb = [(p[ax0], p[ax1]) for p in ta], [(p[ax0], p[ax1]) for p in tb]
-    c2 = lambda o, u, v: (u[0] - o[0]) * (v[1] - o[1]) - (u[1] - o[1]) * (v[0] - o[0])  # noqa: E731
-    pa, pb = ([p[0], p[2], p[1]] if c2(*p) < 0.0 else p for p in (pa, pb))
-    eps = max(tol * 1e-6, 1e-10)
-    if not any(
-        all(c2(q[i], q[(i + 1) % 3], pt) > eps for i in range(3))
-        for p, q in ((pa, pb), (pb, pa))
-        for pt in ((sum(x for x, _ in p) / 3.0, sum(y for _, y in p) / 3.0), *p)
-    ) and not any(
-        c2(pa[i], pa[(i + 1) % 3], pb[j]) * c2(pa[i], pa[(i + 1) % 3], pb[(j + 1) % 3]) < -1e-12
-        and c2(pb[j], pb[(j + 1) % 3], pa[i]) * c2(pb[j], pb[(j + 1) % 3], pa[(i + 1) % 3]) < -1e-12
-        for i in range(3)
-        for j in range(3)
-    ):
+    ax0, ax1 = (k for k in range(3) if k != max(range(3), key=lambda k: abs(na[k])))
+    c2 = lambda o, u, v: (u[ax0] - o[ax0]) * (v[ax1] - o[ax1]) - (u[ax1] - o[ax1]) * (v[ax0] - o[ax0])  # noqa: E731
+    poly, pb = list(ta), [tb[0], tb[2], tb[1]] if c2(*tb) < 0.0 else list(tb)
+    for i in range(3):
+        e0, e1, nxt = pb[i], pb[(i + 1) % 3], []
+        for j, p1 in enumerate(poly):
+            p0, d0, d1 = poly[j - 1], c2(e0, e1, poly[j - 1]), c2(e0, e1, p1)
+            if (d0 < 0.0 <= d1) or (d1 < 0.0 <= d0):
+                nxt.append(p0.lerp(p1, d0 / (d0 - d1)))
+            if d1 >= 0.0:
+                nxt.append(p1)
+        if len(poly := nxt) < 3:
+            return False
+    if abs(sum(c2(poly[0], poly[k], poly[k + 1]) for k in range(1, len(poly) - 1))) <= max(tol * 2e-6, 2e-10):
         return False
     ca, cb = _mesh_topo(a)[2], _mesh_topo(b)[2]
     if na.dot(nb) > -0.999 or not (ca or cb):
         return True
+    ov = sum(poly, Vector()) / len(poly)
     if ca and cb:
-        return not (solid(a, ta, na) and solid(b, tb, nb))
+        return not (solid(a, b, ov, na) and solid(b, a, ov, nb))
     s, o, io, ts, ns = (a, b, ib, ta, na) if ca else (b, a, ia, tb, nb)
     adj = {k for v in o["tris"][io] for ti in _mesh_topo(o)[1][v] for k in o["tris"][ti]}
-    return not (solid(s, ts, ns) and all((Vector(o["verts"][k]) - ts[0]).dot(ns) >= -tol for k in adj))
+    return not (solid(s, None, ov, ns) and all((Vector(o["verts"][k]) - ts[0]).dot(ns) >= -tol for k in adj))
 
 
 def _edges_cross_tri(ta, da, tb, nb, tol):

@@ -807,6 +807,13 @@ inv_b = add_cube("CubeB", (0, 0, 0))
 inv_b.data.flip_normals()
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "coincident_cubes_inverted.blend"))
 
+reset()
+wide_a = add_cube("CubeA", (1.0, 0, 0))
+wide_a.scale = (3.0, 1.0, 1.0)
+inv_p = add_cube("CubeB", (0, 0, 0))
+inv_p.data.flip_normals()
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "partial_overlap_cubes_inverted.blend"))
+
 reset(); add_cube("OuterCube", (0, 0, 0), size=2.0); add_cube("InnerCube", (0, 0, 0), size=0.4)
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "nested.blend"))
 
@@ -1187,11 +1194,16 @@ bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, "movieclip_seq_symlink.bl
       'open_sheets_opp_near_coplanar.blend',
       'opp_winding_piercing_near_coplanar.blend',
       'coincident_cubes_inverted.blend',
+      'partial_overlap_cubes_inverted.blend',
     ];
     for (const fx of geomFixtures) {
       const r = runBvhInterpenetrationGate(path.join(dir, fx), { blenderBin: info.binary });
+      assert.equal(r.ok, false, `${fx} must fail: ${JSON.stringify(r)}`);
       assert.equal(r.code, 'INTERPENETRATION_DETECTED', `${fx} must fail: ${JSON.stringify(r)}`);
       assert.ok(r.report.total_intersections >= 1);
+      if (fx === 'coincident_cubes_inverted.blend' || fx === 'partial_overlap_cubes_inverted.blend') {
+        assert.notEqual(r.report.pairs[0].containment, true, `${fx} must be caught directly by _coplanar_overlap`);
+      }
     }
 
     // Mutation kill self-check: _edges_cross_tri -> return False MUST be killed 100% on real Blender
