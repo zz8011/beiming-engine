@@ -8,14 +8,19 @@
   "engines": {
     "node": ">=22"
   },
+  "bin": {
+    "beiming-lookdev-mcp": "./mcp-server.mjs"
+  },
   "exports": {
     ".": "./index.mjs",
+    "./drivers": "./drivers.mjs",
+    "./mcp-server": "./mcp-server.mjs",
     "./png-codec": "./png-codec.mjs",
     "./contact-sheet": "./contact-sheet.mjs",
     "./metrics": "./metrics.mjs",
     "./schema": "./schemas/beiming-lookdev-loop.mcp.schema.json"
   },
   "scripts": {
-    "test": "node --test lookdev-loop.test.mjs"
+    "test": "node --test lookdev-loop.test.mjs drivers-mcp.test.mjs"
   }
 }

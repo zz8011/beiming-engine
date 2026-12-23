@@ -10,6 +10,11 @@
     "type": "git",
     "url": "git+https://github.com/zz8011/beiming-engine.git"
   },
+  "exports": {
+    "./fullfilm": "./beiming/api/fullfilm.mjs",
+    "./page-host": "./beiming/host/page/page-host.mjs",
+    "./package.json": "./package.json"
+  },
   "engines": {
     "node": ">=22"
   },
@@ -24,6 +29,7 @@
     "LICENSES/MIT.txt",
     "THIRD-PARTY.md",
     "beiming/api/film-module.mjs",
+    "beiming/api/fullfilm.mjs",
     "beiming/api/plugin-cli.mjs",
     "beiming/api/plugin-load.mjs",
     "beiming/api/plugins.mjs",
@@ -31,6 +37,7 @@
     "beiming/api/render-cli.mjs",
     "beiming/api/render-runtime.mjs",
     "beiming/host/page/measure.js",
+    "beiming/host/page/page-host.mjs",
     "beiming/kernel/cli.mjs",
     "beiming/kernel/contracts/errors/errors.json",
     "beiming/kernel/contracts/meta/check.mjs",

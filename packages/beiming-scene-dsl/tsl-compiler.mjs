@@ -62,7 +62,8 @@ export function buildHeroCharacter(scene) {
   const sssNode = Fn(() => scatterColor.mul(thickness).mul(subsurfaceScale));
   material.colorNode = sssNode();
   material.thicknessNode = thickness;
-  material.scaleNode = subsurfaceScale;
+  material.thicknessColorNode = scatterColor;
+  material.thicknessScaleNode = subsurfaceScale;
   scene.add(group);
   return { group, glbUri, material, uniforms: { breathingHz, gazeTarget, gnmExpressions, scatterColor, thickness, subsurfaceScale } };
 }

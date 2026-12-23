@@ -602,14 +602,19 @@ test('POS-SSIM-SLOT5-ISOLATION: identical multi-round captures pass min_ssim=1 a
 test('NEG-12-OUTPUTPATH-PATH-TRAVERSAL: runLookdevCapture outputPath bypass is fail-closed', () => {
   const req = { target_type: 'webgpu_url', source: 'https://example.invalid/', camera_rig_id: 'SEC-PATH' };
   const frames = makeChannelSet(32, 32);
-  const posixAbs = path.join(os.tmpdir(), 'lookdev-escape.png');
-  const winAbs = 'C:' + '\\lookdev-escape.png'; // 避开合规扫描的字面量本机路径命中，运行时仍是 Windows 绝对路径
-  for (const bad of [posixAbs, winAbs, '../escape.png', 'a\0b.png', '   ', 123]) {
-    assert.throws(() => runLookdevCapture({ request: req, frames, outputPath: bad }), (e) => e.code === 'PATH_TRAVERSAL');
+  const tmp = makeTmpDir();
+  try {
+    const posixAbs = path.join(tmp, 'lookdev-escape.png');
+    const winAbs = 'C:' + '\\lookdev-escape.png'; // 避开合规扫描的字面量本机路径命中，运行时仍是 Windows 绝对路径
+    for (const bad of [posixAbs, winAbs, '../escape.png', 'a\0b.png', '   ', 123]) {
+      assert.throws(() => runLookdevCapture({ request: req, frames, outputPath: bad }), (e) => e.code === 'PATH_TRAVERSAL');
+    }
+    assert.ok(!fs.existsSync(posixAbs));
+    assert.ok(!fs.existsSync(path.resolve('escape.png')));
+    markNeg('NEG-12-OUTPUTPATH-PATH-TRAVERSAL');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
-  assert.ok(!fs.existsSync(posixAbs));
-  assert.ok(!fs.existsSync(path.resolve('escape.png')));
-  markNeg('NEG-12-OUTPUTPATH-PATH-TRAVERSAL');
 });
 
 test('POS-OUTPUTPATH-OVERRIDE: safe relative outputPath overrides request.output_path and writes sheet', () => {

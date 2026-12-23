@@ -94,12 +94,13 @@ export function composeContactSheet({ frames, cameraRigId = 'default-rig', targe
   const heatSrc = resolved.beauty ? 'beauty' : Object.keys(resolved).find((k) => k !== 'luminance_heatmap');
   if (!resolved.luminance_heatmap && channels.includes('luminance_heatmap') && heatSrc) resolved.luminance_heatmap = generateLuminanceHeatmap(resolved[heatSrc]);
   for (const ch of channels) if (!resolved[ch]) throw lookdevError('MISSING_CHANNEL', `required channel missing: ${ch}`);
+  const reqSet = new Set(channels);
   const slots = [];
   for (let idx = 0; idx < 6; idx++) {
     const sx = (idx % 3) * SLOT_WIDTH, sy = Math.floor(idx / 3) * SLOT_HEIGHT;
-    const ch = idx < 5 ? (resolved[DEFAULT_CHANNELS[idx]] ? DEFAULT_CHANNELS[idx] : 'unused') : 'summary';
+    const ch = idx < 5 ? (reqSet.has(DEFAULT_CHANNELS[idx]) && resolved[DEFAULT_CHANNELS[idx]] ? DEFAULT_CHANNELS[idx] : 'unused') : 'summary';
     const label = idx < 5 ? `${idx + 1}:${ch}` : `RIG:${cameraRigId}`;
-    if (idx < 5 && resolved[ch]) {
+    if (idx < 5 && ch !== 'unused' && resolved[ch]) {
       blitSlot(sheet, sx, sy, resizeFrame(resolved[ch], SLOT_WIDTH, SLOT_HEIGHT, ch === 'wireframe'));
       drawLabel(sheet, sx + 10, sy + 10, label, 2);
       drawLabel(sheet, sx + 10, sy + SLOT_HEIGHT - 36, `RIG:${cameraRigId} ${targetType}`, 2, [203, 213, 225], [10, 14, 22]);
