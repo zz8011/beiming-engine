@@ -9,6 +9,16 @@
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-23
+
+### Fixed
+
+- 修复 `beiming plates fetch` 不写 `--timeout` 时一张图都取不下来（超时被当成 0 秒）：现在默认每张 600 秒。`beiming plates check` 发现共享底板缺文件时，会提示用这条命令取回。
+- 修复片名不全是汉字时的几处毛病。带间隔号「·」的片名，A 路线生成字体时、C 路线渲完质检时会失败：毛笔字体没有这个字，现在新建时画面上自动写成同形的「•」，`film.json` 的 `title` 不变。A 路线的字母、数字、小数点改为同在一条基线上、按各自的宽度排；B 路线的字母不再浮在汉字上方，空格不再丢失，下划线和片名一样宽。A、B 路线的片名太长时整体缩字号，不再压到主体（C 路线原来就会）。已经建好的 A、C 作品画面不变；已经建好的 B 作品重渲时，片名全是汉字的不变，带字母或空格的会按新的排法显示，下划线还是原来的长度（写在作品自己的 `film.tsx` 里，删掉 `rule` 里的 `width` 就和片名一样宽）。
+- 修复人在做片目录的子文件夹里时，命令不认相对路径：在作品文件夹里写 `beiming film status .`、在 `films/` 里写 `my-film/` 或 `./my-film` 都按敲命令的位置找；`films/<名字>` 在哪个子文件夹里写都照旧。`--out`、`--run-dir` 这类输出位置也一样，不会再写到做片目录的根下。找不到作品时的提示也改成了实际的规则。审片时出处写成文件的，记录里只存相对路径，不带你电脑上的目录。
+- 修复显卡选错时的提示：A、C 路线出图时原来只说“打开页面看控制台”，现在直接写明该改成什么；提示里的 `node tools/rtx/gpucheck.mjs` 也随 npm 包发了，在做片目录里就能跑，逐个后端对比并标出该用哪个。另有几处只给维护者用的脚本，提示里写明了要在引擎仓库里跑。
+- 接入助手（MCP）的说明写清了作品模块要放在哪、成片存在哪。
+
 ## [2.2.0] - 2026-12-23
 
 ### Added
@@ -166,7 +176,8 @@
 - 声音 `audio/`：程序化音效、采样配乐、混音与自检。
 - 支持任意分辨率的原生渲染，RTX 工作站走 Vulkan 后端。Release 附 1920×1040 成片 `beiming.mp4` 和原生 3840×2080 成片 `beiming_4k.mp4`。
 
-[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v2.2.0...HEAD
+[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v2.2.1...HEAD
+[2.2.1]: https://github.com/zz8011/beiming-engine/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/zz8011/beiming-engine/compare/v2.1.1...v2.2.0
 [2.1.1]: https://github.com/zz8011/beiming-engine/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/zz8011/beiming-engine/compare/v2.0.1...v2.1.0

@@ -3,7 +3,7 @@ name: beiming-model
 description: 用北冥引擎的建模包 beiming-for3D 做三维模型时用它：水密的道具、机械零件、齿轮、外壳、支架、管路、布尔切削，导出 .glb / .step / .3mf / .stl / .obj，出四视角预览图或带尺寸的线稿，再把模型放进北冥短片里贴图、出片。讲清建模包自己的 MCP 入口怎么接、eval / inspect / tx / export 四个工具各做什么、怎么和做片流程衔接。做整部片走 beiming-film；改 TSL 着色走 beiming-tsl；人物雕刻、写实扫描、Blender 手工建模、二维插画不触发。
 metadata:
   internal: false
-  packageVersion: "2.2.0"
+  packageVersion: "2.2.1"
   contractVersion: "contract/4.0"
   capabilitiesFormat: "capabilities/1.0"
 ---

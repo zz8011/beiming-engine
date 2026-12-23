@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "skill": "sound-design",
   "internal": true,
-  "packageVersion": "2.2.0",
+  "packageVersion": "2.2.1",
   "contractVersion": "contract/4.0",
   "capabilitiesFormat": "capabilities/1.0",
   "cases": [
