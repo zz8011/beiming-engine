@@ -11,6 +11,7 @@
 
 纯标准库 unittest（CI 不保证装 pytest）；结尾打印真实样本分母 pos_cases / neg_cases，0 样本判 FAIL。
 """
+import json
 import os
 import shutil
 import subprocess
@@ -148,6 +149,94 @@ class StemFailClosed(unittest.TestCase):
         d = os.path.join(self.td, 'vo-nan')
         _write(os.path.join(d, 'out', 'stems', 'vo.wav'), vo, subtype='FLOAT')
         return QA._check_dialogue(_write(os.path.join(d, 'out', 'mix.wav'), vo), None, SR)
+
+    def _truncate(self, path, keep=0.6):
+        with open(path, 'rb') as f:
+            raw = f.read()
+        with open(path, 'wb') as f:
+            f.write(raw[:int(len(raw) * keep)])
+
+    def _cli_json(self, *args):
+        r = H.run(['python', '-m', 'engine.audio.qa', *args, '--json'])
+        env = json.loads(r.stdout,
+                         parse_constant=lambda c: (_ for _ in ()).throw(AssertionError(f'非法 JSON 常量 {c}')))
+        return r, env
+
+    def test_neg_non_tail_nan_in_accompaniment_stem_fails_with_valid_json(self):
+        """P1-1：float music.wav 在第 40000 个样本（远离尾部 256）有 1 个 NaN，原来 -9.38 dB 硬失败被翻成 +nan dB / exit 0。"""
+        loud = _music(level=0.5, seed=3, band=(800.0, 4000.0))
+        loud[40000, 1] = np.nan
+        d = os.path.join(self.td, 'music-nan-mid')
+        _write(os.path.join(d, 'out', 'stems', 'vo.wav'), _vo())
+        _write(os.path.join(d, 'out', 'stems', 'music.wav'), loud, subtype='FLOAT')
+        mix = H.mastered(3.0, lufs=-14.0, tp=-1.5, seed=3)
+        wav = _write(os.path.join(d, 'out', 'mix.wav'), mix)
+        H.film_json(d, frames=72, fps=24, cuts=(36,))
+        _neg()
+        res = QA._check_dialogue(wav, None, SR)
+        self.assertEqual(res['status'], 'fail', res)
+        self.assertIn('music.wav', res['evidence']['stemError'])
+        json.dumps(res, allow_nan=False)
+        _neg()
+        r, env = self._cli_json('--wav', wav, '--film', d)
+        self.assertEqual(r.returncode, 4, env)
+        self.assertEqual({c['id']: c['status'] for c in env['data']['checks']}['audio.dialogue'], 'fail')
+
+    def test_neg_non_tail_nan_in_vo_fails_with_valid_json(self):
+        d = os.path.join(self.td, 'vo-nan-mid')
+        vo = _vo()
+        vo[40000, 0] = np.nan
+        _write(os.path.join(d, 'out', 'stems', 'vo.wav'), vo, subtype='FLOAT')
+        _write(os.path.join(d, 'out', 'stems', 'music.wav'), _music(level=0.004))
+        mix = H.mastered(3.0, lufs=-14.0, tp=-1.5, seed=3)
+        wav = _write(os.path.join(d, 'out', 'mix.wav'), mix)
+        H.film_json(d, frames=72, fps=24, cuts=(36,))
+        _neg()
+        r, env = self._cli_json('--wav', wav, '--film', d)
+        self.assertEqual(r.returncode, 4, env)
+        self.assertEqual({c['id']: c['status'] for c in env['data']['checks']}['audio.dialogue'], 'fail')
+        _pos()
+        clean = os.path.join(self.td, 'vo-nan-mid-ok')
+        H.film_json(clean, frames=72, fps=24, cuts=(36,))
+        _write(os.path.join(clean, 'out', 'stems', 'vo.wav'), _vo())
+        _write(os.path.join(clean, 'out', 'stems', 'music.wav'), _music(level=0.004))
+        r, env = self._cli_json('--wav', _write(os.path.join(clean, 'out', 'mix.wav'), mix), '--film', clean)
+        self.assertEqual(r.returncode, 0, env)
+
+    def test_neg_truncated_stem_or_mix_fails_dialogue(self):
+        """P1-2：截短的 music.wav / vo.wav / 作为伴奏来源的混音（单轨模式），原来补零后 +60 dB / exit 0。"""
+        for victim in ('music.wav', 'vo.wav'):
+            d = os.path.join(self.td, f'trunc-{victim}')
+            _write(os.path.join(d, 'out', 'stems', 'vo.wav'), _vo())
+            _write(os.path.join(d, 'out', 'stems', 'music.wav'), _music(level=0.004))
+            wav = _write(os.path.join(d, 'out', 'mix.wav'), H.mastered(3.0, lufs=-14.0, tp=-1.5, seed=3))
+            self._truncate(os.path.join(d, 'out', 'stems', victim))
+            _neg()
+            res = QA._check_dialogue(wav, None, SR)
+            self.assertEqual(res['status'], 'fail', f'{victim}: {res}')
+            self.assertIn(victim, res['evidence']['stemError'])
+        d = os.path.join(self.td, 'trunc-mix')
+        _write(os.path.join(d, 'out', 'stems', 'vo.wav'), _vo())  # 没有伴奏分轨 → 伴奏取 mix − vo
+        wav = _write(os.path.join(d, 'out', 'mix.wav'), H.mastered(3.0, lufs=-14.0, tp=-1.5, seed=3))
+        self._truncate(wav)
+        _neg()
+        res = QA._check_dialogue(wav, None, SR)
+        self.assertEqual(res['status'], 'fail', res)
+        self.assertEqual(res['evidence']['accompanimentSource'], 'mix_minus_vo')
+
+    def test_neg_non_tail_nan_in_fx_window_fails_masking(self):
+        """P1-3：事件窗内 fx.wav 有 NaN、bed 静音，原来跳过或 +60.0 dB 假通过。"""
+        music, fx, mix = _masking_signals()
+        fx[240000, 0] = np.nan            # 5.0 s，落在 slash 事件窗（4.0 s 起 235 ms）之外的中段
+        fx[195500, 1] = np.nan            # 约 4.07 s，事件窗内
+        d = os.path.join(self.td, 'fx-nan-mid')
+        wav = _masking_scene(d, music * 0.0, fx, mix)
+        _write(os.path.join(d, 'out', 'stems', 'fx.wav'), fx, subtype='FLOAT')
+        _neg()
+        res = QA.check_masking(wav, d)
+        self.assertEqual((res['id'], res['status']), ('audio.stems', 'fail'), res)
+        self.assertEqual(res['evidence']['stemProblems'][0]['stem'], 'fx')
+        json.dumps(res, allow_nan=False)
 
     def test_pos_matching_stems_pass_and_real_masking_still_fails(self):
         _pos()

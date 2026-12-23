@@ -405,7 +405,8 @@ def _wav_truncated(path):
 
 
 def _stem_problems(stem_map, sr):
-    """逐条分轨：能打开、采样率 = 混音、长度非空、尾部可解码且有限。返回 [(stem, 原因)]。"""
+    """逐条分轨：没被截短、能打开、采样率 = 混音、长度非空、整条逐块全是有限数。返回 [(stem, 原因)]。
+    分轨类检查（掩蔽、对白）取数前都先过这里；NaN 只出现在中段时门禁会算出 NaN 指标并翻转判定，所以必须整条查，不能只抽尾部。"""
     import soundfile as sf
     out = []
     for k, p in sorted(stem_map.items()):
@@ -414,19 +415,27 @@ def _stem_problems(stem_map, sr):
                 out.append((k, '文件被截短（data 块没写完）'))
                 continue
             with sf.SoundFile(p) as f:
-                n = len(f)
                 if f.samplerate != int(sr):
                     out.append((k, f'采样率 {f.samplerate} Hz ≠ 混音 {int(sr)} Hz'))
                     continue
-                if n <= 0:
+                if len(f) <= 0:
                     out.append((k, '空文件（0 个样本）'))
                     continue
-                f.seek(max(0, n - 256))
-                tail = f.read(256, dtype='float64', always_2d=True)
-            if len(tail) < min(256, n) or not np.all(np.isfinite(tail)):
-                out.append((k, f'数据不完整或含 NaN/inf（末尾只读到 {len(tail)} 个样本）'))
+                bad_at = -1
+                base = 0
+                for blk in f.blocks(blocksize=N(10.0), dtype='float64', always_2d=True):
+                    rows = ~np.all(np.isfinite(blk), axis=1)
+                    if rows.any():
+                        bad_at = base + int(np.argmax(rows))
+                        break
+                    base += len(blk)
+                read_n = base + (len(blk) if bad_at >= 0 else 0)
+            if bad_at >= 0:
+                out.append((k, f'第 {bad_at} 个样本起含 NaN/inf'))
+            elif read_n < len(f):
+                out.append((k, f'数据不完整（只读到 {read_n} / {len(f)} 个样本）'))
         except Exception as e:
-            out.append((k, f'读取失败：{e}'))
+            out.append((k, f'读取失败：{type(e).__name__}: {e}'))
     return out
 
 
@@ -544,6 +553,8 @@ def check_masking(wav, film, sr=None, n_total=None, master_lufs=None, strict_mas
                 f.seek(a)
                 seg = f.read(min(b, len(f)) - a, dtype='float64', always_2d=True)
             m = seg.mean(axis=1)
+            if not np.all(np.isfinite(m)):
+                raise ValueError('non-finite audio sample')
             if len(m) < b - a:
                 m = np.pad(m, (0, (b - a) - len(m)))
             return m
@@ -840,6 +851,15 @@ def _check_dialogue(wav, film, sr):
     f_mix = None
     f_accs = []
     stem_err = None
+    # 取数前先整条核对（截短 / 采样率 / 全量有限），vo、每条伴奏分轨与回退用的混音一个不落
+    acc_named = {os.path.splitext(os.path.basename(p))[0]: p for p in acc_paths}
+    pre_map = dict(acc_named, vo=vo_path)
+    if not use_acc_stems:
+        pre_map['mix'] = wav
+    pre_problems = _stem_problems(pre_map, sr)
+    if pre_problems:
+        return _fail('；'.join(f'{k}.wav {why}' for k, why in pre_problems), acc_source)
+
     try:
         f_vo = sf.SoundFile(vo_path)
         if f_vo.samplerate != sr:
