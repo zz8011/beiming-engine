@@ -20,6 +20,13 @@ const ROOT = realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.ur
 const CLI = path.join(ROOT, 'engine/offscreen/cli.mjs');
 const INK = realpathSync(path.join(ROOT, 'tests/offscreen/fixtures/demo-ink.mjs'));
 const IS_WIN = process.platform === 'win32';
+const DIR_LINK_TYPE = IS_WIN ? 'junction' : 'dir';
+const removeDirLink = p => {
+  try {
+    if (IS_WIN) fs.rmdirSync(p);
+    else fs.unlinkSync(p);
+  } catch { /* ignore if already removed */ }
+};
 const ipcPath = (dir, name) => (IS_WIN ? `\\\\.\\pipe\\beiming-wr-${process.pid}-${dir.slice(-6)}-${name}` : path.join(dir, `${name}.sock`));
 
 const EXPECTED_CASES = 9;
@@ -127,27 +134,53 @@ countedTest('resolveWork：外部 workRoot 下放行目录内模块、拦截外�
   throwsUsage(() => resolveWork('demo', workRoot, { workRoot }), 'usage.bad-value');
 });
 
-countedTest('resolveWork：外部 workRoot 内 symlink 指向外部必须拦截（fail-closed）', { skip: IS_WIN && '需要符号链接' }, t => {
+countedTest('resolveWork：外部 workRoot 内 symlink / junction 指向外部必须拦截（fail-closed）', t => {
   const base = mkTmp('bm-wr-sym-');
   const workRoot = path.join(base, 'films');
+  const insideSub = path.join(workRoot, 'sub');
   const outsideDir = path.join(base, 'outside');
-  fs.mkdirSync(workRoot, { recursive: true });
+  fs.mkdirSync(insideSub, { recursive: true });
   fs.mkdirSync(outsideDir, { recursive: true });
-  const realInside = path.join(workRoot, 'real.mjs');
-  const linkInside = path.join(workRoot, 'link-in.mjs');
+  const realInside = path.join(insideSub, 'real.mjs');
+  const dirLinkInside = path.join(workRoot, 'dir-in');
   const outsideFile = path.join(outsideDir, 'evil.mjs');
-  const linkOutside = path.join(workRoot, 'link-out.mjs');
   const dirLinkOutside = path.join(workRoot, 'dir-out');
+  const createdDirLinks = [];
+  const createdFileLinks = [];
+  t.after(() => {
+    for (const p of createdDirLinks) removeDirLink(p);
+    for (const p of createdFileLinks) { try { fs.unlinkSync(p); } catch { /* ignore */ } }
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+
   fs.writeFileSync(realInside, 'export function build() {}\n');
   fs.writeFileSync(outsideFile, 'export function build() {}\n');
-  fs.symlinkSync(realInside, linkInside);
-  fs.symlinkSync(outsideFile, linkOutside);
-  fs.symlinkSync(outsideDir, dirLinkOutside);
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  // 全平台无条件执行目录链接测试（Windows 使用无需提权的 junction，POSIX 使用 dir）
+  fs.symlinkSync(insideSub, dirLinkInside, DIR_LINK_TYPE);
+  createdDirLinks.push(dirLinkInside);
+  fs.symlinkSync(outsideDir, dirLinkOutside, DIR_LINK_TYPE);
+  createdDirLinks.push(dirLinkOutside);
 
-  assert.equal(resolveWork(linkInside, base, { workRoot }), realpathSync(realInside));
-  throwsUsage(() => resolveWork(linkOutside, base, { workRoot }), 'usage.work-outside-repo');
+  assert.equal(resolveWork(path.join(dirLinkInside, 'real.mjs'), base, { workRoot }), realpathSync(realInside));
   throwsUsage(() => resolveWork(path.join(dirLinkOutside, 'evil.mjs'), base, { workRoot }), 'usage.work-outside-repo');
+
+  // POSIX 或具备 SeCreateSymbolicLinkPrivilege 的 Windows 上额外覆盖文件级符号链接
+  const linkInside = path.join(workRoot, 'link-in.mjs');
+  const linkOutside = path.join(workRoot, 'link-out.mjs');
+  let fileSymlinkReady = false;
+  try {
+    fs.symlinkSync(realInside, linkInside, 'file');
+    createdFileLinks.push(linkInside);
+    fs.symlinkSync(outsideFile, linkOutside, 'file');
+    createdFileLinks.push(linkOutside);
+    fileSymlinkReady = true;
+  } catch (e) {
+    if (!IS_WIN || (e?.code !== 'EPERM' && e?.code !== 'EACCES')) throw e;
+  }
+  if (fileSymlinkReady) {
+    assert.equal(resolveWork(linkInside, base, { workRoot }), realpathSync(realInside));
+    throwsUsage(() => resolveWork(linkOutside, base, { workRoot }), 'usage.work-outside-repo');
+  }
 });
 
 countedTest('cli.resolveArgs 与 batch.parseBatchJobs：render / stills / probe / batch / daemon 全链路透传 workRoot', t => {
@@ -209,10 +242,15 @@ countedTest('createDaemonServer：受控外部 workRoot 全程复用（放行内
   const outside = path.join(outsideDir, 'evil.mjs');
   fs.writeFileSync(inside, 'export function build() { return { render() {} }; }\n');
   fs.writeFileSync(outside, 'export function build() { return { render() {} }; }\n');
+  const dirLinkOut = path.join(workRoot, 'escape-dir');
+  fs.symlinkSync(outsideDir, dirLinkOut, DIR_LINK_TYPE);
   const linkOut = path.join(workRoot, 'escape.mjs');
   if (!IS_WIN) fs.symlinkSync(outside, linkOut);
 
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  t.after(() => {
+    removeDirLink(dirLinkOut);
+    fs.rmSync(base, { recursive: true, force: true });
+  });
 
   // 无效 workRoot 在启动阶段即 fail-closed
   await assert.rejects(
@@ -269,6 +307,11 @@ countedTest('createDaemonServer：受控外部 workRoot 全程复用（放行内
     assert.equal(dirRes.ok, false);
     assert.equal(dirRes.exitCode, 2);
     assert.equal(dirRes.error.code, 'usage.bad-value');
+
+    const dirSymRes = await sendDaemonRequest(sock, 'probe', { file: path.join(dirLinkOut, 'evil.mjs'), width: 320, height: 180, fps: 24, query: '' });
+    assert.equal(dirSymRes.ok, false);
+    assert.equal(dirSymRes.exitCode, 2);
+    assert.equal(dirSymRes.error.code, 'usage.work-outside-repo');
 
     if (!IS_WIN) {
       const symRes = await sendDaemonRequest(sock, 'probe', { file: linkOut, width: 320, height: 180, fps: 24, query: '' });
@@ -382,19 +425,35 @@ countedTest('真实 npm pack 隔离目录：5/5 exports resolve + import 且外�
   });
   assertPassedWorkGate(allowFilmsEnv, 'BEIMING_FILMS_ROOT');
 
-  // 5) 隔离包内 symlink 逃逸 → 必拒 usage.work-outside-repo 且绝不执行
-  if (!IS_WIN) {
-    const evilTarget = path.join(workDir, 'escape-target.mjs');
-    fs.writeFileSync(evilTarget, `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(marker)}, 'escaped'); export function build() { return { render() {} }; }\n`);
-    const evilLink = path.join(extFilms, 'escape.mjs');
-    fs.symlinkSync(evilTarget, evilLink);
-    const denySymlink = spawnSync(process.execPath, [unpackedCli, 'probe', 'escape.mjs', '--work-root', extFilms, '--json'], {
+  // 5) 隔离包内 symlink / junction 逃逸 → 必拒 usage.work-outside-repo 且绝不执行
+  const evilDir = path.join(workDir, 'escape-dir');
+  fs.mkdirSync(evilDir, { recursive: true });
+  const evilTarget = path.join(evilDir, 'escape-target.mjs');
+  fs.writeFileSync(evilTarget, `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(marker)}, 'escaped'); export function build() { return { render() {} }; }\n`);
+  const evilDirLink = path.join(extFilms, 'escape-dir-link');
+  fs.symlinkSync(evilDir, evilDirLink, DIR_LINK_TYPE);
+  try {
+    const denyDirLink = spawnSync(process.execPath, [unpackedCli, 'probe', path.join('escape-dir-link', 'escape-target.mjs'), '--work-root', extFilms, '--json'], {
       cwd: extFilms, encoding: 'utf8', timeout: 30000,
       env: { ...process.env, BEIMING_OFFSCREEN_WORK_ROOT: '', BEIMING_FILMS_ROOT: '' },
     });
-    assert.equal(denySymlink.status, 2, denySymlink.stderr);
-    assert.equal(JSON.parse(denySymlink.stdout).error.code, 'usage.work-outside-repo');
-    assert.equal(fs.existsSync(marker), false, 'symlink 逃逸作品绝不能被执行');
+    assert.equal(denyDirLink.status, 2, denyDirLink.stderr);
+    assert.equal(JSON.parse(denyDirLink.stdout).error.code, 'usage.work-outside-repo');
+    assert.equal(fs.existsSync(marker), false, 'junction/dir-symlink 逃逸作品绝不能被执行');
+
+    if (!IS_WIN) {
+      const evilLink = path.join(extFilms, 'escape.mjs');
+      fs.symlinkSync(evilTarget, evilLink);
+      const denySymlink = spawnSync(process.execPath, [unpackedCli, 'probe', 'escape.mjs', '--work-root', extFilms, '--json'], {
+        cwd: extFilms, encoding: 'utf8', timeout: 30000,
+        env: { ...process.env, BEIMING_OFFSCREEN_WORK_ROOT: '', BEIMING_FILMS_ROOT: '' },
+      });
+      assert.equal(denySymlink.status, 2, denySymlink.stderr);
+      assert.equal(JSON.parse(denySymlink.stdout).error.code, 'usage.work-outside-repo');
+      assert.equal(fs.existsSync(marker), false, 'symlink 逃逸作品绝不能被执行');
+    }
+  } finally {
+    removeDirLink(evilDirLink);
   }
 });
 
