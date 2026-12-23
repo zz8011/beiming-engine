@@ -161,16 +161,138 @@ export function createRenderBackendRegistry({ builtins = true, backends = [] } =
   return registry(validateRenderBackend, backends, builtins ? descriptors : []);
 }
 
+export function assertFinitePixelValue(value, path = '/pixels') {
+  if (!Number.isFinite(value)) {
+    throw new CoreError({
+      code: 'VERIFY_PIXEL_NON_FINITE',
+      path,
+      received: String(value),
+      expected: '有限像素数值',
+      message: `${path} 含有非有限像素值 ${String(value)}`,
+    });
+  }
+  return value;
+}
+
+const PIXEL_FORMAT_SPEC = Object.freeze({
+  rgba8: Object.freeze({ channels: 4, bytesPerElement: 1, check: value => value instanceof Uint8Array || value instanceof Uint8ClampedArray, label: 'Uint8Array 或 Uint8ClampedArray' }),
+  rgba16f: Object.freeze({ channels: 4, bytesPerElement: 2, check: value => value instanceof Uint16Array, label: 'Uint16Array' }),
+  gbrpf32le: Object.freeze({ channels: 3, bytesPerElement: 4, check: value => value instanceof Float32Array, label: 'Float32Array' }),
+  rgba32f: Object.freeze({ channels: 4, bytesPerElement: 4, check: value => value instanceof Float32Array, label: 'Float32Array' }),
+});
+
+export function assertFinitePixels(format, pixels, pathOrOpts = '/pixels', maybeOpts = undefined) {
+  const path = typeof pathOrOpts === 'string' ? pathOrOpts : '/pixels';
+  const opts = typeof pathOrOpts === 'string' ? maybeOpts : pathOrOpts;
+  if (typeof format !== 'string' || !Object.hasOwn(PIXEL_FORMAT_SPEC, format)) {
+    throw new CoreError({
+      code: 'INVALID_VALUE',
+      path: '/format',
+      received: format,
+      expected: 'rgba8、rgba16f、gbrpf32le 或 rgba32f',
+    });
+  }
+  const spec = PIXEL_FORMAT_SPEC[format];
+  if (!pixels || !ArrayBuffer.isView(pixels) || !spec.check(pixels)) {
+    throw new CoreError({
+      code: 'INVALID_VALUE',
+      path,
+      received: pixels?.constructor?.name ?? String(pixels),
+      expected: `与 ${format} 匹配的 ${spec.label}`,
+      message: `${path} 视图类型与格式 ${format} 不匹配（期望 ${spec.label}，收到 ${pixels?.constructor?.name ?? String(pixels)}）`,
+    });
+  }
+  if (pixels.buffer?.detached === true) {
+    throw new CoreError({
+      code: 'INVALID_VALUE',
+      path,
+      received: 'detached ArrayBuffer',
+      expected: '未分离的像素缓冲区',
+    });
+  }
+  if (pixels.byteOffset % spec.bytesPerElement !== 0 || pixels.byteLength !== pixels.length * spec.bytesPerElement) {
+    throw new CoreError({
+      code: 'INVALID_VALUE',
+      path,
+      received: { byteOffset: pixels.byteOffset, byteLength: pixels.byteLength },
+      expected: `按 ${spec.bytesPerElement} 字节对齐的 ${spec.label}`,
+    });
+  }
+  if (opts && (Object.hasOwn(opts, 'width') || Object.hasOwn(opts, 'height'))) {
+    requireValue(positive(opts.width), '/width', opts.width, '正整数像素', 'INVALID_VALUE');
+    requireValue(positive(opts.height), '/height', opts.height, '正整数像素', 'INVALID_VALUE');
+    const minElements = opts.width * opts.height * spec.channels;
+    const minBytes = minElements * spec.bytesPerElement;
+    if (pixels.length < minElements || pixels.byteLength < minBytes) {
+      throw new CoreError({
+        code: 'INVALID_VALUE',
+        path,
+        received: pixels.length,
+        expected: `长度至少为 ${minElements}（${minBytes} 字节）的 ${spec.label}`,
+        message: `${path} 像素缓冲区被截断：需要至少 ${minElements} 个元素（${minBytes} 字节），实际 ${pixels.length}（${pixels.byteLength} 字节）`,
+      });
+    }
+  }
+  if (opts?.minLength !== undefined) {
+    requireValue(nonnegative(opts.minLength), `${path}/minLength`, opts.minLength, '非负整数最小长度', 'INVALID_VALUE');
+    const minBytes = opts.minLength * spec.bytesPerElement;
+    if (pixels.length < opts.minLength || pixels.byteLength < minBytes) {
+      throw new CoreError({
+        code: 'INVALID_VALUE',
+        path,
+        received: pixels.length,
+        expected: `长度至少为 ${opts.minLength}（${minBytes} 字节）的 ${spec.label}`,
+      });
+    }
+  }
+  if (format === 'rgba16f') {
+    for (let i = 0; i < pixels.length; i++) {
+      const h = pixels[i];
+      if ((h & 0x7c00) === 0x7c00) {
+        const kind = (h & 0x03ff) !== 0 ? 'NaN' : ((h & 0x8000) ? '-Infinity' : 'Infinity');
+        const hex = `0x${h.toString(16).padStart(4, '0')}`;
+        throw new CoreError({
+          code: 'VERIFY_PIXEL_NON_FINITE',
+          path: `${path}/${i}`,
+          received: `${kind}(${hex})`,
+          expected: '有限像素数值',
+          message: `${path}/${i} 含有非有限 float16 像素值 ${kind}（${hex}）`,
+        });
+      }
+    }
+    return pixels;
+  }
+  if (format === 'gbrpf32le' || format === 'rgba32f') {
+    for (let i = 0; i < pixels.length; i++) {
+      const v = pixels[i];
+      if (!Number.isFinite(v)) {
+        throw new CoreError({
+          code: 'VERIFY_PIXEL_NON_FINITE',
+          path: `${path}/${i}`,
+          received: String(v),
+          expected: '有限像素数值',
+          message: `${path}/${i} 含有非有限浮点像素值 ${String(v)}`,
+        });
+      }
+    }
+  }
+  return pixels;
+}
+
 export function validateFramePacket(packet) {
   checkPayload(packet);
   requireValue(nonnegative(packet.frame), '/frame', packet.frame, '非负整数帧');
   for (const key of ['width', 'height']) requireValue(positive(packet[key]), `/${key}`, packet[key], '正整数像素');
   requireValue(['linear-rec709', 'srgb'].includes(packet.colorSpace), '/colorSpace', packet.colorSpace, 'linear-rec709 或 srgb');
+  if (packet.colorRef !== undefined) {
+    requireValue(packet.colorRef === 'scene' || packet.colorRef === 'display', '/colorRef', packet.colorRef, 'scene 或 display');
+  }
   const formats = { rgba8: Uint8Array, rgba16f: Uint16Array, gbrpf32le: Float32Array };
   requireValue(typeof packet.format === 'string' && Object.hasOwn(formats, packet.format), '/format', packet.format, 'rgba8、rgba16f 或 gbrpf32le');
   const channels = packet.format === 'gbrpf32le' ? 3 : 4;
   requireValue(packet.pixels instanceof formats[packet.format] && packet.pixels.length === channels * packet.width * packet.height,
     '/pixels', packet.pixels?.length, '与帧尺寸、格式匹配的像素缓冲区');
+  assertFinitePixels(packet.format, packet.pixels, '/pixels', { width: packet.width, height: packet.height });
   if (packet.aux !== undefined) {
     requireValue(packet.aux instanceof Map, '/aux', packet.aux, 'AOV Map');
     const pixels = packet.width * packet.height;
