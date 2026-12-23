@@ -9,9 +9,25 @@
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-23
+
 ### Added
 
 - 新增 `tools/blender-farm/negative-gates.mjs` 7 类 Fail-Closed 负样本校验门禁（`O_NOFOLLOW` 与软链根安全收敛、确定性 `mustPass` 白名单、OpenEXR 3.4 `HTJ2K32` 32 行/块载荷校验与精确残留边界匹配）及配套回归单测，不影响现有出片流程与画面。
+- 从 npm 装好 `beiming-engine-server` 就能做完整支片，不用再检出仓库：在放片子的文件夹里运行一次 `beiming setup`，引擎文件会放进来、依赖连到安装包，作品放在里面的 `films/`；之后 `beiming new`、`beiming film build`、`beiming film review`、`beiming film stats`、`beiming qa`、`beiming fonts fetch` 等做片命令在这个文件夹和它的子文件夹里都能用，四条路线都能新建（D 路线仍要自备渲染程序）。装了新版引擎后，下一条做片命令自动换掉引擎文件，`films/` 从不改动；自己改过的引擎文件先另存到 `engine-backup/`。本机装的比文件夹里的旧时会停下，说明两个版本号和两种办法。维护引擎用的 7 条命令仍只在引擎仓库里能用，敲了会说明替代办法。
+- 新增 `beiming plates fetch`：模版用到的三张共享底板是保留权利的图，不随 npm 包发；这条命令按锁定的 sha256 从公开仓库取回，`beiming new` 会自动取这部作品用到的几张（要联网，取过就跳过）。
+- `scripts/license-sbom-guard.mjs` 写入 8 颗永久禁商用/GPL/闭源黑名单（`ubisoft-chord`、`nvlabs-nvdiffrast`、`ic-light`、`supermat`、`materialanything`、`blendluxcore`、`gatling`、`amd-radeonprorendersdk`）及原始源码与跨行 `require`/`import` 扫描（Apache-2.0 核心 `LuxCore`/`pyluxcore` 保持放行）。
+- 归一 5 模块通用契约与扩展钩子：`core/media/color/amf.mjs` 增加输入色彩分类与防假线性化校验、`core/media/color/prelut-optics.mjs` 增加阶段顺序常量与防原型污染参数合并器、`core/kernel/index.mjs` 导出 `otio-spine.mjs`、`packages/aesthetic-gates/gltf-gate.mjs` 支持可选 `maxWarnings` 阈值、`packages/aesthetic-gates/exr-exposure-gate.mjs` 增加阈值校验及 `denominator`/`nonFiniteCount` 输出并拦零像素，保持现有 API 向下兼容。
+
+### Fixed
+
+- 修复 2.1.1 的更新说明里写了、装好却用不了的做片功能：终渲摘要（`films/<名字>/review/runs/`）、`beiming film stats`、`beiming film review` 的 `--issues-file` 与 `--must-change`、上一版没有审片结论就不让重出终渲，这些在 2.1.1 的 npm 包里没有带上，敲 `beiming film` 会以退出码 3 拒绝；这一版起随包发。现在安装包检查会在干净目录里真打包、真安装、真做一支片，更新说明和随包手册里写了装好用不了的命令也会在合并前报错。
+- 修复 B 路线新建作品后打印的出片命令绕过统一入口：原来直接跑底层渲染脚本，不留终渲摘要，也不检查上一版有没有审片结论；现在是 `beiming film build films/<名字>`。四条路线新建后打印的步骤都写成 `beiming …`；`beiming film new` 和 `beiming new` 打印同一套，A 路线不再漏掉取字体、做字体子集两步。
+- 修复 B 路线用 `beiming film stills` 出关键帧时没有记下实际用的显卡，结尾会多报一条“运行记录不全”。
+- 修复 `beiming film` 不认已经装好的 B 路线渲染程序：装 npm 包时自动装上的、或用 `beiming install r3d` 装的，现在都会自动找到，不用再设 `R3D_BIN`。
+- 修复没有显卡的机器按手册设 `BEIMING_GPU=software-ok` 后 `beiming film` 的 build、animatic、stills、render、check 仍要求硬件显卡：现在没写 `--gpu` 时读这个环境变量，写了不认识的值以退出码 2 报错。
+- 修复在仓库检出里用 `npm install -g beiming-engine-server` 装好的预编译原生运行时，出片前的预检被拒绝、报“发版清单中该平台的 SHA-256 尚未就绪（pending-ci）”的问题：发版只把校验值写进 npm 包和发布附件、不回写仓库，所以检出里的清单一直是待校验状态。现在检出清单缺少任一必需哈希（`binarySha256`/`bundleSha256`/`sdkSha256`/`themeSha256`）或为 `pending-ci` 时，绝不使用可写缓存目录里的 `.beiming-runtime.json` 作为期望哈希锚点，而是从缓存目录之外（含 Windows `LOCALAPPDATA` / `AppData\Local` 大小写与斜杠归一化及 `realpathSync.native` 8.3 展开）的受控已安装 `beiming-engine-server` 包内（经 `PATH` / `npm_config_prefix` / `node_modules` 定位，禁止符号链接与缓存目录逃逸）读取匹配 `version` 与 `sourceTree` 且四项 64 位 SHA-256 齐全的 `ready` 发版清单；若找不到匹配的外部不可变发版清单，则严格 Fail-Closed 拒绝。`engine/native/runtime.mjs` 与 `core/backends/r3d.mjs` 两处校验同步修改。对已出片作品的画面与混音无影响。
+- 修复上一版终渲的机器 QA 没给出结论（QA 工具缺失、参数不匹配或没出报告）或运行记录不全时，作品从此再也不能终渲、补记结论也解不开的问题：这两种摘要照常读取，和机器 QA 没过的一版一样，重出前不需要另记结论。对作品画面与混音无影响。
 
 ## [2.1.1] - 2026-12-22
 
@@ -150,7 +166,8 @@
 - 声音 `audio/`：程序化音效、采样配乐、混音与自检。
 - 支持任意分辨率的原生渲染，RTX 工作站走 Vulkan 后端。Release 附 1920×1040 成片 `beiming.mp4` 和原生 3840×2080 成片 `beiming_4k.mp4`。
 
-[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v2.1.1...HEAD
+[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/zz8011/beiming-engine/compare/v2.1.1...v2.2.0
 [2.1.1]: https://github.com/zz8011/beiming-engine/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/zz8011/beiming-engine/compare/v2.0.1...v2.1.0
 [2.0.1]: https://github.com/zz8011/beiming-engine/compare/v2.0.0...v2.0.1

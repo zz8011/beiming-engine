@@ -1,5 +1,0 @@
-- 修复 2.1.1 的更新说明里写了、装好却用不了的做片功能：终渲摘要（`films/<名字>/review/runs/`）、`beiming film stats`、`beiming film review` 的 `--issues-file` 与 `--must-change`、上一版没有审片结论就不让重出终渲，这些在 2.1.1 的 npm 包里没有带上，敲 `beiming film` 会以退出码 3 拒绝；这一版起随包发。现在安装包检查会在干净目录里真打包、真安装、真做一支片，更新说明和随包手册里写了装好用不了的命令也会在合并前报错。
-- 修复 B 路线新建作品后打印的出片命令绕过统一入口：原来直接跑底层渲染脚本，不留终渲摘要，也不检查上一版有没有审片结论；现在是 `beiming film build films/<名字>`。四条路线新建后打印的步骤都写成 `beiming …`；`beiming film new` 和 `beiming new` 打印同一套，A 路线不再漏掉取字体、做字体子集两步。
-- 修复 B 路线用 `beiming film stills` 出关键帧时没有记下实际用的显卡，结尾会多报一条“运行记录不全”。
-- 修复 `beiming film` 不认已经装好的 B 路线渲染程序：装 npm 包时自动装上的、或用 `beiming install r3d` 装的，现在都会自动找到，不用再设 `R3D_BIN`。
-- 修复没有显卡的机器按手册设 `BEIMING_GPU=software-ok` 后 `beiming film` 的 build、animatic、stills、render、check 仍要求硬件显卡：现在没写 `--gpu` 时读这个环境变量，写了不认识的值以退出码 2 报错。

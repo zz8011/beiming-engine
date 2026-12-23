@@ -1,2 +1,0 @@
-- 从 npm 装好 `beiming-engine-server` 就能做完整支片，不用再检出仓库：在放片子的文件夹里运行一次 `beiming setup`，引擎文件会放进来、依赖连到安装包，作品放在里面的 `films/`；之后 `beiming new`、`beiming film build`、`beiming film review`、`beiming film stats`、`beiming qa`、`beiming fonts fetch` 等做片命令在这个文件夹和它的子文件夹里都能用，四条路线都能新建（D 路线仍要自备渲染程序）。装了新版引擎后，下一条做片命令自动换掉引擎文件，`films/` 从不改动；自己改过的引擎文件先另存到 `engine-backup/`。本机装的比文件夹里的旧时会停下，说明两个版本号和两种办法。维护引擎用的 7 条命令仍只在引擎仓库里能用，敲了会说明替代办法。
-- 新增 `beiming plates fetch`：模版用到的三张共享底板是保留权利的图，不随 npm 包发；这条命令按锁定的 sha256 从公开仓库取回，`beiming new` 会自动取这部作品用到的几张（要联网，取过就跳过）。
