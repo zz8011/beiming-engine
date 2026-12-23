@@ -2052,20 +2052,21 @@
    "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
    "browser": "153.0.8010.12",
    "env": {
-    "os": "darwin 25.5.0 arm64",
+    "os": "darwin 27.2.0 arm64",
     "node": "24.13.1",
     "playwright": "1.63.0",
-    "three": "0.170.0",
+    "three": "0.187.0",
     "angle": "default",
     "gpuPolicy": "required"
    },
    "source": {
-    "commit": "ff2a233057a8fdd3f8c4e48f038e38199ebd2c8f",
+    "commit": "ab451526d07d0ce34d28e289164ce550d8610da7",
     "dirty": false,
-    "pixelTree": "3c4f729578ca4b7317b12553fb5ca33cba4ddb8d670dd0bb47972cf54b2a8a29",
+    "pixelTree": "e8f48268d9c2bae903713c7308fa715f5363b57cedbdec0ea79e44882a232e24",
     "pixelPaths": [
      "assets",
      "engine",
+     "films/beiming-10s",
      "fonts",
      "index.html",
      "lab",
@@ -2075,15 +2076,15 @@
      "src"
     ]
    },
-   "capturedAt": "2026-11-18T07:55:53.120Z",
-   "framesDigest": "e13056681d9b23452b50cac7b8e3389564f5229d172cd9847818ed7d36d92bc0",
+   "capturedAt": "2026-12-23T11:33:26.209Z",
+   "framesDigest": "5850fd155f7906775298060ea723a4bfafc7e5049be90ef8114d6118c0a7cfd1",
    "frameCount": 12,
    "approval": {
-    "by": "仓库所有者 cuiyucheng0104-afk（Claude Fable 5.2 代为执行登记）",
-    "reason": "用户 2026-11-18 看过 A 模版现 6 帧的拼图后批准，原话「登记这 6 帧」。归因：tpl:c 6/6 逐像素一致；tpl:a 整套更换（删 6 帧、增 6 帧）：① 2026-11-10 的 A 模版改版（片名改墨色题款、三峰与松、船夫与倒影、太阳加暖色，film.json 画幅 1920×1040→1920×1080、片长 3→8 秒）此前没有登记过基线；② PR #22 把片名改为按字形墨迹外框竖直居中，影响 t = 4.67 / 6 / 7.33 秒三帧（合并前后现截现比，差异只在片名字形上）。",
-    "commit": "ff2a233057a8fdd3f8c4e48f038e38199ebd2c8f",
-    "at": "2026-11-18T07:55:53.122Z",
-    "ref": "PR #22、PR #25（合并后对 99e1767 逐像素比对的结果写在 PR 说明里）"
+    "by": "project-owner",
+    "reason": "负责人 2026-12-23 看过改前改后对比图后批准（原话：批准更新）：A 模版片名带字母、数字、空格时改用新排法，标准片名 AI 2026 随之变化。相对主干 5ee510253 变 3 帧（tpl:a 的 t=4.6667、6.0000、7.3333），变化只在片名范围内；另外 5 帧（tpl:a 的 t=0.6667、2.0000、3.3333，tpl:c 的 t=6.0000、7.3333）与主干逐像素一致，是旧登记没跟上主干和本机环境，随整套一起更新",
+    "commit": "ab451526d07d0ce34d28e289164ce550d8610da7",
+    "at": "2026-12-23T11:33:26.211Z",
+    "ref": "https://github.com/zz8011/beiming-engine/pull/344"
    },
    "frames": [
     {
@@ -2094,9 +2095,9 @@
      "h": 1080,
      "width": 1920,
      "height": 1080,
-     "pixelSha256": "71a5376a69e780a0f8e38944f000dc4fc4bdedcfa37a200784408ed5b418a873",
-     "pngSha256": "84ba85e3a465ec7330f075998cc14186f1f892d783dc4aa53f3608d6d68e0603",
-     "bytes": 3061944
+     "pixelSha256": "6f7ee6ad30ed3f2a01a3d6dc1a70d6263ecdc4a747bec70f32ba37dfa5671ffd",
+     "pngSha256": "fc49d97a1101d7f3f70fd25c1392e3d22596d53dd2079953e50026b594a18298",
+     "bytes": 3061890
     },
     {
      "id": "tpl:a@1920x1080#t=2.0000",
@@ -2106,9 +2107,9 @@
      "h": 1080,
      "width": 1920,
      "height": 1080,
-     "pixelSha256": "b1a8518cf64925cdeee0ecdd380fe466973ac66603c5f7b24f4e022d6b5cb45b",
-     "pngSha256": "3e1caa4eb98dd19a233005649562171fddf2efce9b20661a499fc0865ef9240e",
-     "bytes": 3063314
+     "pixelSha256": "af4af96cb0115003ed15b938b90b9fc641ff043957f7c87a5082f4e88b1e4beb",
+     "pngSha256": "32abb11e86ec39936baa822233d456f7fc2aeacfdd09a1cf66b4a1288b91ea3b",
+     "bytes": 3063344
     },
     {
      "id": "tpl:a@1920x1080#t=3.3333",
@@ -2118,9 +2119,9 @@
      "h": 1080,
      "width": 1920,
      "height": 1080,
-     "pixelSha256": "e2db24488f317228633892e36337f5d2238879ef1626e94063d1cd83d79cd9aa",
-     "pngSha256": "5b502988fb2b16c825e94d4e446c4102e0d2b6c6cbff644d95bd76b4517c2498",
-     "bytes": 3046345
+     "pixelSha256": "f265e3843a890d21c3b3a01ecfd7fb55608896f127245adac5c342ea26776875",
+     "pngSha256": "71e37c8d43a2ea1e1a39159f3bf69b5b69259341bee518780c314c5d3ede6317",
+     "bytes": 3046246
     },
     {
      "id": "tpl:a@1920x1080#t=4.6667",
@@ -2130,9 +2131,9 @@
      "h": 1080,
      "width": 1920,
      "height": 1080,
-     "pixelSha256": "a6d5c019ed6b87ad1d7437b757e25940c09c4607e32b2420f9a5fb2c9944d6be",
-     "pngSha256": "11bd8b87f7cf1f420945633d8a8b51488db4df7eb36a90b37be87ff53483f6d7",
-     "bytes": 3078263
+     "pixelSha256": "0bb486b47b790245fade1073ac401cc05fbabee118f72fe4edd01e1c24c631a0",
+     "pngSha256": "cc83cef6ae238ab6d49134ee2c3d10901358d05d35d961a4b600f5db97964753",
+     "bytes": 3076743
     },
     {
      "id": "tpl:a@1920x1080#t=6.0000",
@@ -2142,9 +2143,9 @@
      "h": 1080,
      "width": 1920,
      "height": 1080,
-     "pixelSha256": "f46f982dfc3e6bed1941cbadfb36a60e62459aa9bcd54f68a897a64425882c8a",
-     "pngSha256": "6dcb6ac763ee73468575bac08a70b1560430b42384ae99665899484c5047070f",
-     "bytes": 3094918
+     "pixelSha256": "13b5fe0d06ef5505dd8979999ddbb9d7c662450246779a841bc6608e6a8e7dea",
+     "pngSha256": "a346d576641ad9e729d4acf0cb12e2896fb2999675939f3581bbccfd810e5f9a",
+     "bytes": 3095344
     },
     {
      "id": "tpl:a@1920x1080#t=7.3333",
@@ -2154,9 +2155,9 @@
      "h": 1080,
      "width": 1920,
      "height": 1080,
-     "pixelSha256": "8c55a25666756f404aac3f8ae547d195aa09fd3a754e5e024b9cc1327feb23aa",
-     "pngSha256": "b7bf14a9633b610f6541e55f408a5cb46f5e568f71ffcc257a89576e4ccd522d",
-     "bytes": 3085337
+     "pixelSha256": "7456ae568d8905bade0d956006c27f446176b9b29d80d7880a089526441228ba",
+     "pngSha256": "3944fbb8a97b4440ac8f1299de294886cb50a010da745196c677284ca93af931",
+     "bytes": 3085511
     },
     {
      "id": "tpl:c@1920x1080#t=0.6667",
@@ -2214,9 +2215,9 @@
      "h": 1080,
      "width": 1920,
      "height": 1080,
-     "pixelSha256": "bb408f29c01767496b216eacc1c006d25aba5503710628e70660c00fe58b7f1d",
-     "pngSha256": "aea83738e1d5eec75b942266b918fb68a9955fd8827653901e9255579e011c18",
-     "bytes": 1778131
+     "pixelSha256": "1a708480deb343c5db544a448bbc7636c74f44df8b02545d121524d736d98e90",
+     "pngSha256": "998d572898f09fdbe96a90058c6538c39e6e31563eee76ea0a1180ebd6ac8014",
+     "bytes": 1778231
     },
     {
      "id": "tpl:c@1920x1080#t=7.3333",
@@ -2226,9 +2227,9 @@
      "h": 1080,
      "width": 1920,
      "height": 1080,
-     "pixelSha256": "bb833df6254375c80b8a0df61652bbe85f7169e78e1b36b758865221b432757d",
-     "pngSha256": "d33378f31d746bddf81fb96925b84ad0a251d9daec80e73d3e681d106781aa56",
-     "bytes": 1773939
+     "pixelSha256": "b492474310e505c3fac40fb2ac90408bdf941a619df9beaf85fb40a4ad3adbc3",
+     "pngSha256": "785b70445f504bcd965dc068e32168ac0393be21d449867abdb5f9f20fa155a8",
+     "bytes": 1774001
     }
    ]
   }
