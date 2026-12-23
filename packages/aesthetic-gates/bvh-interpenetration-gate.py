@@ -40,8 +40,7 @@ def _make_report(ok, code, extra):
 
 
 def parse_args(argv):
-    nk = "input report frames include_objects exclude_objects include_objects_json exclude_objects_json allowed_root"
-    opts = dict.fromkeys(nk.split())
+    opts = {f[2:].replace("-", "_"): None for f in VALUE_FLAGS}
     opts.update(ignore_pairs="[]", max_intersections=0, max_frames=MAX_FRAMES, epsilon=0.0, allow_single_object=False)
     raw, i = (argv[argv.index("--") + 1 :] if "--" in argv else argv[1:]), 0
     while i < len(raw):
@@ -65,9 +64,8 @@ def parse_args(argv):
 
 
 def parse_frames(spec, default_frame, max_frames=MAX_FRAMES):
-    if spec is None or not str(spec).strip():
+    if not (text := "" if spec is None else str(spec).strip()):
         return [int(default_frame)]
-    text = str(spec).strip()
     try:
         if ":" in text:
             p = [int(x) for x in text.split(":")]
@@ -119,8 +117,7 @@ def parse_obj_filter(raw_json, raw_csv):
 
 
 def write_report_atomic(report_path, payload):
-    abs_path = os.path.abspath(report_path)
-    parent = os.path.dirname(abs_path)
+    parent = os.path.dirname(abs_path := os.path.abspath(report_path))
     os.makedirs(parent, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(prefix=".bvh-report-", suffix=".tmp", dir=parent)
     try:
@@ -138,9 +135,8 @@ def write_report_atomic(report_path, payload):
 def extract_frame_meshes(scene, depsgraph, inc, exc, frame):
     items = []
     for obj in sorted(scene.objects, key=lambda o: o.name):
-        if obj.type != "MESH" or obj.hide_viewport or (inc is not None and obj.name not in inc):
-            continue
-        if exc is not None and obj.name in exc:
+        nm = obj.name
+        if obj.type != "MESH" or obj.hide_viewport or (inc is not None and nm not in inc) or nm in (exc or ()):
             continue
         eval_obj = obj.evaluated_get(depsgraph)
         mesh = eval_obj.to_mesh()
@@ -148,8 +144,7 @@ def extract_frame_meshes(scene, depsgraph, inc, exc, frame):
             mesh.calc_loop_triangles()
             if not mesh.loop_triangles:
                 continue
-            mw = eval_obj.matrix_world
-            verts = [tuple(float(c) for c in (mw @ v.co)) for v in mesh.vertices]
+            verts = [tuple(float(c) for c in (eval_obj.matrix_world @ v.co)) for v in mesh.vertices]
             if any(not math.isfinite(c) for co in verts for c in co):
                 raise GateError("NON_FINITE_VERTEX", f"Non-finite vertex in {obj.name} at frame {frame}", EXIT_FAIL)
             tris = [tuple(lt.vertices) for lt in mesh.loop_triangles]
@@ -160,30 +155,38 @@ def extract_frame_meshes(scene, depsgraph, inc, exc, frame):
     return items
 
 
-def _coplanar_overlap(ta, tb, na, nb, tol):
-    if na.dot(nb) <= 0.0:
-        return False
+def _coplanar_overlap(a, ia, ta, na, b, ib, tb, nb, tol):
+    def solid(m, tri, n):
+        fc = (tri[0] + tri[1] + tri[2]) / 3.0
+        hit = m["bvh"].ray_cast(fc - n * max(tol * 2.0, 1e-5), -n)[0]
+        step = min(max(tol * 2.0, 1e-4), (hit - fc).length * 0.5) if hit is not None else 0.0
+        return step > tol and _pt_in(m["bvh"], fc - n * step, tol) and not _pt_in(m["bvh"], fc + n * step, tol)
+
     drop = max(range(3), key=lambda k: abs(na[k]))
     ax0, ax1 = (k for k in range(3) if k != drop)
     pa, pb = [(p[ax0], p[ax1]) for p in ta], [(p[ax0], p[ax1]) for p in tb]
-    c2 = lambda o, a, b: (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])  # noqa: E731
-    pa = [pa[0], pa[2], pa[1]] if c2(pa[0], pa[1], pa[2]) < 0.0 else pa
-    pb = [pb[0], pb[2], pb[1]] if c2(pb[0], pb[1], pb[2]) < 0.0 else pb
+    c2 = lambda o, u, v: (u[0] - o[0]) * (v[1] - o[1]) - (u[1] - o[1]) * (v[0] - o[0])  # noqa: E731
+    pa, pb = ([p[0], p[2], p[1]] if c2(*p) < 0.0 else p for p in (pa, pb))
     eps = max(tol * 1e-6, 1e-10)
-    ca = (sum(p[0] for p in pa) / 3.0, sum(p[1] for p in pa) / 3.0)
-    cb = (sum(p[0] for p in pb) / 3.0, sum(p[1] for p in pb) / 3.0)
-    in_ab = any(all(c2(pb[i], pb[(i + 1) % 3], pt) > eps for i in range(3)) for pt in (ca, *pa))
-    in_ba = any(all(c2(pa[i], pa[(i + 1) % 3], pt) > eps for i in range(3)) for pt in (cb, *pb))
-    return (
-        in_ab
-        or in_ba
-        or any(
-            c2(pa[i], pa[(i + 1) % 3], pb[j]) * c2(pa[i], pa[(i + 1) % 3], pb[(j + 1) % 3]) < -1e-12
-            and c2(pb[j], pb[(j + 1) % 3], pa[i]) * c2(pb[j], pb[(j + 1) % 3], pa[(i + 1) % 3]) < -1e-12
-            for i in range(3)
-            for j in range(3)
-        )
-    )
+    if not any(
+        all(c2(q[i], q[(i + 1) % 3], pt) > eps for i in range(3))
+        for p, q in ((pa, pb), (pb, pa))
+        for pt in ((sum(x for x, _ in p) / 3.0, sum(y for _, y in p) / 3.0), *p)
+    ) and not any(
+        c2(pa[i], pa[(i + 1) % 3], pb[j]) * c2(pa[i], pa[(i + 1) % 3], pb[(j + 1) % 3]) < -1e-12
+        and c2(pb[j], pb[(j + 1) % 3], pa[i]) * c2(pb[j], pb[(j + 1) % 3], pa[(i + 1) % 3]) < -1e-12
+        for i in range(3)
+        for j in range(3)
+    ):
+        return False
+    ca, cb = _mesh_topo(a)[2], _mesh_topo(b)[2]
+    if na.dot(nb) > -0.999 or not (ca or cb):
+        return True
+    if ca and cb:
+        return not (solid(a, ta, na) and solid(b, tb, nb))
+    s, o, io, ts, ns = (a, b, ib, ta, na) if ca else (b, a, ia, tb, nb)
+    adj = {k for v in o["tris"][io] for ti in _mesh_topo(o)[1][v] for k in o["tris"][ti]}
+    return not (solid(s, ts, ns) and all((Vector(o["verts"][k]) - ts[0]).dot(ns) >= -tol for k in adj))
 
 
 def _edges_cross_tri(ta, da, tb, nb, tol):
@@ -219,9 +222,7 @@ def _edges_cross_tri(ta, da, tb, nb, tol):
     return 2 if hm > tol else (1 if hm >= -tol else 0)
 
 
-def _spans_plane(m, tk, p0, n, tol):
-    if not tk:
-        return False
+def _mesh_topo(m):
     if "et" not in m:
         et, vt = {}, {}
         for ti, tri in enumerate(m["tris"]):
@@ -229,36 +230,47 @@ def _spans_plane(m, tk, p0, n, tol):
                 u, v = tri[k], tri[(k + 1) % 3]
                 et.setdefault((u, v) if u < v else (v, u), []).append(ti)
                 vt.setdefault(u, []).append(ti)
-        m["et"], m["vt"] = et, vt
-    tris = m["et"].get(tk, ()) if len(tk) == 2 else (m["vt"].get(tk[0], ()) if len(tk) == 1 else ())
+        m["et"], m["vt"], m["closed"] = et, vt, bool(et) and all(len(ts) >= 2 for ts in et.values())
+    return m["et"], m["vt"], m["closed"]
+
+
+def _spans_plane(m, tk, p0, n, tol):
+    et, vt, _ = _mesh_topo(m)
+    tris = et.get(tk, ()) if len(tk) == 2 else (vt.get(tk[0], ()) if len(tk) == 1 else ())
     ds = [(Vector(m["verts"][k]) - p0).dot(n) for ti in tris for k in m["tris"][ti]]
     return any(d > tol for d in ds) and any(d < -tol for d in ds)
 
 
 def _pair_intersections(a, b, tol):
-    cnt = 0
-    for ia, ib in a["bvh"].overlap(b["bvh"]):
+    pairs, cnt = set(a["bvh"].overlap(b["bvh"])), 0
+    src, dst, swap = (a, b, False) if len(a["tris"]) <= len(b["tris"]) else (b, a, True)
+    dlo, dhi = dst["min"], dst["max"]
+    for idx, tri in enumerate(src["tris"]):
+        pts = [Vector(src["verts"][k]) for k in tri]
+        if all(max(p[k] for p in pts) + tol >= dlo[k] and min(p[k] for p in pts) - tol <= dhi[k] for k in range(3)):
+            fc = (pts[0] + pts[1] + pts[2]) / 3.0
+            rad = max((p - fc).length for p in pts) + tol
+            pairs.update((h[2], idx) if swap else (idx, h[2]) for h in dst["bvh"].find_nearest_range(fc, rad))
+    for ia, ib in pairs:
         ta, tb = [Vector(a["verts"][k]) for k in a["tris"][ia]], [Vector(b["verts"][k]) for k in b["tris"][ib]]
         na, nb = (ta[1] - ta[0]).cross(ta[2] - ta[0]), (tb[1] - tb[0]).cross(tb[2] - tb[0])
         if na.length <= 1e-12 or nb.length <= 1e-12:
             continue
-        na.normalize()
-        nb.normalize()
+        na, nb = na.normalized(), nb.normalized()
         da, db = [(p - tb[0]).dot(nb) for p in ta], [(p - ta[0]).dot(na) for p in tb]
         if max(abs(x) for x in da) <= tol and max(abs(x) for x in db) <= tol:
-            cnt += int(_coplanar_overlap(ta, tb, na, nb, tol))
+            cnt += int(_coplanar_overlap(a, ia, ta, na, b, ib, tb, nb, tol))
             continue
         rab, rba = _edges_cross_tri(ta, da, tb, nb, tol), _edges_cross_tri(tb, db, ta, na, tol)
         tk_b = tuple(sorted(b["tris"][ib][k] for k in range(3) if abs(db[k]) <= tol))
         tk_a = tuple(sorted(a["tris"][ia][k] for k in range(3) if abs(da[k]) <= tol))
-        hit = (
+        cnt += int(
             rab == 2
             or rba == 2
             or (rab >= 1 and rba >= 1)
             or (rab == 1 and _spans_plane(b, tk_b, ta[0], na, tol))
             or (rba == 1 and _spans_plane(a, tk_a, tb[0], nb, tol))
         )
-        cnt += int(hit)
     return cnt
 
 
@@ -266,11 +278,9 @@ def _pt_in(bvh, pt, tol):
     def ray_odd(d):
         orig, hits, last = pt, 0, None
         for _ in range(64):
-            loc = bvh.ray_cast(orig, d)[0]
-            if loc is None:
+            if (loc := bvh.ray_cast(orig, d)[0]) is None:
                 break
-            if last is None or (loc - last).length > 1e-6:
-                hits += 1
+            hits += last is None or (loc - last).length > 1e-6
             last, orig = loc, loc + d * 1e-5
         return hits % 2 == 1
 
@@ -285,12 +295,9 @@ def _is_contained(src, dst_bvh, tol):
     for tri in ts[:: max(1, len(ts) // 64)]:
         v0, v1, v2 = Vector(vs[tri[0]]), Vector(vs[tri[1]]), Vector(vs[tri[2]])
         fc, norm = (v0 + v1 + v2) / 3.0, (v1 - v0).cross(v2 - v0)
-        if _pt_in(dst_bvh, fc, tol):
+        probe = fc - norm.normalized() * inset if norm.length > 1e-12 else None
+        if _pt_in(dst_bvh, fc, tol) or (probe and _pt_in(src["bvh"], probe, tol) and _pt_in(dst_bvh, probe, tol)):
             return True
-        if norm.length > 1e-12:
-            probe = fc - norm.normalized() * inset
-            if _pt_in(src["bvh"], probe, tol) and _pt_in(dst_bvh, probe, tol):
-                return True
     return False
 
 
@@ -309,8 +316,7 @@ def audit(opts):
     for frame in frames:
         scene.frame_set(frame)
         meshes = extract_frame_meshes(scene, bpy.context.evaluated_depsgraph_get(), inc, exc, frame)
-        n = len(meshes)
-        if n == 0:
+        if (n := len(meshes)) == 0:
             raise GateError("EMPTY_SCENE", f"No mesh objects at frame {frame}", EXIT_FAIL)
         if n < 2 and not opts["allow_single_object"]:
             raise GateError("INSUFFICIENT_OBJECTS", f"Only {n} mesh object at frame {frame}", EXIT_FAIL)
@@ -329,8 +335,7 @@ def audit(opts):
                 b["bvh"] = b["bvh"] or BVHTree.FromPolygons(b["verts"], b["tris"], epsilon=0.0)
                 cnt = _pair_intersections(a, b, tol)
                 cont = cnt == 0 and (_is_contained(a, b["bvh"], tol) or _is_contained(b, a["bvh"], tol))
-                cnt = 1 if cont else cnt
-                if cnt > 0:
+                if (cnt := cnt or int(cont)) > 0:
                     entry = {"a": key[0], "b": key[1], "frame": frame, "intersections": cnt}
                     if cont:
                         entry["containment"] = True
@@ -356,8 +361,7 @@ def audit(opts):
 def main():
     report_path = None
     try:
-        opts = parse_args(sys.argv)
-        report_path = opts["report"]
+        report_path = (opts := parse_args(sys.argv))["report"]
         report, code = audit(opts)
         write_report_atomic(report_path, report)
         sys.exit(code)

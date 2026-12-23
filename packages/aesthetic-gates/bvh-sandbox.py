@@ -71,9 +71,7 @@ def _check_rel_ref(raw_ref, base_dir, real_bound, strict, label, is_uri=False):
     if (
         (is_uri and (BAD_PCT_RE.search(raw_ref) or "\\" in raw_ref or "\\" in norm))
         or "\x00" in norm
-        or raw_ref.startswith(("\\\\", "//"))
-        or norm.startswith(("/", "\\"))
-        or tr.startswith("/")
+        or any(s.startswith(("/", "\\")) for s in (raw_ref, norm, tr))
         or any(DRIVE_RE.match(s) or SCHEME_RE.match(s) or os.path.isabs(s) for s in (raw_ref, norm, tr))
         or any(".." in re.split(r"[\\/]+", s) for s in (norm, tr))
     ):
@@ -149,8 +147,7 @@ def _prepare_sanitized_obj(input_path, real_root, tmp_dir):
                 raise GateError("INVALID_INPUT", "MTL file exceeds size limit", EXIT_USAGE)
             mtl_dir = os.path.realpath(os.path.dirname(mtl_path))
             for line in unwrap(mtl_path):
-                m = re.match(r"^(\S+)\s+(.+)$", line.strip())
-                if not m or m.group(1).startswith("#") or not MTL_TEX_RE.match(m.group(1)):
+                if not (m := re.match(r"^(\S+)\s+(.+)$", line.strip())) or not MTL_TEX_RE.match(m.group(1)):
                     continue
                 full = m.group(2).strip()
                 while om := MTL_OPT_RE.match(full):
@@ -181,15 +178,15 @@ def _audit_blend_l1(real_in, real_root):
             raise GateError("PATH_ESCAPE", "Unsafe external scheme in .blend")
         return os.path.normpath(raw_fp if os.path.isabs(raw_fp) else os.path.join(blend_dir, raw_fp))
 
-    def is_tiled(img):
+    def img_forbidden(img):
         fp = (getattr(img, "filepath", "") or "") + (getattr(img, "filepath_raw", "") or "")
-        return getattr(img, "source", "") == "TILED" or "<UDIM>" in fp or len(getattr(img, "tiles", ())) > 1
+        src = getattr(img, "source", "")
+        return src not in ("GENERATED", "VIEWER", "FILE") or "<UDIM>" in fp or len(getattr(img, "tiles", ())) > 1
 
     def img_unsafe(img):
         fp = (getattr(img, "filepath", "") or getattr(img, "filepath_raw", "")) if img else ""
-        unpacked = not getattr(img, "packed_file", None)
         ext_src = bool(fp or getattr(img, "source", "") not in ("GENERATED", "VIEWER"))
-        return bool(img and (is_tiled(img) or (unpacked and ext_src)))
+        return bool(img and (img_forbidden(img) or (not getattr(img, "packed_file", None) and ext_src)))
 
     def collect_nts(roots):
         trees, seen_nt, queue = [], set(), [r for r in roots if r is not None]
@@ -213,14 +210,16 @@ def _audit_blend_l1(real_in, real_root):
 
     if getattr(bpy.data, "cache_files", ()):
         raise GateError("UNSAFE_BLEND_FEATURE", f"CacheFile forbidden: {len(bpy.data.cache_files)}")
-    if any(is_tiled(img) for img in bpy.data.images):
-        raise GateError("UNSAFE_BLEND_FEATURE", "TILED/UDIM image forbidden")
+    if any(img_forbidden(img) for img in bpy.data.images):
+        raise GateError("UNSAFE_BLEND_FEATURE", "Disallowed Image.source or UDIM forbidden")
     all_nts = collect_nts(
         getattr(idb, a, None) if a else (idb if isinstance(idb, bpy.types.NodeTree) else None)
         for idb in bpy.data.all_ids
         for a in ("", "node_tree", "compositing_node_group")
     )
     if real_root is not None:
+        if any(getattr(mc, "source", "") != "MOVIE" for mc in getattr(bpy.data, "movieclips", ())):
+            raise GateError("UNSAFE_BLEND_FEATURE", "MovieClip SEQUENCE or non-MOVIE source forbidden")
         for raw_p in bpy.utils.blend_paths(absolute=True, packed=False, local=False):
             if raw_p and raw_p != "<builtin>" and os.path.realpath(cand := resolve_fp(raw_p)) != real_in:
                 check_contained(cand, real_root, True, "blend external path", allow_dir=True)
@@ -234,8 +233,8 @@ def _audit_blend_l1(real_in, real_root):
             seen.add(key)
             if (rna := getattr(obj, "bl_rna", None)) is None or rna.identifier in SKIP_RNA_TYPES:
                 return
-            if isinstance(obj, bpy.types.Image) and is_tiled(obj):
-                raise GateError("UNSAFE_BLEND_FEATURE", f"TILED/UDIM image forbidden: {obj.name}")
+            if isinstance(obj, bpy.types.Image) and img_forbidden(obj):
+                raise GateError("UNSAFE_BLEND_FEATURE", f"Disallowed Image.source or UDIM: {obj.name}")
             if rna.identifier == "PointCache" and (
                 getattr(obj, "use_external", False) or getattr(obj, "use_disk_cache", False)
             ):
@@ -266,13 +265,11 @@ def _audit_blend_l1(real_in, real_root):
         if any(c.type == "TRANSFORM_CACHE" or getattr(c, "cache_file", None) is not None for c in obj.constraints):
             raise GateError("UNSAFE_BLEND_FEATURE", f"Disallowed cache constraint on {obj.name}")
         for mod in obj.modifiers:
-            if mod.type in SAFE_MODIFIERS:
-                continue
-            if mod.type in TEX_MODIFIERS and not any(
+            ok_tex = mod.type in TEX_MODIFIERS and not any(
                 tex_unsafe(getattr(mod, a, None)) for a in ("texture", "mask_texture")
-            ):
-                continue
-            raise GateError("UNSAFE_BLEND_FEATURE", f"Disallowed modifier {mod.type} on {obj.name}")
+            )
+            if mod.type not in SAFE_MODIFIERS and not ok_tex:
+                raise GateError("UNSAFE_BLEND_FEATURE", f"Disallowed modifier {mod.type} on {obj.name}")
     if any(
         fc.driver and fc.driver.type == "SCRIPTED"
         for idb in (*bpy.data.all_ids, *all_nts)

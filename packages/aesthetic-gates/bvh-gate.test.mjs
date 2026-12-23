@@ -762,6 +762,51 @@ bpy.ops.mesh.primitive_plane_add(size=10.0, location=(0, 0, 0))
 bpy.context.active_object.name = "FloorPlane"
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "flush_plane.blend"))
 
+from mathutils import Euler, Vector
+reset()
+rot = Euler((0.7, 0.5, 0.3), "XYZ")
+axis = rot.to_matrix() @ Vector((0.0, 0.0, 1.0))
+tc1 = add_cube("CubeA", (0, 0, 0))
+tc1.rotation_euler = rot
+tc2 = add_cube("CubeB", tuple(axis))
+tc2.rotation_euler = rot
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "tilted_flush_cubes.blend"))
+
+reset()
+sa = bpy.data.meshes.new("SheetA")
+sa.from_pydata([(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)], [], [(0, 1, 2, 3)])
+bpy.context.collection.objects.link(bpy.data.objects.new("SheetA", sa))
+sb = bpy.data.meshes.new("SheetB")
+sb.from_pydata([(-0.8, -0.8, 0), (0.8, -0.8, 0), (0.8, 0.8, 0), (-0.8, 0.8, 0)], [], [(0, 3, 2, 1)])
+bpy.context.collection.objects.link(bpy.data.objects.new("SheetB", sb))
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "open_sheets_opp_coplanar.blend"))
+
+reset()
+sa2 = bpy.data.meshes.new("SheetA")
+sa2.from_pydata([(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)], [], [(0, 1, 2, 3)])
+bpy.context.collection.objects.link(bpy.data.objects.new("SheetA", sa2))
+sb2 = bpy.data.meshes.new("SheetB")
+sb2.from_pydata(
+    [(-0.8, -0.8, 5e-7), (0.8, -0.8, 5e-7), (0.8, 0.8, 5e-7), (-0.8, 0.8, 5e-7)], [], [(0, 3, 2, 1)]
+)
+bpy.context.collection.objects.link(bpy.data.objects.new("SheetB", sb2))
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "open_sheets_opp_near_coplanar.blend"))
+
+reset()
+pa = bpy.data.meshes.new("TriA")
+pa.from_pydata([(-1, -1, 0), (1, -1, 0), (0, 1, 0)], [], [(0, 1, 2)])
+bpy.context.collection.objects.link(bpy.data.objects.new("TriA", pa))
+pb = bpy.data.meshes.new("TriB")
+pb.from_pydata([(-1, -1, -5e-7), (0, 1, 5e-7), (1, -1, -5e-7)], [], [(0, 1, 2)])
+bpy.context.collection.objects.link(bpy.data.objects.new("TriB", pb))
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "opp_winding_piercing_near_coplanar.blend"))
+
+reset()
+add_cube("CubeA", (0, 0, 0))
+inv_b = add_cube("CubeB", (0, 0, 0))
+inv_b.data.flip_normals()
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "coincident_cubes_inverted.blend"))
+
 reset(); add_cube("OuterCube", (0, 0, 0), size=2.0); add_cube("InnerCube", (0, 0, 0), size=0.4)
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "nested.blend"))
 
@@ -1037,6 +1082,50 @@ tmat2.use_nodes = True
 tmat2.node_tree.nodes.new("ShaderNodeTexImage").image = timg2
 ca.data.materials.append(tmat2)
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, "tiled_udim_partial_pack.blend"))
+
+# R3 P1-1: Image.source == "SEQUENCE" / "MOVIE" & MovieClip SEQUENCE symlink escape
+secret_white = os.path.join(ext_dir, "secret_white.png")
+shutil.copyfile(ext_tex, secret_white)
+seq1 = os.path.join(sbx, "seq_0001.png")
+seq2 = os.path.join(sbx, "seq_0002.png")
+shutil.copyfile(ext_tex, seq1)
+try:
+    os.symlink(secret_white, seq2)
+except OSError:
+    shutil.copyfile(secret_white, seq2)
+
+reset()
+ca = add_cube("CubeA", (0, 0, 0))
+add_cube("CubeB", (2.0, 0, 0))
+simg = bpy.data.images.load(seq1)
+simg.source = "SEQUENCE"
+smat = bpy.data.materials.new("SeqMat")
+smat.use_nodes = True
+snode = smat.node_tree.nodes.new("ShaderNodeTexImage")
+snode.image = simg
+snode.image_user.frame_duration = 2
+snode.image_user.frame_start = 1
+ca.data.materials.append(smat)
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, "img_seq_symlink.blend"))
+
+reset()
+ca = add_cube("CubeA", (0, 0, 0))
+add_cube("CubeB", (2.0, 0, 0))
+mimg = bpy.data.images.load(seq1)
+mimg.source = "MOVIE"
+mmat = bpy.data.materials.new("MovMat")
+mmat.use_nodes = True
+mmat.node_tree.nodes.new("ShaderNodeTexImage").image = mimg
+ca.data.materials.append(mmat)
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, "img_movie.blend"))
+
+reset()
+add_cube("CubeA", (0, 0, 0))
+add_cube("CubeB", (2.0, 0, 0))
+mc = bpy.data.movieclips.load(seq1)
+assert mc.source == "SEQUENCE", f"expected SEQUENCE, got {mc.source}"
+bpy.context.scene["clip_ref"] = mc
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, "movieclip_seq_symlink.blend"))
 `);
     const genArgs = [
       '--background', '--factory-startup', '--disable-autoexec',
@@ -1046,7 +1135,10 @@ bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, "tiled_udim_partial_pack.
     assert.equal(gen.status, 0, `fixture gen failed: ${gen.stderr}`);
 
     // Geometry positives & flush contact zero-false-positive
-    for (const fx of ['sep.blend', 'sep.obj', 'flush_cubes.blend', 'flush_plane.blend']) {
+    const flushPositives = [
+      'sep.blend', 'sep.obj', 'flush_cubes.blend', 'flush_plane.blend', 'tilted_flush_cubes.blend',
+    ];
+    for (const fx of flushPositives) {
       const r = runBvhInterpenetrationGate(path.join(dir, fx), { blenderBin: info.binary });
       assert.equal(r.ok, true, `${fx} should pass: ${JSON.stringify(r)}`);
       assert.equal(r.report.total_intersections, 0);
@@ -1086,7 +1178,15 @@ bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, "tiled_udim_partial_pack.
     assert.equal(commaRes.report.object_count, 2);
 
     const geomFixtures = [
-      'bar_pierce.blend', 'coincident_torus.blend', 'coincident_L.blend', 'diag_floor.blend', 'walls_cross.blend',
+      'bar_pierce.blend',
+      'coincident_torus.blend',
+      'coincident_L.blend',
+      'diag_floor.blend',
+      'walls_cross.blend',
+      'open_sheets_opp_coplanar.blend',
+      'open_sheets_opp_near_coplanar.blend',
+      'opp_winding_piercing_near_coplanar.blend',
+      'coincident_cubes_inverted.blend',
     ];
     for (const fx of geomFixtures) {
       const r = runBvhInterpenetrationGate(path.join(dir, fx), { blenderBin: info.binary });
@@ -1149,12 +1249,16 @@ bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, "tiled_udim_partial_pack.
       ['tex_nodes_local_img.blend', ['UNSAFE_BLEND_FEATURE']],
       ['tiled_udim_symlink.blend', ['UNSAFE_BLEND_FEATURE']],
       ['tiled_udim_partial_pack.blend', ['UNSAFE_BLEND_FEATURE']],
+      ['img_seq_symlink.blend', ['UNSAFE_BLEND_FEATURE', 'PATH_ESCAPE']],
+      ['img_movie.blend', ['UNSAFE_BLEND_FEATURE']],
+      ['movieclip_seq_symlink.blend', ['UNSAFE_BLEND_FEATURE', 'PATH_ESCAPE']],
     ];
     if (fs.existsSync(path.join(sbx, 'ext_font.blend'))) {
       blendAttacks.push(['ext_font.blend', ['PATH_ESCAPE']]);
     }
     for (const [fn, expected] of blendAttacks) {
-      const r = runBvhInterpenetrationGate(path.join(sbx, fn), { blenderBin: info.binary, allowedRoot: sbx });
+      const extra = fn === 'img_seq_symlink.blend' ? { frames: '1:2:1' } : {};
+      const r = runBvhInterpenetrationGate(path.join(sbx, fn), { blenderBin: info.binary, allowedRoot: sbx, ...extra });
       assert.equal(r.ok, false, `${fn} must fail: ${JSON.stringify(r)}`);
       assert.ok(expected.includes(r.code), `${fn} expected ${expected.join('|')}, got ${r.code}`);
       assert.equal(r.exitCode, 3);
@@ -1165,6 +1269,7 @@ bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, "tiled_udim_partial_pack.
       'mod_mesh_seq_cache.blend', 'embedded_mat_driver.blend', 'embedded_world_driver.blend',
       'tex_nodes_ext_img.blend', 'tex_nodes_local_img.blend',
       'tiled_udim_symlink.blend', 'tiled_udim_partial_pack.blend',
+      'img_seq_symlink.blend', 'img_movie.blend',
     ];
     for (const fn of stage2Unconditional) {
       const r = runBvhInterpenetrationGate(path.join(sbx, fn), { blenderBin: info.binary });
@@ -1277,6 +1382,8 @@ bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, "tiled_udim_partial_pack.
       ['tex_nodes_local_img.blend', ['UNSAFE_BLEND_FEATURE']],
       ['tiled_udim_symlink.blend', ['UNSAFE_BLEND_FEATURE']],
       ['tiled_udim_partial_pack.blend', ['UNSAFE_BLEND_FEATURE']],
+      ['img_seq_symlink.blend', ['UNSAFE_BLEND_FEATURE', 'PATH_ESCAPE']],
+      ['movieclip_seq_symlink.blend', ['UNSAFE_BLEND_FEATURE', 'PATH_ESCAPE']],
     ];
     if (canSymlink) directCases.push(['esc_mtllib_quoted_sym.obj', ['PATH_ESCAPE']]);
     for (const [fn, expected] of directCases) {
