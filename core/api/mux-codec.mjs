@@ -106,18 +106,22 @@ function mapFloatRgb(r, g, b, linear, displayReferred) {
 }
 
 export function packetToMuxBytes(packet, targetPixFmt) {
-  const count = packet.width * packet.height;
-  const linear = packet.colorSpace === 'linear-rec709';
+  if (!packet || typeof packet !== 'object') {
+    throw invalid('packet 必须是帧对象', '/packet', packet);
+  }
   if (packet.colorRef !== undefined && packet.colorRef !== 'scene' && packet.colorRef !== 'display') {
     throw invalid('colorRef 必须是 scene 或 display', '/colorRef', packet.colorRef);
   }
-  const displayReferred = packet.colorRef === 'display';
-  if (packet.format === 'rgba16f' || packet.format === 'gbrpf32le') {
-    assertFinitePixels(packet.format, packet.pixels, '/pixels');
+  if (packet.format !== 'rgba8' && packet.format !== 'rgba16f' && packet.format !== 'gbrpf32le') {
+    throw invalid(`不支持流式封装像素格式 ${packet.format}`, '/format', packet.format);
   }
+  assertFinitePixels(packet.format, packet.pixels, '/pixels', { width: packet.width, height: packet.height });
+  const count = packet.width * packet.height;
+  const linear = packet.colorSpace === 'linear-rec709';
+  const displayReferred = packet.colorRef === 'display';
   if (targetPixFmt === 'rgba') {
     if (packet.format === 'rgba8') {
-      const bytes = Buffer.from(packet.pixels.buffer, packet.pixels.byteOffset, packet.pixels.byteLength);
+      const bytes = Buffer.from(packet.pixels.buffer, packet.pixels.byteOffset, count * 4);
       if (!linear) return bytes;
       const encoded = Buffer.from(bytes);
       for (let i = 0; i < encoded.length; i += 4) {

@@ -12,13 +12,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { CoreError } from '../kernel/errors.mjs';
-import { validateFramePacket } from '../kernel/spi.mjs';
+import { assertFinitePixels, validateFramePacket } from '../kernel/spi.mjs';
 import { assertFramePacket, createFramePacket, float32ToFloat16, rgba16fFromFloat32 } from '../backends/frame-packet.mjs';
 import { createWebGpuRenderBackend } from '../backends/webgpu/backend.mjs';
 import { createBlenderBackend } from '../backends/blender.mjs';
 import { agxEval } from '../media/color/agx.mjs';
 import { packetToMuxBytes } from './mux-codec.mjs';
-import { compareFrameMetrics, exposure } from './media-inspect.mjs';
+import { compareFrameMetrics, exposure, normalizePixels } from './media-inspect.mjs';
 import { diff, inspect } from './verbs.mjs';
 
 const isNonFiniteError = (err) => err instanceof CoreError && err.code === 'VERIFY_PIXEL_NON_FINITE';
@@ -410,6 +410,107 @@ test('E-P0-3 CODEX-R1: display-encoded sRGB 经 WebGPU rgba16f → packetToMuxBy
       stats.pos_cases++;
     }
   }
+});
+
+test('E-P0-3 R2-P1-1: 错位 TypedArray/Buffer 视图与截断短缓冲全链路 Fail-Closed（绝不静默放行 NaN/±Inf 或归零）', async () => {
+  const isCoreError = (err) => err instanceof CoreError;
+
+  // 1) assertFinitePixels 错位视图与 Buffer 绕过必须全部抛 CoreError Fail-Closed
+  const f32Nan = new Float32Array([Number.NaN, 0, 0, 1]);
+  assert.throws(() => assertFinitePixels('rgba16f', f32Nan), isCoreError);
+  stats.neg_cases++;
+
+  for (const hBits of [0x7e00, 0x7c00, 0xfc00]) {
+    const rawHalfBuf = Buffer.from(new Uint16Array([hBits, 0, 0, 0x3c00]).buffer);
+    assert.throws(() => assertFinitePixels('rgba16f', rawHalfBuf), isCoreError);
+    stats.neg_cases++;
+    assert.throws(() => assertFinitePixels('rgba16f', new Uint8Array(rawHalfBuf)), isCoreError);
+    stats.neg_cases++;
+  }
+  for (const badF32 of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    const rawF32Buf = Buffer.from(new Float32Array([badF32, 0, 0, 1]).buffer);
+    assert.throws(() => assertFinitePixels('gbrpf32le', rawF32Buf), isCoreError);
+    stats.neg_cases++;
+    assert.throws(() => assertFinitePixels('rgba32f', rawF32Buf), isCoreError);
+    stats.neg_cases++;
+  }
+  // Uint16Array 传 gbrpf32le / rgba32f / rgba8、同字节宽错位视图（Int16Array / Uint32Array / Int8Array）、DataView、null、非 TypedArray、未知格式全拒收
+  assert.throws(() => assertFinitePixels('gbrpf32le', new Uint16Array(3)), isCoreError);
+  assert.throws(() => assertFinitePixels('rgba32f', new Uint16Array(4)), isCoreError);
+  assert.throws(() => assertFinitePixels('rgba8', new Uint16Array(4)), isCoreError);
+  assert.throws(() => assertFinitePixels('rgba16f', new Int16Array([0x0000, 0, 0, 0x3c00])), isCoreError);
+  assert.throws(() => assertFinitePixels('gbrpf32le', new Uint32Array([0x7fc00000, 0, 0])), isCoreError);
+  assert.throws(() => assertFinitePixels('rgba32f', new Int32Array([0x7fc00000, 0, 0, 0x3f800000])), isCoreError);
+  assert.throws(() => assertFinitePixels('rgba8', new Int8Array(4)), isCoreError);
+  assert.throws(() => assertFinitePixels('rgba16f', new DataView(new ArrayBuffer(8))), isCoreError);
+  assert.throws(() => assertFinitePixels('rgba16f', null), isCoreError);
+  assert.throws(() => assertFinitePixels('rgba16f', [0, 0, 0, 0x3c00]), isCoreError);
+  assert.throws(() => assertFinitePixels('unknown_fmt', new Uint8Array(4)), isCoreError);
+  stats.neg_cases += 11;
+
+  // detached ArrayBuffer 必须 Fail-Closed
+  const detAb = new ArrayBuffer(8);
+  const detView = new Uint16Array(detAb);
+  structuredClone(detAb, { transfer: [detAb] });
+  assert.throws(() => assertFinitePixels('rgba16f', detView, '/pixels', { width: 1, height: 1 }), isCoreError);
+  stats.neg_cases++;
+
+  // 最小长度强校：2x2 需要 16 个 rgba16f / 12 个 gbrpf32le / 16 个 rgba8 / 16 个 rgba32f
+  assert.throws(() => assertFinitePixels('rgba16f', new Uint16Array(4), '/pixels', { width: 2, height: 2 }), isCoreError);
+  assert.throws(() => assertFinitePixels('gbrpf32le', new Float32Array(3), '/pixels', { width: 2, height: 2 }), isCoreError);
+  assert.throws(() => assertFinitePixels('rgba32f', new Float32Array(4), '/pixels', { width: 2, height: 2 }), isCoreError);
+  assert.throws(() => assertFinitePixels('rgba8', new Uint8Array(4), '/pixels', { width: 2, height: 2 }), isCoreError);
+  stats.neg_cases += 4;
+
+  // 2) media-inspect（normalizePixels / exposure / compareFrameMetrics / inspect）错位视图与截断短缓冲全拒收
+  const wrongViewFrames = [
+    { frame: 0, width: 1, height: 1, colorSpace: 'linear-rec709', format: 'rgba16f', pixels: f32Nan },
+    { frame: 0, width: 1, height: 1, colorSpace: 'linear-rec709', format: 'rgba16f', pixels: Buffer.from(new Uint16Array([0x7e00, 0, 0, 0x3c00]).buffer) },
+    { frame: 0, width: 1, height: 1, colorSpace: 'linear-rec709', format: 'gbrpf32le', pixels: Buffer.from(new Float32Array([Number.NaN, 0, 0]).buffer) },
+    { frame: 0, width: 1, height: 1, colorSpace: 'linear-rec709', format: 'gbrpf32le', pixels: new Uint16Array(3) },
+  ];
+  const validHalf1 = mkHalfPacket([0, 0, 0, 0x3c00]);
+  for (const badFrame of wrongViewFrames) {
+    assert.throws(() => normalizePixels(badFrame), isCoreError);
+    assert.throws(() => exposure(badFrame), isCoreError);
+    assert.throws(() => compareFrameMetrics(badFrame, validHalf1), isCoreError);
+    await assert.rejects(() => inspect({ frames: [badFrame] }), isCoreError);
+    stats.neg_cases += 4;
+  }
+
+  // 3) 截断短缓冲（< width * height * channels）全链路 Fail-Closed
+  const truncatedFrames = [
+    { frame: 0, width: 2, height: 2, colorSpace: 'linear-rec709', format: 'rgba16f', pixels: new Uint16Array(4) },
+    { frame: 0, width: 2, height: 2, colorSpace: 'linear-rec709', format: 'rgba16f', pixels: new Uint16Array([0x7e00, 0, 0, 0x3c00]) },
+    { frame: 0, width: 2, height: 2, colorSpace: 'linear-rec709', format: 'gbrpf32le', pixels: new Float32Array(3) },
+    { frame: 0, width: 2, height: 2, colorSpace: 'srgb', format: 'rgba8', pixels: new Uint8Array(4) },
+  ];
+  const validHalf2x2 = mkHalfPacket(new Uint16Array(16), { width: 2, height: 2 });
+  for (const shortPkt of truncatedFrames) {
+    assert.throws(() => validateFramePacket(shortPkt), isCoreError);
+    assert.throws(() => assertFramePacket(shortPkt), (err) => err.code === 'contract.bad-frame-packet' || err instanceof CoreError);
+    assert.throws(() => exposure(shortPkt), isCoreError);
+    assert.throws(() => compareFrameMetrics(shortPkt, validHalf2x2), isCoreError);
+    await assert.rejects(() => inspect({ frames: [shortPkt] }), isCoreError);
+    assert.throws(() => packetToMuxBytes(shortPkt, 'rgba'), isCoreError);
+    assert.throws(() => packetToMuxBytes(shortPkt, 'gbrpf32le'), isCoreError);
+    stats.neg_cases += 7;
+  }
+
+  // 4) packetToMuxBytes 错位视图（Buffer / Float32Array 传 rgba16f、Buffer / Uint16Array 传 gbrpf32le）必须抛 CoreError
+  for (const badFrame of wrongViewFrames) {
+    assert.throws(() => packetToMuxBytes(badFrame, 'rgba'), isCoreError);
+    assert.throws(() => packetToMuxBytes(badFrame, 'gbrpf32le'), isCoreError);
+    stats.neg_cases += 2;
+  }
+
+  // 5) 正常合法的 rgba8 / rgba16f / gbrpf32le / rgba32f 正测零回归
+  assert.ok(assertFinitePixels('rgba8', new Uint8Array(16), '/pixels', { width: 2, height: 2 }));
+  assert.ok(assertFinitePixels('rgba8', new Uint8ClampedArray(16), '/pixels', { width: 2, height: 2 }));
+  assert.ok(assertFinitePixels('rgba16f', new Uint16Array(16).fill(0x3c00), '/pixels', { width: 2, height: 2 }));
+  assert.ok(assertFinitePixels('gbrpf32le', new Float32Array(12).fill(0.5), '/pixels', { width: 2, height: 2 }));
+  assert.ok(assertFinitePixels('rgba32f', new Float32Array(16).fill(1.25), '/pixels', { width: 2, height: 2 }));
+  stats.pos_cases += 5;
 });
 
 test('E-P0-3 POS-2: 正常有限边界值与黑帧对比零回归，输出真实样本分母', () => {

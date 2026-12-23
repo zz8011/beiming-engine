@@ -174,8 +174,78 @@ export function assertFinitePixelValue(value, path = '/pixels') {
   return value;
 }
 
-export function assertFinitePixels(format, pixels, path = '/pixels') {
-  if (format === 'rgba16f' || pixels instanceof Uint16Array) {
+const PIXEL_FORMAT_SPEC = Object.freeze({
+  rgba8: Object.freeze({ channels: 4, bytesPerElement: 1, check: value => value instanceof Uint8Array || value instanceof Uint8ClampedArray, label: 'Uint8Array 或 Uint8ClampedArray' }),
+  rgba16f: Object.freeze({ channels: 4, bytesPerElement: 2, check: value => value instanceof Uint16Array, label: 'Uint16Array' }),
+  gbrpf32le: Object.freeze({ channels: 3, bytesPerElement: 4, check: value => value instanceof Float32Array, label: 'Float32Array' }),
+  rgba32f: Object.freeze({ channels: 4, bytesPerElement: 4, check: value => value instanceof Float32Array, label: 'Float32Array' }),
+});
+
+export function assertFinitePixels(format, pixels, pathOrOpts = '/pixels', maybeOpts = undefined) {
+  const path = typeof pathOrOpts === 'string' ? pathOrOpts : '/pixels';
+  const opts = typeof pathOrOpts === 'string' ? maybeOpts : pathOrOpts;
+  if (typeof format !== 'string' || !Object.hasOwn(PIXEL_FORMAT_SPEC, format)) {
+    throw new CoreError({
+      code: 'INVALID_VALUE',
+      path: '/format',
+      received: format,
+      expected: 'rgba8、rgba16f、gbrpf32le 或 rgba32f',
+    });
+  }
+  const spec = PIXEL_FORMAT_SPEC[format];
+  if (!pixels || !ArrayBuffer.isView(pixels) || !spec.check(pixels)) {
+    throw new CoreError({
+      code: 'INVALID_VALUE',
+      path,
+      received: pixels?.constructor?.name ?? String(pixels),
+      expected: `与 ${format} 匹配的 ${spec.label}`,
+      message: `${path} 视图类型与格式 ${format} 不匹配（期望 ${spec.label}，收到 ${pixels?.constructor?.name ?? String(pixels)}）`,
+    });
+  }
+  if (pixels.buffer?.detached === true) {
+    throw new CoreError({
+      code: 'INVALID_VALUE',
+      path,
+      received: 'detached ArrayBuffer',
+      expected: '未分离的像素缓冲区',
+    });
+  }
+  if (pixels.byteOffset % spec.bytesPerElement !== 0 || pixels.byteLength !== pixels.length * spec.bytesPerElement) {
+    throw new CoreError({
+      code: 'INVALID_VALUE',
+      path,
+      received: { byteOffset: pixels.byteOffset, byteLength: pixels.byteLength },
+      expected: `按 ${spec.bytesPerElement} 字节对齐的 ${spec.label}`,
+    });
+  }
+  if (opts && (opts.width !== undefined || opts.height !== undefined)) {
+    requireValue(positive(opts.width), '/width', opts.width, '正整数像素', 'INVALID_VALUE');
+    requireValue(positive(opts.height), '/height', opts.height, '正整数像素', 'INVALID_VALUE');
+    const minElements = opts.width * opts.height * spec.channels;
+    const minBytes = minElements * spec.bytesPerElement;
+    if (pixels.length < minElements || pixels.byteLength < minBytes) {
+      throw new CoreError({
+        code: 'INVALID_VALUE',
+        path,
+        received: pixels.length,
+        expected: `长度至少为 ${minElements}（${minBytes} 字节）的 ${spec.label}`,
+        message: `${path} 像素缓冲区被截断：需要至少 ${minElements} 个元素（${minBytes} 字节），实际 ${pixels.length}（${pixels.byteLength} 字节）`,
+      });
+    }
+  }
+  if (opts?.minLength !== undefined) {
+    requireValue(nonnegative(opts.minLength), `${path}/minLength`, opts.minLength, '非负整数最小长度', 'INVALID_VALUE');
+    const minBytes = opts.minLength * spec.bytesPerElement;
+    if (pixels.length < opts.minLength || pixels.byteLength < minBytes) {
+      throw new CoreError({
+        code: 'INVALID_VALUE',
+        path,
+        received: pixels.length,
+        expected: `长度至少为 ${opts.minLength}（${minBytes} 字节）的 ${spec.label}`,
+      });
+    }
+  }
+  if (format === 'rgba16f') {
     for (let i = 0; i < pixels.length; i++) {
       const h = pixels[i];
       if ((h & 0x7c00) === 0x7c00) {
@@ -192,7 +262,7 @@ export function assertFinitePixels(format, pixels, path = '/pixels') {
     }
     return pixels;
   }
-  if (format === 'gbrpf32le' || format === 'rgba32f' || pixels instanceof Float32Array || pixels instanceof Float64Array) {
+  if (format === 'gbrpf32le' || format === 'rgba32f') {
     for (let i = 0; i < pixels.length; i++) {
       const v = pixels[i];
       if (!Number.isFinite(v)) {
@@ -222,7 +292,7 @@ export function validateFramePacket(packet) {
   const channels = packet.format === 'gbrpf32le' ? 3 : 4;
   requireValue(packet.pixels instanceof formats[packet.format] && packet.pixels.length === channels * packet.width * packet.height,
     '/pixels', packet.pixels?.length, '与帧尺寸、格式匹配的像素缓冲区');
-  assertFinitePixels(packet.format, packet.pixels, '/pixels');
+  assertFinitePixels(packet.format, packet.pixels, '/pixels', { width: packet.width, height: packet.height });
   if (packet.aux !== undefined) {
     requireValue(packet.aux instanceof Map, '/aux', packet.aux, 'AOV Map');
     const pixels = packet.width * packet.height;

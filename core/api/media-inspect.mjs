@@ -19,35 +19,47 @@ export function float16ToFloat32(bits) {
   return sign * (1 + frac / 1024) * 2 ** (exp - 15);
 }
 
-/** 把 TypedArray / JSON Array / base64 解为可读取的对应像素视图。 */
+/** 把 TypedArray / JSON Array / base64 解为严格匹配格式的对应像素视图并强校视图类型、对齐、最小长度与有限性。 */
 export function normalizePixels(frame) {
   if (!frame) return null;
+  const format = frame.format ?? 'rgba8';
   const raw = frame.pixels;
-  if (ArrayBuffer.isView(raw)) return raw;
-  if (typeof frame.pixelsBase64 === 'string') {
+  let view;
+  if (raw !== undefined && raw !== null) {
+    if (ArrayBuffer.isView(raw)) {
+      view = raw;
+    } else if (Array.isArray(raw)) {
+      if (format === 'rgba16f') view = Uint16Array.from(raw);
+      else if (format === 'gbrpf32le' || format === 'rgba32f') view = Float32Array.from(raw);
+      else if (format === 'rgba8') view = Uint8Array.from(raw);
+      else throw invalid(`不支持的像素格式 ${format}`, '/format', format);
+    } else {
+      throw invalid('pixels 必须是匹配格式的 TypedArray 或数组', '/pixels', typeof raw);
+    }
+  } else if (typeof frame.pixelsBase64 === 'string') {
     const buf = Buffer.from(frame.pixelsBase64, 'base64');
-    if (frame.format === 'rgba16f') {
-      const byteLen = Math.floor(buf.byteLength / 2) * 2;
-      const ab = new ArrayBuffer(byteLen);
-      new Uint8Array(ab).set(buf.subarray(0, byteLen));
-      return new Uint16Array(ab);
+    if (format === 'rgba16f') {
+      if (buf.byteLength % 2 !== 0) throw invalid('rgba16f base64 字节长度必须是 2 的整数倍', '/pixelsBase64', buf.byteLength);
+      const ab = new ArrayBuffer(buf.byteLength);
+      new Uint8Array(ab).set(buf);
+      view = new Uint16Array(ab);
+    } else if (format === 'gbrpf32le' || format === 'rgba32f') {
+      if (buf.byteLength % 4 !== 0) throw invalid(`${format} base64 字节长度必须是 4 的整数倍`, '/pixelsBase64', buf.byteLength);
+      const ab = new ArrayBuffer(buf.byteLength);
+      new Uint8Array(ab).set(buf);
+      view = new Float32Array(ab);
+    } else if (format === 'rgba8') {
+      const out = new Uint8Array(buf.byteLength);
+      out.set(buf);
+      view = out;
+    } else {
+      throw invalid(`不支持的像素格式 ${format}`, '/format', format);
     }
-    if (frame.format === 'gbrpf32le') {
-      const byteLen = Math.floor(buf.byteLength / 4) * 4;
-      const ab = new ArrayBuffer(byteLen);
-      new Uint8Array(ab).set(buf.subarray(0, byteLen));
-      return new Float32Array(ab);
-    }
-    const out = new Uint8Array(buf.byteLength);
-    out.set(buf);
-    return out;
+  } else {
+    return null;
   }
-  if (Array.isArray(raw)) {
-    if (frame.format === 'rgba16f') return Uint16Array.from(raw);
-    if (frame.format === 'gbrpf32le') return Float32Array.from(raw);
-    return Uint8Array.from(raw);
-  }
-  return null;
+  const hasDims = frame.width !== undefined || frame.height !== undefined;
+  return assertFinitePixels(format, view, '/pixels', hasDims ? { width: frame.width, height: frame.height } : undefined);
 }
 
 export function pixelHash(frame) {
@@ -57,15 +69,15 @@ export function pixelHash(frame) {
   return hashBytes(Buffer.from(view.buffer, view.byteOffset, view.byteLength));
 }
 
-/** 将任意支持格式像素解码为归一化 RGBA Float64 平面（r, g, b, a 各长 count）；浮点非有限值 Fail-Closed。 */
+/** 将任意支持格式像素解码为归一化 RGBA Float64 平面（r, g, b, a 各长 count）；错位视图、截断短缓冲与非有限值全部 Fail-Closed。 */
 function decodeFrameRgba(frame) {
   const view = normalizePixels(frame);
   if (!view) return null;
-  const width = frame.width, height = frame.height, count = width * height;
   const format = frame.format ?? 'rgba8';
+  assertFinitePixels(format, view, '/pixels', { width: frame.width, height: frame.height });
+  const width = frame.width, height = frame.height, count = width * height;
   const r = new Float64Array(count), g = new Float64Array(count), b = new Float64Array(count), a = new Float64Array(count);
   if (format === 'rgba8') {
-    if (view.length < count * 4) return null;
     for (let i = 0; i < count; i++) {
       const o = i * 4;
       r[i] = view[o] / 255;
@@ -74,8 +86,6 @@ function decodeFrameRgba(frame) {
       a[i] = view[o + 3] / 255;
     }
   } else if (format === 'rgba16f') {
-    if (view.length < count * 4) return null;
-    assertFinitePixels('rgba16f', view.subarray(0, count * 4), '/pixels');
     for (let i = 0; i < count; i++) {
       const o = i * 4;
       r[i] = float16ToFloat32(view[o]);
@@ -84,14 +94,20 @@ function decodeFrameRgba(frame) {
       a[i] = float16ToFloat32(view[o + 3]);
     }
   } else if (format === 'gbrpf32le') {
-    if (view.length < count * 3) return null;
-    assertFinitePixels('gbrpf32le', view.subarray(0, count * 3), '/pixels');
     const planeB = count, planeR = count * 2;
     for (let i = 0; i < count; i++) {
       g[i] = view[i];
       b[i] = view[planeB + i];
       r[i] = view[planeR + i];
       a[i] = 1;
+    }
+  } else if (format === 'rgba32f') {
+    for (let i = 0; i < count; i++) {
+      const o = i * 4;
+      r[i] = view[o];
+      g[i] = view[o + 1];
+      b[i] = view[o + 2];
+      a[i] = view[o + 3];
     }
   } else {
     throw invalid(`不支持的像素格式 ${format}`, '/format', format);
@@ -276,10 +292,8 @@ export function videoInfo(frames, plan) {
   const hashes = list.map((frame) => pixelHash(frame));
   const blackFrames = list.filter((frame) => {
     const view = normalizePixels(frame);
-    if (view && (frame?.format === 'rgba16f' || frame?.format === 'gbrpf32le')) {
-      const count = Number.isInteger(frame.width) && Number.isInteger(frame.height) ? frame.width * frame.height : 0;
-      const expected = count * (frame.format === 'gbrpf32le' ? 3 : 4);
-      if (expected > 0 && view.length >= expected) assertFinitePixels(frame.format, view.subarray(0, expected), '/pixels');
+    if (view) {
+      assertFinitePixels(frame?.format ?? 'rgba8', view, '/pixels', { width: frame?.width, height: frame?.height });
     }
     const exp = frame?.meta?.exposure ?? (view ? exposure(frame) : null);
     return Boolean(exp?.isBlack);
