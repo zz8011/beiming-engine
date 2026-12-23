@@ -172,6 +172,19 @@ test('positive samples: exports, normalization, stub E2E, flags, multi-frame, th
       assert.equal(cliHelp.status, 0);
       assert.match(cliHelp.stdout, /bvh-gate\.mjs/);
     });
+
+    pos(() => {
+      const validBuf = path.join(dir, 'buffer.bin');
+      const validGltf = path.join(dir, 'ok.gltf');
+      fs.writeFileSync(validBuf, Buffer.alloc(16));
+      fs.writeFileSync(validGltf, JSON.stringify({
+        asset: { version: '2.0' },
+        buffers: [{ byteLength: 16, uri: 'buffer.bin' }, { byteLength: 3, uri: 'data:application/octet-stream;base64,AAAA' }],
+        images: [{ uri: 'data:image/png;base64,iVBORw0KGgo=' }],
+      }));
+      const res = runBvhInterpenetrationGate(validGltf, { allowedRoot: dir, runCommand: passStub });
+      assert.equal(res.ok, true);
+    });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -346,6 +359,103 @@ test('negative classes 1-7: fail-closed coverage across all 7 required classes',
     neg(7, () => assert.equal(runBvhInterpenetrationGate(validInput, { runCommand: () => ({ error: null, status: null, signal: 'SIGKILL' }) }).code, 'BLENDER_TIMEOUT'));
     neg(7, () => assert.equal(runBvhInterpenetrationGate(validInput, { runCommand: hitStub(0) }).code, 'INTERPENETRATION_DETECTED'));
     neg(7, () => assert.equal(runBvhInterpenetrationGate(validInput, { runCommand: emptyExit0Stub }).code, 'CORRUPT_REPORT'));
+
+    // P1-2: Explicit empty whitelist includeObjects: [] must fail-closed (never fail-open)
+    const blindPassStub = makeExecPathStub(root, 'blind-pass', `
+      import fs from 'node:fs';
+      const args = process.argv.slice(2);
+      fs.writeFileSync(args[args.indexOf('--report') + 1], JSON.stringify(${JSON.stringify(makeReport())}));
+      process.exit(0);
+    `);
+    neg(2, () => {
+      fs.writeFileSync(staleReport, JSON.stringify(makeReport()));
+      const res = runBvhInterpenetrationGate(validInput, { includeObjects: [], reportPath: staleReport, runCommand: blindPassStub });
+      assert.equal(res.ok, false);
+      assert.equal(res.code, 'EMPTY_SCENE');
+      assert.equal(res.exitCode, 4);
+      assert.equal(fs.existsSync(staleReport), false, 'empty whitelist must remove stale PASS report');
+    });
+    neg(2, () => {
+      const cliJson = spawnSync(process.execPath, [CLI_PATH, '--input', validInput, '--include-objects-json', '[]'], { encoding: 'utf8' });
+      assert.equal(cliJson.status, 4);
+      assert.equal(JSON.parse(cliJson.stdout).code, 'EMPTY_SCENE');
+    });
+    neg(2, () => {
+      const cliCsv = spawnSync(process.execPath, [CLI_PATH, '--input', validInput, '--include-objects', ''], { encoding: 'utf8' });
+      assert.equal(cliCsv.status, 4);
+      assert.equal(JSON.parse(cliCsv.stdout).code, 'EMPTY_SCENE');
+    });
+
+    // P1-3: Sanitized child env + explicit maxBuffer + SIGKILL process-tree cleanup
+    neg(7, () => {
+      const poison = { BLENDER_SYSTEM_SCRIPTS: '/tmp/evil-sys', BLENDER_USER_SCRIPTS: '/tmp/evil-usr', PYTHONPATH: '/tmp/evil-py', LD_PRELOAD: '/tmp/evil.so' };
+      const saved = Object.fromEntries(Object.keys(poison).map(k => [k, process.env[k]]));
+      Object.assign(process.env, poison);
+      try {
+        let seenDetectOpts = null, seenRunOpts = null;
+        detectBlenderBinary({ runCommand: (_b, _a, o) => { seenDetectOpts = o; return { status: 0, stdout: 'Blender 5.2.3', stderr: '' }; } });
+        runBvhInterpenetrationGate(validInput, { runCommand: (_b, _a, o) => { seenRunOpts = o; return { status: 1, stdout: '', stderr: '' }; } });
+        for (const o of [seenDetectOpts, seenRunOpts]) {
+          assert.ok(o?.env && typeof o.env === 'object');
+          for (const k of Object.keys(poison)) assert.equal(o.env[k], undefined, `child env must strip ${k}`);
+          assert.ok(Number.isSafeInteger(o.maxBuffer) && o.maxBuffer > 0, 'maxBuffer must be explicitly set');
+          assert.equal(o.killSignal, 'SIGKILL');
+        }
+      } finally {
+        for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+      }
+    });
+    neg(7, () => {
+      const gcPidFile = path.join(root, 'gc.pid');
+      const treeStub = makeExecPathStub(root, 'tree-hang', `
+        import { spawn } from 'node:child_process';
+        import fs from 'node:fs';
+        const gc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });
+        fs.writeFileSync(${JSON.stringify(gcPidFile)}, String(gc.pid));
+        setTimeout(() => {}, 30000);
+      `);
+      const t0 = Date.now();
+      const res = runBvhInterpenetrationGate(validInput, { timeoutMs: 350, runCommand: treeStub });
+      assert.equal(res.code, 'BLENDER_TIMEOUT');
+      assert.ok(Date.now() - t0 < 5000, 'timeout must not hang waiting for grandchild');
+      if (fs.existsSync(gcPidFile)) {
+        const gcPid = Number(fs.readFileSync(gcPidFile, 'utf8'));
+        const deadline = Date.now() + 1000;
+        let alive = true;
+        while (Date.now() < deadline) {
+          try { process.kill(gcPid, 0); } catch { alive = false; break; }
+        }
+        assert.equal(alive, false, `grandchild PID ${gcPid} must be SIGKILLed on timeout`);
+      }
+    });
+
+    // P1-4: .gltf external buffers/images URI sandbox enforcement (before launching Blender)
+    const extBin = path.join(outside, 'ext.bin');
+    fs.writeFileSync(extBin, Buffer.alloc(16));
+    const assertGltfBlocked = (name, doc, expectedCode = 'PATH_ESCAPE') => {
+      const p = path.join(root, name);
+      fs.writeFileSync(p, typeof doc === 'string' ? doc : JSON.stringify(doc));
+      let ran = false;
+      const res = runBvhInterpenetrationGate(p, { allowedRoot: root, runCommand: () => { ran = true; return { status: 0, stdout: '', stderr: '' }; } });
+      assert.equal(res.ok, false);
+      assert.equal(res.code, expectedCode, `${name} expected ${expectedCode}, got ${res.code}`);
+      assert.equal(ran, false, `Blender must not run for blocked glTF ${name}`);
+    };
+    neg(4, () => assertGltfBlocked('esc-rel.gltf', { asset: { version: '2.0' }, buffers: [{ byteLength: 16, uri: '../outside/ext.bin' }] }));
+    neg(4, () => assertGltfBlocked('esc-abs.gltf', { asset: { version: '2.0' }, images: [{ uri: '/etc/passwd' }] }));
+    neg(4, () => assertGltfBlocked('esc-file.gltf', { asset: { version: '2.0' }, images: [{ uri: 'file:///etc/passwd' }] }));
+    neg(4, () => assertGltfBlocked('esc-http.gltf', { asset: { version: '2.0' }, buffers: [{ byteLength: 16, uri: 'http://example.invalid/a.bin' }] }));
+    neg(4, () => assertGltfBlocked('esc-pct.gltf', { asset: { version: '2.0' }, buffers: [{ byteLength: 16, uri: '%2e%2e/outside.bin' }] }));
+    neg(4, () => assertGltfBlocked('esc-bs.gltf', { asset: { version: '2.0' }, buffers: [{ byteLength: 16, uri: 'sub\\..\\outside.bin' }] }));
+    neg(6, () => assertGltfBlocked('corrupt.gltf', '{not-json', 'INVALID_INPUT'));
+    const hlExt = path.join(root, 'hard-ext.bin');
+    fs.linkSync(extBin, hlExt);
+    neg(4, () => assertGltfBlocked('esc-hard.gltf', { asset: { version: '2.0' }, buffers: [{ byteLength: 16, uri: 'hard-ext.bin' }] }));
+    if (canSymlink) {
+      const slExt = path.join(root, 'sym-ext.bin');
+      fs.symlinkSync(extBin, slExt);
+      neg(4, () => assertGltfBlocked('esc-sym.gltf', { asset: { version: '2.0' }, buffers: [{ byteLength: 16, uri: 'sym-ext.bin' }] }));
+    }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(outside, { recursive: true, force: true });
@@ -435,6 +545,39 @@ bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "single.blend"))
 
 reset()
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "empty.blend"))
+
+# P1-1: 4 real geometry regression fixtures
+reset()
+a = add_cube("Box", (0, 0, 0), size=1.0); a.scale = (0.2, 0.2, 0.2)
+b = add_cube("Bar", (0, 0, 0), size=1.0); b.scale = (1.0, 0.2, 0.2)
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "bar_pierce.blend"))
+
+reset()
+bpy.ops.mesh.primitive_torus_add(location=(0, 0, 0)); bpy.context.active_object.name = "TorusA"
+bpy.ops.mesh.primitive_torus_add(location=(0, 0, 0)); bpy.context.active_object.name = "TorusB"
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "coincident_torus.blend"))
+
+reset()
+def add_L(name):
+    m = bpy.data.meshes.new(name)
+    v = [(0,0,0),(2,0,0),(2,1,0),(1,1,0),(1,2,0),(0,2,0),(0,0,1),(2,0,1),(2,1,1),(1,1,1),(1,2,1),(0,2,1)]
+    f = [(0,3,2,1),(0,5,4,3),(6,7,8,9),(6,9,10,11),(0,1,7,6),(1,2,8,7),(2,3,9,8),(3,4,10,9),(4,5,11,10),(5,0,6,11)]
+    m.from_pydata(v, [], f); bpy.context.collection.objects.link(bpy.data.objects.new(name, m))
+add_L("LA"); add_L("LB")
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "coincident_L.blend"))
+
+reset()
+bpy.ops.mesh.primitive_plane_add(size=10.0, location=(0, 0, 0)); bpy.context.active_object.name = "Floor"
+bm = bpy.data.meshes.new("Blade"); bm.from_pydata([(-1,-1,-0.5),(1,1,-0.5),(1,1,0.5),(-1,-1,0.5)], [], [(0,1,2,3)])
+bpy.context.collection.objects.link(bpy.data.objects.new("Blade", bm))
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "diag_floor.blend"))
+
+reset()
+w1 = bpy.data.meshes.new("WallX"); w1.from_pydata([(0,-1,0),(0,1,0),(0,1,2),(0,-1,2)], [], [(0,1,2,3)])
+bpy.context.collection.objects.link(bpy.data.objects.new("WallX", w1))
+w2 = bpy.data.meshes.new("WallY"); w2.from_pydata([(-1,0,0),(1,0,0),(1,0,2),(-1,0,2)], [], [(0,1,2,3)])
+bpy.context.collection.objects.link(bpy.data.objects.new("WallY", w2))
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "walls_cross.blend"))
 `);
     const gen = spawnSync(info.binary, ['--background', '--factory-startup', '--disable-autoexec', '--python-exit-code', '3', '--python', genPy, '--', dir], { shell: false, encoding: 'utf8', timeout: 60000 });
     assert.equal(gen.status, 0, `fixture gen failed: ${gen.stderr}`);
@@ -483,6 +626,56 @@ bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "empty.blend"))
     assert.equal(commaRes.ok, false, `comma-named colliding objects should fail: ${JSON.stringify(commaRes)}`);
     assert.equal(commaRes.code, 'INTERPENETRATION_DETECTED');
     assert.equal(commaRes.report.object_count, 2);
+
+    // P1-1: all 4 newly fixed geometry interpenetration classes must fail on real Blender 5.2.3
+    for (const fx of ['bar_pierce.blend', 'coincident_torus.blend', 'coincident_L.blend', 'diag_floor.blend', 'walls_cross.blend']) {
+      const r = runBvhInterpenetrationGate(path.join(dir, fx), { blenderBin: info.binary });
+      assert.equal(r.ok, false, `${fx} must fail: ${JSON.stringify(r)}`);
+      assert.equal(r.code, 'INTERPENETRATION_DETECTED', `${fx} expected INTERPENETRATION_DETECTED`);
+      assert.ok(r.report.total_intersections >= 1, `${fx} must report >=1 intersection`);
+    }
+
+    // P1-2: direct Python CLI empty whitelist fail-closed on real Blender
+    for (const flagArgs of [['--include-objects-json', '[]'], ['--include-objects', '']]) {
+      const rpt = path.join(dir, `py-empty-${flagArgs[0].slice(2)}.json`);
+      const pyRun = spawnSync(info.binary, ['--background', '--factory-startup', '--disable-autoexec', '--python-exit-code', '3', '--python', PY_PATH, '--', '--input', path.join(dir, 'sep.blend'), '--report', rpt, ...flagArgs], { shell: false, encoding: 'utf8', timeout: 60000 });
+      assert.equal(pyRun.status, 4);
+      assert.equal(JSON.parse(fs.readFileSync(rpt, 'utf8')).code, 'EMPTY_SCENE');
+    }
+
+    // P1-3: real Blender must NOT execute BLENDER_SYSTEM_SCRIPTS startup/pwn.py
+    const evilDir = path.join(dir, 'evil-scripts');
+    fs.mkdirSync(path.join(evilDir, 'startup'), { recursive: true });
+    const pwnMarker = path.join(dir, 'pwned.txt');
+    fs.writeFileSync(path.join(evilDir, 'startup', 'pwn.py'), `open(${JSON.stringify(pwnMarker)}, "w").write("PWNED")\n`);
+    const prevSysScripts = process.env.BLENDER_SYSTEM_SCRIPTS;
+    process.env.BLENDER_SYSTEM_SCRIPTS = evilDir;
+    try {
+      const safeRun = runBvhInterpenetrationGate(path.join(dir, 'sep.blend'), { blenderBin: info.binary });
+      assert.equal(safeRun.ok, true);
+      assert.equal(fs.existsSync(pwnMarker), false, 'BLENDER_SYSTEM_SCRIPTS startup/pwn.py must never execute');
+    } finally {
+      if (prevSysScripts === undefined) delete process.env.BLENDER_SYSTEM_SCRIPTS;
+      else process.env.BLENDER_SYSTEM_SCRIPTS = prevSysScripts;
+    }
+
+    // Mutation kill self-check: _edges_cross_tri -> return False MUST be killed on real Blender
+    const pySrc = fs.readFileSync(PY_PATH, 'utf8');
+    const mutSrc = pySrc.replace(/def _edges_cross_tri\([^)]*\):/, 'def _edges_cross_tri(ta, da, tb, nb, tol):\n    return False');
+    assert.notEqual(mutSrc, pySrc, 'mutant patch must apply to _edges_cross_tri');
+    const mutPy = path.join(dir, 'mut-bvh.py');
+    fs.writeFileSync(mutPy, mutSrc, 'utf8');
+    let killed = 0;
+    const mutTargets = ['diag_floor.blend', 'walls_cross.blend'];
+    for (const fx of mutTargets) {
+      const mutRpt = path.join(dir, `mut-${fx}.json`);
+      const mutRun = spawnSync(info.binary, ['--background', '--factory-startup', '--disable-autoexec', '--python-exit-code', '3', '--python', mutPy, '--', '--input', path.join(dir, fx), '--report', mutRpt], { shell: false, encoding: 'utf8', timeout: 60000 });
+      assert.equal(mutRun.status, 0, `mutant should falsely pass ${fx} so our failing assertion kills it`);
+      assert.equal(JSON.parse(fs.readFileSync(mutRpt, 'utf8')).ok, true);
+      killed += 1;
+    }
+    assert.equal(killed, mutTargets.length);
+    process.stdout.write(`BVH_MUTATION_SCORE killed=${killed}/${mutTargets.length} (100%) mutant=_edges_cross_tri->False\n`);
 
     process.stdout.write(`BVH_REAL_BLENDER_VERIFIED=true version=${info.version}\n`);
   } finally {
