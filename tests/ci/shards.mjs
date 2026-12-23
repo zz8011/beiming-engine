@@ -258,6 +258,43 @@ export function splitBeiming(files) {
 // ci-plan.test.mjs 按仓库真实的引用图核对：出现新的「被别的域读的测试文件」就红
 export const DISCOVERED_TEST_RE = /(?:^|\/)(?:[^/]*\.test\.(?:mjs|js|cjs)|test_[^/]*\.py)$/i;
 export const TEST_ALWAYS_FULL_RE = /selftest\.test\.mjs$/i;
+
+// Windows / Git for Windows 保留设备名（不区分大小写，取首 '.' 前词干；含 CONIN$/CONOUT$、COM0/LPT0 与上标数字 ¹²³）与非法路径字符/段末空格或点
+const WINDOWS_RESERVED_NAME_RE =
+  /^(?:CON|CONIN\$|CONOUT\$|PRN|AUX|NUL|COM[0-9\u00b9\u00b2\u00b3]|LPT[0-9\u00b9\u00b2\u00b3])$/i;
+const WINDOWS_INVALID_CHAR_RE = /[<>:"|?*]/;
+const WINDOWS_TRAILING_SPACE_OR_DOT_RE = /[ .]$/;
+
+export function hasWindowsIncompatibleSegment(segs) {
+  for (const seg of segs) {
+    if (WINDOWS_INVALID_CHAR_RE.test(seg)) return true;
+    if (WINDOWS_TRAILING_SPACE_OR_DOT_RE.test(seg)) return true;
+    for (let i = 0; i < seg.length; i++) {
+      if (seg.charCodeAt(i) <= 0x1f) return true;
+    }
+    const stem = seg.split('.')[0].trimEnd();
+    if (WINDOWS_RESERVED_NAME_RE.test(stem)) return true;
+  }
+  return false;
+}
+
+export function cleanPosixPath(raw, { gitNull = false } = {}) {
+  if (typeof raw !== 'string' || !raw.length) return null;
+  if (/[\0\r\n]/.test(raw)) return null;
+  if (gitNull && raw.includes('\\')) return null;
+  const p = (gitNull ? raw : raw.replace(/\\/g, '/')).replace(/^\.\//, '');
+  if (!p || p.startsWith('/') || p.endsWith('/') || p.includes('//')) return null;
+  const segs = p.split('/');
+  if (segs.some(s => !s || s === '.' || s === '..')) return null;
+  return { p, segs };
+}
+
+export function normalizeRepoPath(raw, { gitNull = false } = {}) {
+  const parsed = cleanPosixPath(raw, { gitNull });
+  if (!parsed) return null;
+  if (hasWindowsIncompatibleSegment(parsed.segs)) return null;
+  return parsed.p;
+}
 export const TESTS_READ_BY_OTHERS = ['beiming/cards/m1a-cards.test.mjs', 'beiming/jobs/safety.test.mjs', 'engine/audio/test_audio.py', 'engine/look/look.test.mjs', 'engine/look/r187-look-patch-build.test.mjs', 'engine/look/r187-look-regression.test.mjs', 'engine/look/r187-look-single-install.test.mjs', 'lab/regress.test.mjs', 'tests/audio/test_audio_stream.py', 'tests/audio/test_cli_signal_state.py'];
 
 // 目录扫描根（readdirSync directory scan）：beiming/kernel/conformance/scan.mjs 的 renderSourceFiles() 按目录遍历这 4 个根（含子目录）下的 .js / .mjs，
@@ -418,6 +455,126 @@ export function planCi({ full = false, domains = [], halves = null, testOnly = f
     unit24: matrixOf(UNIT24_LEGS), unit24_gate: UNIT24_LEGS.map(l => l.part).join('\n'),
     unit: matrixOf(unit), render: matrixOf(renderWithRunner), windows: matrixOf(windows),
     unit_gate: gateOf('unit-shard', unit), render_gate: gateOf('render', renderWithRunner), windows_gate: gateOf('windows-paths', windows),
+  };
+}
+
+// env-smoke macOS 腿（env-smoke (macos-26)，默认托管 macos-15）fail-closed 精准路径分流规划器：
+//   - 非 PR 触发（push / schedule / workflow_dispatch / workflow_call / 未知事件）、CI_FULL_ONLY=true、空变更/非法输入、
+//     读树失败或大小写碰撞一律 fail-closed 输出 run_env_smoke_macos=true；
+//   - 直接 PR 仅在触及 macOS 装机/环境/原生运行时/工作流/CI 规划/根配置/未知 scripts/ 等真实依赖面时触发 macOS；
+//   - Linux (ubuntu-24.04) 与 Windows (windows-2025) 不受本分流影响；
+//   - scripts/ 经实查全部 11 个现有文件均为纯 JS 合规 SBOM 扫描器（scripts/license-sbom-guard.mjs、scripts/license-sbom-policy.json、
+//     scripts/sbom/*.mjs），与 env-smoke 无关，仅对该已审计合规白名单豁免，其余任意未知 scripts/ 路径一律 fail-closed 触发 macOS。
+const ENV_SMOKE_MACOS_ROOT_SAFE_DOCS_LOWER = new Set([
+  'agents.md', 'readme.md', 'readme.en.md', 'changelog.md', 'contributing.md',
+  'code_of_conduct.md', 'security.md', 'third-party.md', 'license', 'reuse.toml', 'design.md',
+]);
+export const ENV_SMOKE_MACOS_SENSITIVE_PREFIXES = Object.freeze([
+  'tools/env/',
+  'tools/ci/',
+  'engine/native/',
+  'engine/pathtrace/',
+  'native/',
+  'packages/r3d/',
+  'packages/for3d/',
+  'beiming/sources/core/path/',
+  '.github/workflows/',
+  '.github/actions/',
+  '.githooks/',
+  'tests/ci/',
+  'fonts/',
+]);
+const ENV_SMOKE_MACOS_SENSITIVE_EXACT_RE =
+  /^(?:tools\/casebook\.py|engine\/render\/(?:lib\/gpu|page|native)\.mjs|core\/foundation\/(?:python|ffmpeg|cli)\.mjs|\.github\/dependabot\.yml)$/i;
+const ENV_SMOKE_MACOS_R3D_BACKEND_RE = /^core\/backends\/r3d/i;
+const ENV_SMOKE_MACOS_CARGO_DIR_RE = /(?:^|\/)\.cargo\//i;
+const ENV_SMOKE_MACOS_SENSITIVE_BASENAME_RE =
+  /^(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.ya?ml|yarn\.lock|\.npmrc|\.nvmrc|\.node-version|\.python-version|requirements[^/]*\.(?:in|lock|txt)|pyproject\.toml|cargo\.toml|cargo(?:-[^/]*)?\.lock|rust-toolchain(?:\.toml)?|cmake(?:user)?presets\.json|cmakelists\.txt|dockerfile(?:\.[^/]+)?|makefile|brewfile|\.gitattributes)$/i;
+// 根 package.json 未声明 npm workspaces，纯 JS 子包（排除 native/WASM 的 packages/r3d 与 packages/for3d）的局部 package.json 不参与根 npm ci 或 setup/doctor
+const ENV_SMOKE_MACOS_PURE_JS_PKG_JSON_RE = /^packages\/(?!r3d\/|for3d\/)[^/]+\/package\.json$/i;
+const ENV_SMOKE_MACOS_NATIVE_OR_SHELL_EXT_RE =
+  /\.(?:sh|bash|zsh|command|rs|c|cc|cpp|cxx|h|hpp|m|mm|metal|swift|gyp|gypi|cmake|podspec|plist|xcconfig|pbxproj|lock)$/i;
+const ENV_SMOKE_MACOS_COMPLIANCE_SCRIPTS_RE =
+  /^scripts\/(?:license-sbom-(?:guard\.mjs|policy\.json)|sbom\/.+\.(?:mjs|js|cjs|json|md))$/i;
+const ENV_SMOKE_MACOS_CASES_SAFE_RE =
+  /^cases\/(?:(?:readme|notices|index)\.md|licenses\/[^/]+\.(?:txt|md))$/i;
+
+const sanitizeOneLine = s => String(s ?? '').replace(/[\r\n\0]+/g, ' ').trim();
+
+export function isEnvSmokeMacosSensitivePath(raw, { gitNull = false } = {}) {
+  const p = normalizeRepoPath(raw, { gitNull });
+  if (!p) return true;
+  const lower = p.toLowerCase();
+  const base = lower.slice(lower.lastIndexOf('/') + 1);
+  if (!lower.includes('/')) return !ENV_SMOKE_MACOS_ROOT_SAFE_DOCS_LOWER.has(lower);
+  if (ENV_SMOKE_MACOS_SENSITIVE_PREFIXES.some(pre => lower.startsWith(pre))) return true;
+  if (ENV_SMOKE_MACOS_SENSITIVE_EXACT_RE.test(lower)) return true;
+  if (ENV_SMOKE_MACOS_R3D_BACKEND_RE.test(lower)) return true;
+  if (ENV_SMOKE_MACOS_CARGO_DIR_RE.test(lower)) return true;
+  if (ENV_SMOKE_MACOS_SENSITIVE_BASENAME_RE.test(base)) return true;
+  if (base === 'package.json' && !ENV_SMOKE_MACOS_PURE_JS_PKG_JSON_RE.test(lower)) return true;
+  if (ENV_SMOKE_MACOS_NATIVE_OR_SHELL_EXT_RE.test(lower)) return true;
+  if (lower.startsWith('scripts/')) return !ENV_SMOKE_MACOS_COMPLIANCE_SCRIPTS_RE.test(lower);
+  if (lower.startsWith('cases/')) return !ENV_SMOKE_MACOS_CASES_SAFE_RE.test(lower);
+  return false;
+}
+
+export function planEnvSmokeMacos(paths, {
+  eventName = 'pull_request',
+  ciFullOnly = false,
+  full = false,
+  treeError = false,
+  caseCollisions = [],
+  gitNull = false,
+} = {}) {
+  if (ciFullOnly === true || ciFullOnly === 'true') {
+    return { run_env_smoke_macos: true, env_smoke_macos_reason: 'CI_FULL_ONLY=true（强制运行 macOS env-smoke）', macos_blocking: [] };
+  }
+  if (full) {
+    const ev = sanitizeOneLine(eventName || 'full');
+    return { run_env_smoke_macos: true, env_smoke_macos_reason: `全量模式触发（event=${ev}，强制运行 macOS env-smoke）`, macos_blocking: [] };
+  }
+  if (eventName !== 'pull_request' && eventName !== 'pull_request_target') {
+    const ev = sanitizeOneLine(eventName || 'unknown');
+    return { run_env_smoke_macos: true, env_smoke_macos_reason: `非 PR 触发事件（${ev}，强制运行 macOS env-smoke）`, macos_blocking: [] };
+  }
+  if (treeError) {
+    return { run_env_smoke_macos: true, env_smoke_macos_reason: 'fail-closed: 无法读取目标树清单（强制运行 macOS env-smoke）', macos_blocking: [] };
+  }
+  if (Array.isArray(caseCollisions) && caseCollisions.length > 0) {
+    return {
+      run_env_smoke_macos: true,
+      env_smoke_macos_reason: 'fail-closed: 检测到大小写不敏感路径冲突（强制运行 macOS env-smoke）',
+      macos_blocking: caseCollisions.map(c => c?.path ?? String(c)),
+    };
+  }
+  if (!Array.isArray(paths)) {
+    return { run_env_smoke_macos: true, env_smoke_macos_reason: 'fail-closed: 变更路径列表缺失或非法（强制运行 macOS env-smoke）', macos_blocking: [] };
+  }
+  const cleaned = [];
+  for (const raw of paths) {
+    if (typeof raw !== 'string') {
+      return { run_env_smoke_macos: true, env_smoke_macos_reason: 'fail-closed: 变更路径包含非字符串条目（强制运行 macOS env-smoke）', macos_blocking: [] };
+    }
+    if (raw.length > 0) cleaned.push(raw);
+  }
+  if (!cleaned.length) {
+    return { run_env_smoke_macos: true, env_smoke_macos_reason: 'fail-closed: 空变更路径列表（强制运行 macOS env-smoke）', macos_blocking: [] };
+  }
+  const blocking = cleaned.filter(p => isEnvSmokeMacosSensitivePath(p, { gitNull }));
+  if (blocking.length) {
+    const preview = blocking.slice(0, 3).map(sanitizeOneLine).join(', ');
+    const more = blocking.length > 3 ? ` 等 ${blocking.length} 项` : '';
+    return {
+      run_env_smoke_macos: true,
+      env_smoke_macos_reason: `命中 macOS 敏感路径（${preview}${more}）`,
+      macos_blocking: blocking,
+    };
+  }
+  return {
+    run_env_smoke_macos: false,
+    env_smoke_macos_reason: `直接 PR 变更（${cleaned.length} 个文件）零触及 macOS 环境/装机/原生运行时/工作流/根配置路径`,
+    macos_blocking: [],
   };
 }
 

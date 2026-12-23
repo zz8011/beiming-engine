@@ -28,10 +28,27 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { BEIMING_PARTS, DIR_SCAN_ALWAYS_DOMAINS, DISCOVERED_TEST_RE, ROUTABLE, TEST_ALWAYS_FULL_RE, TESTS_READ_BY_OTHERS, isGoldenPixelPath, isSmokePath, planCi, beimingHalf, domainOf } from './shards.mjs';
+import {
+  BEIMING_PARTS,
+  DIR_SCAN_ALWAYS_DOMAINS,
+  DISCOVERED_TEST_RE,
+  ROUTABLE,
+  TEST_ALWAYS_FULL_RE,
+  TESTS_READ_BY_OTHERS,
+  beimingHalf,
+  cleanPosixPath,
+  domainOf,
+  hasWindowsIncompatibleSegment,
+  isEnvSmokeMacosSensitivePath,
+  isGoldenPixelPath,
+  isSmokePath,
+  normalizeRepoPath,
+  planCi,
+  planEnvSmokeMacos,
+} from './shards.mjs';
 import { buildTiaGraph } from './tia-graph.mjs';
 
-export { DISCOVERED_TEST_RE };
+export { DISCOVERED_TEST_RE, hasWindowsIncompatibleSegment, isEnvSmokeMacosSensitivePath, planEnvSmokeMacos };
 
 export const ROOT_PURE_DOCS = new Set([
   'AGENTS.md',
@@ -83,46 +100,9 @@ const SITE_STATIC_SAFE_EXT_RE =
 const DOC_OR_META_SAFE_EXT_RE =
   /\.(?:md|txt|json|ya?ml|svg|png|jpe?g|webp|gif|pdf)$/i;
 
-// Windows / Git for Windows 保留设备名（不区分大小写，取首 '.' 前词干；含 CONIN$/CONOUT$、COM0/LPT0 与上标数字 ¹²³）与非法路径字符/段末空格或点
-const WINDOWS_RESERVED_NAME_RE =
-  /^(?:CON|CONIN\$|CONOUT\$|PRN|AUX|NUL|COM[0-9\u00b9\u00b2\u00b3]|LPT[0-9\u00b9\u00b2\u00b3])$/i;
-const WINDOWS_INVALID_CHAR_RE = /[<>:"|?*]/;
-const WINDOWS_TRAILING_SPACE_OR_DOT_RE = /[ .]$/;
-
 // 任意目录下均不得跳过 CI 的构建、依赖与换行配置文件名（大小写不敏感）
 const BUILD_OR_DEP_BASENAME_RE =
   /^(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|pnpm-lock\.ya?ml|yarn\.lock|tsconfig[^/]*\.json|jsconfig[^/]*\.json|cargo\.(?:toml|lock)|pyproject\.toml|requirements[^/]*\.txt|cmake(?:user)?presets\.json|cmakelists\.txt|dockerfile(?:\.[^/]+)?|\.gitattributes)$/i;
-
-export function hasWindowsIncompatibleSegment(segs) {
-  for (const seg of segs) {
-    if (WINDOWS_INVALID_CHAR_RE.test(seg)) return true;
-    if (WINDOWS_TRAILING_SPACE_OR_DOT_RE.test(seg)) return true;
-    for (let i = 0; i < seg.length; i++) {
-      if (seg.charCodeAt(i) <= 0x1f) return true;
-    }
-    const stem = seg.split('.')[0].trimEnd();
-    if (WINDOWS_RESERVED_NAME_RE.test(stem)) return true;
-  }
-  return false;
-}
-
-function cleanPosixPath(raw, { gitNull = false } = {}) {
-  if (typeof raw !== 'string' || !raw.length) return null;
-  if (/[\0\r\n]/.test(raw)) return null;
-  if (gitNull && raw.includes('\\')) return null;
-  const p = (gitNull ? raw : raw.replace(/\\/g, '/')).replace(/^\.\//, '');
-  if (!p || p.startsWith('/') || p.endsWith('/') || p.includes('//')) return null;
-  const segs = p.split('/');
-  if (segs.some(s => !s || s === '.' || s === '..')) return null;
-  return { p, segs };
-}
-
-function normalizeRepoPath(raw, { gitNull = false } = {}) {
-  const parsed = cleanPosixPath(raw, { gitNull });
-  if (!parsed) return null;
-  if (hasWindowsIncompatibleSegment(parsed.segs)) return null;
-  return parsed.p;
-}
 
 export function findCaseCollisions(changedPaths, treePaths = null, { gitNull = false } = {}) {
   const filesByLower = new Map();
@@ -270,7 +250,15 @@ export function isEnvSmokeSensitivePath(raw, { gitNull = false } = {}) {
   const p = normalizeRepoPath(raw, { gitNull });
   if (!p) return true;
   const lower = p.toLowerCase();
-  if (lower.startsWith('tools/env/') || lower.startsWith('.github/workflows/') || lower === 'fonts/fonts.lock.json') return true;
+  if (
+    lower.startsWith('tools/env/')
+    || lower.startsWith('.github/workflows/')
+    || lower.startsWith('.github/actions/')
+    || lower.startsWith('engine/native/')
+    || lower.startsWith('native/')
+    || /^core\/backends\/r3d/i.test(lower)
+    || lower === 'fonts/fonts.lock.json'
+  ) return true;
   const base = p.slice(p.lastIndexOf('/') + 1);
   if (BUILD_OR_DEP_BASENAME_RE.test(base) || ENV_SMOKE_REQUIREMENTS_RE.test(base)) return true;
   if (!p.includes('/') && !ROOT_PURE_DOCS.has(p)) return true;
@@ -374,12 +362,16 @@ export function routeChanges(blocking, { gitNull = false, tiaGraph = null } = {}
 
 const FULL_PLAN = planCi({ full: true });
 
-// classify 的结果之外附带 run_env_smoke（env-smoke-matrix 门控）、run_rust（rust job 门控，均默认 Fail-Closed true）、is_draft（Draft PR 快检门控）、route（分流结果，不可分流时为 null）与 plan（三个矩阵各跑哪几路）
+// classify 的结果之外附带 run_env_smoke（env-smoke-matrix 门控）、run_env_smoke_macos（env-smoke macOS 腿精准分流门控）与 env_smoke_macos_reason、
+// run_rust（rust job 门控，均默认 Fail-Closed true）、is_draft（Draft PR 快检门控）、route（分流结果，不可分流时为 null）与 plan（四个矩阵各跑哪几路）
 export function classifyCiPaths(paths, opts = {}) {
+  const isArr = Array.isArray(paths);
   const cleaned = [];
-  for (const raw of paths) {
-    const s = String(raw);
-    if (s.length > 0) cleaned.push(s);
+  if (isArr) {
+    for (const raw of paths) {
+      if (typeof raw !== 'string') continue;
+      if (raw.length > 0) cleaned.push(raw);
+    }
   }
   const renderRunner = opts.renderRunner === 'true' || opts.renderRunner === 'hybrid' ? opts.renderRunner : 'false';
   const fullPlan = renderRunner === 'false' ? FULL_PLAN : planCi({ full: true, renderRunner });
@@ -392,13 +384,31 @@ export function classifyCiPaths(paths, opts = {}) {
       plan = { ...plan, windows: fullPlan.windows, windows_gate: fullPlan.windows_gate };
     }
   }
-  const envSensitive = r.total === 0 || !!r.tree_error || r.case_collisions.length > 0
+  const envSensitive = !isArr || r.total === 0 || !!r.tree_error || r.case_collisions.length > 0
     || cleaned.some(p => isEnvSmokeSensitivePath(p, opts));
   const runEnvSmoke = envSensitive || (!r.docs_or_site_only && !r.pure_backend_only && !route);
-  const runRust = r.total === 0 || !!r.tree_error || r.case_collisions.length > 0
+  const macos = planEnvSmokeMacos(isArr ? paths : null, {
+    eventName: opts.eventName ?? 'pull_request',
+    ciFullOnly: opts.ciFullOnly ?? false,
+    full: opts.full ?? false,
+    treeError: !!r.tree_error,
+    caseCollisions: r.case_collisions,
+    gitNull: !!opts.gitNull,
+  });
+  const runRust = !isArr || r.total === 0 || !!r.tree_error || r.case_collisions.length > 0
     || cleaned.some(p => !isRustSkippablePath(p, opts));
   const isDraft = Boolean(opts.draft) && r.total > 0 && !r.tree_error;
-  return { ...r, run_env_smoke: runEnvSmoke, run_rust: runRust, is_draft: isDraft, route, plan };
+  return {
+    ...r,
+    run_env_smoke: runEnvSmoke,
+    run_env_smoke_macos: macos.run_env_smoke_macos,
+    env_smoke_macos_reason: macos.env_smoke_macos_reason,
+    macos_blocking: macos.macos_blocking,
+    run_rust: runRust,
+    is_draft: isDraft,
+    route,
+    plan,
+  };
 }
 
 function classify(paths, { gitNull = false, treePaths = null, treeError = false } = {}) {
@@ -495,6 +505,9 @@ if (isEntry()) {
   const full = args.includes('--full');
   const draft = !full && args.includes('--draft');
   const useTia = !full && args.includes('--tia');
+  const eventIdx = args.indexOf('--event');
+  const eventName = eventIdx !== -1 ? (args[eventIdx + 1] ?? '') : 'pull_request';
+  const ciFullOnly = args.includes('--ci-full-only');
   const runnerIdx = args.indexOf('--render-runner');
   const renderRunner = runnerIdx !== -1 ? (args[runnerIdx + 1] ?? 'false') : 'false';
   const raw = full ? '' : fs.readFileSync(0, 'utf8');
@@ -508,7 +521,7 @@ if (isEntry()) {
       tiaGraph = null;
     }
   }
-  const r = classifyCiPaths(items, { gitNull, treePaths, treeError, renderRunner, tiaGraph, draft });
+  const r = classifyCiPaths(items, { gitNull, treePaths, treeError, renderRunner, tiaGraph, draft, full, eventName, ciFullOnly });
   if (!r.total) {
     process.stderr.write(`${full ? '非直接 PR 或仓库变量 CI_FULL_ONLY=true：' : '未收到变更路径（fail-closed）：'}三个矩阵一律全量\n`);
   } else if (treeError) {
@@ -538,6 +551,8 @@ if (isEntry()) {
     }
     if (!r.run_env_smoke) {
       process.stderr.write(`未触及环境/依赖/工作流/根配置（共 ${r.total} 个路径）：跳过 env-smoke-matrix，汇总门 env-smoke 按路径过滤放行\n`);
+    } else if (!r.run_env_smoke_macos) {
+      process.stderr.write(`精准跳过 env-smoke (macos-26)（${r.env_smoke_macos_reason}），保留 Linux 与 Windows 两腿\n`);
     }
     if (!r.run_rust) {
       process.stderr.write(`未触及 Rust 内核/工具链/工作流/过滤门脚本（共 ${r.total} 个路径）：跳过 rust (core-render)，汇总门 rust-gate 按路径过滤放行\n`);
@@ -546,5 +561,5 @@ if (isEntry()) {
       process.stderr.write('Draft PR 快检模式（is_draft=true）：仅跑托管 check / unit (Node 22) / unit-node24，延后重型矩阵（不占用自托管槽位），被延后的汇总门显式拒绿直至 Ready for review\n');
     }
   }
-  process.stdout.write(`docs_or_site_only=${r.docs_or_site_only}\nrun_render=${r.run_render}\nrun_windows=${r.run_windows}\nrun_env_smoke=${r.run_env_smoke}\nrun_rust=${r.run_rust}\nis_draft=${r.is_draft}\nplan=${JSON.stringify(r.plan)}\n`);
+  process.stdout.write(`docs_or_site_only=${r.docs_or_site_only}\nrun_render=${r.run_render}\nrun_windows=${r.run_windows}\nrun_env_smoke=${r.run_env_smoke}\nrun_env_smoke_macos=${r.run_env_smoke_macos}\nenv_smoke_macos_reason=${r.env_smoke_macos_reason}\nrun_rust=${r.run_rust}\nis_draft=${r.is_draft}\nplan=${JSON.stringify(r.plan)}\n`);
 }
