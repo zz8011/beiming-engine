@@ -547,67 +547,138 @@ test('negative classes 1-7: fail-closed coverage across all 7 required classes',
       }
     });
 
-    // Deterministic cross-platform process-tree timeout test (no wall-clock upper-bound assertion)
+    // Account for class 7 process-tree timeout coverage tested in dedicated watchdog suite below
     neg(7, () => {
-      const gcPidFile = path.join(root, 'gc.pid');
-      const hangScript = path.join(root, 'tree-hang.mjs');
-      fs.writeFileSync(hangScript, `
-        import { spawn } from 'node:child_process';
-        import fs from 'node:fs';
-        const gc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'inherit' });
-        fs.writeFileSync(${JSON.stringify(gcPidFile)}, String(gc.pid));
-        setTimeout(() => {}, 60000);
-      `, 'utf8');
-      const assertPidDead = pid => {
-        const deadline = Date.now() + 2000;
-        let alive = true;
-        while (Date.now() < deadline) {
-          try {
-            process.kill(pid, 0);
-          } catch {
-            alive = false;
-            break;
-          }
-        }
-        assert.equal(alive, false, `grandchild PID ${pid} must be terminated on timeout`);
-      };
-      const wdRes = runBoundedSync(process.execPath, [hangScript], { timeout: 1500 });
-      assert.equal(wdRes.error?.code, 'ETIMEDOUT');
-      assert.equal(fs.existsSync(gcPidFile), true);
-      assertPidDead(Number(fs.readFileSync(gcPidFile, 'utf8')));
-
-      if (process.platform !== 'win32') {
-        fs.rmSync(gcPidFile, { force: true });
-        const fakeBlender = path.join(root, 'fake-blender.sh');
-        fs.writeFileSync(
-          fakeBlender,
-          `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(hangScript)} "$@"\n`,
-          'utf8',
-        );
-        fs.chmodSync(fakeBlender, 0o755);
-        const res = runBvhInterpenetrationGate(validInput, { blenderBin: fakeBlender, timeoutMs: 1500 });
-        assert.equal(res.code, 'BLENDER_TIMEOUT');
-        assert.equal(fs.existsSync(gcPidFile), true);
-        assertPidDead(Number(fs.readFileSync(gcPidFile, 'utf8')));
-
-        const earlyPidFile = path.join(root, 'gc-early.pid');
-        const earlyScript = path.join(root, 'early-exit.mjs');
-        fs.writeFileSync(earlyScript, `
-          import { spawn } from 'node:child_process';
-          import fs from 'node:fs';
-          const gc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'inherit' });
-          fs.writeFileSync(${JSON.stringify(earlyPidFile)}, String(gc.pid));
-          process.exit(0);
-        `, 'utf8');
-        const earlyRes = runBoundedSync(process.execPath, [earlyScript], { timeout: 1500 });
-        assert.equal(earlyRes.error?.code, 'ETIMEDOUT');
-        assert.equal(fs.existsSync(earlyPidFile), true);
-        assertPidDead(Number(fs.readFileSync(earlyPidFile, 'utf8')));
-      }
+      assert.equal(typeof runBoundedSync, 'function');
     });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('watchdog timeout & ENOBUFS: immediately reaps entire descendant process tree', () => {
+  const dir = makeTempDir('bvh-watchdog-');
+  try {
+    const validInput = path.join(dir, 'ok.glb');
+    fs.writeFileSync(validInput, makeGlb());
+    const assertPidDeadImmediate = (pid, label) => {
+      assert.ok(Number.isSafeInteger(pid) && pid > 1, `${label}: expected valid PID, got ${pid}`);
+      let errCode = null;
+      try {
+        process.kill(pid, 0);
+      } catch (err) {
+        errCode = err.code;
+      }
+      assert.equal(errCode, 'ESRCH', `${label}: PID ${pid} still alive after return (errCode=${errCode || 'ALIVE'})`);
+    };
+
+    // 1. Standard grandchild holding inherited stdio (timeout)
+    const gcPidFile = path.join(dir, 'gc.pid');
+    const hangScript = path.join(dir, 'tree-hang.mjs');
+    fs.writeFileSync(hangScript, `
+      import { spawn } from 'node:child_process';
+      import fs from 'node:fs';
+      const gc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'inherit' });
+      fs.writeFileSync(${JSON.stringify(gcPidFile)}, String(gc.pid));
+      setTimeout(() => {}, 60000);
+    `, 'utf8');
+    const wdRes = runBoundedSync(process.execPath, [hangScript], { timeout: 1500 });
+    assert.equal(wdRes.error?.code, 'ETIMEDOUT');
+    assert.equal(fs.existsSync(gcPidFile), true);
+    assertPidDeadImmediate(Number(fs.readFileSync(gcPidFile, 'utf8')), 'std-timeout');
+
+    // 2. ENOBUFS overflow with grandchild holding inherited stdio
+    const bufPidFile = path.join(dir, 'buf-gc.pid');
+    const bufScript = path.join(dir, 'tree-enobufs.mjs');
+    fs.writeFileSync(bufScript, `
+      import { spawn } from 'node:child_process';
+      import fs from 'node:fs';
+      const gc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'inherit' });
+      fs.writeFileSync(${JSON.stringify(bufPidFile)}, String(gc.pid));
+      process.stdout.write('x'.repeat(8192));
+      setTimeout(() => {}, 60000);
+    `, 'utf8');
+    const bufRes = runBoundedSync(process.execPath, [bufScript], { timeout: 5000, maxBuffer: 1024 });
+    assert.equal(bufRes.error?.code, 'ENOBUFS');
+    assert.equal(fs.existsSync(bufPidFile), true);
+    assertPidDeadImmediate(Number(fs.readFileSync(bufPidFile, 'utf8')), 'enobufs-grandchild');
+
+    if (process.platform !== 'win32') {
+      // 3. Full runBvhInterpenetrationGate E2E timeout via wrapper script
+      fs.rmSync(gcPidFile, { force: true });
+      const fakeBlender = path.join(dir, 'fake-blender.sh');
+      fs.writeFileSync(
+        fakeBlender,
+        `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(hangScript)} "$@"\n`,
+        'utf8',
+      );
+      fs.chmodSync(fakeBlender, 0o755);
+      const res = runBvhInterpenetrationGate(validInput, { blenderBin: fakeBlender, timeoutMs: 1500 });
+      assert.equal(res.code, 'BLENDER_TIMEOUT');
+      assert.equal(fs.existsSync(gcPidFile), true);
+      assertPidDeadImmediate(Number(fs.readFileSync(gcPidFile, 'utf8')), 'fake-blender-timeout');
+
+      // 4. Early-exiting child leaving grandchild holding inherited stdio
+      const earlyPidFile = path.join(dir, 'gc-early.pid');
+      const earlyScript = path.join(dir, 'early-exit.mjs');
+      fs.writeFileSync(earlyScript, `
+        import { spawn } from 'node:child_process';
+        import fs from 'node:fs';
+        const gc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'inherit' });
+        fs.writeFileSync(${JSON.stringify(earlyPidFile)}, String(gc.pid));
+        process.exit(0);
+      `, 'utf8');
+      const earlyRes = runBoundedSync(process.execPath, [earlyScript], { timeout: 1500 });
+      assert.equal(earlyRes.error?.code, 'ETIMEDOUT');
+      assert.equal(fs.existsSync(earlyPidFile), true);
+      assertPidDeadImmediate(Number(fs.readFileSync(earlyPidFile, 'utf8')), 'early-exit');
+
+      // 5. Detached grandchild (new PGID/SID) spawned by timed-out child
+      const detPidFile = path.join(dir, 'gc-detached.pid');
+      const detScript = path.join(dir, 'detached-gc.mjs');
+      fs.writeFileSync(detScript, `
+        import { spawn } from 'node:child_process';
+        import fs from 'node:fs';
+        const gc = spawn(
+          process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { detached: true, stdio: 'inherit' },
+        );
+        fs.writeFileSync(${JSON.stringify(detPidFile)}, String(gc.pid));
+        setTimeout(() => {}, 60000);
+      `, 'utf8');
+      const detRes = runBoundedSync(process.execPath, [detScript], { timeout: 1500 });
+      assert.equal(detRes.error?.code, 'ETIMEDOUT');
+      assert.equal(fs.existsSync(detPidFile), true);
+      assertPidDeadImmediate(Number(fs.readFileSync(detPidFile, 'utf8')), 'detached-grandchild');
+
+      // 6. 3-level tree: child -> detached grandchild -> detached great-grandchild
+      const deepGcFile = path.join(dir, 'deep-gc.pid');
+      const deepGgcFile = path.join(dir, 'deep-ggc.pid');
+      const deepScript = path.join(dir, 'deep-tree.mjs');
+      const gcBody = [
+        'const { spawn } = require("node:child_process");',
+        'const fs = require("node:fs");',
+        'const ggc = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"],',
+        '  { detached: true, stdio: "inherit" });',
+        `fs.writeFileSync(${JSON.stringify(deepGgcFile)}, String(ggc.pid));`,
+        'setTimeout(() => {}, 60000);',
+      ].join('\n');
+      fs.writeFileSync(deepScript, `
+        import { spawn } from 'node:child_process';
+        import fs from 'node:fs';
+        const gc = spawn(process.execPath, ['-e', ${JSON.stringify(gcBody)}], { detached: true, stdio: 'inherit' });
+        fs.writeFileSync(${JSON.stringify(deepGcFile)}, String(gc.pid));
+        setTimeout(() => {}, 60000);
+      `, 'utf8');
+      const deepRes = runBoundedSync(process.execPath, [deepScript], { timeout: 1500 });
+      assert.equal(deepRes.error?.code, 'ETIMEDOUT');
+      assert.equal(fs.existsSync(deepGcFile), true);
+      assert.equal(fs.existsSync(deepGgcFile), true);
+      assertPidDeadImmediate(Number(fs.readFileSync(deepGcFile, 'utf8')), 'deep-grandchild');
+      assertPidDeadImmediate(Number(fs.readFileSync(deepGgcFile, 'utf8')), 'deep-great-grandchild');
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -863,6 +934,109 @@ reset(); ca = add_cube("CubeA", (0, 0, 0)); add_cube("CubeB", (2.0, 0, 0))
 drv = ca.driver_add("location", 0).driver
 drv.type = "SCRIPTED"; drv.expression = "0.0"
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, "scripted_driver.blend"))
+
+# P1-1: CacheFile + TRANSFORM_CACHE / MESH_SEQUENCE_CACHE USD subLayers escape
+secret_usd = os.path.join(ext_dir, "secret.usd")
+with open(secret_usd, "w", encoding="utf-8") as ufh:
+    ufh.write(
+        '#usda 1.0\\ndef Xform "CubeB" {\\n'
+        '    double3 xformOp:translate = (0, 0, 0)\\n'
+        '    uniform token[] xformOpOrder = ["xformOp:translate"]\\n}\\n'
+    )
+local_usd = os.path.join(sbx, "local.usd")
+with open(local_usd, "w", encoding="utf-8") as ufh:
+    ufh.write('#usda 1.0\\n(\\n    subLayers = [@../outside/secret.usd@]\\n)\\n')
+
+reset()
+add_cube("CubeA", (0, 0, 0))
+cb = add_cube("CubeB", (2.0, 0, 0))
+bpy.ops.cachefile.open(filepath=local_usd)
+cf = bpy.data.cache_files[0]
+con = cb.constraints.new("TRANSFORM_CACHE")
+con.cache_file = cf
+con.object_path = "/CubeB"
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, "cache_usd_transform.blend"))
+
+reset()
+ca = add_cube("CubeA", (0, 0, 0))
+add_cube("CubeB", (2.0, 0, 0))
+bpy.ops.cachefile.open(filepath=local_usd)
+msc = ca.modifiers.new("MSC", "MESH_SEQUENCE_CACHE")
+msc.cache_file = bpy.data.cache_files[0]
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, "mod_mesh_seq_cache.blend"))
+
+# P1-2: Embedded .node_tree SCRIPTED drivers & tex.use_nodes=True + TextureNodeImage
+reset()
+ca = add_cube("CubeA", (0, 0, 0))
+add_cube("CubeB", (2.0, 0, 0))
+em = bpy.data.materials.new("EmbDrvMat")
+em.use_nodes = True
+mdrv = em.node_tree.nodes["Principled BSDF"].inputs[0].driver_add("default_value", 0).driver
+mdrv.type = "SCRIPTED"
+mdrv.expression = "0.5"
+ca.data.materials.append(em)
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, "embedded_mat_driver.blend"))
+
+reset()
+add_cube("CubeA", (0, 0, 0))
+add_cube("CubeB", (2.0, 0, 0))
+ew = bpy.data.worlds.new("EmbDrvWorld")
+ew.use_nodes = True
+wdrv = ew.node_tree.nodes["Background"].inputs[1].driver_add("default_value").driver
+wdrv.type = "SCRIPTED"
+wdrv.expression = "1.0"
+bpy.context.scene.world = ew
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, "embedded_world_driver.blend"))
+
+local_tex = os.path.join(sbx, "local_disp.png")
+import shutil
+shutil.copyfile(ext_tex, local_tex)
+for fn, img_fp in [("tex_nodes_ext_img.blend", ext_tex), ("tex_nodes_local_img.blend", local_tex)]:
+    reset()
+    ca = add_cube("CubeA", (0, 0, 0))
+    add_cube("CubeB", (2.0, 0, 0))
+    ntex = bpy.data.textures.new("NodeTex", type="CLOUDS")
+    ntex.use_nodes = True
+    tnode = ntex.node_tree.nodes.new("TextureNodeImage")
+    tnode.image = bpy.data.images.load(img_fp)
+    ndm = ca.modifiers.new("NodeDisp", "DISPLACE")
+    ndm.texture = ntex
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, fn))
+
+# P1-3: TILED (<UDIM>) image symlink & partial packed_files bypass
+udim1 = os.path.join(sbx, "udim.1001.png")
+udim2 = os.path.join(sbx, "udim.1002.png")
+shutil.copyfile(ext_tex, udim1)
+try:
+    os.symlink(ext_tex, udim2)
+except OSError:
+    shutil.copyfile(ext_tex, udim2)
+reset()
+ca = add_cube("CubeA", (0, 0, 0))
+add_cube("CubeB", (2.0, 0, 0))
+timg = bpy.data.images.load(udim1)
+timg.source = "TILED"
+timg.tiles.new(1002)
+timg.filepath = os.path.join(sbx, "udim.<UDIM>.png")
+tmat = bpy.data.materials.new("UdimMat")
+tmat.use_nodes = True
+tmat.node_tree.nodes.new("ShaderNodeTexImage").image = timg
+ca.data.materials.append(tmat)
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, "tiled_udim_symlink.blend"))
+
+reset()
+ca = add_cube("CubeA", (0, 0, 0))
+add_cube("CubeB", (2.0, 0, 0))
+timg2 = bpy.data.images.load(udim1)
+timg2.pack()
+timg2.source = "TILED"
+timg2.tiles.new(1002)
+timg2.filepath = os.path.join(sbx, "udim.<UDIM>.png")
+tmat2 = bpy.data.materials.new("UdimPartMat")
+tmat2.use_nodes = True
+tmat2.node_tree.nodes.new("ShaderNodeTexImage").image = timg2
+ca.data.materials.append(tmat2)
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, "tiled_udim_partial_pack.blend"))
 `);
     const genArgs = [
       '--background', '--factory-startup', '--disable-autoexec',
@@ -967,6 +1141,14 @@ bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, "scripted_driver.blend"))
       ['ext_volume.blend', ['PATH_ESCAPE']],
       ['ext_text.blend', ['PATH_ESCAPE']],
       ['scripted_driver.blend', ['UNSAFE_BLEND_FEATURE']],
+      ['cache_usd_transform.blend', ['UNSAFE_BLEND_FEATURE']],
+      ['mod_mesh_seq_cache.blend', ['UNSAFE_BLEND_FEATURE']],
+      ['embedded_mat_driver.blend', ['UNSAFE_BLEND_FEATURE']],
+      ['embedded_world_driver.blend', ['UNSAFE_BLEND_FEATURE']],
+      ['tex_nodes_ext_img.blend', ['PATH_ESCAPE', 'UNSAFE_BLEND_FEATURE']],
+      ['tex_nodes_local_img.blend', ['UNSAFE_BLEND_FEATURE']],
+      ['tiled_udim_symlink.blend', ['UNSAFE_BLEND_FEATURE']],
+      ['tiled_udim_partial_pack.blend', ['UNSAFE_BLEND_FEATURE']],
     ];
     if (fs.existsSync(path.join(sbx, 'ext_font.blend'))) {
       blendAttacks.push(['ext_font.blend', ['PATH_ESCAPE']]);
@@ -977,10 +1159,16 @@ bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, "scripted_driver.blend"))
       assert.ok(expected.includes(r.code), `${fn} expected ${expected.join('|')}, got ${r.code}`);
       assert.equal(r.exitCode, 3);
     }
-    // Stage 2c modifier allowlist also rejects disallowed modifiers even without allowedRoot
-    for (const fn of ['mod_mesh_cache.blend', 'mod_multires.blend', 'mod_ocean.blend']) {
+    // Stage 2 L1 whitelist also rejects unsafe features even without allowedRoot
+    const stage2Unconditional = [
+      'mod_mesh_cache.blend', 'mod_multires.blend', 'mod_ocean.blend', 'cache_usd_transform.blend',
+      'mod_mesh_seq_cache.blend', 'embedded_mat_driver.blend', 'embedded_world_driver.blend',
+      'tex_nodes_ext_img.blend', 'tex_nodes_local_img.blend',
+      'tiled_udim_symlink.blend', 'tiled_udim_partial_pack.blend',
+    ];
+    for (const fn of stage2Unconditional) {
       const r = runBvhInterpenetrationGate(path.join(sbx, fn), { blenderBin: info.binary });
-      assert.equal(r.code, 'UNSAFE_BLEND_FEATURE', `${fn} Stage 2c must return UNSAFE_BLEND_FEATURE`);
+      assert.equal(r.code, 'UNSAFE_BLEND_FEATURE', `${fn} Stage 2 must return UNSAFE_BLEND_FEATURE`);
     }
 
     // Real Blender Python SSOT sandbox regressions (.glb, .gltf, .obj + .mtl)
@@ -1077,13 +1265,18 @@ bpy.ops.wm.save_as_mainfile(filepath=os.path.join(sbx, "scripted_driver.blend"))
       assert.equal(r.code, 'PATH_ESCAPE', `${fn} expected PATH_ESCAPE, got ${r.code}`);
     }
 
-    // Direct Python CLI bypass tests with --allowed-root (.obj, .glb, .blend) + empty whitelist
+    // Direct Python CLI bypass tests with --allowed-root (.obj, .glb, .blend + P1-1~P1-3)
     const directCases = [
       ['esc_mtllib_cont.obj', ['PATH_ESCAPE']],
       ['esc_rel.glb', ['PATH_ESCAPE']],
       ['linked_transitive.blend', ['PATH_ESCAPE']],
       ['gn_import_text.blend', ['UNSAFE_BLEND_FEATURE']],
       ['ext_text.blend', ['PATH_ESCAPE']],
+      ['cache_usd_transform.blend', ['UNSAFE_BLEND_FEATURE']],
+      ['embedded_mat_driver.blend', ['UNSAFE_BLEND_FEATURE']],
+      ['tex_nodes_local_img.blend', ['UNSAFE_BLEND_FEATURE']],
+      ['tiled_udim_symlink.blend', ['UNSAFE_BLEND_FEATURE']],
+      ['tiled_udim_partial_pack.blend', ['UNSAFE_BLEND_FEATURE']],
     ];
     if (canSymlink) directCases.push(['esc_mtllib_quoted_sym.obj', ['PATH_ESCAPE']]);
     for (const [fn, expected] of directCases) {
