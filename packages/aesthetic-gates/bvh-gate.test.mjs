@@ -21,6 +21,7 @@ import {
   detectBlenderBinary,
   runBvhInterpenetrationGate,
 } from './index.mjs';
+import { runBoundedSync } from './bvh-gate.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CLI_PATH = path.join(HERE, 'bvh-gate.mjs');
@@ -406,26 +407,56 @@ test('negative classes 1-7: fail-closed coverage across all 7 required classes',
       }
     });
     neg(7, () => {
+      // Deterministic cross-platform process-tree timeout test (no wall-clock upper-bound assertion):
+      // grandchild inherits stdio pipes AND parent writes gc.pid synchronously before sleeping.
       const gcPidFile = path.join(root, 'gc.pid');
-      const treeStub = makeExecPathStub(root, 'tree-hang', `
+      const hangScript = path.join(root, 'tree-hang.mjs');
+      fs.writeFileSync(hangScript, `
         import { spawn } from 'node:child_process';
         import fs from 'node:fs';
-        const gc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });
+        const gc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'inherit' });
         fs.writeFileSync(${JSON.stringify(gcPidFile)}, String(gc.pid));
-        setTimeout(() => {}, 30000);
-      `);
-      const t0 = Date.now();
-      const res = runBvhInterpenetrationGate(validInput, { timeoutMs: 350, runCommand: treeStub });
-      assert.equal(res.code, 'BLENDER_TIMEOUT');
-      assert.ok(Date.now() - t0 < 5000, 'timeout must not hang waiting for grandchild');
-      if (fs.existsSync(gcPidFile)) {
-        const gcPid = Number(fs.readFileSync(gcPidFile, 'utf8'));
-        const deadline = Date.now() + 1000;
+        setTimeout(() => {}, 60000);
+      `, 'utf8');
+      const assertPidDead = pid => {
+        const deadline = Date.now() + 2000;
         let alive = true;
         while (Date.now() < deadline) {
-          try { process.kill(gcPid, 0); } catch { alive = false; break; }
+          try { process.kill(pid, 0); } catch { alive = false; break; }
         }
-        assert.equal(alive, false, `grandchild PID ${gcPid} must be SIGKILLed on timeout`);
+        assert.equal(alive, false, `grandchild PID ${pid} must be terminated on timeout`);
+      };
+      // 1) Cross-platform real watchdog path (runs on both POSIX & Windows, kills live tree before parent dies)
+      const wdRes = runBoundedSync(process.execPath, [hangScript], { timeout: 1500 });
+      assert.equal(wdRes.error?.code, 'ETIMEDOUT');
+      assert.equal(fs.existsSync(gcPidFile), true, 'gc.pid must exist before timeout so grandchild death is actually verified');
+      assertPidDead(Number(fs.readFileSync(gcPidFile, 'utf8')));
+
+      // 2) Full runBvhInterpenetrationGate E2E default watchdog path on POSIX via real executable wrapper
+      //    (also covers parent exiting early while grandchild holds inherited stdio open)
+      if (process.platform !== 'win32') {
+        fs.rmSync(gcPidFile, { force: true });
+        const fakeBlender = path.join(root, 'fake-blender.sh');
+        fs.writeFileSync(fakeBlender, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(hangScript)} "$@"\n`, 'utf8');
+        fs.chmodSync(fakeBlender, 0o755);
+        const res = runBvhInterpenetrationGate(validInput, { blenderBin: fakeBlender, timeoutMs: 1500 });
+        assert.equal(res.code, 'BLENDER_TIMEOUT');
+        assert.equal(fs.existsSync(gcPidFile), true, 'E2E gc.pid must exist before timeout');
+        assertPidDead(Number(fs.readFileSync(gcPidFile, 'utf8')));
+
+        const earlyPidFile = path.join(root, 'gc-early.pid');
+        const earlyScript = path.join(root, 'early-exit.mjs');
+        fs.writeFileSync(earlyScript, `
+          import { spawn } from 'node:child_process';
+          import fs from 'node:fs';
+          const gc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'inherit' });
+          fs.writeFileSync(${JSON.stringify(earlyPidFile)}, String(gc.pid));
+          process.exit(0);
+        `, 'utf8');
+        const earlyRes = runBoundedSync(process.execPath, [earlyScript], { timeout: 1500 });
+        assert.equal(earlyRes.error?.code, 'ETIMEDOUT');
+        assert.equal(fs.existsSync(earlyPidFile), true, 'early-exit gc-early.pid must exist before timeout');
+        assertPidDead(Number(fs.readFileSync(earlyPidFile, 'utf8')));
       }
     });
 
