@@ -109,6 +109,7 @@
             "default": []
           },
           "min_fps": { "type": "number", "exclusiveMinimum": 0, "default": 55 },
+          "max_frame_p95_ms": { "type": "number", "exclusiveMinimum": 0, "default": 17.5 },
           "max_draw_calls": { "type": "integer", "minimum": 1, "default": 80 },
           "budget_profile": { "$ref": "#/$defs/budgetProfile" },
           "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 120000, "default": 30000 }

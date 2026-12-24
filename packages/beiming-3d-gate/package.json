@@ -17,6 +17,6 @@
     "./schema": "./schemas/beiming-3d-gate.mcp.schema.json"
   },
   "scripts": {
-    "test": "node --test inspect-glb.test.mjs webgpu-mcp.test.mjs"
+    "test": "node --test inspect-glb.test.mjs webgpu-mcp.test.mjs \"test/*.test.mjs\""
   }
 }

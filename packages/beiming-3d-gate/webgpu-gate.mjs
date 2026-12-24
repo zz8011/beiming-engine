@@ -6,7 +6,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { readRegisteredEnv, readSystemPathEnv } from '../../core/foundation/config.mjs';
+import { processEnv, readRegisteredEnv, readSystemPathEnv } from '../../core/foundation/config.mjs';
 import { groupAlive } from '../../core/foundation/proc.mjs';
 import { resolveBudget } from './budgets.mjs';
 import { compactGateResult } from './inspect-glb.mjs';
@@ -34,9 +34,93 @@ const waitMs = (ms, ...sigs) => new Promise(res => {
   for (const s of active) s.addEventListener('abort', done, { once: true });
 });
 
-function parseUrl(raw, protocols) {
+const BLOCKED_HOSTS = new Set(['metadata.google.internal', 'metadata.goog', 'instance-data']);
+const CONTAINER_CGROUP_RE = /docker|containerd|kubepods|lxc|podman/i;
+
+function parseIpv4(host) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return null;
+  const octets = m.slice(1).map(Number);
+  return octets.every(n => n >= 0 && n <= 255) ? octets : null;
+}
+function isBlockedIpv4([a, b, c, d], allowLoopback) {
+  if (a === 127) return !(allowLoopback && b === 0 && c === 0 && d === 1);
+  return a === 0 || a === 10
+    || (a === 100 && b >= 64 && b <= 127)
+    || (a === 169 && b === 254)
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 0 && c === 0)
+    || (a === 192 && b === 168)
+    || (a === 198 && (b === 18 || b === 19))
+    || a >= 224;
+}
+function parseIpv6(rawHost) {
+  let s = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
+  if (!s.includes(':') || /[^0-9a-f:.]/i.test(s)) return null;
+  if (s.includes('.')) {
+    const idx = s.lastIndexOf(':');
+    const v4 = parseIpv4(s.slice(idx + 1));
+    if (!v4) return null;
+    s = `${s.slice(0, idx + 1)}${((v4[0] << 8) | v4[1]).toString(16)}:${((v4[2] << 8) | v4[3]).toString(16)}`;
+  }
+  const halves = s.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const pad = halves.length === 2 ? 8 - left.length - right.length : 0;
+  if (pad < 0 || (halves.length === 1 && left.length !== 8)) return null;
+  const groups = [...left, ...Array(pad).fill('0'), ...right];
+  if (groups.length !== 8 || !groups.every(g => /^[0-9a-f]{1,4}$/i.test(g))) return null;
+  return groups.map(g => parseInt(g, 16));
+}
+function isBlockedIpv6(h) {
+  const isZero = end => { for (let i = 0; i < end; i++) if (h[i] !== 0) return false; return true; };
+  if (isZero(7) && h[7] === 1) return false;
+  if (isZero(8) || (h[0] & 0xfe00) === 0xfc00 || (h[0] & 0xffc0) === 0xfe80 || (h[0] & 0xff00) === 0xff00) return true;
+  const v4At = i => [(h[i] >>> 8) & 0xff, h[i] & 0xff, (h[i + 1] >>> 8) & 0xff, h[i + 1] & 0xff];
+  if (isZero(5) && h[5] === 0xffff) return isBlockedIpv4(v4At(6), false);
+  if (isZero(6)) return true;
+  if (h[0] === 0x0064 && h[1] === 0xff9b && ((h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) || h[2] === 1)) return true;
+  if (h[0] === 0x2002) return isBlockedIpv4(v4At(1), false);
+  return h[0] === 0x2001 && h[1] === 0x0000;
+}
+function isBlockedHost(rawHost) {
+  let host = rawHost.toLowerCase();
+  if (!host || host.includes('..')) return true;
+  if (host.endsWith('.')) host = host.slice(0, -1);
+  if (!host) return true;
+  if (host.startsWith('[') && host.endsWith(']')) { const h = parseIpv6(host); return !h || isBlockedIpv6(h); }
+  if (BLOCKED_HOSTS.has(host) || host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.instance-data')) return true;
+  const v4 = parseIpv4(host);
+  if (v4) return isBlockedIpv4(v4, true);
+  return host.split('.').every(p => /^(?:0x[0-9a-f]+|\d+)$/i.test(p));
+}
+export function parseUrl(raw, protocols = ['http:', 'https:']) {
   if (typeof raw !== 'string' || !raw || raw.length > MAX_URL_LEN || raw !== raw.trim() || hasCtrl(raw)) return null;
-  try { const u = new URL(raw); return protocols.includes(u.protocol) ? u : null; } catch { return null; }
+  // Reject raw userinfo (@, including empty userinfo) and backslash authority confusion before WHATWG URL parsing.
+  const authMatch = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(raw);
+  if (!authMatch || authMatch[1].includes('@') || authMatch[1].includes('\\')) return null;
+  try {
+    const u = new URL(raw);
+    if (!protocols.includes(u.protocol) || u.username || u.password) return null;
+    return isBlockedHost(u.hostname) ? null : u;
+  } catch { return null; }
+}
+export function shouldUseNoSandbox({ platform = process.platform, env = processEnv(), fileExists = fs.existsSync, readFile = p => fs.readFileSync(p, 'utf8') } = {}) {
+  // Leaf package reads opt-in/out directly from injected env without touching core/foundation/config.mjs.
+  const flag = String(env?.BEIMING_CHROMIUM_NO_SANDBOX ?? '').trim().toLowerCase();
+  if (flag === '0' || flag === 'false') return false;
+  if (flag === '1' || flag === 'true') return true;
+  if (platform !== 'linux') return false;
+  try { if (fileExists('/.dockerenv') || fileExists('/run/.containerenv')) return true; } catch { /* ignore */ }
+  try { if (CONTAINER_CGROUP_RE.test(String(readFile('/proc/1/cgroup') || ''))) return true; } catch { /* ignore */ }
+  if (String(env?.GITHUB_ACTIONS ?? '').trim().toLowerCase() === 'true') {
+    try {
+      if (fileExists('/proc/sys/kernel/unprivileged_userns_clone') && String(readFile('/proc/sys/kernel/unprivileged_userns_clone') || '').trim() === '0') return true;
+      if (fileExists('/proc/sys/kernel/apparmor_restrict_unprivileged_userns') && String(readFile('/proc/sys/kernel/apparmor_restrict_unprivileged_userns') || '').trim() === '1') return true;
+    } catch { /* fail closed: keep sandbox enabled */ }
+  }
+  return false;
 }
 function validPresets(list) {
   if (list === undefined) return [];
@@ -199,8 +283,9 @@ function openCdp(wsUrl, wsFactory, errs, sig) {
     ws.addEventListener('close', () => onDisconnect(coded(sig.aborted ? 'CDP_TIMEOUT' : 'CDP_ERROR')));
   });
 }
-function spawnChromium(bin, spawnFn, dir, sig) {
-  const args = ['--headless=new', '--no-sandbox', '--disable-gpu-sandbox', '--disable-dev-shm-usage', '--disable-background-networking', '--disable-sync', '--no-first-run', '--use-gl=angle', '--enable-unsafe-webgpu', '--remote-debugging-port=0', `--user-data-dir=${dir}`, 'about:blank'];
+function spawnChromium(bin, spawnFn, dir, sig, sandboxOpts = {}) {
+  const useNoSandbox = shouldUseNoSandbox(sandboxOpts);
+  const args = ['--headless=new', ...(useNoSandbox ? ['--no-sandbox'] : []), '--disable-gpu-sandbox', '--disable-dev-shm-usage', '--disable-background-networking', '--disable-sync', '--no-first-run', '--use-gl=angle', '--enable-unsafe-webgpu', '--remote-debugging-port=0', `--user-data-dir=${dir}`, 'about:blank'];
   const child = spawnFn(bin, args, { shell: false, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
   const exited = { done: false }; child.once('exit', () => { exited.done = true; }); child.once('close', () => { exited.done = true; });
   const wsPromise = new Promise((resolve, reject) => {
@@ -269,16 +354,28 @@ export async function gateInspectWebgpuScene(input = {}, options = {}) {
     if (!ep) {
       const bin = findChromium(options.chromiumBin, options.env); if (!bin) return fail(profile, 'CHROMIUM_UNAVAILABLE');
       userDir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'bm-3d-cdp-'));
-      const l = spawnChromium(bin, spawnFn, userDir, ac.signal); child = l.child; exited = l.exited; ep = await l.wsPromise;
+      const l = spawnChromium(bin, spawnFn, userDir, ac.signal, {
+        platform: options.platform,
+        env: options.env,
+        fileExists: options.fileExists,
+        readFile: options.readFile,
+      }); child = l.child; exited = l.exited; ep = await l.wsPromise;
     }
     cdp = await openCdp(await resolvePageWs(ep, fetchFn, ac.signal), wsFactory, errs, ac.signal);
     await cdp.send('Runtime.enable'); await cdp.send('Log.enable'); await cdp.send('Page.enable');
     const nav = await cdp.send('Page.navigate', { url: sceneUrl.toString() });
     if (nav?.errorText) result = fail(profile, 'CDP_ERROR', { console_webgpu_errors: [...errs, String(nav.errorText)] });
     else {
-      const expr = `(async () => { const p = ${JSON.stringify(presets)}, g = globalThis.__beimingGate; if (g && typeof g.setCamera === 'function') for (const c of p) await g.setCamera(c); const t = g && typeof g.getTelemetry === 'function' ? await g.getTelemetry() : (globalThis.__BEIMING_GATE_TELEMETRY__ ?? null); return { ready: document.readyState, telemetry: t }; })()`;
+      let presetErr = false;
+      if (presets.length > 0) {
+        // Apply camera_presets once after navigation so polling never resets telemetry/render state.
+        const presetExpr = `(async () => { const p = ${JSON.stringify(presets)}, g = globalThis.__beimingGate; if (g && typeof g.setCamera === 'function') for (const c of p) await g.setCamera(c); return true; })()`;
+        const pev = await cdp.send('Runtime.evaluate', { expression: presetExpr, returnByValue: true, awaitPromise: true });
+        if (pev?.exceptionDetails) { errs.push(pev.exceptionDetails.exception?.description || pev.exceptionDetails.text || 'Eval exception'); presetErr = true; }
+      }
+      const expr = `(async () => { const g = globalThis.__beimingGate; const t = g && typeof g.getTelemetry === 'function' ? await g.getTelemetry() : (globalThis.__BEIMING_GATE_TELEMETRY__ ?? null); return { ready: document.readyState, telemetry: t }; })()`;
       let tel = null, evaluated = false;
-      while (!ac.signal.aborted && !cdp.isClosed()) {
+      while (!presetErr && !ac.signal.aborted && !cdp.isClosed()) {
         let ev;
         try {
           ev = await cdp.send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });

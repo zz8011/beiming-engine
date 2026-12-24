@@ -4,6 +4,8 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import http from 'node:http';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
@@ -13,6 +15,7 @@ import {
   createGateMcpHandler,
   startGateMcpStdio,
 } from '../mcp-server.mjs';
+import { gateInspectWebgpuScene } from '../webgpu-gate.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const MCP_BIN = path.resolve(HERE, '..', 'mcp-server.mjs');
@@ -341,4 +344,146 @@ test('P1-7: chunked oversized header aborts stream fail-closed and blocks traili
     assert.equal(inp.listenerCount('data'), 0, `${label}: input listener must be detached`);
     assert.doesNotMatch(rawOut.toString('utf8'), /"id":666/, `${label}: smuggled NDJSON id:666 must never execute`);
   }
+});
+
+test('BE-PR334-P2-2: MCP exposes, validates, and forwards max_frame_p95_ms with schema parity', async () => {
+  let receivedArgs = null;
+  const mockPass = {
+    pass: true, profile: 'web_hero', triangles: 12, draw_calls: 1, vram_mb: 1, glb_gzip_mb: 0.1,
+    non_manifold_edges: 0, flipped_normals_pct: 0, z_fighting_pairs: [], missing_pbr_channels: [],
+    console_webgpu_errors: [], frame_p95_ms: 10, ground_contact_err_mm: 0, failures: [],
+  };
+  const handle = createGateMcpHandler({
+    inspectWebgpuScene: async args => { receivedArgs = args; return mockPass; },
+  });
+
+  // 1. tools/list schema parity.
+  const listResp = await handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+  const gpuTool = listResp.result.tools.find(t => t.name === 'gate_inspect_webgpu_scene');
+  assert.deepEqual(gpuTool.inputSchema.properties.max_frame_p95_ms, {
+    type: 'number',
+    exclusiveMinimum: 0,
+    default: 17.5,
+  });
+  assert.equal(
+    validateSelfContainedSchema(gpuTool.inputSchema, { url: 'http://127.0.0.1:8080/scene.html', max_frame_p95_ms: 12.5 }),
+    true,
+  );
+  for (const bad of [0, -1, '12.5', null]) {
+    assert.equal(
+      validateSelfContainedSchema(gpuTool.inputSchema, { url: 'http://127.0.0.1:8080/scene.html', max_frame_p95_ms: bad }),
+      false,
+    );
+  }
+
+  // 2. Positive pass-through.
+  const okResp = await handle({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'tools/call',
+    params: { name: 'gate_inspect_webgpu_scene', arguments: { url: 'http://127.0.0.1:8080/scene.html', max_frame_p95_ms: 12.5 } },
+  });
+  assert.equal(okResp.result.isError, false);
+  assert.equal(receivedArgs.max_frame_p95_ms, 12.5);
+
+  // 3. Negative fail-closed rejection matches gateInspectWebgpuScene rules.
+  const badValues = [0, -5, '16.5', Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, null, true, {}, []];
+  for (let i = 0; i < badValues.length; i++) {
+    receivedArgs = null;
+    const resp = await handle({
+      jsonrpc: '2.0',
+      id: 100 + i,
+      method: 'tools/call',
+      params: { name: 'gate_inspect_webgpu_scene', arguments: { url: 'http://127.0.0.1:8080/scene.html', max_frame_p95_ms: badValues[i] } },
+    });
+    assert.equal(resp.error?.code, -32602, `expected -32602 for ${String(badValues[i])}`);
+    assert.equal(receivedArgs, null);
+  }
+
+  // 4. End-to-end enforcement through gateInspectWebgpuScene.
+  const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+  const sockets = new Set();
+  let port = 0;
+  const server = http.createServer((req, res) => {
+    if (req.url === '/json/list') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify([{ type: 'page', webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/p95` }]));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  server.on('upgrade', (req, socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => {});
+    const accept = crypto.createHash('sha1').update(`${req.headers['sec-websocket-key']}${WS_GUID}`).digest('base64');
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    let acc = Buffer.alloc(0);
+    socket.on('data', chunk => {
+      acc = Buffer.concat([acc, chunk]);
+      while (acc.length >= 2) {
+        const opcode = acc[0] & 0x0f;
+        const masked = (acc[1] & 0x80) !== 0;
+        let len = acc[1] & 0x7f, off = 2;
+        if (len === 126) { if (acc.length < 4) return; len = acc.readUInt16BE(2); off = 4; }
+        else if (len === 127) { if (acc.length < 10) return; len = Number(acc.readBigUInt64BE(2)); off = 10; }
+        const maskLen = masked ? 4 : 0;
+        if (acc.length < off + maskLen + len) return;
+        const mask = masked ? acc.subarray(off, off + 4) : null;
+        const body = Buffer.from(acc.subarray(off + maskLen, off + maskLen + len));
+        if (mask) for (let i = 0; i < body.length; i++) body[i] ^= mask[i % 4];
+        acc = acc.subarray(off + maskLen + len);
+        if (opcode === 0x8) { socket.end(); return; }
+        if (opcode !== 0x1) continue;
+        const msg = JSON.parse(body.toString('utf8'));
+        const payload = msg.method === 'Runtime.evaluate'
+          ? {
+            id: msg.id,
+            result: {
+              result: {
+                type: 'object',
+                value: {
+                  ready: 'complete',
+                  telemetry: {
+                    fps: 60, frame_p95_ms: 15, draw_calls: 10, triangles: 1000, vram_mb: 8, glb_gzip_mb: 1,
+                    non_manifold_edges: 0, flipped_normals_pct: 0, z_fighting_pairs: [], missing_pbr_channels: [],
+                    ground_contact_err_mm: 0.2,
+                  },
+                },
+              },
+            },
+          }
+          : { id: msg.id, result: msg.method === 'Page.navigate' ? { frameId: 'f1' } : {} };
+        const raw = Buffer.from(JSON.stringify(payload), 'utf8');
+        const hdr = raw.length < 126
+          ? Buffer.from([0x81, raw.length])
+          : Buffer.from([0x81, 126, (raw.length >>> 8) & 0xff, raw.length & 0xff]);
+        socket.write(Buffer.concat([hdr, raw]));
+      }
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  port = server.address().port;
+  try {
+    const e2eHandle = createGateMcpHandler({
+      inspectWebgpuScene: args => gateInspectWebgpuScene(args, { cdpEndpoint: `http://127.0.0.1:${port}` }),
+    });
+    const rPass = await e2eHandle({
+      jsonrpc: '2.0', id: 201, method: 'tools/call',
+      params: { name: 'gate_inspect_webgpu_scene', arguments: { url: 'http://127.0.0.1:8080/scene.html', max_frame_p95_ms: 17.5 } },
+    });
+    assert.equal(rPass.result.isError, false);
+    assert.equal(rPass.result.structuredContent.pass, true);
+    const rFail = await e2eHandle({
+      jsonrpc: '2.0', id: 202, method: 'tools/call',
+      params: { name: 'gate_inspect_webgpu_scene', arguments: { url: 'http://127.0.0.1:8080/scene.html', max_frame_p95_ms: 12.0 } },
+    });
+    assert.equal(rFail.result.isError, true);
+    assert.ok(rFail.result.structuredContent.failures.includes('FRAME_P95_EXCEEDED'));
+  } finally {
+    for (const s of sockets) s.destroy();
+    await new Promise(resolve => server.close(resolve));
+  }
+  console.log(`# p2_2_mcp_p95_denominator positive=2 negative=${badValues.length}`);
 });
