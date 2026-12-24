@@ -1,0 +1,1 @@
+- 加固 `core/jobs/win32-reaper.mjs` 的 Windows 收割器快照与终止校验（失败关闭：`Process32FirstW` 失败、空快照或缺失自身进程号返回退出码 `3`；`OpenProcess` 非 `ERROR_INVALID_PARAMETER` 失败、`GetProcessTimes` / `TerminateProcess` 失败或 `WaitForSingleObject` 未确认退出返回退出码 `4`，使上层可退回 PowerShell 后备路径而不再静默误报成功），并补充 `beiming/jobs/sandbox.test.mjs` 的失败关闭契约断言与 `A13-31c` 诊断信息。对作品画面无影响。

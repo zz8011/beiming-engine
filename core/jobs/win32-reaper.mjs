@@ -20,6 +20,8 @@ static class BeimingWin32Reaper {
   const uint PROCESS_TERMINATE = 0x1;
   const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
   const uint SYNCHRONIZE = 0x100000;
+  const int ERROR_INVALID_PARAMETER = 87;
+  const uint STILL_ACTIVE = 259;
   const long UnixEpochFileTimeMs = 11644473600000L;
   static readonly IntPtr InvalidHandle = new IntPtr(-1);
 
@@ -42,6 +44,7 @@ static class BeimingWin32Reaper {
   [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool Process32NextW(IntPtr snap, ref PROCESSENTRY32W entry);
   [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetProcessTimes(IntPtr handle, out long creation, out long exit, out long kernel, out long user);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetExitCodeProcess(IntPtr handle, out uint code);
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool TerminateProcess(IntPtr handle, uint code);
   [DllImport("kernel32.dll", SetLastError = true)] static extern uint WaitForSingleObject(IntPtr handle, uint ms);
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr handle);
@@ -54,12 +57,12 @@ static class BeimingWin32Reaper {
     try {
       PROCESSENTRY32W entry = new PROCESSENTRY32W();
       entry.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
-      if (Process32FirstW(snap, ref entry)) {
-        do { parents[entry.th32ProcessID] = entry.th32ParentProcessID; } while (Process32NextW(snap, ref entry));
-      }
+      if (!Process32FirstW(snap, ref entry)) return null;
+      do { parents[entry.th32ProcessID] = entry.th32ParentProcessID; } while (Process32NextW(snap, ref entry));
     } finally {
       CloseHandle(snap);
     }
+    if (parents.Count == 0 || !parents.ContainsKey(GetCurrentProcessId())) return null;
     return parents;
   }
 
@@ -68,7 +71,7 @@ static class BeimingWin32Reaper {
   }
 
   // 用法：reaper <rootPid> <protectPid> <cutoffUnixMs> [rootExitUnixMs]
-  // 退出码：0 收割完成；2 参数错；3 拍不到进程表。
+  // 退出码：0 收割完成；2 参数错；3 拍不到有效进程表；4 存在未确认终止的目标后代。
   static int Main(string[] args) {
     uint root, keep;
     long cutoffMs, rootExitMs = 0;
@@ -86,6 +89,7 @@ static class BeimingWin32Reaper {
     Dictionary<uint, long> deadline = new Dictionary<uint, long>();
     if (rootExit >= 0) deadline[root] = rootExit + 9999L;
     Dictionary<uint, IntPtr> held = new Dictionary<uint, IntPtr>();
+    bool failed = false;
     try {
       for (int pass = 0; pass < 4; pass++) {
         Dictionary<uint, uint> parents = Snapshot();
@@ -110,10 +114,19 @@ static class BeimingWin32Reaper {
             uint pid = item.Key, ppid = item.Value;
             if (!seen.ContainsKey(ppid) || seen.ContainsKey(pid) || protect.ContainsKey(pid)) continue;
             IntPtr handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, false, pid);
-            if (handle == IntPtr.Zero) continue;
+            if (handle == IntPtr.Zero) {
+              // ERROR_INVALID_PARAMETER 表示进程刚退出且已无句柄；其余错误（如拒绝访问）不得静默误报收割完成。
+              if (Marshal.GetLastWin32Error() != ERROR_INVALID_PARAMETER) failed = true;
+              continue;
+            }
             long creation, exit, kernel, user, parentDeadline, parentCreation;
-            if (!GetProcessTimes(handle, out creation, out exit, out kernel, out user)
-                || (cutoff >= 0 && creation < cutoff)
+            if (!GetProcessTimes(handle, out creation, out exit, out kernel, out user)) {
+              uint exitCode;
+              if (!GetExitCodeProcess(handle, out exitCode) || exitCode == STILL_ACTIVE) failed = true;
+              CloseHandle(handle);
+              continue;
+            }
+            if ((cutoff >= 0 && creation < cutoff)
                 || (deadline.TryGetValue(ppid, out parentDeadline) && creation > parentDeadline)
                 || (created.TryGetValue(ppid, out parentCreation) && creation < parentCreation)) {
               CloseHandle(handle);
@@ -127,16 +140,25 @@ static class BeimingWin32Reaper {
           }
         }
         if (fresh.Count == 0) break;
-        foreach (uint pid in fresh) TerminateProcess(held[pid], 1);
+        foreach (uint pid in fresh) {
+          if (!TerminateProcess(held[pid], 1)) {
+            uint exitCode;
+            if (!GetExitCodeProcess(held[pid], out exitCode) || exitCode == STILL_ACTIVE) failed = true;
+          }
+        }
         foreach (uint pid in fresh) {
           long creation, exit, kernel, user;
-          if (WaitForSingleObject(held[pid], 1000) == 0 && GetProcessTimes(held[pid], out creation, out exit, out kernel, out user)) deadline[pid] = exit;
+          if (WaitForSingleObject(held[pid], 1000) == 0) {
+            if (GetProcessTimes(held[pid], out creation, out exit, out kernel, out user)) deadline[pid] = exit;
+          } else {
+            failed = true;
+          }
         }
       }
     } finally {
       foreach (IntPtr handle in held.Values) CloseHandle(handle);
     }
-    return 0;
+    return failed ? 4 : 0;
   }
 }
 `;
