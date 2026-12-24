@@ -37,7 +37,7 @@ python engine/audio/real-sfx/__main.py --timeline <FilmIR 或 OTIO.json> --out <
 - **对齐**：事件吸附到最近的节拍（强打击先找下拍），但只在常规事件 `+40 ms / -60 ms`、强打击 `< 25 ms` 内才吸，否则留在原时间点；录音的起音对齐到落点。
 - **许可**：条目的 `license` 只认 `engine/audio/sfx_library.py::validate_license` 的白名单（`CC0`、`BYO-Commercial`、`Owner-Confirmed`、`Procedural-Generated`、`MIT`、`Apache-2.0`）；空、GPL / LGPL、CC-BY-NC 等条目整条拒收，全被拒则索引不可用。
 - **选材**：关键词按词首匹配（`hits` 目录名不算命中 `hit`）、时长窗、同一录音 1.5 s 冷却；时长未知的条目不参与。按相关度依次核对文件在不在当前音效库根目录下，没落盘的跳过并记进 cue 的 `skipped_missing`（全库索引配本地局部缓存时用）；整批候选都不在磁盘上就报错。没有命中也报错，**不回退到合成音**。
-- **闪避**：旁白活跃区（10 ms 帧能量高于自身峰值 −40 dB）内只压 SFX 的 300Hz–3.5kHz 频带，从不下手到 −40 dB 逐级加深，直到每个 50 ms 窗的带内信噪比 ≥ 6 dB；做不到就报错。
+- **闪避**：旁白活跃区（10 ms 帧能量高于自身峰值 −40 dB）内只压 SFX 的 300Hz–3.5kHz 频带，从不下手逐级加深（−12、−18 … −48、−60 dB，最后一级把带内静掉），直到旁白活跃区内每个 50 ms 窗的带内信噪比 ≥ 6 dB；窗口从活跃区起点切、不向左取整；做不到就报错。
 - **门禁**：整段增益到 −14 LUFS + 前瞻峰值限幅，用 `ffmpeg ebur128` 量测终混 WAV 与 AAC 编码后的音轨，两者都要过；积分响度不在 −14 ± 1 LUFS 或真峰值 > −1.0 dBTP 即报错。
 - **可复现**：同索引、同时间线、同种子、同节拍 → `sfx-plan.json` 字节相同；同输入两次渲染的 `mix.wav` SHA-256 相同。
 - **发布事务**：换入前先把旧产物挪进 `.real-sfx-backup-<pid>`，换入失败就挪回去；回滚也失败则保留备份并报 `publish.rollback_failed`。

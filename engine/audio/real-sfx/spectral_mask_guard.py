@@ -25,7 +25,9 @@ from .cue_matcher import SR
 VOICE_BAND = (300.0, 3500.0)
 MASK_MIN_SNR_DB = 6.0
 TARGET_LUFS, LOUDNESS_TOL_LU, MAX_DBTP = -14.0, 1.0, -1.0
-DUCK_STEPS_DB = (0.0, -12.0, -18.0, -24.0, -30.0, -40.0)
+# 逐级加深；-120 dB 等于把带内静掉：真人轻声、尾音极软的个别窗口到 -60 dB 仍可能不够
+# 逐级加深；-120 dB 等于把带内静掉：真人轻声、尾音极软的个别窗口到 -60 dB 仍可能不够
+DUCK_STEPS_DB = (0.0, -12.0, -18.0, -24.0, -30.0, -40.0, -48.0, -60.0, -120.0)
 LIMIT_CEILING_DB = -2.0
 WIN_S, RAMP_S, PRE_S, POST_S = 0.05, 0.02, 0.03, 0.10
 PRODUCTS = ('mix.wav', 'sfx-plan.json', 'mix-report.json')
@@ -89,7 +91,7 @@ def voice_active(voice, thr_rel_db=-40.0):
 
 
 def duck_envelope(n, spans, gain_db):
-    """带内增益包络：活跃区（提前 PRE、拖后 POST）压到 gain_db，RAMP 余弦过渡；相邻区间取更深的一侧。"""
+    """带内增益包络：活跃区 [a, b] 全段压到 gain_db，余弦过渡只放在提前的 PRE 与拖后的 POST 缓冲里；相邻区间取更深的一侧。"""
     env = np.ones(n)
     if not spans:
         return env
@@ -97,12 +99,13 @@ def duck_envelope(n, spans, gain_db):
     ramp = max(1, int(SR * RAMP_S))
     shape = 0.5 - 0.5 * np.cos(np.linspace(0.0, np.pi, ramp))
     for a, b in spans:
-        a, b = max(0, a - int(SR * PRE_S)), min(n, b + int(SR * POST_S))
-        seg = np.full(b - a, g)
-        k = min(ramp, len(seg) // 2)
-        seg[:k] = 1.0 - (1.0 - g) * shape[:k]
-        seg[-k:] = 1.0 - (1.0 - g) * shape[::-1][:k]
-        env[a:b] = np.minimum(env[a:b], seg)
+        s0, s1 = max(0, a - int(SR * PRE_S)), min(n, b + int(SR * POST_S))
+        seg = np.full(s1 - s0, g)
+        k_in = min(ramp, a - s0, len(seg) // 2)             # 过渡最多铺到 a 为止：活跃区里不留没压够的采样
+        k_out = min(ramp, s1 - b, len(seg) // 2)
+        seg[:k_in] = 1.0 - (1.0 - g) * shape[:k_in]          # 过渡最多铺到 a 为止：活跃区里不留下没压够的采样
+        seg[len(seg) - k_out:] = 1.0 - (1.0 - g) * shape[::-1][:k_out]
+        env[s0:s1] = np.minimum(env[s0:s1], seg)
     return env
 
 
@@ -114,12 +117,13 @@ def _band_power(x):
 
 
 def mask_conflicts(voice, sfx, spans, win_s=WIN_S, min_snr_db=MASK_MIN_SNR_DB):
-    """旁白活跃区里，50 ms 窗内 SFX 带内功率高过旁白带内功率 - min_snr_db 的窗口数 → (冲突数, 检查的窗口数)。"""
+    """旁白活跃区里，SFX 带内功率高过旁白带内功率 - min_snr_db 的 50 ms 窗口数 → (冲突数, 检查的窗口数)。"""
     w = int(SR * win_s)
     conflicts, checked = 0, 0
     for a, b in spans:
-        a = a // w * w
-        for s in range(a, b - w + 1, w):
+        # 从区间起点切窗，不向左取整（取整会把活跃起点之前的气口算进来）；末尾不足一窗的贴着区间终点再看一窗
+        starts = list(range(a, b - w + 1, w)) + ([b - w] if (b - a) % w and b - w > a else [])
+        for s in starts:
             checked += 1
             v, f = _band_power(voice[s:s + w]), _band_power(sfx[s:s + w])
             if f > v / 10 ** (min_snr_db / 10.0):
@@ -128,7 +132,7 @@ def mask_conflicts(voice, sfx, spans, win_s=WIN_S, min_snr_db=MASK_MIN_SNR_DB):
 
 
 def choose_duck(sfx, voice, spans, steps=DUCK_STEPS_DB):
-    """不下手 → -40 dB 逐级试，取第一个 0 冲突的深度 → (闪避 dB, 冲突数, 检查窗口数)。没有旁白就不闪避。"""
+    """不下手 → 逐级加深到带内静音，取第一个 0 冲突的深度 → (闪避 dB, 冲突数, 检查窗口数)。没有旁白就不闪避。"""
     if not spans:
         return 0.0, 0, 0
     inside, _ = split_voice_band(sfx)

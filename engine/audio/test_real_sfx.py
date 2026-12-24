@@ -226,12 +226,13 @@ class TestRealSfx(_Base):
                             not_a_dir.write_bytes(b'file')
                             self._expect('env.not_writable', rs.render, self.lib_at(), self.plan(), not_a_dir)
                             self.assertEqual(not_a_dir.read_bytes(), b'file', '输出位置（普通文件）被动过')
-                            if os.name != 'nt' and os.geteuid() != 0:      # 只读目录：只有 POSIX 的 chmod 真管用
+                            if os.name != 'nt' and os.geteuid() != 0:      # 只读目录：只有 POSIX 的 chmod 真管用，Windows 不跑
                                 (self.root / 'ro').chmod(0o500)
-                            try:
-                                rs.render(self.lib_at(), self.plan(), self.root / 'ro')
-                            finally:
-                                (self.root / 'ro').chmod(0o700)
+                                try:
+                                    self._expect('env.not_writable', rs.render, self.lib_at(), self.plan(), self.root / 'ro')
+                                finally:
+                                    (self.root / 'ro').chmod(0o700)
+                            continue                    # 这一支的两条用例各自断言过了（Windows 不跑 chmod 那条）
                     elif code == 'REPLACED':
                         self.render(self.root / 'old', overwrite=True)  # --overwrite：旧的被整体换掉
                         self.assertNotEqual((self.root / 'old' / 'mix.wav').read_bytes(), b'old')
@@ -354,7 +355,7 @@ class TestRealSfx(_Base):
             calls.update(publish=0, restore=0, fail_restore=True)
             self._expect('publish.rollback_failed', self.render, out, overwrite=True)
         kept = [q for q in out.iterdir() if q.name.startswith(G['BACKUP_PREFIX'])]
-        self.assertEqual([q.name for q in kept[0].iterdir()], sorted(G['PRODUCTS']), '回滚失败后备份必须留着')
+        self.assertEqual(sorted(q.name for q in kept[0].iterdir()), sorted(G['PRODUCTS']), '回滚失败后备份必须留着')
         out2 = self.root / 'pub2'
         self.render(out2)
         (out2 / 'mix.wav').unlink()
@@ -378,7 +379,37 @@ class TestRealSfx(_Base):
         self._expect('clip.missing', rs.build_plan, events, dur, self.lib_at(), 1)
         print('REAL_SFX_SAMPLES cache: candidates=2 skipped=2 impact_cues=2')
 
-    def test_gates_fail_closed(self):
+    def test_soft_voice_window_not_aligned_to_50ms(self):
+        """轻声旁白、起止不落在 50 ms 网格上（devbox 真中文旁白实测漏过 1/225 窗）：必须 0 冲突，且活跃区全段压到目标增益。"""
+        G = rs.render.__globals__
+        SR = G['SR']
+        n = int(3.0 * SR)
+        t = np.arange(n) / SR
+        voice = np.zeros((n, 2))
+        a, b = int(0.0137 * SR), int(0.7213 * SR)             # 13.7 ms 起、721.3 ms 止：两头都不对齐
+        soft = (1e-4 * np.sin(2 * np.pi * 900 * t) * np.exp(-3 * (t - t[a])) * (t >= t[a]))[a:b]
+        voice[a:b, 0] = voice[a:b, 1] = soft
+        loud = np.repeat((0.3 * np.sin(2 * np.pi * 1500 * t) + 0.2 * np.sin(2 * np.pi * 600 * t))[:, None], 2, axis=1)
+        spans = rs.voice_active(voice)
+        self.assertEqual(len(spans), 1)
+        self.assertNotEqual(spans[0][0] % int(0.05 * SR), 0)
+        _, checked = rs.mask_conflicts(voice, loud, spans)
+        self.assertGreaterEqual(checked, 13)
+        self.assertGreater(rs.mask_conflicts(voice, loud, spans)[0], 0, '不闪避时应该判出冲突，否则这条回归没有样本')
+        old = (0.0, -12.0, -18.0, -24.0, -30.0, -40.0)
+        db, conflicts, _ = G['choose_duck'](loud, voice, spans, old)
+        deep, conflicts2, _ = G['choose_duck'](loud, voice, spans, G['DUCK_STEPS_DB'])
+        self.assertEqual(conflicts2, 0)
+        self.assertLess(deep, -40.0 if conflicts else 0.0)
+        env = G['duck_envelope'](n, spans, deep)
+        self.assertTrue(np.allclose(env[a:b], 10 ** (deep / 20.0)), '活跃区里有没压到目标增益的采样')
+        self.assertEqual(float(env.max()), 1.0)
+        for db_steps, want in (((0.0,), 'mask.conflict'),):
+            self._expect(want, rs.mix, self.plan(), loud[:int(5.0 * SR)] if n > 5.0 * SR else np.vstack([loud, np.zeros((int(5.0 * SR) - n, 2))]),
+                         voice, db_steps)
+        print(f'REAL_SFX_SAMPLES soft-voice: spans={len(spans)} windows={checked} start_ms={a / SR * 1000:.1f} duck_db={deep}')
+
+
         self._expect('mask.conflict', self.render, self.root / 'g1', voice_path=self.voice, duck_steps=(0.0,))
         with mock.patch.dict(rs.render.__globals__, {'MAX_DBTP': -60.0}):
             self._expect('gate.loudness', self.render, self.root / 'g2')      # 真峰值上限低到压不动响度：也必须拦
