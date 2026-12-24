@@ -180,6 +180,7 @@ export const ENV_SCHEMA = Object.freeze([
   secret('B8_HOST_SECRET', 'job'), secret('BM_A13_HOST_TOKEN', 'job'),
   str('BEIMING_DSTACK_HOST', 'job'), str('BEIMING_DSTACK_FILM', 'job'), str('BEIMING_DSTACK_GPU', 'job'), str('BEIMING_JOB_INSTANCE', 'job'),
   str('BEIMING_SANDBOX_OCI_RUNTIME', 'job'), str('BEIMING_SANDBOX_OCI_IMAGE', 'job'), str('BEIMING_APP', 'job'),
+  bool('BEIMING_CHROMIUM_NO_SANDBOX', 'render'),
   bool('BEIMING_RASTER_GATE_STRICT', 'job'),
   // Agent 调用
   secret('ANTHROPIC_API_KEY', 'agent'), str('CLAUDE_CONFIG_DIR', 'agent'), str('BEIMING_SKIP_CLAUDE_DOCTOR', 'agent'),
