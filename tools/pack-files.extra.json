@@ -3,6 +3,17 @@
   "extra": [
     { "path": "beiming/api/fullfilm.mjs", "why": "v2.2.0 公开入口 beiming-engine-server/fullfilm（package.json exports 指向，外部整片渲染编程契约）" },
     { "path": "beiming/host/page/page-host.mjs", "why": "v2.2.0 公开入口 beiming-engine-server/page-host（package.json exports 指向，可注入 beiming-page 宿主契约）" },
+    { "path": "core/comp/index.mjs", "why": "item:2576 公开入口 beiming-engine-server/core/comp/index.mjs（package.json exports 指向，合成与 WASM SIMD128 稳定桶）" },
+    { "path": "core/kernel/index.mjs", "why": "item:2576 公开入口 beiming-engine-server/core/kernel/index.mjs（package.json exports 指向，内核 IR/OTIO/DirectorSpec 契约桶）" },
+    { "path": "core/media/color/amf.mjs", "why": "item:2576 公开入口 beiming-engine-server/core/media/color/amf.mjs（package.json exports 指向，AMF v2.0 确定性 XML 子集校验器）" },
+    { "path": "core/media/color/prelut-optics.mjs", "why": "item:2576 公开入口 beiming-engine-server/core/media/color/prelut-optics.mjs（package.json exports 指向，Pre-LUT FP16 线性光学参考核）" },
+    { "path": "packages/aesthetic-gates/index.mjs", "why": "item:2576 公开入口 beiming-engine-server/packages/aesthetic-gates/index.mjs（package.json exports 指向，A 档确定性校验原语统一入口）" },
+    { "path": "packages/aesthetic-gates/gltf-gate.mjs", "why": "item:2576 公开入口 beiming-engine-server/packages/aesthetic-gates/gltf-gate.mjs（package.json exports 指向，glTF 2.0/GLB 合法性门禁）" },
+    { "path": "packages/aesthetic-gates/exr-exposure-gate.mjs", "why": "item:2576 公开入口 beiming-engine-server/packages/aesthetic-gates/exr-exposure-gate.mjs（package.json exports 指向，32-bit 线性 OpenEXR 曝光门禁）" },
+    { "path": "packages/aesthetic-gates/motion-av-gate.mjs", "why": "item:2576 公开入口 beiming-engine-server/packages/aesthetic-gates/motion-av-gate.mjs（package.json exports 指向，动态帧间穿帮检测与报告校验器）" },
+    { "path": "packages/aesthetic-gates/style-index-cli.mjs", "why": "item:2576 公开入口 beiming-engine-server/packages/aesthetic-gates/style-index-cli.mjs（package.json exports 指向，按需单风格只读索引器）" },
+    { "path": "packages/aesthetic-gates/bvh-interpenetration-gate.py", "why": "packages/aesthetic-gates/bvh-gate.mjs 通过 SCRIPT_PATH 调起的 headless Blender BVH 穿插门禁 Python 单源脚本" },
+    { "path": "packages/aesthetic-gates/bvh-sandbox.py", "why": "packages/aesthetic-gates/bvh-interpenetration-gate.py 按同目录相对路径加载的 L1 白名单沙箱模块" },
     { "path": "tools/env/spec.json", "why": "beiming doctor 运行时按路径读的环境要求（tools/env/lib/checks.mjs 的 loadSpec）" },
     { "path": "core/api/workbench/*", "why": "mcp connect 起的常驻进程按目录提供工作台网页（core/api/server.mjs 的 DEFAULT_WORKBENCH_DIR）" },
     { "path": "core/backends/blender-worker.mjs", "why": "Blender 后端起子进程跑的脚本（core/backends/blender.mjs 的 BLENDER_WORKER_PATH）" },
@@ -83,5 +94,8 @@
     { "path": "docs/creative-review/review.template.md", "why": "手册和命令的提示指向它" },
     { "path": "docs/creative-review/issue.schema.json", "why": "手册和命令的提示指向它" },
     { "path": "beiming/api/RENDER.md", "why": "手册和命令的提示指向它" }
+  ],
+  "optionalPackages": [
+    { "name": "manifold-3d", "why": "packages/aesthetic-gates/manifold-gate.mjs 在 try/catch 内可选探测的 Apache-2.0 加速后端；缺失 ERR_MODULE_NOT_FOUND 时回退内置 MIT 拓扑校验，不强制安装进主包依赖" }
   ]
 }

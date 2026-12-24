@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { isPathWithin, resolveWork, resolveWorkRoot } from '../../engine/offscreen/args.mjs';
 import { parseBatchJobs } from '../../engine/offscreen/batch.mjs';
 import { resolveArgs } from '../../engine/offscreen/cli.mjs';
@@ -328,7 +328,7 @@ countedTest('createDaemonServer：受控外部 workRoot 全程复用（放行内
   }
 });
 
-countedTest('真实 npm pack 隔离目录：5/5 exports resolve + import 且外部 work-root CLI 冒烟通过', { timeout: 180000 }, async t => {
+countedTest('真实 npm pack 隔离目录：15/15 exports resolve + import、未导出子路径必拒且外部 work-root CLI 冒烟通过', { timeout: 180000 }, async t => {
   const workDir = mkTmp('bm-pack-iso-');
   t.after(() => fs.rmSync(workDir, { recursive: true, force: true }));
 
@@ -352,25 +352,85 @@ countedTest('真实 npm pack 隔离目录：5/5 exports resolve + import 且外�
 
   const packedPkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8'));
   const subpaths = [
+    // 既有 6 项导出
     './fullfilm',
     './page-host',
     './core/backends/index.mjs',
     './core/api/server.mjs',
     './engine/offscreen/cli.mjs',
+    './package.json',
+    // item:2576 新增 9 项开源模块导出
+    './core/media/color/amf.mjs',
+    './core/media/color/prelut-optics.mjs',
+    './core/kernel/index.mjs',
+    './packages/aesthetic-gates/gltf-gate.mjs',
+    './packages/aesthetic-gates/exr-exposure-gate.mjs',
+    './packages/aesthetic-gates/index.mjs',
+    './packages/aesthetic-gates/motion-av-gate.mjs',
+    './packages/aesthetic-gates/style-index-cli.mjs',
+    './core/comp/index.mjs',
   ];
   for (const sub of subpaths) {
     assert.ok(Object.hasOwn(packedPkg.exports, sub), `packed package.json 缺少 exports[${sub}]`);
   }
+  assert.equal(Object.keys(packedPkg.exports).length, 15, 'exports 总数应为 15（既有 6 + 新增 9）');
 
-  // 在隔离消费目录内通过 createRequire().resolve 与 ESM import() 校验全部 5 路导出
+  // bvh-gate.mjs 运行时调起的 Python 脚本必须随包落盘
+  for (const pyRel of [
+    'packages/aesthetic-gates/bvh-interpenetration-gate.py',
+    'packages/aesthetic-gates/bvh-sandbox.py',
+  ]) {
+    assert.ok(fs.existsSync(path.join(pkgDir, pyRel)), `隔离包缺少运行时脚本：${pyRel}`);
+  }
+
+  // 在隔离消费目录内通过真实包名解析与 ESM import() 校验全部 15/15 路导出（零仓库根目录回退）
   fs.writeFileSync(path.join(installRoot, 'package.json'), JSON.stringify({ name: 'iso-consumer', private: true, type: 'module' }));
   const req = createRequire(path.join(installRoot, 'index.mjs'));
+  const consumerScript = [
+    "import assert from 'node:assert/strict';",
+    "import { createRequire } from 'node:module';",
+    "import path from 'node:path';",
+    'const { pkgDir, subpaths, forbidden } = JSON.parse(process.argv[1]);',
+    "const req = createRequire(path.join(process.cwd(), 'index.mjs'));",
+    'const imported = [];',
+    'for (const sub of subpaths) {',
+    "  const spec = `beiming-engine-server/${sub.slice(2)}`;",
+    '  const resolved = req.resolve(spec);',
+    '  const rel = path.relative(pkgDir, resolved);',
+    "  assert.ok(rel && !rel.startsWith('..') && !path.isAbsolute(rel), `${spec} escaped: ${resolved}`);",
+    "  const mod = sub.endsWith('.json') ? await import(spec, { with: { type: 'json' } }) : await import(spec);",
+    "  assert.ok(mod && typeof mod === 'object', `${spec} ESM import failed`);",
+    '  if (sub === "./package.json") assert.equal(mod.default?.name, "beiming-engine-server");',
+    '  imported.push(sub);',
+    '}',
+    'const blocked = [];',
+    'for (const bad of forbidden) {',
+    '  await assert.rejects(() => import(bad), (err) => err?.code === "ERR_PACKAGE_PATH_NOT_EXPORTED", `expected ERR_PACKAGE_PATH_NOT_EXPORTED for ${bad}`);',
+    '  blocked.push(bad);',
+    '}',
+    'process.stdout.write(JSON.stringify({ imported, blocked }));',
+  ].join('\n');
+  const forbiddenSpecs = [
+    'beiming-engine-server/core/foundation/config.mjs',
+    'beiming-engine-server/core/kernel/director-spec.mjs',
+    'beiming-engine-server/tools/cli.mjs',
+  ];
+  const isoEnv = { ...process.env, NODE_PATH: '' };
+  for (const k of Object.keys(isoEnv)) {
+    if (k.toUpperCase() === 'NODE_OPTIONS') delete isoEnv[k];
+  }
+  const isoRun = spawnSync(process.execPath, ['--input-type=module', '-e', consumerScript, JSON.stringify({ pkgDir, subpaths, forbidden: forbiddenSpecs })], {
+    cwd: installRoot, encoding: 'utf8', timeout: 60000, env: isoEnv,
+  });
+  assert.equal(isoRun.status, 0, `隔离消费者 import 校验失败：${isoRun.stderr || isoRun.stdout}`);
+  const isoRes = JSON.parse(isoRun.stdout);
+  assert.equal(isoRes.imported.length, 15, `期望 15/15 导出成功导入，实际 ${isoRes.imported.length}`);
+  assert.equal(isoRes.blocked.length, forbiddenSpecs.length, '全部未导出私路径必须抛出 ERR_PACKAGE_PATH_NOT_EXPORTED');
+  // 同步校验 createRequire().resolve 在主进程同样不出包边界
   for (const sub of subpaths) {
     const spec = `beiming-engine-server/${sub.slice(2)}`;
     const resolved = req.resolve(spec);
     assert.ok(isPathWithin(resolved, pkgDir), `${spec} 解析逃出隔离包目录：${resolved}`);
-    const mod = await import(pathToFileURL(resolved).href);
-    assert.ok(mod && typeof mod === 'object', `${spec} ESM import 失败`);
   }
 
   // 用解压后的 engine/offscreen/cli.mjs 实测外部 --work-root 冒烟（不依赖 GPU 即可区分参数/路径门禁 vs 环境门禁）

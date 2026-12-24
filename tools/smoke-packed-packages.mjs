@@ -77,6 +77,12 @@ const FORBIDDEN_FILE_PATTERNS = Object.freeze([
   /(?:^|\/)test_[^/]+\.py$/i,
 ]);
 
+// 非测试的正式运行时文件（文件名恰好以 -spec.* 结尾，仍须通过路径安全、许可与泄露检查）。
+const ALLOWED_RUNTIME_SPEC_FILES = new Set([
+  'core/kernel/director-spec.mjs',
+  'core/kernel/director-spec.schema.json',
+]);
+
 const TEXT_SCAN_EXTENSIONS = new Set([
   '.mjs', '.js', '.cjs', '.json', '.html', '.css', '.md', '.txt',
   '.ts', '.mts', '.cts', '.yml', '.yaml', '.toml', '.sh', '.ps1', '.py', '.rs', '.wgsl', '.svg',
@@ -167,7 +173,9 @@ function pathViolation(rel, reuseRules) {
   if (!ids.length || ids.some((id) => !PACK_LICENSE_ALLOWLIST.has(id))) {
     return bad('rights-reserved', `发行包禁止包含非宽松许可（${ids.join(' AND ') || 'REUSE.toml 未覆盖'}）的路径：${rel}`);
   }
-  const badPattern = FORBIDDEN_FILE_PATTERNS.find((re) => re.test(rel));
+  const badPattern = ALLOWED_RUNTIME_SPEC_FILES.has(rel)
+    ? null
+    : FORBIDDEN_FILE_PATTERNS.find((re) => re.test(rel));
   return badPattern ? bad('forbidden-file', `禁止打包非 MIT / 敏感 / 测试文件：${rel}`) : null;
 }
 
