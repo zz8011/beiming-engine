@@ -896,3 +896,109 @@ test('BE-PR334-P2-4b: non-Linux POSIX ps.error and ps.status !== 0 fail closed v
   assert.equal(esrchReaped, true);
   assert.equal(probes, 2);
 });
+
+test('R2-P1-1: async __beimingGate hook readiness applies camera_presets once and fails closed when unmounted or throwing', async () => {
+  const presets = ['hero', { name: 'closeup', position: [0, 1, 2], target: [0, 0, 0], fov_deg: 45 }];
+  const runScenario = async ({ mountOnPoll, throwOnSetCamera = false, timeoutMs = 5000 }) => {
+    const setCameraCalls = [];
+    let telemetryCalls = 0;
+    let evalCount = 0;
+    const sockets = new Set();
+    let port = 0;
+    const sandbox = {
+      document: { readyState: 'complete' },
+      __BEIMING_GATE_TELEMETRY__: { ...BASE_TELEMETRY },
+    };
+    const ctx = vm.createContext(sandbox);
+    const server = http.createServer((req, res) => {
+      if (req.url === '/json/list') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify([{ type: 'page', webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/r2-p1-1` }]));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    server.on('upgrade', (req, socket) => {
+      sockets.add(socket);
+      socket.on('close', () => sockets.delete(socket));
+      socket.on('error', () => {});
+      const accept = crypto.createHash('sha1').update(`${req.headers['sec-websocket-key']}${WS_GUID}`).digest('base64');
+      socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+      let acc = Buffer.alloc(0);
+      socket.on('data', chunk => {
+        acc = Buffer.concat([acc, chunk]);
+        while (acc.length >= 2) {
+          const opcode = acc[0] & 0x0f;
+          const masked = (acc[1] & 0x80) !== 0;
+          let len = acc[1] & 0x7f, off = 2;
+          if (len === 126) { if (acc.length < 4) return; len = acc.readUInt16BE(2); off = 4; }
+          else if (len === 127) { if (acc.length < 10) return; len = Number(acc.readBigUInt64BE(2)); off = 10; }
+          const maskLen = masked ? 4 : 0;
+          if (acc.length < off + maskLen + len) return;
+          const mask = masked ? acc.subarray(off, off + 4) : null;
+          const body = Buffer.from(acc.subarray(off + maskLen, off + maskLen + len));
+          if (mask) for (let i = 0; i < body.length; i++) body[i] ^= mask[i % 4];
+          acc = acc.subarray(off + maskLen + len);
+          if (opcode === 0x8) { socket.end(); return; }
+          if (opcode !== 0x1) continue;
+          const msg = JSON.parse(body.toString('utf8'));
+          if (msg.method === 'Runtime.evaluate') {
+            evalCount++;
+            if (mountOnPoll !== null && evalCount === mountOnPoll) {
+              sandbox.__beimingGate = {
+                async setCamera(preset) {
+                  if (throwOnSetCamera) throw new Error('async camera boom');
+                  setCameraCalls.push(typeof preset === 'string' ? preset : preset.name);
+                },
+                async getTelemetry() {
+                  telemetryCalls++;
+                  return telemetryCalls < 2 ? null : { ...BASE_TELEMETRY };
+                },
+              };
+            }
+            Promise.resolve().then(() => vm.runInContext(msg.params.expression, ctx)).then(
+              value => sendWsText(socket, { id: msg.id, result: { result: { type: 'object', value } } }),
+              err => sendWsText(socket, { id: msg.id, result: { exceptionDetails: { text: err.message } } }),
+            );
+            return;
+          }
+          sendWsText(socket, { id: msg.id, result: msg.method === 'Page.navigate' ? { frameId: 'f1' } : {} });
+        }
+      });
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    port = server.address().port;
+    try {
+      const res = await gateInspectWebgpuScene(
+        { url: 'http://127.0.0.1:8080/scene.html', camera_presets: presets, timeout_ms: timeoutMs },
+        { cdpEndpoint: `http://127.0.0.1:${port}` },
+      );
+      return { res, setCameraCalls, telemetryCalls, evalCount };
+    } finally {
+      for (const s of sockets) s.destroy();
+      await new Promise(resolve => server.close(resolve));
+    }
+  };
+
+  // 1. Async mount on poll #3: ignores pre-existing default telemetry on polls #1-#2, applies each preset once, then polls telemetry.
+  const mounted = await runScenario({ mountOnPoll: 3 });
+  assert.equal(mounted.res.pass, true, JSON.stringify(mounted.res));
+  assert.deepEqual(mounted.setCameraCalls, ['hero', 'closeup']);
+  assert.equal(mounted.telemetryCalls, 2);
+  assert.ok(mounted.evalCount >= 4);
+
+  // 2. Never mounted before timeout: MUST fail closed even though default __BEIMING_GATE_TELEMETRY__ is valid.
+  const unmounted = await runScenario({ mountOnPoll: null, timeoutMs: 1000 });
+  assert.equal(unmounted.res.pass, false, JSON.stringify(unmounted.res));
+  assert.ok(unmounted.res.failures.includes('MISSING_TELEMETRY'), JSON.stringify(unmounted.res.failures));
+  assert.ok(unmounted.res.console_webgpu_errors.includes('CAMERA_PRESETS_NOT_APPLIED'), JSON.stringify(unmounted.res.console_webgpu_errors));
+  assert.deepEqual(unmounted.setCameraCalls, []);
+
+  // 3. Async mount succeeds on poll #3, then setCamera throws -> fail closed without reading telemetry.
+  const failedCam = await runScenario({ mountOnPoll: 3, throwOnSetCamera: true });
+  assert.equal(failedCam.res.pass, false, JSON.stringify(failedCam.res));
+  assert.ok(failedCam.res.failures.includes('WEBGPU_CONSOLE_ERROR'), JSON.stringify(failedCam.res.failures));
+  assert.equal(failedCam.telemetryCalls, 0);
+  console.log('# r2_p1_1_async_hook_denominator cases=3');
+});

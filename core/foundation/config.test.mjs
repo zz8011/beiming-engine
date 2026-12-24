@@ -148,7 +148,7 @@ test('公开的环境键与 spec.json 双向一致，内部运行时与测试夹
   const spec = JSON.parse(fs.readFileSync(new URL('../../tools/env/spec.json', import.meta.url), 'utf8'));
   const internal = new Set(`
     BEIMING_WORKSPACE BM_A13_HOST_TOKEN BEIMING_DSTACK_HOST BEIMING_DSTACK_FILM BEIMING_DSTACK_GPU BEIMING_DUAL_HOST
-    BEIMING_SANDBOX_OCI_RUNTIME BEIMING_SANDBOX_OCI_IMAGE BEIMING_RASTER_GATE_STRICT BEIMING_SKIP_CLAUDE_DOCTOR BEIMING_REQUIRE
+    BEIMING_SANDBOX_OCI_RUNTIME BEIMING_SANDBOX_OCI_IMAGE BEIMING_CHROMIUM_NO_SANDBOX BEIMING_RASTER_GATE_STRICT BEIMING_SKIP_CLAUDE_DOCTOR BEIMING_REQUIRE
     BM_LOG_DIR BM_PIDFILE BM_SEEN_ENV BM_TEST_FAIL_APPEND BM_TEST_FAIL_RENAME BM_TEST_FAIL_RENAME_TARGET
     BM_TEST_LOCK_JSON BM_TEST_LOCK_TARGET BM_TEST_PARTIAL_ENOSPC BM_TEST_NODE_EXTRA BEIMING_IPC_TEST_BLOCKED
     BEIMING_IPC_TEST_PASSTHROUGH BEIMING_FNCHECK_E2E BEIMING_UNREGISTERED_JS_VAR BEIMING_UNREGISTERED_SNAPSHOT_X
@@ -275,4 +275,17 @@ test('readRegisteredEnv 只写入表内有值的键且不抛错：未登记键�
   const { raw: strict } = loadConfig(valid);
   assert.deepEqual(readRegisteredEnv(valid), Object.fromEntries(Object.entries(strict).filter(([, value]) => value !== null)), '有值键与 loadConfig().raw 逐键相等');
   assert.deepEqual(readRegisteredEnv(null), {});
+});
+
+test('BEIMING_CHROMIUM_NO_SANDBOX 已登记为布尔键：接受 1/0/true/false/空并拒绝非法值', () => {
+  for (const [val, expected] of [['1', true], ['true', true], ['TRUE', true], ['0', false], ['false', false], ['FALSE', false], ['', false]]) {
+    assert.equal(loadConfig({ BEIMING_CHROMIUM_NO_SANDBOX: val }).get('BEIMING_CHROMIUM_NO_SANDBOX'), expected, `value=${val}`);
+  }
+  assert.equal(loadConfig({}).get('BEIMING_CHROMIUM_NO_SANDBOX'), false);
+  assert.throws(() => loadConfig({ BEIMING_CHROMIUM_NO_SANDBOX: 'maybe' }), (err) => {
+    assert.ok(err instanceof ConfigError);
+    assert.equal(err.errors[0].code, 'ENV_BAD_VALUE');
+    assert.equal(err.errors[0].key, 'BEIMING_CHROMIUM_NO_SANDBOX');
+    return true;
+  });
 });

@@ -107,7 +107,6 @@ export function parseUrl(raw, protocols = ['http:', 'https:']) {
   } catch { return null; }
 }
 export function shouldUseNoSandbox({ platform = process.platform, env = processEnv(), fileExists = fs.existsSync, readFile = p => fs.readFileSync(p, 'utf8') } = {}) {
-  // Leaf package reads opt-in/out directly from injected env without touching core/foundation/config.mjs.
   const flag = String(env?.BEIMING_CHROMIUM_NO_SANDBOX ?? '').trim().toLowerCase();
   if (flag === '0' || flag === 'false') return false;
   if (flag === '1' || flag === 'true') return true;
@@ -366,16 +365,12 @@ export async function gateInspectWebgpuScene(input = {}, options = {}) {
     const nav = await cdp.send('Page.navigate', { url: sceneUrl.toString() });
     if (nav?.errorText) result = fail(profile, 'CDP_ERROR', { console_webgpu_errors: [...errs, String(nav.errorText)] });
     else {
-      let presetErr = false;
-      if (presets.length > 0) {
-        // Apply camera_presets once after navigation so polling never resets telemetry/render state.
-        const presetExpr = `(async () => { const p = ${JSON.stringify(presets)}, g = globalThis.__beimingGate; if (g && typeof g.setCamera === 'function') for (const c of p) await g.setCamera(c); return true; })()`;
-        const pev = await cdp.send('Runtime.evaluate', { expression: presetExpr, returnByValue: true, awaitPromise: true });
-        if (pev?.exceptionDetails) { errs.push(pev.exceptionDetails.exception?.description || pev.exceptionDetails.text || 'Eval exception'); presetErr = true; }
-      }
-      const expr = `(async () => { const g = globalThis.__beimingGate; const t = g && typeof g.getTelemetry === 'function' ? await g.getTelemetry() : (globalThis.__BEIMING_GATE_TELEMETRY__ ?? null); return { ready: document.readyState, telemetry: t }; })()`;
-      let tel = null, evaluated = false;
-      while (!presetErr && !ac.signal.aborted && !cdp.isClosed()) {
+      // Wait for async __beimingGate.setCamera hook readiness before applying camera_presets once; fail closed if presets never apply.
+      const applyExpr = `(async () => { const p = ${JSON.stringify(presets)}, g = globalThis.__beimingGate; if (!g || typeof g.setCamera !== 'function') return { ready: document.readyState, presetsApplied: false, telemetry: null }; for (const c of p) await g.setCamera(c); const t = typeof g.getTelemetry === 'function' ? await g.getTelemetry() : (globalThis.__BEIMING_GATE_TELEMETRY__ ?? null); return { ready: document.readyState, presetsApplied: true, telemetry: t }; })()`;
+      const pollExpr = `(async () => { const g = globalThis.__beimingGate; const t = g && typeof g.getTelemetry === 'function' ? await g.getTelemetry() : (globalThis.__BEIMING_GATE_TELEMETRY__ ?? null); return { ready: document.readyState, telemetry: t }; })()`;
+      let presetsApplied = presets.length === 0, tel = null, evaluated = false;
+      while (!ac.signal.aborted && !cdp.isClosed()) {
+        const expr = presetsApplied ? pollExpr : applyExpr;
         let ev;
         try {
           ev = await cdp.send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });
@@ -387,6 +382,12 @@ export async function gateInspectWebgpuScene(input = {}, options = {}) {
         evaluated = true;
         if (ev?.exceptionDetails) { errs.push(ev.exceptionDetails.exception?.description || ev.exceptionDetails.text || 'Eval exception'); break; }
         const v = ev?.result?.value;
+        if (!presetsApplied) {
+          if (v?.presetsApplied === true) presetsApplied = true;
+          else if (v?.presetsApplied === false) { await waitMs(50, ac.signal, cdp.signal); continue; }
+          else if (v?.presetsApplied === undefined && isObj(v?.telemetry)) presetsApplied = true;
+          else { await waitMs(50, ac.signal, cdp.signal); continue; }
+        }
         if (v?.telemetry !== null && v?.telemetry !== undefined) {
           if (isObj(v.telemetry)) tel = v.telemetry;
           break;
@@ -395,7 +396,8 @@ export async function gateInspectWebgpuScene(input = {}, options = {}) {
       }
       if (!tel && cdp.isClosed() && !ac.signal.aborted) throw cdp.closeError() || coded('CDP_ERROR');
       if (!tel && !evaluated && ac.signal.aborted) throw coded('CDP_TIMEOUT');
-      if (!tel) result = fail(profile, errs.length ? 'WEBGPU_CONSOLE_ERROR' : 'MISSING_TELEMETRY', { console_webgpu_errors: errs });
+      if (!presetsApplied) result = fail(profile, errs.length ? 'WEBGPU_CONSOLE_ERROR' : 'MISSING_TELEMETRY', { console_webgpu_errors: [...errs, 'CAMERA_PRESETS_NOT_APPLIED'] });
+      else if (!tel) result = fail(profile, errs.length ? 'WEBGPU_CONSOLE_ERROR' : 'MISSING_TELEMETRY', { console_webgpu_errors: errs });
       else { const j = evalTelemetry(tel, budget, minFps, maxFrameP95Ms, maxDraw, errs); result = j.missing ? fail(profile, j.errs.length ? 'WEBGPU_CONSOLE_ERROR' : 'MISSING_TELEMETRY', { console_webgpu_errors: j.errs }) : compactGateResult({ profile, ...j.result }); }
     }
   } catch (e) {
