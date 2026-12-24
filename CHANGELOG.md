@@ -9,6 +9,26 @@
 
 ## [Unreleased]
 
+## [2.2.2] - 2026-12-24
+
+### Added
+
+- 新增 `engine/audio/real-sfx/`（原作者：迪丽，Clean-Room MIT 重构自 real-sfx 工艺思路）：读 FilmIR / OTIO 事件与节拍时间线，从真实录音声效索引（`beiming audio sfx` 的 SQLite `items` 表或 JSON 夹具）确定性选录音并混音，带 `300Hz–3.5kHz` 旁白频谱闪避与对终混 WAV 和 AAC 编码后音轨的 `-14 ± 1 LUFS` / `≤ -1.0 dBTP` 门禁；同输入两次渲染的 WAV 与 `sfx-plan.json` 字节相同，任何一步不达标都不留产物。现有作品的画面与混音不变。
+- 新增 `tools/eval/real-sfx-ab/run.py`：对照旧合成音效 / 无闪避混音与 real-sfx 的声画对齐、响度、真峰值、掩蔽冲突、SHA-256 与 0-GPL 扫描；没有音效库时用 `--synthetic-fixture` 自测。
+- `real-sfx` 适配全库索引配本地局部缓存：候选里没落盘的条目跳过并记进 `skipped_missing`；条目许可走 `sfx_library.validate_license` 白名单；FilmIR 事件依赖与书写顺序无关；反相立体声不再绕过掩蔽检测；`--overwrite` 换入失败会把旧产物放回；旁白掩蔽检测窗不再向左越出活跃区，闪避最深可到带内静音（真人轻声尾音实测漏过 1 窗）。
+- 新增动态音画质检门禁 B 期原语与按需单风格只读索引器（PR #345，`item:2809`）：新增 `packages/aesthetic-gates/motion-av-gate.mjs`（含独立 CLI）并在 `packages/aesthetic-gates/index.mjs` 导出 `AV_REVIEW_GATE_SCHEMA_VERSION`（`1.0.0`）、`MOTION_AV_GATE_EXIT_CODES`、`detectCadenceMismatch`、`detectRigidBoneDrift`、`compareTracks`、`validateAvReviewGateReport`（子帧率步进错配/快摇跳变、刚性骨骼漂移、三轨重叠回归对比与 fail-closed 报告校验），新增 `packages/aesthetic-gates/av-review-gate-report.schema.json`（Draft 2020-12，与 JS 校验器对齐）；新增 `packages/aesthetic-gates/style-index-cli.mjs`（含独立 CLI）导出 `STYLE_INDEX_EXIT_CODES`、`findStyles`、`showStyle`、`codeMapStyle`、`extractStyle`（Top-3 按需单风格渐进披露、Clean-Room 第三方排除与外部视频包硬拦截、防路径逃逸/符号链接及原子回滚提取）。对现有作品画面与混音无影响。
+- 在 `package.json` `exports` 与发行包闭包中开放 9 个核心开源子路径模块（PR #361，`item:2576`）：暴露 `./core/comp/index.mjs`、`./core/kernel/index.mjs`、`./core/media/color/amf.mjs`、`./core/media/color/prelut-optics.mjs`、`./packages/aesthetic-gates/index.mjs`、`./packages/aesthetic-gates/gltf-gate.mjs`、`./packages/aesthetic-gates/exr-exposure-gate.mjs`、`./packages/aesthetic-gates/motion-av-gate.mjs`、`./packages/aesthetic-gates/style-index-cli.mjs`（并随包补齐 `core/comp/*`、`core/kernel/{director-spec,index,interp,otio-spine,rng}`、`core/media/color/*` 与 `packages/aesthetic-gates/*` 含 BVH Python 脚本的 pack closure）；`tools/pack-files.mjs` 新增 `loadOptionalPackages` 支持读取 `tools/pack-files.extra.json` 的 `optionalPackages`（登记 `manifold-3d` 为 `try/catch` 可选探测且缺失时回退内置校验），`tools/smoke-packed-packages.mjs` 通过 `ALLOWED_RUNTIME_SPEC_FILES` 放行 `core/kernel/director-spec.{mjs,schema.json}` 运行时文件，并补齐 `tests/offscreen/work-root-and-exports.test.mjs`、`tests/tools/pack-files.test.mjs`、`tests/tools/smoke-packed-packages.test.mjs` 回归断言。对现有作品画面与混音无影响。
+
+### Fixed
+
+- 加固 `core/jobs/win32-reaper.mjs` 的 Windows 收割器快照与终止校验（失败关闭：`Process32FirstW` 失败、空快照或缺失自身进程号返回退出码 `3`；`OpenProcess` 非 `ERROR_INVALID_PARAMETER` 失败、`GetProcessTimes` / `TerminateProcess` 失败或 `WaitForSingleObject` 未确认退出返回退出码 `4`，使上层可退回 PowerShell 后备路径而不再静默误报成功），并补充 `beiming/jobs/sandbox.test.mjs` 的失败关闭契约断言与 `A13-31c` 诊断信息。对作品画面无影响。
+- 修复 `core/backends/blender-worker.mjs` 在请求 AOV 层（`depth`/`normal`/`objectId`）缺失或参数非法时静默跳过的问题（PR #355，`item:2817` E-P1-5）：`opts.aov` 非数组或包含不支持的层名时直接 fail-closed 返回 `INVALID_VALUE`，渲染完成后若缺失任一请求的 AOV 层不再跳过，而是 fail-closed 返回 `INVALID_VALUE` 并列出缺失层名；补充 `core/backends/blender-pathtrace-bridge.test.mjs` 回归单测。**行为变化**：此前依赖静默跳过未知/缺失 AOV 层的调用现在会被明确拒收；对正常合规作品的画面与混音无影响。
+- 修复 `packages/aesthetic-gates/motion-av-gate.mjs` 对数组轨迹重复帧号与相邻帧混合节奏证据静默放行的问题（PR #356，PR #345 P2-1/P2-2）：新增错误码 `E_DUPLICATE_FRAME_INDEX` 与 `E_INCOMPARABLE_CADENCE_EVIDENCE`；`compareTracks` 经 `toTrackMap` 拒绝重复帧号（含 `'1'` 与 `1` 归一化冲突），杜绝 `Map` 后值覆盖前值；`detectCadenceMismatch` 要求相邻帧对具备同源可比证据（双端 `poseHash` 或当前帧合法 `deltaMagnitude`），防止混合证据误判为变化帧放行 `PASS`；补充 `packages/aesthetic-gates/motion-av-gate.test.mjs` 回归单测。**行为变化**：含重复帧号轨迹或不可比节奏证据的输入现在严格 fail-closed 拒收；对现有作品画面与混音无影响。
+
+### Security
+
+- 加固 `packages/beiming-3d-gate/webgpu-gate.mjs`：`parseUrl` 默认 fail-closed 拦截 userinfo、私网/CGNAT/链路本地/云元数据/多播/保留 IP 与 IPv4-mapped IPv6 及内网主机名（保留标准回环 `127.0.0.1`、`localhost`、`[::1]`）；Chromium `--no-sandbox` 改为仅容器环境或显式 `BEIMING_CHROMIUM_NO_SANDBOX=1` 时启用；`camera_presets` 改为导航后单次应用；补充非 Linux POSIX `ps` 错误路径单测；MCP 暴露并严格校验 `max_frame_p95_ms`；子包 `package.json` `test` 脚本补齐 `test/*.test.mjs`。闭合 BE-PR334-P2-1..4，对作品画面无影响。
+
 ## [2.2.1] - 2026-12-24
 
 ### Added
@@ -188,7 +208,8 @@
 - 声音 `audio/`：程序化音效、采样配乐、混音与自检。
 - 支持任意分辨率的原生渲染，RTX 工作站走 Vulkan 后端。Release 附 1920×1040 成片 `beiming.mp4` 和原生 3840×2080 成片 `beiming_4k.mp4`。
 
-[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v2.2.1...HEAD
+[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v2.2.2...HEAD
+[2.2.2]: https://github.com/zz8011/beiming-engine/compare/v2.2.1...v2.2.2
 [2.2.1]: https://github.com/zz8011/beiming-engine/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/zz8011/beiming-engine/compare/v2.1.1...v2.2.0
 [2.1.1]: https://github.com/zz8011/beiming-engine/compare/v2.1.0...v2.1.1
