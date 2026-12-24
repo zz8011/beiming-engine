@@ -14,8 +14,14 @@ import { chamfer } from '../../engine/overlay/brush.js';
 import { shadowOnly } from '../../engine/paint/canvas.js';
 import { clamp, mulberry } from '../../engine/core/math.js';
 
+const isHan = ch => /\p{Script=Han}/u.test(ch);
+
 export function createTitle({ text, font, size, x, y, ls = 0.08, color = [42, 45, 82], feather = 0.22 }) {
   const chars = [...text], S = Math.ceil(size * 1.25), pad = Math.round((S - size) / 2);
+  const m = document.createElement('canvas').getContext('2d'); m.font = font;
+  const lift = s => { const b = m.measureText(s); return (b.actualBoundingBoxAscent - b.actualBoundingBoxDescent) / 2; };   // 墨迹中线高出基线多少
+  // 汉字各自按墨迹居中；字母、数字、标点跟着汉字的基线走（也各自居中的话，小数点会悬在半空、小写字母会浮起来）
+  const han = chars.filter(isHan), baseline = han.length ? han.reduce((a, ch) => a + lift(ch), 0) / han.length : lift(text);
   const glyphs = [];
   let cx = x;
   for (const [i, ch] of chars.entries()) {
@@ -24,8 +30,8 @@ export function createTitle({ text, font, size, x, y, ls = 0.08, color = [42, 45
     // 按这个字自己的墨迹外框竖直居中（alphabetic 基线 + actualBoundingBox），不用 textBaseline 'middle'：作品的字体子集不含空格，
     // Chrome 算 'middle' 用「能覆盖空格的主字体」，落到后备的 sans-serif 上，片名的高低就随机器的系统字体变
     c.font = font; c.textAlign = 'center'; c.textBaseline = 'alphabetic'; c.fillStyle = '#fff';
-    const mt = c.measureText(ch);
-    c.fillText(ch, S / 2, S / 2 + (mt.actualBoundingBoxAscent - mt.actualBoundingBoxDescent) / 2);
+    c.fillText(ch, S / 2, S / 2 + (isHan(ch) ? lift(ch) : baseline));
+    const w = /\s/u.test(ch) ? size * 0.3 : m.measureText(ch).width;   // 子集不含空格：给定宽度，不去量系统字体的
     const src = c.getImageData(0, 0, S, S).data, n = S * S;
     const inside = new Uint8Array(n); for (let k = 0; k < n; k++) inside[k] = src[k * 4 + 3] > 96 ? 1 : 0;
     const dt = chamfer(inside, S, S);
@@ -45,7 +51,7 @@ export function createTitle({ text, font, size, x, y, ls = 0.08, color = [42, 45
     }
     const out = document.createElement('canvas'); out.width = out.height = S;
     const octx = out.getContext('2d');
-    glyphs.push({ ch, x: cx - pad, y: y - S / 2, S, idx: Int32Array.from(idx), thr: Float32Array.from(thr), a: Uint8Array.from(alpha), dry: Float32Array.from(dry), out, octx, img: octx.createImageData(S, S), lastP: -1, w: c.measureText(ch).width });
+    glyphs.push({ ch, x: cx - pad - (size - w) / 2, y: y - S / 2, S, idx: Int32Array.from(idx), thr: Float32Array.from(thr), a: Uint8Array.from(alpha), dry: Float32Array.from(dry), out, octx, img: octx.createImageData(S, S), lastP: -1, w });
     cx += glyphs.at(-1).w + ls * size;
   }
   const totalW = cx - x - ls * size;

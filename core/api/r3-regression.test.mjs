@@ -23,6 +23,7 @@ import { resolveSandboxPath, wireValue } from './transport.mjs';
 import { runCli } from './cli.mjs';
 import { createCoreHttpServer } from './http-compat.mjs';
 import { createRenderBackendRegistry, validateRenderBackend } from '../kernel/spi.mjs';
+import { agxEval } from '../media/color/agx.mjs';
 import { createSqliteJobStore } from '../jobs/index.mjs';
 import { isFaststartFile, topLevelBoxesFile } from '../comp/faststart.mjs';
 
@@ -447,7 +448,7 @@ test('P1-7 多镜头混合像素格式（rgba8 + rgba16f / gbrpf32le）容器封
     assert.equal(packetToMuxBytes(pkt, 'rgba').byteLength, 4 * 4 * 4);
     assert.equal(packetToMuxBytes(pkt, 'gbrpf32le').byteLength, 4 * 4 * 12);
   }
-  assert.equal(packetToMuxBytes(p16, 'rgba')[0], 255);
+  assert.equal(packetToMuxBytes(p16, 'rgba')[0], Math.round(agxEval([1, 1, 1], { look: 'mhc', encodeSrgb: true })[0] * 255));
 
   if (!hasFfmpeg) { t.skip('缺少 ffmpeg，跳过多镜头混合像素容器封装实测'); return; }
   const dir = await tmp(t, 'bm-r3-p1-7-');
@@ -681,13 +682,22 @@ test('P3-1 CLI inspect JSON 同时兼容 body.plan 与 body.spec + P3-2 transpor
   assert.equal(badChecks.body.errors[0].code, 'INVALID_ARGUMENT');
 });
 
-test('R4 P1-1 gbrpf32le 线性转 sRGB OETF 归一化（含直测与双镜头 MP4 实测亮度差 <= 4/255）', async (t) => {
+test('R4 P1-1 gbrpf32le 线性转 AgX 显示编码归一化（含直测、非有限 Fail-Closed 与双镜头 MP4 实测亮度差 <= 4/255）', async (t) => {
   const toF32 = (buf) => new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4);
+  const expectedHalf = agxEval([0.5, 0.5, 0.5], { look: 'mhc', encodeSrgb: true })[0];
   const halfF32 = toF32(packetToMuxBytes({ width: 2, height: 2, colorSpace: 'linear-rec709', format: 'rgba16f', pixels: new Uint16Array(16).fill(0x3800) }, 'gbrpf32le'));
-  assert.ok(Math.abs(halfF32[0] - 0.735357) < 0.002, `期望约 0.735，实际 ${halfF32[0]}`);
-  const clampF32 = toF32(packetToMuxBytes({ width: 2, height: 2, colorSpace: 'linear-rec709', format: 'gbrpf32le', pixels: new Float32Array([0.5, -0.5, 2.5, NaN, 0.5, 0, 1, Infinity, 0.5, 0, 1, -Infinity]) }, 'gbrpf32le'));
-  assert.ok(Math.abs(clampF32[0] - 0.735357) < 0.002);
-  assert.deepEqual([clampF32[1], clampF32[2], clampF32[3], clampF32[7], clampF32[11]], [0, 1, 0, 0, 0]);
+  assert.ok(Math.abs(halfF32[0] - expectedHalf) < 0.002, `期望约 ${expectedHalf.toFixed(4)}，实际 ${halfF32[0]}`);
+  // 非有限像素一律 Fail-Closed 抛 VERIFY_PIXEL_NON_FINITE，绝不静默归零
+  for (const bad of [NaN, Infinity, -Infinity]) {
+    assert.throws(
+      () => packetToMuxBytes({ width: 2, height: 2, colorSpace: 'linear-rec709', format: 'gbrpf32le', pixels: new Float32Array([0.5, -0.5, 2.5, bad, 0.5, 0, 1, 0.5, 0.5, 0, 1, 0.5]) }, 'gbrpf32le'),
+      (err) => err.code === 'VERIFY_PIXEL_NON_FINITE',
+    );
+  }
+  const hdrF32 = toF32(packetToMuxBytes({ width: 2, height: 2, colorSpace: 'linear-rec709', format: 'gbrpf32le', pixels: new Float32Array([0.5, -0.5, 2.5, 6.0, 0.5, -0.5, 2.5, 6.0, 0.5, -0.5, 2.5, 6.0]) }, 'gbrpf32le'));
+  assert.ok(Math.abs(hdrF32[0] - expectedHalf) < 0.002);
+  assert.equal(hdrF32[1], 0);
+  assert.ok(hdrF32[2] > expectedHalf && hdrF32[3] > hdrF32[2] && hdrF32[3] < 1, `HDR AgX 应保持单调滚降: ${hdrF32[2]} -> ${hdrF32[3]}`);
   if (!hasFfmpeg) { t.skip('缺少 ffmpeg，跳过混合色彩空间 MP4 解码实测'); return; }
   const dir = await tmp(t, 'bm-r4-p1-1-');
   const mkSolid = (id, deviceClass, format, fillFn) => validateRenderBackend({
@@ -699,10 +709,11 @@ test('R4 P1-1 gbrpf32le 线性转 sRGB OETF 归一化（含直测与双镜头 MP
       };
     },
   });
+  const srgbMatched = Math.round(expectedHalf * 255);
   const reg = createRenderBackendRegistry({
     builtins: false,
     backends: [
-      mkSolid('srgb188', 'cpu', 'rgba8', (n) => Uint8Array.from({ length: n * 4 }, (_, i) => (i % 4 === 3 ? 255 : 188))),
+      mkSolid('srgbMatched', 'cpu', 'rgba8', (n) => Uint8Array.from({ length: n * 4 }, (_, i) => (i % 4 === 3 ? 255 : srgbMatched))),
       mkSolid('lin05', 'gpu', 'rgba16f', (n) => Uint16Array.from({ length: n * 4 }, (_, i) => (i % 4 === 3 ? 0x3c00 : 0x3800))),
     ],
   });
@@ -710,7 +721,7 @@ test('R4 P1-1 gbrpf32le 线性转 sRGB OETF 归一化（含直测与双镜头 MP
   await render(baseSpec({
     output: { size: [16, 16], fps: '24/1', frames: 6 },
     shots: [
-      { id: 's0', in: 0, out: 3, backend: 'srgb188', module: 'a.mjs', colorRef: 'srgb' },
+      { id: 's0', in: 0, out: 3, backend: 'srgbMatched', module: 'a.mjs', colorRef: 'srgb' },
       { id: 's1', in: 3, out: 6, backend: 'lin05', module: 'b.mjs', colorRef: 'linear' },
     ],
   }), { backendRegistry: reg, out: mp4 });
@@ -729,9 +740,11 @@ test('R4 P1-1 gbrpf32le 线性转 sRGB OETF 归一化（含直测与双镜头 MP
   }
 });
 
-test('R4 P1-2 声明 WAV 按 totalSamples 裁切、-shortest 锁流长且片外尾音不污染响度', async (t) => {
+test('R4 P1-2 声明 WAV 按 totalSamples 裁切、音轨按目标时长 apad+atrim 对齐且片外尾音不污染响度', async (t) => {
+  // 有目标时长时以 apad+atrim 精确对齐（替代会静默截断视频的裸 -shortest）；未给定时长（流式无音轨探测）保持 -shortest 兜底
+  assert.ok(containerCodecArgs('.mp4', 'p.mp4', { available: true, h264: 'libx264', vp: null, aac: 'aac', webmAudio: null }, 'a.wav', 48000, { targetDurationSec: 1 }).join(' ').includes('apad,atrim=end=1'));
+  assert.ok(containerCodecArgs('.webm', 'p.webm', { available: true, h264: null, vp: 'libvpx', aac: null, webmAudio: 'libopus' }, 'a.wav', 48000, { targetDurationSec: 1 }).join(' ').includes('apad,atrim=end=1'));
   assert.ok(containerCodecArgs('.mp4', 'p.mp4', { available: true, h264: 'libx264', vp: null, aac: 'aac', webmAudio: null }, 'a.wav', 48000).includes('-shortest'));
-  assert.ok(containerCodecArgs('.webm', 'p.webm', { available: true, h264: null, vp: 'libvpx', aac: null, webmAudio: 'libopus' }, 'a.wav', 48000).includes('-shortest'));
   const dir = await tmp(t, 'bm-r4-p1-2-');
   const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
   const shortPcm = Float32Array.from({ length: 48000 }, (_, i) => Math.sin((2 * Math.PI * 440 * i) / 48000) * 0.063);

@@ -1,6 +1,8 @@
 // 北冥引擎 · FFmpeg 容器编码探测、音频 WAV 序列化与异构像素格式归一化转换。
 // SPDX-License-Identifier: MIT
 import { spawnSync } from 'node:child_process';
+import { assertFinitePixels, assertFinitePixelValue } from '../kernel/spi.mjs';
+import { agxEval, linearToSrgbChannel } from '../media/color/agx.mjs';
 import { envMissing, invalid } from './errors-helper.mjs';
 import { float16ToFloat32 } from './media-inspect.mjs';
 
@@ -15,8 +17,7 @@ export function probeFfmpegEncoders(bin) {
   const info = {
     available: ok,
     h264: /^\s*V\S+\s+libx264\b/m.test(text) ? 'libx264'
-      : /^\s*V\S+\s+libopenh264\b/m.test(text) ? 'libopenh264'
-        : /^\s*V\S+\s+mpeg4\b/m.test(text) ? 'mpeg4' : null,
+      : /^\s*V\S+\s+libopenh264\b/m.test(text) ? 'libopenh264' : null,
     vp: /^\s*V\S+\s+libvpx\b/m.test(text) ? 'libvpx'
       : /^\s*V\S+\s+libvpx-vp9\b/m.test(text) ? 'libvpx-vp9' : null,
     aac: /^\s*A\S+\s+aac\b/m.test(text) ? 'aac'
@@ -57,7 +58,17 @@ export function encodeStereoFloatWav(audio) {
   return buf;
 }
 
-export function containerCodecArgs(ext, tempOut, encoders, audioInputPath = null, audioRate = 48000) {
+/**
+ * 计算容器封装参数。
+ * opts.colorSpace 默认 bt709：强制 scale 做 full→tv 范围 + bt709 矩阵转换并写齐 4 项 VUI 标签；
+ * opts.targetDurationSec 给定后，音轨以 apad + atrim 精确对齐目标时长，替代会静默截断视频的裸 -shortest。
+ */
+export function containerCodecArgs(ext, tempOut, encoders, audioInputPath = null, audioRate = 48000, opts = {}) {
+  const { colorSpace = 'bt709', targetDurationSec = null } = opts ?? {};
+  const audioAlign = (codecArgs) => {
+    if (targetDurationSec === null || targetDurationSec === undefined) return [...codecArgs, '-shortest'];
+    return [...codecArgs, '-af', `apad,atrim=end=${targetDurationSec}`];
+  };
   const audioInArgs = audioInputPath ? ['-f', 'wav', '-i', audioInputPath, '-map', '0:v:0', '-map', '1:a:0'] : [];
   if (ext === '.webm') {
     if (!encoders.vp) throw envMissing('ENV_FFMPEG_MISSING', 'ffmpeg 缺少 libvpx 编码器，无法封装 WebM', '/out', ext);
@@ -65,45 +76,71 @@ export function containerCodecArgs(ext, tempOut, encoders, audioInputPath = null
     if (audioInputPath) {
       if (!encoders.webmAudio) throw envMissing('ENV_FFMPEG_MISSING', 'ffmpeg 缺少 libopus/libvorbis 编码器，无法封装含音轨 WebM', '/out', ext);
       const opusRate = encoders.webmAudio === 'libopus' && !OPUS_NATIVE_RATES.has(Math.round(audioRate)) ? ['-ar', '48000'] : [];
-      audioCodec = ['-c:a', encoders.webmAudio, '-b:a', '192k', ...opusRate, '-shortest'];
+      audioCodec = audioAlign(['-c:a', encoders.webmAudio, '-b:a', '192k', ...opusRate]);
     }
     return [...audioInArgs, '-c:v', encoders.vp, '-pix_fmt', 'yuv420p', '-b:v', '1M', ...audioCodec, '-f', 'webm', '-y', tempOut];
   }
-  if (!encoders.h264) throw envMissing('ENV_FFMPEG_MISSING', 'ffmpeg 缺少可用视频编码器（libx264/mpeg4）', '/out', ext);
+  // Fail-Closed：找不到 H.264 编码器直接报错，绝不静默降级 mpeg4（VUI 与交付门全部失效）。
+  if (!encoders.h264) throw envMissing('ENV_FFMPEG_MISSING', 'ffmpeg 缺少可用 H.264 编码器（libx264/libopenh264），无法封装 ' + ext + '（不降级 mpeg4）', '/out', ext);
   let audioCodec = [];
   if (audioInputPath) {
     if (!encoders.aac) throw envMissing('ENV_FFMPEG_MISSING', 'ffmpeg 缺少 AAC 编码器，无法封装含音轨容器', '/out', ext);
-    audioCodec = ['-c:a', encoders.aac, '-b:a', '192k', '-shortest'];
+    audioCodec = audioAlign(['-c:a', encoders.aac, '-b:a', '192k']);
   }
   const format = ext === '.mkv' ? 'matroska' : ext === '.mov' ? 'mov' : 'mp4';
   const faststart = (format === 'mp4' || format === 'mov') ? ['-movflags', '+faststart'] : [];
   const tune = encoders.h264 === 'libx264' ? ['-crf', '18', '-preset', 'ultrafast'] : [];
-  return [...audioInArgs, '-c:v', encoders.h264, '-pix_fmt', 'yuv420p', ...tune, ...audioCodec, ...faststart, '-f', format, '-y', tempOut];
+  // BT.709 TV VUI Parity：像素（scale 真转换）与标签（setparams + 编码器级）一起写，缺一不可（FFmpeg 8 实测只写标签会丢 primaries/trc）。
+  const bt709 = colorSpace === 'bt709' ? [
+    '-vf', 'scale=in_range=full:out_range=tv:out_color_matrix=bt709,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
+    '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+  ] : [];
+  return [...audioInArgs, '-c:v', encoders.h264, '-pix_fmt', 'yuv420p', ...bt709, ...tune, ...audioCodec, ...faststart, '-f', format, '-y', tempOut];
 }
 
-function clampUnit(v) {
-  return Number.isFinite(v) ? (v <= 0 ? 0 : v >= 1 ? 1 : v) : 0;
+function clampUnitFinite(v) {
+  assertFinitePixelValue(v, '/pixels');
+  return v <= 0 ? 0 : v >= 1 ? 1 : v;
 }
 
-function toSrgbFloat(v, linear) {
-  const c = clampUnit(v);
-  return linear ? clampUnit(c <= 0.0031308 ? 12.92 * c : 1.055 * (c ** (1 / 2.4)) - 0.055) : c;
+function linearU8ToSrgbFloat(v, linear) {
+  const c = clampUnitFinite(v);
+  return linear ? linearToSrgbChannel(c) : c;
 }
 
-function toSrgbByte(v, linear) {
-  return Math.round(toSrgbFloat(v, linear) * 255);
+function mapFloatRgb(r, g, b, linear, displayReferred) {
+  if (!linear) return [clampUnitFinite(r), clampUnitFinite(g), clampUnitFinite(b)];
+  if (displayReferred) {
+    return [
+      linearToSrgbChannel(clampUnitFinite(r)),
+      linearToSrgbChannel(clampUnitFinite(g)),
+      linearToSrgbChannel(clampUnitFinite(b)),
+    ];
+  }
+  return agxEval([r, g, b], { look: 'mhc', encodeSrgb: true });
 }
 
 export function packetToMuxBytes(packet, targetPixFmt) {
+  if (!packet || typeof packet !== 'object') {
+    throw invalid('packet 必须是帧对象', '/packet', packet);
+  }
+  if (packet.colorRef !== undefined && packet.colorRef !== 'scene' && packet.colorRef !== 'display') {
+    throw invalid('colorRef 必须是 scene 或 display', '/colorRef', packet.colorRef);
+  }
+  if (packet.format !== 'rgba8' && packet.format !== 'rgba16f' && packet.format !== 'gbrpf32le') {
+    throw invalid(`不支持流式封装像素格式 ${packet.format}`, '/format', packet.format);
+  }
+  assertFinitePixels(packet.format, packet.pixels, '/pixels', { width: packet.width, height: packet.height });
   const count = packet.width * packet.height;
   const linear = packet.colorSpace === 'linear-rec709';
+  const displayReferred = packet.colorRef === 'display';
   if (targetPixFmt === 'rgba') {
     if (packet.format === 'rgba8') {
-      const bytes = Buffer.from(packet.pixels.buffer, packet.pixels.byteOffset, packet.pixels.byteLength);
+      const bytes = Buffer.from(packet.pixels.buffer, packet.pixels.byteOffset, count * 4);
       if (!linear) return bytes;
       const encoded = Buffer.from(bytes);
       for (let i = 0; i < encoded.length; i += 4) {
-        for (let c = 0; c < 3; c++) encoded[i + c] = toSrgbByte(bytes[i + c] / 255, true);
+        for (let c = 0; c < 3; c++) encoded[i + c] = Math.round(linearU8ToSrgbFloat(bytes[i + c] / 255, true) * 255);
       }
       return encoded;
     }
@@ -111,10 +148,17 @@ export function packetToMuxBytes(packet, targetPixFmt) {
     if (packet.format === 'rgba16f') {
       for (let i = 0; i < count; i++) {
         const o = i * 4;
-        out[o] = toSrgbByte(float16ToFloat32(packet.pixels[o]), linear);
-        out[o + 1] = toSrgbByte(float16ToFloat32(packet.pixels[o + 1]), linear);
-        out[o + 2] = toSrgbByte(float16ToFloat32(packet.pixels[o + 2]), linear);
-        out[o + 3] = toSrgbByte(float16ToFloat32(packet.pixels[o + 3]), false);
+        const [sr, sg, sb] = mapFloatRgb(
+          float16ToFloat32(packet.pixels[o]),
+          float16ToFloat32(packet.pixels[o + 1]),
+          float16ToFloat32(packet.pixels[o + 2]),
+          linear,
+          displayReferred,
+        );
+        out[o] = Math.round(sr * 255);
+        out[o + 1] = Math.round(sg * 255);
+        out[o + 2] = Math.round(sb * 255);
+        out[o + 3] = Math.round(clampUnitFinite(float16ToFloat32(packet.pixels[o + 3])) * 255);
       }
       return out;
     }
@@ -122,9 +166,10 @@ export function packetToMuxBytes(packet, targetPixFmt) {
       const planeB = count, planeR = count * 2;
       for (let i = 0; i < count; i++) {
         const o = i * 4;
-        out[o] = toSrgbByte(packet.pixels[planeR + i], linear);
-        out[o + 1] = toSrgbByte(packet.pixels[i], linear);
-        out[o + 2] = toSrgbByte(packet.pixels[planeB + i], linear);
+        const [sr, sg, sb] = mapFloatRgb(packet.pixels[planeR + i], packet.pixels[i], packet.pixels[planeB + i], linear, displayReferred);
+        out[o] = Math.round(sr * 255);
+        out[o + 1] = Math.round(sg * 255);
+        out[o + 2] = Math.round(sb * 255);
         out[o + 3] = 255;
       }
       return out;
@@ -132,24 +177,37 @@ export function packetToMuxBytes(packet, targetPixFmt) {
   } else if (targetPixFmt === 'gbrpf32le') {
     const planar = new Float32Array(count * 3);
     if (packet.format === 'gbrpf32le') {
-      for (let i = 0; i < count * 3; i++) planar[i] = toSrgbFloat(packet.pixels[i], linear);
+      const planeB = count, planeR = count * 2;
+      for (let i = 0; i < count; i++) {
+        const [sr, sg, sb] = mapFloatRgb(packet.pixels[planeR + i], packet.pixels[i], packet.pixels[planeB + i], linear, displayReferred);
+        planar[i] = sg;
+        planar[planeB + i] = sb;
+        planar[planeR + i] = sr;
+      }
       return Buffer.from(planar.buffer, planar.byteOffset, planar.byteLength);
     }
     if (packet.format === 'rgba16f') {
       for (let i = 0; i < count; i++) {
         const o = i * 4;
-        planar[i] = toSrgbFloat(float16ToFloat32(packet.pixels[o + 1]), linear);
-        planar[count + i] = toSrgbFloat(float16ToFloat32(packet.pixels[o + 2]), linear);
-        planar[count * 2 + i] = toSrgbFloat(float16ToFloat32(packet.pixels[o]), linear);
+        const [sr, sg, sb] = mapFloatRgb(
+          float16ToFloat32(packet.pixels[o]),
+          float16ToFloat32(packet.pixels[o + 1]),
+          float16ToFloat32(packet.pixels[o + 2]),
+          linear,
+          displayReferred,
+        );
+        planar[i] = sg;
+        planar[count + i] = sb;
+        planar[count * 2 + i] = sr;
       }
       return Buffer.from(planar.buffer, planar.byteOffset, planar.byteLength);
     }
     if (packet.format === 'rgba8') {
       for (let i = 0; i < count; i++) {
         const o = i * 4;
-        planar[i] = toSrgbFloat(packet.pixels[o + 1] / 255, linear);
-        planar[count + i] = toSrgbFloat(packet.pixels[o + 2] / 255, linear);
-        planar[count * 2 + i] = toSrgbFloat(packet.pixels[o] / 255, linear);
+        planar[i] = linearU8ToSrgbFloat(packet.pixels[o + 1] / 255, linear);
+        planar[count + i] = linearU8ToSrgbFloat(packet.pixels[o + 2] / 255, linear);
+        planar[count * 2 + i] = linearU8ToSrgbFloat(packet.pixels[o] / 255, linear);
       }
       return Buffer.from(planar.buffer, planar.byteOffset, planar.byteLength);
     }

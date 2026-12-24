@@ -40,7 +40,7 @@ from scipy.signal import butter, lfilter, resample_poly
 from scipy.ndimage import minimum_filter1d, uniform_filter1d
 
 from .dsp import SR, N, stereo, undb, db
-from .meter import BANDS, _KB1, _KA1, _KB2, _KA2
+from .meter import BANDS, _KB1, _KA1, _KB2, _KA2, _require_finite
 
 MARGIN = 64          # 过采样 FIR（resample_poly 的 Kaiser 窗，4 倍时半长 40 个输出样本 ≈ 10 个输入样本）两侧需要的上下文，留足
 BIN = 480            # 10 ms：瞬时 / 短时响度的步长，也是 100 ms 积分块的组成单位
@@ -122,6 +122,7 @@ class Loudness:
 
     def feed(self, x):
         x = _as2d(np.asarray(x, dtype=np.float64))
+        _require_finite(x)               # 流式 Fail-Closed：坏块立即拒，不靠 lz > −70 的 IEEE-754 掩码
         if not len(x):
             return self
         if self.z1 is None:
@@ -130,6 +131,7 @@ class Loudness:
         k, self.z1 = lfilter(_KB1, _KA1, x, axis=0, zi=self.z1)
         k, self.z2 = lfilter(_KB2, _KA2, k, axis=0, zi=self.z2)
         p = np.sum(k ** 2, axis=1)       # 单声道：meter 把它当成 stereo(x)/√2，能量和也是 x²
+        _require_finite(p)               # 聚合侧防御：极端增益下 K 加权能量溢出成 Inf/NaN 也不许静默
         p = np.concatenate([self._rest, p])
         m = len(p) // BIN
         if m:
@@ -202,12 +204,14 @@ class TruePeak:
         up = _block_peaks(buf, self.os)
         u = up[lc * self.os:stop * self.os].reshape(stop - lc, self.os).max(axis=1)
         p = np.maximum(u, np.abs(buf[lc:stop]).max(axis=1))
+        _require_finite(p)               # 杜绝 max(0.0, NaN) 把峰值静默清零报 0.0
         if len(p):
             self.value = max(self.value, float(p.max()))
         return p
 
     def feed(self, blk):
         blk = _as2d(np.asarray(blk, dtype=np.float64))
+        _require_finite(blk)
         if not len(blk):
             return np.zeros(0)
         parts = [p for p in (self.ctx, self.pend, blk) if p is not None]
@@ -265,6 +269,8 @@ def measure(x, chunk_s=10.0, os=4):
             yield blk
     for p in peaks(tee(), os):
         tp = max(tp, float(p.max()))
+    if not (math.isfinite(tp) and math.isfinite(sp)):
+        raise ValueError('non-finite audio sample')
     return {'integrated': L.integrated(), 'momentaryMax': L.momentary_max(), 'shortTermMax': L.short_term_max(),
             'lra': L.lra(), 'truePeak': tp, 'truePeakDb': float(db(tp)) if tp > 0 else -np.inf,
             'samplePeak': sp, 'seconds': n / SR}
@@ -412,6 +418,7 @@ def _limited_loudness(x, pk, g_db, tp, look, rel, chunk_s):
 def loudness_to(x, lufs, tp, look=0.005, rel=0.12, tol=0.03, iters=8, chunk_s=10.0, os=4):
     if iters < 1:
         raise ValueError(f'loudness_to：iters 至少是 1（给的是 {iters}）')
+    _require_finite(x)               # 母带入口 Fail-Closed：坏样本绝不写进 PCM
     cur, pk = _loudness_and_peaks(x, chunk_s, os)
     if not cur > -70.0:
         raise ValueError(f'loudness_to：整段混音没有可测的信号（积分响度 {cur}），无法定到 {lufs} LUFS')
@@ -703,6 +710,7 @@ def master_chain(
     ③ 低频平衡护栏 + 可选 +0.5 dB @ 10 kHz 空气光泽搁架 + 奇次 C² 软膝微瞬态驯服 + 首尾微淡入淡出；
     ④ stream.loudness_to 原地精确响度与真峰值收口。
     返回 (x, diagnostics_dict)（键集合与 mixing.master_chain 完全一致）。"""
+    _require_finite(x)
     if x.ndim == 1:
         x = stereo(x, 0.0).astype(np.float32)
     n = len(x)

@@ -17,7 +17,7 @@
 
 1. `capabilities` 看后端与内容包状态：目前后端只有 `beiming-webgpu`；需要找风格、工艺卡、手册或路线模版时，先用 `index`（`op: "search"`、`namespaces: ["content"]`）检索，再用 `index`（`op: "get"`、`id`）看入口与说明文档，取到本地空目录用 `beiming content get <编号> --to <空目录>`。
 2. `compile`（`op: open`）交影片文档建工作区；镜头的 `backend` 写 `beiming-webgpu`，`module` 写作品模块文件名。
-3. 把作品模块放进数据目录 `films/<片号>/`：模块导出 `build({ THREE, renderer, width, height, fps })`，返回带 `render(f)` 的对象，`f` 是整数帧号。
+3. 把作品模块放进数据目录 `~/.beiming/films/<片号>/`（设了 `BEIMING_HOME` 就是那个目录下的 `films/<片号>/`；不是做片目录里的 `films/`）：模块导出 `build({ THREE, renderer, width, height, fps })`，返回带 `render(f)` 的对象，`f` 是整数帧号。
 
    最小的作品模块（存成 `s01.mjs`，一个转动的方块；`THREE` 是 `three/webgpu`，材质用带 `Node` 的那一套，如 `MeshBasicNodeMaterial`）：
 
@@ -33,7 +33,7 @@
    }
    ```
 4. `probe` 试渲一帧，看预览是不是你要的画面；整张一个颜色就是模块没画出东西。
-5. `run`（`action: render`）出片：带 `wait: 0` 先拿到作业号，再隔几秒用 `job`（`op: get`）查一次，结果在 `job.result.master`。不带 `wait` 时这条连接最多等 30 秒：半分钟内出得完的短片会直接返回成片（`result.master`），更长的会超时。
+5. `run`（`action: render`）出片：带 `wait: 0` 先拿到作业号，再隔几秒用 `job`（`op: get`）查一次，结果在 `job.result.master`；文件在 `~/.beiming/films/<片号>/artifacts/<作业号>/master.mp4`。不带 `wait` 时这条连接最多等 30 秒：半分钟内出得完的短片会直接返回成片（`result.master`），更长的会超时。
 
 ## 目前没接通的
 

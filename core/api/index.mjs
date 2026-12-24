@@ -9,3 +9,4 @@ export { createV4McpServer, runStdioMcp } from './mcp.mjs';
 export { createCoreHttpHandler, createCoreHttpServer } from './http-compat.mjs';
 export { createV4ControlPlane, createV4HttpHandler, createV4HttpServer } from './server.mjs';
 export { connectSingletonDaemon, ensureSecureHome, resolveBeimingHome, runMcpConnect } from './mcp-connect.mjs';
+export { INGEST_RECEIPT_VERSION, ingestDirectorSpec } from './director-spec-ingest.mjs';

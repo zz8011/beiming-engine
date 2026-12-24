@@ -294,6 +294,7 @@ test('events.mjs 与 build.mjs：--gpu software-ok 贯通，--gpu required 在�
       STUB_GPU: swiftShader,
     });
     assert.equal(rReq.status, 3, `--gpu required 遇软件渲染应退出 3：\nstdout=${rReq.stdout}\nstderr=${rReq.stderr}`);
+    assert.match(JSON.parse(rReq.stdout).error.hint, /BEIMING_ANGLE.*gpucheck\.mjs/, '页面错误自己带的提示要原样转出去');
 
     // 3. 非法 --gpu 取值应返回退出码 2
     const rBad = stub.runEvents([stub.filmDir, '--size', '64x64', '--gpu', 'maybe', '--no-events', '--json']);

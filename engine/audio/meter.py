@@ -36,8 +36,19 @@ _KA2 = np.array([1.0, -1.99004745483398, 0.99007225036621])
 BANDS = {'20-120': (20, 120), '120-500': (120, 500), '500-2k': (500, 2000), '2k-8k': (2000, 8000), '8k+': (8000, 24000)}
 
 
+def _require_finite(arr):
+    """入口 Fail-Closed（NaN/Inf Sample Guard）：任何位置的 NaN/+Inf/−Inf 样本一律拒绝。
+    不能靠 IEEE-754 比较兜底——NaN > −70 为 False 会静默把坏块剔除，max(0.0, NaN) 会把峰值清零。"""
+    if not np.isfinite(arr).all():
+        raise ValueError('non-finite audio sample')
+
+
 def kweight(st):
-    return lfilter(_KB2, _KA2, lfilter(_KB1, _KA1, st, axis=0), axis=0)
+    _require_finite(st)
+    k = lfilter(_KB2, _KA2, lfilter(_KB1, _KA1, st, axis=0), axis=0)
+    # 防御侧：极大有限输入经 IIR 可能数值溢出成 Inf/NaN，同样不许静默穿过聚合
+    _require_finite(k)
+    return k
 
 
 def loudness_curve(st, win=0.4, hop=0.02):
@@ -45,6 +56,7 @@ def loudness_curve(st, win=0.4, hop=0.02):
         st = stereo(st) / np.sqrt(2)
     k = kweight(st)
     p = np.sum(k ** 2, axis=1)
+    _require_finite(p)               # 能量聚合侧防御：极端增益下平方和溢出成 Inf 也不许静默
     W, H = N(win), N(hop)
     c = np.concatenate([[0.0], np.cumsum(p)])
     starts = np.arange(0, len(p) - W + 1, H)
@@ -58,6 +70,7 @@ def integrated(st):
         st = stereo(st) / np.sqrt(2)
     k = kweight(st)
     p = np.sum(k ** 2, axis=1)
+    _require_finite(p)
     W, H = N(0.4), N(0.1)
     c = np.concatenate([[0.0], np.cumsum(p)])
     starts = np.arange(0, len(p) - W + 1, H)
@@ -83,7 +96,9 @@ def momentary_max(st, t0=0.0, t1=None):
 
 
 def true_peak(st, os=4):
+    _require_finite(st)
     up = resample_poly(st, os, 1, axis=0)
+    _require_finite(up)
     return float(np.abs(up).max())
 
 

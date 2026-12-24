@@ -11,17 +11,17 @@
    "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
    "browser": "153.0.8010.12",
    "env": {
-    "os": "linux 7.0.0-44-generic x64",
-    "node": "24.22.1",
+    "os": "linux 7.3.8-4-omarchy x64",
+    "node": "26.13.1",
     "playwright": "1.63.0",
     "three": "0.187.0",
     "angle": "swiftshader",
     "gpuPolicy": "software-ok"
    },
    "source": {
-    "commit": "c53e4cf5e5b6113e317ba65595bda9f37b53e997",
+    "commit": "ab451526d07d0ce34d28e289164ce550d8610da7",
     "dirty": false,
-    "pixelTree": "2ed291459fe8948ee8671d98150e3bf432708a52dca24b71473aa17546da4eeb",
+    "pixelTree": "a5e41ea58ad167f7231dff117c0b349dcd517e25fa34718e303ffac3f85dc055",
     "pixelPaths": [
      "assets",
      "engine",
@@ -45,14 +45,15 @@
      "tests/golden/fixtures/graycard"
     ]
    },
-   "capturedAt": "2026-12-12T22:00:01.620Z",
-   "framesDigest": "d0a3d295f7ce05a4da45927007699bbed6d9338d4a1351c1e7de15792e43595c",
+   "capturedAt": "2026-12-23T11:33:19.507Z",
+   "framesDigest": "8c91da7a32e2c72f0c55f7554978296f86741240890241397970b70f5a41a577",
    "frameCount": 38,
    "approval": {
-    "by": "zz8011",
-    "reason": "item:657 e14846 人工核阅 9 帧三联图(最低 PSNR 58.854 dB / SSIM 0.999834)批准按 three@0.187.0 重录 Linux 38 帧金标准",
-    "commit": "c53e4cf5e5b6113e317ba65595bda9f37b53e997",
-    "at": "2026-12-12T22:00:01.621Z"
+    "by": "project-owner",
+    "reason": "负责人 2026-12-23 看过改前改后对比图后批准（原话：批准更新）：A 模版片名带字母、数字、空格时改用新排法（字母按自己的字宽排、和数字跟着汉字的基线走、空格给定宽度），标准片名 AI 2026 随之变化。38 帧里变 2 帧（tpl:a 的 t=4.0000、t=6.6667），变化只在片名范围内，其余 36 帧逐像素不变",
+    "commit": "ab451526d07d0ce34d28e289164ce550d8610da7",
+    "at": "2026-12-23T11:33:19.508Z",
+    "ref": "https://github.com/zz8011/beiming-engine/pull/344"
    },
    "frames": [
     {
@@ -490,9 +491,9 @@
      "h": 540,
      "width": 960,
      "height": 540,
-     "pixelSha256": "2d5d289347cbfae7201175a314cab93cff0dec93e4600865b59122d1053d56a7",
-     "pngSha256": "7a1e1eff7b1a7cb4cf8abc3151a63270fced5758e1c8a171e3fd1ee4ef50b73e",
-     "bytes": 813993
+     "pixelSha256": "fad280c63da94f5fbecb448557b17e2ce8ff1d95b25412e95c2cc964104a8562",
+     "pngSha256": "13471f9976a3e0497b46657d2b00e21dcfc34b98dbea7beaf82fa17539b997e4",
+     "bytes": 813974
     },
     {
      "id": "tpl:a@960x540#t=6.6667",
@@ -502,9 +503,9 @@
      "h": 540,
      "width": 960,
      "height": 540,
-     "pixelSha256": "8ff9030fd4295713809a274334e8b5d8dee40fe3e8d2a0310ada1c3009617085",
-     "pngSha256": "9a6524ec3032510fddc59d0d938258975e7c3a31c2e640fd0f31e17d4f83dd11",
-     "bytes": 823835
+     "pixelSha256": "b4271751d30124b4dc581f2c3728a37765aa78e6102c5b7385ab1c9c6ba4bfdc",
+     "pngSha256": "100d74a47603f9be609a85a430653bf5dea3081e16687771301577620a163929",
+     "bytes": 823814
     },
     {
      "id": "tpl:c@960x540#t=1.3333",

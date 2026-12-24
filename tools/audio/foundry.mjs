@@ -27,7 +27,7 @@ export const command = pythonCommand({
   stdin: 'inherit',
   positionals: [{ name: 'action', label: '<gen | serve | probe>', describe: 'gen 批处理（跑完本批就退出推理子进程）；serve 常驻调度器（stdin 每行一个 JSON 请求，空闲自动卸载）；probe 只查显存守门与配置' }],
   description: [
-    '0C 实测（rog-5090）：峰值显存 15.4 GiB，100 步约 6.8 秒、50 步约 3.5 秒一条；进程内卸载后仍残留约 1 GiB，只有子进程退出才全部归还；同参数跨会话不逐字节相同。',
+    '0C 实测（RTX 5090）：峰值显存 15.4 GiB，100 步约 6.8 秒、50 步约 3.5 秒一条；进程内卸载后仍残留约 1 GiB，只有子进程退出才全部归还；同参数跨会话不逐字节相同。',
     '所以：① 拉起前查空闲显存，低于 --min-free-gib（默认 18）退出 5，查不到退出 3，只有 --skip-vram-check 才跳过；② 用「子进程退出」卸载（gen 跑完本批，serve 空闲 --idle-timeout 秒）；',
     '③ 缓存以规范化请求（模型、版本、prompt、negative_prompt、duration、steps、cfg、sigma_shift、seed）的 SHA256 为键，保存生成产物 <键>.wav + <键>.json，命中不拉起子进程，损坏或含 NaN/Inf 按未命中重生成；',
     '④ 新产物过 sfx_judge，verdict（pass / suspect / reject）与指标写进 json；默认只标注，--strict 只收 pass，其余整批退出 4。波形不压缩不归一化，仅在峰值超过 0.999 满幅时线性衰减防截断。',

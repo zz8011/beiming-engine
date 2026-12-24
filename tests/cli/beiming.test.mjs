@@ -11,7 +11,8 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MARKER } from '../../core/foundation/workspace.mjs';
-import { packagedCommands, commandEntries, COMMANDS, isInstalledPackage, nearest } from '../../tools/cli.mjs';
+import { callerPath, spawnTarget, packagedCommands, commandEntries, COMMANDS, isInstalledPackage, nearest } from '../../tools/cli.mjs';
+import { fetchImages } from '../../tools/plates/fetch.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CLI = path.join(ROOT, 'tools', 'cli.mjs');
@@ -189,6 +190,111 @@ test('装好后人在做片目录或仓库检出里（含子文件夹）：用�
     const r = runInstalled(['new', 'c', 'demo'], cwd);
     assert.equal(r.status, 7, r.stderr);
     assert.equal(r.stdout, out);
+  }
+});
+
+test('在子文件夹里写的相对路径按敲命令的目录算；从根目录写起的照旧，片名和原话不动', () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(TMP, 'paths-'))), films = path.join(root, 'films'), ink = path.join(films, 'ink');
+  fs.mkdirSync(path.join(ink, 'out'), { recursive: true });
+  const fresh = path.join(ink, 'out', 'new');
+  for (const [cwd, arg, want, prev] of [
+    [ink, 'out/new', fresh, '--run-dir'], [ink, '--out=out/new', `--out=${fresh}`], [films, 'new.json', path.join(films, 'new.json'), '--report'],
+    [ink, 'films/ink/out/new', 'films/ink/out/new', '--run-dir'], [ink, '--json', '--json', '--report'], [ink, 'out/new', 'out/new', '--reason'],
+    [ink, '.', ink], [ink, './out/a.mp4', path.join(ink, 'out', 'a.mp4')], [ink, '../ink', ink], [ink, '--film=.', `--film=${ink}`], [films, 'ink/', ink], [ink, 'out/', path.join(ink, 'out')],
+    [ink, 'films/ink', 'films/ink'], [films, 'ink', 'ink'], [ink, '--title=春/秋', '--title=春/秋'], [ink, '.5', '.5'], [ink, '...', '...'], [ink, ink, ink], [root, '.', '.'],
+  ]) assert.equal(callerPath(arg, cwd, root, prev), want, `${path.relative(root, cwd) || '根目录'} 里写 ${prev ?? ''} ${arg}`);
+});
+
+test('callerPath 回归（P1-2 & P2-2）：文本选项原样透传、-- 分隔符、symlink root、空 --out=、子目录缺 out/ 时不误落仓根', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(TMP, 'paths-reg-')));
+  const films = path.join(root, 'films'), ink = path.join(films, 'ink');
+  fs.mkdirSync(path.join(ink, 'out'), { recursive: true });
+  fs.writeFileSync(path.join(ink, 'out', 'still.png'), 'png');
+  fs.mkdirSync(path.join(root, 'out', 'existing'), { recursive: true });
+  const noOutInk = path.join(films, 'no-out');
+  fs.mkdirSync(noOutInk, { recursive: true });
+  const cases = [
+    // P1-2：5 组原话/笔记/片名/理由负向用例（--opt val 与 --opt=val 双形态）
+    [ink, './out/still.png 很好', './out/still.png 很好', '--quote'],
+    [ink, '--quote=./out/still.png 很好', '--quote=./out/still.png 很好', ''],
+    [ink, '.', '.', '--quote'],
+    [ink, '--quote=.', '--quote=.', ''],
+    [ink, 'out/still.png', 'out/still.png', '--note'],
+    [ink, '--note=out/still.png', '--note=out/still.png', ''],
+    [ink, './2026', './2026', '--title'],
+    [ink, '--title=./2026', '--title=./2026', ''],
+    [ink, '../look ok', '../look ok', '--reason'],
+    [ink, '--reason=../look ok', '--reason=../look ok', ''],
+    // 其余非路径文本选项
+    [ink, './alice', './alice', '--reviewer'],
+    [ink, '--must-change=../fix', '--must-change=../fix', ''],
+    [ink, '72: ./out/still.png 雾太浓', '72: ./out/still.png 雾太浓', '--issues'],
+    [ink, '--events=./e1', '--events=./e1', ''],
+    [ink, './session', './session', '--source-kind'],
+    [ink, '--said-at=./2026', '--said-at=./2026', ''],
+    [ink, './bob', './bob', '--by'],
+    [ink, '--name=./demo', '--name=./demo', ''],
+    [ink, './id-1', './id-1', '--id'],
+    [ink, '--summary=./ok', '--summary=./ok', ''],
+    [ink, '../body', '../body', '--text'],
+    [ink, '--out=out/new', '--out=out/new', '--quote'],
+    // --events 作为 bool 标志时后续 --out=... 仍按路径解析
+    [ink, '--out=out/new', `--out=${path.join(ink, 'out', 'new')}`, '--events'],
+    // P2-2：空 --out= / --run-dir= 不得吞掉下一个位置参数
+    [ink, '--out=', '--out=', ''],
+    [ink, 'out/new', 'out/new', '--out='],
+    [ink, 'new.json', 'new.json', '--out='],
+    [ink, 'films/ink', 'films/ink', '--run-dir='],
+    [ink, 'new.json', 'new.json', '--report='],
+    // P2-2：作品子目录尚无 out/ 而仓根已有 out/ 时，相对输出路径按 cwd 解析
+    [noOutInk, 'out/new', path.join(noOutInk, 'out', 'new'), '--out'],
+    [noOutInk, '--out=out/new', `--out=${path.join(noOutInk, 'out', 'new')}`, ''],
+    [noOutInk, 'out/new', path.join(noOutInk, 'out', 'new'), '--out-dir'],
+    [noOutInk, 'out/new', path.join(noOutInk, 'out', 'new'), '--out-root'],
+    [noOutInk, 'out/new.json', path.join(noOutInk, 'out', 'new.json'), '--report'],
+    [noOutInk, 'out/new', path.join(noOutInk, 'out', 'new'), '--run-dir'],
+    // 兼容既有行为：--run-dir 指向仓根已存在的完整目标时保留仓根语义；films/... 仍按仓根
+    [noOutInk, 'out/existing', 'out/existing', '--run-dir'],
+    [noOutInk, 'films/no-out/out/new', 'films/no-out/out/new', '--run-dir'],
+    // 合法路径仍正常解析（含 --source / --style-ref）
+    [ink, './out/still.png', path.join(ink, 'out', 'still.png'), '--source'],
+    [ink, './out/still.png', path.join(ink, 'out', 'still.png'), '--style-ref'],
+  ];
+  for (const [cwd, arg, want, prev] of cases) {
+    assert.equal(callerPath(arg, cwd, root, prev), want, `${path.relative(root, cwd) || '根目录'} 里写 ${prev} ${arg}`);
+  }
+  // P2-2：符号链接 cwd 指向 root 时不得误改写
+  if (process.platform !== 'win32') {
+    const linkRoot = path.join(TMP, 'paths-root-link-' + process.pid);
+    fs.symlinkSync(root, linkRoot, 'dir');
+    try {
+      assert.equal(callerPath('.', linkRoot, root), '.');
+      assert.equal(callerPath('./out/a.mp4', linkRoot, root), './out/a.mp4');
+      assert.equal(callerPath('--out=out/new', linkRoot, root), '--out=out/new');
+    } finally {
+      fs.rmSync(linkRoot, { force: true });
+    }
+  }
+  // P1-2：spawnTarget 遇到独立 -- 后原样透传全部后续参数；--quote -- 之后的路径参数仍正常解析
+  const echoFile = path.join(TMP, 'echo-argv.mjs');
+  const outJson = path.join(TMP, 'echo-argv.json');
+  fs.writeFileSync(echoFile, `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(outJson)}, JSON.stringify(process.argv.slice(2)));`);
+  const code1 = await spawnTarget({ file: echoFile }, ['approve', 'look', '.', '--quote', '.', '--', '--out=out/new', './out/still.png', '../look'], { cwd: ink }, root);
+  assert.equal(code1, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(outJson, 'utf8')), ['approve', 'look', ink, '--quote', '.', '--', '--out=out/new', './out/still.png', '../look']);
+  const code2 = await spawnTarget({ file: echoFile }, ['--quote', '--', '--source', './out/still.png'], { cwd: ink }, root);
+  assert.equal(code2, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(outJson, 'utf8')), ['--quote', '--', '--source', path.join(ink, 'out', 'still.png')]);
+});
+
+test('plates fetch（P3-1 & P3-2）：--help 写明默认 600 秒；timeoutS=null 兜底默认，0/负数/NaN/空串 fail-closed', async () => {
+  const r = run(['plates', 'fetch', '--help']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /默认 600 秒/);
+  const ctx = { log: { info() {} }, onCleanup: () => () => {} };
+  await fetchImages([], ctx, null);
+  for (const bad of [0, -5, Number.NaN, Number.POSITIVE_INFINITY, '']) {
+    await assert.rejects(() => fetchImages([], ctx, bad), e => e.code === 'usage.bad-timeout', `timeoutS=${String(bad)} 应 fail-closed`);
   }
 });
 

@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { CoreError, plainRecord } from '../kernel/errors.mjs';
+import { frameToSampleIndex } from '../kernel/time.mjs';
 import { createRenderBackendRegistry, validateFramePacket } from '../kernel/spi.mjs';
 import { openRawVideoMux } from '../comp/stream-mux.mjs';
 import { topLevelBoxesFile } from '../comp/faststart.mjs';
@@ -216,12 +217,24 @@ export async function loadDeclaredTracks(plan, opts) {
   if (!Array.isArray(tracks) || tracks.length === 0) return null;
   const targetSampleRate = plan.audioPlan?.sampleRate ?? 48000;
   const loaded = [];
-  const hasLimit = plan.audioPlan?.totalSamples !== undefined && plan.audioPlan?.totalSamples !== null;
-  const limit = hasLimit ? Number(plan.audioPlan.totalSamples) : null;
-  if (hasLimit && (!Number.isSafeInteger(limit) || limit < 0)) {
-    throw invalid('audioPlan.totalSamples 必须是非负安全整数', '/audioPlan/totalSamples', plan.audioPlan.totalSamples);
+  // limit 是混音上限：显式 totalSamples 或按 plan.output.frames/fps 推导的目标采样数（推导即契约上限）。
+  // 超长 WAV 必须在这里截断到片内，绝不做整条母带后再裁——否则片外尾音参与响度归一化，
+  // 交付段实测会偏离目标 LUFS（Codex：2s 计划 + 4s 前弱后强 WAV 母带后交付段 -33.66 LUFS）。
+  const hasDeclaredLimit = plan.audioPlan?.totalSamples !== undefined && plan.audioPlan?.totalSamples !== null;
+  let limit;
+  if (hasDeclaredLimit) {
+    limit = Number(plan.audioPlan.totalSamples);
+    if (!Number.isSafeInteger(limit) || limit < 0) {
+      throw invalid('audioPlan.totalSamples 必须是非负安全整数', '/audioPlan/totalSamples', plan.audioPlan.totalSamples);
+    }
+  } else {
+    try {
+      limit = frameToSampleIndex(plan.output.frames, plan.output.fps, targetSampleRate);
+    } catch {
+      throw invalid('plan.output.frames/fps 无法推导音轨目标采样数，请在 audioPlan 声明 totalSamples', '/audioPlan/totalSamples', undefined);
+    }
   }
-  let maxSamples = hasLimit ? limit : 0;
+  const maxSamples = limit;
   for (let i = 0; i < tracks.length; i++) {
     const track = tracks[i];
     const at = `/audio/tracks/${i}/path`;
@@ -245,7 +258,6 @@ export async function loadDeclaredTracks(plan, opts) {
     if (!Number.isSafeInteger(offset) || offset < 0) {
       throw invalid('音轨采样偏移必须是非负安全整数', `/audio/tracks/${i}/sampleIndex`, track.sampleIndex);
     }
-    if (!hasLimit) maxSamples = Math.max(maxSamples, offset + resampledLeft.length);
     loaded.push({ left: resampledLeft, right: resampledRight, offset, gain: 10 ** ((track.gainDb ?? 0) / 20) });
   }
   const left = new Float32Array(maxSamples), right = new Float32Array(maxSamples);

@@ -175,7 +175,7 @@ export function assertFinalAllowed(film, status, { deliveryMode = 'automatic' } 
 /** 同一交付档位最近一版终渲（入库的摘要）有没有结论：{ runId, profile, qa, reviews[], blocked }，没有摘要时 null。build --final 与 film status 共用。 */
 export async function previousFinal(film, profileId) {
   const L = await productionLib();
-  return previousFinalVerdict(film.dir, profileId, readReviews(film.dir, { film: await resolveFilm(L, film) }).records);
+  return previousFinalVerdict(film.dir, profileId, readReviews(film.dir, { film: await resolveFilm(L, film) }).records, { filmId: film.id });
 }
 
 // 重出终渲前的检查（D08 的修订）：同一交付档位的上一版终渲机器 QA 通过，却没有任何看过它的 final 审片记录时拒绝——
@@ -190,11 +190,33 @@ export async function assertPreviousFinalReviewed(film, profileId) {
   throw new FilmError(EXIT.CONTRACT, 'previous-final-unreviewed', p.message, p.hint);
 }
 
+const isStrictSubpath = r => Boolean(r) && r !== '..' && !r.startsWith(`..${path.sep}`) && !r.startsWith('../') && !path.isAbsolute(r);
+
+/** 真实存在且 realpath 严格位于 root 内的路径转 POSIX 仓内相对路径；不存在、越界（含符号链接逃逸、Windows 跨盘符）返回 null。 */
+export function repoRelIfInside(p, root = ROOT) {
+  let target, base;
+  try { target = fs.realpathSync(p); base = fs.realpathSync(root); } catch { return null; }
+  const r = path.relative(base, target);
+  return isStrictSubpath(r) ? r.split(path.sep).join('/') : null;
+}
+
 /** --source 的文字 → { kind, ref, at }。kind 缺省 session；at 缺省是录入时间（用户刚在会话里说的）。 */
 export function sourceOf(ref, { kind = 'session', at = null } = {}, now = new Date()) {
   if (!SOURCE_KINDS.includes(kind)) throw new FilmError(EXIT.USAGE, 'source-kind', `--source-kind 只能是 ${SOURCE_KINDS.join(' / ')}，收到「${kind}」`);
   if (at && (!ISO.test(at) || Number.isNaN(Date.parse(at)))) throw new FilmError(EXIT.USAGE, 'said-at', `--said-at 要写 ISO 8601 时间（如 2026-11-10T15:32:00+08:00），收到「${at}」`);
-  return { kind, ref, at: at || isoLocal(now) };
+  // 记录随作品提交：真实存在的仓内文件转相对路径；真实存在的仓外文件拒绝落盘以防本机路径泄漏；不存在的非文件出处（如 /wechat/group）原样保留
+  let out = ref;
+  if (path.isAbsolute(ref)) {
+    if (fs.existsSync(ref)) {
+      const inside = repoRelIfInside(ref);
+      if (!inside) throw new FilmError(EXIT.USAGE, 'source-outside-repo', `--source 指向仓库外的文件，不能写入随作品提交的审片记录：${path.basename(ref)}`, '把出处文件放到仓库内再引用，或改写非路径文字出处');
+      out = inside;
+    } else {
+      const lex = path.relative(path.resolve(ROOT), path.resolve(ref));
+      if (isStrictSubpath(lex)) out = lex.split(path.sep).join('/');
+    }
+  }
+  return { kind, ref: out, at: at || isoLocal(now) };
 }
 
 /** 用户看过的文件 → [{ path（相对路径基准）, sha256, kind }] */

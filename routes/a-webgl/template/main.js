@@ -87,7 +87,9 @@ const INK = [42, 45, 82];   // 画风的墨（world.js 的 PAL.ink）：片名�
 const weightOf = fam => (FILM.fonts || []).find(f => f.family === fam)?.weight ?? 400;
 const tTitle = TEXT.get('title'), tSub = TEXT.get('subtitle');
 const fIn = eventFrame('title-in');
-const T = createTitle({ text: tTitle.text, font: fontSpec(weightOf(tTitle.font), 158 * K, [tTitle.font]), size: 158 * K, x: 214 * K, y: 330 * K, ls: 0.06, color: INK });
+const titleAt = size => createTitle({ text: tTitle.text, font: fontSpec(weightOf(tTitle.font), size, [tTitle.font]), size, x: 214 * K, y: 330 * K, ls: 0.06, color: INK });
+// 片名留在主峰左边的天空里（最宽 876，五个汉字以内是原大），长了整体缩字号
+const full = titleAt(158 * K), T = full.box()[2] > 876 * K ? titleAt(158 * K * 876 * K / full.box()[2]) : full;
 const nG = T.glyphs.length, stagger = nG > 1 ? Math.min(8, 12 / (nG - 1)) : 0, dev = 26;   // 字越多错开越小：每个字约 1.1 秒洇满，整行约 1.4 秒
 // 一拍二地洇开，先快后慢（墨落纸上洇得快、越往外越慢；二次缓出，留出看得见的洇开过程）。事件帧就是第一笔墨落纸的那一帧：画面在这一帧已经有墨，
 // 声音（sound.py 的落笔声）同帧起音——结果帧对拍，声音不抢在画面前面（craft/animation.md §5.4、§5.7）
