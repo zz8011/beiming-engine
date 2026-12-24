@@ -237,15 +237,19 @@ export async function endPageQaFrame(film, { frame, fps, peaks, onPng = null }) 
 }
 
 export async function finishPageQaChunk(film, rows, peaks, revisit, plateOpts = {}) {
+  const { signal = null, guardOp = null } = plateOpts;
+  const runOp = (fn, action) => (guardOp ? guardOp(fn, action) : fn());
   const byFrame = Map.groupBy([...peaks.values()], p => p.row.f);
   for (const f of [...byFrame.keys()].sort((a, b) => a - b)) {
+    signal?.throwIfAborted?.();
     const list = byFrame.get(f), missing = list.filter(p => !p.sampled);
     if (missing.length) await revisit(f, probe => snapshotPeaks(probe, missing, null));
     for (const { it: { id, text, box }, row, measurement, outside, via = 'text' } of list) {
       if (measurement || outside) row.contrast.push({ id, text, box, via, ...(measurement || { separable: false }) });
     }
   }
-  const fonts = await fontInventory(film);
+  signal?.throwIfAborted?.();
+  const fonts = await runOp(() => fontInventory(film), '字体清单采集');
   for (const face of fonts.faces) {
     if (!face.bin) {
       const bytes = loadFaceBytes(face, film.origin, ROOT);
@@ -254,9 +258,13 @@ export async function finishPageQaChunk(film, rows, peaks, revisit, plateOpts = 
     face.base = face.base?.replace(film.origin, 'http://page.invalid');
     face.src = face.src?.replaceAll(film.origin, 'http://page.invalid');
   }
-  const { three, platesErr } = await film.page.evaluate(() => ({ three: window.__BMQA.three, platesErr: window.__BMQA.platesErr }));
+  const { three, platesErr } = await runOp(
+    () => film.page.evaluate(() => ({ three: window.__BMQA.three, platesErr: window.__BMQA.platesErr })),
+    '页面质检状态读取',
+  );
   const images = [];
   for (const file of new Set(rows.flatMap(row => row.plates.map(p => p.file)))) {
+    signal?.throwIfAborted?.();
     const abs = path.resolve(ROOT, file);
     if (!abs.startsWith(path.resolve(ROOT) + path.sep)) throw new Error('面片路径不在渲染根内');
     const analysis = await analyzePlate(abs, plateOpts);
