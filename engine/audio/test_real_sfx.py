@@ -277,8 +277,8 @@ class TestRealSfx(_Base):
         finally:
             g[what] = real
 
-    def test_codex_regressions(self):
-        """PR #358 首轮 review 的 7 条缺陷与「全库索引 + 本地局部缓存」各一条回归。"""
+    def test_review_regressions(self):
+        """核心契约与安全边界的 7 条回归用例与「全库索引 + 本地局部缓存」回归。"""
         G = rs.render.__globals__
         good = self.items
         # 1 根路径从索引 root_path 推断（不传 --sfx-root）；没有 root_path 时明确报错而不是 StopIteration
@@ -362,7 +362,7 @@ class TestRealSfx(_Base):
         (out2 / 'mix.wav').mkdir()                             # 输出位置被目录占着：发布前就拒，不动别的产物
         self._expect('path.escape', self.render, out2, overwrite=True)
         self.assertEqual((out2 / 'sfx-plan.json').read_bytes(), old['sfx-plan.json'])
-        print(f'REAL_SFX_SAMPLES codex: items=7 rollback_products={len(list(kept[0].iterdir()))} antiphase_conflicts=10 rejected_licenses={len(bad)}')
+        print(f'REAL_SFX_SAMPLES regressions: items=7 rollback_products={len(list(kept[0].iterdir()))} antiphase_conflicts=10 rejected_licenses={len(bad)}')
 
     def test_partial_local_cache_skips_missing(self):
         """全库索引大于本地缓存：跳过没落盘的条目接着用下一条；整批都不在磁盘上仍然 fail-closed。"""
@@ -380,7 +380,7 @@ class TestRealSfx(_Base):
         print('REAL_SFX_SAMPLES cache: candidates=2 skipped=2 impact_cues=2')
 
     def test_soft_voice_window_not_aligned_to_50ms(self):
-        """轻声旁白、起止不落在 50 ms 网格上（devbox 真中文旁白实测漏过 1/225 窗）：必须 0 冲突，且活跃区全段压到目标增益。"""
+        """轻声旁白、起止不落在 50 ms 网格上：必须 0 冲突，且活跃区全段压到目标增益。"""
         G = rs.render.__globals__
         SR = G['SR']
         n = int(3.0 * SR)
@@ -419,6 +419,212 @@ class TestRealSfx(_Base):
         with mock.patch.dict(rs.render.__globals__, {'measure': lambda p, **kw: dict(I_LUFS=-14.0, TP_dBTP=-0.5)}):
             self._expect('gate.true_peak', self.render, self.root / 'g4')
         self.assertEqual([p.name for p in self.root.glob('g*/*')], [], '门禁失败后留下了产物')
+
+    def test_p1_1_band_edge_full_signal_masking(self):
+        """带边 300–350 Hz 能量残留不得绕过掩蔽门禁：mix() 输出完整 SFX 实测必须 0 冲突。"""
+        G = rs.render.__globals__
+        SR = G['SR']
+        n = int(1.0 * SR)
+        t = np.arange(n) / SR
+        voice = np.repeat((0.02 * np.sin(2 * np.pi * 1000 * t))[:, None], 2, axis=1)
+        spans = rs.voice_active(voice)
+        sfx_edge = np.repeat((0.4 * np.sin(2 * np.pi * 320 * t))[:, None], 2, axis=1)
+        inside, outside = G['split_voice_band'](sfx_edge)
+        env_deep = G['duck_envelope'](n, spans, -120.0)[:, None]
+        leaked_conflicts, checked = rs.mask_conflicts(voice, outside + inside * env_deep, spans)
+        self.assertGreater(leaked_conflicts, 0, '前置条件：带阻后未压带边应确实存在掩蔽冲突')
+        db_bad, c_bad, _ = G['choose_duck'](sfx_edge, voice, spans, (0.0, -6.0))
+        self.assertGreater(c_bad, 0)
+        self._expect('mask.conflict', rs.mix, self.plan(), sfx_edge, voice, (0.0, -6.0))
+        mixed, rep = rs.mix(self.plan(), sfx_edge, voice)
+        self.assertEqual(rep['mask_conflicts'], 0)
+        self.assertEqual(rep['duck_mode'], 'fullband')
+        out_sfx = mixed[:len(voice)] - voice
+        real_conflicts, real_checked = rs.mask_conflicts(voice, out_sfx, spans)
+        self.assertEqual(real_conflicts, 0, f'mix() 输出完整 SFX 仍有掩蔽冲突：{real_conflicts}/{real_checked}')
+        print(f'REAL_SFX_SAMPLES p1_1_band_edge: leaked={leaked_conflicts}/{checked} duck_db={rep["duck_db"]} mode={rep["duck_mode"]} real_conflicts={real_conflicts}')
+
+    def test_p1_2_short_voice_window_and_tail(self):
+        """短于 50 ms 的旁白活跃窗及 span 尾部残余片段必须纳入掩蔽检查，绝不静默返回 (0, 0)。"""
+        G = rs.render.__globals__
+        SR = G['SR']
+        n = int(0.5 * SR)
+        t = np.arange(n) / SR
+        voice = np.zeros((n, 2))
+        a, b = int(0.10 * SR), int(0.13 * SR)  # 30 ms = 1440 samples < 50 ms (2400)
+        voice[a:b] = np.repeat((0.02 * np.sin(2 * np.pi * 1000 * t[a:b]))[:, None], 2, axis=1)
+        sfx = np.repeat((0.3 * np.sin(2 * np.pi * 1000 * t))[:, None], 2, axis=1)
+        spans = rs.voice_active(voice)
+        self.assertEqual(len(spans), 1)
+        conflicts, checked = rs.mask_conflicts(voice, sfx, spans)
+        self.assertGreaterEqual(checked, 1)
+        self.assertGreaterEqual(conflicts, 1)
+        mixed, rep = rs.mix(self.plan(), sfx, voice)
+        self.assertEqual(rep['mask_conflicts'], 0)
+        self.assertGreaterEqual(rep['voice_windows'], 1)
+        self.assertEqual(rs.mask_conflicts(voice, mixed[:len(voice)] - voice, spans)[0], 0)
+        # 60 ms span：前 50 ms 无 SFX，仅最后 10 ms 尾窗突发高电平 SFX
+        voice2 = np.zeros((n, 2))
+        a2, b2 = int(0.10 * SR), int(0.16 * SR)
+        voice2[a2:b2] = np.repeat((0.02 * np.sin(2 * np.pi * 1000 * t[a2:b2]))[:, None], 2, axis=1)
+        sfx_tail = np.zeros((n, 2))
+        tail_s = a2 + int(0.05 * SR)
+        sfx_tail[tail_s:b2] = np.repeat((0.3 * np.sin(2 * np.pi * 1000 * t[tail_s:b2]))[:, None], 2, axis=1)
+        tc, tchk = rs.mask_conflicts(voice2, sfx_tail, [(a2, b2)])
+        self.assertEqual(tchk, 2)
+        self.assertEqual(tc, 1)
+        print(f'REAL_SFX_SAMPLES p1_2_short_win: short_conflicts={conflicts}/{checked} tail_conflicts={tc}/{tchk}')
+
+    def test_p1_3_silent_onset_and_align_out_of_tolerance(self):
+        """A/B onset_errors 对静音 stem 必判 FAIL；render() 的 align.out_of_tolerance 校验真实可达。"""
+        run = Path(rs.render.__globals__['__file__']).parents[3] / 'tools' / 'eval' / 'real-sfx-ab' / 'run.py'
+        spec = importlib.util.spec_from_file_location('_ab_p13', run)
+        ab = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ab)
+        plan = self.plan()
+        silent = ab.onset_errors(lambda pl: np.zeros((int(round(pl['duration_s'] * 48000)), 2)), plan)
+        self.assertEqual(len(silent), len(plan['events']))
+        self.assertTrue(all(item == (None, False, False) for item in silent), silent)
+        # 强打击偏移 +35 ms（超 ±25 ms）
+        bad_strong = dict(plan, events=[dict(plan['events'][0], strong=True, t_plan=plan['events'][0]['t_event'] + 0.035), *plan['events'][1:]])
+        self._expect('align.out_of_tolerance', rs.render, self.lib_at(), bad_strong, self.root / 'align_s')
+        # 常规事件偏移 +50 ms（超 +40 ms）
+        bad_reg = dict(plan, events=[dict(plan['events'][0], strong=False, t_plan=plan['events'][0]['t_event'] + 0.050), *plan['events'][1:]])
+        self._expect('align.out_of_tolerance', rs.render, self.lib_at(), bad_reg, self.root / 'align_r')
+        # 临近片头（1 ms）放置：前导裁剪后起音仍精确对齐 t_plan
+        G = rs.render.__globals__
+        clip = np.zeros((2400, 2))
+        clip[400:, :] = 0.5
+        stem = np.zeros((4800, 2))
+        err_ms = G['_place'](stem, clip, 0.001, 0.0, 0, t_event=0.001)
+        self.assertLess(abs(err_ms), 0.1)
+        print(f'REAL_SFX_SAMPLES p1_3_align_silent: silent_failed={len(silent)} near_head_err_ms={err_ms:.4f}')
+
+    def test_p1_4_path_escape_and_symlink_publish(self):
+        """build_plan 不吞 path.escape；输出目录与发布目标为符号链接时必须 fail-closed 拦截。"""
+        G = rs.render.__globals__
+        outside_file = self.root / 'victim.wav'
+        outside_file.write_bytes(b'PROTECTED')
+        # 1 build_plan 遇候选为符号链接必须立即抛出 path.escape
+        esc_link = self.lib / 'clips' / 'esc_link.wav'
+        os.symlink(outside_file, esc_link)
+        items = [dict(self.items[0], rel_path='clips/esc_link.wav'), *self.items[1:]]
+        events, dur = rs.read_timeline(self.tl)
+        self._expect('path.escape', rs.build_plan, events, dur, self.lib_at(items), 1)
+        # 2 输出目录本身为符号链接
+        target_dir = self.root / 'real_out'
+        target_dir.mkdir()
+        out_link = self.root / 'out_link'
+        os.symlink(target_dir, out_link)
+        self._expect('path.escape', self.render, out_link)
+        # 3 输出目录内目标产物为指向外部文件的符号链接（overwrite False/True 均拦）
+        out_sym = self.root / 'out_sym'
+        out_sym.mkdir()
+        os.symlink(outside_file, out_sym / 'mix.wav')
+        self._expect('path.escape', self.render, out_sym, overwrite=False)
+        self._expect('path.escape', self.render, out_sym, overwrite=True)
+        self.assertEqual(outside_file.read_bytes(), b'PROTECTED')
+        # 4 悬空符号链接
+        dangling_target = self.root / 'dangling_outside.wav'
+        out_dang = self.root / 'out_dang'
+        out_dang.mkdir()
+        os.symlink(dangling_target, out_dang / 'mix.wav')
+        self._expect('path.escape', self.render, out_dang, overwrite=True)
+        self.assertFalse(dangling_target.exists())
+        # 5 _write_bytes 直接拒写符号链接
+        wb_link = self.root / 'wb_link.json'
+        os.symlink(outside_file, wb_link)
+        self._expect('path.escape', G['_write_bytes'], wb_link, b'BAD')
+        self.assertEqual(outside_file.read_bytes(), b'PROTECTED')
+        print('REAL_SFX_SAMPLES p1_4_symlink_escape: cases=5 victim_untouched=True')
+
+    def test_p1_6_multi_root_and_empty_env_root(self):
+        """多根索引可正常解析并渲染；BEIMING_SFX_ROOT 含空段/空白一律 fail-closed，禁回落 cwd。"""
+        lib_a = self.root / 'lib_a'
+        lib_b = self.root / 'lib_b'
+        (lib_a / 'clips').mkdir(parents=True)
+        (lib_b / 'clips').mkdir(parents=True)
+        multi_items = []
+        for idx, it in enumerate(self.items):
+            target_root = lib_a if idx % 2 == 0 else lib_b
+            src = self.lib / it['rel_path']
+            dst = target_root / it['rel_path']
+            dst.write_bytes(src.read_bytes())
+            multi_items.append(dict(it, root_path=str(target_root)))
+        idx_path = self.index(multi_items, self.root / 'multi_index.json')
+        env_clean = {k: v for k, v in os.environ.items() if k != 'BEIMING_SFX_ROOT'}
+        with mock.patch.dict(os.environ, env_clean, clear=True):
+            lib_multi = rs.SfxLibrary(idx_path)
+            self.assertEqual(lib_multi.resolve_by_id('sfx001'), (lib_a / multi_items[0]['rel_path']).resolve())
+            self.assertEqual(lib_multi.resolve_by_id('sfx002'), (lib_b / multi_items[1]['rel_path']).resolve())
+            events, dur = rs.read_timeline(self.tl)
+            plan = rs.build_plan(events, dur, lib_multi, seed=3)
+            rs.render(lib_multi, plan, self.root / 'multi_out')
+        # 显式多根环境变量
+        with mock.patch.dict(os.environ, {'BEIMING_SFX_ROOT': f'{lib_a}{os.pathsep}{lib_b}'}):
+            lib_env = rs.SfxLibrary(self.index(self.items, self.root / 'plain_index.json'))
+            self.assertEqual(lib_env.resolve_by_id('sfx001'), (lib_a / self.items[0]['rel_path']).resolve())
+            self.assertEqual(lib_env.resolve_by_id('sfx002'), (lib_b / self.items[1]['rel_path']).resolve())
+        # 跨根符号链接逃逸必拦
+        cross = lib_a / 'clips' / 'cross.wav'
+        os.symlink(lib_b / multi_items[1]['rel_path'], cross)
+        cross_items = [dict(multi_items[0], rel_path='clips/cross.wav'), *multi_items[1:]]
+        with mock.patch.dict(os.environ, env_clean, clear=True):
+            self._expect('path.escape', rs.SfxLibrary(self.index(cross_items, self.root / 'cross_idx.json')).resolve_by_id, 'sfx001')
+        # 空路径段 / 空串 / 纯空白 均必拦
+        bad_roots = ['', '   ', f'{os.pathsep}{lib_a}', f'{lib_a}{os.pathsep}', f'{lib_a}{os.pathsep}{os.pathsep}{lib_b}']
+        for raw in bad_roots:
+            with mock.patch.dict(os.environ, {'BEIMING_SFX_ROOT': raw}):
+                self._expect('root.missing', rs.SfxLibrary, idx_path)
+        print(f'REAL_SFX_SAMPLES p1_6_multi_root: roots=2 bad_env_cases={len(bad_roots)}')
+
+    def test_p1_7_filmir_end_cut_and_resolved_strong(self):
+        """FilmIR 支持末尾切点 cut(len(shots)) 及负偏移；flat timeline strong 由最终解析类别决定。"""
+        ir = {'irVersion': '1.0', 'seed': 1, 'output': {'fps': '24/1', 'frames': 150},
+              'shots': [{'id': 'a', 'in': 0, 'out': 50}, {'id': 'b', 'in': 50, 'out': 100}, {'id': 'c', 'in': 100, 'out': 150}],
+              'events': [{'id': 'tail_hit', 'at': 'cut(3) - 12', 'audio': {'sfx': 'impact'}},
+                         {'id': 'fin', 'at': 'cut(3)', 'audio': {'sfx': 'whoosh'}}]}
+        p = self.root / 'end_cut.json'
+        p.write_text(json.dumps(ir), encoding='utf-8')
+        ev, dur = rs.read_timeline(p)
+        self.assertEqual([round(e['t'], 4) for e in ev], [5.75, 6.25])
+        self.assertAlmostEqual(dur, 6.25)
+        p.write_text(json.dumps(dict(ir, events=[{'id': 'oob', 'at': 'cut(4)'}])), encoding='utf-8')
+        self._expect('timeline.invalid', rs.read_timeline, p)
+        # flat timeline：数组键 cuts，但条目 name="impact" → 解析后 cls='impact' 且 strong=True
+        flat = {'duration': 5.0, 'cuts': [{'t': 1.0, 'name': 'impact'}]}
+        fp = self.root / 'flat_strong.json'
+        fp.write_text(json.dumps(flat), encoding='utf-8')
+        fev, fdur = rs.read_timeline(fp)
+        self.assertEqual((fev[0]['cls'], fev[0]['strong']), ('impact', True))
+        # +35 ms 节拍：强打击（限 ±25 ms）不得吸附
+        plan = rs.build_plan(fev, fdur, self.lib_at(), seed=1, beats=[1.035])
+        self.assertEqual(plan['events'][0]['align_error_ms'], 0.0)
+        self.assertTrue(plan['events'][0]['strong'])
+        print('REAL_SFX_SAMPLES p1_7_filmir_strong: end_cut_s=6.25 flat_strong=True')
+
+    def test_p1_8_negative_timestamps_and_empty_flat(self):
+        """空扁平时间线抛 events.empty；负时间戳在解析入口与 _place 均 fail-closed。"""
+        p = self.root / 'neg_empty.json'
+        for empty in ({}, {'impacts': [], 'cuts': []}, {'duration': 5.0}):
+            p.write_text(json.dumps(empty), encoding='utf-8')
+            self._expect('events.empty', rs.read_timeline, p)
+        base_ir = {'irVersion': '1.0', 'seed': 1, 'output': {'fps': '24/1', 'frames': 120},
+                   'shots': [{'id': 'a', 'in': 0, 'out': 120}]}
+        bad_tls = [
+            {'impacts': [{'t': -0.5}]},
+            dict(base_ir, events=[{'id': 'a', 'at': -1}]),
+            dict(base_ir, events=[{'id': 'a', 'at': 'cut(0) - 5'}]),
+            dict(base_ir, events=[{'id': 'a', 'at': 0, 'sub': -0.5}]),
+            dict(base_ir, events=[{'id': 'a', 'at': 10}, {'id': 'b', 'at': 'event(a) - 20'}]),
+        ]
+        for tl in bad_tls:
+            p.write_text(json.dumps(tl), encoding='utf-8')
+            self._expect('timeline.invalid', rs.read_timeline, p)
+        self._expect('timeline.invalid', rs.build_plan, [{'t': -0.1, 'cls': 'impact', 'strong': True, 'name': 'x'}], 5.0, self.lib_at())
+        G = rs.render.__globals__
+        self._expect('timeline.invalid', G['_place'], np.zeros((4800, 2)), np.ones((1000, 2)) * 0.5, -0.01, 0.0, 0)
+        print(f'REAL_SFX_SAMPLES p1_8_neg_empty: empty=3 negative={len(bad_tls) + 2}')
 
     def _expect(self, code, fn, *a, **kw):
         with self.assertRaises(rs.SfxError) as cm:

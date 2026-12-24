@@ -87,17 +87,32 @@ def baseline_stem(plan, events):
     return stem
 
 
+ONSET_FLOOR = 1e-5  # 低于 16-bit PCM 1 LSB（≈3e-5）视为静音/无有效起音，fail-closed
+
+
 def onset_errors(build_stem, plan):
     """每条 cue 单独成一条干声（重叠的邻 cue 会干扰检测）：从落点前 5 ms 起找第一次超过峰值 -40 dB 的采样，减去事件时间 → ms。"""
     out = []
     for c in plan['events']:
+        if c['t_plan'] < 0 or c['t_event'] < 0:
+            out.append((None, False, False))
+            continue
         stem = build_stem(dict(plan, events=[c]))
         a = max(0, int((c['t_plan'] - 0.005) * SR))
-        seg = np.abs(stem[a:int((c['t_plan'] + 0.04) * SR)]).max(1)
-        k = int(np.argmax(seg > seg.max() * 10 ** (-40 / 20))) if seg.max() > 0 else 0
+        b = min(len(stem), int((c['t_plan'] + 0.04) * SR))
+        if b <= a:
+            out.append((None, False, False))
+            continue
+        seg = np.abs(stem[a:b]).max(1)
+        peak = float(seg.max()) if seg.size else 0.0
+        if not np.isfinite(peak) or peak <= ONSET_FLOOR:
+            out.append((None, False, False))
+            continue
+        k = int(np.argmax(seg > peak * 10 ** (-40 / 20)))
         err = ((a + k) / SR - c['t_event']) * 1000.0
         lim = 25.0 if c['strong'] else (40.0 if err >= 0 else 60.0)      # 常规 +40 / -60 ms，强打击 < 25 ms
-        out.append((round(err, 2), abs(err) < lim, c['strong'] and abs(err) < lim))
+        ok = abs(err) < lim
+        out.append((round(err, 2), ok, bool(c['strong']) and ok))
     return out
 
 

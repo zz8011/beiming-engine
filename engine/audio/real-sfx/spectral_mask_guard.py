@@ -9,7 +9,9 @@
 - 同输入比特级可复现：48 kHz / 16 bit PCM 固定；解码走 ffmpeg（+bitexact）；plan 用规范化 JSON（键排序、无空白、无机器路径）。
 - 输出先写进输出目录下的暂存目录，全部量测过关后再换入；任何一步失败都清掉暂存，不留半成品。
 """
+import errno
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -20,13 +22,12 @@ import numpy as np
 import soundfile as sf
 
 from .errors import SfxError
-from .cue_matcher import SR
+from .cue_matcher import SR, TOL_EARLY_MS, TOL_LATE_MS, TOL_STRONG_MS
 
 VOICE_BAND = (300.0, 3500.0)
 MASK_MIN_SNR_DB = 6.0
 TARGET_LUFS, LOUDNESS_TOL_LU, MAX_DBTP = -14.0, 1.0, -1.0
-# 逐级加深；-120 dB 等于把带内静掉：真人轻声、尾音极软的个别窗口到 -60 dB 仍可能不够
-# 逐级加深；-120 dB 等于把带内静掉：真人轻声、尾音极软的个别窗口到 -60 dB 仍可能不够
+# 逐级加深；-120 dB 等于把带内静掉：轻声、尾音极软的窗口到 -60 dB 仍可能不够
 DUCK_STEPS_DB = (0.0, -12.0, -18.0, -24.0, -30.0, -40.0, -48.0, -60.0, -120.0)
 LIMIT_CEILING_DB = -2.0
 WIN_S, RAMP_S, PRE_S, POST_S = 0.05, 0.02, 0.03, 0.10
@@ -103,45 +104,82 @@ def duck_envelope(n, spans, gain_db):
         seg = np.full(s1 - s0, g)
         k_in = min(ramp, a - s0, len(seg) // 2)             # 过渡最多铺到 a 为止：活跃区里不留没压够的采样
         k_out = min(ramp, s1 - b, len(seg) // 2)
-        seg[:k_in] = 1.0 - (1.0 - g) * shape[:k_in]          # 过渡最多铺到 a 为止：活跃区里不留下没压够的采样
+        seg[:k_in] = 1.0 - (1.0 - g) * shape[:k_in]
         seg[len(seg) - k_out:] = 1.0 - (1.0 - g) * shape[::-1][:k_out]
         env[s0:s1] = np.minimum(env[s0:s1], seg)
     return env
 
 
-def _band_power(x):
-    """逐声道算带内功率、取最响的声道：反相立体声 [s, -s] 先混成单声道会抵消成 0，会绕过闪避与掩蔽检测。"""
-    m = _band_mask(len(x), *VOICE_BAND)
-    win = np.hanning(len(x))
-    return max(float((np.abs(np.fft.rfft(x[:, c] * win)) ** 2 * m).sum()) for c in range(x.shape[1]))
+def _band_power(x, pad_to=None):
+    """逐声道算带内功率、取最响的声道：反相立体声 [s, -s] 先混成单声道会抵消成 0，会绕过闪避与掩蔽检测。
+
+    短于目标窗长时先加窗再零填充至 pad_to，避免短促窗口频率分辨率崩塌并防止借用窗外采样。
+    """
+    n = len(x)
+    if n == 0:
+        return 0.0
+    fft_n = max(n, pad_to or 0)
+    win = np.hanning(n) if n > 2 else np.ones(n)
+    m = _band_mask(fft_n, *VOICE_BAND)
+    return max(float((np.abs(np.fft.rfft(x[:, c] * win, n=fft_n)) ** 2 * m).sum()) for c in range(x.shape[1]))
+
+
+def _span_windows(a, b, w):
+    """把活跃区间 [a, b) 切为检查窗；短于 w 的区间与尾部残余片段都独立纳入检测，绝不静默跳过。"""
+    if b <= a:
+        return []
+    if b - a < w:
+        return [(a, b)]
+    windows = [(s, s + w) for s in range(a, b - w + 1, w)]
+    rem = (b - a) % w
+    if rem:
+        windows.append((b - rem, b))
+    return windows
 
 
 def mask_conflicts(voice, sfx, spans, win_s=WIN_S, min_snr_db=MASK_MIN_SNR_DB):
-    """旁白活跃区里，SFX 带内功率高过旁白带内功率 - min_snr_db 的 50 ms 窗口数 → (冲突数, 检查的窗口数)。"""
-    w = int(SR * win_s)
+    """旁白活跃区里，SFX 带内功率高过旁白带内功率 - min_snr_db 的 50 ms（含短窗/尾窗）窗口数 → (冲突数, 检查的窗口数)。"""
+    w = max(1, int(SR * win_s))
+    thr = 10 ** (min_snr_db / 10.0)
     conflicts, checked = 0, 0
     for a, b in spans:
-        # 从区间起点切窗，不向左取整（取整会把活跃起点之前的气口算进来）；末尾不足一窗的贴着区间终点再看一窗
-        starts = list(range(a, b - w + 1, w)) + ([b - w] if (b - a) % w and b - w > a else [])
-        for s in starts:
+        a, b = max(0, int(a)), min(len(voice), len(sfx), int(b))
+        for s, e in _span_windows(a, b, w):
             checked += 1
-            v, f = _band_power(voice[s:s + w]), _band_power(sfx[s:s + w])
-            if f > v / 10 ** (min_snr_db / 10.0):
+            v, f = _band_power(voice[s:e], pad_to=w), _band_power(sfx[s:e], pad_to=w)
+            if f > v / thr:
                 conflicts += 1
     return conflicts, checked
 
 
-def choose_duck(sfx, voice, spans, steps=DUCK_STEPS_DB):
-    """不下手 → 逐级加深到带内静音，取第一个 0 冲突的深度 → (闪避 dB, 冲突数, 检查窗口数)。没有旁白就不闪避。"""
+def _apply_duck(inside, outside, env, fullband=False):
+    return (outside + inside) * env if fullband else outside + inside * env
+
+
+def _select_duck(sfx, voice, spans, steps=DUCK_STEPS_DB):
+    """先测带阻后的完整输出 SFX（outside + inside * env）；若过渡带泄漏仍掩蔽旁白，再退回整段宽带闪避。"""
     if not spans:
-        return 0.0, 0, 0
-    inside, _ = split_voice_band(sfx)
+        return 0.0, 0, 0, False
+    if not steps:
+        return 0.0, len(spans), 0, False
+    inside, outside = split_voice_band(sfx)
+    n = len(sfx)
     conflicts, checked = len(spans), 0
-    for db in steps:
-        conflicts, checked = mask_conflicts(voice, inside * duck_envelope(len(sfx), spans, db)[:, None], spans)
-        if conflicts == 0:
-            return db, 0, checked
-    return steps[-1], conflicts, checked
+    for fullband in (False, True):
+        for db in steps:
+            if fullband and db == 0.0:
+                continue
+            env = duck_envelope(n, spans, db)[:, None]
+            ducked = _apply_duck(inside, outside, env, fullband=fullband)
+            conflicts, checked = mask_conflicts(voice, ducked, spans)
+            if conflicts == 0:
+                return db, 0, checked, fullband
+    return steps[-1], conflicts, checked, True
+
+
+def choose_duck(sfx, voice, spans, steps=DUCK_STEPS_DB):
+    """不下手 → 逐级加深到 0 冲突，返回 (闪避 dB, 冲突数, 检查窗口数)；没有旁白就不闪避。"""
+    return _select_duck(sfx, voice, spans, steps)[:3]
 
 
 def _write_wav(path, x):
@@ -184,41 +222,64 @@ def gate(m):
     return {'lufs': lufs, 'dbtp': tp}
 
 
-def _place(stem, clip, t_plan, gain_db, i):
-    onset = int(np.argmax(np.abs(clip).max(1) > np.abs(clip).max() * 10 ** (-40 / 20)))
-    if not np.abs(clip).max() > 0 or onset > len(clip) // 2:
+def _place(stem, clip, t_plan, gain_db, i, t_event=None):
+    if not math.isfinite(t_plan) or t_plan < 0:
+        raise SfxError('timeline.invalid', f'cue {i} 落点时间为负数或非法：{t_plan!r}')
+    if t_event is not None and (not math.isfinite(t_event) or t_event < 0):
+        raise SfxError('timeline.invalid', f'cue {i} 事件时间为负数或非法：{t_event!r}')
+    peak = float(np.abs(clip).max()) if len(clip) else 0.0
+    onset = int(np.argmax(np.abs(clip).max(1) > peak * 10 ** (-40 / 20))) if peak > 0 else 0
+    if not peak > 0 or onset > len(clip) // 2:
         raise SfxError('clip.silent', f'cue {i} 没有可对齐的起音')
-    start = max(0, onset - int(SR * 0.002))
-    a, clip = int(round(t_plan * SR)), clip[start:]
-    if a >= len(stem):
+    t_onset_idx = int(round(t_plan * SR))
+    if t_onset_idx >= len(stem):
         raise SfxError('cue.overshoot', f'cue {i} 落在时间线结束之后（{t_plan:.3f}s）')
-    clip = clip[:len(stem) - a]                       # 贴着结尾的 cue 截到时间线长度
-    stem[a:a + len(clip)] += clip * 10 ** (gain_db / 20.0)
-    return (a / SR - t_plan) * 1000.0
+    # 留最多 2 ms 前导静音在 t_plan 之前，使真实起音对齐 t_plan 而不是被前导推迟
+    start = max(0, onset - int(SR * 0.002))
+    preroll = onset - start
+    a = t_onset_idx - preroll
+    if a < 0:
+        start += -a
+        a = 0
+    placed = clip[start:][:len(stem) - a]
+    stem[a:a + len(placed)] += placed * 10 ** (gain_db / 20.0)
+    ref = t_plan if t_event is None else t_event
+    actual_onset_idx = a + (onset - start)
+    return (actual_onset_idx / SR - ref) * 1000.0
 
 
 def render_stem(plan, lib):
     """按 plan 把真实录音叠到一条 48 kHz 立体声 SFX 干声上；返回 (stem, 每条 cue 的落点误差 ms)。"""
     stem, errs = np.zeros((int(round(plan['duration_s'] * SR)), 2)), []
     for i, c in enumerate(plan['events']):
-        errs.append(_place(stem, decode(lib.resolve_by_id(c['item_id']))[:int(c['take_s'] * SR)], c['t_plan'], c['gain_db'], i))
+        errs.append(_place(stem, decode(lib.resolve_by_id(c['item_id']))[:int(c['take_s'] * SR)],
+                           c['t_plan'], c['gain_db'], i, t_event=c.get('t_event')))
     return stem, errs
 
 
 def mix(plan, stem, voice=None, duck_steps=DUCK_STEPS_DB):
-    """干声 + 旁白 → (成片前的混音, 报告)；闪避做不到 0 冲突即报错。"""
+    """干声 + 旁白 → (成片前的混音, 报告)；完整输出 SFX 必须 0 掩蔽冲突，否则 fail-closed。"""
     spans = voice_active(voice) if voice is not None and len(voice) else []
     n = max(len(stem), 1 if voice is None else len(voice), 2)
     stem = np.vstack([stem, np.zeros((n - len(stem), 2))])
-    duck_db, conflicts, checked = choose_duck(stem, voice, spans, duck_steps)
+    duck_db, conflicts, checked, fullband = _select_duck(stem, voice, spans, duck_steps)
     if conflicts:
+        mode = '宽带' if fullband else '带内'
         raise SfxError('mask.conflict', f'旁白活跃区有 {conflicts}/{checked} 个 {WIN_S * 1000:.0f} ms 窗被 SFX 掩蔽'
-                                        f'（已压到 {duck_steps[-1]:g} dB，要求带内信噪比 ≥ {MASK_MIN_SNR_DB:g} dB）')
+                                        f'（{mode}已压到 {duck_steps[-1] if duck_steps else 0.0:g} dB，要求带内信噪比 ≥ {MASK_MIN_SNR_DB:g} dB）')
     inside, outside = split_voice_band(stem)
-    out = outside + inside * duck_envelope(n, spans, duck_db)[:, None]
+    env = duck_envelope(n, spans, duck_db)[:, None]
+    ducked_sfx = _apply_duck(inside, outside, env, fullband=fullband)
+    if spans:
+        # 对实际混入的完整 SFX 复核一遍，杜绝过渡带泄漏导致的假通过
+        final_conflicts, checked = mask_conflicts(voice, ducked_sfx, spans)
+        if final_conflicts:
+            raise SfxError('mask.conflict', f'完整 SFX 复核仍有 {final_conflicts}/{checked} 个窗掩蔽旁白')
+    out = ducked_sfx.copy()
     if voice is not None:
         out[:len(voice)] += voice
-    return _finite(out, '混音'), {'duck_db': duck_db, 'mask_conflicts': conflicts, 'voice_windows': checked, 'voice_spans': len(spans)}
+    return _finite(out, '混音'), {'duck_db': duck_db, 'duck_mode': 'fullband' if fullband else 'band',
+                                  'mask_conflicts': 0, 'voice_windows': checked, 'voice_spans': len(spans)}
 
 
 def limit(x, ceiling_db=LIMIT_CEILING_DB, win_s=0.02):
@@ -266,8 +327,25 @@ def master(stage, mix_x, plan_bytes):
     return dict(stats, gain_db=round(gain_db, 4), limit_ceiling_db=round(ceiling_db, 2), encoded=encoded, plan_sha256=json.loads(plan_bytes)['sha256'])
 
 
+def _assert_safe_entry(path, root_resolved):
+    if path.is_symlink():
+        raise SfxError('path.escape', f'目标路径是符号链接：{path}')
+    if not path.resolve().is_relative_to(root_resolved):
+        raise SfxError('path.escape', f'目标路径越出输出目录：{path}')
+
+
 def _write_bytes(path, payload):
-    with open(path, 'wb') as f:
+    p = Path(path)
+    if p.is_symlink():
+        raise SfxError('path.escape', f'目标文件是符号链接：{p}')
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0)
+    try:
+        fd = os.open(str(p), flags, 0o644)
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise SfxError('path.escape', f'目标文件是符号链接：{p}') from None
+        raise
+    with os.fdopen(fd, 'wb') as f:
         f.write(payload)
 
 
@@ -276,19 +354,25 @@ def _stage_dir(out, overwrite):
         raise SfxError('path.escape', f'输出目录是符号链接：{out}')
     try:
         out.mkdir(parents=True, exist_ok=True)
-        names = sorted(p.name for p in out.iterdir())
+        out_resolved = out.resolve()
+        names = sorted(p.name for p in out_resolved.iterdir())
     except OSError as e:
         raise SfxError('env.not_writable', f'输出目录不可用：{out}（{e}）') from None
+    for n in names:
+        p = out_resolved / n
+        if p.is_symlink() and (n in PRODUCTS or n.startswith((STAGE_PREFIX, BACKUP_PREFIX))):
+            raise SfxError('path.escape', f'输出位置 {p} 是符号链接：拒绝写入')
     stale = [n for n in names if n in PRODUCTS or n.startswith(STAGE_PREFIX)]
     if stale and not overwrite:
         raise SfxError('residual.output_dir', f'输出目录里有上次的产物 {stale}：换个目录，或加 --overwrite')
     for n in names:
         if n.startswith((STAGE_PREFIX, BACKUP_PREFIX)):
             raise SfxError('residual.stage', f'输出目录里有上次中断留下的暂存或备份目录 {n}：先人工核对并清掉')
-        if overwrite and n in PRODUCTS and not (out / n).is_file():
-            raise SfxError('path.escape', f'输出位置 {out / n} 不是普通文件（是目录或符号链接）：换目录，或先人工处理')
+        if overwrite and n in PRODUCTS and not (out_resolved / n).is_file():
+            raise SfxError('path.escape', f'输出位置 {out_resolved / n} 不是普通文件（是目录或符号链接）：换目录，或先人工处理')
     try:
-        stage = out / f'{STAGE_PREFIX}{os.getpid()}'
+        stage = out_resolved / f'{STAGE_PREFIX}{os.getpid()}'
+        _assert_safe_entry(stage, out_resolved)
         stage.mkdir()
     except OSError as e:
         raise SfxError('env.not_writable', f'建不了暂存目录：{e}') from None
@@ -305,9 +389,12 @@ def render(lib, plan, out_dir, voice_path=None, overwrite=False, duck_steps=DUCK
             raise SfxError('events.empty', 'plan 里 0 条 cue：没有可渲染的事件')
         stem, errs = render_stem(plan, lib)
         for c, err in zip(plan['events'], errs):
-            lim = 25.0 if c['strong'] else 60.0
-            if abs(err) >= lim:
-                raise SfxError('align.out_of_tolerance', f'cue {c["event"]} 落点差 {err:.1f} ms，超过 {lim:g} ms')
+            if c['strong']:
+                bad, lim_desc = abs(err) >= TOL_STRONG_MS, f'±{TOL_STRONG_MS:g} ms'
+            else:
+                bad, lim_desc = (err > TOL_LATE_MS or err < -TOL_EARLY_MS), f'-{TOL_EARLY_MS:g}..+{TOL_LATE_MS:g} ms'
+            if bad:
+                raise SfxError('align.out_of_tolerance', f'cue {c["event"]} 落点差 {err:.1f} ms，超过 {lim_desc}')
         voice = _finite(decode(voice_path), str(voice_path)) if voice_path else None
         mix_x, rep = mix(plan, stem, voice, duck_steps)
         rep.update(master(stage, mix_x, plan_bytes))
@@ -323,25 +410,41 @@ def render(lib, plan, out_dir, voice_path=None, overwrite=False, duck_steps=DUCK
 
 def _publish(stage, out):
     """暂存 → 输出目录。先把旧产物挪进备份目录，换入失败就挪回去；回滚也失败则保留备份并报错。"""
-    backup = out / f'{BACKUP_PREFIX}{os.getpid()}'
+    if out.is_symlink():
+        raise SfxError('path.escape', f'输出目录是符号链接：{out}')
+    out_resolved = out.resolve()
+    _assert_safe_entry(stage, out_resolved)
+    backup = out_resolved / f'{BACKUP_PREFIX}{os.getpid()}'
+    _assert_safe_entry(backup, out_resolved)
+    for n in PRODUCTS:
+        _assert_safe_entry(stage / n, out_resolved)
+        _assert_safe_entry(out_resolved / n, out_resolved)
+        _assert_safe_entry(backup / n, out_resolved)
+        if (out_resolved / n).exists() and not (out_resolved / n).is_file():
+            raise SfxError('path.escape', f'输出位置 {out_resolved / n} 不是普通文件')
     moved, published = [], []
     try:
-        if any((out / n).exists() for n in PRODUCTS):
+        if any((out_resolved / n).exists() for n in PRODUCTS):
             backup.mkdir()
         for n in PRODUCTS:
-            if (out / n).exists():
-                os.replace(out / n, backup / n)
+            target = out_resolved / n
+            _assert_safe_entry(target, out_resolved)
+            if target.exists():
+                os.replace(target, backup / n)
                 moved.append(n)
         for n in PRODUCTS:
-            os.replace(stage / n, out / n)
+            target = out_resolved / n
+            _assert_safe_entry(target, out_resolved)
+            _assert_safe_entry(stage / n, out_resolved)
+            os.replace(stage / n, target)
             published.append(n)
     except OSError as e:
         problem = f'发布失败（{e}）'
         try:
             for n in published:
-                os.unlink(out / n)
+                os.unlink(out_resolved / n)
             for n in moved:
-                os.replace(backup / n, out / n)
+                os.replace(backup / n, out_resolved / n)
         except OSError as re:
             raise SfxError('publish.rollback_failed',
                            f'{problem}，回滚也失败（{re}）：旧产物保留在 {backup}，没有删除，请人工恢复') from None

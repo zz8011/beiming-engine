@@ -58,8 +58,32 @@ def _from_json(path):
     return rows
 
 
+def _parse_roots(raw):
+    """解析单个或 os.pathsep 分隔的根目录串；任何空段或纯空白一律 fail-closed，绝不回落 cwd。"""
+    text = str(raw)
+    if not text.strip():
+        raise SfxError('root.missing', '音效库根目录为空：禁止回落当前工作目录')
+    parts = text.split(os.pathsep)
+    if any(not p.strip() for p in parts):
+        raise SfxError('root.missing', f'音效库根目录配置含空路径段：{raw!r}')
+    return [Path(p.strip()).resolve() for p in parts]
+
+
+def _resolve_under(root, rel, item_id, parts):
+    cur = root
+    for p in parts:
+        cur = cur / p
+        if cur.is_symlink():
+            raise SfxError('path.escape', f'条目 {item_id!r} 经符号链接离开音效库：{rel!r}')
+    if not Path(os.path.realpath(cur)).is_relative_to(root):
+        raise SfxError('path.escape', f'条目 {item_id!r} 解析后越出音效库：{rel!r}')
+    if not cur.is_file():
+        raise SfxError('clip.missing', f'条目 {item_id!r} 没有真实录音文件（只有参考信息）：{rel!r}')
+    return cur
+
+
 class SfxLibrary:
-    """15,784 真实录音声效库的只读视图；`items` 的键即 COLUMNS。"""
+    """真实录音声效库的只读视图；`items` 的键即 COLUMNS。"""
 
     def __init__(self, index_path=None, root=None):
         index_path = index_path or os.environ.get('BEIMING_SFX_INDEX')
@@ -83,21 +107,29 @@ class SfxLibrary:
         if not self.items:
             raise SfxError('index.empty', f'音效索引里 0 条可用录音（{self.rejected_license} 条因许可被拒）：{index_path}')
         self.by_id = {it['id']: it for it in self.items}
-        root = root or os.environ.get('BEIMING_SFX_ROOT')
-        # 显式根目录优先；否则用索引条目自带的 root_path（多库索引可各不相同）
-        self.root = Path(str(root).split(os.pathsep)[0]).resolve() if root else None    # 与 sfx_library 同名变量兼容：多路径取第一个
+        # 显式参数优先；若环境变量已设置（即便为空串或含空段）必须严格校验，禁止回落 cwd
+        if root is not None:
+            explicit_roots = _parse_roots(root)
+        elif 'BEIMING_SFX_ROOT' in os.environ:
+            explicit_roots = _parse_roots(os.environ['BEIMING_SFX_ROOT'])
+        else:
+            explicit_roots = []
         self._item_roots = {}
-        for it in self.items:
-            rp = str(it.get('root_path') or '').strip()
-            if not self.root and rp:
-                self._item_roots[it['id']] = Path(rp).resolve()
-        if not self.root:
-            own = {r for r in self._item_roots.values()}
-            if len(own) != 1 or not self._item_roots:
-                raise SfxError('root.missing', '索引条目没有共同的 root_path：传 --sfx-root 或设 BEIMING_SFX_ROOT')
-            self.root = next(iter(own))
-            self._item_roots = {}
-        for r in ({self.root} | set(self._item_roots.values())):
+        if explicit_roots:
+            self.roots = explicit_roots
+            self.root = explicit_roots[0]
+        else:
+            for it in self.items:
+                rp = str(it.get('root_path') or '').strip()
+                if rp:
+                    self._item_roots[it['id']] = Path(rp).resolve()
+            missing_root = [it['id'] for it in self.items if it['id'] not in self._item_roots]
+            if not self._item_roots or missing_root:
+                raise SfxError('root.missing', '索引条目缺少合法的 root_path：传 --sfx-root 或设 BEIMING_SFX_ROOT')
+            own = sorted({r for r in self._item_roots.values()})
+            self.roots = own
+            self.root = own[0] if len(own) == 1 else None
+        for r in self.roots:
             if not r.is_dir():
                 raise SfxError('root.missing', f'音效库根目录不存在：{r}')
 
@@ -113,19 +145,22 @@ class SfxLibrary:
         if (not isinstance(rel, str) or not rel or rel.startswith(('/', '\\')) or PureWindowsPath(rel).drive
                 or any(p in ('', '.', '..') for p in parts)):
             raise SfxError('path.escape', f'条目 {item.get("id")!r} 的 rel_path 不合法：{rel!r}')
-        root = self.root if self.root else self._item_roots.get(item.get('id'))
-        if root is None:
-            raise SfxError('root.missing', f'条目 {item.get("id")!r} 没有 root_path，也没有给 --sfx-root')
-        cur = root
-        for p in parts:
-            cur = cur / p
-            if cur.is_symlink():
-                raise SfxError('path.escape', f'条目 {item.get("id")!r} 经符号链接离开音效库：{rel!r}')
-        if not Path(os.path.realpath(cur)).is_relative_to(root):
-            raise SfxError('path.escape', f'条目 {item.get("id")!r} 解析后越出音效库：{rel!r}')
-        if not cur.is_file():
-            raise SfxError('clip.missing', f'条目 {item.get("id")!r} 没有真实录音文件（只有参考信息）：{rel!r}')
-        return cur
+        item_id = item.get('id')
+        if self._item_roots:
+            own_root = self._item_roots.get(item_id)
+            if own_root is None:
+                raise SfxError('root.missing', f'条目 {item_id!r} 没有 root_path，也没有给 --sfx-root')
+            return _resolve_under(own_root, rel, item_id, parts)
+        last_missing = None
+        for r in self.roots:
+            try:
+                return _resolve_under(r, rel, item_id, parts)
+            except SfxError as exc:
+                if exc.code == 'clip.missing':
+                    last_missing = exc
+                    continue
+                raise
+        raise last_missing or SfxError('clip.missing', f'条目 {item_id!r} 没有真实录音文件（只有参考信息）：{rel!r}')
 
     def search(self, keywords, dur_window, preferred_dur, skip_ids=(), pool=64):
         """按关键词命中数、与期望时长的差、idx 排序，取前 pool 条；时长未知的条目不参与（不猜）。"""

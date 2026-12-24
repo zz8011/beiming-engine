@@ -9,6 +9,7 @@
 """
 import hashlib
 import json
+import math
 import random
 import re
 from pathlib import Path
@@ -94,7 +95,7 @@ def _otio_events(tl):
     tracks = tracks.get('children', []) if isinstance(tracks, dict) else tracks
 
     def add(t, cls, name, d=None):
-        if t is None or t < 0:
+        if t is None or not math.isfinite(t) or t < 0:
             raise SfxError('timeline.invalid', f'OTIO 事件没有合法时间：{name!r} ({t!r})')
         events.append({'t': t, 'cls': cls, 'name': str(name or ''), 'dur': d})
         nonlocal duration
@@ -136,9 +137,12 @@ def _filmir_events(tl):
     shots, resolved, events = tl['shots'], {}, []
 
     def shot_time(n):
-        if not isinstance(n, int) or isinstance(n, bool) or not 0 <= n < len(shots):
+        if not isinstance(n, int) or isinstance(n, bool) or not 0 <= n <= len(shots):
             raise SfxError('timeline.invalid', f'FilmIR 事件引用了不存在的镜头 cut({n})')
-        return shots[n]['in'] / fps
+        if not shots:
+            raise SfxError('timeline.invalid', 'FilmIR shots 为空')
+        # cut(len(shots)) 对应全片末尾开区间终点（shots[-1]['out']），与 FilmIR eventNode 契约一致
+        return (shots[-1]['out'] if n == len(shots) else shots[n]['in']) / fps
 
     evs = tl.get('events') or []
     if not isinstance(evs, list):
@@ -172,12 +176,14 @@ def _filmir_events(tl):
             raise SfxError('timeline.invalid', f'FilmIR 事件依赖成环或引用了不存在的事件：{[e.get("id") for e in todo]!r}')
     for e in evs:
         t = resolved[e.get('id')]
+        if not math.isfinite(t) or t < 0:
+            raise SfxError('timeline.invalid', f'FilmIR 事件时间为负数或非法：{e.get("id")!r} ({t!r})')
         sfx = (e.get('audio') or {}).get('sfx') or ''
         events.append({'t': t, 'cls': _class(sfx, _class(e.get('id'), 'cut')), 'name': sfx or str(e.get('id', '')), 'dur': None})
     if not events:
         events = [{'t': sh['in'] / fps, 'cls': 'cut', 'name': str(sh.get('id', '')), 'dur': None} for sh in shots[1:]]
     frames = _num((tl.get('output') or {}).get('frames'))
-    return events, (frames / fps if frames else max(sh['out'] for sh in shots) / fps)
+    return events, (frames / fps if frames else (max(sh['out'] for sh in shots) / fps if shots else 0.0))
 
 
 def _flat_events(tl):
@@ -190,11 +196,15 @@ def _flat_events(tl):
             if not isinstance(e, dict):
                 raise SfxError('timeline.invalid', f'{key} 里的条目不是对象')
             t = _time(e)
-            if t is None or t < 0:
+            if t is None or not math.isfinite(t) or t < 0:
                 raise SfxError('timeline.invalid', f'{key} 里的事件没有合法时间：{e!r}')
             name = e.get('name', e.get('id', key))
-            events.append({'t': t, 'cls': _class(name, cls), 'name': str(name), 'dur': _dur(e), 'strong': cls == 'impact' or bool(e.get('impact'))})
+            resolved_cls = _class(name, cls)
+            events.append({'t': t, 'cls': resolved_cls, 'name': str(name), 'dur': _dur(e),
+                           'strong': resolved_cls == 'impact' or bool(e.get('impact'))})
             duration = max(duration, t + (_dur(e) or 0.0))
+    if not events:
+        raise SfxError('events.empty', '时间线里 0 个事件')
     if not _num(tl.get('duration') or tl.get('duration_s')):
         duration += max(DUR_WINDOW[e['cls']][1] for e in events)   # 没写总长：末条 cue 的最长时长要放得下
     return events, duration
@@ -212,6 +222,9 @@ def read_timeline(path):
     events, duration = reader(tl)
     if not events:
         raise SfxError('events.empty', f'时间线里 0 个事件：{path}')
+    for e in events:
+        if not math.isfinite(e['t']) or e['t'] < 0:
+            raise SfxError('timeline.invalid', f'时间线事件时间为负数或非法：{e!r}')
     events.sort(key=lambda e: e['t'])             # 固定按时间排序：同类数组的书写顺序不影响 plan
     for e in events:
         e.setdefault('strong', e['cls'] == 'impact')
@@ -260,6 +273,8 @@ def build_plan(events, duration, lib, seed=0, beats=(), downbeats=(), cooldown_s
         return any(abs(t - c['t_plan']) < cooldown_s for c in cues if c['item_id'] == uid)
 
     for i, e in enumerate(events):
+        if not math.isfinite(e['t']) or e['t'] < 0:
+            raise SfxError('timeline.invalid', f'事件 {i} 时间为负数或非法：{e["t"]!r}')
         cls = e['cls']
         pref = e.get('dur') or {'impact': 0.6, 'cut': 0.8, 'ui': 0.3, 'ambience': duration}[cls]
         skip = [c['item_id'] for c in cues if abs(e['t'] - c['t_plan']) < cooldown_s]
@@ -268,14 +283,16 @@ def build_plan(events, duration, lib, seed=0, beats=(), downbeats=(), cooldown_s
             raise SfxError('cue.no_match', f'事件 {i}（{cls} @ {e["t"]:.3f}s，{e.get("name", "")!r}）在索引里没有可用的真实录音'
                                             f'（0 条命中或都在冷却窗内）')
         t_plan, err_ms = _snap(e['t'], e['strong'], beats, downbeats)
-        # 全库索引常大于本地缓存：按相关度顺序跳过没落盘（或路径不合法）的条目，接着用下一条真实录音
+        # 仅跳过未落盘条目（clip.missing）；路径越界与符号链接逃逸必须立即 fail-closed 上抛
         on_disk, skipped = [], []
         for cand in hits:
             try:
                 lib.resolve(cand)
-            except SfxError:
-                skipped.append(cand['id'])
-                continue
+            except SfxError as exc:
+                if exc.code == 'clip.missing':
+                    skipped.append(cand['id'])
+                    continue
+                raise
             on_disk.append(cand)
         if not on_disk:
             raise SfxError('clip.missing', f'事件 {i}（{cls} @ {e["t"]:.3f}s）的 {len(hits)} 条候选在当前音效库根目录下都没有真实录音文件'
