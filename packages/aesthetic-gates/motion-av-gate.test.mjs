@@ -657,6 +657,91 @@ test('R2: P1-8 10/10 门禁反事实变异击杀自检', () => {
   ok();
 });
 
+// ---------- PR #345 C3-P2-1 / C3-P2-2 契约边界回归 ----------
+test('C3-P2-1: compareTracks 数组重复帧号（target/before/after、字符串归一化、同值重复）Fail-Closed', () => {
+  const validTrack = [{ frame: 0, value: 0 }, { frame: 1, value: 0 }];
+  for (const field of ['target', 'before', 'after']) {
+    const dup = [{ frame: 0, value: 0 }, { frame: 1, value: 0 }, { frame: 1, value: 5 }];
+    const input = { target: validTrack, before: validTrack, after: validTrack, [field]: dup };
+    const r = compareTracks(input);
+    assert.equal(r.status, 'FAIL', `${field} duplicate frame must fail`);
+    assert.equal(r.error_code, MOTION_AV_GATE_EXIT_CODES.E_DUPLICATE_FRAME_INDEX, `${field} error_code`);
+    assert.equal(r.track_regression_detected, true, `${field} track_regression_detected`);
+  }
+  const strNumDup = compareTracks({
+    target: [{ frame: '1', value: 0 }, { frame: 1, value: 5 }],
+    before: [{ frame: 1, value: 0 }],
+    after: [{ frame: 1, value: 0 }],
+  });
+  assert.equal(strNumDup.status, 'FAIL');
+  assert.equal(strNumDup.error_code, MOTION_AV_GATE_EXIT_CODES.E_DUPLICATE_FRAME_INDEX);
+  const sameValDup = compareTracks({
+    target: validTrack,
+    before: validTrack,
+    after: [{ frame: 0, value: 0 }, { frame: 1, value: 0 }, { frame: 1, value: 0 }],
+  });
+  assert.equal(sameValDup.status, 'FAIL');
+  assert.equal(sameValDup.error_code, MOTION_AV_GATE_EXIT_CODES.E_DUPLICATE_FRAME_INDEX);
+  const dupBeforeBadVal = compareTracks({
+    target: validTrack,
+    before: validTrack,
+    after: [{ frame: 1, value: 0 }, { frame: 1, value: 'bad' }],
+  });
+  assert.equal(dupBeforeBadVal.status, 'FAIL');
+  assert.equal(dupBeforeBadVal.error_code, MOTION_AV_GATE_EXIT_CODES.E_DUPLICATE_FRAME_INDEX);
+  const badValBeforeDup = compareTracks({
+    target: validTrack,
+    before: validTrack,
+    after: [{ frame: 1, value: 'bad' }, { frame: 1, value: 0 }],
+  });
+  assert.equal(badValBeforeDup.status, 'FAIL');
+  assert.equal(badValBeforeDup.error_code, MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT);
+  const uniqueArr = compareTracks({
+    target: validTrack,
+    before: [{ frame: 0, value: 1 }, { frame: 1, value: 2 }],
+    after: validTrack,
+  });
+  assert.equal(uniqueArr.status, 'PASS');
+  assert.equal(uniqueArr.track_regression_detected, false);
+  const cliDup = cli('motion-av-gate.mjs', ['compare-tracks', '-'], JSON.stringify({
+    target: [{ frame: 1, value: 0 }, { frame: 1, value: 5 }],
+    before: [{ frame: 1, value: 0 }],
+    after: [{ frame: 1, value: 0 }],
+  }));
+  assert.equal(cliDup.status, 1);
+  assert.equal(JSON.parse(cliDup.stdout).error_code, MOTION_AV_GATE_EXIT_CODES.E_DUPLICATE_FRAME_INDEX);
+  ok();
+});
+
+test('C3-P2-2: detectCadenceMismatch 混合证据相邻帧不可比 Fail-Closed + 同源正测', () => {
+  for (const frames of [
+    [{ deltaMagnitude: 0 }, { poseHash: 'h1' }],
+    [{ deltaMagnitude: 1 }, { poseHash: 'h1' }],
+    [{ poseHash: 'h0' }, { poseHash: 'h1' }, { deltaMagnitude: 1 }, { poseHash: 'h2' }],
+  ]) {
+    const r = detectCadenceMismatch({ masterFps: 24, frames });
+    assert.equal(r.status, 'FAIL');
+    assert.equal(r.error_code, MOTION_AV_GATE_EXIT_CODES.E_INCOMPARABLE_CADENCE_EVIDENCE);
+  }
+  const poseOnly = detectCadenceMismatch({ masterFps: 24, frames: [{ poseHash: 'h0' }, { poseHash: 'h1' }, { poseHash: 'h2' }] });
+  assert.equal(poseOnly.status, 'PASS');
+  const deltaOnly = detectCadenceMismatch({ masterFps: 24, frames: [{ deltaMagnitude: 0 }, { deltaMagnitude: 1 }, { deltaMagnitude: 1 }] });
+  assert.equal(deltaOnly.status, 'PASS');
+  const poseToDeltaChanged = detectCadenceMismatch({ masterFps: 24, frames: [{ poseHash: 'h0' }, { deltaMagnitude: 1 }] });
+  assert.equal(poseToDeltaChanged.status, 'PASS');
+  const poseToDeltaHold = detectCadenceMismatch({ masterFps: 24, frames: [{ poseHash: 'h0' }, { deltaMagnitude: 0 }] });
+  assert.equal(poseToDeltaHold.status, 'FAIL');
+  assert.equal(poseToDeltaHold.error_code, undefined);
+  assert.equal(poseToDeltaHold.max_hold_frames, 1);
+  const cliMixed = cli('motion-av-gate.mjs', ['cadence', '-'], JSON.stringify({
+    masterFps: 24,
+    frames: [{ deltaMagnitude: 0 }, { poseHash: 'h1' }],
+  }));
+  assert.equal(cliMixed.status, 1);
+  assert.equal(JSON.parse(cliMixed.stdout).error_code, MOTION_AV_GATE_EXIT_CODES.E_INCOMPARABLE_CADENCE_EVIDENCE);
+  ok();
+});
+
 // ---------- 统计 ----------
 test('stats', () => {
   assert.equal(catOK.size, 7, `negative categories: ${[...catOK].sort().join(',')}`);
