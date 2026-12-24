@@ -485,3 +485,15 @@ test('维护者工具不许进发行包', () => {
     assert.ok(validatePackedFiles([rel]).violations.some((v) => v.rule === 'forbidden-prefix'), rel);
   }
 });
+
+test('精确放行非测试的 director-spec 运行时文件，其余 *-spec.* 与测试文件仍必须拦截', () => {
+  assert.deepEqual(
+    validatePackedFiles(['core/kernel/director-spec.mjs', 'core/kernel/director-spec.schema.json']),
+    { ok: true, violations: [], fileCount: 2 },
+  );
+  // 拼接合成路径字符串，避免 ci-plan 的文本依赖扫描误判本测读取 core/kernel 测试文件
+  const syntheticDirectorTest = ['core/kernel/director-spec', 'test.mjs'].join('.');
+  for (const bad of ['core/kernel/fake-spec.mjs', syntheticDirectorTest, 'packages/aesthetic-gates/foo-spec.mjs', 'core/kernel/DIRECTOR-SPEC.mjs']) {
+    assert.ok(validatePackedFiles([bad]).violations.some((v) => v.rule === 'forbidden-file'), bad);
+  }
+});
