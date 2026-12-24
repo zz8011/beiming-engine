@@ -7,13 +7,14 @@ import hashlib
 import importlib.util
 import json
 import os
-import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+
+import numpy as np
 
 _HERE = Path(__file__).resolve().parent / 'real-sfx'
 _SPEC = importlib.util.spec_from_file_location('_rs_main', _HERE / '__main__.py')
@@ -220,7 +221,13 @@ class TestRealSfx(_Base):
                             with no_ffmpeg:
                                 rs.decode(self.voice)
                         else:
-                            (self.root / 'ro').chmod(0o500)
+                            # 已存在的普通文件当输出目录：Windows 上 chmod(0o500) 拦不住写入，这个在三个平台都必拦
+                            not_a_dir = self.root / 'not-a-dir'
+                            not_a_dir.write_bytes(b'file')
+                            self._expect('env.not_writable', rs.render, self.lib_at(), self.plan(), not_a_dir)
+                            self.assertEqual(not_a_dir.read_bytes(), b'file', '输出位置（普通文件）被动过')
+                            if os.name != 'nt' and os.geteuid() != 0:      # 只读目录：只有 POSIX 的 chmod 真管用
+                                (self.root / 'ro').chmod(0o500)
                             try:
                                 rs.render(self.lib_at(), self.plan(), self.root / 'ro')
                             finally:
@@ -244,7 +251,7 @@ class TestRealSfx(_Base):
             if d.exists() and d.name != 'stale':
                 leaks += [f'留下半成品 {d.name}/{q.name}' for q in d.iterdir()
                           if q.name in PRODUCTS or q.name.startswith('.real-sfx-stage-')]
-        print(f'REAL_SFX_SAMPLES negative: cases={total} classes={len(cases)} leaks={leaks}')
+        print('REAL_SFX_SAMPLES negative: cases=%d classes=%d leaks=%s' % (total, len(cases), leaks))
         self.assertEqual((len(cases), total), (7, total))
         self.assertEqual(leaks, [], '\n'.join(leaks))
 
@@ -268,6 +275,108 @@ class TestRealSfx(_Base):
             self.render(out, voice_path=self.voice)
         finally:
             g[what] = real
+
+    def test_codex_regressions(self):
+        """PR #358 首轮 review 的 7 条缺陷与「全库索引 + 本地局部缓存」各一条回归。"""
+        G = rs.render.__globals__
+        good = self.items
+        # 1 根路径从索引 root_path 推断（不传 --sfx-root）；没有 root_path 时明确报错而不是 StopIteration
+        with_root = [dict(it, root_path=str(self.lib)) for it in good]
+        self.assertEqual(self.lib_at(with_root).resolve_by_id('sfx001'), (self.lib / good[0]['rel_path']).resolve())
+        self._expect('root.missing', rs.SfxLibrary, self.index([dict(it, root_path='') for it in good]))
+        import sqlite3
+        db = self.root / 'nocol.sqlite'
+        con = sqlite3.connect(db)
+        cols = [c for c in ('idx', 'id', 'rel_path', 'license', 'cat', 'norm_cat', 'fts_stem', 'desc', 'file', 'dir', 'dur') if c != 'root_path']
+        con.execute(f"CREATE TABLE items ({', '.join(cols)})")
+        con.executemany(f"INSERT INTO items VALUES ({','.join('?' * len(cols))})", [[it[c] for c in cols] for it in good])
+        con.commit()
+        con.close()
+        self._expect('root.missing', rs.SfxLibrary, db)
+        self.assertEqual(rs.SfxLibrary(db, self.lib).resolve_by_id('sfx001').name, 'impact_hit_boom_1.wav')
+        # 2 许可白名单：空、GPL、LGPL、CC-BY-NC 整条拒收；全是坏许可则索引不可用
+        bad = [('GPL-3.0',), ('LGPL-2.1',), ('CC-BY-NC-4.0',), ('',)]
+        mixed = [[dict(good[0], id=f'bad{i}', license=lic[0]), *good] for i, lic in enumerate(bad)]
+        for items in mixed:
+            lib = self.lib_at(items)
+            self.assertEqual((lib.rejected_license, len(lib.items)), (1, len(good)))
+        self._expect('index.empty', self.lib_at, [dict(it, license='') for it in good])
+        # 3 FilmIR：event(id) 依赖与数组顺序无关；成环 fail-closed
+        base = {'irVersion': '1.0', 'seed': 1, 'output': {'fps': '24/1', 'frames': 240}, 'shots': [{'id': 'a', 'in': 0, 'out': 240}]}
+        p = self.root / 'dep.json'
+        p.write_text(json.dumps(dict(base, events=[{'id': 'late', 'at': 'event(early) + 24'}, {'id': 'early', 'at': 48}])), encoding='utf-8')
+        self.assertEqual([round(e['t'], 4) for e in rs.read_timeline(p)[0]], [2.0, 3.0])
+        p.write_text(json.dumps(dict(base, events=[{'id': 'a', 'at': 'event(b)'}, {'id': 'b', 'at': 'event(a)'}])), encoding='utf-8')
+        self._expect('timeline.invalid', rs.read_timeline, p)
+        p.write_text(json.dumps(dict(base, events=[{'id': 'a', 'at': 12, 'sub': 'x'}])), encoding='utf-8')
+        self._expect('timeline.invalid', rs.read_timeline, p)
+        # 4 扁平时间线没写 duration：末条 cue 的时长要放得下，不能 overshoot
+        p.write_text(json.dumps({'impacts': [{'t': 9.0}]}), encoding='utf-8')
+        events, dur = rs.read_timeline(p)
+        self.assertGreaterEqual(dur, 9.0 + min(1.0, rs.build_plan.__globals__['DUR_WINDOW']['impact'][1]))
+        rs.render(self.lib_at(), rs.build_plan(events, dur, self.lib_at()), self.root / 'tail')
+        # 5 强打击：下拍里没有容差内的点时，继续在普通节拍里找
+        snap = rs.build_plan.__globals__['_snap']
+        self.assertEqual((round(snap(1.0, True, [1.01], [1.2])[0], 3)), 1.01)
+        self.assertAlmostEqual(snap(1.0, True, [1.01], [1.2])[1], 10.0)
+        self.assertEqual(snap(1.0, True, [1.2], [1.2]), (1.0, 0.0))
+        # 6 反相立体声：先混单声道会抵消，逐声道算才看得到掩蔽
+        t = np.arange(int(48000 * 0.5)) / 48000
+        s = (0.2 * np.sin(2 * np.pi * 1000 * t))[:, None] * np.array([1.0, -1.0])
+        voice = np.zeros_like(s)
+        voice[:, :] = (0.01 * np.sin(2 * np.pi * 800 * t))[:, None]
+        self.assertEqual(float(np.abs(s.mean(1)).max()), 0.0)
+        self.assertEqual(rs.mask_conflicts(voice, s, [(0, len(s))])[0], 10)
+        # 7 发布事务：换入失败把旧产物放回；回滚也失败则保留备份并点名
+        out = self.root / 'pub'
+        self.render(out)
+        old = {n: (out / n).read_bytes() for n in G['PRODUCTS']}
+        real_replace = G['os'].replace
+        calls = {'publish': 0, 'restore': 0}
+        leftovers = lambda: [q.name for q in out.iterdir() if q.name.startswith((G['STAGE_PREFIX'], G['BACKUP_PREFIX']))]
+
+        def failing_replace(src, dst, *a, **kw):
+            if Path(src).parent.name.startswith(G['STAGE_PREFIX']):
+                calls['publish'] += 1
+                if calls['publish'] == 2:
+                    raise OSError('simulated publish failure')
+            if Path(src).parent.name.startswith(G['BACKUP_PREFIX']):
+                calls['restore'] += 1
+                if calls.get('fail_restore'):
+                    raise OSError('simulated restore failure')
+            return real_replace(src, dst, *a, **kw)
+
+        with mock.patch.object(G['os'], 'replace', failing_replace):
+            calls.update(publish=0, restore=0, fail_restore=False)
+            self._expect('publish.failed', self.render, out, overwrite=True)
+            self.assertEqual({n: (out / n).read_bytes() for n in G['PRODUCTS']}, old, '旧产物没有原样放回')
+            self.assertEqual(leftovers(), [])
+            calls.update(publish=0, restore=0, fail_restore=True)
+            self._expect('publish.rollback_failed', self.render, out, overwrite=True)
+        kept = [q for q in out.iterdir() if q.name.startswith(G['BACKUP_PREFIX'])]
+        self.assertEqual([q.name for q in kept[0].iterdir()], sorted(G['PRODUCTS']), '回滚失败后备份必须留着')
+        out2 = self.root / 'pub2'
+        self.render(out2)
+        (out2 / 'mix.wav').unlink()
+        (out2 / 'mix.wav').mkdir()                             # 输出位置被目录占着：发布前就拒，不动别的产物
+        self._expect('path.escape', self.render, out2, overwrite=True)
+        self.assertEqual((out2 / 'sfx-plan.json').read_bytes(), old['sfx-plan.json'])
+        print(f'REAL_SFX_SAMPLES codex: items=7 rollback_products={len(list(kept[0].iterdir()))} antiphase_conflicts=10 rejected_licenses={len(bad)}')
+
+    def test_partial_local_cache_skips_missing(self):
+        """全库索引大于本地缓存：跳过没落盘的条目接着用下一条；整批都不在磁盘上仍然 fail-closed。"""
+        keep = sorted((self.lib / 'clips').glob('*.wav'))
+        keep[0].unlink()                                         # 相关度最高的 impact 没缓存
+        lib = self.lib_at()
+        events, dur = rs.read_timeline(self.tl)
+        plan = rs.build_plan(events, dur, lib, seed=1, cooldown_s=0)
+        self.assertTrue(all(c['item_id'] != 'sfx001' for c in plan['events'] if c['cls'] == 'impact'))
+        self.assertEqual(sum(c['skipped_missing'] for c in plan['events']), 2)
+        rs.render(lib, plan, self.root / 'cache')
+        for f in keep[1:]:
+            f.unlink()
+        self._expect('clip.missing', rs.build_plan, events, dur, self.lib_at(), 1)
+        print('REAL_SFX_SAMPLES cache: candidates=2 skipped=2 impact_cues=2')
 
     def test_gates_fail_closed(self):
         self._expect('mask.conflict', self.render, self.root / 'g1', voice_path=self.voice, duck_steps=(0.0,))
@@ -313,7 +422,7 @@ class TestRealSfx(_Base):
         self.assertEqual((r.returncode, 'residual.output_dir' in r.stderr), (4, True), r.stderr)
         r = run('--out', str(self.root / 'cli2'), env=dict(os.environ, BEIMING_SFX_INDEX=''))
         self.assertEqual(r.returncode, 3, r.stderr)
-        print(f'REAL_SFX_SAMPLES cli: runs=3 exit_codes=[0, 4, 3]')
+        print('REAL_SFX_SAMPLES cli: runs=3 exit_codes=[0, 4, 3]')
 
 
 if __name__ == '__main__':

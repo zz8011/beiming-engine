@@ -170,7 +170,7 @@ export const ENV_SCHEMA = Object.freeze([
   str('BEIMING_SUNO_MCP_URL', 'audio'), str('BEIMING_NVCC', 'audio'), str('BEIMING_ERB_CACHE', 'audio'),
   str('BEIMING_AUDIO_L2_PYTHON', 'audio'), str('BEIMING_AUDIO_L2_MODEL_DIR', 'audio'), str('BEIMING_AUDIO_L2_PKG', 'audio'),
   str('BEIMING_AUDIO_L2_CACHE', 'audio'), str('BEIMING_AUDIO_L2_WORKER', 'audio'), str('BEIMING_FPS', 'audio'),
-  int('BEIMING_FRAMES', 'audio'), secret('BEIMING_MINIMAX_KEY', 'audio'), str('BEIMING_SFX_CONFIG', 'audio'),
+  int('BEIMING_FRAMES', 'audio'), secret('BEIMING_MINIMAX_KEY', 'audio'), str('BEIMING_SFX_CONFIG', 'audio'), str('BEIMING_SFX_INDEX', 'audio'),
   list('BEIMING_SFX_ROOT', 'audio'), str('BEIMING_SFX_CACHE', 'audio'), str('BEIMING_SFX_OFFLINE', 'audio'),
   str('BEIMING_SH', 'bin'), str('BEIMING_VENDOR_ROOT', 'path'), str('BEIMING_MACHINES', 'path'),
   str('BEIMING_PRECOMMIT_ALLOW', 'job'), int('BEIMING_PRECOMMIT_GIT_TIMEOUT_MS', 'job'),

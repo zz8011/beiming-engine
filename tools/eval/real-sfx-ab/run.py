@@ -109,11 +109,12 @@ def run_case(name, lib, timeline, beats, voice_path, out):
     spans = rs.voice_active(voice) if voice is not None else []
     stem = baseline_stem(plan, events)
     G['render_stem'](plan, lib)                                   # 先解码一遍：缺文件在这里就 fail-closed
-    rows, wavs = [], {}
+    rows = []
     for label in ('baseline', 'real-sfx'):
         if label == 'real-sfx':
             d1, d2 = out / f'{name}-real-1', out / f'{name}-real-2'
-            r1, r2 = rs.render(lib, plan, d1, voice_path=voice_path), rs.render(lib, plan, d2, voice_path=voice_path)
+            r1 = rs.render(lib, plan, d1, voice_path=voice_path)
+            rs.render(lib, plan, d2, voice_path=voice_path)
             wav, loud = d1 / 'mix.wav', (r1['lufs'], r1['dbtp'])
             same = (hashlib.sha256(wav.read_bytes()).hexdigest() == hashlib.sha256((d2 / 'mix.wav').read_bytes()).hexdigest()
                     and (d1 / 'sfx-plan.json').read_bytes() == (d2 / 'sfx-plan.json').read_bytes())
@@ -128,7 +129,7 @@ def run_case(name, lib, timeline, beats, voice_path, out):
                 fm = rs.measure(wav)
                 loud = (fm['I_LUFS'], fm['TP_dBTP'])
                 conflicts = rs.mask_conflicts(voice, stem, spans)[0]
-                same, ducked = None, None
+                same = None
             finally:
                 pre.unlink(missing_ok=True)
         builders = {'baseline': lambda pl: baseline_stem(pl, events), 'real-sfx': lambda pl: G['render_stem'](pl, lib)[0]}

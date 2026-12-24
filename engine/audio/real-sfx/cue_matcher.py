@@ -143,7 +143,8 @@ def _filmir_events(tl):
     evs = tl.get('events') or []
     if not isinstance(evs, list):
         raise SfxError('timeline.invalid', 'FilmIR events 应是数组')
-    for e in evs:
+    def address(e):
+        """一条事件的秒数；依赖还没解析出来时返回 None。"""
         if not isinstance(e, dict) or 'at' not in e:
             raise SfxError('timeline.invalid', f'FilmIR 事件缺 at：{e!r}')
         at = e['at']
@@ -151,14 +152,26 @@ def _filmir_events(tl):
         if m:
             t = shot_time(int(m.group(2))) if m.group(2) is not None else resolved.get(m.group(3))
             if t is None:
-                raise SfxError('timeline.invalid', f'FilmIR 事件 at={at!r} 引用了还没出现的事件')
-            t += (float(m.group(4).replace(' ', '')) if m.group(4) else 0.0) / fps
-        else:
-            t = _num(at)
-            if t is None:
-                raise SfxError('timeline.invalid', f'FilmIR 事件 at 不合法：{at!r}')
-            t = (t + (_num(e.get('sub')) or 0.0)) / fps
-        resolved[e.get('id')] = t
+                return None
+            return t + (float(m.group(4).replace(' ', '')) if m.group(4) else 0.0) / fps
+        frame, sub = _num(at), _num(e.get('sub')) if e.get('sub') is not None else 0.0
+        if frame is None or sub is None:
+            raise SfxError('timeline.invalid', f'FilmIR 事件 at 不合法：{at!r}')
+        return (frame + sub) / fps
+
+    while True:                                     # 多轮解析：event(id) 依赖与数组书写顺序无关
+        todo = [e for e in evs if e.get('id') not in resolved]
+        if not todo:
+            break
+        before = len(resolved)
+        for e in todo:
+            t = address(e)
+            if t is not None:
+                resolved[e.get('id')] = t
+        if len(resolved) == before:
+            raise SfxError('timeline.invalid', f'FilmIR 事件依赖成环或引用了不存在的事件：{[e.get("id") for e in todo]!r}')
+    for e in evs:
+        t = resolved[e.get('id')]
         sfx = (e.get('audio') or {}).get('sfx') or ''
         events.append({'t': t, 'cls': _class(sfx, _class(e.get('id'), 'cut')), 'name': sfx or str(e.get('id', '')), 'dur': None})
     if not events:
@@ -182,6 +195,8 @@ def _flat_events(tl):
             name = e.get('name', e.get('id', key))
             events.append({'t': t, 'cls': _class(name, cls), 'name': str(name), 'dur': _dur(e), 'strong': cls == 'impact' or bool(e.get('impact'))})
             duration = max(duration, t + (_dur(e) or 0.0))
+    if not _num(tl.get('duration') or tl.get('duration_s')):
+        duration += max(DUR_WINDOW[e['cls']][1] for e in events)   # 没写总长：末条 cue 的最长时长要放得下
     return events, duration
 
 
@@ -200,7 +215,7 @@ def read_timeline(path):
     events.sort(key=lambda e: e['t'])             # 固定按时间排序：同类数组的书写顺序不影响 plan
     for e in events:
         e.setdefault('strong', e['cls'] == 'impact')
-    if duration <= 0:                                 # 没写总长：最后一个事件之后留 1 s 收尾
+    if duration <= 0:                                 # 读者给不出总长（按理不会）：最长 cue 的时长留足
         duration = max(e['t'] + (e.get('dur') or 0.0) for e in events) + 1.0
     return events, duration
 
@@ -221,17 +236,15 @@ def read_beats(path):
 
 
 def _snap(t, strong, beats, downbeats):
-    """返回 (t_plan, 对齐误差 ms)。强打击先找最近的下拍。"""
-    if strong and downbeats:
-        t2, err = _snap(t, True, downbeats, [])
-        if abs(err) < TOL_STRONG_MS:
-            return t2, err
-    if not beats:
-        return t, 0.0
-    b = min(beats, key=lambda b: (abs(b - t), b))
-    err = (b - t) * 1000.0
-    ok = abs(err) < TOL_STRONG_MS if strong else -TOL_EARLY_MS <= err <= TOL_LATE_MS
-    return (b, err) if ok else (t, 0.0)
+    """返回 (t_plan, 对齐误差 ms)。强打击先找下拍，下拍里没有容差内的点再找普通节拍。"""
+    for cands, tol in ([(downbeats, TOL_STRONG_MS)] if strong and downbeats else []) + ([(beats, TOL_STRONG_MS)] if strong else [(beats, None)]):
+        if not cands:
+            continue
+        b = min(cands, key=lambda b: (abs(b - t), b))
+        err = (b - t) * 1000.0
+        if (abs(err) < TOL_STRONG_MS if tol else -TOL_EARLY_MS <= err <= TOL_LATE_MS):
+            return b, err
+    return t, 0.0
 
 
 def plan_digest(events):
@@ -255,11 +268,23 @@ def build_plan(events, duration, lib, seed=0, beats=(), downbeats=(), cooldown_s
             raise SfxError('cue.no_match', f'事件 {i}（{cls} @ {e["t"]:.3f}s，{e.get("name", "")!r}）在索引里没有可用的真实录音'
                                             f'（0 条命中或都在冷却窗内）')
         t_plan, err_ms = _snap(e['t'], e['strong'], beats, downbeats)
-        it = hits[rng.randrange(len(hits))]        # hits 已定序 → 同种子同选择
+        # 全库索引常大于本地缓存：按相关度顺序跳过没落盘（或路径不合法）的条目，接着用下一条真实录音
+        on_disk, skipped = [], []
+        for cand in hits:
+            try:
+                lib.resolve(cand)
+            except SfxError:
+                skipped.append(cand['id'])
+                continue
+            on_disk.append(cand)
+        if not on_disk:
+            raise SfxError('clip.missing', f'事件 {i}（{cls} @ {e["t"]:.3f}s）的 {len(hits)} 条候选在当前音效库根目录下都没有真实录音文件'
+                                           '（只有索引条目）：补全本地缓存、换 --sfx-root，或放宽关键词')
+        it = on_disk[rng.randrange(len(on_disk))]    # on_disk 已定序 → 同种子、同磁盘状态 → 同选择
         take = min(float(it['dur']), pref if e.get('dur') else DUR_WINDOW[cls][1])
         cues.append({'event': i, 'cls': cls, 'strong': bool(e['strong']), 't_event': round(e['t'], 6), 't_plan': round(t_plan, 6),
                      'align_error_ms': round(err_ms, 3), 'item_id': it['id'], 'rel_path': it['rel_path'],
-                     'take_s': round(take, 3), 'gain_db': GAIN_DB[cls]})
+                     'take_s': round(take, 3), 'gain_db': GAIN_DB[cls], 'skipped_missing': len(skipped)})
     return {'schema': 'real-sfx-plan/1', 'seed': seed, 'duration_s': round(duration, 6), 'events': cues, 'sha256': plan_digest(cues)}
 
 

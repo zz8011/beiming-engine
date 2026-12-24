@@ -1,2 +1,3 @@
 - 新增 `engine/audio/real-sfx/`（原作者：迪丽，Clean-Room MIT 重构自 real-sfx 工艺思路）：读 FilmIR / OTIO 事件与节拍时间线，从真实录音声效索引（`beiming audio sfx` 的 SQLite `items` 表或 JSON 夹具）确定性选录音并混音，带 `300Hz–3.5kHz` 旁白频谱闪避与对终混 WAV 和 AAC 编码后音轨的 `-14 ± 1 LUFS` / `≤ -1.0 dBTP` 门禁；同输入两次渲染的 WAV 与 `sfx-plan.json` 字节相同，任何一步不达标都不留产物。现有作品的画面与混音不变。
 - 新增 `tools/eval/real-sfx-ab/run.py`：对照旧合成音效 / 无闪避混音与 real-sfx 的声画对齐、响度、真峰值、掩蔽冲突、SHA-256 与 0-GPL 扫描；没有音效库时用 `--synthetic-fixture` 自测。
+- `real-sfx` 适配全库索引配本地局部缓存：候选里没落盘的条目跳过并记进 `skipped_missing`；条目许可走 `sfx_library.validate_license` 白名单；FilmIR 事件依赖与书写顺序无关；反相立体声不再绕过掩蔽检测；`--overwrite` 换入失败会把旧产物放回。

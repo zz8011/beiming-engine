@@ -9,7 +9,6 @@
 - 同输入比特级可复现：48 kHz / 16 bit PCM 固定；解码走 ffmpeg（+bitexact）；plan 用规范化 JSON（键排序、无空白、无机器路径）。
 - 输出先写进输出目录下的暂存目录，全部量测过关后再换入；任何一步失败都清掉暂存，不留半成品。
 """
-import hashlib
 import json
 import os
 import shutil
@@ -31,6 +30,7 @@ LIMIT_CEILING_DB = -2.0
 WIN_S, RAMP_S, PRE_S, POST_S = 0.05, 0.02, 0.03, 0.10
 PRODUCTS = ('mix.wav', 'sfx-plan.json', 'mix-report.json')
 STAGE_PREFIX = '.real-sfx-stage-'
+BACKUP_PREFIX = '.real-sfx-backup-'
 
 
 def _finite(x, what):
@@ -107,9 +107,10 @@ def duck_envelope(n, spans, gain_db):
 
 
 def _band_power(x):
+    """逐声道算带内功率、取最响的声道：反相立体声 [s, -s] 先混成单声道会抵消成 0，会绕过闪避与掩蔽检测。"""
     m = _band_mask(len(x), *VOICE_BAND)
-    v = np.abs(np.fft.rfft(x.mean(1) * np.hanning(len(x)))) ** 2
-    return float((v * m).sum())
+    win = np.hanning(len(x))
+    return max(float((np.abs(np.fft.rfft(x[:, c] * win)) ** 2 * m).sum()) for c in range(x.shape[1]))
 
 
 def mask_conflicts(voice, sfx, spans, win_s=WIN_S, min_snr_db=MASK_MIN_SNR_DB):
@@ -277,10 +278,11 @@ def _stage_dir(out, overwrite):
     stale = [n for n in names if n in PRODUCTS or n.startswith(STAGE_PREFIX)]
     if stale and not overwrite:
         raise SfxError('residual.output_dir', f'输出目录里有上次的产物 {stale}：换个目录，或加 --overwrite')
-    if overwrite:
-        for n in names:
-            if n.startswith(STAGE_PREFIX):
-                raise SfxError('residual.stage', f'输出目录里有上次中断留下的暂存目录 {n}：先人工清掉')
+    for n in names:
+        if n.startswith((STAGE_PREFIX, BACKUP_PREFIX)):
+            raise SfxError('residual.stage', f'输出目录里有上次中断留下的暂存或备份目录 {n}：先人工核对并清掉')
+        if overwrite and n in PRODUCTS and not (out / n).is_file():
+            raise SfxError('path.escape', f'输出位置 {out / n} 不是普通文件（是目录或符号链接）：换目录，或先人工处理')
     try:
         stage = out / f'{STAGE_PREFIX}{os.getpid()}'
         stage.mkdir()
@@ -308,9 +310,39 @@ def render(lib, plan, out_dir, voice_path=None, overwrite=False, duck_steps=DUCK
         rep.update(schema='real-sfx-report/1', cues=len(plan['events']), placement_error_ms=[round(e, 3) for e in errs],
                    wav_sha256=sha256((stage / 'mix.wav').read_bytes()).hexdigest())
         _write_bytes(stage / 'mix-report.json', json.dumps(rep, sort_keys=True, separators=(',', ':')).encode('utf-8'))
-        for name in PRODUCTS:
-            os.replace(stage / name, out / name)
+        _publish(stage, out)
         return rep
     finally:
         # 成功时暂存目录已空、失败时不留半成品，两种情况都清
         shutil.rmtree(stage, ignore_errors=True)
+
+
+def _publish(stage, out):
+    """暂存 → 输出目录。先把旧产物挪进备份目录，换入失败就挪回去；回滚也失败则保留备份并报错。"""
+    backup = out / f'{BACKUP_PREFIX}{os.getpid()}'
+    moved, published = [], []
+    try:
+        if any((out / n).exists() for n in PRODUCTS):
+            backup.mkdir()
+        for n in PRODUCTS:
+            if (out / n).exists():
+                os.replace(out / n, backup / n)
+                moved.append(n)
+        for n in PRODUCTS:
+            os.replace(stage / n, out / n)
+            published.append(n)
+    except OSError as e:
+        problem = f'发布失败（{e}）'
+        try:
+            for n in published:
+                os.unlink(out / n)
+            for n in moved:
+                os.replace(backup / n, out / n)
+        except OSError as re:
+            raise SfxError('publish.rollback_failed',
+                           f'{problem}，回滚也失败（{re}）：旧产物保留在 {backup}，没有删除，请人工恢复') from None
+        if backup.exists():
+            shutil.rmtree(backup, ignore_errors=True)
+        raise SfxError('publish.failed', f'{problem}：旧产物已原样放回，没有留下新产物') from None
+    if backup.exists():
+        shutil.rmtree(backup, ignore_errors=True)
