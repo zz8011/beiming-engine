@@ -49,7 +49,7 @@ QA 还会用到 blackdetect、freezedetect、signalstats、select、gblur、ssim
 
 | 平台 | 状态 | GPU 后端（`BEIMING_ANGLE`） | 说明 |
 |---|---|---|---|
-| macOS arm64 | 2026-11-10 全新克隆实测：只装 Node 时 doctor 退出 3 并给出修复顺序；setup 之后 doctor `--gpu required` 退出 0 | `metal`（默认） | 主力开发机 |
+| macOS arm64 | 2026-11-10 全新克隆实测：只装 Node 时 doctor 退出 3 并给出修复顺序；setup 之后 doctor `--gpu required` 退出 0；流水线不测 macOS，每次发版前由维护者在真机上实测 `setup`、`doctor`，并用 npm 装好的包出 A、C 路线的片、经 mcp 出片（[发版手册](RELEASING.md)步骤 1） | `metal`（默认） | 主力开发机 |
 | Windows x64（NVIDIA RTX 工作站） | 锁文件已按此平台解析（都有二进制轮子）；`core.autocrlf=true` 的全新克隆在 macOS 上模拟实测（归档以外没有 CRLF）；改到环境或随包文件的合并请求，流水线都在没有显卡的 Windows Server 2025 上实测 `setup`、`doctor`，并用 npm 装好的包在带中文和空格的文件夹里出 A、C 路线的片（软件渲染，`env-smoke`）；工作站上尚待实测 | `vulkan` | 主力出片机，见 [RTX 工作站](RTX工作站.md)；常规出片封装（`engine/render/lib/mux.mjs`）与声音重建（`audio/build.py`）已默认走 Node / Python，不再要求把 `Git\bin` 加进 PATH |
 | Linux x64 | 锁文件已按此平台解析；改到环境或随包文件的合并请求，流水线都实测 `setup`、`doctor`，并用 npm 装好的包出 A、C 路线的片（软件渲染，`env-smoke`） | 有 NVIDIA 用 `vulkan`；没有显卡时用 `swiftshader`，按软件渲染记录 | 需要系统库与中文字体 |
 

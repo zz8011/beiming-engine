@@ -39,16 +39,14 @@ import {
   cleanPosixPath,
   domainOf,
   hasWindowsIncompatibleSegment,
-  isEnvSmokeMacosSensitivePath,
   isGoldenPixelPath,
   isSmokePath,
   normalizeRepoPath,
   planCi,
-  planEnvSmokeMacos,
 } from './shards.mjs';
 import { buildTiaGraph } from './tia-graph.mjs';
 
-export { DISCOVERED_TEST_RE, hasWindowsIncompatibleSegment, isEnvSmokeMacosSensitivePath, planEnvSmokeMacos };
+export { DISCOVERED_TEST_RE, hasWindowsIncompatibleSegment };
 
 export const ROOT_PURE_DOCS = new Set([
   'AGENTS.md',
@@ -244,7 +242,7 @@ export function isRustSkippablePath(raw, { gitNull = false } = {}) {
   return true;
 }
 
-// 触及三平台环境装机、自检与「装好的包真做一支片」的路径（命中任一条即强制 run_env_smoke=true，Fail-Closed）：
+// 触及环境装机、自检与「装好的包真做一支片」的路径（命中任一条即强制 run_env_smoke=true，Fail-Closed）：
 // 装机脚本、依赖与根配置、工作流，以及随 npm 包发给使用者的文件（package.json 的 files；说明文档除外）
 const PACKED_FILES = new Set(JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).files.filter(f => !f.endsWith('.md')));
 const ENV_SMOKE_REQUIREMENTS_RE = /^requirements[^/]*\.(?:in|lock|txt)$/i;
@@ -364,7 +362,7 @@ export function routeChanges(blocking, { gitNull = false, tiaGraph = null } = {}
 
 const FULL_PLAN = planCi({ full: true });
 
-// classify 的结果之外附带 run_env_smoke（env-smoke-matrix 门控）、run_env_smoke_macos（env-smoke macOS 腿精准分流门控）与 env_smoke_macos_reason、
+// classify 的结果之外附带 run_env_smoke（env-smoke-matrix 门控）、
 // run_rust（rust job 门控，均默认 Fail-Closed true）、is_draft（Draft PR 快检门控）、route（分流结果，不可分流时为 null）与 plan（四个矩阵各跑哪几路）
 export function classifyCiPaths(paths, opts = {}) {
   const isArr = Array.isArray(paths);
@@ -389,23 +387,12 @@ export function classifyCiPaths(paths, opts = {}) {
   const envSensitive = !isArr || r.total === 0 || !!r.tree_error || r.case_collisions.length > 0
     || cleaned.some(p => isEnvSmokeSensitivePath(p, opts));
   const runEnvSmoke = envSensitive || (!r.docs_or_site_only && !r.pure_backend_only && !route);
-  const macos = planEnvSmokeMacos(isArr ? paths : null, {
-    eventName: opts.eventName ?? 'pull_request',
-    ciFullOnly: opts.ciFullOnly ?? false,
-    full: opts.full ?? false,
-    treeError: !!r.tree_error,
-    caseCollisions: r.case_collisions,
-    gitNull: !!opts.gitNull,
-  });
   const runRust = !isArr || r.total === 0 || !!r.tree_error || r.case_collisions.length > 0
     || cleaned.some(p => !isRustSkippablePath(p, opts));
   const isDraft = Boolean(opts.draft) && r.total > 0 && !r.tree_error;
   return {
     ...r,
     run_env_smoke: runEnvSmoke,
-    run_env_smoke_macos: macos.run_env_smoke_macos,
-    env_smoke_macos_reason: macos.env_smoke_macos_reason,
-    macos_blocking: macos.macos_blocking,
     run_rust: runRust,
     is_draft: isDraft,
     route,
@@ -507,9 +494,6 @@ if (isEntry()) {
   const full = args.includes('--full');
   const draft = !full && args.includes('--draft');
   const useTia = !full && args.includes('--tia');
-  const eventIdx = args.indexOf('--event');
-  const eventName = eventIdx !== -1 ? (args[eventIdx + 1] ?? '') : 'pull_request';
-  const ciFullOnly = args.includes('--ci-full-only');
   const runnerIdx = args.indexOf('--render-runner');
   const renderRunner = runnerIdx !== -1 ? (args[runnerIdx + 1] ?? 'false') : 'false';
   const raw = full ? '' : fs.readFileSync(0, 'utf8');
@@ -523,7 +507,7 @@ if (isEntry()) {
       tiaGraph = null;
     }
   }
-  const r = classifyCiPaths(items, { gitNull, treePaths, treeError, renderRunner, tiaGraph, draft, full, eventName, ciFullOnly });
+  const r = classifyCiPaths(items, { gitNull, treePaths, treeError, renderRunner, tiaGraph, draft });
   if (!r.total) {
     process.stderr.write(`${full ? '非直接 PR 或仓库变量 CI_FULL_ONLY=true：' : '未收到变更路径（fail-closed）：'}三个矩阵一律全量\n`);
   } else if (treeError) {
@@ -553,8 +537,6 @@ if (isEntry()) {
     }
     if (!r.run_env_smoke) {
       process.stderr.write(`未触及环境/依赖/工作流/根配置（共 ${r.total} 个路径）：跳过 env-smoke-matrix，汇总门 env-smoke 按路径过滤放行\n`);
-    } else if (!r.run_env_smoke_macos) {
-      process.stderr.write(`精准跳过 env-smoke (macos-26)（${r.env_smoke_macos_reason}），保留 Linux 与 Windows 两腿\n`);
     }
     if (!r.run_rust) {
       process.stderr.write(`未触及 Rust 内核/工具链/工作流/过滤门脚本（共 ${r.total} 个路径）：跳过 rust (core-render)，汇总门 rust-gate 按路径过滤放行\n`);
@@ -563,5 +545,5 @@ if (isEntry()) {
       process.stderr.write('Draft PR 快检模式（is_draft=true）：仅跑托管 check / unit (Node 22) / unit-node24，延后重型矩阵（不占用自托管槽位），被延后的汇总门显式拒绿直至 Ready for review\n');
     }
   }
-  process.stdout.write(`docs_or_site_only=${r.docs_or_site_only}\nrun_render=${r.run_render}\nrun_windows=${r.run_windows}\nrun_env_smoke=${r.run_env_smoke}\nrun_env_smoke_macos=${r.run_env_smoke_macos}\nenv_smoke_macos_reason=${r.env_smoke_macos_reason}\nrun_rust=${r.run_rust}\nis_draft=${r.is_draft}\nplan=${JSON.stringify(r.plan)}\n`);
+  process.stdout.write(`docs_or_site_only=${r.docs_or_site_only}\nrun_render=${r.run_render}\nrun_windows=${r.run_windows}\nrun_env_smoke=${r.run_env_smoke}\nrun_rust=${r.run_rust}\nis_draft=${r.is_draft}\nplan=${JSON.stringify(r.plan)}\n`);
 }

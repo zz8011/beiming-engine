@@ -73,13 +73,23 @@
 3. `prepare-pr` **不挂 `production-release` 环境**，也不触发耗时约 56 分钟的 `ci` / `build-r3d`，通常 1–2 分钟内完成：
    - `guard` 先快速校验分支为 `main`、目标标签 `v<next>` 本地与远端均不存在、`CHANGELOG.md` 与 `changelog.d/` 结构合法，并提示远端是否已有同名 `release/v<next>` 分支。
    - `prepare-pr` 执行升版、`node tools/sync-agent-versions.mjs --write`、`node tests/ci/changelog.mjs collect` + `cut`、`node tools/pack-files.mjs`，并跑完版本一致性检查与更新说明长度检查。
-   - 提交推送到独立分支 **`release/v<版本>`**（绝不推 `main`），自动创建或更新指向 `main` 的 **Release PR**，PR 正文附版本信息、更新说明摘要与阶段 B 指引。
-4. 审阅该 Release PR 的版本号、插件清单与 `CHANGELOG.md` 切段，确认 CI 全绿后合入 `main`。
+   - 提交推送到独立分支 **`release/v<版本>`**（绝不推 `main`），自动创建或更新指向 `main` 的 **Release PR**，PR 正文附版本信息、「Mac 实测」待填处、更新说明摘要与阶段 B 指引。
+4. 在维护者的 Mac（Apple 芯片）上测这一版。流水线只测 Linux 和 Windows（GitHub 的 macOS 机器常排不上队，会把发版卡住），所以这一步没有机器把关，没测过不要合入：
+
+   ```sh
+   git fetch origin release/v<版本>
+   git checkout --detach FETCH_HEAD
+   npm ci
+   node tools/smoke-packed-packages.mjs --install
+   ```
+
+   最后一条把包装进空目录，照使用者的步骤从 `beiming setup` 做到出正式版，再经 `beiming mcp connect` 出一段片。退出码 0 才算过；有步骤被跳过时退出 3，不算过。把测的提交号、macOS 版本和退出码写进 PR 正文的「Mac 实测」；分支后来又有新提交，要重测。
+5. 审阅该 Release PR 的版本号、插件清单与 `CHANGELOG.md` 切段，确认 CI 全绿后合入 `main`。
    - 提示：GitHub 出于防递归限制，由默认 `GITHUB_TOKEN` 创建的 PR 可能不会自动触发 `pull_request` 工作流；若未自动触发 CI，关闭再重新打开该 PR 即可触发完整检查。
 
 ### 步骤 2：阶段 B — 正式发布（`mode=publish`，经 `production-release` 审批放行）
 
-Release PR 合入 `main` 后，执行正式发布：
+Release PR 合入 `main` 后，执行正式发布。发布的是 `main` 当时的最新提交，先核对它就是在 Mac 上测过的内容：`git fetch origin main` 后运行 `git diff --stat <实测的提交号> origin/main`，没有输出才能往下走；有差别（别的改动先后合进了 `main`），就 `git checkout --detach origin/main`，把步骤 1 第 4 条的后两条命令重跑一遍。
 
 1. 分支选 **main**，`mode` 选 **`publish`**（`bump` 在此模式下不生效，流水线严格发布 `main` 当前已合入版本，绝不改写版本或向 `main` 推送提交）；`rebuild_r3d` 默认 `false`（按需自动构建三平台原生运行时，如需强行重编可勾选 `true`）。
 2. 点 **Run workflow**。
@@ -95,7 +105,7 @@ Release PR 合入 `main` 后，执行正式发布：
 6. 审批通过后，`publish-release` 按以下不可逆顺序执行：
    - **第一步**先校验 `production-release` 环境密钥 `NPM_TOKEN` 非空（为空则立即以退出码 3 失败，不打标签、不建 Release、不发包）。
    - 核验 `HEAD` 在 `origin/main` 历史内、版本号与 `guard` 一致、标签 `v<版本>` 仍未占用；在 runner 本地组装 `runtime-release.json`、`out/release/assets/*` 与 `SHA256SUMS`（仅用于打进 npm 包与上传 Release，绝不推回 `main`）。
-   - 跑版本一致性检查、更新说明生成与长度核验、`npm pack` 及 `tools/smoke-packed-packages.mjs --install`：把包装进空目录，照使用者的步骤从 `beiming setup` 做到出正式版、记审片意见、重出、汇总，再经 `beiming mcp connect` 出一段片（出片被跳过退出 3 视为失败、不发布）。同一套步骤在每个改到随包文件的合并请求上也会跑（`env-smoke`，三个平台，没有显卡，不含经 mcp 出片）。
+   - 跑版本一致性检查、更新说明生成与长度核验、`npm pack` 及 `tools/smoke-packed-packages.mjs --install`：把包装进空目录，照使用者的步骤从 `beiming setup` 做到出正式版、记审片意见、重出、汇总，再经 `beiming mcp connect` 出一段片（出片被跳过退出 3 视为失败、不发布）。同一套步骤在每个改到随包文件的合并请求上也会跑（`env-smoke`，Linux 和 Windows，没有显卡，不含经 mcp 出片）。
    - 对当前 `HEAD` 打 `v<版本>` 标签并仅推送标签 `git push origin "v$VERSION"` → 创建 Draft Release 上传全部预编译资产（含 `beiming-for3d-v<版本>.wasm`、三平台 `r3d` 归档与 `SHA256SUMS`）→ 校验后 `gh release edit --draft=false` 转正式公开（预发布版自动标记 `--prerelease`）。
    - 临时去掉运行器本地 `package.json` 的 `private: true`，执行 `npm publish --provenance --access public --tag <next|latest> --ignore-scripts`（此时 GitHub Release 资产已公开就绪，杜绝 `postinstall` 404 竞态），完成后还原 `package.json`。
 
