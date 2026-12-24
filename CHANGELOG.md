@@ -9,6 +9,22 @@
 
 ## [Unreleased]
 
+## [2.2.2] - 2026-12-24
+
+### Added
+
+- 新增 `engine/audio/real-sfx/`（原作者：迪丽，Clean-Room MIT 重构自 real-sfx 工艺思路）：读 FilmIR / OTIO 事件与节拍时间线，从真实录音声效索引（`beiming audio sfx` 的 SQLite `items` 表或 JSON 夹具）确定性选录音并混音，带 `300Hz–3.5kHz` 旁白频谱闪避与对终混 WAV 和 AAC 编码后音轨的 `-14 ± 1 LUFS` / `≤ -1.0 dBTP` 门禁；同输入两次渲染的 WAV 与 `sfx-plan.json` 字节相同，任何一步不达标都不留产物。现有作品的画面与混音不变。
+- 新增 `tools/eval/real-sfx-ab/run.py`：对照旧合成音效 / 无闪避混音与 real-sfx 的声画对齐、响度、真峰值、掩蔽冲突、SHA-256 与 0-GPL 扫描；没有音效库时用 `--synthetic-fixture` 自测。
+- `real-sfx` 适配全库索引配本地局部缓存：候选里没落盘的条目跳过并记进 `skipped_missing`；条目许可走 `sfx_library.validate_license` 白名单；FilmIR 事件依赖与书写顺序无关；反相立体声不再绕过掩蔽检测；`--overwrite` 换入失败会把旧产物放回；旁白掩蔽检测窗不再向左越出活跃区，闪避最深可到带内静音（真人轻声尾音实测漏过 1 窗）。
+
+### Fixed
+
+- 加固 `core/jobs/win32-reaper.mjs` 的 Windows 收割器快照与终止校验（失败关闭：`Process32FirstW` 失败、空快照或缺失自身进程号返回退出码 `3`；`OpenProcess` 非 `ERROR_INVALID_PARAMETER` 失败、`GetProcessTimes` / `TerminateProcess` 失败或 `WaitForSingleObject` 未确认退出返回退出码 `4`，使上层可退回 PowerShell 后备路径而不再静默误报成功），并补充 `beiming/jobs/sandbox.test.mjs` 的失败关闭契约断言与 `A13-31c` 诊断信息。对作品画面无影响。
+
+### Security
+
+- 加固 `packages/beiming-3d-gate/webgpu-gate.mjs`：`parseUrl` 默认 fail-closed 拦截 userinfo、私网/CGNAT/链路本地/云元数据/多播/保留 IP 与 IPv4-mapped IPv6 及内网主机名（保留标准回环 `127.0.0.1`、`localhost`、`[::1]`）；Chromium `--no-sandbox` 改为仅容器环境或显式 `BEIMING_CHROMIUM_NO_SANDBOX=1` 时启用；`camera_presets` 改为导航后单次应用；补充非 Linux POSIX `ps` 错误路径单测；MCP 暴露并严格校验 `max_frame_p95_ms`；子包 `package.json` `test` 脚本补齐 `test/*.test.mjs`。闭合 BE-PR334-P2-1..4，对作品画面无影响。
+
 ## [2.2.1] - 2026-12-24
 
 ### Added
@@ -188,7 +204,8 @@
 - 声音 `audio/`：程序化音效、采样配乐、混音与自检。
 - 支持任意分辨率的原生渲染，RTX 工作站走 Vulkan 后端。Release 附 1920×1040 成片 `beiming.mp4` 和原生 3840×2080 成片 `beiming_4k.mp4`。
 
-[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v2.2.1...HEAD
+[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v2.2.2...HEAD
+[2.2.2]: https://github.com/zz8011/beiming-engine/compare/v2.2.1...v2.2.2
 [2.2.1]: https://github.com/zz8011/beiming-engine/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/zz8011/beiming-engine/compare/v2.1.1...v2.2.0
 [2.1.1]: https://github.com/zz8011/beiming-engine/compare/v2.1.0...v2.1.1
