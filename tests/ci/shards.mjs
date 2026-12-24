@@ -392,7 +392,7 @@ export const ROUTABLE = {
   },
   'core/jobs/': { domains: ['beiming', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'invariants', 'offscreen', 'tools'], golden: false, smoke: false, fileTia: true },
   'core/kernel/': { domains: ['beiming', 'c-style', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'golden', 'invariants', 'native', 'offscreen', 'production', 'qa', 'render', 'style', 'tools'], golden: true, smoke: true, fileTia: true },
-  'core/media/': { domains: ['beiming', 'chaos', 'ci', 'core', 'env', 'film', 'invariants', 'offscreen', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
+  'core/media/': { domains: ['beiming', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'invariants', 'offscreen', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
   'packages/audio/': { domains: ['audio', 'beiming', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'invariants', 'offscreen', 'packages', 'style', 'tools'], golden: false, smoke: false },
   'audio/': { domains: ['audio', 'cli', 'env', 'film', 'production', 'render', 'tools'], golden: true, smoke: true },
   'beiming/api/': { domains: ['beiming', 'ci', 'cli', 'env', 'film', 'invariants', 'style', 'tools'], golden: false, smoke: false },

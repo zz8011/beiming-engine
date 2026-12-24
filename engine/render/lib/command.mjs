@@ -20,6 +20,12 @@ import { RenderError, CliError, RENDER_EXIT_CODES, EXIT, describeError } from '.
 import { GPU_POLICIES } from './gpu.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms).unref());
+// 收尾限时等待必须保持定时器 ref，避免事件循环提前排空触发 Node unsettled top-level await (exit 13) 跳过 defer；正常结算立刻 clearTimeout
+function raceTimeout(promise, ms) {
+  let timer;
+  const timeout = new Promise(r => { timer = setTimeout(r, ms); });
+  return Promise.race([Promise.resolve().then(() => promise).catch(() => {}), timeout]).finally(() => clearTimeout(timer));
+}
 
 // ───────────────────────── 参数取值 ─────────────────────────
 
@@ -144,7 +150,7 @@ export function renderLog(ctx, { progress = 'text' } = {}) {
 
 /** 一次运行的收尾（见文件开头） */
 export class Lifecycle {
-  constructor(ctx, { log } = {}) {
+  constructor(ctx, { log, closerTimeoutMs = 5000 } = {}) {
     this.ac = new AbortController();
     this.signal = this.ac.signal;
     this.procs = new Set();
@@ -152,6 +158,7 @@ export class Lifecycle {
     this.finals = [];
     this.down = null;
     this.log = log;
+    this.closerTimeoutMs = closerTimeoutMs;
     const kill = () => { for (const p of this.procs) { try { p.kill('SIGKILL'); } catch { /* 已结束 */ } } };
     this.killAll = kill;
     const onSignal = (sig, code, label = sig) => () => {
@@ -203,7 +210,7 @@ export class Lifecycle {
     this.down = (async () => {
       this.killAll();
       const closers = this.closers.splice(0);
-      await Promise.all(closers.map(fn => Promise.race([Promise.resolve().then(fn).catch(() => {}), sleep(5000)])));
+      await Promise.all(closers.map(fn => raceTimeout(Promise.resolve().then(fn), this.closerTimeoutMs)));
       this.killAll();
       for (const fn of this.finals.splice(0).reverse()) {
         try { await fn(); } catch (e) { this.log?.warn(`收尾时出错：${e?.message ?? e}`, 'cleanup'); }
@@ -233,12 +240,13 @@ export function exitSoon() {
  * @param {(c: object) => Promise<{outputs?: object[], data?: object}>} main
  */
 export function renderCommand(spec, main) {
+  const { closerTimeoutMs, ...cmdSpec } = spec;
   return defineCommand({
     exitCodes: RENDER_EXIT_CODES,
-    ...spec,
+    ...cmdSpec,
     async run(ctx) {
       const log = renderLog(ctx, { progress: ctx.opts.progress ?? 'text' });
-      const life = new Lifecycle(ctx, { log });
+      const life = new Lifecycle(ctx, { log, closerTimeoutMs });
       let runJson = null;
       try {
         const setRunJson = p => { runJson = p; ctx.setRunJson?.(p); };

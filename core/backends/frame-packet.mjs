@@ -1,4 +1,6 @@
 // 统一内存帧流：后端只交内存里的像素和按需辅助层，不做 Base64，也不强制落盘。
+import { assertFinitePixels } from '../kernel/spi.mjs';
+
 const FORMATS = new Set(['rgba16f', 'rgba8', 'gbrpf32le']);
 const COLOR_SPACES = new Set(['linear-rec709', 'srgb']);
 const PIXEL_TYPES = { rgba8: Uint8Array, rgba16f: Uint16Array, gbrpf32le: Float32Array };
@@ -19,6 +21,9 @@ export function assertFramePacket(packet) {
   positiveInteger(packet.width, 'width');
   positiveInteger(packet.height, 'height');
   if (!COLOR_SPACES.has(packet.colorSpace)) fail(`colorSpace 必须是 ${[...COLOR_SPACES].join(' 或 ')}，给的是 ${String(packet.colorSpace)}`);
+  if (packet.colorRef !== undefined && packet.colorRef !== 'scene' && packet.colorRef !== 'display') {
+    fail(`colorRef 必须是 scene 或 display，给的是 ${String(packet.colorRef)}`);
+  }
   if (!FORMATS.has(packet.format)) fail(`format 必须是 ${[...FORMATS].join('、')}，给的是 ${String(packet.format)}`);
   const PixelType = PIXEL_TYPES[packet.format];
   if (!ArrayBuffer.isView(packet.pixels) || !(packet.pixels instanceof PixelType)) fail(`${packet.format} 的 pixels 必须是 ${PixelType.name}`);
@@ -26,6 +31,7 @@ export function assertFramePacket(packet) {
   const channels = packet.format === 'gbrpf32le' ? 3 : 4;
   const expected = packet.width * packet.height * channels;
   if (packet.pixels.length !== expected) fail(`pixels 长度必须是 ${expected}，给的是 ${packet.pixels.length}`);
+  assertFinitePixels(packet.format, packet.pixels, '/pixels');
 
   if (packet.aux !== undefined) {
     if (!(packet.aux instanceof Map)) fail('aux 必须是 Map');
@@ -85,9 +91,10 @@ export function float32ToFloat16(value) {
 /** 线性 RGBA Float32 像素转成 rgba16f 位型，不落盘、不经过字符串。 */
 export function rgba16fFromFloat32(pixels) {
   if (!(pixels instanceof Float32Array) || pixels.length % 4) throw new TypeError('rgba16fFromFloat32 要的是长度是 4 的倍数的 Float32Array');
+  assertFinitePixels('rgba32f', pixels, '/pixels');
   const out = new Uint16Array(pixels.length);
   for (let i = 0; i < pixels.length; i++) out[i] = float32ToFloat16(pixels[i]);
-  return out;
+  return assertFinitePixels('rgba16f', out, '/pixels');
 }
 
 /** FramePacket 的像素与辅助层合计字节数。 */

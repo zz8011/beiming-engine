@@ -1,6 +1,6 @@
 {
   "name": "beiming-engine-server",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "description": "北冥引擎：代码即影片的三渲二 + 2.5D 风格化渲染管线",
   "private": true,
   "type": "module",
@@ -165,6 +165,7 @@
     "core/kernel/schema.mjs",
     "core/kernel/spi.mjs",
     "core/kernel/time.mjs",
+    "core/media/color/agx.mjs",
     "docs/CLI.md",
     "docs/DECISIONS.md",
     "docs/ENVIRONMENT.md",

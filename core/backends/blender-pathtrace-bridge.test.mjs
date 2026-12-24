@@ -9,8 +9,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { CoreError } from '../kernel/errors.mjs';
+import { agxEval } from '../media/color/agx.mjs';
 import { createBlenderBackend } from './blender.mjs';
 import { createPathtraceBackend } from './pathtrace.mjs';
+
+const agxBytes = (rgb) => agxEval(rgb, { look: 'mhc', encodeSrgb: true }).map((v) => Math.round(v * 255));
 
 const waitMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -328,6 +331,7 @@ test('ext.blender 协议桥端到端：强校验 --python 启动、hello/open/pr
     frames: 24,
     tokens: { pidFile },
   });
+  t.after(() => session.close());
 
   assert.equal(session.caps.backendId, 'ext.blender');
   assert.equal(session.caps.renderMode, 'external');
@@ -356,7 +360,7 @@ test('ext.blender 协议桥端到端：强校验 --python 启动、hello/open/pr
   await assert.rejects(() => session.query({}), (err) => err instanceof CoreError && err.code === 'INVALID_ARGUMENT');
   await assert.rejects(() => session.query({ frame: 2, plan: {} }), (err) => err instanceof CoreError && err.code === 'INVALID_ARGUMENT');
 
-  // renderFrame：逐字节验证线性 Rec.709 -> sRGB 编码与 depth / normal / objectId AOV
+  // renderFrame：逐字节验证线性 Rec.709 -> AgX sRGB 编码与 depth / normal / objectId AOV
   const frame0 = await session.renderFrame(0, { aov: ['depth', 'normal', 'objectId'], samples: 8 });
   assert.equal(frame0.frame, 0);
   assert.equal(frame0.width, 2);
@@ -364,12 +368,12 @@ test('ext.blender 协议桥端到端：强校验 --python 启动、hello/open/pr
   assert.equal(frame0.colorSpace, 'srgb');
   assert.equal(frame0.format, 'rgba8');
   assert.ok(frame0.pixels instanceof Uint8Array);
-  // 像素 0: linear [0.0, 0.002, 0.21404114, 1.0] -> sRGB [0, 7, 128, 255]
-  assert.deepEqual([...frame0.pixels.slice(0, 4)], [0, 7, 128, 255]);
-  // 像素 1: premul linear [1.5, -0.2, 0.5, 0.5] -> unpremul [3.0, -0.4, 1.0] -> sRGB [255, 0, 255, 128]
-  assert.deepEqual([...frame0.pixels.slice(4, 8)], [255, 0, 255, 128]);
-  // 像素 2: alpha=0 归零；像素 3: [1, 1, 1, 1] -> [255, 255, 255, 255]
-  assert.deepEqual([...frame0.pixels.slice(8, 16)], [0, 0, 0, 0, 255, 255, 255, 255]);
+  // 像素 0: linear [0.0, 0.002, 0.21404114, 1.0] -> AgX sRGB
+  assert.deepEqual([...frame0.pixels.slice(0, 4)], [...agxBytes([0.0, 0.002, 0.21404114]), 255]);
+  // 像素 1: premul linear [1.5, -0.2, 0.5, 0.5] -> unpremul [3.0, -0.4, 1.0] -> AgX sRGB（保留 HDR 层次）
+  assert.deepEqual([...frame0.pixels.slice(4, 8)], [...agxBytes([3.0, -0.4, 1.0]), 128]);
+  // 像素 2: alpha=0 归零；像素 3: [1, 1, 1, 1] -> AgX sRGB
+  assert.deepEqual([...frame0.pixels.slice(8, 16)], [0, 0, 0, 0, ...agxBytes([1.0, 1.0, 1.0]), 255]);
 
   const depth = frame0.aux.get('depth');
   assert.ok(depth instanceof Float32Array);
@@ -411,7 +415,7 @@ test('ext.blender 协议桥端到端：强校验 --python 启动、hello/open/pr
   assert.equal(blenderIrFrame.telemetry?.stats?.angleDeg, 180);
   assert.equal(blenderIrFrame.telemetry?.stats?.position, 'center');
   assert.equal(blenderIrFrame.telemetry?.stats?.shutterSamples, 8);
-  assert.deepEqual([...blenderIrFrame.pixels.slice(12, 16)], [255, 255, 255, 128]);
+  assert.deepEqual([...blenderIrFrame.pixels.slice(12, 16)], [...agxBytes([1.0, 1.0, 1.0]), 128]);
   await blenderFilmIr.close();
 
   // 2. AbortSignal 取消挂起 render 后模拟 Blender 孙进程必须彻底死亡

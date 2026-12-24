@@ -1,0 +1,273 @@
+{
+  "$id": "https://beiming-engine.org/schemas/av-review-gate-report.v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "av-review-gate-report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "shot_or_film_id",
+    "exact_export",
+    "reviewer_integrity",
+    "stage_a_audio_triage",
+    "stage_b_dynamic_sweeps",
+    "approved_shot_protection",
+    "dimension_verdicts",
+    "strongest_objection",
+    "final_verdict"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "shot_or_film_id": { "type": "string", "minLength": 1 },
+    "exact_export": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file_path", "sha256", "fps", "duration_s", "resolution", "audio_streams", "lufs_integrated", "true_peak_dbtp", "inspected_ranges"],
+      "properties": {
+        "file_path": { "type": "string", "minLength": 1 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "fps": { "type": "number", "exclusiveMinimum": 0 },
+        "duration_s": { "type": "number", "exclusiveMinimum": 0 },
+        "resolution": { "type": "string", "minLength": 3 },
+        "audio_streams": { "type": "integer", "minimum": 0 },
+        "lufs_integrated": { "type": "number" },
+        "true_peak_dbtp": { "type": ["number", "null"] },
+        "inspected_ranges": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["start_s", "end_s", "kind"],
+            "properties": {
+              "start_s": { "type": "number", "minimum": 0 },
+              "end_s": { "type": "number", "exclusiveMinimum": 0 },
+              "kind": { "enum": ["contiguous_av", "source_cadence_native_frames", "audio_only"] }
+            }
+          }
+        }
+      }
+    },
+    "reviewer_integrity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model_id", "reading_mode", "video_received", "audio_received", "silent_downgrade", "tooling_gaps"],
+      "properties": {
+        "model_id": { "type": "string", "minLength": 1 },
+        "reading_mode": { "enum": ["cold", "informed"] },
+        "video_received": { "type": "boolean" },
+        "audio_received": { "type": "boolean" },
+        "silent_downgrade": { "const": false },
+        "tooling_gaps": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "stage_a_audio_triage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["performed_picture_hidden", "first_impression_summary", "suspect_windows"],
+      "properties": {
+        "performed_picture_hidden": { "type": "boolean" },
+        "first_impression_summary": { "type": "string" },
+        "suspect_windows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["start_s", "end_s", "reason"],
+            "properties": {
+              "start_s": { "type": "number", "minimum": 0 },
+              "end_s": { "type": "number", "exclusiveMinimum": 0 },
+              "kind": { "type": "string", "minLength": 1 },
+              "reason": { "type": "string", "minLength": 1 },
+              "note": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "stage_b_dynamic_sweeps": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cadence_mismatch", "foot_sliding", "hand_key_contact_and_rig", "audio_visual_sync"],
+      "properties": {
+        "cadence_mismatch": { "$ref": "#/$defs/sweep" },
+        "foot_sliding": { "$ref": "#/$defs/sweep" },
+        "hand_key_contact_and_rig": { "$ref": "#/$defs/rig_sweep" },
+        "audio_visual_sync": { "$ref": "#/$defs/sweep" }
+      }
+    },
+    "approved_shot_protection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["prior_snapshot_saved", "adjoining_joins_checked", "neighbor_approved_shots_checked", "owner_preserved_qualities", "track_regression_detected"],
+      "properties": {
+        "prior_snapshot_saved": { "type": "boolean" },
+        "adjoining_joins_checked": { "type": "boolean" },
+        "neighbor_approved_shots_checked": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "owner_preserved_qualities": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["quality", "preserved"],
+            "properties": {
+              "quality": { "type": "string", "minLength": 1 },
+              "preserved": { "type": "boolean" }
+            }
+          }
+        },
+        "track_regression_detected": { "type": "boolean" }
+      }
+    },
+    "dimension_verdicts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["story", "photography", "performance", "sound", "exact_export"],
+      "properties": {
+        "story": { "$ref": "#/$defs/dimension" },
+        "photography": { "$ref": "#/$defs/dimension" },
+        "performance": { "$ref": "#/$defs/dimension" },
+        "sound": { "$ref": "#/$defs/dimension" },
+        "exact_export": { "$ref": "#/$defs/dimension" }
+      }
+    },
+    "strongest_objection": {
+      "type": ["null", "object"],
+      "additionalProperties": false,
+      "required": ["timestamp_s", "dimension", "severity", "description"],
+      "properties": {
+        "timestamp_s": { "type": "number", "minimum": 0 },
+        "dimension": { "type": "string", "minLength": 1 },
+        "severity": { "enum": ["P0", "P1", "P2"] },
+        "description": { "type": "string", "minLength": 1 }
+      }
+    },
+    "final_verdict": { "enum": ["KEEP", "REVISE", "RETHINK", "UNVERIFIED"] }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "final_verdict": { "const": "KEEP" } }, "required": ["final_verdict"] },
+      "then": {
+        "properties": {
+          "reviewer_integrity": {
+            "properties": {
+              "video_received": { "const": true },
+              "tooling_gaps": { "maxItems": 0 }
+            },
+            "required": ["video_received", "tooling_gaps"]
+          },
+          "exact_export": {
+            "properties": {
+              "inspected_ranges": {
+                "contains": {
+                  "type": "object",
+                  "required": ["kind"],
+                  "properties": {
+                    "kind": { "enum": ["contiguous_av", "source_cadence_native_frames"] }
+                  }
+                }
+              }
+            },
+            "required": ["inspected_ranges"]
+          },
+          "stage_b_dynamic_sweeps": {
+            "properties": {
+              "cadence_mismatch": { "properties": { "status": { "enum": ["PASS", "N/A"] } } },
+              "foot_sliding": { "properties": { "status": { "enum": ["PASS", "N/A"] } } },
+              "hand_key_contact_and_rig": {
+                "properties": {
+                  "status": { "enum": ["PASS", "N/A"] },
+                  "max_bone_drift_pct": { "type": "number", "minimum": 0, "maximum": 1.0 }
+                }
+              },
+              "audio_visual_sync": { "properties": { "status": { "enum": ["PASS", "N/A"] } } }
+            },
+            "anyOf": [
+              { "properties": { "cadence_mismatch": { "properties": { "status": { "const": "PASS" } }, "required": ["status"] } }, "required": ["cadence_mismatch"] },
+              { "properties": { "foot_sliding": { "properties": { "status": { "const": "PASS" } }, "required": ["status"] } }, "required": ["foot_sliding"] },
+              { "properties": { "hand_key_contact_and_rig": { "properties": { "status": { "const": "PASS" } }, "required": ["status"] } }, "required": ["hand_key_contact_and_rig"] }
+            ]
+          },
+          "approved_shot_protection": {
+            "properties": {
+              "prior_snapshot_saved": { "const": true },
+              "adjoining_joins_checked": { "const": true },
+              "track_regression_detected": { "const": false },
+              "owner_preserved_qualities": {
+                "items": {
+                  "properties": { "preserved": { "const": true } }
+                }
+              }
+            }
+          },
+          "dimension_verdicts": {
+            "properties": {
+              "story": { "properties": { "verdict": { "const": "PASS" } }, "required": ["verdict"] },
+              "photography": { "properties": { "verdict": { "const": "PASS" } }, "required": ["verdict"] },
+              "performance": { "properties": { "verdict": { "const": "PASS" } }, "required": ["verdict"] },
+              "sound": { "properties": { "verdict": { "const": "PASS" } }, "required": ["verdict"] },
+              "exact_export": { "properties": { "verdict": { "const": "PASS" } }, "required": ["verdict"] }
+            }
+          },
+          "strongest_objection": {
+            "anyOf": [
+              { "type": "null" },
+              { "type": "object", "required": ["severity"], "properties": { "severity": { "const": "P2" } } }
+            ]
+          }
+        },
+        "if": {
+          "properties": { "exact_export": { "properties": { "audio_streams": { "minimum": 1 } }, "required": ["audio_streams"] } },
+          "required": ["exact_export"]
+        },
+        "then": {
+          "properties": {
+            "reviewer_integrity": {
+              "properties": { "audio_received": { "const": true } },
+              "required": ["audio_received"]
+            },
+            "exact_export": {
+              "properties": { "true_peak_dbtp": { "type": "number", "maximum": -1.0 } },
+              "required": ["true_peak_dbtp"]
+            },
+            "stage_b_dynamic_sweeps": {
+              "properties": { "audio_visual_sync": { "properties": { "status": { "const": "PASS" } }, "required": ["status"] } },
+              "required": ["audio_visual_sync"]
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "sweep": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "evidence"],
+      "properties": {
+        "status": { "enum": ["PASS", "FAIL", "N/A", "UNVERIFIED"] },
+        "evidence": { "type": "string" },
+        "flagged_timestamps_s": { "type": "array", "items": { "type": "number", "minimum": 0 } }
+      }
+    },
+    "rig_sweep": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "evidence"],
+      "properties": {
+        "status": { "enum": ["PASS", "FAIL", "N/A", "UNVERIFIED"] },
+        "evidence": { "type": "string" },
+        "max_bone_drift_pct": { "type": "number", "minimum": 0 },
+        "flagged_timestamps_s": { "type": "array", "items": { "type": "number", "minimum": 0 } }
+      }
+    },
+    "dimension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["verdict"],
+      "properties": {
+        "verdict": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

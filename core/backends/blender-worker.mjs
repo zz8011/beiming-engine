@@ -12,6 +12,8 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { assertFinitePixelValue } from '../kernel/spi.mjs';
+import { agxEval } from '../media/color/agx.mjs';
 import { createChildReaper } from './worker-reap.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -221,22 +223,31 @@ function readVerifiedLayer(wsRoot, layer, width, height, components) {
   return buf;
 }
 
-function linearToSrgbByte(c) {
-  if (!Number.isFinite(c) || c <= 0) return 0;
-  const x = c >= 1 ? 1 : c;
-  return Math.round(Math.min(1, Math.max(0, x <= 0.0031308 ? 12.92 * x : 1.055 * (x ** (1 / 2.4)) - 0.055)) * 255);
-}
-
 function decodeLinearRgbaF32ToSrgb8(buf, pixelCount) {
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength), out = new Uint8Array(pixelCount * 4);
   for (let i = 0; i < pixelCount; i++) {
-    const b = i * 16, a = view.getFloat32(b + 12, true);
-    const alpha = Number.isFinite(a) ? Math.min(1, Math.max(0, a)) : 0;
+    const b = i * 16;
     let r = view.getFloat32(b, true), g = view.getFloat32(b + 4, true), bl = view.getFloat32(b + 8, true);
-    if (alpha > 1e-6) { r /= alpha; g /= alpha; bl /= alpha; } else { r = 0; g = 0; bl = 0; }
-    out[i * 4] = linearToSrgbByte(r);
-    out[i * 4 + 1] = linearToSrgbByte(g);
-    out[i * 4 + 2] = linearToSrgbByte(bl);
+    const a = view.getFloat32(b + 12, true);
+    assertFinitePixelValue(r, `/pixels/${i * 4}`);
+    assertFinitePixelValue(g, `/pixels/${i * 4 + 1}`);
+    assertFinitePixelValue(bl, `/pixels/${i * 4 + 2}`);
+    assertFinitePixelValue(a, `/pixels/${i * 4 + 3}`);
+    const alpha = Math.min(1, Math.max(0, a));
+    if (alpha > 1e-6) {
+      r /= alpha; g /= alpha; bl /= alpha;
+      assertFinitePixelValue(r, `/pixels/${i * 4}`);
+      assertFinitePixelValue(g, `/pixels/${i * 4 + 1}`);
+      assertFinitePixelValue(bl, `/pixels/${i * 4 + 2}`);
+      const [sr, sg, sb] = agxEval([r, g, bl], { look: 'mhc', encodeSrgb: true });
+      out[i * 4] = Math.round(sr * 255);
+      out[i * 4 + 1] = Math.round(sg * 255);
+      out[i * 4 + 2] = Math.round(sb * 255);
+    } else {
+      out[i * 4] = 0;
+      out[i * 4 + 1] = 0;
+      out[i * 4 + 2] = 0;
+    }
     out[i * 4 + 3] = Math.round(alpha * 255);
   }
   return out;
@@ -390,7 +401,10 @@ async function handleRender(id, params) {
     let colorBuf;
     try { colorBuf = readVerifiedLayer(workspaceDir, res.layers?.color, width, height, 4); }
     catch (err) { failResult(id, 'INVALID_VALUE', `Blender color 层读取校验失败：${err.message}`); return; }
-    const pixelCount = width * height, rgba = decodeLinearRgbaF32ToSrgb8(colorBuf, pixelCount), auxOut = {};
+    const pixelCount = width * height, auxOut = {};
+    let rgba;
+    try { rgba = decodeLinearRgbaF32ToSrgb8(colorBuf, pixelCount); }
+    catch (err) { failResult(id, err?.code === 'VERIFY_PIXEL_NON_FINITE' ? 'VERIFY_PIXEL_NON_FINITE' : 'INVALID_VALUE', err?.message ?? String(err)); return; }
     let hasAux = false;
     for (const [name, spec] of Object.entries(AUX_SPEC)) {
       if (!res.layers?.[name]) continue;

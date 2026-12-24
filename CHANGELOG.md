@@ -9,6 +9,27 @@
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-24
+
+### Added
+
+- 新增无头 Blender BVH 多对象互穿门禁（PR #342）：新增 `packages/aesthetic-gates/bvh-sandbox.py`、`bvh-interpenetration-gate.py`、`bvh-gate.mjs` 并在 `packages/aesthetic-gates/index.mjs` 导出 `runBvhInterpenetrationGate`、`validateBvhReport`、`detectBlenderBinary`、`normalizeIgnorePairs`、`BvhGateError` 等契约，实现 Python 单一真源 L1 白名单沙箱（覆盖 `.blend`/`.gltf`/`.glb`/`.obj`/`.mtl` 防路径逃逸、序列文件逃逸与脚本驱动拦截）、跨平台进程子树看门狗与共面反向绕序实体外点互检。纯离线几何质检门禁，对现有作品画面与混音无影响。
+- 补齐 DirectorSpec v2 与 Scripter.art PR #50 全量线协议对齐及 Fail-Closed 导入器（PR #346）：更新 `core/kernel/director-spec.schema.json` 与 `core/kernel/director-spec.mjs`（严格连续帧段不变量、字段冲突守卫、`hybrid_l1_ref`+`l3_hero` 强制以 `DIRECTORSPEC_L3_HERO_BLOCKED` 阻断、`symbolic_tts_anchors` 规范化 `shot_id`、`compileDirectorSpecToOTIO` 别名），并在 `core/api/director-spec-ingest.mjs`（经 `core/api/index.mjs` 导出 `INGEST_RECEIPT_VERSION`、`ingestDirectorSpec`）新增带 `outDir` 跨进程排他锁、软链/大小/FIFO 防护与原子回滚的导入工具。对现有作品画面与混音无影响。
+
+### Fixed
+
+- 修复纯 npm 安装 `beiming-engine-server`（无源码仓库检出）时离屏渲染无法读取包外作品目录及内部子路径未导出的问题（PR #343）：`engine/offscreen/{args,batch,cli,daemon}.mjs` 新增受控外部工作根目录（优先级 `--work-root` > `BEIMING_OFFSCREEN_WORK_ROOT` > `BEIMING_FILMS_ROOT` > 包根目录 `ROOT`），执行严格 `realpath` 与跨平台路径边界校验（防 `..`、前缀碰撞与软链逃逸），空环境变量视作未设置、非法 `--work-root` 以退出码 2（`usage.bad-work-root`）拒绝，并同步登记至 `core/foundation/config.mjs`、`tools/env/spec.json` 与 `docs/ENVIRONMENT.md`；同时在 `package.json` `exports` 补齐 `./core/backends/index.mjs`、`./core/api/server.mjs` 与 `./engine/offscreen/cli.mjs` 三个子路径导出，支持纯 npm 节点直接加载统一渲染后端、HTTP 服务与离屏入口。对现有作品画面与混音无影响。
+- 修复 `beiming plates fetch` 不写 `--timeout` 时一张图都取不下来（超时被当成 0 秒）：现在默认每张 600 秒。`beiming plates check` 发现共享底板缺文件时，会提示用这条命令取回。
+- 修复片名不全是汉字时的几处毛病。带间隔号「·」的片名，A 路线生成字体时、C 路线渲完质检时会失败：毛笔字体没有这个字，现在新建时画面上自动写成同形的「•」，`film.json` 的 `title` 不变。A 路线的字母、数字、小数点改为同在一条基线上、按各自的宽度排；B 路线的字母不再浮在汉字上方，空格不再丢失，下划线和片名一样宽。A、B 路线的片名太长时整体缩字号，不再压到主体（C 路线原来就会）。已经建好的 A、C 作品画面不变；已经建好的 B 作品重渲时，片名全是汉字的不变，带字母或空格的会按新的排法显示，下划线还是原来的长度（写在作品自己的 `film.tsx` 里，删掉 `rule` 里的 `width` 就和片名一样宽）。
+- 修复人在做片目录的子文件夹里时，命令不认相对路径：在作品文件夹里写 `beiming film status .`、在 `films/` 里写 `my-film/` 或 `./my-film` 都按敲命令的位置找；`films/<名字>` 在哪个子文件夹里写都照旧。`--out`、`--run-dir` 这类输出位置也一样，不会再写到做片目录的根下。找不到作品时的提示也改成了实际的规则。审片时出处写成文件的，记录里只存相对路径，不带你电脑上的目录。
+- 修复显卡选错时的提示：A、C 路线出图时原来只说“打开页面看控制台”，现在直接写明该改成什么；提示里的 `node tools/rtx/gpucheck.mjs` 也随 npm 包发了，在做片目录里就能跑，逐个后端对比并标出该用哪个。另有几处只给维护者用的脚本，提示里写明了要在引擎仓库里跑。
+- 接入助手（MCP）的说明写清了作品模块要放在哪、成片存在哪。
+- 修复 Python 音频响度、真峰值与母带链路对 `NaN`/`±Inf` 样本静默归零或放行的问题（PR #347，E-P0-1）：`engine/audio/meter.py` 新增单一权威 `_require_finite` 守卫并在 `meter.py`、`stream.py`、`mixing.py` 的计量、流式分块与母带入口及滤波/聚合输出侧复用（`kweight`、`true_peak`、`Loudness.feed`、`TruePeak.feed`、`measure`、`loudness_to`、`master_chain`；`bus_glue_compress` 保持既有 IEEE-754 传播契约）。**行为变化（agent 与脚本注意）**：含非有限采样点的音频输入或母带处理此前可能因比较/峰值语义静默报 `0.0` 或写入损坏 PCM，现在严格 Fail-Closed 抛出 `ValueError("non-finite audio sample")` 拒收；对正常有效音频的混音无影响。
+- 根治 V4 `render()` 容器封装三重假成功（PR #348，E-P0-2）：`core/api/{mux-codec,stream-sink,verbs,run-pipeline}.mjs` 中，默认 `bt709` 交付强制执行 Full→TV 像素范围转换与 BT.709 矩阵转换并写齐 4 项编码器级 VUI 色彩标签；彻底移除缺少 H.264 编码器时的静默降级 `mpeg4`（改为 Fail-Closed 报 `ENV_FFMPEG_MISSING`）；落盘 `rename` 前以全异步 `ffprobe -count_frames` 与 `ffmpeg ebur128` 复测精确帧数、音轨存在性及编码后 AAC 响度/真峰值（违约抛 `VERIFY_DELIVERY`，音频流缺 `duration` 时按流时长→容器时长→`plan.output.frames/fps` 三级回退防止绕过 LUFS 门）；以 `apad + atrim` 替代裸 `-shortest` 防止短音轨截断视频帧，并在混音/母带前将超长音轨截断至目标采样数防止片外尾音拉偏交付段响度。**行为变化与成片封装影响**：此前依赖静默 `mpeg4` 降级、音画截断或编码后响度超标却被误判成功的出片现在会被明确拒收；V4 默认 BT.709 成片的色彩范围转换、音画帧数与交付段响度更准确。
+- 修复 V4 渲染、封装、检视与后端全链路对非有限像素静默归零及线性 HDR 硬截断问题（PR #349，E-P0-3）：`core/kernel/spi.mjs`、`core/backends/{frame-packet.mjs,blender-worker.mjs,webgpu/backend.mjs}` 与 `core/api/{media-inspect.mjs,mux-codec.mjs}` 遇 `NaN`/`±Inf` 统一 Fail-Closed 抛 `VERIFY_PIXEL_NON_FINITE` 并强校像素视图类型、对齐、最小长度与维度（杜绝全 `NaN` 帧与黑帧被判一致）；scene-referred `linear-rec709` 浮点像素导出改用 `core/media/color/agx.mjs`（`agxEval`、`look: 'mhc'`、`encodeSrgb: true`）替代线性硬截断，并区分 `colorRef: 'display'` 避免 sRGB→`rgba16f` 二次 AgX。**行为变化与画面影响**：含非有限像素或非法视图的渲染帧现在直接拒收；V4 线性 HDR 导出链路的高光滚降改由 AgX 视图变换处理，保留高光层次不再硬截断成纯白，对既有 SDR 8-bit 作品与混音无影响。
+- 修复 `engine/audio/qa.py` 与 `engine/audio/sync_kernel.py` 多处静默放行问题（PR #351，E-P1-1/E-P1-2）：对白与掩蔽门在取数前逐块校验整条分轨有限性、采样率与混音一致性、可解码性及 WAV RIFF `data` 块截短（异常一律判 `fail`，掩蔽门新增 `audio.stems=fail`，不再丢弃分轨或补零放行）；`sync_kernel.evaluate_sync` 对 `NaN`/`±Inf` 抛 `ValueError`、保留立体声维度、全静音/无有效特征/低相关峰由 `warn` 改为 `fail`、并用 1 秒宽窗识别窗外真实偏移如实上报；`_probe_video_fps` 在文件缺失或 `ffprobe` 失败/帧率非法时抛 `RuntimeError`，不再静默回退 `24.0` fps。**行为变化（agent 与脚本注意）**：此前因分轨异常、静音/失步或 `ffprobe` 失败被静默放行或仅报警告的音频与同步 QA 现在严格拒收，不改变合规作品的画面与混音。
+- 修复 `core/api/director-spec-ingest.mjs` 在 Windows NTFS 并发回收过期输出目录锁时因 `delete-pending` 瞬态 `EPERM`/`EBUSY`/`EACCES` 引起的误报失败（PR #353）：仅在 `win32` 对瞬态锁竞争施加有界退避重试（软链/非普通文件及非 Windows 平台仍 0 重试立即 Fail-Closed）。对作品画面与混音无影响。
+
 ## [2.2.0] - 2026-12-23
 
 ### Added
@@ -166,7 +187,8 @@
 - 声音 `audio/`：程序化音效、采样配乐、混音与自检。
 - 支持任意分辨率的原生渲染，RTX 工作站走 Vulkan 后端。Release 附 1920×1040 成片 `beiming.mp4` 和原生 3840×2080 成片 `beiming_4k.mp4`。
 
-[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v2.2.0...HEAD
+[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v2.2.1...HEAD
+[2.2.1]: https://github.com/zz8011/beiming-engine/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/zz8011/beiming-engine/compare/v2.1.1...v2.2.0
 [2.1.1]: https://github.com/zz8011/beiming-engine/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/zz8011/beiming-engine/compare/v2.0.1...v2.1.0
