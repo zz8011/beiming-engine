@@ -904,10 +904,20 @@
     {
       "name": "BEIMING_SFX_ROOT",
       "group": "声音",
-      "purpose": "BYO 音效库本地/内网共享盘根目录覆盖（优先级高于 sfx.json；支持多路径分隔）",
+      "purpose": "BYO 音效库本地/内网共享盘根目录覆盖（优先级高于 sfx.json；支持多路径分隔；engine/audio/real-sfx 只取第一个路径）",
       "default": "不设",
       "readBy": [
-        "engine/audio/sfx_library.py"
+        "engine/audio/sfx_library.py",
+        "engine/audio/real-sfx/sfx_index.py"
+      ]
+    },
+    {
+      "name": "BEIMING_SFX_INDEX",
+      "group": "声音",
+      "purpose": "engine/audio/real-sfx 的音效索引文件（SQLite FTS5 items 表或 JSON 夹具）",
+      "default": "不设（命令行必须给 --sfx-index）",
+      "readBy": [
+        "engine/audio/real-sfx/sfx_index.py"
       ]
     },
     {

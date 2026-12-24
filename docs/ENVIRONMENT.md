@@ -223,7 +223,8 @@ doctor 的 `env.vars` 一项会列出当前生效的变量，并提示 `BEIMING_
 | `MINIMAX_API_KEY` | 声音（MiniMax） | MiniMax 云端语音合成（`engine.audio.voice`，`provider=minimax`）的 API Key；也可存入系统钥匙串 `beiming-minimax` | 不设（离线 `synthetic`/`say`/`command` 不需要） |
 | `BEIMING_MINIMAX_KEY` | 声音（MiniMax） | `MINIMAX_API_KEY` 的备用名；未设 `MINIMAX_API_KEY` 时由 MiniMax 配音适配层读取 | 不设 |
 | `BEIMING_SFX_CONFIG` | 声音 | 通用 BYO 音效库配置文件路径（支持多目录 `roots`、许可白名单与缓存目录设置） | `~/.config/beiming/sfx.json` |
-| `BEIMING_SFX_ROOT` | 声音 | BYO 音效库本地/内网共享盘根目录覆盖（优先级高于 `sfx.json`；支持多路径分隔） | 不设 |
+| `BEIMING_SFX_ROOT` | 声音 | BYO 音效库本地/内网共享盘根目录覆盖（优先级高于 `sfx.json`；支持多路径分隔；`engine/audio/real-sfx` 只取第一个路径） | 不设 |
+| `BEIMING_SFX_INDEX` | 声音 | `engine/audio/real-sfx` 的音效索引文件（SQLite FTS5 `items` 表或 JSON 夹具） | 不设（命令行必须给 `--sfx-index`） |
 | `BEIMING_SFX_CACHE` | 声音 | 音效库本地 SQLite FTS5 索引与音频缓存目录（`tools/sfx_library.py` 的 `--cache-dir` 优先） | `~/.cache/beiming/sfx` |
 | `BEIMING_SFX_POLICY` | 声音 | 统一声源路由层（`resolve_sfx`）默认路由策略：`real_first`（默认）或 `gpu_bne_first`（非法值 Fail-Closed） | `real_first` |
 | `BEIMING_SFX_OFFLINE` | 声音 | 设为 `1` 时强制统一声源路由层离线运行，跳过 `tier2_freesound` 等在线拉取源并平滑回退 | 不设（默认仅在显式提供在线源时触发） |
