@@ -2060,9 +2060,9 @@
     "gpuPolicy": "required"
    },
    "source": {
-    "commit": "ab451526d07d0ce34d28e289164ce550d8610da7",
+    "commit": "92f38c1e6f5db4558ed01673902e7f1d663f4fea",
     "dirty": false,
-    "pixelTree": "e8f48268d9c2bae903713c7308fa715f5363b57cedbdec0ea79e44882a232e24",
+    "pixelTree": "b53d75668616c662cee0b638dd2dd9902f2576fa101464e8a3a3adb42c95fcd9",
     "pixelPaths": [
      "assets",
      "engine",
@@ -2076,14 +2076,14 @@
      "src"
     ]
    },
-   "capturedAt": "2026-12-23T11:33:26.209Z",
+   "capturedAt": "2026-12-24T10:15:00.920Z",
    "framesDigest": "5850fd155f7906775298060ea723a4bfafc7e5049be90ef8114d6118c0a7cfd1",
    "frameCount": 12,
    "approval": {
     "by": "project-owner",
-    "reason": "负责人 2026-12-23 看过改前改后对比图后批准（原话：批准更新）：A 模版片名带字母、数字、空格时改用新排法，标准片名 AI 2026 随之变化。相对主干 5ee510253 变 3 帧（tpl:a 的 t=4.6667、6.0000、7.3333），变化只在片名范围内；另外 5 帧（tpl:a 的 t=0.6667、2.0000、3.3333，tpl:c 的 t=6.0000、7.3333）与主干逐像素一致，是旧登记没跟上主干和本机环境，随整套一起更新",
-    "commit": "ab451526d07d0ce34d28e289164ce550d8610da7",
-    "at": "2026-12-23T11:33:26.211Z",
+    "reason": "画面没有变化，只换来源登记：zz8011/beiming-engine#344 压缩合并后，原先登记的分支提交 ab451526d 在主干上找不到了，改成主干提交；全部帧逐像素不变。沿用负责人 2026-12-23 看过对比图后对同一批画面的批准（原话：批准更新）",
+    "commit": "92f38c1e6f5db4558ed01673902e7f1d663f4fea",
+    "at": "2026-12-24T10:15:00.922Z",
     "ref": "https://github.com/zz8011/beiming-engine/pull/344"
    },
    "frames": [
