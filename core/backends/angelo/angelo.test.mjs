@@ -58,9 +58,11 @@ if (process.argv.includes('--version')) {
   if (b.rawStdout) { process.stdout.write(b.rawStdout); }
   else if (b.response) { emit(b.response); }
   else if (b.hang) {
-    if (b.hang === 'grandchild') {
+    if (b.hang !== true) {
       // 孙进程继承 stdout/stderr 后常驻：只有杀整棵进程树才能让它松开管道
-      const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' });
+      // 'grandchild-stubborn' 的孙进程忽略 SIGTERM：只有回收链补发 SIGKILL 之后它才会死
+      const script = b.hang === 'grandchild-stubborn' ? "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)" : 'setInterval(() => {}, 1000)';
+      const grandchild = spawn(process.execPath, ['-e', script], { stdio: 'inherit' });
       writeFileSync(here + '/grandchild.pid', String(grandchild.pid));
     }
     setInterval(() => {}, 1000);
@@ -199,9 +201,46 @@ test('timeout reaps the whole process tree: a grandchild holding the inherited p
   assert.deepEqual((await seen()).map((c) => c.op), ['version', 'job']);
   grandchildPid = Number(await fs.readFile(path.join(dir, 'grandchild.pid'), 'utf8'));
   assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
-  // 整树回收是异步的（Windows 走 taskkill /T /F）：给回收链留出落定时间
-  for (let i = 0; i < 100 && alive(grandchildPid); i++) await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(alive(grandchildPid), false, '孙进程必须随整棵进程树一起被回收');
+});
+
+test('a grandchild that ignores SIGTERM is already dead the moment the timeout error is returned', async (t) => {
+  const { dir, behave, adapter } = await setup(t);
+  await behave({ hang: 'grandchild-stubborn' });
+  let grandchildPid = 0;
+  // 只作断言失败时的兜底清理，不参与判定
+  t.after(() => { if (grandchildPid && alive(grandchildPid)) process.kill(grandchildPid, 'SIGKILL'); });
+  await rejectsCode(() => adapter({ maxTimeoutMs: 600 }).runJob(REQUEST), 'TIMEOUT_ANGELO_JOB');
+  grandchildPid = Number(await fs.readFile(path.join(dir, 'grandchild.pid'), 'utf8'));
+  assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
+  // 不轮询、不等待：回收必须在 reject 之前落定
+  assert.equal(alive(grandchildPid), false, '拿到超时错误时孙进程必须已经终止');
+});
+
+test('a symlinked or junctioned .angelo-jobs pointing outside the asset root is refused and nothing is written there', async (t) => {
+  const outside = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-angelo-outside-')));
+  t.after(() => fs.rm(outside, { recursive: true, force: true }));
+  const { root, behave, seen, adapter } = await setup(t);
+  // junction 在 Windows 上不需要管理员权限，POSIX 上按目录符号链接处理，两种宿主同一条路径
+  for (const target of [outside, path.join(outside, 'not-created-yet')]) {
+    await fs.rm(path.join(root, '.angelo-jobs'), { recursive: true, force: true });
+    await fs.symlink(target, path.join(root, '.angelo-jobs'), 'junction');
+    await rejectsCode(() => adapter().runJob(REQUEST, { probeFirst: false }), 'INVALID_ANGELO_JOB_DIR', (err) => err.path === '/angelo');
+    assert.deepEqual(await fs.readdir(outside), [], '资产根外不得留下任何文件');
+  }
+  assert.equal(await fs.stat(path.join(outside, 'not-created-yet')).then(() => 'created', () => 'absent'), 'absent');
+  assert.deepEqual(await seen(), [], '规格目录被拒后不得起任何子进程');
+
+  // 目录是真的，规格文件本身被换成指向根外的符号链接：rename 只换目录项，不跟着链接往外写
+  await fs.rm(path.join(root, '.angelo-jobs'), { force: true });
+  const specName = `${createHash('sha256').update(JSON.stringify(REQUEST)).digest('hex')}.job.json`;
+  await fs.mkdir(path.join(root, '.angelo-jobs'));
+  await fs.symlink(path.join(outside, 'spec.job.json'), path.join(root, '.angelo-jobs', specName), 'file');
+  await behave({ file: 'hero/model.glb', hex: GLB_HEX });
+  await adapter().runJob(REQUEST, { probeFirst: false });
+  assert.deepEqual(await fs.readdir(outside), [], '规格文件的符号链接不得把请求写根外');
+  assert.equal(await fs.lstat(path.join(root, '.angelo-jobs', specName)).then((st) => st.isSymbolicLink()), false, '规格文件应已被换成普通文件');
+  assert.deepEqual((await seen()).map((c) => c.op), ['job']);
 });
 
 test('malformed stdout and schema-violating responses fail closed with a field path', async (t) => {

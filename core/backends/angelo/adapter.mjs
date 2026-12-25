@@ -4,11 +4,11 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { spawn } from 'node:child_process';
 import process from 'node:process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { CoreError, plainRecord } from '../../kernel/errors.mjs';
-import { createChildReaper } from '../worker-reap.mjs';
+import { createChildReaper, processGroupAlive, signalProcessGroup } from '../worker-reap.mjs';
 import { ANGELO_BACKEND_ID, MAX_ASSET_BYTES, inspectGlb, validateAngeloJobRequest, validateAngeloJobResponse, validateAngeloProbe } from './contract.mjs';
 
 /** Angelo 2.4.0 自身钉在 Blender 5.3.1；清单里只能以 subprocess 隔离登记，in-process 被 plugin-manifest 拒。 */
@@ -17,6 +17,9 @@ const PROBE_TIMEOUT_MS = 30_000;
 const MAX_STDOUT_BYTES = 1024 * 1024;
 const STDERR_TAIL_CHARS = 2000;
 const JOB_DIR = '.angelo-jobs';
+const REAP_POLL_MS = 5;
+const REAP_POLL_MAX = 400;
+const REAP_POLL_ESCALATE = 100;
 
 const inside = (parent, child) => {
   const rel = path.relative(parent, child);
@@ -48,13 +51,27 @@ function runProcess({ reaper, spawnFn, command, args, env, cwd, timeoutMs, maxSt
       clearTimeout(timer);
       fn();
     };
-    const abort = (reason) => {
-      void reaper.killAndReap(child);
+    const abort = async (reason) => {
+      // 先落定再回收：之后的 close/error 一律作废，stderr 尾巴在等待前定格
+      done = true;
+      clearTimeout(timer);
       child.stdout.destroy();
       child.stderr.destroy();
-      settle(() => reject(reason === 'timeout'
-        ? toolError('TIMEOUT_ANGELO_JOB', `Angelo 超过 ${timeoutMs}ms 未结束，已终止`, { stderrTail: tail(stderrText) })
-        : toolError('INVALID_ANGELO_OUTPUT', 'Angelo 标准输出超过 1 MiB，已终止', { stderrTail: tail(stderrText) })));
+      const stderrTail = tail(stderrText);
+      // 必须等整棵进程树回收完再报错：忽略 SIGTERM 的孙进程要到补发 SIGKILL 之后才死，
+      // 调用方拿到超时错误时不能还留着占着 GPU 的进程
+      await reaper.killAndReap(child);
+      // 回收链落定只说明 SIGKILL 已发出，进程消失还有一小段窗口：等到进程组确实空了再报错。
+      // 组还在就再补一次 SIGKILL（幂等）；次数用尽仍不空也照常报错，不让一个杀不掉的进程把调用方挂死。
+      if (process.platform !== 'win32') {
+        for (let i = 0; i < REAP_POLL_MAX && processGroupAlive(child.pid); i++) {
+          if (i % REAP_POLL_ESCALATE === 0) signalProcessGroup(child.pid, 'SIGKILL');
+          await new Promise((resolve) => setTimeout(resolve, REAP_POLL_MS));
+        }
+      }
+      reject(reason === 'timeout'
+        ? toolError('TIMEOUT_ANGELO_JOB', `Angelo 超过 ${timeoutMs}ms 未结束，已终止`, { stderrTail })
+        : toolError('INVALID_ANGELO_OUTPUT', 'Angelo 标准输出超过 1 MiB，已终止', { stderrTail }));
     };
     child.stdout.on('data', (chunk) => {
       outBytes += chunk.length;
@@ -76,6 +93,32 @@ function runProcess({ reaper, spawnFn, command, args, env, cwd, timeoutMs, maxSt
 function parseJson(text, what) {
   try { return JSON.parse(text); }
   catch (error) { throw toolError('INVALID_ANGELO_OUTPUT', `${what}不是合法 JSON`, { cause: error }); }
+}
+
+/**
+ * 把请求写进 <assetRoot>/.angelo-jobs/<内容哈希>.job.json。规格目录只当不可信路径：
+ * 目录是符号链接（含 Windows junction）或经 realpath 落到资产根外即拒，一个字节都不往外写；
+ * 内容先独占创建写进同目录的临时文件，再 rename 顶替规格文件：rename 只换目录项，不跟随已有的符号链接。
+ */
+async function writeSpec(jobDir, job) {
+  const refuse = (why) => { throw toolError('INVALID_ANGELO_JOB_DIR', `规格目录拒收：${why}`, { received: jobDir }); };
+  try { await fs.mkdir(jobDir, { recursive: true }); }
+  catch (error) { refuse(`建不出目录（${error.code ?? error.message}）`); }
+  const [stat, rootReal, dirReal] = await Promise.all([fs.lstat(jobDir), fs.realpath(path.dirname(jobDir)), fs.realpath(jobDir)]);
+  if (stat.isSymbolicLink()) refuse('目录是符号链接');
+  if (!inside(rootReal, dirReal)) refuse('目录落到资产根外');
+  const spec = path.join(jobDir, `${createHash('sha256').update(JSON.stringify(job)).digest('hex')}.job.json`);
+  const partial = path.join(jobDir, `.${randomBytes(8).toString('hex')}.partial`);
+  try {
+    const handle = await fs.open(partial, 'wx');
+    await handle.writeFile(JSON.stringify(job), 'utf8');
+    await handle.close();
+    await fs.rename(partial, spec);
+  } catch (error) {
+    await fs.rm(partial, { force: true });
+    refuse(`写不进规格文件（${error.code ?? error.message}）`);
+  }
+  return spec;
 }
 
 export function createAngeloAdapter({
@@ -124,9 +167,7 @@ export function createAngeloAdapter({
     // 资产根可能还不存在：子进程以它为 cwd，缺目录会被当成「起不来」
     await fs.mkdir(assetRoot, { recursive: true });
     if (probeFirst) await probe();
-    await fs.mkdir(jobDir, { recursive: true });
-    const spec = path.join(jobDir, `${createHash('sha256').update(JSON.stringify(job)).digest('hex')}.job.json`);
-    await fs.writeFile(spec, JSON.stringify(job), 'utf8');
+    const spec = await writeSpec(jobDir, job);
     const text = await runCli(['--file', spec, '--out', assetRoot], Math.min(job.budget.timeoutMs, maxTimeoutMs));
     const response = validateAngeloJobResponse(parseJson(text, '作业响应'));
     return { request: job, response, asset: await verifyAsset(response) };
