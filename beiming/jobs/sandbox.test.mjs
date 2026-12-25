@@ -11,6 +11,7 @@ import timers from 'node:timers';
 import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { SHARE_ENV, Worker } from 'node:worker_threads';
+import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import {
   buildContainerSpec,
   detectSandboxBackend,
@@ -38,7 +39,7 @@ const WIN_REQUIRED_VARS = ['HOMEDRIVE', 'HOMEPATH', 'LOGONSERVER', 'PATH', 'SYST
 // 夹具路径故意不规范化：Windows 上 os.tmpdir() 是 8.3 短路径（RUNNER~1），被测代码要自己认出来。
 function fixture(t) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-a13-'));
-  t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 3 }));
+  t.after(() => fsRetryRm(base, { recursive: true, force: true, maxRetries: 3 }));
   const root = path.join(base, 'workspaces');
   const own = path.join(root, 'ws-a');
   const sibling = path.join(root, 'ws-b');
@@ -444,7 +445,7 @@ function weakened(mutate) {
         });
       });
     } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      await fsRetryRm(tmpDir, { recursive: true, force: true });
     }
   };
 }
@@ -768,6 +769,7 @@ test('A13-21 进程隔离的诱饵要全程活着：起来时宿主机确认它�
   };
   const killDecoy = async (pid) => {
     process.kill(pid, 'SIGKILL');
+    // watchdog: 等待被强杀诱饵从内核进程表消失的有界轮询，非精度断言尺子
     for (let tries = 0; alive(pid) && tries < 500; tries += 1) await new Promise((resolve) => { setTimeout(resolve, 10); });
     assert.equal(alive(pid), false, '诱饵没杀掉');
   };
@@ -1117,6 +1119,7 @@ function forceKillPid(pid) {
   }
 }
 
+// watchdog: 等待后台子进程退出收敛的有界轮询，非精度断言尺子
 const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 const promptLimitMs = process.platform === 'win32' ? 3900 : 3000;
 
@@ -1131,6 +1134,7 @@ test('A13-28 超时收尾：子进程继承标准输出与标准错误阻塞时�
     'setTimeout(() => {}, 60000);',
   ].join('\n'));
 
+  // watchdog: promptLimitMs 收尾时延上界防护（已在 BEIMING_TEST_SERIAL 串行运行），非精度断言尺子
   const start = Date.now();
   const result = await runInWorkspaceSandbox({
     ...options,
@@ -1139,6 +1143,7 @@ test('A13-28 超时收尾：子进程继承标准输出与标准错误阻塞时�
     allowDegraded: true,
     timeoutMs: 1500,
   });
+  // watchdog: promptLimitMs 收尾时延上界防护（已在 BEIMING_TEST_SERIAL 串行运行），非精度断言尺子
   const elapsed = Date.now() - start;
   const line = result.stdout.trim().split('\n')[0];
   childPid = line ? JSON.parse(line).pid : null;
@@ -1161,6 +1166,7 @@ test('A13-29 超时收尾：独立会话后代进程继承标准输出与标准�
     'setTimeout(() => {}, 60000);',
   ].join('\n'));
 
+  // watchdog: promptLimitMs 收尾时延上界防护（已在 BEIMING_TEST_SERIAL 串行运行），非精度断言尺子
   const start = Date.now();
   const result = await runInWorkspaceSandbox({
     ...options,
@@ -1169,6 +1175,7 @@ test('A13-29 超时收尾：独立会话后代进程继承标准输出与标准�
     allowDegraded: true,
     timeoutMs: 1500,
   });
+  // watchdog: promptLimitMs 收尾时延上界防护（已在 BEIMING_TEST_SERIAL 串行运行），非精度断言尺子
   const elapsed = Date.now() - start;
   const line = result.stdout.trim().split('\n')[0];
   grandchildPid = line ? JSON.parse(line).pid : null;
@@ -1250,6 +1257,7 @@ test('A13-31 退出后管道收尾：主进程正常退出而子进程仍占用�
     'console.log(JSON.stringify({ ok: true, pid: child.pid }));',
   ].join('\n'));
 
+  // watchdog: promptLimitMs 收尾时延上界防护（已在 BEIMING_TEST_SERIAL 串行运行），非精度断言尺子
   const start = Date.now();
   const result = await runInWorkspaceSandbox({
     ...options,
@@ -1258,6 +1266,7 @@ test('A13-31 退出后管道收尾：主进程正常退出而子进程仍占用�
     allowDegraded: true,
     timeoutMs: 10000,
   });
+  // watchdog: promptLimitMs 收尾时延上界防护（已在 BEIMING_TEST_SERIAL 串行运行），非精度断言尺子
   const elapsed = Date.now() - start;
   const info = JSON.parse(result.stdout.trim());
   childPid = info.pid;
@@ -1272,6 +1281,7 @@ test('A13-31 退出后管道收尾：主进程正常退出而子进程仍占用�
 test('A13-32 macOS seatbelt 超时收尾与工作线程兼容：超时按时结束且 worker_threads 正常运行', seatbeltOnly, async (t) => {
   const { options, app } = fixture(t);
   fs.writeFileSync(path.join(app, 'hang.mjs'), 'setTimeout(() => {}, 60000);\n');
+  // watchdog: promptLimitMs 收尾时延上界防护（已在 BEIMING_TEST_SERIAL 串行运行），非精度断言尺子
   const start = Date.now();
   const timed = await runInWorkspaceSandbox({
     ...options,
@@ -1280,6 +1290,7 @@ test('A13-32 macOS seatbelt 超时收尾与工作线程兼容：超时按时结�
     backend: 'darwin-seatbelt',
     timeoutMs: 1500,
   });
+  // watchdog: promptLimitMs 收尾时延上界防护（已在 BEIMING_TEST_SERIAL 串行运行），非精度断言尺子
   const elapsed = Date.now() - start;
   assert.equal(timed.timedOut, true);
   assert.ok(elapsed < promptLimitMs, `seatbelt 超时耗时 ${elapsed}ms，超过上限 ${promptLimitMs}ms`);
@@ -1721,8 +1732,10 @@ test('A13-31c Windows 收割器实测：根进程退出后毫秒级收掉独立�
   const orphan = await spawnTree(false);
   pids.push(orphan.childPid);
   assert.equal(isPidAlive(orphan.childPid), true);
+  // watchdog: Win32 收割器耗时上界防护（对比旧 PowerShell/CIM 路径），非精度断言尺子
   const start = Date.now();
   assert.equal(await runWin32Reaper({ rootPid: orphan.root.pid, spawnedAtMs, rootExitedAtMs: orphan.exitedAtMs }), true);
+  // watchdog: Win32 收割器耗时上界防护（对比旧 PowerShell/CIM 路径），非精度断言尺子
   const elapsed = Date.now() - start;
   assert.equal(isPidAlive(orphan.childPid), false, `孤儿后代 ${orphan.childPid} 应已终止`);
   assert.ok(elapsed < 2000, `收割耗时 ${elapsed}ms 应远低于旧 PowerShell/CIM 路径`);
@@ -1730,11 +1743,11 @@ test('A13-31c Windows 收割器实测：根进程退出后毫秒级收掉独立�
 
   const live = await spawnTree(true);
   pids.push(live.root.pid, live.childPid);
-  assert.equal(await runWin32Reaper({ rootPid: live.root.pid, protectPid: live.childPid, spawnedAtMs: Date.now() - 1000 }), true);
+  assert.equal(await runWin32Reaper({ rootPid: live.root.pid, protectPid: live.childPid, spawnedAtMs: spawnedAtMs - 1000 }), true);
   assert.equal(isPidAlive(live.childPid), true, '受保护进程不应被收割');
-  assert.equal(await runWin32Reaper({ rootPid: live.root.pid, spawnedAtMs: Date.now() - 60_000, rootExitedAtMs: spawnedAtMs - 1000 }), true);
+  assert.equal(await runWin32Reaper({ rootPid: live.root.pid, spawnedAtMs: spawnedAtMs - 60_000, rootExitedAtMs: spawnedAtMs - 1000 }), true);
   assert.equal(isPidAlive(live.childPid), true, '晚于根进程退出时刻创建的子进程属于复用进程号的无关进程，不应被收割');
-  assert.equal(await runWin32Reaper({ rootPid: live.root.pid, spawnedAtMs: Date.now() - 60_000 }), true);
+  assert.equal(await runWin32Reaper({ rootPid: live.root.pid, spawnedAtMs: spawnedAtMs - 60_000 }), true);
   for (let i = 0; i < 50 && isPidAlive(live.childPid); i += 1) await pause(20);
   assert.equal(
     isPidAlive(live.childPid),

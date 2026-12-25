@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import * as THREE from 'three';
 import { lookTopology, runLookChildInGroup, cleanupLookChildren } from './r187-look-regression.mjs';
 import { browserOk } from '../../tests/ci/browser.mjs';
@@ -35,7 +36,7 @@ async function withSingleInstall({ includePlaywright }, check) {
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module', dependencies }));
     fs.writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify(lock));
     return await check(dir, modules, lock);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { await fsRetryRm(dir, { recursive: true, force: true }); }
 }
 
 test('W5 单装纯 Node 拓扑与 --freeze 拒写保护', async () => {

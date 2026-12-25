@@ -99,7 +99,7 @@ test('removeTempDir: win32 重试前解除真实只读文件位且不跟踪符�
     if (process.platform !== 'win32') assert.equal(fs.statSync(outFile).mode & 0o222, 0, '不得顺符号链接修改外部文件权限');
   } finally {
     try { fs.chmodSync(path.join(outside, 'keep'), 0o666); } catch { /* 清理 */ }
-    fs.rmSync(outside, { recursive: true, force: true });
-    fs.rmSync(dir, { recursive: true, force: true });
+    removeTempDir(outside);
+    removeTempDir(dir);
   }
 });

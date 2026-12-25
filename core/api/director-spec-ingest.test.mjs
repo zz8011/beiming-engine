@@ -3,13 +3,14 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { lstat as lstatAsync, open as openAsync, unlink as unlinkAsync } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
+import { fsRetryRm } from '../foundation/atomic-fs.mjs';
 import { CoreError } from '../kernel/errors.mjs';
 import { compileDirectorSpecToFilmIR } from '../kernel/director-spec.mjs';
 import * as apiBarrel from './index.mjs';
@@ -25,7 +26,7 @@ function withTempDir(fn) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'bm-directorspec-api-'));
   return Promise.resolve()
     .then(() => fn(dir))
-    .finally(() => rmSync(dir, { recursive: true, force: true }));
+    .finally(() => fsRetryRm(dir, { recursive: true, force: true }));
 }
 
 async function runIngestCli(args, { cli = INGEST_CLI, cwd } = {}) {
@@ -445,8 +446,10 @@ test('12. 负测（P1-1）：outDir 锁路径被悬空软链 / 外部文件软�
       const out = path.join(dir, `out-${label}`);
       mkdirSync(out);
       plant(out);
+      // watchdog: 锁异常路径 fail-closed 上界防护（防退化回 30s 忙等），非功能断言尺子
       const t0 = performance.now();
       await rejectsCore(label, () => ingestDirectorSpec(spec, { outDir: out }), 'DIRECTORSPEC_SYMLINK_FORBIDDEN');
+      // watchdog: 锁异常路径 fail-closed 上界防护（防退化回 30s 忙等），非功能断言尺子
       timings[label] = Math.round(performance.now() - t0);
       assert.ok(timings[label] < 500, `${label} 锁必须立即失败，实际 ${timings[label]}ms`);
       assert.deepEqual(readdirSync(out), [LOCK_NAME], `${label} 失败后不得产出三件套`);
@@ -523,8 +526,10 @@ test('14. 负测（P1-3）：超大输入、软链输入（直接/父目录）�
     if (process.platform !== 'win32') {
       const fifoPath = path.join(allowedRoot, 'spec.fifo');
       await execFileAsync('mkfifo', [fifoPath]);
+      // watchdog: POSIX FIFO 输入立即拒绝防护（防事件循环挂起），非功能断言尺子
       const t0 = performance.now();
       await rejectsCore('posix fifo input', () => ingestDirectorSpec(fifoPath, { allowedRoot }), ARG);
+      // watchdog: POSIX FIFO 输入立即拒绝防护（防事件循环挂起），非功能断言尺子
       const fifoMs = Math.round(performance.now() - t0);
       assert.ok(fifoMs < 500, `POSIX FIFO 输入必须立即拒绝且不挂起，实际 ${fifoMs}ms`);
       neg += 1;
@@ -541,7 +546,7 @@ test('15. 回归（Cycle 4 P1）：10 轮×4 并发 stale 锁竞争恢复，40/4
     const outDir = path.join(dir, 'stale-shared-out');
     mkdirSync(outDir, { recursive: true });
     const lockPath = path.join(outDir, LOCK_NAME);
-    const staleDate = new Date(Date.now() - 120_000);
+    const staleDate = new Date('2020-01-01T00:00:00.000Z');
     for (let round = 0; round < ROUNDS; round++) {
       writeFileSync(lockPath, JSON.stringify({ pid: 999999, hostname: 'stale-host', created_at: staleDate.toISOString() }));
       utimesSync(lockPath, staleDate, staleDate);
@@ -740,7 +745,7 @@ test('17. 负测（Fail-Closed）：非 win32 遇到 EPERM 立即拒绝，win32 
     }
 
     // stale 锁 unlink 持续 EPERM：linux 0 重试即拒；win32 有界重试后拒绝，绝不空转 30s。
-    const staleDate = new Date(Date.now() - 120_000);
+    const staleDate = new Date('2020-01-01T00:00:00.000Z');
     const lockPath = path.join(outDir, LOCK_NAME);
     writeFileSync(lockPath, JSON.stringify({ pid: 999999 }));
     utimesSync(lockPath, staleDate, staleDate);

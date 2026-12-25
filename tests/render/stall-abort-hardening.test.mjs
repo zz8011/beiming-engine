@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import { RenderError } from '../../engine/render/lib/errors.mjs';
 import * as pageMod from '../../engine/render/page.mjs';
 import * as pageQaMod from '../../engine/render/lib/page-qa.mjs';
@@ -24,7 +25,7 @@ import { Legacy } from '../../tools/film/lib/legacy.mjs';
 import { fileHash, hashJson, hashTree } from '../../tools/film/lib/repo.mjs';
 
 const mkTmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'bm-stall-guard-'));
-const rmDir = dir => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+const rmDir = dir => fsRetryRm(dir, { recursive: true, force: true, maxRetries: 10, baseDelayMs: 50, maxDelayMs: 200 });
 const yieldTick = () => new Promise(r => setImmediate(r));
 const hasFfmpeg = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore', windowsHide: true }).status === 0
   && spawnSync('ffprobe', ['-version'], { stdio: 'ignore', windowsHide: true }).status === 0;
@@ -94,6 +95,7 @@ await runCli(cmd);
       child.on('message', m => {
         if (m?.type === 'ready') child.send({ type: 'stop' });
       });
+      // watchdog: 子进程防挂死强杀看门狗，非断言尺子
       const guard = setTimeout(() => {
         try { child.kill('SIGKILL'); } catch { /* ignore */ }
         reject(new Error(`child timed out; stderr=${stderr}`));
@@ -106,7 +108,7 @@ await runCli(cmd);
     assert.match(res.stderr, /错误\[signal\.sigterm\]/, `必须完整走完收尾并打印 signal.sigterm：${res.stderr}`);
     assert.equal(fs.existsSync(sentinel), true, 'life.defer 收尾清理必须真正执行');
   } finally {
-    rmDir(dir);
+    await rmDir(dir);
   }
 });
 
@@ -143,7 +145,7 @@ test('2. 负测：guardFilmOp / finalFaultCheck 在挂死、AbortSignal 与页�
   // 2c) 页面崩溃（film.failed）立即打断挂起的调用
   const crashFilm = makeMockFilm();
   const crashErr = new RenderError('failure.page-crash', '页面进程崩溃了');
-  setTimeout(() => crashFilm.fail(crashErr), 25);
+  setImmediate(() => crashFilm.fail(crashErr));
   await assert.rejects(
     () => pageMod.guardFilmOp(crashFilm, () => new Promise(() => {}), {
       timeoutMs: 5000, signal: ac.signal, code: 'timeout.frame', where: '第 0 路第 3 帧', action: '截图',
@@ -206,7 +208,7 @@ test('3. 负测：renderRange 在 capture 挂死时响应 AbortSignal 与单帧�
     assert.equal(live.size, 0, '超时后 live 子进程集合必须清零');
     assert.deepEqual(fs.readdirSync(dir).filter(n => n.includes('.partial')), [], '超时后不得残留 .partial 文件');
   } finally {
-    rmDir(dir);
+    await rmDir(dir);
   }
 });
 
@@ -323,7 +325,7 @@ test('4. 负测：软件渲染退回串行（防 audio.qa 被 SwiftShader/x264 �
   } finally {
     if (prevAngle === undefined) delete process.env.BEIMING_ANGLE;
     else process.env.BEIMING_ANGLE = prevAngle;
-    rmDir(root);
+    await rmDir(root);
   }
 });
 
@@ -367,6 +369,7 @@ await runCli(cmd);
       let stderr = '';
       child.stderr.on('data', d => { stderr += d; });
       child.on('message', m => { if (m?.type === 'ready') child.send({ type: 'stop' }); });
+      // watchdog: 并发子进程防挂死强杀看门狗，非断言尺子
       const guard = setTimeout(() => {
         try { child.kill('SIGKILL'); } catch { /* ignore */ }
         reject(new Error(`worker ${idx} timed out`));
@@ -385,11 +388,12 @@ await runCli(cmd);
     }
     process.stderr.write(`[stall-abort-hardening] concurrent CJK-path IPC stop verified samples=${results.length}/${N}\n`);
   } finally {
-    rmDir(root);
+    await rmDir(root);
   }
 });
 
 test('6. 对照 + 负测：QA 长历史顺序 replay 累计超单帧预算但不误杀，单步卡死必触发 timeout.frame', async () => {
+  // watchdog: 驱动真实 guardFilmOp 单帧超时的模拟步骤耗时定时器，非精度断言尺子
   const delay = ms => new Promise(r => setTimeout(r, ms));
   let samples = 0;
 
@@ -424,6 +428,7 @@ test('6. 对照 + 负测：QA 长历史顺序 replay 累计超单帧预算但不
   const okRes = await pageQaMod.finishPageQaChunk(okFilm, okRows, okPeaks, async () => {
     for (let step = 0; step < historyFrames; step++) {
       await pageMod.guardFilmOp(okFilm, async () => {
+        // watchdog: 模拟单帧重放真实耗时（35ms < 200ms 预算），非精度断言尺子
         await delay(35);
         replayedSteps++;
       }, { timeoutMs: perStepTimeoutMs, signal: acOk.signal, where: `重放第 ${step} 帧`, action: '单帧重放', code: 'timeout.frame' });
@@ -476,6 +481,7 @@ test('6. 对照 + 负测：QA 长历史顺序 replay 累计超单帧预算但不
 });
 
 test('7. 负测 + 对照：film.capture 遵守调用方配置的 frameTimeoutMs（大于 BEIMING_FRAME_TIMEOUT 不误杀，跨请求不泄漏，真卡死仍必红）', async () => {
+  // watchdog: 驱动真实 guardFilmOp 单帧超时的模拟步骤耗时定时器，非精度断言尺子
   const delay = ms => new Promise(r => setTimeout(r, ms));
   const prevEnv = process.env.BEIMING_FRAME_TIMEOUT;
   process.env.BEIMING_FRAME_TIMEOUT = '0.05'; // 50ms 默认上限
@@ -504,6 +510,7 @@ test('7. 负测 + 对照：film.capture 遵守调用方配置的 frameTimeoutMs�
     const ac1 = new AbortController();
     const film1 = makeGuardedFilm({ signal: ac1.signal });
     let readbackCount = 0;
+    // watchdog: 验证大于默认 50ms 预算的 120ms 慢截图在 1500ms 预算下不被误杀，非精度断言尺子
     film1._rawCapture = async () => { await delay(120); return Buffer.from('slow-ok'); };
     await pageMod.renderFrame(film1, 0, { timeoutMs: 1500, where: '第 0 帧', signal: ac1.signal });
     const out1 = await film1.capture('png', 95, () => { readbackCount++; });
@@ -527,6 +534,7 @@ test('7. 负测 + 对照：film.capture 遵守调用方配置的 frameTimeoutMs�
     // 7c) openFilm({ frameTimeoutMs }) 路径（含 video --plan）：未传 renderFrame timeoutMs 时直接沿用 openOptions.frameTimeoutMs
     const ac3 = new AbortController();
     const film3 = makeGuardedFilm({ frameTimeoutMs: 1500, signal: ac3.signal });
+    // watchdog: 验证 openFilm frameTimeoutMs=1500ms 下 120ms 慢截图不被误杀，非精度断言尺子
     film3._rawCapture = async () => { await delay(120); return Buffer.from('open-ok'); };
     await pageMod.renderFrame(film3, 0, { signal: ac3.signal });
     const out3 = await film3.capture('png');
