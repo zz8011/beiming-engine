@@ -195,7 +195,7 @@
       "source": { "repo": "https://github.com/notofonts/noto-cjk", "commit": "f8d157532fbfaeda587e826d4cd5b21a49186f7c", "path": "Serif/OTF/SimplifiedChinese/NotoSerifCJKsc-Bold.otf", "committed": "2024-07-30" },
       "urls": [
         "https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Serif/OTF/SimplifiedChinese/NotoSerifCJKsc-Bold.otf",
-        "https://cdn.statically.io/gh/notofonts/noto-cjk@f8d157532fbfaeda587e826d4cd5b21a49186f7c/Serif/OTF/SimplifiedChinese/NotoSerifCJKsc-Bold.otf"
+        "https://mirror.math.princeton.edu/pub/CTAN/fonts/notocjksc/NotoSerifCJKsc-Bold.otf"
       ]
     },
     {

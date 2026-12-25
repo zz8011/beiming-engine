@@ -45,6 +45,7 @@ export function validateLock(lock, { root = ROOT } = {}) {
     if (!HEX64.test(f?.sha256 || '')) p.push(`${at} 的 sha256 要是 64 位小写十六进制`);
     if (!Number.isInteger(f?.bytes) || f.bytes <= 0) p.push(`${at} 的 bytes 要是正整数`);
     if (!Array.isArray(f?.urls) || !f.urls.length || f.urls.some(u => !/^https:\/\//.test(u))) p.push(`${at} 的 urls 至少一个，且都是 https`);
+    if (Array.isArray(f?.urls) && f.urls.some(u => typeof u === 'string' && /^https?:\/\/(?:[^/?#]*\.)?cdn\.statically\.io(?::\d+)?(?:[/?#]|$)/i.test(u))) p.push(`${at} 的 urls 不得使用不可靠镜像 cdn.statically.io`);
     if (f?.file && (f.file.includes('/') || f.file.includes('\\'))) p.push(`${at} 的 file 只写文件名`);
     if (f?.licenseFile && !fs.existsSync(path.join(root, f.licenseFile))) p.push(`${at} 的许可文件 ${f.licenseFile} 不存在`);
     if (f?.licenseSha256 !== undefined && !HEX64.test(f.licenseSha256)) p.push(`${at} 的 licenseSha256 要是 64 位小写十六进制`);
