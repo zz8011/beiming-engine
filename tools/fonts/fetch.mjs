@@ -12,11 +12,11 @@ export const PROXY_HINT = '要走代理时设 HTTPS_PROXY 并加 NODE_USE_ENV_PR
 const CACHE_HINT = '内网可把清单里的文件拷进缓存目录后跑 --check';
 
 /** 下载到 part 并边写边算 sha256；中断或超时就停。tools/plates/fetch.mjs 也用它。 */
-export async function download(url, part, timeoutMs, onCleanup) {
+export async function download(url, part, timeoutMs, onCleanup, { redirect = 'follow' } = {}) {
   const ac = new AbortController(), timer = setTimeout(() => ac.abort(new Error(`超过 ${Math.round(timeoutMs / 1000)} 秒`)), timeoutMs);
   const undo = onCleanup(() => ac.abort(new Error('被中断')));
   try {
-    const r = await fetch(url, { signal: ac.signal, redirect: 'follow' });
+    const r = await fetch(url, { signal: ac.signal, redirect });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const h = crypto.createHash('sha256'), fd = fs.openSync(part, 'w');
     let n = 0;

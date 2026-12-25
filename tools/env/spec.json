@@ -957,6 +957,15 @@
       ]
     },
     {
+      "name": "BEIMING_PLATES_MIRROR",
+      "group": "共享图（tools/plates）",
+      "purpose": "共享底板与画风参考图拉取镜像基址覆写（仅允许 https 或本机回环 http，仍逐字节核对登记的 sha256，显式设置时不回落公网）",
+      "default": "不设（默认从 raw.githubusercontent.com/zz8011/beiming-engine 按版本标签与 main 拉取）",
+      "readBy": [
+        "tools/plates/fetch.mjs"
+      ]
+    },
+    {
       "name": "BEIMING_SH",
       "group": "过渡期 sh",
       "purpose": "POSIX sh 的完整路径（Windows 上 Git for Windows 装在非默认位置时用）；常规出片已默认走 Node / Python，仅直接调用 .sh 兼容壳或 .sh 声音脚本时需要",
