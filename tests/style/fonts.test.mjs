@@ -42,19 +42,24 @@ test('清单解析与缺字：缺的字逐个列出', () => {
   assert.throws(() => parseFontsManifest({ schemaVersion: 1, fonts: [{ family: 'x' }] }), /缺 family \/ file \/ chars/);
 });
 
-test('字体锁定清单：仓库里的清单合格；反例逐条报出', () => {
+test('字体锁定清单：仓库里的清单合格；反例逐条报出（含禁用的 cdn.statically.io）', () => {
   const lock = loadLock();
   assert.deepEqual(validateLock(lock), []);
-  for (const f of lock.fonts) assert.equal(f.license, 'OFL-1.1');
+  for (const f of lock.fonts) {
+    assert.equal(f.license, 'OFL-1.1');
+    for (const u of f.urls) assert.doesNotMatch(u, /^https?:\/\/(?:[^/?#]*\.)?cdn\.statically\.io(?::\d+)?(?:[/?#]|$)/i, `${f.id} 不得再使用不可靠镜像 cdn.statically.io`);
+  }
   const bad = structuredClone(lock);
   bad.fonts[0].sha256 = 'abc';
   bad.fonts[1].license = 'Apache-2.0';
   bad.fonts[2].urls = ['http://example.com/x.ttf'];
-  bad.fonts.push({ ...bad.fonts[3] });
+  bad.fonts[3].urls = ['https://cdn.statically.io/gh/notofonts/noto-cjk@main/x.otf'];
+  bad.fonts.push({ ...bad.fonts[4] });
   const p = validateLock(bad).join('\n');
   assert.match(p, /sha256/);
   assert.match(p, /只收 OFL-1\.1/);
   assert.match(p, /https/);
+  assert.match(p, /cdn\.statically\.io/);
   assert.match(p, /重复/);
 });
 
@@ -599,4 +604,118 @@ test('subset.mjs：新子集带内容短哈希文件名；替换 fonts.json 失�
       assert.equal(runMock([d, '--check', '--json']).status, 0, 'V2 失败后旧清单与旧子集仍完整可用');
     } finally { fs.rmSync(d, { recursive: true, force: true }); }
   });
+});
+
+test('fetch.mjs：缓存缺失时回退备用镜像并校验 SHA-256；哈希篡改、截断与全源失败均 fail-closed 且不留半成品', () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-fetch-mock-'));
+  try {
+    const validBytes = Buffer.from('mock-valid-font-payload-bytes-0123456789');
+    const validSha = crypto.createHash('sha256').update(validBytes).digest('hex');
+    const primaryUrl = 'https://primary.invalid/MockFetch.otf';
+    const fallbackUrl = 'https://fallback.invalid/MockFetch.otf';
+    const mockLock = {
+      schema: 'beiming.fonts-lock/1',
+      cacheDir: '.cache/fonts',
+      fonts: [{
+        id: 'mock-fetch', family: 'Mock Fetch', style: 'Regular', weight: 400, variable: false, version: '1.0',
+        license: 'OFL-1.1', licenseFile: 'fonts/licenses/OFL-noto-cjk.txt',
+        copyright: 'Copyright Test', reservedFontNames: [],
+        file: 'MockFetch.otf', bytes: validBytes.length, sha256: validSha,
+        urls: [primaryUrl, fallbackUrl],
+      }],
+    };
+    const preload = path.join(work, 'fetch-preload.mjs');
+    fs.writeFileSync(preload, [
+      "import fs from 'node:fs';",
+      "import path from 'node:path';",
+      'const target = path.resolve(process.env.BM_TEST_LOCK_TARGET);',
+      'const payload = process.env.BM_TEST_LOCK_JSON;',
+      'const callsFile = process.env.BM_TEST_FETCH_CALLS;',
+      'const modes = JSON.parse(process.env.BM_TEST_FETCH_MODES);',
+      'const valid = Buffer.from(process.env.BM_TEST_VALID_B64, "base64");',
+      'const origRead = fs.readFileSync;',
+      'fs.readFileSync = function readFileSyncPatched(p, ...rest) {',
+      '  if (typeof p === "string" && path.resolve(p) === target) return rest[0] ? payload : Buffer.from(payload, "utf8");',
+      '  return origRead.call(this, p, ...rest);',
+      '};',
+      'globalThis.fetch = async (url) => {',
+      '  fs.appendFileSync(callsFile, `${url}\\n`);',
+      '  const mode = modes[String(url)] || "socket";',
+      '  if (mode === "socket") {',
+      '    const err = new TypeError("fetch failed");',
+      '    err.cause = Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" });',
+      '    throw err;',
+      '  }',
+      '  if (mode === "tampered") { const b = Buffer.from(valid); b[0] ^= 0xff; return new Response(b, { status: 200 }); }',
+      '  if (mode === "truncated") return new Response(valid.subarray(0, valid.length - 5), { status: 200 });',
+      '  return new Response(valid, { status: 200 });',
+      '};',
+    ].join('\n'));
+
+    const runCase = (name, modes, seed = null) => {
+      const cache = path.join(work, `cache-${name}`);
+      const callsFile = path.join(work, `calls-${name}.log`);
+      fs.mkdirSync(cache, { recursive: true });
+      fs.writeFileSync(callsFile, '');
+      if (seed !== null) fs.writeFileSync(path.join(cache, 'MockFetch.otf'), seed);
+      const r = spawnSync(
+        process.execPath,
+        ['--import', pathToFileURL(preload).href, path.join(ROOT, 'tools/fonts/fetch.mjs'), '--only', 'mock-fetch', '--cache', cache, '--json'],
+        {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            BM_TEST_LOCK_TARGET: path.join(ROOT, 'fonts/fonts.lock.json'),
+            BM_TEST_LOCK_JSON: JSON.stringify(mockLock),
+            BM_TEST_FETCH_CALLS: callsFile,
+            BM_TEST_FETCH_MODES: JSON.stringify(modes),
+            BM_TEST_VALID_B64: validBytes.toString('base64'),
+          },
+        },
+      );
+      const calls = fs.readFileSync(callsFile, 'utf8').trim().split('\n').filter(Boolean);
+      const outFile = path.join(cache, 'MockFetch.otf');
+      const parts = fs.readdirSync(cache).filter(n => n.includes('.part-'));
+      return { r, calls, outFile, parts };
+    };
+
+    // 1) 缓存缺失 + 主源 UND_ERR_SOCKET → 按顺序回退备用镜像一次成功，无盲目重试
+    const c1 = runCase('fallback', { [primaryUrl]: 'socket', [fallbackUrl]: 'valid' });
+    assert.equal(c1.r.status, 0, c1.r.stdout + c1.r.stderr);
+    assert.deepEqual(c1.calls, [primaryUrl, fallbackUrl]);
+    assert.deepEqual(fs.readFileSync(c1.outFile), validBytes);
+    assert.deepEqual(c1.parts, []);
+
+    // 2) 暖缓存命中：零网络请求
+    const c2 = runCase('warm', { [primaryUrl]: 'socket', [fallbackUrl]: 'socket' }, validBytes);
+    assert.equal(c2.r.status, 0, c2.r.stdout + c2.r.stderr);
+    assert.deepEqual(c2.calls, []);
+
+    // 3) 哈希篡改（同字节长度）：fail-closed 退出 4，不落盘、不留 .part
+    const c3 = runCase('tampered', { [primaryUrl]: 'tampered', [fallbackUrl]: 'tampered' });
+    assert.equal(c3.r.status, 4, c3.r.stdout + c3.r.stderr);
+    assert.equal(JSON.parse(c3.r.stdout).error.code, 'contract.font-sha256');
+    assert.equal(fs.existsSync(c3.outFile), false);
+    assert.deepEqual(c3.parts, []);
+
+    // 4) 内容截断（字节数不足）：fail-closed 退出 4，不落盘、不留 .part
+    const c4 = runCase('truncated', { [primaryUrl]: 'truncated', [fallbackUrl]: 'truncated' });
+    assert.equal(c4.r.status, 4, c4.r.stdout + c4.r.stderr);
+    assert.equal(JSON.parse(c4.r.stdout).error.code, 'contract.font-sha256');
+    assert.equal(fs.existsSync(c4.outFile), false);
+    assert.deepEqual(c4.parts, []);
+
+    // 5) 缓存损坏时删掉并重拉，备用镜像校验通过后落盘
+    const c5 = runCase('corrupt-cache', { [primaryUrl]: 'socket', [fallbackUrl]: 'valid' }, Buffer.from('corrupt'));
+    assert.equal(c5.r.status, 0, c5.r.stdout + c5.r.stderr);
+    assert.deepEqual(c5.calls, [primaryUrl, fallbackUrl]);
+    assert.deepEqual(fs.readFileSync(c5.outFile), validBytes);
+
+    // 6) 全部镜像网络断开：退出 3，不落盘、不留 .part
+    const c6 = runCase('all-socket', { [primaryUrl]: 'socket', [fallbackUrl]: 'socket' });
+    assert.equal(c6.r.status, 3, c6.r.stdout + c6.r.stderr);
+    assert.equal(JSON.parse(c6.r.stdout).error.code, 'env.font-download');
+    assert.equal(fs.existsSync(c6.outFile), false);
+    assert.deepEqual(c6.parts, []);
+  } finally { fs.rmSync(work, { recursive: true, force: true }); }
 });
