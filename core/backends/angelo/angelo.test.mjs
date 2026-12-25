@@ -51,7 +51,7 @@ const arg = (flag) => process.argv[process.argv.indexOf(flag) + 1];
 const emit = (value) => process.stdout.write(JSON.stringify(value) + '\n');
 const note = (line) => appendFileSync(here + '/seen.jsonl', JSON.stringify(line) + '\n');
 if (process.argv.includes('--version')) {
-  note({ op: 'version', argv: process.argv.slice(2), env: { path: process.env.PATH ?? null, home: process.env.HOME ?? null, systemRoot: process.env.SystemRoot ?? null, marker: process.env.BEIMING_ANGELO_ENV_PROBE ?? null, only: process.env.ANGELO_ISOLATED ?? null } });
+  note({ op: 'version', argv: process.argv.slice(2), env: { path: process.env.PATH ?? null, home: process.env.HOME ?? null, systemRoot: process.env.SystemRoot ?? null, marker: process.env.ANGELO_TEST_HOST_SENTINEL ?? null, only: process.env.ANGELO_TEST_EXPLICIT ?? null } });
   emit({ angeloVersion: b.angeloVersion ?? '2.4.0', blenderVersion: b.blenderVersion ?? '5.3.1' });
 } else {
   const out = arg('--out');
@@ -303,26 +303,27 @@ test('asset whitelist and integrity: traversal, symlink escape, size/digest drif
 test('env inheritance: omitting env inherits host process.env and PATH lookup; explicit env isolates', async (t) => {
   const { behave, seen, adapter } = await setup(t);
   await behave({ file: 'hero/model.glb', hex: GLB_HEX });
-  const prev = process.env.BEIMING_ANGELO_ENV_PROBE;
-  process.env.BEIMING_ANGELO_ENV_PROBE = 'host-visible';
-  t.after(() => { if (prev === undefined) delete process.env.BEIMING_ANGELO_ENV_PROBE; else process.env.BEIMING_ANGELO_ENV_PROBE = prev; });
+  const prev = process.env.ANGELO_TEST_HOST_SENTINEL;
+  process.env.ANGELO_TEST_HOST_SENTINEL = 'host-visible';
+  t.after(() => { if (prev === undefined) delete process.env.ANGELO_TEST_HOST_SENTINEL; else process.env.ANGELO_TEST_HOST_SENTINEL = prev; });
   let passedEnv = Symbol('unset');
   const spySpawn = (cmd, argv, opts) => { passedEnv = opts.env; return spawn(cmd, argv, opts); };
   await adapter({ command: path.basename(process.execPath), spawnFn: spySpawn }).probe();
   assert.equal(passedEnv, undefined, '省略 env 时须向 spawn 透传 undefined');
-  await adapter({ env: { ANGELO_ISOLATED: 'yes' }, spawnFn: spySpawn }).probe();
-  assert.deepEqual(passedEnv, { ANGELO_ISOLATED: 'yes' });
+  await adapter({ env: { ANGELO_TEST_EXPLICIT: '1' }, spawnFn: spySpawn }).probe();
+  assert.deepEqual(passedEnv, { ANGELO_TEST_EXPLICIT: '1' });
   await adapter({ env: {} }).probe();
   const [inherited, isolated, empty] = await seen();
   assert.equal(inherited.env.marker, 'host-visible');
+  assert.ok(inherited.env.path, '省略 env 时子进程 PATH 须非空');
   assert.equal(inherited.env.path, process.env.PATH ?? null);
   assert.equal(inherited.env.home, process.env.HOME ?? null);
   assert.equal(inherited.env.systemRoot, process.env.SystemRoot ?? null);
+  // Windows/libuv 在 spawn 精简 env 时仍可能保留系统 PATH，故按自定义哨兵键校验隔离语义
   assert.equal(isolated.env.marker, null);
-  assert.equal(isolated.env.path, null);
-  assert.equal(isolated.env.only, 'yes');
+  assert.equal(isolated.env.only, '1');
   assert.equal(empty.env.marker, null);
-  assert.equal(empty.env.path, null);
+  assert.equal(empty.env.only, null);
 });
 
 test('adapter options and handoff alias fail closed; missing binary is ENV_BACKEND_UNAVAILABLE', async (t) => {
