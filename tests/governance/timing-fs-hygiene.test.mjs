@@ -11,7 +11,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { fsRetryRmSync } from '../../core/foundation/atomic-fs.mjs';
-import { BASELINE_FILE, scanTimingAndFs } from '../../tools/repo-check/rules/core/timing-fs-hygiene.mjs';
+import rule, { BASELINE_FILE, scanTimingAndFs } from '../../tools/repo-check/rules/core/timing-fs-hygiene.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CHECK = path.join(ROOT, 'tools/repo-check.mjs');
@@ -28,6 +28,18 @@ function makeFixture(files) {
   }
   return dir;
 }
+
+function fakeCtx(dir, files) {
+  return {
+    exists: (r) => fs.existsSync(path.join(dir, r)),
+    readJson: (r) => JSON.parse(fs.readFileSync(path.join(dir, r), 'utf8')),
+    read: (r) => fs.readFileSync(path.join(dir, r), 'utf8'),
+    walk: () => files,
+    memo: (_k, fn) => fn(),
+  };
+}
+
+const scan = (src, rel = 'tests/a.test.mjs') => scanTimingAndFs(rel, src);
 
 function runCheck(dir) {
   const r = spawnSync(process.execPath, [CHECK, '--root', dir, '--only', 'core.timing-fs-hygiene', '--json'], {
@@ -153,6 +165,95 @@ test('mock.timers 作用域识别：已启用对应 API 的 setTimeout + tick �
     "});",
   ].join('\n');
   assert.equal(scanTimingAndFs('tests/perf.test.mjs', unmockedPerf).timing, 2, 'performance.now 不受 mock.timers 豁免');
+});
+
+test('负测 4：不可读文件触发 fail-closed 报错（真实 chmod 000 与注入读失败双路径，0 skip）', () => {
+  const dir = makeFixture({ 'tests/secret.test.mjs': "setTimeout(() => {}, 1);\n" });
+  const rel = 'tests/secret.test.mjs';
+  const abs = path.join(dir, 'tests', 'secret.test.mjs');
+  const injected = rule.run(fakeCtx(dir, [rel]), {
+    readFile: () => { const err = new Error('permission denied'); err.code = 'EACCES'; throw err; },
+  });
+  assert.ok(injected.some(f => f.level === 'error' && f.file === rel && /fail-closed/.test(f.message) && /EACCES/.test(f.message)), JSON.stringify(injected));
+
+  let unreadable = false;
+  try {
+    fs.chmodSync(abs, 0o000);
+    try { fs.readFileSync(abs, 'utf8'); } catch { unreadable = true; }
+    if (unreadable) {
+      const r = runCheck(dir);
+      assert.equal(r.code, 4, r.err);
+      assert.ok(r.json.data.findings.some(f => f.level === 'error' && f.file === rel && /fail-closed/.test(f.message)));
+    } else {
+      // root/Windows 下 chmod 000 不拦读，改由上面的注入路径断言同一 fail-closed 行为。
+      assert.ok(injected.some(f => f.level === 'error' && f.file === rel));
+    }
+  } finally {
+    fs.chmodSync(abs, 0o644);
+  }
+});
+
+test('负测 5：字符串字面量内的伪 watchdog 注释不得豁免同行或下一行的裸 setTimeout', () => {
+  const prevLine = "const s = '// watchdog: valid reason here';\nsetTimeout(() => {}, 10);\n";
+  assert.equal(scan(prevLine).timing, 1, '字符串内伪注释不得豁免下一行');
+  const sameLine = "const s = '/* watchdog: valid reason here */'; setTimeout(() => {}, 10);\n";
+  assert.equal(scan(sameLine).timing, 1, '字符串内伪注释不得豁免同行');
+  const tpl = "const s = `// watchdog: valid reason here`;\nsetTimeout(() => {}, 10);\n";
+  assert.equal(scan(tpl).timing, 1, '模板字符串内伪注释不得豁免下一行');
+});
+
+test('负测 6：上一行代码的行尾注释不得串扰豁免下一行', () => {
+  const src = "const x = 1; // watchdog: valid reason here\nsetTimeout(() => {}, 10);\n";
+  assert.equal(scan(src).timing, 1);
+});
+
+test('负测 7：空白/单字符/纯符号理由不得豁免', () => {
+  for (const reason of ['   a', '----', '....', 'x', '     ']) {
+    const src = `// watchdog: ${reason}\nsetTimeout(() => {}, 10);\n`;
+    assert.equal(scan(src).timing, 1, `理由「${reason}」必须被拒`);
+  }
+});
+
+test('正测：合法同行注释与上一行纯注释行仍正常豁免', () => {
+  const sameLine = "setTimeout(() => {}, 10); // watchdog: 子进程防挂死强杀看门狗\n";
+  assert.equal(scan(sameLine).timing, 0);
+  const prevLine = "/* watchdog: 子进程防挂死强杀看门狗 */\nsetTimeout(() => {}, 10);\n";
+  assert.equal(scan(prevLine).timing, 0);
+});
+
+test('负测 8：跨 >4 行 apis 列表（含内部注释与嵌套括号）只豁免列出的 API', () => {
+  const src = [
+    'mock.timers.enable({',
+    '  // 只 mock Date',
+    '  apis: [',
+    "    'Date',",
+    '  ],',
+    '  now: 1000,',
+    '});',
+    'setTimeout(() => {}, 10);',
+    'const t = Date.now() - 10;',
+  ].join('\n');
+  assert.equal(scan(src).timing, 1, '仅 Date 被 mock 时裸 setTimeout 必红，Date.now 差值放行');
+});
+
+test('负测 9：动态或不可解析的 enable 参数 fail-closed 返回空集', () => {
+  for (const line of [
+    'mock.timers.enable(opts);',
+    'mock.timers.enable({ apis: getApis() });',
+    'mock.timers.enable({ apis: [',
+  ]) {
+    const src = `${line}\nsetTimeout(() => {}, 10);\n`;
+    assert.equal(scan(src).timing, 1, `「${line}」必须 fail-closed`);
+  }
+});
+
+test('负测 10：同行 enable(); reset(); 之后零作用域泄漏（按源码偏移顺序）', () => {
+  const sameLine = 'mock.timers.enable(); mock.timers.reset(); setTimeout(() => {}, 10);\n';
+  assert.equal(scan(sameLine).timing, 1, '同行 reset 之后不得泄漏豁免');
+  const nextLine = 'mock.timers.enable(); mock.timers.reset();\nsetTimeout(() => {}, 10);\n';
+  assert.equal(scan(nextLine).timing, 1, '下一行不得泄漏豁免');
+  const ordered = 'mock.timers.enable(); setTimeout(() => {}, 1); mock.timers.reset(); setTimeout(() => {}, 2);\n';
+  assert.equal(scan(ordered).timing, 1, '仅 reset 之前的调用豁免');
 });
 
 test('本仓库：core.timing-fs-hygiene 棘轮门禁全绿（0 新增、0 超标、0 待下调）', () => {
