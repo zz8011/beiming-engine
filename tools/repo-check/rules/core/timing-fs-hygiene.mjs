@@ -22,9 +22,11 @@ const FS_SYNC_BARE = new Set(['renameSync', 'rmSync']);
 const FS_NS = new Set(['fs', 'syncFs', 'fsp', 'fsPromises', 'promises']);
 const MODULE_KINDS = new Map([
   ['node:fs', 'fs-ns'], ['fs', 'fs-ns'], ['node:fs/promises', 'fsp-ns'], ['fs/promises', 'fsp-ns'],
-  ['node:timers', 'timers-ns'], ['timers', 'timers-ns'], ['node:timers/promises', 'timers-ns'], ['timers/promises', 'timers-ns'],
+  ['node:timers', 'timers-ns'], ['timers', 'timers-ns'], ['node:timers/promises', 'timers-promises-ns'], ['timers/promises', 'timers-promises-ns'],
+  ['node:perf_hooks', 'perf-hooks-ns'], ['perf_hooks', 'perf-hooks-ns'],
   ['node:test', 'test-ns'], ['test', 'test-ns'],
 ]);
+const MODULE_NS_KINDS = new Set(['fs-ns', 'fsp-ns', 'timers-ns', 'timers-promises-ns', 'perf-hooks-ns', 'test-ns']);
 const WALL_ASSIGN_RE = /^(?:t0|t1|start|started|begin|deadline|elapsed|duration|dt|took|cost)\w*$/;
 const WALL_BIN_OPS = new Set(['-', '+', '*', '/', '<', '<=', '>', '>=', '==', '===', '!=', '!==']);
 const WATCHDOG_RE = /^\s*(?:timing-)?watchdog\s*:\s*(.*)$/i;
@@ -37,9 +39,11 @@ const isPlainObj = v => v !== null && typeof v === 'object' && !Array.isArray(v)
 const isValidRelKey = k => typeof k === 'string' && k.length > 0 && !k.includes('\\') && !k.startsWith('/') && !/^[A-Za-z]:/.test(k) && !k.includes('\0') && !k.endsWith('/') && !k.includes('//') && k.split('/').every(s => s !== '' && s !== '.' && s !== '..');
 const unwrapChain = n => { while (n?.type === 'ChainExpression') n = n.expression; return n; };
 const strLit = n => (n?.type === 'Literal' && typeof n.value === 'string' ? n.value : null);
-const getPropName = n => (n?.type !== 'MemberExpression' ? null : (n.computed ? strLit(n.property) : (n.property?.type === 'Identifier' ? n.property.name : null)));
-const getKeyName = p => (!p.computed && p.key?.type === 'Identifier' ? p.key.name : strLit(p.key));
+const staticStr = n => strLit(n) ?? (n?.type === 'TemplateLiteral' && n.expressions.length === 0 && n.quasis.length === 1 ? (n.quasis[0].value?.cooked ?? null) : null);
+const getPropName = n => (n?.type !== 'MemberExpression' ? null : (n.computed ? staticStr(n.property) : (n.property?.type === 'Identifier' ? n.property.name : null)));
+const getKeyName = p => (!p.computed && p.key?.type === 'Identifier' ? p.key.name : staticStr(p.key));
 const moduleKind = spec => (MODULE_KINDS.has(spec) ? { kind: MODULE_KINDS.get(spec) } : null);
+const isExcludedRel = rel => SKIP_PREFIXES.some(pre => rel.startsWith(pre) || `${rel}/` === pre) || isSkipped(rel) || isArchive(rel);
 
 async function loadAcorn() {
   try { return await import('acorn'); } catch (err) {
@@ -139,10 +143,12 @@ function parseEnableApis(args) {
 
 function derivePropBinding(base, prop) {
   if (!base || !prop) return null;
+  if (prop === 'default' && MODULE_NS_KINDS.has(base.kind)) return base;
   if (base.kind === 'fs-ns' && prop === 'promises') return { kind: 'fsp-ns' };
   if ((base.kind === 'fs-ns' || base.kind === 'fsp-ns') && FS_MUT.has(prop)) return { kind: 'fs-rm' };
-  if (base.kind === 'timers-ns' && prop === 'promises') return { kind: 'timers-ns' };
-  if (base.kind === 'timers-ns' && TIMER_APIS.has(prop)) return { kind: 'timer-fn', api: prop };
+  if (base.kind === 'timers-ns' && prop === 'promises') return { kind: 'timers-promises-ns' };
+  if ((base.kind === 'timers-ns' || base.kind === 'timers-promises-ns') && TIMER_APIS.has(prop)) return { kind: 'timer-fn', api: prop };
+  if (base.kind === 'perf-hooks-ns' && prop === 'performance') return { kind: 'perf-obj' };
   if (base.kind === 'test-ns' && prop === 'mock') return { kind: 'mock-obj', key: 'mock' };
   if (base.kind === 'mock-obj' && prop === 'timers') return { kind: 'timers-ctrl', key: `${base.key}.timers` };
   if (base.kind === 'raw-obj' && prop === 'mock') return { kind: 'mock-obj', key: `${base.key}.mock` };
@@ -159,13 +165,16 @@ const memberKey = (expr, scopes) => {
 
 function resolveExprBinding(expr, scopes) {
   expr = unwrapChain(expr);
-  if (expr?.type === 'Identifier') return lookup(expr.name, scopes);
-  if (expr?.type === 'CallExpression') {
+  if (!expr) return null;
+  if (expr.type === 'AwaitExpression') return resolveExprBinding(expr.argument, scopes);
+  if (expr.type === 'ImportExpression') return moduleKind(staticStr(expr.source));
+  if (expr.type === 'Identifier') return lookup(expr.name, scopes);
+  if (expr.type === 'CallExpression') {
     const c = unwrapChain(expr.callee);
-    const mod = c?.type === 'Identifier' && c.name === 'require' && !lookup('require', scopes) && expr.arguments.length === 1 ? strLit(expr.arguments[0]) : null;
+    const mod = c?.type === 'Identifier' && c.name === 'require' && !lookup('require', scopes) && expr.arguments.length === 1 ? staticStr(expr.arguments[0]) : null;
     return mod ? moduleKind(mod) : null;
   }
-  if (expr?.type === 'MemberExpression') {
+  if (expr.type === 'MemberExpression') {
     const prop = getPropName(expr); if (!prop) return null;
     const obj = unwrapChain(expr.object); const base = resolveExprBinding(obj, scopes);
     const derived = derivePropBinding(base, prop); if (derived) return derived;
@@ -255,23 +264,27 @@ export function parseAndScan(rel, source, acornMod) {
     }
     const o = unwrapChain(callee.object);
     if (isTest && TIMER_APIS.has(prop)) {
-      const ob = o?.type === 'Identifier' ? lookup(o.name, scopes) : null;
-      if (ob?.kind === 'timers-ns' || (!ob && o?.type === 'Identifier' && GLOBALS.has(o.name)) || (o?.type === 'MemberExpression' && getPropName(o) === 'promises' && resolveExprBinding(o.object, scopes)?.kind === 'timers-ns')) recordTiming(node, prop);
+      const ob = resolveExprBinding(o, scopes);
+      if (ob?.kind === 'timers-ns' || ob?.kind === 'timers-promises-ns' || (!ob && o?.type === 'Identifier' && GLOBALS.has(o.name))) recordTiming(node, prop);
     }
     if (isTest && prop === 'now') {
       const isDate = isGlobalOrId(callee.object, 'Date', scopes);
-      if (isDate || isGlobalOrId(callee.object, 'performance', scopes)) {
+      const isPerf = !isDate && (isGlobalOrId(callee.object, 'performance', scopes) || resolveExprBinding(callee.object, scopes)?.kind === 'perf-obj');
+      if (isDate || isPerf) {
         const hit = (eff?.type === 'BinaryExpression' && WALL_BIN_OPS.has(eff.operator)) || (eff?.type === 'VariableDeclarator' && eff.id?.type === 'Identifier' && WALL_ASSIGN_RE.test(eff.id.name)) || (eff?.type === 'AssignmentExpression' && eff.left?.type === 'Identifier' && WALL_ASSIGN_RE.test(eff.left.name));
         if (hit) recordTiming(node, isDate ? 'Date' : null);
       }
     }
     if (checkRawFs && FS_MUT.has(prop)) {
-      const ob = o?.type === 'Identifier' ? lookup(o.name, scopes) : (o?.type === 'CallExpression' ? resolveExprBinding(o, scopes) : null);
+      const isPromisesProp = o?.type === 'MemberExpression' && getPropName(o) === 'promises';
+      const ob = isPromisesProp
+        ? (() => {
+          const oo = unwrapChain(o.object);
+          const oob = resolveExprBinding(oo, scopes);
+          return (oob?.kind === 'fs-ns' || (!oob && oo?.type === 'Identifier' && FS_NS.has(oo.name))) ? { kind: 'fsp-ns' } : null;
+        })()
+        : resolveExprBinding(o, scopes);
       if (ob?.kind === 'fs-ns' || ob?.kind === 'fsp-ns' || (!ob && o?.type === 'Identifier' && FS_NS.has(o.name))) recordRawFs(node);
-      else if (o?.type === 'MemberExpression' && getPropName(o) === 'promises') {
-        const oo = unwrapChain(o.object); const oob = oo?.type === 'Identifier' ? lookup(oo.name, scopes) : null;
-        if (!oob || oob.kind === 'fs-ns') recordRawFs(node);
-      }
     }
   }
 
@@ -334,20 +347,38 @@ function collectFiles(ctx) {
     if (!isInsideRoot(real, rootReal)) { errOf(rel, `${label}越界指向仓库外部：${rel}`); return null; }
     return real;
   };
+  const isTransientUntrackedFilm = rel => {
+    const segs = rel.split('/');
+    if (segs[0] !== 'films' || !segs[1] || !TRANSIENT_FILM_RE.test(segs[1])) return false;
+    const g = ctx.git(['ls-files', '--', `films/${segs[1]}`]);
+    return Boolean(g.ok && !g.stdout.trim());
+  };
+  const checkSymlinkTarget = (abs, rel) => {
+    const targetReal = safeReal(abs, rel, '符号链接');
+    if (!targetReal) return;
+    const targetRel = path.relative(rootReal, targetReal).split(path.sep).join('/');
+    let targetSt;
+    try { targetSt = fs.statSync(targetReal); } catch (err) { errOf(rel, `符号链接目标元数据读取失败（${err?.code || 'ERROR'}）：${err?.message ?? err}`); return; }
+    if (targetSt.isDirectory()) { errOf(rel, `符号链接指向仓内目录（fail-closed，禁止经由符号链接进入目录或绕过排除规则）：${rel} -> ${targetRel || '.'}`); return; }
+    if (!targetSt.isFile()) { errOf(rel, `符号链接指向非普通文件目标（fail-closed）：${rel} -> ${targetRel || '.'}`); return; }
+    if (isExcludedRel(targetRel) || HELPER_EXEMPT_FILES.has(targetRel) || isTransientUntrackedFilm(targetRel)) { errOf(rel, `符号链接指向排除或豁免目标（fail-closed）：${rel} -> ${targetRel}`); return; }
+    if (TEST_FILE_RE.test(rel) && !TEST_FILE_RE.test(targetRel)) { errOf(rel, `测试文件符号链接指向非测试目标（fail-closed）：${rel} -> ${targetRel}`); return; }
+    if (JS_FILE_RE.test(rel) && !JS_FILE_RE.test(targetRel)) { errOf(rel, `脚本符号链接指向非 JS 目标（fail-closed）：${rel} -> ${targetRel}`); return; }
+    findings.push({ level: 'info', file: rel, message: `跳过仓内符号链接（不跟随递归）：${rel}` });
+  };
   const walkDir = (dirReal, prefix) => {
     let entries;
     try { entries = fs.readdirSync(dirReal, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)); } catch (err) { errOf(prefix || null, `不可读目录 ${prefix || '.'}：${err?.message ?? err}`); return; }
     for (const ent of entries) {
       const rel = prefix ? `${prefix}/${ent.name}` : ent.name;
-      if (SKIP_PREFIXES.some(pre => rel.startsWith(pre) || `${rel}/` === pre) || isSkipped(rel) || isArchive(rel)) continue;
+      if (isExcludedRel(rel)) continue;
       const abs = path.join(dirReal, ent.name);
       let st;
       try { st = fs.lstatSync(abs); } catch (err) { errOf(rel, `无法读取条目元数据（${err?.code || 'ERROR'}）：${err?.message ?? err}`); continue; }
-      if (st.isSymbolicLink()) {
-        if (safeReal(abs, rel, '符号链接')) findings.push({ level: 'info', file: rel, message: `跳过仓内符号链接（不跟随递归）：${rel}` });
-      } else if (st.isDirectory()) {
+      if (st.isSymbolicLink()) checkSymlinkTarget(abs, rel);
+      else if (st.isDirectory()) {
         const segs = rel.split('/');
-        if (segs[0] === 'films' && segs.length === 2 && TRANSIENT_FILM_RE.test(segs[1])) { const g = ctx.git(['ls-files', '--', rel]); if (g.ok && !g.stdout.trim()) continue; }
+        if (segs[0] === 'films' && segs.length === 2 && isTransientUntrackedFilm(rel)) continue;
         const nextReal = safeReal(abs, rel, '目录');
         if (nextReal && !visited.has(nextReal)) { visited.add(nextReal); walkDir(nextReal, rel); }
       } else if (st.isFile() && JS_FILE_RE.test(rel)) {

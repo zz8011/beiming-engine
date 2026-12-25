@@ -168,7 +168,7 @@
       "rawFs": 3
     },
     "beiming/jobs/interfaces.test.mjs": {
-      "timing": 1,
+      "timing": 5,
       "rawFs": 11
     },
     "beiming/jobs/jobs.test.mjs": {
@@ -441,6 +441,7 @@
       "rawFs": 1
     },
     "beiming/sources/core/source.test.mjs": {
+      "timing": 4,
       "rawFs": 3
     },
     "beiming/sources/o11.test.mjs": {
@@ -483,6 +484,9 @@
       "rawFs": 7
     },
     "beiming/verify/hdrflip.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/verify/welch.test.mjs": {
       "rawFs": 1
     },
     "core/api/cli-mcp-http.test.mjs": {
@@ -654,7 +658,7 @@
       "rawFs": 2
     },
     "core/foundation/sqlite-runtime.test.mjs": {
-      "timing": 2,
+      "timing": 12,
       "rawFs": 2
     },
     "core/jobs/jobs-migration.test.mjs": {
@@ -675,6 +679,9 @@
       "timing": 2
     },
     "core/kernel/errors.test.mjs": {
+      "timing": 2
+    },
+    "core/kernel/film-ir.test.mjs": {
       "timing": 2
     },
     "core/media/color/agx.mjs": {
@@ -1243,7 +1250,7 @@
       "rawFs": 57
     },
     "tests/native/runtime.test.mjs": {
-      "rawFs": 13
+      "rawFs": 15
     },
     "tests/native/sequence.test.mjs": {
       "timing": 1,
@@ -1301,7 +1308,8 @@
       "rawFs": 1
     },
     "tests/offscreen/host.test.mjs": {
-      "timing": 1
+      "timing": 1,
+      "rawFs": 1
     },
     "tests/offscreen/io.test.mjs": {
       "rawFs": 2

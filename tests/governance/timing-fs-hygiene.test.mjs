@@ -3,6 +3,9 @@
 //   - R3-P1-2：控制语句/块后接正则字面量不得吞行漏报
 //   - R3-P1-3：含 _ / $ 标识符别名导入、可选链、命名空间、解构、全局对象与精确度正例
 //   - R3-P1-4：1/2/3 跳 symlink 逃逸、循环/悬空 symlink、仓内合法 symlink 与不可读目录 fail-closed
+//   - R2-P1-1：仓内 symlink 指向跳过目录/排除文件/豁免文件/非测试目标 fail-closed（含 CLI 非零退出）
+//   - R2-P1-2：动态 await import()（含静态模板字面量）与内联 require('node:timers/promises'|'node:fs*') 解析与零误报
+//   - R2-P1-3：node:perf_hooks / perf_hooks performance 绑定（命名/别名/命名空间/默认/动态 import/require）与自定义对象零误报
 //   - Gate 7 负样本：基线缺失/损坏/重复键/非法路径、语法损坏文件、重复运行确定性、不可读文件、0 样本防护、棘轮增减
 //   - 墙钟差值/边界断言、atomic-fs.mjs 豁免、CLI 端到端与本仓库自检
 // 运行：node --test tests/governance/timing-fs-hygiene.test.mjs
@@ -344,6 +347,176 @@ test('墙钟差值/边界断言与 mock.timers Date/performance.now 语义', () 
   recordSamples('wall-clock', cases.length);
 });
 
+test('R2-P1-2：动态 await import() 与内联 require() 解析（fs/timers）及零误报', () => {
+  const cases = [
+    {
+      name: 'const fsp = await import(node:fs/promises); fsp.rm()',
+      rel: 'tools/dyn-fsp.mjs',
+      src: "export async function run() { const fsp = await import('node:fs/promises'); await fsp.rm('a'); }\n",
+      timing: 0,
+      rawFs: 1,
+    },
+    {
+      name: 'const fsMod = await import(node:fs); fsMod.rmSync()',
+      rel: 'tests/dyn-fs.test.mjs',
+      src: "async function run() { const fsMod = await import('node:fs'); fsMod.rmSync('a'); }\nvoid run;\n",
+      timing: 0,
+      rawFs: 1,
+    },
+    {
+      name: 'const { promises: fsp } = await import(node:fs); fsp.rm()',
+      rel: 'tools/dyn-fs-promises.mjs',
+      src: "export async function run() { const { promises: fsp } = await import('node:fs'); await fsp.rm('a'); }\n",
+      timing: 0,
+      rawFs: 1,
+    },
+    {
+      name: 'const { rm, rename } = await import(node:fs/promises) 解构与别名',
+      rel: 'tools/dyn-destr-fsp.mjs',
+      src: "export async function run() { const { rm, rename: mv } = await import('node:fs/promises'); await rm('a'); await mv('a', 'b'); }\n",
+      timing: 0,
+      rawFs: 2,
+    },
+    {
+      name: 'const { rmSync } = await import(node:fs) 解除反向屏蔽',
+      rel: 'tests/dyn-rmsync.test.mjs',
+      src: "async function run() { const { rmSync } = await import('node:fs'); rmSync('a'); }\nvoid run;\n",
+      timing: 0,
+      rawFs: 1,
+    },
+    {
+      name: '静态模板字面量 await import(`node:fs/promises`)',
+      rel: 'tools/dyn-tpl-fsp.mjs',
+      src: "export async function run() { const { rm } = await import(`node:fs/promises`); await rm('a'); }\n",
+      timing: 0,
+      rawFs: 1,
+    },
+    {
+      name: 'const { setTimeout: delay } = await import(node:timers/promises)',
+      rel: 'tests/dyn-timers.test.mjs',
+      src: "async function run() { const { setTimeout: delay } = await import('node:timers/promises'); await delay(10); }\nvoid run;\n",
+      timing: 1,
+      rawFs: 0,
+    },
+    {
+      name: '静态模板字面量 await import(`timers/promises`)',
+      rel: 'tests/dyn-tpl-timers.test.mjs',
+      src: "async function run() { const { setInterval: tick } = await import(`timers/promises`); tick(10); }\nvoid run;\n",
+      timing: 1,
+      rawFs: 0,
+    },
+    {
+      name: '直接成员调用 (await import(node:fs/promises)).rm() 与 (await import(node:fs)).promises.rm()',
+      rel: 'tools/dyn-chain-fs.mjs',
+      src: "export async function run() { await (await import('node:fs/promises')).rm('a'); await (await import('node:fs')).promises.rm('b'); (await import('node:fs')).rmSync('c'); }\n",
+      timing: 0,
+      rawFs: 3,
+    },
+    {
+      name: '直接成员调用 (await import(node:timers/promises)).setTimeout() 与 (await import(node:timers)).promises.setTimeout()',
+      rel: 'tests/dyn-chain-timers.test.mjs',
+      src: "async function run() { await (await import('node:timers/promises')).setTimeout(10); await (await import('node:timers')).promises.setTimeout(5); }\nvoid run;\n",
+      timing: 2,
+      rawFs: 0,
+    },
+    {
+      name: '内联 require(node:timers/promises).setTimeout() 与 require(node:timers).promises.setTimeout()',
+      rel: 'tests/inline-req-timers.test.mjs',
+      src: "require('node:timers/promises').setTimeout(10);\nrequire('timers/promises').setInterval(5);\nrequire('node:timers').promises.setTimeout(1);\nconst { setTimeout: t } = require('node:timers/promises');\nt(2);\n",
+      timing: 4,
+      rawFs: 0,
+    },
+    {
+      name: '内联 require(node:fs/promises).rm() / require(node:fs).rmSync() / require(node:fs).promises.rm()',
+      rel: 'tools/inline-req-fs.mjs',
+      src: "require('node:fs/promises').rm('a');\nrequire('node:fs').rmSync('b');\nrequire('node:fs').promises.rm('c');\n",
+      timing: 0,
+      rawFs: 3,
+    },
+    {
+      name: '精确度正例：非 builtin 动态 import 与本地 promises 对象零误报',
+      rel: 'tests/dyn-non-builtin.test.mjs',
+      src: "async function run() { const m = await import('./local-helper.mjs'); m.rm('a'); m.setTimeout(1); const fake = { promises: { rm() {} } }; fake.promises.rm('b'); }\nvoid run;\n",
+      timing: 0,
+      rawFs: 0,
+    },
+  ];
+
+  for (const c of cases) {
+    const res = scan(c.rel, c.src);
+    assert.deepEqual(res.parseErrors, [], `${c.name} 不应有解析错误`);
+    assert.equal(res.timing, c.timing, `${c.name} timing 计数不符`);
+    assert.equal(res.rawFs, c.rawFs, `${c.name} rawFs 计数不符`);
+  }
+  recordSamples('R2-P1-2-dynamic-import-require', cases.length);
+});
+
+test('R2-P1-3：node:perf_hooks / perf_hooks performance 绑定与本地对象零误报', () => {
+  const cases = [
+    {
+      name: 'import { performance } from node:perf_hooks 命中墙钟检查',
+      rel: 'tests/perf-named.test.mjs',
+      src: "import { performance } from 'node:perf_hooks';\nconst started = performance.now();\nconst dt = performance.now() - started;\nvoid dt;\n",
+      timing: 2,
+    },
+    {
+      name: 'import { performance as perf } from perf_hooks 别名命中',
+      rel: 'tests/perf-alias.test.mjs',
+      src: "import { performance as perf } from 'perf_hooks';\nconst t0 = perf.now();\nconst ok = perf.now() - t0 > 5;\nvoid ok;\n",
+      timing: 2,
+    },
+    {
+      name: 'import * as perfHooks from node:perf_hooks 命中 perfHooks.performance.now()',
+      rel: 'tests/perf-ns.test.mjs',
+      src: "import * as perfHooks from 'node:perf_hooks';\nconst start = perfHooks.performance.now();\nconst elapsed = perfHooks.performance.now() - start;\nvoid elapsed;\n",
+      timing: 2,
+    },
+    {
+      name: 'import perfHooks from node:perf_hooks 默认导入命中 perfHooks.performance.now()',
+      rel: 'tests/perf-default.test.mjs',
+      src: "import perfHooks from 'node:perf_hooks';\nconst start = perfHooks.performance.now();\nvoid start;\n",
+      timing: 1,
+    },
+    {
+      name: 'await import(node:perf_hooks) 解构与链式调用命中',
+      rel: 'tests/perf-dyn.test.mjs',
+      src: "async function run() { const { performance } = await import('node:perf_hooks'); const started = performance.now(); const dt = (await import('node:perf_hooks')).performance.now() - started; void dt; }\nvoid run;\n",
+      timing: 2,
+    },
+    {
+      name: 'require(node:perf_hooks) 解构与内联调用命中',
+      rel: 'tests/perf-req.test.mjs',
+      src: "const { performance } = require('node:perf_hooks');\nconst started = performance.now();\nconst dt = require('node:perf_hooks').performance.now() - started;\nvoid dt;\n",
+      timing: 2,
+    },
+    {
+      name: 'import { performance } from node:perf_hooks 不受 mock.timers.enable() 豁免',
+      rel: 'tests/perf-mock.test.mjs',
+      src: "import { performance } from 'node:perf_hooks';\nimport test from 'node:test';\ntest('p', t => { t.mock.timers.enable(); const dt = performance.now() - t0; void dt; });\n",
+      timing: 1,
+    },
+    {
+      name: '精确度正例：非 perf_hooks 本地自定义 performance 对象零误报',
+      rel: 'tests/perf-local.test.mjs',
+      src: "const performance = { now() { return 0; } };\nconst start = performance.now();\nconst dt = performance.now() - start;\nvoid dt;\n",
+      timing: 0,
+    },
+    {
+      name: '精确度正例：非 perf_hooks 模块导入的 performance 零误报',
+      rel: 'tests/perf-custom-mod.test.mjs',
+      src: "import { performance } from './custom-perf.mjs';\nconst start = performance.now();\nconst dt = performance.now() - start;\nvoid dt;\n",
+      timing: 0,
+    },
+  ];
+
+  for (const c of cases) {
+    const res = scan(c.rel, c.src);
+    assert.deepEqual(res.parseErrors, [], `${c.name} 不应有解析错误`);
+    assert.equal(res.timing, c.timing, `${c.name} timing 计数不符`);
+  }
+  recordSamples('R2-P1-3-perf-hooks', cases.length);
+});
+
 test('R3-P1-4：1/2/3 跳 symlink 逃逸、循环、悬空与仓内合法 symlink', async t => {
   const outside = makeTempDir('beiming-tfs-out-');
   const repo = makeRepo({
@@ -387,6 +560,75 @@ test('R3-P1-4：1/2/3 跳 symlink 逃逸、循环、悬空与仓内合法 symlin
   } finally {
     await repo.cleanup();
     await removeTempDir(outside);
+  }
+});
+
+test('R2-P1-1：仓内 symlink 指向跳过目录/排除文件/豁免文件/非测试目标全部 fail-closed 报 error', async t => {
+  const repo = makeRepo({
+    [BASELINE_FILE]: baselineJson(),
+    'docs/hidden-dir/evil.test.mjs': 'setTimeout(() => {}, 10);\n',
+    'packages/r3d/src/hidden.mjs': "import fs from 'node:fs';\nfs.rmSync('x');\n",
+    'cases/vendor/lib.mjs': "import fs from 'node:fs';\nfs.rmSync('x');\n",
+    'core/foundation/atomic-fs.mjs': "import fs from 'node:fs';\nexport function rm() { fs.rmSync('x'); }\n",
+    'tools/helper.mjs': 'export const ok = 1;\n',
+    'tests/real.test.mjs': 'export const ok = 1;\n',
+  });
+  try {
+    // 1. 仓内 symlink 指向跳过前缀目录内文件（docs/ 与 packages/r3d/）
+    if (!trySymlink(path.join(repo.root, 'docs/hidden-dir/evil.test.mjs'), path.join(repo.root, 'tests/via-docs-file.test.mjs'), t)) return;
+    if (!trySymlink(path.join(repo.root, 'packages/r3d/src/hidden.mjs'), path.join(repo.root, 'tools/via-r3d-file.mjs'), t)) return;
+    // 2. 仓内 symlink 指向跳过目录本身与普通仓内目录
+    if (!trySymlink(path.join(repo.root, 'docs/hidden-dir'), path.join(repo.root, 'tests/via-docs-dir'), t)) return;
+    if (!trySymlink(path.join(repo.root, 'tools'), path.join(repo.root, 'tests/via-tools-dir'), t)) return;
+    // 3. 仓内 symlink 指向豁免文件（HELPER_EXEMPT_FILES 与 archive）
+    if (!trySymlink(path.join(repo.root, 'core/foundation/atomic-fs.mjs'), path.join(repo.root, 'tools/via-exempt.mjs'), t)) return;
+    if (!trySymlink(path.join(repo.root, 'cases/vendor/lib.mjs'), path.join(repo.root, 'tools/via-archive.mjs'), t)) return;
+    // 4. 匹配 TEST_FILE_RE 的 symlink 指向仓内非测试文件
+    if (!trySymlink(path.join(repo.root, 'tools/helper.mjs'), path.join(repo.root, 'tests/alias.test.mjs'), t)) return;
+    // 正例：匹配 TEST_FILE_RE 的 symlink 指向同为测试文件的仓内目标仍合法（仅 info）
+    if (!trySymlink(path.join(repo.root, 'tests/real.test.mjs'), path.join(repo.root, 'tests/same-kind.test.mjs'), t)) return;
+
+    const findings = await runRule(repo.root);
+    const errs = errorsOf(findings);
+    const mustError = [
+      'tests/via-docs-file.test.mjs',
+      'tools/via-r3d-file.mjs',
+      'tests/via-docs-dir',
+      'tests/via-tools-dir',
+      'tools/via-exempt.mjs',
+      'tools/via-archive.mjs',
+      'tests/alias.test.mjs',
+    ];
+    for (const rel of mustError) {
+      assert.ok(
+        errs.some(f => f.file && toPosix(f.file) === rel),
+        `${rel} 必须触发 fail-closed error，实际：${JSON.stringify(errs, null, 2)}`,
+      );
+      assert.ok(
+        !findings.some(f => f.level === 'info' && f.file && toPosix(f.file) === rel),
+        `${rel} 不得静默降级为 info`,
+      );
+    }
+    assert.ok(!errs.some(f => f.file && toPosix(f.file) === 'tests/same-kind.test.mjs'), '合法测试到测试 symlink 不应报错');
+    assert.ok(
+      findings.some(f => f.level === 'info' && f.file && toPosix(f.file) === 'tests/same-kind.test.mjs'),
+      '合法测试到测试 symlink 应记录 info',
+    );
+
+    // CLI 端到端确认退出码非 0（exitCode === 4）
+    const rCli = spawnSync(process.execPath, [CHECK, '--root', repo.root, '--only', 'core.timing-fs-hygiene', '--json'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      timeout: 120_000,
+    });
+    assert.equal(rCli.status, 4, rCli.stdout || rCli.stderr);
+    const env = JSON.parse(rCli.stdout);
+    assert.equal(env.ok, false);
+    assert.equal(errorsOf(env.data.findings).length, mustError.length);
+
+    recordSamples('R2-P1-1-symlink-target-validation', mustError.length + 1);
+  } finally {
+    await repo.cleanup();
   }
 });
 
