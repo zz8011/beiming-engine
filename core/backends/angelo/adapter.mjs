@@ -3,10 +3,12 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { spawn } from 'node:child_process';
+import process from 'node:process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { CoreError, plainRecord } from '../../kernel/errors.mjs';
+import { createChildReaper } from '../worker-reap.mjs';
 import { ANGELO_BACKEND_ID, MAX_ASSET_BYTES, inspectGlb, validateAngeloJobRequest, validateAngeloJobResponse, validateAngeloProbe } from './contract.mjs';
 
 /** Angelo 2.4.0 自身钉在 Blender 5.3.1；清单里只能以 subprocess 隔离登记，in-process 被 plugin-manifest 拒。 */
@@ -23,26 +25,51 @@ const inside = (parent, child) => {
 const tail = text => text.slice(-STDERR_TAIL_CHARS);
 const toolError = (code, message, extra = {}) => Object.assign(new CoreError({ code, path: '/angelo', message, expected: 'Angelo 子进程正常退出并交回合法 JSON' }), extra);
 
-/** 跑一次子进程到退出；超时或输出超量即杀进程并以 killed 标明原因。spawnFn 可注入，测试不必装真 Angelo。 */
-function runProcess({ spawnFn, command, args, env, cwd, timeoutMs, maxStdoutBytes = MAX_STDOUT_BYTES }) {
+/**
+ * 跑一次子进程到退出；超时或输出超量即整棵进程树回收。
+ * Angelo 可能再派生继承 stdout/stderr 的孙进程：只杀直接子进程时管道被孙进程占着，close 永远不来，
+ * 所以超时后不等 close，回收交给 worker-reap（POSIX 进程组信号、Windows taskkill /T /F），这里立刻关流并落定。
+ * spawnFn 可注入，测试不必装真 Angelo。
+ */
+function runProcess({ reaper, spawnFn, command, args, env, cwd, timeoutMs, maxStdoutBytes = MAX_STDOUT_BYTES }) {
   return new Promise((resolve, reject) => {
     let child;
-    try { child = spawnFn(command, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); }
+    // POSIX 上 detached 让子进程自成进程组，回收时整组发信号；Windows 上不能 detached，taskkill /T 要沿父子链找孙进程
+    const detached = process.platform !== 'win32';
+    try { child = spawnFn(command, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached }); }
     catch (error) { reject(toolError('ENV_BACKEND_UNAVAILABLE', `起不来 ${command}`, { cause: error })); return; }
+    reaper.track(child);
     const out = [];
-    let outBytes = 0, stderrText = '', killed = null, done = false;
-    const timer = setTimeout(() => { killed = 'timeout'; child.kill('SIGKILL'); }, timeoutMs);
-    const settle = (fn) => { if (done) return; done = true; clearTimeout(timer); fn(); };
-    child.stdout.on('data', (chunk) => { outBytes += chunk.length; if (outBytes > maxStdoutBytes && !killed) { killed = 'stdout-limit'; child.kill('SIGKILL'); } out.push(chunk); });
+    let outBytes = 0, stderrText = '', done = false;
+    const timer = setTimeout(() => abort('timeout'), timeoutMs);
+    const settle = (fn) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      fn();
+    };
+    const abort = (reason) => {
+      void reaper.killAndReap(child);
+      child.stdout.destroy();
+      child.stderr.destroy();
+      settle(() => reject(reason === 'timeout'
+        ? toolError('TIMEOUT_ANGELO_JOB', `Angelo 超过 ${timeoutMs}ms 未结束，已终止`, { stderrTail: tail(stderrText) })
+        : toolError('INVALID_ANGELO_OUTPUT', 'Angelo 标准输出超过 1 MiB，已终止', { stderrTail: tail(stderrText) })));
+    };
+    child.stdout.on('data', (chunk) => {
+      outBytes += chunk.length;
+      out.push(chunk);
+      if (outBytes > maxStdoutBytes && !done) abort('stdout-limit');
+    });
     child.stderr.on('data', (chunk) => { stderrText = (stderrText + chunk).slice(-STDERR_TAIL_CHARS); });
     child.on('error', (error) => settle(() => reject(toolError('ENV_BACKEND_UNAVAILABLE', `起不来 ${command}`, { cause: error }))));
-    child.on('close', (code, signal) => settle(() => {
-      const stderrTail = tail(stderrText);
-      if (killed === 'timeout') { reject(toolError('TIMEOUT_ANGELO_JOB', `Angelo 超过 ${timeoutMs}ms 未结束，已终止`, { stderrTail, signal })); return; }
-      if (killed) { reject(toolError('INVALID_ANGELO_OUTPUT', 'Angelo 标准输出超过 1 MiB，已终止', { stderrTail })); return; }
-      if (code !== 0) { reject(toolError('ENV_ANGELO_FAILED', `Angelo 退出码 ${code}`, { stderrTail, exitCode: code, signal })); return; }
-      resolve(Buffer.concat(out).toString('utf8'));
-    }));
+    child.on('close', (code, signal) => {
+      reaper.untrack(child);
+      settle(() => {
+        if (code !== 0) { reject(toolError('ENV_ANGELO_FAILED', `Angelo 退出码 ${code}`, { stderrTail: tail(stderrText), exitCode: code, signal })); return; }
+        resolve(Buffer.concat(out).toString('utf8'));
+      });
+    });
   });
 }
 
@@ -63,9 +90,10 @@ export function createAngeloAdapter({
   if (typeof assetRoot !== 'string' || !path.isAbsolute(assetRoot)) throw new CoreError({ code: 'INVALID_VALUE', path: '/assetRoot', received: assetRoot, expected: '资产根的绝对路径' });
   if (!plainRecord(env) || !Array.isArray(args)) throw new CoreError({ code: 'INVALID_VALUE', path: '/adapter', expected: 'env 为对象、args 为数组' });
   const extraArgs = args.map(String);
+  const reaper = createChildReaper();
   const jobDir = path.join(assetRoot, JOB_DIR);
 
-  const runCli = (cliArgs, timeoutMs) => runProcess({ spawnFn, command, args: [...extraArgs, ...cliArgs], env, cwd: assetRoot, timeoutMs });
+  const runCli = (cliArgs, timeoutMs) => runProcess({ reaper, spawnFn, command, args: [...extraArgs, ...cliArgs], env, cwd: assetRoot, timeoutMs });
 
   /** 版本探针：Angelo 与其内嵌 Blender 都要正好对上，任何一项不符即 ENV_BACKEND_UNAVAILABLE。 */
   async function probe() {

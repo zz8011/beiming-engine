@@ -38,6 +38,7 @@ const MOCK_SOURCE = String.raw`
 import { appendFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 // 盘符路径只能经 fileURLToPath 取：URL 的 pathname 在 Windows 上是 /C:/…，读不到文件
 const here = dirname(fileURLToPath(import.meta.url));
@@ -53,7 +54,14 @@ if (process.argv.includes('--version')) {
   note({ op: 'job', argv: process.argv.slice(2), spec: JSON.parse(readFileSync(arg('--file'), 'utf8')), cwd: process.cwd() });
   if (b.rawStdout) { process.stdout.write(b.rawStdout); }
   else if (b.response) { emit(b.response); }
-  else if (b.hang) { setInterval(() => {}, 1000); }
+  else if (b.hang) {
+    if (b.hang === 'grandchild') {
+      // 孙进程继承 stdout/stderr 后常驻：只有杀整棵进程树才能让它松开管道
+      const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' });
+      writeFileSync(here + '/grandchild.pid', String(grandchild.pid));
+    }
+    setInterval(() => {}, 1000);
+  }
   else if (b.exit) { process.stderr.write(b.stderr ?? ''); process.exit(b.exit); }
   else {
     const bytes = b.bytesHex === undefined ? Buffer.from(b.hex, 'hex') : Buffer.from(b.bytesHex, 'hex');
@@ -82,7 +90,7 @@ async function setup(t) {
   const seen = async () => (await fs.readFile(path.join(dir, 'seen.jsonl'), 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
   // 脚本路径经 args 给：适配器把 --version / --file 追加其后，正好是真实 CLI 的参数形状
   const adapter = (options = {}) => createAngeloAdapter({ command: process.execPath, args: [mock], assetRoot: root, ...options });
-  return { root, behave, seen, adapter };
+  return { dir, root, behave, seen, adapter };
 }
 
 test('angelo-job/0.1 request: exact-key schema fails closed on unknown/missing fields, traversal names and bad ranges', () => {
@@ -154,6 +162,25 @@ test('timeout kills the hung subprocess; nonzero exit surfaces code and stderr t
   assert.deepEqual((await seen()).map((c) => c.op), ['version', 'job']);
   await behave({ exit: 7, stderr: 'x'.repeat(5000) + 'CUDA OOM' });
   await rejectsCode(() => adapter().runJob(REQUEST), 'ENV_ANGELO_FAILED', (err) => err.exitCode === 7 && err.httpStatus === 503 && err.stderrTail.length === 2000 && err.stderrTail.endsWith('CUDA OOM'));
+});
+
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+test('timeout reaps the whole process tree: a grandchild holding the inherited pipes neither delays the error nor survives', async (t) => {
+  const { dir, behave, seen, adapter } = await setup(t);
+  await behave({ hang: 'grandchild' });
+  let grandchildPid = 0;
+  t.after(() => { if (grandchildPid && alive(grandchildPid)) process.kill(grandchildPid, 'SIGKILL'); });
+  const started = Date.now();
+  await rejectsCode(() => adapter({ maxTimeoutMs: 600 }).runJob(REQUEST), 'TIMEOUT_ANGELO_JOB', (err) => /600ms/.test(err.message));
+  const elapsed = Date.now() - started;
+  assert.deepEqual((await seen()).map((c) => c.op), ['version', 'job']);
+  assert.ok(elapsed >= 600 && elapsed < 10_000, `应在超时阈值附近返回，实际 ${elapsed}ms`);
+  grandchildPid = Number(await fs.readFile(path.join(dir, 'grandchild.pid'), 'utf8'));
+  assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
+  // 整树回收是异步的（Windows 走 taskkill /T /F）：给回收链留出落定时间
+  for (let i = 0; i < 100 && alive(grandchildPid); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(alive(grandchildPid), false, '孙进程必须随整棵进程树一起被回收');
 });
 
 test('malformed stdout and schema-violating responses fail closed with a field path', async (t) => {

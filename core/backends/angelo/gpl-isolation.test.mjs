@@ -12,8 +12,8 @@ const SOURCE_ROOTS = ['core', 'engine', 'tools', 'beiming', 'packages', 'routes'
 const SOURCE_EXT = new Set(['.mjs', '.js', '.ts', '.rs', '.py', '.toml', '.wgsl', '.wesl']);
 const ANGELO_DIR = 'core/backends/angelo';
 const ADAPTER_FILES = ['adapter.mjs', 'contract.mjs', 'handoff.mjs'];
-/** 适配器只许引 Node 内置模块、内核错误表与同目录契约：多引一个外部路径就等于给 GPL 代码开了门。 */
-const ADAPTER_IMPORTS = /^(node:[a-z_/]+|\.\.\/\.\.\/kernel\/errors\.mjs|\.{1,2}\/(?:contract|adapter)\.mjs)$/;
+/** 适配器只许引 Node 内置模块、内核错误表、仓内进程回收器与同目录契约：多引一个外部路径就等于给 GPL 代码开了门。 */
+const ADAPTER_IMPORTS = /^(node:[a-z_/]+|\.\.\/\.\.\/kernel\/errors\.mjs|\.\.\/worker-reap\.mjs|\.{1,2}\/(?:contract|adapter)\.mjs)$/;
 
 // 许可标识前缀在运行时拼出：本文件与 REUSE 扫描器都不得把它当成一条真实的许可声明。
 const SPDX_PREFIX = ['SPDX', 'License-Identifier'].join('-');
@@ -59,9 +59,17 @@ function readSource(root, files) {
   return files.map((file) => ({ file, text: fs.readFileSync(path.join(root, ...file.split('/')), 'utf8') }));
 }
 
+/** 仓库根目录的依赖清单（package.json、package-lock.json、requirements*.txt 等）不在任何子目录里，要单独收。 */
+function rootManifests(root) {
+  return fs.readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && DEPENDENCY_MANIFEST.test(entry.name))
+    .map((entry) => ({ file: entry.name, text: fs.readFileSync(path.join(root, entry.name), 'utf8') }));
+}
+
 function collectRepo(root) {
-  return readSource(root, SOURCE_ROOTS.flatMap((dir) => (fs.existsSync(path.join(root, dir)) ? walk(root, dir) : [])))
-    .filter(({ file }) => isSource(file) || DEPENDENCY_MANIFEST.test(file) || file.startsWith(`${ANGELO_DIR}/`));
+  const nested = SOURCE_ROOTS.flatMap((dir) => (fs.existsSync(path.join(root, dir)) ? walk(root, dir) : []));
+  const files = readSource(root, nested).filter(({ file }) => isSource(file) || DEPENDENCY_MANIFEST.test(file) || file.startsWith(`${ANGELO_DIR}/`));
+  return [...rootManifests(root), ...files];
 }
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
@@ -71,6 +79,8 @@ test('repo carries zero GPL source and zero Angelo dependency; the Angelo adapte
   assert.ok(entries.length > 1000, `应扫到大量源码文件，实际 ${entries.length}`);
   assert.ok(entries.some((e) => e.file === `${ANGELO_DIR}/adapter.mjs`), '适配器目录必须在扫描范围内');
   assert.deepEqual(findViolations(entries), []);
+  // 真实收集路径必须读到仓库根的依赖清单：子目录遍历碰不到它们
+  assert.deepEqual(entries.filter(({ file }) => DEPENDENCY_MANIFEST.test(file) && !file.includes('/')).map(({ file }) => file).sort(), ['deny.toml', 'package-lock.json', 'package.json', 'requirements.in', 'requirements.lock', 'requirements.txt']);
 });
 
 test('guard is live: a vendored GPL file, an Angelo dependency and a foreign adapter import each turn it red', () => {
