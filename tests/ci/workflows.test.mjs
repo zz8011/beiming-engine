@@ -1760,6 +1760,7 @@ function assertReleaseTwoStageSecurity(text) {
     ['repo-check', /node tools\/repo-check\.mjs\b/],
     ['guard', /node beiming\/kernel\/guard\.mjs\b/],
     ['changelog check', /node tests\/ci\/changelog\.mjs check --file CHANGELOG\.md\b/],
+    ['changelog check-release', /node tests\/ci\/changelog\.mjs check-release "v\$version" --file CHANGELOG\.md\b/],
     ['sync-agent-versions --check', /node tools\/sync-agent-versions\.mjs --check\b/],
     ['pack-files --check', /node tools\/pack-files\.mjs --check\b/],
   ]) {
@@ -1799,6 +1800,48 @@ function assertReleaseTwoStageSecurity(text) {
   assert.doesNotMatch(jobs['prepare-pr'], /npm publish|gh release create/, 'prepare-pr 不得执行对外发版');
   assert.equal(doc.jobs['release-dry-run'].permissions?.contents, 'read', 'release-dry-run 必须保持只读权限');
   assert.doesNotMatch(jobs['release-dry-run'], /\bgit push\b|\bgit tag\b|gh release|npm publish/, 'release-dry-run 不得包含任何远端写操作');
+
+  // 7) 阶段 A/B 发版门禁拆分（防 Stage A 死锁）：
+  //    - Stage A（prepare-pr / release-dry-run）不得执行阻断式 check-release（片段合入前尚无 squash #NNN）
+  //    - Stage B（publish-release）必须执行 check-release "v$VERSION"，位于 id: version 之后且显式绑定 env.VERSION
+  //    - 全文任意调用 check-release "v$VERSION" 的步骤均必须显式绑定 env.VERSION（set -u 下避免 VERSION: unbound variable）
+  const activeRunOf = step => (typeof step?.run === 'string'
+    ? step.run.split(/\r?\n/).map(l => l.replace(/(^|\s)#.*$/, '').trim()).filter(Boolean).join('\n')
+    : '');
+  for (const stageAJob of ['prepare-pr', 'release-dry-run']) {
+    for (const step of doc.jobs[stageAJob]?.steps ?? []) {
+      assert.doesNotMatch(
+        activeRunOf(step),
+        /\bchangelog\.mjs\s+check-release\b/,
+        `${stageAJob}（阶段 A）不得执行阻断式 check-release（步骤：${step.name}）`,
+      );
+    }
+  }
+  const pubCheckSteps = pubSteps
+    .map((s, idx) => ({ s, idx }))
+    .filter(({ s }) => /\bchangelog\.mjs\s+check-release\s+"v\$VERSION"/.test(activeRunOf(s)));
+  const pubVersionIdx = pubSteps.findIndex(s => s.id === 'version');
+  assert.ok(pubVersionIdx >= 0, 'publish-release 缺少 id: version 步骤');
+  assert.ok(pubCheckSteps.length >= 1, 'publish-release（阶段 B）缺少 check-release "v$VERSION" 一致性校验步骤');
+  for (const { s, idx } of pubCheckSteps) {
+    assert.ok(idx > pubVersionIdx, `publish-release 的 check-release 步骤（${s.name}）必须位于 id: version 步骤之后`);
+    assert.equal(
+      s.env?.VERSION,
+      '${{ steps.version.outputs.version }}',
+      `publish-release 的 check-release 步骤（${s.name}）必须显式绑定 env.VERSION: \${{ steps.version.outputs.version }}`,
+    );
+  }
+  for (const [jobName, jobObj] of Object.entries(doc.jobs ?? {})) {
+    for (const step of jobObj?.steps ?? []) {
+      if (/\bchangelog\.mjs\s+check-release\s+"v\$VERSION"/.test(activeRunOf(step))) {
+        assert.equal(
+          step.env?.VERSION,
+          '${{ steps.version.outputs.version }}',
+          `${jobName} 的 check-release 步骤（${step.name}）必须显式绑定 env.VERSION: \${{ steps.version.outputs.version }}`,
+        );
+      }
+    }
+  }
 
   return { doc, jobs };
 }
@@ -2138,6 +2181,49 @@ test('release.yml：两段式安全守卫负向变异自检（直推 main / 漏�
     /\$env:RUNNER_TEMP/,
     'build-r3d Defender 排除漏掉 $env:RUNNER_TEMP 必红',
   );
+  // 11) item:2863 负向变异：
+  //     - Stage B（publish-release）删 env.VERSION / 写错 step output / 删 check-release → 必红
+  //     - Stage A（prepare-pr / release-dry-run）重新注入阻断式 check-release → 必红
+  const pubMarker = '      - name: 版本与发版一致性检查（整套 CI 已由 ci 在 main 同一提交上跑过）\n';
+  const pubMarkerIdx = base.indexOf(pubMarker);
+  assert.ok(pubMarkerIdx >= 0, '应能定位 publish-release 的 check-release 锚点');
+  const envBlock = '        env:\n          VERSION: ${{ steps.version.outputs.version }}\n';
+  const envIdx = base.indexOf(envBlock, pubMarkerIdx);
+  assert.ok(envIdx >= 0, '应能定位 publish-release 的 check-release env.VERSION 块');
+  assert.throws(
+    () => assertReleaseTwoStageSecurity(base.slice(0, envIdx) + base.slice(envIdx + envBlock.length)),
+    /publish-release 的 check-release 步骤.*必须显式绑定 env\.VERSION/,
+    '删除 publish-release 的 check-release env.VERSION 必红',
+  );
+  assert.throws(
+    () => assertReleaseTwoStageSecurity(
+      base.slice(0, envIdx)
+      + '        env:\n          VERSION: ${{ steps.wrong.outputs.version }}\n'
+      + base.slice(envIdx + envBlock.length),
+    ),
+    /publish-release 的 check-release 步骤.*必须显式绑定 env\.VERSION/,
+    'publish-release 的 check-release env.VERSION 引用错误 step output 必红',
+  );
+  const pubCheckLine = '          node tests/ci/changelog.mjs check-release "v$VERSION" --file CHANGELOG.md\n';
+  assert.throws(
+    () => assertReleaseTwoStageSecurity(base.replace(pubCheckLine, '')),
+    /publish-release（阶段 B）缺少 check-release "v\$VERSION" 一致性校验步骤/,
+    '删除 publish-release 的 check-release 必红',
+  );
+  for (const [stageAJob, marker] of [
+    ['prepare-pr', '# 阶段 A 不跑阻断式 check-release：'],
+    ['release-dry-run', '# 阶段 A 演练不跑阻断式 check-release：'],
+  ]) {
+    const idx = base.indexOf(marker);
+    assert.ok(idx >= 0, `应能定位 ${stageAJob} 的阶段 A 注释锚点`);
+    const lineEnd = base.indexOf('\n', idx);
+    const reinjected = base.slice(0, lineEnd + 1) + pubCheckLine + base.slice(lineEnd + 1);
+    assert.throws(
+      () => assertReleaseTwoStageSecurity(reinjected),
+      new RegExp(`${stageAJob}（阶段 A）不得执行阻断式 check-release`),
+      `在 ${stageAJob} 重新注入 check-release 必红`,
+    );
+  }
 });
 
 // GitHub 的 git 接口只认 basic（x-access-token:令牌 的 base64），别的写法（如 bearer）一律当凭据错误。
@@ -2213,8 +2299,13 @@ test('release.yml：guard 前置 Fail-Fast 与 publish-release 令牌门禁实�
     git(repo, ['config', 'user.email', 'test-bot@example.invalid']);
     git(repo, ['remote', 'add', 'origin', bare]);
 
-    // 写入最小仓库结构：package.json、.gitignore（忽略 out/）、CHANGELOG.md、真实 changelog.mjs 桥接入口与 4 个轻量 stub
+    // 先建立基线提交与上一版标签 v2.0.0，供 guard publish 实跑 check-release
     fs.writeFileSync(path.join(repo, '.gitignore'), 'out/\n');
+    git(repo, ['add', '.gitignore']);
+    git(repo, ['commit', '-q', '-m', 'base release v2.0.0']);
+    git(repo, ['tag', 'v2.0.0']);
+
+    // 写入最小仓库结构：package.json、CHANGELOG.md、真实 changelog.mjs 桥接入口与 4 个轻量 stub
     fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'beiming-release-guard-test', version: '2.1.0', type: 'module' }, null, 2) + '\n');
     const validChangelog = [
       '# 更新日志',
@@ -2315,6 +2406,13 @@ test('release.yml：guard 前置 Fail-Fast 与 publish-release 令牌门禁实�
     const rHuge = runPreflight('publish');
     assert.equal(rHuge.status, 4, `publish 更新说明超长必须退出 4：${rHuge.stdout} ${rHuge.stderr}`);
     assert.match(rHuge.stdout + rHuge.stderr, /更新说明太长/);
+    git(repo, ['reset', '--hard', 'HEAD~1', '-q']);
+
+    // 负向 6b：publish 时相对上一标签 v2.0.0 存在未记入 CHANGELOG.md 的 squash 提交 (#999) → 退出 4
+    git(repo, ['commit', '--allow-empty', '-q', '-m', 'fix(gate): missing changelog PR ref (#999)']);
+    const rMissingPr = runPreflight('publish');
+    assert.equal(rMissingPr.status, 4, `publish 漏记 PR #999 必须退出 4：${rMissingPr.stdout} ${rMissingPr.stderr}`);
+    assert.match(rMissingPr.stdout + rMissingPr.stderr, /#999/);
     git(repo, ['reset', '--hard', 'HEAD~1', '-q']);
 
     // 负向 7：publish 时远端标签 v2.1.0 已存在且指向非当前 HEAD（指向不同 commit）→ Fail-Closed 退出 4
