@@ -134,7 +134,7 @@ export function masterArgs({ video, pcm, gainDb, out, audio, durSeconds, meta = 
 }
 
 export function colorFilter(src = {}) {
-  const is709tv = src.color_space === 'bt709' && src.color_range === 'tv' && src.color_primaries === 'bt709';
+  const is709tv = src.color_space === 'bt709' && src.color_range === 'tv' && src.color_primaries === 'bt709' && src.color_transfer === 'bt709';
   if (is709tv) return { filter: null, note: '母版已是 BT.709 有限范围，视频像素不做色彩转换' };
   const ispace = src.color_space === 'bt709' ? 'bt709' : 'bt470bg';
   const irange = src.color_range === 'pc' ? 'pc' : 'tv';
@@ -144,10 +144,13 @@ export function colorFilter(src = {}) {
   };
 }
 
+// 网页版输出恒写全四个 BT.709 tv 标签：个别容器路径会丢 -color_* 选项，setparams 在滤镜链里再钉一次
+const SETPARAMS_709 = 'setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv';
+
 export function webArgs({ master, pcm, gainDb, out, p, audio, sourceColor, durSeconds, meta = [] }) {
   const v = p.video, c = p.color;
   const cf = colorFilter(sourceColor);
-  const vf = [cf.filter, `format=${v.pixFmt}`].filter(Boolean).join(',');
+  const vf = [cf.filter, SETPARAMS_709, `format=${v.pixFmt}`].filter(Boolean).join(',');
   const a = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', master];
   // 输入都放在前面（ffmpeg 的输入选项必须紧贴各自的 -i）；无声作品补一条静音立体声，交付件始终有音轨
   if (pcm) a.push('-i', pcm);

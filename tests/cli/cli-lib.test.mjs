@@ -388,6 +388,35 @@ test('BEIMING_OUTPUTS_MANIFEST：runCli 原子写出独立完整产物清单（�
   }
 });
 
+test('E-P1-6 BEIMING_OUTPUTS_MANIFEST 写失败：显式 warning 日志不静默吞错', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-cli-outmanifest-fail-'));
+  try {
+    // 父路径是已存在文件：mkdir 必然 ENOTDIR，强制走失败路径
+    const blocker = path.join(dir, 'blocker');
+    fs.writeFileSync(blocker, 'occupied');
+    const cmd = defineCommand({ name: 'demo-fail-manifest', summary: 'demo', run: async () => ({ data: { ok: 1 } }) });
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    const code = await runCli(cmd, ['--json'], {
+      stdout: { write: s => stdoutChunks.push(s) },
+      stderr: { write: s => stderrChunks.push(s) },
+      env: { ...process.env, BEIMING_OUTPUTS_MANIFEST: path.join(blocker, 'outputs.json') },
+      signals: false,
+      setExitCode: false,
+    });
+    assert.equal(code, 0, 'manifest 写失败不影响命令本身退出码');
+    const errText = stderrChunks.join('');
+    assert.match(errText, /警告：outputs manifest 写入失败/, '失败必须输出显式 warning 日志');
+    assert.match(errText, /EEXIST|ENOTDIR/);
+    const envObj = JSON.parse(stdoutChunks.join(''));
+    assert.equal(envObj.warnings.length, 1, 'manifest 写失败警告必须同步进入 JSON 信封 warnings 数组');
+    assert.match(envObj.warnings[0].message, /outputs manifest 写入失败/);
+    assert.match(envObj.warnings[0].message, /EEXIST|ENOTDIR/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('repoRel：仓库根返回 "."、不把 "..foo" 误判越界、跨平台统一正斜杠', async () => {
   const { repoRel } = await import('../../core/foundation/cli.mjs');
   assert.equal(typeof repoRel, 'function');

@@ -20,7 +20,7 @@
 // run(ctx) 返回 { exitCode?, error?, data?, outputs?, warnings?, runJson? }，或抛 CliError；exitCode 缺省为 0。
 // 选项类型：boolean、string、integer、number、list（可重复，也可用 split 指定分隔符一次给多个）；string 可带 choices。
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs as nodeParseArgs } from 'node:util';
@@ -400,25 +400,43 @@ function writeSafe(stream, text) {
   try { stream.write(text); } catch (e) { if (e?.code !== 'EPIPE') throw e; }
 }
 
-function writeOutputsManifestFile(file, body) {
+const IS_WINDOWS = process.platform === 'win32';
+const WINDOWS_RENAME_RETRY = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const RENAME_MAX_RETRIES = 8;
+
+function renameSyncWithRetry(temp, target) {
+  for (let attempt = 0; ; attempt++) {
+    try { renameSync(temp, target); return; } catch (err) {
+      if (!IS_WINDOWS || !WINDOWS_RENAME_RETRY.has(err?.code) || attempt >= RENAME_MAX_RETRIES) throw err;
+      if (attempt === 0 && lstatSync(target, { throwIfNoEntry: false })?.isDirectory()) throw err;
+    }
+  }
+}
+
+function writeOutputsManifestFile(file, body, onWarn = () => {}) {
   if (typeof file !== 'string' || !file.trim()) return;
   const target = file.trim();
   const dir = dirname(target);
   let tmp = null, fd = null;
+  // 保持不依赖 ./atomic-fs.mjs：多处隔离沙盒与 CI 仅提取 cli/config/logger/redact-json，
+  // Windows 共享冲突重试与独占临时文件逻辑在此自包含，失败显式 warning 不静默。
   try {
     mkdirSync(dir, { recursive: true });
     for (let i = 0; i < 16; i++) {
       const cand = `${target}.${process.pid}-${randomBytes(6).toString('hex')}.tmp`;
       try { fd = openSync(cand, 'wx'); tmp = cand; break; } catch (e) { if (e?.code !== 'EEXIST') throw e; }
     }
-    if (!tmp) return;
+    if (!tmp) throw Object.assign(new Error('无法创建独占临时文件（16 次冲突）'), { code: 'EEXIST' });
     writeFileSync(fd, JSON.stringify(body) + '\n');
+    fsyncSync(fd);
     closeSync(fd);
     fd = null;
-    renameSync(tmp, target);
-  } catch {
+    renameSyncWithRetry(tmp, target);
+    tmp = null;
+  } catch (e) {
     if (fd !== null) { try { closeSync(fd); } catch { /* 已关 */ } }
     if (tmp) { try { rmSync(tmp, { force: true }); } catch { /* 尽力 */ } }
+    onWarn(`outputs manifest 写入失败（${e?.code ?? 'UNKNOWN'}）：${e?.message ?? e}`);
   }
 }
 
@@ -448,17 +466,19 @@ export async function runCli(cmd, argv = process.argv.slice(2), io = {}) {
       writeSafe(stderr, `错误[${error.code}]：${error.message}\n`);
       if (error.hint) writeSafe(stderr, `提示：${error.hint}\n`);
     }
-    const envObj = envelope({ command: cmd.name, exitCode: code, error, outputs, runJson, warnings, data });
+    const normOutputs = outputs.map(o => ({ path: o.path, sha256: o.sha256 ?? null, kind: o.kind ?? 'file' }));
     if (typeof env[OUTPUTS_MANIFEST_ENV] === 'string' && env[OUTPUTS_MANIFEST_ENV].trim()) {
       writeOutputsManifestFile(env[OUTPUTS_MANIFEST_ENV], {
         schemaVersion: 1,
-        command: envObj.command,
-        exitCode: envObj.exitCode,
-        ok: envObj.ok,
-        outputs: envObj.outputs,
-        runJson: envObj.runJson,
-      });
+        command: cmd.name,
+        exitCode: code,
+        ok: code === 0,
+        outputs: normOutputs,
+        runJson,
+      }, message => { warnings.push(normalizeWarning(message)); writeSafe(stderr, `警告：${message}\n`); });
     }
+    // 在 manifest 写完后再构造信封，确保写入失败警告同步进入 --json 输出的 warnings 数组
+    const envObj = envelope({ command: cmd.name, exitCode: code, error, outputs: normOutputs, runJson, warnings, data });
     if (jsonMode) writeSafe(stdout, JSON.stringify(envObj, null, 2) + '\n');
     if (io.setExitCode !== false) process.exitCode = code;
     return code;
