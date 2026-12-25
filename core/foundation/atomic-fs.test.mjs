@@ -491,6 +491,48 @@ test('fsRetryRename/fsRetryRm 同步与异步：仅 win32 瞬态 EPERM/EBUSY/EAC
   await assert.rejects(() => fsRetryRm('a', { platform: 'win32', maxRetries: 2, rmFn: async () => { exhCalls++; throw mkErr('EBUSY'); }, sleepFn: async () => {} }), { code: 'EBUSY' });
   assert.equal(exhCalls, 3); negSamples += 1;
 
+  // 5) Codex P2-1：recursive:true 在 win32 下自动重试瞬态 ENOTEMPTY；recursive:false、非 win32 与 ENOENT 仍零重试 fail-closed
+  let recSyncCalls = 0;
+  const recSyncDelays = [];
+  fsRetryRmSync('dir', {
+    platform: 'win32', recursive: true, force: true,
+    rmFn: () => { if (++recSyncCalls <= 2) throw mkErr('ENOTEMPTY'); },
+    sleepSync: (ms) => recSyncDelays.push(ms),
+  });
+  assert.equal(recSyncCalls, 3);
+  assert.deepEqual(recSyncDelays, [10, 20]);
+
+  let recAsyncCalls = 0;
+  const recAsyncDelays = [];
+  await fsRetryRm('dir', {
+    platform: 'win32', recursive: true, force: true,
+    rmFn: async () => { if (++recAsyncCalls <= 2) throw mkErr('ENOTEMPTY'); },
+    sleepFn: async (ms) => recAsyncDelays.push(ms),
+  });
+  assert.equal(recAsyncCalls, 3);
+  assert.deepEqual(recAsyncDelays, [10, 20]);
+
+  for (const [label, platform, recursive, code] of [
+    ['win32-nonrec-enotempty', 'win32', false, 'ENOTEMPTY'],
+    ['linux-rec-enotempty', 'linux', true, 'ENOTEMPTY'],
+    ['darwin-rec-enotempty', 'darwin', true, 'ENOTEMPTY'],
+    ['win32-rec-enoent', 'win32', true, 'ENOENT'],
+  ]) {
+    let sc = 0, ss = 0, ac2 = 0, as2 = 0;
+    assert.throws(() => fsRetryRmSync('t', { platform, recursive, rmFn: () => { sc++; throw mkErr(code); }, sleepSync: () => { ss++; } }), { code }, label);
+    assert.equal(sc, 1, `sync ${label} 必须零重试`);
+    assert.equal(ss, 0, `sync ${label} 不得退避`);
+    await assert.rejects(() => fsRetryRm('t', { platform, recursive, rmFn: async () => { ac2++; throw mkErr(code); }, sleepFn: async () => { as2++; } }), { code }, label);
+    assert.equal(ac2, 1, `async ${label} 必须零重试`);
+    assert.equal(as2, 0, `async ${label} 不得退避`);
+    negSamples += 2;
+  }
+
+  // 6) INV-05：core/foundation/atomic-fs.mjs 不得出现跨线程阻塞原语；无 sleepSync 的 sync 重试仍正常有界完成
+  let spinCalls = 0;
+  fsRetryRmSync('dir', { platform: 'win32', recursive: true, maxRetries: 2, rmFn: () => { if (++spinCalls <= 2) throw mkErr('ENOTEMPTY'); } });
+  assert.equal(spinCalls, 3);
+
   const ac = new AbortController(); ac.abort(new Error('pre-aborted'));
   let sigCalls = 0;
   await assert.rejects(() => fsRetryRename('a', 'b', { platform: 'win32', signal: ac.signal, renameFn: async () => { sigCalls++; } }), /pre-aborted/);

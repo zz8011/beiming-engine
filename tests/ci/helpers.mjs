@@ -16,6 +16,8 @@ export const WIN = process.platform === 'win32';
 const WIN32_TRANSIENT_RM_CODES = new Set(['EPERM', 'EBUSY', 'ENOTEMPTY']);
 // Windows NTFS delete-pending / 防病毒扫描 / 刚退出子进程句柄释放的短瞬态退避（5 次重试，总等待 460ms <= 500ms）。
 export const WIN32_RM_RETRY_DELAYS_MS = Object.freeze([20, 40, 80, 120, 200]);
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+const defaultSleepSync = ms => { if (ms > 0) Atomics.wait(SLEEP_BUF, 0, 0, ms); };
 
 function clearReadonlyTree(target) {
   let st;
@@ -35,7 +37,7 @@ function clearReadonlyTree(target) {
 export function removeTempDir(dir, {
   platform = process.platform,
   rmSync = fs.rmSync,
-  sleepSync,
+  sleepSync = defaultSleepSync,
   clearReadonly = clearReadonlyTree,
   retryDelaysMs = WIN32_RM_RETRY_DELAYS_MS,
 } = {}) {
@@ -44,7 +46,7 @@ export function removeTempDir(dir, {
     force: true,
     platform,
     rmFn: rmSync,
-    ...(sleepSync ? { sleepSync } : {}),
+    sleepSync,
     retryCodes: WIN32_TRANSIENT_RM_CODES,
     delaysMs: retryDelaysMs,
     beforeRetry: target => clearReadonly(target),

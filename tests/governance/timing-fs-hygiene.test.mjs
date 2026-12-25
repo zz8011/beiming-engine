@@ -90,11 +90,69 @@ test('正测与边界：watchdog 注解需写明非空原因；mock.timers 与�
   assert.equal(scanTimingAndFs('tests/a.test.mjs', emptyReason).timing, 1);
 
   const mockAndChildStr = [
-    "t.mock.timers.enable({ apis: ['setTimeout'] });",
+    "test('m', (t) => { t.mock.timers.enable({ apis: ['setTimeout'] }); });",
     "const code = 'setTimeout(() => {}, 60000);';",
     "const tpl = `ok ${setTimeout(() => {}, 1)}`;",
   ].join('\n');
-  assert.equal(scanTimingAndFs('tests/a.test.mjs', mockAndChildStr).timing, 1, '仅模板表达式内的真实调用应计入违规');
+  assert.equal(scanTimingAndFs('tests/a.test.mjs', mockAndChildStr).timing, 1, '仅模板表达式内的真实未 mock 调用应计入违规');
+});
+
+test('mock.timers 作用域识别：已启用对应 API 的 setTimeout + tick 放行，未启用/已重置/兄弟用例/未 mock 的 API 仍必红', () => {
+  const mockedSingle = [
+    "test('mocked', (t) => {",
+    "  t.mock.timers.enable({ apis: ['setTimeout'] });",
+    "  setTimeout(() => {}, 100);",
+    "  t.mock.timers.tick(100);",
+    "});",
+  ].join('\n');
+  assert.equal(scanTimingAndFs('tests/mock.test.mjs', mockedSingle).timing, 0);
+
+  const mockedAll = [
+    "mock.timers.enable();",
+    "setTimeout(() => {}, 50);",
+    "const now = Date.now() - 10;",
+    "mock.timers.tick(50);",
+  ].join('\n');
+  assert.equal(scanTimingAndFs('tests/mock-all.test.mjs', mockedAll).timing, 0);
+
+  const siblingLeak = [
+    "test('a', (t) => {",
+    "  t.mock.timers.enable({ apis: ['setTimeout'] });",
+    "  setTimeout(() => {}, 100);",
+    "  t.mock.timers.tick(100);",
+    "});",
+    "test('b', () => {",
+    "  setTimeout(() => {}, 10);",
+    "});",
+  ].join('\n');
+  assert.equal(scanTimingAndFs('tests/sibling.test.mjs', siblingLeak).timing, 1, '兄弟用例未启用 mock.timers 必须被拦截');
+
+  const wrongApi = [
+    "test('date-only', (t) => {",
+    "  t.mock.timers.enable({ apis: ['Date'] });",
+    "  setTimeout(() => {}, 10);",
+    "});",
+  ].join('\n');
+  assert.equal(scanTimingAndFs('tests/wrong-api.test.mjs', wrongApi).timing, 1, '仅 mock Date 时裸 setTimeout 必须被拦截');
+
+  const afterReset = [
+    "test('reset', (t) => {",
+    "  t.mock.timers.enable({ apis: ['setTimeout'] });",
+    "  setTimeout(() => {}, 10);",
+    "  t.mock.timers.reset();",
+    "  setTimeout(() => {}, 10);",
+    "});",
+  ].join('\n');
+  assert.equal(scanTimingAndFs('tests/reset.test.mjs', afterReset).timing, 1, 'mock.timers.reset() 后的裸 setTimeout 必须被拦截');
+
+  const unmockedPerf = [
+    "test('perf', (t) => {",
+    "  t.mock.timers.enable({ apis: ['setTimeout'] });",
+    "  const t0 = performance.now();",
+    "  if (performance.now() - t0 > 50) throw new Error('slow');",
+    "});",
+  ].join('\n');
+  assert.equal(scanTimingAndFs('tests/perf.test.mjs', unmockedPerf).timing, 2, 'performance.now 不受 mock.timers 豁免');
 });
 
 test('本仓库：core.timing-fs-hygiene 棘轮门禁全绿（0 新增、0 超标、0 待下调）', () => {

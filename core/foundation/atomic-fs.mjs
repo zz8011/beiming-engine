@@ -13,10 +13,10 @@ import { setTimeout as sleep } from 'node:timers/promises';
 const IS_WINDOWS = process.platform === 'win32';
 /** Win32 瞬态文件冲突错误码（其余错误及非 win32 平台一律 fail-closed 立即抛出）。 */
 export const WINDOWS_TRANSIENT_FS_CODES = Object.freeze(new Set(['EPERM', 'EBUSY', 'EACCES']));
+/** Win32 递归删除瞬态错误码：在基础集合上补充 NTFS delete-pending 目录常见的 ENOTEMPTY。 */
+export const WINDOWS_TRANSIENT_RM_RECURSIVE_CODES = Object.freeze(new Set([...WINDOWS_TRANSIENT_FS_CODES, 'ENOTEMPTY']));
 const WINDOWS_RENAME_RETRY = WINDOWS_TRANSIENT_FS_CODES;
 const DEFAULT_FS_RETRY_DELAYS_MS = Object.freeze([10, 20, 40, 80, 160]);
-const SYNC_SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
-const defaultSleepSync = (ms) => { if (ms > 0) Atomics.wait(SYNC_SLEEP_BUF, 0, 0, ms); };
 const SETIMMEDIATE_RETRIES = 8;
 const RENAME_DELAYS_MS = [2, 4, 6, 10, 15, 20, 25, 30, 35, ...Array(41).fill(40)]; // 第二阶段 50 档
 
@@ -255,9 +255,9 @@ export async function atomicWriteJson(targetPath, value, opts = {}) {
   return atomicWriteFile(targetPath, `${json}\n`, rest);
 }
 
-/** 同步 rename 有界退避：仅 win32 且命中 retryCodes 时重试，目录目标首错即抛，其余错误与非 win32 零重试 fail-closed。 */
+/** 同步 rename 有界退避：仅 win32 且命中 retryCodes 时重试，目录目标首错即抛，其余错误与非 win32 零重试 fail-closed（不阻塞式挂起主线程）。 */
 export function fsRetryRenameSync(src, dst, opts = {}) {
-  const { platform = process.platform, renameFn = syncFs.renameSync, lstatFn = syncFs.lstatSync, sleepSync = defaultSleepSync, retryCodes = WINDOWS_TRANSIENT_FS_CODES, signal } = opts;
+  const { platform = process.platform, renameFn = syncFs.renameSync, lstatFn = syncFs.lstatSync, sleepSync = null, retryCodes = WINDOWS_TRANSIENT_FS_CODES, signal } = opts;
   const delays = resolveBackoffDelays(opts);
   signal?.throwIfAborted();
   if (platform !== 'win32') return renameFn(src, dst);
@@ -270,7 +270,7 @@ export function fsRetryRenameSync(src, dst, opts = {}) {
         try { isDir = Boolean(lstatFn(dst, { throwIfNoEntry: false })?.isDirectory()); } catch { /* 保留原错 */ }
         if (isDir) throw err;
       }
-      sleepSync(delays[attempt]);
+      if (sleepSync) sleepSync(delays[attempt]);
     }
   }
 }
@@ -295,26 +295,36 @@ export async function fsRetryRename(src, dst, opts = {}) {
   }
 }
 
-/** 同步 rm 有界退避：仅 win32 且命中 retryCodes 时重试，非 win32 与非瞬态错误零重试 fail-closed。 */
+/** 同步 rm 有界退避：仅 win32 且命中 retryCodes（recursive:true 默认含 ENOTEMPTY）时重试，非 win32 与非瞬态错误零重试 fail-closed（遵守 INV-05，不使用跨线程阻塞原语）。 */
 export function fsRetryRmSync(target, opts = {}) {
-  const { recursive = false, force = false, platform = process.platform, rmFn = syncFs.rmSync, sleepSync = defaultSleepSync, retryCodes = WINDOWS_TRANSIENT_FS_CODES, beforeRetry, signal } = opts;
+  const { recursive = false, force = false, platform = process.platform, rmFn = syncFs.rmSync, sleepSync = null, beforeRetry, signal } = opts;
+  const retryCodes = opts.retryCodes ?? (recursive ? WINDOWS_TRANSIENT_RM_RECURSIVE_CODES : WINDOWS_TRANSIENT_FS_CODES);
   const rmOpts = { recursive, force };
   const delays = resolveBackoffDelays(opts);
   signal?.throwIfAborted();
   if (platform !== 'win32') return rmFn(target, rmOpts);
+  // 未注入 sleepSync/beforeRetry/signal 且走原生 syncFs.rmSync 时交由 libuv 原生退避处理 EBUSY/EPERM/ENOTEMPTY，仅 EACCES 补试。
+  if (rmFn === syncFs.rmSync && !sleepSync && !beforeRetry && !signal && delays.length > 0) {
+    try {
+      return rmFn(target, { ...rmOpts, maxRetries: delays.length, retryDelay: Math.max(1, delays[0] ?? 10) });
+    } catch (err) {
+      if (err?.code !== 'EACCES' || !retryCodes.has(err.code)) throw err;
+    }
+  }
   for (let attempt = 0; ; attempt += 1) {
     signal?.throwIfAborted();
     try { return rmFn(target, rmOpts); } catch (err) {
       if (!retryCodes.has(err?.code) || attempt >= delays.length) throw err;
       beforeRetry?.(target, err, attempt);
-      sleepSync(delays[attempt]);
+      if (sleepSync) sleepSync(delays[attempt]);
     }
   }
 }
 
-/** 异步 rm 有界退避：仅 win32 且命中 retryCodes 时重试，响应 AbortSignal，非 win32 与非瞬态错误零重试 fail-closed。 */
+/** 异步 rm 有界退避：仅 win32 且命中 retryCodes（recursive:true 默认含 ENOTEMPTY）时重试，响应 AbortSignal，非 win32 与非瞬态错误零重试 fail-closed。 */
 export async function fsRetryRm(target, opts = {}) {
-  const { recursive = false, force = false, platform = process.platform, rmFn = fs.rm, sleepFn = sleep, retryCodes = WINDOWS_TRANSIENT_FS_CODES, beforeRetry, signal } = opts;
+  const { recursive = false, force = false, platform = process.platform, rmFn = fs.rm, sleepFn = sleep, beforeRetry, signal } = opts;
+  const retryCodes = opts.retryCodes ?? (recursive ? WINDOWS_TRANSIENT_RM_RECURSIVE_CODES : WINDOWS_TRANSIENT_FS_CODES);
   const rmOpts = { recursive, force };
   const delays = resolveBackoffDelays(opts);
   signal?.throwIfAborted();

@@ -18,6 +18,9 @@ const JS_FILE_RE = /\.(?:mjs|js)$/;
 const TEST_FILE_RE = /\.test\.(?:mjs|js)$/;
 const WATCHDOG_RE = /\/\/\s*(?:timing-)?watchdog\s*:\s*(\S.{3,})/i;
 const TIMING_CALL_RE = /(?<![.\w$])(?:setTimeout|setInterval|delay|sleep)\s*\(/g;
+const MOCK_TIMERS_ENABLE_RE = /\bmock\.timers\.enable\s*\(/;
+const MOCK_TIMERS_RESET_RE = /\bmock\.timers\.reset\s*\(/;
+const ALL_MOCKED_APIS = new Set(['setTimeout', 'setInterval', 'Date', 'setImmediate']);
 const WALL_CLOCK_RE = /(?:Date|performance)\.now\s*\(\s*\)\s*(?:[-+*/<>]=?|===?|!==?)|[-+*/<>]=?\s*(?:Date|performance)\.now\s*\(\s*\)|\b(?:t0|t1|start|started|begin|deadline|elapsed|duration|dt|took|cost)\w*\s*=\s*(?:Date|performance)\.now\s*\(\s*\)/g;
 const RAW_FS_RE = /(?<![.\w$])(?:renameSync|rmSync)\s*\(|\b(?:fs|syncFs|fsp|fsPromises|promises)\.(?:rename|rm|renameSync|rmSync)\s*\(/g;
 const REGEX_PREV_TOKENS = new Set(['(', '[', '{', ',', ';', '=', ':', '?', '!', '&', '|', '^', '~', '+', '-', '*', '%', '<', '>']);
@@ -128,12 +131,32 @@ function isWatchdogAnnotated(rawLines, idx) {
   return WATCHDOG_RE.test(rawLines[idx] ?? '') || (idx > 0 && WATCHDOG_RE.test(rawLines[idx - 1] ?? ''));
 }
 
-function countLineMatches(line, re, skipFnDecl = false) {
+function parseMockedApis(rawLines, lineIdx) {
+  const snippet = rawLines.slice(lineIdx, Math.min(rawLines.length, lineIdx + 4)).join(' ');
+  const m = /\bmock\.timers\.enable\s*\(([^)]*)\)/.exec(snippet);
+  if (!m) return ALL_MOCKED_APIS;
+  const apisMatch = /\bapis\s*:\s*\[([^\]]*)\]/.exec(m[1]);
+  if (!apisMatch) return ALL_MOCKED_APIS;
+  const apis = new Set();
+  for (const item of apisMatch[1].matchAll(/['"]([^'"]+)['"]/g)) apis.add(item[1]);
+  return apis;
+}
+
+function activeMockedApis(mockStack) {
+  const merged = new Set();
+  for (const entry of mockStack) {
+    for (const api of entry.apis) merged.add(api);
+  }
+  return merged;
+}
+
+function countLineMatches(line, re, skipFnDecl = false, exempted = null) {
   re.lastIndex = 0;
   let count = 0;
   let m;
   while ((m = re.exec(line)) !== null) {
     if (skipFnDecl && /\bfunction\s*\*?\s*$/.test(line.slice(0, m.index))) continue;
+    if (exempted && exempted(m[0])) continue;
     count += 1;
   }
   return count;
@@ -149,14 +172,51 @@ export function scanTimingAndFs(rel, source) {
   let rawFs = 0;
   let firstTimingLine = 0;
   let firstFsLine = 0;
+  let depth = 0;
+  const mockStack = [];
 
   for (let i = 0; i < codeLines.length; i += 1) {
     const line = codeLines[i];
-    if (isTest && !isWatchdogAnnotated(rawLines, i)) {
-      const tCount = countLineMatches(line, TIMING_CALL_RE, true) + countLineMatches(line, WALL_CLOCK_RE);
-      if (tCount > 0) {
-        timing += tCount;
-        if (!firstTimingLine) firstTimingLine = i + 1;
+    if (isTest) {
+      const lineStartDepth = depth;
+      const resetMatch = MOCK_TIMERS_RESET_RE.exec(line);
+      const enableMatch = MOCK_TIMERS_ENABLE_RE.exec(line);
+      let depthAtEnable = lineStartDepth;
+      let depthAtReset = lineStartDepth;
+      if (enableMatch || resetMatch) {
+        let d = lineStartDepth;
+        for (let k = 0; k < line.length; k += 1) {
+          if (enableMatch && k === enableMatch.index) depthAtEnable = d;
+          if (resetMatch && k === resetMatch.index) depthAtReset = d;
+          if (line[k] === '{') d += 1;
+          else if (line[k] === '}' && d > 0) d -= 1;
+        }
+      }
+      if (resetMatch) {
+        while (mockStack.length && mockStack[mockStack.length - 1].depth >= depthAtReset) mockStack.pop();
+      }
+      if (enableMatch) {
+        mockStack.push({ depth: depthAtEnable, apis: parseMockedApis(rawLines, i) });
+      }
+      if (!isWatchdogAnnotated(rawLines, i)) {
+        const mocked = mockStack.length ? activeMockedApis(mockStack) : null;
+        const timingExempt = mocked ? (tok) => {
+          const name = tok.replace(/\s*\($/, '');
+          return mocked.has(name);
+        } : null;
+        const wallExempt = mocked && mocked.has('Date') ? (tok) => tok.includes('Date.now') && !tok.includes('performance.now') : null;
+        const tCount = countLineMatches(line, TIMING_CALL_RE, true, timingExempt) + countLineMatches(line, WALL_CLOCK_RE, false, wallExempt);
+        if (tCount > 0) {
+          timing += tCount;
+          if (!firstTimingLine) firstTimingLine = i + 1;
+        }
+      }
+      for (const ch of line) {
+        if (ch === '{') depth += 1;
+        else if (ch === '}' && depth > 0) {
+          depth -= 1;
+          while (mockStack.length && mockStack[mockStack.length - 1].depth > depth) mockStack.pop();
+        }
       }
     }
     if (!skipFs) {
