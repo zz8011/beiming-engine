@@ -436,6 +436,15 @@
     "core/api/workbench/workbench.test.mjs": {
       "timing": 42
     },
+    "core/backends/angelo/adapter.mjs": {
+      "rawFs": 2
+    },
+    "core/backends/angelo/angelo.test.mjs": {
+      "rawFs": 5
+    },
+    "core/backends/angelo/gpl-isolation.test.mjs": {
+      "rawFs": 1
+    },
     "core/backends/blender-pathtrace-bridge.test.mjs": {
       "timing": 1,
       "rawFs": 4
@@ -1316,7 +1325,7 @@
       "rawFs": 8
     },
     "tests/style/fonts.test.mjs": {
-      "rawFs": 35
+      "rawFs": 36
     },
     "tests/style/plates.test.mjs": {
       "rawFs": 3

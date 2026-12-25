@@ -256,6 +256,38 @@ test('负测 10：同行 enable(); reset(); 之后零作用域泄漏（按源码
   assert.equal(scan(ordered).timing, 1, '仅 reset 之前的调用豁免');
 });
 
+test('负测 11：mock.timers.enable 引号键 apis 与 spread/未知/不可识别属性均 fail-closed（PRRT_kwDOVq_rlM7I9SeF）', () => {
+  for (const call of [
+    "mock.timers.enable({ 'apis': ['Date'] });",
+    'mock.timers.enable({ "apis": [\'Date\'] });',
+    "mock.timers.enable({ /* c */ 'apis' /* c */ : ['Date'], now: 0 });",
+    'mock.timers.enable({ ...opts });',
+    "mock.timers.enable({ apis: ['setTimeout'], ...opts });",
+    'mock.timers.enable({ unknownProp: 1 });',
+    "mock.timers.enable({ 'unknownProp': 1 });",
+    "mock.timers.enable({ apis: ['setTimeout'], extra: 1 });",
+    "mock.timers.enable({ apis: ['setTimeout'], 'apis': ['Date'] });",
+    "mock.timers.enable({ ['apis']: ['Date'] });",
+    'mock.timers.enable({ apis });',
+    "mock.timers.enable({ 'ap\\x69s': ['Date'] });",
+    "mock.timers.enable({ apis: ['Date'] } || {});",
+  ]) {
+    const src = `${call}\nsetTimeout(() => {}, 10);\n`;
+    assert.equal(scan(src).timing, 1, `「${call}」后的裸 setTimeout 必须被拦截`);
+  }
+
+  for (const valid of [
+    "mock.timers.enable({ apis: ['setTimeout'] });",
+    "mock.timers.enable({ 'apis': ['setTimeout'], now: 0 });",
+    'mock.timers.enable({ now: 0 });',
+    "mock.timers.enable({ 'now': new Date(2020, 0, 1) });",
+    'mock.timers.enable({ now: 1000, });',
+  ]) {
+    const src = `${valid}\nsetTimeout(() => {}, 10);\n`;
+    assert.equal(scan(src).timing, 0, `合法调用「${valid}」应放行 setTimeout`);
+  }
+});
+
 test('本仓库：core.timing-fs-hygiene 棘轮门禁全绿（0 新增、0 超标、0 待下调）', () => {
   const r = runCheck(ROOT);
   assert.equal(r.code, 0, JSON.stringify(r.json?.data?.findings?.filter(f => f.level === 'error'), null, 2));

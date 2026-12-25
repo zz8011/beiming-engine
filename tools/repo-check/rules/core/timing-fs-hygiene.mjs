@@ -14,6 +14,7 @@ const TIMING_CALL_RE = /(?<![.\w$])(?:setTimeout|setInterval|delay|sleep)\s*\(/g
 const MOCK_TIMERS_ENABLE_RE = /\bmock\.timers\.enable\s*\(/g;
 const MOCK_TIMERS_RESET_RE = /\bmock\.timers\.reset\s*\(/g;
 const ALL_MOCKED_APIS = new Set(['setTimeout', 'setInterval', 'Date', 'setImmediate']);
+const KNOWN_TIMER_OPTIONS = new Set(['apis', 'now']);
 const WALL_CLOCK_RE = /(?:Date|performance)\.now\s*\(\s*\)\s*(?:[-+*/<>]=?|===?|!==?)|[-+*/<>]=?\s*(?:Date|performance)\.now\s*\(\s*\)|\b(?:t0|t1|start|started|begin|deadline|elapsed|duration|dt|took|cost)\w*\s*=\s*(?:Date|performance)\.now\s*\(\s*\)/g;
 const RAW_FS_RE = /(?<![.\w$])(?:renameSync|rmSync)\s*\(|\b(?:fs|syncFs|fsp|fsPromises|promises)\.(?:rename|rm|renameSync|rmSync)\s*\(/g;
 const REGEX_PREV_TOKENS = new Set(['(', '[', '{', ',', ';', '=', ':', '?', '!', '&', '|', '^', '~', '+', '-', '*', '%', '<', '>']);
@@ -200,46 +201,93 @@ function parseApisValue(text) {
   return apis;
 }
 
+/** 从 rawArgs（注释已置空、字符串保留）解析单个对象属性键；仅接受标识符或无转义单/双引号字符串。 */
+function readObjectKey(rawArgs, start, end) {
+  let i = start;
+  while (i < end && /\s/.test(rawArgs[i])) i += 1;
+  if (i >= end) return null;
+  const ch = rawArgs[i];
+  if (ch === '\'' || ch === '"') {
+    let j = i + 1;
+    while (j < end && rawArgs[j] !== ch) {
+      if (rawArgs[j] === '\\' || rawArgs[j] === '\n') return null;
+      j += 1;
+    }
+    if (j >= end) return null;
+    return { key: rawArgs.slice(i + 1, j), end: j + 1 };
+  }
+  if (/[A-Za-z_$]/.test(ch)) {
+    let j = i + 1;
+    while (j < end && /[A-Za-z0-9_$]/.test(rawArgs[j])) j += 1;
+    return { key: rawArgs.slice(i, j), end: j };
+  }
+  return null;
+}
+
+/** 按顶层逗号切分对象字面量主体（利用已去注释/字符串的 codeArgs 追踪嵌套括号）。 */
+function splitTopLevelEntries(codeArgs, start, end) {
+  const entries = [];
+  let depth = 0;
+  let segStart = start;
+  for (let i = start; i < end; i += 1) {
+    const ch = codeArgs[i];
+    if (ch === '(' || ch === '[' || ch === '{') depth += 1;
+    else if (ch === ')' || ch === ']' || ch === '}') {
+      if (depth === 0) return null;
+      depth -= 1;
+    } else if (ch === ',' && depth === 0) {
+      entries.push([segStart, i]);
+      segStart = i + 1;
+    }
+  }
+  if (depth !== 0) return null;
+  entries.push([segStart, end]);
+  return entries;
+}
+
 /**
  * 括号平衡解析 mock.timers.enable(...) 的参数（不受行数限制，可越过内部注释与嵌套括号）：
- * - enable() 或对象字面量不含 apis 键 → Node 默认语义，全部 timer API；
- * - 显式静态 apis: [...] → 仅列出的 API；
- * - 括号未闭合 / 参数为变量或表达式 / apis 不可静态解析 → fail-closed 空集（绝不回退全集）。
+ * - enable() 或仅含已知无害选项（now）的对象字面量 → Node 默认语义，全部 timer API；
+ * - 显式静态 apis / 'apis' / "apis": [...] → 仅列出的 API；
+ * - 括号未闭合 / 参数为变量或表达式 / 含 spread(...x) / 含未知或不可识别属性 / 重复键 / apis 不可静态解析 → fail-closed 空集（绝不回退全集）。
  */
 function parseMockedApis(code, raw, openIdx) {
   const close = findMatchingParen(code, openIdx);
   if (close < 0) return new Set();
   const codeArgs = code.slice(openIdx + 1, close);
   const rawArgs = raw.slice(openIdx + 1, close);
-  const trimmed = codeArgs.trim();
-  if (trimmed === '') return new Set(ALL_MOCKED_APIS);
-  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return new Set();
-  let depth = 0;
-  for (let i = 0; i < codeArgs.length; i += 1) {
-    const ch = codeArgs[i];
-    if (ch === '{' || ch === '[' || ch === '(') depth += 1;
-    else if (ch === '}' || ch === ']' || ch === ')') depth -= 1;
-    else if (depth === 1 && /[A-Za-z_$]/.test(ch)) {
-      let j = i;
-      while (j < codeArgs.length && /[A-Za-z0-9_$]/.test(codeArgs[j])) j += 1;
-      const ident = codeArgs.slice(i, j);
-      let k = j;
-      while (k < codeArgs.length && /\s/.test(codeArgs[k])) k += 1;
-      if (ident === 'apis' && codeArgs[k] === ':') {
-        let d = 0;
-        let e = k + 1;
-        for (; e < codeArgs.length; e += 1) {
-          const c = codeArgs[e];
-          if (c === '(' || c === '[' || c === '{') d += 1;
-          else if (c === ')' || c === ']' || c === '}') { if (d === 0) break; d -= 1; }
-          else if (c === ',' && d === 0) break;
-        }
-        return parseApisValue(rawArgs.slice(k + 1, e));
-      }
-      i = j - 1;
+  if (codeArgs.trim() === '') return new Set(ALL_MOCKED_APIS);
+  const objStart = codeArgs.indexOf('{');
+  if (objStart < 0 || /\S/.test(codeArgs.slice(0, objStart))) return new Set();
+  const objEnd = findMatchingParen(codeArgs, objStart);
+  if (objEnd < 0 || /\S/.test(codeArgs.slice(objEnd + 1))) return new Set();
+
+  const entries = splitTopLevelEntries(codeArgs, objStart + 1, objEnd);
+  if (!entries) return new Set();
+
+  const seenKeys = new Set();
+  let apisResult = null;
+  for (const [entryStart, entryEnd] of entries) {
+    let ks = entryStart;
+    while (ks < entryEnd && /\s/.test(rawArgs[ks])) ks += 1;
+    if (ks >= entryEnd) continue;
+    // 含展开语法（...opts）无法静态确定被 mock 的 API 集合，必须 fail-closed。
+    if (codeArgs.slice(ks, entryEnd).startsWith('...')) return new Set();
+
+    const parsedKey = readObjectKey(rawArgs, ks, entryEnd);
+    if (!parsedKey || !KNOWN_TIMER_OPTIONS.has(parsedKey.key) || seenKeys.has(parsedKey.key)) {
+      return new Set();
+    }
+    let colonIdx = parsedKey.end;
+    while (colonIdx < entryEnd && /\s/.test(codeArgs[colonIdx])) colonIdx += 1;
+    if (codeArgs[colonIdx] !== ':') return new Set();
+
+    seenKeys.add(parsedKey.key);
+    if (parsedKey.key === 'apis') {
+      apisResult = parseApisValue(rawArgs.slice(colonIdx + 1, entryEnd));
     }
   }
-  return new Set(ALL_MOCKED_APIS);
+  return apisResult ?? new Set(ALL_MOCKED_APIS);
 }
 
 function activeMockedApis(mockStack) {
