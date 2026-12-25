@@ -19,9 +19,9 @@
     "gpuPolicy": "software-ok"
    },
    "source": {
-    "commit": "ab451526d07d0ce34d28e289164ce550d8610da7",
+    "commit": "92f38c1e6f5db4558ed01673902e7f1d663f4fea",
     "dirty": false,
-    "pixelTree": "a5e41ea58ad167f7231dff117c0b349dcd517e25fa34718e303ffac3f85dc055",
+    "pixelTree": "0630439d56a1a441e032f485547c4ea5b658e718e4652726b010dfe59ceceb36",
     "pixelPaths": [
      "assets",
      "engine",
@@ -45,14 +45,14 @@
      "tests/golden/fixtures/graycard"
     ]
    },
-   "capturedAt": "2026-12-23T11:33:19.507Z",
+   "capturedAt": "2026-12-24T10:15:38.221Z",
    "framesDigest": "8c91da7a32e2c72f0c55f7554978296f86741240890241397970b70f5a41a577",
    "frameCount": 38,
    "approval": {
     "by": "project-owner",
-    "reason": "负责人 2026-12-23 看过改前改后对比图后批准（原话：批准更新）：A 模版片名带字母、数字、空格时改用新排法（字母按自己的字宽排、和数字跟着汉字的基线走、空格给定宽度），标准片名 AI 2026 随之变化。38 帧里变 2 帧（tpl:a 的 t=4.0000、t=6.6667），变化只在片名范围内，其余 36 帧逐像素不变",
-    "commit": "ab451526d07d0ce34d28e289164ce550d8610da7",
-    "at": "2026-12-23T11:33:19.508Z",
+    "reason": "画面没有变化，只换来源登记：zz8011/beiming-engine#344 压缩合并后，原先登记的分支提交 ab451526d 在主干上找不到了，改成主干提交；全部帧逐像素不变。沿用负责人 2026-12-23 看过对比图后对同一批画面的批准（原话：批准更新）",
+    "commit": "92f38c1e6f5db4558ed01673902e7f1d663f4fea",
+    "at": "2026-12-24T10:15:38.222Z",
     "ref": "https://github.com/zz8011/beiming-engine/pull/344"
    },
    "frames": [
