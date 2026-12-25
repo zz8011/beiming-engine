@@ -1,0 +1,217 @@
+// 北冥引擎 · angelo-job/0.1 确定性契约单测：mock CLI 子进程冒充 Angelo 2.4.0，零真实模型、零 Blender、零下载。
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import process from 'node:process';
+import test from 'node:test';
+import { CoreError } from '../../kernel/errors.mjs';
+import { validatePluginManifest } from '../plugin-manifest.mjs';
+import { createAngeloAdapter } from './adapter.mjs';
+import { ANGELO_ISOLATION, ASSET_REF, MAX_ASSET_BYTES, validateAngeloJobRequest } from './contract.mjs';
+import { createAngeloHandoff } from './handoff.mjs';
+
+const REQUEST = Object.freeze({ format: 'angelo-job/0.1', kind: 'anime-character-glb', prompt: '蓝发少女，校服', seed: 7, output: { name: 'hero', bbox: { min: [0, 0, 0], max: [0.5, 1.7, 0.3] } }, budget: { timeoutMs: 60_000 } });
+const META = Object.freeze({ angeloVersion: '2.4.0', blenderVersion: '5.3.1', unit: 'm', up: 'Y', bbox: { min: [0, 0, 0], max: [1, 1, 1] }, skeleton: { rigged: false, bones: 0 }, materials: 1 });
+const SHA = 'a'.repeat(64);
+
+/** mock CLI 冒充的合法响应：asset 字段可覆盖，meta 单独给。 */
+const resp = (file, { meta = META, ...asset } = {}) => ({ format: 'angelo-job/0.1', ok: true, result: { asset: { file, sha256: SHA, bytes: 300, ...asset }, meta } });
+
+/** 代码内拼最小合法 GLB：12 字节文件头加 JSON 块，约 200 字节，夹具不落盘入库。 */
+function buildGlb(json = { asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0, skin: 0 }], meshes: [{ primitives: [{ attributes: { POSITION: 1 } }] }], skins: [{}], materials: [{}] }) {
+  const body = Buffer.from(JSON.stringify(json), 'utf8');
+  const pad = (4 - (body.length % 4)) % 4;
+  const head = Buffer.alloc(20);
+  head.write('glTF', 0, 'ascii');
+  head.writeUInt32LE(2, 4);
+  head.writeUInt32LE(20 + body.length + pad, 8);
+  head.writeUInt32LE(body.length + pad, 12);
+  head.writeUInt32LE(0x4e4f534a, 16);
+  return Buffer.concat([head, body, Buffer.alloc(pad, 0x20)]);
+}
+const GLB_HEX = buildGlb().toString('hex');
+
+// mock CLI：行为读同目录 behavior.json，每次调用把收到的参数追加到 seen.jsonl 供断言。
+const MOCK_SOURCE = String.raw`
+import { appendFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { dirname, resolve } from 'node:path';
+const here = dirname(new URL(import.meta.url).pathname);
+const b = JSON.parse(readFileSync(here + '/behavior.json', 'utf8'));
+const arg = (flag) => process.argv[process.argv.indexOf(flag) + 1];
+const emit = (value) => process.stdout.write(JSON.stringify(value) + '\n');
+const note = (line) => appendFileSync(here + '/seen.jsonl', JSON.stringify(line) + '\n');
+if (process.argv.includes('--version')) {
+  note({ op: 'version', argv: process.argv.slice(2) });
+  emit({ angeloVersion: b.angeloVersion ?? '2.4.0', blenderVersion: b.blenderVersion ?? '5.3.1' });
+} else {
+  const out = arg('--out');
+  note({ op: 'job', argv: process.argv.slice(2), spec: JSON.parse(readFileSync(arg('--file'), 'utf8')), cwd: process.cwd() });
+  if (b.rawStdout) { process.stdout.write(b.rawStdout); }
+  else if (b.response) { emit(b.response); }
+  else if (b.hang) { setInterval(() => {}, 1000); }
+  else if (b.exit) { process.stderr.write(b.stderr ?? ''); process.exit(b.exit); }
+  else {
+    const bytes = b.bytesHex === undefined ? Buffer.from(b.hex, 'hex') : Buffer.from(b.bytesHex, 'hex');
+    const target = resolve(out, b.file);
+    mkdirSync(dirname(target), { recursive: true });
+    if (b.noWrite) { /* 声称成功却什么都没写 */ }
+    else if (b.symlinkTo) symlinkSync(resolve(out, b.symlinkTo), target);
+    else writeFileSync(target, bytes);
+    emit({ format: 'angelo-job/0.1', ok: true, result: { asset: { file: b.file, sha256: b.sha256 ?? createHash('sha256').update(bytes).digest('hex'), bytes: b.declaredBytes ?? bytes.length }, meta: b.meta ?? META_TEXT } });
+  }
+}
+`.replace('META_TEXT', JSON.stringify({ ...META, bbox: { min: [0, 0, 0], max: [0.4, 1.6, 0.3] }, skeleton: { rigged: true, bones: 42 }, materials: 3 }));
+
+const rejectsCode = (run, code, check = () => true) => assert.rejects(run, (err) => err instanceof CoreError && err.code === code && check(err), `期望 ${code}`);
+
+async function setup(t) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-angelo-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const root = path.join(dir, 'assets');
+  await fs.mkdir(root);
+  const mock = path.join(dir, 'mock-cli.mjs');
+  await fs.writeFile(mock, MOCK_SOURCE, 'utf8');
+  const behave = (behavior) => fs.writeFile(path.join(dir, 'behavior.json'), JSON.stringify(behavior), 'utf8');
+  const seen = async () => (await fs.readFile(path.join(dir, 'seen.jsonl'), 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  // 脚本路径经 args 给：适配器把 --version / --file 追加其后，正好是真实 CLI 的参数形状
+  const adapter = (options = {}) => createAngeloAdapter({ command: process.execPath, args: [mock], assetRoot: root, ...options });
+  return { root, behave, seen, adapter };
+}
+
+test('angelo-job/0.1 request: exact-key schema fails closed on unknown/missing fields, traversal names and bad ranges', () => {
+  assert.deepEqual(validateAngeloJobRequest(structuredClone(REQUEST)), REQUEST);
+  for (const [mutate, at] of [
+    [(r) => { r.extra = 1; }, '/request/extra'],
+    [(r) => { delete r.seed; }, '/request/seed'],
+    [(r) => { r.format = 'angelo-job/0.2'; }, '/request/format'],
+    [(r) => { r.prompt = '   '; }, '/request/prompt'],
+    [(r) => { r.output.name = '../etc/passwd'; }, '/request/output/name'],
+    [(r) => { r.output.name = 'Hero'; }, '/request/output/name'],
+    [(r) => { r.output.dir = '/tmp'; }, '/request/output/dir'],
+    [(r) => { r.seed = 2 ** 31; }, '/request/seed'],
+    [(r) => { r.budget.timeoutMs = 10; }, '/request/budget/timeoutMs'],
+    [(r) => { r.output.bbox.max = [1, 2, NaN]; }, '/request/output/bbox'],
+  ]) {
+    const request = structuredClone(REQUEST);
+    mutate(request);
+    assert.throws(() => validateAngeloJobRequest(request), (err) => err.code === 'INVALID_ANGELO_CONTRACT' && err.path === at, at);
+  }
+});
+
+test('happy path: probe then job via out-of-process mock CLI; verified GLB becomes the ext.blender / beiming-page handoff', async (t) => {
+  const { root, behave, seen, adapter } = await setup(t);
+  await behave({ file: 'hero/model.glb', hex: GLB_HEX });
+  const run = await adapter().runJob(REQUEST);
+  const calls = await seen();
+  assert.deepEqual(calls.map((c) => c.op), ['version', 'job']);
+  assert.deepEqual(calls[0].argv, ['--version']);
+  assert.equal(calls[1].argv[0], '--file');
+  assert.deepEqual(calls[1].argv.slice(2), ['--out', root]);
+  assert.equal(calls[1].cwd, root);
+  assert.deepEqual(calls[1].spec, REQUEST);
+
+  const handoff = createAngeloHandoff(run);
+  assert.equal(handoff.format, 'angelo-handoff/0.1');
+  assert.equal(handoff.source, 'ext.angelo');
+  assert.equal(handoff.isolation, 'subprocess');
+  assert.match(handoff.assetRef, ASSET_REF);
+  assert.equal(handoff.assetRef, 'asset:angelo-hero@1');
+  assert.deepEqual(handoff.assets, { 'asset:angelo-hero@1': path.join(root, 'hero/model.glb') });
+  assert.equal(handoff.sha256, `sha256:${createHash('sha256').update(buildGlb()).digest('hex')}`);
+  assert.equal(handoff.bytes, buildGlb().length);
+  assert.deepEqual(handoff.checks, { skeleton: { rigged: true, bones: 42 }, materials: 3, bbox: { min: [0, 0, 0], max: [0.4, 1.6, 0.3] }, glb: { meshes: 1, nodes: 1, materials: 1, skins: 1 } });
+  assert.equal(handoff.meta.blenderVersion, '5.3.1');
+  assert.deepEqual(handoff.sceneInput, { assets: { hero: 'asset:angelo-hero@1' } });
+  assert.ok(Object.isFrozen(handoff) && Object.isFrozen(handoff.checks) && Object.isFrozen(handoff.assets));
+
+  // 同一请求重跑：规格文件按请求内容哈希命名，只覆盖同一份，可安全重试
+  await adapter().runJob(REQUEST);
+  assert.deepEqual(await fs.readdir(path.join(root, '.angelo-jobs')), [`${createHash('sha256').update(JSON.stringify(REQUEST)).digest('hex')}.job.json`]);
+  assert.equal(createAngeloHandoff(run, { alias: 'villain' }).assetRef, 'asset:angelo-villain@1');
+  assert.equal(createAngeloHandoff(run).sceneInput.assets.hero, handoff.assetRef);
+});
+
+test('version probe: Angelo or Blender mismatch fails closed before any job is spawned', async (t) => {
+  for (const [probe, at] of [[{ blenderVersion: '5.3.2' }, '/probe/blenderVersion'], [{ blenderVersion: '5.2.3' }, '/probe/blenderVersion'], [{ angeloVersion: '2.3.9' }, '/probe/angeloVersion']]) {
+    const { behave, seen, adapter } = await setup(t);
+    await behave({ ...probe, file: 'x.glb', hex: GLB_HEX });
+    await rejectsCode(() => adapter().runJob(REQUEST), 'ENV_BACKEND_UNAVAILABLE', (err) => err.httpStatus === 503 && err.exitCode === 3 && err.path === at);
+    assert.deepEqual((await seen()).map((c) => c.op), ['version']);
+  }
+});
+
+test('timeout kills the hung subprocess; nonzero exit surfaces code and stderr tail', async (t) => {
+  const { behave, seen, adapter } = await setup(t);
+  await behave({ hang: true });
+  await rejectsCode(() => adapter({ maxTimeoutMs: 400 }).runJob(REQUEST), 'TIMEOUT_ANGELO_JOB', (err) => err.httpStatus === 504 && err.exitCode === 124 && /400ms/.test(err.message));
+  assert.deepEqual((await seen()).map((c) => c.op), ['version', 'job']);
+  await behave({ exit: 7, stderr: 'x'.repeat(5000) + 'CUDA OOM' });
+  await rejectsCode(() => adapter().runJob(REQUEST), 'ENV_ANGELO_FAILED', (err) => err.exitCode === 7 && err.httpStatus === 503 && err.stderrTail.length === 2000 && err.stderrTail.endsWith('CUDA OOM'));
+});
+
+test('malformed stdout and schema-violating responses fail closed with a field path', async (t) => {
+  for (const [behavior, code, at] of [
+    [{ rawStdout: '{"format":' }, 'INVALID_ANGELO_OUTPUT', '/angelo'],
+    [{ response: { ...resp('ok.glb'), ok: false } }, 'INVALID_ANGELO_CONTRACT', '/response/ok'],
+    [{ response: resp('../../escape.glb') }, 'INVALID_ANGELO_CONTRACT', '/response/result/asset/file'],
+    [{ response: resp('//nas-share/evil.glb') }, 'INVALID_ANGELO_CONTRACT', '/response/result/asset/file'],
+    [{ response: resp('/abs.glb') }, 'INVALID_ANGELO_CONTRACT', '/response/result/asset/file'],
+    [{ response: resp('a.glb', { sha256: 'abc' }) }, 'INVALID_ANGELO_CONTRACT', '/response/result/asset/sha256'],
+    [{ response: resp('a.glb', { bytes: MAX_ASSET_BYTES + 1 }) }, 'INVALID_ANGELO_CONTRACT', '/response/result/asset/bytes'],
+    [{ response: resp('a.glb', { meta: { ...META, unit: 'cm' } }) }, 'INVALID_ANGELO_CONTRACT', '/result/meta/unit'],
+    [{ response: resp('a.glb', { meta: { ...META, bbox: { min: [1, 0, 0], max: [0, 1, 1] } } }) }, 'INVALID_ANGELO_CONTRACT', '/result/meta/bbox'],
+    [{ response: resp('a.glb', { meta: { ...META, skeleton: { rigged: true, bones: 0 } } }) }, 'INVALID_ANGELO_CONTRACT', '/result/meta/skeleton'],
+  ]) {
+    const { root, behave, adapter } = await setup(t);
+    await behave({ ...behavior, file: behavior.response?.result.asset.file ?? 'ok.glb', hex: GLB_HEX });
+    await rejectsCode(() => adapter().runJob(REQUEST), code, (err) => err.path === at, JSON.stringify(behavior));
+    assert.deepEqual(await fs.readdir(root), ['.angelo-jobs']);
+  }
+});
+
+test('asset whitelist and integrity: traversal, symlink escape, size/digest drift, empty or corrupt GLB never hand off', async (t) => {
+  const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-angelo-outside-'));
+  t.after(() => fs.rm(outside, { recursive: true, force: true }));
+  // 资产根外放一份完整合法的 GLB：符号链接指向它时，只有 realpath 核对拦得住
+  await fs.writeFile(path.join(outside, 'secret.glb'), buildGlb());
+  const { behave, seen, adapter } = await setup(t);
+  for (const [behavior, code, check, label] of [
+    [{ file: 'link.glb', hex: GLB_HEX, symlinkTo: path.join(outside, 'secret.glb') }, 'INVALID_ANGELO_ASSET', (err) => /符号链接/.test(err.message), '符号链接逃逸'],
+    [{ file: 'missing.glb', noWrite: true, hex: GLB_HEX }, 'INVALID_ANGELO_ASSET', () => true, '声称成功却无文件'],
+    [{ file: 'm.glb', hex: GLB_HEX, declaredBytes: 300 }, 'INVALID_ANGELO_ASSET', () => true, '大小与声明不符'],
+    [{ file: 'm.glb', hex: GLB_HEX, sha256: '0'.repeat(64) }, 'VERIFY_ASSET_DIGEST_MISMATCH', (err) => err.httpStatus === 422, '摘要不符'],
+    [{ file: 'm.glb', bytesHex: '' }, 'INVALID_ANGELO_CONTRACT', (err) => err.path === '/response/result/asset/bytes', '声明零字节'],
+    [{ file: 'm.glb', bytesHex: '', declaredBytes: 300 }, 'INVALID_ANGELO_ASSET', () => true, '磁盘上是空文件'],
+    [{ file: 'm.glb', bytesHex: Buffer.from('not-a-glb-at-all--pad!').toString('hex') }, 'INVALID_ANGELO_ASSET', (err) => err.path === '/asset/glb', '非 GLB'],
+    [{ file: 'm.glb', bytesHex: buildGlb().subarray(0, 40).toString('hex') }, 'INVALID_ANGELO_ASSET', (err) => err.path === '/asset/glb', '截断'],
+    [{ file: 'm.glb', bytesHex: buildGlb({ asset: { version: '2.0' }, meshes: [], nodes: [{}] }).toString('hex') }, 'INVALID_ANGELO_ASSET', (err) => err.path === '/asset/glb', '无网格'],
+    [{ file: 'm.glb', bytesHex: buildGlb({ asset: { version: '2.0' }, meshes: [{}], nodes: [] }).toString('hex') }, 'INVALID_ANGELO_ASSET', (err) => err.path === '/asset/glb', '无节点'],
+  ]) {
+    await behave(behavior);
+    const run = await adapter().runJob(REQUEST).then((value) => value, (error) => error);
+    assert.ok(run instanceof CoreError && run.code === code && check(run), `${label}: ${run instanceof CoreError ? run.message : '错误放行'}`);
+  }
+  assert.deepEqual((await seen()).map((c) => c.op), Array.from({ length: 20 }, (_, i) => (i % 2 ? 'job' : 'version')));
+});
+
+test('adapter options and handoff alias fail closed; missing binary is ENV_BACKEND_UNAVAILABLE', async (t) => {
+  const { root, adapter } = await setup(t);
+  assert.throws(() => createAngeloAdapter({ command: process.execPath, assetRoot: 'relative/root' }), (err) => err.code === 'INVALID_VALUE' && err.path === '/assetRoot');
+  assert.throws(() => createAngeloAdapter({ command: ' ', assetRoot: root }), (err) => err.path === '/command');
+  assert.throws(() => createAngeloAdapter({ command: process.execPath, assetRoot: root, args: '--file' }), (err) => err.path === '/adapter');
+  await rejectsCode(() => adapter({ command: path.join(root, 'no-such-angelo') }).runJob(REQUEST, { probeFirst: false }), 'ENV_BACKEND_UNAVAILABLE');
+  await rejectsCode(() => adapter().runJob({ ...REQUEST, kind: 'rigged-mesh' }), 'INVALID_ANGELO_CONTRACT', (err) => err.path === '/request/kind');
+  const run = { request: REQUEST, response: { result: { meta: META } }, asset: { file: 'f', sha256: SHA, bytes: 1, glb: {} } };
+  assert.throws(() => createAngeloHandoff(run, { alias: 'hero;rm -rf' }), (err) => err.code === 'INVALID_VALUE' && err.path === '/handoff/alias');
+  assert.throws(() => createAngeloHandoff({ ...run, request: {} }), (err) => err.path === '/handoff/alias');
+});
+
+test('GPL-3.0 boundary: Angelo may only register as an isolated subprocess plugin, never in-process', () => {
+  const manifest = { format: 'plugin-manifest/1.0', version: '2.4.0', entry: 'index.mjs', executorDigest: `sha256:${SHA}`, kind: 'render-backend', backendId: 'ext.angelo' };
+  assert.deepEqual(ANGELO_ISOLATION, { id: 'ext.angelo', license: 'GPL-3.0-only', isolation: 'subprocess' });
+  assert.equal(validatePluginManifest({ ...manifest, ...ANGELO_ISOLATION }).isolation, 'subprocess');
+  assert.throws(() => validatePluginManifest({ ...manifest, ...ANGELO_ISOLATION, isolation: 'in-process' }), CoreError);
+});
