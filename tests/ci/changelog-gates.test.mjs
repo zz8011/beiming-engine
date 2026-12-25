@@ -215,6 +215,28 @@ test('纯函数：PR 号提取、严格弱序数值排序与前缀撞号防护',
   const ok = checkReleasePrCoverage('- 修复 #9（PR #10），补记 (#352)。\n', commits);
   assert.equal(ok.ok, true);
   assert.deepEqual(ok.missing, []);
+
+  // SSOT isFragmentExemptPath 复用：纯 docs/test/changelog 豁免；混合/空/缺失/非法文件列表 fail-closed 不豁免
+  const exemptMatrix = [
+    { sha: 'e1', subject: 'docs(changelog): backfill (#360)', files: ['CHANGELOG.md'] },
+    { sha: 'e2', subject: 'test(golden): rebind source (#364)', files: ['tests/golden/approvals.jsonl', 'tests/golden/darwin-metal/manifest.json'] },
+    { sha: 'e3', subject: 'docs: win slash (#365)', files: ['docs\\nested\\guide.md', 'changelog.d\\note.fixed.md'] },
+    { sha: 'm1', subject: 'feat: docs plus runtime (#366)', files: ['docs/guide.md', 'core/runtime.mjs'] },
+    { sha: 'f1', subject: 'chore: empty commit (#367)', files: [] },
+    { sha: 'f2', subject: 'chore: blank path (#368)', files: ['   '] },
+    { sha: 'f3', subject: 'chore: git error (#369)', files: null },
+    { sha: 'f4', subject: 'chore: omitted files (#370)' },
+    { sha: 'f5', subject: 'chore: invalid entry (#371)', files: ['docs/guide.md', 42] },
+  ];
+  const res = checkReleasePrCoverage('- 无任何 PR 号。\n', exemptMatrix);
+  assert.equal(res.ok, false);
+  assert.deepEqual(res.exemptCommits.map(c => ({ sha: c.sha, reason: c.reason })), [
+    { sha: 'e1', reason: 'exempt-paths-only' },
+    { sha: 'e2', reason: 'exempt-paths-only' },
+    { sha: 'e3', reason: 'exempt-paths-only' },
+  ]);
+  assert.deepEqual(res.requiredPrs, ['366', '367', '368', '369', '370', '371']);
+  assert.deepEqual(res.missing.map(m => m.pr), ['366', '367', '368', '369', '370', '371']);
 });
 
 test('CLI check-release：漏记 squash PR 号必红；无 prev-tag 或缺段落必红；全覆盖与幂等重试必绿', async t => {
@@ -277,12 +299,107 @@ test('CLI check-release：漏记 squash PR 号必红；无 prev-tag 或缺段落
   assert.deepEqual(rRetry.json.requiredPrs, ['352', '358']);
 });
 
-test('工作流接线与 AGENTS.md 红线：ci.yml 接 check-pr，release.yml 接 check-release', () => {
+test('CLI check-release：SSOT 复用 isFragmentExemptPath（#360/#364 类豁免放行，混合/空/非豁免漏记必红）', async t => {
+  const f = makeGitFixture();
+  t.after(f.cleanup);
+  f.write('CHANGELOG.md', BASE_CHANGELOG);
+  f.write('core/runtime.mjs', 'export const v = 1;\n');
+  f.commit('feat: base release (#100)');
+  f.git('tag', 'v2.0.0');
+
+  // 豁免 1：模拟 #360（仅改 CHANGELOG.md）
+  f.write('CHANGELOG.md', makeV210Changelog(['修复超时（PR #352）。']));
+  f.commit('docs(changelog): backfill PR #352 note (#360)');
+
+  // 豁免 2：模拟 #364（仅改 tests/golden/**）
+  f.write('tests/golden/approvals.jsonl', '{"ok":true}\n');
+  f.write('tests/golden/darwin-metal/manifest.json', '{"source":"main"}\n');
+  f.commit('test(golden): rebind golden source (#364)');
+
+  // 非豁免：运行时改动（#352 已记入段落）
+  f.write('core/runtime.mjs', 'export const v = 2;\n');
+  f.commit('fix(render): resolve timeout (#352)');
+
+  const rExemptOk = await runNode(TOOL, ['check-release', 'v2.1.0', '--repo', f.dir, '--file', path.join(f.dir, 'CHANGELOG.md'), '--json']);
+  assert.equal(rExemptOk.code, 0, rExemptOk.stderr);
+  assert.deepEqual(rExemptOk.json.requiredPrs, ['352']);
+  assert.equal(rExemptOk.json.exemptCommits.length, 2, '纯 #360/#364 类提交应豁免');
+  assert.ok(rExemptOk.json.exemptCommits.every(c => c.reason === 'exempt-paths-only'));
+
+  // 混合提交（docs + 运行时代码）不得豁免，漏记必红
+  f.write('docs/guide.md', '# Guide\n');
+  f.write('core/runtime.mjs', 'export const v = 3;\n');
+  f.commit('fix(core): mixed docs and runtime change (#366)');
+  const rMixed = await runNode(TOOL, ['check-release', 'v2.1.0', '--repo', f.dir, '--file', path.join(f.dir, 'CHANGELOG.md'), '--json']);
+  assert.equal(rMixed.code, 4, rMixed.stderr);
+  assert.equal(rMixed.json.error.code, 'CHANGELOG_PR_COVERAGE_MISSING');
+  assert.ok(rMixed.json.error.message.includes('#366'));
+
+  // 补齐 #366 后追加空提交 (#367) → 文件列表为空必须 fail-closed 退出 4
+  f.write('CHANGELOG.md', makeV210Changelog(['修复超时（PR #352）。', '更新运行时与文档 (#366)。']));
+  f.commit('release: reconcile (#366)');
+  f.git('commit', '--allow-empty', '-q', '-m', 'chore: empty squash (#367)');
+  const rEmpty = await runNode(TOOL, ['check-release', 'v2.1.0', '--repo', f.dir, '--file', path.join(f.dir, 'CHANGELOG.md'), '--json']);
+  assert.equal(rEmpty.code, 4, rEmpty.stderr);
+  assert.equal(rEmpty.json.error.code, 'CHANGELOG_PR_COVERAGE_MISSING');
+  assert.ok(rEmpty.json.error.message.includes('#367'));
+});
+
+test('端到端发版流：无 #NNN fragment 走 Stage A（collect+cut+check）不死锁，Stage B check-release 漏记必红、补齐复绿', async t => {
+  const f = makeGitFixture();
+  t.after(f.cleanup);
+  f.write('CHANGELOG.md', BASE_CHANGELOG);
+  f.write('changelog.d/README.md', '# fragments\n');
+  f.write('core/gate.mjs', 'export const ok = false;\n');
+  f.commit('feat: base (#100)');
+  f.git('tag', 'v2.0.0');
+
+  // 真实 PR 形态：fragment 在合入前不含 squash 分配的 (#370)
+  f.write('core/gate.mjs', 'export const ok = true;\n');
+  f.write('changelog.d/feat-gate.fixed.md', '- 新增确定性发版门禁（无 PR 编号）。\n');
+  f.commit('feat(ci): add release gate (#370)');
+
+  // 阶段 A（prepare-pr / release-dry-run）：collect → cut → check 不死锁
+  const changelogFile = path.join(f.dir, 'CHANGELOG.md');
+  const rCollect = await runNode(TOOL, ['collect', '--file', changelogFile, '--json']);
+  assert.equal(rCollect.code, 0, rCollect.stderr);
+  const rCut = await runNode(TOOL, ['cut', '2.1.0', '--file', changelogFile, '--json']);
+  assert.equal(rCut.code, 0, rCut.stderr);
+  const rCheck = await runNode(TOOL, ['check', '--file', changelogFile, '--json']);
+  assert.equal(rCheck.code, 0, rCheck.stderr);
+  assert.equal(rCheck.json.fragments, 0);
+
+  // 阶段 B（guard publish / publish-release）：未补记 #370 时严格 fail-closed 退出 4
+  const rStageBRed = await runNode(TOOL, ['check-release', 'v2.1.0', '--repo', f.dir, '--file', changelogFile, '--json']);
+  assert.equal(rStageBRed.code, 4, rStageBRed.stderr);
+  assert.equal(rStageBRed.json.error.code, 'CHANGELOG_PR_COVERAGE_MISSING');
+  assert.ok(rStageBRed.json.error.message.includes('#370'));
+
+  // Release PR 评审补齐 (#370) 后合入 main：阶段 B 放行退出 0
+  const reconciled = fs.readFileSync(changelogFile, 'utf8').replace('（无 PR 编号）。', '（PR #370）。');
+  f.write('CHANGELOG.md', reconciled);
+  f.commit('release: 准备发版 v2.1.0 (#371)');
+  const rStageBOk = await runNode(TOOL, ['check-release', 'v2.1.0', '--repo', f.dir, '--file', changelogFile, '--json']);
+  assert.equal(rStageBOk.code, 0, rStageBOk.stderr);
+  assert.deepEqual(rStageBOk.json.requiredPrs, ['370']);
+  assert.deepEqual(rStageBOk.json.missing, []);
+});
+
+test('工作流接线与 AGENTS.md 红线：ci.yml 接 check-pr，release.yml 阶段 A/B 拆分且阶段 B 接 check-release', () => {
   const ci = fs.readFileSync(path.join(REPO, '.github/workflows/ci.yml'), 'utf8');
   assert.match(ci, /node tests\/ci\/changelog\.mjs check-pr --base "\$PR_BASE_SHA" --head "\$PR_HEAD_SHA" --branch "\$PR_HEAD_REF"/);
   const rel = fs.readFileSync(path.join(REPO, '.github/workflows/release.yml'), 'utf8');
-  assert.match(rel, /node tests\/ci\/changelog\.mjs check-release "v\$version" --file CHANGELOG\.md/);
-  assert.match(rel, /node tests\/ci\/changelog\.mjs check-release "v\$VERSION" --file CHANGELOG\.md/);
+  const stageSlice = (name, nextName) => {
+    const start = rel.indexOf(`\n  ${name}:\n`);
+    assert.ok(start >= 0, `缺少 job ${name}`);
+    const end = nextName ? rel.indexOf(`\n  ${nextName}:\n`, start + 1) : rel.length;
+    return rel.slice(start, end >= 0 ? end : rel.length);
+  };
+  const activeLines = s => s.split(/\r?\n/).map(l => l.replace(/(^|\s)#.*$/, '').trim()).filter(Boolean).join('\n');
+  assert.doesNotMatch(activeLines(stageSlice('prepare-pr', 'ci')), /\bchangelog\.mjs\s+check-release\b/, 'Stage A prepare-pr 不得跑阻断式 check-release');
+  assert.doesNotMatch(activeLines(stageSlice('release-dry-run', 'publish-release')), /\bchangelog\.mjs\s+check-release\b/, 'Stage A release-dry-run 不得跑阻断式 check-release');
+  assert.match(activeLines(stageSlice('guard', 'prepare-pr')), /node tests\/ci\/changelog\.mjs check-release "v\$version" --file CHANGELOG\.md/);
+  assert.match(activeLines(stageSlice('publish-release', null)), /node tests\/ci\/changelog\.mjs check-release "v\$VERSION" --file CHANGELOG\.md/);
   const agents = fs.readFileSync(path.join(REPO, 'AGENTS.md'), 'utf8');
   assert.match(agents, /changelog\.d\/<名字>\.<分类>\.md/);
   assert.match(agents, /\(#NNN\)/);

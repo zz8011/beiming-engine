@@ -86,13 +86,23 @@ export function extractPrNumbers(subject) {
   return nums;
 }
 
+// 判定发版覆盖检查中的单个提交是否豁免（复用 check-pr 的同一份 isFragmentExemptPath 单一权威；文件缺失/为空/含非白名单项均 fail-closed 不豁免）
+function releaseCommitExemptReason(commit) {
+  if (RELEASE_COMMIT_RE.test(commit.subject)) return 'release-commit';
+  if (!Array.isArray(commit.files) || commit.files.some(f => typeof f !== 'string')) return null;
+  const files = commit.files.map(toPosix).filter(Boolean);
+  if (files.length > 0 && files.every(isFragmentExemptPath)) return 'exempt-paths-only';
+  return null;
+}
+
 // Automated Git-History PR-Number Coverage Check（纯函数，严格弱序数字排序）
 export function checkReleasePrCoverage(sectionBody, commits) {
   const body = String(sectionBody || '');
   const exemptCommits = [];
   const required = new Map();
   for (const c of commits) {
-    if (RELEASE_COMMIT_RE.test(c.subject)) { exemptCommits.push({ sha: c.sha, subject: c.subject }); continue; }
+    const reason = releaseCommitExemptReason(c);
+    if (reason) { exemptCommits.push({ sha: c.sha, subject: c.subject, reason }); continue; }
     for (const pr of extractPrNumbers(c.subject)) {
       if (!required.has(pr)) required.set(pr, { pr, sha: c.sha, subject: c.subject });
     }
@@ -102,6 +112,12 @@ export function checkReleasePrCoverage(sectionBody, commits) {
     .filter(pr => !new RegExp(`(?<!\\d)#${pr}(?!\\d)`).test(body))
     .map(pr => required.get(pr));
   return { ok: missing.length === 0, requiredPrs: prList, exemptCommits, missing, totalCommits: commits.length };
+}
+
+function commitChangedFiles(repo, sha) {
+  const r = spawnSync('git', ['-C', repo, '-c', 'core.quotepath=off', 'diff-tree', '--no-commit-id', '--name-only', '--no-renames', '-r', '--root', '-z', sha], GIT_OPTS);
+  if (r.error || r.status !== 0) return null;
+  return r.stdout.split('\0').filter(Boolean);
 }
 
 function runGit(repo, args) {
@@ -364,7 +380,7 @@ export const HELP = `北冥仓库 · 更新日志工具
 
   check              校验结构（Keep a Changelog 1.1.0、语义化版本、从新到旧、分类关键字）与 changelog.d/ 的片段
   check-pr           PR 片段必红门禁：改动运行时/代码却未新增合规 changelog.d/<name>.<type>.md 片段时退出 4（放行 release/v* 分支与纯文档/纯测试/纯 changelog 白名单）
-  check-release      发版 PR 号全覆盖门禁：核对 <prev-tag>..<head> 每个非 release: 提交标题中的 (#NNN) 均出现在对应版本段落中
+  check-release      发版 PR 号全覆盖门禁：核对 <prev-tag>..<head> 每个非豁免提交标题中的 (#NNN) 均出现在对应版本段落中（复用 check-pr 同一份白名单）
   collect            发版前把 changelog.d/ 的片段并进 [Unreleased] 对应分类并删掉片段；--dry-run 只打印合并结果
   notes <标签>       取出该版本的段落作为 Release 说明；v1.0 这类短标签按 1.0.0 匹配
   cut <版本>         发版：把 [Unreleased] 的内容挪到 ## [版本] - 今天 下，改文末比较链接（先 collect）
@@ -443,14 +459,21 @@ export function main(argv = process.argv.slice(2)) {
       const rawLog = runGit(releaseRepo, ['log', '--no-merges', '--format=%H%x09%s', `${prevTag}..${head}`]);
       const commits = rawLog.split('\n').filter(Boolean).map(line => {
         const idx = line.indexOf('\t');
-        return { sha: line.slice(0, idx), subject: line.slice(idx + 1) };
+        const sha = line.slice(0, idx);
+        const subject = line.slice(idx + 1);
+        // 仅对含 (#NNN) 且非 release: 的提交查询变更文件列表；查询失败返回 null → fail-closed 要求登记 (#NNN)
+        const files = !RELEASE_COMMIT_RE.test(subject) && extractPrNumbers(subject).length > 0
+          ? commitChangedFiles(releaseRepo, sha)
+          : undefined;
+        if (files === null) warnings.push(`git diff-tree 查询提交 ${sha.slice(0, 9)} 变更文件失败，按 fail-closed 要求补记其 PR 号`);
+        return { sha, subject, ...(files !== undefined ? { files } : {}) };
       });
       const cov = checkReleasePrCoverage(section.body, commits);
       if (!cov.ok) {
         for (const m of cov.missing) process.stderr.write(`  ✗ 漏记 #${m.pr}（${m.sha.slice(0, 9)} ${m.subject}）\n`);
         throw new CliError(EXIT.CONTRACT, 'CHANGELOG_PR_COVERAGE_MISSING', `## [${version}] 相对 ${prevTag} 漏记了 ${cov.missing.length}/${cov.requiredPrs.length} 个 PR：${cov.missing.map(m => `#${m.pr}`).join('、')}`, `在 ${path.basename(file)} 的 ## [${version}] 段落中补齐上述 (#NNN) / PR #NNN 条目`);
       }
-      process.stderr.write(`  ✓ 发版 PR 覆盖门禁通过：${prevTag}..${head} 共 ${cov.totalCommits} 个提交、${cov.requiredPrs.length} 个 PR 全部出现在 [${version}]（豁免 release 提交 ${cov.exemptCommits.length} 个）\n`);
+      process.stderr.write(`  ✓ 发版 PR 覆盖门禁通过：${prevTag}..${head} 共 ${cov.totalCommits} 个提交、${cov.requiredPrs.length} 个 PR 全部出现在 [${version}]（豁免 ${cov.exemptCommits.length} 个）\n`);
       return finish(EXIT.OK, { version, prevTag, head, ...cov });
     }
     const fragDir = path.join(path.dirname(file), FRAGMENT_DIR);
