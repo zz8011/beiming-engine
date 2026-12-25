@@ -1764,6 +1764,25 @@ function assertReleaseTwoStageSecurity(text) {
   assert.equal(doc.jobs['release-dry-run'].permissions?.contents, 'read', 'release-dry-run 必须保持只读权限');
   assert.doesNotMatch(jobs['release-dry-run'], /\bgit push\b|\bgit tag\b|gh release|npm publish/, 'release-dry-run 不得包含任何远端写操作');
 
+  // 7) prepare-pr / release-dry-run / publish-release 的 check-release "v$VERSION" 步骤必须显式绑定 env.VERSION（set -u 下避免 VERSION: unbound variable）
+  for (const jobName of ['prepare-pr', 'release-dry-run', 'publish-release']) {
+    const steps = doc.jobs[jobName]?.steps ?? [];
+    const versionStepIdx = steps.findIndex(s => s.id === 'version');
+    assert.ok(versionStepIdx >= 0, `${jobName} 缺少 id: version 步骤`);
+    const checkReleaseEntries = steps
+      .map((s, idx) => ({ s, idx }))
+      .filter(({ s }) => typeof s.run === 'string' && /changelog\.mjs\s+check-release\s+"v\$VERSION"/.test(s.run));
+    assert.ok(checkReleaseEntries.length >= 1, `${jobName} 缺少 check-release "v$VERSION" 一致性校验步骤`);
+    for (const { s, idx } of checkReleaseEntries) {
+      assert.ok(idx > versionStepIdx, `${jobName} 的 check-release 步骤（${s.name}）必须位于 id: version 步骤之后`);
+      assert.equal(
+        s.env?.VERSION,
+        '${{ steps.version.outputs.version }}',
+        `${jobName} 的 check-release 步骤（${s.name}）必须显式绑定 env.VERSION: \${{ steps.version.outputs.version }}`,
+      );
+    }
+  }
+
   return { doc, jobs };
 }
 
@@ -2102,6 +2121,33 @@ test('release.yml：两段式安全守卫负向变异自检（直推 main / 漏�
     /\$env:RUNNER_TEMP/,
     'build-r3d Defender 排除漏掉 $env:RUNNER_TEMP 必红',
   );
+  // 11) item:2863 负向变异：删除任一 check-release "v$VERSION" 步骤的 env.VERSION 或写错 step output → 必红
+  const checkReleaseEnvTargets = [
+    ['prepare-pr', '          } >> "$GITHUB_OUTPUT"\n      - name: 版本与发版一致性检查\n'],
+    ['release-dry-run', '### 演练版本：v$version（npm 标签 $dist）'],
+    ['publish-release', '      - name: 版本与发版一致性检查（整套 CI 已由 ci 在 main 同一提交上跑过）\n'],
+  ];
+  for (const [jobName, marker] of checkReleaseEnvTargets) {
+    const markerIdx = base.indexOf(marker);
+    assert.ok(markerIdx >= 0, `应能定位 ${jobName} 的 check-release 锚点`);
+    const envBlock = '        env:\n          VERSION: ${{ steps.version.outputs.version }}\n';
+    const envIdx = base.indexOf(envBlock, markerIdx);
+    assert.ok(envIdx >= 0, `应能定位 ${jobName} 的 check-release env.VERSION 块`);
+    const missingEnv = base.slice(0, envIdx) + base.slice(envIdx + envBlock.length);
+    assert.throws(
+      () => assertReleaseTwoStageSecurity(missingEnv),
+      new RegExp(`${jobName} 的 check-release 步骤.*必须显式绑定 env\\.VERSION`),
+      `删除 ${jobName} 的 check-release env.VERSION 必红`,
+    );
+    const wrongOutput = base.slice(0, envIdx)
+      + '        env:\n          VERSION: ${{ steps.wrong.outputs.version }}\n'
+      + base.slice(envIdx + envBlock.length);
+    assert.throws(
+      () => assertReleaseTwoStageSecurity(wrongOutput),
+      new RegExp(`${jobName} 的 check-release 步骤.*必须显式绑定 env\\.VERSION`),
+      `${jobName} 的 check-release env.VERSION 引用错误 step output 必红`,
+    );
+  }
 });
 
 // GitHub 的 git 接口只认 basic（x-access-token:令牌 的 base64），别的写法（如 bearer）一律当凭据错误。
