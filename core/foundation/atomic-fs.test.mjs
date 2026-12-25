@@ -10,11 +10,11 @@ import os from 'node:os';
 import path from 'node:path';
 import timers from 'node:timers/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { AtomicWriteError, atomicTempPath, atomicWriteFile, atomicWriteFileSync, atomicWriteJson, isAtomicTempName, renameSyncWithRetry } from './atomic-fs.mjs';
+import { AtomicWriteError, WINDOWS_TRANSIENT_FS_CODES, atomicTempPath, atomicWriteFile, atomicWriteFileSync, atomicWriteJson, fsRetryRename, fsRetryRenameSync, fsRetryRm, fsRetryRmSync, isAtomicTempName, renameSyncWithRetry } from './atomic-fs.mjs';
 
 async function tmp(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bm-atomic-'));
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  t.after(() => fsRetryRm(dir, { recursive: true, force: true }));
   return dir;
 }
 const leftovers = async (dir) => (await fs.readdir(dir)).filter((name) => name.endsWith('.tmp'));
@@ -179,7 +179,7 @@ test('open 失败（目录只读）：报 AtomicWriteError 且不留残片', { s
     assert.deepEqual(await fs.readdir(locked), []);
   } finally {
     await fs.chmod(locked, 0o700);
-    await fs.rm(dir, { recursive: true, force: true });
+    await fsRetryRm(dir, { recursive: true, force: true });
   }
 });
 
@@ -307,6 +307,7 @@ test('Windows 重试遇到目录立刻失败，文件的退避可被 abort 唤�
   const sleeping = Promise.withResolvers();
   const sleep = timers.setTimeout;
   const timer = t.mock.method(timers, 'setTimeout', (delay, value, options) => {
+    // watchdog: timers.setTimeout mock 占位定时器（由 controller.abort 立即唤醒），非断言尺子
     const pending = sleep(60_000, value, { ...options, ref: false });
     sleeping.resolve(delay);
     return pending;
@@ -408,4 +409,92 @@ test('undefined JSON、空目标路径与 mkdir 失败都在对应边界明确�
     assert.equal(err.stage, 'mkdir');
     return true;
   });
+});
+
+test('fsRetryRename/fsRetryRm 同步与异步：仅 win32 瞬态 EPERM/EBUSY/EACCES 指数退避，非 win32 与 ENOENT/EISDIR/ENOSPC fail-closed 零重试', async (t) => {
+  const mkErr = (code) => Object.assign(new Error(`sim ${code}`), { code });
+  const nonTransient = ['ENOENT', 'EISDIR', 'ENOSPC'];
+  const transient = [...WINDOWS_TRANSIENT_FS_CODES];
+  let negSamples = 0;
+
+  // 1) win32 瞬态错误：前 2 次失败第 3 次成功，退避单调非递减且有界
+  for (const code of transient) {
+    let calls = 0; const delays = [];
+    fsRetryRenameSync('a', 'b', {
+      platform: 'win32',
+      renameFn: () => { if (++calls <= 2) throw mkErr(code); },
+      lstatFn: () => ({ isDirectory: () => false }),
+      sleepSync: (ms) => delays.push(ms),
+    });
+    assert.equal(calls, 3);
+    assert.deepEqual(delays, [10, 20]);
+
+    calls = 0; delays.length = 0;
+    await fsRetryRename('a', 'b', {
+      platform: 'win32',
+      renameFn: async () => { if (++calls <= 2) throw mkErr(code); },
+      lstatFn: async () => ({ isDirectory: () => false }),
+      sleepFn: async (ms) => delays.push(ms),
+    });
+    assert.equal(calls, 3);
+    assert.deepEqual(delays, [10, 20]);
+
+    calls = 0; delays.length = 0;
+    fsRetryRmSync('a', {
+      platform: 'win32', recursive: true, force: true,
+      rmFn: () => { if (++calls <= 2) throw mkErr(code); },
+      sleepSync: (ms) => delays.push(ms),
+    });
+    assert.equal(calls, 3);
+    assert.deepEqual(delays, [10, 20]);
+
+    calls = 0; delays.length = 0;
+    await fsRetryRm('a', {
+      platform: 'win32', recursive: true, force: true,
+      rmFn: async () => { if (++calls <= 2) throw mkErr(code); },
+      sleepFn: async (ms) => delays.push(ms),
+    });
+    assert.equal(calls, 3);
+    assert.deepEqual(delays, [10, 20]);
+  }
+
+  // 2) 非 win32（linux / darwin）与非瞬态错（ENOENT/EISDIR/ENOSPC）一律 0 重试、0 等待立即抛出
+  for (const platform of ['linux', 'darwin', 'win32']) {
+    const codes = platform === 'win32' ? nonTransient : [...transient, ...nonTransient];
+    for (const code of codes) {
+      for (const op of ['renameSync', 'rename', 'rmSync', 'rm']) {
+        let calls = 0, sleeps = 0;
+        const expected = mkErr(code);
+        if (op === 'renameSync') {
+          assert.throws(() => fsRetryRenameSync('a', 'b', { platform, renameFn: () => { calls++; throw expected; }, sleepSync: () => { sleeps++; } }), e => e === expected);
+        } else if (op === 'rename') {
+          await assert.rejects(() => fsRetryRename('a', 'b', { platform, renameFn: async () => { calls++; throw expected; }, sleepFn: async () => { sleeps++; } }), e => e === expected);
+        } else if (op === 'rmSync') {
+          assert.throws(() => fsRetryRmSync('a', { platform, rmFn: () => { calls++; throw expected; }, sleepSync: () => { sleeps++; } }), e => e === expected);
+        } else {
+          await assert.rejects(() => fsRetryRm('a', { platform, rmFn: async () => { calls++; throw expected; }, sleepFn: async () => { sleeps++; } }), e => e === expected);
+        }
+        assert.equal(calls, 1, `${op} ${platform}/${code} 必须零重试`);
+        assert.equal(sleeps, 0, `${op} ${platform}/${code} 不得退避`);
+        negSamples += 1;
+      }
+    }
+  }
+
+  // 3) win32 rename 目标是目录时首错即抛
+  let dirCalls = 0, dirSleeps = 0;
+  assert.throws(() => fsRetryRenameSync('a', 'dir', { platform: 'win32', renameFn: () => { dirCalls++; throw mkErr('EPERM'); }, lstatFn: () => ({ isDirectory: () => true }), sleepSync: () => { dirSleeps++; } }), { code: 'EPERM' });
+  assert.equal(dirCalls, 1); assert.equal(dirSleeps, 0); negSamples += 1;
+
+  // 4) 耗尽有界重试后原样抛出，预中止 signal 零调用
+  let exhCalls = 0;
+  await assert.rejects(() => fsRetryRm('a', { platform: 'win32', maxRetries: 2, rmFn: async () => { exhCalls++; throw mkErr('EBUSY'); }, sleepFn: async () => {} }), { code: 'EBUSY' });
+  assert.equal(exhCalls, 3); negSamples += 1;
+
+  const ac = new AbortController(); ac.abort(new Error('pre-aborted'));
+  let sigCalls = 0;
+  await assert.rejects(() => fsRetryRename('a', 'b', { platform: 'win32', signal: ac.signal, renameFn: async () => { sigCalls++; } }), /pre-aborted/);
+  assert.equal(sigCalls, 0); negSamples += 1;
+
+  t.diagnostic(`fsRetryRename/fsRetryRm fail-closed 负测样本=${negSamples}`);
 });

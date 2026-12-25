@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resolvePython } from '../../tools/run-tests.mjs';
+import { fsRetryRm, fsRetryRmSync } from '../../core/foundation/atomic-fs.mjs';
 
 export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const RUN_TESTS = path.join(REPO, 'tools/run-tests.mjs');
@@ -15,8 +16,6 @@ export const WIN = process.platform === 'win32';
 const WIN32_TRANSIENT_RM_CODES = new Set(['EPERM', 'EBUSY', 'ENOTEMPTY']);
 // Windows NTFS delete-pending / 防病毒扫描 / 刚退出子进程句柄释放的短瞬态退避（5 次重试，总等待 460ms <= 500ms）。
 export const WIN32_RM_RETRY_DELAYS_MS = Object.freeze([20, 40, 80, 120, 200]);
-const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
-const defaultSleepSync = ms => { if (ms > 0) Atomics.wait(SLEEP_BUF, 0, 0, ms); };
 
 function clearReadonlyTree(target) {
   let st;
@@ -32,26 +31,44 @@ function clearReadonlyTree(target) {
   try { fs.chmodSync(target, 0o666); } catch { /* 清理前尽力解除只读位，真正失败由 rmSync 决定 */ }
 }
 
-/** 清理临时目录：POSIX 严格零重试 fail-closed；win32 仅对 EPERM/EBUSY/ENOTEMPTY 做有界短重试（按需清只读位），非瞬态错或耗尽上限原样上抛。 */
+/** 清理临时目录：统一委托 core/foundation/atomic-fs.mjs 的 fsRetryRmSync（POSIX 严格零重试 fail-closed；win32 仅对 EPERM/EBUSY/ENOTEMPTY 有界退避并按需清只读位）。 */
 export function removeTempDir(dir, {
   platform = process.platform,
   rmSync = fs.rmSync,
-  sleepSync = defaultSleepSync,
+  sleepSync,
   clearReadonly = clearReadonlyTree,
   retryDelaysMs = WIN32_RM_RETRY_DELAYS_MS,
 } = {}) {
-  const rmOpts = { recursive: true, force: true };
-  if (platform !== 'win32') { rmSync(dir, rmOpts); return; }
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      rmSync(dir, rmOpts);
-      return;
-    } catch (err) {
-      if (!WIN32_TRANSIENT_RM_CODES.has(err?.code) || attempt >= retryDelaysMs.length) throw err;
-      clearReadonly(dir);
-      sleepSync(retryDelaysMs[attempt]);
-    }
-  }
+  fsRetryRmSync(dir, {
+    recursive: true,
+    force: true,
+    platform,
+    rmFn: rmSync,
+    ...(sleepSync ? { sleepSync } : {}),
+    retryCodes: WIN32_TRANSIENT_RM_CODES,
+    delaysMs: retryDelaysMs,
+    beforeRetry: target => clearReadonly(target),
+  });
+}
+
+/** 异步清理临时目录：统一委托 core/foundation/atomic-fs.mjs 的 fsRetryRm。 */
+export function removeTempDirAsync(dir, {
+  platform = process.platform,
+  rmFn,
+  sleepFn,
+  clearReadonly = clearReadonlyTree,
+  retryDelaysMs = WIN32_RM_RETRY_DELAYS_MS,
+} = {}) {
+  return fsRetryRm(dir, {
+    recursive: true,
+    force: true,
+    platform,
+    ...(rmFn ? { rmFn } : {}),
+    ...(sleepFn ? { sleepFn } : {}),
+    retryCodes: WIN32_TRANSIENT_RM_CODES,
+    delaysMs: retryDelaysMs,
+    beforeRetry: target => clearReadonly(target),
+  });
 }
 
 // files: { '相对路径': 内容 }（内容为 null 表示不建这个文件，方便在公共夹具上删掉一项）；返回临时仓库根（真实路径）与清理函数
