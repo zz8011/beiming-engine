@@ -804,6 +804,13 @@ jobs:
           else
             node tools/repo-check/lint-changed.mjs
           fi
+      - name: 更新日志片段门禁（PR Fail-Closed）
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REF: ${{ github.head_ref }}
+        run: node tests/ci/changelog.mjs check-pr --base "$PR_BASE_SHA" --head "$PR_HEAD_SHA" --branch "$PR_HEAD_REF"
       - name: 缓存字体
         if: runner.environment != 'self-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

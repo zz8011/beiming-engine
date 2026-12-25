@@ -19,12 +19,136 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { ROOT, EXIT, CliError, parseArgs, envelope, isMain, writeReport } from '../../tools/run-tests.mjs';
 
 export const TYPES = ['Added', 'Changed', 'Deprecated', 'Removed', 'Fixed', 'Security'];
 export const FRAGMENT_DIR = 'changelog.d';
 const FRAGMENT_NAME = new RegExp(`^[0-9A-Za-z][0-9A-Za-z._-]*\\.(${TYPES.map(t => t.toLowerCase()).join('|')})\\.md$`);
 const SEMVER = /^(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+// PR 片段门禁显式豁免规则（公开可审计，其余路径一律视为运行时/代码改动并要求新增合规片段）
+export const FRAGMENT_EXEMPT_BRANCH_RE = /^release\/v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+export const FRAGMENT_EXEMPT_ROOT_DOCS = Object.freeze([
+  'AGENTS.md', 'CLAUDE.md', 'README.md', 'README.en.md', 'CONTRIBUTING.md',
+  'CODE_OF_CONDUCT.md', 'SECURITY.md', 'DESIGN.md', 'CHANGELOG.md',
+  'LICENSE', 'THIRD-PARTY.md', 'REUSE.toml',
+]);
+const EXEMPT_ROOT_SET = new Set(FRAGMENT_EXEMPT_ROOT_DOCS);
+const EXEMPT_DOC_EXT_RE = /\.(?:md|txt|json|ya?ml|svg|png|jpe?g|webp|gif|pdf)$/i;
+const EXEMPT_TEST_RE = /^tests\/|\.test\.(?:mjs|cjs|js|ts|tsx)$|(?:^|\/)test_[^/]+\.py$/;
+const RELEASE_COMMIT_RE = /^release(?:\([^)]*\))?:/i;
+const PR_NUM_RE = /\(#(\d+)\)/g;
+const GIT_OPTS = { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 };
+
+const toPosix = p => String(p).replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').trim();
+const isFragmentPath = p => p.startsWith(`${FRAGMENT_DIR}/`) && FRAGMENT_NAME.test(p.slice(FRAGMENT_DIR.length + 1));
+
+export function isFragmentExemptPath(raw) {
+  const p = toPosix(raw);
+  if (!p) return false;
+  if (EXEMPT_ROOT_SET.has(p)) return true;
+  if (p.startsWith(`${FRAGMENT_DIR}/`)) return true;
+  if (p === '.github/pull_request_template.md' || /^\.github\/ISSUE_TEMPLATE\/[^/]+\.(?:md|ya?ml)$/.test(p)) return true;
+  if (p.startsWith('LICENSES/')) return true;
+  if (p.startsWith('docs/')) return EXEMPT_DOC_EXT_RE.test(p);
+  return EXEMPT_TEST_RE.test(p);
+}
+
+// Deterministic Changelog Fragment Gate（纯函数，便于单测）
+export function checkPrFragments({ branch = '', changedFiles = [], addedFiles = null, hasEntry = null } = {}) {
+  const normalizedBranch = String(branch || '').trim();
+  if (FRAGMENT_EXEMPT_BRANCH_RE.test(normalizedBranch)) {
+    return { ok: true, exempt: true, reason: 'release-branch', requiring: [], fragments: [], invalidAdded: [] };
+  }
+  const changed = [...new Set(changedFiles.map(toPosix).filter(Boolean))];
+  const requiring = changed.filter(p => !isFragmentExemptPath(p));
+  if (!requiring.length) {
+    return { ok: true, exempt: true, reason: changed.length ? 'exempt-paths-only' : 'no-changes', requiring: [], fragments: [], invalidAdded: [] };
+  }
+  const added = [...new Set((addedFiles ?? changedFiles).map(toPosix).filter(Boolean))];
+  const candidateFragments = added.filter(isFragmentPath);
+  const invalidAdded = [];
+  const fragments = [];
+  for (const f of candidateFragments) {
+    if (typeof hasEntry === 'function' && !hasEntry(f)) invalidAdded.push(f);
+    else fragments.push(f);
+  }
+  if (!fragments.length) {
+    return { ok: false, exempt: false, reason: 'missing-fragment', requiring, fragments: [], invalidAdded };
+  }
+  return { ok: true, exempt: false, reason: 'has-fragment', requiring, fragments, invalidAdded };
+}
+
+// 提取 squash 提交标题中的 PR 号（如 fix(x): y (#352) → ['352']）
+export function extractPrNumbers(subject) {
+  const nums = [];
+  for (const m of String(subject || '').matchAll(PR_NUM_RE)) nums.push(m[1]);
+  return nums;
+}
+
+// 判定发版覆盖检查中的单个提交是否豁免（复用 check-pr 的同一份 isFragmentExemptPath 单一权威；文件缺失/为空/含非白名单项均 fail-closed 不豁免）
+function releaseCommitExemptReason(commit) {
+  if (RELEASE_COMMIT_RE.test(commit.subject)) return 'release-commit';
+  if (!Array.isArray(commit.files) || commit.files.some(f => typeof f !== 'string')) return null;
+  const files = commit.files.map(toPosix).filter(Boolean);
+  if (files.length > 0 && files.every(isFragmentExemptPath)) return 'exempt-paths-only';
+  return null;
+}
+
+// Automated Git-History PR-Number Coverage Check（纯函数，严格弱序数字排序）
+export function checkReleasePrCoverage(sectionBody, commits) {
+  const body = String(sectionBody || '');
+  const exemptCommits = [];
+  const required = new Map();
+  for (const c of commits) {
+    const reason = releaseCommitExemptReason(c);
+    if (reason) { exemptCommits.push({ sha: c.sha, subject: c.subject, reason }); continue; }
+    for (const pr of extractPrNumbers(c.subject)) {
+      if (!required.has(pr)) required.set(pr, { pr, sha: c.sha, subject: c.subject });
+    }
+  }
+  const prList = [...required.keys()].sort((a, b) => (a === b ? 0 : Number(a) - Number(b)));
+  const missing = prList
+    .filter(pr => !new RegExp(`(?<!\\d)#${pr}(?!\\d)`).test(body))
+    .map(pr => required.get(pr));
+  return { ok: missing.length === 0, requiredPrs: prList, exemptCommits, missing, totalCommits: commits.length };
+}
+
+function commitChangedFiles(repo, sha) {
+  const r = spawnSync('git', ['-C', repo, '-c', 'core.quotepath=off', 'diff-tree', '--no-commit-id', '--name-only', '--no-renames', '-r', '--root', '-z', sha], GIT_OPTS);
+  if (r.error || r.status !== 0) return null;
+  return r.stdout.split('\0').filter(Boolean);
+}
+
+function runGit(repo, args) {
+  const r = spawnSync('git', ['-C', repo, '-c', 'core.quotepath=off', ...args], GIT_OPTS);
+  if (r.error || r.status !== 0) {
+    const detail = (r.stderr || r.error?.message || `exit ${r.status}`).trim();
+    throw new CliError(EXIT.CONTRACT, 'GIT_ERROR', `git ${args.join(' ')} 失败：${detail}`);
+  }
+  return r.stdout;
+}
+
+function fragmentHasEntryInRef(repo, headRef, posixPath) {
+  const text = runGit(repo, ['show', `${headRef}:${posixPath}`]).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  let inFence = false;
+  for (const l of text.split('\n')) {
+    if (/^```/.test(l)) { inFence = !inFence; continue; }
+    if (!inFence && /^[-*] \S/.test(l)) return true;
+  }
+  return false;
+}
+
+function resolvePrevTag(repo, headRef, targetVersion) {
+  const findTag = ref => {
+    const r = spawnSync('git', ['-C', repo, 'describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*', ref], GIT_OPTS);
+    return !r.error && r.status === 0 ? r.stdout.trim() : null;
+  };
+  const first = findTag(headRef);
+  if (!first) return null;
+  if (targetVersion && normalizeVersion(first) === targetVersion) return findTag(`${first}^`);
+  return first;
+}
 
 // '1.0' → '1.0.0'；'v2.1.0-rc.1' → '2.1.0-rc.1'；不合法 → null
 export function normalizeVersion(v) {
@@ -240,17 +364,23 @@ export function releaseNotes(parsed, { tag = null, unreleased = false, footer = 
 
 const SPEC = {
   file: { type: 'string' }, package: { type: 'string' }, footer: { type: 'string' }, out: { type: 'string' },
+  base: { type: 'string' }, head: { type: 'string' }, branch: { type: 'string' }, repo: { type: 'string' },
+  'prev-tag': { type: 'string' },
   unreleased: { type: 'bool' }, 'dry-run': { type: 'bool' }, json: { type: 'bool' }, report: { type: 'string' }, help: { type: 'bool', short: 'h' },
 };
 export const HELP = `北冥仓库 · 更新日志工具
 
 用法：node tests/ci/changelog.mjs check [--file CHANGELOG.md] [--json]
+      node tests/ci/changelog.mjs check-pr --base <ref> [--head <ref>] [--branch <name>] [--repo <dir>] [--json]
+      node tests/ci/changelog.mjs check-release <版本或标签> [--prev-tag <tag>] [--head <ref>] [--file CHANGELOG.md] [--repo <dir>] [--json]
       node tests/ci/changelog.mjs notes <标签> [--file CHANGELOG.md] [--package package.json] [--footer 文件] [--out 文件] [--json]
       node tests/ci/changelog.mjs notes --unreleased [--out 文件]
       node tests/ci/changelog.mjs collect [--dry-run] [--file CHANGELOG.md] [--json]
       node tests/ci/changelog.mjs cut <版本> [--file CHANGELOG.md] [--json]
 
   check              校验结构（Keep a Changelog 1.1.0、语义化版本、从新到旧、分类关键字）与 changelog.d/ 的片段
+  check-pr           PR 片段必红门禁：改动运行时/代码却未新增合规 changelog.d/<name>.<type>.md 片段时退出 4（放行 release/v* 分支与纯文档/纯测试/纯 changelog 白名单）
+  check-release      发版 PR 号全覆盖门禁：核对 <prev-tag>..<head> 每个非豁免提交标题中的 (#NNN) 均出现在对应版本段落中（复用 check-pr 同一份白名单）
   collect            发版前把 changelog.d/ 的片段并进 [Unreleased] 对应分类并删掉片段；--dry-run 只打印合并结果
   notes <标签>       取出该版本的段落作为 Release 说明；v1.0 这类短标签按 1.0.0 匹配
   cut <版本>         发版：把 [Unreleased] 的内容挪到 ## [版本] - 今天 下，改文末比较链接（先 collect）
@@ -263,7 +393,7 @@ export const HELP = `北冥仓库 · 更新日志工具
 
 日常改动不直接改 CHANGELOG.md：在 changelog.d/ 新建 <名字>.<分类>.md（例如 changelog.d/feat-foo.added.md），写一条「- 」条目。
 
-退出码：0 通过；2 用法错误；4 结构或片段不合规 / 找不到版本 / 与 package.json 不一致 / 文件不存在`;
+退出码：0 通过；2 用法错误；4 结构或片段不合规 / 缺片段 / 漏记 PR 号 / 找不到版本 / 与 package.json 不一致 / 文件不存在`;
 
 export function main(argv = process.argv.slice(2)) {
   let opts;
@@ -279,12 +409,31 @@ export function main(argv = process.argv.slice(2)) {
     opts = parseArgs(argv, SPEC, { positional: 2 });
     if (opts.help) { process.stdout.write(HELP + '\n'); return EXIT.OK; }
     const [cmd, tag] = opts._;
-    if (!['check', 'notes', 'collect', 'cut'].includes(cmd)) throw new CliError(EXIT.USAGE, cmd ? 'usage.unknown-command' : 'usage.missing-argument', cmd ? `不认识的子命令「${cmd}」` : '缺子命令', '用 check、notes、collect 或 cut；--help 查看用法');
+    if (!['check', 'check-pr', 'check-release', 'notes', 'collect', 'cut'].includes(cmd)) throw new CliError(EXIT.USAGE, cmd ? 'usage.unknown-command' : 'usage.missing-argument', cmd ? `不认识的子命令「${cmd}」` : '缺子命令', '用 check、check-pr、check-release、notes、collect 或 cut；--help 查看用法');
     if (cmd === 'cut' && !tag) throw new CliError(EXIT.USAGE, 'usage.missing-argument', 'cut 要给版本号，例如 cut 1.0.0-alpha.2');
-    if (cmd !== 'notes' && cmd !== 'cut' && tag) throw new CliError(EXIT.USAGE, 'usage.bad-value', `${cmd} 不带位置参数（多了「${tag}」）`);
+    if (cmd === 'check-release' && !tag) throw new CliError(EXIT.USAGE, 'usage.missing-argument', 'check-release 要给版本号或标签，例如 check-release v2.2.2');
+    if (cmd === 'check-pr' && tag) throw new CliError(EXIT.USAGE, 'usage.bad-value', `check-pr 不带位置参数（多了「${tag}」）`);
+    if (cmd === 'check-pr' && !opts.base) throw new CliError(EXIT.USAGE, 'usage.missing-argument', 'check-pr 必须指定 --base <ref>');
+    if (!['notes', 'cut', 'check-release'].includes(cmd) && tag) throw new CliError(EXIT.USAGE, 'usage.bad-value', `${cmd} 不带位置参数（多了「${tag}」）`);
     if (cmd !== 'collect' && opts['dry-run']) throw new CliError(EXIT.USAGE, 'usage.bad-value', '--dry-run 只用于 collect');
     if (cmd === 'notes' && !tag === !opts.unreleased) throw new CliError(EXIT.USAGE, 'usage.bad-value', 'notes 要给一个标签，或者 --unreleased（二选一）');
-    const file = path.resolve(opts.file || path.join(ROOT, 'CHANGELOG.md'));
+    const repo = path.resolve(opts.repo || ROOT);
+    if (cmd === 'check-pr') {
+      const head = opts.head || 'HEAD';
+      const branch = opts.branch ?? (process.env.GITHUB_HEAD_REF || process.env.GITHUB_REF_NAME || runGit(repo, ['rev-parse', '--abbrev-ref', 'HEAD']).trim());
+      const changedFiles = runGit(repo, ['diff', '--name-only', '--no-renames', '-z', `${opts.base}...${head}`]).split('\0').filter(Boolean);
+      const addedFiles = runGit(repo, ['diff', '--name-only', '--no-renames', '--diff-filter=A', '-z', `${opts.base}...${head}`]).split('\0').filter(Boolean);
+      const res = checkPrFragments({ branch, changedFiles, addedFiles, hasEntry: f => fragmentHasEntryInRef(repo, head, f) });
+      if (!res.ok) {
+        const sample = res.requiring.slice(0, 8).join('、') + (res.requiring.length > 8 ? ` 等 ${res.requiring.length} 个文件` : '');
+        const invalidNote = res.invalidAdded.length ? `；空或无条目的新增片段：${res.invalidAdded.join('、')}` : '';
+        throw new CliError(EXIT.CONTRACT, 'CHANGELOG_FRAGMENT_MISSING', `PR 改动了运行时/代码（${sample}），但未新增合规的 ${FRAGMENT_DIR}/<name>.<type>.md 片段${invalidNote}`, `在 ${FRAGMENT_DIR}/ 新建 <名字>.<分类>.md 并写入「- 」条目（写法见 ${FRAGMENT_DIR}/README.md）`);
+      }
+      process.stderr.write(`  ✓ PR 片段门禁通过（${res.reason}${res.fragments.length ? `：${res.fragments.join('、')}` : ''}）\n`);
+      return finish(EXIT.OK, { ...res, branch, base: opts.base, head });
+    }
+    const file = path.resolve(opts.file || path.join(repo, 'CHANGELOG.md'));
+    const releaseRepo = opts.repo ? path.resolve(opts.repo) : (opts.file ? path.dirname(file) : ROOT);
     if (!fs.existsSync(file)) throw new CliError(EXIT.CONTRACT, 'CHANGELOG_MISSING', `找不到 ${file}`, '仓库根目录应有 CHANGELOG.md（Keep a Changelog 格式）');
     const source = fs.readFileSync(file, 'utf8');
     let parsed = parseChangelog(source);
@@ -294,6 +443,38 @@ export function main(argv = process.argv.slice(2)) {
     if (parsed.errors.length) {
       for (const e of parsed.errors) process.stderr.write(`  ✗ ${e}\n`);
       throw new CliError(EXIT.CONTRACT, 'CHANGELOG_INVALID', `${path.basename(file)} 有 ${parsed.errors.length} 处结构问题`, '按上面列出的行号修改；格式见 https://keepachangelog.com/zh-CN/1.1.0/');
+    }
+    if (cmd === 'check-release') {
+      const version = normalizeVersion(tag);
+      if (!version) throw new CliError(EXIT.USAGE, 'usage.bad-value', `版本或标签「${tag}」不是合法语义化版本`);
+      const section = parsed.sections.find(s => s.version === version);
+      if (!section) {
+        const have = parsed.sections.filter(s => s.version).map(s => s.label).join('、') || '无';
+        throw new CliError(EXIT.CONTRACT, 'CHANGELOG_SECTION_MISSING', `${path.basename(file)} 里没有 ${tag} 对应的段落「## [${version}] - YYYY-MM-DD」（现有：${have}）`);
+      }
+      const head = opts.head || 'HEAD';
+      const prevTag = opts['prev-tag'] || resolvePrevTag(releaseRepo, head, version);
+      if (!prevTag) throw new CliError(EXIT.CONTRACT, 'PREV_TAG_MISSING', `找不到 ${head} 之前的版本标签（v*），无法校验 PR 号覆盖`, '确认已拉取完整标签（fetch-depth: 0）或显式传 --prev-tag <tag>');
+      if (opts['prev-tag']) runGit(releaseRepo, ['rev-parse', '--verify', '--quiet', `refs/tags/${prevTag}`]);
+      const rawLog = runGit(releaseRepo, ['log', '--no-merges', '--format=%H%x09%s', `${prevTag}..${head}`]);
+      const commits = rawLog.split('\n').filter(Boolean).map(line => {
+        const idx = line.indexOf('\t');
+        const sha = line.slice(0, idx);
+        const subject = line.slice(idx + 1);
+        // 仅对含 (#NNN) 且非 release: 的提交查询变更文件列表；查询失败返回 null → fail-closed 要求登记 (#NNN)
+        const files = !RELEASE_COMMIT_RE.test(subject) && extractPrNumbers(subject).length > 0
+          ? commitChangedFiles(releaseRepo, sha)
+          : undefined;
+        if (files === null) warnings.push(`git diff-tree 查询提交 ${sha.slice(0, 9)} 变更文件失败，按 fail-closed 要求补记其 PR 号`);
+        return { sha, subject, ...(files !== undefined ? { files } : {}) };
+      });
+      const cov = checkReleasePrCoverage(section.body, commits);
+      if (!cov.ok) {
+        for (const m of cov.missing) process.stderr.write(`  ✗ 漏记 #${m.pr}（${m.sha.slice(0, 9)} ${m.subject}）\n`);
+        throw new CliError(EXIT.CONTRACT, 'CHANGELOG_PR_COVERAGE_MISSING', `## [${version}] 相对 ${prevTag} 漏记了 ${cov.missing.length}/${cov.requiredPrs.length} 个 PR：${cov.missing.map(m => `#${m.pr}`).join('、')}`, `在 ${path.basename(file)} 的 ## [${version}] 段落中补齐上述 (#NNN) / PR #NNN 条目`);
+      }
+      process.stderr.write(`  ✓ 发版 PR 覆盖门禁通过：${prevTag}..${head} 共 ${cov.totalCommits} 个提交、${cov.requiredPrs.length} 个 PR 全部出现在 [${version}]（豁免 ${cov.exemptCommits.length} 个）\n`);
+      return finish(EXIT.OK, { version, prevTag, head, ...cov });
     }
     const fragDir = path.join(path.dirname(file), FRAGMENT_DIR);
     const { fragments, errors: fragErrors } = readFragments(fragDir);
