@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
-import { fsRetryRmSync } from '../foundation/atomic-fs.mjs';
+import { fsRetryRm } from '../foundation/atomic-fs.mjs';
 import { CoreError } from '../kernel/errors.mjs';
 import { compileDirectorSpecToFilmIR } from '../kernel/director-spec.mjs';
 import * as apiBarrel from './index.mjs';
@@ -26,7 +26,7 @@ function withTempDir(fn) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'bm-directorspec-api-'));
   return Promise.resolve()
     .then(() => fn(dir))
-    .finally(() => fsRetryRmSync(dir, { recursive: true, force: true }));
+    .finally(() => fsRetryRm(dir, { recursive: true, force: true }));
 }
 
 async function runIngestCli(args, { cli = INGEST_CLI, cwd } = {}) {

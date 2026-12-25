@@ -11,7 +11,7 @@ import timers from 'node:timers';
 import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { SHARE_ENV, Worker } from 'node:worker_threads';
-import { fsRetryRmSync } from '../../core/foundation/atomic-fs.mjs';
+import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import {
   buildContainerSpec,
   detectSandboxBackend,
@@ -39,7 +39,7 @@ const WIN_REQUIRED_VARS = ['HOMEDRIVE', 'HOMEPATH', 'LOGONSERVER', 'PATH', 'SYST
 // 夹具路径故意不规范化：Windows 上 os.tmpdir() 是 8.3 短路径（RUNNER~1），被测代码要自己认出来。
 function fixture(t) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-a13-'));
-  t.after(() => fsRetryRmSync(base, { recursive: true, force: true, maxRetries: 3 }));
+  t.after(() => fsRetryRm(base, { recursive: true, force: true, maxRetries: 3 }));
   const root = path.join(base, 'workspaces');
   const own = path.join(root, 'ws-a');
   const sibling = path.join(root, 'ws-b');
@@ -445,7 +445,7 @@ function weakened(mutate) {
         });
       });
     } finally {
-      fsRetryRmSync(tmpDir, { recursive: true, force: true });
+      await fsRetryRm(tmpDir, { recursive: true, force: true });
     }
   };
 }

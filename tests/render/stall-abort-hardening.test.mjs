@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { fsRetryRmSync } from '../../core/foundation/atomic-fs.mjs';
+import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import { RenderError } from '../../engine/render/lib/errors.mjs';
 import * as pageMod from '../../engine/render/page.mjs';
 import * as pageQaMod from '../../engine/render/lib/page-qa.mjs';
@@ -25,7 +25,7 @@ import { Legacy } from '../../tools/film/lib/legacy.mjs';
 import { fileHash, hashJson, hashTree } from '../../tools/film/lib/repo.mjs';
 
 const mkTmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'bm-stall-guard-'));
-const rmDir = dir => fsRetryRmSync(dir, { recursive: true, force: true, maxRetries: 10, baseDelayMs: 50, maxDelayMs: 200 });
+const rmDir = dir => fsRetryRm(dir, { recursive: true, force: true, maxRetries: 10, baseDelayMs: 50, maxDelayMs: 200 });
 const yieldTick = () => new Promise(r => setImmediate(r));
 const hasFfmpeg = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore', windowsHide: true }).status === 0
   && spawnSync('ffprobe', ['-version'], { stdio: 'ignore', windowsHide: true }).status === 0;
@@ -108,7 +108,7 @@ await runCli(cmd);
     assert.match(res.stderr, /错误\[signal\.sigterm\]/, `必须完整走完收尾并打印 signal.sigterm：${res.stderr}`);
     assert.equal(fs.existsSync(sentinel), true, 'life.defer 收尾清理必须真正执行');
   } finally {
-    rmDir(dir);
+    await rmDir(dir);
   }
 });
 
@@ -208,7 +208,7 @@ test('3. 负测：renderRange 在 capture 挂死时响应 AbortSignal 与单帧�
     assert.equal(live.size, 0, '超时后 live 子进程集合必须清零');
     assert.deepEqual(fs.readdirSync(dir).filter(n => n.includes('.partial')), [], '超时后不得残留 .partial 文件');
   } finally {
-    rmDir(dir);
+    await rmDir(dir);
   }
 });
 
@@ -325,7 +325,7 @@ test('4. 负测：软件渲染退回串行（防 audio.qa 被 SwiftShader/x264 �
   } finally {
     if (prevAngle === undefined) delete process.env.BEIMING_ANGLE;
     else process.env.BEIMING_ANGLE = prevAngle;
-    rmDir(root);
+    await rmDir(root);
   }
 });
 
@@ -388,7 +388,7 @@ await runCli(cmd);
     }
     process.stderr.write(`[stall-abort-hardening] concurrent CJK-path IPC stop verified samples=${results.length}/${N}\n`);
   } finally {
-    rmDir(root);
+    await rmDir(root);
   }
 });
 

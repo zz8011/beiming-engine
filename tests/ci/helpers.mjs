@@ -6,7 +6,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resolvePython } from '../../tools/run-tests.mjs';
-import { fsDefaultSleepSync, fsRetryRm, fsRetryRmSync } from '../../core/foundation/atomic-fs.mjs';
+import { fsRetryRm, fsRetryRmSync } from '../../core/foundation/atomic-fs.mjs';
 
 export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const RUN_TESTS = path.join(REPO, 'tools/run-tests.mjs');
@@ -16,8 +16,10 @@ export const WIN = process.platform === 'win32';
 const WIN32_TRANSIENT_RM_CODES = new Set(['EPERM', 'EBUSY', 'ENOTEMPTY']);
 // Windows NTFS delete-pending / 防病毒扫描 / 刚退出子进程句柄释放的短瞬态退避（5 次重试，总等待 460ms <= 500ms）。
 export const WIN32_RM_RETRY_DELAYS_MS = Object.freeze([20, 40, 80, 120, 200]);
-// 默认真实同步退避的唯一权威定义在 core/foundation/atomic-fs.mjs（fsDefaultSleepSync），这里直接复用。
-const defaultSleepSync = fsDefaultSleepSync;
+// core 的同步原语不内置阻塞等待（INV-05），sleeper 由测试侧显式注入：这里只在测试清理路径上阻塞，
+// 不进 core 生产事件循环，Atomics.wait 仅作时钟用。
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+const defaultSleepSync = ms => { if (ms > 0) Atomics.wait(SLEEP_BUF, 0, 0, ms); };
 
 function clearReadonlyTree(target) {
   let st;

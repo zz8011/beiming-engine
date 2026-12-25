@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fsRetryRmSync } from '../../core/foundation/atomic-fs.mjs';
 import { WIN32_RM_RETRY_DELAYS_MS, removeTempDir } from './helpers.mjs';
 
 const mkErr = code => Object.assign(new Error(`simulated ${code}`), { code });
@@ -100,7 +99,7 @@ test('removeTempDir: win32 重试前解除真实只读文件位且不跟踪符�
     if (process.platform !== 'win32') assert.equal(fs.statSync(outFile).mode & 0o222, 0, '不得顺符号链接修改外部文件权限');
   } finally {
     try { fs.chmodSync(path.join(outside, 'keep'), 0o666); } catch { /* 清理 */ }
-    fsRetryRmSync(outside, { recursive: true, force: true });
-    fsRetryRmSync(dir, { recursive: true, force: true });
+    removeTempDir(outside);
+    removeTempDir(dir);
   }
 });

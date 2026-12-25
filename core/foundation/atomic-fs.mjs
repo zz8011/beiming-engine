@@ -16,22 +16,21 @@ export const WINDOWS_TRANSIENT_FS_CODES = Object.freeze(new Set(['EPERM', 'EBUSY
 /** Win32 递归删除瞬态错误码：在基础集合上补充 NTFS delete-pending 目录常见的 ENOTEMPTY。 */
 export const WINDOWS_TRANSIENT_RM_RECURSIVE_CODES = Object.freeze(new Set([...WINDOWS_TRANSIENT_FS_CODES, 'ENOTEMPTY']));
 const WINDOWS_RENAME_RETRY = WINDOWS_TRANSIENT_FS_CODES;
-const DEFAULT_FS_RETRY_DELAYS_MS = Object.freeze([10, 20, 40, 80, 160]);
 const SETIMMEDIATE_RETRIES = 8;
 const RENAME_DELAYS_MS = [2, 4, 6, 10, 15, 20, 25, 30, 35, ...Array(41).fill(40)]; // 第二阶段 50 档
 
-function resolveBackoffDelays({ delaysMs, maxRetries, baseDelayMs = 10, maxDelayMs = 200 } = {}) {
+// 退避序列：显式 delaysMs 优先，否则是 baseDelayMs 起步、maxDelayMs 封顶的指数序列。
+// maxRetries 独立默认，baseDelayMs / maxDelayMs 无论有没有传 maxRetries 都生效：只传上限时不得回落到硬编码默认序列。
+const DEFAULT_MAX_RETRIES = 5; // 配合默认 10/200 即 [10, 20, 40, 80, 160]
+function resolveBackoffDelays({ delaysMs, maxRetries = DEFAULT_MAX_RETRIES, baseDelayMs = 10, maxDelayMs = 200 } = {}) {
   if (Array.isArray(delaysMs)) return delaysMs;
-  if (maxRetries === undefined) return DEFAULT_FS_RETRY_DELAYS_MS;
   return Array.from({ length: Math.max(0, maxRetries) }, (_, i) => Math.min(maxDelayMs, baseDelayMs * (2 ** i)));
 }
 
-// 同步退避的默认实现：同步路径不能交给事件循环定时器，用共享内存上的 Atomics.wait 真实阻塞当前线程。
-// Node.js >= 22 主线程可用（v22.12 / v24.22 实测阻塞等待）；模块级共享一份 4 字节缓冲即可，wait 仅作时钟用。
-const SLEEP_WAIT_BUF = new Int32Array(new SharedArrayBuffer(4));
-/** 默认真实同步退避：`delayMs > 0` 时阻塞等待，否则立即返回。单测可注入 `sleepSync` 覆盖（如 `() => {}` 快进）。 */
-export function fsDefaultSleepSync(delayMs) {
-  if (delayMs > 0) Atomics.wait(SLEEP_WAIT_BUF, 0, 0, delayMs);
+// 同步原语不内置阻塞等待（INV-05 / REL-02：foundation 不得冻住主线程），调用方必须显式注入 sleepSync。
+// 缺省即 fail-closed，挡住「忘传 sleeper → 0ms 空转耗尽重试」的静默回归；生产路径优先用异步 fsRetryRename / fsRetryRm。
+function requireSleepSync(sleepSync, name) {
+  if (typeof sleepSync !== 'function') throw new TypeError(`${name}: 必须显式传入 sleepSync（同步退避会阻塞调用线程，core 不内置阻塞等待）；生产路径请改用异步 fsRetryRename / fsRetryRm`);
 }
 
 /** 原子写失败。`stage` 是出错的步骤，`cause` 是底层错误，`cleanupErrors` 是清理临时文件时又出的错。 */
@@ -263,9 +262,10 @@ export async function atomicWriteJson(targetPath, value, opts = {}) {
   return atomicWriteFile(targetPath, `${json}\n`, rest);
 }
 
-/** 同步 rename 有界退避：仅 win32 且命中 retryCodes 时重试，目录目标首错即抛，其余错误与非 win32 零重试 fail-closed。默认退避为真实同步等待（fsDefaultSleepSync），可注入 sleepSync 覆盖。 */
+/** 同步 rename 有界退避：仅 win32 且命中 retryCodes 时重试，目录目标首错即抛，其余错误与非 win32 零重试 fail-closed。sleepSync 必须显式注入（缺省抛 TypeError）。 */
 export function fsRetryRenameSync(src, dst, opts = {}) {
-  const { platform = process.platform, renameFn = syncFs.renameSync, lstatFn = syncFs.lstatSync, sleepSync = fsDefaultSleepSync, retryCodes = WINDOWS_TRANSIENT_FS_CODES, signal } = opts;
+  const { platform = process.platform, renameFn = syncFs.renameSync, lstatFn = syncFs.lstatSync, sleepSync, retryCodes = WINDOWS_TRANSIENT_FS_CODES, signal } = opts;
+  requireSleepSync(sleepSync, 'fsRetryRenameSync');
   const delays = resolveBackoffDelays(opts);
   signal?.throwIfAborted();
   if (platform !== 'win32') return renameFn(src, dst);
@@ -278,7 +278,7 @@ export function fsRetryRenameSync(src, dst, opts = {}) {
         try { isDir = Boolean(lstatFn(dst, { throwIfNoEntry: false })?.isDirectory()); } catch { /* 保留原错 */ }
         if (isDir) throw err;
       }
-      if (sleepSync) sleepSync(delays[attempt]);
+      sleepSync(delays[attempt]);
     }
   }
 }
@@ -303,9 +303,10 @@ export async function fsRetryRename(src, dst, opts = {}) {
   }
 }
 
-/** 同步 rm 有界退避：仅 win32 且命中 retryCodes（recursive:true 默认含 ENOTEMPTY）时重试，非 win32 与非瞬态错误零重试 fail-closed。默认退避为真实同步等待（fsDefaultSleepSync），可注入 sleepSync 覆盖。 */
+/** 同步 rm 有界退避：仅 win32 且命中 retryCodes（recursive:true 默认含 ENOTEMPTY）时重试，非 win32 与非瞬态错误零重试 fail-closed。sleepSync 必须显式注入（缺省抛 TypeError）。 */
 export function fsRetryRmSync(target, opts = {}) {
-  const { recursive = false, force = false, platform = process.platform, rmFn = syncFs.rmSync, sleepSync = fsDefaultSleepSync, beforeRetry, signal } = opts;
+  const { recursive = false, force = false, platform = process.platform, rmFn = syncFs.rmSync, sleepSync, beforeRetry, signal } = opts;
+  requireSleepSync(sleepSync, 'fsRetryRmSync');
   const retryCodes = opts.retryCodes ?? (recursive ? WINDOWS_TRANSIENT_RM_RECURSIVE_CODES : WINDOWS_TRANSIENT_FS_CODES);
   const rmOpts = { recursive, force };
   const delays = resolveBackoffDelays(opts);
@@ -318,7 +319,7 @@ export function fsRetryRmSync(target, opts = {}) {
     try { return rmFn(target, rmOpts); } catch (err) {
       if (!retryCodes.has(err?.code) || attempt >= delays.length) throw err;
       beforeRetry?.(target, err, attempt);
-      if (sleepSync) sleepSync(delays[attempt]);
+      sleepSync(delays[attempt]);
     }
   }
 }

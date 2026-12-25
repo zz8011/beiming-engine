@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
-import { fsRetryRmSync } from '../../../core/foundation/atomic-fs.mjs';
+import { fsRetryRm } from '../../../core/foundation/atomic-fs.mjs';
 import { gateInspectWebgpuScene, parseUrl, shouldUseNoSandbox, stopTree } from '../webgpu-gate.mjs';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -35,8 +35,8 @@ test.before(() => {
   tmpRoot = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'bm-3d-p1-gate-'));
 });
 
-test.after(() => {
-  if (tmpRoot) fsRetryRmSync(tmpRoot, { recursive: true, force: true });
+test.after(async () => {
+  if (tmpRoot) await fsRetryRm(tmpRoot, { recursive: true, force: true });
 });
 
 function sendWsText(socket, obj) {
@@ -211,7 +211,7 @@ test('P1-2: CDP WebSocket disconnect during poll gap aborts fast without deadloc
   const prevEnv = { TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP };
   const stubScript = path.join(tmpRoot, 'p1-2-chrome-stub.mjs');
   const pidFile = path.join(tmpRoot, 'p1-2-chrome.pid');
-  fsRetryRmSync(pidFile, { force: true });
+  await fsRetryRm(pidFile, { force: true });
   fs.writeFileSync(
     stubScript,
     `import fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nprocess.stderr.write('DevTools listening on ws://127.0.0.1:${cdp.port}/devtools/browser/fake\\n');\nsetInterval(() => {}, 1000);\n`,
@@ -257,7 +257,7 @@ test('P1-3: POSIX stopTree reaps orphan grandchildren in -pgid even after leader
 
   async function runOrphanCase(ignoreSigterm) {
     const gcPidFile = path.join(tmpRoot, `gc-${ignoreSigterm ? 'sigkill' : 'sigterm'}.pid`);
-    fsRetryRmSync(gcPidFile, { force: true });
+    await fsRetryRm(gcPidFile, { force: true });
     const grandchildCode = [
       "const fs = require('node:fs');",
       ignoreSigterm ? "process.on('SIGTERM', () => {});" : '',
