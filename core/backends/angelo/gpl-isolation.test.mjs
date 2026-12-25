@@ -1,10 +1,12 @@
-// 北冥引擎 · GPL-3.0 边界静态守卫（item:1073）：仓内第一方源码零强著佐权声明、零 Angelo 依赖、适配器目录只引内置模块与内核错误。
+// 北冥引擎 · GPL-3.0 边界静态守卫（item:1073）：纯 Node 遍历（不依赖 git）：仓内第一方源码零强著佐权声明、零 Angelo 依赖、适配器目录只引内置模块与内核错误。
 // 守的是「进程外隔离」这条不变量本身：一旦有人把 Angelo/Blender 的 GPL 源码拷进来或静态链接，这里先红。
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import process from 'node:process';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 const SOURCE_ROOTS = ['core', 'engine', 'tools', 'beiming', 'packages', 'routes', 'skills', 'src', 'tests'];
 const SOURCE_EXT = new Set(['.mjs', '.js', '.ts', '.rs', '.py', '.toml', '.wgsl', '.wesl']);
@@ -38,18 +40,35 @@ function findViolations(entries) {
   return out;
 }
 
-function collectTracked(root) {
-  const listed = execFileSync('git', ['ls-files', '-z', '--', ...SOURCE_ROOTS], { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
-  const files = listed.split('\0').filter(Boolean);
-  const wanted = files.filter((file) => isSource(file) || DEPENDENCY_MANIFEST.test(file) || file.startsWith(`${ANGELO_DIR}/`));
-  return wanted.map((file) => ({ file, text: fs.readFileSync(path.join(root, file), 'utf8') }));
+const SKIP_DIRS = new Set(['.git', 'node_modules', '.venv', '__pycache__', 'target', 'dist', 'build', '.scratch', '.mimosa']);
+const toPosix = (file) => file.split(path.sep).join('/');
+
+/** 纯 Node 递归遍历，不依赖 git：读不到任何目录即抛错（fail-closed，不静默少扫）；返回统一为正斜杠的相对路径。 */
+function walk(root, rel = '', out = []) {
+  for (const entry of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
+    if (entry.name.startsWith('.')) continue;
+    const file = rel ? `${rel}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      if (!SKIP_DIRS.has(entry.name)) walk(root, file, out);
+    } else if (entry.isFile()) out.push(file);
+  }
+  return out;
 }
 
-const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..', '..');
+function readSource(root, files) {
+  return files.map((file) => ({ file, text: fs.readFileSync(path.join(root, ...file.split('/')), 'utf8') }));
+}
+
+function collectRepo(root) {
+  return readSource(root, SOURCE_ROOTS.flatMap((dir) => (fs.existsSync(path.join(root, dir)) ? walk(root, dir) : [])))
+    .filter(({ file }) => isSource(file) || DEPENDENCY_MANIFEST.test(file) || file.startsWith(`${ANGELO_DIR}/`));
+}
+
+const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
 test('repo carries zero GPL source and zero Angelo dependency; the Angelo adapter imports only builtins and the kernel error table', () => {
-  const entries = collectTracked(ROOT);
-  assert.ok(entries.length > 1000, `应扫到大量受跟踪文件，实际 ${entries.length}`);
+  const entries = collectRepo(ROOT);
+  assert.ok(entries.length > 1000, `应扫到大量源码文件，实际 ${entries.length}`);
   assert.ok(entries.some((e) => e.file === `${ANGELO_DIR}/adapter.mjs`), '适配器目录必须在扫描范围内');
   assert.deepEqual(findViolations(entries), []);
 });
@@ -74,7 +93,19 @@ test('guard is live: a vendored GPL file, an Angelo dependency and a foreign ada
   assert.deepEqual(findViolations([{ file: 'docs/PLUGIN.md', text: `Angelo 以 ${gpl} 隔离在进程外` }]), []);
 });
 
-test('scan itself never skips: every tracked file under the adapter directory is read', () => {
-  const names = execFileSync('git', ['ls-files', '--', ANGELO_DIR], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n');
-  assert.deepEqual([...names].sort(), [...ADAPTER_FILES, 'angelo.test.mjs', 'gpl-isolation.test.mjs'].map((name) => `${ANGELO_DIR}/${name}`).sort());
+test('scan itself never skips: every file under the adapter directory is read, and an unreadable root fails closed', (t) => {
+  const inAdapter = collectRepo(ROOT).filter(({ file }) => file.startsWith(`${ANGELO_DIR}/`)).map(({ file }) => file);
+  assert.deepEqual(inAdapter.sort(), [...ADAPTER_FILES, 'angelo.test.mjs', 'gpl-isolation.test.mjs'].map((name) => `${ANGELO_DIR}/${name}`).sort());
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-gpl-walk-'));
+  fs.mkdirSync(path.join(root, 'packages', 'x', 'node_modules', 'dep'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'packages', 'ok'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'packages', 'x', 'node_modules', 'dep', 'a.mjs'), 'x');
+  fs.writeFileSync(path.join(root, 'packages', 'ok', 'Cargo.toml'), '[package]\n');
+  assert.deepEqual(walk(root, 'packages').map(toPosix).sort(), ['packages/ok/Cargo.toml']);
+  fs.chmodSync(path.join(root, 'packages', 'ok'), 0o000);
+  if (process.platform === 'win32') return; // Windows 上 chmod 不收回读权限，不可读目录这一段无从构造
+  assert.throws(() => walk(root, 'packages'));
+  fs.chmodSync(path.join(root, 'packages', 'ok'), 0o700);
+  assert.deepEqual(walk(root, 'packages'), ['packages/ok/Cargo.toml']);
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 });

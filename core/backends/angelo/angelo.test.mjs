@@ -38,7 +38,9 @@ const MOCK_SOURCE = String.raw`
 import { appendFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
-const here = dirname(new URL(import.meta.url).pathname);
+import { fileURLToPath } from 'node:url';
+// 盘符路径只能经 fileURLToPath 取：URL 的 pathname 在 Windows 上是 /C:/…，读不到文件
+const here = dirname(fileURLToPath(import.meta.url));
 const b = JSON.parse(readFileSync(here + '/behavior.json', 'utf8'));
 const arg = (flag) => process.argv[process.argv.indexOf(flag) + 1];
 const emit = (value) => process.stdout.write(JSON.stringify(value) + '\n');
@@ -56,10 +58,12 @@ if (process.argv.includes('--version')) {
   else {
     const bytes = b.bytesHex === undefined ? Buffer.from(b.hex, 'hex') : Buffer.from(b.bytesHex, 'hex');
     const target = resolve(out, b.file);
-    mkdirSync(dirname(target), { recursive: true });
-    if (b.noWrite) { /* 声称成功却什么都没写 */ }
-    else if (b.symlinkTo) symlinkSync(resolve(out, b.symlinkTo), target);
-    else writeFileSync(target, bytes);
+    if (b.linkDirTo) { symlinkSync(resolve(out, b.linkDirTo), dirname(target), 'junction'); }
+    else {
+      mkdirSync(dirname(target), { recursive: true });
+      if (b.noWrite) { /* 声称成功却什么都没写 */ }
+      else writeFileSync(target, bytes);
+    }
     emit({ format: 'angelo-job/0.1', ok: true, result: { asset: { file: b.file, sha256: b.sha256 ?? createHash('sha256').update(bytes).digest('hex'), bytes: b.declaredBytes ?? bytes.length }, meta: b.meta ?? META_TEXT } });
   }
 }
@@ -175,11 +179,11 @@ test('malformed stdout and schema-violating responses fail closed with a field p
 test('asset whitelist and integrity: traversal, symlink escape, size/digest drift, empty or corrupt GLB never hand off', async (t) => {
   const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-angelo-outside-'));
   t.after(() => fs.rm(outside, { recursive: true, force: true }));
-  // 资产根外放一份完整合法的 GLB：符号链接指向它时，只有 realpath 核对拦得住
-  await fs.writeFile(path.join(outside, 'secret.glb'), buildGlb());
+  // 资产根外放一份完整合法的 GLB，再把资产根里的 sub 链到它所在的目录（junction：Windows 无管理员权限也能建）：只有 realpath 核对拦得住
+  await fs.writeFile(path.join(outside, 'model.glb'), buildGlb());
   const { behave, seen, adapter } = await setup(t);
   for (const [behavior, code, check, label] of [
-    [{ file: 'link.glb', hex: GLB_HEX, symlinkTo: path.join(outside, 'secret.glb') }, 'INVALID_ANGELO_ASSET', (err) => /符号链接/.test(err.message), '符号链接逃逸'],
+    [{ file: 'sub/model.glb', hex: GLB_HEX, linkDirTo: outside }, 'INVALID_ANGELO_ASSET', (err) => /符号链接/.test(err.message), '符号链接逃逸'],
     [{ file: 'missing.glb', noWrite: true, hex: GLB_HEX }, 'INVALID_ANGELO_ASSET', () => true, '声称成功却无文件'],
     [{ file: 'm.glb', hex: GLB_HEX, declaredBytes: 300 }, 'INVALID_ANGELO_ASSET', () => true, '大小与声明不符'],
     [{ file: 'm.glb', hex: GLB_HEX, sha256: '0'.repeat(64) }, 'VERIFY_ASSET_DIGEST_MISMATCH', (err) => err.httpStatus === 422, '摘要不符'],
