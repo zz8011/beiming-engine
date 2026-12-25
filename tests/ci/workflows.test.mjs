@@ -1723,6 +1723,7 @@ function assertReleaseTwoStageSecurity(text) {
     ['repo-check', /node tools\/repo-check\.mjs\b/],
     ['guard', /node beiming\/kernel\/guard\.mjs\b/],
     ['changelog check', /node tests\/ci\/changelog\.mjs check --file CHANGELOG\.md\b/],
+    ['changelog check-release', /node tests\/ci\/changelog\.mjs check-release "v\$version" --file CHANGELOG\.md\b/],
     ['sync-agent-versions --check', /node tools\/sync-agent-versions\.mjs --check\b/],
     ['pack-files --check', /node tools\/pack-files\.mjs --check\b/],
   ]) {
@@ -2176,8 +2177,13 @@ test('release.yml：guard 前置 Fail-Fast 与 publish-release 令牌门禁实�
     git(repo, ['config', 'user.email', 'test-bot@example.invalid']);
     git(repo, ['remote', 'add', 'origin', bare]);
 
-    // 写入最小仓库结构：package.json、.gitignore（忽略 out/）、CHANGELOG.md、真实 changelog.mjs 桥接入口与 4 个轻量 stub
+    // 先建立基线提交与上一版标签 v2.0.0，供 guard publish 实跑 check-release
     fs.writeFileSync(path.join(repo, '.gitignore'), 'out/\n');
+    git(repo, ['add', '.gitignore']);
+    git(repo, ['commit', '-q', '-m', 'base release v2.0.0']);
+    git(repo, ['tag', 'v2.0.0']);
+
+    // 写入最小仓库结构：package.json、CHANGELOG.md、真实 changelog.mjs 桥接入口与 4 个轻量 stub
     fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'beiming-release-guard-test', version: '2.1.0', type: 'module' }, null, 2) + '\n');
     const validChangelog = [
       '# 更新日志',
@@ -2278,6 +2284,13 @@ test('release.yml：guard 前置 Fail-Fast 与 publish-release 令牌门禁实�
     const rHuge = runPreflight('publish');
     assert.equal(rHuge.status, 4, `publish 更新说明超长必须退出 4：${rHuge.stdout} ${rHuge.stderr}`);
     assert.match(rHuge.stdout + rHuge.stderr, /更新说明太长/);
+    git(repo, ['reset', '--hard', 'HEAD~1', '-q']);
+
+    // 负向 6b：publish 时相对上一标签 v2.0.0 存在未记入 CHANGELOG.md 的 squash 提交 (#999) → 退出 4
+    git(repo, ['commit', '--allow-empty', '-q', '-m', 'fix(gate): missing changelog PR ref (#999)']);
+    const rMissingPr = runPreflight('publish');
+    assert.equal(rMissingPr.status, 4, `publish 漏记 PR #999 必须退出 4：${rMissingPr.stdout} ${rMissingPr.stderr}`);
+    assert.match(rMissingPr.stdout + rMissingPr.stderr, /#999/);
     git(repo, ['reset', '--hard', 'HEAD~1', '-q']);
 
     // 负向 7：publish 时远端标签 v2.1.0 已存在且指向非当前 HEAD（指向不同 commit）→ Fail-Closed 退出 4

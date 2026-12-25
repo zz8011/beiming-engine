@@ -151,6 +151,7 @@ jobs:
             node tools/repo-check.mjs
             node beiming/kernel/guard.mjs
             node tests/ci/changelog.mjs check --file CHANGELOG.md
+            node tests/ci/changelog.mjs check-release "v$version" --file CHANGELOG.md
             node tools/sync-agent-versions.mjs --check
             node tools/pack-files.mjs --check
             footer=()
@@ -241,6 +242,7 @@ jobs:
           node tools/repo-check.mjs
           node beiming/kernel/guard.mjs
           node tests/ci/changelog.mjs check --file CHANGELOG.md
+          node tests/ci/changelog.mjs check-release "v$VERSION" --file CHANGELOG.md
           node tools/sync-agent-versions.mjs --check
           node tools/pack-files.mjs --check
           node --test tests/ci/changelog.test.mjs tests/tools/sync-agent-versions.test.mjs
@@ -631,6 +633,7 @@ jobs:
           node tools/repo-check.mjs
           node beiming/kernel/guard.mjs
           node tests/ci/changelog.mjs check --file CHANGELOG.md
+          node tests/ci/changelog.mjs check-release "v$VERSION" --file CHANGELOG.md
           node tools/sync-agent-versions.mjs --check
           node tools/pack-files.mjs --check
           node --test tests/ci/changelog.test.mjs tests/tools/sync-agent-versions.test.mjs
@@ -800,6 +803,7 @@ jobs:
           node tools/repo-check.mjs
           node beiming/kernel/guard.mjs
           node tests/ci/changelog.mjs check --file CHANGELOG.md
+          node tests/ci/changelog.mjs check-release "v$VERSION" --file CHANGELOG.md
           node tools/sync-agent-versions.mjs --check
           node tools/pack-files.mjs --check
           node --test tests/ci/changelog.test.mjs tests/tools/sync-agent-versions.test.mjs

@@ -34,3 +34,4 @@
 - **被 `guard.mjs` 或 `pre-commit` 拒绝**：照拒绝理由改做法，不绕过。
 - **必过**：`npm run check:pre-push`、`node tools/repo-check.mjs`；开 PR 前跑 `npm run check:fence`。
 - **命名**：对外只用四条路线品牌名，产品名不带 RTX，见[命名表](docs/GLOSSARY.md#命名表)。
+- **更新日志**：改动运行时/代码须新增 `changelog.d/<名字>.<分类>.md`；发版 `CHANGELOG.md` 段落须覆盖上一标签以来每个 squash 提交标题的 `(#NNN)`。
