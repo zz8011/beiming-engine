@@ -811,6 +811,12 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_HEAD_REF: ${{ github.head_ref }}
         run: node tests/ci/changelog.mjs check-pr --base "$PR_BASE_SHA" --head "$PR_HEAD_SHA" --branch "$PR_HEAD_REF"
+      - name: 缓存字体
+        if: runner.environment != 'self-hosted'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/fonts
+          key: fonts-wonderx-${{ hashFiles('fonts/fonts.lock.json') }}
       - name: 生成离线演示的字体子集并核对哈希
         env:
           BEIMING_PY: ${{ steps.venv.outputs.python-path }}
