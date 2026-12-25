@@ -1,0 +1,1 @@
+- 修复装包冒烟（`tools/smoke-packed-packages.mjs`）拉取共享图直连 `raw.githubusercontent.com` 超时（item:3088）：`tools/plates/fetch.mjs` 新增受控镜像覆盖 `BEIMING_PLATES_MIRROR`（仅允许 `https` 或本机回环 `http`、禁凭据/查询串/片段、禁重定向逃逸、校验路径穿越与符号链接逃逸、严格核对登记 SHA-256 且失败不回落公网），`installSmoke` 改为启动仅绑定 `127.0.0.1` 的临时共享图镜像并在 `try/finally` 中释放句柄；默认 npm 用户拉取行为不变。

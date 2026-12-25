@@ -5,6 +5,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -594,49 +595,123 @@ function mcpSession(child) {
 }
 
 /** 照使用者的步骤做片。文件夹名带中文和空格：Windows 上最容易坏的写法。任何一步不对都经 step 抛错。 */
-function makeFilms({ step, said, beiming, dir }) {
+async function makeFilms({ step, said, beiming, dir }) {
   mkdirSync(dir);
   const run = (args, cwd = dir) => beiming(args, { cwd, timeout: 1_500_000 });
-  const ok = (name, args, cwd) => { const r = run(args, cwd); step(name, r.status === 0, said(r)); return r; };
+  const ok = async (name, args, cwd) => { const r = await run(args, cwd); step(name, r.status === 0, said(r)); return r; };
   const film = (name) => path.join(dir, 'films', name);
   const title = '装包·Vol.2 冒烟';   // 间隔号、字母、数字、空格都带上：片名常见，字体和版式容易在这里出错
 
-  ok('beiming setup 建做片目录', ['setup']);
-  ok('做片目录里体检 C 路线合格', ['doctor', '--route', 'c']);
+  await ok('beiming setup 建做片目录', ['setup']);
+  await ok('做片目录里体检 C 路线合格', ['doctor', '--route', 'c']);
 
-  ok('C 路线新建', ['new', 'c', 'smoke-c', '--title', title]);
-  ok('C 路线检查', ['film', 'check', 'films/smoke-c']);
-  ok('人在作品文件夹里，路径写「.」', ['film', 'status', '.'], film('smoke-c'));
+  await ok('C 路线新建', ['new', 'c', 'smoke-c', '--title', title]);
+  await ok('C 路线检查', ['film', 'check', 'films/smoke-c']);
+  await ok('人在作品文件夹里，路径写「.」', ['film', 'status', '.'], film('smoke-c'));
   const final = ['film', 'build', 'films/smoke-c', '--final'];
-  ok('C 路线出正式版', final);
+  await ok('C 路线出正式版', final);
   const runId = readFileSync(path.join(film('smoke-c'), 'out', 'latest'), 'utf8').trim();
   const summary = JSON.parse(readFileSync(path.join(film('smoke-c'), 'review', 'runs', `${runId}.json`), 'utf8'));
   const master = createHash('sha256').update(readFileSync(path.join(film('smoke-c'), 'out', runId, summary.output.file))).digest('hex');
   step('正式版自动留下摘要，机器检查通过，指纹和成片一致',
     summary.qa.status === 'passed' && summary.output.width === 1920 && summary.output.height === 1080 && summary.output.sha256 === master, summary);
-  const again = run(final);
+  const again = await run(final);
   step('上一版没人下结论就重出：被拒绝并说明怎么记', again.status === 4 && /previous-final-unreviewed/.test(again.stderr) && /beiming film review note/.test(again.stderr), said(again));
-  ok('给上一版记意见', ['film', 'review', 'note', 'final', 'films/smoke-c', '--run', runId, '--note', '装包冒烟：开头再快一点']);
-  ok('记了意见就能重出', final);
+  await ok('给上一版记意见', ['film', 'review', 'note', 'final', 'films/smoke-c', '--run', runId, '--note', '装包冒烟：开头再快一点']);
+  await ok('记了意见就能重出', final);
 
   // 另外三条路线：A 出一支小画幅的；B、D 的渲染程序不随包，检查要说清缺什么、怎么补
-  ok('A 路线新建（取共享图）', ['new', 'a', 'smoke-a', '--title', title]);
-  ok('取一张模版没用到的共享图，不带选项', ['plates', 'fetch', 'river']);
-  ok('A 路线取字体', ['fonts', 'fetch', '--only', 'ma-shan-zheng,noto-sans-sc']);
-  ok('A 路线生成字体子集', ['fonts', 'subset', 'films/smoke-a']);
-  ok('A 路线出小画幅', ['film', 'build', 'films/smoke-a', '--size', '384x216']);
-  ok('B 路线新建（取共享图）', ['new', 'b', 'smoke-b', '--title', title]);
-  ok('B 路线备素材', ['b', 'prepare', 'films/smoke-b']);
-  ok('D 路线新建', ['new', 'd', 'smoke-d', '--title', title]);
+  await ok('A 路线新建（取共享图）', ['new', 'a', 'smoke-a', '--title', title]);
+  await ok('取一张模版没用到的共享图，不带选项', ['plates', 'fetch', 'river']);
+  await ok('A 路线取字体', ['fonts', 'fetch', '--only', 'ma-shan-zheng,noto-sans-sc']);
+  await ok('A 路线生成字体子集', ['fonts', 'subset', 'films/smoke-a']);
+  await ok('A 路线出小画幅', ['film', 'build', 'films/smoke-a', '--size', '384x216']);
+  await ok('B 路线新建（取共享图）', ['new', 'b', 'smoke-b', '--title', title]);
+  await ok('B 路线备素材', ['b', 'prepare', 'films/smoke-b']);
+  await ok('D 路线新建', ['new', 'd', 'smoke-d', '--title', title]);
   for (const [name, variable] of [['smoke-b', 'R3D_BIN'], ['smoke-d', 'BEIMING_PT_BIN']]) {
-    const r = run(['film', 'check', `films/${name}`]);
+    const r = await run(['film', 'check', `films/${name}`]);
     step(`${name}：检查通过，或只差渲染程序并说了怎么补`, r.status === 0 || (r.status === 3 && r.stderr.includes(variable)), said(r));
   }
 
-  const stats = JSON.parse(ok('全部作品汇成一张表', ['film', 'stats', '--json']).stdout);
+  const stats = JSON.parse((await ok('全部作品汇成一张表', ['film', 'stats', '--json'])).stdout);
   const listed = JSON.stringify(stats.data);
   step('表里有四部作品', ['smoke-a', 'smoke-b', 'smoke-c', 'smoke-d'].every((n) => listed.includes(n)), stats.data);
   return { runId, output: summary.output };
+}
+
+function listSharedImagePaths(sourceRoot) {
+  const lock = JSON.parse(readFileSync(path.join(sourceRoot, 'engine/assets/assets.lock.json'), 'utf8'));
+  const plates = Object.entries(lock.assets ?? {}).filter(([id]) => id.startsWith('plate:')).flatMap(([, a]) => Object.keys(a.files ?? {}));
+  const style = JSON.parse(readFileSync(path.join(sourceRoot, 'engine/style/beiming-original.v1.json'), 'utf8'));
+  const baselines = (style.baselines ?? []).map((b) => b.file);
+  return new Set([...plates, ...baselines]);
+}
+
+/** 启动仅绑定 127.0.0.1 的临时共享图镜像，只服务仓库登记清单内的文件并阻断路径穿越/符号链接逃逸。 */
+export async function startSharedImagesMirror(sourceRoot = DEFAULT_ROOT) {
+  const absRoot = path.resolve(sourceRoot);
+  const realRoot = realpathSync(absRoot);
+  const allowed = listSharedImagePaths(absRoot);
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    const finish = (status, body = '') => {
+      requests.push({ method: req.method, path: req.url, status });
+      res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : body);
+    };
+    if (req.method !== 'GET' && req.method !== 'HEAD') { finish(405, 'method not allowed'); return; }
+    let rel;
+    try {
+      const rawUrl = String(req.url ?? '/');
+      const rawPath = rawUrl.split(/[?#]/, 1)[0];
+      const decodedRaw = decodeURIComponent(rawPath);
+      if (
+        !decodedRaw.startsWith('/')
+        || decodedRaw.startsWith('//')
+        || decodedRaw.includes('\0')
+        || decodedRaw.includes('\\')
+        || decodedRaw.slice(1).split('/').some((seg) => !seg || seg === '.' || seg === '..')
+      ) {
+        finish(403, 'forbidden');
+        return;
+      }
+      rel = decodedRaw.slice(1);
+    } catch {
+      finish(400, 'bad request');
+      return;
+    }
+    if (!allowed.has(rel)) { finish(404, 'not found'); return; }
+    const target = path.resolve(absRoot, ...rel.split('/'));
+    if (!existsSync(target)) { finish(404, 'not found'); return; }
+    let realTarget;
+    try {
+      realTarget = realpathSync(target);
+    } catch {
+      finish(404, 'not found');
+      return;
+    }
+    const relCheck = path.relative(realRoot, realTarget);
+    if (!relCheck || relCheck === '..' || relCheck.startsWith(`..${path.sep}`) || path.isAbsolute(relCheck) || !statSync(realTarget).isFile()) {
+      finish(403, 'forbidden');
+      return;
+    }
+    const buf = readFileSync(realTarget);
+    requests.push({ method: req.method, path: `/${rel}`, status: 200 });
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': buf.length });
+    res.end(req.method === 'HEAD' ? undefined : buf);
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const addr = server.address();
+  const url = `http://127.0.0.1:${addr.port}`;
+  const close = () => new Promise((resolve, reject) => {
+    server.closeAllConnections?.();
+    server.close((err) => (err ? reject(err) : resolve()));
+  });
+  return { url, requests, allowed, close };
 }
 
 /**
@@ -645,7 +720,7 @@ function makeFilms({ step, said, beiming, dir }) {
  * 经 mcp connect 出片要显卡（beiming-webgpu）：没有时记进 skipped，不算通过；webgpu: false 时不跑，也记进 skipped（allowed）。
  * 只有软件渲染的机器自己设 BEIMING_GPU=software-ok 放行。
  */
-export async function installSmoke({ tgzPath, packageName, npmCliJs, baseDir, log, webgpu: withWebgpu = true }) {
+export async function installSmoke({ tgzPath, packageName, npmCliJs, baseDir, log, webgpu: withWebgpu = true, root = DEFAULT_ROOT }) {
   const prefix = path.join(baseDir, 'prefix');
   const work = path.join(baseDir, 'work');
   const home = path.join(baseDir, 'home');
@@ -668,11 +743,29 @@ export async function installSmoke({ tgzPath, packageName, npmCliJs, baseDir, lo
   const cli = path.join(pkgDir, 'tools', 'cli.mjs');
   step('装出来的 beiming 入口', existsSync(cli), cli);
   const pkgBefore = listTree(pkgDir);
-  const env = { ...buildIsolatedEnv(), BEIMING_HOME: home };
-  const beiming = (args, { cwd = work, timeout = 180_000 } = {}) => spawnSync(process.execPath, [cli, ...args], { cwd, env, encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024, windowsHide: true });
+  const mirror = await startSharedImagesMirror(root);
+  const env = { ...buildIsolatedEnv(), BEIMING_HOME: home, BEIMING_PLATES_MIRROR: mirror.url };
+  // 异步 spawn：避免阻塞本进程事件循环，确保同进程 127.0.0.1 共享图镜像能及时响应子进程请求。
+  const beiming = (args, { cwd = work, timeout = 180_000 } = {}) => new Promise((resolve) => {
+    const child = spawn(process.execPath, [cli, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let stdout = '';
+    let stderr = '';
+    let error;
+    let settled = false;
+    const finish = (status) => { if (!settled) { settled = true; clearTimeout(timer); resolve({ status, stdout, stderr, error }); } };
+    const timer = setTimeout(() => { error = new Error(`超时 ${timeout}ms`); child.kill('SIGKILL'); }, timeout);
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('error', (err) => { error = err; finish(null); });
+    child.on('close', (code) => finish(code));
+  });
   const said = (r) => ({ exitCode: r.status, stderr: String(r.stderr || r.error?.message || '').trim().slice(-600) });
 
-  const doctor = beiming(['doctor', '--json']);
+  try {
+
+  const doctor = await beiming(['doctor', '--json']);
   let report = null;
   try { report = JSON.parse(doctor.stdout); } catch { /* 下面判失败 */ }
   const failedRequired = (report?.checks ?? []).filter((c) => c.required && c.status === 'fail').map((c) => c.id);
@@ -682,7 +775,7 @@ export async function installSmoke({ tgzPath, packageName, npmCliJs, baseDir, lo
   const checkoutOnly = (report?.checks ?? []).filter((c) => c.required && c.status === 'fail' && /beiming setup|git checkout|npm ci|检出/.test(c.fix ?? '')).map((c) => c.id);
   step('普通文件夹里 beiming doctor 不把做片目录才有的项报成不合格', checkoutOnly.length === 0, checkoutOnly);
 
-  const capsRun = beiming(['capabilities', '--json']);
+  const capsRun = await beiming(['capabilities', '--json']);
   let caps = null;
   try { caps = JSON.parse(capsRun.stdout); } catch { /* 下面判失败 */ }
   const webgpu = caps?.backends?.find((b) => b.id === 'beiming-webgpu');
@@ -691,24 +784,27 @@ export async function installSmoke({ tgzPath, packageName, npmCliJs, baseDir, lo
   // 帮助里列为装好能用的每一条都要起得来：从装出来的那份表里取名单，不在这里另抄一份
   // （入口顶层读了一个没打进包的文件时，连 --help 都会崩；只验 doctor 和 capabilities 验不出来）
   const { packagedCommands } = await import(pathToFileURL(cli).href);
-  const helpFailed = packagedCommands().map((name) => [name, beiming([...name.split(' '), '--help'])])
-    .filter(([, r]) => r.status !== 0).map(([name, r]) => ({ command: name, exitCode: r.status, stderr: String(r.stderr).trim().slice(-300) }));
+  const helpFailed = [];
+  for (const name of packagedCommands()) {
+    const r = await beiming([...name.split(' '), '--help']);
+    if (r.status !== 0) helpFailed.push({ command: name, exitCode: r.status, stderr: String(r.stderr).trim().slice(-300) });
+  }
   step('装好能用的每条子命令 --help 都正常退出', packagedCommands().length > 0 && helpFailed.length === 0, helpFailed);
-  const pluginList = beiming(['plugin', 'list', '--json']);
+  const pluginList = await beiming(['plugin', 'list', '--json']);
   let listed = null;
   try { listed = JSON.parse(pluginList.stdout); } catch { /* 下面判失败 */ }
   step('beiming plugin list --json 跑完', pluginList.status === 0 && Array.isArray(listed?.data?.plugins), { exitCode: pluginList.status, stderr: pluginList.stderr.trim().slice(-300) });
 
   // --help 在入口就返回，验不到命令自己的代码；再走几条真干活但无副作用的：mcp setup 预演双条目、内置 for3d 与 install r3d 干跑
-  const setup = beiming(['mcp', 'setup', 'claude']);
+  const setup = await beiming(['mcp', 'setup', 'claude']);
   step(
     'beiming mcp setup claude 只打印要执行的双条目命令',
     setup.status === 0 && /claude mcp add .*beiming mcp connect/.test(setup.stdout) && /claude mcp add .*beiming for3d mcp/.test(setup.stdout),
     { exitCode: setup.status, stderr: setup.stderr.trim().slice(-300) },
   );
-  const for3dVer = beiming(['for3d', '--version']);
+  const for3dVer = await beiming(['for3d', '--version']);
   step('beiming for3d --version 跑完', for3dVer.status === 0 && /beiming-for3d\s+\d+\.\d+/.test(for3dVer.stdout), { exitCode: for3dVer.status, stdout: for3dVer.stdout.trim(), stderr: for3dVer.stderr.trim().slice(-300) });
-  const installDry = beiming(['install', 'r3d', '--dry-run', '--json']);
+  const installDry = await beiming(['install', 'r3d', '--dry-run', '--json']);
   let installPlan = null;
   try { installPlan = JSON.parse(installDry.stdout); } catch { /* 下面判失败 */ }
   step(
@@ -717,9 +813,15 @@ export async function installSmoke({ tgzPath, packageName, npmCliJs, baseDir, lo
     { exitCode: installDry.status, status: installPlan?.data?.status, stderr: installDry.stderr.trim().slice(-300) },
   );
 
-  const refused = beiming(['new', 'c', 'smoke']);
+  const refused = await beiming(['new', 'c', 'smoke']);
   step('普通文件夹里 beiming new 说先运行 beiming setup，不写文件', refused.status === 3 && /beiming setup/.test(refused.stderr) && listTree(work).length === 0, said(refused));
-  const filmSteps = makeFilms({ step, said, beiming, dir: path.join(baseDir, '我的 片子') });
+  const filmSteps = await makeFilms({ step, said, beiming, dir: path.join(baseDir, '我的 片子') });
+  const mirrorHits = mirror.requests.filter((r) => r.status === 200).map((r) => r.path);
+  step(
+    '共享图经本机回环源取回',
+    ['/assets/plates/paper.png', '/assets/plates/sky_dawn.png', '/media/shot_1.6.jpg', '/assets/plates/river.png'].every((p) => mirrorHits.includes(p)),
+    { mirrorUrl: mirror.url, hitCount: mirrorHits.length, hits: mirrorHits },
+  );
 
   const doctorFailed = (id) => (report?.checks ?? []).find((c) => c.id === id && c.status === 'fail');
   const gpuFailed = doctorFailed('offscreen.gpu');
@@ -779,6 +881,9 @@ export async function installSmoke({ tgzPath, packageName, npmCliJs, baseDir, lo
   step('工作目录没有多出文件', listTree(work).length === 0, listTree(work));
   step('包的安装目录没有多出文件', JSON.stringify(listTree(pkgDir)) === JSON.stringify(pkgBefore), listTree(pkgDir).filter((f) => !pkgBefore.includes(f)));
   return { steps, skipped, video, films: filmSteps, doctor: { exitCode: doctor.status, failedRequired }, webgpuAvailable: webgpu?.available ?? null };
+  } finally {
+    await mirror.close();
+  }
 }
 
 const command = defineCommand({
@@ -814,7 +919,7 @@ const command = defineCommand({
         + `0 forbidden/leaks, ${data.verifiedVerbs.length} MCP verbs verified in isolated temp dir`,
       );
       if (installDir) {
-        data.install = await installSmoke({ tgzPath: path.join(installDir, data.tarballFile), packageName: data.packageName, npmCliJs: resolveNpmCliJs(), baseDir: installDir, log: ctx.log, webgpu: !ctx.opts['without-webgpu'] });
+        data.install = await installSmoke({ tgzPath: path.join(installDir, data.tarballFile), packageName: data.packageName, npmCliJs: resolveNpmCliJs(), baseDir: installDir, log: ctx.log, webgpu: !ctx.opts['without-webgpu'], root: ctx.opts.root ?? DEFAULT_ROOT });
         for (const s of data.install.skipped) ctx.log.warn(`  跳过  ${s.step}：${s.reason}`);
         // 该跑却跑不了的不算通过：退出码 3（环境不满足）
         if (data.install.skipped.some((s) => !s.allowed)) return { exitCode: EXIT.ENVIRONMENT, data };
