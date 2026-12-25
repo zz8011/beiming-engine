@@ -72,6 +72,10 @@ export function validateAngeloProbe(value) {
 function validateMeta(meta) {
   if (!isRecord(meta)) bad('/result/meta', meta, '资产元数据对象');
   exactKeys(meta, ['angeloVersion', 'blenderVersion', 'unit', 'up', 'bbox', 'skeleton', 'materials'], '/result/meta');
+  // 跳过探针（probeFirst: false）或畸形元数据都从这里挡：声明成别的版本不得进交接对象
+  for (const key of ['angeloVersion', 'blenderVersion']) {
+    if (meta[key] !== (key === 'angeloVersion' ? ANGELO_VERSION : ANGELO_BLENDER_VERSION)) bad(`/result/meta/${key}`, meta[key], key === 'angeloVersion' ? ANGELO_VERSION : ANGELO_BLENDER_VERSION);
+  }
   if (meta.unit !== 'm' || meta.up !== 'Y') bad('/result/meta/unit', [meta.unit, meta.up], '米、Y-up');
   if (!isRecord(meta.bbox) || !triple(meta.bbox.min) || !triple(meta.bbox.max) || !meta.bbox.min.every((n, i) => n <= meta.bbox.max[i])) {
     bad('/result/meta/bbox', meta.bbox, 'min 逐轴不大于 max 的有限包围盒');

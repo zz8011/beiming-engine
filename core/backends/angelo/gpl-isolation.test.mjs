@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import process from 'node:process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -44,12 +43,12 @@ const SKIP_DIRS = new Set(['.git', 'node_modules', '.venv', '__pycache__', 'targ
 const toPosix = (file) => file.split(path.sep).join('/');
 
 /** 纯 Node 递归遍历，不依赖 git：读不到任何目录即抛错（fail-closed，不静默少扫）；返回统一为正斜杠的相对路径。 */
-function walk(root, rel = '', out = []) {
-  for (const entry of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
+function walk(root, rel = '', out = [], readdir = fs.readdirSync) {
+  for (const entry of readdir(path.join(root, rel), { withFileTypes: true })) {
     if (entry.name.startsWith('.')) continue;
     const file = rel ? `${rel}/${entry.name}` : entry.name;
     if (entry.isDirectory()) {
-      if (!SKIP_DIRS.has(entry.name)) walk(root, file, out);
+      if (!SKIP_DIRS.has(entry.name)) walk(root, file, out, readdir);
     } else if (entry.isFile()) out.push(file);
   }
   return out;
@@ -112,10 +111,11 @@ test('scan itself never skips: every file under the adapter directory is read, a
   fs.writeFileSync(path.join(root, 'packages', 'x', 'node_modules', 'dep', 'a.mjs'), 'x');
   fs.writeFileSync(path.join(root, 'packages', 'ok', 'Cargo.toml'), '[package]\n');
   assert.deepEqual(walk(root, 'packages').map(toPosix).sort(), ['packages/ok/Cargo.toml']);
-  fs.chmodSync(path.join(root, 'packages', 'ok'), 0o000);
-  if (process.platform === 'win32') return; // Windows 上 chmod 不收回读权限，不可读目录这一段无从构造
-  assert.throws(() => walk(root, 'packages'));
-  fs.chmodSync(path.join(root, 'packages', 'ok'), 0o700);
-  assert.deepEqual(walk(root, 'packages'), ['packages/ok/Cargo.toml']);
+  // 目录读不到即抛错：注入 EACCES，全平台一致（root 下 chmod 0o000 仍可读，不能用真权限构造）
+  const denied = (target, options) => {
+    if (path.basename(target) === 'ok') throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+    return fs.readdirSync(target, options);
+  };
+  assert.throws(() => walk(root, 'packages', [], denied), { code: 'EACCES' });
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 });

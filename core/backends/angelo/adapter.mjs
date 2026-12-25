@@ -97,6 +97,7 @@ export function createAngeloAdapter({
 
   /** 版本探针：Angelo 与其内嵌 Blender 都要正好对上，任何一项不符即 ENV_BACKEND_UNAVAILABLE。 */
   async function probe() {
+    await fs.mkdir(assetRoot, { recursive: true });
     const text = await runCli(['--version'], Math.min(PROBE_TIMEOUT_MS, maxTimeoutMs));
     return validateAngeloProbe(parseJson(text, '版本探针'));
   }
@@ -120,6 +121,8 @@ export function createAngeloAdapter({
    */
   async function runJob(request, { probeFirst = true } = {}) {
     const job = validateAngeloJobRequest(request);
+    // 资产根可能还不存在：子进程以它为 cwd，缺目录会被当成「起不来」
+    await fs.mkdir(assetRoot, { recursive: true });
     if (probeFirst) await probe();
     await fs.mkdir(jobDir, { recursive: true });
     const spec = path.join(jobDir, `${createHash('sha256').update(JSON.stringify(job)).digest('hex')}.job.json`);
