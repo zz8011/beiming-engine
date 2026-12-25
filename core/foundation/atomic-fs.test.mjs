@@ -540,3 +540,53 @@ test('fsRetryRename/fsRetryRm 同步与异步：仅 win32 瞬态 EPERM/EBUSY/EAC
 
   t.diagnostic(`fsRetryRename/fsRetryRm fail-closed 负测样本=${negSamples}`);
 });
+
+test('fsRetryRmSync 真实文件系统：默认参数递归强删后目标必不存在（实现掏空为 return 即红）', () => {
+  const base = syncFs.mkdtempSync(path.join(os.tmpdir(), 'bm-rmreal-'));
+  const target = path.join(base, 'tree', 'sub');
+  syncFs.mkdirSync(target, { recursive: true });
+  syncFs.writeFileSync(path.join(target, 'a.txt'), 'payload');
+  fsRetryRmSync(target, { recursive: true, force: true });
+  assert.equal(syncFs.existsSync(target), false, '被删目录必须不存在');
+  assert.equal(syncFs.existsSync(path.join(base, 'tree')), true, '父目录不在本次删除范围内');
+  fsRetryRmSync(base, { recursive: true, force: true });
+  assert.equal(syncFs.existsSync(base), false, '清理后基目录必须不存在');
+});
+
+test('fsRetryRmSync/fsRetryRename 契约：maxDelayMs 封顶指数退避、超限即抛、无 fast-path 分流', async () => {
+  const mkErr = (code) => Object.assign(new Error(`sim ${code}`), { code });
+
+  // win32 下每次调用都失败：指数退避 [10,20,40,80] 被 maxDelayMs=25 封顶为 [10,20,25,25]，第 5 次调用后原样抛出
+  const delays = [];
+  let calls = 0;
+  assert.throws(() => fsRetryRmSync('t', {
+    platform: 'win32', recursive: true, maxRetries: 4, baseDelayMs: 10, maxDelayMs: 25,
+    rmFn: () => { calls += 1; throw mkErr('ENOTEMPTY'); },
+    sleepSync: (ms) => delays.push(ms),
+  }), { code: 'ENOTEMPTY' });
+  assert.equal(calls, 5, '必须恰好调用 1+maxRetries 次后耗尽');
+  assert.deepEqual(delays, [10, 20, 25, 25], '退避必须指数增长且被 maxDelayMs 封顶');
+
+  // 异步 rename 同一条契约（maxDelayMs=12 封顶 [8,12,12]）
+  const adelays = [];
+  let acalls = 0;
+  await assert.rejects(() => fsRetryRename('a', 'b', {
+    platform: 'win32', maxRetries: 3, baseDelayMs: 8, maxDelayMs: 12,
+    renameFn: async () => { acalls += 1; throw mkErr('EPERM'); },
+    lstatFn: async () => ({ isDirectory: () => false }),
+    sleepFn: async (ms) => { adelays.push(ms); },
+  }), { code: 'EPERM' });
+  assert.equal(acalls, 4);
+  assert.deepEqual(adelays, [8, 12, 12]);
+
+  // EACCES 在 win32 下同样走有界退避循环并被兑现（不再分流给不重试 EACCES 的原生路径）
+  const eaccesDelays = [];
+  let eaccesCalls = 0;
+  fsRetryRmSync('t', {
+    platform: 'win32', recursive: false, maxRetries: 2,
+    rmFn: () => { eaccesCalls += 1; if (eaccesCalls <= 2) throw mkErr('EACCES'); },
+    sleepSync: (ms) => eaccesDelays.push(ms),
+  });
+  assert.equal(eaccesCalls, 3, 'EACCES 必须按 retryCodes 重试直至成功');
+  assert.deepEqual(eaccesDelays, [10, 20]);
+});

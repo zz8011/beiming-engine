@@ -6,8 +6,17 @@
     ".claude/hooks/lib/log.mjs": {
       "rawFs": 1
     },
+    "beiming/api/fullfilm.mjs": {
+      "rawFs": 2
+    },
     "beiming/bench/index.test.mjs": {
       "rawFs": 1
+    },
+    "beiming/calib/c8.test.mjs": {
+      "rawFs": 4
+    },
+    "beiming/calib/calib-fixes.test.mjs": {
+      "rawFs": 2
     },
     "beiming/cards/_raster/atmosphere/height-fog/raster.test.mjs": {
       "timing": 1
@@ -18,11 +27,29 @@
     "beiming/cards/_raster/mechanism/three-patch/raster.test.mjs": {
       "timing": 1
     },
+    "beiming/cards/assembly/dsl/selftest.test.mjs": {
+      "rawFs": 1
+    },
     "beiming/cards/asset/for3d/cli.mjs": {
+      "rawFs": 1
+    },
+    "beiming/cards/asset/for3d/selftest.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/cards/blender-cards.test.mjs": {
       "rawFs": 1
     },
     "beiming/cards/cards.test.mjs": {
       "rawFs": 1
+    },
+    "beiming/cards/m1a-cards.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/cards/mechanism/blender-cycles/selftest.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/cards/mechanism/blender-state-keys/selftest.test.mjs": {
+      "rawFs": 3
     },
     "beiming/cards/sweep-artifacts.mjs": {
       "rawFs": 2
@@ -33,10 +60,22 @@
     "beiming/cards/t10-t12-cards.test.mjs": {
       "rawFs": 1
     },
+    "beiming/cards/t11-cards.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/cards/t13-cards.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/cards/t14-cards.test.mjs": {
+      "rawFs": 1
+    },
     "beiming/cards/t15-cards.test.mjs": {
       "rawFs": 1
     },
     "beiming/cards/t6-cards.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/cards/t9-cards.test.mjs": {
       "rawFs": 1
     },
     "beiming/comp/audio-meter.test.mjs": {
@@ -59,6 +98,9 @@
     },
     "beiming/comp/error-paths.test.mjs": {
       "rawFs": 1
+    },
+    "beiming/comp/lut/lut.test.mjs": {
+      "rawFs": 2
     },
     "beiming/comp/lut/view-chain.test.mjs": {
       "rawFs": 4
@@ -92,8 +134,12 @@
     "beiming/comp/x7.test.mjs": {
       "rawFs": 1
     },
+    "beiming/host/page/host.test.mjs": {
+      "rawFs": 4
+    },
     "beiming/host/page/signal-shutdown.test.mjs": {
-      "timing": 11
+      "timing": 11,
+      "rawFs": 4
     },
     "beiming/infer/adapters.test.mjs": {
       "timing": 2
@@ -179,6 +225,9 @@
     "beiming/kernel/conformance/fixtures/v4-probe.mjs": {
       "rawFs": 3
     },
+    "beiming/kernel/conformance/run.mjs": {
+      "rawFs": 1
+    },
     "beiming/kernel/conformance/suite.test.mjs": {
       "rawFs": 7
     },
@@ -186,6 +235,12 @@
       "rawFs": 2
     },
     "beiming/kernel/contracts/samples.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/kernel/eval/assembly-motion.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/kernel/eval/assembly-schedule.test.mjs": {
       "rawFs": 1
     },
     "beiming/kernel/fs-safe.mjs": {
@@ -234,14 +289,59 @@
     "beiming/observe/observe-ext.test.mjs": {
       "rawFs": 13
     },
+    "beiming/sources/blender/core-parity.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/blender/e5.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/blender/export-graph.test.mjs": {
+      "rawFs": 8
+    },
+    "beiming/sources/blender/export-probes-kit.test.mjs": {
+      "rawFs": 7
+    },
+    "beiming/sources/blender/host-worker-fixes.test.mjs": {
+      "rawFs": 10
+    },
+    "beiming/sources/blender/host.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/blender/kit.test.mjs": {
+      "rawFs": 2
+    },
     "beiming/sources/blender/preflight-backfill.test.mjs": {
       "rawFs": 1
+    },
+    "beiming/sources/blender/rigged-shot.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/sources/blender/runtime.test.mjs": {
+      "rawFs": 3
+    },
+    "beiming/sources/blender/s12.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/blender/s13.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/blender/s14-tier-parity.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/blender/s14.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/sources/blender/s19.test.mjs": {
+      "rawFs": 2
     },
     "beiming/sources/blender/shutter-states.test.mjs": {
       "rawFs": 1
     },
+    "beiming/sources/blender/source.test.mjs": {
+      "rawFs": 8
+    },
     "beiming/sources/blender/world-env.test.mjs": {
-      "rawFs": 1
+      "rawFs": 4
     },
     "beiming/sources/core/chassis/advance.test.mjs": {
       "rawFs": 1
@@ -259,7 +359,7 @@
       "rawFs": 1
     },
     "beiming/sources/core/chassis/glossy8.test.mjs": {
-      "rawFs": 1
+      "rawFs": 2
     },
     "beiming/sources/core/chassis/harness.mjs": {
       "rawFs": 1
@@ -341,6 +441,9 @@
       "timing": 4,
       "rawFs": 3
     },
+    "beiming/sources/o11.test.mjs": {
+      "rawFs": 1
+    },
     "beiming/sources/r3d-backend.test.mjs": {
       "rawFs": 1
     },
@@ -348,17 +451,32 @@
       "timing": 8,
       "rawFs": 1
     },
+    "beiming/sources/three/render.test.mjs": {
+      "rawFs": 2
+    },
     "beiming/sources/three/s18.test.mjs": {
-      "timing": 2
+      "timing": 2,
+      "rawFs": 1
+    },
+    "beiming/sources/three/s3.test.mjs": {
+      "rawFs": 1
     },
     "beiming/sources/three/s4.test.mjs": {
-      "timing": 1
+      "timing": 1,
+      "rawFs": 1
+    },
+    "beiming/sources/three/s7.test.mjs": {
+      "rawFs": 1
     },
     "beiming/verify/anti-cheat.test.mjs": {
       "rawFs": 14
     },
+    "beiming/verify/controllability.mjs": {
+      "rawFs": 2
+    },
     "beiming/verify/controllability.test.mjs": {
-      "timing": 2
+      "timing": 2,
+      "rawFs": 4
     },
     "beiming/verify/floorgate.test.mjs": {
       "rawFs": 7
@@ -391,7 +509,7 @@
     },
     "core/api/mcp-v4.test.mjs": {
       "timing": 2,
-      "rawFs": 1
+      "rawFs": 2
     },
     "core/api/r3-regression.test.mjs": {
       "timing": 11,
@@ -452,6 +570,9 @@
     "core/backends/blender-worker.mjs": {
       "rawFs": 1
     },
+    "core/backends/blender/bake.mjs": {
+      "rawFs": 2
+    },
     "core/backends/blender/find-blender.test.mjs": {
       "rawFs": 1
     },
@@ -474,6 +595,9 @@
     },
     "core/backends/r3d-worker.mjs": {
       "rawFs": 1
+    },
+    "core/backends/webgpu/batch-bridge-receipt.test.mjs": {
+      "rawFs": 3
     },
     "core/backends/webgpu/host.test.mjs": {
       "timing": 3
@@ -555,14 +679,50 @@
     "core/kernel/film-ir.test.mjs": {
       "timing": 2
     },
+    "core/media/color/agx.mjs": {
+      "rawFs": 2
+    },
+    "core/media/color/agx.test.mjs": {
+      "rawFs": 3
+    },
+    "core/media/color/bake-agx.mjs": {
+      "rawFs": 2
+    },
     "core/media/color/view-chain.mjs": {
       "rawFs": 3
     },
     "engine/assets/polyhaven.test.mjs": {
       "rawFs": 1
     },
+    "engine/native/bridge/batch.mjs": {
+      "rawFs": 2
+    },
+    "engine/native/bridge/export.mjs": {
+      "rawFs": 3
+    },
+    "engine/native/cond-cli.mjs": {
+      "rawFs": 2
+    },
+    "engine/native/edge.mjs": {
+      "rawFs": 2
+    },
+    "engine/native/install.mjs": {
+      "rawFs": 3
+    },
+    "engine/native/prepare.mjs": {
+      "rawFs": 6
+    },
+    "engine/native/runtime.mjs": {
+      "rawFs": 2
+    },
+    "engine/native/sequence.mjs": {
+      "rawFs": 5
+    },
     "engine/offscreen/batch.mjs": {
       "rawFs": 4
+    },
+    "engine/offscreen/c2d-direct.mjs": {
+      "rawFs": 2
     },
     "engine/offscreen/daemon.mjs": {
       "rawFs": 6
@@ -609,6 +769,9 @@
     "engine/render/lib/usage.mjs": {
       "rawFs": 2
     },
+    "engine/render/native.mjs": {
+      "rawFs": 7
+    },
     "engine/render/shots.mjs": {
       "rawFs": 3
     },
@@ -628,7 +791,7 @@
       "rawFs": 2
     },
     "films/wonderx/audio/fetch.mjs": {
-      "rawFs": 1
+      "rawFs": 4
     },
     "lab/regress.test.mjs": {
       "rawFs": 1
@@ -737,6 +900,9 @@
     "tests/audio/texts.test.mjs": {
       "rawFs": 1
     },
+    "tests/beiming/fullfilm-page-host.test.mjs": {
+      "rawFs": 9
+    },
     "tests/c-style/rules.test.mjs": {
       "rawFs": 2
     },
@@ -762,6 +928,9 @@
       "rawFs": 1
     },
     "tests/ci/blender-skips.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/ci/changelog-gates.test.mjs": {
       "rawFs": 1
     },
     "tests/ci/changelog.mjs": {
@@ -1025,6 +1194,9 @@
     "tests/invariants/phase4-film-verified.test.mjs": {
       "rawFs": 2
     },
+    "tests/native/batch.test.mjs": {
+      "rawFs": 2
+    },
     "tests/native/bridge.test.mjs": {
       "rawFs": 1
     },
@@ -1058,9 +1230,15 @@
       "timing": 4,
       "rawFs": 27
     },
+    "tests/native/ktx2-bridge.test.mjs": {
+      "rawFs": 1
+    },
     "tests/native/preflight.test.mjs": {
       "timing": 2,
       "rawFs": 5
+    },
+    "tests/native/quantize-bake-usdz.test.mjs": {
+      "rawFs": 2
     },
     "tests/native/repo-rules.test.mjs": {
       "rawFs": 3
@@ -1070,7 +1248,7 @@
     },
     "tests/native/runtime-install.test.mjs": {
       "timing": 18,
-      "rawFs": 33
+      "rawFs": 57
     },
     "tests/native/runtime.test.mjs": {
       "rawFs": 13
@@ -1397,8 +1575,11 @@
     "tests/tools/uv-plan.test.mjs": {
       "rawFs": 1
     },
+    "tools/assets/polyhaven.mjs": {
+      "rawFs": 2
+    },
     "tools/audio/fetch-samples.mjs": {
-      "rawFs": 1
+      "rawFs": 4
     },
     "tools/baseline/determinism.mjs": {
       "rawFs": 2
@@ -1437,7 +1618,7 @@
       "rawFs": 2
     },
     "tools/ci/package-native-release.mjs": {
-      "rawFs": 3
+      "rawFs": 22
     },
     "tools/dcc/sync.mjs": {
       "rawFs": 1
@@ -1473,6 +1654,9 @@
       "rawFs": 1
     },
     "tools/eval/score.mjs": {
+      "rawFs": 1
+    },
+    "tools/eval/stress.mjs": {
       "rawFs": 1
     },
     "tools/film/beiming.mjs": {

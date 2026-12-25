@@ -31,10 +31,13 @@ function makeFixture(files) {
 
 function fakeCtx(dir, files) {
   return {
+    root: dir,
+    abs: (r) => (r === '.' || r === '' ? dir : path.join(dir, ...r.split('/'))),
     exists: (r) => fs.existsSync(path.join(dir, r)),
     readJson: (r) => JSON.parse(fs.readFileSync(path.join(dir, r), 'utf8')),
     read: (r) => fs.readFileSync(path.join(dir, r), 'utf8'),
     walk: () => files,
+    git: () => ({ ok: false, stdout: '' }),
     memo: (_k, fn) => fn(),
   };
 }
@@ -96,7 +99,7 @@ test('负测 3：存量基线超标被阻断；基线虚高（含已清零）强
 
 test('正测与边界：watchdog 注解需写明非空原因；mock.timers 与字符串子进程脚本不误报', () => {
   const annotated = "// watchdog: 子进程防挂死强杀看门狗，非断言尺子\nsetTimeout(() => {}, 1000);\n";
-  assert.deepEqual(scanTimingAndFs('tests/a.test.mjs', annotated), { timing: 0, rawFs: 0, firstTimingLine: 0, firstFsLine: 0 });
+  assert.deepEqual(scanTimingAndFs('tests/a.test.mjs', annotated), { timing: 0, rawFs: 0, firstTimingLine: 0, firstFsLine: 0, lexErrors: [] });
 
   const emptyReason = "// watchdog: \nsetTimeout(() => {}, 1000);\n";
   assert.equal(scanTimingAndFs('tests/a.test.mjs', emptyReason).timing, 1);
@@ -291,4 +294,180 @@ test('负测 11：mock.timers.enable 引号键 apis 与 spread/未知/不可识�
 test('本仓库：core.timing-fs-hygiene 棘轮门禁全绿（0 新增、0 超标、0 待下调）', () => {
   const r = runCheck(ROOT);
   assert.equal(r.code, 0, JSON.stringify(r.json?.data?.findings?.filter(f => f.level === 'error'), null, 2));
+});
+
+test('负测 12：chmod 000 不可读目录 fail-closed 报错（真实 POSIX + 注入 readdirSync EACCES 双路径，0 skip）', () => {
+  const dir = makeFixture({
+    'tests/ok.test.mjs': 'export const ok = true;\n',
+    'vault/hidden.test.mjs': 'export const hidden = true;\n',
+  });
+  // 注入路径：跨平台确定性（Windows / root UID 0 下 chmod 不拦读也能覆盖）。
+  const injected = rule.run(fakeCtx(dir, []), {
+    fs: {
+      ...fs,
+      readdirSync: (p, o) => {
+        if (String(p).includes(`${path.sep}vault`)) {
+          const err = new Error('permission denied');
+          err.code = 'EACCES';
+          throw err;
+        }
+        return fs.readdirSync(p, o);
+      },
+    },
+  });
+  assert.ok(
+    injected.some(f => f.level === 'error' && f.file === 'vault' && /fail-closed/.test(f.message) && /EACCES/.test(f.message)),
+    JSON.stringify(injected),
+  );
+
+  const abs = path.join(dir, 'vault');
+  fs.chmodSync(abs, 0o000);
+  let unreadable = false;
+  try { fs.readdirSync(abs); } catch { unreadable = true; }
+  try {
+    if (unreadable) {
+      const r = runCheck(dir);
+      assert.equal(r.code, 4, r.err);
+      assert.ok(r.json.data.findings.some(f => f.level === 'error' && f.file === 'vault' && /fail-closed/.test(f.message)));
+    } else {
+      assert.ok(injected.some(f => f.level === 'error' && f.file === 'vault'));
+    }
+  } finally {
+    fs.chmodSync(abs, 0o755);
+  }
+});
+
+test('负测 13：仓外与悬空 symlink 报 error，仓库内 symlink 记 info 且不跟随读取（真实 symlink + 注入双路径）', () => {
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-timing-out-'));
+  made.push(outside);
+  fs.writeFileSync(path.join(outside, 'ext.mjs'), 'export const e = 1;\n');
+  const dir = makeFixture({ 'tests/real.mjs': "import fs from 'node:fs';\nfs.rmSync('a');\n" });
+  const linkDefs = [
+    ['ext.mjs', path.join(outside, 'ext.mjs')],
+    ['dangling.mjs', path.join(outside, 'gone.mjs')],
+    ['inlink.mjs', 'real.mjs'],
+    ['placeholder.mjs', 'missing-inside.mjs'],
+  ];
+  let realLinks = false;
+  try {
+    for (const [name, target] of linkDefs) fs.symlinkSync(target, path.join(dir, 'tests', name));
+    realLinks = true;
+  } catch {
+    // Windows 无 symlink 特权：改放实体文件并用注入 fs 伪装 lstat/realpath，覆盖同一判定路径。
+    for (const [name] of linkDefs) fs.writeFileSync(path.join(dir, 'tests', name), 'export const s = 1;\n');
+  }
+  const res = realLinks
+    ? rule.run(fakeCtx(dir, []), {})
+    : rule.run(fakeCtx(dir, []), {
+      fs: {
+        ...fs,
+        lstatSync: (p) => {
+          if (linkDefs.some(([name]) => String(p).endsWith(`${path.sep}${name}`))) {
+            return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
+          }
+          return fs.lstatSync(p);
+        },
+        realpathSync: (p) => {
+          if (String(p).endsWith(`${path.sep}dangling.mjs`)) {
+            const err = new Error('no such file');
+            err.code = 'ENOENT';
+            throw err;
+          }
+          if (String(p).endsWith(`${path.sep}ext.mjs`)) return path.join(outside, 'ext.mjs');
+          return path.join(dir, 'tests', 'real.mjs');
+        },
+      },
+    });
+  const errs = res.filter(f => f.level === 'error');
+  assert.ok(errs.some(f => f.file === 'tests/ext.mjs' && /仓库外部/.test(f.message)), JSON.stringify(res));
+  assert.ok(errs.some(f => f.file === 'tests/dangling.mjs' && /悬空/.test(f.message)), JSON.stringify(res));
+  assert.ok(res.some(f => f.level === 'info' && f.file === 'tests/inlink.mjs'), JSON.stringify(res));
+  assert.ok(res.some(f => f.level === 'info' && f.file === 'tests/placeholder.mjs'), JSON.stringify(res), '仓库内占位悬空链接记 info 不误伤');
+  // 真实路径上的 real.mjs 仍被正常扫描（裸 rmSync 被计数）。
+  assert.ok(errs.some(f => f.file === 'tests/real.mjs' && /裸 rename\/rm/.test(f.message)), JSON.stringify(res));
+});
+
+test('负测 14：无花括号控制流与单表达式箭头体内的 mock.timers.enable 不授予豁免（P1-2）', () => {
+  for (const [label, head] of [
+    ['if', 'if (false) mock.timers.enable();'],
+    ['else', 'if (x) {} else mock.timers.enable();'],
+    ['while', 'while (c) mock.timers.enable();'],
+    ['for', 'for (;;) mock.timers.enable();'],
+    ['with', 'with (o) mock.timers.enable();'],
+    ['do', 'do mock.timers.enable(); while (c);'],
+  ]) {
+    const src = `${head} { setTimeout(() => {}, 10); }\n`;
+    assert.equal(scan(src).timing, 1, `${label} 单语句体 enable 不得豁免后续真实计时调用`);
+  }
+  assert.equal(scan('const f = () => mock.timers.enable();\n{ setTimeout(() => {}, 10); }\n').timing, 1, '单表达式箭头体 enable 不得豁免');
+  assert.equal(scan('const f = () =>\n  mock.timers.enable();\n{ setTimeout(() => {}, 10); }\n').timing, 1, '跨行单表达式箭头体同样不得豁免');
+
+  // 对照组：块体/块级语句内的 enable 仍正常授予同块豁免。
+  assert.equal(scan('if (x) { mock.timers.enable(); setTimeout(() => {}, 10); }\n').timing, 0, '块体内 enable 仍豁免同块调用');
+  assert.equal(scan('const f = () => { mock.timers.enable(); setTimeout(() => {}, 10); };\n').timing, 0, '箭头块体 enable 仍豁免同块调用');
+  assert.equal(scan('mock.timers.enable();\nsetTimeout(() => {}, 10);\n').timing, 0, '裸 enable 语句仍豁免');
+});
+
+test('负测 15：控制头 ) 后正则字面量消歧 + EOF 未闭合字符串/模板/块注释/正则 fail-closed（P1-2）', () => {
+  // `)` 后 `/` 必须按正则解析：`"` 不得启动字符串吞噬到 EOF，后续 setTimeout 必须正常被抓。
+  const disambig = 'if (a) /"/.test(b); setTimeout(() => {}, 10);\n';
+  const hit = scan(disambig);
+  assert.equal(hit.timing, 1, '正则字面量消歧后 setTimeout 必红');
+  assert.deepEqual(hit.lexErrors, [], '合法正则不得产生 EOF 未闭合误报');
+  // 除法仍是除法：连续除号表达式不得被误判成正则。
+  assert.deepEqual(scan('const q = a / b / c;\nsetTimeout(() => {}, 10);\n').lexErrors, [], '除法表达式不得误报 EOF 未闭合');
+
+  const eofCases = [
+    ["'unterminated", 'string'],
+    ['`unterminated', 'template'],
+    ['/* unterminated', 'block-comment'],
+    ['x = /unterminated', 'regex'],
+    ['const t = `tpl ${expr', 'template'],
+  ];
+  for (const [src, kind] of eofCases) {
+    const r = scan(src);
+    assert.ok(r.lexErrors.some(e => e.kind === kind), `「${src}」必须报 EOF 未闭合 ${kind}：${JSON.stringify(r.lexErrors)}`);
+  }
+
+  // run 层 fail-closed：fixture 文件含未闭合字符串 → level:error 违规。
+  const dir = makeFixture({ 'tests/broken.test.mjs': "const s = 'oops" });
+  const res = rule.run(fakeCtx(dir, []), {});
+  assert.ok(res.some(f => f.level === 'error' && f.file === 'tests/broken.test.mjs' && /EOF 未闭合字符串/.test(f.message)), JSON.stringify(res));
+});
+
+test('负测 16：嵌套块 mock.timers.reset() 同步清掉外层同 controller 豁免（PRRT_kwDOVq_rlM7I9ji2）', () => {
+  const finallyCase = 'try { t.mock.timers.enable(); } finally { t.mock.timers.reset(); } setTimeout(() => {}, 10);\n';
+  assert.equal(scan(finallyCase).timing, 1, 'finally 内 reset 后外层 setTimeout 必红');
+  const innerBlock = 't.mock.timers.enable(); try { t.mock.timers.reset(); } catch {} setTimeout(() => {}, 10);\n';
+  assert.equal(scan(innerBlock).timing, 1, '内层块 reset 必须清掉外层 enable 的豁免');
+  // 对照：reset 之前同块调用仍豁免，reset 之后才拦截。
+  const before = 't.mock.timers.enable(); setTimeout(() => {}, 1); t.mock.timers.reset(); setTimeout(() => {}, 2);\n';
+  assert.equal(scan(before).timing, 1, '仅 reset 之前的调用豁免');
+});
+
+test('负测 17：ESM 解构/别名/默认/命名空间导入与可选链裸 rm/rename 全部命中（P1-3）', () => {
+  assert.equal(scan("import { rm, rename as mv } from 'node:fs/promises';\nawait rm('a');\nawait mv?.('a', 'b');\n", 'tools/x.mjs').rawFs, 2);
+  assert.equal(scan("import nodeFs from 'node:fs';\nnodeFs.rmSync('a');\nnodeFs.promises.rm?.('b');\nnodeFs?.rmSync?.('c');\n", 'tools/x.mjs').rawFs, 3);
+  assert.equal(scan("import * as fsp from 'node:fs/promises';\nfsp.rm?.('x');\n", 'tools/x.mjs').rawFs, 1);
+  assert.equal(scan("import { promises as fsPromises } from 'node:fs';\nfsPromises?.rename?.('a', 'b');\n", 'tools/x.mjs').rawFs, 1);
+  assert.equal(scan("import fs from 'node:fs';\nfs.rm?.('a');\nfs.renameSync?.('a', 'b');\n", 'tools/x.mjs').rawFs, 2);
+  // 多行花括号子句 + node: 前缀可省。
+  assert.equal(scan("import {\n  rm,\n  rename as mv,\n} from 'fs/promises';\nrm('a');\nmv('a', 'b');\n", 'tools/x.mjs').rawFs, 2);
+  assert.equal(scan("import syncFs from 'node:fs';\nsyncFs.renameSync('a', 'b');\n", 'tools/x.mjs').rawFs, 1);
+});
+
+test('负测 18：timers 命名空间/别名导入与 globalThis/global/window 计时调用全部命中（P1-3）', () => {
+  assert.equal(scan("import * as timers from 'node:timers';\ntimers.setTimeout(() => {}, 10);\ntimers?.setTimeout?.(() => {}, 10);\n").timing, 2);
+  assert.equal(scan("import timers from 'node:timers';\ntimers.setInterval(() => {}, 10);\n").timing, 1);
+  assert.equal(scan("import { setTimeout as nodeSetTimeout } from 'node:timers';\nnodeSetTimeout(() => {}, 1);\n").timing, 1);
+  assert.equal(scan("import { setTimeout as delay } from 'node:timers/promises';\ndelay(10);\n").timing, 1);
+  assert.equal(scan('globalThis.setTimeout(() => {}, 10);\nglobalThis.setTimeout?.(() => {}, 10);\nglobal?.setTimeout?.(() => {}, 1);\nwindow.setTimeout?.(() => {}, 1);\n').timing, 4);
+  assert.equal(scan('setTimeout?.(() => {}, 10);\n').timing, 1, '裸 setTimeout 可选链调用必红');
+});
+
+test('正测边界：未导入 fs/timers 的局部同名变量不误报（P1-3 精确性）', () => {
+  const local = "function wait() {}\nwait(10);\nconst foo = { rename(p) { return p; } };\nfoo.rename('a');\nconst timers = { setTimeout() {} };\ntimers.setTimeout(() => {}, 1);\n";
+  const r = scan(local, 'tools/ok.mjs');
+  assert.equal(r.timing, 0, '局部 timers 对象成员不得误报');
+  assert.equal(r.rawFs, 0, '非导入 foo.rename 不得误报');
 });

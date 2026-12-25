@@ -303,14 +303,8 @@ export function fsRetryRmSync(target, opts = {}) {
   const delays = resolveBackoffDelays(opts);
   signal?.throwIfAborted();
   if (platform !== 'win32') return rmFn(target, rmOpts);
-  // 未注入 sleepSync/beforeRetry/signal 且走原生 syncFs.rmSync 时交由 libuv 原生退避处理 EBUSY/EPERM/ENOTEMPTY，仅 EACCES 补试。
-  if (rmFn === syncFs.rmSync && !sleepSync && !beforeRetry && !signal && delays.length > 0) {
-    try {
-      return rmFn(target, { ...rmOpts, maxRetries: delays.length, retryDelay: Math.max(1, delays[0] ?? 10) });
-    } catch (err) {
-      if (err?.code !== 'EACCES' || !retryCodes.has(err.code)) throw err;
-    }
-  }
+  // 统一走有界指数退避循环，不再分流原生 maxRetries fast-path：原生 rmSync 不重试 EACCES、
+  // 无指数退避与 maxDelayMs 封顶，与 retryCodes/maxDelayMs 声明的契约不一致（M6 掏空即红的唯一权威路径）。
   for (let attempt = 0; ; attempt += 1) {
     signal?.throwIfAborted();
     try { return rmFn(target, rmOpts); } catch (err) {
