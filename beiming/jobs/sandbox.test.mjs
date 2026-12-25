@@ -1587,6 +1587,11 @@ test('A13-31b Windows 收割器参数与缓存：截止时刻为作业启动前 
   ]);
   assert.match(WIN32_REAPER_SOURCE, /CreateToolhelp32Snapshot/);
   assert.match(WIN32_REAPER_SOURCE, /TerminateProcess/);
+  assert.match(WIN32_REAPER_SOURCE, /if \(!Process32FirstW\(snap, ref entry\)\) return null;/);
+  assert.match(WIN32_REAPER_SOURCE, /parents\.ContainsKey\(GetCurrentProcessId\(\)\)/);
+  assert.match(WIN32_REAPER_SOURCE, /ERROR_INVALID_PARAMETER/);
+  assert.match(WIN32_REAPER_SOURCE, /GetExitCodeProcess/);
+  assert.match(WIN32_REAPER_SOURCE, /return failed \? 4 : 0;/);
   assert.doesNotMatch(WIN32_REAPER_SOURCE, /Win32_Process|Get-CimInstance|System\.Management/);
   assert.equal(await runWin32Reaper({ rootPid: 0, spawnedAtMs: Date.now() }), true);
 
@@ -1731,7 +1736,11 @@ test('A13-31c Windows 收割器实测：根进程退出后毫秒级收掉独立�
   assert.equal(isPidAlive(live.childPid), true, '晚于根进程退出时刻创建的子进程属于复用进程号的无关进程，不应被收割');
   assert.equal(await runWin32Reaper({ rootPid: live.root.pid, spawnedAtMs: Date.now() - 60_000 }), true);
   for (let i = 0; i < 50 && isPidAlive(live.childPid); i += 1) await pause(20);
-  assert.equal(isPidAlive(live.childPid), false, '真正的后代应被收割');
+  assert.equal(
+    isPidAlive(live.childPid),
+    false,
+    `真正的后代应被收割（root=${live.root.pid} alive=${isPidAlive(live.root.pid)}, child=${live.childPid}）`,
+  );
 });
 
 test('EXP-PR51-P2-2: win32CscCandidates 不隐式读 process.env，显式 env 参数透传至 ensureWin32Reaper', async (t) => {

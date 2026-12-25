@@ -93,6 +93,15 @@ export function undeclaredPackages(pkg, packages) {
   return packages.filter((p) => !declared.has(p) && !p.startsWith('node:'));
 }
 
+/** 读取 pack-files.extra.json 中显式登记的可选探测依赖（仅限 try/catch 探测且带兜底回退的包）。 */
+export function loadOptionalPackages(root = DEFAULT_ROOT) {
+  const extraPath = path.join(root, EXTRA_FILE);
+  if (!fs.existsSync(extraPath)) return new Set();
+  const doc = JSON.parse(fs.readFileSync(extraPath, 'utf8'));
+  const entries = Array.isArray(doc.optionalPackages) ? doc.optionalPackages : [];
+  return new Set(entries.map((e) => (typeof e === 'string' ? e : e?.name)).filter((n) => typeof n === 'string' && n));
+}
+
 export const command = defineCommand({
   name: 'pack-files',
   summary: '从随安装包发的命令算发行包的引用闭包，写进 package.json 的 files（--check 只比对）',
@@ -108,7 +117,8 @@ export const command = defineCommand({
     const pkgPath = path.join(root, 'package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
     const { files, packages } = computePackFiles({ root });
-    const missingDeps = undeclaredPackages(pkg, packages);
+    const optionalNames = loadOptionalPackages(root);
+    const missingDeps = undeclaredPackages(pkg, packages).filter((p) => !optionalNames.has(p));
     if (missingDeps.length) {
       throw new CliError('contract.pack-undeclared-dependency', `发行包代码 import 了没在 dependencies / optionalDependencies 里声明的包：${missingDeps.join('、')}`, {
         exitCode: EXIT.CONTRACT, hint: '运行时要用的包声明进 dependencies（可缺的进 optionalDependencies），或者别让随安装包发的命令引到它',

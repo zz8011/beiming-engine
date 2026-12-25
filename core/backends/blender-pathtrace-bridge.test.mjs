@@ -593,3 +593,137 @@ rl.on('line', (line) => {
   assert.equal((await sb2.query({})).mode, 'direct-binary');
   await sb2.close();
 });
+
+const MOCK_BLENDER_AOV_SOURCE = `
+const { createHash } = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const readline = require('node:readline');
+
+const sha256 = (buf) => 'sha256:' + createHash('sha256').update(buf).digest('hex');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  const job = JSON.parse(trimmed);
+  const reply = (msg) => process.stdout.write(JSON.stringify(msg) + '\\n');
+  if (job.op === 'quit') { rl.close(); process.exit(0); }
+  if (job.op === 'hello') { reply({ id: job.id, ok: true, result: { version: '5.2.3', backend: 'CPU' } }); return; }
+  if (job.op === 'open') { reply({ id: job.id, ok: true, result: { entities: [] } }); return; }
+  if (job.op === 'render') {
+    const [w, h] = job.plan.size;
+    const outDir = path.join(job.workspace, job.dir);
+    fs.mkdirSync(outDir, { recursive: true });
+    const colorBuf = Buffer.alloc(w * h * 16);
+    for (let i = 0; i < w * h; i++) {
+      colorBuf.writeFloatLE(0.5, i * 16);
+      colorBuf.writeFloatLE(0.5, i * 16 + 4);
+      colorBuf.writeFloatLE(0.5, i * 16 + 8);
+      colorBuf.writeFloatLE(1.0, i * 16 + 12);
+    }
+    const colorRel = path.join(job.dir, 'color.f32');
+    fs.writeFileSync(path.join(job.workspace, colorRel), colorBuf);
+    const layers = { color: { file: colorRel, shape: [h, w, 4], components: ['R', 'G', 'B', 'A'], hash: sha256(colorBuf) } };
+    const omitByFrame = { 1: ['depth'], 2: ['normal'], 3: ['objectId'], 4: ['depth', 'normal', 'objectId'], 5: ['depth'] };
+    const omit = new Set(omitByFrame[job.frame] || []);
+    const writeAux = (name, comps, type) => {
+      if (!job.plan.layers.includes(name) || omit.has(name)) return;
+      const buf = Buffer.alloc(w * h * comps * 4);
+      for (let i = 0; i < w * h * comps; i++) {
+        if (type === 'u32') buf.writeUInt32LE(7 + i, i * 4);
+        else buf.writeFloatLE(1.5 + i * 0.25, i * 4);
+      }
+      const rel = path.join(job.dir, name + '.bin');
+      fs.writeFileSync(path.join(job.workspace, rel), buf);
+      layers[name] = { file: rel, shape: [h, w, comps], hash: sha256(buf) };
+    };
+    writeAux('depth', 1, 'f32');
+    writeAux('normal', 3, 'f32');
+    writeAux('objectId', 1, 'u32');
+    if (job.frame === 6 && job.plan.layers.includes('albedo')) {
+      const albBuf = Buffer.alloc(w * h * 16);
+      const rel = path.join(job.dir, 'albedo.f32');
+      fs.writeFileSync(path.join(job.workspace, rel), albBuf);
+      layers.albedo = { file: rel, shape: [h, w, 4], hash: sha256(albBuf) };
+    }
+    if (job.frame === 5) layers.depth = null;
+    reply({ id: job.id, ok: true, result: { layers, f: job.f } });
+    return;
+  }
+  reply({ id: job.id, ok: false, code: 'unknown-op', message: String(job.op) });
+});
+`;
+
+test('item:2817 E-P1-5: ext.blender AOV 缺失或不受支持一律 Fail-Closed 返回 INVALID_VALUE', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-blender-aov-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const mockBlender = await writeExecutableStub(dir, 'mock-blender-aov', MOCK_BLENDER_AOV_SOURCE);
+  const mockWorkerPy = path.join(dir, 'mock-worker.py');
+  await fs.writeFile(mockWorkerPy, '# mock\n', 'utf8');
+  const entryPy = path.join(dir, 'shot.py');
+  await fs.writeFile(entryPy, '# shot\n', 'utf8');
+
+  const backend = createBlenderBackend({
+    env: { BEIMING_BLENDER: mockBlender },
+    pythonWorkerPath: mockWorkerPy,
+    timeoutMs: 15_000,
+  });
+  const session = await backend.open({ entry: entryPy, output: { size: [2, 2], fps: '24/1' }, frames: 8 });
+  t.after(() => session.close());
+
+  let posCases = 0;
+  let negCases = 0;
+
+  // 正向用例：全部已请求 AOV 存在、重复去重、单层、空列表与省略选项
+  const full = await session.renderFrame(0, { aov: ['depth', 'normal', 'objectId'] });
+  assert.ok(full.aux.get('depth') instanceof Float32Array);
+  assert.ok(full.aux.get('normal') instanceof Float32Array);
+  assert.ok(full.aux.get('objectId') instanceof Uint32Array);
+  posCases++;
+  const dedup = await session.renderFrame(0, { aov: ['depth', 'depth'] });
+  assert.ok(dedup.aux.get('depth') instanceof Float32Array);
+  assert.equal(dedup.aux.size, 1);
+  posCases++;
+  const single = await session.renderFrame(0, { aov: ['objectId'] });
+  assert.ok(single.aux.get('objectId') instanceof Uint32Array);
+  assert.equal(single.aux.size, 1);
+  posCases++;
+  const emptyAov = await session.renderFrame(4, { aov: [] });
+  assert.equal(emptyAov.aux, undefined);
+  posCases++;
+  const noAovOpt = await session.renderFrame(4, {});
+  assert.equal(noAovOpt.aux, undefined);
+  posCases++;
+
+  // 负向用例：缺失任一已请求 AOV、null 层、不受支持 AOV、原型键、非数组
+  const missingMatrix = [
+    [1, ['depth', 'normal', 'objectId'], ['depth']],
+    [2, ['depth', 'normal', 'objectId'], ['normal']],
+    [3, ['depth', 'normal', 'objectId'], ['objectId']],
+    [4, ['depth', 'normal', 'objectId'], ['depth', 'normal', 'objectId']],
+    [5, ['depth'], ['depth']],
+    [0, ['albedo', 'normal', 'depth'], ['不支持', 'albedo']],
+    [6, ['albedo', 'normal', 'depth'], ['不支持', 'albedo']],
+    [4, ['albedo'], ['不支持', 'albedo']],
+    [0, ['toString'], ['不支持', 'toString']],
+    [0, 'depth', ['string']],
+    [0, [123], ['不支持', '123']],
+  ];
+  for (const [frame, aov, expectedTokens] of missingMatrix) {
+    await assert.rejects(
+      () => session.renderFrame(frame, { aov }),
+      (err) => {
+        assert.ok(err instanceof CoreError, `frame=${frame} aov=${JSON.stringify(aov)} 应抛 CoreError`);
+        assert.equal(err.code, 'INVALID_VALUE');
+        for (const tok of expectedTokens) {
+          assert.match(err.message, new RegExp(tok), `错误消息须包含 ${tok}：${err.message}`);
+        }
+        return true;
+      },
+    );
+    negCases++;
+  }
+
+  console.log(`[item:2817 E-P1-5] pos_cases=${posCases} neg_cases=${negCases}`);
+  assert.ok(posCases > 0 && negCases > 0);
+});

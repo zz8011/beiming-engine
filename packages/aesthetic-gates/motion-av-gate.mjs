@@ -9,6 +9,7 @@ export const MOTION_AV_GATE_EXIT_CODES = {
   E_INVALID_INPUT: 'E_INVALID_INPUT', E_TRACK_REGRESSION: 'E_TRACK_REGRESSION',
   E_STALE_REPORT_MISMATCH: 'E_STALE_REPORT_MISMATCH', E_REPORT_INVALID: 'E_REPORT_INVALID',
   E_INVALID_SCREEN_JUMP: 'E_INVALID_SCREEN_JUMP', E_UNKNOWN_FLAG: 'E_UNKNOWN_FLAG',
+  E_DUPLICATE_FRAME_INDEX: 'E_DUPLICATE_FRAME_INDEX', E_INCOMPARABLE_CADENCE_EVIDENCE: 'E_INCOMPARABLE_CADENCE_EVIDENCE',
 };
 const fail = (code, message, extra = {}) => ({ status: 'FAIL', error_code: code, message, ...extra });
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -19,6 +20,8 @@ export function detectCadenceMismatch(input) {
   if (!Array.isArray(frames) || frames.length < 2) return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, 'frames must be an array of >= 2 frames');
   if (!isNum(maxProjectedLeapPx) || maxProjectedLeapPx < 0 || !isNum(minEffectiveRatio) || minEffectiveRatio < 0) return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, 'maxProjectedLeapPx/minEffectiveRatio must be non-negative finite numbers');
   const EPS = 1e-6; const flagged = [];
+  const hasPose = (fr) => typeof fr.poseHash === 'string' && fr.poseHash.length > 0;
+  const hasDelta = (fr) => isNum(fr.deltaMagnitude) && fr.deltaMagnitude >= 0;
   let changed = 0, hold = 0, maxHold = 0;
   // 从 i = 0 全量校验每一帧，杜绝 frames[0] 为 null/空对象或非有限 screenJumpPx 静默逃逸
   for (let i = 0; i < frames.length; i++) {
@@ -34,11 +37,17 @@ export function detectCadenceMismatch(input) {
     if (f.deltaMagnitude !== undefined && (!isNum(f.deltaMagnitude) || f.deltaMagnitude < 0)) {
       return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, `frames[${i}].deltaMagnitude must be a non-negative finite number`);
     }
-    const hasEvidence = (typeof f.poseHash === 'string' && f.poseHash.length > 0) || (isNum(f.deltaMagnitude) && f.deltaMagnitude >= 0);
+    const hasEvidence = hasPose(f) || hasDelta(f);
     if (!hasEvidence) return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, `frames[${i}] lacks poseHash/deltaMagnitude evidence`);
     if (i > 0) {
       const p = frames[i - 1];
-      const still = (f.poseHash !== undefined && f.poseHash === p.poseHash) || (isNum(f.deltaMagnitude) && f.deltaMagnitude <= EPS);
+      // 相邻帧对必须具备同源可比证据（双端 poseHash 或当前帧合法 deltaMagnitude），避免混合证据误判为 changed 放行 PASS
+      const comparablePose = hasPose(p) && hasPose(f);
+      const hasCurrDelta = hasDelta(f);
+      if (!comparablePose && !hasCurrDelta) {
+        return fail(MOTION_AV_GATE_EXIT_CODES.E_INCOMPARABLE_CADENCE_EVIDENCE, `frames[${i - 1}..${i}] lack comparable poseHash pair or current deltaMagnitude`);
+      }
+      const still = (comparablePose && f.poseHash === p.poseHash) || (hasCurrDelta && f.deltaMagnitude <= EPS);
       if (still) { hold++; maxHold = Math.max(maxHold, hold); if (hold === 1) flagged.push(f.timestamp_s ?? i); }
       else { hold = 0; changed++; }
     }
@@ -87,16 +96,29 @@ const toPairs = (t) => {
   const raw = Array.isArray(t) ? t.map(p => [p?.frame, p?.value]) : (t && typeof t === 'object' ? Object.entries(t) : []);
   return raw.map(([f, v]) => [typeof f === 'string' && SAFE_KEY.test(f) ? Number(f) : f, v]);
 };
+const toTrackMap = (name, pairs) => {
+  const map = new Map();
+  for (const [f, v] of pairs) {
+    if (!(Number.isSafeInteger(f) && f >= 0)) return { error: fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, `${name} has unsafe frame number or non-number sample at frame ${f}`, { track_regression_detected: true }) };
+    // 数组轨迹若含重复帧号（含 '1' 与 1 归一化冲突），禁止 Map 后值静默覆盖前值
+    if (map.has(f)) return { error: fail(MOTION_AV_GATE_EXIT_CODES.E_DUPLICATE_FRAME_INDEX, `${name} has duplicate frame index ${f}`, { track_regression_detected: true }) };
+    if (!isNum(v)) return { error: fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, `${name} has unsafe frame number or non-number sample at frame ${f}`, { track_regression_detected: true }) };
+    map.set(f, v);
+  }
+  return { map };
+};
 export function compareTracks(input) {
   const { target, before, after, decisiveFrames = [], maxRegression = 0 } = input ?? {};
   if (!isNum(maxRegression)) return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, 'maxRegression must be a finite number', { track_regression_detected: true });
-  const tgt = new Map(toPairs(target)), bef = new Map(toPairs(before)), aft = new Map(toPairs(after));
-  if (tgt.size === 0 || bef.size === 0 || aft.size === 0) return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, 'target/before/after tracks must all be non-empty', { track_regression_detected: true });
-  for (const [name, map] of [['target', tgt], ['before', bef], ['after', aft]]) {
-    for (const [f, v] of map) {
-      if (!(Number.isSafeInteger(f) && f >= 0) || !isNum(v)) return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, `${name} has unsafe frame number or non-number sample at frame ${f}`, { track_regression_detected: true });
-    }
+  const tgtPairs = toPairs(target), befPairs = toPairs(before), aftPairs = toPairs(after);
+  if (tgtPairs.length === 0 || befPairs.length === 0 || aftPairs.length === 0) return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, 'target/before/after tracks must all be non-empty', { track_regression_detected: true });
+  const maps = {};
+  for (const [name, pairs] of [['target', tgtPairs], ['before', befPairs], ['after', aftPairs]]) {
+    const built = toTrackMap(name, pairs);
+    if (built.error) return built.error;
+    maps[name] = built.map;
   }
+  const { target: tgt, before: bef, after: aft } = maps;
   const paired = [...aft.keys()].filter(f => tgt.has(f));
   if (paired.length === 0) return fail(MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, 'no paired frames', { track_regression_detected: true });
   // 三轨重叠基线：必须至少存在 1 个同时落在 target/before/after 的配对帧，否则中位数/回退量无定义（NaN/-Infinity），Fail-Closed

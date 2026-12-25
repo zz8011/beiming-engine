@@ -904,10 +904,20 @@
     {
       "name": "BEIMING_SFX_ROOT",
       "group": "声音",
-      "purpose": "BYO 音效库本地/内网共享盘根目录覆盖（优先级高于 sfx.json；支持多路径分隔）",
+      "purpose": "BYO 音效库本地/内网共享盘根目录覆盖（优先级高于 sfx.json；支持多路径分隔；engine/audio/real-sfx 只取第一个路径）",
       "default": "不设",
       "readBy": [
-        "engine/audio/sfx_library.py"
+        "engine/audio/sfx_library.py",
+        "engine/audio/real-sfx/sfx_index.py"
+      ]
+    },
+    {
+      "name": "BEIMING_SFX_INDEX",
+      "group": "声音",
+      "purpose": "engine/audio/real-sfx 的音效索引文件（SQLite FTS5 items 表或 JSON 夹具）",
+      "default": "不设（命令行必须给 --sfx-index）",
+      "readBy": [
+        "engine/audio/real-sfx/sfx_index.py"
       ]
     },
     {
@@ -944,6 +954,15 @@
       "default": "仓库根的 .cache/fonts（已被 git 忽略）",
       "readBy": [
         "tools/fonts/lock.mjs"
+      ]
+    },
+    {
+      "name": "BEIMING_PLATES_MIRROR",
+      "group": "共享图（tools/plates）",
+      "purpose": "共享底板与画风参考图拉取镜像基址覆写（仅允许 https 或本机回环 http，仍逐字节核对登记的 sha256，显式设置时不回落公网）",
+      "default": "不设（默认从 raw.githubusercontent.com/zz8011/beiming-engine 按版本标签与 main 拉取）",
+      "readBy": [
+        "tools/plates/fetch.mjs"
       ]
     },
     {

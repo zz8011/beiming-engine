@@ -378,14 +378,25 @@ async function handleRender(id, params) {
   const localFrame = Math.max(0, globalFrame - sessionState.shotIn);
   const pSz = extractSize(params), oSz = extractSize(opts);
   const width = pSz.width ?? oSz.width ?? sessionState.width, height = pSz.height ?? oSz.height ?? sessionState.height;
-  const reqAov = Array.isArray(opts.aov) ? opts.aov.filter((n) => Object.hasOwn(AUX_SPEC, n)) : [];
+  if (opts.aov !== undefined && !Array.isArray(opts.aov)) {
+    failResult(id, 'INVALID_VALUE', `Blender aov 参数须为数组，收到 ${typeof opts.aov}`);
+    return;
+  }
+  const rawAov = opts.aov ?? [];
+  for (const name of rawAov) {
+    if (typeof name !== 'string' || !Object.hasOwn(AUX_SPEC, name)) {
+      failResult(id, 'INVALID_VALUE', `Blender 不支持的 AOV 层：${String(name)}（支持：${Object.keys(AUX_SPEC).join(', ')}）`);
+      return;
+    }
+  }
+  const reqAov = [...new Set(rawAov)];
   const oSh = isPlainObject(opts.shutter) ? opts.shutter : {}, pSh = isPlainObject(params?.shutter) ? params.shutter : {};
   const rawAngle = opts.angleDeg ?? oSh.angleDeg ?? params?.angleDeg ?? pSh.angleDeg;
   const rawPos = opts.position ?? oSh.position ?? params?.position ?? pSh.position;
   const shutterSamples = posInt(oSh.samples ?? opts.shutterSamples ?? pSh.samples ?? params?.shutterSamples) ?? sessionState.shutterSamples;
   const plan = {
     size: [width, height], samples: posInt(opts.samples) ?? posInt(params?.samples) ?? sessionState.samples,
-    denoise: optBool(opts.denoise) ?? optBool(params?.denoise) ?? sessionState.denoise, layers: ['color', ...new Set(reqAov)],
+    denoise: optBool(opts.denoise) ?? optBool(params?.denoise) ?? sessionState.denoise, layers: ['color', ...reqAov],
     angleDeg: typeof rawAngle === 'number' && Number.isFinite(rawAngle) && rawAngle >= 0 ? rawAngle : sessionState.angleDeg,
     position: ['start', 'center', 'end'].includes(rawPos) ? rawPos : sessionState.position,
     ...(shutterSamples !== null ? { shutterSamples } : {}),
@@ -405,9 +416,14 @@ async function handleRender(id, params) {
     let rgba;
     try { rgba = decodeLinearRgbaF32ToSrgb8(colorBuf, pixelCount); }
     catch (err) { failResult(id, err?.code === 'VERIFY_PIXEL_NON_FINITE' ? 'VERIFY_PIXEL_NON_FINITE' : 'INVALID_VALUE', err?.message ?? String(err)); return; }
+    const missingAov = reqAov.filter((name) => !(isPlainObject(res.layers) && Object.hasOwn(res.layers, name) && res.layers[name]));
+    if (missingAov.length > 0) {
+      failResult(id, 'INVALID_VALUE', `Blender 渲染产出缺失请求的 AOV 层：${missingAov.join(', ')}`);
+      return;
+    }
     let hasAux = false;
-    for (const [name, spec] of Object.entries(AUX_SPEC)) {
-      if (!res.layers?.[name]) continue;
+    for (const name of reqAov) {
+      const spec = AUX_SPEC[name];
       let auxBuf;
       try { auxBuf = readVerifiedLayer(workspaceDir, res.layers[name], width, height, spec.components); }
       catch (err) { failResult(id, 'INVALID_VALUE', `Blender ${name} 辅助层校验失败：${err.message}`); return; }

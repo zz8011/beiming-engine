@@ -41,7 +41,7 @@ const FROZEN_TOOLS = FROZEN_SCHEMA.tools.map(tool => ({
 const hasId = v => v === null || typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v));
 const rpcErr = (id, code, message) => ({ jsonrpc: '2.0', id: hasId(id) ? id : null, error: { code, message } });
 const GLB_KEYS = new Set(['path', 'budget_profile', 'ground_y', 'allowed_root']);
-const GPU_KEYS = new Set(['url', 'camera_presets', 'min_fps', 'max_draw_calls', 'budget_profile', 'timeout_ms']);
+const GPU_KEYS = new Set(['url', 'camera_presets', 'min_fps', 'max_frame_p95_ms', 'max_draw_calls', 'budget_profile', 'timeout_ms']);
 
 function checkGlbArgs(a) {
   if (!isObj(a) || Object.keys(a).some(k => !GLB_KEYS.has(k))) return 'invalid arguments';
@@ -56,6 +56,7 @@ function checkGpuArgs(a) {
   if (typeof a.url !== 'string' || !a.url) return 'url must be a non-empty string';
   if (a.camera_presets !== undefined && !Array.isArray(a.camera_presets)) return 'camera_presets must be an array';
   if (a.min_fps !== undefined && (typeof a.min_fps !== 'number' || !Number.isFinite(a.min_fps) || a.min_fps <= 0)) return 'min_fps must be > 0';
+  if (a.max_frame_p95_ms !== undefined && (typeof a.max_frame_p95_ms !== 'number' || !Number.isFinite(a.max_frame_p95_ms) || a.max_frame_p95_ms <= 0)) return 'max_frame_p95_ms must be > 0';
   if (a.max_draw_calls !== undefined && (!Number.isSafeInteger(a.max_draw_calls) || a.max_draw_calls < 1)) return 'max_draw_calls must be >= 1';
   if (a.budget_profile !== undefined && !resolveBudget(a.budget_profile)) return 'invalid budget_profile';
   if (a.timeout_ms !== undefined && (!Number.isInteger(a.timeout_ms) || a.timeout_ms < 1000 || a.timeout_ms > 120000)) return 'timeout_ms out of range';

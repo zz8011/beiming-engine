@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "skill": "beiming-film",
   "internal": false,
-  "packageVersion": "2.2.1",
+  "packageVersion": "2.2.2",
   "contractVersion": "contract/4.0",
   "capabilitiesFormat": "capabilities/1.0",
   "cases": [

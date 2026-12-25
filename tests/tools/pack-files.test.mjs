@@ -77,6 +77,21 @@ test('入口链路新 import 一个文件而不更新清单：--check 退出 4 �
   assert.ok(JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).files.includes('lib/unused.mjs'));
 });
 
+test('optionalPackages 仅豁免显式登记的可选探测依赖，其余未声明包仍退出 4 报错', (t) => {
+  const { dir, write } = fixture(t);
+  for (const rel of packagedRoots(ROOT)) write(rel, rel === 'tools/cli.mjs' ? "export async function p() { await import('opt-pkg'); }\n" : 'export {};\n');
+  write('tools/pack-files.extra.json', JSON.stringify({ extra: [], optionalPackages: [{ name: 'opt-pkg', why: '可选探测' }] }));
+  write('package.json', JSON.stringify({ name: 'x', version: '0.0.0' }));
+  spawnSync('git', ['add', '.'], { cwd: dir });
+  const tool = (...args) => spawnSync(process.execPath, [TOOL, '--root', dir, ...args], { encoding: 'utf8', timeout: 60_000 });
+  assert.equal(tool().status, 0);
+  assert.equal(tool('--check').status, 0);
+  write('tools/cli.mjs', "export async function p() { await import('opt-pkg'); await import('unlisted-pkg'); }\n");
+  const bad = tool('--check');
+  assert.equal(bad.status, 4, bad.stderr);
+  assert.match(bad.stderr, /unlisted-pkg/);
+});
+
 test('实仓：package.json 的 files 与闭包一致；随包发的命令入口都在；维护者工具与作品目录都不在', () => {
   const r = spawnSync(process.execPath, [TOOL, '--check', '--json'], { cwd: ROOT, encoding: 'utf8', timeout: 60_000 });
   assert.equal(r.status, 0, r.stdout || r.stderr);

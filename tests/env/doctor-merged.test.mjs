@@ -49,6 +49,10 @@ test('perm.*：组或其他人有权限、符号链接判失败并给 chmod；07
 test('env.config：没登记的 BEIMING_ 变量、取值不合枚举判失败，给改名提示；合规时通过', async () => {
   const ok = await checkEnvConfig(ROOT, { PATH: process.env.PATH, BEIMING_ANGLE: 'metal' });
   assert.equal(ok.status, 'pass', ok.found);
+  for (const v of ['1', '0']) {
+    const okSandbox = await checkEnvConfig(ROOT, { PATH: process.env.PATH, BEIMING_CHROMIUM_NO_SANDBOX: v });
+    assert.equal(okSandbox.status, 'pass', `BEIMING_CHROMIUM_NO_SANDBOX=${v}: ${okSandbox.found}`);
+  }
   const bad = await checkEnvConfig(ROOT, { PATH: process.env.PATH, BEIMING_ANGLE: 'foo', BEIMING_ANGEL: 'x' });
   assert.equal(bad.status, 'fail');
   assert.equal(bad.required, true);

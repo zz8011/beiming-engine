@@ -141,7 +141,7 @@ export const ENV_SCHEMA = Object.freeze([
   str('BEIMING_EVAL_CLAUDE', 'bin'),
   // 目录与工作区
   str('BEIMING_HOME', 'path'), str('BEIMING_CWD', 'path'), str('BEIMING_WORKSPACE', 'path'), str('BEIMING_SLOT_DIR', 'path'), str('BEIMING_CORE_LADDER_ROOT', 'path'),
-  str('BEIMING_SYNTAX_ROOT', 'path'), str('BEIMING_FLOORGATE_BASE', 'path'), str('BEIMING_FONT_CACHE', 'path'),
+  str('BEIMING_SYNTAX_ROOT', 'path'), str('BEIMING_FLOORGATE_BASE', 'path'), str('BEIMING_FONT_CACHE', 'path'), str('BEIMING_PLATES_MIRROR', 'path'),
   str('BEIMING_USAGE_RECEIPT', 'path'), str('BEIMING_OUTPUTS_MANIFEST', 'path'), str('BEIMING_AUDIO_LOCK', 'path'),
   str('BEIMING_VITE_DIR', 'path'), str('BEIMING_PAINT_WORKFLOW', 'path'),
   str('BEIMING_POLYHAVEN_CACHE_DIR', 'path'), str('BEIMING_CC0_CACHE_DIR', 'path'),
@@ -170,7 +170,7 @@ export const ENV_SCHEMA = Object.freeze([
   str('BEIMING_SUNO_MCP_URL', 'audio'), str('BEIMING_NVCC', 'audio'), str('BEIMING_ERB_CACHE', 'audio'),
   str('BEIMING_AUDIO_L2_PYTHON', 'audio'), str('BEIMING_AUDIO_L2_MODEL_DIR', 'audio'), str('BEIMING_AUDIO_L2_PKG', 'audio'),
   str('BEIMING_AUDIO_L2_CACHE', 'audio'), str('BEIMING_AUDIO_L2_WORKER', 'audio'), str('BEIMING_FPS', 'audio'),
-  int('BEIMING_FRAMES', 'audio'), secret('BEIMING_MINIMAX_KEY', 'audio'), str('BEIMING_SFX_CONFIG', 'audio'),
+  int('BEIMING_FRAMES', 'audio'), secret('BEIMING_MINIMAX_KEY', 'audio'), str('BEIMING_SFX_CONFIG', 'audio'), str('BEIMING_SFX_INDEX', 'audio'),
   list('BEIMING_SFX_ROOT', 'audio'), str('BEIMING_SFX_CACHE', 'audio'), str('BEIMING_SFX_OFFLINE', 'audio'),
   str('BEIMING_SH', 'bin'), str('BEIMING_VENDOR_ROOT', 'path'), str('BEIMING_MACHINES', 'path'),
   str('BEIMING_PRECOMMIT_ALLOW', 'job'), int('BEIMING_PRECOMMIT_GIT_TIMEOUT_MS', 'job'),
@@ -180,6 +180,7 @@ export const ENV_SCHEMA = Object.freeze([
   secret('B8_HOST_SECRET', 'job'), secret('BM_A13_HOST_TOKEN', 'job'),
   str('BEIMING_DSTACK_HOST', 'job'), str('BEIMING_DSTACK_FILM', 'job'), str('BEIMING_DSTACK_GPU', 'job'), str('BEIMING_JOB_INSTANCE', 'job'),
   str('BEIMING_SANDBOX_OCI_RUNTIME', 'job'), str('BEIMING_SANDBOX_OCI_IMAGE', 'job'), str('BEIMING_APP', 'job'),
+  bool('BEIMING_CHROMIUM_NO_SANDBOX', 'render'),
   bool('BEIMING_RASTER_GATE_STRICT', 'job'),
   // Agent 调用
   secret('ANTHROPIC_API_KEY', 'agent'), str('CLAUDE_CONFIG_DIR', 'agent'), str('BEIMING_SKIP_CLAUDE_DOCTOR', 'agent'),
