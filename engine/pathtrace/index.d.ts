@@ -60,6 +60,7 @@ export interface PathtraceFilmSpec {
   shots?: PathtraceShotSpec[];
   pathtrace?: {
     preset?: string;
+    /** 采样数（`spp` / `animaticSpp` / `shotSpp`）由出片命令逐帧下发，场景代码不用读；渲染时读了哪个，改哪个就要全片重渲。 */
     spp?: number;
     animaticSpp?: number;
     denoise?: string;

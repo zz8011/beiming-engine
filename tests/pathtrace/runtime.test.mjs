@@ -24,6 +24,7 @@ import {
 } from '../../engine/pathtrace/runtime.mjs';
 import {
   bundlePathtraceFilm,
+  dropUnreadSampling,
   command as bundleCommand,
 } from '../../engine/pathtrace/bundle.mjs';
 import {
@@ -102,16 +103,7 @@ function writeMockSdk(sdkDir) {
     ].join('\n') + '\n',
   );
 
-  fs.writeFileSync(
-    path.join(gameplayDir, 'index.ts'),
-    [
-      'export function defineGame<T>(g: T): T { return g; }',
-      'export function installNodeHost(g: unknown): unknown {',
-      '  (globalThis as Record<string, unknown>).__threert = g;',
-      '  return g;',
-      '}',
-    ].join('\n') + '\n',
-  );
+  fs.copyFileSync(new URL('../film/fixtures/mock-gameplay.mjs', import.meta.url), path.join(gameplayDir, 'index.ts'));
 }
 
 test('loadLock 读取并校验 runtime.lock.json 结构', async () => {
@@ -558,6 +550,9 @@ test('真机 GPU 1 帧冒烟（当本地缓存运行时与 GPU 可用时执行�
     ].join('\n'));
 
     const bundled = await bundlePathtraceFilm({ filmDir, sdkDir: rt.sdkDir, probeOut: path.join(dir, 'out') });
+    const code = await dropUnreadSampling(bundled.bundlePath, [0]);
+    assert.doesNotMatch(code.split('\n', 1)[0], /spp/i, '真场景库也要看得出场景没读过采样数');
+    fs.writeFileSync(bundled.bundlePath, code);
     const outPng = path.join(dir, 'frame_000000.png');
     const jobLine = JSON.stringify({
       id: 1,
@@ -1150,6 +1145,73 @@ test('esbuild 打包 ESM 场景时启动标记 __BEIMING_FILM_BOOT__ 在导入�
       assert.equal(sandbox.__BOOT_SEEN_AT_IMPORT__.film.pathtrace.seed, 7777, `${label}: 启动标记中的 seed 应已就绪`);
       assert.equal(sandbox.__BEIMING_PT_MOD__.seed, 7777, `${label}: definePathtraceFilm 顶层求值应读到 film.json 的 seed 而非默认值 2026`);
     }
+  });
+});
+
+test('交给渲染程序的场景包只带场景代码读过的采样数：没读过，改采样数后一个字节都不变（esbuild 与内置打包器都是）', async () => {
+  await withTempDir('bm-pt-sampling-', async dir => {
+    const esbuildMarker = path.join(dir, 'esbuild.invoked');
+    const sdks = [path.join(dir, 'sdk-esbuild'), path.join(dir, 'sdk-builtin')];
+    for (const sdkDir of sdks) writeMockSdk(sdkDir);
+    writeHoistingMockEsbuild(sdks[0], esbuildMarker);
+    const filmDir = path.join(dir, 'film');
+    fs.mkdirSync(filmDir);
+    const engineIndexRel = path.relative(filmDir, path.resolve(LOCK_PATH, '..', 'index.js')).split(path.sep).join('/');
+    const bundle = async (sdkDir, body, sampling, exported = 'def') => {
+      fs.writeFileSync(path.join(filmDir, 'scene.ts'), [
+        `import { definePathtraceFilm } from ${JSON.stringify(engineIndexRel)};`,
+        'const def = definePathtraceFilm(({ film }) => {',
+        `  let name = ''; ${body}`,
+        '  return { scene: {}, camera: {}, options: { name }, renderFrame() {} };',
+        '});',
+        `export default ${exported};`,
+      ].join('\n'));
+      const { bundlePath } = await bundlePathtraceFilm({
+        filmDir, sdkDir, probeOut: path.join(dir, 'out'),
+        film: {
+          schemaVersion: 2, id: 'sampling', route: 'd', backend: 'pathtrace', entry: 'scene.ts',
+          output: { width: 64, height: 36, fps: 24, frameCount: 4 }, shots: [{ id: 'S01', in: 0, out: 2 }, { id: 'S02', in: 2, out: 4 }],
+          marks: [], pathtrace: { preset: 'cinematic', seed: 7, ...sampling },
+        },
+      });
+      return dropUnreadSampling(bundlePath, [0, 1, 2, 3]);
+    };
+    const before = { spp: 24, animaticSpp: 4, shotSpp: { S02: 48 } }, after = { spp: 32, animaticSpp: 8, shotSpp: { S02: 40 } };
+    const cases = [
+      ['name = String(film.pathtrace.seed);', '不变'],
+      ['name = String(film.pathtrace.shotSpp.S02);', '变'],
+      ['name = String(Object.keys({ ...film.pathtrace }).length);', '变'],
+      ['name = JSON.stringify(film);', '变'],
+      ['name = String(Object.getOwnPropertyNames(film.pathtrace).length);', '变'],
+      ["name = 'spp' in film.pathtrace ? 'a' : 'b';", '变'],
+      ["name = String(film.pathtrace.hasOwnProperty('spp'));", '变'],
+      ['name = String(globalThis.__BEIMING_FILM_BOOT__.film.pathtrace.animaticSpp);', '变'],
+      // 渲染时才走到的地方：关文字的对照帧、Promise 回调、宿主来取数才执行的取值函数、换过的 frame 按时间才读
+      ['return { scene: {}, camera: {}, renderFrame(f, ctx) { if (ctx.hideTexts) name = film.pathtrace.spp; } };', '变'],
+      ['let at; return { scene: {}, camera: {}, renderFrame(f) { at = f; Promise.resolve().then(() => { if (at === 2) name = film.pathtrace.spp; }); } };', '变'],
+      ['let ready; Promise.resolve().then(() => { ready = true; }); return { scene: {}, camera: {}, renderFrame(f, ctx) { if (ready && f === 0 && !ctx.hideTexts) name = film.pathtrace.spp; } };', '变'],
+      ['return { scene: { get light() { return film.pathtrace.spp; } }, camera: {}, renderFrame() {} };', '变'],
+      ['let late; return { scene: { get light() { return late && film.pathtrace.spp; } }, camera: {}, renderFrame() { late = false; Promise.resolve().then(() => { late = true; }); } };', '变'],
+      ['', '变', '{ ...def, frame({ time }) { return time > 0.1 && globalThis.__BEIMING_FILM_BOOT__.film.pathtrace.spp; } }'],
+      // 场景只许建一次的，照样看得出没读过；用了物理的（碰撞回调要引擎真回话才执行）、跑不通的看不出来，当作读过
+      ["if (globalThis.built) throw new Error('建了两次'); globalThis.built = true;", '不变'],
+      ['', '变', "{ ...def, frame() { globalThis.__engine.physics('contacts', {}); } }"],
+      ['', '变', "{ ...def, frame() { throw new Error('这一帧跑不通'); } }"],
+    ];
+    for (const sdkDir of sdks) {
+      for (const [body, want, exported] of cases) {
+        const same = await bundle(sdkDir, body, before, exported) === await bundle(sdkDir, body, after, exported);
+        assert.equal(same ? '不变' : '变', want, `${path.basename(sdkDir)}：${exported ?? body}`);
+      }
+
+      // 读到的就是 film.json 里的数；看读没读的那一遍里场景代码就地改过 film，也不会带进来（带进来是 2 48）
+      const code = await bundle(sdkDir, 'film.marks.push(1); name = `${film.marks.length} ${film.pathtrace.shotSpp.S02}`;', before);
+      const sandbox = {};
+      sandbox.globalThis = sandbox;
+      vm.runInNewContext(code, sandbox);
+      assert.equal(sandbox.__BEIMING_PT_MOD__.setup({}).options.name, '1 48');
+    }
+    assert.ok(fs.existsSync(esbuildMarker), 'esbuild 那一轮必须真的走 esbuild 分支');
   });
 });
 

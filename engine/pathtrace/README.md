@@ -12,7 +12,7 @@
 | [camera.js](camera.js) / [camera.d.ts](camera.d.ts) | 导出确定性帧种子 `frameSeed(seed, frame)`、近裁面像素级视锥贴合 `placeInCameraFrustum(mesh, camera, dist, pxBox, screenW, screenH)`（自动钳制局部厚度 `z <= 0.0015` 米）与透视包围盒反算 `projectBoxToPixels(target, camera, screenW, screenH)`。 |
 | [hud.js](hud.js) / [hud.d.ts](hud.d.ts) | 导出 `createWaferHudMaterial(texMap, { boost })`、`createLiveAtlasHudMaterial(atlasTex, ...)` 与 `enforceWaferThickness(mesh)`。自动注入 `o.base = vec3<f32>(0.0); o.specular = 0.0;` WGSL 材质代码，彻底消除 PBR 介电菲涅尔高光对暗底 HUD 晶片的冲灰。 |
 | [title.mjs](title.mjs) | 片名真字，只在 Node 里跑：`renderTitle` 用给定的字体文件把一行片名画成灰度图，`checkTitleFont` 先查缺字，`packTitle` 写成启动数据。打包时送进场景，作品工厂函数从 `title` 参数拿到（`index.js` 解开）；质检用同一个 `renderTitle` 画参考形状，核对成片上真有这行字。 |
-| [bundle.mjs](bundle.mjs) | 导出 `bundlePathtraceFilm(...)` 与同名 CLI：通过 `esbuild` 插件（兼容 `index.js` 与 `index.ts` 导入；无 `esbuild` 环境自动回退至内置轻量类型擦除打包器）解析缓存 `sdk/` 内的 `@threert/scene` 与 `@threert/gameplay`，产出 `work/scene.bundle.js` 并运行 Node 探针写出 `events.json`、`timeline.json` 与 `work/texts.json`。 |
+| [bundle.mjs](bundle.mjs) | 导出 `bundlePathtraceFilm(...)` 与同名 CLI：通过 `esbuild` 插件（兼容 `index.js` 与 `index.ts` 导入；无 `esbuild` 环境自动回退至内置轻量类型擦除打包器）解析缓存 `sdk/` 内的 `@threert/scene` 与 `@threert/gameplay`，产出 `work/scene.bundle.js` 并运行 Node 探针写出 `events.json`、`timeline.json` 与 `work/texts.json`。另导出 `dropUnreadSampling(...)`：去掉渲染时场景代码没读过的采样数，得到交给渲染程序的 `work/scene.render.js`。 |
 
 ## 常用命令
 

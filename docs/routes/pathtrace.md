@@ -75,7 +75,9 @@ flowchart LR
 ### 3.4 帧级缓存与远程工作站协同
 
 - **热进程 JSONL 渲染**：`pathtrace` 步骤启动单个常驻 `threert-render serve --presets <presetsDir>` 进程，经标准输入逐行喂入帧作业 JSON，避免逐帧冷启动 Vulkan / Metal 设备与重编着色器。
-- **单帧内容寻址缓存**：帧缓存键由 `scene.bundle.js` 哈希、分辨率、帧号、帧 `spp`、`preset`、`denoise`、`seed` 共同决定，存放在 `out/cache/pt-frames/<sceneKey>/f_NNNNNN.png`。作品没改时再出片，或局部重渲（`beiming film render films/<名> --shot S02`），渲过的帧直接硬链接命中缓存；场景包里带着整份 `film.json`，所以改了任何一处（只改一个镜头的 `shotSpp` 也算），场景包哈希就变，全片重渲。
+- **单帧内容寻址缓存**：帧存放在 `out/cache/pt-frames/<sceneKey>/f_NNNNNN.png`，`sceneKey` 由渲染程序执行的场景包 `work/scene.render.js`（场景代码加 `film.json`）、`assets/`、运行时与预设的哈希，以及分辨率、帧率、`preset`、`denoise`、`seed` 共同决定；每帧的 `spp` 另记在同目录的 `spp.json`，对得上才复用。
+  - `work/scene.render.js` 是打包出来的 `work/scene.bundle.js` 去掉渲染时场景代码没读过的采样数（`spp`、`animaticSpp`、`shotSpp`），所以只改单个镜头的 `shotSpp` 时，其余镜头直接硬链接命中缓存；先用 `beiming film stills` 或 `beiming film render films/<名> --shot S02` 渲好的帧，出成片时照用。
+  - 场景代码或 `film.json` 的其他内容（包括署名、音量这类不影响画面的）改了，全片重渲。渲染时场景代码自己读了的采样数（整份复制 `film.pathtrace` 算全读了）改了，也全片重渲：渲染前照渲染的走法把要渲的帧跑一遍来看读没读（几万帧的长片要多花一两分钟），用了物理模拟的、跑不通的算全读了。只在一部分帧里读的，先单独渲好的帧，出成片时可能用不上。
 - **本机与远程 5090 分工**：日常在开发机独显上跑 `stills` 与 `animatic` 看画面和节奏；高采样全片或 4K 交付通过 [`tools/remote/cli.mjs`](../../tools/remote/README.md) 按提交哈希派发到远程工作站隔离工作树执行，校验哈希后拉回本地 `films/<名>/out/`。
 
 ## 4. 工程改动的自检清单
