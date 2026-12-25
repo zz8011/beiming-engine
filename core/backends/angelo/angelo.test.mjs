@@ -1,5 +1,6 @@
 // 北冥引擎 · angelo-job/0.1 确定性契约单测：mock CLI 子进程冒充 Angelo 2.4.0，零真实模型、零 Blender、零下载。
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
@@ -50,12 +51,13 @@ const arg = (flag) => process.argv[process.argv.indexOf(flag) + 1];
 const emit = (value) => process.stdout.write(JSON.stringify(value) + '\n');
 const note = (line) => appendFileSync(here + '/seen.jsonl', JSON.stringify(line) + '\n');
 if (process.argv.includes('--version')) {
-  note({ op: 'version', argv: process.argv.slice(2) });
+  note({ op: 'version', argv: process.argv.slice(2), env: { path: process.env.PATH ?? null, home: process.env.HOME ?? null, systemRoot: process.env.SystemRoot ?? null, marker: process.env.ANGELO_TEST_HOST_SENTINEL ?? null, only: process.env.ANGELO_TEST_EXPLICIT ?? null } });
   emit({ angeloVersion: b.angeloVersion ?? '2.4.0', blenderVersion: b.blenderVersion ?? '5.3.1' });
 } else {
   const out = arg('--out');
   note({ op: 'job', argv: process.argv.slice(2), spec: JSON.parse(readFileSync(arg('--file'), 'utf8')), cwd: process.cwd() });
   if (b.rawStdout) { process.stdout.write(b.rawStdout); }
+  else if (b.stdoutBytes) { process.stdout.write(Buffer.alloc(b.stdoutBytes, 0x61)); }
   else if (b.response) { emit(b.response); }
   else if (b.hang) {
     if (b.hang !== true) {
@@ -75,6 +77,7 @@ if (process.argv.includes('--version')) {
     else {
       mkdirSync(dirname(target), { recursive: true });
       if (b.noWrite) { /* 声称成功却什么都没写 */ }
+      else if (b.makeDir) { mkdirSync(target, { recursive: true }); }
       else writeFileSync(target, bytes);
     }
     emit({ format: 'angelo-job/0.1', ok: true, result: { asset: { file: b.file, sha256: b.sha256 ?? createHash('sha256').update(bytes).digest('hex'), bytes: b.declaredBytes ?? bytes.length }, meta: b.meta ?? META_TEXT } });
@@ -263,6 +266,9 @@ test('malformed stdout and schema-violating responses fail closed with a field p
     await rejectsCode(() => adapter().runJob(REQUEST), code, (err) => err.path === at, JSON.stringify(behavior));
     assert.deepEqual(await fs.readdir(root), ['.angelo-jobs']);
   }
+  const { behave, adapter } = await setup(t);
+  await behave({ stdoutBytes: 1024 * 1024 + 1 });
+  await rejectsCode(() => adapter().runJob(REQUEST, { probeFirst: false }), 'INVALID_ANGELO_OUTPUT', (err) => err.path === '/angelo' && /1 MiB/.test(err.message));
 });
 
 test('asset whitelist and integrity: traversal, symlink escape, size/digest drift, empty or corrupt GLB never hand off', async (t) => {
@@ -274,6 +280,7 @@ test('asset whitelist and integrity: traversal, symlink escape, size/digest drif
   for (const [behavior, code, check, label] of [
     [{ file: 'sub/model.glb', hex: GLB_HEX, linkDirTo: outside }, 'INVALID_ANGELO_ASSET', (err) => /符号链接/.test(err.message), '符号链接逃逸'],
     [{ file: 'missing.glb', noWrite: true, hex: GLB_HEX }, 'INVALID_ANGELO_ASSET', () => true, '声称成功却无文件'],
+    [{ file: 'dir.glb', makeDir: true, bytesHex: '', declaredBytes: 300 }, 'INVALID_ANGELO_OUTPUT', (err) => /不是普通文件/.test(err.message) && !/EISDIR/.test(err.message), '导出路径为同名目录'],
     [{ file: 'm.glb', hex: GLB_HEX, declaredBytes: 300 }, 'INVALID_ANGELO_ASSET', () => true, '大小与声明不符'],
     [{ file: 'm.glb', hex: GLB_HEX, sha256: '0'.repeat(64) }, 'VERIFY_ASSET_DIGEST_MISMATCH', (err) => err.httpStatus === 422, '摘要不符'],
     [{ file: 'm.glb', bytesHex: '' }, 'INVALID_ANGELO_CONTRACT', (err) => err.path === '/response/result/asset/bytes', '声明零字节'],
@@ -290,7 +297,33 @@ test('asset whitelist and integrity: traversal, symlink escape, size/digest drif
     const run = await adapter().runJob(REQUEST).then((value) => value, (error) => error);
     assert.ok(run instanceof CoreError && run.code === code && check(run), `${label}: ${run instanceof CoreError ? run.message : '错误放行'}`);
   }
-  assert.deepEqual((await seen()).map((c) => c.op), Array.from({ length: 24 }, (_, i) => (i % 2 ? 'job' : 'version')));
+  assert.deepEqual((await seen()).map((c) => c.op), Array.from({ length: 26 }, (_, i) => (i % 2 ? 'job' : 'version')));
+});
+
+test('env inheritance: omitting env inherits host process.env and PATH lookup; explicit env isolates', async (t) => {
+  const { behave, seen, adapter } = await setup(t);
+  await behave({ file: 'hero/model.glb', hex: GLB_HEX });
+  const prev = process.env.ANGELO_TEST_HOST_SENTINEL;
+  process.env.ANGELO_TEST_HOST_SENTINEL = 'host-visible';
+  t.after(() => { if (prev === undefined) delete process.env.ANGELO_TEST_HOST_SENTINEL; else process.env.ANGELO_TEST_HOST_SENTINEL = prev; });
+  let passedEnv = Symbol('unset');
+  const spySpawn = (cmd, argv, opts) => { passedEnv = opts.env; return spawn(cmd, argv, opts); };
+  await adapter({ command: path.basename(process.execPath), spawnFn: spySpawn }).probe();
+  assert.equal(passedEnv, undefined, '省略 env 时须向 spawn 透传 undefined');
+  await adapter({ env: { ANGELO_TEST_EXPLICIT: '1' }, spawnFn: spySpawn }).probe();
+  assert.deepEqual(passedEnv, { ANGELO_TEST_EXPLICIT: '1' });
+  await adapter({ env: {} }).probe();
+  const [inherited, isolated, empty] = await seen();
+  assert.equal(inherited.env.marker, 'host-visible');
+  assert.ok(inherited.env.path, '省略 env 时子进程 PATH 须非空');
+  assert.equal(inherited.env.path, process.env.PATH ?? null);
+  assert.equal(inherited.env.home, process.env.HOME ?? null);
+  assert.equal(inherited.env.systemRoot, process.env.SystemRoot ?? null);
+  // Windows/libuv 在 spawn 精简 env 时仍可能保留系统 PATH，故按自定义哨兵键校验隔离语义
+  assert.equal(isolated.env.marker, null);
+  assert.equal(isolated.env.only, '1');
+  assert.equal(empty.env.marker, null);
+  assert.equal(empty.env.only, null);
 });
 
 test('adapter options and handoff alias fail closed; missing binary is ENV_BACKEND_UNAVAILABLE', async (t) => {
@@ -298,6 +331,7 @@ test('adapter options and handoff alias fail closed; missing binary is ENV_BACKE
   assert.throws(() => createAngeloAdapter({ command: process.execPath, assetRoot: 'relative/root' }), (err) => err.code === 'INVALID_VALUE' && err.path === '/assetRoot');
   assert.throws(() => createAngeloAdapter({ command: ' ', assetRoot: root }), (err) => err.path === '/command');
   assert.throws(() => createAngeloAdapter({ command: process.execPath, assetRoot: root, args: '--file' }), (err) => err.path === '/adapter');
+  assert.throws(() => createAngeloAdapter({ command: process.execPath, assetRoot: root, env: 'bad' }), (err) => err.path === '/adapter');
   await rejectsCode(() => adapter({ command: path.join(root, 'no-such-angelo') }).runJob(REQUEST, { probeFirst: false }), 'ENV_BACKEND_UNAVAILABLE');
   await rejectsCode(() => adapter().runJob({ ...REQUEST, kind: 'rigged-mesh' }), 'INVALID_ANGELO_CONTRACT', (err) => err.path === '/request/kind');
   const run = { request: REQUEST, response: { result: { meta: META } }, asset: { file: 'f', sha256: SHA, bytes: 1, glb: {} } };
