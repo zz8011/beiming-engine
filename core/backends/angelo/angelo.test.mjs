@@ -33,6 +33,8 @@ function buildGlb(json = { asset: { version: '2.0' }, scene: 0, scenes: [{ nodes
   return Buffer.concat([head, body, Buffer.alloc(pad, 0x20)]);
 }
 const GLB_HEX = buildGlb().toString('hex');
+/** 一份其余部分都合法的 GLB，只由 corrupt 改坏指定的一处。 */
+const brokenGlb = (corrupt) => { const bytes = buildGlb(); corrupt(bytes); return bytes.toString('hex'); };
 
 // mock CLI：行为读同目录 behavior.json，每次调用把收到的参数追加到 seen.jsonl 供断言。
 const MOCK_SOURCE = String.raw`
@@ -81,7 +83,9 @@ if (process.argv.includes('--version')) {
 const rejectsCode = (run, code, check = () => true) => assert.rejects(run, (err) => err instanceof CoreError && err.code === code && check(err), `期望 ${code}`);
 
 async function setup(t, { noRoot = false } = {}) {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-angelo-'));
+  // tmpdir 可能是符号链接或 8.3 短路径（macOS 的 /var、Windows 的 RUNNER~1）：根一律取 realpath，
+  // 子进程报回的 cwd 与适配器交回的资产路径才是同一个写法
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-angelo-')));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const root = path.join(dir, 'assets');
   if (!noRoot) await fs.mkdir(root);
@@ -223,7 +227,7 @@ test('malformed stdout and schema-violating responses fail closed with a field p
 });
 
 test('asset whitelist and integrity: traversal, symlink escape, size/digest drift, empty or corrupt GLB never hand off', async (t) => {
-  const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-angelo-outside-'));
+  const outside = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-angelo-outside-')));
   t.after(() => fs.rm(outside, { recursive: true, force: true }));
   // 资产根外放一份完整合法的 GLB，再把资产根里的 sub 链到它所在的目录（junction：Windows 无管理员权限也能建）：只有 realpath 核对拦得住
   await fs.writeFile(path.join(outside, 'model.glb'), buildGlb());
@@ -237,6 +241,9 @@ test('asset whitelist and integrity: traversal, symlink escape, size/digest drif
     [{ file: 'm.glb', bytesHex: '', declaredBytes: 300 }, 'INVALID_ANGELO_ASSET', () => true, '磁盘上是空文件'],
     [{ file: 'm.glb', bytesHex: Buffer.from('not-a-glb-at-all--pad!').toString('hex') }, 'INVALID_ANGELO_ASSET', (err) => err.path === '/asset/glb', '非 GLB'],
     [{ file: 'm.glb', bytesHex: buildGlb().subarray(0, 40).toString('hex') }, 'INVALID_ANGELO_ASSET', (err) => err.path === '/asset/glb', '截断'],
+    // 其余各处全部合法，只错一处：分别只有魔数校验、文件头声明长度校验能拦住
+    [{ file: 'm.glb', bytesHex: brokenGlb((bytes) => bytes.write('glTX', 0, 'ascii')) }, 'INVALID_ANGELO_ASSET', (err) => err.received === '魔数不是 glTF', '魔数错'],
+    [{ file: 'm.glb', bytesHex: brokenGlb((bytes) => bytes.writeUInt32LE(bytes.length + 4, 8)) }, 'INVALID_ANGELO_ASSET', (err) => err.received === '声明长度与文件不符', '声明长度不符'],
     [{ file: 'm.glb', bytesHex: buildGlb({ asset: { version: '2.0' }, meshes: [], nodes: [{}] }).toString('hex') }, 'INVALID_ANGELO_ASSET', (err) => err.path === '/asset/glb', '无网格'],
     [{ file: 'm.glb', bytesHex: buildGlb({ asset: { version: '2.0' }, meshes: [{}], nodes: [] }).toString('hex') }, 'INVALID_ANGELO_ASSET', (err) => err.path === '/asset/glb', '无节点'],
   ]) {
@@ -244,7 +251,7 @@ test('asset whitelist and integrity: traversal, symlink escape, size/digest drif
     const run = await adapter().runJob(REQUEST).then((value) => value, (error) => error);
     assert.ok(run instanceof CoreError && run.code === code && check(run), `${label}: ${run instanceof CoreError ? run.message : '错误放行'}`);
   }
-  assert.deepEqual((await seen()).map((c) => c.op), Array.from({ length: 20 }, (_, i) => (i % 2 ? 'job' : 'version')));
+  assert.deepEqual((await seen()).map((c) => c.op), Array.from({ length: 24 }, (_, i) => (i % 2 ? 'job' : 'version')));
 });
 
 test('adapter options and handoff alias fail closed; missing binary is ENV_BACKEND_UNAVAILABLE', async (t) => {
