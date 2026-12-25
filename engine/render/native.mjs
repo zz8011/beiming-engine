@@ -189,19 +189,21 @@ async function gpuGuard(a) {
   return { comfy, nvidia };
 }
 
-function gpuNames() {
+export function gpuNames({ platform = process.platform, run = runQuick } = {}) {
   try {
-    if (process.platform === 'darwin') {
-      const p = runQuick('system_profiler', ['SPDisplaysDataType', '-json'], { timeoutMs: 10000, label: 'system_profiler' });
+    if (platform === 'darwin') {
+      const p = run('system_profiler', ['SPDisplaysDataType', '-json'], { timeoutMs: 10000, label: 'system_profiler' });
       return (JSON.parse(p.stdout).SPDisplaysDataType || []).map(g => g.sppci_model || g._name).filter(Boolean);
     }
-    const n = runQuick('nvidia-smi', ['--query-gpu=name,driver_version', '--format=csv,noheader'], { timeoutMs: 5000 });
-    if (n.status === 0) return n.stdout.trim().split(/\r?\n/).filter(Boolean);
-    if (process.platform === 'win32') {
-      const w = runQuick('powershell', ['-NoProfile', '-Command', 'Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }'], { timeoutMs: 10000 });
+    // 没装英伟达驱动时 runQuick 会抛“找不到程序”：接住，继续问系统，否则 AMD、Intel 显卡都记不下来
+    let n = null;
+    try { n = run('nvidia-smi', ['--query-gpu=name,driver_version', '--format=csv,noheader'], { timeoutMs: 5000 }); } catch { /* 见上 */ }
+    if (n?.status === 0) return n.stdout.trim().split(/\r?\n/).filter(Boolean);
+    if (platform === 'win32') {   // 只要插在主板上的显卡：远程控制软件装的虚拟显示器不算
+      const w = run('powershell', ['-NoProfile', '-Command', "Get-CimInstance Win32_VideoController | Where-Object { $_.PNPDeviceID -like 'PCI*' } | ForEach-Object { $_.Name }"], { timeoutMs: 10000 });
       return w.stdout.trim().split(/\r?\n/).filter(Boolean);
     }
-    const l = runQuick('lspci', [], { timeoutMs: 5000 });
+    const l = run('lspci', [], { timeoutMs: 5000 });
     return l.stdout.split('\n').filter(x => /VGA|3D controller/.test(x)).map(x => x.split(': ').slice(1).join(': '));
   } catch { return []; }
 }
