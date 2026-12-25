@@ -152,7 +152,7 @@ films/<名字>/
 - **颗粒只加一次**：页面内 `grain` 与封装阶段的颗粒二选一。
 - **GPU 后端**：macOS 默认 Metal；Windows / Linux 的 RTX 机器设 `BEIMING_ANGLE=vulkan`，否则可能落到核显或软件渲染（统一出片默认拒绝软件渲染，退出码 3）。
 - **新作品不改 `films/beiming-10s/src/`、`engine/` 已有模块**：《北冥》原片与参考帧是基准；共享能力缺了，在 `engine/` 对应层加新模块并写中文头注释，改已有模块要先出基线再逐像素比对。
-- **画风认可靠钥匙帧签认，不靠风格锁**：九分钟版锁了画风、沿用了原版文件，做完 540 秒仍被否（`cases/entries/local-beiming-film-9min.md`）。look 闸之前不许把片子做长。
+- **画风认可靠钥匙帧签认，不靠风格锁**：九分钟版锁了画风、沿用了原版文件，做完 540 秒仍被否（`cases/entries/local-beiming-film-9min.md`）。look 闸之前不许把片子做长（程序默认自动交付、不拦，加 `--delivery-mode review` 才拦）。
 
 ## 参考作品
 

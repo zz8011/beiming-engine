@@ -43,7 +43,7 @@ export const command = defineCommand({
     check: { type: 'boolean', describe: '只核对缓存、不联网：缺文件退出 3，哈希不对退出 4' },
     timeout: { type: 'number', arg: '<秒>', min: 1, describe: '每个文件的下载超时，默认 600 秒' },
   },
-  examples: ['node tools/fonts/fetch.mjs', 'node tools/fonts/fetch.mjs --only ma-shan-zheng,noto-sans-sc', 'node tools/fonts/fetch.mjs --check --json'],
+  examples: ['node tools/fonts/fetch.mjs', 'node tools/fonts/fetch.mjs --only ma-shan-zheng,noto-sans-sc', 'node tools/fonts/fetch.mjs --only noto-sans-sc', 'node tools/fonts/fetch.mjs --check --json'],
   exitCodes: { 0: '全部就绪', 2: '用法错误', 3: '缺文件或下载不了（网络、代理）', 4: '清单不合格，或下载到的内容与锁定的 sha256 不符', 130: '被 Ctrl+C 中断，已删掉半截文件' },
   async run(ctx) {
     const { opts } = ctx;
@@ -56,8 +56,8 @@ export const command = defineCommand({
       for (const s of before) ctx.log.info(`${s.state === 'ok' ? '✓' : s.state === 'missing' ? '缺' : '✗'} ${s.id}  ${s.path}`);
       const mism = before.filter(s => s.state === 'mismatch'), miss = before.filter(s => s.state === 'missing');
       const data = { cache: label, fonts: before.map(({ id, file, state }) => ({ id, file, state })) };
-      if (mism.length) throw new CliError('contract.font-sha256', `缓存里的字体与锁定的 sha256 不符：${mism.map(s => s.file).join('、')}`, { hint: `删掉缓存目录 ${label} 里的这些文件后重跑 node tools/fonts/fetch.mjs`, data });
-      if (miss.length) throw new CliError('env.fonts-missing', `缓存里缺字体：${miss.map(s => s.file).join('、')}`, { hint: `运行 node tools/fonts/fetch.mjs${ids ? ` --only ${ids.join(',')}` : ''}（要联网，一次即可）`, data });
+      if (mism.length) throw new CliError('contract.font-sha256', `缓存里的字体与锁定的 sha256 不符：${mism.map(s => s.file).join('、')}`, { hint: `删掉缓存目录 ${label} 里的这些文件后重跑 beiming fonts fetch`, data });
+      if (miss.length) throw new CliError('env.fonts-missing', `缓存里缺字体：${miss.map(s => s.file).join('、')}`, { hint: `运行 beiming fonts fetch${ids ? ` --only ${ids.join(',')}` : ''}（要联网，每个做片文件夹一次）`, data });
       before.forEach(fontOut);
       return { data, outputs };
     }

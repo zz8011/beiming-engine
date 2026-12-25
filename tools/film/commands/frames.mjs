@@ -64,7 +64,7 @@ export const STILLS_DOC = {
   summary: '风格关键帧（D08 第一道闸 look）：按交付画幅渲几张静帧并拼成联系表',
   usage: ['beiming film stills <作品目录> [--frames 0,48,96 | --times 1.5,2.9] [选项]'],
   description: [
-    '不给帧号时，每个镜头取中间一帧；只有一个镜头时取片长 1/6、1/2、5/6 处。已渲过且输入没变的帧直接复用。',
+    '不给帧号时，每个镜头取中间一帧；film.json 没写镜头表时取片长 1/6、1/2、5/6 处。已渲过且输入没变的帧直接复用。',
     '产物：<作品>/out/<run-id>/stills/f000048.jpg … frames.json contact.jpg run.json；更新 out/latest-stills。',
     '给用户看完，按用户原话记录：beiming film review approve look <作品目录> --quote "…" --source "…" --reviewer "…"',
   ],
@@ -135,7 +135,7 @@ export async function runFrames(kind, opts, positionals) {
   if (opts.deliveryMode && !['automatic', 'review'].includes(opts.deliveryMode)) throw usage('--delivery-mode 只能是 automatic 或 review');
   if (kind === 'stills' && opts.frames && opts.times) throw usage('--frames 与 --times 只能给一个');
   if (kind === 'render' && opts.frames && opts.shot) throw usage('--frames 与 --shot 只能给一个');
-  // 终渲质量的帧段也要过闸（D08）：先判闸门，拒绝时不建运行目录、一帧不渲
+  // 终渲质量的帧段和 build --final 同一套闸门（D08，--delivery-mode review 才拦）：先判，拒绝时不建运行目录、一帧不渲
   let gateBasis = null;
   if (opts.final) {
     if (opts.size) throw usage('--final 只按交付档位出帧，不能再用 --size 改画幅', '要别的画幅就换档位：--profile <档位>');

@@ -2,6 +2,7 @@
 
 > **解决什么**：一部作品什么时候可以终渲、什么时候可以说「已交付」。答案不靠 agent 自己判断，由三样东西现算：作品描述 `films/<名>/film.json`、审片记录 `films/<名>/review/`、最近一次运行 `films/<名>/out/latest` 指向的 `run.json` 与 `qa/report.json`。
 > **依据**：决策 D08（[docs/DECISIONS.md#D08](../DECISIONS.md#D08)）；导演方法的四个关口见 `routes/directing/DIRECTING.md` §1。
+> **什么时候拦**：终渲默认自动交付，不等 look 与 animatic；要逐步请用户审片时加 `--delivery-mode review`，下面写的「阻断终渲」才生效。
 > **实现**：`engine/production/review.js`（记录）、`engine/production/state.js`（状态机与闸门），命令入口 `node engine/production/film.js`。出片编排 `tools/film`（P06）调用同一套库。
 
 同目录还有：[SOP.md](SOP.md)（从需求到交付的生产链总表）、[SCORING-GUIDE.md](SCORING-GUIDE.md)（分数与问题怎么写进记录、送审线、代理审片规程）、[review.template.md](review.template.md)（送审单）、[issue.schema.json](issue.schema.json)（问题条目格式）。评分标尺只有一份：[docs/quality/RUBRIC.md](../quality/RUBRIC.md)（六维锚点、一票否决、机器证据对照）。
@@ -23,7 +24,8 @@
 flowchart LR
   draft -- "⛔2 look 认可或豁免" --> LA[look-approved]
   LA -- "⛔3 animatic 认可或豁免" --> AA[animatic-approved]
-  AA -- "终渲：run.json kind=final、status=rendered" --> R[rendered]
+  AA -- "终渲：最近一次运行是 kind=final，记录合格" --> R[rendered]
+  draft -- "默认自动交付：直接终渲" --> R
   R -- "机器 QA：qa/report.json ok=true，查的是这次成片" --> Q[qa-passed]
   Q -- "⛔4 用户认可这次成片（sha256 对得上）" --> A[accepted]
 ```
@@ -34,12 +36,12 @@ flowchart LR
 | `draft` | 制作中：风格帧还没有用户认可 | 默认 |
 | `look-approved` | 风格已认可，待动态预演认可 | look 有效的 approve 或 waive |
 | `animatic-approved` | 动态预演已认可，可以终渲 | 再加 animatic 有效的 approve 或 waive |
-| `rendered` | 已终渲，待机器 QA | 再加最近一次运行是终渲（`kind: final`，`status` 为 rendered / passed / accepted，记录合格、有成片 sha256） |
+| `rendered` | 已终渲，待机器 QA | 最近一次运行是终渲（`kind: final`，`status` 为 rendered / passed / accepted，记录合格、有成片 sha256）；默认自动交付不用先到前两步，加 `--delivery-mode review` 判闸门时要先到 `animatic-approved` |
 | `qa-passed` | 技术检查通过，待用户审看成片 | 再加 QA 报告合格、`ok: true`、`input.sha256` 是这次的成片 |
 | `accepted` | **已交付 · 用户已认可** | 再加 final 的 approve，且用户看过的文件里有这次成片的 sha256 |
 
 规则：
-- 状态只现算，不存档；只有连续满足的阶段才算数。出片时 look / animatic 还没认可的终渲（`render-bypassed-gate`）、QA 查的不是这次成片的（`qa-input-stale`）、用户认可的不是这一版成片的（final `stale`），都不往上走。
+- 状态只现算，不存档；只有连续满足的阶段才算数：QA 查的不是这次成片的（`qa-input-stale`）、用户认可的不是这一版成片的（final `stale`），都不往上走。look / animatic 默认不看，`beiming film build --final` 出完、机器 QA 过了就直接到 `qa-passed`；加 `--delivery-mode review` 判闸门时，这两道没认可就出的终渲（`render-bypassed-gate`）也不往上走。
 - 「已交付」「用户已认可」「已验收」这类说法只能由 `accepted` 生成。写说明、汇报、README 之前用 `findUnbackedClaims(text, state)`（`engine/production/state.js`）查一遍；没到 accepted 时写「技术检查通过，未经用户审看」。
 - 运行记录 `run.json` 里的 `creativeAcceptance` 不决定状态：状态只认 `review/` 的记录。run.json 写了 accepted，也必须带人工认可（见 §5）。
 
@@ -68,7 +70,7 @@ node engine/production/film.js review films/<名> --gate final --decision commen
 
 # 看状态、过闸门
 node engine/production/film.js status films/<名> [--json]
-node engine/production/film.js gate films/<名> final     # 能否终渲：exit 0 放行，exit 4 拒绝并说明缺什么（含上一版终渲还没有结论，见第 7 节；--profile 指定要出的档位）
+node engine/production/film.js gate films/<名> final     # 能否终渲：exit 0 放行，exit 4 拒绝并说明缺什么（上一版终渲还没有结论，见第 7 节；加 --delivery-mode review 时还查 look 与 animatic；--profile 指定要出的档位）
 node engine/production/film.js gate films/<名> deliver   # 能否写「已交付」：只有 accepted 放行
 ```
 
@@ -94,7 +96,7 @@ node engine/production/film.js gate films/<名> deliver   # 能否写「已交�
 
 ## 6. 历史作品
 
-完成于闸门建立之前的作品没有 look / animatic / final 记录，状态只能是 `draft`，不能写「已交付」。例：`films/beiming-10s`（《北冥》10 秒样片的镜像）——认可版本另见决策 D05。要补记录，只能拿用户对该作品本身的原话。
+完成于闸门建立之前的作品没有 look / animatic / final 记录，到不了 `accepted`，不能写「已交付」。例：`films/beiming-10s`（《北冥》10 秒样片的镜像）——认可版本另见决策 D05。要补记录，只能拿用户对该作品本身的原话。
 
 ## 7. 终渲摘要、重出终渲与片型表
 

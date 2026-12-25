@@ -117,13 +117,13 @@ mkdir my-films                               # 放片子的文件夹，放在哪
 cd my-films
 beiming setup                                # 只需一次：放进引擎文件，装好无头浏览器和 Python 环境
 beiming new a my-film --title 晨渡           # 从路线模版生成 films/my-film/；b、c、d 同理
-beiming fonts fetch --only ma-shan-zheng,noto-sans-sc   # 仅 A 路线首次需要：取回模版用的两款字体（约 24 MB，不进 git）
+beiming fonts fetch --only ma-shan-zheng,noto-sans-sc   # 仅 A 路线需要，每个做片文件夹一次：取回模版用的两款字体（约 24 MB，不进 git）
 beiming fonts subset films/my-film           # 仅 A 路线需要：按片中文字生成子集
 beiming film build films/my-film             # 出工作版，产物在 films/my-film/out/<run-id>/
 beiming film build films/my-film --final     # 终渲并跑自动质检
 ```
 
-`films/` 里的作品归你。装了新版引擎后，第一次在这个文件夹里敲 `beiming` 会自动换上新的引擎文件，不碰 `films/`；重装、卸载也不碰。检出了仓库的，直接在仓库里从 `beiming new` 开始。B 路线用的渲染程序装包时已经拉好；在引擎仓库里也可以用 `beiming b build-runtime` 自己编译（要 Rust、Bun 和显卡驱动）。D 路线的渲染程序不随引擎提供，手上有的用 `BEIMING_PT_BIN` 指过去。选哪条路线看 [routes/README.md](https://github.com/zz8011/beiming-engine/blob/main/routes/README.md)，全部子命令看 `beiming --help` 和 [docs/CLI.md](https://github.com/zz8011/beiming-engine/blob/main/docs/CLI.md)。
+`films/` 里的作品归你。装了新版引擎后，第一次在这个文件夹里敲 `beiming` 会自动换上新的引擎文件，不碰 `films/`；重装、卸载也不碰。检出了仓库的，直接在仓库里从 `beiming new` 开始。B 路线用的渲染程序装包时已经拉好；在引擎仓库里也可以用 `beiming b build-runtime` 自己编译（要 Rust、Bun 和显卡驱动）。D 路线的渲染程序不随引擎提供，手上有的用 `BEIMING_PT_BIN` 指过去；每个做片文件夹第一次出 D 的片子前，先取片名用的字体：`beiming fonts fetch --only noto-sans-sc`（约 18 MB）。选哪条路线看 [routes/README.md](https://github.com/zz8011/beiming-engine/blob/main/routes/README.md)，全部子命令看 `beiming --help` 和 [docs/CLI.md](https://github.com/zz8011/beiming-engine/blob/main/docs/CLI.md)。
 
 ### 3. 三维建模与贴图
 

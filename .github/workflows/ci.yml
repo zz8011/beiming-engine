@@ -996,7 +996,7 @@ jobs:
           echo "$dir/bin" >> "$GITHUB_PATH"
           ver="$("$dir/bin/ffmpeg" -hide_banner -version)"
           printf '%s\n' "${ver%%$'\n'*}"
-      # A 路线的字体子集要锁定的 OFL 原始字体（约 24 MB，进 .cache/fonts，不进 git）；fetch.mjs 逐字节核对 sha256
+      # A 路线的字体子集、D 路线的片名要锁定的 OFL 原始字体（约 24 MB，进 .cache/fonts，不进 git）；fetch.mjs 逐字节核对 sha256
       - name: 缓存字体
         if: matrix.setup_browser && runner.environment != 'self-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

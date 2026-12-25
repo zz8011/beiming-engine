@@ -4,7 +4,8 @@
 //   safe-area  方框在图文安全区内（档位 safeArea.title，16:9 为 EBU R95 每边 5%）
 //   duration   不透明度 ≥ opaqueAlpha 的连续停留 ≥ max(minHoldSec, 字数×perUnitSec)（硬门）；导演规范的 字数÷4.5＋1.5 秒为软项
 //   contrast   选每条文字最不透明的一帧，开、关文字各截一张无损图：差别大的像素是字，其余是背景；相对亮度对比 < 3:1 硬失败，< 4.5:1 软项
-//   glyphs     每个字按 CSS 字体匹配规则逐家族查 cmap：落到系统字体（含 sans-serif 等通用族）即失败；字体没加载完也算失败
+//   glyphs     每个字按 CSS 字体匹配规则逐家族查 cmap：落到系统字体（含 sans-serif 等通用族）即失败；字体没加载完也算失败。
+//              D 路线没有网页字体：拿开、关文字的两张图和同一款字体画的参考形状逐字比对，画面上没有报的那行字即失败
 //   cjk-break  每条文字（\n 分出的每一行）行首不是收尾标点、行尾不是开头标点（规则表来自 engine/overlay/cjk.js；软项）
 // 页面没有 TEXTS 时，用探针记下的画字调用与 DOM 文字代替（「推导模式」，停留时长只给软项）。
 //
@@ -21,6 +22,9 @@ import { fpsOf, REPO_ROOT } from '../lib/profiles.mjs';
 import { normalizeItem, loadFaceBytes, measureContrast, sampleTextItems } from '../../../engine/render/lib/text-samples.mjs';
 export { loadFaceBytes, measureContrast, sampleTextItems };
 import { lintLine } from '../../../engine/overlay/cjk.js';
+import { OLD_PLATE, renderTitle, titleText } from '../../../engine/pathtrace/title.mjs';
+import { cachedFont, loadLock } from '../../fonts/lock.mjs';
+import { compareGlyphs, drawnInk } from '../lib/drawn-text.mjs';
 
 const GENERIC = new Set(['serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui', 'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'emoji', 'math', 'fangsong']);
 const CJK = /[⺀-⿟぀-ヿ㄀-ㄯ㆐-ㇿ㐀-䶿一-鿿가-힯豈-﫿\u{20000}-\u{3134F}]/u;
@@ -353,11 +357,49 @@ export async function runTexts({ pageDir, profile, film = null, step = 1, readyT
   }
 }
 
+/** 参考形状用哪款字体：film.json 的 fonts 写了报的这个字族，就按它的编号在字体锁定清单里找；没写就按字族名找（这时字重只能猜）。清单里没有就不带 file。 */
+function referenceFont(spec, fonts, lock) {
+  const { families, weight } = parseFontSpec(spec);
+  const named = f => famKey(f.family) === famKey(families[0]);
+  const own = fonts.find(named), src = lock.fonts.find(own ? f => f.id === own.source : named);
+  return src ? { declared: Boolean(own), file: cachedFont(src, { lock }), weight: own?.weight ?? (src.variable ? weight : src.weight) } : { source: own?.source };
+}
+
+const DRAW_IT = '把这行字真的画出来（照 routes/d-pathtrace/README.md「给旧作品补片名」），别压在同样亮的东西上，ctx.hideTexts 为 true 时只藏字、留着底牌；只有字带透视、竖排或拉开了字距、机器比不了的，textsAt 里才不报 font，质检会改记一条注意，要有人看过那一帧';
+
+/** D 路线的一条文字在第 f 帧是不是真的画出来了 → { row, finding? } */
+async function checkDrawnText(tr, f, pair, fonts, lock) {
+  const { box, font } = tr.frames.get(f), text = titleText(tr.text), at = `「${tr.text}」第 ${f} 帧`;
+  const look = (why, hint) => ({ row: { font }, finding: { status: 'warn', message: `${at}${why}，没法自动核对：请人看这一帧是不是这行字`, hint } });
+  const bad = (row, message, hint) => ({ row: { font, ...row }, finding: { message: `${at}${message}`, hint } });
+  if (!pair) return look('没有开、关文字的对照图', '重新出一次正式版就会有');
+  const drawn = drawnInk(...pair, box), drawIt = fonts.length ? DRAW_IT : `${OLD_PLATE}。自己写的场景，${DRAW_IT}`;
+  if (!drawn) return bad({ score: 0 }, '画面上没有这行字，或者场景没按 ctx.hideTexts 藏字：开、关文字的两张图几乎一样', drawIt);
+  if (/\n/.test(tr.text)) return look('是分行的字', '每一行单独报一条');
+  if (!font) return look('没报字体', 'textsAt 里给这条字写上 font（film.json 的 fonts 里那个 family）');
+  let ref, shape;
+  try {
+    ref = referenceFont(font, fonts, lock);
+    if (!ref.file) return look(`用的字体「${font}」${ref.source ? `（film.json 里写的 source 是「${ref.source}」）` : ''}不在锁定的字体清单里`, '用的是 fonts/fonts.lock.json 里的开源字体时，把它的 family、source、weight 写进 film.json 的 fonts');
+    shape = await renderTitle({ text, ...ref, em: 128 });
+  } catch (e) {
+    return bad({}, `没法核对：${e.message}`, [e.hint, !fonts.length && OLD_PLATE].filter(Boolean).join('。'));
+  }
+  const { verdict, score, wrong } = compareGlyphs(drawn, shape), which = wrong.map(ch => `「${ch}」`).join('');
+  if (verdict === 'other') return bad({ score }, `画的不是这行字（和「${font}」的字形相似度 ${score}，画对了在 0.9 以上）`, drawIt);
+  if (verdict === 'wrong' && ref.declared) {
+    return bad({ score, wrong }, `有字对不上：${which}`, '核对画面上写的和 textsAt 报的是不是同一行字；字没写错，就看 film.json 的 fonts 里的字重和画面用的是不是一样、字是不是压在了同样亮的东西上');
+  }
+  if (verdict === 'same') return { row: { font, score } };
+  return { row: { font, score }, finding: { status: 'warn', message: `${at}像这行字，但${which || '字形'}没完全对上（相似度 ${score}）：请人看一眼`,
+    hint: ref.declared ? '字没写错就不用管：字小、笔画密，或横竖比例变了的字会这样' : 'film.json 的 fonts 里写上画面实际用的字体（family、source、weight），就能准确核对' } };
+}
+
 /**
  * page-render 表复用页面探针的逐帧采样。D 路线的场景表来自 scene.textsAt(frame)，
- * 只含三维文字，对比度读取 work/contrast/{on,off}_NNNNNN.png。
+ * 只含三维文字；字形比对和对比度读取 work/contrast/{on,off}_NNNNNN.png。
  */
-export async function runTextsFromJson({ textsFile, doc = readPageRecord(textsFile), contrastDir = null, profile, film = null, step = 1, contrast = true, size = null, root = REPO_ROOT, verifyVideo = null }) {
+export async function runTextsFromJson({ textsFile, doc = readPageRecord(textsFile), contrastDir = null, profile, film = null, step = 1, contrast = true, size = null, root = REPO_ROOT, verifyVideo = null, lock = loadLock() }) {
   const T = profile.texts;
   if (doc?.source != null || doc?.videoStreamSha256 != null || ['a', 'c'].includes(film?.route) ||
       (verifyVideo && film?.route !== 'd')) {
@@ -472,7 +514,7 @@ export async function runTextsFromJson({ textsFile, doc = readPageRecord(textsFi
       if (sec + 1e-9 < need) {
         finding(du, { key: `short@${tr.id}@${range[0]}`, target: tr.id, frames: range,
           message: `「${tr.text}」完全显现只有 ${sec.toFixed(2)} 秒（${Math.round(sec * fps)} 帧），下限 ${need.toFixed(2)} 秒${atEnd ? '；它停在片尾，实际停留还取决于播放器是否停在最后一帧' : ''}`,
-          hint: '拉长停留或减字；刻意的快闪要由用户批准后写进豁免（docs/quality/QA-GATE.md「豁免」）' });
+          hint: '减字，或把这个镜头放长（命令见 routes/d-pathtrace/README.md「长片名读不完」）；刻意的快闪要由用户批准后写进豁免（docs/quality/QA-GATE.md「豁免」）' });
       } else if (sec + 1e-9 < target) {
         finding(du, { key: `brief@${tr.id}@${range[0]}`, target: tr.id, frames: range, status: 'warn', message: `「${tr.text}」停留 ${sec.toFixed(2)} 秒，低于导演规范建议的 ${target.toFixed(2)} 秒（字数÷4.5＋1.5）` });
       }
@@ -492,10 +534,35 @@ export async function runTextsFromJson({ textsFile, doc = readPageRecord(textsFi
   cb.value = `${tracks.size} 条文字，${cb.findings.length} 处违规`;
   settle(cb);
 
+  const pickFrame = tr => {
+    const list = [...tr.frames.entries()].filter(([, d]) => (d.alpha ?? 1) > 0.02);
+    if (!list.length) return null;
+    const top = Math.max(...list.map(([, d]) => d.alpha ?? 1));
+    const best = list.filter(([, d]) => (d.alpha ?? 1) >= top - 1e-6).map(([f]) => f).sort((a, b) => a - b);
+    return best[Math.floor(best.length / 2)];
+  };
+  /** 同一帧开、关文字的两张图；没渲过就是 null。 */
+  const readPair = f => {
+    const files = ['on', 'off'].map(k => path.join(contrastDir || '', `${k}_${String(f).padStart(6, '0')}.png`));
+    return contrastDir && files.every(p => fs.existsSync(p)) ? files.map(p => decodePng(fs.readFileSync(p))) : null;
+  };
   const gl = C['texts.glyphs'];
-  gl.expected = '每个字都由确定性几何体或预烘焙贴图提供，不依赖运行机器系统字体';
-  gl.value = tracks.size ? `三维场景文字 ${tracks.size} 条（几何体或预烘焙贴图，不经过浏览器 CSS 字体回退）` : '没有文字';
-  gl.evidence = { mode: 'texts-json', tracks: tracks.size };
+  gl.expected = '画面上真的画出了报的字，其中有片名';
+  const glyphRows = [];
+  for (const tr of tracks.values()) {
+    const f = pickFrame(tr);
+    if (f === null || !titleText(tr.text)) continue;
+    const r = await checkDrawnText(tr, f, readPair(f), film?.fonts || [], lock);
+    glyphRows.push({ id: tr.id, text: tr.text, frame: f, ...r.row });
+    if (r.finding) finding(gl, { key: `drawn@${tr.id}`, target: tr.id, frames: [f, f + 1], ...r.finding });
+  }
+  const plain = s => titleText(s).replace(/\s/gu, '');
+  if (film?.title && ![...tracks.values()].some(tr => plain(tr.text).includes(plain(film.title)))) {
+    finding(gl, { key: 'title-missing', status: 'warn', message: `作品报的画面文字里没有片名「${film.title}」`,
+      hint: '片名要上画面，就在 scene.ts 里画出来并由 textsAt 报上，做法见 routes/d-pathtrace/README.md「给旧作品补片名」；本来就不放片名，可以不管' });
+  }
+  gl.value = glyphRows.map(r => `${r.text.slice(0, 12)} ${r.score === undefined ? '没比对' : `相似度 ${r.score}`}`).join('；') || '没有文字';
+  gl.evidence = { rows: glyphRows, method: '同一帧开、关文字各一张图，相减得到笔画，和同一款字体画的参考形状对齐外框后逐字比；相似度是各字的中位数，1 为完全一样' };
   settle(gl);
 
   const ct = C['texts.contrast'];
@@ -503,30 +570,15 @@ export async function runTextsFromJson({ textsFile, doc = readPageRecord(textsFi
   if (!contrast) notRun(ct, '用了 --no-contrast');
   else if (!tracks.size) { ct.value = '没有文字'; settle(ct); }
   else {
-    const pad6 = n => String(n).padStart(6, '0');
-    const pickFrame = tr => {
-      const list = [...tr.frames.entries()].filter(([, d]) => (d.alpha ?? 1) > 0.02);
-      if (!list.length) return null;
-      const top = Math.max(...list.map(([, d]) => d.alpha ?? 1));
-      const best = list.filter(([, d]) => (d.alpha ?? 1) >= top - 1e-6).map(([f]) => f).sort((a, b) => a - b);
-      return best[Math.floor(best.length / 2)];
-    };
     const rows = [];
     for (const tr of tracks.values()) {
       const f = pickFrame(tr);
       if (f === null) continue;
-      const d = tr.frames.get(f);
-      const onFile = contrastDir ? path.join(contrastDir, `on_${pad6(f)}.png`) : null;
-      const offFile = contrastDir ? path.join(contrastDir, `off_${pad6(f)}.png`) : null;
-      let m = null;
-      if (onFile && offFile && fs.existsSync(onFile) && fs.existsSync(offFile)) {
-        const A = decodePng(fs.readFileSync(onFile));
-        const B = decodePng(fs.readFileSync(offFile));
-        m = measureContrast(A, B, d.box);
-      }
+      const d = tr.frames.get(f), pair = readPair(f);
+      const m = pair && measureContrast(...pair, d.box);
       rows.push({ id: tr.id, text: tr.text, frame: f, alpha: d.alpha, via: 'pathtrace-hideTexts', ...(m || { separable: false }) });
       if (!m || !m.separable) {
-        finding(ct, { key: `unmeasured@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧未能分离三维文字与背景，对比度需人工看关键帧核对`, hint: '在 scene.ts 中按 state.hideTexts 隐藏文字网格即可自动实测 WCAG 对比度' });
+        finding(ct, { key: `unmeasured@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧未能分离三维文字与背景，对比度需人工看关键帧核对`, hint: '在 scene.ts 中按 ctx.hideTexts 隐藏文字网格即可自动实测 WCAG 对比度' });
         continue;
       }
       if (m.ratio < T.minContrast) finding(ct, { key: `low@${tr.id}`, target: tr.id, frames: [f, f + 1], message: `「${tr.text}」第 ${f} 帧对比度 ${m.ratio}:1，低于 ${T.minContrast}:1`, hint: '提高发光字自发光强度或加深晶圆底板对比度' });

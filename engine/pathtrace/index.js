@@ -93,6 +93,16 @@ function resolveBootSpec(override) {
   return { width, height, fps, frameCount, seed, preset, shots, film };
 }
 
+/** 打包时画好的片名字形（title.mjs 的 packTitle）→ 一像素一字节的灰度；打包时没给字体的作品是 null。 */
+function bootTitle() {
+  const packed = globalThis.__BEIMING_FILM_BOOT__?.title;
+  if (!packed) return null;
+  const { data, ...title } = packed;
+  const alpha = new Uint8Array(title.width * title.height);
+  for (let i = 0; i < alpha.length; i++) alpha[i] = Math.round(((data.charCodeAt(i) - 48) * 255) / 63);
+  return { ...title, alpha };
+}
+
 function findShotAt(shots, frame) {
   let lo = 0;
   let hi = shots.length - 1;
@@ -153,7 +163,7 @@ function normalizeTextItem(raw) {
  */
 export function definePathtraceFilm(factory) {
   if (typeof factory !== 'function') {
-    throw new TypeError('definePathtraceFilm: 参数必须是工厂函数 ({ width, height, fps, film }) => { scene, camera, renderFrame, textsAt? }');
+    throw new TypeError('definePathtraceFilm: 参数必须是工厂函数 ({ width, height, fps, film, title }) => { scene, camera, renderFrame, textsAt? }');
   }
 
   let activeMeta = null;
@@ -169,6 +179,7 @@ export function definePathtraceFilm(factory) {
       frameCount: meta.frameCount,
       seed: meta.seed,
       film: meta.film,
+      title: bootTitle(),
     });
     if (!instance || !instance.scene || !instance.camera || typeof instance.renderFrame !== 'function') {
       throw new TypeError('definePathtraceFilm: factory 必须返回 { scene, camera, renderFrame(frame, ctx), textsAt?(frame, ctx) }');

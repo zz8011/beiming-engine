@@ -2,12 +2,12 @@
 // 与页面型（engine/render/build.mjs）和 B 原生（tools/film/lib/native-steps.mjs）平级，共用运行目录、缓存、联系表、播放页、机器 QA 与 run.json：
 //   preflight  经 engine/pathtrace/runtime.mjs 的 resolvePathtrace 解析并核对 threert-render 可执行文件与预设目录；
 //              跑 threert-render info 记录 GPU / 后端并拦截软件渲染（--gpu required 时退出码 3）
-//   bundle     经 engine/pathtrace/bundle.mjs 的 bundlePathtraceFilm 打包 scene.ts → work/scene.bundle.js，
+//   bundle     经 engine/pathtrace/bundle.mjs 的 bundlePathtraceFilm 打包 scene.ts → work/scene.bundle.js（film.json 写了 fonts 时连片名字形一起），
 //              并在 QuickJS / Node 侧逐帧探测写出 events.json、timeline.json 与 work/texts.json
 //   mix        复用 engine/render/build.mjs 的 mix（mix.py / wav → audio/mix.wav）
 //   cuecheck   复用 engine/render/build.mjs 的 cuecheck（film.json 写了 cuecheck 时跑）
 //   pathtrace  启动常驻进程 threert-render serve --presets <presetsDir>，通过 stdin 喂入 JSONL 逐帧任务；
-//              帧级缓存存于 <outRoot>/cache/pt-frames/<sceneKey>/f_NNNNNN.png（未改动镜头与帧 0 秒硬链接复用）；
+//              帧级缓存存于 <outRoot>/cache/pt-frames/<sceneKey>/f_NNNNNN.png（作品没改时渲过的帧直接硬链接复用；film.json 或场景改了任何一处，sceneKey 就变，全片重渲）；
 //              PNG 序列经 FFmpeg 一次性换算为 BT.709 tv yuv420p（libx264 CRF 14/20 或 --encoder nvenc h264_nvenc，精确 CFR）→ work/video.mp4
 //   mux / preview  复用 engine/render/build.mjs 的 mux（→ master.mp4）与 preview（→ animatic.mp4）
 // 另导出 renderPathtraceFrames（供 film stills / film render 调帧级缓存）与 planPathtrace（供 film plan 试渲估算）。
@@ -19,6 +19,7 @@ import { EXIT, FilmError } from './exit.mjs';
 import { tryReadFilmDocument } from '../../../core/foundation/film-json.mjs';
 import { ROOT } from './repo.mjs';
 import { linkOrCopy } from './cache.mjs';
+import { titleFont } from './fonts.mjs';
 import { addUsageRecord } from './session.mjs';
 import { mix, cuecheck, mux, preview } from '../../../engine/render/build.mjs';
 import { COLOR, TAGS } from '../../../engine/render/lib/ffmpeg.mjs';
@@ -345,6 +346,7 @@ export function createBundleStep(opts = {}) {
         film: ctx.hashTree(ctx.film.dir, { exclude: ['out', 'media', 'review', 'events.json', 'timeline.json'] }),
         enginePt: fs.existsSync(path.join(ROOT, 'engine/pathtrace')) ? ctx.hashTree(path.join(ROOT, 'engine/pathtrace')) : null,
         runtimeVersion: rt.version,
+        titleFont: titleFont(ctx.film)?.sha256,
         width: ctx.width, height: ctx.height, fps: ctx.fps, frames: ctx.frames,
       });
     },
@@ -366,6 +368,7 @@ export function createBundleStep(opts = {}) {
           fps: ctx.fps,
           sdkDir: rt.sdkDir,
           presetsDir: rt.presetsDir,
+          titleFont: titleFont(ctx.film),
           env: ctx.env,
         });
       } catch (e) {
@@ -676,7 +679,7 @@ export async function planPathtrace({ film, profile, frames, exec, onInterrupt, 
     await bundlePathtraceFilm({
       filmDir: film.dir, entry: film.entry || 'scene.ts', outBundle: bundlePath, probeOut: tmp,
       film: film.raw, width: profile.width, height: profile.height, fps: profile.fps,
-      sdkDir: rt.sdkDir, presetsDir: rt.presetsDir, env: fakeCtx.env,
+      sdkDir: rt.sdkDir, presetsDir: rt.presetsDir, titleFont: titleFont(film), env: fakeCtx.env,
     });
     const shots = film.shots;
     const cfg = resolvePathtraceConfig(film, shots, 'build');

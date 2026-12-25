@@ -419,6 +419,19 @@ test('底座接线：错误码按退出码补前缀；AIGC 标识参数；预检
   assert.deepEqual(mapLegacyArgs(['--', '--4k']), ['--', '--4k'], '-- 之后不动');
 });
 
+test('机器 QA 通过但有字拿不准：把是哪条字、哪一帧带给终端，别的「注意」只报条数', async () => {
+  const { runQa } = await import('../../tools/film/lib/qa.mjs');
+  const dir = tmp(), message = '「归帆」第 60 帧像这行字，但「帆」没完全对上（相似度 0.97）：请人看一眼';
+  const warn = (id, text) => ({ id, status: 'warn', findings: [{ status: 'warn', message: text }] });
+  const run = checks => runQa({ master: path.join(dir, 'master.mp4'), film: { dir, relDir: 'films/x' }, profile: { id: 'web-1080p24' }, runDir: dir,
+    exec: async () => ({ code: 0, stdout: JSON.stringify({ ok: true, checks }), stderr: '' }) });
+  try {
+    const r = await run([warn('texts.glyphs', message), warn('texts.duration', '停留偏短')]);
+    assert.deepEqual([r.message, r.look], ['QA 通过：2 项（注意 2 项）', [message]]);
+    assert.deepEqual((await run([{ id: 'texts.glyphs', status: 'pass' }])).look, []);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('镜像作品：路径相对仓库根，页面是 entry 所在目录，运行目录在 mirror.outDir', () => {
   const dir = tmp();
   try {
@@ -518,6 +531,61 @@ test('本片字体子集（A 模版写了 fonts）：没生成时 build 在开�
   } finally { w.cleanup(); }
   assert.equal(fontsCheck({ route: 'b', raw: { fonts: [{ family: 'x', source: 'y' }] } }), null, 'B 路线没有页面字体');
   assert.equal(fontsCheck({ route: 'c', raw: {} }), null, '没写 fonts 的作品不适用');
+});
+
+test('D 路线的片名字体：fonts 第一项就是片名字体；没取过退出码 3 并给出命令，字节不对、缺字、没写字重退出码 4；没写 fonts 的旧作品不适用', async () => {
+  const { fontsCheck, titleFont } = await import('../../tools/film/lib/fonts.mjs');
+  const { loadLock, sha256File } = await import('../../tools/fonts/lock.mjs');
+  const film = (title, fonts = [{ family: '片名黑体', source: 'noto-sans-sc', weight: 600 }]) => ({ route: 'd', relDir: 'films/x', raw: { title, fonts } });
+  const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-title-font-')), before = process.env.BEIMING_FONT_CACHE;
+  try {
+    process.env.BEIMING_FONT_CACHE = cache;
+    const missing = fontsCheck(film('品牌短片'));
+    assert.deepEqual([missing.ok, missing.exitCode, missing.code], [false, EXIT.ENV, 'title-font']);
+    assert.match(missing.hint, /beiming fonts fetch --only noto-sans-sc/, '站在作品文件夹里也能照敲');
+    assert.ok(!missing.message.includes(cache), '不写本机绝对路径');
+    fs.writeFileSync(path.join(cache, 'NotoSansSC[wght].ttf'), '不是字体');
+    assert.equal(fontsCheck(film('品牌短片')).exitCode, EXIT.CONTRACT, '缓存里的文件和锁定的不一样');
+
+    // 随仓库的 58 个字当作锁定字体：不联网也能核对缺字
+    process.env.BEIMING_FONT_CACHE = path.join(ROOT, 'fonts');
+    const lock = loadLock(), file = 'NotoSansSC-var.woff2';
+    lock.fonts = lock.fonts.map(f => f.id === 'noto-sans-sc' ? { ...f, file, sha256: sha256File(path.join(ROOT, 'fonts', file)) } : f);
+    assert.equal(fontsCheck(film('品牌  短片·2026'), lock).ok, true);
+    const { file: found, ...font } = titleFont(film('品牌短片'), lock);
+    assert.deepEqual([path.basename(found), font.family, font.weight, font.sha256.length], [file, '片名黑体', 600, 64]);
+    const lack = fontsCheck(film('北冥 2026'), lock);
+    assert.deepEqual([lack.exitCode, lack.code], [EXIT.CONTRACT, 'title-font']);
+    assert.match(lack.message, /「北」U\+5317、「冥」U\+51A5/);
+    assert.match(fontsCheck(film('品牌', [{ family: 'x', source: 'noto-sans-sc' }]), lock).message, /weight/);
+    assert.equal(fontsCheck(film('品牌', [{ family: 'x', source: 'no-such' }]), lock).exitCode, EXIT.CONTRACT);
+  } finally {
+    if (before === undefined) delete process.env.BEIMING_FONT_CACHE; else process.env.BEIMING_FONT_CACHE = before;
+    fs.rmSync(cache, { recursive: true, force: true });
+  }
+  for (const fonts of [undefined, []]) {
+    assert.equal(fontsCheck(film('北冥', fonts ?? null)), null, '没写 fonts：不要求字体');
+    assert.equal(titleFont(film('北冥', fonts ?? null)), null);
+  }
+});
+
+test('film check：没写 fonts 的 D 作品先提醒牌子上没有字，不等渲完；只提醒，不算不通过', async () => {
+  const { checkCommand } = await import('../../tools/film/commands/check.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-check-d-')), dir = path.join(root, 'old');
+  try {
+    fs.cpSync(path.join(ROOT, 'routes/d-pathtrace/template'), dir, { recursive: true });
+    const file = path.join(dir, 'film.json'), row = async fonts => {
+      const doc = JSON.parse(fs.readFileSync(path.join(ROOT, 'routes/d-pathtrace/template/film.json'), 'utf8').replaceAll('{{NAME}}', 'old').replaceAll('{{TITLE}}', '北冥'));
+      delete doc.next;
+      if (!fonts) delete doc.fonts;
+      fs.writeFileSync(file, JSON.stringify(doc));
+      return (await checkCommand({}, [dir])).env.data.checks.find(c => c.id === 'fonts');
+    };
+    const old = await row(false);
+    assert.equal(old.status, 'warn');
+    assert.match(old.message, /routes\/d-pathtrace\/README\.md「给旧作品补片名」/);
+    assert.notEqual((await row(true)).status, 'warn', '写了 fonts 的照常核对字体');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test('出片前的检查（planSession）：不写文件；竖屏档位要生效描述；--size 是非交付的工作版；终渲档位要在 deliveries 里；预演、静帧不要生效描述', async () => {

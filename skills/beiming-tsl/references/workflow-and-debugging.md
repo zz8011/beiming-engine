@@ -9,7 +9,7 @@
 3. **组合 / 扩展**：确实要新 pass 时用 `pass.js` 的 `createFullscreen({ THREE, renderer })` 建全屏遍（`material(fragmentNode)` 建材质、`draw(mat, target)` 指定渲染目标），坐标按需用 `glCoord(TSL, h)`（GL 左下角约定）或 `screenCoordinate`（WebGPU 左上角约定）。全屏 pass 的输出目标用 `THREE.RenderTarget`，中间层 HalfFloat。改 `look.js` 的组合顺序=改画风，走风格基线审批（见下）。
 4. **单帧验证**：出片宿主单帧：`beiming offscreen render <作品.mjs> --frames 0:1 --out /tmp/probe.mp4`。调中间层用 look 参数 `debug: '<视图名>'`（见「调试视图」）。
 5. **确定性验证**：`npm run determinism -- films/<名字> --renderer offscreen --seams`；改了 `engine/`、`src/`、`lab/`、`assets/`、路线模版还要跑金标准（见「风格基线保护」）。
-6. **闸门**：整片仍走 `beiming film stills / animatic / build --final` 三道用户闸（D08）；本 skill 只管技术层，不代替闸门。
+6. **闸门**：整片用 `beiming film build --final` 出，默认自动交付；用户要逐步审片时加 `--delivery-mode review`，按 look → animatic → final 三道闸走（D08）。本 skill 只管技术层，不代替闸门。
 
 ## 1　管线位置（改哪里）
 

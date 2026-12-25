@@ -447,8 +447,8 @@ export function checkOffscreenDeps(root) {
     found: ok ? found.join('、') : `未完整安装：${missing.join('；')}`,
     expected: names.map(n => `${n}（${deps[n]}）`).join('、'),
     fix: ok ? null : (installed
-      ? '需要离屏出片时重新安装 beiming-engine-server（保留 optionalDependencies，勿加 --omit=optional）'
-      : '需要离屏出片（D12）时运行：npm install --include=optional --ignore-scripts'),
+      ? '需要离屏出片或 D 路线画片名时重新安装 beiming-engine-server（保留 optionalDependencies，勿加 --omit=optional）'
+      : '需要离屏出片（D12）或 D 路线画片名时运行：npm install --include=optional --ignore-scripts'),
   });
 }
 

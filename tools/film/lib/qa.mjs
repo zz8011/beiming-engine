@@ -1,6 +1,7 @@
 // 北冥仓库 · 出片编排 · 机器 QA 门对接（tools/qa/cli.mjs，报告格式见附录 C8）。
 //   runQa({ master, film, filmFile, profile, runDir, exec, pageDir, size, events, timeoutSec })
-//     → { status: passed|failed|not-run, report, reportPath, technical, exitCode, failed[], warned[], message }
+//     → { status: passed|failed|not-run, report, reportPath, technical, exitCode, failed[], warned[], look[], message }
+//       look 是机器拿不准、要人看的画面文字（哪条字、哪一帧）：调用方要打印出来，只写进报告的话，不打开报告的人会带着错字交片
 // 调用：node tools/qa/cli.mjs report <运行目录>/master.mp4 --film <作品描述> --out <运行目录>/qa
 //         [--page <页面目录> --size <宽x高>] [--events <运行目录>/events.json] [--profile <档位>] --json
 //   作品描述与 QA 的口径（docs/quality/QA-GATE.md §4.1）：QA 要求作品描述的画幅、帧率与档位一致，解码帧数等于作品描述的 frameCount，
@@ -105,6 +106,7 @@ export async function runQa({ master, film, filmFile = null, profile, runDir, ex
     outputs: Array.isArray(out?.outputs) ? out.outputs : [],
     failed: technical.failed,
     warned: report.checks.filter(c => c.status === 'warn').map(c => c.id),
+    look: (report.checks.find(c => c.id === 'texts.glyphs')?.findings ?? []).filter(f => f.status === 'warn').map(f => f.message),
     message: ok ? `QA 通过：${report.checks.length} 项（注意 ${report.checks.filter(c => c.status === 'warn').length} 项）` : `QA 硬门不通过：${failed.map(c => c.id).join('、') || `退出码 ${res.code}`}`,
   };
 }

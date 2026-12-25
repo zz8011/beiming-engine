@@ -59,7 +59,7 @@
         ]
       },
       "next": [
-        { "stage": "build", "title": "取两款开源字体到本机缓存（约 24 MB，要联网；取过就跳过）",
+        { "stage": "build", "title": "取两款开源字体（每个做片文件夹一次，约 24 MB，要联网；取过就跳过）",
           "run": ["beiming", "fonts", "fetch", "--only", "ma-shan-zheng,noto-sans-sc"] },
         { "stage": "build", "title": "生成本片字体子集：按 texts 从锁定的 OFL 字体子集化，缺字直接失败（改了 texts 就重跑）",
           "run": ["beiming", "fonts", "subset", "{dir}"],
@@ -67,7 +67,7 @@
         { "stage": "check", "title": "只读检查：作品描述、页面契约、档位、镜头表与闸门",
           "run": ["beiming", "film", "check", "{dir}"],
           "requires": ["chrome"] },
-        { "stage": "look", "title": "风格关键帧与联系表，给用户定画风（D08 的 look 闸；用户认可之前不把片子做长）",
+        { "stage": "look", "title": "风格关键帧与联系表，给用户定画风（D08 的 look 闸；要做长片的先等用户认可）",
           "run": ["beiming", "film", "stills", "{dir}"],
           "requires": ["chrome", "ffmpeg"] },
         { "stage": "animatic", "title": "半分辨率动态预演（时长、切点、声音事件同正片），给用户确认节奏（animatic 闸）",
@@ -200,7 +200,7 @@
         ]
       },
       "next": [
-        { "stage": "look", "title": "先出三张关键帧给用户定画风（D08 的 look 闸）",
+        { "stage": "look", "title": "先出关键帧给用户定画风（D08 的 look 闸）",
           "run": ["beiming", "film", "stills", "{dir}"],
           "requires": ["chrome", "gpu"] },
         { "stage": "build", "title": "出片（工作版）：混音 → 逐帧视频 → 封装（−14 LUFS）→ 海报 → 联系表 → 机器 QA",
@@ -241,11 +241,13 @@
         "audio": { "mode": "script", "script": "mix.py" },
         "aigc": { "contains": false, "note": "模版画面与声音全部由代码程序化生成，没有 AI 生成的图像或声音" },
         "credits": [
-          { "what": "字体子集 Noto Sans SC（可变字重，片名与三维 HUD）", "owner": "Adobe / Google", "license": "OFL-1.1", "source": "fonts/LICENSE.md" }
+          { "what": "片名字体 Noto Sans SC 2.004", "owner": "Adobe（Reserved Font Name 'Source'）", "license": "OFL-1.1", "source": "fonts/fonts.lock.json" }
         ]
       },
       "next": [
-        { "stage": "look", "title": "先出三张风格关键帧给用户定画风（D08 的 look 闸）",
+        { "stage": "build", "title": "取片名用的开源字体（每个做片文件夹一次，约 18 MB，要联网；取过就跳过）",
+          "run": ["beiming", "fonts", "fetch", "--only", "noto-sans-sc"] },
+        { "stage": "look", "title": "先出风格关键帧给用户定画风（D08 的 look 闸）",
           "run": ["beiming", "film", "stills", "{dir}"],
           "requires": ["gpu", "ffmpeg", "python"] },
         { "stage": "animatic", "title": "出半分辨率低采样动态预演给用户看节奏（D08 的 animatic 闸）",

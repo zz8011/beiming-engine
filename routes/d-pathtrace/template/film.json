@@ -9,7 +9,7 @@
   "output": { "profile": "web-1080p24", "width": 1920, "height": 1080, "fps": 24, "frameCount": 72 },
   "shots": [
     { "id": "S01", "in": 0, "out": 36, "evaluation": "absolute", "transition": "cut", "note": "近景微距掠射：线性高光灯刃贴面扫过斜切拉丝钨钢碑阵，冷银切面逐列显影（1.5 秒）" },
-    { "id": "S02", "in": 36, "out": 72, "evaluation": "absolute", "transition": "cut", "note": "中远景定格揭示：镜面黑曜石底座映出钨钢碑阵与暖金熔核环，左上安全区微晶铭牌点亮锁止（1.5 秒，48 SPP）" }
+    { "id": "S02", "in": 36, "out": 72, "evaluation": "absolute", "transition": "cut", "note": "中远景定格揭示：镜面黑曜石底座映出钨钢碑阵与暖金熔核环，左上安全区片名铭牌点亮锁止（1.5 秒，48 SPP）" }
   ],
   "events": [
     {
@@ -28,12 +28,16 @@
       "audio": "anvil-lock",
       "visual": "monolith-reveal",
       "domain": "sfx",
-      "note": "切镜后第 40 帧黑曜石底座暖金能量环与左上微晶铭牌锁止（结果帧）；低频锻击与晶圆锁声同帧起音"
+      "note": "切镜后第 40 帧黑曜石底座暖金能量环与左上片名铭牌锁止（结果帧）；低频锻击与晶圆锁声同帧起音"
     }
   ],
+  "fonts": [{ "family": "Noto Sans SC", "source": "noto-sans-sc", "weight": 600 }],
   "audio": { "mode": "script", "script": "mix.py", "targetLUFS": -14, "truePeakDbTP": -1 },
   "deliveries": ["web-1080p24"],
-  "credits": [{ "what": "物理路径追踪运行时 ThreeRT（外部缓存调用，不随仓库分发）", "owner": "meshy-dev", "license": "MIT", "source": "engine/pathtrace/runtime.lock.json" }],
+  "credits": [
+    { "what": "片名字体 Noto Sans SC 2.004", "owner": "Adobe（Reserved Font Name 'Source'）", "license": "OFL-1.1", "source": "fonts/fonts.lock.json" },
+    { "what": "物理路径追踪运行时 ThreeRT（外部缓存调用，不随仓库分发）", "owner": "meshy-dev", "license": "MIT", "source": "engine/pathtrace/runtime.lock.json" }
+  ],
   "aigc": { "contains": false, "note": "三维几何、WGSL 材质与立体声音轨全部由代码确定性生成，不含 AI 生成画面或声音" },
   "gates": { "look": "required", "animatic": "required", "final": "required" },
   "pathtrace": { "preset": "cinematic", "spp": 24, "animaticSpp": 4, "denoise": "auto", "seed": 2026, "shotSpp": { "S02": 48 }, "overlay": "none" },

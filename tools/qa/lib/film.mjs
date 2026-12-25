@@ -161,6 +161,7 @@ export function normalizeFilm(raw, file = null) {
     schemaVersion: raw.schemaVersion ?? 1,
     id: raw.id || (file ? path.basename(path.dirname(file)) : null),
     title: raw.title ?? null,
+    fonts: Array.isArray(raw.fonts) ? raw.fonts.filter(isObj) : [],
     route: raw.route ?? null,
     backend: raw.backend ?? null,
     fps, width, height, frameCount, profile,

@@ -1,11 +1,12 @@
 // 北冥光追 · 物理路径追踪（D 路线）起步模版场景：
 //   S01（默认 24fps 下 [0, 36)）微距掠射：线性高光灯刃贴面扫过五座斜切拉丝钨钢碑，在 sweep-strike 事件帧掠过中央主棱
-//   S02（默认 24fps 下 [36, 72)）定格揭示：切至镜面黑曜石底座全景（48 SPP），在 reveal-lock 事件帧点亮底座暖金能量环与左上安全区三维微晶铭牌
+//   S02（默认 24fps 下 [36, 72)）定格揭示：切至镜面黑曜石底座全景（48 SPP），在 reveal-lock 事件帧点亮底座暖金能量环与左上安全区的片名铭牌
 // 画面是整数帧 frame 的纯函数（evaluation: "absolute"），切点与事件帧统一从 film.json 的 shots[] / events[] 与上下文读取，无跨帧可变状态。
 
 import {
   BoxGeometry,
   Color,
+  DataTexture,
   Group,
   MaterialFunction,
   Mesh,
@@ -19,6 +20,7 @@ import {
   SpotLight,
 } from '@threert/scene';
 import {
+  createWaferHudMaterial,
   definePathtraceFilm,
   frameSeed,
   placeInCameraFrustum,
@@ -65,39 +67,25 @@ const OBSIDIAN_FLOOR_SHADER = new MaterialFunction('beiming_obsidian_floor', {
     o.emissive = vec3<f32>(1.0, 0.38, 0.06) * (ringInner * 1.25 + ringOuter * 0.55) * $RingGlow * sweep * 18.0;`,
 });
 
-// 零冲灰三维微晶铭牌材质：强制 o.base=0 且 o.specular=0，杜绝 4% 介电菲涅尔漫射泛白，输出高对比铂银字形刻度条
-const WAFER_BADGE_SHADER = new MaterialFunction('beiming_wafer_title_badge', {
-  params: { Boost: 32.0, Lock: 1.0 },
+// 片名铭牌的底牌材质：半透明黑底、铂银细边框和一道暖金竖条，按像素画（W、H 是底牌宽高，U 是 1080p 下的 1 像素）；字在另一块平板上。
+// 强制 o.base=0 且 o.specular=0，杜绝 4% 介电菲涅尔漫射泛白
+const TITLE_PLATE_SHADER = new MaterialFunction('beiming_title_plate', {
+  params: { Boost: 32.0, Lock: 1.0, W: 400.0, H: 80.0, U: 1.0 },
   code: `
-    let uv = i.uv;
-    let border = step(uv.x, 0.018) + step(0.982, uv.x) + step(uv.y, 0.07) + step(0.93, uv.y);
-    let accentBar = step(0.035, uv.x) * step(uv.x, 0.062) * step(0.18, uv.y) * step(uv.y, 0.82);
-    let colIdx = floor(uv.x * 16.0);
-    let cellX = fract(uv.x * 16.0);
-    let inTextSpan = step(0.10, uv.x) * step(uv.x, 0.92);
-    let topRow = step(0.24, uv.y) * step(uv.y, 0.54) * step(0.14, cellX) * step(cellX, 0.82);
-    let subRow = step(0.64, uv.y) * step(uv.y, 0.76) * step(0.14, cellX) * step(cellX, 0.68) * step(colIdx, 11.0);
-    let glyph = clamp(topRow + subRow * 0.85, 0.0, 1.0) * inTextSpan;
-    let frameRim = clamp(border, 0.0, 1.0) * 0.45;
-    let emitCol = vec3<f32>(0.92, 0.96, 1.0) * (glyph + frameRim) + vec3<f32>(1.0, 0.44, 0.08) * accentBar;
+    let p = i.uv * vec2<f32>($W, $H);
+    let edge = min(min(p.x, $W - p.x), min(p.y, $H - p.y));
+    let border = step(edge, 1.6 * $U) * 0.45;
+    let accentBar = step(16.0 * $U, p.x) * step(p.x, 22.0 * $U) * step($H * 0.24, p.y) * step(p.y, $H * 0.76);
     o.base = vec3<f32>(0.0);
     o.specular = 0.0;
     o.roughness = 1.0;
     o.metallic = 0.0;
-    o.emissive = emitCol * $Boost * $Lock;
+    o.emissive = (vec3<f32>(0.92, 0.96, 1.0) * border + vec3<f32>(1.0, 0.44, 0.08) * accentBar) * $Boost * $Lock;
     o.opacity = 0.96;`,
 });
 
-function titleTargetBox(screenW: number, screenH: number): [number, number, number, number] {
-  return [
-    Math.round(screenW * 0.075),
-    Math.round(screenH * 0.09),
-    Math.round(screenW * 0.2),
-    Math.round(screenH * 0.054),
-  ];
-}
-
-export default definePathtraceFilm(({ width, height, fps, frameCount, seed, film }) => {
+export default definePathtraceFilm(({ width, height, fps, frameCount, seed, film, title }) => {
+  if (!title) throw Object.assign(new Error('没有片名的字形'), { hint: 'film.json 的 fonts 第一项要写片名用的字体；直接运行打包脚本时另加 --font <字体文件>' });
   const scene = new Scene();
   scene.background = new Color(0x090d14);
 
@@ -213,17 +201,39 @@ export default definePathtraceFilm(({ width, height, fps, frameCount, seed, film
   rimSpot.target!.position.set(0, 0.05, 0);
   scene.add(rimSpot);
 
-  // 4. 左上安全区近裁面三维微晶铭牌（厚度由 placeInCameraFrustum 锁在 <= 1.5mm）
-  const waferMat = new MeshStandardMaterial({
-    name: 'wafer-title-badge',
+  // 4. 左上安全区近裁面的片名铭牌：底牌和字各是一块正对镜头的平板，字是打包时按 film.json 的 title 与 fonts 画好的字形贴图。
+  //    别换成有厚度的方块：底牌的侧面会在边框外露出一条花纹，字会从背面透出反字
+  const plateMat = new MeshStandardMaterial({
+    name: 'title-plate',
     alphaTest: 0.1,
     side: 'double',
   });
-  waferMat.shader = WAFER_BADGE_SHADER.with({ Boost: 32.0, Lock: 1.0 });
-  const waferBadge = new Mesh(new BoxGeometry(1, 1, 1), waferMat);
-  waferBadge.movable = true;
-  waferBadge.visible = false;
-  scene.add(waferBadge);
+  const titlePlate = new Mesh(new PlaneGeometry(1, 1), plateMat);
+  titlePlate.movable = true;
+  titlePlate.visible = false;
+  scene.add(titlePlate);
+
+  const rgba = new Uint8Array(title.alpha.length * 4);
+  for (let k = 0; k < title.alpha.length; k++) rgba.set([235, 245, 255, title.alpha[k]], 4 * k);
+  const titleTex = new DataTexture(title.width, title.height, rgba);
+  titleTex.wrap = 'clamp';
+  const glyphMat = createWaferHudMaterial(titleTex, { name: 'title-glyphs', boost: 32, scanSpeed: 0 });
+  const titleGlyphs = new Mesh(new PlaneGeometry(1, 1), glyphMat);
+  titleGlyphs.movable = true;
+  titleGlyphs.visible = false;
+  scene.add(titleGlyphs);
+
+  // 铭牌版式（像素框）：字高取画面短边的 5.2%，片名太长就整行缩小到放得下；底牌左边多留一道暖金竖条的位置
+  function titleLayout(W: number, H: number) {
+    const u = Math.min(W, H) / 1080;
+    const k = Math.min((56 * u) / title.em, ((W > H ? 0.34 : 0.7) * W) / title.width);
+    const w = title.width * k;
+    const h = title.height * k;
+    const padY = 0.16 * title.em * k;
+    const x = W * 0.075;
+    const y = H * 0.09;
+    return { u, plate: [x, y, w + 62 * u, h + 2 * padY], text: [x + 38 * u, y + padY, w, h] };
+  }
 
   const camera = new PerspectiveCamera(36, width / height, 0.04, 100);
   camera.position.set(-0.58, 0.08, 1.68);
@@ -232,7 +242,6 @@ export default definePathtraceFilm(({ width, height, fps, frameCount, seed, film
   scene.add(camera);
 
   const baseSeed = Number.isInteger(seed) ? seed : Number(film?.pathtrace?.seed ?? 2026);
-  const titleText = String(film?.title || '北冥光追');
   const rawEvents = Array.isArray(film?.events) ? film.events : [];
 
   function findEventFrame(id: string, fallback: number): number {
@@ -320,9 +329,10 @@ export default definePathtraceFilm(({ width, height, fps, frameCount, seed, film
       tungstenMat.shader = BRUSHED_TUNGSTEN_SHADER.with({ SweepX: sweepX, Flare: 0.45 + 0.95 * strikePulse });
       floorMat.shader = OBSIDIAN_FLOOR_SHADER.with({ RingGlow: 0.18, LightX: sweepX });
       emberMat.emissiveIntensity = 14 + 16 * strikePulse;
-      waferBadge.visible = false;
+      titlePlate.visible = false;
+      titleGlyphs.visible = false;
     } else {
-      // S02：全景黑曜石镜面揭示，在 reveal-lock 事件帧点亮底座暖金能量环与左上微晶铭牌
+      // S02：全景黑曜石镜面揭示，在 reveal-lock 事件帧点亮底座暖金能量环与左上片名铭牌
       const u = shotLen > 1 ? localFrame / (shotLen - 1) : 0;
       const ease = smoothstep(0, 1, u);
       const lockFrame = findEventFrame('reveal-lock', shotInfo.in + Math.max(1, Math.round(4 * fpsScale)));
@@ -350,10 +360,14 @@ export default definePathtraceFilm(({ width, height, fps, frameCount, seed, film
       });
       emberMat.emissiveIntensity = 18 + 14 * lockProgress + 10 * lockFlash;
 
-      const badgeLock = 0.82 + 0.18 * lockProgress;
-      waferMat.shader = WAFER_BADGE_SHADER.with({ Boost: 32.0, Lock: badgeLock });
-      placeInCameraFrustum(waferBadge, camera, 0.85, titleTargetBox(screenW, screenH), screenW, screenH);
-      waferBadge.visible = !hideTexts;
+      const titleLock = 0.82 + 0.18 * lockProgress;
+      const { u: px, plate, text } = titleLayout(screenW, screenH);
+      plateMat.shader = TITLE_PLATE_SHADER.with({ Lock: titleLock, W: plate[2], H: plate[3], U: px });
+      placeInCameraFrustum(titlePlate, camera, 0.85, plate, screenW, screenH);
+      placeInCameraFrustum(titleGlyphs, camera, 0.845, text, screenW, screenH);
+      glyphMat.setBoost(32 * titleLock);
+      titlePlate.visible = true;
+      titleGlyphs.visible = !hideTexts;   // 质检用「有字」「没字」两张图核对片名：只关字，底牌留着
     }
   }
 
@@ -367,25 +381,15 @@ export default definePathtraceFilm(({ width, height, fps, frameCount, seed, film
     textsAt(frame, ctx) {
       const timing = resolveTiming(frame, ctx);
       if (timing.isShot1) return [];
-      const curW = ctx.width || width;
-      const curH = ctx.height || height;
       applyState(timing.f, ctx, false);
-      const fallback = titleTargetBox(curW, curH);
-      const projected = projectBoxToPixels(waferBadge, camera, curW, curH) ?? fallback;
-      const box: [number, number, number, number] = [
-        Math.max(Math.round(curW * 0.06), Math.round(projected[0])),
-        Math.max(Math.round(curH * 0.06), Math.round(projected[1])),
-        Math.max(16, Math.round(projected[2])),
-        Math.max(12, Math.round(projected[3])),
-      ];
       const lockFrame = findEventFrame('reveal-lock', timing.shotInfo.in + Math.max(1, Math.round(4 * timing.fpsScale)));
       return [
         {
           id: 'title',
-          text: titleText,
-          box,
+          text: title.text,
+          box: projectBoxToPixels(titleGlyphs, camera, ctx.width || width, ctx.height || height),
           alpha: timing.f >= lockFrame ? 1 : 0.94,
-          font: 'Noto Sans SC',
+          font: title.font,
         },
       ];
     },

@@ -1,0 +1,91 @@
+// 北冥仓库 · agent.handbook-claims 规则测试（node --test tests/agent-layer/handbook-claims.test.mjs）
+// 测什么：说明、命令提示和注释里，把默认的正式版说成要先有人批准、把取字体说成每台机器一次、把只出工作版的命令写成
+//         正式版的一步、把正式版的 status 写成 rendered，都报错并说明怎么改；
+//         写明 --delivery-mode review 才查的、说默认不用批准的、说渲染程序每台机器装一次的不算。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const CLI = path.join(ROOT, 'tools', 'repo-check.mjs');
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-handbook-claims-'));
+const cleanup = () => fs.rmSync(TMP, { recursive: true, force: true });
+test.after(cleanup);
+process.once('exit', cleanup);
+
+/** 一句话一个文件，跑一次规则，返回报了错的文件 → 提示。 */
+function flagged(files) {
+  const dir = fs.mkdtempSync(path.join(TMP, 'fx-'));
+  for (const [rel, body] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), `${body}\n`);
+  }
+  assert.equal(spawnSync('git', ['init', '-q'], { cwd: dir, windowsHide: true }).status, 0);
+  const r = spawnSync(process.execPath, [CLI, '--only', 'agent.handbook-claims', '--root', dir, '--json'], { cwd: ROOT, encoding: 'utf8', timeout: 120000, windowsHide: true });
+  const found = JSON.parse(r.stdout).data.findings.filter(f => f.level === 'error');
+  assert.equal(r.status, found.length ? 4 : 0, r.stderr);
+  return Object.fromEntries(found.map(f => [f.file, `${f.message}｜${f.hint}`]));
+}
+
+test('把默认的正式版说成要先有人批准：报错；写明 --delivery-mode review 或说默认不用的不算', () => {
+  // 每一句都是仓库里真出现过的写法
+  const bad = flagged({
+    'docs/a.md': '终渲 `--final` 须先有 look 与 animatic 的批准记录。',
+    'docs/routes/b.md': '终渲之前 look 与 animatic 必须有用户认可或原话豁免；「已交付」只能由 accepted 状态生成。',
+    'routes/README.md': '4. **过三道闸**（D08）：先出风格关键帧（look），再做动态预演（animatic），两道都拿到用户确认，才终渲（final）。',
+    'routes/c/README.md': '- **三道闸**（D08）：先过 look，再过 animatic，都拿到用户认可后才终渲。',
+    'skills/x/flow.md': '整片仍走 `beiming film stills / animatic / build --final` 三道用户闸（D08）。',
+    'tools/film/build.mjs': '// --final 先查闸门（D08）：look 与 animatic 必须是用户通过或带用户原话的豁免，否则退出码 4。',
+    'tools/film/frames.mjs': '// 终渲质量的帧段也要过闸（D08）：先判闸门，拒绝时一帧不渲',
+    'docs/review.md': '- 出片时 look / animatic 还没认可的终渲（`render-bypassed-gate`）、QA 查的不是这次成片的，都不往上走。',
+    'engine/state.js': '// 只有连续满足的阶段才算数：没过 animatic 就出的终渲、QA 报告对不上成片的，都不往上走。',
+    'routes/a/README.md': '- look 闸之前不许把片子做长。',
+    'routes/a/LOOKDEV.md': '> 3–5 张钥匙帧经用户签认之前，**不许把片子做长**（look 闸，决定 D08）。',
+    'routes/routes.json': '"title": "风格关键帧与联系表，给用户定画风（D08 的 look 闸；用户认可之前不把片子做长）"',
+  });
+  assert.equal(Object.keys(bad).length, 12, JSON.stringify(bad, null, 1));
+  for (const m of Object.values(bad)) assert.match(m, /默认自动交付.*--delivery-mode review/);
+  assert.deepEqual(flagged({
+    'docs/a.md': '`--final` 不需要先过 look 闸，也无需先有批准记录。',
+    'docs/d.md': '默认自动交付：`--final` 不查 look 与 animatic，不用等用户认可后才终渲。',
+    'docs/b.md': '加 `--delivery-mode review` 时，终渲之前 look 与 animatic 必须有用户认可。',
+    'docs/c.md': '同一档位重出终渲之前，上一版要先有结论；用户签认后才写 accepted。',
+    'docs/e.md': '加 `--delivery-mode review` 时，没过 animatic 就出的终渲不往上走，用户认可钥匙帧之前不许把片子做长。',
+    'docs/f.md': 'QA 查的不是这次成片的、用户认可的不是这一版成片的，都不往上走。',
+    'CHANGELOG.md': '- 终渲 `--final` 须先有 look 与 animatic 的批准记录。',
+    'cases/source/a.md': '两道都拿到用户确认，才终渲。',
+  }), {});
+});
+
+test('把取字体说成每台机器一次：报错；说渲染程序每台机器装一次的不算', () => {
+  const bad = flagged({
+    'docs/a.md': '取片名用的开源字体到本机缓存（约 18 MB，要联网；取过就跳过）。',
+    'tools/a.mjs': "const hint = '先跑 beiming fonts fetch 取原始字体（要联网，一次即可）';",
+  });
+  assert.deepEqual(Object.keys(bad).sort(), ['docs/a.md', 'tools/a.mjs']);
+  for (const m of Object.values(bad)) assert.match(m, /每个做片文件夹/);
+  assert.deepEqual(flagged({ 'docs/a.md': '渲染程序每台机器装一次；片名字体每个做片文件夹取一次。' }), {});
+});
+
+test('把 film assemble 写成正式版的封装、把正式版的 status 写成 rendered：报错；写明是工作版、说渲染器和状态机的不算', () => {
+  // 每一句都是仓库里真出现过的写法
+  const bad = flagged({
+    'docs/a.md': '| 10 | 封装 | `out/<run-id>/` 的网页版与母版 | `beiming film assemble <作品>` | 渲染 | 成片 sha256 写进 `run.json` |',
+    'docs/b.md': '| 8 | 终渲 | `out/<run-id>/` 里的成片与 `run.json`（`kind: final`、`status: rendered`），`out/latest` 指向它 |',
+    'docs/c.md': '  AA -- "终渲：run.json kind=final、status=rendered" --> R[rendered]',
+    'engine/state.js': `const next = '终渲：beiming film render <作品> --final；run.json 写 kind: "final"、status: "rendered"';`,
+  });
+  assert.deepEqual(Object.keys(bad).sort(), ['docs/a.md', 'docs/b.md', 'docs/c.md', 'engine/state.js']);
+  assert.match(bad['docs/a.md'], /工作版.*--final --from mux/);
+  for (const f of ['docs/b.md', 'docs/c.md', 'engine/state.js']) assert.match(bad[f], /passed.*failed/);
+  assert.deepEqual(flagged({
+    'docs/a.md': '只重做封装：`beiming film build <作品> --final --from mux`；`beiming film assemble` 出的是工作版，不算正式版。',
+    'docs/b.md': '渲染器写 `run.json` 的 `kind`（final / animatic / preview / still）与 `status: rendered`，由 QA 判定。',
+    'docs/c.md': '最近一次运行是终渲（`kind: final`，`status` 为 rendered / passed / accepted，记录合格）。',
+    'tools/help.mjs': "export const DOC = { usage: ['beiming film assemble <作品目录> [选项]'] };",
+  }), {});
+});

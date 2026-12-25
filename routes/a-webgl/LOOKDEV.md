@@ -1,7 +1,7 @@
 # A 路线 · 定调流程（LOOKDEV）
 
 > **解决什么**：「用北冥画风做一部新片」或「定一种新的三渲二画风」时，按什么顺序把画风做出来、让用户签认、登记成可复用的版本。
-> **最要紧的一条**：3–5 张钥匙帧经用户签认之前，**不许把片子做长**（look 闸，决定 D08）。九分钟版锁了画风、逐文件沿用原版，做完 540 秒才被否（`cases/entries/local-beiming-film-9min.md`）——风格锁和命名预设换不来认可，钥匙帧签认才是闸门。
+> **最要紧的一条**：3–5 张钥匙帧经用户签认之前，**不许把片子做长**（look 闸，决定 D08；程序默认自动交付、不拦，加 `--delivery-mode review` 才拦）。九分钟版锁了画风、逐文件沿用原版，做完 540 秒才被否（`cases/entries/local-beiming-film-9min.md`）——风格锁和命名预设换不来认可，钥匙帧签认才是闸门。
 > 字段口径以 [templates/STYLE-LOCK.md](../directing/templates/STYLE-LOCK.md) 为准；画面判据见 [VISUAL-DESIGN §1–§3](../directing/VISUAL-DESIGN.md)；参数含义见 [toon.md §3–§4](../directing/craft/toon.md)。
 
 ## 0. 先判断：用已登记的画风，还是定新画风

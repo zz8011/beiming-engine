@@ -18,10 +18,11 @@ import { exec as rawExec, isolatedEnv } from '../../tools/film/lib/proc.mjs';
 import { fileHash, hashJson, hashTree, rel } from '../../tools/film/lib/repo.mjs';
 import { createRunDir } from '../../tools/film/lib/rundir.mjs';
 import { loadFilm } from '../../tools/film/lib/spec.mjs';
-import { openSession, closeSession, addOutput } from '../../tools/film/lib/session.mjs';
+import { openSession, closeSession, addOutput, planSession } from '../../tools/film/lib/session.mjs';
 import { runSteps } from '../../tools/film/lib/pipeline.mjs';
 import { deliverSteps } from '../../tools/film/lib/deliver.mjs';
 import { createPathtraceStep, pathtraceSteps, renderPathtraceFrames } from '../../tools/film/lib/pathtrace-steps.mjs';
+import { cacheDir, cacheStatus, loadLock } from '../../tools/fonts/lock.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const FILM_JS = path.join(ROOT, 'engine/production/film.js');
@@ -136,7 +137,8 @@ if (sub === 'serve' && process.argv[2] === '--presets') {
     },
   };
   const bundler = {
-    async bundlePathtraceFilm({ outBundle, probeOut, film, width, height, fps }) {
+    async bundlePathtraceFilm({ outBundle, probeOut, film, width, height, fps, titleFont }) {
+      bundler.titleFont = titleFont;
       const frameCount = film.output.frameCount;
       fs.mkdirSync(path.dirname(outBundle), { recursive: true });
       const code = `// mock bundle for ${film.id}\nexport const FRAMES = ${frameCount};\n`;
@@ -360,6 +362,40 @@ test('pathtrace preflight 与帧级缓存（不依赖 FFmpeg）：缺少运行�
   }
 });
 
+test('film.json 写了 fonts 的 D 作品：本机没取过片名字体时，开运行目录之前就停（退出码 3，给出取字体的命令）', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-title-')), before = process.env.BEIMING_FONT_CACHE;
+  const f = createTempRouteDFilm(`pt-font-${process.pid}`, { fonts: [{ family: 'Noto Sans SC', source: 'noto-sans-sc', weight: 600 }] });
+  try {
+    process.env.BEIMING_FONT_CACHE = tmp;
+    assert.throws(() => planSession({ kind: 'build', filmArg: f.dir, opts: {} }), e => e.exitCode === 3 && e.short === 'title-font' && /--only noto-sans-sc/.test(e.hint));
+    assert.ok(!fs.existsSync(path.join(f.dir, 'out')));
+  } finally {
+    if (before === undefined) delete process.env.BEIMING_FONT_CACHE; else process.env.BEIMING_FONT_CACHE = before;
+    f.cleanup();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('出静帧、出片时把 fonts 第一项的字体文件交给打包器；没写 fonts 的旧作品不交', async t => {
+  const lock = loadLock();
+  const ready = cacheStatus(lock, cacheDir(lock), ['noto-sans-sc'])[0].state === 'ok';
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-title-')), mock = makeMockRuntime(tmp);
+  const handed = async (name, overrides) => {
+    const f = createTempRouteDFilm(`${name}-${process.pid}`, overrides);
+    try {
+      const ctx = mock.attach(makeLightCtx({ filmDir: f.dir, outRoot: path.join(tmp, name), kind: 'stills', opts: { gpu: 'required' } }));
+      await renderPathtraceFrames(ctx, [6], path.join(ctx.run.dir, 'stills'), { runtime: mock.runtime, bundler: mock.bundler });
+      return mock.bundler.titleFont;
+    } finally { f.cleanup(); }
+  };
+  try {
+    assert.equal(await handed('pt-nofont', {}), null);
+    if (!ready) return t.skip('本机没取过 noto-sans-sc（node tools/fonts/fetch.mjs --only noto-sans-sc，或设 BEIMING_FONT_CACHE）');
+    const font = await handed('pt-font', { fonts: [{ family: 'Noto Sans SC', source: 'noto-sans-sc', weight: 600 }] });
+    assert.deepEqual([path.basename(font.file), font.family, font.weight], ['NotoSansSC[wght].ttf', 'Noto Sans SC', 600]);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
 test('D 路线完整流水线：stills 帧缓存复用、animatic 半分辨率预演、build 终检（含离线 texts.json + 对比度实测）与分镜 shotSpp 局部重渲', async t => {
   const pre = await envPreflight(['ffmpeg', 'python:audio']);
   if (!pre.ok) {
@@ -445,7 +481,9 @@ test('D 路线完整流水线：stills 帧缓存复用、animatic 半分辨率�
     assert.equal(qaChecks['texts.inframe'].status, 'pass');
     assert.equal(qaChecks['texts.safe-area'].status, 'pass');
     assert.ok(['pass', 'warn'].includes(qaChecks['texts.duration'].status), '1.0s 超过 0.8s 硬下限（低于导演建议 1.72s 软项时记 warn）');
-    assert.equal(qaChecks['texts.glyphs'].status, 'pass');
+    assert.equal(qaChecks['texts.glyphs'].status, 'warn', '替身画的是条纹、没报字体：不再照单放行，请人看图');
+    assert.match(qaChecks['texts.glyphs'].message, /没报字体.*没有片名「光追流水线测试片」/);
+    assert.match(bCtx.warnings.map(w => w.message).join('\n'), /第 \d+ 帧没报字体.*请人看这一帧/, '要人看的字在终端点名，不能只写进报告');
     assert.equal(qaChecks['texts.contrast'].status, 'pass');
     assert.ok(qaChecks['texts.contrast'].evidence.rows[0].ratio > 7, '实测发光字与深色背景的 WCAG 对比度应远高于 4.5:1');
     assert.equal(bBody.status, 'passed');

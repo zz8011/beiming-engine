@@ -70,6 +70,18 @@ export interface PathtraceFilmSpec {
   [key: string]: unknown;
 }
 
+/** 用 film.json 的 fonts 第一项画好的当前片名：灰度图，一像素一字节，第一行在上。 */
+export interface PathtraceTitle {
+  text: string;
+  /** film.json 里写的字族名：textsAt 照报，质检按它找参考字体。 */
+  font: string;
+  width: number;
+  height: number;
+  /** 这张图里的字号（像素）。 */
+  em: number;
+  alpha: Uint8Array;
+}
+
 export interface PathtraceFilmInit {
   width: number;
   height: number;
@@ -77,6 +89,8 @@ export interface PathtraceFilmInit {
   frameCount: number;
   seed: number;
   film: PathtraceFilmSpec;
+  /** film.json 没写 fonts 的作品是 null。 */
+  title: PathtraceTitle | null;
 }
 
 export interface PathtraceFrameContext {

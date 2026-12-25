@@ -100,6 +100,7 @@ export async function qaCommand(opts, positionals) {
   const summaryFile = path.join(film.dir, FINALS_DIR, `${id}.json`);
   if (fs.existsSync(summaryFile)) writeFinalSummary(film.dir, run);
 
+  for (const message of r.look || []) { warnings.push({ code: 'qa-look', message }); process.stderr.write(`[警告] ${message}\n`); }
   // 信封的 outputs 与 build 同口径（仓库相对路径带 sha256，远程出片按它核对）；QA 退出码 4 却没给报告时只列 run.json
   const outputs = [[r.reportPath, 'qa-report'], [runFile, 'run-json'], [summaryFile, 'final-summary']].filter(([f]) => f && fs.existsSync(f)).map(([f, kind]) => ({ path: rel(f), sha256: sha256File(f), kind }));
   const report = r.reportPath ? rel(r.reportPath) : `（QA 没有给出报告，原始输出见 ${rel(path.join(dir, 'qa'))}/）`;

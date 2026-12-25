@@ -51,7 +51,7 @@ export function materializeTemplate(tree, rel, vars, tag) {
       const tail = String(r.stderr || r.error?.message || '').trim().split('\n').slice(-2).join(' ');
       const exitCode = r.status === 3 ? EXIT.ENV : EXIT.FAIL;
       throw new CliError(codeFor(exitCode, 'template-fonts'), `模版 ${rel} 的字体子集没生成：${tail}`, {
-        hint: '先跑 node tools/fonts/fetch.mjs 取原始字体（要联网，一次即可），并确认 Python 装了 fonttools、brotli（beiming setup）',
+        hint: '先跑 node tools/fonts/fetch.mjs 取原始字体（要联网，每份检出取一次），并确认 Python 装了 fonttools、brotli（beiming setup）',
         exitCode,
       });
     }

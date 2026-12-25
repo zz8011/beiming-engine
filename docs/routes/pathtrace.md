@@ -47,7 +47,7 @@ flowchart LR
 | `denoise` | `"auto"` \| `"oidn"` \| `"wavelet"` \| `"none"` | `"auto"` 在运行时 `oidn: true` 时启用 OIDN，否则走内置引导降噪 |
 | `seed` | 整数 | 场景确定性随机种子 |
 | `shotSpp` | `Record<ShotId, 正整数>` | 按镜头 ID 覆盖采样数（如 `{ "S02": 48 }`），键必须存在于 `shots[]` |
-| `overlay` | `"none"`（`"page"` 尚未实现） | 默认纯三维直出；封装前叠合透明页面字幕层（`"page"`）尚未实现，配置后会在场景入口与打包探测阶段报错阻断（exit 4） |
+| `overlay` | `"none"`（`"page"` 尚未实现） | 默认纯三维直出；封装前叠合透明页面字幕层（`"page"`）尚未实现，写了出不了片：`beiming film check`、`plan` 说明原因（退出码 4，本机要先有渲染程序），`stills`、`animatic`、`build`、`render` 停在「没有 index.html」（退出码 2），都在开渲之前 |
 | `note` | 字符串（可选） | 采样预算说明 |
 
 > **为什么 `shotSpp` 只按镜头 ID 索引**：`engine/production/film.js` 的 `isTimeLikeField` 会将白名单之外带 `frame / sec / in / out / dur` 词根的键判为「无消费者的时间字段」（exit 4）。按镜头 ID 映射后，切点只在 `shots[]` 维护一份，`film.js retime` 重排切点时高采样区间自动跟随镜头移动。
@@ -59,18 +59,24 @@ flowchart LR
 - **`definePathtraceFilm(factory)`**（`index.js` + `index.d.ts`）：
   - 在 `threert-render serve` 的 QuickJS 运行时内桥接 `defineGame`，从作业载荷读取 `state.frame` 与 `state.hideTexts`，计算当前所属镜头 `shot`、`localFrame`、`localT`、`shotProgress`，调用 `renderFrame(frame, ctx)`。
   - 在 Node 探测阶段暴露 `.probeFilm({ film, width, height, fps })`，逐帧调用 `textsAt(frame, ctx)` 收集屏幕像素框并写出 `work/texts.json`。
+- **片名字形（`title.mjs`，只在 Node 里跑）**：
+  - 运行时里没有画布也没有字体，所以片名在打包时画好：出片链按 `film.json` 的 `fonts` 第一项在字体缓存里找到文件，经 `bundlePathtraceFilm({ titleFont: { file } })` 交给 `renderTitle` 画成一张灰度图，写进 `scene.bundle.js` 的启动数据；`index.js` 解开后作为 `title` 交给作品工厂函数。拿打好的包去别的机器渲，不用再装字体。
+  - 没写 `fonts` 的作品不传 `titleFont`：启动数据和以前一样，画面不变，`title` 是 `null`。`bundle` 步骤的缓存键带片名字体的 sha256。
+  - 缺字、没取过字体都在开运行目录之前报（`tools/film/lib/fonts.mjs` 的 `fontsCheck`）。
 - **`placeInCameraFrustum` 与 `projectBoxToPixels`**（`camera.js` + `camera.d.ts`）：
   - 根据相机位置、朝向、垂直 `fov` 与画幅宽高比，把近裁面三维铭牌精确摆放到目标像素矩形 `[x, y, w, h]`，并强制将局部 Z 厚度钳制在 `z ≤ 0.0015` 米（`1.5 mm`），消除广角透视侧壁拉伸。
   - `projectBoxToPixels` 将世界空间网格或包围盒反投回像素坐标，保证 `work/texts.json` 里的安全区检测框与真实光追成片逐像素对齐。
 - **`createWaferHudMaterial`**（`hud.js` + `hud.d.ts`）：
   - 注入 `o.base = vec3<f32>(0.0); o.specular = 0.0;`，彻底屏蔽电介质默认的 `4%` 菲涅尔反射，防止近距高强聚光灯扫过前景时把暗底 HUD 洗成灰白色块。
-- **去字对照帧对比度门禁**：对 `work/texts.json` 中每条文字的峰值帧，编排器额外向 `threert-render serve` 发送一条 `state: { frame, hideTexts: true }` 对照帧作业，供 `tools/qa` 计算世界内三维文字与真实光追背景的 WCAG 相对亮度对比度（`≥ 3:1` 硬门）。
+- **去字对照帧：对比度与字形**：对 `work/texts.json` 中每条文字的峰值帧，编排器额外向 `threert-render serve` 发送一条 `state: { frame, hideTexts: true }` 对照帧作业。`tools/qa` 用这两张图做两件事：
+  - `texts.contrast`：世界内三维文字与真实光追背景的 WCAG 相对亮度对比度（`≥ 3:1` 硬门）；
+  - `texts.glyphs`：两张图相减得到字的笔画，和 `renderTitle` 用同一款字体画的参考形状对齐外框，逐字算相似度（`tools/qa/lib/drawn-text.mjs`）。不再只信 `textsAt` 自己报的文字。
 
 ### 3.4 帧级缓存与远程工作站协同
 
 - **热进程 JSONL 渲染**：`pathtrace` 步骤启动单个常驻 `threert-render serve --presets <presetsDir>` 进程，经标准输入逐行喂入帧作业 JSON，避免逐帧冷启动 Vulkan / Metal 设备与重编着色器。
-- **单帧内容寻址缓存**：帧缓存键由 `scene.bundle.js` 哈希、分辨率、帧号、帧 `spp`、`preset`、`denoise`、`seed` 共同决定，存放在 `out/cache/pt-frames/<sceneKey>/f_NNNNNN.png`。修改单个镜头的 `shotSpp` 或局部重渲（`beiming film render films/<名> --shot S02`）时，其余镜头直接硬链接命中缓存。
-- **本机与远程 5090 分工**：日常在开发机独显上跑 `stills` 与 `animatic` 过前两道闸；高采样全片或 4K 交付通过 [`tools/remote/cli.mjs`](../../tools/remote/README.md) 按提交哈希派发到远程工作站隔离工作树执行，校验哈希后拉回本地 `films/<名>/out/`。
+- **单帧内容寻址缓存**：帧缓存键由 `scene.bundle.js` 哈希、分辨率、帧号、帧 `spp`、`preset`、`denoise`、`seed` 共同决定，存放在 `out/cache/pt-frames/<sceneKey>/f_NNNNNN.png`。作品没改时再出片，或局部重渲（`beiming film render films/<名> --shot S02`），渲过的帧直接硬链接命中缓存；场景包里带着整份 `film.json`，所以改了任何一处（只改一个镜头的 `shotSpp` 也算），场景包哈希就变，全片重渲。
+- **本机与远程 5090 分工**：日常在开发机独显上跑 `stills` 与 `animatic` 看画面和节奏；高采样全片或 4K 交付通过 [`tools/remote/cli.mjs`](../../tools/remote/README.md) 按提交哈希派发到远程工作站隔离工作树执行，校验哈希后拉回本地 `films/<名>/out/`。
 
 ## 4. 工程改动的自检清单
 

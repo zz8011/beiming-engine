@@ -345,6 +345,11 @@ test('film qa：终渲补了一份坏的几何记录（缺 mesh）→ 补跑记�
   assert.equal(body.qaRuns.at(-1).status, 'failed');
   const app = runCli(['review', 'approve', 'final', w.rel, '--run', id, '--quote', '成片可以交付', '--source', '测试会话第 4 条', '--reviewer', '测试用户', '--json']);
   assert.notEqual(app.json?.data?.accepted, true, '技术验收失效后不能标为 accepted');
+
+  // 机器拿不准的字：别的项没过时也要在终端点名，不能只在 --json 里有
+  const look = runCli(['qa', w.rel, '--run', id], { stubQa: true, env: { QA_STUB_LOOK: '「归帆」第 60 帧像这行字，但「帆」没完全对上' } });
+  assert.equal(look.code, 4, look.stderr);
+  assert.match(look.stderr, /「归帆」第 60 帧像这行字/);
 });
 
 test('film check：film.js check 报错时保留 data.diagnostics 中的全部错误诊断', () => {
@@ -367,6 +372,22 @@ test('film check：film.js check 报错时保留 data.diagnostics 中的全部�
   assert.equal(spec.exitCode, 4);
   assert.ok(Array.isArray(spec.diagnostics), `spec.diagnostics 应为数组，收到：${JSON.stringify(spec.diagnostics)}`);
   assert.ok(spec.diagnostics.some(d => d.level === 'error'), `spec.diagnostics 不应丢失 error 诊断：${JSON.stringify(spec.diagnostics)}`);
+});
+
+test('D 路线没做完的 overlay: page：出片的命令在开渲之前停下（退出码 2），不建运行目录', () => {
+  const w = makeWork('d', { fonts: false });
+  works.push(w);
+  const fj = path.join(w.dir, 'film.json');
+  const raw = JSON.parse(fs.readFileSync(fj, 'utf8'));
+  raw.pathtrace.overlay = 'page';
+  fs.writeFileSync(fj, `${JSON.stringify(raw, null, 2)}\n`);
+  // 手册 routes/d-pathtrace/README.md 与 docs/routes/pathtrace.md 写的就是这个退出码
+  for (const args of [['stills'], ['animatic'], ['build'], ['render', '--shot', 'S02']]) {
+    const r = runCli([args[0], w.rel, ...args.slice(1)]);
+    assert.equal(r.code, 2, `${args[0]}：${r.stderr}`);
+    assert.match(r.stderr, /index\.html/, args[0]);
+  }
+  assert.ok(!fs.existsSync(path.join(w.dir, 'out')), '不建运行目录');
 });
 
 test('film plan：与 build 共用后端选择（纯离屏与双实现 WebGPU 默认走 offscreen，非 WebGPU 默认走 page，可用 --renderer 切换）', t => {

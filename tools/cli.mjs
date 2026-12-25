@@ -42,8 +42,8 @@ export const COMMANDS = {
     music: { where: 'films', file: 'tools/audio/music.mjs',                    doc: '配乐：guide / build / probe' },
     sfx:   { where: 'films', file: 'tools/env/py.mjs', args: ['tools/sfx_library.py'], doc: '自带音效库：配置、建索引、检索、取用' },
   } },
-  fonts: { doc: 'A 路线字体：取锁定字体、按作品做子集', group: {
-    fetch:  { where: 'films', file: 'tools/fonts/fetch.mjs',                   doc: '取锁定版本的开源字体到本机缓存' },
+  fonts: { doc: 'A、D 路线字体：取锁定的开源字体；A 作品再做子集', group: {
+    fetch:  { where: 'films', file: 'tools/fonts/fetch.mjs',                   doc: '取锁定版本的开源字体到 .cache/fonts' },
     subset: { where: 'films', file: 'tools/fonts/subset.mjs',                  doc: '按作品用到的字做字体子集（A 作品出片前必跑）' },
   } },
   plates: { doc: 'A、B 路线的共享底板与贴图规划', group: {

@@ -34,7 +34,7 @@ beiming film qa films/my-film                          # 补跑/重跑机器 QA�
 - **Python**：统一出片命令 `beiming film build` 会经 `node tools/env/py.mjs` 自动选用仓库 `.venv` 里的 Python，无需手动设 `BEIMING_PY`。独立运行 `mix.py` 时执行 `node tools/env/py.mjs films/<名字>/mix.py`；若仍使用兼容旧入口 `engine/render/build.mjs`，可先运行 `node tools/env/py.mjs --which` 查看解释器路径。
 - **片名字体**：模版自带马善政毛笔楷书的全部简体字（GB 2312 的 6763 个汉字，见 [fonts/](fonts/README.md)），页面只下载片名用到的那几片。片名里有繁体字或生僻字时，渲染日志会报 `[字体缺字]`，QA 的 `texts.glyphs` 不会通过。解决办法：把含这些字的 OFL 字体放进作品的 `fonts/` 目录，登记到 `film.js` 的 `FONTS` 最前面；或者改用简体字。
 - **只要声音和拍点核对、不渲画面**：`beiming film build films/my-film --to cuecheck`（兼容旧入口 `engine/render/build.mjs --skip-video` 也等价转调至此）。
-- **三道闸**（D08）：先过 look（关键帧），再过 animatic（完整的低成本片：C 的短片完整出一遍只要十几秒），都拿到用户认可后才终渲。具体做法见 [routes/README.md](../README.md)「一部作品怎么做」第 4 步。
+- **三道闸**（D08）：默认自动交付，`--final` 不查 look（关键帧）与 animatic（完整的低成本片：C 的短片完整出一遍只要十几秒）；要逐步请用户审片时加 `--delivery-mode review`，两道都拿到用户认可才放行终渲。具体做法见 [routes/README.md](../README.md)「一部作品怎么做」第 4 步。
 - **改哪里**：模版每一处示范了哪条工艺，见 [template/README.md](template/README.md)。
 
 ### 挑风格

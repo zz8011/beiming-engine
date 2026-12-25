@@ -46,16 +46,16 @@
 |---|---|
 | 执行面 | 第三方开源路径追踪运行时 ThreeRT `0.1.1-beiming.1`（Rust + wgpu 硬件光追与 Compute BVH 回退，MIT 许可）；可执行文件存放于仓库外本机缓存 `~/.cache/beiming/pathtrace/<版本>/` 或由 `BEIMING_PT_BIN` 指向，经 `engine/pathtrace/runtime.lock.json` 核对 `sha256`；常驻 `threert-render serve` 热进程直出无损 8-bit BT.709 PNG 序列交 `engine/render/lib/mux.mjs` 一次封装成片（支持 `x264` 与 `--encoder nvenc`） |
 | 画面语言 | 多次弹射全局光照、面光源软阴影、各向异性拉丝钨钢与清漆黑曜石镜面、程序化 WGSL 材质、体积雾与粒子火球、零菲涅尔冲灰三维纳米晶圆 HUD |
-| 代码入口 | `engine/pathtrace/`（`runtime.mjs`、`bundle.mjs` 与纯 ESM `index.js`、`camera.js`、`hud.js`）、`tools/film/lib/pathtrace-steps.mjs`、`routes/d-pathtrace/template/`；工程说明见 [routes/pathtrace.md](routes/pathtrace.md) |
-| 场景契约 | `scene.ts` 从 `../../engine/pathtrace/index.js` 导入 `definePathtraceFilm`，按整数帧 `frame` 纯函数求值（`evaluation: "absolute"`）；可选 `textsAt` 配合 `state.hideTexts` 导出 `work/texts.json` 并渲染同帧去字对照图，实测世界内三维文字对比度 |
-| 已实现 | 3 秒两镜头模版 `stills / animatic / build / render / plan` 端到端出片；单帧内容寻址缓存复用；世界内三维文字安全区与真实 WCAG 对比度门禁；RTX 4070 双次冷渲逐字节确定性验证（工程待办 T25、T26） |
+| 代码入口 | `engine/pathtrace/`（`runtime.mjs`、`bundle.mjs`、`title.mjs` 与纯 ESM `index.js`、`camera.js`、`hud.js`）、`tools/film/lib/pathtrace-steps.mjs`、`routes/d-pathtrace/template/`；工程说明见 [routes/pathtrace.md](routes/pathtrace.md) |
+| 场景契约 | `scene.ts` 从 `../../engine/pathtrace/index.js` 导入 `definePathtraceFilm`，按整数帧 `frame` 纯函数求值（`evaluation: "absolute"`）；可选 `textsAt` 配合 `state.hideTexts` 导出 `work/texts.json` 并渲染同帧去字对照图，实测世界内三维文字的对比度，并核对画面上真是报的那行字 |
+| 已实现 | 3 秒两镜头模版 `stills / animatic / build / render / plan` 端到端出片；单帧内容寻址缓存复用；片名按 `film.json` 的 `title` 与 `fonts` 画成真字；世界内三维文字安全区与真实 WCAG 对比度门禁；RTX 4070 双次冷渲逐字节确定性验证（工程待办 T25、T26） |
 | 验收 | 机器 QA 硬门（含 `pathtrace-hideTexts` 对比度 ≥ 3:1）、实际 GPU 与硬件光追状态记录、同一提交两次 `--no-cache` 帧哈希一致 |
 | 未实现 | 16-bit 分层通道对接 A 路线屏幕空间墨线与 Kuwahara 纸纹后期；复杂骨骼蒙皮角色 IK 表演 |
 | 许可 | 上游 `meshy-dev/ThreeRT` 为 MIT 许可（可选动态链接 OIDN Apache-2.0），无 FSL 竞争性使用限制，可商业交付（D13）；运行时二进制不进 git（D10），D 路线的两个目录（`engine/pathtrace/`、`routes/d-pathtrace/`）内不放上游 Rust / WESL / WGSL 源码，核心帧源的源码边界见[核心帧源的源码边界](DECISIONS.md#D14)（D14）；另见 [THIRD-PARTY](../THIRD-PARTY.md) 与 [register.md](rights/register.md) R15 |
 
 ## 四条路线共用的规矩
 
-1. **证据分路线**：A 的 WebGL / 离屏数据、B 的原生设备与编码器、C 的历史成片、D 的光追硬件与采样配置，四者不互相引用为对方成绩。四条路线共用同一道机器 QA 门；B 的原生片没有页面文字检查，D 的三维文字由 `work/texts.json` 与 `state.hideTexts` 去字对照帧实测安全区与对比度。
+1. **证据分路线**：A 的 WebGL / 离屏数据、B 的原生设备与编码器、C 的历史成片、D 的光追硬件与采样配置，四者不互相引用为对方成绩。四条路线共用同一道机器 QA 门；B 的原生片没有页面文字检查，D 的三维文字由 `work/texts.json` 与 `state.hideTexts` 去字对照帧实测安全区与对比度，并核对画面上真有报的那行字。
 2. **状态三分离**：已输出、技术检查通过、用户认可是三件事；归档里的历史成片不等于被认可，被否定的版本不进入作品站。
 3. **许可不可移除**：风格库与 [LICENSES](../LICENSES) 的许可证、署名必须保留；外部运行时按各自许可与登记册（R13、R14、R15）处理。
 4. **新作品独立目录**：作品放 `films/<名字>/`；《北冥》原版 `src/` 与基准帧不动。
