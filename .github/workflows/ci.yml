@@ -804,6 +804,12 @@ jobs:
           else
             node tools/repo-check/lint-changed.mjs
           fi
+      - name: 缓存字体
+        if: runner.environment != 'self-hosted'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/fonts
+          key: fonts-${{ hashFiles('fonts/fonts.lock.json') }}
       - name: 生成离线演示的字体子集并核对哈希
         env:
           BEIMING_PY: ${{ steps.venv.outputs.python-path }}

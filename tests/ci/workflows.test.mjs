@@ -251,6 +251,43 @@ test('ci.yml：check 对 PR / push 变更文件执行 lint-changed 强阻断，�
   assert.equal(step['continue-on-error'], undefined, 'lint-changed 不得吞红');
 });
 
+test('ci.yml：check 作业配置按 fonts/fonts.lock.json 精确键控的 .cache/fonts 缓存（无 restore-keys、零重试、保留子集生成与 SHA-256 校验）', () => {
+  const parsed = parseYaml(read('.github/workflows/ci.yml'), { strict: true, uniqueKeys: true });
+  const cacheAction = 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9';
+  const expectedKey = "fonts-${{ hashFiles('fonts/fonts.lock.json') }}";
+  const assertCheckFontCache = (job) => {
+    const steps = job.steps ?? [];
+    const checkoutIdx = steps.findIndex(s => String(s.uses).startsWith('actions/checkout@'));
+    const cacheIdx = steps.findIndex(s => String(s.uses).startsWith('actions/cache@') && s.with?.path === '.cache/fonts');
+    const fetchIdx = steps.findIndex(s => typeof s.run === 'string' && s.run.includes('tools/fonts/fetch.mjs'));
+    assert.ok(cacheIdx >= 0, 'check 作业缺少 .cache/fonts actions/cache 步骤');
+    assert.ok(checkoutIdx >= 0 && checkoutIdx < cacheIdx && cacheIdx < fetchIdx, 'check 作业字体缓存必须位于 checkout 之后、tools/fonts/fetch.mjs 之前');
+    const cacheStep = steps[cacheIdx];
+    assert.equal(cacheStep.uses, cacheAction, 'check 作业字体缓存 actions/cache 必须锁定 40 位 commit SHA');
+    assert.equal(cacheStep.if, "runner.environment != 'self-hosted'", 'check 作业云端字体缓存须排除自托管');
+    assert.equal(cacheStep.with?.key, expectedKey, 'check 作业字体缓存键必须精确绑定 fonts/fonts.lock.json 哈希');
+    assert.equal(cacheStep.with?.['restore-keys'], undefined, 'check 作业字体缓存严禁配置模糊 restore-keys');
+    const fetchStep = steps[fetchIdx];
+    assert.doesNotMatch(fetchStep.run, /--timeout|\bretry\b|\bfor\s+\w+\s+in\s+1\s+2/i, 'check 作业字体拉取严禁放宽超时或加盲目重试');
+    assert.match(fetchStep.run, /node tools\/fonts\/subset\.mjs films\/wonderx-m0/, 'check 作业不得跳过 wonderx-m0 子集生成');
+    assert.match(fetchStep.run, /node tools\/fonts\/subset\.mjs films\/wonderx\b/, 'check 作业不得跳过 wonderx 子集生成');
+  };
+  assertCheckFontCache(parsed.jobs.check);
+  const renderFontCache = parsed.jobs.render.steps.find(s => String(s.uses).startsWith('actions/cache@') && s.with?.path === '.cache/fonts');
+  assert.equal(renderFontCache?.with?.key, expectedKey, 'check 与 render 须共用同一 fonts/fonts.lock.json 字体缓存键');
+  // 负向变异：删缓存、改键名、加 restore-keys、删 subset.mjs 均必红
+  const mutateCheck = (fn) => {
+    const copy = structuredClone(parsed.jobs.check);
+    fn(copy);
+    assert.throws(() => assertCheckFontCache(copy), assert.AssertionError);
+  };
+  mutateCheck(j => { j.steps = j.steps.filter(s => s.with?.path !== '.cache/fonts'); });
+  mutateCheck(j => { j.steps.find(s => s.with?.path === '.cache/fonts').with.key = 'fonts-static'; });
+  mutateCheck(j => { j.steps.find(s => s.with?.path === '.cache/fonts').with['restore-keys'] = 'fonts-'; });
+  mutateCheck(j => { const f = j.steps.find(s => s.run?.includes('tools/fonts/fetch.mjs')); f.run = f.run.replace('--only ', '--timeout 1200 --only '); });
+  mutateCheck(j => { const f = j.steps.find(s => s.run?.includes('tools/fonts/fetch.mjs')); f.run = f.run.split('\n').filter(l => !l.includes('wonderx-m0')).join('\n'); });
+});
+
 test('ci.yml：十四个 job 都在（含路径过滤 filter、Rust 内核 rust 与汇总门 rust-gate、Node 22 分片 unit-matrix 与汇总门 unit、轻量纯单测 unit-node24 与 smoke-render、env-smoke、windows-paths 非矩阵汇总门，以及实跑 Blender 测试的独立检查 blender），各有时限；权限只读；windows-paths 用 PowerShell 且去掉 Git Bash；环境自检三平台', () => {
   const text = read('.github/workflows/ci.yml'), jobs = jobsOf(text);
   assert.deepEqual(Object.keys(jobs), ['filter', 'rust', 'rust-gate', 'unit-matrix', 'unit', 'unit-node24', 'check', 'render', 'smoke-render', 'env-smoke-matrix', 'env-smoke', 'windows-paths-matrix', 'windows-paths', 'blender']);
