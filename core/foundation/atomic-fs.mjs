@@ -11,9 +11,28 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const IS_WINDOWS = process.platform === 'win32';
-const WINDOWS_RENAME_RETRY = new Set(['EPERM', 'EACCES', 'EBUSY']);
+/** Win32 瞬态文件冲突错误码（其余错误及非 win32 平台一律 fail-closed 立即抛出）。 */
+export const WINDOWS_TRANSIENT_FS_CODES = Object.freeze(new Set(['EPERM', 'EBUSY', 'EACCES']));
+/** Win32 递归删除瞬态错误码：在基础集合上补充 NTFS delete-pending 目录常见的 ENOTEMPTY。 */
+export const WINDOWS_TRANSIENT_RM_RECURSIVE_CODES = Object.freeze(new Set([...WINDOWS_TRANSIENT_FS_CODES, 'ENOTEMPTY']));
+const WINDOWS_RENAME_RETRY = WINDOWS_TRANSIENT_FS_CODES;
+const DEFAULT_FS_RETRY_DELAYS_MS = Object.freeze([10, 20, 40, 80, 160]);
 const SETIMMEDIATE_RETRIES = 8;
 const RENAME_DELAYS_MS = [2, 4, 6, 10, 15, 20, 25, 30, 35, ...Array(41).fill(40)]; // 第二阶段 50 档
+
+function resolveBackoffDelays({ delaysMs, maxRetries, baseDelayMs = 10, maxDelayMs = 200 } = {}) {
+  if (Array.isArray(delaysMs)) return delaysMs;
+  if (maxRetries === undefined) return DEFAULT_FS_RETRY_DELAYS_MS;
+  return Array.from({ length: Math.max(0, maxRetries) }, (_, i) => Math.min(maxDelayMs, baseDelayMs * (2 ** i)));
+}
+
+// 同步退避的默认实现：同步路径不能交给事件循环定时器，用共享内存上的 Atomics.wait 真实阻塞当前线程。
+// Node.js >= 22 主线程可用（v22.12 / v24.22 实测阻塞等待）；模块级共享一份 4 字节缓冲即可，wait 仅作时钟用。
+const SLEEP_WAIT_BUF = new Int32Array(new SharedArrayBuffer(4));
+/** 默认真实同步退避：`delayMs > 0` 时阻塞等待，否则立即返回。单测可注入 `sleepSync` 覆盖（如 `() => {}` 快进）。 */
+export function fsDefaultSleepSync(delayMs) {
+  if (delayMs > 0) Atomics.wait(SLEEP_WAIT_BUF, 0, 0, delayMs);
+}
 
 /** 原子写失败。`stage` 是出错的步骤，`cause` 是底层错误，`cleanupErrors` 是清理临时文件时又出的错。 */
 export class AtomicWriteError extends Error {
@@ -242,4 +261,83 @@ export async function atomicWriteJson(targetPath, value, opts = {}) {
   const json = JSON.stringify(value, null, space);
   if (json === undefined) throw new TypeError('atomicWriteJson: value 必须能序列化成 JSON 值');
   return atomicWriteFile(targetPath, `${json}\n`, rest);
+}
+
+/** 同步 rename 有界退避：仅 win32 且命中 retryCodes 时重试，目录目标首错即抛，其余错误与非 win32 零重试 fail-closed。默认退避为真实同步等待（fsDefaultSleepSync），可注入 sleepSync 覆盖。 */
+export function fsRetryRenameSync(src, dst, opts = {}) {
+  const { platform = process.platform, renameFn = syncFs.renameSync, lstatFn = syncFs.lstatSync, sleepSync = fsDefaultSleepSync, retryCodes = WINDOWS_TRANSIENT_FS_CODES, signal } = opts;
+  const delays = resolveBackoffDelays(opts);
+  signal?.throwIfAborted();
+  if (platform !== 'win32') return renameFn(src, dst);
+  for (let attempt = 0; ; attempt += 1) {
+    signal?.throwIfAborted();
+    try { return renameFn(src, dst); } catch (err) {
+      if (!retryCodes.has(err?.code) || attempt >= delays.length) throw err;
+      if (attempt === 0) {
+        let isDir = false;
+        try { isDir = Boolean(lstatFn(dst, { throwIfNoEntry: false })?.isDirectory()); } catch { /* 保留原错 */ }
+        if (isDir) throw err;
+      }
+      if (sleepSync) sleepSync(delays[attempt]);
+    }
+  }
+}
+
+/** 异步 rename 有界退避：仅 win32 且命中 retryCodes 时重试，响应 AbortSignal，其余错误与非 win32 零重试 fail-closed。 */
+export async function fsRetryRename(src, dst, opts = {}) {
+  const { platform = process.platform, renameFn = fs.rename, lstatFn = fs.lstat, sleepFn = sleep, retryCodes = WINDOWS_TRANSIENT_FS_CODES, signal } = opts;
+  const delays = resolveBackoffDelays(opts);
+  signal?.throwIfAborted();
+  if (platform !== 'win32') return renameFn(src, dst);
+  for (let attempt = 0; ; attempt += 1) {
+    signal?.throwIfAborted();
+    try { return await renameFn(src, dst); } catch (err) {
+      if (!retryCodes.has(err?.code) || attempt >= delays.length) throw err;
+      if (attempt === 0) {
+        const st = await Promise.resolve().then(() => lstatFn(dst)).catch(() => null);
+        if (st?.isDirectory()) throw err;
+      }
+      await sleepFn(delays[attempt], undefined, { signal });
+      signal?.throwIfAborted();
+    }
+  }
+}
+
+/** 同步 rm 有界退避：仅 win32 且命中 retryCodes（recursive:true 默认含 ENOTEMPTY）时重试，非 win32 与非瞬态错误零重试 fail-closed。默认退避为真实同步等待（fsDefaultSleepSync），可注入 sleepSync 覆盖。 */
+export function fsRetryRmSync(target, opts = {}) {
+  const { recursive = false, force = false, platform = process.platform, rmFn = syncFs.rmSync, sleepSync = fsDefaultSleepSync, beforeRetry, signal } = opts;
+  const retryCodes = opts.retryCodes ?? (recursive ? WINDOWS_TRANSIENT_RM_RECURSIVE_CODES : WINDOWS_TRANSIENT_FS_CODES);
+  const rmOpts = { recursive, force };
+  const delays = resolveBackoffDelays(opts);
+  signal?.throwIfAborted();
+  if (platform !== 'win32') return rmFn(target, rmOpts);
+  // 统一走有界指数退避循环，不再分流原生 maxRetries fast-path：原生 rmSync 不重试 EACCES、
+  // 无指数退避与 maxDelayMs 封顶，与 retryCodes/maxDelayMs 声明的契约不一致（M6 掏空即红的唯一权威路径）。
+  for (let attempt = 0; ; attempt += 1) {
+    signal?.throwIfAborted();
+    try { return rmFn(target, rmOpts); } catch (err) {
+      if (!retryCodes.has(err?.code) || attempt >= delays.length) throw err;
+      beforeRetry?.(target, err, attempt);
+      if (sleepSync) sleepSync(delays[attempt]);
+    }
+  }
+}
+
+/** 异步 rm 有界退避：仅 win32 且命中 retryCodes（recursive:true 默认含 ENOTEMPTY）时重试，响应 AbortSignal，非 win32 与非瞬态错误零重试 fail-closed。 */
+export async function fsRetryRm(target, opts = {}) {
+  const { recursive = false, force = false, platform = process.platform, rmFn = fs.rm, sleepFn = sleep, beforeRetry, signal } = opts;
+  const retryCodes = opts.retryCodes ?? (recursive ? WINDOWS_TRANSIENT_RM_RECURSIVE_CODES : WINDOWS_TRANSIENT_FS_CODES);
+  const rmOpts = { recursive, force };
+  const delays = resolveBackoffDelays(opts);
+  signal?.throwIfAborted();
+  if (platform !== 'win32') return rmFn(target, rmOpts);
+  for (let attempt = 0; ; attempt += 1) {
+    signal?.throwIfAborted();
+    try { return await rmFn(target, rmOpts); } catch (err) {
+      if (!retryCodes.has(err?.code) || attempt >= delays.length) throw err;
+      if (beforeRetry) await beforeRetry(target, err, attempt);
+      await sleepFn(delays[attempt], undefined, { signal });
+      signal?.throwIfAborted();
+    }
+  }
 }

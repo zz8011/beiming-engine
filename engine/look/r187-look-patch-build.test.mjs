@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fsRetryRmSync } from '../../core/foundation/atomic-fs.mjs';
 import * as THREE from 'three';
 import { verifyShaderPatchBuild, runLookChildInGroup, cleanupLookChildren, mapPool } from './r187-look-regression.mjs';
 import { CORRUPTIONS } from './r187-look-regression.scene.mjs';
@@ -149,7 +150,7 @@ test('FX22-4 构建命令：夹具影片不改时正常出图；改错一段片�
     const late = ran.get('late');
     assert.ok(late.status === 1 ? !late.png && /错误\[failure\.shader-error\]：.*s6-late：着色器锚点缺失/.test(late.stderr) : late.status === 0 && fs.readFileSync(late.file).equals(fs.readFileSync(ok.file)),
       `late：退出码 ${late.status}，${late.png ? '留了图' : '没留图'}：${late.stderr.slice(-400)}`);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { fsRetryRmSync(dir, { recursive: true, force: true }); }
 });
 
 test('FX22-6 CSP 正文核验与同源 iframe Blob：两版在单采样和四倍采样下都执行正式出图命令', browserOnly, async t => {
@@ -176,7 +177,7 @@ test('FX22-6 CSP 正文核验与同源 iframe Blob：两版在单采样和四倍
         assert.ok(fs.readFileSync(clean.file).equals(fs.readFileSync(forge.file)), '与同版本、同采样的正常 PNG 逐字节相等');
       });
     }
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { fsRetryRmSync(dir, { recursive: true, force: true }); }
 });
 
 test('FX22-5 构建命令（四审两项与交付前红队四项）：材质参数里的注释、假锚点不把补丁引到不生效的地方；空消息的读出口挡不住真的补丁错，合成的读出口冒充不了补丁错；页面挡住 fetch、换地址加载 patch.js 也读得到', browserOnly, async t => {
@@ -240,7 +241,7 @@ test('FX22-5 构建命令（四审两项与交付前红队四项）：材质参�
     }
     // patch.js 的原文装进 blob: 地址再导入（不是 patch.js 的路径，请求记录里认不出）：是引擎的原文，它记的错照样读到
     fails(ran.get('blob'), ID_MISS, 'patch=blob');
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { fsRetryRmSync(dir, { recursive: true, force: true }); }
 });
 
 test('FX22-7 确定性进程组清理：子进程拉起忽略 SIGTERM 的孙进程在超时或提前退出后整组清零无残留', { skip: WIN && 'POSIX 进程组测试' }, async () => {
@@ -268,7 +269,7 @@ const wait = setInterval(() => { if (require('node:fs').existsSync(process.env.B
     assert.equal(rLeak.leaked, true, '首领退出后组内仍有孙进程必须被检出');
     const leakGrandchild = Number(fs.readFileSync(leakPidFile, 'utf8'));
     assert.equal(pidAlive(leakGrandchild), false, `残留检出并清理后孙进程 ${leakGrandchild} 必须已彻底退出`);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { fsRetryRmSync(dir, { recursive: true, force: true }); }
 });
 
 test('FX22-8 并发池失败中止与 allSettled 收口：单作业抛错立即中止兄弟子进程、等全部 worker 落定后才 reject，清理目录后零新增 spawn 且目录不被重建', { skip: WIN && 'POSIX 进程组测试' }, async t => {
@@ -300,6 +301,7 @@ setInterval(() => {}, 1000);`;
             started.push(job);
             if (job === 'fail-first') {
               for (let step = 0; step < 250 && !fs.existsSync(readyFile); step++) {
+                // watchdog: 等待兄弟子进程写出 readyFile 的有界握手轮询，非精度断言尺子
                 await new Promise(resolve => setTimeout(resolve, 20));
               }
               assert.equal(fs.existsSync(readyFile), true, '兄弟子进程应在触发首错前完成就绪握手');
@@ -337,9 +339,10 @@ setInterval(() => {}, 1000);`;
         assert.ok(Number.isSafeInteger(siblingPid) && siblingPid > 0, `兄弟子进程 pid 非法：${siblingPid}`);
         assert.equal(pidAlive(siblingPid), false, `兄弟子进程 ${siblingPid} 在 mapPool reject 时必须已被彻底清除`);
       } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
+        fsRetryRmSync(dir, { recursive: true, force: true });
       }
       await cleanupLookChildren();
+      // watchdog: 延迟写入负向观测窗（验证残余兄弟任务不再重建目录），非精度断言尺子
       await new Promise(resolve => setTimeout(resolve, 180));
       assert.equal(spawnCount, 1, 'cleanupLookChildren 返回后不得再新增 spawn');
       assert.equal(fs.existsSync(dir), false, '已清理的临时目录不得被残余兄弟任务重建');

@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
+import { fsRetryRmSync } from '../../../core/foundation/atomic-fs.mjs';
 import { gateInspectWebgpuScene, parseUrl, shouldUseNoSandbox, stopTree } from '../webgpu-gate.mjs';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -35,7 +36,7 @@ test.before(() => {
 });
 
 test.after(() => {
-  if (tmpRoot) fs.rmSync(tmpRoot, { recursive: true, force: true });
+  if (tmpRoot) fsRetryRmSync(tmpRoot, { recursive: true, force: true });
 });
 
 function sendWsText(socket, obj) {
@@ -59,6 +60,7 @@ async function createMockCdpServer(behavior = {}) {
   let evalCount = 0;
   let port = 0;
   const schedule = (fn, ms) => {
+    // watchdog: mock CDP 协议异步断开/慢响应模拟定时器，非断言尺子
     const t = setTimeout(() => { timers.delete(t); fn(); }, ms);
     timers.add(t);
     return t;
@@ -209,7 +211,7 @@ test('P1-2: CDP WebSocket disconnect during poll gap aborts fast without deadloc
   const prevEnv = { TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP };
   const stubScript = path.join(tmpRoot, 'p1-2-chrome-stub.mjs');
   const pidFile = path.join(tmpRoot, 'p1-2-chrome.pid');
-  fs.rmSync(pidFile, { force: true });
+  fsRetryRmSync(pidFile, { force: true });
   fs.writeFileSync(
     stubScript,
     `import fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nprocess.stderr.write('DevTools listening on ws://127.0.0.1:${cdp.port}/devtools/browser/fake\\n');\nsetInterval(() => {}, 1000);\n`,
@@ -255,7 +257,7 @@ test('P1-3: POSIX stopTree reaps orphan grandchildren in -pgid even after leader
 
   async function runOrphanCase(ignoreSigterm) {
     const gcPidFile = path.join(tmpRoot, `gc-${ignoreSigterm ? 'sigkill' : 'sigterm'}.pid`);
-    fs.rmSync(gcPidFile, { force: true });
+    fsRetryRmSync(gcPidFile, { force: true });
     const grandchildCode = [
       "const fs = require('node:fs');",
       ignoreSigterm ? "process.on('SIGTERM', () => {});" : '',
@@ -280,12 +282,15 @@ test('P1-3: POSIX stopTree reaps orphan grandchildren in -pgid even after leader
     let gcPid = null;
     try {
       // Wait for leader to exit early AND grandchild to write its PID.
+      // watchdog: 等待孤儿孙进程写回 PID 与首领退出的有界轮询，非精度断言尺子
       const deadline = Date.now() + 5000;
+      // watchdog: 等待孤儿孙进程写回 PID 与首领退出的有界轮询，非精度断言尺子
       while (Date.now() < deadline) {
         if (exited.done && fs.existsSync(gcPidFile)) {
           const raw = fs.readFileSync(gcPidFile, 'utf8').trim();
           if (/^\d+$/.test(raw)) { gcPid = Number(raw); break; }
         }
+        // watchdog: PID 握手轮询间隔，非断言尺子
         await new Promise(r => setTimeout(r, 20));
       }
       assert.equal(exited.done, true, 'detached leader did not exit early as expected');
