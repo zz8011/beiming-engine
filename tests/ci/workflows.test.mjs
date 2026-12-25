@@ -254,7 +254,7 @@ test('ci.yml：check 对 PR / push 变更文件执行 lint-changed 强阻断，�
 test('ci.yml：check 作业配置按 fonts/fonts.lock.json 精确键控的 .cache/fonts 缓存（无 restore-keys、零重试、保留子集生成与 SHA-256 校验）', () => {
   const parsed = parseYaml(read('.github/workflows/ci.yml'), { strict: true, uniqueKeys: true });
   const cacheAction = 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9';
-  const expectedKey = "fonts-${{ hashFiles('fonts/fonts.lock.json') }}";
+  const expectedKey = "fonts-wonderx-${{ hashFiles('fonts/fonts.lock.json') }}";
   const assertCheckFontCache = (job) => {
     const steps = job.steps ?? [];
     const checkoutIdx = steps.findIndex(s => String(s.uses).startsWith('actions/checkout@'));
@@ -274,7 +274,7 @@ test('ci.yml：check 作业配置按 fonts/fonts.lock.json 精确键控的 .cach
   };
   assertCheckFontCache(parsed.jobs.check);
   const renderFontCache = parsed.jobs.render.steps.find(s => String(s.uses).startsWith('actions/cache@') && s.with?.path === '.cache/fonts');
-  assert.equal(renderFontCache?.with?.key, expectedKey, 'check 与 render 须共用同一 fonts/fonts.lock.json 字体缓存键');
+  assert.notEqual(renderFontCache?.with?.key, expectedKey, 'check 只拉取 4/9 字体，不得与 render 全量字体缓存共用同一不可变键');
   // 负向变异：删缓存、改键名、加 restore-keys、删 subset.mjs 均必红
   const mutateCheck = (fn) => {
     const copy = structuredClone(parsed.jobs.check);
