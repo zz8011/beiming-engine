@@ -111,8 +111,9 @@ async function writeSpec(jobDir, job) {
   const partial = path.join(jobDir, `.${randomBytes(8).toString('hex')}.partial`);
   try {
     const handle = await fs.open(partial, 'wx');
-    await handle.writeFile(JSON.stringify(job), 'utf8');
-    await handle.close();
+    // 先关句柄再在 catch 里删临时文件：避免 POSIX fd 泄漏与 Windows EBUSY
+    try { await handle.writeFile(JSON.stringify(job), 'utf8'); }
+    finally { await handle.close(); }
     await fs.rename(partial, spec);
   } catch (error) {
     await fs.rm(partial, { force: true });
@@ -124,19 +125,21 @@ async function writeSpec(jobDir, job) {
 export function createAngeloAdapter({
   command = 'angelo',
   args = [],
-  env = {},
+  env = undefined,
   assetRoot,
   maxTimeoutMs = 3_600_000,
   spawnFn = spawn,
 } = {}) {
   if (typeof command !== 'string' || !command.trim()) throw new CoreError({ code: 'INVALID_VALUE', path: '/command', received: command, expected: 'Angelo 可执行文件' });
   if (typeof assetRoot !== 'string' || !path.isAbsolute(assetRoot)) throw new CoreError({ code: 'INVALID_VALUE', path: '/assetRoot', received: assetRoot, expected: '资产根的绝对路径' });
-  if (!plainRecord(env) || !Array.isArray(args)) throw new CoreError({ code: 'INVALID_VALUE', path: '/adapter', expected: 'env 为对象、args 为数组' });
+  if ((env !== undefined && !plainRecord(env)) || !Array.isArray(args)) throw new CoreError({ code: 'INVALID_VALUE', path: '/adapter', expected: 'env 为对象、args 为数组' });
   const extraArgs = args.map(String);
+  // 对齐 ipc-jsonl.mjs：省略 env 时透传 undefined 继承宿主完整 process.env（含 PATH/SystemRoot/HOME）；显式传入对象时才隔离覆盖
+  const spawnEnv = env === undefined ? undefined : { ...env };
   const reaper = createChildReaper();
   const jobDir = path.join(assetRoot, JOB_DIR);
 
-  const runCli = (cliArgs, timeoutMs) => runProcess({ reaper, spawnFn, command, args: [...extraArgs, ...cliArgs], env, cwd: assetRoot, timeoutMs });
+  const runCli = (cliArgs, timeoutMs) => runProcess({ reaper, spawnFn, command, args: [...extraArgs, ...cliArgs], env: spawnEnv, cwd: assetRoot, timeoutMs });
 
   /** 版本探针：Angelo 与其内嵌 Blender 都要正好对上，任何一项不符即 ENV_BACKEND_UNAVAILABLE。 */
   async function probe() {
@@ -151,7 +154,9 @@ export function createAngeloAdapter({
     if (!inside(assetRoot, target)) throw toolError('INVALID_ANGELO_ASSET', `资产路径逃出资产根：${file}`, { received: file });
     const [rootReal, fileReal] = await Promise.all([fs.realpath(assetRoot), fs.realpath(target).catch(() => null)]);
     if (!fileReal || !inside(rootReal, fileReal)) throw toolError('INVALID_ANGELO_ASSET', `资产不存在或经符号链接逃出资产根：${file}`, { received: file });
-    if ((await fs.stat(fileReal)).size !== bytes || bytes > MAX_ASSET_BYTES) throw toolError('INVALID_ANGELO_ASSET', `资产大小与声明不符：${file}`, { received: bytes });
+    const stat = await fs.stat(fileReal);
+    if (!stat.isFile()) throw toolError('INVALID_ANGELO_OUTPUT', `资产路径不是普通文件：${file}`, { received: file });
+    if (stat.size !== bytes || bytes > MAX_ASSET_BYTES) throw toolError('INVALID_ANGELO_ASSET', `资产大小与声明不符：${file}`, { received: bytes });
     const data = new Uint8Array(await fs.readFile(fileReal));
     const digest = createHash('sha256').update(data).digest('hex');
     if (digest !== sha256) throw new CoreError({ code: 'VERIFY_ASSET_DIGEST_MISMATCH', path: '/result/asset/sha256', received: digest, expected: sha256 });
