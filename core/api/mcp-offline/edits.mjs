@@ -4,24 +4,39 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import fs from 'node:fs/promises';
 import { atomicWriteFile } from '../../foundation/index.mjs';
-import { invalid, notFound } from '../errors-helper.mjs';
+import { invalid, notFound, permissionDenied, wrapCoreError } from '../errors-helper.mjs';
 import { resolveSandboxPath } from '../transport.mjs';
 
 export const MAX_EDITS = 64;
-const occurrences = (text, part) => text.split(part).length - 1;
 
-/** old 命中的行（最多 limit 处）：行号加该行开头，帮调用方把 old 补成唯一。 */
-function hitLines(text, part, limit) {
-  const lines = [];
-  for (let from = 0; lines.length < limit;) {
-    const at = text.indexOf(part, from);
-    if (at < 0) break;
-    const start = text.lastIndexOf('\n', at) + 1;
-    const end = text.indexOf('\n', at);
-    lines.push(`L${text.slice(0, at).split('\n').length}: ${text.slice(start, end < 0 ? undefined : end).trim().slice(0, 80)}`);
-    from = at + part.length;
+/**
+ * 逐个访问 part 的全部命中，重叠的也算（'aaa' 里的 'aa' 在第 0、1 位各一处）：每次只前进 1 个字符。
+ * visit(行号, 该行文本) 返回 false 即停。行号随扫描位置递增，不逐次从头数换行。
+ */
+function eachHit(text, part, visit) {
+  let line = 1;
+  let start = 0;
+  let end = text.indexOf('\n');
+  let seen = 0;
+  let textOfLine = '';
+  for (let at = text.indexOf(part); at >= 0; at = text.indexOf(part, at + 1)) {
+    while (end >= 0 && end < at) { start = end + 1; line += 1; end = text.indexOf('\n', start); }
+    if (seen !== line) { seen = line; textOfLine = text.slice(start, end < 0 ? undefined : end); }
+    if (visit(line, textOfLine) === false) return;
   }
-  return lines;
+}
+
+function occurrences(text, part) {
+  let count = 0;
+  eachHit(text, part, () => { count += 1; });
+  return count;
+}
+
+/** old 命中的行（最多 limit 行，重叠命中落在同一行只列一次）：行号加该行开头，帮调用方把 old 补成唯一。 */
+function hitLines(text, part, limit) {
+  const lines = new Set();
+  eachHit(text, part, (line, textOfLine) => { lines.add(`L${line}: ${textOfLine.trim().slice(0, 80)}`); return lines.size < limit; });
+  return [...lines];
 }
 
 /** old 一处都没命中时，找与它共享双字片段最多的两行：near it: 行号 内容。 */
@@ -42,14 +57,16 @@ function miss(text, old, count, at) {
 export function applyAtomicEdits(text, edits) {
   if (typeof text !== 'string') throw invalid('文本字符串', '/text', typeof text);
   if (!Array.isArray(edits) || !edits.length || edits.length > MAX_EDITS) throw invalid(`1 到 ${MAX_EDITS} 条 [old, new]`, '/edits', edits);
-  edits.forEach((pair, i) => {
+  // 按下标走而不是 forEach：稀疏数组的空洞要在这里当非法项拦下，否则后面解构时会抛出原生 TypeError。
+  for (let i = 0; i < edits.length; i += 1) {
+    const pair = edits[i];
     const at = `/edits/${i}`;
     if (!Array.isArray(pair) || pair.length !== 2 || pair.some((part) => typeof part !== 'string')) throw invalid('[old, new]，两个字符串', at, pair);
     if (!pair[0]) throw invalid('非空的 old', `${at}/0`, pair[0]);
     if (pair[0] === pair[1]) throw invalid('old 与 new 不同的补丁（相同的是空操作）', at, pair);
     const count = occurrences(text, pair[0]);
     if (count !== 1) throw miss(text, pair[0], count, at);
-  });
+  }
   let out = text;
   for (const [oldText, newText] of edits) {
     // 前一条的 new 可能让这一条的 old 不再唯一：同样整批拒绝，不猜改哪一处。
@@ -62,10 +79,16 @@ export function applyAtomicEdits(text, edits) {
 /** 落盘入口：路径先过沙箱（防 ..、绝对路径与符号链接逃逸），补丁在内存里算完才原子写。 */
 export async function applyEditsToFile(file, edits, { sandboxRoot, at = '/file' } = {}) {
   const target = await resolveSandboxPath(sandboxRoot, file, { mode: 'write', at });
-  const original = await fs.readFile(target, 'utf8').catch((err) => {
-    if (err?.code === 'ENOENT') throw notFound('沙箱里已有的文件', at, file);
-    throw err;
-  });
+  const failed = (err) => {
+    if (err?.code === 'ENOENT') return notFound('沙箱里已有的普通文件', at, file);
+    if (err?.code === 'EISDIR' || err?.code === 'ENOTDIR') return invalid('沙箱里的普通文件（不是目录）', at, file);
+    if (err?.code === 'EACCES' || err?.code === 'EPERM') return permissionDenied('沙箱里读得到的文件', at, file);
+    return wrapCoreError(err, at, '读取待修改的文件');
+  };
+  // 先看是不是普通文件再读：目录、管道读不出文本，管道还会把调用挂住。
+  const stat = await fs.stat(target).catch((err) => { throw failed(err); });
+  if (!stat.isFile()) throw invalid('沙箱里的普通文件（不是目录或设备）', at, file);
+  const original = await fs.readFile(target, 'utf8').catch((err) => { throw failed(err); });
   const next = applyAtomicEdits(original, edits);
   await atomicWriteFile(target, next);
   return { applied: edits.length, bytes: [Buffer.byteLength(original), Buffer.byteLength(next)] };

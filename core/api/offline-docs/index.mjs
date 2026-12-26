@@ -13,8 +13,10 @@ import { CODING_RULES, CONTACT_SHEET_SOP, DOCS_INDEX_VERSION, IRON_RULES, SYMBOL
 export const DOCS_TOKEN_BUDGET = 1200;
 // 版本元数据读的是包根下的 package.json；包根的算法取 foundation 那一份，不按本文件的目录深度再拼一遍。
 export { REPO_ROOT as PACKAGE_ROOT };
-const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
-const SAFE_SYMBOL_RE = /^[-A-Za-z_][-\w.]{0,63}$/;
+// 只收安全标识：开头是字母或数字，其余限 . _ : -；出现 ..（R01..、a..b）按越界输入拒绝，不落到 NOT_FOUND。
+const SAFE_ID_RE = /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
+// 符号名同理，另许开头的 -（--python-exit-code）；不放行 :，报错文案与此一致。
+const SAFE_SYMBOL_RE = /^(?!.*\.\.)[-A-Za-z_][-\w.]{0,63}$/;
 const FIND_LIMIT = 8;
 // 与 MCP tools/list 同一份声明：schema 取 untuple 之后的那份，不再自己拼。
 const VERB_DEFS = buildToolDefinitions();
@@ -94,7 +96,7 @@ export function catDoc(id) {
 /** spec：按符号名取单条精准 spec；8 个契约动词给标题、说明与入参 schema。 */
 export function lookupSpec(symbol) {
   if (typeof symbol !== 'string' || !SAFE_SYMBOL_RE.test(symbol)) {
-    throw rejected(invalid('符号名：字母、数字、_ . : -，不含路径分隔符与空白', '/symbol', symbol), String(symbol ?? ''), SYMBOLS);
+    throw rejected(invalid('符号名：字母、数字、_ . -，不含路径分隔符、.. 与空白', '/symbol', symbol), String(symbol ?? ''), SYMBOLS);
   }
   const spec = SYMBOL_SPECS.find((s) => s.symbol === symbol);
   if (spec) return fit({ spec });

@@ -11,8 +11,22 @@ export const SHOW_WIDTH = 512;
 export const IMAGE_BYTES = 700_000;
 const MIN_WIDTH = 64;
 const MAX_PIXELS = 40_000_000;
+// 读盘上限按 MAX_PIXELS 推：40M 像素的 8 位 RGBA 原始数据是 160 MiB，PNG 压缩后超不过它多少，留到 192 MiB。
+export const MAX_FILE_BYTES = 192 * 1024 * 1024;
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const NUMBERED_ID_RE = /^(.*)_(\d+)$/;
+const clampByte = (value) => Math.min(255, Math.max(0, Math.round(value)));
+
+/** 一段节点的合并包围盒；任一成员没有 4 个有限数的 bbox 就返回 null。逐个归并，不把几十万个参数展开传给 Math.min / Math.max。 */
+function mergedBBox(items) {
+  let box = null;
+  for (const { bbox } of items) {
+    if (!Array.isArray(bbox) || bbox.length !== 4 || !bbox.every(Number.isFinite)) return null;
+    if (!box) box = [...bbox];
+    else for (let k = 0; k < 4; k += 1) box[k] = k < 2 ? Math.min(box[k], bbox[k]) : Math.max(box[k], bbox[k]);
+  }
+  return box;
+}
 
 /** 连续 minRun 个及以上「同前缀、编号递增、状态一致」的节点折成 id 首..尾，带计数与合并包围盒；其余原样保留，顺序不变。 */
 export function foldCopies(items, { minRun = 3 } = {}) {
@@ -22,19 +36,20 @@ export function foldCopies(items, { minRun = 3 } = {}) {
   const flush = () => {
     if (!run) return;
     if (run.items.length >= minRun) {
-      const boxes = run.items.map((item) => item.bbox);
-      const merged = boxes.every((b) => Array.isArray(b) && b.length === 4 && b.every(Number.isFinite));
+      const bbox = mergedBBox(run.items);
       out.push({
         id: `${run.items[0].id}..${NUMBERED_ID_RE.exec(run.items.at(-1).id)[2]}`,
         count: run.items.length,
         status: run.status,
-        ...(merged ? { bbox: [0, 1, 2, 3].map((k) => (k < 2 ? Math.min : Math.max)(...boxes.map((b) => b[k]))) } : {}),
+        ...(bbox ? { bbox } : {}),
       });
     } else out.push(...run.items);
     run = null;
   };
-  for (const item of items) {
-    if (!item || typeof item !== 'object' || Array.isArray(item) || typeof item.id !== 'string') throw invalid('带字符串 id 的节点对象', `/items/${out.length}`, item);
+  // 按下标走：非法节点的报错路径要报它在原数组里的位置，不是折叠后输出里的位置。
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item) || typeof item.id !== 'string') throw invalid('带字符串 id 的节点对象', `/items/${i}`, item);
     const numbered = NUMBERED_ID_RE.exec(item.id);
     if (run && numbered && run.prefix === numbered[1] && run.status === item.status && run.next === Number(numbered[2])) {
       run.items.push(item);
@@ -62,7 +77,11 @@ function jpegSize(buf) {
   return null;
 }
 
-/** 盒式滤波的等比缩小（面积平均）。透明度先乘后除，透明边缘不发黑。 */
+/**
+ * 盒式滤波的等比缩小（面积平均）。先按透明度加权累加「颜色 × 透明度」，再除以累计透明度把颜色还原；
+ * 累加的是颜色乘透明度，所以是除以 a，不是乘 255 / a（那会把通道放大 255 倍并在 Uint8Array 里回绕）。
+ * 全透明像素没有颜色可言，记 0。透明边缘因此不发黑。
+ */
 function shrink({ width, height, data }, targetWidth) {
   const w = targetWidth;
   const h = Math.max(1, Math.round((height * w) / width));
@@ -81,24 +100,41 @@ function shrink({ width, height, data }, targetWidth) {
         }
       }
       const o = (y * w + x) * 4;
-      const un = a ? 255 / a : 0;
-      out[o] = r * un; out[o + 1] = g * un; out[o + 2] = b * un; out[o + 3] = Math.round(a / ((y1 - y0) * (x1 - x0)));
+      const un = a ? 1 / a : 0;
+      out[o] = clampByte(r * un); out[o + 1] = clampByte(g * un); out[o + 2] = clampByte(b * un); out[o + 3] = clampByte(a / ((y1 - y0) * (x1 - x0)));
     }
   }
   return { width: w, height: h, data: out };
 }
 
+/** 按 stat 到的体积分配、只读这么多：读的过程中文件变大也不会多占内存。 */
+async function readExactly(target, size) {
+  const handle = await fs.open(target, 'r');
+  try {
+    const buffer = Buffer.allocUnsafe(size);
+    const { bytesRead } = await handle.read(buffer, 0, size, 0);
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+}
+
 /**
  * 回传预览图：宽超过 maxWidth 才等比缩小；字节数超过 maxBytes 继续减半，减到 minWidth 仍超就拒收（shown: false）。
  * show: false 是静默模式，不读文件。只收 PNG（可缩）与 JPEG（不缩：超宽直接拒收）。原图在磁盘上不动。
+ * 读盘前先看是不是普通文件、有没有超过 maxFileBytes，超大文件不整块读进内存。
  */
-export async function fitPreview(file, { show = true, sandboxRoot, maxWidth = SHOW_WIDTH, maxBytes = IMAGE_BYTES, minWidth = MIN_WIDTH, at = '/file' } = {}) {
+export async function fitPreview(file, { show = true, sandboxRoot, maxWidth = SHOW_WIDTH, maxBytes = IMAGE_BYTES, maxFileBytes = MAX_FILE_BYTES, minWidth = MIN_WIDTH, at = '/file' } = {}) {
   if (show === false) return { shown: false, reason: 'silent' };
-  const original = await fs.readFile(await resolveSandboxPath(sandboxRoot, file, { mode: 'read', at }));
+  const target = await resolveSandboxPath(sandboxRoot, file, { mode: 'read', at });
+  const stat = await fs.stat(target);
+  if (!stat.isFile()) return { shown: false, reason: 'not-a-regular-file' };
+  if (stat.size > maxFileBytes) return { shown: false, reason: 'file-too-large', bytes: stat.size, maxBytes: maxFileBytes };
+  const original = await readExactly(target, stat.size);
   const isPng = original.subarray(0, 8).equals(PNG_SIG);
   const size = isPng ? readPngInfo(original) : jpegSize(original);
   if (!size) return { shown: false, reason: 'unsupported-format' };
-  if (size.width > maxWidth && !isPng) return { shown: false, reason: 'too-wide', width: size.width, maxWidth, hint: 'JPEG 在纯 Node 里缩不了：先用 ffmpeg -vf scale=512:-1 转成 PNG 再回传' };
+  if (size.width > maxWidth && !isPng) return { shown: false, reason: 'too-wide', width: size.width, maxWidth, hint: `JPEG 在纯 Node 里缩不了：先用 ffmpeg -vf scale=${maxWidth}:-1 转成 PNG 再回传` };
   if (size.width * size.height > MAX_PIXELS) return { shown: false, reason: 'too-many-pixels', width: size.width, height: size.height };
   let image = isPng && size.width > maxWidth ? shrink(decodePng(original), maxWidth) : null;
   for (;;) {

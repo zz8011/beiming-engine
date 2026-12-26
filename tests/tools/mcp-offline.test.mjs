@@ -11,12 +11,12 @@ import { estimateTokens } from '../../core/api/index/tokenizer.mjs';
 import { frameToSampleIndex } from '../../core/kernel/time.mjs';
 import { filmSampleCount } from '../../packages/audio/timeline.mjs';
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
-import { encodePng, readPngInfo } from '../../core/foundation/png.mjs';
+import { decodePng, encodePng, readPngInfo } from '../../core/foundation/png.mjs';
 import { DOCS_TOKEN_BUDGET, catDoc, docsMeta, findDocs, lookupSpec } from '../../core/api/offline-docs/index.mjs';
 import { HARD_RULES, IRON_RULES } from '../../core/api/offline-docs/rules.mjs';
 import { callOfflineTool } from '../../core/api/mcp-offline/hub.mjs';
 import { applyAtomicEdits, applyEditsToFile } from '../../core/api/mcp-offline/edits.mjs';
-import { IMAGE_BYTES, SHOW_WIDTH, fitPreview, foldCopies } from '../../core/api/mcp-offline/compact.mjs';
+import { IMAGE_BYTES, MAX_FILE_BYTES, SHOW_WIDTH, fitPreview, foldCopies } from '../../core/api/mcp-offline/compact.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const tokens = (value) => estimateTokens(JSON.stringify(value));
@@ -121,6 +121,26 @@ test('必红负测：越界路径、不存在的 ID 或符号一律 Fail-Closed�
   assert.equal(refusal(() => lookupSpec('foldCopie')).didYouMean[0], 'foldCopies');
 });
 
+test('必红回归：标识里的 .. 一律 INVALID_ARGUMENT（不是 NOT_FOUND），符号名报错文案列的字符与实际放行的一致', () => {
+  for (const bad of ['R01..', 'a..b', 'verb:run..', 'a/b..']) {
+    const err = refusal(() => catDoc(bad));
+    assert.equal(err.code, 'INVALID_ARGUMENT', `catDoc(${bad})`);
+    assert.ok(err.didYouMean.length > 0, bad);
+  }
+  for (const bad of ['a..b', 'foldCopies..']) assert.equal(refusal(() => lookupSpec(bad)).code, 'INVALID_ARGUMENT', `lookupSpec(${bad})`);
+  // 单个点不是路径片段：照常进检索集合，再报不存在。
+  assert.equal(refusal(() => catDoc('a.b')).code, 'NOT_FOUND');
+  assert.equal(refusal(() => lookupSpec('a.b')).code, 'NOT_FOUND');
+  // 文档 ID 带 :（verb:run）；符号名不带，所以符号名的报错文案不许列 :。
+  assert.equal(catDoc('verb:run').doc.id, 'verb:run');
+  assert.equal(refusal(() => lookupSpec('a:b')).code, 'INVALID_ARGUMENT');
+  const message = refusal(() => lookupSpec('../x')).message;
+  assert.doesNotMatch(message, /:/, '符号名不放行 :，文案就不能说放行');
+  for (const [symbol, code] of [['-', 'NOT_FOUND'], ['_', 'NOT_FOUND'], ['a.b', 'NOT_FOUND'], ['.a', 'INVALID_ARGUMENT'], ['a b', 'INVALID_ARGUMENT']]) {
+    assert.equal(refusal(() => lookupSpec(symbol)).code, code, `文案承诺放行 ${JSON.stringify(symbol)} 的字符`);
+  }
+});
+
 test('applyAtomicEdits：全部唯一命中才返回新文本，$ 与 & 不当替换语法', () => {
   assert.equal(applyAtomicEdits('a=1\nb=2\n', [['a=1', 'a=$&1'], ['b=2', '']]), 'a=$&1\n\n');
   assert.equal(applyAtomicEdits('const x = 1;\n', [['x = 1', 'x = 2']]), 'const x = 2;\n');
@@ -166,6 +186,48 @@ test('applyEditsToFile：出沙箱、没配沙箱、经符号链接都拒绝；�
   assert.equal(fs.readFileSync(outside, 'utf8'), 'outside\n');
 });
 
+test('必红回归：重叠命中也算多处，count === 1 不许被非重叠计数放过；落盘入口原文件 100% 不变', async (t) => {
+  // 每一组按非重叠计数都是 1 处或被少数了，修复前 'aaa' 这类会被当成唯一命中放行。
+  for (const [text, pair, hits] of [['aaa', ['aa', 'X'], 2], ['abababa', ['aba', 'Y'], 3], ['aaaa\n', ['aaa', ''], 2], ['ab\nab\nab', ['ab\nab', 'Z'], 2], ['a\na\na', ['a\na', 'Q'], 2]]) {
+    const err = refusal(() => applyAtomicEdits(text, [pair]));
+    assert.equal(err.code, 'INVALID_ARGUMENT', JSON.stringify([text, pair]));
+    assert.match(err.message, new RegExp(`命中 ${hits} 次`), JSON.stringify([text, pair]));
+  }
+  assert.deepEqual(refusal(() => applyAtomicEdits('aaa', [['aa', 'X']])).didYouMean, ['L1: aaa']);
+  assert.deepEqual(refusal(() => applyAtomicEdits('a\na\na', [['a\na', 'Q']])).didYouMean, ['L1: a', 'L2: a']);
+  // 原文里唯一、被前一条补丁弄出重叠的，同样整批拒绝。
+  assert.equal(refusal(() => applyAtomicEdits('aa\n', [['aa\n', 'aaa\n'], ['aa', 'X']])).code, 'INVALID_ARGUMENT');
+  // 真正唯一的照常放行。
+  assert.deepEqual([applyAtomicEdits('aab\n', [['aa', 'X']]), applyAtomicEdits('abac\n', [['aba', 'Y']])], ['Xb\n', 'Yc\n']);
+  const root = scratch(t);
+  const before = Buffer.from('xaaa\n');
+  fs.writeFileSync(path.join(root, 'note.txt'), before);
+  const err = await refusalAsync(() => applyEditsToFile('note.txt', [['aa', 'X']], { sandboxRoot: root }));
+  assert.equal(err.code, 'INVALID_ARGUMENT');
+  const after = fs.readFileSync(path.join(root, 'note.txt'));
+  assert.deepEqual([after.length, after.toString('utf8'), after.equals(before)], [before.length, before.toString('utf8'), true], '重叠歧义补丁不许动文件');
+  assert.deepEqual(fs.readdirSync(root), ['note.txt'], '不留临时文件');
+});
+
+test('必红回归：补丁数组的空洞按非法项拒绝（CoreError，不是 TypeError）；读目录转成标准 CoreError，文件不动', async (t) => {
+  const withHole = (index, pair) => { const edits = []; edits[index] = pair; return edits; };
+  for (const edits of [withHole(1, ['a', 'b']), Object.assign(withHole(0, ['a', 'b']), { 2: ['c', 'd'] })]) {
+    const err = refusal(() => applyAtomicEdits('a\nc\n', edits));
+    assert.equal(err?.name, 'CoreError', JSON.stringify(edits));
+    assert.equal(err.code, 'INVALID_ARGUMENT', JSON.stringify(edits));
+    assert.match(err.path, /^\/edits\/\d$/);
+  }
+  const root = scratch(t);
+  fs.mkdirSync(path.join(root, 'dir'));
+  fs.writeFileSync(path.join(root, 'dir', 'inner.txt'), 'aaa\n');
+  const err = await refusalAsync(() => applyEditsToFile('dir', [['a', 'b']], { sandboxRoot: root }));
+  assert.equal(err?.name, 'CoreError');
+  assert.equal(err.code, 'INVALID_ARGUMENT');
+  assert.equal((await refusalAsync(() => applyEditsToFile('dir', [['a', 'b']], { sandboxRoot: root }))).path, '/file');
+  assert.equal(fs.readFileSync(path.join(root, 'dir', 'inner.txt'), 'utf8'), 'aaa\n');
+  assert.deepEqual(fs.readdirSync(root), ['dir'], '不留临时文件');
+});
+
 test('foldCopies：连续 3 个及以上同前缀、编号递增、状态一致的节点折成 首..尾 + 计数 + 合并包围盒', async (t) => {
   const leaves = Array.from({ length: 94 }, (_, i) => ({ id: `leaf_${i}`, status: 'done', bbox: [i, 0, i + 1, 10] }));
   assert.deepEqual(foldCopies(leaves), [{ id: 'leaf_0..93', count: 94, status: 'done', bbox: [0, 0, 94, 10] }]);
@@ -178,6 +240,16 @@ test('foldCopies：连续 3 个及以上同前缀、编号递增、状态一致�
   assert.deepEqual([items.length, items[0].id, items[0].count], [1, 'leaf_0..93', 94]);
   assert.ok(bytes[1] * 20 < bytes[0], `${bytes[0]} -> ${bytes[1]} 字节`);
   t.diagnostic(`fold_copies 实测：94 个节点 JSON ${bytes[0]} 字节 -> ${bytes[1]} 字节（${(bytes[0] / bytes[1]).toFixed(1)} 倍）`);
+});
+
+test('必红回归：大段连续节点的合并包围盒不用展开传参；非法节点的报错路径是它在原数组里的下标', () => {
+  const big = Array.from({ length: 200_000 }, (_, i) => ({ id: `leaf_${i}`, status: 'done', bbox: [i, -i, i + 2, i + 3] }));
+  assert.deepEqual(foldCopies(big).map(({ count, bbox }) => [count, bbox]), [[200_000, [0, -199_999, 200_001, 200_002]]]);
+  const err = refusal(() => foldCopies([{ id: 'a_0', status: 's' }, { id: 'a_1', status: 's' }, { id: 'a_2', status: 's' }, { id: 'a_3', status: 's' }, null]));
+  assert.equal(err?.name, 'CoreError');
+  assert.equal(err.code, 'INVALID_ARGUMENT');
+  assert.equal(err.path, '/items/4');
+  assert.equal(refusal(() => foldCopies([{ id: 'root' }, { status: 's' }])).path, '/items/1');
 });
 
 test('fitPreview：宽图等比缩到 SHOW_WIDTH=512，字节不超过 IMAGE_BYTES，超限拒收，磁盘原图不动', async (t) => {
@@ -198,6 +270,43 @@ test('fitPreview：宽图等比缩到 SHOW_WIDTH=512，字节不超过 IMAGE_BYT
   assert.deepEqual([refused.shown, refused.reason, refused.maxBytes, refused.bytes > 1000], [false, 'image-bytes-over-limit', 1000, true]);
 });
 
+// 每个输出像素盖住原图 2×2：偶数列一种颜色、奇数列一种颜色，输出就是两者按透明度加权的平均。
+function stripedPng(even, odd, width = 1024, height = 512) {
+  const data = new Uint8Array(width * height * 4);
+  for (let i = 0; i < data.length; i += 4) data.set((i / 4) % 2 === 0 ? even : odd, i);
+  return encodePng({ width, height, data });
+}
+
+/** 缩放后解码，返回输出里出现过的全部像素（去重），用来断言「只有这一种像素」。 */
+async function pixelsOf(t, image, label) {
+  const root = scratch(t);
+  fs.writeFileSync(path.join(root, 'in.png'), image);
+  const preview = await fitPreview('in.png', { sandboxRoot: root });
+  assert.deepEqual([preview.shown, preview.width, preview.height], [true, 512, 256], label);
+  assert.deepEqual(fs.readFileSync(path.join(root, 'in.png')), image, `${label}：原图不降质`);
+  const { data } = decodePng(Buffer.from(preview.data, 'base64'));
+  assert.equal(data.length, 512 * 256 * 4, label);
+  const seen = new Set();
+  for (let i = 0; i < data.length; i += 4) seen.add(`${data[i]},${data[i + 1]},${data[i + 2]},${data[i + 3]}`);
+  return [...seen];
+}
+
+test('必红回归：缩放后的像素值要还原（反预乘是除以累计透明度），不回绕、不出 NaN', async (t) => {
+  for (const [source, expected] of [
+    [[10, 20, 30, 255], '10,20,30,255'],      // 纯色不透明：修复前回绕成 246,236,226
+    [[100, 150, 200, 128], '100,150,200,128'], // 半透明：颜色不被透明度改写
+    [[255, 255, 255, 255], '255,255,255,255'], // 上边界不溢出
+    [[1, 2, 3, 1], '1,2,3,1'],               // 透明度 1：平均值不被放大
+    [[7, 8, 9, 0], '0,0,0,0'],               // 全透明：没有颜色可言，不出 NaN
+  ]) {
+    assert.deepEqual(await pixelsOf(t, stripedPng(source, source), `纯色 ${source}`), [expected], `纯色 ${source}：缩放后只应有这一种像素`);
+  }
+  assert.deepEqual(await pixelsOf(t, stripedPng([200, 0, 0, 255], [0, 0, 200, 255]), '红蓝各半'), ['100,0,100,255']);
+  // 一半全透明、一半不透明：平均的是「颜色 × 透明度」，还原后颜色还是 200,40,60，只有透明度减半。
+  assert.deepEqual(await pixelsOf(t, stripedPng([0, 0, 0, 0], [200, 40, 60, 255]), '透明与不透明各半'), ['200,40,60,128']);
+  assert.deepEqual(await pixelsOf(t, stripedPng([100, 150, 200, 128], [0, 0, 0, 255]), '半透明与不透明各半'), ['33,50,67,192']);
+});
+
 test('fitPreview：窄图原样回传不重编码；show:false 静默不读文件；JPEG 不缩，超宽拒收；越界路径拒绝', async (t) => {
   const root = scratch(t);
   const narrow = png(300, 200);
@@ -214,6 +323,26 @@ test('fitPreview：窄图原样回传不重编码；show:false 静默不读文�
   const escaped = await refusalAsync(() => fitPreview('../narrow.png', { sandboxRoot: root }));
   assert.equal(escaped.code, 'PERMISSION_DENIED');
   assert.equal((await refusalAsync(() => fitPreview('narrow.png', {}))).code, 'PERMISSION_DENIED');
+});
+
+test('必红回归：预览先看文件类型与体积再读盘：目录与超过读取上限的文件不整块读入，合法大图照常缩放', async (t) => {
+  const root = scratch(t);
+  fs.mkdirSync(path.join(root, 'sub'));
+  fs.writeFileSync(path.join(root, 'sub', 'x.txt'), 'x');
+  assert.deepEqual(await fitPreview('sub', { sandboxRoot: root }), { shown: false, reason: 'not-a-regular-file' });
+  const original = png(2048, 1024);
+  fs.writeFileSync(path.join(root, 'wide.png'), original);
+  const size = fs.statSync(path.join(root, 'wide.png')).size;
+  assert.deepEqual(await fitPreview('wide.png', { sandboxRoot: root, maxFileBytes: size - 1 }), { shown: false, reason: 'file-too-large', bytes: size, maxBytes: size - 1 });
+  const preview = await fitPreview('wide.png', { sandboxRoot: root, maxFileBytes: size });
+  assert.deepEqual([preview.shown, preview.width, preview.height], [true, 512, 256], '刚好到上限的合法大图照常缩放');
+  assert.deepEqual(fs.readFileSync(path.join(root, 'wide.png')), original, '原图不降质');
+  // 默认上限也要真的生效：比 MAX_FILE_BYTES 多一个字节的稀疏文件（不占盘）在读盘前就被拒。
+  assert.ok(Number.isSafeInteger(MAX_FILE_BYTES) && MAX_FILE_BYTES > 0, '要有默认读盘上限');
+  const huge = path.join(root, 'huge.png');
+  fs.closeSync(fs.openSync(huge, 'w'));
+  fs.truncateSync(huge, MAX_FILE_BYTES + 1);
+  assert.deepEqual(await fitPreview('huge.png', { sandboxRoot: root }), { shown: false, reason: 'file-too-large', bytes: MAX_FILE_BYTES + 1, maxBytes: MAX_FILE_BYTES });
 });
 
 test('callOfflineTool：五个离线工具统一分派，未知工具与非法参数 Fail-Closed', async (t) => {
