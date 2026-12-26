@@ -53,9 +53,9 @@ export const SYMBOL_SPECS = Object.freeze([
   spec('frameToSampleIndex', 'function', 'frameToSampleIndex(frame, fps, sampleRate = 48000, rounding = "round") → 采样点序号', 'core/kernel/time.mjs', 'I03'),
   spec('filmSampleCount', 'function', 'filmSampleCount(frames, fps, sampleRate = 48000) → 全片采样点数', 'packages/audio/timeline.mjs', 'I03'),
   spec('atomicWriteFile', 'function', 'atomicWriteFile(targetPath, data, opts) → Promise；临时文件加原子 rename', 'core/foundation/atomic-fs.mjs', 'R04'),
-  spec('applyAtomicEdits', 'function', 'applyAtomicEdits(text, edits: [old, new][]) → 新文本；每条 count === 1，否则整批抛错', 'tools/mcp/edits.mjs', 'R05'),
-  spec('foldCopies', 'function', 'foldCopies(items) → 折叠后的数组；连续 3 个及以上同前缀同状态的编号节点折成 id 首..尾', 'tools/mcp/compact.mjs', 'R10'),
-  spec('SHOW_WIDTH', 'constant', 'SHOW_WIDTH = 512；IMAGE_BYTES = 700_000 兜底，超出继续减半，到底仍超则拒收', 'tools/mcp/compact.mjs', 'R10'),
+  spec('applyAtomicEdits', 'function', 'applyAtomicEdits(text, edits: [old, new][]) → 新文本；每条 count === 1，否则整批抛错', 'core/api/mcp-offline/edits.mjs', 'R05'),
+  spec('foldCopies', 'function', 'foldCopies(items) → 折叠后的数组；连续 3 个及以上同前缀同状态的编号节点折成 id 首..尾', 'core/api/mcp-offline/compact.mjs', 'R10'),
+  spec('SHOW_WIDTH', 'constant', 'SHOW_WIDTH = 512；IMAGE_BYTES = 700_000 兜底，超出继续减半，到底仍超则拒收', 'core/api/mcp-offline/compact.mjs', 'R10'),
   spec('contact_sheet', 'sop', 'beiming film build → out/contact_sheet.jpg', 'tools/contact_sheet.py', 'sop:contact-sheet'),
 ]);
 

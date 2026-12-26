@@ -2,8 +2,8 @@
 // 约束：工具声明（名称、入参 schema）的唯一真源是 core/api/contract.mjs，这里只做分派；接进 beiming mcp connect 要在契约层加动词，不能绕过它。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
-import { invalid } from '../../core/api/errors-helper.mjs';
-import { fitSliceToTokens } from '../../core/api/index/index.mjs';
+import { invalid } from '../errors-helper.mjs';
+import { fitSliceToTokens } from '../index/index.mjs';
 import { catDoc, findDocs, lookupSpec } from '../offline-docs/index.mjs';
 import { fitPreview, foldCopies } from './compact.mjs';
 import { applyEditsToFile } from './edits.mjs';

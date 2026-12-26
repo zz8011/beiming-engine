@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import fs from 'node:fs/promises';
-import { decodePng, encodePng, readPngInfo } from '../../core/foundation/png.mjs';
-import { invalid } from '../../core/api/errors-helper.mjs';
-import { resolveSandboxPath } from '../../core/api/transport.mjs';
+import { decodePng, encodePng, readPngInfo } from '../../foundation/index.mjs';
+import { invalid } from '../errors-helper.mjs';
+import { resolveSandboxPath } from '../transport.mjs';
 
 export const SHOW_WIDTH = 512;
 export const IMAGE_BYTES = 700_000;

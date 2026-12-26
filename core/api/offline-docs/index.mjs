@@ -4,14 +4,15 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { CONTRACT_VERSION, buildToolDefinitions } from '../../core/api/contract.mjs';
-import { invalid, notFound } from '../../core/api/errors-helper.mjs';
-import { estimateTokens, fitSliceToTokens } from '../../core/api/index/index.mjs';
+import { REPO_ROOT } from '../../foundation/index.mjs';
+import { CONTRACT_VERSION, buildToolDefinitions } from '../contract.mjs';
+import { invalid, notFound } from '../errors-helper.mjs';
+import { estimateTokens, fitSliceToTokens } from '../index/index.mjs';
 import { CODING_RULES, CONTACT_SHEET_SOP, DOCS_INDEX_VERSION, IRON_RULES, SYMBOL_SPECS } from './rules.mjs';
 
 export const DOCS_TOKEN_BUDGET = 1200;
-export const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+// 版本元数据读的是包根下的 package.json；包根的算法取 foundation 那一份，不按本文件的目录深度再拼一遍。
+export { REPO_ROOT as PACKAGE_ROOT };
 const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
 const SAFE_SYMBOL_RE = /^[-A-Za-z_][-\w.]{0,63}$/;
 const FIND_LIMIT = 8;
@@ -28,7 +29,7 @@ const DOC_IDS = DOCS.map((d) => d.id);
 const SYMBOLS = [...SYMBOL_SPECS.map((s) => s.symbol), ...VERB_DEFS.map((v) => v.name)];
 
 /** 版本同步元数据：包版本取自随包的 package.json，契约版本与 MCP 工具声明同源。 */
-export function docsMeta(root = PACKAGE_ROOT) {
+export function docsMeta(root = REPO_ROOT) {
   let version = null;
   try { version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version ?? null; } catch { /* 取不到就报 null，不猜一个版本号 */ }
   return { version, contract: CONTRACT_VERSION, docs: DOCS_INDEX_VERSION };

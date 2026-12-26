@@ -12,11 +12,11 @@ import { frameToSampleIndex } from '../../core/kernel/time.mjs';
 import { filmSampleCount } from '../../packages/audio/timeline.mjs';
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import { encodePng, readPngInfo } from '../../core/foundation/png.mjs';
-import { DOCS_TOKEN_BUDGET, catDoc, docsMeta, findDocs, lookupSpec } from '../../tools/offline-docs/index.mjs';
-import { HARD_RULES, IRON_RULES } from '../../tools/offline-docs/rules.mjs';
-import { callOfflineTool } from '../../tools/mcp/hub.mjs';
-import { applyAtomicEdits, applyEditsToFile } from '../../tools/mcp/edits.mjs';
-import { IMAGE_BYTES, SHOW_WIDTH, fitPreview, foldCopies } from '../../tools/mcp/compact.mjs';
+import { DOCS_TOKEN_BUDGET, catDoc, docsMeta, findDocs, lookupSpec } from '../../core/api/offline-docs/index.mjs';
+import { HARD_RULES, IRON_RULES } from '../../core/api/offline-docs/rules.mjs';
+import { callOfflineTool } from '../../core/api/mcp-offline/hub.mjs';
+import { applyAtomicEdits, applyEditsToFile } from '../../core/api/mcp-offline/edits.mjs';
+import { IMAGE_BYTES, SHOW_WIDTH, fitPreview, foldCopies } from '../../core/api/mcp-offline/compact.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const tokens = (value) => estimateTokens(JSON.stringify(value));
@@ -97,7 +97,7 @@ test('三条铁律都检索得到，回包 <= 1,200 tokens，带与 package.json
 test('spec：传符号名给单符号精准 spec（含契约动词的入参 schema），<= 1,200 tokens', () => {
   const spec = lookupSpec('applyAtomicEdits');
   assert.equal(spec.spec.rule, 'R05');
-  assert.equal(spec.spec.ref, 'tools/mcp/edits.mjs');
+  assert.equal(spec.spec.ref, 'core/api/mcp-offline/edits.mjs');
   const verb = lookupSpec('run');
   assert.equal(verb.spec.kind, 'verb');
   assert.equal(verb.spec.contract, CONTRACT_VERSION);

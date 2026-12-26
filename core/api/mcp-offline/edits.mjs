@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import fs from 'node:fs/promises';
-import { atomicWriteFile } from '../../core/foundation/atomic-fs.mjs';
-import { invalid, notFound } from '../../core/api/errors-helper.mjs';
-import { resolveSandboxPath } from '../../core/api/transport.mjs';
+import { atomicWriteFile } from '../../foundation/index.mjs';
+import { invalid, notFound } from '../errors-helper.mjs';
+import { resolveSandboxPath } from '../transport.mjs';
 
 export const MAX_EDITS = 64;
 const occurrences = (text, part) => text.split(part).length - 1;
