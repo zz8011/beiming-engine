@@ -11,16 +11,16 @@ export const ANGELO_BACKEND_ID = 'ext.angelo';
 /** Angelo 是 GPL-3.0：只能以 subprocess 隔离登记，plugin-manifest/1.0 拒收 in-process。 */
 export const ANGELO_ISOLATION = Object.freeze({ id: ANGELO_BACKEND_ID, license: 'GPL-3.0-only', isolation: 'subprocess' });
 /** 一次作业跑一个类型化无头会话，交出一个 .glb。 */
-export const ANGELO_JOB_KIND = 'typed-session-glb';
+const ANGELO_JOB_KIND = 'typed-session-glb';
 /** 版本下限：Angelo 3.3.2 起才有 `--no-agent` 的类型化无头会话，它自带 Blender 5.3.1。同主次版本内向上兼容，不逐个小版本钉死。 */
-export const ANGELO_VERSION_MIN = [3, 3, 2];
-export const ANGELO_BLENDER_VERSION_MIN = [5, 3, 1];
-export const ANGELO_VERSION_EXPECTED = 'Angelo 3.x（不低于 3.3.2）+ Blender 5.3.x（不低于 5.3.1）';
+const ANGELO_VERSION_MIN = [3, 3, 2];
+const ANGELO_BLENDER_VERSION_MIN = [5, 3, 1];
+const ANGELO_VERSION_EXPECTED = 'Angelo 3.x（不低于 3.3.2）+ Blender 5.3.x（不低于 5.3.1）';
 /**
  * 无头会话放行的工具（白名单，新工具不登记就拒）：只收不画视口、不起后台作业的类型化读写。
  * 脚本工具与引擎导出在无头会话里本就被拒，这里不放行。
  */
-export const ANGELO_HEADLESS_TOOLS = Object.freeze([
+const ANGELO_HEADLESS_TOOLS = Object.freeze([
   'angelo_scene_program', 'angelo_scene_settings', 'angelo_inspect_scene', 'angelo_agent_capabilities',
   'angelo_apply_batch', 'angelo_apply_recipe', 'angelo_create_cube', 'angelo_set_transform',
 ]);
@@ -166,7 +166,7 @@ const apply = (m, [x, y, z]) => [m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * 
  * 只看访问器自己的 min/max 会错：对称部件常只建一半、另一半靠节点的负缩放镜像出来。
  * 没有场景根就取所有不是别人子节点的节点当根。
  */
-export function glbBounds(json) {
+function glbBounds(json) {
   const fail = (why) => bad('/asset/glb', why, '合法且非空的 GLB 2.0', 'INVALID_ANGELO_ASSET');
   const nodes = Array.isArray(json.nodes) ? json.nodes : [];
   const parent = new Map();

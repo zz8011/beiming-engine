@@ -1889,6 +1889,15 @@
       ]
     },
     {
+      "name": "BEIMING_NANOLIZE_SEED",
+      "group": "仓库规范检查（tools/repo-check）",
+      "purpose": "nanolize.tripwire 金丝雀反作弊哨兵的显式随机种子（0x 十六进制或十进制无符号 32 位整数）；不设时用默认 0x4e414e4f 并在日志打印实际种子，非法值 fail-closed",
+      "default": "0x4e414e4f",
+      "readBy": [
+        "tools/repo-check/rules/nanolize/tripwire.mjs"
+      ]
+    },
+    {
       "name": "CLAUDECODE",
       "group": "提交钩子（.githooks）",
       "purpose": "Claude Code 工具为子进程设置的会话标记；提交前钩子检测到 1/true/yes 时忽略 BEIMING_PRECOMMIT_ALLOW",

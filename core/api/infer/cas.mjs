@@ -19,7 +19,7 @@ export function computeRequestDigest(request) {
   return createHash('sha256').update(canonicalJson(request)).digest('hex');
 }
 
-export function computePayloadDigest(payload) {
+function computePayloadDigest(payload) {
   return `sha256:${createHash('sha256').update(canonicalJson(payload)).digest('hex')}`;
 }
 

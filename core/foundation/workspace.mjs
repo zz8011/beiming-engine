@@ -22,7 +22,7 @@ const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
 export const isValidSemver = (v) => typeof v === 'string' && v.length > 0 && v.length <= 128 && SEMVER_RE.test(v);
-export const isValidSha256 = (v) => typeof v === 'string' && SHA256_RE.test(v);
+const isValidSha256 = (v) => typeof v === 'string' && SHA256_RE.test(v);
 export const isProtectedTopLevel = (name) => typeof name === 'string' && PROTECTED_TOP_LEVEL.has(name.toLowerCase());
 
 function isPlainObject(v) {

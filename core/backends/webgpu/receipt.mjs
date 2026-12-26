@@ -43,7 +43,7 @@ function nonNegInt(value) {
 }
 
 /** 将 GPU timer 的 spans 归类映射到标准 5 桶 gpuPassesMs（geometry / bvhTrace / shading / inkOutline / postGrade）。 */
-export function mapGpuSpansToPasses(gpuTiming) {
+function mapGpuSpansToPasses(gpuTiming) {
   const passes = {
     geometry: 0,
     bvhTrace: 0,

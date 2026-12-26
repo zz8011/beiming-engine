@@ -3,8 +3,6 @@
 // 做法参考 pascalorg/editor@470a4857:packages/viewer/src/lib/perf-actions.ts
 
 
-export const SSE_PROTOCOL = 'workbench/events/1.0';
-
 export const WORKBENCH_EVENT_TYPES = Object.freeze([
   'agent.tool.start',
   'agent.tool.end',
@@ -84,7 +82,7 @@ export function noteLink(state, connected, ts = null, down = false) {
 /**
  * Extract clickable frame jump targets from `qa.verdict` payloads (Layer-A/L1-L4 + 5-dim Critic).
  */
-export function extractQaJumpTargets(verdict = {}) {
+function extractQaJumpTargets(verdict = {}) {
   const targets = [];
   const layer = String(verdict.layer ?? 'qa');
   const gate = String(verdict.gate ?? 'default');

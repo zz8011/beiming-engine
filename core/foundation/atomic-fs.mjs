@@ -14,7 +14,7 @@ const IS_WINDOWS = process.platform === 'win32';
 /** Win32 瞬态文件冲突错误码（其余错误及非 win32 平台一律 fail-closed 立即抛出）。 */
 export const WINDOWS_TRANSIENT_FS_CODES = Object.freeze(new Set(['EPERM', 'EBUSY', 'EACCES']));
 /** Win32 递归删除瞬态错误码：在基础集合上补充 NTFS delete-pending 目录常见的 ENOTEMPTY。 */
-export const WINDOWS_TRANSIENT_RM_RECURSIVE_CODES = Object.freeze(new Set([...WINDOWS_TRANSIENT_FS_CODES, 'ENOTEMPTY']));
+const WINDOWS_TRANSIENT_RM_RECURSIVE_CODES = Object.freeze(new Set([...WINDOWS_TRANSIENT_FS_CODES, 'ENOTEMPTY']));
 const WINDOWS_RENAME_RETRY = WINDOWS_TRANSIENT_FS_CODES;
 const SETIMMEDIATE_RETRIES = 8;
 const RENAME_DELAYS_MS = [2, 4, 6, 10, 15, 20, 25, 30, 35, ...Array(41).fill(40)]; // 第二阶段 50 档

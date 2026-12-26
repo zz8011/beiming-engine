@@ -10,7 +10,7 @@ import { applyEditsToFile } from './edits.mjs';
 
 export const OFFLINE_TOOL_NAMES = Object.freeze(['docs', 'spec', 'edits', 'fold_copies', 'preview']);
 // 回包硬预算：与 docs 索引同口径（<= 1,200 tokens）。
-export const OFFLINE_TOKEN_BUDGET = 1200;
+const OFFLINE_TOKEN_BUDGET = 1200;
 const bytesOf = (value) => Buffer.byteLength(JSON.stringify(value));
 
 /**

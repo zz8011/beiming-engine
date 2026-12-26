@@ -498,4 +498,4 @@ export function measureLoudness(left, right, { sampleRate = 48000, oversample = 
   };
 }
 
-export { dbToLin, linToDb, ABS_GATE_LUFS, REL_GATE_LU };
+export { dbToLin, ABS_GATE_LUFS, REL_GATE_LU };

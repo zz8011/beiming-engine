@@ -4,7 +4,7 @@ import { MINIMAL_FILM_IR_EXAMPLE } from '../kernel/film-ir.mjs';
 import { copyJson } from '../kernel/errors.mjs';
 import { invalid } from './errors-helper.mjs';
 
-export const FILM_SPEC_SCHEMA = Object.freeze({
+const FILM_SPEC_SCHEMA = Object.freeze({
   root: Object.freeze(['irVersion', 'id', 'seed', 'output', 'shots', 'events', 'audio', 'delivery', 'extensions']),
   output: Object.freeze(['size', 'fps', 'frames', 'colorSpace']),
   shot: Object.freeze(['id', 'in', 'out', 'backend', 'module', 'packs', 'colorRef', 'shutter', 'params', 'overlay', 'seed', 'extensions']),
@@ -58,7 +58,7 @@ const SHOT_EDGE_RE = /^\/shots\/(\d+)\/(in|out)$/;
 const CANONICAL_INDEX_RE = /^(0|[1-9]\d*)$/;
 
 /** 通用 Damerau-Levenshtein（OSA）编辑距离：插/删/替/相邻换位各计 1。 */
-export function damerauLevenshtein(a, b) {
+function damerauLevenshtein(a, b) {
   const s = Array.from(String(a).toLowerCase());
   const t = Array.from(String(b).toLowerCase());
   const m = s.length, n = t.length;
@@ -106,7 +106,7 @@ function nearestKey(unknownKey, candidates, maxDistance) {
   return best;
 }
 
-export function resolveFieldAlias(unknownKey, parentPath) {
+function resolveFieldAlias(unknownKey, parentPath) {
   const scope = scopeForParent(parentPath);
   if (!scope) return null;
   const schemaKeys = FILM_SPEC_SCHEMA[scope] ?? [];

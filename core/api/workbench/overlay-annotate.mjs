@@ -4,7 +4,7 @@
 import { T_MOMENT, elFactory, play, setChildren, setFlag, setText } from './dom.mjs';
 import { REVIEW_CATEGORIES, formatCoord } from './review-state.mjs';
 
-export const DEFAULT_REVIEW_CATEGORIES = REVIEW_CATEGORIES;
+const DEFAULT_REVIEW_CATEGORIES = REVIEW_CATEGORIES;
 export const DRAG_THRESHOLD_PX = 6;
 
 const clamp01 = (v) => (Number.isFinite(v) ? Math.round(Math.min(1, Math.max(0, v)) * 10000) / 10000 : 0);

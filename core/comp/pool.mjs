@@ -10,7 +10,7 @@ import { bakeSrgbLut } from './lut.mjs';
 import { getInvA8ScaleTable, getSimdModule, syncLutBytes } from './simd-wasm.mjs';
 
 export const DEFAULT_POOL_THREADS = Math.min(Math.max(1, availableParallelism()), 16);
-export const DEFAULT_ARENA_BYTES = 256 * 1024 * 1024; // 256 MiB 虚拟地址空间（按需缺页提交物理内存）
+const DEFAULT_ARENA_BYTES = 256 * 1024 * 1024; // 256 MiB 虚拟地址空间（按需缺页提交物理内存）
 
 const WORKER_URL = new URL('./pool-worker.mjs', import.meta.url);
 const PAGE_BYTES = 65536;

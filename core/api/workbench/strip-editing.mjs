@@ -5,7 +5,7 @@ import { elFactory, formatFrameRange, isEditableTarget, pad4, setChildren, setFl
 import { cellFrames, shotAt } from './surface-strip.mjs';
 
 export const MAX_ZOOM = 32;
-export const MIN_VIEW_FRAMES = 8;
+const MIN_VIEW_FRAMES = 8;
 export const MIN_SHOT_LABEL_PX = 34;
 
 export const formatFrameDelta = (delta) => { const n = Math.trunc(Number(delta) || 0); return n > 0 ? `+${n}f` : `${n}f`; };
