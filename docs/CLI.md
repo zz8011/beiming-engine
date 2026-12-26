@@ -158,7 +158,7 @@
 | `beiming smoke` | `tools/smoke-packed-packages.mjs` | 发行 | 已接入；只在引擎仓库里用：发行包干跑 + 空白目录冒烟门禁；`--install` 再把包装进临时目录，照使用者的步骤做片：`beiming setup`、四条路线新建与检查、C 路线出正式版、没人下结论不让重出、记意见后重出、汇成片型表、A 路线出小画幅，最后经 `beiming mcp connect` 出一段片。经 mcp 出片要显卡，跑不了退出码 3；没有显卡的机器加 `--without-webgpu`，这几步标成跳过 |
 
 ### 9.2 npm 脚本
-`package.json` 的 91 个脚本按以下 10 组连续排列，只给开发和维护用；面向使用者的命令已改走 9.1 的 `beiming <子命令>`（2026-12 从 npm 脚本挪过去 27 条，各子命令对应的入口文件见 9.1 的表）。旧预览壳 `serve`、`site:serve` 已随 Stage 3 统一工作台切换退役：
+`package.json` 的 92 个脚本按以下 10 组连续排列，只给开发和维护用；面向使用者的命令已改走 9.1 的 `beiming <子命令>`（2026-12 从 npm 脚本挪过去 27 条，各子命令对应的入口文件见 9.1 的表）。旧预览壳 `serve`、`site:serve` 已随 Stage 3 统一工作台切换退役：
 
 | 分组 | 数量 | 常用入口 |
 |---|---|---|
@@ -170,7 +170,7 @@
 | 6. B 路线（光追后端、网格整备与桥接） | 5 | `b:rt`、`b:cond`、`native:bridge`、`native:batch`、`native:sequence` |
 | 7. C 路线（风格与字体核对） | 2 | `c:styles:check`、`c:fonts:check` |
 | 8. 声音（高级与内部工具） | 5 | `audio:cuecheck`、`audio:erb`、`audio:bne`、`audio:foundry`、`audio:samples` |
-| 9. 质量检查、合规、CI 与测试 | 27 | `check`、`check:repo`、`check:pre-push`、`comp:scan`、`test`、`test:parity`、`lint` |
+| 9. 质量检查、合规、CI 与测试 | 28 | `check`、`check:repo`、`check:pre-push`、`comp:scan`、`test`、`test:parity`、`lint` |
 | 10. 评测、案例库与作品站 | 22 | `eval:bank`、`eval:selftest`、`cases:list`、`cases:restore`、`site:build`、`site:deps` |
 
 stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC）：agent 只用 `beiming mcp connect`（八个工具，连本机常驻进程；`beiming mcp` 不带动作只列出 `connect`、`setup` 两个动作）与内置建模入口 `beiming for3d mcp`（四个工具，对应 `packages/for3d/bin/beiming-for3d-mcp.mjs`）。新的 MCP 入口不许加，由 `agent.mcp-entries` 检查守着。
@@ -203,7 +203,7 @@ stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC
 | `test`、`check`、`lint` | `tools/run-tests.mjs`、`tools/check-all.mjs` | 测试与 CI | 已接入；旧名 `test:routes`、`test:engine`、`test:audio`、`test:cases` 是 `tools/run-tests.mjs --only <域>` 的别名 |
 | `test:film`、`test:style`、`test:native` | `tools/run-tests.mjs --only film`、`style`、`native` | 各域属主 | 已接入 |
 | `test:parity` | `tests/ci/package-parity.test.mjs` | 测试与 CI | 已接入：在 `os.tmpdir()` 的隔离临时目录里 `npm pack --ignore-scripts` 出真实发行包并解包，逐项比对「源码直跑 vs 发行包」的退出码、JSON 信封（顶层键、`ok`、错误 `code`/`path`）与用法文本，比对分母打印为 `parity_cases=N`（少于 8 判 FAIL）；全程零网络，临时目录 `finally` 清理 |
-| `changelog:check`、`ci:smoke`、`ci:paths` | `tests/ci/changelog.mjs check`（发版前 `node tests/ci/changelog.mjs collect` 并入片段）、`smoke-render.mjs`、`windows-paths.mjs` | 测试与 CI | 已接入 |
+| `changelog:check`、`ci:smoke`、`ci:biopsy`、`ci:paths` | `tests/ci/changelog.mjs check`（发版前 `node tests/ci/changelog.mjs collect` 并入片段）、`smoke-render.mjs`、`tests/qa/live-render-biopsy.mjs`、`windows-paths.mjs` | 测试与 CI | 已接入 |
 | `comp:scan`、`comp:rights`、`comp:signed-urls`、`comp:aigc` | `tools/compliance/scan.mjs`、`rights-inventory.mjs --check`、`signed-urls.mjs list`、`aigc.mjs` | 合规 | 已接入 |
 | `eval:bank`、`eval:prepare`、`eval:drive`、`eval:reply`、`eval:finish`、`eval:status`、`eval:clean` | `tools/eval/run.mjs <子命令>` | 评测 | 已接入 |
 | `eval:gates`、`eval:score`、`eval:summary`、`eval:selftest` | `tools/eval/gates.mjs`、`tools/eval/score.mjs run`、`summary`、`--self-test` | 评测 | 已接入 |

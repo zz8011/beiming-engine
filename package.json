@@ -899,6 +899,7 @@
     "lint": "node tools/check-all.mjs --only lint",
     "changelog:check": "node tests/ci/changelog.mjs check",
     "ci:smoke": "node tests/ci/smoke-render.mjs",
+    "ci:biopsy": "node tests/qa/live-render-biopsy.mjs",
     "ci:paths": "node tests/ci/windows-paths.mjs",
     "plan:check": "node tools/work-plan.mjs --check",
     "plan:next": "node tools/work-plan.mjs --ready",
