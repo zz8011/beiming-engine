@@ -226,11 +226,12 @@ export function buildRemoteBlenderCommand({ node, sceneScript, startFrame, endFr
     const dd = extraArgs.indexOf('--');
     const beforeDd = dd === -1 ? extraArgs : extraArgs.slice(0, dd);
     const fromDd = dd === -1 ? [] : extraArgs.slice(dd);
-    args = [blender, '--factory-startup', '-b', sceneScript,
+    // --disable-autoexec：.blend 自带的驱动 / 注册回调 / 文本块脚本一律不执行，工作节点只渲不做别的事
+    args = [blender, '--factory-startup', '--disable-autoexec', '-b', sceneScript,
       '-o', outPattern, '-s', String(startFrame), '-e', String(endFrame - 1),
       ...beforeDd, '-a', ...fromDd];
   } else {
-    args = [blender, '--factory-startup', '-b', '--python-exit-code', '1', '--python', sceneScript,
+    args = [blender, '--factory-startup', '--disable-autoexec', '-b', '--python-exit-code', '1', '--python', sceneScript,
       '--', '--start', String(startFrame), '--end', String(endFrame), '--out', outDir, ...extraArgs];
   }
   if (osName === 'windows') {
@@ -249,6 +250,35 @@ export function buildRemoteBlenderCommand({ node, sceneScript, startFrame, endFr
 // 只给需要的 token 加单引号（空串，或含 shell 特殊字符的），nice -n 15 ionice -c 3 这类保持原样好读
 const SH_SAFE = /^[A-Za-z0-9_@%+=:,./-]+$/;
 const shq = s => (SH_SAFE.test(s) ? s : shQuote(s));
+
+const PY_DRIVER_SOURCES = Object.freeze([
+  { what: 'driver_add()', re: /\.\s*driver_add\s*\(/ },
+  { what: 'Driver 构造', re: /\b(?:bpy\.|types\.)?Driver\s*\(/ },
+  { what: 'driver.expression 赋值', re: /\.\s*driver\.expression\s*=/ },
+  { what: '驱动命名空间注入', re: /\.\s*driver\.namespace\s*(?:\[|=)/ },
+]);
+const PY_COMMENT = /^[ \t]*(?:#.*)?$/;
+// 字符串字面量换成等长空白：文档字符串里的 driver_add( 不算注入。
+const PY_STRING = /(?:[rbfuf]{0,2})(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')/gi;
+const blank = s => s.replace(/./g, ' ');
+
+/** 场景脚本 Python Driver 注入检查（no_python_drivers_ok）：--disable-autoexec 管不到 --python 脚本自己挂的驱动；语句里出现就抛 contract.python-drivers（退出码 4）。 */
+export function noPythonDrivers(source, { file = '(场景脚本)' } = {}) {
+  if (typeof source !== 'string') throw usageError('bad-scene-script', '场景脚本源码要是字符串', null);
+  const hits = [];
+  for (const [i, raw] of source.split(/\r?\n/).entries()) {
+    if (PY_COMMENT.test(raw)) continue;
+    const code = raw.replace(PY_STRING, m => blank(m));
+    const what = PY_DRIVER_SOURCES.find(({ re }) => re.test(code))?.what;
+    if (what) hits.push({ line: i + 1, what, source: raw.trim().slice(0, 120) });
+  }
+  if (!hits.length) return { ok: true, drivers: [] };
+  const detail = hits.slice(0, 8).map(h => `第 ${h.line} 行（${h.what}）：${h.source}`).join('；');
+  throw new CliError('contract.python-drivers', `场景脚本有 ${hits.length} 处 Python Driver 注入，联渲不收（${detail}${hits.length > 8 ? '；…' : ''}）`, {
+    hint: '把驱动改成帧变化回调或用 --extra-arg 传参；各节点必须按同一份显式参数渲，不能靠脚本里的驱动表达式',
+    data: { file, drivers: hits.map(({ line, what }) => ({ line, what })) },
+  });
+}
 
 /** 门禁命令 → argv：数组原样；{ cmd, args }；字符串按空白拆分（不经 shell，所以不要写引号）。没有门禁返回 null。 */
 export function guardArgv(guard, nodeId = '(未命名)') {

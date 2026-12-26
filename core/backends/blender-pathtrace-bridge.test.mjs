@@ -64,8 +64,8 @@ const argv = process.argv.slice(2);
 const pyIdx = argv.indexOf('--python');
 const sepIdx = argv.indexOf('--');
 if (pyIdx < 0 || pyIdx + 1 >= argv.length || sepIdx < 0 || sepIdx + 1 >= argv.length
-  || !argv.includes('-b') || !argv.includes('-noaudio') || !argv.includes('--factory-startup')) {
-  process.stderr.write('usage: blender -b -noaudio --factory-startup --python <worker.py> -- <scratch>\\n');
+  || !argv.includes('-b') || !argv.includes('-noaudio') || !argv.includes('--factory-startup') || !argv.includes('--disable-autoexec')) {
+  process.stderr.write('usage: blender -b -noaudio --factory-startup --disable-autoexec --python <worker.py> -- <scratch>\\n');
   process.exit(2);
 }
 const pyScript = argv[pyIdx + 1];
