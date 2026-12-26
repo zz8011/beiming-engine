@@ -16,6 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { EXIT, FilmError } from './exit.mjs';
+import { atomicWriteFileSync } from '../../../core/foundation/atomic-fs.mjs';
 import { tryReadFilmDocument } from '../../../core/foundation/film-json.mjs';
 import { ROOT } from './repo.mjs';
 import { linkOrCopy } from './cache.mjs';
@@ -147,9 +148,13 @@ function readSppManifest(cacheDir) {
 }
 
 function writeSppManifest(cacheDir, map) {
-  const tmp = path.join(cacheDir, `spp.json.tmp-${process.pid}`);
-  fs.writeFileSync(tmp, JSON.stringify(map) + '\n');
-  fs.renameSync(tmp, path.join(cacheDir, 'spp.json'));
+  atomicWriteFileSync(path.join(cacheDir, 'spp.json'), JSON.stringify(map) + '\n');
+}
+
+// 图真正写到盘上才能记进清单，否则断电后清单说有、图却是坏的
+function flushToDisk(file) {
+  const fd = fs.openSync(file, 'r+');
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 }
 
 // 把新渲的帧换进缓存。同一帧会换采样数：先从清单里划掉再换图，中途停掉时顶多多渲几帧，不会把新图当成原来采样数的
@@ -160,7 +165,9 @@ function storeFrames(cacheDir, sppMap, jobs) {
   for (const { key } of slots) delete sppMap[key];
   writeSppManifest(cacheDir, sppMap);
   for (const { key, name, job } of slots) {
-    linkOrCopy(job.out, path.join(cacheDir, name));
+    const cached = path.join(cacheDir, name);
+    linkOrCopy(job.out, cached);
+    flushToDisk(cached);
     sppMap[key] = job.spp;
   }
   writeSppManifest(cacheDir, sppMap);
@@ -210,7 +217,7 @@ export function pathtraceFrameMs(msg) {
   return sum;
 }
 
-async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null, meteredIds = null } = {}) {
+async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null, meteredIds = null, onFrame = null, onStopped = null } = {}) {
   if (!jobs.length) return { adapter: ctx.nativeDevice?.device || null, traceMs: 0, jobs: 0 };
   const input = jobs.map(j => JSON.stringify(j)).join('\n') + '\n';
   const timeoutSec = ctx.opts?.timeout || Math.max(300, jobs.length * 45);
@@ -267,7 +274,8 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
     if (msg.ready && !frozen && !readySeen) readySeen = true;
     if (msg.id === undefined) return;
     results.set(msg.id, msg);
-    if (frozen) return;   // 停止/失败后清理期间晚到的应答一律不记
+    if (frozen) return;   // 停止/失败后清理期间晚到的应答一律不记，那几帧也不进缓存：下次重渲，用量才对得上
+    if (msg.ok) onFrame?.(msg.id);   // 渲染程序写完图才应答
     if (msg.ok === false) {
       firstJobError ??= { msg, line };
       freeze();
@@ -303,7 +311,7 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
       ...(ctx.signal ? { signal: ctx.signal } : {}),
       onStdoutLine,
       onStop: () => freeze(),
-      onStopped: res => finalize(Boolean(res?.exited)),
+      onStopped: res => { finalize(Boolean(res?.exited)); onStopped?.(); },
     });
   } catch (e) {
     finalize(e?.details?.exited !== false);
@@ -335,6 +343,34 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
     }
   }
   return { adapter, traceMs, jobs: jobs.length, results };
+}
+
+// 渲帧并写进缓存。每隔几秒存一批，停下或出错时把渲好的也存上：下次只渲剩下的，断电、强杀顶多丢最后几秒
+async function renderIntoCache(ctx, rt, presetsDir, cacheDir, sppMap, jobs, label, opts) {
+  const byId = new Map(jobs.map(j => [j.id, j]));
+  let done = [], savedAt = -Infinity;
+  const save = () => {
+    savedAt = performance.now();
+    if (done.length) storeFrames(cacheDir, sppMap, done);
+    done = [];
+  };
+  const trySave = () => { try { save(); } catch { /* 正常渲完时最后还会再存一次，还不行就在那里报 */ } };
+  const onFrame = id => {
+    if (byId.has(id)) done.push(byId.get(id));
+    byId.delete(id);
+    if (performance.now() - savedAt >= 5000) trySave();
+  };
+  const wire = jobs.map(({ _frame, _contrastFrame, ...clean }) => clean);
+  let stats;
+  try {
+    stats = await runServeJobs(ctx, rt, presetsDir, wire, label, { ...opts, onFrame, onStopped: trySave });   // 按 Ctrl+C 时子进程一停命令就退出，等不到下面的 catch
+  } catch (e) {
+    trySave();
+    throw e;
+  }
+  done.push(...byId.values());   // 图都在（runServeJobs 查过），只是没等到应答的
+  save();
+  return stats;
 }
 
 export function createPreflightStep(opts = {}) {
@@ -529,16 +565,15 @@ export function createPathtraceStep(opts = {}) {
           }
         }
 
-        const wireJobs = [...jobs, ...contrastJobs].map(({ _frame, _contrastFrame, ...clean }) => clean);
-        if (wireJobs.length) {
+        const allJobs = [...jobs, ...contrastJobs];
+        if (allJobs.length) {
           ctx.log(`  路径追踪：新渲 ${jobs.length} 帧${contrastJobs.length ? `（另含文字对照 ${contrastJobs.length} 帧）` : ''}，复用 ${reused} 帧 · preset=${cfg.preset}`);
-          serveStats = await runServeJobs(ctx, rt, presetsDir, wireJobs, `路径追踪渲染（threert-render serve，${wireJobs.length} 张）`, {
+          serveStats = await renderIntoCache(ctx, rt, presetsDir, cacheDir, sppMap, allJobs, `路径追踪渲染（threert-render serve，${allJobs.length} 张）`, {
             usageFile: path.join(ctx.run.work, 'pathtrace.usage.json'),
             meteredIds: new Set(jobs.map(j => j.id)),
           });
           if (ctx.signal?.aborted) throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error('路径追踪已中止');
           if (serveStats.adapter && ctx.nativeDevice) ctx.nativeDevice.device = serveStats.adapter;
-          storeFrames(cacheDir, sppMap, [...jobs, ...contrastJobs]);
         } else {
           ctx.log(`  路径追踪：${ctx.frames} 帧全部命中帧缓存（${sceneKey}）`);
         }
@@ -649,10 +684,8 @@ export async function renderPathtraceFrames(ctx, frames, destDir, opts = {}) {
   const t0 = Date.now();
   try {
     if (jobs.length) {
-      const wire = jobs.map(({ _frame, ...clean }) => clean);
-      const stats = await runServeJobs(ctx, rt, presetsDir, wire, `光追静帧（threert-render serve，${wire.length} 张）`, { usageFile: path.join(ctx.run.work, 'pathtrace-stills.usage.json') });
+      const stats = await renderIntoCache(ctx, rt, presetsDir, cacheDir, sppMap, jobs, `光追静帧（threert-render serve，${jobs.length} 张）`, { usageFile: path.join(ctx.run.work, 'pathtrace-stills.usage.json') });
       if (stats.adapter && ctx.nativeDevice) ctx.nativeDevice.device = stats.adapter;
-      storeFrames(cacheDir, sppMap, jobs);
     }
     for (const f of frames) {
       linkOrCopy(path.join(cacheDir, ptFrameName(f)), path.join(destDir, `f${pad6(f)}.png`));

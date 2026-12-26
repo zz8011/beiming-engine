@@ -1698,7 +1698,7 @@
       "rawFs": 4
     },
     "tools/film/lib/pathtrace-steps.mjs": {
-      "rawFs": 6
+      "rawFs": 5
     },
     "tools/film/lib/rundir.mjs": {
       "rawFs": 3
