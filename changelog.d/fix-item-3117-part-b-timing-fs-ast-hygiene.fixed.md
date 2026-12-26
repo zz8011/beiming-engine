@@ -1,1 +1,0 @@
-- 新增 `core.timing-fs-hygiene` 治理规则（基于 `acorn` AST 解析与 `fs.realpathSync` fail-closed 遍历）与只减不增棘轮基线 `tests/governance/timing-fs-baseline.json`，拦截测试文件新增裸定时器/墙钟差值与源码新增裸 `rename`/`rm` 调用；覆盖 R3 全部 4 组负样本（接收者链/解构与 `finally` 重置、控制语句与块后接正则字面量、`_`/`$` 别名导入与可选链、多跳符号链接逃逸与循环/悬空/不可读目录）及缺失/损坏/重复键基线、语法错误与 0 样本 fail-closed 防护（Refs item:3117）。
