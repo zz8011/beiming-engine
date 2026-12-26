@@ -124,7 +124,7 @@ async function stopBlenderProcess(reason = 'Blender 进程已关闭', { sendQuit
 }
 
 // --disable-autoexec：.blend 里的脚本 / 驱动 / 注册回调一律不跑；extraArgs 已显式带上时不重复加。
-export function buildBlenderSpawnArgs(scratch, cpuOnly, extraArgs = CLI.extraArgs) {
+function buildBlenderSpawnArgs(scratch, cpuOnly, extraArgs = CLI.extraArgs) {
   const e = extraArgs;
   return [...e, ...(e.includes('-b') || e.includes('--background') ? [] : ['-b']), ...(e.includes('-noaudio') ? [] : ['-noaudio']), ...(e.includes('--factory-startup') ? [] : ['--factory-startup']), ...(e.includes('--disable-autoexec') ? [] : ['--disable-autoexec']), '--python', pythonWorker, '--', scratch, ...(cpuOnly ? ['--cpu'] : [])];
 }

@@ -8,7 +8,7 @@ import { atomicWriteFile } from '../../foundation/index.mjs';
 import { invalid, notFound, permissionDenied, wrapCoreError } from '../errors-helper.mjs';
 import { resolveSandboxPath } from '../transport.mjs';
 
-export const MAX_EDITS = 64;
+const MAX_EDITS = 64;
 
 /**
  * 逐个访问 part 的全部命中，重叠的也算（'aaa' 里的 'aa' 在第 0、1 位各一处）：每次只前进 1 个字符。

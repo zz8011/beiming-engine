@@ -12,7 +12,7 @@ export const PROBE_DEBOUNCE_MS = 150;
  * @param {Array<{ op?: string, path: string, value?: unknown }>} currentOps
  * @param {Array<{ op?: string, path: string, value?: unknown }>} submittedOps
  */
-export function stripCommittedOps(currentOps, submittedOps) {
+function stripCommittedOps(currentOps, submittedOps) {
   const submitted = new Map();
   for (const op of submittedOps) {
     if (op && typeof op === 'object') submitted.set(normalizePath(op.path), op);
@@ -33,7 +33,7 @@ export function stripCommittedOps(currentOps, submittedOps) {
 /**
  * Create an in-memory FilmTransientOverlay (zero disk writes, rev delta === 0).
  */
-export function createTransientOverlay({
+function createTransientOverlay({
   overlayId = `ovl_${Date.now().toString(36)}`,
   filmId = '',
   baseRev = 1,
@@ -96,12 +96,12 @@ export function computeCrosshairCameraDelta({
 }
 
 // 十字准星手势映射到相机卡已声明参数（未登记相机卡返回空列表，不写 op）。
-export const CROSSHAIR_CAMERA_PARAMS = Object.freeze({
+const CROSSHAIR_CAMERA_PARAMS = Object.freeze({
   'camera.drift': Object.freeze({ yaw: 'yawDeg', pitch: 'pitchDeg', pan: 'pan' }),
   'camera.orbit': Object.freeze({ yaw: 'startAzimuthDeg', pitch: '-elevationDeg' }),
 });
 
-export function mapCrosshairDeltaToCameraParams(delta, cameraCard) {
+function mapCrosshairDeltaToCameraParams(delta, cameraCard) {
   const names = CROSSHAIR_CAMERA_PARAMS[String(cameraCard?.use ?? '').split('@')[0]];
   if (!names || typeof cameraCard.as !== 'string' || !cameraCard.as) return [];
   const pairs = [[names.yaw, delta.yawDeg], [names.pitch, delta.pitchDeg]];

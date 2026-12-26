@@ -11,8 +11,6 @@ import { estimateTokens, fitSliceToTokens } from '../index/index.mjs';
 import { CODING_RULES, CONTACT_SHEET_SOP, DOCS_INDEX_VERSION, IRON_RULES, SYMBOL_SPECS } from './rules.mjs';
 
 export const DOCS_TOKEN_BUDGET = 1200;
-// 版本元数据读的是包根下的 package.json；包根的算法取 foundation 那一份，不按本文件的目录深度再拼一遍。
-export { REPO_ROOT as PACKAGE_ROOT };
 // 只收安全标识：开头是字母或数字，其余限 . _ : -；出现 ..（R01..、a..b）按越界输入拒绝，不落到 NOT_FOUND。
 const SAFE_ID_RE = /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
 // 符号名同理，另许开头的 -（--python-exit-code）；不放行 :，报错文案与此一致。
@@ -50,7 +48,7 @@ function editDistance(a, b, cap) {
 }
 
 /** 近似候选：包含关系或编辑距离 <= 2，近的排前面；一个都不像时给检索集合的头几条，提示永不为空。 */
-export function nearCandidates(query, names = [...DOC_IDS, ...SYMBOLS], limit = 3) {
+function nearCandidates(query, names = [...DOC_IDS, ...SYMBOLS], limit = 3) {
   const key = String(query).toLowerCase();
   if (/^[a-z0-9._:-]+$/i.test(key)) {
     const dist = (name) => { const low = name.toLowerCase(); return low.includes(key) || key.includes(low) ? 0 : editDistance(key, low, 2); };

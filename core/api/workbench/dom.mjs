@@ -2,10 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 // 动效只有这一套：两档时长加一个「时刻」，一条减速曲线（和 styles.css 里的 --t1/--t2/--t3/--ease 是同一组数）。
-export const T_FAST = 120;
-export const T_BASE = 220;
+const T_BASE = 220;
 export const T_MOMENT = 420;
-export const EASE = 'cubic-bezier(0.2, 0, 0, 1)';
+const EASE = 'cubic-bezier(0.2, 0, 0, 1)';
 
 export const pad4 = (n) => String(Math.max(0, Math.trunc(Number(n) || 0))).padStart(4, '0');
 export const formatFrameRange = (startFrame, endFrame) => `[${pad4(startFrame)}, ${pad4(endFrame)})`;

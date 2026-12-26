@@ -68,7 +68,7 @@ function formatText(result) {
   return lines.join('\n');
 }
 
-export async function runOfflineCli(argv, io = {}) {
+async function runOfflineCli(argv, io = {}) {
   const output = io.output ?? process.stdout;
   const errorOutput = io.error ?? process.stderr;
   const { tokens, json, help } = splitFlags(argv);

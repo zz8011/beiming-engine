@@ -4,8 +4,8 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { spawn } from 'node:child_process';
 
-export const DEFAULT_CHILD_KILL_GRACE_MS = 100;
-export const WIN32_TASKKILL_TIMEOUT_MS = 2_000;
+const DEFAULT_CHILD_KILL_GRACE_MS = 100;
+const WIN32_TASKKILL_TIMEOUT_MS = 2_000;
 
 /** 向 leader 自成的进程组发信号并返回是否送达；组已空（ESRCH）、无权（EPERM）或不支持进程组一律 false。signal=0 即存活探测。 */
 export function signalProcessGroup(pid, signal) {
@@ -15,7 +15,7 @@ export function signalProcessGroup(pid, signal) {
 
 export const processGroupAlive = (pid) => signalProcessGroup(pid, 0);
 
-export function signalProcessTree(child, signal) {
+function signalProcessTree(child, signal) {
   if (!child) return;
   if (signalProcessGroup(child.pid, signal)) return;
   try { child.kill(signal); } catch { /* 忽略已退出 */ }

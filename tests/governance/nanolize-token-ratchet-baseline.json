@@ -1,0 +1,735 @@
+{
+  "schemaVersion": 1,
+  "rule": "nanolize.token-loc-ratchet",
+  "about": "受保护核心目录（core/ 与 packages/audio，不含 *.test.* 与 __bench__）的 LOC 与词法 Token 数只减不增棘轮基线；超过基线或新增未登记核心文件即失败。",
+  "protected": [
+    "core",
+    "packages/audio"
+  ],
+  "files": {
+    "core/api/capabilities.mjs": {
+      "loc": 527,
+      "tokens": 3467
+    },
+    "core/api/cli.mjs": {
+      "loc": 175,
+      "tokens": 1816
+    },
+    "core/api/contract.mjs": {
+      "loc": 442,
+      "tokens": 3503
+    },
+    "core/api/director-spec-ingest.mjs": {
+      "loc": 508,
+      "tokens": 4641
+    },
+    "core/api/doc-digest.mjs": {
+      "loc": 36,
+      "tokens": 331
+    },
+    "core/api/errors-helper.mjs": {
+      "loc": 338,
+      "tokens": 3189
+    },
+    "core/api/http-compat.mjs": {
+      "loc": 148,
+      "tokens": 1267
+    },
+    "core/api/index.mjs": {
+      "loc": 12,
+      "tokens": 92
+    },
+    "core/api/index/bm25.mjs": {
+      "loc": 331,
+      "tokens": 2733
+    },
+    "core/api/index/compiler.mjs": {
+      "loc": 505,
+      "tokens": 5335
+    },
+    "core/api/index/content-provider.mjs": {
+      "loc": 223,
+      "tokens": 1514
+    },
+    "core/api/index/index.mjs": {
+      "loc": 310,
+      "tokens": 2349
+    },
+    "core/api/index/tokenizer.mjs": {
+      "loc": 188,
+      "tokens": 1827
+    },
+    "core/api/infer/cas.mjs": {
+      "loc": 211,
+      "tokens": 1527
+    },
+    "core/api/infer/gateway.mjs": {
+      "loc": 339,
+      "tokens": 2985
+    },
+    "core/api/mcp-connect.mjs": {
+      "loc": 531,
+      "tokens": 4455
+    },
+    "core/api/mcp-offline/compact.mjs": {
+      "loc": 160,
+      "tokens": 1723
+    },
+    "core/api/mcp-offline/edits.mjs": {
+      "loc": 114,
+      "tokens": 1273
+    },
+    "core/api/mcp-offline/hub.mjs": {
+      "loc": 35,
+      "tokens": 340
+    },
+    "core/api/mcp.mjs": {
+      "loc": 278,
+      "tokens": 3182
+    },
+    "core/api/media-inspect.mjs": {
+      "loc": 467,
+      "tokens": 5370
+    },
+    "core/api/mux-codec.mjs": {
+      "loc": 216,
+      "tokens": 2141
+    },
+    "core/api/offline-cli.mjs": {
+      "loc": 91,
+      "tokens": 807
+    },
+    "core/api/offline-docs/index.mjs": {
+      "loc": 104,
+      "tokens": 1275
+    },
+    "core/api/offline-docs/rules.mjs": {
+      "loc": 65,
+      "tokens": 495
+    },
+    "core/api/patch-guard.mjs": {
+      "loc": 441,
+      "tokens": 6423
+    },
+    "core/api/repair.mjs": {
+      "loc": 356,
+      "tokens": 3849
+    },
+    "core/api/repro-helper.mjs": {
+      "loc": 64,
+      "tokens": 523
+    },
+    "core/api/run-pipeline.mjs": {
+      "loc": 580,
+      "tokens": 4945
+    },
+    "core/api/server-helpers.mjs": {
+      "loc": 385,
+      "tokens": 4309
+    },
+    "core/api/server.mjs": {
+      "loc": 600,
+      "tokens": 8672
+    },
+    "core/api/stream-sink.mjs": {
+      "loc": 428,
+      "tokens": 3479
+    },
+    "core/api/transport.mjs": {
+      "loc": 286,
+      "tokens": 2543
+    },
+    "core/api/verbs.mjs": {
+      "loc": 381,
+      "tokens": 3438
+    },
+    "core/api/workbench/app.mjs": {
+      "loc": 538,
+      "tokens": 4524
+    },
+    "core/api/workbench/dom.mjs": {
+      "loc": 99,
+      "tokens": 905
+    },
+    "core/api/workbench/image-loader.mjs": {
+      "loc": 175,
+      "tokens": 1362
+    },
+    "core/api/workbench/overlay-annotate.mjs": {
+      "loc": 395,
+      "tokens": 4415
+    },
+    "core/api/workbench/rebase.mjs": {
+      "loc": 147,
+      "tokens": 758
+    },
+    "core/api/workbench/review-state.mjs": {
+      "loc": 600,
+      "tokens": 9173
+    },
+    "core/api/workbench/stem-audio-mixer.mjs": {
+      "loc": 293,
+      "tokens": 2497
+    },
+    "core/api/workbench/strip-editing.mjs": {
+      "loc": 456,
+      "tokens": 6864
+    },
+    "core/api/workbench/surface-events-view.mjs": {
+      "loc": 175,
+      "tokens": 2194
+    },
+    "core/api/workbench/surface-events.mjs": {
+      "loc": 473,
+      "tokens": 4399
+    },
+    "core/api/workbench/surface-frames-view.mjs": {
+      "loc": 434,
+      "tokens": 4424
+    },
+    "core/api/workbench/surface-frames.mjs": {
+      "loc": 347,
+      "tokens": 2751
+    },
+    "core/api/workbench/surface-probe-view.mjs": {
+      "loc": 493,
+      "tokens": 4699
+    },
+    "core/api/workbench/surface-probe.mjs": {
+      "loc": 453,
+      "tokens": 3246
+    },
+    "core/api/workbench/surface-review-view.mjs": {
+      "loc": 415,
+      "tokens": 4371
+    },
+    "core/api/workbench/surface-strip-view.mjs": {
+      "loc": 496,
+      "tokens": 4285
+    },
+    "core/api/workbench/surface-strip.mjs": {
+      "loc": 260,
+      "tokens": 1828
+    },
+    "core/api/workbench/top-bar.mjs": {
+      "loc": 68,
+      "tokens": 502
+    },
+    "core/backends/angelo/adapter.mjs": {
+      "loc": 299,
+      "tokens": 3405
+    },
+    "core/backends/angelo/contract.mjs": {
+      "loc": 239,
+      "tokens": 3383
+    },
+    "core/backends/angelo/handoff.mjs": {
+      "loc": 45,
+      "tokens": 356
+    },
+    "core/backends/bench-mask.mjs": {
+      "loc": 18,
+      "tokens": 173
+    },
+    "core/backends/bench-sender.mjs": {
+      "loc": 41,
+      "tokens": 444
+    },
+    "core/backends/bench-websocket.mjs": {
+      "loc": 73,
+      "tokens": 936
+    },
+    "core/backends/bench.mjs": {
+      "loc": 117,
+      "tokens": 1216
+    },
+    "core/backends/blender-worker.mjs": {
+      "loc": 510,
+      "tokens": 7177
+    },
+    "core/backends/blender.mjs": {
+      "loc": 163,
+      "tokens": 1231
+    },
+    "core/backends/blender/bake.mjs": {
+      "loc": 90,
+      "tokens": 864
+    },
+    "core/backends/blender/find-blender.mjs": {
+      "loc": 68,
+      "tokens": 510
+    },
+    "core/backends/caps.mjs": {
+      "loc": 185,
+      "tokens": 1415
+    },
+    "core/backends/core-pt-worker.mjs": {
+      "loc": 477,
+      "tokens": 5076
+    },
+    "core/backends/frame-packet.mjs": {
+      "loc": 106,
+      "tokens": 1127
+    },
+    "core/backends/index.mjs": {
+      "loc": 223,
+      "tokens": 1435
+    },
+    "core/backends/ipc-jsonl.mjs": {
+      "loc": 413,
+      "tokens": 3232
+    },
+    "core/backends/page/binary-channel.mjs": {
+      "loc": 227,
+      "tokens": 2001
+    },
+    "core/backends/page/frame-wire.mjs": {
+      "loc": 52,
+      "tokens": 550
+    },
+    "core/backends/page/http-server.mjs": {
+      "loc": 83,
+      "tokens": 927
+    },
+    "core/backends/page/mask.mjs": {
+      "loc": 105,
+      "tokens": 1145
+    },
+    "core/backends/page/ws-upgrade.mjs": {
+      "loc": 126,
+      "tokens": 1406
+    },
+    "core/backends/pathtrace-worker.mjs": {
+      "loc": 343,
+      "tokens": 4752
+    },
+    "core/backends/pathtrace.mjs": {
+      "loc": 110,
+      "tokens": 724
+    },
+    "core/backends/plugin-manifest.mjs": {
+      "loc": 164,
+      "tokens": 1293
+    },
+    "core/backends/png-rgba8.mjs": {
+      "loc": 151,
+      "tokens": 1349
+    },
+    "core/backends/r3d-worker.mjs": {
+      "loc": 394,
+      "tokens": 3260
+    },
+    "core/backends/r3d.mjs": {
+      "loc": 593,
+      "tokens": 6968
+    },
+    "core/backends/webgpu/aov.mjs": {
+      "loc": 68,
+      "tokens": 757
+    },
+    "core/backends/webgpu/backend.mjs": {
+      "loc": 501,
+      "tokens": 4369
+    },
+    "core/backends/webgpu/batch-helpers.mjs": {
+      "loc": 285,
+      "tokens": 2192
+    },
+    "core/backends/webgpu/host-utils.mjs": {
+      "loc": 153,
+      "tokens": 1206
+    },
+    "core/backends/webgpu/host.mjs": {
+      "loc": 516,
+      "tokens": 3514
+    },
+    "core/backends/webgpu/receipt.mjs": {
+      "loc": 195,
+      "tokens": 1350
+    },
+    "core/backends/webgpu/telemetry.mjs": {
+      "loc": 520,
+      "tokens": 7115
+    },
+    "core/backends/webgpu/three-bridge.mjs": {
+      "loc": 125,
+      "tokens": 1137
+    },
+    "core/backends/webgpu/tsl/backdrop.mjs": {
+      "loc": 16,
+      "tokens": 128
+    },
+    "core/backends/webgpu/tsl/ink.mjs": {
+      "loc": 382,
+      "tokens": 3599
+    },
+    "core/backends/webgpu/tsl/kuwahara.mjs": {
+      "loc": 105,
+      "tokens": 1160
+    },
+    "core/backends/webgpu/tsl/mrt-pass.mjs": {
+      "loc": 152,
+      "tokens": 1324
+    },
+    "core/backends/webgpu/tsl/resources.mjs": {
+      "loc": 147,
+      "tokens": 838
+    },
+    "core/backends/webgpu/yuv.mjs": {
+      "loc": 208,
+      "tokens": 1468
+    },
+    "core/backends/worker-reap.mjs": {
+      "loc": 160,
+      "tokens": 990
+    },
+    "core/comp/alpha-over.mjs": {
+      "loc": 386,
+      "tokens": 4574
+    },
+    "core/comp/arg-placeholders.mjs": {
+      "loc": 22,
+      "tokens": 154
+    },
+    "core/comp/atomic-file.mjs": {
+      "loc": 22,
+      "tokens": 157
+    },
+    "core/comp/aux-channels.mjs": {
+      "loc": 221,
+      "tokens": 2160
+    },
+    "core/comp/bench.mjs": {
+      "loc": 193,
+      "tokens": 2063
+    },
+    "core/comp/errors.mjs": {
+      "loc": 33,
+      "tokens": 153
+    },
+    "core/comp/exr-worker.mjs": {
+      "loc": 120,
+      "tokens": 1085
+    },
+    "core/comp/exr.mjs": {
+      "loc": 212,
+      "tokens": 2411
+    },
+    "core/comp/faststart.mjs": {
+      "loc": 99,
+      "tokens": 678
+    },
+    "core/comp/frame-sequence.mjs": {
+      "loc": 23,
+      "tokens": 206
+    },
+    "core/comp/index.mjs": {
+      "loc": 212,
+      "tokens": 2028
+    },
+    "core/comp/lut.mjs": {
+      "loc": 333,
+      "tokens": 3339
+    },
+    "core/comp/noise.mjs": {
+      "loc": 63,
+      "tokens": 558
+    },
+    "core/comp/overlay-pixels.mjs": {
+      "loc": 43,
+      "tokens": 588
+    },
+    "core/comp/pool-worker.mjs": {
+      "loc": 184,
+      "tokens": 1476
+    },
+    "core/comp/pool.mjs": {
+      "loc": 427,
+      "tokens": 3144
+    },
+    "core/comp/simd-wasm.mjs": {
+      "loc": 201,
+      "tokens": 1248
+    },
+    "core/comp/stream-mux.mjs": {
+      "loc": 92,
+      "tokens": 908
+    },
+    "core/comp/views.mjs": {
+      "loc": 24,
+      "tokens": 225
+    },
+    "core/comp/wasm-alpha.mjs": {
+      "loc": 511,
+      "tokens": 3992
+    },
+    "core/comp/wasm-deinterleave.mjs": {
+      "loc": 185,
+      "tokens": 2403
+    },
+    "core/comp/wasm-emit.mjs": {
+      "loc": 174,
+      "tokens": 1047
+    },
+    "core/comp/wasm-lut.mjs": {
+      "loc": 211,
+      "tokens": 1809
+    },
+    "core/foundation/aigc.mjs": {
+      "loc": 581,
+      "tokens": 7404
+    },
+    "core/foundation/atomic-fs.mjs": {
+      "loc": 344,
+      "tokens": 2758
+    },
+    "core/foundation/cli.mjs": {
+      "loc": 576,
+      "tokens": 6009
+    },
+    "core/foundation/config.mjs": {
+      "loc": 312,
+      "tokens": 3496
+    },
+    "core/foundation/ffmpeg.mjs": {
+      "loc": 52,
+      "tokens": 506
+    },
+    "core/foundation/film-json.mjs": {
+      "loc": 42,
+      "tokens": 243
+    },
+    "core/foundation/font.mjs": {
+      "loc": 182,
+      "tokens": 2225
+    },
+    "core/foundation/index.mjs": {
+      "loc": 29,
+      "tokens": 287
+    },
+    "core/foundation/logger.mjs": {
+      "loc": 104,
+      "tokens": 1240
+    },
+    "core/foundation/media-probe.mjs": {
+      "loc": 38,
+      "tokens": 290
+    },
+    "core/foundation/png.mjs": {
+      "loc": 253,
+      "tokens": 3442
+    },
+    "core/foundation/proc.mjs": {
+      "loc": 296,
+      "tokens": 2917
+    },
+    "core/foundation/python.mjs": {
+      "loc": 187,
+      "tokens": 1864
+    },
+    "core/foundation/redact-json.mjs": {
+      "loc": 64,
+      "tokens": 418
+    },
+    "core/foundation/repro.mjs": {
+      "loc": 236,
+      "tokens": 2254
+    },
+    "core/foundation/sqlite-runtime.mjs": {
+      "loc": 521,
+      "tokens": 3584
+    },
+    "core/foundation/workspace.mjs": {
+      "loc": 117,
+      "tokens": 1097
+    },
+    "core/foundation/yaml.mjs": {
+      "loc": 409,
+      "tokens": 4102
+    },
+    "core/jobs/index.mjs": {
+      "loc": 9,
+      "tokens": 34
+    },
+    "core/jobs/legacy-adapter.mjs": {
+      "loc": 200,
+      "tokens": 2087
+    },
+    "core/jobs/local-executor.mjs": {
+      "loc": 374,
+      "tokens": 4555
+    },
+    "core/jobs/sandbox-collect.mjs": {
+      "loc": 454,
+      "tokens": 3121
+    },
+    "core/jobs/sandbox.mjs": {
+      "loc": 573,
+      "tokens": 5100
+    },
+    "core/jobs/sqlite-store.mjs": {
+      "loc": 405,
+      "tokens": 3691
+    },
+    "core/jobs/win32-reaper.mjs": {
+      "loc": 390,
+      "tokens": 1653
+    },
+    "core/kernel/director-spec.mjs": {
+      "loc": 484,
+      "tokens": 6397
+    },
+    "core/kernel/errors.mjs": {
+      "loc": 197,
+      "tokens": 2328
+    },
+    "core/kernel/film-ir.mjs": {
+      "loc": 359,
+      "tokens": 4402
+    },
+    "core/kernel/id-allocator.mjs": {
+      "loc": 109,
+      "tokens": 620
+    },
+    "core/kernel/index.mjs": {
+      "loc": 14,
+      "tokens": 65
+    },
+    "core/kernel/interp.mjs": {
+      "loc": 167,
+      "tokens": 1530
+    },
+    "core/kernel/observe.js": {
+      "loc": 114,
+      "tokens": 1697
+    },
+    "core/kernel/otio-spine.mjs": {
+      "loc": 425,
+      "tokens": 4312
+    },
+    "core/kernel/patch-apply.mjs": {
+      "loc": 594,
+      "tokens": 9667
+    },
+    "core/kernel/patch-incremental.mjs": {
+      "loc": 404,
+      "tokens": 4013
+    },
+    "core/kernel/ref-manifest.mjs": {
+      "loc": 491,
+      "tokens": 5115
+    },
+    "core/kernel/rng.mjs": {
+      "loc": 144,
+      "tokens": 1116
+    },
+    "core/kernel/schema.mjs": {
+      "loc": 576,
+      "tokens": 5929
+    },
+    "core/kernel/spi.mjs": {
+      "loc": 411,
+      "tokens": 4188
+    },
+    "core/kernel/time.mjs": {
+      "loc": 263,
+      "tokens": 1903
+    },
+    "core/media/color/agx.mjs": {
+      "loc": 450,
+      "tokens": 4627
+    },
+    "core/media/color/amf.mjs": {
+      "loc": 233,
+      "tokens": 2786
+    },
+    "core/media/color/bake-agx.mjs": {
+      "loc": 160,
+      "tokens": 1155
+    },
+    "core/media/color/color-contract.mjs": {
+      "loc": 114,
+      "tokens": 1293
+    },
+    "core/media/color/index.mjs": {
+      "loc": 12,
+      "tokens": 69
+    },
+    "core/media/color/prelut-optics.mjs": {
+      "loc": 197,
+      "tokens": 2372
+    },
+    "core/media/color/view-chain.mjs": {
+      "loc": 335,
+      "tokens": 2765
+    },
+    "core/media/geom/compliance-dag.mjs": {
+      "loc": 160,
+      "tokens": 1911
+    },
+    "core/media/geom/gltf-validator-gate.mjs": {
+      "loc": 168,
+      "tokens": 1416
+    },
+    "core/media/geom/hash.mjs": {
+      "loc": 116,
+      "tokens": 794
+    },
+    "core/media/geom/index.mjs": {
+      "loc": 24,
+      "tokens": 61
+    },
+    "core/media/geom/lod-budget.mjs": {
+      "loc": 74,
+      "tokens": 790
+    },
+    "core/media/geom/raw-mesh.mjs": {
+      "loc": 226,
+      "tokens": 1318
+    },
+    "core/verify/index.mjs": {
+      "loc": 358,
+      "tokens": 2644
+    },
+    "core/verify/perceptual.mjs": {
+      "loc": 141,
+      "tokens": 2352
+    },
+    "core/verify/pixel.mjs": {
+      "loc": 144,
+      "tokens": 2368
+    },
+    "packages/audio/audio-lock.mjs": {
+      "loc": 340,
+      "tokens": 2899
+    },
+    "packages/audio/bench.mjs": {
+      "loc": 182,
+      "tokens": 1961
+    },
+    "packages/audio/bs1770.mjs": {
+      "loc": 501,
+      "tokens": 5218
+    },
+    "packages/audio/core-bne.mjs": {
+      "loc": 201,
+      "tokens": 1676
+    },
+    "packages/audio/index.mjs": {
+      "loc": 20,
+      "tokens": 130
+    },
+    "packages/audio/master.mjs": {
+      "loc": 320,
+      "tokens": 2791
+    },
+    "packages/audio/resolve-sfx.mjs": {
+      "loc": 521,
+      "tokens": 3570
+    },
+    "packages/audio/timeline.mjs": {
+      "loc": 115,
+      "tokens": 865
+    }
+  }
+}
