@@ -1959,6 +1959,16 @@ test('检出里的发版清单是 pending-ci：必须锚定缓存目录之外的
   writeExternalPkg(join(selfPrefix, 'lib', 'node_modules', 'beiming-engine-server'), selfManifest);
   await assert.rejects(resolveRuntime({ env: { ...bareEnv, npm_config_prefix: selfPrefix }, root: fakeCheckout }), e => e.code === 'env.bad-runtime'
     && /装好的渲染程序（[^）]*v[^）]+）没法核对，不能用：这一版引擎（[^）]+）还没登记/.test(e.message));
+  // 装好的包里没有源码：R3D_BIN 指着一个不是装出来的程序时叫人重装或改 R3D_BIN，不叫人去查仓库检出
+  const packagedReady = join(work, 'packaged-ready');
+  writeCheckout(packagedReady, { manifest: syn.manifest });
+  const strayBin = join(work, 'stray', 'bin', 'beiming-r3d');
+  mkdirSync(dirname(strayBin), { recursive: true });
+  writeFileSync(strayBin, 'stray', { mode: 0o755 });
+  await assert.rejects(resolveRuntime({ env: { ...bareEnv, R3D_BIN: strayBin }, root: packagedReady }), e => {
+    assert.match(e.hint, /beiming install r3d 重新装一份；设过 R3D_BIN 的/);
+    return true;
+  });
   // 登记齐全的引擎里装着别的版本 → 同样不说成被改动过，叫人重装
   const readyCheckout = join(work, 'checkout-ready');
   writeCheckout(readyCheckout, { manifest: otherManifest });

@@ -1167,6 +1167,9 @@ test('叫人重出的命令：用的不是作品自己的档位才带 --profile'
   const film = { relDir: 'films/demo', profileId: 'web-1080p24' };
   assert.equal(rebuildCommand(film, { final: true, profile: { id: 'uhd-2160p24' } }), 'beiming film build films/demo --final --profile uhd-2160p24');
   assert.equal(rebuildCommand(film, { final: true, profile: { id: 'web-1080p24' } }), 'beiming film build films/demo --final');
+  const listed = { ...film, raw: { deliveries: ['web-1080p24'] } };
+  assert.equal(rebuildCommand(listed, { final: true, profile: { id: 'uhd-2160p24' } }), 'beiming film build films/demo --final', '不在交付清单里的档位带上 --final 会被拒');
+  assert.equal(rebuildCommand(listed, { final: false, profile: { id: 'uhd-2160p24' } }), 'beiming film build films/demo --profile uhd-2160p24');
   assert.equal(rebuildCommand({ relDir: 'films/demo', width: 1920, height: 1080, fps: 24 }, { final: false, profile: { id: 'web-1080p24' } }), 'beiming film build films/demo', '没写档位、按画幅对上的也算自己的');
   assert.equal(rebuildCommand(film, { final: false, profile: { id: 'custom', custom: true } }), 'beiming film build films/demo');
 });

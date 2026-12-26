@@ -78,9 +78,11 @@ export function resolveProfile(film, { override = null, size = null } = {}, warn
   return prof;
 }
 
-/** 叫人重出这部片的命令：正式版带 --final，用的不是这部片自己的档位就带 --profile，照敲出来还是同一种。 */
+/** 叫人重出这部片的命令：正式版带 --final，用的不是这部片自己的档位就带 --profile，照敲出来还是同一种。交付清单（deliveries）外的档位出不了正式版，不带。 */
 export function rebuildCommand(film, { final, profile }) {
-  const other = profile?.id && !profile.custom && profile.id !== (film.profileId || resolveProfile(film).id);
+  const deliveries = film.raw?.deliveries;
+  const other = profile?.id && !profile.custom && profile.id !== (film.profileId || resolveProfile(film).id)
+    && !(final && Array.isArray(deliveries) && deliveries.length && !deliveries.includes(profile.id));
   return `beiming film build ${film.relDir}${final ? ' --final' : ''}${other ? ` --profile ${profile.id}` : ''}`;
 }
 

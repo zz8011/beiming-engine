@@ -322,6 +322,8 @@ test('film qa 审不了的终渲（母版或生效描述不见了）：提示重
   await fsRetryRm(path.join(v1.dir, 'master.mp4'));
   assert.deepEqual(hint(), ['contract.qa-no-master', `重新出片：beiming film build ${w.rel} --final`]);
   fs.writeFileSync(path.join(v1.dir, 'run.json'), JSON.stringify({ ...v1.run, profile: { id: 'uhd-2160p24' } }));
+  const specFile = path.join(w.dir, 'film.json');
+  fs.writeFileSync(specFile, JSON.stringify({ ...readJson(specFile), deliveries: [PROFILE, 'uhd-2160p24'] }));
   assert.deepEqual(hint(), ['contract.qa-no-master', `重新出片：beiming film build ${w.rel} --final --profile uhd-2160p24`], '换过档位的要带上，不然照敲出来是另一种规格');
 });
 
