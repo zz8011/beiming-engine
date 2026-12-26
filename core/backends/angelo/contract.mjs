@@ -40,6 +40,8 @@ const isRecord = plainRecord;
 const isInt = (v, min, max) => Number.isInteger(v) && v >= min && v <= max;
 const nonNegInt = v => Number.isInteger(v) && v >= 0;
 const finite = v => typeof v === 'number' && Number.isFinite(v);
+/** 对象数组：缺省（undefined）不在此判，调用方按「没有」处理。 */
+const isRecordList = (list) => Array.isArray(list) && list.every(isRecord);
 const triple = v => Array.isArray(v) && v.length === 3 && v.every(finite);
 
 function bad(path, received, expected, code = 'INVALID_ANGELO_CONTRACT') {
@@ -219,13 +221,19 @@ export function inspectGlb(bytes) {
   let json;
   try { json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength))); } catch { fail('JSON 块解析失败'); }
   if (!isRecord(json) || json.asset?.version !== '2.0') fail('asset.version 不是 2.0');
+  if (!isRecordList(json.nodes)) fail('nodes 不是对象数组');
   const count = key => (Array.isArray(json[key]) ? json[key].length : 0);
-  const primitives = (json.meshes ?? []).flatMap((mesh) => (Array.isArray(mesh?.primitives) ? mesh.primitives : []));
+  // 资产是子进程交来的不可信输入：数组与元素逐层验明，畸形结构一律走 fail，不让 null/非对象泄成裸 TypeError
+  if (json.meshes !== undefined && !isRecordList(json.meshes)) fail('meshes 不是对象数组');
+  if (json.skins !== undefined && !isRecordList(json.skins)) fail('skins 不是对象数组');
+  for (const mesh of json.meshes ?? []) if (mesh.primitives !== undefined && !isRecordList(mesh.primitives)) fail('meshes[].primitives 不是对象数组');
+  for (const skin of json.skins ?? []) if (skin.joints !== undefined && !Array.isArray(skin.joints)) fail('skins[].joints 不是数组');
+  const primitives = (json.meshes ?? []).flatMap((mesh) => mesh.primitives ?? []);
   if (primitives.length === 0 || count('nodes') === 0) fail('没有网格或节点');
-  for (const { attributes } of primitives) {
-    const box = Array.isArray(json.accessors) ? json.accessors[attributes?.POSITION] : null;
+  for (const primitive of primitives) {
+    const box = Array.isArray(json.accessors) ? json.accessors[primitive.attributes?.POSITION] : null;
     if (!triple(box?.min) || !triple(box?.max) || !box.min.every((n, i) => n <= box.max[i])) fail('网格图元的 POSITION 访问器缺 min/max 包围盒');
   }
-  const bones = (json.skins ?? []).reduce((sum, skin) => sum + (Array.isArray(skin?.joints) ? skin.joints.length : 0), 0);
+  const bones = (json.skins ?? []).reduce((sum, skin) => sum + (skin.joints?.length ?? 0), 0);
   return { meshes: count('meshes'), nodes: count('nodes'), materials: count('materials'), skins: count('skins'), bones, bbox: bounded(glbBounds, json) };
 }

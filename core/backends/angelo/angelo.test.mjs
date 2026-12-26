@@ -283,6 +283,62 @@ test('a symlinked or junctioned .angelo-jobs pointing outside the asset root is 
   assert.equal(await fs.lstat(path.join(root, '.angelo-jobs', `${JOB}.job.json`)).then((st) => st.isSymbolicLink()), false, '规格文件应已被换成普通文件');
   // 跳过前置探针时，版本号在核对资产前补读一次，元数据里不留空
   assert.deepEqual((await seen()).map((c) => c.op), ['session', 'version', 'export']);
+
+  // 工作目录同样只当不可信路径：mkdir recursive 对指向根外的链接静默成功，建完必须复核，被拒后不起任何子进程
+  const work = (base) => path.join(base, '.angelo-jobs', `${JOB}.work`);
+  const linked = await setup(t);
+  await fs.mkdir(path.join(linked.root, '.angelo-jobs'));
+  await fs.symlink(outside, work(linked.root), 'junction');
+  await rejectsCode(() => linked.adapter().runJob(REQUEST, { probeFirst: false }), 'INVALID_ANGELO_JOB_DIR', (err) => err.path === '/angelo' && /工作目录/.test(err.message));
+  assert.deepEqual(await fs.readdir(outside), [], '工作目录指向根外时不得往外写 scene.blend');
+  assert.deepEqual(await linked.seen(), [], '工作目录被拒后不得起任何子进程');
+
+  // 工作目录是真的，里面的 scene.blend 被换成指向根外文件的符号链接：文件链接沿用上面规格文件的写法
+  const victim = path.join(outside, 'victim.blend');
+  await fs.writeFile(victim, 'not this job');
+  const inner = await setup(t);
+  await fs.mkdir(work(inner.root), { recursive: true });
+  await fs.symlink(victim, path.join(work(inner.root), 'scene.blend'), 'file');
+  await rejectsCode(() => inner.adapter().runJob(REQUEST, { probeFirst: false }), 'INVALID_ANGELO_ASSET', (err) => err.path === '/angelo' && /scene\.blend/.test(err.message));
+  assert.equal(await fs.readFile(victim, 'utf8'), 'not this job', 'scene.blend 的符号链接不得把会话内容写根外');
+  assert.deepEqual(await inner.seen(), [], 'scene.blend 被拒后不得起任何子进程');
+});
+
+test('skipping the probe with an explicit command still hands both child processes the resolved launcher as --binary; a missing launcher is refused before anything is written', async (t) => {
+  const { bundle, launcher, seen, adapter } = await setup(t);
+  await adapter().runJob(REQUEST, { probeFirst: false });
+  const real = await fs.realpath(launcher);
+  for (const call of await seen()) {
+    if (call.op === 'version') continue;
+    assert.equal(call.argv[call.argv.indexOf('--binary') + 1], real, `${call.op} 的 --binary 须是启动器的真实路径`);
+  }
+  const missing = await setup(t);
+  await rejectsCode(() => missing.adapter({ angeloBin: path.join(bundle, 'no-such-angelo') }).runJob(REQUEST, { probeFirst: false }), 'ENV_BACKEND_UNAVAILABLE');
+  assert.deepEqual(await fs.readdir(missing.root), [], '启动器解析不了时不得建工作目录、不得写规格文件');
+  assert.deepEqual(await missing.seen(), [], '不得起任何子进程');
+});
+
+test('malformed GLB JSON structures are refused as INVALID_ANGELO_ASSET, never as a bare TypeError', () => {
+  const accessors = [{}, { min: [0, 0, 0], max: [1, 1, 1] }];
+  const valid = { asset: { version: '2.0' }, nodes: [{ mesh: 0 }], meshes: [{ primitives: [{ attributes: { POSITION: 1 } }] }], accessors, skins: [{ joints: [0] }] };
+  for (const malformed of [
+    { meshes: {} }, { meshes: [null] }, { meshes: [{ primitives: [null] }] }, { meshes: [{ primitives: 'bad' }] },
+    { skins: 'bad' }, { skins: [null] }, { skins: [{ joints: 5 }] },
+    { nodes: {} }, { nodes: [null] }, { accessors: 'bad' }, { accessors: [null] },
+  ]) {
+    assert.throws(() => inspectGlb(buildGlb({ ...valid, ...malformed })), (err) => err instanceof CoreError && err.code === 'INVALID_ANGELO_ASSET' && err.path === '/asset/glb', JSON.stringify(malformed));
+  }
+  assert.equal(inspectGlb(buildGlb({ ...valid, skins: undefined })).bones, 0, '不带 skin 的资产照常通过');
+});
+
+test('a malformed GLB that Angelo did write is refused as INVALID_ANGELO_ASSET and removed from the asset root', async (t) => {
+  for (const malformed of [{ meshes: [{ primitives: [null] }] }, { skins: 'bad' }]) {
+    const { root, behave, adapter } = await setup(t);
+    const json = { asset: { version: '2.0' }, nodes: [{ mesh: 0 }], meshes: [{ primitives: [{ attributes: { POSITION: 1 } }] }], accessors: [{}, { min: [0, 0, 0], max: [1, 1, 1] }], ...malformed };
+    await behave({ bytesHex: buildGlb(json).toString('hex') });
+    await rejectsCode(() => adapter().runJob(REQUEST), 'INVALID_ANGELO_ASSET', (err) => err.path === '/asset/glb', JSON.stringify(malformed));
+    assert.deepEqual(await fs.readdir(root), ['.angelo-jobs'], JSON.stringify(malformed));
+  }
 });
 
 test('malformed stdout, a session step that failed and a refused export each fail closed with a field path', async (t) => {

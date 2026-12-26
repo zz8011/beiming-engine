@@ -116,18 +116,28 @@ function parseJson(text, what) {
   catch (error) { throw toolError('INVALID_ANGELO_OUTPUT', `${what}不是合法 JSON`, { cause: error }); }
 }
 
+const refuseDir = (label, dir) => (why) => { throw toolError('INVALID_ANGELO_JOB_DIR', `${label}拒收：${why}`, { received: dir }); };
+
+/**
+ * 作业目录只当不可信路径：mkdir recursive 对指向别处的符号链接（含 Windows junction）静默成功，
+ * 所以建完必须 lstat（拒符号链接与非目录）再比 realpath 与资产根的真实路径。
+ */
+async function guardDir(dir, rootReal, refuse) {
+  const [stat, dirReal] = await Promise.all([fs.lstat(dir), fs.realpath(dir)]);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) refuse('目录是符号链接或不是目录');
+  if (!inside(rootReal, dirReal)) refuse('目录落到资产根外');
+}
+
 /**
  * 把请求写进 <assetRoot>/.angelo-jobs/<内容哈希>.job.json。规格目录只当不可信路径：
  * 目录是符号链接（含 Windows junction）或经 realpath 落到资产根外即拒，一个字节都不往外写；
  * 内容先独占创建写进同目录的临时文件，再 rename 顶替规格文件：rename 只换目录项，不跟随已有的符号链接。
  */
 async function writeSpec(jobDir, job) {
-  const refuse = (why) => { throw toolError('INVALID_ANGELO_JOB_DIR', `规格目录拒收：${why}`, { received: jobDir }); };
+  const refuse = refuseDir('规格目录', jobDir);
   try { await fs.mkdir(jobDir, { recursive: true }); }
   catch (error) { refuse(`建不出目录（${error.code ?? error.message}）`); }
-  const [stat, rootReal, dirReal] = await Promise.all([fs.lstat(jobDir), fs.realpath(path.dirname(jobDir)), fs.realpath(jobDir)]);
-  if (stat.isSymbolicLink()) refuse('目录是符号链接');
-  if (!inside(rootReal, dirReal)) refuse('目录落到资产根外');
+  await guardDir(jobDir, await fs.realpath(path.dirname(jobDir)), refuse);
   const spec = path.join(jobDir, `${createHash('sha256').update(JSON.stringify(job)).digest('hex')}.job.json`);
   const partial = path.join(jobDir, `.${randomBytes(8).toString('hex')}.partial`);
   try {
@@ -171,11 +181,18 @@ export function createAngeloAdapter({
   let lastProbe = null;
   let lastLauncher = null;
 
+  /** 启动器的真实路径：会话与导出的 --binary 都只传它，解析不了就当后端不可用，不起任何子进程。 */
+  async function resolveLauncher() {
+    if (lastLauncher) return lastLauncher;
+    try { lastLauncher = await fs.realpath(launcher); }
+    catch { throw toolError('ENV_BACKEND_UNAVAILABLE', `找不到 Angelo 启动器 ${launcher}`, { received: launcher }); }
+    return lastLauncher;
+  }
+
   /** 版本探针：启动器只打印其自带 Blender 的版本文本，Angelo 自己的版本号在它旁边的发布清单里；两项都要落在支持范围内。 */
   async function probe() {
     await fs.mkdir(assetRoot, { recursive: true });
-    let real;
-    try { real = await fs.realpath(launcher); } catch { throw toolError('ENV_BACKEND_UNAVAILABLE', `找不到 Angelo 启动器 ${launcher}`, { received: launcher }); }
+    const real = await resolveLauncher();
     const text = await runCli({ command: real, args: ['--version'] }, Math.min(PROBE_TIMEOUT_MS, maxTimeoutMs));
     const blenderVersion = text.match(/^Blender (\d+\.\d+\.\d+)\b/m)?.[1];
     if (!blenderVersion) throw toolError('INVALID_ANGELO_OUTPUT', '版本探针里没有 Blender 版本行', { path: '/probe/blenderVersion', received: tail(text) });
@@ -183,7 +200,6 @@ export function createAngeloAdapter({
     try { manifest = parseJson(await fs.readFile(path.join(path.dirname(real), MANIFEST), 'utf8'), '发布清单'); }
     catch { throw toolError('ENV_BACKEND_UNAVAILABLE', `读不到 ${path.join(path.dirname(real), MANIFEST)}`, { received: real }); }
     lastProbe = validateAngeloProbe({ angeloVersion: manifest?.version, blenderVersion });
-    lastLauncher = real;
     return { ...lastProbe, launcher: real };
   }
 
@@ -226,6 +242,8 @@ export function createAngeloAdapter({
     const job = validateAngeloJobRequest(request);
     // 资产根可能还不存在：子进程以它为 cwd，缺目录会被当成「起不来」
     await fs.mkdir(assetRoot, { recursive: true });
+    // 跳过探针时 lastLauncher 还是空：先解析启动器，免得 --binary 以字面量 "null" 传给子进程
+    await resolveLauncher();
     if (probeFirst) await probe();
     const cli = await resolveJobCommand();
     const bin = lastLauncher;
@@ -235,8 +253,14 @@ export function createAngeloAdapter({
     await writeSpec(jobDir, job);
 
     const workspace = path.join(jobDir, `${hash}.work`);
-    await fs.mkdir(workspace, { recursive: true });
+    const refuse = refuseDir('工作目录', workspace);
+    try { await fs.mkdir(workspace, { recursive: true }); }
+    catch (error) { refuse(`建不出目录（${error.code ?? error.message}）`); }
+    await guardDir(workspace, await fs.realpath(assetRoot), refuse);
     const blend = path.join(workspace, 'scene.blend');
+    // 会话会往 scene.blend 里存：它若已被换成指向别处的链接或特殊文件，存盘就顺着写出去了
+    const blendStat = await fs.lstat(blend).catch(() => null);
+    if (blendStat && !blendStat.isFile()) throw toolError('INVALID_ANGELO_ASSET', `scene.blend 不是普通文件：${job.output.name}`, { received: blend });
     // 导出目标若已被换成指向别处的符号链接，导出会顺着链接写出去：起子进程之前就拒
     const target = path.join(assetRoot, `${job.output.name}.glb`);
     const before = await fs.lstat(target).catch(() => null);
@@ -266,7 +290,7 @@ export function createAngeloAdapter({
     } catch (error) {
       // 这次导出落盘却没过核对：删掉它，不让一份被拒的资产留在资产根里被当成品取用（没动过的旧文件除外）
       const after = await fs.lstat(target).catch(() => null);
-      if (error instanceof CoreError && after && stamp(after) !== stamp(before ?? {})) await fs.unlink(target).catch(() => {});
+      if (after && stamp(after) !== stamp(before ?? {})) await fs.unlink(target).catch(() => {});
       throw error;
     }
   }
