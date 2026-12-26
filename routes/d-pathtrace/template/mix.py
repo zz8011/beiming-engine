@@ -105,7 +105,7 @@ def build(film_dir):
     sweep_stem = reverb(sweep_stem, make_ir(rt=1.3, pre=0.012, seed=11, length=min(1.6, dur)), wet=0.28, dry=1.0)
     sweep_stem, _, _ = match_level(sweep_stem, -16.5, 'mom', t_sweep, min(dur, t_sweep + 0.5))
 
-    # 3. 第 40 帧 reveal-lock：优先实录（audio.lock / BYO），否则回落黑曜石锻砧落锁 + 微晶铭牌瞬态 + D 大调余韵
+    # 3. 第 40 帧 reveal-lock：优先实录（audio.lock / BYO），否则回落黑曜石锻砧落锁 + 铭牌点亮瞬态 + D 大调余韵
     d_lk = max(0.2, dur - t_lock)
     lock_stem = np.zeros((n, 2))
     real_lk = load_template_cue('reveal-lock', 'heavy anvil lock mechanical impact', sr=SR, max_dur_s=d_lk, mono=True, lock_path=cue_lock)

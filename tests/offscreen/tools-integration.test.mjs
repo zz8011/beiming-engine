@@ -140,6 +140,9 @@ test('env/doctor.mjs：包含 offscreen.deps（以及非 --quick 下的 offscree
   assert.ok(dep, 'doctor --quick 应包含 offscreen.deps 检查项');
   assert.equal(dep.required, false);
   for (const k of ['id', 'ok', 'required', 'found', 'fix', 'status']) assert.ok(k in dep, `offscreen.deps 缺 ${k}`);
+  const ids = route => JSON.parse(spawnSync(process.execPath, [DOC_CLI, '--quick', '--json', '--route', route], { cwd: ROOT, encoding: 'utf8' }).stdout).checks.map(c => c.id);
+  assert.ok(ids('d').includes('offscreen.deps'), 'D 路线的片名用同一套组件画字，体检也要列出来');
+  assert.ok(!ids('b').includes('offscreen.deps'));
 });
 
 test('toOffscreenCliError 与五处离屏调用方：显卡中途出错映射为 failure.gpu（而非 INTERNAL_BUG）', async t => {

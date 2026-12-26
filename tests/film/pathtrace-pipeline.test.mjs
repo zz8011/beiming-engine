@@ -4,6 +4,7 @@
 //   3. renderPathtraceFrames（stills / render）：首轮渲染落进 out/cache/pt-frames/<sceneKey>/f_NNNNNN.png，次轮 0 帧重渲
 //   4. animatic（半分辨率 preview 4 SPP）与 build（CRF 14 BT.709 tv + shotSpp 分镜采样 + QA 离线 texts.json 与 WCAG 对比度实测）
 //   5. 修改单镜 shotSpp 时，未改动镜头全部命中帧缓存，只重渲改动镜头；--encoder nvenc 区分步骤缓存键
+//   6. 帧缓存配真打包器：只改采样数才复用，其他内容改了、场景代码自己读采样数、换图中途停掉，都不拿旧帧顶替
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -18,10 +19,12 @@ import { exec as rawExec, isolatedEnv } from '../../tools/film/lib/proc.mjs';
 import { fileHash, hashJson, hashTree, rel } from '../../tools/film/lib/repo.mjs';
 import { createRunDir } from '../../tools/film/lib/rundir.mjs';
 import { loadFilm } from '../../tools/film/lib/spec.mjs';
-import { openSession, closeSession, addOutput } from '../../tools/film/lib/session.mjs';
+import { openSession, closeSession, addOutput, planSession } from '../../tools/film/lib/session.mjs';
 import { runSteps } from '../../tools/film/lib/pipeline.mjs';
 import { deliverSteps } from '../../tools/film/lib/deliver.mjs';
 import { createPathtraceStep, pathtraceSteps, renderPathtraceFrames } from '../../tools/film/lib/pathtrace-steps.mjs';
+import { cacheDir, cacheStatus, loadLock } from '../../tools/fonts/lock.mjs';
+import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const FILM_JS = path.join(ROOT, 'engine/production/film.js');
@@ -136,7 +139,8 @@ if (sub === 'serve' && process.argv[2] === '--presets') {
     },
   };
   const bundler = {
-    async bundlePathtraceFilm({ outBundle, probeOut, film, width, height, fps }) {
+    async bundlePathtraceFilm({ outBundle, probeOut, film, width, height, fps, titleFont }) {
+      bundler.titleFont = titleFont;
       const frameCount = film.output.frameCount;
       fs.mkdirSync(path.dirname(outBundle), { recursive: true });
       const code = `// mock bundle for ${film.id}\nexport const FRAMES = ${frameCount};\n`;
@@ -360,6 +364,40 @@ test('pathtrace preflight 与帧级缓存（不依赖 FFmpeg）：缺少运行�
   }
 });
 
+test('film.json 写了 fonts 的 D 作品：本机没取过片名字体时，开运行目录之前就停（退出码 3，给出取字体的命令）', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-title-')), before = process.env.BEIMING_FONT_CACHE;
+  const f = createTempRouteDFilm(`pt-font-${process.pid}`, { fonts: [{ family: 'Noto Sans SC', source: 'noto-sans-sc', weight: 600 }] });
+  try {
+    process.env.BEIMING_FONT_CACHE = tmp;
+    assert.throws(() => planSession({ kind: 'build', filmArg: f.dir, opts: {} }), e => e.exitCode === 3 && e.short === 'title-font' && /--only noto-sans-sc/.test(e.hint));
+    assert.ok(!fs.existsSync(path.join(f.dir, 'out')));
+  } finally {
+    if (before === undefined) delete process.env.BEIMING_FONT_CACHE; else process.env.BEIMING_FONT_CACHE = before;
+    f.cleanup();
+    await fsRetryRm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('出静帧、出片时把 fonts 第一项的字体文件交给打包器；没写 fonts 的旧作品不交', async t => {
+  const lock = loadLock();
+  const ready = cacheStatus(lock, cacheDir(lock), ['noto-sans-sc'])[0].state === 'ok';
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-title-')), mock = makeMockRuntime(tmp);
+  const handed = async (name, overrides) => {
+    const f = createTempRouteDFilm(`${name}-${process.pid}`, overrides);
+    try {
+      const ctx = mock.attach(makeLightCtx({ filmDir: f.dir, outRoot: path.join(tmp, name), kind: 'stills', opts: { gpu: 'required' } }));
+      await renderPathtraceFrames(ctx, [6], path.join(ctx.run.dir, 'stills'), { runtime: mock.runtime, bundler: mock.bundler });
+      return mock.bundler.titleFont;
+    } finally { f.cleanup(); }
+  };
+  try {
+    assert.equal(await handed('pt-nofont', {}), null);
+    if (!ready) return t.skip('本机没取过 noto-sans-sc（node tools/fonts/fetch.mjs --only noto-sans-sc，或设 BEIMING_FONT_CACHE）');
+    const font = await handed('pt-font', { fonts: [{ family: 'Noto Sans SC', source: 'noto-sans-sc', weight: 600 }] });
+    assert.deepEqual([path.basename(font.file), font.family, font.weight], ['NotoSansSC[wght].ttf', 'Noto Sans SC', 600]);
+  } finally { await fsRetryRm(tmp, { recursive: true, force: true }); }
+});
+
 test('D 路线完整流水线：stills 帧缓存复用、animatic 半分辨率预演、build 终检（含离线 texts.json + 对比度实测）与分镜 shotSpp 局部重渲', async t => {
   const pre = await envPreflight(['ffmpeg', 'python:audio']);
   if (!pre.ok) {
@@ -445,7 +483,9 @@ test('D 路线完整流水线：stills 帧缓存复用、animatic 半分辨率�
     assert.equal(qaChecks['texts.inframe'].status, 'pass');
     assert.equal(qaChecks['texts.safe-area'].status, 'pass');
     assert.ok(['pass', 'warn'].includes(qaChecks['texts.duration'].status), '1.0s 超过 0.8s 硬下限（低于导演建议 1.72s 软项时记 warn）');
-    assert.equal(qaChecks['texts.glyphs'].status, 'pass');
+    assert.equal(qaChecks['texts.glyphs'].status, 'warn', '替身画的是条纹、没报字体：不再照单放行，请人看图');
+    assert.match(qaChecks['texts.glyphs'].message, /没报字体.*没有片名「光追流水线测试片」/);
+    assert.match(bCtx.warnings.map(w => w.message).join('\n'), /第 \d+ 帧没报字体.*请人看这一帧/, '要人看的字在终端点名，不能只写进报告');
     assert.equal(qaChecks['texts.contrast'].status, 'pass');
     assert.ok(qaChecks['texts.contrast'].evidence.rows[0].ratio > 7, '实测发光字与深色背景的 WCAG 对比度应远高于 4.5:1');
     assert.equal(bBody.status, 'passed');
@@ -471,3 +511,132 @@ test('D 路线完整流水线：stills 帧缓存复用、animatic 半分辨率�
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+// 以下几条不传替身打包器，走真的 engine/pathtrace/bundle.mjs：替身的输出只含作品 id 与帧数，film.json 改了什么它看不见。
+const REAL_SCENE = `import { definePathtraceFilm } from '../../engine/pathtrace/index.js';
+export default definePathtraceFilm(({ film }) => ({
+  scene: {}, camera: {}, renderFrame() {},
+  textsAt(f) { return f >= 12 ? [{ text: 'WONDERX', box: [12, 8, 20, 6] }] : []; },
+}));
+`;
+
+async function withRealBundler(fn) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-reuse-'));
+  const mock = makeMockRuntime(tmp);
+  for (const name of ['scene', 'gameplay']) fs.mkdirSync(path.join(mock.sdkDir, 'packages', name), { recursive: true });
+  fs.writeFileSync(path.join(mock.sdkDir, 'packages/scene/index.js'), '');
+  fs.copyFileSync(path.join(ROOT, 'tests/film/fixtures/mock-gameplay.mjs'), path.join(mock.sdkDir, 'packages/gameplay/index.js'));
+  const f = createTempRouteDFilm(`pt-reuse-${process.pid}`);
+  const outRoot = path.join(tmp, 'out'), filmJson = path.join(f.dir, 'film.json');
+  const setScene = code => fs.writeFileSync(path.join(f.dir, 'scene.ts'), code);
+  const setFilm = change => {
+    const film = JSON.parse(fs.readFileSync(filmJson, 'utf8'));
+    change(film);
+    fs.writeFileSync(filmJson, JSON.stringify(film, null, 2) + '\n');
+  };
+  const newCtx = (kind, width = 64) => {
+    mock.clearCalls();
+    return Object.assign(mock.attach(makeLightCtx({ filmDir: f.dir, outRoot, kind, opts: { gpu: 'required' } })), { width, height: 36 });
+  };
+  // 出一次成片：预检、打包、逐帧渲染三步都是真的，只有 FFmpeg 编码是替身。
+  // 渲了几帧数渲染程序真收到的任务：整步沿用上次结果时，ctx.meta 里是上次的数
+  const build = async ({ width, from } = {}) => {
+    const ctx = newCtx('build', width);
+    const { exec } = ctx;
+    ctx.media = { FFMPEG: () => 'mock-ffmpeg', probe: async () => ({ frames: 36, width: ctx.width, height: 36, fps: 24 }), encoderInfo: () => 'libx264' };
+    ctx.exec = async (cmd, args, o) => (cmd === 'mock-ffmpeg' ? fs.writeFileSync(args.at(-1), 'mp4') : exec(cmd, args, o));
+    await runSteps(ctx, pathtraceSteps({ runtime: mock.runtime }).filter(s => ['preflight', 'bundle', 'pathtrace'].includes(s.id)), { from });
+    const jobs = mock.readCalls();
+    return { jobs, rendered: jobs.filter(j => !j.state.hideTexts).length };
+  };
+  const stills = frames => {
+    const ctx = newCtx('stills');
+    return renderPathtraceFrames(ctx, frames, path.join(ctx.run.dir, 'stills'), { runtime: mock.runtime });
+  };
+  try {
+    setScene(REAL_SCENE);
+    await fn({ setScene, setFilm, build, stills, outRoot });
+  } finally {
+    f.cleanup();
+    await fsRetryRm(tmp, { recursive: true, force: true });
+  }
+}
+
+test('真打包器：先出的静帧成片时照用；只改 S02 的 shotSpp，S01 的帧全部复用，只重渲 S02', () => withRealBundler(async ({ setFilm, build, stills }) => {
+  assert.equal((await stills([6, 24])).rendered, 2);
+  assert.equal((await build()).rendered, 34);
+
+  setFilm(film => { film.pathtrace.shotSpp.S02 = 40; });
+  const { rendered, jobs } = await build();
+  assert.equal(rendered, 24);
+  assert.equal(jobs.length, 25, '另外重渲 1 张关文字对照帧');
+  assert.ok(jobs.every(j => j.state.frame >= 12 && j.spp === 40), '重渲的都是 S02、都按新采样数');
+  assert.doesNotMatch(fs.readFileSync(jobs[0].game, 'utf8').split('\n', 1)[0], /spp/i, '帧缓存不认的采样数，也不能交给渲染程序');
+}));
+
+test('真打包器：场景代码、片名、种子、画质预设、降噪、画面尺寸，任何一项改了都全片重渲', () => withRealBundler(async ({ setScene, setFilm, build }) => {
+  assert.equal((await build()).rendered, 36);
+  const changes = {
+    场景代码: () => setScene(REAL_SCENE.replace('[12, 8, 20, 6]', '[13, 8, 20, 6]')),
+    片名: () => setFilm(film => { film.title = '换了片名'; }),
+    种子: () => setFilm(film => { film.pathtrace.seed = 7; }),
+    画质预设: () => setFilm(film => { film.pathtrace.preset = 'preview'; }),
+    降噪: () => setFilm(film => { film.pathtrace.denoise = 'none'; }),
+  };
+  for (const [what, change] of Object.entries(changes)) {
+    change();
+    assert.equal((await build()).rendered, 36, `只改了${what}`);
+  }
+  assert.equal((await build({ width: 80 })).rendered, 36, '只改了画面尺寸');
+}));
+
+test('真打包器：场景代码自己读采样数，或看不出读没读，改 shotSpp 就全片重渲', () => withRealBundler(async ({ setScene, setFilm, build }) => {
+  const scenes = {
+    渲到S02才读: REAL_SCENE.replace('renderFrame() {}', 'renderFrame(f) { if (f >= 12) this.grain = 1 / film.pathtrace.shotSpp.S02; }'),
+    直接导出函数的入口读: 'export default () => ({ scene: { grain: globalThis.__BEIMING_FILM_BOOT__.film.pathtrace.shotSpp.S02 }, camera: {} });\n',
+    要引擎真回话才跑得下去: "export default { setup: () => ({ scene: globalThis.__engine.physics('state', {}).body.x, camera: {} }) };\n",
+  };
+  let spp = 48;
+  for (const [what, code] of Object.entries(scenes)) {
+    setScene(code);
+    assert.equal((await build()).rendered, 36);
+    setFilm(film => { film.pathtrace.shotSpp.S02 = ++spp; });
+    assert.equal((await build()).rendered, 36, what);
+  }
+}));
+
+test('真打包器：出静帧只看要渲的那几帧读没读采样数，换一批帧重新看', () => withRealBundler(async ({ setScene, setFilm, stills }) => {
+  setScene(REAL_SCENE.replace('renderFrame() {}', 'renderFrame(f) { if (f === 8) this.grain = 1 / film.pathtrace.shotSpp.S02; }'));
+  await stills([6]);
+  await stills([6, 8]);
+  setFilm(film => { film.pathtrace.shotSpp.S02 = 40; });
+  assert.equal((await stills([6])).rendered, 0, '第 6 帧没读过，照用');
+  assert.equal((await stills([6, 8])).rendered, 2, '第 8 帧读过，这一批要重渲');
+}));
+
+test('真打包器：看过几批静帧，再从中间一步往下出（film assemble、build --from），前面几步照样沿用', () => withRealBundler(async ({ setFilm, build, stills }) => {
+  await build();
+  for (const f of [1, 2]) await stills([f]);
+  assert.equal((await build({ from: 'pathtrace' })).rendered, 0);
+
+  setFilm(film => { film.pathtrace.shotSpp.S02 = 40; });
+  await stills([20]);
+  assert.equal((await build({ from: 'pathtrace' })).rendered, 23);
+}));
+
+test('真打包器：按新采样数渲好的帧，写进缓存时中途停掉，之后不会被当成原来采样数的帧', () => withRealBundler(async ({ setFilm, build, stills, outRoot }) => {
+  const frames = [12, 13, 14];
+  for (const interrupted of [() => stills(frames), () => build()]) {
+    const { cacheKey } = await stills(frames);
+    // 第 14 帧的位置放一个目录，换图换到这里必然报错：第 12、13 帧已经换成 40 的图，第 14 帧还没换
+    const blocked = path.join(outRoot, 'cache', 'pt-frames', cacheKey, 'f_000014.png');
+    await fsRetryRm(blocked);
+    fs.mkdirSync(blocked);
+    setFilm(film => { film.pathtrace.shotSpp.S02 = 40; });
+    await assert.rejects(interrupted, e => e.message.includes('f_000014.png'));
+    await fsRetryRm(blocked, { recursive: true });
+
+    setFilm(film => { film.pathtrace.shotSpp.S02 = 48; });
+    assert.equal((await stills(frames)).rendered, 3);
+  }
+}));

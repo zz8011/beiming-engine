@@ -2,12 +2,12 @@
 // 与页面型（engine/render/build.mjs）和 B 原生（tools/film/lib/native-steps.mjs）平级，共用运行目录、缓存、联系表、播放页、机器 QA 与 run.json：
 //   preflight  经 engine/pathtrace/runtime.mjs 的 resolvePathtrace 解析并核对 threert-render 可执行文件与预设目录；
 //              跑 threert-render info 记录 GPU / 后端并拦截软件渲染（--gpu required 时退出码 3）
-//   bundle     经 engine/pathtrace/bundle.mjs 的 bundlePathtraceFilm 打包 scene.ts → work/scene.bundle.js，
+//   bundle     经 engine/pathtrace/bundle.mjs 的 bundlePathtraceFilm 打包 scene.ts → work/scene.bundle.js（film.json 写了 fonts 时连片名字形一起），
 //              并在 QuickJS / Node 侧逐帧探测写出 events.json、timeline.json 与 work/texts.json
 //   mix        复用 engine/render/build.mjs 的 mix（mix.py / wav → audio/mix.wav）
 //   cuecheck   复用 engine/render/build.mjs 的 cuecheck（film.json 写了 cuecheck 时跑）
 //   pathtrace  启动常驻进程 threert-render serve --presets <presetsDir>，通过 stdin 喂入 JSONL 逐帧任务；
-//              帧级缓存存于 <outRoot>/cache/pt-frames/<sceneKey>/f_NNNNNN.png（未改动镜头与帧 0 秒硬链接复用）；
+//              帧级缓存存于 <outRoot>/cache/pt-frames/<sceneKey>/f_NNNNNN.png（只改某镜采样数时，其余帧 0 秒硬链接复用）；
 //              PNG 序列经 FFmpeg 一次性换算为 BT.709 tv yuv420p（libx264 CRF 14/20 或 --encoder nvenc h264_nvenc，精确 CFR）→ work/video.mp4
 //   mux / preview  复用 engine/render/build.mjs 的 mux（→ master.mp4）与 preview（→ animatic.mp4）
 // 另导出 renderPathtraceFrames（供 film stills / film render 调帧级缓存）与 planPathtrace（供 film plan 试渲估算）。
@@ -19,6 +19,7 @@ import { EXIT, FilmError } from './exit.mjs';
 import { tryReadFilmDocument } from '../../../core/foundation/film-json.mjs';
 import { ROOT } from './repo.mjs';
 import { linkOrCopy } from './cache.mjs';
+import { titleFont } from './fonts.mjs';
 import { addUsageRecord } from './session.mjs';
 import { mix, cuecheck, mux, preview } from '../../../engine/render/build.mjs';
 import { COLOR, TAGS } from '../../../engine/render/lib/ffmpeg.mjs';
@@ -149,6 +150,20 @@ function writeSppManifest(cacheDir, map) {
   const tmp = path.join(cacheDir, `spp.json.tmp-${process.pid}`);
   fs.writeFileSync(tmp, JSON.stringify(map) + '\n');
   fs.renameSync(tmp, path.join(cacheDir, 'spp.json'));
+}
+
+// 把新渲的帧换进缓存。同一帧会换采样数：先从清单里划掉再换图，中途停掉时顶多多渲几帧，不会把新图当成原来采样数的
+function storeFrames(cacheDir, sppMap, jobs) {
+  const slots = jobs.map(j => (j._contrastFrame === undefined
+    ? { key: String(j._frame), name: ptFrameName(j._frame), job: j }
+    : { key: `off:${j._contrastFrame}`, name: `off_${pad6(j._contrastFrame)}.png`, job: j }));
+  for (const { key } of slots) delete sppMap[key];
+  writeSppManifest(cacheDir, sppMap);
+  for (const { key, name, job } of slots) {
+    linkOrCopy(job.out, path.join(cacheDir, name));
+    sppMap[key] = job.spp;
+  }
+  writeSppManifest(cacheDir, sppMap);
 }
 
 // 与 tools/qa/checks/texts.mjs 的 pickFrame 同口径：挑每条文字峰值不透明度的代表帧，用来渲一张关掉文字的对照帧量 WCAG 对比度
@@ -345,6 +360,7 @@ export function createBundleStep(opts = {}) {
         film: ctx.hashTree(ctx.film.dir, { exclude: ['out', 'media', 'review', 'events.json', 'timeline.json'] }),
         enginePt: fs.existsSync(path.join(ROOT, 'engine/pathtrace')) ? ctx.hashTree(path.join(ROOT, 'engine/pathtrace')) : null,
         runtimeVersion: rt.version,
+        titleFont: titleFont(ctx.film)?.sha256,
         width: ctx.width, height: ctx.height, fps: ctx.fps, frames: ctx.frames,
       });
     },
@@ -366,6 +382,7 @@ export function createBundleStep(opts = {}) {
           fps: ctx.fps,
           sdkDir: rt.sdkDir,
           presetsDir: rt.presetsDir,
+          titleFont: titleFont(ctx.film),
           env: ctx.env,
         });
       } catch (e) {
@@ -381,6 +398,14 @@ export function createBundleStep(opts = {}) {
       };
     },
   };
+}
+
+// 渲染程序执行、帧缓存认的都是 work/scene.render.js：打包出来的场景包去掉渲这些帧时没读过的采样数
+async function writeRenderBundle(ctx, frames) {
+  const { dropUnreadSampling } = await loadBundleMod();
+  const file = path.join(ctx.run.work, 'scene.render.js');
+  fs.writeFileSync(file, await dropUnreadSampling(ctx.art.bundle || path.join(ctx.run.work, 'scene.bundle.js'), frames));
+  return file;
 }
 
 function computeSceneKey(ctx, rt, bundlePath, cfg, effectiveDenoise) {
@@ -423,7 +448,7 @@ export function createPathtraceStep(opts = {}) {
     async run(ctx) {
       if (ctx.signal?.aborted) throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error('路径追踪已中止');
       const rt = await ensurePathtraceRuntime(ctx, opts);
-      const bundlePath = ctx.art.bundle || path.join(ctx.run.work, 'scene.bundle.js');
+      const bundlePath = await writeRenderBundle(ctx, Array(ctx.frames).keys());
       const cfg = resolvePathtraceConfig(ctx.film, ctx.shots, ctx.kind);
       const { dir: presetsDir, effectiveDenoise } = preparePresetsDir(rt, cfg.denoise, ctx.run.work, ctx);
       const sceneKey = computeSceneKey(ctx, rt, bundlePath, cfg, effectiveDenoise);
@@ -513,15 +538,7 @@ export function createPathtraceStep(opts = {}) {
           });
           if (ctx.signal?.aborted) throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error('路径追踪已中止');
           if (serveStats.adapter && ctx.nativeDevice) ctx.nativeDevice.device = serveStats.adapter;
-          for (const j of jobs) {
-            linkOrCopy(j.out, path.join(cacheDir, ptFrameName(j._frame)));
-            sppMap[String(j._frame)] = j.spp;
-          }
-          for (const j of contrastJobs) {
-            linkOrCopy(j.out, path.join(cacheDir, `off_${pad6(j._contrastFrame)}.png`));
-            sppMap[`off:${j._contrastFrame}`] = j.spp;
-          }
-          writeSppManifest(cacheDir, sppMap);
+          storeFrames(cacheDir, sppMap, [...jobs, ...contrastJobs]);
         } else {
           ctx.log(`  路径追踪：${ctx.frames} 帧全部命中帧缓存（${sceneKey}）`);
         }
@@ -595,7 +612,7 @@ export async function renderPathtraceFrames(ctx, frames, destDir, opts = {}) {
   await runSteps(ctx, [preflight, bundle], { noCache: !!ctx.opts?.noCache });
 
   const rt = ctx.ptRuntime;
-  const bundlePath = ctx.art.bundle || path.join(ctx.run.work, 'scene.bundle.js');
+  const bundlePath = await writeRenderBundle(ctx, frames);
   const cfg = resolvePathtraceConfig(ctx.film, ctx.shots, 'build');
   const { dir: presetsDir, effectiveDenoise } = preparePresetsDir(rt, cfg.denoise, ctx.run.work, ctx);
   const sceneKey = computeSceneKey(ctx, rt, bundlePath, cfg, effectiveDenoise);
@@ -635,11 +652,7 @@ export async function renderPathtraceFrames(ctx, frames, destDir, opts = {}) {
       const wire = jobs.map(({ _frame, ...clean }) => clean);
       const stats = await runServeJobs(ctx, rt, presetsDir, wire, `光追静帧（threert-render serve，${wire.length} 张）`, { usageFile: path.join(ctx.run.work, 'pathtrace-stills.usage.json') });
       if (stats.adapter && ctx.nativeDevice) ctx.nativeDevice.device = stats.adapter;
-      for (const j of jobs) {
-        linkOrCopy(j.out, path.join(cacheDir, ptFrameName(j._frame)));
-        sppMap[String(j._frame)] = j.spp;
-      }
-      writeSppManifest(cacheDir, sppMap);
+      storeFrames(cacheDir, sppMap, jobs);
     }
     for (const f of frames) {
       linkOrCopy(path.join(cacheDir, ptFrameName(f)), path.join(destDir, `f${pad6(f)}.png`));
@@ -676,7 +689,7 @@ export async function planPathtrace({ film, profile, frames, exec, onInterrupt, 
     await bundlePathtraceFilm({
       filmDir: film.dir, entry: film.entry || 'scene.ts', outBundle: bundlePath, probeOut: tmp,
       film: film.raw, width: profile.width, height: profile.height, fps: profile.fps,
-      sdkDir: rt.sdkDir, presetsDir: rt.presetsDir, env: fakeCtx.env,
+      sdkDir: rt.sdkDir, presetsDir: rt.presetsDir, titleFont: titleFont(film), env: fakeCtx.env,
     });
     const shots = film.shots;
     const cfg = resolvePathtraceConfig(film, shots, 'build');

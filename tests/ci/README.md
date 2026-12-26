@@ -126,7 +126,7 @@ CI 里这一块是 matrix 九路并行（矩阵由 `filter.outputs.plan` 给出�
 
 ```sh
 ./node_modules/.bin/playwright-core install chromium-headless-shell
-node tools/fonts/fetch.mjs                                      # A 模版与 WonderX 字体子集要锁定的 OFL 原始字体（一次即可）
+node tools/fonts/fetch.mjs                                      # A、D 模版与 WonderX 字体子集要锁定的 OFL 原始字体（一次即可）
 export BEIMING_ANGLE=swiftshader BEIMING_GPU=software-ok      # macOS 上也能这样模拟 CI 的软件渲染
 export BEIMING_PY="$PWD/.venv/bin/python"
 node tools/fonts/subset.mjs films/wonderx-m0                    # 干净检出需先生成 WonderX 字体子集（tests-rest 会检查）
@@ -143,7 +143,7 @@ node tests/ci/smoke-render.mjs --out out/ci/smoke
 | c | `new-film c` → `film build --size 320x180 --gpu software-ok` | 同上，外加海报 |
 | b | `new-film b` → `engine/native/prepare.mjs`（资产桥） | 声明的素材齐全、GLB 有效、prepared.json 的哈希与文件一致；再准备一遍，产物逐字节相同 |
 | b-render | 只在设了 `R3D_BIN` 时运行：`film build --gpu software-ok`（B 的画幅只来自 film.json，按模版原尺寸出） | 与 a、c 相同的成片核对 |
-| d-render | 只在本机有光追运行时缓存（或设了 `BEIMING_PT_BIN`）且 GPU 探测可用时运行：`new-film d` → `film build --size 384x216` | 与 a、c 相同的成片核对与中段静帧接触印 |
+| d-render | 只在本机有光追运行时缓存（或设了 `BEIMING_PT_BIN`）且 GPU 探测可用时运行（要先取过字体 `noto-sans-sc`）：`new-film d` → `film build --size 384x216` | 与 a、c 相同的成片核对与中段静帧接触印 |
 | beiming | 《北冥》1.5、4.0、7.6 秒与 lab 自测页 look 的静帧 | 不是黑屏或纯色 |
 | golden | 有 `tools/baseline/golden.mjs` 时：清单在就比对，缺失时默认跳过采集（首次采集需显式传 `--golden capture`） | 与金标准一致（退出码 4 表示像素变了） |
 

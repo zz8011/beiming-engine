@@ -199,6 +199,7 @@ export const qa = {
     } else if (r.status === 'failed') {
       ctx.log(`  ${r.message}`);
     } else ctx.log(`  ${r.message}`);
+    for (const m of r.look || []) ctx.warn('qa-look', m);
     return { status: r.status, failed: r.failed || [], warned: r.warned || [] };
   },
 };

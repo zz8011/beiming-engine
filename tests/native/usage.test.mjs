@@ -18,7 +18,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { specHash } from '../../engine/native/prepare.mjs';
 import { INSTALL_MARK, bundleLibName, hashSdkTree, platformKey } from '../../engine/native/runtime.mjs';
-import { nativeUsageFromStats } from '../../engine/render/native.mjs';
+import { gpuNames, nativeUsageFromStats } from '../../engine/render/native.mjs';
 
 const ENTRY = fileURLToPath(new URL('../../engine/render/native.mjs', import.meta.url));
 const LOCK = JSON.parse(readFileSync(new URL('../../engine/native/runtime.lock.json', import.meta.url), 'utf8'));
@@ -294,4 +294,34 @@ test('native.mjs：r3d 渲染中途与渲染完成后收到取消信号，均终
     assert.equal(rcAfter.final, true);
     assert.deepEqual(rcAfter.cost, { gpuSeconds: 1.08, renderedFrames: 24 });
   } finally { rmSync(s.root, { recursive: true, force: true }); }
+});
+
+// 没装英伟达驱动的机器上 nvidia-smi 不存在，runQuick 会抛错；AMD、Intel 显卡照样要记进 run.json，否则终渲被记成 blocked
+test('gpuNames：没有 nvidia-smi 时接着问系统', () => {
+  const answers = {
+    powershell: 'AMD Radeon RX 7650 GRE\r\n',
+    lspci: '00:1f.0 ISA bridge: Intel Corporation\n03:00.0 VGA compatible controller: AMD Navi 33\n',
+  };
+  const run = cmd => {
+    if (!(cmd in answers)) throw new Error(`找不到 ${cmd}`);
+    return { status: 0, stdout: answers[cmd] };
+  };
+  assert.deepEqual(gpuNames({ platform: 'win32', run }), ['AMD Radeon RX 7650 GRE']);
+  assert.deepEqual(gpuNames({ platform: 'linux', run }), ['AMD Navi 33']);
+});
+
+test('gpuNames：powershell 与 lspci 非零退出码不把报错当显卡名，且 Windows 保留 PCI* 过滤', () => {
+  const calls = [];
+  const failRun = (cmd, args) => {
+    calls.push([cmd, args]);
+    if (cmd === 'nvidia-smi') throw new Error('no nvidia-smi');
+    if (cmd === 'powershell') return { status: 1, stdout: 'Get-CimInstance : Access denied\r\n' };
+    if (cmd === 'lspci') return { status: 2, stdout: '03:00.0 VGA compatible controller: ERROR TEXT\n' };
+    return { status: 1, stdout: '' };
+  };
+  assert.deepEqual(gpuNames({ platform: 'win32', run: failRun }), []);
+  assert.deepEqual(gpuNames({ platform: 'linux', run: failRun }), []);
+  const psCall = calls.find(([cmd]) => cmd === 'powershell');
+  assert.ok(psCall, 'win32 回退必须调用 powershell');
+  assert.match(psCall[1].join(' '), /PNPDeviceID -like 'PCI\*'/, 'Windows 查询必须过滤非 PCI 虚拟显示器');
 });

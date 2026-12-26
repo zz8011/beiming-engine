@@ -149,11 +149,15 @@
 - **原因**：静态网格首帧建完加速结构后默认固定，运动物体须显式标记 `.movable = true`；`shotSpp` 只接受 `shots[]` 中登记的镜头 ID，写帧号区间（如 `"36-72"`）会被校验器拒收。另外在 `renderFrame` 里用 `Math.random()` 或跨帧累加变量会让抽帧与续跑错位。
 - **解决**：在 `setup` 阶段为所有运动物体、附着件和移动灯光设置 `.movable = true`；`shotSpp` 改用镜头 ID 键名；随机量一律改为基于 `frameSeed(film.pathtrace.seed, frame)` 的纯确定性计算。
 
+### 23. D 路线：质检的 `texts.glyphs` 不通过，或检查、出片时说缺片名字体
+- **原因**：`texts.glyphs` 会拿成片画面和作品报的文字逐字比。2.2.2 及更早的模版建的作品只画了方格、没画字，重新出片就会报「画的不是这行字」。说缺字体，是这个做片文件夹里还没取过片名用的开源字体。
+- **解决**：旧作品照 [D 路线手册](../routes/d-pathtrace/README.md#给旧作品补片名)「给旧作品补片名」一节补上真字；缺字体就运行 `beiming fonts fetch --only noto-sans-sc`（约 18 MB，每个做片文件夹一次）。提示片名里有字体没有的字时，改片名，或在 `film.json` 的 `fonts` 里换一款字体。
+
 ---
 
 ## 四、验收、提交与合规
 
-### 23. `beiming film build` 跑完但退出码 4，或不确定何时能写「已交付」
+### 24. `beiming film build` 跑完但退出码 4，或不确定何时能写「已交付」
 - **原因**：机器 QA 硬门未全过（如黑帧、冻结、对比度不足、响度超标或未关闭的已知问题）。注意：`films/<名字>/out/latest` 是只存运行号（`<run-id>`）的纯文本指针文件，不是目录，且 QA 失败（退出码 4）的运行**不会**更新 `out/latest`。
 - **解决**：
   1. 从报错输出里取本次 `<run-id>`，或运行 `beiming film status films/<名字>` 查看「最近一次失败」对应的 `<run-id>`（完整运行目录位于 `films/<名字>/out/<run-id>/`）。
@@ -161,7 +165,7 @@
   3. 改动作品源码或素材后，重跑 `beiming film build films/<名字>`（未改动步骤会复用缓存）；若只调整了 QA 豁免或阈值、想对同一运行目录直接复检，执行 `beiming film qa films/<名字> --run <run-id>`（因 `out/latest` 未指向失败运行，须显式传 `--run`）。
   4. 按 [D08](DECISIONS.md#D08)，机器 QA 退出 0 仅代表「代理检查通过」，只有 `beiming film status films/<名字>` 显示 `accepted`（经人工审看确认）后才能标为「已交付」。
 
-### 24. `git commit` 被提交钩子或 `npm run comp:scan -- --staged` 拦截
+### 25. `git commit` 被提交钩子或 `npm run comp:scan -- --staged` 拦截
 - **原因**：暂存区里出现了超 5 MiB 的文件、`films/*/out/` 产物、个人邮箱、本机绝对路径、内网地址、凭据，或带查询串的第三方签名链接。
 - **解决**：
   - 产物与大文件取消暂存并按 [D10](DECISIONS.md#D10) 移出 git；
@@ -170,6 +174,6 @@
   - 提交邮箱改为 GitHub noreply 格式（`<数字 ID>+<用户名>@users.noreply.github.com`）；
   - **不要**使用 `--no-verify` 绕过检查。
 
-### 25. 改了 `CHANGELOG.md` 导致冲突或检查不过
+### 26. 改了 `CHANGELOG.md` 导致冲突或检查不过
 - **原因**：为避免并行分支争抢根目录 `CHANGELOG.md`，仓库约定普通 PR 不直接编辑 `CHANGELOG.md`。
 - **解决**：撤销对 `CHANGELOG.md` 的新增条目，改为在 `changelog.d/` 新建 `<名字>.<分类>.md` 片段（格式见 [changelog.d/README.md](../changelog.d/README.md)），并跑 `npm run check:pre-push` 验证。

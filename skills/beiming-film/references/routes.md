@@ -17,7 +17,7 @@
 
 **A**
 ```sh
-beiming fonts fetch --only ma-shan-zheng,noto-sans-sc   # 只有第一次：取回模版用的两款开源字体（约 24 MB，要联网）
+beiming fonts fetch --only ma-shan-zheng,noto-sans-sc   # 每个做片文件夹第一次：取回模版用的两款开源字体（约 24 MB，要联网）
 beiming new a my-film --title 晨渡
 beiming fonts subset films/my-film        # 按片中用到的字做字体子集；改了字幕或片名要重跑，缺字直接失败
 beiming film check films/my-film
@@ -47,8 +47,9 @@ beiming film build films/my-film --final
 **D**
 ```sh
 beiming new d my-film --title 我的短片     # 先确认 beiming doctor --route d 找到光追运行时
+beiming fonts fetch --only noto-sans-sc   # 每个做片文件夹第一次：取回片名用的开源字体（约 18 MB，要联网）
 beiming film check films/my-film
 beiming film animatic films/my-film       # 半分辨率低采样预演
 beiming film build films/my-film --final
 ```
-坑：逐帧运动的物体要标成可移动，否则画面静止；不许跨帧累加状态或用随机数，随机一律用按帧号的种子。
+坑：逐帧运动的物体要标成可移动，否则画面静止；不许跨帧累加状态或用随机数，随机一律用按帧号的种子；片名所在的镜头默认 1.5 秒，片名超过 12 个字要放长；2.2.2 及更早建的作品牌子上没有字，质检会报，照手册「给旧作品补片名」补。

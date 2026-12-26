@@ -131,7 +131,7 @@
 | `beiming audio voice` | `tools/audio/voice.mjs` | 声音 | 已接入 |
 | `beiming audio music` | `tools/audio/music.mjs` | 声音 | 已接入：程序化情绪导引乐谱与 ACE-Step 1.5 / Suno v6 Cover 配乐生成 `guide\|build\|probe`，acestep 读 `BEIMING_ACESTEP_URL` 或 `--endpoint` / `--ssh`，suno 读 `BEIMING_SUNO_MCP_URL` |
 | `beiming audio sfx` | `tools/sfx_library.py` 经 `tools/env/py.mjs` | 声音 | 通用 BYO 音效库配置、扫盘建本地 FTS5 索引、检索与解析（`init-config\|scan\|status\|search\|info\|fetch\|manifest\|index`）；已用 `engine/audio/_cli` 的 `run` 与信封，经 `py.mjs` 启动的写法契约测试还认不出，帮助页缺「用法」「退出码」两段，登记为已知例外 |
-| `beiming fonts fetch` | `tools/fonts/fetch.mjs` | A 路线 | 已接入 |
+| `beiming fonts fetch` | `tools/fonts/fetch.mjs` | A、D 路线 | 已接入 |
 | `beiming fonts subset` | `tools/fonts/subset.mjs` | A 路线 | 已接入；A 作品出片前先 `beiming fonts subset films/<名字>` |
 | `beiming plates fetch` | `tools/plates/fetch.mjs` | A、B 路线 | 已接入：取回共享底板与参考图（安装包不带图），按登记的指纹核对；`beiming new` 会自动取这次用到的几张 |
 | `beiming plates check` | `tools/plates/check.mjs` | A 路线 | 已接入 |

@@ -122,6 +122,12 @@ test('新建后打印的步骤、跟着作品走的说明：有 beiming 命令�
   assert.deepEqual(bad, []);
 });
 
+test('路线表里的关键帧步骤不写张数：不给帧号时每个镜头出一张，张数跟着作品的镜头表变', () => {
+  for (const r of loadRegistry(ROOT).routes) for (const s of r.next.filter(x => x.run.join(' ').startsWith('beiming film stills') && !x.run.includes('--frames'))) {
+    assert.doesNotMatch(s.title, /[一两三四五六\d]\s*张/, `${r.id} 路线把张数写死了：${s.title}`);
+  }
+});
+
 test('交付档位：兜底表与 D07 一致；有 profiles.json 时两边画幅帧率不冲突', () => {
   assert.deepEqual(Object.keys(FALLBACK_PROFILES), ['web-1080p24', 'master-1080p24', 'uhd-2160p24', 'vertical-1080x1920-30', 'broadcast-1080p25', 'beiming-1040p24']);
   assert.deepEqual([FALLBACK_PROFILES['web-1080p24'].width, FALLBACK_PROFILES['web-1080p24'].height, FALLBACK_PROFILES['web-1080p24'].fps], [1920, 1080, 24]);

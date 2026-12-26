@@ -51,7 +51,7 @@
 
 | 词 | 是什么 | 对外 | 出处 |
 |---|---|---|---|
-| 闸门 look / animatic / final | 三道创作闸（D08）：风格关键帧 → 动态预演 → 终渲；每道都由用户看过、按原话记录，agent 不得自己批准 | 可以 | [creative-review](creative-review/README.md) |
+| 闸门 look / animatic / final | 三道创作闸（D08）：风格关键帧 → 动态预演 → 终渲；默认自动交付不拦，加 `--delivery-mode review` 时每道都由用户看过、按原话记录，agent 不得自己批准 | 可以 | [creative-review](creative-review/README.md) |
 | accepted | 用户认可了这一版终渲后 run.json 的状态；「已交付」「用户已认可」只能由它生成 | 内部；对外写「已交付」也只在 accepted 时 | [tools/film/README.md](../tools/film/README.md) |
 | 代理审片（comment） | agent 自己的审片结论，用 `review note` 记成 comment，留证据、不放行任何闸 | 内部 | 同上 |
 | 审片记录 | `films/<名>/review/<闸>-<日期>.json`，只记用户原话；没有原话的豁免只记为内部说明（comment），不放行终渲 | 内部 | 同上 |

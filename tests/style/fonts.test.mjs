@@ -74,7 +74,7 @@ test('解释器：--python 当作 BEIMING_PYTHON；指向坏解释器时退出�
       assert.equal(r.status, 3);
       const env = JSON.parse(r.stdout);
       assert.equal(env.error.code, 'env.font-source-missing');
-      assert.match(env.error.hint, /tools\/fonts\/fetch\.mjs/);
+      assert.match(env.error.hint, /beiming fonts fetch --only /);
       assert.ok(!r.stdout.includes(cache), 'subset 缺缓存字体报错不得泄露本机绝对路径');
       assert.ok(!r.stderr.includes(cache), 'subset stderr 缺缓存字体报错不得泄露本机绝对路径');
       assert.match(env.error.message, /<--cache>/);

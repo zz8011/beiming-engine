@@ -8,8 +8,13 @@
 // 在无 esbuild 的最小环境（如 CI 单元测试）下自动回退至内置轻量类型擦除打包器，兼容全部 Node 22.0+ 版本。
 //
 // 导出接口：
-//   bundlePathtraceFilm({ filmDir, entry, outBundle, probeOut, film, width, height, fps, sdkDir, env }?)
+//   bundlePathtraceFilm({ filmDir, entry, outBundle, probeOut, film, width, height, fps, sdkDir, titleFont, env }?)
 //     -> Promise<{ bundlePath, bundleSha256, eventsPath, timelinePath, textsPath, frameCount, fps, width, height, probe }>
+//     titleFont = { file }：给了就把 film.title 画成字形贴图送进场景（title.mjs），作品工厂函数从 title 参数拿到；
+//       字族与字重取 film.json 的 fonts 第一项，也可以一并写在 titleFont 里
+//
+//   dropUnreadSampling(bundlePath, frames)
+//     -> Promise<string>：交给渲染程序的场景包代码，去掉了渲 frames 这些帧时场景代码没读过的采样数
 //
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
@@ -18,12 +23,14 @@
 import fs from 'node:fs';
 import * as nodeModule from 'node:module';
 import path from 'node:path';
+import { setImmediate as promiseJobs } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { CliError, EXIT_MEANING, defineCommand, isMain, runCli, sha256 } from '../../core/foundation/cli.mjs';
 import { readFilmDocument } from '../../core/foundation/film-json.mjs';
 import { legacyEvents, legacyTimeline, timingOf } from '../production/timeline.js';
 import { resolvePathtrace } from './runtime.mjs';
+import { packTitle, renderTitle, titleText } from './title.mjs';
 
 const { createRequire } = nodeModule;
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -401,7 +408,7 @@ function normalizeFilmForBundle(rawFilm, overrides = {}) {
   };
 }
 
-function executeNodeProbe(bundleCode, bundlePath, normalizedFilm, { width, height, fps }) {
+function createSandbox() {
   const logs = [];
   const sandbox = {
     console: {
@@ -453,7 +460,59 @@ function executeNodeProbe(bundleCode, bundlePath, normalizedFilm, { width, heigh
     BigUint64Array,
   };
   sandbox.globalThis = sandbox;
+  return sandbox;
+}
 
+// 采样数只决定一帧渲多少遍，由渲染任务逐帧给（tools/film/lib/pathtrace-steps.mjs 的 sppForFrame），本身不决定画什么
+const SAMPLING_FIELDS = ['spp', 'animaticSpp', 'shotSpp'];
+
+/** 包住 film.pathtrace，把场景代码碰过的字段记进 seen：直接读、问有没有、整份枚举（展开、JSON.stringify）都算。 */
+function watchReads(pathtrace, seen) {
+  return new Proxy(pathtrace, {
+    get(target, key) { seen.add(key); return target[key]; },
+    has(target, key) { seen.add(key); return key in target; },
+    getOwnPropertyDescriptor(target, key) { seen.add(key); return Reflect.getOwnPropertyDescriptor(target, key); },
+    ownKeys(target) { SAMPLING_FIELDS.forEach(key => seen.add(key)); return Reflect.ownKeys(target); },
+  });
+}
+
+/**
+ * 交给渲染程序的场景包代码：照渲染的走法把 frames 这些帧跑一遍，场景代码一次都没读过的采样数从首行的 film.json 里去掉；跑不通的原样返回。
+ * 帧缓存拿它的哈希当钥匙：改一个镜头的 shotSpp，别的镜头才不会也重渲。
+ * 宿主就是场景包里那一份，渲染时会执行的场景代码这里都执行，怎么绕着读都看得见。
+ */
+export async function dropUnreadSampling(bundlePath, frames) {
+  const code = fs.readFileSync(bundlePath, 'utf8');
+  const start = code.indexOf('{'), end = code.indexOf(';\n');   // 首行是 globalThis.__BEIMING_FILM_BOOT__ = {…};
+  const readBoot = () => JSON.parse(code.slice(start, end));
+  try {
+    const boot = readBoot(), { film, fps } = boot, seen = new Set();
+    if (film.pathtrace) film.pathtrace = watchReads(film.pathtrace, seen);
+    const sandbox = createSandbox();
+    sandbox.__BEIMING_FILM_BOOT__ = boot;
+    // 引擎换成光收指令的。只有物理要它回话，等它回话才执行的代码（碰撞回调等）看不见：场景用了物理就当作全读过
+    sandbox.__engine = new Proxy({}, { get: (_, method) => () => { if (method === 'physics') SAMPLING_FIELDS.forEach(key => seen.add(key)); } });
+    vm.runInNewContext(code.slice(end + 2), sandbox, { filename: bundlePath, timeout: 60000 });
+    const host = sandbox.__threert;
+    // 渲染程序每进一次场景代码，都接着跑完 Promise 回调、再交一次场景
+    const enter = async (method, ...args) => { host[method](...args); await promiseJobs(); host.sync(); };
+    await enter('setup', film.id, film.pathtrace?.seed);
+    for (const frame of frames) {
+      for (const hideTexts of [false, true]) {
+        await enter('setState', JSON.stringify({ frame, hideTexts }), frame);
+        await enter('seek', frame / fps, 0);
+      }
+    }
+    const kept = readBoot();
+    for (const key of SAMPLING_FIELDS) if (!seen.has(key)) delete kept.film.pathtrace?.[key];
+    return code.slice(0, start) + JSON.stringify(kept) + code.slice(end);
+  } catch {
+    return code;
+  }
+}
+
+function executeNodeProbe(bundleCode, bundlePath, normalizedFilm, { width, height, fps }) {
+  const sandbox = createSandbox();
   try {
     vm.runInNewContext(bundleCode, sandbox, { filename: bundlePath, timeout: 60000 });
   } catch (cause) {
@@ -473,7 +532,7 @@ function executeNodeProbe(bundleCode, bundlePath, normalizedFilm, { width, heigh
       throw new CliError(
         'contract.pathtrace-probe',
         `场景 probeFilm 逐帧求值失败：${cause?.message ?? cause}`,
-        '确认 renderFrame(frame, ctx) 与 textsAt(frame, ctx) 为纯帧号函数且不依赖外部 I/O',
+        cause?.hint ?? '确认 renderFrame(frame, ctx) 与 textsAt(frame, ctx) 为纯帧号函数且不依赖外部 I/O',
         { cause },
       );
     }
@@ -557,7 +616,13 @@ export async function bundlePathtraceFilm(options = {}) {
   const entrySpec = path.isAbsolute(relEntry)
     ? posix(entryAbs)
     : (posix(relEntry).startsWith('.') ? posix(relEntry) : `./${posix(relEntry)}`);
-  const bootPayload = { film: normalizedFilm, width, height, fps };
+  // 字形贴图的字高取画面短边的 12%：约为模版片名显示字高的 2 倍，缩小后笔画仍然清楚
+  const titleFont = options.titleFont && { ...normalizedFilm.fonts?.[0], ...options.titleFont };
+  const title = titleFont ? {
+    ...packTitle(await renderTitle({ ...titleFont, text: titleText(normalizedFilm.title), em: Math.round(0.12 * Math.min(width, height)), maxWidth: Math.max(width, height) })),
+    font: titleFont.family,
+  } : undefined;   // 没写 fonts 的旧作品：启动数据和以前一样，不多出这一项
+  const bootPayload = { film: normalizedFilm, width, height, fps, title };
   const bootBanner = `globalThis.__BEIMING_FILM_BOOT__ = ${JSON.stringify(bootPayload)};`;
   const virtualEntry = [
     `import mod from ${JSON.stringify(entrySpec)};`,
@@ -696,10 +761,15 @@ export const command = defineCommand({
       arg: '<帧率>',
       describe: '覆盖探测整数帧率',
     },
+    font: {
+      type: 'string',
+      arg: '<文件>',
+      describe: '片名字体文件（字族与字重取 film.json 的 fonts 第一项）：场景要画片名时必须给；beiming film 的各条命令会自动带上',
+    },
   },
   examples: [
     'node engine/pathtrace/bundle.mjs films/my-film --json',
-    'node engine/pathtrace/bundle.mjs films/my-film --out films/my-film/out/dev',
+    'node engine/pathtrace/bundle.mjs films/my-film --out films/my-film/out/dev --font ".cache/fonts/NotoSansSC[wght].ttf"',
   ],
   exitCodes: {
     0: EXIT_MEANING[0],
@@ -730,6 +800,7 @@ export const command = defineCommand({
       width,
       height,
       fps: ctx.opts.fps ?? undefined,
+      titleFont: ctx.opts.font ? { file: ctx.opts.font } : undefined,
       env: ctx.env,
     });
 

@@ -115,7 +115,7 @@
 |---|---|---|
 | 露边或贴片截断 | `plates.straight-fade`（直线淡出 / 硬切边投影在画内）、`visual.edge-clear`、`visual.edge-line` | 按帧号逐帧看，确认没有被雾、云片盖住；已知问题看 [known-issues.json](known-issues.json) |
 | 断帧或闪帧 | `visual.flicker`、`visual.freeze`、`visual.jumps`、`delivery.frame-count`、`delivery.cfr` | 逐帧看报出的帧；播放器掉帧与文件缺帧分开诊断 |
-| 文字越界，或缺字后回退到系统字体 | `texts.inframe`、`texts.glyphs` | 字形放大图 |
+| 文字越界，或缺字后回退到系统字体 | `texts.inframe`、`texts.glyphs`（D 路线还核对画面上真有报的那行字） | 字形放大图 |
 | A 路线缺墨线或缺后期 | （机器不判） | 关后期与开后期两帧并排；`?dbg=line`、`kuwahara`、`paper` 分层看 |
 | 主体与 brief 不符 | （机器不判） | 对照 brief 与阐述 |
 

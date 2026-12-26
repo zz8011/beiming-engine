@@ -92,7 +92,7 @@ const FIELDS = {
 };
 /** qa 段里按档位阈值覆盖的五段：键名必须是档位里已有的（engine/production/profiles.json），否则 QA 不会读。 */
 const QA_OVERRIDES = Object.freeze(['texts', 'visual', 'sync', 'plates', 'projection']);
-/** A 路线与单文件打包消费者实际读取的可选扩展字段（route-a.film-fonts / tools/fonts/subset.mjs / tools/standalone/build.mjs）。 */
+/** 按路线读取的可选扩展字段：A 路线与单文件打包（route-a.film-fonts / tools/fonts/subset.mjs / tools/standalone/build.mjs）；D 路线只用 fonts，第一项是片名字体（tools/film/lib/fonts.mjs）。 */
 const ROUTE_EXTENSION_FIELDS = Object.freeze({
   top: Object.freeze(['texts', 'fonts', 'standalone']),
   shot: Object.freeze(['split']),

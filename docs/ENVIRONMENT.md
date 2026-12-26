@@ -228,7 +228,7 @@ doctor 的 `env.vars` 一项会列出当前生效的变量，并提示 `BEIMING_
 | `BEIMING_SFX_CACHE` | 声音 | 音效库本地 SQLite FTS5 索引与音频缓存目录（`tools/sfx_library.py` 的 `--cache-dir` 优先） | `~/.cache/beiming/sfx` |
 | `BEIMING_SFX_POLICY` | 声音 | 统一声源路由层（`resolve_sfx`）默认路由策略：`real_first`（默认）或 `gpu_bne_first`（非法值 Fail-Closed） | `real_first` |
 | `BEIMING_SFX_OFFLINE` | 声音 | 设为 `1` 时强制统一声源路由层离线运行，跳过 `tier2_freesound` 等在线拉取源并平滑回退 | 不设（默认仅在显式提供在线源时触发） |
-| `BEIMING_FONT_CACHE` | 字体（tools/fonts） | 原始 OFL 字体的缓存目录（`fetch` 下载、`subset` 子集化都读它）；多个检出可以共用一份 | 仓库根的 `.cache/fonts`（已被 git 忽略） |
+| `BEIMING_FONT_CACHE` | 字体（tools/fonts） | 原始 OFL 字体的缓存目录（`fetch` 下载、`subset` 子集化、D 路线画片名都读它）；多个检出可以共用一份 | 仓库根的 `.cache/fonts`（已被 git 忽略） |
 | `BEIMING_PLATES_MIRROR` | 共享图（tools/plates） | 共享底板与画风参考图拉取镜像基址覆写（仅允许 `https` 或本机回环 `http`，仍逐字节核对登记的 SHA-256，显式设置时不回落公网） | 不设（默认从 `raw.githubusercontent.com/zz8011/beiming-engine` 按版本标签与 `main` 拉取） |
 | `BEIMING_SH` | 过渡期 sh | POSIX sh 的完整路径（Windows 上 Git for Windows 装在非默认位置时用）；常规出片已默认走 Node / Python，仅直接调用 `.sh` 兼容壳或 `.sh` 声音脚本时需要 | PATH 里的 sh；Windows 上自动查找 Git for Windows 的 `bin\sh.exe` |
 | `R3D_BIN` | B 路线 | 原生运行时（`beiming-r3d`）可执行文件完整路径；不设时自动发现 `beiming install r3d` 安装到默认缓存的发版运行时（安装目录含 `bin/`、`share/beiming_r3d/VERSION` 与 `.beiming-runtime.json`） | 不设（还没装时运行 `beiming install r3d`；在引擎仓库里也可以用 `beiming b build-runtime` 自己构建再设） |

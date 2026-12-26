@@ -5,7 +5,7 @@
 //   预演（animatic）：A / C probe → mix → video（半分辨率、previs=1）→ preview → contact → player；B prepare → preflight → native（draft）→ contact → player
 // 顺序：用法与契约检查（planSession：作品描述、页面、本片字体子集、档位、--size / --final、步骤名）→ 上一版终渲有没有结论（--final）
 //   → 写审片记录（--waive）→ 闸门（--final）→ 开运行目录；前面任何一项不过都直接退出，不写记录、不建目录。
-// --final 先查闸门（D08）：required 的 look 与 animatic 必须是用户通过或带用户原话的豁免，否则退出码 4，一帧不渲。
+// --final 默认自动交付；加 --delivery-mode review 才先查闸门（D08）：look 与 animatic 必须是用户通过或带用户原话的豁免，否则退出码 4，一帧不渲。
 // --final 重出：同一档位的上一版终渲机器 QA 通过却没有任何审片结论时退出码 4（lib/gates.mjs 的 assertPreviousFinalReviewed；agent 的 review note 也算结论）。
 // --profile 换了画幅或帧率时，QA 读运行目录里的 film.effective.json（tools/film/lib/effective.mjs）；--size 的工作版不跑交付 QA。
 import fs from 'node:fs';

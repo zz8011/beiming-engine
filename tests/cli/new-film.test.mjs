@@ -167,14 +167,23 @@ test('C：模版的 posterFrame（帧）与 cuecheck 原样带过来，不出现
   assert.deepEqual(fj.audio, { mode: 'script', script: 'mix.py', targetLUFS: -14, truePeakDbTP: -1 });
 });
 
-test('片名带间隔号：A、C 的毛笔字体没有「·」，画面上写「•」；film.json 的 title 和 B 的画面保持原样', () => {
+test('正式生成 D：片名字体写在 film.json 里，第一步是取这款字体', () => {
+  const dir = sandbox();
+  const r = newFilm(dir, ['d', 'forge', '--title', '破晓', '--json']);
+  assert.equal(r.code, 0, r.err);
+  const [font] = readJson(path.join(dir, 'films/forge/film.json')).fonts;
+  assert.ok(font.family && font.source, JSON.stringify(font));
+  assert.equal(r.json.data.next[0].display, `beiming fonts fetch --only ${font.source}`);
+});
+
+test('片名带间隔号：A、C 的毛笔字体没有「·」，画面上写「•」；film.json 的 title 和 B、D 的画面保持原样', () => {
   const dir = sandbox(), title = '北冥·序章 2';
-  for (const route of ['a', 'b', 'c']) {
+  for (const route of ['a', 'b', 'c', 'd']) {
     const r = newFilm(dir, [route, `dot-${route}`, '--title', title, '--json']);
     assert.equal(r.code, 0, r.err);
   }
   const text = (route, f) => fs.readFileSync(path.join(dir, `films/dot-${route}`, f), 'utf8');
-  for (const route of ['a', 'b', 'c']) assert.equal(JSON.parse(text(route, 'film.json')).title, title);
+  for (const route of ['a', 'b', 'c', 'd']) assert.equal(JSON.parse(text(route, 'film.json')).title, title);   // D 的画面直接用 film.json 的 title
   assert.equal(JSON.parse(text('a', 'film.json')).texts.find(t => t.id === 'title').text, '北冥•序章 2');
   assert.match(text('c', 'film.js'), /TITLE = '北冥•序章 2'/);
   assert.match(text('b', 'film.tsx'), /TITLE = '北冥·序章 2'/);

@@ -4,7 +4,7 @@
 
 出片（在做片目录或引擎仓库的根目录，按顺序；默认自动交付模式 `--final` 不拦 look / animatic 人工前置闸，需要逐步人工审阅时加 `--delivery-mode review`，每道闸停下来请用户看，原话用 `beiming film review approve <闸> films/{{NAME}} --quote … --source … --reviewer …` 记）：
 
-1. 字体：先取一次开源字体 `beiming fonts fetch --only ma-shan-zheng,noto-sans-sc`（要联网，取过就跳过），再生成本片子集 `beiming fonts subset films/{{NAME}}`（改了 `film.json` 的 `texts` 就重跑；缺字直接失败）
+1. 字体：每个做片文件夹先取一次开源字体 `beiming fonts fetch --only ma-shan-zheng,noto-sans-sc`（要联网，取过就跳过），再生成本片子集 `beiming fonts subset films/{{NAME}}`（改了 `film.json` 的 `texts` 就重跑；缺字直接失败）
 2. 只读检查：`beiming film check films/{{NAME}}`
 3. 风格关键帧（look 闸）：`beiming film stills films/{{NAME}}`；自查构图与剪影再加 `--query guides=1`、`--query sil=1` 各出一组
 4. 动态预演（animatic 闸）：`beiming film animatic films/{{NAME}}`

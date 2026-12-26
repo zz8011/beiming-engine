@@ -1,8 +1,9 @@
-// 字体锁定清单（fonts/fonts.lock.json）的读取、校验、缓存位置与缓存状态；tools/fonts 的 fetch / subset 与 route-a 仓库规则共用。
+// 字体锁定清单（fonts/fonts.lock.json）的读取、校验、缓存位置与缓存状态；tools/fonts 的 fetch / subset、D 路线的片名字体、机器 QA 与 route-a 仓库规则共用。
 //   validateLock(lock) → 问题列表                    纯函数：字段、OFL、sha256、https 镜像、许可文件路径
 //   loadLock(file?) → lock                          读并校验清单；不合格抛 CliError（contract.*，退出码 4）
 //   cacheDir(lock, override?, env?) → 绝对路径        --cache > 环境变量 BEIMING_FONT_CACHE > 清单的 cacheDir（相对仓库根）
 //   cacheStatus(lock, dir, ids?) → [{ id, file, path, state: 'ok' | 'missing' | 'mismatch', sha256? }]
+//   cachedFont(font, { lock, override?, env? }) → 缓存里的绝对路径；没取过 → env.font-source-missing（3），字节不对 → contract.font-source-sha256（4）
 //   fontById(lock, id)                              没有这个 id → CliError（contract.unknown-font，列出可用 id）
 //   licenseText(font) → 许可全文（按 LF）
 //   await findFontPython({ python?, env? }) → { cmd, args, source, fontTools, env }
@@ -88,6 +89,13 @@ export function cacheStatus(lock, dir, ids = null) {
     const h = sha256File(p);
     return { id: f.id, file: f.file, path: p, state: h === f.sha256 ? 'ok' : 'mismatch', sha256: h };
   });
+}
+
+export function cachedFont(font, { lock, override = null, env = process.env }) {
+  const dir = cacheDir(lock, override, env), label = cacheLabel(dir, { override, env }), file = path.join(dir, font.file);
+  if (!fs.existsSync(file)) throw new CliError('env.font-source-missing', `缓存里没有原始字体 ${font.file}（${label}）`, `先跑 beiming fonts fetch --only ${font.id}（要联网，每个做片文件夹一次）`);
+  if (sha256File(file) !== font.sha256) throw new CliError('contract.font-source-sha256', `${label === '.' ? font.file : `${label}/${font.file}`} 的 sha256 与锁定不符`, `删掉它后重跑 beiming fonts fetch --only ${font.id}`);
+  return file;
 }
 
 // 许可全文按 LF（Windows 检出可能换成 CRLF；作品里的副本一律写 LF）

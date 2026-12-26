@@ -1,7 +1,7 @@
 // 北冥引擎 · 作品状态机与闸门判定（决策 D08）：draft → look-approved → animatic-approved → rendered → qa-passed → accepted。
 // 状态不写进任何文件，每次由三样东西现算：film.json、review/ 里的审片记录、最近一次运行 out/latest → <run-id>/run.json 与 qa/report.json。
 // 能否终渲（canFinal）另看入库的终渲摘要 review/runs/：同一档位的上一版机器 QA 通过却没有结论时不能重出（review.js 的 previousFinalVerdict）。
-// 只有连续满足的阶段才算数：没过 animatic 就出的终渲、QA 报告对不上成片的、用户认可的不是这一版成片的，都不往上走。
+// 只有连续满足的阶段才算数：QA 报告对不上成片的、用户认可的不是这一版成片的，都不往上走；look / animatic 默认（automatic）不看，deliveryMode=review 时没过这两道就出的终渲也不往上走。
 //
 //   filmStatus(target)               → { state, label, film, gates, run, qa, previousFinal, canFinal, diagnostics, next, nextRequired }
 //   assertFinalAllowed(target)       终渲前调用：默认 automatic；显式 deliveryMode=review 时检查 look / animatic（退出码 4）；
@@ -261,7 +261,7 @@ export function filmStatus(target, { loaded = null, deliveryMode = 'automatic', 
   const nextRequired = deliveryMode !== 'review' && !rendered ? (recordPrevious ?? '终渲：beiming film build <作品> --final（默认 automatic；机器 QA 照常执行）')
     : deliveryMode === 'review' && !lookOk ? `⛔2 风格：出风格帧 / 色彩脚本条给用户看，记录认可：${cmd} --gate look --decision approve --file <风格帧> --quote "<原话>" --source-ref "<出处>"`
     : deliveryMode === 'review' && !animaticOk ? `⛔3 动态预演：按正片时间轴出半分辨率预演给用户看，记录认可：${cmd} --gate animatic --decision approve --file <预演片> --quote "<原话>" --source-ref "<出处>"`
-      : !rendered ? (recordPrevious ?? '终渲：beiming film render <作品> --final（工具接入前用 engine/render）；run.json 写 kind: "final"、status: "rendered"')
+      : !rendered ? (recordPrevious ?? '终渲：beiming film build <作品> --final --delivery-mode review（机器 QA 照常执行）')
         : !qaPassed ? '机器 QA：对这次成片跑 tools/qa，报告写到 <run-id>/qa/report.json'
           : !accepted ? `⛔4 成片：把这次的成片给用户全速带声看完，记录认可：${cmd} --gate final --decision approve --file <成片> --quote "<原话>" --source-ref "<出处>"`
             : null;

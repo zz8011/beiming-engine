@@ -1,7 +1,7 @@
 // 北冥仓库 · film check：出片前的只读检查（不渲帧、不写作品目录、不建运行目录）。
 //   1. 作品描述：转调 node engine/production/film.js check <作品> --json（P05，附录 C6 的 validateFilm）；它还不存在时退出码 3 并说明
 //   2. A / C：页面契约探测（engine/render/events.mjs --probe --no-events：render 是函数、DUR 有限正数、round(DUR×fps) = 帧数、GPU 不是软件渲染）；
-//      film.json 写了 fonts 的（A 模版）先核对本片字体子集（tools/fonts/subset.mjs --check 同口径），不合格就不开页面
+//      film.json 写了 fonts 的先核对字体：A 模版核对本片字体子集（tools/fonts/subset.mjs --check 同口径），D 模版核对片名字体；不合格就不开页面、不探测场景
 //      B：原生预检（engine/render/native.mjs --check-only：运行时版本、工具与 media/ 素材）
 //   3. 编排视图：路线、档位、帧数、镜头表能否标切点、闸门要求
 // 退出码取最严重的一项：契约不过 4 > 缺环境 3 > 0。
@@ -14,7 +14,8 @@ import { ROOT, rel, findPython } from '../lib/repo.mjs';
 import { filmJsonProblems } from '../../lib/filmspec.mjs';
 import { readRegistry } from '../../lib/routes.mjs';
 import { loadFilm, shotsAt } from '../lib/spec.mjs';
-import { fontsCheck } from '../lib/fonts.mjs';
+import { fontsCheck, titleFont } from '../lib/fonts.mjs';
+import { OLD_PLATE } from '../../../engine/pathtrace/title.mjs';
 import { resolveProfile, framesAt } from '../lib/profiles.mjs';
 import { exec } from '../lib/proc.mjs';
 import { r3dInfo } from '../lib/native-steps.mjs';
@@ -36,7 +37,7 @@ export const CHECK_DOC = {
   usage: ['beiming film check <作品目录> [--profile <档位>] [--page <目录>] [--json]'],
   description: [
     '  1. 校验 film.json v2 的镜头、事件与文件引用；v1 先运行 node engine/production/film.js upgrade <作品目录> --write，按提示补齐字段',
-    '  2. 页面契约  A / C 打开页面等 READY，查 render / DUR / 帧数 / 软件渲染（写了 fonts 的先核对本片字体子集）；B 跑 native.mjs --check-only',
+    '  2. 页面契约  A / C 打开页面等 READY，查 render / DUR / 帧数 / 软件渲染（写了 fonts 的先核对本片字体子集）；B 跑 native.mjs --check-only；D 打包并逐帧探测光追场景（写了 fonts 的先核对片名字体）',
     '  3. 编排视图  路线、档位、帧数、切点、闸门要求',
   ],
   examples: ['beiming film check films/my-film'],
@@ -85,9 +86,10 @@ export async function checkCommand(opts, positionals) {
   add('shots', shots.length > 1 || !shots[0].implicit ? 'pass' : 'info', shots[0].implicit ? '没有镜头表：联系表不标切点（v2 作品写 shots）' : `${shots.length} 个镜头，切点 ${shots.slice(1).map(s => s.in).join('、') || '无'}`);
   if (film.route === 'b' && profile && (profile.width !== film.width || profile.height !== film.height || profile.fps !== film.fps)) add('profile-native', 'fail', `档位 ${profile.id} 与 B 作品的 film.json 画幅帧率不一致（原生按 film.json 出片）`);
 
-  // 2 页面契约 / 原生预检；本片字体子集（A 模版）不合格时页面一打开就报错，不再开页面
+  // 2 页面契约 / 原生预检 / 场景探测；本片字体（A 模版的子集、D 模版的片名字体）不合格时页面或场景一打开就报错，不再开
   const fonts = fontsCheck(film);
   if (fonts) add('fonts', fonts.ok ? 'pass' : fonts.exitCode === EXIT.CONTRACT ? 'fail' : 'env', fonts.message, fonts.ok ? {} : { hint: fonts.hint });
+  else if (film.route === 'd') add('fonts', 'warn', `film.json 没写片名用的字体（fonts）。${OLD_PLATE}，不然正式版质检会不通过；本来就不放片名的不用管`);
   if (film.route === 'b') {
     const r = r3dInfo();
     if (!r.ok) add('native', 'env', r.reason === 'unset' ? 'B 路线出片要用的原生渲染程序还没装' : `原生渲染程序不可用（${r.reason}：${r.bin}）`, { hint: BUILD_HINT });
@@ -121,7 +123,8 @@ export async function checkCommand(opts, positionals) {
         } catch (e) {
           add('pathtrace', 'env', e?.message || '找不到光追运行时 threert-render', { hint: e?.hint || '安装光追运行时缓存，或设 BEIMING_PT_BIN 指向 threert-render 可执行文件' });
         }
-        if (rt) {
+        if (rt && fonts && !fonts.ok) add('scene', 'info', '场景还没检查：先按上面 fonts 一项把片名字体准备好，再运行一次');
+        else if (rt) {
           const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'film-pt-check-'));
           const undo = onInterrupt(() => fs.rmSync(tmp, { recursive: true, force: true }));
           try {
@@ -129,7 +132,7 @@ export async function checkCommand(opts, positionals) {
             const b = await bundlePathtraceFilm({
               filmDir: film.dir, entry: film.entry || 'scene.ts', outBundle: path.join(tmp, 'scene.bundle.js'),
               probeOut: tmp, film: film.raw, width: profile?.width || film.width, height: profile?.height || film.height,
-              fps: profile?.fps || film.fps, sdkDir: rt.sdkDir, presetsDir: rt.presetsDir, env: process.env,
+              fps: profile?.fps || film.fps, sdkDir: rt.sdkDir, presetsDir: rt.presetsDir, titleFont: titleFont(film), env: process.env,
             });
             add('scene', 'pass', `光追场景打包与 ${b.frameCount} 帧确定性探测通过`);
           } catch (e) {

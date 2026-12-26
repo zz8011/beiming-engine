@@ -24,6 +24,7 @@ import {
 } from '../../engine/pathtrace/runtime.mjs';
 import {
   bundlePathtraceFilm,
+  dropUnreadSampling,
   command as bundleCommand,
 } from '../../engine/pathtrace/bundle.mjs';
 import {
@@ -35,6 +36,10 @@ import {
   placeInCameraFrustum,
   projectBoxToPixels,
 } from '../../engine/pathtrace/index.js';
+import { loadCanvas } from '../../engine/offscreen/canvas.mjs';
+
+const TITLE_FONT = { file: path.resolve(LOCK_PATH, '../../../fonts/NotoSansSC-var.woff2'), family: 'Noto Sans SC', weight: 400 };   // 随仓库的 58 个字，离线画片名用
+const noCanvas = await loadCanvas().then(() => false, () => '缺可选依赖 @napi-rs/canvas');
 
 function captureIo(env = {}) {
   let out = '';
@@ -98,16 +103,7 @@ function writeMockSdk(sdkDir) {
     ].join('\n') + '\n',
   );
 
-  fs.writeFileSync(
-    path.join(gameplayDir, 'index.ts'),
-    [
-      'export function defineGame<T>(g: T): T { return g; }',
-      'export function installNodeHost(g: unknown): unknown {',
-      '  (globalThis as Record<string, unknown>).__threert = g;',
-      '  return g;',
-      '}',
-    ].join('\n') + '\n',
-  );
+  fs.copyFileSync(new URL('../film/fixtures/mock-gameplay.mjs', import.meta.url), path.join(gameplayDir, 'index.ts'));
 }
 
 test('loadLock 读取并校验 runtime.lock.json 结构', async () => {
@@ -348,6 +344,53 @@ test('placeInCameraFrustum、projectBoxToPixels、createWaferHudMaterial 与 fra
   assert.equal(probed.summary[0].frameCount, 4);
 });
 
+test('打包时给了片名字体，作品工厂函数就拿到当前片名的字形；没给的旧作品拿到 null，启动数据不变', { skip: noCanvas }, async () => {
+  await withTempDir('bm-pt-title-', async dir => {
+    const sdkDir = path.join(dir, 'sdk'), filmDir = path.join(dir, 'film');
+    writeMockSdk(sdkDir);
+    fs.mkdirSync(filmDir);
+    const engineIndexRel = path.relative(filmDir, path.resolve(LOCK_PATH, '..', 'index.js')).split(path.sep).join('/');
+    fs.writeFileSync(path.join(filmDir, 'scene.ts'), [
+      'import { PerspectiveCamera, Scene } from "@threert/scene";',
+      `import { definePathtraceFilm } from ${JSON.stringify(engineIndexRel)};`,
+      'export default definePathtraceFilm(({ title }) => ({',
+      '  scene: new Scene(),',
+      '  camera: new PerspectiveCamera(42, 1, 0.05, 100),',
+      '  renderFrame() {},',
+      '  textsAt() {',
+      '    const text = title ? [title.text, title.em, title.width, title.font, title.alpha.length === title.width * title.height, Math.max(...title.alpha.slice(0, title.width)), title.alpha.includes(255)].join("|") : "没有字形";',
+      '    return [{ id: "t", text, box: [0, 0, 10, 10] }];',
+      '  },',
+      '}));',
+    ].join('\n'));
+    const film = title => ({ schemaVersion: 2, id: 'pt-title', title, route: 'd', backend: 'pathtrace', entry: 'scene.ts', output: { width: 1920, height: 1080, fps: 24, frameCount: 1 }, shots: [{ id: 'S01', in: 0, out: 1 }], events: [] });
+    const run = async (title, options) => {
+      const r = await bundlePathtraceFilm({ filmDir, sdkDir, film: film(title), probeOut: path.join(dir, 'out'), ...options });
+      return { text: r.probe.frames[0].items[0].text.split('|'), boot: JSON.parse(/__BEIMING_FILM_BOOT__ = (.*);/.exec(fs.readFileSync(r.bundlePath, 'utf8'))[1]) };
+    };
+
+    for (const options of [{}, { titleFont: null }]) {   // 出片链给没写 fonts 的旧作品传 null
+      const old = await run('品牌短片', options);
+      assert.deepEqual(old.text, ['没有字形']);
+      assert.deepEqual(Object.keys(old.boot), ['film', 'width', 'height', 'fps']);
+    }
+
+    const hd = await run('品牌  短片·2026', { titleFont: TITLE_FONT });
+    assert.deepEqual([hd.text[0], hd.text[1], ...hd.text.slice(3)], ['品牌 短片·2026', '130', 'Noto Sans SC', 'true', '0', 'true']);
+    assert.equal((await run('概念样片', { titleFont: TITLE_FONT })).text[0], '概念样片', '改了片名，字形跟着变');
+    assert.equal((await run('品牌短片', { titleFont: TITLE_FONT, width: 3840, height: 2160 })).text[1], '259', '4K 的字形按 4K 画');
+    const long = await run('品牌短片概念样片远航洋淞口醒钟镜眼识别分发未已提送', { titleFont: TITLE_FONT });
+    assert.ok(Number(long.text[2]) <= 1920 && Number(long.text[1]) < 130, `长片名的字形不超过画面宽：${long.text}`);
+
+    // 直接运行打包脚本：--font 给字体文件，字族与字重取 film.json 的 fonts 第一项
+    fs.writeFileSync(path.join(filmDir, 'film.json'), JSON.stringify({ ...film('品牌短片'), fonts: [{ family: '片名黑体', source: 'noto-sans-sc', weight: 300 }] }));
+    const io = captureIo({});
+    assert.equal(await runCli(bundleCommand, [filmDir, '--sdk', sdkDir, '--out', path.join(dir, 'cli'), '--font', TITLE_FONT.file, '--json'], io), 0, io.readErr());
+    const cli = JSON.parse(fs.readFileSync(path.join(dir, 'cli/work/texts.json'), 'utf8')).frames[0].items[0].text.split('|');
+    assert.deepEqual([cli[0], cli[3]], ['品牌短片', '片名黑体']);
+  });
+});
+
 test('bundlePathtraceFilm 使用隔离模拟 SDK 打包 scene.ts（同时兼容 index.js 与 index.ts 导入）并导出 events / timeline / texts.json', async () => {
   await withTempDir('bm-pt-bundle-', async dir => {
     const sdkDir = path.join(dir, 'sdk');
@@ -507,6 +550,9 @@ test('真机 GPU 1 帧冒烟（当本地缓存运行时与 GPU 可用时执行�
     ].join('\n'));
 
     const bundled = await bundlePathtraceFilm({ filmDir, sdkDir: rt.sdkDir, probeOut: path.join(dir, 'out') });
+    const code = await dropUnreadSampling(bundled.bundlePath, [0]);
+    assert.doesNotMatch(code.split('\n', 1)[0], /spp/i, '真场景库也要看得出场景没读过采样数');
+    fs.writeFileSync(bundled.bundlePath, code);
     const outPng = path.join(dir, 'frame_000000.png');
     const jobLine = JSON.stringify({
       id: 1,
@@ -614,6 +660,7 @@ function writeTemplateMockSdk(sdkDir) {
       '  setManualExposure(v: number) { this.exposure = v; }',
       '}',
       'export class Texture { uri: string; constructor(uri: string) { this.uri = uri; } }',
+      'export class DataTexture { width: number; height: number; data: Uint8Array; wrap = "repeat"; constructor(width: number, height: number, data: Uint8Array) { this.width = width; this.height = height; this.data = data; } }',
     ].join('\n') + '\n',
   );
 
@@ -663,7 +710,7 @@ function findMaterialByName(node, name) {
   return null;
 }
 
-test('光追模版 scene.ts 按整数帧镜头表与事件表求值：切 30fps / retime 不提前切镜不冻帧、动作时长一致且尊重 film.json 预设', async () => {
+test('光追模版 scene.ts 按整数帧镜头表与事件表求值：切 30fps / retime 不提前切镜不冻帧、动作时长一致且尊重 film.json 预设', { skip: noCanvas }, async () => {
   const repoRoot = path.resolve(LOCK_PATH, '../../..');
   const tplSceneSrc = fs.readFileSync(path.join(repoRoot, 'routes/d-pathtrace/template/scene.ts'), 'utf8');
   const tplFilmRaw = JSON.parse(fs.readFileSync(path.join(repoRoot, 'routes/d-pathtrace/template/film.json'), 'utf8'));
@@ -680,7 +727,7 @@ test('光追模版 scene.ts 按整数帧镜头表与事件表求值：切 30fps 
       fs.writeFileSync(path.join(filmDir, 'scene.ts'), patchedScene);
       fs.writeFileSync(path.join(filmDir, 'film.json'), JSON.stringify(filmJson, null, 2));
 
-      const bundled = await bundlePathtraceFilm({ filmDir, sdkDir, probeOut: path.join(dir, `out-${tag}`) });
+      const bundled = await bundlePathtraceFilm({ filmDir, sdkDir, probeOut: path.join(dir, `out-${tag}`), titleFont: TITLE_FONT });
       const mod = evalPathtraceBundle(bundled.bundlePath);
       const setupRes = mod.setup({});
       const emberMat = findMaterialByName(setupRes.scene, 'amber-core-seam');
@@ -700,7 +747,7 @@ test('光追模版 scene.ts 按整数帧镜头表与事件表求值：切 30fps 
     const film24 = {
       ...tplFilmRaw,
       id: 'tpl-24',
-      title: '基准片名',
+      title: '品牌短片',
     };
     const r24 = await runVariant('v24', film24);
 
@@ -708,7 +755,7 @@ test('光追模版 scene.ts 按整数帧镜头表与事件表求值：切 30fps 
     const film30 = {
       ...tplFilmRaw,
       id: 'tpl-30',
-      title: '高帧率片名',
+      title: '概念样片',
       output: { profile: 'web-1080p30', width: 1920, height: 1080, fps: 30, frameCount: 90 },
       fps: 30,
       dur: 3,
@@ -753,7 +800,7 @@ test('光追模版 scene.ts 按整数帧镜头表与事件表求值：切 30fps 
     const filmRetime = {
       ...tplFilmRaw,
       id: 'tpl-retime',
-      title: '改切点片名',
+      title: '远航',
       output: { profile: 'web-1080p24', width: 1920, height: 1080, fps: 24, frameCount: 96 },
       fps: 24,
       dur: 4,
@@ -773,6 +820,58 @@ test('光追模版 scene.ts 按整数帧镜头表与事件表求值：切 30fps 
     assert.equal(rRet.bundled.probe.frames[53].items[0].alpha, 0.94, 'retime 后第 53 帧应在锁止前');
     assert.equal(rRet.bundled.probe.frames[54].items[0].alpha, 1, 'retime 后第 54 帧应锁止');
     assert.ok(rRet.sampleAt(95).camZ < rRet.sampleAt(71).camZ, 'retime 后第 71–95 帧不得冻住');
+  });
+});
+
+test('光追模版的片名：整个第二镜都是当前片名的字形，底牌跟着字走，太长整行缩小，关字只关字不关底牌', { skip: noCanvas }, async () => {
+  const repoRoot = path.resolve(LOCK_PATH, '../../..');
+  const tplFilm = JSON.parse(fs.readFileSync(path.join(repoRoot, 'routes/d-pathtrace/template/film.json'), 'utf8'));
+  const long = '品牌短片概念样片远航洋淞口醒钟镜眼识别分发未已提送品牌短片';   // 30 个字
+  const land = { left: 0.05, top: 0.05, right: 0.05, bottom: 0.05 }, tall = { left: 0.06, top: 0.08, right: 0.12, bottom: 0.18 };
+
+  await withTempDir('bm-pt-tpl-title-', async dir => {
+    const sdkDir = path.join(dir, 'sdk'), filmDir = path.join(dir, 'film');
+    writeTemplateMockSdk(sdkDir);
+    fs.mkdirSync(filmDir);
+    const engineIndexRel = path.relative(filmDir, path.resolve(LOCK_PATH, '..', 'index.js')).split(path.sep).join('/');
+    fs.writeFileSync(path.join(filmDir, 'scene.ts'),
+      fs.readFileSync(path.join(repoRoot, 'routes/d-pathtrace/template/scene.ts'), 'utf8').replace('../../engine/pathtrace/index.js', engineIndexRel));
+    const bundle = (title, width, height, options = { titleFont: TITLE_FONT }) =>
+      bundlePathtraceFilm({ filmDir, sdkDir, probeOut: path.join(dir, 'out'), film: { ...tplFilm, id: 'tpl-title', title }, width, height, ...options });
+
+    const measured = {};
+    for (const [tag, title, W, H, safe] of [
+      ['短', '品牌短片·2026', 1920, 1080, land], ['长', long, 1920, 1080, land],
+      ['4K', '品牌短片·2026', 3840, 2160, land], ['竖屏长', long, 1080, 1920, tall],
+    ]) {
+      const { bundlePath, probe } = await bundle(title, W, H);
+      assert.deepEqual(Array.from(probe.frames, f => f.items.map(i => i.text).join()), [...Array(36).fill(''), ...Array(36).fill(title)], `${tag}：第二镜每一帧都报片名`);
+      const mod = evalPathtraceBundle(bundlePath), { scene, camera } = mod.setup({});
+      const meshOf = name => scene.children.find(m => m.material?.name === name);
+      const glyphs = meshOf('title-glyphs'), plate = meshOf('title-plate');
+      const tex = glyphs.material.shader.textures.HudTex;
+      assert.ok(!('d' in glyphs.geometry), '字贴在平板上：贴在方块上会从背面透出反字');
+      assert.equal(tex.wrap, 'clamp');
+      assert.equal(tex.data.length, tex.width * tex.height * 4);
+
+      mod.frame({ time: 0, state: { frame: 0, hideTexts: false } });
+      assert.deepEqual([glyphs.visible, plate.visible], [false, false], '第一镜没有片名');
+      mod.frame({ time: 0, state: { frame: 54, hideTexts: true } });
+      assert.deepEqual([glyphs.visible, plate.visible], [false, true], '关字只关字，底牌留着');
+      mod.frame({ time: 0, state: { frame: 54, hideTexts: false } });
+      assert.deepEqual([glyphs.visible, plate.visible], [true, true]);
+
+      const [x, y, w, h] = projectBoxToPixels(glyphs, camera, W, H), [px, py, pw, ph] = projectBoxToPixels(plate, camera, W, H);
+      probe.frames[54].items[0].box.forEach((v, i) => assert.ok(Math.abs(v - [x, y, w, h][i]) < 0.6, `${tag}：报的框就是这行字的外框`));
+      assert.ok(Math.abs(w / h - tex.width / tex.height) < 0.01, `${tag}：字没有被拉扁`);
+      assert.ok(px < x && py < y && px + pw > x + w && py + ph > y + h, `${tag}：底牌包住整行字`);
+      assert.ok(px >= safe.left * W && py >= safe.top * H && px + pw <= W * (1 - safe.right) && py + ph <= H * (1 - safe.bottom), `${tag}：整块牌子在安全区里`);
+      measured[tag] = { x, y, w, h };
+    }
+    assert.ok(measured['长'].w <= 0.341 * 1920 && measured['长'].h < 0.6 * measured['短'].h, '长片名整行缩小');
+    assert.ok(Math.abs(measured['4K'].w - 2 * measured['短'].w) < 4, '4K 的版式就是 1080p 的两倍');
+
+    await assert.rejects(bundle('品牌短片', 1920, 1080, {}), e => e.exitCode === 4 && /没有片名/.test(e.message) && /film\.json.*fonts/.test(e.hint), '没带片名字体打包时，提示说清要写 fonts，不悄悄少一行字，也不答非所问');
   });
 });
 
@@ -846,6 +945,9 @@ test('pathtrace.overlay = "page" 在场景入口与打包探测阶段明确拒�
   const engManual = fs.readFileSync(path.join(repoRoot, 'docs/routes/pathtrace.md'), 'utf8');
   assert.match(routeManual, /`overlay`[^\n]*尚未实现/, 'routes/d-pathtrace/README.md 应如实标明 overlay="page" 尚未实现');
   assert.match(engManual, /`overlay`[^\n]*尚未实现/, 'docs/routes/pathtrace.md 应如实标明 overlay="page" 尚未实现');
+
+  // 退出码 4 是上面打包那条，2 由 tests/film/cli.test.mjs 实跑核对
+  for (const m of [routeManual, engManual]) assert.match(m, /`overlay`[^\n]*`beiming film check`[^\n]*退出码 4[^\n]*`stills`[^\n]*退出码 2/);
 });
 
 function writeHoistingMockEsbuild(sdkDir, markerFile) {
@@ -1043,6 +1145,91 @@ test('esbuild 打包 ESM 场景时启动标记 __BEIMING_FILM_BOOT__ 在导入�
       assert.equal(sandbox.__BOOT_SEEN_AT_IMPORT__.film.pathtrace.seed, 7777, `${label}: 启动标记中的 seed 应已就绪`);
       assert.equal(sandbox.__BEIMING_PT_MOD__.seed, 7777, `${label}: definePathtraceFilm 顶层求值应读到 film.json 的 seed 而非默认值 2026`);
     }
+  });
+});
+
+test('交给渲染程序的场景包只带场景代码读过的采样数：没读过，改采样数后一个字节都不变（esbuild 与内置打包器都是）', async () => {
+  await withTempDir('bm-pt-sampling-', async dir => {
+    const esbuildMarker = path.join(dir, 'esbuild.invoked');
+    const sdks = [path.join(dir, 'sdk-esbuild'), path.join(dir, 'sdk-builtin')];
+    for (const sdkDir of sdks) writeMockSdk(sdkDir);
+    writeHoistingMockEsbuild(sdks[0], esbuildMarker);
+    const filmDir = path.join(dir, 'film');
+    fs.mkdirSync(filmDir);
+    const engineIndexRel = path.relative(filmDir, path.resolve(LOCK_PATH, '..', 'index.js')).split(path.sep).join('/');
+    const bundle = async (sdkDir, body, sampling, exported = 'def') => {
+      fs.writeFileSync(path.join(filmDir, 'scene.ts'), [
+        `import { definePathtraceFilm } from ${JSON.stringify(engineIndexRel)};`,
+        'const def = definePathtraceFilm(({ film }) => {',
+        `  let name = ''; ${body}`,
+        '  return { scene: {}, camera: {}, options: { name }, renderFrame() {} };',
+        '});',
+        `export default ${exported};`,
+      ].join('\n'));
+      const { bundlePath } = await bundlePathtraceFilm({
+        filmDir, sdkDir, probeOut: path.join(dir, 'out'),
+        film: {
+          schemaVersion: 2, id: 'sampling', route: 'd', backend: 'pathtrace', entry: 'scene.ts',
+          output: { width: 64, height: 36, fps: 24, frameCount: 4 }, shots: [{ id: 'S01', in: 0, out: 2 }, { id: 'S02', in: 2, out: 4 }],
+          marks: [], pathtrace: { preset: 'cinematic', seed: 7, ...sampling },
+        },
+      });
+      return dropUnreadSampling(bundlePath, [0, 1, 2, 3]);
+    };
+    const before = { spp: 24, animaticSpp: 4, shotSpp: { S02: 48 } }, after = { spp: 32, animaticSpp: 8, shotSpp: { S02: 40 } };
+    const cases = [
+      ['name = String(film.pathtrace.seed);', '不变'],
+      ['name = String(film.pathtrace.shotSpp.S02);', '变'],
+      ['name = String(Object.keys({ ...film.pathtrace }).length);', '变'],
+      ['name = JSON.stringify(film);', '变'],
+      ['name = String(Object.getOwnPropertyNames(film.pathtrace).length);', '变'],
+      ["name = 'spp' in film.pathtrace ? 'a' : 'b';", '变'],
+      ["name = String(film.pathtrace.hasOwnProperty('spp'));", '变'],
+      ['name = String(globalThis.__BEIMING_FILM_BOOT__.film.pathtrace.animaticSpp);', '变'],
+      // 渲染时才走到的地方：关文字的对照帧、frame >= 1 正常显示文字帧、Promise 回调、宿主来取数才执行的取值函数、换过的 frame 按时间才读
+      ['return { scene: {}, camera: {}, renderFrame(f, ctx) { if (ctx.hideTexts) name = film.pathtrace.spp; } };', '变'],
+      ['return { scene: {}, camera: {}, renderFrame(f, ctx) { if (f >= 1 && !ctx.hideTexts) name = film.pathtrace.shotSpp.S02; } };', '变'],
+      ['return { scene: {}, camera: {}, renderFrame(f, ctx) { if (f >= 1 && !ctx.hideTexts) name = film.pathtrace.spp; } };', '变'],
+      ['let at; return { scene: {}, camera: {}, renderFrame(f) { at = f; Promise.resolve().then(() => { if (at === 2) name = film.pathtrace.spp; }); } };', '变'],
+      ['let ready; Promise.resolve().then(() => { ready = true; }); return { scene: {}, camera: {}, renderFrame(f, ctx) { if (ready && f === 0 && !ctx.hideTexts) name = film.pathtrace.spp; } };', '变'],
+      ['return { scene: { get light() { return film.pathtrace.spp; } }, camera: {}, renderFrame() {} };', '变'],
+      ['let late; return { scene: { get light() { return late && film.pathtrace.spp; } }, camera: {}, renderFrame() { late = false; Promise.resolve().then(() => { late = true; }); } };', '变'],
+      ['', '变', '{ ...def, frame({ time }) { return time > 0.1 && globalThis.__BEIMING_FILM_BOOT__.film.pathtrace.spp; } }'],
+      // 场景只许建一次的，照样看得出没读过；用了物理的（碰撞回调要引擎真回话才执行）、跑不通的看不出来，当作读过
+      ["if (globalThis.built) throw new Error('建了两次'); globalThis.built = true;", '不变'],
+      ['', '变', "{ ...def, frame() { globalThis.__engine.physics('contacts', {}); } }"],
+      ['', '变', "{ ...def, frame() { throw new Error('这一帧跑不通'); } }"],
+    ];
+    let sampleCount = 0;
+    for (const sdkDir of sdks) {
+      for (const [body, want, exported] of cases) {
+        sampleCount++;
+        const same = await bundle(sdkDir, body, before, exported) === await bundle(sdkDir, body, after, exported);
+        assert.equal(same ? '不变' : '变', want, `${path.basename(sdkDir)}：${exported ?? body}`);
+      }
+
+      // frame >= 1 && !ctx.hideTexts 读取 shotSpp / spp 时，dropUnreadSampling 必须保留对应字段
+      const probeSamples = [];
+      for (const field of ['shotSpp', 'spp']) {
+        const expr = field === 'shotSpp' ? 'film.pathtrace.shotSpp.S02' : 'film.pathtrace.spp';
+        const out = await bundle(sdkDir, `return { scene: {}, camera: {}, renderFrame(f, ctx) { if (f >= 1 && !ctx.hideTexts) name = String(${expr}); } };`, before);
+        const start = out.indexOf('{'), end = out.indexOf(';\n');
+        const boot = JSON.parse(out.slice(start, end));
+        probeSamples.push(field);
+        assert.ok(field in (boot.film.pathtrace || {}), `${path.basename(sdkDir)}：frame>=1 && !hideTexts 读取 ${field} 后必须保留该字段`);
+      }
+      assert.ok(probeSamples.length > 0, '样本分母不得为 0');
+
+      // 读到的就是 film.json 里的数；看读没读的那一遍里场景代码就地改过 film，也不会带进来（带进来是 2 48）
+      const code = await bundle(sdkDir, 'film.marks.push(1); name = `${film.marks.length} ${film.pathtrace.shotSpp.S02}`;', before);
+      const sandbox = {};
+      sandbox.globalThis = sandbox;
+      vm.runInNewContext(code, sandbox);
+      assert.equal(sandbox.__BEIMING_PT_MOD__.setup({}).options.name, '1 48');
+    }
+    assert.ok(sampleCount > 0, '样本分母不得为 0');
+    console.log(`dropUnreadSampling 回归样本分母: ${sampleCount}（含 frame>=1 && !hideTexts）`);
+    assert.ok(fs.existsSync(esbuildMarker), 'esbuild 那一轮必须真的走 esbuild 分支');
   });
 });
 

@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { CliError, defineCommand, isMain, runCli, sha256 } from '../../core/foundation/cli.mjs';
-import { ROOT, rel, loadLock, cacheDir, cacheLabel, fontById, findFontPython, licenseText, sha256File } from './lock.mjs';
+import { ROOT, rel, loadLock, cachedFont, fontById, findFontPython, licenseText, sha256File } from './lock.mjs';
 import { fontInfo } from './sfnt.mjs';
 import { codepointsOf, unicodeRange } from '../../engine/style/fonts.js';
 
@@ -173,13 +173,10 @@ export const command = defineCommand({
     }
 
     // 1. 原始字体在缓存里、哈希对
-    const cdir = cacheDir(lock, ctx.opts.cache, ctx.env), clabel = cacheLabel(cdir, { override: ctx.opts.cache, env: ctx.env }), srcInfo = new Map();
+    const srcInfo = new Map();
     for (const it of items) {
       if (srcInfo.has(it.src.id)) continue;
-      const p = path.join(cdir, it.src.file);
-      const plabel = clabel === '.' ? it.src.file : `${clabel}/${it.src.file}`;
-      if (!fs.existsSync(p)) throw new CliError('env.font-source-missing', `缓存里没有原始字体 ${it.src.file}（${clabel}）`, `先跑 node tools/fonts/fetch.mjs --only ${it.src.id}（要联网，一次即可）`);
-      if (sha256File(p) !== it.src.sha256) throw new CliError('contract.font-source-sha256', `${plabel} 的 sha256 与锁定不符`, `删掉它后重跑 node tools/fonts/fetch.mjs --only ${it.src.id}`);
+      const p = cachedFont(it.src, { lock, override: ctx.opts.cache, env: ctx.env });
       srcInfo.set(it.src.id, { path: p, info: fontInfo(fs.readFileSync(p)) });
     }
     // 2. 逐字核对原始字体的覆盖：缺字立即失败，列出全部缺的字（不生成任何文件）

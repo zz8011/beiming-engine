@@ -55,7 +55,7 @@ const tTitle = timing.event('title.in').t;     // 事件的结果帧换成秒
 
 这样改一个镜头的 `out`（`film.js retime`），画面切点、镜头内时间与事件时刻跟着 film.json 变，不改页面代码。还没改读 film.json 的页面，时间常量（例如 `timeline.js` 的 `DUR`、`FPS`）必须与它一致——`film.js check` 会核对作品目录里 `timeline.js` 的 `DUR` 与 `FPS`。
 
-B 路线的原生入口（`film.tsx`）不走页面约定：帧数、尺寸由 film.json 的 `output` 与 `native` 段给出，时间只由 `useCurrentFrame()` 决定。D 路线的光追场景入口（`scene.ts`）经 `engine/pathtrace/index.js` 的 `definePathtraceFilm` 按整数帧 `frame` 纯函数求值（`evaluation: "absolute"`），通过 `textsAt` 与 `state.hideTexts` 导出 `work/texts.json` 供机器 QA 实测安全区与对比度（详见 [pathtrace.md](pathtrace.md)）。A、C 的 `webgpu` 同源离屏入口（`offscreen.mjs`）详见 [离屏出片](../offscreen/README.md)。
+B 路线的原生入口（`film.tsx`）不走页面约定：帧数、尺寸由 film.json 的 `output` 与 `native` 段给出，时间只由 `useCurrentFrame()` 决定。D 路线的光追场景入口（`scene.ts`）经 `engine/pathtrace/index.js` 的 `definePathtraceFilm` 按整数帧 `frame` 纯函数求值（`evaluation: "absolute"`），通过 `textsAt` 与 `state.hideTexts` 导出 `work/texts.json` 供机器 QA 实测安全区与对比度、核对画面上真有报的那行字（详见 [pathtrace.md](pathtrace.md)）。A、C 的 `webgpu` 同源离屏入口（`offscreen.mjs`）详见 [离屏出片](../offscreen/README.md)。
 
 ## 1. 共用到什么程度
 
@@ -232,7 +232,7 @@ QA 报告 `qa/report.json` 由 `node tools/qa/cli.mjs report <成片>` 生成，
 
 ### 7.2 创作闸门
 
-终渲之前 look 与 animatic 必须有用户认可或原话豁免；「已交付」「用户已认可」只能由 accepted 状态生成。状态不写在任何文件里，由 film.json、`review/` 的审片记录与最近一次运行现算（`node engine/production/film.js status <作品>`）。规则与命令见 [docs/creative-review/README.md](../creative-review/README.md)。
+终渲默认自动交付，不查 look 与 animatic；加 `--delivery-mode review` 时，两道都要有用户认可或原话豁免才放行。「已交付」「用户已认可」只能由 accepted 状态生成。状态不写在任何文件里，由 film.json、`review/` 的审片记录与最近一次运行现算（`node engine/production/film.js status <作品>`）。规则与命令见 [docs/creative-review/README.md](../creative-review/README.md)。
 
 ## 8. 按什么顺序实现这些契约
 

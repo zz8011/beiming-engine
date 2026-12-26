@@ -148,7 +148,7 @@ const A_README_MD = `# {{TITLE}}（A 路线 · WebGPU 同源离屏）
 ## 常用命令（在做片目录或引擎仓库的根目录执行）
 
 \`\`\`sh
-beiming fonts fetch --only ma-shan-zheng,noto-sans-sc   # 本机首次执行一次：取两款开源字体（约 24 MB，要联网）
+beiming fonts fetch --only ma-shan-zheng,noto-sans-sc   # 每个做片文件夹一次：取两款开源字体（约 24 MB，要联网）
 beiming fonts subset  films/{{NAME}}                           # 生成本片字体子集（改了 film.json 的 texts 后重跑）
 beiming film check    films/{{NAME}}                           # 只读契约与作品描述检查
 beiming film stills   films/{{NAME}}                           # 风格关键帧（look 闸）

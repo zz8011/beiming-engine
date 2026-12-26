@@ -632,6 +632,7 @@ async function makeFilms({ step, said, beiming, dir }) {
   for (const [name, variable] of [['smoke-b', 'R3D_BIN'], ['smoke-d', 'BEIMING_PT_BIN']]) {
     const r = await run(['film', 'check', `films/${name}`]);
     step(`${name}：检查通过，或只差渲染程序并说了怎么补`, r.status === 0 || (r.status === 3 && r.stderr.includes(variable)), said(r));
+    if (name === 'smoke-d') step('smoke-d：检查认得片名字体，片名的字都有', r.stdout.includes('片名的字都有'), r.stdout.trim().slice(-600));
   }
 
   const stats = JSON.parse((await ok('全部作品汇成一张表', ['film', 'stats', '--json'])).stdout);

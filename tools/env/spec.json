@@ -950,7 +950,7 @@
     {
       "name": "BEIMING_FONT_CACHE",
       "group": "字体（tools/fonts）",
-      "purpose": "原始 OFL 字体的缓存目录（fetch 下载、subset 子集化都读它）；多个检出可以共用一份",
+      "purpose": "原始 OFL 字体的缓存目录（fetch 下载、subset 子集化、D 路线画片名都读它）；多个检出可以共用一份",
       "default": "仓库根的 .cache/fonts（已被 git 忽略）",
       "readBy": [
         "tools/fonts/lock.mjs"

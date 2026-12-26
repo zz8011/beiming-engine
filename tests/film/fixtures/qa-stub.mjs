@@ -15,7 +15,8 @@
 //   delivery.color        tv / bt709 ×3        delivery.audio-stream  有音轨（audio.mode = none 时不要求）
 //   texts.contract        只记视口：--size，缺省取作品描述的画幅、再缺省档位（与 tools/qa/checks/texts.mjs 相同）——不开页面
 // 收到的参数原样记在报告的 stubArgs 里，端到端测试据此核对编排器交给 QA 的作品描述、视口与事件表。
-// QA_STUB_FAIL=1 时故意让「帧数」一项不通过；QA_STUB_EXIT 指定退出码（测缺环境、参数不匹配）。
+// QA_STUB_FAIL=1 时故意让「帧数」一项不通过；QA_STUB_EXIT 指定退出码（测缺环境、参数不匹配）；
+// QA_STUB_LOOK=<话> 时不看成片，报一条要人看的画面文字、另有一项不通过（测终端点名）。
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -30,6 +31,11 @@ if (process.env.QA_STUB_EXIT) {
   const code = Number(process.env.QA_STUB_EXIT);
   process.stdout.write(envelope(code, null, { code: code === 3 ? 'env' : 'usage', message: `qa-stub：按 QA_STUB_EXIT=${code} 退出`, hint: null }) + '\n');
   process.exit(code);
+}
+if (process.env.QA_STUB_LOOK) {
+  const checks = [{ id: 'texts.glyphs', status: 'warn', findings: [{ status: 'warn', message: process.env.QA_STUB_LOOK }] }, { id: 'texts.duration', status: 'fail' }];
+  process.stdout.write(envelope(4, { ok: false, checks }) + '\n');
+  process.exit(4);
 }
 const opt = k => { const i = a.indexOf(k); return i >= 0 ? a[i + 1] : null; };
 const [sub, file] = a;
