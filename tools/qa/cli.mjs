@@ -447,6 +447,17 @@ async function main(argv) {
   }
   if (sub === 'vmaf') {
     if (!opts.ref) throw usageError('缺少 --ref <参考视频>', 'node tools/qa/cli.mjs vmaf --help', 'usage.missing-argument');
+    // 附录 C1 契约：输入/参数错误一律 EXIT.USAGE (2)，绝不在跑 libvmaf 之后才报；--out 指向输入（相对路径规范化/symlink/硬链接）fail-closed 拒绝，绝不覆写
+    checkInput(positionals[0]);
+    if (!fs.existsSync(opts.ref) || !fs.statSync(opts.ref).isFile()) throw new QaError('usage.no-file', `参考视频不存在或不是普通文件：${opts.ref}`, { exitCode: EXIT.USAGE });
+    if (opts.nSubsample !== undefined && !Number.isInteger(opts.nSubsample)) throw usageError(`--n-subsample 要正整数（隔帧采样间隔），收到「${opts.nSubsample}」`, 'node tools/qa/cli.mjs vmaf --help', 'usage.bad-value');
+    if (opts.model !== undefined && !String(opts.model).trim()) throw usageError('--model 必须是非空的内建模型标识（空串/纯空白不接受，也不静默回退默认模型）', 'node tools/qa/cli.mjs vmaf --help', 'usage.bad-value');
+    if (opts.out) {
+      const outAbs = path.resolve(opts.out);
+      for (const [f, what] of [[positionals[0], '待测成片'], [opts.ref, '参考视频']]) {
+        if (sameFile(outAbs, path.resolve(f))) throw usageError(`--out 指向${what}本身（${f}），写 vmaf.json 会覆盖输入文件`, '把 --out 换到别的目录', 'usage.bad-value');
+      }
+    }
     const { runVmafCheck } = await import('./checks/vmaf.mjs');
     const r = await runVmafCheck({
       distorted: positionals[0], reference: opts.ref,

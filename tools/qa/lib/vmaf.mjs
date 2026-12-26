@@ -39,6 +39,14 @@ const normalizeThresholds = (input = {}) => ({
 
 const isRegularFile = p => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 const removeIfExists = async p => { if (p) try { await fsRetryRm(p, { force: true }); } catch { /* 忽略清理竞态 */ } };
+// 超时错误（QaError exit 124）必须穿透到附录 C1 的 EXIT.TIMEOUT，不能被兜底 catch 吞成 exit 4。
+const isTimeoutErr = e => Number(e?.exitCode) === 124 || e?.code === 'timeout';
+/** 解析 ffprobe 的分数帧率（如 "24/1"、"30000/1001"）；缺失或非法返回 null。 */
+const parseFrameRate = value => {
+  const [n, d] = String(value ?? '').trim().split('/').map(Number);
+  const fps = n > 0 ? (d > 0 ? n / d : n) : null; // NaN 参与比较恒为 false，天然落到 null
+  return Number.isFinite(fps) && fps > 0 ? fps : null;
+};
 
 /** 校验内建模型标识：拒绝 URL、路径分隔符与滤镜图元字符。 */
 export function validateModelName(model) {
@@ -65,12 +73,13 @@ export async function probeLibvmaf({
     }
     ffError = f.code === 0 ? `ffmpeg (${ffmpegBin}) 未编译 CPU libvmaf 滤镜` : `ffmpeg -filters 退出码 ${f.code}: ${tail(f.stderr)}`;
   } catch (e) {
+    if (isTimeoutErr(e)) throw e;
     ffError = `ffmpeg 不可用: ${e.message}`;
   }
   try {
     const v = await runFn(vmafBin, ['--version'], { timeoutMs });
     if (v.code === 0) return { available: true, tool: 'vmaf-cli', ffmpegBin, ffprobeBin, vmafBin, reason: null };
-  } catch { /* 回退失败统一报 skipped */ }
+  } catch (e) { if (isTimeoutErr(e)) throw e; /* 回退失败统一报 skipped */ }
   return { available: false, tool: null, ffmpegBin, ffprobeBin, vmafBin, reason: `${ffError}，且独立 vmaf CLI (${vmafBin}) 不可用` };
 }
 
@@ -79,7 +88,8 @@ export function buildFfmpegVmafArgs({
   distorted, reference, logPath, model = DEFAULT_VMAF_MODEL, nThreads = defaultThreads(), nSubsample = DEFAULT_N_SUBSAMPLE,
 }) {
   const filter = `libvmaf=model='version=${escapeLavfiValue(model)}':feature='name=cambi|name=ciede':n_threads=${nThreads}:n_subsample=${nSubsample}:log_fmt=json:log_path='${escapeLavfiValue(logPath)}'`;
-  return ['-hide_banner', '-nostdin', '-v', 'error', '-i', distorted, '-i', reference, '-lavfi', filter, '-f', 'null', '-'];
+  // -xerror 作全局选项放在输入前：损坏 mdat/NAL 解码错误立即非 0 退出，fail-closed 拦截假绿
+  return ['-hide_banner', '-nostdin', '-xerror', '-v', 'error', '-i', distorted, '-i', reference, '-lavfi', filter, '-f', 'null', '-'];
 }
 
 /** 组装独立 CPU vmaf CLI 参数数组（仅用于 .y4m/.yuv 原始流）。 */
@@ -220,18 +230,28 @@ function validateStandalonePair(distorted, reference, opts) {
 async function validateVideoPair(distorted, reference, { probeFn, ffprobeBin, runFn, timeoutMs }) {
   const probe = file => (probeFn ? probeFn(file, { timeoutMs, ffprobeBin }) : probeWithFfprobe(file, { ffprobeBin, runFn, timeoutMs }));
   let d, r;
-  try { d = await probe(distorted); } catch (e) { return { ok: false, reason: `待测视频不可读：${e.message}` }; }
-  try { r = await probe(reference); } catch (e) { return { ok: false, reason: `参考视频不可读：${e.message}` }; }
+  try { d = await probe(distorted); } catch (e) { if (isTimeoutErr(e)) throw e; return { ok: false, reason: `待测视频不可读：${e.message}` }; }
+  try { r = await probe(reference); } catch (e) { if (isTimeoutErr(e)) throw e; return { ok: false, reason: `参考视频不可读：${e.message}` }; }
   if (!d?.video) return { ok: false, reason: `待测文件不含视频流：${distorted}` };
   if (!r?.video) return { ok: false, reason: `参考文件不含视频流：${reference}` };
   const [dw, dh, rw, rh] = [d.video.width, d.video.height, r.video.width, r.video.height].map(Number);
   if (!(dw > 0 && dh > 0 && rw > 0 && rh > 0)) return { ok: false, reason: '视频流缺少有效的宽高信息' };
   if (dw !== rw || dh !== rh) return { ok: false, reason: `视频尺寸不匹配：待测 ${dw}x${dh} vs 参考 ${rw}x${rh}` };
-  const dDur = Number(d.format?.duration ?? d.video.duration), rDur = Number(r.format?.duration ?? r.video.duration);
-  if (Number.isFinite(dDur) && Number.isFinite(rDur) && dDur > 0 && rDur > 0 && Math.abs(dDur - rDur) > 0.5) {
-    return { ok: false, reason: `视频时长不匹配：待测 ${dDur.toFixed(2)}s vs 参考 ${rDur.toFixed(2)}s` };
+  // 帧率一致性：拒绝 24fps vs 12fps 减半帧率假绿；帧数取视频流真实数据（nb_frames 优先，其次 时长×帧率），防容器音轨掩盖视频流截断
+  const fpsOf = v => parseFrameRate(v?.r_frame_rate) ?? parseFrameRate(v?.avg_frame_rate);
+  const framesOf = v => {
+    const nb = Number(v?.nb_frames);
+    const dur = Number(v?.duration), fps = fpsOf(v);
+    return Number.isInteger(nb) && nb > 0 ? nb : Number.isFinite(dur) && dur > 0 && fps !== null ? Math.round(dur * fps) : null;
+  };
+  const [dFps, rFps, dFrames, rFrames] = [fpsOf(d.video), fpsOf(r.video), framesOf(d.video), framesOf(r.video)];
+  if (dFps !== null && rFps !== null && Math.abs(dFps - rFps) > 0.01) return { ok: false, reason: `视频帧率不匹配：待测 ${dFps.toFixed(3)} fps vs 参考 ${rFps.toFixed(3)} fps` };
+  if (dFrames !== null && rFrames !== null && Math.abs(dFrames - rFrames) > 1) return { ok: false, reason: `视频帧数不匹配（差 ${Math.abs(dFrames - rFrames)} 帧，超 1 帧容差）：待测 ${dFrames} 帧 vs 参考 ${rFrames} 帧` };
+  if (dFrames === null || rFrames === null) { // 拿不到帧数才退到容器时长粗查（0.5s 容差），帧数已知时 1 帧容差已更严格
+    const dDur = Number(d.format?.duration ?? d.video.duration), rDur = Number(r.format?.duration ?? r.video.duration);
+    if (Number.isFinite(dDur) && Number.isFinite(rDur) && dDur > 0 && rDur > 0 && Math.abs(dDur - rDur) > 0.5) return { ok: false, reason: `视频时长不匹配：待测 ${dDur.toFixed(2)}s vs 参考 ${rDur.toFixed(2)}s` };
   }
-  return { ok: true, width: dw, height: dh };
+  return { ok: true, width: dw, height: dh, frames: rFrames ?? dFrames };
 }
 
 /**
@@ -268,10 +288,11 @@ export async function runCpuLibvmaf({
     return done({ status: 'skipped', tool: null, passed: null, issues: [], reason: env.reason });
   }
 
-  let dims = {};
+  let dims; // 存活分支（ffmpeg-libvmaf / standalone）都会赋成 { frames|expectedFrames, ... }
   if (env.tool === 'ffmpeg-libvmaf') {
     const pair = await validateVideoPair(distorted, reference, { probeFn, ffprobeBin: env.ffprobeBin, runFn, timeoutMs: Math.min(timeoutMs, 30000) });
     if (!pair.ok) return await fail(pair.reason, env.tool);
+    dims = pair;
   } else if (!RAW_EXT_RE.test(reference) || !RAW_EXT_RE.test(distorted)) {
     await removeIfExists(reportPath);
     return done({ status: 'skipped', tool: env.tool, passed: null, issues: [], reason: 'ffmpeg 缺少 libvmaf 滤镜，且独立 vmaf CLI 仅支持 .y4m/.yuv 原始流输入' });
@@ -300,11 +321,10 @@ export async function runCpuLibvmaf({
     try { parsed = JSON.parse(rawText); } catch (e) { return await fail(`libvmaf JSON 报告解析失败：${e.message}`, env.tool); }
     const metrics = parseVmafReport(parsed);
     if (!metrics.ok) return await fail(metrics.reason, env.tool);
-    if (env.tool === 'vmaf-cli' && dims.expectedFrames !== null) {
-      const expectedSampled = Math.ceil(dims.expectedFrames / sub);
-      if (parsed.frames.length < expectedSampled) {
-        return await fail(`vmaf-cli 报告采样帧数不足（实际 ${parsed.frames.length}，预期 ${expectedSampled}），拒绝不完整比较`, env.tool);
-      }
+    // 复核采样帧数：nSubsample 早停/静默少评帧会导致假绿，两种工具路径统一 fail-closed
+    const expectedTotal = dims.frames ?? dims.expectedFrames ?? null;
+    if (expectedTotal !== null && parsed.frames.length < Math.ceil(expectedTotal / sub)) {
+      return await fail(`${env.tool} 报告采样帧数不足（实际 ${parsed.frames.length}，预期 ${Math.ceil(expectedTotal / sub)}），拒绝不完整比较`, env.tool);
     }
     if (reportPath) {
       fs.mkdirSync(path.dirname(path.resolve(reportPath)), { recursive: true });
@@ -313,6 +333,7 @@ export async function runCpuLibvmaf({
     const issues = evaluateMetrics(metrics, thresholds);
     return done({ status: 'measured', tool: env.tool, vmafNeg: metrics.vmafNeg, cambiMax: metrics.cambiMax, ciede2000Drift: metrics.ciede2000Drift, passed: issues.length === 0, issues, reason: issues.length ? issues.join('；') : null });
   } catch (e) {
+    if (isTimeoutErr(e)) throw e; // 附录 C1：超时必须映射 EXIT.TIMEOUT (124)，不能吞成 exit 4
     return await fail(`libvmaf 执行异常：${e.message}`, env.tool);
   } finally {
     if (tmpDir) try { await fsRetryRm(tmpDir, { recursive: true, force: true }); } catch { /* 已清理 */ }

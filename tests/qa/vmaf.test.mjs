@@ -30,6 +30,7 @@ function detectRealLibvmaf(ffmpegBin = process.env.FFMPEG || 'ffmpeg', spawnFn =
 }
 const haveRealLibvmaf = detectRealLibvmaf();
 let refClip, cleanCrf20, degradedClip, colorShiftClip, mismatchClip, badClip, gradRef, gradBanding;
+let refLongClip, fpsHalfClip, truncMaskedClip, corruptMdatClip;
 
 before(() => {
   dir = tmp();
@@ -42,6 +43,10 @@ before(() => {
     badClip = path.join(dir, 'corrupted.mp4');
     gradRef = path.join(dir, 'grad-ref.mp4');
     gradBanding = path.join(dir, 'grad-banding.mp4');
+    refLongClip = path.join(dir, 'ref-long.mp4');
+    fpsHalfClip = path.join(dir, 'fps-half.mp4');
+    truncMaskedClip = path.join(dir, 'trunc-masked.mp4');
+    corruptMdatClip = path.join(dir, 'corrupt-mdat.mp4');
 
     ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=24:d=0.5', '-c:v', 'libx264', '-crf', '10', '-pix_fmt', 'yuv420p', refClip]);
     ffmpeg(['-i', refClip, '-c:v', 'libx264', '-crf', '20', '-pix_fmt', 'yuv420p', cleanCrf20]);
@@ -51,6 +56,22 @@ before(() => {
     fs.writeFileSync(badClip, 'not a valid video file payload');
     ffmpeg(['-f', 'lavfi', '-i', 'gradients=s=1280x720:r=24:d=0.25:c0=0x101820:c1=0x405060:seed=42', '-c:v', 'libx264', '-crf', '10', '-pix_fmt', 'yuv420p', gradRef]);
     ffmpeg(['-i', gradRef, '-c:v', 'libx264', '-crf', '42', '-pix_fmt', 'yuv420p', gradBanding]);
+
+    // P1-1 负样本：帧率减半（24fps vs 12fps）
+    ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=12:d=0.5', '-c:v', 'libx264', '-crf', '10', '-pix_fmt', 'yuv420p', fpsHalfClip]);
+    // P1-1 负样本：视频流截断（0.6s/14 帧 vs 参考 1.0s/24 帧），音轨拉满 1.0s 以验证容器时长不掩盖视频流截断
+    ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=24:d=1.0', '-c:v', 'libx264', '-crf', '10', '-pix_fmt', 'yuv420p', refLongClip]);
+    ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=24:d=0.6', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=1.0',
+      '-c:v', 'libx264', '-crf', '10', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', truncMaskedClip]);
+    // P1-1 负样本：容器完好但 mdat 比特流损坏（Invalid NAL unit size 类），-xerror 必须非 0 退出 fail-closed
+    fs.copyFileSync(cleanCrf20, corruptMdatClip);
+    {
+      const buf = fs.readFileSync(corruptMdatClip);
+      const mdat = buf.indexOf(Buffer.from('mdat'));
+      assert.ok(mdat > 0 && mdat + 2048 < buf.length, '夹具应找到 mdat 且留有足够负载可破坏');
+      for (let i = mdat + 64; i < mdat + 2048; i++) buf[i] ^= 0xff;
+      fs.writeFileSync(corruptMdatClip, buf);
+    }
   }
 });
 
@@ -404,4 +425,85 @@ test('真实 CPU libvmaf：干净样本通过，劣化/色带/色偏/尺寸不�
   assert.equal(JSON.parse(cliFail.stdout).result.passed, false);
 
   process.stderr.write(`[real-libvmaf] ident=${JSON.stringify({ vmafNeg: ident.vmafNeg, cambiMax: ident.cambiMax, ciede2000Drift: ident.ciede2000Drift })} crf20=${JSON.stringify({ vmafNeg: crf20.vmafNeg, cambiMax: crf20.cambiMax, ciede2000Drift: crf20.ciede2000Drift })} deg=${JSON.stringify({ vmafNeg: deg.vmafNeg, cambiMax: deg.cambiMax, ciede2000Drift: deg.ciede2000Drift })} band=${JSON.stringify({ vmafNeg: band.vmafNeg, cambiMax: band.cambiMax, ciede2000Drift: band.ciede2000Drift })} shift=${JSON.stringify({ vmafNeg: shift.vmafNeg, cambiMax: shift.cambiMax, ciede2000Drift: shift.ciede2000Drift })}\n`);
+});
+
+test('P1-1：ffmpeg libvmaf 参数含全局 -xerror（置于输入前，损坏比特流 fail-closed）', () => {
+  const args = buildFfmpegVmafArgs({ distorted: 'd.mp4', reference: 'r.mp4', logPath: '/tmp/r.json', nThreads: 2, nSubsample: 2 });
+  assert.ok(args.includes('-xerror'), '缺少 -xerror');
+  assert.ok(args.indexOf('-xerror') < args.indexOf('-i'), '-xerror 必须是输入前的全局选项');
+});
+
+test('P1-1 真实负样本：损坏 mdat / 帧率减半 / 截断缺帧（音轨掩盖）全部 fail-closed 必红', async (t) => {
+  if (!haveRealLibvmaf) { t.skip('宿主无 CPU libvmaf 滤镜'); return; }
+  // 容器完好、mdat 比特流损坏：-xerror 使 ffmpeg 解码错误非 0 退出，绝不 passed: true
+  const corrupt = await runCpuLibvmaf({ reference: refClip, distorted: corruptMdatClip, nSubsample: 2, nThreads: 2 });
+  assert.equal(corrupt.status, 'failed');
+  assert.equal(corrupt.passed, false);
+
+  // 帧率减半：24fps 参考 vs 12fps 待测，必红
+  const fpsHalf = await runCpuLibvmaf({ reference: refClip, distorted: fpsHalfClip, nSubsample: 2, nThreads: 2 });
+  assert.equal(fpsHalf.status, 'failed');
+  assert.equal(fpsHalf.passed, false);
+  assert.match(fpsHalf.reason, /帧率不匹配/);
+
+  // 截断缺帧：视频流 14 帧 vs 24 帧（差 10 帧超 1 帧容差），容器音轨 1.0s 不得掩盖视频流截断
+  const trunc = await runCpuLibvmaf({ reference: refLongClip, distorted: truncMaskedClip, nSubsample: 2, nThreads: 2 });
+  assert.equal(trunc.status, 'failed');
+  assert.equal(trunc.passed, false);
+  assert.match(trunc.reason, /帧数不匹配/);
+});
+
+test('P1-2 CLI 契约：--timeout 1 → 124；缺文件 / --n-subsample 1.5 / --model "" → 2', async (t) => {
+  const cli = (args, opts = {}) => spawnSync(process.execPath, [CLI, 'vmaf', ...args, '--json'], { encoding: 'utf8', ...opts });
+
+  if (haveRealLibvmaf) {
+    // 720p 单线程 libvmaf 跑 6 帧必然超过 1s；12 帧 320x240 小片在本机快进得掉不出 124
+    const tmo = cli(['--ref', gradRef, gradBanding, '--n-subsample', '1', '--n-threads', '1', '--timeout', '1']);
+    assert.equal(tmo.status, 124, `超时必须映射 EXIT.TIMEOUT：${tmo.stderr}`);
+  } else {
+    t.skip('宿主无 CPU libvmaf 滤镜，跳过 --timeout 124 实跑');
+  }
+
+  // 缺待测文件 / 缺参考文件 → 2（在跑 libvmaf 之前前置拒绝）
+  const missDist = cli(['--ref', touch('c2-ref.mp4'), path.join(dir, 'c2-missing.mp4')]);
+  assert.equal(missDist.status, 2, missDist.stderr);
+  const missRef = cli(['--ref', path.join(dir, 'c2-missing-ref.mp4'), touch('c2-dist.mp4')]);
+  assert.equal(missRef.status, 2, missRef.stderr);
+
+  // 非正整数 n-subsample → 2
+  const badSub = cli(['--ref', touch('c2-ref2.mp4'), touch('c2-dist2.mp4'), '--n-subsample', '1.5']);
+  assert.equal(badSub.status, 2, badSub.stderr);
+  const zeroSub = cli(['--ref', touch('c2-ref3.mp4'), touch('c2-dist3.mp4'), '--n-subsample', '0']);
+  assert.equal(zeroSub.status, 2, zeroSub.stderr);
+
+  // 显式空/空白 --model → 2，绝不静默回退默认模型
+  const emptyModel = cli(['--ref', touch('c2-ref4.mp4'), touch('c2-dist4.mp4'), '--model', '']);
+  assert.equal(emptyModel.status, 2, emptyModel.stderr);
+  const blankModel = cli(['--ref', touch('c2-ref5.mp4'), touch('c2-dist5.mp4'), '--model', '   ']);
+  assert.equal(blankModel.status, 2, blankModel.stderr);
+});
+
+test('P1-2 CLI 契约：--out 指向输入文件（直给/相对路径/symlink）拒绝且原文件字节完好', () => {
+  const victim = touch('vmaf-out-victim.mp4');
+  fs.writeFileSync(victim, 'PRECIOUS-INPUT-BYTES');
+  const pristine = fs.readFileSync(victim);
+  const link = path.join(dir, 'vmaf-out-alias.mp4');
+  fs.symlinkSync(victim, link);
+  const cli = (args, opts = {}) => spawnSync(process.execPath, [CLI, 'vmaf', ...args, '--json'], { encoding: 'utf8', ...opts });
+
+  // 直给同一文件
+  const direct = cli(['--ref', touch('o-ref.mp4'), victim, '--out', victim]);
+  assert.equal(direct.status, 2, direct.stderr);
+  assert.ok(fs.readFileSync(victim).equals(pristine), '--out 直给输入文件时原文件被改动');
+
+  // 通过 symlink 指向同一 inode
+  const viaLink = cli(['--ref', touch('o-ref2.mp4'), victim, '--out', link]);
+  assert.equal(viaLink.status, 2, viaLink.stderr);
+  assert.ok(fs.readFileSync(victim).equals(pristine), '--out 经 symlink 指向输入时原文件被改动');
+
+  // 相对路径（cwd=dir）规范化后撞上输入文件
+  touch('o-ref3.mp4');
+  const viaRel = cli(['--ref', 'o-ref3.mp4', path.basename(victim), '--out', path.basename(victim)], { cwd: dir });
+  assert.equal(viaRel.status, 2, viaRel.stderr);
+  assert.ok(fs.readFileSync(victim).equals(pristine), '--out 经相对路径指向输入时原文件被改动');
 });
