@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import process from 'node:process';
 import test from 'node:test';
+import { WINDOWS_TRANSIENT_FS_CODES, fsRetryRm } from '../../../core/foundation/atomic-fs.mjs';
 import * as coreBake from '../../../core/backends/blender/bake.mjs';
 import * as cardBake from '../../cards/assembly/dsl/bake.mjs';
 
@@ -47,18 +48,20 @@ const sampleRecipe = {
   steps: [{ op: 'slide', target: 'pad', onto: 'floor', dir: [0, -1, 0] }],
 };
 
-/** Windows 上 PE/AV 短时占锁常在退出后触发瞬态 EBUSY/EPERM/EACCES；仅对这些码有限退避重试，非瞬态或耗尽后原样抛出。 */
-const TRANSIENT_RM_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
-async function rmWithRetry(target, { recursive = true, force = true, maxRetries = 10, retryDelay = 50, rmImpl = rm } = {}) {
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      await rmImpl(target, { recursive, force });
-      return;
-    } catch (err) {
-      if (!TRANSIENT_RM_CODES.has(err?.code) || attempt >= maxRetries) throw err;
-      await new Promise((resolve) => setTimeout(resolve, retryDelay * (attempt + 1)));
-    }
-  }
+/** 统一委托 core/foundation/atomic-fs.mjs 的 fsRetryRm：仅 Windows 且命中 EBUSY/EPERM/EACCES/ENOTEMPTY 时有限退避重试，POSIX 零重试 fail-closed。 */
+const RM_RETRY_CODES = new Set([...WINDOWS_TRANSIENT_FS_CODES, 'ENOTEMPTY']);
+function rmWithRetry(target, { recursive = true, force = true, maxRetries = 10, retryDelay = 50, rmImpl = rm, platform = process.platform, sleepFn } = {}) {
+  return fsRetryRm(target, {
+    recursive,
+    force,
+    maxRetries,
+    baseDelayMs: retryDelay,
+    maxDelayMs: Math.max(retryDelay, 200),
+    rmFn: rmImpl,
+    platform,
+    retryCodes: RM_RETRY_CODES,
+    ...(sleepFn ? { sleepFn } : {}),
+  });
 }
 
 test('assembly.dsl 卡入口与 core/backends/blender/bake.mjs 指向同一实现', () => {
@@ -500,7 +503,7 @@ sys.exit(subprocess.call([${JSON.stringify(pyAbs)}, '-B', driver, *rest]))
   }
 });
 
-test('rmWithRetry 仅在 Windows 瞬态 EBUSY/EPERM/EACCES 时有限退避重试，旧式单次删除必挂且不吞真实错误', async (t) => {
+test('rmWithRetry 仅在 Windows 瞬态 EBUSY/EPERM/EACCES/ENOTEMPTY 时有限退避重试，POSIX 零重试且不吞真实错误', async (t) => {
   const makeErr = (code, message = `${code}: simulated unlink failure`) =>
     Object.assign(new Error(message), { code, errno: code === 'EBUSY' ? -4082 : -1, syscall: 'unlink' });
   const transientCases = [
@@ -508,14 +511,16 @@ test('rmWithRetry 仅在 Windows 瞬态 EBUSY/EPERM/EACCES 时有限退避重试
     { code: 'EBUSY', failTimes: 1, recursive: false, force: false },
     { code: 'EPERM', failTimes: 1, recursive: true, force: true },
     { code: 'EACCES', failTimes: 1, recursive: true, force: true },
+    { code: 'ENOTEMPTY', failTimes: 2, recursive: true, force: true },
   ];
   const fatalCodes = ['ENOENT', 'EINVAL', 'EROFS'];
+  const noopSleep = async () => {};
   assert.ok(transientCases.length > 0 && fatalCodes.length > 0, '样本数为 0 时判失败');
 
-  // 证明旧逻辑（maxRetries=0 单次 rm）在 EBUSY 下必挂
+  // 证明旧逻辑（maxRetries=0 单次 rm）在 win32 EBUSY 下必挂
   let oldCalls = 0;
   const oldRm = async () => { oldCalls += 1; if (oldCalls === 1) throw makeErr('EBUSY'); };
-  await assert.rejects(() => rmWithRetry('fake/blender.exe', { maxRetries: 0, retryDelay: 1, rmImpl: oldRm }), { code: 'EBUSY' });
+  await assert.rejects(() => rmWithRetry('fake/blender.exe', { platform: 'win32', maxRetries: 0, retryDelay: 1, rmImpl: oldRm, sleepFn: noopSleep }), { code: 'EBUSY' });
   assert.equal(oldCalls, 1);
 
   for (const c of transientCases) {
@@ -526,22 +531,35 @@ test('rmWithRetry 仅在 Windows 瞬态 EBUSY/EPERM/EACCES 时有限退避重试
       seenOpts.push(opts);
       if (calls <= c.failTimes) throw makeErr(c.code);
     };
-    await rmWithRetry('fake/blender.exe', { recursive: c.recursive, force: c.force, maxRetries: 3, retryDelay: 1, rmImpl: flakyRm });
-    assert.equal(calls, c.failTimes + 1, `${c.code} 应重试至第 ${c.failTimes + 1} 次成功`);
+    await rmWithRetry('fake/blender.exe', { platform: 'win32', recursive: c.recursive, force: c.force, maxRetries: 3, retryDelay: 1, rmImpl: flakyRm, sleepFn: noopSleep });
+    assert.equal(calls, c.failTimes + 1, `win32 ${c.code} 应重试至第 ${c.failTimes + 1} 次成功`);
     assert.ok(seenOpts.every((o) => o.recursive === c.recursive && o.force === c.force));
+  }
+
+  // PR331-P2-1：POSIX 遇 EBUSY/EPERM/EACCES/ENOTEMPTY 严格零重试立即抛出
+  for (const platform of ['linux', 'darwin']) {
+    for (const code of ['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY']) {
+      let calls = 0, sleeps = 0;
+      await assert.rejects(
+        () => rmWithRetry('fake/posix', { platform, maxRetries: 3, retryDelay: 1, rmImpl: async () => { calls += 1; throw makeErr(code); }, sleepFn: async () => { sleeps += 1; } }),
+        { code },
+      );
+      assert.equal(calls, 1, `${platform} ${code} 必须零重试`);
+      assert.equal(sleeps, 0, `${platform} ${code} 不得退避等待`);
+    }
   }
 
   for (const code of fatalCodes) {
     let calls = 0;
     const fatalRm = async () => { calls += 1; throw makeErr(code); };
-    await assert.rejects(() => rmWithRetry('fake/blender.exe', { maxRetries: 3, retryDelay: 1, rmImpl: fatalRm }), { code });
+    await assert.rejects(() => rmWithRetry('fake/blender.exe', { platform: 'win32', maxRetries: 3, retryDelay: 1, rmImpl: fatalRm, sleepFn: noopSleep }), { code });
     assert.equal(calls, 1, `非瞬态错误 ${code} 必须首错即抛、零重试`);
   }
 
   let exhaustedCalls = 0;
   const alwaysBusy = async () => { exhaustedCalls += 1; throw makeErr('EBUSY'); };
-  await assert.rejects(() => rmWithRetry('fake/blender.exe', { maxRetries: 2, retryDelay: 1, rmImpl: alwaysBusy }), { code: 'EBUSY' });
+  await assert.rejects(() => rmWithRetry('fake/blender.exe', { platform: 'win32', maxRetries: 2, retryDelay: 1, rmImpl: alwaysBusy, sleepFn: noopSleep }), { code: 'EBUSY' });
   assert.equal(exhaustedCalls, 3, '瞬态 EBUSY 耗尽重试后必须原样抛出');
 
-  t.diagnostic(`rmWithRetry 样本：瞬态恢复 ${transientCases.length} 例 + 非瞬态必红 ${fatalCodes.length} 例 + 旧逻辑必挂 1 例 + 重试耗尽 1 例`);
+  t.diagnostic(`rmWithRetry 样本：win32 瞬态恢复 ${transientCases.length} 例 + POSIX 零重试 8 例 + 非瞬态必红 ${fatalCodes.length} 例 + 旧逻辑必挂 1 例 + 重试耗尽 1 例`);
 });

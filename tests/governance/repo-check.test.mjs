@@ -49,6 +49,7 @@ function cleanRepo() {
   w('docs/architecture/sample-boundary.md', '# 示例边界\n\n## 分开了什么\n\n夹具隔离示例。\n\n## 谁可以引用谁\n\n- A 可引用 B。\n\n## 由哪个检查守着\n\n- `core.architecture-pages`（`node tools/repo-check.mjs --only core.architecture-pages`）。\n\n## 改之前先看\n\n- [docs/DECISIONS.md](../DECISIONS.md)\n\n## 已知的缺口\n\n无。\n');
   w('AGENTS.md', '# 夹具仓库入口\n\n先读[三条路线总指引](routes/README.md)。\n');
   w('CLAUDE.md', '@AGENTS.md\n');
+  w('tests/governance/timing-fs-baseline.json', `${JSON.stringify({ schemaVersion: 1, rule: 'core.timing-fs-hygiene', files: {} }, null, 2)}\n`);
   return dir;
 }
 

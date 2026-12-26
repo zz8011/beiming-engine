@@ -221,7 +221,7 @@ npm run check:pre-push   # fast pre-push pack (architecture guard, lint, changel
 npm run comp:scan        # scan for secrets, local paths and licence boundaries
 ```
 
-Every PR runs `.github/workflows/ci.yml` (unit tests, repo conventions, GPU-free software smoke renders, three-platform environment self-checks). To reproduce CI locally see [tests/ci/README.md](https://github.com/zz8011/beiming-engine/blob/main/tests/ci/README.md). Check the repository out with LF line endings (pinned by `.gitattributes`); Windows notes are in [THIRD-PARTY.md section 5](THIRD-PARTY.md#5-windows-注意). Releases are cut by a maintainer running `.github/workflows/release.yml` by hand from Actions (dry run by default); see [docs/RELEASING.md](https://github.com/zz8011/beiming-engine/blob/main/docs/RELEASING.md).
+Every PR runs `.github/workflows/ci.yml` (unit tests, repo conventions, GPU-free software smoke renders, environment self-checks on Linux and Windows). To reproduce CI locally see [tests/ci/README.md](https://github.com/zz8011/beiming-engine/blob/main/tests/ci/README.md). Check the repository out with LF line endings (pinned by `.gitattributes`); Windows notes are in [THIRD-PARTY.md section 5](THIRD-PARTY.md#5-windows-注意). Releases are cut by a maintainer running `.github/workflows/release.yml` by hand from Actions (dry run by default); see [docs/RELEASING.md](https://github.com/zz8011/beiming-engine/blob/main/docs/RELEASING.md).
 
 ## Rights & Licences
 
