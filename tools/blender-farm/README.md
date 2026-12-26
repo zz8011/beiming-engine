@@ -77,6 +77,7 @@ node tools/blender-farm/cli.mjs plan --from 0 --to 240 --fleet blender-farm.json
 | `--check-guards` | 先跑门禁，忙节点跳过并重排（见上节） |
 | `--guard-timeout <毫秒>` | 门禁超时，超时判忙；默认 30000 |
 | `--scene-script <路径>` `--out-dir <目录>` | 给了就给每片附上在该节点上执行的 Blender 命令；`--out-dir` 缺省用清单的 `defaults.outDir` / `node.outDir`，都没有退出 2（`usage.bad-out-dir`） |
+| `--scene-source <本地 .py>` | 场景脚本在控制机上的副本：先查 Python Driver 注入（`no_python_drivers_ok`），检出 `driver_add()` / `Driver()` / `driver.expression =` / `driver.namespace` 直接 `contract.python-drivers` 退出 4、不开渲；干净脚本在 `--json` 的 `data.noPythonDriversOk` 记 `true`；文件读不到退出 2（`usage.bad-scene-source`） |
 | `--extra-arg <参数>` | 追加到 Blender 命令 `--` 之后的参数，可重复；**以 `-` 开头的写成 `--extra-arg=--samples`**（空格写法会被当成下一个选项） |
 | `--json` | stdout 只输出一个信封对象，日志走 stderr |
 
@@ -93,12 +94,13 @@ node tools/blender-farm/cli.mjs plan --from 0 --to 240 --fleet blender-farm.json
 
 墙钟预估 = 最慢节点的秒数（各节点并行），不含传输与回收集结；有节点没写实测 `spf` / `fps` 时为 `null`。帧数不够分不到帧的节点列在 `estimate.idle`。给了 `--scene-script` 时每片多出 `os`、`command`（交给该节点执行的一整条命令）与 `priority`。
 
-节点上的执行命令（`buildRemoteBlenderCommand`）：
+节点上的执行命令（`buildRemoteBlenderCommand`，每条都固定带 `--disable-autoexec`，阻断恶意 `.blend` 的驱动 / 注册回调 / 文本块脚本自动执行；`check-seams --blender` 起 `oidn_denoise.py` 同样带）：
 
-- **Windows**：`powershell -NoProfile -EncodedCommand <Base64>`，脚本本体是 UTF-16LE 的 PowerShell（`$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = UTF8; & '<blender.exe>' --factory-startup -b --python-exit-code 1 --python '<脚本>' -- --start 10 --end 28 --out '<目录>' …; exit $LASTEXITCODE`），避开 SSH → cmd → PowerShell 三层引号与中文编码；返回值里同时给出 `script` 与 `encoded`。
-- **Linux**：`nice -n 15 ionice -c 3 blender --factory-startup -b --python-exit-code 1 --python <脚本> -- --start <帧> --end <帧> --out <目录> …`
+- **Windows**：`powershell -NoProfile -EncodedCommand <Base64>`，脚本本体是 UTF-16LE 的 PowerShell（`$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = UTF8; & '<blender.exe>' --factory-startup --disable-autoexec -b --python-exit-code 1 --python '<脚本>' -- --start 10 --end 28 --out '<目录>' …; exit $LASTEXITCODE`），避开 SSH → cmd → PowerShell 三层引号与中文编码；返回值里同时给出 `script` 与 `encoded`。
+- **Linux**：`nice -n 15 ionice -c 3 blender --factory-startup --disable-autoexec -b --python-exit-code 1 --python <脚本> -- --start <帧> --end <帧> --out <目录> …`
 - **macOS**：`nice -n 15 blender …`（没有 `ionice`；`node.ionice: true` 可显式加）。
-- `--scene-script` 以 `.blend` 结尾时用 Blender 原生 CLI 渲染参数：`-b <文件> -o <outDir>/frame_###### -s <startFrame> -e <endFrame - 1> [extraArgs] -a`（半开区间 `[startFrame, endFrame)` 转为 Blender 闭区间；`--extra-arg` 里 `--` 之前的渲染选项放在 `-a` 之前，`--` 及后续参数放在 `-a` 之后）；否则当 `--python` 脚本，帧区间、输出目录与 `--extra-arg` 都在 `--` 之后交给脚本。
+- `--scene-script` 以 `.blend` 结尾时用 Blender 原生 CLI 渲染参数：`<blender> --factory-startup --disable-autoexec -b <文件> -o <outDir>/frame_###### -s <startFrame> -e <endFrame - 1> [extraArgs] -a`（半开区间 `[startFrame, endFrame)` 转为 Blender 闭区间；`--extra-arg` 里 `--` 之前的渲染选项放在 `-a` 之前，`--` 及后续参数放在 `-a` 之后）；否则当 `--python` 脚本，帧区间、输出目录与 `--extra-arg` 都在 `--` 之后交给脚本。
+- `--disable-autoexec` 只管 `.blend` 自带脚本；`--python` 脚本在它之后运行，仍可 `driver_add()` 往场景挂任意表达式，所以派发前用 `--scene-source`（纯函数 `noPythonDrivers`）查源码：注释与字符串字面量里的字样不算，语句里的驱动注入一律 `contract.python-drivers` 退出 4。内核 `core/backends/blender-worker.mjs` 起 Blender 时同样带 `--disable-autoexec`。
 
 ## 硬契约：Cycles 异构无闪跳
 
@@ -176,7 +178,7 @@ node tools/blender-farm/cli.mjs check-seams --frames-dir films/<名字>/out/farm
 `check-seams --blender` 实际执行的是：
 
 ```bash
-blender -b --factory-startup --python-exit-code 1 --python tools/blender-farm/oidn_denoise.py -- \
+blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tools/blender-farm/oidn_denoise.py -- \
   --manifest <清单.json> --out-dir <目录> --seam-report <json> [--view-transform AgX] [--look None] [--exposure 0.0] [--max-seam-ratio 2.5] [--max-ge15-delta 0.5] [--skip-denoise] [--skip-seams]
 ```
 
@@ -188,9 +190,9 @@ blender -b --factory-startup --python-exit-code 1 --python tools/blender-farm/oi
 |---|---|---|
 | 0 | 成功 | — |
 | 1 | Blender 降噪失败（单帧报错或脚本异常） | `failure.denoise` |
-| 2 | 用法错误：帧区间、节点清单、契约文件、帧清单、参数 | `usage.bad-frames` `usage.bad-overlap` `usage.bad-fleet` `usage.bad-weight` `usage.no-nodes` `usage.bad-out-dir` `usage.bad-guard` `usage.bad-contract` `usage.bad-manifest` `usage.bad-seam-report` `usage.missing-value` `usage.unknown-option` … |
+| 2 | 用法错误：帧区间、节点清单、契约文件、帧清单、参数 | `usage.bad-frames` `usage.bad-overlap` `usage.bad-fleet` `usage.bad-weight` `usage.no-nodes` `usage.bad-out-dir` `usage.bad-guard` `usage.bad-contract` `usage.bad-manifest` `usage.bad-seam-report` `usage.bad-scene-source` `usage.missing-value` `usage.unknown-option` … |
 | 3 | 缺环境：找不到或起不了 Blender、Blender 判定缺输入、缺 PNG 预览 | `env.blender-missing` `env.blender-input` `env.preview-missing` `env.preview-unreadable` |
-| 4 | 契约不通过：硬契约违约、跨端接缝闪跳、缺帧、接缝算不出基准 | `contract.cycles-heterogeneous` `contract.seam-flicker` `contract.frames-missing` `contract.seam-inconclusive` |
+| 4 | 契约不通过：硬契约违约、跨端接缝闪跳、缺帧、接缝算不出基准、场景脚本含 Python Driver 注入 | `contract.cycles-heterogeneous` `contract.python-drivers` `contract.seam-flicker` `contract.frames-missing` `contract.seam-inconclusive` |
 | 5 | 启用节点全部在忙 | `busy.fleet-empty`（单个节点判忙是 `busy.node` 警告） |
 | 124 | Blender 降噪超时 | `timeout.denoise` |
 | 130 / 143 | 收到 SIGINT / SIGTERM | — |

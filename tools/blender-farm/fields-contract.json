@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "groups": [
+    { "id": "bridge.open.envelope", "surfaces": ["open.envelope"], "declaredIn": "core/backends/blender.mjs", "consumers": ["core/backends/blender-worker.mjs", "core/backends/ipc-jsonl.mjs"] },
+    { "id": "bridge.open.shot", "surfaces": ["open.shot"], "declaredIn": "core/backends/blender.mjs", "consumers": ["core/backends/blender-worker.mjs", "core/backends/ipc-jsonl.mjs"] },
+    { "id": "bridge.render.envelope", "surfaces": ["render.envelope"], "declaredIn": "core/backends/blender.mjs", "consumers": ["core/backends/blender-worker.mjs", "core/backends/ipc-jsonl.mjs"] },
+    { "id": "bridge.render.opts", "surfaces": ["render.opts"], "declaredIn": "core/backends/blender.mjs", "consumers": ["core/backends/blender-worker.mjs", "core/backends/ipc-jsonl.mjs"] },
+    { "id": "bridge.query.params", "surfaces": ["query.params"], "declaredIn": "core/backends/blender.mjs", "consumers": ["core/backends/blender-worker.mjs"] },
+    { "id": "bridge.shutter", "surfaces": ["shutter"], "declaredIn": "core/backends/blender.mjs", "consumers": ["core/backends/blender-worker.mjs", "core/kernel/film-ir.mjs"] },
+    { "id": "film-ir.shot", "fields": ["id", "in", "out", "backend", "module", "packs", "colorRef", "shutter", "params", "overlay", "seed", "extensions"], "declaredIn": "core/kernel/film-ir.mjs", "consumers": ["core/kernel/film-ir.mjs", "core/backends/blender-worker.mjs", "core/backends/ipc-jsonl.mjs"] }
+  ]
+}

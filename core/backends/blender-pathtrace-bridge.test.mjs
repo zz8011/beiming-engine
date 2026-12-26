@@ -8,8 +8,11 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { fsRetryRm } from '../foundation/atomic-fs.mjs';
 import { CoreError } from '../kernel/errors.mjs';
+import { createRenderBackendRegistry } from '../kernel/spi.mjs';
 import { agxEval } from '../media/color/agx.mjs';
+import { runConformanceProbe } from '../verify/index.mjs';
 import { createBlenderBackend } from './blender.mjs';
 import { createPathtraceBackend } from './pathtrace.mjs';
 
@@ -64,8 +67,8 @@ const argv = process.argv.slice(2);
 const pyIdx = argv.indexOf('--python');
 const sepIdx = argv.indexOf('--');
 if (pyIdx < 0 || pyIdx + 1 >= argv.length || sepIdx < 0 || sepIdx + 1 >= argv.length
-  || !argv.includes('-b') || !argv.includes('-noaudio') || !argv.includes('--factory-startup')) {
-  process.stderr.write('usage: blender -b -noaudio --factory-startup --python <worker.py> -- <scratch>\\n');
+  || !argv.includes('-b') || !argv.includes('-noaudio') || !argv.includes('--factory-startup') || !argv.includes('--disable-autoexec')) {
+  process.stderr.write('usage: blender -b -noaudio --factory-startup --disable-autoexec --python <worker.py> -- <scratch>\\n');
   process.exit(2);
 }
 const pyScript = argv[pyIdx + 1];
@@ -726,4 +729,60 @@ test('item:2817 E-P1-5: ext.blender AOV 缺失或不受支持一律 Fail-Closed 
 
   console.log(`[item:2817 E-P1-5] pos_cases=${posCases} neg_cases=${negCases}`);
   assert.ok(posCases > 0 && negCases > 0);
+});
+
+test('ext.blender open 白名单兼容既有引擎调用方元数据（runConformanceProbe resolvedPacks / local-executor planId lockHash start end input env），未知键仍 UNKNOWN_FIELD', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-blender-legacy-meta-'));
+  t.after(async () => { await fsRetryRm(dir, { recursive: true, force: true }); });
+  const mockBlender = await writeExecutableStub(dir, 'mock-blender-meta', MOCK_BLENDER_SOURCE);
+  const mockWorkerPy = path.join(dir, 'mock-worker.py');
+  await fs.writeFile(mockWorkerPy, '# mock worker.py\n', 'utf8');
+  const entryPy = path.join(dir, 'shot.py');
+  await fs.writeFile(entryPy, '# shot entry\n', 'utf8');
+  const backend = createBlenderBackend({ env: { BEIMING_BLENDER: mockBlender }, pythonWorkerPath: mockWorkerPy, timeoutMs: 15_000 });
+
+  // 1) core/verify/index.mjs:280 runConformanceProbe 的 open 载荷：{ ...shot, output: plan.output, resolvedPacks }
+  const probeShot = {
+    id: 's1', in: 0, out: 1, backend: 'ext.blender', module: entryPy, colorRef: 'srgb',
+    deviceClass: 'gpu', canonicalBackend: 'ext.blender', output: { size: [2, 2], fps: '24/1' }, resolvedPacks: [],
+  };
+  const s1 = await backend.open(probeShot);
+  try {
+    const f = await s1.renderFrame(0, { aov: [] });
+    assert.equal(f.frame, 0); assert.equal(f.width, 2); assert.equal(f.height, 2);
+  } finally { await s1.close(); }
+
+  // 2) core/jobs/local-executor.mjs shotPlanOf()/normalizeShots() 的 open 载荷：planId / lockHash / start / end / input / env；inspect 渲染选项
+  const legacyShot = {
+    planId: 'plan-1', output: { size: [2, 2], fps: '24/1' }, lockHash: `sha256:${'a'.repeat(64)}`, seed: 42,
+    id: 's2', in: 24, out: 48, start: 24, end: 48, backend: 'ext.blender', module: entryPy, colorRef: 'srgb',
+    deviceClass: 'gpu', canonicalBackend: 'ext.blender', input: entryPy, env: {},
+  };
+  const s2 = await backend.open(legacyShot);
+  try {
+    const f = await s2.renderFrame(24, { aov: [], inspect: true });
+    assert.equal(f.frame, 24); assert.equal(f.width, 2);
+  } finally { await s2.close(); }
+
+  // 3) 真实 1 帧 conformance probe 路径：runConformanceProbe → backend.open({...shot, output, resolvedPacks}) → renderFrame(aov objectId/depth)
+  const registry = createRenderBackendRegistry({ builtins: false, backends: [backend] });
+  const probe = await runConformanceProbe({
+    spec: { irVersion: '1.0', id: 'ext-blender-probe', seed: 1, output: { size: [2, 2], fps: '24/1', frames: 1 }, shots: [{ id: 's1', in: 0, out: 1, backend: 'ext.blender', module: entryPy, colorRef: 'srgb' }] },
+    backendRegistry: registry,
+  });
+  assert.equal(probe.frames.length, 1);
+  assert.equal(probe.frames[0].frame, 0);
+  assert.equal(probe.frames[0].shotId, 's1');
+  assert.match(probe.frames[0].frameDigest, /^sha256:[0-9a-f]{64}$/);
+
+  // 4) Fail-Closed 底线：未声明未知键与拼写错误（含近似 resolvedPack）仍抛 UNKNOWN_FIELD 并自引导
+  for (const bad of [{ ...probeShot, bogusField: 1 }, { ...legacyShot, resolvedPack: [] }, { ...probeShot, module: entryPy, resovledPacks: [] }]) {
+    await assert.rejects(() => backend.open(bad), (e) => {
+      assert.ok(e instanceof CoreError, `应为 CoreError，收到 ${e?.name}`);
+      assert.equal(e.code, 'UNKNOWN_FIELD');
+      assert.match(e.message, /未知字段/);
+      assert.match(e.message, /合法字段：/);
+      return true;
+    }, `未知键应被拒收：${JSON.stringify(bad).slice(0, 120)}`);
+  }
 });

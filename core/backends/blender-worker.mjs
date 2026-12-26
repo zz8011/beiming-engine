@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { assertFinitePixelValue } from '../kernel/spi.mjs';
 import { agxEval } from '../media/color/agx.mjs';
 import { createChildReaper } from './worker-reap.mjs';
+import { BridgeFieldError, assertBridgeFields, assertOptionalBridgeFields } from './blender.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PYTHON_WORKER = path.resolve(HERE, '../../beiming/sources/blender/worker.py');
@@ -122,9 +123,10 @@ async function stopBlenderProcess(reason = 'Blender 进程已关闭', { sendQuit
   await reaper.killAndReap(cur.child);
 }
 
-function buildBlenderSpawnArgs(scratch, cpuOnly) {
-  const e = CLI.extraArgs;
-  return [...e, ...(e.includes('-b') || e.includes('--background') ? [] : ['-b']), ...(e.includes('-noaudio') ? [] : ['-noaudio']), ...(e.includes('--factory-startup') ? [] : ['--factory-startup']), '--python', pythonWorker, '--', scratch, ...(cpuOnly ? ['--cpu'] : [])];
+// --disable-autoexec：.blend 里的脚本 / 驱动 / 注册回调一律不跑；extraArgs 已显式带上时不重复加。
+export function buildBlenderSpawnArgs(scratch, cpuOnly, extraArgs = CLI.extraArgs) {
+  const e = extraArgs;
+  return [...e, ...(e.includes('-b') || e.includes('--background') ? [] : ['-b']), ...(e.includes('-noaudio') ? [] : ['-noaudio']), ...(e.includes('--factory-startup') ? [] : ['--factory-startup']), ...(e.includes('--disable-autoexec') ? [] : ['--disable-autoexec']), '--python', pythonWorker, '--', scratch, ...(cpuOnly ? ['--cpu'] : [])];
 }
 
 function spawnBlenderProcess(scratch, cpuOnly) {
@@ -323,12 +325,31 @@ function shutdownAndExit(code = 0, replyId = null) {
   return shutdownPromise;
 }
 
+// 显式字段白名单：未知键不再静默回落到默认值（拼错的 shot.sample 以前会悄悄变成 16 采样）。
+function checkBridgeFields(id, record, surface, opts = {}) {
+  try { assertBridgeFields(record, surface, opts); } catch (err) {
+    if (!(err instanceof BridgeFieldError)) throw err;
+    failResult(id, err.code, `${err.message}；请改成合法字段或删掉未知键（字段声明见 core/backends/blender.mjs）`);
+    return false;
+  }
+  return true;
+}
+
 async function handleOpen(id, params) {
   if (!blenderBin || !isExecutableFile(blenderBin)) { failResult(id, 'ENV_BACKEND_UNAVAILABLE', 'Blender 可执行文件未配置、不存在或不可执行'); return; }
   if (!isReadableFile(pythonWorker)) { failResult(id, 'ENV_BACKEND_UNAVAILABLE', `Blender Python worker 脚本不存在或不可读：${pythonWorker}`); return; }
+  if (!checkBridgeFields(id, params, 'open.envelope', { path: '/open' })) return;
+  if (params?.shot !== undefined && !checkBridgeFields(id, params.shot, 'open.shot', { path: '/open/shot' })) return;
+  const shot = isPlainObject(params?.shot) ? params.shot : {};
+  if (shot.shutter !== undefined) {
+    try { assertOptionalBridgeFields(shot.shutter, 'shutter', { path: '/open/shot/shutter' }); } catch (err) {
+      if (!(err instanceof BridgeFieldError)) throw err;
+      failResult(id, err.code, err.message); return;
+    }
+  }
   await stopBlenderProcess('重建 Blender 会话', { sendQuit: true });
   cleanupDirs();
-  const shot = isPlainObject(params?.shot) ? params.shot : {}, sz = extractSize(shot), pSz = extractSize(params);
+  const sz = extractSize(shot), pSz = extractSize(params);
   const shutter = isPlainObject(shot.shutter) ? shot.shutter : {};
   const rawAngle = shutter.angleDeg ?? shot.angleDeg, rawPos = shutter.position ?? shot.position;
   sessionState = {
@@ -363,6 +384,8 @@ async function handleOpen(id, params) {
 }
 
 async function handleRender(id, params) {
+  if (!checkBridgeFields(id, params, 'render.envelope', { path: '/render' })) return;
+  if (params?.opts !== undefined && !checkBridgeFields(id, params.opts, 'render.opts', { path: '/render/opts' })) return;
   if (!blenderState || !workspaceDir) { failResult(id, 'ENV_BACKEND_UNAVAILABLE', 'Blender 会话尚未打开'); return; }
   const opts = isPlainObject(params?.opts) ? params.opts : {};
   const renderEntry = extractEntry(params) ?? extractEntry(opts);
@@ -454,6 +477,7 @@ async function handle(req) {
     if (op === 'open') { await handleOpen(id, params); return; }
     if (op === 'render') { await handleRender(id, params); return; }
     if (op === 'probe' || op === 'query') {
+      if (!checkBridgeFields(id, params ?? {}, 'query.params', { path: `/${op}` })) return;
       if (!blenderState) { failResult(id, 'ENV_BACKEND_UNAVAILABLE', 'Blender 会话尚未打开'); return; }
       const globalFrame = nonNegInt(params?.frame) ?? 0, localFrame = Math.max(0, globalFrame - sessionState.shotIn);
       const tracks = { ...(Array.isArray(params?.tracks) ? { tracks: params.tracks } : {}), ...(Array.isArray(params?.initialTracks) ? { initialTracks: params.initialTracks } : {}) };
