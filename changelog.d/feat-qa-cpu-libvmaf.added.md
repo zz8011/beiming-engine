@@ -1,0 +1,1 @@
+- 新增纯 MIT 轻量 CPU `libvmaf` 检查模块（`tools/qa/lib/vmaf.mjs` 与 `tools/qa/checks/vmaf.mjs`），并在 `tools/qa/cli.mjs` 接入独立 `vmaf` 子命令：覆盖 `VMAF-NEG`、`CAMBI` 色带断层与 `CIEDE2000` 色偏检测，支持 `n_threads` 多线程与默认 `n_subsample=2` 隔帧加速，缺 `vmaf`/`libvmaf` 环境时显式返回 `skipped` / `passed: null` 严守防假绿。
