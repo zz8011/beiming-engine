@@ -375,12 +375,15 @@ test('adapter options, launcher resolution and handoff alias fail closed; missin
   await rejectsCode(() => adapter({ angeloBin: path.join(bundle, 'no-such-angelo') }).runJob(REQUEST, { probeFirst: false }), 'ENV_BACKEND_UNAVAILABLE');
   await rejectsCode(() => adapter().runJob({ ...REQUEST, kind: 'rigged-mesh' }), 'INVALID_ANGELO_CONTRACT', (err) => err.path === '/request/kind');
   // 安装目录里的解释器与无头入口：按探针的主次版本号找目录，缺一样就报后端不可用，不猜别的版本
-  const tree = { '5.3/python/bin': ['python3.13', 'python3.13-config'], '5.3/scripts/angelo': ['angelo_headless_app.py', 'angelo_cli.py'] };
+  // 内存清单的键按本平台的分隔符拼：适配器交回的是 path.join 的结果，Windows 上是反斜杠
+  const BIN = path.join('5.3', 'python', 'bin');
+  const SCRIPTS = path.join('5.3', 'scripts', 'angelo');
+  const tree = { [BIN]: ['python3.13', 'python3.13-config'], [SCRIPTS]: ['angelo_headless_app.py', 'angelo_cli.py'] };
   assert.deepEqual(await resolveBundleLauncher(bundle, '5.3.1', async (dir) => tree[dir.slice(bundle.length + 1)] ?? null),
     { python: path.join(bundle, '5.3', 'python', 'bin', 'python3.13'), script: path.join(bundle, '5.3', 'scripts', 'angelo', 'angelo_headless_app.py') });
   assert.equal(await resolveBundleLauncher(bundle, '5.3.1', async () => null), null, '安装目录读不到');
-  for (const [pythonBin, scripts] of [[['python3.13-config'], tree['5.3/scripts/angelo']], [['python3.13'], ['angelo_cli.py']]]) {
-    assert.equal(await resolveBundleLauncher(bundle, '5.3.1', async (dir) => ({ '5.3/python/bin': pythonBin, '5.3/scripts/angelo': scripts })[dir.slice(bundle.length + 1)] ?? null), null);
+  for (const [pythonBin, scripts] of [[['python3.13-config'], tree[SCRIPTS]], [['python3.13'], ['angelo_cli.py']]]) {
+    assert.equal(await resolveBundleLauncher(bundle, '5.3.1', async (dir) => ({ [BIN]: pythonBin, [SCRIPTS]: scripts })[dir.slice(bundle.length + 1)] ?? null), null);
   }
   assert.equal(await resolveBundleLauncher(bundle, 'five', async () => []), null);
   const run = { request: REQUEST, response: { result: { meta: META } }, asset: { file: 'f', sha256: SHA, bytes: 1, glb: {} } };
