@@ -377,7 +377,7 @@ export const ROUTABLE = {
   // 目录级设 golden: true、smoke: true 作为未传 tiaGraph 或回落目录级时的 Fail-Closed 保守上界；
   // 传入 tiaGraph 且命中文件级 TIA 收窄时，由 ci-filter.mjs 按 pixelClosure / smokeClosure 精确判定单个文件是否触发 golden / smoke。
   'core/backends/webgpu/tsl/': { domains: ['beiming', 'c-style', 'ci', 'cli', 'core', 'env', 'film', 'golden', 'native', 'offscreen', 'production', 'qa', 'render', 'style', 'tools'], golden: true, smoke: true, fileTia: true },
-  'core/backends/': { domains: ['beiming', 'c-style', 'ci', 'cli', 'core', 'env', 'film', 'golden', 'invariants', 'native', 'offscreen', 'production', 'qa', 'render', 'style', 'tools'], golden: true, smoke: true, fileTia: true },
+  'core/backends/': { domains: ['beiming', 'c-style', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'golden', 'invariants', 'native', 'offscreen', 'production', 'qa', 'render', 'style', 'tools'], golden: true, smoke: true, fileTia: true },
   'core/comp/': { domains: ['beiming', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'invariants', 'offscreen', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
   // 决定 D23（docs/DECISIONS.md#D23）放行旧目录（engine/、tools/、routes/）静态引用 core/foundation/；
   // 目录级设 golden: true、smoke: true 作为未传 tiaGraph 或回落目录级时的 Fail-Closed 保守上界；
@@ -402,14 +402,14 @@ export const ROUTABLE = {
   'beiming/bench/': { domains: ['beiming', 'beiming-bench', 'ci', 'cli', 'offscreen', 'tools'], halves: ['b', 'c'], golden: false, smoke: false },
   // （render：tests/render/for3d-glb.test.mjs 引用 asset.for3d 卡）
   'beiming/cards/': { domains: [...BEIMING_CORE_DOMAINS, 'render'].sort(), golden: false, smoke: false },
-  // （engine：tests/engine/toon-core-parity.test.mjs 拿核心底盘的 toon.mjs 与 engine/shade/toon.js 对）
-  'beiming/sources/': { domains: [...BEIMING_CORE_DOMAINS, 'engine'].sort(), golden: false, smoke: false },
+  // （engine：tests/engine/toon-core-parity.test.mjs 拿核心底盘的 toon.mjs 与 engine/shade/toon.js 对；core / evals：offline-docs/rules.mjs 的落点字面量经 mcp.mjs 传递命中）
+  'beiming/sources/': { domains: [...BEIMING_CORE_DOMAINS, 'core', 'evals', 'engine'].sort(), golden: false, smoke: false },
   'beiming/verify/': { domains: BEIMING_CORE_DOMAINS, golden: false, smoke: false },
   'beiming/observe/': { domains: BEIMING_CORE_DOMAINS, golden: false, smoke: false },
   'tools/offscreen/': { domains: ['ci', 'offscreen'], golden: false, smoke: false },
   'tools/policy/': { domains: ['engine', 'tools'], golden: false, smoke: false },
   'tools/release/': { domains: ['ci', 'tools'], golden: false, smoke: false },
-  'routes/a-webgl/': { domains: [...ROUTE_COMMON_DOMAINS, 'golden', 'native'].sort(), halves: ['b', 'c'], golden: true, smoke: true },
+  'routes/a-webgl/': { domains: [...ROUTE_COMMON_DOMAINS, 'core', 'evals', 'golden', 'native'].sort(), halves: ['b', 'c'], golden: true, smoke: true },
   'routes/b-native/': { domains: [...ROUTE_COMMON_DOMAINS, 'native'].sort(), halves: ['b', 'c'], golden: false, smoke: true },
   'routes/d-pathtrace/': { domains: [...ROUTE_COMMON_DOMAINS, 'golden', 'pathtrace'].sort(), halves: ['b', 'c'], golden: false, smoke: true },
   '.claude/skills/': { domains: ['agent-layer'], fileRe: /\.md$/i, golden: false, smoke: true },
