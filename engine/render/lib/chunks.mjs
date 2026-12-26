@@ -26,6 +26,26 @@ import { meterPatchChecks } from './patch-check.mjs';
 export const shouldSpoolChunkInput = (platform = process.platform) => platform === 'win32';
 export const CHUNK_CLOSE_GRACE_MS = 5000;
 
+/**
+ * 估算 Windows 临时文件缓冲（spoolInput）模式下的峰值并发临时盘占用（字节）。
+ * 每路 worker 最多同时有 2 个分块的缓冲文件在盘上：当前正在逐帧写入的块 + 上一块仍在后台 FFmpeg 编码收尾的 tail 块；
+ * 并发块总数不超过总分块数 chunks.length。按最大分块帧数取前 concurrentChunks 块求和（保守上界，避免 ENOSPC）。
+ */
+export function estimateSpoolPeakBytes({ chunks, lanes, intermediate, w, h, bytesPerSpoolFrame = null, spoolInput = shouldSpoolChunkInput() } = {}) {
+  if (!spoolInput || !Array.isArray(chunks) || chunks.length === 0) return 0;
+  const activeLanes = Math.max(1, Math.min(Number(lanes) || 1, chunks.length));
+  const concurrentChunks = Math.min(chunks.length, activeLanes * 2);
+  const peakFrames = chunks
+    .map(([a, b]) => Math.max(0, b - a))
+    .sort((x, y) => y - x)
+    .slice(0, concurrentChunks)
+    .reduce((sum, n) => sum + n, 0);
+  const frameBytes = intermediate === 'yuv420'
+    ? (w * h * 3) / 2
+    : (Number.isFinite(bytesPerSpoolFrame) && bytesPerSpoolFrame > 0 ? bytesPerSpoolFrame : 0);
+  return Math.ceil(peakFrames * frameBytes);
+}
+
 function raceTimeout(promise, ms, fallback = undefined) {
   let timer;
   const timeout = new Promise(r => { timer = setTimeout(() => r(fallback), ms); });
@@ -187,6 +207,7 @@ export async function renderRange(o) {
     dir, w, h, fps, chunks, intermediate, outputs, workDir, reuse = false, key = null,
     openOptions, signal: outer, live, onProgress, settle = 'none', frameTimeoutMs, gpuMeter,
     samples = 1, shutter = 0.5, spoolInput = shouldSpoolChunkInput(), closeGraceMs = CHUNK_CLOSE_GRACE_MS,
+    serializeOpen = shouldSpoolChunkInput(), openFilmFn = openFilm,
   } = o;
   const ac = new AbortController();
   // 任一路单帧超时、渲染失败或外面中止，都先走这里：同步冻结显卡秒计量（各路正在渲的帧算到此刻，之后读回的帧不再数），再去清理
@@ -429,11 +450,28 @@ export async function renderRange(o) {
     }
   }
 
+  // Windows 上额外 worker 逐个冷启浏览器（第 0 路复用探测页立即开渲，不阻塞渲染），
+  // 避免 3+ 个 Chromium 同时向 127.0.0.1 发起 ES 模块/字体/底板连接风暴与 SwiftShader 初始化峰值争用。
+  let openGate = Promise.resolve();
+  const openSerial = fn => {
+    if (!serializeOpen) return fn();
+    let release;
+    const prev = openGate;
+    openGate = new Promise(r => { release = r; });
+    return prev.then(() => {
+      if (signal.aborted) throw signal.reason;
+      return fn();
+    }).catch(e => {
+      abort(e);   // 必须在 release() 唤醒下一路之前先置 signal.aborted，防止排队 worker 多起无用浏览器
+      throw e;
+    }).finally(() => release());
+  };
+
   async function worker(k) {
     let film = k === 0 && o.firstFilm ? o.firstFilm : null;
     const history = [];
     let cursor = 0, sequentialFilm = null, seekFilm = null;
-    const openProbe = () => openFilm(dir, { ...openOptions, handleSignals: false, signal });
+    const openProbe = () => openSerial(() => openFilmFn(dir, { ...openOptions, handleSignals: false, signal }));
     const replayOptions = { timeoutMs: frameTimeoutMs, settle, signal };
     async function replayFrame(probe, f, take, direct) {
       if (signal.aborted) throw signal.reason;
@@ -470,7 +508,8 @@ export async function renderRange(o) {
     try {
       if (signal.aborted) throw signal.reason;
       if (claimPeek() === null && !film) return;   // 没活：不必开浏览器
-      film ??= await openFilm(dir, { ...openOptions, handleSignals: false, signal });
+      film ??= await openSerial(() => (claimPeek() === null ? null : openFilmFn(dir, { ...openOptions, handleSignals: false, signal })));
+      if (!film) return;   // 排队等待期间剩余分块已被其他路领完，不再浪费启动浏览器
       // 计量边界：这一路页面上补丁守卫读记录的耗时从显卡秒里扣掉（守卫照常判补丁失败）
       if (gpuMeter) meterPatchChecks(film.page, { pause: () => gpuMeter.pause(k), resume: () => gpuMeter.resume(k) });
       for (const p of film.requests.keys()) hashOf(p);   // 页面刚就绪时的内容：渲染中途有人改文件，旁注也不会记成改后的

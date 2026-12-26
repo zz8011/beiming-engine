@@ -55,13 +55,37 @@ export const defaultAngle = () => {
   try { return resolveAngle().angle; } catch { return String(process.env.BEIMING_ANGLE).trim().toLowerCase(); }
 };
 export const chromeExecutable = () => process.env.BEIMING_CHROME || undefined;
-export function chromeArgs(angle = defaultAngle()) {
-  const inContainer = process.platform === 'linux' && (process.getuid?.() === 0 || fs.existsSync('/.dockerenv') || fs.existsSync('/run/.containerenv'));
+// Windows 11 / Server 2025 上 Chromium 默认开启 TcpPortRandomizationWin（SO_RANDOMIZE_PORT），
+// 在多 worker 环回（127.0.0.1）并发加载大量 ES 模块时会触发 tcpip.sys 误报 WSAENOBUFS（net::ERR_NO_BUFFER_SPACE，
+// Chromium #572515601 / Playwright #43545）。Chromium 只认命令行最后一个 --disable-features，
+// 而 playwright-core@1.63.0（chromiumSwitches.ts）不会合并用户传入的 --disable-features，
+// 故这里必须保留 Playwright 默认禁用的 15 项并追加 TcpPortRandomizationWin，避免覆盖拦截/绘制等核心特性。
+export const WIN_DISABLED_FEATURES = Object.freeze([
+  'AvoidUnnecessaryBeforeUnloadCheckSync',
+  'DestroyProfileOnBrowserClose',
+  'DialMediaRouteProvider',
+  'GlobalMediaControls',
+  'HttpsUpgrades',
+  'LensOverlay',
+  'MediaRouter',
+  'PaintHolding',
+  'ThirdPartyStoragePartitioning',
+  'BlockOriginHeaderModificationOnRedirect',
+  'Translate',
+  'AutoDeElevate',
+  'OptimizationHints',
+  'msForceBrowserSignIn',
+  'msEdgeUpdateLaunchServicesPreferredVersion',
+  'TcpPortRandomizationWin',
+]);
+export function chromeArgs(angle = defaultAngle(), { platform = process.platform } = {}) {
+  const inContainer = platform === 'linux' && (process.getuid?.() === 0 || fs.existsSync('/.dockerenv') || fs.existsSync('/run/.containerenv'));
   return [
     ...(angle === 'default' ? [] : [`--use-angle=${angle}`]),
     '--enable-gpu', '--ignore-gpu-blocklist', '--font-render-hinting=none', '--force-color-profile=srgb',
     // Vulkan 下显卡画的二维画布遇到模糊（shadowBlur、filter: blur）会混进上一次的内容，同一帧渲两遍不一样（5090 实测，docs/capture-experiment.md）；改用处理器画
     ...(angle === 'vulkan' ? ['--disable-accelerated-2d-canvas'] : []),
+    ...(platform === 'win32' ? [`--disable-features=${WIN_DISABLED_FEATURES.join(',')}`] : []),
     ...(inContainer ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
   ];
 }

@@ -21,14 +21,17 @@ import assert from 'node:assert/strict';
 import { getEventListeners } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
-import { renderRange, shouldSpoolChunkInput, waitProcessExit } from '../../engine/render/lib/chunks.mjs';
+import { renderRange, shouldSpoolChunkInput, waitProcessExit, estimateSpoolPeakBytes, planChunks } from '../../engine/render/lib/chunks.mjs';
 import { run as runChild, must as mustChild, probe as probeFile } from '../../engine/render/lib/ffmpeg.mjs';
-import { launchBrowser } from '../../engine/render/lib/gpu.mjs';
+import { launchBrowser, chromeArgs, WIN_DISABLED_FEATURES } from '../../engine/render/lib/gpu.mjs';
+import { createServer } from '../../engine/render/lib/server.mjs';
+import { estimatePlanDiskBytes, assertPlanDiskSpace } from '../../engine/render/video.mjs';
 import { RenderError } from '../../engine/render/lib/errors.mjs';
 
 const mkTmp = prefix => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -406,7 +409,7 @@ test('5. 负测：ffmpeg.mjs must() / probe() / run() 超时、中止与迟到 s
 
   // 5a: must() 超时 → RenderError('timeout.ffmpeg', exitCode=124)
   await assert.rejects(
-    mustChild(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], '卡死编码', { timeoutMs: 120, live }),
+    mustChild(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], '卡死编码', { timeoutMs: 120, live }), // wall-clock: expect-timeout：子进程常驻 60s，超时是唯一结局
     err => err instanceof RenderError && err.code === 'timeout.ffmpeg' && err.exitCode === 124,
   );
   assert.equal(live.size, 0, '超时杀进程后 live 必须清零');
@@ -446,7 +449,7 @@ test('5. 负测：ffmpeg.mjs must() / probe() / run() 超时、中止与迟到 s
     try {
       process.env.FFPROBE = writeExecutable(dir, 'hang-ffprobe.cjs', FAKE_HANG_FFPROBE);
       await assert.rejects(
-        probeFile(path.join(dir, 'dummy.mp4'), { timeoutMs: 120, live }),
+        probeFile(path.join(dir, 'dummy.mp4'), { timeoutMs: 120, live }), // wall-clock: expect-timeout：假 ffprobe 常驻 60s，超时是唯一结局
         err => err instanceof RenderError && err.code === 'timeout.ffprobe' && err.exitCode === 124,
       );
       assert.equal(live.size, 0);
@@ -501,4 +504,248 @@ test('7. 源码契约：chunks.mjs 双输出分支 + Windows spool + video.mjs p
 
   assert.equal(samples, 3);
   process.stderr.write(`[ffmpeg-stdin-eof-hardening] source contract verified samples=${samples}/3\n`);
+});
+
+test('8. Windows ERR_NO_BUFFER_SPACE 根因修复：chromeArgs 禁用 TcpPortRandomizationWin 并保留 Playwright 默认禁用特性；server 保持长连接且断连即销毁文件流', async () => {
+  let samples = 0;
+
+  // 8a: Windows 注入合并后的 --disable-features，非 Windows 保持原样不变
+  const winArgs = chromeArgs('swiftshader', { platform: 'win32' });
+  const disableFlags = winArgs.filter(a => a.startsWith('--disable-features='));
+  assert.equal(disableFlags.length, 1, 'win32 必须且只能有一个 --disable-features 参数（避免后项覆盖前项）');
+  const features = disableFlags[0].slice('--disable-features='.length).split(',');
+  assert.ok(features.includes('TcpPortRandomizationWin'), 'win32 必须禁用 TcpPortRandomizationWin 以防止 WSAENOBUFS/ERR_NO_BUFFER_SPACE');
+  for (const required of ['BlockOriginHeaderModificationOnRedirect', 'PaintHolding', 'HttpsUpgrades', 'AvoidUnnecessaryBeforeUnloadCheckSync', 'DestroyProfileOnBrowserClose']) {
+    assert.ok(features.includes(required), `win32 --disable-features 必须保留 Playwright 默认特性 ${required}`);
+  }
+  assert.deepEqual(features, [...WIN_DISABLED_FEATURES]);
+  // 若本机已装 playwright-core，核对 WIN_DISABLED_FEATURES 不漏掉其 chromiumSwitches 默认 disabledFeatures
+  const pwBundle = path.resolve('node_modules/playwright-core/lib/coreBundle.js');
+  if (fs.existsSync(pwBundle)) {
+    const src = fs.readFileSync(pwBundle, 'utf8');
+    const m = /disabledFeatures\s*=\s*\[([\s\S]*?)\]\.filter\(Boolean\)/.exec(src);
+    if (m) {
+      const pwDefaults = [...m[1].matchAll(/"([A-Za-z0-9_]+)"/g)].map(x => x[1]);
+      for (const feat of pwDefaults) {
+        assert.ok(features.includes(feat), `WIN_DISABLED_FEATURES 必须包含已安装 playwright-core 默认禁用特性 ${feat}`);
+      }
+    }
+  }
+  for (const p of ['linux', 'darwin']) {
+    const args = chromeArgs('swiftshader', { platform: p });
+    assert.deepEqual(args.filter(a => a.startsWith('--disable-features=')), [], `${p} 不应注入 Windows 专用的 --disable-features`);
+  }
+  samples++;
+
+  // 8b: server.mjs 长连接复用窗口配置与提前断连释放文件流
+  const dir = mkTmp('bm-srv-keepalive-');
+  const bigFile = path.join(dir, 'big.bin');
+  fs.writeFileSync(bigFile, Buffer.alloc(1024 * 1024, 0x41));
+  const srv = createServer({ root: dir });
+  try {
+    assert.ok(srv.keepAliveTimeout >= 60_000, '本地静态服务 keepAliveTimeout 应 ≥ 60s 避免环回频繁重建连接');
+    assert.ok(srv.headersTimeout > srv.keepAliveTimeout, 'headersTimeout 必须大于 keepAliveTimeout');
+    const { port } = await srv.listen(0);
+    // 发起请求并在收到首包后立即销毁客户端连接，验证服务端文件流及时释放且目录可立即删除
+    await new Promise((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port, path: '/big.bin', method: 'GET' }, res => {
+        res.once('data', () => {
+          req.destroy();
+          resolve();
+        });
+      });
+      req.on('error', e => { if (e.code === 'ECONNRESET') resolve(); else reject(e); });
+      req.end();
+    });
+    const srvSrc = fs.readFileSync(path.resolve('engine/render/lib/server.mjs'), 'utf8');
+    assert.match(srvSrc, /res\.once\('close',[\s\S]*?s\.destroy\(\)/, 'server.mjs 必须在客户端提前断开时销毁 ReadStream');
+    samples++;
+  } finally {
+    await srv.close();
+    await rmDir(dir);
+  }
+  assert.equal(samples, 2);
+  process.stderr.write(`[ffmpeg-stdin-eof-hardening] win TcpPortRandomizationWin + server keepAlive/fd-cleanup verified samples=${samples}/2\n`);
+});
+
+test('9. 负测：chunks.mjs serializeOpen（Windows 默认）严格串行冷启额外 worker 且中止后零多余启动；非 Windows 保持并行冷启', { skip: !hasFfmpeg ? '缺少 FFmpeg' : false }, async () => {
+  const dirSerial = mkTmp('bm-open-serial-');
+  const dirAbort = mkTmp('bm-open-abort-');
+  const dirParallel = mkTmp('bm-open-parallel-');
+  const pngs = Array.from({ length: 8 }, (_, i) => makeTinyPng(16, 16, i));
+  const yieldTick = () => new Promise(r => setImmediate(r));
+  let samples = 0;
+  try {
+    // 9a: serializeOpen=true 时 3 个额外 worker 绝不并发重叠 openFilm（maxInFlight === 1，零墙钟定时）
+    let inFlight = 0, maxInFlight = 0, opens = 0;
+    let releaseFirst;
+    const firstHold = new Promise(r => { releaseFirst = r; });
+    const live = new Set();
+    const ac = new AbortController();
+    let firstHeld = false;
+    const firstFilm = makeMockFilm(async () => {
+      if (!firstHeld) { firstHeld = true; await firstHold; }
+      return pngs[0];
+    });
+    const openFilmFn = async () => {
+      inFlight++;
+      opens++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      // 主动让出多轮事件循环：若未串行化，其余排队 worker 会在此期间重入导致 inFlight > 1
+      await yieldTick();
+      await yieldTick();
+      assert.equal(inFlight, 1, 'serializeOpen=true 期间不得出现并发重叠 openFilm');
+      inFlight--;
+      if (opens >= 3) releaseFirst();
+      return makeMockFilm(async () => pngs[1]);
+    };
+    const res = await renderRange({
+      dir: '.', query: '', w: 16, h: 16, fps: 24,
+      chunks: [[0, 2], [2, 4], [4, 6], [6, 8]], workers: 4,
+      intermediate: 'png', outputs: [{ kind: 'master', vf: 'format=yuv420p', args: ['-c:v', 'libx264', '-preset', 'ultrafast'] }],
+      workDir: dirSerial, openOptions: {}, firstFilm, signal: ac.signal, live, frameTimeoutMs: 60_000,
+      spoolInput: true, serializeOpen: true, openFilmFn,
+    });
+    assert.equal(res.stats.renderedFrames, 8);
+    assert.equal(maxInFlight, 1, `serializeOpen=true 时 openFilm 最大并发必须为 1（实得 ${maxInFlight}）`);
+    assert.equal(opens, 3, `应按序串行启动全部 3 个额外 worker（实得 ${opens}）`);
+    assert.equal(live.size, 0);
+    assert.equal(getEventListeners(ac.signal, 'abort').length, 0);
+    samples++;
+
+    // 9b: 负测——第 1 个额外 worker 在 openFilm 失败时，排队的后续 worker 不得再启动多余浏览器
+    let abortOpens = 0;
+    let releaseSlowFirst;
+    const slowFirstGate = new Promise(r => { releaseSlowFirst = r; });
+    const ac2 = new AbortController();
+    const boom = new RenderError('failure.asset-failed', 'simulated-open-fail');
+    const slowFirst = makeMockFilm(async () => {
+      await slowFirstGate;
+      return pngs[0];
+    });
+    await assert.rejects(
+      renderRange({
+        dir: '.', query: '', w: 16, h: 16, fps: 24,
+        chunks: [[0, 2], [2, 4], [4, 6], [6, 8]], workers: 4,
+        intermediate: 'png', outputs: [{ kind: 'master', vf: 'format=yuv420p', args: ['-c:v', 'libx264', '-preset', 'ultrafast'] }],
+        workDir: dirAbort, openOptions: {}, firstFilm: slowFirst, signal: ac2.signal, live, frameTimeoutMs: 60_000,
+        spoolInput: true, serializeOpen: true,
+        openFilmFn: async () => {
+          abortOpens++;
+          await yieldTick();
+          releaseSlowFirst();
+          throw boom;
+        },
+      }),
+      err => err === boom,
+    );
+    assert.equal(abortOpens, 1, `第 1 个额外 worker 打开失败后，排队 worker 不得再触发 openFilm（实得 ${abortOpens}）`);
+    assert.equal(live.size, 0);
+    assert.equal(getEventListeners(ac2.signal, 'abort').length, 0);
+    samples++;
+
+    // 9c: serializeOpen=false（非 Windows 默认）保持并发冷启（确定性双进入屏障，证明 maxInFlight >= 2）
+    let parInFlight = 0, parMax = 0;
+    let releaseParFirst, releaseBothEntered;
+    const parFirstGate = new Promise(r => { releaseParFirst = r; });
+    const bothEntered = new Promise(r => { releaseBothEntered = r; });
+    let parFirstHeld = false;
+    const ac3 = new AbortController();
+    const slowFirstPar = makeMockFilm(async () => {
+      if (!parFirstHeld) { parFirstHeld = true; await parFirstGate; }
+      return pngs[0];
+    });
+    await renderRange({
+      dir: '.', query: '', w: 16, h: 16, fps: 24,
+      chunks: [[0, 2], [2, 4], [4, 6], [6, 8]], workers: 4,
+      intermediate: 'png', outputs: [{ kind: 'master', vf: 'format=yuv420p', args: ['-c:v', 'libx264', '-preset', 'ultrafast'] }],
+      workDir: dirParallel, openOptions: {}, firstFilm: slowFirstPar, signal: ac3.signal, live, frameTimeoutMs: 60_000,
+      spoolInput: false, serializeOpen: false,
+      openFilmFn: async () => {
+        parInFlight++;
+        parMax = Math.max(parMax, parInFlight);
+        if (parMax >= 2) {
+          releaseBothEntered();
+          releaseParFirst();
+        }
+        await bothEntered;
+        parInFlight--;
+        return makeMockFilm(async () => pngs[1]);
+      },
+    });
+    assert.ok(parMax >= 2, `serializeOpen=false 应保持多路并行 openFilm（实得最大并发 ${parMax}）`);
+    assert.equal(live.size, 0);
+    assert.equal(getEventListeners(ac3.signal, 'abort').length, 0);
+    samples++;
+
+    assert.equal(samples, 3);
+    process.stderr.write(`[ffmpeg-stdin-eof-hardening] serializeOpen concurrency+abort+parallel verified samples=${samples}/3\n`);
+  } finally {
+    await rmDir(dirSerial);
+    await rmDir(dirAbort);
+    await rmDir(dirParallel);
+  }
+});
+
+test('10. Codex P2 回归与负测：Windows spool 模式 planMode 磁盘估算必须计入并发块（含 tail 收尾重叠）峰值临时盘占用并拦住空间不足', () => {
+  let samples = 0;
+  const w = 1920, h = 1080;
+  const rawYuvFrameBytes = (w * h * 3) / 2; // 3,110,400 bytes
+
+  // 10a: Codex P2 典型场景——80 秒 1080p24（1920 帧 → 8 块 × 240 帧），4 路 worker，yuv420
+  // 每路最多 2 块并存（当前写入 + 上一块后台 tail 编码收尾），8 块上限为 min(8, 4*2)=8 块 × 746,496,000 B = 5,971,968,000 B
+  const chunks80s = planChunks(0, 1920, { chunk: 'auto', fps: 24 });
+  assert.equal(chunks80s.length, 8);
+  const outBytes = 20 * 1024 * 1024; // 可压缩成片仅 20 MB
+  const winEst = estimatePlanDiskBytes({ outBytes, chunks: chunks80s, lanes: 4, intermediate: 'yuv420', w, h, spoolInput: true });
+  const expected8ChunkSpool = 8 * 240 * rawYuvFrameBytes;
+  assert.equal(winEst.spoolPeakBytes, expected8ChunkSpool, '8 块 4 路应计入 8 个并发（含 tail）240 帧块原始 YUV 峰值');
+  assert.equal(winEst.needBytes, outBytes * 2 + expected8ChunkSpool);
+  samples++;
+
+  // 10b: 非 spool（Linux/macOS）保持原语义：spoolPeakBytes === 0 且 needBytes === outBytes * 2
+  const posixEst = estimatePlanDiskBytes({ outBytes, chunks: chunks80s, lanes: 4, intermediate: 'yuv420', w, h, spoolInput: false });
+  assert.equal(posixEst.spoolPeakBytes, 0);
+  assert.equal(posixEst.needBytes, outBytes * 2);
+  samples++;
+
+  // 10c: 分块数少于 lanes*2 时按 chunks.length 封顶；分块数多于 lanes*2 时按 lanes*2 封顶且取最大分块（保守上界）
+  const fewChunks = [[0, 240], [240, 480], [480, 720], [720, 960]];
+  assert.equal(
+    estimateSpoolPeakBytes({ chunks: fewChunks, lanes: 4, intermediate: 'yuv420', w, h, spoolInput: true }),
+    4 * 240 * rawYuvFrameBytes,
+    '4 块 4 路只计入 4 块上限',
+  );
+  const unevenChunks = [[0, 24], [24, 48], [48, 348], [348, 372], [372, 396], [396, 596]]; // 最大两块 300 + 200 帧
+  assert.equal(
+    estimateSpoolPeakBytes({ chunks: unevenChunks, lanes: 1, intermediate: 'yuv420', w, h, spoolInput: true }),
+    (300 + 200) * rawYuvFrameBytes,
+    '单路最多 2 块并存（写入+tail），应取最大两块 300+200 帧做保守上界',
+  );
+  samples++;
+
+  // 10d: png/jpeg 通道按实测单帧缓冲字节数 bytesPerSpoolFrame 计入
+  const pngFrameBytes = 850_000;
+  const pngEst = estimatePlanDiskBytes({
+    outBytes, chunks: fewChunks, lanes: 2, intermediate: 'png', w, h, bytesPerSpoolFrame: pngFrameBytes, spoolInput: true,
+  });
+  assert.equal(pngEst.spoolPeakBytes, 4 * 240 * pngFrameBytes);
+  assert.equal(pngEst.needBytes, outBytes * 2 + 4 * 240 * pngFrameBytes);
+  samples++;
+
+  // 10e: 负测——可用空间 4 GB 足以放下 20 MB 成片（old needBytes*1.5 = 60 MB 误放行），
+  // 但远小于 Windows spool 需求（~6 GB × 1.5 ≈ 9 GB），必须抛 env.disk-insufficient（exitCode=3）
+  const fourGiB = 4 * 1024 ** 3;
+  assert.doesNotThrow(() => assertPlanDiskSpace({ needBytes: posixEst.needBytes, freeBytes: fourGiB, spoolPeakBytes: 0 }));
+  assert.throws(
+    () => assertPlanDiskSpace({ needBytes: winEst.needBytes, freeBytes: fourGiB, spoolPeakBytes: winEst.spoolPeakBytes }),
+    err => err instanceof RenderError && err.code === 'env.disk-insufficient' && err.exitCode === 3 && /临时帧缓冲/.test(err.message),
+    '可用磁盘不足 Windows spool 峰值 1.5 倍时必须 Fail-Closed 抛 env.disk-insufficient',
+  );
+  // 空间达到 1.5 倍余量时正常通过
+  assert.doesNotThrow(() => assertPlanDiskSpace({ needBytes: winEst.needBytes, freeBytes: Math.ceil(winEst.needBytes * 1.5), spoolPeakBytes: winEst.spoolPeakBytes }));
+  samples++;
+
+  assert.equal(samples, 5);
+  process.stderr.write(`[ffmpeg-stdin-eof-hardening] planMode Windows spool disk estimate+gate verified samples=${samples}/5\n`);
 });
