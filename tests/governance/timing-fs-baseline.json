@@ -1,0 +1,1816 @@
+{
+  "schemaVersion": 1,
+  "rule": "core.timing-fs-hygiene",
+  "about": "时序敏感测试与裸 rename/rm 调用只减不增棘轮基线（acorn AST + realpathSync fail-closed）；新文件零豁免，高于基线必红，低于基线（含清零）强制下调或移出以锁死战果。",
+  "files": {
+    ".claude/hooks/lib/log.mjs": {
+      "rawFs": 1
+    },
+    "beiming/api/fullfilm.mjs": {
+      "rawFs": 2
+    },
+    "beiming/bench/index.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/calib/c8.test.mjs": {
+      "rawFs": 4
+    },
+    "beiming/calib/calib-fixes.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/cards/_raster/atmosphere/height-fog/raster.test.mjs": {
+      "timing": 1
+    },
+    "beiming/cards/_raster/data-cards-compat.test.mjs": {
+      "timing": 1
+    },
+    "beiming/cards/_raster/mechanism/three-patch/raster.test.mjs": {
+      "timing": 1
+    },
+    "beiming/cards/assembly/dsl/selftest.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/cards/asset/for3d/cli.mjs": {
+      "rawFs": 1
+    },
+    "beiming/cards/asset/for3d/selftest.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/cards/blender-cards.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/cards/cards.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/cards/m1a-cards.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/cards/mechanism/blender-cycles/selftest.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/cards/mechanism/blender-state-keys/selftest.test.mjs": {
+      "rawFs": 3
+    },
+    "beiming/cards/sweep-artifacts.mjs": {
+      "rawFs": 2
+    },
+    "beiming/cards/sweep.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/cards/t10-t12-cards.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/cards/t11-cards.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/cards/t13-cards.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/cards/t14-cards.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/cards/t15-cards.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/cards/t6-cards.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/cards/t9-cards.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/comp/audio-meter.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/comp/audio.test.mjs": {
+      "rawFs": 3
+    },
+    "beiming/comp/comp.test.mjs": {
+      "rawFs": 4
+    },
+    "beiming/comp/deliver-encode-fixes.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/comp/deliver.mjs": {
+      "rawFs": 1
+    },
+    "beiming/comp/encode.mjs": {
+      "rawFs": 2
+    },
+    "beiming/comp/error-paths.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/comp/lut/lut.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/comp/lut/view-chain.test.mjs": {
+      "rawFs": 4
+    },
+    "beiming/comp/mixed.mjs": {
+      "rawFs": 3
+    },
+    "beiming/comp/sink.mjs": {
+      "rawFs": 3
+    },
+    "beiming/comp/sink.test.mjs": {
+      "timing": 2,
+      "rawFs": 1
+    },
+    "beiming/comp/stitch-mixed-fixes.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/comp/stitch.mjs": {
+      "rawFs": 1
+    },
+    "beiming/comp/tool.mjs": {
+      "rawFs": 2
+    },
+    "beiming/comp/worker.mjs": {
+      "rawFs": 5
+    },
+    "beiming/comp/worker.test.mjs": {
+      "timing": 3,
+      "rawFs": 6
+    },
+    "beiming/comp/x7.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/host/page/host.test.mjs": {
+      "rawFs": 4
+    },
+    "beiming/host/page/signal-shutdown.test.mjs": {
+      "timing": 11,
+      "rawFs": 4
+    },
+    "beiming/infer/adapters.test.mjs": {
+      "timing": 2
+    },
+    "beiming/infer/adapters/code2video-async.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/infer/cache.test.mjs": {
+      "rawFs": 3
+    },
+    "beiming/infer/index.test.mjs": {
+      "rawFs": 5
+    },
+    "beiming/jobs/cache-v3.test.mjs": {
+      "timing": 3,
+      "rawFs": 4
+    },
+    "beiming/jobs/cache.mjs": {
+      "rawFs": 5
+    },
+    "beiming/jobs/cache.test.mjs": {
+      "timing": 17,
+      "rawFs": 83
+    },
+    "beiming/jobs/interfaces.mjs": {
+      "rawFs": 3
+    },
+    "beiming/jobs/interfaces.test.mjs": {
+      "timing": 5,
+      "rawFs": 11
+    },
+    "beiming/jobs/jobs.test.mjs": {
+      "rawFs": 6
+    },
+    "beiming/jobs/ledger-pool-usage.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/jobs/ledger.mjs": {
+      "rawFs": 2
+    },
+    "beiming/jobs/ledger.test.mjs": {
+      "timing": 1,
+      "rawFs": 17
+    },
+    "beiming/jobs/pull-lease.test.mjs": {
+      "timing": 4,
+      "rawFs": 1
+    },
+    "beiming/jobs/queue.mjs": {
+      "rawFs": 1
+    },
+    "beiming/jobs/remote.test.mjs": {
+      "timing": 16,
+      "rawFs": 4
+    },
+    "beiming/jobs/safety.test.mjs": {
+      "timing": 9,
+      "rawFs": 2
+    },
+    "beiming/jobs/sandbox-redteam.mjs": {
+      "rawFs": 2
+    },
+    "beiming/jobs/sandbox.test.mjs": {
+      "timing": 1
+    },
+    "beiming/jobs/settle.test.mjs": {
+      "timing": 3,
+      "rawFs": 6
+    },
+    "beiming/jobs/watchdog.test.mjs": {
+      "timing": 47,
+      "rawFs": 2
+    },
+    "beiming/jobs/workspace.mjs": {
+      "rawFs": 3
+    },
+    "beiming/kernel/cli.mjs": {
+      "rawFs": 2
+    },
+    "beiming/kernel/cli.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/kernel/conformance/conformance.test.mjs": {
+      "rawFs": 6
+    },
+    "beiming/kernel/conformance/fixtures/v4-probe.mjs": {
+      "rawFs": 3
+    },
+    "beiming/kernel/conformance/run.mjs": {
+      "rawFs": 1
+    },
+    "beiming/kernel/conformance/suite.test.mjs": {
+      "rawFs": 7
+    },
+    "beiming/kernel/contracts/lint.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/kernel/contracts/samples.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/kernel/eval/assembly-motion.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/kernel/eval/assembly-schedule.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/kernel/fs-safe.mjs": {
+      "rawFs": 1
+    },
+    "beiming/kernel/fs-safe.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/kernel/guard-boundaries.test.mjs": {
+      "rawFs": 4
+    },
+    "beiming/kernel/guard.test.mjs": {
+      "rawFs": 11
+    },
+    "beiming/observe/compare-align.test.mjs": {
+      "rawFs": 4
+    },
+    "beiming/observe/curves-telemetry.test.mjs": {
+      "timing": 2,
+      "rawFs": 5
+    },
+    "beiming/observe/metrics/color-count-event.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/observe/metrics/energy-rulers.test.mjs": {
+      "timing": 2
+    },
+    "beiming/observe/metrics/luma-ghost.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/observe/metrics/media-io.test.mjs": {
+      "rawFs": 5
+    },
+    "beiming/observe/metrics/metrics.test.mjs": {
+      "rawFs": 8
+    },
+    "beiming/observe/metrics/temporal-cadence.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/observe/metrics/video-energy.test.mjs": {
+      "rawFs": 4
+    },
+    "beiming/observe/music-align.test.mjs": {
+      "rawFs": 8
+    },
+    "beiming/observe/observe-ext.test.mjs": {
+      "rawFs": 13
+    },
+    "beiming/sources/blender/core-parity.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/blender/e5.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/blender/export-graph.test.mjs": {
+      "rawFs": 8
+    },
+    "beiming/sources/blender/export-probes-kit.test.mjs": {
+      "rawFs": 7
+    },
+    "beiming/sources/blender/host-worker-fixes.test.mjs": {
+      "rawFs": 10
+    },
+    "beiming/sources/blender/host.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/blender/kit.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/sources/blender/preflight-backfill.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/blender/rigged-shot.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/sources/blender/runtime.test.mjs": {
+      "rawFs": 3
+    },
+    "beiming/sources/blender/s12.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/blender/s13.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/blender/s14-tier-parity.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/blender/s14.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/sources/blender/s19.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/sources/blender/shutter-states.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/blender/source.test.mjs": {
+      "rawFs": 8
+    },
+    "beiming/sources/blender/world-env.test.mjs": {
+      "rawFs": 4
+    },
+    "beiming/sources/core/chassis/advance.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/core/chassis/build.mjs": {
+      "rawFs": 6
+    },
+    "beiming/sources/core/chassis/chassis.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/sources/core/chassis/dof.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/core/chassis/freeze.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/core/chassis/glossy8.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/sources/core/chassis/harness.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/core/chassis/host.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/core/chassis/imaging.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/core/chassis/level7.mjs": {
+      "rawFs": 7
+    },
+    "beiming/sources/core/chassis/level7.test.mjs": {
+      "rawFs": 3
+    },
+    "beiming/sources/core/chassis/lightpaths.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/core/chassis/manyparts.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/core/chassis/motion.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/core/chassis/oidn-parity.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/core/chassis/oidn-parity.test.mjs": {
+      "rawFs": 6
+    },
+    "beiming/sources/core/chassis/passes.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/core/chassis/physics.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/core/chassis/readback.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/core/chassis/refpack-studio.mjs": {
+      "rawFs": 8
+    },
+    "beiming/sources/core/chassis/refpack-studio.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/sources/core/chassis/regress.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/core/chassis/regress.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/core/chassis/rerender.mjs": {
+      "rawFs": 2
+    },
+    "beiming/sources/core/chassis/scenepack.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/core/chassis/scenepack.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/core/chassis/shutter.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/core/chassis/toon.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/core/fncheck/cycles/build.mjs": {
+      "rawFs": 4
+    },
+    "beiming/sources/core/pack-only.test.mjs": {
+      "timing": 1,
+      "rawFs": 1
+    },
+    "beiming/sources/core/probe.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/core/source.test.mjs": {
+      "timing": 4,
+      "rawFs": 3
+    },
+    "beiming/sources/o11.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/r3d-backend.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/registry.test.mjs": {
+      "timing": 9,
+      "rawFs": 1
+    },
+    "beiming/sources/three/render.test.mjs": {
+      "rawFs": 2
+    },
+    "beiming/sources/three/s18.test.mjs": {
+      "timing": 2,
+      "rawFs": 1
+    },
+    "beiming/sources/three/s3.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/three/s4.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/sources/three/s7.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/verify/anti-cheat.test.mjs": {
+      "rawFs": 14
+    },
+    "beiming/verify/controllability.mjs": {
+      "rawFs": 2
+    },
+    "beiming/verify/controllability.test.mjs": {
+      "timing": 2,
+      "rawFs": 4
+    },
+    "beiming/verify/floorgate.test.mjs": {
+      "rawFs": 7
+    },
+    "beiming/verify/hdrflip.test.mjs": {
+      "rawFs": 1
+    },
+    "beiming/verify/welch.test.mjs": {
+      "rawFs": 1
+    },
+    "core/api/cli-mcp-http.test.mjs": {
+      "timing": 1,
+      "rawFs": 4
+    },
+    "core/api/e-p0-2-mux-delivery.test.mjs": {
+      "timing": 3,
+      "rawFs": 1
+    },
+    "core/api/e-p0-3-non-finite-agx.test.mjs": {
+      "rawFs": 1
+    },
+    "core/api/index/content-provider.test.mjs": {
+      "rawFs": 1
+    },
+    "core/api/index/index.test.mjs": {
+      "timing": 1
+    },
+    "core/api/infer/infer.test.mjs": {
+      "rawFs": 7
+    },
+    "core/api/mcp-v4.test.mjs": {
+      "timing": 2,
+      "rawFs": 2
+    },
+    "core/api/r3-regression.test.mjs": {
+      "timing": 11,
+      "rawFs": 1
+    },
+    "core/api/run-pipeline-lifecycle.test.mjs": {
+      "rawFs": 1
+    },
+    "core/api/run-pipeline.mjs": {
+      "rawFs": 2
+    },
+    "core/api/server-lifecycle.test.mjs": {
+      "timing": 7,
+      "rawFs": 1
+    },
+    "core/api/server.test.mjs": {
+      "timing": 1,
+      "rawFs": 17
+    },
+    "core/api/stream-sink.mjs": {
+      "rawFs": 1
+    },
+    "core/api/verbs.test.mjs": {
+      "rawFs": 1
+    },
+    "core/api/workbench/bootstrap.test.mjs": {
+      "timing": 5,
+      "rawFs": 1
+    },
+    "core/api/workbench/review-integration.test.mjs": {
+      "timing": 4
+    },
+    "core/api/workbench/review-ui.test.mjs": {
+      "timing": 2
+    },
+    "core/api/workbench/surface-strip.test.mjs": {
+      "timing": 3
+    },
+    "core/api/workbench/surfaces-r2.test.mjs": {
+      "timing": 2
+    },
+    "core/api/workbench/workbench.test.mjs": {
+      "timing": 42
+    },
+    "core/backends/angelo/adapter.mjs": {
+      "rawFs": 2
+    },
+    "core/backends/angelo/angelo.test.mjs": {
+      "rawFs": 5
+    },
+    "core/backends/angelo/gpl-isolation.test.mjs": {
+      "rawFs": 1
+    },
+    "core/backends/blender-pathtrace-bridge.test.mjs": {
+      "timing": 1,
+      "rawFs": 4
+    },
+    "core/backends/blender-worker.mjs": {
+      "rawFs": 1
+    },
+    "core/backends/blender/bake.mjs": {
+      "rawFs": 2
+    },
+    "core/backends/blender/find-blender.test.mjs": {
+      "rawFs": 1
+    },
+    "core/backends/core-pt-worker.mjs": {
+      "rawFs": 1
+    },
+    "core/backends/ipc-jsonl.test.mjs": {
+      "timing": 2,
+      "rawFs": 9
+    },
+    "core/backends/page/chunks.test.mjs": {
+      "timing": 2
+    },
+    "core/backends/pathtrace-worker.mjs": {
+      "rawFs": 1
+    },
+    "core/backends/r3d-d21.test.mjs": {
+      "timing": 1,
+      "rawFs": 4
+    },
+    "core/backends/r3d-worker.mjs": {
+      "rawFs": 1
+    },
+    "core/backends/webgpu/batch-bridge-receipt.test.mjs": {
+      "rawFs": 3
+    },
+    "core/backends/webgpu/host.test.mjs": {
+      "timing": 3
+    },
+    "core/backends/worker-reap.test.mjs": {
+      "timing": 1
+    },
+    "core/comp/atomic-file.mjs": {
+      "rawFs": 2
+    },
+    "core/comp/atomic-file.test.mjs": {
+      "rawFs": 1
+    },
+    "core/comp/bench.mjs": {
+      "rawFs": 1
+    },
+    "core/comp/comp.test.mjs": {
+      "rawFs": 5
+    },
+    "core/comp/exr-worker.test.mjs": {
+      "timing": 2,
+      "rawFs": 1
+    },
+    "core/comp/index.test.mjs": {
+      "timing": 1
+    },
+    "core/comp/simd-pool.test.mjs": {
+      "timing": 6
+    },
+    "core/foundation/aigc.mjs": {
+      "rawFs": 2
+    },
+    "core/foundation/aigc.test.mjs": {
+      "rawFs": 2
+    },
+    "core/foundation/atomic-fs.test.mjs": {
+      "rawFs": 1
+    },
+    "core/foundation/cli.mjs": {
+      "rawFs": 2
+    },
+    "core/foundation/config.test.mjs": {
+      "rawFs": 1
+    },
+    "core/foundation/logger.test.mjs": {
+      "timing": 2
+    },
+    "core/foundation/proc.test.mjs": {
+      "timing": 17,
+      "rawFs": 3
+    },
+    "core/foundation/repro.mjs": {
+      "rawFs": 3
+    },
+    "core/foundation/repro.test.mjs": {
+      "rawFs": 2
+    },
+    "core/foundation/sqlite-runtime.test.mjs": {
+      "timing": 12,
+      "rawFs": 2
+    },
+    "core/jobs/jobs-migration.test.mjs": {
+      "rawFs": 1
+    },
+    "core/jobs/local-executor.test.mjs": {
+      "timing": 5,
+      "rawFs": 1
+    },
+    "core/jobs/sandbox.mjs": {
+      "rawFs": 1
+    },
+    "core/jobs/sqlite-store.test.mjs": {
+      "timing": 3,
+      "rawFs": 1
+    },
+    "core/kernel/director-spec.test.mjs": {
+      "timing": 2
+    },
+    "core/kernel/errors.test.mjs": {
+      "timing": 2
+    },
+    "core/kernel/film-ir.test.mjs": {
+      "timing": 2
+    },
+    "core/media/color/agx.mjs": {
+      "rawFs": 2
+    },
+    "core/media/color/agx.test.mjs": {
+      "rawFs": 3
+    },
+    "core/media/color/bake-agx.mjs": {
+      "rawFs": 2
+    },
+    "core/media/color/view-chain.mjs": {
+      "rawFs": 3
+    },
+    "engine/assets/polyhaven.test.mjs": {
+      "rawFs": 1
+    },
+    "engine/native/bridge/batch.mjs": {
+      "rawFs": 2
+    },
+    "engine/native/bridge/export.mjs": {
+      "rawFs": 3
+    },
+    "engine/native/cond-cli.mjs": {
+      "rawFs": 2
+    },
+    "engine/native/edge.mjs": {
+      "rawFs": 2
+    },
+    "engine/native/install.mjs": {
+      "rawFs": 3
+    },
+    "engine/native/prepare.mjs": {
+      "rawFs": 6
+    },
+    "engine/native/runtime.mjs": {
+      "rawFs": 2
+    },
+    "engine/native/sequence.mjs": {
+      "rawFs": 5
+    },
+    "engine/offscreen/batch.mjs": {
+      "rawFs": 4
+    },
+    "engine/offscreen/c2d-direct.mjs": {
+      "rawFs": 2
+    },
+    "engine/offscreen/daemon.mjs": {
+      "rawFs": 6
+    },
+    "engine/offscreen/encode.mjs": {
+      "rawFs": 1
+    },
+    "engine/offscreen/pool-ipc.mjs": {
+      "rawFs": 2
+    },
+    "engine/overlay/overlay.test.mjs": {
+      "timing": 3
+    },
+    "engine/pathtrace/bundle.mjs": {
+      "rawFs": 2
+    },
+    "engine/production/io.js": {
+      "rawFs": 1
+    },
+    "engine/render/build.mjs": {
+      "rawFs": 3
+    },
+    "engine/render/daemon.mjs": {
+      "rawFs": 4
+    },
+    "engine/render/lib/chunks.mjs": {
+      "rawFs": 9
+    },
+    "engine/render/lib/lock.mjs": {
+      "rawFs": 3
+    },
+    "engine/render/lib/mux.mjs": {
+      "rawFs": 3
+    },
+    "engine/render/lib/record.mjs": {
+      "rawFs": 2
+    },
+    "engine/render/lib/slots.mjs": {
+      "rawFs": 4
+    },
+    "engine/render/lib/usage.mjs": {
+      "rawFs": 2
+    },
+    "engine/render/native.mjs": {
+      "rawFs": 7
+    },
+    "engine/render/shots.mjs": {
+      "rawFs": 3
+    },
+    "engine/render/still.mjs": {
+      "rawFs": 2
+    },
+    "engine/render/video.mjs": {
+      "rawFs": 5
+    },
+    "engine/shade/r187-toon-regression.test.mjs": {
+      "rawFs": 5
+    },
+    "engine/shade/regression-reference.mjs": {
+      "rawFs": 1
+    },
+    "evals/mcp/tool-safety.test.mjs": {
+      "rawFs": 2
+    },
+    "films/wonderx/audio/fetch.mjs": {
+      "rawFs": 4
+    },
+    "lab/regress.test.mjs": {
+      "rawFs": 1
+    },
+    "packages/aesthetic-gates/bvh-gate.mjs": {
+      "rawFs": 4
+    },
+    "packages/aesthetic-gates/bvh-gate.test.mjs": {
+      "rawFs": 9
+    },
+    "packages/aesthetic-gates/gates.test.mjs": {
+      "rawFs": 12
+    },
+    "packages/aesthetic-gates/motion-av-gate.test.mjs": {
+      "rawFs": 10
+    },
+    "packages/aesthetic-gates/style-index-cli.mjs": {
+      "rawFs": 2
+    },
+    "packages/aesthetic-gates/visual-diff-gate.test.mjs": {
+      "rawFs": 1
+    },
+    "packages/audio/audio-lock.test.mjs": {
+      "rawFs": 1
+    },
+    "packages/audio/bench.mjs": {
+      "rawFs": 1
+    },
+    "packages/audio/resolve-sfx.mjs": {
+      "rawFs": 4
+    },
+    "packages/audio/resolve-sfx.test.mjs": {
+      "rawFs": 8
+    },
+    "packages/beiming-3d-gate/inspect-glb.test.mjs": {
+      "rawFs": 1
+    },
+    "packages/beiming-3d-gate/test/mcp-server.test.mjs": {
+      "timing": 5
+    },
+    "packages/beiming-3d-gate/webgpu-gate.mjs": {
+      "rawFs": 1
+    },
+    "packages/beiming-3d-gate/webgpu-mcp.test.mjs": {
+      "rawFs": 2
+    },
+    "packages/beiming-lookdev-loop/drivers-mcp.test.mjs": {
+      "timing": 5,
+      "rawFs": 6
+    },
+    "packages/beiming-lookdev-loop/drivers.mjs": {
+      "rawFs": 2
+    },
+    "packages/beiming-lookdev-loop/lookdev-loop.test.mjs": {
+      "rawFs": 9
+    },
+    "packages/beiming-lookdev-loop/png-codec.mjs": {
+      "rawFs": 1
+    },
+    "packages/beiming-scene-dsl/scene-dsl.test.mjs": {
+      "rawFs": 9
+    },
+    "packages/for3d/tests/npm_smoke.mjs": {
+      "rawFs": 1
+    },
+    "tests/agent-layer/cli-npm-separator.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/agent-layer/cli-self-name.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/agent-layer/config.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/agent-layer/guard-cli.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/agent-layer/guard-decide.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/agent-layer/mcp-entries.test.mjs": {
+      "rawFs": 3
+    },
+    "tests/agent-layer/precommit.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/agent-layer/readonly-commands.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/agent-layer/repo-check-agent.test.mjs": {
+      "rawFs": 9
+    },
+    "tests/agent-layer/stop-gate.test.mjs": {
+      "timing": 5,
+      "rawFs": 1
+    },
+    "tests/assets/manifest.test.mjs": {
+      "rawFs": 3
+    },
+    "tests/audio/audio-tools.test.mjs": {
+      "rawFs": 5
+    },
+    "tests/audio/texts.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/beiming/fullfilm-page-host.test.mjs": {
+      "rawFs": 9
+    },
+    "tests/c-style/rules.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/c-style/runtime.test.mjs": {
+      "timing": 4,
+      "rawFs": 21
+    },
+    "tests/c-style/template.test.mjs": {
+      "rawFs": 3
+    },
+    "tests/c-style/vendor-mount.test.mjs": {
+      "rawFs": 27
+    },
+    "tests/chaos/chaos-01-concurrency-disk.test.mjs": {
+      "timing": 15,
+      "rawFs": 1
+    },
+    "tests/chaos/chaos-02-fuzzer.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/chaos/chaos-03-sigkill-network.test.mjs": {
+      "timing": 10,
+      "rawFs": 1
+    },
+    "tests/ci/blender-skips.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/ci/changelog-gates.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/ci/changelog.mjs": {
+      "rawFs": 1
+    },
+    "tests/ci/check-all.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/ci/checkout-mirror.test.mjs": {
+      "rawFs": 3
+    },
+    "tests/ci/ci-filter.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/ci/ci-plan.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/ci/conformance-filter.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/ci/helpers.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/ci/package-parity.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/ci/pre-push-policy.test.mjs": {
+      "timing": 16,
+      "rawFs": 11
+    },
+    "tests/ci/pre-push-snapshot.test.mjs": {
+      "timing": 7,
+      "rawFs": 4
+    },
+    "tests/ci/run-tests.test.mjs": {
+      "timing": 4,
+      "rawFs": 10
+    },
+    "tests/ci/smoke-render.mjs": {
+      "rawFs": 5
+    },
+    "tests/ci/smoke-render.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/ci/windows-paths.mjs": {
+      "rawFs": 1
+    },
+    "tests/ci/workflows.test.mjs": {
+      "rawFs": 29
+    },
+    "tests/cli/beiming.test.mjs": {
+      "timing": 1,
+      "rawFs": 2
+    },
+    "tests/cli/cli-lib.test.mjs": {
+      "timing": 2,
+      "rawFs": 4
+    },
+    "tests/cli/contract.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/cli/mcp-setup.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/cli/new-film.test.mjs": {
+      "timing": 4,
+      "rawFs": 2
+    },
+    "tests/cli/orca-worktree.test.mjs": {
+      "rawFs": 3
+    },
+    "tests/cli/registry.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/cli/single-base-guard.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/cli/standalone.test.mjs": {
+      "rawFs": 7
+    },
+    "tests/cli/wonderx-audio-fetch.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/comp/card-private.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/comp/helpers.mjs": {
+      "rawFs": 1
+    },
+    "tests/comp/license-sbom-guard.test.mjs": {
+      "rawFs": 37
+    },
+    "tests/dcc/sync.test.mjs": {
+      "rawFs": 5
+    },
+    "tests/engine/film.browser.test.mjs": {
+      "timing": 1,
+      "rawFs": 1
+    },
+    "tests/env/blender-lock.test.mjs": {
+      "rawFs": 19
+    },
+    "tests/env/browser.test.mjs": {
+      "rawFs": 3
+    },
+    "tests/env/cli.test.mjs": {
+      "timing": 2
+    },
+    "tests/env/doctor-installed.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/env/doctor-merged.test.mjs": {
+      "timing": 6,
+      "rawFs": 1
+    },
+    "tests/env/fetch-blender.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/env/npm-lock.test.mjs": {
+      "rawFs": 3
+    },
+    "tests/env/python.test.mjs": {
+      "rawFs": 4
+    },
+    "tests/env/r3d.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/env/remote-compare.test.mjs": {
+      "rawFs": 4
+    },
+    "tests/env/remote.test.mjs": {
+      "timing": 13,
+      "rawFs": 49
+    },
+    "tests/env/storage-rules.test.mjs": {
+      "rawFs": 6
+    },
+    "tests/env/workspace.test.mjs": {
+      "rawFs": 8
+    },
+    "tests/eval/ablation.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/eval/bench-kernels.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/eval/drive.test.mjs": {
+      "timing": 1,
+      "rawFs": 1
+    },
+    "tests/eval/gates.test.mjs": {
+      "timing": 5,
+      "rawFs": 12
+    },
+    "tests/eval/lib.test.mjs": {
+      "timing": 1,
+      "rawFs": 7
+    },
+    "tests/eval/p0.test.mjs": {
+      "timing": 1,
+      "rawFs": 5
+    },
+    "tests/eval/run.test.mjs": {
+      "timing": 4,
+      "rawFs": 1
+    },
+    "tests/film/audio-pipeline.test.mjs": {
+      "rawFs": 5
+    },
+    "tests/film/cli.test.mjs": {
+      "rawFs": 8
+    },
+    "tests/film/e2e.test.mjs": {
+      "timing": 8
+    },
+    "tests/film/finals.test.mjs": {
+      "rawFs": 5
+    },
+    "tests/film/helpers.mjs": {
+      "rawFs": 6
+    },
+    "tests/film/jobs.test.mjs": {
+      "timing": 6,
+      "rawFs": 14
+    },
+    "tests/film/lib.test.mjs": {
+      "timing": 2,
+      "rawFs": 21
+    },
+    "tests/film/native-prepare-key.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/film/paint-commands.test.mjs": {
+      "rawFs": 4
+    },
+    "tests/film/paint-spend.test.mjs": {
+      "rawFs": 3
+    },
+    "tests/film/pathtrace-pipeline.test.mjs": {
+      "rawFs": 4
+    },
+    "tests/film/pipeline-audio-parallel.test.mjs": {
+      "timing": 3,
+      "rawFs": 10
+    },
+    "tests/film/qa-contract.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/film/rules.test.mjs": {
+      "rawFs": 4
+    },
+    "tests/film/schema.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/film/usage.test.mjs": {
+      "timing": 2,
+      "rawFs": 16
+    },
+    "tests/for3d/smoke.mjs": {
+      "rawFs": 1
+    },
+    "tests/golden/cli.test.mjs": {
+      "rawFs": 13
+    },
+    "tests/golden/regression-reference.test.mjs": {
+      "rawFs": 4
+    },
+    "tests/golden/repo-check-baseline.test.mjs": {
+      "rawFs": 11
+    },
+    "tests/golden/units.test.mjs": {
+      "rawFs": 13
+    },
+    "tests/governance/architecture-pages.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/governance/check-file-cycles.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/governance/decisions-rule.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/governance/loader.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/governance/repo-check.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/helpers/adversarial-fixtures.mjs": {
+      "rawFs": 1
+    },
+    "tests/invariants/inv-05-lease-fencing.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/invariants/inv-05-legacy-adapter-fs.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/invariants/phase4-film-verified.mjs": {
+      "rawFs": 1
+    },
+    "tests/invariants/phase4-film-verified.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/native/batch.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/native/bridge.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/native/cli.test.mjs": {
+      "timing": 4,
+      "rawFs": 3
+    },
+    "tests/native/cond-cli.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/native/cond-e2e.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/native/contract.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/native/delivery.test.mjs": {
+      "rawFs": 3
+    },
+    "tests/native/edge.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/native/film.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/native/gates.test.mjs": {
+      "timing": 1,
+      "rawFs": 4
+    },
+    "tests/native/install.test.mjs": {
+      "timing": 4,
+      "rawFs": 27
+    },
+    "tests/native/ktx2-bridge.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/native/preflight.test.mjs": {
+      "timing": 2,
+      "rawFs": 5
+    },
+    "tests/native/quantize-bake-usdz.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/native/repo-rules.test.mjs": {
+      "rawFs": 3
+    },
+    "tests/native/rt.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/native/runtime-install.test.mjs": {
+      "timing": 18,
+      "rawFs": 57
+    },
+    "tests/native/runtime.test.mjs": {
+      "rawFs": 15
+    },
+    "tests/native/sequence.test.mjs": {
+      "timing": 1,
+      "rawFs": 5
+    },
+    "tests/native/usage.test.mjs": {
+      "timing": 3,
+      "rawFs": 2
+    },
+    "tests/native/validate.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/offscreen/amf-encode.test.mjs": {
+      "rawFs": 3
+    },
+    "tests/offscreen/args.test.mjs": {
+      "rawFs": 4
+    },
+    "tests/offscreen/batch.test.mjs": {
+      "rawFs": 4
+    },
+    "tests/offscreen/bench.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/offscreen/c2d-direct.test.mjs": {
+      "rawFs": 3
+    },
+    "tests/offscreen/canvas.test.mjs": {
+      "timing": 1,
+      "rawFs": 3
+    },
+    "tests/offscreen/cli.test.mjs": {
+      "rawFs": 16
+    },
+    "tests/offscreen/cross-os-shard-and-nvenc-vui.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/offscreen/daemon.test.mjs": {
+      "timing": 5,
+      "rawFs": 21
+    },
+    "tests/offscreen/encode.test.mjs": {
+      "timing": 2,
+      "rawFs": 13
+    },
+    "tests/offscreen/farm-pull-lease.test.mjs": {
+      "timing": 13,
+      "rawFs": 22
+    },
+    "tests/offscreen/farm.test.mjs": {
+      "timing": 1,
+      "rawFs": 10
+    },
+    "tests/offscreen/frames-state-key.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/offscreen/host.test.mjs": {
+      "timing": 1,
+      "rawFs": 1
+    },
+    "tests/offscreen/io.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/offscreen/layers.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/offscreen/lookdev-cache.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/offscreen/overlay-qa.test.mjs": {
+      "rawFs": 3
+    },
+    "tests/offscreen/paper.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/offscreen/profile-chain.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/offscreen/shader-cache.test.mjs": {
+      "rawFs": 3
+    },
+    "tests/offscreen/tools-integration.test.mjs": {
+      "rawFs": 5
+    },
+    "tests/offscreen/tsl-skill.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/offscreen/usage.test.mjs": {
+      "timing": 7,
+      "rawFs": 8
+    },
+    "tests/offscreen/w3-s3-pool-ipc.test.mjs": {
+      "timing": 3,
+      "rawFs": 8
+    },
+    "tests/offscreen/webgpu-scaffold.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/offscreen/work-root-and-exports.test.mjs": {
+      "rawFs": 9
+    },
+    "tests/offscreen/wp23-statekey-films.test.mjs": {
+      "rawFs": 3
+    },
+    "tests/offscreen/yuv.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/paint/cli.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/paint/page.browser.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/paint/pipeline.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/paint/provenance.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/paint/retry-state-machine.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/paint/session-resume.test.mjs": {
+      "rawFs": 10
+    },
+    "tests/pathtrace/layers-bridge.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/pathtrace/runtime.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/production/cli.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/production/gates.test.mjs": {
+      "rawFs": 3
+    },
+    "tests/production/helpers.mjs": {
+      "rawFs": 1
+    },
+    "tests/production/io-short-write.test.mjs": {
+      "rawFs": 3
+    },
+    "tests/production/mirror.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/production/project.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/production/render-core.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/production/render-pipeline.test.mjs": {
+      "timing": 4,
+      "rawFs": 8
+    },
+    "tests/production/repo-check-spec.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/production/retime-e2e.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/production/standalone.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/qa/helpers.mjs": {
+      "rawFs": 1
+    },
+    "tests/qa/v11-contrast.test.mjs": {
+      "timing": 4
+    },
+    "tests/qa/v11-resume-integrity.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/qa/v11-zero-rerender.test.mjs": {
+      "rawFs": 3
+    },
+    "tests/render/daemon-still.test.mjs": {
+      "timing": 7,
+      "rawFs": 2
+    },
+    "tests/render/events-build.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/render/failure.test.mjs": {
+      "timing": 3,
+      "rawFs": 10
+    },
+    "tests/render/for3d-glb.test.mjs": {
+      "timing": 1,
+      "rawFs": 1
+    },
+    "tests/render/helpers.mjs": {
+      "rawFs": 1
+    },
+    "tests/render/listener-leaks.test.mjs": {
+      "timing": 4,
+      "rawFs": 2
+    },
+    "tests/render/mux-true-peak.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/render/pipeline.test.mjs": {
+      "timing": 2,
+      "rawFs": 12
+    },
+    "tests/render/profiles.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/render/rules.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/render/server-fallback.test.mjs": {
+      "rawFs": 3
+    },
+    "tests/render/shots.test.mjs": {
+      "timing": 2,
+      "rawFs": 2
+    },
+    "tests/render/sine-hash.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/render/slots-native.test.mjs": {
+      "timing": 5,
+      "rawFs": 8
+    },
+    "tests/render/standalone-offline-canary.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/render/unit.test.mjs": {
+      "timing": 1,
+      "rawFs": 7
+    },
+    "tests/render/usage.test.mjs": {
+      "timing": 7,
+      "rawFs": 6
+    },
+    "tests/render/yuv-fatal-error.test.mjs": {
+      "timing": 18
+    },
+    "tests/routes/a-webgl-lab.test.mjs": {
+      "timing": 2
+    },
+    "tests/routes/route-registry-single-source.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/site/build-showcase.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/site/site-qa.test.mjs": {
+      "timing": 3,
+      "rawFs": 8
+    },
+    "tests/style/fonts.test.mjs": {
+      "rawFs": 36
+    },
+    "tests/style/plates.test.mjs": {
+      "rawFs": 3
+    },
+    "tests/style/route-a.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/style/template-determinism.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/tools/adversarial-fixtures.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/tools/beiming-v4-arch.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/tools/blender-farm.test.mjs": {
+      "timing": 2,
+      "rawFs": 2
+    },
+    "tests/tools/capture-bench.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/tools/check-editor-boundaries.test.mjs": {
+      "rawFs": 4
+    },
+    "tests/tools/check-rust-unwraps.test.mjs": {
+      "rawFs": 4
+    },
+    "tests/tools/content-index.test.mjs": {
+      "rawFs": 8
+    },
+    "tests/tools/dstack-render.test.mjs": {
+      "timing": 1,
+      "rawFs": 1
+    },
+    "tests/tools/eight-verb-render.test.mjs": {
+      "timing": 1,
+      "rawFs": 3
+    },
+    "tests/tools/generate-archive-manifest.test.mjs": {
+      "rawFs": 8
+    },
+    "tests/tools/lookdev-sweep.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/tools/pack-files.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/tools/plates-fetch.test.mjs": {
+      "timing": 1,
+      "rawFs": 1
+    },
+    "tests/tools/plugins.test.mjs": {
+      "rawFs": 4
+    },
+    "tests/tools/policy-distill.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/tools/probe-telemetry.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/tools/smoke-packed-packages.test.mjs": {
+      "rawFs": 2
+    },
+    "tests/tools/sync-agent-versions.test.mjs": {
+      "rawFs": 1
+    },
+    "tests/tools/uv-plan.test.mjs": {
+      "rawFs": 1
+    },
+    "tools/assets/polyhaven.mjs": {
+      "rawFs": 2
+    },
+    "tools/audio/fetch-samples.mjs": {
+      "rawFs": 4
+    },
+    "tools/baseline/determinism.mjs": {
+      "rawFs": 2
+    },
+    "tools/baseline/golden.mjs": {
+      "rawFs": 7
+    },
+    "tools/baseline/lib/capture.mjs": {
+      "rawFs": 4
+    },
+    "tools/baseline/lib/git.mjs": {
+      "rawFs": 2
+    },
+    "tools/baseline/lib/manifest.mjs": {
+      "rawFs": 4
+    },
+    "tools/blender-farm/cli.mjs": {
+      "rawFs": 4
+    },
+    "tools/blender-farm/test/negative-gates.test.mjs": {
+      "rawFs": 1
+    },
+    "tools/blender-farm/test/streaming-pipeline.test.mjs": {
+      "rawFs": 1
+    },
+    "tools/c-runtime.mjs": {
+      "rawFs": 17
+    },
+    "tools/check-all.mjs": {
+      "rawFs": 2
+    },
+    "tools/check-fence.test.mjs": {
+      "rawFs": 6
+    },
+    "tools/ci/clean-microsoft-apt-sources.mjs": {
+      "rawFs": 2
+    },
+    "tools/ci/package-native-release.mjs": {
+      "rawFs": 22
+    },
+    "tools/dcc/sync.mjs": {
+      "rawFs": 1
+    },
+    "tools/dstack-render.mjs": {
+      "rawFs": 1
+    },
+    "tools/env/fetch-blender.mjs": {
+      "rawFs": 2
+    },
+    "tools/env/lib/workspace.mjs": {
+      "rawFs": 2
+    },
+    "tools/env/setup.mjs": {
+      "rawFs": 1
+    },
+    "tools/env/worktree-archive.mjs": {
+      "rawFs": 1
+    },
+    "tools/eval/lib/drive.mjs": {
+      "rawFs": 3
+    },
+    "tools/eval/lib/files.mjs": {
+      "rawFs": 2
+    },
+    "tools/eval/lib/media.mjs": {
+      "rawFs": 1
+    },
+    "tools/eval/lib/p0-probe.mjs": {
+      "rawFs": 1
+    },
+    "tools/eval/lib/synth.mjs": {
+      "rawFs": 1
+    },
+    "tools/eval/score.mjs": {
+      "rawFs": 1
+    },
+    "tools/eval/stress.mjs": {
+      "rawFs": 1
+    },
+    "tools/film/beiming.mjs": {
+      "rawFs": 2
+    },
+    "tools/film/commands/check.mjs": {
+      "rawFs": 4
+    },
+    "tools/film/commands/frames.mjs": {
+      "rawFs": 4
+    },
+    "tools/film/commands/plan.mjs": {
+      "rawFs": 4
+    },
+    "tools/film/commands/qa.mjs": {
+      "rawFs": 2
+    },
+    "tools/film/lib/cache.mjs": {
+      "rawFs": 6
+    },
+    "tools/film/lib/deliver.mjs": {
+      "rawFs": 2
+    },
+    "tools/film/lib/effective.mjs": {
+      "rawFs": 1
+    },
+    "tools/film/lib/jobs.mjs": {
+      "rawFs": 3
+    },
+    "tools/film/lib/legacy.mjs": {
+      "rawFs": 12
+    },
+    "tools/film/lib/media.mjs": {
+      "rawFs": 10
+    },
+    "tools/film/lib/native-steps.mjs": {
+      "rawFs": 4
+    },
+    "tools/film/lib/pathtrace-steps.mjs": {
+      "rawFs": 6
+    },
+    "tools/film/lib/rundir.mjs": {
+      "rawFs": 3
+    },
+    "tools/film/lib/session.mjs": {
+      "rawFs": 1
+    },
+    "tools/film/lib/spend.mjs": {
+      "rawFs": 1
+    },
+    "tools/fonts/fetch.mjs": {
+      "rawFs": 5
+    },
+    "tools/fonts/subset.mjs": {
+      "rawFs": 6
+    },
+    "tools/generate-archive-manifest.mjs": {
+      "rawFs": 2
+    },
+    "tools/lookdev-spectral/test/cli.test.mjs": {
+      "rawFs": 1
+    },
+    "tools/lookdev/sweep.mjs": {
+      "rawFs": 1
+    },
+    "tools/mcp-setup.mjs": {
+      "rawFs": 2
+    },
+    "tools/new-film.mjs": {
+      "rawFs": 2
+    },
+    "tools/nightly/ci-workflow.mjs": {
+      "rawFs": 1
+    },
+    "tools/nightly/ci-workflow.test.mjs": {
+      "rawFs": 1
+    },
+    "tools/nightly/governance.test.mjs": {
+      "rawFs": 1
+    },
+    "tools/nightly/rebuild.mjs": {
+      "rawFs": 4
+    },
+    "tools/nightly/rebuild.test.mjs": {
+      "timing": 2,
+      "rawFs": 1
+    },
+    "tools/offscreen/bench.mjs": {
+      "rawFs": 2
+    },
+    "tools/offscreen/farm.mjs": {
+      "rawFs": 5
+    },
+    "tools/offscreen/pull-lease-farm.mjs": {
+      "rawFs": 9
+    },
+    "tools/plates/fetch.mjs": {
+      "rawFs": 3
+    },
+    "tools/plates/uv-plan.mjs": {
+      "rawFs": 2
+    },
+    "tools/policy/distill.mjs": {
+      "rawFs": 2
+    },
+    "tools/pre-push-check.mjs": {
+      "rawFs": 5
+    },
+    "tools/qa/cli.mjs": {
+      "rawFs": 1
+    },
+    "tools/release/check-core-render-split.test.mjs": {
+      "rawFs": 2
+    },
+    "tools/remote/agent.mjs": {
+      "rawFs": 12
+    },
+    "tools/remote/cli.mjs": {
+      "rawFs": 7
+    },
+    "tools/remote/lib/transport.mjs": {
+      "rawFs": 2
+    },
+    "tools/repo-check/lint-changed.mjs": {
+      "rawFs": 2
+    },
+    "tools/repo-check/lint-changed.test.mjs": {
+      "rawFs": 4
+    },
+    "tools/repo-check/rules/cases/cases.test.mjs": {
+      "rawFs": 1
+    },
+    "tools/site-qa.mjs": {
+      "rawFs": 1
+    },
+    "tools/smoke-packed-packages.mjs": {
+      "rawFs": 2
+    },
+    "tools/standalone/bench.mjs": {
+      "rawFs": 1
+    },
+    "tools/standalone/build.mjs": {
+      "rawFs": 4
+    },
+    "tools/styles-33/render-style-film.mjs": {
+      "rawFs": 1
+    },
+    "tools/styles-33/render-style-film.test.mjs": {
+      "rawFs": 3
+    },
+    "tools/work-plan.test.mjs": {
+      "rawFs": 7
+    }
+  }
+}
