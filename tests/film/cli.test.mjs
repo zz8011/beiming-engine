@@ -21,6 +21,15 @@ after(() => { for (const w of works) w.cleanup(); cleanupTestRoot(); });
 const SUBS = ['new', 'check', 'plan', 'stills', 'animatic', 'build', 'mix', 'assemble', 'render', 'qa', 'review', 'approve', 'status', 'stats', 'job-status', 'job-cancel'];
 const ENVELOPE_KEYS = ['schemaVersion', 'ok', 'exitCode', 'command', 'error', 'outputs', 'runJson', 'warnings', 'data'];
 
+test('--help：路线数和登记的一样多；声音、封装、帧段、预演这几条的说明里每条登记的路线都讲到', () => {
+  const ids = JSON.parse(fs.readFileSync(path.join(ROOT, 'routes/routes.json'), 'utf8')).routes.map(r => r.id.toUpperCase());
+  assert.ok(runCli(['--help']).stdout.includes(`${'零一二三四五六七八九'[ids.length]}条路线`));
+  for (const s of ['mix', 'assemble', 'render', 'animatic']) {
+    const text = runCli([s, '--help']).stdout.split('\n参数：')[0];
+    for (const id of ids) assert.match(text, new RegExp(`\\b${id}\\b`), `film ${s} --help 没讲 ${id} 路线`);
+  }
+});
+
 test('--help：总帮助与每个子命令都打印用法与退出码到 stdout、退出码 0、不建任何目录', t => {
   // 只核对这几次调用自己做了什么：预加载钩子记下出片命令的每一次文件系统写操作与每一次起子进程。
   // 帮助路径上一个子进程都不该起：别的程序（例如 Python）建的目录 fs 钩子看不到，所以起子进程本身就判失败。

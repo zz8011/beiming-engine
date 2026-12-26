@@ -142,7 +142,7 @@ function nativeStep({ kind }) {
       const nd = path.join(ctx.run.dir, 'native');
       // 显卡秒：原生渲染器把用量定稿（或 unmetered）写进 native/run.json，起进程前先登记
       addUsageRecord(ctx, path.join(nd, 'run.json'));
-      // 原生入口自己的网页版与机器 QA 交给编排器的交付步骤（网页版、AIGC 标识、联系表、QA 门三条路线同一套）
+      // 原生入口自己的网页版与机器 QA 交给编排器的交付步骤（网页版、AIGC 标识、联系表、QA 门四条路线同一套）
       const args = [NATIVE, ctx.film.dir, '--run-dir', nd, '--json', '--skip-qa', '--no-web', '--quality', draft ? 'draft' : 'master'];
       if (ctx.opts.timeout) args.push('--timeout', String(ctx.opts.timeout));
       await ctx.exec(process.execPath, args, { label: draft ? '原生预演' : '原生渲染', env: ctx.env, timeoutSec: ctx.opts.timeout || Math.round(300 + ctx.frames * 2), stallSec: ctx.opts.stall || 600, ipcStop: true });

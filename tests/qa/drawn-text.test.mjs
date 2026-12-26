@@ -50,7 +50,7 @@ async function glyphs({ paint, under, says = '品牌短片', font = 'Noto Sans S
   const doc = { schemaVersion: 1, width: W, height: H, frameCount: 48, frames: Array.from({ length: 48 }, (_, frame) => ({ frame, items })) };
   const film = { route: 'd', title, fonts, width: W, height: H, frameCount: 48, fps: { num: 24, den: 1, value: 24 }, qa: {} };
   const r = await runTextsFromJson({ doc, profile, film, contrastDir: dir, lock });
-  return Object.assign(r.checks.find(c => c.id === 'texts.glyphs'), { duration: r.checks.find(c => c.id === 'texts.duration') });
+  return Object.assign(r.checks.find(c => c.id === 'texts.glyphs'), { duration: r.checks.find(c => c.id === 'texts.duration'), contrast: r.checks.find(c => c.id === 'texts.contrast') });
 }
 
 test('画面上画的就是报的那行字：通过，并写明比对的是哪一帧、哪款字体、像到什么程度', { skip }, async () => {
@@ -90,6 +90,9 @@ test('字压在同样亮的东西上，看不出笔画：不通过，提示里�
     assert.equal(c.status, 'fail', JSON.stringify(c.evidence.rows));
     assert.match(c.findings[0].message, why);
     assert.match(c.findings[0].hint, /同样亮的东西/);
+    if (from) continue;
+    assert.equal(c.contrast.status, 'warn');
+    assert.match(c.contrast.findings[0].hint, /^多半是字压在同样亮的东西上：把字挪开/, '场景已经按 ctx.hideTexts 藏了字，不能先叫人去加它');
   }
 });
 
@@ -122,6 +125,7 @@ test('没法自动核对的只记一条注意，请人看哪一帧：字体清�
     assert.equal(c.status, 'warn', JSON.stringify(c.findings));
     assert.match(c.findings[0].message, why);
     assert.match(c.findings[0].message, /第 24 帧/);
+    if (opts.pair === false) assert.match(c.contrast.findings[0].hint, /重新出一次正式版/);
   }
 });
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 北冥仓库 · 出片编排命令（beiming film <子命令>）：一条 Node 命令依据作品描述 film.json 出片，三条路线、三个平台同一套参数。
+// 北冥仓库 · 出片编排命令（beiming film <子命令>）：一条 Node 命令依据作品描述 film.json 出片，四条路线、三个平台同一套参数。
 //   node tools/film/cli.mjs <new|check|plan|stills|animatic|build|mix|assemble|render|qa|review|approve|status|stats> … [--json] [--help]
 //   node tools/film/cli.mjs job-status <作品目录> [任务号] [--events] [--cursor N] [--wait] [--timeout 秒]
 //   node tools/film/cli.mjs job-cancel <作品目录> <任务号>
@@ -50,9 +50,9 @@ const TOP_DESCRIPTION = [
   '  check <作品目录>                         只读检查：作品描述（P05）、页面契约 / 离屏 / 原生或光追预检、档位与镜头表',
   '  plan <作品目录>                          开渲前估算整片耗时与磁盘（A / C / D；只读）',
   '  stills <作品目录>                        风格关键帧 + 联系表                  → review approve look',
-  '  animatic <作品目录>                      低清动态预演 + 联系表 + 播放页        → review approve animatic',
+  '  animatic <作品目录>                      动态预演 + 联系表 + 播放页            → review approve animatic',
   '  build <作品目录> [--final]               整条出片链 → out/<run-id>/           → review approve final（之后才能称「已交付」）',
-  '  mix <作品目录>                           只做声音（A / C 到声画拍点核对；B 原生素材准备）',
+  '  mix <作品目录>                           只做声音（A / C / D 到声画拍点核对；B 原生素材准备）',
   '  assemble <作品目录>                      画面与声音复用缓存，只重做封装及之后',
   '  render <作品目录> --frames a:b|--shot S  只渲指定帧段或镜头（帧级复用）；--final 默认自动；人工审阅加 --delivery-mode review',
   '  qa <作品目录> [--run <run-id>]           对已出的片子补跑机器 QA 门（tools/qa），回写 run.json',
@@ -75,7 +75,7 @@ const TOP_DESCRIPTION = [
 
 export const topCommand = defineCommand({
   name: 'film',
-  summary: '北冥出片编排：依据作品描述 film.json 出片（三条路线、三个平台同一套参数与退出码）',
+  summary: '北冥出片编排：依据作品描述 film.json 出片（四条路线、三个平台同一套参数与退出码）',
   usage: ['beiming film <子命令> [参数]', 'node tools/film/cli.mjs <子命令> [参数]'],
   description: TOP_DESCRIPTION,
   positionals: [

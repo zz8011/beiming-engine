@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 北冥仓库 · 声画拍点核对（npm run audio:cuecheck）：三条路线通用的事件表（events.json / film.json v2 events / 声音表），
+// 北冥仓库 · 声画拍点核对（npm run audio:cuecheck）：四条路线通用的事件表（events.json / film.json v2 events / 声音表），
 // 画面打点离整帧、离节拍网格（八分、三连、十六分……）、离时间线、离音乐起音；关键事件集合必须有同拍的音乐起音；声音表时刻对画面结果帧按
 // 不对称同步容差判；可选实测混音里的起音。实现在 engine/audio/cuecheck.py；这里只做命令约定和选解释器（tools/env/py.mjs）。
 //   node tools/audio/cuecheck.mjs <作品目录> [--grid 4] [--keys hit,boom] [--report <文件>] [--json]

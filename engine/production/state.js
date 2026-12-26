@@ -260,7 +260,7 @@ export function filmStatus(target, { loaded = null, deliveryMode = 'automatic', 
     : null;
   const nextRequired = deliveryMode !== 'review' && !rendered ? (recordPrevious ?? '终渲：beiming film build <作品> --final（默认 automatic；机器 QA 照常执行）')
     : deliveryMode === 'review' && !lookOk ? `⛔2 风格：出风格帧 / 色彩脚本条给用户看，记录认可：${cmd} --gate look --decision approve --file <风格帧> --quote "<原话>" --source-ref "<出处>"`
-    : deliveryMode === 'review' && !animaticOk ? `⛔3 动态预演：按正片时间轴出半分辨率预演给用户看，记录认可：${cmd} --gate animatic --decision approve --file <预演片> --quote "<原话>" --source-ref "<出处>"`
+    : deliveryMode === 'review' && !animaticOk ? `⛔3 动态预演：按正片时间轴出预演给用户看，记录认可：${cmd} --gate animatic --decision approve --file <预演片> --quote "<原话>" --source-ref "<出处>"`
       : !rendered ? (recordPrevious ?? '终渲：beiming film build <作品> --final --delivery-mode review（机器 QA 照常执行）')
         : !qaPassed ? '机器 QA：对这次成片跑 tools/qa，报告写到 <run-id>/qa/report.json'
           : !accepted ? `⛔4 成片：把这次的成片给用户全速带声看完，记录认可：${cmd} --gate final --decision approve --file <成片> --quote "<原话>" --source-ref "<出处>"`

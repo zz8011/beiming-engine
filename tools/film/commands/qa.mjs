@@ -55,14 +55,14 @@ export async function qaCommand(opts, positionals) {
     throw usage(`运行 ${id} 是按 --size ${run.profile.width}x${run.profile.height} 改了画幅的工作版，不是交付件：交付 QA 按档位查画幅必然不过`, `要交付就按档位重出：beiming film build ${film.relDir} --profile <档位>`);
   }
   const master = path.join(dir, 'master.mp4');
-  if (!fs.existsSync(master)) throw new FilmError(EXIT.CONTRACT, 'qa-no-master', `运行 ${id} 没有 master.mp4（outcome = ${run.outcome || '?'}）`, `重新出片：beiming film build ${film.relDir}`);
+  if (!fs.existsSync(master)) throw new FilmError(EXIT.CONTRACT, 'qa-no-master', `运行 ${id} 没有 master.mp4（outcome = ${run.outcome || '?'}）`, `重新出片：beiming film build ${film.relDir}${run.final ? ' --final' : ''}`);
   const warnings = [];
   let profile;
   try { profile = resolveProfile(film, { override: run.profile?.custom ? null : run.profile?.id || null }, warnings); } catch { profile = { id: run.profile?.id, custom: !!run.profile?.custom }; }
   // 作品描述：那次运行用过生效描述就接着用它（与出片时同一口径）；旧运行没记、但规格与 film.json 不同时现在补写一份
   const spec = { width: run.expected?.width ?? profile.width, height: run.expected?.height ?? profile.height, fps: run.expected?.fps ?? profile.fps, frames: run.expected?.frames ?? film.frameCount };
   let filmFile = run.filmEffective?.path ? path.join(ROOT, run.filmEffective.path) : null;
-  if (filmFile && !fs.existsSync(filmFile)) throw new FilmError(EXIT.CONTRACT, 'qa-effective-missing', `运行 ${id} 记的生效作品描述 ${run.filmEffective.path} 不见了`, `重新出片：beiming film build ${film.relDir}`);
+  if (filmFile && !fs.existsSync(filmFile)) throw new FilmError(EXIT.CONTRACT, 'qa-effective-missing', `运行 ${id} 记的生效作品描述 ${run.filmEffective.path} 不见了`, `重新出片：beiming film build ${film.relDir}${run.final ? ' --final' : ''}`);
 
   const lock = acquireLock(outRoot, { command: 'qa', kind: 'qa' }, warnings);
   const tmp = path.join(dir, 'work', `tmp-qa-${process.pid}`);

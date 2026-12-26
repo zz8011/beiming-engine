@@ -1,6 +1,7 @@
 // 北冥仓库 · agent.handbook-claims 规则测试（node --test tests/agent-layer/handbook-claims.test.mjs）
 // 测什么：说明、命令提示和注释里，把默认的正式版说成要先有人批准、把取字体说成每台机器一次、把只出工作版的命令写成
 //         正式版的一步、把正式版的 status 写成 rendered，都报错并说明怎么改；
+//         给一条少了参数、照敲就报错的 film render，四条路线共用的说明里把预演一律说成半分辨率、把路线说成三条，也报错；
 //         写明 --delivery-mode review 才查的、说默认不用批准的、说渲染程序每台机器装一次的不算。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -86,5 +87,37 @@ test('把 film assemble 写成正式版的封装、把正式版的 status 写成
     'docs/b.md': '渲染器写 `run.json` 的 `kind`（final / animatic / preview / still）与 `status: rendered`，由 QA 判定。',
     'docs/c.md': '最近一次运行是终渲（`kind: final`，`status` 为 rendered / passed / accepted，记录合格）。',
     'tools/help.mjs': "export const DOC = { usage: ['beiming film assemble <作品目录> [选项]'] };",
+  }), {});
+});
+
+test('叫人敲 film render 却没给渲哪几帧：报错；给了 --frames / --shot 的、只提命令名的不算', () => {
+  const bad = flagged({
+    'docs/a.md': '- **单独重渲或复检**：`beiming film render films/my-film`、`beiming film qa films/my-film`',
+    'tools/a.mjs': "const next = 'beiming film render <作品目录> --clip';",
+  });
+  assert.deepEqual(Object.keys(bad).sort(), ['docs/a.md', 'tools/a.mjs']);
+  for (const m of Object.values(bad)) assert.match(m, /退出码 2.*--frames.*--shot/);
+  assert.deepEqual(flagged({
+    'docs/a.md': '`beiming film render films/my-film --frames 0:24`（或 `--shot <镜头 id>`）、`beiming film render films/my-film --final`；供 film stills / film render 调用。',
+    'tools/a.mjs': "export const DOC = { usage: ['beiming film render <作品目录> (--frames a:b[,…] | --shot <镜头 id>) [--clip]'] };",
+  }), {});
+});
+
+test('四条路线共用的说明里，把预演一律说成半分辨率、把路线说成三条：报错；分路线说的、只讲一条路线的手册不算', () => {
+  // 每一句都是仓库里真出现过的写法
+  const bad = flagged({
+    'docs/creative-review/README.md': '| ⛔3 动态预演 | `animatic` | 阻断终渲 | 由正片时间轴驱动的整片预演（半分辨率、占位主体、临时声）与联系表 |',
+    'skills/beiming-film/references/workflow.md': '| `animatic` | 半分辨率动态预演（时长、切点同正片），给用户定节奏 |',
+    'engine/production/a.js': "const next = '⛔3 动态预演：按正片时间轴出半分辨率预演给用户看';",
+    'tools/film/a.mjs': "  summary: '北冥出片编排：依据作品描述 film.json 出片（三条路线、三个平台同一套参数与退出码）',",
+    'engine/audio/a.py': '"""北冥引擎 · 声画拍点核对（三条路线通用）"""',
+  });
+  assert.equal(Object.keys(bad).length, 5, JSON.stringify(bad, null, 1));
+  for (const f of ['docs/creative-review/README.md', 'skills/beiming-film/references/workflow.md', 'engine/production/a.js']) assert.match(bad[f], /B 路线.*原画幅/);
+  for (const f of ['tools/film/a.mjs', 'engine/audio/a.py']) assert.match(bad[f], /四条路线/);
+  assert.deepEqual(flagged({
+    'docs/creative-review/README.md': '整片预演（占位主体、临时声；A、C、D 是半分辨率，B 是原画幅）与联系表',
+    'routes/a-webgl/a.md': 'beiming film animatic films/my-film   # 半分辨率动态预演',
+    'docs/SETUP.md': '没有它时其余三条路线不受影响。',
   }), {});
 });

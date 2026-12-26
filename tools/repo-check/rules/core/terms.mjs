@@ -14,13 +14,13 @@ const CHOOSER_HOME = 'routes/README.md';
 
 export default {
   id: 'core.terms',
-  title: '入口口径：三条路线、上游项目名、产品名不带 RTX、选路线的判据只在 routes/README.md',
+  title: '入口口径：四条路线、上游项目名、产品名不带 RTX、选路线的判据只在 routes/README.md',
   run(ctx) {
     const out = [];
     for (const f of entryDocs(ctx)) {
       if (!ctx.inScope(f)) continue;
       for (const g of grepLines(ctx.md.maskCode(ctx.read(f)), TWO_ROUTES)) {
-        out.push({ level: 'error', file: f, line: g.line, message: `「${g.excerpt}」：路线是 A、B、C 三条（D01）`, hint: '改成「三条路线」，或直接写 A / B / C 的名字；选路线的判据链到 routes/README.md', excerpt: g.excerpt });
+        out.push({ level: 'error', file: f, line: g.line, message: `「${g.excerpt}」：路线是 A、B、C、D 四条`, hint: '改成「四条路线」，或直接写 A / B / C / D 的名字；选路线的判据链到 routes/README.md', excerpt: g.excerpt });
       }
     }
     for (const f of ctx.mdFiles()) {

@@ -183,7 +183,7 @@ node engine/render/video.mjs films/x                          # 出到 films/x/o
 | `timeout.ready`、`timeout.frame`、`timeout.page` | 124 | 等 READY、单帧 render、打开页面超时 | 看报错；重场景调大 `--ready-timeout` / `--frame-timeout` |
 | `timeout.slot`、`timeout.gpu-busy` | 124 | 排队等槽位 / 共享 GPU 超时 | 查卡住的渲染 |
 | `failure.render-throw`、`failure.page-error`、`failure.page-crash` | 1 | render 抛错、页面未捕获异常、页面崩溃 | `still.mjs <目录> --frame <帧>` 单独复现 |
-| `failure.shader-error`、`failure.context-lost` | 1 | 着色器编译失败、WebGL 上下文丢失 | 修 GLSL；减路数或尺寸，查共享 GPU |
+| `failure.shader-error`、`failure.context-lost` | 1 | 着色器编译失败、WebGL 上下文丢失 | 修 GLSL；Linux、Windows 上先设 `BEIMING_ANGLE=vulkan`，还丢再减路数或尺寸，查共享 GPU |
 | `failure.asset-missing`、`failure.asset-failed`、`failure.network-blocked` | 1 | 缺本地文件、读文件失败、页面访问外网 | 修路径、准备素材；确需联网加 `--allow-network` |
 | `failure.ffmpeg`、`failure.ffmpeg-exited` | 1 | FFmpeg 出错或中途退出 | 看 FFmpeg 自己的报错（磁盘满、参数不支持） |
 | `failure.film` | 1 | 旧接口 FilmError 的运行失败 | 看报错 |

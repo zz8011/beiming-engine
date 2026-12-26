@@ -1,6 +1,7 @@
 // 北冥仓库 · film stills / film render：逐帧静帧（风格关键帧、指定帧段或镜头），已渲过且输入没变的帧直接复用。
 //   A / C：先探测页面契约，再把要渲的帧分给 N 路 engine/render/still.mjs（每路一个无头 Chrome，t = 帧号 / fps，JPEG q92）
 //   B：    engine/render/native.mjs --at（PNG，按请求顺序命名，这里映射回帧号）
+//   D：    threert-render serve（无损 PNG，单帧缓存在 out/cache/pt-frames/，见 lib/pathtrace-steps.mjs）
 // 帧缓存：<作品>/out/cache/frames/<输入哈希>/f000123.jpg —— 页面源码、画幅、查询串、渲染器任何一项变了就是新的一份。
 // 产物：<运行目录>/stills/（stills）或 frames/（render）+ frames.json（帧号、时刻、镜头、sha256、是否复用）+ contact.jpg + run.json；
 // render --clip 另把连续帧段按帧率拼成 range.mp4（看动作用，不是交付件）。
@@ -75,7 +76,7 @@ export const RENDER_DOC = {
   summary: '只渲指定帧段或镜头（逐帧静帧，帧级复用：同一命令第二次 0 帧重渲）',
   usage: ['beiming film render <作品目录> (--frames a:b[,…] | --shot <镜头 id>) [--clip] [--final] [选项]'],
   description: [
-    'A / C 用 engine/render/still.mjs，B 用 native.mjs --at。帧号从 0 起，a:b 是半开区间（含 a 不含 b），与 film.json 的镜头表同口径。',
+    'A / C 用 engine/render/still.mjs，B 用 native.mjs --at，D 用光追渲染程序（threert-render serve）。帧号从 0 起，a:b 是半开区间（含 a 不含 b），与 film.json 的镜头表同口径。',
     '产物：<作品>/out/<run-id>/frames/ frames.json contact.jpg run.json（--clip 时另有 range.mp4）；更新 out/latest-render。',
     '--final --delivery-mode review：先查 look / animatic 闸门，没有用户认可或用户豁免记录时退出码 4、一帧不渲；不给帧段时等于 build --final（整片终渲）。',
     '（整片按镜头局部重渲属于渲染器 v2，P04·R4 合入后这里改为转调 video.mjs --shots。）',

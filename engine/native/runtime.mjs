@@ -62,17 +62,19 @@ async function renameWithRetry(src, dst, { renameFn = rename, maxRetries = LOCK_
     }
   }
 }
+/** 这一份引擎的登记里有没有适合本机的现成渲染程序：没有时 beiming install r3d 必定装不上，提示里不能叫人去跑它。 */
+const hasPrebuilt = root => {
+  try { return Boolean(JSON.parse(readFileSync(join(root, 'engine/native/runtime-release.json'), 'utf8')).platforms[releasePlatformKey()].binarySha256); } catch { return false; }
+};
 /** 缺原生渲染程序时怎么办。仓库检出里有源码就地构建；从安装包来的没有源码：有适合本机的现成的就装，没有就到仓库检出里构建。 */
 export const buildHint = (root = REPO_ROOT) => {
   if (existsSync(join(root, 'packages/r3d/Cargo.toml'))) return '运行 node engine/native/runtime.mjs build（或 beiming b build-runtime），再按输出设置 R3D_BIN';
-  let entry;
-  try { entry = JSON.parse(readFileSync(join(root, 'engine/native/runtime-release.json'), 'utf8')).platforms[releasePlatformKey()]; } catch { /* 当作没有现成的 */ }
-  return entry?.binarySha256 ? '运行 beiming install r3d 装现成的，装好后会自动找到，不用设 R3D_BIN'
+  return hasPrebuilt(root) ? '运行 beiming install r3d 装现成的，装好后会自动找到，不用设 R3D_BIN'
     : '这一版没有适合本机的现成渲染程序：在北冥仓库的检出里运行 beiming b build-runtime 构建一份，再把环境变量 R3D_BIN 设成它的完整路径';
 };
 export const BUILD_HINT = buildHint();
-const RELEASE_HINT = '运行 node engine/native/install.mjs（或 beiming install r3d）重新安装预编译运行时，或按输出设置 R3D_BIN';
-const PENDING_RELEASE_HINT = '请从已安装的 beiming-engine-server 运行（确保其位于 PATH / npm_config_prefix / node_modules 且包含匹配版本的 ready 发版清单），或显式传入有效的外部 runtime-release.json（releaseManifestPath），或运行 node engine/native/runtime.mjs build 从源码构建';
+/** 装好的渲染程序核对不过时怎么办：有现成的就重装，没有的和没装过一样。 */
+const reinstallHint = root => (hasPrebuilt(root) ? '运行 beiming install r3d 重新装一份；设过 R3D_BIN 的，改成新装那份的完整路径或取消它' : buildHint(root));
 const EXTERNAL_PKG_NAME = 'beiming-engine-server';
 const TRUST_ANCHOR_HASH_KEYS = ['binarySha256', 'bundleSha256', 'sdkSha256', 'themeSha256'];
 const MAX_MANIFEST_FILE_BYTES = 1024 * 1024;
@@ -277,7 +279,7 @@ export function resolveExternalReleaseManifestSync({
   }
   const relPlat = releasePlatformKey(platform, arch);
   const forbidden = forbiddenCacheRoots({ env, installRoot, cacheDirs, platform });
-  let bestErr = { ok: false, reason: 'not-found', message: `检出清单处于 pending-ci，且未找到缓存目录之外匹配的已安装 ${EXTERNAL_PKG_NAME} 发版清单` };
+  let bestErr = { ok: false, reason: 'not-found', message: `这份引擎还没登记渲染程序的校验值，本机也没有装着登记了同一版本的 ${EXTERNAL_PKG_NAME}，没法核对已装的渲染程序` };
   const recordErr = (err) => {
     if ((REASON_PRIORITY[err.reason] ?? 0) > (REASON_PRIORITY[bestErr.reason] ?? 0)) bestErr = err;
   };
@@ -631,6 +633,7 @@ export async function resolveRuntime({
 
   // 发版安装模式（installMode === 'release'）：装包态零 packages/r3d 与零 git 依赖，直接按 runtime-release.json 与本地清单双重 SHA-256 校验
   if (!metaReadErr && meta && typeof meta === 'object' && !Array.isArray(meta) && meta.installMode === 'release') {
+    const RELEASE_HINT = reinstallHint(root);
     const hasExplicitManifest = releaseManifest !== null || (typeof releaseManifestPath === 'string' && Boolean(releaseManifestPath.trim()));
     const forbidden = forbiddenCacheRoots({ env, installRoot: prefix });
     let rel;
@@ -639,7 +642,7 @@ export async function resolveRuntime({
     } else if (typeof releaseManifestPath === 'string' && releaseManifestPath.trim()) {
       const explicitRes = readJsonNoFollowOutsideCacheSync(releaseManifestPath.trim(), forbidden);
       if (!explicitRes.ok) {
-        throw fail(EXIT.ENV, 'bad-runtime', explicitRes.message, PENDING_RELEASE_HINT);
+        throw fail(EXIT.ENV, 'bad-runtime', explicitRes.message, RELEASE_HINT);
       }
       rel = explicitRes.value;
     } else {
@@ -657,13 +660,13 @@ export async function resolveRuntime({
       // 发版只把校验值写进 npm 包和发布附件、不回写仓库：检出清单为 pending-ci 或四项哈希不全时，绝不信任可写缓存里的 .beiming-runtime.json，
       // 仅允许从缓存目录之外匹配的已安装 beiming-engine-server 不可变发版清单锚定哈希，否则 Fail-Closed
       if (relEntry.status !== 'pending-ci' || hasExplicitManifest) {
-        throw fail(EXIT.ENV, 'bad-runtime', `发版清单中平台 ${relPlat} 的 SHA-256 尚未就绪（${manifestValueText(relEntry.status)}）`, relEntry.status === 'pending-ci' ? PENDING_RELEASE_HINT : RELEASE_HINT);
+        throw fail(EXIT.ENV, 'bad-runtime', `发版清单中平台 ${relPlat} 的 SHA-256 尚未就绪（${manifestValueText(relEntry.status)}）`, RELEASE_HINT);
       }
       const ext = resolveExternalReleaseManifestSync({ env, root, lock, installRoot: prefix });
       if (!ext.ok) {
         const code = ext.reason === 'sourceTree-mismatch' ? 'runtime-stale'
           : ext.reason === 'version-mismatch' ? 'runtime-version' : 'bad-runtime';
-        throw fail(EXIT.ENV, code, ext.message, PENDING_RELEASE_HINT);
+        throw fail(EXIT.ENV, code, ext.message, RELEASE_HINT);
       }
       rel = ext.manifest;
       relEntry = rel.platforms[relPlat];
@@ -690,9 +693,12 @@ export async function resolveRuntime({
       throw fail(EXIT.ENV, 'runtime-version', `发版清单锁定版本是 ${rel.version}，已安装运行时是 ${version}`, RELEASE_HINT);
     }
     const binarySha256 = await hashRuntimeFile(real, 'bad-runtime', `运行时可执行文件不是普通文件或无法读取：${real}`);
-    if (typeof meta.binarySha256 !== 'string' || !HEX64.test(meta.binarySha256)
-      || meta.binarySha256 !== binarySha256 || relEntry.binarySha256 !== binarySha256) {
-      throw fail(EXIT.ENV, 'runtime-hash', `可执行文件 sha256 ${binarySha256} 与发版清单或安装清单不符（可执行文件被替换或改动过）`, RELEASE_HINT);
+    if (typeof meta.binarySha256 !== 'string' || !HEX64.test(meta.binarySha256) || meta.binarySha256 !== binarySha256) {
+      throw fail(EXIT.ENV, 'runtime-hash', `可执行文件 sha256 ${binarySha256} 与安装清单不符（可执行文件被替换或改动过）`, RELEASE_HINT);
+    }
+    if (relEntry.binarySha256 !== binarySha256) {
+      const of = m => (typeof m.releaseTag === 'string' && m.releaseTag ? `（${manifestValueText(m.releaseTag)}）` : '');
+      throw fail(EXIT.ENV, 'runtime-hash', `装好的渲染程序${of(meta)}和发版登记${of(rel)}里的不是同一份，不能用：${real}`, RELEASE_HINT);
     }
     const expectedBundleLib = bundleLibName();
     if (meta.bundleLibName !== expectedBundleLib || (relEntry.bundleLibName && relEntry.bundleLibName !== expectedBundleLib)) {

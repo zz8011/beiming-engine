@@ -1,4 +1,4 @@
-// 北冥仓库 · 出片编排 · 三条路线共用的交付步骤：网页版、海报、联系表、播放页、机器 QA。
+// 北冥仓库 · 出片编排 · 四条路线共用的交付步骤：网页版、海报、联系表、播放页、机器 QA。
 //   web      master 之外另编一份网页版（从最高质量的画面源编一次，色彩一次性转 BT.709 tv；声音复制母版 AAC）→ web.mp4
 //            步骤 meta（同步写入 run.json 的 steps[].meta）记下来源画面源与母版指纹：from、fromSha256、master、
 //            masterSha256（label 写隐式 AIGC 标识前的母版容器哈希）、masterVideoStreamSha256（母版视频码流哈希，跨无损写标识不变）

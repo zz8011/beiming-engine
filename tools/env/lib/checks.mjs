@@ -573,7 +573,7 @@ export async function checkR3d(root, spec, { env = process.env, required = true,
         ...base,
         status: required ? 'fail' : 'info',
         found: '未安装（未设 R3D_BIN，默认缓存中也未找到已校验的发版运行时）',
-        fix: installed ? installedFix : `运行 beiming install r3d 拉取预编译运行时，或 ${buildCmd} 从仓内源码构建`,
+        fix: installedFix,
         data: { code: e.code },
       });
     }

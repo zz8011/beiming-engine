@@ -96,8 +96,9 @@ export async function checkCommand(opts, positionals) {
     else {
       try {
         const res = await exec(process.execPath, [path.join(ROOT, 'engine/render/native.mjs'), film.dir, '--check-only'], { cwd: ROOT, quiet: true, timeoutSec: 120, okCodes: [0, 1, 2, 3], label: 'native.mjs --check-only', sweep: false });
-        const line = (res.stdout + res.stderr).trim().split('\n').filter(Boolean).slice(-1)[0] || '';
-        add('native', res.code === 0 ? 'pass' : /media\/ 缺少/.test(res.stderr) ? 'fail' : 'env', res.code === 0 ? `原生预检通过（R3D ${r.version}）` : `原生预检不通过：${line}`, res.code !== 0 && /media\/ 缺少/.test(res.stderr) ? { hint: `先准备素材：node engine/native/prepare.mjs ${film.relDir}（film build 会自动做）` } : {});
+        const lines = (res.stdout + res.stderr).trim().split('\n').filter(Boolean), hint = lines.findLast(l => l.startsWith('提示：'))?.slice(3);
+        const line = lines.findLast(l => !l.startsWith('提示：')) || '';
+        add('native', res.code === 0 ? 'pass' : /media\/ 缺少/.test(res.stderr) ? 'fail' : 'env', res.code === 0 ? `原生预检通过（R3D ${r.version}）` : `原生预检不通过：${line}`, res.code !== 0 && /media\/ 缺少/.test(res.stderr) ? { hint: `先准备素材：node engine/native/prepare.mjs ${film.relDir}（film build 会自动做）` } : res.code !== 0 && hint ? { hint } : {});
       } catch (e) { add('native', 'env', e.message); }
     }
   } else if (film.route === 'd') {
