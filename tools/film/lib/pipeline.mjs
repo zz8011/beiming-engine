@@ -9,6 +9,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { EXIT, FilmError } from './exit.mjs';
 import * as cache from './cache.mjs';
+import { rebuildCommand } from './profiles.mjs';
 
 export function stepIds(steps) { return steps.map(s => s.id); }
 
@@ -95,7 +96,7 @@ async function runSingleStep(stepCtx, s, { forced, needCache, from, signal = nul
     }
   }
   if (needCache && key) {
-    throw new FilmError(EXIT.USAGE, 'from-needs-cache', `--from ${from} 要求前面的「${s.title}」（${s.id}）能复用缓存，但它的输入变了或缓存已清`, `去掉 --from 整条重跑：beiming film build ${stepCtx.film.relDir}${stepCtx.final ? ' --final' : ''}`);
+    throw new FilmError(EXIT.USAGE, 'from-needs-cache', `--from ${from} 要求前面的「${s.title}」（${s.id}）能复用缓存，但它的输入变了或缓存已清`, `去掉 --from 整条重跑：${rebuildCommand(stepCtx.film, stepCtx)}`);
   }
   stepCtx.log(`▶ ${s.title}`);
   rec.status = 'running';

@@ -321,6 +321,8 @@ test('film qa 审不了的终渲（母版或生效描述不见了）：提示重
   assert.deepEqual(hint(), ['contract.qa-effective-missing', `重新出片：beiming film build ${w.rel} --final`]);
   await fsRetryRm(path.join(v1.dir, 'master.mp4'));
   assert.deepEqual(hint(), ['contract.qa-no-master', `重新出片：beiming film build ${w.rel} --final`]);
+  fs.writeFileSync(path.join(v1.dir, 'run.json'), JSON.stringify({ ...v1.run, profile: { id: 'uhd-2160p24' } }));
+  assert.deepEqual(hint(), ['contract.qa-no-master', `重新出片：beiming film build ${w.rel} --final --profile uhd-2160p24`], '换过档位的要带上，不然照敲出来是另一种规格');
 });
 
 test('review --issues-file：问题条目按 issue.schema 校验，不合格不写记录；缺原话、署名是 agent 的打回照旧拒绝', () => {

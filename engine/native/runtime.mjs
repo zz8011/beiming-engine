@@ -280,7 +280,7 @@ export function resolveExternalReleaseManifestSync({
   }
   const relPlat = releasePlatformKey(platform, arch);
   const forbidden = forbiddenCacheRoots({ env, installRoot, cacheDirs, platform });
-  let bestErr = { ok: false, reason: 'not-found', message: `这份引擎还没登记渲染程序的校验值，本机也没有装着登记了同一版本的 ${EXTERNAL_PKG_NAME}，没法核对已装的渲染程序` };
+  let bestErr = { ok: false, reason: 'not-found', message: `这份引擎还没登记渲染程序的校验值，本机也没有装着登记了同一版本的 ${EXTERNAL_PKG_NAME}` };
   const recordErr = (err) => {
     if ((REASON_PRIORITY[err.reason] ?? 0) > (REASON_PRIORITY[bestErr.reason] ?? 0)) bestErr = err;
   };
@@ -312,7 +312,7 @@ export function resolveExternalReleaseManifestSync({
     }
     const entry = rel.platforms[relPlat];
     if (!entry || typeof entry !== 'object' || Array.isArray(entry) || entry.status !== 'ready' || !hasAllTrustAnchorHashes(entry)) {
-      recordErr({ ok: false, reason: 'incomplete', message: `外部发版清单平台 ${relPlat} 未就绪或缺少完整 64 位 SHA-256 校验值：${manifestPath}` });
+      recordErr({ ok: false, reason: 'incomplete', message: `这一版引擎（${manifestValueText(pkgRes.value.version)}）还没登记 ${relPlat} 渲染程序的完整校验值：${manifestPath}` });
       continue;
     }
     return { ok: true, manifest: rel, manifestPath: manRes.realPath };
@@ -635,6 +635,7 @@ export async function resolveRuntime({
   // 发版安装模式（installMode === 'release'）：装包态零 packages/r3d 与零 git 依赖，直接按 runtime-release.json 与本地清单双重 SHA-256 校验
   if (!metaReadErr && meta && typeof meta === 'object' && !Array.isArray(meta) && meta.installMode === 'release') {
     const RELEASE_HINT = reinstallHint(root);
+    const of = m => (typeof m.releaseTag === 'string' && m.releaseTag ? `（${manifestValueText(m.releaseTag)}）` : '');
     const hasExplicitManifest = releaseManifest !== null || (typeof releaseManifestPath === 'string' && Boolean(releaseManifestPath.trim()));
     const forbidden = forbiddenCacheRoots({ env, installRoot: prefix });
     let rel;
@@ -667,7 +668,7 @@ export async function resolveRuntime({
       if (!ext.ok) {
         const code = ext.reason === 'sourceTree-mismatch' ? 'runtime-stale'
           : ext.reason === 'version-mismatch' ? 'runtime-version' : 'bad-runtime';
-        throw fail(EXIT.ENV, code, ext.message, RELEASE_HINT);
+        throw fail(EXIT.ENV, code, `装好的渲染程序${of(meta)}没法核对，不能用：${ext.message}`, RELEASE_HINT);
       }
       rel = ext.manifest;
       relEntry = rel.platforms[relPlat];
@@ -698,7 +699,6 @@ export async function resolveRuntime({
       throw fail(EXIT.ENV, 'runtime-hash', `可执行文件 sha256 ${binarySha256} 与安装清单不符（可执行文件被替换或改动过）`, RELEASE_HINT);
     }
     if (relEntry.binarySha256 !== binarySha256) {
-      const of = m => (typeof m.releaseTag === 'string' && m.releaseTag ? `（${manifestValueText(m.releaseTag)}）` : '');
       throw fail(EXIT.ENV, 'runtime-hash', `装好的渲染程序${of(meta)}和发版登记${of(rel)}里的不是同一份，不能用：${real}`, RELEASE_HINT);
     }
     const expectedBundleLib = bundleLibName();

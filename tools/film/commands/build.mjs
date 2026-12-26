@@ -15,6 +15,7 @@ import path from 'node:path';
 import { EXIT, FilmError, usage } from '../lib/exit.mjs';
 import { rel, sha256File } from '../lib/repo.mjs';
 import { loadFilm, resolveRenderer } from '../lib/spec.mjs';
+import { rebuildCommand } from '../lib/profiles.mjs';
 import { planSession, openSession, closeSession, addOutput, parseGpu, usageData } from '../lib/session.mjs';
 import { runSteps, checkStepName } from '../lib/pipeline.mjs';
 import { deliverSteps } from '../lib/deliver.mjs';
@@ -129,6 +130,7 @@ export const ASSEMBLE_DOC = {
   description: [
     'A / C / D 从 mux 起（封装 → 网页版 → 标识 → 海报 → 联系表 → 播放页 → QA），B 从 web 起（原生的画面与封装在同一步）。',
     '等价 build --from mux（B：--from web）；前面的步骤缺缓存时退出码 2 并说明是哪一步。',
+    '产物：<作品>/out/<run-id>/（master.mp4、网页版、海报、联系表、播放页、QA 报告）。',
   ],
   examples: ['beiming film assemble films/my-film'],
 };
@@ -226,7 +228,7 @@ export async function runBuild(kind, opts, positionals, command = kind) {
         const what = kind === 'animatic' ? '预演' : `改画幅的工作版（--size ${ctx.width}x${ctx.height}）`;
         ctx.specCheck = { status: 'passed', evidence: [rel(path.join(ctx.run.dir, 'checks', 'output.json'))], by: `tools/film ${kind === 'animatic' ? '预演' : '工作版'}规格核对（帧数、画幅、帧率、音轨；不是交付 QA）`, summary: `${what} ${output.frames} 帧 ${output.width}×${output.height}` };
       } else if (ctx.qa?.status === 'failed') {
-        error = new FilmError(EXIT.CONTRACT, 'qa-failed', ctx.qa.message, `逐项见 ${rel(ctx.qa.reportPath || path.join(ctx.run.dir, 'qa'))}；改完重跑 beiming film build ${ctx.film.relDir}${ctx.final ? ' --final' : ''}（输入没变的步骤会复用）`);
+        error = new FilmError(EXIT.CONTRACT, 'qa-failed', ctx.qa.message, `逐项见 ${rel(ctx.qa.reportPath || path.join(ctx.run.dir, 'qa'))}；改完重跑 ${rebuildCommand(ctx.film, ctx)}（输入没变的步骤会复用）`);
       }
     }
   } catch (e) { error = e; }
@@ -291,7 +293,7 @@ export function summarize(ctx, body) {
   const cached = ctx.steps.filter(s => s.status === 'cached').map(s => s.id);
   if (cached.length) lines.push(`  复用缓存   ${cached.join('、')}`);
   if (body.outcome === 'partial') {
-    lines.push(`状态：只跑了一段（${ctx.steps.filter(s => s.status !== 'skipped').map(s => s.id).join(' → ')}），不是成片；整片出片：beiming film build ${ctx.film.relDir}${ctx.final ? ' --final' : ''}`);
+    lines.push(`状态：只跑了一段（${ctx.steps.filter(s => s.status !== 'skipped').map(s => s.id).join(' → ')}），不是成片；整片出片：${rebuildCommand(ctx.film, ctx)}`);
     if (ctx.warnings.length) lines.push(`警告 ${ctx.warnings.length} 条（--json 看全部）：${ctx.warnings.slice(0, 3).map(w => w.message).join('；')}${ctx.warnings.length > 3 ? ' …' : ''}`);
     return lines.join('\n');
   }
@@ -301,7 +303,7 @@ export function summarize(ctx, body) {
   if (ctx.kind === 'animatic') lines.push(`下一步：把 animatic.mp4 与 contact.jpg 给用户看；用户认可后 beiming film review approve animatic ${ctx.film.relDir} --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"`);
   else if (ctx.sizeWork) lines.push(`下一步：这是改画幅的工作版，不能交付。要交付按档位出：beiming film build ${ctx.film.relDir} --final --profile <档位>`);
   else if (!ctx.final && ctx.unreviewedFinal) lines.push(`下一步：这是工作版。上一版终渲 ${ctx.unreviewedFinal} 还没有结论，重出终渲前先记：beiming film review note final ${ctx.film.relDir} --run ${ctx.unreviewedFinal} --note "<结论>"（用户看过的按原话记 beiming film review approve|reject final ${ctx.film.relDir} --run ${ctx.unreviewedFinal} …）`);
-  else if (!ctx.final) lines.push(`下一步：这是工作版。终渲：beiming film build ${ctx.film.relDir} --final（默认直接终渲并跑机器质检；要逐步请人审片，加 --delivery-mode review）`);
+  else if (!ctx.final) lines.push(`下一步：这是工作版。终渲：${rebuildCommand(ctx.film, { final: true, profile: ctx.profile })}（默认直接终渲并跑机器质检；要逐步请人审片，加 --delivery-mode review）`);
   else lines.push(`下一步：成片给用户看；用户认可后 beiming film review approve final ${ctx.film.relDir} --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"，之后才能称「已交付」。要重出这一版，先记下它的结论（用户打回用 review reject，agent 自己的判断用 review note final ${ctx.film.relDir} --run ${ctx.run.id}）`);
   if (ctx.warnings.length) lines.push(`警告 ${ctx.warnings.length} 条（--json 看全部）：${ctx.warnings.slice(0, 3).map(w => w.message).join('；')}${ctx.warnings.length > 3 ? ' …' : ''}`);
   return lines.join('\n');

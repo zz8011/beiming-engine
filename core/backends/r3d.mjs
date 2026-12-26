@@ -336,7 +336,7 @@ function resolveExternalReleaseManifest({ env = {}, repoRoot = DEFAULT_REPO_ROOT
     if (typeof rel.sourceTree !== 'string' || rel.sourceTree !== lockedTree) { recordErr({ ok: false, reason: 'sourceTree-mismatch', message: `外部发版清单 sourceTree 与 runtime.lock.json 不符：${rel.sourceTree}` }); continue; }
     const entry = rel.platforms[relPlat];
     if (!plainRecord(entry) || entry.status !== 'ready' || !hasAllTrustAnchorHashes(entry)) {
-      recordErr({ ok: false, reason: 'incomplete', message: `外部发版清单平台 ${relPlat} 未就绪或缺少完整 64 位 SHA-256 校验值` }); continue;
+      recordErr({ ok: false, reason: 'incomplete', message: `这一版引擎（${pkgRes.value.version}）还没登记 ${relPlat} 渲染程序的完整校验值` }); continue;
     }
     return { ok: true, manifest: rel };
   }

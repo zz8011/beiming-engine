@@ -11,7 +11,7 @@ import { contactPlan } from '../../tools/film/lib/deliver.mjs';
 import { RUN_ID_RE, createRunDir, acquireLock, setLatest, readLatest, listRuns } from '../../tools/film/lib/rundir.mjs';
 import { Legacy } from '../../tools/film/lib/legacy.mjs';
 import * as cache from '../../tools/film/lib/cache.mjs';
-import { resolveProfile, framesAt, BUILTIN } from '../../tools/film/lib/profiles.mjs';
+import { rebuildCommand, resolveProfile, framesAt, BUILTIN } from '../../tools/film/lib/profiles.mjs';
 import { parseFilm, shotsAt, cutsOf, normalizeRoute, resolveRenderer } from '../../tools/film/lib/spec.mjs';
 import { gateStatus as rawGateStatus, assertFinalAllowed as rawAssertFinalAllowed, passes, reviewProblems, buildRecord, writeRecord, recordWaivers, sourceOf, repoRelIfInside, timingSnapshot, filmView, useBuiltinReviewLib } from '../../tools/film/lib/gates.mjs';
 import { reviewCommand } from '../../tools/film/commands/review.mjs';
@@ -1161,6 +1161,14 @@ test('终渲只跑一段：提示整片出片的命令带 --final；工作版不
   const next = final => summarize({ command: 'build', kind: 'build', final, film: { relDir: 'films/demo' }, run: { dir: path.join(ROOT, 'films/demo/out/r1') }, steps: [{ id: 'mix', status: 'done' }], outputs: [], warnings: [] }, { outcome: 'partial' })
     .split('\n').at(-1).split('整片出片：')[1];
   assert.deepEqual([next(true), next(false)], ['beiming film build films/demo --final', 'beiming film build films/demo']);
+});
+
+test('叫人重出的命令：用的不是作品自己的档位才带 --profile', () => {
+  const film = { relDir: 'films/demo', profileId: 'web-1080p24' };
+  assert.equal(rebuildCommand(film, { final: true, profile: { id: 'uhd-2160p24' } }), 'beiming film build films/demo --final --profile uhd-2160p24');
+  assert.equal(rebuildCommand(film, { final: true, profile: { id: 'web-1080p24' } }), 'beiming film build films/demo --final');
+  assert.equal(rebuildCommand({ relDir: 'films/demo', width: 1920, height: 1080, fps: 24 }, { final: false, profile: { id: 'web-1080p24' } }), 'beiming film build films/demo', '没写档位、按画幅对上的也算自己的');
+  assert.equal(rebuildCommand(film, { final: false, profile: { id: 'custom', custom: true } }), 'beiming film build films/demo');
 });
 
 test('改画幅的工作版：叫人出交付件的命令带 --final', () => {

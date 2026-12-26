@@ -11,7 +11,7 @@ import path from 'node:path';
 import { EXIT, FilmError, usage } from '../lib/exit.mjs';
 import { ROOT, rel, sha256File } from '../lib/repo.mjs';
 import { loadFilm } from '../lib/spec.mjs';
-import { resolveProfile } from '../lib/profiles.mjs';
+import { rebuildCommand, resolveProfile } from '../lib/profiles.mjs';
 import { readLatest, acquireLock, writeAtomic, jobOf } from '../lib/rundir.mjs';
 import { exec, isolatedEnv, killAll } from '../lib/proc.mjs';
 import { runQa } from '../lib/qa.mjs';
@@ -55,14 +55,14 @@ export async function qaCommand(opts, positionals) {
     throw usage(`运行 ${id} 是按 --size ${run.profile.width}x${run.profile.height} 改了画幅的工作版，不是交付件：交付 QA 按档位查画幅必然不过`, `要交付就按档位重出：beiming film build ${film.relDir} --final --profile <档位>`);
   }
   const master = path.join(dir, 'master.mp4');
-  if (!fs.existsSync(master)) throw new FilmError(EXIT.CONTRACT, 'qa-no-master', `运行 ${id} 没有 master.mp4（outcome = ${run.outcome || '?'}）`, `重新出片：beiming film build ${film.relDir}${run.final ? ' --final' : ''}`);
+  if (!fs.existsSync(master)) throw new FilmError(EXIT.CONTRACT, 'qa-no-master', `运行 ${id} 没有 master.mp4（outcome = ${run.outcome || '?'}）`, `重新出片：${rebuildCommand(film, run)}`);
   const warnings = [];
   let profile;
   try { profile = resolveProfile(film, { override: run.profile?.custom ? null : run.profile?.id || null }, warnings); } catch { profile = { id: run.profile?.id, custom: !!run.profile?.custom }; }
   // 作品描述：那次运行用过生效描述就接着用它（与出片时同一口径）；旧运行没记、但规格与 film.json 不同时现在补写一份
   const spec = { width: run.expected?.width ?? profile.width, height: run.expected?.height ?? profile.height, fps: run.expected?.fps ?? profile.fps, frames: run.expected?.frames ?? film.frameCount };
   let filmFile = run.filmEffective?.path ? path.join(ROOT, run.filmEffective.path) : null;
-  if (filmFile && !fs.existsSync(filmFile)) throw new FilmError(EXIT.CONTRACT, 'qa-effective-missing', `运行 ${id} 记的生效作品描述 ${run.filmEffective.path} 不见了`, `重新出片：beiming film build ${film.relDir}${run.final ? ' --final' : ''}`);
+  if (filmFile && !fs.existsSync(filmFile)) throw new FilmError(EXIT.CONTRACT, 'qa-effective-missing', `运行 ${id} 记的生效作品描述 ${run.filmEffective.path} 不见了`, `重新出片：${rebuildCommand(film, run)}`);
 
   const lock = acquireLock(outRoot, { command: 'qa', kind: 'qa' }, warnings);
   const tmp = path.join(dir, 'work', `tmp-qa-${process.pid}`);
@@ -106,7 +106,7 @@ export async function qaCommand(opts, positionals) {
   const report = r.reportPath ? rel(r.reportPath) : `（QA 没有给出报告，原始输出见 ${rel(path.join(dir, 'qa'))}/）`;
   const human = `${r.message}\n  报告    ${report}\n  run.json ${rel(runFile)}（status = ${run.status}）`;
   if (r.status !== 'passed') {
-    const e = new FilmError(EXIT.CONTRACT, 'qa-failed', r.message, `逐项见 ${report}；改完重新出片：beiming film build ${film.relDir}${run.final ? ' --final' : ''}`);
+    const e = new FilmError(EXIT.CONTRACT, 'qa-failed', r.message, `逐项见 ${report}；改完重新出片：${rebuildCommand(film, run)}`);
     e.outputs = outputs; e.runJson = rel(runFile); e.warnings = warnings;
     throw e;
   }

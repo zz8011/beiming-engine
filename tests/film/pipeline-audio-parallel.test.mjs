@@ -324,7 +324,7 @@ test('5. Fork-Join 并行、Fail-Fast 诊断留痕、离屏守护进程串行退
     ];
     await assert.rejects(() => runSteps(makeCtx(root, filmDir, outRoot, 'r-miss', {}), mkCacheSteps(), { from: 'video' }), e => e instanceof FilmError && e.exitCode === EXIT.USAGE && e.short === 'from-needs-cache' && !e.hint.includes('--final'));
     // 终渲时 --from 被拒：提示的命令也要带 --final，不然照抄出来是工作版，状态掉回 draft
-    await assert.rejects(() => runSteps(makeCtx(root, filmDir, outRoot, 'r-miss-final', {}, { final: true }), mkCacheSteps(), { from: 'video' }), e => e.short === 'from-needs-cache' && e.hint.endsWith('beiming film build films/demo --final'));
+    await assert.rejects(() => runSteps(makeCtx(root, filmDir, outRoot, 'r-miss-final', {}, { final: true }), mkCacheSteps(), { from: 'video' }), e => e.short === 'from-needs-cache' && /beiming film build films\/demo --final( --profile \S+)?$/.test(e.hint));
     ran.length = 0; assert.equal((await runSteps(makeCtx(root, filmDir, outRoot, 'r-to', {}), mkCacheSteps(), { to: 'cuecheck' })).complete, false); assert.deepEqual(ran, ['probe', 'mix', 'cuecheck']);
     ran.length = 0; const ctxFV = makeCtx(root, filmDir, outRoot, 'r-fv', {}); assert.equal((await runSteps(ctxFV, mkCacheSteps(), { from: 'video' })).complete, true);
     assert.deepEqual(ran, ['probe', 'video', 'mux']); assert.equal(ctxFV.steps.find(s => s.id === 'mix')?.status, 'cached');

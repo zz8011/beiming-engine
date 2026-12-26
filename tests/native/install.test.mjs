@@ -1952,6 +1952,13 @@ test('检出里的发版清单是 pending-ci：必须锚定缓存目录之外的
     assert.doesNotMatch(e.hint, /install r3d/);
     return true;
   });
+  // 机器上只有这一版没登记的包 → 说清装的是哪一版、这一版引擎还没登记，不只丢一句清单没就绪
+  const selfPrefix = join(work, 'npm-self-pending');
+  const selfManifest = JSON.parse(JSON.stringify(syn.manifest));
+  for (const entry of Object.values(selfManifest.platforms)) Object.assign(entry, { status: 'pending-ci', binarySha256: '' });
+  writeExternalPkg(join(selfPrefix, 'lib', 'node_modules', 'beiming-engine-server'), selfManifest);
+  await assert.rejects(resolveRuntime({ env: { ...bareEnv, npm_config_prefix: selfPrefix }, root: fakeCheckout }), e => e.code === 'env.bad-runtime'
+    && /装好的渲染程序（[^）]*v[^）]+）没法核对，不能用：这一版引擎（[^）]+）还没登记/.test(e.message));
   // 登记齐全的引擎里装着别的版本 → 同样不说成被改动过，叫人重装
   const readyCheckout = join(work, 'checkout-ready');
   writeCheckout(readyCheckout, { manifest: otherManifest });
