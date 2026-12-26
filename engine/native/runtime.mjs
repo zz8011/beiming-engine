@@ -75,6 +75,7 @@ export const buildHint = (root = REPO_ROOT) => {
 export const BUILD_HINT = buildHint();
 /** 装好的渲染程序核对不过时怎么办：有现成的就重装，没有的和没装过一样。 */
 const reinstallHint = root => (hasPrebuilt(root) ? '运行 beiming install r3d 重新装一份；设过 R3D_BIN 的，改成新装那份的完整路径或取消它' : buildHint(root));
+export const REINSTALL_HINT = reinstallHint(REPO_ROOT);
 const EXTERNAL_PKG_NAME = 'beiming-engine-server';
 const TRUST_ANCHOR_HASH_KEYS = ['binarySha256', 'bundleSha256', 'sdkSha256', 'themeSha256'];
 const MAX_MANIFEST_FILE_BYTES = 1024 * 1024;
@@ -419,7 +420,7 @@ export async function hashOptionalRuntimeFile(p, what, { lstatFn = lstat, hashFn
     throw fail(EXIT.ENV, 'bad-runtime', `无法检查 R3D_BIN 的${what}：${p}`, BUILD_HINT);
   }
   if (st.isSymbolicLink()) {
-    throw fail(EXIT.ENV, 'bad-runtime', `R3D_BIN 的${what}是符号链接（拒绝符号链接或悬空链接）：${p}`, BUILD_HINT);
+    throw fail(EXIT.ENV, 'bad-runtime', `R3D_BIN 的${what}是符号链接（拒绝符号链接或悬空链接）：${p}`, REINSTALL_HINT);
   }
   return hashFn(p, 'bad-runtime', `R3D_BIN 的${what}不是普通文件或无法读取：${p}`);
 }
@@ -570,28 +571,28 @@ async function resolveRuntimeBinaryPath(exe, { allowMissing = false, requireExec
     lst = await lstat(exe);
   } catch (e) {
     if (allowMissing && e?.code === 'ENOENT') return null;
-    throw fail(EXIT.ENV, 'bad-runtime', `R3D_BIN 指向的文件不存在或无法访问：${exe}`, BUILD_HINT);
+    throw fail(EXIT.ENV, 'bad-runtime', `R3D_BIN 指向的文件不存在或无法访问：${exe}`, REINSTALL_HINT);
   }
   let real;
   try {
     real = await realpath(exe);
   } catch {
-    throw fail(EXIT.ENV, 'bad-runtime', `R3D_BIN ${lst.isSymbolicLink() ? '是悬空或无法解析的符号链接' : '路径无法规范解析'}：${exe}`, BUILD_HINT);
+    throw fail(EXIT.ENV, 'bad-runtime', `R3D_BIN ${lst.isSymbolicLink() ? '是悬空或无法解析的符号链接' : '路径无法规范解析'}：${exe}`, REINSTALL_HINT);
   }
   let realStat;
   try {
     realStat = await lstat(real);
   } catch {
-    throw fail(EXIT.ENV, 'bad-runtime', `R3D_BIN 解析后的目标无法访问：${real}`, BUILD_HINT);
+    throw fail(EXIT.ENV, 'bad-runtime', `R3D_BIN 解析后的目标无法访问：${real}`, REINSTALL_HINT);
   }
   if (realStat.isSymbolicLink() || !realStat.isFile()) {
-    throw fail(EXIT.ENV, 'bad-runtime', `R3D_BIN 指向的不是普通文件：${real}`, BUILD_HINT);
+    throw fail(EXIT.ENV, 'bad-runtime', `R3D_BIN 指向的不是普通文件：${real}`, REINSTALL_HINT);
   }
   if (requireExecutable) {
     try {
       await access(real, process.platform === 'win32' ? constants.F_OK : constants.X_OK);
     } catch {
-      throw fail(EXIT.ENV, 'bad-runtime', `R3D_BIN 指向的文件不存在或不可执行：${real}`, BUILD_HINT);
+      throw fail(EXIT.ENV, 'bad-runtime', `R3D_BIN 指向的文件不存在或不可执行：${real}`, REINSTALL_HINT);
     }
   }
   return real;

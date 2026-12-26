@@ -93,9 +93,10 @@ test('把 film assemble 写成正式版的封装、把正式版的 status 写成
 test('叫人敲 film render 却没给渲哪几帧：报错；给了 --frames / --shot 的、只提命令名的不算', () => {
   const bad = flagged({
     'docs/a.md': '- **单独重渲或复检**：`beiming film render films/my-film`、`beiming film qa films/my-film`',
+    'docs/b.md': '`node tools/film/cli.mjs render films/my-film`',
     'tools/a.mjs': "const next = 'beiming film render <作品目录> --clip';",
   });
-  assert.deepEqual(Object.keys(bad).sort(), ['docs/a.md', 'tools/a.mjs']);
+  assert.deepEqual(Object.keys(bad).sort(), ['docs/a.md', 'docs/b.md', 'tools/a.mjs']);
   for (const m of Object.values(bad)) assert.match(m, /退出码 2.*--frames.*--shot/);
   assert.deepEqual(flagged({
     'docs/a.md': '`beiming film render films/my-film --frames 0:24`（或 `--shot <镜头 id>`）、`beiming film render films/my-film --final`；供 film stills / film render 调用。',
@@ -119,5 +120,6 @@ test('四条路线共用的说明里，把预演一律说成半分辨率、把�
     'docs/creative-review/README.md': '整片预演（占位主体、临时声；A、C、D 是半分辨率，B 是原画幅）与联系表',
     'routes/a-webgl/a.md': 'beiming film animatic films/my-film   # 半分辨率动态预演',
     'docs/SETUP.md': '没有它时其余三条路线不受影响。',
+    'tools/film/a.mjs': '// A、C、D 三条路线能先估算；B 除外的三条路线都支持',
   }), {});
 });

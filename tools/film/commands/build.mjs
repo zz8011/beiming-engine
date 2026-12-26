@@ -299,7 +299,7 @@ export function summarize(ctx, body) {
   lines.push(`状态：已输出 ✓ · 技术检查 ${techText} · 人工认可 未审${body.status === 'blocked' ? '（run.json 记为 blocked：技术验收没做，不能交付）' : ''}`);
   if (body.filmEffective) lines.push(`  生效描述   ${body.filmEffective.path}（${body.filmEffective.changes.join('；')}）`);
   if (ctx.kind === 'animatic') lines.push(`下一步：把 animatic.mp4 与 contact.jpg 给用户看；用户认可后 beiming film review approve animatic ${ctx.film.relDir} --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"`);
-  else if (ctx.sizeWork) lines.push(`下一步：这是改画幅的工作版，不能交付。要交付按档位出：beiming film build ${ctx.film.relDir} --profile <档位>`);
+  else if (ctx.sizeWork) lines.push(`下一步：这是改画幅的工作版，不能交付。要交付按档位出：beiming film build ${ctx.film.relDir} --final --profile <档位>`);
   else if (!ctx.final && ctx.unreviewedFinal) lines.push(`下一步：这是工作版。上一版终渲 ${ctx.unreviewedFinal} 还没有结论，重出终渲前先记：beiming film review note final ${ctx.film.relDir} --run ${ctx.unreviewedFinal} --note "<结论>"（用户看过的按原话记 beiming film review approve|reject final ${ctx.film.relDir} --run ${ctx.unreviewedFinal} …）`);
   else if (!ctx.final) lines.push(`下一步：这是工作版。终渲：beiming film build ${ctx.film.relDir} --final（默认直接终渲并跑机器质检；要逐步请人审片，加 --delivery-mode review）`);
   else lines.push(`下一步：成片给用户看；用户认可后 beiming film review approve final ${ctx.film.relDir} --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"，之后才能称「已交付」。要重出这一版，先记下它的结论（用户打回用 review reject，agent 自己的判断用 review note final ${ctx.film.relDir} --run ${ctx.run.id}）`);

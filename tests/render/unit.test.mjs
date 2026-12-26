@@ -332,7 +332,7 @@ test('videoStreamSha256：兼容 FFmpeg streamhash v1 与 v2 格式，拒绝非�
 
 test('WebGL 上下文丢失的提示：Linux、Windows 上没走 vulkan 的先叫人换 vulkan；macOS 和已经是 vulkan 的只说减负', () => {
   for (const [angle, os] of [['default', 'linux'], ['gl', 'linux'], ['d3d11', 'win32']]) assert.match(contextLostHint(angle, os), /^先设 BEIMING_ANGLE=vulkan[\s\S]*减少 --workers/);
-  for (const [angle, os] of [['vulkan', 'linux'], ['vulkan', 'win32'], ['metal', 'darwin']]) {
+  for (const [angle, os] of [['vulkan', 'linux'], ['vulkan', 'win32'], ['swiftshader', 'linux'], ['metal', 'darwin']]) {
     assert.doesNotMatch(contextLostHint(angle, os), /BEIMING_ANGLE/);
     assert.match(contextLostHint(angle, os), /减少 --workers/);
   }

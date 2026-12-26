@@ -581,7 +581,7 @@ export async function checkR3d(root, spec, { env = process.env, required = true,
       ...base,
       status: 'fail',
       found: e?.message || 'B 路线原生运行时核对失败',
-      fix: installed ? installedFix : (e?.hint || buildCmd),
+      fix: e?.hint || (installed ? installedFix : buildCmd),
       data: { code: e?.code || null },
     });
   }

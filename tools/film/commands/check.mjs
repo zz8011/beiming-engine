@@ -19,7 +19,7 @@ import { OLD_PLATE } from '../../../engine/pathtrace/title.mjs';
 import { resolveProfile, framesAt } from '../lib/profiles.mjs';
 import { exec } from '../lib/proc.mjs';
 import { r3dInfo } from '../lib/native-steps.mjs';
-import { BUILD_HINT } from '../../../engine/native/runtime.mjs';
+import { BUILD_HINT, REINSTALL_HINT } from '../../../engine/native/runtime.mjs';
 import { resolveGpuPolicy } from '../../../engine/render/lib/gpu.mjs';
 import { envelope } from '../lib/output.mjs';
 import { onInterrupt } from '../lib/session.mjs';
@@ -92,7 +92,7 @@ export async function checkCommand(opts, positionals) {
   else if (film.route === 'd') add('fonts', 'warn', `film.json 没写片名用的字体（fonts）。${OLD_PLATE}，不然正式版质检会不通过；本来就不放片名的不用管`);
   if (film.route === 'b') {
     const r = r3dInfo();
-    if (!r.ok) add('native', 'env', r.reason === 'unset' ? 'B 路线出片要用的原生渲染程序还没装' : `原生渲染程序不可用（${r.reason}：${r.bin}）`, { hint: BUILD_HINT });
+    if (!r.ok) add('native', 'env', r.reason === 'unset' ? 'B 路线出片要用的原生渲染程序还没装' : `原生渲染程序不可用（${r.reason}：${r.bin}）`, { hint: r.reason === 'unset' ? BUILD_HINT : REINSTALL_HINT });
     else {
       try {
         const res = await exec(process.execPath, [path.join(ROOT, 'engine/render/native.mjs'), film.dir, '--check-only'], { cwd: ROOT, quiet: true, timeoutSec: 120, okCodes: [0, 1, 2, 3], label: 'native.mjs --check-only', sweep: false });

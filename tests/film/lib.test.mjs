@@ -1163,6 +1163,11 @@ test('终渲只跑一段：提示整片出片的命令带 --final；工作版不
   assert.deepEqual([next(true), next(false)], ['beiming film build films/demo --final', 'beiming film build films/demo']);
 });
 
+test('改画幅的工作版：叫人出交付件的命令带 --final', () => {
+  const text = summarize({ command: 'build', kind: 'build', final: false, sizeWork: true, film: { relDir: 'films/demo' }, run: { dir: path.join(ROOT, 'films/demo/out/r1') }, steps: [], outputs: [], warnings: [] }, { outcome: 'complete', technicalAcceptance: { status: 'not-run' } });
+  assert.match(text, /要交付按档位出：beiming film build films\/demo --final --profile <档位>/);
+});
+
 test('运行期间作品目录以外的改动：另一部片同时出片自己写的不算，别的照报', () => {
   const isFilm = d => ['films/a', 'films/b'].includes(d);
   const touched = lines => touchedSince(new Set([' M docs/old.md']), new Set([' M docs/old.md', ...lines]), ['films/a', 'films/a/out'], isFilm).map(t => t.path);

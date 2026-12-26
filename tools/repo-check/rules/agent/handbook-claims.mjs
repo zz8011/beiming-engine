@@ -47,7 +47,7 @@ const CLAIMS = [
     hint: '质检过了记 passed，没过记 failed；rendered 只给关键帧、预演这类非交付件',
   },
   {
-    bad: s => (s.match(/beiming film render [^`'"（；。#|]+/g) || []).some(c => /render (?:films\/|<)/.test(c) && !/--(?:frames|shot|final)/.test(c)),
+    bad: s => (s.match(/(?:beiming film|tools\/film\/cli\.mjs) render [^`'"（；。#|]+/g) || []).some(c => /render (?:films\/|<)/.test(c) && !/--(?:frames|shot|final)/.test(c)),
     message: 'film render 没给渲哪几帧，照敲是退出码 2',
     hint: '写上 --frames 0:24 或 --shot <镜头 id>；要整片就写 beiming film build',
   },
@@ -57,7 +57,7 @@ const CLAIMS = [
     hint: '写成「A、C、D 是半分辨率，B 是原画幅」，或者不提分辨率',
   },
   {
-    bad: (s, rel) => SHARED.test(rel) && /(?<!其余|另外)三条路线/.test(s),
+    bad: (s, rel) => SHARED.test(rel) && /(?<!其余|另外|除外的|A、C、D )三条路线/.test(s),
     message: '把出片命令说成三条路线通用：A、B、C、D 都走同一条',
     hint: '改成「四条路线」',
   },
@@ -72,7 +72,7 @@ export default {
     for (const rel of new Set([...tracked, ...untracked])) {
       if (!EXT.test(rel) || SKIP.test(rel) || !ctx.inScope(rel)) continue;
       const text = readCommitted(ctx, rel);
-      if (text === null || !/闸|终渲|正式版|字体|font|film assemble|film render|rendered|半分辨率|三条路线/i.test(text)) continue;
+      if (text === null || !/闸|终渲|正式版|字体|font|film assemble|film render|cli\.mjs render|rendered|半分辨率|三条路线/i.test(text)) continue;
       text.split(/\r?\n/).forEach((line, i) => {
         for (const c of CLAIMS) if (c.bad(line, rel)) out.push(finding('error', rel, c.message, c.hint, { line: i + 1, excerpt: line.trim().slice(0, 160) }));
       });

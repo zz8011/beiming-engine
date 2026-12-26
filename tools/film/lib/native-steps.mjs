@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT } from './repo.mjs';
 import { addUsageRecord } from './session.mjs';
-import { BUILD_HINT, discoverCachedRuntime } from '../../../engine/native/runtime.mjs';
+import { BUILD_HINT, REINSTALL_HINT, discoverCachedRuntime } from '../../../engine/native/runtime.mjs';
 
 const NATIVE = path.join(ROOT, 'engine/render/native.mjs');
 const PREPARE = path.join(ROOT, 'engine/native/prepare.mjs');
@@ -59,7 +59,7 @@ export function requireRaea(ctx) {
               ? `R3D_BIN 版本是 ${r.version}，runtime.lock.json 锁定为 ${r.expectedVersion}`
               : `R3D_BIN 源码树 ${r.sourceTree || '缺失'} 与 runtime.lock.json（${r.expectedSourceTree}）不一致（已过期）`;
   ctx.fail(3, 'r3d-missing', `B 路线原生运行时不可用（${why}）`,
-    BUILD_HINT);
+    r.reason === 'unset' ? BUILD_HINT : REINSTALL_HINT);
 }
 
 // 从运行时日志里认出实际设备、图形后端与编码器（日志没写的不猜，写 null）

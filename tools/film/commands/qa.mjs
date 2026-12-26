@@ -52,7 +52,7 @@ export async function qaCommand(opts, positionals) {
   try { run = JSON.parse(fs.readFileSync(runFile, 'utf8')); } catch { throw usage(`找不到运行 ${id}（${rel(runFile)}）`, `可用的运行在 ${rel(outRoot)}/ 下；不给 --run 时用 out/latest`); }
   if (jobOf(run) !== 'build') throw usage(`运行 ${id} 是 ${jobOf(run)}，机器 QA 门只审完整出片（build）`);
   if (run.profile?.sizeOverride) {
-    throw usage(`运行 ${id} 是按 --size ${run.profile.width}x${run.profile.height} 改了画幅的工作版，不是交付件：交付 QA 按档位查画幅必然不过`, `要交付就按档位重出：beiming film build ${film.relDir} --profile <档位>`);
+    throw usage(`运行 ${id} 是按 --size ${run.profile.width}x${run.profile.height} 改了画幅的工作版，不是交付件：交付 QA 按档位查画幅必然不过`, `要交付就按档位重出：beiming film build ${film.relDir} --final --profile <档位>`);
   }
   const master = path.join(dir, 'master.mp4');
   if (!fs.existsSync(master)) throw new FilmError(EXIT.CONTRACT, 'qa-no-master', `运行 ${id} 没有 master.mp4（outcome = ${run.outcome || '?'}）`, `重新出片：beiming film build ${film.relDir}${run.final ? ' --final' : ''}`);
