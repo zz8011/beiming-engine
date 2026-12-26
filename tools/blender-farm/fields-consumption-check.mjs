@@ -21,9 +21,24 @@ export const fieldRefRegex = f => new RegExp(`(?:\\?\\.|\\.)\\s*${esc(f)}\\b|\\b
  *  消费判定只在真实可执行代码上跑：只在注释里出现的字段不算消费（防「注释掉就绕过门禁」）。 */
 export function stripJsComments(source) {
   const out = [], n = source.length;
-  const prevNonWs = () => { for (let k = out.length - 1; k >= 0; k--) { const c = out[k]; if (c !== ' ' && c !== '\t' && c !== '\n' && c !== '\r') return c; } return ''; };
-  // 粗粒度正则起始判定（前一个非空白字符是运算符 / 定界符）；division 场景原样拷贝，不吞代码
-  const regexAllowed = () => { const p = prevNonWs(); return !p || '(,=:[!&|?{};~+-*%<>'.includes(p); };
+  // 关键字后可接表达式/正则字面量（return /re/、throw /re/）；普通标识符后的 / 仍按除号处理（a / b // comment）
+  const REGEX_AFTER_KEYWORDS = new Set(['return', 'throw', 'case', 'yield', 'await', 'typeof', 'void', 'delete', 'in', 'instanceof', 'of', 'new', 'else', 'do']);
+  const prevToken = () => {
+    let k = out.length - 1;
+    while (k >= 0 && /\s/.test(out[k])) k--;
+    if (k < 0) return { char: '', word: '' };
+    const c = out[k];
+    if (!/[A-Za-z0-9_$]/.test(c)) return { char: c, word: '' };
+    let s = k; while (s >= 0 && /[A-Za-z0-9_$]/.test(out[s])) s--;
+    return { char: c, word: out.slice(s + 1, k + 1).join('') };
+  };
+  // 正则起始判定：前一个 token 是运算符/定界符，或是允许后接表达式的关键字；division 场景原样拷贝，不吞代码
+  const regexAllowed = () => {
+    const { char, word } = prevToken();
+    if (!char) return true;
+    if ('(,=:[!&|?{};~+-*%<>'.includes(char)) return true;
+    return word !== '' && REGEX_AFTER_KEYWORDS.has(word);
+  };
   let i = 0;
   while (i < n) {
     const ch = source[i], nx = source[i + 1];

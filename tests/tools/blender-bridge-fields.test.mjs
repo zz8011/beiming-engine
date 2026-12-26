@@ -240,3 +240,126 @@ test('Fix 4 · --fields 字段消费检查剔除注释干扰：仅在 // 或 /* 
   r = await checkFieldsConsumption({ root: dir, contractPath: contract });
   assert.equal(r.ok, false); assert.equal(r.consumed, 1); assert.deepEqual(r.groups[0].unconsumed, ['unusedField']);
 });
+
+// ── Codex 76e98cbb 清零回归：Fix 1（P1 #5060504902 既有引擎调用方元数据透传）与 Fix 2（P2 #5060504901 关键字后正则字面量）──
+
+const CONFORMANCE_PROBE_SHOT = {
+  id: 's1', in: 0, out: 1, backend: 'ext.blender', module: 'films/demo/shot.mjs', colorRef: 'srgb',
+  deviceClass: 'gpu', canonicalBackend: 'ext.blender', packs: [], output: { size: [2, 2], fps: '24/1', frames: 1 }, resolvedPacks: [],
+};
+const CONFORMANCE_PROBE_SHOT_WITH_PACK = {
+  ...CONFORMANCE_PROBE_SHOT,
+  packs: [{ as: 'grade', ref: 'builtin@1', params: {} }],
+  resolvedPacks: [{ as: 'grade', ref: 'builtin@1', params: {}, resolved: { digest: `sha256:${'b'.repeat(64)}` } }],
+};
+const LOCAL_EXECUTOR_SHOT = {
+  planId: 'plan-1', output: { size: [2, 2], fps: '24/1', frames: 1 }, lockHash: `sha256:${'a'.repeat(64)}`, seed: 42,
+  id: 's2', in: 24, out: 48, start: 24, end: 48, backend: 'ext.blender', module: 'films/demo/shot.mjs', colorRef: 'srgb',
+  deviceClass: 'gpu', canonicalBackend: 'ext.blender', input: 'films/demo/shot.mjs', env: {},
+};
+
+test('Fix 1 · 既有引擎调用方元数据显式透传：runConformanceProbe / local-executor 的 open 载荷通过白名单，未知魔法键仍 UNKNOWN_FIELD', async t => {
+  // 纯白名单：runConformanceProbe（resolvedPacks）与 local-executor（planId/lockHash/start/end/input/env）载荷均被接受
+  for (const [label, shot] of [['conformance-probe', CONFORMANCE_PROBE_SHOT], ['conformance-probe+pack', CONFORMANCE_PROBE_SHOT_WITH_PACK], ['local-executor', LOCAL_EXECUTOR_SHOT]]) {
+    assert.equal(assertBridgeFields(shot, 'open.shot'), shot, `${label} 载荷应通过 open.shot 白名单`);
+  }
+  assert.deepEqual(assertOptionalBridgeFields({ aov: [], inspect: true }, 'render.opts'), { aov: [], inspect: true });
+  // Fail-Closed 底线：未知键 / 拼错的魔法键（含 resolvedPacks 少写 s）仍抛 UNKNOWN_FIELD 并列出合法键
+  for (const bad of [
+    { ...CONFORMANCE_PROBE_SHOT, bogusField: 1 },
+    { ...LOCAL_EXECUTOR_SHOT, resovledPacks: [] },
+    { ...CONFORMANCE_PROBE_SHOT, planID: 'x' },
+  ]) {
+    assert.throws(() => assertBridgeFields(bad, 'open.shot'), e => {
+      assert.ok(e instanceof BridgeFieldError);
+      assert.equal(e.code, 'UNKNOWN_FIELD');
+      assert.match(e.message, /未知字段/); assert.match(e.message, /合法字段：/);
+      return true;
+    });
+  }
+  assert.throws(() => assertBridgeFields({ aov: [], inspect: true, bogusOpt: 1 }, 'render.opts'), e => e.code === 'UNKNOWN_FIELD' && e.unknown.join() === 'bogusOpt');
+  // 透传元数据登记进 pass-through（不计入静态消费分母），被消费字段收集不含它们
+  const pass = BRIDGE_PASSTHROUGH_FIELDS['open.shot'];
+  for (const f of ['resolvedPacks', 'planId', 'lockHash', 'start', 'end', 'input', 'env']) assert.ok(pass.includes(f), `open.shot pass-through 应含 ${f}`);
+  assert.ok(pass.includes('inspect') === false, 'inspect 属于 render.opts 不属 open.shot');
+  assert.ok(BRIDGE_PASSTHROUGH_FIELDS['render.opts'].includes('inspect'));
+  for (const f of ['resolvedPacks', 'planId', 'lockHash', 'start', 'end', 'input', 'env']) assert.equal(consumedBridgeFields('open.shot').includes(f), false, `${f} 是引擎元数据不应计入消费分母`);
+  assert.equal(consumedBridgeFields('render.opts').includes('inspect'), false);
+  assert.equal(consumedBridgeFields('open.shot').length, 38, '消费分母不因元数据透传而变');
+
+  // worker 实跑：真实载荷不再回 UNKNOWN_FIELD（无可用 Blender 时会落到 ENV_BACKEND_UNAVAILABLE）；未知键仍 UNKNOWN_FIELD
+  const dir = tmpDir(t);
+  const pyWorker = path.join(dir, 'worker.py');
+  fs.writeFileSync(pyWorker, '# stub\n');
+  const child = spawn(process.execPath, [WORKER, '--blender-bin', process.execPath, '--python-worker', pyWorker], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const replies = [], waiters = new Map();
+  let buf = '';
+  const deliver = r => { const w = waiters.get(r.id); if (w) { waiters.delete(r.id); w(r); } else replies.push(r); };
+  child.stdout.on('data', c => { buf += c; let i; while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (line) deliver(JSON.parse(line)); } });
+  const send = msg => child.stdin.write(`${JSON.stringify(msg)}\n`);
+  const waitFor = id => { const hit = replies.find(x => x.id === id); return hit ? Promise.resolve(hit) : new Promise(res => waiters.set(id, res)); };
+  t.after(() => { try { child.stdin.end(); } catch { /* 忽略 */ } try { child.kill(); } catch { /* 忽略 */ } });
+
+  send({ id: 11, op: 'open', params: { shot: CONFORMANCE_PROBE_SHOT } });
+  const r11 = await waitFor(11);
+  assert.notEqual(r11.error?.code, 'UNKNOWN_FIELD', `conformance probe 载荷不应被白名单拒收：${JSON.stringify(r11.error)}`);
+  send({ id: 12, op: 'open', params: { shot: LOCAL_EXECUTOR_SHOT } });
+  const r12 = await waitFor(12);
+  assert.notEqual(r12.error?.code, 'UNKNOWN_FIELD', `local-executor 载荷不应被白名单拒收：${JSON.stringify(r12.error)}`);
+  send({ id: 13, op: 'render', params: { frame: 24, opts: { aov: [], inspect: true } } });
+  const r13 = await waitFor(13);
+  assert.notEqual(r13.error?.code, 'UNKNOWN_FIELD', `inspect 渲染选项不应被白名单拒收：${JSON.stringify(r13.error)}`);
+  send({ id: 14, op: 'open', params: { shot: { ...CONFORMANCE_PROBE_SHOT, bogusField: 1 } } });
+  const r14 = await waitFor(14);
+  assert.equal(r14.error?.code, 'UNKNOWN_FIELD'); assert.match(r14.error.message, /bogusField/);
+  send({ id: 15, op: 'render', params: { frame: 24, opts: { aov: [], inspect: true, bogusOpt: 1 } } });
+  const r15 = await waitFor(15);
+  assert.equal(r15.error?.code, 'UNKNOWN_FIELD'); assert.match(r15.error.message, /bogusOpt/);
+});
+
+test('Fix 2 · 表达式关键字后的正则字面量：return / throw / case 等关键字后的 /[//]/ 不误当除号，// 注释仍被剥离', async t => {
+  const dir = tmpDir(t);
+  fs.mkdirSync(path.join(dir, 'core/backends'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'core/backends/blender.mjs'), 'export const BRIDGE_PASSTHROUGH_FIELDS = Object.freeze({});\nexport const consumedBridgeFields = () => [];\n');
+  const contract = path.join(dir, 'contract.json');
+  fs.writeFileSync(contract, JSON.stringify({ schemaVersion: 1, groups: [{ id: 'regex.kw', fields: ['realField'], consumers: ['src/consumer.mjs'] }] }));
+  const consumer = path.join(dir, 'src/consumer.mjs');
+  const check = async () => checkFieldsConsumption({ root: dir, contractPath: contract });
+
+  // Codex 原例：return 后正则字符类里的 // 不能被当行注释，后续 request.realField 必须计入消费
+  fs.writeFileSync(consumer, 'export function f(request) { return /[//]/.test(request.realField); }\n');
+  let r = await check();
+  assert.equal(r.ok, true, `return 后正则：${JSON.stringify(r.findings)}`);
+  assert.equal(r.consumed, 1); assert.equal(r.total, 1);
+
+  // throw 后正则 + 同行真实字段访问
+  fs.writeFileSync(consumer, 'export function g(request) { throw /[//]/.test(String(request.realField)); }\n');
+  r = await check();
+  assert.equal(r.ok, true, `throw 后正则：${JSON.stringify(r.findings)}`); assert.equal(r.consumed, 1);
+  fs.writeFileSync(consumer, 'throw /[//]/; request.realField;\n');
+  r = await check();
+  assert.equal(r.ok, true, `throw 后正则同行字段：${JSON.stringify(r.findings)}`); assert.equal(r.consumed, 1);
+
+  // 其余允许后接表达式/正则的关键字逐个覆盖（关键字后 /[//]/ 里的 // 不剥掉同行真实访问）
+  for (const kw of ['return', 'throw', 'case', 'yield', 'await', 'typeof', 'void', 'delete', 'in', 'instanceof', 'of', 'new', 'else', 'do']) {
+    fs.writeFileSync(consumer, `export const v = (request, a) => { ${kw} /[//]/; request.realField; };\n`);
+    r = await check();
+    assert.equal(r.ok, true, `关键字 ${kw} 后正则：${JSON.stringify(r.findings)}`);
+    assert.equal(r.consumed, 1, `关键字 ${kw} 后同行字段应计入消费`);
+  }
+
+  // 负向：普通标识符后的 / 仍是除号，其后的 // 注释里的伪引用必须被剥离（不能因放宽而误判 consumed）
+  for (const code of [
+    'const x = a / b // request.realField\n',
+    'const x = request / total // request.realField\n',
+    'const x = returnValue / b // request.realField\n',
+    'const re = /[//]/; const x = total / count // request.realField\n',
+  ]) {
+    fs.writeFileSync(consumer, code);
+    r = await check();
+    assert.equal(r.ok, false, `除号后的行注释伪引用必须被剥离：${code}`);
+    assert.equal(r.consumed, 0, `除号后注释不应计入消费：${code}`);
+    assert.equal(r.code, 'fields.unconsumed');
+  }
+});
