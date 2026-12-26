@@ -35,7 +35,7 @@ import { environment, baseRecord, writeRecord, writeLatest, sha256File, selfChec
 import { resolveProfile } from './lib/profiles.mjs';
 import { createGpuMeter, writeUsageReceipt } from './lib/usage.mjs';
 import { readFilm, pickShot } from './lib/film.mjs';
-import { planFilmChunks, renderRange, concatChunks } from './lib/chunks.mjs';
+import { planFilmChunks, renderRange, concatChunks, shouldSpoolChunkInput, estimateSpoolPeakBytes } from './lib/chunks.mjs';
 import { aigcMetadata } from './lib/mux.mjs';
 import { loadProfiles as loadQaProfiles, resolveProfile as resolveQaProfile } from './lib/qa-profiles.mjs';
 
@@ -335,6 +335,7 @@ async function main({ opts, args, ctx, log, life, signal, setRunJson }) {
 
     // 3) 拼接、核对、原子改名
     const te = Date.now();
+    log.info(`合并 ${chunks.length} 个分块…`);
     const outputsDone = [];
     for (const x of outputs) {
       const p = await concatChunks(r.files[x.kind], x.file, { expectFrames: b - a, signal, live: life.procs, workDir, metadata: aigc.args, life });
@@ -342,6 +343,7 @@ async function main({ opts, args, ctx, log, life, signal, setRunJson }) {
       outputsDone.push({ path: repoPath(ROOT, x.file), sha256: sha, kind: x.kind === 'master' ? 'video' : 'web', probe: p });
     }
     if (qaDir) {
+      log.info('核对母版视频码流…');
       const hash = await videoStreamSha256(out, args => must(FFMPEG(), args, '核对母版视频码流', { capture: true, signal, live: life.procs }));
       fs.mkdirSync(qaDir, { recursive: true });
       for (const [name, doc] of Object.entries(r.qaRecords)) writeJson(path.join(qaDir, name + '.json'), { ...doc, videoStreamSha256: hash });
@@ -375,6 +377,21 @@ async function hashDeps(deps) {
   return out;
 }
 
+/** 估算渲染所需磁盘空间（字节）：2× 成片体积（块文件 + 拼接输出并存）+ Windows spool 峰值并发临时帧缓冲 */
+export function estimatePlanDiskBytes({ outBytes, chunks, lanes, intermediate, w, h, bytesPerSpoolFrame = null, spoolInput = shouldSpoolChunkInput() } = {}) {
+  const spoolPeakBytes = estimateSpoolPeakBytes({ chunks, lanes, intermediate, w, h, bytesPerSpoolFrame, spoolInput });
+  const needBytes = outBytes * 2 + spoolPeakBytes;
+  return { needBytes, spoolPeakBytes };
+}
+
+/** 磁盘空间预检：要求可用空间至少为预估需求（含 Windows spool 峰值临时盘）的 1.5 倍，不足抛 env.disk-insufficient（退出码 3） */
+export function assertPlanDiskSpace({ needBytes, freeBytes, spoolPeakBytes = 0 } = {}) {
+  if (freeBytes !== null && freeBytes !== undefined && freeBytes < needBytes * 1.5) {
+    const spoolNote = spoolPeakBytes > 0 ? `（含临时帧缓冲约 ${(spoolPeakBytes / 2 ** 20).toFixed(0)} MB）` : '';
+    throw new RenderError('env.disk-insufficient', `磁盘不够：预计要 ${(needBytes / 2 ** 20).toFixed(0)} MB${spoolNote}，可用 ${(freeBytes / 2 ** 20).toFixed(0)} MB（要求至少 1.5 倍余量）`, { hint: '换一个空间更大的 --out 目录，或先清理磁盘' });
+  }
+}
+
 /**
  * --plan：按真实的并行方式试渲一小段，估算整片耗时与磁盘；磁盘不够预估的 1.5 倍退出码 3（README「镜头缓存、续跑与估算」）。
  * 做法：打开与正式渲染相同路数的浏览器（量出起浏览器的时间），每路先渲一帧预热（着色器编译，不计入单帧），再同时各渲 k 帧，
@@ -398,6 +415,7 @@ async function planMode({ dir, opts, log, signal, w, h, fpsReq, film, intermedia
     const crf = opts.crf ?? profile?.video?.crf ?? 14, preset = opts.preset ?? profile?.video?.preset ?? 'medium';
     const settle = opts.settle === 'auto' ? (f.info.angle === 'vulkan' ? 'raf2' : 'none') : opts.settle;
     const useGpu = intermediate === 'yuv420' || samples > 1;
+    const spoolInput = shouldSpoolChunkInput();
     const grab = async (film_, frame) => {
       const t = frame / FPS;
       if (useGpu) return captureGpuFrame(film_, t, { w, h, format: intermediate, samples, shutter, fps: FPS, dur: film_.contract.dur, signal, settle, lock: shotLock({ frame, fps: FPS, pageFps: film_.contract.pageFps }) });
@@ -405,10 +423,19 @@ async function planMode({ dir, opts, log, signal, w, h, fpsReq, film, intermedia
       return film_.capture(intermediate);
     };
 
-    // 1) 起其余几路浏览器（正式渲染时它们也要起）
+    // 1) 起其余几路浏览器（正式渲染时它们也要起；Windows 上串行冷启，避免多浏览器瞬时环回连接风暴）
     const ts = Date.now();
-    for (let i = 1; i < lanes; i++) extra.push(openFilm(dir, { ...openOptions, handleSignals: false, signal }));
-    const films = [f, ...(await Promise.all(extra))];
+    const films = [f];
+    if (spoolInput) {
+      for (let i = 1; i < lanes; i++) {
+        const nextFilm = await openFilm(dir, { ...openOptions, handleSignals: false, signal });
+        extra.push(nextFilm);
+        films.push(nextFilm);
+      }
+    } else {
+      for (let i = 1; i < lanes; i++) extra.push(openFilm(dir, { ...openOptions, handleSignals: false, signal }));
+      films.push(...(await Promise.all(extra)));
+    }
     const lanesSeconds = (Date.now() - ts) / 1000;
 
     // 2) 每路预热一帧（着色器编译），计入起步时间
@@ -424,48 +451,63 @@ async function planMode({ dir, opts, log, signal, w, h, fpsReq, film, intermedia
     const tc = Date.now();
     const lane = async (film_, i) => {
       const file = path.join(tmp.dir, `lane${i}.mp4`);
+      const spool = spoolInput ? path.join(tmp.dir, `lane${i}.in`) : null;
       const inArgs = intermediate === 'yuv420'
-        ? rawYuvInputArgs(w, h, FPS)
-        : ['-f', 'image2pipe', '-framerate', String(FPS), '-c:v', intermediate === 'png' ? 'png' : 'mjpeg', '-i', '-'];
-      const p = spawn(FFMPEG(), ['-y', '-loglevel', 'error', ...inArgs,
-        '-vf', COLOR[intermediate], ...x264Args({ crf, preset }), ...TAGS, file], { stdio: ['pipe', 'ignore', 'inherit'] });
-      openOptions.life?.track(p);
-      const exited = new Promise(r => { p.once('close', code => r(code)); p.once('error', () => r(-1)); });
-      p.stdin.on('error', () => {});
+        ? [...rawYuvInputArgs(w, h, FPS).slice(0, -1), spool ?? '-']
+        : ['-f', 'image2pipe', '-framerate', String(FPS), '-c:v', intermediate === 'png' ? 'png' : 'mjpeg', '-i', spool ?? '-'];
+      const encodeArgs = ['-y', '-loglevel', 'error', ...inArgs,
+        '-vf', COLOR[intermediate], ...x264Args({ crf, preset }), ...TAGS, '-frames:v', String(k), file];
+      const spawnLane = stdio => {
+        const proc = spawn(FFMPEG(), encodeArgs, { stdio, windowsHide: true });
+        openOptions.life?.track(proc);
+        return { proc, done: new Promise(r => { proc.once('close', c => r(c)); proc.once('error', () => r(-1)); }) };
+      };
+      let p = null, exited = null;
+      if (!spool) {
+        ({ proc: p, done: exited } = spawnLane(['pipe', 'ignore', 'inherit']));
+        p.stdin.on('error', () => {});
+      }
+      const frameBufs = [];
+      let capturedBytes = 0;
       for (let j = 1; j <= k; j++) {
         const s0 = Date.now();
         const img = await grab(film_, Math.min(b - 1, Math.max(a, starts[i]) + j));
         renderMs.push(Date.now() - s0);
-        if (!p.stdin.write(img)) await Promise.race([new Promise(r => p.stdin.once('drain', r)), exited]);
+        capturedBytes += img.length;
+        if (spool) frameBufs.push(img);
+        else if (!p.stdin.write(img)) await Promise.race([new Promise(r => p.stdin.once('drain', r)), exited]);
       }
-      p.stdin.end();
+      if (spool) {
+        fs.writeFileSync(spool, Buffer.concat(frameBufs));
+        ({ proc: p, done: exited } = spawnLane(['ignore', 'ignore', 'inherit']));
+      } else p.stdin.end();
       const code = await exited;
       if (code !== 0) throw new RenderError('failure.ffmpeg', `试编码失败（退出码 ${code}）`, { hint: 'FFmpeg 自己的报错见上面' });
-      return fs.statSync(file).size;
+      return { encodedBytes: fs.statSync(file).size, capturedBytes };
     };
-    const sizes = await Promise.all(films.map(lane));
+    const laneResults = await Promise.all(films.map(lane));
     const calSeconds = (Date.now() - tc) / 1000;
     const perLaneFrameMs = (calSeconds * 1000) / k;                 // 每路每帧（含争用、截图、编码与一块的收尾）
-    const bytesPerFrame = sizes.reduce((x, y) => x + y, 0) / (lanes * k);
+    const bytesPerFrame = laneResults.reduce((x, y) => x + y.encodedBytes, 0) / (lanes * k);
+    const bytesPerSpoolFrame = laneResults.reduce((x, y) => x + y.capturedBytes, 0) / (lanes * k);
     renderMs.sort((x, y) => x - y);
     const outBytes = bytesPerFrame * frames * (web ? 1.35 : 1);
     const concatSeconds = 0.3 + outBytes / 250e6;
     const estSeconds = setupSeconds + lanesSeconds + warmSeconds + (frames / lanes) * perLaneFrameMs / 1000 + concatSeconds;
-    const needBytes = outBytes * 2;                                  // 块文件 + 拼接后的输出同时在盘上
+    const { needBytes, spoolPeakBytes } = estimatePlanDiskBytes({ outBytes, chunks, lanes, intermediate, w, h, bytesPerSpoolFrame, spoolInput });
     let freeBytes = null;
     try { const st = fs.statfsSync(path.dirname(path.resolve(out))); freeBytes = st.bavail * st.bsize; } catch { /* 不可读磁盘余量 */ }
     const plan = {
       frames, range: [a, b], fps: FPS, size: [w, h], workers: opts.workers, lanes, chunks: chunks.length, intermediate,
       sampleFramesPerLane: k, setupSeconds: +setupSeconds.toFixed(2), lanesSeconds: +lanesSeconds.toFixed(2), warmSeconds: +warmSeconds.toFixed(2),
       perLaneFrameMs: Math.round(perLaneFrameMs), renderCaptureMs: renderMs[Math.floor(renderMs.length / 2)] ?? null, bytesPerFrame: Math.round(bytesPerFrame),
-      estSeconds: +estSeconds.toFixed(1), estOutputBytes: Math.round(outBytes), needBytes: Math.round(needBytes), freeBytes,
+      estSeconds: +estSeconds.toFixed(1), estOutputBytes: Math.round(outBytes), spoolPeakBytes: Math.round(spoolPeakBytes), needBytes: Math.round(needBytes), freeBytes,
       gpu: f.info.renderer, software: f.info.software,
     };
+    const spoolLog = spoolPeakBytes > 0 ? `（含临时帧缓冲约 ${(spoolPeakBytes / 2 ** 20).toFixed(0)} MB）` : '';
     log.info(`计划：${frames} 帧，${lanes} 路，每路每帧约 ${plan.perLaneFrameMs} ms（含争用、截图与编码）→ 约 ${plan.estSeconds} 秒；`
-      + `成片约 ${(outBytes / 2 ** 20).toFixed(0)} MB，渲染时需要 ${(needBytes / 2 ** 20).toFixed(0)} MB 磁盘${freeBytes !== null ? `（可用 ${(freeBytes / 2 ** 30).toFixed(1)} GB）` : ''}`);
-    if (freeBytes !== null && freeBytes < needBytes * 1.5) {
-      throw new RenderError('env.disk-insufficient', `磁盘不够：预计要 ${(needBytes / 2 ** 20).toFixed(0)} MB，可用 ${(freeBytes / 2 ** 20).toFixed(0)} MB（要求至少 1.5 倍余量）`, { hint: '换一个空间更大的 --out 目录，或先清理磁盘' });
-    }
+      + `成片约 ${(outBytes / 2 ** 20).toFixed(0)} MB，渲染时需要 ${(needBytes / 2 ** 20).toFixed(0)} MB 磁盘${spoolLog}${freeBytes !== null ? `（可用 ${(freeBytes / 2 ** 30).toFixed(1)} GB）` : ''}`);
+    assertPlanDiskSpace({ needBytes, freeBytes, spoolPeakBytes });
     return { data: { plan } };
   } finally {
     if (tmp.dir) fs.rmSync(tmp.dir, { recursive: true, force: true });

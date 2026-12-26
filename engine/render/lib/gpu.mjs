@@ -55,13 +55,37 @@ export const defaultAngle = () => {
   try { return resolveAngle().angle; } catch { return String(process.env.BEIMING_ANGLE).trim().toLowerCase(); }
 };
 export const chromeExecutable = () => process.env.BEIMING_CHROME || undefined;
-export function chromeArgs(angle = defaultAngle()) {
-  const inContainer = process.platform === 'linux' && (process.getuid?.() === 0 || fs.existsSync('/.dockerenv') || fs.existsSync('/run/.containerenv'));
+// Windows 11 / Server 2025 上 Chromium 默认开启 TcpPortRandomizationWin（SO_RANDOMIZE_PORT），
+// 在多 worker 环回（127.0.0.1）并发加载大量 ES 模块时会触发 tcpip.sys 误报 WSAENOBUFS（net::ERR_NO_BUFFER_SPACE，
+// Chromium #572515601 / Playwright #43545）。Chromium 只认命令行最后一个 --disable-features，
+// 而 playwright-core@1.63.0（chromiumSwitches.ts）不会合并用户传入的 --disable-features，
+// 故这里必须保留 Playwright 默认禁用的 15 项并追加 TcpPortRandomizationWin，避免覆盖拦截/绘制等核心特性。
+export const WIN_DISABLED_FEATURES = Object.freeze([
+  'AvoidUnnecessaryBeforeUnloadCheckSync',
+  'DestroyProfileOnBrowserClose',
+  'DialMediaRouteProvider',
+  'GlobalMediaControls',
+  'HttpsUpgrades',
+  'LensOverlay',
+  'MediaRouter',
+  'PaintHolding',
+  'ThirdPartyStoragePartitioning',
+  'BlockOriginHeaderModificationOnRedirect',
+  'Translate',
+  'AutoDeElevate',
+  'OptimizationHints',
+  'msForceBrowserSignIn',
+  'msEdgeUpdateLaunchServicesPreferredVersion',
+  'TcpPortRandomizationWin',
+]);
+export function chromeArgs(angle = defaultAngle(), { platform = process.platform } = {}) {
+  const inContainer = platform === 'linux' && (process.getuid?.() === 0 || fs.existsSync('/.dockerenv') || fs.existsSync('/run/.containerenv'));
   return [
     ...(angle === 'default' ? [] : [`--use-angle=${angle}`]),
     '--enable-gpu', '--ignore-gpu-blocklist', '--font-render-hinting=none', '--force-color-profile=srgb',
     // Vulkan 下显卡画的二维画布遇到模糊（shadowBlur、filter: blur）会混进上一次的内容，同一帧渲两遍不一样（5090 实测，docs/capture-experiment.md）；改用处理器画
     ...(angle === 'vulkan' ? ['--disable-accelerated-2d-canvas'] : []),
+    ...(platform === 'win32' ? [`--disable-features=${WIN_DISABLED_FEATURES.join(',')}`] : []),
     ...(inContainer ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
   ];
 }
@@ -81,20 +105,44 @@ export function resolveGpuPolicy(value, { env = process.env } = {}) {
  * 启动浏览器。Playwright 默认不接管信号（handleSignals=false）：调用方自己清理；库调用方可以传 true。
  * 浏览器启动失败（没装 headless shell、BEIMING_CHROME 指错）→ env.browser-launch（退出码 3）。
  */
-export async function launchBrowser({ angle = defaultAngle(), handleSignals = false, executablePath = chromeExecutable() } = {}) {
+export async function launchBrowser({ angle = defaultAngle(), handleSignals = false, executablePath = chromeExecutable(), timeoutMs = null, signal = null } = {}) {
+  if (signal?.aborted) throw signal.reason;
   const chromium = await chromiumLib();
+  if (signal?.aborted) throw signal.reason;
+  const launchOpts = {
+    executablePath, args: chromeArgs(angle),
+    handleSIGINT: handleSignals, handleSIGTERM: handleSignals, handleSIGHUP: handleSignals,
+    ...(Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeout: timeoutMs } : {}),
+  };
+  let onAbort = null;
   try {
-    return await chromium.launch({
-      executablePath, args: chromeArgs(angle),
-      handleSIGINT: handleSignals, handleSIGTERM: handleSignals, handleSIGHUP: handleSignals,
+    const launch = chromium.launch(launchOpts);
+    if (!signal) return await launch;
+    const aborted = new Promise((_, reject) => {
+      onAbort = () => {
+        launch.then(b => b.close().catch(() => {}), () => {});
+        reject(signal.reason);
+      };
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
     });
+    return await Promise.race([launch, aborted]);
   } catch (e) {
+    if (signal?.aborted) throw signal.reason;
+    if (e?.name === 'TimeoutError') {
+      const over = Number.isFinite(timeoutMs) && timeoutMs > 0 ? `（超过 ${timeoutMs / 1000} 秒）` : '';
+      throw new RenderError('timeout.page', `启动无头浏览器超时${over}`, {
+        hint: '浏览器进程启动卡住：减少 --workers 或检查无头浏览器进程状态与显卡驱动；确实慢就调大 --ready-timeout（或 BEIMING_READY_TIMEOUT）',
+      });
+    }
     const first = String(e?.message ?? e).split('\n').find(l => l.trim()) ?? '';
     const missing = /Executable doesn't exist|ENOENT|not found/i.test(String(e?.message));
     throw new RenderError('env.browser-launch', `无头浏览器起不来：${first}`, {
       hint: missing ? (executablePath ? `BEIMING_CHROME=${executablePath} 指向的文件不存在` : '运行 beiming setup 安装 Playwright 自带的 chromium-headless-shell（版本与 package.json 锁定的 playwright-core 一致）')
         : '检查 BEIMING_CHROME 与显卡驱动；node tools/rtx/gpucheck.mjs 可逐个后端试',
     });
+  } finally {
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort);
   }
 }
 

@@ -94,6 +94,8 @@ export function createServer({ root, allow = [], middleware = null } = {}) {
       if (req.method === 'HEAD' || st.size === 0) return res.end();
       const s = fs.createReadStream(x.file, { start, end });
       s.on('error', () => res.destroy());
+      // 客户端提前断开/取消请求时主动销毁文件流，防止 Windows 残留未关闭文件句柄与目录锁
+      res.once('close', () => { if (!res.writableEnded && !s.destroyed) s.destroy(); });
       s.pipe(res);
     };
     if (typeof middleware === 'function') {
@@ -105,6 +107,10 @@ export function createServer({ root, allow = [], middleware = null } = {}) {
     }
     serveStatic();
   });
+  // 延长本地环回 HTTP/1.1 长连接复用窗口，避免页面分阶段加载模块/字体/底板期间空闲断连、频繁新建临时端口；
+  // close() 已调用 closeAllConnections()，不会拖慢服务退出。
+  server.keepAliveTimeout = 60_000;
+  server.headersTimeout = 65_000;
   return {
     root: ROOT,
     allowRoot(dir) { const r = real(dir); if (r) allowed.add(r); },
@@ -113,12 +119,15 @@ export function createServer({ root, allow = [], middleware = null } = {}) {
       return new Promise((resolve, reject) => {
         server.once('error', reject);
         server.listen(p, '127.0.0.1', () => {
+          server.off('error', reject);
           port = server.address().port;
           resolve({ port, url: `http://127.0.0.1:${port}/` });
         });
       });
     },
     get port() { return port; },
+    get keepAliveTimeout() { return server.keepAliveTimeout; },
+    get headersTimeout() { return server.headersTimeout; },
     close() { return new Promise(r => { server.close(() => r()); server.closeAllConnections?.(); }); },
   };
 }

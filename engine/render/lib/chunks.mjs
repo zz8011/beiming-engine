@@ -23,10 +23,105 @@ import { telemetrySize, telemetryOutputArgs, createVisualCollector } from './vis
 import { beginPageQaFrame, samplePageQaFrame, endPageQaFrame, finishPageQaChunk, mergePageQaChunks } from './page-qa.mjs';
 import { meterPatchChecks } from './patch-check.mjs';
 
+export const shouldSpoolChunkInput = (platform = process.platform) => platform === 'win32';
+export const CHUNK_CLOSE_GRACE_MS = 5000;
+
+/**
+ * 估算 Windows 临时文件缓冲（spoolInput）模式下的峰值并发临时盘占用（字节）。
+ * 每路 worker 最多同时有 2 个分块的缓冲文件在盘上：当前正在逐帧写入的块 + 上一块仍在后台 FFmpeg 编码收尾的 tail 块；
+ * 并发块总数不超过总分块数 chunks.length。按最大分块帧数取前 concurrentChunks 块求和（保守上界，避免 ENOSPC）。
+ */
+export function estimateSpoolPeakBytes({ chunks, lanes, intermediate, w, h, bytesPerSpoolFrame = null, spoolInput = shouldSpoolChunkInput() } = {}) {
+  if (!spoolInput || !Array.isArray(chunks) || chunks.length === 0) return 0;
+  const activeLanes = Math.max(1, Math.min(Number(lanes) || 1, chunks.length));
+  const concurrentChunks = Math.min(chunks.length, activeLanes * 2);
+  const peakFrames = chunks
+    .map(([a, b]) => Math.max(0, b - a))
+    .sort((x, y) => y - x)
+    .slice(0, concurrentChunks)
+    .reduce((sum, n) => sum + n, 0);
+  const frameBytes = intermediate === 'yuv420'
+    ? (w * h * 3) / 2
+    : (Number.isFinite(bytesPerSpoolFrame) && bytesPerSpoolFrame > 0 ? bytesPerSpoolFrame : 0);
+  return Math.ceil(peakFrames * frameBytes);
+}
+
 function raceTimeout(promise, ms, fallback = undefined) {
   let timer;
   const timeout = new Promise(r => { timer = setTimeout(() => r(fallback), ms); });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+export function waitProcessExit(child, { closeGraceMs = CHUNK_CLOSE_GRACE_MS } = {}) {
+  return new Promise(resolve => {
+    let settled = false, timer = null;
+    const done = r => {
+      if (settled) return;
+      settled = true;
+      if (timer) { clearTimeout(timer); timer = null; }
+      child.off('close', onClose);
+      child.off('exit', onExit);
+      resolve(r);
+    };
+    const onClose = (code, sig) => done({ code, sig });
+    const onError = error => done({ error });
+    const onExit = (code, sig) => {
+      if (settled || timer) return;
+      timer = setTimeout(() => {
+        for (const s of [child.stdin, child.stdout, child.stderr]) {
+          try { s?.destroy(); } catch { /* 通道已关 */ }
+        }
+        done({ code, sig });
+      }, closeGraceMs);
+    };
+    child.once('close', onClose);
+    child.once('exit', onExit);
+    child.on('error', onError);
+  });
+}
+
+const buildChunkInputArgs = ({ intermediate, w, h, fps, src }) => (intermediate === 'yuv420'
+  ? ['-y', '-loglevel', 'error', ...rawYuvInputArgs(w, h, fps).slice(0, -1), src]
+  : ['-y', '-loglevel', 'error', '-f', 'image2pipe', '-framerate', String(fps), ...(intermediate === 'png' ? ['-c:v', 'png'] : ['-c:v', 'mjpeg']), '-i', src]);
+
+async function writeSpoolFrame(ws, buf, getErr, signal) {
+  if (getErr?.()) throw getErr();
+  if (signal.aborted) throw signal.reason;
+  if (ws.destroyed || !ws.writable) throw new Error('分块输入缓冲流已关闭');
+  let onError, onAbort, onDrain;
+  await new Promise((resolve, reject) => {
+    onError = reject;
+    onAbort = () => reject(signal.reason);
+    ws.once('error', onError);
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (ws.write(buf)) return resolve();
+    onDrain = resolve;
+    ws.once('drain', onDrain);
+  }).finally(() => {
+    if (onDrain) ws.off('drain', onDrain);
+    ws.off('error', onError);
+    signal.removeEventListener('abort', onAbort);
+  });
+}
+
+async function closeSpool(ws, getErr, signal) {
+  if (getErr()) throw getErr();
+  if (signal.aborted) throw signal.reason;
+  if (ws.closed) return;
+  let onClose, onError, onAbort;
+  await new Promise((resolve, reject) => {
+    onClose = () => (getErr() ? reject(getErr()) : resolve());
+    onError = reject;
+    onAbort = () => reject(signal.reason);
+    ws.once('close', onClose);
+    ws.once('error', onError);
+    signal.addEventListener('abort', onAbort, { once: true });
+    ws.end();
+  }).finally(() => {
+    ws.off('close', onClose);
+    ws.off('error', onError);
+    signal.removeEventListener('abort', onAbort);
+  });
 }
 const pad = n => String(n).padStart(6, '0');
 export const chunkName = (kind, a, b) => `${kind}-${pad(a)}-${pad(b)}.mp4`;
@@ -111,7 +206,8 @@ export async function renderRange(o) {
   const {
     dir, w, h, fps, chunks, intermediate, outputs, workDir, reuse = false, key = null,
     openOptions, signal: outer, live, onProgress, settle = 'none', frameTimeoutMs, gpuMeter,
-    samples = 1, shutter = 0.5,
+    samples = 1, shutter = 0.5, spoolInput = shouldSpoolChunkInput(), closeGraceMs = CHUNK_CLOSE_GRACE_MS,
+    serializeOpen = shouldSpoolChunkInput(), openFilmFn = openFilm,
   } = o;
   const ac = new AbortController();
   // 任一路单帧超时、渲染失败或外面中止，都先走这里：同步冻结显卡秒计量（各路正在渲的帧算到此刻，之后读回的帧不再数），再去清理
@@ -169,7 +265,7 @@ export async function renderRange(o) {
           && videoFiles.every(file => fs.existsSync(file));
         const stale = ok ? changed(meta.deps) : null;
         if (stale) openOptions?.log?.info?.(`第 ${a}–${b - 1} 帧这一块渲好之后 ${stale} 变了：重渲`);
-        if (ok && !stale && (await Promise.all(videoFiles.map(file => probe(file, { signal }).then(p => p.video?.frames === b - a).catch(() => false)))).every(Boolean)) {
+        if (ok && !stale && (await Promise.all(videoFiles.map(file => probe(file, { signal, live, closeGraceMs }).then(p => p.video?.frames === b - a).catch(() => false)))).every(Boolean)) {
           meta.hashes.forEach((h, k) => hashes.set(a + k, h));
           for (const [p, [s]] of Object.entries(meta.deps)) deps.set(p, s);
           if (qa) await readyChunk(i, meta.pageQa);
@@ -192,34 +288,65 @@ export async function renderRange(o) {
   async function renderChunk(film, i, k, revisit) {
     const [a, b] = chunks[i];
     const partial = outputs.map(x => files[x.kind][i].replace(/\.mp4$/, '.partial.mp4'));
-    const args = intermediate === 'yuv420'
-      ? ['-y', '-loglevel', 'error', ...rawYuvInputArgs(w, h, fps)]
-      : ['-y', '-loglevel', 'error', '-f', 'image2pipe', '-framerate', String(fps), ...(intermediate === 'png' ? ['-c:v', 'png'] : ['-c:v', 'mjpeg']), '-i', '-'];
+    const spoolFile = spoolInput ? path.join(workDir, `.chunk-${pad(a)}-${pad(b)}-${process.pid}-${k}.in`) : null;
+    const args = buildChunkInputArgs({ intermediate, w, h, fps, src: spoolFile ?? '-' });
     // 输出写绝对路径：命令行里看得出它属于哪部作品、哪次运行（P17 的 H7 据此认残留进程）；编码结果与写相对路径相同
-    if (outputs.length === 1) args.push('-vf', outputs[0].vf, ...outputs[0].args, partial[0]);
+    // Windows 上（shouldSpoolChunkInput）：Node 管道句柄默认可继承，后起的浏览器 / FFmpeg 会拷走 stdin 写端；
+    // 实测 FFmpeg 8 即使带 -frames:v，libx264 lookahead 及 sch_stop() 仍会等 in#0 stdin EOF 才写 moov 退出，
+    // 故落临时文件再以 stdin:'ignore' 编码；-frames:v 仍保留用于强约束块帧数，码流与管道直喂逐字节一致。
+    if (outputs.length === 1) args.push('-vf', outputs[0].vf, ...outputs[0].args, '-frames:v', String(b - a), partial[0]);
     else {
       const labels = outputs.map((_, j) => `[o${j}]`);
       args.push('-filter_complex', `[0:v]split=${outputs.length}${outputs.map((_, j) => `[s${j}]`).join('')};` + outputs.map((x, j) => `[s${j}]${x.vf}${labels[j]}`).join(';'));
-      outputs.forEach((x, j) => args.push('-map', labels[j], ...x.args, partial[j]));
+      outputs.forEach((x, j) => args.push('-map', labels[j], ...x.args, '-frames:v', String(b - a), partial[j]));
     }
     const tempGray = qa && gray(i) + '.partial';
     if (qa) args.push(...telemetryOutputArgs(qa, tempGray));
-    const ff = spawn(FFMPEG(), args, { cwd: workDir, stdio: ['pipe', 'ignore', 'inherit'] });
-    live.add(ff);
-    const exited = new Promise(r => { ff.once('close', (code, sig) => r({ code, sig })); ff.once('error', error => r({ error })); });
-    ff.stdin.on('error', () => {});   // FFmpeg 中途退出时的 EPIPE：由 exited 报告
-    const stop = () => { try { ff.stdin.destroy(); } catch { /* 通道已关 */ } try { ff.kill('SIGKILL'); } catch { /* 进程已退 */ } };
-    signal.addEventListener('abort', stop, { once: true });
+    let ws = null, wsError = null, ff = null, exited = null;
+    const stop = () => {
+      try { ff?.stdin?.destroy(); } catch { /* 通道已关 */ }
+      try { ff?.kill('SIGKILL'); } catch { /* 进程已退 */ }
+    };
+    const spawnFf = () => {
+      ff = spawn(FFMPEG(), args, { cwd: workDir, stdio: [spoolInput ? 'ignore' : 'pipe', 'ignore', 'inherit'], windowsHide: true });
+      live.add(ff);
+      exited = waitProcessExit(ff, { closeGraceMs });
+      if (!spoolInput) ff.stdin.on('error', () => {});   // FFmpeg 中途退出时的 EPIPE：由 exited 报告
+      signal.addEventListener('abort', stop, { once: true });
+    };
+    const waitSpawn = async () => {
+      let onSpawn;
+      try {
+        return await Promise.race([new Promise(r => { onSpawn = () => r(null); ff.once('spawn', onSpawn); }), exited]);
+      } finally {
+        if (onSpawn) ff.off('spawn', onSpawn);
+      }
+    };
     const blockHashes = [], pageFrames = [], peaks = new Map();
     const useGpuCapture = intermediate === 'yuv420' || samples > 1;
     const cleanup = async () => {
       signal.removeEventListener('abort', stop);
-      if (ff.exitCode === null && ff.signalCode === null) stop();
-      await raceTimeout(exited, 10000);
-      live.delete(ff);
-      for (const p of [...partial, ...(qa ? [tempGray] : [])]) { try { fs.rmSync(p, { force: true }); } catch { /* 尽力清理半成品 */ } }
+      if (ws && !ws.closed) {
+        const wsClosed = new Promise(r => ws.once('close', r));
+        try { ws.destroy(); } catch { /* 通道已关 */ }
+        await raceTimeout(wsClosed, 2000);
+      }
+      ws = null;
+      if (ff) {
+        if (ff.exitCode === null && ff.signalCode === null) stop();
+        await raceTimeout(exited, 10000);
+        live.delete(ff);
+      }
+      for (const p of [...partial, ...(qa ? [tempGray] : []), ...(spoolFile ? [spoolFile] : [])]) { try { fs.rmSync(p, { force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* 尽力清理半成品 */ } }
     };
     const finish = async meta => {
+      if (signal.aborted) throw signal.reason;
+      if (!ff) {
+        spawnFf();
+        const early = await waitSpawn();
+        if (signal.aborted) throw signal.reason;
+        if (early) throw new RenderError('env.ffmpeg-spawn', `FFmpeg 没能启动（${describeExit(early)}）`, { hint: '运行 ffmpeg -version 确认可用；或设 FFMPEG 为完整路径' });
+      }
       let onAbort;
       const aborted = new Promise((_, reject) => {
         if (signal.aborted) reject(signal.reason);
@@ -234,7 +361,7 @@ export async function renderRange(o) {
       }
       if (r.code !== 0) throw new RenderError('failure.ffmpeg', `FFmpeg 编码第 ${a}–${b - 1} 帧时${describeExit(r)}`, { hint: 'FFmpeg 自己的报错见上面' });
       for (let j = 0; j < outputs.length; j++) {
-        const n = (await probe(partial[j], { signal })).video?.frames;
+        const n = (await probe(partial[j], { signal, live, closeGraceMs })).video?.frames;
         if (n !== b - a) throw new RenderError('contract.frame-count', `第 ${a}–${b - 1} 帧这一块编出来是 ${n} 帧，应为 ${b - a} 帧`, { hint: '编码器丢帧或重复帧：带上日志报告' });
       }
       const json = JSON.stringify(meta);
@@ -248,8 +375,15 @@ export async function renderRange(o) {
     };
     let handedOff = false;
     try {
-      const early = await Promise.race([new Promise(r => ff.once('spawn', () => r(null))), exited]);
-      if (early) throw new RenderError('env.ffmpeg-spawn', `FFmpeg 没能启动（${describeExit(early)}）`, { hint: '运行 ffmpeg -version 确认可用；或设 FFMPEG 为完整路径' });
+      if (spoolInput) {
+        ws = fs.createWriteStream(spoolFile);
+        ws.on('error', e => { wsError ??= e; });
+      } else {
+        spawnFf();
+        const early = await waitSpawn();
+        if (signal.aborted) throw signal.reason;
+        if (early) throw new RenderError('env.ffmpeg-spawn', `FFmpeg 没能启动（${describeExit(early)}）`, { hint: '运行 ffmpeg -version 确认可用；或设 FFMPEG 为完整路径' });
+      }
       for (let f = a; f < b; f++) {
         if (signal.aborted) throw signal.reason;
         const t = f / fps;
@@ -287,12 +421,18 @@ export async function renderRange(o) {
         if (qa && samples === 1) await recordPage(intermediate === 'png' ? img : null);
         const digest = sha256(img), hsh = qa ? digest : digest.slice(0, 16);
         hashes.set(f, hsh); blockHashes.push(hsh);
-        await feed(ff, img, exited, signal, where);
+        if (spoolInput) await writeSpoolFrame(ws, img, () => wsError, signal);
+        else await feed(ff, img, exited, signal, where);
         perFrame.push(Date.now() - f0);
         done++; rendered++;
         onProgress?.({ done, total, reused });
       }
-      ff.stdin.end();
+      if (spoolInput) {
+        await closeSpool(ws, () => wsError, signal);
+        ws = null;
+      } else {
+        ff.stdin.end();
+      }
       // 帧都喂完了：等 FFmpeg 编完、核对帧数、改名交给返回的 done，worker 先去渲下一块（输入与参数不变，码流逐字节不变）
       const meta = { a, b, key, hashes: blockHashes, deps: Object.fromEntries([...film.requests].map(([p, s]) => [p, [s, hashOf(p)]])) };
       if (qa) {
@@ -310,11 +450,28 @@ export async function renderRange(o) {
     }
   }
 
+  // Windows 上额外 worker 逐个冷启浏览器（第 0 路复用探测页立即开渲，不阻塞渲染），
+  // 避免 3+ 个 Chromium 同时向 127.0.0.1 发起 ES 模块/字体/底板连接风暴与 SwiftShader 初始化峰值争用。
+  let openGate = Promise.resolve();
+  const openSerial = fn => {
+    if (!serializeOpen) return fn();
+    let release;
+    const prev = openGate;
+    openGate = new Promise(r => { release = r; });
+    return prev.then(() => {
+      if (signal.aborted) throw signal.reason;
+      return fn();
+    }).catch(e => {
+      abort(e);   // 必须在 release() 唤醒下一路之前先置 signal.aborted，防止排队 worker 多起无用浏览器
+      throw e;
+    }).finally(() => release());
+  };
+
   async function worker(k) {
     let film = k === 0 && o.firstFilm ? o.firstFilm : null;
     const history = [];
     let cursor = 0, sequentialFilm = null, seekFilm = null;
-    const openProbe = () => openFilm(dir, { ...openOptions, handleSignals: false, signal });
+    const openProbe = () => openSerial(() => openFilmFn(dir, { ...openOptions, handleSignals: false, signal }));
     const replayOptions = { timeoutMs: frameTimeoutMs, settle, signal };
     async function replayFrame(probe, f, take, direct) {
       if (signal.aborted) throw signal.reason;
@@ -351,7 +508,8 @@ export async function renderRange(o) {
     try {
       if (signal.aborted) throw signal.reason;
       if (claimPeek() === null && !film) return;   // 没活：不必开浏览器
-      film ??= await openFilm(dir, { ...openOptions, handleSignals: false, signal });
+      film ??= await openSerial(() => (claimPeek() === null ? null : openFilmFn(dir, { ...openOptions, handleSignals: false, signal })));
+      if (!film) return;   // 排队等待期间剩余分块已被其他路领完，不再浪费启动浏览器
       // 计量边界：这一路页面上补丁守卫读记录的耗时从显卡秒里扣掉（守卫照常判补丁失败）
       if (gpuMeter) meterPatchChecks(film.page, { pause: () => gpuMeter.pause(k), resume: () => gpuMeter.resume(k) });
       for (const p of film.requests.keys()) hashOf(p);   // 页面刚就绪时的内容：渲染中途有人改文件，旁注也不会记成改后的
@@ -451,7 +609,7 @@ export async function concatChunks(list, out, { expectFrames, signal, live, work
     throw new RenderError('usage.bad-value', '锁定拼接时间轴需要可被帧率整除的正整数时间基', { hint: '例如 12288 / 24 = 512' });
   }
   if (!list.length) throw new RenderError('contract.concat-empty', `没有可拼接的片段：${out}`, { hint: '帧区间是空的：检查 --frames / --shot' });
-  const sig = await Promise.all(list.map(f => streamSignature(f, { signal })));
+  const sig = await Promise.all(list.map(f => streamSignature(f, { signal, live })));
   for (let i = 1; i < sig.length; i++) {
     const diff = Object.keys(sig[0]).filter(k => sig[i][k] !== sig[0][k]);
     if (diff.length) {
@@ -477,7 +635,7 @@ export async function concatChunks(list, out, { expectFrames, signal, live, work
   const mux = normalizePts ? ['-video_track_timescale', String(timescale)] : [];
   try {
     await must(FFMPEG(), ['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', listFile, '-c', 'copy', ...bsf, ...mux, ...metadata, partial], '拼接', { cwd: workDir, signal, live });
-    const p = await probe(partial, { signal });
+    const p = await probe(partial, { signal, live });
     if (p.video?.frames !== expectFrames) throw new RenderError('contract.frame-count', `拼接后是 ${p.video?.frames} 帧，应为 ${expectFrames} 帧`, { hint: '块文件不完整或参数不一致：去掉 --resume 重渲' });
     fs.renameSync(partial, out);
     return p;
