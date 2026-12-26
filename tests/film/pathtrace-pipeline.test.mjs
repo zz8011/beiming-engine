@@ -24,6 +24,7 @@ import { runSteps } from '../../tools/film/lib/pipeline.mjs';
 import { deliverSteps } from '../../tools/film/lib/deliver.mjs';
 import { createPathtraceStep, pathtraceSteps, renderPathtraceFrames } from '../../tools/film/lib/pathtrace-steps.mjs';
 import { cacheDir, cacheStatus, loadLock } from '../../tools/fonts/lock.mjs';
+import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const FILM_JS = path.join(ROOT, 'engine/production/film.js');
@@ -363,7 +364,7 @@ test('pathtrace preflight 与帧级缓存（不依赖 FFmpeg）：缺少运行�
   }
 });
 
-test('film.json 写了 fonts 的 D 作品：本机没取过片名字体时，开运行目录之前就停（退出码 3，给出取字体的命令）', () => {
+test('film.json 写了 fonts 的 D 作品：本机没取过片名字体时，开运行目录之前就停（退出码 3，给出取字体的命令）', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-title-')), before = process.env.BEIMING_FONT_CACHE;
   const f = createTempRouteDFilm(`pt-font-${process.pid}`, { fonts: [{ family: 'Noto Sans SC', source: 'noto-sans-sc', weight: 600 }] });
   try {
@@ -373,7 +374,7 @@ test('film.json 写了 fonts 的 D 作品：本机没取过片名字体时，开
   } finally {
     if (before === undefined) delete process.env.BEIMING_FONT_CACHE; else process.env.BEIMING_FONT_CACHE = before;
     f.cleanup();
-    fs.rmSync(tmp, { recursive: true, force: true });
+    await fsRetryRm(tmp, { recursive: true, force: true });
   }
 });
 
@@ -394,7 +395,7 @@ test('出静帧、出片时把 fonts 第一项的字体文件交给打包器；�
     if (!ready) return t.skip('本机没取过 noto-sans-sc（node tools/fonts/fetch.mjs --only noto-sans-sc，或设 BEIMING_FONT_CACHE）');
     const font = await handed('pt-font', { fonts: [{ family: 'Noto Sans SC', source: 'noto-sans-sc', weight: 600 }] });
     assert.deepEqual([path.basename(font.file), font.family, font.weight], ['NotoSansSC[wght].ttf', 'Noto Sans SC', 600]);
-  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  } finally { await fsRetryRm(tmp, { recursive: true, force: true }); }
 });
 
 test('D 路线完整流水线：stills 帧缓存复用、animatic 半分辨率预演、build 终检（含离线 texts.json + 对比度实测）与分镜 shotSpp 局部重渲', async t => {
@@ -557,7 +558,7 @@ async function withRealBundler(fn) {
     await fn({ setScene, setFilm, build, stills, outRoot });
   } finally {
     f.cleanup();
-    fs.rmSync(tmp, { recursive: true, force: true });
+    await fsRetryRm(tmp, { recursive: true, force: true });
   }
 }
 
@@ -629,11 +630,11 @@ test('真打包器：按新采样数渲好的帧，写进缓存时中途停掉�
     const { cacheKey } = await stills(frames);
     // 第 14 帧的位置放一个目录，换图换到这里必然报错：第 12、13 帧已经换成 40 的图，第 14 帧还没换
     const blocked = path.join(outRoot, 'cache', 'pt-frames', cacheKey, 'f_000014.png');
-    fs.rmSync(blocked);
+    await fsRetryRm(blocked);
     fs.mkdirSync(blocked);
     setFilm(film => { film.pathtrace.shotSpp.S02 = 40; });
     await assert.rejects(interrupted, e => e.message.includes('f_000014.png'));
-    fs.rmSync(blocked, { recursive: true });
+    await fsRetryRm(blocked, { recursive: true });
 
     setFilm(film => { film.pathtrace.shotSpp.S02 = 48; });
     assert.equal((await stills(frames)).rendered, 3);

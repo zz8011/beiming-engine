@@ -9,13 +9,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLI = path.join(ROOT, 'tools', 'repo-check.mjs');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-handbook-claims-'));
-const cleanup = () => fs.rmSync(TMP, { recursive: true, force: true });
-test.after(cleanup);
-process.once('exit', cleanup);
+test.after(() => fsRetryRm(TMP, { recursive: true, force: true }));
 
 /** 一句话一个文件，跑一次规则，返回报了错的文件 → 提示。 */
 function flagged(files) {

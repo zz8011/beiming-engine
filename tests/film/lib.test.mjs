@@ -18,6 +18,7 @@ import { reviewCommand } from '../../tools/film/commands/review.mjs';
 import { imageSize, encoderInfo, clickTrack, timecode, framemd5 } from '../../tools/film/lib/media.mjs';
 import { rerunCommand } from '../../tools/film/lib/session.mjs';
 import { ROOT, cleanupTestRoot } from './helpers.mjs';
+import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 
 const gateStatus = film => rawGateStatus(film, { deliveryMode: 'review' });
 const assertFinalAllowed = (film, status) => rawAssertFinalAllowed(film, status, { deliveryMode: 'review' });
@@ -429,7 +430,7 @@ test('机器 QA 通过但有字拿不准：把是哪条字、哪一帧带给终�
     const r = await run([warn('texts.glyphs', message), warn('texts.duration', '停留偏短')]);
     assert.deepEqual([r.message, r.look], ['QA 通过：2 项（注意 2 项）', [message]]);
     assert.deepEqual((await run([{ id: 'texts.glyphs', status: 'pass' }])).look, []);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { await fsRetryRm(dir, { recursive: true, force: true }); }
 });
 
 test('镜像作品：路径相对仓库根，页面是 entry 所在目录，运行目录在 mirror.outDir', () => {
@@ -561,7 +562,7 @@ test('D 路线的片名字体：fonts 第一项就是片名字体；没取过退
     assert.equal(fontsCheck(film('品牌', [{ family: 'x', source: 'no-such' }]), lock).exitCode, EXIT.CONTRACT);
   } finally {
     if (before === undefined) delete process.env.BEIMING_FONT_CACHE; else process.env.BEIMING_FONT_CACHE = before;
-    fs.rmSync(cache, { recursive: true, force: true });
+    await fsRetryRm(cache, { recursive: true, force: true });
   }
   for (const fonts of [undefined, []]) {
     assert.equal(fontsCheck(film('北冥', fonts ?? null)), null, '没写 fonts：不要求字体');
@@ -585,7 +586,7 @@ test('film check：没写 fonts 的 D 作品先提醒牌子上没有字，不等
     assert.equal(old.status, 'warn');
     assert.match(old.message, /routes\/d-pathtrace\/README\.md「给旧作品补片名」/);
     assert.notEqual((await row(true)).status, 'warn', '写了 fonts 的照常核对字体');
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  } finally { await fsRetryRm(root, { recursive: true, force: true }); }
 });
 
 test('出片前的检查（planSession）：不写文件；竖屏档位要生效描述；--size 是非交付的工作版；终渲档位要在 deliveries 里；预演、静帧不要生效描述', async () => {
