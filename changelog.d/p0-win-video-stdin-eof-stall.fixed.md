@@ -1,0 +1,4 @@
+- 根治 Windows env-smoke「C 路线出正式版」192/192 帧喂完后 300s 无输出挂死（timeout.stalled）：Windows 上 Node 子进程管道句柄默认可继承（无 CLOEXEC 等价物），后起的浏览器 / FFmpeg 进程会拷走先起的块编码器 stdin 管道写端，该编码器 `stdin.end()` 后 EOF 永远不到，FFmpeg 输入线程永久阻塞、块收尾 `await exited` 无限挂起，帧全部喂完后整进程静默直至 300s stall 看门狗杀树（run 51966440687 / job 160671263217）
+- `engine/render/lib/chunks.mjs` 块编码器（单输出与 filter_complex 多输出两分支）与 `engine/render/video.mjs` planMode 试渲 lane 的管喂 FFmpeg 一律带 `-frames:v <块帧数>`：喂满即自行退出，收尾不再依赖 stdin EOF（编码帧数不变，码流与按 EOF 收尾逐字节相同；与 aesthetic-gates 管喂 PAM 的既有做法一致）
+- 新增 `tests/render/ffmpeg-stdin-eof-hardening.test.mjs`：EOF 丢失（句柄继承）挂起负测（先红后绿，marker 实证退出发生在 EOF 之前）、双分支 + planMode 源码契约、真 FFmpeg 正向对照（全平台含 win32）
+- 对既有合规作品的画面与混音无影响；`rendererFingerprint` 随 chunks.mjs 变化自然失效旧镜头缓存（既定口径）

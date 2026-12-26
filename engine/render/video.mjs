@@ -428,7 +428,7 @@ async function planMode({ dir, opts, log, signal, w, h, fpsReq, film, intermedia
         ? rawYuvInputArgs(w, h, FPS)
         : ['-f', 'image2pipe', '-framerate', String(FPS), '-c:v', intermediate === 'png' ? 'png' : 'mjpeg', '-i', '-'];
       const p = spawn(FFMPEG(), ['-y', '-loglevel', 'error', ...inArgs,
-        '-vf', COLOR[intermediate], ...x264Args({ crf, preset }), ...TAGS, file], { stdio: ['pipe', 'ignore', 'inherit'] });
+        '-vf', COLOR[intermediate], ...x264Args({ crf, preset }), ...TAGS, '-frames:v', String(k), file], { stdio: ['pipe', 'ignore', 'inherit'] });
       openOptions.life?.track(p);
       const exited = new Promise(r => { p.once('close', code => r(code)); p.once('error', () => r(-1)); });
       p.stdin.on('error', () => {});

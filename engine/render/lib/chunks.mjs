@@ -196,11 +196,14 @@ export async function renderRange(o) {
       ? ['-y', '-loglevel', 'error', ...rawYuvInputArgs(w, h, fps)]
       : ['-y', '-loglevel', 'error', '-f', 'image2pipe', '-framerate', String(fps), ...(intermediate === 'png' ? ['-c:v', 'png'] : ['-c:v', 'mjpeg']), '-i', '-'];
     // 输出写绝对路径：命令行里看得出它属于哪部作品、哪次运行（P17 的 H7 据此认残留进程）；编码结果与写相对路径相同
-    if (outputs.length === 1) args.push('-vf', outputs[0].vf, ...outputs[0].args, partial[0]);
+    // -frames:v 绑死块帧数：Windows 上 Node 管道句柄默认可继承，后起的浏览器 / 编码器会拷走还在用的 stdin 管道
+    // 写端，stdin.end() 后 EOF 可能永远不到（env-smoke windows-2025 run 51966440687：192/192 帧喂完后挂 300s）——
+    // 喂满即退，收尾不依赖 EOF；编码帧数不变，码流与按 EOF 收尾逐字节相同
+    if (outputs.length === 1) args.push('-vf', outputs[0].vf, ...outputs[0].args, '-frames:v', String(b - a), partial[0]);
     else {
       const labels = outputs.map((_, j) => `[o${j}]`);
       args.push('-filter_complex', `[0:v]split=${outputs.length}${outputs.map((_, j) => `[s${j}]`).join('')};` + outputs.map((x, j) => `[s${j}]${x.vf}${labels[j]}`).join(';'));
-      outputs.forEach((x, j) => args.push('-map', labels[j], ...x.args, partial[j]));
+      outputs.forEach((x, j) => args.push('-map', labels[j], ...x.args, '-frames:v', String(b - a), partial[j]));
     }
     const tempGray = qa && gray(i) + '.partial';
     if (qa) args.push(...telemetryOutputArgs(qa, tempGray));
