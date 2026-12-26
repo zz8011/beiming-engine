@@ -28,6 +28,7 @@ import { requireFfmpeg } from './lib/proc.mjs';
 import { recordVideoVerifier, sha256File } from './lib/probe.mjs';
 import { readPageRecord } from './lib/page.mjs';
 import { readGeometry } from './lib/geometry.mjs';
+import { validateModelName } from './lib/vmaf.mjs';
 
 const COMMON = {
   '--json': { type: 'boolean', desc: 'stdout 只输出一个 JSON 信封' },
@@ -447,15 +448,43 @@ async function main(argv) {
   }
   if (sub === 'vmaf') {
     if (!opts.ref) throw usageError('缺少 --ref <参考视频>', 'node tools/qa/cli.mjs vmaf --help', 'usage.missing-argument');
-    // 附录 C1 契约：输入/参数错误一律 EXIT.USAGE (2)，绝不在跑 libvmaf 之后才报；--out 指向输入（相对路径规范化/symlink/硬链接）fail-closed 拒绝，绝不覆写
+    // 附录 C1 契约：输入、--n-subsample/--n-threads 正整数、--model 白名单与 --out 目录/落盘路径冲突均在跑 libvmaf 前校验并报 EXIT.USAGE (2)，绝不覆写已有文件
     checkInput(positionals[0]);
     if (!fs.existsSync(opts.ref) || !fs.statSync(opts.ref).isFile()) throw new QaError('usage.no-file', `参考视频不存在或不是普通文件：${opts.ref}`, { exitCode: EXIT.USAGE });
-    if (opts.nSubsample !== undefined && !Number.isInteger(opts.nSubsample)) throw usageError(`--n-subsample 要正整数（隔帧采样间隔），收到「${opts.nSubsample}」`, 'node tools/qa/cli.mjs vmaf --help', 'usage.bad-value');
-    if (opts.model !== undefined && !String(opts.model).trim()) throw usageError('--model 必须是非空的内建模型标识（空串/纯空白不接受，也不静默回退默认模型）', 'node tools/qa/cli.mjs vmaf --help', 'usage.bad-value');
+    if (opts.nSubsample !== undefined && !(Number.isSafeInteger(opts.nSubsample) && opts.nSubsample >= 1)) {
+      throw usageError(`--n-subsample 要正整数（隔帧采样间隔），收到「${opts.nSubsample}」`, 'node tools/qa/cli.mjs vmaf --help', 'usage.bad-value');
+    }
+    if (opts.nThreads !== undefined && !(Number.isSafeInteger(opts.nThreads) && opts.nThreads >= 1)) {
+      throw usageError(`--n-threads 要正整数（CPU 线程数），收到「${opts.nThreads}」`, 'node tools/qa/cli.mjs vmaf --help', 'usage.bad-value');
+    }
+    let modelName;
+    if (opts.model !== undefined) {
+      const mc = validateModelName(opts.model);
+      if (!mc.ok) throw usageError(mc.reason, 'node tools/qa/cli.mjs vmaf --help', 'usage.bad-value');
+      modelName = mc.model;
+    }
     if (opts.out) {
       const outAbs = path.resolve(opts.out);
+      const outReport = path.join(outAbs, 'vmaf.json');
       for (const [f, what] of [[positionals[0], '待测成片'], [opts.ref, '参考视频']]) {
-        if (sameFile(outAbs, path.resolve(f))) throw usageError(`--out 指向${what}本身（${f}），写 vmaf.json 会覆盖输入文件`, '把 --out 换到别的目录', 'usage.bad-value');
+        const inputAbs = path.resolve(f);
+        if (sameFile(outAbs, inputAbs) || sameFile(outReport, inputAbs)) {
+          throw usageError(`--out 指向${what}或输出报告 ${rel(outReport)} 与${what}（${f}）冲突，写 vmaf.json 会覆盖输入文件`, '把 --out 换到别的目录', 'usage.bad-value');
+        }
+      }
+      let outLstat;
+      try { outLstat = fs.lstatSync(outAbs, { throwIfNoEntry: false }); } catch (e) {
+        if (e?.code === 'ENOTDIR') throw usageError(`--out 路径上级包含非目录文件：${opts.out}`, '把 --out 换到合法目录路径', 'usage.bad-value');
+        throw e;
+      }
+      if (outLstat) {
+        let outStat;
+        try { outStat = fs.statSync(outAbs); } catch {
+          throw usageError(`--out 指向悬空符号链接或不可访问路径：${opts.out}`, '把 --out 换到有效目录路径', 'usage.bad-value');
+        }
+        if (!outStat.isDirectory()) {
+          throw usageError(`--out 必须指向目录，当前已存在非目录文件：${opts.out}`, '把 --out 换到目录路径', 'usage.bad-value');
+        }
       }
     }
     const { runVmafCheck } = await import('./checks/vmaf.mjs');
@@ -463,7 +492,7 @@ async function main(argv) {
       distorted: positionals[0], reference: opts.ref,
       ...(opts.nSubsample !== undefined ? { nSubsample: opts.nSubsample } : {}),
       ...(opts.nThreads !== undefined ? { nThreads: opts.nThreads } : {}),
-      ...(opts.model ? { model: opts.model } : {}),
+      ...(modelName ? { model: modelName } : {}),
       ...(opts.timeout ? { timeoutMs: opts.timeout * 1000 } : {}),
     });
     const outFiles = opts.out ? await writeOut(path.resolve(opts.out), [{ name: 'vmaf.json', data: JSON.stringify(r.evidence, null, 1) + '\n', kind: 'qa-vmaf' }]) : [];
