@@ -17,7 +17,7 @@
 //       message 换掉中断的错误说明；它自己负责限时。之后 run 再返回的结果不再输出
 //
 // 还没对齐的：各命令自己的错误码（如 env-check-failed）仍是扁平写法，C2 要求点分前缀，改造时一并换。
-import { CliError as BaseCliError, EXIT as BASE_EXIT, commandEnvelope, describeNodeParseArgsError, isMain, parseNodeArgs, wantsLiteralHelp } from '../../../core/foundation/cli.mjs';
+import { CliError as BaseCliError, EXIT as BASE_EXIT, commandEnvelope, describeNodeParseArgsError, isMain, parseNodeArgs, wantsLiteralHelp, SAME_PRESS_MS } from '../../../core/foundation/cli.mjs';
 
 export { isMain };
 
@@ -58,11 +58,15 @@ export function onCleanup(fn) {
   cleanups.push(fn);
   return () => { const i = cleanups.indexOf(fn); if (i >= 0) cleanups.splice(i, 1); };
 }
-export async function runCleanups() {
-  while (cleanups.length) {
-    const fn = cleanups.pop();
-    try { await fn(); } catch { /* 清理尽力而为，不覆盖原始错误 */ }
-  }
+// 两处同时收尾时，后来的等先来的做完再往下走（否则正文出错在收尾、中断又到，会没收完就退出）
+let cleaning = Promise.resolve();
+export function runCleanups() {
+  return (cleaning = cleaning.then(async () => {
+    while (cleanups.length) {
+      const fn = cleanups.pop();
+      try { await fn(); } catch { /* 清理尽力而为，不覆盖原始错误 */ }
+    }
+  }));
 }
 
 // 写完再退出：管道上 stdout 可能是异步的，直接 process.exit 会截断 JSON。after 在 stdout 写完、退出之前执行（例如把错误摘要写到 stderr）
@@ -86,24 +90,28 @@ export async function runCli({ command, argv = process.argv.slice(2), help, opti
   const json = argv.includes('--json');
   if (wantsLiteralHelp(argv)) return writeAndExit(help.trimEnd(), EXIT.OK);
 
-  let finished = false, interrupting = false;
+  let finished = false, interrupting = false, interruptedAt = 0, late = null;   // late：正文已经结束、正在收尾时来的中断
   const finish = async (exitCode, { error = null, warnings = [], outputs = [], extra = {}, human = '' } = {}) => {
     if (finished) return;
     finished = true;
     await runCleanups();
+    if (late) ({ exitCode, error } = late);
     if (json) return writeAndExit(JSON.stringify(envelope({ command, exitCode, error, outputs, warnings, ...extra })), exitCode);
     // 先出报告（stdout），最后一行是错误与下一步（stderr）：终端里读到的最后一句就是该做什么
     return writeAndExit(human, exitCode, error ? () => log(`${command}：${error.message}${error.hint ? `\n下一步：${error.hint}` : ''}`) : null);
   };
   for (const [sig, code] of [['SIGINT', EXIT.SIGINT], ['SIGTERM', EXIT.SIGTERM]]) {
     process.on(sig, async () => {
-      if (finished || interrupting) process.exit(code);          // 清理途中再按一次：立即退出
-      interrupting = true;
+      if (interrupting && performance.now() - interruptedAt < SAME_PRESS_MS) return;
+      if (interrupting) process.exit(code);          // 清理途中再按一次：立即退出
+      interrupting = true; interruptedAt = performance.now();
       let message = `收到 ${sig}，已停止并清理`, extra = {};
+      const hint = '重新运行同一条命令即可，已完成的步骤会跳过';
+      if (finished) { late = { exitCode: code, error: { code: 'interrupted', message, hint } }; return; }
       if (onInterrupt) {
         try { ({ message = message, ...extra } = (await onInterrupt(sig)) || {}); } catch { /* 拿不到就只报中断 */ }
       }
-      finish(code, { error: { code: 'interrupted', message, hint: '重新运行同一条命令即可，已完成的步骤会跳过' }, extra });
+      finish(code, { error: { code: 'interrupted', message, hint }, extra });
     });
   }
 

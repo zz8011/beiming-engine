@@ -30,7 +30,7 @@ import { EXIT, FilmError, asFilmError } from './exit.mjs';
 import { ROOT, rel, gitInfo, toolVersions, findPython, hashTree, hashJson, fileHash, sha256File } from './repo.mjs';
 import { preflight as envPreflight } from '../../env/preflight.mjs';
 import { USAGE_RECEIPT_ENV, writeUsageReceipt } from '../../../engine/render/lib/usage.mjs';
-import { OUTPUTS_MANIFEST_ENV } from '../../../core/foundation/cli.mjs';
+import { OUTPUTS_MANIFEST_ENV, SAME_PRESS_MS } from '../../../core/foundation/cli.mjs';
 import { fontsCheck } from './fonts.mjs';
 import { pythonEnv } from '../../../core/foundation/python.mjs';
 import { findSh, shFix } from '../../env/lib/sh.mjs';
@@ -46,7 +46,7 @@ import * as media from './media.mjs';
 import { envelope, emit } from './output.mjs';
 
 let current = null;
-let signalled = false;
+let signalled = false, signalledAt = 0;
 // 不走 openSession 的命令（check、qa）登记自己的收尾（删临时目录、放锁），收到中断时一并执行
 const cleanups = new Set();
 export function onInterrupt(fn) { cleanups.add(fn); return () => cleanups.delete(fn); }
@@ -57,7 +57,7 @@ export function onInterrupt(fn) { cleanups.add(fn); return () => cleanups.delete
 // 收尾期间挡下别处的退出（例如浏览器启动器默认的信号处理会自己以 130 退出），等信封写完再退。
 // 收尾有时限 STOP_DEADLINE_MS：发信封前按单调时钟复查，过了截止就不发信封直接退出；另有一个独立线程的看门狗，
 // 主线程卡在同步操作上（定时器排不上）时到点照样结束本进程，那种情况同样没有信封、不带用量。
-// 第二次中断立即退出（不再等清理）。不能发信号的场合（Windows）用 IPC 消息 { type: 'stop' } 通知，按 SIGTERM 处理。
+// 再按一次立即退出（不再等清理）；离第一次不到 SAME_PRESS_MS 的是同一次按键的重复，不算。不能发信号的场合（Windows）用 IPC 消息 { type: 'stop' } 通知，按 SIGTERM 处理。
 export const STOP_DEADLINE_MS = 30000;
 export const wasSignalled = () => signalled;
 const realExit = process.exit.bind(process);
@@ -76,8 +76,8 @@ check();`, { eval: true });
 }
 function onSignal(sig) {
   const code = sig === 'SIGINT' ? EXIT.SIGINT : sig === 'SIGTERM' ? EXIT.SIGTERM : 129;
-  if (signalled) { realExit(code); }
-  signalled = true;
+  if (signalled) { if (performance.now() - signalledAt >= SAME_PRESS_MS) realExit(code); return; }
+  signalled = true; signalledAt = performance.now();
   const deadlineNs = process.hrtime.bigint() + BigInt(STOP_DEADLINE_MS) * 1_000_000n;
   process.exit = () => {};   // 停止期间别处的退出一律挡下；只有下面的 realExit 真正退出
   process.stderr.write(`\n收到 ${sig}：结束子进程、还原旧位置、写 run.json 后退出……\n`);
