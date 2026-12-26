@@ -62,31 +62,67 @@ export function preflight() {
   return r;
 }
 
-/** 跑一个子进程；signal 中止时 SIGKILL。stdout 只在 capture 时收集；stderr 留最后 8 KB 做报错 */
-export function run(bin, args, { cwd, signal, capture = false, live } = {}) {
+/** 跑一个子进程；signal 中止时 SIGKILL；exit 后若 close 迟迟不触发（Windows 句柄被兄弟进程继承）则宽限后销毁管道结算。stdout 只在 capture 时收集；stderr 留最后 8 KB 做报错 */
+export function run(bin, args, { cwd, signal, capture = false, live, timeoutMs = 0, closeGraceMs = 5000 } = {}) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason);
-    const p = spawn(bin, args, { cwd, stdio: ['ignore', capture ? 'pipe' : 'ignore', 'pipe'] });
+    const p = spawn(bin, args, { cwd, stdio: ['ignore', capture ? 'pipe' : 'ignore', 'pipe'], windowsHide: true });
     live?.add(p);
-    let out = '', err = '';
+    let out = '', err = '', settled = false, closeTimer = null, timeoutTimer = null;
     if (capture) p.stdout.on('data', d => { out += d; });
     p.stderr.on('data', d => { err = (err + d).slice(-8192); });
-    const onAbort = () => { try { p.kill('SIGKILL'); } catch { /* 进程已退出 */ } };
-    signal?.addEventListener('abort', onAbort, { once: true });
+    const destroyStdio = () => {
+      try { p.stdout?.destroy(); } catch { /* 通道已关 */ }
+      try { p.stderr?.destroy(); } catch { /* 通道已关 */ }
+    };
+    const killHard = () => {
+      try { p.kill('SIGKILL'); } catch { /* 进程已退出 */ }
+      destroyStdio();
+    };
+    const onAbort = () => {
+      killHard();
+      done({ code: null, sig: 'SIGKILL' });
+    };
+    const onError = error => done({ code: null, error });
+    const onExit = (code, sig) => {
+      if (settled || closeTimer) return;
+      closeTimer = setTimeout(() => {
+        destroyStdio();
+        done({ code, sig });
+      }, closeGraceMs);
+    };
+    const onClose = (code, sig) => done({ code, sig });
     const done = r => {
-      live?.delete(p); signal?.removeEventListener('abort', onAbort);
+      if (settled) return;
+      settled = true;
+      if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+      if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = null; }
+      p.off('exit', onExit);
+      p.off('close', onClose);
+      live?.delete(p);
+      signal?.removeEventListener('abort', onAbort);
       if (signal?.aborted) return reject(signal.reason);
       resolve({ ...r, stdout: out, stderr: err });
     };
-    p.once('error', error => done({ code: null, error }));
-    p.once('close', (code, sig) => done({ code, sig }));
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (timeoutMs > 0) {
+      timeoutTimer = setTimeout(() => {
+        killHard();
+        done({ code: null, sig: 'SIGKILL', timedOut: true, timeoutMs });
+      }, timeoutMs);
+    }
+    // 保留 error 监听至进程对象回收：abort/timeout 先结算时，spawn 迟到的 ENOENT 不能变成未捕获异常。
+    p.on('error', onError);
+    p.once('exit', onExit);
+    p.once('close', onClose);
   });
 }
 
-/** run() 非零就抛 RenderError：起不来 env.ffmpeg-spawn（3），非零退出 failure.ffmpeg（1） */
+/** run() 非零就抛 RenderError：起不来 env.ffmpeg-spawn（3），超时 timeout.ffmpeg（124），非零退出 failure.ffmpeg（1） */
 export async function must(bin, args, what, opts = {}) {
   const r = await run(bin, args, opts);
   if (r.error) throw new RenderError('env.ffmpeg-spawn', `${what}：无法运行 ${bin}（${r.error.message}）`, { hint: '运行 node tools/env/doctor.mjs 查 FFmpeg；装在别处就设 FFMPEG / FFPROBE 为完整路径' });
+  if (r.timedOut) throw new RenderError('timeout.ffmpeg', `${what}超时：${bin} 超过 ${Math.round((r.timeoutMs ?? 0) / 1000)} 秒未结束，已终止`, { hint: '检查磁盘与输入片段，或排查 FFmpeg 编码/封装进程是否阻塞' });
   if (r.code !== 0) throw new RenderError('failure.ffmpeg', `${what}失败：${bin} 退出码 ${r.code ?? r.sig}：${firstLine(r.stderr.split('\n').slice(-3).join('\n'))}`, { hint: 'FFmpeg 自己的报错见上面；常见原因：磁盘满、输出目录不可写、输入文件损坏' });
   return r;
 }
@@ -94,11 +130,12 @@ export async function must(bin, args, what, opts = {}) {
 const ratio = s => { const [a, b] = String(s || '0/1').split('/').map(Number); return b ? a / b : Number(a) || 0; };
 
 /** 探测一个媒体文件：视频流的尺寸、帧率、像素格式、色彩标记、帧数（数包，不解码），音频流的采样率与声道 */
-export async function probe(file, { signal } = {}) {
+export async function probe(file, { signal, live, timeoutMs = 120000, closeGraceMs } = {}) {
   const r = await run(FFPROBE(), ['-v', 'error', '-count_packets', '-show_entries',
     'stream=index,codec_type,codec_name,profile,level,width,height,pix_fmt,color_range,color_space,color_primaries,color_transfer,r_frame_rate,avg_frame_rate,nb_read_packets,sample_rate,channels:format=duration,size',
-    '-of', 'json', file], { capture: true, signal });
+    '-of', 'json', file], { capture: true, signal, live, timeoutMs, closeGraceMs });
   if (r.error) throw new RenderError('env.ffprobe-missing', `无法运行 ffprobe（${FFPROBE()}：${r.error.message}）`, { hint: '装 FFmpeg ≥ 7（带 ffprobe），或设 FFPROBE 为完整路径' });
+  if (r.timedOut) throw new RenderError('timeout.ffprobe', `探测超时：${FFPROBE()} 读取 ${file} 超过 ${Math.round((r.timeoutMs ?? 0) / 1000)} 秒未结束，已终止`, { hint: '检查磁盘与媒体文件，或排查 ffprobe 进程是否阻塞' });
   if (r.code !== 0) throw new RenderError('contract.probe', `读不出媒体信息：${file}（${firstLine(r.stderr)}）`, { hint: '文件可能不完整或不是视频；重新生成它' });
   const j = JSON.parse(r.stdout || '{}');
   const v = (j.streams ?? []).find(s => s.codec_type === 'video') ?? null;
@@ -118,11 +155,12 @@ export async function probe(file, { signal } = {}) {
  * 视频流的“能不能直接拼接”签名（不数包，快）：编码、档次、像素格式、画幅、帧率、时间基与色彩标记。
  * concat 复制拼接要求各段这些都相同。
  */
-export async function streamSignature(file, { signal } = {}) {
+export async function streamSignature(file, { signal, live, timeoutMs = 120000, closeGraceMs } = {}) {
   const r = await run(FFPROBE(), ['-v', 'error', '-select_streams', 'v:0', '-show_entries',
     'stream=codec_name,profile,pix_fmt,width,height,r_frame_rate,time_base,color_range,color_space,color_primaries,color_transfer',
-    '-of', 'json', file], { capture: true, signal });
+    '-of', 'json', file], { capture: true, signal, live, timeoutMs, closeGraceMs });
   if (r.error) throw new RenderError('env.ffprobe-missing', `无法运行 ffprobe（${FFPROBE()}：${r.error.message}）`, { hint: '装 FFmpeg ≥ 7（带 ffprobe），或设 FFPROBE 为完整路径' });
+  if (r.timedOut) throw new RenderError('timeout.ffprobe', `读取流签名超时：${FFPROBE()} 读取 ${file} 超过 ${Math.round((r.timeoutMs ?? 0) / 1000)} 秒未结束，已终止`, { hint: '检查磁盘与媒体文件，或排查 ffprobe 进程是否阻塞' });
   if (r.code !== 0) throw new RenderError('contract.probe', `读不出媒体信息：${file}（${firstLine(r.stderr)}）`, { hint: '文件可能不完整或不是视频；重新生成它' });
   const v = (JSON.parse(r.stdout || '{}').streams ?? [])[0] ?? {};
   return {

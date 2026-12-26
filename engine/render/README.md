@@ -182,6 +182,7 @@ node engine/render/video.mjs films/x                          # 出到 films/x/o
 | `busy.slots-full`、`busy.gpu`、`busy.port` | 5 | 渲染槽位满、共享 GPU 正忙（`--no-wait`）、端口被占 | 排队或换时段 / 端口 |
 | `timeout.ready`、`timeout.frame`、`timeout.page` | 124 | 等 READY、单帧 render、打开页面超时 | 看报错；重场景调大 `--ready-timeout` / `--frame-timeout` |
 | `timeout.slot`、`timeout.gpu-busy` | 124 | 排队等槽位 / 共享 GPU 超时 | 查卡住的渲染 |
+| `timeout.ffmpeg`、`timeout.ffprobe` | 124 | FFmpeg 编码 / 封装或 ffprobe 探测超时 | 检查磁盘与输入片段，排查子进程是否阻塞 |
 | `failure.render-throw`、`failure.page-error`、`failure.page-crash` | 1 | render 抛错、页面未捕获异常、页面崩溃 | `still.mjs <目录> --frame <帧>` 单独复现 |
 | `failure.shader-error`、`failure.context-lost` | 1 | 着色器编译失败、WebGL 上下文丢失 | 修 GLSL；减路数或尺寸，查共享 GPU |
 | `failure.asset-missing`、`failure.asset-failed`、`failure.network-blocked` | 1 | 缺本地文件、读文件失败、页面访问外网 | 修路径、准备素材；确需联网加 `--allow-network` |

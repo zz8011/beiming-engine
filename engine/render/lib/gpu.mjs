@@ -81,20 +81,44 @@ export function resolveGpuPolicy(value, { env = process.env } = {}) {
  * 启动浏览器。Playwright 默认不接管信号（handleSignals=false）：调用方自己清理；库调用方可以传 true。
  * 浏览器启动失败（没装 headless shell、BEIMING_CHROME 指错）→ env.browser-launch（退出码 3）。
  */
-export async function launchBrowser({ angle = defaultAngle(), handleSignals = false, executablePath = chromeExecutable() } = {}) {
+export async function launchBrowser({ angle = defaultAngle(), handleSignals = false, executablePath = chromeExecutable(), timeoutMs = null, signal = null } = {}) {
+  if (signal?.aborted) throw signal.reason;
   const chromium = await chromiumLib();
+  if (signal?.aborted) throw signal.reason;
+  const launchOpts = {
+    executablePath, args: chromeArgs(angle),
+    handleSIGINT: handleSignals, handleSIGTERM: handleSignals, handleSIGHUP: handleSignals,
+    ...(Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeout: timeoutMs } : {}),
+  };
+  let onAbort = null;
   try {
-    return await chromium.launch({
-      executablePath, args: chromeArgs(angle),
-      handleSIGINT: handleSignals, handleSIGTERM: handleSignals, handleSIGHUP: handleSignals,
+    const launch = chromium.launch(launchOpts);
+    if (!signal) return await launch;
+    const aborted = new Promise((_, reject) => {
+      onAbort = () => {
+        launch.then(b => b.close().catch(() => {}), () => {});
+        reject(signal.reason);
+      };
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
     });
+    return await Promise.race([launch, aborted]);
   } catch (e) {
+    if (signal?.aborted) throw signal.reason;
+    if (e?.name === 'TimeoutError') {
+      const over = Number.isFinite(timeoutMs) && timeoutMs > 0 ? `（超过 ${timeoutMs / 1000} 秒）` : '';
+      throw new RenderError('timeout.page', `启动无头浏览器超时${over}`, {
+        hint: '浏览器进程启动卡住：减少 --workers 或检查无头浏览器进程状态与显卡驱动；确实慢就调大 --ready-timeout（或 BEIMING_READY_TIMEOUT）',
+      });
+    }
     const first = String(e?.message ?? e).split('\n').find(l => l.trim()) ?? '';
     const missing = /Executable doesn't exist|ENOENT|not found/i.test(String(e?.message));
     throw new RenderError('env.browser-launch', `无头浏览器起不来：${first}`, {
       hint: missing ? (executablePath ? `BEIMING_CHROME=${executablePath} 指向的文件不存在` : '运行 beiming setup 安装 Playwright 自带的 chromium-headless-shell（版本与 package.json 锁定的 playwright-core 一致）')
         : '检查 BEIMING_CHROME 与显卡驱动；node tools/rtx/gpucheck.mjs 可逐个后端试',
     });
+  } finally {
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort);
   }
 }
 

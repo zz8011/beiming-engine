@@ -35,7 +35,7 @@ import { environment, baseRecord, writeRecord, writeLatest, sha256File, selfChec
 import { resolveProfile } from './lib/profiles.mjs';
 import { createGpuMeter, writeUsageReceipt } from './lib/usage.mjs';
 import { readFilm, pickShot } from './lib/film.mjs';
-import { planFilmChunks, renderRange, concatChunks } from './lib/chunks.mjs';
+import { planFilmChunks, renderRange, concatChunks, shouldSpoolChunkInput } from './lib/chunks.mjs';
 import { aigcMetadata } from './lib/mux.mjs';
 import { loadProfiles as loadQaProfiles, resolveProfile as resolveQaProfile } from './lib/qa-profiles.mjs';
 
@@ -335,6 +335,7 @@ async function main({ opts, args, ctx, log, life, signal, setRunJson }) {
 
     // 3) 拼接、核对、原子改名
     const te = Date.now();
+    log.info(`合并 ${chunks.length} 个分块…`);
     const outputsDone = [];
     for (const x of outputs) {
       const p = await concatChunks(r.files[x.kind], x.file, { expectFrames: b - a, signal, live: life.procs, workDir, metadata: aigc.args, life });
@@ -342,6 +343,7 @@ async function main({ opts, args, ctx, log, life, signal, setRunJson }) {
       outputsDone.push({ path: repoPath(ROOT, x.file), sha256: sha, kind: x.kind === 'master' ? 'video' : 'web', probe: p });
     }
     if (qaDir) {
+      log.info('核对母版视频码流…');
       const hash = await videoStreamSha256(out, args => must(FFMPEG(), args, '核对母版视频码流', { capture: true, signal, live: life.procs }));
       fs.mkdirSync(qaDir, { recursive: true });
       for (const [name, doc] of Object.entries(r.qaRecords)) writeJson(path.join(qaDir, name + '.json'), { ...doc, videoStreamSha256: hash });
@@ -424,21 +426,34 @@ async function planMode({ dir, opts, log, signal, w, h, fpsReq, film, intermedia
     const tc = Date.now();
     const lane = async (film_, i) => {
       const file = path.join(tmp.dir, `lane${i}.mp4`);
+      const spool = shouldSpoolChunkInput() ? path.join(tmp.dir, `lane${i}.in`) : null;
       const inArgs = intermediate === 'yuv420'
-        ? rawYuvInputArgs(w, h, FPS)
-        : ['-f', 'image2pipe', '-framerate', String(FPS), '-c:v', intermediate === 'png' ? 'png' : 'mjpeg', '-i', '-'];
-      const p = spawn(FFMPEG(), ['-y', '-loglevel', 'error', ...inArgs,
-        '-vf', COLOR[intermediate], ...x264Args({ crf, preset }), ...TAGS, '-frames:v', String(k), file], { stdio: ['pipe', 'ignore', 'inherit'] });
-      openOptions.life?.track(p);
-      const exited = new Promise(r => { p.once('close', code => r(code)); p.once('error', () => r(-1)); });
-      p.stdin.on('error', () => {});
+        ? [...rawYuvInputArgs(w, h, FPS).slice(0, -1), spool ?? '-']
+        : ['-f', 'image2pipe', '-framerate', String(FPS), '-c:v', intermediate === 'png' ? 'png' : 'mjpeg', '-i', spool ?? '-'];
+      const encodeArgs = ['-y', '-loglevel', 'error', ...inArgs,
+        '-vf', COLOR[intermediate], ...x264Args({ crf, preset }), ...TAGS, '-frames:v', String(k), file];
+      const spawnLane = stdio => {
+        const proc = spawn(FFMPEG(), encodeArgs, { stdio, windowsHide: true });
+        openOptions.life?.track(proc);
+        return { proc, done: new Promise(r => { proc.once('close', c => r(c)); proc.once('error', () => r(-1)); }) };
+      };
+      let p = null, exited = null;
+      if (!spool) {
+        ({ proc: p, done: exited } = spawnLane(['pipe', 'ignore', 'inherit']));
+        p.stdin.on('error', () => {});
+      }
+      const frames = [];
       for (let j = 1; j <= k; j++) {
         const s0 = Date.now();
         const img = await grab(film_, Math.min(b - 1, Math.max(a, starts[i]) + j));
         renderMs.push(Date.now() - s0);
-        if (!p.stdin.write(img)) await Promise.race([new Promise(r => p.stdin.once('drain', r)), exited]);
+        if (spool) frames.push(img);
+        else if (!p.stdin.write(img)) await Promise.race([new Promise(r => p.stdin.once('drain', r)), exited]);
       }
-      p.stdin.end();
+      if (spool) {
+        fs.writeFileSync(spool, Buffer.concat(frames));
+        ({ proc: p, done: exited } = spawnLane(['ignore', 'ignore', 'inherit']));
+      } else p.stdin.end();
       const code = await exited;
       if (code !== 0) throw new RenderError('failure.ffmpeg', `试编码失败（退出码 ${code}）`, { hint: 'FFmpeg 自己的报错见上面' });
       return fs.statSync(file).size;
