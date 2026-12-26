@@ -4,7 +4,7 @@
 // 测试文件（*.test.*）只做语法与循环检查，不参与分层方向判定（与 beiming/kernel/guard.mjs 的口径一致）。
 // fail-closed：缺受保护目录、0 样本、不可读目录/文件、符号链接逃逸/悬空/循环、语法错误一律报错。
 import fs from 'node:fs';
-import { collectFiles, loadAcorn, analyzeModuleSource, resolveRelative, findCycles, NODE_BUILTINS } from './_lib.mjs';
+import { collectFiles, loadAcorn, analyzeModuleSource, resolveRelative, findCycles, isNodeBuiltin } from './_lib.mjs';
 
 export const RULE_ID = 'nanolize.arch-boundary';
 export const PROTECTED_ROOTS = Object.freeze(['core', 'packages/audio']);
@@ -98,7 +98,7 @@ export function analyzeArchBoundary({ files, fileSet = null, acornMod, allowedPa
           if (!isTest) add('boundary.path-escape', rel, `导入路径越界（绝对路径）：${spec}`, { line: imp.line });
           continue;
         }
-        if (NODE_BUILTINS.has(spec) || NODE_BUILTINS.has(spec.replace(/^node:/, ''))) continue;
+        if (isNodeBuiltin(spec)) continue;
         if (!isTest && !allowedPackages.has(packageRoot(spec))) {
           add('boundary.undeclared-package', rel, `受保护目录导入了未声明的第三方包：${spec}`, { line: imp.line, hint: '只在 dependencies / optionalDependencies 里声明过的运行时包才可导入' });
         }

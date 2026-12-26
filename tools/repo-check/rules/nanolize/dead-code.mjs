@@ -57,7 +57,7 @@ export function analyzeDeadCode({ files, acornMod, publicRoots = new Set(), allo
   const protectedFiles = files.filter((f) => PROTECTED_ROOTS.some((r) => f.rel.startsWith(`${r}/`)) && !TEST_FILE_RE.test(f.rel));
   const protectedSet = new Set(protectedFiles.map((f) => f.rel));
   if (!protectedFiles.length) {
-    return { deadExports: [], orphans: [], manualEntries: [], zeroSamples: true, stats: { files: files.length, protectedFiles: 0, consumers: files.length } };
+    return { deadExports: [], orphans: [], rawDeadExports: [], rawOrphans: [], manualEntries: [], zeroSamples: true, stats: { files: files.length, protectedFiles: 0, consumers: files.length } };
   }
 
   const parsed = new Map(); // rel -> { exports: Map(name->line), exportAll: [{specifier,line}], imports: [...], parseError }
@@ -134,7 +134,7 @@ export function analyzeDeadCode({ files, acornMod, publicRoots = new Set(), allo
     }
   }
 
-  const deadExports = [];
+  const rawDeadExports = [];
   const maybeDead = [];
   for (const f of protectedFiles) {
     if (publicRoots.has(f.rel)) continue;
@@ -142,10 +142,8 @@ export function analyzeDeadCode({ files, acornMod, publicRoots = new Set(), allo
     if (!info?.ok) continue;
     const all = demandAll.has(f.rel);
     const names = demand.get(f.rel) ?? new Set();
-    const allowNames = new Set(allowList.deadExports[f.rel] ?? []);
     for (const [name, line] of [...info.exports.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
       if (all || names.has(name)) continue;
-      if (allowNames.has(name)) continue;
       maybeDead.push({ rel: f.rel, name, line });
     }
   }
@@ -158,20 +156,16 @@ export function analyzeDeadCode({ files, acornMod, publicRoots = new Set(), allo
       if (other.rel === cand.rel) continue;
       if (re.test(other.source)) { mentioned = true; break; }
     }
-    if (!mentioned) deadExports.push(cand);
+    if (!mentioned) rawDeadExports.push(cand);
   }
 
   // 文本引用集合：除导入外的字符串/注释/doc/config 里点名或用法注释都算「非孤儿」
-  const orphans = [];
+  const rawOrphans = [];
   const manualEntries = [];
   const sources = [...files].map((f) => ({ rel: f.rel, source: f.source }));
   for (const f of protectedFiles) {
     if (publicRoots.has(f.rel) || moduleUsed.has(f.rel)) continue;
-    if (f.rel.startsWith('core/backends/bench') || f.rel.startsWith('core/comp/bench') || f.rel.startsWith('packages/audio/bench')) {
-      // 手工基准脚本：有「用法：」注释即算登记入口
-    }
-    const src = f.source;
-    if (MANUAL_ENTRY_RE.test(src)) { manualEntries.push(f.rel); continue; }
+    if (MANUAL_ENTRY_RE.test(f.source)) { manualEntries.push(f.rel); continue; }
     const base = path.posix.basename(f.rel);
     let mentioned = false;
     for (const other of sources) {
@@ -179,10 +173,12 @@ export function analyzeDeadCode({ files, acornMod, publicRoots = new Set(), allo
       if (other.source.includes(f.rel) || other.source.includes(base) || other.source.includes(base.replace(/\.(mjs|cjs|js)$/, ''))) { mentioned = true; break; }
     }
     if (mentioned) continue;
-    if (allowList.orphans.has(f.rel)) continue;
-    orphans.push(f.rel);
+    rawOrphans.push(f.rel);
   }
-  return { deadExports, orphans, manualEntries, stats: { files: files.length, protectedFiles: protectedFiles.length, consumers: files.length - protectedFiles.length } };
+  // 基线条目只用于抑制「新增违规」；raw* 供过期基线（freshness）判定使用，避免存量项被误判为过期。
+  const deadExports = rawDeadExports.filter((d) => !(allowList.deadExports[d.rel] ?? []).includes(d.name));
+  const orphans = rawOrphans.filter((rel) => !allowList.orphans.has(rel));
+  return { deadExports, orphans, rawDeadExports, rawOrphans, manualEntries, stats: { files: files.length, protectedFiles: protectedFiles.length, consumers: files.length - protectedFiles.length } };
 }
 
 function loadBaseline(ctx) {
@@ -194,28 +190,24 @@ function loadBaseline(ctx) {
 }
 
 export function analyzeDeadCodeFindings({ files, acornMod, publicRoots, baseline }) {
-  const { deadExports, orphans, manualEntries, zeroSamples, stats } = analyzeDeadCode({ files, acornMod, publicRoots, allowList: baseline });
+  const { deadExports, orphans, rawDeadExports, rawOrphans, manualEntries, zeroSamples, stats } = analyzeDeadCode({ files, acornMod, publicRoots, allowList: baseline });
   const findings = [];
   if (zeroSamples) findings.push({ level: 'error', code: 'dead-code.zero-samples', file: null, message: '[dead-code.zero-samples] 受保护目录没有扫描到任何 JS 文件（0 样本防护）' });
   for (const d of deadExports) findings.push({ level: 'error', code: 'dead-code.dead-export', file: d.rel, line: d.line || undefined, message: `[dead-code.dead-export] 死导出：${d.rel} 导出的 ${d.name} 在全仓没有任何消费方`, hint: '删除该 export（若仅本文件内部使用则去掉 export 关键字），或补齐真实调用方' });
   for (const o of orphans) findings.push({ level: 'error', code: 'dead-code.orphan-module', file: o, message: `[dead-code.orphan-module] 孤儿模块：${o} 未被任何文件导入或引用`, hint: '删除该文件，或在文件头写明「// 用法：node <路径>」登记为手工入口' });
-  // 基线过期检查：存量已消失的要求同步下调基线
+  // 基线过期检查：拿未过滤的 raw 集合对照基线——存量仍在则不放行误报，已恢复使用或已清理/删除才要求同步下调。
   const liveDead = new Map();
-  for (const d of deadExports) { if (!liveDead.has(d.rel)) liveDead.set(d.rel, new Set()); liveDead.get(d.rel).add(d.name); }
+  for (const d of rawDeadExports) { if (!liveDead.has(d.rel)) liveDead.set(d.rel, new Set()); liveDead.get(d.rel).add(d.name); }
   for (const [rel, names] of Object.entries(baseline.deadExports ?? {})) {
     for (const n of names) {
-      const info = analyzeModuleSource(rel, files.find((f) => f.rel === rel)?.source ?? '', acornMod);
-      // 基线里登记但已不再死（或文件已删）的条目：要求同步下调
       if (!liveDead.get(rel)?.has(n)) findings.push({ level: 'error', code: 'dead-code.stale-baseline', file: BASELINE_FILE, message: `[dead-code.stale-baseline] 基线里的死导出 ${rel}#${n} 已不再是存量（文件/导出已清理或已恢复使用），请同步下调基线` });
-      void info;
     }
   }
   for (const rel of baseline.orphans ?? []) {
-    const exists = files.some((f) => f.rel === rel);
-    if (!exists || !orphans.includes(rel)) findings.push({ level: 'error', code: 'dead-code.stale-baseline', file: BASELINE_FILE, message: `[dead-code.stale-baseline] 基线里的孤儿模块 ${rel} 已不存在或已恢复引用，请同步移出基线` });
+    if (!rawOrphans.includes(rel)) findings.push({ level: 'error', code: 'dead-code.stale-baseline', file: BASELINE_FILE, message: `[dead-code.stale-baseline] 基线里的孤儿模块 ${rel} 已不存在或已恢复引用，请同步移出基线` });
   }
   if (!findings.some((f) => f.level === 'error')) {
-    findings.push({ level: 'info', message: `死代码静检：${stats.protectedFiles} 个受保护文件、${stats.files} 个全仓 JS 文件（消费者 ${stats.consumers} 个），死导出 ${deadExports.length} 个、孤儿模块 ${orphans.length} 个、登记手工入口 ${manualEntries.length} 个，存量基线 ${Object.keys(baseline.deadExports ?? {}).length} 文件 / ${(baseline.orphans ?? []).size} 孤儿，0 新增` });
+    findings.push({ level: 'info', message: `死代码静检：${stats.protectedFiles} 个受保护文件、${stats.files} 个全仓 JS 文件（消费者 ${stats.consumers} 个），新增死导出 ${deadExports.length} 个、新增孤儿模块 ${orphans.length} 个、登记手工入口 ${manualEntries.length} 个，存量基线 ${Object.keys(baseline.deadExports ?? {}).length} 文件 / ${(baseline.orphans ?? []).size} 孤儿（未新增），raw 存量死导出 ${rawDeadExports.length} 个 / 孤儿 ${rawOrphans.length} 个` });
   }
   return findings;
 }

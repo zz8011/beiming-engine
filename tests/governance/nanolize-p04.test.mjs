@@ -14,7 +14,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import * as acorn from 'acorn';
 import { fsRetryRmSync } from '../../core/foundation/atomic-fs.mjs';
-import { collectFiles } from '../../tools/repo-check/rules/nanolize/_lib.mjs';
+import { collectFiles, isNodeBuiltin } from '../../tools/repo-check/rules/nanolize/_lib.mjs';
 import archRule, { analyzeArchBoundary, loadCreateRequireAllowlist, PROTECTED_ROOTS, RULE_ID as ARCH_ID } from '../../tools/repo-check/rules/nanolize/arch-boundary.mjs';
 import deadRule, { analyzeDeadCode, parseBaseline as parseDeadBaseline, RULE_ID as DEAD_ID, BASELINE_FILE as DEAD_BASELINE } from '../../tools/repo-check/rules/nanolize/dead-code.mjs';
 import ratchetRule, { analyzeRatchet, parseBaseline as parseRatchetBaseline, measureFiles, RULE_ID as RATCHET_ID, BASELINE_FILE as RATCHET_BASELINE } from '../../tools/repo-check/rules/nanolize/token-ratchet.mjs';
@@ -111,6 +111,18 @@ test('① createRequire 白名单：只放行受审文件，其余受保护文�
   assert.throws(() => loadCreateRequireAllowlist(new URL('file:///no-such-allowlist-anywhere.json')), '白名单缺失必须抛错 fail-closed');
 });
 
+test('① Node 22/24 内置模块兼容：node:sqlite 不误报，未知第三方包与伪造 node: 包仍 fail-closed', () => {
+  recordSamples('category1-node22-builtins', 2);
+  assert.equal(isNodeBuiltin('node:sqlite'), true, 'Node 22 的 module.builtinModules 不一定列出 node:sqlite，必须显式兼容');
+  assert.equal(isNodeBuiltin('sqlite'), true);
+  assert.equal(isNodeBuiltin('node:not-a-real-builtin'), false);
+  assert.equal(isNodeBuiltin('left-pad'), false);
+  const sqlite = analyzeArchBoundary({ files: [{ rel: 'core/foundation/sqlite-compat.mjs', source: "export async function loadSqlite() { return import('node:sqlite'); }\n" }], acornMod: acorn });
+  assert.equal(sqlite.findings.some((f) => f.code === 'boundary.undeclared-package'), false, JSON.stringify(sqlite.findings));
+  const bad = analyzeArchBoundary({ files: [{ rel: 'core/foundation/bad-pkg.mjs', source: "import { x } from 'node:not-a-real-builtin';\nexport const y = x;\n" }], acornMod: acorn });
+  assert.ok(bad.findings.some((f) => f.code === 'boundary.undeclared-package'), JSON.stringify(bad.findings));
+});
+
 test('① 越出 DAG / 路径逃逸 / 动态绕过 / 未声明第三方包 必红', () => {
   recordSamples('category1-outside-and-bypass', 5);
   const repo = cleanFixture();
@@ -166,19 +178,48 @@ test('② 死导出 / 孤儿模块 / 循环依赖 必红 → 修复后转绿', (
   } finally { repo.cleanup(); }
 });
 
-test('② 死代码棘轮基线：存量允许但只减不增，基线过期必提示下调', () => {
-  recordSamples('category2-baseline-ratchet', 1);
-  const parse = parseDeadBaseline;
-  assert.equal(parse('{bad').ok, false);
-  assert.equal(parse('{"schemaVersion":1,"rule":"nanolize.dead-code","deadExports":{},"deadExports":{}}').ok, false, '重复 JSON 键 fail-closed');
+test('② 死代码棘轮基线：存量未清理时不误报过期，新增违规照报；存量恢复使用或清理后必报 stale-baseline', () => {
+  recordSamples('category2-baseline-ratchet', 3);
+  assert.equal(parseDeadBaseline('{bad').ok, false);
+  assert.equal(parseDeadBaseline('{"schemaVersion":1,"rule":"nanolize.dead-code","deadExports":{},"deadExports":{}}').ok, false, '重复 JSON 键 fail-closed');
   const repo = cleanFixture();
+  const writeBaseline = (deadExports, orphans) => repo.write(DEAD_BASELINE, JSON.stringify({ schemaVersion: 1, rule: DEAD_ID, deadExports, orphans }, null, 2) + '\n');
   try {
-    repo.write(DEAD_BASELINE, `${JSON.stringify({ schemaVersion: 1, rule: DEAD_ID, deadExports: { 'core/foundation/lib.mjs': ['legacyDead'] }, orphans: [] }, null, 2)}\n`);
+    // 存量死导出仍在：基线命中，不得误报 stale-baseline，也不得报新增 dead-export
     repo.write('core/foundation/lib.mjs', 'export const used = 1;\nexport const legacyDead = 2;\n');
-    const red = runCli(repo.root, ['--only', DEAD_ID]);
-    assert.equal(red.code, 4, `基线里未命中的存量死导出应报失败，实际 ${red.code} ${red.out}`);
-    const stale = errorsOf(red.json, DEAD_ID).find((f) => /dead-code\.stale-baseline/.test(f.message));
-    assert.ok(stale, JSON.stringify(errorsOf(red.json, DEAD_ID)));
+    writeBaseline({ 'core/foundation/lib.mjs': ['legacyDead'] }, []);
+    const kept = runCli(repo.root, ['--only', DEAD_ID]);
+    assert.equal(kept.code, 0, JSON.stringify(errorsOf(kept.json, DEAD_ID)));
+    // 未登记的新死导出照报；存量本身不算 stale
+    repo.write('core/foundation/lib.mjs', 'export const used = 1;\nexport const legacyDead = 2;\nexport const freshDead = 3;\n');
+    const fresh = runCli(repo.root, ['--only', DEAD_ID]);
+    assert.equal(fresh.code, 4, fresh.err);
+    const freshErrs = errorsOf(fresh.json, DEAD_ID);
+    assert.ok(freshErrs.some((f) => /dead-code\.dead-export/.test(f.message) && /freshDead/.test(f.message)), JSON.stringify(freshErrs));
+    assert.equal(freshErrs.some((f) => /stale-baseline/.test(f.message)), false, '存量仍死时不应报 stale-baseline');
+    repo.write('core/foundation/lib.mjs', 'export const used = 1;\nexport const legacyDead = 2;\n');
+    // 基线条目恢复使用（被 consumer 导入）→ stale-baseline 必红
+    repo.write('core/foundation/consumer.mjs', "import { used, legacyDead } from './lib.mjs';\nexport const value = used + legacyDead;\n");
+    const usedRed = runCli(repo.root, ['--only', DEAD_ID]);
+    assert.equal(usedRed.code, 4, usedRed.err);
+    assert.ok(errorsOf(usedRed.json, DEAD_ID).some((f) => /dead-code\.stale-baseline/.test(f.message) && /legacyDead/.test(f.message)), JSON.stringify(errorsOf(usedRed.json, DEAD_ID)));
+    // 基线条目已被清理（声明删除）→ stale-baseline 必红
+    repo.write('core/foundation/consumer.mjs', "import { used } from './lib.mjs';\nexport const value = used + 1;\n");
+    repo.write('core/foundation/lib.mjs', 'export const used = 1;\n');
+    const goneRed = runCli(repo.root, ['--only', DEAD_ID]);
+    assert.equal(goneRed.code, 4, goneRed.err);
+    assert.ok(errorsOf(goneRed.json, DEAD_ID).some((f) => /dead-code\.stale-baseline/.test(f.message) && /legacyDead/.test(f.message)), JSON.stringify(errorsOf(goneRed.json, DEAD_ID)));
+
+    // 孤儿基线双边：孤儿仍在且其导出已登记 → PASS；文件被导入后不再孤儿 → stale-baseline 必红
+    repo.write('core/foundation/zzorphanbase.mjs', 'export const lonelyOrphan = 1;\n');
+    writeBaseline({ 'core/foundation/zzorphanbase.mjs': ['lonelyOrphan'] }, ['core/foundation/zzorphanbase.mjs']);
+    const orphanKept = runCli(repo.root, ['--only', DEAD_ID]);
+    assert.equal(orphanKept.code, 0, JSON.stringify(errorsOf(orphanKept.json, DEAD_ID)));
+    repo.write('tools/use.mjs', "import { out } from '../core/api/entry.mjs';\nimport { lonelyOrphan } from '../core/foundation/zzorphanbase.mjs';\nconsole.log(out, lonelyOrphan);\n");
+    writeBaseline({}, ['core/foundation/zzorphanbase.mjs']);
+    const orphanStale = runCli(repo.root, ['--only', DEAD_ID]);
+    assert.equal(orphanStale.code, 4, orphanStale.err);
+    assert.ok(errorsOf(orphanStale.json, DEAD_ID).some((f) => /dead-code\.stale-baseline/.test(f.message) && /孤儿模块 core\/foundation\/zzorphanbase\.mjs/.test(f.message)), JSON.stringify(errorsOf(orphanStale.json, DEAD_ID)));
   } finally { repo.cleanup(); }
 });
 

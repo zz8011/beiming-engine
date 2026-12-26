@@ -2,14 +2,26 @@
 // 只读、不联网、零新依赖；所有路径统一为 POSIX 相对路径。
 import fs from 'node:fs';
 import path from 'node:path';
-import { builtinModules, createRequire } from 'node:module';
+import { builtinModules, createRequire, isBuiltin } from 'node:module';
 import { isSkipped } from '../../core/context.mjs';
 import { isArchive } from '../core/_shared.mjs';
 
 export const JS_EXT_RE = /\.(?:mjs|cjs|js)$/;
 export const TEST_FILE_RE = /\.test\.(?:mjs|cjs|js)$/;
 export const RESOLVE_EXTS = Object.freeze(['', '.mjs', '.js', '.cjs', '/index.mjs', '/index.js', '/index.cjs']);
-export const NODE_BUILTINS = new Set(builtinModules.flatMap((n) => (n.startsWith('node:') ? [n, n.slice(5)] : [n, `node:${n}`])));
+// Node 22 的 module.builtinModules 不一定列出 node:sqlite（Node 24 稳定列出）：显式补上，判定时再叠加 module.isBuiltin。
+const EXTRA_NODE_BUILTINS = ['sqlite'];
+export const NODE_BUILTINS = new Set([
+  ...builtinModules.flatMap((n) => (n.startsWith('node:') ? [n, n.slice(5)] : [n, `node:${n}`])),
+  ...EXTRA_NODE_BUILTINS.flatMap((n) => [n, `node:${n}`]),
+]);
+
+/** Node 内置模块判定（兼容 Node 22/24）：未知的伪造 node:xxx 与第三方包仍返回 false（fail-closed）。 */
+export function isNodeBuiltin(spec) {
+  if (typeof spec !== 'string' || !spec) return false;
+  if (NODE_BUILTINS.has(spec) || NODE_BUILTINS.has(spec.replace(/^node:/, ''))) return true;
+  try { return typeof isBuiltin === 'function' && isBuiltin(spec); } catch { return false; }
+}
 
 export async function loadAcorn() {
   try { return await import('acorn'); } catch (err) {
