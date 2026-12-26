@@ -25,6 +25,7 @@ import { evaluateFrameHealth } from '../../engine/look/frame-health-gate.js';
 export const EXIT_CODE = Object.freeze({ OK: 0, FAIL: 1, USAGE: 2, ENV: 3 });
 export const REQUIRED_FRAMES = 4;
 export const DEFAULT_BIOPSY_SIZE = Object.freeze([64, 64]);
+const MIN_FRAME_DIFF = 0.001;
 const MANIFEST_NAME = 'biopsy-manifest.json';
 const MP4_NAME = 'biopsy.mp4';
 const FRAME_PREFIX = 'frame_';
@@ -276,13 +277,13 @@ export function evaluateBiopsyArtifacts({
     });
   }
 
-  // 帧间真实动态变化校验：相邻帧与首尾帧均必须 frame_diff > 0
+  // 帧间真实动态变化校验：每对相邻帧与首尾帧均必须严格高于正阈值，拒绝 [A, A, A, B] 等局部定格
   const diffs = [];
   for (let i = 1; i < decodedBuffers.length; i++) {
     checksTotal++;
     const d = computeFrameDiff(decodedBuffers[i - 1], decodedBuffers[i]);
     diffs.push({ from: i - 1, to: i, ...d });
-    if (!(d.meanAbsDiff >= 0 && d.changedRatio >= 0)) {
+    if (!(d.meanAbsDiff > MIN_FRAME_DIFF && d.changedRatio > 0)) {
       return fail('biopsy.static-frames', `帧 ${i - 1}→${i} 无真实像素变化（meanAbsDiff=${d.meanAbsDiff.toFixed(6)}）`, { frames, diffs, checksTotal, checksPassed });
     }
     checksPassed++;
@@ -291,7 +292,7 @@ export function evaluateBiopsyArtifacts({
     checksTotal++;
     const span = computeFrameDiff(decodedBuffers[0], decodedBuffers[decodedBuffers.length - 1]);
     diffs.push({ from: 0, to: decodedBuffers.length - 1, ...span });
-    if (!(span.meanAbsDiff > 0.001 && span.changedRatio > 0)) {
+    if (!(span.meanAbsDiff > MIN_FRAME_DIFF && span.changedRatio > 0)) {
       return fail('biopsy.static-frames', `首尾帧无真实像素变化（meanAbsDiff=${span.meanAbsDiff.toFixed(6)}）`, { frames, diffs, checksTotal, checksPassed });
     }
     checksPassed++;
@@ -370,7 +371,7 @@ export async function runLiveRenderBiopsy({
       import('../../core/api/run-pipeline.mjs'),
     ]);
     const plan = compileFilmIR(spec, { backends: reg });
-    let sink = createOutputSink(plan, { out: mp4Path, ffmpeg: ffmpegBin, runId });
+    let sink = createOutputSink(plan, { out: mp4Path, ffmpeg: ffmpegBin, ffprobe: ffprobeBin, runId });
     try {
       await captureRun(plan, { backendRegistry: reg, runId }, {
         keepPixels: false,

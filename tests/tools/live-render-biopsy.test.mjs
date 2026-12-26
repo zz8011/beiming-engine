@@ -230,3 +230,81 @@ test('负样本 ⑦ 半途出错：渲染第 2 帧抛错必 exit 1 并清理半�
   assert.equal(negCovered.size, 7, `必须覆盖全部 7 类负样本，实际 ${negCovered.size}`);
   console.log(`BIOPSY_NEG_CATEGORIES=${negCovered.size}/7`);
 });
+
+function resolveExecutable(name) {
+  const dirs = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, name + ext);
+      try {
+        const st = fs.statSync(candidate);
+        if (st.isFile()) return candidate;
+      } catch { /* ignore */ }
+    }
+  }
+  return null;
+}
+
+test('负样本 ⑥b 相邻重复定格帧：[A, A, A, B]（首尾不同但中间定格）必判 FAIL', (t) => {
+  const d = makeTmp(t);
+  seedValidArtifacts(d, { runId: 'run_partial_freeze' });
+  const frameA = makeRichPng(64, 64, 0);
+  const frameB = makeRichPng(64, 64, 3);
+  for (const [i, buf] of [[0, frameA], [1, frameA], [2, frameA], [3, frameB]]) {
+    fs.writeFileSync(path.join(d, 'frames', `frame_${String(i).padStart(3, '0')}.png`), buf);
+  }
+  const r = evaluateBiopsyArtifacts({ outDir: d, expectedRunId: 'run_partial_freeze' });
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 'biopsy.static-frames');
+  assert.match(r.error, /帧 0→1/);
+});
+
+test('自定义 ffprobeBin：PATH 不含 ffprobe 时仍透传给 output sink 并完成落盘复测', { skip: !hasFfmpeg }, async (t) => {
+  const realFfmpeg = resolveExecutable('ffmpeg');
+  const realFfprobe = resolveExecutable('ffprobe');
+  assert.ok(realFfmpeg && realFfprobe, '必须解析到真实 ffmpeg/ffprobe 绝对路径');
+
+  const root = makeTmp(t);
+  const emptyPathDir = path.join(root, 'empty-path');
+  fs.mkdirSync(emptyPathDir, { recursive: true });
+  const outDir = path.join(root, 'run');
+  const sentinel = path.join(root, 'ffprobe-calls.log');
+
+  let customFfprobe = realFfprobe;
+  if (process.platform !== 'win32') {
+    const wrapper = path.join(root, 'custom-ffprobe');
+    fs.writeFileSync(wrapper, `#!/bin/sh\nprintf '%s\\n' "$*" >> "$BIOPSY_FFPROBE_LOG"\nexec "$BIOPSY_REAL_FFPROBE" "$@"\n`, { mode: 0o755 });
+    customFfprobe = wrapper;
+  }
+
+  const prevPath = process.env.PATH;
+  const prevLog = process.env.BIOPSY_FFPROBE_LOG;
+  const prevReal = process.env.BIOPSY_REAL_FFPROBE;
+  const env = { ...process.env, PATH: emptyPathDir, BIOPSY_FFPROBE_LOG: sentinel, BIOPSY_REAL_FFPROBE: realFfprobe };
+  process.env.PATH = emptyPathDir;
+  process.env.BIOPSY_FFPROBE_LOG = sentinel;
+  process.env.BIOPSY_REAL_FFPROBE = realFfprobe;
+  try {
+    const res = await runLiveRenderBiopsy({
+      outDir,
+      size: [64, 64],
+      ffmpegBin: realFfmpeg,
+      ffprobeBin: customFfprobe,
+      env,
+    });
+    assert.equal(res.exitCode, EXIT_CODE.OK, res.error ?? '自定义 ffprobeBin 应成功完成落盘校验');
+    assert.equal(res.ok, true);
+    assert.equal(res.renderedFrames, REQUIRED_FRAMES);
+    assert.equal(res.checksSkipped, 0);
+    if (process.platform !== 'win32') {
+      assert.equal(fs.existsSync(sentinel), true, 'output sink 必须实际调用传入的自定义 ffprobeBin');
+      const calls = fs.readFileSync(sentinel, 'utf8');
+      assert.match(calls, /-count_frames/, '落盘复测应通过自定义 ffprobeBin 执行 -count_frames');
+    }
+  } finally {
+    if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
+    if (prevLog === undefined) delete process.env.BIOPSY_FFPROBE_LOG; else process.env.BIOPSY_FFPROBE_LOG = prevLog;
+    if (prevReal === undefined) delete process.env.BIOPSY_REAL_FFPROBE; else process.env.BIOPSY_REAL_FFPROBE = prevReal;
+  }
+});
