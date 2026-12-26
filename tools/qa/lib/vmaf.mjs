@@ -5,7 +5,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { run, tail, tool as defaultTool } from './proc.mjs';
-import { probeFile } from './probe.mjs';
 import { parseList } from '../../env/lib/ffmpeg.mjs';
 import { fsRetryRm } from '../../../core/foundation/atomic-fs.mjs';
 
@@ -20,12 +19,16 @@ export const DEFAULT_VMAF_THRESHOLDS = Object.freeze({
 
 const SAFE_MODEL_RE = /^[A-Za-z0-9._-]+$/;
 const RAW_EXT_RE = /\.(y4m|yuv)$/i;
+const YUV_EXT_RE = /\.yuv$/i;
+const ENDED_BEFORE_RE = /\bended before\b/i;
+const Y4M_FRAME_FACTOR = { '420': 1.5, '420jpeg': 1.5, '420mpeg2': 1.5, '420paldv': 1.5, '420p10': 3, '420p12': 3, '420p14': 3, '420p16': 3, '422': 2, '422p10': 4, '422p12': 4, '422p14': 4, '422p16': 4, '444': 3, '444p10': 6, '444p12': 6, '444p14': 6, '444p16': 6, mono: 1, mono16: 2 };
+const YUV_FRAME_FACTOR = { '420p': 1.5, '422p': 2, '444p': 3, '400p': 1, yuv420p: 1.5, yuv422p: 2, yuv444p: 3, gray: 1 };
 
 export const defaultThreads = () => Math.max(1, os.cpus()?.length || 1);
 
-/** 规范化 FFmpeg lavfi 单引号选项值：统一正斜杠并转义冒号，兼容 Windows 盘符与含空格路径。 */
+/** 规范化 FFmpeg lavfi 单引号选项值：统一正斜杠并转义冒号与单引号（穿透 filtergraph 与 av_opt 两层解析）。 */
 export function escapeLavfiValue(value) {
-  return String(value).replace(/\\/g, '/').replace(/:/g, '\\:');
+  return String(value).replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "'\\\\\\''");
 }
 
 const normalizeThresholds = (input = {}) => ({
@@ -114,11 +117,25 @@ export function parseVmafReport(doc) {
   }
   let ciede2000Drift = pooled.ciede2000.mean;
   if (!Number.isFinite(ciede2000Drift)) {
-    // libvmaf 对完全相同的帧输出 inf（JSON 序列化为 null）；仅当 min/max 及全部采样帧均为显式 null 时记为 100
-    const allNull = ciede2000Drift === null && pooled.ciede2000.min === null && pooled.ciede2000.max === null
-      && doc.frames.every(f => f?.metrics && Object.hasOwn(f.metrics, 'ciede2000') && f.metrics.ciede2000 === null);
-    if (!allNull) return { ok: false, reason: 'libvmaf 报告中的 ciede2000 数值无效' };
-    ciede2000Drift = 100;
+    // libvmaf 对完全相同的帧输出 inf（JSON 序列化为 null）：全 null 记为 100；混合 null+有限值取最差有限分防遮蔽色偏。
+    if (ciede2000Drift !== null) return { ok: false, reason: 'libvmaf 报告中的 ciede2000 数值无效' };
+    const finiteVals = [];
+    let hasNull = false;
+    for (const f of doc.frames) {
+      if (!f?.metrics || !Object.hasOwn(f.metrics, 'ciede2000')) return { ok: false, reason: 'libvmaf 报告中的 ciede2000 数值无效' };
+      const v = f.metrics.ciede2000;
+      if (v === null) hasNull = true;
+      else if (Number.isFinite(v)) finiteVals.push(v);
+      else return { ok: false, reason: 'libvmaf 报告中的 ciede2000 数值无效' };
+    }
+    if (!finiteVals.length) {
+      if (pooled.ciede2000.min !== null || pooled.ciede2000.max !== null) return { ok: false, reason: 'libvmaf 报告中的 ciede2000 数值无效' };
+      ciede2000Drift = 100;
+    } else if (!hasNull || !Number.isFinite(pooled.ciede2000.min) || (pooled.ciede2000.max !== null && !Number.isFinite(pooled.ciede2000.max))) {
+      return { ok: false, reason: 'libvmaf 报告中的 ciede2000 数值无效' };
+    } else {
+      ciede2000Drift = Math.min(pooled.ciede2000.min, ...finiteVals);
+    }
   }
   return { ok: true, vmafNeg: +vmafMean.toFixed(4), cambiMax: +cambiMax.toFixed(4), ciede2000Drift: +ciede2000Drift.toFixed(4) };
 }
@@ -131,10 +148,80 @@ function evaluateMetrics(m, t) {
   return issues;
 }
 
-async function validateVideoPair(distorted, reference, { probeFn, timeoutMs }) {
+async function probeWithFfprobe(file, { ffprobeBin, runFn, timeoutMs }) {
+  const r = await runFn(ffprobeBin, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file], { timeoutMs });
+  let raw;
+  try { raw = JSON.parse((r.stdout ?? '').toString('utf8') || 'null'); } catch { raw = null; }
+  if (r.code !== 0 || !raw || !raw.format) throw new Error(`ffprobe 读不了这个文件：${tail(r.stderr) || '没有输出'}`);
+  const streams = raw.streams || [];
+  const videos = streams.filter(s => s.codec_type === 'video' && s.disposition?.attached_pic !== 1);
+  return { format: raw.format, video: videos[0] || null };
+}
+
+function inspectRawInput(file, { width, height, pixelFormat, bitdepth }) {
+  if (YUV_EXT_RE.test(file)) {
+    const factor = YUV_FRAME_FACTOR[String(pixelFormat || '420p').toLowerCase()];
+    if (!factor) return { ok: true, width, height, frames: null };
+    const frameBytes = width * height * factor * (Number(bitdepth) > 8 ? 2 : 1);
+    const size = fs.statSync(file).size;
+    if (!Number.isInteger(frameBytes) || frameBytes <= 0 || size === 0 || size % frameBytes !== 0) {
+      return { ok: false, reason: `.yuv 文件大小不是完整帧整数倍（疑似截断或尺寸不符）：${file}` };
+    }
+    return { ok: true, width, height, frames: size / frameBytes };
+  }
+  const fd = fs.openSync(file, 'r');
+  try {
+    const size = fs.fstatSync(fd).size;
+    const head = Buffer.alloc(Math.min(size, 4096));
+    const nl = head.subarray(0, fs.readSync(fd, head, 0, head.length, 0)).indexOf(0x0a);
+    const header = nl >= 0 ? head.subarray(0, nl).toString('ascii') : '';
+    if (!header.startsWith('YUV4MPEG2 ')) return { ok: false, reason: `不是合法 YUV4MPEG2 流：${file}` };
+    const w = Number(/\bW(\d+)\b/.exec(header)?.[1] || 0), h = Number(/\bH(\d+)\b/.exec(header)?.[1] || 0);
+    if (!(w > 0 && h > 0)) return { ok: false, reason: `.y4m 缺少有效宽高：${file}` };
+    const factor = Y4M_FRAME_FACTOR[(/\bC([A-Za-z0-9]+)\b/.exec(header)?.[1] || '420').toLowerCase()];
+    if (!factor) return { ok: true, width: w, height: h, frames: null };
+    const frameBytes = w * h * factor;
+    if (!Number.isInteger(frameBytes)) return { ok: false, reason: `.y4m 帧尺寸不是整数字节：${file}` };
+    let pos = nl + 1, frames = 0;
+    const tag = Buffer.alloc(512);
+    while (pos < size) {
+      const m = fs.readSync(fd, tag, 0, Math.min(tag.length, size - pos), pos);
+      const fnl = tag.subarray(0, m).indexOf(0x0a);
+      if (fnl < 0 || !tag.subarray(0, 5).equals(Buffer.from('FRAME'))) return { ok: false, reason: `.y4m 帧头损坏或截断：${file}` };
+      pos += fnl + 1;
+      if (pos + frameBytes > size) return { ok: false, reason: `.y4m 末尾帧数据截断：${file}` };
+      pos += frameBytes;
+      frames += 1;
+    }
+    return { ok: true, width: w, height: h, frames };
+  } finally { fs.closeSync(fd); }
+}
+
+function validateStandalonePair(distorted, reference, opts) {
+  const needsDims = YUV_EXT_RE.test(distorted) || YUV_EXT_RE.test(reference);
+  if (needsDims && !(Number.isInteger(opts.width) && opts.width > 0 && Number.isInteger(opts.height) && opts.height > 0)) {
+    return { ok: false, reason: '独立 vmaf CLI 处理 .yuv 原始流必须提供正整数 width 与 height' };
+  }
+  const d = inspectRawInput(distorted, opts);
+  if (!d.ok) return d;
+  const r = inspectRawInput(reference, opts);
+  if (!r.ok) return r;
+  if (d.width && r.width && (d.width !== r.width || d.height !== r.height)) {
+    return { ok: false, reason: `视频尺寸不匹配：待测 ${d.width}x${d.height} vs 参考 ${r.width}x${r.height}` };
+  }
+  if (d.frames !== null && r.frames !== null && d.frames !== r.frames) {
+    return { ok: false, reason: `视频帧数不匹配：待测 ${d.frames} 帧 vs 参考 ${r.frames} 帧` };
+  }
+  const expectedFrames = d.frames !== null && r.frames !== null ? r.frames : null;
+  if (expectedFrames === 0) return { ok: false, reason: '输入视频不含任何帧' };
+  return { ok: true, width: needsDims ? opts.width : undefined, height: needsDims ? opts.height : undefined, expectedFrames };
+}
+
+async function validateVideoPair(distorted, reference, { probeFn, ffprobeBin, runFn, timeoutMs }) {
+  const probe = file => (probeFn ? probeFn(file, { timeoutMs, ffprobeBin }) : probeWithFfprobe(file, { ffprobeBin, runFn, timeoutMs }));
   let d, r;
-  try { d = await probeFn(distorted, { timeoutMs }); } catch (e) { return { ok: false, reason: `待测视频不可读：${e.message}` }; }
-  try { r = await probeFn(reference, { timeoutMs }); } catch (e) { return { ok: false, reason: `参考视频不可读：${e.message}` }; }
+  try { d = await probe(distorted); } catch (e) { return { ok: false, reason: `待测视频不可读：${e.message}` }; }
+  try { r = await probe(reference); } catch (e) { return { ok: false, reason: `参考视频不可读：${e.message}` }; }
   if (!d?.video) return { ok: false, reason: `待测文件不含视频流：${distorted}` };
   if (!r?.video) return { ok: false, reason: `参考文件不含视频流：${reference}` };
   const [dw, dh, rw, rh] = [d.video.width, d.video.height, r.video.width, r.video.height].map(Number);
@@ -155,7 +242,7 @@ export async function runCpuLibvmaf({
   distorted, reference, model = DEFAULT_VMAF_MODEL, nSubsample = DEFAULT_N_SUBSAMPLE, nThreads = defaultThreads(),
   thresholds: rawThresholds, timeoutMs = 120000, reportPath = null, tmpRoot = os.tmpdir(),
   ffmpegBin = defaultTool('ffmpeg'), ffprobeBin = defaultTool('ffprobe'), vmafBin = 'vmaf',
-  runFn = run, probeFn = probeFile, pixelFormat, bitdepth,
+  runFn = run, probeFn = null, width, height, pixelFormat, bitdepth,
 } = {}) {
   const start = Date.now();
   const thresholds = normalizeThresholds(rawThresholds);
@@ -183,12 +270,15 @@ export async function runCpuLibvmaf({
 
   let dims = {};
   if (env.tool === 'ffmpeg-libvmaf') {
-    const pair = await validateVideoPair(distorted, reference, { probeFn, timeoutMs: Math.min(timeoutMs, 30000) });
+    const pair = await validateVideoPair(distorted, reference, { probeFn, ffprobeBin: env.ffprobeBin, runFn, timeoutMs: Math.min(timeoutMs, 30000) });
     if (!pair.ok) return await fail(pair.reason, env.tool);
-    dims = pair;
   } else if (!RAW_EXT_RE.test(reference) || !RAW_EXT_RE.test(distorted)) {
     await removeIfExists(reportPath);
     return done({ status: 'skipped', tool: env.tool, passed: null, issues: [], reason: 'ffmpeg 缺少 libvmaf 滤镜，且独立 vmaf CLI 仅支持 .y4m/.yuv 原始流输入' });
+  } else {
+    const pair = validateStandalonePair(distorted, reference, { width, height, pixelFormat, bitdepth });
+    if (!pair.ok) return await fail(pair.reason, env.tool);
+    dims = pair;
   }
 
   let tmpDir = null;
@@ -201,12 +291,21 @@ export async function runCpuLibvmaf({
       : buildVmafCliArgs({ distorted, reference, logPath: jsonPath, model: mc.model, nThreads: thr, nSubsample: sub, width: dims.width, height: dims.height, pixelFormat, bitdepth });
     const execRes = await runFn(cmd, args, { timeoutMs });
     if (execRes.code !== 0) return await fail(`${env.tool} 执行失败（exit ${execRes.code}）：${tail(execRes.stderr) || '无错误输出'}`, env.tool);
+    if (env.tool === 'vmaf-cli' && ENDED_BEFORE_RE.test(`${execRes.stderr ?? ''}\n${execRes.stdout ?? ''}`)) {
+      return await fail(`vmaf-cli 输入长度不一致（检测到 ended before）：${tail(execRes.stderr) || tail(execRes.stdout)}`, env.tool);
+    }
     if (!fs.existsSync(jsonPath)) return await fail(`${env.tool} 未生成 JSON 报告`, env.tool);
     const rawText = fs.readFileSync(jsonPath, 'utf8');
     let parsed;
     try { parsed = JSON.parse(rawText); } catch (e) { return await fail(`libvmaf JSON 报告解析失败：${e.message}`, env.tool); }
     const metrics = parseVmafReport(parsed);
     if (!metrics.ok) return await fail(metrics.reason, env.tool);
+    if (env.tool === 'vmaf-cli' && dims.expectedFrames !== null) {
+      const expectedSampled = Math.ceil(dims.expectedFrames / sub);
+      if (parsed.frames.length < expectedSampled) {
+        return await fail(`vmaf-cli 报告采样帧数不足（实际 ${parsed.frames.length}，预期 ${expectedSampled}），拒绝不完整比较`, env.tool);
+      }
+    }
     if (reportPath) {
       fs.mkdirSync(path.dirname(path.resolve(reportPath)), { recursive: true });
       fs.writeFileSync(reportPath, rawText, 'utf8');

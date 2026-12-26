@@ -24,13 +24,15 @@ import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 
 after(cleanup);
 let dir;
-let haveRealLibvmaf = false;
+function detectRealLibvmaf(ffmpegBin = process.env.FFMPEG || 'ffmpeg', spawnFn = spawnSync) {
+  const f = spawnFn(ffmpegBin, ['-hide_banner', '-filters'], { encoding: 'utf8' });
+  return f.status === 0 && /^\s*\S+\s+libvmaf\s+/m.test(f.stdout || '');
+}
+const haveRealLibvmaf = detectRealLibvmaf();
 let refClip, cleanCrf20, degradedClip, colorShiftClip, mismatchClip, badClip, gradRef, gradBanding;
 
 before(() => {
   dir = tmp();
-  const f = spawnSync(process.env.FFMPEG || 'ffmpeg', ['-hide_banner', '-filters'], { encoding: 'utf8' });
-  haveRealLibvmaf = f.status === 0 && /^\s*\S+\s+libvmaf\s+/m.test(f.stdout || '');
   if (haveRealLibvmaf) {
     refClip = path.join(dir, 'ref.mp4');
     cleanCrf20 = path.join(dir, 'clean-crf20.mp4');
@@ -73,17 +75,29 @@ const makeReport = ({ vmaf = 96, cambi = 1.2, ciede = 52 } = {}) => ({
   },
 });
 
-const fakeRunner = ({ filters = ' .. libvmaf VV->V Calculate VMAF\n', report = makeReport(), execCode = 0, execErr = '' } = {}) => {
+const unescapeLavfi = s => s.replace(/'\\\\\\''/g, "'").replace(/\\:/g, ':');
+
+const makeY4m = (w, h, frames) => {
+  const frame = Buffer.concat([Buffer.from('FRAME\n'), Buffer.alloc(w * h * 1.5)]);
+  return Buffer.concat([Buffer.from(`YUV4MPEG2 W${w} H${h} F24:1 Ip C420jpeg\n`), ...Array(frames).fill(frame)]);
+};
+
+const fakeRunner = ({ filters = ' .. libvmaf VV->V Calculate VMAF\n', report = makeReport(), execCode = 0, execErr = '', probeOk = true, vmafCliOk = false } = {}) => {
   const calls = [];
   const runFn = async (cmd, args) => {
     calls.push({ cmd, args });
     if (args.includes('-filters')) return { code: 0, stdout: Buffer.from(filters), stderr: '' };
-    if (args.includes('--version')) return { code: 1, stdout: Buffer.alloc(0), stderr: 'not found' };
+    if (args.includes('-show_format')) {
+      return probeOk
+        ? { code: 0, stdout: Buffer.from(JSON.stringify({ format: { duration: '1' }, streams: [{ codec_type: 'video', width: 320, height: 240, duration: '1' }] })), stderr: '' }
+        : { code: 1, stdout: Buffer.alloc(0), stderr: 'probe failed' };
+    }
+    if (args.includes('--version')) return { code: vmafCliOk ? 0 : 1, stdout: Buffer.alloc(0), stderr: vmafCliOk ? '' : 'not found' };
     if (execCode === 0 && report !== null) {
       const lavfiIdx = args.indexOf('-lavfi');
-      const m = lavfiIdx >= 0 ? /log_path='([^']+)'/.exec(args[lavfiIdx + 1]) : null;
+      const m = lavfiIdx >= 0 ? /log_path='((?:[^']|'\\\\\\'')*)'/.exec(args[lavfiIdx + 1]) : null;
       const outIdx = args.indexOf('--output');
-      const raw = m ? m[1].replace(/\\:/g, ':') : outIdx >= 0 ? args[outIdx + 1] : null;
+      const raw = m ? unescapeLavfi(m[1]) : outIdx >= 0 ? args[outIdx + 1] : null;
       if (raw) fs.writeFileSync(raw, typeof report === 'string' ? report : JSON.stringify(report), 'utf8');
     }
     return { code: execCode, stdout: Buffer.alloc(0), stderr: execErr };
@@ -237,9 +251,10 @@ test('负样本 7（模拟）：VMAF-NEG / CAMBI / CIEDE2000 任一越界必红�
   }
 });
 
-test('工具函数：Windows 路径转义、vmaf CLI 参数数组与 parseVmafReport 严格校验', () => {
+test('工具函数：Windows 与单引号路径转义、vmaf CLI 参数数组与 parseVmafReport 混合样本校验', async () => {
   const winPath = ['C', ':\\Users\\my dir\\a:b.json'].join('');
   assert.equal(escapeLavfiValue(winPath), 'C\\:/Users/my dir/a\\:b.json');
+  assert.equal(escapeLavfiValue("/tmp/O'Connor/report.json"), "/tmp/O'\\\\\\''Connor/report.json");
   const winOut = ['C', ':\\tmp\\out.json'].join('');
   const ffArgs = buildFfmpegVmafArgs({ distorted: 'd.mp4', reference: 'r.mp4', logPath: winOut, nThreads: 4, nSubsample: 2 });
   assert.ok(ffArgs.some(a => a.includes("log_path='C\\:/tmp/out.json'")));
@@ -254,10 +269,97 @@ test('工具函数：Windows 路径转义、vmaf CLI 参数数组与 parseVmafRe
   });
   assert.equal(ident.ok, true);
   assert.equal(ident.ciede2000Drift, 100);
+
+  // 混合相同帧（CIEDE2000=∞ -> null）与有限差异帧：不误判为失败，取最差有限分防色偏遮蔽
+  const mixedOk = parseVmafReport({
+    pooled_metrics: { vmaf: { mean: 98 }, cambi: { max: 0.5 }, ciede2000: { min: 48.2, max: null, mean: null, harmonic_mean: 75 } },
+    frames: [{ metrics: { vmaf: 100, cambi: 0, ciede2000: null } }, { metrics: { vmaf: 96, cambi: 0.5, ciede2000: 48.2 } }],
+  });
+  assert.equal(mixedOk.ok, true);
+  assert.equal(mixedOk.ciede2000Drift, 48.2);
+  const mixedBad = parseVmafReport({
+    pooled_metrics: { vmaf: { mean: 98 }, cambi: { max: 0.5 }, ciede2000: { min: 24.5, max: null, mean: null } },
+    frames: [{ metrics: { vmaf: 100, cambi: 0, ciede2000: null } }, { metrics: { vmaf: 96, cambi: 0.5, ciede2000: 24.5 } }],
+  });
+  assert.equal(mixedBad.ok, true);
+  assert.equal(mixedBad.ciede2000Drift, 24.5);
+  assert.equal(parseVmafReport({
+    pooled_metrics: { vmaf: { mean: 98 }, cambi: { max: 0.5 }, ciede2000: { min: null, max: null, mean: null } },
+    frames: [{ metrics: { vmaf: 100, cambi: 0, ciede2000: null } }, { metrics: { vmaf: 96, cambi: 0.5, ciede2000: 48.2 } }],
+  }).ok, false);
+  assert.equal(parseVmafReport({
+    pooled_metrics: { vmaf: { mean: 98 }, cambi: { max: 0.5 }, ciede2000: { min: 48.2, max: 48.2, mean: null } },
+    frames: [{ metrics: { vmaf: 96, cambi: 0.5, ciede2000: 48.2 } }],
+  }).ok, false);
+
+  // 可用性门控同步求值：不锁死为 skip
+  assert.equal(detectRealLibvmaf('fake', () => ({ status: 0, stdout: ' .. libvmaf VV->V ok\n' })), true);
+  assert.equal(detectRealLibvmaf('fake', () => ({ status: 0, stdout: ' .. libvmaf_cuda VV->V cuda\n' })), false);
+
+  // 自定义 ffprobeBin 必须被实际调用
+  const ref = touch('fp-ref.mp4'), dist = touch('fp-dist.mp4');
+  const custom = fakeRunner();
+  const fpRes = await runCpuLibvmaf({ reference: ref, distorted: dist, ffprobeBin: '/custom/bin/ffprobe-x', runFn: custom.runFn });
+  assert.equal(fpRes.status, 'measured');
+  assert.ok(custom.calls.some(c => c.cmd === '/custom/bin/ffprobe-x' && c.args.includes('-show_format')));
+
+  // tmpRoot 含单引号路径（O'Connor）模拟端到端执行与清理
+  const qRoot = path.join(dir, "O'Connor");
+  fs.mkdirSync(qRoot, { recursive: true });
+  const qRun = fakeRunner();
+  const qRes = await runCpuLibvmaf({ reference: ref, distorted: dist, tmpRoot: qRoot, runFn: qRun.runFn, probeFn: fakeProbe() });
+  assert.equal(qRes.status, 'measured');
+  assert.deepEqual(fs.readdirSync(qRoot), []);
 });
 
-test('真实 CPU libvmaf：干净样本通过，劣化/色带/色偏/尺寸不匹配/损坏必红，CLI 闭环一致', { skip: !haveRealLibvmaf && '宿主无 CPU libvmaf 滤镜' }, async () => {
-  const ident = await runCpuLibvmaf({ reference: refClip, distorted: refClip, nSubsample: 2, nThreads: 2 });
+test('standalone vmaf CLI fallback：.yuv 强制宽高透传、.y4m 截断/ended before/帧数不足必红', async () => {
+  const y4m4 = path.join(dir, 'full-4.y4m'), y4m2 = path.join(dir, 'trunc-2.y4m'), y4m4b = path.join(dir, 'full-4b.y4m');
+  fs.writeFileSync(y4m4, makeY4m(4, 4, 4));
+  fs.writeFileSync(y4m4b, makeY4m(4, 4, 4));
+  fs.writeFileSync(y4m2, makeY4m(4, 4, 2));
+
+  const cliOpts = { filters: '', vmafCliOk: true };
+  // 截断 .y4m 帧数不一致必红
+  const trunc = await runCpuLibvmaf({ reference: y4m4, distorted: y4m2, runFn: fakeRunner(cliOpts).runFn });
+  assert.equal(trunc.status, 'failed');
+  assert.equal(trunc.passed, false);
+  assert.match(trunc.reason, /帧数不匹配/);
+
+  // 即使报告 exit 0，stderr 含 ended before 必红
+  const eb = fakeRunner({ ...cliOpts, execErr: 'reference ended before distorted' });
+  const ebRes = await runCpuLibvmaf({ reference: y4m4, distorted: y4m4b, runFn: eb.runFn });
+  assert.equal(ebRes.status, 'failed');
+  assert.match(ebRes.reason, /ended before/);
+
+  // 采样帧数不足（4 帧 nSubsample=2 期望 2 帧，实际仅 1 帧）必红
+  const shortRep = fakeRunner({ ...cliOpts, report: makeReport() });
+  const shortRes = await runCpuLibvmaf({ reference: y4m4, distorted: y4m4b, nSubsample: 2, runFn: shortRep.runFn });
+  assert.equal(shortRes.status, 'failed');
+  assert.match(shortRes.reason, /采样帧数不足/);
+
+  // .yuv 缺 width/height 必红；传入合法宽高后 argv 含 --width/--height 并通过
+  const yuvRef = path.join(dir, 'ref.yuv'), yuvDist = path.join(dir, 'dist.yuv');
+  fs.writeFileSync(yuvRef, Buffer.alloc(4 * 4 * 1.5 * 2));
+  fs.writeFileSync(yuvDist, Buffer.alloc(4 * 4 * 1.5 * 2));
+  const missDims = await runCpuLibvmaf({ reference: yuvRef, distorted: yuvDist, runFn: fakeRunner(cliOpts).runFn });
+  assert.equal(missDims.status, 'failed');
+  assert.match(missDims.reason, /width 与 height/);
+
+  const twoFrames = { ...makeReport(), frames: [{ frameNum: 0, metrics: { vmaf: 96, cambi: 1, ciede2000: 50 } }, { frameNum: 1, metrics: { vmaf: 96, cambi: 1, ciede2000: 50 } }] };
+  const yuvOk = fakeRunner({ ...cliOpts, report: twoFrames });
+  const yuvRes = await runCpuLibvmaf({ reference: yuvRef, distorted: yuvDist, width: 4, height: 4, pixelFormat: '420p', bitdepth: 8, nSubsample: 1, runFn: yuvOk.runFn });
+  assert.equal(yuvRes.status, 'measured');
+  assert.equal(yuvRes.passed, true);
+  const vmafArgs = yuvOk.calls.at(-1).args;
+  assert.deepEqual(vmafArgs.slice(vmafArgs.indexOf('--width'), vmafArgs.indexOf('--width') + 4), ['--width', '4', '--height', '4']);
+});
+
+test('真实 CPU libvmaf：干净样本通过，劣化/色带/色偏/尺寸不匹配/损坏/单引号 tmpRoot 必红或闭环一致', async (t) => {
+  if (!haveRealLibvmaf) { t.skip('宿主无 CPU libvmaf 滤镜'); return; }
+  const qRoot = path.join(dir, "O'Connor");
+  fs.mkdirSync(qRoot, { recursive: true });
+  const ident = await runCpuLibvmaf({ reference: refClip, distorted: refClip, nSubsample: 2, nThreads: 2, tmpRoot: qRoot });
+  assert.deepEqual(fs.readdirSync(qRoot), []);
   assert.equal(ident.status, 'measured');
   assert.equal(ident.passed, true);
   assert.equal(ident.tool, 'ffmpeg-libvmaf');
