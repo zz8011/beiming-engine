@@ -246,6 +246,23 @@ test('② export * as namespace 重导出：命名需求传播为目标模块整
   assert.equal(star.deadExports.some((d) => d.rel === 'core/foundation/leaf.mjs'), false, JSON.stringify(star.deadExports));
 });
 
+test('② 需求跨非受保护 barrel 传播：tools/barrel `export * as library` → tools/consumer 命名导入使用不误报死导出', () => {
+  recordSamples('category2-nonprotected-barrel', 2);
+  const leaf = { rel: 'core/foundation/leaf.mjs', source: 'export const retainedThroughNamespace = 1;\n' };
+  const barrel = { rel: 'tools/barrel.mjs', source: "export * as library from '../core/foundation/leaf.mjs';\n" };
+  const consumer = { rel: 'tools/consumer.mjs', source: "import { library } from './barrel.mjs';\nexport const use = library.retainedThroughNamespace;\n" };
+  const allow = { deadExports: {}, orphans: new Set() };
+  // consumer（非受保护）命名导入 library 并使用：需求经非受保护 barrel 传播为 leaf 的整模块消费，不得误报死导出
+  const used = analyzeDeadCode({ files: [leaf, barrel, consumer], acornMod: acorn, publicRoots: new Set(), allowList: allow });
+  assert.equal(used.deadExports.length, 0, JSON.stringify(used.deadExports));
+  assert.equal(used.orphans.length, 0, JSON.stringify(used.orphans));
+  // 无人导入 library：非受保护 barrel 不报死导出，但受保护 leaf 的导出仍必须报死导出
+  const unused = analyzeDeadCode({ files: [leaf, barrel], acornMod: acorn, publicRoots: new Set(), allowList: allow });
+  const dead = unused.deadExports.map((d) => `${d.rel}#${d.name}`);
+  assert.ok(dead.includes('core/foundation/leaf.mjs#retainedThroughNamespace'), JSON.stringify(dead));
+  assert.equal(dead.some((x) => x.startsWith('tools/')), false, '非受保护文件不参与死导出报告');
+});
+
 test('③ 核心目录 Token/LOC 棘轮：超线、新增未登记核心文件、收缩未下调基线 必红 → 恢复转绿', () => {
   recordSamples('category3-ratchet', 3);
   const repo = cleanFixture();

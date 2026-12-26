@@ -55,7 +55,6 @@ export function analyzeDeadCode({ files, acornMod, publicRoots = new Set(), allo
   const byRel = new Map(files.map((f) => [f.rel, f]));
   const fileSet = new Set(byRel.keys());
   const protectedFiles = files.filter((f) => PROTECTED_ROOTS.some((r) => f.rel.startsWith(`${r}/`)) && !TEST_FILE_RE.test(f.rel));
-  const protectedSet = new Set(protectedFiles.map((f) => f.rel));
   if (!protectedFiles.length) {
     return { deadExports: [], orphans: [], rawDeadExports: [], rawOrphans: [], manualEntries: [], zeroSamples: true, stats: { files: files.length, protectedFiles: 0, consumers: files.length } };
   }
@@ -73,9 +72,10 @@ export function analyzeDeadCode({ files, acornMod, publicRoots = new Set(), allo
     if (!demand.has(rel)) demand.set(rel, new Set());
     demand.get(rel).add(name);
   };
-  for (const r of publicRoots) if (protectedSet.has(r)) demandAll.add(r);
+  for (const r of publicRoots) demandAll.add(r);
 
-  // 引用边与重导出链
+  // 引用边与重导出链：在全部已扫描模块间建边（含 tools/、engine/ 等非受保护消费方/barrel），
+  // 需求得能跨非受保护 barrel 一路传播到受保护叶子模块；只有在最终报告死导出/孤儿时才限定为受保护文件。
   const reexportLinks = []; // { from: exporter, exported: 'default'|name|'*', target, imported: name|'*' }
   const moduleUsed = new Set();
   const referencedNames = new Map(); // target -> Set(imported names) 仅非重导出引用
@@ -85,7 +85,7 @@ export function analyzeDeadCode({ files, acornMod, publicRoots = new Set(), allo
     for (const imp of info.imports) {
       if (typeof imp.specifier !== 'string') continue;
       const target = resolveRelative(f.rel, imp.specifier, fileSet);
-      if (!target || target === 'ESCAPE' || !protectedSet.has(target)) continue;
+      if (!target || target === 'ESCAPE') continue;
       if (imp.kind === 'dynamic' || imp.kind === 'require') {
         moduleUsed.add(target); demandName(target, '*'); continue;
       }
