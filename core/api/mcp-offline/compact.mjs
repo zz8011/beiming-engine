@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import fs from 'node:fs/promises';
-import { decodePng, encodePng, readPngInfo } from '../../foundation/index.mjs';
+import { PngError, decodePng, encodePng, readPngInfo } from '../../foundation/index.mjs';
 import { invalid } from '../errors-helper.mjs';
 import { resolveSandboxPath } from '../transport.mjs';
 
@@ -119,18 +119,8 @@ async function readExactly(target, size) {
   }
 }
 
-/**
- * 回传预览图：宽超过 maxWidth 才等比缩小；字节数超过 maxBytes 继续减半，减到 minWidth 仍超就拒收（shown: false）。
- * show: false 是静默模式，不读文件。只收 PNG（可缩）与 JPEG（不缩：超宽直接拒收）。原图在磁盘上不动。
- * 读盘前先看是不是普通文件、有没有超过 maxFileBytes，超大文件不整块读进内存。
- */
-export async function fitPreview(file, { show = true, sandboxRoot, maxWidth = SHOW_WIDTH, maxBytes = IMAGE_BYTES, maxFileBytes = MAX_FILE_BYTES, minWidth = MIN_WIDTH, at = '/file' } = {}) {
-  if (show === false) return { shown: false, reason: 'silent' };
-  const target = await resolveSandboxPath(sandboxRoot, file, { mode: 'read', at });
-  const stat = await fs.stat(target);
-  if (!stat.isFile()) return { shown: false, reason: 'not-a-regular-file' };
-  if (stat.size > maxFileBytes) return { shown: false, reason: 'file-too-large', bytes: stat.size, maxBytes: maxFileBytes };
-  const original = await readExactly(target, stat.size);
+/** 把读进来的字节算成回传结果：PNG 头或像素解不出时抛 PngError，由 fitPreview 收成结构化拒收。 */
+function previewOf(original, { maxWidth, maxBytes, minWidth }) {
   const isPng = original.subarray(0, 8).equals(PNG_SIG);
   const size = isPng ? readPngInfo(original) : jpegSize(original);
   if (!size) return { shown: false, reason: 'unsupported-format' };
@@ -145,5 +135,26 @@ export async function fitPreview(file, { show = true, sandboxRoot, maxWidth = SH
     }
     if (!isPng || width <= minWidth) return { shown: false, reason: 'image-bytes-over-limit', bytes: bytes.length, maxBytes };
     image = shrink(image ?? decodePng(original), Math.max(minWidth, width >> 1));
+  }
+}
+
+/**
+ * 回传预览图：宽超过 maxWidth 才等比缩小；字节数超过 maxBytes 继续减半，减到 minWidth 仍超就拒收（shown: false）。
+ * show: false 是静默模式，不读文件。只收 PNG（可缩）与 JPEG（不缩：超宽直接拒收）。原图在磁盘上不动。
+ * 读盘前先看是不是普通文件、有没有超过 maxFileBytes，超大文件不整块读进内存。
+ */
+export async function fitPreview(file, { show = true, sandboxRoot, maxWidth = SHOW_WIDTH, maxBytes = IMAGE_BYTES, maxFileBytes = MAX_FILE_BYTES, minWidth = MIN_WIDTH, at = '/file' } = {}) {
+  if (show === false) return { shown: false, reason: 'silent' };
+  const target = await resolveSandboxPath(sandboxRoot, file, { mode: 'read', at });
+  const stat = await fs.stat(target);
+  if (!stat.isFile()) return { shown: false, reason: 'not-a-regular-file' };
+  if (stat.size > maxFileBytes) return { shown: false, reason: 'file-too-large', bytes: stat.size, maxBytes: maxFileBytes };
+  const original = await readExactly(target, stat.size);
+  try {
+    return previewOf(original, { maxWidth, maxBytes, minWidth });
+  } catch (err) {
+    // 截断、CRC 错、隔行扫描、低位深是这张图本身解不出：按拒收返回，不能上抛成 INTERNAL_BUG；其它错误原样上抛，不吞。
+    if (err instanceof PngError) return { shown: false, reason: 'png-undecodable', detail: err.message };
+    throw err;
   }
 }

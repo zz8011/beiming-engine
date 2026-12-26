@@ -1,5 +1,6 @@
 // 北冥引擎 · MCP 确定性增量补丁原语：applyAtomicEdits / applyEditsToFile。
-// 每条 [old, new] 必须在文本里恰好出现 1 次：命中 0 次给近似行，多于 1 次或任一项非法就整批拒绝，原文件 0 字节改动。
+// 每条 [old, new] 必须在文本里恰好出现 1 次，且多条补丁命中的原文区间互不重叠（重复、包含、交错重叠都整批拒绝）：
+// 命中 0 次给近似行；任一项非法或区间冲突就整批拒绝，原文件 0 字节改动。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import fs from 'node:fs/promises';
@@ -53,10 +54,17 @@ function miss(text, old, count, at) {
   return Object.assign(invalid(`在文本里恰好出现 1 次的 old（命中 ${count} 次，多带一行上下文让它唯一）`, at, old), { didYouMean: hitLines(text, old, 3) });
 }
 
+/** 报错文案里引用 old 时压成一行并截短，免得整段补丁正文挤进 message。 */
+function brief(value) {
+  const oneLine = value.replace(/\s+/g, ' ');
+  return oneLine.length > 40 ? `${oneLine.slice(0, 40)}…` : oneLine;
+}
+
 /** 纯函数：全部校验通过才返回新文本，任一条不合规直接抛错，绝不返回改了一半的结果。 */
 export function applyAtomicEdits(text, edits) {
   if (typeof text !== 'string') throw invalid('文本字符串', '/text', typeof text);
   if (!Array.isArray(edits) || !edits.length || edits.length > MAX_EDITS) throw invalid(`1 到 ${MAX_EDITS} 条 [old, new]`, '/edits', edits);
+  const spans = [];
   // 按下标走而不是 forEach：稀疏数组的空洞要在这里当非法项拦下，否则后面解构时会抛出原生 TypeError。
   for (let i = 0; i < edits.length; i += 1) {
     const pair = edits[i];
@@ -66,14 +74,25 @@ export function applyAtomicEdits(text, edits) {
     if (pair[0] === pair[1]) throw invalid('old 与 new 不同的补丁（相同的是空操作）', at, pair);
     const count = occurrences(text, pair[0]);
     if (count !== 1) throw miss(text, pair[0], count, at);
+    const start = text.indexOf(pair[0]);
+    spans.push({ start, end: start + pair[0].length, old: pair[0], next: pair[1] });
   }
-  let out = text;
-  for (const [oldText, newText] of edits) {
-    // 前一条的 new 可能让这一条的 old 不再唯一：同样整批拒绝，不猜改哪一处。
-    if (occurrences(out, oldText) !== 1) throw invalid('应用前序补丁后仍然恰好出现 1 次的 old', '/edits', [oldText, newText]);
-    out = out.replace(oldText, () => newText);
+  spans.sort((a, b) => a.start - b.start);
+  // 每条 old 在原文里各占一段，互不重叠：重复、包含、交错重叠都拒绝。
+  // 否则按顺序替换时后一条会去改前一条刚写出来的字（new_0 里带着 old_1 时写出 my_ 这类残缺文本）。
+  for (let k = 1; k < spans.length; k += 1) {
+    const prev = spans[k - 1];
+    const curr = spans[k];
+    if (prev.end > curr.start) throw invalid(`各条 old 命中互不重叠的原文（「${brief(prev.old)}」与「${brief(curr.old)}」改到了同一段，并成一条再提交）`, '/edits', [prev.old, curr.old]);
   }
-  return out;
+  // 只按已验证的原文区间拼接一次：任何 new 都不会再被后面的 old 匹配到。
+  let out = '';
+  let cursor = 0;
+  for (const span of spans) {
+    out += text.slice(cursor, span.start) + span.next;
+    cursor = span.end;
+  }
+  return out + text.slice(cursor);
 }
 
 /** 落盘入口：路径先过沙箱（防 ..、绝对路径与符号链接逃逸），补丁在内存里算完才原子写。 */

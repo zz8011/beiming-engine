@@ -146,7 +146,7 @@ test('applyAtomicEdits：全部唯一命中才返回新文本，$ 与 & 不当�
   assert.equal(applyAtomicEdits('const x = 1;\n', [['x = 1', 'x = 2']]), 'const x = 2;\n');
 });
 
-test('applyAtomicEdits 必红：命中 0 次、多于 1 次、非法项、被前序补丁弄重，都整批拒绝', () => {
+test('applyAtomicEdits 必红：命中 0 次、多于 1 次、非法项，都整批拒绝', () => {
   const text = 'alpha\nbeta\ngamma\nbeta\n';
   const zero = refusal(() => applyAtomicEdits(text, [['alpa', 'x']]));
   assert.equal(zero.code, 'NOT_FOUND');
@@ -154,7 +154,7 @@ test('applyAtomicEdits 必红：命中 0 次、多于 1 次、非法项、被前
   const many = refusal(() => applyAtomicEdits(text, [['beta', 'x']]));
   assert.equal(many.code, 'INVALID_ARGUMENT');
   assert.deepEqual(many.didYouMean, ['L2: beta', 'L4: beta']);
-  for (const bad of [[], 'x', [['', 'y']], [['beta', 'beta']], [['alpha']], [['alpha', 1]], [null], [['gamma', 'gamma alpha'], ['alpha', 'x']]]) {
+  for (const bad of [[], 'x', [['', 'y']], [['beta', 'beta']], [['alpha']], [['alpha', 1]], [null]]) {
     const err = refusal(() => applyAtomicEdits(text, bad));
     assert.equal(err.code, 'INVALID_ARGUMENT', JSON.stringify(bad));
   }
@@ -195,7 +195,7 @@ test('必红回归：重叠命中也算多处，count === 1 不许被非重叠�
   }
   assert.deepEqual(refusal(() => applyAtomicEdits('aaa', [['aa', 'X']])).didYouMean, ['L1: aaa']);
   assert.deepEqual(refusal(() => applyAtomicEdits('a\na\na', [['a\na', 'Q']])).didYouMean, ['L1: a', 'L2: a']);
-  // 原文里唯一、被前一条补丁弄出重叠的，同样整批拒绝。
+  // 两条补丁的原文区间一包含一（'aa\n' 与 'aa'），同样整批拒绝。
   assert.equal(refusal(() => applyAtomicEdits('aa\n', [['aa\n', 'aaa\n'], ['aa', 'X']])).code, 'INVALID_ARGUMENT');
   // 真正唯一的照常放行。
   assert.deepEqual([applyAtomicEdits('aab\n', [['aa', 'X']]), applyAtomicEdits('abac\n', [['aba', 'Y']])], ['Xb\n', 'Yc\n']);
@@ -206,6 +206,39 @@ test('必红回归：重叠命中也算多处，count === 1 不许被非重叠�
   assert.equal(err.code, 'INVALID_ARGUMENT');
   const after = fs.readFileSync(path.join(root, 'note.txt'));
   assert.deepEqual([after.length, after.toString('utf8'), after.equals(before)], [before.length, before.toString('utf8'), true], '重叠歧义补丁不许动文件');
+  assert.deepEqual(fs.readdirSync(root), ['note.txt'], '不留临时文件');
+});
+
+test('必红回归：多条补丁命中的原文区间必须互不重叠，替换只按原文区间做一次，不被前一条的 new 带偏', async (t) => {
+  // 修复前这些会按顺序替换：后一条去改前一条刚写出来的字，写出残缺文本（my_、my_=2、my_b=2、a_Q_c）。
+  for (const [text, edits] of [
+    ['a_b_c', [['a_b', 'P'], ['b_c', 'Q']]],
+    ['a_b_c', [['a_b', 'a_b_c'], ['b_c', 'Q']]],
+    ['x beta=2\n', [['beta=2', 'my_beta=2'], ['beta=2', '']]],
+    ['x beta=2\n', [['beta=2', 'my_beta=2'], ['beta', '']]],
+    ['x beta=2\n', [['beta', 'my_beta'], ['beta=2', 'b=2']]],
+  ]) {
+    const err = refusal(() => applyAtomicEdits(text, edits));
+    assert.equal(err?.code, 'INVALID_ARGUMENT', JSON.stringify([text, edits]));
+    assert.match(err.message, /互不重叠/, JSON.stringify([text, edits]));
+  }
+  // 合法的多条：各改各的原文区间。前一条的 new 里正好带着后一条的 old，也只按原文区间替换一次。
+  assert.deepEqual([
+    applyAtomicEdits('alpha\nbeta\ngamma\nbeta\n', [['gamma', 'gamma alpha'], ['alpha', 'x']]),
+    applyAtomicEdits('a=1\nb=2\n', [['a=1', 'a=b=2\n'], ['b=2', '']]),
+    applyAtomicEdits('x.y\n', [['x', 'y'], ['y', 'x']]),
+    applyAtomicEdits('a_b_c\n', [['a_b', 'P'], ['_c', 'Q']]),
+    applyAtomicEdits('abcdef', [['ab', 'X'], ['cd', 'Y'], ['ef', 'Z']]),
+  ], ['x\nbeta\ngamma alpha\nbeta\n', 'a=b=2\n\n\n', 'y.x\n', 'PQ\n', 'XYZ']);
+  // 落盘入口：区间重叠或重复的补丁整批拒绝，原文件字节与内容 100% 不变。
+  const root = scratch(t);
+  const before = Buffer.from('x beta=2\n');
+  fs.writeFileSync(path.join(root, 'note.txt'), before);
+  for (const edits of [[['beta=2', 'my_beta=2'], ['beta=2', '']], [['beta=2', 'my_beta=2'], ['beta', '']]]) {
+    assert.equal((await refusalAsync(() => applyEditsToFile('note.txt', edits, { sandboxRoot: root }))).code, 'INVALID_ARGUMENT');
+  }
+  const after = fs.readFileSync(path.join(root, 'note.txt'));
+  assert.deepEqual([after.length, after.toString('utf8'), after.equals(before)], [before.length, before.toString('utf8'), true], '区间重叠的补丁不许动文件');
   assert.deepEqual(fs.readdirSync(root), ['note.txt'], '不留临时文件');
 });
 
@@ -343,6 +376,42 @@ test('必红回归：预览先看文件类型与体积再读盘：目录与超�
   fs.closeSync(fs.openSync(huge, 'w'));
   fs.truncateSync(huge, MAX_FILE_BYTES + 1);
   assert.deepEqual(await fitPreview('huge.png', { sandboxRoot: root }), { shown: false, reason: 'file-too-large', bytes: MAX_FILE_BYTES + 1, maxBytes: MAX_FILE_BYTES });
+});
+
+// 改 IHDR 的一个字节并重算 CRC：造出隔行扫描、低位深这类结构合法、但内核明确不收的 PNG。
+function patchIHDR(image, patch) {
+  const out = Buffer.from(image);
+  for (const [offset, value] of Object.entries(patch)) out[Number(offset)] = value;
+  let crc = 0xffffffff;
+  for (const byte of out.subarray(12, 29)) { crc ^= byte; for (let k = 0; k < 8; k += 1) crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1; }
+  out.writeUInt32BE((crc ^ 0xffffffff) >>> 0, 29);
+  return out;
+}
+
+test('必红回归：解不出的 PNG（截断、缺 IEND、CRC 错、隔行扫描、低位深）按 shown:false 拒收，不抛 PngError', async (t) => {
+  const root = scratch(t);
+  const valid = png(1024, 512);
+  const crcBad = Buffer.from(valid);
+  crcBad[60] ^= 0xff;
+  const broken = {
+    truncated: valid.subarray(0, 48),
+    'no-iend': valid.subarray(0, valid.length - 12),
+    'crc-bad': crcBad,
+    adam7: patchIHDR(valid, { 28: 1 }),
+    '4-bit': patchIHDR(valid, { 24: 4, 25: 0 }),
+  };
+  for (const [name, image] of Object.entries(broken)) {
+    fs.writeFileSync(path.join(root, `${name}.png`), image);
+    const preview = await fitPreview(`${name}.png`, { sandboxRoot: root });
+    assert.deepEqual([preview.shown, preview.reason, typeof preview.detail], [false, 'png-undecodable', 'string'], name);
+    assert.deepEqual(await callOfflineTool('preview', { file: `${name}.png` }, { sandboxRoot: root }), preview, `${name}：经工具入口也是结构化拒收`);
+    assert.deepEqual(fs.readFileSync(path.join(root, `${name}.png`)), image, `${name}：原图不动`);
+  }
+  assert.match((await fitPreview('adam7.png', { sandboxRoot: root })).detail, /隔行扫描/);
+  assert.match((await fitPreview('4-bit.png', { sandboxRoot: root })).detail, /位深/);
+  assert.match((await fitPreview('truncated.png', { sandboxRoot: root })).detail, /截断/);
+  // 与解码无关的错误不吞：越界路径照旧上抛 PERMISSION_DENIED。
+  assert.equal((await refusalAsync(() => fitPreview('../adam7.png', { sandboxRoot: root }))).code, 'PERMISSION_DENIED');
 });
 
 test('callOfflineTool：五个离线工具统一分派，未知工具与非法参数 Fail-Closed', async (t) => {
