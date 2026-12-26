@@ -3,7 +3,7 @@
 // 微型像素数值读回单测套件（无 GPU / 无 Three.js / 无 Playwright）：
 // 1. 仓内全量盘点着色器 / AgX 色彩链 / 视觉算子，校验磁盘一致性并输出真实 COVERED/TOTAL 分母（禁 0 样本假绿）；
 // 2. 在 <=64x64 微缓冲上覆盖 AgX 色彩链、Pre-LUT FP16 光学算子、合成与 SIMD128 原语、EXR 往返、
-//    像素封装/度量、帧健康门禁、JBU 双边上采样以及 GLSL 纯函数片段 CPU 等价核；
+//    像素封装/度量、帧健康门禁、JBU 双边上采样以及 GLSL 源码结构契约检查；
 // 3. 包含完整边界必红负测：NaN / ±Infinity、超域/原型污染、破坏单调性、全黑/全白/常量退化缓冲必拒。
 
 import assert from 'node:assert/strict';
@@ -34,6 +34,7 @@ import {
   srgbEncode,
   srgbToLinearChannel,
 } from '../../core/media/color/agx.mjs';
+import { bakeAgxLut } from '../../core/media/color/bake-agx.mjs';
 import { ColorError, lfBytes } from '../../core/media/color/view-chain.mjs';
 import {
   FP16_MAX,
@@ -203,7 +204,10 @@ test('AgX 色彩链微缓冲读回（<=16x16）：线性↔sRGB、曝光单调�
   const dir = await mkdtemp(path.join(tmpdir(), 'bm-px-agx-'));
   t.after(() => fsRetryRm(dir, { recursive: true, force: true }));
   const cubePath = path.join(dir, 'agx-17.cube');
-  assert.match(await bakeAnalyticalAgxLut({ outPath: cubePath, gridSize: 17 }), /^sha256:[0-9a-f]{64}$/);
+  const analyticHash = await bakeAnalyticalAgxLut({ outPath: cubePath, gridSize: 17 });
+  assert.match(analyticHash, /^sha256:[0-9a-f]{64}$/);
+  const bakePath = path.join(dir, 'bake-agx-17.cube');
+  assert.equal(await bakeAgxLut({ outPath: bakePath, gridSize: 17, analytic: true }), analyticHash, 'bake-agx.mjs 解析烘焙应与 agx.mjs 逐字节一致');
   const lut = parseCube(await readFile(cubePath, 'utf8'));
   for (const rgb of [[0.015625, 0.015625, 0.015625], [0.18, 0.18, 0.18], [1, 1, 1], [4, 1, 0.25]]) {
     const viaLut = displayEncode(rgb, 'scene', lut);
@@ -232,7 +236,7 @@ test('Pre-LUT FP16 光学与 core/comp 微缓冲读回（<=16x16）：Mie Bloom�
   assert.ok(mie.glowEnergy > 0 && mie.outputEnergy <= 1.25 * mie.inputEnergy + 1e-2);
   assert.ok(hal.glowEnergy > 0 && hal.outputEnergy <= 1.2 * hal.inputEnergy + 1e-2);
   const hIdx = (mid * size + mid + 1) * 3;
-  assert.ok(hal.rgb[hIdx] >= hal.rgb[hIdx + 1] && hal.rgb[hIdx + 1] >= hal.rgb[hIdx + 2], 'Halation 须红主导');
+  assert.ok(hal.rgb[hIdx] > hal.rgb[hIdx + 1] && hal.rgb[hIdx + 1] > hal.rgb[hIdx + 2], 'Halation 须严格红主导 (R > G > B)');
 
   // 2. createCompositor + premultiply/unpremultiply + SIMD vs scalar (16x16)
   const compSimd = createCompositor({ width: 16, height: 16, simd: true });
@@ -307,7 +311,7 @@ test('Pre-LUT FP16 光学与 core/comp 微缓冲读回（<=16x16）：Mie Bloom�
   sampleStats.pos += 5;
 });
 
-test('像素输送 / 度量 / 帧健康 / JBU 上采样 / GLSL 片段 CPU 等价核（<=16x16）', () => {
+test('像素输送 / 度量 / 帧健康 / JBU 上采样 / GLSL 源码结构契约检查（<=16x16）', () => {
   // 1. mux-codec AgX HDR 滚降 + display-referred 不二次 AgX
   const hdrPkt = {
     frame: 0, width: 4, height: 1, colorSpace: 'linear-rec709', format: 'rgba16f',
@@ -366,7 +370,7 @@ test('像素输送 / 度量 / 帧健康 / JBU 上采样 / GLSL 片段 CPU 等价
   assert.equal(jbuOut.data[(0 * 8 + 3) * 4], 1); // 边界左侧严禁混入右侧
   assert.equal(jbuOut.data[(0 * 8 + 4) * 4], 0); // 边界右侧严禁混入左侧
 
-  // 5. GLSL 片段契约与 Rec.709 / PCG CPU 等价校验
+  // 5. GLSL 源码结构契约检查（正则校验导出片段，不含 GPU 着色器编译执行）
   assert.match(NOISE_GLSL, /toonHash33[\s\S]*0\.1031[\s\S]*toonNoise[\s\S]*toonFbm/);
   assert.match(HASH13_GLSL, /toonHash13[\s\S]*31\.32/);
   assert.match(voronoiGlsl('v2'), /vec3 v2\(/);
@@ -420,7 +424,7 @@ test('边界必红负测：NaN / ±Infinity、超域/原型污染、破坏单调
   assert.throws(() => evaluateFrameHealth(new Uint8Array(16), 2, 2, { profile: 'unknown' }), (e) => e.code === 'frame-gate.invalid-options');
   sampleStats.neg += 10;
 
-  // 3. 破坏单调性必须触发红灯
+  // 3. 破坏单调性必须触发红灯（统计 2 条负样本；assertMonotonicStrip 正测已在 AgX/mux-codec 中校验）
   assert.throws(() => assertMonotonicStrip([0.1, 0.5, 0.4, 0.9], 'inverted'), assert.AssertionError);
   assert.throws(() => assertMonotonicStrip([0.1, 0.5, NaN, 0.9], 'nan-ramp'), assert.AssertionError);
   sampleStats.neg += 2;
@@ -445,6 +449,6 @@ test('边界必红负测：NaN / ±Infinity、超域/原型污染、破坏单调
   sampleStats.neg += 3;
 
   comp.dispose();
-  assert.ok(sampleStats.pos > 0 && sampleStats.neg > 0);
+  assert.ok(sampleStats.neg > 0);
   console.log(`PIXEL_READBACK_SAMPLES pos_cases=${sampleStats.pos} neg_cases=${sampleStats.neg}`);
 });

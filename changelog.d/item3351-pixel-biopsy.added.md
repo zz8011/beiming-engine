@@ -1,2 +1,2 @@
-- 新增无 GPU 微型像素数值读回单测套件 `tests/ci/pixel-readback.test.mjs`，包含全仓 CPU/GPU 着色器与视觉算子盘点分母（`COVERED/TOTAL`）、AgX 色彩链与光学/合成/EXR/JBU/GLSL 等价核微缓冲读回及边界必红负测。
+- 新增无 GPU 微型像素数值读回单测套件 `tests/ci/pixel-readback.test.mjs`，包含全仓 CPU/GPU 着色器与视觉算子盘点分母（`COVERED/TOTAL`）、CPU 纯 JS AgX 色彩链与光学/合成/EXR/JBU 数值读回、GLSL 源码结构契约检查及边界必红负测。
 - 新增主干核心渲染链路 4 帧实渲真图业务活检门禁脚本 `tests/qa/live-render-biopsy.mjs`（配套 `npm run ci:biopsy`）及 7 类负样本 Fail-Closed 回归 `tests/tools/live-render-biopsy.test.mjs`。

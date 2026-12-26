@@ -18,6 +18,7 @@ import { createCompositor } from '../../core/comp/index.mjs';
 import { applyHalationFp16, applyMieBloomFp16 } from '../../core/media/color/prelut-optics.mjs';
 import { createRenderBackendRegistry, validateRenderBackend } from '../../core/kernel/spi.mjs';
 import { CliError, defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
+import { ffmpegBins } from '../../core/foundation/config.mjs';
 import { atomicWriteJson, fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import { decodePng } from '../../core/foundation/png.mjs';
 import { evaluateFrameHealth } from '../../engine/look/frame-health-gate.js';
@@ -154,11 +155,51 @@ function computeFrameDiff(rgbaA, rgbaB) {
   return { meanAbsDiff: sumAbs / pxCount, maxAbsDiff: maxAbs, changedRatio: changed / pxCount };
 }
 
+function readHeaderBytes(filePath, maxBytes = 64) {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.alloc(maxBytes);
+    const n = fs.readSync(fd, buf, 0, maxBytes, 0);
+    return buf.subarray(0, n);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function lstatOrNull(target) {
+  try {
+    return { stat: fs.lstatSync(target), error: null };
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { stat: null, error: null };
+    return { stat: null, error: err };
+  }
+}
+
 function detectStaleEntries(outDir) {
-  if (!fs.existsSync(outDir)) return [];
-  const hits = [MP4_NAME, MANIFEST_NAME].filter((name) => fs.existsSync(path.join(outDir, name)));
+  const outInfo = lstatOrNull(outDir);
+  if (outInfo.error) return ['.'];
+  if (!outInfo.stat) return [];
+  if (outInfo.stat.isSymbolicLink() || !outInfo.stat.isDirectory()) return ['.'];
+  const hits = [];
+  for (const name of [MP4_NAME, MANIFEST_NAME, 'reference']) {
+    const info = lstatOrNull(path.join(outDir, name));
+    if (info.stat || info.error) hits.push(name);
+  }
   const framesDir = path.join(outDir, 'frames');
-  if (fs.existsSync(framesDir)) for (const f of fs.readdirSync(framesDir)) if (f.endsWith('.png')) hits.push(path.join('frames', f));
+  const framesInfo = lstatOrNull(framesDir);
+  if (framesInfo.error) {
+    hits.push('frames');
+  } else if (framesInfo.stat) {
+    if (framesInfo.stat.isSymbolicLink() || !framesInfo.stat.isDirectory()) {
+      hits.push('frames');
+    } else {
+      try {
+        for (const f of fs.readdirSync(framesDir)) hits.push(path.join('frames', f));
+      } catch {
+        hits.push('frames');
+      }
+    }
+  }
   return hits;
 }
 
@@ -175,6 +216,10 @@ export function evaluateBiopsyArtifacts({
   const base = { ok: false, code: null, error: null, frames: [], diffs: [], checksTotal: 0, checksPassed: 0, checksSkipped: 0 };
   const fail = (code, error, extra = {}) => ({ ...base, ...extra, ok: false, code, error });
 
+  if (!Number.isSafeInteger(expectedFrames) || expectedFrames < REQUIRED_FRAMES) {
+    return fail('biopsy.invalid-options', `expectedFrames 必须是 >= ${REQUIRED_FRAMES} 的整数，实际为 ${String(expectedFrames)}`);
+  }
+
   // ② 测试全跳过或无有效执行
   if (checksMeta) {
     const total = Number(checksMeta.total ?? 0);
@@ -187,47 +232,97 @@ export function evaluateBiopsyArtifacts({
     }
   }
 
-  const resolvedOut = path.resolve(String(outDir || ''));
-  if (!outDir || !fs.existsSync(resolvedOut)) {
+  if (typeof outDir !== 'string' || !outDir.trim()) {
+    return fail('biopsy.missing-artifact', `输出目录为空或非法：${String(outDir)}`);
+  }
+  const resolvedOut = path.resolve(outDir);
+  const outInfo = lstatOrNull(resolvedOut);
+  if (outInfo.error) {
+    return fail('biopsy.corrupted-input', `读取输出目录状态失败：${outInfo.error.message}`);
+  }
+  if (!outInfo.stat) {
     return fail('biopsy.missing-artifact', `输出目录不存在：${resolvedOut}`);
+  }
+  if (outInfo.stat.isSymbolicLink() || !outInfo.stat.isDirectory()) {
+    return fail('biopsy.corrupted-input', `输出目录必须是真实目录（拒绝符号链接或普通文件）：${resolvedOut}`);
   }
 
   // ⑤ 仅参考项可用：存在 reference 目录或 ref_*.png 且无真实候选帧
   const framesDir = path.join(resolvedOut, 'frames');
-  const frameEntries = fs.existsSync(framesDir) ? fs.readdirSync(framesDir) : [];
+  const framesInfo = lstatOrNull(framesDir);
+  if (framesInfo.error) {
+    return fail('biopsy.corrupted-input', `读取帧目录状态失败：${framesInfo.error.message}`);
+  }
+  if (framesInfo.stat && (framesInfo.stat.isSymbolicLink() || !framesInfo.stat.isDirectory())) {
+    return fail('biopsy.corrupted-input', 'frames 必须是真实目录，拒绝符号链接或普通文件');
+  }
+  let frameEntries = [];
+  if (framesInfo.stat) {
+    try { frameEntries = fs.readdirSync(framesDir); }
+    catch (err) { return fail('biopsy.corrupted-input', `读取帧目录内容失败：${err.message}`); }
+  }
   const candidatePngs = frameEntries.filter((f) => f.startsWith(FRAME_PREFIX) && f.endsWith('.png'));
-  const hasRefOnly = (
-    fs.existsSync(path.join(resolvedOut, 'reference'))
-    || frameEntries.some((f) => f.startsWith('ref_'))
-  ) && candidatePngs.length === 0;
+  const refInfo = lstatOrNull(path.join(resolvedOut, 'reference'));
+  if (refInfo.error) {
+    return fail('biopsy.corrupted-input', `读取 reference 状态失败：${refInfo.error.message}`);
+  }
+  const hasRefOnly = (Boolean(refInfo.stat) || frameEntries.some((f) => f.startsWith('ref_'))) && candidatePngs.length === 0;
   if (hasRefOnly) {
     return fail('biopsy.reference-only', '仅发现参考基线文件，缺少本次实渲候选帧');
   }
 
   // ④ 残留 / 清单 runId 不匹配 + ⑤ 角色为 reference
   const manifestPath = path.join(resolvedOut, MANIFEST_NAME);
-  if (expectedRunId !== null) {
-    if (!fs.existsSync(manifestPath)) return fail('biopsy.missing-artifact', `缺少本次运行清单：${MANIFEST_NAME}`);
+  const manifestInfo = lstatOrNull(manifestPath);
+  if (manifestInfo.error) {
+    return fail('biopsy.corrupted-input', `读取清单状态失败：${manifestInfo.error.message}`);
+  }
+  if (expectedRunId !== null && !manifestInfo.stat) {
+    return fail('biopsy.missing-artifact', `缺少本次运行清单：${MANIFEST_NAME}`);
+  }
+  if (manifestInfo.stat) {
+    if (manifestInfo.stat.isSymbolicLink() || !manifestInfo.stat.isFile()) {
+      return fail('biopsy.corrupted-input', `清单必须是普通文件，拒绝符号链接或目录：${MANIFEST_NAME}`);
+    }
+    if (manifestInfo.stat.size <= 0) {
+      return fail('biopsy.missing-artifact', `清单文件为空：${MANIFEST_NAME}`);
+    }
     let manifest;
     try { manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')); }
     catch (err) { return fail('biopsy.corrupted-input', `清单损坏无法解析：${err.message}`); }
-    if (manifest?.role === 'reference') return fail('biopsy.reference-only', '清单标记为 reference，不能充当实渲活检产物');
-    if (manifest?.runId !== expectedRunId) {
-      return fail('biopsy.stale-artifact', `发现残留产物：清单 runId=${String(manifest?.runId)} !== 当前 ${expectedRunId}`);
+    if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+      return fail('biopsy.corrupted-input', `清单 JSON 结构非法：${MANIFEST_NAME}`);
     }
-  } else if (fs.existsSync(manifestPath)) {
-    try {
-      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-      if (manifest?.role === 'reference') return fail('biopsy.reference-only', '清单标记为 reference，不能充当实渲活检产物');
-    } catch (err) {
-      return fail('biopsy.corrupted-input', `清单损坏无法解析：${err.message}`);
+    if (manifest.role === 'reference') return fail('biopsy.reference-only', '清单标记为 reference，不能充当实渲活检产物');
+    if (expectedRunId !== null && manifest.runId !== expectedRunId) {
+      return fail('biopsy.stale-artifact', `发现残留产物：清单 runId=${String(manifest.runId)} !== 当前 ${expectedRunId}`);
     }
   }
 
-  // ① 缺产物：mp4 或任意帧缺失/空文件
+  // ① 缺产物 / ⑥ 损坏：mp4 必须是可读非空普通文件且含 ISO BMFF ftyp 盒
   const mp4Path = path.join(resolvedOut, MP4_NAME);
-  if (!fs.existsSync(mp4Path) || fs.statSync(mp4Path).size <= 0) {
-    return fail('biopsy.missing-artifact', `缺少或为空的视频产物：${MP4_NAME}`);
+  const mp4Info = lstatOrNull(mp4Path);
+  if (mp4Info.error) {
+    return fail('biopsy.corrupted-input', `读取视频产物状态失败：${mp4Info.error.message}`);
+  }
+  if (!mp4Info.stat) {
+    return fail('biopsy.missing-artifact', `缺少视频产物：${MP4_NAME}`);
+  }
+  if (mp4Info.stat.isSymbolicLink() || !mp4Info.stat.isFile()) {
+    return fail('biopsy.corrupted-input', `视频产物必须是普通文件，拒绝符号链接或目录：${MP4_NAME}`);
+  }
+  if (mp4Info.stat.size <= 0) {
+    return fail('biopsy.missing-artifact', `视频产物为空：${MP4_NAME}`);
+  }
+  let mp4Header;
+  try { mp4Header = readHeaderBytes(mp4Path, 64); }
+  catch (err) { return fail('biopsy.corrupted-input', `读取视频产物头部失败：${err.message}`); }
+  if (!mp4Header.includes(Buffer.from('ftyp'))) {
+    return fail('biopsy.corrupted-input', `视频产物缺少合法 ISO BMFF ftyp 盒：${MP4_NAME}`);
+  }
+
+  if (!framesInfo.stat) {
+    return fail('biopsy.missing-artifact', '缺少帧目录：frames');
   }
 
   const frames = [];
@@ -237,11 +332,14 @@ export function evaluateBiopsyArtifacts({
   for (let i = 0; i < expectedFrames; i++) {
     const file = path.join(framesDir, frameFileName(i));
     checksTotal++;
-    if (!fs.existsSync(file)) return fail('biopsy.missing-artifact', `缺少第 ${i} 帧：${frameFileName(i)}`, { frames, checksTotal, checksPassed });
-    let st;
-    try { st = fs.lstatSync(file); }
-    catch (err) { return fail('biopsy.corrupted-input', `读取第 ${i} 帧状态失败：${err.message}`, { frames, checksTotal, checksPassed }); }
-    if (st.isSymbolicLink() || !st.isFile()) {
+    const stInfo = lstatOrNull(file);
+    if (stInfo.error) {
+      return fail('biopsy.corrupted-input', `读取第 ${i} 帧状态失败：${stInfo.error.message}`, { frames, checksTotal, checksPassed });
+    }
+    if (!stInfo.stat) {
+      return fail('biopsy.missing-artifact', `缺少第 ${i} 帧：${frameFileName(i)}`, { frames, checksTotal, checksPassed });
+    }
+    if (stInfo.stat.isSymbolicLink() || !stInfo.stat.isFile()) {
       return fail('biopsy.corrupted-input', `第 ${i} 帧必须是普通文件，拒绝符号链接或目录：${frameFileName(i)}`, { frames, checksTotal, checksPassed });
     }
     let bytes;
@@ -306,8 +404,8 @@ export async function runLiveRenderBiopsy({
   reportPath = null,
   size = DEFAULT_BIOPSY_SIZE,
   clean = false,
-  ffmpegBin = 'ffmpeg',
-  ffprobeBin = 'ffprobe',
+  ffmpegBin,
+  ffprobeBin,
   env = process.env,
   backendFactory = createBiopsyBackend,
 } = {}) {
@@ -320,22 +418,30 @@ export async function runLiveRenderBiopsy({
   };
 
   // 预检前一律先清陈旧 reportPath（pitfall-339-02）
+  if (outDir !== undefined && outDir !== null && (typeof outDir !== 'string' || !outDir.trim())) {
+    await removeStaleReport(reportPath);
+    return finish(EXIT_CODE.USAGE, { ok: false, code: 'usage.bad-out', error: `非法输出目录：${JSON.stringify(outDir)}`, renderedFrames: 0, frames: [], diffs: [], checksTotal: 0, checksPassed: 0, checksSkipped: 0 });
+  }
   if (!Array.isArray(size) || size.length !== 2 || size.some((n) => !Number.isSafeInteger(n) || n < 16 || n % 2 !== 0)) {
     await removeStaleReport(reportPath);
     return finish(EXIT_CODE.USAGE, { ok: false, code: 'usage.bad-size', error: `非法尺寸：${JSON.stringify(size)}`, renderedFrames: 0, frames: [], diffs: [], checksTotal: 0, checksPassed: 0, checksSkipped: 0 });
   }
   const [width, height] = size;
 
-  if (!probeBinary(ffmpegBin, ['-version'], env) || !probeBinary(ffprobeBin, ['-version'], env)) {
+  const bins = ffmpegBins(env);
+  const resolvedFfmpeg = ffmpegBin ?? bins.ffmpeg;
+  const resolvedFfprobe = ffprobeBin ?? bins.ffprobe;
+  if (!probeBinary(resolvedFfmpeg, ['-version'], env) || !probeBinary(resolvedFfprobe, ['-version'], env)) {
     await removeStaleReport(reportPath);
-    return finish(EXIT_CODE.ENV, { ok: false, code: 'ENV_MISSING', error: `缺少可用 ffmpeg/ffprobe（${ffmpegBin} / ${ffprobeBin}）`, renderedFrames: 0, frames: [], diffs: [], checksTotal: 0, checksPassed: 0, checksSkipped: 0 });
+    return finish(EXIT_CODE.ENV, { ok: false, code: 'ENV_MISSING', error: `缺少可用 ffmpeg/ffprobe（${resolvedFfmpeg} / ${resolvedFfprobe}）`, renderedFrames: 0, frames: [], diffs: [], checksTotal: 0, checksPassed: 0, checksSkipped: 0 });
   }
 
-  const ownsTmp = !outDir;
+  const ownsTmp = outDir === undefined || outDir === null;
   const resolvedOut = ownsTmp ? fs.mkdtempSync(path.join(os.tmpdir(), 'bm-biopsy-')) : path.resolve(outDir);
   const framesDir = path.join(resolvedOut, 'frames');
   const mp4Path = path.join(resolvedOut, MP4_NAME);
   const manifestPath = path.join(resolvedOut, MANIFEST_NAME);
+  let startedRender = false;
 
   try {
     if (!ownsTmp) {
@@ -353,9 +459,10 @@ export async function runLiveRenderBiopsy({
         await fsRetryRm(mp4Path, { force: true });
         await fsRetryRm(manifestPath, { force: true });
       }
-      await removeStaleReport(reportPath);
     }
+    await removeStaleReport(reportPath);
 
+    startedRender = true;
     fs.mkdirSync(framesDir, { recursive: true });
     const spec = {
       irVersion: '1.0', id: `live-biopsy-${runId}`, seed: 17,
@@ -371,7 +478,7 @@ export async function runLiveRenderBiopsy({
       import('../../core/api/run-pipeline.mjs'),
     ]);
     const plan = compileFilmIR(spec, { backends: reg });
-    let sink = createOutputSink(plan, { out: mp4Path, ffmpeg: ffmpegBin, ffprobe: ffprobeBin, runId });
+    let sink = createOutputSink(plan, { out: mp4Path, ffmpeg: resolvedFfmpeg, ffprobe: resolvedFfprobe, runId });
     try {
       await captureRun(plan, { backendRegistry: reg, runId }, {
         keepPixels: false,
@@ -384,19 +491,40 @@ export async function runLiveRenderBiopsy({
       if (sink) await sink.abort(renderErr);
       throw renderErr;
     }
-    const extract = spawnSync(ffmpegBin, ['-hide_banner', '-nostdin', '-v', 'error', '-y', '-i', mp4Path, '-fps_mode', 'passthrough', '-frames:v', String(REQUIRED_FRAMES), '-start_number', '0', path.join(framesDir, `${FRAME_PREFIX}%03d.png`)], { env, encoding: 'utf8', timeout: 30000, windowsHide: true });
+    const extract = spawnSync(resolvedFfmpeg, ['-hide_banner', '-nostdin', '-v', 'error', '-y', '-i', mp4Path, '-fps_mode', 'passthrough', '-frames:v', String(REQUIRED_FRAMES), '-start_number', '0', path.join(framesDir, `${FRAME_PREFIX}%03d.png`)], { env, encoding: 'utf8', timeout: 30000, windowsHide: true });
     if (extract.error || extract.status !== 0) throw new Error(`ffmpeg 抽帧失败：${extract.error?.message ?? extract.stderr?.trim() ?? extract.status}`);
     fs.writeFileSync(manifestPath, JSON.stringify({ schema: SCHEMA, runId, role: 'candidate', width, height, frames: REQUIRED_FRAMES }, null, 2) + '\n', 'utf8');
     const verdict = evaluateBiopsyArtifacts({ outDir: resolvedOut, expectedWidth: width, expectedHeight: height, expectedFrames: REQUIRED_FRAMES, expectedRunId: runId });
-    return await finish(verdict.ok ? EXIT_CODE.OK : EXIT_CODE.FAIL, { ...verdict, renderedFrames: verdict.frames.length, mp4Path: ownsTmp ? null : mp4Path, writeFailureReport: !verdict.ok });
+    const reportedFrames = ownsTmp ? verdict.frames.map((f) => ({ ...f, path: null })) : verdict.frames;
+    return await finish(verdict.ok ? EXIT_CODE.OK : EXIT_CODE.FAIL, {
+      ...verdict,
+      frames: reportedFrames,
+      ephemeral: ownsTmp,
+      renderedFrames: verdict.frames.length,
+      mp4Path: ownsTmp ? null : mp4Path,
+      writeFailureReport: !verdict.ok,
+    });
   } catch (err) {
-    if (!ownsTmp) {
+    // 仅清理本轮真正开始写入后的产物：预检或残留冲突失败严禁删掉用户目录中的已有文件
+    if (!ownsTmp && startedRender) {
       for (const [target, recursive] of [[framesDir, true], [mp4Path, false], [manifestPath, false]]) {
         try { await fsRetryRm(target, { recursive, force: true }); } catch { /* ignore */ }
       }
     }
     await removeStaleReport(reportPath);
-    return await finish(EXIT_CODE.FAIL, { ok: false, code: 'biopsy.mid-run-error', error: err?.message ?? String(err), renderedFrames: 0, frames: [], diffs: [], checksTotal: 0, checksPassed: 0, checksSkipped: 0, writeFailureReport: true });
+    const isEnvErr = err?.code === 'ENV_FFMPEG_MISSING' || err?.code === 'ENV_MISSING';
+    return await finish(isEnvErr ? EXIT_CODE.ENV : EXIT_CODE.FAIL, {
+      ok: false,
+      code: isEnvErr ? err.code : 'biopsy.mid-run-error',
+      error: err?.message ?? String(err),
+      renderedFrames: 0,
+      frames: [],
+      diffs: [],
+      checksTotal: 0,
+      checksPassed: 0,
+      checksSkipped: 0,
+      writeFailureReport: true,
+    });
   } finally {
     if (ownsTmp) await fsRetryRm(resolvedOut, { recursive: true, force: true, maxRetries: 5, baseDelayMs: 25 });
   }
@@ -412,7 +540,17 @@ export const command = defineCommand({
     size: { type: 'string', arg: '<WxH>', describe: '渲染尺寸，偶数 WxH（>=16，默认 64x64）' },
     clean: { type: 'boolean', describe: '清理输出目录中的旧活检产物后重新运行' },
   },
+  exitCodes: {
+    0: '活检通过',
+    1: '活检失败、产物残留、损坏或半途出错',
+    2: '用法错误（非法尺寸或空 --out）',
+    3: '缺少可用 ffmpeg/ffprobe 或所需 H.264 编码器',
+  },
   async run(ctx) {
+    if (ctx.opts.out != null && !ctx.opts.out.trim()) {
+      await removeStaleReport(ctx.opts.report ?? null);
+      throw new CliError('usage.bad-out', '非法输出目录：--out 不能为空字符串', { hint: '省略 --out 使用临时目录，或传入有效目录路径' });
+    }
     let size = DEFAULT_BIOPSY_SIZE;
     if (ctx.opts.size != null) {
       const parsed = parseSize(ctx.opts.size);
@@ -423,10 +561,11 @@ export const command = defineCommand({
       size = parsed;
     }
     const res = await runLiveRenderBiopsy({
-      outDir: ctx.opts.out ?? null,
+      outDir: ctx.opts.out ?? undefined,
       reportPath: ctx.opts.report ?? null,
       size,
       clean: Boolean(ctx.opts.clean),
+      env: ctx.env,
     });
     if (!ctx.json) {
       ctx.out(`[biopsy] ok=${res.ok} exit=${res.exitCode} frames=${res.renderedFrames}/${res.expectedFrames} checks=${res.checksPassed}/${res.checksTotal} skipped=${res.checksSkipped}${res.error ? ` err=${res.error}` : ''}`);
