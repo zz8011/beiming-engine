@@ -98,7 +98,13 @@ test('maxRetries=1 且重画仍离群时，收敛为 escalate 不无限循环', 
   });
   assert.equal(r.retries, 1);
   assert.equal(r.calls, 9);
-  assert.equal(r.projection.decision, 'escalate');
+  // 交付的是最佳轮（第 0 轮）快照：公开摘要与 projection.json 同源于最佳轮，判定为 retry；
+  // 「escalate」是最后一轮（预算耗尽）的判定，留在轨迹里交给人看。
+  assert.equal(r.projection.decision, 'retry');
+  assert.equal(r.refinement.trajectory.at(-1).decision, 'escalate');
+  assert.equal(r.refinement.stopReason, 'non_positive_delta');
+  const rec = JSON.parse(fs.readFileSync(path.join(session.dir, 'projection.json'), 'utf8'));
+  assert.equal(rec.gate.decision, r.projection.decision, '落盘记录与公开返回值必须同源于最佳快照');
 });
 
 test('重试阶段严格遵守 maxCalls 上限，绝不越过花费/调用预算', async t => {
@@ -144,17 +150,23 @@ test('maxRetries=2 + maxCalls 截断后 resume 持久化 retry 进度并推进�
   const seed1 = (inputs.seed + 1 * 1009) % 2147483647; // 1010
   const seed2 = (inputs.seed + 2 * 1009) % 2147483647; // 2019
   const seenCalls = [];
+  // Δ<=0 早停铁律下，每轮重画必须真的改善（Δ>0）才会推进到下一轮：
+  // 视角 3 在首轮(seed=1)整幅品红、第 1 轮重试(seed=1010)半幅品红（仍离群但评分改善）、第 2 轮重试(seed=2019)完全恢复正常。
+  const badMix = { [inputs.seed]: 1, [seed1]: 0.5, [seed2]: 0 };
   const twoStageProvider = {
     ...base,
     paint(input, signal) {
       seenCalls.push({ viewId: input.viewId, seed: input.seed, tag: input.tag });
-      // 视角 3 在首轮(seed=1)与第一轮重试(seed=1010)都给品红坏图，第二轮重试(seed=2019)恢复正常
-      const badView3 = input.viewId === 3 && input.seed !== seed2;
+      const mix = input.viewId === 3 ? badMix[input.seed] ?? 0 : 0;
       const renderSeed = input.viewId === 3 && input.seed === seed2 ? inputs.seed : input.seed;
       const r = base.paint({ ...input, seed: renderSeed }, signal);
-      if (badView3) {
+      if (mix > 0) {
         for (let i = 0; i < r.rgba.length; i += 4) {
-          if (r.rgba[i + 3]) r.rgba.set([255, 0, 255], i);
+          if (r.rgba[i + 3]) {
+            r.rgba[i] = Math.round(r.rgba[i] * (1 - mix) + 255 * mix);
+            r.rgba[i + 1] = Math.round(r.rgba[i + 1] * (1 - mix));
+            r.rgba[i + 2] = Math.round(r.rgba[i + 2] * (1 - mix) + 255 * mix);
+          }
         }
       }
       return r;
