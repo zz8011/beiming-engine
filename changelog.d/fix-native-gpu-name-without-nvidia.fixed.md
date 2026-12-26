@@ -1,1 +1,0 @@
-- 修复没装英伟达驱动的电脑上 B 路线终渲记不下显卡（`engine/render/native.mjs`）：找不到 `nvidia-smi` 时直接放弃，没再问系统，AMD、Intel 显卡的正式版因此在 `run.json` 里被记成 `blocked`、不能交付。现在会接着问系统；Windows 上只记插在主板上的显卡，不记远程控制软件装的虚拟显示器。对画面无影响。

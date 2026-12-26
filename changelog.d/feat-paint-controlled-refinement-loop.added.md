@@ -1,4 +1,0 @@
-- paint 受控精化闭环：`tools/paint/cli.mjs` 由写死 maxRetries: 0（单趟）补齐受控有限轮次自动精化编排；默认不传 `--max-retries` / `--max-rounds` 仍严格单趟 0，100% 兼容旧调用；开启时推荐上限 2、硬封顶 3，负数/非整数/NaN/超 3 一律 fail-closed 拒绝（两别名给不同值同样拒绝）。
-- 防塌缩四铁律：带外 bestVerifiedArtifact 水位线（每轮按确定性硬门禁指标持久化最佳产物字节、整轮视角 PNG 与会话元数据，退步轮自动回滚，续跑恢复持久化快照）；Δ<=0 立即早停（non_positive_delta / regression_rolled_back）且到硬上限立即 max_rounds_reached 止损；VLM advisory 永不可推翻失败的硬物理门禁（强推 PASS 仍判失败并留痕 advisoryRejected）；故障归因路由区分 ir_or_param_error（溢色雕刻为主 → 参数/IR 热更）与 render_drift（渲染漂移 → 单镜头局部重渲）。
-- 轮次轨迹（指标/Δ/归因/修复通道/stopReason/rolledBack）写入 projection.json 的 refinement 字段随记录交给机器 QA；回滚时公开返回值摘要与 projection.json 完全同源于最佳快照；projection.json 既有公开字段不变（version 仍为 1）。
-- 新增 `tests/paint/refinement-loop.test.mjs` 7 条必红路径负测（默认单趟兼容 / 改善收敛 / 达硬上限止损 / Δ==0 与 Δ<0 早停回滚 / 非法上限 fail-closed / advisory 防推翻 / 故障归因路由），含持久化水位线续跑回滚回归；fs 用例临时目录清理统一走 `fsRetryRm`。
