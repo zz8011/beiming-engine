@@ -223,6 +223,29 @@ test('② 死代码棘轮基线：存量未清理时不误报过期，新增违�
   } finally { repo.cleanup(); }
 });
 
+test('② export * as namespace 重导出：命名需求传播为目标模块整模块消费（三文件夹具）', () => {
+  recordSamples('category2-namespace-reexport', 3);
+  const leaf = { rel: 'core/foundation/leaf.mjs', source: 'export const retainedThroughNamespace = 1;\n' };
+  const barrel = { rel: 'core/foundation/barrel.mjs', source: "export * as library from './leaf.mjs';\n" };
+  const consumer = { rel: 'core/foundation/consumer.mjs', source: "import { library } from './barrel.mjs';\nexport const use = library.retainedThroughNamespace;\n" };
+  const allow = { deadExports: {}, orphans: new Set() };
+  // 消费者命名导入 library 并使用：需求经 barrel 传播为 leaf 的整模块消费，retainedThroughNamespace 不得报死导出
+  const used = analyzeDeadCode({ files: [leaf, barrel, consumer], acornMod: acorn, publicRoots: new Set(['core/foundation/consumer.mjs']), allowList: allow });
+  const usedDead = used.deadExports.map((d) => `${d.rel}#${d.name}`);
+  assert.equal(usedDead.includes('core/foundation/leaf.mjs#retainedThroughNamespace'), false, JSON.stringify(usedDead));
+  assert.equal(usedDead.includes('core/foundation/barrel.mjs#library'), false, JSON.stringify(usedDead));
+  // 无人导入 library：不得无条件把需求传成 *，leaf 的导出仍必须报死导出（barrel 的 library 同样死）
+  const unused = analyzeDeadCode({ files: [leaf, barrel], acornMod: acorn, publicRoots: new Set(), allowList: allow });
+  const unusedDead = unused.deadExports.map((d) => `${d.rel}#${d.name}`);
+  assert.ok(unusedDead.includes('core/foundation/leaf.mjs#retainedThroughNamespace'), JSON.stringify(unusedDead));
+  assert.ok(unusedDead.includes('core/foundation/barrel.mjs#library'), JSON.stringify(unusedDead));
+  // 普通 export * 重导出语义保持不变：消费者命名导入 retainedThroughNamespace 时命中的是 leaf 的同名导出
+  const starBarrel = { rel: 'core/foundation/star.mjs', source: "export * from './leaf.mjs';\n" };
+  const starConsumer = { rel: 'core/foundation/star-consumer.mjs', source: "import { retainedThroughNamespace } from './star.mjs';\nexport const s = retainedThroughNamespace;\n" };
+  const star = analyzeDeadCode({ files: [leaf, starBarrel, starConsumer], acornMod: acorn, publicRoots: new Set(['core/foundation/star-consumer.mjs']), allowList: allow });
+  assert.equal(star.deadExports.some((d) => d.rel === 'core/foundation/leaf.mjs'), false, JSON.stringify(star.deadExports));
+});
+
 test('③ 核心目录 Token/LOC 棘轮：超线、新增未登记核心文件、收缩未下调基线 必红 → 恢复转绿', () => {
   recordSamples('category3-ratchet', 3);
   const repo = cleanFixture();
@@ -323,6 +346,24 @@ test('④ Tripwire 种子金丝雀反作弊哨兵：可复现、可击杀假绿�
     const bad = runCli(repo.root, ['--only', 'nanolize.tripwire'], { [ENV_SEED]: 'not-a-seed' });
     assert.equal(bad.code, 4, bad.err);
     assert.ok(errorsOf(bad.json, 'nanolize.tripwire').some((f) => /tripwire\.invalid-seed/.test(f.message)));
+  } finally { repo.cleanup(); }
+});
+
+test('⑤ 共享排除：.claude/worktrees 下非法语法文件被跳过，自定义 skip 不覆盖默认排除', () => {
+  recordSamples('fail-closed-shared-exclusions', 2);
+  const repo = cleanFixture();
+  try {
+    writeRatchetBaseline(repo.root);
+    repo.write('.claude/hooks/ok.mjs', 'export const ok = 1;\n');
+    repo.write('.claude/worktrees/other/core/foundation/broken.mjs', 'export const x = ;\n');
+    // 传自定义 skip（只排除 never-match）：默认的 isSkipped/isArchive 仍必须生效（OR 组合）
+    const scanned = collectFiles(repo.root, ['.claude'], { skip: (rel) => rel.includes('never-match') });
+    assert.deepEqual(scanned.findings.filter((f) => !f.info), [], JSON.stringify(scanned.findings));
+    assert.equal(scanned.files.some((f) => f.rel.startsWith('.claude/worktrees/')), false, JSON.stringify(scanned.files.map((f) => f.rel)));
+    assert.ok(scanned.files.some((f) => f.rel === '.claude/hooks/ok.mjs'), '未排除的 .claude 文件仍应被扫描');
+    // 四条 nanolize 规则实跑：临时工作树里的坏语法不得污染死导出分析或触发解析错误
+    const res = runCli(repo.root, ['--only', 'nanolize']);
+    assert.equal(res.code, 0, JSON.stringify(errorsOf(res.json)));
   } finally { repo.cleanup(); }
 });
 

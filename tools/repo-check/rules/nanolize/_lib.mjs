@@ -97,9 +97,11 @@ export function isValidRelKey(k) {
 
 /**
  * fail-closed 扫描一组目录：缺目录、0 样本、符号链接逃逸/悬空/循环、不可读目录或文件都报错误。
+ * 共享默认排除（isSkipped / isArchive，含 .claude/worktrees 等）始终生效，skip 只叠加额外排除（OR），绝不覆盖默认排除。
  * 返回 { files: [{ rel, real, source }], findings: [{ code, file, message }] }。
  */
-export function collectFiles(root, roots, { skip = (rel) => isSkipped(rel) || isArchive(rel), read = true } = {}) {
+export function collectFiles(root, roots, { skip = null, read = true } = {}) {
+  const shouldSkip = (rel) => isSkipped(rel) || isArchive(rel) || (typeof skip === 'function' && skip(rel));
   const findings = [];
   const files = [];
   let rootReal;
@@ -122,7 +124,7 @@ export function collectFiles(root, roots, { skip = (rel) => isSkipped(rel) || is
     }
     for (const ent of entries) {
       const rel = prefix ? `${prefix}/${ent.name}` : ent.name;
-      if (skip(rel)) continue;
+      if (shouldSkip(rel)) continue;
       const abs = path.join(dirReal, ent.name);
       let st;
       try { st = fs.lstatSync(abs); } catch (e) { err(rel, 'fs.unreadable', `无法读取条目元数据（${e?.code || 'ERROR'}）：${rel}`); continue; }
@@ -224,8 +226,17 @@ export function analyzeModuleSource(rel, source, acornMod) {
       addExport('default', node.loc?.start.line ?? 0);
     } else if (node.type === 'ExportAllDeclaration') {
       const spec = staticStr(node.source);
-      exportAll.push({ specifier: spec, line: node.loc?.start.line ?? 0 });
-      imports.push({ kind: 'reexport', specifier: spec, line: node.loc?.start.line ?? 0, names: [{ imported: '*', exported: '*' }], all: true });
+      const line = node.loc?.start.line ?? 0;
+      // export * as library from './leaf.mjs'：Acorn 同样产生 ExportAllDeclaration，但带 node.exported。
+      // 它不是普通 export *：登记具名导出 library，并让消费者对 library 的需求传播为目标模块的整模块消费（*）。
+      const nsName = node.exported ? (staticStr(node.exported) ?? (node.exported.type === 'Identifier' ? node.exported.name : null)) : null;
+      if (nsName !== null) {
+        addExport(nsName, line);
+        imports.push({ kind: 'reexport', specifier: spec, line, names: [{ imported: '*', exported: nsName }] });
+      } else {
+        exportAll.push({ specifier: spec, line });
+        imports.push({ kind: 'reexport', specifier: spec, line, names: [{ imported: '*', exported: '*' }], all: true });
+      }
     } else if (node.type === 'ImportExpression') {
       const spec = staticStr(node.source);
       const line = node.loc?.start.line ?? 0;
