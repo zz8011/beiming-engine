@@ -1186,8 +1186,10 @@ test('交给渲染程序的场景包只带场景代码读过的采样数：没�
       ["name = 'spp' in film.pathtrace ? 'a' : 'b';", '变'],
       ["name = String(film.pathtrace.hasOwnProperty('spp'));", '变'],
       ['name = String(globalThis.__BEIMING_FILM_BOOT__.film.pathtrace.animaticSpp);', '变'],
-      // 渲染时才走到的地方：关文字的对照帧、Promise 回调、宿主来取数才执行的取值函数、换过的 frame 按时间才读
+      // 渲染时才走到的地方：关文字的对照帧、frame >= 1 正常显示文字帧、Promise 回调、宿主来取数才执行的取值函数、换过的 frame 按时间才读
       ['return { scene: {}, camera: {}, renderFrame(f, ctx) { if (ctx.hideTexts) name = film.pathtrace.spp; } };', '变'],
+      ['return { scene: {}, camera: {}, renderFrame(f, ctx) { if (f >= 1 && !ctx.hideTexts) name = film.pathtrace.shotSpp.S02; } };', '变'],
+      ['return { scene: {}, camera: {}, renderFrame(f, ctx) { if (f >= 1 && !ctx.hideTexts) name = film.pathtrace.spp; } };', '变'],
       ['let at; return { scene: {}, camera: {}, renderFrame(f) { at = f; Promise.resolve().then(() => { if (at === 2) name = film.pathtrace.spp; }); } };', '变'],
       ['let ready; Promise.resolve().then(() => { ready = true; }); return { scene: {}, camera: {}, renderFrame(f, ctx) { if (ready && f === 0 && !ctx.hideTexts) name = film.pathtrace.spp; } };', '变'],
       ['return { scene: { get light() { return film.pathtrace.spp; } }, camera: {}, renderFrame() {} };', '变'],
@@ -1198,11 +1200,25 @@ test('交给渲染程序的场景包只带场景代码读过的采样数：没�
       ['', '变', "{ ...def, frame() { globalThis.__engine.physics('contacts', {}); } }"],
       ['', '变', "{ ...def, frame() { throw new Error('这一帧跑不通'); } }"],
     ];
+    let sampleCount = 0;
     for (const sdkDir of sdks) {
       for (const [body, want, exported] of cases) {
+        sampleCount++;
         const same = await bundle(sdkDir, body, before, exported) === await bundle(sdkDir, body, after, exported);
         assert.equal(same ? '不变' : '变', want, `${path.basename(sdkDir)}：${exported ?? body}`);
       }
+
+      // frame >= 1 && !ctx.hideTexts 读取 shotSpp / spp 时，dropUnreadSampling 必须保留对应字段
+      const probeSamples = [];
+      for (const field of ['shotSpp', 'spp']) {
+        const expr = field === 'shotSpp' ? 'film.pathtrace.shotSpp.S02' : 'film.pathtrace.spp';
+        const out = await bundle(sdkDir, `return { scene: {}, camera: {}, renderFrame(f, ctx) { if (f >= 1 && !ctx.hideTexts) name = String(${expr}); } };`, before);
+        const start = out.indexOf('{'), end = out.indexOf(';\n');
+        const boot = JSON.parse(out.slice(start, end));
+        probeSamples.push(field);
+        assert.ok(field in (boot.film.pathtrace || {}), `${path.basename(sdkDir)}：frame>=1 && !hideTexts 读取 ${field} 后必须保留该字段`);
+      }
+      assert.ok(probeSamples.length > 0, '样本分母不得为 0');
 
       // 读到的就是 film.json 里的数；看读没读的那一遍里场景代码就地改过 film，也不会带进来（带进来是 2 48）
       const code = await bundle(sdkDir, 'film.marks.push(1); name = `${film.marks.length} ${film.pathtrace.shotSpp.S02}`;', before);
@@ -1211,6 +1227,8 @@ test('交给渲染程序的场景包只带场景代码读过的采样数：没�
       vm.runInNewContext(code, sandbox);
       assert.equal(sandbox.__BEIMING_PT_MOD__.setup({}).options.name, '1 48');
     }
+    assert.ok(sampleCount > 0, '样本分母不得为 0');
+    console.log(`dropUnreadSampling 回归样本分母: ${sampleCount}（含 frame>=1 && !hideTexts）`);
     assert.ok(fs.existsSync(esbuildMarker), 'esbuild 那一轮必须真的走 esbuild 分支');
   });
 });

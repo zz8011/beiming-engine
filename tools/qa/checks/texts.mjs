@@ -368,10 +368,13 @@ function referenceFont(spec, fonts, lock) {
 const DRAW_IT = '把这行字真的画出来（照 routes/d-pathtrace/README.md「给旧作品补片名」），别压在同样亮的东西上，ctx.hideTexts 为 true 时只藏字、留着底牌；只有字带透视、竖排或拉开了字距、机器比不了的，textsAt 里才不报 font，质检会改记一条注意，要有人看过那一帧';
 
 /** D 路线的一条文字在第 f 帧是不是真的画出来了 → { row, finding? } */
-async function checkDrawnText(tr, f, pair, fonts, lock) {
+async function checkDrawnText(tr, f, pairInfo, fonts, lock) {
   const { box, font } = tr.frames.get(f), text = titleText(tr.text), at = `「${tr.text}」第 ${f} 帧`;
   const look = (why, hint) => ({ row: { font }, finding: { status: 'warn', message: `${at}${why}，没法自动核对：请人看这一帧是不是这行字`, hint } });
   const bad = (row, message, hint) => ({ row: { font, ...row }, finding: { message: `${at}${message}`, hint } });
+  if (pairInfo?.state === 'missing-off') return bad({}, '缺关文字的对照图（off PNG 不存在），无法核对是否真的画出了这行字', '确认场景响应 ctx.hideTexts 并重新出一次正式版以补齐对照帧');
+  if (pairInfo?.state === 'missing-on') return bad({}, '缺开文字的对照图（on PNG 不存在），无法核对是否真的画出了这行字', '检查成片帧与对照帧是否成对存在，重新出一次正式版');
+  const pair = pairInfo?.pair ?? (Array.isArray(pairInfo) ? pairInfo : null);
   if (!pair) return look('没有开、关文字的对照图', '重新出一次正式版就会有');
   const drawn = drawnInk(...pair, box), drawIt = fonts.length ? DRAW_IT : `${OLD_PLATE}。自己写的场景，${DRAW_IT}`;
   if (!drawn) return bad({ score: 0 }, '画面上没有这行字，或者场景没按 ctx.hideTexts 藏字：开、关文字的两张图几乎一样', drawIt);
@@ -436,6 +439,19 @@ export async function runTextsFromJson({ textsFile, doc = readPageRecord(textsFi
 
   const badItems = new Set();
   const tracks = new Map();
+  const fullTracks = new Map();
+  const recordTrack = (map, it, f, alpha) => {
+    const key = `${it.id}\u0000${it.text}`;
+    let tr = map.get(key);
+    if (!tr) {
+      const sameId = [...map.values()].some(x => x.id === it.id);
+      tr = { key, id: sameId ? `${it.id}:${it.text}` : it.id, text: it.text, frames: new Map(), fonts: new Set(), alphaKnown: true, peak: 0 };
+      map.set(key, tr);
+    }
+    tr.frames.set(f, { box: it.box, alpha, font: it.font });
+    if (it.font) tr.fonts.add(it.font);
+    tr.peak = Math.max(tr.peak, alpha);
+  };
   const rawFrames = doc.frames;
   const seenFrames = new Set();
   for (const fr of rawFrames) {
@@ -444,22 +460,15 @@ export async function runTextsFromJson({ textsFile, doc = readPageRecord(textsFi
     seenFrames.add(f);
     const rawItems = fr.items ?? fr.texts;
     if (!Array.isArray(rawItems)) throw usageError('texts.json 采样帧缺少文字条目数组');
-    if (f % step !== 0) continue;
+    const sampled = f % step === 0;
     for (const rawIt of rawItems) {
       const it = normalizeItem(rawIt, W, H);
       if (!it) continue;
-      if (it.bad) { badItems.add(it.text || '(空)'); continue; }
+      if (it.bad) { if (sampled) badItems.add(it.text || '(空)'); continue; }
       const alpha = it.alpha ?? 1;
-      const key = `${it.id}\u0000${it.text}`;
-      let tr = tracks.get(key);
-      if (!tr) {
-        const sameId = [...tracks.values()].some(x => x.id === it.id);
-        tr = { key, id: sameId ? `${it.id}:${it.text}` : it.id, text: it.text, frames: new Map(), fonts: new Set(), alphaKnown: true, peak: 0 };
-        tracks.set(key, tr);
-      }
-      tr.frames.set(f, { box: it.box, alpha, font: it.font });
-      if (it.font) tr.fonts.add(it.font);
-      tr.peak = Math.max(tr.peak, alpha);
+      // --step 只抽查布局和停留；字形核对与对比度必须按全片真实峰值帧对齐对照图。
+      recordTrack(fullTracks, it, f, alpha);
+      if (sampled) recordTrack(tracks, it, f, alpha);
     }
   }
   if (badItems.size) finding(contract, { key: 'bad-items', message: `texts.json 有 ${badItems.size} 种条目缺方框或方框不是数字：${[...badItems].slice(0, 3).join('、')}` });
@@ -541,23 +550,40 @@ export async function runTextsFromJson({ textsFile, doc = readPageRecord(textsFi
     const best = list.filter(([, d]) => (d.alpha ?? 1) >= top - 1e-6).map(([f]) => f).sort((a, b) => a - b);
     return best[Math.floor(best.length / 2)];
   };
-  /** 同一帧开、关文字的两张图；没渲过就是 null。 */
+  /** 同一帧开、关文字的两张图：区分「完全没有」与「只缺一边」（fail-closed）。 */
   const readPair = f => {
-    const files = ['on', 'off'].map(k => path.join(contrastDir || '', `${k}_${String(f).padStart(6, '0')}.png`));
-    return contrastDir && files.every(p => fs.existsSync(p)) ? files.map(p => decodePng(fs.readFileSync(p))) : null;
+    if (!contrastDir) return { state: 'missing' };
+    const files = ['on', 'off'].map(k => path.join(contrastDir, `${k}_${String(f).padStart(6, '0')}.png`));
+    const [hasOn, hasOff] = files.map(p => fs.existsSync(p));
+    if (hasOn && hasOff) return { state: 'pair', pair: files.map(p => decodePng(fs.readFileSync(p))) };
+    if (hasOn) return { state: 'missing-off' };
+    if (hasOff) return { state: 'missing-on' };
+    return { state: 'missing' };
   };
   const gl = C['texts.glyphs'];
   gl.expected = '画面上真的画出了报的字，其中有片名';
   const glyphRows = [];
-  for (const tr of tracks.values()) {
+  const verifiedTracks = [];
+  const faintTracks = [];
+  for (const tr of fullTracks.values()) {
     const f = pickFrame(tr);
-    if (f === null || !titleText(tr.text)) continue;
+    if (!titleText(tr.text)) continue;
+    if (f === null) {
+      if (tr.peak > 0) faintTracks.push(tr);
+      continue;
+    }
+    verifiedTracks.push(tr);
     const r = await checkDrawnText(tr, f, readPair(f), film?.fonts || [], lock);
     glyphRows.push({ id: tr.id, text: tr.text, frame: f, ...r.row });
     if (r.finding) finding(gl, { key: `drawn@${tr.id}`, target: tr.id, frames: [f, f + 1], ...r.finding });
   }
+  for (const tr of faintTracks) {
+    finding(gl, { key: `faint@${tr.id}`, target: tr.id,
+      message: `「${tr.text}」峰值不透明度只有 ${tr.peak.toFixed(3)}（≤ 0.02），无法核对字形，也不能算作已画出片名`,
+      hint: '提高文字实际不透明度（> 0.02），或去掉不可见的占位文字条目' });
+  }
   const plain = s => titleText(s).replace(/\s/gu, '');
-  if (film?.title && ![...tracks.values()].some(tr => plain(tr.text).includes(plain(film.title)))) {
+  if (film?.title && !verifiedTracks.some(tr => plain(tr.text).includes(plain(film.title)))) {
     finding(gl, { key: 'title-missing', status: 'warn', message: `作品报的画面文字里没有片名「${film.title}」`,
       hint: '片名要上画面，就在 scene.ts 里画出来并由 textsAt 报上，做法见 routes/d-pathtrace/README.md「给旧作品补片名」；本来就不放片名，可以不管' });
   }
@@ -568,14 +594,21 @@ export async function runTextsFromJson({ textsFile, doc = readPageRecord(textsFi
   const ct = C['texts.contrast'];
   ct.expected = `≥ ${T.minContrast}:1（建议 ≥ ${T.goodContrast}:1）`;
   if (!contrast) notRun(ct, '用了 --no-contrast');
-  else if (!tracks.size) { ct.value = '没有文字'; settle(ct); }
+  else if (!fullTracks.size) { ct.value = '没有文字'; settle(ct); }
   else {
     const rows = [];
-    for (const tr of tracks.values()) {
+    for (const tr of fullTracks.values()) {
       const f = pickFrame(tr);
       if (f === null) continue;
-      const d = tr.frames.get(f), pair = readPair(f);
-      const m = pair && measureContrast(...pair, d.box);
+      const d = tr.frames.get(f), pairInfo = readPair(f);
+      if (pairInfo.state === 'missing-off' || pairInfo.state === 'missing-on') {
+        rows.push({ id: tr.id, text: tr.text, frame: f, alpha: d.alpha, via: 'pathtrace-hideTexts', separable: false });
+        finding(ct, { key: `${pairInfo.state}@${tr.id}`, target: tr.id, frames: [f, f + 1],
+          message: `「${tr.text}」第 ${f} 帧${pairInfo.state === 'missing-off' ? '缺少关文字的对照图（off PNG）' : '缺少开文字的对照图（on PNG）'}，无法实测对比度`,
+          hint: '确认场景响应 ctx.hideTexts 并重新出一次正式版以补齐对照帧' });
+        continue;
+      }
+      const m = pairInfo.pair && measureContrast(...pairInfo.pair, d.box);
       rows.push({ id: tr.id, text: tr.text, frame: f, alpha: d.alpha, via: 'pathtrace-hideTexts', ...(m || { separable: false }) });
       if (!m || !m.separable) {
         finding(ct, { key: `unmeasured@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧未能分离三维文字与背景，对比度需人工看关键帧核对`, hint: '在 scene.ts 中按 ctx.hideTexts 隐藏文字网格即可自动实测 WCAG 对比度' });

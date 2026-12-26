@@ -73,17 +73,26 @@ export function drawnInk(on, off, box) {
   return top < MIN_DIFF ? null : { width, height, ink: ink.map(v => Math.min(1, v / top)) };
 }
 
-export function compareGlyphs({ width: w, height: h, ink }, ref) {
+export function compareGlyphs({ width: w, height: h, ink } = {}, ref) {
+  const fail = () => ({ verdict: 'other', score: 0, wrong: [] });
+  if (!ink || !Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0 || ink.length < w * h) return fail();
+  if (!ref?.alpha || !Number.isFinite(ref.width) || !Number.isFinite(ref.height) || ref.width <= 0 || ref.height <= 0 || ref.alpha.length < ref.width * ref.height) return fail();
+  if (!Number.isFinite(ref.em) || ref.em <= 0 || !Array.isArray(ref.cells) || !ref.cells.length) return fail();
   const seen = inkBox(ink, w, h, 0.5), want = inkBox(ref.alpha, ref.width, ref.height, 128), mean = areaMean(ref);
-  const sw = seen[2] - seen[0], sh = seen[3] - seen[1], fx = (want[2] - want[0]) / sw, fy = (want[3] - want[1]) / sh;
+  const sw = seen[2] - seen[0], sh = seen[3] - seen[1], ww = want[2] - want[0], wh = want[3] - want[1];
+  if (sw <= 0 || sh <= 0 || ww <= 0 || wh <= 0) return fail();
+  const fx = ww / sw, fy = wh / sh;
   const [long, short] = sw > sh ? [fx, fy] : [fy, fx];
   const stretched = Math.min(sw, sh) * Math.abs(short / long - 1) > Math.max(STRETCH[0], (STRETCH[1] * ref.em) / long);
   const [sx, sy] = stretched ? [fx, fy] : [long, long];         // 短的一边常因为边缘虚实差一两个像素，字小时按它定比例会把字拉歪
+  if (!Number.isFinite(sx) || !Number.isFinite(sy) || sx <= 0 || sy <= 0) return fail();
   const mx = (want[0] + want[2] - sx * (seen[0] + seen[2])) / 2, my = (want[1] + want[3] - sy * (seen[1] + seen[3])) / 2;   // 两个外框的中心对齐
   const y0 = Math.max(0, seen[1] - 2), y1 = Math.min(h, seen[3] + 2);
   const px = ref.em / sy, stroke = Math.max(2, Math.round(0.09 * px));   // 字高、一道笔画的宽，都是画面上的像素
   const chars = ref.cells.map(cell => {
+    if (!Number.isFinite(cell?.x0) || !Number.isFinite(cell?.x1) || cell.x0 >= cell.x1) return { ch: cell?.ch, score: 0, patch: 1 };
     const x0 = Math.max(0, Math.floor((cell.x0 - mx) / sx)), x1 = Math.min(w, Math.ceil((cell.x1 - mx) / sx));
+    if (x0 >= x1 || y0 >= y1) return { ch: cell.ch, score: 0, patch: 1 };
     const drawn = [];
     for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) drawn.push(ink[y * w + x]);
     let best = { score: -1 };
@@ -99,6 +108,7 @@ export function compareGlyphs({ width: w, height: h, ink }, ref) {
     return { ch: cell.ch, score: best.score, patch: worstPatch(drawn, best.shape, x1 - x0, stroke) };
   });
   const score = chars.map(c => c.score).toSorted((a, b) => a - b)[Math.floor(chars.length / 2)];
+  if (!Number.isFinite(score)) return fail();
   const wrong = chars.filter(c => c.score < score - DROP || (score >= SAME && c.patch > patchLimit(px)));
   const faint = chars.filter(c => score >= SAME && c.patch > patchLimit(px) - LOOK);
   const verdict = score < OTHER ? 'other' : wrong.length ? 'wrong' : score < SAME || faint.length || stretched ? 'unsure' : 'same';

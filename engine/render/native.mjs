@@ -201,10 +201,10 @@ export function gpuNames({ platform = process.platform, run = runQuick } = {}) {
     if (n?.status === 0) return n.stdout.trim().split(/\r?\n/).filter(Boolean);
     if (platform === 'win32') {   // 只要插在主板上的显卡：远程控制软件装的虚拟显示器不算
       const w = run('powershell', ['-NoProfile', '-Command', "Get-CimInstance Win32_VideoController | Where-Object { $_.PNPDeviceID -like 'PCI*' } | ForEach-Object { $_.Name }"], { timeoutMs: 10000 });
-      return w.stdout.trim().split(/\r?\n/).filter(Boolean);
+      return w?.status === 0 && typeof w.stdout === 'string' ? w.stdout.trim().split(/\r?\n/).filter(Boolean) : [];
     }
     const l = run('lspci', [], { timeoutMs: 5000 });
-    return l.stdout.split('\n').filter(x => /VGA|3D controller/.test(x)).map(x => x.split(': ').slice(1).join(': '));
+    return l?.status === 0 && typeof l.stdout === 'string' ? l.stdout.split('\n').filter(x => /VGA|3D controller/.test(x)).map(x => x.split(': ').slice(1).join(': ')) : [];
   } catch { return []; }
 }
 

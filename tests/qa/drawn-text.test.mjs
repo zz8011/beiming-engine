@@ -8,6 +8,7 @@ import { loadCanvas } from '../../engine/offscreen/canvas.mjs';
 import { renderTitle } from '../../engine/pathtrace/title.mjs';
 import { loadLock, sha256File } from '../../tools/fonts/lock.mjs';
 import { runTextsFromJson } from '../../tools/qa/checks/texts.mjs';
+import { compareGlyphs } from '../../tools/qa/lib/drawn-text.mjs';
 import { loadProfiles, resolveProfile } from '../../tools/qa/lib/profiles.mjs';
 import { ROOT, cleanup, tmp } from './helpers.mjs';
 
@@ -182,5 +183,92 @@ test('只差一小笔的字（「未」画成「末」）也认得出来，长�
     const c = await glyphs({ paint: lengthen, says, title: says, em });
     assert.equal(c.status, 'fail', `${em} 像素高：${JSON.stringify([c.evidence.rows, c.findings])}`);
     assert.match(c.findings[0].message, /有字对不上：「未」$/);
+  }
+});
+
+test('compareGlyphs 边界加固：参考图全空、画面全空或裁剪框退化时 fail-closed，不出 NaN 不抛 RangeError', async () => {
+  const validRef = canvas ? await mask('品牌短片') : { width: 16, height: 16, em: 12, alpha: new Uint8Array(256).fill(255), cells: [{ ch: '品', x0: 2, x1: 14 }] };
+  const validInk = new Float32Array(16 * 16).fill(1);
+  const cases = [
+    ['空参考图 alpha', { width: 16, height: 16, ink: validInk }, { ...validRef, alpha: new Uint8Array(validRef.width * validRef.height) }],
+    ['空画面 ink', { width: 16, height: 16, ink: new Float32Array(16 * 16) }, validRef],
+    ['退化宽高 sw/sh=0', { width: 0, height: 0, ink: new Float32Array(0) }, validRef],
+    ['空 cells', { width: 16, height: 16, ink: validInk }, { ...validRef, cells: [] }],
+    ['退化裁剪框 x0>=x1', { width: 16, height: 16, ink: validInk }, { width: 16, height: 16, em: 12, alpha: new Uint8Array(256).fill(255), cells: [{ ch: '品', x0: 8, x1: 8 }] }],
+    ['越界裁剪框', { width: 16, height: 16, ink: validInk }, { width: 16, height: 16, em: 12, alpha: new Uint8Array(256).fill(255), cells: [{ ch: '品', x0: 500, x1: 600 }] }],
+  ];
+  for (const [label, drawn, ref] of cases) {
+    const res = compareGlyphs(drawn, ref);
+    assert.equal(res.verdict, 'other', label);
+    assert.equal(res.score, 0, label);
+    assert.ok(Number.isFinite(res.score), `${label}: score 不得为 NaN`);
+    assert.deepEqual(res.wrong, [], label);
+  }
+  // 单个字符裁剪框退化而其它字符正常时，退化字必须被标为 wrong 而非抛错
+  const mixedRef = {
+    width: 16, height: 16, em: 12, alpha: new Uint8Array(256).fill(255),
+    cells: [{ ch: 'A', x0: 0, x1: 16 }, { ch: 'B', x0: 10, x1: 10 }],
+  };
+  const mixed = compareGlyphs({ width: 16, height: 16, ink: validInk }, mixedRef);
+  assert.ok(Number.isFinite(mixed.score), '混合退化裁剪框不得产生 NaN');
+});
+
+test('texts.mjs 边界加固：缺单侧对照图 fail-closed，--step > 1 仍核对峰值帧，0 < alpha <= 0.02 不放过', { skip }, async () => {
+  // 1. 仅有 on 或仅有 off 对照图（缺失另一侧）：glyphs 与 contrast 均硬失败
+  for (const keep of ['on', 'off']) {
+    const dir = tmp();
+    const cv = canvas.createCanvas(W, H), g = cv.getContext('2d');
+    g.fillStyle = '#05070c'; g.fillRect(0, 0, W, H);
+    await write('品牌短片')(g);
+    fs.writeFileSync(path.join(dir, `${keep}_000024.png`), cv.toBuffer('image/png'));
+    const m = await mask('品牌短片');
+    const items = [{ id: 'title', text: '品牌短片', box: [X, Y, (m.width * EM) / 128, (m.height * EM) / 128], alpha: 1, font: 'Noto Sans SC' }];
+    const doc = { schemaVersion: 1, width: W, height: H, frameCount: 48, frames: [{ frame: 24, items }] };
+    const film = { route: 'd', title: '品牌短片', fonts: [{ family: 'Noto Sans SC', source: 'noto-sans-sc', weight: 400 }], width: W, height: H, frameCount: 48, fps: { num: 24, den: 1, value: 24 }, qa: {} };
+    const r = await runTextsFromJson({ doc, profile, film, contrastDir: dir, lock });
+    const gl = r.checks.find(c => c.id === 'texts.glyphs');
+    const ct = r.checks.find(c => c.id === 'texts.contrast');
+    assert.equal(gl.status, 'fail', `只保留 ${keep} 时 glyphs 必须 fail-closed`);
+    assert.equal(ct.status, 'fail', `只保留 ${keep} 时 contrast 必须 fail-closed`);
+    assert.match(gl.findings[0].message, keep === 'on' ? /off PNG/ : /on PNG/);
+  }
+
+  // 2. --step = 4 时片名峰值落在未采样帧 25（第 24 帧仅半透明），仍须对齐第 25 帧对照图核对
+  {
+    const dir = tmp();
+    for (const on of [true, false]) {
+      const cv = canvas.createCanvas(W, H), g = cv.getContext('2d');
+      g.fillStyle = '#05070c'; g.fillRect(0, 0, W, H);
+      if (on) await write('概念样品')(g);   // 故意画错字，证明第 25 帧真的被核对了
+      fs.writeFileSync(path.join(dir, `${on ? 'on' : 'off'}_000025.png`), cv.toBuffer('image/png'));
+    }
+    const m = await mask('概念样片');
+    const box = [X, Y, (m.width * EM) / 128, (m.height * EM) / 128];
+    const doc = {
+      schemaVersion: 1, width: W, height: H, frameCount: 48,
+      frames: [
+        { frame: 24, items: [{ id: 'title', text: '概念样片', box, alpha: 0.5, font: 'Noto Sans SC' }] },
+        { frame: 25, items: [{ id: 'title', text: '概念样片', box, alpha: 1, font: 'Noto Sans SC' }] },
+      ],
+    };
+    const film = { route: 'd', title: '概念样片', fonts: [{ family: 'Noto Sans SC', source: 'noto-sans-sc', weight: 400 }], width: W, height: H, frameCount: 48, fps: { num: 24, den: 1, value: 24 }, qa: {} };
+    const r = await runTextsFromJson({ doc, profile, film, contrastDir: dir, step: 4, lock });
+    const gl = r.checks.find(c => c.id === 'texts.glyphs');
+    assert.equal(gl.status, 'fail', `--step=4 必须抓住未采样峰值帧 25 的错字：${JSON.stringify(gl.findings)}`);
+    assert.equal(gl.evidence.rows[0].frame, 25);
+  }
+
+  // 3. 0 < alpha <= 0.02 灰区：不得既跳过字形比对又不报 title-missing
+  {
+    const dir = tmp();
+    const m = await mask('品牌短片');
+    const items = [{ id: 'title', text: '品牌短片', box: [X, Y, (m.width * EM) / 128, (m.height * EM) / 128], alpha: 0.01, font: 'Noto Sans SC' }];
+    const doc = { schemaVersion: 1, width: W, height: H, frameCount: 48, frames: [{ frame: 24, items }] };
+    const film = { route: 'd', title: '品牌短片', fonts: [{ family: 'Noto Sans SC', source: 'noto-sans-sc', weight: 400 }], width: W, height: H, frameCount: 48, fps: { num: 24, den: 1, value: 24 }, qa: {} };
+    const r = await runTextsFromJson({ doc, profile, film, contrastDir: dir, lock });
+    const gl = r.checks.find(c => c.id === 'texts.glyphs');
+    assert.equal(gl.status, 'fail', `0 < alpha <= 0.02 必须 fail-closed：${JSON.stringify(gl.findings)}`);
+    assert.ok(gl.findings.some(f => f.key === 'faint@title'), JSON.stringify(gl.findings));
+    assert.ok(gl.findings.some(f => f.key === 'title-missing'), '不可见片名也不得算作已画出片名');
   }
 });

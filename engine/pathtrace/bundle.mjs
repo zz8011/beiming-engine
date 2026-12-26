@@ -498,7 +498,7 @@ export async function dropUnreadSampling(bundlePath, frames) {
     const enter = async (method, ...args) => { host[method](...args); await promiseJobs(); host.sync(); };
     await enter('setup', film.id, film.pathtrace?.seed);
     for (const frame of frames) {
-      for (const hideTexts of [undefined, true]) {
+      for (const hideTexts of [false, true]) {
         await enter('setState', JSON.stringify({ frame, hideTexts }), frame);
         await enter('seek', frame / fps, 0);
       }

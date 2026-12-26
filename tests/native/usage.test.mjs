@@ -309,3 +309,19 @@ test('gpuNames：没有 nvidia-smi 时接着问系统', () => {
   assert.deepEqual(gpuNames({ platform: 'win32', run }), ['AMD Radeon RX 7650 GRE']);
   assert.deepEqual(gpuNames({ platform: 'linux', run }), ['AMD Navi 33']);
 });
+
+test('gpuNames：powershell 与 lspci 非零退出码不把报错当显卡名，且 Windows 保留 PCI* 过滤', () => {
+  const calls = [];
+  const failRun = (cmd, args) => {
+    calls.push([cmd, args]);
+    if (cmd === 'nvidia-smi') throw new Error('no nvidia-smi');
+    if (cmd === 'powershell') return { status: 1, stdout: 'Get-CimInstance : Access denied\r\n' };
+    if (cmd === 'lspci') return { status: 2, stdout: '03:00.0 VGA compatible controller: ERROR TEXT\n' };
+    return { status: 1, stdout: '' };
+  };
+  assert.deepEqual(gpuNames({ platform: 'win32', run: failRun }), []);
+  assert.deepEqual(gpuNames({ platform: 'linux', run: failRun }), []);
+  const psCall = calls.find(([cmd]) => cmd === 'powershell');
+  assert.ok(psCall, 'win32 回退必须调用 powershell');
+  assert.match(psCall[1].join(' '), /PNPDeviceID -like 'PCI\*'/, 'Windows 查询必须过滤非 PCI 虚拟显示器');
+});
