@@ -59,7 +59,7 @@
 
 ## CI 的 job，以及在本机怎么复现
 
-工作流在 `.github/workflows/ci.yml`：filter、rust、rust-gate、unit-matrix（Node 22 四片并行：tests-beiming、tests-media、tests-ci、tests-rest）、unit（汇总 unit-matrix，检查名 unit (Node 22)）、unit-node24、check、render（按 LPT 耗时降序置顶十一路并行：golden、smoke、tests-beiming-a、tests-engine-a、tests-engine-b、tests-render-env、tests-beiming-b、tests-rest、tests-audio-a、tests-audio-b、tests-beiming-api）、smoke-render（汇总 unit-node24 与 render 各路）、env-smoke-matrix（三平台自检）、env-smoke（汇总 env-smoke-matrix）、windows-paths-matrix（Windows 九路并行：core + tests-beiming、tests-rest、tests-core-media、tests-audio-py-a、tests-bench、tests-audio-py-b、tests-offscreen、tests-api-prod）、windows-paths（汇总 windows-paths-matrix）、blender（独立检查，装锁定的 Blender 实跑 `beiming/sources/blender/` 的测试）。直接由 `pull_request` 触发（且 `inputs.from_call` 为空、`CI_FULL_ONLY` 不为 `true`）时，`filter` 用 `git diff -z --name-only --no-renames "$BASE_SHA...$HEAD_SHA" | node tests/ci/ci-filter.mjs --null --tree-ref HEAD` 计算路径过滤与分片计划输出：
+工作流在 `.github/workflows/ci.yml`：filter、rust、rust-gate、unit-matrix（Node 22 四片并行：tests-beiming、tests-media、tests-ci、tests-rest）、unit（汇总 unit-matrix，检查名 unit (Node 22)）、unit-node24、check、render（按 LPT 耗时降序置顶十一路并行：golden、smoke、tests-beiming-a、tests-engine-a、tests-engine-b、tests-render-env、tests-beiming-b、tests-rest、tests-audio-a、tests-audio-b、tests-beiming-api）、smoke-render（汇总 unit-node24 与 render 各路）、env-smoke-matrix（Linux、Windows 自检）、env-smoke（汇总 env-smoke-matrix）、windows-paths-matrix（Windows 九路并行：core + tests-beiming、tests-rest、tests-core-media、tests-audio-py-a、tests-bench、tests-audio-py-b、tests-offscreen、tests-api-prod）、windows-paths（汇总 windows-paths-matrix）、blender（独立检查，装锁定的 Blender 实跑 `beiming/sources/blender/` 的测试）。直接由 `pull_request` 触发（且 `inputs.from_call` 为空、`CI_FULL_ONLY` 不为 `true`）时，`filter` 用 `git diff -z --name-only --no-renames "$BASE_SHA...$HEAD_SHA" | node tests/ci/ci-filter.mjs --null --tree-ref HEAD` 计算路径过滤与分片计划输出：
 
 - `docs_or_site_only` / `run_render`：仅当全部变更路径均落入纯文档（根部 `AGENTS.md`/`README.md`/`CHANGELOG.md`/`CONTRIBUTING.md`/`CODE_OF_CONDUCT.md`/`SECURITY.md`、`changelog.d/*.md`、`.github/pull_request_template.md`、`.github/ISSUE_TEMPLATE/*.{md,yml,yaml}`、`docs/**/*.md` 大小写不敏感排除 `docs/style-baselines/` 与 `docs/rights/`）或作品站（`site/` 排除被 `run-tests.mjs` 发现的测试文件）时输出 `docs_or_site_only=true`、`run_render=false`，跳过 `unit-node24`、`render`、`env-smoke-matrix` 与 `windows-paths-matrix`；当直接 PR 的全部非纯文档改动均落入纯 Node 非渲染后端逻辑域（`core/jobs/`、`core/api/`、`tests/chaos/`、`tests/invariants/`，零触及 `engine/`、`beiming/`、`packages/`、`tools/baseline/`、`public/`、`docs/style-baselines/`、`.github/`、`package*.json` 等）时输出 `docs_or_site_only=false`、`run_render=false`（跳过 10 路 `render` 与 `golden`），但仍完整保留 `check`、`unit-matrix`、`unit-node24` 与对应 `windows-paths` 分片；
 - `run_windows`：仅当全部变更路径均落入非跨平台纯文档（含根目录 `AGENTS.md` / `README.md` / `changelog.d/*.md`）、许可与合规元数据（`REUSE.toml`、`LICENSE`、`LICENSES/*.{txt,md}`、`cases/licenses/*.{txt,md}`、`THIRD-PARTY.md`、`README.en.md`）、案例说明（`cases/README.md`、`cases/NOTICES.md`、`cases/INDEX.md`）、导演规范与样式元数据（`routes/directing/**` 非代码文档与元数据）、`docs/**`（非代码文档/元数据/图片）、`changelog.d/*.md`、PR/Issue 模板或作品站静态前端资源（`site/**` 排除 `site/dev/**` 与代码/脚本/测试扩展名）时输出 `run_windows=false`，跳过 `windows-paths-matrix`；在任何白名单判定之前先逐段拦截 Windows / Git for Windows 保留设备名（`CON`/`CONIN$`/`CONOUT$`/`PRN`/`AUX`/`NUL`/`COM0..9`/`COM¹²³`/`LPT0..9`/`LPT¹²³`）、非法路径字符（`<>:"|?*` 与控制字符）及段末空格/点，同时用 `--tree-ref HEAD` 读取目标树检查受变更影响路径与各级父目录是否存在大小写不敏感文件/目录冲突（无法读取树清单时亦 fail-closed，均同时强制 `run_render=true` 与 `run_windows=true`），并按文件名优先拦截任意目录下的构建/依赖/换行配置（`package*.json`/`npm-shrinkwrap.json`/`pnpm-lock.ya?ml`/`yarn.lock`/`tsconfig*.json`/`jsconfig*.json`/`Cargo.*`/`pyproject.toml`/`requirements*.txt`/`CMakePresets.json`/`CMakeUserPresets.json`/`CMakeLists.txt`/`Dockerfile*`/`.gitattributes`）；其余任何跨平台代码、脚本（`*.ps1`/`*.cmd`/`*.bat`/`*.py`/`*.rs`/`*.mjs`/`*.js`/`*.cjs`/`*.ts`）、工作流、测试以及 `routes/`（`directing` 除外）或 `films/` 入口变更与空差异一律 fail-closed 输出 `run_windows=true`。
@@ -151,9 +151,9 @@ node tests/ci/smoke-render.mjs --out out/ci/smoke
 
 B 路线原生运行时需从仓内 `packages/r3d/` 构建并依赖硬件 GPU（D21），D 路线外部运行时不随仓库分发（D13），所以无显卡 CI 上的 b-render 与 d-render 总是跳过；在工作站上构建并设好 `R3D_BIN` 与光追运行时缓存（或 `BEIMING_PT_BIN`），就能把四条路线都完整走一遍。
 
-### env-smoke（Linux、macOS、Windows 三平台）
+### env-smoke（Linux、Windows）
 
-按锁文件一键装环境，装 FFmpeg（Linux、Windows 用与 smoke-render 同一版 BtbN 静态构建并核对 sha256，macOS 用 Homebrew；`setup.mjs` 不装系统工具），再跑 A、C 两条路线的环境自检。B 路线要原生运行时，CI 上没有，所以不自检 B。这两个入口归环境工作包（`tools/env/`）：还没合入时，这两步自动跳过，job 照样是绿的。
+按锁文件一键装环境，装 FFmpeg（与 smoke-render 同一版 BtbN 静态构建并核对 sha256；`setup.mjs` 不装系统工具），再跑 A、C 两条路线的环境自检。B 路线要原生运行时，CI 上没有，所以不自检 B。这两个入口归环境工作包（`tools/env/`）：还没合入时，这两步自动跳过，job 照样是绿的。
 
 ```sh
 node tools/env/setup.mjs
@@ -162,9 +162,9 @@ node tools/env/doctor.mjs --route c --json
 BEIMING_ANGLE=swiftshader BEIMING_GPU=software-ok node tools/smoke-packed-packages.mjs --install --without-webgpu --json
 ```
 
-最后一条把包打出来、装进空目录，照使用者的步骤真做一支片：`beiming setup`、四条路线新建与检查、C 路线出 1920×1080 正式版并过机器 QA、没人下结论不让重出、记意见后重出、汇成片型表、A 路线出小画幅。托管机器没有显卡，经 `beiming mcp connect` 的 WebGPU 出片标成「跳过」，由 `release.yml` 在发版前跑。改到随包文件（`package.json` 的 `files`）的合并请求一定会跑到这里。macOS 那一路，直接合并请求只在碰到装机、环境、原生程序、工作流时跑（`shards.mjs` 的 `isEnvSmokeMacosSensitivePath`）；合进主干、发版、定时和手动触发时三个平台都跑。
+最后一条把包打出来、装进空目录，照使用者的步骤真做一支片：`beiming setup`、四条路线新建与检查、C 路线出 1920×1080 正式版并过机器 QA、没人下结论不让重出、记意见后重出、汇成片型表、A 路线出小画幅。托管机器没有显卡，经 `beiming mcp connect` 的 WebGPU 出片标成「跳过」，由 `release.yml` 在发版前跑。改到随包文件（`package.json` 的 `files`）的合并请求一定会跑到这里。macOS 不在流水线里测：GitHub 的 macOS 机器常排不上队，会把发版卡住。发版前由维护者在自己的 Mac 上跑上面最后一条命令（有显卡，不加 `--without-webgpu` 和两个环境变量），步骤见 [发版手册](../../docs/RELEASING.md)。
 
-env-smoke-matrix（三平台自检，由非矩阵汇总门 `env-smoke` 收口）与 windows-paths-matrix 都没有 `continue-on-error`：红了就是红，偶发红灯找根因修、不加重试。建议在分支保护里把 `env-smoke`（非矩阵汇总门）与 `windows-paths` 加为必需检查。
+env-smoke-matrix（Linux、Windows 自检，由非矩阵汇总门 `env-smoke` 收口）与 windows-paths-matrix 都没有 `continue-on-error`：红了就是红，偶发红灯找根因修、不加重试。建议在分支保护里把 `env-smoke`（非矩阵汇总门）与 `windows-paths` 加为必需检查。
 
 ### windows-paths（Windows Server 2025、PowerShell、无 Git Bash）
 
