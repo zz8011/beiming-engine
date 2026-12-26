@@ -123,6 +123,26 @@ test('① Node 22/24 内置模块兼容：node:sqlite 不误报，未知第三�
   assert.ok(bad.findings.some((f) => f.code === 'boundary.undeclared-package'), JSON.stringify(bad.findings));
 });
 
+test('① createRequire 别名/命名空间与 module.require / globalThis.require 绕过门禁必红', () => {
+  recordSamples('category1-create-require-bypass-aliases', 4);
+  const archFindings = (rel, source) => analyzeArchBoundary({ files: [{ rel, source }], acornMod: acorn }).findings;
+  // ① import * as mod + mod.createRequire（含可选链）
+  const nsMember = archFindings('core/foundation/bypass-ns.mjs', "import * as mod from 'node:module';\nexport const cr = mod.createRequire(import.meta.url);\nexport const cr2 = mod?.createRequire?.(import.meta.url);\n");
+  assert.ok(nsMember.some((f) => f.code === 'boundary.dynamic-bypass'), JSON.stringify(nsMember));
+  // ② mod['createRequire'] 静态计算属性（含默认导入对象）
+  const computed = archFindings('core/foundation/bypass-computed.mjs', "import mod from 'node:module';\nexport const cr = mod['createRequire'](import.meta.url);\n");
+  assert.ok(computed.some((f) => f.code === 'boundary.dynamic-bypass'), JSON.stringify(computed));
+  // ③ import { createRequire as cr } + cr(...) 与解构/局部赋值别名
+  const namedAlias = archFindings('core/foundation/bypass-alias.mjs', "import { createRequire as cr } from 'node:module';\nconst { createRequire: cr2 } = require('node:module');\nexport const a = cr(import.meta.url);\nexport const b = cr2(import.meta.url);\nexport function callNamed(p) { return p; }\n");
+  assert.ok(namedAlias.some((f) => f.code === 'boundary.dynamic-bypass'), JSON.stringify(namedAlias));
+  const localAlias = archFindings('core/foundation/bypass-local.mjs', "import * as mod from 'node:module';\nconst cr = mod.createRequire;\nexport const a = cr(import.meta.url);\n");
+  assert.ok(localAlias.some((f) => f.code === 'boundary.dynamic-bypass'), JSON.stringify(localAlias));
+  // ④ module.require / globalThis.require / global.require（非字面量 → dynamic-bypass；未声明包 → undeclared-package）
+  const memberRequire = archFindings('core/foundation/bypass-require.mjs', "export function a(n) { return module.require(n); }\nexport function b(n) { return globalThis.require(n); }\nexport function c(n) { return global.require(n); }\nexport const d = module.require('left-pad');\n");
+  assert.ok(memberRequire.some((f) => f.code === 'boundary.dynamic-bypass'), JSON.stringify(memberRequire));
+  assert.ok(memberRequire.some((f) => f.code === 'boundary.undeclared-package'), JSON.stringify(memberRequire));
+});
+
 test('① 越出 DAG / 路径逃逸 / 动态绕过 / 未声明第三方包 必红', () => {
   recordSamples('category1-outside-and-bypass', 5);
   const repo = cleanFixture();
@@ -263,6 +283,24 @@ test('② 需求跨非受保护 barrel 传播：tools/barrel `export * as librar
   assert.equal(dead.some((x) => x.startsWith('tools/')), false, '非受保护文件不参与死导出报告');
 });
 
+test('② 具名重导出不得在 publicRoot / import * 下放大为 *：未转发导出仍必报死导出', () => {
+  recordSamples('category2-named-reexport-no-amplify', 2);
+  const helper = { rel: 'core/foundation/helper.mjs', source: 'export const usedFn = 1;\nexport const unusedFn = 2;\n' };
+  const barrel = { rel: 'tools/barrel.mjs', source: "export { usedFn } from '../core/foundation/helper.mjs';\n" };
+  const allow = { deadExports: {}, orphans: new Set() };
+  // publicRoot 是 barrel：只转发 usedFn，helper 的 unusedFn 仍必报死导出、usedFn 不误报
+  const pub = analyzeDeadCode({ files: [helper, barrel], acornMod: acorn, publicRoots: new Set(['tools/barrel.mjs']), allowList: allow });
+  const pubDead = pub.deadExports.map((d) => `${d.rel}#${d.name}`);
+  assert.ok(pubDead.includes('core/foundation/helper.mjs#unusedFn'), JSON.stringify(pubDead));
+  assert.equal(pubDead.includes('core/foundation/helper.mjs#usedFn'), false, JSON.stringify(pubDead));
+  // import * as B from barrel：整模块导入 barrel 也不得把 helper 未转发导出放大成活引用
+  const consumer = { rel: 'tools/consumer.mjs', source: "import * as B from './barrel.mjs';\nexport const v = B.usedFn;\n" };
+  const ns = analyzeDeadCode({ files: [helper, barrel, consumer], acornMod: acorn, publicRoots: new Set(['tools/consumer.mjs']), allowList: allow });
+  const nsDead = ns.deadExports.map((d) => `${d.rel}#${d.name}`);
+  assert.ok(nsDead.includes('core/foundation/helper.mjs#unusedFn'), JSON.stringify(nsDead));
+  assert.equal(nsDead.includes('core/foundation/helper.mjs#usedFn'), false, JSON.stringify(nsDead));
+});
+
 test('③ 核心目录 Token/LOC 棘轮：超线、新增未登记核心文件、收缩未下调基线 必红 → 恢复转绿', () => {
   recordSamples('category3-ratchet', 3);
   const repo = cleanFixture();
@@ -364,6 +402,42 @@ test('④ Tripwire 种子金丝雀反作弊哨兵：可复现、可击杀假绿�
     assert.equal(bad.code, 4, bad.err);
     assert.ok(errorsOf(bad.json, 'nanolize.tripwire').some((f) => /tripwire\.invalid-seed/.test(f.message)));
   } finally { repo.cleanup(); }
+});
+
+test('⑤ CONSUMER_ROOTS 顶层符号链接 fail-closed：仓外逃逸、悬空与仓内链接必红（不再静默 continue）', (t) => {
+  recordSamples('fail-closed-consumer-root-symlink', 3);
+  const repo = cleanFixture();
+  const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bm-nano-outside-')));
+  const tryLink = (target, link) => {
+    try { fs.symlinkSync(target, link); return true; } catch (err) {
+      if (process.platform === 'win32' && (err.code === 'EPERM' || err.code === 'EACCES')) return false;
+      throw err;
+    }
+  };
+  try {
+    // examples -> 仓外目录（逃逸）
+    if (!tryLink(outside, path.join(repo.root, 'examples'))) { t.diagnostic('跳过符号链接负测（无权限）'); return; }
+    fs.writeFileSync(path.join(outside, 'evil.mjs'), 'export const evil = ;\n');
+    const escaped = runCli(repo.root, ['--only', DEAD_ID]);
+    assert.equal(escaped.code, 4, escaped.err);
+    assert.ok(errorsOf(escaped.json, DEAD_ID).some((f) => /fs\.symlink-escape/.test(f.message) && f.file === 'examples'), JSON.stringify(errorsOf(escaped.json, DEAD_ID)));
+    fs.unlinkSync(path.join(repo.root, 'examples'));
+    // site -> 悬空目标
+    if (!tryLink(path.join(os.tmpdir(), 'bm-nano-no-such-site-target'), path.join(repo.root, 'site'))) { t.diagnostic('跳过 dangling symlink'); return; }
+    const dangling = runCli(repo.root, ['--only', DEAD_ID]);
+    assert.equal(dangling.code, 4, dangling.err);
+    assert.ok(errorsOf(dangling.json, DEAD_ID).some((f) => /fs\.symlink/.test(f.message) && f.file === 'site'), JSON.stringify(errorsOf(dangling.json, DEAD_ID)));
+    fs.unlinkSync(path.join(repo.root, 'site'));
+    // site -> 仓内目录（符号链接本身同样 fail-closed）
+    if (!tryLink(path.join(repo.root, 'tools'), path.join(repo.root, 'site'))) { t.diagnostic('跳过 in-repo symlink'); return; }
+    const inside = runCli(repo.root, ['--only', DEAD_ID]);
+    assert.equal(inside.code, 4, inside.err);
+    assert.ok(errorsOf(inside.json, DEAD_ID).some((f) => /fs\.symlink/.test(f.message) && f.file === 'site'), JSON.stringify(errorsOf(inside.json, DEAD_ID)));
+  } finally {
+    try { fs.unlinkSync(path.join(outside, 'evil.mjs')); } catch { /* 已删 */ }
+    repo.cleanup();
+    removeTempDir(outside);
+  }
 });
 
 test('⑤ 共享排除：.claude/worktrees 下非法语法文件被跳过，自定义 skip 不覆盖默认排除', () => {

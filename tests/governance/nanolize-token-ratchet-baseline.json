@@ -125,7 +125,7 @@
     },
     "core/api/server-helpers.mjs": {
       "loc": 385,
-      "tokens": 4309
+      "tokens": 4300
     },
     "core/api/server.mjs": {
       "loc": 600,
@@ -445,7 +445,7 @@
     },
     "core/comp/pool.mjs": {
       "loc": 427,
-      "tokens": 3144
+      "tokens": 3143
     },
     "core/comp/simd-wasm.mjs": {
       "loc": 201,
@@ -709,7 +709,7 @@
     },
     "packages/audio/bs1770.mjs": {
       "loc": 501,
-      "tokens": 5218
+      "tokens": 5216
     },
     "packages/audio/core-bne.mjs": {
       "loc": 201,

@@ -198,6 +198,55 @@ export function analyzeModuleSource(rel, source, acornMod) {
   const dynamicBypass = [];
   const addExport = (name, line) => { if (!exports.has(name)) exports.set(name, line); };
 
+  // 动态加载绕过防线：追踪 'module'/'node:module' 导入绑定（命名别名/默认/命名空间）、静态成员访问（含计算属性与可选链）
+  // 以及简单局部赋值/解构别名，防止 createRequire 与 module.require / globalThis.require / global.require 改名绕过门禁。
+  const unwrapChain = (n) => { while (n?.type === 'ChainExpression') n = n.expression; return n; };
+  const memberProp = (m) => (m?.type === 'MemberExpression' ? (m.computed ? staticStr(m.property) : (m.property?.type === 'Identifier' ? m.property.name : null)) : null);
+  const memberObjectName = (m) => { const o = unwrapChain(m?.object); return o?.type === 'Identifier' ? o.name : null; };
+  const MODULE_SPECS = new Set(['module', 'node:module']);
+  const moduleObjects = new Set();
+  const createRequireLocals = new Set();
+  const createRequireAliases = new Set();
+  const requireAliases = new Set();
+  const isModuleObject = (name) => name !== null && (moduleObjects.has(name) || name === 'module');
+  const isRequireHost = (name) => name !== null && (moduleObjects.has(name) || name === 'module' || name === 'globalThis' || name === 'global');
+  const isModuleRequireCall = (expr) => {
+    const c = unwrapChain(expr);
+    if (c?.type !== 'CallExpression') return false;
+    const callee = unwrapChain(c.callee);
+    return callee?.type === 'Identifier' && callee.name === 'require' && MODULE_SPECS.has(staticStr(c.arguments[0]));
+  };
+  const addAliasFromExpr = (localName, init) => {
+    if (!localName || !init) return;
+    const src = unwrapChain(init);
+    if (src?.type === 'MemberExpression') {
+      const prop = memberProp(src);
+      const objName = memberObjectName(src);
+      if (prop === 'createRequire' && (isModuleObject(objName) || objName === 'globalThis' || objName === 'global')) createRequireAliases.add(localName);
+      else if (prop === 'require' && isRequireHost(objName)) requireAliases.add(localName);
+      return;
+    }
+    if (src?.type === 'Identifier') {
+      if (src.name === 'createRequire' || createRequireLocals.has(src.name) || createRequireAliases.has(src.name)) createRequireAliases.add(localName);
+      else if (src.name === 'require' || requireAliases.has(src.name)) requireAliases.add(localName);
+    }
+  };
+  const classifyCall = (callee) => {
+    const c = unwrapChain(callee);
+    if (c?.type === 'Identifier') {
+      if (c.name === 'require' || requireAliases.has(c.name)) return 'require';
+      if (c.name === 'createRequire' || createRequireLocals.has(c.name) || createRequireAliases.has(c.name)) return 'createRequire';
+      return null;
+    }
+    if (c?.type === 'MemberExpression') {
+      const prop = memberProp(c);
+      const objName = memberObjectName(c);
+      if (prop === 'createRequire' && (isModuleObject(objName) || objName === 'globalThis' || objName === 'global')) return 'createRequire';
+      if (prop === 'require' && isRequireHost(objName)) return 'require';
+    }
+    return null;
+  };
+
   const visit = (node) => {
     if (!node || typeof node !== 'object') return;
     if (node.type === 'ImportDeclaration') {
@@ -208,6 +257,38 @@ export function analyzeModuleSource(rel, source, acornMod) {
         local: s.local?.name ?? null,
       }));
       imports.push({ kind: 'static', specifier: spec, line, names });
+      if (MODULE_SPECS.has(spec)) {
+        for (const s of node.specifiers) {
+          const local = s.local?.name;
+          if (!local) continue;
+          if (s.type === 'ImportNamespaceSpecifier' || s.type === 'ImportDefaultSpecifier') moduleObjects.add(local);
+          else {
+            const imported = s.imported?.name ?? s.imported?.value;
+            if (imported === 'createRequire') createRequireLocals.add(local);
+            else if (imported === 'require') requireAliases.add(local);
+          }
+        }
+      }
+    } else if (node.type === 'VariableDeclaration') {
+      for (const decl of node.declarations) {
+        if (decl.id?.type === 'Identifier') {
+          addAliasFromExpr(decl.id.name, decl.init);
+        } else if (decl.id?.type === 'ObjectPattern' && decl.init) {
+          const init = unwrapChain(decl.init);
+          const initObjName = init?.type === 'Identifier' ? init.name : null;
+          const fromModule = isModuleObject(initObjName) || isModuleRequireCall(init);
+          const fromRequireHost = isRequireHost(initObjName) || isModuleRequireCall(init);
+          if (!fromModule && !fromRequireHost) continue;
+          for (const prop of decl.id.properties) {
+            if (prop.type !== 'Property') continue;
+            const key = prop.computed ? staticStr(prop.key) : (prop.key?.type === 'Identifier' ? prop.key.name : staticStr(prop.key));
+            const localName = prop.value?.type === 'Identifier' ? prop.value.name : null;
+            if (!localName) continue;
+            if (key === 'createRequire' && fromModule) createRequireAliases.add(localName);
+            else if (key === 'require' && fromRequireHost) requireAliases.add(localName);
+          }
+        }
+      }
     } else if (node.type === 'ExportNamedDeclaration') {
       const line = node.loc?.start.line ?? 0;
       if (node.source) {
@@ -243,13 +324,13 @@ export function analyzeModuleSource(rel, source, acornMod) {
       if (spec === null) dynamicBypass.push({ kind: 'dynamic-import', line, message: '动态 import() 的参数不是静态字符串字面量' });
       else imports.push({ kind: 'dynamic', specifier: spec, line, names: [] });
     } else if (node.type === 'CallExpression') {
-      const callee = node.callee;
-      if (callee?.type === 'Identifier' && callee.name === 'require') {
+      const kind = classifyCall(node.callee);
+      if (kind === 'require') {
         const spec = staticStr(node.arguments[0]);
         const line = node.loc?.start.line ?? 0;
         if (spec === null) dynamicBypass.push({ kind: 'require', line, message: 'require() 的参数不是静态字符串字面量' });
         else imports.push({ kind: 'require', specifier: spec, line, names: [] });
-      } else if (callee?.type === 'Identifier' && callee.name === 'createRequire') {
+      } else if (kind === 'createRequire') {
         dynamicBypass.push({ kind: 'createRequire', line: node.loc?.start.line ?? 0, message: '使用了 createRequire 动态加载（需显式登记受审文件）' });
       }
     }

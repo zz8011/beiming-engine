@@ -124,7 +124,9 @@ export function analyzeDeadCode({ files, acornMod, publicRoots = new Set(), allo
         }
         void needAll;
       } else if (exporterAll || exporterNames?.has(link.exported)) {
-        const want = exporterAll || link.imported === '*' ? '*' : link.imported;
+        // 具名重导出只传播被重导出的那一个名字；只有整模块通配（export * as ns，imported === '*'）才传播到目标模块的 '*'。
+        // 公开入口或被 import * 的 barrel 做具名重导出时，不得把目标模块所有未转发导出放大成活引用。
+        const want = link.imported;
         if (want === '*') { if (!demandAll.has(link.target)) { demandAll.add(link.target); changed = true; } }
         else {
           if (!demand.has(link.target)) demand.set(link.target, new Set());
@@ -234,8 +236,25 @@ export default {
     const consumerIoInfos = [];
     for (const r of CONSUMER_ROOTS) {
       const abs = path.join(rootReal, ...r.split('/'));
-      if (!fs.existsSync(abs)) continue;
-      if (!isInsideRoot(fs.realpathSync(abs), rootReal)) continue;
+      // fail-closed：消费方根目录只允许「不存在」（ENOENT）跳过；符号链接（仓内/仓外/悬空/循环）与其它 lstat/realpath 错误一律报错，绝不 continue。
+      let st;
+      try { st = fs.lstatSync(abs); } catch (err) {
+        if (err?.code === 'ENOENT') continue;
+        return [{ level: 'error', file: r, message: `[fs.unreadable] 无法读取消费方目录元数据（${err?.code || 'ERROR'}）：${r}` }];
+      }
+      if (st.isSymbolicLink()) {
+        let targetReal;
+        try { targetReal = fs.realpathSync(abs); } catch (err) {
+          return [{ level: 'error', file: r, message: `[fs.symlink] 消费方根目录是悬空/循环符号链接（fail-closed）：${r}` }];
+        }
+        if (!isInsideRoot(targetReal, rootReal)) return [{ level: 'error', file: r, message: `[fs.symlink-escape] 消费方根目录符号链接越界指向仓库外部（fail-closed）：${r}` }];
+        return [{ level: 'error', file: r, message: `[fs.symlink] 消费方根目录是符号链接（fail-closed，禁止经由符号链接绕行扫描）：${r}` }];
+      }
+      let real;
+      try { real = fs.realpathSync(abs); } catch (err) {
+        return [{ level: 'error', file: r, message: `[fs.symlink] 消费方目录 realpath 解析失败（${err?.code || 'ERROR'}：悬空/循环/不可访问）：${r}` }];
+      }
+      if (!isInsideRoot(real, rootReal)) return [{ level: 'error', file: r, message: `[fs.symlink-escape] 消费方目录越界指向仓库外部：${r}` }];
       const { files, findings } = collectFiles(ctx.root, [r], { skip: (rel) => SKIP_EXTRA(rel) });
       const errs = findings.filter((f) => !f.info);
       if (errs.length) return errs.map((f) => ({ level: 'error', file: f.file, message: `[${f.code}] ${f.message}` }));
