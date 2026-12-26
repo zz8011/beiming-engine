@@ -529,7 +529,7 @@ export async function computeSourceTree(root = REPO_ROOT, sourceDir = DEFAULT_SO
   const rel = String(sourceDir || DEFAULT_SOURCE_DIR).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
   const abs = join(root, rel);
   if (!existsSync(abs)) {
-    throw fail(EXIT.ENV, 'no-source', `找不到仓内运行时源码目录：${abs}`, existsSync(join(root, '.git')) ? '确认仓库检出完整（packages/r3d/ 存在）' : reinstallHint(root));
+    throw fail(EXIT.ENV, 'no-source', `找不到仓内运行时源码目录：${abs}`, reinstallHint(root));
   }
   const baseGitEnv = cleanGitEnv(env);
   const head = run('git', ['-C', root, 'rev-parse', '--verify', '-q', `HEAD:${rel}`], { env: baseGitEnv, timeoutMs: 15000, label: 'git rev-parse' });
