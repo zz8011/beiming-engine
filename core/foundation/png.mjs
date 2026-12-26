@@ -6,8 +6,9 @@
 //   decodePng(buf)   → { width, height, channels: 4, data: Uint8Array(RGBA, 8 位) }
 //                      支持色彩类型 0/2/3/4/6、位深 8/16（16 位取高字节）、tRNS 透明块、chunk CRC32 与 IEND 截断校验；
 //                      不支持隔行扫描（Adam7）与 1/2/4 位深
-//   decodePng16(buf) → { width, height, bitDepth, colorType, hasAlpha, data: Uint16Array(RGB 0..65535，无 YUV 转换) }
-//                      色彩类型 0/2/6，位深 8（×257 展开）/16，非隔行；给 16 位块差门禁（tools/qa/lib/shotcheck.mjs）用
+//   decodePng16(buf, { scale8 = true } = {}) → { width, height, bitDepth, colorType, hasAlpha, data: Uint16Array(RGB 0..65535，无 YUV 转换) }
+//                      色彩类型 0/2/6，位深 8（scale8=true 时 ×257 展开成 16 位强度；scale8=false 保留 0..255 原始整数给 ID Pass 分类标签）/16，非隔行；
+//                      给 16 位块差门禁与 ID Pass shotcheck（tools/blender-farm/shotcheck.mjs）用
 //   encodePng({ width, height, data, channels = 4 }) → Buffer   8 位灰度 / RGB / RGBA，滤波 0（优先原生 zlib.crc32，缺时回退纯 JS CRC32）
 // 纯函数，不碰文件系统；由 tools/plates/lib.mjs、engine/offscreen 与 tools/baseline/lib/png.mjs 等统一复用。
 // SPDX-License-Identifier: MIT
@@ -184,8 +185,9 @@ export function decodePng(buf) {
   return { width: W, height: H, channels: 4, data: out };
 }
 
-/** 16 位 RGB 解码（0..65535，无 YUV 转换）：色彩类型 0/2/6，位深 8（×257 展开）/16，非隔行；8 位 alpha 仅保留标记。 */
-export function decodePng16(rawBuf) {
+/** 16 位 RGB 解码（0..65535，无 YUV 转换）：色彩类型 0/2/6，位深 8/16，非隔行；8 位 alpha 仅保留标记。
+ *  scale8 默认 true：8 位样本 ×257 展成 16 位强度（图像差分用）；scale8:false 保留原始整数（8 位 0..255 / 16 位 0..65535，ID Pass 分类标签用）。 */
+export function decodePng16(rawBuf, { scale8 = true } = {}) {
   let ihdr = null; const idat = [];
   for (const c of chunks(rawBuf)) { if (c.type === 'IHDR') ihdr = c.data; else if (c.type === 'IDAT') idat.push(c.data); }
   if (!ihdr || ihdr.length !== 13) throw new PngError('PNG 缺 IHDR');
@@ -198,7 +200,7 @@ export function decodePng16(rawBuf) {
   const srcCh = CHANNELS[ct], bpp = (srcCh * depth) / 8, stride = W * bpp;
   if (raw.length < H * (stride + 1)) throw new PngError('PNG 像素数据不完整');
   const cur = new Uint8Array(stride), prev = new Uint8Array(stride), out = new Uint16Array(W * H * 3);
-  const sample = k => (depth === 16 ? (cur[k * 2] << 8) | cur[k * 2 + 1] : cur[k] * 257);
+  const sample = k => (depth === 16 ? (cur[k * 2] << 8) | cur[k * 2 + 1] : (scale8 ? cur[k] * 257 : cur[k]));
   for (let y = 0; y < H; y++) {
     const f = raw[y * (stride + 1)], row = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
     for (let i = 0; i < stride; i++) {

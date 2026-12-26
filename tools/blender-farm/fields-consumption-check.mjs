@@ -17,6 +17,50 @@ const usageError = message => Object.assign(new Error(message), { exitCode: EXIT
 const esc = f => f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** 字段 f 在源码里算「真实引用」的形态：属性访问（.f / ?.f）、对象键（f:）、字符串键（'f' / "f"）。 */
 export const fieldRefRegex = f => new RegExp(`(?:\\?\\.|\\.)\\s*${esc(f)}\\b|\\b${esc(f)}\\s*:|\\[\\s*['"]${esc(f)}['"]\\s*\\]|['"]${esc(f)}['"]`);
+/** 剥 JS/TS 注释：// 行注释与 /* *\/ 块注释换成空白；字符串 / 模板字面量 / 正则字面量里的 //、/* 原样保留（不误杀 URL、正则）。
+ *  消费判定只在真实可执行代码上跑：只在注释里出现的字段不算消费（防「注释掉就绕过门禁」）。 */
+export function stripJsComments(source) {
+  const out = [], n = source.length;
+  const prevNonWs = () => { for (let k = out.length - 1; k >= 0; k--) { const c = out[k]; if (c !== ' ' && c !== '\t' && c !== '\n' && c !== '\r') return c; } return ''; };
+  // 粗粒度正则起始判定（前一个非空白字符是运算符 / 定界符）；division 场景原样拷贝，不吞代码
+  const regexAllowed = () => { const p = prevNonWs(); return !p || '(,=:[!&|?{};~+-*%<>'.includes(p); };
+  let i = 0;
+  while (i < n) {
+    const ch = source[i], nx = source[i + 1];
+    if (ch === '/' && nx === '/') { while (i < n && source[i] !== '\n') { out.push(' '); i++; } continue; }
+    if (ch === '/' && nx === '*') {
+      out.push(' ', ' '); i += 2;
+      while (i < n && !(source[i] === '*' && source[i + 1] === '/')) { out.push(source[i] === '\n' ? '\n' : ' '); i++; }
+      if (i < n) { out.push(' ', ' '); i += 2; }
+      continue;
+    }
+    if (ch === '/' && regexAllowed()) {
+      out.push(ch); i++;
+      let inClass = false;
+      while (i < n) {
+        const c = source[i];
+        if (c === '\\' && i + 1 < n) { out.push(c, source[i + 1]); i += 2; continue; }
+        if (c === '\n') break;
+        out.push(c);
+        if (c === '[') inClass = true; else if (c === ']') inClass = false; else if (c === '/' && !inClass) { i++; break; }
+        i++;
+      }
+      continue;
+    }
+    if (ch === '\'' || ch === '"' || ch === '`') {
+      const quote = ch; out.push(ch); i++;
+      while (i < n) {
+        const c = source[i];
+        if (c === '\\' && i + 1 < n) { out.push(c, source[i + 1]); i += 2; continue; }
+        out.push(c); i++;
+        if (c === quote) break;
+      }
+      continue;
+    }
+    out.push(ch); i++;
+  }
+  return out.join('');
+}
 export async function checkFieldsConsumption({ root = REPO_ROOT, contractPath = null } = {}) {
   const absContract = contractPath ? path.resolve(contractPath) : path.join(root, DEFAULT_CONTRACT);
   let contract;
@@ -25,7 +69,7 @@ export async function checkFieldsConsumption({ root = REPO_ROOT, contractPath = 
   const schema = await import(pathToFileURL(path.join(root, SCHEMA_FILE)).href);
   const cache = new Map();
   const readConsumer = rel => {
-    if (!cache.has(rel)) { const abs = path.join(root, rel); cache.set(rel, fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : null); }
+    if (!cache.has(rel)) { const abs = path.join(root, rel); cache.set(rel, fs.existsSync(abs) ? stripJsComments(fs.readFileSync(abs, 'utf8')) : null); }
     return cache.get(rel);
   };
   const findings = [], groups = [];

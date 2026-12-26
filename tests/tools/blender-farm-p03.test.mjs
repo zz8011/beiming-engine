@@ -105,3 +105,61 @@ test('plan --scene-source：干净脚本放行并在 --json 里给出 noPythonDr
   assert.equal(r.status, 0, r.stderr);
   assert.ok(JSON.parse(r.stdout).data.shards[0].command.includes('--disable-autoexec'));
 });
+
+// ── Codex 08a77f28 清零回归：Fix 3 跨行 Python 多行字符串 / Docstring 词法扫描 ──
+
+test('Fix 3 · no_python_drivers_ok 跨行多行字符串追踪：docstring 里的 driver_add 不误报；docstring 之后的真实调用必红', () => {
+  const docOnly = [
+    'import bpy',
+    '"""Scene setup notes.',
+    'Example (not executed): obj.driver_add("location")',
+    'and bpy.types.Driver() / fc.driver.expression = "frame"',
+    '"""',
+    'bpy.context.scene.frame_set(1)',
+  ].join('\n');
+  assert.deepEqual(noPythonDrivers(docOnly), { ok: true, drivers: [] }, '三引号多行 docstring 里的字样不算注入');
+  const singleDoc = ["'''", 'obj.driver_add("location")', "'''", 'x = 1'].join('\n');
+  assert.equal(noPythonDrivers(singleDoc).ok, true, '单引号三引号多行字符串同样跳过');
+  const rawDoc = ['r"""', 'obj.driver_add("location")', '"""', 'y = 2'].join('\n');
+  assert.equal(noPythonDrivers(rawDoc).ok, true, 'raw 前缀 r 多行字符串同样跳过');
+  const escapedQuotes = [
+    'msg = """he said \\"\\"\\" and then obj.driver_add("location") inside"""',
+    'z = 3',
+  ].join('\n');
+  assert.equal(noPythonDrivers(escapedQuotes).ok, true, '转义引号不提前结束多行字符串');
+  const multilineWithHash = ['s = """', '# not a comment: obj.driver_add("x")', '"""', 'w = 4'].join('\n');
+  assert.equal(noPythonDrivers(multilineWithHash).ok, true, '多行字符串里的 # 不切出注释外的代码');
+
+  // 多行 docstring 结束后的真实可执行调用：必红并报真实行号
+  const afterDoc = ['"""', 'doc mentions obj.driver_add("location")', '"""', 'import bpy', 'obj.driver_add("rotation_euler")'].join('\n');
+  assert.throws(() => noPythonDrivers(afterDoc, { file: 'scene.py' }), e => {
+    assert.equal(e.code, 'contract.python-drivers'); assert.equal(e.exitCode, 4);
+    assert.equal(e.data.drivers.length, 1);
+    assert.equal(e.data.drivers[0].line, 5);
+    assert.equal(e.data.drivers[0].what, 'driver_add()');
+    assert.match(e.message, /第 5 行/);
+    return true;
+  });
+  // docstring 紧接着真实调用（同一行 docstring 结束后）：必红
+  assert.throws(() => noPythonDrivers('"""doc obj.driver_add("x")"""; obj.driver_add("y")'), e => e.data.drivers[0].line === 1);
+  // 单行字符串 + 注释仍然不误报（既有语义不回归）
+  assert.equal(noPythonDrivers('a = "obj.driver_add(x)"; b = 1  # obj.driver_add(y)').ok, true);
+  // 未闭合的三引号字符串：其余内容按字符串处理，不把 docstring 内容误判为代码
+  assert.equal(noPythonDrivers('s = """unterminated\nobj.driver_add("x")\n').ok, true);
+});
+
+test('Fix 3 · CLI --scene-source 对多行 docstring 场景脚本放行（noPythonDriversOk=true），docstring 后的真实驱动调用退出 4', t => {
+  const dir = tmpDir(t), fleet = path.join(dir, 'fleet.json');
+  fs.writeFileSync(fleet, JSON.stringify({ nodes: [{ id: 'n1', os: 'linux', spf: 1 }] }));
+  const docScript = path.join(dir, 'doc.py'), afterScript = path.join(dir, 'after.py');
+  fs.writeFileSync(docScript, ['import bpy', '"""', 'obj.driver_add("location")', '"""', 'bpy.context.scene.frame_set(1)'].join('\n'));
+  fs.writeFileSync(afterScript, ['import bpy', '"""', 'harmless docstring', '"""', 'bpy.context.object.driver_add("location")'].join('\n'));
+  const run = args => spawnSync(process.execPath, [CLI, 'plan', '--from', '0', '--to', '4', '--fleet', fleet, ...args], { encoding: 'utf8' });
+  let r = run(['--scene-source', docScript, '--json']);
+  assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
+  assert.equal(JSON.parse(r.stdout).data.noPythonDriversOk, true);
+  r = run(['--scene-source', afterScript, '--json']);
+  assert.equal(r.status, 4, r.stdout);
+  assert.equal(JSON.parse(r.stdout).error.code, 'contract.python-drivers');
+  assert.equal(JSON.parse(r.stdout).data.drivers[0].line, 5);
+});

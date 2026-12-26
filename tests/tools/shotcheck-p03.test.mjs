@@ -16,6 +16,7 @@ import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import {
   blockDiff16, flicker16, mustSeeOk, MUST_SEE_MIN_COVERAGE, BLOCK_SIZE, DEFAULT_THRESHOLDS,
 } from '../../tools/blender-farm/shotcheck.mjs';
+import { parseArgv } from '../../tools/blender-farm/shotcheck-cli.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLI = path.join(ROOT, 'tools/blender-farm/shotcheck-cli.mjs');
@@ -210,4 +211,137 @@ test('shotcheck CLI：must-see / block-diff / flicker 正测与必红负测（�
   assert.equal(r.status, 2);
   r = runCli(['bogus']);
   assert.equal(r.status, 2);
+});
+
+// ── Codex 08a77f28 清零回归：Fix 1 / Fix 2 / Fix 5 / Fix 6（先证必红再修绿）──
+
+test('Fix 1 · 8-bit categorical ID-pass：8-bit PNG 保留原始整数标签（不 ×257），与 16-bit PNG 同口径', t => {
+  const W = 20, H = 20;                                     // 400 像素，20 个 ID 7 = 5%
+  const vals8 = new Uint8Array(W * H), vals16 = new Uint16Array(W * H);
+  for (let i = 0; i < W * H; i++) { vals8[i] = vals16[i] = i < 20 ? 7 : 3; }
+  const png8 = png16({ width: W, height: H, data: vals8, colorType: 0, bitDepth: 8 });
+  const png16b = gray16Png(W, H, vals16);
+  // 解码入口：默认仍按强度 ×257 归一化（图像差分语义不变）；scale8:false 保留 8-bit 原始整数标签
+  assert.equal(decodePng16(png8).data[0], 7 * 257);
+  assert.equal(decodePng16(png8, { scale8: false }).data[0], 7);
+  assert.equal(decodePng16(png16b, { scale8: false }).data[0], 7);
+  for (const [label, png] of [['8-bit', png8], ['16-bit', png16b]]) {
+    const hit = mustSeeOk({ idPass: png, targets: [7] });
+    assert.equal(hit.ok, true, `${label} 填满 ID 7 应通过：${hit.reason}`);
+    assert.equal(hit.code, 'ok');
+    assert.equal(hit.visiblePixels, 20, `${label} 可见像素数`);
+    assert.equal(hit.totalPixels, W * H);
+    assert.equal(hit.targets[0].pixels, 20);
+    assert.equal(hit.coveragePct, 5);
+    const miss = mustSeeOk({ idPass: png, targets: [8] });
+    assert.equal(miss.ok, false, `${label} 目标 ID 8 不存在必红`);
+    assert.equal(miss.code, 'must_see_below_threshold');
+    assert.equal(miss.visiblePixels, 0);
+  }
+  const a = mustSeeOk({ idPass: png8, targets: [7] }), b = mustSeeOk({ idPass: png16b, targets: [7] });
+  assert.equal(a.visiblePixels, b.visiblePixels, '8-bit 与 16-bit ID-pass 可见像素数应一致');
+  assert.equal(a.coverage, b.coverage);
+  // 图像差分路径不受影响：8-bit PNG 仍按 ×257 强度归一化成 16 位
+  assert.equal(decodePng16(png8).data[0], 7 * 257);
+  assert.deepEqual(blockDiff16(png8, png8).metrics, { largest_block: 0, mean_block: 0, mean_pixel: 0, far_pixels: 0, flicker: null });
+  // CLI 端到端：8-bit ID-pass PNG 目标 7 退出 0、目标 8 退出 4
+  const dir = tmpDir(t), f = path.join(dir, 'id8.png');
+  fs.writeFileSync(f, png8);
+  let r = runCli(['must-see', '--id-pass', f, '--target', '7', '--json']);
+  assert.equal(r.status, 0, r.stderr); assert.equal(JSON.parse(r.stdout).visiblePixels, 20);
+  r = runCli(['must-see', '--id-pass', f, '--target', '8', '--json']);
+  assert.equal(r.status, 4); assert.equal(JSON.parse(r.stdout).code, 'must_see_below_threshold');
+});
+
+test('Fix 2 · CLI 连字符阈值参数：--largest-block / --mean-block / --mean-pixel / --far-pixels 映射到指标键，未知选项仍 Fail-Closed', t => {
+  const parsed = parseArgv(['block-diff', '--ref', 'a.png', '--cand', 'b.png', '--largest-block', '3', '--mean-block=0.25', '--mean-pixel', '0.1', '--far-pixels', '2', '--flicker=1.5']);
+  assert.deepEqual(parsed.opts, { ref: 'a.png', cand: 'b.png', largest_block: 3, mean_block: 0.25, mean_pixel: 0.1, far_pixels: 2, flicker: 1.5 });
+  assert.equal(parseArgv(['block-diff', '--largest_block', '3']).opts.largest_block, 3, '下划线写法继续兼容');
+  assert.throws(() => parseArgv(['block-diff', '--largest-block', 'abc']), /有限数/);
+  assert.throws(() => parseArgv(['block-diff', '--unknown-opt', '1']), /未知选项/);
+  assert.throws(() => parseArgv(['block-diff', '--mean-block']), /缺值/);
+  // CLI 端到端：默认阈值下必红；四个连字符阈值放宽后必绿，输出 thresholds 用规范下划线键
+  const dir = tmpDir(t), refPng = path.join(dir, 'ref.png'), candPng = path.join(dir, 'cand.png');
+  const W = 64, ref = rgb16(W, W, 1000), cand = rgb16(W, W, 1000);
+  for (let y = 16; y < 32; y++) for (let x = 16; x < 32; x++) for (let c = 0; c < 3; c++) cand.data[(y * W + x) * 3 + c] = 50000;
+  fs.writeFileSync(refPng, png16({ width: W, height: W, data: ref.data }));
+  fs.writeFileSync(candPng, png16({ width: W, height: W, data: cand.data }));
+  let r = runCli(['block-diff', '--ref', refPng, '--cand', candPng, '--json']);
+  assert.equal(r.status, 4);
+  r = runCli(['block-diff', '--ref', refPng, '--cand', candPng, '--largest-block', '100', '--mean-block', '100', '--mean-pixel', '100', '--far-pixels', '100', '--json']);
+  assert.equal(r.status, 0, `${r.stderr}${r.stdout}`);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.ok, true);
+  assert.equal(out.thresholds.largest_block, 100); assert.equal(out.thresholds.mean_block, 100);
+  assert.equal(out.thresholds.mean_pixel, 100); assert.equal(out.thresholds.far_pixels, 100);
+  r = runCli(['block-diff', '--ref', refPng, '--cand', candPng, '--largest-block', '100', '--mean-block', '100', '--mean-pixel', '100', '--far-pixels', '1', '--json']);
+  assert.equal(r.status, 4); assert.deepEqual(JSON.parse(r.stdout).violations.map(v => v.metric), ['far_pixels']);
+  r = runCli(['block-diff', '--ref', refPng, '--cand', candPng, '--largest-block', '50', '--mean-block', '50', '--mean-pixel', '50', '--not-real', '1']);
+  assert.equal(r.status, 2);
+});
+
+test('Fix 5 · block-diff 时序帧不全 / 缺文件 Fail-Closed：不静默跳过 flicker 返回退出 0', t => {
+  const dir = tmpDir(t), refPng = path.join(dir, 'ref.png'), midPng = path.join(dir, 'mid.png');
+  const base = rgb16(32, 32, 1000);
+  fs.writeFileSync(refPng, png16({ width: 32, height: 32, data: base.data }));
+  fs.writeFileSync(midPng, png16({ width: 32, height: 32, data: rgb16(32, 32, 9000).data }));
+  const partials = [
+    ['block-diff', '--ref', refPng, '--cand', refPng, '--prev', '/missing.png', '--flicker', '0', '--json'],
+    ['block-diff', '--ref', refPng, '--cand', refPng, '--prev', refPng, '--mid', refPng, '--json'],
+    ['block-diff', '--ref', refPng, '--cand', refPng, '--mid', refPng, '--next', refPng, '--json'],
+    ['block-diff', '--ref', refPng, '--cand', refPng, '--next', refPng, '--json'],
+    ['block-diff', '--ref', refPng, '--cand', refPng, '--flicker', '0', '--json'],
+  ];
+  for (const args of partials) {
+    const r = runCli(args);
+    assert.notEqual(r.status, 0, `${args.join(' ')} 不应返回 0（stdout=${r.stdout}）`);
+    assert.equal(r.status, 2, `${args.join(' ')} 应退出 2（stdout=${r.stdout}）`);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.ok, false); assert.equal(out.code, 'shotcheck.usage');
+    assert.match(out.error, /--(?:prev|mid|next)/, `缺参错误要点名时序帧选项：${out.error}`);
+  }
+  // 三帧齐全但文件不可读：同样非零（退出 2），不静默降级
+  const missingFile = runCli(['block-diff', '--ref', refPng, '--cand', refPng, '--prev', '/missing.png', '--mid', refPng, '--next', refPng, '--json']);
+  assert.equal(missingFile.status, 2); assert.equal(JSON.parse(missingFile.stdout).ok, false);
+  // 三帧齐全且可读：flicker 真正并入五维判定
+  let r = runCli(['block-diff', '--ref', refPng, '--cand', refPng, '--prev', refPng, '--mid', midPng, '--next', refPng, '--json']);
+  assert.equal(r.status, 4, r.stdout);
+  let out = JSON.parse(r.stdout);
+  assert.equal(out.ok, false); assert.deepEqual(out.violations.map(v => v.metric), ['flicker']); assert.ok(out.metrics.flicker > 2);
+  r = runCli(['block-diff', '--ref', refPng, '--cand', refPng, '--prev', refPng, '--mid', refPng, '--next', refPng, '--json']);
+  assert.equal(r.status, 0, r.stdout); out = JSON.parse(r.stdout);
+  assert.equal(out.ok, true); assert.equal(out.metrics.flicker, 0);
+});
+
+test('Fix 6 · 未舍入全精度比较：全零阈值下 0→1 必红；略超 2.0 但四位舍入等于 2 的块差与 flicker 必红', () => {
+  // ① 16×16 帧单通道 0→1，全零阈值：四位舍入后为 0 会漏判，全精度必须 > 0
+  const zero = rgb16(16, 16, 0), oneLsb = rgb16(16, 16, 0);
+  oneLsb.data[0] = 1;
+  const zeroTh = { largest_block: 0, mean_block: 0, mean_pixel: 0, far_pixels: 0 };
+  const r1 = blockDiff16(zero, oneLsb, { thresholds: zeroTh });
+  assert.equal(r1.ok, false, '单通道 0→1 在全零阈值下必须必红');
+  assert.ok(r1.metrics.largest_block > 0 && r1.metrics.largest_block < 1e-4, `指标应保留全精度而非舍入成 0：${r1.metrics.largest_block}`);
+  assert.deepEqual([...new Set(r1.violations.map(v => v.metric))].sort(), ['largest_block', 'mean_block', 'mean_pixel']);
+  assert.ok(r1.violations.every(v => v.actual > v.threshold && v.threshold === 0));
+  const r1same = blockDiff16(zero, zero, { thresholds: zeroTh });
+  assert.equal(r1same.ok, true, '完全相同的帧在全零阈值下 0 <= 0 应通过');
+  assert.deepEqual(r1same.metrics, { largest_block: 0, mean_block: 0, mean_pixel: 0, far_pixels: 0, flicker: null });
+  // ② 略超 largest_block: 2.0 但四位舍入等于 2：768 个通道槽位全 1310、其中 540 个 +1 → sum=1006620 → 2.00000477…
+  const fill = () => { const f = rgb16(16, 16, 0); let added = 0; for (let i = 0; i < 768; i++) f.data[i] = 1310 + (added < 540 ? (added++, 1) : 0); return f; };
+  const ref = rgb16(16, 16, 0), cand = fill();
+  const r2 = blockDiff16(ref, cand, { thresholds: { mean_block: 100, mean_pixel: 100, far_pixels: 100 } });
+  assert.equal(r2.ok, false, `largest_block ${r2.metrics.largest_block} 略超 2.0 必红`);
+  assert.ok(r2.metrics.largest_block > 2.0, `原始指标应 > 2.0：${r2.metrics.largest_block}`);
+  assert.equal(Math.round(r2.metrics.largest_block * 1e4) / 1e4, 2, '该输入四位舍入后恰为 2.0（旧实现会漏判）');
+  assert.deepEqual(r2.violations.map(v => v.metric), ['largest_block']);
+  assert.ok(r2.violations[0].actual > 2.0);
+  // ③ flicker 略超 2.0 但四位舍入等于 2：必红；并入 blockDiff16 第 5 维同样按全精度判
+  const prev = rgb16(16, 16, 0), next = rgb16(16, 16, 0);
+  const fl = flicker16(prev, cand, next);
+  assert.equal(fl.ok, false, `flicker ${fl.flicker} 略超 2.0 必红`);
+  assert.ok(fl.flicker > 2.0 && Math.round(fl.flicker * 1e4) / 1e4 === 2);
+  assert.equal(fl.code, 'shotcheck.flicker-failed');
+  const merged = blockDiff16(prev, prev, { flicker: fl.flicker });
+  assert.equal(merged.ok, false); assert.deepEqual(merged.violations.map(v => v.metric), ['flicker']);
+  assert.equal(merged.metrics.flicker, fl.flicker);
 });

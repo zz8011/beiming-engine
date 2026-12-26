@@ -179,3 +179,64 @@ test('--fields 必红负测：注入 1 个未消费字段退出 4（列出字段
   assert.equal(spawnSync(process.execPath, [CHECKER, '--fields', bad], { encoding: 'utf8' }).status, 2);
   assert.equal(spawnSync(process.execPath, [CHECKER, '--nope'], { encoding: 'utf8' }).status, 2);
 });
+
+// ── Codex 08a77f28 清零回归：Fix 4 字段消费检查先剥 JS/TS 注释（字符串 / 模板 / URL / 正则里的 //、/* 不误杀）──
+
+test('Fix 4 · --fields 字段消费检查剔除注释干扰：仅在 // 或 /* */ 注释里出现的字段不算消费（必红），真实代码引用仍通过', async t => {
+  const dir = tmpDir(t);
+  fs.mkdirSync(path.join(dir, 'core/backends'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'core/backends/blender.mjs'), 'export const BRIDGE_PASSTHROUGH_FIELDS = Object.freeze({});\nexport const consumedBridgeFields = () => [];\n');
+  const contract = path.join(dir, 'contract.json');
+  const writeContract = fields => fs.writeFileSync(contract, JSON.stringify({ schemaVersion: 1, groups: [{ id: 'comment.test', fields, consumers: ['src/consumer.mjs'] }] }));
+  const consumer = path.join(dir, 'src/consumer.mjs');
+
+  // 负样本：字段只出现在 // 行注释与 /* */ 块注释里（含旧 API 文档式注释）→ consumed 必须为 0、ok:false
+  fs.writeFileSync(consumer, [
+    '// Old API documentation: request.realField',
+    '/* realField was consumed here before the refactor */',
+    '/*',
+    ' * unusedField: request.unusedField',
+    ' */',
+    'export const untouched = 1;',
+  ].join('\n'));
+  writeContract(['realField', 'unusedField']);
+  let r = await checkFieldsConsumption({ root: dir, contractPath: contract });
+  assert.equal(r.ok, false, '只在注释里引用字段不能判通过（旧实现会误判 consumed）');
+  assert.equal(r.exitCode, 4);
+  assert.equal(r.code, 'fields.unconsumed');
+  assert.equal(r.consumed, 0); assert.equal(r.total, 2);
+  assert.deepEqual(r.groups[0].unconsumed, ['realField', 'unusedField']);
+  // 行尾注释同样不算：code /* comment */ 与 x = 1; // request.realField
+  fs.writeFileSync(consumer, 'const x = 1; // request.realField\nconst y = 2; /* request.unusedField */\n');
+  r = await checkFieldsConsumption({ root: dir, contractPath: contract });
+  assert.equal(r.ok, false); assert.equal(r.consumed, 0);
+
+  // 正样本：真实可执行代码引用（属性访问 / 对象键 / 字符串键）仍计入消费；注释里的另一字段不计
+  fs.writeFileSync(consumer, '// request.unusedField only in comment\nexport const v = request.realField;\n');
+  writeContract(['realField', 'unusedField']);
+  r = await checkFieldsConsumption({ root: dir, contractPath: contract });
+  assert.equal(r.ok, false); assert.equal(r.consumed, 1); assert.equal(r.total, 2);
+  assert.deepEqual(r.groups[0].unconsumed, ['unusedField']);
+  assert.equal(r.findings[0].field, 'unusedField');
+  writeContract(['realField']);
+  r = await checkFieldsConsumption({ root: dir, contractPath: contract });
+  assert.equal(r.ok, true); assert.equal(r.consumed, 1); assert.equal(r.total, 1);
+
+  // 字符串 / 模板 / URL / 正则里的 // 与 /* 不被当注释吞掉后续真实引用（避免误杀）
+  fs.writeFileSync(consumer, [
+    'const url = "https://example.com/a//b";',
+    "const tpl = `/* not a comment */ // still template`;",
+    'const re = /[//]\\/\\*realField/;',
+    'export const ok = request.realField;',
+    "const keyed = { 'realField': 1, unusedField: 2 };",
+  ].join('\n'));
+  writeContract(['realField']);
+  r = await checkFieldsConsumption({ root: dir, contractPath: contract });
+  assert.equal(r.ok, true, JSON.stringify(r.findings)); assert.equal(r.consumed, 1);
+  // 字符串字面量里的字段名算真实键（对象键 / 字符串键形态）；但较长 URL 里的普通子串不算
+  fs.writeFileSync(consumer, "const s = 'https://example.com/unusedField';\nconst o = { 'realField': 1 };\n");
+  writeContract(['realField', 'unusedField']);
+  r = await checkFieldsConsumption({ root: dir, contractPath: contract });
+  assert.equal(r.ok, false); assert.equal(r.consumed, 1); assert.deepEqual(r.groups[0].unconsumed, ['unusedField']);
+});

@@ -257,20 +257,49 @@ const PY_DRIVER_SOURCES = Object.freeze([
   { what: 'driver.expression 赋值', re: /\.\s*driver\.expression\s*=/ },
   { what: '驱动命名空间注入', re: /\.\s*driver\.namespace\s*(?:\[|=)/ },
 ]);
-const PY_COMMENT = /^[ \t]*(?:#.*)?$/;
-// 字符串字面量换成等长空白：文档字符串里的 driver_add( 不算注入。
-const PY_STRING = /(?:[rbfuf]{0,2})(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')/gi;
-const blank = s => s.replace(/./g, ' ');
+const PY_PREFIX_RE = /^(?:r|u|b|f|rb|br|rf|fr)$/i;
+// Python 词法级空白化：注释（#…）与字符串（单/双引号、三引号多行 docstring、r/u/b/f 前缀、转义引号）换成等长空白只留换行。
+// 只在真实可执行代码里匹配驱动注入；未闭合单行字符串止于行尾，未闭合三引号吞到文件尾（docstring 里的字样不算注入）。
+function pythonCodeOnly(source) {
+  const out = [], n = source.length, mask = c => out.push(c === '\n' ? '\n' : ' ');
+  let i = 0;
+  while (i < n) {
+    const ch = source[i];
+    if (ch === '#') { while (i < n && source[i] !== '\n') { mask(source[i]); i++; } continue; }
+    let q = -1, pref = 0;
+    if (ch === '\'' || ch === '"') q = i;
+    else if (/[A-Za-z_]/.test(ch)) {
+      let j = i; while (j < n && /[A-Za-z0-9_]/.test(source[j])) j++;
+      if (PY_PREFIX_RE.test(source.slice(i, j)) && (source[j] === '\'' || source[j] === '"')) { pref = j - i; q = j; }
+    }
+    if (q < 0) { out.push(ch); i++; continue; }
+    for (let k = 0; k < pref; k++) mask(source[i + k]);
+    const quote = source[q], triple = source.startsWith(quote.repeat(3), q), width = triple ? 3 : 1;
+    for (let k = 0; k < width; k++) mask(quote);
+    i = q + width;
+    while (i < n) {
+      const c = source[i];
+      if (c === '\\' && i + 1 < n) { mask(c); mask(source[i + 1]); i += 2; continue; }
+      if (triple) {
+        if (source.startsWith(quote.repeat(3), i)) { for (let k = 0; k < 3; k++) mask(quote); i += 3; break; }
+        mask(c); i++;
+      } else {
+        if (c === '\n') break;
+        if (c === quote) { mask(c); i++; break; }
+        mask(c); i++;
+      }
+    }
+  }
+  return out.join('');
+}
 
-/** 场景脚本 Python Driver 注入检查（no_python_drivers_ok）：--disable-autoexec 管不到 --python 脚本自己挂的驱动；语句里出现就抛 contract.python-drivers（退出码 4）。 */
+/** 场景脚本 Python Driver 注入检查（no_python_drivers_ok）：--disable-autoexec 管不到 --python 脚本自己挂的驱动；可执行代码里出现即抛 contract.python-drivers（退出码 4）。 */
 export function noPythonDrivers(source, { file = '(场景脚本)' } = {}) {
   if (typeof source !== 'string') throw usageError('bad-scene-script', '场景脚本源码要是字符串', null);
-  const hits = [];
-  for (const [i, raw] of source.split(/\r?\n/).entries()) {
-    if (PY_COMMENT.test(raw)) continue;
-    const code = raw.replace(PY_STRING, m => blank(m));
+  const rawLines = source.split(/\r?\n/), hits = [];
+  for (const [i, code] of pythonCodeOnly(source).split('\n').entries()) {
     const what = PY_DRIVER_SOURCES.find(({ re }) => re.test(code))?.what;
-    if (what) hits.push({ line: i + 1, what, source: raw.trim().slice(0, 120) });
+    if (what) hits.push({ line: i + 1, what, source: (rawLines[i] ?? '').trim().slice(0, 120) });
   }
   if (!hits.length) return { ok: true, drivers: [] };
   const detail = hits.slice(0, 8).map(h => `第 ${h.line} 行（${h.what}）：${h.source}`).join('；');

@@ -7,6 +7,8 @@ import { readFileSync } from 'node:fs';
 import { isMain } from '../../core/foundation/cli.mjs';
 import { blockDiff16, flicker16, mustSeeOk, MUST_SEE_MIN_COVERAGE, THRESHOLD_KEYS } from './shotcheck.mjs';
 export const EXIT = Object.freeze({ OK: 0, BAD_INPUT: 2, GATE: 4 });
+// 文档写的连字符阈值（--largest-block / --mean-block / --mean-pixel / --far-pixels）映射到指标键；下划线写法继续兼容
+const THRESHOLD_ALIAS = Object.fromEntries(THRESHOLD_KEYS.map(k => [k.replace(/_/g, '-'), k]));
 const NUM_OPTS = new Set([...THRESHOLD_KEYS, 'min-coverage', 'block-size', 'far-delta', 'frame']);
 const VALUE_OPTS = new Set([...NUM_OPTS, 'id-pass', 'target', 'ref', 'cand', 'prev', 'mid', 'next', 'dark-frames']);
 const usage = message => Object.assign(new Error(message), { exitCode: EXIT.BAD_INPUT });
@@ -15,13 +17,14 @@ export function parseArgv(argv) {
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (!a.startsWith('--')) continue;
-    const eq = a.indexOf('='), key = eq > 0 ? a.slice(2, eq) : a.slice(2), inline = eq > 0 ? a.slice(eq + 1) : null;
-    if (key === 'json') { opts.json = inline === null ? true : inline !== 'false'; continue; }
-    if (!VALUE_OPTS.has(key) && key !== 'dark-whitelist') throw usage(`未知选项 --${key}`);
+    const eq = a.indexOf('='), rawKey = eq > 0 ? a.slice(2, eq) : a.slice(2), inline = eq > 0 ? a.slice(eq + 1) : null;
+    if (rawKey === 'json') { opts.json = inline === null ? true : inline !== 'false'; continue; }
+    const key = THRESHOLD_ALIAS[rawKey] ?? rawKey;
+    if (!VALUE_OPTS.has(key) && key !== 'dark-whitelist') throw usage(`未知选项 --${rawKey}`);
     let val = inline;
-    if (val === null && key !== 'dark-whitelist') { if (i + 1 >= rest.length) throw usage(`--${key} 缺值`); val = rest[++i]; }
+    if (val === null && key !== 'dark-whitelist') { if (i + 1 >= rest.length) throw usage(`--${rawKey} 缺值`); val = rest[++i]; }
     if (key === 'dark-whitelist') opts[key] = inline === null ? true : inline !== 'false';
-    else if (NUM_OPTS.has(key)) { const n = Number(val); if (!Number.isFinite(n)) throw usage(`--${key} 要是有限数，收到 ${val}`); opts[key] = n; }
+    else if (NUM_OPTS.has(key)) { const n = Number(val); if (!Number.isFinite(n)) throw usage(`--${rawKey} 要是有限数，收到 ${val}`); opts[key] = n; }
     else opts[key] = val;
   }
   return { command, opts };
@@ -44,8 +47,12 @@ export function runShotcheck(argv) {
     } else if (command === 'flicker') {
       r = flicker16(readPng(opts.prev, 'prev'), readPng(opts.mid, 'mid'), readPng(opts.next, 'next'), { thresholds });
     } else if (command === 'block-diff') {
+      // 时序帧任一项出现就要求 --prev/--mid/--next 三帧齐全并逐个校验可读：不给 --prev x --flicker 0 静默跳过 flicker 的机会
+      const seq = ['prev', 'mid', 'next'], given = seq.filter(k => opts[k] !== undefined), missingSeq = seq.filter(k => opts[k] === undefined);
+      if (given.length > 0 && missingSeq.length > 0) throw usage(`block-diff 的时序帧要三帧齐全：缺 ${missingSeq.map(k => `--${k}`).join('、')}（给了 ${given.map(k => `--${k}`).join('、')}）`);
+      if (given.length === 0 && opts.flicker !== undefined) throw usage('block-diff 给了 --flicker 阈值但缺时序帧：需要 --prev、--mid、--next 三帧齐全');
       // --flicker 在两个子命令里都是阈值；实测闪烁值来自 --prev/--mid/--next 三帧
-      const flicker = opts.prev && opts.mid && opts.next ? flicker16(readPng(opts.prev, 'prev'), readPng(opts.mid, 'mid'), readPng(opts.next, 'next'), { thresholds }).flicker : undefined;
+      const flicker = given.length === 3 ? flicker16(readPng(opts.prev, 'prev'), readPng(opts.mid, 'mid'), readPng(opts.next, 'next'), { thresholds }).flicker : undefined;
       r = blockDiff16(readPng(opts.ref, 'ref'), readPng(opts.cand, 'cand'), { thresholds, ...(flicker === undefined ? {} : { flicker }), ...(opts['block-size'] !== undefined ? { blockSize: opts['block-size'] } : {}), ...(opts['far-delta'] !== undefined ? { farDelta: opts['far-delta'] } : {}) });
     } else throw usage(`不认识的子命令 ${command}（可用：must-see / block-diff / flicker）`);
     return { ...r, exitCode: r.ok ? EXIT.OK : EXIT.GATE };

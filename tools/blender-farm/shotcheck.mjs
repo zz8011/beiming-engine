@@ -60,10 +60,9 @@ export function blockDiff16(refInput, candInput, opts = {}) {
   }
   let largest = 0, bTotal = 0;
   for (let b = 0; b < blocks; b++) { if (!blockCnt[b]) continue; const m = blockSum[b] / blockCnt[b]; if (m > largest) largest = m; bTotal += m; }
-  const metrics = {
-    largest_block: round4(largest), mean_block: round4(bTotal / blocks), mean_pixel: round4(pixelSum / n),
-    far_pixels: round4(farCount / n * 100), flicker: opts.flicker === undefined ? null : round4(opts.flicker),
-  };
+  // 判定一律用未舍入全精度浮点值与阈值比较（只有 mustSeeOk 的展示字段才 round4）：0 → 1 的单通道差不能因舍入成 0 漏判，2.0000x 不能舍成 2 绕过上限
+  if (opts.flicker !== undefined && (typeof opts.flicker !== 'number' || !Number.isFinite(opts.flicker) || opts.flicker < 0)) throw bad('shotcheck.bad-threshold', `flicker 实测值要是 >= 0 的有限数，收到 ${opts.flicker}`);
+  const metrics = { largest_block: largest, mean_block: bTotal / blocks, mean_pixel: pixelSum / n, far_pixels: farCount / n * 100, flicker: opts.flicker === undefined ? null : opts.flicker };
   const violations = THRESHOLD_KEYS.filter(k => metrics[k] !== null && metrics[k] > thresholds[k]).map(k => ({ metric: k, actual: metrics[k], threshold: thresholds[k] }));
   return { ok: violations.length === 0, code: violations.length ? 'shotcheck.block-diff-failed' : 'ok', width: W, height: H, blockSize: bs, farDelta, metrics, thresholds, violations, samples: { pixels: n, blocks } };
 }
@@ -74,12 +73,14 @@ export function flicker16(prevInput, midInput, nextInput, opts = {}) {
   const thresholds = thresholdsOf({ thresholds: opts.thresholds }), n = mid.width * mid.height;
   let sum = 0;
   for (let i = 0; i < n * 3; i++) sum += Math.abs(2 * mid.data[i] - prev.data[i] - next.data[i]) / 2;
-  const flicker = round4(sum / (n * 3) * SCALE), ok = flicker <= thresholds.flicker;
+  // 未舍入全精度比较（同 blockDiff16）：略超阈值的闪烁不能被 round4 抹平
+  const flicker = sum / (n * 3) * SCALE, ok = flicker <= thresholds.flicker;
   return { ok, code: ok ? 'ok' : 'shotcheck.flicker-failed', flicker, threshold: thresholds.flicker, samples: { pixels: n, channels: n * 3 } };
 }
 function idSamples(input) {
   if (isPngBytes(input)) {
-    const f = decodePng16(input), n = f.width * f.height, out = new Uint16Array(n);
+    // ID Pass 是分类标签不是强度：8-bit PNG 保留 0..255 原始整数（不 ×257），16-bit 保留 0..65535
+    const f = decodePng16(input, { scale8: false }), n = f.width * f.height, out = new Uint16Array(n);
     for (let i = 0; i < n; i++) out[i] = f.data[i * 3];
     return { width: f.width, height: f.height, data: out };
   }
