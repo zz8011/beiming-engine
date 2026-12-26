@@ -807,6 +807,7 @@
     "tools/paint/cli.mjs",
     "tools/paint/lib/provenance.mjs",
     "tools/paint/lib/provider.mjs",
+    "tools/paint/lib/refinement.mjs",
     "tools/paint/lib/session.mjs",
     "tools/paint/page.html",
     "tools/paint/page.mjs",
