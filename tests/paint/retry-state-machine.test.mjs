@@ -98,7 +98,13 @@ test('maxRetries=1 且重画仍离群时，收敛为 escalate 不无限循环', 
   });
   assert.equal(r.retries, 1);
   assert.equal(r.calls, 9);
-  assert.equal(r.projection.decision, 'escalate');
+  // 交付的是最佳轮（第 0 轮）快照：公开摘要与 projection.json 同源于最佳轮，判定为 retry；
+  // 「escalate」是最后一轮（预算耗尽）的判定，留在轨迹里交给人看。
+  assert.equal(r.projection.decision, 'retry');
+  assert.equal(r.refinement.trajectory.at(-1).decision, 'escalate');
+  assert.equal(r.refinement.stopReason, 'non_positive_delta');
+  const rec = JSON.parse(fs.readFileSync(path.join(session.dir, 'projection.json'), 'utf8'));
+  assert.equal(rec.gate.decision, r.projection.decision, '落盘记录与公开返回值必须同源于最佳快照');
 });
 
 test('重试阶段严格遵守 maxCalls 上限，绝不越过花费/调用预算', async t => {

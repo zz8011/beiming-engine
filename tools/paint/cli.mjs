@@ -28,6 +28,7 @@ import { refineAtlas } from '../../engine/paint/uv-refine.js';
 import { planObjectViews } from '../../engine/stage/view-plan.js';
 import { CliError, defineCommand, isMain, repoRel, runCli, sha256 } from '../../core/foundation/cli.mjs';
 import { encodePng } from '../../core/foundation/png.mjs';
+import { atomicWrite } from '../../engine/production/io.js';
 import { buildProvenance, checkProvenance } from './lib/provenance.mjs';
 import { BACKENDS, createProvider, DEFAULT_LOCAL_URL, resolveLocalUrl } from './lib/provider.mjs';
 import {
@@ -35,7 +36,7 @@ import {
   writeOutput,
 } from './lib/session.mjs';
 import {
-  classifyDelta, REPAIR_ROUTE, resolveAdvisory, routeFault, validateMaxRounds, Waterline,
+  resolveAdvisory, routeFault, REPAIR_ROUTE, validateMaxRounds, Waterline,
 } from './lib/refinement.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -229,8 +230,64 @@ export async function runPaint({
     }));
   }
 
+  // 最佳快照持久化（带外于视角 PNG 与产物）：重试写盘覆盖视角 PNG 之前就落盘，
+  // 中途被 maxCalls/取消打断、续跑时才能把退化轮和持久化的历史最佳区分开。
+  const BEST_DIR = 'refinement-best';
+  function persistBestSnapshot(best) {
+    const dir = path.join(session.dir, BEST_DIR);
+    fs.mkdirSync(path.join(dir, 'views'), { recursive: true });
+    atomicWrite(path.join(dir, 'atlas.png'), best.atlasPng);
+    atomicWrite(path.join(dir, 'projection.json'), best.quality);
+    const views = {};
+    for (const [vid, snap] of Object.entries(best.views)) {
+      if (!snap.png) continue;
+      const rel = `${BEST_DIR}/views/${vid}.png`;
+      atomicWrite(path.join(session.dir, rel), snap.png);
+      views[vid] = { meta: snap.meta, file: rel };
+    }
+    atomicWrite(path.join(session.dir, BEST_DIR + '.json'), Buffer.from(JSON.stringify({
+      round: best.round, score: best.score, verdict: best.verdict, decision: best.decision,
+      pass: best.pass, coverage: best.coverage, views,
+    }, null, 1) + '\n'));
+  }
+
+  // 续跑恢复：读回持久化的最佳快照；记录或快照文件损坏/摘要不符时 fail-closed 丢弃（不拿退化轮当最佳）。
+  function loadBestSnapshot() {
+    let doc;
+    try { doc = JSON.parse(fs.readFileSync(path.join(session.dir, BEST_DIR + '.json'), 'utf8')); } catch { return null; }
+    if (!doc || typeof doc !== 'object' || !Number.isFinite(doc.score) || !Number.isInteger(doc.round) || doc.round < 0) return null;
+    try {
+      const views = {};
+      for (const [vid, entry] of Object.entries(doc.views ?? {})) {
+        const png = fs.readFileSync(path.join(session.dir, entry.file));
+        if (sha256(png) !== entry.meta?.sha256) return null;
+        views[vid] = { meta: entry.meta, png };
+      }
+      return {
+        round: doc.round, score: doc.score, verdict: doc.verdict, decision: doc.decision,
+        pass: doc.pass === true, coverage: Number.isFinite(doc.coverage) ? doc.coverage : 0,
+        atlasPng: fs.readFileSync(path.join(session.dir, BEST_DIR, 'atlas.png')),
+        quality: fs.readFileSync(path.join(session.dir, BEST_DIR, 'projection.json')),
+        views,
+      };
+    } catch { return null; }
+  }
+
+  // 评一轮并封快照：确定性硬门禁指标 + 候选产物字节（atlas 直接封 PNG，落盘/恢复都用它）。
+  function takeSnapshot(round, evaluated) {
+    return {
+      round, score: evaluated.critic.score,
+      verdict: evaluated.critic.verdict, decision: evaluated.gate.decision,
+      pass: evaluated.critic.verdict === 'pass' && evaluated.gate.decision === 'accept',
+      coverage: evaluated.surface ? evaluated.seen / evaluated.surface : 0,
+      atlasPng: encodePng({ width: guide.width, height: guide.height, data: evaluated.bytes, channels: 4 }),
+      quality: evaluated.quality,
+      views: snapshotViews(),
+    };
+  }
+
   const trajectory = [];
-  const waterline = new Waterline();
+  const waterline = new Waterline(loadBestSnapshot());
   // 轮次轨迹：确定性指标 + Δ + 故障归因路由（ir_or_param_error 走参数/IR 热更，render_drift 走局部重渲）。
   function trace(round, evaluated, delta, stopReason) {
     const faults = evaluated.gate.views
@@ -247,16 +304,26 @@ export async function runPaint({
     });
   }
 
+  // 用一轮评估更新水位线：接受新最佳就立即持久化（重画覆盖视角 PNG 之前快照已在盘上）。
+  function acceptSnapshot(snapshot) {
+    if (waterline.update(snapshot)) {
+      persistBestSnapshot(waterline.best);
+      return true;
+    }
+    return false;
+  }
+
   let gate = gateProjection(observations, eyes, guide, { attempt, maxRetries: rounds, protectHero: true });
   let evaluated = evaluateRound(gate);
-  waterline.update(attempt, {
-    score: evaluated.critic.score, verdict: evaluated.critic.verdict, decision: evaluated.gate.decision,
-    atlasRGBA: evaluated.bytes, quality: evaluated.quality, views: snapshotViews(),
-    coverage: evaluated.surface ? evaluated.seen / evaluated.surface : 0,
-  });
-  let stopReason = evaluated.critic.verdict === 'pass' && evaluated.gate.decision === 'accept' ? 'converged'
-    : attempt >= rounds ? 'max_rounds_reached' : null;
-  trace(attempt, evaluated, null, stopReason);
+  let snapshot = takeSnapshot(attempt, evaluated);
+  const first = waterline.classify(snapshot);
+  if (first.action === 'advance') acceptSnapshot(snapshot);
+  // converged 只在保留快照确实硬门禁通过时报；退步立即回滚。
+  // 基线重评持平（续跑时同一批图再评一次）不算早停：换种子的 retry 轮仍可能真改善，交给循环去验证。
+  let stopReason = snapshot.pass && waterline.best.pass ? 'converged'
+    : first.action === 'rollback' ? 'regression_rolled_back'
+      : attempt >= rounds ? 'max_rounds_reached' : null;
+  trace(attempt, evaluated, first.delta, stopReason);
 
   while (stopReason === null) {
     const retryVids = [];
@@ -264,28 +331,18 @@ export async function runPaint({
       if (gate.views[idx].decision === 'retry') retryVids.push(order[idx]);
     }
     if (!retryVids.length) { stopReason = 'no_retry_targets'; trajectory.at(-1).stopReason = stopReason; break; }
+    // 重试写盘会覆盖视角 PNG：先把当前最佳快照落盘，断了也认这个水位线。
+    if (waterline.best) persistBestSnapshot(waterline.best);
     attempt++;
     await paintRetryViews(attempt, retryVids);
     gate = gateProjection(observations, eyes, guide, { attempt, maxRetries: rounds, protectHero: true });
     evaluated = evaluateRound(gate);
-    const { action, delta } = classifyDelta(evaluated.critic.score, waterline);
-    if (evaluated.critic.verdict === 'pass' && evaluated.gate.decision === 'accept') {
-      waterline.update(attempt, {
-        score: evaluated.critic.score, verdict: evaluated.critic.verdict, decision: evaluated.gate.decision,
-        atlasRGBA: evaluated.bytes, quality: evaluated.quality, views: snapshotViews(),
-        coverage: evaluated.surface ? evaluated.seen / evaluated.surface : 0,
-      });
-      stopReason = 'converged';
-    } else if (action === 'advance') {
-      waterline.update(attempt, {
-        score: evaluated.critic.score, verdict: evaluated.critic.verdict, decision: evaluated.gate.decision,
-        atlasRGBA: evaluated.bytes, quality: evaluated.quality, views: snapshotViews(),
-        coverage: evaluated.surface ? evaluated.seen / evaluated.surface : 0,
-      });
-    } else {
-      // Δ<=0：持平立即早停，退步标记回滚——绝不再盲跑后续轮次。
-      stopReason = action === 'rollback' ? 'regression_rolled_back' : 'non_positive_delta';
-    }
+    snapshot = takeSnapshot(attempt, evaluated);
+    const { action, delta } = waterline.classify(snapshot);
+    if (action === 'advance') acceptSnapshot(snapshot);
+    if (snapshot.pass && waterline.best.pass) stopReason = 'converged';
+    else if (action === 'rollback') stopReason = 'regression_rolled_back';
+    else if (action === 'early-stop') stopReason = 'non_positive_delta';
     // 打到硬上限立即止损：即使本轮有改善，也不许再投资下一轮。
     if (stopReason === null && attempt >= rounds) stopReason = 'max_rounds_reached';
     trace(attempt, evaluated, delta, stopReason);
@@ -299,12 +356,12 @@ export async function runPaint({
       recordView(session, vid, snap.png, { requestId: snap.meta.requestId, backend: snap.meta.backend, retry: snap.meta.retry });
     }
   }
-  const atlas = writeOutput(session, 'atlas.png', encodePng({ width: guide.width, height: guide.height, data: best.atlasRGBA, channels: 4 }));
+  const atlas = writeOutput(session, 'atlas.png', best.atlasPng);
   const prov = buildProvenance({ session, outputs: [atlas], workflow, produceId: produceId ?? 'paint@' + id });
   const [problem] = checkProvenance(prov);
   if (problem !== undefined) throw new CliError('contract.paint-provenance', `溯源记录不合格：${problem}`, { hint: null });
   const record = writeOutput(session, 'provenance.json', Buffer.from(JSON.stringify(prov, null, 1) + '\n'));
-  const hardPass = best.verdict === 'pass' && best.decision === 'accept';
+  const hardPass = best.pass === true;
   const { rejected } = resolveAdvisory({ advisory, hardPass });
   const rolledBack = best.round !== attempt;
   // 轮次轨迹与故障归因路由写进投射质检记录：机器 QA 的 projection 一组随记录一起读到。
@@ -318,7 +375,8 @@ export async function runPaint({
   finishSession(session, outputs);
   return {
     session: id, views: total, painted, reused: total - initialPainted, calls, retries: attempt, coverage: best.coverage, outputs, aigc: prov.aigc.contains,
-    projection: { decision: gate.decision, score: best.score, verdict: best.verdict },
+    // 回滚时公开摘要与 projection.json 完全同源于最佳快照：交付的是什么，报告的就是什么。
+    projection: { decision: best.decision, score: best.score, verdict: best.verdict },
     refinement,
   };
 }

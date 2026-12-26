@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { CliError, sha256 } from '../../core/foundation/cli.mjs';
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import { runPaint } from '../../tools/paint/cli.mjs';
-import { FAULT, REPAIR_ROUTE, routeFault } from '../../tools/paint/lib/refinement.mjs';
+import { FAULT, REPAIR_ROUTE, routeFault, Waterline } from '../../tools/paint/lib/refinement.mjs';
 import { createProvider } from '../../tools/paint/lib/provider.mjs';
 import { openSession } from '../../tools/paint/lib/session.mjs';
 import { cubeMesh } from './fixtures/cube.mjs';
@@ -186,6 +186,11 @@ test('路径4b：Δ<0 立即早停并回滚至 bestVerifiedArtifact（产物与�
   const record = JSON.parse(fs.readFileSync(path.join(dir, 'projection.json'), 'utf8'));
   assert.equal(record.critic.score, r.refinement.trajectory[0].score, '写出的质检记录必须是最佳轮指标');
   assert.equal(record.refinement.stopReason, 'regression_rolled_back');
+  // 回滚时公开返回值与落盘完全同源于最佳快照：decision/score/verdict 逐项一致
+  assert.equal(r.projection.decision, 'retry', '交付第 0 轮最佳快照，其判定是 retry 而非退步轮的 escalate');
+  assert.equal(r.projection.decision, record.gate.decision);
+  assert.equal(r.projection.score, record.critic.score);
+  assert.equal(r.projection.verdict, record.critic.verdict);
   const view3 = fs.readFileSync(path.join(dir, 'views', '3.png'));
   assert.notEqual(sha256(view3), sha256(painted[1] ?? Buffer.alloc(0)), '退步轮的画绝不允许留在盘上');
   t.diagnostic(`路径4b 样本分母=${seen.length} best=${r.refinement.trajectory[0].score} last=${r.refinement.trajectory[1].score}`);
@@ -264,4 +269,75 @@ test('路径7：故障归因路由区分 ir_or_param_error 与 render_drift', as
   assert.equal(recordB.refinement.trajectory[0].faultAttribution['3'], FAULT.DRIFT);
   assert.equal(recordB.refinement.trajectory[0].repairRoute['3'], 'local-re-render');
   t.diagnostic(`路径7 样本分母=${seenB.length}`);
+});
+
+// 回归 P1：最佳水位线持久化到磁盘并在续跑恢复——maxCalls 截断后续跑，退化轮不得无条件登记为最佳。
+test('回归P1：水位线持久化 + 续跑恢复，截断后的退化轮必须回滚至持久化最佳快照', async t => {
+  const dir = await makeTempDir(t);
+  const base = createProvider({ backend: 'procedural' });
+  // 视角 3：首轮品红；第 1 轮重画退化成整帧纯黑。视角 5：恒坏，用来吃掉预算触发 maxCalls 截断。
+  const provider = {
+    ...base,
+    paint(input, signal) {
+      const r = base.paint({ ...input, seed: inputs.seed }, signal);
+      if (input.viewId === 3) {
+        if (input.seed === inputs.seed) mixMagenta(r.rgba, 1);
+        else for (let i = 0; i < r.rgba.length; i += 4) r.rgba.set([0, 0, 0, 255], i);
+      }
+      if (input.viewId === 5) mixMagenta(r.rgba, 1);
+      return r;
+    },
+  };
+  // 第 1 次运行：首轮 8 张 + 第 1 轮重画画完视角 3（退化黑图）后触及 maxCalls=9 截断
+  let session = openSession(dir, { inputs, mesh: { file: 'cube.glb', bytes: 0 }, createdAt });
+  await assert.rejects(
+    () => runPaint({ mesh, renderScreen: cpuScreens(mesh), session, provider, maxRounds: 2, maxCalls: 9 }),
+    err => err instanceof CliError && err.code === 'contract.paint-max-calls',
+  );
+  session.release();
+  // 截断瞬间盘上视角 3 已是退化黑图；持久化快照必须是第 0 轮最佳（覆盖前已落盘）
+  const persisted = JSON.parse(fs.readFileSync(path.join(dir, 'refinement-best.json'), 'utf8'));
+  assert.equal(persisted.round, 0, '持久化快照必须是第 0 轮最佳，不是退化轮');
+  assert.ok(persisted.views['3']?.meta?.sha256, '持久化快照必须带最佳轮视角 3 的元数据');
+  const degraded = fs.readFileSync(path.join(dir, 'views', '3.png'));
+  assert.notEqual(sha256(degraded), persisted.views['3'].meta.sha256, '截断后盘上是退化图，与持久化最佳不同');
+
+  // 第 2 次运行（续跑）：退化轮不许无条件登记为首个最佳快照，必须回滚至持久化最佳
+  session = openSession(dir, { inputs, mesh: { file: 'cube.glb', bytes: 0 }, createdAt });
+  t.after(() => session.release());
+  const r2 = await runPaint({ mesh, renderScreen: cpuScreens(mesh), session, provider, maxRounds: 2 });
+  assert.equal(r2.refinement.stopReason, 'regression_rolled_back');
+  assert.equal(r2.refinement.rolledBack, true, '续跑识别出退化轮必须记 rolledBack');
+  assert.equal(r2.refinement.bestRound, 0);
+  assert.ok(r2.refinement.trajectory.at(-1).delta < 0, '续跑首评必须量化出退步');
+  const restored = fs.readFileSync(path.join(dir, 'views', '3.png'));
+  assert.equal(sha256(restored), persisted.views['3'].meta.sha256, '盘上视角 3 必须恢复为持久化最佳快照那张');
+  t.diagnostic(`P1 续跑回滚 best=${r2.refinement.trajectory[0].score.toFixed(2)} last=${r2.refinement.trajectory.at(-1).score.toFixed(2)}`);
+});
+
+// 回归 P2：水位线比较遵循 hardPass 严格优先；converged 只在保留快照确实 hardPass 时才成立。
+test('回归P2：hardPass 严格优先于高分未通过轮，converged 与 hardPass 语义一致', async t => {
+  const mk = (score, pass) => ({
+    round: 0, score, pass,
+    verdict: pass ? 'pass' : 'needs-repair', decision: pass ? 'accept' : 'retry',
+  });
+  const w = new Waterline();
+  assert.equal(w.classify(mk(95, false)).action, 'advance');
+  w.update(mk(95, false));
+  // 未通过轮 95 在先：通过轮 90 分更低也必须严格优先
+  assert.equal(w.classify(mk(90, true)).action, 'advance', 'hardPass 轮必须严格优先于更高分的未通过轮');
+  w.update(mk(90, true));
+  assert.equal(w.best.score, 90);
+  assert.equal(w.best.pass, true, '保留快照必须是 hardPass 轮');
+  // 已有通过轮后：再高分的未通过轮也必须被拒（绝不拿未通过轮覆盖通过轮）
+  assert.equal(w.classify(mk(99, false)).action, 'rollback');
+  w.update(mk(99, false));
+  assert.equal(w.best.pass, true, '高分未通过轮绝不允许覆盖 hardPass 最佳');
+  // 同级通过轮之间仍比综合分
+  assert.equal(w.classify(mk(100, true)).action, 'advance');
+  // converged 语义根基：未通过轮占最佳时 hardPass 为 false，上层不得报 converged
+  const w2 = new Waterline();
+  w2.update(mk(96, false));
+  assert.equal(w2.best.pass, false);
+  t.diagnostic('P2 hardPass 优先级 5 断言全过');
 });

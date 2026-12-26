@@ -29,26 +29,43 @@ export function routeFault(report) {
 }
 
 // bestVerifiedArtifact 水位线：快照只升不降，退化轮次改不了它（带外于输出指针）。
+// 排序铁律：硬门禁通过（pass）严格优先于未通过轮——即便未通过轮的综合分略高，
+// 通过轮也必须是保留的最佳快照；同级内才比综合分。
 export class Waterline {
   #best = null;
 
-  // 返回 true 表示接受了新快照（score 严格更高，或第一条）。
-  update(round, snapshot) {
-    if (this.#best === null || snapshot.score > this.#best.score) {
-      this.#best = { round, ...snapshot };
+  constructor(initial = null) {
+    if (initial !== null && typeof initial === 'object') this.#best = initial;
+  }
+
+  get best() { return this.#best; }
+
+  static betterThan(snapshot, best) {
+    const snapPass = snapshot.pass === true, bestPass = best.pass === true;
+    if (snapPass !== bestPass) return snapPass;
+    return snapshot.score > best.score;
+  }
+
+  // 返回 true 表示接受了新快照。
+  update(snapshot) {
+    if (this.#best === null || Waterline.betterThan(snapshot, this.#best)) {
+      this.#best = snapshot;
       return true;
     }
     return false;
   }
 
-  get best() { return this.#best; }
-}
-
-// Δ 决策：相对当前最佳水位线的确定性增量。Δ>0 才准继续投资后续轮次。
-export function classifyDelta(score, waterline) {
-  const delta = score - waterline.best.score;
-  if (delta > 0) return { action: 'advance', delta };
-  return { action: delta < 0 ? 'rollback' : 'early-stop', delta };
+  // Δ 决策：硬门禁通过优先；同级内 Δ>0 才准继续投资后续轮次。
+  classify(snapshot) {
+    const best = this.#best;
+    if (best === null) return { action: 'advance', delta: null };
+    const delta = snapshot.score - best.score;
+    const snapPass = snapshot.pass === true, bestPass = best.pass === true;
+    if (snapPass && !bestPass) return { action: 'advance', delta };
+    if (!snapPass && bestPass) return { action: 'rollback', delta };
+    if (delta > 0) return { action: 'advance', delta };
+    return { action: delta < 0 ? 'rollback' : 'early-stop', delta };
+  }
 }
 
 // advisory 隔离：硬物理门禁失败时，VLM/钩子的 advisory 强推 PASS 也必须保持失败（converged:false / escalate）。
