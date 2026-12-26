@@ -31,3 +31,5 @@ node beiming/api/render-cli.mjs render --input <影片文档.json> --out <成片
 4. `run`（`action: render`）出片：成片在 `<数据目录>/films/<片号>/artifacts/<作业号>/master.mp4`，同目录的 `frames.json` 是逐帧哈希；返回里的 `result.master` 是取成片的地址。
 
 目前没接通的：`run` 的其余七个动作（`verify`、`deliver`、`review`、`delegate`、`fabricate`、`audio-resolve`、`harvest`）返回 `ENV_BACKEND_MISSING`，不建作业；镜头带内容的 `cards` 返回 `CAPABILITY_UNSUPPORTED`（空数组可以）；后端只有 `beiming-webgpu`；`probe` 只有 `beauty` 通道。
+
+同一条 stdio 会话还按名分派五个本地离线工具（不进 `tools/list`，`tools/list` 仍是八个动词）：`docs`（`op: find` 不给关键词列索引、给关键词检索；`op: cat` 取单条正文）、`spec`（按符号名取单条 spec）、`edits`（一批 `[old, new]` 每条在文件里恰好命中 1 次且区间互不重叠，否则整批拒绝、文件不变）、`fold_copies`（折叠连续同前缀递增节点）、`preview`（回传图限宽 512，解不出的 PNG 结构化拒收）。`edits` 与 `preview` 的路径限制在 `beiming mcp connect` 连接进程的使用者目录内。

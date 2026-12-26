@@ -1,15 +1,18 @@
 // 北冥引擎 · 零依赖 stdio JSON-RPC 2.0 MCP。
 // 单源 8 正交动词控制面入口 createV4McpServer；对外只经 mcp connect（mcp-connect.mjs）启动。
+// tools/list 只列 contract.mjs 的 8 个正交动词；离线原语（docs / spec / edits / fold_copies / preview）在本进程按名分派，不经常驻进程。
 // SPDX-License-Identifier: MIT
 import { StringDecoder } from 'node:string_decoder';
 import { CoreError, plainRecord } from '../kernel/errors.mjs';
 import { attachEnvelope, fitEnvelope, formatToolErrorEnvelope, invalid, newRunId, trimRefusalKeep, wrapCoreError } from './errors-helper.mjs';
 import { CONTRACT_VERB_NAMES, buildToolDefinitions, resolveRetiredRoute } from './contract.mjs';
+import { OFFLINE_TOOL_NAMES, callOfflineTool } from './mcp-offline/hub.mjs';
 import { createV4ControlPlane } from './server.mjs';
 import { isAutomatedActor, normalizePrincipal } from './server-helpers.mjs';
 import { resolveSandboxPath, wireValue } from './transport.mjs';
 
 const V4_TOOL_SET = new Set(CONTRACT_VERB_NAMES);
+const OFFLINE_TOOL_SET = new Set(OFFLINE_TOOL_NAMES);
 const FILM_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const REMOTE_TIMEOUT_MS = 30_000;
 // run 长轮询服务端等待上限（与 contract.mjs run.wait.maximum 同源）。
@@ -212,6 +215,16 @@ export function createV4McpServer(opts = {}) {
       const err = attachEnvelope(new CoreError({ code: 'INVALID_ARGUMENT', path: `/tools/${name}`, message: retired.migrationHint, expected: retired.wired === false ? '暂未接通，见迁移提示' : `改用 ${retired.targetVerb}`, received: name }));
       err.refusalKeep = trimRefusalKeep({ guard: 'retired-route-redirect', offendingPath: `tools/${name}`, readings: { legacyName: name, targetVerb: retired.targetVerb }, alternatives: [retired.migrationHint] });
       return toolErrorResult(id, toolErrorEnvelope(opts, err, `/tools/${name}`));
+    }
+    // 离线工具面：全是本地确定性原语（不转发常驻进程），沙箱根取自连接进程；未配置 sandboxRoot 时 edits / preview 在 resolveSandboxPath 处 Fail-Closed。
+    if (OFFLINE_TOOL_SET.has(name)) {
+      try {
+        if (!principal) throw principalRefusal();
+        const result = await callOfflineTool(name, rawArgs, { sandboxRoot: opts.sandboxRoot ?? opts.allowedDir ?? null });
+        return response(id, { content: [{ type: 'text', text: JSON.stringify(wireValue(result)) }] });
+      } catch (error) {
+        return toolErrorResult(id, toolErrorEnvelope(opts, error, `/tools/${name}`));
+      }
     }
     if (!V4_TOOL_SET.has(name)) {
       return toolErrorResult(id, toolErrorEnvelope(opts, invalid(`已知 v4 动词（${CONTRACT_VERB_NAMES.join(', ')}）`, '/params/name', name), '/params/name'));
