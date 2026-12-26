@@ -408,6 +408,8 @@ export async function runLiveRenderBiopsy({
   ffprobeBin,
   env = process.env,
   backendFactory = createBiopsyBackend,
+  // 只在函数 API 上可注入，CLI 入口不传：不装 FFmpeg 的单测分片用它声明 ffmpeg/ffprobe 在不在，预检之后的链路照旧走真实代码。
+  probeBinary: probe = probeBinary,
 } = {}) {
   const startedAt = Date.now();
   const runId = `biopsy_${crypto.randomBytes(6).toString('hex')}`;
@@ -431,9 +433,11 @@ export async function runLiveRenderBiopsy({
   const bins = ffmpegBins(env);
   const resolvedFfmpeg = ffmpegBin ?? bins.ffmpeg;
   const resolvedFfprobe = ffprobeBin ?? bins.ffprobe;
-  if (!probeBinary(resolvedFfmpeg, ['-version'], env) || !probeBinary(resolvedFfprobe, ['-version'], env)) {
+  // 逐个探测并点名缺席者：只报「缺 ffmpeg/ffprobe」时分不清到底缺哪一个，也就无法证明失败不是另一个工具造成的
+  const missing = [['ffmpeg', resolvedFfmpeg], ['ffprobe', resolvedFfprobe]].filter(([, bin]) => !probe(bin, ['-version'], env));
+  if (missing.length > 0) {
     await removeStaleReport(reportPath);
-    return finish(EXIT_CODE.ENV, { ok: false, code: 'ENV_MISSING', error: `缺少可用 ffmpeg/ffprobe（${resolvedFfmpeg} / ${resolvedFfprobe}）`, renderedFrames: 0, frames: [], diffs: [], checksTotal: 0, checksPassed: 0, checksSkipped: 0 });
+    return finish(EXIT_CODE.ENV, { ok: false, code: 'ENV_MISSING', error: `缺少可用的 ${missing.map(([name]) => name).join(' 与 ')}（-version 预检未通过）：${missing.map(([, bin]) => bin).join('，')}`, renderedFrames: 0, frames: [], diffs: [], checksTotal: 0, checksPassed: 0, checksSkipped: 0 });
   }
 
   const ownsTmp = outDir === undefined || outDir === null;

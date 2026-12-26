@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
-// 主干核心渲染链路 4 帧实渲真图业务活检门禁单测（零条件跳过，每条用例可独立 --test-name-pattern 单跑）：
-// 正测跑真实 FilmIR → compileFilmIR → captureRun + createOutputSink → createCompositor → Mie Bloom → Halation
-// → AgX-MHC → FFmpeg H.264 → PNG 抽帧活检；
-// 负测覆盖北冥门禁全部 7 类负样本：①缺产物 ②测试全跳过 ③缺运行环境 ④上次结果残留（阶段间/阶段内）
-// ⑤仅参考项可用 ⑥不可读/损坏/退化/静止/符号链接/非普通文件/缺 ftyp 输入 ⑦半途出错，
-// 并含 M5 击杀（仅缺 ffprobe）、FFMPEG/FFPROBE env 解析、expectedFrames 校验、缺 H.264 编码器、不误删已有用户文件。
+// 主干核心渲染链路 4 帧实渲真图业务活检门禁的负样本回归：零依赖系统 ffmpeg/ffprobe、零条件跳过，每条用例可独立 --test-name-pattern 单跑。
+// 本文件是 *.test.mjs，按全集不重不漏的守卫会在不装 FFmpeg 的 unit-matrix（Node 22）与 windows-paths（tests-other）里跑，
+// 所以凡是先过「ffmpeg/ffprobe 在场」预检才走得到的分支，一律经 runLiveRenderBiopsy 的 probeBinary 注入点声明在场
+//（只在函数 API 上有，CLI 入口不传），之后的残留拦截、编码器探测、清理、报错映射照旧走真实代码。
+// 真 FFmpeg 的端到端（正测 / ownsTmp / 仅缺 ffprobe / 半途出错 / 自定义路径透传）在 tests/qa/live-render-biopsy.live.mjs，只在装 FFmpeg 的 render 分片硬跑。
+// 负测覆盖北冥门禁 7 类负样本中的 ①缺产物 ②测试全跳过 ③缺运行环境 ④上次结果残留（阶段间/阶段内）
+// ⑤仅参考项可用 ⑥不可读/损坏/退化/静止/符号链接/非普通文件/缺 ftyp 输入，
+// 并含 M5 击杀（仅缺 ffprobe）、FFMPEG/FFPROBE env 透传到预检、expectedFrames 校验、缺 H.264 编码器、不误删已有用户文件。
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -13,8 +15,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
-import { ffmpegBins } from '../../core/foundation/config.mjs';
+import { readSystemPathEnv } from '../../core/foundation/config.mjs';
 import { encodePng } from '../../core/foundation/png.mjs';
 import {
   EXIT_CODE,
@@ -25,42 +28,34 @@ import {
   runLiveRenderBiopsy,
 } from '../qa/live-render-biopsy.mjs';
 
+const SCRIPT = fileURLToPath(new URL('../qa/live-render-biopsy.mjs', import.meta.url));
 const VALID_MP4_HEADER = Buffer.from('\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp41', 'latin1');
-
-function resolveExecutable(name, env = process.env) {
-  if (path.isAbsolute(name)) {
-    try { return fs.statSync(name).isFile() ? name : null; } catch { return null; }
-  }
-  const pathVal = env.PATH ?? env.Path ?? '';
-  const dirs = pathVal.split(path.delimiter).filter(Boolean);
-  const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
-  for (const dir of dirs) {
-    for (const ext of exts) {
-      const candidate = path.join(dir, name + ext);
-      try {
-        if (fs.statSync(candidate).isFile()) return candidate;
-      } catch { /* ignore */ }
-    }
-  }
-  return null;
-}
-
-function requireMediaTools(env = process.env) {
-  const bins = ffmpegBins(env);
-  const ffmpeg = resolveExecutable(bins.ffmpeg, env);
-  const ffprobe = resolveExecutable(bins.ffprobe, env);
-  assert.ok(ffmpeg && ffprobe, `CI/开发机必须提供可用 ffmpeg 与 ffprobe（禁止静默跳过）：ffmpeg=${bins.ffmpeg} ffprobe=${bins.ffprobe}`);
-  const a = spawnSync(ffmpeg, ['-version'], { env, stdio: 'ignore', windowsHide: true });
-  const b = spawnSync(ffprobe, ['-version'], { env, stdio: 'ignore', windowsHide: true });
-  assert.ok(!a.error && a.status === 0, `ffmpeg 不可执行：${ffmpeg}`);
-  assert.ok(!b.error && b.status === 0, `ffprobe 不可执行：${ffprobe}`);
-  return { ffmpeg, ffprobe };
-}
 
 function makeTmp(t, prefix = 'bm-biopsy-test-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   t.after(() => fsRetryRm(dir, { recursive: true, force: true, maxRetries: 5, baseDelayMs: 25 }));
   return dir;
+}
+
+// PATH 只留指定目录：先删掉大小写各异的旧键（Windows 上叫 Path），等价于不装 FFmpeg 的分片
+function envWithPath(dir, extra = {}) {
+  const env = { ...process.env };
+  for (const key of Object.keys(readSystemPathEnv(env))) delete env[key];
+  return { ...env, PATH: dir, ...extra };
+}
+
+// 记录渲染帧数：预检、残留拦截、编码器探测任一处拦下都不得走到这里
+function renderingBackend(seen) {
+  return (opts) => createBiopsyBackend({ ...opts, onFrame: (frame) => seen.push(frame) });
+}
+
+// expected = [[名字, 路径], …]，顺序与报错一致
+function assertEnvMissing(res, expected, label = '') {
+  assert.equal(res.exitCode, EXIT_CODE.ENV, `${label}预期 exit 3，实际 ${res.exitCode} err=${res.error}`);
+  assert.equal(res.ok, false, label);
+  assert.equal(res.code, 'ENV_MISSING', `${label}必须在 -version 预检拦下，不得放行到封装阶段后以 ENV_FFMPEG_MISSING 充数`);
+  assert.equal(res.error, `缺少可用的 ${expected.map(([name]) => name).join(' 与 ')}（-version 预检未通过）：${expected.map(([, bin]) => bin).join('，')}`, label);
+  assert.equal(res.renderedFrames, 0, label);
 }
 
 function makeRichPng(w, h, offset = 0) {
@@ -86,54 +81,6 @@ function seedValidArtifacts(dir, { w = 64, h = 64, runId = 'run_ok', staticFrame
   }
 }
 
-test('正测：真实 4 帧渲染链路（compileFilmIR + AgX + Mie/Halation + FFmpeg H.264 + PNG 抽帧活检）全绿', async (t) => {
-  requireMediaTools();
-  const outDir = path.join(makeTmp(t), 'run');
-  const reportPath = path.join(path.dirname(outDir), 'report.json');
-  const res = await runLiveRenderBiopsy({ outDir, reportPath, size: [64, 64] });
-  assert.equal(res.exitCode, EXIT_CODE.OK, res.error ?? 'expected PASS');
-  assert.equal(res.ok, true);
-  assert.equal(res.ephemeral, false);
-  assert.equal(res.renderedFrames, REQUIRED_FRAMES);
-  assert.equal(res.checksSkipped, 0);
-  assert.ok(res.checksPassed === res.checksTotal && res.checksTotal >= 8);
-  assert.ok(fs.existsSync(res.mp4Path) && fs.statSync(res.mp4Path).size > 0);
-  assert.equal(res.frames.length, REQUIRED_FRAMES);
-  for (const f of res.frames) {
-    assert.ok(fs.existsSync(f.path) && f.bytes > 0);
-    assert.equal(f.width, 64);
-    assert.equal(f.height, 64);
-    assert.ok(f.lumaMean > 0.02 && f.lumaMean < 0.96, `mean=${f.lumaMean}`);
-    assert.ok(f.lumaStddev >= 0.015, `stddev=${f.lumaStddev}`);
-    assert.equal(f.healthPass, true);
-  }
-  assert.ok(res.diffs.length >= 4);
-  for (const d of res.diffs) {
-    assert.ok(d.meanAbsDiff > 0.001 && d.changedRatio > 0, `frame ${d.from}->${d.to} 应有真实动态变化`);
-  }
-  const saved = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
-  assert.equal(saved.schema, 'beiming.live-render-biopsy/v1');
-  assert.equal(saved.ok, true);
-  assert.equal(saved.runId, res.runId);
-  console.log(`BIOPSY_POSITIVE_OK frames=${res.renderedFrames} mean=${res.frames[0].lumaMean.toFixed(4)} std=${res.frames[0].lumaStddev.toFixed(4)} diff01=${res.diffs[0].meanAbsDiff.toFixed(4)} checks=${res.checksPassed}/${res.checksTotal}`);
-});
-
-test('正测：ownsTmp 模式不暴露已删除临时目录路径且先清陈旧 reportPath', async (t) => {
-  requireMediaTools();
-  const root = makeTmp(t);
-  const reportPath = path.join(root, 'ephemeral-report.json');
-  fs.writeFileSync(reportPath, JSON.stringify({ ok: true, stale: true }));
-  const res = await runLiveRenderBiopsy({ reportPath, size: [64, 64] });
-  assert.equal(res.exitCode, EXIT_CODE.OK, res.error ?? 'expected PASS');
-  assert.equal(res.ephemeral, true);
-  assert.equal(res.mp4Path, null);
-  assert.equal(res.frames.length, REQUIRED_FRAMES);
-  assert.ok(res.frames.every((f) => f.path === null), 'ownsTmp 清理后不得泄露临时帧路径');
-  const saved = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
-  assert.equal(saved.runId, res.runId);
-  assert.equal(saved.ephemeral, true);
-});
-
 test('CLI 元数据与空 --out 拒收：exitCodes 覆盖 0/1/2/3 且空字符串 --out 报 usage.bad-out', async (t) => {
   for (const code of [0, 1, 2, 3]) {
     assert.ok(typeof command.exitCodes?.[code] === 'string' && command.exitCodes[code].length > 0, `exitCodes 缺少 ${code}`);
@@ -145,6 +92,26 @@ test('CLI 元数据与空 --out 拒收：exitCodes 覆盖 0/1/2/3 且空字符�
   assert.equal(res.exitCode, EXIT_CODE.USAGE);
   assert.equal(res.code, 'usage.bad-out');
   assert.equal(fs.existsSync(reportPath), false);
+});
+
+test('CLI 入口在无 FFmpeg 时 Fail-Closed：exit 3、点名缺席者、清陈旧报告（预检替身只在函数 API 上，CLI 拿不到）', (t) => {
+  const root = makeTmp(t);
+  const reportPath = path.join(root, 'cli-report.json');
+  fs.writeFileSync(reportPath, JSON.stringify({ ok: true, stale: true }));
+  const outDir = path.join(root, 'cli-out');
+  const r = spawnSync(process.execPath, [SCRIPT, '--out', outDir, '--report', reportPath], {
+    env: envWithPath(path.dirname(process.execPath), { FFMPEG: path.join(root, 'nonexistent-ffmpeg'), FFPROBE: path.join(root, 'nonexistent-ffprobe') }),
+    encoding: 'utf8',
+    timeout: 60000,
+    windowsHide: true,
+  });
+  const output = `${r.stdout}${r.stderr}`;
+  assert.ifError(r.error);
+  assert.equal(r.status, EXIT_CODE.ENV, output);
+  assert.match(output, /env\.missing-media-tools/);
+  assert.match(output, /缺少可用的 ffmpeg 与 ffprobe（-version 预检未通过）/);
+  assert.equal(fs.existsSync(reportPath), false, '预检失败须清陈旧 reportPath');
+  assert.equal(fs.existsSync(outDir), false, '预检失败不得创建输出目录');
 });
 
 test('负样本 ① 缺产物：缺任意单帧或 mp4 或 frames 目录必判 FAIL', async (t) => {
@@ -185,55 +152,115 @@ test('负样本 ② 测试全跳过与非法 expectedFrames：0/负数/NaN/小�
   }
 });
 
-test('负样本 ③ 缺运行环境：双缺与仅缺 ffprobe（M5 击杀）必 exit 3 且清理陈旧 reportPath', async (t) => {
-  const { ffmpeg } = requireMediaTools();
+test('负样本 ③ 缺运行环境：双缺 / 仅缺 ffmpeg / 仅缺 ffprobe（M5 击杀）必在预检拦下 exit 3、点名缺席者且不进渲染', async (t) => {
   const root = makeTmp(t);
   const reportPath = path.join(root, 'stale-report.json');
-  fs.writeFileSync(reportPath, JSON.stringify({ ok: true, stale: true }));
-  const bothMissing = await runLiveRenderBiopsy({
-    outDir: path.join(root, 'out-both'),
-    reportPath,
-    ffmpegBin: path.join(root, 'nonexistent-ffmpeg'),
-    ffprobeBin: path.join(root, 'nonexistent-ffprobe'),
-  });
-  assert.equal(bothMissing.exitCode, EXIT_CODE.ENV);
-  assert.equal(bothMissing.ok, false);
-  assert.equal(bothMissing.code, 'ENV_MISSING');
-  assert.equal(fs.existsSync(reportPath), false, '预检缺环境失败必须删除陈旧 reportPath（pitfall-339-02）');
+  const absentFfmpeg = path.join(root, 'nonexistent-ffmpeg');
+  const absentFfprobe = path.join(root, 'nonexistent-ffprobe');
 
-  // 击杀 M5：仅缺 ffprobe 时不得放行进入渲染或落盘后退回 exit 1
+  // 双缺走真实探测（不注入替身）：路径不存在即判缺席
+  const bothOut = path.join(root, 'out-both');
   fs.writeFileSync(reportPath, JSON.stringify({ ok: true, stale: true }));
-  const probeOnlyMissing = await runLiveRenderBiopsy({
-    outDir: path.join(root, 'out-probe'),
-    reportPath,
-    ffmpegBin: ffmpeg,
-    ffprobeBin: path.join(root, 'nonexistent-ffprobe'),
-  });
-  assert.equal(probeOnlyMissing.exitCode, EXIT_CODE.ENV);
-  assert.equal(probeOnlyMissing.ok, false);
-  assert.equal(probeOnlyMissing.code, 'ENV_MISSING');
-  assert.equal(fs.existsSync(reportPath), false);
+  const bothMissing = await runLiveRenderBiopsy({ outDir: bothOut, reportPath, ffmpegBin: absentFfmpeg, ffprobeBin: absentFfprobe });
+  assertEnvMissing(bothMissing, [['ffmpeg', absentFfmpeg], ['ffprobe', absentFfprobe]], '双缺：');
+  assert.equal(fs.existsSync(reportPath), false, '预检缺环境失败必须删除陈旧 reportPath（pitfall-339-02）');
+  assert.equal(fs.existsSync(bothOut), false, '双缺：预检拦下后不得创建输出目录');
+
+  // 「在场」的只是一个不存在的路径：预检一旦放行，后面任何一步都会以别的错误码失败（M5：仅缺 ffprobe 时不得放行进入渲染或落盘后退回 exit 1）
+  const presentFfmpeg = path.join(root, 'present-ffmpeg');
+  const presentFfprobe = path.join(root, 'present-ffprobe');
+  for (const [label, bins, expected] of [
+    ['仅缺 ffmpeg：', { ffmpegBin: absentFfmpeg, ffprobeBin: presentFfprobe }, [['ffmpeg', absentFfmpeg]]],
+    ['仅缺 ffprobe：', { ffmpegBin: presentFfmpeg, ffprobeBin: absentFfprobe }, [['ffprobe', absentFfprobe]]],
+  ]) {
+    const outDir = path.join(root, `out-${expected[0][0]}`);
+    const seen = [];
+    const rendered = [];
+    fs.writeFileSync(reportPath, JSON.stringify({ ok: true, stale: true }));
+    const res = await runLiveRenderBiopsy({
+      outDir, reportPath, ...bins,
+      probeBinary: (bin) => { seen.push(bin); return bin === presentFfmpeg || bin === presentFfprobe; },
+      backendFactory: renderingBackend(rendered),
+    });
+    assertEnvMissing(res, expected, label);
+    assert.deepEqual(seen, [bins.ffmpegBin, bins.ffprobeBin], `${label}两个可执行文件都要逐个探测`);
+    assert.deepEqual(rendered, [], `${label}不得进入渲染`);
+    assert.equal(fs.existsSync(outDir), false, `${label}预检拦下后不得创建输出目录`);
+    assert.equal(fs.existsSync(reportPath), false, `${label}须清陈旧 reportPath`);
+  }
 });
 
-test('负样本 ③b 缺 H.264 编码器：ffmpeg 无 libx264/libopenh264 时归入 exit 3', async (t) => {
-  const { ffprobe } = requireMediaTools();
-  if (process.platform === 'win32') return;
+test('FFMPEG/FFPROBE env 透传到预检：空 PATH 下仍按 env 解析出的路径点名缺席者', async (t) => {
   const root = makeTmp(t);
-  const fakeFfmpeg = path.join(root, 'fake-ffmpeg-no-h264');
-  fs.writeFileSync(fakeFfmpeg, '#!/bin/sh\nif [ "$1" = "-version" ]; then echo "ffmpeg version fake"; exit 0; fi\nif [ "$1" = "-encoders" ] || [ "$2" = "-encoders" ]; then exit 0; fi\nexit 0\n', { mode: 0o755 });
-  const res = await runLiveRenderBiopsy({
-    outDir: path.join(root, 'no-h264'),
-    size: [64, 64],
-    ffmpegBin: fakeFfmpeg,
-    ffprobeBin: ffprobe,
+  const emptyPathDir = path.join(root, 'empty-path');
+  fs.mkdirSync(emptyPathDir, { recursive: true });
+  const reportPath = path.join(root, 'report.json');
+  const envFfmpeg = path.join(root, 'env-ffmpeg');
+  const envFfprobe = path.join(root, 'env-ffprobe');
+
+  // 不传 ffmpegBin / ffprobeBin，走真实探测：两个名字只能来自 env.FFMPEG / env.FFPROBE，PATH 里没有任何可执行文件
+  fs.writeFileSync(reportPath, JSON.stringify({ ok: true, stale: true }));
+  const both = await runLiveRenderBiopsy({ outDir: path.join(root, 'run-both'), reportPath, env: envWithPath(emptyPathDir, { FFMPEG: envFfmpeg, FFPROBE: envFfprobe }) });
+  assertEnvMissing(both, [['ffmpeg', envFfmpeg], ['ffprobe', envFfprobe]]);
+  assert.equal(fs.existsSync(reportPath), false);
+
+  // 只给 FFPROBE（FFMPEG 置空，不受宿主环境里同名变量影响）时 FFMPEG 回落成裸名 ffmpeg，同样被点名
+  const probeOnly = await runLiveRenderBiopsy({ outDir: path.join(root, 'run-probe'), reportPath, env: envWithPath(emptyPathDir, { FFMPEG: '', FFPROBE: envFfprobe }) });
+  assertEnvMissing(probeOnly, [['ffmpeg', 'ffmpeg'], ['ffprobe', envFfprobe]]);
+});
+
+test('负样本 ③b 缺 H.264 编码器：归入 exit 3 / ENV_FFMPEG_MISSING，不渲染、不留半成品', async (t) => {
+  const root = makeTmp(t);
+
+  // 答不出编码器表的可执行文件 = node 自己（-hide_banner -encoders 非零退出），各平台一致；-version 不是它的合法选项，所以预检用替身声明在场
+  const outDir = path.join(root, 'no-h264');
+  const reportPath = path.join(root, 'no-h264-report.json');
+  const rendered = [];
+  const unprobeable = await runLiveRenderBiopsy({
+    outDir, reportPath, size: [64, 64],
+    ffmpegBin: process.execPath, ffprobeBin: path.join(root, 'present-ffprobe'),
+    probeBinary: () => true,
+    backendFactory: renderingBackend(rendered),
   });
-  assert.equal(res.exitCode, EXIT_CODE.ENV, `预期 exit 3，实际 ${res.exitCode} err=${res.error}`);
-  assert.equal(res.ok, false);
-  assert.equal(res.code, 'ENV_FFMPEG_MISSING');
+  assert.equal(unprobeable.exitCode, EXIT_CODE.ENV, `预期 exit 3，实际 ${unprobeable.exitCode} err=${unprobeable.error}`);
+  assert.equal(unprobeable.ok, false);
+  assert.equal(unprobeable.code, 'ENV_FFMPEG_MISSING');
+  assert.deepEqual(rendered, [], '缺编码器不得进入渲染');
+  assert.equal(fs.existsSync(path.join(outDir, 'frames')), false, '缺编码器不得遗留半成品帧目录');
+  assert.equal(fs.existsSync(path.join(outDir, 'biopsy.mp4')), false, '缺编码器不得遗留半成品视频');
+  const saved = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+  assert.equal(saved.ok, false);
+  assert.equal(saved.exitCode, EXIT_CODE.ENV);
+
+  // 脚本型替身要靠 shebang 才能被 spawn 起来，只在非 Windows 上走真实预检，精确覆盖「答得出编码器表但其中没有 libx264/libopenh264」
+  if (process.platform === 'win32') return;
+  const writeFakeFfmpeg = (name, encoders) => {
+    const file = path.join(root, name);
+    fs.writeFileSync(file, [
+      '#!/bin/sh',
+      'case " $* " in',
+      '  *" -version "*) echo "ffmpeg version fake"; exit 0 ;;',
+      `  *" -encoders "*) printf '%s\\n' ${encoders.map((line) => `'${line}'`).join(' ')}; exit 0 ;;`,
+      'esac',
+      'exit 0',
+      '',
+    ].join('\n'), { mode: 0o755 });
+    return file;
+  };
+  const table = ['Encoders:', ' V..... mpeg4                 MPEG-4 part 2', ' A..... aac                   AAC (Advanced Audio Coding)'];
+  const trueStub = writeFakeFfmpeg('true-stub', []);
+  const noH264 = await runLiveRenderBiopsy({ outDir: path.join(root, 'encoders-no-h264'), ffmpegBin: writeFakeFfmpeg('fake-ffmpeg-no-h264', table), ffprobeBin: trueStub, size: [64, 64] });
+  assert.equal(noH264.exitCode, EXIT_CODE.ENV, `预期 exit 3，实际 ${noH264.exitCode} err=${noH264.error}`);
+  assert.equal(noH264.code, 'ENV_FFMPEG_MISSING');
+  assert.match(noH264.error, /缺少可用 H\.264 编码器（libx264\/libopenh264）/);
+
+  // 对照：同一张表补上 libx264 就不再卡在编码器探测，往后进入真实渲染，由不产出的假 ffmpeg 以非 ENV 的 exit 1 失败
+  const withH264 = await runLiveRenderBiopsy({ outDir: path.join(root, 'encoders-with-h264'), ffmpegBin: writeFakeFfmpeg('fake-ffmpeg-with-h264', [...table, ' V..... libx264                libx264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10 (codec h264)']), ffprobeBin: trueStub, size: [64, 64] });
+  assert.equal(withH264.exitCode, EXIT_CODE.FAIL, `对照应走到渲染后才失败，实际 exit ${withH264.exitCode} err=${withH264.error}`);
+  assert.equal(withH264.code, 'biopsy.mid-run-error');
 });
 
 test('负样本 ④ 上次结果残留（阶段内 + 阶段间）：旧目录残留 / 非 png / 不误删已有用户文件', async (t) => {
-  requireMediaTools();
   const root = makeTmp(t);
   const staleDir = path.join(root, 'stale-run');
   seedValidArtifacts(staleDir, { runId: 'run_old' });
@@ -241,10 +268,12 @@ test('负样本 ④ 上次结果残留（阶段内 + 阶段间）：旧目录残
   assert.equal(v.ok, false);
   assert.equal(v.code, 'biopsy.stale-artifact');
 
+  // 下面三处都在残留拦截处终止、碰不到真实可执行文件：预检用替身声明 ffmpeg/ffprobe 在场，必须真打到残留拦截码而不是 exit 3
+  const precheckPasses = () => true;
   const reportPath = path.join(root, 'report.json');
   fs.writeFileSync(reportPath, JSON.stringify({ ok: true, old: true }));
-  const r = await runLiveRenderBiopsy({ outDir: staleDir, reportPath, clean: false });
-  assert.equal(r.exitCode, EXIT_CODE.FAIL);
+  const r = await runLiveRenderBiopsy({ outDir: staleDir, reportPath, clean: false, probeBinary: precheckPasses });
+  assert.equal(r.exitCode, EXIT_CODE.FAIL, `预期 exit 1，实际 ${r.exitCode} err=${r.error}`);
   assert.equal(r.code, 'biopsy.stale-artifact');
   assert.equal(fs.existsSync(reportPath), false, '检测到残留产物失败须删除陈旧 reportPath');
 
@@ -252,7 +281,7 @@ test('负样本 ④ 上次结果残留（阶段内 + 阶段间）：旧目录残
   const nonPngDir = path.join(root, 'non-png');
   fs.mkdirSync(path.join(nonPngDir, 'frames'), { recursive: true });
   fs.writeFileSync(path.join(nonPngDir, 'frames', 'leftover.txt'), 'keep');
-  const rNonPng = await runLiveRenderBiopsy({ outDir: nonPngDir, clean: false });
+  const rNonPng = await runLiveRenderBiopsy({ outDir: nonPngDir, clean: false, probeBinary: precheckPasses });
   assert.equal(rNonPng.exitCode, EXIT_CODE.FAIL);
   assert.equal(rNonPng.code, 'biopsy.stale-artifact');
   assert.equal(fs.readFileSync(path.join(nonPngDir, 'frames', 'leftover.txt'), 'utf8'), 'keep');
@@ -264,7 +293,7 @@ test('负样本 ④ 上次结果残留（阶段内 + 阶段间）：旧目录残
   const userMp4File = path.join(userDir, 'biopsy.mp4');
   fs.writeFileSync(userFramesFile, 'user-frames-file');
   fs.writeFileSync(userMp4File, VALID_MP4_HEADER);
-  const rUser = await runLiveRenderBiopsy({ outDir: userDir, clean: false });
+  const rUser = await runLiveRenderBiopsy({ outDir: userDir, clean: false, probeBinary: precheckPasses });
   assert.equal(rUser.exitCode, EXIT_CODE.FAIL);
   assert.equal(rUser.code, 'biopsy.stale-artifact');
   assert.equal(fs.lstatSync(userFramesFile).isFile(), true, '不得删除用户原有普通文件 frames');
@@ -277,6 +306,20 @@ test('负样本 ④ 上次结果残留（阶段内 + 阶段间）：旧目录残
   const badSize = await runLiveRenderBiopsy({ outDir: path.join(root, 'fresh'), reportPath, size: [33, 33] });
   assert.equal(badSize.exitCode, EXIT_CODE.USAGE);
   assert.equal(fs.existsSync(reportPath), false, '非法参数预检失败须删除陈旧 reportPath');
+
+  // --clean：只清上次的活检产物（frames / biopsy.mp4 / biopsy-manifest.json），目录里别的文件不动，并且必须越过残留拦截继续往下走
+  //（这里的 ffmpeg 答不出编码器表，所以往下走到封装阶段才以 exit 3 结束）
+  const cleanDir = path.join(root, 'clean-run');
+  seedValidArtifacts(cleanDir, { runId: 'run_old' });
+  const userNote = path.join(cleanDir, 'notes.txt');
+  fs.writeFileSync(userNote, 'user-notes');
+  const rClean = await runLiveRenderBiopsy({ outDir: cleanDir, clean: true, ffmpegBin: process.execPath, ffprobeBin: path.join(root, 'present-ffprobe'), probeBinary: precheckPasses });
+  assert.equal(rClean.exitCode, EXIT_CODE.ENV, `预期 exit 3，实际 ${rClean.exitCode} err=${rClean.error}`);
+  assert.equal(rClean.code, 'ENV_FFMPEG_MISSING', '--clean 之后必须越过残留拦截');
+  assert.equal(fs.existsSync(path.join(cleanDir, 'frames')), false, '--clean 须清掉上次的 frames');
+  assert.equal(fs.existsSync(path.join(cleanDir, 'biopsy.mp4')), false, '--clean 须清掉上次的 biopsy.mp4');
+  assert.equal(fs.existsSync(path.join(cleanDir, 'biopsy-manifest.json')), false, '--clean 须清掉上次的活检清单');
+  assert.equal(fs.readFileSync(userNote, 'utf8'), 'user-notes', '--clean 不得删活检产物以外的用户文件');
 });
 
 test('负样本 ⑤ 仅参考项可用：仅有 reference/ 或 ref_*.png 或 reference 清单必判 FAIL', (t) => {
@@ -421,75 +464,4 @@ test('负样本 ⑥c P1-3 结构伪造与权限异常：frames 文件/000、mp4 
   const rBadMp4 = evaluateBiopsyArtifacts({ outDir: dBadMp4, expectedRunId: 'run_ok' });
   assert.equal(rBadMp4.ok, false);
   assert.equal(rBadMp4.code, 'biopsy.corrupted-input');
-});
-
-test('负样本 ⑦ 半途出错：渲染第 2 帧抛错必 exit 1 并清理本轮半成品', async (t) => {
-  requireMediaTools();
-  const root = makeTmp(t);
-  const outDir = path.join(root, 'crash');
-  const reportPath = path.join(root, 'crash-report.json');
-  const res = await runLiveRenderBiopsy({
-    outDir,
-    reportPath,
-    size: [64, 64],
-    backendFactory: (opts) => createBiopsyBackend({
-      ...opts,
-      onFrame: (frame) => {
-        if (frame === 2) throw new Error('模拟第 2 帧渲染中断');
-      },
-    }),
-  });
-  assert.equal(res.exitCode, EXIT_CODE.FAIL);
-  assert.equal(res.ok, false);
-  assert.equal(res.code, 'biopsy.mid-run-error');
-  assert.equal(fs.existsSync(path.join(outDir, 'biopsy.mp4')), false, '半途出错不得遗留半成品视频');
-  assert.equal(fs.existsSync(path.join(outDir, 'frames')), false, '半途出错不得遗留半成品帧目录');
-  const saved = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
-  assert.equal(saved.ok, false);
-});
-
-test('自定义 ffprobeBin 与 FFMPEG/FFPROBE env：空 PATH 下仍透传给 output sink 并完成落盘复测', async (t) => {
-  const { ffmpeg: realFfmpeg, ffprobe: realFfprobe } = requireMediaTools();
-  const root = makeTmp(t);
-  const emptyPathDir = path.join(root, 'empty-path');
-  fs.mkdirSync(emptyPathDir, { recursive: true });
-  const sentinel = path.join(root, 'ffprobe-calls.log');
-
-  let customFfprobe = realFfprobe;
-  if (process.platform !== 'win32') {
-    const wrapper = path.join(root, 'custom-ffprobe');
-    fs.writeFileSync(wrapper, '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$BIOPSY_FFPROBE_LOG"\nexec "$BIOPSY_REAL_FFPROBE" "$@"\n', { mode: 0o755 });
-    customFfprobe = wrapper;
-  }
-
-  const prevPath = process.env.PATH;
-  const prevLog = process.env.BIOPSY_FFPROBE_LOG;
-  const prevReal = process.env.BIOPSY_REAL_FFPROBE;
-  const env = {
-    ...process.env,
-    PATH: emptyPathDir,
-    FFMPEG: realFfmpeg,
-    FFPROBE: customFfprobe,
-    BIOPSY_FFPROBE_LOG: sentinel,
-    BIOPSY_REAL_FFPROBE: realFfprobe,
-  };
-  process.env.PATH = emptyPathDir;
-  process.env.BIOPSY_FFPROBE_LOG = sentinel;
-  process.env.BIOPSY_REAL_FFPROBE = realFfprobe;
-  try {
-    // 不传 ffmpegBin / ffprobeBin，直接验证 ffmpegBins(env) 解析与透传
-    const res = await runLiveRenderBiopsy({ outDir: path.join(root, 'run-env'), size: [64, 64], env });
-    assert.equal(res.exitCode, EXIT_CODE.OK, res.error ?? 'FFMPEG/FFPROBE env 应成功完成落盘校验');
-    assert.equal(res.ok, true);
-    assert.equal(res.renderedFrames, REQUIRED_FRAMES);
-    assert.equal(res.checksSkipped, 0);
-    if (process.platform !== 'win32') {
-      assert.equal(fs.existsSync(sentinel), true, 'output sink 必须实际调用 ffmpegBins(env) 解析出的 ffprobe');
-      assert.match(fs.readFileSync(sentinel, 'utf8'), /-count_frames/);
-    }
-  } finally {
-    if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
-    if (prevLog === undefined) delete process.env.BIOPSY_FFPROBE_LOG; else process.env.BIOPSY_FFPROBE_LOG = prevLog;
-    if (prevReal === undefined) delete process.env.BIOPSY_REAL_FFPROBE; else process.env.BIOPSY_REAL_FFPROBE = prevReal;
-  }
 });
