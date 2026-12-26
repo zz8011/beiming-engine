@@ -28,6 +28,7 @@ import { refineAtlas } from '../../engine/paint/uv-refine.js';
 import { planObjectViews } from '../../engine/stage/view-plan.js';
 import { CliError, defineCommand, isMain, repoRel, runCli, sha256 } from '../../core/foundation/cli.mjs';
 import { encodePng } from '../../core/foundation/png.mjs';
+import { fsRetryRmSync } from '../../core/foundation/atomic-fs.mjs';
 import { atomicWrite } from '../../engine/production/io.js';
 import { buildProvenance, checkProvenance } from './lib/provenance.mjs';
 import { BACKENDS, createProvider, DEFAULT_LOCAL_URL, resolveLocalUrl } from './lib/provider.mjs';
@@ -55,6 +56,62 @@ export function estimatePaintMemory({ views, atlasSize, viewPixels }) {
 
 const gib = bytes => (bytes / 2 ** 30).toFixed(1);
 
+// —— refinement-best 快照的 path confinement：与 lib/session.mjs 同一口径 ——
+// 相对路径逐段 lstat 拒 symlink（读写都不会被引到 session.dir 外），realpath 前缀包含兜底防跨平台路径前缀绕过。
+const bestRelative = rel => typeof rel === 'string' && rel.length > 0 && !path.win32.parse(rel).root && !rel.includes('\\') &&
+  ![...rel].some(ch => ch.charCodeAt(0) < 32) && rel.split('/').every(part => part && part !== '.' && part !== '..');
+
+function bestInside(root, rel) {
+  if (!bestRelative(rel)) {
+    throw new CliError('contract.paint-session', `refinement-best 快照路径不合法：${JSON.stringify(rel)}`, { hint: '快照内只允许 session.dir 内的相对路径' });
+  }
+  const seen = [];
+  for (const part of rel.split('/')) {
+    seen.push(part);
+    let stat;
+    try { stat = fs.lstatSync(path.join(root, ...seen)); } catch { break; }
+    if (stat.isSymbolicLink()) {
+      throw new CliError('contract.paint-session', `refinement-best 快照路径 ${seen.join('/')} 是符号链接，不能跟着它读写目录外的文件`, {
+        hint: '把它换成普通目录或文件',
+      });
+    }
+  }
+  const full = path.join(root, rel);
+  // 已存在段都不是 symlink 后再用 realpath 前缀包含兜一道：防挂载/大小写等绕前缀。
+  for (const probe of [full, path.dirname(full)]) {
+    let real;
+    try { real = fs.realpathSync(probe); } catch { continue; }
+    const relToRoot = path.relative(fs.realpathSync(root), real);
+    if (relToRoot !== '' && (relToRoot.startsWith('..') || path.isAbsolute(relToRoot))) {
+      throw new CliError('contract.paint-session', `refinement-best 快照路径 ${rel} 解析到 session.dir 之外`, { hint: '把它换成 session.dir 内的普通路径' });
+    }
+    break;
+  }
+  return full;
+}
+
+// 读侧 fail-closed：任何 symlink/越界/读取失败一律返回 null（绝不读写外部路径）。
+function readConfinedBest(root, rel) {
+  let full;
+  try { full = bestInside(root, rel); } catch { return null; }
+  try {
+    if (fs.lstatSync(full).isSymbolicLink()) return null;
+    return fs.readFileSync(full);
+  } catch { return null; }
+}
+
+// 旧快照显式失效清理：只动 session.dir 内的真实文件/目录，symlink 一律跳过（绝不穿透删除外部目标）。
+function clearBestSnapshot(root, bestDir) {
+  for (const rel of [bestDir + '.json', bestDir]) {
+    let full;
+    try { full = bestInside(root, rel); } catch { continue; }
+    let stat;
+    try { stat = fs.lstatSync(full); } catch { continue; }
+    if (stat.isSymbolicLink()) continue;
+    try { fsRetryRmSync(full, { recursive: true, force: true, maxRetries: 5, baseDelayMs: 50, maxDelayMs: 200, sleepSync: () => {} }); } catch { /* 清理失败不阻断绘制，读侧仍 fail-closed */ }
+  }
+}
+
 export async function runPaint({
   mesh, renderScreen, provider, session, workflow = null, produceId, signal, onEvent = () => {}, memoryLimit = Infinity, maxCalls = Infinity,
   maxRetries = 0, maxRounds = undefined, advisory = null,
@@ -65,6 +122,12 @@ export async function runPaint({
   }
   const rounds = validateMaxRounds(maxRounds ?? maxRetries);
   const inp = session.data.inputs, id = session.data.id;
+  // 旧快照显式失效（stale snapshot invalidation）：view-drop 续跑、--max-rounds 0 续跑都不再信任盘上旧水位线，
+  // 防残留旧快照把本轮交付状态污染成假 regression_rolled_back 或撕裂产物；输入指纹不匹配的快照在读取侧按 id 丢弃。
+  const BEST_DIR = 'refinement-best';
+  if (rounds === 0 || (session.warnings ?? []).some(w => w.code === 'paint.view-dropped')) {
+    clearBestSnapshot(session.dir, BEST_DIR);
+  }
   // 贴图坐标先查：缺了或不能用时不必花时间规划视角。
   if (!mesh.uvs) throw new CliError('contract.paint-uv', '模型没有贴图坐标', { hint: '先给模型展好一套落在单位方格里、互不重叠的贴图坐标' });
   let guide;
@@ -232,45 +295,62 @@ export async function runPaint({
 
   // 最佳快照持久化（带外于视角 PNG 与产物）：重试写盘覆盖视角 PNG 之前就落盘，
   // 中途被 maxCalls/取消打断、续跑时才能把退化轮和持久化的历史最佳区分开。
-  const BEST_DIR = 'refinement-best';
+  // 写入 fail-closed：refinement-best 目录/json/任一快照文件是 symlink 或越界路径时拒绝落盘（不写到外部目标）。
   function persistBestSnapshot(best) {
-    const dir = path.join(session.dir, BEST_DIR);
+    const dir = bestInside(session.dir, BEST_DIR);
     fs.mkdirSync(path.join(dir, 'views'), { recursive: true });
+    bestInside(session.dir, BEST_DIR + '.json');
     atomicWrite(path.join(dir, 'atlas.png'), best.atlasPng);
     atomicWrite(path.join(dir, 'projection.json'), best.quality);
     const views = {};
     for (const [vid, snap] of Object.entries(best.views)) {
       if (!snap.png) continue;
       const rel = `${BEST_DIR}/views/${vid}.png`;
-      atomicWrite(path.join(session.dir, rel), snap.png);
+      atomicWrite(bestInside(session.dir, rel), snap.png);
       views[vid] = { meta: snap.meta, file: rel };
     }
-    atomicWrite(path.join(session.dir, BEST_DIR + '.json'), Buffer.from(JSON.stringify({
-      round: best.round, score: best.score, verdict: best.verdict, decision: best.decision,
-      pass: best.pass, coverage: best.coverage, views,
+    // 同步持久化 atlas.png / projection.json 的 sha256：读侧强校验，哈希失配/篡改一律 fail-closed 丢弃。
+    atomicWrite(bestInside(session.dir, BEST_DIR + '.json'), Buffer.from(JSON.stringify({
+      id, round: best.round, score: best.score, verdict: best.verdict, decision: best.decision,
+      pass: best.pass, coverage: best.coverage,
+      integrity: { atlas: sha256(best.atlasPng), projection: sha256(best.quality) },
+      views,
     }, null, 1) + '\n'));
   }
 
-  // 续跑恢复：读回持久化的最佳快照；记录或快照文件损坏/摘要不符时 fail-closed 丢弃（不拿退化轮当最佳）。
+  // 续跑恢复：读回持久化的最佳快照；记录或快照文件损坏/摘要不符/symlink/越界/哈希失配/非法 JSON/元数据失配时
+  // 一律 fail-closed 丢弃（不拿退化轮或篡改产物当最佳，绝不读写 session.dir 外的路径）。
   function loadBestSnapshot() {
+    const raw = readConfinedBest(session.dir, BEST_DIR + '.json');
+    if (!raw) return null;
     let doc;
-    try { doc = JSON.parse(fs.readFileSync(path.join(session.dir, BEST_DIR + '.json'), 'utf8')); } catch { return null; }
-    if (!doc || typeof doc !== 'object' || !Number.isFinite(doc.score) || !Number.isInteger(doc.round) || doc.round < 0) return null;
-    try {
-      const views = {};
-      for (const [vid, entry] of Object.entries(doc.views ?? {})) {
-        const png = fs.readFileSync(path.join(session.dir, entry.file));
-        if (sha256(png) !== entry.meta?.sha256) return null;
-        views[vid] = { meta: entry.meta, png };
-      }
-      return {
-        round: doc.round, score: doc.score, verdict: doc.verdict, decision: doc.decision,
-        pass: doc.pass === true, coverage: Number.isFinite(doc.coverage) ? doc.coverage : 0,
-        atlasPng: fs.readFileSync(path.join(session.dir, BEST_DIR, 'atlas.png')),
-        quality: fs.readFileSync(path.join(session.dir, BEST_DIR, 'projection.json')),
-        views,
-      };
-    } catch { return null; }
+    try { doc = JSON.parse(raw.toString('utf8')); } catch { return null; }
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return null;
+    // 输入指纹不一致（session reset / 新输入）：旧快照失效。
+    if (doc.id !== id || !Number.isFinite(doc.score) || !Number.isInteger(doc.round) || doc.round < 0) return null;
+    const integrity = doc.integrity;
+    if (!integrity || !/^[0-9a-f]{64}$/.test(integrity.atlas ?? '') || !/^[0-9a-f]{64}$/.test(integrity.projection ?? '')) return null;
+    // atlas.png：存在、非 symlink、confinement 内、sha256 严格匹配、PNG 魔数合法。
+    const atlasPng = readConfinedBest(session.dir, `${BEST_DIR}/atlas.png`);
+    if (!atlasPng || sha256(atlasPng) !== integrity.atlas || atlasPng.length < 8 || atlasPng.readUInt32BE(0) !== 0x89504e47) return null;
+    // projection.json：存在、非 symlink、confinement 内、sha256 严格匹配，且预解析校验结构合法、核心指标与元数据一致。
+    const quality = readConfinedBest(session.dir, `${BEST_DIR}/projection.json`);
+    if (!quality || sha256(quality) !== integrity.projection) return null;
+    let record;
+    try { record = JSON.parse(quality.toString('utf8')); } catch { return null; }
+    if (!record || typeof record !== 'object' || Array.isArray(record) || Object.keys(record).length === 0) return null;
+    if (record.critic?.score !== doc.score || record.critic?.verdict !== doc.verdict || record.gate?.decision !== doc.decision) return null;
+    const views = {};
+    for (const [vid, entry] of Object.entries(doc.views ?? {})) {
+      const png = readConfinedBest(session.dir, entry?.file);
+      if (!png || sha256(png) !== entry.meta?.sha256) return null;
+      views[vid] = { meta: entry.meta, png };
+    }
+    return {
+      round: doc.round, score: doc.score, verdict: doc.verdict, decision: doc.decision,
+      pass: doc.pass === true, coverage: Number.isFinite(doc.coverage) ? doc.coverage : 0,
+      atlasPng, quality, views,
+    };
   }
 
   // 评一轮并封快照：确定性硬门禁指标 + 候选产物字节（atlas 直接封 PNG，落盘/恢复都用它）。
@@ -369,8 +449,13 @@ export async function runPaint({
     rounds: trajectory.length, bestRound: best.round, stopReason, rolledBack,
     advisoryRejected: rejected, hardPass, trajectory,
   };
+  // loadBestSnapshot 已预解析并校验 quality；这里再解析一次也必须 fail-closed——绝不抛未捕获 SyntaxError。
+  let bestRecord;
+  try { bestRecord = JSON.parse(best.quality.toString('utf8')); } catch {
+    throw new CliError('contract.paint-snapshot', '最佳快照的 projection.json 不是合法 JSON，拒绝交付', { hint: '删掉 refinement-best 后重跑' });
+  }
   const quality = writeOutput(session, 'projection.json',
-    Buffer.from(JSON.stringify({ ...JSON.parse(best.quality.toString('utf8')), refinement }, null, 1) + '\n'));
+    Buffer.from(JSON.stringify({ ...bestRecord, refinement }, null, 1) + '\n'));
   const outputs = [atlas, record, quality];
   finishSession(session, outputs);
   return {

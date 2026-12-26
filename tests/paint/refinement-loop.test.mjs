@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CliError, sha256 } from '../../core/foundation/cli.mjs';
-import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
+import { fsRetryRm, fsRetryRmSync } from '../../core/foundation/atomic-fs.mjs';
 import { runPaint } from '../../tools/paint/cli.mjs';
 import { FAULT, REPAIR_ROUTE, routeFault, Waterline } from '../../tools/paint/lib/refinement.mjs';
 import { createProvider } from '../../tools/paint/lib/provider.mjs';
@@ -340,4 +340,142 @@ test('回归P2：hardPass 严格优先于高分未通过轮，converged 与 hard
   w2.update(mk(96, false));
   assert.equal(w2.best.pass, false);
   t.diagnostic('P2 hardPass 优先级 5 断言全过');
+});
+
+// —— PR #375 R2-INC P1-1：refinement-best 快照 path confinement（symlink/路径穿越 fail-closed）——
+
+// 先跑一轮留下持久化快照，返回会话目录（手动释放锁，供续跑用）。
+async function seedBestSnapshot(dir, t, { maxRounds = 0, provider } = {}) {
+  const session = openSession(dir, { inputs, mesh: { file: 'cube.glb', bytes: 0 }, createdAt });
+  await runPaint({ mesh, renderScreen: cpuScreens(mesh), session, provider: provider ?? createProvider({ backend: 'procedural' }), maxRounds });
+  session.release();
+  if (t) t.after(() => {}); // 占位无操作，锁已在上面释放
+}
+
+test('P1-1a：refinement-best 预置为外部 symlink 时写入被拦截（外部目录零写入）', async t => {
+  const dir = await makeTempDir(t);
+  await seedBestSnapshot(dir);
+  const external = await makeTempDir(t);
+  fsRetryRmSync(path.join(dir, 'refinement-best'), { recursive: true, force: true, maxRetries: 5, baseDelayMs: 50, maxDelayMs: 200, sleepSync: () => {} });
+  fs.symlinkSync(external, path.join(dir, 'refinement-best'), 'dir');
+  const session = openSession(dir, { inputs, mesh: { file: 'cube.glb', bytes: 0 }, createdAt });
+  t.after(() => session.release());
+  await assert.rejects(
+    () => runPaint({ mesh, renderScreen: cpuScreens(mesh), session, provider: createProvider({ backend: 'procedural' }), maxRounds: 1 }),
+    err => err instanceof CliError && err.code === 'contract.paint-session',
+    '快照写入必须 fail-closed 拒绝，绝不跟着 symlink 落盘',
+  );
+  assert.deepEqual(fs.readdirSync(external), [], '外部 symlink 目标必须零写入');
+});
+
+test('P1-1b：refinement-best.json 为外部 symlink 时读取 fail-closed（不消费外部内容、外部文件原样）', async t => {
+  const dir = await makeTempDir(t);
+  await seedBestSnapshot(dir);
+  const external = await makeTempDir(t);
+  const crafted = path.join(external, 'refinement-best.json');
+  fs.copyFileSync(path.join(dir, 'refinement-best.json'), crafted);
+  const before = sha256(fs.readFileSync(crafted));
+  fsRetryRmSync(path.join(dir, 'refinement-best.json'), { recursive: true, force: true, maxRetries: 5, baseDelayMs: 50, maxDelayMs: 200, sleepSync: () => {} });
+  fs.symlinkSync(crafted, path.join(dir, 'refinement-best.json'), 'file');
+  const session = openSession(dir, { inputs, mesh: { file: 'cube.glb', bytes: 0 }, createdAt });
+  t.after(() => session.release());
+  await assert.rejects(
+    () => runPaint({ mesh, renderScreen: cpuScreens(mesh), session, provider: createProvider({ backend: 'procedural' }), maxRounds: 1 }),
+    err => err instanceof CliError && err.code === 'contract.paint-session',
+  );
+  assert.equal(sha256(fs.readFileSync(crafted)), before, '外部文件绝不允许被读写改动');
+});
+
+test('P1-1c：entry.file 路径穿越/绝对路径时读取 fail-closed（退化轮不得借穿越文件假回滚）', async t => {
+  const dir = await makeTempDir(t);
+  await seedBestSnapshot(dir);
+  const goodView3 = fs.readFileSync(path.join(dir, 'views', '3.png'));
+  // 外部放一个「品红 evil PNG」，把它的 sha 登记进快照元数据：旧实现会把它当最佳视角图接受。
+  const evil = path.join(os.tmpdir(), 'paint-refine-evil.png');
+  const { decodePng, encodePng } = await import('../../core/foundation/png.mjs');
+  const decoded = decodePng(goodView3);
+  const evilPng = encodePng({ ...decoded, data: mixMagenta(Uint8Array.from(decoded.data), 1) });
+  fs.writeFileSync(evil, evilPng);
+  t.after(() => fsRetryRm(evil, { recursive: true, force: true, maxRetries: 5, baseDelayMs: 50, maxDelayMs: 200 }));
+  const doc = JSON.parse(fs.readFileSync(path.join(dir, 'refinement-best.json'), 'utf8'));
+  doc.views['3'] = { meta: { ...doc.views['3'].meta, sha256: sha256(evilPng) }, file: '../' + path.basename(evil) };
+  fs.writeFileSync(path.join(dir, 'refinement-best.json'), JSON.stringify(doc, null, 1) + '\n');
+  // 视角 3 损坏触发 view-drop：新实现必须显式失效旧快照，重画后收敛，绝不把 evil PNG 当历史最佳回滚交付。
+  fs.writeFileSync(path.join(dir, 'views', '3.png'), Buffer.from('not a png'));
+  const session = openSession(dir, { inputs, mesh: { file: 'cube.glb', bytes: 0 }, createdAt });
+  t.after(() => session.release());
+  const r = await runPaint({
+    mesh, renderScreen: cpuScreens(mesh), session,
+    provider: stagedProvider(seed => (seed === inputs.seed ? 1 : 0)), maxRounds: 1,
+  });
+  assert.equal(r.refinement.stopReason, 'converged');
+  assert.equal(r.refinement.rolledBack, false, '旧快照已失效，绝不假 regression_rolled_back');
+  assert.equal(sha256(fs.readFileSync(path.join(dir, 'views', '3.png'))), sha256(goodView3), '视角 3 必须恢复为本轮重画的好图，绝不是穿越文件');
+  session.release();
+  // 绝对路径同样拒收：换 absolute entry 再跑（视图完好、无 drop），快照整体丢弃 → 水位线从头起。
+  const doc2 = JSON.parse(fs.readFileSync(path.join(dir, 'refinement-best.json'), 'utf8'));
+  doc2.views['3'] = { meta: doc2.views['3'].meta, file: evil };
+  fs.writeFileSync(path.join(dir, 'refinement-best.json'), JSON.stringify(doc2, null, 1) + '\n');
+  const session2 = openSession(dir, { inputs, mesh: { file: 'cube.glb', bytes: 0 }, createdAt });
+  t.after(() => session2.release());
+  const r2 = await runPaint({ mesh, renderScreen: cpuScreens(mesh), session: session2, provider: createProvider({ backend: 'procedural' }), maxRounds: 1 });
+  assert.equal(r2.refinement.trajectory[0].delta, null, '绝对路径 entry 必须 fail-closed 丢弃整个快照（水位线从零起）');
+});
+
+// —— PR #375 R2-INC P1-2：atlas/projection 完整性校验 + 旧快照显式失效 ——
+
+test('P1-2a：projection.json 被篡改为非法 JSON 时 fail-closed 丢弃、不抛未捕获 SyntaxError', async t => {
+  const dir = await makeTempDir(t);
+  await seedBestSnapshot(dir);
+  fs.writeFileSync(path.join(dir, 'refinement-best', 'projection.json'), '{corrupt');
+  const session = openSession(dir, { inputs, mesh: { file: 'cube.glb', bytes: 0 }, createdAt });
+  t.after(() => session.release());
+  const r = await runPaint({ mesh, renderScreen: cpuScreens(mesh), session, provider: createProvider({ backend: 'procedural' }), maxRounds: 1 });
+  assert.equal(r.refinement.trajectory[0].delta, null, '哈希失配+非法 JSON 的快照必须丢弃，水位线从零起');
+});
+
+test('P1-2b：atlas.png 被截断/篡改时 fail-closed 拒绝交付损坏字节', async t => {
+  const dir = await makeTempDir(t);
+  await seedBestSnapshot(dir);
+  fs.writeFileSync(path.join(dir, 'refinement-best', 'atlas.png'), Buffer.from([0x00, 0x01, 0x02]));
+  fsRetryRmSync(path.join(dir, 'atlas.png'), { recursive: true, force: true, maxRetries: 5, baseDelayMs: 50, maxDelayMs: 200, sleepSync: () => {} }); // 删掉交付物，强制走快照恢复路径
+  const session = openSession(dir, { inputs, mesh: { file: 'cube.glb', bytes: 0 }, createdAt });
+  t.after(() => session.release());
+  const r = await runPaint({ mesh, renderScreen: cpuScreens(mesh), session, provider: createProvider({ backend: 'procedural' }), maxRounds: 1 });
+  assert.equal(r.refinement.trajectory[0].delta, null, '篡改 atlas 的快照必须丢弃');
+  const delivered = fs.readFileSync(path.join(dir, 'atlas.png'));
+  assert.equal(delivered.readUInt32BE(0), 0x89504e47, '交付的 atlas.png 必须是合法 PNG，绝不交付损坏字节');
+});
+
+test('P1-2c：openSession view-drop 续跑时旧 refinement-best 快照被显式失效', async t => {
+  const dir = await makeTempDir(t);
+  // 首轮坏（seed=1 品红）、换种子修好 → 收敛于第 1 轮，持久化 best=round1(pass)。
+  await seedBestSnapshot(dir, null, { maxRounds: 1, provider: stagedProvider(seed => (seed === inputs.seed ? 1 : 0)) });
+  const persisted = JSON.parse(fs.readFileSync(path.join(dir, 'refinement-best.json'), 'utf8'));
+  assert.equal(persisted.round, 1, '前置：持久化最佳必须是第 1 轮 hardPass 快照');
+  // 视角 3 损坏 → openSession view-drop；若旧快照不被清理，续跑首评会假 rollback。
+  fs.writeFileSync(path.join(dir, 'views', '3.png'), Buffer.from('garbage'));
+  const session = openSession(dir, { inputs, mesh: { file: 'cube.glb', bytes: 0 }, createdAt });
+  t.after(() => session.release());
+  const r = await runPaint({
+    mesh, renderScreen: cpuScreens(mesh), session,
+    provider: stagedProvider(seed => (seed === inputs.seed ? 1 : 0)), maxRounds: 1,
+  });
+  assert.equal(r.refinement.trajectory[0].delta, null, '旧快照必须被清理，水位线从零起');
+  assert.equal(r.refinement.stopReason, 'converged');
+  assert.equal(r.refinement.rolledBack, false, '绝不出现残留旧快照导致的假 regression_rolled_back');
+});
+
+test('P1-2d：--max-rounds 0 续跑时旧快照被清理，不跨精化轮次污染交付状态', async t => {
+  const dir = await makeTempDir(t);
+  await seedBestSnapshot(dir, null, { maxRounds: 1, provider: stagedProvider(seed => (seed === inputs.seed ? 1 : 0)) });
+  const session = openSession(dir, { inputs, mesh: { file: 'cube.glb', bytes: 0 }, createdAt });
+  t.after(() => session.release());
+  const r = await runPaint({
+    mesh, renderScreen: cpuScreens(mesh), session,
+    provider: createProvider({ backend: 'procedural' }), maxRounds: 0,
+  });
+  assert.equal(r.refinement.trajectory[0].delta, null, 'max-rounds 0 续跑必须清掉旧精化水位线');
+  assert.equal(r.refinement.rolledBack, false, '单趟续跑绝不回滚到旧精化轮次');
+  assert.equal(r.refinement.stopReason, 'converged');
 });
