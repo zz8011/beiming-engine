@@ -2,6 +2,7 @@
 // L2 硬验收测试（v2.3.0）：shot_id 契约、OTIO Clip.2 + org.wonderx.beiming、--audio-first Fail-Closed 与真实 WAV 自动帧长回填。
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,6 +23,8 @@ import { effectiveFilm, writeEffectiveFilm } from '../../tools/film/lib/effectiv
 import { closeSession, openSession, planSession } from '../../tools/film/lib/session.mjs';
 import { findPython } from '../../tools/film/lib/repo.mjs';
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
+import { createServer } from '../../engine/render/lib/server.mjs';
+import { validateFilm } from '../../engine/production/film-core.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '../..');
@@ -57,7 +60,7 @@ function makePcmWav(durationMs, { sampleRate = 48000, channels = 1 } = {}) {
 }
 
 function makeTempFilmDir(prefix = 'beiming-af-') {
-  const base = path.join(ROOT, 'out', '.test-tmp');
+  const base = path.join(ROOT, 'out', 'test-tmp');
   fs.mkdirSync(base, { recursive: true });
   return fs.mkdtempSync(path.join(base, prefix));
 }
@@ -376,7 +379,7 @@ test('Codex-R1 回归 [P1/P2×4]：有效时间线透传渲染与还原、FPS+Au
       err => err instanceof FilmError && err.exitCode === EXIT.CONTRACT && err.short === 'audio-first-invalid-wav');
     totalSamplesChecked += 2;
 
-    // [P1] openSession --audio-first 将回填后 36 帧写入作品 film.json（供 probe/video 读取）并在 closeSession 完整还原
+    // [P1-1] openSession --audio-first 零写源 film.json（含模拟 SIGKILL 未 closeSession 与并发双 --out-root），HTTP 带外只读覆盖返回 36 帧
     const wav1500 = path.join(dir, 'audio', 'S001.wav');
     fs.writeFileSync(wav1500, makePcmWav(1500)); // 36 帧 @ 24fps，静态 film.json 为 24 帧
     writeMinimalFilm(dir, {
@@ -385,26 +388,62 @@ test('Codex-R1 回归 [P1/P2×4]：有效时间线透传渲染与还原、FPS+Au
       audio: { mode: 'none' },
     });
     const filmJsonPath = path.join(dir, 'film.json');
-    const origFilmText = fs.readFileSync(filmJsonPath, 'utf8');
-    const ctx = await openSession({
+    const origFilmBytes = fs.readFileSync(filmJsonPath);
+    const origFilmSha = createHash('sha256').update(origFilmBytes).digest('hex');
+    const origMtimeMs = fs.statSync(filmJsonPath).mtimeMs;
+    const outA = path.join(dir, 'out-a');
+    const outB = path.join(dir, 'out-b');
+
+    // ① 模拟 SIGKILL（openSession 期间未调用 closeSession）：源 film.json 字节/sha256/mtime 100% 未变，HTTP setFileOverride 读到 36 帧
+    const ctxA = await openSession({
       command: 'build',
       kind: 'build',
       filmArg: dir,
-      opts: { audioFirst: true, noQa: true },
+      opts: { audioFirst: true, noQa: true, outRoot: outA },
       preflightFn: async () => {},
     });
     try {
-      const liveFilm = JSON.parse(fs.readFileSync(filmJsonPath, 'utf8'));
-      assert.equal(ctx.frames, 36);
-      assert.equal(liveFilm.output.frameCount, 36, '渲染/probe 期间作品目录 film.json 必须反映回填后 36 帧');
-      assert.equal(liveFilm.shots[0].out, 36, '渲染/probe 期间作品目录 film.json 必须反映回填后镜头边界');
-      assert.ok(fs.existsSync(ctx.art.otio));
-      assert.ok(fs.existsSync(ctx.filmEffective.path));
+      assert.equal(ctxA.frames, 36);
+      assert.equal(createHash('sha256').update(fs.readFileSync(filmJsonPath)).digest('hex'), origFilmSha, 'openSession 期间严禁写入源 film.json');
+      assert.equal(fs.statSync(filmJsonPath).mtimeMs, origMtimeMs, 'openSession 期间源 film.json mtime 严禁变化');
+      assert.ok(fs.existsSync(ctxA.art.otio));
+      assert.ok(fs.existsSync(ctxA.filmEffective.path));
+
+      // 验证本地 HTTP 服务带外拦截 /film.json 响应直接返回 36 帧 film.effective.json（含 pageDir !== filmDir 镜像覆盖）
+      const srv = createServer({ root: ROOT });
+      await srv.listen(0);
+      try {
+        srv.allowRoot(dir);
+        const clearOverride = srv.setFileOverride(filmJsonPath, ctxA.filmEffective.path);
+        const relUrl = `/${path.relative(ROOT, filmJsonPath).split(path.sep).join('/')}`;
+        const resp = await fetch(`http://127.0.0.1:${srv.port}${relUrl}`);
+        assert.equal(resp.status, 200);
+        const served = await resp.json();
+        assert.equal(served.output.frameCount, 36, 'HTTP 注入路径必须真实返回回填后的 36 帧');
+        assert.equal(served.shots[0].out, 36);
+        clearOverride();
+        const respOrig = await fetch(`http://127.0.0.1:${srv.port}${relUrl}`);
+        const servedOrig = await respOrig.json();
+        assert.equal(servedOrig.output.frameCount, 24, '清除覆盖后立即恢复读取未改动的 24 帧源 film.json');
+      } finally {
+        await srv.close();
+      }
+
+      // ② 双并发 --out-root（outA + outB）交叉执行，源 film.json 100% 零篡改
+      const ctxB = await openSession({
+        command: 'build',
+        kind: 'build',
+        filmArg: dir,
+        opts: { audioFirst: true, noQa: true, outRoot: outB },
+        preflightFn: async () => {},
+      });
+      await closeSession(ctxB, { complete: false });
     } finally {
-      await closeSession(ctx, { complete: false });
+      await closeSession(ctxA, { complete: false });
     }
-    assert.equal(fs.readFileSync(filmJsonPath, 'utf8'), origFilmText, 'closeSession 必须原样还原作品目录 film.json');
-    totalSamplesChecked += 2;
+    assert.equal(createHash('sha256').update(fs.readFileSync(filmJsonPath)).digest('hex'), origFilmSha, '并发双 --out-root 结束后源 film.json sha256 必须 100% 未变');
+    assert.equal(fs.statSync(filmJsonPath).mtimeMs, origMtimeMs, '并发双 --out-root 结束后源 film.json mtime 必须 100% 未变');
+    totalSamplesChecked += 4;
 
     // [P2 #5] 公仓 Node CLI (tools/audio/voice.mjs) 接受 --audio-first 并正确透传给 Python 入口
     const py = await findPython(process.env);
@@ -486,6 +525,90 @@ test('Codex-R2 回归 [P2×2]：k===1 扩镜后事件偏移重算、B 路线 --a
   } finally {
     await fsRetryRm(dirB, { recursive: true, force: true });
   }
+});
+
+test('P1-2 回归（真实 validateFilm 断言）：Case 1A 缩帧 96->48、Case 1B 扩镜 96->120、Case 1C 跨镜 24->30fps、M3b actorClockOrigin 与 markFrames', () => {
+  const makeBaseFilm = (overrides = {}) => ({
+    id: 'p12-valid',
+    file: path.join(ROOT, 'films/p12-valid/film.json'),
+    width: 1920,
+    height: 1080,
+    fps: 24,
+    frameCount: 96,
+    raw: {
+      schemaVersion: 2,
+      id: 'p12-valid',
+      title: 'P1-2 Validation Film',
+      route: 'c',
+      backend: 'canvas',
+      output: { profile: 'web-1080p24', width: 1920, height: 1080, fps: 24, frameCount: 96 },
+      shots: [
+        { id: 'S001', in: 0, out: 48, transition: 'cut', tracks: [{ id: 'hero', step: 2 }], actorClockOrigin: { hero: 0 } },
+        { id: 'S002', in: 48, out: 96, transition: 'cut', tracks: [{ id: 'hero', step: 2 }], actorClockOrigin: { hero: 40 } },
+      ],
+      events: [
+        { id: 'ev1', frame: 12, shot: 'S001' },
+        { id: 'ev2', frame: 60, end: 72, shot: 'S002' },
+      ],
+      posterFrame: 80,
+      qa: {
+        intentional: [{ kind: 'black', in: 50, out: 70, reason: 'dark beat' }],
+        waivers: [{ check: 'visual.flash', frames: [52, 84], reason: 'stylized flash', approvedBy: '用户', quote: '保留这一段闪烁效果', source: 'review' }],
+      },
+      credits: [],
+      aigc: { contains: false },
+      ...overrides,
+    },
+  });
+
+  // Case 1A：96->48 (k=1) 缩帧后 actorClockOrigin / posterFrame / qa.intentional / qa.waivers 全过 validateFilm 0 错
+  const filmA = makeBaseFilm();
+  const resA = effectiveFilm(filmA, {
+    profileId: 'web-1080p24', width: 1920, height: 1080, fps: 24, frames: 48,
+    shots: [{ id: 'S001', in: 0, out: 24 }, { id: 'S002', in: 24, out: 48 }],
+    extraChanges: ['Audio-First 缩帧 96 -> 48'],
+  });
+  assert.equal(resA.raw.shots[1].actorClockOrigin.hero, 23, 'M3b: actorClockOrigin 必须保留并按时间线映射且钳位到 <= shot.in (24)');
+  assert.ok(resA.raw.shots[1].actorClockOrigin.hero <= resA.raw.shots[1].in);
+  assert.ok(resA.raw.posterFrame >= 0 && resA.raw.posterFrame < 48);
+  const valA = validateFilm(resA.raw, { checkFiles: false });
+  const errsA = valA.diagnostics.filter(d => d.level === 'error');
+  assert.equal(errsA.length, 0, `Case 1A validateFilm 应 0 错，实际：${JSON.stringify(errsA)}`);
+  assert.equal(valA.ok, true);
+
+  // Case 1B：96->120 (k=1) 扩镜（S001: 0..72, S002: 72..120），S002 绑定的 qa.intentional 正确随 S002 移至 [72, 120) 内且过 validateFilm
+  const filmB = makeBaseFilm();
+  const resB = effectiveFilm(filmB, {
+    profileId: 'web-1080p24', width: 1920, height: 1080, fps: 24, frames: 120,
+    shots: [{ id: 'S001', in: 0, out: 72 }, { id: 'S002', in: 72, out: 120 }],
+    extraChanges: ['Audio-First 扩镜 96 -> 120'],
+  });
+  assert.deepEqual(resB.raw.qa.intentional[0], { kind: 'black', in: 74, out: 94, reason: 'dark beat' }, 'Case 1B: S002 qa.intentional 应随 S002 移至 [72, 120)');
+  assert.equal(resB.raw.events[1].frame, 84);
+  assert.equal(resB.raw.events[1].end, 96);
+  const valB = validateFilm(resB.raw, { checkFiles: false });
+  const errsB = valB.diagnostics.filter(d => d.level === 'error');
+  assert.equal(errsB.length, 0, `Case 1B validateFilm 应 0 错，实际：${JSON.stringify(errsB)}`);
+  assert.equal(valB.ok, true);
+
+  // Case 1C：普通 24->30fps（未开 --audio-first）跨镜事件 {frame:40, end:60, shot:"S001"} 重算为 end=75 不截断
+  const filmC = makeBaseFilm({
+    events: [{ id: 'cross', frame: 40, end: 60, shot: 'S001' }],
+  });
+  const resC = effectiveFilm(filmC, {
+    profileId: 'vertical-1080x1920-30', width: 1080, height: 1920, fps: 30, frames: 120,
+  });
+  assert.equal(resC.raw.events[0].frame, 50, 'Case 1C: 40 * 1.25 = 50');
+  assert.equal(resC.raw.events[0].end, 75, 'Case 1C: 跨镜终点 60 * 1.25 = 75，严禁截断到 S001.out=60');
+  const valC = validateFilm(resC.raw, { checkFiles: false });
+  const errsC = valC.diagnostics.filter(d => d.level === 'error');
+  assert.equal(errsC.length, 0, `Case 1C validateFilm 应 0 错，实际：${JSON.stringify(errsC)}`);
+  assert.equal(valC.ok, true);
+
+  // M3b 变异击杀断言：确认 actorClockOrigin 未被丢失且合法
+  assert.ok(resA.raw.shots[1].actorClockOrigin && typeof resA.raw.shots[1].actorClockOrigin.hero === 'number');
+  assert.ok(resB.raw.shots[1].actorClockOrigin && resB.raw.shots[1].actorClockOrigin.hero <= resB.raw.shots[1].in);
+  totalSamplesChecked += 5;
 });
 
 test('样本分母守卫：audio_first_samples_checked > 0（0 样本判 FAIL）', () => {

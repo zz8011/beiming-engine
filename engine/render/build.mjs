@@ -64,7 +64,7 @@ export const probe = {
       try { p = JSON.parse(String(r.stdout || '').trim())?.data ?? null; } catch { p = null; }
       if (!p) ctx.fail(1, 'probe-missing', '离屏契约探测没有输出有效 JSON', `看 ${ctx.relLog('probe')}`);
       fs.writeFileSync(pf, JSON.stringify(p, null, 2) + '\n');
-      if (typeof p.dur === 'number' && Number.isFinite(p.dur)) {
+      if (!ctx.audioFirst && typeof p.dur === 'number' && Number.isFinite(p.dur)) {
         const got = Math.round(p.dur * ctx.fps);
         if (got !== ctx.frames) ctx.fail(4, 'offscreen-frames', `offscreen.mjs 的 dur = ${p.dur} 秒（${got} 帧），作品描述要求 ${ctx.frames} 帧`, '让 offscreen.mjs 的 dur 与 film.json 一致');
       }
@@ -82,8 +82,11 @@ export const probe = {
       : [];
     const gpuArgs = ctx.opts?.gpu ? ['--gpu', ctx.opts.gpu] : [];
     const fpsArgs = Number.isFinite(ctx.fps) && ctx.fps > 0 ? ['--fps', String(ctx.fps)] : [];
+    const effectiveFilmArgs = ctx.filmEffective?.path
+      ? ['--effective-film', ctx.filmEffective.path, ...(path.resolve(ctx.film.dir) !== path.resolve(ctx.film.pageDir) ? ['--film-dir', ctx.film.dir] : [])]
+      : [];
     const probeTimeout = wantTelemetry ? Math.max(300, ctx.opts.timeout || Math.round(180 + ctx.frames * 2)) : 300;
-    const r = await ctx.exec(process.execPath, [R('events.mjs'), ctx.film.pageDir, '--size', sizeArg(ctx), ...fpsArgs, ...gpuArgs, ...queryArgs(ctx), ...telemetryArgs, '--out', ctx.run.dir, '--probe', pf],
+    const r = await ctx.exec(process.execPath, [R('events.mjs'), ctx.film.pageDir, '--size', sizeArg(ctx), ...fpsArgs, ...gpuArgs, ...queryArgs(ctx), ...telemetryArgs, ...effectiveFilmArgs, '--out', ctx.run.dir, '--probe', pf],
       { label: wantTelemetry ? '页面探测与画面遥测（events.mjs --telemetry）' : '页面探测（events.mjs）', timeoutSec: probeTimeout, stallSec: 240, okCodes: [0, 3, 4] });
     if (r?.code === 3) {
       const text = `${r.stderr || ''}\n${r.stdout || ''}`;
@@ -707,6 +710,7 @@ const video = {
     if (ctx.opts.renderer !== 'offscreen') {
       return ctx.hashJson({
         step: 'video@4', trees: pageTrees(ctx), args: videoArgs(ctx), qaProfile: ctx.profile.id,
+        effectiveFilm: ctx.filmEffective?.sha256 ?? null,
         renderer: PAGE_VIDEO_FILES.map(f => (fs.existsSync(R(f)) ? ctx.fileHash(R(f)) : null)),
         playwright: ctx.tools.playwright, browser: ctx.tools.browser, ffmpeg: ctx.tools.ffmpeg,
         angle: process.env.BEIMING_ANGLE || null, chrome: process.env.BEIMING_CHROME || null, platform: `${process.platform}-${process.arch}`,
@@ -771,6 +775,12 @@ export function videoArgs(ctx) {
   const a = ['--size', sizeArg(ctx), '--fps', String(ctx.fps), '--workers', String(ctx.opts.workers), ...queryArgs(ctx)];
   if (ctx.anyFps || ctx.fps !== ctx.film.fps) a.push('--any-fps');
   if (ctx.supports('video.mjs', '--gpu')) a.push('--gpu', ctx.opts.gpu);
+  if (ctx.filmEffective?.path && ctx.supports('video.mjs', '--effective-film')) {
+    a.push('--effective-film', ctx.filmEffective.path);
+    if (path.resolve(ctx.film.dir) !== path.resolve(ctx.film.pageDir) && ctx.supports('video.mjs', '--film-dir')) {
+      a.push('--film-dir', ctx.film.dir);
+    }
+  }
   // --size 的工作版：档位对象的画幅已被换成 --size（sizeOverride），不能再把档位交给 video.mjs
   const onProfile = !ctx.profile.custom && !ctx.profile.sizeOverride && ctx.width === ctx.profile.width && ctx.height === ctx.profile.height && ctx.fps === ctx.profile.fps;
   if (onProfile && ctx.supports('video.mjs', '--profile')) a.push('--profile', ctx.profile.id);

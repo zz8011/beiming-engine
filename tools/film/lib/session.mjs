@@ -36,7 +36,7 @@ import { pythonEnv } from '../../../core/foundation/python.mjs';
 import { findSh, shFix } from '../../env/lib/sh.mjs';
 import { loadFilm, cutsOf, resolveRenderer } from './spec.mjs';
 import { resolveProfile, framesAt } from './profiles.mjs';
-import { differs, retimeShots, writeEffectiveFilm } from './effective.mjs';
+import { differs, mapTimelineFrame, retimeShots, writeEffectiveFilm } from './effective.mjs';
 import { resolveAudioFirstPlan, writeAudioFirstOtio } from './audio-first.mjs';
 import { parseSize } from './args.mjs';
 import { createRunDir, acquireLock, setLatest, writeAtomic } from './rundir.mjs';
@@ -208,7 +208,14 @@ export function planSession({ kind, filmArg, opts }) {
     frames = audioFirst.frames;
   }
   const cuts = cutsOf(shots);
-  const markFrames = [...new Set(film.events.map(e => Math.round(e.frame * k)).filter(f => f >= 0 && f < frames))];
+  const newShotsById = new Map(shots.map(s => [s.id, s]));
+  const markFrames = [...new Set(film.events.map(e => mapTimelineFrame(e.frame, {
+    origShots: audioFirst ? film.shots : [],
+    newShotsById: audioFirst ? newShotsById : new Map(),
+    k,
+    frames,
+    isEnd: false,
+  })).filter(f => f >= 0 && f < frames))];
   const outRoot = opts.outRoot ? path.resolve(opts.outRoot) : film.outRoot;
   // --size 改了画幅的 build 是工作版、不是交付件：交付 QA 按档位查画幅必然不过，所以不跑，只核对规格（见 commands/build.mjs）
   const sizeWork = kind === 'build' && !!size;
@@ -282,11 +289,6 @@ export async function openSession({ command, kind, filmArg, opts, plan = null, p
       ctx.art.otio = otioOut.path;
       ctx.audioFirst = { otio: otioOut.path, measured: p.audioFirst.measured, audio_backfill_otio_patch: p.audioFirst.audio_backfill_otio_patch };
       addOutput(ctx, otioOut.path, 'otio');
-      // Audio-First 改变了总帧数/镜头边界：将 film.effective.json 经 ctx.legacy.place 临时覆盖作品目录 film.json，
-      // 确保 probe（events.mjs / offscreen probe）与渲染器（video.mjs / offscreen）读到回填后的有效时间线，closeSession 无论成败自动还原原 film.json。
-      if (ctx.filmEffective?.path && fs.existsSync(ctx.film.file)) {
-        ctx.legacy.place(ctx.film.file, ctx.filmEffective.path);
-      }
     }
     await preflightFn(ctx);
   } catch (e) { await closeSession(ctx, { error: e }); throw e; }

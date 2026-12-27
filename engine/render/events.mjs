@@ -140,6 +140,8 @@ export const command = defineCommand({
     query: { type: 'string', arg: '<k=v>', default: '', describe: '原样传给页面的查询串' },
     out: { type: 'string', arg: '<目录>', describe: 'events.json / timeline.json / kinematics.json 写到哪个目录（默认影片目录）' },
     probe: { type: 'string', arg: '<probe.json>', describe: '另写一份页面契约探测结果' },
+    'effective-film': { type: 'string', arg: '<film.effective.json>', describe: '带外只读注入生效作品描述（拦截 /film.json 响应，零写源文件）' },
+    'film-dir': { type: 'string', arg: '<作品目录>', describe: '与 --page 不同时的原作品目录（同步拦截其 film.json 响应）' },
     telemetry: { type: 'boolean', describe: '逐帧执行 render(t) 采集真实画面运动能量、运动重心声像、切点与页面 AUDIO_TELEMETRY 轨迹（写 kinematics.json）' },
     'telemetry-scale': { type: 'string', arg: '<除数>', default: '8', describe: '遥测采样缩略除数（默认 8，即 1920x1040 按 240x130 采样）' },
     'no-events': { type: 'boolean', describe: '只探测，不写事件表' },
@@ -172,6 +174,8 @@ export const command = defineCommand({
       film = await openFilm(dir, {
         w: openW, h: openH, query,
         gpu: ctx.opts.gpu ?? undefined,
+        effectiveFilm: ctx.opts['effective-film'] || null,
+        filmDir: ctx.opts['film-dir'] || null,
         render: fpsOpt != null ? { fps: fpsOpt } : null,
         contract: false,
       });

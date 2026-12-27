@@ -223,6 +223,7 @@ const stderrLog = { info: m => console.error(m), warn: m => console.error(`[æç
 export async function openFilm(dir, {
   w = 1920, h = 1040, query = '', handleSignals = true, signal, render = null,
   gpu, angle, allowNetwork = false, lenientAssets = false, allowGlErrors = false,
+  effectiveFilm = null, filmDir = null,
   contract = true, pageQa = false, readyTimeoutMs: readyMs = readyTimeoutMs(), frameTimeoutMs: defaultFrameMs = null, hintAfterMs = 15000, log = quiet, life = null,
 } = {}) {
   const { rel } = locateFilm(dir);
@@ -231,14 +232,29 @@ export async function openFilm(dir, {
   if (signal?.aborted) throw signal.reason;
   const srv = await serve();
   srv.allowRoot(path.resolve(dir));
+  const overrideDisposers = [];
+  if (effectiveFilm) {
+    const effAbs = path.resolve(effectiveFilm);
+    const targets = new Set([path.join(path.resolve(dir), 'film.json')]);
+    if (filmDir) targets.add(path.join(path.resolve(filmDir), 'film.json'));
+    for (const target of targets) overrideDisposers.push(srv.setFileOverride(target, effAbs));
+  }
+  const clearFilmOverrides = () => { while (overrideDisposers.length) overrideDisposers.pop()(); };
   const origin = `http://127.0.0.1:${srv.port}`;
-  const browser = await launchBrowser({ angle: ANGLE, handleSignals, timeoutMs: readyMs, signal });
+  let browser;
+  try {
+    browser = await launchBrowser({ angle: ANGLE, handleSignals, timeoutMs: readyMs, signal });
+  } catch (err) {
+    clearFilmOverrides();
+    throw err;
+  }
   if (signal?.aborted) {
+    clearFilmOverrides();
     await raceTimeout(browser.close(), 5000);
     throw signal.reason;
   }
   let closing = null, unregister = () => {};
-  const close = () => (closing ??= (unregister(), raceTimeout(browser.close(), 10000)));
+  const close = () => (closing ??= (unregister(), clearFilmOverrides(), raceTimeout(browser.close(), 10000)));
   if (life) unregister = life.closer(close);
   let fatal = null, rejectFailed;
   const failed = new Promise((_, reject) => { rejectFailed = reject; });

@@ -59,13 +59,45 @@ export function retimeShots(shots, k, frames, { oldFrames = null } = {}) {
   return out;
 }
 
-// qa 里按帧号写的区间：{from,to} / {in,out} / {start,end} / {inFrame,outFrame}，整数才换算；t0 / t1 是秒，不动
-const RANGE_KEYS = ['from', 'to', 'in', 'out', 'start', 'end', 'inFrame', 'outFrame'];
-function retimeRange(r, k, frames) {
-  if (!isObj(r)) return r;
-  const o = { ...r };
-  for (const key of RANGE_KEYS) if (isInt(o[key])) o[key] = clamp(Math.round(o[key] * k), 0, frames);
-  return o;
+const RANGE_PAIRS = [['from', 'to'], ['in', 'out'], ['start', 'end'], ['inFrame', 'outFrame']];
+
+/** 统一帧映射：将原时间线帧号按镜头边界偏移（有显式镜头重排/回填时）或帧率比例 k 映射到新时间线，保持跨镜终点不截断到首镜。 */
+export function mapTimelineFrame(frame, { origShots = [], newShotsById = new Map(), k = 1, frames, isEnd = false } = {}) {
+  if (!isInt(frame)) return frame;
+  if (origShots.length && newShotsById.size) {
+    const os = origShots.find(s => (isEnd ? (frame > s.in && frame <= s.out) : (frame >= s.in && frame < s.out)));
+    const ns = os ? newShotsById.get(os.id) : null;
+    if (os && ns) {
+      if (isEnd && frame === os.out) return ns.out;
+      const mapped = ns.in + Math.round((frame - os.in) * k);
+      return clamp(mapped, ns.in, isEnd ? ns.out : Math.max(ns.in, ns.out - 1));
+    }
+  }
+  return clamp(Math.round(frame * k), 0, isEnd ? frames : Math.max(0, frames - 1));
+}
+
+function retimeRangeList(list, mapCtx) {
+  const { frames } = mapCtx;
+  const out = [];
+  for (const r of list) {
+    if (!isObj(r)) { out.push(r); continue; }
+    const o = { ...r };
+    let empty = false;
+    for (const [loKey, hiKey] of RANGE_PAIRS) {
+      if (isInt(o[loKey]) && isInt(o[hiKey])) {
+        const lo = mapTimelineFrame(o[loKey], { ...mapCtx, isEnd: false });
+        const hi = mapTimelineFrame(o[hiKey], { ...mapCtx, isEnd: true });
+        if (lo >= frames || hi <= lo) { empty = true; break; }
+        o[loKey] = lo;
+        o[hiKey] = hi;
+      } else {
+        if (isInt(o[loKey])) o[loKey] = mapTimelineFrame(o[loKey], { ...mapCtx, isEnd: false });
+        if (isInt(o[hiKey])) o[hiKey] = mapTimelineFrame(o[hiKey], { ...mapCtx, isEnd: true });
+      }
+    }
+    if (!empty) out.push(o);
+  }
+  return out;
 }
 
 export function effectiveFilm(film, spec) {
@@ -87,9 +119,16 @@ export function effectiveFilm(film, spec) {
   if (raw.schemaVersion === undefined && !('dur' in raw)) raw.schemaVersion = 2;
 
   const hasExplicitShots = Array.isArray(spec.shots) && spec.shots.length > 0;
+  const origShots = [];
   const origShotsById = new Map();
   if (Array.isArray(raw.shots)) {
-    for (const s of raw.shots) if (isObj(s) && typeof s.id === 'string' && isInt(s.in) && isInt(s.out)) origShotsById.set(s.id, { in: s.in, out: s.out });
+    for (const s of raw.shots) {
+      if (isObj(s) && typeof s.id === 'string' && isInt(s.in) && isInt(s.out)) {
+        const rec = { id: s.id, in: s.in, out: s.out };
+        origShots.push(rec);
+        origShotsById.set(s.id, rec);
+      }
+    }
   }
   if (hasExplicitShots) {
     raw.shots = spec.shots.map((s, i) => {
@@ -102,39 +141,68 @@ export function effectiveFilm(film, spec) {
     raw.shots = retimeShots(raw.shots, k, frames, { oldFrames: film.frameCount });
     changes.push(`镜头表按 ×${k.toFixed(4)} 换算`);
   }
+  const newShotsById = new Map();
+  if (Array.isArray(raw.shots)) {
+    for (const s of raw.shots) if (isObj(s) && typeof s.id === 'string' && isInt(s.in) && isInt(s.out)) newShotsById.set(s.id, s);
+  }
+  const mapCtx = { origShots: hasExplicitShots ? origShots : [], newShotsById: hasExplicitShots ? newShotsById : new Map(), k, frames };
+  if (hasExplicitShots && Array.isArray(raw.shots)) {
+    raw.shots = raw.shots.map(s => {
+      if (!isObj(s) || !isObj(s.actorClockOrigin)) return s;
+      const origins = { ...s.actorClockOrigin };
+      for (const key of Object.keys(origins)) {
+        if (isInt(origins[key])) {
+          origins[key] = clamp(mapTimelineFrame(origins[key], { ...mapCtx, isEnd: false }), 0, s.in);
+        }
+      }
+      return { ...s, actorClockOrigin: origins };
+    });
+  }
   if ((hasExplicitShots || k !== 1) && Array.isArray(raw.events)) {
     let n = 0;
     raw.events = raw.events.map(e => {
       if (!isObj(e) || !isInt(e.frame)) return e;
-      const shot = Array.isArray(raw.shots) ? raw.shots.find(s => isObj(s) && s.id === e.shot && isInt(s.in) && isInt(s.out)) : null;
-      const origShot = hasExplicitShots && typeof e.shot === 'string' ? origShotsById.get(e.shot) : null;
+      const shot = typeof e.shot === 'string' ? newShotsById.get(e.shot) ?? null : null;
+      const origShot = typeof e.shot === 'string' ? origShotsById.get(e.shot) ?? null : null;
       const lo = shot ? shot.in : 0, hi = shot ? shot.out - 1 : frames - 1;
-      const endHi = shot ? shot.out : frames;
-      const nextFrame = shot && origShot
+      const nextFrame = shot && origShot && hasExplicitShots
         ? clamp(shot.in + Math.round((e.frame - origShot.in) * k), lo, hi)
         : clamp(Math.round(e.frame * k), lo, hi);
       const o = { ...e, frame: nextFrame };
       if (isInt(e.end)) {
-        const nextEnd = shot && origShot
-          ? clamp(shot.in + Math.round((e.end - origShot.in) * k), nextFrame + 1, endHi)
-          : clamp(Math.round(e.end * k), nextFrame + 1, endHi);
-        o.end = nextEnd;
+        // 跨镜事件（e.end > origShot.out）不得截断到所属首镜 shot.out，上界保持整片 frames
+        const crossShot = origShot ? e.end > origShot.out : true;
+        const endHi = crossShot || !shot ? frames : shot.out;
+        const mappedEnd = crossShot
+          ? mapTimelineFrame(e.end, { ...mapCtx, isEnd: true })
+          : (shot && origShot && hasExplicitShots ? shot.in + Math.round((e.end - origShot.in) * k) : Math.round(e.end * k));
+        o.end = clamp(mappedEnd, nextFrame + 1, endHi);
       }
       if (o.frame !== e.frame || o.end !== e.end) n++;
       return o;
     });
     if (n) changes.push(`${n} 个事件的帧号已按镜头边界与帧率重算（落在所属镜头内）`);
   }
-  if (k !== 1) {
-    if (Array.isArray(raw.holds)) raw.holds = raw.holds.map(h => retimeRange(h, k, frames));
-    if (isInt(raw.posterFrame)) raw.posterFrame = Math.min(Math.round(raw.posterFrame * k), frames - 1);
+  if (k !== 1 || hasExplicitShots || frames !== film.frameCount) {
+    if (Array.isArray(raw.holds)) raw.holds = retimeRangeList(raw.holds, mapCtx);
+    if (isInt(raw.posterFrame)) raw.posterFrame = mapTimelineFrame(raw.posterFrame, { ...mapCtx, isEnd: false });
     if (isObj(raw.qa)) {
-      for (const key of ['intentional', 'holds', 'blackouts', 'flashes']) if (Array.isArray(raw.qa[key])) raw.qa[key] = raw.qa[key].map(r => retimeRange(r, k, frames));
-      if (Array.isArray(raw.qa.waivers)) {
-        raw.qa.waivers = raw.qa.waivers.map(w => (isObj(w) && Array.isArray(w.frames) && w.frames.length === 2 && w.frames.every(isInt)
-          ? { ...w, frames: [clamp(Math.round(w.frames[0] * k), 0, frames), clamp(Math.max(Math.round(w.frames[1] * k), Math.round(w.frames[0] * k) + 1), 0, frames)] } : w));
+      for (const key of ['intentional', 'holds', 'blackouts', 'flashes']) {
+        if (Array.isArray(raw.qa[key])) raw.qa[key] = retimeRangeList(raw.qa[key], mapCtx);
       }
-      changes.push('qa 里按帧号写的区间与豁免帧段按比例换算');
+      if (Array.isArray(raw.qa.waivers)) {
+        raw.qa.waivers = raw.qa.waivers.reduce((acc, w) => {
+          if (!isObj(w) || !Array.isArray(w.frames) || w.frames.length !== 2 || !w.frames.every(isInt)) {
+            acc.push(w);
+            return acc;
+          }
+          const lo = mapTimelineFrame(w.frames[0], { ...mapCtx, isEnd: false });
+          const hi = mapTimelineFrame(w.frames[1], { ...mapCtx, isEnd: true });
+          if (lo < frames && hi > lo) acc.push({ ...w, frames: [lo, hi] });
+          return acc;
+        }, []);
+      }
+      changes.push('qa 里按帧号写的区间与豁免帧段按新规格换算/钳位');
     }
   }
   raw.$comment = `本次运行生效的作品描述（tools/film 生成，不要手改）：由 ${rel(film.file)} 换到本次规格 ${width}×${height}@${fps} fps × ${frames} 帧`

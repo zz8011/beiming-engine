@@ -130,6 +130,8 @@ const OPTIONS = {
   web: { type: 'string', arg: '<文件.mp4>', describe: '同一遍渲染再出一个网页版（crf 20、码率上限 14M、2 秒关键帧，宽 > 1920 时缩到 1920）' },
   'qa-records': { type: 'string', arg: '<目录>', describe: '随编码写出 telemetry.json、texts.json 与 plates.json，film build 自动启用' },
   'qa-film': { type: 'string', arg: '<作品描述>', describe: '采集档位和 QA 阈值所用的作品描述，默认读取页面目录的 film.json' },
+  'effective-film': { type: 'string', arg: '<film.effective.json>', describe: '带外只读注入生效作品描述（拦截 /film.json 响应，零写源文件）' },
+  'film-dir': { type: 'string', arg: '<作品目录>', describe: '与页面目录不同时的原作品目录（同步拦截其 film.json 响应）' },
   'web-crf': { type: 'integer', min: 0, max: 51, default: 20, arg: '<n>', describe: '网页版的 crf（默认 20）' },
   ...pickOptions(['gpu', 'angle', 'allow-network', 'lenient-assets', 'allow-gl-errors', 'ready-timeout', 'frame-timeout', 'settle']),
   resume: { type: 'boolean', describe: '块放在 <输出>.parts/，失败或中断后保留；再加 --resume 只补渲没完成的块' },
@@ -166,7 +168,7 @@ async function main({ opts, args, ctx, log, life, signal, setRunJson }) {
   if (opts.frames) parseFrames(opts.frames);                // 先校验写法，免得开了浏览器才报用法错误
   for (const k of ['ready-timeout', 'frame-timeout', 'wait-timeout']) positiveNumber(opts[k], `--${k}`);
   resolveGpuPolicy(opts.gpu ?? undefined); resolveAngle(opts.angle ?? undefined);   // --gpu / BEIMING_GPU、--angle / BEIMING_ANGLE 写错：开浏览器之前就报（退出码 2）
-  const film = readFilm(dir);
+  const film = opts['effective-film'] ? readFilm(dir, opts['effective-film']) : readFilm(dir);
   if (opts.shot) pickShot(film, opts.shot);
   const { size: { w, h }, fps: fpsReq, profile } = resolveOutputSpec({ opts, film });
   for (const m of profile?.warnings ?? []) log.warn(m, 'profiles', '档位表归作品描述包维护：engine/production/profiles.json');
@@ -200,6 +202,7 @@ async function main({ opts, args, ctx, log, life, signal, setRunJson }) {
   const openOptions = {
     w, h, pageQa: Boolean(qaDir), query: opts.query, gpu: opts.gpu ?? undefined, angle: opts.angle ?? undefined,
     allowNetwork: opts['allow-network'], lenientAssets: opts['lenient-assets'], allowGlErrors: opts['allow-gl-errors'],
+    effectiveFilm: opts['effective-film'] || null, filmDir: opts['film-dir'] || null,
     render: { fps: fpsReq, profile: profile?.id ?? null, frameCount: film?.output?.frameCount ?? null }, log, life,
   };
   if (opts['ready-timeout']) openOptions.readyTimeoutMs = opts['ready-timeout'] * 1000;
