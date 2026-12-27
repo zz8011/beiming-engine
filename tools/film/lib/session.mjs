@@ -205,8 +205,8 @@ export function planSession({ kind, filmArg, opts }) {
   // --size 改了画幅的 build 是工作版、不是交付件：交付 QA 按档位查画幅必然不过，所以不跑，只核对规格（见 commands/build.mjs）
   const sizeWork = kind === 'build' && !!size;
   if (sizeWork) warnings.push({ code: 'size-not-deliverable', message: `按 --size ${size[0]}x${size[1]} 改了画幅：这是工作版，不是交付件——不跑机器 QA（档位 ${profile.id} 要 ${profile.baseWidth}×${profile.baseHeight}），只核对帧数、画幅、帧率与音轨；要交付请换档位：--profile <档位>` });
-  // 本次规格与 film.json 不同、又要交给机器 QA 的（页面型路线的 build）：开运行目录后写生效描述
-  const effective = kind === 'build' && !sizeWork && film.route !== 'b' && (Boolean(audioFirst) || differs(film, { width, height, fps, frames }));
+  // 本次规格与 film.json 不同、又要交给机器 QA 的（页面型路线的 build），或启用 --audio-first 改写了镜头/总帧数：开运行目录后写生效描述
+  const effective = kind === 'build' && film.route !== 'b' && (Boolean(audioFirst) || (!sizeWork && differs(film, { width, height, fps, frames })));
   return { film, profile, width, height, fps, frames, shots, cuts, markFrames, query, audio, audioFirst, outRoot, size, sizeWork, effective, warnings, notes };
 }
 
@@ -274,6 +274,11 @@ export async function openSession({ command, kind, filmArg, opts, plan = null })
       ctx.art.otio = otioOut.path;
       ctx.audioFirst = { otio: otioOut.path, measured: p.audioFirst.measured, audio_backfill_otio_patch: p.audioFirst.audio_backfill_otio_patch };
       addOutput(ctx, otioOut.path, 'otio');
+      // Audio-First 改变了总帧数/镜头边界：将 film.effective.json 经 ctx.legacy.place 临时覆盖作品目录 film.json，
+      // 确保 probe（events.mjs / offscreen probe）与渲染器（video.mjs / offscreen）读到回填后的有效时间线，closeSession 无论成败自动还原原 film.json。
+      if (ctx.filmEffective?.path && fs.existsSync(ctx.film.file)) {
+        ctx.legacy.place(ctx.film.file, ctx.filmEffective.path);
+      }
     }
     await preflight(ctx);
   } catch (e) { await closeSession(ctx, { error: e }); throw e; }

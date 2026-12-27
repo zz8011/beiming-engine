@@ -604,8 +604,8 @@
       "tokens": 1697
     },
     "core/kernel/otio-spine.mjs": {
-      "loc": 514,
-      "tokens": 5365
+      "loc": 519,
+      "tokens": 5420
     },
     "core/kernel/patch-apply.mjs": {
       "loc": 594,

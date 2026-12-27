@@ -130,10 +130,12 @@ export function probeWavDurationMs(wavPath) {
         const byteRate = buf.readUInt32LE(payloadStart + 8);
         const blockAlign = buf.readUInt16LE(payloadStart + 12);
         const bitsPerSample = buf.readUInt16LE(payloadStart + 14);
+        const expectedBlockAlign = channels * (bitsPerSample / 8);
+        const expectedByteRate = sampleRate * expectedBlockAlign;
         if (![1, 3, 65534].includes(audioFormat) || channels < 1 || channels > 32
-          || sampleRate < 8000 || sampleRate > 384000 || byteRate === 0
-          || blockAlign === 0 || !VALID_WAV_BITS.has(bitsPerSample)) {
-          failAudioFirst('audio-first-invalid-wav', `WAV 编码参数不合法（format=${audioFormat}, ch=${channels}, sr=${sampleRate}, bits=${bitsPerSample}）：${wavPath}`);
+          || sampleRate < 8000 || sampleRate > 384000 || !VALID_WAV_BITS.has(bitsPerSample)
+          || blockAlign !== expectedBlockAlign || byteRate !== expectedByteRate) {
+          failAudioFirst('audio-first-invalid-wav', `WAV 编码参数不合法（format=${audioFormat}, ch=${channels}, sr=${sampleRate}, bits=${bitsPerSample}, blockAlign=${blockAlign}/${expectedBlockAlign}, byteRate=${byteRate}/${expectedByteRate}）：${wavPath}`);
         }
         fmt = { channels, sampleRate, blockAlign };
       } else if (id === 'data') {

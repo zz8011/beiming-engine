@@ -18,8 +18,8 @@ import {
 } from '../../core/kernel/otio-spine.mjs';
 import { EXIT, FilmError } from '../../tools/film/lib/exit.mjs';
 import { probeWavDurationMs, resolveAudioFirstPlan, writeAudioFirstOtio } from '../../tools/film/lib/audio-first.mjs';
-import { writeEffectiveFilm } from '../../tools/film/lib/effective.mjs';
-import { planSession } from '../../tools/film/lib/session.mjs';
+import { effectiveFilm, writeEffectiveFilm } from '../../tools/film/lib/effective.mjs';
+import { closeSession, openSession, planSession } from '../../tools/film/lib/session.mjs';
 import { findPython } from '../../tools/film/lib/repo.mjs';
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 
@@ -299,6 +299,124 @@ test('L2-4 & L2-5：真实 WAV 驱动 --audio-first 自动回填（Clip.2 + org.
       assert.equal(voiceManifest.audioFirst, true);
       assert.ok(voiceManifest.frames >= 54, `回填后 frames 应 >= 54，实际 ${voiceManifest.frames}`);
       totalSamplesChecked += 2;
+    }
+  } finally {
+    await fsRetryRm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Codex-R1 回归 [P1/P2×4]：有效时间线透传渲染与还原、FPS+Audio-First 组合换算、WAV blockAlign/byteRate 强检、局部二次回填、Node voice CLI --audio-first', async () => {
+  // [P2 #4] 局部二次回填同步更新后移镜头保留的 audio_backfill.in_frame / out_frame
+  const initShots = [{ id: 'S001', in: 0, out: 24 }, { id: 'S002', in: 24, out: 48 }];
+  const pass1 = backfillShotFramesFromAudioMs({ S001: 1000, S002: 1000 }, initShots, '24/1');
+  assert.deepEqual(pass1.shots.map(s => [s.id, s.in, s.out]), [['S001', 0, 24], ['S002', 24, 48]]);
+  const pass2 = backfillShotFramesFromAudioMs({ S001: 1500 }, pass1.shots, '24/1');
+  assert.deepEqual(pass2.shots.map(s => [s.id, s.in, s.out]), [['S001', 0, 36], ['S002', 36, 60]]);
+  assert.equal(pass2.shots[1].audio_backfill.in_frame, 36);
+  assert.equal(pass2.shots[1].audio_backfill.out_frame, 60);
+  assert.equal(pass2.shots[1].audio_backfill.duration_frames, 24);
+  const otio2 = filmIrToOtio({ id: 'partial-rebackfill', output: { fps: '24/1', size: [1920, 1080] }, shots: pass2.shots });
+  const rt2 = otioToFilmIr(otio2);
+  assert.equal(rt2.shots[1].audio_backfill.in_frame, 36);
+  assert.equal(rt2.shots[1].audio_backfill.out_frame, 60);
+  totalSamplesChecked += 2;
+
+  // [P2 #2] --audio-first + 换 FPS profile：shot 替换与 events/holds/posterFrame/qa 帧率换算独立执行
+  const fakeFilm = {
+    id: 'fps-af',
+    file: path.join(ROOT, 'films/fake/film.json'),
+    width: 1920,
+    height: 1080,
+    fps: 24,
+    frameCount: 48,
+    raw: {
+      schemaVersion: 2,
+      id: 'fps-af',
+      output: { profile: 'web-1080p24', width: 1920, height: 1080, fps: 24, frameCount: 48 },
+      shots: [{ id: 'S001', in: 0, out: 48 }],
+      events: [{ id: 'ev1', frame: 24, shot: 'S001' }],
+      holds: [{ from: 12, to: 24 }],
+      posterFrame: 24,
+      qa: { intentional: [{ in: 0, out: 12 }], waivers: [{ frames: [12, 24] }] },
+    },
+  };
+  const effRes = effectiveFilm(fakeFilm, {
+    profileId: 'vertical-1080x1920-30',
+    width: 1080,
+    height: 1920,
+    fps: 30,
+    frames: 90,
+    shots: [{ id: 'S001', in: 0, out: 90 }],
+    extraChanges: ['Audio-First 回填 1 镜'],
+  });
+  assert.equal(effRes.raw.shots[0].out, 90);
+  assert.equal(effRes.raw.events[0].frame, 30, 'events 帧号应按 30/24 换算');
+  assert.deepEqual(effRes.raw.holds[0], { from: 15, to: 30 }, 'holds 区间应按 30/24 换算');
+  assert.equal(effRes.raw.posterFrame, 30, 'posterFrame 应按 30/24 换算');
+  assert.deepEqual(effRes.raw.qa.intentional[0], { in: 0, out: 15 });
+  assert.deepEqual(effRes.raw.qa.waivers[0].frames, [15, 30]);
+  totalSamplesChecked += 4;
+
+  // [P2 #3] 损坏的 WAV blockAlign / byteRate 必须 Fail-Closed 拒收
+  const dir = makeTempFilmDir('af-r1-');
+  try {
+    fs.mkdirSync(path.join(dir, 'audio'), { recursive: true });
+    const badBlockAlignWav = makePcmWav(1000, { sampleRate: 48000, channels: 1 });
+    badBlockAlignWav.writeUInt16LE(1, 32); // 16-bit mono 应为 2，篡改为 1
+    const badBlockAlignPath = path.join(dir, 'audio', 'bad-align.wav');
+    fs.writeFileSync(badBlockAlignPath, badBlockAlignWav);
+    assert.throws(() => probeWavDurationMs(badBlockAlignPath),
+      err => err instanceof FilmError && err.exitCode === EXIT.CONTRACT && err.short === 'audio-first-invalid-wav');
+
+    const badByteRateWav = makePcmWav(1000, { sampleRate: 48000, channels: 1 });
+    badByteRateWav.writeUInt32LE(48000, 28); // 应为 96000，篡改为 48000
+    const badByteRatePath = path.join(dir, 'audio', 'bad-byterate.wav');
+    fs.writeFileSync(badByteRatePath, badByteRateWav);
+    assert.throws(() => probeWavDurationMs(badByteRatePath),
+      err => err instanceof FilmError && err.exitCode === EXIT.CONTRACT && err.short === 'audio-first-invalid-wav');
+    totalSamplesChecked += 2;
+
+    // [P1] openSession --audio-first 将回填后 36 帧写入作品 film.json（供 probe/video 读取）并在 closeSession 完整还原
+    const wav1500 = path.join(dir, 'audio', 'S001.wav');
+    fs.writeFileSync(wav1500, makePcmWav(1500)); // 36 帧 @ 24fps，静态 film.json 为 24 帧
+    writeMinimalFilm(dir, {
+      shots: [{ id: 'S001', in: 0, out: 24, audio: 'audio/S001.wav' }],
+      frameCount: 24,
+      audio: { mode: 'none' },
+    });
+    const filmJsonPath = path.join(dir, 'film.json');
+    const origFilmText = fs.readFileSync(filmJsonPath, 'utf8');
+    const ctx = await openSession({ command: 'build', kind: 'build', filmArg: dir, opts: { audioFirst: true, noQa: true } });
+    try {
+      const liveFilm = JSON.parse(fs.readFileSync(filmJsonPath, 'utf8'));
+      assert.equal(ctx.frames, 36);
+      assert.equal(liveFilm.output.frameCount, 36, '渲染/probe 期间作品目录 film.json 必须反映回填后 36 帧');
+      assert.equal(liveFilm.shots[0].out, 36, '渲染/probe 期间作品目录 film.json 必须反映回填后镜头边界');
+      assert.ok(fs.existsSync(ctx.art.otio));
+      assert.ok(fs.existsSync(ctx.filmEffective.path));
+    } finally {
+      await closeSession(ctx, { complete: false });
+    }
+    assert.equal(fs.readFileSync(filmJsonPath, 'utf8'), origFilmText, 'closeSession 必须原样还原作品目录 film.json');
+    totalSamplesChecked += 2;
+
+    // [P2 #5] 公仓 Node CLI (tools/audio/voice.mjs) 接受 --audio-first 并正确透传给 Python 入口
+    const py = await findPython(process.env);
+    if (py.ok) {
+      fs.writeFileSync(path.join(dir, 'dialogue.json'), `${JSON.stringify({
+        schema: 'beiming.dialogue/1',
+        speakers: { narrator: { provider: 'synthetic' } },
+        lines: [{ id: 'L1', speaker: 'narrator', text: '测试公仓 Node CLI 透传 audio-first', at: 0, audio: 'audio/S001.wav' }],
+      }, null, 2)}\n`);
+      const outVoiceNode = path.join(dir, 'out', 'voice-node-cli');
+      const rNode = spawnSync(process.execPath, [
+        path.join(ROOT, 'tools/audio/voice.mjs'), 'build', dir, '--out', outVoiceNode, '--audio-first', '--json',
+      ], { cwd: ROOT, encoding: 'utf8' });
+      assert.equal(rNode.status, 0, `tools/audio/voice.mjs --audio-first 应退出 0，实际 ${rNode.status}: ${rNode.stderr}`);
+      const manifest = JSON.parse(fs.readFileSync(path.join(outVoiceNode, 'voice.json'), 'utf8'));
+      assert.equal(manifest.audioFirst, true);
+      assert.ok(manifest.frames >= 36);
+      totalSamplesChecked += 1;
     }
   } finally {
     await fsRetryRm(dir, { recursive: true, force: true });

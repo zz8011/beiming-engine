@@ -456,7 +456,12 @@ export function backfillShotFramesFromAudioMs(measured, shots, fps) {
       const preserved = shot.out - shot.in;
       const nextCursor = cursor + preserved;
       if (!Number.isSafeInteger(nextCursor)) fail(path, nextCursor, '安全整数帧边界', 'INVALID_OTIO_SPINE_MEASURED');
-      const next = Object.freeze({ ...shot, in: cursor, out: nextCursor });
+      const nextBackfill = plainRecord(shot.audio_backfill)
+        ? Object.freeze({ ...shot.audio_backfill, in_frame: cursor, out_frame: nextCursor, duration_frames: preserved })
+        : undefined;
+      const next = Object.freeze(nextBackfill
+        ? { ...shot, in: cursor, out: nextCursor, audio_backfill: nextBackfill }
+        : { ...shot, in: cursor, out: nextCursor });
       cursor = nextCursor;
       return next;
     }

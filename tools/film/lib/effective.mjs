@@ -86,14 +86,16 @@ export function effectiveFilm(film, spec) {
   if ('dur' in raw) raw.dur = frames / fps;
   if (raw.schemaVersion === undefined && !('dur' in raw)) raw.schemaVersion = 2;
 
-  if (Array.isArray(spec.shots) && spec.shots.length) {
+  const hasExplicitShots = Array.isArray(spec.shots) && spec.shots.length > 0;
+  if (hasExplicitShots) {
     raw.shots = spec.shots.map((s, i) => {
       const orig = Array.isArray(raw.shots) && isObj(raw.shots[i]) ? raw.shots[i] : {};
       return { ...orig, id: s.id, in: s.in, out: s.out };
     });
     if (Array.isArray(spec.extraChanges)) changes.push(...spec.extraChanges);
-  } else if (k !== 1) {
-    if (Array.isArray(raw.shots)) { raw.shots = retimeShots(raw.shots, k, frames, { oldFrames: film.frameCount }); changes.push(`镜头表按 ×${k.toFixed(4)} 换算`); }
+  }
+  if (k !== 1) {
+    if (!hasExplicitShots && Array.isArray(raw.shots)) { raw.shots = retimeShots(raw.shots, k, frames, { oldFrames: film.frameCount }); changes.push(`镜头表按 ×${k.toFixed(4)} 换算`); }
     if (Array.isArray(raw.events)) {
       let n = 0;
       raw.events = raw.events.map(e => {
