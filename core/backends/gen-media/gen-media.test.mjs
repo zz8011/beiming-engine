@@ -19,10 +19,12 @@ import {
   GEN_MEDIA_SCHEMA,
   GEN_VIDEO_BACKEND_ID,
   GEN_VIDEO_CONTRACT_FORMAT,
+  MAX_GEN_MEDIA_FILE_BYTES,
   VALID_REF_CLASSES,
   buildGenImageRequest,
   buildGenVideoRequest,
   computeGenShotHash,
+  hashWorkspaceFileSync,
   validateGenImageRequest,
   validateGenVideoRequest,
 } from './contract.mjs';
@@ -569,6 +571,64 @@ test('L2-8: control_v2v / proxy_video 条件通道全量内容摘要入 Shot-CAS
       '/request/proxy_video/depth_sha256',
     );
     console.log('[L2-8] Condition channel content digests in Shot-CAS samples=5/5');
+  } finally {
+    await fsRetryRm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('L2-9: fd 绑定流式校验 — 超限稀疏文件（>2.2 GiB）拒收、非普通文件/符号链接拒收、>1 MiB 多分块流式哈希通过', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-gen-stream-'));
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'out'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'out', 'not-a-file'), { recursive: true });
+
+    // 1) 2.2 GiB 稀疏文件（不占真实磁盘）触发 CoreError VERIFY_ASSET_TOO_LARGE，绝不抛 ERR_FS_FILE_TOO_LARGE / OOM
+    const sparsePath = path.join(tmpDir, 'out', 'huge-sparse.mp4');
+    fs.writeFileSync(sparsePath, '');
+    const HUGE_BYTES = 2_300_000_000;
+    fs.truncateSync(sparsePath, HUGE_BYTES);
+    assert.ok(HUGE_BYTES > MAX_GEN_MEDIA_FILE_BYTES);
+    expectCoreCode(
+      () => hashWorkspaceFileSync(tmpDir, 'out/huge-sparse.mp4', '/response/artifact/path', { bytesAt: '/response/artifact/bytes' }),
+      'VERIFY_ASSET_TOO_LARGE',
+      '/response/artifact/bytes',
+    );
+    expectCoreCode(
+      () => validateGenMediaResponse({
+        format: GEN_VIDEO_CONTRACT_FORMAT, ok: true, shot_id: 'S01', shot_hash: SHA_A,
+        artifact: { path: 'out/huge-sparse.mp4', sha256: SHA_B, bytes: HUGE_BYTES, mime: 'video/mp4' },
+      }, { expectedFormat: GEN_VIDEO_CONTRACT_FORMAT, expectedShotId: 'S01', expectedShotHash: SHA_A, workspaceRoot: tmpDir }),
+      'VERIFY_ASSET_TOO_LARGE',
+      '/response/artifact/bytes',
+    );
+
+    // 2) 非普通文件（目录）与符号链接目标（O_NOFOLLOW / fstatSync）触发 CoreError 拒收
+    expectCoreCode(
+      () => hashWorkspaceFileSync(tmpDir, 'out/not-a-file', '/response/artifact/path'),
+      'VERIFY_ASSET_MISSING',
+      '/response/artifact/path',
+    );
+    const targetFile = path.join(tmpDir, 'out', 'target.mp4');
+    fs.writeFileSync(targetFile, 'regular-bytes');
+    fs.symlinkSync(targetFile, path.join(tmpDir, 'out', 'local-link.mp4'));
+    expectCoreCode(
+      () => hashWorkspaceFileSync(tmpDir, 'out/local-link.mp4', '/response/artifact/path'),
+      'INVALID_PATH_TRAVERSAL',
+      '/response/artifact/path',
+    );
+
+    // 3) >1 MiB 多分块（2.5 MiB）流式 SHA-256 哈希精确匹配
+    const bigBuf = Buffer.alloc(2 * 1024 * 1024 + 512 * 1024, 0x5a);
+    bigBuf[0] = 0x11;
+    bigBuf[bigBuf.length - 1] = 0x99;
+    const expectedBigSha = createHash('sha256').update(bigBuf).digest('hex');
+    fs.writeFileSync(path.join(tmpDir, 'out', 'multi-chunk.mp4'), bigBuf);
+    const hashed = hashWorkspaceFileSync(tmpDir, 'out/multi-chunk.mp4', '/response/artifact/path', {
+      expectedBytes: bigBuf.length, bytesAt: '/response/artifact/bytes',
+    });
+    assert.equal(hashed.bytes, bigBuf.length);
+    assert.equal(hashed.sha256, expectedBigSha);
+    console.log('[L2-9] Streaming fd-safe verify samples=5/5 (2.2GiB sparse block, dir/symlink block, 2.5MiB multi-chunk pass)');
   } finally {
     await fsRetryRm(tmpDir, { recursive: true, force: true });
   }

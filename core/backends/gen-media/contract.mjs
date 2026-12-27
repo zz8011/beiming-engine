@@ -27,6 +27,9 @@ export const VALID_RENDER_TIERS = Object.freeze(['proxy_l1_animatic', 'webgpu_fi
 export const VALID_REF_CLASSES = ALL_REF_CLASSES;
 export const ALLOWED_HYBRID_REF_CLASSES = HYBRID_REF_CLASSES;
 export const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+export const MAX_GEN_MEDIA_FILE_BYTES = 512 * 1024 * 1024;
+const HASH_CHUNK_BYTES = 1024 * 1024;
+const OPEN_NOFOLLOW_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
 export const GEN_MEDIA_SCHEMA = Object.freeze(JSON.parse(fs.readFileSync(new URL('./contract.schema.json', import.meta.url), 'utf8')));
 
 const BASE_REQ_KEYS = ['format', 'shot_id', 'mode', 'ref_class', 'render_tier', 'target_style', 'proxy_video', 'reference_pack', 'shot_card', 'retake_budget', 'attempt', 'seed', 'timeout_ms'];
@@ -83,11 +86,38 @@ export function assertSafeWorkspacePath(workspaceRoot, relPath, at) {
 
 const checkPath = (raw, at, root) => (root ? assertSafeWorkspacePath(root, raw, at) : assertSafeRelativePath(raw, at));
 
-function readWorkspaceFileDigest(root, safeRel, at) {
-  const abs = path.join(fs.realpathSync(root), safeRel);
-  const st = fs.lstatSync(abs, { throwIfNoEntry: false });
-  if (!st || st.isSymbolicLink() || !st.isFile()) fail('VERIFY_ASSET_MISSING', at, safeRel, '工作区内真实存在的普通文件');
-  return createHash('sha256').update(fs.readFileSync(abs)).digest('hex');
+/** 受控 fd 绑定流式 SHA-256 校验：O_NOFOLLOW+O_NONBLOCK 打开、fstatSync 体积上限与普通文件校验、1 MiB 分块读，杜绝 OOM 与 TOCTOU。 */
+export function hashWorkspaceFileSync(root, relPath, at, { maxBytes = MAX_GEN_MEDIA_FILE_BYTES, expectedBytes = null, bytesAt = at } = {}) {
+  const safePath = assertSafeWorkspacePath(root, relPath, at);
+  const abs = path.join(fs.realpathSync(root), safePath);
+  let fd;
+  try { fd = fs.openSync(abs, OPEN_NOFOLLOW_FLAGS); } catch (err) {
+    if (err?.code === 'ELOOP') fail('INVALID_PATH_TRAVERSAL', at, relPath, '禁止符号链接逃逸');
+    fail('VERIFY_ASSET_MISSING', at, relPath, `工作区内可读普通文件（${err?.code ?? err?.message}）`);
+  }
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) fail('VERIFY_ASSET_MISSING', at, relPath, '工作区内真实存在的普通文件');
+    if (fs.constants.O_NOFOLLOW === undefined) {
+      const lst = fs.lstatSync(abs, { throwIfNoEntry: false });
+      if (!lst || lst.isSymbolicLink()) fail('INVALID_PATH_TRAVERSAL', at, relPath, '禁止符号链接逃逸');
+      if (!lst.isFile() || (st.ino !== 0 && (lst.dev !== st.dev || lst.ino !== st.ino))) fail('VERIFY_ASSET_MISSING', at, relPath, '文件在打开期间被替换');
+    }
+    if (st.size > maxBytes) fail('VERIFY_ASSET_TOO_LARGE', bytesAt, st.size, `<= ${maxBytes} 字节`);
+    if (expectedBytes !== null && st.size !== expectedBytes) fail('VERIFY_DIGEST_MISMATCH', bytesAt, st.size, expectedBytes);
+    const hash = createHash('sha256');
+    const buf = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
+    let total = 0;
+    for (let n; (n = fs.readSync(fd, buf, 0, buf.length, null)) > 0;) {
+      total += n;
+      if (total > maxBytes || total > st.size) fail('VERIFY_ASSET_TOO_LARGE', bytesAt, total, `<= ${Math.min(maxBytes, st.size)} 字节`);
+      hash.update(buf.subarray(0, n));
+    }
+    if (expectedBytes !== null && total !== expectedBytes) fail('VERIFY_DIGEST_MISMATCH', bytesAt, total, expectedBytes);
+    return { safePath, bytes: total, sha256: hash.digest('hex') };
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function validateProxyVideo(raw, at, root, verifyDigests) {
@@ -103,7 +133,7 @@ function validateProxyVideo(raw, at, root, verifyDigests) {
     out[pathKey] = safePath;
     if (raw[shaKey] !== undefined) out[shaKey] = assertSha256(raw[shaKey], pointer(at, shaKey));
     if (verifyDigests && root) {
-      const actual = readWorkspaceFileDigest(root, safePath, pointer(at, pathKey));
+      const actual = hashWorkspaceFileSync(root, safePath, pointer(at, pathKey)).sha256;
       if (out[shaKey] !== undefined && actual !== out[shaKey]) fail('VERIFY_ASSET_DIGEST_MISMATCH', pointer(at, shaKey), out[shaKey], actual);
       out[shaKey] = actual;
     }
@@ -126,7 +156,7 @@ function validateReferencePack(raw, at, root, verifyDigests) {
     const safePath = checkPath(item.path, pointer(itemAt, 'path'), root);
     const sha256 = assertSha256(item.sha256, pointer(itemAt, 'sha256'));
     if (verifyDigests && root) {
-      const actual = readWorkspaceFileDigest(root, safePath, pointer(itemAt, 'path'));
+      const actual = hashWorkspaceFileSync(root, safePath, pointer(itemAt, 'path')).sha256;
       if (actual !== sha256) fail('VERIFY_ASSET_DIGEST_MISMATCH', pointer(itemAt, 'sha256'), sha256, actual);
     }
     const out = { id, ref_class, path: safePath, sha256 };
