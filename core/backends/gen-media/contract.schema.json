@@ -13,7 +13,8 @@
       "properties": {
         "path": { "type": "string", "minLength": 1 }, "depth_path": { "type": "string", "minLength": 1 },
         "normal_path": { "type": "string", "minLength": 1 }, "mask_path": { "type": "string", "minLength": 1 },
-        "sha256": { "$ref": "#/$defs/sha256_hex" }
+        "sha256": { "$ref": "#/$defs/sha256_hex" }, "depth_sha256": { "$ref": "#/$defs/sha256_hex" },
+        "normal_sha256": { "$ref": "#/$defs/sha256_hex" }, "mask_sha256": { "$ref": "#/$defs/sha256_hex" }
       }
     },
     "reference_item": {

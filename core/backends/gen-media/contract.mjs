@@ -32,7 +32,8 @@ export const GEN_MEDIA_SCHEMA = Object.freeze(JSON.parse(fs.readFileSync(new URL
 const BASE_REQ_KEYS = ['format', 'shot_id', 'mode', 'ref_class', 'render_tier', 'target_style', 'proxy_video', 'reference_pack', 'shot_card', 'retake_budget', 'attempt', 'seed', 'timeout_ms'];
 const VIDEO_REQ_KEYS = new Set([...BASE_REQ_KEYS, 'forbid_l3_hero_i2v']);
 const IMAGE_REQ_KEYS = new Set(BASE_REQ_KEYS);
-const PROXY_VIDEO_KEYS = new Set(['path', 'depth_path', 'normal_path', 'mask_path', 'sha256']);
+const PROXY_VIDEO_KEYS = new Set(['path', 'depth_path', 'normal_path', 'mask_path', 'sha256', 'depth_sha256', 'normal_sha256', 'mask_sha256']);
+const PROXY_CHANNELS = Object.freeze([['path', 'sha256'], ['depth_path', 'depth_sha256'], ['normal_path', 'normal_sha256'], ['mask_path', 'mask_sha256']]);
 const REF_ITEM_KEYS = new Set(['id', 'ref_class', 'path', 'sha256', 'role']);
 const SHOT_CARD_KEYS = new Set(['prompt', 'negative_prompt', 'camera_motion', 'focal_length_mm', 'action', 'duration_sec', 'fps', 'resolution', 'seed']);
 
@@ -82,12 +83,32 @@ export function assertSafeWorkspacePath(workspaceRoot, relPath, at) {
 
 const checkPath = (raw, at, root) => (root ? assertSafeWorkspacePath(root, raw, at) : assertSafeRelativePath(raw, at));
 
-function validateProxyVideo(raw, at, root) {
+function readWorkspaceFileDigest(root, safeRel, at) {
+  const abs = path.join(fs.realpathSync(root), safeRel);
+  const st = fs.lstatSync(abs, { throwIfNoEntry: false });
+  if (!st || st.isSymbolicLink() || !st.isFile()) fail('VERIFY_ASSET_MISSING', at, safeRel, '工作区内真实存在的普通文件');
+  return createHash('sha256').update(fs.readFileSync(abs)).digest('hex');
+}
+
+function validateProxyVideo(raw, at, root, verifyDigests) {
   if (!plainRecord(raw)) fail('INVALID_VALUE', at, raw, 'proxy_video 普通对象');
   assertAllowedKeys(raw, PROXY_VIDEO_KEYS, at);
-  const out = { path: checkPath(raw.path, pointer(at, 'path'), root) };
-  for (const k of ['depth_path', 'normal_path', 'mask_path']) if (raw[k] !== undefined) out[k] = checkPath(raw[k], pointer(at, k), root);
-  if (raw.sha256 !== undefined) out.sha256 = assertSha256(raw.sha256, pointer(at, 'sha256'));
+  const out = {};
+  for (const [pathKey, shaKey] of PROXY_CHANNELS) {
+    if (raw[pathKey] === undefined) {
+      if (raw[shaKey] !== undefined) fail('INVALID_VALUE', pointer(at, shaKey), raw[shaKey], `需同时提供 ${pathKey}`);
+      continue;
+    }
+    const safePath = checkPath(raw[pathKey], pointer(at, pathKey), root);
+    out[pathKey] = safePath;
+    if (raw[shaKey] !== undefined) out[shaKey] = assertSha256(raw[shaKey], pointer(at, shaKey));
+    if (verifyDigests && root) {
+      const actual = readWorkspaceFileDigest(root, safePath, pointer(at, pathKey));
+      if (out[shaKey] !== undefined && actual !== out[shaKey]) fail('VERIFY_ASSET_DIGEST_MISMATCH', pointer(at, shaKey), out[shaKey], actual);
+      out[shaKey] = actual;
+    }
+  }
+  if (out.path === undefined) fail('INVALID_VALUE', pointer(at, 'path'), raw.path, '工作区内非空相对路径');
   return Object.freeze(out);
 }
 
@@ -105,7 +126,7 @@ function validateReferencePack(raw, at, root, verifyDigests) {
     const safePath = checkPath(item.path, pointer(itemAt, 'path'), root);
     const sha256 = assertSha256(item.sha256, pointer(itemAt, 'sha256'));
     if (verifyDigests && root) {
-      const actual = createHash('sha256').update(fs.readFileSync(path.join(fs.realpathSync(root), safePath))).digest('hex');
+      const actual = readWorkspaceFileDigest(root, safePath, pointer(itemAt, 'path'));
       if (actual !== sha256) fail('VERIFY_ASSET_DIGEST_MISMATCH', pointer(itemAt, 'sha256'), sha256, actual);
     }
     const out = { id, ref_class, path: safePath, sha256 };
@@ -189,7 +210,7 @@ function validateCore(raw, { expectedFormat, allowedKeys, validModes, isVideo, w
     ...(raw.render_tier !== undefined ? { render_tier: raw.render_tier } : {}),
     ...(raw.target_style !== undefined ? { target_style: raw.target_style } : {}),
     ...(isVideo && raw.forbid_l3_hero_i2v !== undefined ? { forbid_l3_hero_i2v: raw.forbid_l3_hero_i2v } : {}),
-    ...(raw.proxy_video !== undefined ? { proxy_video: validateProxyVideo(raw.proxy_video, '/request/proxy_video', workspaceRoot) } : {}),
+    ...(raw.proxy_video !== undefined ? { proxy_video: validateProxyVideo(raw.proxy_video, '/request/proxy_video', workspaceRoot, verifyDigests) } : {}),
     reference_pack: validateReferencePack(raw.reference_pack, '/request/reference_pack', workspaceRoot, verifyDigests),
     shot_card: validateShotCard(raw.shot_card, '/request/shot_card'),
     retake_budget, attempt,

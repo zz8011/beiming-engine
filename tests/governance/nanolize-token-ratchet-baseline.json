@@ -272,12 +272,12 @@
       "tokens": 1127
     },
     "core/backends/gen-media/adapter.mjs": {
-      "loc": 83,
-      "tokens": 999
+      "loc": 100,
+      "tokens": 1215
     },
     "core/backends/gen-media/contract.mjs": {
-      "loc": 236,
-      "tokens": 2985
+      "loc": 257,
+      "tokens": 3227
     },
     "core/backends/index.mjs": {
       "loc": 231,

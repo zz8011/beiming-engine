@@ -37,6 +37,9 @@ const SHA_B = 'b'.repeat(64);
 const SHA_C = 'c'.repeat(64);
 
 const MOCK_WORKER_SRC = `
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import readline from 'node:readline';
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on('line', (line) => {
@@ -55,6 +58,19 @@ rl.on('line', (line) => {
   if (msg.op === 'gen_video' || msg.op === 'gen_image') {
     const { request, shot_hash } = msg.params;
     const isVideo = msg.op === 'gen_video';
+    const fault = process.argv[3] || '';
+    const relOut = isVideo ? 'out/' + request.shot_id + '.mp4' : 'out/' + request.shot_id + '.png';
+    if (request.proxy_video?.path) fs.readFileSync(request.proxy_video.path);
+    if (request.reference_pack?.[0]?.path) fs.readFileSync(request.reference_pack[0].path);
+    const payload = Buffer.from('rendered:' + request.shot_id + ':' + shot_hash);
+    let sha = createHash('sha256').update(payload).digest('hex');
+    let bytes = payload.length;
+    if (fault !== 'missing') {
+      fs.mkdirSync(path.dirname(relOut), { recursive: true });
+      fs.writeFileSync(relOut, payload);
+    }
+    if (fault === 'bad-bytes') bytes = payload.length + 17;
+    if (fault === 'bad-sha') sha = '${SHA_C}';
     process.stdout.write(JSON.stringify({
       id: msg.id,
       ok: true,
@@ -64,12 +80,12 @@ rl.on('line', (line) => {
         shot_id: request.shot_id,
         shot_hash,
         artifact: {
-          path: isVideo ? 'out/' + request.shot_id + '.mp4' : 'out/' + request.shot_id + '.png',
-          sha256: '${SHA_C}',
-          bytes: isVideo ? 1048576 : 65536,
+          path: fault === 'symlink' ? 'out/escape-out.mp4' : relOut,
+          sha256: sha,
+          bytes,
           mime: isVideo ? 'video/mp4' : 'image/png',
         },
-        meta: { worker: 'mock-stub' },
+        meta: { worker: 'mock-stub', cwd: process.cwd() },
       },
     }) + '\\n');
     return;
@@ -198,8 +214,13 @@ test('L2-2: 正常 l1_blockout / still_frame + reference_pack + retake_budget:3 
     fs.mkdirSync(path.join(tmpDir, 'out'), { recursive: true });
     const refBytes = Buffer.from('deterministic-still-plate-v1');
     const refSha = createHash('sha256').update(refBytes).digest('hex');
+    const proxyBytes = Buffer.from('proxy-l1');
+    const proxySha = createHash('sha256').update(proxyBytes).digest('hex');
     fs.writeFileSync(path.join(tmpDir, 'refs', 'env_01.png'), refBytes);
-    fs.writeFileSync(path.join(tmpDir, 'proxy', 'S01_l1.mp4'), Buffer.from('proxy-l1'));
+    fs.writeFileSync(path.join(tmpDir, 'proxy', 'S01_l1.mp4'), proxyBytes);
+    fs.writeFileSync(path.join(tmpDir, 'proxy', 'S01_depth.mp4'), Buffer.from('depth-v1'));
+    fs.writeFileSync(path.join(tmpDir, 'proxy', 'S01_normal.mp4'), Buffer.from('normal-v1'));
+    fs.writeFileSync(path.join(tmpDir, 'proxy', 'S01_mask.mp4'), Buffer.from('mask-v1'));
 
     // plugin-manifest/1.0 子进程隔离清单校验
     const validManifest = validateGenMediaPluginManifest({
@@ -229,6 +250,13 @@ test('L2-2: 正常 l1_blockout / still_frame + reference_pack + retake_budget:3 
     const videoReq = buildGenVideoRequest({
       ...validVideoBase({
         ref_class: 'l1_blockout',
+        proxy_video: {
+          path: 'proxy/S01_l1.mp4',
+          depth_path: 'proxy/S01_depth.mp4',
+          normal_path: 'proxy/S01_normal.mp4',
+          mask_path: 'proxy/S01_mask.mp4',
+          sha256: proxySha,
+        },
         reference_pack: [{ id: 'ref_env_01', ref_class: 'still_frame', path: 'refs/env_01.png', sha256: refSha }],
       }),
     }, { workspaceRoot: tmpDir, verifyDigests: true });
@@ -352,6 +380,7 @@ test('L2-4: 非法 shot_id、unknown key、残缺/伪造 sha256、路径穿越 .
     fs.writeFileSync(path.join(rootDir, 'refs', 'real.png'), 'real-bytes');
     expectCoreCode(
       () => validateGenVideoRequest(validVideoBase({
+        proxy_video: undefined,
         reference_pack: [{ id: 'r1', ref_class: 'still_frame', path: 'refs/real.png', sha256: SHA_A }],
       }), { workspaceRoot: rootDir, verifyDigests: true }),
       'VERIFY_ASSET_DIGEST_MISMATCH',
@@ -405,4 +434,142 @@ test('L2-5: 3 镜切片 Shot-CAS 增量隔离 — 仅改第 2 镜输入时第 1�
   };
   assert.equal(computeGenShotHash(s2Reordered), before[1], '键序重排与 timeout_ms 变化不得改变 shot_hash');
   console.log('[L2-5] 3-shot Shot-CAS isolation samples=3/3 (S01 unchanged, S02 mutated, S03 unchanged)');
+});
+
+test('L2-6: 产物落盘真验闭环 — 缺失/截断 bytes/错误 sha256/symlink 逃逸产物一律 fail-closed', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-gen-art-'));
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-gen-art-ext-'));
+  try {
+    const workerPath = path.join(tmpDir, 'mock-gen-worker.mjs');
+    fs.writeFileSync(workerPath, MOCK_WORKER_SRC, 'utf8');
+    fs.mkdirSync(path.join(tmpDir, 'proxy'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'refs'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'out'), { recursive: true });
+    const refBytes = Buffer.from('ref-plate');
+    const refSha = createHash('sha256').update(refBytes).digest('hex');
+    fs.writeFileSync(path.join(tmpDir, 'refs', 'env_01.png'), refBytes);
+    fs.writeFileSync(path.join(tmpDir, 'proxy', 'S01_l1.mp4'), Buffer.from('proxy-bytes'));
+    const extFile = path.join(outDir, 'evil.mp4');
+    fs.writeFileSync(extFile, 'outside-artifact');
+    fs.symlinkSync(extFile, path.join(tmpDir, 'out', 'escape-out.mp4'));
+
+    const req = buildGenVideoRequest(validVideoBase({
+      proxy_video: { path: 'proxy/S01_l1.mp4' },
+      reference_pack: [{ id: 'ref_env_01', ref_class: 'still_frame', path: 'refs/env_01.png', sha256: refSha }],
+    }), { workspaceRoot: tmpDir });
+
+    const faults = [
+      ['missing', 'VERIFY_ASSET_MISSING', '/response/artifact/path'],
+      ['bad-bytes', 'VERIFY_DIGEST_MISMATCH', '/response/artifact/bytes'],
+      ['bad-sha', 'VERIFY_ASSET_DIGEST_MISMATCH', '/response/artifact/sha256'],
+      ['symlink', 'INVALID_PATH_TRAVERSAL', '/response/artifact/path'],
+    ];
+    for (const [fault, code, expectedPath] of faults) {
+      const adapter = createGenMediaAdapter({
+        id: GEN_VIDEO_BACKEND_ID,
+        command: process.execPath,
+        args: [workerPath, GEN_VIDEO_BACKEND_ID, fault],
+        workspaceRoot: tmpDir,
+        timeoutMs: 10_000,
+      });
+      await assert.rejects(
+        () => adapter.generate(req),
+        (err) => err instanceof CoreError && err.code === code && err.path === expectedPath,
+        `fault=${fault} 必须 fail-closed 抛 ${code}`,
+      );
+    }
+    console.log(`[L2-6] Artifact on-disk verification negative samples=${faults.length}/${faults.length}`);
+  } finally {
+    await fsRetryRm(tmpDir, { recursive: true, force: true });
+    await fsRetryRm(outDir, { recursive: true, force: true });
+  }
+});
+
+test('L2-7: 默认工作目录对齐 workspaceRoot — 未显式传 cwd 时子进程按 workspaceRoot 解析相对输入与输出', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-gen-cwd-'));
+  try {
+    const workerPath = path.join(tmpDir, 'mock-gen-worker.mjs');
+    fs.writeFileSync(workerPath, MOCK_WORKER_SRC, 'utf8');
+    fs.mkdirSync(path.join(tmpDir, 'proxy'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'refs'), { recursive: true });
+    const refBytes = Buffer.from('cwd-ref-plate');
+    const refSha = createHash('sha256').update(refBytes).digest('hex');
+    fs.writeFileSync(path.join(tmpDir, 'refs', 'env_01.png'), refBytes);
+    fs.writeFileSync(path.join(tmpDir, 'proxy', 'S01_l1.mp4'), Buffer.from('cwd-proxy'));
+
+    assert.notEqual(fs.realpathSync(process.cwd()), fs.realpathSync(tmpDir), '宿主 cwd 必须与 workspaceRoot 不同');
+    const adapter = createGenMediaAdapter({
+      id: GEN_VIDEO_BACKEND_ID,
+      command: process.execPath,
+      args: [workerPath, GEN_VIDEO_BACKEND_ID],
+      workspaceRoot: tmpDir,
+      timeoutMs: 10_000,
+    });
+    const res = await adapter.generate(validVideoBase({
+      proxy_video: { path: 'proxy/S01_l1.mp4' },
+      reference_pack: [{ id: 'ref_env_01', ref_class: 'still_frame', path: 'refs/env_01.png', sha256: refSha }],
+    }));
+    assert.equal(fs.realpathSync(res.response.meta.cwd), fs.realpathSync(tmpDir));
+    assert.equal(fs.existsSync(path.join(tmpDir, res.response.artifact.path)), true);
+    console.log('[L2-7] Default cwd aligned with workspaceRoot samples=1/1');
+  } finally {
+    await fsRetryRm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('L2-8: control_v2v / proxy_video 条件通道全量内容摘要入 Shot-CAS（同名原地重渲必变哈希）', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-gen-cond-'));
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'proxy'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'refs'), { recursive: true });
+    const refBytes = Buffer.from('cond-ref');
+    const refSha = createHash('sha256').update(refBytes).digest('hex');
+    fs.writeFileSync(path.join(tmpDir, 'refs', 'env_01.png'), refBytes);
+    fs.writeFileSync(path.join(tmpDir, 'proxy', 'S01_l1.mp4'), Buffer.from('l1-v1'));
+    fs.writeFileSync(path.join(tmpDir, 'proxy', 'S01_depth.mp4'), Buffer.from('depth-v1'));
+    fs.writeFileSync(path.join(tmpDir, 'proxy', 'S01_normal.mp4'), Buffer.from('normal-v1'));
+    fs.writeFileSync(path.join(tmpDir, 'proxy', 'S01_mask.mp4'), Buffer.from('mask-v1'));
+
+    const base = validVideoBase({
+      mode: 'control_v2v',
+      proxy_video: {
+        path: 'proxy/S01_l1.mp4',
+        depth_path: 'proxy/S01_depth.mp4',
+        normal_path: 'proxy/S01_normal.mp4',
+        mask_path: 'proxy/S01_mask.mp4',
+      },
+      reference_pack: [{ id: 'ref_env_01', ref_class: 'still_frame', path: 'refs/env_01.png', sha256: refSha }],
+    });
+
+    const opts = { workspaceRoot: tmpDir, verifyDigests: true };
+    const h0 = computeGenShotHash(base, opts);
+
+    // 原地覆盖同名 depth / normal / mask 文件，每次 Shot-CAS 哈希必须变化
+    fs.writeFileSync(path.join(tmpDir, 'proxy', 'S01_depth.mp4'), Buffer.from('depth-v2-rerendered'));
+    const hDepth = computeGenShotHash(base, opts);
+    assert.notEqual(hDepth, h0, '原地改写 depth_path 后 Shot-CAS 必须变化');
+
+    fs.writeFileSync(path.join(tmpDir, 'proxy', 'S01_normal.mp4'), Buffer.from('normal-v2-rerendered'));
+    const hNormal = computeGenShotHash(base, opts);
+    assert.notEqual(hNormal, hDepth, '原地改写 normal_path 后 Shot-CAS 必须变化');
+
+    fs.writeFileSync(path.join(tmpDir, 'proxy', 'S01_mask.mp4'), Buffer.from('mask-v2-rerendered'));
+    const hMask = computeGenShotHash(base, opts);
+    assert.notEqual(hMask, hNormal, '原地改写 mask_path 后 Shot-CAS 必须变化');
+
+    // 显式传错 depth_sha256 或孤立传 depth_sha256（无 depth_path）必红拦截
+    expectCoreCode(
+      () => validateGenVideoRequest({ ...base, proxy_video: { ...base.proxy_video, depth_sha256: SHA_A } }, opts),
+      'VERIFY_ASSET_DIGEST_MISMATCH',
+      '/request/proxy_video/depth_sha256',
+    );
+    expectCoreCode(
+      () => validateGenVideoRequest(validVideoBase({ proxy_video: { path: 'proxy/S01_l1.mp4', depth_sha256: SHA_A } })),
+      'INVALID_VALUE',
+      '/request/proxy_video/depth_sha256',
+    );
+    console.log('[L2-8] Condition channel content digests in Shot-CAS samples=5/5');
+  } finally {
+    await fsRetryRm(tmpDir, { recursive: true, force: true });
+  }
 });
