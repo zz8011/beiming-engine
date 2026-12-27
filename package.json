@@ -762,6 +762,7 @@
     "tools/film/commands/stats.mjs",
     "tools/film/commands/status.mjs",
     "tools/film/lib/args.mjs",
+    "tools/film/lib/audio-first.mjs",
     "tools/film/lib/cache.mjs",
     "tools/film/lib/caps.mjs",
     "tools/film/lib/deliver.mjs",

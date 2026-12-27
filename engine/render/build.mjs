@@ -356,6 +356,7 @@ async function runDialogueBuild(ctx, audioDir) {
     '--out', dialogueDir,
     '--cache', cacheDir,
     ...(ctx.kind === 'animatic' ? ['--provider', 'synthetic'] : []),
+    ...(ctx.opts?.audioFirst ? ['--audio-first'] : []),
     '--json',
   ];
   const r = await ctx.exec(...ctx.py(args), {
@@ -485,6 +486,7 @@ export const mix = {
       samples: process.env.BEIMING_SAMPLES || null,
       frames: ctx.frames,
       fps: ctx.fps,
+      audioFirst: Boolean(ctx.opts?.audioFirst),
       profileAudio: profileAudioConfig(ctx),
     });
   },

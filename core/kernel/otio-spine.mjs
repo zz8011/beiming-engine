@@ -1,13 +1,24 @@
 // SPDX-License-Identifier: MIT
 // FilmIR <-> OTIO v0.18.1 增量时间线脊柱：确定性双向序列化、叶子级 diff、Audio-First 帧长回填、禁执行即晋升门禁。
 // 零外部依赖纯函数；OTIO 结构遵循 Timeline.1 / Stack.1 / Track.1 / Clip.2 / RationalTime.1 / TimeRange.1。
-import { CoreError, copyJson, plainRecord } from './errors.mjs';
+import { CoreError, copyJson, plainRecord, unsafeKey } from './errors.mjs';
 import { parseRationalFps } from './time.mjs';
 
 export const OTIO_SCHEMA_VERSION = '0.18.1';
+export const BEIMING_OTIO_NS = 'org.wonderx.beiming';
+export const SHOT_ID_RE = /^[A-Za-z][A-Za-z0-9_-]*$/;
+export const SHOT_ID_MAX_LENGTH = 64;
+export const isValidShotId = value => (
+  typeof value === 'string'
+  && value.length >= 1
+  && value.length <= SHOT_ID_MAX_LENGTH
+  && SHOT_ID_RE.test(value)
+  && !unsafeKey(value.toLowerCase())
+);
 const TIMELINE = 'Timeline.1', STACK = 'Stack.1', TRACK = 'Track.1', CLIP = 'Clip.2';
 const RATIONAL_TIME = 'RationalTime.1', TIME_RANGE = 'TimeRange.1';
-const BEIMING_NS = 'org.wonderx.beiming';
+const BEIMING_NS = BEIMING_OTIO_NS;
+const AUDIO_BACKFILL_KEYS = Object.freeze(['shot_id', 'measured_audio_ms', 'in_frame', 'out_frame', 'duration_frames', 'fps']);
 const MAX_JSON_DEPTH = 32;
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const DEFAULT_FPS = Object.freeze({ num: 24n, den: 1n });
@@ -67,11 +78,48 @@ function fpsString(fps) {
   return `${num}/${den}`;
 }
 
+const validShotToken = value => typeof value === 'string' && value.length >= 1 && value.length <= SHOT_ID_MAX_LENGTH && SHOT_ID_RE.test(value);
+
 function checkedShot(shot, path) {
   if (!plainRecord(shot)) fail(path, shot, '镜头对象', 'INVALID_OTIO_SPINE_SHOT');
-  if (!text(shot.id)) fail(`${path}/id`, shot.id, '非空镜头标识', 'INVALID_OTIO_SPINE_SHOT');
+  if (!validShotToken(shot.id)) fail(`${path}/id`, shot.id, '字母开头、仅含 [A-Za-z0-9_-] 且长度 <= 64 的镜头标识', 'INVALID_OTIO_SPINE_SHOT');
   if (!uint(shot.in)) fail(`${path}/in`, shot.in, '非负整数起点', 'INVALID_OTIO_SPINE_SHOT');
   if (!uint(shot.out) || shot.out <= shot.in) fail(`${path}/out`, shot.out, '大于起点的整数终点', 'INVALID_OTIO_SPINE_SHOT');
+}
+
+export function validateAudioBackfill(bf, expectedShotId, targetFps, path = '/audio_backfill', range = null) {
+  if (!plainRecord(bf)) fail(path, bf, 'audio_backfill 对象', 'INVALID_OTIO_SPINE_METADATA');
+  const keys = Object.keys(bf);
+  for (const key of AUDIO_BACKFILL_KEYS) {
+    if (!Object.hasOwn(bf, key)) fail(`${path}/${key}`, undefined, `必填键 ${key}`, 'INVALID_OTIO_SPINE_METADATA');
+  }
+  for (const key of keys) {
+    if (!AUDIO_BACKFILL_KEYS.includes(key)) fail(`${path}/${key}`, bf[key], `允许键：${AUDIO_BACKFILL_KEYS.join(', ')}`, 'INVALID_OTIO_SPINE_METADATA');
+  }
+  if (!validShotToken(bf.shot_id) || (expectedShotId !== undefined && bf.shot_id !== expectedShotId)) {
+    fail(`${path}/shot_id`, bf.shot_id, expectedShotId ?? '合法镜头标识', 'INVALID_OTIO_SPINE_METADATA');
+  }
+  if (!uint(bf.measured_audio_ms) || bf.measured_audio_ms <= 0) {
+    fail(`${path}/measured_audio_ms`, bf.measured_audio_ms, '正整数实测毫秒', 'INVALID_OTIO_SPINE_METADATA');
+  }
+  if (!uint(bf.in_frame)) fail(`${path}/in_frame`, bf.in_frame, '非负整数起点帧', 'INVALID_OTIO_SPINE_METADATA');
+  if (!uint(bf.out_frame) || bf.out_frame <= bf.in_frame) {
+    fail(`${path}/out_frame`, bf.out_frame, '大于 in_frame 的正整数终点帧', 'INVALID_OTIO_SPINE_METADATA');
+  }
+  if (!uint(bf.duration_frames) || bf.duration_frames <= 0 || bf.duration_frames !== bf.out_frame - bf.in_frame) {
+    fail(`${path}/duration_frames`, bf.duration_frames, `正整数且等于 out_frame - in_frame (${bf.out_frame - bf.in_frame})`, 'INVALID_OTIO_SPINE_METADATA');
+  }
+  if (typeof bf.fps !== 'string' || !bf.fps.trim()) fail(`${path}/fps`, bf.fps, '有理数帧率字符串', 'INVALID_OTIO_SPINE_METADATA');
+  let bfFps;
+  try { bfFps = parseRationalFps(bf.fps); }
+  catch { fail(`${path}/fps`, bf.fps, '正整数有理数帧率字符串', 'INVALID_OTIO_SPINE_METADATA'); }
+  if (targetFps && (bfFps.num !== targetFps.num || bfFps.den !== targetFps.den)) {
+    fail(`${path}/fps`, bf.fps, `${targetFps.num}/${targetFps.den}`, 'INVALID_OTIO_SPINE_METADATA');
+  }
+  if (range && (bf.in_frame !== range.in || bf.out_frame !== range.out)) {
+    fail(path, { in_frame: bf.in_frame, out_frame: bf.out_frame }, `与 source_range 一致 [${range.in}, ${range.out})`, 'INVALID_OTIO_SPINE_METADATA');
+  }
+  return bf;
 }
 
 /**
@@ -83,6 +131,7 @@ export function filmIrToOtio(ir) {
     fail('', ir, '含 output 与非空 shots 的 FilmIR', 'INVALID_OTIO_SPINE_IR');
   }
   const { output, shots } = ir;
+  const parsedFps = parseRationalFps(output.fps);
   const rate = fpsRate(output.fps);
   let cursor = 0;
   const clips = shots.map((shot, i) => {
@@ -90,12 +139,16 @@ export function filmIrToOtio(ir) {
     checkedShot(shot, path);
     if (shot.in !== cursor) fail(`${path}/in`, shot.in, `连续起点 ${cursor}`, 'INVALID_OTIO_SPINE_CONTIGUITY');
     cursor = shot.out;
+    if (shot.audio_backfill !== undefined) {
+      validateAudioBackfill(shot.audio_backfill, shot.id, parsedFps, `${path}/audio_backfill`, { in: shot.in, out: shot.out });
+    }
     const metadata = {};
     metadata[BEIMING_NS] = {
       ...(shot.extensions === undefined ? {} : { extensions: deepSortKeys(copyJson(shot.extensions)) }),
       ...(shot.backend === undefined ? {} : { backend: shot.backend }),
       ...(shot.module === undefined ? {} : { module: shot.module }),
       ...(shot.colorRef === undefined ? {} : { colorRef: shot.colorRef }),
+      ...(shot.audio_backfill === undefined ? {} : { audio_backfill: deepSortKeys(copyJson(shot.audio_backfill)) }),
     };
     return Object.freeze({
       OTIO_SCHEMA: CLIP,
@@ -135,9 +188,12 @@ function checkedOtio(timeline) {
       || (track.kind !== undefined && !text(track.kind))) {
       fail(`/tracks/children/${i}`, track?.OTIO_SCHEMA, `${TRACK} 含 Clip 数组`, 'INVALID_OTIO_SPINE_TRACK');
     }
+    const isVideo = trackKindOf(track) === 'Video';
     for (const [j, clip] of track.children.entries()) {
       if (!plainRecord(clip) || clip.OTIO_SCHEMA !== CLIP) fail(`/tracks/children/${i}/children/${j}`, clip?.OTIO_SCHEMA, CLIP, 'INVALID_OTIO_SPINE_CLIP');
-      if (!text(clip.name)) fail(`/tracks/children/${i}/children/${j}/name`, clip.name, '非空 clip 名', 'INVALID_OTIO_SPINE_CLIP');
+      if (isVideo ? !validShotToken(clip.name) : !text(clip.name)) {
+        fail(`/tracks/children/${i}/children/${j}/name`, clip.name, isVideo ? '字母开头、仅含 [A-Za-z0-9_-] 且长度 <= 64 的 clip 名' : '非空 clip 名', 'INVALID_OTIO_SPINE_CLIP');
+      }
     }
   }
   return tracks.children;
@@ -270,12 +326,23 @@ export function otioToFilmIr(timeline) {
     const { start, duration } = clipTime(clip, path, fps);
     if (start !== cursor) fail(`${path}/source_range`, start, `连续起点 ${cursor}`, 'INVALID_OTIO_SPINE_CONTIGUITY');
     cursor = start + duration;
-    const ns = plainRecord(clip.metadata) && plainRecord(clip.metadata[BEIMING_NS]) ? clip.metadata[BEIMING_NS] : {};
+    if (clip.metadata !== undefined && !plainRecord(clip.metadata)) {
+      fail(`${path}/metadata`, clip.metadata, '对象', 'INVALID_OTIO_SPINE_METADATA');
+    }
+    const rawNs = clip.metadata?.[BEIMING_NS];
+    if (rawNs !== undefined && !plainRecord(rawNs)) {
+      fail(`${path}/metadata/${BEIMING_NS}`, rawNs, '对象', 'INVALID_OTIO_SPINE_METADATA');
+    }
+    const ns = rawNs ?? {};
     const shot = { id: clip.name, in: start, out: start + duration };
     if (ns.backend !== undefined) shot.backend = ns.backend;
     if (ns.module !== undefined) shot.module = ns.module;
     if (ns.colorRef !== undefined) shot.colorRef = ns.colorRef;
     if (ns.extensions !== undefined) shot.extensions = copyJson(ns.extensions);
+    if (ns.audio_backfill !== undefined) {
+      validateAudioBackfill(ns.audio_backfill, clip.name, fps, `${path}/metadata/${BEIMING_NS}/audio_backfill`, { in: start, out: start + duration });
+      shot.audio_backfill = copyJson(ns.audio_backfill);
+    }
     return Object.freeze(shot);
   });
   const output = { fps: fpsText, frames: cursor };
@@ -368,12 +435,21 @@ export function backfillShotFramesFromAudioMs(measured, shots, fps) {
   if (!plainRecord(measured)) fail('', measured, '按镜头标识索引的实测毫秒表', 'INVALID_OTIO_SPINE_MEASURED');
   if (!Array.isArray(shots)) fail('', shots, '镜头数组', 'INVALID_OTIO_SPINE_SHOT');
   const { num, den } = parseRationalFps(fps);
+  const fpsText = `${num}/${den}`;
+  const knownIds = new Set();
+  shots.forEach((shot, i) => {
+    checkedShot(shot, `/shots/${i}`);
+    knownIds.add(shot.id);
+  });
+  for (const key of Object.keys(measured)) {
+    if (!knownIds.has(key)) fail(`/measured/${key}`, key, '存在于 shots 中的已知镜头标识', 'INVALID_OTIO_SPINE_MEASURED');
+  }
   let cursor = 0;
   let measuredCursor = 0;
   let cumMs = 0n;
+  const patchEntries = [];
   const backfilled = shots.map((shot, i) => {
     const path = `/shots/${i}`;
-    checkedShot(shot, path);
     // hasOwn 查表：id 为 'constructor' 等原型键时不得误命中 Object.prototype。
     const ms = Object.hasOwn(measured, shot.id) ? measured[shot.id] : undefined;
     if (ms === undefined) {
@@ -396,12 +472,25 @@ export function backfillShotFramesFromAudioMs(measured, shots, fps) {
     if (!Number.isSafeInteger(frames) || frames < 1) fail(path, ms, '每镜至少一帧的实测毫秒', 'INVALID_OTIO_SPINE_MEASURED');
     const nextCursor = cursor + frames;
     if (!Number.isSafeInteger(nextCursor)) fail(path, nextCursor, '安全整数帧边界', 'INVALID_OTIO_SPINE_MEASURED');
-    const next = Object.freeze({ ...shot, in: cursor, out: nextCursor });
+    const backfillEntry = Object.freeze({
+      shot_id: shot.id,
+      measured_audio_ms: ms,
+      in_frame: cursor,
+      out_frame: nextCursor,
+      duration_frames: frames,
+      fps: fpsText,
+    });
+    patchEntries.push(backfillEntry);
+    const next = Object.freeze({ ...shot, in: cursor, out: nextCursor, audio_backfill: backfillEntry });
     measuredCursor = boundary;
     cursor = nextCursor;
     return next;
   });
-  return Object.freeze({ shots: Object.freeze(backfilled), frames: cursor });
+  return Object.freeze({
+    shots: Object.freeze(backfilled),
+    frames: cursor,
+    audio_backfill_otio_patch: Object.freeze(patchEntries),
+  });
 }
 
 /**
