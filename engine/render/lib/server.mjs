@@ -53,6 +53,7 @@ export function createServer({ root, allow = [], middleware = null } = {}) {
   const ROOT = real(root);
   if (!ROOT) throw new Error(`服务根不存在：${root}`);
   const allowed = new Set([ROOT, ...[path.join(ROOT, 'node_modules'), ...allow].map(real).filter(Boolean)]);
+  const fileOverrides = new Map();
   const listeners = new Set();
   let port = 0;
   const server = http.createServer((req, res) => {
@@ -68,9 +69,13 @@ export function createServer({ root, allow = [], middleware = null } = {}) {
       let x = resolveRequest(ROOT, req.url, [...allowed]);
       if (x.status === 404 && x.rel === 'favicon.ico') return done(204);
       if (x.status) return done(x.status);
+      let mimePath = x.file;
+      const stack = fileOverrides.get(x.file);
+      if (stack?.length) {
+        x = { ...x, file: stack[stack.length - 1].file };
+      }
       let st;
       try { st = fs.statSync(x.file); } catch { return done(404); }
-      let mimePath = x.file;
       if (st.isDirectory()) {
         const idx = path.join(x.file, 'index.html');
         const realIdx = real(idx);
@@ -114,6 +119,26 @@ export function createServer({ root, allow = [], middleware = null } = {}) {
   return {
     root: ROOT,
     allowRoot(dir) { const r = real(dir); if (r) allowed.add(r); },
+    setFileOverride(targetFile, overrideFile) {
+      const key = real(targetFile) ?? path.resolve(targetFile);
+      if (!overrideFile) { fileOverrides.delete(key); return () => {}; }
+      const val = real(overrideFile);
+      if (!val || !fs.statSync(val).isFile()) throw new Error(`只读覆盖文件不存在：${overrideFile}`);
+      const token = Symbol();
+      let stack = fileOverrides.get(key);
+      if (!stack) { stack = []; fileOverrides.set(key, stack); }
+      stack.push({ token, file: val });
+      let disposed = false;
+      return () => {
+        if (disposed) return;
+        disposed = true;
+        const cur = fileOverrides.get(key);
+        if (!cur) return;
+        const idx = cur.findIndex(entry => entry.token === token);
+        if (idx >= 0) cur.splice(idx, 1);
+        if (cur.length === 0) fileOverrides.delete(key);
+      };
+    },
     onRequest(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     listen(p = 0) {
       return new Promise((resolve, reject) => {
@@ -128,6 +153,6 @@ export function createServer({ root, allow = [], middleware = null } = {}) {
     get port() { return port; },
     get keepAliveTimeout() { return server.keepAliveTimeout; },
     get headersTimeout() { return server.headersTimeout; },
-    close() { return new Promise(r => { server.close(() => r()); server.closeAllConnections?.(); }); },
+    close() { fileOverrides.clear(); return new Promise(r => { server.close(() => r()); server.closeAllConnections?.(); }); },
   };
 }

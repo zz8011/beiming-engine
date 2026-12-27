@@ -133,7 +133,7 @@
     },
     "core/api/stream-sink.mjs": {
       "loc": 428,
-      "tokens": 3479
+      "tokens": 3472
     },
     "core/api/transport.mjs": {
       "loc": 286,
@@ -576,16 +576,16 @@
       "tokens": 1653
     },
     "core/kernel/director-spec.mjs": {
-      "loc": 484,
-      "tokens": 6397
+      "loc": 483,
+      "tokens": 6395
     },
     "core/kernel/errors.mjs": {
       "loc": 197,
       "tokens": 2328
     },
     "core/kernel/film-ir.mjs": {
-      "loc": 359,
-      "tokens": 4402
+      "loc": 360,
+      "tokens": 4397
     },
     "core/kernel/id-allocator.mjs": {
       "loc": 109,
@@ -604,8 +604,8 @@
       "tokens": 1697
     },
     "core/kernel/otio-spine.mjs": {
-      "loc": 425,
-      "tokens": 4312
+      "loc": 519,
+      "tokens": 5420
     },
     "core/kernel/patch-apply.mjs": {
       "loc": 594,

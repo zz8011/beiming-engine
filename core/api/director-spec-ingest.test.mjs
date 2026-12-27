@@ -15,6 +15,7 @@ import { CoreError } from '../kernel/errors.mjs';
 import { compileDirectorSpecToFilmIR } from '../kernel/director-spec.mjs';
 import * as apiBarrel from './index.mjs';
 import { INGEST_RECEIPT_VERSION, MAX_SPEC_BYTES, acquireOutDirLock, ingestDirectorSpec, releaseOutDirLock } from './director-spec-ingest.mjs';
+import { assertValidPlan } from './stream-sink.mjs';
 
 export const BEIMING_TEST_SERIAL = '测试 12 对锁路径异常 Fail-Closed 耗时做墙钟上界断言（<500ms）以防退化回 30s 忙等，需独占处理器避免并发抖动';
 
@@ -778,4 +779,14 @@ test('06. MIT Clean-Room 洁净度门禁：director-spec-ingest.mjs 含 MIT SPDX
   assert.equal(line2, `// ${'SPDX-FileCopyright'}Text: 2026 北冥引擎 Beiming Engine`);
   const banned = new RegExp(`\\b(?:${['commer' + 'cial', 'tenant_id', 'tenantId', 'api_key', 'secret_key'].join('|')})\\b`, 'i');
   assert.equal(banned.test(ingestRaw), false, '直吞 CLI 源码不得含商业/租户/密钥标识');
+});
+
+test('17. 回归（Codex R2）：大写 S001/S002 经 DirectorSpec 编译贯通 stream-sink assertValidPlan，非法 shot_id 仍 Fail-Closed', () => {
+  const plan = compileDirectorSpecToFilmIR(scripterPr50Fixture());
+  assert.deepEqual(plan.shots.map(s => s.id), ['S001', 'S002']);
+  assert.doesNotThrow(() => assertValidPlan(plan), 'CompiledPlan 含大写 S001/S002 必须通过 assertValidPlan');
+  for (const badId of ['1S01', '../a', 'S01.1', 'constructor', 'A'.repeat(65)]) {
+    const mutated = { ...plan, shots: [{ ...plan.shots[0], id: badId }, plan.shots[1]] };
+    assert.throws(() => assertValidPlan(mutated), /镜头 id/, `assertValidPlan 必须拒绝非法 shot_id=${badId}`);
+  }
 });

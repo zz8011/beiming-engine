@@ -28,6 +28,7 @@ export const command = pythonCommand({
     cache: { type: 'string', arg: '<目录>', describe: '缓存目录（默认 <作品>/out/cache/voice；付费服务的长片指到仓库外的固定目录）' },
     offline: { type: 'boolean', describe: '联网的服务（minimax、edge）只读缓存，缓存没有就退出 3' },
     provider: { type: 'string', arg: 'synthetic', describe: '只支持 synthetic：所有说话人换成确定的临时配音（动态预演用）；真实配音在 dialogue.json 的 speakers 里绑定' },
+    'audio-first': { type: 'boolean', describe: 'Audio-First 模式：允许对白按实测时长延展，不因静态 film.json 预设时长超限退出 4' },
   },
   examples: ['node tools/audio/voice.mjs providers', 'node tools/audio/voice.mjs build films/dawn --provider synthetic', 'node tools/audio/voice.mjs build films/dawn --offline --json'],
   exitCodes: { 0: '成功', 1: '运行失败', 2: '用法错误', 3: '缺依赖、缺密钥、离线时缓存里没有、找不到文件', 4: '对白文件不合规，或台词放不下、叠在一起', 130: '收到 SIGINT，已清理', 143: '收到 SIGTERM，已清理' },

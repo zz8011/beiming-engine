@@ -223,6 +223,7 @@ const stderrLog = { info: m => console.error(m), warn: m => console.error(`[æç
 export async function openFilm(dir, {
   w = 1920, h = 1040, query = '', handleSignals = true, signal, render = null,
   gpu, angle, allowNetwork = false, lenientAssets = false, allowGlErrors = false,
+  effectiveFilm = null, filmDir = null,
   contract = true, pageQa = false, readyTimeoutMs: readyMs = readyTimeoutMs(), frameTimeoutMs: defaultFrameMs = null, hintAfterMs = 15000, log = quiet, life = null,
 } = {}) {
   const { rel } = locateFilm(dir);
@@ -230,15 +231,38 @@ export async function openFilm(dir, {
   const policy = resolveGpuPolicy(gpu);
   if (signal?.aborted) throw signal.reason;
   const srv = await serve();
-  srv.allowRoot(path.resolve(dir));
+  const dirAbs = path.resolve(dir);
+  srv.allowRoot(dirAbs);
+  const filmAbs = filmDir ? path.resolve(filmDir) : null;
+  if (filmAbs && filmAbs !== dirAbs) srv.allowRoot(filmAbs);
+  const overrideDisposers = [];
+  const clearFilmOverrides = () => { while (overrideDisposers.length) overrideDisposers.pop()(); };
+  if (effectiveFilm) {
+    const effAbs = path.resolve(effectiveFilm);
+    const targets = new Set([path.join(dirAbs, 'film.json')]);
+    if (filmAbs) targets.add(path.join(filmAbs, 'film.json'));
+    try {
+      for (const target of targets) overrideDisposers.push(srv.setFileOverride(target, effAbs));
+    } catch (err) {
+      clearFilmOverrides();
+      throw err;
+    }
+  }
   const origin = `http://127.0.0.1:${srv.port}`;
-  const browser = await launchBrowser({ angle: ANGLE, handleSignals, timeoutMs: readyMs, signal });
+  let browser;
+  try {
+    browser = await launchBrowser({ angle: ANGLE, handleSignals, timeoutMs: readyMs, signal });
+  } catch (err) {
+    clearFilmOverrides();
+    throw err;
+  }
   if (signal?.aborted) {
+    clearFilmOverrides();
     await raceTimeout(browser.close(), 5000);
     throw signal.reason;
   }
   let closing = null, unregister = () => {};
-  const close = () => (closing ??= (unregister(), raceTimeout(browser.close(), 10000)));
+  const close = () => (closing ??= (unregister(), clearFilmOverrides(), raceTimeout(browser.close(), 10000)));
   if (life) unregister = life.closer(close);
   let fatal = null, rejectFailed;
   const failed = new Promise((_, reject) => { rejectFailed = reject; });

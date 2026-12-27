@@ -36,7 +36,8 @@ import { pythonEnv } from '../../../core/foundation/python.mjs';
 import { findSh, shFix } from '../../env/lib/sh.mjs';
 import { loadFilm, cutsOf, resolveRenderer } from './spec.mjs';
 import { resolveProfile, framesAt } from './profiles.mjs';
-import { differs, retimeShots, writeEffectiveFilm } from './effective.mjs';
+import { differs, mapTimelineFrame, retimeShots, writeEffectiveFilm } from './effective.mjs';
+import { resolveAudioFirstPlan, writeAudioFirstOtio } from './audio-first.mjs';
 import { parseSize } from './args.mjs';
 import { createRunDir, acquireLock, setLatest, writeAtomic } from './rundir.mjs';
 import { exec as rawExec, killAll, isolatedEnv } from './proc.mjs';
@@ -181,29 +182,50 @@ export function planSession({ kind, filmArg, opts }) {
       `把 ${profile.id} 加进 film.json 的 deliveries 后再终渲；只想看看效果就去掉 --final 出工作版`);
   }
   const fps = profile.fps;
-  const frames = framesAt(film, fps, warnings);
+  let frames = framesAt(film, fps, warnings);
   if (film.route === 'b' && (profile.width !== film.width || profile.height !== film.height || fps !== film.fps)) {
     throw new FilmError(EXIT.CONTRACT, 'profile-native-mismatch', `档位 ${profile.id} 要 ${profile.width}×${profile.height}@${fps}，但 B 作品的 film.json 是 ${film.width}×${film.height}@${film.fps}（原生渲染按 film.json 出片）`,
       `改 film.json 的 size / fps 与档位一致，或换档位（--profile）`);
   }
   // 镜头表按本次帧率换算（与生效描述 film.effective.json 同一个函数）；有镜头换算后一帧不剩时在这里拒绝
   const k = fps / film.fps;
-  const shots = k === 1 ? film.shots : retimeShots(film.shots, k, frames, { oldFrames: film.frameCount });
-  const cuts = cutsOf(shots);
-  const markFrames = [...new Set(film.events.map(e => Math.round(e.frame * k)).filter(f => f >= 0 && f < frames))];
+  let shots = k === 1 ? film.shots : retimeShots(film.shots, k, frames, { oldFrames: film.frameCount });
   let query = opts.query || '';
   if (kind === 'animatic') query = query ? `${query}&previs=1` : 'previs=1';
   const audio = opts.audio ? audioOverride(film, opts.audio) : film.audio;
+  let audioFirst = null;
+  if (opts.audioFirst) {
+    if (film.route === 'b') {
+      throw new FilmError(
+        EXIT.CONTRACT,
+        'audio-first-native-unsupported',
+        'B 路线（原生）按 film.json 与 native.audio 静态出片，暂不支持 --audio-first 动态回填帧长',
+        '先在 film.json 更新镜头与帧数，或使用 A / C / D 路线执行 --audio-first',
+      );
+    }
+    audioFirst = resolveAudioFirstPlan({ film, audio, fps, shots, width, height });
+    shots = audioFirst.shots;
+    frames = audioFirst.frames;
+  }
+  const cuts = cutsOf(shots);
+  const newShotsById = new Map(shots.map(s => [s.id, s]));
+  const markFrames = [...new Set(film.events.map(e => mapTimelineFrame(e.frame, {
+    origShots: audioFirst ? film.shots : [],
+    newShotsById: audioFirst ? newShotsById : new Map(),
+    k,
+    frames,
+    isEnd: false,
+  })).filter(f => f >= 0 && f < frames))];
   const outRoot = opts.outRoot ? path.resolve(opts.outRoot) : film.outRoot;
   // --size 改了画幅的 build 是工作版、不是交付件：交付 QA 按档位查画幅必然不过，所以不跑，只核对规格（见 commands/build.mjs）
   const sizeWork = kind === 'build' && !!size;
   if (sizeWork) warnings.push({ code: 'size-not-deliverable', message: `按 --size ${size[0]}x${size[1]} 改了画幅：这是工作版，不是交付件——不跑机器 QA（档位 ${profile.id} 要 ${profile.baseWidth}×${profile.baseHeight}），只核对帧数、画幅、帧率与音轨；要交付请换档位：--profile <档位>` });
-  // 本次规格与 film.json 不同、又要交给机器 QA 的（页面型路线的 build）：开运行目录后写生效描述
-  const effective = kind === 'build' && !sizeWork && film.route !== 'b' && differs(film, { width, height, fps, frames });
-  return { film, profile, width, height, fps, frames, shots, cuts, markFrames, query, audio, outRoot, size, sizeWork, effective, warnings, notes };
+  // 本次规格与 film.json 不同、又要交给机器 QA 的（页面型路线的 build），或启用 --audio-first 改写了镜头/总帧数：开运行目录后写生效描述
+  const effective = kind === 'build' && film.route !== 'b' && (Boolean(audioFirst) || (!sizeWork && differs(film, { width, height, fps, frames })));
+  return { film, profile, width, height, fps, frames, shots, cuts, markFrames, query, audio, audioFirst, outRoot, size, sizeWork, effective, warnings, notes };
 }
 
-export async function openSession({ command, kind, filmArg, opts, plan = null }) {
+export async function openSession({ command, kind, filmArg, opts, plan = null, preflightFn = preflight }) {
   const p = plan || planSession({ kind, filmArg, opts });
   const { film, profile, width, height, fps, frames, shots, cuts, markFrames, query, audio, outRoot, warnings, notes } = p;
 
@@ -253,12 +275,22 @@ export async function openSession({ command, kind, filmArg, opts, plan = null })
   current = ctx;
   try {
     if (p.effective) {
-      const eff = writeEffectiveFilm(run.dir, film, { profileId: profile.custom ? null : profile.id, width, height, fps, frames });
+      const eff = writeEffectiveFilm(run.dir, film, {
+        profileId: profile.custom ? null : profile.id,
+        width, height, fps, frames,
+        ...(p.audioFirst ? { shots: p.shots, extraChanges: p.audioFirst.changes } : {}),
+      });
       ctx.filmEffective = eff;
       addOutput(ctx, eff.path, 'film-effective');
       ctx.note('film-effective', `本次规格 ${width}×${height}@${fps} fps × ${frames} 帧与 film.json（${film.width}×${film.height}@${film.fps} × ${film.frameCount}）不同：机器 QA 用运行目录里的 film.effective.json（${eff.changes.join('；')}）`);
     }
-    await preflight(ctx);
+    if (p.audioFirst) {
+      const otioOut = writeAudioFirstOtio(run.dir, p.audioFirst.otio);
+      ctx.art.otio = otioOut.path;
+      ctx.audioFirst = { otio: otioOut.path, measured: p.audioFirst.measured, audio_backfill_otio_patch: p.audioFirst.audio_backfill_otio_patch };
+      addOutput(ctx, otioOut.path, 'otio');
+    }
+    await preflightFn(ctx);
   } catch (e) { await closeSession(ctx, { error: e }); throw e; }
   writeRunJson(ctx, { status: 'running' });
   if (meteredCommand(ctx) && usageReceiptFile) writeUsageReceipt({ command: `film ${command}`, final: false }, { file: usageReceiptFile });

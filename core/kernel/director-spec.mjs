@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { CoreError, copyJson, plainRecord, pointer, unsafeKey } from './errors.mjs';
 import { compileFilmIR } from './film-ir.mjs';
-import { OTIO_SCHEMA_VERSION, filmIrToOtio } from './otio-spine.mjs';
+import { OTIO_SCHEMA_VERSION, filmIrToOtio, isValidShotId } from './otio-spine.mjs';
 import { SchemaRegistry } from './schema.mjs';
 import { createRenderBackendRegistry } from './spi.mjs';
 import { parseRationalFps } from './time.mjs';
@@ -29,7 +29,6 @@ const ASPECT_RATIO_SIZES = Object.freeze({
 });
 const ASPECT_RATIO_RE = /^(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*):(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)$/;
 const KEY_FILL_RATIO_RE = /^\d+:\d+$/;
-const FILM_IR_SHOT_ID_RE = /^[a-z][a-z0-9_-]*$/;
 const DOC_OPTIONAL_EXT_KEYS = ['film_id', 'spec_revision', 'pack_id', 'resolution', 'frame_count', 'total_duration_sec', 'previous_digest_sha256', 'appendix_anchors'];
 const SHOT_OPTIONAL_EXT_KEYS = ['scene_number', 'beat_id', 'beat_title', 'in_frame', 'out_frame', 'duration_frames', 'visual_prompt', 'dialogue_lines', 'on_screen_text', 'compliance_anchor_refs'];
 
@@ -269,10 +268,10 @@ function prepareSpec(spec, rawOptions = {}) {
   const seenShots = new Set();
   let cumTime = { num: 0n, den: 1n }, cursor = 0;
   const shots = clean.shots.map((shot, i) => {
-    const at = `/shots/${i}`, id = shot.shot_id.toLowerCase();
-    if (!FILM_IR_SHOT_ID_RE.test(id) || unsafeKey(id)) fail('DIRECTORSPEC_INVALID_SHOT_ID', `${at}/shot_id`, shot.shot_id, '合法非保留镜头标识');
-    if (seenShots.has(id)) fail('DIRECTORSPEC_SHOT_ID_COLLISION', `${at}/shot_id`, shot.shot_id, '规范化后唯一的镜头标识');
-    seenShots.add(id);
+    const at = `/shots/${i}`, id = shot.shot_id, idFold = id.toLowerCase();
+    if (!isValidShotId(id)) fail('DIRECTORSPEC_INVALID_SHOT_ID', `${at}/shot_id`, shot.shot_id, '字母开头、仅含 [A-Za-z0-9_-] 且长度 <= 64 的非保留镜头标识');
+    if (seenShots.has(idFold)) fail('DIRECTORSPEC_SHOT_ID_COLLISION', `${at}/shot_id`, shot.shot_id, '规范化后唯一的镜头标识');
+    seenShots.add(idFold);
     assertSafeShotModule(shot.module, `${at}/module`);
     if (shot.lighting_mood?.key_fill_ratio !== undefined && !KEY_FILL_RATIO_RE.test(shot.lighting_mood.key_fill_ratio)) {
       fail('DIRECTORSPEC_SCHEMA_INVALID', `${at}/lighting_mood/key_fill_ratio`, shot.lighting_mood.key_fill_ratio, '形如 N:M 的键辅光比');
@@ -326,7 +325,7 @@ function prepareSpec(spec, rawOptions = {}) {
       // Fail-Closed Conflict Rejection：anchor 显式声明 shot_id 时，规范化后必须与所属 shot 同标识，绝不静默改写或放行。
       if (t.shot_id !== undefined) {
         const anchorNorm = t.shot_id.toLowerCase();
-        if (unsafeKey(anchorNorm) || anchorNorm !== id) {
+        if (unsafeKey(anchorNorm) || anchorNorm !== idFold) {
           fail('INVALID_VALUE', `${at}/audio_beat_map/symbolic_tts_anchors/${j}/shot_id`, t.shot_id, `所属镜头 ${shot.shot_id} 的规范化标识（或省略 shot_id 字段）`);
         }
       }
@@ -404,7 +403,7 @@ function compilePreparedToFilmIR({ clean, options: opts, fps, fpsText, size, sho
     for (const group of DIRECTOR_EXTENSION_GROUPS) if (shot[group] !== undefined) ext[group] = shot[group];
     return {
       id, in: start, out, backend,
-      module: shot.module ?? `shots/${id}.mjs`,
+      module: shot.module ?? `shots/${id.toLowerCase()}.mjs`,
       colorRef: shot.color_ref ?? (renderTier === 'proxy_l1_animatic' ? 'srgb' : 'linear'),
       extensions: { [DIRECTOR_SPEC_EXTENSION_NS]: ext },
     };
