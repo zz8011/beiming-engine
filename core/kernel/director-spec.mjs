@@ -17,6 +17,7 @@ export const DIRECTOR_EXTENSION_GROUPS = Object.freeze(['optics', 'lighting_mood
 export const CONTRAST_CURVE_PRESETS = Object.freeze(['linear_neutral', 'filmic_soft', 'filmic_medium', 'filmic_punch', 'noir_steep', 'anime_cel_step', 'ink_wash_matte', 'pastel_lift', 'soft_low', 'neutral_linear', 'hard_high']);
 export const RENDER_TIER_BACKENDS = Object.freeze({ proxy_l1_animatic: 'page', webgpu_final: 'beiming-webgpu', cycles_final: 'ext.blender' });
 export const HYBRID_REF_CLASSES = Object.freeze(['layout_guide', 'palette_ref', 'silhouette_ref', 'motion_ref', 'still_frame', 'l1_blockout']);
+export const ALL_REF_CLASSES = Object.freeze([...HYBRID_REF_CLASSES, 'l3_hero']);
 export const FROZEN_PATHTRACE_BACKENDS = Object.freeze(['beiming-pt', 'beiming-vork', 'beiming-core-pt', 'pathtrace', 'ext.pt', 'core', 'vork', 'ext.vork']);
 
 const FROZEN_SET = new Set(FROZEN_PATHTRACE_BACKENDS);

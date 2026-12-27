@@ -271,9 +271,17 @@
       "loc": 106,
       "tokens": 1127
     },
+    "core/backends/gen-media/adapter.mjs": {
+      "loc": 97,
+      "tokens": 1133
+    },
+    "core/backends/gen-media/contract.mjs": {
+      "loc": 287,
+      "tokens": 3646
+    },
     "core/backends/index.mjs": {
-      "loc": 223,
-      "tokens": 1435
+      "loc": 231,
+      "tokens": 1494
     },
     "core/backends/ipc-jsonl.mjs": {
       "loc": 413,
@@ -576,12 +584,12 @@
       "tokens": 1653
     },
     "core/kernel/director-spec.mjs": {
-      "loc": 483,
-      "tokens": 6395
+      "loc": 484,
+      "tokens": 6411
     },
     "core/kernel/errors.mjs": {
-      "loc": 197,
-      "tokens": 2328
+      "loc": 199,
+      "tokens": 2350
     },
     "core/kernel/film-ir.mjs": {
       "loc": 360,
