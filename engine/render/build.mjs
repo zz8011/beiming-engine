@@ -740,7 +740,12 @@ const video = {
     const timeoutSec = ctx.opts.timeout || Math.round(240 + per * (ctx.opts.gpu === 'required' ? 6 : 12));
     try {
       const qaFilm = ctx.filmEffective?.path || path.join(ctx.film.dir, 'film.json');
-      await ctx.exec(process.execPath, [R('video.mjs'), ctx.film.pageDir, ...videoArgs(ctx), '--out', out, '--qa-records', ctx.run.work, '--qa-film', qaFilm],
+      const effectiveFilmArgs = ctx.filmEffective?.path && ctx.supports('video.mjs', '--effective-film')
+        ? ['--effective-film', ctx.filmEffective.path,
+           ...(path.resolve(ctx.film.dir) !== path.resolve(ctx.film.pageDir) && ctx.supports('video.mjs', '--film-dir')
+             ? ['--film-dir', ctx.film.dir] : [])]
+        : [];
+      await ctx.exec(process.execPath, [R('video.mjs'), ctx.film.pageDir, ...videoArgs(ctx), ...effectiveFilmArgs, '--out', out, '--qa-records', ctx.run.work, '--qa-film', qaFilm],
         // ipcStop：停止时先发 IPC 停止通知、等它自己收尾写完定稿（跨平台，Windows 上不能靠信号），等不到再结束进程树
         { label: '逐帧渲染（video.mjs）', timeoutSec, stallSec: ctx.opts.stall || 300, ipcStop: true, ...signalOpt(ctx) });
     } finally {
@@ -775,12 +780,6 @@ export function videoArgs(ctx) {
   const a = ['--size', sizeArg(ctx), '--fps', String(ctx.fps), '--workers', String(ctx.opts.workers), ...queryArgs(ctx)];
   if (ctx.anyFps || ctx.fps !== ctx.film.fps) a.push('--any-fps');
   if (ctx.supports('video.mjs', '--gpu')) a.push('--gpu', ctx.opts.gpu);
-  if (ctx.filmEffective?.path && ctx.supports('video.mjs', '--effective-film')) {
-    a.push('--effective-film', ctx.filmEffective.path);
-    if (path.resolve(ctx.film.dir) !== path.resolve(ctx.film.pageDir) && ctx.supports('video.mjs', '--film-dir')) {
-      a.push('--film-dir', ctx.film.dir);
-    }
-  }
   // --size 的工作版：档位对象的画幅已被换成 --size（sizeOverride），不能再把档位交给 video.mjs
   const onProfile = !ctx.profile.custom && !ctx.profile.sizeOverride && ctx.width === ctx.profile.width && ctx.height === ctx.profile.height && ctx.fps === ctx.profile.fps;
   if (onProfile && ctx.supports('video.mjs', '--profile')) a.push('--profile', ctx.profile.id);

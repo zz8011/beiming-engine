@@ -231,15 +231,23 @@ export async function openFilm(dir, {
   const policy = resolveGpuPolicy(gpu);
   if (signal?.aborted) throw signal.reason;
   const srv = await serve();
-  srv.allowRoot(path.resolve(dir));
+  const dirAbs = path.resolve(dir);
+  srv.allowRoot(dirAbs);
+  const filmAbs = filmDir ? path.resolve(filmDir) : null;
+  if (filmAbs && filmAbs !== dirAbs) srv.allowRoot(filmAbs);
   const overrideDisposers = [];
+  const clearFilmOverrides = () => { while (overrideDisposers.length) overrideDisposers.pop()(); };
   if (effectiveFilm) {
     const effAbs = path.resolve(effectiveFilm);
-    const targets = new Set([path.join(path.resolve(dir), 'film.json')]);
-    if (filmDir) targets.add(path.join(path.resolve(filmDir), 'film.json'));
-    for (const target of targets) overrideDisposers.push(srv.setFileOverride(target, effAbs));
+    const targets = new Set([path.join(dirAbs, 'film.json')]);
+    if (filmAbs) targets.add(path.join(filmAbs, 'film.json'));
+    try {
+      for (const target of targets) overrideDisposers.push(srv.setFileOverride(target, effAbs));
+    } catch (err) {
+      clearFilmOverrides();
+      throw err;
+    }
   }
-  const clearFilmOverrides = () => { while (overrideDisposers.length) overrideDisposers.pop()(); };
   const origin = `http://127.0.0.1:${srv.port}`;
   let browser;
   try {

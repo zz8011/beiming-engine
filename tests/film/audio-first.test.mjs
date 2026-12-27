@@ -24,6 +24,7 @@ import { closeSession, openSession, planSession } from '../../tools/film/lib/ses
 import { findPython } from '../../tools/film/lib/repo.mjs';
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import { createServer } from '../../engine/render/lib/server.mjs';
+import { pageSteps, videoArgs } from '../../engine/render/build.mjs';
 import { validateFilm } from '../../engine/production/film-core.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -409,22 +410,30 @@ test('Codex-R1 回归 [P1/P2×4]：有效时间线透传渲染与还原、FPS+Au
       assert.ok(fs.existsSync(ctxA.art.otio));
       assert.ok(fs.existsSync(ctxA.filmEffective.path));
 
-      // 验证本地 HTTP 服务带外拦截 /film.json 响应直接返回 36 帧 film.effective.json（含 pageDir !== filmDir 镜像覆盖）
+      // 验证本地 HTTP 服务带外拦截 /film.json 响应直接返回 36 帧 film.effective.json（含 pageDir !== filmDir 镜像覆盖与并发句柄令牌栈）
       const srv = createServer({ root: ROOT });
       await srv.listen(0);
       try {
         srv.allowRoot(dir);
-        const clearOverride = srv.setFileOverride(filmJsonPath, ctxA.filmEffective.path);
         const relUrl = `/${path.relative(ROOT, filmJsonPath).split(path.sep).join('/')}`;
+        const d0 = srv.setFileOverride(filmJsonPath, ctxA.filmEffective.path);
+        const d1 = srv.setFileOverride(filmJsonPath, ctxA.filmEffective.path);
         const resp = await fetch(`http://127.0.0.1:${srv.port}${relUrl}`);
         assert.equal(resp.status, 200);
         const served = await resp.json();
         assert.equal(served.output.frameCount, 36, 'HTTP 注入路径必须真实返回回填后的 36 帧');
         assert.equal(served.shots[0].out, 36);
-        clearOverride();
+        d0();
+        d0(); // 幂等：重复释放同一句柄不影响仍在生效的 d1
+        const respAfterD0 = await fetch(`http://127.0.0.1:${srv.port}${relUrl}`);
+        assert.equal(respAfterD0.status, 200);
+        const servedAfterD0 = await respAfterD0.json();
+        assert.equal(servedAfterD0.output.frameCount, 36, '释放 d0 后只要 d1 仍存活，/film.json 必须继续返回 36 帧 effective');
+        d1();
+        d1(); // 幂等：栈空删除后再次调用不报错
         const respOrig = await fetch(`http://127.0.0.1:${srv.port}${relUrl}`);
         const servedOrig = await respOrig.json();
-        assert.equal(servedOrig.output.frameCount, 24, '清除覆盖后立即恢复读取未改动的 24 帧源 film.json');
+        assert.equal(servedOrig.output.frameCount, 24, '全部并发句柄释放后立即恢复读取未改动的 24 帧源 film.json');
       } finally {
         await srv.close();
       }
@@ -609,6 +618,122 @@ test('P1-2 回归（真实 validateFilm 断言）：Case 1A 缩帧 96->48、Case
   assert.ok(resA.raw.shots[1].actorClockOrigin && typeof resA.raw.shots[1].actorClockOrigin.hero === 'number');
   assert.ok(resB.raw.shots[1].actorClockOrigin && resB.raw.shots[1].actorClockOrigin.hero <= resB.raw.shots[1].in);
   totalSamplesChecked += 5;
+});
+
+test('P1-2 回归（击杀 M2 变异）：video.key 剥离 run.id 路径实现跨 runDir 缓存命中、probe/video 真实透传 --effective-film 与 markFrames 偏移', async () => {
+  const dir = makeTempFilmDir('af-m2-');
+  try {
+    const filmDir = path.join(dir, 'film');
+    const pageDir = path.join(dir, 'page');
+    fs.mkdirSync(path.join(filmDir, 'audio'), { recursive: true });
+    fs.mkdirSync(pageDir, { recursive: true });
+    fs.writeFileSync(path.join(filmDir, 'audio', 'S001.wav'), makePcmWav(1000)); // 24 帧 @ 24fps
+    fs.writeFileSync(path.join(filmDir, 'audio', 'S002.wav'), makePcmWav(2000)); // 48 帧 @ 24fps -> 总 72 帧
+    fs.writeFileSync(path.join(filmDir, 'index.html'), '<!doctype html><script>window.DUR=3;window.READY=true;window.render=()=>{};</script>\n');
+    fs.writeFileSync(path.join(pageDir, 'index.html'), '<!doctype html><script>window.DUR=3;window.READY=true;window.render=()=>{};</script>\n');
+    fs.writeFileSync(path.join(filmDir, 'film.json'), `${JSON.stringify({
+      schemaVersion: 2,
+      id: 'm2-film',
+      title: 'M2 Regression',
+      route: 'c',
+      backend: 'canvas',
+      output: { profile: 'web-1080p24', width: 1920, height: 1080, fps: 24, frameCount: 48 },
+      shots: [
+        { id: 'S001', in: 0, out: 24, audio: 'audio/S001.wav' },
+        { id: 'S002', in: 24, out: 48, audio: 'audio/S002.wav' },
+      ],
+      events: [
+        { id: 'ev1', frame: 10, shot: 'S001' },
+        { id: 'ev2', frame: 36, shot: 'S002' },
+      ],
+      credits: [],
+      aigc: { contains: false },
+    }, null, 2)}\n`);
+
+    // 1) markFrames 在 --audio-first 扩镜后与 S002 边界偏移同步（S002 从 24..48 -> 24..72，原 36 仍落在 36；若 S001 扩到 36 帧则原 S002 帧 36 -> 48）
+    fs.writeFileSync(path.join(filmDir, 'audio', 'S001.wav'), makePcmWav(1500)); // 36 帧
+    const planned = planSession({ kind: 'build', filmArg: filmDir, opts: { audioFirst: true, noQa: true, outRoot: path.join(dir, 'out-plan') } });
+    assert.equal(planned.frames, 84);
+    assert.deepEqual(planned.markFrames, [10, 48], 'planSession markFrames 必须按 S002 新起点 (36 + 12 = 48) 重算');
+
+    // 2) 同一 filmEffective.sha256 在不同 outRoot / runDir 下 video.key 完全一致，且 videoArgs 不含 --effective-film / --film-dir / runDir
+    const steps = pageSteps({ kind: 'build' });
+    const probeStep = steps.find(s => s.id === 'probe');
+    const videoStep = steps.find(s => s.id === 'video');
+    const hashJson = v => createHash('sha256').update(JSON.stringify(v)).digest('hex');
+    const makeCtx = (runDir, effPath, effSha) => {
+      const work = path.join(runDir, 'work');
+      fs.mkdirSync(work, { recursive: true });
+      const execCalls = [];
+      return {
+        execCalls,
+        ctx: {
+          width: 1920, height: 1080, fps: 24, frames: 84, anyFps: false, query: null,
+          opts: { workers: 2, gpu: 'software-ok', renderer: 'playwright', timeout: 0, stall: 0 },
+          profile: { id: 'web-1080p24', width: 1920, height: 1080, fps: 24, custom: false, sizeOverride: false },
+          film: { dir: filmDir, pageDir, fps: 24, raw: {} },
+          filmEffective: { path: effPath, sha256: effSha },
+          run: { dir: runDir, work },
+          meta: { probe: { gpu: 'mock-gpu' } },
+          tools: { playwright: '1.0', browser: 'chrome', ffmpeg: '7.0' },
+          supports: () => true,
+          hashJson,
+          hashTree: p => `tree:${path.basename(p)}`,
+          fileHash: p => `file:${path.basename(p)}`,
+          warn: () => {},
+          fail: (code, short, msg) => { throw new Error(`${code}:${short}:${msg}`); },
+          relLog: s => `${s}.log`,
+          media: {
+            probe: async () => ({ frames: 84, width: 1920, height: 1080, fps: 24, fpsRaw: '24/1', color: 'bt709', pixFmt: 'yuv420p' }),
+            encoderInfo: () => 'libx264',
+          },
+          exec: async (bin, args) => {
+            execCalls.push({ bin, args });
+            const probeIdx = args.indexOf('--probe');
+            if (probeIdx >= 0) {
+              fs.writeFileSync(args[probeIdx + 1], JSON.stringify({ dur: 84 / 24, gpu: 'mock-gpu', software: false, evCount: 0, hasTimeline: false, hasTexts: true, renderFps: 24, title: 'M2' }));
+            }
+            return { code: 0, stdout: '', stderr: '' };
+          },
+        },
+      };
+    };
+
+    const runDirA = path.join(dir, 'out-a', '20261227-000001-aaaa');
+    const runDirB = path.join(dir, 'out-b', '20261227-000002-bbbb');
+    const effPathA = path.join(runDirA, 'film.effective.json');
+    const effPathB = path.join(runDirB, 'film.effective.json');
+    const wrapA = makeCtx(runDirA, effPathA, 'deadbeef'.repeat(8));
+    const wrapB = makeCtx(runDirB, effPathB, 'deadbeef'.repeat(8));
+    const wrapC = makeCtx(runDirB, effPathB, 'cafebabe'.repeat(8));
+
+    const vArgsA = videoArgs(wrapA.ctx);
+    assert.ok(!vArgsA.includes('--effective-film'), 'videoArgs 禁止包含 --effective-film（否则 runDir 会污染 video.key）');
+    assert.ok(!vArgsA.includes('--film-dir'), 'videoArgs 禁止包含 --film-dir');
+    assert.ok(!vArgsA.some(a => a.includes('out-a') || a.includes('20261227-000001-aaaa')), 'videoArgs 禁止包含 runDir');
+
+    const keyA = await videoStep.key(wrapA.ctx);
+    const keyB = await videoStep.key(wrapB.ctx);
+    const keyC = await videoStep.key(wrapC.ctx);
+    assert.equal(keyA, keyB, '同 filmEffective.sha256 不同 outRoot/runDir 下 video.key 必须完全一致');
+    assert.notEqual(keyA, keyC, '不同 filmEffective.sha256 必须产生不同 video.key');
+
+    // 3) probe.run 与 video.run 必须真实向子进程透传 --effective-film（以及 pageDir !== filmDir 时的 --film-dir），击杀 M2 变异
+    await probeStep.run(wrapA.ctx);
+    await videoStep.run(wrapA.ctx);
+    const probeCall = wrapA.execCalls.find(c => c.args[0].endsWith('events.mjs'));
+    const videoCall = wrapA.execCalls.find(c => c.args[0].endsWith('video.mjs'));
+    assert.ok(probeCall, 'probe.run 必须调用 events.mjs');
+    assert.ok(videoCall, 'video.run 必须调用 video.mjs');
+    assert.equal(probeCall.args[probeCall.args.indexOf('--effective-film') + 1], effPathA, 'probe.run 必须透传 --effective-film');
+    assert.equal(probeCall.args[probeCall.args.indexOf('--film-dir') + 1], filmDir, 'probe.run 跨目录必须透传 --film-dir');
+    assert.equal(videoCall.args[videoCall.args.indexOf('--effective-film') + 1], effPathA, 'video.run 必须透传 --effective-film');
+    assert.equal(videoCall.args[videoCall.args.indexOf('--film-dir') + 1], filmDir, 'video.run 跨目录必须透传 --film-dir');
+    assert.equal(videoCall.args[videoCall.args.indexOf('--qa-film') + 1], effPathA, 'video.run 必须透传 --qa-film');
+    totalSamplesChecked += 4;
+  } finally {
+    await fsRetryRm(dir, { recursive: true, force: true });
+  }
 });
 
 test('样本分母守卫：audio_first_samples_checked > 0（0 样本判 FAIL）', () => {

@@ -70,8 +70,9 @@ export function createServer({ root, allow = [], middleware = null } = {}) {
       if (x.status === 404 && x.rel === 'favicon.ico') return done(204);
       if (x.status) return done(x.status);
       let mimePath = x.file;
-      if (fileOverrides.has(x.file)) {
-        x = { ...x, file: fileOverrides.get(x.file) };
+      const stack = fileOverrides.get(x.file);
+      if (stack?.length) {
+        x = { ...x, file: stack[stack.length - 1].file };
       }
       let st;
       try { st = fs.statSync(x.file); } catch { return done(404); }
@@ -123,8 +124,20 @@ export function createServer({ root, allow = [], middleware = null } = {}) {
       if (!overrideFile) { fileOverrides.delete(key); return () => {}; }
       const val = real(overrideFile);
       if (!val || !fs.statSync(val).isFile()) throw new Error(`只读覆盖文件不存在：${overrideFile}`);
-      fileOverrides.set(key, val);
-      return () => { if (fileOverrides.get(key) === val) fileOverrides.delete(key); };
+      const token = Symbol();
+      let stack = fileOverrides.get(key);
+      if (!stack) { stack = []; fileOverrides.set(key, stack); }
+      stack.push({ token, file: val });
+      let disposed = false;
+      return () => {
+        if (disposed) return;
+        disposed = true;
+        const cur = fileOverrides.get(key);
+        if (!cur) return;
+        const idx = cur.findIndex(entry => entry.token === token);
+        if (idx >= 0) cur.splice(idx, 1);
+        if (cur.length === 0) fileOverrides.delete(key);
+      };
     },
     onRequest(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     listen(p = 0) {
