@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://beiming.engine/schemas/ext-gen-media.1.0.schema.json",
+  "title": "Beiming Open Plugin Contracts ext.gen-video/1.0 & ext.gen-image/1.0",
+  "$defs": {
+    "shot_id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]*$", "minLength": 1, "maxLength": 64 },
+    "sha256_hex": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "ref_class": { "type": "string", "enum": ["layout_guide", "palette_ref", "silhouette_ref", "motion_ref", "still_frame", "l1_blockout", "l3_hero"] },
+    "render_tier": { "type": "string", "enum": ["proxy_l1_animatic", "webgpu_final", "cycles_final", "hybrid_l1_ref"] },
+    "target_style": { "type": "string", "enum": ["photoreal_ambient", "stylized_2d", "stylized_3d", "hybrid_editorial", "neutral"] },
+    "proxy_video": {
+      "type": "object", "additionalProperties": false, "required": ["path"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 }, "depth_path": { "type": "string", "minLength": 1 },
+        "normal_path": { "type": "string", "minLength": 1 }, "mask_path": { "type": "string", "minLength": 1 },
+        "sha256": { "$ref": "#/$defs/sha256_hex" }
+      }
+    },
+    "reference_item": {
+      "type": "object", "additionalProperties": false, "required": ["id", "ref_class", "path", "sha256"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 }, "ref_class": { "$ref": "#/$defs/ref_class" },
+        "path": { "type": "string", "minLength": 1 }, "sha256": { "$ref": "#/$defs/sha256_hex" },
+        "role": { "type": "string", "minLength": 1, "maxLength": 64 }
+      }
+    },
+    "shot_card": {
+      "type": "object", "additionalProperties": false, "required": ["prompt"],
+      "properties": {
+        "prompt": { "type": "string", "minLength": 1, "maxLength": 4000 }, "negative_prompt": { "type": "string", "maxLength": 2000 },
+        "camera_motion": { "type": "string", "minLength": 1, "maxLength": 200 }, "focal_length_mm": { "type": "number", "exclusiveMinimum": 0, "maximum": 1200 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 500 }, "duration_sec": { "type": "number", "exclusiveMinimum": 0, "maximum": 120 },
+        "fps": { "type": "integer", "minimum": 1, "maximum": 120 }, "resolution": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "integer", "minimum": 2 } },
+        "seed": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "gen_video_request": {
+      "type": "object", "additionalProperties": false,
+      "required": ["format", "shot_id", "mode", "ref_class", "reference_pack", "shot_card", "retake_budget"],
+      "properties": {
+        "format": { "const": "ext.gen-video/1.0" }, "shot_id": { "$ref": "#/$defs/shot_id" },
+        "mode": { "type": "string", "enum": ["i2v", "v2v", "t2v", "control_v2v"] }, "ref_class": { "$ref": "#/$defs/ref_class" },
+        "render_tier": { "$ref": "#/$defs/render_tier" }, "target_style": { "$ref": "#/$defs/target_style" },
+        "forbid_l3_hero_i2v": { "type": "boolean" }, "proxy_video": { "$ref": "#/$defs/proxy_video" },
+        "reference_pack": { "type": "array", "items": { "$ref": "#/$defs/reference_item" } }, "shot_card": { "$ref": "#/$defs/shot_card" },
+        "retake_budget": { "type": "integer", "minimum": 1, "maximum": 3 }, "attempt": { "type": "integer", "minimum": 1, "maximum": 3 },
+        "seed": { "type": "integer", "minimum": 0 }, "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 3600000 }
+      }
+    },
+    "gen_image_request": {
+      "type": "object", "additionalProperties": false,
+      "required": ["format", "shot_id", "mode", "ref_class", "reference_pack", "shot_card", "retake_budget"],
+      "properties": {
+        "format": { "const": "ext.gen-image/1.0" }, "shot_id": { "$ref": "#/$defs/shot_id" },
+        "mode": { "type": "string", "enum": ["t2i", "i2i", "control_i2i", "inpaint"] }, "ref_class": { "$ref": "#/$defs/ref_class" },
+        "render_tier": { "$ref": "#/$defs/render_tier" }, "target_style": { "$ref": "#/$defs/target_style" },
+        "proxy_video": { "$ref": "#/$defs/proxy_video" }, "reference_pack": { "type": "array", "items": { "$ref": "#/$defs/reference_item" } },
+        "shot_card": { "$ref": "#/$defs/shot_card" }, "retake_budget": { "type": "integer", "minimum": 1, "maximum": 3 },
+        "attempt": { "type": "integer", "minimum": 1, "maximum": 3 }, "seed": { "type": "integer", "minimum": 0 },
+        "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 3600000 }
+      }
+    }
+  },
+  "oneOf": [{ "$ref": "#/$defs/gen_video_request" }, { "$ref": "#/$defs/gen_image_request" }]
+}

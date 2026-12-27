@@ -15,6 +15,8 @@ export const CANONICAL_ERROR_TABLE = Object.freeze(Object.fromEntries([
   row('VERIFY_ASSET_DIGEST_MISMATCH', 422, 4, 'contract.asset-digest-mismatch'),
   row('VERIFY_DIGEST_MISMATCH', 422, 4, 'contract.asset-digest-mismatch'),
   row('VERIFY_LAYER_A_LINT_FAILED', 422, 4, 'contract.layer-a-lint-failed'),
+  row('PREVISWORLD_L3_HERO_I2V_FORBIDDEN', 422, 4, 'contract.previsworld-l3-hero-i2v-forbidden'),
+  row('RETAKE_BUDGET_EXCEEDED', 422, 4, 'contract.retake-budget-exceeded'),
   row('ENV_BACKEND_MISSING', 503, 3, 'env.backend-missing'),
   row('ENV_BACKEND_UNAVAILABLE', 503, 3, 'env.backend-unavailable'),
   row('ENV_HARDWARE_INSUFFICIENT', 503, 3, 'env.hardware-insufficient'),
