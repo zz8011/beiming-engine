@@ -87,6 +87,10 @@ export function effectiveFilm(film, spec) {
   if (raw.schemaVersion === undefined && !('dur' in raw)) raw.schemaVersion = 2;
 
   const hasExplicitShots = Array.isArray(spec.shots) && spec.shots.length > 0;
+  const origShotsById = new Map();
+  if (Array.isArray(raw.shots)) {
+    for (const s of raw.shots) if (isObj(s) && typeof s.id === 'string' && isInt(s.in) && isInt(s.out)) origShotsById.set(s.id, { in: s.in, out: s.out });
+  }
   if (hasExplicitShots) {
     raw.shots = spec.shots.map((s, i) => {
       const orig = Array.isArray(raw.shots) && isObj(raw.shots[i]) ? raw.shots[i] : {};
@@ -94,21 +98,34 @@ export function effectiveFilm(film, spec) {
     });
     if (Array.isArray(spec.extraChanges)) changes.push(...spec.extraChanges);
   }
+  if (k !== 1 && !hasExplicitShots && Array.isArray(raw.shots)) {
+    raw.shots = retimeShots(raw.shots, k, frames, { oldFrames: film.frameCount });
+    changes.push(`镜头表按 ×${k.toFixed(4)} 换算`);
+  }
+  if ((hasExplicitShots || k !== 1) && Array.isArray(raw.events)) {
+    let n = 0;
+    raw.events = raw.events.map(e => {
+      if (!isObj(e) || !isInt(e.frame)) return e;
+      const shot = Array.isArray(raw.shots) ? raw.shots.find(s => isObj(s) && s.id === e.shot && isInt(s.in) && isInt(s.out)) : null;
+      const origShot = hasExplicitShots && typeof e.shot === 'string' ? origShotsById.get(e.shot) : null;
+      const lo = shot ? shot.in : 0, hi = shot ? shot.out - 1 : frames - 1;
+      const endHi = shot ? shot.out : frames;
+      const nextFrame = shot && origShot
+        ? clamp(shot.in + Math.round((e.frame - origShot.in) * k), lo, hi)
+        : clamp(Math.round(e.frame * k), lo, hi);
+      const o = { ...e, frame: nextFrame };
+      if (isInt(e.end)) {
+        const nextEnd = shot && origShot
+          ? clamp(shot.in + Math.round((e.end - origShot.in) * k), nextFrame + 1, endHi)
+          : clamp(Math.round(e.end * k), nextFrame + 1, endHi);
+        o.end = nextEnd;
+      }
+      if (o.frame !== e.frame || o.end !== e.end) n++;
+      return o;
+    });
+    if (n) changes.push(`${n} 个事件的帧号已按镜头边界与帧率重算（落在所属镜头内）`);
+  }
   if (k !== 1) {
-    if (!hasExplicitShots && Array.isArray(raw.shots)) { raw.shots = retimeShots(raw.shots, k, frames, { oldFrames: film.frameCount }); changes.push(`镜头表按 ×${k.toFixed(4)} 换算`); }
-    if (Array.isArray(raw.events)) {
-      let n = 0;
-      raw.events = raw.events.map(e => {
-        if (!isObj(e) || !isInt(e.frame)) return e;
-        const shot = Array.isArray(raw.shots) ? raw.shots.find(s => isObj(s) && s.id === e.shot && isInt(s.in) && isInt(s.out)) : null;
-        const lo = shot ? shot.in : 0, hi = shot ? shot.out - 1 : frames - 1;
-        const o = { ...e, frame: clamp(Math.round(e.frame * k), lo, hi) };
-        if (isInt(e.end)) o.end = clamp(Math.round(e.end * k), o.frame + 1, frames);
-        n++;
-        return o;
-      });
-      if (n) changes.push(`${n} 个事件的帧号按比例换算（落在所属镜头内）`);
-    }
     if (Array.isArray(raw.holds)) raw.holds = raw.holds.map(h => retimeRange(h, k, frames));
     if (isInt(raw.posterFrame)) raw.posterFrame = Math.min(Math.round(raw.posterFrame * k), frames - 1);
     if (isObj(raw.qa)) {

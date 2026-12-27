@@ -195,6 +195,14 @@ export function planSession({ kind, filmArg, opts }) {
   const audio = opts.audio ? audioOverride(film, opts.audio) : film.audio;
   let audioFirst = null;
   if (opts.audioFirst) {
+    if (film.route === 'b') {
+      throw new FilmError(
+        EXIT.CONTRACT,
+        'audio-first-native-unsupported',
+        'B 路线（原生）按 film.json 与 native.audio 静态出片，暂不支持 --audio-first 动态回填帧长',
+        '先在 film.json 更新镜头与帧数，或使用 A / C / D 路线执行 --audio-first',
+      );
+    }
     audioFirst = resolveAudioFirstPlan({ film, audio, fps, shots, width, height });
     shots = audioFirst.shots;
     frames = audioFirst.frames;

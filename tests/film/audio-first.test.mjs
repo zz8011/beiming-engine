@@ -423,6 +423,65 @@ test('Codex-R1 回归 [P1/P2×4]：有效时间线透传渲染与还原、FPS+Au
   }
 });
 
+test('Codex-R2 回归 [P2×2]：k===1 扩镜后事件偏移重算、B 路线 --audio-first Fail-Closed', async () => {
+  // [P2 #2] k === 1（同 24fps）时 --audio-first 扩展 S1 后，S2 绑定事件（含 end 帧）随 S2 偏移后移且不越界
+  const sameFpsFilm = {
+    id: 'shift-events',
+    file: path.join(ROOT, 'films/fake/film.json'),
+    width: 1920,
+    height: 1080,
+    fps: 24,
+    frameCount: 48,
+    raw: {
+      schemaVersion: 2,
+      id: 'shift-events',
+      output: { profile: 'web-1080p24', width: 1920, height: 1080, fps: 24, frameCount: 48 },
+      shots: [{ id: 'S001', in: 0, out: 24 }, { id: 'S002', in: 24, out: 48 }],
+      events: [
+        { id: 'ev_s1', frame: 6, end: 12, shot: 'S001' },
+        { id: 'ev_s2', frame: 30, end: 36, shot: 'S002' },
+      ],
+    },
+  };
+  const shifted = effectiveFilm(sameFpsFilm, {
+    profileId: 'web-1080p24',
+    width: 1920,
+    height: 1080,
+    fps: 24,
+    frames: 60,
+    shots: [{ id: 'S001', in: 0, out: 36 }, { id: 'S002', in: 36, out: 60 }],
+    extraChanges: ['Audio-First 回填 2 镜'],
+  });
+  assert.equal(shifted.raw.events[0].frame, 6);
+  assert.equal(shifted.raw.events[0].end, 12);
+  assert.equal(shifted.raw.events[1].frame, 42, 'S1 扩 12 帧后 S2 事件起点应从 30 后移至 42');
+  assert.equal(shifted.raw.events[1].end, 48, 'S1 扩 12 帧后 S2 事件终点应从 36 后移至 48');
+  assert.ok(shifted.raw.events[1].frame >= 36 && shifted.raw.events[1].frame < 60);
+  assert.ok(shifted.raw.events[1].end <= 60);
+  totalSamplesChecked += 2;
+
+  // [P2 #3] B 路线（native）启用 --audio-first 明确 Fail-Closed 报错拒绝
+  const dirB = makeTempFilmDir('af-route-b-');
+  try {
+    fs.writeFileSync(path.join(dirB, 'film.json'), `${JSON.stringify({
+      schemaVersion: 2,
+      id: 'af-native-b',
+      title: 'Native Route B',
+      route: 'b',
+      backend: 'native',
+      output: { profile: 'web-1080p24', width: 1920, height: 1080, fps: 24, frameCount: 24 },
+      shots: [{ id: 'S001', in: 0, out: 24 }],
+      credits: [{ role: 'author', name: 'test' }],
+      aigc: { contains: false },
+    }, null, 2)}\n`);
+    assert.throws(() => planSession({ kind: 'build', filmArg: dirB, opts: { audioFirst: true } }),
+      err => err instanceof FilmError && err.exitCode === EXIT.CONTRACT && err.short === 'audio-first-native-unsupported');
+    totalSamplesChecked += 1;
+  } finally {
+    await fsRetryRm(dirB, { recursive: true, force: true });
+  }
+});
+
 test('样本分母守卫：audio_first_samples_checked > 0（0 样本判 FAIL）', () => {
   console.log(`audio_first_samples_checked=${totalSamplesChecked}`);
   assert.ok(totalSamplesChecked >= 20, `样本数不足：${totalSamplesChecked}`);
