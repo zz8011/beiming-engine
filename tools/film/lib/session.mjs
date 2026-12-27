@@ -218,7 +218,7 @@ export function planSession({ kind, filmArg, opts }) {
   return { film, profile, width, height, fps, frames, shots, cuts, markFrames, query, audio, audioFirst, outRoot, size, sizeWork, effective, warnings, notes };
 }
 
-export async function openSession({ command, kind, filmArg, opts, plan = null }) {
+export async function openSession({ command, kind, filmArg, opts, plan = null, preflightFn = preflight }) {
   const p = plan || planSession({ kind, filmArg, opts });
   const { film, profile, width, height, fps, frames, shots, cuts, markFrames, query, audio, outRoot, warnings, notes } = p;
 
@@ -288,7 +288,7 @@ export async function openSession({ command, kind, filmArg, opts, plan = null })
         ctx.legacy.place(ctx.film.file, ctx.filmEffective.path);
       }
     }
-    await preflight(ctx);
+    await preflightFn(ctx);
   } catch (e) { await closeSession(ctx, { error: e }); throw e; }
   writeRunJson(ctx, { status: 'running' });
   if (meteredCommand(ctx) && usageReceiptFile) writeUsageReceipt({ command: `film ${command}`, final: false }, { file: usageReceiptFile });

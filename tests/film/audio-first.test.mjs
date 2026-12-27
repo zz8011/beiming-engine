@@ -386,7 +386,13 @@ test('Codex-R1 回归 [P1/P2×4]：有效时间线透传渲染与还原、FPS+Au
     });
     const filmJsonPath = path.join(dir, 'film.json');
     const origFilmText = fs.readFileSync(filmJsonPath, 'utf8');
-    const ctx = await openSession({ command: 'build', kind: 'build', filmArg: dir, opts: { audioFirst: true, noQa: true } });
+    const ctx = await openSession({
+      command: 'build',
+      kind: 'build',
+      filmArg: dir,
+      opts: { audioFirst: true, noQa: true },
+      preflightFn: async () => {},
+    });
     try {
       const liveFilm = JSON.parse(fs.readFileSync(filmJsonPath, 'utf8'));
       assert.equal(ctx.frames, 36);
