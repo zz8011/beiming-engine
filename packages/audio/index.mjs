@@ -5,7 +5,9 @@ export {
 } from './bs1770.mjs';
 export { LIMITER_MARGIN_DB, LOOKAHEAD, MAX_GAIN_DB, master } from './master.mjs';
 export {
-  SAMPLE_RATE, anchorStart, filmSampleCount, frameToSample, globalSample, parseRational,
+  AAC_PREROLL_SAMPLES, MAX_AAC_PREROLL_SAMPLES, SAMPLE_RATE, anchorStart,
+  computeAacPrerollPlan, filmSampleCount, frameToSample, globalSample,
+  normalizeAacPrerollSamples, parseRational, trimAacPrerollSamples,
 } from './timeline.mjs';
 export {
   ALLOWED_LICENSES, AUDIO_LOCK_SCHEMA, AudioLockError, BLOCKED_NON_COMMERCIAL_MODELS,

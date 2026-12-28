@@ -1,10 +1,14 @@
 // 北冥引擎 · FFmpeg 容器编码探测、音频 WAV 序列化与异构像素格式归一化转换。
 // SPDX-License-Identifier: MIT
 import { spawnSync } from 'node:child_process';
+import { CoreError } from '../kernel/errors.mjs';
 import { assertFinitePixels, assertFinitePixelValue } from '../kernel/spi.mjs';
 import { agxEval, linearToSrgbChannel } from '../media/color/agx.mjs';
+import { AAC_PREROLL_SAMPLES, computeAacPrerollPlan, normalizeAacPrerollSamples } from '../../packages/audio/timeline.mjs';
 import { envMissing, invalid } from './errors-helper.mjs';
 import { float16ToFloat32 } from './media-inspect.mjs';
+
+export { AAC_PREROLL_SAMPLES };
 
 const OPUS_NATIVE_RATES = new Set([8000, 12000, 16000, 24000, 48000]);
 const encoderProbeCache = new Map();
@@ -58,14 +62,65 @@ export function encodeStereoFloatWav(audio) {
   return buf;
 }
 
+/** 生成 AAC preroll 补偿与精确样本裁剪滤镜串（encodeFilter 精确封帧，decodeTrimFilter 跳过 preroll 零尾缀裁切） */
+export function buildAacPrerollTrimArgs(targetSamples, { aacPrerollSamples = AAC_PREROLL_SAMPLES, sampleRate = 48000 } = {}) {
+  let plan;
+  try {
+    plan = computeAacPrerollPlan(targetSamples, { aacPrerollSamples, sampleRate });
+  } catch (err) {
+    throw invalid(err.message, '/aacPrerollSamples', { targetSamples, aacPrerollSamples, sampleRate });
+  }
+  return Object.freeze({
+    plan,
+    encodeFilter: `apad,atrim=start_sample=0:end_sample=${plan.targetSamples},asetpts=PTS-STARTPTS`,
+    decodeTrimFilter: `atrim=start_sample=${plan.trimStartSample}:end_sample=${plan.trimEndSample},asetpts=PTS-STARTPTS`,
+  });
+}
+
+/** 零尾缀硬断言：解码或封装后样本数与目标样本数误差必须严格为 0，尾缀 > 0、截断 < 0 或非法 preroll 一律 fail-closed */
+export function assertZeroAacTail({ actualSamples, targetSamples, aacPrerollSamples = AAC_PREROLL_SAMPLES } = {}) {
+  let preroll;
+  try {
+    preroll = normalizeAacPrerollSamples(aacPrerollSamples);
+  } catch (err) {
+    throw invalid(err.message, '/aacPrerollSamples', aacPrerollSamples);
+  }
+  if (typeof targetSamples !== 'number' || !Number.isSafeInteger(targetSamples) || targetSamples <= 0) {
+    throw invalid('targetSamples 必须是正安全整数', '/targetSamples', targetSamples);
+  }
+  if (typeof actualSamples !== 'number' || !Number.isSafeInteger(actualSamples) || actualSamples < 0) {
+    throw invalid('actualSamples 必须是非负安全整数', '/actualSamples', actualSamples);
+  }
+  const tailErrorSamples = actualSamples - targetSamples;
+  if (tailErrorSamples !== 0) {
+    throw new CoreError({
+      code: 'VERIFY_DELIVERY',
+      path: '/audio/aacPrerollSamples',
+      received: { actualSamples, targetSamples, tailErrorSamples, aacPrerollSamples: preroll },
+      expected: `tailErrorSamples === 0（精确 ${targetSamples} 样本）`,
+      message: `AAC 零尾缀门禁失败：实测 ${actualSamples} 样本，目标 ${targetSamples} 样本，尾缀误差 ${tailErrorSamples} 样本`,
+    });
+  }
+  return Object.freeze({ ok: true, actualSamples, targetSamples, aacPrerollSamples: preroll, tailErrorSamples: 0 });
+}
+
 /**
  * 计算容器封装参数。
  * opts.colorSpace 默认 bt709：强制 scale 做 full→tv 范围 + bt709 矩阵转换并写齐 4 项 VUI 标签；
+ * opts.targetSamples 给定后按 AAC preroll 计划做精确样本裁剪（零尾缀）；
  * opts.targetDurationSec 给定后，音轨以 apad + atrim 精确对齐目标时长，替代会静默截断视频的裸 -shortest。
  */
 export function containerCodecArgs(ext, tempOut, encoders, audioInputPath = null, audioRate = 48000, opts = {}) {
-  const { colorSpace = 'bt709', targetDurationSec = null } = opts ?? {};
+  const { colorSpace = 'bt709', targetDurationSec = null, targetSamples = null, aacPrerollSamples } = opts ?? {};
+  if (aacPrerollSamples !== undefined) {
+    try { normalizeAacPrerollSamples(aacPrerollSamples); }
+    catch (err) { throw invalid(err.message, '/aacPrerollSamples', aacPrerollSamples); }
+  }
+  const sampleTrim = (targetSamples !== null && targetSamples !== undefined)
+    ? buildAacPrerollTrimArgs(targetSamples, { aacPrerollSamples: aacPrerollSamples ?? AAC_PREROLL_SAMPLES, sampleRate: audioRate })
+    : null;
   const audioAlign = (codecArgs) => {
+    if (sampleTrim) return [...codecArgs, '-af', sampleTrim.encodeFilter];
     if (targetDurationSec === null || targetDurationSec === undefined) return [...codecArgs, '-shortest'];
     return [...codecArgs, '-af', `apad,atrim=end=${targetDurationSec}`];
   };
@@ -89,7 +144,7 @@ export function containerCodecArgs(ext, tempOut, encoders, audioInputPath = null
   }
   const format = ext === '.mkv' ? 'matroska' : ext === '.mov' ? 'mov' : 'mp4';
   const faststart = (format === 'mp4' || format === 'mov') ? ['-movflags', '+faststart'] : [];
-  const tune = encoders.h264 === 'libx264' ? ['-crf', '18', '-preset', 'ultrafast'] : [];
+  const tune = encoders.h264 === 'libx264' ? ['-crf', '18', '-preset', 'ultrafast', '-bf', '0'] : [];
   // BT.709 TV VUI Parity：像素（scale 真转换）与标签（setparams + 编码器级）一起写，缺一不可（FFmpeg 8 实测只写标签会丢 primaries/trc）。
   const bt709 = colorSpace === 'bt709' ? [
     '-vf', 'scale=in_range=full:out_range=tv:out_color_matrix=bt709,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709',

@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { CoreError, plainRecord } from '../kernel/errors.mjs';
 import { alphaOverToSrgb8 as alphaOverToSrgb8Buffer, encodeSrgb8 as encodeSrgb8Buffer } from './alpha-over.mjs';
+import { lookupLut1D } from './lut.mjs';
 import { CompPool } from './pool.mjs';
 
 export { premultiply, unpremultiply, alphaOver, alphaOverScalar, encodeSrgb8Scalar, alphaOverToSrgb8Scalar, srgbCode8 } from './alpha-over.mjs';
@@ -182,6 +183,17 @@ export function createCompositor(options = {}) {
       }
     }
 
+    if (spec.extensions !== undefined && plainRecord(spec.extensions) && Object.hasOwn(spec.extensions, 'beiming.look') && spec.extensions['beiming.look'] !== undefined) {
+      applyLookStack(linear, spec.extensions['beiming.look'], {
+        width,
+        height,
+        frame: spec.frame ?? 0,
+        resolveLayer: spec.resolveLayer,
+        resolveLut: spec.resolveLut,
+        out: linear,
+      });
+    }
+
     const out = new Uint8Array(pixels * CHANNELS);
     encodeSrgb8Buffer(linear, out, { pool, simd });
     return out;
@@ -209,4 +221,215 @@ export function createCompositor(options = {}) {
   }
 
   return Object.freeze({ width, height, simd, composite, compositeBuffers, dispose });
+}
+
+// ── extensions['beiming.look'] 多层线性 RGBA 合成栈与三级调色管线 ──────────────
+const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const REL_PATH_RE = /^(?:[^/\\:.][^/\\:]*|\.[^/\\:.][^/\\:]*|\.\.[^/\\:]+|\.)(?:\/(?:[^/\\:.][^/\\:]*|\.[^/\\:.][^/\\:]*|\.\.[^/\\:]+|\.)?)*$/;
+const LOOK_KEYS = new Set(['layers', 'grade', 'raw']);
+const LAYER_KEYS = new Set(['module', 'params', 'opacity', 'blendMode']);
+const CDL_KEYS = new Set(['lift', 'gamma', 'gain']);
+const STAGE_KEYS = new Set(['pre', 'look', 'post']);
+const STAGE_SPEC_KEYS = new Set(['exposure', 'contrast', 'saturation', 'contrastCurve', 'lut', 'lift', 'gamma', 'gain']);
+const LEGACY_GRADE_KEYS = new Set(['paletteHex', 'contrastCurve', 'saturation']);
+const CURVE_GAIN = Object.freeze({
+  linear_neutral: 1, neutral_linear: 1, soft_low: 0.82, filmic_soft: 0.9,
+  filmic_medium: 1.08, filmic_punch: 1.22, hard_high: 1.35, noir_steep: 1.45,
+  anime_cel_step: 1.18, ink_wash_matte: 0.86, pastel_lift: 0.88,
+});
+
+export const LOOK_BLEND_MODES = Object.freeze(['normal', 'add', 'multiply', 'screen', 'overlay']);
+const BLEND_SET = new Set(LOOK_BLEND_MODES);
+
+function assertSafeRecord(obj, path, allowed = null) {
+  if (!plainRecord(obj)) throw invalidArgument(path, obj, '普通对象');
+  for (const key of Object.getOwnPropertyNames(obj)) {
+    if (PROTO_KEYS.has(key)) throw invalidArgument(`${path}/${key}`, key, '禁止原型链保留键');
+    if (allowed && !allowed.has(key)) throw invalidArgument(`${path}/${key}`, key, `允许字段: ${[...allowed].join(', ')}`);
+  }
+  return obj;
+}
+
+function assertSafeRelPath(v, path) {
+  if (typeof v !== 'string' || v.length < 1 || v.length > 240 || /[\0\s]/.test(v) || v.includes('//') || !REL_PATH_RE.test(v)) {
+    throw invalidArgument(path, v, '不含 ..、空段、盘符与空白的安全相对路径');
+  }
+  return v;
+}
+
+function assertRgbaBuf(buf, path) {
+  if (!(buf instanceof Float32Array) || buf.length % CHANNELS !== 0) throw invalidArgument(path, buf, '长度为 4 的倍数的 Float32Array RGBA 缓冲');
+}
+
+function checkFiniteNum(v, path, min, max, strictMin = false) {
+  if (typeof v !== 'number' || !Number.isFinite(v) || (strictMin ? v <= min : v < min) || v > max) {
+    throw invalidArgument(path, v, `${strictMin ? '(' : '['}${min}, ${max}] 有限数`);
+  }
+  return v;
+}
+
+function readTriplet(val, path, min, max, strictMin = false) {
+  if (!Array.isArray(val) || val.length !== 3) throw invalidArgument(path, val, '3 元 RGB 有限数组');
+  for (let i = 0; i < 3; i++) checkFiniteNum(val[i], `${path}/${i}`, min, max, strictMin);
+  return val;
+}
+
+function blendCh(d, s, mode) {
+  if (mode === 'normal') return s;
+  if (mode === 'add') return d + s;
+  if (mode === 'multiply') return d * s;
+  if (mode === 'screen') return d + s - d * s;
+  return d < 0.5 ? 2 * d * s : 1 - 2 * (1 - d) * (1 - s);
+}
+
+/** 线性 RGBA 双缓冲确定性合成（normal / add / multiply / screen / overlay 与 opacity ∈ [0, 1]） */
+export function blendLinearRgba(base, layer, out = new Float32Array(base.length), { opacity = 1, blendMode = 'normal' } = {}) {
+  assertRgbaBuf(base, '/base'); assertRgbaBuf(layer, '/layer'); assertRgbaBuf(out, '/out');
+  if (layer.length !== base.length || out.length !== base.length) throw invalidArgument('/length', [base.length, layer.length, out.length], '缓冲长度一致');
+  checkFiniteNum(opacity, '/opacity', 0, 1);
+  if (typeof blendMode !== 'string' || !BLEND_SET.has(blendMode)) throw invalidArgument('/blendMode', blendMode, LOOK_BLEND_MODES.join(' | '));
+  for (let i = 0; i < base.length; i += CHANNELS) {
+    const px = `/pixels/${i >> 2}`, da = base[i + 3], sa = layer[i + 3];
+    if (!Number.isFinite(da)) throw pixelNonFinite(px, 'A', da);
+    if (!Number.isFinite(sa)) throw pixelNonFinite(px, 'A', sa);
+    if (da < 0 || da > 1) throw invalidArgument('/base/alpha', da, '[0, 1] alpha');
+    if (sa < 0 || sa > 1) throw invalidArgument('/layer/alpha', sa, '[0, 1] alpha');
+    const effA = sa * opacity, invA = 1 - effA;
+    for (let c = 0; c < 3; c++) {
+      const d = base[i + c], s = layer[i + c];
+      if (!Number.isFinite(d)) throw pixelNonFinite(px, CHANNEL_NAMES[c], d);
+      if (!Number.isFinite(s)) throw pixelNonFinite(px, CHANNEL_NAMES[c], s);
+      const v = d * invA + blendCh(d, s, blendMode) * effA;
+      if (!Number.isFinite(v)) throw pixelNonFinite(px, CHANNEL_NAMES[c], v);
+      out[i + c] = v;
+    }
+    out[i + 3] = da + effA * (1 - da);
+  }
+  return out;
+}
+
+function validateStage(stage, path) {
+  assertSafeRecord(stage, path, STAGE_SPEC_KEYS);
+  if (!Object.keys(stage).length) throw invalidArgument(path, stage, '至少包含一项调色参数');
+  const out = {};
+  if (stage.exposure !== undefined) out.exp = 2 ** checkFiniteNum(stage.exposure, `${path}/exposure`, -20, 20);
+  if (stage.lift !== undefined) out.lift = readTriplet(stage.lift, `${path}/lift`, -1, 1);
+  if (stage.gamma !== undefined) out.gamma = readTriplet(stage.gamma, `${path}/gamma`, 0, 10, true);
+  if (stage.gain !== undefined) out.gain = readTriplet(stage.gain, `${path}/gain`, 0, 100);
+  if (stage.contrast !== undefined) out.contrast = checkFiniteNum(stage.contrast, `${path}/contrast`, 0, 10);
+  if (stage.saturation !== undefined) out.sat = checkFiniteNum(stage.saturation, `${path}/saturation`, 0, 4);
+  if (stage.contrastCurve !== undefined) {
+    if (typeof stage.contrastCurve !== 'string' || !Object.hasOwn(CURVE_GAIN, stage.contrastCurve)) {
+      throw invalidArgument(`${path}/contrastCurve`, stage.contrastCurve, Object.keys(CURVE_GAIN).join(' | '));
+    }
+    out.curve = CURVE_GAIN[stage.contrastCurve];
+  }
+  if (stage.lut !== undefined) out.lutPath = assertSafeRelPath(stage.lut, `${path}/lut`);
+  return out;
+}
+
+function applyStage(buf, st, name, resolveLut) {
+  let lut = null;
+  if (st.lutPath !== undefined) {
+    if (typeof resolveLut !== 'function') throw invalidArgument(`/grade/${name}/lut`, st.lutPath, '需提供 resolveLut 回调');
+    lut = resolveLut(st.lutPath, { stage: name });
+    if (!lut || typeof lut !== 'object' || !(lut.table instanceof Float32Array)) throw invalidArgument(`/grade/${name}/lut`, lut, '有效 1D LUT 对象');
+  }
+  for (let i = 0; i < buf.length; i += CHANNELS) {
+    const px = `/pixels/${i >> 2}`;
+    let r = buf[i], g = buf[i + 1], b = buf[i + 2];
+    const a = buf[i + 3];
+    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b) || !Number.isFinite(a)) {
+      const idx = [r, g, b, a].findIndex((v) => !Number.isFinite(v));
+      throw pixelNonFinite(px, CHANNEL_NAMES[idx], buf[i + idx]);
+    }
+    if (st.exp !== undefined) { r *= st.exp; g *= st.exp; b *= st.exp; }
+    if (st.gain) { r *= st.gain[0]; g *= st.gain[1]; b *= st.gain[2]; }
+    if (st.lift) { r += st.lift[0]; g += st.lift[1]; b += st.lift[2]; }
+    if (st.gamma) {
+      if (st.gamma[0] !== 1 && r > 0) r **= 1 / st.gamma[0];
+      if (st.gamma[1] !== 1 && g > 0) g **= 1 / st.gamma[1];
+      if (st.gamma[2] !== 1 && b > 0) b **= 1 / st.gamma[2];
+    }
+    if (st.contrast !== undefined) { r = (r - 0.18) * st.contrast + 0.18; g = (g - 0.18) * st.contrast + 0.18; b = (b - 0.18) * st.contrast + 0.18; }
+    if (st.sat !== undefined) { const y = 0.2126 * r + 0.7152 * g + 0.0722 * b; r = y + (r - y) * st.sat; g = y + (g - y) * st.sat; b = y + (b - y) * st.sat; }
+    if (st.curve !== undefined && st.curve !== 1) { r = (r - 0.18) * st.curve + 0.18; g = (g - 0.18) * st.curve + 0.18; b = (b - 0.18) * st.curve + 0.18; }
+    if (lut) { r = lookupLut1D(r, lut); g = lookupLut1D(g, lut); b = lookupLut1D(b, lut); }
+    if (!Number.isFinite(r)) throw pixelNonFinite(px, 'R', r);
+    if (!Number.isFinite(g)) throw pixelNonFinite(px, 'G', g);
+    if (!Number.isFinite(b)) throw pixelNonFinite(px, 'B', b);
+    buf[i] = r; buf[i + 1] = g; buf[i + 2] = b; buf[i + 3] = a;
+  }
+}
+
+/** 线性 RGBA 调色管线：支持 { lift?, gamma?, gain? } 与三级 { pre?, look?, post? }，越界/非法字段/路径逃逸 fail-closed */
+export function applyGradeLinearRgba(rgba, grade, out = new Float32Array(rgba.length), { resolveLut } = {}) {
+  assertRgbaBuf(rgba, '/rgba'); assertRgbaBuf(out, '/out');
+  if (out.length !== rgba.length) throw invalidArgument('/out', out.length, `长度 ${rgba.length}`);
+  assertSafeRecord(grade, '/grade');
+  const keys = Object.keys(grade);
+  if (!keys.length) throw invalidArgument('/grade', grade, '非空调色对象');
+  const isStage = keys.every((k) => STAGE_KEYS.has(k));
+  const isCdl = keys.every((k) => CDL_KEYS.has(k));
+  const isLegacy = keys.every((k) => LEGACY_GRADE_KEYS.has(k)) && Object.hasOwn(grade, 'contrastCurve');
+  if (!isStage && !isCdl && !isLegacy) throw invalidArgument('/grade', keys, '{lift,gamma,gain} | {pre,look,post} | {paletteHex,contrastCurve,saturation}');
+  if (out !== rgba) out.set(rgba);
+  if (isStage) {
+    for (const name of ['pre', 'look', 'post']) if (grade[name] !== undefined) applyStage(out, validateStage(grade[name], `/grade/${name}`), name, resolveLut);
+  } else if (isCdl) {
+    applyStage(out, validateStage(grade, '/grade'), 'cdl', resolveLut);
+  } else {
+    const legacy = grade.saturation !== undefined ? { contrastCurve: grade.contrastCurve, saturation: grade.saturation } : { contrastCurve: grade.contrastCurve };
+    applyStage(out, validateStage(legacy, '/grade'), 'legacy', resolveLut);
+  }
+  return out;
+}
+
+function resolveLayerBuf(layer, ctx, resolveLayer, path) {
+  let buf;
+  if (typeof resolveLayer === 'function') buf = resolveLayer(layer, ctx);
+  else if (resolveLayer instanceof Map && resolveLayer.has(layer.module)) {
+    const e = resolveLayer.get(layer.module); buf = typeof e === 'function' ? e(ctx) : e;
+  } else if (plainRecord(resolveLayer) && Object.hasOwn(resolveLayer, layer.module)) {
+    const e = resolveLayer[layer.module]; buf = typeof e === 'function' ? e(ctx) : e;
+  } else {
+    throw invalidArgument(`${path}/module`, layer.module, '已注册的图层模块（需提供 resolveLayer）');
+  }
+  if (!(buf instanceof Float32Array) || buf.length !== ctx.base.length) throw invalidArgument(`${path}/pixels`, buf, `长度为 ${ctx.base.length} 的 Float32Array`);
+  return buf;
+}
+
+/** 执行 extensions['beiming.look'] 栈：raw:true 直通，layers[] 线性按序合成，grade 执行 CDL 或三级调色 */
+export function applyLookStack(base, lookOrExt, opts = {}) {
+  assertRgbaBuf(base, '/base');
+  const out = opts.out ?? new Float32Array(base.length);
+  assertRgbaBuf(out, '/out');
+  if (out.length !== base.length) throw invalidArgument('/out', out.length, `长度 ${base.length}`);
+  const look = plainRecord(lookOrExt) && Object.hasOwn(lookOrExt, 'beiming.look') ? lookOrExt['beiming.look'] : lookOrExt;
+  if (look === undefined || look === null) { if (out !== base) out.set(base); return out; }
+  assertSafeRecord(look, '/beiming.look', LOOK_KEYS);
+  if (look.raw !== undefined && typeof look.raw !== 'boolean') throw invalidArgument('/beiming.look/raw', look.raw, '布尔值');
+  if (look.layers !== undefined) {
+    if (!Array.isArray(look.layers) || look.layers.length < 1 || look.layers.length > 32) throw invalidArgument('/beiming.look/layers', look.layers, '1..32 个图层对象数组');
+    look.layers.forEach((layer, idx) => {
+      const p = `/beiming.look/layers/${idx}`;
+      assertSafeRecord(layer, p, LAYER_KEYS);
+      assertSafeRelPath(layer.module, `${p}/module`);
+      if (layer.params !== undefined) assertSafeRecord(layer.params, `${p}/params`);
+      if (layer.opacity !== undefined) checkFiniteNum(layer.opacity, `${p}/opacity`, 0, 1);
+      if (layer.blendMode !== undefined && (typeof layer.blendMode !== 'string' || !BLEND_SET.has(layer.blendMode))) {
+        throw invalidArgument(`${p}/blendMode`, layer.blendMode, LOOK_BLEND_MODES.join(' | '));
+      }
+    });
+  } else if (!look.raw) throw invalidArgument('/beiming.look/layers', look.layers, '1..32 个图层对象数组');
+  if (out !== base) out.set(base);
+  if (look.raw === true) return out;
+  for (let i = 0; i < (look.layers ?? []).length; i++) {
+    const layer = look.layers[i];
+    const ctx = { base: out, width: opts.width ?? null, height: opts.height ?? null, frame: opts.frame ?? 0, index: i, module: layer.module, params: layer.params ?? {} };
+    const layerBuf = resolveLayerBuf(layer, ctx, opts.resolveLayer, `/beiming.look/layers/${i}`);
+    blendLinearRgba(out, layerBuf, out, { opacity: layer.opacity ?? 1, blendMode: layer.blendMode ?? 'normal' });
+  }
+  if (look.grade !== undefined) applyGradeLinearRgba(out, look.grade, out, { resolveLut: opts.resolveLut });
+  return out;
 }
