@@ -43,11 +43,12 @@ test('issue.schema.json 的取值与 vocab.js 一致，必填项与 validateIssu
   assert.deepEqual(s.properties.priority.enum, ISSUE_PRIORITIES);
   assert.deepEqual(s.properties.status.enum, ISSUE_STATUSES);
   assert.deepEqual(s.required.sort(), ['priority', 'problem']);
+  assert.deepEqual(s.anyOf, [{ required: ['layer'] }, { required: ['source'] }]);
   const film = { output: { frameCount: 240 }, shots: [{ id: 'A' }, { id: 'B' }] };
   const ok = { id: 'R1', frame: 101, shot: 'B', region: [0.4, 0.3, 0.1, 0.1], layer: 'performance', dimension: 'narrative', problem: '发丝穿过镜框', fix: '收短发丝路径', priority: 'P2', evidence: ['review/strips/b.jpg'], status: 'open' };
   assert.deepEqual(validateIssue(ok, { film }), []);
   for (const k of Object.keys(ok)) assert.ok(Object.hasOwn(s.properties, k), `schema 缺字段 ${k}`);
-  for (const [bad, code] of [[{ layer: 'colour' }, 'issue-layer'], [{ priority: 'high' }, 'issue-priority'], [{ frame: 240 }, 'issue-frames'], [{ frames: [10, 20] }, 'issue-frames'], [{ problem: '' }, 'issue-problem'], [{ region: [0, 0, 2, 1] }, 'issue-region'], [{ shot: 'Z' }, 'issue-shot']]) {
+  for (const [bad, code] of [[{ layer: 'colour' }, 'issue-layer'], [{ layer: undefined }, 'issue-layer'], [{ priority: 'high' }, 'issue-priority'], [{ frame: 240 }, 'issue-frames'], [{ frames: [10, 20] }, 'issue-frames'], [{ problem: '' }, 'issue-problem'], [{ region: [0, 0, 2, 1] }, 'issue-region'], [{ shot: 'Z' }, 'issue-shot']]) {
     assert.ok(validateIssue({ ...ok, ...bad }, { film }).some(d => d.code === code), JSON.stringify(bad));
   }
   const range = { ...ok }; delete range.frame; range.frames = [96, 106];

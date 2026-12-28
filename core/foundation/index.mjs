@@ -15,7 +15,7 @@ export {
 export {
   parseFilmDocument, readFilmDocument, readFilmDocumentAsync, tryParseFilmDocument, tryReadFilmDocument, tryReadFilmDocumentAsync,
 } from './film-json.mjs';
-export { plainWords } from './plain-words.mjs';
+export { FLAVOR_STEMS } from './flavor-words.mjs';
 export { PngError, decodePng, encodePng, readPngInfo } from './png.mjs';
 export { inRanges, parseFont, parseUnicodeRange } from './font.mjs';
 export {

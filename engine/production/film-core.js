@@ -557,7 +557,8 @@ export function validateFilm(input, opts = {}) {
       if (!TRANSITIONS.includes(s.transition)) err('shot-transition-invalid', `${p}.transition`, `transition（进入本镜的方式）只能是 ${TRANSITIONS.join(' / ')}`);
       else if (i === 0 && !['cut', 'fade'].includes(s.transition)) err('shot-transition-invalid', `${p}.transition`, '第一镜只能是 cut（直接开始）或 fade（从黑场淡入）');
     }
-    for (const k of ['name', 'purpose', 'lookPreset', 'framing', 'angle', 'desc', 'note']) if (s[k] !== undefined && !isStr(s[k])) err('shot-field-invalid', `${p}.${k}`, `${k} 必须是非空字符串`);
+    const unwritten = input.flow === 1 && typeof s.purpose === 'string';   // 新片的说明空着不算格式错：看片流程会逐镜点名（brief.js）
+    for (const k of ['name', 'purpose', 'lookPreset', 'framing', 'angle', 'desc', 'note']) if (s[k] !== undefined && !isStr(s[k]) && !(k === 'purpose' && unwritten)) err('shot-field-invalid', `${p}.${k}`, `${k} 必须是非空字符串`);
     const tracks = s.tracks;
     const trackIds = new Set();
     if (tracks !== undefined) {

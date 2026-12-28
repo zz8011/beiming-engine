@@ -38,14 +38,15 @@ function setup() {
   let n = 0;
   const frames = picture => SHOTS.flatMap(s => Array.from({ length: s.out - s.in }, (_, i) => `${picture[s.id] ?? 'a'}${i}`));
   /** 假装出了一次片：picture 写哪一镜换成了什么画面，没写的和上一次一样。 */
-  const run = ({ job = 'animatic', final = false, picture = {}, sound = 'x' } = {}) => {
+  const run = ({ job = 'animatic', final = false, picture = {}, sound = 'x', options = [], size: [width, height] = [1920, 1080], fps = 24 } = {}) => {
     const id = `20261228-1700${String(++n).padStart(2, '0')}-abcdef12`, dir = path.join(w.real, 'out', id), video = path.join(dir, job === 'animatic' ? 'animatic.mp4' : 'master.mp4');
     fs.mkdirSync(path.join(dir, 'work'), { recursive: true });
     assert.ok(ok(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', `${n % 2 ? 'testsrc' : 'testsrc2'}=size=320x180:rate=24:duration=8`, '-pix_fmt', 'yuv420p', video]));
     fs.writeFileSync(path.join(dir, 'contact.jpg'), id);
     fs.writeFileSync(path.join(dir, 'player.html'), '还没重做');
     fs.writeFileSync(path.join(dir, 'work/player.json'), JSON.stringify({ title: '红鞋试验', fps: 24, frames: 192, width: 1920, height: 1080, duration: 8, shots: SHOTS, cuts: [1, 60], embed: 'never' }));
-    fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify({ job, final, outcome: 'complete', status: final ? 'passed' : 'rendered', profile: {}, outputs: [{ kind: 'player', sha256: null }], expected: { width: 1920, height: 1080, fps: 24, frames: 192, shots: SHOTS }, frameHashes: frames(picture), audioHash: sound }));
+    fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify({ job, final, outcome: 'complete', status: final ? 'passed' : 'rendered', argv: [job, w.rel, ...options], warnings: options[0] === '--profile' ? [{ code: 'profile-override' }] : [],
+      profile: { id: options[0] === '--profile' ? options[1] : 'web-1080p24' }, outputs: [{ kind: 'player', sha256: null }], expected: { width, height, fps, frames: 8 * fps, shots: SHOTS.map(x => ({ id: x.id, in: x.in * fps / 24, out: x.out * fps / 24 })) }, frameHashes: frames(picture), audioHash: sound }));
     return { id, dir };
   };
   const review = (action, ...args) => runCli(['review', action, w.rel, ...args, '--json']);
@@ -165,6 +166,41 @@ test('标「改了」要有新画面：没重出、只改说明、拿工作版�
   assert.equal(s.good('settle', 'W1', '--as', 'not-a-problem', '--note', '断口在下一镜').next.includes('W1'), false);
 });
 
+test('换个档位、编码、声音重出一版不能当「改了」的凭据；那一版带了选项，重出也要带；片子自己的画幅改了才照写的记', { skip }, () => {
+  const fixed = ['settle', 'W1', '--as', 'fixed', '--note', '重做了'];
+  const s = setup();
+  s.watch(s.run({ job: 'build' }), a => s.say(a, 'S3', 4));
+  for (const options of [['--profile', 'uhd-2160p24'], ['--profile', 'master-1080p24'], ['--encoder=nvenc'], ['--audio', 'none']]) {
+    s.run({ job: 'build', picture: { S3: 'b' }, sound: 'y', options });
+    assert.match(s.refused('contract.settle-not-remade', ...fixed).message, /出片选项不一样/, options.join(' '));
+  }
+  s.run({ job: 'build', picture: { S3: 'b' }, size: [1080, 1920] });
+  assert.equal(s.good(...fixed).settles[0].changed, 'unknown');
+
+  const t = setup();
+  t.watch(t.run({ job: 'build', options: ['--mode', 'fast'] }), a => t.say(a, 'S3', 4));
+  t.run({ job: 'build', picture: { S3: 'b' } });
+  assert.match(t.refused('contract.settle-not-remade', ...fixed).hint, /：beiming film build \S+ --mode fast$/);
+  assert.match(runCli(['status', t.rel, '--json']).json.data.next, /改好的先重出（beiming film build \S+ --mode fast）/);
+  t.run({ job: 'build', picture: { S3: 'b' }, options: ['--mode', 'fast'] });
+  assert.equal(t.good(...fixed).settles[0].changed, 'picture');
+});
+
+test('返修到头：正式版看过三次还没确认改好的，助手不能自己说不是毛病，负责人一句原话就行', { skip }, () => {
+  const s = setup();
+  for (let i = 0; i < 3; i++) s.watch(s.run({ job: 'build', final: true }), a => { if (i === 2) s.say(a, 'S3', 4); });
+  assert.match(s.refused('contract.settle-human', 'settle', 'W1', '--as', 'not-a-problem', '--note', '故意的').message, /正式版看了 3 次，W1 还没确认改好，要负责人定/);
+  s.good('settle', 'W1', '--as', 'keep', '--quote', '那条不改，出吧', ...SAID);
+});
+
+test('不写 --run 时看和现在镜头表对得上的那一版；帧率不同的说清楚是帧率', { skip }, () => {
+  const s = setup(), first = s.run(), other = s.run({ job: 'build', options: ['--profile', 'vertical-1080x1920-30'], size: [1080, 1920], fps: 30 });
+  assert.match(s.refused('contract.watch-outdated', 'watch', '--run', other.id).message, /是每秒 30 帧，这部片是每秒 24 帧/);
+  assert.equal(s.good('watch').run, first.id);
+  s.good('answer', '--file', s.fill(first, 'first', a => { a.watcher = 7; }));   // 名字填成数字也收得下
+  assert.equal(read(path.join(ROOT, s.good('answer', '--file', s.fill(first, 'second')).record)).reviewer.name, '7');
+});
+
 test('负责人的意见：整片的列在最上面；不能说「不是毛病」，画面声音都没动不收；松口要有原话', { skip }, () => {
   const s = setup(), first = s.run();
   s.watch(first);
@@ -210,6 +246,8 @@ test('复看：新旧两版左右并排；看不出区别就重新打开，再�
   assert.match(s.refused('contract.settle-not-remade', 'settle', 'W1', '--as', 'fixed', '--note', '再看看').message, /上次说改好了，看动态预演 .* 时还没好/);
   const flow = () => Object.fromEntries(runCli(['status', s.rel, '--json']).json.data.flow.issues.map(x => [x.id, x.state]));
   assert.deepEqual(flow(), { W1: 'open', W2: 'replaced' });
+  assert.match(s.refused('contract.settle-human', 'settle', 'W1', '--as', 'not-a-problem', '--note', '看不出来').message, /说过改了，再看还是没好/);
+  assert.doesNotMatch(done.next, /not-a-problem/);
   const third = s.run({ picture: { S3: 'c' } });
   s.good('settle', 'W1', '--as', 'fixed', '--note', '断面露出来了');
   s.watch(third);

@@ -287,7 +287,8 @@ body.review{display:grid;grid-template:"stage notice" auto "stage side" minmax(0
   const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   const KIND = { build: '工作版出片', animatic: '动态预演', stills: '风格关键帧', render: '帧段' };
   const kind = M.final ? '终渲' : (KIND[M.kind] || M.kind);
-  $('top').innerHTML = `<b>${esc(M.title)}</b>` + (M.run ? `<br>${esc([kind, M.profile, M.run].filter(Boolean).join(' · '))}` : '') + (M.aigc ? `<br><span class="aigc">${esc(M.aigc)}</span>` : '');
+  // 送审页旁边那一栏已经写明是哪一种、谁看过，画面上不再压运行号；要看按 I
+  $('top').innerHTML = `<b>${esc(M.title)}</b>` + (M.run && !M.review ? `<br>${esc([kind, M.profile, M.run].filter(Boolean).join(' · '))}` : '') + (M.aigc ? `<br><span class="aigc">${esc(M.aigc)}</span>` : '');
   // 镜头分段与切点
   const sh = $('shots');
   for (const s of M.shots || []) {
@@ -334,7 +335,7 @@ body.review{display:grid;grid-template:"stage notice" auto "stage side" minmax(0
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
   if (!reduce) v.play().catch(() => { v.muted = true; snd.style.display = 'block'; v.play().catch(() => {}); });
   label(); draw();
-  for (const el of sh.children) if (el.scrollWidth > el.clientWidth) el.textContent = '';   // 太短的镜头写不下镜头号：不写，免得压到旁边；悬停照样看得到
+  for (const el of sh.children) if (el.scrollWidth > el.clientWidth + 1) el.textContent = '';   // 太短的镜头写不下镜头号：不写，免得压到旁边；悬停照样看得到
   addEventListener('keydown', e => {
     const k = e.key;
     if (e.code === 'Space' && e.target.closest?.('.side button')) return;   // 用键盘选中清单里的一条时，空格是点它

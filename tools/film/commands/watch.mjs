@@ -31,15 +31,17 @@ function flowFor(film, outRoot, action) {
 
 function pickRun(film, flow, outRoot, wanted) {
   const runs = listRuns(outRoot), ready = r => r.run && (isSample(r.run) || (jobOf(r.run) === 'build' && r.run.final && ['passed', 'accepted'].includes(r.run.status)));
-  const r = wanted ? runs.find(x => x.id === wanted) : runs.find(ready);
+  // 小样的镜头表或帧率和现在这部片对不上就不算数，看了也白看；正式版照它自己的镜头表看
+  const counts = r => r.run.final || shotsKey(r.run.expected.shots, r.run.expected.fps) === shotsKey(flow.film.shots, flow.film.output.fps);
+  const r = wanted ? runs.find(x => x.id === wanted) : runs.find(x => ready(x) && counts(x)) ?? runs.find(ready);
   if (!r?.run) throw wanted ? usage(`找不到运行 ${wanted}`, `这台机器上的运行在 ${rel(outRoot)}/ 下；不写 --run 就看最近一次`) : contract('nothing-to-watch', `${film.relDir} 还没有可以看的小样或正式版`, flow.next);
   if (!ready(r)) {
     const why = !['build', 'animatic'].includes(jobOf(r.run)) ? '不是整片（样张直接给负责人看，不用看片代理看）' : r.run.profile?.sizeOverride ? '是改了画幅的工作版，不算小样' : r.run.final ? '还没过机器质检' : '没有跑完';
     throw contract('not-watchable', `运行 ${r.id} ${why}`, flow.next);
   }
-  // 小样的镜头表改过就不算数了，看了也白看；正式版照它自己的镜头表看
-  if (!r.run.final && shotsKey(r.run.expected.shots, r.run.expected.fps) !== shotsKey(flow.film.shots, flow.film.output.fps)) {
-    throw contract('watch-outdated', `运行 ${r.id} 之后镜头表改过，看这一版不算数`, `先重出一版小样：beiming film animatic ${shellPath(film.relDir)}`);
+  if (!counts(r)) {
+    const fps = r.run.expected.fps, own = flow.film.output.fps;
+    throw contract('watch-outdated', fps === own ? `运行 ${r.id} 之后镜头表改过，看这一版不算数` : `运行 ${r.id} 是每秒 ${fps} 帧，这部片是每秒 ${own} 帧，看这一版不算数`, `先重出一版小样：beiming film animatic ${shellPath(film.relDir)}`);
   }
   return r;
 }
@@ -112,7 +114,7 @@ export async function answerCommand(opts, film, outRoot) {
   const unsure = watch.shots.flatMap(s => s.answers.flatMap((v, i) => (v === '看不清' ? [`${s.id} 第 ${i + 1} 题`] : [])));
   const summary = `看片（${WATCH_KINDS[watch.kind]} ${r.id}）：${watch.shots.length} 个镜头，新提 ${issues.length} 条毛病，其中必须有着落的 ${must.length} 条${watch.rechecks.length ? `；上次改过的 ${watch.rechecks.length} 条里 ${again.length} 条还没好` : ''}。看片代理的结论：${watch.verdict}`;
   const record = await buildRecord(film, {
-    gate: watch.kind === 'final' ? 'final' : 'animatic', decision: 'comment', reviewer: { kind: 'ai', name: state.first.watcher?.trim() || '看片代理' }, recordedBy: AGENT,
+    gate: watch.kind === 'final' ? 'final' : 'animatic', decision: 'comment', reviewer: { kind: 'ai', name: String(state.first.watcher ?? '').trim() || '看片代理' }, recordedBy: AGENT,
     reviewed: hashFiles(film, shownFiles(r.dir, r.run)), summary, watch, issues,
   }, { view });
   const file = await writeRecord(film, record, { view });
@@ -143,6 +145,8 @@ export async function settleCommand(opts, film, outRoot, idList) {
     if (!x) throw contract('issue-unknown', `没有编号 ${id} 的毛病`, `现有的：${flow.issues.map(i => i.id).join('、') || '一条也没有'}`);
     if (['verified', 'passed', 'replaced'].includes(x.state)) throw contract('issue-closed', `${id} 已经有结果了：${ISSUE_STATE_LABELS[x.state]}`, flow.next ?? undefined);
     if (as === 'not-a-problem' && x.source === 'human') throw contract('settle-human', `${id} 是负责人提的，不能由助手说不是毛病`, '改好了用 --as fixed；负责人改口说不改，用 --as keep 带原话');
+    if (as === 'not-a-problem' && flow.stuck.includes(x)) throw contract('settle-human', `正式版看了 ${flow.rounds} 次，${id} 还没确认改好，要负责人定`, flow.next ?? undefined);
+    if (as === 'not-a-problem' && x.recheck && !x.recheck.ok) throw contract('settle-human', `${id} 说过改了，再看还是没好，不能改口说不是毛病`, '接着改，重出以后用 --as fixed；或者列给负责人定，负责人说不改的用 --as keep 带原话');
     return { x, entry: { id, as, ...(opts.note ? { note: opts.note.trim() } : {}), ...(as === 'fixed' ? whatChanged(film, x, outRoot) : {}) } };
   });
   // 审片记录按关口分开：跟着毛病是在哪一关提的走。上面全部过了才写
@@ -155,7 +159,7 @@ export async function settleCommand(opts, film, outRoot, idList) {
   }
   const newest = listRuns(outRoot).find(r => r.run && fs.existsSync(path.join(r.dir, 'player.html')));
   const warnings = [], page = newest ? await refreshPage(film, newest, outRoot, warnings) : [], after = flowOf(film, { outRoot });
-  const HOW = { picture: '画面变了', sound: '画面一帧没变，只有声音变了', 'shot-removed': '这一镜已经删掉，算改好', unknown: '旧的那一版不在这台机器上，没法比，照你写的记' };
+  const HOW = { picture: '画面变了', sound: '画面一帧没变，只有声音变了', 'shot-removed': '这一镜已经删掉，算改好', unknown: '和原来那一版没法比（那一版不在这台机器上，或者这部片的画幅、帧率改过），照你写的记' };
   return {
     env: envelope({ command: 'film review settle', outputs: [...files.map(f => ({ path: f, sha256: null, kind: 'review' })), ...page], warnings, data: { settles: settles.map(s => s.entry), records: files, next: after.next } }),
     human: [

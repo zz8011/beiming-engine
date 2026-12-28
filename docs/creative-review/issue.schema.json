@@ -5,6 +5,7 @@
   "description": "一条审片问题：定位到帧（或整部片）、镜头、画面区域与所属层，写现象、改法、优先级、证据与处理状态。用在审片记录 review/<闸>-<日期>.json 的 issues[] 里。取值表的唯一来源是 engine/production/vocab.js；校验实现是 engine/production/review.js 的 validateIssue。",
   "type": "object",
   "required": ["problem", "priority"],
+  "anyOf": [{ "required": ["layer"] }, { "required": ["source"] }],
   "oneOf": [
     { "required": ["frame"], "not": { "anyOf": [{ "required": ["frames"] }, { "required": ["scope"] }] } },
     { "required": ["frames"], "not": { "anyOf": [{ "required": ["frame"] }, { "required": ["scope"] }] } },
@@ -17,7 +18,7 @@
     "scope": { "const": "film", "description": "说的是整部片（配乐太吵、节奏慢），没有帧号" },
     "shot": { "type": "string", "description": "镜头 id（film.json shots[].id）" },
     "region": { "type": "array", "items": { "type": "number", "minimum": 0, "maximum": 1 }, "minItems": 4, "maxItems": 4, "description": "画面区域 [x, y, w, h]，占画面宽高的比例" },
-    "layer": { "enum": ["model", "material", "lighting", "plate", "post", "performance", "camera", "edit", "overlay", "text", "sound", "tech"], "description": "问题所属的层（可不写：看片代理只说看到了什么，不猜是哪一层）：造型、材质与着色、灯光、底板、后期、动作与表演、镜头与运镜、剪辑与节奏、显示层、文字、声音、技术与编码" },
+    "layer": { "enum": ["model", "material", "lighting", "plate", "post", "performance", "camera", "edit", "overlay", "text", "sound", "tech"], "description": "问题所属的层（写了 source 的可以不写：看片时只说看到了什么，不猜是哪一层）：造型、材质与着色、灯光、底板、后期、动作与表演、镜头与运镜、剪辑与节奏、显示层、文字、声音、技术与编码" },
     "dimension": { "enum": ["style", "texture", "narrative", "camera", "composition", "avText"], "description": "影响的评分维度（docs/quality/RUBRIC.md §2：风格还原、质感、叙事清楚、镜头与节奏、构图与留白、声画与文字）" },
     "problem": { "type": "string", "minLength": 1, "description": "看到了什么（现象，不写猜测的原因）" },
     "expected": { "type": "string", "minLength": 1, "description": "本来该看到什么" },

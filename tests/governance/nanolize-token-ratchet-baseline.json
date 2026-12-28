@@ -507,6 +507,10 @@
       "loc": 47,
       "tokens": 295
     },
+    "core/foundation/flavor-words.mjs": {
+      "loc": 6,
+      "tokens": 18
+    },
     "core/foundation/font.mjs": {
       "loc": 182,
       "tokens": 2225
@@ -522,10 +526,6 @@
     "core/foundation/media-probe.mjs": {
       "loc": 38,
       "tokens": 290
-    },
-    "core/foundation/plain-words.mjs": {
-      "loc": 15,
-      "tokens": 196
     },
     "core/foundation/png.mjs": {
       "loc": 253,
@@ -588,8 +588,8 @@
       "tokens": 1653
     },
     "core/kernel/creative-gate.mjs": {
-      "loc": 139,
-      "tokens": 1718
+      "loc": 148,
+      "tokens": 1806
     },
     "core/kernel/director-spec.mjs": {
       "loc": 499,

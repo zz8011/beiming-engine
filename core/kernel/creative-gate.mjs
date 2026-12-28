@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 // 创意上限层契约（纯函数、中立、可配置）：Direction Gate 签核闸、Style Anchor 帧数、Look Bible 锁定与硬栏 / 软栏物理分栏评审报告。
 // 键名、类型与色值格式的唯一权威是 director-spec.schema.json；这里只裁决 Schema 表达不了的语义。
-import { plainWords } from '../foundation/plain-words.mjs';
+import { FLAVOR_STEMS } from '../foundation/flavor-words.mjs';
 import { CoreError, copyJson, plainRecord, pointer, unsafeKey } from './errors.mjs';
 
 const STYLE_ANCHOR_MAX_FRAMES = 12;
@@ -13,9 +13,18 @@ const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d
 
 const fail = (code, path, received, expected) => { throw new CoreError({ code, path, received, expected }); };
 
+// 条目剥掉程度副词、连接字与「感 / 式 / 的」后缀后只剩空形容词词干，就没有任何可核验的内容。
 function concrete(value, path, code) {
   if (typeof value !== 'string' || !value.trim()) fail(code, path, value, '非空白字符串');
-  if (!plainWords(value)) fail('DIRECTORSPEC_EMPTY_ADJECTIVE', path, value, '可核验的具体判据（空形容词不算）');
+  let rest = value.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '').replace(/^(?:很|非常|超|太|比较|更加|特别|极其|最|有)+/, '').replace(/[感式的]+$/, '').replace(/^(?:(?:looks?|feels?|seems?))+/, '');
+  while (rest) {
+    rest = rest.replace(/^[感式的和与及]+/, '');
+    if (!rest) break;
+    const stem = FLAVOR_STEMS.find(word => rest.startsWith(word));
+    if (!stem) return;
+    rest = rest.slice(stem.length);
+  }
+  fail('DIRECTORSPEC_EMPTY_ADJECTIVE', path, value, '可核验的具体判据（空形容词不算）');
 }
 
 function paletteOf(bible, path) {

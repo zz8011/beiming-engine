@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fsRetryRm } from '../../../core/foundation/atomic-fs.mjs';
 import { styleOf } from '../../../engine/production/brief.js';
-import { REMAKE, WATCH_FILE, whereOf, watchCanJudge } from '../../../engine/production/flow.js';
+import { WATCH_FILE, oneOff, remake, whereOf, watchCanJudge } from '../../../engine/production/flow.js';
 import { WATCH_ANSWERS, WATCH_KINDS, WATCH_QUESTIONS } from '../../../engine/production/vocab.js';
 import { EXIT, FilmError } from './exit.mjs';
 import { extractFrames } from './media.mjs';
@@ -354,11 +354,10 @@ export function watchRecord(view, state, a, number) {
 /** 收下以后：材料整份搬进运行目录留底，登记改成看完了。 */
 export async function closePacket(dir, state) {
   const keep = path.join(dir, 'watch', state.packet), from = path.join(ROOT, state.dir);
+  // 记录已经写了，先登记再搬：搬材料时出错，重交一次也不会多写一条
+  saveState(dir, { ...state, stage: 'done', dir: path.relative(ROOT, keep).split(path.sep).join('/') });
   await fs.promises.cp(from, keep, { recursive: true });
   await fsRetryRm(from, { recursive: true, force: true });
-  const done = { ...state, stage: 'done', dir: path.relative(ROOT, keep).split(path.sep).join('/') };
-  saveState(dir, done);
-  return done;
 }
 
 // ───────────────────────── 改了没有 ─────────────────────────
@@ -368,18 +367,19 @@ const KIND_NAME = { stills: '样张', ...WATCH_KINDS };
 const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 
 /**
- * 说「改了」要有新画面作证：拿最近一次看到毛病还在的那一版，和它以后同一种片子、同样画幅帧率的最近一次比（动态预演画质从简，只能和动态预演比）。
+ * 说「改了」要有新画面作证：拿最近一次看到毛病还在的那一版，和它以后同一种片子、同样选项出的最近一次比（动态预演画质从简，只能和动态预演比）。
  * 那一镜逐帧全同就是没改；第 3 题的毛病和人提的意见，声音变了也算。对不上就抛 FilmError。
  * 页面渲染的 A、C 按镜头分段编码，没动的镜头逐帧全同；B、D 和离屏是整条编码，别处一改这一镜的指纹也会变，没真改的要靠下一次看片抓出来。
  */
 export function whatChanged(film, x, outRoot) {
   const { run: before, kind } = x.last, runs = listRuns(outRoot).filter(r => r.run), old = runs.find(r => r.id === before) ?? null;
-  const spec = r => JSON.stringify([r.run.expected?.width, r.run.expected?.height, r.run.expected?.fps]);
+  const spec = r => JSON.stringify([r.run.expected?.width, r.run.expected?.height, r.run.expected?.fps, oneOff(r.run)]);
   const later = runs.filter(r => COMPARABLE[kind].includes(kindOfRun(r.run)) && r.run.outcome === 'complete' && !r.run.profile?.sizeOverride && !(before && r.id <= before));
-  const now = (old && later.find(r => spec(r) === spec(old))) ?? later[0];
+  // 换个档位、编码或声音重出一版不能当凭据。只有这部片自己的档位改过（负责人要改成竖屏），原来那种再也出不来了，才照写的记
+  const now = !old ? later[0] : later.find(r => spec(r) === spec(old)) ?? (oneOff(old.run) ? undefined : later.find(r => !oneOff(r.run)));
   if (!now) {
-    throw new FilmError(EXIT.CONTRACT, 'settle-not-remade', `${x.id} ${before === x.run ? `是看${KIND_NAME[kind]}时提的` : `上次说改好了，看${KIND_NAME[kind]} ${before} 时还没好`}，之后还没有重出过${KIND_NAME[kind]}，不知道改没改到${kind === 'animatic' ? '（工作版、正式版的画质和它不一样，不能拿来比）' : ''}`,
-      `先重出再记：${REMAKE[kind]} ${film.relDir}`);
+    throw new FilmError(EXIT.CONTRACT, 'settle-not-remade', `${x.id} ${before === x.run ? `是看${KIND_NAME[kind]}时提的` : `上次说改好了，看${KIND_NAME[kind]} ${before} 时还没好`}，之后${later.length ? '重出的和那一版用的出片选项不一样（档位、编码、声音这些），没法比' : `还没有重出过${KIND_NAME[kind]}，不知道改没改到${kind === 'animatic' ? '（工作版、正式版的画质和它不一样，不能拿来比）' : ''}`}`,
+      `先重出再记：${remake(kind, film.relDir, old?.run)}`);
   }
   const shotNow = x.shot && now.run.expected.shots.find(s => s.id === x.shot);
   if (x.shot && !shotNow) return { run: now.id, changed: 'shot-removed' };
@@ -397,5 +397,5 @@ export function whatChanged(film, x, outRoot) {
   const heard = x.source === 'human' || WATCH_QUESTIONS.some(q => q.sound && x.questions?.includes(q.n));
   if (heard && (old.run.audioHash ?? null) !== (now.run.audioHash ?? null)) return { run: now.id, changed: 'sound' };
   throw new FilmError(EXIT.CONTRACT, 'settle-unchanged', `${x.id} 说改了，但${x.shot ? ` ${x.shot} 的` : '整片的'}画面${heard ? '和声音都' : ''}和${before === x.run ? '提毛病' : '上次看'}那一版一模一样（${old.id} → ${now.id}）`,
-    `只改镜头说明不算改。真改了画面${heard ? '或声音' : ''}再重出：${REMAKE[kind]} ${film.relDir}`);
+    `只改镜头说明不算改。真改了画面${heard ? '或声音' : ''}再重出：${remake(kind, film.relDir, old.run)}`);
 }

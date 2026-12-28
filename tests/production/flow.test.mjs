@@ -59,10 +59,10 @@ test('没有 flow 标记的作品不归它管', () => {
 });
 
 test('没写清楚：动态预演和正式出片都挡，逐处点名；写好以后第一件事是出样张', () => {
-  const s = setup(flowFilm({ docs: undefined, shots: [{ id: 'S1', in: 0, out: 48, purpose: '高级质感' }, { id: 'S2', in: 48, out: 96 }] }), {});
+  const s = setup(flowFilm({ docs: undefined, shots: [{ id: 'S1', in: 0, out: 48, purpose: '高级质感' }, { id: 'S2', in: 48, out: 72 }, { id: 'S3', in: 72, out: 96, purpose: '' }] }), {});
   try {
     const r = s.status();
-    assert.match(r.blocks.draft.message, /brief\.md：没有这个文件[\s\S]*S1[\s\S]*S2/);
+    assert.match(r.blocks.draft.message, /brief\.md：没有这个文件[\s\S]*S1[\s\S]*S2 的说明：空着[\s\S]*S3 的说明：空着/);
     assert.match(r.blocks.final.message, /没写清楚；样张还没有给负责人看过/);
     assert.match(r.next, /^把 brief\.md/);
   } finally { s.cleanup(); }
@@ -163,6 +163,17 @@ test('重出：上一版没人看过要先看片，助手的备注不算；看�
   assert.equal(s.status().blocks.final, null);
   s.add({ gate: 'final', decision: 'reject', ...said('字太小'), reviewed: f.reviewed, issues: [{ id: 'H1', scope: 'film', problem: '字太小', priority: 'P1' }] });
   assert.equal(line(), '负责人看过，要求修改');
+}));
+
+test('出了两个档位的正式版：两版各写一行，下一步说的那一版在里面', () => using(s => {
+  s.look();
+  s.watch('work', s.run('build'));
+  const web = s.final(), other = s.final('master-1080p24'), lines = () => flowLines(s.status()).filter(x => x.includes('正式版')).join('\n');
+  assert.match(lines(), new RegExp(`${web.runId}  这一版还没有人看过\n.*${other.runId}  这一版还没有人看过`));
+  assert.ok(s.status().next.includes(web.runId));
+  s.watch('final', web);
+  assert.doesNotMatch(lines(), new RegExp(web.runId));
+  assert.ok(s.status().next.includes(other.runId));
 }));
 
 test('返修上限：正式版看满三次还有没确认改好的，交给负责人定；一句原话就放行', () => using(s => {

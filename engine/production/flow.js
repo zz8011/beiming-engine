@@ -2,7 +2,7 @@
 // 管的是 film.json 写了 "flow": 1 的作品（beiming new 写入）；没有它的作品 flowStatus 返回 null，各命令照原来的规矩走。
 //
 //   flowStatus(目录, { loaded, outRoot, profile, pending })
-//       → { film, filmDir, records, gates, direct, written, sampleWatched, issues, open, unconfirmed, rounds, previous, lastFinal, blocks: { draft, final }, next }
+//       → { film, filmDir, records, gates, direct, written, sampleWatched, issues, open, stuck, rounds, previous, lastFinal, blocks: { draft, final }, next }
 //       blocks.draft 挡动态预演和工作版，blocks.final 挡正式出片，都是 null 或 { message, hint }；next 是下一步那一句，没有要做的了是 null
 //       pending 是这次命令一起带来的豁免（还没写盘）：判断时一起算，放行了调用方才写记录
 //   flowLines(flow) / flowData(flow)   看状态时打印的几行；--json 里给出去的那一份（不带本机绝对路径）
@@ -38,8 +38,19 @@ export const isHumanRecord = rec => HUMAN_DECISIONS.includes(rec.decision) || (r
 export const runOf = rec => rec.watch?.run ?? (rec.reviewed ?? []).flatMap(x => String(x.path ?? '').split('/')).find(p => RUN_ID_RE.test(p)) ?? null;
 /** 说的是哪一种片子：stills / animatic / work / final。改了没有要拿同一种的比（工作版和正式版可以互相比）。 */
 export const kindOf = rec => rec.watch?.kind ?? { look: 'stills', final: 'final' }[rec.gate] ?? ((rec.reviewed ?? []).some(x => /(^|\/)animatic\.mp4$/.test(x.path)) ? 'animatic' : 'work');
-/** 重出同一种片子的命令。 */
-export const REMAKE = Object.freeze({ stills: 'beiming film stills', animatic: 'beiming film animatic', work: 'beiming film build', final: 'beiming film build' });
+const REMAKE = Object.freeze({ stills: 'beiming film stills', animatic: 'beiming film animatic', work: 'beiming film build', final: 'beiming film build' });
+// 只管那一次出片的选项：换了它们重出，画面或声音不一样不等于片子改过
+const ONE_OFF = ['--profile', '--mode', '--encoder', '--renderer', '--query', '--audio', '--page'];
+/** 那次运行带了哪些这样的选项，写成命令行的样子；没带是空串。--profile 写的就是这部片自己的档位，不算带。 */
+export function oneOff(run) {
+  const argv = run?.argv ?? [], swapped = (run?.warnings ?? []).some(w => w.code === 'profile-override');
+  return argv.flatMap((a, i) => {
+    const [flag, inline] = a.split(/=(.*)/s);
+    return ONE_OFF.includes(flag) && (flag !== '--profile' || swapped) ? [`${flag} ${shellPath(inline ?? argv[i + 1])}`] : [];
+  }).sort().join(' ');
+}
+/** 重出同一种片子的命令；那一版带了什么选项，重出也带上，两版才比得了。 */
+export const remake = (kind, arg, run) => [REMAKE[kind], arg, oneOff(run)].filter(Boolean).join(' ');
 /** 命令里的路径：带空格之类的加引号，复制下来就能跑。 */
 export const shellPath = p => (/^[\p{L}\p{N}._/:@+-]+$/u.test(p) ? p : `"${p}"`);
 
@@ -93,7 +104,7 @@ export function humanIssues(records, { decision, issues, mustChange, quote }) {
 }
 
 /** 毛病现在到哪一步，给人看的说法。 */
-export const ISSUE_STATE_LABELS = Object.freeze({ open: '还没有着落', fixed: '改了，等确认', verified: '确认改好', wontfix: '负责人说不改', explained: '解释过，不是毛病', passed: '负责人认可时一并算过', replaced: '后来重新看过，以新的为准' });
+export const ISSUE_STATE_LABELS = Object.freeze({ open: '还没有着落', fixed: '改了，等确认', verified: '确认改好', wontfix: '负责人说不改', explained: '解释过，不是毛病', passed: '负责人认可时一并算过', replaced: '是以前提的参考意见，后来整片又看过一遍，不再算' });
 /** 「S02 第 63 帧」「整片」：一条毛病说的是哪里。 */
 export const whereOf = x => (x.scope === 'film' ? '整片' : `${x.shot ? `${x.shot} ` : ''}第 ${x.frame ?? `${x.frames[0]}–${x.frames[1] - 1}`} 帧`);
 export const issueLine = x => `${x.id}  ${whereOf(x)}  ${x.problem}`;
@@ -137,7 +148,8 @@ export function flowStatus(target, { loaded = null, outRoot = null, profile = nu
   const issues = issueLedger(records).filter(x => !(direct && x.source === 'watch'));
   const open = issues.filter(x => x.state === 'open' && mustSettle(x));
   const rounds = finalWatches(records);
-  const unconfirmed = issues.filter(x => mustSettle(x) && watchCanJudge(x) && ['open', 'fixed'].includes(x.state));
+  // 返修到头了还没确认改好的：只有负责人能定
+  const stuck = rounds < MAX_FINAL_WATCHES ? [] : issues.filter(x => mustSettle(x) && watchCanJudge(x) && ['open', 'fixed'].includes(x.state));
 
   // 新片只认看片记录和人的记录；「直接出」的片子没人看片，照旧认助手的一句备注，不然第二次就卡住
   const wanted = profile ?? film.output.profile;
@@ -172,14 +184,14 @@ export function flowStatus(target, { loaded = null, outRoot = null, profile = nu
       const run = findRun(out, r => isSample(r) && shotsKey(r.expected?.shots, r.expected?.fps) === shotsKey(film.shots, film.output.fps));
       return { why: '这张镜头表的小样还没有人看过', next: run ? `这一版小样没有人看过，${watch(run.id)}` : `出一版小样：beiming film animatic ${arg}（出工作版也行：beiming film build ${arg}）` };
     }
-    if (rounds >= MAX_FINAL_WATCHES && unconfirmed.length) {
-      return { why: `正式版看了 ${rounds} 次，还有 ${unconfirmed.length} 条毛病没确认改好，要负责人定`, lines: unconfirmed.map(issueLine),
-        next: `把 ${ids(unconfirmed)} 列给负责人定；负责人说不改的，按原话记：beiming film review settle ${arg} ${unconfirmed.map(x => x.id).join(',')} --as keep ${said}` };
+    if (stuck.length) {
+      return { why: `正式版看了 ${rounds} 次，还有 ${stuck.length} 条毛病没确认改好，要负责人定`, lines: stuck.map(issueLine),
+        next: `把 ${ids(stuck)} 列给负责人定；负责人说不改的，按原话记：beiming film review settle ${arg} ${stuck.map(x => x.id).join(',')} --as keep ${said}` };
     }
     if (open.length) {
-      return { why: `${open.length} 条毛病没有着落`, lines: [...open.map(issueLine), '每条三选一：改了 / 不是毛病（写理由；负责人提的不能选）/ 不改（要负责人的原话）'],
-        next: `给 ${ids(open)} 一个着落。改好的先重出（${REMAKE[open[0].last.kind]} ${arg}）再记：beiming film review settle ${arg} ${open[0].id} --as fixed --note "<怎么改的>"；`
-          + `${open.some(x => x.source === 'watch') ? '不是毛病的换成 --as not-a-problem，写理由；' : ''}负责人说不改的换成 --as keep，带原话` };
+      return { why: `${open.length} 条毛病没有着落`, lines: [...open.map(issueLine), '每条三选一：改了 / 不是毛病（写理由；负责人提的、说过改了又没好的不能选）/ 不改（要负责人的原话）'],
+        next: `给 ${ids(open)} 一个着落。改好的先重出（${remake(open[0].last.kind, arg, findRun(out, (r, id) => id === open[0].last.run)?.run)}）再记：beiming film review settle ${arg} ${open[0].id} --as fixed --note "<怎么改的>"；`
+          + `${open.some(x => x.source === 'watch' && !x.recheck) ? '不是毛病的换成 --as not-a-problem，写理由；' : ''}负责人说不改的换成 --as keep，带原话` };
     }
     if (previous?.reason) return { why: previous.reason, next: previousFinalProblem(previous, arg).hint };
     if (previous?.blocked) {
@@ -204,7 +216,7 @@ export function flowStatus(target, { loaded = null, outRoot = null, profile = nu
   const why = [step.why, settled('look') ? null : { missing: '样张还没有给负责人看过', rejected: '负责人打回了样张', stale: `样张要重新给负责人看：${gates.look.reason}` }[gates.look.status]].filter(Boolean);
   const refuse = head => ({ message: [head, ...(step.lines ?? []).map(x => `  ${x}`)].join('\n'), hint: next });
   const blocks = { draft: step.draft ? refuse(`先不出整片：${step.why}`) : null, final: why.length ? refuse(`还不能正式出片：${why.join('；')}`) : null };
-  return { film, filmDir, records, gates, direct, written, sampleWatched, issues, open, unconfirmed, rounds, previous, lastFinal, blocks, next };
+  return { film, filmDir, records, gates, direct, written, sampleWatched, issues, open, stuck, rounds, previous, lastFinal, blocks, next };
 }
 
 const FINAL_SAID = { approve: '负责人认可了', reject: '负责人看过，要求修改', waive: '负责人说不用看' };
@@ -222,6 +234,7 @@ export function flowLines(f) {
     `  小样            ${f.sampleWatched ? '看过了' : '还没有人看过'}`,
     `  毛病            ${count.length ? count.join('，') : '没有'}`,
     ...f.open.map(x => `    ${issueLine(x)}`),
+    f.previous?.blocked && f.previous.runId && f.previous.runId !== f.lastFinal?.runId ? `  正式版          ${f.previous.runId}  这一版还没有人看过` : null,
     f.lastFinal ? `  正式版          ${f.lastFinal.runId}  ${FINAL_SAID[f.lastFinal.verdict] ?? (f.lastFinal.watched ? '有人看过' : '这一版还没有人看过')}` : null,
   ].filter(Boolean);
 }

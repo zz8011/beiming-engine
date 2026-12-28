@@ -8,7 +8,7 @@
 // 算没写的几种：空着、还留着占位话、去掉空话以后不剩内容（镜头说明要剩够 10 个字）、两个镜头写得一样。
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { plainWords } from '../../core/foundation/plain-words.mjs';
+import { FLAVOR_STEMS } from '../../core/foundation/flavor-words.mjs';
 
 export const BRIEF_FILE = 'brief.md';
 export const PLACEHOLDER = '【待写】';
@@ -32,6 +32,12 @@ export function briefTemplate({ title, route = '' }) {
   ].join('\n');
 }
 
+// 写镜头说明时常见的空话，在共用的空泛形容词之外另算
+const FILLER = ['画面', '氛围', '漂亮', '整体', '呈现', '展现', '营造', '传递', '传达', '彰显', '凸显', '引发', '情感', '共鸣', '让观众', '感受到', '体验', '极致', '美学', '级别', '一线', '大厂'];
+const EMPTY = new RegExp(`(?:非常|比较|更加|特别|极其|很|超|太|更|最|有)*(?:${[...FLAVOR_STEMS, ...FILLER].sort((a, b) => b.length - a.length).join('|')})`, 'g');   // 长词在前，免得只去掉半个
+/** 去掉空白标点、空话和「的 / 感 / 式 / 有 / 和」这类连接字以后剩下的字。程度词只跟着空话一起去掉：「太漂亮」整个去掉，「太阳」「超市」「最高处」不动。 */
+const plain = text => text.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '').replace(EMPTY, '').replace(/[的感式有和与及]/g, '');
+
 // 标题写法放宽：带不带序号、标点用全角还是半角都认
 const bare = s => s.replace(/^\s*(?:\d+|[一二三四五六])\s*[.、．)）]\s*/u, '').replace(/[\s\p{P}\p{S}]+/gu, '');
 
@@ -49,7 +55,7 @@ export function briefSections(text) {
   return out;
 }
 
-const whyEmpty = text => (!text.trim() ? '空着' : text.includes(PLACEHOLDER) ? '还是占位话' : !plainWords(text) ? '全是空话' : null);
+const whyEmpty = text => (!text.trim() ? '空着' : text.includes(PLACEHOLDER) ? '还是占位话' : !plain(text) ? '全是空话' : null);
 
 export function briefProblems(text) {
   const have = briefSections(text);
@@ -60,7 +66,7 @@ export function purposeProblems(shots) {
   const seen = new Map(), out = [];
   for (const s of shots ?? []) {
     const text = typeof s.purpose === 'string' ? s.purpose : '';
-    const rest = plainWords(text), n = [...rest].length;
+    const rest = plain(text), n = [...rest].length;
     const why = whyEmpty(text)
       ?? (n < PURPOSE_MIN_CHARS ? `太短：去掉空话只剩 ${n} 个字，至少要 ${PURPOSE_MIN_CHARS} 个` : seen.has(rest) ? `和 ${seen.get(rest)} 写得一样` : null);
     if (why) out.push({ shot: s.id, why });

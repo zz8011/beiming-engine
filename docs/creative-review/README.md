@@ -16,8 +16,8 @@
 | 1 | 把要拍什么写清楚 | 做片的 agent | 写 `brief.md` 的六节，和 `film.json` 里每个镜头的 `purpose`（观众必须看见什么，什么在动，对应哪句旁白） | 没有空着的、没有占位话；每镜那句去掉「高级、大气」这类空话还剩 10 个字以上，两个镜头不能写得一样。没写好时整片都不出，静帧照常能看 |
 | 2 | 给用户看样张 | 用户 | `beiming film stills <作品>`；看完 `beiming film review approve look <作品> …` | 用户按原话认可。用户说「这部不用看样张」，就按原话记豁免，只免这一步 |
 | 3 | 出小样 | 做片的 agent | `beiming film animatic <作品>`，或工作版 `beiming film build <作品>` | 整片跑完、没用 `--size` 改过画幅。之后镜头的起止时间变了，要重出 |
-| 4 | 看片 | 另找一个没参与做这部片的 agent | `beiming film review watch <作品>` 打包材料，`beiming film review answer <作品> --file <答卷>` 收答卷 | 两遍答卷都收下：第一遍只看图、说每镜看见了什么；第二遍对着说明，逐镜答九道题 |
-| 5 | 毛病条条有着落 | 做片的 agent | `beiming film review settle <作品> <编号> --as …` | 必须处置的每条三选一：改了（`fixed`，先重出，那一镜的画面真的变过）、不是毛病（`not-a-problem`，写理由）、用户说不改（`keep`，带原话） |
+| 4 | 看片 | 另找一个没参与做这部片的 agent | `beiming film review watch <作品>` 打包材料，`beiming film review answer <作品> --file <答卷>` 收答卷 | 两遍答卷都收下：第一遍只看图、说每镜看见了什么；第二遍对着说明逐镜答题：一共九道，没给画风参照的不问画风那两道 |
+| 5 | 毛病条条有着落 | 做片的 agent | `beiming film review settle <作品> <编号> --as …` | 必须处置的每条三选一：改了（`fixed`，先重出，那一镜的画面真的变过）、不是毛病（`not-a-problem`，写理由，会列给用户看）、用户说不改（`keep`，带原话） |
 | 6 | 正式出片 | 做片的 agent | `beiming film build <作品> --final` | 前五步都过了才放行；机器 QA 照常必过 |
 | 7 | 正式版再看一遍 | 再换一个 agent | 同第 4 步 | 改过的地方会拿修前修后的图并排再问一次，没好就重新打开。没看就给了用户的，送审页写明「这一版还没有人看过」 |
 | 8 | 用户看成片 | 用户 | 打开运行目录里的 `player.html`；看完 `beiming film review approve final <作品> …`，要改的用 `reject` 逐条写 | 用户按原话认可，才能写「已交付」 |
@@ -27,8 +27,11 @@
 - **哪些毛病必须处置**：看片的 agent 在前四题（要拍的事看得出来、点名的东西都在、字和画说的是一回事、形体站得住）答「否」并且写明「确定」的，加上用户提的每一条。其余是参考意见，不挡出片。九道题的原文在 `engine/production/vocab.js`。
 - **用户的话怎么算**：用户做什么决定，程序都不拦。按原话认可或豁免了 animatic，小样这一段就算过，看片的 agent 在这之前提的毛病也算过；认可了成片，同样算过。look 与 animatic 都按原话豁免，就是「不用走流程，直接出」：说明没写好也放行，这部片之后不再看片。
 - **用户自己提的意见永远要有着落**：要么改了，要么用户说不改。不能记成「不是毛病」，认可和豁免也销不掉它。
-- **返修最多两轮**：正式版看过三次还有没改好的，停下来列给用户定；用户说过话以后重新数。
+- **怎样算真的变过**：拿最近一次看到毛病还在的那一版，和之后用同样选项重出的比；换个档位、换个编码、临时换掉声音重出一版，都不算。那一版不在这台机器上、或者这部片自己的画幅改过时没法比，就照写的记，等下一次看片确认。
+- **说过改了、再看还是没好的**，不能改口说不是毛病：接着改，或者用户说不改。
+- **返修最多两轮**：正式版看过三次还有没确认改好的，停下来列给用户定，这时候只认用户的话；用户说过话以后重新数。
 - **看片的 agent 只提意见**：不能替人批准，也不能否决。给它的材料不写片名、不写作品目录；漏答一张图、抄错图上的码、答「否」没写是哪一帧，都退回重答。声音它听不见，配乐和音色留给用户判断。
+- **正式版只有一个来路**：`beiming film build --final`。底层渲染命令（`beiming b render`、`engine/render/video.mjs` 这些）照常用来调画面，出来的文件没有正式版的运行记录，不能拿去认可，也不能说已交付。
 
 ## 1. 四个关口
 
@@ -127,5 +130,5 @@ node engine/production/film.js gate films/<名> deliver   # 能否写「已交�
 
 - **终渲摘要** `review/runs/<run-id>.json`：`beiming film build --final` 出了成片就写（机器 QA 没过的也写），`beiming film qa` 补跑后按新结论重写。内容是成片与网页版、联系表的文件名和 sha256、交付档位、机器 QA 结论与没过的检查项、用时、出片设备；不带本机路径、用户名、主机名与命令行。它不是审片记录：`review/` 下只有直接放着的 `<闸>-<日期>.json` 才参与闸门结论。字段见 [tools/film/README.md](../../tools/film/README.md) §6。
 - **重出终渲之前上一版要有结论**：同一交付档位最近一份摘要的机器 QA 是通过、却没有任何看过那版成片（`reviewed[].sha256` 对得上）的 final 记录时，`build --final` 退出码 4，提示里写明是哪一版、用哪条命令补。算数的记录：用户的 approve、用户的 reject；新片还认看片的答卷，不认 agent 的 `note`；老作品和用户说过「直接出」的新片认 agent 的 `note`（`beiming film review note final <作品> --run <run-id> --note "…"`）。上一版机器 QA 没过视为已有结论。`film.js gate <作品> final` 与 `beiming film status` 按同一份判定（`engine/production/review.js` 的 `previousFinalVerdict`）：前者同样退出码 4，后者列出最近一版有没有结论。这条不要求用户批准，agent 不得为了放行替用户写原话。工作版、预演、帧段、换档位出片不受限；没有摘要的旧终渲不追究。
-- **打回记到能定位**：`beiming film review reject <闸> <作品> … --issues-file <文件.json> --must-change "<下次必须改什么>"`，问题条目格式同 [issue.schema.json](issue.schema.json)（`frame` 或 `frames`、可选 `shot`、十二层之一的 `layer`、`problem`、`priority`），与 `film.js review --issues-file` 是同一份校验。不带条目的打回照记，片型表里算「没有定位到层」。
+- **打回记到能定位**：`beiming film review reject <闸> <作品> … --issues-file <文件.json> --must-change "<下次必须改什么>"`，问题条目格式同 [issue.schema.json](issue.schema.json)（`frame` 或 `frames`、可选 `shot`、十二层之一的 `layer`、`problem`、`priority`；走看片流程的片子可以不写 `layer`），与 `film.js review --issues-file` 是同一份校验。不带条目的打回照记，片型表里算「没有定位到层」。
 - **片型表** `beiming film stats [目录] [--meta <分类表.json>]`：只读，把一个目录下每部作品的摘要与审片记录按片型汇总。片型不新造：路线（`film.json` 的 `route`）加作品站的分类（`site/data/works-meta.json` 的 `family`）；分类表里没有的作品归「未分类」并点名。每条路线一行小计、路线下每个分类（一种片型）各一行，给出作品数、终渲版数、机器 QA 通过版数、用户认可部数、打回条数与集中的层（看片几次、记着落几次单独数，不算进审片记录的条数），以及「机器 QA 通过却被用户打回」的版本清单——机器检查漏掉、人看出来的问题。

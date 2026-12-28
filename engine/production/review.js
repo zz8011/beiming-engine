@@ -210,7 +210,8 @@ export function validateIssue(issue, { film = null, path = 'issue' } = {}) {
     err('issue-frames', `${path}.frames`, 'frames 是半开区间 [in, out)，整数帧，在片长之内');
   }
   if (issue.shot !== undefined && film && !film.shots.some(s => s.id === issue.shot)) err('issue-shot', `${path}.shot`, `作品里没有镜头 ${issue.shot}`);
-  if (issue.layer !== undefined && !Object.hasOwn(ISSUE_LAYERS, issue.layer)) err('issue-layer', `${path}.layer`, `layer 取值：${Object.keys(ISSUE_LAYERS).join(' / ')}`);
+  // 看片流程里提的（写着 source）只说看到了什么，可以不猜是哪一层；别的打回要定位到层才好返修
+  if (issue.layer === undefined ? issue.source === undefined : !Object.hasOwn(ISSUE_LAYERS, issue.layer)) err('issue-layer', `${path}.layer`, `layer 取值：${Object.keys(ISSUE_LAYERS).join(' / ')}`);
   if (issue.dimension !== undefined && !Object.hasOwn(RUBRIC_DIMENSIONS, issue.dimension)) err('issue-dimension', `${path}.dimension`, `dimension 取值：${Object.keys(RUBRIC_DIMENSIONS).join(' / ')}`);
   if (!isStr(issue.problem)) err('issue-problem', `${path}.problem`, 'problem 写看到了什么问题（现象，不写猜测的原因）');
   if (!ISSUE_PRIORITIES.includes(issue.priority)) err('issue-priority', `${path}.priority`, `priority 取值：${ISSUE_PRIORITIES.join(' / ')}`);

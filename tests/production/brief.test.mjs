@@ -12,7 +12,7 @@ test('空白稿六节都算没写；写好就没有问题；缺一节、写空�
   assert.deepEqual(briefProblems(briefTemplate({ title: '片名', route: 'C' })).map(x => x.section), BRIEF_SECTIONS.map(s => s.title));
   assert.deepEqual(briefProblems(filled()), []);
   assert.deepEqual(briefProblems(filled().replace('## 画风\n\n这一节写了具体内容。\n', '')), [{ section: '画风', why: '缺这一节' }]);
-  assert.deepEqual(briefProblems(filled().replace('## 画风\n\n这一节写了具体内容。', '## 画风\n\n高级、大气')), [{ section: '画风', why: '全是空话' }]);
+  for (const s of ['高级、大气', '很有质感', '非常好看、更加高级', '高级大气有质感的电影感画面', 'Cinematic, premium']) assert.deepEqual(briefProblems(filled().replace('## 画风\n\n这一节写了具体内容。', `## 画风\n\n${s}`)), [{ section: '画风', why: '全是空话' }], s);
 });
 
 test('标题带序号、文件头标记、Windows 换行、节里另有小标题都认', () => {
@@ -27,6 +27,8 @@ test('镜头说明：空着、占位话、空话、两镜一样、太短都点�
   ]);
   assert.deepEqual(why.map(x => x.shot), ['S1', 'S2', 'S3', 'S4', 'S5', 'S7']);
   assert.match(why.at(-1).why, /和 S6 写得一样/);
+  for (const purpose of ['整体呈现出一种国际一线大厂广告片级别的极致美学体验', '让观众感受到品牌的温度与力量，引发情感共鸣']) assert.match(purposeProblems([{ id: 'S1', purpose }])[0]?.why ?? '', /太短：去掉空话只剩/, purpose);
+  assert.deepEqual(purposeProblems([{ id: 'S1', purpose: '太阳照在超市最高处' }, { id: 'S2', purpose: '太阳照在超市最高处的招牌' }]), [{ shot: 'S1', why: '太短：去掉空话只剩 9 个字，至少要 10 个' }], '太、超、最不是跟着空话的，不去掉');
 });
 
 test('作品目录里一起查；画风一节写了图片路径的，图在才带上', () => {
