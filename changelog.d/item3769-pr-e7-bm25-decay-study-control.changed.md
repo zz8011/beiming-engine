@@ -1,0 +1,1 @@
+- 增强 `core/api/index/bm25.mjs` 与 `packages/aesthetic-gates/style-index-cli.mjs`：为 BM25 检索新增同文档超 2 词边际衰减 `0.52^(k-2)`、`IDF <= 3.3` 封顶与 1-edit `didYouMean` 仅建议不改写机制；`style-index-cli` 接入上述 BM25 排序、单变量消融开关 `BEIMING_STUDY_CONTROL`（显式透传 `studyControl` 状态且非法值 Fail-Closed）、`codeMapStyle` 契约校验及 `EXCLUDED_RE` 全入口 Clean-Room 拦截，并配套 `fs-read-spy` 读隔离单测与负测。

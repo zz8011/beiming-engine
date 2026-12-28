@@ -6,6 +6,46 @@ import { tokenizeWithWeights } from './tokenizer.mjs';
 export const VALID_NAMESPACES = Object.freeze(['card', 'recipe', 'asset', 'capability', 'prior', 'content']);
 export const VALID_COST_BANDS = Object.freeze(['low', 'mid', 'high']);
 export const VALID_GRADES = Object.freeze(['L1', 'L2']);
+export const DEFAULT_IDF_CAP = 3.3;
+export const DEFAULT_RANK_DECAY_BASE = 0.52;
+export const DEFAULT_RANK_DECAY_START = 2;
+
+/**
+ * 判断两个词项的 Levenshtein 编辑距离是否严格等于 1（插入 / 删除 / 替换）。
+ * 仅用于 didYouMean 建议，永不静默改写查询词。
+ */
+export function isEditDistanceOne(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a === b) return false;
+  const la = a.length;
+  const lb = b.length;
+  if (Math.abs(la - lb) > 1) return false;
+  if (la === lb) {
+    let diffs = 0;
+    for (let i = 0; i < la; i += 1) {
+      if (a.charCodeAt(i) !== b.charCodeAt(i)) {
+        diffs += 1;
+        if (diffs > 1) return false;
+      }
+    }
+    return diffs === 1;
+  }
+  const shorter = la < lb ? a : b;
+  const longer = la < lb ? b : a;
+  let i = 0;
+  let j = 0;
+  let skipped = false;
+  while (i < shorter.length && j < longer.length) {
+    if (shorter.charCodeAt(i) === longer.charCodeAt(j)) {
+      i += 1;
+      j += 1;
+    } else {
+      if (skipped) return false;
+      skipped = true;
+      j += 1;
+    }
+  }
+  return true;
+}
 
 const GRADE_RANK = Object.freeze({ L1: 1, L2: 2 });
 const NS_ORDER = Object.freeze({ capability: 0, recipe: 1, card: 2, asset: 3, prior: 4, content: 5 });
@@ -121,7 +161,17 @@ function normalizeFacets(filters = {}) {
 /**
  * 构建确定性 BM25 索引。
  */
-export function createBm25Index(documents = [], { k1 = 1.5, b = 0.75 } = {}) {
+export function createBm25Index(
+  documents = [],
+  {
+    k1 = 1.5,
+    b = 0.75,
+    idfCap = DEFAULT_IDF_CAP,
+    rankDecayBase = DEFAULT_RANK_DECAY_BASE,
+    rankDecayStart = DEFAULT_RANK_DECAY_START,
+    enableDidYouMean = true,
+  } = {},
+) {
   const rows = documents.map(compileDocument);
   const totalDocs = rows.length;
   const df = new Map();
@@ -161,7 +211,54 @@ export function createBm25Index(documents = [], { k1 = 1.5, b = 0.75 } = {}) {
   function idf(term) {
     const freq = df.get(term) ?? 0;
     if (freq === 0) return 0;
-    return Math.log(1 + (totalDocs - freq + 0.5) / (freq + 0.5));
+    const raw = Math.log(1 + (totalDocs - freq + 0.5) / (freq + 0.5));
+    return Number.isFinite(idfCap) && idfCap > 0 ? Math.min(raw, idfCap) : raw;
+  }
+
+  function aggregateContribs(contribs) {
+    const n = contribs.length;
+    if (n === 0) return 0;
+    if (n === 1) return contribs[0];
+    if (rankDecayBase === 1 || n <= rankDecayStart) {
+      let sum = 0;
+      for (let i = 0; i < n; i += 1) sum += contribs[i];
+      return sum;
+    }
+    contribs.sort((a, z) => z - a);
+    let sum = 0;
+    for (let i = 0; i < n; i += 1) {
+      const k = i + 1;
+      const decay = k > rankDecayStart ? rankDecayBase ** (k - rankDecayStart) : 1;
+      sum += contribs[i] * decay;
+    }
+    return sum;
+  }
+
+  function buildDidYouMean(rawQuery) {
+    if (!enableDidYouMean) return [];
+    const trimmed = String(rawQuery ?? '').trim();
+    if (!trimmed) return [];
+    const primary = tokenizeWithWeights(trimmed, { expandSynonyms: false, includeBigrams: false });
+    const suggestions = [];
+    const seen = new Set();
+    for (const tok of primary.keys()) {
+      if (tok.length < 3 || postings.has(tok)) continue;
+      const matches = [];
+      for (const vocab of postings.keys()) {
+        if (vocab.length >= 3 && isEditDistanceOne(tok, vocab)) {
+          matches.push({ term: vocab, df: df.get(vocab) ?? 0 });
+        }
+      }
+      matches.sort((a, z) => (z.df - a.df) || (a.term < z.term ? -1 : Number(a.term > z.term)));
+      for (const m of matches.slice(0, 2)) {
+        const key = `${tok}\0${m.term}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        suggestions.push({ token: tok, suggestion: m.term, editDistance: 1, df: m.df });
+        if (suggestions.length >= 5) return suggestions;
+      }
+    }
+    return suggestions;
   }
 
   function applyExactBoost(row, baseScore, rawLower) {
@@ -200,7 +297,7 @@ export function createBm25Index(documents = [], { k1 = 1.5, b = 0.75 } = {}) {
         };
       }
     } else {
-      const candidateScores = new Map();
+      const candidateContribs = new Map();
       let postingsVisited = 0;
 
       for (const [term, qWeight] of queryWeights.entries()) {
@@ -214,18 +311,24 @@ export function createBm25Index(documents = [], { k1 = 1.5, b = 0.75 } = {}) {
           const row = rows[idx];
           const norm = freq + k1 * (1 - b + (b * row.length) / avgLen);
           const contrib = qWeight * termIdf * ((freq * (k1 + 1)) / norm);
-          candidateScores.set(idx, (candidateScores.get(idx) ?? 0) + contrib);
+          let arr = candidateContribs.get(idx);
+          if (!arr) {
+            arr = [];
+            candidateContribs.set(idx, arr);
+          }
+          arr.push(contrib);
         }
       }
       if (rawLower.length >= 2) {
         const exactIdx = idIndex.get(rawLower);
-        if (exactIdx !== undefined && !candidateScores.has(exactIdx)) {
-          candidateScores.set(exactIdx, 0);
+        if (exactIdx !== undefined && !candidateContribs.has(exactIdx)) {
+          candidateContribs.set(exactIdx, []);
         }
       }
-      for (const [idx, baseScore] of candidateScores.entries()) {
+      for (const [idx, contribs] of candidateContribs.entries()) {
         const row = rows[idx];
         if (!matchesFacets(row, facets)) continue;
+        const baseScore = aggregateContribs(contribs);
         const score = applyExactBoost(row, baseScore, rawLower);
         if (score > 0) hits.push({ doc: row.doc, score, gradeRank: row.gradeRank });
       }
@@ -233,7 +336,7 @@ export function createBm25Index(documents = [], { k1 = 1.5, b = 0.75 } = {}) {
         lastQueryStats = {
           totalDocs,
           postingsVisited,
-          candidatesEvaluated: candidateScores.size,
+          candidatesEvaluated: candidateContribs.size,
           fullRowScans: 0,
         };
       }
@@ -315,16 +418,19 @@ export function createBm25Index(documents = [], { k1 = 1.5, b = 0.75 } = {}) {
     const limit = Number.isInteger(filters.limit) && filters.limit > 0 ? Math.min(filters.limit, 24) : 8;
     const matched = runQuery(query, facets, { recordStats: true });
     const relaxedHints = matched.length === 0 ? buildRelaxedHints(query, facets) : [];
+    const didYouMean = buildDidYouMean(query);
     return {
       totalMatches: matched.length,
       hits: matched.slice(0, limit),
       relaxedHints,
+      didYouMean,
     };
   }
 
   return Object.freeze({
     size: totalDocs,
     postingTerms: postings.size,
+    getIdf: (term) => idf(String(term ?? '').toLowerCase()),
     getLastQueryStats: () => ({ ...lastQueryStats }),
     search,
   });
