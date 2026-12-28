@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { ROOT, cleanupTestRoot, editFilm, makeWork, runCli, writeBrief } from './helpers.mjs';
+import { ROOT, cleanupTestRoot, makeWork, runCli, writeBrief } from './helpers.mjs';
 
 const works = [];
 const work = (route, opts = {}) => { const w = makeWork(route, { fonts: false, flow: true, ...opts }); works.push(w); return w; };
@@ -22,9 +22,8 @@ const refused = (w, args) => {
 };
 
 for (const [name, route, backend] of [['A', 'a'], ['B', 'b'], ['C', 'c'], ['D', 'd'], ['A 离屏', 'a', 'webgpu'], ['C 离屏', 'c', 'webgpu']]) {
-  test(`${name}：刚新建的作品出不了整片；写清楚以后还要先给负责人看样张；各处说的下一步是同一句`, () => {
+  test(`${name}：刚新建的作品出不了整片；写清楚以后还要先给负责人看样张；各处说的下一步是同一句，字体没生成也先说流程`, () => {
     const w = work(route, { backend });
-    editFilm(w.dir, f => { delete f.fonts; delete f.texts; });   // 没取字体会先被那一关拦下，这里只测看片流程
     for (const args of [['animatic', w.rel], ['build', w.rel], ['build', w.rel, '--final'], ['render', w.rel, '--final', '--frames', '0:2']]) {
       assert.match(refused(w, args).hint, /^把 brief\.md 和 film\.json 里每个镜头的 purpose 写清楚/, args.join(' '));
     }

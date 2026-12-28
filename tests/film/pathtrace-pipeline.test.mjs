@@ -374,7 +374,7 @@ test('film.json 写了 fonts 的 D 作品：本机没取过片名字体时，开
   const f = createTempRouteDFilm(`pt-font-${process.pid}`, { fonts: [{ family: 'Noto Sans SC', source: 'noto-sans-sc', weight: 600 }] });
   try {
     process.env.BEIMING_FONT_CACHE = tmp;
-    assert.throws(() => planSession({ kind: 'build', filmArg: f.dir, opts: {} }), e => e.exitCode === 3 && e.short === 'title-font' && /--only noto-sans-sc/.test(e.hint));
+    await assert.rejects(openSession({ command: 'build', kind: 'build', filmArg: f.dir, opts: {} }), e => e.exitCode === 3 && e.short === 'title-font' && /--only noto-sans-sc/.test(e.hint));
     assert.ok(!fs.existsSync(path.join(f.dir, 'out')));
   } finally {
     if (before === undefined) delete process.env.BEIMING_FONT_CACHE; else process.env.BEIMING_FONT_CACHE = before;

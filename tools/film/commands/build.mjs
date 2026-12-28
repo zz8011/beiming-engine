@@ -5,7 +5,7 @@
 //   D 光追：      preflight → bundle → mix → cuecheck → pathtrace → mux → web → poster → contact → player → qa（见 tools/film/lib/pathtrace-steps.mjs）
 //   预演（animatic）：A / C probe → mix → video（半分辨率、previs=1）→ preview → contact → player；B prepare → preflight → native（draft，原画幅）→ contact → player；
 //     D preflight → bundle → mix → pathtrace（半分辨率、preview 档）→ preview → contact → player
-// 顺序：用法与契约检查（planSession：作品描述、页面、本片字体子集、档位、--size / --final、步骤名）→ 新片的流程走到哪、上一版终渲有没有结论（命令里带的 --waive 一起算）
+// 顺序：用法与契约检查（planSession：作品描述、页面、档位、--size / --final、步骤名）→ 新片的流程走到哪、上一版终渲有没有结论（命令里带的 --waive 一起算）→ 本片字体子集
 //   → 写审片记录（--waive）→ look 与 animatic 闸门（--final --delivery-mode review）→ 开运行目录；前面任何一项不过都直接退出，不做后面的。
 // 新片（film.json 写了 "flow": 1）：需求和镜头说明没写清楚，动态预演和工作版都不出；--final 要走完看片流程（lib/gates.mjs 的 assertFlow）。
 // 老作品（没有这个标记）：--final 直接出。加 --delivery-mode review 时不分新老都另查闸门（D08）：look 与 animatic 必须是用户通过或带用户原话的豁免，否则退出码 4，一帧不渲。
@@ -17,7 +17,7 @@ import { EXIT, FilmError, usage } from '../lib/exit.mjs';
 import { rel, sha256File } from '../lib/repo.mjs';
 import { loadFilm, resolveRenderer } from '../lib/spec.mjs';
 import { rebuildCommand } from '../lib/profiles.mjs';
-import { planSession, openSession, closeSession, addOutput, parseGpu, usageData } from '../lib/session.mjs';
+import { planSession, assertFonts, openSession, closeSession, addOutput, parseGpu, usageData } from '../lib/session.mjs';
 import { runSteps, checkStepName } from '../lib/pipeline.mjs';
 import { deliverSteps } from '../lib/deliver.mjs';
 import { nativeSteps } from '../lib/native-steps.mjs';
@@ -200,6 +200,7 @@ export async function runBuild(kind, opts, positionals, command = kind) {
   const flow = soundOnly ? null : assertFlow(plan.film, opts.final ? 'final' : 'draft', { outRoot: plan.outRoot, profile: plan.profile.id, pending });
   const previousFinal = !opts.final ? null : !flow ? await assertPreviousFinalReviewed(plan.film, plan.profile.id)
     : flow.previous && { runId: flow.previous.runId, qa: flow.previous.qa, reviews: flow.previous.reviews };
+  assertFonts(plan.film);
   let gateBasis = null, waived = null;
   if (opts.waive) {
     const r = await recordWaivers(plan.film, opts.waive, { reason: opts.reason, quote: opts.quote, source: opts.source, sourceKind: opts.sourceKind, saidAt: opts.saidAt, reviewer: opts.reviewer });

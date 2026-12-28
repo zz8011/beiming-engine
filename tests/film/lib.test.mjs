@@ -513,13 +513,13 @@ test('交给 video.mjs 的参数：档位换了帧率加 --any-fps（帧数已�
 });
 
 test('本片字体子集（A 模版写了 fonts）：没生成时 build 在开运行目录前退出码 4 并给出生成命令；声明写错同样 4；B、没写 fonts 的不适用', async () => {
-  const { planSession } = await import('../../tools/film/lib/session.mjs');
+  const { openSession } = await import('../../tools/film/lib/session.mjs');
   const { fontsCheck } = await import('../../tools/film/lib/fonts.mjs');
   const { makeWork } = await import('./helpers.mjs');
   const w = makeWork('a', { fonts: false });
   try {
     const before = fs.readdirSync(w.dir).sort();
-    throwsCode(() => planSession({ kind: 'build', filmArg: w.dir, opts: {} }), EXIT.CONTRACT, 'fonts-stale');
+    await assert.rejects(openSession({ command: 'build', kind: 'build', filmArg: w.dir, opts: {} }), e => e.exitCode === EXIT.CONTRACT && e.short === 'fonts-stale');
     const view = () => ({ route: 'a', dir: w.dir, relDir: w.rel, raw: JSON.parse(fs.readFileSync(path.join(w.dir, 'film.json'), 'utf8')) });
     const r = fontsCheck(view());
     assert.equal(r.ok, false);
