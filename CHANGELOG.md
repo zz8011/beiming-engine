@@ -9,6 +9,40 @@
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-27
+
+### Added
+
+- **安全/合约** `tools/blender-farm/` 与 `core/backends/blender-worker.mjs`（PR #380，`item:3351`）：所有 Blender 命令行入口（`.py` / `.blend`、Windows PowerShell / POSIX、`check-seams --blender` 的 `oidn_denoise.py`、内核 `ext.blender` worker）固定带 `--disable-autoexec`，阻断 `.blend` 自带的驱动 / 注册回调 / 文本块脚本自动执行；`plan` 新增 `--scene-source <本地 .py>` 做 `no_python_drivers_ok` 检查（`driver_add()` / `Driver()` / `driver.expression =` / `driver.namespace` 注入一律 `contract.python-drivers` 退出 4、不开渲，注释与字符串字面量不算）。
+- **QA 门禁** `tools/blender-farm/shotcheck-cli.mjs` 与 `tools/blender-farm/shotcheck.mjs`（PR #380，`item:3351`）：纯 Node 16-bit 无 YUV RGB `16×16` 块差五维门禁（`largest_block` / `mean_block` / `mean_pixel` / `far_pixels` / `flicker`，16 位精度不丢低字节）与 ID Pass `must_see_ok`（关键主体占比 `>= 0.1%`，被遮挡 / 出画判 FAIL，支持暗场白名单按帧放行）；`core/foundation/png.mjs` 的读口统一拒收 `acTL` / `fcTL` / `fdAT`（APNG 动图）与 `eXIf` 块（`PngError.code = 'png.forbidden-chunk'`），并新增 `decodePng16`。
+- **桥接显式字段** `core/backends/blender.mjs` 与 `tools/blender-farm/fields-consumption-check.mjs`（PR #380，`item:3351`）：`ext.blender` 桥的 `open` / `render` / `query` 参数与 `shutter` 改显式字段白名单，未知键与缺失必填字段 Fail-Closed 抛 `UNKNOWN_FIELD`（列出未知键与合法键清单，不再静默回落到默认值）；新增 `--fields` 静态字段消费检查，校验 FilmIR 与桥接契约字段在下游消费者均有真实引用并打印 `CONSUMED/TOTAL` 分母（0 样本或未消费字段退出 4）。不改任何现有作品的画面与混音。
+- 新增 `core/api/offline-docs/`（PR #381，`item:3351`）：随包离线文档检索 `findDocs` / `catDoc` / `lookupSpec`，MCP 侧经 `core/api/mcp-offline/hub.mjs` 的 `docs` / `spec` 调用。不带关键词返回只有 id 与标题的 core 索引，带关键词按相关度给条目加摘要，按 ID 取单条正文，按符号名取单符号 spec（含 8 个契约动词与 `tools/list` 同源的入参 schema）；回包一律不超过 1,200 tokens，带与 `package.json`、契约同版本的元数据。文档 ID 与符号名只收安全标识，`../`、绝对路径、反斜杠一律 `INVALID_ARGUMENT`，不存在的给 `NOT_FOUND`，两种都附近似候选。
+- 新增 `core/api/mcp-offline/`（PR #381，`item:3351`）：`applyAtomicEdits(text, edits)` 与落盘入口 `applyEditsToFile`，每条 `[old, new]` 必须恰好命中 1 次，命中 0 次给 `near it:` 近似行，多于 1 次或任一项非法整批拒绝、原文件 0 字节改动；路径先过沙箱（防 `..`、绝对路径与符号链接），写入走原子写。`foldCopies` 把连续 3 个及以上同前缀、编号递增、状态一致的节点折成 `leaf_0..93` 加计数与合并包围盒。`fitPreview` 给回传的预览图限宽（`SHOW_WIDTH = 512`、`IMAGE_BYTES = 700_000`），字节超出继续减半，减到底仍超则拒收；`show: false` 静默不读文件，磁盘原图不动。这一批只落了库模块和单测，还没接进 `beiming content` 与 `beiming mcp connect`（接线要改随包清单与契约动词，另开 PR）。
+- 离线文档收了 11 条 Agent-First 编码硬规、三条防静默铁律（Three.js 全屏后处理 `frustumCulled = false`、Blender 必带 `--python-exit-code 1`、音视频各算 `N_FRAMES = round(DUR × FPS)` 与 `N_SAMPLES = round(DUR × SR)` 不让封装器截断）和 3×2 / 4×2 Contact Sheet 单轮看片 SOP（PR #381，`item:3351`）。硬规总数不超过 15 条、三条铁律检索得到、公仓落点没被改掉，都由单测自动断言。对作品画面与混音无影响。
+- 随包离线文档接进公开 CLI 与 MCP（PR #382，`item:3351` E3b）：`beiming content docs [find [关键词…] | cat <文档ID>]` 与 `beiming content spec <符号名>`（`core/api/offline-cli.mjs`，支持 `--json`）读 `core/api/offline-docs/`，不依赖内容包与常驻进程；`beiming mcp connect` 的同一 stdio 会话按名分派本地离线工具 `docs` / `spec` / `edits` / `fold_copies` / `preview`（`core/api/mcp-offline/hub.mjs` 的 `callOfflineTool`，不进 `tools/list`，`tools/list` 仍是 8 个契约动词；`edits` / `preview` 沙箱根为连接进程的使用者目录，未配置即 Fail-Closed）。
+- 随包清单（PR #382，`item:3351` E3b）：`package.json` 的 `files` 重生成，`core/api/offline-docs/`、`core/api/mcp-offline/` 与 `core/api/offline-cli.mjs` 共 6 个文件进入 npm 包（`node tools/pack-files.mjs --check` 通过）。对作品画面与混音无影响。
+- 新增无 GPU 微型像素数值读回单测套件 `tests/ci/pixel-readback.test.mjs`（PR #379，`item:3351`），包含全仓 CPU/GPU 着色器与视觉算子盘点分母（`COVERED/TOTAL`）、CPU 纯 JS AgX 色彩链与光学/合成/EXR/JBU 数值读回、GLSL 源码结构契约检查及边界必红负测。
+- 新增主干核心渲染链路 4 帧实渲真图业务活检门禁脚本 `tests/qa/live-render-biopsy.mjs`（PR #379，`item:3351`，配套 `npm run ci:biopsy`）、不依赖系统 FFmpeg 的 7 类负样本 Fail-Closed 回归 `tests/tools/live-render-biopsy.test.mjs`，以及只在装 FFmpeg 的 `render (tests-rest-b)` 硬跑的真 FFmpeg 端到端用例 `tests/qa/live-render-biopsy.live.mjs`（缺 ffmpeg/ffprobe 或 H.264 编码器直接失败，零跳过）。
+- 落地 Clean-Room `nanolize` P0-4 架构防腐与死代码真减法（PR #383，`item:3536`，`tools/repo-check/rules/nanolize/`，接入 `repo-check` 既有规则链）：新增 4 条零新依赖（复用 `acorn`）门禁——① `nanolize.arch-boundary` 用 AST/ESM 导入白名单锁死 `core/` 8 层与 `packages/audio` 的单向依赖（反向依赖、同层越界互引、越出 DAG、路径逃逸、未声明第三方包、非字面量 `import()`/`require()`/别名与命名空间 `createRequire`/`module.require`/`globalThis.require` 绕过与文件级循环依赖均报错，只放行受审同层边 `core/backends->core/media` 与 3 处受审 `createRequire` 点）；② `nanolize.dead-code` 做死导出/孤儿模块静检（公开导出面与全仓引用图驱动，基线 `tests/governance/nanolize-dead-code-baseline.json`，只减不增；本次清理后存量基线为空）；③ `nanolize.token-loc-ratchet` 对 `core/` 与 `packages/audio` 181 个受保护核心源文件建立 LOC（45,745）与词法 Token（448,408）单调棘轮基线（`tests/governance/nanolize-token-ratchet-baseline.json`，超线/新增未登记核心文件/收缩未同步基线均失败）；④ `nanolize.tripwire` 双哨兵（确定性完整性哨兵 11 项固定金丝雀 + 种子可复现金丝雀反作弊哨兵 24 探针，默认 `seed=0x4e414e4f`，可用 `BEIMING_NANOLIZE_SEED` 覆盖并打印日志）。三条门禁均按 `item:2305` 七类红线全量 fail-closed（缺目录/0 样本/不可读/符号链接逃逸悬空循环/语法错误/损坏或重复键基线）。
+- 死代码真减法（PR #383，零破坏 npm 公开导出面）：依据静态导出/引用图删掉 68 个全仓无消费方的死导出——其中 62 个仅本文件内部使用，去掉多余 `export` 关键字（`core/api/index/*`、`core/api/workbench/*`、`core/api/server-helpers.mjs`、`core/backends/angelo/contract.mjs`、`core/backends/webgpu/*`、`core/comp/pool.mjs`、`core/verify/perceptual.mjs`、`packages/audio/bs1770.mjs` 等 36 个文件）；6 个完全无引用的声明/重导出直接删除（`core/api/offline-docs/index.mjs` 的 `PACKAGE_ROOT` 重导出、`core/api/transport.mjs` 的 `isPlainObjectValue`、`core/api/workbench/dom.mjs` 的 `T_FAST`、`core/api/workbench/surface-events.mjs` 的 `SSE_PROTOCOL`、`core/backends/webgpu/tsl/ink.mjs` 的 `createNormalCreaseNode`、`core/comp/arg-placeholders.mjs` 的 `sanitizeScriptArgs` 及私有助手 `isAbsolutePathToken`）。受保护核心源文件净减 44 行，`dead-code` 静检 0 新增死导出/0 孤儿。
+- 新增治理测试 `tests/governance/nanolize-p04.test.mjs`（PR #383，`item:3536`）覆盖 4 类 L2 必红负测（反向越界依赖、死导出/孤儿/环、棘轮超线与未登记新核心文件、Tripwire 双哨兵触发）先红后绿与 `item:2305` fail-closed 负测；对既有作品画面、混音与 npm 公开导出面（`exports`/`main`/`bin`）零影响。
+- 收敛 v2.3.0 `shot_id` 正则契约与大小写保留（PR #385，`^[A-Za-z][A-Za-z0-9_-]*$`、`maxLength: 64`、拒绝数字开头/点号/路径穿越/保留键，在 `core/kernel/otio-spine.mjs`、`core/kernel/film-ir.mjs` 与 `core/kernel/director-spec.mjs` 统一口径），保留 `S001`/`S01` 原样大小写主键（仅默认模块路径层映射小写），对齐 `render_tier` 与 `ref_class` 枚举。
+- 收敛 OTIO `Clip.2` + `metadata["org.wonderx.beiming"]` 命名空间与 `audio_backfill` 同构契约（PR #385，`shot_id`、`measured_audio_ms`、`in_frame`、`out_frame`、`duration_frames`、`fps`），`backfillShotFramesFromAudioMs` 返回同构 `audio_backfill_otio_patch` 并严格 Fail-Closed 拒绝未知/非法 `shot_id` 及损坏元数据。
+- 将 `--audio-first` 自动帧长回填接入 `beiming film build` 与 `engine.audio.voice` 主线（PR #385，新增 `tools/film/lib/audio-first.mjs` 纯 Node RIFF/WAVE 头实测毫秒探测 + BigInt 零漂移回填 + `timeline.otio` 侧车输出）；未开 `--audio-first` 保持原有静态超时退出 4 行为，开启后遇到缺失/0 字节/损坏/截断/0 时长或路径/符号链接逃逸 WAV 一律 Fail-Closed 报错退出；新增 `tests/film/audio-first.test.mjs` L2 负向与正向闭环验收测试。
+
+### Changed
+
+- **不兼容** `core/backends/angelo/`（PR #377，`item:1073`）：契约从 `angelo-job/0.1` 升到 `angelo-job/0.2`，首次接通真实 Angelo 3.3.2（GPL-3.0，只经子进程 CLI + JSON 隔离，仓内不含也不依赖其任何源码）。请求从「提示词 + 种子」改成 1 到 128 步的类型化工具调用 `steps`（只收无头会话放行的工具，脚本与引擎导出工具拒收），因为 Angelo 离线无头没有按提示词生成，文本提示词必须配大模型密钥或登录。版本下限改为 Angelo 3.x 且不低于 3.3.2、Blender 5.3.x 且不低于 5.3.1。`contract.mjs` 从 GLB 结构里算出包围盒（经节点层级变换到世界坐标）与骨骼数；`adapter.mjs` 新增 `angeloBin`，从启动器的版本输出取 Blender 版本、从同目录发布清单取 Angelo 版本，用安装目录自带的解释器以隔离模式跑无头入口，会话与导出分两个进程，摘要、字节数与结构都由本方读盘核对，不留被拒的资产，保留超时整棵进程树回收、规格目录与导出目标的符号链接防护、`env` 缺省继承与显式隔离；`handoff.mjs` 字段不变。0.1 从未接通真实 Angelo、没有外部调用方，直接换掉；对现有作品画面与混音无影响。
+
+### Fixed
+
+- 根治 Windows `env-smoke`「C 路线出正式版」192/192 帧后 300s 静默挂死（PR #384，`timeout.stalled`，`run 51966440687` 与 R1 `run 51974306165`）：实测 FFmpeg 8.1.3 在 stdin 管道写端被并发子进程继承导致 EOF 丢失时，即使带 `-frames:v` 仍会因 `libx264` lookahead（40 帧 > 24 帧/块）及 FFmpeg 8 `sch_stop()` 等待 `in#0` demuxer 退出而永久阻塞且不写 MP4 `moov`；同时收尾路径还存在子进程 `exit` 后 `close` 被继承句柄挂住、以及 `openFilm` 探测/重放浏览器启动与页面初始化无超时/中止守卫的隐患
+- `engine/render/lib/chunks.mjs` 与 `engine/render/video.mjs`（PR #384）：在 Windows（`shouldSpoolChunkInput()`）上将每块（含 `planMode` 试渲 lane）帧缓冲落到 `workDir` 临时文件并关闭流后，再以 `stdio: ['ignore', 'ignore', 'inherit']`、`windowsHide: true` 与 `-i <spoolFile>` 启动 FFmpeg（彻底消除 stdin 管道句柄继承依赖，编码 MP4 与 QA 灰度流逐字节一致，清理时可靠移除临时缓冲）；保留 `-frames:v` 强约束块帧数，为块编码器新增 `exit` 后宽限关闭守卫（`waitProcessExit`），并在 `video.mjs` 合并分块与核对码流阶段输出客观阶段日志
+- `engine/render/lib/ffmpeg.mjs` 与 `engine/render/README.md`（PR #384）：`run()` 增加 `windowsHide: true`、`exit` 后 `close` 宽限销毁通道结算、即时 `abort` 结算与可选超时（`timeout.ffmpeg` / `timeout.ffprobe`），`probe()` 与 `streamSignature()` 透传 `live` / 宽限 / 超时守卫并补齐错误码文档
+- `engine/render/lib/gpu.mjs` 与 `engine/render/page.mjs`（PR #384）：`launchBrowser` 支持 `timeoutMs` / `signal`（迟到实例自动关闭，超时映射 `timeout.page`）；`openFilm` 用 `readyMs` + `signal` 守卫浏览器启动、页面初始化与 `READY` 后着色器补丁核对，防止并发第 5 路探测/重放浏览器（`openProbe`）在收尾前无界阻塞
+- 升级 `tests/render/ffmpeg-stdin-eof-hardening.test.mjs`（PR #384）：覆盖真 FFmpeg 管道 vs 临时缓冲逐字节与 QA 遥测一致对照、Windows spool 模式 `stdin: 'ignore'` + 文件输入与异常清理负测、`ffmpeg.mjs` `exit`-后-`close`-挂起宽限/超时/中止负测、`launchBrowser`/`openFilm` 守卫契约与 `video.mjs` 阶段日志校验
+- 修复 R3 实测三项回归与评审问题（PR #384）：（1）`tests/render/ffmpeg-stdin-eof-hardening.test.mjs` 小阈值真子进程超时用例按 `tests/ci/run-tests.test.mjs` 守卫标注 `// wall-clock: expect-timeout`；（2）根治 Windows `env-smoke`「A 路线出小画幅」`net::ERR_NO_BUFFER_SPACE`（`WSAENOBUFS 10055`）：`engine/render/lib/gpu.mjs` 在 `win32` 禁用 `TcpPortRandomizationWin` 并完整保留 Playwright 默认禁用的 15 项特性（防止覆盖），`engine/render/lib/chunks.mjs` 与 `video.mjs` 在 Windows 上串行冷启额外 worker 浏览器以消除环回连接风暴，`engine/render/lib/server.mjs` 延长 `keepAliveTimeout` 并在客户端提前断开时立即销毁 `ReadStream`；（3）响应 Codex P2（`#5061864254`），在 `engine/render/lib/chunks.mjs`（`estimateSpoolPeakBytes`）与 `engine/render/video.mjs`（`estimatePlanDiskBytes` / `assertPlanDiskSpace`）将 Windows spool 模式峰值并发临时帧缓冲（含 `tail` 重叠收尾）准确计入 `planMode()` 磁盘估算与 `1.5×` 空间不足拦截，并补齐单测与负测
+
 ## [2.2.2] - 2026-12-26
 
 ### Added
@@ -231,7 +265,8 @@
 - 声音 `audio/`：程序化音效、采样配乐、混音与自检。
 - 支持任意分辨率的原生渲染，RTX 工作站走 Vulkan 后端。Release 附 1920×1040 成片 `beiming.mp4` 和原生 3840×2080 成片 `beiming_4k.mp4`。
 
-[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v2.2.2...HEAD
+[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v2.3.0...HEAD
+[2.3.0]: https://github.com/zz8011/beiming-engine/compare/v2.2.2...v2.3.0
 [2.2.2]: https://github.com/zz8011/beiming-engine/compare/v2.2.1...v2.2.2
 [2.2.1]: https://github.com/zz8011/beiming-engine/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/zz8011/beiming-engine/compare/v2.1.1...v2.2.0

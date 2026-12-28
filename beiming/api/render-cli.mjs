@@ -89,7 +89,8 @@ if (argv[0] === 'capabilities') {
   const at = argv.indexOf('--input');
   const input = at !== -1 ? argv[at + 1] : argv.find((arg) => arg.startsWith('--input='))?.slice('--input='.length);
   process.exitCode = await runCli(argv, {
-    mcpConnect: { serverOpts: runtime },
+    // 离线工具（edits / preview）的沙箱根：使用者敲命令时所在的目录（与 --data-dir 相对路径同口径）。
+    mcpConnect: { serverOpts: runtime, offlineRoot: process.env.BEIMING_CWD || process.cwd() },
     backendRegistry: filmBackends(input && input !== '-' ? path.dirname(path.resolve(input)) : process.cwd(), runtime.loadedPlugins),
   });
 }

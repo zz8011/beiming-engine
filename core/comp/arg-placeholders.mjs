@@ -20,30 +20,3 @@ export function placeholders(args, map) {
   });
 }
 
-function isAbsolutePathToken(token) {
-  return /^([/\\]|[a-zA-Z]:[/\\])/.test(token);
-}
-
-/** 声音脚本的命令行脱敏：前 5 个参数照 subst 替换，其余绝对路径逐个换成 <arg-path:N> */
-export function sanitizeScriptArgs(rawArgs, subst) {
-  const head = placeholders(rawArgs.slice(0, 5), subst);
-  let argPathIndex = 0;
-  const tail = rawArgs.slice(5).map((raw) => {
-    const s = String(raw);
-    const replaced = placeholders([s], subst)[0];
-    if (replaced !== s) return replaced;
-    if (isAbsolutePathToken(s)) {
-      return `<arg-path:${argPathIndex++}>`;
-    }
-    const eqMatch = /^(--?[^=\s]+=)(.+)$/.exec(s);
-    if (eqMatch) {
-      const valReplaced = placeholders([eqMatch[2]], subst)[0];
-      if (valReplaced !== eqMatch[2]) return `${eqMatch[1]}${valReplaced}`;
-      if (isAbsolutePathToken(eqMatch[2])) {
-        return `${eqMatch[1]}<arg-path:${argPathIndex++}>`;
-      }
-    }
-    return s;
-  });
-  return [...head, ...tail];
-}

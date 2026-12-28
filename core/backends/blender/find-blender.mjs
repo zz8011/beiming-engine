@@ -6,7 +6,7 @@ import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 
-export const MAC_BLENDER_APP = '/Applications/Blender.app/Contents/MacOS/Blender';
+const MAC_BLENDER_APP = '/Applications/Blender.app/Contents/MacOS/Blender';
 
 function stripQuotes(raw) {
   if (typeof raw !== 'string') return '';

@@ -26,6 +26,13 @@
     "story_digest_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "previous_digest_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "shots": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/shot" } },
+    "direction_gate": { "$ref": "#/$defs/direction_gate" },
+    "style_anchor": { "$ref": "#/$defs/style_anchor" },
+    "look_bible": { "$ref": "#/$defs/look_bible" },
+    "gate_report": {
+      "type": "object", "additionalProperties": false, "required": ["hardGate", "vlmAdvisory"],
+      "properties": { "hardGate": { "type": "object" }, "vlmAdvisory": { "type": "object" } }
+    },
     "appendix_anchors": {
       "type": "array",
       "items": {
@@ -90,7 +97,88 @@
         "lighting_mood": { "$ref": "#/$defs/lighting_mood" },
         "audio_beat_map": { "$ref": "#/$defs/audio_beat_map" },
         "spatial_constraints": { "$ref": "#/$defs/spatial_constraints" },
-        "narrative_intent": { "$ref": "#/$defs/narrative_intent" }
+        "narrative_intent": { "$ref": "#/$defs/narrative_intent" },
+        "style_anchor": { "$ref": "#/$defs/style_anchor" },
+        "look_bible": { "$ref": "#/$defs/look_bible" }
+      }
+    },
+    "contrast_curve": {
+      "type": "string",
+      "enum": ["linear_neutral", "filmic_soft", "filmic_medium", "filmic_punch", "noir_steep", "anime_cel_step", "ink_wash_matte", "pastel_lift", "soft_low", "neutral_linear", "hard_high"]
+    },
+    "hex_color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+    "palette": { "type": "array", "minItems": 1, "maxItems": 12, "items": { "$ref": "#/$defs/hex_color" } },
+    "direction_gate": {
+      "type": "object", "additionalProperties": false, "required": ["gate0"],
+      "properties": {
+        "required": { "type": "boolean" },
+        "approvedDirectionId": { "$ref": "#/$defs/id_token" },
+        "approvedBy": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "approvedAt": { "type": "string", "minLength": 20, "maxLength": 40 },
+        "gate0": { "$ref": "#/$defs/gate0" },
+        "changeOrderRequired": { "type": "boolean" }
+      }
+    },
+    "gate0": {
+      "type": "object", "additionalProperties": false,
+      "required": ["audience", "passCriteria", "hardEvidence", "forbiddenZones", "nameSwapTest", "memoryAnchor"],
+      "properties": {
+        "audience": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "passCriteria": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "hardEvidence": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "forbiddenZones": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "nameSwapTest": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "memoryAnchor": { "type": "string", "minLength": 1, "maxLength": 400 }
+      }
+    },
+    "style_anchor": {
+      "type": "object", "additionalProperties": false, "required": ["frames", "grade"],
+      "properties": {
+        "frames": { "type": "array", "minItems": 1, "maxItems": 12, "items": { "$ref": "#/$defs/style_frame" } },
+        "grade": { "$ref": "#/$defs/grade" }
+      }
+    },
+    "style_frame": {
+      "type": "object", "additionalProperties": false, "required": ["uri", "role"],
+      "properties": {
+        "uri": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240,
+          "pattern": "^(?:[^/\\\\:.][^/\\\\:]*|\\.[^/\\\\:.][^/\\\\:]*|\\.\\.[^/\\\\:]+|\\.)(?:/(?:[^/\\\\:.][^/\\\\:]*|\\.[^/\\\\:.][^/\\\\:]*|\\.\\.[^/\\\\:]+|\\.)?)*$",
+          "not": { "pattern": "\\u0000" }
+        },
+        "role": { "type": "string", "enum": ["hero", "coverage", "lighting", "texture", "transitions"] },
+        "shotIds": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/id_token" } },
+        "palette": { "$ref": "#/$defs/palette" }
+      }
+    },
+    "grade": {
+      "type": "object", "additionalProperties": false, "required": ["paletteHex", "contrastCurve"],
+      "properties": {
+        "paletteHex": { "$ref": "#/$defs/palette" },
+        "contrastCurve": { "$ref": "#/$defs/contrast_curve" },
+        "saturation": { "type": "number", "minimum": 0, "maximum": 2 }
+      }
+    },
+    "look_bible": {
+      "type": "object", "additionalProperties": false,
+      "required": ["primary", "accent", "fonts", "tone", "negativeZones"],
+      "properties": {
+        "primary": { "$ref": "#/$defs/palette" },
+        "accent": { "type": "array", "maxItems": 12, "items": { "$ref": "#/$defs/hex_color" } },
+        "fonts": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "type": "string", "minLength": 1, "maxLength": 120 } },
+        "tone": { "$ref": "#/$defs/grade" },
+        "negativeZones": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "$ref": "#/$defs/negative_zone" } }
+      }
+    },
+    "negative_zone": {
+      "type": "object", "additionalProperties": false, "required": ["id", "kind", "rule"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id_token" },
+        "kind": { "type": "string", "enum": ["color", "tone", "type", "motion", "layout", "content"] },
+        "rule": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "forbiddenPalette": { "$ref": "#/$defs/palette" }
       }
     },
     "optics": {
@@ -112,10 +200,7 @@
         "key_style": { "type": "string", "enum": ["high_key", "low_key", "chiaroscuro", "rim_backlit", "flat_diffused", "naturalistic", "stylized_cel"] },
         "key_fill_ratio": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[0-9:]+$" },
         "color_temp_k": { "type": "integer", "minimum": 1000, "maximum": 20000 },
-        "contrast_curve": {
-          "type": "string",
-          "enum": ["linear_neutral", "filmic_soft", "filmic_medium", "filmic_punch", "noir_steep", "anime_cel_step", "ink_wash_matte", "pastel_lift", "soft_low", "neutral_linear", "hard_high"]
-        },
+        "contrast_curve": { "$ref": "#/$defs/contrast_curve" },
         "palette_hex": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" } },
         "atmosphere": { "type": "string", "enum": ["clear", "mist", "haze", "rain", "dust", "volumetric_shafts"] }
       }

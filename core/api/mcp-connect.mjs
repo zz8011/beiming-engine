@@ -518,7 +518,9 @@ export async function runMcpConnect(opts = {}) {
   const conn = await connectSingletonDaemon(opts);
   try {
     // apiUrl / apiToken 恒取自本连接：mcpOpts 不得把令牌改发到别处。
-    const mcpServer = createV4McpServer({ ...(opts.mcpOpts ?? {}), apiUrl: conn.url, apiToken: conn.token });
+    // 离线工具（edits / preview）的沙箱根：显式 opts.offlineRoot 优先（beiming 入口传 BEIMING_CWD），其次 mcpOpts.sandboxRoot，再不然本进程工作目录。
+    const sandboxRoot = opts.offlineRoot ?? opts.mcpOpts?.sandboxRoot ?? process.cwd();
+    const mcpServer = createV4McpServer({ ...(opts.mcpOpts ?? {}), sandboxRoot, apiUrl: conn.url, apiToken: conn.token });
     await runStdioMcp({ input: opts.input ?? process.stdin, output: opts.output ?? process.stdout, server: mcpServer });
   } catch (error) {
     await conn.disconnect().catch(() => {});

@@ -330,7 +330,7 @@ export function normalizeCardEntry(card) {
   };
 }
 
-export function compileCapabilityEntries(caps) {
+function compileCapabilityEntries(caps) {
   const entries = [];
   for (const domain of caps.domains) {
     entries.push({
@@ -381,7 +381,7 @@ export function compileCapabilityEntries(caps) {
 }
 
 /** 归一化外部 PackProvider 条目；严格剔除 grade === 'L0'（或非法 grade）条目。 */
-export function normalizeExternalEntry(raw, providerId = 'external') {
+function normalizeExternalEntry(raw, providerId = 'external') {
   if (!raw || typeof raw !== 'object') return { entry: null, excludedL0: false };
   const grade = String(raw.grade ?? 'L1').toUpperCase();
   if (grade === 'L0' || !ALLOWED_GRADES.has(grade)) return { entry: null, excludedL0: true };

@@ -219,7 +219,7 @@ def PV_call(prov, text, workdir):
         raise _err(e.code, e.message, e.hint) from None
 
 
-def build(dialogue, film=None, out=None, cache=None, offline=False, provider=None, log=print):
+def build(dialogue, film=None, out=None, cache=None, offline=False, provider=None, audio_first=False, log=print):
     if provider is not None and provider != 'synthetic':     # 空串也算写了（脚本里变量为空）；真实配音只认 dialogue.json 里绑定的：这里不换服务、不拿角色名当音色
         raise _err('usage.voice-provider-override', f'--provider 只支持 synthetic（动态预演的临时配音），收到 {provider!r}',
                    '真实配音在 dialogue.json 的 speakers 里绑定：给说话人写 provider、voice（要调的再写 params），然后不带 --provider 构建'
@@ -253,6 +253,8 @@ def build(dialogue, film=None, out=None, cache=None, offline=False, provider=Non
                 if not os.path.exists(ap):
                     raise _err('env.voice-audio', f'{ln["id"]} 的录音 {ln["audio"]} 不存在')
                 audio, words, info = PV.read_audio(ap), None, {'cache': 'recorded', 'key': None, 'provider': {'provider': 'recorded', 'file': ln['audio']}}
+                if len(audio) == 0:
+                    raise _err('contract.voice-audio-empty', f'{ln["id"]} 的录音 {ln["audio"]} 时长为 0（空音频）')
             else:
                 if provider:                # 统一换成临时配音 synthetic（动态预演）：说话人之间用音高区分
                     idx = list(d['speakers']).index(ln['speaker'])
@@ -276,7 +278,7 @@ def build(dialogue, film=None, out=None, cache=None, offline=False, provider=Non
                 warns.append({'code': 'voice.early', 'message': f'{ln["id"]} 开口在第 0 帧之前放不下：整句往后挪了 {-place:.3f} 秒'})
                 place = 0.0
             onset, done = place + lead, place + tail
-            if 'end' in ln and done > ln['end'] / fps + 1e-9:
+            if 'end' in ln and not audio_first and done > ln['end'] / fps + 1e-9:
                 raise _err('contract.voice-too-long', f'{ln["id"]} 说完在 {done:.2f} 秒（第 {math.ceil(done * fps)} 帧），超过 end 第 {ln["end"]} 帧',
                            '加快语速（params.speed）、删字，或把 end 往后放')
             gain = float(undb(float(spk.get('gainDb', 0)) + float(ln.get('gainDb', 0))))
@@ -313,13 +315,16 @@ def build(dialogue, film=None, out=None, cache=None, offline=False, provider=Non
                        f'把 {r["id"]} 的 at 往后挪到第 {math.ceil(prev["end"] * fps) + 2} 帧以后，或加快 {prev["id"]} 的语速')
         by_spk[r['speaker']] = r
     last = max(r['end'] for r in rows)
-    n = N(frames / fps) if frames else N(last + 0.5)
+    effective_frames = frames
     if frames and last > frames / fps + 1e-9:
-        raise _err('contract.voice-past-end', f'最后一句说完在 {last:.2f} 秒，片长只有 {frames / fps:.2f} 秒', '往前挪，或在 film.json 加长片子')
+        if not audio_first:
+            raise _err('contract.voice-past-end', f'最后一句说完在 {last:.2f} 秒，片长只有 {frames / fps:.2f} 秒', '往前挪，或在 film.json 加长片子')
+        effective_frames = max(frames, math.ceil(last * fps))
+    n = N(effective_frames / fps) if effective_frames else N(last + 0.5)
     bus = S.Bus(n, 'voice')
     for x, at, pan in placed:
         bus.place(stereo(x, pan), at)
-    cues, w2 = ST.layout_frames(cues, fps, cfg, cuts=cuts, frames=frames)
+    cues, w2 = ST.layout_frames(cues, fps, cfg, cuts=cuts, frames=effective_frames)
     warns += w2
     for c in cues:
         c['start'], c['end'] = round(c['startFrame'] / fps, 4), round(c['endFrame'] / fps, 4)
@@ -337,7 +342,8 @@ def build(dialogue, film=None, out=None, cache=None, offline=False, provider=Non
     paths['lips'] = _dump(os.path.join(out, 'lips.json'), {'schema': 'beiming.lips/1', 'fps': fps, 'lines': lip_rows})
     paths['onsets'] = _dump(os.path.join(out, 'onsets.json'), {'onsets': {r['id']: r['onset'] for r in rows}, 'notes': []})
     paths['manifest'] = _dump(os.path.join(out, 'voice.json'), {
-        'schema': 'beiming.voice-build/1', 'dialogue': os.path.basename(dpath), 'fps': fps, 'frames': frames, 'seconds': n / SR,
+        'schema': 'beiming.voice-build/1', 'dialogue': os.path.basename(dpath), 'fps': fps, 'frames': effective_frames, 'seconds': n / SR,
+        'audioFirst': bool(audio_first), 'measuredMs': int(round(last * 1000)),
         'offline': offline, 'providerOverride': provider, 'cacheDir': _rel_or(cache_dir), 'subtitles': cfg.as_dict(), 'lips': lips_cfg,
         'lines': rows, 'cues': texts['cues'], 'warnings': warns})
     return {'out': out, 'paths': paths, 'lines': rows, 'cues': cues, 'warnings': warns, 'fps': fps,

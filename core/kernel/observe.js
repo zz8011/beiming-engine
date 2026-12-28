@@ -7,7 +7,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 
-export const RNG_DRAWS = 16;
+const RNG_DRAWS = 16;
 // 两轮取数：开的流不一样多、取用的次序也不一样，同名的流必须还是同样的序列
 export const RNG_RUNS = { a: ['probe/alpha', 'probe/beta'], b: ['probe/beta', 'probe/extra', 'probe/alpha'] };
 const META_KEYS = ['texts', 'anchors', 'readings'];

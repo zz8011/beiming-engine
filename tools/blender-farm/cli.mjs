@@ -18,7 +18,7 @@ import { decodePng } from '../../core/foundation/png.mjs';
 import { killAll, run, which } from '../env/lib/proc.mjs';
 import {
   backendOf, buildRemoteBlenderCommand, estimatePlan, evaluateSeamReport, fleetFile, judgeSeam, missingFrames,
-  neighborBaseline, nodeIdOf, normalizeFleet, planWeightedShards, runNodeGuard, seamBoundaries, seamMetrics, sortFrames, validateCyclesContract,
+  neighborBaseline, nodeIdOf, noPythonDrivers, normalizeFleet, planWeightedShards, runNodeGuard, seamBoundaries, seamMetrics, sortFrames, validateCyclesContract,
 } from './plan.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -73,6 +73,12 @@ const fmtSec = s => (s === null ? '预估 未知（缺实测 spf / fps）' : `�
 
 // ───────────────────────── plan ─────────────────────────
 
+function readText(file, code) {
+  try { return readFileSync(file, 'utf8'); } catch (e) {
+    throw new CliError(`usage.${code}`, `读不了场景脚本源码 ${shown(file)}：${e.code ?? e.message}`, { hint: '--scene-source 给控制机上能读到的 .py 路径' });
+  }
+}
+
 const planCommand = defineCommand({
   name: 'blender-farm plan',
   summary: '按节点权重把 [from, to) 切成连续分片（无漏帧无错序）；门禁拦截的忙节点跳过后用剩余节点重排，给出各节点负载与墙钟预估',
@@ -91,6 +97,7 @@ const planCommand = defineCommand({
     'check-guards': { type: 'boolean', describe: '先跑各节点的门禁命令，忙节点跳过并重排' },
     'guard-timeout': { type: 'integer', arg: '<毫秒>', describe: '门禁超时，超时判忙', min: 0, default: 30_000 },
     'scene-script': { type: 'string', arg: '<路径>', describe: '节点上的场景脚本（.py）或 .blend 文件；给了就给每片附上执行命令' },
+    'scene-source': { type: 'string', arg: '<本地 .py>', describe: '场景脚本的本地副本：给了就先查 Python Driver 注入（no_python_drivers_ok），有则不开渲' },
     'out-dir': { type: 'string', arg: '<目录>', describe: '节点上的输出目录（也可写在清单的 defaults.outDir 或 node.outDir）' },
     'extra-arg': { type: 'list', arg: '<参数>', describe: '追加到 Blender 命令 `--` 之后的参数，可重复；以 - 开头的写成 --extra-arg=--samples' },
     profile: { type: 'string', arg: '<模式>', choices: ['heterogeneous', 'streaming'], default: 'heterogeneous',
@@ -136,6 +143,14 @@ const planCommand = defineCommand({
     const shards = planWeightedShards({ from: o.from, to: o.to, nodes: active, overlap: effectiveOverlap });
     const estimate = estimatePlan(shards, active);
     const byId = new Map(fleet.nodes.map(n => [nodeIdOf(n), n]));
+    let noPythonDriversOk = null;
+    if (o['scene-source']) {
+      // 派发前在控制机查脚本源码：--disable-autoexec 管不到 --python 脚本自己挂的驱动
+      const srcFile = path.resolve(o['scene-source']);
+      const r = noPythonDrivers(readText(srcFile, 'bad-scene-source'), { file: shown(srcFile) });
+      noPythonDriversOk = r.ok;
+      ctx.out(`no_python_drivers_ok：${shown(srcFile)} 没有 Python Driver 注入`);
+    }
     if (o['scene-script']) {
       for (const s of shards) {
         const node = byId.get(s.nodeId);
@@ -158,7 +173,7 @@ const planCommand = defineCommand({
     if (estimate.idle.length) ctx.out(`空闲：${estimate.idle.map(n => n.nodeId).join('、')}（帧数不够，没分到）`);
     return {
       data: {
-        fleetFile: shown(file), from: o.from, to: o.to, overlap: effectiveOverlap, checkGuards: o['check-guards'],
+        fleetFile: shown(file), from: o.from, to: o.to, overlap: effectiveOverlap, checkGuards: o['check-guards'], noPythonDriversOk,
         nodes: { enabled: enabled.map(nodeIdOf), disabled, skipped },
         shards, estimate,
         guards: guards.map(({ nodeId, status, reason, exitCode, ms }) => ({ nodeId, status, reason, exitCode, ms })),
@@ -361,7 +376,7 @@ async function runBlender(ctx, { blender, manifestPath, framesDir, reportPath, t
   // 先写到临时文件、成功后再换名：Blender 中途挂掉时不会把上一次的旧报告当成这次的结果
   const tmpReport = `${reportPath}.${process.pid}.tmp`;
   rmSync(tmpReport, { force: true });
-  const r = await run(bin, ['-b', '--factory-startup', '--python-exit-code', '1', '--python', DENOISE_SCRIPT, '--',
+  const r = await run(bin, ['-b', '--factory-startup', '--disable-autoexec', '--python-exit-code', '1', '--python', DENOISE_SCRIPT, '--',
     '--manifest', manifestPath, '--out-dir', framesDir, '--seam-report', tmpReport,
     '--view-transform', o['view-transform'], '--look', o.look, '--exposure', String(o.exposure),
     '--max-seam-ratio', String(thresholds.maxSeamRatio), '--max-ge15-delta', String(thresholds.maxGe15Delta)],

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 
-export const BYTES_PER_TOKEN = 3.5;
+const BYTES_PER_TOKEN = 3.5;
 
 /**
  * 统一 Token 估算口径：字符串按原文、其他值按 JSON 序列化后，取 UTF-8 字节数 ÷ 3.5 向上取整。
@@ -37,7 +37,7 @@ export function truncateToTokens(value, maxTokens, suffix = '…') {
 /**
  * 面向代码动画 / 3D 建模 / 渲染 / 音频 / 质检的轻量中英双语等价同义词组。
  */
-export const BILINGUAL_SYNONYM_GROUPS = Object.freeze([
+const BILINGUAL_SYNONYM_GROUPS = Object.freeze([
   ['雾', '高度雾', '雾气', '大气', 'fog', 'mist', 'haze', 'atmosphere', 'atmo'],
   ['墨线', '勾线', '描边', '轮廓', '水墨', '卡通', 'ink', 'outline', 'contour', 'edge', 'cel', 'stylized'],
   ['泛光', '辉光', '光晕', 'bloom', 'glow', 'flare'],

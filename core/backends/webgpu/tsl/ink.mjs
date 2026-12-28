@@ -108,14 +108,6 @@ export function createEdgeDepthSampler(TSL, depthTex, camera, opts = {}) {
   };
 }
 
-/** 8-bit 重归一视空间法线折痕检测节点（避免 8-bit 量化压扁内折线）。 */
-export function createNormalCreaseNode(TSL, { normalTex, coord, neighborCoord, threshold }) {
-  const { normalize, dot, float } = TSL;
-  const nC = normalize(normalTex.load(coord).xyz.mul(2).sub(1));
-  const nQ = normalize(normalTex.load(neighborCoord).xyz.mul(2).sub(1));
-  return float(1).sub(dot(nC, nQ)).greaterThan(threshold);
-}
-
 // --- 共享自适应 8×8 / 16×16 零漂移粗块剪枝（确定性 CPU 数学内核 + TSL 着色器工厂）---
 
 function hash21(ix, iy, seed) {
@@ -205,7 +197,7 @@ export function buildEdgeTileReduction(edgeStrength, edgeHalfWidth, width, heigh
 }
 
 /** 可分离块膨胀（tile0 -> tileH -> tileReach），仅传 (maxHw, hasAny)。 */
-export function dilateTilesSeparable(tile0, tilePad) {
+function dilateTilesSeparable(tile0, tilePad) {
   const { tw, th, data } = tile0;
   const tileH = new Float32Array(tw * th * 2);
   for (let ty = 0; ty < th; ty++) {

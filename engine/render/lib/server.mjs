@@ -53,6 +53,7 @@ export function createServer({ root, allow = [], middleware = null } = {}) {
   const ROOT = real(root);
   if (!ROOT) throw new Error(`服务根不存在：${root}`);
   const allowed = new Set([ROOT, ...[path.join(ROOT, 'node_modules'), ...allow].map(real).filter(Boolean)]);
+  const fileOverrides = new Map();
   const listeners = new Set();
   let port = 0;
   const server = http.createServer((req, res) => {
@@ -68,9 +69,13 @@ export function createServer({ root, allow = [], middleware = null } = {}) {
       let x = resolveRequest(ROOT, req.url, [...allowed]);
       if (x.status === 404 && x.rel === 'favicon.ico') return done(204);
       if (x.status) return done(x.status);
+      let mimePath = x.file;
+      const stack = fileOverrides.get(x.file);
+      if (stack?.length) {
+        x = { ...x, file: stack[stack.length - 1].file };
+      }
       let st;
       try { st = fs.statSync(x.file); } catch { return done(404); }
-      let mimePath = x.file;
       if (st.isDirectory()) {
         const idx = path.join(x.file, 'index.html');
         const realIdx = real(idx);
@@ -94,6 +99,8 @@ export function createServer({ root, allow = [], middleware = null } = {}) {
       if (req.method === 'HEAD' || st.size === 0) return res.end();
       const s = fs.createReadStream(x.file, { start, end });
       s.on('error', () => res.destroy());
+      // 客户端提前断开/取消请求时主动销毁文件流，防止 Windows 残留未关闭文件句柄与目录锁
+      res.once('close', () => { if (!res.writableEnded && !s.destroyed) s.destroy(); });
       s.pipe(res);
     };
     if (typeof middleware === 'function') {
@@ -105,20 +112,47 @@ export function createServer({ root, allow = [], middleware = null } = {}) {
     }
     serveStatic();
   });
+  // 延长本地环回 HTTP/1.1 长连接复用窗口，避免页面分阶段加载模块/字体/底板期间空闲断连、频繁新建临时端口；
+  // close() 已调用 closeAllConnections()，不会拖慢服务退出。
+  server.keepAliveTimeout = 60_000;
+  server.headersTimeout = 65_000;
   return {
     root: ROOT,
     allowRoot(dir) { const r = real(dir); if (r) allowed.add(r); },
+    setFileOverride(targetFile, overrideFile) {
+      const key = real(targetFile) ?? path.resolve(targetFile);
+      if (!overrideFile) { fileOverrides.delete(key); return () => {}; }
+      const val = real(overrideFile);
+      if (!val || !fs.statSync(val).isFile()) throw new Error(`只读覆盖文件不存在：${overrideFile}`);
+      const token = Symbol();
+      let stack = fileOverrides.get(key);
+      if (!stack) { stack = []; fileOverrides.set(key, stack); }
+      stack.push({ token, file: val });
+      let disposed = false;
+      return () => {
+        if (disposed) return;
+        disposed = true;
+        const cur = fileOverrides.get(key);
+        if (!cur) return;
+        const idx = cur.findIndex(entry => entry.token === token);
+        if (idx >= 0) cur.splice(idx, 1);
+        if (cur.length === 0) fileOverrides.delete(key);
+      };
+    },
     onRequest(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     listen(p = 0) {
       return new Promise((resolve, reject) => {
         server.once('error', reject);
         server.listen(p, '127.0.0.1', () => {
+          server.off('error', reject);
           port = server.address().port;
           resolve({ port, url: `http://127.0.0.1:${port}/` });
         });
       });
     },
     get port() { return port; },
-    close() { return new Promise(r => { server.close(() => r()); server.closeAllConnections?.(); }); },
+    get keepAliveTimeout() { return server.keepAliveTimeout; },
+    get headersTimeout() { return server.headersTimeout; },
+    close() { fileOverrides.clear(); return new Promise(r => { server.close(() => r()); server.closeAllConnections?.(); }); },
   };
 }

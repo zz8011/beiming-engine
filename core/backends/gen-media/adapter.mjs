@@ -1,0 +1,97 @@
+// 北冥引擎 · ext.gen-video/1.0 & ext.gen-image/1.0 子进程 IPC 适配封装（ipc-jsonl）。
+// 请求先过 Fail-Closed 校验再启动子进程；默认以 workspaceRoot 为 cwd；先关子进程再以 fd 流式真验产物，杜绝 TOCTOU 与 OOM。
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import { spawn } from 'node:child_process';
+import process from 'node:process';
+import { CoreError, plainRecord } from '../../kernel/errors.mjs';
+import { DEFAULT_IPC_TIMEOUT_MS, createIpcJsonlClient } from '../ipc-jsonl.mjs';
+import { validatePluginManifest } from '../plugin-manifest.mjs';
+import {
+  GEN_IMAGE_BACKEND_ID, GEN_MEDIA_CONTRACTS, GEN_VIDEO_BACKEND_ID, MAX_GEN_MEDIA_FILE_BYTES, SHA256_HEX_RE,
+  assertAllowedKeys, assertSafeRelativePath, assertSafeWorkspacePath, computeGenShotHash,
+  hashWorkspaceFileSync, validateGenImageRequest, validateGenVideoRequest,
+} from './contract.mjs';
+
+const RESPONSE_KEYS = new Set(['format', 'ok', 'shot_id', 'shot_hash', 'artifact', 'meta']);
+const ARTIFACT_KEYS = new Set(['path', 'sha256', 'bytes', 'mime']);
+const fail = (code, at, received, expected) => { throw new CoreError({ code, path: at, received, expected }); };
+
+/** 校验 ext.gen-video / ext.gen-image 的 plugin-manifest/1.0 清单（强制 subprocess 隔离）。 */
+export function validateGenMediaPluginManifest(raw) {
+  const manifest = validatePluginManifest(raw);
+  if (manifest.kind !== 'render-backend') fail('INVALID_VALUE', '/manifest/kind', manifest.kind, 'render-backend');
+  if (!Object.hasOwn(GEN_MEDIA_CONTRACTS, manifest.backendId)) {
+    fail('INVALID_VALUE', '/manifest/backendId', manifest.backendId, `${GEN_VIDEO_BACKEND_ID} | ${GEN_IMAGE_BACKEND_ID}`);
+  }
+  if (manifest.isolation !== 'subprocess') fail('INVALID_VALUE', '/manifest/isolation', manifest.isolation, 'subprocess（生成式媒体插件必须子进程隔离）');
+  return manifest;
+}
+
+/** 校验子进程返回的生成式媒体响应（Fail-Closed、未知键拦截、shot_hash 与 fd 绑定流式磁盘真验）。 */
+export function validateGenMediaResponse(raw, { expectedFormat, expectedShotId, expectedShotHash, workspaceRoot = null, maxBytes = MAX_GEN_MEDIA_FILE_BYTES } = {}) {
+  if (!plainRecord(raw)) fail('INVALID_VALUE', '/response', raw, `${expectedFormat} 响应对象`);
+  assertAllowedKeys(raw, RESPONSE_KEYS, '/response');
+  if (raw.format !== expectedFormat || raw.ok !== true) fail('INVALID_VALUE', '/response/ok', [raw.format, raw.ok], `${expectedFormat} 且 ok=true`);
+  if (raw.shot_id !== expectedShotId) fail('INVALID_VALUE', '/response/shot_id', raw.shot_id, expectedShotId);
+  if (typeof raw.shot_hash !== 'string' || !SHA256_HEX_RE.test(raw.shot_hash) || (expectedShotHash && raw.shot_hash !== expectedShotHash)) {
+    fail('VERIFY_DIGEST_MISMATCH', '/response/shot_hash', raw.shot_hash, expectedShotHash ?? '64 位小写十六进制 shot_hash');
+  }
+  if (!plainRecord(raw.artifact)) fail('INVALID_VALUE', '/response/artifact', raw.artifact, '{ path, sha256, bytes, mime }');
+  assertAllowedKeys(raw.artifact, ARTIFACT_KEYS, '/response/artifact');
+  const safePath = workspaceRoot
+    ? assertSafeWorkspacePath(workspaceRoot, raw.artifact.path, '/response/artifact/path')
+    : assertSafeRelativePath(raw.artifact.path, '/response/artifact/path');
+  if (typeof raw.artifact.sha256 !== 'string' || !SHA256_HEX_RE.test(raw.artifact.sha256)) {
+    fail('INVALID_VALUE', '/response/artifact/sha256', raw.artifact.sha256, '64 位小写十六进制 sha256');
+  }
+  if (!Number.isSafeInteger(raw.artifact.bytes) || raw.artifact.bytes < 1) fail('INVALID_VALUE', '/response/artifact/bytes', raw.artifact.bytes, '正整数文件字节数');
+  if (typeof raw.artifact.mime !== 'string' || !raw.artifact.mime.trim()) fail('INVALID_VALUE', '/response/artifact/mime', raw.artifact.mime, '非空 MIME 类型');
+  if (raw.meta !== undefined && !plainRecord(raw.meta)) fail('INVALID_VALUE', '/response/meta', raw.meta, '可选普通对象');
+  if (workspaceRoot) {
+    const { sha256 } = hashWorkspaceFileSync(workspaceRoot, safePath, '/response/artifact/path', {
+      maxBytes, expectedBytes: raw.artifact.bytes, bytesAt: '/response/artifact/bytes',
+    });
+    if (sha256 !== raw.artifact.sha256) fail('VERIFY_ASSET_DIGEST_MISMATCH', '/response/artifact/sha256', raw.artifact.sha256, sha256);
+  }
+  return Object.freeze({
+    format: expectedFormat, ok: true, shot_id: raw.shot_id, shot_hash: raw.shot_hash,
+    artifact: Object.freeze({ path: safePath, sha256: raw.artifact.sha256, bytes: raw.artifact.bytes, mime: raw.artifact.mime.trim() }),
+    ...(raw.meta !== undefined ? { meta: Object.freeze({ ...raw.meta }) } : {}),
+  });
+}
+
+/** 创建 ext.gen-video / ext.gen-image 子进程 IPC 适配器（先验后启，默认 cwd 对齐 workspaceRoot，先回收再验盘）。 */
+export function createGenMediaAdapter({
+  id = GEN_VIDEO_BACKEND_ID, command, args = [], cwd = undefined, env = {},
+  workspaceRoot = null, verifyDigests = false, maxBytes = MAX_GEN_MEDIA_FILE_BYTES, timeoutMs = DEFAULT_IPC_TIMEOUT_MS, spawnFn = spawn,
+} = {}) {
+  if (!Object.hasOwn(GEN_MEDIA_CONTRACTS, id)) fail('INVALID_VALUE', '/id', id, `${GEN_VIDEO_BACKEND_ID} | ${GEN_IMAGE_BACKEND_ID}`);
+  const format = GEN_MEDIA_CONTRACTS[id];
+  const isVideo = id === GEN_VIDEO_BACKEND_ID;
+  const op = isVideo ? 'gen_video' : 'gen_image';
+  const effectiveCwd = cwd ?? (workspaceRoot ?? undefined);
+
+  async function generate(rawRequest, { signal = null, timeoutMs: reqTimeoutMs } = {}) {
+    const reqOpts = { workspaceRoot, verifyDigests };
+    const req = isVideo ? validateGenVideoRequest(rawRequest, reqOpts) : validateGenImageRequest(rawRequest, reqOpts);
+    const shot_hash = computeGenShotHash(req, reqOpts);
+    const effectiveTimeout = reqTimeoutMs ?? req.timeout_ms ?? timeoutMs;
+    const client = createIpcJsonlClient({ backendId: id, command, args, cwd: effectiveCwd, env, timeoutMs: effectiveTimeout, spawnFn, sessionSignal: signal });
+    let caps;
+    let wire;
+    try {
+      caps = await client.handshake(signal);
+      wire = await client.request(op, { request: req, shot_hash, ...(workspaceRoot ? { workspace_root: workspaceRoot } : {}) }, { signal, timeoutMs: effectiveTimeout });
+    } finally {
+      await client.close();
+    }
+    const response = validateGenMediaResponse(wire, {
+      expectedFormat: format, expectedShotId: req.shot_id, expectedShotHash: shot_hash,
+      workspaceRoot: workspaceRoot ?? effectiveCwd ?? process.cwd(), maxBytes,
+    });
+    return Object.freeze({ caps, request: req, shot_hash, response });
+  }
+
+  return Object.freeze({ id, format, generate });
+}

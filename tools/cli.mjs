@@ -79,8 +79,8 @@ export const COMMANDS = {
     remove: { where: 'anywhere', file: 'beiming/api/plugin-cli.mjs', args: ['remove'], doc: '去掉登记（不删插件目录里的文件）' },
   } },
   smoke:         { where: 'checkout', file: 'tools/smoke-packed-packages.mjs',  doc: '发行包干跑 + 空白目录冒烟门禁' },
-  content:       { where: 'anywhere', file: 'tools/content-index.mjs',          doc: '到主仓的 npm 内容包 beiming-engine 里找和取风格、卡、手册、路线模版（find <关键词…> / get <编号> --to <空目录>）',
-    help: '用法：beiming content find <关键词…> [--kind style|card|manual|template|case|film] [--top 8]\n      beiming content get <编号> --to <空目录>\n\n到主仓的 npm 内容包 beiming-engine 里找和取风格、卡、手册、路线模版；参数原样转给内容包。\n内容包随引擎包一起装上。案例与影片只在主仓里，搜得到、取不到。\n' },
+  content:       { where: 'anywhere', file: 'tools/content-index.mjs',          doc: '到主仓的 npm 内容包 beiming-engine 里找和取风格、卡、手册、路线模版（find <关键词…> / get <编号> --to <空目录>）；随包离线文档（docs / spec）',
+    help: '用法：beiming content find <关键词…> [--kind style|card|manual|template|case|film] [--top 8]\n      beiming content get <编号> --to <空目录>\n      beiming content docs [find [关键词…] | cat <文档ID>] [--json]\n      beiming content spec <符号名> [--json]\n\n到主仓的 npm 内容包 beiming-engine 里找和取风格、卡、手册、路线模版；参数原样转给内容包。\n内容包随引擎包一起装上。案例与影片只在主仓里，搜得到、取不到。\ndocs / spec 读随引擎包自带的离线文档索引，不依赖内容包与常驻进程；--json 只输出一个 JSON 对象。\n' },
   for3d:         { where: 'anywhere', cwd: 'caller', file: 'packages/for3d/bin/beiming-for3d.mjs', doc: '内置 beiming-for3D WASM 三维建模（eval / render / draw / spec / mcp）' },
   install: { doc: '拉取并校验预编译运行时（不依赖仓库检出）', group: {
     r3d: { where: 'anywhere', cwd: 'caller', file: 'engine/native/install.mjs', doc: '下载并按 SHA-256 核验 B 路线预编译原生运行时（beiming-r3d）' },

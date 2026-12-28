@@ -16,6 +16,7 @@
     { "path": "packages/aesthetic-gates/bvh-sandbox.py", "why": "packages/aesthetic-gates/bvh-interpenetration-gate.py 按同目录相对路径加载的 L1 白名单沙箱模块" },
     { "path": "tools/env/spec.json", "why": "beiming doctor 运行时按路径读的环境要求（tools/env/lib/checks.mjs 的 loadSpec）" },
     { "path": "core/api/workbench/*", "why": "mcp connect 起的常驻进程按目录提供工作台网页（core/api/server.mjs 的 DEFAULT_WORKBENCH_DIR）" },
+    { "path": "core/api/offline-cli.mjs", "why": "beiming content docs / spec 的离线文档命令行（tools/content-index.mjs 按路径起子进程，静态 import 算不到）" },
     { "path": "core/backends/blender-worker.mjs", "why": "Blender 后端起子进程跑的脚本（core/backends/blender.mjs 的 BLENDER_WORKER_PATH）" },
     { "path": "beiming/sources/blender/*.py", "why": "blender-worker.mjs 交给 Blender 跑的 worker.py，它再按文件名加载同目录的其他 .py" },
     { "path": "core/backends/r3d-worker.mjs", "why": "B 路线后端起子进程跑的桥接脚本（core/backends/r3d.mjs 的 R3D_WORKER_PATH）" },

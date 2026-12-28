@@ -23,7 +23,7 @@ export const SRGB_TO_LINEAR_LUT = Float64Array.from({ length: 256 }, (_, i) => {
 });
 
 /** 将单个 sRGB 8-bit 像素转为线性 Rec.709 亮度。 */
-export function srgb8ToLinearLuma(r, g, b) {
+function srgb8ToLinearLuma(r, g, b) {
   return 0.2126 * SRGB_TO_LINEAR_LUT[r & 0xff]
     + 0.7152 * SRGB_TO_LINEAR_LUT[g & 0xff]
     + 0.0722 * SRGB_TO_LINEAR_LUT[b & 0xff];
@@ -318,7 +318,7 @@ function normalizeTextEntries(rawTexts, width, height) {
 }
 
 /** 安全读取离屏作品的 inspect(f) 或静态 { scene, camera } 契约；老作品只带 render(f) 时返回 null。 */
-export async function normalizeInspectResult(work, frame) {
+async function normalizeInspectResult(work, frame) {
   if (!work || typeof work !== 'object') return null;
   let info = null;
   if (typeof work.inspect === 'function') info = await work.inspect(frame);

@@ -327,6 +327,7 @@ doctor 的 `env.vars` 一项会列出当前生效的变量，并提示 `BEIMING_
 | `CLAUDE_CODE_USE_FOUNDRY` | 评测（Claude Code） | 隔离评测会话（`eval:drive`）识别是否走 Foundry 认证路径的开关变量 | 不设 |
 | `BEIMING_PRECOMMIT_ALLOW` | 提交钩子（`.githooks`） | 提交前检查临时放行项（逗号分隔的检查 id），仅对当次提交生效，且只在非代理会话（未设 `CLAUDECODE=1`）下生效 | 不设 |
 | `BEIMING_PRECOMMIT_GIT_TIMEOUT_MS` | 提交钩子（`.githooks`） | 提交前检查调用 git 子进程的超时上限（毫秒），超时退出 124 | `60000` |
+| `BEIMING_NANOLIZE_SEED` | 仓库规范检查（tools/repo-check） | `nanolize.tripwire` 金丝雀反作弊哨兵的显式随机种子（0x 十六进制或十进制无符号 32 位整数）；不设时用默认 0x4e414e4f 并在日志打印实际种子，非法值 fail-closed | `0x4e414e4f` |
 | `CLAUDECODE` | 提交钩子（Claude Code） | Claude Code 工具为子进程设置的会话标记；提交前钩子检测到 `1`/`true`/`yes` 时忽略 `BEIMING_PRECOMMIT_ALLOW` | 由 Claude Code 设置 |
 
 ## 渲染器 × 环境变量

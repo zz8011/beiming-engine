@@ -77,7 +77,7 @@ export function seamDeltaE(before, after) {
 }
 
 /** 确定性 k-means（按亮度排序后等距取初值），返回色心与占比。 */
-export function kmeansLab(samples, k = 6, iterations = 12) {
+function kmeansLab(samples, k = 6, iterations = 12) {
   if (samples.length < k) return samples.map(s => ({ lab: s, share: 1 / samples.length }));
   const sorted = [...samples].sort((p, q) => p[0] - q[0]);
   let centers = Array.from({ length: k }, (_, i) => sorted[Math.floor(((i + 0.5) * sorted.length) / k)]);
@@ -92,7 +92,7 @@ export function kmeansLab(samples, k = 6, iterations = 12) {
   return centers.map((lab, j) => ({ lab: lab.map(v => round(v, 2)), share: round(assign.filter(a => a === j).length / samples.length, 3) }));
 }
 
-export function labSamples(img, step = 4) {
+function labSamples(img, step = 4) {
   const out = [];
   for (let y = 0; y < img.height; y += step) for (let x = 0; x < img.width; x += step) { const i = (y * img.width + x) * 3; out.push(srgbToLab(img.data[i], img.data[i + 1], img.data[i + 2])); }
   return out;

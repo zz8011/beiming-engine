@@ -18,3 +18,7 @@ export {
   CORE_BNE_MANIFEST_SCHEMA, CoreBneError, inspectBneHeader, loadCoreBneManifest, matchCoreBneAsset,
 } from './core-bne.mjs';
 export { SfxResolveError, resolveSfx, resolveSfxBatch } from './resolve-sfx.mjs';
+export {
+  SFX_GATE_CODES, FORBIDDEN_SYNTH_SOURCE_KINDS, DEFAULT_SFX_GATE_THRESHOLDS,
+  assertRealSfxProvenance, parseWavPcm, analyzeSfxAcoustics, evaluateRealSfxGate,
+} from './sfx-provenance-gate.mjs';

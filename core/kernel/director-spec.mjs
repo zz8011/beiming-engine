@@ -6,7 +6,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { CoreError, copyJson, plainRecord, pointer, unsafeKey } from './errors.mjs';
 import { compileFilmIR } from './film-ir.mjs';
-import { OTIO_SCHEMA_VERSION, filmIrToOtio } from './otio-spine.mjs';
+import { checkCreativeContracts, checkShotLookLock } from './creative-gate.mjs';
+import { OTIO_SCHEMA_VERSION, filmIrToOtio, isValidShotId } from './otio-spine.mjs';
 import { SchemaRegistry } from './schema.mjs';
 import { createRenderBackendRegistry } from './spi.mjs';
 import { parseRationalFps } from './time.mjs';
@@ -17,6 +18,7 @@ export const DIRECTOR_EXTENSION_GROUPS = Object.freeze(['optics', 'lighting_mood
 export const CONTRAST_CURVE_PRESETS = Object.freeze(['linear_neutral', 'filmic_soft', 'filmic_medium', 'filmic_punch', 'noir_steep', 'anime_cel_step', 'ink_wash_matte', 'pastel_lift', 'soft_low', 'neutral_linear', 'hard_high']);
 export const RENDER_TIER_BACKENDS = Object.freeze({ proxy_l1_animatic: 'page', webgpu_final: 'beiming-webgpu', cycles_final: 'ext.blender' });
 export const HYBRID_REF_CLASSES = Object.freeze(['layout_guide', 'palette_ref', 'silhouette_ref', 'motion_ref', 'still_frame', 'l1_blockout']);
+export const ALL_REF_CLASSES = Object.freeze([...HYBRID_REF_CLASSES, 'l3_hero']);
 export const FROZEN_PATHTRACE_BACKENDS = Object.freeze(['beiming-pt', 'beiming-vork', 'beiming-core-pt', 'pathtrace', 'ext.pt', 'core', 'vork', 'ext.vork']);
 
 const FROZEN_SET = new Set(FROZEN_PATHTRACE_BACKENDS);
@@ -29,8 +31,7 @@ const ASPECT_RATIO_SIZES = Object.freeze({
 });
 const ASPECT_RATIO_RE = /^(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*):(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)$/;
 const KEY_FILL_RATIO_RE = /^\d+:\d+$/;
-const FILM_IR_SHOT_ID_RE = /^[a-z][a-z0-9_-]*$/;
-const DOC_OPTIONAL_EXT_KEYS = ['film_id', 'spec_revision', 'pack_id', 'resolution', 'frame_count', 'total_duration_sec', 'previous_digest_sha256', 'appendix_anchors'];
+const DOC_OPTIONAL_EXT_KEYS = ['film_id', 'spec_revision', 'pack_id', 'resolution', 'frame_count', 'total_duration_sec', 'previous_digest_sha256', 'appendix_anchors', 'direction_gate', 'style_anchor', 'look_bible', 'gate_report'];
 const SHOT_OPTIONAL_EXT_KEYS = ['scene_number', 'beat_id', 'beat_title', 'in_frame', 'out_frame', 'duration_frames', 'visual_prompt', 'dialogue_lines', 'on_screen_text', 'compliance_anchor_refs'];
 
 const SCHEMA_PATH = fileURLToPath(new URL('./director-spec.schema.json', import.meta.url));
@@ -267,12 +268,13 @@ function prepareSpec(spec, rawOptions = {}) {
     anchorIds.add(norm);
   });
   const seenShots = new Set();
+  const creative = checkCreativeContracts(clean, options);
   let cumTime = { num: 0n, den: 1n }, cursor = 0;
   const shots = clean.shots.map((shot, i) => {
-    const at = `/shots/${i}`, id = shot.shot_id.toLowerCase();
-    if (!FILM_IR_SHOT_ID_RE.test(id) || unsafeKey(id)) fail('DIRECTORSPEC_INVALID_SHOT_ID', `${at}/shot_id`, shot.shot_id, '合法非保留镜头标识');
-    if (seenShots.has(id)) fail('DIRECTORSPEC_SHOT_ID_COLLISION', `${at}/shot_id`, shot.shot_id, '规范化后唯一的镜头标识');
-    seenShots.add(id);
+    const at = `/shots/${i}`, id = shot.shot_id, idFold = id.toLowerCase();
+    if (!isValidShotId(id)) fail('DIRECTORSPEC_INVALID_SHOT_ID', `${at}/shot_id`, shot.shot_id, '字母开头、仅含 [A-Za-z0-9_-] 且长度 <= 64 的非保留镜头标识');
+    if (seenShots.has(idFold)) fail('DIRECTORSPEC_SHOT_ID_COLLISION', `${at}/shot_id`, shot.shot_id, '规范化后唯一的镜头标识');
+    seenShots.add(idFold);
     assertSafeShotModule(shot.module, `${at}/module`);
     if (shot.lighting_mood?.key_fill_ratio !== undefined && !KEY_FILL_RATIO_RE.test(shot.lighting_mood.key_fill_ratio)) {
       fail('DIRECTORSPEC_SCHEMA_INVALID', `${at}/lighting_mood/key_fill_ratio`, shot.lighting_mood.key_fill_ratio, '形如 N:M 的键辅光比');
@@ -326,7 +328,7 @@ function prepareSpec(spec, rawOptions = {}) {
       // Fail-Closed Conflict Rejection：anchor 显式声明 shot_id 时，规范化后必须与所属 shot 同标识，绝不静默改写或放行。
       if (t.shot_id !== undefined) {
         const anchorNorm = t.shot_id.toLowerCase();
-        if (unsafeKey(anchorNorm) || anchorNorm !== id) {
+        if (unsafeKey(anchorNorm) || anchorNorm !== idFold) {
           fail('INVALID_VALUE', `${at}/audio_beat_map/symbolic_tts_anchors/${j}/shot_id`, t.shot_id, `所属镜头 ${shot.shot_id} 的规范化标识（或省略 shot_id 字段）`);
         }
       }
@@ -339,7 +341,7 @@ function prepareSpec(spec, rawOptions = {}) {
       const key = ref.toLowerCase();
       if (unsafeKey(key) || !anchorIds.has(key)) fail('DIRECTORSPEC_UNKNOWN_ANCHOR_REF', `${at}/spatial_constraints/anchor_refs/${j}`, ref, '已登记的安全附录锚点标识');
     });
-    return { shot, id, in: start, out, renderTier, backend, refClass };
+    return { shot, id, in: start, out, renderTier, backend, refClass, ...checkShotLookLock(shot, creative, at) };
   });
   if (clean.frame_count !== undefined && cursor !== clean.frame_count) {
     fail('DIRECTORSPEC_FRAME_CONTINUITY_ERROR', '/frame_count', clean.frame_count, `末镜 out_frame (${cursor})`);
@@ -398,13 +400,13 @@ function compilePreparedToFilmIR({ clean, options: opts, fps, fpsText, size, sho
     aspect_ratio: clean.aspect_ratio, fps: fpsText, story_digest_sha256: clean.story_digest_sha256,
   };
   for (const key of DOC_OPTIONAL_EXT_KEYS) if (clean[key] !== undefined) docExt[key] = clean[key];
-  const irShots = shots.map(({ shot, id, in: start, out, renderTier, backend, refClass }) => {
-    const ext = { original_shot_id: shot.shot_id, film_ir_shot_id: id, render_tier: renderTier, duration_sec: shot.duration_sec, ...(refClass !== undefined ? { ref_class: refClass } : {}) };
+  const irShots = shots.map(({ shot, id, in: start, out, renderTier, backend, refClass, lookBible, styleAnchor }) => {
+    const ext = { original_shot_id: shot.shot_id, film_ir_shot_id: id, render_tier: renderTier, duration_sec: shot.duration_sec, ...(refClass !== undefined ? { ref_class: refClass } : {}), ...(lookBible !== undefined ? { look_bible: lookBible } : {}), ...(styleAnchor !== undefined ? { style_anchor: styleAnchor } : {}) };
     for (const key of SHOT_OPTIONAL_EXT_KEYS) if (shot[key] !== undefined) ext[key] = shot[key];
     for (const group of DIRECTOR_EXTENSION_GROUPS) if (shot[group] !== undefined) ext[group] = shot[group];
     return {
       id, in: start, out, backend,
-      module: shot.module ?? `shots/${id}.mjs`,
+      module: shot.module ?? `shots/${id.toLowerCase()}.mjs`,
       colorRef: shot.color_ref ?? (renderTier === 'proxy_l1_animatic' ? 'srgb' : 'linear'),
       extensions: { [DIRECTOR_SPEC_EXTENSION_NS]: ext },
     };

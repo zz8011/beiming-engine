@@ -149,8 +149,8 @@
 | `beiming check` | `tools/check-all.mjs` | 测试与 CI | 已接入；只在引擎仓库里用：全仓闸门自检（同 npm 脚本 `check`） |
 | `beiming for3d` | `packages/for3d/bin/beiming-for3d.mjs` | 三维建模 | 随主包内置分发的无头三维建模 CLI 与 MCP 入口（`eval`、`spec`、`mcp` 等，参数按调用方工作目录原样转发，零 Rust 工具链依赖）；契约测试登记为已知例外 |
 | `beiming install r3d` | `engine/native/install.mjs` | B 路线 | 已接入：从 GitHub Releases、镜像（`BEIMING_R3D_MIRROR` / `--mirror`）或离线归档（`--from`）拉取、核验四项 SHA-256 并原子安装 B 路线预编译原生运行时（`beiming-r3d`）到默认缓存（`<缓存>/beiming/r3d/<版本>/<平台>/`）；支持 `--dry-run`、`--force`、`--format`、`--postinstall`、`--json` |
-| `beiming content` | `tools/content-index.mjs` | 内容 | 已接入：参数原样转给主仓的 npm 内容包 `beiming-engine`（`find <关键词…>`、`get <编号> --to <空目录>`）；内容包是引擎包的依赖，一起装上 |
-| `beiming mcp connect` | `beiming/api/render-cli.mjs mcp connect` | 接口 | 八个工具，连本机常驻进程（`index` 支持 `card / recipe / asset / capability / prior / content` 六个命名空间，其中 `content` 索引 npm 内容包 `beiming-engine` 的风格、卡、手册与路线模版）；契约测试登记为已知例外（stdio 长连接，不套命令信封） |
+| `beiming content` | `tools/content-index.mjs` | 内容 | 已接入：参数原样转给主仓的 npm 内容包 `beiming-engine`（`find <关键词…>`、`get <编号> --to <空目录>`）；内容包是引擎包的依赖，一起装上。另带随包离线文档 `docs [find [关键词…] \| cat <文档ID>] [--json]` 与 `spec <符号名> [--json]`（读 `core/api/offline-docs/`，不依赖内容包与常驻进程） |
+| `beiming mcp connect` | `beiming/api/render-cli.mjs mcp connect` | 接口 | 八个工具，连本机常驻进程（`index` 支持 `card / recipe / asset / capability / prior / content` 六个命名空间，其中 `content` 索引 npm 内容包 `beiming-engine` 的风格、卡、手册与路线模版）；同一 stdio 会话也按名分派本地离线工具 `docs` / `spec` / `edits` / `fold_copies` / `preview`（不进 `tools/list`，`edits` 与 `preview` 的沙箱根是连接进程的使用者目录）；契约测试登记为已知例外（stdio 长连接，不套命令信封） |
 | `beiming mcp setup` | `tools/mcp-setup.mjs` | 接口 | 已接入：`beiming mcp setup <claude\|codex\|cursor\|gemini>` 一次性把主引擎 `beiming`（`beiming mcp connect`）与内置建模 `beiming-for3d`（`beiming for3d mcp`）两条 MCP 连接登记到这家工具。默认只打印将执行的命令或将写的内容，`--yes` 才执行，`--print` 只打印；claude、codex、gemini 调它们自己的 `mcp add`（claude、gemini 登记到本用户），本机没装退出码 3 并给出手动写法；cursor 写当前目录（或 `--dir`）的 `.cursor/mcp.json`，已有文件就合并、别的条目保留，文件不是合法 JSON 退出码 4、不改它 |
 | `beiming plugin add` | `beiming/api/plugin-cli.mjs add` | 插件 | 已接入：`beiming plugin add <目录>` 读目录里的 `plugin.json`，核对清单（`plugin-manifest/1.0`）、种类与隔离方式（这一版只装 `render-backend` + `in-process`，别的报不支持、退出码 4）、入口文件摘要与清单摘要锁（对不上退出码 4），通过后写进 `$BEIMING_HOME/plugins.json`；相对路径按 `BEIMING_CWD` 算，目录不在退出码 2；写法见 [PLUGINS.md](PLUGINS.md) |
 | `beiming plugin list` | `beiming/api/plugin-cli.mjs list` | 插件 | 已接入：已登记的插件和状态（可用、摘要变了、目录不见了、种类暂不支持、清单不合规），`--json` 给机器 |
@@ -158,7 +158,7 @@
 | `beiming smoke` | `tools/smoke-packed-packages.mjs` | 发行 | 已接入；只在引擎仓库里用：发行包干跑 + 空白目录冒烟门禁；`--install` 再把包装进临时目录，照使用者的步骤做片：`beiming setup`、四条路线新建与检查、C 路线出正式版、没人下结论不让重出、记意见后重出、汇成片型表、A 路线出小画幅，最后经 `beiming mcp connect` 出一段片。经 mcp 出片要显卡，跑不了退出码 3；没有显卡的机器加 `--without-webgpu`，这几步标成跳过 |
 
 ### 9.2 npm 脚本
-`package.json` 的 91 个脚本按以下 10 组连续排列，只给开发和维护用；面向使用者的命令已改走 9.1 的 `beiming <子命令>`（2026-12 从 npm 脚本挪过去 27 条，各子命令对应的入口文件见 9.1 的表）。旧预览壳 `serve`、`site:serve` 已随 Stage 3 统一工作台切换退役：
+`package.json` 的 92 个脚本按以下 10 组连续排列，只给开发和维护用；面向使用者的命令已改走 9.1 的 `beiming <子命令>`（2026-12 从 npm 脚本挪过去 27 条，各子命令对应的入口文件见 9.1 的表）。旧预览壳 `serve`、`site:serve` 已随 Stage 3 统一工作台切换退役：
 
 | 分组 | 数量 | 常用入口 |
 |---|---|---|
@@ -170,7 +170,7 @@
 | 6. B 路线（光追后端、网格整备与桥接） | 5 | `b:rt`、`b:cond`、`native:bridge`、`native:batch`、`native:sequence` |
 | 7. C 路线（风格与字体核对） | 2 | `c:styles:check`、`c:fonts:check` |
 | 8. 声音（高级与内部工具） | 5 | `audio:cuecheck`、`audio:erb`、`audio:bne`、`audio:foundry`、`audio:samples` |
-| 9. 质量检查、合规、CI 与测试 | 27 | `check`、`check:repo`、`check:pre-push`、`comp:scan`、`test`、`test:parity`、`lint` |
+| 9. 质量检查、合规、CI 与测试 | 28 | `check`、`check:repo`、`check:pre-push`、`comp:scan`、`test`、`test:parity`、`lint` |
 | 10. 评测、案例库与作品站 | 22 | `eval:bank`、`eval:selftest`、`cases:list`、`cases:restore`、`site:build`、`site:deps` |
 
 stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC）：agent 只用 `beiming mcp connect`（八个工具，连本机常驻进程；`beiming mcp` 不带动作只列出 `connect`、`setup` 两个动作）与内置建模入口 `beiming for3d mcp`（四个工具，对应 `packages/for3d/bin/beiming-for3d-mcp.mjs`）。新的 MCP 入口不许加，由 `agent.mcp-entries` 检查守着。
@@ -203,7 +203,7 @@ stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC
 | `test`、`check`、`lint` | `tools/run-tests.mjs`、`tools/check-all.mjs` | 测试与 CI | 已接入；旧名 `test:routes`、`test:engine`、`test:audio`、`test:cases` 是 `tools/run-tests.mjs --only <域>` 的别名 |
 | `test:film`、`test:style`、`test:native` | `tools/run-tests.mjs --only film`、`style`、`native` | 各域属主 | 已接入 |
 | `test:parity` | `tests/ci/package-parity.test.mjs` | 测试与 CI | 已接入：在 `os.tmpdir()` 的隔离临时目录里 `npm pack --ignore-scripts` 出真实发行包并解包，逐项比对「源码直跑 vs 发行包」的退出码、JSON 信封（顶层键、`ok`、错误 `code`/`path`）与用法文本，比对分母打印为 `parity_cases=N`（少于 8 判 FAIL）；全程零网络，临时目录 `finally` 清理 |
-| `changelog:check`、`ci:smoke`、`ci:paths` | `tests/ci/changelog.mjs check`（发版前 `node tests/ci/changelog.mjs collect` 并入片段）、`smoke-render.mjs`、`windows-paths.mjs` | 测试与 CI | 已接入 |
+| `changelog:check`、`ci:smoke`、`ci:biopsy`、`ci:paths` | `tests/ci/changelog.mjs check`（发版前 `node tests/ci/changelog.mjs collect` 并入片段）、`smoke-render.mjs`、`tests/qa/live-render-biopsy.mjs`、`windows-paths.mjs` | 测试与 CI | 已接入 |
 | `comp:scan`、`comp:rights`、`comp:signed-urls`、`comp:aigc` | `tools/compliance/scan.mjs`、`rights-inventory.mjs --check`、`signed-urls.mjs list`、`aigc.mjs` | 合规 | 已接入 |
 | `eval:bank`、`eval:prepare`、`eval:drive`、`eval:reply`、`eval:finish`、`eval:status`、`eval:clean` | `tools/eval/run.mjs <子命令>` | 评测 | 已接入 |
 | `eval:gates`、`eval:score`、`eval:summary`、`eval:selftest` | `tools/eval/gates.mjs`、`tools/eval/score.mjs run`、`summary`、`--self-test` | 评测 | 已接入 |

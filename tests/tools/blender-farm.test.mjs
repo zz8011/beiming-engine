@@ -198,11 +198,11 @@ test('buildRemoteBlenderCommand：Windows 生成 powershell -NoProfile -EncodedC
   assert.equal(w.encoded.length % 4, 0);
   assert.ok(w.script.startsWith("$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.Encoding]::UTF8; & "), w.script);
   assert.ok(w.script.endsWith('; exit $LASTEXITCODE'), w.script);
-  assert.ok(w.script.includes("& 'blender.exe' '--factory-startup' '-b' '--python-exit-code' '1' '--python' 'render\\场景.py' '--' '--start' '157' '--end' '240' '--out' 'farm out' '--samples' '256'"), w.script);
+  assert.ok(w.script.includes("& 'blender.exe' '--factory-startup' '--disable-autoexec' '-b' '--python-exit-code' '1' '--python' 'render\\场景.py' '--' '--start' '157' '--end' '240' '--out' 'farm out' '--samples' '256'"), w.script);
   assert.equal(w.script.includes('场景'), true, '中文路径原样保留（不走 SSH → cmd → PowerShell 三层引号）');
   // 路径里的单引号按 PowerShell 规则写成两个
   const quoted = buildRemoteBlenderCommand({ node: E4_NODES[1], sceneScript: "it's.py", startFrame: 1, endFrame: 2, outDir: 'o' });
-  assert.ok(quoted.script.includes("& 'blender.exe' '--factory-startup' '-b' '--python-exit-code' '1' '--python' 'it''s.py' '--'"), quoted.script);
+  assert.ok(quoted.script.includes("& 'blender.exe' '--factory-startup' '--disable-autoexec' '-b' '--python-exit-code' '1' '--python' 'it''s.py' '--'"), quoted.script);
   assert.equal(quoted.priority, undefined);
 });
 
@@ -210,26 +210,26 @@ test('buildRemoteBlenderCommand：Linux 生成 nice -n 15 ionice -c 3，macOS �
   const l = buildRemoteBlenderCommand({ node: E4_NODES[0], sceneScript: '/srv/scene.py', startFrame: 0, endFrame: 160, outDir: '/srv/out dir' });
   assert.equal(l.os, 'linux');
   assert.equal(l.shell, 'posix');
-  assert.equal(l.command, 'nice -n 15 ionice -c 3 blender --factory-startup -b --python-exit-code 1 --python /srv/scene.py -- --start 0 --end 160 --out \'/srv/out dir\'');
-  assert.deepEqual(l.argv, ['nice', '-n', '15', 'ionice', '-c', '3', 'blender', '--factory-startup', '-b', '--python-exit-code', '1', '--python', '/srv/scene.py', '--', '--start', '0', '--end', '160', '--out', '/srv/out dir']);
+  assert.equal(l.command, 'nice -n 15 ionice -c 3 blender --factory-startup --disable-autoexec -b --python-exit-code 1 --python /srv/scene.py -- --start 0 --end 160 --out \'/srv/out dir\'');
+  assert.deepEqual(l.argv, ['nice', '-n', '15', 'ionice', '-c', '3', 'blender', '--factory-startup', '--disable-autoexec', '-b', '--python-exit-code', '1', '--python', '/srv/scene.py', '--', '--start', '0', '--end', '160', '--out', '/srv/out dir']);
   assert.deepEqual(l.priority, { nice: 15, ioniceClass: 3 });
 
   const blend = buildRemoteBlenderCommand({ node: { id: 'm', os: 'macos', blender: '/Applications/Blender.app/Contents/MacOS/Blender', niceLevel: 10 }, sceneScript: '/tmp/a.blend', startFrame: 1, endFrame: 2, outDir: 'o' });
-  assert.equal(blend.command, "nice -n 10 /Applications/Blender.app/Contents/MacOS/Blender --factory-startup -b /tmp/a.blend -o 'o/frame_######' -s 1 -e 1 -a");
+  assert.equal(blend.command, "nice -n 10 /Applications/Blender.app/Contents/MacOS/Blender --factory-startup --disable-autoexec -b /tmp/a.blend -o 'o/frame_######' -s 1 -e 1 -a");
   assert.deepEqual(blend.priority, { nice: 10, ioniceClass: null }, 'macOS 没有 ionice');
   // .blend 在 Linux / Windows 下生成真实原生 CLI 渲染命令：半开转闭区间，去尾斜杠，extraArgs 放在 -a 前，-- 及后续放 -a 后
   const blendLinux = buildRemoteBlenderCommand({
     node: E4_NODES[0], sceneScript: '/srv/shot.blend', startFrame: 10, endFrame: 25, outDir: '/srv/out/',
     extraArgs: ['-F', 'OPEN_EXR_MULTILAYER', '--', '--custom', '1'],
   });
-  assert.equal(blendLinux.command, "nice -n 15 ionice -c 3 blender --factory-startup -b /srv/shot.blend -o '/srv/out/frame_######' -s 10 -e 24 -F OPEN_EXR_MULTILAYER -a -- --custom 1");
+  assert.equal(blendLinux.command, "nice -n 15 ionice -c 3 blender --factory-startup --disable-autoexec -b /srv/shot.blend -o '/srv/out/frame_######' -s 10 -e 24 -F OPEN_EXR_MULTILAYER -a -- --custom 1");
   const blendWin = buildRemoteBlenderCommand({
     node: E4_NODES[1], sceneScript: 'scenes\\shot.blend', startFrame: 10, endFrame: 25, outDir: 'farm\\out\\',
     extraArgs: ['-F', 'OPEN_EXR_MULTILAYER'],
   });
   assert.equal(blendWin.os, 'windows');
   assert.ok(blendWin.command.startsWith('powershell -NoProfile -EncodedCommand '));
-  assert.ok(blendWin.script.includes("& 'blender.exe' '--factory-startup' '-b' 'scenes\\shot.blend' '-o' 'farm\\out\\frame_######' '-s' '10' '-e' '24' '-F' 'OPEN_EXR_MULTILAYER' '-a'"), blendWin.script);
+  assert.ok(blendWin.script.includes("& 'blender.exe' '--factory-startup' '--disable-autoexec' '-b' 'scenes\\shot.blend' '-o' 'farm\\out\\frame_######' '-s' '10' '-e' '24' '-F' 'OPEN_EXR_MULTILAYER' '-a'"), blendWin.script);
   const forced = buildRemoteBlenderCommand({ node: { id: 'm', os: 'macos', ionice: true, ioniceClass: 2 }, sceneScript: 's.py', startFrame: 1, endFrame: 2, outDir: 'o' });
   assert.ok(forced.command.startsWith('nice -n 15 ionice -c 2 '), 'node.ionice 可显式开');
   const plain = buildRemoteBlenderCommand({ node: { id: 'l', os: 'linux', nice: false }, sceneScript: 's.py', startFrame: 1, endFrame: 2, outDir: 'o' });
@@ -438,13 +438,13 @@ test('沙盒 plan：不跑门禁时全部启用节点参与；--overlap 与 --sc
   assert.deepEqual(data.shards.map(s => [s.nodeId, s.from, s.to, s.overlap]), [['node-a', 10, 28, 2], ['node-b', 26, 34, 0]]);
   assertCoverage(data.shards, 10, 34);
   assert.equal(data.shards[0].os, 'linux');
-  assert.match(data.shards[0].command, /^nice -n 15 ionice -c 3 blender --factory-startup -b --python-exit-code 1 --python \/srv\/scene\.py -- --start 10 --end 28 --out \/srv\/out$/);
+  assert.match(data.shards[0].command, /^nice -n 15 ionice -c 3 blender --factory-startup --disable-autoexec -b --python-exit-code 1 --python \/srv\/scene\.py -- --start 10 --end 28 --out \/srv\/out$/);
   assert.deepEqual(data.shards[0].priority, { nice: 15, ioniceClass: 3 });
   assert.equal(data.shards[1].os, 'windows');
   assert.ok(data.shards[1].command.startsWith('powershell -NoProfile -EncodedCommand '));
   assert.equal(data.shards[1].priority, null);
   const script = Buffer.from(data.shards[1].command.split(' ')[3], 'base64').toString('utf16le');
-  assert.ok(script.includes("& 'blender.exe' '--factory-startup' '-b' '--python-exit-code' '1' '--python' '/srv/scene.py' '--' '--start' '26' '--end' '34' '--out' '/srv/out'"), script);
+  assert.ok(script.includes("& 'blender.exe' '--factory-startup' '--disable-autoexec' '-b' '--python-exit-code' '1' '--python' '/srv/scene.py' '--' '--start' '26' '--end' '34' '--out' '/srv/out'"), script);
   assert.equal(data.estimate.perNode[0].overlapFrames, 2);
   assert.equal(data.estimate.perNode[0].coreFrames, 16);
   // 人读模式不打 JSON，退出 0
@@ -463,7 +463,7 @@ test('沙盒 plan：不跑门禁时全部启用节点参与；--overlap 与 --sc
   const withDefault = writeFleet(sb, [{ id: 'node-a' }, { id: 'node-b', os: 'windows' }], { file: path.join(sb.base, 'out.json'), defaults: { outDir: '/srv/farm', blender: 'b' } });
   const d = runCli(sb, ['plan', '--from', '0', '--to', '2', '--fleet', withDefault, '--scene-script', 's.py', '--extra-arg=--samples', '--extra-arg', '256', '--json']);
   assert.equal(d.status, 0, d.stderr);
-  assert.equal(envelopeOf(d).data.shards[0].command, 'nice -n 15 ionice -c 3 b --factory-startup -b --python-exit-code 1 --python s.py -- --start 0 --end 1 --out /srv/farm --samples 256');
+  assert.equal(envelopeOf(d).data.shards[0].command, 'nice -n 15 ionice -c 3 b --factory-startup --disable-autoexec -b --python-exit-code 1 --python s.py -- --start 0 --end 1 --out /srv/farm --samples 256');
 });
 
 test('沙盒 plan --check-guards：全部节点忙时退出 5（busy.fleet-empty），门禁超时、起不来都按忙处理', t => {
@@ -766,7 +766,7 @@ test('沙盒 check-seams --blender <桩>：按 Blender 的参数约定起 oidn_d
   const farm = path.join(sb.repo, 'films', 'demo', 'out', 'farm');
   fs.mkdirSync(farm, { recursive: true });
   fs.writeFileSync(path.join(farm, 'manifest.json'), JSON.stringify({ schemaVersion: 1, frames: [{ frame: 0, nodeId: 'a', backend: 'OPTIX', file: 'raw/f0000.exr' }, { frame: 1, nodeId: 'b', backend: 'HIP-RT', file: 'raw/f0001.exr' }] }));
-  // 桩 Blender：核对参数约定（-b --factory-startup --python-exit-code 1 --python oidn_denoise.py -- …），按 --seam-report 写报告，退出码由 STUB_EXIT 决定
+  // 桩 Blender：核对参数约定（-b --factory-startup --disable-autoexec --python-exit-code 1 --python oidn_denoise.py -- …），按 --seam-report 写报告，退出码由 STUB_EXIT 决定
   const stub = path.join(sb.base, 'blender-stub');
   fs.writeFileSync(stub, `#!${process.execPath}
 const fs = require('node:fs');
@@ -775,7 +775,7 @@ const i = argv.indexOf('--');
 const after = argv.slice(i + 1);
 const opt = k => after[after.indexOf(k) + 1];
 const python = argv[argv.indexOf('--python') + 1];
-const ok = argv[0] === '-b' && argv[1] === '--factory-startup' && argv[2] === '--python-exit-code' && argv[3] === '1' && python.endsWith('oidn_denoise.py') && i === 6;
+const ok = argv[0] === '-b' && argv[1] === '--factory-startup' && argv[2] === '--disable-autoexec' && argv[3] === '--python-exit-code' && argv[4] === '1' && python.endsWith('oidn_denoise.py') && i === 7;
 fs.writeFileSync(process.env.STUB_CAPTURE, JSON.stringify({ ok, after, python }));
 if (process.env.STUB_SLEEP_MS) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.STUB_SLEEP_MS));
 if (process.env.STUB_EXIT !== '0') { process.stderr.write('stub blender: boom\\n'); process.exit(Number(process.env.STUB_EXIT)); }

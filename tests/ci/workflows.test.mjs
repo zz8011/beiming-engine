@@ -13,6 +13,7 @@ import { parse as parseYaml } from '../../core/foundation/yaml.mjs';
 import { REPO, makeRepo, runNode } from './helpers.mjs';
 import { discover } from '../../tools/run-tests.mjs';
 import { planCi, splitWindows, splitBeiming, splitAudioPy, splitEngine, splitCi, UNIT_LEGS, RENDER_LEGS, WINDOWS_LEGS } from './shards.mjs';
+import { classifyCiPaths } from './ci-filter.mjs';
 import { PHASES as SMOKE_PHASES } from './smoke-render.mjs';
 import {
   ACTIVE_SOURCE_RE,
@@ -738,6 +739,78 @@ function renderRuns(text) {
   const smoke = jobs.render.steps.find(step => step.if === "matrix.part == 'smoke'" && step.run?.includes('smoke-render.mjs'));
   return { golden: golden.run, smoke: smoke?.run };
 }
+
+// 主干核心渲染链路的实渲活检分两层，两层都不许静默跳过（两层混在一个 *.test.mjs 里，曾让不装 FFmpeg 的两路分片整片红）：
+//   负样本单测是 *.test.mjs，全集不重不漏的守卫会让它在每个矩阵里跑，其中 unit-matrix（Node 22）与 windows-paths (tests-other) 不装 FFmpeg，所以它必须零依赖系统 ffmpeg/ffprobe；
+//   真 FFmpeg 端到端放在文件名不带 .test 的 tests/qa/live-render-biopsy.live.mjs，只在装 FFmpeg 的 render (tests-rest-b) 显式执行。
+// 负样本单测的路径不写成字符串字面量（字面量会被 tia-graph 记成 ci 域读了 tools 域的测试），按发现结果取。
+test('实渲真图活检分层：负样本单测在只剩 node 的 PATH 下全过且零跳过；真 FFmpeg 端到端只在装 FFmpeg 的 render (tests-rest-b) 硬跑，退出码不被吞、TAP 判零跳过', { timeout: 120000 }, () => {
+  const liveRel = 'tests/qa/live-render-biopsy.live.mjs';
+  const found = listSuites([]).flatMap(s => s.files).filter(file => /live-render-biopsy\.test\.mjs$/.test(file));
+  assert.equal(found.length, 1, `应恰好发现一个活检负样本单测，实际 ${found.length}`);
+  const unitRel = found[0];
+  const stripComments = rel => read(rel).replace(/^\s*\/\/.*$/gm, '');
+  const parsed = parseYaml(read('.github/workflows/ci.yml'), { strict: true, uniqueKeys: true });
+
+  // 1) live 文件不得被当成普通单测发现，否则会跑进不装 FFmpeg 的分片
+  assert.doesNotMatch(liveRel, /\.test\.(mjs|js|cjs)$/, '文件名带 .test 就会被 run-tests 发现');
+  assert.ok(!listSuites([]).some(s => s.files.includes(liveRel)), `${liveRel} 不得被 run-tests 发现`);
+
+  // 2) 两个文件都不写 skip；负样本单测不得再直接拉起系统 ffmpeg/ffprobe
+  for (const rel of [unitRel, liveRel]) {
+    assert.doesNotMatch(stripComments(rel), /\bskip\s*[:=]|\b(?:t|ctx|context)\.skip\s*\(/, `${rel} 不得出现 skip 选项或 t.skip()：缺 FFmpeg 只能是断言失败`);
+  }
+  assert.doesNotMatch(stripComments(unitRel), /spawn(?:Sync)?\s*\(\s*['"`](?:ffmpeg|ffprobe)['"`]/, `${unitRel} 不得直接拉起系统 ffmpeg/ffprobe`);
+  // live 文件每条用例第一行先核对系统 ffmpeg/ffprobe（现调，不缓存成模块级常量）
+  const liveCode = stripComments(liveRel);
+  const entries = [...liveCode.matchAll(/^test\([^\n]*\n/gm)];
+  assert.ok(entries.length >= 5, `${liveRel} 用例数不应少于 5，实际 ${entries.length}`);
+  for (const m of entries) {
+    assert.match(liveCode.slice(m.index + m[0].length), /^[^\n]*\brequireMediaTools\(/, `${m[0]}：第一行必须先核对系统 ffmpeg/ffprobe`);
+  }
+
+  // 3) render (tests-rest-b) 显式硬跑；不装 FFmpeg 的任务里不得出现 live 文件
+  const steps = parsed.jobs.render.steps;
+  const biopsy = steps.find(s => s.name?.startsWith('实渲真图业务活检'));
+  assert.ok(biopsy, 'render 任务须有实渲真图业务活检步骤');
+  assert.equal(biopsy.if, "matrix.part == 'tests-rest-b'", '只在跑 tools 域单测的 tests-rest-b 片执行');
+  assert.match(biopsy.run, /^set -euo pipefail\nnpm run ci:biopsy\n/, 'ci:biopsy 失败须直接失败');
+  assert.match(biopsy.run, /node --test[^\n]*\\\n {2}--test-reporter=tap[^\n]*\\\n {2}tests\/qa\/live-render-biopsy\.live\.mjs \|\| code=\$\?\n/, 'live 用例须写出 TAP，退出码先记下');
+  assert.match(biopsy.run, /\nnode tests\/ci\/blender-skips\.mjs "\$RUNNER_TEMP\/biopsy\.tap"\nexit "\$code"\n?$/, '须读回 TAP 判零跳过后原样返回用例退出码');
+  assert.doesNotMatch(biopsy.run, /continue-on-error|\|\| true|\bgrep\b/, '不得吞失败，也不得用 grep 判跳过');
+  const npmCi = steps.findIndex(s => /^npm ci$/m.test(s.run ?? ''));
+  const ffmpeg = steps.findIndex(s => s.name === '安装 FFmpeg（静态构建，校验 sha256）');
+  const at = steps.indexOf(biopsy);
+  assert.ok(npmCi >= 0 && ffmpeg > npmCi && at > ffmpeg, '须在装好 Node 依赖与 FFmpeg 之后执行');
+  for (const job of ['unit-matrix', 'unit-node24', 'check', 'windows-paths-matrix']) {
+    assert.ok(!JSON.stringify(parsed.jobs[job]).includes('live-render-biopsy'), `${job} 不装（或不保证）FFmpeg，不得跑真 FFmpeg 活检`);
+  }
+
+  // 4) 分流：只改活检脚本、live 文件、负样本单测，或连带本工作流时，render 必跑 tests-rest-b（前两者是 tests/ 下的非测试文件，一律全量）
+  for (const changed of [[liveRel], ['tests/qa/live-render-biopsy.mjs'], [unitRel], [liveRel, 'tests/qa/live-render-biopsy.mjs', unitRel, '.github/workflows/ci.yml']]) {
+    assert.ok(classifyCiPaths(changed).plan.render.some(l => l.part === 'tests-rest-b'), `改动 ${changed.join('、')} 时 render 必须跑 tests-rest-b`);
+  }
+  // 负样本单测确实会被排进不装 FFmpeg 的两路，这就是它必须零依赖的原因
+  const unitPlan = classifyCiPaths([unitRel]).plan;
+  assert.ok(unitPlan.unit.some(l => l.part === 'tests-rest-b') && unitPlan.windows.some(l => l.part === 'tests-other'), '负样本单测应落在 unit (tests-rest-b) 与 windows-paths (tests-other)');
+
+  // 5) 行为守卫：PATH 剥到只剩 node 自己（等价于不装 FFmpeg 的分片）实跑负样本单测，必须全过且零跳过
+  //    NODE_TEST_CONTEXT 是本进程所在的 node --test 注入的：带着它起子 node --test 会被当成上报子进程，不输出 TAP 汇总行
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (key.toLowerCase() === 'path' || key.startsWith('NODE_TEST_')) delete env[key];
+  delete env.FFMPEG;
+  delete env.FFPROBE;
+  env.PATH = path.dirname(process.execPath);
+  const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', path.join(REPO, unitRel)], { env, encoding: 'utf8', timeout: 90000, windowsHide: true });
+  const tap = `${r.stdout}${r.stderr}`;
+  assert.ifError(r.error);
+  assert.equal(r.status, 0, tap.slice(-4000));
+  const count = key => Number(new RegExp(`^# ${key} (\\d+)\\r?$`, 'm').exec(tap)?.[1] ?? NaN);
+  assert.ok(count('tests') >= 12, `负样本单测数不应少于 12，实际 ${count('tests')}`);
+  assert.equal(count('fail'), 0, tap.slice(-4000));
+  assert.equal(count('skipped'), 0, tap.slice(-4000));
+  assert.doesNotMatch(tap, /# SKIP/, 'TAP 里不得出现跳过指令');
+});
 
 test('renderRuns：golden 拒绝缩进续行、失败重试、跨 job 重复与禁用条件', () => {
   const valid = `jobs:
