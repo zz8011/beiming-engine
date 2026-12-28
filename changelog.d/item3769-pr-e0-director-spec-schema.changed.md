@@ -1,0 +1,1 @@
+- 冻结 `core/kernel/director-spec.schema.json`（统一三仓 `direction_gate`/`gate0.scenario`/`directionCards`、`look_bible.lightingTone`、`style_anchor.frames` 契约并预留 `extensions['beiming.cut']` 与 `extensions['beiming.look']` 结构），经 `package.json` `exports` 导出 `./core/kernel/director-spec.schema.json` 并补充 L2 契约与负向单测；对现有 `FilmIR` `irVersion: "1.0"` 与 `lockHash` 无破坏。

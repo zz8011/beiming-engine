@@ -45,6 +45,14 @@
   },
   "$defs": {
     "id_token": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]*$", "maxLength": 64 },
+    "relative_module_path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 240,
+      "pattern": "^(?:[^/\\\\:.][^/\\\\:]*|\\.[^/\\\\:.][^/\\\\:]*|\\.\\.[^/\\\\:]+|\\.)(?:/(?:[^/\\\\:.][^/\\\\:]*|\\.[^/\\\\:.][^/\\\\:]*|\\.\\.[^/\\\\:]+|\\.)?)*$",
+      "not": { "pattern": "\\u0000" }
+    },
+    "scenario_kind": { "type": "string", "enum": ["product_process", "fundraising_gov", "exhibition_screen", "social_science"] },
     "render_tier": { "type": "string", "enum": ["proxy_l1_animatic", "webgpu_final", "cycles_final", "hybrid_l1_ref"] },
     "ref_class": { "type": "string", "enum": ["layout_guide", "palette_ref", "silhouette_ref", "motion_ref", "still_frame", "l1_blockout", "l3_hero"] },
     "dialogue_line": {
@@ -85,13 +93,7 @@
         "compliance_anchor_refs": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 128 } },
         "render_tier": { "$ref": "#/$defs/render_tier" },
         "ref_class": { "$ref": "#/$defs/ref_class" },
-        "module": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 240,
-          "pattern": "^(?:[^/\\\\:.][^/\\\\:]*|\\.[^/\\\\:.][^/\\\\:]*|\\.\\.[^/\\\\:]+|\\.)(?:/(?:[^/\\\\:.][^/\\\\:]*|\\.[^/\\\\:.][^/\\\\:]*|\\.\\.[^/\\\\:]+|\\.)?)*$",
-          "not": { "pattern": "\\u0000" }
-        },
+        "module": { "$ref": "#/$defs/relative_module_path" },
         "color_ref": { "type": "string", "enum": ["linear", "srgb"] },
         "optics": { "$ref": "#/$defs/optics" },
         "lighting_mood": { "$ref": "#/$defs/lighting_mood" },
@@ -99,7 +101,103 @@
         "spatial_constraints": { "$ref": "#/$defs/spatial_constraints" },
         "narrative_intent": { "$ref": "#/$defs/narrative_intent" },
         "style_anchor": { "$ref": "#/$defs/style_anchor" },
-        "look_bible": { "$ref": "#/$defs/look_bible" }
+        "look_bible": { "$ref": "#/$defs/look_bible" },
+        "extensions": { "$ref": "#/$defs/shot_extensions" }
+      }
+    },
+    "beiming_cut_extension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourceStart", "sourceTotal", "grainStart", "sharedClockId", "cutMode"],
+      "properties": {
+        "sourceStart": { "type": "integer", "minimum": 0 },
+        "sourceTotal": { "type": "integer", "minimum": 1 },
+        "grainStart": { "type": "integer", "minimum": 0 },
+        "sharedClockId": { "$ref": "#/$defs/id_token" },
+        "cutMode": { "type": "string", "enum": ["hard", "portal-occlusion"] },
+        "note": { "type": "string", "minLength": 1, "maxLength": 400 }
+      }
+    },
+    "beiming_look_layer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["module"],
+      "properties": {
+        "module": { "$ref": "#/$defs/relative_module_path" },
+        "params": { "type": "object" },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "blendMode": { "type": "string", "enum": ["normal", "add", "multiply", "screen", "overlay"] }
+      }
+    },
+    "rgb_triplet": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": { "type": "number" }
+    },
+    "grade_cdl": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "lift": { "$ref": "#/$defs/rgb_triplet" },
+        "gamma": { "$ref": "#/$defs/rgb_triplet" },
+        "gain": { "$ref": "#/$defs/rgb_triplet" }
+      }
+    },
+    "grade_stage_spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "exposure": { "type": "number" },
+        "contrast": { "type": "number", "minimum": 0, "maximum": 10 },
+        "saturation": { "type": "number", "minimum": 0, "maximum": 4 },
+        "contrastCurve": { "$ref": "#/$defs/contrast_curve" },
+        "lut": { "$ref": "#/$defs/relative_module_path" },
+        "lift": { "$ref": "#/$defs/rgb_triplet" },
+        "gamma": { "$ref": "#/$defs/rgb_triplet" },
+        "gain": { "$ref": "#/$defs/rgb_triplet" }
+      }
+    },
+    "grade_three_stage": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "pre": { "$ref": "#/$defs/grade_stage_spec" },
+        "look": { "$ref": "#/$defs/grade_stage_spec" },
+        "post": { "$ref": "#/$defs/grade_stage_spec" }
+      }
+    },
+    "beiming_look_grade": {
+      "oneOf": [
+        { "$ref": "#/$defs/grade" },
+        { "$ref": "#/$defs/grade_cdl" },
+        { "$ref": "#/$defs/grade_three_stage" }
+      ]
+    },
+    "beiming_look_extension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["layers"],
+      "properties": {
+        "layers": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": { "$ref": "#/$defs/beiming_look_layer" }
+        },
+        "grade": { "$ref": "#/$defs/beiming_look_grade" },
+        "raw": { "type": "boolean" }
+      }
+    },
+    "shot_extensions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "beiming.cut": { "$ref": "#/$defs/beiming_cut_extension" },
+        "beiming.look": { "$ref": "#/$defs/beiming_look_extension" }
       }
     },
     "contrast_curve": {
@@ -116,13 +214,26 @@
         "approvedBy": { "type": "string", "minLength": 1, "maxLength": 120 },
         "approvedAt": { "type": "string", "minLength": 20, "maxLength": 40 },
         "gate0": { "$ref": "#/$defs/gate0" },
+        "directionCards": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "$ref": "#/$defs/direction_card" } },
         "changeOrderRequired": { "type": "boolean" }
+      }
+    },
+    "direction_card": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "angleTitle", "coreSellingPoint", "tone", "redLine"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id_token" },
+        "angleTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "coreSellingPoint": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "tone": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "redLine": { "type": "string", "minLength": 1, "maxLength": 400 }
       }
     },
     "gate0": {
       "type": "object", "additionalProperties": false,
       "required": ["audience", "passCriteria", "hardEvidence", "forbiddenZones", "nameSwapTest", "memoryAnchor"],
       "properties": {
+        "scenario": { "$ref": "#/$defs/scenario_kind" },
         "audience": { "type": "string", "minLength": 1, "maxLength": 400 },
         "passCriteria": { "type": "string", "minLength": 1, "maxLength": 400 },
         "hardEvidence": { "type": "string", "minLength": 1, "maxLength": 400 },
@@ -141,14 +252,11 @@
     "style_frame": {
       "type": "object", "additionalProperties": false, "required": ["uri", "role"],
       "properties": {
-        "uri": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 240,
-          "pattern": "^(?:[^/\\\\:.][^/\\\\:]*|\\.[^/\\\\:.][^/\\\\:]*|\\.\\.[^/\\\\:]+|\\.)(?:/(?:[^/\\\\:.][^/\\\\:]*|\\.[^/\\\\:.][^/\\\\:]*|\\.\\.[^/\\\\:]+|\\.)?)*$",
-          "not": { "pattern": "\\u0000" }
-        },
+        "id": { "$ref": "#/$defs/id_token" },
+        "uri": { "$ref": "#/$defs/relative_module_path" },
         "role": { "type": "string", "enum": ["hero", "coverage", "lighting", "texture", "transitions"] },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "caption": { "type": "string", "minLength": 1, "maxLength": 400 },
         "shotIds": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/id_token" } },
         "palette": { "$ref": "#/$defs/palette" }
       }
@@ -169,6 +277,7 @@
         "accent": { "type": "array", "maxItems": 12, "items": { "$ref": "#/$defs/hex_color" } },
         "fonts": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "type": "string", "minLength": 1, "maxLength": 120 } },
         "tone": { "$ref": "#/$defs/grade" },
+        "lightingTone": { "type": "string", "minLength": 1, "maxLength": 240 },
         "negativeZones": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "$ref": "#/$defs/negative_zone" } }
       }
     },

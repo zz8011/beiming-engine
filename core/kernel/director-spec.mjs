@@ -16,6 +16,9 @@ export const DIRECTOR_SPEC_VERSION = 'beiming.directorspec.v2';
 export const DIRECTOR_SPEC_EXTENSION_NS = 'beiming.directorspec';
 export const DIRECTOR_EXTENSION_GROUPS = Object.freeze(['optics', 'lighting_mood', 'audio_beat_map', 'spatial_constraints', 'narrative_intent']);
 export const CONTRAST_CURVE_PRESETS = Object.freeze(['linear_neutral', 'filmic_soft', 'filmic_medium', 'filmic_punch', 'noir_steep', 'anime_cel_step', 'ink_wash_matte', 'pastel_lift', 'soft_low', 'neutral_linear', 'hard_high']);
+export const GATE0_SCENARIOS = Object.freeze(['product_process', 'fundraising_gov', 'exhibition_screen', 'social_science']);
+export const BEIMING_CUT_MODES = Object.freeze(['hard', 'portal-occlusion']);
+export const BEIMING_LOOK_BLEND_MODES = Object.freeze(['normal', 'add', 'multiply', 'screen', 'overlay']);
 export const RENDER_TIER_BACKENDS = Object.freeze({ proxy_l1_animatic: 'page', webgpu_final: 'beiming-webgpu', cycles_final: 'ext.blender' });
 export const HYBRID_REF_CLASSES = Object.freeze(['layout_guide', 'palette_ref', 'silhouette_ref', 'motion_ref', 'still_frame', 'l1_blockout']);
 export const ALL_REF_CLASSES = Object.freeze([...HYBRID_REF_CLASSES, 'l3_hero']);
@@ -35,6 +38,7 @@ const DOC_OPTIONAL_EXT_KEYS = ['film_id', 'spec_revision', 'pack_id', 'resolutio
 const SHOT_OPTIONAL_EXT_KEYS = ['scene_number', 'beat_id', 'beat_title', 'in_frame', 'out_frame', 'duration_frames', 'visual_prompt', 'dialogue_lines', 'on_screen_text', 'compliance_anchor_refs'];
 
 const SCHEMA_PATH = fileURLToPath(new URL('./director-spec.schema.json', import.meta.url));
+export const DIRECTOR_SPEC_SCHEMA_PATH = SCHEMA_PATH;
 export const DIRECTOR_SPEC_SCHEMA = copyJson(JSON.parse(readFileSync(SCHEMA_PATH, 'utf8')));
 const validateSchema = new SchemaRegistry().compile(DIRECTOR_SPEC_SCHEMA);
 
@@ -269,6 +273,7 @@ function prepareSpec(spec, rawOptions = {}) {
   });
   const seenShots = new Set();
   const creative = checkCreativeContracts(clean, options);
+  clean.style_anchor?.frames?.forEach((f, j) => nonBlank(f.caption, `/style_anchor/frames/${j}/caption`));
   let cumTime = { num: 0n, den: 1n }, cursor = 0;
   const shots = clean.shots.map((shot, i) => {
     const at = `/shots/${i}`, id = shot.shot_id, idFold = id.toLowerCase();
@@ -276,6 +281,14 @@ function prepareSpec(spec, rawOptions = {}) {
     if (seenShots.has(idFold)) fail('DIRECTORSPEC_SHOT_ID_COLLISION', `${at}/shot_id`, shot.shot_id, '规范化后唯一的镜头标识');
     seenShots.add(idFold);
     assertSafeShotModule(shot.module, `${at}/module`);
+    shot.style_anchor?.frames?.forEach((f, j) => nonBlank(f.caption, `${at}/style_anchor/frames/${j}/caption`));
+    const cutExt = shot.extensions?.['beiming.cut'];
+    if (cutExt !== undefined) nonBlank(cutExt.note, `${at}/extensions/beiming.cut/note`);
+    const lookExt = shot.extensions?.['beiming.look'];
+    if (lookExt !== undefined) {
+      lookExt.layers.forEach((layer, j) => assertSafeShotModule(layer.module, `${at}/extensions/beiming.look/layers/${j}/module`));
+      for (const stage of ['pre', 'look', 'post']) assertSafeShotModule(lookExt.grade?.[stage]?.lut, `${at}/extensions/beiming.look/grade/${stage}/lut`);
+    }
     if (shot.lighting_mood?.key_fill_ratio !== undefined && !KEY_FILL_RATIO_RE.test(shot.lighting_mood.key_fill_ratio)) {
       fail('DIRECTORSPEC_SCHEMA_INVALID', `${at}/lighting_mood/key_fill_ratio`, shot.lighting_mood.key_fill_ratio, '形如 N:M 的键辅光比');
     }
