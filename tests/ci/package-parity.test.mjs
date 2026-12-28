@@ -513,6 +513,41 @@ test('依赖瘦身：uWebSockets.js 不在 optionalDependencies，核心离屏�
 
 // ---------- 用例 13：发行包内 README.md / skills/ 与源码 README.zh-CN.md 零相对死链 ----------
 
+const FENCE = /^```(\w*)\n([\s\S]*?)^```$/gm;
+const ZH_STRUCTURED_ADDRESS_RE =
+  /(?:[\u4e00-\u9fff]{2,6}(?:省|市|自治区))?[\u4e00-\u9fff]{1,6}(?:区|县)(?:[\u4e00-\u9fff]{1,8}(?:镇|乡|街道|园区|新区|开发区))?(?:[\u4e00-\u9fffA-Za-z0-9]{1,16}(?:路|街|大道|巷|弄|园|社区|大厦|中心|广场)|\d+\s*号)|[\u4e00-\u9fff]{2,10}(?:路|街|大道|巷|弄)\s*\d+\s*号(?:[\u4e00-\u9fffA-Za-z0-9\s]{0,20}(?:栋|座|幢|号楼|单元|室|层|园|社区|大厦|中心|广场))?/;
+const EN_STRUCTURED_ADDRESS_RE =
+  /(?:(?:Building|Bldg|Suite|Ste|Unit|Room|Floor|Fl)\.?\s+[A-Za-z0-9-]+(?:\s*,\s*[A-Za-z0-9\s.'-]{2,50})*,\s*(?:No\.?\s*)?\d+\s+[A-Za-z][A-Za-z\s.'-]{1,30}\s+(?:Road|Rd|Street|St|Avenue|Ave|Boulevard|Blvd|Lane|Ln|Drive|Dr|Way|Parkway|Pkwy)\b|(?:No\.?\s*)?\b\d{1,5}\s+[A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+){0,3}\s+(?:Road|Rd|Street|St|Avenue|Ave|Boulevard|Blvd|Lane|Ln|Drive|Dr|Way|Parkway|Pkwy)\b|\b(?:Building|Bldg|Suite|Ste|Unit)\s+[A-Z0-9-]+\s*,\s*[A-Z][A-Za-z0-9\s.'-]{1,50}\s+(?:Park|Community|Center|Centre|Plaza|Tower|Mansion)\b)/;
+const FOOTER_BRAND_ALLOWLIST = new Set([
+  'WonderX · 万有戏（上海）文化科技有限公司',
+  '万有戏（上海）文化科技有限公司 · WonderX',
+]);
+const FOOTER_CONTACT_ALLOWLIST = new Set([
+  '<a href="https://wonderx.video">wonderx.video</a> · <a href="mailto:hi@wonderx.video">hi@wonderx.video</a>',
+]);
+const FOOTER_TAGLINE_ALLOWLIST = new Set([
+  'Every story finds its listener.',
+  '万物有戏，各有知音',
+]);
+
+function assertNoStreetAddress(text, label) {
+  assert.doesNotMatch(text, ZH_STRUCTURED_ADDRESS_RE, `${label} 不得含公司实体街道地址`);
+  assert.doesNotMatch(text, EN_STRUCTURED_ADDRESS_RE, `${label} 不得含公司实体街道地址`);
+}
+
+function assertFooterAllowlist(md, label) {
+  const withoutFences = md.replace(FENCE, '');
+  const subMatches = [...withoutFences.matchAll(/<sub>([\s\S]*?)<\/sub>/gi)];
+  const footerMatches = subMatches.filter(m => /WonderX|万有戏|wonderx\.video/i.test(m[1]));
+  assert.equal(footerMatches.length, 1, `${label} 必须有且仅有 1 个 WonderX 页脚 <sub>...</sub>`);
+  assert.equal(subMatches.at(-1)?.[1], footerMatches[0][1], `${label} WonderX 页脚 <sub> 必须位于所有 <sub> 之末`);
+  const lines = footerMatches[0][1].trim().split(/<br\s*\/?>/i).map(line => line.trim()).filter(Boolean);
+  assert.equal(lines.length, 3, `${label} 页脚 <sub>...</sub> 只能包含品牌、联系方式、标语 3 行，实际 ${lines.length} 行`);
+  assert.ok(FOOTER_BRAND_ALLOWLIST.has(lines[0]), `${label} 页脚第 1 行不在品牌白名单内：${lines[0]}`);
+  assert.ok(FOOTER_CONTACT_ALLOWLIST.has(lines[1]), `${label} 页脚第 2 行不在联系方式白名单内：${lines[1]}`);
+  assert.ok(FOOTER_TAGLINE_ALLOWLIST.has(lines[2]), `${label} 页脚第 3 行不在标语白名单内：${lines[2]}`);
+}
+
 function collectRelativeDocLinks(text) {
   const out = [];
   const lines = text.split(/\r?\n/);
@@ -539,7 +574,8 @@ test('文档链接卫生：发行包内 README.md、skills/**/*.md 与 README.zh
   assert.match(packedReadme, /English · \[简体中文\]\(https:\/\/github\.com\/zz8011\/beiming-engine\/blob\/main\/README\.zh-CN\.md\)/,
     '发行包 README.md 顶部须为英文默认且含 GitHub 绝对中文链接');
   assert.match(packedReadme, /^## What It Is$/m, '发行包 README.md 须为英文默认正文');
-  assert.doesNotMatch(packedReadme, /车嘉路|上影昊浦|179 Chejia|Haopu/i, '发行包 README.md 不得含公司街道地址');
+  assertNoStreetAddress(packedReadme, '发行包 README.md');
+  assertFooterAllowlist(packedReadme, '发行包 README.md');
   assert.equal(existsSync(path.join(ROOT, 'README.en.md')), false, '仓库根目录不得保留旧 README.en.md');
   const docEntries = [
     { rel: 'README.md', text: packedReadme },
@@ -549,7 +585,10 @@ test('文档链接卫生：发行包内 README.md、skills/**/*.md 与 README.zh
       .map(rel => ({ rel, text: readFileSync(path.join(pkgDir, rel), 'utf8') })),
   ];
   if (existsSync(path.join(ROOT, 'README.zh-CN.md'))) {
-    docEntries.push({ rel: 'README.zh-CN.md', text: readFileSync(path.join(ROOT, 'README.zh-CN.md'), 'utf8') });
+    const zhReadme = readFileSync(path.join(ROOT, 'README.zh-CN.md'), 'utf8');
+    assertNoStreetAddress(zhReadme, 'README.zh-CN.md');
+    assertFooterAllowlist(zhReadme, 'README.zh-CN.md');
+    docEntries.push({ rel: 'README.zh-CN.md', text: zhReadme });
   }
   const dead = [];
   for (const { rel, text } of docEntries) {
@@ -564,6 +603,19 @@ test('文档链接卫生：发行包内 README.md、skills/**/*.md 与 README.zh
     }
   }
   assert.deepEqual(dead, [], `发行包文档存在指向未入包路径的相对死链：\n${dead.join('\n')}`);
+});
+
+test('文档地址与页脚白名单负测：注入合成街道地址或越界页脚段时门禁必红', () => {
+  assert.throws(() => assertNoStreetAddress('上海市某某区示例镇虚拟路999号示例园Z栋', 'bad-zh-addr'), /公司实体街道地址/);
+  assert.throws(() => assertNoStreetAddress('Building Z, Example Park, No. 999 Demo Road, Sample District, Shanghai', 'bad-en-addr'), /公司实体街道地址/);
+  assert.throws(
+    () => assertFooterAllowlist(
+      '<sub>WonderX · 万有戏（上海）文化科技有限公司<br><a href="https://wonderx.video">wonderx.video</a> · <a href="mailto:hi@wonderx.video">hi@wonderx.video</a><br>Every story finds its listener.<br>上海市某某区示例镇虚拟路999号示例园Z栋</sub>',
+      'bad-footer-extra-line',
+    ),
+    /页脚 <sub>\.\.\.<\/sub> 只能包含品牌、联系方式、标语 3 行/,
+  );
+  assert.doesNotThrow(() => assertNoStreetAddress('万有戏（上海）文化科技有限公司 · Shanghai', 'broad-region-ok'));
 });
 
 // ---------- 用例 14：内置 beiming-for3D CLI 两侧等价（--version 与 spec） ----------
