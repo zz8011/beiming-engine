@@ -18,7 +18,7 @@ import { openFilm, renderFrame, finalFaultCheck, guardFilmOp, ROOT } from '../pa
 import { RenderError } from './errors.mjs';
 import { FFMPEG, probe, streamSignature, must } from './ffmpeg.mjs';
 import { sha256, sha256File } from './record.mjs';
-import { captureGpuFrame, exposureTimes, rawYuvInputArgs, shotLock } from './yuv.mjs';
+import { captureGpuFrame, createAdaptiveShutterStats, exposureTimes, rawYuvInputArgs, shotLock } from './yuv.mjs';
 import { telemetrySize, telemetryOutputArgs, createVisualCollector } from './visual-telemetry.mjs';
 import { beginPageQaFrame, samplePageQaFrame, endPageQaFrame, finishPageQaChunk, mergePageQaChunks } from './page-qa.mjs';
 import { meterPatchChecks } from './patch-check.mjs';
@@ -221,6 +221,7 @@ export async function renderRange(o) {
   const external = new Set();
   const warnings = [];
   const perFrame = [];
+  const shutterStats = samples > 1 ? createAdaptiveShutterStats() : null;
   let done = 0, rendered = 0, reused = 0, info = null, contract = null;
   const files = Object.fromEntries(outputs.map(x => [x.kind, chunks.map(([a, b]) => path.join(workDir, chunkName(x.kind, a, b)))]));
   // 浏览器可乱序完工；画面分析器只按母版帧序推进，静帧和闪帧不会在块边界断开。
@@ -410,6 +411,7 @@ export async function renderRange(o) {
             w, h, format: intermediate, samples, shutter, fps, dur: film.contract?.dur ?? Infinity,
             lock: shotLock({ frame: f, fps, pageFps: film.contract?.pageFps }),
             timeoutMs: frameTimeoutMs, settle, where, signal, afterFirstSample: qa && recordPage, onReadback,
+            onShutterStats: shutterStats ? s => shutterStats.record(s) : null,
           });
         } else {
           await renderFrame(film, t, { timeoutMs: frameTimeoutMs, settle, where, signal });
@@ -560,7 +562,8 @@ export async function renderRange(o) {
     hashes: fullHashes.map(h => h?.slice(0, 16) ?? null),
     hashMap: hashes,
     stats: { renderedFrames: rendered, reusedChunks: reused, chunks: chunks.length,
-      seconds: +((Date.now() - t0) / 1000).toFixed(2), perFrameMs: { p50: q(0.5), p95: q(0.95), max: perFrame.at(-1) ?? null } },
+      seconds: +((Date.now() - t0) / 1000).toFixed(2), perFrameMs: { p50: q(0.5), p95: q(0.95), max: perFrame.at(-1) ?? null },
+      ...(shutterStats?.summary() ? { adaptiveShutter: shutterStats.summary() } : {}) },
   };
 }
 

@@ -329,6 +329,7 @@ async function main({ opts, args, ctx, log, life, signal, setRunJson }) {
     record.render.reusedChunks = r.stats.reusedChunks;
     record.render.renderedFrames = r.stats.renderedFrames;
     record.render.perFrameMs = r.stats.perFrameMs;
+    if (r.stats.adaptiveShutter) record.render.adaptiveShutter = r.stats.adaptiveShutter;
     record.network = { allowed: Boolean(opts['allow-network']), external: r.external };
     for (const wn of r.warnings) log.warn(wn.message, wn.code, wn.hint ?? null);
     record.frameHashes = { algo: `sha256/16 of ${intermediate} capture`, first: a, values: r.hashes };
@@ -365,7 +366,7 @@ async function main({ opts, args, ctx, log, life, signal, setRunJson }) {
     log.info(`完成 ${repoPath(ROOT, out)}  ${m.frames} 帧（${a}–${b - 1}）  ${m.width}×${m.height} ${FPS} fps  ${record.timing.totalSeconds}s${r.stats.reusedChunks ? `（复用 ${r.stats.reusedChunks} 块）` : ''}`);
     return {
       outputs: outputsDone.map(({ probe: _, ...o }) => o),
-      data: { frames: m.frames, range: [a, b], fps: FPS, width: m.width, height: m.height, runId: record.runId, runDir: runDir ? repoPath(ROOT, runDir.dir) : null, reusedChunks: r.stats.reusedChunks, renderedFrames: r.stats.renderedFrames, cost: { gpuSeconds: record.usage.gpuSeconds, renderedFrames: record.usage.renderedFrames } },
+      data: { frames: m.frames, range: [a, b], fps: FPS, width: m.width, height: m.height, runId: record.runId, runDir: runDir ? repoPath(ROOT, runDir.dir) : null, reusedChunks: r.stats.reusedChunks, renderedFrames: r.stats.renderedFrames, ...(r.stats.adaptiveShutter ? { adaptiveShutter: r.stats.adaptiveShutter } : {}), cost: { gpuSeconds: record.usage.gpuSeconds, renderedFrames: record.usage.renderedFrames } },
     };
   } finally {
     if (!handedOver) await probeFilm.close();
