@@ -219,26 +219,26 @@ test('7 类负样本 ① 缺产物 ③ 缺运行环境 ⑦ 半途出错：ffprob
   await fs.mkdir(path.dirname(film));
   await fs.writeFile(film, 'not really a film');
   const never = async () => assert.fail('产物不存在时不应起 ffprobe');
-  assert.ok(failsWith('MISSING_ARTIFACT')(await probePacketTimestamps(path.join(root, 'out', 'gone.mp4'), { run: never })));
+  assert.ok(failsWith('MISSING_ARTIFACT')(await probePacketTimestamps(path.join(root, 'out', 'gone.mp4'), { root, run: never })));
   // 真 spawn 一个不存在的可执行文件：不依赖本机有没有 ffprobe，各平台都稳定得到 ENOENT
-  const noProbe = await probePacketTimestamps(film, { ffprobePath: path.join(root, 'no-such-dir', 'ffprobe') });
+  const noProbe = await probePacketTimestamps(film, { root, ffprobePath: path.join(root, 'no-such-dir', 'ffprobe') });
   assert.ok(failsWith('ENV_UNAVAILABLE', /找不到 ffprobe/)(noProbe), noProbe.message);
   const feed = (stdout) => async () => ({ stdout, stderr: '' });
   const document = { streams: [{ time_base: '1/15360' }], packets: [0, 1, 2].map((i) => ({ pts: i * 512, dts: i * 512, duration: 512 })) };
-  const good = await probePacketTimestamps(film, { run: feed(JSON.stringify(document)) });
+  const good = await probePacketTimestamps(film, { root, run: feed(JSON.stringify(document)) });
   assert.ok(passes(good), good.message);
   assert.equal(good.metrics.durationSec, '1/10');
-  assert.ok(failsWith('PROBE_FAILED', /半途出错/)(await probePacketTimestamps(film, { run: feed(JSON.stringify(document).slice(0, 40)) })), '输出半途截断');
+  assert.ok(failsWith('PROBE_FAILED', /半途出错/)(await probePacketTimestamps(film, { root, run: feed(JSON.stringify(document).slice(0, 40)) })), '输出半途截断');
   const dying = async () => { throw Object.assign(new Error('Killed'), { killed: true, code: null, signal: 'SIGTERM' }); };
-  assert.ok(failsWith('PROBE_FAILED')(await probePacketTimestamps(film, { run: dying })), '超时被杀');
-  assert.ok(failsWith('PROBE_FAILED')(await probePacketTimestamps(film, { run: async () => { throw Object.assign(new Error('boom'), { code: 1 }); } })), '非零退出');
-  assert.ok(failsWith('PROBE_FAILED')(await probePacketTimestamps(film, { run: feed('{"streams": [], "packets": []}') })), '没有流');
-  assert.ok(failsWith('EMPTY_INPUT')(await probePacketTimestamps(film, { run: feed('{"streams": [{"time_base": "1/15360"}], "packets": []}') })), '空流');
-  assert.ok(failsWith('PTS_NON_MONOTONIC')(await probePacketTimestamps(film, { run: feed('{"streams": [{"time_base": "1/15360"}], "packets": [{"pts": 512}, {"pts": 0}]}') })));
+  assert.ok(failsWith('PROBE_FAILED')(await probePacketTimestamps(film, { root, run: dying })), '超时被杀');
+  assert.ok(failsWith('PROBE_FAILED')(await probePacketTimestamps(film, { root, run: async () => { throw Object.assign(new Error('boom'), { code: 1 }); } })), '非零退出');
+  assert.ok(failsWith('PROBE_FAILED')(await probePacketTimestamps(film, { root, run: feed('{"streams": [], "packets": []}') })), '没有流');
+  assert.ok(failsWith('EMPTY_INPUT')(await probePacketTimestamps(film, { root, run: feed('{"streams": [{"time_base": "1/15360"}], "packets": []}') })), '空流');
+  assert.ok(failsWith('PTS_NON_MONOTONIC')(await probePacketTimestamps(film, { root, run: feed('{"streams": [{"time_base": "1/15360"}], "packets": [{"pts": 512}, {"pts": 0}]}') })));
   const calls = [];
-  await probePacketTimestamps(film, { ffprobePath: 'ffprobe-x', run: async (bin, args, opts) => { calls.push({ bin, args, opts }); return { stdout: JSON.stringify(document) }; } });
+  await probePacketTimestamps(film, { root, ffprobePath: 'ffprobe-x', run: async (bin, args, opts) => { calls.push({ bin, args, opts }); return { stdout: JSON.stringify(document) }; } });
   assert.equal(calls[0].bin, 'ffprobe-x');
-  assert.equal(calls[0].args.at(-1), path.resolve(film));
+  assert.equal(calls[0].args.at(-1), await fs.realpath(film), '传给 ffprobe 的是过完围栏的真实路径');
   assert.ok(calls[0].args.includes('-of') && calls[0].opts.timeout > 0 && calls[0].opts.maxBuffer > 1 << 20);
 });
 
@@ -326,31 +326,33 @@ test('Codex P2 回归：ffprobe 只审 -select_streams 选中的那条流，别�
   const seen = [];
   const feed = (stdout) => async (bin, args) => { seen.push(args); return { stdout, stderr: '' }; };
   const doc = JSON.stringify({ streams: [{ index: 0, time_base: '1/15360' }, { index: 1, time_base: '1/48000' }], packets });
-  const r = await probePacketTimestamps(film, { run: feed(doc) });
+  const r = await probePacketTimestamps(film, { root, run: feed(doc) });
   assert.ok(passes(r), r.message);
   assert.equal(r.metrics.packets, 5);
   assert.equal(r.metrics.durationSec, '1/6');
   assert.equal(seen[0][seen[0].indexOf('-select_streams') + 1], 'v:0');
   assert.ok(seen[0].includes('stream=index,time_base:packet=stream_index,pts,dts,duration'));
-  assert.equal(seen[0].at(-1), path.resolve(film));
+  assert.equal(seen[0].at(-1), await fs.realpath(film));
   // 选音频流：按包上的 stream_index 筛
-  const a = await probePacketTimestamps(film, { run: feed(JSON.stringify({ streams: [{ index: 1, time_base: '1/48000' }, { index: 0, time_base: '1/15360' }], packets })), stream: 'a:0' });
+  const a = await probePacketTimestamps(film, { root, run: feed(JSON.stringify({ streams: [{ index: 1, time_base: '1/48000' }, { index: 0, time_base: '1/15360' }], packets })), stream: 'a:0' });
   assert.ok(passes(a), a.message);
   assert.equal(a.metrics.packets, 4);
   assert.equal(seen[1][seen[1].indexOf('-select_streams') + 1], 'a:0');
   // 包上没有 stream_index 或流上没有 index 时不筛（旧版 ffprobe 的输出照样能审）
   const bare = { streams: [{ time_base: '1/15360' }], packets: video.map((p) => ({ pts: p.pts, dts: p.dts, duration: p.duration })) };
-  assert.ok(passes(await probePacketTimestamps(film, { run: feed(JSON.stringify(bare)) })));
+  assert.ok(passes(await probePacketTimestamps(film, { root, run: feed(JSON.stringify(bare)) })));
   const noIndex = { streams: [{ index: 0, time_base: '1/15360' }], packets: bare.packets };
-  assert.ok(passes(await probePacketTimestamps(film, { run: feed(JSON.stringify(noIndex)) })));
+  assert.ok(passes(await probePacketTimestamps(film, { root, run: feed(JSON.stringify(noIndex)) })));
   // 选不到流、或筛完一个包都不剩：fail-closed
-  assert.ok(failsWith('PROBE_FAILED')(await probePacketTimestamps(film, { run: feed('{"streams": [], "packets": []}'), stream: 'a:9' })));
-  assert.ok(failsWith('EMPTY_INPUT')(await probePacketTimestamps(film, { run: feed(JSON.stringify({ streams: [{ index: 7, time_base: '1/15360' }], packets })) })));
+  assert.ok(failsWith('PROBE_FAILED')(await probePacketTimestamps(film, { root, run: feed('{"streams": [], "packets": []}'), stream: 'a:9' })));
+  assert.ok(failsWith('EMPTY_INPUT')(await probePacketTimestamps(film, { root, run: feed(JSON.stringify({ streams: [{ index: 7, time_base: '1/15360' }], packets })) })));
 });
 
 test('Codex P2 回归：fmt 块长度不足、任意截断或头翻转的 WAV 字节都返回裁决而不抛异常', () => {
   const head = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WAVEfmt ')]);
-  const samples = [Buffer.concat([head, Buffer.from([0, 0, 0, 0])]), Buffer.concat([head, Buffer.from([8, 0, 0, 0]), Buffer.alloc(8)])];
+  // RIFF 声明长度如实写，让样本走到 fmt 长度校验这一步（声明长度本身不对的由 RIFF 用例负责）
+  const honest = (buf) => { buf.writeUInt32LE(buf.length - 8, 4); return buf; };
+  const samples = [honest(Buffer.concat([head, Buffer.from([0, 0, 0, 0])])), honest(Buffer.concat([head, Buffer.from([8, 0, 0, 0]), Buffer.alloc(8)]))];
   for (const [i, buf] of samples.entries()) {
     let r;
     assert.doesNotThrow(() => { r = auditMonoWav(buf); }, `样本 ${i} 不得抛异常`);
@@ -396,4 +398,105 @@ test('Codex P2 回归：失败的硬门禁项 code 为空串、空白或不是�
   const kept = deliveryVerdict({ artifact: stamp, checks: [{ id: 'gate', enforced: true, verdict: 'fail', code: 'SOME_OTHER_GATE_CODE' }] }, stamp);
   assert.equal(kept.code, 'SOME_OTHER_GATE_CODE', '别的门禁给的 code 原样带出');
   assert.match(kept.message, /gate 未通过/);
+});
+
+test('复核 P1-1：ffprobe 入口强制 root 围栏，缺 root、.. 穿越、符号链接逃逸一律 PATH_ESCAPE 且绝不执行 ffprobe', async (t) => {
+  const base = await tmp(t);
+  const root = path.join(base, 'film');
+  await fs.mkdir(path.join(root, 'out'), { recursive: true });
+  const film = path.join(root, 'out', 'final.mp4');
+  const outside = path.join(base, 'outside.mp4');
+  await fs.writeFile(film, 'x');
+  await fs.writeFile(outside, 'x');
+  const document = JSON.stringify({ streams: [{ index: 0, time_base: '1/15360' }], packets: [{ stream_index: 0, pts: 0 }, { stream_index: 0, pts: 512 }] });
+  let ran = 0;
+  const seen = [];
+  const run = async (bin, args) => { ran += 1; seen.push(args); return { stdout: document, stderr: '' }; };
+  const escape = failsWith('PATH_ESCAPE');
+  // 缺 root：没传、空串、空白
+  for (const rootOpt of [undefined, '', '   ']) {
+    const r = await probePacketTimestamps(film, { run, ...(rootOpt === undefined ? {} : { root: rootOpt }) });
+    assert.ok(failsWith('PATH_ESCAPE', /必须传 root/)(r), `root=${JSON.stringify(rootOpt)} 应在碰文件系统之前就按缺 root 拒绝：${JSON.stringify(r)}`);
+  }
+  // .. 穿越：拼出围栏的相对写法，以及直接给围栏外的绝对路径
+  assert.ok(escape(await probePacketTimestamps(path.join(root, 'out', '..', '..', 'outside.mp4'), { root, run })), '.. 穿越');
+  assert.ok(escape(await probePacketTimestamps(outside, { root, run })), '围栏外的绝对路径');
+  // 符号链接逃逸：围栏里的文件名或目录名指向围栏外
+  if (await symlinkOrSkip(outside, path.join(root, 'out', 'alias.mp4'), 'file')) {
+    assert.ok(escape(await probePacketTimestamps(path.join(root, 'out', 'alias.mp4'), { root, run })), '符号链接指向围栏外的文件');
+  }
+  if (await symlinkOrSkip(base, path.join(root, 'escape'), 'dir')) {
+    assert.ok(escape(await probePacketTimestamps(path.join(root, 'escape', 'outside.mp4'), { root, run })), '符号链接目录指向围栏外');
+  }
+  // 围栏目录不存在：围栏立不住，同样不放行
+  assert.ok(escape(await probePacketTimestamps(film, { root: path.join(base, 'no-root'), run })), 'root 不存在');
+  assert.equal(ran, 0, '以上任何一种都不得把路径交给 ffprobe');
+  assert.deepEqual(seen, []);
+  // 对照：同一份产物在合法围栏内放行，ffprobe 拿到的是解析后的真实路径
+  const ok = await probePacketTimestamps(film, { root, run });
+  assert.ok(passes(ok), ok.message);
+  assert.equal(ran, 1);
+  assert.equal(seen[0].at(-1), await fs.realpath(film));
+  assert.equal(path.isAbsolute(seen[0].at(-1)), true);
+  // 产物经符号链接进来但真实位置仍在围栏内：按真实路径比对，正常放行
+  if (await symlinkOrSkip(film, path.join(root, 'out', 'inside-link.mp4'), 'file')) {
+    ran = 0;
+    const viaLink = await probePacketTimestamps(path.join(root, 'out', 'inside-link.mp4'), { root, run });
+    assert.ok(passes(viaLink), viaLink.message);
+    assert.equal(ran, 1);
+    assert.equal(seen.at(-1).at(-1), await fs.realpath(film));
+  }
+});
+
+test('复核 P1-2：RIFF 声明长度与 fmt 的 blockAlign 不自洽一律判损坏；奇数块的补齐字节按边界处理', () => {
+  const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n >>> 0); return b; };
+  const chunk = (id, payload) => Buffer.concat([Buffer.from(id, 'latin1'), u32(payload.length), payload, Buffer.alloc(payload.length & 1)]);
+  const riff = (riffSize, ...chunks) => Buffer.concat([Buffer.from('RIFF'), u32(riffSize), Buffer.from('WAVE'), ...chunks]);
+  const decode = (...parts) => auditMonoWav(riff(...parts));
+  const plain = wav({ frames: 4 });
+  const fmtChunk = plain.subarray(12, 36); // 'fmt ' + 16 字节
+  const dataChunk = plain.subarray(36); // 'data' + 16 字节
+  const honest = 4 + fmtChunk.length + dataChunk.length;
+  assert.ok(passes(decode(honest, fmtChunk, dataChunk)), '样本前提：如实声明长度的文件应通过');
+  // riffSize：至少装得下 WAVE 四字节，且不得超出文件现有字节；后面的块只在声明范围内算数
+  for (const [riffSize, label] of [[4, '只有 WAVE 四字节'], [3, '连 WAVE 都装不下'], [0, '为 0'], [honest - 25, '没盖住 data 块'], [honest - 8, '停在 data 头之前'], [99999999, '超出文件现有字节'], [0xffffffff, '溢出成负数也不行']]) {
+    assert.ok(failsWith('CORRUPT_INPUT')(decode(riffSize, fmtChunk, dataChunk)), `riffSize=${riffSize}（${label}）应判损坏`);
+  }
+  assert.ok(failsWith('CORRUPT_INPUT', /缺 fmt 或 data 块/)(decode(4, fmtChunk, dataChunk)), 'riffSize=4：声明范围里一个块都没有');
+  assert.ok(failsWith('CORRUPT_INPUT', /RIFF/)(decode(99999999, fmtChunk, dataChunk)), 'riffSize=99999999：截断的容器');
+  assert.ok(failsWith('CORRUPT_INPUT', /RIFF/)(decode(3, fmtChunk, dataChunk)), 'riffSize=3：连 WAVE 四字节都装不下');
+  assert.ok(failsWith('CORRUPT_INPUT', /RIFF/)(decode(0, fmtChunk, dataChunk)), 'riffSize=0');
+  // 声明范围之外的块不算数：data 块被挪到声明长度之外，就当没有 data
+  assert.ok(failsWith('CORRUPT_INPUT')(auditMonoWav(Buffer.concat([riff(honest - dataChunk.length, fmtChunk), dataChunk]))), '声明长度之外的 data 块不得被采纳');
+  // 声明长度短于文件（后面挂着元数据尾巴）：只认声明范围内的块，照样能解
+  const tail = Buffer.concat([riff(honest, fmtChunk, dataChunk), Buffer.from('ID3 garbage')]);
+  assert.ok(passes(auditMonoWav(tail)), '声明长度之后的多余字节不参与解析');
+  // blockAlign 必须等于 channels × bits/8
+  for (const [value, label] of [[0, '为 0'], [5, '多 1'], [3, '少 1'], [0xffff, '乱填']]) {
+    const buf = Buffer.from(plain);
+    buf.writeUInt16LE(value, 32);
+    const r = auditMonoWav(buf);
+    assert.ok(failsWith('CORRUPT_INPUT', /blockAlign/)(r), `blockAlign=${value}（${label}）应判损坏：${r.message}`);
+  }
+  // 多声道、24 位、浮点、8 位单声道：blockAlign 恰为 channels × bits/8 才放行，加一就判损坏
+  for (const shape of [{ channels: 3, bits: 24 }, { channels: 2, bits: 64, format: 3 }, { channels: 1, bits: 8 }, { channels: 5, bits: 32 }]) {
+    const buf = wav({ frames: 3, ...shape });
+    assert.ok(passes(auditMonoWav(buf)), `channels=${shape.channels} bits=${shape.bits} 应通过`);
+    buf.writeUInt16LE(shape.channels * shape.bits / 8 + 1, 32);
+    assert.ok(failsWith('CORRUPT_INPUT', /blockAlign/)(auditMonoWav(buf)), `channels=${shape.channels} bits=${shape.bits} 的 blockAlign 加一`);
+  }
+  // 奇数长度的块后面跟一个补齐字节：下一个块从偶数偏移开始，照常解析；声明长度不含这个尾巴上的补齐字节也认
+  const junk = chunk('JUNK', Buffer.from([1, 2, 3]));
+  assert.equal(junk.length, 12);
+  assert.ok(passes(decode(4 + fmtChunk.length + junk.length + dataChunk.length, fmtChunk, junk, dataChunk)), '奇数块已补齐');
+  const oddData = chunk('data', Buffer.from([1, 2, 3]));
+  assert.ok(failsWith('CORRUPT_INPUT')(decode(4 + fmtChunk.length + oddData.length, fmtChunk, oddData)), '奇数块已补齐但 data 不是整帧');
+  // 末尾是奇数长度的 data 块且恰好是整帧（3 声道 × 24 位，一帧 9 字节）：补齐字节在声明长度之外也认，不补也认
+  const wide = wav({ channels: 3, bits: 24, frames: 1 });
+  const oddFrame = Buffer.concat([Buffer.from('data'), u32(9), Buffer.alloc(9)]);
+  assert.ok(passes(decode(4 + 24 + oddFrame.length, wide.subarray(12, 36), oddFrame)), '末尾奇数块没有补齐字节');
+  assert.ok(passes(auditMonoWav(Buffer.concat([riff(4 + 24 + oddFrame.length, wide.subarray(12, 36), oddFrame), Buffer.alloc(1)]))), '末尾奇数块的补齐字节落在声明长度之外');
+  // 少了补齐字节：下一个块的 id 错位，认不出来就判损坏，绝不错位解读
+  const unpadded = decode(4 + fmtChunk.length + 11 + dataChunk.length, fmtChunk, Buffer.concat([Buffer.from('JUNK'), u32(3), Buffer.from([1, 2, 3])]), dataChunk);
+  assert.ok(failsWith('CORRUPT_INPUT')(unpadded), '奇数块没补齐');
 });

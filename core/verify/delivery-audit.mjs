@@ -3,13 +3,12 @@
 //   auditAvDuration(video, audio)   音视频时长失配：两条流各按自己的 time_base 换算后精确相减
 //   auditMonoPhase(samples, fmt)    单声道相位抵消：混单声道比最响的声道低 10 dB 以上判 FAIL（RMS 的 dBFS 对数比值）
 //   auditMonoWav / auditWavFile     直接吃 PCM/WAV 字节，或围栏内的 WAV 文件
-//   probePacketTimestamps(file)     ffprobe 实测入口：缺产物、缺 ffprobe、探测半途出错一律 fail-closed
+//   probePacketTimestamps(file, { root })  ffprobe 实测入口：root 围栏、缺产物、缺 ffprobe、探测半途出错一律 fail-closed
 //   deliveryVerdict(report, stamp)  汇总裁决：旧结果残留、只有参考项、空报告都不算通过
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
-import path from 'node:path';
 import { promisify } from 'node:util';
 import { isPathInside } from '../foundation/atomic-fs.mjs';
 
@@ -168,20 +167,26 @@ function decodeWav(buffer) {
   const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
   const tag = (offset) => String.fromCharCode(...buffer.subarray(offset, offset + 4));
   if (tag(0) !== 'RIFF' || tag(8) !== 'WAVE') return bad('不是 RIFF/WAVE');
+  // RIFF 声明的长度从偏移 8 起算，至少要装得下 WAVE 四字节；后面的块只在声明范围内算数，声明超出现有字节就是截断的容器
+  const riffSize = view.getUint32(4, true);
+  if (riffSize < 4 || 8 + riffSize > view.byteLength) return bad('RIFF 声明长度与文件不符');
+  const end = 8 + riffSize;
   let fmt = null, data = null;
-  for (let offset = 12; offset + 8 <= view.byteLength; offset += 8 + view.getUint32(offset + 4, true) + (view.getUint32(offset + 4, true) & 1)) {
+  for (let offset = 12; offset + 8 <= end; offset += 8 + view.getUint32(offset + 4, true) + (view.getUint32(offset + 4, true) & 1)) {
     const size = view.getUint32(offset + 4, true);
-    if (offset + 8 + size > view.byteLength) return bad('文件在块中途截断');
+    if (offset + 8 + size > end) return bad('文件在块中途截断');
     const id = tag(offset);
     // fmt 的固定字段占到第 16 字节：长度不足就不能读，否则越界读抛的是 RangeError 而不是「文件损坏」
     if (id === 'fmt ' && size < 16) return bad('fmt 块长度不足 16 字节');
-    if (id === 'fmt ') fmt = { format: view.getUint16(offset + 8, true), channels: view.getUint16(offset + 10, true), sampleRate: view.getUint32(offset + 12, true), bits: view.getUint16(offset + 22, true), sub: size >= 40 ? view.getUint16(offset + 32, true) : undefined };
+    if (id === 'fmt ') fmt = { format: view.getUint16(offset + 8, true), channels: view.getUint16(offset + 10, true), sampleRate: view.getUint32(offset + 12, true), blockAlign: view.getUint16(offset + 20, true), bits: view.getUint16(offset + 22, true), sub: size >= 40 ? view.getUint16(offset + 32, true) : undefined };
     else if (id === 'data') { data = { offset: offset + 8, size }; break; }
   }
   if (!fmt || !data) return bad('缺 fmt 或 data 块');
   const format = fmt.format === 0xfffe ? fmt.sub : fmt.format;
   const bytes = fmt.bits / 8;
   if (!(fmt.channels >= 1 && fmt.sampleRate >= 1 && ((format === 1 && [1, 2, 3, 4].includes(bytes)) || (format === 3 && [4, 8].includes(bytes))))) return bad('不支持的采样格式');
+  // blockAlign 是一帧的字节数，必须与声道数 × 每采样字节数对得上，否则后面按它切帧会切错
+  if (fmt.blockAlign !== fmt.channels * bytes) return bad('fmt 块的 blockAlign 与 channels × bits/8 不符');
   if (data.size === 0) return { ok: true, channels: fmt.channels, samples: new Float32Array(0) };
   if (data.size % (fmt.channels * bytes) !== 0) return bad('data 块不是整帧');
   const count = data.size / bytes;
@@ -226,11 +231,18 @@ const FFPROBE_ENTRIES = 'stream=index,time_base:packet=stream_index,pts,dts,dura
  * ffprobe 实测入口：读出 `stream` 这一条流（缺省 v:0，音频传 a:0）的 time_base 与逐包 pts/dts/duration，交给 auditPacketTimestamps
  * （其余参数原样透传）。音视频包在文件里是交错的，混在一起拿一条流的 time_base 去审会把合法交付误判成倒退或重复，所以只取一条流。
  * 缺产物、找不到 ffprobe（缺运行环境）、ffprobe 非零退出 / 超时 / 输出半途截断，一律 fail-closed，绝不静默放行。
+ * `root` 必填，与 auditWavFile / atomicLinkNoClobber 是同一条围栏：没有 root、`..` 穿越或符号链接逃逸返回 PATH_ESCAPE，不起 ffprobe；
+ * 通过后交给 ffprobe 的是解析出的真实路径。
  */
-export async function probePacketTimestamps(file, { ffprobePath = 'ffprobe', run = execFileAsync, stream = 'v:0', timeoutMs = 60_000, maxBuffer = 64 * 1024 * 1024, signal, ...audit } = {}) {
-  try { await fs.access(file); } catch (cause) { return outcome(cause.code === 'ENOENT' ? C.MISSING_ARTIFACT : C.READ_FAILED, `产物不可读：${file}（${cause.code}）`); }
+export async function probePacketTimestamps(file, { root, ffprobePath = 'ffprobe', run = execFileAsync, stream = 'v:0', timeoutMs = 60_000, maxBuffer = 64 * 1024 * 1024, signal, ...audit } = {}) {
+  if (typeof root !== 'string' || root.trim() === '') return outcome(C.PATH_ESCAPE, 'probePacketTimestamps 必须传 root：没有围栏就不探测');
+  let real;
+  try { real = await fs.realpath(file); } catch (cause) { return outcome(cause?.code === 'ENOENT' ? C.MISSING_ARTIFACT : C.READ_FAILED, `产物不可读：${file}（${cause?.code ?? cause?.message ?? cause}）`); }
+  const realRoot = await fs.realpath(root).catch(() => null);
+  if (realRoot === null) return outcome(C.PATH_ESCAPE, `root 围栏不可用：${root}`);
+  if (!isPathInside(realRoot, real)) return outcome(C.PATH_ESCAPE, `${file} 越出 root`);
   try {
-    const { stdout } = await run(ffprobePath, ['-v', 'error', '-select_streams', stream, '-show_entries', FFPROBE_ENTRIES, '-of', 'json', path.resolve(file)], { timeout: timeoutMs, maxBuffer, signal });
+    const { stdout } = await run(ffprobePath, ['-v', 'error', '-select_streams', stream, '-show_entries', FFPROBE_ENTRIES, '-of', 'json', real], { timeout: timeoutMs, maxBuffer, signal });
     const doc = JSON.parse(stdout);
     const head = doc?.streams?.[0];
     if (typeof head?.time_base !== 'string' || !Array.isArray(doc.packets)) throw new Error('输出里没有流的 time_base 或包清单');
