@@ -79,7 +79,7 @@ test('repo carries zero GPL source and zero Angelo dependency; the Angelo adapte
   assert.ok(entries.some((e) => e.file === `${ANGELO_DIR}/adapter.mjs`), '适配器目录必须在扫描范围内');
   assert.deepEqual(findViolations(entries), []);
   // 真实收集路径必须读到仓库根的依赖清单：子目录遍历碰不到它们
-  assert.deepEqual(entries.filter(({ file }) => DEPENDENCY_MANIFEST.test(file) && !file.includes('/')).map(({ file }) => file).sort(), ['deny.toml', 'package-lock.json', 'package.json', 'requirements.in', 'requirements.lock', 'requirements.txt']);
+  assert.deepEqual(entries.filter(({ file }) => DEPENDENCY_MANIFEST.test(file) && !file.includes('/')).map(({ file }) => file).sort(), ['deny.toml', 'package-lock.json', 'package.json', 'pyproject.toml', 'requirements.in', 'requirements.lock', 'requirements.txt']);
 });
 
 test('guard is live: a vendored GPL file, an Angelo dependency and a foreign adapter import each turn it red', () => {
