@@ -389,7 +389,12 @@ export function renderShotPreview(plan, opts = {}) {
       const scale = opts.scale ?? 0.5;
       if (typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0 || scale > 1) throw invalid('scale 必须在 (0,1] 内', '/scale', scale);
       const scaledSize = plan.output.size.map((n) => Math.max(2, 2 * Math.round((n * scale) / 2)));
-      const captured = await captureRun(Object.freeze({ ...plan, output: { ...plan.output, size: scaledSize } }), { ...opts, runId }, { keepPixels: true });
+      // 预演帧捕获只取帧（keepPixels），绝不允许流式直写：须显式覆盖 streaming 并剔除 out/muxFn，
+      // 否则调用方传入的 streaming:true 会让 captureRun 绕过 resolveSafePath/sandboxRoot 直写（含相对路径逃逸 CWD）并可能覆写目标 out。
+      const captureOpts = { ...opts, runId, streaming: false };
+      delete captureOpts.out;
+      delete captureOpts.muxFn;
+      const captured = await captureRun(Object.freeze({ ...plan, output: { ...plan.output, size: scaledSize } }), captureOpts, { keepPixels: true });
       const windowFrames = captured.frames.filter((f) => f.frame >= window.startFrame && f.frame < window.endFrame);
       const tempRaw = `${atomicTempPath(targetOut)}.rgba`;
       try {

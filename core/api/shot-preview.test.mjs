@@ -943,6 +943,69 @@ add('neg', '[类7-半途出错] 硬编与软编均失败时 Fail-Closed 且零�
   assert.deepEqual(await fs.readdir(dir), [], '半途出错后不得残留任何临时文件');
 }));
 
+add('neg', '[类8-streaming 直写隔离] streaming:true + 预演编码失败不覆写既有 out（16B 哨兵原样保留且 muxFn 零调用）', () => withTempDir(async (dir) => {
+  const reg = makeRegistry();
+  const plan = makePlan(96, '24/1', reg);
+  const out = path.join(dir, 'sentinel.mp4');
+  const sentinel = Buffer.from('E4SENTINEL16B!!!');
+  assert.equal(sentinel.length, 16);
+  await fs.writeFile(out, sentinel);
+  let muxCalls = 0;
+  await assert.rejects(
+    renderShotPreview(plan, {
+      out,
+      streaming: true,
+      muxFn: () => { muxCalls += 1; return Buffer.from([1, 2, 3, 4]); },
+      backendRegistry: reg,
+      audio: makeRealisticFoleyAudio(4),
+      sfxProvenance: REAL_PROVENANCE,
+      probeExec: okProbeListing(),
+      exec: async () => { throw new Error('encode-boom'); },
+      scale: 1,
+      runId: 'run_streaming_sentinel',
+    }),
+    (err) => err instanceof CoreError,
+  );
+  const after = await fs.readFile(out);
+  assert.equal(muxCalls, 0, `预演帧捕获阶段禁止流式 muxFn 直写（负样本统计 muxFn 实际调用 ${muxCalls} 次，期望 0）`);
+  assert.deepEqual(after, sentinel, `编码失败后既有 out 必须 100% 原样保留（实际 ${after.length}B，期望哨兵 ${sentinel.length}B）`);
+  assert.deepEqual(await fs.readdir(dir), ['sentinel.mp4'], '失败后不得残留任何临时文件');
+}));
+
+add('neg', '[类8-streaming 直写隔离] streaming:true + 相对路径 out 不得逃逸 sandboxRoot 写入 CWD', () => withTempDir(async (dir) => {
+  const reg = makeRegistry();
+  const plan = makePlan(96, '24/1', reg);
+  const sandbox = path.join(dir, 'sandbox');
+  await fs.mkdir(sandbox);
+  const relOut = 'bm_e4_rel_escape_probe.mp4';
+  const cwdProbe = path.resolve(relOut);
+  await fsRetryRm(cwdProbe, { force: true });
+  try {
+    const res = await renderShotPreview(plan, {
+      out: relOut,
+      sandboxRoot: sandbox,
+      streaming: true,
+      muxFn: () => Buffer.from([1, 2, 3, 4]),
+      backendRegistry: reg,
+      audio: makeRealisticFoleyAudio(4),
+      sfxProvenance: REAL_PROVENANCE,
+      probeExec: okProbeListing(),
+      exec: createMediaExec(),
+      scale: 1,
+      runId: 'run_streaming_rel_escape',
+    });
+    assert.equal(res.ok, true);
+    const expectedInSandbox = path.join(sandbox, relOut);
+    assert.equal(res.out, expectedInSandbox, `相对 out 必须落在 sandboxRoot 内（实际 ${res.out}）`);
+    await fs.access(expectedInSandbox);
+    const escaped = await fs.access(cwdProbe).then(() => true, () => false);
+    assert.equal(escaped, false, `streaming:true 绝不允许经 path.resolve 逃逸写 CWD（负样本统计：发现逃逸文件 ${cwdProbe}）`);
+  } finally {
+    await fsRetryRm(cwdProbe, { force: true });
+    await fsRetryRm(`${cwdProbe}.part.${process.pid}.`, { force: true });
+  }
+}));
+
 for (const kind of ['pos', 'neg']) {
   for (const { name, fn } of CASES[kind]) test(`[${kind}] ${name}`, () => { tally[kind] += 1; return fn(); });
 }
