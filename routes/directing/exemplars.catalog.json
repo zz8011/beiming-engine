@@ -1,0 +1,161 @@
+{
+  "schema": "beiming.directing.exemplars@v1",
+  "license": "MIT",
+  "clean_room": true,
+  "note": "仅索引本仓库内开源中立的范例元数据；不含任何大媒体、第三方素材或商业内容。",
+  "entries": [
+    {
+      "id": "treatment-template",
+      "law_id": "beiming.law.direction@v1",
+      "craft": "方向文档",
+      "grade": "template",
+      "title": "方向文档模板",
+      "ref": "routes/directing/templates/TREATMENT.md",
+      "why": "方向锁定阶段的一页纸：概念、受众、时长、帧率与交付规格集中写一处。"
+    },
+    {
+      "id": "style-lock-template",
+      "law_id": "beiming.law.direction@v1",
+      "craft": "Look Bible",
+      "grade": "template",
+      "title": "风格锁定模板（Markdown）",
+      "ref": "routes/directing/templates/STYLE-LOCK.md",
+      "why": "Look Bible 与负面禁区的落点模板，参数与例外同处登记；目前为文档约定，尚无门禁校验。"
+    },
+    {
+      "id": "style-lock-json",
+      "law_id": "beiming.law.direction@v1",
+      "craft": "Look Bible",
+      "grade": "template",
+      "title": "风格锁定模板（JSON）",
+      "ref": "routes/directing/templates/style-lock.json",
+      "why": "机器可读的风格锁模板；风格锁校验尚未接入渲染与门禁执行，目前只是文档约定（见 routes/directing/README.md 第 3 条硬口径）。"
+    },
+    {
+      "id": "cut-extension-spine",
+      "law_id": "beiming.law.direction@v1",
+      "craft": "零叠化硬切",
+      "grade": "gate-backed",
+      "title": "beiming.cut 扩展校验",
+      "ref": "core/kernel/otio-spine.mjs",
+      "why": "cutMode 只允许 hard 与 portal-occlusion，切点双时钟字段自洽才放行。"
+    },
+    {
+      "id": "continuous-take-guide",
+      "law_id": "beiming.law.direction@v1",
+      "craft": "硬切与连续镜头",
+      "grade": "craft-guide",
+      "title": "连续镜头工艺",
+      "ref": "routes/directing/craft/continuous-take.md",
+      "why": "长镜头与硬切的取舍写成可复核的做法。"
+    },
+    {
+      "id": "optical-flow-gate",
+      "law_id": "beiming.law.motion@v1",
+      "craft": "防静止塌缩",
+      "grade": "gate-backed",
+      "title": "真像素光流硬闸",
+      "ref": "core/verify/optical-flow-gate.mjs",
+      "why": "块匹配光流与全局仿射残差判定静止与 Ken Burns 塌缩，环境不可用即 fail-closed，顾问分不得覆盖。"
+    },
+    {
+      "id": "cadence-mismatch-gate",
+      "law_id": "beiming.law.motion@v1",
+      "craft": "帧率一致性",
+      "grade": "gate-backed",
+      "title": "子帧率步进与快摇跳变检测",
+      "ref": "packages/aesthetic-gates/motion-av-gate.mjs",
+      "why": "有效帧占比与单帧跃迁上限由代码判定，证据不可比即拒。"
+    },
+    {
+      "id": "dual-clock-extension-test",
+      "law_id": "beiming.law.motion@v1",
+      "craft": "双时钟",
+      "grade": "gate-backed",
+      "title": "双时钟扩展端到端测试",
+      "ref": "core/kernel/dual-clock-extensions.test.mjs",
+      "why": "beiming.cut 每个字段改动都必须改变 lockHash，防止悄悄漂移。"
+    },
+    {
+      "id": "video-craft-guide",
+      "law_id": "beiming.law.motion@v1",
+      "craft": "运镜",
+      "grade": "craft-guide",
+      "title": "视频工艺章",
+      "ref": "routes/directing/craft/video.md",
+      "why": "视频类镜头的运动与节奏写法。"
+    },
+    {
+      "id": "foot-slide-rehearsal",
+      "law_id": "beiming.law.performance@v1",
+      "craft": "贴地防滑步",
+      "grade": "gate-backed",
+      "title": "排练门禁：滑步、夹持、视线、材质",
+      "ref": "packages/aesthetic-gates/rehearsal-gate.mjs",
+      "why": "脚部接触累计位移、双面夹持、双瞳遮挡、材质游泳与帧签名一套确定性判据。"
+    },
+    {
+      "id": "bone-drift-gate",
+      "law_id": "beiming.law.performance@v1",
+      "craft": "骨长防漂移",
+      "grade": "gate-backed",
+      "title": "刚性骨长漂移与轨迹回归",
+      "ref": "packages/aesthetic-gates/motion-av-gate.mjs",
+      "why": "骨长漂移与轨迹回归只此一份实现，排练门禁直接复用。"
+    },
+    {
+      "id": "rehearsal-gate-tests",
+      "law_id": "beiming.law.performance@v1",
+      "craft": "表演硬法则",
+      "grade": "gate-backed",
+      "title": "排练门禁测试",
+      "ref": "packages/aesthetic-gates/rehearsal-gate.test.mjs",
+      "why": "排练门禁各判据的测试用例，可对照阈值与失败代码。"
+    },
+    {
+      "id": "av-review-gate",
+      "law_id": "beiming.law.screening@v1",
+      "craft": "上限层与软栏",
+      "grade": "gate-backed",
+      "title": "音画审片门禁与路由降级",
+      "ref": "packages/aesthetic-gates/motion-av-gate.mjs",
+      "why": "审片模型缺失或只有静帧时强制 UNVERIFIED 且门保持 open。"
+    },
+    {
+      "id": "delivery-audit",
+      "law_id": "beiming.law.screening@v1",
+      "craft": "下限层",
+      "grade": "gate-backed",
+      "title": "交付物理审计",
+      "ref": "core/verify/delivery-audit.mjs",
+      "why": "逐包时间戳、音视频时长、单声道相消与交付裁决，全部零模型。"
+    },
+    {
+      "id": "shot-preview",
+      "law_id": "beiming.law.screening@v1",
+      "craft": "带声预演",
+      "grade": "gate-backed",
+      "title": "2 秒带声预演与灰屏盲听",
+      "ref": "core/api/shot-preview.mjs",
+      "why": "每镜 2 秒预演与 320×180 灰屏单轨盲听，并复用真音效溯源硬闸。"
+    },
+    {
+      "id": "sfx-provenance-gate",
+      "law_id": "beiming.law.screening@v1",
+      "craft": "真音效",
+      "grade": "gate-backed",
+      "title": "真音效溯源硬闸",
+      "ref": "packages/audio/sfx-provenance-gate.mjs",
+      "why": "有溯源的真实音效才放行，噪声冒充判失败。"
+    },
+    {
+      "id": "sound-craft-guide",
+      "law_id": "beiming.law.screening@v1",
+      "craft": "声音",
+      "grade": "craft-guide",
+      "title": "声音工艺章",
+      "ref": "routes/directing/craft/sound.md",
+      "why": "声音事件按 id 引用画面事件的写法与自检。"
+    }
+  ]
+}
