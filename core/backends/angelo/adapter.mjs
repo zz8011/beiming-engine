@@ -51,7 +51,7 @@ export async function resolveBundleLauncher(dir, blenderVersion, readdir) {
  * 所以超时后不等 close，回收交给 worker-reap（POSIX 进程组信号、Windows taskkill /T /F），这里立刻关流并落定。
  * stdin 给了就写完即关（无头会话从标准输入读步骤）。spawnFn 可注入，测试不必装真 Angelo。
  */
-function runProcess({ reaper, spawnFn, command, args, env, cwd, timeoutMs, stdin, maxStdoutBytes = MAX_STDOUT_BYTES }) {
+function runProcess({ reaper, spawnFn, timers = globalThis, command, args, env, cwd, timeoutMs, stdin, maxStdoutBytes = MAX_STDOUT_BYTES }) {
   return new Promise((resolve, reject) => {
     let child;
     // POSIX 上 detached 让子进程自成进程组，回收时整组发信号；Windows 上不能 detached，taskkill /T 要沿父子链找孙进程
@@ -61,17 +61,17 @@ function runProcess({ reaper, spawnFn, command, args, env, cwd, timeoutMs, stdin
     reaper.track(child);
     const out = [];
     let outBytes = 0, stderrText = '', done = false;
-    const timer = setTimeout(() => abort('timeout'), timeoutMs);
+    const timer = timers.setTimeout(() => abort('timeout'), timeoutMs);
     const settle = (fn) => {
       if (done) return;
       done = true;
-      clearTimeout(timer);
+      timers.clearTimeout(timer);
       fn();
     };
     const abort = async (reason) => {
       // 先落定再回收：之后的 close/error 一律作废，stderr 尾巴在等待前定格
       done = true;
-      clearTimeout(timer);
+      timers.clearTimeout(timer);
       child.stdout.destroy();
       child.stderr.destroy();
       child.stdin?.destroy();
@@ -164,11 +164,12 @@ export function createAngeloAdapter({
   angeloBin,
   maxTimeoutMs = 3_600_000,
   spawnFn = spawn,
+  timers = globalThis,
 } = {}) {
   if (command !== undefined && (typeof command !== 'string' || !command.trim())) throw new CoreError({ code: 'INVALID_VALUE', path: '/command', received: command, expected: 'Angelo 无头入口的启动命令；缺省时用安装目录自带的解释器' });
   if (typeof assetRoot !== 'string' || !path.isAbsolute(assetRoot)) throw new CoreError({ code: 'INVALID_VALUE', path: '/assetRoot', received: assetRoot, expected: '资产根的绝对路径' });
   if (typeof angeloBin !== 'string' || !angeloBin.trim()) throw new CoreError({ code: 'INVALID_VALUE', path: '/angeloBin', received: angeloBin, expected: 'Angelo 启动器的路径' });
-  if ((env !== undefined && !plainRecord(env)) || !Array.isArray(args)) throw new CoreError({ code: 'INVALID_VALUE', path: '/adapter', expected: 'env 为对象、args 为数组' });
+  if ((env !== undefined && !plainRecord(env)) || !Array.isArray(args) || typeof timers?.setTimeout !== 'function' || typeof timers?.clearTimeout !== 'function') throw new CoreError({ code: 'INVALID_VALUE', path: '/adapter', expected: 'env 为对象、args 为数组、timers 含 setTimeout/clearTimeout' });
   const extraArgs = args.map(String);
   const launcher = angeloBin.trim();
   // 对齐 ipc-jsonl.mjs：省略 env 时透传 undefined 继承宿主完整 process.env（含 PATH/SystemRoot/HOME）；显式传入对象时才隔离覆盖
@@ -176,7 +177,7 @@ export function createAngeloAdapter({
   const reaper = createChildReaper();
   const jobDir = path.join(assetRoot, JOB_DIR);
 
-  const runCli = (cli, timeoutMs, options = {}) => runProcess({ reaper, spawnFn, env: spawnEnv, cwd: assetRoot, timeoutMs, ...cli, ...options });
+  const runCli = (cli, timeoutMs, options = {}) => runProcess({ reaper, spawnFn, timers, env: spawnEnv, cwd: assetRoot, timeoutMs, ...cli, ...options });
 
   let lastProbe = null;
   let lastLauncher = null;

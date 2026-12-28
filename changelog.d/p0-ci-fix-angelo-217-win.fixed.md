@@ -1,0 +1,1 @@
+- 修复 `core/backends/angelo/angelo.test.mjs` 在 Windows 冷启动慢时触发 `timeout` 与会话落盘的竞态：`core/backends/angelo/adapter.mjs` 支持注入 `timers`（默认仍为 `globalThis`），测试中通过 `MOCK_HANG_READY` 握手信号确认 `--interactive` 会话与孙进程就绪并写盘后再触发超时。
