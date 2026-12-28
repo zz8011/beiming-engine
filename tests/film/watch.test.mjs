@@ -76,7 +76,7 @@ function setup() {
   return { ...w, run, review, good, refused, fill, say, watch };
 }
 
-test('看图单：每镜一张，长镜头每 5 秒一张；只有一两帧的镜头不越界；从头到尾均匀八格；连续五格每格隔 1/12 秒', () => {
+test('看图单：每镜一张，长镜头每 5 秒一张；只有一两帧的镜头不越界；从头到尾八格，动得多的地方密；连续五格取动作最大处，每格隔 1/12 秒', () => {
   const plan = sheetPlan([{ id: 'S1', in: 0, out: 1 }, { id: 'S2', in: 1, out: 3 }, { id: 'S3', in: 3, out: 123 }, { id: 'S4', in: 123, out: 244 }], 24);
   assert.deepEqual(plan.map(p => p.file), ['01-S1.jpg', '02-S2.jpg', '03-S3.jpg', '04-S4-1.jpg', '04-S4-2.jpg']);
   assert.deepEqual([plan[0].cells, plan[0].even, plan[0].strip], [[0, 0, 0], [0], [0]]);
@@ -86,6 +86,9 @@ test('看图单：每镜一张，长镜头每 5 秒一张；只有一两帧的�
   // 看动作的那排取动作最大的一刻；切镜那一格（第 3 帧）变得再多也不算
   const busy = sheetPlan([{ id: 'S1', in: 0, out: 3 }, { id: 'S2', in: 3, out: 123 }], 24, f => ({ 3: 255, 30: 50 })[f] ?? 1);
   assert.deepEqual([busy[1].strip, busy[1].crop], [[26, 28, 30, 32, 34], 62]);
+  // 八格一半按时间、一半按动了多少分：只在第 40–47 帧动的镜头，那一小段至少占三格，后面停着的不再重复取四五格
+  const [quick] = sheetPlan([{ id: 'S1', in: 0, out: 120 }], 24, f => (f >= 40 && f < 48 ? 20 : 0));
+  assert.ok(quick.even.filter(f => f >= 40 && f < 48).length >= 3 && quick.even.length === 8 && quick.even.at(-1) > 100, String(quick.even));
 });
 
 test('问哪几题：没给画风参照的不问画风那两道，只有一个镜头的不问「和前后镜头比」', () => {

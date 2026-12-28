@@ -13,7 +13,7 @@
   python tools/contact_sheet.py --watch <清单.json>
       看片用的图（beiming film review watch / answer 调用），一次拼好几张，只印镜头号、帧号和随机码：
       sheets: [{ out, shot, frames: [起, 止], code, cells: [{file, frame}×3], crop: {file, frame}, even: [{file, frame}…], strip: [{file, frame}…] }]
-        每镜一张：开头、中间、结尾三格，中间那帧细节最多的一块原尺寸局部一格，下面两排是从头到尾均匀的几帧、动作最大处前后连续的几帧
+        每镜一张：开头、中间、结尾三格，中间那帧细节最多的一块原尺寸局部一格，下面两排是从头到尾的几帧（动得多的地方密一些）、动作最大处前后连续的几帧
       pairs: [{ out, id, code, left: {file, strip: […]}, right: {file, strip: […]}, page: {left, right} }]
       page 可不写：左右两块画面再各存一张，不带字和码，给送审页写「修前」「修后」用
         修前修后并排：两边先缩到同样大小再放大，免得哪一边只因为更清楚就被选中；不印帧号，看不出哪边是新的

@@ -1,6 +1,6 @@
 // 北冥仓库 · 出片编排 · 看片：把一次小样或正式版打成看图单和题，核对答卷，核对「改了」是不是真改了。命令在 commands/watch.mjs。
 //
-//   makePacket(film, r)                    第一遍的材料：每镜一张图（开头、中间、结尾、细节局部、均匀八格、动作最大处连续五格），加题和空白答卷；不写片名、镜头说明
+//   makePacket(film, r)                    第一遍的材料：每镜一张图（开头、中间、结尾、细节局部、从头到尾八格、动作最大处连续五格），加题和空白答卷；不写片名、镜头说明
 //   checkFirst(state, 答卷) / checkSecond(state, view, 答卷)   → 不合格的地方逐条写明；空数组 = 收下
 //   writeSecond(film, flow, r, state)      第一遍收下以后才写的第二遍：镜头说明、旁白、画风参照、改过的毛病（修前修后并排）
 //   watchRecord(film, view, state, 答卷)    收下的答卷 → 审片记录的 watch 与 issues
@@ -60,13 +60,27 @@ export function sheetPlan(shots, fps, moved = () => 0) {
       const mid = Math.floor((a + b) / 2);
       return {
         shot: s.id, file: `${String(i + 1).padStart(digits, '0')}-${s.id}${n > 1 ? `-${k + 1}` : ''}.jpg`, frames: [a, b],
-        cells: [Math.min(a + 3, mid), mid, Math.max(b - 3, mid)], crop: mid, even: spread(a, b), strip: around(busiest(a, b, fps, moved), a, b, fps),
+        cells: [Math.min(a + 3, mid), mid, Math.max(b - 3, mid)], crop: mid, even: spread(a, b, moved), strip: around(busiest(a, b, fps, moved), a, b, fps),
       };
     });
   });
 }
-// 从头到尾均匀八格：只看头、中、尾，中间一闪而过的东西会被说成“没有出现”
-const spread = (a, b) => [...new Set(Array.from({ length: 8 }, (_, j) => a + Math.floor((b - a + 1) * (j + 0.5) / 8)))];
+/**
+ * 从头到尾八格：一半按时间分，一半按画面变了多少分，动得多的地方取得密，停着不动的地方不重复取。
+ * 只看头、中、尾，或者只按时间分，一闪而过的动作会被说成“没有出现”。
+ */
+function spread(a, b, moved) {
+  const n = b - a + 1, change = Array.from({ length: n }, (_, i) => (i ? moved(a + i) : 0)), all = change.reduce((s, v) => s + v, 0);
+  const step = (all ? 2 * n : n) / 8, picked = [];
+  let sum = 0, next = step / 2;
+  for (let i = 0; i < n; i++) {
+    sum += 1 + (all ? change[i] * n / all : 0);
+    if (sum <= next) continue;
+    picked.push(a + i);
+    while (next < sum) next += step;
+  }
+  return picked;
+}
 /** 动作最大的一刻：前后一小段里画面变得最多；和上一镜比出来的那一格不算。都一样就取中间。 */
 function busiest(a, b, fps, moved) {
   const r = Math.max(1, Math.round(fps / 12));
@@ -133,7 +147,7 @@ const firstTask = (sheets, shots, fps) => `# 第一遍：只看图
 
 ## 图怎么看
 
-每个镜头一张图，超过 ${LONG_SHOT_SEC} 秒的镜头分成几张。前三格是开头、中间、结尾三个瞬间；标着 DETAIL 的那一格是中间那个瞬间细节最多的一块，原尺寸，用来看细节；倒数第二排是从头到尾均匀取的几格，用来看中间发生过什么；最下面一排是动作最大的那一刻前后连续的几个瞬间，从左到右每格隔 1/12 秒，用来看动作。每格上方印着帧号，图的左上角印着镜头号和起止帧，右上角是一个四位码。
+每个镜头一张图，超过 ${LONG_SHOT_SEC} 秒的镜头分成几张。前三格是开头、中间、结尾三个瞬间；标着 DETAIL 的那一格是中间那个瞬间细节最多的一块，原尺寸，用来看细节；倒数第二排是从头到尾取的几格，动得多的地方取得密一些，用来看中间发生过什么；最下面一排是动作最大的那一刻前后连续的几个瞬间，从左到右每格隔 1/12 秒，用来看动作。每格上方印着帧号，图的左上角印着镜头号和起止帧，右上角是一个四位码。
 
 | 镜头 | 起止帧 | 时长 | 图 |
 |---|---|---|---|
@@ -293,19 +307,19 @@ export async function writeSecond(film, flow, r, state) {
   const refs = styled ? style.images.map((f, i) => ({ from: f, to: `style/${i + 1}${path.extname(f).toLowerCase()}` })) : [];
   if (refs.length) fs.mkdirSync(path.join(home, 'style'), { recursive: true });
   for (const x of refs) fs.copyFileSync(x.from, path.join(home, x.to));
-  const asked = questionsFor({ styled, shots: view.shots.length });
+  const asked = questionsFor({ styled, shots: view.shots.length }), sound = !!run.audioHash;
   const rechecks = plan.filter(p => !p.gone).map(p => { const pair = pairs.find(x => x.issue === p.issue); return { id: p.issue.id, ...(pair ? { file: `pairs/${p.issue.id}.jpg`, code: pair.code, newSide: pair.newSide } : {}) }; });
   writeJson(path.join(home, 'answers.json'), {
     format: FORMATS.second, packet: state.packet, shots: view.shots.map(s => ({ id: s.id, answers: Object.fromEntries(asked.map(q => [q.n, ''])) })),
     issues: [], ...(rechecks.length ? { rechecks: rechecks.map(q => ({ id: q.id, ...(q.file ? { code: '' } : {}), answer: '' })) } : {}), top: [], verdict: '',
   });
-  fs.writeFileSync(path.join(home, 'task.md'), secondTask({ view, state, asked, style, refs, spoken: narration(film, dir, view.shots), rechecks: rechecks.map(q => ({ ...q, issue: flow.issues.find(x => x.id === q.id) })), settled: flow.issues.filter(x => ['explained', 'wontfix'].includes(x.state)) }));
+  fs.writeFileSync(path.join(home, 'task.md'), secondTask({ view, state, asked, sound, style, refs, spoken: narration(film, dir, view.shots), rechecks: rechecks.map(q => ({ ...q, issue: flow.issues.find(x => x.id === q.id) })), settled: flow.issues.filter(x => ['explained', 'wontfix'].includes(x.state)) }));
   const next = { ...state, stage: 'second', second: { asked: asked.map(q => q.n), rechecks, gone: plan.filter(p => p.gone).map(p => p.issue.id) } };
   saveState(dir, next);
   return next;
 }
 
-const secondTask = ({ view, state, asked, style, refs, spoken, rechecks, settled }) => `# 第二遍：对着说明看
+const secondTask = ({ view, state, asked, sound, style, refs, spoken, rechecks, settled }) => `# 第二遍：对着说明看
 
 图还是第一遍那些，在 ../first/，可以再打开。这一遍告诉你每个镜头要拍什么，逐镜回答下面 ${asked.length} 题。
 
@@ -313,7 +327,7 @@ const secondTask = ({ view, state, asked, style, refs, spoken, rechecks, settled
 
 ${asked.map(q => `${q.n}. ${q.name}：${q.ask}`).join('\n')}
 
-每题只能答「是」「否」「看不清」。
+每题只能答「是」「否」「看不清」。题号不连着的，是这部片用不上、没问的题。
 
 ## 规矩
 
@@ -322,8 +336,8 @@ ${asked.map(q => `${q.n}. ${q.name}：${q.ask}`).join('\n')}
 - 只说看到的现象，不说该怎么改。拿不准的写 "certain": false。图上两格之间还有没取到的画面：说明里写的是一闪而过的事，图上没见着，也写 false。
 - 看不清就答「看不清」：不算通过，也不算毛病。
 - 连续几格里正在进行的动作不要当成错。安静、留白、简单、暗，本身不是毛病。没有问题就不写，不要凑数。
-- top 写最该先改的，最多五条，按严重程度排，带镜头号；没有就留空。
-- verdict 写「${VERDICTS.join('」或「')}」。
+- top 写最该先改的，最多五条，按严重程度排，带镜头号；没有就留空。哪一题都装不下的毛病（镜头动得顺不顺、颗粒前后不一样这些）也写在这里。
+${sound ? '- 这部片有声音，图里听不到。要靠声音才明白的地方答「看不清」。\n' : ''}- verdict 写「${VERDICTS.join('」或「')}」。
 
 ## 画风
 
