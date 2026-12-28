@@ -7,20 +7,25 @@ import { assertPlainObject, invalid, notFound, permissionDenied } from './errors
 const FORBIDDEN_TRANSPORT_KEYS = Object.freeze(new Set([
   'runDir', 'runId', 'argv', 'backendRegistry', 'backends', 'jobStore',
   'onPacket', 'muxFn', 'logger', 'logSink', 'envSnapshot', 'signal',
-  'sandboxRoot', 'allowedDir', 'ffmpeg', 'keepFrames',
+  'sandboxRoot', 'allowedDir', 'ffmpeg', 'ffprobe', 'exec', 'probeExec', 'keepFrames',
 ]));
 
 const FILM_IR_KEYS = new Set(['irVersion', 'id', 'seed', 'output', 'shots', 'events', 'audio', 'delivery', 'extensions', 'lockHash', 'audioPlan']);
+const PREVIEW_CLIP_KEYS = [
+  'mode', 'blindAudio', 'out', 'startSec', 'durationSec', 'endSec', 'shotId',
+  'trimToleranceSec', 'stemName', 'audio', 'audioPath', 'sourceVideoPath',
+  'sfxProvenance', 'sfxAssets', 'sfxThresholds', 'advisoryScore', 'overrideWithAdvisory', 'reportRunId',
+];
 const VERB_ALLOWED_KEYS = Object.freeze({
   compile: new Set(['spec', 'plan']),
-  preview: new Set(['spec', 'plan', 'preview', 'frames', 'scale', 'includePixels', 'options']),
+  preview: new Set(['spec', 'plan', 'preview', 'frames', 'scale', 'includePixels', 'options', ...PREVIEW_CLIP_KEYS]),
   render: new Set(['spec', 'plan', 'render', 'delivery', 'audio', 'out', 'includePixels', 'options']),
   inspect: new Set(['target', 'spec', 'plan', 'checks', 'options']),
   diff: new Set(['runA', 'runB', 'a', 'b']),
 });
 const VERB_OPTION_KEYS = Object.freeze({
   compile: new Set([]),
-  preview: new Set(['frames', 'scale', 'includePixels']),
+  preview: new Set(['frames', 'scale', 'includePixels', ...PREVIEW_CLIP_KEYS]),
   render: new Set(['delivery', 'audio', 'out', 'includePixels']),
   inspect: new Set(['spec', 'checks']),
   diff: new Set([]),
@@ -225,14 +230,19 @@ export async function sanitizeTransportCall(verb, rawPayload, serverOpts = {}) {
     return { verb, args: [input, serverClean], includePixels: false };
   }
   if (verb === 'preview') {
-    const frames = rawSpec ? undefined : (payload.frames ?? optsObj.frames);
-    const scale = rawSpec ? undefined : (payload.scale ?? optsObj.scale);
+    const pick = (k) => (rawSpec ? undefined : (payload[k] ?? optsObj[k]));
     const includePixels = rawSpec ? false : Boolean(payload.includePixels ?? optsObj.includePixels ?? false);
-    const callOpts = {
-      ...serverClean,
-      ...(frames !== undefined ? { frames } : {}),
-      ...(scale !== undefined ? { scale } : {}),
-    };
+    const callOpts = { ...serverClean };
+    for (const k of ['frames', 'scale', 'mode', 'blindAudio', 'startSec', 'durationSec', 'endSec', 'shotId', 'trimToleranceSec', 'stemName', 'audio', 'sfxProvenance', 'sfxAssets', 'sfxThresholds', 'advisoryScore', 'overrideWithAdvisory', 'reportRunId']) {
+      const v = pick(k);
+      if (v !== undefined) callOpts[k] = v;
+    }
+    const outRaw = pick('out');
+    if (outRaw !== undefined) callOpts.out = await resolveSandboxPath(sandboxRoot, outRaw, { mode: 'write', at: '/out' });
+    const audioPathRaw = pick('audioPath');
+    if (audioPathRaw !== undefined) callOpts.audioPath = await resolveSandboxPath(sandboxRoot, audioPathRaw, { mode: 'read', at: '/audioPath' });
+    const srcVideoRaw = pick('sourceVideoPath');
+    if (srcVideoRaw !== undefined) callOpts.sourceVideoPath = await resolveSandboxPath(sandboxRoot, srcVideoRaw, { mode: 'read', at: '/sourceVideoPath' });
     return { verb, args: [input, callOpts], includePixels };
   }
   // verb === 'render'：裸 FilmIR 负载的 payload.audio / payload.delivery 属 FilmIR 自身字段，绝不误作 PCM 覆盖选项提取。

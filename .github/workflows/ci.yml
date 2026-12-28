@@ -58,6 +58,7 @@
 #   blender        独立检查（不进五个汇总门，不按路径分流，每个 PR 与推 main 都跑；release.yml 经 workflow_call 复用时不跑），固定托管 ubuntu-24.04：tools/env/fetch-blender.mjs 取 spec.json 锁定的官方
 #                  Blender linux-x64 包（核对包与主程序两个 SHA-256，解包结果按包哈希缓存）→ BEIMING_BLENDER → doctor 的 blender.runtime 必须 pass →
 #                  实跑 node --test 'beiming/sources/blender/*.test.mjs'，tests/ci/blender-skips.mjs 读回 TAP：没写原因或原因不在名单里的跳过即失败；任务汇总写冷/热缓存下取包与测试的耗时。
+#   py39-compat-smoke  独立检查（不进汇总门，不按路径分流，release.yml 经 workflow_call 复用时不跑）：托管 ubuntu-24.04 装真实 Python 3.9，跑 tests/tools/test_packed_py39_compat.py（engine/ 与 tools/ 全量 AST feature_version=(3, 9) + 3.10+ 运行期 API 黑名单）、纯标准库模块真导入与全量 py_compile；Ruff 不拦 PEP 604，这条腿与 AST 扫描是硬防线。
 # 五个汇总门（unit、smoke-render、env-smoke、windows-paths、rust-gate）共用 tests/ci/gate-legs.mjs 逐路核对各路结果（按最新一次尝试判定；接口 5xx、429、网络错误有上限地重试，4xx 不重试）。
 # 测试一律加 --parallel：Python 组（多是单线程数值计算）与 Node 组两条流水线同时跑，吃满 4 核 runner。
 # 每个 job 在本机怎么复现、金标准首次采集后怎么提交清单、已知问题与隔离项：见 tests/ci/README.md。
@@ -1901,3 +1902,35 @@ jobs:
             echo "- 取包：${FETCH_SECONDS:-没跑到} 秒"
             echo "- 测试：${TEST_SECONDS:-没跑到} 秒"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Python 3.9 兼容冒烟：独立检查，不并进汇总门、不按路径分流；被 release.yml 经 workflow_call 复用时（inputs.from_call 非空）跳过，
+  # 免得早于本任务的旧标签检出的代码里没有这些文件。requirements.lock 的 numpy>=2.2 装不进 3.9，所以这条腿不装重型依赖：
+  # 依赖 numpy/scipy 的模块（如 engine/audio/sfx_judge.py）由全量 AST 扫描与 py_compile 兜底，BEIMING_PY39_SMOKE=1 显式声明这一点。
+  py39-compat-smoke:
+    name: py39-compat-smoke
+    if: toJSON(inputs.from_call) == 'null'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.9'
+      - name: 确认解释器确为 Python 3.9
+        run: |
+          set -euo pipefail
+          python --version
+          python -c 'import sys; assert sys.version_info[:2] == (3, 9), sys.version'
+      - name: 全量 AST 扫描、3.10+ API 黑名单与纯标准库模块真导入
+        env:
+          BEIMING_PY39_SMOKE: '1'
+        run: python -m unittest tests/tools/test_packed_py39_compat.py -v
+      - name: 真实导入冒烟与 engine、tools 全量 py_compile
+        run: |
+          set -euo pipefail
+          python -c "import engine.audio._file_lock; import engine.audio.sfx_library; print('PY39_IMPORT_OK')"
+          python -m compileall -q engine tools
