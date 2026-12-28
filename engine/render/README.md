@@ -124,7 +124,7 @@ node engine/render/video.mjs films/x                          # 出到 films/x/o
   - 原生（B）运行时缺逐帧分段统计（仅报含编码的 `APPLIED` 摘要或草图帧无分段计时：`native-no-frame-timings`），或在 `r3d` 渲染中途被中断 / 超时 / 崩溃（`native-interrupted-mid-render` / `native-timeout-mid-render` / `native-failed-mid-render`）；
   - 光追（D）运行时应答缺有效 `timings_ms.trace_ms`（`pathtrace-timings-missing`），或在单帧在途时被取消 / 超时（`pathtrace-inflight-unmetered`，保留已完成帧的已核验小计）；
   - 任何路线强杀后子进程树未确认退出（`exit-unconfirmed`）、未写出 `final: true` 定稿（`usage-not-final` / `usage-record-missing`）或数值累计溢出（`usage-overflow`）。
-  哪些命令报用量只登记在 `tools/film/lib/session.mjs` 的 `METERED_COMMANDS` 一处（`build`、`animatic`、`stills`、`render`）；不渲帧的命令（`mix`、`assemble`、`qa`、`check` 等）既不带 `data.cost` 也不带 `data.costGap`。
+  哪些命令报用量只登记在 `tools/film/lib/session.mjs` 的 `METERED_COMMANDS` 一处（`build`、`animatic`、`stills`、`render`）；不出帧的命令（`mix`、`assemble`、`qa`、`check` 等）既不带 `data.cost` 也不带 `data.costGap`；D 路线的 `check` 会试渲几张小图，也不计。
 
 ## 8. 失败、信号与退出码
 

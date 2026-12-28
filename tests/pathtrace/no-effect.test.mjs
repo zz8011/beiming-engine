@@ -1,0 +1,84 @@
+// 光追路线：渲染程序没照写的画的清单（engine/pathtrace/no-effect.mjs）和渲染报错取哪一行
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
+import { inspectScene } from '../../engine/pathtrace/bundle.mjs';
+import { noEffectInScene, noEffectInPost, noEffectNotes } from '../../engine/pathtrace/no-effect.mjs';
+import { pathtraceReason } from '../../tools/film/lib/pathtrace-steps.mjs';
+
+const scene = (objects, extra = {}) => ({ ...extra, traverse: fn => objects.forEach(fn) });
+const mesh = material => ({ material });
+const whats = list => list.map(n => n.what).join('\n');
+
+test('场景里渲染程序没照写的画的设置，每一类各报一条', () => {
+  const cases = {
+    'thickness': mesh({ thickness: 1 }), 'subsurface': mesh({ subsurface: 0.5 }), 'sheen': mesh({ sheen: 1 }),
+    '各向异性': mesh({ anisotropy: 0.5 }), 'iridescence': mesh({ iridescence: 1 }), 'envMapIntensity': mesh({ envMapIntensity: 2 }),
+    'bumpMap': mesh({ bumpMap: {} }), 'displacementMap': mesh({ displacementMap: {} }),
+    '半透明': mesh({ transparent: true, opacity: 0.4 }),
+    'AmbientLight': { isAmbientLight: true, visible: true, intensity: 1 },
+    'GLTFModel': { type: 'GLTFModel', material: {} },
+    'RainCurtain': new (class RainCurtain {})(),
+    'zoom': { zoom: 2 },
+    '没有的参数 Colour': mesh({ shader: { fn: { name: 'Glow', params: { Color: 1 } }, params: { Colour: 1 } } }),
+  };
+  for (const [word, object] of Object.entries(cases)) {
+    const list = noEffectInScene({ scene: scene([object], { environment: {} }) });
+    assert.equal(list.length, 1, word);
+    assert.match(list[0].what, new RegExp(word), word);
+    assert.ok(list[0].instead, word);
+  }
+});
+
+test('雨下一阵停一阵不算没下；从头到尾没下过才报', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-rain-'));
+  const inspect = async (name, rain) => {
+    const file = path.join(dir, `${name}.js`);
+    fs.writeFileSync(file, `globalThis.__BEIMING_FILM_BOOT__ = {"fps":24,"film":{"id":"rain","output":{"frameCount":24}}};
+class RainCurtain {}
+const scene = { rain: 0, traverse(fn) { fn(new RainCurtain()); } };
+globalThis.__BEIMING_PT_MOD__ = { setup: () => ({ scene }) };
+globalThis.__threert = { setup() { __BEIMING_PT_MOD__.setup(); }, setState(json) { const { frame } = JSON.parse(json); scene.rain = ${rain}; }, seek() {}, sync() {} };
+`);
+    return whats((await inspectScene(file)).noEffect);
+  };
+  try {
+    assert.equal(await inspect('stops', 'frame < 12 ? 1 : 0'), '');
+    assert.match(await inspect('never', '0'), /一滴雨都没有/);
+  } finally { await fsRetryRm(dir, { recursive: true, force: true }); }
+});
+
+test('干净的场景一条也不报；粒子的半透明、没有 environment 时的环境光是有效的', () => {
+  const clean = [
+    mesh({ roughness: 0.4, opacity: 1, transparent: false, clearcoat: 1 }),
+    { emitter: {}, material: { transparent: true, opacity: 0.3 } },
+    mesh({ transparent: true, opacity: 0.4, alphaTest: 0.5 }),
+    { isAmbientLight: true, visible: true, intensity: 1 },
+  ];
+  assert.deepEqual(noEffectInScene({ scene: scene(clean), camera: { fov: 40 } }), []);
+});
+
+test('post 里没效果的键和拼错的键', () => {
+  const presets = [{ bloom: { intensity: 1 }, motionBlur: { amount: 0 }, lensFlare: 0, tonemapper: { type: 'ue-filmic', slope: 0.9 }, colorGrading: { whiteTemp: 6500 } }];
+  const post = o => noEffectInPost({ post: o }, presets);
+  for (const bad of [{ motionBlur: { amount: 0.5 } }, { tonemapper: { type: 'aces' } }, { colorGrading: { gain: [1, 1, 1] } }, { lensFlare: 1 }, { sharpen: 1 }, { bloom: { intensty: 2 } }]) {
+    assert.equal(post(bad).length, 1, JSON.stringify(bad));
+  }
+  assert.match(whats(post({ bloom: { intensty: 2 } })), /bloom\.intensty/);
+  assert.deepEqual(post({ bloom: { intensity: 2 }, chromaticAberration: 1, colorGrading: { saturation: 1.2 }, localExposure: { shadowContrast: 0.8 } }), []);
+});
+
+test('场景库打印的 unsupported / mapped 提示换成中文和替代写法', () => {
+  const list = noEffectNotes(['three.js compatibility, unsupported: wireframe materials', 'three.js compatibility, mapped: Fog: uniform exponential fog', '别的日志']);
+  assert.equal(list.length, 2);
+  assert.match(whats(list), /线框[\s\S]*Fog/);
+});
+
+test('渲染报错取出真正的那一行，不取 RUST_BACKTRACE 那句', () => {
+  const wgsl = `thread 'main' panicked at x.rs:1:1:\nwgpu error: Validation Error\n\nCaused by:\n  In Device::create_shader_module\n\nShader 'particles' parsing error: redefinition of \`p\`\n   │\n99 │   var p = 1;\n   │       ^ redefinition\n\nnote: run with \`RUST_BACKTRACE=1\` environment variable to display a backtrace\n`;
+  assert.equal(pathtraceReason(wgsl), "Shader 'particles' parsing error: redefinition of `p`（出错的那一行：var p = 1;）");
+  assert.equal(pathtraceReason('Error: group_1: needs a shape\n    at sync (eval_script:1:1)\n'), 'Error: group_1: needs a shape');
+});

@@ -1,8 +1,9 @@
-// 北冥仓库 · film check：出片前的只读检查（不渲帧、不写作品目录、不建运行目录）。
+// 北冥仓库 · film check：出片前的只读检查（不出片、不写作品目录、不建运行目录；D 路线有硬件显卡时会试渲几张小图，用完即删）。
 //   1. 作品描述：转调 node engine/production/film.js check <作品> --json（P05，附录 C6 的 validateFilm）；它还不存在时退出码 3 并说明
 //   2. A / C：页面契约探测（engine/render/events.mjs --probe --no-events：render 是函数、DUR 有限正数、round(DUR×fps) = 帧数、GPU 不是软件渲染）；
 //      film.json 写了 fonts 的先核对字体：A 模版核对本片字体子集（tools/fonts/subset.mjs --check 同口径），D 模版核对片名字体；不合格就不开页面、不探测场景
 //      B：原生预检（engine/render/native.mjs --check-only：运行时版本、工具与 media/ 素材）
+//      D：打包并逐帧探测场景，列出渲染程序没照写的画的设置；有硬件显卡时每个镜头第一帧试渲一张 160×90 的小图
 //   3. 编排视图：路线、档位、帧数、镜头表能否标切点、闸门要求
 // 退出码取最严重的一项：契约不过 4 > 缺环境 3 > 0。
 import fs from 'node:fs';
@@ -18,6 +19,7 @@ import { fontsCheck, titleFont } from '../lib/fonts.mjs';
 import { OLD_PLATE } from '../../../engine/pathtrace/title.mjs';
 import { resolveProfile, framesAt } from '../lib/profiles.mjs';
 import { exec } from '../lib/proc.mjs';
+import { tryRenderPathtrace } from '../lib/pathtrace-steps.mjs';
 import { r3dInfo } from '../lib/native-steps.mjs';
 import { BUILD_HINT, REINSTALL_HINT } from '../../../engine/native/runtime.mjs';
 import { resolveGpuPolicy } from '../../../engine/render/lib/gpu.mjs';
@@ -35,11 +37,11 @@ export const checkSpec = {
 };
 
 export const CHECK_DOC = {
-  summary: '出片前的只读检查（不渲帧、不写作品目录、不建运行目录）',
+  summary: '出片前的只读检查（不出片、不写作品目录、不建运行目录）',
   usage: ['beiming film check <作品目录> [--profile <档位>] [--page <目录>] [--json]'],
   description: [
     '  1. 校验 film.json v2 的镜头、事件与文件引用；v1 先运行 node engine/production/film.js upgrade <作品目录> --write，按提示补齐字段',
-    '  2. 页面契约  A / C 打开页面等 READY，查 render / DUR / 帧数 / 软件渲染（写了 fonts 的先核对本片字体子集）；B 跑 native.mjs --check-only；D 打包并逐帧探测光追场景（写了 fonts 的先核对片名字体）',
+    '  2. 页面契约  A / C 打开页面等 READY，查 render / DUR / 帧数 / 软件渲染（写了 fonts 的先核对本片字体子集）；B 跑 native.mjs --check-only；D 打包并逐帧探测光追场景（写了 fonts 的先核对片名字体），列出渲染程序没照写的画的设置，有硬件显卡时每个镜头第一帧试渲一张 160×90 的小图',
     '  3. 编排视图  路线、档位、帧数、切点、闸门要求',
   ],
   examples: ['beiming film check films/my-film'],
@@ -113,7 +115,7 @@ export async function checkCommand(opts, positionals) {
       if (!fs.existsSync(rtModFile) || !fs.existsSync(bundleModFile)) {
         add('pathtrace', 'env', '光追模块 engine/pathtrace/ 尚未就绪', { hint: '合入 engine/pathtrace/ 并安装光追运行时缓存或设 BEIMING_PT_BIN' });
       } else {
-        let rt = null;
+        let rt = null, software = true;
         try {
           const { resolvePathtrace } = await import(pathToFileURL(rtModFile).href);
           rt = await resolvePathtrace({ env: process.env, cwd: ROOT });
@@ -122,6 +124,7 @@ export async function checkCommand(opts, positionals) {
           try { info = JSON.parse(String(infoRes.stdout || '').trim()); } catch { /* 容错 */ }
           const sw = info.device_type === 'Cpu' || /swiftshader|llvmpipe|lavapipe|software|\bwarp\b/i.test(String(info.adapter || ''));
           add('pathtrace', 'pass', `光追运行时就绪（${rt.version}${rt.verified ? '，sha256 已校验' : ''}）`);
+          software = sw;
           add('gpu', sw ? 'env' : 'pass', sw ? `光追落到了软件渲染（${info.adapter || 'CPU'}）` : `GPU：${info.adapter || '未知'}（${info.backend || 'wgpu'}${info.hwrt ? '，硬件光追' : ''}）`);
         } catch (e) {
           add('pathtrace', 'env', e?.message || '找不到光追运行时 threert-render', { hint: e?.hint || '安装光追运行时缓存，或设 BEIMING_PT_BIN 指向 threert-render 可执行文件' });
@@ -137,7 +140,18 @@ export async function checkCommand(opts, positionals) {
               probeOut: tmp, film: film.raw, width: profile?.width || film.width, height: profile?.height || film.height,
               fps: profile?.fps || film.fps, sdkDir: rt.sdkDir, presetsDir: rt.presetsDir, titleFont: titleFont(film), env: process.env,
             });
-            add('scene', 'pass', `光追场景打包与 ${b.frameCount} 帧确定性探测通过`);
+            add('scene', 'pass', `光追场景打包与 ${b.frameCount} 帧文字探测通过`);
+            if (b.fromStart) add('from-start', 'info', '这部片的画面依赖前面的帧（逐帧出生的粒子、物理推动、逐帧累加等）：抽帧和补渲时会先从第 0 帧快速跑过来，画面和整片连着渲一致');
+            for (const n of b.noEffect || []) add('no-effect', 'warn', `没照写的画：${n.what}。换成：${n.instead}`);
+            if (software) add('render', 'info', '没有试渲：没有硬件显卡。着色代码和渲染程序自己的检查要到出图时才知道');
+            else {
+              const fps = profile?.fps || film.fps;
+              const firsts = [...new Set(shotsAt(film, fps).map(s => s.in))].filter(f => f >= 0 && f < b.frameCount);
+              try {
+                await tryRenderPathtrace({ film, rt, bundlePath: b.bundlePath, fps, frames: firsts, dir: tmp, exec });
+                add('render', 'pass', `试渲通过（第 ${firsts.join('、')} 帧，160×90）`);
+              } catch (e) { add('render', 'fail', e?.message || String(e), { reason: true, ...(e?.hint && { hint: e.hint }) }); }
+            }
           } catch (e) {
             add('scene', e?.exitCode === EXIT.ENV ? 'env' : 'fail', `光追场景探测不通过：${e?.message || e}`, e?.hint ? { hint: e.hint } : {});
           } finally {
@@ -208,7 +222,9 @@ export async function checkCommand(opts, positionals) {
     add('gates', 'info', '这部片走看片流程：样张先给负责人看，小样和正式版各找人看一遍，提出的毛病都要有着落');
   } else add('gates', 'info', `人工交付模式（--delivery-mode review）的闸门；默认 automatic 不拦终渲：look ${film.gates.look === 'required' ? '必审' : '可选'}，animatic ${film.gates.animatic === 'required' ? '必审' : '可选'}，final 必审`);
   const worst = checks.some(c => c.status === 'fail') ? EXIT.CONTRACT : checks.some(c => c.status === 'env') ? EXIT.ENV : EXIT.OK;
-  const err = worst === EXIT.OK ? null : new FilmError(worst, worst === EXIT.CONTRACT ? 'check-failed' : 'check-env', worst === EXIT.CONTRACT ? `检查不通过：${checks.filter(c => c.status === 'fail').map(c => c.id).join('、')}` : `检查没做全（缺环境）：${checks.filter(c => c.status === 'env').map(c => c.id).join('、')}`, checks.find(c => c.hint && c.status !== 'pass')?.hint || null);
+  // 试渲没过的，原因直接写进第一行
+  const why = checks.find(c => c.status === 'fail' && c.reason)?.message;
+  const err = worst === EXIT.OK ? null : new FilmError(worst, worst === EXIT.CONTRACT ? 'check-failed' : 'check-env', worst === EXIT.CONTRACT ? `检查不通过：${why || checks.filter(c => c.status === 'fail').map(c => c.id).join('、')}` : `检查没做全（缺环境）：${checks.filter(c => c.status === 'env').map(c => c.id).join('、')}`, checks.find(c => c.hint && c.status !== 'pass')?.hint || null);
   const mark = { pass: '✓', fail: '✗', env: '…', warn: '!', info: '·' };
   const human = [`检查 ${film.relDir}（${film.routeInfo.brand}）`, ...checks.map(c => `  ${mark[c.status]} ${c.id.padEnd(14)} ${c.message}`)].join('\n');
   return { env: envelope({ command: 'film check', exitCode: worst, error: err, warnings, data: { film: film.relDir, route: film.route, checks, python: (await findPython()).versionString } }), human, exitCode: worst };

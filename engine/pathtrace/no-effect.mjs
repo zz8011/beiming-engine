@@ -1,0 +1,135 @@
+// 北冥引擎 · 光追路线「没照写的画」的清单：渲染程序不认的设置（画面一个像素都不变），和它换了算法画的，这里逐条说出是哪一样、换成什么。
+// 每一行是「判断条件 + 是什么 + 换成什么」，只靠本机求值出来的场景对象和设置，不要显卡、不要渲染程序。只提醒，不拦出片。
+//
+//   noEffectInScene({ scene, camera }) -> [{ what, instead, always }]  场景里的物体、材质、灯、相机；always 为真的，每一帧都这样才算数
+//   noEffectInPost(overrides, presetPosts) -> [{ what, instead }]      options.overrides.post；presetPosts 是渲染预设里的 post
+//   noEffectNotes(lines) -> [{ what, instead }]                        场景库自己打印的 unsupported / mapped 提示
+//
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+
+const set = v => v !== undefined && v !== null && v !== false && v !== 0;
+const any = (o, ...keys) => keys.some(k => set(o[k]));
+
+const MATERIAL = [
+  [m => any(m, 'thickness', 'attenuationColor', 'attenuationDistance'), '玻璃按厚度吸色（thickness / attenuationColor / attenuationDistance）', '直接用 color 给玻璃染色'],
+  [m => any(m, 'subsurface', 'subsurfaceColor'), '次表面通透（subsurface）', '这个渲染程序做不出通透感，用 color 调底色'],
+  [m => any(m, 'sheen', 'sheenColor'), '绒面（sheen）', '用 roughness 调成哑光'],
+  [m => any(m, 'anisotropy'), '各向异性（anisotropy）', '自己写 MaterialFunction 画拉丝纹'],
+  [m => any(m, 'iridescence'), '薄膜彩虹（iridescence）', '自己写 MaterialFunction 按视角变色'],
+  [m => any(m, 'specularColor', 'reflectivity', 'envMapIntensity'), 'specularColor / reflectivity / envMapIntensity', '用 metalness、roughness、specularIntensity 调反光'],
+  [m => any(m, 'bumpMap'), '凹凸贴图（bumpMap）', '换 normalMap（可以用代码从高度算）'],
+  [m => any(m, 'displacementMap'), '置换贴图（displacementMap）', '自己挪顶点再 computeVertexNormals()'],
+];
+
+// 半透明只在网格上没效果；粒子走另一条半透明通道，是有效的
+const MESH_MATERIAL = [
+  [m => m.transparent && m.opacity < 1 && !(m.alphaTest > 0), '半透明（transparent + opacity）', '用 MaterialFunction 按位置抖动 o.opacity，再配 alphaTest'],
+];
+
+const OBJECT = [
+  [(o, scene) => (o.isAmbientLight || o.isHemisphereLight) && o.visible && o.intensity > 0 && !!scene.environment,
+    '场景有 environment 时的 AmbientLight / HemisphereLight', '调天空（environment）的颜色和强度，或把 scene.environment 设为 null'],
+  [o => o.type === 'GLTFModel' && !!o.material, '给 GLTFModel 赋 .material 或改颜色', '用 new GLTFModel(uri, { functions: { 材质名前缀: shader } })'],
+  [(o, scene) => o.constructor?.name === 'RainCurtain' && !(scene.rain > 0), '有 RainCurtain 但 scene.rain 一直是 0（一滴雨都没有）', '设 scene.rain（0 到 1）', true],
+  [o => set(o.zoom) && o.zoom !== 1, '相机 zoom', '改 fov'],
+];
+
+function collect() {
+  const found = new Map();
+  return { add: (what, instead, always) => found.set(what, { what, instead, ...(always && { always }) }), list: () => [...found.values()] };
+}
+
+export function noEffectInScene({ scene, camera } = {}) {
+  const out = collect();
+  const visit = o => {
+    for (const [when, what, instead, always] of OBJECT) if (when(o, scene)) out.add(what, instead, always);
+    const particles = o.emitter !== undefined || o.program !== undefined;
+    for (const m of o.materials ?? (o.material ? [o.material] : [])) {
+      if (!m || o.type === 'GLTFModel') continue;
+      for (const [when, what, instead] of MATERIAL) if (when(m)) out.add(what, instead);
+      if (!particles) for (const [when, what, instead] of MESH_MATERIAL) if (when(m)) out.add(what, instead);
+      const { params, fn } = m.shader ?? {};
+      for (const name of Object.keys(params ?? {})) {
+        if (!(name in (fn?.params ?? {}))) out.add(`材质函数 ${fn?.name} 没有的参数 ${name}`, `改成它声明过的参数：${Object.keys(fn?.params ?? {}).join('、') || '（一个也没有）'}`);
+      }
+    }
+  };
+  scene?.traverse?.(visit);
+  if (camera) visit(camera);   // 相机可以不挂在场景里
+  return out.list();
+}
+
+// 渲染预设里没写、但渲染程序认的 post 键（实测有效）。认识哪些键 = 预设里的 + 这些
+const EXTRA_POST = {
+  chromaticAberration: 0,
+  localExposure: { highlightContrast: 0, shadowContrast: 0, detailStrength: 0, blurredLuminanceBlend: 0, blurredLuminanceKernel: 0 },
+  colorGrading: { whiteTint: 0, saturation: 0, contrast: 0, shadowsGain: 0, highlightsGain: 0 },
+  motionBlur: { max: 0, targetFps: 0 },
+  autoExposure: { speedUp: 0, speedDown: 0 },
+  tonemapper: { type: '' },
+};
+
+const POST = [
+  [p => p.motionBlur?.amount > 0, ['motionBlur'], '动态模糊（post.motionBlur）', '渲染程序不支持，删掉'],
+  [p => set(p.tonemapper?.type) && p.tonemapper.type !== 'ue-filmic', [], 'post.tonemapper.type（只有一套胶片曲线）', '用 tonemapper 的 slope / toe / shoulder 调曲线'],
+  [p => ['gain', 'gamma', 'offset'].some(k => p.colorGrading?.[k] !== undefined), ['colorGrading.gain', 'colorGrading.gamma', 'colorGrading.offset'], 'post.colorGrading 的 gain / gamma / offset', '用 contrast、saturation、shadowsGain'],
+  [p => p.lensFlare > 0, [], '镜头光晕（post.lensFlare）', '用 bloom.intensity'],
+  [p => p.sharpen !== undefined, ['sharpen'], '锐化（post.sharpen）', '渲染程序不支持，删掉'],
+];
+
+const plain = v => !!v && typeof v === 'object' && !Array.isArray(v);
+const merge = (a, b) => {
+  const out = { ...a };
+  for (const [k, v] of Object.entries(b ?? {})) out[k] = plain(v) && plain(out[k]) ? merge(out[k], v) : v;
+  return out;
+};
+
+function unknownKeys(value, known, prefix = '') {
+  return Object.entries(value).flatMap(([k, v]) => {
+    if (!Object.hasOwn(known, k)) return [prefix + k];
+    return plain(v) && plain(known[k]) ? unknownKeys(v, known[k], `${prefix}${k}.`) : [];
+  });
+}
+
+export function noEffectInPost(overrides, presetPosts = []) {
+  const post = overrides?.post;
+  if (!plain(post)) return [];
+  const out = collect();
+  const named = new Set();
+  for (const [when, keys, what, instead] of POST) {
+    if (!when(post)) continue;
+    out.add(what, instead);
+    keys.forEach(k => named.add(k));
+  }
+  if (presetPosts.length) {   // 读不到预设就不猜哪些键认识
+    const known = presetPosts.reduce(merge, EXTRA_POST);
+    for (const key of unknownKeys(post, known)) if (!named.has(key)) out.add(`post 里不认识的键 ${key}`, '检查拼写');
+  }
+  return out.list();
+}
+
+const NOTES = [
+  [/unsupported: wireframe/, '线框材质（wireframe，画成实心）', '用细长的几何体搭出线框'],
+  [/unsupported: BackSide/, 'BackSide（画成双面）', "用 side: 'double'，或把法线翻过来"],
+  [/unsupported: a material array/, '没分组的几何体给了材质数组（只用第一个）', '给几何体加 groups，或拆成几个网格'],
+  [/mapped: MeshToonMaterial/, 'MeshToonMaterial（没有卡通分层）', '自己写 MaterialFunction 分层'],
+  [/mapped: MeshLambertMaterial/, 'MeshLambertMaterial（按全粗糙的标准材质画）', '用 MeshStandardMaterial'],
+  [/mapped: MeshPhongMaterial/, 'MeshPhongMaterial（高光换算成粗糙度，specular 不生效）', '用 MeshStandardMaterial 的 roughness'],
+  [/mapped: MeshNormalMaterial/, 'MeshNormalMaterial（画成白色材质）', '自己写 MaterialFunction 按法线上色'],
+  [/mapped: MeshDepthMaterial/, 'MeshDepthMaterial（画成白色材质）', '自己写 MaterialFunction 按距离上色'],
+  [/mapped: camera exposure/, '用了环境光又没设相机曝光（曝光被改成 EV0，物理灯的场景会惨白）', 'camera.setManualExposure(数值)'],
+  [/mapped: (Fog|FogExp2):/, 'Fog / FogExp2（按均匀指数雾画，不是 three.js 的衰减）', '用 ExponentialHeightFog'],
+  [/mapped: light decay/, '灯的 decay（固定按平方反比衰减）', '删掉 decay，用强度和 distance 调'],
+];
+
+export function noEffectNotes(lines) {
+  const out = collect();
+  for (const line of lines) {
+    const note = /(unsupported|mapped): .*/.exec(line)?.[0];
+    if (!note) continue;
+    const hit = NOTES.find(([re]) => re.test(note));
+    out.add(hit ? hit[1] : `场景库提示 ${note}`, hit ? hit[2] : '按提示换一种写法');
+  }
+  return out.list();
+}

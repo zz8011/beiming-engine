@@ -7,7 +7,7 @@
 
 ## 这条路线是什么
 
-**北冥光追 · 物理路径追踪**（`d-pathtrace`）是本仓库基于硬件光追与 Compute BVH 回退的**确定性物理三维出片路线**：多次弹射全局光照（GI）、面光源软阴影、各向异性拉丝金属与清漆镜面、体积雾与粒子火球、三维微晶 HUD 同场解算，由热驻留进程直出无损 8-bit BT.709 PNG 序列交 `engine/render/lib/mux.mjs` 一次封装成片，不经无头浏览器二次翻拍。
+**北冥光追 · 物理路径追踪**（`d-pathtrace`）是本仓库基于硬件光追与 Compute BVH 回退的**确定性物理三维出片路线**：多次弹射全局光照（GI）、面光源软阴影、拉丝金属（自写材质）与清漆镜面、体积雾与粒子火球、三维微晶 HUD 同场解算，由热驻留进程直出无损 8-bit BT.709 PNG 序列交 `engine/render/lib/mux.mjs` 一次封装成片，不经无头浏览器二次翻拍。
 
 - **开源与商业可用**：底层调用第三方开源运行时 `ThreeRT`（`meshy-dev/ThreeRT`，**MIT 许可**；可选启用 Intel Open Image Denoise `Apache-2.0` 降噪），不带 FSL 竞争性使用限制，可合法用于自制影片与商业交付（决定 D13）。运行时可执行文件放仓库外缓存或由 `BEIMING_PT_BIN` 指向，经 `engine/pathtrace/runtime.lock.json` 锁定版本与 `sha256`，不把二进制或 Rust / WGSL 源码提交进 git（决定 D10）。
 - **纯帧号确定性**：场景入口 `scene.ts` 经 `definePathtraceFilm` 按整数帧 `frame` 纯函数求值（`evaluation: "absolute"`），单帧抽检、分段续跑、多机分片逐像素一致。
@@ -69,6 +69,8 @@ films/<名字>/
 
 ## 能力清单
 
+想做写实画面，先看 [写实画面能用什么、怎么写](LOOKDEV.md)：能照抄的代码按“想要什么效果”排，还有一张写了没用的表。
+
 | 领域 | 模块与原语 | 能做什么 |
 |---|---|---|
 | 场景驱动与确定性 | `engine/pathtrace/index.js`（`definePathtraceFilm`、`frameSeed`） | 统一封装 QuickJS `threert-render serve` 帧状态与 Node 探测模式（纯 ESM `.js + .d.ts`，Node 22 原生直跑）；`frameSeed(seed, frame)` 提供跨帧无状态的确定性随机源 |
@@ -76,12 +78,13 @@ films/<名字>/
 | 三维纳米晶圆 HUD | `engine/pathtrace/hud.js`（`createWaferHudMaterial`） | 自动注入 `o.base = vec3<f32>(0.0); o.specular = 0.0;` WGSL 材质并约束厚度 `z ≤ 0.0015`，强聚光灯扫过前景时暗底零泛白、广角零百叶窗拉伸 |
 | 片名真字 | `engine/pathtrace/title.mjs`，场景里从工厂函数的 `title` 参数拿 | 打包时按 `film.json` 的 `title` 和 `fonts` 第一项画好字形，随场景包走；改了片名或字体重新出片就跟着变，质检用同一个函数核对画面上真是这行字 |
 | 实心倒角与基础几何 | `@threert/scene`（`BoxGeometry`、`CylinderGeometry`、`PlaneGeometry`、`RingGeometry`、`OctahedronGeometry`、`BufferGeometry`） | 硬表面工业体块、多边形内缩斜切倒角（bevel crown + armor）、精密刻度环与承力构件 |
-| 物理金属与程序化 WGSL | `MeshStandardMaterial`、`MeshPhysicalMaterial`、`MaterialFunction` | 各向异性拉丝钨钢、清漆镜面黑曜石、自发光熔核；用 WGSL 字符串按世界坐标 `i.wp` 或 `i.uv` 实时计算六角晶格、CNC 刀纹与解析天幕 |
-| 物理光源与环境天幕 | `RectAreaLight`、`SpotLight`、`DirectionalLight`、`PointLight`、`SkyGradient` | 影棚柔光箱面光源软阴影、窄束高光灯刃（Light-Wand）、双色追光灯阵、零散射噪点的解析天幕环境光 |
-| 体积与粒子奇观 | `FogVolume`、`SparkBurst`、`Fireball`、`WaterBody`、`Debris` | 局部体积雾、锻造飞溅火花束、热核火球、物理折射水面与刚体碎屑（均由帧号确定性驱动） |
+| 物理金属与程序化 WGSL | `MeshStandardMaterial`、`MeshPhysicalMaterial`、`MaterialFunction` | 清漆镜面黑曜石、自发光熔核、玻璃、贴图；拉丝钨钢这类拉丝感要自己用 WGSL 写（`anisotropy` 不起作用）；用 WGSL 字符串按世界坐标 `i.wp` 或 `i.uv` 实时计算六角晶格、CNC 刀纹与解析天幕 |
+| 物理光源与环境天幕 | `RectAreaLight`、`SpotLight`、`DirectionalLight`、`PointLight`、`SkyAtmosphere`、`SkyGradient` | 影棚柔光箱面光源软阴影、窄束高光灯刃（Light-Wand）、双色追光灯阵、太阳加物理天空、零散射噪点的解析天幕环境光（天空环境图 `HDRIEnvironment` 不支持） |
+| 体积与粒子奇观 | `FogVolume`、`HomogeneousVolume`、`SmokeColumn`、`SparkBurst`、`Fireball`、`RainCurtain`、`WaterBody`、`Debris` | 局部体积雾、光柱、烟、雨、锻造飞溅火花束、热核火球、物理折射水面与刚体碎屑（按帧号驱动，单抽一帧和整片一致） |
+| 模型与物理 | `GLTFModel`、`LatheGeometry`、`InstancedMesh`、`physics`、`GpuParticles` | 现成模型和骨骼动画、旋转体、大量重复件、刚体、有状态粒子 |
 | 声音合成与拍点核对 | `engine/audio/`（`dsp`、`mixing`、`meter`、`foley`、`director`、`cuecheck`） | 48 kHz 程序化金属瞬态、低频腔体共鸣、感知响度归一（−14 LUFS）与事件结果帧起音自检 |
 
-**未实现**（不要报告成已有）：A 路线的屏幕空间 ID 墨线与 Kuwahara 纸纹后期尚未合入 `threert-render` 的 16-bit 分层通道（`--channels` 在规划中，见 [工程规格书](../../docs/routes/pathtrace.md)）；封装前叠合透明页面字幕层（`pathtrace.overlay: "page"`）尚未实现，当前仅支持 `"none"`（片名用 `title`；别的字自备字形贴图，贴在 `createWaferHudMaterial` 的平板上）；复杂蒙皮角色骨骼 IK 表演请选 B 路线。
+**未实现**（不要报告成已有）：A 路线的屏幕空间 ID 墨线与 Kuwahara 纸纹后期尚未合入 `threert-render` 的 16-bit 分层通道（`--channels` 在规划中，见 [工程规格书](../../docs/routes/pathtrace.md)）；封装前叠合透明页面字幕层（`pathtrace.overlay: "page"`）尚未实现，当前仅支持 `"none"`（片名用 `title`；别的字自备字形贴图，贴在 `createWaferHudMaterial` 的平板上）；模型自带的骨骼动画能播，复杂蒙皮角色骨骼 IK 表演请选 B 路线；动态模糊、通透感（次表面）没有。
 
 ## 契约
 
@@ -119,6 +122,7 @@ films/<名字>/
    titleTex.wrap = 'clamp';
    const titleGlyphs = new Mesh(new PlaneGeometry(1, 1), createWaferHudMaterial(titleTex, { boost: 32, scanSpeed: 0 }));
    titleGlyphs.movable = true;
+   titleGlyphs.castShadow = false;   // 挂在镜头前的牌子不往场景里投影
    scene.add(titleGlyphs);
    ```
 
@@ -142,7 +146,7 @@ films/<名字>/
 
 1. **暗底三维晶圆零冲灰（`o.base = 0; o.specular = 0;`）**：标准 PBR 电介质表面默认带约 `4%` 菲涅尔镜面反射（`F0 ≈ 0.04`）。当前景掠过数千坎德拉的近距聚光灯或柔光箱时，普通暗色贴图面片会被洗成一片灰白并投下硬影。所有深色 HUD 晶片与解析背景板统一注入 `o.base = vec3<f32>(0.0); o.specular = 0.0;`，只由 `o.emissive` 输出纯净发光字形与刻度。
 2. **近裁面附着件厚度锁 `z ≤ 1.5 mm`**：用 `placeInCameraFrustum` 挂在镜头前的边框、刻度条或铭牌，局部 Z 厚度必须 `≤ 0.0015` 米（`1.5 mm`）。超过 `5 mm` 的薄盒在广角视锥边缘会被透视拉出明显的侧壁百叶窗伪影，遮挡主视觉。
-3. **解析天幕优先，按镜头预算 SPP**：大面积远景渐变、日冕环与星盘背景优先用 `SkyGradient` 或纯解析 `MaterialFunction`（0 散射噪点，`24–32 SPP` 即丝滑干净）；随机步进的 `FogVolume` 只放在需要体积光束的局部空间，并通过 `pathtrace.shotSpp` 单独给重散射或终局微距亮相镜头升采样（如 `48–96 SPP`），把整片渲染耗时压在数十秒级。
+3. **解析天幕优先，按镜头预算 SPP**：大面积远景渐变、日冕环与星盘背景优先用 `SkyGradient` 或纯解析 `MaterialFunction`（0 散射噪点，`24–32 SPP` 即丝滑干净）；随机步进的体积（光束用 `HomogeneousVolume`，局部薄雾用 `FogVolume`）只放在需要的局部空间，并通过 `pathtrace.shotSpp` 单独给重散射或终局微距亮相镜头升采样（如 `48–96 SPP`），把整片渲染耗时压在数十秒级。
 
 ## 验收
 

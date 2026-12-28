@@ -13,6 +13,7 @@
 | 一种现成的代码动画风格（水墨、油画、浮世绘、白板讲解……）直接出片 | **C · 北冥代码动画风格 · 86 式** | [c-style/README.md](c-style/README.md) |
 | PPT 或故事介绍片、信息图、排版与剪辑节奏；复刻历史作品 | C | [c-style/README.md](c-style/README.md) |
 | 硬表面工业产品、物理金属与黑曜石镜面光学、多次弹射全局光照、面光软阴影、体积烟火流体或高能科幻大片（商业可用） | **D · 北冥光追 · 物理路径追踪** | [d-pathtrace/README.md](d-pathtrace/README.md) |
+| 要做写实画面（真实材质、光线、景深） | 一般用 **B**：装好包就带渲染程序，谁都能用（写法见 [b-native/LOOKDEV.md](b-native/LOOKDEV.md)）。**D** 是路径追踪，光影更真，但要另有渲染程序，没有就用不了 | [b-native/README.md](b-native/README.md)、[d-pathtrace/README.md](d-pathtrace/README.md) |
 | 同一镜头要在两个后端对比 | 按所选路线各自验收、证据不混用 | 对应手册 |
 
 用户已经指定路线时照用户的；没指定时按上表选，在开工说明里写一句理由，不为路线名反复确认。

@@ -550,7 +550,7 @@ test('真机 GPU 1 帧冒烟（当本地缓存运行时与 GPU 可用时执行�
     ].join('\n'));
 
     const bundled = await bundlePathtraceFilm({ filmDir, sdkDir: rt.sdkDir, probeOut: path.join(dir, 'out') });
-    const code = await dropUnreadSampling(bundled.bundlePath, [0]);
+    const { code } = await dropUnreadSampling(bundled.bundlePath, [0]);
     assert.doesNotMatch(code.split('\n', 1)[0], /spp/i, '真场景库也要看得出场景没读过采样数');
     fs.writeFileSync(bundled.bundlePath, code);
     const outPng = path.join(dir, 'frame_000000.png');
@@ -1174,7 +1174,7 @@ test('交给渲染程序的场景包只带场景代码读过的采样数：没�
           marks: [], pathtrace: { preset: 'cinematic', seed: 7, ...sampling },
         },
       });
-      return dropUnreadSampling(bundlePath, [0, 1, 2, 3]);
+      return (await dropUnreadSampling(bundlePath, [0, 1, 2, 3])).code;
     };
     const before = { spp: 24, animaticSpp: 4, shotSpp: { S02: 48 } }, after = { spp: 32, animaticSpp: 8, shotSpp: { S02: 40 } };
     const cases = [

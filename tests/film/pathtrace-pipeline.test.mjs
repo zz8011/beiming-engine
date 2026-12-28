@@ -560,7 +560,7 @@ async function withRealBundler(fn) {
   };
   try {
     setScene(REAL_SCENE);
-    await fn({ dir: f.dir, setScene, setFilm, build, stills, outRoot });
+    await fn({ dir: f.dir, setScene, setFilm, build, stills, outRoot, calls: () => mock.readCalls() });
   } finally {
     f.cleanup();
     await fsRetryRm(tmp, { recursive: true, force: true });
@@ -696,4 +696,63 @@ test('真打包器：按新采样数渲好的帧，写进缓存时中途停掉�
     setFilm(film => { film.pathtrace.shotSpp.S02 = 48; });
     assert.equal((await stills(frames)).rendered, 3);
   }
+}));
+
+// 画面依赖前面帧的场景：第 0 帧以后有逐帧出生的粒子，或者逐帧累加
+const SPAWN_SCENE = REAL_SCENE.replace('renderFrame() {}', 'renderFrame(f) { if (f > 0 && f <= 20) globalThis.__engine?.particlesSpawn(1, []); }');
+const ACCUMULATE_SCENE = REAL_SCENE.replace('scene: {}, camera: {}, renderFrame() {},', 'scene: { x: 0 }, camera: {}, renderFrame() { this.scene.x += 1; },');
+const warmFrames = jobs => jobs.filter(j => j.width === 64 && j.spp === 1).map(j => j.state.frame);
+const range = n => Array.from({ length: n }, (_, f) => f);
+for (const [what, scene] of [['逐帧出生的粒子', SPAWN_SCENE], ['逐帧累加', ACCUMULATE_SCENE]]) {
+  test(`真打包器：${what}的场景单抽一帧，先按顺序补跑前面的帧，补的帧不进缓存、不算渲了几帧`, () => withRealBundler(async ({ setScene, stills, calls, outRoot }) => {
+    setScene(scene);
+    assert.equal((await stills([9])).rendered, 1);
+    const jobs = calls();
+    assert.deepEqual(jobs.map(j => j.state.frame), range(10));
+    assert.deepEqual(warmFrames(jobs), range(9));
+    const [key] = fs.readdirSync(path.join(outRoot, 'cache', 'pt-frames'));
+    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(outRoot, 'cache', 'pt-frames', key, 'spp.json'), 'utf8'))), ['9']);
+    assert.equal((await stills([9])).rendered, 0);
+    assert.deepEqual(calls(), []);
+  }));
+}
+
+test('真打包器：画面只由帧号决定的场景不补帧', () => withRealBundler(async ({ setScene, stills, calls }) => {
+  setScene(REAL_SCENE.replace('scene: {}, camera: {}, renderFrame() {},', 'scene: { x: 0 }, camera: {}, renderFrame(f) { this.scene.x = f * 2; },'));
+  await stills([9]);
+  assert.deepEqual(calls().map(j => j.state.frame), [9]);
+}));
+
+// 两个镜头各画各的：水面只在 S01（第 0–11 帧）里更新，切走就藏起来，停在第 11 帧的样子
+const TWO_SHOT_SCENE = REAL_SCENE.replace('renderFrame() {}', `renderFrame(f) {
+  const e = globalThis.__engine;
+  if (!e) return;
+  if (!this.made) { this.made = true; e.material(1, { color: [0, 0, 0] }); e.object(2, { name: 'water', parent: null, kind: 'mesh', geometry: 1, material: 1 }); }
+  e.visible(2, f < 12);
+  if (f < 12) e.material(1, { color: [f, 0, 0] });
+}`);
+test('真打包器：别的镜头里藏起来的东西停在哪一帧，不算依赖前面的帧', () => withRealBundler(async ({ setScene, stills, calls }) => {
+  setScene(TWO_SHOT_SCENE);
+  await stills([20]);
+  assert.deepEqual(calls().map(j => j.state.frame), [20]);
+}));
+
+test('真打包器：打开了就不再关上的东西，倒着跑会不一样，要从头跑', () => withRealBundler(async ({ setScene, stills, calls }) => {
+  setScene(TWO_SHOT_SCENE.replace('e.visible(2, f < 12);', 'this.open ||= f >= 12; e.visible(2, !!this.open);'));
+  await stills([20]);
+  assert.deepEqual(calls().map(j => j.state.frame), range(21));
+}));
+
+test('真打包器：要从头跑的片子渲到一半停下，接着渲时从第 0 帧补过来', () => withRealBundler(async ({ setScene, build }) => {
+  setScene(SPAWN_SCENE);
+  process.env.MOCK_PT_DIE_AFTER = 10;
+  try { await assert.rejects(() => build()); } finally { delete process.env.MOCK_PT_DIE_AFTER; }
+  const { jobs } = await build();
+  // 成片帧一个渲染进程：第 0–9 帧已经有了，只补跑；文字对照帧另起一个进程，也从第 0 帧补到它
+  const main = jobs.slice(0, 36);
+  assert.deepEqual(main.map(j => j.state.frame), range(36));
+  assert.deepEqual(warmFrames(main), range(10));
+  const contrast = jobs.slice(36);
+  assert.equal(contrast.filter(j => j.state.hideTexts).length, 1);
+  assert.deepEqual(contrast.map(j => j.state.frame), range(contrast.length));
 }));

@@ -60,6 +60,8 @@ films/<名字>/
 
 ## 能力清单
 
+做写实画面（材质、灯和天空、景深、火和雨、模型、调色）能用什么、照抄哪段代码、哪些写了没用，见 [LOOKDEV.md](LOOKDEV.md)。下表只说素材怎么进场景。
+
 | 输入（render anything） | 做法 | 状态 |
 |---|---|---|
 | 浏览器里能用 engine 搭的 three.js 对象 | `models` 写 `module / export / args`：资产桥在无头 Chromium 里导出 GLB（材质转 PBR，源材质有名字就沿用），`clip` 逐帧调 `pose(t)` 采样动作 | 已实测：渡船、模版浮标（Idle） |

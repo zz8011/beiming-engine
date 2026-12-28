@@ -200,6 +200,20 @@ function pickContrastFrames(textsPath) {
   return [...picked].sort((a, b) => a - b);
 }
 
+// 渲染程序的报错里取真正的那一行：着色代码编译错误取 parsing / validation error 那几行，脚本错误去掉调用栈。
+// 崩掉时最后一行永远是「run with RUST_BACKTRACE=1」，原因在前面
+export function pathtraceReason(text) {
+  const lines = String(text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const shader = lines.find(l => /(parsing|validation) error:/i.test(l) && !/^wgpu error/i.test(l));
+  if (shader) {
+    const source = lines.map(l => /^\d+\s*│\s*(.+)/.exec(l)?.[1]).filter(Boolean).at(-1);
+    return `${shader}${source ? `（出错的那一行：${source}）` : ''}`;
+  }
+  const panic = lines.findIndex(l => l.includes('panicked at '));
+  if (panic >= 0) return lines.slice(panic + 1).filter(l => !/^(note:|at )/.test(l)).slice(0, 4).join(' ') || null;
+  return lines.find(l => !/^at /.test(l)) || null;
+}
+
 // 从 threert-render serve 单帧应答提取显卡时间（毫秒，口径见 engine/render/README.md「显卡秒的口径」）：
 // 只计 GPU 追踪（trace_ms）+ 像素读回（readback_ms，如有）+ 辅助层（aux_ms，如有），
 // 排除 gpu_init_ms、script_ms、load_ms、bvh_ms、denoise_ms、post_ms、encode_ms。缺 trace_ms 或字段异常一律返回 null（不凑数）。
@@ -300,6 +314,11 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
     }
   };
 
+  // 任务号对到帧号；崩掉时没有应答，出事的是第一个还没应答的任务
+  const failJob = (job, reason) => ctx.fail(EXIT.RUN, 'pathtrace-job-failed', `光追第 ${job?.seq ?? '?'} 帧渲不出来：${reason}`,
+    ctx.currentStep ? `完整输出见 ${ctx.relLog(ctx.currentStep)}` : null);
+  const failReply = () => failJob(jobs.find(j => j.id === firstJobError.msg.id), pathtraceReason(firstJobError.msg.error) || firstJobError.line.slice(0, 200));
+
   if (ctx.signal?.aborted) {
     finalize(true);
     throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error('路径追踪已中止');
@@ -315,10 +334,9 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
     });
   } catch (e) {
     finalize(e?.details?.exited !== false);
-    if (firstJobError) {
-      ctx.fail(EXIT.RUN, 'pathtrace-job-failed', `threert-render 第 ${firstJobError.msg.id} 号任务失败：${firstJobError.msg.error || firstJobError.line.slice(0, 200)}`,
-        ctx.currentStep ? `完整输出见 ${ctx.relLog(ctx.currentStep)}` : null);
-    }
+    if (firstJobError) failReply();
+    const crash = e?.short === 'step-failed' && e.details?.stderr?.includes('panicked at ') ? pathtraceReason(e.details.stderr) : null;
+    if (crash) failJob(jobs.find(j => !results.has(j.id)), crash);
     throw e;
   }
   if (ctx.signal?.aborted) {
@@ -331,8 +349,7 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
   }
   if (firstJobError) {
     finalize(r?.exited !== false);
-    ctx.fail(EXIT.RUN, 'pathtrace-job-failed', `threert-render 第 ${firstJobError.msg.id} 号任务失败：${firstJobError.msg.error || firstJobError.line.slice(0, 200)}`,
-      ctx.currentStep ? `完整输出见 ${ctx.relLog(ctx.currentStep)}` : null);
+    failReply();
   }
   if (completedFrames !== meterIds.size) timingInvalid = true;
   finalize(r?.exited !== false);
@@ -345,8 +362,21 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
   return { adapter, traceMs, jobs: jobs.length, results };
 }
 
+// 要从头跑的片子（bundle.mjs 的 inspectScene）：渲染程序只对收到任务的帧执行场景代码，跳过的帧里发生的出生、推力、速度就丢了。
+// 这里在要出的帧之间按顺序补上被跳过的帧，64×36、1 采样，写进 scratch 里的一张临时图：不进缓存、不计用量、不算渲了几帧
+function warmupJobs(jobs, scratchDir, fps) {
+  if (!jobs.length) return [];
+  const have = new Set(jobs.map(j => j.seq));
+  const { _frame, _contrastFrame, ...base } = jobs[0];   // 除了帧号、采样、画幅、输出，别的都和要出的帧一样
+  const last = Math.max(...have);
+  const out = path.join(scratchDir, 'warm.png');
+  return Array.from({ length: last + 1 }, (_, f) => f).filter(f => !have.has(f)).map(f => ({
+    ...base, id: 1e7 + f, state: { frame: f }, seq: f, time: f / fps, spp: 1, width: 64, height: 36, out,
+  }));
+}
+
 // 渲帧并写进缓存。每隔几秒存一批，停下或出错时把渲好的也存上：下次只渲剩下的，断电、强杀顶多丢最后几秒
-async function renderIntoCache(ctx, rt, presetsDir, cacheDir, sppMap, jobs, label, opts) {
+async function renderIntoCache(ctx, rt, presetsDir, cacheDir, sppMap, jobs, label, { warmupDir = null, ...opts }) {
   const byId = new Map(jobs.map(j => [j.id, j]));
   let done = [], savedAt = -Infinity;
   const save = () => {
@@ -360,7 +390,9 @@ async function renderIntoCache(ctx, rt, presetsDir, cacheDir, sppMap, jobs, labe
     byId.delete(id);
     if (performance.now() - savedAt >= 5000) trySave();
   };
-  const wire = jobs.map(({ _frame, _contrastFrame, ...clean }) => clean);
+  let wire = jobs.map(({ _frame, _contrastFrame, ...clean }) => clean);
+  // warmupDir 有值 = 要从头跑：同一帧只执行一次、帧号从小到大
+  if (warmupDir) wire = [...wire, ...warmupJobs(jobs, warmupDir, ctx.fps)].sort((a, b) => a.seq - b.seq);
   let stats;
   try {
     stats = await runServeJobs(ctx, rt, presetsDir, wire, label, { ...opts, onFrame, onStopped: trySave });   // 按 Ctrl+C 时子进程一停命令就退出，等不到下面的 catch
@@ -386,9 +418,16 @@ export function createPreflightStep(opts = {}) {
   };
 }
 
+// stills / animatic / build 合成一条；逐条的在 film check 里
+function warnNoEffect(ctx, noEffect) {
+  if (!noEffect?.length) return;
+  ctx.warn('pathtrace-no-effect', `有 ${noEffect.length} 样设置，渲染程序没照写的画：${noEffect.slice(0, 3).map(n => n.what).join('、')}${noEffect.length > 3 ? ' 等' : ''}（全部见 beiming film check）`);
+}
+
 export function createBundleStep(opts = {}) {
   return {
     id: 'bundle', title: '场景打包与帧探针（engine/pathtrace/bundle.mjs）',
+    restored: (ctx, meta) => warnNoEffect(ctx, meta?.noEffect),
     key: async ctx => {
       const rt = await ensurePathtraceRuntime(ctx, opts);
       return ctx.hashJson({
@@ -428,9 +467,11 @@ export function createBundleStep(opts = {}) {
       if (res.frameCount !== ctx.frames) {
         ctx.fail(EXIT.CONTRACT, 'pathtrace-frames-mismatch', `光追打包探测帧数 ${res.frameCount} 与本次规格 ${ctx.frames} 不一致`, '检查 film.json 的 output.frameCount');
       }
+      warnNoEffect(ctx, res.noEffect);
       return {
         bundleSha256: res.bundleSha256, frameCount: res.frameCount, fps: res.fps,
         width: res.width, height: res.height,
+        ...(res.noEffect?.length && { noEffect: res.noEffect }),
       };
     },
   };
@@ -440,11 +481,13 @@ export function createBundleStep(opts = {}) {
 async function writeRenderBundle(ctx, frames) {
   const { dropUnreadSampling } = await loadBundleMod();
   const file = path.join(ctx.run.work, 'scene.render.js');
-  fs.writeFileSync(file, await dropUnreadSampling(ctx.art.bundle || path.join(ctx.run.work, 'scene.bundle.js'), frames));
-  return file;
+  const { code, fromStart } = await dropUnreadSampling(ctx.art.bundle || path.join(ctx.run.work, 'scene.bundle.js'), frames);
+  fs.writeFileSync(file, code);
+  return { file, fromStart };
 }
 
-function computeSceneKey(ctx, rt, bundlePath, cfg, effectiveDenoise) {
+// fromStart 的标记只给要从头跑的片子加：以前没补帧存下的错图不再拿来用，别的片子钥匙不变
+function computeSceneKey(ctx, rt, bundlePath, cfg, effectiveDenoise, fromStart) {
   const assetsDir = path.join(ctx.film.dir, 'assets');
   return ctx.hashJson({
     step: 'pt-frames@1',
@@ -455,6 +498,7 @@ function computeSceneKey(ctx, rt, bundlePath, cfg, effectiveDenoise) {
     presets: rt.presetsDir && fs.existsSync(rt.presetsDir) ? ctx.hashTree(rt.presetsDir) : null,
     width: ctx.width, height: ctx.height, fps: ctx.fps,
     seed: cfg.seed, preset: cfg.preset, denoise: effectiveDenoise,
+    ...(fromStart && { fromStart: 1 }),
   });
 }
 
@@ -468,9 +512,11 @@ export function createPathtraceStep(opts = {}) {
       const cfg = resolvePathtraceConfig(ctx.film, ctx.shots, ctx.kind);
       const effDenoise = cfg.denoise === 'oidn' && !rt.oidn ? 'wavelet' : cfg.denoise;
       const perFrameSpp = Array.from({ length: ctx.frames }, (_, f) => cfg.sppForFrame(f));
+      const { inspectScene } = await loadBundleMod();
+      const { fromStart } = await inspectScene(ctx.art.bundle);
       return ctx.hashJson({
         step: 'pt-video@1',
-        scene: computeSceneKey(ctx, rt, ctx.art.bundle, cfg, effDenoise),
+        scene: computeSceneKey(ctx, rt, ctx.art.bundle, cfg, effDenoise, fromStart),
         spp: perFrameSpp,
         kind: ctx.kind,
         ffmpeg: ctx.tools.ffmpeg,
@@ -484,10 +530,10 @@ export function createPathtraceStep(opts = {}) {
     async run(ctx) {
       if (ctx.signal?.aborted) throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error('路径追踪已中止');
       const rt = await ensurePathtraceRuntime(ctx, opts);
-      const bundlePath = await writeRenderBundle(ctx, Array(ctx.frames).keys());
+      const { file: bundlePath, fromStart } = await writeRenderBundle(ctx, Array(ctx.frames).keys());
       const cfg = resolvePathtraceConfig(ctx.film, ctx.shots, ctx.kind);
       const { dir: presetsDir, effectiveDenoise } = preparePresetsDir(rt, cfg.denoise, ctx.run.work, ctx);
-      const sceneKey = computeSceneKey(ctx, rt, bundlePath, cfg, effectiveDenoise);
+      const sceneKey = computeSceneKey(ctx, rt, bundlePath, cfg, effectiveDenoise, fromStart);
       const cacheDir = ptFrameCacheDir(ctx.outRoot, sceneKey);
       const sppMap = ctx.opts?.noCache ? {} : readSppManifest(cacheDir);
       const framesDir = path.join(ctx.run.work, 'frames');
@@ -568,10 +614,16 @@ export function createPathtraceStep(opts = {}) {
         const allJobs = [...jobs, ...contrastJobs];
         if (allJobs.length) {
           ctx.log(`  路径追踪：新渲 ${jobs.length} 帧${contrastJobs.length ? `（另含文字对照 ${contrastJobs.length} 帧）` : ''}，复用 ${reused} 帧 · preset=${cfg.preset}`);
-          serveStats = await renderIntoCache(ctx, rt, presetsDir, cacheDir, sppMap, allJobs, `路径追踪渲染（threert-render serve，${allJobs.length} 张）`, {
-            usageFile: path.join(ctx.run.work, 'pathtrace.usage.json'),
-            meteredIds: new Set(jobs.map(j => j.id)),
-          });
+          const metered = { usageFile: path.join(ctx.run.work, 'pathtrace.usage.json'), meteredIds: new Set(jobs.map(j => j.id)) };
+          const render = (list, opts) => renderIntoCache(ctx, rt, presetsDir, cacheDir, sppMap, list, `路径追踪渲染（threert-render serve，${list.length} 张）`, opts);
+          if (!fromStart) {
+            // 对照帧排在最后、时间倒着走：这类片子场景代码只看当前帧，倒着跑结果一样（inspectScene 就是倒着跑一遍认的）
+            serveStats = await render(allJobs, metered);
+          } else {
+            // 要从头跑的片子倒不回去：对照帧另起一个渲染进程，从第 0 帧重新跑过来
+            if (jobs.length) serveStats = await render(jobs, { ...metered, warmupDir: framesDir });
+            if (contrastJobs.length) await render(contrastJobs, { meteredIds: new Set(), warmupDir: framesDir });
+          }
           if (ctx.signal?.aborted) throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error('路径追踪已中止');
           if (serveStats.adapter && ctx.nativeDevice) ctx.nativeDevice.device = serveStats.adapter;
         } else {
@@ -647,10 +699,10 @@ export async function renderPathtraceFrames(ctx, frames, destDir, opts = {}) {
   await runSteps(ctx, [preflight, bundle], { noCache: !!ctx.opts?.noCache });
 
   const rt = ctx.ptRuntime;
-  const bundlePath = await writeRenderBundle(ctx, frames);
+  const { file: bundlePath, fromStart } = await writeRenderBundle(ctx, frames);
   const cfg = resolvePathtraceConfig(ctx.film, ctx.shots, 'build');
   const { dir: presetsDir, effectiveDenoise } = preparePresetsDir(rt, cfg.denoise, ctx.run.work, ctx);
-  const sceneKey = computeSceneKey(ctx, rt, bundlePath, cfg, effectiveDenoise);
+  const sceneKey = computeSceneKey(ctx, rt, bundlePath, cfg, effectiveDenoise, fromStart);
   const cacheDir = ptFrameCacheDir(ctx.outRoot, sceneKey);
   const sppMap = ctx.opts?.noCache ? {} : readSppManifest(cacheDir);
   const scratchDir = path.join(ctx.run.work, 'pt-stills');
@@ -684,7 +736,8 @@ export async function renderPathtraceFrames(ctx, frames, destDir, opts = {}) {
   const t0 = Date.now();
   try {
     if (jobs.length) {
-      const stats = await renderIntoCache(ctx, rt, presetsDir, cacheDir, sppMap, jobs, `光追静帧（threert-render serve，${jobs.length} 张）`, { usageFile: path.join(ctx.run.work, 'pathtrace-stills.usage.json') });
+      const stats = await renderIntoCache(ctx, rt, presetsDir, cacheDir, sppMap, jobs, `光追静帧（threert-render serve，${jobs.length} 张）`,
+        { usageFile: path.join(ctx.run.work, 'pathtrace-stills.usage.json'), meteredIds: new Set(jobs.map(j => j.id)), ...(fromStart && { warmupDir: scratchDir }) });
       if (stats.adapter && ctx.nativeDevice) ctx.nativeDevice.device = stats.adapter;
     }
     for (const f of frames) {
@@ -698,6 +751,30 @@ export async function renderPathtraceFrames(ctx, frames, destDir, opts = {}) {
   ctx.steps.push({ id: 'stills', title: '光追静帧（threert-render serve）', status: jobs.length ? 'done' : 'cached', rendered: jobs.length, reused: frames.length - jobs.length, seconds });
   ctx.currentStep = null;
   return { rendered: jobs.length, reused: frames.length - jobs.length, cacheKey: sceneKey, ext: 'png' };
+}
+
+/**
+ * 供 film check 试渲：给定的帧各渲一张 160×90、1 采样的小图，写进 dir（调用方用完删）。着色代码和渲染程序自己的检查要真出图才跑到。
+ * 渲不出来抛 pathtrace-job-failed，消息里是第几帧和原因。
+ */
+export async function tryRenderPathtrace({ film, rt, bundlePath, fps, frames, dir, exec }) {
+  const { dropUnreadSampling } = await loadBundleMod();
+  const { code, fromStart } = await dropUnreadSampling(bundlePath, frames);
+  const game = path.join(dir, 'scene.render.js');
+  fs.writeFileSync(game, code);
+  const ctx = {
+    env: process.env, opts: {}, fps,
+    fail: (exitCode, code_, message, hint) => { throw new FilmError(exitCode, code_, message, hint); },
+    exec: (cmd, args, o = {}) => exec(cmd, args, { cwd: ROOT, ...o }),
+  };
+  const cfg = resolvePathtraceConfig(film, film.shots, 'build');
+  const { dir: presetsDir } = preparePresetsDir(rt, cfg.denoise, dir, ctx);
+  const jobs = frames.map(f => ({
+    id: f + 1, game, assets: film.dir, room: film.id, seed: cfg.seed, state: { frame: f }, seq: f, time: f / fps,
+    spp: 1, preset: cfg.preset, width: 160, height: 90, out: path.join(dir, ptFrameName(f)),
+  }));
+  const wire = fromStart ? [...jobs, ...warmupJobs(jobs, dir, fps)].sort((a, b) => a.seq - b.seq) : jobs;
+  await runServeJobs(ctx, rt, presetsDir, wire, 'film check 试渲');
 }
 
 /**

@@ -66,7 +66,7 @@ export const STILLS_DOC = {
   usage: ['beiming film stills <作品目录> [--frames 0,48,96 | --times 1.5,2.9] [选项]'],
   description: [
     '不给帧号时，每个镜头取中间一帧；film.json 没写镜头表时取片长 1/6、1/2、5/6 处。已渲过且输入没变的帧直接复用。',
-    '产物：<作品>/out/<run-id>/stills/f000048.jpg … frames.json contact.jpg run.json；更新 out/latest-stills。',
+    '产物：<作品>/out/<run-id>/stills/f000048.jpg（B、D 路线是 .png）… frames.json contact.jpg run.json；更新 out/latest-stills。',
     '给用户看完，按用户原话记录：beiming film review approve look <作品目录> --quote "…" --source "…" --reviewer "…"。',
     '新片每部都要有这一条才出得了正式版；用户说这部不用看样张的，按原话记 review waive look。',
   ],

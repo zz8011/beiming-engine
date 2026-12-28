@@ -532,7 +532,7 @@ async function selfValidate(ctx, body) {
 
 // 接了逐帧显卡秒计量的命令，全仓库只在这里登记：登记了的命令在信封里报 data.cost（含确认一帧都没渲时的 0），
 // 量不准时报 data.costGap（缺口的原因，远程派发据此把这一轮标为用量不完整、进待补账，见 tools/remote/agent.mjs）；
-// 没登记的命令（check、qa、review……，不渲帧）二者都不带。
+// 没登记的命令（check、qa、review……，不出帧；D 路线 check 试渲的小图也不计）二者都不带。
 export const METERED_COMMANDS = Object.freeze({
   build: '出片（render --final 不给帧段时同此）',
   animatic: '预演',
