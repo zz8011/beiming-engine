@@ -5,7 +5,7 @@
 // 引擎不调模型、不联网看片：材料由做片的助手转给另一个没参与制作的代理，看片代理只写答卷文件。
 import fs from 'node:fs';
 import path from 'node:path';
-import { ISSUE_STATE_LABELS, WATCH_FILE, isSample, issueLine, issueNumberer, mustSettle, shellPath, shotsKey, watchCanJudge } from '../../../engine/production/flow.js';
+import { ISSUE_STATE_LABELS, WATCH_FILE, isWatchable, issueLine, issueNumberer, mustSettle, shellPath, shotsKey, watchCanJudge } from '../../../engine/production/flow.js';
 import { SETTLE_KINDS, WATCH_KINDS } from '../../../engine/production/vocab.js';
 import { EXIT, FilmError, usage } from '../lib/exit.mjs';
 import { ROOT, rel } from '../lib/repo.mjs';
@@ -30,7 +30,7 @@ function flowFor(film, outRoot, action) {
 // ───────────────────────── watch ─────────────────────────
 
 function pickRun(film, flow, outRoot, wanted) {
-  const runs = listRuns(outRoot), ready = r => r.run && (isSample(r.run) || (jobOf(r.run) === 'build' && r.run.final && ['passed', 'accepted'].includes(r.run.status)));
+  const runs = listRuns(outRoot), ready = r => r.run && isWatchable(r.run);
   // 小样的镜头表或帧率和现在这部片对不上就不算数，看了也白看；正式版照它自己的镜头表看
   const counts = r => r.run.final || shotsKey(r.run.expected.shots, r.run.expected.fps) === shotsKey(flow.film.shots, flow.film.output.fps);
   const r = wanted ? runs.find(x => x.id === wanted) : runs.find(x => ready(x) && counts(x)) ?? runs.find(ready);
@@ -145,8 +145,10 @@ export async function settleCommand(opts, film, outRoot, idList) {
     if (!x) throw contract('issue-unknown', `没有编号 ${id} 的毛病`, `现有的：${flow.issues.map(i => i.id).join('、') || '一条也没有'}`);
     if (['verified', 'passed', 'replaced'].includes(x.state)) throw contract('issue-closed', `${id} 已经有结果了：${ISSUE_STATE_LABELS[x.state]}`, flow.next ?? undefined);
     if (as === 'not-a-problem' && x.source === 'human') throw contract('settle-human', `${id} 是负责人提的，不能由助手说不是毛病`, '改好了用 --as fixed；负责人改口说不改，用 --as keep 带原话');
-    if (as === 'not-a-problem' && flow.stuck.includes(x)) throw contract('settle-human', `正式版看了 ${flow.rounds} 次，${id} 还没确认改好，要负责人定`, flow.next ?? undefined);
-    if (as === 'not-a-problem' && x.recheck && !x.recheck.ok) throw contract('settle-human', `${id} 说过改了，再看还是没好，不能改口说不是毛病`, '接着改，重出以后用 --as fixed；或者列给负责人定，负责人说不改的用 --as keep 带原话');
+    if (as !== 'keep' && flow.stuck.includes(x)) throw contract('settle-human', `正式版看了 ${flow.rounds} 次，${id} 还没确认改好，要负责人定`, flow.next);
+    if (as === 'not-a-problem' && (x.capped || (x.recheck && !x.recheck.ok))) {
+      throw contract('settle-human', `${id} ${x.capped ? '列给负责人定过，负责人没说不改' : '说过改了，再看还是没好'}，不能由助手说不是毛病`, '接着改，重出以后用 --as fixed；或者列给负责人定，负责人说不改的用 --as keep 带原话');
+    }
     return { x, entry: { id, as, ...(opts.note ? { note: opts.note.trim() } : {}), ...(as === 'fixed' ? whatChanged(film, x, outRoot) : {}) } };
   });
   // 审片记录按关口分开：跟着毛病是在哪一关提的走。上面全部过了才写
@@ -159,11 +161,11 @@ export async function settleCommand(opts, film, outRoot, idList) {
   }
   const newest = listRuns(outRoot).find(r => r.run && fs.existsSync(path.join(r.dir, 'player.html')));
   const warnings = [], page = newest ? await refreshPage(film, newest, outRoot, warnings) : [], after = flowOf(film, { outRoot });
-  const HOW = { picture: '画面变了', sound: '画面一帧没变，只有声音变了', 'shot-removed': '这一镜已经删掉，算改好', unknown: '和原来那一版没法比（那一版不在这台机器上，或者这部片的画幅、帧率改过），照你写的记' };
+  const HOW = { picture: '画面变了', sound: '画面一帧没变，只有声音变了', 'shot-removed': '这一镜已经删掉，算改好', unknown: '和原来那一版没法比（那一版不在这台机器上、里面没有这一镜，或者这部片的画幅、帧率改过），照你写的记' };
   return {
     env: envelope({ command: 'film review settle', outputs: [...files.map(f => ({ path: f, sha256: null, kind: 'review' })), ...page], warnings, data: { settles: settles.map(s => s.entry), records: files, next: after.next } }),
     human: [
-      ...settles.map(({ x, entry }) => `${entry.id} 记成「${SETTLE_KINDS[as].label}」${entry.changed ? `（${HOW[entry.changed]}${entry.changed === 'shot-removed' ? '' : watchCanJudge({ ...x, settle: entry }) ? '，下一次看片时确认' : '，等负责人下一次认可或打回时确认'}）` : ''}`),
+      ...settles.map(({ x, entry }) => `${entry.id} 记成「${SETTLE_KINDS[as].label}」${entry.changed ? `（${HOW[entry.changed]}${entry.changed === 'shot-removed' ? '' : watchCanJudge({ ...x, settle: entry }) && !flow.direct ? '，下一次看片时确认' : '，等负责人下一次认可或打回时确认'}）` : ''}`),
       `  记录 ${files.join('、')}`, ...warnings.map(w => `[警告] ${w.message}`), after.next ? `下一步：${after.next}` : null,
     ].filter(Boolean).join('\n'),
   };

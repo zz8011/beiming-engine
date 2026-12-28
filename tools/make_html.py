@@ -231,7 +231,7 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .shots span.cut{border-left:2px solid var(--cut)}
 .t{font-size:12px;color:var(--dim);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
 .t b{color:var(--fg);font-weight:500}
-#sound{position:absolute;top:14px;right:16px;display:none}
+#sound{position:absolute;top:14px;right:16px;display:none;background:rgba(13,14,28,.78)}
 #info{position:absolute;right:16px;top:56px;max-width:min(360px,60%);max-height:70%;overflow:auto;display:none;font-size:12px;line-height:1.6;
   background:rgba(13,14,28,.88);border:1px solid var(--faint);border-radius:10px;padding:10px 14px;color:var(--dim)}
 #info b{color:var(--fg);font-weight:500}

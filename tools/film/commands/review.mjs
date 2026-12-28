@@ -37,7 +37,7 @@ export const reviewSpec = {
     '--reviewer': { type: 'string', arg: '<审阅人>', help: '谁看的（用户本人或用户指定的审阅人）' },
     '--reason': { type: 'string', arg: '<理由>', help: 'waive 的理由（必填）' },
     '--issues': { type: 'string', arg: '<意见>', help: '逐条意见，分号隔开；开头写在哪儿：72: 雾太浓（第 72 帧）、00:47 雾太浓（时间）、S3: 天色太亮（整个镜头），都不写就是整片的意见' },
-    '--issues-file': { type: 'string', arg: '<文件.json>', help: '结构化的问题条目（JSON 数组，字段见 docs/creative-review/issue.schema.json）：frame 或 frames、layer、problem、priority 必填；走看片流程的片子可以不写 layer' },
+    '--issues-file': { type: 'string', arg: '<文件.json>', help: '结构化的问题条目（JSON 数组，字段见 docs/creative-review/issue.schema.json）：frame 或 frames、layer、problem、priority 必填；走看片流程的片子记负责人的意见时可以不写 layer' },
     '--must-change': { type: 'string', arg: '<文字>', help: 'reject / note：下次必须改什么（不写时 reject 取 --issues 的文字）' },
     '--note': { type: 'string', arg: '<文字>', help: 'note：助手自己的备注；settle：怎么改的，或者为什么不是毛病' },
     '--as': { type: 'enum', values: Object.keys(SETTLE_KINDS), arg: '<着落>', help: 'settle：fixed 改了（要先重出）、not-a-problem 不是毛病、keep 负责人说不改（要带原话）' },
@@ -79,7 +79,8 @@ export const REVIEW_DOC = {
     '  watch   把最近一次完整的小样或正式版打成看片材料，打印给看片代理的那段话和预计用量。看片的要另找，不能是做这部片的。',
     '  answer  收它填好的答卷：第一遍只看图，过了才给第二遍的题；第二遍逐镜答题（一共九道，没给画风参照的不问画风那两道），过了写成审片记录，送审页跟着更新。答漏、图上的码抄错、答「否」没写哪一帧，都会退回。',
     '  settle  给毛病一个着落。看片代理提的编号 W…，负责人提的编号 H…；必须有着落的没处理完，出不了正式片。',
-    '          「改了」要先重出（选项和那一版一样，换个档位、编码、声音重出的不算），那一镜的画面真的变了才收（负责人提的、说字幕旁白对不上的，声音变了也算）。',
+    '          「改了」要先重出，那一镜的画面真的变了才收（负责人提的、说字幕旁白对不上的，声音变了也算）。选项要和那一版一样：换个档位、编码、声音重出的，',
+    '          只单独渲几帧的，都不算。那一版不在这台机器上之类没法比的，照写的记，但要先有人看过才放行正式出片。',
     '          负责人提的、说过改了再看还没好的，不能记「不是毛病」；正式版看过三次还没确认改好的，只认负责人的话。',
     '看片代理提的毛病不拦负责人：负责人按原话认可以后，之前提的都算过。',
   ],
@@ -203,7 +204,7 @@ export async function reviewCommand(opts, positionals) {
   }
 
   const gate = gates[0];
-  const flow = usesFlow(film.raw) ? flowOf(film, { outRoot }) : null;
+  const flow = usesFlow(film.raw) ? flowOf(film, { outRoot }) : null, asFilm = { ...film, strict: Boolean(flow) };
   if (opts.mustChange && action === 'approve') throw usage('--must-change 只用于 reject / note');
   const issueItems = readIssuesFile(opts.issuesFile);
   // 问题条目写了评分维度的，否定的维度（rejectedOn）就取它们
@@ -211,7 +212,7 @@ export async function reviewCommand(opts, positionals) {
   const seen = r => r.reviewed || hashFiles(film, shownFiles(r.dir, r.run));
   if (action === 'note') {
     if (!opts.note) throw usage('note 要写 --note <备注>');
-    const issues = parseIssues(opts.issues, film);
+    const issues = parseIssues(opts.issues, asFilm);
     let reviewed = [], unbound = '那次运行里没有可绑定的成片文件';
     try { reviewed = seen(findRun(film, outRoot, gate, opts.run, flow)); } catch (e) { if ((opts.run && e.short === 'run-unknown') || e.short === 'final-summary-invalid' || e.short === 'final-summary-film-mismatch') throw e; unbound = e.message; /* 备注可以不绑定运行；写明的运行根本找不到（多半是抄错了版号）或摘要校验失败才拒绝，不留绑不上或被污染的记录 */ }
     if (opts.run && !reviewed.length) warnings.push({ code: 'note-unbound', message: `这条审片意见没有绑定到运行 ${opts.run}（${unbound}）：它不算那一版的结论` });
@@ -240,7 +241,7 @@ export async function reviewCommand(opts, positionals) {
   const decision = action === 'approve' ? 'approve' : 'reject';
   // 新片按所看那次运行自己的镜头表记（看完又改了镜头表的，认可的仍是看过的那一张）；意见逐条编号，之后每条都要有着落
   const seenRun = flow ? r.run?.expected : null, view = seenRun ? runView(film, r.run) : null;
-  const issues = parseIssues(opts.issues, seenRun ? { fps: seenRun.fps, frameCount: seenRun.frames, shots: seenRun.shots, from: view.from } : film);
+  const issues = parseIssues(opts.issues, seenRun ? { fps: seenRun.fps, frameCount: seenRun.frames, shots: seenRun.shots, from: view.from } : asFilm);
   const mustChange = decision === 'reject' ? opts.mustChange || issues.notes : undefined;
   const items = flow ? humanIssues(flow.records, { decision, issues: placeIssues([...(issueItems ?? []), ...issues.items], view ?? film), mustChange: opts.mustChange, quote: opts.quote }) : issueItems;
   const rec = await buildRecord(film, {

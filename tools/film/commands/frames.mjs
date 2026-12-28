@@ -286,7 +286,7 @@ export async function runFrames(kind, opts, positionals) {
 export async function framesCommand(kind, opts, positionals) {
   const { ctx, extra } = await runFrames(kind, opts, positionals);
   const dirName = kind === 'stills' ? 'stills' : 'frames';
-  const flow = kind === 'stills' ? flowOf(ctx.film, { outRoot: ctx.outRoot, profile: ctx.profile.id }) : null;
+  const flow = kind === 'stills' ? flowOf(ctx.film, { outRoot: ctx.outRoot }) : null;
   const human = [
     `${kind === 'stills' ? '风格关键帧' : '帧段'}：${ctx.film.relDir} → ${rel(ctx.run.dir)}/`,
     `  ${extra.frames.length} 帧（${extra.frames.length > 8 ? `${extra.frames[0]}…${extra.frames.at(-1)}` : extra.frames.join('、')}），新渲 ${extra.rendered}，复用 ${extra.reused}`,

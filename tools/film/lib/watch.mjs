@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fsRetryRm } from '../../../core/foundation/atomic-fs.mjs';
 import { styleOf } from '../../../engine/production/brief.js';
-import { WATCH_FILE, oneOff, remake, whereOf, watchCanJudge } from '../../../engine/production/flow.js';
+import { ONE_OFF, WATCH_FILE, oneOff, remake, whereOf, watchCanJudge } from '../../../engine/production/flow.js';
 import { WATCH_ANSWERS, WATCH_KINDS, WATCH_QUESTIONS } from '../../../engine/production/vocab.js';
 import { EXIT, FilmError } from './exit.mjs';
 import { extractFrames } from './media.mjs';
@@ -34,7 +34,7 @@ const readJson = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } c
 
 /** 送审页用的修前、修后两张图。 */
 export const pairPage = (dir, id) => ['before', 'after'].map(k => path.join(dir, 'work/pairs', `${id}-${k}.jpg`));
-export const kindOfRun = run => ({ stills: 'stills', animatic: 'animatic' })[jobOf(run)] ?? (run.final ? 'final' : 'work');
+export const kindOfRun = run => (jobOf(run) === 'build' ? (run.final ? 'final' : 'work') : jobOf(run));
 const videoOf = (dir, run) => path.join(dir, jobOf(run) === 'animatic' ? 'animatic.mp4' : 'master.mp4');
 
 /** 那次运行出片时的作品：镜头表用它自己的，帧号换回作品帧率；at(f) 是作品第 f 帧在那次成片里的帧号，from 反过来。 */
@@ -364,38 +364,40 @@ export async function closePacket(dir, state) {
 
 const COMPARABLE = { stills: ['stills'], animatic: ['animatic'], work: ['work', 'final'], final: ['work', 'final'] };
 const KIND_NAME = { stills: '样张', ...WATCH_KINDS };
-const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 
 /**
  * 说「改了」要有新画面作证：拿最近一次看到毛病还在的那一版，和它以后同一种片子、同样选项出的最近一次比（动态预演画质从简，只能和动态预演比）。
- * 那一镜逐帧全同就是没改；第 3 题的毛病和人提的意见，声音变了也算。对不上就抛 FilmError。
+ * 那一镜逐帧全同就是没改；第 3 题的毛病和人提的意见，声音变了也算。没有新画面可比就抛 FilmError。
  * 页面渲染的 A、C 按镜头分段编码，没动的镜头逐帧全同；B、D 和离屏是整条编码，别处一改这一镜的指纹也会变，没真改的要靠下一次看片抓出来。
  */
 export function whatChanged(film, x, outRoot) {
-  const { run: before, kind } = x.last, runs = listRuns(outRoot).filter(r => r.run), old = runs.find(r => r.id === before) ?? null;
-  const spec = r => JSON.stringify([r.run.expected?.width, r.run.expected?.height, r.run.expected?.fps, oneOff(r.run)]);
-  const later = runs.filter(r => COMPARABLE[kind].includes(kindOfRun(r.run)) && r.run.outcome === 'complete' && !r.run.profile?.sizeOverride && !(before && r.id <= before));
-  // 换个档位、编码或声音重出一版不能当凭据。只有这部片自己的档位改过（负责人要改成竖屏），原来那种再也出不来了，才照写的记
-  const now = !old ? later[0] : later.find(r => spec(r) === spec(old)) ?? (oneOff(old.run) ? undefined : later.find(r => !oneOff(r.run)));
+  const { run: before, kind } = x.last, name = KIND_NAME[kind], runs = listRuns(outRoot).filter(r => r.run), old = runs.find(r => r.id === before) ?? null;
+  const spec = r => JSON.stringify([r.run.profile?.id, r.run.backend, oneOff(r.run, ONE_OFF.filter(f => f !== '--profile'))]);
+  const shotOf = r => (x.shot ? r.run.expected.shots.find(s => s.id === x.shot) : { in: 0, out: Infinity });
+  // 那一版里这一镜的画面：从镜头开头数第几帧 → 指纹。样张只有挑出来的几帧，不一定挑到这一镜
+  const pictures = r => {
+    const { in: from, out: to } = shotOf(r) ?? { in: 0, out: 0 };
+    return new Map(kind === 'stills' ? (readJson(path.join(r.dir, 'frames.json'))?.frames ?? []).filter(f => f.frame >= from && f.frame < to).map(f => [f.frame - from, f.sha256])
+      : (r.run.frameHashes ?? []).slice(from, to).map((hash, i) => [i, hash]));
+  };
+  const was = old ? pictures(old) : new Map(), later = runs.filter(r => COMPARABLE[kind].includes(kindOfRun(r.run)) && r.run.outcome === 'complete' && !r.run.profile?.sizeOverride
+    && !(before && r.id <= before) && (!shotOf(r) || pictures(r).size));
+  const comparable = r => spec(r) === spec(old) && (!shotOf(r) || !was.size || [...pictures(r).keys()].some(f => was.has(f)));
+  // 换个档位、编码或声音重出一版不能当凭据。只有这部片自己的档位改过（负责人要改成竖屏），原来那种再也出不来了，才照写的记，等人看过再算数
+  const now = !old ? later[0] : later.find(comparable) ?? (oneOff(old.run) ? undefined : later.find(r => !oneOff(r.run) && spec(r) !== spec(old)));
   if (!now) {
-    throw new FilmError(EXIT.CONTRACT, 'settle-not-remade', `${x.id} ${before === x.run ? `是看${KIND_NAME[kind]}时提的` : `上次说改好了，看${KIND_NAME[kind]} ${before} 时还没好`}，之后${later.length ? '重出的和那一版用的出片选项不一样（档位、编码、声音这些），没法比' : `还没有重出过${KIND_NAME[kind]}，不知道改没改到${kind === 'animatic' ? '（工作版、正式版的画质和它不一样，不能拿来比）' : ''}`}`,
+    throw new FilmError(EXIT.CONTRACT, 'settle-not-remade', `${x.id} ${before === x.run ? `是看${name}时提的` : `上次说改好了，看${name} ${before} 时还没好`}，之后${
+      !later.length ? `还没有重出过${kind === 'stills' && x.shot ? `有 ${x.shot} 的` : ''}${name}，不知道改没改到${kind === 'animatic' ? '（工作版、正式版的画质和它不一样，不能拿来比）' : ''}`
+        : later.some(r => spec(r) === spec(old)) ? `重出的${name}和那一版挑的不是同样几帧，没法比` : '重出的和那一版用的出片选项不一样（档位、编码、声音这些），没法比'}`,
       `先重出再记：${remake(kind, film.relDir, old?.run)}`);
   }
-  const shotNow = x.shot && now.run.expected.shots.find(s => s.id === x.shot);
-  if (x.shot && !shotNow) return { run: now.id, changed: 'shot-removed' };
-  if (!old || spec(old) !== spec(now)) return { run: now.id, changed: 'unknown' };
-  const shotOld = x.shot && old.run.expected.shots.find(s => s.id === x.shot);
-  const stills = (r, s) => new Map((readJson(path.join(r.dir, 'frames.json'))?.frames ?? []).filter(f => !s || (f.frame >= s.in && f.frame < s.out)).map(f => [f.frame - (s?.in ?? 0), f.sha256]));
-  const video = (r, s) => (r.run.frameHashes ?? []).slice(...(s ? [s.in, s.out] : []));
-  let a, b;
-  if (kind === 'stills') {   // 两次出的样张不一定是同样几帧：只比两边都有的
-    const p = stills(old, shotOld), q = stills(now, shotNow), both = [...p.keys()].filter(f => q.has(f));
-    a = both.map(f => p.get(f)); b = both.map(f => q.get(f));
-  } else { a = video(old, shotOld); b = video(now, shotNow); }
-  if (!a.length || !b.length) return { run: now.id, changed: 'unknown' };
-  if (!same(a, b)) return { run: now.id, changed: 'picture' };
+  if (!shotOf(now)) return { run: now.id, changed: 'shot-removed' };
+  if (!was.size || spec(old) !== spec(now)) return { run: now.id, changed: 'unknown' };
+  // 两次出的样张不一定是同样几帧，只比两边都有的；整片的，这一镜长短变了也算变
+  const is = pictures(now);
+  if ([...was].some(([f, hash]) => is.has(f) && is.get(f) !== hash) || (kind !== 'stills' && is.size !== was.size)) return { run: now.id, changed: 'picture' };
   const heard = x.source === 'human' || WATCH_QUESTIONS.some(q => q.sound && x.questions?.includes(q.n));
   if (heard && (old.run.audioHash ?? null) !== (now.run.audioHash ?? null)) return { run: now.id, changed: 'sound' };
   throw new FilmError(EXIT.CONTRACT, 'settle-unchanged', `${x.id} 说改了，但${x.shot ? ` ${x.shot} 的` : '整片的'}画面${heard ? '和声音都' : ''}和${before === x.run ? '提毛病' : '上次看'}那一版一模一样（${old.id} → ${now.id}）`,
-    `只改镜头说明不算改。真改了画面${heard ? '或声音' : ''}再重出：${remake(kind, film.relDir, old.run)}`);
+    `只改镜头说明，或者只换个档位、编码、声音重出，都不算改。真改了画面${heard ? '或声音' : ''}再重出：${remake(kind, film.relDir, old.run)}`);
 }

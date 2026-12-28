@@ -22,7 +22,7 @@
 //   readReviews(filmDir, { film })     → { records: [{ file, name, record, valid, diagnostics }], diagnostics }（含 waivers.json 的每一条，name 写成 waivers.json#<序号>）
 //   recordTime(record)                 写记录的时间（at；旧记录的 recordedAt 也认）
 //   gateVerdict(records, gate, film)   某道闸的当前结论：approved / waived / rejected / stale / missing，附依据记录
-//   finalReviewsFor(records, shas)     看过某版成片（按文件 sha256）的有效 final 记录：人的认可 / 否定与 agent 的 comment 都在内
+//   finalReviewsFor(records, shas, gate)   看过某版成片（按文件 sha256）的有效 final 记录（gate 默认 final）：人的认可 / 否定与 agent 的 comment 都在内
 //   readFinalSummaries(filmDir)        入库的终渲摘要 review/runs/<run-id>.json（出片编排写，格式见 tools/film/lib/finals.mjs），按 run-id 从旧到新
 //   previousFinalVerdict(filmDir, profile, records)  重出终渲前的判定：同一档位最近一版机器 QA 通过却没有看过它的 final 记录 → blocked
 //   previousFinalProblem(verdict, filmArg)           blocked 时的拒绝理由与补记录的命令（film.js gate 与 beiming film build --final 共用）
@@ -381,8 +381,8 @@ export function gateVerdict(records, gate, film) {
 }
 
 /** 看过这版成片的 final 审片记录：有效、gate = final、reviewed[] 里有这版成片的文件指纹（shas 是 sha256 的 Set）。 */
-export function finalReviewsFor(records, shas) {
-  return records.filter(r => r.valid && r.record?.gate === 'final' && (r.record.reviewed ?? []).some(x => shas.has(x.sha256)));
+export function finalReviewsFor(records, shas, gate = 'final') {
+  return records.filter(r => r.valid && r.record?.gate === gate && (r.record.reviewed ?? []).some(x => shas.has(x.sha256)));
 }
 
 export const FINAL_SUMMARIES_DIR = 'review/runs';
@@ -476,7 +476,7 @@ export function readFinalSummaries(filmDir) {
  * 上一版机器 QA 不是通过（failed / not-run / blocked）不拦：没过的原因已在摘要里，没给出结论的那一版本来就不能拿来审；这个档位没有摘要（没出过，或这条规则之前的旧终渲）返回 null。
  * @returns {{ runId: string | null, profile: string | null, qa: string, reviews: string[], blocked: boolean, reason?: string, diagnostics?: object[] } | null}
  */
-export function previousFinalVerdict(filmDir, profile, records, { filmId = null } = {}) {
+export function previousFinalVerdict(filmDir, profile, records, { filmId = null, shasOf = s => new Set(s.files.map(f => f.sha256)) } = {}) {
   if (!isStr(profile)) {
     const reason = `交付档位 profile 缺失、为空或非法（收到 ${JSON.stringify(profile)}）`;
     return { runId: null, profile: typeof profile === 'string' ? profile : null, qa: 'invalid', reviews: [], blocked: true, reason, diagnostics: [{ file: null, name: null, code: 'final-profile-invalid', reason }] };
@@ -502,7 +502,7 @@ export function previousFinalVerdict(filmDir, profile, records, { filmId = null 
   if (!prev) return null;
   const qa = prev.qa.status;
   if (qa !== 'passed') return { runId: prev.runId, profile: targetProfile, qa, reviews: [], blocked: false };
-  const reviews = finalReviewsFor(records, new Set(prev.files.map(f => f.sha256))).map(r => `review/${r.name}`);
+  const reviews = finalReviewsFor(records, shasOf(prev)).map(r => `review/${r.name}`);
   return { runId: prev.runId, profile: targetProfile, qa, reviews, blocked: !reviews.length };
 }
 

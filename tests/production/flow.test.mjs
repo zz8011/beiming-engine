@@ -32,11 +32,12 @@ function setup(film = flowFilm(), files = { 'brief.md': BRIEF }) {
     return runId;
   };
   let finals = 0;
-  const final = (profile = 'web-1080p24', qa = 'passed') => {
-    const runId = run('build', { final: true }), key = sha('0123456789'[++finals]);
+  // 联系表每一版都一样：它只抽几格，不能拿它当「同一版」
+  const final = (profile = 'web-1080p24', { qa = 'passed', key = sha('0123456789'[++finals]) } = {}) => {
+    const runId = run('build', { final: true });
     mkdirSync(join(t.dir, 'review', 'runs'), { recursive: true });
-    writeFileSync(join(t.dir, 'review', 'runs', `${runId}.json`), JSON.stringify({ schemaVersion: 1, runId, film: film.id, profile, files: [{ file: 'master.mp4', kind: 'master', sha256: key }], qa: { status: qa, failed: [] } }));
-    return { runId, reviewed: [{ path: `out/${runId}/master.mp4`, sha256: key, kind: 'video' }] };
+    writeFileSync(join(t.dir, 'review', 'runs', `${runId}.json`), JSON.stringify({ schemaVersion: 1, runId, film: film.id, profile, files: [{ file: 'master.mp4', kind: 'master', sha256: key }, { file: 'contact.jpg', kind: 'contact', sha256: sha('c') }], qa: { status: qa, failed: [] } }));
+    return { runId, key, reviewed: [{ path: `out/${runId}/master.mp4`, sha256: key, kind: 'video' }, { path: `out/${runId}/contact.jpg`, sha256: sha('c'), kind: 'image' }] };
   };
   const answers = film.shots.map(s => ({ id: s.id, sees: '看到了', answers: Array(9).fill('是') }));
   const watch = (kind, on, issues = [], rechecks = []) => add({
@@ -48,7 +49,7 @@ function setup(film = flowFilm(), files = { 'brief.md': BRIEF }) {
   return { ...t, add, run, final, watch, settle, status, look: () => add({ gate: 'look', decision: 'approve', ...said('样张可以'), reviewed: [{ path: 'out/look.png', sha256: sha('a'), kind: 'image' }] }) };
 }
 const wrong = (id, over = {}) => ({ id, source: 'watch', questions: [2], certain: true, priority: 'P1', shot: 'S2', frame: 60, problem: '鞋跟没断', status: 'open', ...over });
-const using = fn => { const s = setup(); try { return fn(s); } finally { s.cleanup(); } };
+const using = (fn, film) => { const s = setup(film); try { return fn(s); } finally { s.cleanup(); } };
 
 test('没有 flow 标记的作品不归它管', () => {
   const t = tempFilm(minimalFilm());
@@ -165,15 +166,38 @@ test('重出：上一版没人看过要先看片，助手的备注不算；看�
   assert.equal(line(), '负责人看过，要求修改');
 }));
 
-test('出了两个档位的正式版：两版各写一行，下一步说的那一版在里面', () => using(s => {
+test('出了两个档位的正式版：每个档位各看各的、各给负责人看，出完片和看状态说的是同一句；内容一样的重出版接着算；改过以后都要重出', () => using(s => {
   s.look();
-  s.watch('work', s.run('build'));
-  const web = s.final(), other = s.final('master-1080p24'), lines = () => flowLines(s.status()).filter(x => x.includes('正式版')).join('\n');
-  assert.match(lines(), new RegExp(`${web.runId}  这一版还没有人看过\n.*${other.runId}  这一版还没有人看过`));
-  assert.ok(s.status().next.includes(web.runId));
+  s.watch('work', s.run('build'), [wrong('W1', { priority: 'P2', certain: false })]);
+  const web = s.final(), master = s.final('master-1080p24'), lines = () => flowLines(s.status()).filter(x => x.includes('正式版')).map(x => x.trim().split(/ {2,}/).slice(1));
+  assert.deepEqual(lines(), [[web.runId, 'web-1080p24', '这一版还没有人看过'], [master.runId, 'master-1080p24', '这一版还没有人看过']]);
+  assert.match(s.status().next, new RegExp(`^正式版 ${web.runId}（web-1080p24）还没有人看过.*--run ${web.runId}`));
   s.watch('final', web);
-  assert.doesNotMatch(lines(), new RegExp(web.runId));
-  assert.ok(s.status().next.includes(other.runId));
+  assert.deepEqual(lines().map(x => x[2]), ['有人看过', '这一版还没有人看过'], '联系表一样不算看过');
+  assert.match(s.status().next, new RegExp(`--run ${master.runId}`));
+  s.watch('final', master);
+  const again = s.final('web-1080p24', { key: web.key }), approve = f => s.add({ gate: 'final', decision: 'approve', ...said('可以'), reviewed: f.reviewed });
+  assert.deepEqual(lines()[0], [again.runId, 'web-1080p24', '有人看过']);
+  assert.match(s.status().next, new RegExp(`^把成片给负责人看.*--run ${again.runId}`));
+  approve(again);
+  assert.match(s.status().next, new RegExp(`^把成片给负责人看.*--run ${master.runId}`));
+  approve(master);
+  assert.equal(s.status().next, null);
+  s.settle([{ id: 'W1', as: 'fixed', note: '顺手改了', run: s.run('build'), changed: 'picture' }]);
+  assert.deepEqual(lines().map(x => x[2]), ['之后又改过，要重出', '之后又改过，要重出']);
+  assert.match(s.status().next, /^正式出片：beiming film build \S+ --final$/);
+  s.watch('final', s.final());
+  assert.match(s.status().next, /^正式出片：beiming film build \S+ --final --profile master-1080p24$/);
+}, flowFilm({ deliveries: ['web-1080p24', 'master-1080p24'] })));
+
+test('删了镜头才算改好的，镜头又加回来，毛病跟着回来', () => using(s => {
+  s.watch('work', s.run('build'), [wrong('W1')]);
+  const [one, two] = flowFilm().shots, write = shots => writeFileSync(s.file, JSON.stringify(flowFilm({ shots, events: [] })));
+  write([{ ...one, out: 96 }]);
+  s.settle([{ id: 'W1', as: 'fixed', note: '删了这一镜', run: s.run('build'), changed: 'shot-removed' }]);
+  assert.equal(s.status().issues[0].state, 'verified');
+  write([one, two]);
+  assert.deepEqual(s.status().open.map(x => x.id), ['W1']);
 }));
 
 test('返修上限：正式版看满三次还有没确认改好的，交给负责人定；一句原话就放行', () => using(s => {

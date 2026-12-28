@@ -326,7 +326,7 @@ export function summarize(ctx, body) {
 
 export async function buildCommand(opts, positionals, kind = 'build', command = kind) {
   const { ctx, body } = await runBuild(kind, opts, positionals, command);
-  ctx.flow = flowOf(ctx.film, { outRoot: ctx.outRoot, profile: ctx.profile.id });
+  ctx.flow = flowOf(ctx.film, { outRoot: ctx.outRoot });
   // 工作版的「下一步」：同一档位的上一版终渲还没有结论时先记结论，不叫人接着终渲（照做会被拒）；措辞与 film status 一致
   if (kind === 'build' && !ctx.final && !ctx.sizeWork) {
     const prev = await previousFinalOf(ctx.film, ctx.profile.id);

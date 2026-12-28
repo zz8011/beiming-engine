@@ -153,7 +153,7 @@ export const player = {
       shots: ctx.shots.filter(s => !s.implicit).map(s => ({ id: s.id, in: s.in, out: s.out })), cuts: ctx.cuts,
       aigc: ctx.film.raw?.aigc?.contains === true ? (ctx.film.raw.aigc.note || '含 AI 生成画面') : null,
       embed: ctx.opts.embed || 'auto',
-      review: reviewPanel(ctx.film, { id: ctx.run.id, dir: ctx.run.dir, run: { job: ctx.kind, final: !!ctx.final, expected: { fps: ctx.fps, frames: ctx.frames, shots: ctx.shots } } }, ctx.outRoot),
+      review: reviewPanel(ctx.film, { dir: ctx.run.dir, run: { job: ctx.kind, final: !!ctx.final, expected: { fps: ctx.fps, frames: ctx.frames, shots: ctx.shots } } }, ctx.outRoot),
     };
     const mf = path.join(ctx.run.work, 'player.json');
     fs.writeFileSync(mf, JSON.stringify(meta, null, 1));
