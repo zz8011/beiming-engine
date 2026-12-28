@@ -3,11 +3,13 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
+import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { CoreError } from '../../kernel/errors.mjs';
 import { validatePluginManifest } from '../plugin-manifest.mjs';
@@ -60,20 +62,26 @@ if (process.argv.includes('--launcher')) {
   if (b.versionText) process.stdout.write(b.versionText);
   else process.stdout.write('Blender 5.3.1\n\tbuild date: mock\n\tbuild hash: mock\n');
 } else if (session) {
-  if (b.hang) {
-    if (b.hang !== true) {
-      // 孙进程继承 stdout/stderr 后常驻：只有杀整棵进程树才能让它松开管道
-      // 'grandchild-stubborn' 的孙进程忽略 SIGTERM：只有回收链补发 SIGKILL 之后它才会死
-      const script = b.hang === 'grandchild-stubborn' ? "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)" : 'setInterval(() => {}, 1000)';
-      const grandchild = spawn(process.execPath, ['-e', script], { stdio: 'inherit' });
-      writeFileSync(here + '/grandchild.pid', String(grandchild.pid));
-    }
-    setInterval(() => {}, 1000);
-  }
   const input = readFileSync(0, 'utf8');
   note({ op: 'session', argv: process.argv.slice(2), stdin: input, cwd: process.cwd() });
-  if (b.exit) { process.stderr.write(b.stderr ?? ''); process.exit(b.exit); }
-  if (b.sessionRaw) process.stdout.write(b.sessionRaw);
+  if (b.hang) {
+    if (b.hang === true) {
+      process.stdout.write('MOCK_HANG_READY\n');
+    } else {
+      // 孙进程继承 stdout/stderr 后常驻：只有杀整棵进程树才能让它松开管道
+      // 'grandchild-stubborn' 的孙进程忽略 SIGTERM：只有回收链补发 SIGKILL 之后它才会死；
+      // 孙进程写完 pid 与就绪信号后再阻塞，确保超时触发前它已建好信号处理并写盘
+      const script = [
+        b.hang === 'grandchild-stubborn' ? "process.on('SIGTERM', () => {});" : '',
+        "require('node:fs').writeFileSync(process.argv[1], String(process.pid));",
+        "process.stdout.write('MOCK_HANG_READY\\n');",
+        'setInterval(() => {}, 1000);',
+      ].join('');
+      spawn(process.execPath, ['-e', script, here + '/grandchild.pid'], { stdio: 'inherit' });
+    }
+    setInterval(() => {}, 1000);
+  } else if (b.exit) { process.stderr.write(b.stderr ?? ''); process.exit(b.exit); }
+  else if (b.sessionRaw) process.stdout.write(b.sessionRaw);
   else {
     const lines = input.split('\n').filter(Boolean);
     let out = b.readyFalse ? '{"ready":false}' : '{"ready":true}';
@@ -214,13 +222,63 @@ test('version probe: no Blender line, no manifest, or an out-of-range Angelo/Ble
   }
 });
 
+/**
+ * 挂起会话测试夹具：显式等待 `--interactive` 会话（及孙进程）写完 `seen.jsonl`/`grandchild.pid` 并吐出
+ * `MOCK_HANG_READY\n` 握手信号后再触发超时回调，消除 Windows 冷启动慢与墙钟超时之间的竞态，
+ * 同时不让前置 `--version` 探针因冷启动慢误超时。
+ */
+function createHungSessionAdapter(adapter, options = {}) {
+  let resolveReady;
+  const sessionReady = new Promise((resolve) => { resolveReady = resolve; });
+  const cancelled = new Set();
+  let nextId = 1;
+  let inSession = false;
+  const timers = {
+    setTimeout(fn) {
+      const id = nextId++;
+      if (inSession) sessionReady.then(() => { if (!cancelled.has(id)) fn(); });
+      return id;
+    },
+    clearTimeout(id) { cancelled.add(id); },
+  };
+  const spawnFn = (cmd, argv, opts) => {
+    const child = spawn(cmd, argv, opts);
+    if (argv.includes('--interactive')) {
+      inSession = true;
+      let buf = '';
+      const onData = (chunk) => {
+        buf += String(chunk);
+        if (buf.includes('MOCK_HANG_READY\n')) {
+          child.stdout?.off('data', onData);
+          resolveReady();
+        }
+      };
+      child.stdout?.on('data', onData);
+    }
+    return child;
+  };
+  return adapter({ ...options, spawnFn, timers });
+}
+
 test('timeout kills the hung session; nonzero exit surfaces code and stderr tail', async (t) => {
   const { behave, seen, adapter } = await setup(t);
   await behave({ hang: true });
-  await rejectsCode(() => adapter({ maxTimeoutMs: 400 }).runJob(REQUEST), 'TIMEOUT_ANGELO_JOB', (err) => err.httpStatus === 504 && err.exitCode === 124 && /400ms/.test(err.message));
+  await rejectsCode(() => createHungSessionAdapter(adapter, { maxTimeoutMs: 400 }).runJob(REQUEST), 'TIMEOUT_ANGELO_JOB', (err) => err.httpStatus === 504 && err.exitCode === 124 && /400ms/.test(err.message));
   assert.deepEqual((await seen()).map((c) => c.op), ['version', 'session']);
   await behave({ exit: 7, stderr: 'x'.repeat(5000) + 'CUDA OOM' });
   await rejectsCode(() => adapter().runJob(REQUEST), 'ENV_ANGELO_FAILED', (err) => err.exitCode === 7 && err.httpStatus === 503 && err.stderrTail.length === 2000 && err.stderrTail.endsWith('CUDA OOM'));
+});
+
+test('default timers wire globalThis.setTimeout to abort a hung child without wall-clock startup race', async (t) => {
+  const { adapter } = await setup(t);
+  let killedSignal = null;
+  const fakeChild = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+    exitCode: null, signalCode: null,
+    kill(signal) { killedSignal = signal; fakeChild.signalCode = signal; fakeChild.emit('exit', null, signal); return true; },
+  });
+  await rejectsCode(() => adapter({ maxTimeoutMs: 20, spawnFn: () => fakeChild }).runJob(REQUEST, { probeFirst: false }), 'TIMEOUT_ANGELO_JOB', (err) => /20ms/.test(err.message));
+  assert.equal(killedSignal, 'SIGTERM');
 });
 
 /** /proc/<pid>/stat 的状态位；comm 可含空格与括号，故取最后一个 ')' 之后隔一位的字符。 */
@@ -239,7 +297,7 @@ test('timeout reaps the whole process tree: a grandchild holding the inherited p
   await behave({ hang: 'grandchild' });
   let grandchildPid = 0;
   t.after(() => { if (grandchildPid && alive(grandchildPid)) process.kill(grandchildPid, 'SIGKILL'); });
-  await rejectsCode(() => adapter({ maxTimeoutMs: 600 }).runJob(REQUEST), 'TIMEOUT_ANGELO_JOB', (err) => /600ms/.test(err.message));
+  await rejectsCode(() => createHungSessionAdapter(adapter, { maxTimeoutMs: 600 }).runJob(REQUEST), 'TIMEOUT_ANGELO_JOB', (err) => /600ms/.test(err.message));
   assert.deepEqual((await seen()).map((c) => c.op), ['version', 'session']);
   grandchildPid = Number(await fs.readFile(path.join(dir, 'grandchild.pid'), 'utf8'));
   assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
@@ -252,7 +310,7 @@ test('a grandchild that ignores SIGTERM is already dead the moment the timeout e
   let grandchildPid = 0;
   // 只作断言失败时的兜底清理，不参与判定
   t.after(() => { if (grandchildPid && alive(grandchildPid)) process.kill(grandchildPid, 'SIGKILL'); });
-  await rejectsCode(() => adapter({ maxTimeoutMs: 600 }).runJob(REQUEST), 'TIMEOUT_ANGELO_JOB');
+  await rejectsCode(() => createHungSessionAdapter(adapter, { maxTimeoutMs: 600 }).runJob(REQUEST), 'TIMEOUT_ANGELO_JOB');
   grandchildPid = Number(await fs.readFile(path.join(dir, 'grandchild.pid'), 'utf8'));
   assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
   // 不轮询、不等待：回收必须在 reject 之前落定
@@ -428,6 +486,7 @@ test('adapter options, launcher resolution and handoff alias fail closed; missin
   assert.throws(() => createAngeloAdapter({ command: ' ', assetRoot: root, angeloBin: launcher }), (err) => err.path === '/command');
   assert.throws(() => createAngeloAdapter({ command: process.execPath, assetRoot: root, angeloBin: launcher, args: '--file' }), (err) => err.path === '/adapter');
   assert.throws(() => createAngeloAdapter({ command: process.execPath, assetRoot: root, angeloBin: launcher, env: 'bad' }), (err) => err.path === '/adapter');
+  assert.throws(() => createAngeloAdapter({ command: process.execPath, assetRoot: root, angeloBin: launcher, timers: {} }), (err) => err.path === '/adapter');
   await rejectsCode(() => adapter({ angeloBin: path.join(bundle, 'no-such-angelo') }).runJob(REQUEST, { probeFirst: false }), 'ENV_BACKEND_UNAVAILABLE');
   await rejectsCode(() => adapter().runJob({ ...REQUEST, kind: 'rigged-mesh' }), 'INVALID_ANGELO_CONTRACT', (err) => err.path === '/request/kind');
   // 安装目录里的解释器与无头入口：按探针的主次版本号找目录，缺一样就报后端不可用，不猜别的版本
