@@ -21,6 +21,33 @@ const hasFfmpeg = (() => {
   return !r.error && r.status === 0;
 })();
 
+const hasFfprobe = (() => {
+  const r = spawnSync('ffprobe', ['-version'], { windowsHide: true });
+  return !r.error && r.status === 0;
+})();
+
+function measureSineAlignment(pcmBuffer, refMono, prerollSamples) {
+  const f = new Float32Array(pcmBuffer.buffer, pcmBuffer.byteOffset, pcmBuffer.byteLength / 4);
+  const sampleCount = f.length / 2;
+  let headEnergy = 0;
+  for (let i = 0; i < prerollSamples; i++) {
+    const s = f[i * 2];
+    headEnergy += s * s;
+  }
+  let dot = 0, normA = 0, normB = 0;
+  for (let i = prerollSamples; i < sampleCount - prerollSamples; i++) {
+    const a = f[i * 2];
+    const b = refMono[i];
+    dot += a * b;
+    normA += a * a;
+    normB += b * b;
+  }
+  return {
+    headRms: Math.sqrt(headEnergy / prerollSamples),
+    correlation: dot / Math.sqrt(normA * normB),
+  };
+}
+
 test('PR-E2 mux-codec：AAC_PREROLL_SAMPLES=1024 参数、libx264 -bf 0 与 +faststart 保持', () => {
   assert.equal(AAC_PREROLL_SAMPLES, 1024);
   const enc = { available: true, h264: 'libx264', vp: null, aac: 'aac', webmAudio: null };
@@ -33,6 +60,7 @@ test('PR-E2 mux-codec：AAC_PREROLL_SAMPLES=1024 参数、libx264 -bf 0 与 +fas
 
   const trim = buildAacPrerollTrimArgs(48000);
   assert.equal(trim.plan.aacPrerollSamples, 1024);
+  assert.equal(trim.containerDecodeTrimFilter, 'atrim=start_sample=0:end_sample=48000,asetpts=PTS-STARTPTS');
   assert.equal(trim.decodeTrimFilter, 'atrim=start_sample=1024:end_sample=49024,asetpts=PTS-STARTPTS');
 
   const ok = assertZeroAacTail({ actualSamples: 48000, targetSamples: 48000 });
@@ -91,16 +119,35 @@ test('PR-E2 mux-codec 真 FFmpeg 端到端：MP4 AAC 封装 + 解码回读严格
     ], { encoding: 'utf8', timeout: 30000, windowsHide: true });
     assert.equal(encRun.status, 0, encRun.stderr);
 
-    // 1) 容器级解码（MP4 elst 生效）：严格 48000 样本，尾缀误差 0
+    const { containerDecodeTrimFilter, decodeTrimFilter } = buildAacPrerollTrimArgs(targetSamples, { aacPrerollSamples: AAC_PREROLL_SAMPLES, sampleRate });
+
+    // 1) 容器级校验 + 解码（MP4 elst 跳过 1024 preroll，containerDecodeTrimFilter 跨 FFmpeg 版本精确收口末帧补零）
+    if (hasFfprobe) {
+      const probeRun = spawnSync('ffprobe', [
+        '-hide_banner', '-v', 'error',
+        '-select_streams', 'a:0',
+        '-show_entries', 'stream=initial_padding,duration_ts,start_pts',
+        '-of', 'json',
+        mp4Path,
+      ], { encoding: 'utf8', timeout: 30000, windowsHide: true });
+      assert.equal(probeRun.status, 0, probeRun.stderr);
+      const streamInfo = JSON.parse(probeRun.stdout).streams?.[0];
+      assert.equal(Number(streamInfo?.initial_padding), AAC_PREROLL_SAMPLES, 'MP4 音频流必须声明 1024 preroll');
+      assert.equal(Number(streamInfo?.duration_ts), targetSamples, 'MP4 elst 时长必须严格等于 48000 样本');
+      assert.equal(Number(streamInfo?.start_pts), 0, 'MP4 音频流起点必须对齐 0');
+    }
     const decRun = spawnSync('ffmpeg', [
       '-hide_banner', '-nostdin', '-v', 'error',
       '-i', mp4Path,
-      '-map', '0:a:0', '-vn', '-f', 'f32le', '-ac', '2', '-ar', String(sampleRate), 'pipe:1',
+      '-map', '0:a:0', '-vn', '-af', containerDecodeTrimFilter, '-f', 'f32le', '-ac', '2', '-ar', String(sampleRate), 'pipe:1',
     ], { timeout: 30000, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
     assert.equal(decRun.status, 0, String(decRun.stderr ?? ''));
     const actualSamples = decRun.stdout.byteLength / 8;
     const report = assertZeroAacTail({ actualSamples, targetSamples, aacPrerollSamples: AAC_PREROLL_SAMPLES });
     assert.equal(report.tailErrorSamples, 0);
+    const decAlign = measureSineAlignment(decRun.stdout, left, AAC_PREROLL_SAMPLES);
+    assert.ok(decAlign.headRms > 0.1, `MP4 elst 生效后首 1024 样本不得为静音前导，实测 headRms=${decAlign.headRms}`);
+    assert.ok(decAlign.correlation > 0.999, `MP4 elst 生效后波形必须与源正弦波同相，实测 corr=${decAlign.correlation}`);
 
     // 2) 裸 AAC 解码（跳过 edit list，无 preroll 补偿）：含 1024 前置延迟+帧尾填充 → 必红
     const rawRun = spawnSync('ffmpeg', [
@@ -117,7 +164,6 @@ test('PR-E2 mux-codec 真 FFmpeg 端到端：MP4 AAC 封装 + 解码回读严格
     );
 
     // 3) 裸 AAC 解码叠加 buildAacPrerollTrimArgs.decodeTrimFilter（跳过 1024 preroll 并精裁）→ 严格 0 尾缀
-    const { decodeTrimFilter } = buildAacPrerollTrimArgs(targetSamples, { aacPrerollSamples: AAC_PREROLL_SAMPLES, sampleRate });
     const trimRun = spawnSync('ffmpeg', [
       '-hide_banner', '-nostdin', '-v', 'error', '-ignore_editlist', '1',
       '-i', mp4Path,
@@ -127,6 +173,9 @@ test('PR-E2 mux-codec 真 FFmpeg 端到端：MP4 AAC 封装 + 解码回读严格
     const trimmedSamples = trimRun.stdout.byteLength / 8;
     const trimmedReport = assertZeroAacTail({ actualSamples: trimmedSamples, targetSamples, aacPrerollSamples: AAC_PREROLL_SAMPLES });
     assert.equal(trimmedReport.tailErrorSamples, 0);
+    const trimAlign = measureSineAlignment(trimRun.stdout, left, AAC_PREROLL_SAMPLES);
+    assert.ok(trimAlign.headRms > 0.1, `decodeTrimFilter 裁剪后首 1024 样本不得为静音前导，实测 headRms=${trimAlign.headRms}`);
+    assert.ok(trimAlign.correlation > 0.999, `decodeTrimFilter 裁剪后波形必须与源正弦波同相，实测 corr=${trimAlign.correlation}`);
   } finally {
     await fsRetryRm(dir, { recursive: true, force: true });
   }

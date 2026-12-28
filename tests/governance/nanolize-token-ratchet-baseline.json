@@ -92,8 +92,8 @@
       "tokens": 5370
     },
     "core/api/mux-codec.mjs": {
-      "loc": 271,
-      "tokens": 2570
+      "loc": 273,
+      "tokens": 2582
     },
     "core/api/offline-cli.mjs": {
       "loc": 91,
@@ -432,8 +432,8 @@
       "tokens": 206
     },
     "core/comp/index.mjs": {
-      "loc": 435,
-      "tokens": 5406
+      "loc": 482,
+      "tokens": 6040
     },
     "core/comp/lut.mjs": {
       "loc": 333,

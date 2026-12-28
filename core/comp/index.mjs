@@ -274,15 +274,37 @@ function readTriplet(val, path, min, max, strictMin = false) {
   return val;
 }
 
-function blendCh(d, s, mode) {
-  if (mode === 'normal') return s;
-  if (mode === 'add') return d + s;
-  if (mode === 'multiply') return d * s;
-  if (mode === 'screen') return d + s - d * s;
-  return d < 0.5 ? 2 * d * s : 1 - 2 * (1 - d) * (1 - s);
+/** W3C 预乘线性 RGBA 通道混合：计入 backdrop alpha (da) 与有效层覆盖度 (effA = sa * opacity) */
+function blendPremulCh(d, da, s, sa, opacity, mode, px, chName) {
+  const effA = sa * opacity;
+  if (effA === 0) return d;
+  const sp = s * opacity;
+  let res;
+  if (mode === 'normal') {
+    res = d * (1 - effA) + sp;
+  } else if (mode === 'add') {
+    res = d + sp;
+  } else if (mode === 'multiply') {
+    res = d * (1 - effA) + sp * (1 - da) + d * sp;
+  } else if (mode === 'screen') {
+    res = d + sp - d * sp;
+  } else {
+    let blendTerm = 0;
+    if (da > 0) {
+      const cb = d / da;
+      const cs = s / sa;
+      if (!Number.isFinite(cb) || !Number.isFinite(cs)) throw pixelNonFinite(px, chName, !Number.isFinite(cb) ? cb : cs);
+      const bVal = cb < 0.5 ? 2 * cb * cs : 1 - 2 * (1 - cb) * (1 - cs);
+      blendTerm = da * effA * bVal;
+    }
+    res = d * (1 - effA) + sp * (1 - da) + blendTerm;
+  }
+  const f = Math.fround(res);
+  if (!Number.isFinite(f)) throw pixelNonFinite(px, chName, f);
+  return f;
 }
 
-/** 线性 RGBA 双缓冲确定性合成（normal / add / multiply / screen / overlay 与 opacity ∈ [0, 1]） */
+/** 预乘线性 RGBA 双缓冲确定性合成（normal / add / multiply / screen / overlay 与 opacity ∈ [0, 1]） */
 export function blendLinearRgba(base, layer, out = new Float32Array(base.length), { opacity = 1, blendMode = 'normal' } = {}) {
   assertRgbaBuf(base, '/base'); assertRgbaBuf(layer, '/layer'); assertRgbaBuf(out, '/out');
   if (layer.length !== base.length || out.length !== base.length) throw invalidArgument('/length', [base.length, layer.length, out.length], '缓冲长度一致');
@@ -294,16 +316,14 @@ export function blendLinearRgba(base, layer, out = new Float32Array(base.length)
     if (!Number.isFinite(sa)) throw pixelNonFinite(px, 'A', sa);
     if (da < 0 || da > 1) throw invalidArgument('/base/alpha', da, '[0, 1] alpha');
     if (sa < 0 || sa > 1) throw invalidArgument('/layer/alpha', sa, '[0, 1] alpha');
-    const effA = sa * opacity, invA = 1 - effA;
+    const effA = sa * opacity;
     for (let c = 0; c < 3; c++) {
       const d = base[i + c], s = layer[i + c];
       if (!Number.isFinite(d)) throw pixelNonFinite(px, CHANNEL_NAMES[c], d);
       if (!Number.isFinite(s)) throw pixelNonFinite(px, CHANNEL_NAMES[c], s);
-      const v = d * invA + blendCh(d, s, blendMode) * effA;
-      if (!Number.isFinite(v)) throw pixelNonFinite(px, CHANNEL_NAMES[c], v);
-      out[i + c] = v;
+      out[i + c] = blendPremulCh(d, da, s, sa, opacity, blendMode, px, CHANNEL_NAMES[c]);
     }
-    out[i + 3] = da + effA * (1 - da);
+    out[i + 3] = Math.fround(da + effA * (1 - da));
   }
   return out;
 }
@@ -328,13 +348,16 @@ function validateStage(stage, path) {
   return out;
 }
 
-function applyStage(buf, st, name, resolveLut) {
-  let lut = null;
-  if (st.lutPath !== undefined) {
-    if (typeof resolveLut !== 'function') throw invalidArgument(`/grade/${name}/lut`, st.lutPath, '需提供 resolveLut 回调');
-    lut = resolveLut(st.lutPath, { stage: name });
-    if (!lut || typeof lut !== 'object' || !(lut.table instanceof Float32Array)) throw invalidArgument(`/grade/${name}/lut`, lut, '有效 1D LUT 对象');
-  }
+function resolveStageLut(st, name, resolveLut) {
+  if (st.lutPath === undefined) return null;
+  if (typeof resolveLut !== 'function') throw invalidArgument(`/grade/${name}/lut`, st.lutPath, '需提供 resolveLut 回调');
+  const lut = resolveLut(st.lutPath, { stage: name });
+  if (!lut || typeof lut !== 'object' || !(lut.table instanceof Float32Array)) throw invalidArgument(`/grade/${name}/lut`, lut, '有效 1D LUT 对象');
+  return lut;
+}
+
+function applyStages(buf, stages, resolveLut) {
+  const prepared = stages.map(({ st, name }) => ({ st, lut: resolveStageLut(st, name, resolveLut) }));
   for (let i = 0; i < buf.length; i += CHANNELS) {
     const px = `/pixels/${i >> 2}`;
     let r = buf[i], g = buf[i + 1], b = buf[i + 2];
@@ -343,26 +366,46 @@ function applyStage(buf, st, name, resolveLut) {
       const idx = [r, g, b, a].findIndex((v) => !Number.isFinite(v));
       throw pixelNonFinite(px, CHANNEL_NAMES[idx], buf[i + idx]);
     }
-    if (st.exp !== undefined) { r *= st.exp; g *= st.exp; b *= st.exp; }
-    if (st.gain) { r *= st.gain[0]; g *= st.gain[1]; b *= st.gain[2]; }
-    if (st.lift) { r += st.lift[0]; g += st.lift[1]; b += st.lift[2]; }
-    if (st.gamma) {
-      if (st.gamma[0] !== 1 && r > 0) r **= 1 / st.gamma[0];
-      if (st.gamma[1] !== 1 && g > 0) g **= 1 / st.gamma[1];
-      if (st.gamma[2] !== 1 && b > 0) b **= 1 / st.gamma[2];
+    if (a === 0) {
+      buf[i] = 0; buf[i + 1] = 0; buf[i + 2] = 0; buf[i + 3] = 0;
+      continue;
     }
-    if (st.contrast !== undefined) { r = (r - 0.18) * st.contrast + 0.18; g = (g - 0.18) * st.contrast + 0.18; b = (b - 0.18) * st.contrast + 0.18; }
-    if (st.sat !== undefined) { const y = 0.2126 * r + 0.7152 * g + 0.0722 * b; r = y + (r - y) * st.sat; g = y + (g - y) * st.sat; b = y + (b - y) * st.sat; }
-    if (st.curve !== undefined && st.curve !== 1) { r = (r - 0.18) * st.curve + 0.18; g = (g - 0.18) * st.curve + 0.18; b = (b - 0.18) * st.curve + 0.18; }
-    if (lut) { r = lookupLut1D(r, lut); g = lookupLut1D(g, lut); b = lookupLut1D(b, lut); }
-    if (!Number.isFinite(r)) throw pixelNonFinite(px, 'R', r);
-    if (!Number.isFinite(g)) throw pixelNonFinite(px, 'G', g);
-    if (!Number.isFinite(b)) throw pixelNonFinite(px, 'B', b);
-    buf[i] = r; buf[i + 1] = g; buf[i + 2] = b; buf[i + 3] = a;
+    // 合成工作缓冲为预乘线性 RGBA：非线性调色前先解预乘，避免透明区域与不透明区域色度漂移
+    r /= a; g /= a; b /= a;
+    if (!Number.isFinite(Math.fround(r))) throw pixelNonFinite(px, 'R', Math.fround(r));
+    if (!Number.isFinite(Math.fround(g))) throw pixelNonFinite(px, 'G', Math.fround(g));
+    if (!Number.isFinite(Math.fround(b))) throw pixelNonFinite(px, 'B', Math.fround(b));
+    for (const { st, lut } of prepared) {
+      if (st.exp !== undefined) { r *= st.exp; g *= st.exp; b *= st.exp; }
+      if (st.gain) { r *= st.gain[0]; g *= st.gain[1]; b *= st.gain[2]; }
+      if (st.lift) { r += st.lift[0]; g += st.lift[1]; b += st.lift[2]; }
+      if (st.gamma) {
+        if (st.gamma[0] !== 1 && r > 0) r **= 1 / st.gamma[0];
+        if (st.gamma[1] !== 1 && g > 0) g **= 1 / st.gamma[1];
+        if (st.gamma[2] !== 1 && b > 0) b **= 1 / st.gamma[2];
+      }
+      if (st.contrast !== undefined) { r = (r - 0.18) * st.contrast + 0.18; g = (g - 0.18) * st.contrast + 0.18; b = (b - 0.18) * st.contrast + 0.18; }
+      if (st.sat !== undefined) { const y = 0.2126 * r + 0.7152 * g + 0.0722 * b; r = y + (r - y) * st.sat; g = y + (g - y) * st.sat; b = y + (b - y) * st.sat; }
+      if (st.curve !== undefined && st.curve !== 1) { r = (r - 0.18) * st.curve + 0.18; g = (g - 0.18) * st.curve + 0.18; b = (b - 0.18) * st.curve + 0.18; }
+      if (!Number.isFinite(Math.fround(r))) throw pixelNonFinite(px, 'R', Math.fround(r));
+      if (!Number.isFinite(Math.fround(g))) throw pixelNonFinite(px, 'G', Math.fround(g));
+      if (!Number.isFinite(Math.fround(b))) throw pixelNonFinite(px, 'B', Math.fround(b));
+      if (lut) {
+        r = lookupLut1D(r, lut); g = lookupLut1D(g, lut); b = lookupLut1D(b, lut);
+        if (!Number.isFinite(Math.fround(r))) throw pixelNonFinite(px, 'R', Math.fround(r));
+        if (!Number.isFinite(Math.fround(g))) throw pixelNonFinite(px, 'G', Math.fround(g));
+        if (!Number.isFinite(Math.fround(b))) throw pixelNonFinite(px, 'B', Math.fround(b));
+      }
+    }
+    const fr = Math.fround(r * a), fg = Math.fround(g * a), fb = Math.fround(b * a);
+    if (!Number.isFinite(fr)) throw pixelNonFinite(px, 'R', fr);
+    if (!Number.isFinite(fg)) throw pixelNonFinite(px, 'G', fg);
+    if (!Number.isFinite(fb)) throw pixelNonFinite(px, 'B', fb);
+    buf[i] = fr; buf[i + 1] = fg; buf[i + 2] = fb; buf[i + 3] = a;
   }
 }
 
-/** 线性 RGBA 调色管线：支持 { lift?, gamma?, gain? } 与三级 { pre?, look?, post? }，越界/非法字段/路径逃逸 fail-closed */
+/** 预乘线性 RGBA 调色管线：支持 { lift?, gamma?, gain? } 与三级 { pre?, look?, post? }，先解预乘调色再重新预乘；越界/溢出 fail-closed */
 export function applyGradeLinearRgba(rgba, grade, out = new Float32Array(rgba.length), { resolveLut } = {}) {
   assertRgbaBuf(rgba, '/rgba'); assertRgbaBuf(out, '/out');
   if (out.length !== rgba.length) throw invalidArgument('/out', out.length, `长度 ${rgba.length}`);
@@ -375,12 +418,16 @@ export function applyGradeLinearRgba(rgba, grade, out = new Float32Array(rgba.le
   if (!isStage && !isCdl && !isLegacy) throw invalidArgument('/grade', keys, '{lift,gamma,gain} | {pre,look,post} | {paletteHex,contrastCurve,saturation}');
   if (out !== rgba) out.set(rgba);
   if (isStage) {
-    for (const name of ['pre', 'look', 'post']) if (grade[name] !== undefined) applyStage(out, validateStage(grade[name], `/grade/${name}`), name, resolveLut);
+    const stages = [];
+    for (const name of ['pre', 'look', 'post']) {
+      if (grade[name] !== undefined) stages.push({ name, st: validateStage(grade[name], `/grade/${name}`) });
+    }
+    applyStages(out, stages, resolveLut);
   } else if (isCdl) {
-    applyStage(out, validateStage(grade, '/grade'), 'cdl', resolveLut);
+    applyStages(out, [{ name: 'cdl', st: validateStage(grade, '/grade') }], resolveLut);
   } else {
     const legacy = grade.saturation !== undefined ? { contrastCurve: grade.contrastCurve, saturation: grade.saturation } : { contrastCurve: grade.contrastCurve };
-    applyStage(out, validateStage(legacy, '/grade'), 'legacy', resolveLut);
+    applyStages(out, [{ name: 'legacy', st: validateStage(legacy, '/grade') }], resolveLut);
   }
   return out;
 }

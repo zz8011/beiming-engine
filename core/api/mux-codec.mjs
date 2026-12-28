@@ -62,7 +62,7 @@ export function encodeStereoFloatWav(audio) {
   return buf;
 }
 
-/** 生成 AAC preroll 补偿与精确样本裁剪滤镜串（encodeFilter 精确封帧，decodeTrimFilter 跳过 preroll 零尾缀裁切） */
+/** 生成 AAC preroll 补偿与精确样本裁剪滤镜串（encodeFilter 精确封帧，containerDecodeTrimFilter 容器解码零尾缀裁切，decodeTrimFilter 裸流跳过 preroll 裁切） */
 export function buildAacPrerollTrimArgs(targetSamples, { aacPrerollSamples = AAC_PREROLL_SAMPLES, sampleRate = 48000 } = {}) {
   let plan;
   try {
@@ -73,6 +73,8 @@ export function buildAacPrerollTrimArgs(targetSamples, { aacPrerollSamples = AAC
   return Object.freeze({
     plan,
     encodeFilter: `apad,atrim=start_sample=0:end_sample=${plan.targetSamples},asetpts=PTS-STARTPTS`,
+    // FFmpeg <= 8.1 的 mov 解复用器仅按 elst.media_time 跳过首部 preroll，不按 elst.segment_duration 裁除末帧补零，解码侧显式截断至 targetSamples 保证跨版本 0 尾缀。
+    containerDecodeTrimFilter: `atrim=start_sample=0:end_sample=${plan.targetSamples},asetpts=PTS-STARTPTS`,
     decodeTrimFilter: `atrim=start_sample=${plan.trimStartSample}:end_sample=${plan.trimEndSample},asetpts=PTS-STARTPTS`,
   });
 }
