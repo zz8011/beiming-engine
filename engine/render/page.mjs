@@ -211,6 +211,8 @@ const stderrLog = { info: m => console.error(m), warn: m => console.error(`[提�
  * @param {boolean} [o.lenientAssets]       非脚本 / 文档类的本地 404 只记提示（默认判失败）
  * @param {boolean} [o.allowGlErrors]       着色器错误只记提示（调试用；默认判失败）
  * @param {boolean} [o.contract=true]       READY 后核对页面约定（DUR / render / FPS / TEXTS / 版本），不符退出码 4
+ * @param {object} [o.browser=null]         已开好的 Playwright Browser（如 QA 回访页与渲染页同浏览器）：跳过冷启动，
+ *                                          close() 只关本页所属上下文，不动共享浏览器
  * @param {number} [o.readyTimeoutMs]       等 READY 的上限（毫秒）
  * @param {{info,warn,error}} [o.log]       日志（默认只打印错误到 stderr）
  * @param {{closer: Function}} [o.life]     收尾登记（lib/command.mjs 的 Lifecycle）：浏览器登记为异步关闭，收到信号时也会被关掉
@@ -225,6 +227,7 @@ export async function openFilm(dir, {
   gpu, angle, allowNetwork = false, lenientAssets = false, allowGlErrors = false,
   effectiveFilm = null, filmDir = null,
   contract = true, pageQa = false, readyTimeoutMs: readyMs = readyTimeoutMs(), frameTimeoutMs: defaultFrameMs = null, hintAfterMs = 15000, log = quiet, life = null,
+  browser: sharedBrowser = null,
 } = {}) {
   const { rel } = locateFilm(dir);
   const { angle: ANGLE, source: angleSource } = resolveAngle(angle);
@@ -249,20 +252,26 @@ export async function openFilm(dir, {
     }
   }
   const origin = `http://127.0.0.1:${srv.port}`;
+  // sharedBrowser（QA 回访页等）：复用已开浏览器，不重复冷启动；close 只关本页上下文。
+  // newPage 之前可能就被关闭（初始化失败路径），用 openedPage 兜底，shared 模式下不动共享浏览器。
+  const shared = sharedBrowser !== null && sharedBrowser !== undefined;
   let browser;
+  let openedPage = null;
   try {
-    browser = await launchBrowser({ angle: ANGLE, handleSignals, timeoutMs: readyMs, signal });
+    browser = shared ? sharedBrowser : await launchBrowser({ angle: ANGLE, handleSignals, timeoutMs: readyMs, signal });
   } catch (err) {
     clearFilmOverrides();
     throw err;
   }
   if (signal?.aborted) {
     clearFilmOverrides();
-    await raceTimeout(browser.close(), 5000);
+    await raceTimeout(shared ? (openedPage ? openedPage.context().close().catch(() => {}) : Promise.resolve()) : browser.close(), 5000);
     throw signal.reason;
   }
   let closing = null, unregister = () => {};
-  const close = () => (closing ??= (unregister(), clearFilmOverrides(), raceTimeout(browser.close(), 10000)));
+  const close = () => (closing ??= (unregister(), clearFilmOverrides(), shared
+    ? raceTimeout(openedPage ? openedPage.context().close().catch(() => {}) : Promise.resolve(), 10000)
+    : raceTimeout(browser.close(), 10000)));
   if (life) unregister = life.closer(close);
   let fatal = null, rejectFailed;
   const failed = new Promise((_, reject) => { rejectFailed = reject; });
@@ -307,6 +316,7 @@ export async function openFilm(dir, {
       timeoutMs: readyMs, signal, where: dir || '页面', action: '初始化页面', code: 'timeout.page',
       hint: '浏览器新建页面或注入探针卡住：减少 --workers 或检查无头浏览器进程状态',
     });
+    openedPage = page;
     page.on('pageerror', e => {
       const where = String(e.stack ?? '').split('\n').slice(1, 3).map(s => s.trim()).join(' ← ');
       note(`[页面错误] ${e.message}`);

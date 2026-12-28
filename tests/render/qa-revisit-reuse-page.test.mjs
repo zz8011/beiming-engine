@@ -1,7 +1,9 @@
-// 回归（item:2061 / run 52367953438）：文字峰值 QA 回访（replay/seek）必须复用本路已开的页面，
-// 不得在渲完 100% 帧后另起冷浏览器——Windows SwiftShader 满载 runner 上该冷启动曾与别路关浏览器并发竞态
-// 触发 timeout.page（page.mjs 打开页面超时，exit 124），把整个出正式版步骤判挂。
-// 负向断言（修前必红）：openFilmFn 每被多调一次就抛错；workers=1 且 firstFilm 已给时 QA 回访不得再开浏览器。
+// 回归（item:2061 / run 52367953438）：文字峰值 QA 回访（replay/seek）必须开在渲染页所属的同一浏览器里
+// （全新页保证 sequential 镜头单向状态隔离与取证页 times/reads 只含回访渲染），不得冷启新浏览器进程——
+// Windows SwiftShader 满载 runner 上，渲完 100% 帧后冷启动与别路关浏览器并发竞态触发 timeout.page（exit 124）。
+// 负向断言（修前必红）：openFilmFn 不带 browser 选项被调（= 冷启浏览器）即抛错；
+// sequential 镜头若把回访渲在本路生产页上，单调时间守卫立即抛错（Codex P1 #5078350782 的复现）。
+// win32 跳过：假编码器是 node 脚本，同并发模型由 tests/qa/v11-contrast.test.mjs 真浏览器用例覆盖。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { test } from 'node:test';
@@ -94,13 +96,18 @@ function makeTinyPng(w = 16, h = 16) {
   ]);
 }
 
-/** 假影片页：文字 alpha 恒 0.5（永不完全显现）→ 峰值只能到分块结束回访补取样。 */
-function makeTextPeakFilm() {
+/**
+ * 假影片页实例。stateful：单向状态模拟（拒绝回退时间）——sequential 镜头的回访若被渲在生产页上必抛错。
+ * times 记录本页经历过的 render(t)，供断言「取证页只含回访渲染」。
+ */
+function makeFilmInstance({ browser, stateful, alphas }) {
   let fatal = null;
   let rejectFailed;
   const failed = new Promise((_, reject) => { rejectFailed = reject; });
   failed.catch(() => {});
-  const row = (f) => ({ f, t: f / 24, texts: [{ id: 'title', text: '片名', box: [2, 2, 12, 12], alpha: 0.5 }], runs: [], dom: [], plates: [], contrast: [] });
+  const times = [];
+  let lastT = -1;
+  const row = (f) => ({ f, t: f / 24, texts: [{ id: 'title', text: '片名', box: [2, 2, 12, 12], alpha: alphas[f] }], runs: [], dom: [], plates: [], contrast: [] });
   const session = {
     send: async (method, params = {}) => {
       if (method === 'Page.captureScreenshot') return { data: makeTinyPng(params.clip?.width ?? 16, params.clip?.height ?? 16).toString('base64') };
@@ -109,13 +116,22 @@ function makeTextPeakFilm() {
       return {};
     },
   };
-  return {
+  const film = {
     origin: 'http://127.0.0.1:1',
+    browser,
+    times,
     page: {
       evaluate: async (fn, arg) => {
         const src = String(fn);
+        if (arg && typeof arg === 'object' && 't' in arg) {
+          const t = arg.t;
+          // 单调时间守卫：单向状态模拟拒绝回退（Codex P1 #5078350782 复现）
+          if (stateful && t < lastT - 1e-9) throw new Error(`backwards time: ${t} < ${lastT}`);
+          lastT = Math.max(lastT, t);
+          times.push(t);
+          return 0;
+        }
         if (arg && typeof arg === 'object' && 'frame' in arg && 'fps' in arg) return row(arg.frame);
-        if (arg && typeof arg === 'object' && 't' in arg) return 0;   // render(t) / 收尾上下文检查
         if (src.includes('backgroundCSS')) return { scrollX: 0, scrollY: 0, text: 'css', layer: 'css' };
         if (src.includes('document.fonts')) return { faces: [], set: [], errors: [] };
         if (src.includes('platesErr')) return { three: false, platesErr: null };
@@ -135,10 +151,69 @@ function makeTextPeakFilm() {
     close: async () => {},
     fail(err) { if (!fatal) { fatal = err; rejectFailed(err); } },
   };
+  return film;
 }
 
-test('QA 文字峰值回访复用本路页面：渲完 100% 帧后不再开新浏览器（修前 openFilmFn 多调一次必红）', async () => {
-  const dir = mkTmp('bm-qa-revisit-');
+const runOpts = {
+  dir: '.', query: '', w: 16, h: 16, fps: 24, chunks: [[0, 4]], workers: 1,
+  intermediate: 'png', outputs: [{ kind: 'master', vf: 'format=yuv420p', args: ['-c:v', 'libx264', '-preset', 'ultrafast'] }],
+  signal: new AbortController().signal, live: new Set(), frameTimeoutMs: 60_000, spoolInput: true, serializeOpen: true,
+};
+
+for (const evaluation of ['absolute', 'sequential']) {
+  test(`QA 文字峰值回访开在渲染页同浏览器内（${evaluation}，冷启浏览器/回访上生产页必红）`, { skip: process.platform === 'win32' ? '假编码器是 node 脚本，win32 由 v11-contrast 真浏览器用例覆盖同并发模型' : false }, async () => {
+    const dir = mkTmp('bm-qa-revisit-');
+    const prevEnv = { FFMPEG: process.env.FFMPEG, FFPROBE: process.env.FFPROBE, BM_FAKE_GRAY_FRAME_BYTES: process.env.BM_FAKE_GRAY_FRAME_BYTES };
+    try {
+      const gray = telemetrySize(16, 16, 4);
+      process.env.BM_FAKE_GRAY_FRAME_BYTES = String(gray.w * gray.h);
+      process.env.FFMPEG = writeNodeTool(dir, 'fake-ffmpeg', FAKE_FFMPEG_CJS);
+      process.env.FFPROBE = writeNodeTool(dir, 'fake-ffprobe', FAKE_FFPROBE_CJS);
+
+      // alpha：第 3 帧最高（0.9）但亚 1 → 峰值定在第 3 帧、未经即时取样 → 分块结束回访补取样
+      const alphas = [0.5, 0.5, 0.5, 0.9];
+      const sharedBrowser = { id: 'shared-browser' };
+      const production = makeFilmInstance({ browser: sharedBrowser, stateful: true, alphas });
+      let coldOpens = 0, siblingOpens = 0;
+      // 负向钩子：不带 browser 选项（= 冷启浏览器进程）必抛；带 browser 给全新隔离页
+      const openFilmFn = async (_dir, opts = {}) => {
+        if (!opts.browser) {
+          coldOpens++;
+          throw new Error('QA 回访冷启了新浏览器进程：应开在渲染页所属的同一浏览器内');
+        }
+        assert.equal(opts.browser, sharedBrowser, '回访必须复用本路已开的浏览器');
+        siblingOpens++;
+        return makeFilmInstance({ browser: sharedBrowser, stateful: true, alphas });
+      };
+      const qaSpec = { width: 16, height: 16, frames: 4, fps: 24, plates: { maxStdPx: 2, minCoverage: 0.9 }, evaluation: [] };
+      const shots = [{ id: 's1', in: 0, out: 4, raw: { evaluation } }];
+      const res = await renderRange({
+        ...runOpts,
+        workDir: dir, qaSpec, shots, openOptions: {}, firstFilm: production, openFilmFn,
+      });
+
+      assert.equal(coldOpens, 0, '回访全程不得冷启浏览器（旧实现退出码必红）');
+      assert.equal(siblingOpens, 1, '回访页应开在同一浏览器内（全新隔离页）');
+      assert.equal(res.stats.renderedFrames, 4);
+      const contrast = res.qaRecords.texts.frames[3].contrast;
+      assert.equal(contrast.length, 1, '第 3 帧峰值应经回访补取样并记入 contrast');
+      assert.equal(contrast[0].id, 'title');
+      // 单调时间守卫：生产页只经历 0–3 前向渲染，sequential 回访若被渲在生产页上早已抛错
+      assert.deepEqual(production.times, [0, 1 / 24, 2 / 24, 3 / 24], '生产页只经历前向渲染');
+      assert.equal(contrast[0].separable, false);
+      assert.equal(runOpts.live.size, 0, '收尾后 live 子进程集合必须清零');
+    } finally {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      await fsRetryRm(dir, { recursive: true, force: true, maxRetries: 10, baseDelayMs: 50, maxDelayMs: 200 });
+    }
+  });
+}
+
+test('QA 回访隔离性：取证页 times 只含回访渲染（sequential 全历史 / absolute 只目标帧）', { skip: process.platform === 'win32' ? '假编码器是 node 脚本，win32 由 v11-contrast 真浏览器用例覆盖' : false }, async () => {
+  const dir = mkTmp('bm-qa-revisit-iso-');
   const prevEnv = { FFMPEG: process.env.FFMPEG, FFPROBE: process.env.FFPROBE, BM_FAKE_GRAY_FRAME_BYTES: process.env.BM_FAKE_GRAY_FRAME_BYTES };
   try {
     const gray = telemetrySize(16, 16, 4);
@@ -146,26 +221,33 @@ test('QA 文字峰值回访复用本路页面：渲完 100% 帧后不再开新�
     process.env.FFMPEG = writeNodeTool(dir, 'fake-ffmpeg', FAKE_FFMPEG_CJS);
     process.env.FFPROBE = writeNodeTool(dir, 'fake-ffprobe', FAKE_FFPROBE_CJS);
 
-    const live = new Set();
-    const ac = new AbortController();
-    const film = makeTextPeakFilm();
-    let opens = 0;
-    // 负向钩子：QA 回访若仍另起浏览器（旧行为），这里直接抛错，测试必红
-    const openFilmFn = async () => { opens++; throw new Error('QA 回访不得新开浏览器：应复用本路已开页面'); };
-    const qaSpec = { width: 16, height: 16, frames: 4, fps: 24, plates: { maxStdPx: 2, minCoverage: 0.9 }, evaluation: [] };
-    const res = await renderRange({
-      dir: '.', query: '', w: 16, h: 16, fps: 24, chunks: [[0, 4]], workers: 1,
-      intermediate: 'png', outputs: [{ kind: 'master', vf: 'format=yuv420p', args: ['-c:v', 'libx264', '-preset', 'ultrafast'] }],
-      workDir: dir, qaSpec, openOptions: {}, firstFilm: film, openFilmFn,
-      signal: ac.signal, live, frameTimeoutMs: 60_000, spoolInput: true, serializeOpen: true,
-    });
-
-    assert.equal(opens, 0, '回访全程不得调用 openFilmFn（旧实现会冷启新浏览器，此处必红）');
-    assert.equal(res.stats.renderedFrames, 4);
-    assert.equal(res.qaRecords.texts.frames[0].contrast.length, 1,
-      'alpha 恒 0.5 的文字峰值应经回访补取样并记入 contrast');
-    assert.equal(res.qaRecords.texts.frames[0].contrast[0].id, 'title');
-    assert.equal(live.size, 0, '收尾后 live 子进程集合必须清零');
+    const alphas = [0.5, 0.5, 0.5, 0.9];
+    const cases = [
+      { evaluation: 'absolute', expectedTimes: [3 / 24] },
+      { evaluation: 'sequential', expectedTimes: [0, 1 / 24, 2 / 24, 3 / 24] },
+    ];
+    for (const [i, { evaluation, expectedTimes }] of cases.entries()) {
+      const sharedBrowser = { id: `shared-${evaluation}` };
+      const production = makeFilmInstance({ browser: sharedBrowser, stateful: true, alphas });
+      const siblings = [];
+      const openFilmFn = async (_dir2, opts = {}) => {
+        assert.ok(opts.browser, '回访不得冷启浏览器');
+        const sibling = makeFilmInstance({ browser: sharedBrowser, stateful: true, alphas });
+        siblings.push(sibling);
+        return sibling;
+      };
+      const qaSpec = { width: 16, height: 16, frames: 4, fps: 24, plates: { maxStdPx: 2, minCoverage: 0.9 }, evaluation: [] };
+      const shots = [{ id: 's1', in: 0, out: 4, raw: { evaluation } }];
+      const workDir = path.join(dir, `case-${i}`);
+      fs.mkdirSync(workDir);
+      await renderRange({
+        ...runOpts,
+        workDir, qaSpec, shots, openOptions: {}, firstFilm: production, openFilmFn,
+      });
+      assert.equal(siblings.length, 1);
+      // 取证页只含回访渲染：absolute 直取目标帧，sequential 从分块开头重放——都不能混入生产页历史
+      assert.deepEqual(siblings[0].times, expectedTimes, `${evaluation} 回访页的渲染时间线必须隔离`);
+    }
   } finally {
     for (const [k, v] of Object.entries(prevEnv)) {
       if (v === undefined) delete process.env[k];
