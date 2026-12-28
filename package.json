@@ -99,6 +99,7 @@
     "core/api/run-pipeline.mjs",
     "core/api/server-helpers.mjs",
     "core/api/server.mjs",
+    "core/api/shot-preview.mjs",
     "core/api/stream-sink.mjs",
     "core/api/transport.mjs",
     "core/api/verbs.mjs",

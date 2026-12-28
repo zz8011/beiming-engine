@@ -14,6 +14,7 @@ import { writeFailureRepro } from './repro-helper.mjs';
 import { audioDelta, audioInfo, beatsFor, compareFrameMetrics, exposure, paramChanges, videoInfo, wavInfo } from './media-inspect.mjs';
 import { assertValidPlan, createOutputSink, isPlan } from './stream-sink.mjs';
 import { audioChannels, captureRun, loadDeclaredTracks, registryFor, resolveRunId } from './run-pipeline.mjs';
+import { renderBlindAudioSlate, renderShotPreview } from './shot-preview.mjs';
 
 const clock = () => performance.now();
 const elapsed = (start) => Math.max(0, performance.now() - start);
@@ -65,6 +66,22 @@ export async function preview(planOrSpec, opts = {}) {
   const id = resolveRunId(opts);
   try {
     const plan = resolvePlan(planOrSpec, { ...opts, runId: id });
+    const mode = opts.mode ?? 'stills';
+    if (mode !== 'stills' && mode !== 'clip' && mode !== 'blind-audio') {
+      throw invalid("preview mode 仅支持 'stills' | 'clip' | 'blind-audio'", '/mode', opts.mode);
+    }
+    if (mode === 'clip' || mode === 'blind-audio') {
+      const clipResult = mode === 'blind-audio' || opts.blindAudio === true
+        ? await renderBlindAudioSlate(plan, { ...opts, runId: id })
+        : await renderShotPreview(plan, { ...opts, runId: id });
+      return {
+        ...clipResult,
+        lockHash: plan.lockHash,
+        baseLockHash: plan.lockHash,
+        plan,
+        previewMs: elapsed(start),
+      };
+    }
     const total = plan.output.frames;
     const count = opts.frames === undefined ? Math.min(4, total) : opts.frames;
     if (!Number.isSafeInteger(count) || count < 1 || count > total) {
