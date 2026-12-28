@@ -1,1 +1,0 @@
-- 修复 `engine/audio/_file_lock.py` 与 `engine/audio/sfx_judge.py` 缺少 `from __future__ import annotations` 导致 Python 3.9 运行期解析 PEP 604 联合类型注解时报 `TypeError` 的问题，并新增打包 `.py` 文件 Python 3.9 兼容性静态守卫与负向单测 `tests/tools/test_packed_py39_compat.py`。

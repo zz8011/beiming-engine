@@ -1,1 +1,0 @@
-- 修复 `.github/workflows/release.yml` 在 `npm pack` 与 `npm publish --provenance` 期间未隔离根级非默认 `README.*.md`（如 `README.zh-CN.md`）导致 npm 将中文版写入 `readmeFilename` 的问题，新增 `tools/ci/release-readme-gate.mjs` 与 `trap` 失败回滚及 fail-closed 断言，对作品画面与混音无影响。

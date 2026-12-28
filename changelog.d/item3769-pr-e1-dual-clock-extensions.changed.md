@@ -1,1 +1,0 @@
-- 实现 `DirectorSpec v2` 到 `FilmIR` / `OTIO v0.18.1` 的双时钟与外观扩展闭环（`extensions['beiming.cut'|'beiming.look']` 透传、OTIO `source_range`/`available_range` 往返对齐与 `lockHash` 敏感性校验），收紧 `sourceStart < sourceTotal`、`sharedClockId` 保留键防御与 `relative_module_path` 空白/空段/`style_anchor.frames[].uri` 安全校验；无扩展旧 `irVersion: "1.0"` `lockHash` 逐比特零漂移。

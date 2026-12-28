@@ -1,1 +1,0 @@
-- `render()` 入口加两条 Fail-Closed 守卫，排在解析计划之前：收到 `codecMode: 'fast'`（含大小写、首尾空白、数组等变体）报 `INVALID_ARGUMENT`，硬件编码不进终渲母带；进程环境里 `BEIMING_AUDIO_STEMS` 设了非空值时报 `ENV_AUDIO_STEMS_SET`（它是统一出片传给声音脚本的分轨输出目录，不该带进母带渲染），未设置与空字符串不受影响。以前 `render()` 不看这两项，导出了该变量再调用 `render()` 的脚本现在会直接报错；母带的编码参数没动，仍固定走 `libx264`。
