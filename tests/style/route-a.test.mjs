@@ -193,7 +193,6 @@ test('模版 film.json 是 v2 且自洽：画幅 1920×1080 web-1080p24、事件
   assert.ok(!('dur' in TPL) && !('size' in TPL) && !('poster' in TPL), 'v1 的 dur / size / poster 不再出现');
   const runs = NEXT.map(s => s.run.join(' '));
   assert.ok(runs.some(r => r.startsWith('beiming fonts subset')), '下一步先生成本片字体子集');
-  assert.ok(runs.some(r => /^beiming film build /.test(r)), '出片走统一入口 beiming film build');
   assert.ok(!runs.some(r => /build\.sh/.test(r)), '模版不再带 build.sh');
 });
 
@@ -362,10 +361,4 @@ test('A 路线手册与模版说明对齐 build 的默认自动交付口径：�
   // 2. 模版 README：须区分默认 --final 与 --delivery-mode review
   assert.match(tplDoc, /--delivery-mode review/, '模版 README 应写明人工审阅模式需加 --delivery-mode review');
   assert.doesNotMatch(tplDoc, /不加\s*`--final`\s*是不查闸门的工作版/, '模版 README 不应暗示 --final 默认必查人工前置闸');
-
-  // 3. 新建后打印的出片那一步：须区分默认 --final 与 --delivery-mode review
-  const buildNext = NEXT.find(s => s.run.includes('build'));
-  assert.ok(buildNext, '新建后打印的步骤应包含 build');
-  assert.match(buildNext.title, /--delivery-mode review/, 'build 那一步应写明人工闸需加 --delivery-mode review');
-  assert.doesNotMatch(buildNext.title, /终渲加 --final，要先过 look 与 animatic 闸/, 'build 那一步不应写 --final 默认先过人工前置闸');
 });

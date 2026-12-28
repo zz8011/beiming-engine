@@ -67,16 +67,6 @@
         { "stage": "check", "title": "只读检查：作品描述、页面契约、档位、镜头表与闸门",
           "run": ["beiming", "film", "check", "{dir}"],
           "requires": ["chrome"] },
-        { "stage": "look", "title": "风格关键帧与联系表，给用户定画风（D08 的 look 闸；要做长片的先等用户认可）",
-          "run": ["beiming", "film", "stills", "{dir}"],
-          "requires": ["chrome", "ffmpeg"] },
-        { "stage": "animatic", "title": "半分辨率动态预演（时长、切点、声音事件同正片），给用户确认节奏（animatic 闸）",
-          "run": ["beiming", "film", "animatic", "{dir}"],
-          "requires": ["chrome", "ffmpeg", "python"] },
-        { "stage": "build", "title": "出片：声音 → 逐帧 → 封装 → 网页版 → 机器 QA（工作版；终渲加 --final 默认自动交付不拦人工前置闸，需先过 look 与 animatic 闸时另加 --delivery-mode review）",
-          "run": ["beiming", "film", "build", "{dir}"],
-          "requires": ["chrome", "ffmpeg", "python"],
-          "output": "{dir}/out/latest" },
         { "stage": "check", "title": "改完后跑仓库规范检查（A 路线规则：画风、镜头表、字体、底板）",
           "run": ["npm", "run", "check:repo", "--", "--only", "route-a"] }
       ]
@@ -148,13 +138,6 @@
           "run": ["beiming", "b", "preflight", "{dir}"],
           "env": { "R3D_BIN": { "describe": "渲染程序用 beiming install r3d 装（装 npm 包时已自动装过），装好自动找到，不用设；自己编译的才填它的完整路径", "required": false } },
           "requires": ["r3d", "ffmpeg"] },
-        { "stage": "look", "title": "先渲三帧草图给用户定画风（look 闸），PNG 在 {dir}/out/<run-id>/stills/",
-          "run": ["beiming", "film", "stills", "{dir}", "--frames", "0,{midFrame},{lastFrame}"],
-          "requires": ["r3d", "gpu"] },
-        { "stage": "build", "title": "出片：原生母版 + 网页版 + 成片检查 + 机器 QA（工作版；终渲加 --final），产物在 {dir}/out/<run-id>/，out/latest 写着最近一次的 run-id",
-          "run": ["beiming", "film", "build", "{dir}"],
-          "requires": ["r3d", "gpu", "ffmpeg", "python"],
-          "output": "{dir}/out/latest" },
         { "stage": "check", "title": "改完后跑仓库规范检查",
           "run": ["npm", "run", "check:repo"] }
       ]
@@ -200,13 +183,6 @@
         ]
       },
       "next": [
-        { "stage": "look", "title": "先出关键帧给用户定画风（D08 的 look 闸）",
-          "run": ["beiming", "film", "stills", "{dir}"],
-          "requires": ["chrome", "gpu"] },
-        { "stage": "build", "title": "出片（工作版）：混音 → 逐帧视频 → 封装（−14 LUFS）→ 海报 → 联系表 → 机器 QA",
-          "run": ["beiming", "film", "build", "{dir}"],
-          "requires": ["python", "ffmpeg", "chrome", "gpu"],
-          "output": "{dir}/out/latest" },
         { "stage": "check", "title": "改完后跑仓库规范检查", "run": ["npm", "run", "check:repo"] }
       ]
     },
@@ -247,16 +223,6 @@
       "next": [
         { "stage": "build", "title": "取片名用的开源字体（每个做片文件夹一次，约 18 MB，要联网；取过就跳过）",
           "run": ["beiming", "fonts", "fetch", "--only", "noto-sans-sc"] },
-        { "stage": "look", "title": "先出风格关键帧给用户定画风（D08 的 look 闸）",
-          "run": ["beiming", "film", "stills", "{dir}"],
-          "requires": ["gpu", "ffmpeg", "python"] },
-        { "stage": "animatic", "title": "出半分辨率低采样动态预演给用户看节奏（D08 的 animatic 闸）",
-          "run": ["beiming", "film", "animatic", "{dir}"],
-          "requires": ["gpu", "ffmpeg", "python"] },
-        { "stage": "build", "title": "出片（工作版）：打包场景 → 混音 → 路径追踪 → 封装（−14 LUFS）→ 海报 → 联系表 → 机器 QA",
-          "run": ["beiming", "film", "build", "{dir}"],
-          "requires": ["gpu", "ffmpeg", "python"],
-          "output": "{dir}/out/latest" },
         { "stage": "check", "title": "改完后跑仓库规范检查", "run": ["npm", "run", "check:repo"] }
       ]
     }

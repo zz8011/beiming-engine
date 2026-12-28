@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { writeBrief } from '../film/helpers.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const TPL = path.join(ROOT, 'routes/c-style/template');
@@ -144,6 +145,7 @@ test('端到端：new-film c「墨线」→ film build 出片 → film qa 机器
   try {
     const n = spawnSync(process.execPath, ['tools/new-film.mjs', 'c', name, '--title', '墨线'], { cwd: ROOT, encoding: 'utf8' });
     assert.equal(n.status, 0, n.stderr);
+    writeBrief(dir);
     const b = spawnSync(process.execPath, ['tools/film/cli.mjs', 'build', `films/${name}`, '--json'], { cwd: ROOT, encoding: 'utf8', timeout: 600000 });
     assert.equal(b.status, 0, b.stderr + b.stdout);
     const runId = fs.readFileSync(path.join(dir, 'out', 'latest'), 'utf8').trim();

@@ -11,6 +11,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { formatFilmJson } from '../../tools/lib/filmspec.mjs';
+import { PURPOSE_PLACEHOLDER as purpose, briefProblems, purposeProblems } from '../../engine/production/brief.js';
 // 有校验器启动的墙钟上界（< 15 秒）：不和别的测试同时跑，在所有并发测试之后单独跑（tools/run-tests.mjs 的串行阶段）
 export const BEIMING_TEST_SERIAL = '校验器启动的墙钟上界（< 15 秒）';
 
@@ -29,7 +30,7 @@ function sandbox({ withEngine = false } = {}) {
   fs.cpSync(path.join(ROOT, 'engine/production/profiles.mjs'), path.join(dir, 'engine/production/profiles.mjs'));
   fs.cpSync(path.join(ROOT, 'routes'), path.join(dir, 'routes'), { recursive: true });
   fs.cpSync(path.join(ROOT, 'fonts'), path.join(dir, 'fonts'), { recursive: true });
-  for (const f of ['tools/env/lib/pkg.mjs', 'tools/plates/fetch.mjs', 'tools/fonts', 'engine/assets', 'engine/style/beiming-original.v1.json']) fs.cpSync(path.join(ROOT, f), path.join(dir, f), { recursive: true });
+  for (const f of ['engine/production/brief.js', 'tools/env/lib/pkg.mjs', 'tools/plates/fetch.mjs', 'tools/fonts', 'engine/assets', 'engine/style/beiming-original.v1.json']) fs.cpSync(path.join(ROOT, f), path.join(dir, f), { recursive: true });
   // 共享图（底板、画风参考图）用目录链接，免得测试去联网取（Windows 上 junction 不要管理员权限）
   for (const d of ['assets', 'media']) fs.symlinkSync(path.join(ROOT, d), path.join(dir, d), 'junction');
   fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(dir, 'package.json'));
@@ -121,14 +122,15 @@ test('--dry-run --json：退出 0、不写盘、给出文件清单、v2 film.jso
   assert.equal(fj.route, 'b');
   assert.equal(fj.backend, 'native', 'B 的 backend 与作品描述包同口径');
   assert.deepEqual(fj.output, { profile: 'web-1080p24', width: 1920, height: 1080, fps: 24, frameCount: 108 }, 'B 模版 4.5 秒');
-  assert.deepEqual(fj.shots, [{ id: 'S1', in: 0, out: 108 }], 'B 模版的 S1 覆盖整片');
+  assert.deepEqual(fj.shots, [{ id: 'S1', in: 0, out: 108, purpose }], 'B 模版的 S1 覆盖整片');
   assert.deepEqual(fj.events.map(e => [e.id, e.frame, e.shot]), [['title', 30, 'S1']], '片名落定的事件原样带过来');
   assert.deepEqual(fj.audio, { mode: 'native' }, 'B 的声音由 native.audio 准备');
   assert.deepEqual(fj.gates, { look: 'required', animatic: 'required', final: 'required' });
   assert.equal(fj.aigc.contains, true);
   assert.equal(fj.native.output, undefined, '产物统一写进 <作品>/out/<run-id>/，不再写 native.output');
   assert.equal(fj.next, undefined, '生成的 film.json 不保留 next');
-  assert.deepEqual(r.json.data.next[0].argv, ['beiming', 'b', 'prepare', 'films/t8'], 'B 的第一步是 prepare');
+  assert.match(r.json.data.flow.next, /^把 brief\.md 和 film\.json 里每个镜头的 purpose 写清楚/, '下一步先写清楚要做什么');
+  assert.deepEqual(r.json.data.next[0].argv, ['beiming', 'b', 'prepare', 'films/t8'], 'B 的第一步准备是 prepare');
   assert.equal(r.json.data.validation.status, 'skipped', '演练不调用校验器');
 });
 
@@ -147,6 +149,10 @@ test('正式生成 A：v2 + 两镜头 + 事件 + 画风 + 文字与字体、稳�
   assert.equal(fj.style.id, 'beiming-original', 'A 路线必须写 style');
   assert.equal(fj.texts.find(t => t.id === 'title').text, '破晓', '片名占位符替换');
   assert.match(fs.readFileSync(path.join(d, 'README.md'), 'utf8'), /^# 破晓/);
+  assert.equal(fj.flow, 1, '新片走看片流程');
+  assert.equal(fj.docs.brief, 'brief.md');
+  assert.equal(briefProblems(fs.readFileSync(path.join(d, 'brief.md'), 'utf8')).length, 6, '需求文件六节都是占位话，原样留着算没写');
+  assert.deepEqual(purposeProblems(fj.shots).map(x => x.shot), ['S1', 'S2'], '每个镜头的说明都是占位话');
   for (const f of ['main.js', 'sound.py', 'index.html']) assert.doesNotMatch(fs.readFileSync(path.join(d, f), 'utf8'), /\{\{[A-Z_]+\}\}/, f);
   assert.deepEqual(listFilms(dir), ['dawn'], '不留 .new-* 暂存目录');
   assert.equal(r.json.outputs.length, r.json.data.files.length);
@@ -159,7 +165,7 @@ test('C：模版的 posterFrame（帧）与 cuecheck 原样带过来，不出现
   const r = newFilm(dir, ['c', 'ink', '--json']);
   assert.equal(r.code, 0, r.err);
   const fj = readJson(path.join(dir, 'films/ink/film.json'));
-  assert.deepEqual(fj.shots, [{ id: 'S1', in: 0, out: 192, evaluation: 'absolute' }]);
+  assert.deepEqual(fj.shots, [{ id: 'S1', in: 0, out: 192, evaluation: 'absolute', purpose }]);
   assert.equal(fj.poster, undefined);
   assert.equal(fj.posterFrame, 180, '模版写的是第 180 帧（8 秒 192 帧的片子）');
   assert.deepEqual(fj.cuecheck, { grid: 2, tolMs: 0.5 });
@@ -258,7 +264,7 @@ test('--profile 换档位：画幅、帧率、帧数、海报帧跟着变，并�
   assert.equal(r.code, 0, r.err);
   const fj = readJson(path.join(dir, 'films/tall/film.json'));
   assert.deepEqual(fj.output, { profile: 'vertical-1080x1920-30', width: 1080, height: 1920, fps: 30, frameCount: 240 }, '8 秒 × 30 fps');
-  assert.deepEqual(fj.shots, [{ id: 'S1', in: 0, out: 240, evaluation: 'absolute' }]);
+  assert.deepEqual(fj.shots, [{ id: 'S1', in: 0, out: 240, evaluation: 'absolute', purpose }]);
   assert.equal(fj.posterFrame, 225, '第 180 帧按 30/24 换算');
   assert.deepEqual([fj.fps, fj.size], [30, [1080, 1920]]);
   assert.deepEqual(fj.deliveries, ['vertical-1080x1920-30']);
@@ -307,7 +313,7 @@ test('v2 模版换帧率：镜头首尾相接按比例换算，事件留在所�
   const r = newFilm(dir, ['c', 'v30', '--profile', 'vertical-1080x1920-30', '--json']);
   assert.equal(r.code, 0, r.err);
   const fj = readJson(path.join(dir, 'films/v30/film.json'));
-  assert.deepEqual(fj.shots, [{ id: 'S1', in: 0, out: 45 }, { id: 'S2', in: 45, out: 90 }]);
+  assert.deepEqual(fj.shots, [{ id: 'S1', in: 0, out: 45, purpose }, { id: 'S2', in: 45, out: 90, purpose }]);
   assert.deepEqual(fj.events.map(e => [e.id, e.frame, e.shot]), [['title.land', 50, 'S2']]);
   assert.equal(fj.posterFrame, 83);
   assert.ok(r.json.warnings.find(w => w.code === 'template.fps-changed').message.includes('镜头表按'));

@@ -36,6 +36,7 @@ import {
   ROOT, EXIT, CliError, parseArgs, envelope, writeReport, isMain, run, onSignals, resolvePython, pythonEnv, probeCapability,
   inActions, annotate, stepSummary, mdCell, table, fmtSec,
 } from '../../tools/run-tests.mjs';
+import { writeBrief } from '../film/helpers.mjs';
 
 export const PHASES = ['a', 'c', 'b', 'b-render', 'd-render', 'beiming', 'golden'];
 export const DEFAULT_PARALLEL = 2;
@@ -442,6 +443,7 @@ async function newFilm(ph, ctx, route) {
   ctx.created.push(dir);
   await step(ph, ctx, 'new-film', process.execPath, [path.join(ctx.root, 'tools/new-film.mjs'), route, name, '--title', '冒烟试映']);
   ph.check('new-film 建出作品目录', fs.existsSync(path.join(dir, 'film.json')), `films/${name}`, '存在 film.json');
+  writeBrief(dir);   // 需求和镜头说明写好才出得了片
   return { name, route, dir, rel: `films/${name}`, film: JSON.parse(fs.readFileSync(path.join(dir, 'film.json'), 'utf8')) };
 }
 

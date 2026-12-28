@@ -195,25 +195,6 @@ export function applyWebgpuScaffold(root, route, files) {
         requires: ['gpu'],
       },
       {
-        stage: 'look',
-        title: '风格关键帧与联系表，给用户定画风（D08 的 look 闸）',
-        run: ['beiming', 'film', 'stills', '{dir}'],
-        requires: ['gpu', 'ffmpeg', 'python'],
-      },
-      {
-        stage: 'animatic',
-        title: '半分辨率动态预演（时长、切点、声音事件同正片），给用户确认节奏（animatic 闸）',
-        run: ['beiming', 'film', 'animatic', '{dir}'],
-        requires: ['gpu', 'ffmpeg', 'python'],
-      },
-      {
-        stage: 'build',
-        title: '离屏出片：声音 → Dawn 逐帧 → 封装 → 网页版 → 免浏览器机器 QA（终渲加 --final）',
-        run: ['beiming', 'film', 'build', '{dir}'],
-        requires: ['gpu', 'ffmpeg', 'python'],
-        output: '{dir}/out/latest',
-      },
-      {
         stage: 'check',
         title: '改完后跑仓库规范检查（A 路线规则：画风、镜头表、字体、底板）',
         run: ['npm', 'run', 'check:repo', '--', '--only', 'route-a'],
@@ -247,25 +228,6 @@ export function applyWebgpuScaffold(root, route, files) {
         title: '只读检查：作品描述、离屏契约与事件表探测（免浏览器）',
         run: ['beiming', 'film', 'check', '{dir}'],
         requires: ['gpu'],
-      },
-      {
-        stage: 'look',
-        title: '风格关键帧与联系表，给用户定画风（D08 的 look 闸）',
-        run: ['beiming', 'film', 'stills', '{dir}'],
-        requires: ['gpu', 'ffmpeg', 'python'],
-      },
-      {
-        stage: 'animatic',
-        title: '半分辨率动态预演，给用户确认节奏（animatic 闸）',
-        run: ['beiming', 'film', 'animatic', '{dir}'],
-        requires: ['gpu', 'ffmpeg', 'python'],
-      },
-      {
-        stage: 'build',
-        title: '离屏出片：事件探测 → 混音 → 拍点核对 → Dawn 逐帧 → 封装 → 免浏览器机器 QA（终渲加 --final）',
-        run: ['beiming', 'film', 'build', '{dir}'],
-        requires: ['gpu', 'ffmpeg', 'python'],
-        output: '{dir}/out/latest',
       },
       {
         stage: 'check',

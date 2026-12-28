@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ISSUE_LAYERS, ISSUE_PRIORITIES, ISSUE_STATUSES, RUBRIC_DIMENSIONS, VETOES } from '../../engine/production/vocab.js';
+import { ISSUE_LAYERS, ISSUE_PRIORITIES, ISSUE_STATUSES, RUBRIC_DIMENSIONS, VETOES, WATCH_QUESTIONS } from '../../engine/production/vocab.js';
 import { RECORD_GATES, validateIssue } from '../../engine/production/review.js';
 import { STATE_LABELS } from '../../engine/production/state.js';
 import { REPO } from './helpers.mjs';
@@ -42,7 +42,7 @@ test('issue.schema.json 的取值与 vocab.js 一致，必填项与 validateIssu
   assert.deepEqual(s.properties.dimension.enum, Object.keys(RUBRIC_DIMENSIONS));
   assert.deepEqual(s.properties.priority.enum, ISSUE_PRIORITIES);
   assert.deepEqual(s.properties.status.enum, ISSUE_STATUSES);
-  assert.deepEqual(s.required.sort(), ['layer', 'priority', 'problem']);
+  assert.deepEqual(s.required.sort(), ['priority', 'problem']);
   const film = { output: { frameCount: 240 }, shots: [{ id: 'A' }, { id: 'B' }] };
   const ok = { id: 'R1', frame: 101, shot: 'B', region: [0.4, 0.3, 0.1, 0.1], layer: 'performance', dimension: 'narrative', problem: '发丝穿过镜框', fix: '收短发丝路径', priority: 'P2', evidence: ['review/strips/b.jpg'], status: 'open' };
   assert.deepEqual(validateIssue(ok, { film }), []);
@@ -52,6 +52,14 @@ test('issue.schema.json 的取值与 vocab.js 一致，必填项与 validateIssu
   }
   const range = { ...ok }; delete range.frame; range.frames = [96, 106];
   assert.deepEqual(validateIssue(range, { film }), []);
+  // 整片的意见没有帧号；看片代理只说现象，不写是哪一层
+  const whole = { id: 'H1', scope: 'film', problem: '配乐太吵', priority: 'P1', source: 'human' };
+  assert.deepEqual(validateIssue(whole, { film }), []);
+  assert.ok(validateIssue({ ...whole, frame: 3 }, { film }).some(d => d.code === 'issue-frames'));
+  const seen = { id: 'W1', frame: 101, shot: 'B', problem: '脚没穿进鞋里', expected: '脚在鞋里', question: 4, certain: true, priority: 'P1', source: 'watch', status: 'open' };
+  assert.deepEqual(validateIssue(seen, { film }), []);
+  for (const k of [...Object.keys(whole), ...Object.keys(seen)]) assert.ok(Object.hasOwn(s.properties, k), `schema 缺字段 ${k}`);
+  assert.equal(s.properties.question.maximum, WATCH_QUESTIONS.length);
 });
 
 test('README.md 的状态文字与关口和 state.js / review.js 一致；同目录的文档都在', () => {

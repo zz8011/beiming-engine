@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { ROOT, gitStatus, removeLink } from './helpers.mjs';
+import { ROOT, gitStatus, removeLink, withoutFlow } from './helpers.mjs';
 import { browserOk } from '../ci/browser.mjs';
 import { ffmpegBins } from '../../tools/env/lib/ffmpeg.mjs';
 import { repoVenvDir } from '../../core/foundation/python.mjs';
@@ -54,6 +54,7 @@ function makeWork(route, { title = '自检短片' } = {}) {
     encoding: 'utf8',
   });
   if (r.status !== 0) throw new Error(`new-film 失败：${r.stderr || r.stdout}`);
+  withoutFlow(dir);
   return {
     name,
     rel,

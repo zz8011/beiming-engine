@@ -1,0 +1,213 @@
+// 北冥引擎 · 新片的看片流程：缺什么、能不能正式出片、下一步做什么，全仓库只在这里判一次。
+// 管的是 film.json 写了 "flow": 1 的作品（beiming new 写入）；没有它的作品 flowStatus 返回 null，各命令照原来的规矩走。
+//
+//   flowStatus(目录, { loaded, outRoot, profile, pending })
+//       → { film, filmDir, records, gates, direct, written, sampleWatched, issues, open, unconfirmed, rounds, previous, lastFinal, blocks: { draft, final }, next }
+//       blocks.draft 挡动态预演和工作版，blocks.final 挡正式出片，都是 null 或 { message, hint }；next 是下一步那一句，没有要做的了是 null
+//       pending 是这次命令一起带来的豁免（还没写盘）：判断时一起算，放行了调用方才写记录
+//   flowLines(flow) / flowData(flow)   看状态时打印的几行；--json 里给出去的那一份（不带本机绝对路径）
+//   issueLedger(records)          每条毛病现在到哪一步：提出 → 处置 → 复看，按审片记录的时间推算，不回写旧记录
+//   issueNumberer(records)        给新毛病编号：看片代理提的 W1…，人提的 H1…，全片连续
+//   humanIssues(records, input)   负责人的意见逐条编号；打回却没逐条写的，那句话记成一条整片的意见
+//
+// 正式出片从上往下看，缺的一起说：
+//   1 需求和镜头说明写清楚了（只有这一条也挡动态预演和工作版）      2、3 这张镜头表的小样有人看过（只管第一次正式出片）
+//   4 必须处置的毛病都有着落                                          5 负责人认可过样张（每部新片都要）
+//   6 重出同一档位：上一版有人看过，助手自己的备注不算                7 没碰到返修上限
+// 人的决定不拦：按原话认可或豁免 animatic，2、3 和看片代理之前提的毛病都算过；look 和 animatic 都豁免就是「直接出」，只剩人提的意见要有着落。
+// 放行只看随作品提交的东西（film.json、brief.md、review/），换一份检出照样判得对；out/ 里的运行只用来决定下一步说哪一句。
+import { existsSync, readFileSync } from 'node:fs';
+import { join, relative, resolve, sep } from 'node:path';
+import { writeNext, writtenProblems } from './brief.js';
+import { assertValidFilm, loadFilm } from './film-core.js';
+import { REPO_ROOT } from './io.js';
+import { GATES, HUMAN_DECISIONS, ISSUE_ID, finalReviewsFor, gateVerdict, previousFinalProblem, previousFinalVerdict, readFinalSummaries, readReviews, recordTime, timingSnapshot } from './review.js';
+import { RUN_ID_RE, jobOf, runsNewestFirst } from './runs.js';
+import { SETTLE_KINDS } from './vocab.js';
+
+/** 正式版连着看这么多次（第一次加两轮返修）还有没改好的，就请负责人定。 */
+export const MAX_FINAL_WATCHES = 3;
+/** 看片材料的登记：<运行目录>/work/watch.json，stage 是 first（等第一遍）/ second（等第二遍）/ done。 */
+export const WATCH_FILE = 'work/watch.json';
+
+export const usesFlow = raw => raw?.flow === 1;
+export const isHumanRecord = rec => HUMAN_DECISIONS.includes(rec.decision) || (rec.settles ?? []).some(s => s.as === 'keep');
+/** 这条记录说的是哪一次运行：看片记录直接写着；人的记录从所看文件的路径里认。 */
+export const runOf = rec => rec.watch?.run ?? (rec.reviewed ?? []).flatMap(x => String(x.path ?? '').split('/')).find(p => RUN_ID_RE.test(p)) ?? null;
+/** 说的是哪一种片子：stills / animatic / work / final。改了没有要拿同一种的比（工作版和正式版可以互相比）。 */
+export const kindOf = rec => rec.watch?.kind ?? { look: 'stills', final: 'final' }[rec.gate] ?? ((rec.reviewed ?? []).some(x => /(^|\/)animatic\.mp4$/.test(x.path)) ? 'animatic' : 'work');
+/** 重出同一种片子的命令。 */
+export const REMAKE = Object.freeze({ stills: 'beiming film stills', animatic: 'beiming film animatic', work: 'beiming film build', final: 'beiming film build' });
+/** 命令里的路径：带空格之类的加引号，复制下来就能跑。 */
+export const shellPath = p => (/^[\p{L}\p{N}._/:@+-]+$/u.test(p) ? p : `"${p}"`);
+
+// ───────────────────────── 毛病台账 ─────────────────────────
+
+export const mustSettle = x => x.source === 'human' || ['P0', 'P1'].includes(x.priority);
+/** 看片代理能不能判它改好没有：整片的意见、只改了声音的，它判不了，等负责人下一次认可或打回。 */
+export const watchCanJudge = x => x.scope !== 'film' && x.settle?.changed !== 'sound';
+
+export function issueLedger(records) {
+  const list = [], order = ['look', 'animatic', 'final'];
+  for (const { name, record: rec } of records.filter(r => r.valid)) {
+    const said = ['approve', 'waive'].includes(rec.decision), rank = order.indexOf(rec.gate);
+    for (const x of list) {
+      if (said && rank > 0 && x.source === 'watch' && ['open', 'fixed'].includes(x.state)) x.state = 'passed';
+      else if (rec.decision === 'approve' && x.source === 'human' && x.state === 'fixed' && order.indexOf(x.gate) <= rank) x.state = 'verified';
+      const again = rec.watch?.rechecks?.find(c => c.id === x.id);
+      if (again && x.state === 'fixed') { x.state = again.ok ? 'verified' : 'open'; x.recheck = { ...again, run: rec.watch.run, record: name }; }
+      const settle = rec.settles?.find(s => s.id === x.id);
+      if (settle) {
+        // 镜头整个删掉的，毛病跟着没了，不用再确认
+        x.state = settle.changed === 'shot-removed' ? 'verified' : SETTLE_KINDS[settle.as].status;
+        x.settle = { ...settle, record: name, at: recordTime(rec), ...(rec.quote ? { quote: rec.quote } : {}) };
+      }
+    }
+    // 只收看片答卷和人的决定里的条目：助手自己的备注（note）不算谁提的意见；没编号的是走看片流程之前的旧意见，不追
+    if (rec.watch || HUMAN_DECISIONS.includes(rec.decision)) {
+      for (const i of rec.issues ?? []) if (ISSUE_ID.test(i.id ?? '')) list.push({ ...i, source: rec.watch ? 'watch' : 'human', gate: rec.gate, kind: kindOf(rec), run: runOf(rec), record: name, state: 'open' });
+    }
+  }
+  return list;
+}
+
+export function issueNumberer(records) {
+  const max = { W: 0, H: 0 };
+  for (const r of records) for (const i of r.record?.issues ?? []) if (ISSUE_ID.test(i?.id ?? '')) max[i.id[0]] = Math.max(max[i.id[0]], Number(i.id.slice(1)));
+  return letter => `${letter}${++max[letter]}`;
+}
+
+export function humanIssues(records, { decision, issues, mustChange, quote }) {
+  const number = issueNumberer(records);
+  const list = issues?.length ? issues : decision === 'reject' ? [{ scope: 'film', problem: mustChange || quote }] : [];
+  return list.map(i => ({ priority: 'P1', ...i, id: number('H'), source: 'human', status: 'open' }));
+}
+
+/** 毛病现在到哪一步，给人看的说法。 */
+export const ISSUE_STATE_LABELS = Object.freeze({ open: '还没有着落', fixed: '改了，等确认', verified: '确认改好', wontfix: '负责人说不改', explained: '解释过，不是毛病', passed: '负责人认可时一并算过' });
+/** 「S02 第 63 帧」「整片」：一条毛病说的是哪里。 */
+export const whereOf = x => (x.scope === 'film' ? '整片' : `${x.shot ? `${x.shot} ` : ''}第 ${x.frame ?? `${x.frames[0]}–${x.frames[1] - 1}`} 帧`);
+export const issueLine = x => `${x.id}  ${whereOf(x)}  ${x.problem}`;
+
+/** 从上一条带负责人原话的记录数起，正式版看过几次。 */
+const finalWatches = records => records.reduce((n, { valid, record: rec }) => (!valid ? n : isHumanRecord(rec) ? 0 : n + (rec.watch?.kind === 'final' ? 1 : 0)), 0);
+
+// ───────────────────────── 本机的运行 ─────────────────────────
+
+const shotsKey = (shots, fps) => JSON.stringify([fps, (shots ?? []).map(s => [s.id, s.in, s.out])]);
+/** 是不是一次完整的小样：动态预演或工作版，跑完了，没改过画幅。 */
+export const isSample = run => (jobOf(run) === 'animatic' || (jobOf(run) === 'build' && !run.final)) && run.outcome === 'complete' && !run.profile?.sizeOverride;
+
+function findRun(outRoot, test) {
+  for (const r of runsNewestFirst(outRoot)) if (r.run && test(r.run, r.id)) return r;
+  return null;
+}
+/** run-id 以 UTC 时间开头，可以和记录时间比先后。 */
+const runTime = id => Date.parse(id.replace(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2}).*$/, '$1-$2-$3T$4:$5:$6Z'));
+
+// ───────────────────────── 判断 ─────────────────────────
+
+export function flowStatus(target, { loaded = null, outRoot = null, profile = null, pending = [] } = {}) {
+  const L = loaded ?? loadFilm(target);
+  if (!usesFlow(L.raw)) return null;
+  const film = assertValidFilm(L), filmDir = resolve(L.filmDir), out = outRoot ?? join(filmDir, 'out');
+  const rel = p => relative(REPO_ROOT, p).split(sep).join('/') || '.';
+  const arg = shellPath(rel(filmDir));
+  const records = [...readReviews(filmDir, { film }).records, ...pending.map(record => ({ name: '（这次命令里带的）', valid: true, record }))];
+  const valid = records.filter(r => r.valid);
+
+  const gates = Object.fromEntries(GATES.map(g => [g, gateVerdict(records, g, film)]));
+  const settled = g => ['approved', 'waived'].includes(gates[g].status);
+  const direct = gates.look.status === 'waived' && gates.animatic.status === 'waived';
+  const written = writtenProblems(filmDir, film);
+  const now = timingSnapshot(film).timingSha256;
+  const seen = rec => Boolean(rec.watch) || HUMAN_DECISIONS.includes(rec.decision);
+  const sampleWatched = settled('animatic') || valid.some(({ record: r }) => (r.gate === 'final' ? seen(r) : r.gate === 'animatic' && r.watch && r.timing?.timingSha256 === now));
+
+  const issues = issueLedger(records).filter(x => !(direct && x.source === 'watch'));
+  const open = issues.filter(x => x.state === 'open' && mustSettle(x));
+  const rounds = finalWatches(records);
+  const unconfirmed = issues.filter(x => mustSettle(x) && watchCanJudge(x) && ['open', 'fixed'].includes(x.state));
+
+  // 新片只认看片记录和人的记录；「直接出」的片子没人看片，照旧认助手的一句备注，不然第二次就卡住
+  const wanted = profile ?? film.output.profile;
+  const previous = previousFinalVerdict(filmDir, wanted, direct ? records : records.filter(r => !r.valid || seen(r.record)), { filmId: film.id });
+  const summaries = readFinalSummaries(filmDir).map(x => x.summary);
+  const last = summaries.at(-1) ?? null, passed = summaries.findLast(s => s.qa.status === 'passed') ?? null;
+  const about = passed ? finalReviewsFor(records, new Set(passed.files.map(f => f.sha256))).map(r => r.record) : [];
+  const verdict = about.filter(r => HUMAN_DECISIONS.includes(r.decision)).at(-1)?.decision ?? null;
+  const lastFinal = passed && { runId: passed.runId, profile: passed.profile, watched: about.some(r => r.watch), verdict };
+  // 出完最近这版正式版以后又改好了毛病：正式版要重出
+  const outdated = passed && issues.some(({ settle: x }) => x?.as === 'fixed' && (x.run ? x.run > passed.runId : Date.parse(x.at) > runTime(passed.runId)));
+
+  const ids = list => list.map(x => x.id).join('、');
+  const said = '--quote "<原话>" --source "<出处>" --reviewer "<负责人>"';
+  const final = `beiming film build ${arg} --final${wanted === film.output.profile ? '' : ` --profile ${wanted}`}`;
+  const watch = (runId, option = '') => {
+    let p = null;
+    try { p = JSON.parse(readFileSync(join(out, runId, WATCH_FILE), 'utf8')); } catch { /* 还没打包 */ }
+    return p && p.stage !== 'done' && existsSync(resolve(REPO_ROOT, p.dir))
+      ? `看片材料打好了，等看片的代理答完：beiming film review answer ${arg} --file ${shellPath(`${p.dir}/${p.stage}/answers.json`)}`
+      : `另找一个没参与制作的代理看片：beiming film review watch ${arg}${option}`;
+  };
+  const watchFinal = runId => `正式版 ${runId} 还没有人看过，${existsSync(join(out, runId)) ? watch(runId, ` --run ${runId}`)
+    : `成片不在这台机器上：到出它的那台机器上看片，或者请负责人看过以后按原话记：beiming film review approve|reject final ${arg} --run ${runId} ${said}`}`;
+  const showFinal = runId => `把成片给负责人看（${rel(join(out, runId, 'player.html'))}），看完按原话记：beiming film review approve final ${arg} --run ${runId} ${said}；要改的用 reject，再用 --issues 逐条写`;
+
+  // 样张以外走到哪一步：停在第一条不满足的。有 why 的挡正式出片，draft 的连动态预演和工作版也挡
+  const step = (() => {
+    if (written.length && !direct) return { draft: true, why: '需求和镜头说明还没写清楚', lines: written.map(x => `${x.where}：${x.why}`), next: writeNext(arg, written) };
+    // 上一版正式版还没人看过时，看它一遍就连小样这一条也满足了，不用先退回去出小样
+    if (!sampleWatched && !previous?.blocked) {
+      const run = findRun(out, r => isSample(r) && shotsKey(r.expected?.shots, r.expected?.fps) === shotsKey(film.shots, film.output.fps));
+      return { why: '这张镜头表的小样还没有人看过', next: run ? `这一版小样没有人看过，${watch(run.id)}` : `出一版小样：beiming film animatic ${arg}（出工作版也行：beiming film build ${arg}）` };
+    }
+    if (rounds >= MAX_FINAL_WATCHES && unconfirmed.length) {
+      return { why: `正式版看了 ${rounds} 次，还有 ${unconfirmed.length} 条毛病没确认改好，要负责人定`, lines: unconfirmed.map(issueLine),
+        next: `把 ${ids(unconfirmed)} 列给负责人定；负责人说不改的，按原话记：beiming film review settle ${arg} ${unconfirmed.map(x => x.id).join(',')} --as keep ${said}` };
+    }
+    if (open.length) {
+      return { why: `${open.length} 条毛病没有着落`, lines: [...open.map(issueLine), '每条三选一：改了 / 不是毛病（写理由；负责人提的不能选）/ 不改（要负责人的原话）'],
+        next: `给 ${ids(open)} 一个着落。改好的先重出（${REMAKE[open[0].kind]} ${arg}）再记：beiming film review settle ${arg} ${open[0].id} --as fixed --note "<怎么改的>"；`
+          + `${open.some(x => x.source === 'watch') ? '不是毛病的换成 --as not-a-problem，写理由；' : ''}负责人说不改的换成 --as keep，带原话` };
+    }
+    if (previous?.reason) return { why: previous.reason, next: previousFinalProblem(previous, arg).hint };
+    if (previous?.blocked) {
+      return direct ? { why: `正式版 ${previous.runId} 还没有任何结论`, next: `${showFinal(previous.runId)}。负责人还没看就要重出的，先记一句为什么：beiming film review note final ${arg} --run ${previous.runId} --note "<为什么重出>"` }
+        : { why: `正式版 ${previous.runId} 还没有人看过`, next: watchFinal(previous.runId) };
+    }
+    if (last && last.qa.status !== 'passed') return { next: `机器质检没过，照 ${rel(join(out, last.runId, 'qa', 'report.md'))} 改好再出：${final}` };
+    if (!passed || outdated) return { next: `正式出片：${final}` };
+    if (!lastFinal.watched && !verdict && !direct) return { next: watchFinal(passed.runId) };
+    if (verdict !== 'approve') return { next: showFinal(passed.runId) };
+    return { next: null };
+  })();
+  const showLook = () => {
+    const since = gates.look.record ? Date.parse(gates.look.record.at) : 0;
+    const run = findRun(out, (r, id) => jobOf(r) === 'stills' && r.outcome === 'complete' && runTime(id) > since);
+    if (run) return `把样张给负责人看（${rel(join(run.dir, 'contact.jpg'))}），点头后按原话记：beiming film review approve look ${arg} ${said}`;
+    return `${gates.look.status === 'rejected' ? `负责人打回了样张（「${gates.look.record.quote}」），改好重出` : '出样张给负责人看'}：beiming film stills ${arg}`;
+  };
+
+  // 负责人还没点头：先拿样张给负责人看，等的时候别的照做，只有正式出片要等。说明没写好时先写说明
+  const next = settled('look') || step.draft ? step.next : `${showLook()}${step.why ? `。等的时候先做：${step.next}` : ''}`;
+  const why = [step.why, settled('look') ? null : { missing: '样张还没有给负责人看过', rejected: '负责人打回了样张', stale: `样张要重新给负责人看：${gates.look.reason}` }[gates.look.status]].filter(Boolean);
+  const refuse = head => ({ message: [head, ...(step.lines ?? []).map(x => `  ${x}`)].join('\n'), hint: next });
+  const blocks = { draft: step.draft ? refuse(`先不出整片：${step.why}`) : null, final: why.length ? refuse(`还不能正式出片：${why.join('；')}`) : null };
+  return { film, filmDir, records, gates, direct, written, sampleWatched, issues, open, unconfirmed, rounds, previous, lastFinal, blocks, next };
+}
+
+export const flowData = ({ film, filmDir, records, gates, ...rest }) => rest;
+
+export function flowLines(f) {
+  if (f.direct) return ['看片流程：负责人说过直接出，不再看片，只管负责人提的意见', ...f.open.map(x => `    ${issueLine(x)}`)];
+  const count = Object.entries(ISSUE_STATE_LABELS).map(([state, label]) => [f.issues.filter(x => x.state === state).length, label]).filter(([n]) => n).map(([n, label]) => `${n} 条${label}`);
+  return [
+    '看片流程：',
+    `  需求和镜头说明  ${f.written.length ? `还差 ${f.written.length} 处` : '写清楚了'}`,
+    `  小样            ${f.sampleWatched ? '看过了' : '还没有人看过'}`,
+    `  毛病            ${count.length ? count.join('，') : '没有'}`,
+    ...f.open.map(x => `    ${issueLine(x)}`),
+    f.lastFinal ? `  正式版          ${f.lastFinal.runId}  ${f.lastFinal.watched ? '有人看过' : '这一版还没有人看过'}` : null,
+  ].filter(Boolean);
+}

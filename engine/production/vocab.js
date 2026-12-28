@@ -6,6 +6,8 @@
 //   RUBRIC_DIMENSIONS   六个评分维度（1–10 分，锚点见 docs/quality/RUBRIC.md §2）
 //   VETOES              一票否决项（出现任一项，画面分记 0，不能送审成片；docs/quality/RUBRIC.md §3）
 //   ISSUE_LAYERS / ISSUE_PRIORITIES / ISSUE_STATUSES   问题条目定位到哪一层、多急、处理到哪
+//   WATCH_QUESTIONS / WATCH_ANSWERS / WATCH_KINDS      看片九题、答案的三种取值、看的是哪一种片子
+//   SETTLE_KINDS        毛病怎么有的着落：改了 / 不是毛病 / 不改，以及对应的处理状态
 //   isPlaceholderQuote(text)   一眼就是占位符或 agent 自评口吻的"原话"：这种记录无效
 //   isAgentName(name)          一眼就是 agent 的名字：这种人不能批准、否决或豁免
 
@@ -40,7 +42,32 @@ export const ISSUE_LAYERS = Object.freeze({
   performance: '动作与表演', camera: '镜头与运镜', edit: '剪辑与节奏', overlay: '显示层', text: '文字', sound: '声音', tech: '技术与编码',
 });
 export const ISSUE_PRIORITIES = Object.freeze(['P0', 'P1', 'P2', 'P3']);
-export const ISSUE_STATUSES = Object.freeze(['open', 'fixed', 'verified', 'wontfix']);
+export const ISSUE_STATUSES = Object.freeze(['open', 'fixed', 'verified', 'wontfix', 'explained']);
+
+/**
+ * 看片九题：没参与制作的代理逐镜回答（做法见 docs/creative-review/SOP.md）。
+ *   must     答「否」而且确定，就必须处置（记 P1）；其余的「否」记 P2，给制作的人参考
+ *   sound    毛病可能出在声音上：画面没动、声音变了也算改过
+ *   styled   要有画风参照、又是正式画质才问；不问的题答卷里留 null
+ */
+export const WATCH_QUESTIONS = Object.freeze([
+  { n: 1, name: '意图', ask: '要拍的事，从画面里看得出来吗', must: true },
+  { n: 2, name: '看得见', ask: '说明和旁白里点名的东西，画面里都有吗：一个一个数，缺一个就答否', must: true },
+  { n: 3, name: '字和画', ask: '画面上的字、旁白说的，和画面演的是同一件事吗（没有字也没有旁白就答是）', must: true, sound: true },
+  { n: 4, name: '站得住', ask: '形体、接触、支撑、比例合理吗（有穿插、悬空、断开就答否）', must: true },
+  { n: 5, name: '活的', ask: '除了镜头在动，该动的东西动了吗（不该动的在乱动也答否）' },
+  { n: 6, name: '取景', ask: '主体完整、好找吗（被切掉、被挡住、大片空着就答否）' },
+  { n: 7, name: '完成度', ask: '造型、材质、光像一部做完的片子吗（像没做完的样机就答否）', styled: true },
+  { n: 8, name: '不重样', ask: '和前后镜头比，布局或机位有明显不同吗' },
+  { n: 9, name: '同一种画法', ask: '整个画面是同一种画法吗（有哪件东西像后贴上去的就答否）', styled: true },
+].map(q => Object.freeze(q)));
+export const WATCH_ANSWERS = Object.freeze(['是', '否', '看不清']);
+export const WATCH_KINDS = Object.freeze({ animatic: '动态预演', work: '工作版', final: '正式版' });
+export const SETTLE_KINDS = Object.freeze({
+  fixed: Object.freeze({ label: '改了', status: 'fixed' }),
+  'not-a-problem': Object.freeze({ label: '不是毛病', status: 'explained' }),
+  keep: Object.freeze({ label: '不改', status: 'wontfix' }),
+});
 
 const PLACEHOLDER_QUOTES = [
   /\{\{[^}]*\}\}/, /^<[^>]*>$/, /^[（([【].*[）)\]】]$/,

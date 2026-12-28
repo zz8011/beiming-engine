@@ -93,7 +93,7 @@ test('下一步命令：B 的 prepare 在第一步；变量展开；POSIX 与 Po
   assert.deepEqual([vars.mid, vars.last, vars.midFrame, vars.lastFrame, vars.size], ['1.5', '2.958', '36', '71', '1920x1080']);
   const b = expandSteps(reg.get('b').next, vars);
   assert.deepEqual(b[0].argv, ['beiming', 'b', 'prepare', 'films/t8']);
-  assert.deepEqual(b.find(s => s.argv.includes('--frames')).argv.at(-1), '0,36,71');
+  assert.deepEqual(expandSteps([{ stage: 'look', title: '看三帧', run: ['beiming', 'film', 'stills', '{dir}', '--frames', '0,{midFrame},{lastFrame}'] }], vars)[0].argv.at(-1), '0,36,71');
   const a = expandSteps(reg.get('a').next, vars);
   assert.equal(formatStep(a[1], { platform: 'linux' }).command, 'beiming fonts subset films/t8');
   const nix = formatStep(b[1], { platform: 'darwin' }).notes.join('\n');
@@ -122,9 +122,9 @@ test('新建后打印的步骤、跟着作品走的说明：有 beiming 命令�
   assert.deepEqual(bad, []);
 });
 
-test('路线表里的关键帧步骤不写张数：不给帧号时每个镜头出一张，张数跟着作品的镜头表变', () => {
-  for (const r of loadRegistry(ROOT).routes) for (const s of r.next.filter(x => x.run.join(' ').startsWith('beiming film stills') && !x.run.includes('--frames'))) {
-    assert.doesNotMatch(s.title, /[一两三四五六\d]\s*张/, `${r.id} 路线把张数写死了：${s.title}`);
+test('路线表只写出画面前的准备：看样张、预演、出片的先后由看片流程说（engine/production/flow.js），不在这里另写一份', () => {
+  for (const r of loadRegistry(ROOT).routes) for (const s of r.next) {
+    assert.doesNotMatch(s.run.join(' '), /^beiming film (stills|animatic|build|render)/, `${r.id} 路线的「${s.title}」`);
   }
 });
 

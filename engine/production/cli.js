@@ -14,6 +14,7 @@ import { tryReadFilmDocument } from '../../core/foundation/film-json.mjs';
 import {
   FilmError, assertValidFilm, filmSummary, loadFilm, loadProfiles, migrateV2, qaExpectations, retime, upgradeFilm, validateFilm, writeFilmJson,
 } from './film-core.js';
+import { flowData, flowLines } from './flow.js';
 import { REPO_ROOT, cleanupTemps, formatJson, readJsonFile, repoRelative, toPosix, writeJsonAtomic } from './io.js';
 import { DECISIONS, RECORD_GATES, REVIEWER_KINDS, RUBRIC_DIMENSIONS, SOURCE_KINDS, VETOES, isoLocal } from './review.js';
 import { TimelineError, cutList, legacyEvents, legacyTimeline } from './timeline.js';
@@ -201,11 +202,12 @@ function statusText(s) {
   const lines = [`${s.film ? `${s.film.id}「${s.film.title}」` : shown(s.filmDir)}：${s.state} — ${s.label}`];
   for (const [g, v] of Object.entries(s.gates)) lines.push(`  ${mark[v.status] ?? '?'} ${g.padEnd(9)} ${v.status.padEnd(8)} ${v.reason}${v.record ? `（${v.record.file}）` : ''}${v.comments ? `；代理审片 ${v.comments} 条（不推进状态）` : ''}`);
   if (s.run) lines.push(`  运行 ${s.run.runId}：kind ${s.run.kind ?? '未写'}，status ${s.run.status ?? '未写'}${s.qa ? `；QA ${s.qa.ok === true ? '通过' : `未通过${s.qa.failed.length ? `（${s.qa.failed.join('、')}）` : ''}`}` : '；没有 QA 报告'}`);
+  if (s.flow) lines.push(...flowLines(s.flow).map(x => `  ${x}`));
   for (const n of s.next) lines.push(`  下一步：${n}`);
   for (const d of s.diagnostics.filter(d => d.level === 'error' || ['render-bypassed-gate', 'gate-order', 'run-kind-missing'].includes(d.code))) lines.push(`  ${fmtDiag(d)}`);
   return lines.join('\n');
 }
-const statusData = s => ({ ...s, filmDir: shown(s.filmDir) });
+const statusData = ({ flow, ...s }) => ({ ...s, filmDir: shown(s.filmDir), ...(flow ? { flow: flowData(flow) } : {}) });
 
 const status = defineCommand({
   name: 'film.js status',
@@ -229,7 +231,7 @@ const gate = defineCommand({
     profile: { type: 'string', describe: '要出的交付档位（默认 film.json 的 output.profile）：「重出终渲前上一版要有结论」按档位判' },
   },
   name: 'film.js gate',
-  summary: '闸门判定：默认允许自动终渲（同一档位的上一版终渲要先有审片结论）；review 模式检查 look / animatic；deliver 检查用户认可',
+  summary: '能不能正式出片（final）、能不能写「已交付」（deliver）：新片要走完看片流程；其余作品默认放行，只要同一档位的上一版先有审片结论，review 模式另查 look / animatic',
   usage: [`${PROG} gate <作品目录> final|deliver [--json]`],
   positionals: [
     { name: 'target', label: '<作品目录>', describe: '作品目录（films/<名>）' },

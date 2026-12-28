@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EXIT, FilmError, usage } from '../lib/exit.mjs';
 import { loadFilm } from '../lib/spec.mjs';
-import { gateStatus, assertFinalAllowed } from '../lib/gates.mjs';
+import { gateStatus, assertFinalAllowed, assertFlow, flowOf } from '../lib/gates.mjs';
 import { ROOT, rel, sha256File } from '../lib/repo.mjs';
 import { parseFrames, parseTimes } from '../lib/args.mjs';
 import { planSession, openSession, closeSession, addOutput, addUsageRecord, usageData } from '../lib/session.mjs';
@@ -136,13 +136,14 @@ export async function runFrames(kind, opts, positionals) {
   if (opts.deliveryMode && !['automatic', 'review'].includes(opts.deliveryMode)) throw usage('--delivery-mode 只能是 automatic 或 review');
   if (kind === 'stills' && opts.frames && opts.times) throw usage('--frames 与 --times 只能给一个');
   if (kind === 'render' && opts.frames && opts.shot) throw usage('--frames 与 --shot 只能给一个');
-  // 终渲质量的帧段和 build --final 同一套闸门（D08，--delivery-mode review 才拦）：先判，拒绝时不建运行目录、一帧不渲
+  // 终渲质量的帧段和 build --final 同一套规矩（新片走完看片流程；其余作品 --delivery-mode review 才拦）：先判，拒绝时不建运行目录、一帧不渲
   let gateBasis = null;
   if (opts.final) {
     if (opts.size) throw usage('--final 只按交付档位出帧，不能再用 --size 改画幅', '要别的画幅就换档位：--profile <档位>');
     const film = loadFilm(positionals[0], { page: opts.page ? path.resolve(opts.page) : null });
+    const flow = assertFlow(film, 'final', { ...(opts.outRoot ? { outRoot: path.resolve(opts.outRoot) } : {}), profile: opts.profile ?? null });
     const status = await gateStatus(film, opts);
-    gateBasis = { checked: opts.deliveryMode === 'review', mode: opts.deliveryMode || 'automatic', by: status.by, basis: assertFinalAllowed(film, status, opts) };
+    gateBasis = { checked: Boolean(flow) || opts.deliveryMode === 'review', mode: opts.deliveryMode || 'automatic', by: status.by, basis: assertFinalAllowed(film, status, { ...opts, flow }) };
   }
   if (kind === 'render' && !opts.frames && !opts.shot) throw usage('render 要给 --frames <帧段> 或 --shot <镜头 id>', '例：beiming film render films/my-film --frames 72:120；整片终渲用 beiming film build <作品目录> --final');
   const o = { ...opts, gpu: resolveGpuPolicy(opts.gpu) };
@@ -284,15 +285,16 @@ export async function runFrames(kind, opts, positionals) {
 export async function framesCommand(kind, opts, positionals) {
   const { ctx, extra } = await runFrames(kind, opts, positionals);
   const dirName = kind === 'stills' ? 'stills' : 'frames';
+  const flow = kind === 'stills' ? flowOf(ctx.film, { outRoot: ctx.outRoot, profile: ctx.profile.id }) : null;
   const human = [
     `${kind === 'stills' ? '风格关键帧' : '帧段'}：${ctx.film.relDir} → ${rel(ctx.run.dir)}/`,
     `  ${extra.frames.length} 帧（${extra.frames.length > 8 ? `${extra.frames[0]}…${extra.frames.at(-1)}` : extra.frames.join('、')}），新渲 ${extra.rendered}，复用 ${extra.reused}`,
     `  帧图       ${rel(path.join(ctx.run.dir, dirName))}/`,
     `  联系表     ${rel(path.join(ctx.run.dir, 'contact.jpg'))}`,
-    kind === 'stills' ? `下一步：把联系表给用户看；用户认可后 beiming film review approve look ${ctx.film.relDir} --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"` : null,
+    flow ? flow.next && `下一步：${flow.next}` : kind === 'stills' ? `下一步：把联系表给用户看；用户认可后 beiming film review approve look ${ctx.film.relDir} --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"` : null,
   ].filter(Boolean).join('\n');
   return {
-    env: envelope({ command: `film ${kind}`, exitCode: 0, outputs: withRunJson(ctx), runJson: rel(path.join(ctx.run.dir, 'run.json')), warnings: ctx.warnings, data: { runId: ctx.run.id, runDir: rel(ctx.run.dir), frames: extra.frames, rendered: extra.rendered, reused: extra.reused, ...(usageData(ctx) || {}) } }),
+    env: envelope({ command: `film ${kind}`, exitCode: 0, outputs: withRunJson(ctx), runJson: rel(path.join(ctx.run.dir, 'run.json')), warnings: ctx.warnings, data: { runId: ctx.run.id, runDir: rel(ctx.run.dir), frames: extra.frames, rendered: extra.rendered, reused: extra.reused, ...(flow ? { next: flow.next } : {}), ...(usageData(ctx) || {}) } }),
     human,
   };
 }

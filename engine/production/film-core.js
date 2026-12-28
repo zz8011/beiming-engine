@@ -65,7 +65,7 @@ export const AIGC_KINDS = Object.freeze({ visual: '含 AI 生成画面', voice: 
 export const AIGC_MARK = AIGC_KINDS.visual;
 
 const FIELDS = {
-  top: ['schemaVersion', '$comment', 'id', 'title', 'route', 'backend', 'entry', 'output', 'shots', 'events', 'drive', 'timeline', 'tempo', 'cues',
+  top: ['schemaVersion', '$comment', 'id', 'title', 'flow', 'route', 'backend', 'entry', 'output', 'shots', 'events', 'drive', 'timeline', 'tempo', 'cues',
     'audio', 'deliveries', 'style', 'assets', 'credits', 'aigc', 'gates', 'native', 'pathtrace', 'cuecheck', 'qa', 'posterFrame', 'docs', 'methodRefs', 'mirror', 'next', 'notes'],
   compat: ['dur', 'fps', 'size'],
   output: ['profile', 'width', 'height', 'fps', 'frameCount'],
@@ -424,6 +424,7 @@ export function validateFilm(input, opts = {}) {
     err('holds-moved', 'holds', '顶层 holds 已并入 qa.intentional：机器 QA 只读 qa.intentional，写在 holds 里的停顿与黑场不会被放行',
       '改成 "qa": { "intentional": [{ "kind": "freeze" | "black" | "flash", "from": 起帧, "to": 止帧, "reason": "为什么" }] }；node engine/production/film.js upgrade <作品> --write 会自动搬');
   }
+  if (f.flow !== undefined && f.flow !== 1) err('flow-invalid', 'flow', `flow 只有一种写法：1（走看片流程，见 engine/production/flow.js），收到 ${JSON.stringify(f.flow)}`, '不走看片流程就删掉这个字段');
   if (f.next !== undefined) {
     if (!template) warn('next-in-film', 'next', 'next 是模版专用字段（new-film 生成作品时会去掉它）：作品的下一步由路线注册表与出片命令给出', '删掉 next');
     else for (const d of validateSteps(f.next, 'next')) err('next-invalid', d.path, d.message, d.hint ?? '格式同 routes/routes.json 的 next（docs/CLI.md §10）');

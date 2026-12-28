@@ -14,6 +14,7 @@
 // 重出终渲（assertPreviousFinalReviewed，不分交付模式，不是人工闸）：同一档位最近一版终渲的摘要（review/runs/）机器 QA 通过时，
 //   要先有一条看过那版成片的 final 记录——用户的 approve / reject 或 agent 的 comment 任一种；上一版 QA 没过、或没有摘要（旧终渲）不拦。
 //   判定是 review.js 的 previousFinalVerdict，与 film.js gate final 同一份。
+// 新片（film.json 写了 "flow": 1）：能不能出整片、能不能正式出片、下一步是什么，都取 engine/production/flow.js 的判断（assertFlow），上面这条也并在里面。
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -22,6 +23,7 @@ import {
   buildReview, validateReview, writeReview, readReviews, gateVerdict, previousFinalVerdict, previousFinalProblem, recordTime,
   timingSnapshot, isoLocal, isPlaceholderQuote,
 } from '../../../engine/production/review.js';
+import { flowStatus, usesFlow } from '../../../engine/production/flow.js';
 import { EXIT, FilmError } from './exit.mjs';
 import { ROOT, rel, sha256File } from './repo.mjs';
 
@@ -136,7 +138,7 @@ export async function gateStatus(film, { deliveryMode = 'automatic' } = {}) {
   for (const g of GATES) {
     const v = gateVerdict(records, g, pf);
     out[g] = {
-      required: deliveryMode === 'review', state: v.status, label: STATE_LABEL[v.status] || v.status,
+      required: deliveryMode === 'review' || (usesFlow(film.raw) && g !== 'animatic'), state: v.status, label: STATE_LABEL[v.status] || v.status,
       record: v.record?.file ? rel(path.join(film.dir, 'review', v.record.file)) : null, quote: v.record?.quote ?? null,
       source: v.record?.source ?? null, at: v.record?.at ?? v.record?.recordedAt ?? null, reason: v.reason ?? null,
       invalid: v.invalid || [], comments: v.comments || 0, reviewed: v.reviewed || [],
@@ -151,9 +153,21 @@ export async function gateStatus(film, { deliveryMode = 'automatic' } = {}) {
 
 export const passes = s => s.state === 'approved' || s.state === 'waived';
 
-// 终渲前的闸门检查：返回放行依据；不满足时抛 FilmError(4)，信息里给出补记录的确切命令
-export function assertFinalAllowed(film, status, { deliveryMode = 'automatic' } = {}) {
-  if (deliveryMode === 'automatic') return [{ mode: 'automatic', checked: false }];
+/** 新片走到哪一步（engine/production/flow.js）；没有 flow 标记的作品是 null。 */
+export const flowOf = (film, opts = {}) => flowStatus(film.dir, { outRoot: film.outRoot, ...opts });
+
+/** 新片过不过得去：stage 是 draft（动态预演、工作版）或 final（正式出片）。过不去抛 FilmError(4)；过得去返回现状，老作品返回 null。 */
+export function assertFlow(film, stage, opts = {}) {
+  const flow = flowOf(film, opts), refused = flow?.blocks[stage];
+  if (refused) throw new FilmError(EXIT.CONTRACT, 'gate-blocked', refused.message, refused.hint);
+  return flow;
+}
+
+// 终渲前的闸门检查：返回放行依据；不满足时抛 FilmError(4)，信息里给出补记录的确切命令。新片先过 assertFlow（flow 就是它返回的现状）
+export function assertFinalAllowed(film, status, { deliveryMode = 'automatic', flow = null } = {}) {
+  if (deliveryMode === 'automatic') return flow
+    ? [{ mode: 'flow', checked: true, look: status.look.record, watched: flow.records.filter(r => r.valid && r.record.watch).map(r => `review/${r.name}`), issues: flow.issues.length }]
+    : [{ mode: 'automatic', checked: false }];
   if (deliveryMode !== 'review') throw new FilmError(EXIT.USAGE, 'delivery-mode', 'delivery-mode 只能是 automatic 或 review');
   const blockers = ['look', 'animatic'].filter(g => !passes(status[g]));
   if (!blockers.length) return ['look', 'animatic'].map(g => ({ gate: g, state: status[g].state, record: status[g].record || null }));

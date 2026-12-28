@@ -23,7 +23,7 @@ import { cachedStillsDevice, nativeSteps, nativeStills, r3dInfo } from '../../to
 import { defaultReleaseCacheDirs } from '../../engine/native/runtime.mjs';
 import { preflight as envPreflight } from '../../tools/env/preflight.mjs';
 import { browserOk } from '../ci/browser.mjs';
-import { ROOT, CLI, runCli, makeWork, cleanupTestRoot, hasTool, removeLink } from './helpers.mjs';
+import { ROOT, CLI, runCli, makeWork, cleanupTestRoot, hasTool, removeLink, withoutFlow } from './helpers.mjs';
 import { repoVenvDir } from '../../core/foundation/python.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -740,6 +740,7 @@ test('端到端 film stills / film build（--renderer offscreen）：正常报 c
     const realDir = path.join(sandbox, relDir);
     const mk = spawnSync(process.execPath, [path.join(sandbox, 'tools/new-film.mjs'), 'c', name, '--backend', 'webgpu', '--title', '离屏计量'], { cwd: sandbox, encoding: 'utf8' });
     assert.equal(mk.status, 0, mk.stderr || mk.stdout);
+    withoutFlow(realDir);
     const w = { rel: relDir, dir: realDir };
     // 1) film stills --renderer offscreen 首轮
     const r1 = runSandboxCli(['stills', w.rel, '--frames', '0,4,8', '--size', '64x64', '--out-root', tmpDir, '--json']);

@@ -23,6 +23,8 @@ import { BUILD_HINT, REINSTALL_HINT } from '../../../engine/native/runtime.mjs';
 import { resolveGpuPolicy } from '../../../engine/render/lib/gpu.mjs';
 import { envelope } from '../lib/output.mjs';
 import { onInterrupt } from '../lib/session.mjs';
+import { usesFlow } from '../../../engine/production/flow.js';
+import { writtenProblems } from '../../../engine/production/brief.js';
 
 export const checkSpec = {
   positionals: [{ name: '作品目录', describe: '作品目录，例如 films/my-film（相对当前目录）', required: true }],
@@ -199,8 +201,12 @@ export async function checkCommand(opts, positionals) {
     }
   }
 
-  // 闸门要求
-  add('gates', 'info', `人工交付模式（--delivery-mode review）的闸门；默认 automatic 不拦终渲：look ${film.gates.look === 'required' ? '必审' : '可选'}，animatic ${film.gates.animatic === 'required' ? '必审' : '可选'}，final 必审`);
+  // 闸门要求；新片先看需求和镜头说明写清楚没有
+  if (usesFlow(film.raw)) {
+    const missing = writtenProblems(film.dir, film.raw);
+    add('written', missing.length ? 'warn' : 'pass', missing.length ? `需求和镜头说明还没写清楚，动态预演和工作版都出不了：${missing.map(m => `${m.where}：${m.why}`).join('；')}` : '需求和镜头说明都写了');
+    add('gates', 'info', '这部片走看片流程：样张先给负责人看，小样和正式版各找人看一遍，提出的毛病都要有着落');
+  } else add('gates', 'info', `人工交付模式（--delivery-mode review）的闸门；默认 automatic 不拦终渲：look ${film.gates.look === 'required' ? '必审' : '可选'}，animatic ${film.gates.animatic === 'required' ? '必审' : '可选'}，final 必审`);
   const worst = checks.some(c => c.status === 'fail') ? EXIT.CONTRACT : checks.some(c => c.status === 'env') ? EXIT.ENV : EXIT.OK;
   const err = worst === EXIT.OK ? null : new FilmError(worst, worst === EXIT.CONTRACT ? 'check-failed' : 'check-env', worst === EXIT.CONTRACT ? `检查不通过：${checks.filter(c => c.status === 'fail').map(c => c.id).join('、')}` : `检查没做全（缺环境）：${checks.filter(c => c.status === 'env').map(c => c.id).join('、')}`, checks.find(c => c.hint && c.status !== 'pass')?.hint || null);
   const mark = { pass: '✓', fail: '✗', env: '…', warn: '!', info: '·' };

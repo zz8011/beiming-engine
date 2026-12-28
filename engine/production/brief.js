@@ -1,0 +1,94 @@
+// 北冥引擎 · 新片的需求文件 brief.md 与每镜一句的镜头说明（film.json 的 shots[].purpose）：生成空白稿，查写清楚了没有。
+//   briefTemplate({ title, route })     beiming new 写进作品目录的空白稿：六节，每节一行「【待写】」
+//   briefProblems(text)                 → [{ section, why }]，六节里没写好的
+//   purposeProblems(shots)              → [{ shot, why }]，没写好的镜头说明
+//   writtenProblems(filmDir, film)      读 brief.md，两样一起查 → [{ where, why }]；没落盘时把需求文字当第三个参数传进来
+//   writeNext(目录, 没写好的)           没写好时的「下一步」那一句：新建作品、看状态、出片被拦时说的都是它
+//   styleOf(filmDir, film)              画风一节的文字和它写明的参考图（看片时一起给出去）
+// 算没写的几种：空着、还留着占位话、去掉空话以后不剩内容（镜头说明要剩够 10 个字）、两个镜头写得一样。
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { plainWords } from '../../core/foundation/plain-words.mjs';
+
+export const BRIEF_FILE = 'brief.md';
+export const PLACEHOLDER = '【待写】';
+export const PURPOSE_MIN_CHARS = 10;
+export const PURPOSE_PLACEHOLDER = `${PLACEHOLDER}这一镜观众必须看见什么，什么在动，对应哪句旁白（没有就写无）`;
+export const BRIEF_SECTIONS = Object.freeze([
+  { title: '需求原文', ask: '负责人怎么说的，原样抄下来，不概括。' },
+  { title: '给谁看，看完要明白什么', ask: '谁、在什么场合看到它；看完要记住或者会做哪一件事。' },
+  { title: '片长、画幅、交付规格', ask: '多长、横屏还是竖屏、发到哪里、什么时候要。' },
+  { title: '路线和理由', ask: '用哪条路线，为什么选它。' },
+  { title: '画风', ask: '第一行写「沿用某某」或者「新画风」；再写哪些地方是有意这样画的。有参考图就写上图片路径，看片时会一起给出去。' },
+  { title: '素材授权和不能出现的东西', ask: '用了哪些图、字体、声音，各自的授权；画面和旁白里不能出现什么。' },
+]);
+
+export function briefTemplate({ title, route = '' }) {
+  return [
+    `# 《${title}》需求`, '',
+    `六节都写好才能出整片。写好一节，就把那一节的「${PLACEHOLDER}」换掉；拿不准的去问负责人，不要替负责人编。`,
+    ...BRIEF_SECTIONS.flatMap(s => ['', `## ${s.title}`, '', `${PLACEHOLDER}${s.ask}${s.title === '路线和理由' && route ? `现在是 ${route}。` : ''}`]),
+    '',
+  ].join('\n');
+}
+
+// 标题写法放宽：带不带序号、标点用全角还是半角都认
+const bare = s => s.replace(/^\s*(?:\d+|[一二三四五六])\s*[.、．)）]\s*/u, '').replace(/[\s\p{P}\p{S}]+/gu, '');
+
+/** brief.md 的六节 → Map(标题 → 正文)；没有的那一节不在表里。 */
+export function briefSections(text) {
+  const out = new Map();
+  let title = null, level = 0;
+  for (const line of String(text).replace(/^\uFEFF/, '').replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/)) {
+    const h = /^(#{1,6})\s+(.+?)\s*#*$/.exec(line);
+    const hit = h && BRIEF_SECTIONS.find(s => bare(s.title) === bare(h[2]));
+    if (hit) { title = hit.title; level = h[1].length; if (!out.has(title)) out.set(title, ''); }
+    else if (h && h[1].length <= level) title = null;                       // 别的同级标题：上一节到此为止
+    else if (title) out.set(title, `${out.get(title)}${line}\n`);
+  }
+  return out;
+}
+
+const whyEmpty = text => (!text.trim() ? '空着' : text.includes(PLACEHOLDER) ? '还是占位话' : !plainWords(text) ? '全是空话' : null);
+
+export function briefProblems(text) {
+  const have = briefSections(text);
+  return BRIEF_SECTIONS.map(s => ({ section: s.title, why: have.has(s.title) ? whyEmpty(have.get(s.title)) : '缺这一节' })).filter(x => x.why);
+}
+
+export function purposeProblems(shots) {
+  const seen = new Map(), out = [];
+  for (const s of shots ?? []) {
+    const text = typeof s.purpose === 'string' ? s.purpose : '';
+    const rest = plainWords(text), n = [...rest].length;
+    const why = whyEmpty(text)
+      ?? (n < PURPOSE_MIN_CHARS ? `太短：去掉空话只剩 ${n} 个字，至少要 ${PURPOSE_MIN_CHARS} 个` : seen.has(rest) ? `和 ${seen.get(rest)} 写得一样` : null);
+    if (why) out.push({ shot: s.id, why });
+    else seen.set(rest, s.id);
+  }
+  return out;
+}
+
+const briefPath = film => film.docs?.brief ?? BRIEF_FILE;
+const readBrief = (filmDir, film) => { try { return readFileSync(join(filmDir, briefPath(film)), 'utf8'); } catch { return null; } };
+
+/** 需求文件和镜头说明里没写好的，逐条给出在哪、为什么；空数组 = 写清楚了。 */
+export function writtenProblems(filmDir, film, text = readBrief(filmDir, film)) {
+  const name = briefPath(film);
+  return [
+    ...(text === null ? [{ where: name, why: '没有这个文件' }] : briefProblems(text).map(x => ({ where: `${name}「${x.section}」`, why: x.why }))),
+    ...purposeProblems(film.shots).map(x => ({ where: `镜头 ${x.shot} 的说明`, shot: x.shot, why: x.why })),
+  ];
+}
+
+export function writeNext(dir, written) {
+  const some = written.slice(0, 3).map(x => `${x.where}${x.why}`).join('，') + (written.length > 3 ? ` 等 ${written.length} 处` : '');
+  return `把 brief.md 和 film.json 里每个镜头的 purpose 写清楚：${some}（静帧随时能看：beiming film stills ${dir}）`;
+}
+
+/** 画风一节：{ text, images }；images 是这一节里写到、作品目录里真有的图片（绝对路径）。 */
+export function styleOf(filmDir, film) {
+  const text = (briefSections(readBrief(filmDir, film) ?? '').get('画风') ?? '').trim();
+  const images = [...text.matchAll(/[^\s()（）`"“”<>[\]，。；、]+\.(?:png|jpe?g|webp)/gi)].map(m => resolve(filmDir, m[0])).filter(f => existsSync(f));
+  return { text, images: [...new Set(images)] };
+}

@@ -512,8 +512,8 @@
       "tokens": 2225
     },
     "core/foundation/index.mjs": {
-      "loc": 29,
-      "tokens": 287
+      "loc": 30,
+      "tokens": 294
     },
     "core/foundation/logger.mjs": {
       "loc": 104,
@@ -522,6 +522,10 @@
     "core/foundation/media-probe.mjs": {
       "loc": 38,
       "tokens": 290
+    },
+    "core/foundation/plain-words.mjs": {
+      "loc": 15,
+      "tokens": 196
     },
     "core/foundation/png.mjs": {
       "loc": 253,
@@ -584,8 +588,8 @@
       "tokens": 1653
     },
     "core/kernel/creative-gate.mjs": {
-      "loc": 149,
-      "tokens": 1874
+      "loc": 139,
+      "tokens": 1718
     },
     "core/kernel/director-spec.mjs": {
       "loc": 499,
