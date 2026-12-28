@@ -341,6 +341,52 @@ class RedactionTests(DirectingFixtureCase):
         problems, _ = mod.scan(self.d, repo_root=self.base)
         self.assertTrue(any(SYN_EN in p for p in problems), problems)
 
+    def test_json_unicode_escape_with_builtin_hit_does_not_leak_term(self):
+        escaped_cn = json.dumps(SYN_CN)[1:-1]
+        self.assertIn('\\u', escaped_cn)
+        (self.d / 'laws' / 'k.json').write_text(json.dumps({'note': f'UTS {SYN_CN}'}), encoding='utf-8')
+        r = self.cli(str(self.d), '--extra-forbidden-file', self.words_file(SYN_CN))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('禁用名', r.stdout)
+        self.assertIn('仓外禁用词命中', r.stdout)
+        self.assertNoLeak([r.stdout, r.stderr], SYN_CN, escaped_cn)
+
+        astral_term = '秘\U00020bb7词'
+        escaped_astral = json.dumps(astral_term)[1:-1].upper().replace('\\U', '\\u')
+        variants = {
+            '代理对+大写hex': ('/home/someone/a ' + escaped_astral, astral_term, '本机绝对路径'),
+            '全角+零宽+大小写': (
+                'Apple Keynote \\uFF3A\\u007a\\u200b\\u0071\\u0078-synthetic-term',
+                SYN_EN,
+                '库名出现在出处段之外',
+            ),
+        }
+        for label, (payload, secret, kind) in variants.items():
+            with self.subTest(label=label):
+                (self.d / 'laws' / 'k.json').write_text(
+                    '{"note": "' + payload + '"}',
+                    encoding='utf-8',
+                )
+                r = self.cli(str(self.d), '--extra-forbidden-file', self.words_file(secret))
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn(kind, r.stdout)
+                self.assertNoLeak([r.stdout, r.stderr], secret, secret.lower(), escaped_astral)
+                self.assertNotIn('\\uFF3A', r.stdout)
+
+        # _scrub 兜底路径同样不能回显 \u 转义写法
+        scrubbed = mod._scrub(
+            f'禁用名：laws/k.json:1: {{"note": "UTS {escaped_cn}"}}',
+            mod._compile_extra([SYN_CN]),
+        )
+        self.assertNoLeak([scrubbed], SYN_CN, escaped_cn)
+
+    def test_non_sensitive_json_escape_preserves_normal_excerpt(self):
+        (self.d / 'laws' / 'ok_diag.json').write_text('{"note": "UTS safe \\u006f\\u006b"}', encoding='utf-8')
+        r = self.cli(str(self.d), '--extra-forbidden-file', self.words_file(SYN_CN))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('禁用名', r.stdout)
+        self.assertIn('UTS safe', r.stdout)
+
 
 class RequiredFilesMustBeRegularFilesTests(DirectingFixtureCase):
     def replace_with_directory(self, path):

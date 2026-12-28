@@ -15,7 +15,7 @@
    媒体后缀，且必须指向仓内真实存在的常规文件），每本法则至少一条。
 8. 开源中立：法则与范例索引里，第三方库名与排除对比素材名在任何位置（含出处段）都报错。
    组织私有禁用词不入公仓：用 --extra-forbidden-file 指向仓外未跟踪文件（每行一词，# 开头为注释）注入，对所有被扫文件生效；
-   文件读不了或不是 UTF-8 按用法错误退出（不静默放过），命中信息不回显词本身。
+   文件读不了或不是 UTF-8 按用法错误退出（不静默放过），命中信息与诊断摘录对原文及全角、零宽、\\uXXXX/代理对转义均做脱敏，不回显词本身或其转义形态。
 9. JSON 的 Unicode 转义不能绕过红线：.json 除扫原文外，还对解码后的全部字符串（含键与嵌套值）复扫；
    全部规则都在 NFKC 规范化并去掉不可见格式字符之后再比对，且不区分大小写。
 10. 遍历 fail-closed：不可读目录或文件、非法 UTF-8、悬空软链、逃出根目录的软链、没有任何可检文件，一律报错而不是静默通过。
@@ -180,13 +180,46 @@ def _compile_extra(terms) -> list:
     return [re.compile(re.escape(_norm(t)), re.I) for t in terms if _norm(t).strip()]
 
 
+_UNICODE_ESC_RE = re.compile(
+    r'\\u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][cdefCDEF][0-9a-fA-F]{2})'
+    r'|\\u\{([0-9a-fA-F]{1,6})\}'
+    r'|\\u([0-9a-fA-F]{4})'
+    r'|\\U([0-9a-fA-F]{8})'
+    r'|\\x([0-9a-fA-F]{2})'
+    r'|\\(["\\/bfnrt])'
+)
+_JSON_ESC_MAP = {'"': '"', '\\': '\\', '/': '/', 'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t'}
+
+
+def _decode_escapes(s: str) -> str:
+    """解码 JSON / unicode-escape 转义（含 UTF-16 代理对），仅用于脱敏判定。"""
+    def repl(m):
+        if m.group(1) is not None:
+            hi, lo = int(m.group(1), 16), int(m.group(2), 16)
+            return chr(0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00))
+        for grp in (m.group(3), m.group(4), m.group(5), m.group(6)):
+            if grp is not None:
+                cp = int(grp, 16)
+                return chr(cp) if cp <= 0x10FFFF else m.group(0)
+        return _JSON_ESC_MAP[m.group(7)]
+
+    out = _UNICODE_ESC_RE.sub(repl, s)
+    return _UNICODE_ESC_RE.sub(repl, out) if '\\' in out else out
+
+
+def _redact_forms(s: str) -> tuple:
+    if '\\' not in s:
+        return _forms(s)
+    return tuple(dict.fromkeys((*_forms(s), *_forms(_decode_escapes(s)))))
+
+
 def _hits(patterns, forms) -> list:
     return [p for p in patterns if any(p.search(f) for f in forms)]
 
 
 def _excerpt(line: str, extra: list, n: int = 100) -> str:
-    """诊断里的行摘录：该行含仓外禁用词（含全角、零宽变形）时整段隐去，其余内置命中照常报位置与类别。"""
-    if _hits(extra, _forms(line)):
+    """诊断里的行摘录：该行含仓外禁用词（含全角、零宽与 \\u 转义变形）时整段隐去，其余内置命中照常报位置与类别。"""
+    if extra and _hits(extra, _redact_forms(line)):
         return '〔该行含仓外禁用词，摘录已隐去〕'
     return _safe(line, n)
 
@@ -209,10 +242,10 @@ def _line_problems(line: str, loc: str, third_applies: bool, extra: list) -> lis
 
 
 def _scrub(msg: str, extra: list) -> str:
-    """所有诊断出口统一脱敏：仓外禁用词不回显。原文命中就地打码；只在规范化形态里命中（全角、零宽插入）则整条隐去。"""
+    """所有诊断出口统一脱敏：仓外禁用词不回显。原文命中就地打码；只在规范化或转义形态里命中（全角、零宽插入、\\u 转义）则整条隐去。"""
     for p in extra:
         msg = p.sub('***', msg)
-    if any(p.search(_norm(msg)) for p in extra):
+    if _hits(extra, _redact_forms(msg)):
         return '诊断含仓外禁用词的变形写法，整条已隐去（请按该文件与行号人工核对）'
     return msg
 
@@ -578,6 +611,12 @@ def _open_core_self_test() -> int:
         shown = '\n'.join(verdict(base, extra_terms=[synthetic_term]))
         if '禁用名' not in shown or synthetic_term in shown:
             print('自测失败：同行内置命中的诊断不得回显仓外禁用词')
+            bad += 1
+    t, base = build(put('laws/meta.json', json.dumps({'note': f'UTS {synthetic_term}'})))
+    with t:
+        shown = '\n'.join(verdict(base, extra_terms=[synthetic_term]))
+        if '禁用名' not in shown or synthetic_term in shown or '\\u' in shown:
+            print('自测失败：JSON 同行内置命中的诊断不得回显仓外禁用词或其 \\u 转义')
             bad += 1
     return bad
 
