@@ -1,0 +1,9 @@
+- 新增 `packages/aesthetic-gates/rehearsal-gate.mjs`：3D 角色排练的 0-LLM 物理硬门禁 `runRehearsalGate`，不用大模型、结果确定。七项分检全过才 `gate_state: 'closed'`，任何一项缺证据（空帧、0 样本、NaN、缺字段、`null`）或超阈都保持 `open`，也不会抛异常：
+  - 脚部贴地与滑步 `detectFootSlide`：接地期间足底相对接触起点的水平位移（整段连续接触累计，离地后重新起算）、离地、穿透地面超过阈值即红。
+  - 有向双面夹持与腕角 `detectGraspAndWrist`：两个接触面的手面与物面法向必须对向且分居物体两侧，间隙为负（穿模）或悬空、腕角超出生理阈值即红。
+  - 双瞳遮挡 `detectEyeOcclusion`：非眨眼帧双眼同时被遮挡即红；眨眼帧豁免，但标成眨眼的帧超过两成按没有证据处理。
+  - 局部材质游泳 `detectTextureSwim`：刚体或蒙皮表面的参考点 UV 相对首帧漂移超阈即红；参考点集合在首帧冻结，之后各帧增减参考点都按坏证据处理。
+  - FNV-1a 逆序帧签名 `fnv1aReverseFrameSignature` / `verifyFrameSignature`：帧号与几何摘要从末帧倒着入哈希，乱序复用、丢帧、改几何都会对不上。
+  - 骨长漂移与轨迹回归直接调用 `motion-av-gate.mjs` 里已有的 `detectRigidBoneDrift`（1% 阈值）和 `compareTracks`，没有第二份实现；`beforeTrack` 与 `afterTrack` 必须逐帧覆盖 `targetTrack` 的全部帧号，首尾截断或中间缺帧都按没有证据处理，门保持 `open`。
+  - 命令行 `node packages/aesthetic-gates/rehearsal-gate.mjs <json-file|->` 只有 `closed` 才退出 0。对现有作品画面与混音无影响，目前没有出片链路接入，供后续排练流程调用。
+- `packages/aesthetic-gates/motion-av-gate.mjs` 的审片模型路由改为由调用方声明、不绑定任何厂商：`resolveReviewerModelRouting` 比对「期望模型 / 等价模型族」与报告里的实况；目标审片模型缺失、被换成未声明的模型、或只拿到静帧时，`validateAvReviewGateReport`（传入 `reviewerRouting` 时）和新增的 `evaluateAvReviewGate` 强制给出 `final_verdict: 'UNVERIFIED'`、`gate_state: 'open'`，报告自称 `KEEP` 也不算数。只拿到静帧一律按降级处理，不需要调用方另外声明期望模态。新增 `gate` 子命令与 `--expected-reviewer-model` / `--allow-reviewer-model` / `--expected-reviewer-modality` 三个参数，只有 `closed` 才退出 0；不带这些参数时 `validateAvReviewGateReport` 的返回形状和以前一样。
