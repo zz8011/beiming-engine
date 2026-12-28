@@ -184,20 +184,37 @@ def _hits(patterns, forms) -> list:
     return [p for p in patterns if any(p.search(f) for f in forms)]
 
 
+def _excerpt(line: str, extra: list, n: int = 100) -> str:
+    """诊断里的行摘录：该行含仓外禁用词（含全角、零宽变形）时整段隐去，其余内置命中照常报位置与类别。"""
+    if _hits(extra, _forms(line)):
+        return '〔该行含仓外禁用词，摘录已隐去〕'
+    return _safe(line, n)
+
+
 def _line_problems(line: str, loc: str, third_applies: bool, extra: list) -> list[tuple]:
     """单行文本过全套中立红线，返回 [(去重键, 消息)]。"""
     forms = _forms(line)
-    out = [(('banned', p.pattern), f'禁用名 {p.pattern!r}：{loc}: {_safe(line)}') for p in _hits(BANNED, forms)]
+    shown, shown_short = _excerpt(line, extra), _excerpt(line, extra, 40)
+    out = [(('banned', p.pattern), f'禁用名 {p.pattern!r}：{loc}: {shown}') for p in _hits(BANNED, forms)]
     if third_applies:
         for p in _hits(THIRD, forms)[:1]:
-            out.append((('third', p.pattern), f'库名出现在出处段之外 {p.pattern!r}：{loc}: {_safe(line)}'))
+            out.append((('third', p.pattern), f'库名出现在出处段之外 {p.pattern!r}：{loc}: {shown}'))
     for p in _hits(ABS_PATH, forms)[:1]:
-        out.append((('abs', p.pattern), f'本机绝对路径 {p.pattern!r}：{loc}: {_safe(line)}'))
+        out.append((('abs', p.pattern), f'本机绝对路径 {p.pattern!r}：{loc}: {shown}'))
     for p in _hits(CREDENTIAL, forms)[:1]:
-        out.append((('cred', p.pattern), f'疑似凭据 {p.pattern!r}：{loc}: {_safe(line, 40)}'))
+        out.append((('cred', p.pattern), f'疑似凭据 {p.pattern!r}：{loc}: {shown_short}'))
     for p in _hits(extra, forms)[:1]:
         out.append((('extra', extra.index(p)), f'仓外禁用词命中（第 {extra.index(p) + 1} 项）：{loc}'))
     return out
+
+
+def _scrub(msg: str, extra: list) -> str:
+    """所有诊断出口统一脱敏：仓外禁用词不回显。原文命中就地打码；只在规范化形态里命中（全角、零宽插入）则整条隐去。"""
+    for p in extra:
+        msg = p.sub('***', msg)
+    if any(p.search(_norm(msg)) for p in extra):
+        return '诊断含仓外禁用词的变形写法，整条已隐去（请按该文件与行号人工核对）'
+    return msg
 
 
 def _json_strings(obj, path='$'):
@@ -297,8 +314,11 @@ def _law_problems(d: Path, texts: dict) -> list[str]:
         f = laws / f'{name}.md'
         if not os.path.lexists(f):
             out.append(f'法则缺失：laws/{name}.md')
-        elif f in texts and law_id not in texts[f]:
-            out.append(f'法则缺 ID：laws/{name}.md 未出现 {law_id}')
+        elif f in texts:
+            if law_id not in texts[f]:
+                out.append(f'法则缺 ID：laws/{name}.md 未出现 {law_id}')
+        elif not os.path.isfile(f):  # 同名目录、悬空链接之类：路径在，但没有可读的法则正文
+            out.append(f'法则必须是常规文件：laws/{name}.md')
     for f, text in texts.items():
         if laws in f.parents and f.suffix.lower() == '.md':
             n = _line_count(text)
@@ -349,7 +369,7 @@ def _catalog_problems(d: Path, texts: dict, repo_root) -> list[str]:
     if not os.path.lexists(f):
         return [f'范例索引缺失：{CATALOG_NAME}']
     if f not in texts:
-        return []
+        return [] if os.path.isfile(f) else [f'范例索引必须是常规文件：{CATALOG_NAME}']  # 能读却没读到的，扫描阶段已报
     try:
         data = json.loads(texts[f])
     except ValueError as e:
@@ -452,7 +472,7 @@ def scan(root, repo_root=None, extra_terms=(), require_open_core=False):
             if not in_code and is_md:
                 problems.extend(_stale_placeholder_problems(f, rel, i, line))
             if 'RAEA' in line and not whole_ok and not ALLOW_HEAD.search(heading):
-                notes.append(f'（核对）RAEA：{rel}:{i} [{heading[:30]}]: {_safe(line)}')
+                notes.append(f'（核对）RAEA：{rel}:{i} [{heading[:30]}]: {_excerpt(line, extra)}')
         if not is_md:
             try:
                 decoded = json.loads(text)
@@ -472,6 +492,9 @@ def scan(root, repo_root=None, extra_terms=(), require_open_core=False):
         root_for_refs = Path(repo_root) if repo_root else _find_repo_root(d)
         for msg in _law_problems(d, texts) + _catalog_problems(d, texts, root_for_refs):
             problems.append(msg if rel_d == '.' else f'{rel_d}: {msg}')
+    if extra:
+        problems = [_scrub(m, extra) for m in problems]
+        notes = [_scrub(m, extra) for m in notes]
     return problems, notes
 
 
@@ -536,6 +559,8 @@ def _open_core_self_test() -> int:
     expect('法则缺 ID', put('laws/screening.md', '# 法则\n'))
     expect('缺一本法则', lambda b: (b / 'laws' / 'direction.md').unlink())
     expect('缺范例索引', lambda b: (b / CATALOG_NAME).unlink())
+    expect('法则被同名目录替换', lambda b: ((b / 'laws' / 'motion.md').unlink(), (b / 'laws' / 'motion.md').mkdir()))
+    expect('范例索引被同名目录替换', lambda b: ((b / CATALOG_NAME).unlink(), (b / CATALOG_NAME).mkdir()))
     expect('出处段里的排除素材名', append('laws/direction.md', '\n# 出处与许可\nApple Keynote\n'))
     expect('小写混写的 Sora', append('laws/motion.md', '\nopenai SORA\n'))
     expect('JSON 转义绕过', put('laws/meta.json', '{"note":"\\u0041pple Keynote"}'))
@@ -548,6 +573,12 @@ def _open_core_self_test() -> int:
         (b / CATALOG_NAME).read_text(encoding='utf-8').replace('tools/motion.mjs', 'tools/motion.mjs?x=1'), encoding='utf-8'))
     expect('索引 ref 不存在', lambda b: (b / 'tools' / 'motion.mjs').unlink())
     expect('非法 UTF-8', lambda b: (b / 'laws' / 'bad.md').write_bytes(b'\xff\xfe\x00bad'))
+    t, base = build(append('laws/motion.md', f'\nUTS {synthetic_term}\n'))
+    with t:
+        shown = '\n'.join(verdict(base, extra_terms=[synthetic_term]))
+        if '禁用名' not in shown or synthetic_term in shown:
+            print('自测失败：同行内置命中的诊断不得回显仓外禁用词')
+            bad += 1
     return bad
 
 

@@ -291,6 +291,90 @@ class NeutralityTests(DirectingFixtureCase):
                 self.assertTrue(r.stderr.strip())
 
 
+class RedactionTests(DirectingFixtureCase):
+    """外部私词绝不能出现在任何诊断里，哪怕同一行还有别的内置命中。"""
+
+    def fullwidth(self, text):
+        return ''.join(chr(ord(c) + 0xFEE0) if '!' <= c <= '~' else c for c in text)
+
+    def assertNoLeak(self, outputs, *forms):
+        for out in outputs:
+            for form in forms:
+                self.assertNotIn(form, out)
+
+    def test_builtin_hit_on_the_same_line_does_not_echo_the_private_term(self):
+        (self.d / 'other.md').write_text(f'# 正文\nUTS {SYN_EN}\n', encoding='utf-8')
+        problems, notes = mod.scan(self.d, repo_root=self.base, extra_terms=[SYN_EN])
+        self.assertTrue(any('禁用名' in p for p in problems), problems)
+        self.assertTrue(any('仓外禁用词命中' in p for p in problems), problems)
+        self.assertNoLeak(problems + notes, SYN_EN, SYN_EN.lower())
+        r = self.cli(str(self.d), '--extra-forbidden-file', self.words_file(SYN_EN))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('禁用名', r.stdout)
+        self.assertNoLeak([r.stdout, r.stderr], SYN_EN, SYN_EN.lower())
+
+    def test_every_diagnostic_kind_is_scrubbed(self):
+        host = '/home/someone/' + SYN_EN
+        (self.d / 'laws' / 'direction.md').write_text(law_text(LAW_IDS[0], 3) + f'Apple Keynote {SYN_EN}\n{host}\nRAEA {SYN_EN}\n', encoding='utf-8')
+        (self.d / 'laws' / 'meta.json').write_text(json.dumps({SYN_EN: 'UTS ' + SYN_EN}), encoding='utf-8')
+        (self.d / f'{SYN_EN}.md').write_text('# 正文\nUTS\n', encoding='utf-8')
+        mutate_catalog(self.d, lambda doc: doc['entries'][0].update(ref=f'tools/{SYN_EN}.mjs'))
+        problems, notes = mod.scan(self.d, repo_root=self.base, extra_terms=[SYN_EN])
+        kinds = '\n'.join(problems)
+        for kind in ('禁用名', '库名出现在出处段之外', '本机绝对路径', '范例 ref 无效'):
+            self.assertIn(kind, kinds)
+        self.assertTrue(notes, '应当仍有 RAEA 核对提示可供检查脱敏')
+        self.assertNoLeak(problems + notes, SYN_EN, SYN_EN.lower())
+
+    def test_obfuscated_private_term_forms_are_scrubbed_too(self):
+        for label, form in {'全角': self.fullwidth(SYN_EN), '零宽插入': 'Zzqx\u200b-Syn\u200dthetic-Term'}.items():
+            with self.subTest(label=label):
+                (self.d / 'other.md').write_text(f'# 正文\nUTS {form}\n', encoding='utf-8')
+                problems, notes = mod.scan(self.d, repo_root=self.base, extra_terms=[SYN_EN])
+                self.assertTrue(any('禁用名' in p for p in problems), problems)
+                self.assertNoLeak(problems + notes, form, SYN_EN)
+                r = self.cli(str(self.d), '--extra-forbidden-file', self.words_file(SYN_EN))
+                self.assertNoLeak([r.stdout, r.stderr], form, SYN_EN)
+
+    def test_without_external_terms_excerpts_are_unchanged(self):
+        (self.d / 'other.md').write_text(f'# 正文\nUTS {SYN_EN}\n', encoding='utf-8')
+        problems, _ = mod.scan(self.d, repo_root=self.base)
+        self.assertTrue(any(SYN_EN in p for p in problems), problems)
+
+
+class RequiredFilesMustBeRegularFilesTests(DirectingFixtureCase):
+    def replace_with_directory(self, path):
+        path.unlink()
+        path.mkdir()
+
+    def test_required_law_replaced_by_same_name_directory_is_red(self):
+        for name in LAWS:
+            with self.subTest(law=name):
+                f = self.d / 'laws' / f'{name}.md'
+                saved = f.read_text(encoding='utf-8')
+                self.replace_with_directory(f)
+                self.assertRed(f'法则必须是常规文件：laws/{name}.md')
+                self.assertEqual(self.cli(str(self.d)).returncode, 1)
+                f.rmdir()
+                f.write_text(saved, encoding='utf-8')
+        self.assertEqual(self.scan(), [])
+
+    def test_catalog_replaced_by_same_name_directory_is_red(self):
+        f = self.d / CATALOG
+        self.replace_with_directory(f)
+        self.assertRed('范例索引必须是常规文件')
+        r = self.cli(str(self.d))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('范例索引必须是常规文件', r.stdout)
+
+    def test_laws_path_itself_being_a_file_is_red(self):
+        for f in (self.d / 'laws').iterdir():
+            f.unlink()
+        (self.d / 'laws').rmdir()
+        (self.d / 'laws').write_text('x', encoding='utf-8')
+        self.assertRed('法则缺失：laws/ 目录不存在')
+
+
 class JsonDecodeRescanTests(DirectingFixtureCase):
     def test_escaped_synthetic_term_in_catalog_is_red(self):
         mutate_catalog(self.d, lambda doc: doc['entries'][0].update(why=f'见 {SYN_CN}'))
