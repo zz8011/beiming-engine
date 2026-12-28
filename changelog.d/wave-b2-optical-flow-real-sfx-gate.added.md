@@ -1,2 +1,0 @@
-- 新增真像素光流运动门禁 `core/verify/optical-flow-gate.mjs`（纯 JS 确定性块匹配 + 亚像素插值 + 6 参数全局仿射残差，经 `core/verify/index.mjs` 导出），fail-closed 拦截全静止帧、低活跃运动占比与单图均匀推拉缩放 Ken Burns 伪运动塌缩，并保持硬闸与软分物理隔离。
-- 新增真音效库来源与声学物理门禁 `packages/audio/sfx-provenance-gate.mjs`（经 `packages/audio/index.mjs` 导出），硬拦截合成占位噪波/正弦脚本来源与缺失真实库元数据（`assetId`/`uri`/`sha256`）的音轨，并对真实 WAV/PCM 波形执行静音、单频正弦谱峰与平坦无调制伪白噪物理防伪检核。

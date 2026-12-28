@@ -9,6 +9,33 @@
 
 ## [Unreleased]
 
+## [2.3.1] - 2026-12-28
+
+### Added
+
+- 新增开放生成式媒体插件契约 `ext.gen-video/1.0` 与 `ext.gen-image/1.0`（`core/backends/gen-media/`），支持三通道条件输入、PrevisWorld `refClass` 机械防呆（写实空镜 I2V / `hybrid_l1_ref` 禁用 `l3_hero`）、`retake_budget <= 3` 预算熔断、单镜 Shot-CAS 确定性哈希与 `ipc-jsonl` 子进程适配封装。
+- 新增 DirectorSpec 中立通用槽位 `direction_gate`（签核闸：开启 `required: true` 或调用方传 `requireDirectionGate: true` 时，缺签核、空白签核、伪造字段、空形容词判据或硬栏未逐项通过一律 fail-closed 阻断）、`style_anchor`（默认 8–12 张静帧参考与全局色彩 / 对比度 / 影调基准，可经 `styleAnchorMinFrames` 调下限）、`look_bible`（主 / 辅色板、字体、影调与负面禁区表，拒绝空形容词与自相矛盾的禁区色）与 `gate_report`（硬栏 / VLM Advisory 双栏物理分栏：两栏之外没有总分，软栏没有任何裁决字段，硬栏结论只由逐项状态推导）。镜头级 `look_bible` 整体锁定并经深冻结快照落入 FilmIR 镜头扩展，镜头 `lighting_mood.palette_hex` 越出锁定色板即拒。对既有作品无影响：槽位全部可选，未开启时不改变任何校验。
+- 新增真像素光流运动门禁 `core/verify/optical-flow-gate.mjs`（纯 JS 确定性块匹配 + 亚像素插值 + 6 参数全局仿射残差，经 `core/verify/index.mjs` 导出），fail-closed 拦截全静止帧、低活跃运动占比与单图均匀推拉缩放 Ken Burns 伪运动塌缩，并保持硬闸与软分物理隔离。
+- 新增真音效库来源与声学物理门禁 `packages/audio/sfx-provenance-gate.mjs`（经 `packages/audio/index.mjs` 导出），硬拦截合成占位噪波/正弦脚本来源与缺失真实库元数据（`assetId`/`uri`/`sha256`）的音轨，并对真实 WAV/PCM 波形执行静音、单频正弦谱峰与平坦无调制伪白噪物理防伪检核。
+
+### Changed
+
+- 将根目录 `README.md` 切换为英文默认并补充指向 `README.zh-CN.md` 的 GitHub 绝对语言切换链接（同步移除旧 `README.en.md`），将图片与站内文档链接全部转为 GitHub 绝对地址以兼容 GitHub 与 npmjs.com 渲染，并移除中英文 README 底部的公司街道地址；对作品画面与混音无影响。
+
+### Fixed
+
+- 修复在终端按 Ctrl+C 停下后收尾没做完：出片时运行记录（`run.json`）一直停在「进行中」、作品锁也不放。现在按一次就停下，运行记录写成「已中断」、锁放掉，退出码 130；收尾时隔一秒以上再按一次才立即退出。经 `beiming` 入口跑的出片、渲染、质检、安装等命令都改了。macOS 和 Linux 有效；Windows 上按 Ctrl+C 仍可能来不及收尾，和以前一样。
+- D 路线（北冥光追）渲到一半停下，渲好的帧不再作废：再跑同一条命令只渲剩下的，画面和一次渲完的一样。断电或被强行结束时，顶多多渲最后几秒的帧。
+- 照着提示重跑正式版，不会再掉回工作版：几处叫人重新出片的命令漏写了 `--final`，已补上；当时换过交付档位的，命令里也会带上那个档位。
+- `beiming film --help` 和声音、封装、单独渲几帧的帮助里补上了 D 路线，写明四条路线各从哪一步做起；上手说明里单独重渲的命令补上了必填的帧段，照敲就能跑。
+- 说明里不再把动态预演一律说成半分辨率：A、C、D 是半分辨率，B 和正片一样大。
+- B 路线的渲染程序用不了时，各处提示说法一致：有适合本机的现成程序就叫你重装，没有就直说没有。装着别的版本时会说清装的是哪一版，不再说成被人改动过。
+- 同一个文件夹里两部片同时出，不会再互相误报“作品目录以外多了改动”。
+- D 路线测不出文字对比度时，先提醒你看字是不是压在同样亮的东西上，不再叫你去改模版里本来就有的写法。
+- A 路线在 Linux、Windows 上没用 vulkan 而丢失画面时，先叫你设 `BEIMING_ANGLE=vulkan`，设了还不行再减少并行路数。
+- 修复 `core/backends/angelo/angelo.test.mjs` 在 Windows 冷启动慢时触发 `timeout` 与会话落盘的竞态：`core/backends/angelo/adapter.mjs` 支持注入 `timers`（默认仍为 `globalThis`），测试中通过 `MOCK_HANG_READY` 握手信号确认 `--interactive` 会话与孙进程就绪并写盘后再触发超时。
+- 修复 `tools/film/lib/proc.mjs` 的 `killTreeWin32` 增加可注入 `selfPid` 参数及 `tests/film/jobs.test.mjs` 中 Windows 进程树单测使用硬编码假 PID（如 Windows 上合法 4 倍数 `4244`）偶合撞上测试进程 `process.pid` 导致误跳过的竞态失败，对作品画面无影响。
+
 ## [2.3.0] - 2026-12-27
 
 ### Added
@@ -265,7 +292,8 @@
 - 声音 `audio/`：程序化音效、采样配乐、混音与自检。
 - 支持任意分辨率的原生渲染，RTX 工作站走 Vulkan 后端。Release 附 1920×1040 成片 `beiming.mp4` 和原生 3840×2080 成片 `beiming_4k.mp4`。
 
-[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v2.3.1...HEAD
+[2.3.1]: https://github.com/zz8011/beiming-engine/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/zz8011/beiming-engine/compare/v2.2.2...v2.3.0
 [2.2.2]: https://github.com/zz8011/beiming-engine/compare/v2.2.1...v2.2.2
 [2.2.1]: https://github.com/zz8011/beiming-engine/compare/v2.2.0...v2.2.1

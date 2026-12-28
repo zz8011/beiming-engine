@@ -1,1 +1,0 @@
-- 修复 `tools/film/lib/proc.mjs` 的 `killTreeWin32` 增加可注入 `selfPid` 参数及 `tests/film/jobs.test.mjs` 中 Windows 进程树单测使用硬编码假 PID（如 Windows 上合法 4 倍数 `4244`）偶合撞上测试进程 `process.pid` 导致误跳过的竞态失败，对作品画面无影响。
