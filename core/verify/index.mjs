@@ -361,3 +361,7 @@ export {
   OPTICAL_FLOW_GATE_CODES, DEFAULT_OPTICAL_FLOW_THRESHOLDS,
   toGrayscalePlane, computeOpticalFlowPair, evaluateOpticalFlowMotionGate,
 } from './optical-flow-gate.mjs';
+export {
+  DELIVERY_AUDIT_CODES, MONO_PHASE_MIN_DB, artifactStamp, auditAvDuration, auditMonoPhase, auditMonoWav, auditPacketTimestamps,
+  auditWavFile, deliveryVerdict, probePacketTimestamps,
+} from './delivery-audit.mjs';
