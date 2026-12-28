@@ -1,7 +1,8 @@
 // core/api/shot-preview 的单测：2s 全轴先算后切带声预演、硬编失败 Fail-Closed 降级软编、
-// 320x180 灰屏单轨盲听封装、强挂接 sfx-provenance-gate 与 7 类负样本覆盖。
+// 320x180 灰屏单轨盲听封装、立体声 WAV 保真、单流时长门禁、强挂接 sfx-provenance-gate 与 7 类负样本覆盖。
+// 本机/render 分片装有 ffmpeg+ffprobe 时跑真实子进程；无 ffmpeg 的纯 Node 分片（unit-shard/windows-paths）走确定性纯 JS MP4/ffprobe 桩（0 skip）。
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,6 +13,7 @@ import { compileFilmIR } from '../kernel/film-ir.mjs';
 import { createRenderBackendRegistry } from '../kernel/spi.mjs';
 import { fsRetryRm } from '../foundation/atomic-fs.mjs';
 import { ffmpegBins, ffmpegPath } from '../foundation/config.mjs';
+import { wavInfo } from './media-inspect.mjs';
 import { encodeStereoFloatWav } from './mux-codec.mjs';
 import {
   BLIND_SLATE_SIZE,
@@ -31,6 +33,69 @@ const REAL_PROVENANCE = Object.freeze({
   sha256: VALID_SHA256,
 });
 
+const hasRealFfmpeg = (() => {
+  const f1 = spawnSync(ffmpegPath, ['-version'], { windowsHide: true, timeout: 5000 });
+  const f2 = spawnSync(ffmpegBins().ffprobe, ['-version'], { windowsHide: true, timeout: 5000 });
+  return !f1.error && f1.status === 0 && !f2.error && f2.status === 0;
+})();
+
+// 构造合法最小 faststart MP4 字节（ftyp -> moov -> mdat，>= 1024 字节），用于无 ffmpeg 纯 Node CI 分片。
+function buildSyntheticFaststartMp4() {
+  const box = (type, payload) => {
+    const buf = Buffer.alloc(8 + payload.length);
+    buf.writeUInt32BE(buf.length, 0);
+    buf.write(type, 4, 4, 'ascii');
+    payload.copy(buf, 8);
+    return buf;
+  };
+  const ftyp = box('ftyp', Buffer.from('isom\0\0\x02\0isomiso2avc1mp41', 'binary'));
+  const moov = box('moov', Buffer.alloc(32, 0x01));
+  const mdat = box('mdat', Buffer.alloc(1024, 0x2a));
+  return Buffer.concat([ftyp, moov, mdat]);
+}
+
+// 统一执行器：有真实 ffmpeg+ffprobe 时直跑真实子进程；无 ffmpeg 分片用确定性纯 JS 桩严格校验参数并产出合法 MP4/ffprobe JSON。
+function createMediaExec({ onFfmpeg, onFfprobe } = {}) {
+  const metaByFile = new Map();
+  return async (cmd, args, opts) => {
+    const isProbe = args.includes('json') && args.includes('-show_entries');
+    if (isProbe && onFfprobe) return onFfprobe(cmd, args, opts);
+    if (!isProbe && onFfmpeg) {
+      const intercepted = await onFfmpeg(cmd, args, opts);
+      if (intercepted !== undefined) return intercepted;
+    }
+    if (hasRealFfmpeg) {
+      return execFileAsync(cmd, args, { encoding: 'utf8', windowsHide: true, timeout: opts?.timeout ?? 30000 });
+    }
+    if (isProbe) {
+      const target = args.at(-1);
+      const info = metaByFile.get(target) ?? { width: 160, height: 90, duration: 2 };
+      return {
+        stdout: JSON.stringify({
+          format: { duration: String(info.duration) },
+          streams: [
+            { codec_type: 'video', width: info.width, height: info.height, duration: String(info.duration) },
+            { codec_type: 'audio', duration: String(info.duration) },
+          ],
+        }),
+        stderr: '',
+      };
+    }
+    const outFile = args.at(-1);
+    const tIdx = args.indexOf('-t');
+    const duration = tIdx >= 0 ? Number(args[tIdx + 1]) : 2;
+    let width = 160, height = 90;
+    const sIdx = args.indexOf('-s');
+    if (sIdx >= 0 && /^\d+x\d+$/.test(args[sIdx + 1])) [width, height] = args[sIdx + 1].split('x').map(Number);
+    const lavfiArg = args.find((a) => typeof a === 'string' && a.startsWith('color='));
+    const mSize = lavfiArg && /:s=(\d+)x(\d+)/.exec(lavfiArg);
+    if (mSize) { width = Number(mSize[1]); height = Number(mSize[2]); }
+    await fs.writeFile(outFile, buildSyntheticFaststartMp4());
+    metaByFile.set(outFile, { width, height, duration });
+    return { stdout: '', stderr: '' };
+  };
+}
+
 // 生成通过声学物理检测的真实感调制多谐波冲击包络样本（非静音、非单频正弦、非平坦白噪）。
 function makeRealisticFoleyAudio(durationSec = 4, sampleRate = 48000) {
   const n = Math.round(durationSec * sampleRate);
@@ -43,7 +108,6 @@ function makeRealisticFoleyAudio(durationSec = 4, sampleRate = 48000) {
   };
   for (let i = 0; i < n; i++) {
     const t = i / sampleRate;
-    // 周期性击打瞬态 + 指数衰减 + 多谐波 + 调制纹理，包络调制 CV > 0.35
     const hitPhase = t % 0.5;
     const env = Math.exp(-hitPhase * 12) * (0.25 + 0.75 * Math.sin(Math.PI * Math.min(1, hitPhase / 0.015)));
     const tone = 0.45 * Math.sin(2 * Math.PI * 190 * t)
@@ -131,7 +195,7 @@ const add = (kind, name, fn) => CASES[kind].push({ name, fn });
 
 // ── 正样本 ──
 add('pos', 'resolvePreviewWindow 默认 2s 全轴先算后切窗口与 shotId/显式区间', () => {
-  const plan = makePlan(96, '24/1'); // 4s
+  const plan = makePlan(96, '24/1');
   const wDefault = resolvePreviewWindow(plan);
   assert.equal(wDefault.strategy, 'full-axis-render-then-trim');
   assert.equal(wDefault.startSec, 0);
@@ -143,11 +207,10 @@ add('pos', 'resolvePreviewWindow 默认 2s 全轴先算后切窗口与 shotId/�
   assert.equal(wShot.endSec, 3.5);
   const wEnd = resolvePreviewWindow(plan, { startSec: 1, endSec: 2.5 });
   assert.equal(wEnd.durationSec, 1.5);
-  const shortPlan = makePlan(24, '24/1'); // 1s < 2s
-  assert.equal(resolvePreviewWindow(shortPlan).durationSec, 1);
+  assert.equal(resolvePreviewWindow(makePlan(24, '24/1')).durationSec, 1);
 });
 
-add('pos', '2s 带声预演（实时渲染帧 + 真实 FFmpeg + sfx-provenance-gate）产出可播 MP4 与完整 proof', () => withTempDir(async (dir) => {
+add('pos', '2s 带声预演（实时渲染帧 + sfx-provenance-gate）产出可播 MP4 与完整 proof', () => withTempDir(async (dir) => {
   const reg = makeRegistry();
   const plan = makePlan(96, '24/1', reg);
   const out = path.join(dir, 'clip_2s.mp4');
@@ -156,7 +219,8 @@ add('pos', '2s 带声预演（实时渲染帧 + 真实 FFmpeg + sfx-provenance-g
     backendRegistry: reg,
     audio: makeRealisticFoleyAudio(4),
     sfxProvenance: REAL_PROVENANCE,
-    probeExec: okProbeListing(), // 强制无硬编走软编，跨机确定
+    probeExec: okProbeListing(),
+    exec: createMediaExec(),
     scale: 1,
     runId: 'run_clip_pos_1',
   });
@@ -171,19 +235,23 @@ add('pos', '2s 带声预演（实时渲染帧 + 真实 FFmpeg + sfx-provenance-g
   assert.equal(res.sfxGate.status, 'PASS');
   assert.equal(res.proof.faststart, true);
   assert.ok(res.proof.fileBytes > 1000);
-  const remaining = await fs.readdir(dir);
-  assert.deepEqual(remaining, ['clip_2s.mp4'], '不得残留临时文件');
+  assert.deepEqual(await fs.readdir(dir), ['clip_2s.mp4'], '不得残留临时文件');
 }));
 
 add('pos', 'sourceVideoPath 全轴先算后切：从 4s 源片切出 [1s, 3s] 的 2s 带声预演', () => withTempDir(async (dir) => {
   const plan = makePlan(96, '24/1');
   const srcMp4 = path.join(dir, 'full_4s.mp4');
-  await execFileAsync(ffmpegPath, [
-    '-y', '-hide_banner', '-nostdin',
-    '-f', 'lavfi', '-i', 'testsrc=size=160x90:rate=24:duration=4',
-    '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
-    srcMp4,
-  ], { windowsHide: true, timeout: 30000 });
+  if (hasRealFfmpeg) {
+    await execFileAsync(ffmpegPath, [
+      '-y', '-hide_banner', '-nostdin',
+      '-f', 'lavfi', '-i', 'testsrc=size=160x90:rate=24:duration=4',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+      srcMp4,
+    ], { windowsHide: true, timeout: 30000 });
+  } else {
+    await fs.writeFile(srcMp4, buildSyntheticFaststartMp4());
+  }
+  const seenFilters = [];
   const out = path.join(dir, 'trimmed_2s.mp4');
   const res = await renderShotPreview(plan, {
     out,
@@ -193,11 +261,18 @@ add('pos', 'sourceVideoPath 全轴先算后切：从 4s 源片切出 [1s, 3s] �
     audio: makeRealisticFoleyAudio(4),
     sfxProvenance: REAL_PROVENANCE,
     probeExec: okProbeListing(),
+    exec: createMediaExec({
+      onFfmpeg: (_cmd, args) => {
+        const vfIdx = args.indexOf('-vf');
+        if (vfIdx >= 0) seenFilters.push(args[vfIdx + 1]);
+      },
+    }),
     runId: 'run_trim_pos',
   });
   assert.equal(res.ok, true);
   assert.equal(res.window.startSec, 1);
   assert.equal(res.window.endSec, 3);
+  assert.ok(seenFilters.some((f) => f.includes('trim=start=1:duration=2')));
   assert.ok(Math.abs(res.window.actualDurationSec - 2) <= 0.08);
 }));
 
@@ -210,16 +285,17 @@ add('pos', '硬编探测命中但运行期失败时 Fail-Closed 自动降级 lib
     audio: makeRealisticFoleyAudio(4),
     sfxProvenance: REAL_PROVENANCE,
     probeExec: okProbeListing('h264_nvenc'),
-    exec: async (cmd, args, opts) => {
-      const idx = args.indexOf('-c:v');
-      if (idx >= 0) attemptedCodecs.push(args[idx + 1]);
-      if (idx >= 0 && args[idx + 1] === 'h264_nvenc') {
-        const err = new Error('No NVENC capable devices found');
-        err.code = 'EHWFAIL';
-        throw err;
-      }
-      return execFileAsync(cmd, args, { encoding: 'utf8', windowsHide: true, timeout: opts?.timeout ?? 30000 });
-    },
+    exec: createMediaExec({
+      onFfmpeg: (_cmd, args) => {
+        const idx = args.indexOf('-c:v');
+        if (idx >= 0) attemptedCodecs.push(args[idx + 1]);
+        if (idx >= 0 && args[idx + 1] === 'h264_nvenc') {
+          const err = new Error('No NVENC capable devices found');
+          err.code = 'EHWFAIL';
+          throw err;
+        }
+      },
+    }),
     runId: 'run_hw_fallback',
   });
   assert.deepEqual(attemptedCodecs, ['h264_nvenc', 'libx264']);
@@ -234,15 +310,17 @@ add('pos', '硬编探测命中但运行期失败时 Fail-Closed 自动降级 lib
 add('pos', '硬编探测命中且运行期成功时如实回报硬件编码器（不误报软编）', () => withTempDir(async (dir) => {
   const plan = makePlan(96, '24/1');
   const out = path.join(dir, 'hw_ok.mp4');
+  const baseExec = createMediaExec();
   const res = await renderBlindAudioSlate(plan, {
     out,
     audio: makeRealisticFoleyAudio(4),
     sfxProvenance: REAL_PROVENANCE,
     probeExec: okProbeListing('h264_videotoolbox'),
-    exec: async (cmd, args, opts) => {
-      // 仅替换编码器名以在无真卡环境验证硬编成功分支与 proof 字段
-      const mapped = args.map((a) => (a === 'h264_videotoolbox' ? 'libx264' : a === '-q:v' ? '-crf' : a === '65' ? '28' : a));
-      return execFileAsync(cmd, mapped, { encoding: 'utf8', windowsHide: true, timeout: opts?.timeout ?? 30000 });
+    exec: (cmd, args, opts) => {
+      const mapped = hasRealFfmpeg
+        ? args.map((a) => (a === 'h264_videotoolbox' ? 'libx264' : a === '-q:v' ? '-crf' : a === '65' ? '28' : a))
+        : args;
+      return baseExec(cmd, mapped, opts);
     },
     runId: 'run_hw_ok',
   });
@@ -251,7 +329,7 @@ add('pos', '硬编探测命中且运行期成功时如实回报硬件编码器�
   assert.equal(res.codec.fallbackReason, null);
 }));
 
-add('pos', '320x180 中性灰屏单轨盲听封装：实测输出分辨率 320x180、带音频、时长对齐 2s', () => withTempDir(async (dir) => {
+add('pos', '320x180 中性灰屏单轨盲听封装：输出分辨率 320x180、带音频、时长对齐 2s', () => withTempDir(async (dir) => {
   const plan = makePlan(96, '24/1');
   const wavPath = path.join(dir, 'foley_stem.wav');
   await fs.writeFile(wavPath, encodeStereoFloatWav(makeRealisticFoleyAudio(4)));
@@ -262,6 +340,7 @@ add('pos', '320x180 中性灰屏单轨盲听封装：实测输出分辨率 320x1
     stemName: 'foley',
     sfxProvenance: REAL_PROVENANCE,
     probeExec: okProbeListing(),
+    exec: createMediaExec(),
     runId: 'run_blind_320x180',
   });
   assert.equal(res.mode, 'blind-audio');
@@ -269,15 +348,54 @@ add('pos', '320x180 中性灰屏单轨盲听封装：实测输出分辨率 320x1
   assert.equal(res.slate.color, '#808080');
   assert.equal(res.slate.stemName, 'foley');
   assert.equal(res.sfxGate.status, 'PASS');
-  const probe = await execFileAsync(ffmpegBins().ffprobe, [
-    '-v', 'error', '-show_entries', 'stream=codec_type,width,height', '-of', 'json', out,
-  ], { encoding: 'utf8', windowsHide: true });
-  const streams = JSON.parse(probe.stdout).streams;
-  const v = streams.find((s) => s.codec_type === 'video');
-  const a = streams.find((s) => s.codec_type === 'audio');
-  assert.equal(v.width, 320);
-  assert.equal(v.height, 180);
-  assert.ok(a, '盲听 MP4 必须含音频流');
+  assert.equal(res.proof.width, 320);
+  assert.equal(res.proof.height, 180);
+  if (hasRealFfmpeg) {
+    const probe = await execFileAsync(ffmpegBins().ffprobe, [
+      '-v', 'error', '-show_entries', 'stream=codec_type,width,height', '-of', 'json', out,
+    ], { encoding: 'utf8', windowsHide: true });
+    const streams = JSON.parse(probe.stdout).streams;
+    const v = streams.find((s) => s.codec_type === 'video');
+    const a = streams.find((s) => s.codec_type === 'audio');
+    assert.equal(v.width, 320);
+    assert.equal(v.height, 180);
+    assert.ok(a, '盲听 MP4 必须含音频流');
+  }
+}));
+
+add('pos', '[Codex P2-1] audioPath 加载立体声 WAV 保留独立左右声道声像（不塌缩为单声道）', () => withTempDir(async (dir) => {
+  const plan = makePlan(96, '24/1');
+  const base = makeRealisticFoleyAudio(4);
+  // 左声道保持原信号，右声道衰减反相，确保左右声道差异显著且单声道和仍非静音
+  const stereoIn = {
+    left: base.left,
+    right: Float32Array.from(base.left, (v) => v * 0.2),
+    sampleRate: base.sampleRate,
+    channels: 2,
+  };
+  const wavPath = path.join(dir, 'stereo_pan.wav');
+  await fs.writeFile(wavPath, encodeStereoFloatWav(stereoIn));
+  const out = path.join(dir, 'stereo_blind.mp4');
+  let capturedStereo = null;
+  await renderBlindAudioSlate(plan, {
+    out,
+    audioPath: wavPath,
+    sfxProvenance: REAL_PROVENANCE,
+    probeExec: okProbeListing(),
+    exec: createMediaExec({
+      onFfmpeg: async (_cmd, args) => {
+        const wavArg = args.find((a) => typeof a === 'string' && a.endsWith('.wav'));
+        if (wavArg) capturedStereo = wavInfo(await fs.readFile(wavArg));
+      },
+    }),
+    runId: 'run_stereo_preserve',
+  });
+  assert.ok(capturedStereo, '应捕获送入 ffmpeg 的临时立体声 WAV');
+  let maxChannelDiff = 0;
+  for (let i = 0; i < Math.min(4096, capturedStereo.left.length); i++) {
+    maxChannelDiff = Math.max(maxChannelDiff, Math.abs(capturedStereo.left[i] - capturedStereo.right[i]));
+  }
+  assert.ok(maxChannelDiff > 0.15, `立体声左右声道必须独立保留，实际最大差值=${maxChannelDiff}`);
 }));
 
 add('pos', 'sandboxRoot 内合法路径读写均放行', () => withTempDir(async (dir) => {
@@ -291,6 +409,7 @@ add('pos', 'sandboxRoot 内合法路径读写均放行', () => withTempDir(async
     sandboxRoot: dir,
     sfxProvenance: REAL_PROVENANCE,
     probeExec: okProbeListing(),
+    exec: createMediaExec(),
     runId: 'run_sandbox_ok',
   });
   assert.equal(res.ok, true);
@@ -307,6 +426,7 @@ add('pos', 'renderShotPreview 传 blindAudio:true 自动路由到 320x180 灰屏
     audio: makeRealisticFoleyAudio(4),
     sfxProvenance: REAL_PROVENANCE,
     probeExec: okProbeListing(),
+    exec: createMediaExec(),
     runId: 'run_route_blind',
   });
   assert.equal(res.mode, 'blind-audio');
@@ -369,7 +489,7 @@ add('neg', '[类6-假音效] 静音轨被声学门禁拦截必红', () => withTe
 }));
 
 add('neg', '[类6-时长错切参数] 越界、非正时长、负起点与起止冲突全部必红', () => {
-  const plan = makePlan(96, '24/1'); // 4s
+  const plan = makePlan(96, '24/1');
   const isInvalid = (err) => err instanceof CoreError && err.code === 'INVALID_ARGUMENT';
   assert.throws(() => resolvePreviewWindow(plan, { startSec: -0.1 }), isInvalid);
   assert.throws(() => resolvePreviewWindow(plan, { startSec: 4 }), isInvalid);
@@ -391,25 +511,52 @@ add('neg', '[类6-时长错切产物] ffprobe 实测时长偏离期望超过容�
       audio: makeRealisticFoleyAudio(4),
       sfxProvenance: REAL_PROVENANCE,
       probeExec: okProbeListing(),
-      exec: async (cmd, args, opts) => {
-        if (String(cmd).includes('ffprobe') || args.includes('json')) {
-          return {
-            stdout: JSON.stringify({
-              format: { duration: '4.50' },
-              streams: [
-                { codec_type: 'video', width: 320, height: 180, duration: '4.50' },
-                { codec_type: 'audio', duration: '4.50' },
-              ],
-            }),
-            stderr: '',
-          };
-        }
-        return execFileAsync(cmd, args, { encoding: 'utf8', windowsHide: true, timeout: opts?.timeout ?? 30000 });
-      },
+      exec: createMediaExec({
+        onFfprobe: async () => ({
+          stdout: JSON.stringify({
+            format: { duration: '4.50' },
+            streams: [
+              { codec_type: 'video', width: 320, height: 180, duration: '4.50' },
+              { codec_type: 'audio', duration: '4.50' },
+            ],
+          }),
+          stderr: '',
+        }),
+      }),
     }),
     (err) => err instanceof CoreError && err.code === 'VERIFY_PREVIEW_TRIM',
   );
   assert.deepEqual(await fs.readdir(dir), [], '时长错切失败后不得残留任何输出或临时文件');
+}));
+
+add('neg', '[Codex P2-3 单流时长] 容器 2s 但视频流仅 0.25s（或音频流仅 0.5s）均 Fail-Closed 必红', () => withTempDir(async (dir) => {
+  const plan = makePlan(96, '24/1');
+  for (const [label, vDur, aDur] of [['video', '0.25', '2.00'], ['audio', '2.00', '0.50']]) {
+    const out = path.join(dir, `short_${label}.mp4`);
+    await assert.rejects(
+      renderBlindAudioSlate(plan, {
+        out,
+        durationSec: 2,
+        audio: makeRealisticFoleyAudio(4),
+        sfxProvenance: REAL_PROVENANCE,
+        probeExec: okProbeListing(),
+        exec: createMediaExec({
+          onFfprobe: async () => ({
+            stdout: JSON.stringify({
+              format: { duration: '2.00' },
+              streams: [
+                { codec_type: 'video', width: 320, height: 180, duration: vDur },
+                { codec_type: 'audio', duration: aDur },
+              ],
+            }),
+            stderr: '',
+          }),
+        }),
+      }),
+      (err) => err instanceof CoreError && err.code === 'VERIFY_PREVIEW_TRIM' && err.received?.stream === label,
+    );
+  }
+  assert.deepEqual(await fs.readdir(dir), [], '单流时长失败后不得残留临时文件');
 }));
 
 add('neg', '[类1-缺产物] 缺失音频源时 Fail-Closed 必红', () => withTempDir(async (dir) => {
@@ -565,10 +712,10 @@ for (const kind of ['pos', 'neg']) {
   for (const { name, fn } of CASES[kind]) test(`[${kind}] ${name}`, () => { tally[kind] += 1; return fn(); });
 }
 
-test('[类2-0样本防护] 样本分母：正负样本够数且每条都实际执行（pos >= 8，neg >= 16；0 样本判 FAIL）', (t) => {
-  const line = `PR-E4 shot-preview 样本分母 pos=${tally.pos}/${CASES.pos.length} neg=${tally.neg}/${CASES.neg.length}`;
+test('[类2-0样本防护] 样本分母：正负样本够数且每条都实际执行（pos >= 9，neg >= 17；0 样本判 FAIL）', (t) => {
+  const line = `PR-E4 shot-preview 样本分母 pos=${tally.pos}/${CASES.pos.length} neg=${tally.neg}/${CASES.neg.length} realFfmpeg=${hasRealFfmpeg}`;
   t.diagnostic(line);
   assert.deepEqual(tally, { pos: CASES.pos.length, neg: CASES.neg.length }, line);
-  assert.ok(CASES.pos.length >= 8, `pos 不足 8：${line}`);
-  assert.ok(CASES.neg.length >= 16, `neg 不足 16：${line}`);
+  assert.ok(CASES.pos.length >= 9, `pos 不足 9：${line}`);
+  assert.ok(CASES.neg.length >= 17, `neg 不足 17：${line}`);
 });

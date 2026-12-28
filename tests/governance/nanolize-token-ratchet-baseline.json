@@ -132,16 +132,16 @@
       "tokens": 8672
     },
     "core/api/shot-preview.mjs": {
-      "loc": 344,
-      "tokens": 4285
+      "loc": 363,
+      "tokens": 4531
     },
     "core/api/stream-sink.mjs": {
       "loc": 428,
       "tokens": 3472
     },
     "core/api/transport.mjs": {
-      "loc": 286,
-      "tokens": 2543
+      "loc": 296,
+      "tokens": 2731
     },
     "core/api/verbs.mjs": {
       "loc": 414,

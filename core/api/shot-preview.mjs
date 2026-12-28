@@ -14,6 +14,7 @@ import { atomicTempPath, fsRetryRm, renameWithRetry } from '../foundation/atomic
 import { ffmpegBins, ffmpegPath } from '../foundation/config.mjs';
 import { evaluateRealSfxGate, parseWavPcm } from '../../packages/audio/sfx-provenance-gate.mjs';
 import { attachEnvelope, envMissing, invalid, notFound, permissionDenied } from './errors-helper.mjs';
+import { wavInfo } from './media-inspect.mjs';
 import { packetToMuxBytes } from './mux-codec.mjs';
 import { audioChannels, captureRun, loadDeclaredTracks, resolveRunId } from './run-pipeline.mjs';
 import { assertValidPlan, writeAtomicTempAudio } from './stream-sink.mjs';
@@ -149,10 +150,21 @@ async function prepareFullAxisAndTrimmedAudio(plan, opts, window) {
   let audio;
   if (opts.audioPath !== undefined) {
     const safeAudio = await resolveSafePath(opts.audioPath, { mode: 'read', at: '/audioPath', sandboxRoot: opts.sandboxRoot, transportSandboxed: opts.transportSandboxed });
-    const parsed = parseWavPcm(await fs.readFile(safeAudio));
+    const bytes = await fs.readFile(safeAudio);
+    const parsed = parseWavPcm(bytes);
     if (!parsed.ok) throw invalid(`输入音频 WAV 损坏或不支持: ${parsed.message}`, '/audioPath', opts.audioPath);
-    const f32 = Float32Array.from(parsed.samples);
-    audio = { left: f32, right: new Float32Array(f32), sampleRate: parsed.sampleRate, channels: 2 };
+    if (parsed.channels === 2) {
+      try {
+        const stereo = wavInfo(bytes);
+        audio = { left: stereo.left, right: stereo.right, sampleRate: stereo.sampleRate, channels: 2 };
+      } catch {
+        const f32 = Float32Array.from(parsed.samples);
+        audio = { left: f32, right: new Float32Array(f32), sampleRate: parsed.sampleRate, channels: 2 };
+      }
+    } else {
+      const f32 = Float32Array.from(parsed.samples);
+      audio = { left: f32, right: new Float32Array(f32), sampleRate: parsed.sampleRate, channels: 2 };
+    }
   } else if (opts.audio !== undefined) {
     audio = audioChannels(opts.audio);
   } else {
@@ -240,14 +252,21 @@ async function verifyPreviewOutput({ ffprobeBin, filePath, window, expectedSize 
   if (expectedSize && (Number(video.width) !== expectedSize[0] || Number(video.height) !== expectedSize[1])) {
     throw envMissing('VERIFY_DELIVERY', `预演分辨率必须为 ${expectedSize[0]}x${expectedSize[1]}，实测 ${video.width}x${video.height}`, '/out', filePath);
   }
-  const rawDur = Number(doc.format?.duration ?? video.duration);
-  if (!Number.isFinite(rawDur) || rawDur <= 0) throw envMissing('VERIFY_DELIVERY', '预演产物缺少有效时长元数据', '/out', filePath);
-  const trimDeltaSec = Math.abs(rawDur - window.durationSec);
-  if (trimDeltaSec > window.toleranceSec) {
-    throw envMissing('VERIFY_PREVIEW_TRIM', `预演切片时长偏差 ${trimDeltaSec.toFixed(3)}s 超过容差 ${window.toleranceSec}s`, '/out', {
-      expectedDurationSec: window.durationSec, actualDurationSec: rawDur, trimDeltaSec, toleranceSec: window.toleranceSec,
-    });
+  const posDur = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : null; };
+  const formatDur = posDur(doc.format?.duration);
+  const videoDur = posDur(video.duration) ?? formatDur;
+  const audioDur = posDur(audio.duration) ?? formatDur;
+  const rawDur = formatDur ?? videoDur ?? audioDur;
+  if (rawDur === null || videoDur === null || audioDur === null) throw envMissing('VERIFY_DELIVERY', '预演产物缺少有效时长元数据', '/out', filePath);
+  for (const [stream, dur] of [['video', videoDur], ['audio', audioDur], ['format', rawDur]]) {
+    const delta = Math.abs(dur - window.durationSec);
+    if (delta > window.toleranceSec) {
+      throw envMissing('VERIFY_PREVIEW_TRIM', `预演 ${stream} 时长偏差 ${delta.toFixed(3)}s 超过容差 ${window.toleranceSec}s`, '/out', {
+        stream, expectedDurationSec: window.durationSec, actualDurationSec: dur, trimDeltaSec: delta, toleranceSec: window.toleranceSec,
+      });
+    }
   }
+  const trimDeltaSec = Math.max(Math.abs(videoDur - window.durationSec), Math.abs(audioDur - window.durationSec), Math.abs(rawDur - window.durationSec));
   return Object.freeze({
     fileBytes: st.size, width: Number(video.width), height: Number(video.height),
     actualDurationSec: rawDur, trimDeltaSec: Math.round(trimDeltaSec * 10000) / 10000,

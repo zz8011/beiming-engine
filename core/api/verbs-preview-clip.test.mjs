@@ -1,21 +1,78 @@
-// core/api/verbs preview(mode:'clip' | 'blind-audio') 集成单测：
-// 验证 preview() 新模式透传、默认 stills 模式不受影响、render() 双守卫零退化。
+// core/api/verbs preview(mode:'clip' | 'blind-audio') 与 HTTP transport 集成单测：
+// 验证 preview() 新模式透传、transport.mjs 白名单与路径沙箱、默认 stills 模式不受影响、render() 双守卫零退化。
 import assert from 'node:assert/strict';
+import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { promisify } from 'node:util';
 import { CoreError } from '../kernel/errors.mjs';
 import { createRenderBackendRegistry } from '../kernel/spi.mjs';
 import { fsRetryRm } from '../foundation/atomic-fs.mjs';
+import { ffmpegBins, ffmpegPath } from '../foundation/config.mjs';
+import { sanitizeTransportCall } from './transport.mjs';
 import { preview, render } from './verbs.mjs';
 
+const execFileAsync = promisify(execFile);
 const VALID_PROVENANCE = Object.freeze({
   sourceKind: 'field_recording',
   assetId: 'wind_bamboo_01',
   uri: 'sfx://library/field/wind_bamboo_01.wav',
   sha256: 'b'.repeat(64),
 });
+
+const hasRealFfmpeg = (() => {
+  const f1 = spawnSync(ffmpegPath, ['-version'], { windowsHide: true, timeout: 5000 });
+  const f2 = spawnSync(ffmpegBins().ffprobe, ['-version'], { windowsHide: true, timeout: 5000 });
+  return !f1.error && f1.status === 0 && !f2.error && f2.status === 0;
+})();
+
+function buildSyntheticMp4() {
+  const box = (type, payload) => {
+    const buf = Buffer.alloc(8 + payload.length);
+    buf.writeUInt32BE(buf.length, 0);
+    buf.write(type, 4, 4, 'ascii');
+    payload.copy(buf, 8);
+    return buf;
+  };
+  return Buffer.concat([
+    box('ftyp', Buffer.from('isom\0\0\x02\0isomiso2avc1mp41', 'binary')),
+    box('moov', Buffer.alloc(32, 0x01)),
+    box('mdat', Buffer.alloc(1024, 0x2a)),
+  ]);
+}
+
+function createMediaExec() {
+  const meta = new Map();
+  return async (cmd, args, opts) => {
+    if (hasRealFfmpeg) return execFileAsync(cmd, args, { encoding: 'utf8', windowsHide: true, timeout: opts?.timeout ?? 30000 });
+    const isProbe = args.includes('json') && args.includes('-show_entries');
+    if (isProbe) {
+      const info = meta.get(args.at(-1)) ?? { width: 160, height: 90, duration: 2 };
+      return {
+        stdout: JSON.stringify({
+          format: { duration: String(info.duration) },
+          streams: [
+            { codec_type: 'video', width: info.width, height: info.height, duration: String(info.duration) },
+            { codec_type: 'audio', duration: String(info.duration) },
+          ],
+        }),
+        stderr: '',
+      };
+    }
+    const outFile = args.at(-1);
+    const tIdx = args.indexOf('-t');
+    const duration = tIdx >= 0 ? Number(args[tIdx + 1]) : 2;
+    let width = 160, height = 90;
+    const lavfi = args.find((a) => typeof a === 'string' && a.startsWith('color='));
+    const m = lavfi && /:s=(\d+)x(\d+)/.exec(lavfi);
+    if (m) { width = Number(m[1]); height = Number(m[2]); }
+    await fs.writeFile(outFile, buildSyntheticMp4());
+    meta.set(outFile, { width, height, duration });
+    return { stdout: '', stderr: '' };
+  };
+}
 
 function makeModulatedAudio(durationSec = 3, sampleRate = 48000) {
   const n = Math.round(durationSec * sampleRate);
@@ -93,6 +150,7 @@ add('pos', 'verbs.preview(mode:"clip") 产出 2s 带声 MP4 并返回结构化 p
     audio: makeModulatedAudio(3),
     sfxProvenance: VALID_PROVENANCE,
     probeExec: noHwProbe,
+    exec: createMediaExec(),
     scale: 1,
     runId: 'run_verbs_clip',
   });
@@ -105,6 +163,7 @@ add('pos', 'verbs.preview(mode:"clip") 产出 2s 带声 MP4 并返回结构化 p
 
 add('pos', 'verbs.preview(mode:"clip", blindAudio:true) 与 mode:"blind-audio" 均产出 320x180 灰屏盲听', () => withTempDir(async (dir) => {
   const reg = makeRegistry();
+  const exec = createMediaExec();
   const out1 = path.join(dir, 'blind1.mp4');
   const r1 = await preview(SPEC, {
     mode: 'clip',
@@ -115,6 +174,7 @@ add('pos', 'verbs.preview(mode:"clip", blindAudio:true) 与 mode:"blind-audio" �
     audio: makeModulatedAudio(3),
     sfxProvenance: VALID_PROVENANCE,
     probeExec: noHwProbe,
+    exec,
     runId: 'run_verbs_blind1',
   });
   assert.equal(r1.mode, 'blind-audio');
@@ -130,11 +190,61 @@ add('pos', 'verbs.preview(mode:"clip", blindAudio:true) 与 mode:"blind-audio" �
     audio: makeModulatedAudio(3),
     sfxProvenance: VALID_PROVENANCE,
     probeExec: noHwProbe,
+    exec,
     runId: 'run_verbs_blind2',
   });
   assert.equal(r2.mode, 'blind-audio');
   assert.equal(r2.slate.width, 320);
   assert.equal(r2.slate.height, 180);
+}));
+
+add('pos', '[Codex P2-2 HTTP transport] sanitizeTransportCall("preview") 放行 clip/blind-audio 字段并沙箱化路径', () => withTempDir(async (dir) => {
+  const wav = path.join(dir, 'stem.wav');
+  const src = path.join(dir, 'full.mp4');
+  await fs.writeFile(wav, 'RIFF');
+  await fs.writeFile(src, 'ftyp');
+  const clean = await sanitizeTransportCall('preview', {
+    spec: SPEC,
+    mode: 'clip',
+    out: 'out/clip.mp4',
+    audioPath: 'stem.wav',
+    sourceVideoPath: 'full.mp4',
+    startSec: 0.5,
+    durationSec: 2,
+    stemName: 'foley',
+    sfxProvenance: VALID_PROVENANCE,
+  }, { sandboxRoot: dir });
+  assert.equal(clean.verb, 'preview');
+  const [, callOpts] = clean.args;
+  assert.equal(callOpts.mode, 'clip');
+  assert.equal(callOpts.startSec, 0.5);
+  assert.equal(callOpts.durationSec, 2);
+  assert.equal(callOpts.stemName, 'foley');
+  assert.deepEqual(callOpts.sfxProvenance, VALID_PROVENANCE);
+  assert.equal(callOpts.out, path.join(await fs.realpath(dir), 'out', 'clip.mp4'));
+  assert.equal(callOpts.audioPath, await fs.realpath(wav));
+  assert.equal(callOpts.sourceVideoPath, await fs.realpath(src));
+}));
+
+add('neg', '[Codex P2-2 HTTP transport] preview 传输层拒绝路径逃逸与内部执行钩子注入', () => withTempDir(async (dir) => {
+  await assert.rejects(
+    sanitizeTransportCall('preview', { spec: SPEC, mode: 'clip', out: '../escape.mp4' }, { sandboxRoot: dir }),
+    (err) => err instanceof CoreError && err.code === 'PERMISSION_DENIED',
+  );
+  await assert.rejects(
+    sanitizeTransportCall('preview', { spec: SPEC, mode: 'clip', audioPath: '../secret.wav' }, { sandboxRoot: dir }),
+    (err) => err instanceof CoreError && err.code === 'PERMISSION_DENIED',
+  );
+  for (const forbidden of ['exec', 'probeExec', 'ffmpeg', 'ffprobe']) {
+    await assert.rejects(
+      sanitizeTransportCall('preview', { spec: SPEC, mode: 'clip', [forbidden]: 'evil' }, { sandboxRoot: dir }),
+      (err) => err instanceof CoreError && err.code === 'PERMISSION_DENIED',
+    );
+  }
+  await assert.rejects(
+    sanitizeTransportCall('preview', { spec: SPEC, mode: 'clip', unknownField: 1 }, { sandboxRoot: dir }),
+    (err) => err instanceof CoreError && err.code === 'INVALID_ARGUMENT',
+  );
 }));
 
 add('neg', 'verbs.preview 非法 mode 必红', async () => {
@@ -173,8 +283,8 @@ for (const kind of ['pos', 'neg']) {
   for (const { name, fn } of CASES[kind]) test(`[${kind}] ${name}`, () => { tally[kind] += 1; return fn(); });
 }
 
-test('样本分母：verbs preview clip 正负样本全执行', (t) => {
-  const line = `PR-E4 verbs-preview-clip 样本分母 pos=${tally.pos}/${CASES.pos.length} neg=${tally.neg}/${CASES.neg.length}`;
+test('样本分母：verbs preview clip 与 transport 正负样本全执行', (t) => {
+  const line = `PR-E4 verbs-preview-clip 样本分母 pos=${tally.pos}/${CASES.pos.length} neg=${tally.neg}/${CASES.neg.length} realFfmpeg=${hasRealFfmpeg}`;
   t.diagnostic(line);
   assert.deepEqual(tally, { pos: CASES.pos.length, neg: CASES.neg.length }, line);
 });
