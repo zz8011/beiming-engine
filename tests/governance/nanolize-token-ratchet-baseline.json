@@ -496,8 +496,8 @@
       "tokens": 7404
     },
     "core/foundation/atomic-fs.mjs": {
-      "loc": 344,
-      "tokens": 2758
+      "loc": 405,
+      "tokens": 3336
     },
     "core/foundation/cli.mjs": {
       "loc": 576,
@@ -707,9 +707,13 @@
       "loc": 226,
       "tokens": 1318
     },
+    "core/verify/delivery-audit.mjs": {
+      "loc": 279,
+      "tokens": 3963
+    },
     "core/verify/index.mjs": {
-      "loc": 363,
-      "tokens": 2660
+      "loc": 367,
+      "tokens": 2686
     },
     "core/verify/optical-flow-gate.mjs": {
       "loc": 197,

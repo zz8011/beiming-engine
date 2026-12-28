@@ -262,6 +262,67 @@ export async function atomicWriteJson(targetPath, value, opts = {}) {
   return atomicWriteFile(targetPath, `${json}\n`, rest);
 }
 
+const WINDOWS_LINK_RETRIES = 3;
+/** `target` 是否等于 `root` 或在其之下；两者都须是解析过符号链接的真实路径（Windows 下不分大小写）。路径围栏的唯一权威判定。 */
+export function isPathInside(root, target) { const rel = path.relative(root, target); return rel.split(path.sep)[0] !== '..' && !path.isAbsolute(rel); }
+
+/**
+ * 不覆盖地建硬链：把普通文件 `sourcePath` 链接为 `targetPath`。目标只要已经存在（文件、目录、悬空符号链接都算）就拒绝，
+ * 源与目标逐字节原样不动。链接本身由 `link(2)` 一步建立，这一步也不跟随目标、不覆盖，所以并发抢同一个名字时恰好一个成功。
+ * `root` 必填：源与目标所在的目录解析完符号链接后都要还在 `root` 之内（`..` 与逐级符号链接逃出围栏一律拒绝）。
+ * 建链后复核目标与源是同一个 inode：lstat 与 link 之间源被换成符号链接时（Linux 的 link 不跟随，会链到符号链接本身）撤掉新链再报错。
+ * @param {string} sourcePath 普通文件（不能是符号链接）
+ * @param {string} targetPath 尚不存在的路径，所在目录须已存在
+ * @param {object} opts
+ * @param {string} opts.root 源与目标的围栏目录
+ * @param {AbortSignal} [opts.signal] 中止信号（只在建链前生效，已建好的硬链不回滚）
+ * @param {boolean} [opts.fsyncDir] 非 Windows 默认 fsync 目标目录
+ * @returns {Promise<string>} 目标文件的绝对路径；被拒绝时抛 `AtomicWriteError`，`code` 为 `EEXIST` / `EOUTSIDE_ROOT` / `ESOURCE_SYMLINK` 等
+ */
+export async function atomicLinkNoClobber(sourcePath, targetPath, { root, platform = process.platform, linkFn = fs.link, sleepFn = sleep, fsyncDir = !IS_WINDOWS, signal } = {}) {
+  signal?.throwIfAborted();
+  if (typeof root !== 'string' || root.trim() === '') throw new TypeError('atomicLinkNoClobber: 必须传入 root（源与目标都要落在其内的目录），没有围栏就不做链接');
+  if ([sourcePath, targetPath].some((p) => typeof p !== 'string' || p.trim() === '')) throw new TypeError('atomicLinkNoClobber: sourcePath / targetPath 必须是非空字符串');
+  const source = path.resolve(sourcePath);
+  const target = path.resolve(targetPath);
+  const refuse = (code, detail) => Object.assign(new Error(detail), { code });
+  const cleanupErrors = [];
+  let stage = 'fence';
+  try {
+    const realRoot = await fs.realpath(root);
+    for (const file of [source, target]) {
+      if (!isPathInside(realRoot, await fs.realpath(path.dirname(file)))) throw refuse('EOUTSIDE_ROOT', `${file} 越出 root`);
+    }
+    stage = 'stat';
+    const src = await fs.lstat(source);
+    if (src.isSymbolicLink()) throw refuse('ESOURCE_SYMLINK', '源是符号链接');
+    if (!src.isFile()) throw refuse('ESOURCE_NOT_FILE', '源不是普通文件');
+    // 目标已存在与 link() 自己报的 EEXIST 记同一个 stage：调用方只认 code === 'EEXIST'，不必区分是谁先拦下的
+    stage = 'link';
+    const exists = await fs.lstat(target).then(() => true, (err) => { if (err.code !== 'ENOENT') throw err; return false; });
+    if (exists) throw refuse('EEXIST', '目标已存在');
+    stage = 'link';
+    for (let attempt = 0; ; attempt++) {
+      signal?.throwIfAborted();
+      try { await linkFn(source, target); break; } catch (cause) {
+        // EEXIST 永不重试：它正是这里要拦的「目标已存在」（lstat 之后才被别人建出来的也算）
+        if (cause?.code === 'EEXIST' || platform !== 'win32' || !WINDOWS_TRANSIENT_FS_CODES.has(cause?.code) || attempt >= WINDOWS_LINK_RETRIES) throw cause;
+        await sleepFn(RENAME_DELAYS_MS[attempt], undefined, { signal });
+      }
+    }
+    stage = 'verify';
+    const linked = await fs.lstat(target);
+    if (!linked.isFile() || linked.ino !== src.ino || linked.dev !== src.dev) {
+      await fs.unlink(target).catch((err) => cleanupErrors.push(err));
+      throw refuse('ELINK_MISMATCH', '建出的硬链不指向源文件');
+    }
+    if (fsyncDir) { stage = 'fsyncDir'; await syncDirectory(path.dirname(target)); }
+  } catch (cause) {
+    throw new AtomicWriteError(stage, { target, cause, cleanupErrors });
+  }
+  return target;
+}
+
 /** 同步 rename 有界退避：仅 win32 且命中 retryCodes 时重试，目录目标首错即抛，其余错误与非 win32 零重试 fail-closed。sleepSync 必须显式注入（缺省抛 TypeError）。 */
 export function fsRetryRenameSync(src, dst, opts = {}) {
   const { platform = process.platform, renameFn = syncFs.renameSync, lstatFn = syncFs.lstatSync, sleepSync, retryCodes = WINDOWS_TRANSIENT_FS_CODES, signal } = opts;
