@@ -114,7 +114,7 @@ test('Windows CI 安全跳过白名单：纯文档、许可文本、REUSE、作�
   const winSafe = [
     'AGENTS.md',
     'README.md',
-    'README.en.md',
+    'README.zh-CN.md',
     'CHANGELOG.md',
     'CONTRIBUTING.md',
     'CODE_OF_CONDUCT.md',
