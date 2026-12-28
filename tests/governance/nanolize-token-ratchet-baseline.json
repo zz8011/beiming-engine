@@ -704,8 +704,8 @@
       "tokens": 1318
     },
     "core/verify/delivery-audit.mjs": {
-      "loc": 252,
-      "tokens": 3656
+      "loc": 267,
+      "tokens": 3802
     },
     "core/verify/index.mjs": {
       "loc": 367,

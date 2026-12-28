@@ -328,7 +328,7 @@ countedTest('createDaemonServer：受控外部 workRoot 全程复用（放行内
   }
 });
 
-countedTest('真实 npm pack 隔离目录：15/15 exports resolve + import、未导出子路径必拒且外部 work-root CLI 冒烟通过', { timeout: 180000 }, async t => {
+countedTest('真实 npm pack 隔离目录：17/17 exports resolve + import、未导出子路径必拒且外部 work-root CLI 冒烟通过', { timeout: 180000 }, async t => {
   const workDir = mkTmp('bm-pack-iso-');
   t.after(() => fs.rmSync(workDir, { recursive: true, force: true }));
 
@@ -359,7 +359,7 @@ countedTest('真实 npm pack 隔离目录：15/15 exports resolve + import、未
     './core/api/server.mjs',
     './engine/offscreen/cli.mjs',
     './package.json',
-    // item:2576 新增 9 项开源模块导出 + PR-E0 DirectorSpec Schema 导出
+    // item:2576 新增 9 项开源模块导出 + PR-E0 DirectorSpec Schema 导出 + PR-E5 交付物理审计导出
     './core/media/color/amf.mjs',
     './core/media/color/prelut-optics.mjs',
     './core/kernel/director-spec.schema.json',
@@ -370,11 +370,12 @@ countedTest('真实 npm pack 隔离目录：15/15 exports resolve + import、未
     './packages/aesthetic-gates/motion-av-gate.mjs',
     './packages/aesthetic-gates/style-index-cli.mjs',
     './core/comp/index.mjs',
+    './core/verify/delivery-audit.mjs',
   ];
   for (const sub of subpaths) {
     assert.ok(Object.hasOwn(packedPkg.exports, sub), `packed package.json 缺少 exports[${sub}]`);
   }
-  assert.equal(Object.keys(packedPkg.exports).length, 16, 'exports 总数应为 16（既有 6 + 新增 9 + Schema 1）');
+  assert.equal(Object.keys(packedPkg.exports).length, 17, 'exports 总数应为 17（既有 6 + 新增 9 + Schema 1 + 交付审计 1）');
 
   // bvh-gate.mjs 运行时调起的 Python 脚本必须随包落盘
   for (const pyRel of [
@@ -384,7 +385,7 @@ countedTest('真实 npm pack 隔离目录：15/15 exports resolve + import、未
     assert.ok(fs.existsSync(path.join(pkgDir, pyRel)), `隔离包缺少运行时脚本：${pyRel}`);
   }
 
-  // 在隔离消费目录内通过真实包名解析与 ESM import() 校验全部 15/15 路导出（零仓库根目录回退）
+  // 在隔离消费目录内通过真实包名解析与 ESM import() 校验全部 17/17 路导出（零仓库根目录回退）
   fs.writeFileSync(path.join(installRoot, 'package.json'), JSON.stringify({ name: 'iso-consumer', private: true, type: 'module' }));
   const req = createRequire(path.join(installRoot, 'index.mjs'));
   const consumerScript = [
@@ -402,6 +403,7 @@ countedTest('真实 npm pack 隔离目录：15/15 exports resolve + import、未
     "  const mod = sub.endsWith('.json') ? await import(spec, { with: { type: 'json' } }) : await import(spec);",
     "  assert.ok(mod && typeof mod === 'object', `${spec} ESM import failed`);",
     '  if (sub === "./package.json") assert.equal(mod.default?.name, "beiming-engine-server");',
+  '  if (sub === "./core/verify/delivery-audit.mjs") assert.deepEqual(Object.keys(mod).filter((k) => /^audit|^probe|^deliveryVerdict$/.test(k)).sort(), ["auditAvDuration", "auditMonoPhase", "auditMonoWav", "auditPacketTimestamps", "auditWavFile", "deliveryVerdict", "probePacketTimestamps"], `${spec} 少导出审计入口`);',
     '  imported.push(sub);',
     '}',
     'const blocked = [];',
@@ -425,7 +427,7 @@ countedTest('真实 npm pack 隔离目录：15/15 exports resolve + import、未
   });
   assert.equal(isoRun.status, 0, `隔离消费者 import 校验失败：${isoRun.stderr || isoRun.stdout}`);
   const isoRes = JSON.parse(isoRun.stdout);
-  assert.equal(isoRes.imported.length, 16, `期望 16/16 导出成功导入，实际 ${isoRes.imported.length}`);
+  assert.equal(isoRes.imported.length, 17, `期望 17/17 导出成功导入，实际 ${isoRes.imported.length}`);
   assert.equal(isoRes.blocked.length, forbiddenSpecs.length, '全部未导出私路径必须抛出 ERR_PACKAGE_PATH_NOT_EXPORTED');
   // 同步校验 createRequire().resolve 在主进程同样不出包边界
   for (const sub of subpaths) {

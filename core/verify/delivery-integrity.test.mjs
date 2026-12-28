@@ -313,3 +313,87 @@ test('7 类负样本 ④ 旧结果残留 ⑤ 仅参考项：汇总裁决不认�
   assert.ok(failsWith('PTS_NON_MONOTONIC', /video-pts/)(deliveryVerdict({ artifact: stamp, checks: [entry('mono-phase', auditMonoPhase(split(0))), entry('video-pts', broken)] }, stamp)), '参考项通过不能替硬门禁项背书');
   assert.ok(failsWith('INVALID_INPUT', /未通过/)(deliveryVerdict({ artifact: stamp, checks: [{ id: 'x', enforced: true, verdict: 'fail' }] }, stamp)), '失败项没给 code');
 });
+
+test('Codex P2 回归：ffprobe 只审 -select_streams 选中的那条流，别的流的包不混进同一条审计', async (t) => {
+  const root = await tmp(t);
+  const film = path.join(root, 'final.mp4');
+  await fs.writeFile(film, 'x');
+  // 视频流 30fps、音频流每包 1024 采样，在文件里交错出现：混在一起按 1/15360 审，音频包就成了重复或倒退
+  const video = [0, 1, 2, 3, 4].map((i) => ({ stream_index: 0, pts: i * 512, dts: i * 512, duration: 512 }));
+  const audio = [0, 1, 2, 3].map((i) => ({ stream_index: 1, pts: i * 1024, dts: i * 1024, duration: 1024 }));
+  const packets = video.flatMap((p, i) => (audio[i] ? [p, audio[i]] : [p]));
+  assert.equal(auditPacketTimestamps({ timeBase: '1/15360', packets }).verdict, 'fail', '样本前提：不筛流的混合包确实会被判红');
+  const seen = [];
+  const feed = (stdout) => async (bin, args) => { seen.push(args); return { stdout, stderr: '' }; };
+  const doc = JSON.stringify({ streams: [{ index: 0, time_base: '1/15360' }, { index: 1, time_base: '1/48000' }], packets });
+  const r = await probePacketTimestamps(film, { run: feed(doc) });
+  assert.ok(passes(r), r.message);
+  assert.equal(r.metrics.packets, 5);
+  assert.equal(r.metrics.durationSec, '1/6');
+  assert.equal(seen[0][seen[0].indexOf('-select_streams') + 1], 'v:0');
+  assert.ok(seen[0].includes('stream=index,time_base:packet=stream_index,pts,dts,duration'));
+  assert.equal(seen[0].at(-1), path.resolve(film));
+  // 选音频流：按包上的 stream_index 筛
+  const a = await probePacketTimestamps(film, { run: feed(JSON.stringify({ streams: [{ index: 1, time_base: '1/48000' }, { index: 0, time_base: '1/15360' }], packets })), stream: 'a:0' });
+  assert.ok(passes(a), a.message);
+  assert.equal(a.metrics.packets, 4);
+  assert.equal(seen[1][seen[1].indexOf('-select_streams') + 1], 'a:0');
+  // 包上没有 stream_index 或流上没有 index 时不筛（旧版 ffprobe 的输出照样能审）
+  const bare = { streams: [{ time_base: '1/15360' }], packets: video.map((p) => ({ pts: p.pts, dts: p.dts, duration: p.duration })) };
+  assert.ok(passes(await probePacketTimestamps(film, { run: feed(JSON.stringify(bare)) })));
+  const noIndex = { streams: [{ index: 0, time_base: '1/15360' }], packets: bare.packets };
+  assert.ok(passes(await probePacketTimestamps(film, { run: feed(JSON.stringify(noIndex)) })));
+  // 选不到流、或筛完一个包都不剩：fail-closed
+  assert.ok(failsWith('PROBE_FAILED')(await probePacketTimestamps(film, { run: feed('{"streams": [], "packets": []}'), stream: 'a:9' })));
+  assert.ok(failsWith('EMPTY_INPUT')(await probePacketTimestamps(film, { run: feed(JSON.stringify({ streams: [{ index: 7, time_base: '1/15360' }], packets })) })));
+});
+
+test('Codex P2 回归：fmt 块长度不足、任意截断或头翻转的 WAV 字节都返回裁决而不抛异常', () => {
+  const head = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WAVEfmt ')]);
+  const samples = [Buffer.concat([head, Buffer.from([0, 0, 0, 0])]), Buffer.concat([head, Buffer.from([8, 0, 0, 0]), Buffer.alloc(8)])];
+  for (const [i, buf] of samples.entries()) {
+    let r;
+    assert.doesNotThrow(() => { r = auditMonoWav(buf); }, `样本 ${i} 不得抛异常`);
+    assert.ok(failsWith('CORRUPT_INPUT', /fmt 块长度不足/)(r), r.message);
+  }
+  const shapes = [wav({ frames: 40 }), wav({ frames: 40, bits: 8 }), wav({ frames: 40, bits: 24 }), wav({ frames: 40, bits: 32 }), wav({ frames: 40, bits: 32, format: 3 }), wav({ frames: 40, bits: 64, format: 3 }), wav({ frames: 40, extensible: true })];
+  let truncated = 0;
+  let flipped = 0;
+  let seed = 20261229;
+  const next = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff);
+  const verdictOf = (buf, label) => {
+    let r;
+    assert.doesNotThrow(() => { r = auditMonoWav(buf); }, `${label} 不得抛异常`);
+    assert.ok(r && typeof r.verdict === 'string', `${label} 必须返回裁决对象`);
+    assert.ok(r.verdict === 'pass' ? r.code === null && r.ok === true : typeof r.code === 'string' && r.code.length > 0 && r.ok === false, `${label} 的 verdict 与 code 不自洽：${JSON.stringify(r)}`);
+    return r;
+  };
+  for (const full of shapes) {
+    // 逐字节截断：少一个字节都判损坏，绝不抛 RangeError
+    for (let n = 0; n < full.length; n++) {
+      assert.ok(failsWith('CORRUPT_INPUT')(verdictOf(full.subarray(0, n), `截到 ${n} 字节`)), `截到 ${n} 字节应判损坏`);
+      truncated += 1;
+    }
+    // 头部任意一个字节翻转：仍要给出裁决
+    for (let k = 0; k < 300; k++) {
+      const mutated = Buffer.from(full);
+      mutated[next() % 48] = next() & 0xff;
+      verdictOf(mutated, `第 ${k} 次翻转`);
+      flipped += 1;
+    }
+    assert.ok(passes(verdictOf(full, '完整文件')), '完整文件应通过');
+  }
+  assert.equal(truncated, shapes.reduce((n, s) => n + s.length, 0));
+  assert.equal(flipped, shapes.length * 300);
+});
+
+test('Codex P2 回归：失败的硬门禁项 code 为空串、空白或不是字符串时，汇总裁决仍是失败', () => {
+  const stamp = { size: 3, mtimeMs: 1 };
+  for (const code of ['', '   ', null, undefined, 0, false, {}, []]) {
+    const r = deliveryVerdict({ artifact: stamp, checks: [{ id: 'gate', enforced: true, verdict: 'fail', code }] }, stamp);
+    assert.ok(failsWith('INVALID_INPUT', /gate 未通过/)(r), `code=${JSON.stringify(code) ?? String(code)} 必须仍是失败：${JSON.stringify(r)}`);
+  }
+  const kept = deliveryVerdict({ artifact: stamp, checks: [{ id: 'gate', enforced: true, verdict: 'fail', code: 'SOME_OTHER_GATE_CODE' }] }, stamp);
+  assert.equal(kept.code, 'SOME_OTHER_GATE_CODE', '别的门禁给的 code 原样带出');
+  assert.match(kept.message, /gate 未通过/);
+});

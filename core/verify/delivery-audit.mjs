@@ -28,8 +28,14 @@ export const MONO_PHASE_MIN_DB = -10;
 
 const C = DELIVERY_AUDIT_CODES;
 const isRecord = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-/** 统一结果：`verdict` 只有 'pass' / 'fail'；`metrics` 可直接 JSON 序列化（有理数写成 '分子/分母'，刻度写字符串）。 */
-const outcome = (code, message, metrics = {}) => Object.freeze({ ok: !code, verdict: code ? 'fail' : 'pass', code, message, metrics: Object.freeze(metrics) });
+/**
+ * 统一结果：`verdict` 只有 'pass' / 'fail'；`metrics` 可直接 JSON 序列化（有理数写成 '分子/分母'，刻度写字符串）。
+ * `code` 只认 null（通过）或非空字符串（失败）：空串按真值判断会变成一条 pass，所以在这里直接抛，不往下传。
+ */
+const outcome = (code, message, metrics = {}) => {
+  if (code !== null && (typeof code !== 'string' || code.trim() === '')) throw new TypeError(`outcome: code 必须是 null 或非空字符串，收到 ${String(code)}`);
+  return Object.freeze({ ok: code === null, verdict: code === null ? 'pass' : 'fail', code, message, metrics: Object.freeze(metrics) });
+};
 
 // 有理数 [分子, 分母]（BigInt，分母恒正、已约分）：比较靠交叉相乘，全程不落浮点。
 const gcd = (a, b) => (b === 0n ? (a < 0n ? -a : a) : gcd(b, a % b));
@@ -166,8 +172,11 @@ function decodeWav(buffer) {
   for (let offset = 12; offset + 8 <= view.byteLength; offset += 8 + view.getUint32(offset + 4, true) + (view.getUint32(offset + 4, true) & 1)) {
     const size = view.getUint32(offset + 4, true);
     if (offset + 8 + size > view.byteLength) return bad('文件在块中途截断');
-    if (tag(offset) === 'fmt ') fmt = { format: view.getUint16(offset + 8, true), channels: view.getUint16(offset + 10, true), sampleRate: view.getUint32(offset + 12, true), bits: view.getUint16(offset + 22, true), sub: size >= 40 ? view.getUint16(offset + 32, true) : undefined };
-    else if (tag(offset) === 'data') { data = { offset: offset + 8, size }; break; }
+    const id = tag(offset);
+    // fmt 的固定字段占到第 16 字节：长度不足就不能读，否则越界读抛的是 RangeError 而不是「文件损坏」
+    if (id === 'fmt ' && size < 16) return bad('fmt 块长度不足 16 字节');
+    if (id === 'fmt ') fmt = { format: view.getUint16(offset + 8, true), channels: view.getUint16(offset + 10, true), sampleRate: view.getUint32(offset + 12, true), bits: view.getUint16(offset + 22, true), sub: size >= 40 ? view.getUint16(offset + 32, true) : undefined };
+    else if (id === 'data') { data = { offset: offset + 8, size }; break; }
   }
   if (!fmt || !data) return bad('缺 fmt 或 data 块');
   const format = fmt.format === 0xfffe ? fmt.sub : fmt.format;
@@ -188,10 +197,12 @@ function decodeWav(buffer) {
   return { ok: true, channels: fmt.channels, samples };
 }
 
-/** PCM/WAV 字节的单声道相位抵消审计；WAV 头损坏、截断、块长不整一律 fail-closed。 */
+/** PCM/WAV 字节的单声道相位抵消审计；WAV 头损坏、截断、块长不整一律 fail-closed，对任何字节输入都不抛异常。 */
 export function auditMonoWav(buffer, opts = {}) {
   if (!(buffer instanceof Uint8Array)) return outcome(C.INVALID_INPUT, 'WAV 须以 Uint8Array / Buffer 传入');
-  const wav = decodeWav(buffer);
+  // 解析器里没料到的读越界之类的异常同样收成损坏，不让一次坏输入打断整批审计
+  let wav;
+  try { wav = decodeWav(buffer); } catch (cause) { wav = { ok: false, message: cause?.message ?? String(cause) }; }
   if (!wav.ok) return outcome(C.CORRUPT_INPUT, `WAV 不可解析：${wav.message}`);
   return auditMonoPhase(wav.samples, { channels: wav.channels, ...opts });
 }
@@ -209,20 +220,23 @@ export async function auditWavFile(file, { root } = {}) {
 }
 
 const execFileAsync = promisify(execFile);
-const FFPROBE_ARGS = ['-v', 'error', '-show_entries', 'stream=time_base:packet=pts,dts,duration', '-of', 'json'];
+const FFPROBE_ENTRIES = 'stream=index,time_base:packet=stream_index,pts,dts,duration';
 
 /**
- * ffprobe 实测入口：读出第一条流的 time_base 与逐包 pts/dts/duration，交给 auditPacketTimestamps（其余参数原样透传）。
+ * ffprobe 实测入口：读出 `stream` 这一条流（缺省 v:0，音频传 a:0）的 time_base 与逐包 pts/dts/duration，交给 auditPacketTimestamps
+ * （其余参数原样透传）。音视频包在文件里是交错的，混在一起拿一条流的 time_base 去审会把合法交付误判成倒退或重复，所以只取一条流。
  * 缺产物、找不到 ffprobe（缺运行环境）、ffprobe 非零退出 / 超时 / 输出半途截断，一律 fail-closed，绝不静默放行。
  */
-export async function probePacketTimestamps(file, { ffprobePath = 'ffprobe', run = execFileAsync, timeoutMs = 60_000, maxBuffer = 64 * 1024 * 1024, signal, ...audit } = {}) {
+export async function probePacketTimestamps(file, { ffprobePath = 'ffprobe', run = execFileAsync, stream = 'v:0', timeoutMs = 60_000, maxBuffer = 64 * 1024 * 1024, signal, ...audit } = {}) {
   try { await fs.access(file); } catch (cause) { return outcome(cause.code === 'ENOENT' ? C.MISSING_ARTIFACT : C.READ_FAILED, `产物不可读：${file}（${cause.code}）`); }
   try {
-    const { stdout } = await run(ffprobePath, [...FFPROBE_ARGS, path.resolve(file)], { timeout: timeoutMs, maxBuffer, signal });
+    const { stdout } = await run(ffprobePath, ['-v', 'error', '-select_streams', stream, '-show_entries', FFPROBE_ENTRIES, '-of', 'json', path.resolve(file)], { timeout: timeoutMs, maxBuffer, signal });
     const doc = JSON.parse(stdout);
-    const stream = doc?.streams?.[0];
-    if (typeof stream?.time_base !== 'string' || !Array.isArray(doc.packets)) throw new Error('输出里没有流的 time_base 或包清单');
-    return auditPacketTimestamps({ timeBase: stream.time_base, packets: doc.packets }, audit);
+    const head = doc?.streams?.[0];
+    if (typeof head?.time_base !== 'string' || !Array.isArray(doc.packets)) throw new Error('输出里没有流的 time_base 或包清单');
+    // -select_streams 已让 ffprobe 只给这一条流；包上带 stream_index 时再筛一遍，别的流的包混进来也不进审计
+    const packets = Number.isInteger(head.index) ? doc.packets.filter((p) => !Number.isInteger(p?.stream_index) || p.stream_index === head.index) : doc.packets;
+    return auditPacketTimestamps({ timeBase: head.time_base, packets }, audit);
   } catch (cause) {
     if (cause?.code === 'ENOENT') return outcome(C.ENV_UNAVAILABLE, `找不到 ffprobe：${ffprobePath}`);
     return outcome(C.PROBE_FAILED, `ffprobe 探测半途出错：${cause?.message ?? cause}`);
@@ -248,5 +262,6 @@ export function deliveryVerdict(report, stamp) {
   const enforced = report.checks.filter((c) => c?.enforced === true);
   if (!enforced.length) return outcome(C.REFERENCE_ONLY, '报告只有参考项，没有硬门禁项');
   const failed = enforced.find((c) => c?.verdict !== 'pass');
-  return failed ? outcome(typeof failed.code === 'string' ? failed.code : C.INVALID_INPUT, `检查 ${failed.id ?? '（未命名）'} 未通过`) : outcome(null, null, { checks: report.checks.length, enforced: enforced.length });
+  // 失败项没给 code、或给的是空串：仍按失败汇总并补一个 INVALID_INPUT，不让残缺的诊断信息把硬门禁变成通过
+  return failed ? outcome(typeof failed.code === 'string' && failed.code.trim() ? failed.code : C.INVALID_INPUT, `检查 ${failed.id ?? '（未命名）'} 未通过`) : outcome(null, null, { checks: report.checks.length, enforced: enforced.length });
 }
