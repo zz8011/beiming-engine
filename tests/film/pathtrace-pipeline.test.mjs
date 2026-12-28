@@ -15,7 +15,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { FilmError } from '../../tools/film/lib/exit.mjs';
 import { preflight as envPreflight } from '../../tools/env/preflight.mjs';
-import { exec as rawExec, isolatedEnv } from '../../tools/film/lib/proc.mjs';
+import { exec as rawExec, isolatedEnv, killAll } from '../../tools/film/lib/proc.mjs';
 import { fileHash, hashJson, hashTree, rel } from '../../tools/film/lib/repo.mjs';
 import { createRunDir } from '../../tools/film/lib/rundir.mjs';
 import { loadFilm } from '../../tools/film/lib/spec.mjs';
@@ -111,7 +111,12 @@ if (sub === 'info' && process.argv.length === 2) {
 if (sub === 'serve' && process.argv[2] === '--presets') {
   const stdin = fs.readFileSync(0, 'utf8');
   process.stdout.write(JSON.stringify({ ready: true, adapter: INFO.adapter, init_ms: 5 }) + '\\n');
+  let left = Number(process.env.MOCK_PT_DIE_AFTER ?? Infinity);
   for (const line of stdin.split(/\\r?\\n/).map(s => s.trim()).filter(Boolean)) {
+    if (left-- === 0) {   // 渲到一半没了；或者卡在这一帧，等着被停
+      if (!process.env.MOCK_PT_HANG) process.exit(1);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000);
+    }
     const job = JSON.parse(line);
     fs.appendFileSync(CALLS, JSON.stringify(job) + '\\n');
     writeTestPng(job.out, job.width, job.height, job.state?.frame ?? 0, Boolean(job.state?.hideTexts));
@@ -622,6 +627,45 @@ test('真打包器：看过几批静帧，再从中间一步往下出（film ass
   setFilm(film => { film.pathtrace.shotSpp.S02 = 40; });
   await stills([20]);
   assert.equal((await build({ from: 'pathtrace' })).rendered, 23);
+}));
+
+test('真打包器：渲到一半停下，渲好的帧下次接着用，只渲剩下的；这时改了场景就全片重渲', () => withRealBundler(async ({ setScene, setFilm, build, stills, outRoot }) => {
+  const half = async (n, run) => {
+    process.env.MOCK_PT_DIE_AFTER = n;
+    try { await assert.rejects(run); } finally { delete process.env.MOCK_PT_DIE_AFTER; }
+  };
+  await half(10, () => build());
+  await half(2, () => stills([20, 21, 22]));
+  // 按 Ctrl+C 时出片命令就是这样停渲染程序的：killAll 一回来就写记录、退出，等不到这一步自己报错
+  const logs = () => fs.readdirSync(outRoot, { recursive: true }).filter(n => n.endsWith('pathtrace-stills.log')).map(n => fs.readFileSync(path.join(outRoot, n), 'utf8')).join('');
+  process.env.MOCK_PT_HANG = '1';
+  await half(4, async () => {
+    const run = stills([24, 25, 26, 27, 28]);
+    let over = false;
+    run.catch(() => { over = true; });
+    while (!over && !logs().includes('"id":28,')) await new Promise(r => setImmediate(r));
+    await killAll();
+    const [key] = fs.readdirSync(path.join(outRoot, 'cache', 'pt-frames'));
+    const saved = Object.keys(JSON.parse(fs.readFileSync(path.join(outRoot, 'cache', 'pt-frames', key, 'spp.json'), 'utf8')));
+    assert.deepEqual(saved.slice(-4), ['24', '25', '26', '27']);
+    await run;
+  });
+  delete process.env.MOCK_PT_HANG;
+  const rest = await build();
+  assert.deepEqual(rest.jobs.filter(j => !j.state.hideTexts).map(j => j.state.frame), Array.from({ length: 36 }, (_, f) => f).filter(f => f >= 10 && ![20, 21, 24, 25, 26, 27].includes(f)));
+
+  // 换采样数渲到一半再停：换好的 5 帧是新的，没换到的还是原来那批
+  setFilm(film => { film.pathtrace.shotSpp.S02 = 40; });
+  await half(5, () => build());
+  assert.equal((await build()).rendered, 19);
+  setFilm(film => { film.pathtrace.shotSpp.S02 = 56; });
+  await half(5, () => build());
+  setFilm(film => { film.pathtrace.shotSpp.S02 = 40; });
+  assert.equal((await stills([15, 16, 17, 18])).rendered, 2);
+
+  await half(10, () => build({ width: 80 }));
+  setScene(REAL_SCENE.replace('[12, 8, 20, 6]', '[13, 8, 20, 6]'));
+  assert.equal((await build({ width: 80 })).rendered, 36);
 }));
 
 test('真打包器：按新采样数渲好的帧，写进缓存时中途停掉，之后不会被当成原来采样数的帧', () => withRealBundler(async ({ setFilm, build, stills, outRoot }) => {

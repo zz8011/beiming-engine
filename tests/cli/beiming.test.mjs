@@ -8,7 +8,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { after, test } from 'node:test';
+import { after, describe, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MARKER } from '../../core/foundation/workspace.mjs';
 import { callerPath, spawnTarget, packagedCommands, commandEntries, COMMANDS, isInstalledPackage, nearest } from '../../tools/cli.mjs';
@@ -286,6 +286,57 @@ test('callerPath 回归（P1-2 & P2-2）：文本选项原样透传、-- 分隔�
   assert.equal(code2, 0);
   assert.deepEqual(JSON.parse(fs.readFileSync(outJson, 'utf8')), ['--quote', '--', '--source', path.join(ink, 'out', 'still.png')]);
 });
+
+// 终端里按一次 Ctrl+C，中断发给整组进程，入口每层又各转发一次：真正干活的命令会收到好几次。
+// 在别的仓库里敲 beiming 时入口套两层（安装的那份 → 仓库里的那份），这里也套两层。
+const url = f => JSON.stringify(pathToFileURL(path.join(ROOT, f)).href);
+// 收尾做 3 秒；1.5 秒时喊一声，测试听到了才按第二次
+const slow = "() => new Promise(r => { setTimeout(() => console.log('过了一秒'), 1500); setTimeout(() => { console.log('收尾做完'); r(); }, 3000); })";
+const idle = "console.log('ready'); await new Promise(r => setTimeout(r, 30000));";
+const INTERRUPTIBLE = {
+  出片: `import fs from 'node:fs'; import { exec } from ${url('tools/film/lib/proc.mjs')}; import { installSignals, onInterrupt } from ${url('tools/film/lib/session.mjs')};
+    installSignals(); onInterrupt(() => console.log('收尾做完'));
+    exec(process.execPath, ['-e', "process.on('SIGTERM', () => { setTimeout(() => console.log('过了一秒'), 1500); setTimeout(() => process.exit(), 3000); }); console.log('ready'); setInterval(() => {}, 1000)"], { onStdoutLine: l => console.log(l) }).catch(() => {});`,
+  ...Object.fromEntries([['公共', 'core/foundation/cli.mjs'], ['插件', 'beiming/kernel/cli.mjs']].flatMap(([k, f]) => Object.entries({
+    [k]: `ctx.onCleanup(${slow}); ${idle}`,
+    [`${k}（正文先结束）`]: `ctx.onCleanup(${slow}); console.log('ready'); setTimeout(() => {}, 30000); await new Promise(r => process.once('SIGINT', r)); setTimeout(() => process.kill(process.pid, 'SIGINT'), 300);`,
+    [`${k}（已在收尾）`]: `ctx.onCleanup(${slow}); console.log('ready'); throw new Error('子进程先没了');`,
+  }).map(([name, run]) => [name, `import { defineCommand, runCli } from ${url(f)};
+    await runCli(defineCommand({ name: 't', summary: 't', options: {}, async run(ctx) { ${run} } }), []);`]))),
+  渲染: `import { runCli } from ${url('core/foundation/cli.mjs')}; import { renderCommand } from ${url('engine/render/lib/command.mjs')};
+    await runCli(renderCommand({ name: 't', summary: 't', options: {} }, async c => { c.life.closer(${slow}); ${idle} }), []);`,
+  质检: `import { installSignalHandlers, onCleanup } from ${url('tools/qa/lib/cli-kit.mjs')};
+    installSignalHandlers(); onCleanup(${slow}); ${idle}`,
+  '质检（已在收尾）': `import { installSignalHandlers, onCleanup, runCleanups } from ${url('tools/qa/lib/cli-kit.mjs')};
+    let hit = false; const off = installSignalHandlers({ onSignal: () => { hit = true; } }); onCleanup(${slow}); console.log('ready'); await runCleanups(); if (!hit) off();`,
+  安装: `import { onCleanup, runCli } from ${url('tools/env/lib/cli.mjs')};
+    await runCli({ command: 't', argv: [], help: 't', async run() { onCleanup(${slow}); ${idle} } });`,
+  '安装（已在收尾）': `import { onCleanup, runCli } from ${url('tools/env/lib/cli.mjs')};
+    await runCli({ command: 't', argv: [], help: 't', async run() { onCleanup(${slow}); console.log('ready'); throw new Error('子进程先没了'); } });`,
+};
+describe('按一次 Ctrl+C', { concurrency: 4 }, () => { for (const [name, code] of Object.entries(INTERRUPTIBLE)) {
+  test(`按一次 Ctrl+C：${name}类命令把收尾做完再退出，退出码 130；做到一半再按一次才立即退出`, { skip: process.platform === 'win32' && 'Windows 没有进程组中断' }, async () => {
+    const dir = fs.mkdtempSync(path.join(TMP, 'ctrl-c-'));
+    const target = path.join(dir, 'target.mjs'), outer = path.join(dir, 'outer.mjs'), inner = path.join(dir, 'inner.mjs');
+    fs.writeFileSync(target, code);
+    for (const [file, next] of [[inner, target], [outer, inner]]) fs.writeFileSync(file, `import { spawnTarget } from ${url('tools/cli.mjs')}; await spawnTarget({ file: ${JSON.stringify(next)} }, [], {});`);
+    const press = async again => {
+      const child = spawn(process.execPath, [outer], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = '', err = '', pressed = 0;
+      const hit = () => { try { process.kill(-child.pid, 'SIGINT'); } catch { /* 已经退出 */ } };
+      child.stderr.on('data', b => { err += b; });
+      child.stdout.on('data', b => {
+        out += b;
+        if ((pressed === 0 && out.includes('ready')) || (again && pressed === 1 && out.includes('过了一秒'))) { pressed++; hit(); }
+      });
+      const exit = await new Promise(r => child.on('close', r));
+      return { exit, done: out.includes('收尾做完'), err };
+    };
+    const [once, twice] = await Promise.all([press(false), press(true)]);
+    assert.deepEqual([once.exit, once.done], [130, true], once.err);
+    assert.deepEqual([twice.exit, twice.done], [130, false], twice.err);
+  });
+} });
 
 test('plates fetch（P3-1 & P3-2）：--help 写明默认 600 秒；timeoutS=null 兜底默认，0/负数/NaN/空串 fail-closed', async () => {
   const r = run(['plates', 'fetch', '--help']);
