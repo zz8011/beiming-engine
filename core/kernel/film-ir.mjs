@@ -40,6 +40,13 @@ const finite = Number.isFinite;
 const boolean = value => typeof value === 'boolean';
 const choice = (...choices) => value => choices.includes(value);
 
+export function isSafeRelativeModulePath(rawModule) {
+  if (typeof rawModule !== 'string' || !rawModule || rawModule.includes('\0') || /\s/.test(rawModule)) return false;
+  if (rawModule.startsWith('/') || rawModule.includes('\\') || rawModule.includes(':')) return false;
+  const segments = rawModule.split('/');
+  return !segments.some(seg => seg === '' || seg === '..') && !segments.every(seg => seg === '.');
+}
+
 function fail(path, received, expected, code = 'INVALID_VALUE', repair) {
   const fix = repair === undefined ? [] : [{ op: received === undefined ? 'add' : 'replace', path, value: repair }];
   throw new CoreError({ code, path, received, expected, fix, minimalExample: MINIMAL_FILM_IR_EXAMPLE });
@@ -73,6 +80,55 @@ function extensions(record, path) {
   if (!plainRecord(record.extensions)) fail(at, record.extensions, '命名空间对象');
   for (const [key, value] of Object.entries(record.extensions)) {
     if (!text(key) || !plainRecord(value)) fail(pointer(at, key), value, '非空命名空间与对象值');
+  }
+}
+
+function validateShotExtensions(shot, path) {
+  extensions(shot, path);
+  if (shot.extensions === undefined) return;
+  const extAt = pointer(path, 'extensions');
+  if (Object.hasOwn(shot.extensions, 'beiming.cut')) {
+    const cut = shot.extensions['beiming.cut'], cutAt = pointer(extAt, 'beiming.cut');
+    fields(cut, cutAt, 'sourceStart sourceTotal grainStart sharedClockId cutMode note');
+    field(cut, cutAt, 'sourceStart', uint, '非负整数 sourceStart');
+    field(cut, cutAt, 'sourceTotal', positive, '正整数 sourceTotal');
+    if (cut.sourceStart >= cut.sourceTotal) {
+      fail(pointer(cutAt, 'sourceStart'), cut.sourceStart, `小于 sourceTotal (${cut.sourceTotal}) 的非负整数`);
+    }
+    if (uint(shot.in) && positive(shot.out) && shot.out > shot.in) {
+      const duration = shot.out - shot.in;
+      if (!Number.isSafeInteger(cut.sourceStart + duration) || cut.sourceStart + duration > cut.sourceTotal) {
+        fail(pointer(cutAt, 'sourceStart'), cut.sourceStart, `使 sourceStart + duration (${duration}) <= sourceTotal (${cut.sourceTotal}) 的安全整数`);
+      }
+    }
+    field(cut, cutAt, 'grainStart', uint, '非负整数 grainStart');
+    field(cut, cutAt, 'sharedClockId', isValidShotId, '字母开头、仅含 [A-Za-z0-9_-] 且长度 <= 64 的非保留时钟标识');
+    field(cut, cutAt, 'cutMode', choice('hard', 'portal-occlusion'), 'hard 或 portal-occlusion');
+    field(cut, cutAt, 'note', v => text(v) && Array.from(v).length <= 400, '长度 <= 400 字符的非空备注', true);
+  }
+  if (Object.hasOwn(shot.extensions, 'beiming.look')) {
+    const look = shot.extensions['beiming.look'], lookAt = pointer(extAt, 'beiming.look');
+    fields(look, lookAt, 'layers grade raw');
+    if (!Array.isArray(look.layers) || look.layers.length < 1 || look.layers.length > 32) {
+      fail(pointer(lookAt, 'layers'), look.layers, '1–32 个图层对象数组');
+    }
+    look.layers.forEach((layer, j) => {
+      const lAt = `${lookAt}/layers/${j}`;
+      fields(layer, lAt, 'module params opacity blendMode');
+      field(layer, lAt, 'module', isSafeRelativeModulePath, '不含 ..、空段、盘符与空白的相对模块路径');
+      field(layer, lAt, 'params', plainRecord, '参数对象', true);
+      field(layer, lAt, 'opacity', v => finite(v) && v >= 0 && v <= 1, '[0, 1] 透明度', true);
+      field(layer, lAt, 'blendMode', choice('normal', 'add', 'multiply', 'screen', 'overlay'), 'normal、add、multiply、screen 或 overlay', true);
+    });
+    field(look, lookAt, 'grade', plainRecord, '调色对象', true);
+    if (look.grade !== undefined) {
+      for (const stage of ['pre', 'look', 'post']) {
+        if (plainRecord(look.grade[stage]) && Object.hasOwn(look.grade[stage], 'lut')) {
+          field(look.grade[stage], `${lookAt}/grade/${stage}`, 'lut', isSafeRelativeModulePath, '不含 ..、空段、盘符与空白的相对 LUT 路径');
+        }
+      }
+    }
+    field(look, lookAt, 'raw', boolean, '布尔值', true);
   }
 }
 
@@ -151,7 +207,7 @@ function validateShot(shot, path, backends) {
     field(overlay, at, 'params', plainRecord, '参数对象', true);
     field(overlay, at, 'opacity', v => finite(v) && v >= 0 && v <= 1, '[0, 1] 透明度', true);
   }
-  extensions(shot, path);
+  validateShotExtensions(shot, path);
 }
 
 function validateShots(shots, frames, backends) {

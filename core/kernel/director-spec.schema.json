@@ -50,7 +50,13 @@
       "minLength": 1,
       "maxLength": 240,
       "pattern": "^(?:[^/\\\\:.][^/\\\\:]*|\\.[^/\\\\:.][^/\\\\:]*|\\.\\.[^/\\\\:]+|\\.)(?:/(?:[^/\\\\:.][^/\\\\:]*|\\.[^/\\\\:.][^/\\\\:]*|\\.\\.[^/\\\\:]+|\\.)?)*$",
-      "not": { "pattern": "\\u0000" }
+      "not": {
+        "anyOf": [
+          { "pattern": "\\u0000" },
+          { "pattern": "//" },
+          { "pattern": "\\s" }
+        ]
+      }
     },
     "scenario_kind": { "type": "string", "enum": ["product_process", "fundraising_gov", "exhibition_screen", "social_science"] },
     "render_tier": { "type": "string", "enum": ["proxy_l1_animatic", "webgpu_final", "cycles_final", "hybrid_l1_ref"] },
