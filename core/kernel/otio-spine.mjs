@@ -87,6 +87,17 @@ function checkedShot(shot, path) {
   if (!uint(shot.out) || shot.out <= shot.in) fail(`${path}/out`, shot.out, '大于起点的整数终点', 'INVALID_OTIO_SPINE_SHOT');
 }
 
+function checkedCutExtension(cut, path) {
+  if (!plainRecord(cut)) fail(path, cut, 'beiming.cut 扩展对象', 'INVALID_OTIO_SPINE_METADATA');
+  if (!uint(cut.sourceStart)) fail(`${path}/sourceStart`, cut.sourceStart, '非负整数 sourceStart', 'INVALID_OTIO_SPINE_METADATA');
+  if (!uint(cut.sourceTotal) || cut.sourceTotal <= 0) fail(`${path}/sourceTotal`, cut.sourceTotal, '正整数 sourceTotal', 'INVALID_OTIO_SPINE_METADATA');
+  if (cut.sourceStart >= cut.sourceTotal) fail(`${path}/sourceStart`, cut.sourceStart, `小于 sourceTotal (${cut.sourceTotal})`, 'INVALID_OTIO_SPINE_RANGE');
+  if (!uint(cut.grainStart)) fail(`${path}/grainStart`, cut.grainStart, '非负整数 grainStart', 'INVALID_OTIO_SPINE_METADATA');
+  if (!isValidShotId(cut.sharedClockId)) fail(`${path}/sharedClockId`, cut.sharedClockId, '安全非保留时钟标识', 'INVALID_OTIO_SPINE_METADATA');
+  if (cut.cutMode !== 'hard' && cut.cutMode !== 'portal-occlusion') fail(`${path}/cutMode`, cut.cutMode, 'hard 或 portal-occlusion', 'INVALID_OTIO_SPINE_METADATA');
+  return cut;
+}
+
 export function validateAudioBackfill(bf, expectedShotId, targetFps, path = '/audio_backfill', range = null) {
   if (!plainRecord(bf)) fail(path, bf, 'audio_backfill 对象', 'INVALID_OTIO_SPINE_METADATA');
   const keys = Object.keys(bf);
@@ -142,6 +153,9 @@ export function filmIrToOtio(ir) {
     if (shot.audio_backfill !== undefined) {
       validateAudioBackfill(shot.audio_backfill, shot.id, parsedFps, `${path}/audio_backfill`, { in: shot.in, out: shot.out });
     }
+    const cut = shot.extensions?.['beiming.cut'] !== undefined
+      ? checkedCutExtension(shot.extensions['beiming.cut'], `${path}/extensions/beiming.cut`)
+      : undefined;
     const metadata = {};
     metadata[BEIMING_NS] = {
       ...(shot.extensions === undefined ? {} : { extensions: deepSortKeys(copyJson(shot.extensions)) }),
@@ -153,7 +167,13 @@ export function filmIrToOtio(ir) {
     return Object.freeze({
       OTIO_SCHEMA: CLIP,
       name: shot.id,
-      source_range: timeRange(shot.in, shot.out - shot.in, rate),
+      source_range: timeRange(cut ? cut.sourceStart : shot.in, shot.out - shot.in, rate),
+      ...(cut ? {
+        media_reference: Object.freeze({
+          OTIO_SCHEMA: 'MissingReference.1',
+          available_range: timeRange(0, cut.sourceTotal, rate),
+        }),
+      } : {}),
       metadata: Object.freeze(metadata),
     });
   });
@@ -323,9 +343,6 @@ export function otioToFilmIr(timeline) {
   const shots = leaves.map(({ clip, path }) => {
     if (ids.has(clip.name)) fail(`${path}/name`, clip.name, '唯一 clip 名', 'INVALID_OTIO_SPINE_DUPLICATE');
     ids.add(clip.name);
-    const { start, duration } = clipTime(clip, path, fps);
-    if (start !== cursor) fail(`${path}/source_range`, start, `连续起点 ${cursor}`, 'INVALID_OTIO_SPINE_CONTIGUITY');
-    cursor = start + duration;
     if (clip.metadata !== undefined && !plainRecord(clip.metadata)) {
       fail(`${path}/metadata`, clip.metadata, '对象', 'INVALID_OTIO_SPINE_METADATA');
     }
@@ -334,13 +351,40 @@ export function otioToFilmIr(timeline) {
       fail(`${path}/metadata/${BEIMING_NS}`, rawNs, '对象', 'INVALID_OTIO_SPINE_METADATA');
     }
     const ns = rawNs ?? {};
-    const shot = { id: clip.name, in: start, out: start + duration };
+    const cut = ns.extensions?.['beiming.cut'] !== undefined
+      ? checkedCutExtension(ns.extensions['beiming.cut'], `${path}/metadata/${BEIMING_NS}/extensions/beiming.cut`)
+      : undefined;
+    const { start, duration } = clipTime(clip, path, fps);
+    let shotIn, shotOut;
+    if (cut !== undefined) {
+      if (start !== cut.sourceStart) {
+        fail(`${path}/source_range/start_time`, start, `与 beiming.cut.sourceStart (${cut.sourceStart}) 一致`, 'INVALID_OTIO_SPINE_RANGE');
+      }
+      if (clip.media_reference !== undefined) {
+        if (!plainRecord(clip.media_reference)) fail(`${path}/media_reference`, clip.media_reference, 'media_reference 对象', 'INVALID_OTIO_SPINE_METADATA');
+        if (clip.media_reference.available_range !== undefined) {
+          const avail = clipTime({ source_range: clip.media_reference.available_range }, `${path}/media_reference`, fps);
+          if (avail.start !== 0 || avail.duration !== cut.sourceTotal) {
+            fail(`${path}/media_reference/available_range`, avail, `[0, ${cut.sourceTotal})`, 'INVALID_OTIO_SPINE_RANGE');
+          }
+        }
+      }
+      shotIn = cursor;
+      shotOut = cursor + duration;
+    } else {
+      if (start !== cursor) fail(`${path}/source_range`, start, `连续起点 ${cursor}`, 'INVALID_OTIO_SPINE_CONTIGUITY');
+      shotIn = start;
+      shotOut = start + duration;
+    }
+    if (!Number.isSafeInteger(shotOut)) fail(`${path}/source_range`, shotOut, '安全整数终点帧', 'INVALID_OTIO_SPINE_RANGE');
+    cursor = shotOut;
+    const shot = { id: clip.name, in: shotIn, out: shotOut };
     if (ns.backend !== undefined) shot.backend = ns.backend;
     if (ns.module !== undefined) shot.module = ns.module;
     if (ns.colorRef !== undefined) shot.colorRef = ns.colorRef;
     if (ns.extensions !== undefined) shot.extensions = copyJson(ns.extensions);
     if (ns.audio_backfill !== undefined) {
-      validateAudioBackfill(ns.audio_backfill, clip.name, fps, `${path}/metadata/${BEIMING_NS}/audio_backfill`, { in: start, out: start + duration });
+      validateAudioBackfill(ns.audio_backfill, clip.name, fps, `${path}/metadata/${BEIMING_NS}/audio_backfill`, { in: shotIn, out: shotOut });
       shot.audio_backfill = copyJson(ns.audio_backfill);
     }
     return Object.freeze(shot);

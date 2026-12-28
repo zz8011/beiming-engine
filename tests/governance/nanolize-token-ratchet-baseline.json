@@ -588,16 +588,16 @@
       "tokens": 1874
     },
     "core/kernel/director-spec.mjs": {
-      "loc": 499,
-      "tokens": 6730
+      "loc": 505,
+      "tokens": 6776
     },
     "core/kernel/errors.mjs": {
       "loc": 199,
       "tokens": 2350
     },
     "core/kernel/film-ir.mjs": {
-      "loc": 360,
-      "tokens": 4397
+      "loc": 410,
+      "tokens": 5030
     },
     "core/kernel/id-allocator.mjs": {
       "loc": 109,
@@ -616,8 +616,8 @@
       "tokens": 1697
     },
     "core/kernel/otio-spine.mjs": {
-      "loc": 519,
-      "tokens": 5420
+      "loc": 563,
+      "tokens": 5969
     },
     "core/kernel/patch-apply.mjs": {
       "loc": 594,

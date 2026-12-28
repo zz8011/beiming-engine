@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { CoreError, copyJson, plainRecord, pointer, unsafeKey } from './errors.mjs';
-import { compileFilmIR } from './film-ir.mjs';
+import { compileFilmIR, isSafeRelativeModulePath } from './film-ir.mjs';
 import { checkCreativeContracts, checkShotLookLock } from './creative-gate.mjs';
 import { OTIO_SCHEMA_VERSION, filmIrToOtio, isValidShotId } from './otio-spine.mjs';
 import { SchemaRegistry } from './schema.mjs';
@@ -120,19 +120,8 @@ export function computeStoryDigest(storyContent) {
 
 function assertSafeShotModule(rawModule, path) {
   if (rawModule === undefined) return;
-  if (typeof rawModule !== 'string' || rawModule.includes('\0')) {
-    fail('DIRECTORSPEC_INVALID_MODULE', path, rawModule, '不含 NUL 字节的相对模块路径');
-  }
-  const trimmed = rawModule.trim();
-  if (!trimmed || trimmed !== rawModule) {
-    fail('DIRECTORSPEC_INVALID_MODULE', path, rawModule, '非空且无首尾空白的相对模块路径');
-  }
-  if (trimmed.startsWith('/') || trimmed.includes('\\') || trimmed.includes(':')) {
-    fail('DIRECTORSPEC_INVALID_MODULE', path, rawModule, '影片目录内 POSIX 相对模块路径（禁止绝对路径、盘符、UNC 与反斜杠）');
-  }
-  const segments = trimmed.split('/');
-  if (segments.some(seg => seg === '' || seg === '..') || segments.every(seg => seg === '.')) {
-    fail('DIRECTORSPEC_INVALID_MODULE', path, rawModule, '不含 .. 穿越段或空段的相对模块路径');
+  if (!isSafeRelativeModulePath(rawModule)) {
+    fail('DIRECTORSPEC_INVALID_MODULE', path, rawModule, '影片目录内无空白、无 .. 穿越段或空段的 POSIX 相对模块路径');
   }
 }
 
@@ -273,7 +262,10 @@ function prepareSpec(spec, rawOptions = {}) {
   });
   const seenShots = new Set();
   const creative = checkCreativeContracts(clean, options);
-  clean.style_anchor?.frames?.forEach((f, j) => nonBlank(f.caption, `/style_anchor/frames/${j}/caption`));
+  clean.style_anchor?.frames?.forEach((f, j) => {
+    assertSafeShotModule(f.uri, `/style_anchor/frames/${j}/uri`);
+    nonBlank(f.caption, `/style_anchor/frames/${j}/caption`);
+  });
   let cumTime = { num: 0n, den: 1n }, cursor = 0;
   const shots = clean.shots.map((shot, i) => {
     const at = `/shots/${i}`, id = shot.shot_id, idFold = id.toLowerCase();
@@ -281,9 +273,20 @@ function prepareSpec(spec, rawOptions = {}) {
     if (seenShots.has(idFold)) fail('DIRECTORSPEC_SHOT_ID_COLLISION', `${at}/shot_id`, shot.shot_id, '规范化后唯一的镜头标识');
     seenShots.add(idFold);
     assertSafeShotModule(shot.module, `${at}/module`);
-    shot.style_anchor?.frames?.forEach((f, j) => nonBlank(f.caption, `${at}/style_anchor/frames/${j}/caption`));
+    shot.style_anchor?.frames?.forEach((f, j) => {
+      assertSafeShotModule(f.uri, `${at}/style_anchor/frames/${j}/uri`);
+      nonBlank(f.caption, `${at}/style_anchor/frames/${j}/caption`);
+    });
     const cutExt = shot.extensions?.['beiming.cut'];
-    if (cutExt !== undefined) nonBlank(cutExt.note, `${at}/extensions/beiming.cut/note`);
+    if (cutExt !== undefined) {
+      if (cutExt.sourceStart >= cutExt.sourceTotal) {
+        fail('DIRECTORSPEC_INVALID_CUT_RANGE', `${at}/extensions/beiming.cut/sourceStart`, cutExt.sourceStart, `小于 sourceTotal (${cutExt.sourceTotal}) 的非负整数`);
+      }
+      if (unsafeKey(cutExt.sharedClockId.toLowerCase())) {
+        fail('DIRECTORSPEC_INVALID_CLOCK_ID', `${at}/extensions/beiming.cut/sharedClockId`, cutExt.sharedClockId, '非保留安全时钟标识');
+      }
+      nonBlank(cutExt.note, `${at}/extensions/beiming.cut/note`);
+    }
     const lookExt = shot.extensions?.['beiming.look'];
     if (lookExt !== undefined) {
       lookExt.layers.forEach((layer, j) => assertSafeShotModule(layer.module, `${at}/extensions/beiming.look/layers/${j}/module`));
@@ -417,11 +420,14 @@ function compilePreparedToFilmIR({ clean, options: opts, fps, fpsText, size, sho
     const ext = { original_shot_id: shot.shot_id, film_ir_shot_id: id, render_tier: renderTier, duration_sec: shot.duration_sec, ...(refClass !== undefined ? { ref_class: refClass } : {}), ...(lookBible !== undefined ? { look_bible: lookBible } : {}), ...(styleAnchor !== undefined ? { style_anchor: styleAnchor } : {}) };
     for (const key of SHOT_OPTIONAL_EXT_KEYS) if (shot[key] !== undefined) ext[key] = shot[key];
     for (const group of DIRECTOR_EXTENSION_GROUPS) if (shot[group] !== undefined) ext[group] = shot[group];
+    const shotExtensions = { [DIRECTOR_SPEC_EXTENSION_NS]: ext };
+    if (shot.extensions?.['beiming.cut'] !== undefined) shotExtensions['beiming.cut'] = shot.extensions['beiming.cut'];
+    if (shot.extensions?.['beiming.look'] !== undefined) shotExtensions['beiming.look'] = shot.extensions['beiming.look'];
     return {
       id, in: start, out, backend,
       module: shot.module ?? `shots/${id.toLowerCase()}.mjs`,
       colorRef: shot.color_ref ?? (renderTier === 'proxy_l1_animatic' ? 'srgb' : 'linear'),
-      extensions: { [DIRECTOR_SPEC_EXTENSION_NS]: ext },
+      extensions: shotExtensions,
     };
   });
   const events = buildFilmIrEvents(shots, fps);
