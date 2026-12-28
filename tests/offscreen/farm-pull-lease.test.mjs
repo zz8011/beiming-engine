@@ -69,6 +69,32 @@ function installDeterministicClock(t, { startNow = 3_000_000, wrapFetch = null }
     const wd = new Promise((_res, rej) => { timer = realSetTimeout(() => rej(new Error(message)), ms); });
     return Promise.race([promise, wd]).finally(() => realClearTimeout(timer));
   };
+  const settleWithClock = async (promise, { stepMs = 50, watchdogMs = 10_000, message = '未在假时钟推进下结算' } = {}) => {
+    let settled = false, timedOut = false, outcome = null;
+    const done = Promise.resolve(promise).then(
+      (value) => { settled = true; outcome = { ok: true, value }; },
+      (error) => { settled = true; outcome = { ok: false, error }; },
+    );
+    const wdTimer = realSetTimeout(() => { timedOut = true; }, watchdogMs);
+    try {
+      while (!settled && !timedOut) {
+        clock.now += stepMs;
+        t.mock.timers.tick(stepMs);
+        let yieldTimer = null;
+        const yieldP = new Promise((r) => { yieldTimer = realSetTimeout(r, 5); });
+        try {
+          await Promise.race([done, yieldP]);
+        } finally {
+          realClearTimeout(yieldTimer);
+        }
+      }
+      if (!settled) throw new Error(message);
+      if (!outcome.ok) throw outcome.error;
+      return outcome.value;
+    } finally {
+      realClearTimeout(wdTimer);
+    }
+  };
 
   t.mock.timers.enable({ apis: ['setTimeout'] });
   timers.setTimeout = realNodeSetTimeout;
@@ -113,6 +139,7 @@ function installDeterministicClock(t, { startNow = 3_000_000, wrapFetch = null }
   return {
     clock,
     withRealWatchdog,
+    settleWithClock,
     advance: (ms) => { clock.now += ms; t.mock.timers.tick(ms); },
     getMockTimersOutstanding: () => mockTimersOutstanding,
     restoreMocks,
@@ -281,15 +308,7 @@ test('pull-lease 心跳续租：渲染耗时超过 leaseMs 时心跳自动延寿
     releaseRender();
     await det.withRealWatchdog(wp, 10_000, '释放渲染后 worker 应在限定时间内完成切片');
     assert.equal(det.getMockTimersOutstanding(), 1, 'wp 结算后仅允许调度器轮询 timer 存活');
-    let schedResult = null, schedError = null;
-    sched.then((r) => { schedResult = r; }, (e) => { schedError = e; });
-    for (let step = 0; step < 200 && schedResult === null && schedError === null; step++) {
-      det.advance(50);
-      await new Promise((r) => setImmediate(r));
-    }
-    if (schedResult === null && schedError === null) throw new Error('调度器未在假时钟推进下结算');
-    if (schedError) throw schedError;
-    const results = schedResult;
+    const results = await det.settleWithClock(sched, { stepMs: 50, watchdogMs: 10_000, message: '调度器未在假时钟推进下结算' });
     assert.equal(det.getMockTimersOutstanding(), 0, '结算后不得残留假时钟 timer');
     det.restoreMocks();
     const timeoutsAfter = process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
