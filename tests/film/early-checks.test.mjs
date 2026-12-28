@@ -9,6 +9,8 @@ import { findingsOf, forecastText, pageTexts, soundPrecheck, animaticPicture, hi
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import { unhiddenTexts } from '../../engine/pathtrace/bundle.mjs';
 import { mix } from '../../engine/render/build.mjs';
+import { prepare } from '../../tools/film/lib/native-steps.mjs';
+import { deliverSteps } from '../../tools/film/lib/deliver.mjs';
 import { runSteps } from '../../tools/film/lib/pipeline.mjs';
 import { exec } from '../../tools/film/lib/proc.mjs';
 
@@ -22,7 +24,14 @@ test('一条发现写成一句：是什么、第几帧、怎么改；豁免过�
   assert.deepEqual(found.map(f => [f.level, f.message]), [['fail', '黑场（第 0 帧）。改法：删掉开头的黑'], ['warn', '「甲」第 3 帧停留短']]);
 });
 
-test('小样的话：有几条会被拦；没有就一行说完', () => {
+test('缺字一个字一条：同一个原因的合成一句，原因不同的分开说', () => {
+  const lost = (ch, why) => bad(`「${ch}」${why}`, { key: `glyph@${ch}`, target: ch, detail: { why } });
+  const found = findingsOf([check('texts.glyphs', lost('墨', '不是网页字体'), lost('滴', '不是网页字体'), lost('鲲', '子集里没有'))]);
+  assert.deepEqual(found.map(f => f.message), ['2 个字是同一个原因（墨滴），头一个：「墨」不是网页字体', '「鲲」子集里没有']);
+});
+
+test('小样的话：有几条会被拦；没有就一行说完；小样最后一步就是它', () => {
+  assert.equal(deliverSteps({ kind: 'animatic' }).at(-1).id, 'forecast');
   assert.match(forecastText([{ level: 'fail', message: '甲' }, { level: 'warn', message: '乙' }], ['画面异常']), /会被拦的有 1 条：\n {2}1\. 甲\n另有要留意的 1 条：\n {2}- 乙/);
   assert.equal(forecastText([], ['画面异常', '文字']), '照这样出整片：画面异常、文字没查出会被拦的');
 });
@@ -50,8 +59,11 @@ test('混音完先查声画：会被拦的当场停（退出码 4），提醒和
   } finally { await fsRetryRm(wav, { force: true }); }
 });
 
-test('混音复用缓存时也过一遍声画', async () => {
-  const seen = [];
+test('混音新做的、复用缓存的都过一遍声画；B 的混音是素材准备那一步出的', async () => {
+  const seen = [], dir = path.join(os.tmpdir(), `early-b-${process.pid}`), b = { film: { dir, native: { audio: {} } }, opts: {}, exec: async () => ({}), afterMix: async (ctx, wav) => seen.push(wav) };
+  await prepare.run(b);
+  await prepare.restored(b);
+  assert.deepEqual(seen.splice(0), Array(2).fill(path.join(dir, 'media', 'mix.wav')));
   await mix.restored({ art: { mix: '/x/mix.wav' }, opts: {}, kind: 'animatic', afterMix: async (ctx, wav) => seen.push(wav) });
   await mix.restored({ art: {}, opts: {}, kind: 'animatic' });
   assert.deepEqual(seen, ['/x/mix.wav']);

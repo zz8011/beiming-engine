@@ -21,13 +21,14 @@ async function qaChecks(exec, args, o = {}) {
 }
 
 /** 报告里没过的和要留意的，各写成一句：是什么、第几帧、怎么改。已豁免的状态是 waived，自然不在内；
- *  「未执行」是提前查时故意不给料（如不看像素），不是作品的毛病，也不说。 */
+ *  「未执行」是提前查时故意不给料（如不看像素），不是作品的毛病，也不说。
+ *  缺字在报告里一个字一条，这里同一个原因的合成一句：字体名写错一处，不该刷几百行。 */
 export function findingsOf(checks, skip = () => false) {
-  return checks.flatMap(c => (c.findings || [])
-    .filter(f => (f.status === 'fail' || f.status === 'warn') && f.key !== 'not-run' && !skip(c, f))
-    .map(f => ({
+  return checks.flatMap(c => [...Map.groupBy((c.findings || [])
+    .filter(f => (f.status === 'fail' || f.status === 'warn') && f.key !== 'not-run' && !skip(c, f)), f => f.detail?.why ?? f).values()]
+    .map(([f, ...more]) => ({
       level: f.status, check: c.id,
-      message: `${f.message}${f.frames && !/第 ?\d/.test(f.message) ? `（第 ${f.frames[0]} 帧）` : ''}${f.hint ? `。改法：${f.hint}` : ''}`,
+      message: `${more.length ? `${more.length + 1} 个字是同一个原因（${[f, ...more].slice(0, 20).map(x => x.target).join('')}${more.length > 19 ? '…' : ''}），头一个：` : ''}${f.message}${f.frames && !/第 ?\d/.test(f.message) ? `（第 ${f.frames[0]} 帧）` : ''}${f.hint ? `。改法：${f.hint}` : ''}`,
     })));
 }
 

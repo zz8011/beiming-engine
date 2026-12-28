@@ -171,7 +171,7 @@ test('2. Route A 升级版模版 sound.py：通过内部钟声/落笔声帧级�
   }
 });
 
-test('3. 前置快速失败闸门：过载削波或时长错误的 mix.wav 在 film mix 与 film build 中以退出码 4（contract.audio-qa-failed）立即失败，不跑 video', { skip: skipPipeline, timeout: 300000 }, () => {
+test('3. 前置快速失败闸门：过载削波、时长错误、声音比画面早的 mix.wav 在 film mix 与 film build 中以退出码 4 立即失败，不跑 video；字出画在 film check 里就说', { skip: skipPipeline, timeout: 300000 }, () => {
   const w = makeWork('c');
   const tmp = sysTmp();
   try {
@@ -223,6 +223,33 @@ test('3. 前置快速失败闸门：过载削波或时长错误的 mix.wav 在 f
     assert.equal(m.code, 4, `时长错误混音 mix 应退出 4，实得 ${m.code}：${m.stderr.slice(-1000)}`);
     assert.equal(m.json?.error?.code, 'contract.audio-qa-failed');
     assert.match(m.json?.error?.message || '', /audio\.length/);
+
+    // 3c) 声音比登记的画面早 70 毫秒：混音本身合格，也当场停（contract.sound-picture-sync）
+    raw.events = [{ id: 'hit', frame: 48, shot: raw.shots[0].id, visual: '落地', audio: 'hit.thud' }];
+    delete raw.audio.targetLUFS;
+    fs.writeFileSync(fjPath, JSON.stringify(raw, null, 2) + '\n');
+    fs.writeFileSync(path.join(w.dir, 'bad_sound.py'), [
+      'import os, numpy as np, soundfile as sf',
+      'out = os.environ["BEIMING_AUDIO_OUT"]',
+      'os.makedirs(os.path.dirname(out), exist_ok=True)',
+      'sr = 48000',
+      't = np.arange(int(round(float(os.environ["BEIMING_DUR"]) * sr))) / sr',
+      's = t - (48 / float(os.environ["BEIMING_FPS"]) - 0.07)',
+      'x = np.sin(2 * np.pi * 220 * t) * 0.01 + np.where(s >= 0, np.exp(-6 * np.maximum(s, 0)) * np.sin(2 * np.pi * 660 * s) * 0.5, 0)',
+      'x[0] = 0.0; x[-1] = 0.0',
+      'sf.write(out, np.stack([x, x], 1), sr, subtype="PCM_24")',
+    ].join('\n') + '\n');
+    const s = runSandboxCli(['mix', w.rel, '--gpu', 'software-ok', '--no-cache', '--json'], { env: { TMPDIR: tmp, TMP: tmp, TEMP: tmp } });
+    assert.equal(s.code, 4, `声音早 70 毫秒 mix 应退出 4，实得 ${s.code}：${s.stderr.slice(-1000)}`);
+    assert.equal(s.json?.error?.code, 'contract.sound-picture-sync', s.json?.error?.message);
+    assert.match(s.json?.error?.message || '', /hit.*早/);
+
+    // 3d) 网页里的字出了画：film check 就说，不用等成片质检
+    fs.writeFileSync(path.join(w.dir, 'index.html'), ['<!doctype html><meta charset="utf-8"><title>字出画</title><canvas width="1920" height="1080"></canvas>',
+      `<script>window.DUR = ${raw.output.frameCount / raw.output.fps}; window.render = () => {}; window.TEXTS = () => [{ id: "t", text: "出画", box: [-40, 500, 200, 60], alpha: 1 }]; window.READY = true;</script>`].join('\n'));
+    const c = runSandboxCli(['check', w.rel, '--json'], { env: { BEIMING_GPU: 'software-ok', TMPDIR: tmp, TMP: tmp, TEMP: tmp } });
+    assert.equal(c.code, 4, `字出画 check 应退出 4，实得 ${c.code}：${c.stderr.slice(-1000)}`);
+    assert.ok(c.json?.data?.checks.some(x => x.id === 'texts' && x.status === 'fail' && /「出画」出画/.test(x.message)), JSON.stringify(c.json?.data?.checks.filter(x => x.status !== 'pass')));
   } finally {
     w.cleanup();
     fs.rmSync(tmp, { recursive: true, force: true });
