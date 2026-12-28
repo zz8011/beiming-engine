@@ -677,10 +677,10 @@ test('withSqliteTxSync 小预算（timeoutMs=15）的 Fail-Closed 次数由假�
         if (sql === 'BEGIN IMMEDIATE') { calls += 1; clock += stallMs; throw makeBusy(); }
       },
     };
-    const start = clock;
+    const fakeFrom = clock;
     assert.throws(() => withSqliteTxSync(db, () => 'never', { retries: 5, timeoutMs: 15 }), (err) => isSqliteBusy(err));
     assert.equal(timeout, 1234, '失败后必须恢复原 busy_timeout');
-    return { calls, elapsed: clock - start };
+    return { calls, advancedMs: clock - fakeFrom };
   };
 
   // 无停顿：退避下界 2+4+8ms 后被 15ms 预算截断，必 < retries+1 次
@@ -692,7 +692,7 @@ test('withSqliteTxSync 小预算（timeoutMs=15）的 Fail-Closed 次数由假�
   const stalled = run(1.5);
   assert.ok(stalled.calls > 5, `停顿场景应暴露切片判定路径，实测 calls=${stalled.calls}`);
   assert.ok(stalled.calls <= Math.ceil(15 / 1.5) + 1, `必须被 timeoutMs 预算有界截断，实测 calls=${stalled.calls}`);
-  assert.ok(stalled.elapsed >= 15 && stalled.elapsed < 15 + 1.6, `耗时应止于预算边界，实测 ${stalled.elapsed.toFixed(2)}ms`);
+  assert.ok(stalled.advancedMs >= 15 && stalled.advancedMs < 15 + 1.6, `耗时应止于预算边界，实测 ${stalled.advancedMs.toFixed(2)}ms`);
 });
 
 test('Windows 调度抖动回归：>1ms 但小于 slice 的 SQLITE_BUSY 严禁重置 fastRetries，单次长停顿亦不归零', (t) => {
