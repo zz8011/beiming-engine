@@ -141,6 +141,19 @@ export async function extractFrames(exec, file, frames, dir, { logFile, color = 
   return out;
 }
 
+/** 每一帧和前一帧差多少（缩成 64×36 的灰度图，逐点差的平均）：第 0 帧是 0。用来找动作最大的那一刻。 */
+export async function frameChanges(exec, file, dir, { logFile } = {}) {
+  const size = 64 * 36, raw = path.join(dir, 'changes.gray');
+  fs.mkdirSync(dir, { recursive: true });
+  await exec(FFMPEG(), ['-hide_banner', '-loglevel', 'error', '-y', '-i', file, '-map', '0:v:0', '-vf', 'scale=64:36:flags=area,format=gray', '-fps_mode', 'passthrough', '-f', 'rawvideo', raw], { label: '量画面变化', quiet: true, timeoutSec: 1800, logFile, sweep: false });
+  const px = fs.readFileSync(raw);
+  return Array.from({ length: Math.floor(px.length / size) }, (_, f) => {
+    let sum = 0;
+    if (f) for (let i = f * size; i < (f + 1) * size; i++) sum += Math.abs(px[i] - px[i - size]);
+    return sum / size;
+  });
+}
+
 const COLOR_IN = { range: { pc: 'pc', jpeg: 'pc', tv: 'tv', mpeg: 'tv' }, space: { bt470bg: 'bt470bg', smpte170m: 'smpte170m', bt709: 'bt709' } };
 
 // 网页版色彩链：输入已是 BT.709 tv 就只补标签；否则用 colorspace 滤镜一次性换矩阵与范围（4:2:0 上中性灰无偏差，实测色块最大误差 1.6 级）

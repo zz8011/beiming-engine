@@ -58,7 +58,7 @@ export const WATCH_QUESTIONS = Object.freeze([
   { n: 5, name: '活的', ask: '除了镜头在动，该动的东西动了吗（不该动的在乱动也答否）' },
   { n: 6, name: '取景', ask: '主体完整、好找吗（被切掉、被挡住、大片空着就答否）' },
   { n: 7, name: '完成度', ask: '造型、材质、光像一部做完的片子吗（像没做完的样机就答否）', styled: true },
-  { n: 8, name: '不重样', ask: '和前后镜头比，布局或机位有明显不同吗' },
+  { n: 8, name: '不重样', ask: '和前后镜头比，布局或机位有明显不同吗', compared: true },
   { n: 9, name: '同一种画法', ask: '整个画面是同一种画法吗（有哪件东西像后贴上去的就答否）', styled: true },
 ].map(q => Object.freeze(q)));
 export const WATCH_ANSWERS = Object.freeze(['是', '否', '看不清']);

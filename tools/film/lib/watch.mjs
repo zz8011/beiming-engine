@@ -1,6 +1,6 @@
 // 北冥仓库 · 出片编排 · 看片：把一次小样或正式版打成看图单和题，核对答卷，核对「改了」是不是真改了。命令在 commands/watch.mjs。
 //
-//   makePacket(film, r)                    第一遍的材料：每镜一张图（开头、中间、结尾、正中央局部、均匀八格、连续五格），加题和空白答卷；不写片名、镜头说明
+//   makePacket(film, r)                    第一遍的材料：每镜一张图（开头、中间、结尾、细节局部、均匀八格、动作最大处连续五格），加题和空白答卷；不写片名、镜头说明
 //   checkFirst(state, 答卷) / checkSecond(state, view, 答卷)   → 不合格的地方逐条写明；空数组 = 收下
 //   writeSecond(film, flow, r, state)      第一遍收下以后才写的第二遍：镜头说明、旁白、画风参照、改过的毛病（修前修后并排）
 //   watchRecord(film, view, state, 答卷)    收下的答卷 → 审片记录的 watch 与 issues
@@ -17,7 +17,7 @@ import { styleOf } from '../../../engine/production/brief.js';
 import { ONE_OFF, WATCH_FILE, oneOff, remake, whereOf, watchCanJudge } from '../../../engine/production/flow.js';
 import { WATCH_ANSWERS, WATCH_KINDS, WATCH_QUESTIONS } from '../../../engine/production/vocab.js';
 import { EXIT, FilmError } from './exit.mjs';
-import { extractFrames } from './media.mjs';
+import { extractFrames, frameChanges } from './media.mjs';
 import { exec, isolatedEnv } from './proc.mjs';
 import { ROOT, findPython, sha256File } from './repo.mjs';
 import { jobOf, listRuns, writeAtomic } from './rundir.mjs';
@@ -50,8 +50,8 @@ export function runView(film, run) {
 
 // ───────────────────────── 第一遍 ─────────────────────────
 
-/** 看图单取哪些帧：每镜一张，长镜头每 5 秒一张；只有一两帧的镜头也不越界。 */
-export function sheetPlan(shots, fps) {
+/** 看图单取哪些帧：每镜一张，长镜头每 5 秒一张；只有一两帧的镜头也不越界。moved(f) 是第 f 帧和前一帧差多少。 */
+export function sheetPlan(shots, fps, moved = () => 0) {
   const digits = Math.max(2, String(shots.length).length);
   return shots.flatMap((s, i) => {
     const n = Math.max(1, Math.ceil((s.out - s.in) / (LONG_SHOT_SEC * fps)));
@@ -60,13 +60,22 @@ export function sheetPlan(shots, fps) {
       const mid = Math.floor((a + b) / 2);
       return {
         shot: s.id, file: `${String(i + 1).padStart(digits, '0')}-${s.id}${n > 1 ? `-${k + 1}` : ''}.jpg`, frames: [a, b],
-        cells: [Math.min(a + 3, mid), mid, Math.max(b - 3, mid)], crop: mid, even: spread(a, b), strip: around(mid, a, b, fps),
+        cells: [Math.min(a + 3, mid), mid, Math.max(b - 3, mid)], crop: mid, even: spread(a, b), strip: around(busiest(a, b, fps, moved), a, b, fps),
       };
     });
   });
 }
 // 从头到尾均匀八格：只看头、中、尾，中间一闪而过的东西会被说成“没有出现”
 const spread = (a, b) => [...new Set(Array.from({ length: 8 }, (_, j) => a + Math.floor((b - a + 1) * (j + 0.5) / 8)))];
+/** 动作最大的一刻：前后一小段里画面变得最多；和上一镜比出来的那一格不算。都一样就取中间。 */
+function busiest(a, b, fps, moved) {
+  const r = Math.max(1, Math.round(fps / 12));
+  let best = Math.floor((a + b) / 2), top = -1;
+  const near = f => { let sum = 0; for (let k = f - r; k <= f + r; k++) sum += moved(k) * (r + 1 - Math.abs(k - f)); return sum; };
+  if (best - r > a && best + r <= b) top = near(best);
+  for (let f = a + 1 + r; f <= b - r; f++) { const v = near(f); if (v > top) { top = v; best = f; } }
+  return best;
+}
 // 前后连续五格，每格隔 1/12 秒
 const around = (f, a, b, fps) => { const step = Math.max(1, Math.round(fps / 12)); return [...new Set([-2, -1, 0, 1, 2].map(j => clamp(f + j * step, a, b)))]; };
 
@@ -81,6 +90,7 @@ async function withTools(dir, work) {
   try {
     return await work({
       frames: (video, list, name, maxWidth) => extractFrames(run, video, list, path.join(tmp, name), { maxWidth }),
+      changes: video => frameChanges(run, video, tmp),
       draw: m => {
         const file = path.join(tmp, 'sheets.json');
         fs.writeFileSync(file, JSON.stringify(m));
@@ -94,11 +104,14 @@ const writeJson = (file, v) => writeAtomic(file, `${JSON.stringify(v, null, 2)}\
 const saveState = (dir, state) => writeJson(path.join(dir, WATCH_FILE), state);
 
 export async function makePacket(film, { id, dir, run }) {
-  const view = runView(film, run), sheets = sheetPlan(view.shots, film.fps).map(s => ({ ...s, code: newCode() }));
+  const view = runView(film, run);
+  let sheets;
   const packet = crypto.randomBytes(4).toString('hex'), first = path.join(ROOT, '.watch', packet, 'first');
   try {
     await withTools(dir, async t => {
-      // 只有正中央局部要原尺寸，别的格子最宽八百来个点：4K 片子不必每帧都存一张 4K 图
+      const changes = await t.changes(videoOf(dir, run));
+      sheets = sheetPlan(view.shots, film.fps, f => changes[view.at(f)] ?? 0).map(s => ({ ...s, code: newCode() }));
+      // 只有细节局部要原尺寸，别的格子最宽八百来个点：4K 片子不必每帧都存一张 4K 图
       const got = await t.frames(videoOf(dir, run), sheets.flatMap(s => [...s.cells, ...s.even, ...s.strip]).map(view.at), 'frames', 1600);
       const full = await t.frames(videoOf(dir, run), sheets.map(s => view.at(s.crop)), 'full');
       const pic = f => ({ file: got.get(view.at(f)), frame: f });
@@ -120,7 +133,7 @@ const firstTask = (sheets, shots, fps) => `# 第一遍：只看图
 
 ## 图怎么看
 
-每个镜头一张图，超过 ${LONG_SHOT_SEC} 秒的镜头分成几张。前三格是开头、中间、结尾三个瞬间；标着 CENTER 的那一格是中间那个瞬间正中央的原尺寸局部，用来看细节；倒数第二排是从头到尾均匀取的几格，用来看中间发生过什么；最下面一排是中间前后连续的几个瞬间，从左到右每格隔 1/12 秒，用来看动作。每格上方印着帧号，图的左上角印着镜头号和起止帧，右上角是一个四位码。
+每个镜头一张图，超过 ${LONG_SHOT_SEC} 秒的镜头分成几张。前三格是开头、中间、结尾三个瞬间；标着 DETAIL 的那一格是中间那个瞬间细节最多的一块，原尺寸，用来看细节；倒数第二排是从头到尾均匀取的几格，用来看中间发生过什么；最下面一排是动作最大的那一刻前后连续的几个瞬间，从左到右每格隔 1/12 秒，用来看动作。每格上方印着帧号，图的左上角印着镜头号和起止帧，右上角是一个四位码。
 
 | 镜头 | 起止帧 | 时长 | 图 |
 |---|---|---|---|
@@ -252,6 +265,9 @@ function recheckPlan(film, flow, { id, run, outRoot }, view) {
   });
 }
 
+/** 这一次问哪几题：没给画风参照的不问画风那两道，只有一个镜头的不问「和前后镜头比」。 */
+export const questionsFor = ({ styled, shots }) => WATCH_QUESTIONS.filter(q => (styled || !q.styled) && (shots > 1 || !q.compared));
+
 export async function writeSecond(film, flow, r, state) {
   const { id, dir, run } = r, view = runView(film, run), home = path.join(ROOT, state.dir, 'second');
   const style = styleRefs(film, flow), styled = state.kind !== 'animatic' && style.images.length > 0;
@@ -277,11 +293,11 @@ export async function writeSecond(film, flow, r, state) {
   const refs = styled ? style.images.map((f, i) => ({ from: f, to: `style/${i + 1}${path.extname(f).toLowerCase()}` })) : [];
   if (refs.length) fs.mkdirSync(path.join(home, 'style'), { recursive: true });
   for (const x of refs) fs.copyFileSync(x.from, path.join(home, x.to));
-  const asked = WATCH_QUESTIONS.filter(q => styled || !q.styled);
+  const asked = questionsFor({ styled, shots: view.shots.length });
   const rechecks = plan.filter(p => !p.gone).map(p => { const pair = pairs.find(x => x.issue === p.issue); return { id: p.issue.id, ...(pair ? { file: `pairs/${p.issue.id}.jpg`, code: pair.code, newSide: pair.newSide } : {}) }; });
   writeJson(path.join(home, 'answers.json'), {
     format: FORMATS.second, packet: state.packet, shots: view.shots.map(s => ({ id: s.id, answers: Object.fromEntries(asked.map(q => [q.n, ''])) })),
-    issues: [], rechecks: rechecks.map(q => ({ id: q.id, ...(q.file ? { code: '' } : {}), answer: '' })), top: [], verdict: '',
+    issues: [], ...(rechecks.length ? { rechecks: rechecks.map(q => ({ id: q.id, ...(q.file ? { code: '' } : {}), answer: '' })) } : {}), top: [], verdict: '',
   });
   fs.writeFileSync(path.join(home, 'task.md'), secondTask({ view, state, asked, style, refs, spoken: narration(film, dir, view.shots), rechecks: rechecks.map(q => ({ ...q, issue: flow.issues.find(x => x.id === q.id) })), settled: flow.issues.filter(x => ['explained', 'wontfix'].includes(x.state)) }));
   const next = { ...state, stage: 'second', second: { asked: asked.map(q => q.n), rechecks, gone: plan.filter(p => p.gone).map(p => p.issue.id) } };

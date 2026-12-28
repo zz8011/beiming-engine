@@ -8,7 +8,7 @@ import { after, test } from 'node:test';
 import { parseIssues, placeIssues } from '../../tools/film/lib/issues.mjs';
 import { reviewPanel } from '../../tools/film/lib/review-page.mjs';
 import { loadFilm } from '../../tools/film/lib/spec.mjs';
-import { checkFirst, pairPage, parseAnswers, runView, sheetPlan } from '../../tools/film/lib/watch.mjs';
+import { checkFirst, pairPage, parseAnswers, questionsFor, runView, sheetPlan } from '../../tools/film/lib/watch.mjs';
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import { ffmpegBins } from '../../tools/env/lib/ffmpeg.mjs';
 import { ROOT, cleanupTestRoot, editFilm, makeWork, runCli, withoutFlow, writeBrief } from './helpers.mjs';
@@ -63,7 +63,7 @@ function setup() {
       for (const x of a.shots) { x.sees = '看到了'; for (const i of s.images.filter(i => i.shot === x.id)) x.codes[i.file] = i.code; }
     } else {
       for (const x of a.shots) for (const k of Object.keys(x.answers)) x.answers[k] = '是';
-      for (const x of a.rechecks) { const q = s.second.rechecks.find(q => q.id === x.id); Object.assign(x, q.file ? { code: q.code, answer: q.newSide } : { answer: '否' }); }
+      for (const x of a.rechecks ?? []) { const q = s.second.rechecks.find(q => q.id === x.id); Object.assign(x, q.file ? { code: q.code, answer: q.newSide } : { answer: '否' }); }
       a.verdict = '可以给人看';
     }
     change(a, s);
@@ -83,6 +83,31 @@ test('看图单：每镜一张，长镜头每 5 秒一张；只有一两帧的�
   assert.deepEqual([plan[1].cells, plan[1].even, plan[1].strip], [[1, 1, 1], [1, 2], [1, 2]]);
   assert.deepEqual([plan[2].cells, plan[2].even, plan[2].strip], [[6, 62, 119], [10, 25, 40, 55, 70, 85, 100, 115], [58, 60, 62, 64, 66]]);
   assert.deepEqual(plan.slice(3).map(p => p.frames), [[123, 183], [184, 243]]);
+  // 看动作的那排取动作最大的一刻；切镜那一格（第 3 帧）变得再多也不算
+  const busy = sheetPlan([{ id: 'S1', in: 0, out: 3 }, { id: 'S2', in: 3, out: 123 }], 24, f => ({ 3: 255, 30: 50 })[f] ?? 1);
+  assert.deepEqual([busy[1].strip, busy[1].crop], [[26, 28, 30, 32, 34], 62]);
+});
+
+test('问哪几题：没给画风参照的不问画风那两道，只有一个镜头的不问「和前后镜头比」', () => {
+  const asked = (styled, shots) => questionsFor({ styled, shots }).map(q => q.n);
+  assert.deepEqual([asked(true, 2), asked(false, 2), asked(false, 1)], [[1, 2, 3, 4, 5, 6, 7, 8, 9], [1, 2, 3, 4, 5, 6, 8], [1, 2, 3, 4, 5, 6]]);
+});
+
+test('细节局部取画面里东西最多的一块，不取正中央的空地；没有原图大的整张放', { skip }, () => {
+  const py = `import sys; sys.path.insert(0, 'tools')
+from PIL import Image, ImageStat
+from contact_sheet import detail_crop
+im = Image.new('RGB', (640, 360), (230, 225, 210))
+for y in range(250, 340):
+    for x in range(20, 180): im.putpixel((x, y), (20, 60, 120) if (x // 3 + y // 3) % 2 else (240, 240, 240))
+busy = ImageStat.Stat(detail_crop(Image, im, 200, 112).convert('L')).stddev[0]
+plain = ImageStat.Stat(im.crop((220, 124, 420, 236)).convert('L')).stddev[0]
+print(round(busy), round(plain), detail_crop(Image, im, 800, 450).size)`;
+  const r = spawnSync(process.execPath, ['tools/env/py.mjs', '-c', py], { cwd: ROOT, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const [busy, plain, ...size] = r.stdout.trim().split(' ');
+  assert.ok(Number(busy) > 60 && Number(plain) === 0, r.stdout);
+  assert.equal(size.join(' '), '(800, 450)');
 });
 
 test('那次运行换了帧率：帧号按作品自己的写，取帧时换算', () => {
@@ -131,6 +156,7 @@ test('答卷不合格逐条退回，没交第一遍拿不到第二遍；看完�
   const { dir } = read(path.join(r.dir, 'work/watch.json')), task = fs.readFileSync(path.join(ROOT, dir, 'second/task.md'), 'utf8');
   assert.match(task, /### S2（第 1–59 帧，图 02-S2\.jpg）\n\n要拍的：第 2 镜照模版的画面走完/);
   assert.doesNotMatch(task, /7\. |9\. /, '动态预演画质从简，不问完成度和画法');
+  assert.ok(!('rechecks' in read(path.join(ROOT, dir, 'second/answers.json'))), '没有要复查的毛病，就不出现那一栏');
   const second = s.refused('contract.answers-incomplete', 'answer', '--file', s.fill(r, 'second', a => { a.shots[0].answers[2] = '否'; a.shots[1].answers[4] = '大概'; s.say(a, 'S3', 4, { frame: undefined }); a.issues.push({ shot: 'S3', questions: [5], frame: 3, place: 'x', problem: 'x', should: 'x', certain: true }); a.verdict = ''; }));
   for (const line of ['S1 第 2 题答了「否」，issues 里没有对应的一条', 'S2 第 4 题答的是「大概」', 'issues 第 1 条（S3） 没写哪一帧', 'S3 第 5 题答的是「是」，issues 里却写了它的毛病', 'issues 第 2 条（S3） 写的第 3 帧不在这个镜头里（60–191）', '没有写结论']) assert.ok(second.message.includes(line), second.message);
   assert.ok(!fs.existsSync(path.join(s.dir, 'review')), '退回时不写记录');

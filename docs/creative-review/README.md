@@ -16,7 +16,7 @@
 | 1 | 把要拍什么写清楚 | 做片的 agent | 写 `brief.md` 的六节，和 `film.json` 里每个镜头的 `purpose`（观众必须看见什么，什么在动，对应哪句旁白） | 没有空着的、没有占位话；每镜那句去掉「高级、大气」这类空话还剩 10 个字以上，两个镜头不能写得一样。没写好时整片都不出，静帧照常能看 |
 | 2 | 给用户看样张 | 用户 | `beiming film stills <作品>`；看完 `beiming film review approve look <作品> …` | 用户按原话认可。用户说「这部不用看样张」，就按原话记豁免，只免这一步 |
 | 3 | 出小样 | 做片的 agent | `beiming film animatic <作品>`，或工作版 `beiming film build <作品>` | 整片跑完、没用 `--size` 改过画幅。之后镜头的起止时间变了，要重出 |
-| 4 | 看片 | 另找一个没参与做这部片的 agent | `beiming film review watch <作品>` 打包材料，`beiming film review answer <作品> --file <答卷>` 收答卷 | 两遍答卷都收下：第一遍只看图、说每镜看见了什么；第二遍对着说明逐镜答题：一共九道，没给画风参照的不问画风那两道 |
+| 4 | 看片 | 另找一个没参与做这部片的 agent | `beiming film review watch <作品>` 打包材料，`beiming film review answer <作品> --file <答卷>` 收答卷 | 两遍答卷都收下：第一遍只看图、说每镜看见了什么；第二遍对着说明逐镜答题：一共九道，没给画风参照的不问画风那两道，只有一个镜头的不问和前后镜头比的那道 |
 | 5 | 毛病条条有着落 | 做片的 agent | `beiming film review settle <作品> <编号> --as …` | 必须处置的每条三选一：改了（`fixed`，先重出，那一镜的画面真的变过）、不是毛病（`not-a-problem`，写理由，会列给用户看）、用户说不改（`keep`，带原话） |
 | 6 | 正式出片 | 做片的 agent | `beiming film build <作品> --final` | 前五步都过了才放行；机器 QA 照常必过 |
 | 7 | 正式版再看一遍 | 再换一个 agent | 同第 4 步 | 改过的地方会拿修前修后的图并排再问一次，没好就重新打开。没看就给了用户的，送审页写明「这一版还没有人看过」 |

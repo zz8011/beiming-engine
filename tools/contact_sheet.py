@@ -13,7 +13,7 @@
   python tools/contact_sheet.py --watch <清单.json>
       看片用的图（beiming film review watch / answer 调用），一次拼好几张，只印镜头号、帧号和随机码：
       sheets: [{ out, shot, frames: [起, 止], code, cells: [{file, frame}×3], crop: {file, frame}, even: [{file, frame}…], strip: [{file, frame}…] }]
-        每镜一张：开头、中间、结尾三格，中间那帧正中央的原尺寸局部一格，下面两排是从头到尾均匀的几帧、中间前后连续的几帧
+        每镜一张：开头、中间、结尾三格，中间那帧细节最多的一块原尺寸局部一格，下面两排是从头到尾均匀的几帧、动作最大处前后连续的几帧
       pairs: [{ out, id, code, left: {file, strip: […]}, right: {file, strip: […]}, page: {left, right} }]
       page 可不写：左右两块画面再各存一张，不带字和码，给送审页写「修前」「修后」用
         修前修后并排：两边先缩到同样大小再放大，免得哪一边只因为更清楚就被选中；不印帧号，看不出哪边是新的
@@ -309,10 +309,28 @@ def save_jpeg(im, out):
         raise SheetError(f'写不了 {out}：{e}')
 
 
-def center_crop(Image, im, w, h):
-    """正中央 w×h 的原尺寸局部；原图更小时整张放上去，四周留底色。"""
+def detail_crop(Image, im, w, h):
+    """细节最多的一块 w×h 原尺寸局部：正中央常常是空的天、空的纸。一样多就取靠中间的；原图更小时整张放上去，四周留底色。"""
+    from PIL import ImageFilter
     cw, ch = min(w, im.width), min(h, im.height)
-    x, y = (im.width - cw) // 2, (im.height - ch) // 2
+    # 先缩小四倍再找边，免得颗粒、雨丝、纸纹算成细节；最外一圈像素滤镜不处理、留着原来的亮度，去掉
+    small = im.convert('L').resize((max(3, im.width // 4), max(3, im.height // 4)), Image.BOX)
+    edges = small.filter(ImageFilter.FIND_EDGES).crop((1, 1, small.width - 1, small.height - 1))
+    n = 16                                                   # 每 16 个像素算一格
+    gw, gh = max(1, im.width // n), max(1, im.height // n)
+    px = edges.resize((gw, gh), Image.BOX).load()
+    total = [[0] * (gw + 1)]
+    for j in range(gh):
+        row, line = [0], 0
+        for i in range(gw):
+            line += px[i, j]
+            row.append(total[j][i + 1] + line)
+        total.append(row)
+    bw, bh = min(gw, cw // n), min(gh, ch // n)
+    spots = [(total[j + bh][i + bw] - total[j][i + bw] - total[j + bh][i] + total[j][i], -abs(2 * i + bw - gw) - abs(2 * j + bh - gh), i, j)
+             for j in range(gh - bh + 1) for i in range(gw - bw + 1)]
+    _, _, i, j = max(spots)
+    x, y = min(i * n, im.width - cw), min(j * n, im.height - ch)
     cell = Image.new('RGB', (w, h), PANEL)
     cell.paste(im.crop((x, y, x + cw, y + ch)), ((w - cw) // 2, (h - ch) // 2))
     return cell
@@ -332,7 +350,7 @@ def watch_sheets(m):
             d.text((x, 8), text, font=font, fill=FG)
         return im, d
 
-    small = F.pick(17, 'F0123456789 CENTER 1:1')
+    small = F.pick(17, 'F0123456789 DETAIL 1:1')
     for s in m.get('sheets') or []:
         first = open_rgb(Image, s['cells'][0]['file'])
         W, H = first.size
@@ -340,7 +358,7 @@ def watch_sheets(m):
         w = (1600 - GAP * (cols - 1)) // cols
         h = round(w * H / W)
         cells = [(c, fit(Image, open_rgb(Image, c['file']), w, h), f"F{c['frame']}") for c in s['cells']]
-        cells.append((s['crop'], center_crop(Image, open_rgb(Image, s['crop']['file']), w, h), f"F{s['crop']['frame']} CENTER 1:1"))
+        cells.append((s['crop'], detail_crop(Image, open_rgb(Image, s['crop']['file']), w, h), f"F{s['crop']['frame']} DETAIL 1:1"))
         bands = [(row, (1600 - GAP * (n - 1)) // n) for row, n in ((s['even'], 8), (s['strip'], 5))]
         rows = 4 // cols
         a, b = s['frames']
