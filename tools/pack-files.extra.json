@@ -7,6 +7,7 @@
     { "path": "core/kernel/index.mjs", "why": "item:2576 公开入口 beiming-engine-server/core/kernel/index.mjs（package.json exports 指向，内核 IR/OTIO/DirectorSpec 契约桶）" },
     { "path": "core/media/color/amf.mjs", "why": "item:2576 公开入口 beiming-engine-server/core/media/color/amf.mjs（package.json exports 指向，AMF v2.0 确定性 XML 子集校验器）" },
     { "path": "core/media/color/prelut-optics.mjs", "why": "item:2576 公开入口 beiming-engine-server/core/media/color/prelut-optics.mjs（package.json exports 指向，Pre-LUT FP16 线性光学参考核）" },
+    { "path": "core/verify/delivery-audit.mjs", "why": "item:3769 PR-E5 公开入口 beiming-engine-server/core/verify/delivery-audit.mjs（package.json exports 指向，音视频交付物理审计：BigInt 逐包 PTS 与单声道相位抵消）" },
     { "path": "packages/aesthetic-gates/index.mjs", "why": "item:2576 公开入口 beiming-engine-server/packages/aesthetic-gates/index.mjs（package.json exports 指向，A 档确定性校验原语统一入口）" },
     { "path": "packages/aesthetic-gates/gltf-gate.mjs", "why": "item:2576 公开入口 beiming-engine-server/packages/aesthetic-gates/gltf-gate.mjs（package.json exports 指向，glTF 2.0/GLB 合法性门禁）" },
     { "path": "packages/aesthetic-gates/exr-exposure-gate.mjs", "why": "item:2576 公开入口 beiming-engine-server/packages/aesthetic-gates/exr-exposure-gate.mjs（package.json exports 指向，32-bit 线性 OpenEXR 曝光门禁）" },

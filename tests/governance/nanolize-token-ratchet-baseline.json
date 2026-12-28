@@ -40,8 +40,8 @@
       "tokens": 92
     },
     "core/api/index/bm25.mjs": {
-      "loc": 331,
-      "tokens": 2733
+      "loc": 490,
+      "tokens": 3917
     },
     "core/api/index/compiler.mjs": {
       "loc": 505,
@@ -52,8 +52,8 @@
       "tokens": 1514
     },
     "core/api/index/index.mjs": {
-      "loc": 310,
-      "tokens": 2349
+      "loc": 324,
+      "tokens": 2476
     },
     "core/api/index/tokenizer.mjs": {
       "loc": 188,
@@ -496,16 +496,16 @@
       "tokens": 7404
     },
     "core/foundation/atomic-fs.mjs": {
-      "loc": 344,
-      "tokens": 2758
+      "loc": 405,
+      "tokens": 3336
     },
     "core/foundation/cli.mjs": {
       "loc": 576,
       "tokens": 6007
     },
     "core/foundation/config.mjs": {
-      "loc": 314,
-      "tokens": 3503
+      "loc": 315,
+      "tokens": 3552
     },
     "core/foundation/ffmpeg.mjs": {
       "loc": 52,
@@ -711,9 +711,13 @@
       "loc": 226,
       "tokens": 1318
     },
+    "core/verify/delivery-audit.mjs": {
+      "loc": 279,
+      "tokens": 3963
+    },
     "core/verify/index.mjs": {
-      "loc": 363,
-      "tokens": 2660
+      "loc": 367,
+      "tokens": 2686
     },
     "core/verify/optical-flow-gate.mjs": {
       "loc": 197,

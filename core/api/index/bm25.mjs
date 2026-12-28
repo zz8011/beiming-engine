@@ -6,6 +6,46 @@ import { tokenizeWithWeights } from './tokenizer.mjs';
 export const VALID_NAMESPACES = Object.freeze(['card', 'recipe', 'asset', 'capability', 'prior', 'content']);
 export const VALID_COST_BANDS = Object.freeze(['low', 'mid', 'high']);
 export const VALID_GRADES = Object.freeze(['L1', 'L2']);
+export const DEFAULT_IDF_CAP = 3.3;
+export const DEFAULT_RANK_DECAY_BASE = 0.52;
+export const DEFAULT_RANK_DECAY_START = 2;
+
+/**
+ * 判断两个词项的 Levenshtein 编辑距离是否严格等于 1（插入 / 删除 / 替换）。
+ * 仅用于 didYouMean 建议，永不静默改写查询词。
+ */
+export function isEditDistanceOne(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a === b) return false;
+  const la = a.length;
+  const lb = b.length;
+  if (Math.abs(la - lb) > 1) return false;
+  if (la === lb) {
+    let diffs = 0;
+    for (let i = 0; i < la; i += 1) {
+      if (a.charCodeAt(i) !== b.charCodeAt(i)) {
+        diffs += 1;
+        if (diffs > 1) return false;
+      }
+    }
+    return diffs === 1;
+  }
+  const shorter = la < lb ? a : b;
+  const longer = la < lb ? b : a;
+  let i = 0;
+  let j = 0;
+  let skipped = false;
+  while (i < shorter.length && j < longer.length) {
+    if (shorter.charCodeAt(i) === longer.charCodeAt(j)) {
+      i += 1;
+      j += 1;
+    } else {
+      if (skipped) return false;
+      skipped = true;
+      j += 1;
+    }
+  }
+  return true;
+}
 
 const GRADE_RANK = Object.freeze({ L1: 1, L2: 2 });
 const NS_ORDER = Object.freeze({ capability: 0, recipe: 1, card: 2, asset: 3, prior: 4, content: 5 });
@@ -121,7 +161,17 @@ function normalizeFacets(filters = {}) {
 /**
  * 构建确定性 BM25 索引。
  */
-export function createBm25Index(documents = [], { k1 = 1.5, b = 0.75 } = {}) {
+export function createBm25Index(
+  documents = [],
+  {
+    k1 = 1.5,
+    b = 0.75,
+    idfCap = DEFAULT_IDF_CAP,
+    rankDecayBase = DEFAULT_RANK_DECAY_BASE,
+    rankDecayStart = DEFAULT_RANK_DECAY_START,
+    enableDidYouMean = true,
+  } = {},
+) {
   const rows = documents.map(compileDocument);
   const totalDocs = rows.length;
   const df = new Map();
@@ -161,7 +211,54 @@ export function createBm25Index(documents = [], { k1 = 1.5, b = 0.75 } = {}) {
   function idf(term) {
     const freq = df.get(term) ?? 0;
     if (freq === 0) return 0;
-    return Math.log(1 + (totalDocs - freq + 0.5) / (freq + 0.5));
+    const raw = Math.log(1 + (totalDocs - freq + 0.5) / (freq + 0.5));
+    return Number.isFinite(idfCap) && idfCap > 0 ? Math.min(raw, idfCap) : raw;
+  }
+
+  function aggregateContribs(contribs) {
+    const n = contribs.length;
+    if (n === 0) return 0;
+    if (n === 1) return contribs[0];
+    if (rankDecayBase === 1 || n <= rankDecayStart) {
+      let sum = 0;
+      for (let i = 0; i < n; i += 1) sum += contribs[i];
+      return sum;
+    }
+    contribs.sort((a, z) => z - a);
+    let sum = 0;
+    for (let i = 0; i < n; i += 1) {
+      const k = i + 1;
+      const decay = k > rankDecayStart ? rankDecayBase ** (k - rankDecayStart) : 1;
+      sum += contribs[i] * decay;
+    }
+    return sum;
+  }
+
+  function buildDidYouMean(rawQuery) {
+    if (!enableDidYouMean) return [];
+    const trimmed = String(rawQuery ?? '').trim();
+    if (!trimmed) return [];
+    const primary = tokenizeWithWeights(trimmed, { expandSynonyms: false, includeBigrams: false });
+    const suggestions = [];
+    const seen = new Set();
+    for (const tok of primary.keys()) {
+      if (tok.length < 3 || postings.has(tok)) continue;
+      const matches = [];
+      for (const vocab of postings.keys()) {
+        if (vocab.length >= 3 && isEditDistanceOne(tok, vocab)) {
+          matches.push({ term: vocab, df: df.get(vocab) ?? 0 });
+        }
+      }
+      matches.sort((a, z) => (z.df - a.df) || (a.term < z.term ? -1 : Number(a.term > z.term)));
+      for (const m of matches.slice(0, 2)) {
+        const key = `${tok}\0${m.term}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        suggestions.push({ token: tok, suggestion: m.term, editDistance: 1, df: m.df });
+        if (suggestions.length >= 5) return suggestions;
+      }
+    }
+    return suggestions;
   }
 
   function applyExactBoost(row, baseScore, rawLower) {
@@ -178,10 +275,22 @@ export function createBm25Index(documents = [], { k1 = 1.5, b = 0.75 } = {}) {
   function runQuery(rawQuery, facets, { recordStats = false } = {}) {
     const trimmed = String(rawQuery ?? '').trim();
     const rawLower = trimmed.toLowerCase();
-    const queryWeights = trimmed ? tokenizeWithWeights(trimmed, { expandSynonyms: true }) : null;
+    const rawSlots = trimmed
+      ? trimmed.replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[\s\p{P}]+/u).filter(Boolean)
+      : [];
+    // 无空格中文短语拆为独立概念主词槽，避免单字直接命中吞掉同一短语内其他概念的跨语同义词。
+    const conceptSlots = [];
+    for (const slot of rawSlots) {
+      if (/[\u4e00-\u9fff]/.test(slot)) {
+        for (const pTerm of tokenizeWithWeights(slot, { expandSynonyms: false }).keys()) conceptSlots.push(pTerm);
+      } else {
+        conceptSlots.push(slot);
+      }
+    }
+    const slotQueries = conceptSlots.map((slot) => tokenizeWithWeights(slot, { expandSynonyms: true })).filter((m) => m.size > 0);
     const hits = [];
 
-    if (!queryWeights || queryWeights.size === 0) {
+    if (slotQueries.length === 0) {
       const idxs = facets.nsList.length > 0
         ? facets.nsList.flatMap((ns) => nsIndex.get(ns) ?? [])
         : null;
@@ -200,32 +309,79 @@ export function createBm25Index(documents = [], { k1 = 1.5, b = 0.75 } = {}) {
         };
       }
     } else {
-      const candidateScores = new Map();
+      const candidateContribs = new Map();
+      const seenDirectByDoc = new Map();
+      const seenSynByDoc = new Map();
       let postingsVisited = 0;
 
-      for (const [term, qWeight] of queryWeights.entries()) {
-        const list = postings.get(term);
-        if (!list) continue;
-        const termIdf = idf(term);
-        if (termIdf === 0) continue;
-        for (let i = 0; i < list.length; i += 1) {
-          const { idx, tf: freq } = list[i];
-          postingsVisited += 1;
-          const row = rows[idx];
-          const norm = freq + k1 * (1 - b + (b * row.length) / avgLen);
-          const contrib = qWeight * termIdf * ((freq * (k1 + 1)) / norm);
-          candidateScores.set(idx, (candidateScores.get(idx) ?? 0) + contrib);
+      for (let sIdx = 0; sIdx < slotQueries.length; sIdx += 1) {
+        const slotWeights = slotQueries[sIdx];
+        const slotDirectDocs = new Set();
+        const slotSynBest = new Map();
+
+        for (const [term, qWeight] of slotWeights.entries()) {
+          const list = postings.get(term);
+          if (!list) continue;
+          const termIdf = idf(term);
+          if (termIdf === 0) continue;
+          const isDirect = qWeight >= 0.85;
+          for (let i = 0; i < list.length; i += 1) {
+            const { idx, tf: freq } = list[i];
+            postingsVisited += 1;
+            const row = rows[idx];
+            const norm = freq + k1 * (1 - b + (b * row.length) / avgLen);
+            const contrib = qWeight * termIdf * ((freq * (k1 + 1)) / norm);
+            if (isDirect) {
+              // 先记 slotDirectDocs 再跳过重复主词，防止重复词查询（如 `fog fog`）在后续词槽泄漏同义词回声。
+              slotDirectDocs.add(idx);
+              let seenTerms = seenDirectByDoc.get(idx);
+              if (!seenTerms) {
+                seenTerms = new Set();
+                seenDirectByDoc.set(idx, seenTerms);
+              }
+              if (seenTerms.has(term)) continue;
+              seenTerms.add(term);
+              let arr = candidateContribs.get(idx);
+              if (!arr) {
+                arr = [];
+                candidateContribs.set(idx, arr);
+              }
+              arr.push(contrib);
+            } else {
+              const prev = slotSynBest.get(idx);
+              if (!prev || contrib > prev.contrib) slotSynBest.set(idx, { term, contrib });
+            }
+          }
+        }
+        // 同词槽若已直接命中，则不再叠加该词的同义词回声，防止单一泛词同义词扇出淹没精准多词召回；
+        // 未直接命中时取该词槽最强 1 条同义词贡献（按文档去重），完整保留跨语召回。
+        for (const [idx, bestSyn] of slotSynBest.entries()) {
+          if (slotDirectDocs.has(idx)) continue;
+          let seenSyn = seenSynByDoc.get(idx);
+          if (!seenSyn) {
+            seenSyn = new Set();
+            seenSynByDoc.set(idx, seenSyn);
+          }
+          if (seenSyn.has(bestSyn.term)) continue;
+          seenSyn.add(bestSyn.term);
+          let arr = candidateContribs.get(idx);
+          if (!arr) {
+            arr = [];
+            candidateContribs.set(idx, arr);
+          }
+          arr.push(bestSyn.contrib);
         }
       }
       if (rawLower.length >= 2) {
         const exactIdx = idIndex.get(rawLower);
-        if (exactIdx !== undefined && !candidateScores.has(exactIdx)) {
-          candidateScores.set(exactIdx, 0);
+        if (exactIdx !== undefined && !candidateContribs.has(exactIdx)) {
+          candidateContribs.set(exactIdx, []);
         }
       }
-      for (const [idx, baseScore] of candidateScores.entries()) {
+      for (const [idx, contribs] of candidateContribs.entries()) {
         const row = rows[idx];
         if (!matchesFacets(row, facets)) continue;
+        const baseScore = aggregateContribs(contribs);
         const score = applyExactBoost(row, baseScore, rawLower);
         if (score > 0) hits.push({ doc: row.doc, score, gradeRank: row.gradeRank });
       }
@@ -233,7 +389,7 @@ export function createBm25Index(documents = [], { k1 = 1.5, b = 0.75 } = {}) {
         lastQueryStats = {
           totalDocs,
           postingsVisited,
-          candidatesEvaluated: candidateScores.size,
+          candidatesEvaluated: candidateContribs.size,
           fullRowScans: 0,
         };
       }
@@ -315,16 +471,19 @@ export function createBm25Index(documents = [], { k1 = 1.5, b = 0.75 } = {}) {
     const limit = Number.isInteger(filters.limit) && filters.limit > 0 ? Math.min(filters.limit, 24) : 8;
     const matched = runQuery(query, facets, { recordStats: true });
     const relaxedHints = matched.length === 0 ? buildRelaxedHints(query, facets) : [];
+    const didYouMean = buildDidYouMean(query);
     return {
       totalMatches: matched.length,
       hits: matched.slice(0, limit),
       relaxedHints,
+      didYouMean,
     };
   }
 
   return Object.freeze({
     size: totalDocs,
     postingTerms: postings.size,
+    getIdf: (term) => idf(String(term ?? '').toLowerCase()),
     getLastQueryStats: () => ({ ...lastQueryStats }),
     search,
   });

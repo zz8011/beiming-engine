@@ -429,3 +429,46 @@ test('EXP-PR64-P2-4: normalizeCardEntry 原样保留 card.pitfalls 数组', () =
   assert.ok(bare);
   assert.equal(Object.hasOwn(bare.sections.pitfalls, 'list'), false);
 });
+
+test('PR-E7: createCompiledIndex.search 透传 1-edit didYouMean、纳入 tokenEstimate 且绝不篡改主结果', () => {
+  const index = createCompiledIndex({ root: REPO_ROOT });
+  const typo = index.search('camra');
+  assert.equal(typo.totalMatches, 0);
+  assert.deepEqual(typo.items, []);
+  assert.ok(Array.isArray(typo.didYouMean) && typo.didYouMean.some((d) => d.token === 'camra' && d.suggestion === 'camera' && d.editDistance === 1));
+  assert.equal(typo.tokenEstimate, estimateTokens(JSON.stringify(typo)));
+  assert.ok(typo.tokenEstimate < L1_SEARCH_TOKEN_LIMIT);
+
+  // 混合查询：主结果与仅查精确词一致，didYouMean 单独透传错词建议
+  const exact = index.search('orbit');
+  const mixed = index.search('orbit camra');
+  assert.deepEqual(mixed.items.map((i) => i.id), exact.items.map((i) => i.id));
+  assert.ok(mixed.didYouMean.some((d) => d.token === 'camra' && d.suggestion === 'camera' && d.editDistance === 1));
+  assert.equal(mixed.tokenEstimate, estimateTokens(JSON.stringify(mixed)));
+  assert.ok(mixed.tokenEstimate < L1_SEARCH_TOKEN_LIMIT);
+});
+
+test('PR-E7 R3 (#5077557426): 超长 1-edit 建议受 L1 预算约束，不得超 1200 tok 或挤空有效 items', () => {
+  const longTok = 'x'.repeat(2200);
+  const variant = `${longTok.slice(0, -1)}y`;
+  const provider = {
+    id: 'pack-long-token',
+    exportIndexEntries() {
+      return [{
+        id: 'pack:long-token',
+        ns: 'card',
+        grade: 'L1',
+        costBand: 'low',
+        title: 'Long Token Card',
+        summary: 'Pack card with huge token',
+        body: longTok,
+      }];
+    },
+  };
+  const index = createCompiledIndex({ root: REPO_ROOT, packProviders: [provider] });
+  const res = index.search(`camera ${variant}`);
+  assert.ok(res.totalMatches > 0);
+  assert.ok(res.items.length > 0, '超长 didYouMean 不得把有效 items 挤空');
+  assert.ok(res.tokenEstimate < L1_SEARCH_TOKEN_LIMIT, `tokenEstimate ${res.tokenEstimate} >= ${L1_SEARCH_TOKEN_LIMIT}`);
+  assert.equal(res.tokenEstimate, estimateTokens(JSON.stringify(res)));
+});

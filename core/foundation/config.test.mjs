@@ -148,7 +148,7 @@ test('公开的环境键与 spec.json 双向一致，内部运行时与测试夹
   const spec = JSON.parse(fs.readFileSync(new URL('../../tools/env/spec.json', import.meta.url), 'utf8'));
   const internal = new Set(`
     BEIMING_WORKSPACE BM_A13_HOST_TOKEN BEIMING_DSTACK_HOST BEIMING_DSTACK_FILM BEIMING_DSTACK_GPU BEIMING_DUAL_HOST
-    BEIMING_SANDBOX_OCI_RUNTIME BEIMING_SANDBOX_OCI_IMAGE BEIMING_CHROMIUM_NO_SANDBOX BEIMING_RASTER_GATE_STRICT BEIMING_SKIP_CLAUDE_DOCTOR BEIMING_REQUIRE
+    BEIMING_SANDBOX_OCI_RUNTIME BEIMING_SANDBOX_OCI_IMAGE BEIMING_CHROMIUM_NO_SANDBOX BEIMING_RASTER_GATE_STRICT BEIMING_SKIP_CLAUDE_DOCTOR BEIMING_REQUIRE BEIMING_STUDY_CONTROL
     BM_LOG_DIR BM_PIDFILE BM_SEEN_ENV BM_TEST_FAIL_APPEND BM_TEST_FAIL_RENAME BM_TEST_FAIL_RENAME_TARGET
     BM_TEST_LOCK_JSON BM_TEST_LOCK_TARGET BM_TEST_PARTIAL_ENOSPC BM_TEST_NODE_EXTRA BEIMING_IPC_TEST_BLOCKED
     BEIMING_IPC_TEST_PASSTHROUGH BEIMING_FNCHECK_E2E BEIMING_UNREGISTERED_JS_VAR BEIMING_UNREGISTERED_SNAPSHOT_X
@@ -288,4 +288,19 @@ test('BEIMING_CHROMIUM_NO_SANDBOX 已登记为布尔键：接受 1/0/true/false/
     assert.equal(err.errors[0].key, 'BEIMING_CHROMIUM_NO_SANDBOX');
     return true;
   });
+});
+
+test('BEIMING_STUDY_CONTROL 已登记为受控消融枚举：合法值通过，非法值 Fail-Closed', () => {
+  for (const val of ['0', '1', 'true', 'false', 'on', 'off', 'treatment', 'control', 'CONTROL', 'baseline', 'no-ranking', 'no-extract', '']) {
+    assert.equal(loadConfig({ BEIMING_STUDY_CONTROL: val }).get('BEIMING_STUDY_CONTROL'), val.toLowerCase(), `value=${val}`);
+  }
+  assert.equal(loadConfig({}).get('BEIMING_STUDY_CONTROL'), null);
+  for (const bad of ['maybe', '2', ' 1 ', 'invalid-arm']) {
+    assert.throws(() => loadConfig({ BEIMING_STUDY_CONTROL: bad }), (err) => {
+      assert.ok(err instanceof ConfigError);
+      assert.equal(err.errors[0].code, 'ENV_BAD_VALUE');
+      assert.equal(err.errors[0].key, 'BEIMING_STUDY_CONTROL');
+      return true;
+    });
+  }
 });

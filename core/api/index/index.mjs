@@ -204,21 +204,34 @@ export function createCompiledIndex(options = {}) {
     return out;
   }
 
+  function fitDidYouMean(rawSuggestions, totalMatches, relaxedHints) {
+    const fitted = [];
+    for (const s of rawSuggestions ?? []) {
+      const next = [...fitted, s];
+      if (estimateTokens(JSON.stringify(next)) > 120) continue;
+      const probe = { totalMatches, items: [], relaxedHints, didYouMean: next, tokenEstimate: 9999 };
+      if (estimateTokens(JSON.stringify(probe)) >= L1_SEARCH_TOKEN_LIMIT - 200) break;
+      fitted.push(s);
+    }
+    return fitted;
+  }
+
   function search(query = '', filters = {}) {
     const raw = bm25.search(query, filters);
     const relaxedHints = raw.relaxedHints;
+    const didYouMean = fitDidYouMean(raw.didYouMean, raw.totalMatches, relaxedHints);
     const items = [];
 
     for (const hit of raw.hits) {
       let item = formatL1Item(hit.doc);
-      const probe = { totalMatches: raw.totalMatches, items: [...items, item], relaxedHints, tokenEstimate: 9999 };
+      const probe = { totalMatches: raw.totalMatches, items: [...items, item], relaxedHints, didYouMean, tokenEstimate: 9999 };
       if (estimateTokens(JSON.stringify(probe)) < L1_SEARCH_TOKEN_LIMIT) {
         items.push(item);
         continue;
       }
       if (items.length === 0) {
         item = { ...item, notWhen: [], summary: truncateToTokens(item.summary, 45) };
-        const minimalProbe = { totalMatches: raw.totalMatches, items: [item], relaxedHints, tokenEstimate: 9999 };
+        const minimalProbe = { totalMatches: raw.totalMatches, items: [item], relaxedHints, didYouMean, tokenEstimate: 9999 };
         if (estimateTokens(JSON.stringify(minimalProbe)) < L1_SEARCH_TOKEN_LIMIT) items.push(item);
       }
       break;
@@ -228,6 +241,7 @@ export function createCompiledIndex(options = {}) {
       totalMatches: raw.totalMatches,
       items,
       relaxedHints,
+      didYouMean,
       tokenEstimate: 0,
     };
     const settleTokens = () => {
