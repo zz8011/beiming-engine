@@ -252,11 +252,10 @@ export async function openFilm(dir, {
     }
   }
   const origin = `http://127.0.0.1:${srv.port}`;
-  // sharedBrowser（QA 回访页等）：复用已开浏览器，不重复冷启动；close 只关本页上下文。
-  // newPage 之前可能就被关闭（初始化失败路径），用 openedPage 兜底，shared 模式下不动共享浏览器。
+  // sharedBrowser（QA 回访页等）：复用已开浏览器，不重复冷启动；close 只关本页上下文，绝不关共享浏览器。
   const shared = sharedBrowser !== null && sharedBrowser !== undefined;
   let browser;
-  let openedPage = null;
+  let openedPage = null;   // newPage 一返回就登记（见下），保证后续步骤抛错/超时回滚时 close() 关得到这一页
   try {
     browser = shared ? sharedBrowser : await launchBrowser({ angle: ANGLE, handleSignals, timeoutMs: readyMs, signal });
   } catch (err) {
@@ -265,13 +264,24 @@ export async function openFilm(dir, {
   }
   if (signal?.aborted) {
     clearFilmOverrides();
-    await raceTimeout(shared ? (openedPage ? openedPage.context().close().catch(() => {}) : Promise.resolve()) : browser.close(), 5000);
+    if (!shared) await raceTimeout(browser.close(), 5000);   // shared 模式走到这里还没有页，无可清理
     throw signal.reason;
   }
   let closing = null, unregister = () => {};
-  const close = () => (closing ??= (unregister(), clearFilmOverrides(), shared
-    ? raceTimeout(openedPage ? openedPage.context().close().catch(() => {}) : Promise.resolve(), 10000)
-    : raceTimeout(browser.close(), 10000)));
+  // close 可能先于 newPage resolve（初始化失败/超时/信号取消/收尾竞态）：记 closeRequested，
+  // 迟到 resolve 的页一拿到就补关其 context，不能让它永久留在共享浏览器里（L1 盲审 P1）。
+  let closeRequested = false;
+  const closeSharedPage = () => {
+    const ctx = openedPage?.context?.();
+    return ctx ? ctx.close().catch(() => {}) : Promise.resolve();
+  };
+  const close = () => {
+    if (closing) return closing;
+    closeRequested = true;
+    const op = (unregister(), clearFilmOverrides(), shared ? closeSharedPage() : browser.close());
+    closing = raceTimeout(op.catch(() => {}), 10000);
+    return closing;
+  };
   if (life) unregister = life.closer(close);
   let fatal = null, rejectFailed;
   const failed = new Promise((_, reject) => { rejectFailed = reject; });
@@ -290,6 +300,11 @@ export async function openFilm(dir, {
   try {
     const page = await guardFilmOp({ failed, check }, async () => {
       const p = await browser.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
+      openedPage = p;   // 先登记再注探针：后续任何一步抛错/超时，回滚 close() 都能关到这一页
+      if (closeRequested) {   // close 早于 newPage resolve（超时/取消/收尾竞态）：补关迟到页，不留泄漏
+        await p.context().close().catch(() => {});
+        throw Object.assign(new Error('页面初始化期间已触发关闭'), { name: signal?.aborted ? 'AbortError' : 'Error' });
+      }
       await p.addInitScript(faultWatch);
       await watchPatchModules(p);
       await p.addInitScript(renderInfo, {
@@ -316,7 +331,6 @@ export async function openFilm(dir, {
       timeoutMs: readyMs, signal, where: dir || '页面', action: '初始化页面', code: 'timeout.page',
       hint: '浏览器新建页面或注入探针卡住：减少 --workers 或检查无头浏览器进程状态',
     });
-    openedPage = page;
     page.on('pageerror', e => {
       const where = String(e.stack ?? '').split('\n').slice(1, 3).map(s => s.trim()).join(' ← ');
       note(`[页面错误] ${e.message}`);
@@ -556,8 +570,11 @@ export async function guardFilmOp(film, fn, {
     }
   });
   guard.catch(() => {});
+  let fnP;
   try {
-    const out = await Promise.race([Promise.resolve().then(fn), guard]);
+    fnP = Promise.resolve().then(fn);
+    fnP.catch(() => {});   // 超时/取消后 fn 仍在后台跑到拒绝：迟到拒绝不得变成 unhandledRejection
+    const out = await Promise.race([fnP, guard]);
     if (signal?.aborted) throw signal.reason;
     film?.check?.();
     return out;

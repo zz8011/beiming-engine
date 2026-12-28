@@ -12,9 +12,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+const { join } = path;
 import { renderRange } from '../../engine/render/lib/chunks.mjs';
+import { openFilm, closeServer } from '../../engine/render/page.mjs';
 import { telemetrySize } from '../../engine/render/lib/visual-telemetry.mjs';
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
+import { FIX, ROOT } from './helpers.mjs';
 
 const mkTmp = prefix => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 
@@ -255,4 +258,68 @@ test('QA 回访隔离性：取证页 times 只含回访渲染（sequential 全�
     }
     await fsRetryRm(dir, { recursive: true, force: true, maxRetries: 10, baseDelayMs: 50, maxDelayMs: 200 });
   }
+});
+
+// ── L1 盲审 P1（item:3826）：shared 模式（browser 选项）打开页面失败/取消时不得泄漏 ──
+// 场景 A：newPage 成功但后续探针注入抛错 → 回滚必须关到这一页的 context，且绝不关共享浏览器。
+// 场景 B：newPage 挂起期间 close/abort 先到，newPage 迟到 resolve → 迟到页 context 必被补关，共享浏览器 0 次关闭。
+// 两个场景在旧实现（openedPage 迟赋值 + closing ??= 永久缓存空操作）下均红：泄漏 + 缓存空操作。
+
+const FILM_DIR = join(ROOT, FIX, 'page');
+
+function makeFakeSharedBrowser({ newPageImpl }) {
+  const calls = { newPage: 0, browserClose: 0, ctxClose: 0 };
+  const browser = {
+    version: () => 'fake',
+    close: async () => { calls.browserClose++; },
+    newPage: async (opts) => {
+      calls.newPage++;
+      const ctx = { close: async () => { calls.ctxClose++; } };
+      return newPageImpl(ctx);
+    },
+  };
+  return { browser, calls };
+}
+
+const okPage = (ctx) => ({
+  context: () => ctx,
+  addInitScript: async () => {},
+  route: async () => {},
+  on: () => {},
+});
+
+test('shared 模式场景 A：探针注入抛错回滚必关本页 context、绝不关共享浏览器（修前必红）', async () => {
+  const { browser, calls } = makeFakeSharedBrowser({
+    newPageImpl: (ctx) => ({ ...okPage(ctx), addInitScript: async () => { throw new Error('探针注入失败'); } }),
+  });
+  await assert.rejects(
+    () => openFilm(FILM_DIR, { browser, w: 16, h: 16, readyTimeoutMs: 5000 }),
+    /探针注入失败|初始化页面/,
+  );
+  await closeServer();
+  assert.equal(calls.ctxClose, 1, `回滚必须关闭已创建的页上下文（实得 ${calls.ctxClose}）`);
+  assert.equal(calls.browserClose, 0, 'shared 模式绝不允许关闭共享浏览器');
+});
+
+test('shared 模式场景 B：提前 close/abort 后 newPage 迟到 resolve，迟到页必被补关（修前必红）', async () => {
+  let resolveNewPage;
+  const { browser, calls } = makeFakeSharedBrowser({
+    newPageImpl: (ctx) => new Promise((resolve) => { resolveNewPage = () => resolve(okPage(ctx)); }),
+  });
+  const ac = new AbortController();
+  const opening = openFilm(FILM_DIR, { browser, w: 16, h: 16, readyTimeoutMs: 60000, signal: ac.signal });
+  const failure = opening.catch(e => e);
+  // newPage 挂起期间取消：守卫立即以 signal.reason 拒绝，回滚 close() 先行触发
+  // watchdog: 场景 B 需让 openFilm 先进入 newPage 挂起态再取消，无确定性信号可替代
+  await new Promise(r => setTimeout(r, 50));
+  ac.abort(new Error('提前取消'));
+  const err = await failure;
+  assert.ok(err, '打开应以取消告终');
+  // 迟到 resolve：页对象现在才拿到，必须立即补关其 context，不能永久留在共享浏览器里
+  resolveNewPage();
+  // watchdog: 场景 B 等待迟到 resolve 后的补关 context 微任务链落地，无确定性信号可替代
+  await new Promise(r => setTimeout(r, 100));
+  await closeServer();
+  assert.equal(calls.ctxClose, 1, `迟到 resolve 的页上下文必须补关（实得 ${calls.ctxClose}）`);
+  assert.equal(calls.browserClose, 0, 'shared 模式绝不允许关闭共享浏览器');
 });
