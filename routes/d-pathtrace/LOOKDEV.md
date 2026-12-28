@@ -13,11 +13,12 @@ beiming film stills films/my-film --frames 12,40 --size 960x540
 ```
 ```ts
 import * as T from '@threert/scene';
-import { definePathtraceFilm } from '../../engine/pathtrace/index.js';
+import { definePathtraceFilm, projectBoxToPixels } from '../../engine/pathtrace/index.js';
 
-export default definePathtraceFilm(({ width, height }) => {
+export default definePathtraceFilm(({ width, height, title }) => {
   const scene = new T.Scene();
-  const onFrame: Array<(t: number, frame: number) => void> = [];   // 逐帧要改的东西放进来；t 是秒
+  const onFrame: Array<(t: number, frame: number, hideTexts: boolean) => void> = [];   // 逐帧要改的东西放进来；t 是秒
+  const texts: Array<() => { id: string; text: string; font?: string; box: [number, number, number, number]; alpha: number }> = [];   // 画面里的字，报给质检
   const post: Record<string, unknown> = { vignette: 0.3 };         // 后期设置
   // 光：低角度太阳 + 物理天空。太阳强度是勒克斯，角度是（仰角, 方位角）
   const sun = new T.DirectionalLight(0xffe8c8, 60000).setSunAngles(24, -55);
@@ -70,15 +71,15 @@ export default definePathtraceFilm(({ width, height }) => {
   return {
     scene, camera,
     options: { overrides: { post } },
-    renderFrame(frame, ctx) { for (const update of onFrame) update(ctx.t, frame); },
-    textsAt: () => [],
+    renderFrame(frame, ctx) { for (const update of onFrame) update(ctx.t, frame, Boolean(ctx.hideTexts)); },
+    textsAt: () => texts.map((item) => item()),
   };
 });
 ```
-正式出片前照 [README](README.md)「给旧作品补片名」把片名加回来；不打算放片名就保持 `textsAt` 返回空数组。声音仍是模版的 `mix.py`，按新画面改它和 `film.json` 的 `events`。
+片名有两种放法：做成场景里的实物，见「片名做成场景里的牌子」；贴在画面角上，见 [README](README.md)「给旧作品补片名」。不放片名就什么都不用加。声音仍是模版的 `mix.py`，按新画面改它和 `film.json` 的 `events`。
 
 ## 怎么用下面的段落
-- 每段贴在标记处即可，名字沿用起手场景里的 `scene`、`camera`、`sun`、`floor`、`vase`、`ball`、`glass`、`post`、`onFrame`、`night`。一次试一段，再合并。画面只由帧号决定：不用 `Math.random()`，不写 `x += 0.01` 这种累加。
+- 每段贴在标记处即可，名字沿用起手场景里的 `scene`、`camera`、`sun`、`floor`、`vase`、`ball`、`glass`、`post`、`onFrame`、`texts`、`night`。一次试一段，再合并。画面只由帧号决定：不用 `Math.random()`，不写 `x += 0.01` 这种累加。
 - **逐帧会动的物体、灯和相机要设 `.movable = true`**，不然画面里不动。
 - `assets/` 路径从作品目录算起（`films/<片>/assets/`）。文件名是假设的，换成你的。
 - 找素材：搜“CC0 PBR 贴图”“CC0 glTF 模型”“CC BY 3D 模型”一类网站。能不能商用、要不要署名，逐个核对原页面，记进 `film.json` 的 `credits`。
@@ -89,7 +90,7 @@ export default definePathtraceFilm(({ width, height }) => {
   const tex = (file: string, space: 'srgb' | 'linear') => { const t = new T.Texture(`assets/${file}`, space); t.repeat = [8, 8]; return t; };
   floor.material = new T.MeshStandardMaterial({ map: tex('floor_diff.jpg', 'srgb'), normalMap: tex('floor_nor.jpg', 'linear'), roughnessMap: tex('floor_rough.jpg', 'linear') });
 ```
-颜色图用 `srgb`，法线和粗糙度用 `linear`；法线要 OpenGL 朝向的。`repeat` 按面的大小算。不想按 UV 铺：`new T.TriplanarMaterial({ map, textureScale: 0.6 })` 按世界坐标铺（几米重复一次）。
+颜色图用 `srgb`，法线和粗糙度用 `linear`；法线要 OpenGL 朝向的。`repeat` 按面的大小算；离镜头远的墙和屋顶要调小，铺得太密会出一层细网纹。不想按 UV 铺：`new T.TriplanarMaterial({ map, textureScale: 0.6 })` 按世界坐标铺（几米重复一次）。
 ### 金属、清漆、彩色玻璃、磨砂
 ```ts
   ball.material = new T.MeshPhysicalMaterial({ color: 0xc8ccd0, metalness: 1, roughness: 0.04 });                       // 铬
@@ -177,6 +178,16 @@ export default definePathtraceFilm(({ width, height }) => {
   const bulb = new T.PointLight(0xffa050, 40); bulb.radius = 0.03; put(bulb, -0.45, 0.25, 0.25);
 ```
 `radius`（米）越大影子越软。
+
+### 路灯、灯笼这类模型：玻璃罩会把灯光挡死
+```ts
+  night(5);
+  const GONE = new T.MaterialFunction('gone', { code: 'o.opacity = 0.0;' });
+  put(new T.GLTFModel('assets/lamp/lamp.gltf', { functions: { glass: GONE.with() } }), 0, -2.9, -0.2);   // glass 是模型里玻璃那块材质名字的开头
+  const filament = new T.MeshStandardMaterial({ color: 0x000000, emissive: 0xffa050, emissiveIntensity: 20000 });
+  put(new T.Mesh(new T.SphereGeometry(0.03, 32, 24), filament), 0, 0.36, -0.2);
+```
+模型里的玻璃多半是半透明材质，这里按不透明算，灯放在里面照不出来。上面把玻璃整块变没，再放一颗自己发光的小球当灯丝：它既看得见，又真的照亮周围。换成 `T.PointLight` 也照得出来，只是看不见灯丝。
 ### 雾：远处发灰，拉开层次
 ```ts
   scene.fog = new T.FogExp2(0xc8b8a8, 0.12);
@@ -284,6 +295,21 @@ export default definePathtraceFilm(({ width, height }) => {
   put(model, 0, 0, -0.1);
 ```
 单位是米，大小不对就改 `scale`。`.glb` 一个文件最省事；`.gltf` 要连同贴图整个文件夹复制。材质用文件自带的；要改写 `new T.GLTFModel(路径, { functions: { 材质名前缀: 函数.with() } })`，不能用 `traverse` 改。
+
+### 片名做成场景里的牌子：会反光、会进倒影
+```ts
+  const face = (on: number) => {                          // on = 0 是同一块牌子，没有字
+    const px = new Uint8Array(title!.alpha.length * 4);
+    title!.alpha.forEach((a, k) => px.set([16 + 0.85 * a * on, 40 + 0.74 * a * on, 86 + 0.5 * a * on, 255], 4 * k));
+    const map = new T.DataTexture(title!.width, title!.height, px); map.wrap = 'clamp';
+    const m = put(new T.Mesh(new T.PlaneGeometry(0.5, (0.5 * title!.height) / title!.width), new T.MeshPhysicalMaterial({ map, roughness: 0.3, clearcoat: 0.8 })), 0, 0.3, 0.3);
+    m.movable = true; return m;
+  };
+  const sign = face(1), blank = face(0);
+  onFrame.push((t, frame, hideTexts) => { sign.visible = !hideTexts; blank.visible = hideTexts; });
+  texts.push(() => ({ id: 'title', text: title!.text, font: title!.font, box: projectBoxToPixels(sign, camera, width, height), alpha: 1 }));
+```
+`title` 是引擎按 `film.json` 的 `fonts` 画好的片名字形。两块牌子轮着露面，是因为质检要拿有字、没字的两张图比。牌子斜着放、字变形了，就别写 `font`：质检不再逐字比，改成请人看一眼。
 ### 带骨骼动画的模型
 ```ts
   vase.visible = false;
