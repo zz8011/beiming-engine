@@ -1,0 +1,1 @@
+- 新增 `core/comp/hw-codec.mjs`：按 `ffmpeg -encoders` 的清单探测硬件 H.264 编码器（NVENC / AMF / VAAPI / QSV / VideoToolbox），不写死平台与显卡型号。只有显式 `codecMode: 'fast'` 才探测，其他模式一律拒绝；ffmpeg 起不来、超时、非零退出或清单里没有硬件编码器时都回落（`encoder: null`，`reason` 写明原因）。清单只说明这个 ffmpeg 编进了该编码器，不保证机器上有对应硬件，接入方编码失败时仍要回落软件编码。本 PR 只提供探测，预览路径的接入在 PR-E4。

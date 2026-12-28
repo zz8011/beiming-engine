@@ -140,8 +140,8 @@
       "tokens": 2543
     },
     "core/api/verbs.mjs": {
-      "loc": 381,
-      "tokens": 3438
+      "loc": 397,
+      "tokens": 3507
     },
     "core/api/workbench/app.mjs": {
       "loc": 538,
@@ -430,6 +430,10 @@
     "core/comp/frame-sequence.mjs": {
       "loc": 23,
       "tokens": 206
+    },
+    "core/comp/hw-codec.mjs": {
+      "loc": 65,
+      "tokens": 499
     },
     "core/comp/index.mjs": {
       "loc": 212,

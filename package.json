@@ -157,6 +157,7 @@
     "core/comp/exr-worker.mjs",
     "core/comp/exr.mjs",
     "core/comp/faststart.mjs",
+    "core/comp/hw-codec.mjs",
     "core/comp/index.mjs",
     "core/comp/lut.mjs",
     "core/comp/pool-worker.mjs",
