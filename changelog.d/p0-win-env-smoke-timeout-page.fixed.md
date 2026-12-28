@@ -1,0 +1,1 @@
+- 修复 `engine/render/lib/chunks.mjs` 文字峰值 QA 回访（replay/seek）在渲完 100% 帧后另起冷浏览器的问题：改为复用本路已打开的页面（`render(t)` 确定性契约保证重渲历史帧安全），消除 Windows SwiftShader 满载 runner 上冷启动与别路关浏览器并发竞态导致的 `timeout.page`（exit 124，装包冒烟 C 路线出正式版在 `192/192 帧（100%）` 后误挂）。对作品画面无影响，QA 文字对比度取样结果不变。

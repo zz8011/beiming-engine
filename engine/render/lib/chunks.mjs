@@ -472,8 +472,7 @@ export async function renderRange(o) {
   async function worker(k) {
     let film = k === 0 && o.firstFilm ? o.firstFilm : null;
     const history = [];
-    let cursor = 0, sequentialFilm = null, seekFilm = null;
-    const openProbe = () => openSerial(() => openFilmFn(dir, { ...openOptions, handleSignals: false, signal }));
+    let cursor = 0;
     const replayOptions = { timeoutMs: frameTimeoutMs, settle, signal };
     async function replayFrame(probe, f, take, direct) {
       if (signal.aborted) throw signal.reason;
@@ -487,21 +486,22 @@ export async function renderRange(o) {
       if (take) await guardFilmOp(probe, () => take(probe), { timeoutMs: frameTimeoutMs, signal, where, action: '页面质检峰值截图', code: 'timeout.frame' });
       if (!direct) for (const t of times.slice(1)) await renderFrame(probe, t, own);
     }
+    // 文字峰值回访直接复用本路已打开的页面：render(t) 按页面约定只依赖 t（确定性契约），重渲历史帧与后续前向渲染互不污染；
+    // 另起冷浏览器曾在 Windows SwiftShader 满载 runner 上于渲完 100% 帧后触发 timeout.page（冷启动 + 与别路关浏览器并发竞态），
+    // 且 seek/replay 只在 renderChunk 内被调，本路 film 必然存在。
     async function seek(target, take) {
       if (signal.aborted) throw signal.reason;
-      seekFilm ??= await openProbe();
-      await replayFrame(seekFilm, target, take, true);
+      await replayFrame(film, target, take, true);
     }
     async function replay(target, take) {
       // 只追本路领取的分块，跳过缓存和其他路。整条曝光历史只向前走一遍；逐帧独立限时，不对整段历史设固定总上限。
       if (signal.aborted) throw signal.reason;
-      sequentialFilm ??= await openProbe();
       while (cursor < history.length) {
         if (signal.aborted) throw signal.reason;
         const range = history[cursor], f = range[0]++;
         if (range[0] === range[1]) cursor++;
         if (f > target) break;
-        await replayFrame(sequentialFilm, f, f === target ? take : null, false);
+        await replayFrame(film, f, f === target ? take : null, false);
         if (f === target) return;
       }
       throw new Error(`文字对比度目标帧 ${target} 不在本路尚未重放的帧内`);
@@ -533,7 +533,6 @@ export async function renderRange(o) {
       throw e;
     } finally {
       if (tail) await tail.catch(() => {});   // 关浏览器、返回之前，后台收尾的 FFmpeg 与半成品都已清理
-      await Promise.all([sequentialFilm?.close(), seekFilm?.close()]);
       if (film) {
         if (gpuMeter) meterPatchChecks(film.page, null);
         for (const [p, s] of film.requests) deps.set(p, s);
