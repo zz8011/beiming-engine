@@ -289,8 +289,10 @@ export async function runTexts({ pageDir, profile, film = null, step = 1, readyT
       }
       if (r.loaded === false) for (const ch of r.text) if (!SKIP_CP(ch.codePointAt(0))) miss(ch, r.text, r.font, 'document.fonts.check 为 false：画字时字体还没加载');
     }
-    // TEXTS 里有、但探针没记到画字调用的文字（画成路径的书法片名、自己一笔笔画的字）：报了 font 就照查；
-    // 没报、加载的网页字体里也没有这些字，就没东西可比，只请人看
+    // TEXTS 里有、但这一帧没记到画字调用的文字：报了 font 就照查。没报的，看加载的网页字体里没有的那些字：
+    // 页面（含开页时）用字体写过，写它的只能是系统字体，照缺字拦；没写过的是自己一笔笔画的，没东西可比，只请人看
+    const inked = new Map(inv.inked ?? []);   // 旧的渲染记录里没有这一项
+    for (const r of runFonts) for (const ch of r.text) if (!inked.has(ch)) inked.set(ch, r.font);
     for (const tr of tracks.values()) {
       if (tr.fonts.size) {
         for (const font of tr.fonts) {
@@ -298,16 +300,18 @@ export async function runTexts({ pageDir, profile, film = null, step = 1, readyT
           for (const ch of tr.text) { const cp = ch.codePointAt(0); if (SKIP_CP(cp)) continue; checked++; const why = resolveChar(cp, spec); if (why) miss(ch, tr.text, font, why); }
         }
       } else {
-        const cps = [...tr.text].map(ch => ch.codePointAt(0)).filter(cp => !SKIP_CP(cp)), f = pickFrame(tr);
-        checked += cps.length;
-        if (f !== null && !cps.every(unionHas)) finding(gl, { key: `unfonted@${tr.id}`, target: tr.id, status: 'warn', frames: [f, f + 1],
+        const chars = [...tr.text].filter(ch => !SKIP_CP(ch.codePointAt(0))), f = pickFrame(tr);
+        checked += chars.length;
+        const lost = chars.filter(ch => !unionHas(ch.codePointAt(0))), typed = lost.filter(ch => inked.has(ch));
+        for (const ch of typed) miss(ch, tr.text, inked.get(ch), resolveChar(ch.codePointAt(0), parseFontSpec(inked.get(ch))));
+        if (f !== null && lost.length && !typed.length) finding(gl, { key: `unfonted@${tr.id}`, target: tr.id, status: 'warn', frames: [f, f + 1],
           message: `「${tr.text}」没报字体，页面也没用字体画过它，没法自动核对：请人看第 ${f} 帧是不是这行字`, hint: '自己画的笔画，看过没错就不用管；用字体画的，在 TEXTS 里给它写上 font' });
       }
     }
     gl.value = misses.size ? `${misses.size} 个字缺字形：${[...misses.keys()].slice(0, 20).join('')}` : gl.findings.length ? `查了 ${checked} 个字形，${gl.findings.length} 行没报字体，要人看` : `查了 ${checked} 个字形，都在网页字体里`;
     gl.evidence = { faces: faces.map(f => ({ family: f.label, weight: f.range.join('–'), style: f.style, status: f.status, glyphs: f.cps ? f.cps.size : null, problem: f.problem, src: f.src })), checkedChars: checked };
     for (const m of misses.values()) {
-      finding(gl, { key: `glyph@${m.ch}`, target: m.ch, message: `「${m.ch}」（U+${m.cp.toString(16).toUpperCase().padStart(4, '0')}）${[...m.why][0]}；出现在「${[...m.texts][0]}」，字体 ${[...m.fonts][0]}`,
+      finding(gl, { key: `glyph@${m.ch}`, target: m.ch, message: `「${m.ch}」（U+${m.cp.toString(16).toUpperCase().padStart(4, '0')}）${[...m.why][0]}；出现在「${[...m.texts][0]}」，字体 ${[...m.fonts][0]}`, detail: { why: [...m.why][0] },
         hint: '把这些字加进作品自己的字体子集（作品目录下的 fonts/，从带许可的原始字体离线子集化）；不要改共享的 fonts/ 子集，也不要依赖系统字体。字是自己一笔笔画的、没用字体，就别在 TEXTS 里写 font' });
     }
     settle(gl);

@@ -48,6 +48,7 @@ function installQaContextHook(createCanvas) {
     proto[name] = function (text, x, y, ...rest) {
       const qa = globalThis.__BMQA_OFFSCREEN;
       if (!qa) return orig.call(this, text, x, y, ...rest);
+      if (qa.inked) for (const ch of String(text)) if (!qa.inked.has(ch)) qa.inked.set(ch, this.font);
       if (qa.rec) {
         const str = String(text);
         try {

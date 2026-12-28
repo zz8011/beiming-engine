@@ -111,9 +111,12 @@ export async function openOffscreen({ root, pageDir, width, height, fps, film = 
     if (shimThree) wrapThreeRenderer(gpu.THREE, host.renderer, state);
 
     let work;
+    const inked = new Map();   // 每个字用哪种字体写过：加载作品时就写进画布的也算
     try {
       clearRegisteredFonts();
+      globalThis.__BMQA_OFFSCREEN = { rec: false, hide: false, runs: [], inked };
       work = await host.load(entry);
+      globalThis.__BMQA_OFFSCREEN = null;
     } catch (e) {
       const err = toOffscreenCliError(e);
       if (String(err?.code || '').startsWith('env.')) {
@@ -137,6 +140,7 @@ export async function openOffscreen({ root, pageDir, width, height, fps, film = 
       host,
       work,
       state,
+      inked,
       toOffscreenCliError,
       listRegisteredFonts,
       width,
@@ -166,7 +170,7 @@ export async function openOffscreen({ root, pageDir, width, height, fps, film = 
 
 export async function sampleFramesOffscreen(h, frames) {
   const out = [];
-  const qa = { rec: false, hide: false, runs: [] };
+  const qa = { rec: false, hide: false, runs: [], inked: h.inked };
   globalThis.__BMQA_OFFSCREEN = qa;
   try {
     for (const f of frames) {
@@ -235,7 +239,7 @@ export async function fontInventoryOffscreen(h) {
       status: 'loaded',
     });
   }
-  return { faces, set, errors };
+  return { faces, set, errors, inked: [...h.inked] };
 }
 
 export async function screenshotSetOffscreen(h, f) {

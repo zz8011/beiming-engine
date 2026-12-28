@@ -14,7 +14,7 @@ export const threeShim = name => [
 // 页面里的探针（在页面任何脚本之前运行）
 export const PROBE = cfg => {
   if (cfg && !window.__RENDER) window.__RENDER = { fps: cfg.fps, width: cfg.width, height: cfg.height, profile: cfg.profile };
-  const QA = window.__BMQA = { rec: false, hide: false, runs: [], fonts: [], ids: new WeakMap(), next: 1 };
+  const QA = window.__BMQA = { rec: false, hide: false, runs: [], fonts: [], inked: new Map(), ids: new WeakMap(), next: 1 };
   const alphaOf = s => {
     if (typeof s !== 'string') return 1;
     let m = /^#([0-9a-f]{8})$/i.exec(s);
@@ -42,6 +42,8 @@ export const PROBE = cfg => {
     for (const name of ['fillText', 'strokeText']) {
       const orig = Ctx.prototype[name];
       Ctx.prototype[name] = function (text, x, y) {
+        // 开页时就写进离屏画布、之后只贴图的字不在逐帧记录里：每个字用哪种字体写过，从开页起一直记
+        for (const ch of String(text)) if (!QA.inked.has(ch)) QA.inked.set(ch, this.font);
         if (QA.rec) {
           const str = String(text);
           try {
@@ -198,6 +200,6 @@ export async function fontInventory(h) {
     for (const sh of document.styleSheets) { try { walk(sh.cssRules, sh.href || document.baseURI); } catch { errors.push(`读不到样式表 ${sh.href}（跨域）`); } }
     const set = [];
     document.fonts.forEach(ff => set.push({ family: ff.family, weight: ff.weight, style: ff.style, unicodeRange: ff.unicodeRange, status: ff.status }));
-    return { faces, set, errors };
+    return { faces, set, errors, inked: [...QA.inked] };
   });
 }

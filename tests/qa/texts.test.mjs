@@ -1,4 +1,4 @@
-// qa texts：文字夹具页面（tests/qa/fixtures/texts-page）里 6 条字各踩一项：缺字、出画、停留太短、对比度低、自己画的笔画（只请人看），合格的那条什么都不报。
+// qa texts：文字夹具页面（tests/qa/fixtures/texts-page）里 8 条字各踩一项：缺字（三种写法）、出画、停留太短、对比度低、自己画的笔画（只请人看），合格的那条什么都不报。
 // 需要无头浏览器（beiming setup 装的 chromium-headless-shell）；没有就跳过并写明原因。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,7 +16,7 @@ test('文字夹具：每项检查只抓到它该抓的那条字，exit 4', { ski
   r = qa(['texts', '--film', PAGE, '--profiles-file', TEST_PROFILES]);
   assert.equal(r.code, 4, r.stderr);
   assert.equal(check(r.env, 'texts.contract').status, 'pass');
-  assert.deepEqual(bad('texts.glyphs'), ['图']);
+  assert.deepEqual(bad('texts.glyphs').sort(), ['图', '鳍', '鸿', '鹄', '鹏'].sort());
   assert.deepEqual(bad('texts.inframe'), ['out']);
   assert.deepEqual(bad('texts.safe-area'), ['out']);
   assert.deepEqual(bad('texts.duration'), ['short']);
@@ -41,6 +41,14 @@ test('自己画的笔画：没报字体、字体里也没有这些字时只请�
   const [f, ...more] = check(r.env, 'texts.glyphs').findings.filter(x => x.target === 'strokes');
   assert.deepEqual([f.status, more.length], ['warn', 0]);
   assert.match(f.message, /「鲲跃」没报字体.*请人看第 \d+ 帧/);
+});
+
+test('没报字体、其实是系统字体写的：开页就写好再贴图的、网页元素写的都照缺字拦，不降成「请人看」', { skip }, () => {
+  const all = check(r.env, 'texts.glyphs').findings;
+  for (const [ch, id, text] of [['鹏', 'baked', '鹏鳍'], ['鹄', 'dom', '鸿鹄']]) {
+    assert.match(all.find(f => f.target === ch).message, new RegExp(`落到通用字体族 serif.*出现在「${text}」`));
+    assert.deepEqual(all.filter(f => f.target === id), []);
+  }
 });
 
 test('豁免：用户批准的豁免把停留时长那条放行；agent 自己批准的无效', { skip }, () => {
