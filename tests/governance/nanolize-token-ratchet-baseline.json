@@ -700,8 +700,12 @@
       "tokens": 1318
     },
     "core/verify/index.mjs": {
-      "loc": 358,
-      "tokens": 2644
+      "loc": 363,
+      "tokens": 2660
+    },
+    "core/verify/optical-flow-gate.mjs": {
+      "loc": 168,
+      "tokens": 2940
     },
     "core/verify/perceptual.mjs": {
       "loc": 141,
@@ -728,8 +732,8 @@
       "tokens": 1676
     },
     "packages/audio/index.mjs": {
-      "loc": 20,
-      "tokens": 130
+      "loc": 24,
+      "tokens": 150
     },
     "packages/audio/master.mjs": {
       "loc": 320,
@@ -738,6 +742,10 @@
     "packages/audio/resolve-sfx.mjs": {
       "loc": 521,
       "tokens": 3570
+    },
+    "packages/audio/sfx-provenance-gate.mjs": {
+      "loc": 181,
+      "tokens": 2918
     },
     "packages/audio/timeline.mjs": {
       "loc": 115,
