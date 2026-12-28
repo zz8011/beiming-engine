@@ -27,7 +27,7 @@ beiming new b my-film --title 我的片子
 "models": [{ "to": "subject.glb", "from": "assets/subject.glb" }, { "to": "back.glb", "from": "assets/back.glb" }]
 ```
 
-`film.tsx` 整个换成下面这份（声音仍是模版的，片名要自己加回来）。import 一次引全了，后面的代码段直接贴就行：
+`film.tsx` 整个换成下面这份（声音仍是模版的，片名照下面「片名」那段加回来）。import 一次引全了，后面的代码段直接贴就行：
 
 ```tsx
 import { AbsoluteFill, Composition, FramePass, registerRoot, staticFile, useCurrentFrame } from 'beiming-r3d';
@@ -333,6 +333,16 @@ fn surface(in: VertexOutput, pbr: ptr<function, PbrInput>) {
 ```
 
 自写花纹也用这个结构，改 `(*pbr).material.base_color`；直接写在 `StandardMaterial` 的 `shader=` 上没有任何效果。
+
+### 片名
+
+import 里加一行 `import { TitleReveal } from '../../engine/native/index.ts';`，这一段放在 `</Canvas3D>` 后面：
+
+```tsx
+<TitleReveal text="雨后" t={f / fps} at={1.5} style={{ left: 0.08 * W, top: 0.17 * H, fontSize: 0.09 * H, letterSpacing: 0.012 * H, color: '#fff3dc', fontWeight: 500 }} />
+```
+
+逐字落定，约一秒写完；`at` 是第一个字起动的秒数，声音要跟它对上。加 `until={4}` 到点淡出，加 `rule={{}}` 在字下面写出一道细线。原生路线的质检不看字：离四边够不够远、和背后分不分得开、停够没有（写完再留一秒半以上），自己出图看。
 
 ## 写了没用
 

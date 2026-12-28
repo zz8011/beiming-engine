@@ -124,6 +124,10 @@ export default definePathtraceFilm(({ width, height, title }) => {
     o.base = mix(vec3<f32>(0.75, 0.73, 0.68), vec3<f32>(0.05, 0.07, 0.06), vein);
     o.roughness = 0.12;` });
   vase.material.shader = MARBLE.with();
+```
+流动的光带。发光的花纹白天看不出来，先调成夜景：
+```ts
+  night();
   const FLOW = new T.MaterialFunction('flow', { params: { Speed: 1.0 }, code: `
     let s = step(0.7, fract(i.wp.y * 40.0 - i.time * $Speed));
     o.base = vec3<f32>(0.02); o.roughness = 0.2;
@@ -190,9 +194,9 @@ export default definePathtraceFilm(({ width, height, title }) => {
 模型里的玻璃多半是半透明材质，这里按不透明算，灯放在里面照不出来。上面把玻璃整块变没，再放一颗自己发光的小球当灯丝：它既看得见，又真的照亮周围。换成 `T.PointLight` 也照得出来，只是看不见灯丝。
 ### 雾：远处发灰，拉开层次
 ```ts
-  scene.fog = new T.FogExp2(0xc8b8a8, 0.12);
+  scene.fog = new T.ExponentialHeightFog(0.12, 0, 0xc8b8a8);
 ```
-颜色、每米浓度。`T.ExponentialHeightFog(密度, 高度衰减, 颜色)` 是贴地的雾。雾色自己发亮，不受灯影响。一团局部薄雾用 `T.FogVolume({ radialExtinction: 5, heightExtinction: 5, heightFalloff: 4 })`，`scale` 是直径，`heightExtinction` 给 0 整团消失。
+每米浓度、高度衰减、颜色。高度衰减 0 是上下一样浓，给 0.5 就是贴地的雾。雾色自己发亮，不受灯影响。一团局部薄雾用 `T.FogVolume({ radialExtinction: 5, heightExtinction: 5, heightFalloff: 4 })`，`scale` 是直径，`heightExtinction` 给 0 整团消失。
 ### 光柱：薄雾、窄聚光、几根挡条
 ```ts
   night(5);
