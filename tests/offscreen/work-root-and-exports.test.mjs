@@ -359,9 +359,10 @@ countedTest('真实 npm pack 隔离目录：15/15 exports resolve + import、未
     './core/api/server.mjs',
     './engine/offscreen/cli.mjs',
     './package.json',
-    // item:2576 新增 9 项开源模块导出
+    // item:2576 新增 9 项开源模块导出 + PR-E0 DirectorSpec Schema 导出
     './core/media/color/amf.mjs',
     './core/media/color/prelut-optics.mjs',
+    './core/kernel/director-spec.schema.json',
     './core/kernel/index.mjs',
     './packages/aesthetic-gates/gltf-gate.mjs',
     './packages/aesthetic-gates/exr-exposure-gate.mjs',
@@ -373,7 +374,7 @@ countedTest('真实 npm pack 隔离目录：15/15 exports resolve + import、未
   for (const sub of subpaths) {
     assert.ok(Object.hasOwn(packedPkg.exports, sub), `packed package.json 缺少 exports[${sub}]`);
   }
-  assert.equal(Object.keys(packedPkg.exports).length, 15, 'exports 总数应为 15（既有 6 + 新增 9）');
+  assert.equal(Object.keys(packedPkg.exports).length, 16, 'exports 总数应为 16（既有 6 + 新增 9 + Schema 1）');
 
   // bvh-gate.mjs 运行时调起的 Python 脚本必须随包落盘
   for (const pyRel of [
@@ -424,7 +425,7 @@ countedTest('真实 npm pack 隔离目录：15/15 exports resolve + import、未
   });
   assert.equal(isoRun.status, 0, `隔离消费者 import 校验失败：${isoRun.stderr || isoRun.stdout}`);
   const isoRes = JSON.parse(isoRun.stdout);
-  assert.equal(isoRes.imported.length, 15, `期望 15/15 导出成功导入，实际 ${isoRes.imported.length}`);
+  assert.equal(isoRes.imported.length, 16, `期望 16/16 导出成功导入，实际 ${isoRes.imported.length}`);
   assert.equal(isoRes.blocked.length, forbiddenSpecs.length, '全部未导出私路径必须抛出 ERR_PACKAGE_PATH_NOT_EXPORTED');
   // 同步校验 createRequire().resolve 在主进程同样不出包边界
   for (const sub of subpaths) {

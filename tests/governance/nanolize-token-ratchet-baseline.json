@@ -584,12 +584,12 @@
       "tokens": 1653
     },
     "core/kernel/creative-gate.mjs": {
-      "loc": 135,
-      "tokens": 1658
+      "loc": 149,
+      "tokens": 1874
     },
     "core/kernel/director-spec.mjs": {
-      "loc": 486,
-      "tokens": 6484
+      "loc": 499,
+      "tokens": 6730
     },
     "core/kernel/errors.mjs": {
       "loc": 199,

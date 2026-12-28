@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 // 创意上限层契约（纯函数、中立、可配置）：Direction Gate 签核闸、Style Anchor 帧数、Look Bible 锁定与硬栏 / 软栏物理分栏评审报告。
 // 键名、类型与色值格式的唯一权威是 director-spec.schema.json；这里只裁决 Schema 表达不了的语义。
-import { CoreError, copyJson, plainRecord, pointer } from './errors.mjs';
+import { CoreError, copyJson, plainRecord, pointer, unsafeKey } from './errors.mjs';
 
 const STYLE_ANCHOR_MAX_FRAMES = 12;
 const DEFAULT_MIN_FRAMES = 8;
@@ -29,6 +29,7 @@ function concrete(value, path, code) {
 }
 
 function paletteOf(bible, path) {
+  if (bible.lightingTone !== undefined) concrete(bible.lightingTone, `${path}/lightingTone`, 'DIRECTORSPEC_SCHEMA_INVALID');
   const allowed = new Set([...bible.primary, ...(bible.accent ?? [])].map(hex => hex.toUpperCase()));
   const declared = new Set([...allowed, ...(bible.tone?.paletteHex ?? []).map(hex => hex.toUpperCase())]);
   bible.negativeZones.forEach((zone, i) => {
@@ -96,12 +97,25 @@ export function checkCreativeContracts(spec, options = {}) {
   const gate = spec.direction_gate;
   // 调用方的 requireDirectionGate 优先于规格自述：规格里写 required: false 关不掉调用方开启的闸。
   const enforced = options.requireDirectionGate === true || gate?.required === true;
+  if (gate?.directionCards !== undefined) {
+    const cardIds = new Set();
+    gate.directionCards.forEach((card, i) => {
+      const key = card.id.toLowerCase();
+      if (unsafeKey(key) || cardIds.has(key)) fail('DIRECTORSPEC_DIRECTION_GATE_UNAPPROVED', `/direction_gate/directionCards/${i}/id`, card.id, '唯一方向卡标识');
+      cardIds.add(key);
+      for (const field of ['angleTitle', 'coreSellingPoint', 'redLine']) concrete(card[field], `/direction_gate/directionCards/${i}/${field}`, 'DIRECTORSPEC_DIRECTION_GATE_UNAPPROVED');
+      if (!card.tone.trim()) fail('DIRECTORSPEC_DIRECTION_GATE_UNAPPROVED', `/direction_gate/directionCards/${i}/tone`, card.tone, '非空字符串');
+    });
+  }
   if (enforced) {
     const unapproved = (at, received, expected) => fail('DIRECTORSPEC_DIRECTION_GATE_UNAPPROVED', at, received, expected);
     if (!plainRecord(gate)) unapproved('/direction_gate', gate, 'requireDirectionGate 开启时提供已签核的 direction_gate');
     if (!plainRecord(gate.gate0)) unapproved('/direction_gate/gate0', gate.gate0, '0 号门六项判据');
     GATE0_FIELDS.forEach(key => concrete(gate.gate0[key], `/direction_gate/gate0/${key}`, 'DIRECTORSPEC_DIRECTION_GATE_UNAPPROVED'));
     SIGNED_FIELDS.forEach(key => concrete(gate[key], `/direction_gate/${key}`, 'DIRECTORSPEC_DIRECTION_GATE_UNAPPROVED'));
+    if (gate.directionCards !== undefined && !gate.directionCards.some(c => c.id === gate.approvedDirectionId)) {
+      unapproved('/direction_gate/approvedDirectionId', gate.approvedDirectionId, '匹配 directionCards 中的有效卡片 ID');
+    }
     if (typeof gate.approvedAt !== 'string' || !RFC3339.test(gate.approvedAt) || Number.isNaN(Date.parse(gate.approvedAt))) {
       unapproved('/direction_gate/approvedAt', gate.approvedAt, 'RFC 3339 时间戳');
     }

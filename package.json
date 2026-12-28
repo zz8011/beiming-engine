@@ -16,6 +16,7 @@
     "./core/backends/index.mjs": "./core/backends/index.mjs",
     "./core/api/server.mjs": "./core/api/server.mjs",
     "./core/comp/index.mjs": "./core/comp/index.mjs",
+    "./core/kernel/director-spec.schema.json": "./core/kernel/director-spec.schema.json",
     "./core/kernel/index.mjs": "./core/kernel/index.mjs",
     "./core/media/color/amf.mjs": "./core/media/color/amf.mjs",
     "./core/media/color/prelut-optics.mjs": "./core/media/color/prelut-optics.mjs",
