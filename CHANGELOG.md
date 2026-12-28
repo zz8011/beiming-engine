@@ -9,6 +9,23 @@
 
 ## [Unreleased]
 
+## [2.3.2] - 2026-12-28
+
+### Added
+
+- 新增 `core/comp/hw-codec.mjs`：按 `ffmpeg -encoders` 的清单探测硬件 H.264 编码器（NVENC / AMF / VAAPI / QSV / VideoToolbox），不写死平台与显卡型号。只有显式 `codecMode: 'fast'` 才探测，其他模式一律拒绝；ffmpeg 起不来、超时、非零退出或清单里没有硬件编码器时都回落（`encoder: null`，`reason` 写明原因）。清单只说明这个 ffmpeg 编进了该编码器，不保证机器上有对应硬件，接入方编码失败时仍要回落软件编码。本 PR 只提供探测，预览路径的接入在 PR-E4。
+
+### Changed
+
+- 冻结 `core/kernel/director-spec.schema.json`（统一三仓 `direction_gate`/`gate0.scenario`/`directionCards`、`look_bible.lightingTone`、`style_anchor.frames` 契约并预留 `extensions['beiming.cut']` 与 `extensions['beiming.look']` 结构），经 `package.json` `exports` 导出 `./core/kernel/director-spec.schema.json` 并补充 L2 契约与负向单测；对现有 `FilmIR` `irVersion: "1.0"` 与 `lockHash` 无破坏。
+- 实现 `DirectorSpec v2` 到 `FilmIR` / `OTIO v0.18.1` 的双时钟与外观扩展闭环（`extensions['beiming.cut'|'beiming.look']` 透传、OTIO `source_range`/`available_range` 往返对齐与 `lockHash` 敏感性校验），收紧 `sourceStart < sourceTotal`、`sharedClockId` 保留键防御与 `relative_module_path` 空白/空段/`style_anchor.frames[].uri` 安全校验；无扩展旧 `irVersion: "1.0"` `lockHash` 逐比特零漂移。
+- `render()` 入口加两条 Fail-Closed 守卫，排在解析计划之前：收到 `codecMode: 'fast'`（含大小写、首尾空白、数组等变体）报 `INVALID_ARGUMENT`，硬件编码不进终渲母带；进程环境里 `BEIMING_AUDIO_STEMS` 设了非空值时报 `ENV_AUDIO_STEMS_SET`（它是统一出片传给声音脚本的分轨输出目录，不该带进母带渲染），未设置与空字符串不受影响。以前 `render()` 不看这两项，导出了该变量再调用 `render()` 的脚本现在会直接报错；母带的编码参数没动，仍固定走 `libx264`。
+
+### Fixed
+
+- 修复 `.github/workflows/release.yml` 在 `npm pack` 与 `npm publish --provenance` 期间未隔离根级非默认 `README.*.md`（如 `README.zh-CN.md`）导致 npm 将中文版写入 `readmeFilename` 的问题，新增 `tools/ci/release-readme-gate.mjs` 与 `trap` 失败回滚及 fail-closed 断言，对作品画面与混音无影响。
+- 修复 `engine/audio/_file_lock.py` 与 `engine/audio/sfx_judge.py` 缺少 `from __future__ import annotations` 导致 Python 3.9 运行期解析 PEP 604 联合类型注解时报 `TypeError` 的问题，并新增打包 `.py` 文件 Python 3.9 兼容性静态守卫与负向单测 `tests/tools/test_packed_py39_compat.py`。
+
 ## [2.3.1] - 2026-12-28
 
 ### Added
@@ -294,7 +311,8 @@
 - 声音 `audio/`：程序化音效、采样配乐、混音与自检。
 - 支持任意分辨率的原生渲染，RTX 工作站走 Vulkan 后端。Release 附 1920×1040 成片 `beiming.mp4` 和原生 3840×2080 成片 `beiming_4k.mp4`。
 
-[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v2.3.1...HEAD
+[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v2.3.2...HEAD
+[2.3.2]: https://github.com/zz8011/beiming-engine/compare/v2.3.1...v2.3.2
 [2.3.1]: https://github.com/zz8011/beiming-engine/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/zz8011/beiming-engine/compare/v2.2.2...v2.3.0
 [2.2.2]: https://github.com/zz8011/beiming-engine/compare/v2.2.1...v2.2.2
