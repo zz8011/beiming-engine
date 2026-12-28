@@ -441,3 +441,68 @@ test('stability: 8 轮 fs-read-spy + 路径规范化 + symlink 逃逸拦截全�
     await fsRetryRm(dir, { recursive: true, force: true });
   }
 });
+
+test('PR-E7 R4 (P1-1): guardStyle 扫描 s.body，仅 body 含排除词在 find/show/code/extract 四入口均必红', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'style-p1-body-'));
+  try {
+    const srcDir = join(dir, 'src');
+    mkdirSync(srcDir);
+    writeFileSync(join(srcDir, 'a.mjs'), 'export const a = 1;');
+    const bodyOnlyExcluded = {
+      id: 'clean-1',
+      name: 'Clean Style',
+      body: 'OpenAI Sora Apple Keynote inspiration watercolor',
+      tags: ['art'],
+      source_dir: srcDir,
+      entry_point: 'a.mjs',
+      keep: ['paper'],
+      change: ['palette'],
+    };
+    const cat = { styles: [bodyOnlyExcluded] };
+    assert.throws(() => findStyles(cat, { query: 'art' }), (e) => e.code === STYLE_INDEX_EXIT_CODES.E_EXCLUDED_THIRD_PARTY_ASSET);
+    assert.throws(() => showStyle(cat, 'clean-1'), (e) => e.code === STYLE_INDEX_EXIT_CODES.E_EXCLUDED_THIRD_PARTY_ASSET);
+    assert.throws(() => codeMapStyle(cat, 'clean-1', { strict: true }), (e) => e.code === STYLE_INDEX_EXIT_CODES.E_EXCLUDED_THIRD_PARTY_ASSET);
+    assert.throws(() => extractStyle(cat, 'clean-1', join(dir, 'out')), (e) => e.code === STYLE_INDEX_EXIT_CODES.E_EXCLUDED_THIRD_PARTY_ASSET);
+  } finally {
+    await fsRetryRm(dir, { recursive: true, force: true });
+  }
+});
+
+test('PR-E7 R4 (P1-2): isSafeCodeRef 拒绝前后空白路径逃逸与 URL/协议方案（strict API 与 CLI --strict 必红）', async () => {
+  const winDrivePadded = ` ${['C:', 'private.mjs'].join('\\')}`;
+  const badRefs = [
+    ' /etc/passwd',
+    ' ../escape.mjs',
+    winDrivePadded,
+    'foo/.. ',
+    'file:///etc/passwd',
+    'https://evil.example/a.mjs',
+  ];
+  for (const ref of badRefs) {
+    const cat = { styles: [{ id: 's-ref', entry_point: ref, keep: ['paper'], change: ['palette'] }] };
+    assert.throws(
+      () => codeMapStyle(cat, 's-ref', { strict: true }),
+      (e) => e.code === STYLE_INDEX_EXIT_CODES.E_INVALID_CODE_MAP,
+      `entry_point=${JSON.stringify(ref)} 必须 fail-closed`,
+    );
+    const catKeep = { styles: [{ id: 's-keep', entry_point: 'a.mjs', keep: [ref], change: ['palette'] }] };
+    assert.throws(
+      () => codeMapStyle(catKeep, 's-keep', { strict: true }),
+      (e) => e.code === STYLE_INDEX_EXIT_CODES.E_INVALID_CODE_MAP,
+      `keep=${JSON.stringify(ref)} 必须 fail-closed`,
+    );
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), 'style-p1-ref-'));
+  try {
+    for (let i = 0; i < badRefs.length; i += 1) {
+      const catPath = join(dir, `cat-${i}.json`);
+      writeFileSync(catPath, JSON.stringify({ styles: [{ id: 's', entry_point: badRefs[i], keep: ['paper'], change: ['palette'] }] }));
+      const res = runStyleCli(['code', 's', '--catalog', catPath, '--strict']);
+      assert.equal(res.status, 1, `CLI code --strict 对 ${JSON.stringify(badRefs[i])} 必须退出 1`);
+      assert.equal(JSON.parse(res.stderr).error_code, STYLE_INDEX_EXIT_CODES.E_INVALID_CODE_MAP);
+    }
+  } finally {
+    await fsRetryRm(dir, { recursive: true, force: true });
+  }
+});

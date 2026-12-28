@@ -140,7 +140,7 @@ function loadCatalog(catalog, fsApi = nodeFs) {
 function guardStyle(s, srcLabel) {
   if (!s || typeof s !== 'object') die(STYLE_INDEX_EXIT_CODES.E_INVALID_CATALOG, 'style entry invalid');
   const listStr = (v) => (Array.isArray(v) ? v.join(' ') : String(v ?? ''));
-  const blob = [s.id, s.name, s.summary, s.source_dir, s.entry_point, listStr(s.clues), listStr(s.tags), listStr(s.shared), listStr(s.keep), listStr(s.change), srcLabel].filter(Boolean).join(' ');
+  const blob = [s.id, s.name, s.summary, listStr(s.body), s.source_dir, s.entry_point, listStr(s.clues), listStr(s.tags), listStr(s.shared), listStr(s.keep), listStr(s.change), srcLabel].filter(Boolean).join(' ');
   if (s.excluded_third_party === true || EXCLUDED_RE.test(blob)) die(STYLE_INDEX_EXIT_CODES.E_EXCLUDED_THIRD_PARTY_ASSET, `excluded third-party asset: ${s.id}`);
   if (Number.isFinite(s.external_video_pack_bytes) && s.external_video_pack_bytes > 0) die(STYLE_INDEX_EXIT_CODES.E_EXTERNAL_VIDEO_PACK_FORBIDDEN, `external video pack declared: ${s.id}`);
   for (const k of ['download_url', 'video_pack_url', 'external_pack_url']) if (typeof s[k] === 'string' && /^https?:\/\//.test(s[k])) die(STYLE_INDEX_EXIT_CODES.E_EXTERNAL_VIDEO_PACK_FORBIDDEN, `remote download url declared: ${s.id}`);
@@ -200,8 +200,9 @@ export function showStyle(catalog, id, opts = {}) {
   return opts.withMeta === true ? { ...s, studyControl } : { ...s };
 }
 function isSafeCodeRef(v) {
-  if (typeof v !== 'string' || v.trim().length === 0 || v.includes('\0')) return false;
-  if (/^(?:[/\\]|[A-Za-z]:)/.test(v)) return false;
+  if (typeof v !== 'string' || v.length === 0 || v !== v.trim() || v.includes('\0')) return false;
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(v) || v.includes(':')) return false;
+  if (/^[/\\]/.test(v)) return false;
   return !v.split(/[\\/]+/).includes('..');
 }
 function assertCodeList(name, arr, { required }) {
