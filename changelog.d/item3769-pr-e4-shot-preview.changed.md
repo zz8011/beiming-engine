@@ -1,0 +1,1 @@
+- `core/api/verbs.mjs` 的 `preview()` 扩展支持 `mode: 'clip'`（含 `blindAudio: true` 透传）与 `mode: 'blind-audio'`，不改动既有默认静帧 `stills` 行为及 `render()` 终渲母带双守卫与 `libx264` 编码；同时闭合 `BE-PR401-P2-1`/`BE-PR401-P2-2`，收紧 `core/comp/hw-codec.mjs` 视频行边界并将 `hw-codec.test.mjs` 的候选顺序断言改为独立字面量数组以击杀 M4a 变异。

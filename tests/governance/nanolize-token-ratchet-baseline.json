@@ -120,8 +120,8 @@
       "tokens": 523
     },
     "core/api/run-pipeline.mjs": {
-      "loc": 580,
-      "tokens": 4945
+      "loc": 581,
+      "tokens": 4971
     },
     "core/api/server-helpers.mjs": {
       "loc": 385,
@@ -131,17 +131,21 @@
       "loc": 600,
       "tokens": 8672
     },
+    "core/api/shot-preview.mjs": {
+      "loc": 409,
+      "tokens": 4810
+    },
     "core/api/stream-sink.mjs": {
       "loc": 428,
       "tokens": 3472
     },
     "core/api/transport.mjs": {
-      "loc": 286,
-      "tokens": 2543
+      "loc": 296,
+      "tokens": 2731
     },
     "core/api/verbs.mjs": {
-      "loc": 397,
-      "tokens": 3507
+      "loc": 414,
+      "tokens": 3636
     },
     "core/api/workbench/app.mjs": {
       "loc": 538,

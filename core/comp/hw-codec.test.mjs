@@ -42,10 +42,13 @@ for (const [label, name] of [['NVENC', 'h264_nvenc'], ['AMF', 'h264_amf'], ['VAA
     assert.ok(Object.isFrozen(result));
   });
 }
-add('pos', '五个都在清单里时按既定先后选第一个，candidates 列全', () => {
-  const result = probe({ exec: ok(listing(...[...HARDWARE_ENCODERS].reverse())) });
+const EXPECTED_HW_ORDER = ['h264_nvenc', 'h264_amf', 'h264_vaapi', 'h264_qsv', 'h264_videotoolbox'];
+
+add('pos', '五个都在清单里时按既定先后选第一个，candidates 列全（独立字面量断言，禁自引用）', () => {
+  const result = probe({ exec: ok(listing('h264_videotoolbox', 'h264_qsv', 'h264_vaapi', 'h264_amf', 'h264_nvenc')) });
   assert.equal(result.encoder, 'h264_nvenc');
-  assert.deepEqual(result.candidates, [...HARDWARE_ENCODERS]);
+  assert.deepEqual(result.candidates, EXPECTED_HW_ORDER);
+  assert.deepEqual(HARDWARE_ENCODERS, EXPECTED_HW_ORDER);
   assert.equal(result.reason, null);
 });
 add('pos', 'fast 的大小写与空白变体、数组与 String 对象都算显式 fast，照常探测', () => {
@@ -78,10 +81,11 @@ add('neg', '清单里没有硬件编码器时 encoder=null、reason=no-hardware-
 add('neg', '清单只有图例（没有 -encoders 头）时不算有硬件编码器', () => {
   assert.deepEqual(listHardwareEncoders(' V..... = Video\n A..... = Audio\n'), []);
 });
-add('neg', '形近的名字（前后多字符）不算命中', () => {
-  const result = probe({ exec: ok(listing('h264_nvenc_pi', 'xh264_nvenc', 'fake_h264_amf', 'h264_vaapi2')) });
+add('neg', '形近的名字（前后多字符或连字符后缀）与非视频行（A/S）不算命中', () => {
+  const result = probe({ exec: ok(listing('h264_nvenc_pi', 'xh264_nvenc', 'fake_h264_amf', 'h264_vaapi2', 'h264_nvenc-extra')) });
   assert.equal(result.encoder, null);
   assert.equal(result.reason, 'no-hardware-encoder');
+  assert.deepEqual(listHardwareEncoders(' A....D h264_nvenc audio\n S....D h264_vaapi subtitle\n'), []);
 });
 add('neg', '起不来（ENOENT）时降级：reason=exec-error、errorCode=ENOENT', () => {
   const result = probe({ exec: () => ({ status: null, signal: null, stdout: '', error: Object.assign(new Error('spawn ffmpeg ENOENT'), { code: 'ENOENT' }) }) });

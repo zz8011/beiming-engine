@@ -9,8 +9,8 @@ import { badArgument } from './errors.mjs';
 // 不写死平台与显卡型号：只看 ffmpeg 自己报的清单，清单反映的是「这个 ffmpeg 编进了哪些编码器」。
 export const HARDWARE_ENCODERS = Object.freeze(['h264_nvenc', 'h264_amf', 'h264_vaapi', 'h264_qsv', 'h264_videotoolbox']);
 
-// -encoders 每行：6 位标志、编码器名、说明。图例行（如「 V..... = Video」）名字的位置是「=」，不在名字字符集里，自然落选。
-const ENCODER_ROW = /^\s*[VAS][A-Za-z.]{5}\s+([A-Za-z0-9_]+)/gm;
+// -encoders 视频行：首字符 V 加 5 位标志、编码器名（空白/行尾边界）、说明；排除音频/字幕行与图例行（名字位置是「=」）。
+const ENCODER_ROW = /^\s*V[A-Za-z.]{5}\s+([A-Za-z0-9_]+)(?=\s|$)/gm;
 const SAFE_CODE = /^[A-Z][A-Z0-9_]{0,31}$/;
 const FAST = 'fast';
 const NONE = Object.freeze([]);
