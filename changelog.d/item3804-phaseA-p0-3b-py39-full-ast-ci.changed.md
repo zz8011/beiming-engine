@@ -1,0 +1,2 @@
+- 把 Python 3.9 兼容守卫 `tests/tools/test_packed_py39_compat.py` 从「只扫 package.json files 里的 .py」改为递归全量扫描 `engine/` 与 `tools/`（并入打包清单条目；零样本、路径逃逸、读不出的文件一律判失败）；新增 3.10+ 运行期 API 黑名单（`typing.Self` 等成员、`tomllib`、`enum.StrEnum`、`zip(strict=)`、`@dataclass(slots=/kw_only=/match_args=)`、运行期 `X = int | str`），区分 `if TYPE_CHECKING:` 与 future 注解的不求值路径，每条规则配必红负测与零误报正测。
+- `.github/workflows/ci.yml` 新增独立检查 `py39-compat-smoke`：`setup-python` 装真实 3.9，跑上述守卫、纯标准库模块真导入与 `engine/`、`tools/` 全量 `py_compile`；仓根新增 `pyproject.toml` 声明 `requires-python = ">=3.9"`。对作品画面与混音无影响。

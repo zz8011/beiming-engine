@@ -1,0 +1,16 @@
+# Python 元数据：只声明最低解释器版本与项目信息，不是可发布到 PyPI 的包（没有 [build-system]，也不声明依赖）。
+# 版本号的唯一来源是 package.json（故 dynamic）；依赖的唯一来源是 requirements.in / requirements.lock；
+# lint 配置的唯一来源是 ruff.toml。
+# 注意 Ruff 的 target-version = "py39" 不会拦截 PEP 604 的 `X | Y`，3.9 兼容靠
+# tests/tools/test_packed_py39_compat.py 的全量 AST 扫描与 CI 的 py39-compat-smoke 真实 3.9 腿兜底。
+[project]
+name = "beiming-engine"
+dynamic = ["version"]
+description = "Beiming Engine: code-as-film stylized 3D-to-2D and 2.5D rendering pipeline"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+authors = [{ name = "Beiming Engine contributors" }]
+
+[project.urls]
+Repository = "https://github.com/zz8011/beiming-engine"

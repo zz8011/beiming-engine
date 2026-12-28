@@ -289,9 +289,9 @@ test('ci.yml：check 作业配置按 fonts/fonts.lock.json 精确键控的 .cach
   mutateCheck(j => { const f = j.steps.find(s => s.run?.includes('tools/fonts/fetch.mjs')); f.run = f.run.split('\n').filter(l => !l.includes('wonderx-m0')).join('\n'); });
 });
 
-test('ci.yml：十四个 job 都在（含路径过滤 filter、Rust 内核 rust 与汇总门 rust-gate、Node 22 分片 unit-matrix 与汇总门 unit、轻量纯单测 unit-node24 与 smoke-render、env-smoke、windows-paths 非矩阵汇总门，以及实跑 Blender 测试的独立检查 blender），各有时限；权限只读；windows-paths 用 PowerShell 且去掉 Git Bash；环境自检三平台', () => {
+test('ci.yml：十五个 job 都在（含路径过滤 filter、Rust 内核 rust 与汇总门 rust-gate、Node 22 分片 unit-matrix 与汇总门 unit、轻量纯单测 unit-node24 与 smoke-render、env-smoke、windows-paths 非矩阵汇总门，实跑 Blender 测试的独立检查 blender，以及真实 Python 3.9 的独立冒烟 py39-compat-smoke），各有时限；权限只读；windows-paths 用 PowerShell 且去掉 Git Bash；环境自检三平台', () => {
   const text = read('.github/workflows/ci.yml'), jobs = jobsOf(text);
-  assert.deepEqual(Object.keys(jobs), ['filter', 'rust', 'rust-gate', 'unit-matrix', 'unit', 'unit-node24', 'check', 'render', 'smoke-render', 'env-smoke-matrix', 'env-smoke', 'windows-paths-matrix', 'windows-paths', 'blender']);
+  assert.deepEqual(Object.keys(jobs), ['filter', 'rust', 'rust-gate', 'unit-matrix', 'unit', 'unit-node24', 'check', 'render', 'smoke-render', 'env-smoke-matrix', 'env-smoke', 'windows-paths-matrix', 'windows-paths', 'blender', 'py39-compat-smoke']);
   const parsedCi = parseYaml(text, { strict: true, uniqueKeys: true });
   const ciJobs = parsedCi.jobs;
   // pull_request 必须补齐 ready_for_review，保证 Draft 转为 Ready for review 时立即触发完整门禁
@@ -308,6 +308,16 @@ test('ci.yml：十四个 job 都在（含路径过滤 filter、Rust 内核 rust 
   assert.equal(ciJobs.blender.if, "toJSON(inputs.from_call) == 'null' && (github.event_name != 'pull_request' || !github.event.pull_request.draft || vars.CI_FULL_ONLY == 'true')", 'blender 只在直接触发的非 Draft（或 CI_FULL_ONLY=true）CI 里跑');
   assert.equal(ciJobs.blender.needs, undefined, 'blender 不依赖 filter、不按路径跳过');
   for (const gate of ['unit', 'smoke-render', 'env-smoke', 'windows-paths', 'rust-gate']) assert.doesNotMatch(jobs[gate], /needs: [^\n]*\bblender\b/, `blender 不并进汇总门 ${gate}`);
+  // py39-compat-smoke：真实 Python 3.9 上跑全量 AST 守卫与纯标准库导入冒烟；独立检查，不进汇总门，无 retry、无 continue-on-error
+  assert.match(jobs['py39-compat-smoke'], /python-version: '3\.9'/);
+  assert.match(jobs['py39-compat-smoke'], /assert sys\.version_info\[:2\] == \(3, 9\)/, '必须断言解释器确为 3.9');
+  assert.match(jobs['py39-compat-smoke'], /python -m unittest tests\/tools\/test_packed_py39_compat\.py -v/);
+  assert.match(jobs['py39-compat-smoke'], /PY39_IMPORT_OK/);
+  assert.match(jobs['py39-compat-smoke'], /python -m compileall -q engine tools/);
+  assert.equal(ciJobs['py39-compat-smoke'].if, "toJSON(inputs.from_call) == 'null'", 'py39-compat-smoke 被 release.yml 复用时跳过');
+  assert.equal(ciJobs['py39-compat-smoke']['runs-on'], 'ubuntu-24.04');
+  assert.equal(ciJobs['py39-compat-smoke'].needs, undefined, 'py39-compat-smoke 不依赖 filter、不按路径跳过');
+  for (const gate of ['unit', 'smoke-render', 'env-smoke', 'windows-paths', 'rust-gate']) assert.doesNotMatch(jobs[gate], /needs: [^\n]*\bpy39-compat-smoke\b/, `py39-compat-smoke 不并进汇总门 ${gate}`);
   assert.match(jobs.filter, /timeout-minutes: 5\b/);
   assert.match(jobs.filter, /fetch-depth: 0\b/);
   assert.match(jobs.filter, /CI_FULL_ONLY: \$\{\{ vars\.CI_FULL_ONLY \}\}/);
