@@ -39,7 +39,7 @@
     { "path": "THIRD-PARTY.md", "why": "第三方署名与许可说明" },
     { "path": "docs/brand/*.svg", "why": "README.md 与 README.zh-CN.md 引用的 WonderX VI v3.0 与北冥鲲深浅双模品牌 SVG" },
     { "path": "engine/*", "except": ["engine/audio/test_*.py", "engine/look/r187-look-regression.*", "engine/look/ink.perf.mjs", "engine/look/fixtures/*", "engine/shade/r187-toon-regression.*", "engine/shade/regression-reference.mjs"], "why": "作品按 ../../engine/ 引用的引擎（页面模块、Python 声音、着色器、数据表），多数由浏览器或 Python 加载，静态 import 算不到；维护者的测试与回归脚本不带" },
-    { "path": "routes/*", "except": ["routes/b-native/recipes/.gitignore"], "why": "四条路线的手册、模版与登记表（beiming new 按 routes/routes.json 复制模版），C 路线自带的开源字体" },
+    { "path": "routes/*", "except": ["routes/b-native/recipes/.gitignore", "routes/directing/laws/*", "routes/directing/exemplars.catalog.json"], "why": "四条路线的手册、模版与登记表（beiming new 按 routes/routes.json 复制模版），C 路线自带的开源字体；导演法则与范例索引是仓内维护文档，暂不随包发（随包发需同时改 package.json files，留待独立 PR）" },
     { "path": "fonts/*", "why": "显示层字体子集、完整字体的锁定清单与许可（作品按 ../../fonts/ 引用，beiming fonts 读清单）" },
     { "path": "assets/plates/plates.json", "why": "共享底板的登记表（A、B 模版按它取图；图本身许可不允许分发，由 beiming plates fetch 取）" },
     { "path": "tools/film/*", "except": ["tools/film/beiming.mjs"], "why": "出片编排按名字动态加载 tools/film/commands/ 下的子命令" },
