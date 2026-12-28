@@ -67,4 +67,20 @@ export {
   detectRigidBoneDrift,
   compareTracks,
   validateAvReviewGateReport,
+  AV_GATE_STATES,
+  resolveReviewerModelRouting,
+  evaluateAvReviewGate,
 } from './motion-av-gate.mjs';
+
+export {
+  REHEARSAL_GATE_SCHEMA_VERSION,
+  REHEARSAL_GATE_EXIT_CODES,
+  REHEARSAL_GATE_CHECKS,
+  fnv1aReverseFrameSignature,
+  verifyFrameSignature,
+  detectFootSlide,
+  detectGraspAndWrist,
+  detectEyeOcclusion,
+  detectTextureSwim,
+  runRehearsalGate,
+} from './rehearsal-gate.mjs';
