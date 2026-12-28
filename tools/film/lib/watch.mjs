@@ -32,6 +32,8 @@ const isStr = v => typeof v === 'string' && v.trim().length > 0;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const readJson = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
 
+/** 送审页用的修前、修后两张图。 */
+export const pairPage = (dir, id) => ['before', 'after'].map(k => path.join(dir, 'work/pairs', `${id}-${k}.jpg`));
 export const kindOfRun = run => ({ stills: 'stills', animatic: 'animatic' })[jobOf(run)] ?? (run.final ? 'final' : 'work');
 const videoOf = (dir, run) => path.join(dir, jobOf(run) === 'animatic' ? 'animatic.mp4' : 'master.mp4');
 
@@ -261,7 +263,9 @@ export async function writeSecond(film, flow, r, state) {
       const side = (map, at, x) => ({ file: map.get(at(x.mid)), strip: x.strip.map(f => map.get(at(f))) });
       await t.draw({ pairs: pairs.map(p => {
         const n = side(now, view.at, p.now), o = p.old.still ? { file: p.old.still, strip: [] } : side(before.get(p.old.run), p.old.at, p.old);
-        return { out: path.join(home, 'pairs', `${p.issue.id}.jpg`), id: p.issue.id, code: p.code, ...(p.newSide === '左' ? { left: n, right: o } : { left: o, right: n }) };
+        // 看片代理拿到的左右随机、不写哪边是新的；给负责人看的送审页另存两张，写明修前修后
+        const [was, fixed] = pairPage(dir, p.issue.id);
+        return { out: path.join(home, 'pairs', `${p.issue.id}.jpg`), id: p.issue.id, code: p.code, ...(p.newSide === '左' ? { left: n, right: o, page: { left: fixed, right: was } } : { left: o, right: n, page: { left: was, right: fixed } }) };
       }) });
     });
   }

@@ -159,7 +159,8 @@
 
 ### 24. `beiming film build` 跑完但退出码 4，或不确定何时能写「已交付」
 - **原因**：机器 QA 硬门未全过（如黑帧、冻结、对比度不足、响度超标或未关闭的已知问题）。注意：`films/<名字>/out/latest` 是只存运行号（`<run-id>`）的纯文本指针文件，不是目录，且 QA 失败（退出码 4）的运行**不会**更新 `out/latest`。
-- **解决**：
+  另一种情况是一帧没渲就退出 4，并写着缺什么、下一步做什么：新建的片子还没走完看片流程，照提示做，或看 `beiming film status films/<名字>`（规矩见 [审片总页](creative-review/README.md)）。
+- **解决**（机器 QA 没过的）：
   1. 从报错输出里取本次 `<run-id>`，或运行 `beiming film status films/<名字>` 查看「最近一次失败」对应的 `<run-id>`（完整运行目录位于 `films/<名字>/out/<run-id>/`）。
   2. 打开 `films/<名字>/out/<run-id>/qa/report.md`，按「必须先修的问题」逐条修复。
   3. 改动作品源码或素材后，重跑 `beiming film build films/<名字>`（未改动步骤会复用缓存）；若只调整了 QA 豁免或阈值、想对同一运行目录直接复检，执行 `beiming film qa films/<名字> --run <run-id>`（因 `out/latest` 未指向失败运行，须显式传 `--run`）。

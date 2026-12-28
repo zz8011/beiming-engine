@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { parseIssues, placeIssues } from '../../tools/film/lib/issues.mjs';
-import { checkFirst, parseAnswers, runView, sheetPlan } from '../../tools/film/lib/watch.mjs';
+import { checkFirst, pairPage, parseAnswers, runView, sheetPlan } from '../../tools/film/lib/watch.mjs';
 import { ffmpegBins } from '../../tools/env/lib/ffmpeg.mjs';
 import { ROOT, cleanupTestRoot, editFilm, makeWork, runCli, withoutFlow, writeBrief } from './helpers.mjs';
 
@@ -179,7 +179,8 @@ test('负责人的意见：整片的列在最上面；不能说「不是毛病�
 
 test('复看：新旧两版左右并排；看不出区别就重新打开，再说改了要和这一版不一样；第二次提的参考意见换掉第一次的', { skip }, () => {
   const s = setup();
-  s.watch(s.run(), a => { s.say(a, 'S3', 4); s.say(a, 'S3', 8); });
+  const first = s.run();
+  s.watch(first, a => { s.say(a, 'S3', 4); s.say(a, 'S3', 8); });
   const second = s.run({ picture: { S3: 'b' } });
   s.good('settle', 'W1', '--as', 'fixed', '--note', '重做断口');
   s.good('watch');
@@ -190,6 +191,10 @@ test('复看：新旧两版左右并排；看不出区别就重新打开，再�
   assert.doesNotMatch(fs.readFileSync(path.join(ROOT, st.dir, 'second/task.md'), 'utf8'), /新|旧图|改过的那/, '不说哪边是新的');
   const done = s.good('answer', '--file', s.fill(second, 'second', a => { a.rechecks[0].answer = '看不出区别'; }));
   assert.deepEqual(done.rechecks, [{ id: 'W1', ok: false, how: '修前修后并排' }]);
+  // 并排图左右随机，送审页上写「修前」「修后」的不能写反：两张各自像哪一次出的片
+  const looks = [first, second].map(({ dir }) => { const f = path.join(dir, 'look.png'); assert.ok(ok(ffmpeg, ['-v', 'error', '-ss', '4', '-i', path.join(dir, 'animatic.mp4'), '-frames:v', '1', f])); return f; });
+  const near = spawnSync(process.execPath, ['tools/env/py.mjs', '-c', 'import sys; from PIL import Image, ImageChops, ImageStat; small = lambda f, box: Image.open(f).convert("RGB").crop(box).resize((40, 22)); a = [small(f, (0, 0, 320, 180)) for f in sys.argv[1:3]]; print(*[min((0, 1), key=lambda k: sum(ImageStat.Stat(ImageChops.difference(a[k], small(f, (0, 0, 800, 450)))).mean)) for f in sys.argv[3:]])', ...looks, ...pairPage(second.dir, 'W1')], { cwd: ROOT, encoding: 'utf8' });
+  assert.equal(near.stdout.trim(), '0 1', near.stderr);
   assert.match(done.next, /给 W1 一个着落/);
   assert.match(s.refused('contract.settle-not-remade', 'settle', 'W1', '--as', 'fixed', '--note', '再看看').message, /上次说改好了，看动态预演 .* 时还没好/);
   const flow = () => Object.fromEntries(runCli(['status', s.rel, '--json']).json.data.flow.issues.map(x => [x.id, x.state]));
@@ -198,7 +203,7 @@ test('复看：新旧两版左右并排；看不出区别就重新打开，再�
   s.good('settle', 'W1', '--as', 'fixed', '--note', '断面露出来了');
   s.watch(third);
   assert.equal(flow().W1, 'verified');
-  assert.match(fs.readFileSync(path.join(third.dir, 'player.html'), 'utf8'), /"caption": "W1 {2}S3 第 100 帧 {2}画面中间：鞋跟没断。[左右]边是改过的，看片代理认为改好了", "src": "data:image\/jpeg;base64,/);
+  assert.match(fs.readFileSync(path.join(third.dir, 'player.html'), 'utf8'), /"before": "data:image\/jpeg;base64,[^"]+", "after": "data:image\/jpeg;base64,[^"]+", "caption": "W1 {2}S3 第 100 帧 {2}画面中间：鞋跟没断。看片代理认为改好了"/);
 });
 
 test('老作品用不上这三个动作，说清楚照原来的规矩走', { skip }, () => {

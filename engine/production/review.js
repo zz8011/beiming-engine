@@ -1,12 +1,12 @@
 // 北冥引擎 · 创作闸门的审片记录（决策 D08）：films/<名>/review/<闸>-<日期>[-n].json，一条记录一个文件，只增不改；
 // 另认 films/<名>/review/waivers.json（{ "waivers": [ 豁免记录… ] }，给命令行之外录入的豁免用，每条按 decision = waive 校验）。
 // 字段与验收题库 H6 对齐（tools/eval/lib/review.mjs）：gate、decision、quote（用户原话，逐字）、source（出处）、at（写记录的时间）。
-// 可选 deliveryMode=review 的三道人工闸 look（风格关键帧）→ animatic（动态预演）→ final（终渲成片），另有只记录、不阻断的 structure（导演方法 ⛔1 结构确认）。
+// 三道闸 look（风格关键帧）→ animatic（动态预演）→ final（终渲成片），另有只记录、不阻断的 structure（导演方法 ⛔1 结构确认）。
 // 对应 routes/directing/DIRECTING.md 的关口：⛔1 = structure、⛔2 = look、⛔3 = animatic、⛔4 = final。
 //
 // 规则（validateReview 逐条检查，不合格的记录在状态计算里当作不存在）：
 //   - approve / reject / waive 只能由人做：reviewer.kind 必须是 human、reviewer.name 不能是 agent（vocab.js 的 isAgentName），并带用户原话 quote 与出处 source { kind, ref, at }。
-//     记录里没有原话（或原话是占位符）就无效。agent 只能写 decision = comment 的代理审片记录，永远推不动状态。
+//     记录里没有原话（或原话是占位符）就无效。agent 只能写 decision = comment（看片的答卷、毛病的着落、备注），永远推不动状态。
 //   - approve 必须列出用户看过的文件 reviewed[{ path, sha256 }]；animatic 认可同时冻结当时的镜头表（timing），
 //     之后切点改了，这条认可自动失效（status 显示 stale 与差异）；look 认可冻结 style 的 id / version。
 //   - waive 只能用于 look / animatic（用户明确说跳过，原话入档）；final 不能豁免：没有用户对成片的认可，就没有「已交付」。
@@ -22,7 +22,7 @@
 //   readReviews(filmDir, { film })     → { records: [{ file, name, record, valid, diagnostics }], diagnostics }（含 waivers.json 的每一条，name 写成 waivers.json#<序号>）
 //   recordTime(record)                 写记录的时间（at；旧记录的 recordedAt 也认）
 //   gateVerdict(records, gate, film)   某道闸的当前结论：approved / waived / rejected / stale / missing，附依据记录
-//   finalReviewsFor(records, shas)     看过某版成片（按文件 sha256）的有效 final 记录：人的认可 / 否定与 agent 的代理审片都在内
+//   finalReviewsFor(records, shas)     看过某版成片（按文件 sha256）的有效 final 记录：人的认可 / 否定与 agent 的 comment 都在内
 //   readFinalSummaries(filmDir)        入库的终渲摘要 review/runs/<run-id>.json（出片编排写，格式见 tools/film/lib/finals.mjs），按 run-id 从旧到新
 //   previousFinalVerdict(filmDir, profile, records)  重出终渲前的判定：同一档位最近一版机器 QA 通过却没有看过它的 final 记录 → blocked
 //   previousFinalProblem(verdict, filmArg)           blocked 时的拒绝理由与补记录的命令（film.js gate 与 beiming film build --final 共用）
@@ -81,7 +81,7 @@ export function validateReview(record, { film = null, stored = false } = {}) {
   const rv = record.reviewer;
   if (!isObj(rv) || !REVIEWER_KINDS.includes(rv.kind) || !isStr(rv.name)) err('review-reviewer', 'reviewer', 'reviewer 是 { kind: human | ai, name }');
   else if (human && rv.kind !== 'human') {
-    err('review-ai-decision', 'reviewer.kind', `${act} 只能由用户或指定审片人做；agent 不能自己批准、否决或豁免`, '代理审片写 decision = comment；用户的结论由他说、你照原话记录');
+    err('review-ai-decision', 'reviewer.kind', `${act} 只能由用户或指定审片人做；agent 不能自己批准、否决或豁免`, 'agent 的话写 decision = comment；用户的结论由用户说、你照原话记录');
   } else if (human && isAgentName(rv.name)) {
     err('review-agent-reviewer', 'reviewer.name', `reviewer 写的是 agent（${JSON.stringify(rv.name)}）：${act} 只能由用户或指定审片人做，agent 不能自己批准、否决或豁免`,
       '用户的结论由他说；reviewer 写用户或指定审片人（命令行默认「用户」），录入的 agent 写在 recordedBy');
@@ -101,7 +101,7 @@ export function validateReview(record, { film = null, stored = false } = {}) {
     }
     if (isStr(record.quote) && PRIVATE_PATH.test(record.quote)) warn('review-private-path', 'quote', '原话里有本机路径：记录会入库，确认可以公开');
   } else if (record.decision === 'comment' && !isStr(record.summary) && !isStr(record.quote) && !Array.isArray(record.issues)) {
-    err('review-comment-empty', 'summary', 'comment 记录要写 summary（代理审片结论"代理检查通过 / 未通过"）、issues 或 quote 之一');
+    err('review-comment-empty', 'summary', 'comment 记录要写 summary（备注，例如"代理检查通过 / 未通过"）、issues 或 quote 之一');
   }
 
   const rb = record.recordedBy;
@@ -470,7 +470,7 @@ export function readFinalSummaries(filmDir) {
 
 /**
  * 重出终渲前的判定（D08 的修订；不分交付模式，不是人工闸）：同一交付档位最近一版终渲（以摘要为准）机器 QA 通过，
- * 却没有任何看过它的 final 审片记录（用户的认可 / 否定，或 agent 的代理审片）时 blocked——为什么重出、上一版哪里不行，要先记下来。
+ * 却没有任何看过它的 final 审片记录（用户的认可 / 否定，或 agent 的 comment）时 blocked——为什么重出、上一版哪里不行，要先记下来。
  * 任何损坏/不可读/非法结构/不在四种之内的 qa.status/归属作品不匹配/非法 profile 均 fail-closed 返回 blocked=true 并附原因。
  * 上一版机器 QA 不是通过（failed / not-run / blocked）不拦：没过的原因已在摘要里，没给出结论的那一版本来就不能拿来审；这个档位没有摘要（没出过，或这条规则之前的旧终渲）返回 null。
  * @returns {{ runId: string | null, profile: string | null, qa: string, reviews: string[], blocked: boolean, reason?: string, diagnostics?: object[] } | null}

@@ -11,7 +11,7 @@ import { flowOf } from './gates.mjs';
 import { exec, isolatedEnv } from './proc.mjs';
 import { ROOT, findPython, rel, sha256File } from './repo.mjs';
 import { writeAtomic } from './rundir.mjs';
-import { kindOfRun, runView } from './watch.mjs';
+import { kindOfRun, pairPage, runView } from './watch.mjs';
 
 export const PLAYER = path.join(ROOT, 'tools/make_html.py');
 const readJson = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
@@ -50,11 +50,13 @@ export function reviewPanel(film, { id, dir, run }, outRoot) {
     ].map(x => item(x))],
   ].filter(([, items]) => items.length).map(([title, items]) => ({ title, items }));
 
-  // 修前修后：这一版复看时的并排图，左右当时是随机的，这里写明哪边是新的
+  // 修前修后：这一版复看时比过的那两块画面
   const state = readJson(path.join(dir, WATCH_FILE)), byId = new Map(flow.issues.map(x => [x.id, x]));
   const pairs = !last || state?.stage !== 'done' ? [] : last.rechecks.flatMap(c => {
-    const q = state.second.rechecks.find(q => q.id === c.id), file = q?.file && path.join(ROOT, state.dir, 'second', q.file);
-    return file && fs.existsSync(file) && byId.has(c.id) ? [{ file: path.relative(dir, file).split(path.sep).join('/'), caption: `${issueLine(byId.get(c.id))}。${q.newSide}边是改过的，看片代理认为${c.ok ? '改好了' : '还没好'}` }] : [];
+    const files = pairPage(dir, c.id);
+    if (!byId.has(c.id) || !files.every(f => fs.existsSync(f))) return [];
+    const [before, after] = files.map(f => path.relative(dir, f).split(path.sep).join('/'));
+    return [{ before, after, caption: `${issueLine(byId.get(c.id))}。看片代理认为${c.ok ? '改好了' : '还没好'}` }];
   });
   // 看过小样以后又改过的镜头说明：说明跟着画面改、把毛病说没了，要让负责人看得见
   const sampled = flow.records.findLast(r => r.valid && r.record.watch && r.record.watch.kind !== 'final')?.record.watch;

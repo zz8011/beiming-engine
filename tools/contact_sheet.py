@@ -14,7 +14,8 @@
       看片用的图（beiming film review watch / answer 调用），一次拼好几张，只印镜头号、帧号和随机码：
       sheets: [{ out, shot, frames: [起, 止], code, cells: [{file, frame}×3], crop: {file, frame}, strip: [{file, frame}…] }]
         每镜一张：开头、中间、结尾三格，中间那帧正中央的原尺寸局部一格，最下面一排是中间前后连续的几帧
-      pairs: [{ out, id, code, left: {file, strip: […]}, right: {file, strip: […]} }]
+      pairs: [{ out, id, code, left: {file, strip: […]}, right: {file, strip: […]}, page: {left, right} }]
+      page 可不写：左右两块画面再各存一张，不带字和码，给送审页写「修前」「修后」用
         修前修后并排：两边先缩到同样大小再放大，免得哪一边只因为更清楚就被选中；不印帧号，看不出哪边是新的
 
 只用 Pillow。字体：逐段检查字形覆盖，依次试 BEIMING_CJK_FONT（与声音自检图共用的中文字体设置）、系统里同时含中文与拉丁字母的字体
@@ -372,6 +373,9 @@ def watch_sheets(m):
             for i, f in enumerate(s.get('strip') or []):
                 im.paste(fit(Image, fit(Image, open_rgb(Image, f), *common), sw, sh), (x + i * (sw + GAP), 44 + h + GAP))
         save_jpeg(im, p['out'])
+        for side, x in (('left', 0), ('right', w + 24)):
+            if p.get('page'):
+                save_jpeg(im.crop((x, 44, x + w, im.height)), p['page'][side])
     return len(m.get('sheets') or []), len(m.get('pairs') or [])
 
 

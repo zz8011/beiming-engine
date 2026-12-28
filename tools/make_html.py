@@ -182,7 +182,8 @@ def main(argv):
 
     try:
         for p in (meta.get('review') or {}).get('pairs', []):   # 修前修后的图总是内嵌：页面单独拿走也看得到
-            p['src'] = 'data:image/jpeg;base64,' + base64.b64encode((dst.parent / p.pop('file')).read_bytes()).decode('ascii')
+            for k in ('before', 'after'):
+                p[k] = 'data:image/jpeg;base64,' + base64.b64encode((dst.parent / p[k]).read_bytes()).decode('ascii')
     except OSError as e:
         die(f'读不了修前修后的图：{e}', 1)
     public = {k: meta.get(k) for k in ('title', 'film', 'run', 'kind', 'final', 'profile', 'fps', 'frames', 'width', 'height', 'duration', 'shots', 'cuts', 'aigc', 'review')}
@@ -247,7 +248,7 @@ body.review{display:grid;grid-template:"stage notice" auto "stage side" minmax(0
 .side button.at{cursor:pointer}.side button.at:hover,.side button.at[aria-current]{background:rgba(234,246,255,.1)}
 .side .at b{display:block;font-size:12px;font-weight:500;color:var(--dim);font-variant-numeric:tabular-nums}.side button.at b{color:var(--accent)}
 .side small{display:block;font-size:13px;color:var(--dim)}
-.side figure{margin:8px 0 18px}.side img{display:block;width:100%;border-radius:6px}.side figcaption{margin-top:6px;font-size:13px;color:var(--dim)}
+.side figure{margin:8px 0 24px}.side img{display:block;width:100%;border-radius:6px}.side figcaption{font-size:14px}.side figure b{display:block;margin:10px 0 4px;font-size:12px;font-weight:500;color:var(--dim)}
 .side dl{margin:8px 0 16px}.side dt{font-size:12px;color:var(--dim)}.side dd{margin:0 0 6px}.side p{margin:6px 0;color:var(--dim)}
 @media (max-width:820px){
   html,body.review{height:auto}
@@ -309,7 +310,7 @@ body.review{display:grid;grid-template:"stage notice" auto "stage side" minmax(0
     const line = x => { const t = `<b>${esc(x.where)}</b>${esc(x.text)}${x.more ? `<small>${esc(x.more)}</small>` : ''}`; return `<li>${Number.isInteger(x.frame) ? `<button type="button" class="at" data-frame="${x.frame}">${t}</button>` : `<div class="at">${t}</div>`}</li>`; };
     notice.innerHTML = R.head.map(x => `<p${x.warn ? ' class="warn"' : ''}>${esc(x.text)}</p>`).join('');
     side.innerHTML = R.groups.map(g => `<h2>${esc(g.title)}</h2><ul>${g.items.map(line).join('')}</ul>`).join('')
-      + ((R.pairs || []).length ? '<h2>修前修后</h2>' + R.pairs.map(p => `<figure><img src="${p.src}" alt="${esc(p.caption)}"><figcaption>${esc(p.caption)}</figcaption></figure>`).join('') : '')
+      + ((R.pairs || []).length ? '<h2>修前修后</h2>' + R.pairs.map(p => `<figure><figcaption>${esc(p.caption)}</figcaption><b>修前</b><img src="${p.before}" alt="修前：${esc(p.caption)}"><b>修后</b><img src="${p.after}" alt="修后：${esc(p.caption)}"></figure>`).join('') : '')
       + ((R.purposes || []).length ? '<h2>看过小样以后又改过的镜头说明</h2>' + R.purposes.map(p => `<dl><dt>${esc(p.shot)} 原来</dt><dd>${esc(p.was)}</dd><dt>${esc(p.shot)} 现在</dt><dd>${esc(p.now)}</dd></dl>`).join('') : '')
       + (R.unchecked ? `<h2>没人查过的</h2><p>${esc(R.unchecked)}</p>` : '');
     side.onclick = e => {

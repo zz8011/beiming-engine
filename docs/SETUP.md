@@ -143,13 +143,16 @@ beiming new c my-film --title 晨渡      # 路线可选 a / b / c / d；作品�
 ```bash
 beiming film check films/my-film       # 校验 film.json、镜头表与依赖
 beiming film plan films/my-film        # 预估帧数、耗时与磁盘占用
+beiming film stills films/my-film      # 先看几张静帧（样张）
 beiming film build films/my-film       # 完整出片（渲染画面 + 合成声音 + 封装 + 机器 QA）
 ```
+
+静帧新建之后马上能看。出整片之前要先写清楚拍什么：需求写进 `films/my-film/brief.md`，`film.json` 里每个镜头的 `purpose` 写一句观众必须看见什么；没写好时 `build` 不出片，并逐条说缺什么。正式版（加 `--final`）还要样张经你认可、小样有人看过，走到哪一步看 `beiming film status films/my-film`，规矩见 [审片总页](creative-review/README.md)。
 
 常用后续命令：
 
 - **单独重渲或复检**：`beiming film render films/my-film --frames 0:24`（或 `--shot <镜头 id>`）、`beiming film qa films/my-film`
-- **查看状态与审片记录**：`beiming film status films/my-film`、`beiming film review`（使用 `--delivery-mode review` 人工闸门模式时记录批准与备注）
+- **查看状态与审片记录**：`beiming film status films/my-film`（走到哪一步、下一步敲什么）、`beiming film review`（记你的原话，打包看片材料，收答卷）
 
 `films/my-film/out/latest` 是只存运行号 `<run-id>` 的纯文本指针文件，不是目录（为兼容 Windows 不使用符号链接）。运行完成后，用下面任一方式查出本次 `<run-id>`，再打开目录 `films/my-film/out/<run-id>/`：
 

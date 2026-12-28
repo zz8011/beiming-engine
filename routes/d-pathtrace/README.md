@@ -1,6 +1,6 @@
 # D · 北冥光追 · 物理路径追踪
 
-终渲默认自动交付模式：`beiming film build films/<名字> --final` 无需 look / animatic 用户原话，机器 QA 照常执行。需要逐步人工审阅时加 `--delivery-mode review`，沿用 look → animatic → final 记录；只有真实成片认可才可写 accepted。
+正式出片（`beiming film build films/<名字> --final`）：`beiming new` 新建的片子要先走完看片流程才放行——写好需求和每镜说明，用户认可样张，小样有人看过、毛病都有着落；走到哪一步、下一步做什么，`beiming film status films/<名字>` 随时会说，规矩见 [审片总页](../../docs/creative-review/README.md)「新片的看片流程」。没有流程标记的老作品照旧直接出。用户要逐步审阅的加 `--delivery-mode review`，look、animatic 都等用户认可。机器 QA 哪一种都必过；只有用户认可了真实成片才可写 accepted。
 
 > 路线手册。第一次进仓库、要用这条路线做片，读完这一份就能开工；四条路线怎么选见 [routes/README.md](../README.md)。
 > 导演方法、画面规范与六章工艺在 [routes/directing/](../directing/README.md)，这里只写 D 路线怎么落地，不重复它们。
@@ -31,20 +31,22 @@ $env:BEIMING_PT_BIN = "$HOME\.cache\beiming\pathtrace\0.1.1-beiming.1\bin\threer
 beiming doctor --route d
 ```
 
-新建作品，按 look → animatic → final（决定 D08）推进：
+新建作品，按样张 → 小样 → 看片 → 正式版（决定 D08）推进：
 
 ```bash
 beiming new d my-film --title 我的短片              # 从 routes/d-pathtrace/template 生成 films/my-film/（film.json v2）
 beiming fonts fetch --only noto-sans-sc            # 每个做片文件夹第一次：取片名用的开源字体（约 18 MB，进 .cache/fonts/，不进 git），取过就跳过
 beiming film check films/my-film                   # 只读检查：film.json、pathtrace 字段、镜头表、事件表、片名字体里有没有这些字、闸门
-beiming film stills films/my-film                  # 风格关键帧 + 联系表 → 给用户定画风（look 闸）
-beiming film animatic films/my-film                # 半分辨率 4 SPP 动态预演（带混音）→ 给用户定节奏（animatic 闸）
-beiming film build films/my-film                   # 工作版整片：打包 → 探测 → 混音 → 光追逐帧 → 封装 → 机器 QA
-beiming film build films/my-film --final           # 终渲（默认自动交付，机器 QA 必过；启用 look / animatic 人工前置闸加 --delivery-mode review）
-beiming film status films/my-film                  # 查看闸门、最近运行与下一步
+beiming film stills films/my-film                  # 样张 + 联系表 → 给用户看，认可按原话记（look 闸）
+                                                   # 再往下之前，写好 brief.md 和 film.json 里每镜的 purpose
+beiming film animatic films/my-film                # 小样：半分辨率 4 SPP 动态预演（带混音）
+beiming film review watch films/my-film            # 另找一个没参与制作的 agent 看片；答卷、着落敲什么它会接着说
+beiming film build films/my-film                   # 工作版整片，也能当小样：打包 → 探测 → 混音 → 光追逐帧 → 封装 → 机器 QA
+beiming film build films/my-film --final           # 正式出片：看片走完才放行，机器 QA 必过
+beiming film status films/my-film                  # 任何时候：走到哪一步、下一步做什么
 ```
 
-要逐步请用户审片时（`--delivery-mode review`），每道闸都停下来请用户看；用户原话用 `beiming film review approve <闸> films/my-film --quote "<用户原话>" --source "<出处>" --reviewer "<审阅人>"` 记录。**agent 不得自己批准闸门**，代理自查结论用 `review note` 记为 `comment`。「已交付」「用户已认可」只在 `status` 显示 `accepted` 时写。要让另一台大显卡的机器终渲：作品放在引擎仓库里的，用 `node tools/remote/cli.mjs render <机器名> films/my-film`，不写私有传输脚本；从 npm 装的，在那台机器上也运行一次 `beiming setup`，把 `films/my-film/` 拷过去再出。那台机器也要取一次片名字体。
+用户要逐步审片时（`--delivery-mode review`），每道闸都停下来请用户看；用户原话用 `beiming film review approve <闸> films/my-film --quote "<用户原话>" --source "<出处>" --reviewer "<审阅人>"` 记录。**agent 不得自己批准闸门**；看片的答卷由 `review answer` 记，做片的 agent 自己的备注用 `review note` 记。「已交付」「用户已认可」只在 `status` 显示 `accepted` 时写。要让另一台大显卡的机器终渲：作品放在引擎仓库里的，用 `node tools/remote/cli.mjs render <机器名> films/my-film`，不写私有传输脚本；从 npm 装的，在那台机器上也运行一次 `beiming setup`，把 `films/my-film/` 拷过去再出。那台机器也要取一次片名字体。
 
 ## 一部作品的目录
 
@@ -58,7 +60,8 @@ films/<名字>/
   TREATMENT.md    导演阐述：规格头、三候选结构、弧线、视觉系统、镜头表、节拍表、Cue map、声音设计与自检记录
   README.md       本片改哪里、怎么出片
   assets/         本片自有贴图或离线生成的微晶 HUD 纹理（可选，5 MiB 以内）
-  review/         三道闸门的用户审阅记录（film review 生成，随作品提交）；runs/ 是每版终渲的摘要（build --final 生成，随作品提交）
+  brief.md        需求六节：需求原文、给谁看、规格、路线、画风、素材授权；写好才出整片
+  review/         用户的原话、看片的答卷和毛病的着落（film review 生成，随作品提交）；runs/ 是每版终渲的摘要（build --final 生成，随作品提交）
   out/<run-id>/   出片产物（master.mp4、web.mp4、poster.jpg、contact.jpg、player.html、run.json、qa/report.json），永不提交
 ```
 
@@ -147,7 +150,7 @@ films/<名字>/
 2. **统一出片与机器 QA 硬门**：`beiming film build films/<名>` 退出码 `0`，运行目录生成 `master.mp4`、`web.mp4`、`poster.jpg`、`contact.jpg`、`run.json` 与 `qa/report.json`（交付规格、BT.709 `tv` 四项色彩标签、−14 LUFS 响度与真峰值、黑场/静帧/闪帧/切点、文字安全区与对比度、片名真的画在画面上、声画同步全部通过）。
 3. **确定性与接缝一致性**：同一提交连续两次 `build --no-cache` 解码帧哈希（`framemd5`）逐帧一致；`beiming film render films/<名> --shot S02` 局部重渲与全量渲染在切点前后逐像素一致。
 4. **仓库护栏与合规扫描**（作品放在引擎仓库里才要）：`npm run check:repo -- --only route-d` 与 `npm run comp:scan` 退出码 `0`。
-5. **人工审片（D08）**：机器 QA 通过只代表「代理检查通过」；全速带声观看整片并按 [RUBRIC.md](../../docs/quality/RUBRIC.md) 记下用户原话批准 `final` 闸后，才可写「已交付 / 用户已认可」。
+5. **看片与人工审片（D08）**：机器 QA 通过只代表「代理检查通过」；另找一个没参与制作的 agent 看过正式版，再由用户全速带声看完整片，记下原话批准 `final` 闸，才可写「已交付 / 用户已认可」。
 
 ## 边界与常见坑
 

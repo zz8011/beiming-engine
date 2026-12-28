@@ -27,7 +27,7 @@ export const RESULT_STATUSES = Object.freeze([
 ]);
 /** technicalAcceptance.status 的取值；passed / accepted 的结果要求它是 passed。 */
 export const TECHNICAL_STATUSES = Object.freeze(['not-run', 'running', 'blocked', 'failed', 'passed']);
-/** creativeAcceptance.status 的取值；accepted 的结果要求它是 accepted；只有 AI 评审（代理审片）时最多是 ai-reviewed。 */
+/** creativeAcceptance.status 的取值；accepted 的结果要求它是 accepted；只有 AI 评审（看片的答卷、备注）时最多是 ai-reviewed。 */
 export const CREATIVE_STATUSES = Object.freeze(['not-reviewed', 'ai-reviewed', 'rejected', 'accepted']);
 
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -37,7 +37,7 @@ const ISO_TIME = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2
  * creativeAcceptance 的评审条目（附录 C8 的 reviews[]）：
  *   { reviewerKind: 'human' | 'ai', reviewer, decision: approve | reject | waive | comment, quote, source: { kind, ref, at },
  *     scores?: { 维度 id: 1–10 }, vetoes?: [否决项 id], evidenceFrames?: [帧号], record?: 'review/<闸>-<日期>.json' }
- * 规则：AI 评审只能是 comment（代理审片）；人工的 approve / reject / waive 必须带审阅人原话与出处（占位符或自评口吻无效），reviewer 不能是 agent 的名字。
+ * 规则：AI 评审只能是 comment；人工的 approve / reject / waive 必须带审阅人原话与出处（占位符或自评口吻无效），reviewer 不能是 agent 的名字。
  * 维度与否决项的 id 见 engine/production/vocab.js 与 docs/creative-review/SCORING-GUIDE.md。
  * @param {unknown} creative
  * @param {{ path?: string }} [options]
@@ -67,7 +67,7 @@ export function validateCreativeAcceptance(creative, options = {}) {
     }
     const human = HUMAN_DECISIONS.includes(r.decision);
     if (r.reviewerKind === 'ai' && human) {
-      push('creative-ai-decision', `${p}.decision`, `AI 评审只能是 comment（代理审片），不能 ${r.decision}：agent 不能自己批准、否决或豁免`);
+      push('creative-ai-decision', `${p}.decision`, `AI 评审只能是 comment，不能 ${r.decision}：agent 不能自己批准、否决或豁免`);
     }
     let complete = true;
     if (r.reviewerKind === 'human' && human) {
@@ -243,7 +243,7 @@ export function validateRenderResult(result, options = {}) {
     }
   }
   if (creative.status === 'ai-reviewed' && hasReviews && !creative.reviews.some(r => isPlainObject(r) && r.reviewerKind === 'ai')) {
-    push('creative-status-inconsistent', 'creativeAcceptance.status', 'ai-reviewed 表示做过代理审片：reviews[] 里应有 reviewerKind = ai 的 comment');
+    push('creative-status-inconsistent', 'creativeAcceptance.status', 'ai-reviewed 表示有 AI 看过：reviews[] 里应有 reviewerKind = ai 的 comment');
   }
 
   return { ok: diagnostics.length === 0, diagnostics };

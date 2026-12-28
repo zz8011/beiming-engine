@@ -20,7 +20,7 @@
 ## 怎么跑
 
 - 开工先跑 `beiming doctor`（本机缺什么）和 `beiming capabilities`（能做什么、不能做什么）。没有 `npm link` 时把 `beiming` 写成 `node tools/cli.mjs`。
-- 做片：读 [routes/README.md](routes/README.md) 选路线，`beiming new <a|b|c|d> <名字> --title <片名>`，再 `beiming film build films/<名字>`（终渲加 `--final`）。机器 QA 门退出码 0 才写「代理检查通过」；交付以 `beiming film status films/<名字>` 显示 `accepted` 为准。
+- 做片：读 [routes/README.md](routes/README.md) 选路线，`beiming new <a|b|c|d> <名字> --title <片名>`，之后每一步敲什么看 `beiming film status films/<名字>`：写需求 → 样张给用户看 → 小样另找 agent 看片 → 毛病有着落 → 终渲（`beiming film build films/<名字> --final`）。没走完终渲会被拒（[规矩](docs/creative-review/README.md)）。机器 QA 门退出码 0 才写「代理检查通过」；交付以 `beiming film status films/<名字>` 显示 `accepted` 为准。
 - 给 agent 的 MCP 入口只有 `beiming mcp connect`（八个工具，见 [beiming/api/RENDER.md](beiming/api/RENDER.md)）；建模的工具在 `packages/for3d/`。
 - 全部命令见 [docs/CLI.md](docs/CLI.md)，写插件见 [docs/PLUGINS.md](docs/PLUGINS.md)。
 

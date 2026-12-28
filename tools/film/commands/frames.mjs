@@ -55,19 +55,20 @@ export const renderSpec = {
     '--frames': stillsSpec.options['--frames'],
     '--shot': { type: 'string', arg: '<镜头 id>', help: '渲整个镜头（按 film.json 的镜头表）' },
     '--clip': { type: 'bool', help: '把连续帧段拼成 range.mp4（看动作用）' },
-    '--delivery-mode': { type: 'string', arg: '<automatic|review>', help: '交付模式：automatic（默认，无人工前置闸）或 review（look / animatic / final 人工审阅）' },
-    '--final': { type: 'bool', help: '终渲质量；人工闸加 --delivery-mode review；不给帧段时等于 build --final' },
+    '--delivery-mode': { type: 'string', arg: '<automatic|review>', help: '交付模式：automatic（默认：新片要走完看片流程才放行，老作品直接出）或 review（更严：look、animatic 都要用户认可或带原话的豁免）' },
+    '--final': { type: 'bool', help: '终渲质量，规矩和 build --final 相同（新片要先走完看片流程；要用户逐步认可的加 --delivery-mode review）；不给帧段时等于 build --final' },
     ...COMMON,
   },
 };
 
 export const STILLS_DOC = {
-  summary: '风格关键帧（D08 第一道闸 look）：按交付画幅渲几张静帧并拼成联系表',
+  summary: '样张（D08 第一道闸 look）：按交付画幅渲几张静帧并拼成联系表，给用户看画风',
   usage: ['beiming film stills <作品目录> [--frames 0,48,96 | --times 1.5,2.9] [选项]'],
   description: [
     '不给帧号时，每个镜头取中间一帧；film.json 没写镜头表时取片长 1/6、1/2、5/6 处。已渲过且输入没变的帧直接复用。',
     '产物：<作品>/out/<run-id>/stills/f000048.jpg … frames.json contact.jpg run.json；更新 out/latest-stills。',
-    '给用户看完，按用户原话记录：beiming film review approve look <作品目录> --quote "…" --source "…" --reviewer "…"',
+    '给用户看完，按用户原话记录：beiming film review approve look <作品目录> --quote "…" --source "…" --reviewer "…"。',
+    '新片每部都要有这一条才出得了正式版；用户说这部不用看样张的，按原话记 review waive look。',
   ],
   examples: ['beiming film stills films/my-film', 'beiming film stills films/my-film --frames 0,48,96'],
 };
@@ -78,7 +79,7 @@ export const RENDER_DOC = {
   description: [
     'A / C 用 engine/render/still.mjs，B 用 native.mjs --at，D 用光追渲染程序（threert-render serve）。帧号从 0 起，a:b 是半开区间（含 a 不含 b），与 film.json 的镜头表同口径。',
     '产物：<作品>/out/<run-id>/frames/ frames.json contact.jpg run.json（--clip 时另有 range.mp4）；更新 out/latest-render。',
-    '--final --delivery-mode review：先查 look / animatic 闸门，没有用户认可或用户豁免记录时退出码 4、一帧不渲；不给帧段时等于 build --final（整片终渲）。',
+    '--final：规矩和 build --final 相同，新片没走完看片流程、或加了 --delivery-mode review 而 look / animatic 没有用户认可或豁免时，退出码 4、一帧不渲；不给帧段时等于 build --final（整片终渲）。',
     '（整片按镜头局部重渲属于渲染器 v2，P04·R4 合入后这里改为转调 video.mjs --shots。）',
   ],
   examples: ['beiming film render films/my-film --frames 0:24', 'beiming film render films/my-film --shot S2 --clip'],

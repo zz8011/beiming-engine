@@ -1,6 +1,6 @@
 # A · 北冥风格路线 · WebGL 三渲二
 
-终渲默认自动交付模式：`beiming film build films/<名字> --final` 无需 look / animatic 用户原话，机器 QA 照常执行。需要逐步人工审阅时加 `--delivery-mode review`，沿用 look → animatic → final 记录；只有真实成片认可才可写 accepted。
+正式出片（`beiming film build films/<名字> --final`）：`beiming new` 新建的片子要先走完看片流程才放行——写好需求和每镜说明，用户认可样张，小样有人看过、毛病都有着落；走到哪一步、下一步做什么，`beiming film status films/<名字>` 随时会说，规矩见 [审片总页](../../docs/creative-review/README.md)「新片的看片流程」。没有流程标记的老作品照旧直接出。用户要逐步审阅的加 `--delivery-mode review`，look、animatic 都等用户认可。机器 QA 哪一种都必过；只有用户认可了真实成片才可写 accepted。
 
 > 路线手册。第一次进仓库、要用这条路线做片，读完这一份就能开工；四条路线怎么选见 [routes/README.md](../README.md)。
 > 导演方法、画面规范与五章工艺在 [routes/directing/](../directing/README.md)，这里只写 A 路线怎么落地，不重复它们。
@@ -30,27 +30,31 @@ beiming fonts fetch --only ma-shan-zheng,noto-sans-sc   # 模版用的两款 OFL
 beiming new a my-film --title 晨渡                        # 模版 → films/my-film/（作品名用小写 ASCII，片名用 --title）
 beiming fonts subset films/my-film                        # 按 film.json 的 texts 生成本片字体子集；缺字直接失败
 beiming film check films/my-film                          # 只读检查：作品描述、页面契约、档位、镜头表、闸门
-beiming film stills films/my-film                         # 风格关键帧 + 联系表 → 给用户看（look 闸）
-beiming film animatic films/my-film                       # 半分辨率动态预演 → 给用户看（animatic 闸）
-beiming film build films/my-film --final                  # 终渲（默认自动交付，机器 QA 必过；启用 look/animatic 人工前置闸加 --delivery-mode review）
-beiming film status films/my-film                         # 任何时候：闸门、最近一次运行、下一步
+beiming film stills films/my-film                         # 样张 + 联系表 → 给用户看，认可按原话记（look 闸）
+                                                          # 再往下之前，写好 brief.md 和 film.json 里每镜的 purpose
+beiming film animatic films/my-film                       # 小样：半分辨率动态预演
+beiming film review watch films/my-film                   # 另找一个没参与制作的 agent 看片；答卷、着落敲什么它会接着说
+beiming film build films/my-film --final                  # 正式出片：上面都走完才放行，机器 QA 必过
+beiming film status films/my-film                         # 任何时候：走到哪一步、下一步做什么
 ```
 
-模版本身就是一部 8 秒、两个镜头、能直接出片的完整作品（见「参考作品」第一行）。**改片之前先跑一遍原样出片**（工作版与默认自动交付模式的 `--final` 都不查人工前置闸，需要逐步人工审阅时加 `--final --delivery-mode review`），确认环境是好的。
+模版本身就是一部 8 秒、两个镜头的完整作品（见「参考作品」第一行）。**改片之前先原样出一组静帧**（`beiming film stills`，不用写任何说明），确认环境是好的；整片要等需求和每镜说明写好才出。
 
-**从定调到交付：三道闸**（决定 D08：look → animatic → final）。默认自动交付模式（`--final`）不拦 look / animatic 人工前置闸，机器 QA 照常执行；需要逐步人工审阅时加 `--final --delivery-mode review`，每道闸都停下来请用户看，用户的原话用 `beiming film review approve <闸> films/<名> --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"` 记下。**agent 不得自己批准、不得替用户写原话**；用户说「不用看了」就按原话记豁免（`review waive`）。无论哪种模式，「已交付 / 用户已认可」只能由 final 闸认可后的 run.json（accepted）生成。
+**从定调到交付：三道闸**（决定 D08：look → animatic → final）。新片的 look 每部都要用户点头；animatic 平时由另找的 agent 看片把关，用户认可或豁免了就不用再看；final 是用户看完成片。用户要逐步审阅的，出片加 `--final --delivery-mode review`，每道闸都停下来请用户看。用户的原话用 `beiming film review approve <闸> films/<名> --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"` 记下。**agent 不得自己批准、不得替用户写原话**；用户说「不用看了」就按原话记豁免（`review waive`）。无论哪种走法，「已交付 / 用户已认可」只能由 final 闸认可后的 run.json（accepted）生成。
 
 | # | 做什么 | 产物 | 依据 |
 |---|---|---|---|
 | 1 | 接需求：片长（帧）、画幅、交付档位、路线理由、能力边界核对 | 阐述 §0–§2 | [DIRECTING 步骤 1](../directing/DIRECTING.md)、§2.1 能力边界 |
 | 2 | 写阐述（小样填必填表即可） | `films/<名>/TREATMENT.md` | [templates/TREATMENT.md](../directing/templates/TREATMENT.md) |
 | 3 | **定调**：选已登记的画风，或按定调流程做新画风；出 3–5 张钥匙帧 + 色彩脚本条 + 灰度与剪影检查 | `film stills`、`?sil=1` 剪影帧 | [LOOKDEV.md](LOOKDEV.md)、[VISUAL-DESIGN §1–§3](../directing/VISUAL-DESIGN.md) |
-| ⛔ | **look 闸**（`--delivery-mode review`）：用户认可钥匙帧之前，不许把片子做长 | `films/<名>/review/look-*.json` | D08 |
+| ⛔ | **look 闸**（新片每部都要）：用户认可钥匙帧之前，不把片子做长，也出不了正式版 | `films/<名>/review/look-*.json` | D08 |
 | 4 | 镜头表与事件表写进 `film.json`（整数帧；切点、事件、字幕同源） | `film.json` | [animation §5](../directing/craft/animation.md)、附录 C6 |
 | 5 | 动态预演：同一条时间轴、半分辨率、带声音事件 | `film animatic` | [DIRECTING 步骤 7.5](../directing/DIRECTING.md) |
-| ⛔ | **animatic 闸**（`--delivery-mode review`）：用户确认节奏与镜头 | `review/animatic-*.json` 或豁免 | D08 |
+| 5b | **看片**：另找一个没参与制作的 agent 看小样，必须处置的毛病都有着落 | `review/animatic-*.json` | [审片总页](../../docs/creative-review/README.md) |
+| ⛔ | **animatic 闸**（出片加 `--delivery-mode review` 时）：用户确认节奏与镜头；用户认可或豁免了，上一行算过 | `review/animatic-*.json` 或豁免 | D08 |
 | 6 | 制作：造型、着色、底板、后期、片名、声音（逐层对照「能力清单」） | 镜头模块、`sound.py` | 五章工艺 |
 | 7 | 终渲 + 机器 QA（规格、BT.709 tv、响度、黑场闪帧、切点、读字与缺字、对比度、声画对位、露边） | `out/<运行号>/`、`qa/report.json` | 「验收」 |
+| 7b | **正式版再看一遍**：再换一个 agent，毛病和着落列在送审页上 | `out/<运行号>/player.html` | [审片总页](../../docs/creative-review/README.md) |
 | ⛔ | **final 闸**：用户全速带声看完整片 | `review/final-*.json` | D08 |
 
 ## 一部作品的目录
@@ -59,7 +63,8 @@ beiming film status films/my-film                         # 任何时候：闸�
 
 ```
 films/<名字>/
-  film.json      作品描述 v2：唯一的时间与规格来源（下面「契约」）；页面、声音、QA 都读它
+  brief.md       需求六节：需求原文、给谁看、规格、路线、画风、素材授权；写好才出整片（新建时放好空白稿）
+  film.json      作品描述 v2：唯一的时间与规格来源（下面「契约」）；页面、声音、QA 都读它；每镜的 purpose 写观众必须看见什么
   index.html     页面入口：importmap 把 three 指到根目录的 /node_modules，再加载 main.js
   main.js        入口：读 film.json → 字体子集 → 画风注册表 → 按镜头表加载镜头模块 → 显示层（片名、副标题）
   world.js       各镜头共用的世界：色指定、材质（含皴与层理）、三维主体、水面、太阳与罩色、手绘层、构图反算机位
@@ -67,7 +72,7 @@ films/<名字>/
   title.js       片名题写（墨色洇开，任何字都能用，不需要笔画骨架）
   sound.py       声音：读 film.json 的帧数与事件 → mix.wav，写完自检每个事件的声画对位
   fonts/         本片字体子集 + fonts.json（清单与覆盖率）+ OFL 许可全文（tools/fonts/subset.mjs 生成，提交）
-  review/        闸门审阅记录（film review 写，提交）；runs/ 是每版终渲的摘要（build --final 写，提交）
+  review/        用户的原话、看片的答卷和毛病的着落（film review 写，提交）；runs/ 是每版终渲的摘要（build --final 写，提交）
   README.md      三五行：改哪里、怎么出片
   out/           成片与中间文件，不提交
 ```
@@ -117,7 +122,7 @@ films/<名字>/
 
 **着色与描边**：卡通材质只取第一盏 `castShadow` 平行光的方向与投影，颜色全按色板给（`NoToneMapping`）；只有 `userData.outline === true` 的网格描边（`toonKind().bind` 会设），底板、水面、辉光不描边；后期像素量按 `refHeight`（1080）标定。
 
-**产物**：统一出片只写 `films/<名>/out/<运行号>/`（master.mp4、web.mp4、player.html、run.json、qa/report.json、contact.jpg；`out/latest` 指向最近一次跑完的运行），不提交成片、帧序列、wav。终渲另在 `films/<名>/review/runs/<运行号>.json` 留一份摘要（成片指纹与机器 QA 结论），随作品提交；同一档位重出终渲前上一版要先有审片结论（见 [tools/film/README.md](../../tools/film/README.md) §1）。
+**产物**：统一出片只写 `films/<名>/out/<运行号>/`（master.mp4、web.mp4、player.html、run.json、qa/report.json、contact.jpg；`out/latest` 指向最近一次跑完的运行），不提交成片、帧序列、wav。终渲另在 `films/<名>/review/runs/<运行号>.json` 留一份摘要（成片指纹与机器 QA 结论），随作品提交；同一档位重出终渲前，上一版要先有看片记录或用户的结论（见 [tools/film/README.md](../../tools/film/README.md) §1）。
 
 ## 验收
 
@@ -126,12 +131,13 @@ films/<名字>/
 1. **统一出片与机器 QA**：`beiming film build films/<名>` 跑完 QA 全部硬门（规格、BT.709 tv 标注、响度、黑场与闪帧、切点、读字时长与安全区、对比度、缺字、声画对位、底板露边、AIGC 标识）；任何硬门失败退出码 4，逐项见 `out/<运行号>/qa/report.json`。单独复查：`beiming film qa films/<名>`。
 2. **字体与画风**：`beiming fonts subset films/<名> --check` 退出码 0；在引擎仓库里再跑 `node tools/repo-check.mjs --only route-a`，无错误（画风、lookPreset、镜头表、字体清单、底板登记）。
 3. **声画对位**：`sound.py` 自己在混音上测每个事件的起音，声音早于画面或晚 1 帧以上退出码 4；输出的 JSON 里 `errFrames` 记下实际误差。
-4. **代理审片**（agent 可做，结论只能写「代理检查通过」，用 `beiming film review note` 记）：
+4. **自查**（做片的 agent 做，结论只能写「代理检查通过」，不给自己打分）：
    - 联系表与切点 ±3 帧：运行目录里的 `contact.jpg`；
    - 构图：`beiming film stills films/<名> --query guides=1`（三分线、90%/93% 安全区、文字方框）；
    - 剪影：`--query sil=1`，缩到 160 px 宽仍认得出主体；
-   - 明度：`ffmpeg -i <帧>.jpg -vf "format=gray,scale=240:-2,gblur=sigma=2" <缩略图>.png`，主体仍是第一落点；
-   - 六维自评（风格还原、质感、叙事清楚、镜头与节奏、构图与留白、声画与文字，各 10 分，6 分 = 方向对但粗糙，8 分 = 小修可交付），标尺见 [docs/quality/RUBRIC.md](../../docs/quality/RUBRIC.md)。
+   - 明度：`ffmpeg -i <帧>.jpg -vf "format=gray,scale=240:-2,gblur=sigma=2" <缩略图>.png`，主体仍是第一落点。
+
+   查完另找一个没参与制作的 agent 看片：`beiming film review watch films/<名>`。
 5. **确定性**（改了时间相关代码或共用材质时必做，工具只在引擎仓库里有）：`node tools/baseline/determinism.mjs films/<名>`——新页面单帧、乱序、从头顺序三种渲法的像素哈希一致（默认覆盖切点前后）。
 6. **人工观看**：用户或指定审片人全速带声看完整片，原话记进 final 闸。
 
@@ -152,7 +158,7 @@ films/<名字>/
 - **颗粒只加一次**：页面内 `grain` 与封装阶段的颗粒二选一。
 - **GPU 后端**：macOS 默认 Metal；Windows / Linux 的 RTX 机器设 `BEIMING_ANGLE=vulkan`，否则可能落到核显或软件渲染（统一出片默认拒绝软件渲染，退出码 3）。
 - **新作品不改 `films/beiming-10s/src/`、`engine/` 已有模块**：《北冥》原片与参考帧是基准；共享能力缺了，在 `engine/` 对应层加新模块并写中文头注释，改已有模块要先出基线再逐像素比对。
-- **画风认可靠钥匙帧签认，不靠风格锁**：九分钟版锁了画风、沿用了原版文件，做完 540 秒仍被否（`cases/entries/local-beiming-film-9min.md`）。look 闸之前不许把片子做长（程序默认自动交付、不拦，加 `--delivery-mode review` 才拦）。
+- **画风认可靠钥匙帧签认，不靠风格锁**：九分钟版锁了画风、沿用了原版文件，做完 540 秒仍被否（`cases/entries/local-beiming-film-9min.md`）。look 闸之前不许把片子做长；新片没过这一关，正式版出不来。
 
 ## 参考作品
 

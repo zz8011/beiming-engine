@@ -119,8 +119,11 @@ beiming setup                                # 只需一次：放进引擎文件
 beiming new a my-film --title 晨渡           # 从路线模版生成 films/my-film/；b、c、d 同理
 beiming fonts fetch --only ma-shan-zheng,noto-sans-sc   # 仅 A 路线需要，每个做片文件夹一次：取回模版用的两款字体（约 24 MB，不进 git）
 beiming fonts subset films/my-film           # 仅 A 路线需要：按片中文字生成子集
+beiming film stills films/my-film            # 先看几张静帧（样张）
+# 写清楚拍什么：需求写进 films/my-film/brief.md，film.json 里每个镜头写一句观众必须看见什么
 beiming film build films/my-film             # 出工作版，产物在 films/my-film/out/<run-id>/
-beiming film build films/my-film --final     # 终渲并跑自动质检
+beiming film status films/my-film            # 看片流程走到哪一步、下一步敲什么：样张你认可、小样有人看过，才出正式版
+beiming film build films/my-film --final     # 正式版，并跑自动质检
 ```
 
 `films/` 里的作品归你。装了新版引擎后，第一次在这个文件夹里敲 `beiming` 会自动换上新的引擎文件，不碰 `films/`；重装、卸载也不碰。检出了仓库的，直接在仓库里从 `beiming new` 开始。B 路线用的渲染程序装包时已经拉好；在引擎仓库里也可以用 `beiming b build-runtime` 自己编译（要 Rust、Bun 和显卡驱动）。D 路线的渲染程序不随引擎提供，手上有的用 `BEIMING_PT_BIN` 指过去；每个做片文件夹第一次出 D 的片子前，先取片名用的字体：`beiming fonts fetch --only noto-sans-sc`（约 18 MB）。选哪条路线看 [routes/README.md](https://github.com/zz8011/beiming-engine/blob/main/routes/README.md)，全部子命令看 `beiming --help` 和 [docs/CLI.md](https://github.com/zz8011/beiming-engine/blob/main/docs/CLI.md)。
@@ -172,7 +175,7 @@ npm run cases:restore -- style-02-watercolor --source-only # 还原一条归档�
 - **一份作品描述**：镜头与事件一律整数帧，作品描述是唯一的时间来源（[engine/production](https://github.com/zz8011/beiming-engine/blob/main/engine/production/README.md)）。
 - **自动质检**：出片链末尾自动核对帧数、尺寸、音轨、解码与页面文字（[判据](https://github.com/zz8011/beiming-engine/blob/main/docs/quality/QA-GATE.md)）。
 - **画面基线**：改动共享画面须与登记的基准帧逐像素比对，有意变更须人工审批（[规则](https://github.com/zz8011/beiming-engine/blob/main/docs/style-baselines/POLICY.md)）。
-- **三道闸**：启用人工审片时，风格关键帧、动态预演和终渲只能由用户放行，终渲被认可后才可写「已交付」（[创作闸门](https://github.com/zz8011/beiming-engine/blob/main/docs/creative-review/README.md)）。
+- **看片流程**：新建的片子，样张要用户认可，小样要另一个没参与制作的 agent 看过、毛病条条有着落，才出得了正式版；用户认可成片后才可写「已交付」（[审片总页](https://github.com/zz8011/beiming-engine/blob/main/docs/creative-review/README.md)）。
 
 ## 画面引擎九层
 

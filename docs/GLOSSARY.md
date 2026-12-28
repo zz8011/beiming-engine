@@ -51,9 +51,12 @@
 
 | 词 | 是什么 | 对外 | 出处 |
 |---|---|---|---|
-| 闸门 look / animatic / final | 三道创作闸（D08）：风格关键帧 → 动态预演 → 终渲；默认自动交付不拦，加 `--delivery-mode review` 时每道都由用户看过、按原话记录，agent 不得自己批准 | 可以 | [creative-review](creative-review/README.md) |
+| 闸门 look / animatic / final | 三道创作闸（D08）：样张 → 动态预演 → 终渲。新建的片子每部都要用户认可样张；加 `--delivery-mode review` 时，look 与 animatic 都要用户看过。用户的话按原话记录，agent 不得自己批准 | 可以 | [creative-review](creative-review/README.md) |
+| 样张 / 小样 / 正式版 | 样张是给用户定画风的静帧；小样是动态预演或工作版，给看片的 agent 找毛病；正式版是加 `--final` 出的终渲 | 可以 | 同上 |
+| 看片 | 另找一个没参与制作的 agent，照 `review watch` 给的材料逐镜答题；它提的毛病和用户的意见，都用 `review settle` 逐条写着落（改了、不是毛病、用户说不改） | 可以 | 同上 |
+| 送审页 | 运行目录里的 `player.html`：片子旁边列着有没有人看过、毛病和着落、还有什么要用户定 | 可以 | 同上 |
 | accepted | 用户认可了这一版终渲后 run.json 的状态；「已交付」「用户已认可」只能由它生成 | 内部；对外写「已交付」也只在 accepted 时 | [tools/film/README.md](../tools/film/README.md) |
-| 代理审片（comment） | agent 自己的审片结论，用 `review note` 记成 comment，留证据、不放行任何闸 | 内部 | 同上 |
+| 备注（comment） | agent 自己的话，用 `review note` 记成 comment，留证据、不放行任何闸；看片的答卷和着落也存成 comment | 内部 | 同上 |
 | 审片记录 | `films/<名>/review/<闸>-<日期>.json`，只记用户原话；没有原话的豁免只记为内部说明（comment），不放行终渲 | 内部 | 同上 |
 | 运行目录 | 一次出片的全部产物所在目录 `films/<名>/out/<run-id>/`；run-id 的格式是 `YYYYMMDD-HHMMSS-<提交前 8 位>[-dirty]` | 内部 | 同上 |
 | latest 指针 | `out/latest` 文件，内容是最近一次完整跑完且没失败的出片的 run-id（含 `--no-qa` 与 `--size` 工作版，那次是否可交付看它的 run.json）；不是符号链接 | 内部 | 同上 |

@@ -220,7 +220,7 @@ console.log('缺文件', r({ ...t, assets: { ...t.assets, manifest: 'nope/none.j
 
 - `delivery/render-result.json` 就是现有的 RenderResult 模板：`technicalAcceptance` 与 `creativeAcceptance` 分开，`accepted` 要求两者都通过、创作验收必须记录可见事件和风格对照（`engine/production/project.js` 第 371 行起的 `validateRenderResult`）。
 - `delivery/checks/` 放质检证据，都被 `technicalAcceptance.evidence` 引用：`probe.json`（帧数、尺寸、fps、色彩标签）、`cuecheck.json`、`readcheck.json`、`loudness.json`（对最终 AAC 测：积分响度、真峰值，短片另记最大短期与最大瞬时响度；判定门槛读 ProjectSpec 的 `audio`）。数字一律存数值，不存 ffprobe 输出的字符串。
-- 人工观看记录（审片人、日期、原话）写进 `creativeAcceptance`，由人填写；代理审片证据放 `delivery/checks/`，结论写"代理检查通过"（[DIRECTING.md 步骤 10](DIRECTING.md)）。
+- 人工观看记录（审片人、日期、原话）写进 `creativeAcceptance`，由人填写；做片的 agent 自查的证据放 `delivery/checks/`，结论写"代理检查通过"；看片的答卷由 `beiming film review answer` 写进 `review/`（[DIRECTING.md 步骤 10](DIRECTING.md)）。
 
 `cuecheck.json` 建议结构：
 

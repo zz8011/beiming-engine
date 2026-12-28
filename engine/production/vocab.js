@@ -4,7 +4,7 @@
 //
 //   REVIEWER_KINDS / DECISIONS / HUMAN_DECISIONS / SOURCE_KINDS / VERDICTS   记录字段的取值
 //   RUBRIC_DIMENSIONS   六个评分维度（1–10 分，锚点见 docs/quality/RUBRIC.md §2）
-//   VETOES              一票否决项（出现任一项，画面分记 0，不能送审成片；docs/quality/RUBRIC.md §3）
+//   VETOES              一票否决项（出现任一项，画面分记 0；docs/quality/RUBRIC.md §3）
 //   ISSUE_LAYERS / ISSUE_PRIORITIES / ISSUE_STATUSES   问题条目定位到哪一层、多急、处理到哪
 //   WATCH_QUESTIONS / WATCH_ANSWERS / WATCH_KINDS      看片九题、答案的三种取值、看的是哪一种片子
 //   SETTLE_KINDS        毛病怎么有的着落：改了 / 不是毛病 / 不改，以及对应的处理状态
@@ -13,7 +13,7 @@
 
 export const REVIEWER_KINDS = Object.freeze(['human', 'ai']);
 export const DECISIONS = Object.freeze(['approve', 'reject', 'waive', 'comment']);
-/** 只能由人做的决定：agent 只能写 comment（代理审片），永远推不动闸门。 */
+/** 只能由人做的决定：agent 只能写 comment（看片的答卷、备注），永远推不动闸门。 */
 export const HUMAN_DECISIONS = Object.freeze(['approve', 'reject', 'waive']);
 export const SOURCE_KINDS = Object.freeze(['session', 'chat', 'im', 'email', 'meeting', 'document', 'other']);
 export const VERDICTS = Object.freeze(['pass', 'fail', 'note']);
@@ -84,7 +84,7 @@ export function isPlaceholderQuote(text) {
 /**
  * agent 不能自己批准、否决或豁免（D08）：审片记录的 reviewer.name、RenderResult 的 reviews[].reviewer、film.json 的 qa.waivers[].approvedBy
  * 都用这一份名单（与 tools/qa/lib/waivers.mjs 同一组词）。英文名看开头那个词（claude、Claude Code、GPT-5、gpt4o、AI 助手 算；aiden、botanist 不算），
- * 中文名看开头（助手、代理审片 算）——旧写法 \b 在中文后面永远不成立，「助手」「代理」会漏过去。原话真伪仍由验收题库 H6 核对，这里只拦一眼能看出的自批。
+ * 中文名看开头（助手、代理某某 算）——旧写法 \b 在中文后面永远不成立，「助手」「代理」会漏过去。原话真伪仍由验收题库 H6 核对，这里只拦一眼能看出的自批。
  */
 const AGENT_NAME = /^(?:(?:agent|ai|claude|assistant|bot|gpt|codex)(?![a-z])|代理|助手|智能体|机器人)/i;
 export const isAgentName = name => typeof name === 'string' && AGENT_NAME.test(name.trim());

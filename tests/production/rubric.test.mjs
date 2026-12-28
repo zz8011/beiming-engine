@@ -66,8 +66,5 @@ test('README.md 的状态文字与关口和 state.js / review.js 一致；同目
   const md = doc('README.md');
   for (const label of Object.values(STATE_LABELS)) assert.ok(md.includes(label), `状态文字「${label}」`);
   for (const g of RECORD_GATES) assert.ok(md.includes(`\`${g}\``), `关口 ${g}`);
-  for (const f of ['SOP.md', 'SCORING-GUIDE.md', 'review.template.md', 'issue.schema.json']) assert.ok(existsSync(join(REPO, 'docs', 'creative-review', f)), f);
-  // 送审单模板的评分表覆盖全部维度
-  const tpl = doc('review.template.md');
-  for (const [id, label] of Object.entries(RUBRIC_DIMENSIONS)) assert.ok(tpl.includes(`\`${id}\` ${label}`), `送审单缺 ${id}`);
+  for (const f of ['SOP.md', 'SCORING-GUIDE.md', 'issue.schema.json']) assert.ok(existsSync(join(REPO, 'docs', 'creative-review', f)), f);
 });

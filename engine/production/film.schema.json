@@ -141,7 +141,7 @@
     },
     "gates": {
       "type": "object",
-      "description": "三道闸只能全开（required）；跳过要在 review/ 里记录用户原话的豁免",
+      "description": "三道闸只能全开（required）；跳过 look、animatic 要在 review/ 里记录用户原话的豁免，final 不能跳过",
       "properties": { "look": { "const": "required" }, "animatic": { "const": "required" }, "final": { "const": "required" } },
       "additionalProperties": false
     },

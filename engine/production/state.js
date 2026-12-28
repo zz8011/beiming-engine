@@ -24,7 +24,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { FilmError, loadFilm, loadProfiles } from './film-core.js';
-import { flowStatus, humanIssues, usesFlow } from './flow.js';
+import { flowStatus, humanIssues, skippedFlow, usesFlow } from './flow.js';
 import { REPO_ROOT, readJsonFile } from './io.js';
 import { validateRenderResult } from './project.js';
 import { GATES, HUMAN_DECISIONS, buildReview, finalReviewsFor, gateVerdict, previousFinalProblem, previousFinalVerdict, readReviews, recordTime, validateReview, writeReview } from './review.js';
@@ -216,6 +216,7 @@ export function filmStatus(target, { loaded = null, deliveryMode = 'automatic', 
   const lookOk = passed('look'), animaticOk = lookOk && passed('animatic');
   const effectiveProfile = resolveProfileOption(profile, film.output.profile);
   const flow = flowStatus(L.filmDir, { loaded: L, profile: effectiveProfile });
+  if (skippedFlow(film)) diagnostics.push({ level: 'warning', code: 'flow-skipped', path: 'film.json:flow', message: '这部片没走看片流程：film.json 里的 "flow": 1 被去掉了' });
   const previousFinal = flow ? flow.previous : previousFinalVerdict(L.filmDir, effectiveProfile, reviews.records, { filmId: film.id });
   if (previousFinal?.blocked && previousFinal.reason) {
     diagnostics.push({ level: 'error', code: 'final-summary-invalid', path: 'review/runs', message: previousFinal.reason, hint: previousFinalProblem(previousFinal).hint });
@@ -255,7 +256,7 @@ export function filmStatus(target, { loaded = null, deliveryMode = 'automatic', 
 
   const cmd = `node engine/production/film.js review ${L.filmDir === resolve(L.filmDir) ? '<作品>' : L.filmDir}`;
   // 卡住状态往上走的那一步（至多一步）；⛔1 结构确认只记录不阻断，单列为建议，不能当成交付或终渲的前置
-  // 上一版终渲没有结论时终渲会被拒：下一步是先记结论，不是直接终渲
+  // 上一版终渲没有结论时终渲会被拒：下一步是先记结论，不是接着再出一版
   const recordPrevious = previousFinal?.blocked
     ? (previousFinal.reason
       ? `终渲摘要校验失败：${previousFinal.reason}。${previousFinalProblem(previousFinal).hint}`
@@ -303,7 +304,7 @@ export function recordReview(target, input, { dryRun = false, now = new Date() }
  * 运行记录的创作验收（附录 C8 的 creativeAcceptance）：只收 final 关口、看过这次成片（reviewed 里有 runShas 之一）的有效记录。
  *   accepted     最后一条人工结论是 approve（且状态机现算也是 accepted 时，出片编排才应把 run.json 的 status 写成 accepted）
  *   rejected     最后一条人工结论是 reject
- *   ai-reviewed  只有 agent 的代理审片（comment）
+ *   ai-reviewed  只有 agent 的 comment（看片的答卷、备注）
  *   not-reviewed 没有看过这次成片的记录
  * reviews[] 的形状满足 project.js 的 validateCreativeAcceptance：{ reviewerKind, reviewer, decision, quote?, source?, scores?, vetoes?, evidenceFrames?, record }。
  */

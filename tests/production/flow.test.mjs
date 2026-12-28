@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { BRIEF_SECTIONS } from '../../engine/production/brief.js';
 import { flowStatus, humanIssues, issueLedger, shellPath } from '../../engine/production/flow.js';
 import { validateReview, writeReview } from '../../engine/production/review.js';
-import { recordReview } from '../../engine/production/state.js';
+import { filmStatus, recordReview } from '../../engine/production/state.js';
 import { minimalFilm, tempFilm } from './helpers.mjs';
 
 const BRIEF = BRIEF_SECTIONS.map(s => `## ${s.title}\n\n这一节写了具体内容。\n`).join('\n');
@@ -53,6 +53,9 @@ const using = fn => { const s = setup(); try { return fn(s); } finally { s.clean
 test('没有 flow 标记的作品不归它管', () => {
   const t = tempFilm(minimalFilm());
   try { assert.equal(flowStatus(t.dir), null); } finally { t.cleanup(); }
+  // 新建的片子把标记删掉了：照老作品走，但看状态会写明
+  const skipped = tempFilm(flowFilm({ flow: undefined }), { 'brief.md': BRIEF });
+  try { assert.deepEqual(filmStatus(skipped.dir).diagnostics.filter(d => d.code === 'flow-skipped').map(d => d.level), ['warning']); } finally { skipped.cleanup(); }
 });
 
 test('没写清楚：动态预演和正式出片都挡，逐处点名；写好以后第一件事是出样张', () => {

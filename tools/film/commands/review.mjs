@@ -4,7 +4,7 @@
 //   reject  <闸> <作品>   用户要求修改：同上，--issues 记逐条意见（「72: 雾太浓；S2: 天色太亮」，开头的数字另记成证据帧）；
 //                        --issues-file 给结构化的问题条目（哪一帧或帧段，可再写哪一镜；十二层里的哪一层、多急），--must-change 写下次必须改什么
 //   waive   <闸,闸> <作品> 豁免：--reason 必填；--quote/--source 给了才是用户豁免（才放行 --final），否则只记内部说明（comment）
-//   note    <闸> <作品>   agent 的代理审片（decision = comment，reviewer = ai），留证据但不放行任何闸
+//   note    <闸> <作品>   agent 自己的备注（decision = comment，reviewer = ai），留证据但不放行任何闸
 //   status  <作品>        各闸当前状态
 //   watch / answer / settle  <作品>   新片的看片流程：打包看片材料、收答卷、给毛病一个着落（commands/watch.mjs）
 // final 闸的 approve 会把那次终渲的 run.json 写成 accepted（技术验收已通过、记录完整时）——这是「已交付」的唯一来源。
@@ -55,7 +55,7 @@ export const REVIEW_DOC = {
     'beiming film review approve <look|animatic|final> <作品目录> --quote "<用户原话>" --source "<出处>" --reviewer "<审阅人>" [--run <run-id>] [--issues "…"]',
     'beiming film review reject  <look|animatic|final> <作品目录> --quote "<用户原话>" --source "<出处>" --reviewer "<审阅人>" [--issues "72: 雾太浓；S2: 天色太亮"] [--issues-file <文件.json>] [--must-change "…"]',
     'beiming film review waive   <look,animatic> <作品目录> --reason "<理由>" [--quote "<用户原话>" --source "<出处>"]',
-    'beiming film review note    <look|animatic|final> <作品目录> --note "<代理审片结论>" [--run <run-id>] [--issues "…"] [--issues-file <文件.json>]',
+    'beiming film review note    <look|animatic|final> <作品目录> --note "<备注>" [--run <run-id>] [--issues "…"] [--issues-file <文件.json>]',
     'beiming film review status  <作品目录>',
     'beiming film review watch   <作品目录> [--run <run-id>]',
     'beiming film review answer  <作品目录> --file <答卷>',
@@ -67,7 +67,7 @@ export const REVIEW_DOC = {
     '三道闸（决定 D08）：look 风格关键帧（film stills）→ animatic 动态预演（film animatic）→ final 终渲（film build --final）。',
     '记录写在 <作品>/review/<闸>-<YYYY-MM-DD>[-n].json（随作品源码提交，格式同作品描述包 engine/production/review.js）。',
     '铁律：approve / reject / waive 只记用户（或用户指定的审阅人）说过的原话，原话要能在会话里逐字找到；agent 不得自己批准，',
-    '也不得把「技术检查通过」写成「用户认可」。agent 自己的审片结论用 note（记成 comment，不放行任何闸）。',
+    '也不得把「技术检查通过」写成「用户认可」。agent 自己的检查结论用 note（记成 comment，不放行任何闸）。',
     '没有用户原话的 waive 只记一条内部说明（comment），只用于自检，不放行终渲；final 闸不能豁免。',
     'final 闸 approve 后，那次终渲的 run.json 才会是 accepted——「已交付 / 用户已认可」只能由它生成。',
     '重出终渲之前，同一档位的上一版（机器 QA 通过的）要先有一条看过它的 final 记录：approve / reject，或 agent 的 note（加 --run <run-id>）；新片要有人看过才算，agent 的 note 不算。',
@@ -209,14 +209,14 @@ export async function reviewCommand(opts, positionals) {
   const dimensions = [...new Set((issueItems || []).map(x => x?.dimension).filter(Boolean))];
   const seen = r => r.reviewed || hashFiles(film, shownFiles(r.dir, r.run));
   if (action === 'note') {
-    if (!opts.note) throw usage('note 要写 --note <代理审片结论>');
+    if (!opts.note) throw usage('note 要写 --note <备注>');
     const issues = parseIssues(opts.issues, film);
     let reviewed = [], unbound = '那次运行里没有可绑定的成片文件';
-    try { reviewed = seen(findRun(film, outRoot, gate, opts.run, flow)); } catch (e) { if ((opts.run && e.short === 'run-unknown') || e.short === 'final-summary-invalid' || e.short === 'final-summary-film-mismatch') throw e; unbound = e.message; /* 代理审片可以不绑定运行；写明的运行根本找不到（多半是抄错了版号）或摘要校验失败才拒绝，不留绑不上或被污染的记录 */ }
+    try { reviewed = seen(findRun(film, outRoot, gate, opts.run, flow)); } catch (e) { if ((opts.run && e.short === 'run-unknown') || e.short === 'final-summary-invalid' || e.short === 'final-summary-film-mismatch') throw e; unbound = e.message; /* 备注可以不绑定运行；写明的运行根本找不到（多半是抄错了版号）或摘要校验失败才拒绝，不留绑不上或被污染的记录 */ }
     if (opts.run && !reviewed.length) warnings.push({ code: 'note-unbound', message: `这条审片意见没有绑定到运行 ${opts.run}（${unbound}）：它不算那一版的结论` });
     const rec = await buildRecord(film, { gate, decision: 'comment', reviewer: { kind: 'ai', name: opts.reviewer || 'agent' }, recordedBy, summary: opts.note, notes: issues.notes, evidenceFrames: issues.frames, reviewed, issues: issueItems, mustChange: opts.mustChange }, { now });
     const file = await writeRecord(film, rec), n = after();
-    return { env: envelope({ command: 'film review note', outputs: [{ path: file, sha256: null, kind: 'review' }], warnings, data: { gate, decision: 'comment', record: file, ...n.data } }), human: [`已记代理审片（comment，不放行任何闸）→ ${file}`, ...warnings.map(w => `[警告] ${w.message}`)].join('\n') + n.line };
+    return { env: envelope({ command: 'film review note', outputs: [{ path: file, sha256: null, kind: 'review' }], warnings, data: { gate, decision: 'comment', record: file, ...n.data } }), human: [`已记备注（comment，不放行任何闸）→ ${file}`, ...warnings.map(w => `[警告] ${w.message}`)].join('\n') + n.line };
   }
 
   if (!opts.quote || !opts.source) throw usage(`${action} 要给 --quote "<用户原话>" 与 --source "<出处>"`, 'approve / reject 只能记录用户（或用户指定的审阅人）说过的原话；agent 自己的结论用 review note');

@@ -13,6 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { headerInfo, licenseIds, parseReuseToml } from './compliance/lib/reuse.mjs';
 import { CliError, defineCommand, EXIT, isMain, runCli } from '../core/foundation/cli.mjs';
 import { tarBin } from '../engine/native/install.mjs';
+import { BRIEF_SECTIONS } from '../engine/production/brief.js';
 
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -594,6 +595,15 @@ function mcpSession(child) {
   return { request, call };
 }
 
+/** 把新建作品的需求和镜头说明写好：没写好，小样和正片都不出。 */
+function writeUp(dir) {
+  writeFileSync(path.join(dir, 'brief.md'), BRIEF_SECTIONS.map((s) => `## ${s.title}\n\n装包测试用的短片，内容照模版来。\n`).join('\n'));
+  const file = path.join(dir, 'film.json');
+  const film = JSON.parse(readFileSync(file, 'utf8'));
+  film.shots.forEach((s, i) => { s.purpose = `第 ${i + 1} 镜照模版的画面走完，片名要看得清`; });
+  writeFileSync(file, `${JSON.stringify(film, null, 2)}\n`);
+}
+
 /** 照使用者的步骤做片。文件夹名带中文和空格：Windows 上最容易坏的写法。任何一步不对都经 step 抛错。 */
 async function makeFilms({ step, said, beiming, dir }) {
   mkdirSync(dir);
@@ -601,6 +611,27 @@ async function makeFilms({ step, said, beiming, dir }) {
   const ok = async (name, args, cwd) => { const r = await run(args, cwd); step(name, r.status === 0, said(r)); return r; };
   const film = (name) => path.join(dir, 'films', name);
   const title = '装包·Vol.2 冒烟';   // 间隔号、字母、数字、空格都带上：片名常见，字体和版式容易在这里出错
+  /** 看一遍片：两遍答卷都照材料填成「看见了、都对」。真做片时，这一步要另找一个没参与制作的代理来答。 */
+  const watch = async (what) => {
+    const { run: runId } = JSON.parse((await ok(`${what}打包看片材料`, ['film', 'review', 'watch', 'films/smoke-c', '--json'])).stdout).data;
+    for (const [stage, nth] of [['first', '第一遍'], ['second', '第二遍']]) {
+      const state = JSON.parse(readFileSync(path.join(film('smoke-c'), 'out', runId, 'work', 'watch.json'), 'utf8'));
+      const file = path.join(dir, state.dir, stage, 'answers.json');
+      const answers = JSON.parse(readFileSync(file, 'utf8'));
+      if (stage === 'first') {
+        Object.assign(answers, { watcher: '装包测试', retell: '墨线在纸上走，写出片名，盖印收尾' });
+        for (const shot of answers.shots) {
+          shot.sees = '墨线在纸上走';
+          for (const image of state.images) if (image.shot === shot.id) shot.codes[image.file] = image.code;
+        }
+      } else {
+        for (const shot of answers.shots) for (const q of Object.keys(shot.answers)) shot.answers[q] = '是';
+        answers.verdict = '可以给人看';
+      }
+      writeFileSync(file, JSON.stringify(answers));
+      await ok(`${what}收下${nth}答卷`, ['film', 'review', 'answer', 'films/smoke-c', '--file', path.relative(dir, file)]);
+    }
+  };
 
   await ok('beiming setup 建做片目录', ['setup']);
   await ok('做片目录里体检 C 路线合格', ['doctor', '--route', 'c']);
@@ -609,6 +640,15 @@ async function makeFilms({ step, said, beiming, dir }) {
   await ok('C 路线检查', ['film', 'check', 'films/smoke-c']);
   await ok('人在作品文件夹里，路径写「.」', ['film', 'status', '.'], film('smoke-c'));
   const final = ['film', 'build', 'films/smoke-c', '--final'];
+  const early = await run(final);
+  step('需求和镜头说明没写就出正式版：被拒绝，说要写哪几处', early.status === 4 && /brief\.md/.test(early.stderr) && /purpose/.test(early.stderr), said(early));
+  writeUp(film('smoke-c'));
+  await ok('C 路线出样张', ['film', 'stills', 'films/smoke-c']);
+  const unseen = await run(final);
+  step('样张没给人看就出正式版：被拒绝，说怎么记', unseen.status === 4 && /beiming film review approve look/.test(unseen.stderr), said(unseen));
+  await ok('记下样张的认可', ['film', 'review', 'approve', 'look', 'films/smoke-c', '--quote', '装包测试：颜色可以', '--source', '装包测试', '--reviewer', '装包测试']);
+  await ok('C 路线出小样', ['film', 'animatic', 'films/smoke-c']);
+  await watch('小样');
   await ok('C 路线出正式版', final);
   const runId = readFileSync(path.join(film('smoke-c'), 'out', 'latest'), 'utf8').trim();
   const summary = JSON.parse(readFileSync(path.join(film('smoke-c'), 'review', 'runs', `${runId}.json`), 'utf8'));
@@ -616,15 +656,17 @@ async function makeFilms({ step, said, beiming, dir }) {
   step('正式版自动留下摘要，机器检查通过，指纹和成片一致',
     summary.qa.status === 'passed' && summary.output.width === 1920 && summary.output.height === 1080 && summary.output.sha256 === master, summary);
   const again = await run(final);
-  step('上一版没人下结论就重出：被拒绝并说明怎么记', again.status === 4 && /previous-final-unreviewed/.test(again.stderr) && /beiming film review note/.test(again.stderr), said(again));
-  await ok('给上一版记意见', ['film', 'review', 'note', 'final', 'films/smoke-c', '--run', runId, '--note', '装包冒烟：开头再快一点']);
-  await ok('记了意见就能重出', final);
+  step('上一版没人看过就重出：被拒绝，说怎么看片', again.status === 4 && /还没有人看过/.test(again.stderr) && /beiming film review watch/.test(again.stderr), said(again));
+  await watch('正式版');
+  step('送审页写着谁看过这一版', readFileSync(path.join(film('smoke-c'), 'out', runId, 'player.html'), 'utf8').includes('装包测试看过这一版'));
+  await ok('看过片就能重出', final);
 
   // 另外三条路线：A 出一支小画幅的；B、D 的渲染程序不随包，检查要说清缺什么、怎么补
   await ok('A 路线新建（取共享图）', ['new', 'a', 'smoke-a', '--title', title]);
   await ok('取一张模版没用到的共享图，不带选项', ['plates', 'fetch', 'river']);
   await ok('A 路线取字体', ['fonts', 'fetch', '--only', 'ma-shan-zheng,noto-sans-sc']);
   await ok('A 路线生成字体子集', ['fonts', 'subset', 'films/smoke-a']);
+  writeUp(film('smoke-a'));
   await ok('A 路线出小画幅', ['film', 'build', 'films/smoke-a', '--size', '384x216']);
   await ok('B 路线新建（取共享图）', ['new', 'b', 'smoke-b', '--title', title]);
   await ok('B 路线备素材', ['b', 'prepare', 'films/smoke-b']);
@@ -717,7 +759,7 @@ export async function startSharedImagesMirror(sourceRoot = DEFAULT_ROOT) {
 
 /**
  * 装包冒烟：把打出来的包装进系统临时目录下的空目录，另建使用者的工作目录与 BEIMING_HOME，按使用者的用法敲 beiming：
- * 体检与能力清单 → 普通文件夹里的提示 → beiming setup → 四条路线新建与检查 → C 出正式版、记意见、再出、汇总 → A 出小画幅 → 经 mcp connect 出片。
+ * 体检与能力清单 → 普通文件夹里的提示 → beiming setup → 四条路线新建与检查 → C 照看片流程出正式版、再出一版、汇总（没走到的步骤要被拒绝）→ A 出小画幅 → 经 mcp connect 出片。
  * 经 mcp connect 出片要显卡（beiming-webgpu）：没有时记进 skipped，不算通过；webgpu: false 时不跑，也记进 skipped（allowed）。
  * 只有软件渲染的机器自己设 BEIMING_GPU=software-ok 放行。
  */
@@ -893,7 +935,7 @@ const command = defineCommand({
   usage: ['node tools/smoke-packed-packages.mjs [--root <目录>] [--install [--without-webgpu]] [--json]'],
   options: {
     root: { type: 'string', arg: '<目录>', describe: '待打包校验的仓库根目录（默认当前仓库根）' },
-    install: { type: 'boolean', describe: '再把包装进临时空目录（会从 npm 源下载包声明的依赖），照使用者的步骤建做片目录、四条路线新建、出一支正式版、记意见，再经 mcp connect 出片' },
+    install: { type: 'boolean', describe: '再把包装进临时空目录（会从 npm 源下载包声明的依赖），照使用者的步骤建做片目录、四条路线新建、照看片流程出一支正式版，再经 mcp connect 出片' },
     'without-webgpu': { type: 'boolean', describe: '配合 --install：没有显卡的机器上不跑经 mcp connect 出片的几步（默认要跑，跑不了退出码 3）' },
   },
   examples: [

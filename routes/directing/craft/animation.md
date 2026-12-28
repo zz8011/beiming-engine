@@ -543,7 +543,7 @@ AAC 编码本身会带来固定的小延迟：《见龙》的互相关核对全�
 2. 拍内无跳变：同一拍号内该轨道姿态不变（占位卡：只读过，尚未接入渲染；没有现成脚本，可按每帧姿态哈希比较）。
 3. 周期动作频率 ≤ fps/(2n)；每拍屏幕位移不过大。
 4. 联系表：`node engine/render/still.mjs . --range 起:止:0.5 --out out/stills`（`build.sh:20`），关键动作用 0.2 秒步长；切点前后 3 帧逐帧看。
-5. 有音乐时跑对位核对（C 路线 `tools/cuecheck.py` 可参照），按 §5.7 的容差表判定；agent 交代理审片证据，全速带声的完整观看由人做（DIRECTING 步骤 10）。
+5. 有音乐时跑对位核对（C 路线 `tools/cuecheck.py` 可参照），按 §5.7 的容差表判定；agent 交自查证据，全速带声的完整观看由人做（DIRECTING 步骤 10）。
 6. 状态三分离：已输出、技术通过、用户认可分开记录（`docs/TRACKS.md:57`）。
 
 自测入口：`index.html?test=<名字>` 加载 `lab/<名字>.js`（`src/boot.js:1-5`）；`lab/kun_peng.js:5-6` 的 `wt=` / `bt=` 可以单独冻结翅膀或身体时钟调姿态；`lab/look.js:9,271` 的 `still=1` 固定镜头只看沸腾和停帧。C 路线案例先 `python3 tools/casebook.py restore <id>` 还原到独立工作区（`AGENTS.md:57`）。

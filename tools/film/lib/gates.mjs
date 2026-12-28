@@ -7,7 +7,7 @@
 //     style（look 认可冻结的风格 id / version）, summary, notes, evidenceFrames, mustChange … }
 // 规则（与 review.js 的 validateReview 同一实现）：
 //   - approve / reject / waive 只能由人做：reviewer.kind = human 且 reviewer.name 不能是 agent 名，带用户原话 quote 与出处 source { kind, ref, at }；原话是占位符或自评口吻的无效。
-//   - agent 只能写 decision = comment（代理审片、内部豁免说明），永远推不动闸门。
+//   - agent 只能写 decision = comment（看片的答卷、毛病的着落、备注、内部豁免说明），永远推不动闸门。
 //   - approve 必须列出用户看过的文件与 sha256；animatic 认可冻结镜头表，之后切点改了这条认可自动失效（stale）；look 认可冻结风格版本。
 //   - waive 只能用于 look / animatic；final 不能豁免。没有用户原话的 --waive 只记一条 comment（内部豁免说明），不放行终渲。
 //   - 每道闸取最后一条有效的人工决定：approved / waived / rejected / stale / missing。
@@ -174,7 +174,7 @@ export function assertFinalAllowed(film, status, { deliveryMode = 'automatic', f
   if (!blockers.length) return ['look', 'animatic'].map(g => ({ gate: g, state: status[g].state, record: status[g].record || null }));
   const desc = blockers.map(g => {
     const s = status[g];
-    const why = s.state === 'missing' ? (s.invalid.length ? `只有不合格的记录（${s.invalid.join('、')}）` : s.comments ? '只有代理审片或内部豁免说明（不放行）' : '没有用户认可的记录')
+    const why = s.state === 'missing' ? (s.invalid.length ? `只有不合格的记录（${s.invalid.join('、')}）` : s.comments ? '只有 agent 的记录（不放行）' : '没有用户认可的记录')
       : s.state === 'rejected' ? (s.at ? `用户要求修改（${s.at}）` : '用户要求修改') : s.state === 'stale' ? `认可已失效：${s.reason}` : s.state;
     return `${GATE_LABEL[g]}：${why}`;
   }).join('；');

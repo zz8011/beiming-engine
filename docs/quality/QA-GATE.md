@@ -214,7 +214,7 @@
 - `technicalAcceptance = { status: passed | failed, evidence: [报告路径] }`，可直接放进 run.json（P04 写 not-run，由 QA 判定）；P05 的校验器用 `validateReport`（`tools/qa/lib/report.mjs`）判 evidence 指向的报告可解析。
 - `skipped` 写明没执行的组和原因（例如没有页面时的 texts），**不假装通过**。不能执行的硬门记 `fail`、软项记 `warn`。
 - `report.md` 是给人看的一页：先列「必须先修的问题」（实测、期望、怎么修），再列全部检查、需要人看一眼的项、已豁免（谁、原话、出处）。
-- `contact.jpg`：全片均匀约 24 张 + 每个切点前后帧 + 有发现的帧（红框、标 !）+ 有声事件帧，最多 48 格；每格标帧号、时间码、镜头号，切点标 CUT。它供代理审片，**不替代全片观看**。
+- `contact.jpg`：全片均匀约 24 张 + 每个切点前后帧 + 有发现的帧（红框、标 !）+ 有声事件帧，最多 48 格；每格标帧号、时间码、镜头号，切点标 CUT。它供做片时自查，**不替代看片和全片观看**。
 
 ## 7. 2026-11-10 实测（底座 routes-template@c49da14，含 main 62ad28e）
 

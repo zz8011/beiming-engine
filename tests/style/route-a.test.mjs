@@ -341,21 +341,21 @@ test('A 模版页面入口：时间超采样切镜不串镜（24/25/30 fps），
   assert.match(drawMatch[1], /frameOf\s*\(\s*t\s*,\s*FPS\s*\)/, 'draw 回调应保持 frameOf(t, FPS) 与基线一致');
 });
 
-test('A 路线手册与模版说明对齐 build 的默认自动交付口径：区分 --final 与 --delivery-mode review', () => {
+test('A 路线手册与模版说明和 build 的放行口径一致：新片先走看片流程，用户要逐步审阅才加 --delivery-mode review', () => {
   assert.ok(buildSpec.options['--delivery-mode'], 'build 命令支持 --delivery-mode');
   assert.match(buildSpec.options['--final'].help, /--delivery-mode review/);
 
   const routeDoc = fs.readFileSync(path.join(ROOT, 'routes/a-webgl/README.md'), 'utf8');
   const tplDoc = fs.readFileSync(path.join(ROOT, 'routes/a-webgl/template/README.md'), 'utf8');
 
-  // 1. A 路线手册：不得暗示 --final 默认必拦人工前置闸，三道闸说明与表格须标明 --delivery-mode review
+  // 1. A 路线手册：样张的认可每部新片都要；小样平时由看片把关，要用户逐步审阅才加 --delivery-mode review
   assert.doesNotMatch(routeDoc, /不加\s*`--final`\s*的工作版不查闸门/, '路线手册不应暗示仅工作版不查人工前置闸');
   const gateParaMatch = /\*\*从定调到交付：三道闸\*\*[^\n]+/.exec(routeDoc);
   assert.ok(gateParaMatch, '路线手册应包含三道闸说明段');
-  assert.match(gateParaMatch[0], /--delivery-mode review/, '三道闸说明段应区分默认 --final 与 --delivery-mode review');
+  assert.match(gateParaMatch[0], /新片的 look 每部都要.*--delivery-mode review/, '三道闸说明段应写明新片的 look 每部都要，逐步审阅才加 --delivery-mode review');
   const lookRow = routeDoc.split('\n').find(l => /\*\*look 闸\*\*/.test(l));
   const animaticRow = routeDoc.split('\n').find(l => /\*\*animatic 闸\*\*/.test(l));
-  assert.ok(lookRow && /--delivery-mode review/.test(lookRow), '流程表 look 闸行应注明人工审阅模式 --delivery-mode review');
+  assert.ok(lookRow && /新片每部都要/.test(lookRow), '流程表 look 闸行应注明新片每部都要');
   assert.ok(animaticRow && /--delivery-mode review/.test(animaticRow), '流程表 animatic 闸行应注明人工审阅模式 --delivery-mode review');
 
   // 2. 模版 README：须区分默认 --final 与 --delivery-mode review

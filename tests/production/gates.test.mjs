@@ -96,7 +96,7 @@ test('完整一遍：draft → look → animatic → rendered → qa-passed → 
     assert.deepEqual(findUnbackedClaims('《测试片》已交付，用户已认可。', s).map(x => x.claim), ['已交付', '用户已认可']);
     assert.deepEqual(findUnbackedClaims('技术检查通过，未交付。', s), []);
 
-    // 出片编排写 run.json 的 creativeAcceptance 用库函数生成：代理审片之后是 ai-reviewed，用户认可之后是 accepted
+    // 出片编排写 run.json 的 creativeAcceptance 用库函数生成：agent 留了备注之后是 ai-reviewed，用户认可之后是 accepted
     const L = loadFilm(t.dir);
     const comment = buildReview({ film: L.film, pathBase: L.pathBase, gate: 'final', decision: 'comment', reviewer: { kind: 'ai', name: 'agent' }, summary: '代理检查通过', scores: { style: 8, avText: 8 }, reviewed: [{ path: `out/${run.runId}/web.mp4` }] });
     writeReview(t.dir, comment);
@@ -134,7 +134,7 @@ test('agent 不能自己批准：AI 的 approve / waive、没有原话、占位�
     assert.ok(check({ source: { kind: 'session', ref: '待补', at: '2026-11-10T10:00:00+08:00' } }).includes('review-source-ref'));
     assert.ok(check({ source: { kind: 'session', ref: '会话', at: '昨天' } }).includes('review-source-at'));
     assert.ok(check({ reviewed: [] }).includes('review-files-missing'));
-    // AI 的代理审片只能写 comment，永远推不动状态
+    // AI 的记录只能写 comment，永远推不动状态
     const comment = buildReview({ ...base, decision: 'comment', reviewer: { kind: 'ai', name: 'agent' }, quote: undefined, source: undefined, summary: '代理检查通过：切点 ±1 帧无跳帧', scores: { style: 8, camera: 7 } });
     assert.deepEqual(codesOf(validateReview(comment, { film: L.film })), []);
     writeReview(t.dir, comment);
@@ -461,7 +461,7 @@ test('重出终渲：同一档位最近一版终渲（随作品提交的摘要�
     assert.equal(rawAssertFinalAllowed(t.dir, { profile: 'vertical-1080x1920-30' }).canFinal, true);
     assert.equal(runFilm(['gate', t.dir, 'final', '--profile', 'vertical-1080x1920-30']).status, 0);
     assert.equal(runFilm(['gate', t.dir, 'final', '--profile', 'web-1080p42']).status, 2);
-    // 看的是别的文件的记录不算；看过这版成片的代理审片（agent 的 comment）就算，不需要用户原话
+    // 看的是别的文件的记录不算；看过这版成片的 agent 备注（comment）就算，不需要用户原话
     const L = loadFilm(t.dir);
     const note = sha256 => writeReview(t.dir, buildReview({ film: L.film, pathBase: L.pathBase, gate: 'final', decision: 'comment', reviewer: { kind: 'ai', name: 'agent' }, recordedBy: { kind: 'ai', name: 'agent' }, summary: '代理检查未通过：结尾太赶', reviewed: [{ path: 'out/x/master.mp4', sha256, kind: 'video' }] }));
     note(sha('别的文件'));

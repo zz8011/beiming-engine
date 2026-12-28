@@ -119,7 +119,10 @@ beiming setup                                # once: add the engine files, insta
 beiming new a my-film --title 晨渡           # scaffold films/my-film/ from a route template (same for b, c, d)
 beiming fonts fetch --only ma-shan-zheng,noto-sans-sc   # route A only, once per film folder: fetch the two fonts the template uses (about 24 MB, not committed)
 beiming fonts subset films/my-film           # route A only: subset fonts to the text in the film
+beiming film stills films/my-film            # look at a few still frames first
+# write down what to shoot: the request goes in films/my-film/brief.md, and each shot in film.json gets one line on what viewers must see
 beiming film build films/my-film             # working render into films/my-film/out/<run-id>/
+beiming film status films/my-film            # where you are and what to run next: the final needs your OK on the stills and a reviewed draft
 beiming film build films/my-film --final     # final render with automated QA
 ```
 
@@ -172,7 +175,7 @@ Reproducibility relies on verifiable engineering constraints rather than lucky g
 - **Single film description**: shots and events are integer frames, and the film description is the only time source ([engine/production](https://github.com/zz8011/beiming-engine/blob/main/engine/production/README.md)).
 - **Automated QA**: the build chain verifies frame count, resolution, audio tracks, decode integrity, and on-screen text ([criteria](https://github.com/zz8011/beiming-engine/blob/main/docs/quality/QA-GATE.md)).
 - **Pixel baselines**: shared visual changes are diffed pixel-by-pixel against registered references, and intentional shifts require human sign-off ([policy](https://github.com/zz8011/beiming-engine/blob/main/docs/style-baselines/POLICY.md)).
-- **Three creative gates**: under review mode, look keyframes, animatics, and the final render can only be released by the user, and "delivered" is recorded only after the final render is accepted ([creative review](https://github.com/zz8011/beiming-engine/blob/main/docs/creative-review/README.md)).
+- **Review flow**: a new film gets its final render only after the user approves the stills, an agent that did not make the film has reviewed a draft, and every problem found has an outcome; "delivered" is recorded only after the user accepts the final render ([creative review](https://github.com/zz8011/beiming-engine/blob/main/docs/creative-review/README.md)).
 
 ## The Nine Engine Layers
 

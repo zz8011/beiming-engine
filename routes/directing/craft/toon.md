@@ -464,7 +464,7 @@ node engine/render/still.mjs . 7.5 --size 3840x2080 --query "dbg=scene&nohud=1" 
    - 中间缓冲：`node engine/render/still.mjs . <t> --query "dbg=edge&nohud=1" --out <dir>`，`dbg` 可选 `id / depth / edge / line / bloom / paper / kuwahara / scene`（`src/main.js:39`、`engine/stage/film.js:44`、`engine/look/debug.js:6-7`）。
    - 后期开关对照：`?test=look&cfg=raw|line|kuwa|grade|paper|full|nolines|nokuwa`、`&still=1` 看沸腾（`lab/look.js:6-10`）；注意它用的是测试材质。
    - 原生 4K 对照：同一 `t` 渲 1080 与 3840×2080，按 §5.3 的方法裁同一区域 1:1 比较（`docs/渲染与4K.md:58-67`）。必须同时看屏幕墨线和材质内画线。
-   - 验收表逐项写"通过/失败/未复核"（`docs/routes/validation-and-rtx.md:318-319`）；再做 VISUAL-DESIGN §8 的审美复核。技术检查通过不能替代观看整片（`AGENTS.md:38`）：agent 交代理审片证据，全速带声的完整观看由人做（DIRECTING 步骤 10）。
+   - 验收表逐项写"通过/失败/未复核"（`docs/routes/validation-and-rtx.md:318-319`）；再做 VISUAL-DESIGN §8 的审美复核。技术检查通过不能替代观看整片（`AGENTS.md:38`）：agent 交自查证据，全速带声的完整观看由人做（DIRECTING 步骤 10）。
 
 ---
 

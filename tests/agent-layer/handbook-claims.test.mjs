@@ -1,8 +1,8 @@
 // 北冥仓库 · agent.handbook-claims 规则测试（node --test tests/agent-layer/handbook-claims.test.mjs）
-// 测什么：说明、命令提示和注释里，把默认的正式版说成要先有人批准、把取字体说成每台机器一次、把只出工作版的命令写成
+// 测什么：说明、命令提示和注释里，把正式版说成每部都要先批准、说成谁都能直接出、把取字体说成每台机器一次、把只出工作版的命令写成
 //         正式版的一步、把正式版的 status 写成 rendered，都报错并说明怎么改；
-//         给一条少了参数、照敲就报错的 film render，四条路线共用的说明里把预演一律说成半分辨率、把路线说成三条，也报错；
-//         写明 --delivery-mode review 才查的、说默认不用批准的、说渲染程序每台机器装一次的不算。
+//         给一条少了参数、照敲就报错的 film render，四条路线共用的说明里把预演一律说成半分辨率、把路线说成三条，用退役的旧词，也报错；
+//         写明是新片还是老作品的、写明 --delivery-mode review 才查的、说渲染程序每台机器装一次的不算。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -31,7 +31,7 @@ function flagged(files) {
   return Object.fromEntries(found.map(f => [f.file, `${f.message}｜${f.hint}`]));
 }
 
-test('把默认的正式版说成要先有人批准：报错；写明 --delivery-mode review 或说默认不用的不算', () => {
+test('把正式版说成每部都要先有人批准，或谁都能直接出：报错；写明是哪一种片、或写明 --delivery-mode review 的不算', () => {
   // 每一句都是仓库里真出现过的写法
   const bad = flagged({
     'docs/a.md': '终渲 `--final` 须先有 look 与 animatic 的批准记录。',
@@ -48,10 +48,19 @@ test('把默认的正式版说成要先有人批准：报错；写明 --delivery
     'routes/routes.json': '"title": "风格关键帧与联系表，给用户定画风（D08 的 look 闸；用户认可之前不把片子做长）"',
   });
   assert.equal(Object.keys(bad).length, 12, JSON.stringify(bad, null, 1));
-  for (const m of Object.values(bad)) assert.match(m, /默认自动交付.*--delivery-mode review/);
-  assert.deepEqual(flagged({
+  for (const m of Object.values(bad)) assert.match(m, /每部片都要先有人批准.*新片.*老作品加 --delivery-mode review/);
+  const free = flagged({
     'docs/a.md': '`--final` 不需要先过 look 闸，也无需先有批准记录。',
     'docs/d.md': '默认自动交付：`--final` 不查 look 与 animatic，不用等用户认可后才终渲。',
+    'tools/film/build.mjs': "const next = '终渲：beiming film build films/my-film --final（默认直接终渲并跑机器质检）';",
+    'skills/x/SKILL.md': '`film build --final` 默认 `automatic` 自动交付模式（不查人工前置闸，机器 QA 照常执行）。',
+  });
+  assert.equal(Object.keys(free).length, 4, JSON.stringify(free, null, 1));
+  for (const m of Object.values(free)) assert.match(m, /谁都能直接出.*新片先走完看片流程/);
+  assert.deepEqual(flagged({
+    'docs/a.md': '新片走完看片流程才能终渲；老作品照旧，`--final` 不查 look 与 animatic。',
+    'docs/d.md': '新片：样张用户认可、小样有人看过，才出正式版。',
+    'engine/state.js': '// deliveryMode=review 时没过这两道就出的终渲也不往上走。',
     'docs/b.md': '加 `--delivery-mode review` 时，终渲之前 look 与 animatic 必须有用户认可。',
     'docs/c.md': '同一档位重出终渲之前，上一版要先有结论；用户签认后才写 accepted。',
     'docs/e.md': '加 `--delivery-mode review` 时，没过 animatic 就出的终渲不往上走，用户认可钥匙帧之前不许把片子做长。',
@@ -121,5 +130,19 @@ test('四条路线共用的说明里，把预演一律说成半分辨率、把�
     'routes/a-webgl/a.md': 'beiming film animatic films/my-film   # 半分辨率动态预演',
     'docs/SETUP.md': '没有它时其余三条路线不受影响。',
     'tools/film/a.mjs': '// A、C、D 三条路线能先估算；B 除外的三条路线都支持',
+  }), {});
+});
+
+test('自己查、另找人看、agent 留的话混着叫一个旧词：报错；识别自评口吻的那句占位话不算', () => {
+  const bad = flagged({
+    'docs/a.md': '终渲之后做代理审片与闸门记录。',
+    'docs/b.md': '复制送审单，按六维自评填分。',
+    'skills/x/SKILL.md': '走送审线：每道闸给用户看。',
+  });
+  assert.deepEqual(Object.keys(bad).sort(), ['docs/a.md', 'docs/b.md', 'skills/x/SKILL.md']);
+  for (const m of Object.values(bad)) assert.match(m, /自查.*看片.*备注/);
+  assert.deepEqual(flagged({
+    'docs/a.md': '自查清单；另找一个没参与制作的 agent 看片；送审页旁边列着毛病。',
+    'engine/vocab.js': "const PLACEHOLDER = ['代理审片通过'];",
   }), {});
 });

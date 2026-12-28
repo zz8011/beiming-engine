@@ -11,7 +11,7 @@
 | 作品描述 `films/<名>/film.json` v2 | [`engine/production/film.js`](../../engine/production/film.js)，schema 见 [`film.schema.json`](../../engine/production/film.schema.json) | 每部作品唯一的时间源：镜头表、事件表、节拍、刻意画面都用整数帧；字段与规则见 [engine/production/README.md](../../engine/production/README.md)；本页 §0 摘要 |
 | 交付档位 | [`engine/production/profiles.json`](../../engine/production/profiles.json) | 决策 D07；机器 QA 直接读这一份（不兜底）；本片的 QA 期望值由 `film.js expect` 给出 |
 | 页面约定 v1 | 本页 §0.2 | A、C 路线的页面与渲染器之间的约定（计划附录 C5） |
-| 创作闸门与状态 | [`engine/production/state.js`](../../engine/production/state.js)、[`review.js`](../../engine/production/review.js) | 决策 D08；操作说明见 [docs/creative-review/](../creative-review/README.md) |
+| 创作闸门与状态 | [`engine/production/state.js`](../../engine/production/state.js)、[`review.js`](../../engine/production/review.js)、[`flow.js`](../../engine/production/flow.js) | 决策 D08；操作说明见 [docs/creative-review/](../creative-review/README.md) |
 | `ProjectSpec` 与 `RenderResult` | [`engine/production/project.js`](../../engine/production/project.js) | T01 的字段与路径校验；路线改用注册表 id；RenderResult 加了人工评审与 QA 证据规则（§7） |
 | 共享资产 | [`engine/assets/manifest.js`](../../engine/assets/manifest.js) | 资产 id、sha256 与锁文件（§6） |
 
@@ -232,7 +232,7 @@ QA 报告 `qa/report.json` 由 `node tools/qa/cli.mjs report <成片>` 生成，
 
 ### 7.2 创作闸门
 
-终渲默认自动交付，不查 look 与 animatic；加 `--delivery-mode review` 时，两道都要有用户认可或原话豁免才放行。「已交付」「用户已认可」只能由 accepted 状态生成。状态不写在任何文件里，由 film.json、`review/` 的审片记录与最近一次运行现算（`node engine/production/film.js status <作品>`）。规则与命令见 [docs/creative-review/README.md](../creative-review/README.md)。
+`beiming new` 新建的片子（film.json 有 `"flow": 1`）走完看片流程才放行终渲，判断只有一份，在 `engine/production/flow.js`；老作品的终渲不查 look 与 animatic；加 `--delivery-mode review` 时不分新老，两道都要有用户认可或原话豁免才放行。「已交付」「用户已认可」只能由 accepted 状态生成。状态不写在任何文件里，由 film.json、`review/` 的审片记录与最近一次运行现算（`node engine/production/film.js status <作品>`）。规则与命令见 [docs/creative-review/README.md](../creative-review/README.md)。
 
 ## 8. 按什么顺序实现这些契约
 

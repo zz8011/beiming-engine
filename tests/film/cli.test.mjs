@@ -134,12 +134,12 @@ test('审阅记录：approve 要原话、出处与审阅人；agent 的 note 与
   assert.ok(waive.json.warnings.some(x => x.code === 'waiver-internal'));
   const st = runCli(['status', w.rel, '--json']);
   assert.equal(st.code, 0, st.stderr);
-  assert.equal(st.json.data.gates.look.state, 'missing', '代理审片与内部豁免说明都不算数');
+  assert.equal(st.json.data.gates.look.state, 'missing', 'agent 的备注与内部豁免说明都不算数');
   assert.equal(st.json.data.gates.look.comments, 2);
   assert.deepEqual(st.json.data.invalidRecords, []);
   const fin = runCli(['build', w.rel, '--final', '--delivery-mode', 'review', '--profile', 'web-1080p24', '--json']);
   assert.equal(fin.code, 4, '内部豁免不放行终渲');
-  assert.match(fin.json.error.message, /只有代理审片或内部豁免说明/);
+  assert.match(fin.json.error.message, /只有 agent 的记录（不放行）/);
   const names = fs.readdirSync(path.join(w.dir, 'review')).sort();
   assert.ok(names.every(n => /^(look|animatic)-\d{4}-\d{2}-\d{2}(-\d+)?\.json$/.test(n)), names.join(' '));
   const recs = names.map(n => JSON.parse(fs.readFileSync(path.join(w.dir, 'review', n), 'utf8')));

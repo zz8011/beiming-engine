@@ -17,7 +17,7 @@
 在不触碰架构规矩与只读禁区的前提下，agent 可以直接决定并落地，不必先问人：
 
 - **作品创作细节**：分镜节奏、镜头参数、材质着色、配色预设、动效曲线、代码组织与局部工程实现。
-- **按需求选路线与出片迭代**：依据本机 `beiming capabilities` 结果与 [路线总指引](../routes/README.md) 选定路线，新建作品、渲染小样、按机器 QA 报告自行修片并重渲（默认自动终渲并过机器 QA，除非人指定 `--delivery-mode review`）。
+- **按需求选路线与出片迭代**：依据本机 `beiming capabilities` 结果与 [路线总指引](../routes/README.md) 选定路线，新建作品、渲染小样、按机器 QA 报告自行修片并重渲。新建的片子要先走完看片流程才出正式版（[D08](#D08)），人只在样张和成片两处拍板，中间不必逐步问。
 - **常规工程维护**：修 bug、补单测、更新文档措辞、整理代码结构、把新发现的规律固化进 `tools/repo-check/` 检查规则或测试夹具。
 - **需先问人再定的红线**：改动标明「用户决定」或「负责人决定」的架构规矩、对外产品定位与许可边界、新增或废止路线、改动根 `README.md` 顶部用户指定的作品站门面结构（2026-11-10 用户决定要求保留居中标题、10 秒样片动图链接到作品站、动图下方的样片说明与徽章以及紧接一行可直接点开的导航链接）、涉及付费的贴图审批（`paint-approve`）、人工审片放行或豁免（`accept` / `waiver`）、更新回归金标准或删改已发布 Release、推送远端或改写 git 历史。
 
@@ -78,12 +78,12 @@
 - **何时重审**：目标分发平台变更响度、色彩或编码要求（如引入 HDR 交付）或需要增删官方档位时（集成者决定，2026-11-10）。
 
 <a id="D08"></a>
-### D08 · 默认自动终渲与可选人工审片闸
+### D08 · 新片走完看片流程才终渲，用户在样张和成片两处拍板
 
-- **决定**：R13 起默认自动终渲并强制保留机器 QA；仅在指定 `--delivery-mode review` 时启用 `look`、`animatic`、`final` 三道创作闸（终渲前须通过 `animatic` 或持有引用用户原话与出处的豁免），agent 只写 `review note` 不得自批，「已交付」「用户已认可」措辞只能由 `accepted` 状态生成。终渲每出一版在作品目录留一份随作品提交的摘要（`review/runs/<run-id>.json`：成片指纹与机器 QA 结论）；同一交付档位重出终渲之前，上一版若机器 QA 通过，须先有看过那版成片的 final 审片记录——用户的 approve / reject 或 agent 的 `review note` 任一种都算，上一版机器 QA 没过视为已有结论。这不是人工闸：automatic 模式照旧不需要用户原话；工作版、预演、帧段、换档位出片不受限，没有摘要的旧终渲不追究。
-- **原因**：日常迭代不被人工流程卡住，同时在正式交付模式下严格守住人类审签权，防止 agent 自行宣布验收通过。出片记录原先只在不入库的运行目录里，换一份检出就没了；把每一版成片与对它的结论连成能入库的链，才能数出各类片子出了几版、被打回在哪里。
-- **由哪个检查守着**：`film.review-records`、`spec.reviews`、`spec.claims`、`qa.waivers`、`qa.known-issues`（运行 `node tools/repo-check.mjs --only film.review-records,spec.reviews,spec.claims,qa.waivers,qa.known-issues`），以及单测 `tests/production/gates.test.mjs`、`tests/film/lib.test.mjs`、`tests/film/finals.test.mjs`（运行 `node --test tests/production/gates.test.mjs tests/film/lib.test.mjs tests/film/finals.test.mjs`）。
-- **何时重审**：审片闸阶段增减、状态机语义变更，或接入外部审片审批系统时（集成者决定，2026-11-10；R13 修订于 2026-11-26，提交 `a15e635d`；终渲摘要与「重出前上一版须有结论」由负责人 2026-12-21 决定补入）。
+- **决定**：`beiming new` 新建的片子（`film.json` 里有 `"flow": 1`）走完看片流程才能终渲：需求与每镜说明写好，用户按原话认可样张（`look`），小样另有一个没参与制作的 agent 看过，必须处置的毛病和用户的每条意见都有着落。没走完时 `build --final` 退出码 4、一帧不渲，并说缺什么、下一步做什么。用户怎么定都算数：按原话只免样张、按原话认可或豁免小样、按原话整部直接出；agent 不能替用户批准，看片的 agent 也只提意见。没有这个标记的老作品照旧，终渲不等人批准。`--delivery-mode review` 不分新老都更严：`look`、`animatic` 各要用户认可，或带原话与出处的豁免。机器 QA 哪一种都必过；「已交付」「用户已认可」措辞只能由 `accepted` 状态生成。终渲每出一版在作品目录留一份随作品提交的摘要（`review/runs/<run-id>.json`：成片指纹与机器 QA 结论）；同一交付档位重出终渲之前，上一版若机器 QA 通过，须先有看过那版成片的 final 审片记录——用户的 approve / reject 都算，新片另认看片的答卷，老作品和用户说过「直接出」的新片另认 agent 的 `review note`；上一版机器 QA 没过视为已有结论。工作版、预演、帧段、换档位出片不受这一条限制，没有摘要的旧终渲不追究。流程的每一步只写在 [审片总页](creative-review/README.md)「新片的看片流程」。
+- **原因**：流程只靠 agent 自觉时会漏：镜头没写要拍什么，小样没人看就出了正式版，审片记录里几乎只剩「通过」。改由程序守着「没走完出不了正式版」；人只看最该由人定的两处（样张定画风，成片定交付）；找毛病交给没参与制作的 agent，不让做片的给自己判合格。出片记录原先只在不入库的运行目录里，换一份检出就没了；把每一版成片与对它的结论连成能入库的链，才能数出各类片子出了几版、被打回在哪里。
+- **由哪个检查守着**：`film.review-records`、`spec.reviews`、`spec.claims`、`qa.waivers`、`qa.known-issues`、`agent.handbook-claims`（运行 `node tools/repo-check.mjs --only film.review-records,spec.reviews,spec.claims,qa.waivers,qa.known-issues,agent.handbook-claims`），以及单测 `tests/film/flow.test.mjs`、`tests/film/watch.test.mjs`、`tests/production/gates.test.mjs`、`tests/film/lib.test.mjs`、`tests/film/finals.test.mjs`（运行 `node --test tests/film/flow.test.mjs tests/film/watch.test.mjs tests/production/gates.test.mjs tests/film/lib.test.mjs tests/film/finals.test.mjs`）。
+- **何时重审**：看片流程的步骤增减、状态机语义变更，或接入外部审片审批系统时（用户决定，2026-12-29，原话「每部先看样张」；改动前须先问用户。终渲摘要与「重出前上一版须有结论」由负责人 2026-12-21 决定）。
 
 <a id="D09"></a>
 ### D09 · 运行时版本基线
@@ -215,5 +215,6 @@
 - **D13（末句 B 路线现状段）**：原规定「B 路线（北冥原生 · BNE 及实验后端 `b:rt`）保持现状不变」｜先被 **D18** 取代（2026-12-03），后由 **[D21](#D21)** 最终定案｜2026-12-03 / 2026-12-07
 - **D13（Rust / WESL / WGSL 全仓禁令口径）**：原规定不把上游 Rust / WESL / WGSL 源码搬入主仓｜范围被 **[D14](#D14)** 收窄至 D 路线 `engine/pathtrace/` 与 `routes/d-pathtrace/` 两个目录｜2026-11-23
 - **D12（仅作 A、C 新作品实验备选的定位）**：原定位离屏宿主仅作为 A、C 新作品实验备选｜被 **[D18](#D18)** 第 3 节第 2 条取代（原文：「Node + Dawn / WebGPU 离屏宿主不再仅作为 A、C 新作品的实验备选，而是明确定位为核心光栅路线与页面作品通用离屏宿主，统一承接免浏览器离屏出片与核心帧源光栅路径宿主职责」）；D12「实验阶段不进 `npm run film` 出片链，过了质量门再登记」条款未被取代，保留在 [D12](#D12)｜2026-12-03
-- **D08（R13 之前口径）**：原默认全部新作品均须走人工 `look` / `animatic` / `final` 三道创作闸｜被 **R13 修订版 [D08](#D08)** 取代（改为默认自动终渲并保机器 QA，人工闸由 `--delivery-mode review` 按需开启）｜2026-11-26（提交 `a15e635d`）
+- **D08（R13 口径）**：原规定所有作品默认自动终渲，三道创作闸只在 `--delivery-mode review` 时开启，agent 的 `review note` 就能当重出前的结论｜被 **用户决定（现行 [D08](#D08)）** 取代，只对没有看片流程标记的老作品照旧｜2026-12-29
+- **D08（R13 之前口径）**：原默认全部新作品均须走人工 `look` / `animatic` / `final` 三道创作闸｜先被 **D08 的 R13 口径** 取代，后者见上一条｜2026-11-26（提交 `a15e635d`）
 - **D01 之前的旧选路口径**：原「开工只在 A 与 B 之间选」（两条路线）说法｜先被 **[D01](#D01)** 取代（2026-11-10），后随 **[D13](#D13)** 扩展为四条正式路线｜2026-11-10（D13 扩至四路线于 2026-11-18）

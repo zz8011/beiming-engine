@@ -67,7 +67,7 @@ export async function statusCommand(opts, positionals) {
       : lastFinal.run.creativeAcceptance?.status === 'accepted' ? `用户的认可已记下，但运行记录还不能标为 accepted（看 ${rel(lastFinal.dir)}/run.json 的 warnings）：补 --events <事件 id> 或 --style-ref <风格对照依据> 后再记一次 beiming film review approve final ${d} …；在那之前不要对外称「已交付」`
         : `成片给用户看，按原话记录：beiming film review approve final ${d} --run ${lastFinal.id} --quote … --source … --reviewer …`;
   }
-  else next = '已交付（用户已认可）。改动后要重新走 animatic / final 闸。';
+  else next = flow ? '已交付（负责人已认可）。再改的话，改完重新出一版给负责人看' : '已交付（用户已认可）。改动后要重新走 animatic / final 闸。';
   const fs = deliveryState(lastFinal?.run);
   const lines = [
     `${film.title}（${film.relDir}，${film.routeInfo.brand}）· ${film.width}×${film.height}@${film.fps} · ${film.frameCount} 帧${film.profileId ? ` · 档位 ${film.profileId}` : ''}`,

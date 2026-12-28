@@ -162,7 +162,7 @@ node tools/env/doctor.mjs --route c --json
 BEIMING_ANGLE=swiftshader BEIMING_GPU=software-ok node tools/smoke-packed-packages.mjs --install --without-webgpu --json
 ```
 
-最后一条把包打出来、装进空目录，照使用者的步骤真做一支片：`beiming setup`、四条路线新建与检查、C 路线出 1920×1080 正式版并过机器 QA、没人下结论不让重出、记意见后重出、汇成片型表、A 路线出小画幅。托管机器没有显卡，经 `beiming mcp connect` 的 WebGPU 出片标成「跳过」，由 `release.yml` 在发版前跑。改到随包文件（`package.json` 的 `files`）的合并请求一定会跑到这里。macOS 不在流水线里测：GitHub 的 macOS 机器常排不上队，会把发版卡住。发版前由维护者在自己的 Mac 上跑上面最后一条命令（有显卡，不加 `--without-webgpu` 和两个环境变量），步骤见 [发版手册](../../docs/RELEASING.md)。
+最后一条把包打出来、装进空目录，照使用者的步骤真做一支片：`beiming setup`、四条路线新建与检查、C 路线照看片流程出 1920×1080 正式版并过机器 QA、再出一版（没走到的步骤要被拒绝，看片用写好的答卷）、汇成片型表、A 路线出小画幅。托管机器没有显卡，经 `beiming mcp connect` 的 WebGPU 出片标成「跳过」，由 `release.yml` 在发版前跑。改到随包文件（`package.json` 的 `files`）的合并请求一定会跑到这里。macOS 不在流水线里测：GitHub 的 macOS 机器常排不上队，会把发版卡住。发版前由维护者在自己的 Mac 上跑上面最后一条命令（有显卡，不加 `--without-webgpu` 和两个环境变量），步骤见 [发版手册](../../docs/RELEASING.md)。
 
 env-smoke-matrix（Linux、Windows 自检，由非矩阵汇总门 `env-smoke` 收口）与 windows-paths-matrix 都没有 `continue-on-error`：红了就是红，偶发红灯找根因修、不加重试。建议在分支保护里把 `env-smoke`（非矩阵汇总门）与 `windows-paths` 加为必需检查。
 

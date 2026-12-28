@@ -435,7 +435,7 @@ C 路线快照里已有对应实现，可以作为补强 A 路线的参照（MIT
 5. **整片**：`video.mjs`；记录尺寸、fps、worker 数、GPU 字符串、ANGLE 后端、Chrome 版本。
 6. **封装与两档交付**：`mux.sh`，再出网页版；注意第 4、5 节的已知问题。
 7. **交付质检**：第 6 节的命令，按项目门槛判定。
-8. **审片**：agent 做代理审片——联系表、关键动作帧条、切点前后逐帧、逐帧变化曲线（DIRECTING 步骤 10 的命令）；全速带声的完整观看由用户或指定审片人做，记下原话，agent 不代填。技术检查通过不能替代观看（`AGENTS.md:38`）。
+8. **审片**：做片的 agent 先自查——联系表、关键动作帧条、切点前后逐帧、逐帧变化曲线（DIRECTING 步骤 10 的命令）；再另找一个没参与制作的 agent 看片；全速带声的完整观看由用户或指定审片人做，记下原话，agent 不代填。技术检查通过不能替代观看（`AGENTS.md:38`）。
 9. **记录**：按 `docs/routes/templates/render-result.json` 填写；`technicalAcceptance` 与 `creativeAcceptance` 分开写。
 
 不要在共享检出目录里跑 `audio/mix.py`、`sh audio/build.sh` 或 `npm run beiming:build`：它们都会重写被 git 跟踪的 `audio/CREDITS`（`audio/mix.py:277`）。需要隔离时，把 `audio/` 与 `engine/audio/` 复制到别处再跑（本次就是这样做的，重写出的 CREDITS 与原文件一致）。

@@ -19,11 +19,14 @@
 
 ## 出片
 
-在做片目录或引擎仓库的根目录：
+在做片目录或引擎仓库的根目录。新片要先走完看片流程才放行正式版：走到哪一步、下一步敲什么，随时用 `beiming film status films/{{NAME}}` 看；规矩见 [审片总页](../../docs/creative-review/README.md)「新片的看片流程」。
 
 ```sh
-beiming film stills films/{{NAME}}                                                                                 # 关键帧 + 联系表（look 闸）
-beiming film build films/{{NAME}}                                                                                  # 出片（含事件表、混音、拍点核对、逐帧、封装与机器 QA）
+beiming film stills films/{{NAME}}                                                                                 # 样张 + 联系表，给用户看（look 闸）
+                                                                                                                   # 再往下之前，写好 brief.md 和 film.json 里每镜的 purpose
+beiming film build films/{{NAME}}                                                                                  # 小样（含事件表、混音、拍点核对、逐帧、封装与机器 QA）
+beiming film review watch films/{{NAME}}                                                                           # 另找一个没参与制作的 agent 看片，毛病条条给着落
+beiming film build films/{{NAME}} --final                                                                          # 正式出片：上面都走完才放行
 beiming film qa films/{{NAME}}                                                                                     # 补跑/重跑机器 QA（默认读取 out/latest 指针指向的运行目录）
 ```
 
