@@ -447,3 +447,28 @@ test('PR-E7: createCompiledIndex.search 透传 1-edit didYouMean、纳入 tokenE
   assert.equal(mixed.tokenEstimate, estimateTokens(JSON.stringify(mixed)));
   assert.ok(mixed.tokenEstimate < L1_SEARCH_TOKEN_LIMIT);
 });
+
+test('PR-E7 R3 (#5077557426): 超长 1-edit 建议受 L1 预算约束，不得超 1200 tok 或挤空有效 items', () => {
+  const longTok = 'x'.repeat(2200);
+  const variant = `${longTok.slice(0, -1)}y`;
+  const provider = {
+    id: 'pack-long-token',
+    exportIndexEntries() {
+      return [{
+        id: 'pack:long-token',
+        ns: 'card',
+        grade: 'L1',
+        costBand: 'low',
+        title: 'Long Token Card',
+        summary: 'Pack card with huge token',
+        body: longTok,
+      }];
+    },
+  };
+  const index = createCompiledIndex({ root: REPO_ROOT, packProviders: [provider] });
+  const res = index.search(`camera ${variant}`);
+  assert.ok(res.totalMatches > 0);
+  assert.ok(res.items.length > 0, '超长 didYouMean 不得把有效 items 挤空');
+  assert.ok(res.tokenEstimate < L1_SEARCH_TOKEN_LIMIT, `tokenEstimate ${res.tokenEstimate} >= ${L1_SEARCH_TOKEN_LIMIT}`);
+  assert.equal(res.tokenEstimate, estimateTokens(JSON.stringify(res)));
+});

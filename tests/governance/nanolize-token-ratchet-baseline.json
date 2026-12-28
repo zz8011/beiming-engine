@@ -40,8 +40,8 @@
       "tokens": 92
     },
     "core/api/index/bm25.mjs": {
-      "loc": 471,
-      "tokens": 3779
+      "loc": 490,
+      "tokens": 3917
     },
     "core/api/index/compiler.mjs": {
       "loc": 505,
@@ -52,8 +52,8 @@
       "tokens": 1514
     },
     "core/api/index/index.mjs": {
-      "loc": 312,
-      "tokens": 2365
+      "loc": 324,
+      "tokens": 2476
     },
     "core/api/index/tokenizer.mjs": {
       "loc": 188,

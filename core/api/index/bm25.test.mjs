@@ -371,3 +371,23 @@ test('PR-E7: 同词槽同义词去重防扇出——volumetric light shaft 在�
   assert.ok(top2.includes('post.volumetric'), `Top-2 应含 post.volumetric，实得 ${top2}`);
   assert.ok(top2.includes('recipe:multi-pass-vfx-teaser-12s'), `Top-2 应含 recipe:multi-pass-vfx-teaser-12s，实得 ${top2}`);
 });
+
+test('PR-E7 R3 (#5077545658): 无空格中文多概念查询 `相机雾` 保留独立概念同义词，双概念文档排第 1', () => {
+  const idx = createBm25Index([
+    { id: 'doc.both', ns: 'card', grade: 'L1', costBand: 'low', title: '双概念', tags: ['camera', '雾'] },
+    { id: 'doc.fog', ns: 'card', grade: 'L1', costBand: 'low', title: '单雾', tags: ['雾'] },
+    { id: 'doc.pad', ns: 'card', grade: 'L1', costBand: 'low', title: '无关', tags: ['abc'] },
+  ]);
+  const res = idx.search('相机雾');
+  assert.equal(res.hits[0].doc.id, 'doc.both');
+});
+
+test('PR-E7 R3 (#5077557419): 重复词查询 `fog fog` 不泄漏同义词回声加成，聚焦文档稳居第 1', () => {
+  const idx = createBm25Index([
+    { id: 'doc.syn', ns: 'card', grade: 'L1', costBand: 'low', title: 'syn', summary: 'fog mist haze atmosphere' },
+    { id: 'doc.focus', ns: 'card', grade: 'L1', costBand: 'low', title: 'focus', summary: 'fog' },
+    { id: 'doc.cam', ns: 'card', grade: 'L1', costBand: 'low', title: 'cam', summary: 'camera' },
+  ]);
+  assert.equal(idx.search('fog').hits[0].doc.id, 'doc.focus');
+  assert.equal(idx.search('fog fog').hits[0].doc.id, 'doc.focus');
+});

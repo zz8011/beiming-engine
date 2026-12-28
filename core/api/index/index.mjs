@@ -204,10 +204,22 @@ export function createCompiledIndex(options = {}) {
     return out;
   }
 
+  function fitDidYouMean(rawSuggestions, totalMatches, relaxedHints) {
+    const fitted = [];
+    for (const s of rawSuggestions ?? []) {
+      const next = [...fitted, s];
+      if (estimateTokens(JSON.stringify(next)) > 120) continue;
+      const probe = { totalMatches, items: [], relaxedHints, didYouMean: next, tokenEstimate: 9999 };
+      if (estimateTokens(JSON.stringify(probe)) >= L1_SEARCH_TOKEN_LIMIT - 200) break;
+      fitted.push(s);
+    }
+    return fitted;
+  }
+
   function search(query = '', filters = {}) {
     const raw = bm25.search(query, filters);
     const relaxedHints = raw.relaxedHints;
-    const didYouMean = raw.didYouMean ?? [];
+    const didYouMean = fitDidYouMean(raw.didYouMean, raw.totalMatches, relaxedHints);
     const items = [];
 
     for (const hit of raw.hits) {

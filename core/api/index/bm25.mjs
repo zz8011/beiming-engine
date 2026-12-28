@@ -278,7 +278,16 @@ export function createBm25Index(
     const rawSlots = trimmed
       ? trimmed.replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[\s\p{P}]+/u).filter(Boolean)
       : [];
-    const slotQueries = rawSlots.map((slot) => tokenizeWithWeights(slot, { expandSynonyms: true })).filter((m) => m.size > 0);
+    // 无空格中文短语拆为独立概念主词槽，避免单字直接命中吞掉同一短语内其他概念的跨语同义词。
+    const conceptSlots = [];
+    for (const slot of rawSlots) {
+      if (/[\u4e00-\u9fff]/.test(slot)) {
+        for (const pTerm of tokenizeWithWeights(slot, { expandSynonyms: false }).keys()) conceptSlots.push(pTerm);
+      } else {
+        conceptSlots.push(slot);
+      }
+    }
+    const slotQueries = conceptSlots.map((slot) => tokenizeWithWeights(slot, { expandSynonyms: true })).filter((m) => m.size > 0);
     const hits = [];
 
     if (slotQueries.length === 0) {
@@ -302,6 +311,7 @@ export function createBm25Index(
     } else {
       const candidateContribs = new Map();
       const seenDirectByDoc = new Map();
+      const seenSynByDoc = new Map();
       let postingsVisited = 0;
 
       for (let sIdx = 0; sIdx < slotQueries.length; sIdx += 1) {
@@ -322,6 +332,8 @@ export function createBm25Index(
             const norm = freq + k1 * (1 - b + (b * row.length) / avgLen);
             const contrib = qWeight * termIdf * ((freq * (k1 + 1)) / norm);
             if (isDirect) {
+              // 先记 slotDirectDocs 再跳过重复主词，防止重复词查询（如 `fog fog`）在后续词槽泄漏同义词回声。
+              slotDirectDocs.add(idx);
               let seenTerms = seenDirectByDoc.get(idx);
               if (!seenTerms) {
                 seenTerms = new Set();
@@ -329,28 +341,35 @@ export function createBm25Index(
               }
               if (seenTerms.has(term)) continue;
               seenTerms.add(term);
-              slotDirectDocs.add(idx);
               let arr = candidateContribs.get(idx);
               if (!arr) {
                 arr = [];
                 candidateContribs.set(idx, arr);
               }
               arr.push(contrib);
-            } else if (contrib > (slotSynBest.get(idx) ?? 0)) {
-              slotSynBest.set(idx, contrib);
+            } else {
+              const prev = slotSynBest.get(idx);
+              if (!prev || contrib > prev.contrib) slotSynBest.set(idx, { term, contrib });
             }
           }
         }
         // 同词槽若已直接命中，则不再叠加该词的同义词回声，防止单一泛词同义词扇出淹没精准多词召回；
-        // 未直接命中时取该词槽最强 1 条同义词贡献，完整保留跨语召回。
+        // 未直接命中时取该词槽最强 1 条同义词贡献（按文档去重），完整保留跨语召回。
         for (const [idx, bestSyn] of slotSynBest.entries()) {
           if (slotDirectDocs.has(idx)) continue;
+          let seenSyn = seenSynByDoc.get(idx);
+          if (!seenSyn) {
+            seenSyn = new Set();
+            seenSynByDoc.set(idx, seenSyn);
+          }
+          if (seenSyn.has(bestSyn.term)) continue;
+          seenSyn.add(bestSyn.term);
           let arr = candidateContribs.get(idx);
           if (!arr) {
             arr = [];
             candidateContribs.set(idx, arr);
           }
-          arr.push(bestSyn);
+          arr.push(bestSyn.contrib);
         }
       }
       if (rawLower.length >= 2) {
