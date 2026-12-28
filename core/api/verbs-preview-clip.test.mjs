@@ -2,6 +2,7 @@
 // 验证 preview() 新模式透传、transport.mjs 白名单与路径沙箱、默认 stills 模式不受影响、render() 双守卫零退化。
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -121,8 +122,10 @@ const SPEC = {
 
 const noHwProbe = () => ({ status: 0, signal: null, stdout: 'Encoders:\n V....D libx264 soft\n' });
 
+const realpathNativeSync = realpathSync.native ?? realpathSync;
+
 async function withTempDir(fn) {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bm-verbs-clip-'));
+  const dir = realpathNativeSync(await fs.mkdtemp(path.join(os.tmpdir(), 'bm-verbs-clip-')));
   try { return await fn(dir); } finally {
     await fsRetryRm(dir, { recursive: true, force: true });
   }

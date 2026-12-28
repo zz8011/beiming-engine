@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { lstatSync, realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -30,6 +31,28 @@ export const SOFTWARE_PREVIEW_ENCODER = 'libx264';
 const PREVIEW_TIMEOUT_MS = 60_000;
 const BLIND_SLATE_COLOR = '0x808080';
 const FPS_RE = /^([1-9]\d*)\/([1-9]\d*)$/;
+const realpathNativeSync = realpathSync.native ?? realpathSync;
+
+function canonicalizeExistingAncestor(targetPath) {
+  let cursor = targetPath;
+  while (true) {
+    try {
+      lstatSync(cursor);
+      try {
+        const real = realpathNativeSync(cursor);
+        const rel = path.relative(cursor, targetPath);
+        return rel ? path.join(real, rel) : real;
+      } catch {
+        return targetPath;
+      }
+    } catch (err) {
+      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') return targetPath;
+      const parent = path.dirname(cursor);
+      if (parent === cursor) return targetPath;
+      cursor = parent;
+    }
+  }
+}
 
 async function cleanupFile(filePath) {
   if (!filePath) return;
@@ -44,7 +67,15 @@ async function resolveSafePath(userPath, { mode = 'write', at = '/out', sandboxR
   if (typeof userPath !== 'string' || !userPath.trim() || userPath.includes('\0')) {
     throw invalid('文件路径必须是非空且不含 NUL 的字符串', at, userPath);
   }
-  if (transportSandboxed || sandboxRoot) return resolveSandboxPath(sandboxRoot, userPath, { mode, at });
+  if (transportSandboxed || sandboxRoot) {
+    let normalized = userPath;
+    if (path.isAbsolute(userPath)) {
+      const abs = path.resolve(userPath);
+      const canonicalParent = canonicalizeExistingAncestor(path.dirname(abs));
+      normalized = path.join(canonicalParent, path.basename(abs));
+    }
+    return resolveSandboxPath(sandboxRoot, normalized, { mode, at });
+  }
   const resolved = path.resolve(userPath);
   try {
     const lst = await fs.lstat(resolved);
@@ -56,7 +87,7 @@ async function resolveSafePath(userPath, { mode = 'write', at = '/out', sandboxR
     else if (err?.code === 'EACCES' || err?.code === 'EPERM') throw permissionDenied(`媒体文件不可访问: ${err.code}`, at, userPath);
     else throw err;
   }
-  return resolved;
+  return canonicalizeExistingAncestor(resolved);
 }
 
 /** 校验并解析「全轴先算后切」预演窗口（默认 2s，越界/非正数/非法容差 Fail-Closed）。 */
@@ -119,9 +150,8 @@ function sfxGateFailError(result, at = '/sfxProvenance') {
 }
 
 function verifyPreviewSfxGate(opts, fullAudio, runId) {
-  const expectedRunId = opts.expectedRunId ?? (opts.reportRunId !== undefined ? runId : undefined);
+  const topExpectedRunId = opts.expectedRunId;
   const baseOpts = {
-    ...(expectedRunId !== undefined ? { expectedRunId } : {}),
     ...(opts.sfxThresholds ? { thresholds: opts.sfxThresholds } : {}),
     ...(opts.overrideWithAdvisory === true ? { overrideWithAdvisory: true } : {}),
   };
@@ -134,12 +164,18 @@ function verifyPreviewSfxGate(opts, fullAudio, runId) {
     ...(opts.envUnavailableReason !== undefined ? { envUnavailableReason: opts.envUnavailableReason } : {}),
   }];
   if (items.length === 0) {
-    throw sfxGateFailError(evaluateRealSfxGate({ provenance: null, samples: fullAudio.mono, sampleRate: fullAudio.sampleRate }, baseOpts), '/sfxAssets');
+    const emptyOpts = topExpectedRunId !== undefined ? { ...baseOpts, expectedRunId: topExpectedRunId } : baseOpts;
+    throw sfxGateFailError(evaluateRealSfxGate({ provenance: null, samples: fullAudio.mono, sampleRate: fullAudio.sampleRate }, emptyOpts), '/sfxAssets');
   }
   const entries = items.map((raw, i) => {
     const item = plainRecord(raw) ? raw : {};
-    const payload = item.wavBuffer !== undefined || item.samples !== undefined ? item : { ...item, samples: fullAudio.mono, sampleRate: fullAudio.sampleRate };
-    const gate = evaluateRealSfxGate(payload, baseOpts);
+    const basePayload = item.wavBuffer !== undefined || item.samples !== undefined ? item : { ...item, samples: fullAudio.mono, sampleRate: fullAudio.sampleRate };
+    const payload = (item.reportRunId === undefined && opts.reportRunId !== undefined)
+      ? { ...basePayload, reportRunId: opts.reportRunId }
+      : basePayload;
+    const expectedRunId = topExpectedRunId ?? (payload.reportRunId !== undefined ? runId : undefined);
+    const itemOpts = expectedRunId !== undefined ? { ...baseOpts, expectedRunId } : baseOpts;
+    const gate = evaluateRealSfxGate(payload, itemOpts);
     if (gate.status !== 'PASS') throw sfxGateFailError(gate, Array.isArray(opts.sfxAssets) ? `/sfxAssets/${i}` : '/sfxProvenance');
     return Object.freeze({ provenance: gate.hardGate.provenance, metrics: gate.hardGate.metrics });
   });
@@ -352,11 +388,16 @@ export function renderShotPreview(plan, opts = {}) {
       }
       const scale = opts.scale ?? 0.5;
       if (typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0 || scale > 1) throw invalid('scale 必须在 (0,1] 内', '/scale', scale);
-      const selected = Array.from({ length: window.endFrame - window.startFrame }, (_, i) => window.startFrame + i);
       const scaledSize = plan.output.size.map((n) => Math.max(2, 2 * Math.round((n * scale) / 2)));
-      const captured = await captureRun(Object.freeze({ ...plan, output: { ...plan.output, size: scaledSize } }), { ...opts, runId }, { selected, keepPixels: true });
+      const captured = await captureRun(Object.freeze({ ...plan, output: { ...plan.output, size: scaledSize } }), { ...opts, runId }, { keepPixels: true });
+      const windowFrames = captured.frames.filter((f) => f.frame >= window.startFrame && f.frame < window.endFrame);
       const tempRaw = `${atomicTempPath(targetOut)}.rgba`;
-      await fs.writeFile(tempRaw, Buffer.concat(captured.frames.map((f) => packetToMuxBytes(f, 'rgba'))), { mode: 0o600 });
+      try {
+        await fs.writeFile(tempRaw, Buffer.concat(windowFrames.map((f) => packetToMuxBytes(f, 'rgba'))), { mode: 0o600 });
+      } catch (err) {
+        await cleanupFile(tempRaw);
+        throw err;
+      }
       return { tempFile: tempRaw, inputArgs: ['-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${scaledSize[0]}x${scaledSize[1]}`, '-r', window.fps, '-i', tempRaw] };
     },
   });

@@ -357,9 +357,10 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
     const sha256 = pixelHash(packet);
     const ownedPixels = cloneTypedPixels(packet.pixels);
     const ownedPacket = { ...packet, pixels: ownedPixels };
+    const colorRefField = packet.colorRef !== undefined ? { colorRef: packet.colorRef } : {};
     summaries.set(packet.frame, keepPixels
-      ? { frame: packet.frame, width: packet.width, height: packet.height, colorSpace: packet.colorSpace, format: packet.format, pixels: cloneTypedPixels(ownedPixels), sha256, meta, telemetry: packet.telemetry ?? null, ...(packet.aux?.size ? { aux: packet.aux } : {}) }
-      : { frame: packet.frame, width: packet.width, height: packet.height, colorSpace: packet.colorSpace, format: packet.format, sha256, meta });
+      ? { frame: packet.frame, width: packet.width, height: packet.height, colorSpace: packet.colorSpace, ...colorRefField, format: packet.format, pixels: cloneTypedPixels(ownedPixels), sha256, meta, telemetry: packet.telemetry ?? null, ...(packet.aux?.size ? { aux: packet.aux } : {}) }
+      : { frame: packet.frame, width: packet.width, height: packet.height, colorSpace: packet.colorSpace, ...colorRefField, format: packet.format, sha256, meta });
     pendingByFrame.set(packet.frame, ownedPacket);
     deliveryChain = deliveryChain.then(async () => {
       if (closed) return;

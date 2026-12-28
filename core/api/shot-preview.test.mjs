@@ -3,6 +3,7 @@
 // 本机/render 分片装有 ffmpeg+ffprobe 时跑真实子进程；无 ffmpeg 的纯 Node 分片（unit-shard/windows-paths）走确定性纯 JS MP4/ffprobe 桩（0 skip）。
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -176,8 +177,10 @@ function makePlan(frames = 96, fps = '24/1', reg = makeRegistry()) {
   }, { backends: reg });
 }
 
+const realpathNativeSync = realpathSync.native ?? realpathSync;
+
 async function withTempDir(fn) {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bm-shot-preview-'));
+  const dir = realpathNativeSync(await fs.mkdtemp(path.join(os.tmpdir(), 'bm-shot-preview-')));
   try { return await fn(dir); } finally {
     await fsRetryRm(dir, { recursive: true, force: true });
   }
@@ -416,6 +419,182 @@ add('pos', 'sandboxRoot 内合法路径读写均放行', () => withTempDir(async
   assert.equal(res.out, out);
 }));
 
+add('pos', '非规范别名路径（Windows 8.3 短路径 / POSIX 父目录别名）沙箱内外均统一返回 canonical realpath', (t) => withTempDir(async (dir) => {
+  const plan = makePlan(96, '24/1');
+  const realRoot = path.join(dir, 'real_root');
+  await fs.mkdir(realRoot, { recursive: true });
+  const wavPath = path.join(realRoot, 'in.wav');
+  await fs.writeFile(wavPath, encodeStereoFloatWav(makeRealisticFoleyAudio(4)));
+  const aliasRoot = path.join(dir, 'alias_root');
+  try {
+    await fs.symlink(realRoot, aliasRoot);
+  } catch (err) {
+    if (process.platform === 'win32' && (err?.code === 'EPERM' || err?.code === 'EACCES')) {
+      t.diagnostic('Windows 无 symlink 权限，验证常规规范化路径等价');
+      const res = await renderBlindAudioSlate(plan, {
+        out: path.join(realRoot, 'sub', '..', 'sub', 'safe.mp4'),
+        audioPath: wavPath,
+        sandboxRoot: realRoot,
+        sfxProvenance: REAL_PROVENANCE,
+        probeExec: okProbeListing(),
+        exec: createMediaExec(),
+        runId: 'run_canon_win',
+      });
+      assert.equal(res.out, path.join(realRoot, 'sub', 'safe.mp4'));
+      return;
+    }
+    throw err;
+  }
+  const exec = createMediaExec();
+  const r1 = await renderBlindAudioSlate(plan, {
+    out: path.join(aliasRoot, 'sub', 'a.mp4'),
+    audioPath: path.join(aliasRoot, 'in.wav'),
+    sandboxRoot: aliasRoot,
+    sfxProvenance: REAL_PROVENANCE,
+    probeExec: okProbeListing(),
+    exec,
+    runId: 'run_canon_1',
+  });
+  assert.equal(r1.out, path.join(realRoot, 'sub', 'a.mp4'));
+  const r2 = await renderBlindAudioSlate(plan, {
+    out: path.join(aliasRoot, 'sub', 'b.mp4'),
+    audioPath: path.join(aliasRoot, 'in.wav'),
+    sandboxRoot: realRoot,
+    sfxProvenance: REAL_PROVENANCE,
+    probeExec: okProbeListing(),
+    exec,
+    runId: 'run_canon_2',
+  });
+  assert.equal(r2.out, path.join(realRoot, 'sub', 'b.mp4'));
+  const r3 = await renderBlindAudioSlate(plan, {
+    out: path.join(aliasRoot, 'sub', 'c.mp4'),
+    audioPath: path.join(aliasRoot, 'in.wav'),
+    sfxProvenance: REAL_PROVENANCE,
+    probeExec: okProbeListing(),
+    exec,
+    runId: 'run_canon_3',
+  });
+  assert.equal(r3.out, path.join(realRoot, 'sub', 'c.mp4'));
+}));
+
+add('pos', '[Codex #5077190306] linear-rec709 + colorRef:display 浮点帧(0.25)经 sRGB OETF 编码为 RGB 137，scene 仍走 AgX 编码为 RGB 129', () => withTempDir(async (dir) => {
+  const captureFirstRgb = async (colorRef, runId) => {
+    const reg = createRenderBackendRegistry();
+    reg.register({
+      id: 'float_color_be',
+      deviceClass: 'cpu',
+      async open(shot) {
+        const [w, h] = shot.output.size;
+        const count = w * h;
+        return {
+          async renderFrame(frame) {
+            const pixels = new Float32Array(count * 3);
+            pixels.fill(0.25);
+            return { frame, width: w, height: h, colorSpace: 'linear-rec709', colorRef, format: 'gbrpf32le', pixels };
+          },
+          async close() {},
+        };
+      },
+    });
+    const plan = compileFilmIR({
+      irVersion: '1.0',
+      id: `color_ref_${colorRef}`,
+      seed: 1,
+      output: { size: [16, 16], fps: '24/1', frames: 24, colorSpace: 'bt709' },
+      shots: [{ id: 's1', in: 0, out: 24, backend: 'float_color_be', module: 'shots/s1.js', colorRef: 'linear' }],
+    }, { backends: reg });
+    let capturedRgb = null;
+    await renderShotPreview(plan, {
+      out: path.join(dir, `${colorRef}.mp4`),
+      durationSec: 1,
+      scale: 1,
+      backendRegistry: reg,
+      audio: makeRealisticFoleyAudio(1),
+      sfxProvenance: REAL_PROVENANCE,
+      probeExec: okProbeListing(),
+      exec: createMediaExec({
+        onFfmpeg: async (_cmd, args) => {
+          const iIdx = args.indexOf('-i');
+          const rawPath = iIdx >= 0 ? args[iIdx + 1] : null;
+          if (rawPath && rawPath.endsWith('.rgba')) {
+            const buf = await fs.readFile(rawPath);
+            capturedRgb = [buf[0], buf[1], buf[2]];
+          }
+        },
+      }),
+      runId,
+    });
+    return capturedRgb;
+  };
+  assert.deepEqual(await captureFirstRgb('display', 'run_color_display'), [137, 137, 137]);
+  assert.deepEqual(await captureFirstRgb('scene', 'run_color_scene'), [129, 129, 129]);
+}));
+
+add('pos', '[Codex #5077190292] 多帧连续实时预览按连续 shot 仅开启 1 次后端会话并精准切片预览窗口', () => withTempDir(async (dir) => {
+  let openCalls = 0;
+  let closeCalls = 0;
+  const renderedFrames = [];
+  const reg = createRenderBackendRegistry();
+  reg.register({
+    id: 'batch_session_be',
+    deviceClass: 'cpu',
+    async open(shot) {
+      openCalls += 1;
+      const [w, h] = shot.output.size;
+      return {
+        async renderFrame(frame) {
+          renderedFrames.push(frame);
+          const pixels = new Uint8Array(w * h * 4);
+          const tag = (frame * 3) & 0xff;
+          for (let i = 0; i < pixels.length; i += 4) {
+            pixels[i] = tag;
+            pixels[i + 1] = 110;
+            pixels[i + 2] = 180;
+            pixels[i + 3] = 255;
+          }
+          return { frame, width: w, height: h, colorSpace: 'srgb', format: 'rgba8', pixels };
+        },
+        async close() { closeCalls += 1; },
+      };
+    },
+  });
+  const plan = compileFilmIR({
+    irVersion: '1.0',
+    id: 'batch_session_test',
+    seed: 5,
+    output: { size: [16, 16], fps: '24/1', frames: 72, colorSpace: 'bt709' },
+    shots: [{ id: 's1', in: 0, out: 72, backend: 'batch_session_be', module: 'shots/s1.js', colorRef: 'srgb' }],
+  }, { backends: reg });
+  let rawBuf = null;
+  const res = await renderShotPreview(plan, {
+    out: path.join(dir, 'batch_2s.mp4'),
+    startSec: 0.5,
+    durationSec: 2,
+    scale: 1,
+    backendRegistry: reg,
+    audio: makeRealisticFoleyAudio(3),
+    sfxProvenance: REAL_PROVENANCE,
+    probeExec: okProbeListing(),
+    exec: createMediaExec({
+      onFfmpeg: async (_cmd, args) => {
+        const iIdx = args.indexOf('-i');
+        const rawPath = iIdx >= 0 ? args[iIdx + 1] : null;
+        if (rawPath && rawPath.endsWith('.rgba')) rawBuf = await fs.readFile(rawPath);
+      },
+    }),
+    runId: 'run_batch_session',
+  });
+  assert.equal(res.ok, true);
+  assert.equal(openCalls, 1, '连续 72 帧单镜头只应开启 1 次后端会话');
+  assert.equal(closeCalls, 1, '连续 72 帧单镜头只应关闭 1 次后端会话');
+  assert.equal(renderedFrames.length, 72);
+  const frameBytes = 16 * 16 * 4;
+  assert.equal(rawBuf.length, 48 * frameBytes, '预览 rawvideo 必须精确切片为 [12, 60) 共 48 帧');
+  for (let i = 0; i < 48; i++) {
+    assert.equal(rawBuf[i * frameBytes], ((12 + i) * 3) & 0xff);
+  }
+}));
+
 add('pos', 'renderShotPreview 传 blindAudio:true 自动路由到 320x180 灰屏盲听', () => withTempDir(async (dir) => {
   const plan = makePlan(96, '24/1');
   const out = path.join(dir, 'routed_blind.mp4');
@@ -623,6 +802,40 @@ add('neg', '[类4-上次结果残留] reportRunId 与当前 runId 不一致时 F
   );
 }));
 
+add('neg', '[Codex #5077190299] sfxAssets 数组中任一 asset 含过期 reportRunId（含自填 expectedRunId 绕过企图）必抛 VERIFY_SFX_STALE_REPORT', () => withTempDir(async (dir) => {
+  const plan = makePlan(96, '24/1');
+  await assert.rejects(
+    renderBlindAudioSlate(plan, {
+      out: path.join(dir, 'stale_asset_single.mp4'),
+      audio: makeRealisticFoleyAudio(4),
+      runId: 'run_current',
+      sfxAssets: [{ provenance: REAL_PROVENANCE, reportRunId: 'run_old' }],
+    }),
+    (err) => err instanceof CoreError && err.code === 'VERIFY_SFX_STALE_REPORT' && err.path === '/sfxAssets/0',
+  );
+  await assert.rejects(
+    renderBlindAudioSlate(plan, {
+      out: path.join(dir, 'stale_asset_second.mp4'),
+      audio: makeRealisticFoleyAudio(4),
+      runId: 'run_current',
+      sfxAssets: [
+        { provenance: REAL_PROVENANCE, reportRunId: 'run_current' },
+        { provenance: REAL_PROVENANCE, reportRunId: 'run_old' },
+      ],
+    }),
+    (err) => err instanceof CoreError && err.code === 'VERIFY_SFX_STALE_REPORT' && err.path === '/sfxAssets/1',
+  );
+  await assert.rejects(
+    renderBlindAudioSlate(plan, {
+      out: path.join(dir, 'stale_asset_spoof.mp4'),
+      audio: makeRealisticFoleyAudio(4),
+      runId: 'run_current',
+      sfxAssets: [{ provenance: REAL_PROVENANCE, reportRunId: 'run_old', expectedRunId: 'run_old' }],
+    }),
+    (err) => err instanceof CoreError && err.code === 'VERIFY_SFX_STALE_REPORT' && err.path === '/sfxAssets/0',
+  );
+}));
+
 add('neg', '[类4-上次结果残留] 目标路径已有旧文件且本次运行失败时不得覆盖旧文件也不得残留临时文件', () => withTempDir(async (dir) => {
   const plan = makePlan(96, '24/1');
   const out = path.join(dir, 'existing.mp4');
@@ -690,6 +903,28 @@ add('neg', '[类6-路径逃逸与符号链接] sandboxRoot 外路径与 symlink 
     }),
     (err) => err instanceof CoreError && err.code === 'PERMISSION_DENIED',
   );
+  await assert.rejects(
+    renderBlindAudioSlate(plan, {
+      out: linkPath,
+      sandboxRoot: sub,
+      audio: makeRealisticFoleyAudio(4),
+      sfxProvenance: REAL_PROVENANCE,
+    }),
+    (err) => err instanceof CoreError && err.code === 'PERMISSION_DENIED',
+  );
+  const outsideDir = path.join(dir, 'outside_dir');
+  await fs.mkdir(outsideDir);
+  const linkDir = path.join(sub, 'link_dir');
+  await fs.symlink(outsideDir, linkDir);
+  await assert.rejects(
+    renderBlindAudioSlate(plan, {
+      out: path.join(linkDir, 'escaped.mp4'),
+      sandboxRoot: sub,
+      audio: makeRealisticFoleyAudio(4),
+      sfxProvenance: REAL_PROVENANCE,
+    }),
+    (err) => err instanceof CoreError && err.code === 'PERMISSION_DENIED',
+  );
 }));
 
 add('neg', '[类7-半途出错] 硬编与软编均失败时 Fail-Closed 且零临时文件残留', () => withTempDir(async (dir) => {
@@ -712,10 +947,10 @@ for (const kind of ['pos', 'neg']) {
   for (const { name, fn } of CASES[kind]) test(`[${kind}] ${name}`, () => { tally[kind] += 1; return fn(); });
 }
 
-test('[类2-0样本防护] 样本分母：正负样本够数且每条都实际执行（pos >= 9，neg >= 17；0 样本判 FAIL）', (t) => {
+test('[类2-0样本防护] 样本分母：正负样本够数且每条都实际执行（pos >= 12，neg >= 18；0 样本判 FAIL）', (t) => {
   const line = `PR-E4 shot-preview 样本分母 pos=${tally.pos}/${CASES.pos.length} neg=${tally.neg}/${CASES.neg.length} realFfmpeg=${hasRealFfmpeg}`;
   t.diagnostic(line);
   assert.deepEqual(tally, { pos: CASES.pos.length, neg: CASES.neg.length }, line);
-  assert.ok(CASES.pos.length >= 9, `pos 不足 9：${line}`);
-  assert.ok(CASES.neg.length >= 17, `neg 不足 17：${line}`);
+  assert.ok(CASES.pos.length >= 12, `pos 不足 12：${line}`);
+  assert.ok(CASES.neg.length >= 18, `neg 不足 18：${line}`);
 });

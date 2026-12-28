@@ -120,8 +120,8 @@
       "tokens": 523
     },
     "core/api/run-pipeline.mjs": {
-      "loc": 580,
-      "tokens": 4945
+      "loc": 581,
+      "tokens": 4971
     },
     "core/api/server-helpers.mjs": {
       "loc": 385,
@@ -132,8 +132,8 @@
       "tokens": 8672
     },
     "core/api/shot-preview.mjs": {
-      "loc": 363,
-      "tokens": 4531
+      "loc": 404,
+      "tokens": 4791
     },
     "core/api/stream-sink.mjs": {
       "loc": 428,
