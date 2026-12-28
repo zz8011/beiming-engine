@@ -750,7 +750,7 @@ test('routing: 期望模型原生执行 / 等价模型族路由 PASS，门随报
   assert.equal(native.valid, true); assert.equal(native.final_verdict, 'KEEP'); assert.equal(native.gate_state, 'closed'); assert.equal(native.routing.status, 'PASS');
   const equivalent = evaluateAvReviewGate(dynReport({}, {}, { model_id: 'reviewer-b' }), { reviewerRouting: ROUTING });
   assert.equal(equivalent.gate_state, 'closed'); assert.equal(equivalent.routing.model_id, 'reviewer-b'); assert.equal(equivalent.routing.modality, 'video');
-  assert.deepEqual(resolveReviewerModelRouting({ expectedModelId: 'reviewer-a', observedModelId: 'reviewer-a' }), { status: 'PASS', final_verdict: null, gate_state: null, model_id: 'reviewer-a', modality: null });
+  assert.deepEqual(resolveReviewerModelRouting({ expectedModelId: 'reviewer-a', observedModelId: 'reviewer-a', observedModality: 'video' }), { status: 'PASS', final_verdict: null, gate_state: null, model_id: 'reviewer-a', modality: 'video' });
   assert.equal(AV_GATE_STATES.OPEN, 'open'); assert.equal(AV_GATE_STATES.CLOSED, 'closed');
   const revise = evaluateAvReviewGate(dynReport({ final_verdict: 'REVISE' }, {}, { model_id: 'reviewer-a' }), { reviewerRouting: ROUTING });
   assert.equal(revise.gate_state, 'open'); assert.equal(revise.final_verdict, 'REVISE'); // 模型可信但结论不是 KEEP：门照样 open
@@ -773,6 +773,19 @@ test('Cat3: 审片模型缺失 / 被静默换模 / 仅静帧替代动态审片 �
   assert.equal(evaluateAvReviewGate(dynReport(), { reviewerRouting: null }).final_verdict, 'UNVERIFIED');
   assert.equal(evaluateAvReviewGate(dynReport({}, {}, { model_id: 'reviewer-a' }), { reviewerRouting: { expectedModelId: 'reviewer-a' } }).gate_state, 'closed');
   assert.equal(evaluateAvReviewGate(dynReport({}, {}, { model_id: 'reviewer-b' }), { reviewerRouting: { ...ROUTING, allowedModelIds: 'reviewer-b' } }).gate_state, 'open'); // 等价族必须是数组
+}));
+test('Cat3: 只拿到静帧即降级，不依赖调用方是否声明 expectedModality（Codex #5077447224）', negCase('Cat3', () => {
+  const still = dynReport({}, {}, { video_received: false });
+  for (const reviewerRouting of [{ expectedModelId: 'm1' }, { expectedModelId: 'm1', allowedModelIds: ['m2'] }, { expectedModelId: 'm1', expectedModality: 'still_frames' }]) {
+    const r = validateAvReviewGateReport(still, { reviewerRouting });
+    assert.equal(r.routing.status, 'FAIL', JSON.stringify(r.routing)); assert.equal(r.routing.reason, 'modality_downgraded');
+    assert.equal(r.final_verdict, 'UNVERIFIED'); assert.equal(r.gate_state, 'open'); assert.equal(r.valid, false);
+    const g = evaluateAvReviewGate(dynReport({ final_verdict: 'REVISE' }, {}, { video_received: false }), { reviewerRouting });
+    assert.equal(g.final_verdict, 'UNVERIFIED'); assert.equal(g.gate_state, 'open'); // 静帧审片连 REVISE 都不能自称
+  }
+  assert.equal(resolveReviewerModelRouting({ expectedModelId: 'm1', observedModelId: 'm1' }).status, 'FAIL'); // 模态未知同样不算动态审片证据
+  assert.equal(resolveReviewerModelRouting({ expectedModelId: 'm1', observedModelId: 'm1', observedModality: 'video' }).status, 'PASS');
+  assert.equal(evaluateAvReviewGate(dynReport(), { reviewerRouting: { expectedModelId: 'm1' } }).gate_state, 'closed'); // 对照：真拿到视频才 close
 }));
 test('Cat3: gate 子命令降级必非零退出、原生执行才 0；validate-report 不带路由 flag 返回形状不变', negCase('Cat3', () => {
   const run = (args, report) => cli('motion-av-gate.mjs', [...args, '-'], JSON.stringify(report));

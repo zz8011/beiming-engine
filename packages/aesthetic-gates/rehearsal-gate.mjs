@@ -54,14 +54,16 @@ export function verifyFrameSignature({ frames, expected } = {}) {
 }
 
 // ---- 2. 脚部贴地与滑步 ----
-// 接触期（contact=true）足底不得水平滑移、不得离地；任何帧足底穿透地面都红。各帧足部 id 集合必须一致。
+// 接触期（contact=true）足底相对接触起点的水平位移（整段连续接触累计）不得超阈、不得离地；任何帧足底穿透地面都红。各帧足部 id 集合必须一致。
 export function detectFootSlide({ frames, groundY = 0, maxContactSlideM = 0.02, maxLiftM = 0.01, maxPenetrationM = 0.005 } = {}) {
   const bad = framesOf(frames);
   if (bad) return inputFail(bad);
   if (![groundY, maxContactSlideM, maxLiftM, maxPenetrationM].every(isNum) || [maxContactSlideM, maxLiftM, maxPenetrationM].some((t) => t < 0)) {
     return inputFail('groundY and thresholds must be finite numbers (thresholds >= 0)');
   }
-  const last = new Map(); const flagged = { slide: [], lift: [], penetration: [] };
+  // anchors 记每只脚当前这段「未中断接地接触」的起点。滑步量的是相对起点的总位移而不是逐帧差，
+  // 否则每帧挪一点、101 帧挪出 1m 也能过；离地即清掉起点，下一段接触重新起算。
+  const anchors = new Map(); const flagged = { slide: [], lift: [], penetration: [] };
   let samples = 0, worstSlideM = 0, worstLiftM = 0, worstPenM = 0, firstIds = null;
   for (const f of frames) {
     if (!Array.isArray(f.feet)) return inputFail(`frame ${f.index} lacks feet array`);
@@ -78,16 +80,14 @@ export function detectFootSlide({ frames, groundY = 0, maxContactSlideM = 0.02, 
       const y = foot.position[1] - groundY;
       worstPenM = Math.max(worstPenM, -y);
       if (-y > maxPenetrationM + 1e-9) flagged.penetration.push(f.index);
-      if (!foot.contact) { last.delete(foot.id); continue; }
+      if (!foot.contact) { anchors.delete(foot.id); continue; }
       worstLiftM = Math.max(worstLiftM, y);
       if (y > maxLiftM + 1e-9) flagged.lift.push(f.index);
-      const prev = last.get(foot.id);
-      if (prev) {
-        const d = Math.hypot(foot.position[0] - prev[0], foot.position[2] - prev[2]);
-        worstSlideM = Math.max(worstSlideM, d);
-        if (d > maxContactSlideM + 1e-9) flagged.slide.push(f.index);
-      }
-      last.set(foot.id, foot.position);
+      const anchor = anchors.get(foot.id);
+      if (!anchor) { anchors.set(foot.id, foot.position); continue; }
+      const d = Math.hypot(foot.position[0] - anchor[0], foot.position[2] - anchor[2]);
+      worstSlideM = Math.max(worstSlideM, d);
+      if (d > maxContactSlideM + 1e-9) flagged.slide.push(f.index);
     }
   }
   if (samples === 0) return inputFail('no foot samples');
@@ -169,30 +169,35 @@ export function detectEyeOcclusion({ frames, maxOccludedRatio = 0.35, maxBlinkRa
 }
 
 // ---- 5. 局部材质游泳 ----
-// 刚体/蒙皮表面上的局部参考点，UV 相对首帧参考值不得漂移（U 按 1 周期回绕）；各帧点集合必须一致，缺采样即红。
+// 刚体/蒙皮表面上的局部参考点，UV 相对首帧参考值不得漂移（U 按 1 周期回绕）。
+// 参考点集合在首帧冻结且首帧必须非空：之后各帧出现未知 ID 或缺 ID 都是坏证据，绝不把新点并进基线。
 export function detectTextureSwim({ frames, maxUvDrift = 0.01 } = {}) {
   const bad = framesOf(frames);
   if (bad) return inputFail(bad);
   if (frames.length < 2 || !isNum(maxUvDrift) || maxUvDrift < 0) return inputFail('need >= 2 frames and a finite maxUvDrift >= 0');
-  const ref = new Map(); const flagged = []; let worst = 0, worstPoint = null;
   const wrap = (d) => Math.abs(d - Math.round(d));
-  for (const f of frames) {
+  const flagged = []; let ref = null, worst = 0, worstPoint = null;
+  for (const [i, f] of frames.entries()) {
     if (!Array.isArray(f.points)) return inputFail(`frame ${f.index} lacks points array`);
-    const seen = new Set();
+    const seen = new Map();
     for (const p of f.points) {
       if (!isObj(p) || typeof p.id !== 'string' || !p.id || !['rigid', 'skinned'].includes(p.space) || !Array.isArray(p.uv) || p.uv.length !== 2 || !p.uv.every(isNum) || seen.has(p.id)) {
         return inputFail(`frame ${f.index} has a malformed texture reference point`);
       }
-      seen.add(p.id);
-      const first = ref.get(p.id);
-      if (!first) { ref.set(p.id, p.uv); continue; }
-      const d = Math.hypot(wrap(p.uv[0] - first[0]), p.uv[1] - first[1]);
-      if (d > worst) { worst = d; worstPoint = p.id; }
+      seen.set(p.id, p.uv);
+    }
+    if (i === 0) {
+      if (seen.size === 0) return inputFail('no texture reference points in the first frame');
+      ref = seen; continue;
+    }
+    if (seen.size !== ref.size || [...ref.keys()].some((id) => !seen.has(id))) return inputFail(`frame ${f.index} texture reference point set differs from the first frame`);
+    for (const [id, uv] of seen) {
+      const first = ref.get(id);
+      const d = Math.hypot(wrap(uv[0] - first[0]), uv[1] - first[1]);
+      if (d > worst) { worst = d; worstPoint = id; }
       if (d > maxUvDrift + 1e-9) flagged.push(f.index);
     }
-    if ([...ref.keys()].some((id) => !seen.has(id)) || [...seen].some((id) => !ref.has(id))) return inputFail(`frame ${f.index} texture reference point set differs from the first frame`);
   }
-  if (ref.size === 0) return inputFail('no texture reference points');
   const hit = flagged.length > 0;
   return { status: hit ? 'FAIL' : 'PASS', ...(hit ? { error_code: C.E_TEXTURE_SWIM } : {}), max_uv_drift: +worst.toFixed(6), worst_point: worstPoint, flagged_frame_indexes: flagged };
 }
@@ -200,18 +205,32 @@ export function detectTextureSwim({ frames, maxUvDrift = 0.01 } = {}) {
 // ---- 6. 排练门禁总入口 ----
 // 七项分检全 PASS 才 close；任何一项缺证据（输入缺失/NaN/0 样本）或超阈都保持 open（拒绝放行）。
 // 骨长漂移与空洞敏感轨迹回归只经 motion-av-gate.mjs 的既有实现，这里不做第二份。
-// 轨迹中间缺帧（空洞）等于那几帧没有证据：只沿用 compareTracks 给出的空洞清单做 Fail-Closed，不另写比对
-const holeGuard = (r) => (r.status === 'PASS' && r.unlisted_between?.length ? { ...r, status: 'FAIL', error_code: C.E_TRACK_REGRESSION, message: 'after track has unlisted frames between listed samples' } : r);
+// 轨迹证据必须完整才采信 compareTracks 的 PASS：before/after 要逐帧覆盖 target 的全部帧号（首尾截断等于那几帧
+// 没有证据），中间缺帧沿用 compareTracks 给出的空洞清单。这里只查「帧号齐不齐」，不做任何数值比对。
+const trackFrames = (t) => new Set((Array.isArray(t) ? t.map((p) => p?.frame) : (isObj(t) ? Object.keys(t) : [])).map(String));
+const trackGuard = ({ target, before, after }, r) => {
+  if (r.status !== 'PASS') return r;
+  const need = [...trackFrames(target)];
+  const missing = (t) => { const have = trackFrames(t); return need.filter((f) => !have.has(f)); };
+  const before_missing_frames = missing(before); const after_missing_frames = missing(after);
+  if (!before_missing_frames.length && !after_missing_frames.length && !r.unlisted_between?.length) return r;
+  return { ...r, status: 'FAIL', error_code: C.E_TRACK_REGRESSION, before_missing_frames, after_missing_frames,
+    message: `track evidence incomplete: before missing [${before_missing_frames}] / after missing [${after_missing_frames}] / holes [${r.unlisted_between ?? []}]` };
+};
 export const REHEARSAL_GATE_CHECKS = Object.freeze(['bone_drift', 'track_regression', 'signature', 'foot_slide', 'grasp_wrist', 'eye_occlusion', 'texture_swim']);
 export function runRehearsalGate(input) {
+  // 显式 null 节不能直接进分检（参数默认值只接住 undefined，null 会抛 TypeError）：先归一成 undefined，由各分检返回
+  // E_INVALID_INPUT。可选列表的 null 等同未提供（compareTracks 对 null 列表会直接抛）；阈值类的 null 不归一，照旧按
+  // 坏输入拒绝（NaN 序列化成 JSON 也是 null）。门禁 API 对任何输入都不抛。
+  const opt = (v) => v ?? undefined;
   const checks = {
-    bone_drift: detectRigidBoneDrift({ restLengths: input?.restLengths, frames: input?.boneFrames, maxDriftPct: input?.maxDriftPct, allowedSquashStretchBones: input?.allowedSquashStretchBones }),
-    track_regression: holeGuard(compareTracks({ target: input?.targetTrack, before: input?.beforeTrack, after: input?.afterTrack, decisiveFrames: input?.decisiveFrames })),
+    bone_drift: detectRigidBoneDrift({ restLengths: input?.restLengths, frames: input?.boneFrames, maxDriftPct: input?.maxDriftPct, allowedSquashStretchBones: opt(input?.allowedSquashStretchBones) }),
+    track_regression: trackGuard({ target: input?.targetTrack, before: input?.beforeTrack, after: input?.afterTrack }, compareTracks({ target: input?.targetTrack, before: input?.beforeTrack, after: input?.afterTrack, decisiveFrames: opt(input?.decisiveFrames) })),
     signature: verifyFrameSignature({ frames: input?.signatureFrames, expected: input?.expectedSignature }),
-    foot_slide: detectFootSlide(input?.footSlide),
-    grasp_wrist: detectGraspAndWrist(input?.grasp),
-    eye_occlusion: detectEyeOcclusion(input?.eyes),
-    texture_swim: detectTextureSwim(input?.texture),
+    foot_slide: detectFootSlide(opt(input?.footSlide)),
+    grasp_wrist: detectGraspAndWrist(opt(input?.grasp)),
+    eye_occlusion: detectEyeOcclusion(opt(input?.eyes)),
+    texture_swim: detectTextureSwim(opt(input?.texture)),
   };
   const failed_checks = Object.entries(checks).filter(([, r]) => r.status !== 'PASS')
     .map(([name, r]) => ({ check: name, error_code: r.error_code ?? (name === 'track_regression' ? C.E_TRACK_REGRESSION : 'E_THRESHOLD_EXCEEDED'), message: r.message ?? 'regression or threshold exceeded' }));

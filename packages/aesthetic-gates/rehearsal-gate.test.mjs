@@ -60,9 +60,9 @@ test('排练门禁：贴地、夹持、双瞳、材质、签名、骨长、轨�
   }
   pos += 9;
 });
-test('阈值内微动不误报：滑步 0.01m / 抬脚 0.005m / 压地 0.003m / U 回绕 / 单眼遮挡 / 眨眼帧', () => {
+test('阈值内微动不误报：接触期累计滑步 0.01m / 抬脚 0.005m / 压地 0.003m / U 回绕 / 单眼遮挡 / 眨眼帧', () => {
   const micro = clean({
-    footSlide: { frames: fr(3, (i) => ({ feet: [{ id: 'L', position: [i * 0.01, i * 0.005 - 0.003, 0], contact: true }] })) },
+    footSlide: { frames: fr(3, (i) => ({ feet: [{ id: 'L', position: [i * 0.005, i * 0.005 - 0.003, 0], contact: true }] })) },
     eyes: { frames: fr(5, (i) => ({ blink: i === 4, eyes: i === 4 ? EYES.map((e) => ({ ...e, occludedRatio: 1 })) : [{ id: 'L', occludedRatio: 0.95 }, { id: 'R', occludedRatio: 0 }] })) },
     texture: { frames: fr(3, (i) => ({ points: [{ id: 'v1', space: 'rigid', uv: [i === 2 ? 1.1 : 0.1, 0.2] }] })) },
   });
@@ -166,6 +166,7 @@ const INPUT_CASES = [
   ['Cat2', () => detectFootSlide({ frames: fr(2, () => ({ feet: [] })) })],
   ['Cat2', () => detectGraspAndWrist({ frames: [{ index: 0, grasps: [] }] })],
   ['Cat2', () => detectTextureSwim({ frames: [{ index: 0, points: POINTS }] })],
+  ['Cat2', () => detectTextureSwim({ frames: fr(3, () => ({ points: [] })) })], // 全程 0 个参考点
   ['Cat2', () => detectEyeOcclusion({ frames: fr(3, () => ({ blink: true, eyes: EYES })) })], // 全标眨眼 = 0 证据
   // Cat3 NaN / Infinity / 损坏数值
   ['Cat3', () => detectFootSlide({ frames: fr(2, () => ({ feet: [{ id: 'L', position: [NaN, 0, 0], contact: true }] })) })],
@@ -237,6 +238,67 @@ test('CLI：全绿 exit 0；滑步 / 空输入 / 损坏 JSON / 多余参数 / �
   const extra = cli(JSON.stringify(clean()), ['-', '--extra']);
   assert.equal(extra.status, 1); assert.equal(JSON.parse(extra.stderr).error_code, E.E_INVALID_INPUT);
   assert.equal(cli('', [join(ROOT, 'no-such-rehearsal-input.json')]).status, 1);
+}));
+
+// ---------- Codex R1（#5077447197）：纹理参考点集合在首帧冻结 ----------
+test('R1 参考点集合首帧冻结：首帧为空后补点 / 后续帧新增未知 ID 必红', negCase('Cat6', () => {
+  const pt = (id, u = 0.1) => ({ id, space: 'rigid', uv: [u, 0.2] });
+  for (const frames of [
+    [{ index: 0, points: [] }, { index: 1, points: [pt('v1')] }], // 首帧为空、后补点：根本没有首帧基线
+    [{ index: 0, points: [pt('v1')] }, { index: 1, points: [pt('v1'), pt('v9')] }], // 后续帧新增未知 ID
+    [{ index: 0, points: [pt('v1')] }, { index: 1, points: [pt('v1')] }, { index: 2, points: [pt('v9')] }], // 中途换点
+    [{ index: 0, points: [pt('v1')] }, { index: 1, points: [pt('v9', 0.9)] }], // 未知 ID 且 UV 偏移 0.8：不得因「新点入基线」而零漂移
+  ]) {
+    const r = detectTextureSwim({ frames });
+    assert.equal(r.status, 'FAIL', JSON.stringify(r)); assert.equal(r.error_code, E.E_INVALID_INPUT);
+  }
+  const late = mustOpen(clean({ texture: { frames: [{ index: 0, points: POINTS }, { index: 1, points: [...POINTS, { id: 'v3', space: 'rigid', uv: [4, 4] }] }] } }), 'texture_swim', E.E_INVALID_INPUT);
+  assert.match(late.checks.texture_swim.message, /first frame/);
+  assert.equal(detectTextureSwim({ frames: [{ index: 0, points: [pt('v1')] }, { index: 1, points: [pt('v1', 0.8)] }] }).error_code, E.E_TEXTURE_SWIM); // 对照：集合不变时仍由漂移规则抓住
+}));
+
+// ---------- Codex R2（#5077447212）：连续接触期的累积滑步 ----------
+test('R2 连续接触期累积滑步：每帧 0.01m×101 帧（共 1m）必红；离地重置基线与不超阈蠕变不误报', negCase('Cat5', () => {
+  const L = (x, contact = true) => [{ id: 'L', position: [x, 0, 0], contact }];
+  const creep = mustOpen(clean({ footSlide: { frames: fr(101, (i) => ({ feet: L(i * 0.01) })) } }), 'foot_slide', E.E_FOOT_SLIDE);
+  assert.ok(creep.checks.foot_slide.max_contact_slide_m > 0.99, `reported ${creep.checks.foot_slide.max_contact_slide_m}`); // 报的是整段接触期的总位移
+  assert.equal(creep.checks.foot_slide.flagged.slide[0], 3); // 第 3 帧累计 0.03m 超过 0.02m
+  assert.equal(detectFootSlide({ frames: fr(101, (i) => ({ feet: L(i * 0.01, i % 2 === 0) })) }).status, 'PASS'); // 对照：每步之间离地，接触区间被打断、基线重置
+  assert.equal(detectFootSlide({ frames: fr(101, (i) => ({ feet: L(i * 0.0001) })) }).status, 'PASS'); // 对照：总位移 0.01m 不超阈值
+}));
+
+// ---------- Codex R4（#5077447237）：首尾截断的轨迹证据 ----------
+test('R4 轨迹证据首尾截断必红：before/after 未覆盖 target 全部帧号时不得 close', negCase('Cat4', () => {
+  for (const [over, missing] of [
+    [{ afterTrack: { 0: 0 } }, { before_missing_frames: [], after_missing_frames: ['1', '2'] }], // 尾部截断：帧 1、2 没有回归证据
+    [{ afterTrack: { 2: 2 } }, { after_missing_frames: ['0', '1'] }], // 头部截断
+    [{ beforeTrack: { 0: 1 } }, { before_missing_frames: ['1', '2'] }], // 比较基线尾部截断
+    [{ beforeTrack: { 1: 2, 2: 3 } }, { before_missing_frames: ['0'] }],
+    [{ afterTrack: [{ frame: 0, value: 0 }] }, { after_missing_frames: ['1', '2'] }], // 数组写法同样截断
+    [{ targetTrack: { 0: 0, 1: 1, 2: 2, 3: 3 } }, { before_missing_frames: ['3'], after_missing_frames: ['3'] }], // target 多出一帧而两轨都没跟上
+    // 首尾都覆盖了，但 after 自己列出的帧 2..9 之间有洞：照样是缺证据
+    [{ afterTrack: { 0: 0, 1: 1, 2: 2, 9: 2 } }, { before_missing_frames: [], after_missing_frames: [] }],
+  ]) {
+    const r = mustOpen(clean(over), 'track_regression', E.E_TRACK_REGRESSION);
+    for (const [k, v] of Object.entries(missing)) assert.deepEqual(r.checks.track_regression[k], v, `${k}: ${JSON.stringify(r.checks.track_regression.message)}`);
+    if (over.afterTrack?.[9] !== undefined) assert.match(r.checks.track_regression.message, /holes \[3,4,5,6,7,8\]/);
+  }
+  assert.equal(runRehearsalGate(clean()).gate_state, 'closed'); // 对照：三轨逐帧覆盖才 close
+}));
+
+// ---------- Codex R5（#5077447245）：显式 null 节 ----------
+test('R5 显式 null 节必须结构化 E_INVALID_INPUT + open，绝不抛 TypeError', negCase('Cat1', () => {
+  const SECTION = { footSlide: 'foot_slide', grasp: 'grasp_wrist', eyes: 'eye_occlusion', texture: 'texture_swim', signatureFrames: 'signature', boneFrames: 'bone_drift', beforeTrack: 'track_regression', afterTrack: 'track_regression' };
+  for (const [key, check] of Object.entries(SECTION)) {
+    const r = mustOpen(clean({ [key]: null }), check, E.E_INVALID_INPUT);
+    assert.equal(r.failed_checks.length, 1, `${key}: null 只应红 ${check}`);
+  }
+  for (const key of ['restLengths', 'targetTrack', 'decisiveFrames', 'expectedSignature', 'maxDriftPct', 'allowedSquashStretchBones']) {
+    assert.ok(['open', 'closed'].includes(runRehearsalGate(clean({ [key]: null })).gate_state), `${key}: null 不得抛`);
+  }
+  mustOpen(clean({ maxDriftPct: null }), 'bone_drift', E.E_INVALID_INPUT); // null 阈值是坏输入
+  assert.equal(runRehearsalGate(clean({ decisiveFrames: null, allowedSquashStretchBones: null })).gate_state, 'closed'); // null 的可选列表等同未提供：不设决定帧、不豁免骨骼
+  for (const garbage of ['none', 0, false, []]) assert.equal(runRehearsalGate(clean({ footSlide: garbage, grasp: garbage, eyes: garbage, texture: garbage })).gate_state, 'open', JSON.stringify(garbage));
 }));
 
 // ---------- 统计 ----------

@@ -174,7 +174,7 @@ const ALLOWED_KEYS = {
   objection: ['timestamp_s', 'dimension', 'severity', 'description'],
 };
 // ---- 4b. 审片模型异构路由（配置化、厂商中立）----
-// 期望模型、等价模型族与审片模态全由调用方声明；这里不认识任何厂商，只比对「声明」与「报告里的实况」。
+// 期望模型与等价模型族由调用方声明；这里不认识任何厂商，只比对「声明」与「报告里的实况」。
 export const AV_GATE_STATES = Object.freeze({ OPEN: 'open', CLOSED: 'closed' });
 const DEGRADED = { status: 'FAIL', final_verdict: 'UNVERIFIED', gate_state: 'open' };
 // 目标审片模型缺失、被换成未声明的模型、或只拿到静帧：一律 UNVERIFIED + open，绝不放行
@@ -184,7 +184,8 @@ export function resolveReviewerModelRouting(routing) {
   if (typeof expectedModelId !== 'string' || !expectedModelId) return { ...DEGRADED, reason: 'expected_model_undeclared' };
   if (typeof observedModelId !== 'string' || !observedModelId) return { ...DEGRADED, reason: 'model_unavailable' };
   if (observedModelId !== expectedModelId && !(Array.isArray(allowedModelIds) && allowedModelIds.includes(observedModelId))) return { ...DEGRADED, reason: 'model_mismatch' };
-  if (expectedModality !== undefined && expectedModality !== observedModality) return { ...DEGRADED, reason: 'modality_downgraded' };
+  // 动态审片是唯一能关门的证据：只拿到静帧（或模态未知）一律按降级处理，不看调用方有没有声明 expectedModality
+  if (observedModality !== 'video' || (expectedModality !== undefined && expectedModality !== observedModality)) return { ...DEGRADED, reason: 'modality_downgraded' };
   return { status: 'PASS', final_verdict: null, gate_state: null, model_id: observedModelId, modality: observedModality ?? null };
 }
 // observed* 取自报告实况：video_received 不为 true 即只拿到静帧（或什么都没拿到）
