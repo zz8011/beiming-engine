@@ -36,7 +36,7 @@
     { "path": "engine/native/runtime-release.json", "why": "B 路线预编译原生运行时三平台发版 SHA-256 锁清单（postinstall 与 beiming install r3d 读取）" },
     { "path": "LICENSES/MIT.txt", "why": "包内代码的许可全文" },
     { "path": "THIRD-PARTY.md", "why": "第三方署名与许可说明" },
-    { "path": "docs/brand/*.svg", "why": "README.md 与 README.en.md 引用的 WonderX VI v3.0 与北冥鲲深浅双模品牌 SVG" },
+    { "path": "docs/brand/*.svg", "why": "README.md 与 README.zh-CN.md 引用的 WonderX VI v3.0 与北冥鲲深浅双模品牌 SVG" },
     { "path": "engine/*", "except": ["engine/audio/test_*.py", "engine/look/r187-look-regression.*", "engine/look/ink.perf.mjs", "engine/look/fixtures/*", "engine/shade/r187-toon-regression.*", "engine/shade/regression-reference.mjs"], "why": "作品按 ../../engine/ 引用的引擎（页面模块、Python 声音、着色器、数据表），多数由浏览器或 Python 加载，静态 import 算不到；维护者的测试与回归脚本不带" },
     { "path": "routes/*", "except": ["routes/b-native/recipes/.gitignore"], "why": "四条路线的手册、模版与登记表（beiming new 按 routes/routes.json 复制模版），C 路线自带的开源字体" },
     { "path": "fonts/*", "why": "显示层字体子集、完整字体的锁定清单与许可（作品按 ../../fonts/ 引用，beiming fonts 读清单）" },

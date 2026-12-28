@@ -54,7 +54,7 @@ export default {
     const scripts = new Set(Object.keys(ctx.pkg?.scripts ?? {}));
     const known = s => scripts.has(s) || PLANNED_SCRIPTS.includes(s) || (s.endsWith(':*') && [...scripts].some(x => x.startsWith(s.slice(0, -1))));
     const { COMMANDS } = ctx.exists(CLI) ? await import(pathToFileURL(path.join(ctx.root, ...CLI.split('/'))).href) : { COMMANDS: null };
-    const packed = new Set(['README.md', 'README.en.md', ...(ctx.pkg?.files ?? [])]);
+    const packed = new Set(['README.md', 'README.zh-CN.md', ...(ctx.pkg?.files ?? [])]);
     const shipped = p => packed.has(p) || [...packed].some(x => x.startsWith(`${p}/`));
     const out = [];
     const isMaker = f => packed.has(f) && MAKER_RE.test(f);

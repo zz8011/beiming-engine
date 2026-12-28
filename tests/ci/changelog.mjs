@@ -29,7 +29,7 @@ const SEMVER = /^(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)
 // PR 片段门禁显式豁免规则（公开可审计，其余路径一律视为运行时/代码改动并要求新增合规片段）
 export const FRAGMENT_EXEMPT_BRANCH_RE = /^release\/v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 export const FRAGMENT_EXEMPT_ROOT_DOCS = Object.freeze([
-  'AGENTS.md', 'CLAUDE.md', 'README.md', 'README.en.md', 'CONTRIBUTING.md',
+  'AGENTS.md', 'CLAUDE.md', 'README.md', 'README.zh-CN.md', 'CONTRIBUTING.md',
   'CODE_OF_CONDUCT.md', 'SECURITY.md', 'DESIGN.md', 'CHANGELOG.md',
   'LICENSE', 'THIRD-PARTY.md', 'REUSE.toml',
 ]);

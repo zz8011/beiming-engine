@@ -1,0 +1,1 @@
+- 将根目录 `README.md` 切换为英文默认并补充指向 `README.zh-CN.md` 的 GitHub 绝对语言切换链接（同步移除旧 `README.en.md`），将图片与站内文档链接全部转为 GitHub 绝对地址以兼容 GitHub 与 npmjs.com 渲染，并移除中英文 README 底部的公司街道地址；对作品画面与混音无影响。

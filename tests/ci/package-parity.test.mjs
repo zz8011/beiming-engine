@@ -511,7 +511,7 @@ test('依赖瘦身：uWebSockets.js 不在 optionalDependencies，核心离屏�
   assert.ok('uWebSockets.js' in (PKG.devDependencies ?? {}), '仓库 devDependencies 应保留 uWebSockets.js 供仓内页面帧宿主测试');
 });
 
-// ---------- 用例 13：发行包内 README.md / skills/ 与源码 README.en.md 零相对死链 ----------
+// ---------- 用例 13：发行包内 README.md / skills/ 与源码 README.zh-CN.md 零相对死链 ----------
 
 function collectRelativeDocLinks(text) {
   const out = [];
@@ -532,18 +532,24 @@ function collectRelativeDocLinks(text) {
   return out;
 }
 
-test('文档链接卫生：发行包内 README.md、skills/**/*.md 与 README.en.md 无指向未入包路径的相对死链', () => {
+test('文档链接卫生：发行包内 README.md、skills/**/*.md 与 README.zh-CN.md 无指向未入包路径的相对死链，且包内 README.md 为英文默认并兼容 npmjs.com', () => {
   const { pkgDir } = ctx;
   const packedFiles = new Set(ctx.declaredPaths.map(p => String(p).replaceAll('\\', '/')));
+  const packedReadme = readFileSync(path.join(pkgDir, 'README.md'), 'utf8');
+  assert.match(packedReadme, /English · \[简体中文\]\(https:\/\/github\.com\/zz8011\/beiming-engine\/blob\/main\/README\.zh-CN\.md\)/,
+    '发行包 README.md 顶部须为英文默认且含 GitHub 绝对中文链接');
+  assert.match(packedReadme, /^## What It Is$/m, '发行包 README.md 须为英文默认正文');
+  assert.doesNotMatch(packedReadme, /车嘉路|上影昊浦|179 Chejia|Haopu/i, '发行包 README.md 不得含公司街道地址');
+  assert.equal(existsSync(path.join(ROOT, 'README.en.md')), false, '仓库根目录不得保留旧 README.en.md');
   const docEntries = [
-    { rel: 'README.md', text: readFileSync(path.join(pkgDir, 'README.md'), 'utf8') },
+    { rel: 'README.md', text: packedReadme },
     ...ctx.declaredPaths
       .map(p => String(p).replaceAll('\\', '/'))
       .filter(p => p.startsWith('skills/') && p.endsWith('.md'))
       .map(rel => ({ rel, text: readFileSync(path.join(pkgDir, rel), 'utf8') })),
   ];
-  if (existsSync(path.join(ROOT, 'README.en.md'))) {
-    docEntries.push({ rel: 'README.en.md', text: readFileSync(path.join(ROOT, 'README.en.md'), 'utf8') });
+  if (existsSync(path.join(ROOT, 'README.zh-CN.md'))) {
+    docEntries.push({ rel: 'README.zh-CN.md', text: readFileSync(path.join(ROOT, 'README.zh-CN.md'), 'utf8') });
   }
   const dead = [];
   for (const { rel, text } of docEntries) {

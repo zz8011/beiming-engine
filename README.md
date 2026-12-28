@@ -1,35 +1,35 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/kun-emblem-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/brand/kun-emblem-light.svg" />
-  <img src="docs/brand/kun-emblem-dark.svg" alt="北冥鲲图腾 · Beiming Kun Emblem" width="180" />
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/zz8011/beiming-engine/main/docs/brand/kun-emblem-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/zz8011/beiming-engine/main/docs/brand/kun-emblem-light.svg" />
+  <img src="https://raw.githubusercontent.com/zz8011/beiming-engine/main/docs/brand/kun-emblem-dark.svg" alt="Beiming Kun Emblem · 北冥鲲图腾" width="180" />
 </picture>
 <br />
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/wonderx-wordmark-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/brand/wonderx-wordmark-light.svg" />
-  <img src="docs/brand/wonderx-wordmark-dark.svg" alt="WonderX" width="200" />
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/zz8011/beiming-engine/main/docs/brand/wonderx-wordmark-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/zz8011/beiming-engine/main/docs/brand/wonderx-wordmark-light.svg" />
+  <img src="https://raw.githubusercontent.com/zz8011/beiming-engine/main/docs/brand/wonderx-wordmark-dark.svg" alt="WonderX" width="200" />
 </picture>
 
 # 北冥引擎 · Beiming Engine
 
-简体中文 · [English](https://github.com/zz8011/beiming-engine/blob/main/README.en.md)
+English · [简体中文](https://github.com/zz8011/beiming-engine/blob/main/README.zh-CN.md)
 
-**代码即影片。所想，即所见。**
+**Code is the film. What you envision is what renders.**
 
 `Code to Video` · `Deterministic Cinema Engine`<br>
-北冥化鲲为鹏，以工程的极致确定性隐于幕后，消除靠运气抽盲盒的失控感，让想象毫厘不差地落地。
+Named for the *Kun* of the northern abyss, Beiming keeps ruthless engineering determinism behind the curtain so intent lands without dice rolls or guesswork.
 
-5 层严格 DAG 核心引擎（`FilmIR v1` / 三大通用插件 SPI / `FramePacket` 零 Base64 帧流），四条确定性出片路线，仓内无头 3D 建模与多视角贴图工具链，确定性声音栈，131 部点开即播的成片，以及给 Agent 用的一个 MCP 入口（八个工具）和四家 agent 工具的插件。
+A 5-layer strict DAG core engine (`FilmIR v1`, three universal plugin SPIs, and zero-Base64 `FramePacket` frame streams), four deterministic render routes, in-repo headless 3D modeling and multi-view texture painting tools, a deterministic audio stack, 131 watchable films, plus one MCP entry for agents (eight tools) and plugins for four agent tools.
 
-造型、光影、墨线、镜头、版式与混音皆写成代码，画面只由帧号决定：可重渲、可追溯、可换一种画风重来。<br>
-器以载道，向深处掘，不向大处喧；九十分以下，皆无尊严；表达的判断永远归人。<br>
-手绘底板、提案原画、AI 生成画面或公有领域影像只作素材，归档作品的来源逐部记录在案例卡里。
+Geometry, lighting, ink lines, cameras, typography, and mixing are written as code, and every frame is determined solely by its frame number: re-renderable, traceable, and restylable.<br>
+Craft carries intent; dig deep, never loud; below ninety there is no dignity; final creative judgment always belongs to the human.<br>
+Hand-painted plates, pitch artwork, AI-generated imagery, or public-domain footage are used only as source assets, with provenance recorded per case in the archive.
 
-<a href="https://github.com/zz8011/beiming-engine/blob/main/films/beiming-10s/README.md"><img src="https://raw.githubusercontent.com/zz8011/beiming-engine/main/media/preview.gif" width="100%" alt="《北冥》样片的三个镜头：黄昏江面上的城市与渡轮，戴眼镜的女水手侧影，背上长满海草的鲲从头顶游过。点击查看样片工程与重建说明"></a>
+<a href="https://github.com/zz8011/beiming-engine/blob/main/films/beiming-10s/README.md"><img src="https://raw.githubusercontent.com/zz8011/beiming-engine/main/media/preview.gif" width="100%" alt="Three shots from the Beiming sample: a dusk river city and ferry, a side profile of a sailor wearing glasses, and a seagrass-covered kun swimming overhead. Click to view the sample project and rebuild guide"></a>
 
-<sub>《北冥》概念样片 · 10 秒 · <a href="https://github.com/zz8011/beiming-engine/blob/main/films/beiming-10s/README.md">样片工程与重建</a> · <a href="https://github.com/zz8011/beiming-engine/releases">发行版</a></sub>
+<sub>*Beiming* concept sample · 10 s · <a href="https://github.com/zz8011/beiming-engine/blob/main/films/beiming-10s/README.md">sample project &amp; rebuild</a> · <a href="https://github.com/zz8011/beiming-engine/releases">releases</a></sub>
 
 <br>
 
@@ -39,198 +39,198 @@
 ![FFmpeg](https://img.shields.io/badge/FFmpeg-H.264-8C5F17?style=flat-square&labelColor=211F1C)
 ![License](https://img.shields.io/badge/code-MIT-ECC372?style=flat-square&labelColor=211F1C)
 
-[**WonderX 官网**](https://wonderx.video) · 查工程与授权 → [案例库](https://github.com/zz8011/beiming-engine/blob/main/cases/INDEX.md) · 选一条路线做片 → [四条路线](https://github.com/zz8011/beiming-engine/blob/main/routes/README.md) · 架构规范 → [5 层 DAG 规范](https://github.com/zz8011/beiming-engine/blob/main/docs/specs/2026-12-06-core-refactor-spec.md) · 给 Agent 派活 → [AGENTS.md](https://github.com/zz8011/beiming-engine/blob/main/AGENTS.md) / [Agent 参考手册](https://github.com/zz8011/beiming-engine/blob/main/docs/AGENT_REFERENCE.md) · [发行版](https://github.com/zz8011/beiming-engine/releases) · [文档导航](https://github.com/zz8011/beiming-engine/blob/main/docs/README.md)
+[**WonderX**](https://wonderx.video) · Browse cases & rights → [Casebook](https://github.com/zz8011/beiming-engine/blob/main/cases/INDEX.md) · Pick a route → [Four routes](https://github.com/zz8011/beiming-engine/blob/main/routes/README.md) · Architecture → [5-layer DAG spec](https://github.com/zz8011/beiming-engine/blob/main/docs/specs/2026-12-06-core-refactor-spec.md) · Guide for agents → [AGENTS.md](https://github.com/zz8011/beiming-engine/blob/main/AGENTS.md) / [Agent Reference](https://github.com/zz8011/beiming-engine/blob/main/docs/AGENT_REFERENCE.md) · [Releases](https://github.com/zz8011/beiming-engine/releases) · [Docs map](https://github.com/zz8011/beiming-engine/blob/main/docs/README.md)
 
 </div>
 
 ---
 
-## 这是什么
+## What It Is
 
-北冥把一部影片写成代码：造型、光影、镜头、版式和混音都是程序，逐帧渲染、合成、封装成视频。画面只由帧号决定，任何一帧都能单独重渲，换一种画风只改代码。它是给 agent 用的确定性出片管线：Claude Code、Codex、Cursor、Gemini 命令行接上一条连接，就能交一份影片文档，试渲一帧，出整片，再读回结果。
+Beiming writes a film as code: geometry, lighting, cameras, typography, and the mix are all programs, rendered frame by frame, composited, and encoded into video. Every frame is determined solely by its frame number, so any frame can be re-rendered on its own and a new look is a code change. It is a deterministic film pipeline built for agents: Claude Code, Codex, Cursor, and the Gemini CLI connect through a single entry, submit a film document, probe one frame, render the whole film, and read the result back.
 
-| 今天能用 | 还做不到 |
+| Works today | Not yet |
 |---|---|
-| `npm install -g beiming-engine-server` 装好就能做片：在放片子的文件夹里运行一次 `beiming setup`，四条出片路线、声音、自动质检和审片记录都用 `beiming` 一个命令 | D 路线要另备路径追踪运行时；北冥自己的模型（鲲、鹏等）是《北冥》的源码，只在仓库里有 |
-| 同一个包还能体检本机、做无头三维建模（`beiming for3d`），并把北冥接到 agent 上 | B 路线的渲染程序装包时自动拉取，拉不到要补跑一次 `beiming install r3d` |
-| agent 经 `beiming mcp connect` 的八个工具建工作区、试渲一帧、出整片 | 这条连接只接通了出片；验收、交付、审片等动作还没接上（[逐项清单](https://github.com/zz8011/beiming-engine/blob/main/beiming/api/RENDER.md)） |
-| 不用显卡就能跑的三维建模内核，本机多视角贴图绘制；全部在本机或自建 CI 上离线运行 | 不提供云端托管，也不是拖拽式的剪辑或建模软件 |
+| `npm install -g beiming-engine-server` is enough to make films: run `beiming setup` once in the folder that will hold them, and one `beiming` command covers four render routes, audio, automated QA, and review records | Route D needs a separate path-tracing runtime; Beiming's own models (the Kun, the Peng, and so on) are source code of the film *Beiming* and live only in the repository |
+| The same package also checks your machine, runs the built-in headless 3D modeler (`beiming for3d`), and connects Beiming to an agent | The route B renderer is fetched during install; if that fails, run `beiming install r3d` once |
+| Agents use the eight tools behind `beiming mcp connect` to open a workspace, probe a frame, and render a full film | Only rendering is wired through this entry; verify, deliver, review, and the other actions are not ([itemized list](https://github.com/zz8011/beiming-engine/blob/main/beiming/api/RENDER.md)) |
+| A 3D modeling kernel that runs without a GPU, and local multi-view texture painting; everything runs offline on your workstation or self-hosted CI | No cloud hosting, and not a drag-and-drop editor or modeling app |
 
-<a href="https://github.com/zz8011/beiming-engine/blob/main/docs/cases/gt3rs-provoke-v6/README.md"><img src="https://raw.githubusercontent.com/zz8011/beiming-engine/main/site/data/posters/gt3rs-provoke-v6.jpg" width="100%" alt="《挑衅 · 九千转》（PROVOKE: 9,000 RPM）v6 纯原生 3D 样片终章画面：雨夜高架上重刹减速穿过原生渲染的 BEIMING-ENGINE 钢桁架门架。点击查看案例规格"></a>
+<a href="https://github.com/zz8011/beiming-engine/blob/main/docs/cases/gt3rs-provoke-v6/README.md"><img src="https://raw.githubusercontent.com/zz8011/beiming-engine/main/site/data/posters/gt3rs-provoke-v6.jpg" width="100%" alt="Finale frame of the PROVOKE: 9,000 RPM v6 pure-native 3D sample: heavy braking on a rain-slick overpass under a natively rendered BEIMING-ENGINE steel gantry. Click to view case specs"></a>
 
-<sub>《挑衅 · 九千转》（PROVOKE: 9,000 RPM）· 60 秒 · 原生 4K · 1,440 帧全部由代码渲染，没有一段生成视频 · <a href="https://github.com/zz8011/beiming-engine/blob/main/docs/cases/gt3rs-provoke-v6/README.md">规格</a> · <a href="https://github.com/zz8011/beiming-engine/blob/main/docs/cases/gt3rs-provoke-v6/WORKFLOW.md">从零到成片的做法</a> · <a href="https://github.com/zz8011/beiming-engine/releases">发行版</a></sub>
+<sub><i>PROVOKE: 9,000 RPM</i> · 60 s · native 4K · all 1,440 frames rendered from code, no generated video clips · <a href="https://github.com/zz8011/beiming-engine/blob/main/docs/cases/gt3rs-provoke-v6/README.md">specs</a> · <a href="https://github.com/zz8011/beiming-engine/blob/main/docs/cases/gt3rs-provoke-v6/WORKFLOW.md">how it was made</a> · <a href="https://github.com/zz8011/beiming-engine/releases">releases</a></sub>
 
-**Open-Core 边界**
+**Open-Core Boundary**
 
-本仓库遵循清晰的开源核心边界，只承载确定性制片内核与本地工具链。
+This repository keeps a strict open-core boundary, holding the deterministic cinema kernel and local toolchain.
 
-| 层级 | 定位 | 边界说明 |
+| Layer | Role | Boundary |
 |---|---|---|
-| **Layer 1 · 母体与理念** | [**WonderX 万有戏**](https://wonderx.video) | 「万物有戏，各有知音」「所想，即所见」；由一线影视工业资深力量与新生代图形学/AI 引擎工程师共建，坚持审美判断永远归人 |
-| **Layer 2 · 开源确定性内核** | `zz8011/beiming-engine`（MIT） | 本仓库：`Code to Video` 确定性、可追溯、逐层可控的数字制片引擎，离线运行于个人工作站与自建 CI |
-| **Layer 3 · 商业云与合规扩展** | 由 WonderX 另行提供（闭源） | 面向企业级规模化制片、托管调度、协作工作台与合规交付的商业云扩展层；单向只读依赖开源内核，不随本仓分发 |
+| **Layer 1 · Origin & Ethos** | [**WonderX (万有戏)**](https://wonderx.video) | Built by film-industry veterans alongside graphics and AI-engine engineers. *Every story finds its listener; what you envision is what renders.* |
+| **Layer 2 · Open Deterministic Core** | `zz8011/beiming-engine` (MIT) | This repository: a `Code to Video` cinema engine built for traceability and per-layer control, running offline on local workstations and self-hosted CI |
+| **Layer 3 · Commercial Cloud Extension** | Offered separately by WonderX (closed-source) | Enterprise-scale production orchestration, hosted rendering, collaborative studio surfaces, and audited delivery; one-way read-only dependency over the open core, not distributed here |
 
-## 四条上手路
+## Four Ways to Start
 
-四条路都从同一步开始：让本机有 `beiming` 命令。需要 Node.js >= 22（推荐 24，见 `.nvmrc`）和 FFmpeg >= 7（带 libx264），各平台的装法见 [docs/SETUP.md](https://github.com/zz8011/beiming-engine/blob/main/docs/SETUP.md)。
+All four begin with the same step: get the `beiming` command on your machine. You need Node.js >= 22 (24 recommended, see `.nvmrc`) and FFmpeg >= 7 (with libx264); per-platform setup is in [docs/SETUP.md](https://github.com/zz8011/beiming-engine/blob/main/docs/SETUP.md).
 
-接到 agent 上、做片、建模（第 1、2、3 条路），装 npm 包就够：
+To connect it to an agent, make films, or model (ways 1, 2, and 3), the npm package is enough:
 
 ```sh
 npm install -g beiming-engine-server
-beiming doctor    # 只读体检：缺什么，逐条给出修复命令
+beiming doctor    # read-only check: lists what is missing with the exact fix command
 ```
 
-装包时 `postinstall` 会自动尝试拉取当前平台的 B 路线预编译原生运行时（失败或离线不阻断安装，可随时补跑 `beiming install r3d`）。做片还要 uv 或 Python 3.12，声音和字体用。
+`postinstall` automatically fetches the precompiled route B native runtime for your platform (offline or mirror errors never block installation and can be retried with `beiming install r3d`). Making films also needs uv or Python 3.12, for audio and fonts.
 
-改引擎、重建样片（第 4 条路）要检出仓库：
+Changing the engine or rebuilding the samples (way 4) needs a checkout:
 
 ```sh
 git clone https://github.com/zz8011/beiming-engine && cd beiming-engine
 npm ci
-npm link          # 之后在任何目录都能用 beiming
-beiming setup     # 装无头浏览器和仓库里的 Python 环境
+npm link          # beiming now works from any directory
+beiming setup     # install the headless browser and the in-repo Python environment
 beiming doctor
 ```
 
-### 1. 接到你的 agent 上
+### 1. Connect it to your agent
 
-装插件会带上三个技能（[做一部片](skills/beiming-film/SKILL.md)、[三维建模](skills/beiming-model/SKILL.md)、[写着色器](skills/beiming-tsl/SKILL.md)）和一条连接；只想要连接就用右边一列。两种装法连的都是 `beiming mcp connect`，所以都要先让本机有 `beiming` 命令。
+Installing the plugin brings three skills ([make a film](https://github.com/zz8011/beiming-engine/blob/main/skills/beiming-film/SKILL.md), [3D modeling](https://github.com/zz8011/beiming-engine/blob/main/skills/beiming-model/SKILL.md), [writing shaders](https://github.com/zz8011/beiming-engine/blob/main/skills/beiming-tsl/SKILL.md)) and one connection; use the right-hand column if you only want the connection. Both connect to `beiming mcp connect`, so both need the `beiming` command on your machine first.
 
-| 工具 | 装插件 | 只登记连接 |
+| Tool | Install the plugin | Register the connection only |
 |---|---|---|
 | Claude Code | `claude plugin marketplace add zz8011/beiming-engine`<br>`claude plugin install beiming@beiming` | `beiming mcp setup claude --yes` |
 | Codex | `codex plugin marketplace add zz8011/beiming-engine`<br>`codex plugin add beiming@beiming` | `beiming mcp setup codex --yes` |
-| Gemini 命令行 | `gemini extensions install https://github.com/zz8011/beiming-engine` | `beiming mcp setup gemini --yes` |
-| Cursor | 没有从命令行装插件的办法，清单在 `.cursor-plugin/plugin.json` | `beiming mcp setup cursor --yes`（写进当前项目的 `.cursor/mcp.json`） |
+| Gemini CLI | `gemini extensions install https://github.com/zz8011/beiming-engine` | `beiming mcp setup gemini --yes` |
+| Cursor | No command-line plugin install; the manifest is `.cursor-plugin/plugin.json` | `beiming mcp setup cursor --yes` (writes the current project's `.cursor/mcp.json`) |
 
-`beiming mcp setup <工具>` 不加 `--yes` 只打印将要做的事，不改任何配置。装插件目前会把整个仓库复制一份（约 440 MB）。
+Without `--yes`, `beiming mcp setup <tool>` only prints what it would do and changes nothing. Installing the plugin currently copies the whole repository (about 440 MB).
 
-接上之后 agent 有八个引擎工具（`capabilities`、`index`、`compile`、`probe`、`run`、`inspect`、`diff`、`job`），且 `beiming mcp setup <工具>` 会一并登记内置三维建模 MCP（`beiming for3d mcp`，含 4 个工具）。出一部片的顺序是 `compile` 交影片文档，`probe` 试渲一帧，`run` 出整片，`job` 查进度；每一步的写法和目前没接通的部分见 [beiming/api/RENDER.md](https://github.com/zz8011/beiming-engine/blob/main/beiming/api/RENDER.md)。
+Once connected the agent has eight engine tools (`capabilities`, `index`, `compile`, `probe`, `run`, `inspect`, `diff`, `job`), and `beiming mcp setup <tool>` also registers the built-in 3D modeling MCP (`beiming for3d mcp`, 4 tools). A film goes `compile` (submit the film document), `probe` (render one frame), `run` (render the film), `job` (check progress); the exact calls and what is not wired yet are in [beiming/api/RENDER.md](https://github.com/zz8011/beiming-engine/blob/main/beiming/api/RENDER.md).
 
-别人写的渲染后端可以当插件装上，不用改北冥的代码：`beiming plugin add <目录>`，装上后在能力清单里看得到，也能用它出片。写法和一个最小示例见 [docs/PLUGINS.md](https://github.com/zz8011/beiming-engine/blob/main/docs/PLUGINS.md)；这一版只装渲染后端这一类。
+Render backends written by others install as plugins with no change to Beiming's code: `beiming plugin add <dir>`; once installed they show up in the capability list and can render. The format and a minimal example are in [docs/PLUGINS.md](https://github.com/zz8011/beiming-engine/blob/main/docs/PLUGINS.md); this version loads render backends only.
 
-### 2. 自己用命令行做一部片
+### 2. Make a film from the command line
 
 ```sh
-mkdir my-films                               # 放片子的文件夹，放在哪里、叫什么都行
+mkdir my-films                               # the folder for your films; any place, any name
 cd my-films
-beiming setup                                # 只需一次：放进引擎文件，装好无头浏览器和 Python 环境
-beiming new a my-film --title 晨渡           # 从路线模版生成 films/my-film/；b、c、d 同理
-beiming fonts fetch --only ma-shan-zheng,noto-sans-sc   # 仅 A 路线需要，每个做片文件夹一次：取回模版用的两款字体（约 24 MB，不进 git）
-beiming fonts subset films/my-film           # 仅 A 路线需要：按片中文字生成子集
-beiming film build films/my-film             # 出工作版，产物在 films/my-film/out/<run-id>/
-beiming film build films/my-film --final     # 终渲并跑自动质检
+beiming setup                                # once: add the engine files, install the headless browser and the Python environment
+beiming new a my-film --title 晨渡           # scaffold films/my-film/ from a route template (same for b, c, d)
+beiming fonts fetch --only ma-shan-zheng,noto-sans-sc   # route A only, once per film folder: fetch the two fonts the template uses (about 24 MB, not committed)
+beiming fonts subset films/my-film           # route A only: subset fonts to the text in the film
+beiming film build films/my-film             # working render into films/my-film/out/<run-id>/
+beiming film build films/my-film --final     # final render with automated QA
 ```
 
-`films/` 里的作品归你。装了新版引擎后，第一次在这个文件夹里敲 `beiming` 会自动换上新的引擎文件，不碰 `films/`；重装、卸载也不碰。检出了仓库的，直接在仓库里从 `beiming new` 开始。B 路线用的渲染程序装包时已经拉好；在引擎仓库里也可以用 `beiming b build-runtime` 自己编译（要 Rust、Bun 和显卡驱动）。D 路线的渲染程序不随引擎提供，手上有的用 `BEIMING_PT_BIN` 指过去；每个做片文件夹第一次出 D 的片子前，先取片名用的字体：`beiming fonts fetch --only noto-sans-sc`（约 18 MB）。选哪条路线看 [routes/README.md](https://github.com/zz8011/beiming-engine/blob/main/routes/README.md)，全部子命令看 `beiming --help` 和 [docs/CLI.md](https://github.com/zz8011/beiming-engine/blob/main/docs/CLI.md)。
+The films in `films/` are yours. After you install a newer engine, the first `beiming` command you run in this folder swaps in the new engine files and leaves `films/` alone; reinstalling and uninstalling leave it alone too. If you have a checkout, start from `beiming new` right inside it. The route B renderer is already fetched during install; in the engine repository you can also compile it yourself with `beiming b build-runtime` (needs Rust, Bun, and GPU drivers). The route D renderer is not shipped with the engine; if you have one, point `BEIMING_PT_BIN` to it. Before the first route D film in each folder, fetch the title font: `beiming fonts fetch --only noto-sans-sc` (about 18 MB). To pick a route read [routes/README.md](https://github.com/zz8011/beiming-engine/blob/main/routes/README.md); every subcommand is in `beiming --help` and [docs/CLI.md](https://github.com/zz8011/beiming-engine/blob/main/docs/CLI.md).
 
-### 3. 三维建模与贴图
+### 3. 3D modeling and textures
 
 ```sh
-npm run for3d:smoke                              # 只在引擎仓库里：验证三维建模内核（Rust/WASM，不用显卡）
-beiming for3d spec                               # 看内置三维建模管线的语法说明（装包即用）
-beiming paint --help                             # 本机多视角贴图绘制
-beiming film paint-plan --help                   # 作品里的绘制计划、审批与后台执行
-beiming dcc sync --help                          # 导出给 Blender / Unreal 的同步包（实验）
+npm run for3d:smoke                              # engine repository only: verify the 3D modeling kernel (Rust/WASM, no GPU)
+beiming for3d spec                               # print the built-in 3D modeling pipeline syntax (works from npm install)
+beiming paint --help                             # local multi-view texture painting
+beiming film paint-plan --help                   # in-film paint plans, approval and background runs
+beiming dcc sync --help                          # export sync bundles for Blender / Unreal (experimental)
 ```
 
-模型导出 GLB、STEP、3MF、STL 或 SVG。贴图默认只用程序化绘制或本机的 ComfyUI，提示词不外发；要用收费的云端绘制，审批只能由人来做，agent 不能替你批。
+Models export as GLB, STEP, 3MF, STL, or SVG. Painting uses procedural drawing or your local ComfyUI by default and sends no prompts out; paid cloud painting can only be approved by a person, never by the agent.
 
-### 4. 看成片、重建样片
+### 4. Watch films and rebuild the sample
 
-作品站可在本机离线构建并预览（见 [site/CONTRACT.md](https://github.com/zz8011/beiming-engine/blob/main/site/CONTRACT.md)），工程与授权记录在[案例库](https://github.com/zz8011/beiming-engine/blob/main/cases/INDEX.md)。下面几条命令只在引擎仓库里有：
+The showcase site can be built and previewed offline locally (see [site/CONTRACT.md](https://github.com/zz8011/beiming-engine/blob/main/site/CONTRACT.md)); projects and rights records live in the [casebook](https://github.com/zz8011/beiming-engine/blob/main/cases/INDEX.md). These commands exist only in the engine repository:
 
 ```sh
-npm run beiming:build                                      # 重建 10 秒《北冥》样片 out/beiming.mp4（加 -- --4k 出 3840x2080）
-npm run site:build                                         # 构建本地作品站到 out/site/
-npm run cases:list                                         # 列出归档记录与权利状态
-npm run cases:restore -- style-02-watercolor --source-only # 还原一条归档的源码到 out/casebook/；带素材加 --download
+npm run beiming:build                                      # rebuild the 10 s Beiming sample out/beiming.mp4 (add -- --4k for 3840x2080)
+npm run site:build                                         # build the showcase site locally into out/site/
+npm run cases:list                                         # list archive records and rights status
+npm run cases:restore -- style-02-watercolor --source-only # restore one record's source into out/casebook/; add --download for assets
 ```
 
-| 内容 | 数量 | 说明 |
+| What | Count | Notes |
 |---|---:|---|
-| 作品站展示 | 131 部 | 北冥风格三渲二短片 1 部、北冥代码动画风格 99 部、PPT 故事介绍片 7 部、发布会动画 24 部（只发布成片） |
-| 仓库归档 | 96 条 | 95 个创作与实验工程加 1 组共用资源；含画风实验与技术预演，不是 96 部正式作品 |
+| On the showcase site | 131 films | 1 Beiming Style cel-shaded short, 99 Beiming code-animation style films, 7 PPT story films, and 24 keynote animations (finished films only) |
+| In the repository archive | 96 records | 95 creative and experimental projects plus 1 shared resource pack; includes look experiments and technical previews, not 96 formal works |
 
-## 四条出片路线
+## The Four Render Routes
 
-| 路线 | 定位 | 手册 |
+| Route | Role | Manual |
 |---|---|---|
-| **A · 北冥风格路线 · WebGL 三渲二** | 北冥画风的确定性三渲二：程序化造型、三档卡通着色、屏幕空间墨线、Kuwahara 笔触与底板视差（新片可选 `--renderer offscreen` 离屏 WebGPU） | [routes/a-webgl](https://github.com/zz8011/beiming-engine/blob/main/routes/a-webgl/README.md) |
-| **B · 北冥原生 · BNE** | 通用原生渲染（render anything），可复用北冥资产而不限北冥画风；作品写成 TSX 编排文件，由仓内 `packages/r3d/` 构建到仓外缓存的原生 GPU 运行时逐帧渲出 | [routes/b-native](https://github.com/zz8011/beiming-engine/blob/main/routes/b-native/README.md) |
-| **C · 北冥代码动画风格 · 86 式** | 页面型代码动画的方法库与 C 模版（含 33 式可执行工艺风格卡）；与 A 共用页面或离屏渲染器，不是另一个 GPU 后端 | [routes/c-style](https://github.com/zz8011/beiming-engine/blob/main/routes/c-style/README.md) |
-| **D · 北冥光追 · 物理路径追踪** | 确定性的物理三维渲染：全局光照、面光源软阴影、拉丝金属与体积特效，调用外部 MIT 路径追踪运行时（`BEIMING_PT_BIN`） | [routes/d-pathtrace](https://github.com/zz8011/beiming-engine/blob/main/routes/d-pathtrace/README.md) |
+| **A · Beiming Style · WebGL Cel-Shading** | Deterministic Beiming cel-shading: procedural geometry, three-band toon lighting, screen-space ink outlines, Kuwahara brushwork, and plate parallax (optional `--renderer offscreen` WebGPU) | [routes/a-webgl](https://github.com/zz8011/beiming-engine/blob/main/routes/a-webgl/README.md) |
+| **B · Beiming Native Edition (BNE)** | General native rendering ("render anything") that can reuse Beiming assets without requiring the Beiming look; written as a TSX composition and rendered frame by frame by the native GPU runtime built out-of-repo from `packages/r3d/` | [routes/b-native](https://github.com/zz8011/beiming-engine/blob/main/routes/b-native/README.md) |
+| **C · Beiming Code-Animation Styles · 86 Styles** | Method library for page-based code animation plus the C template (including 33 executable craft-style cards); shares the page or offscreen renderer with A rather than adding another GPU backend | [routes/c-style](https://github.com/zz8011/beiming-engine/blob/main/routes/c-style/README.md) |
+| **D · Beiming Ray Tracing · Physical Path Tracing** | Deterministic physically based 3D rendering: global illumination, area-light soft shadows, brushed metal, and volumetric effects via an external MIT path-tracing runtime (`BEIMING_PT_BIN`) | [routes/d-pathtrace](https://github.com/zz8011/beiming-engine/blob/main/routes/d-pathtrace/README.md) |
 
-四条路线分别验收，证据不混用；各路线的执行面与进展见 [docs/TRACKS.md](https://github.com/zz8011/beiming-engine/blob/main/docs/TRACKS.md)。
+Each route is verified independently and evidence is never mixed across routes; execution-surface coverage is tracked in [docs/TRACKS.md](https://github.com/zz8011/beiming-engine/blob/main/docs/TRACKS.md).
 
-## 画面怎么保证可复现
+## How Reproducibility Is Enforced
 
-不靠碰运气的生成结果，只靠可校验的工程约束：
+Reproducibility relies on verifiable engineering constraints rather than lucky generations:
 
-- **只认帧号**：影片代码不读墙钟，随机数使用固定种子，任何一帧都能单独重渲或多路并行；多路分段出片前，在引擎仓库里可以用 `npm run determinism -- films/my-film --seams --workers 4` 核对接缝。
-- **一份作品描述**：镜头与事件一律整数帧，作品描述是唯一的时间来源（[engine/production](https://github.com/zz8011/beiming-engine/blob/main/engine/production/README.md)）。
-- **自动质检**：出片链末尾自动核对帧数、尺寸、音轨、解码与页面文字（[判据](https://github.com/zz8011/beiming-engine/blob/main/docs/quality/QA-GATE.md)）。
-- **画面基线**：改动共享画面须与登记的基准帧逐像素比对，有意变更须人工审批（[规则](https://github.com/zz8011/beiming-engine/blob/main/docs/style-baselines/POLICY.md)）。
-- **三道闸**：启用人工审片时，风格关键帧、动态预演和终渲只能由用户放行，终渲被认可后才可写「已交付」（[创作闸门](https://github.com/zz8011/beiming-engine/blob/main/docs/creative-review/README.md)）。
+- **Frame-number only**: film code never reads wall-clock time and seeds all randomness, so any frame can be re-rendered in isolation or across parallel workers; in the engine repository you can check multi-worker seams with `npm run determinism -- films/my-film --seams --workers 4`.
+- **Single film description**: shots and events are integer frames, and the film description is the only time source ([engine/production](https://github.com/zz8011/beiming-engine/blob/main/engine/production/README.md)).
+- **Automated QA**: the build chain verifies frame count, resolution, audio tracks, decode integrity, and on-screen text ([criteria](https://github.com/zz8011/beiming-engine/blob/main/docs/quality/QA-GATE.md)).
+- **Pixel baselines**: shared visual changes are diffed pixel-by-pixel against registered references, and intentional shifts require human sign-off ([policy](https://github.com/zz8011/beiming-engine/blob/main/docs/style-baselines/POLICY.md)).
+- **Three creative gates**: under review mode, look keyframes, animatics, and the final render can only be released by the user, and "delivered" is recorded only after the final render is accepted ([creative review](https://github.com/zz8011/beiming-engine/blob/main/docs/creative-review/README.md)).
 
-## 画面引擎九层
+## The Nine Engine Layers
 
-A、C 两条路线共用的画面引擎按职责分九层：
+Routes A and C share a picture engine split into nine layers by responsibility:
 
-| 层 | 做什么 | 代码 |
+| Layer | What it does | Code |
 |---|---|---|
-| **形** | 轮廓放样、翼型胸鳍、脊波游动、种子散布，以及网格修复、重拓扑、UV 与物理审计 | [`engine/form`](https://github.com/zz8011/beiming-engine/tree/main/engine/form) |
-| **光** | 三色分档卡通着色、量化阴影、边缘光与下方补光，可叠斑驳与风化表面层 | [`engine/shade`](https://github.com/zz8011/beiming-engine/tree/main/engine/shade) |
-| **景** | 绘画底板作为三维空间面片与穹顶分层，镜头运动自然产生视差 | [`engine/stage`](https://github.com/zz8011/beiming-engine/tree/main/engine/stage) |
-| **笔** | 屏幕空间墨线、空气透视、泛光、调色、Kuwahara 笔触与纸纹颗粒 | [`engine/look`](https://github.com/zz8011/beiming-engine/tree/main/engine/look) |
-| **人** | Canvas 2D 逐笔画人物（路径、可变宽墨线、渗色斑驳）与多视角图集投射 | [`engine/paint`](https://github.com/zz8011/beiming-engine/tree/main/engine/paint) |
-| **界** | 显示层与毛笔片名，最后一层合成，永远清晰 | [`engine/overlay`](https://github.com/zz8011/beiming-engine/tree/main/engine/overlay) |
-| **时** | 分层时钟与确定性数学、随机工具 | [`engine/core`](https://github.com/zz8011/beiming-engine/tree/main/engine/core) |
-| **声** | 确定性音效路由、合成、混音、响度与拍点质检、配音与字幕 | [`engine/audio`](https://github.com/zz8011/beiming-engine/tree/main/engine/audio) |
-| **片** | 无头浏览器逐帧截图、多路并行与 FFmpeg 编码封装 | [`engine/render`](https://github.com/zz8011/beiming-engine/tree/main/engine/render) |
+| **Form** | Profile lofting, airfoil fins, spine-wave swimming, seeded scattering, plus mesh repair, retopology, UVs, and physical audits | [`engine/form`](https://github.com/zz8011/beiming-engine/tree/main/engine/form) |
+| **Light** | Three-band toon shading, quantized shadows, rim and under-fill light, with optional mottled and weathered surface layers | [`engine/shade`](https://github.com/zz8011/beiming-engine/tree/main/engine/shade) |
+| **Stage** | Painted plates as 3D cards and layered domes, so camera moves produce natural parallax | [`engine/stage`](https://github.com/zz8011/beiming-engine/tree/main/engine/stage) |
+| **Brush** | Screen-space ink lines, aerial perspective, bloom, grading, Kuwahara brushwork, and paper grain | [`engine/look`](https://github.com/zz8011/beiming-engine/tree/main/engine/look) |
+| **Figure** | Canvas 2D stroke-by-stroke characters (paths, variable-width ink, bleed mottling) and multi-view atlas projection | [`engine/paint`](https://github.com/zz8011/beiming-engine/tree/main/engine/paint) |
+| **Overlay** | Display layer and brush-lettered titles, composited last and always sharp | [`engine/overlay`](https://github.com/zz8011/beiming-engine/tree/main/engine/overlay) |
+| **Time** | Layered clocks and deterministic math and random utilities | [`engine/core`](https://github.com/zz8011/beiming-engine/tree/main/engine/core) |
+| **Sound** | Deterministic SFX routing, synthesis, mixing, loudness and beat QA, voice, and subtitles | [`engine/audio`](https://github.com/zz8011/beiming-engine/tree/main/engine/audio) |
+| **Film** | Headless-browser frame capture, parallel workers, and FFmpeg encoding | [`engine/render`](https://github.com/zz8011/beiming-engine/tree/main/engine/render) |
 
-## 仓库地图
+## Repository Map
 
 ```text
-core/       新内核：基础层、影片文档编译、渲染后端、合成封装、作业库、媒体与核验、给 agent 的入口（八个工具）
-routes/     四条出片路线：总指引、四份手册与模版、导演方法
-films/      作品目录（由 beiming new 生成；films/<名字>/out/ 不提交）
-engine/     画面引擎九层，加作品描述、离屏宿主、B 与 D 路线的出片入口
-packages/   仓内子包：审美门禁 aesthetic-gates/、音频母带 audio/、三维建模内核 for3d/、B 路线运行时源码 r3d/
-beiming/    旧中间层里还在用的部分：卡库、帧源、契约与守卫，加八个工具的渲染接线和插件登记
-tools/      beiming 命令的各个子命令，以及质检、规范检查、合规、评测等维护工具
-skills/     随插件分发的三个公开技能
-site/       作品站源码，构建输出至 out/site/
-cases/      归档记录
-tests/      契约、治理、渲染、不变量与工具测试
-docs/       全仓文档，索引见 docs/README.md，命令清单见 docs/CLI.md，架构决定见 docs/DECISIONS.md
-assets/ audio/ fonts/ media/   绘画底板与纸纹、《北冥》音频、字体子集与许可、宣传媒体
+core/       the new core: foundation, film-document compiler, render backends, compositing and muxing, job store, media and verification, the agent entry (eight tools)
+routes/     the four render routes: guide, four manuals and templates, directing method
+films/      film folders (created by beiming new; films/<name>/out/ is not committed)
+engine/     the nine picture-engine layers, plus film description, offscreen host and the route B / D render entries
+packages/   in-repo packages: aesthetic gates aesthetic-gates/, audio mastering audio/, 3D modeling kernel for3d/, route B runtime source r3d/
+beiming/    the parts of the older middle layer still in use: cards, frame sources, contracts and guards, plus the render wiring and plugin registry behind the eight tools
+tools/      the beiming subcommands, plus QA, repo checks, compliance, evals and other maintenance tools
+skills/     the three public skills shipped with the plugin
+site/       showcase site source, built into out/site/
+cases/      archive records
+tests/      contract, governance, render, invariant and tool tests
+docs/       all documentation: index in docs/README.md, commands in docs/CLI.md, architecture decisions in docs/DECISIONS.md
+assets/ audio/ fonts/ media/   painted plates and paper grain, Beiming audio, font subsets and licences, promo media
 ```
 
-内核的分层与依赖规矩见 [架构规范](https://github.com/zz8011/beiming-engine/blob/main/docs/specs/2026-12-06-core-refactor-spec.md) 与 [决定记录](https://github.com/zz8011/beiming-engine/blob/main/docs/DECISIONS.md)。
+Core layering and dependency rules are in the [architecture spec](https://github.com/zz8011/beiming-engine/blob/main/docs/specs/2026-12-06-core-refactor-spec.md) and the [decision record](https://github.com/zz8011/beiming-engine/blob/main/docs/DECISIONS.md).
 
-## 参与开发
+## Contributing
 
-怎么提改动见 [CONTRIBUTING.md](https://github.com/zz8011/beiming-engine/blob/main/CONTRIBUTING.md)，常见问题见 [docs/FAQ.md](https://github.com/zz8011/beiming-engine/blob/main/docs/FAQ.md)。使用者的命令都是 `beiming <子命令>`；只给开发和维护用的 npm 脚本登记在 [docs/CLI.md](https://github.com/zz8011/beiming-engine/blob/main/docs/CLI.md)。日常提交常用：
+See [CONTRIBUTING.md](https://github.com/zz8011/beiming-engine/blob/main/CONTRIBUTING.md) for how to submit changes and [docs/FAQ.md](https://github.com/zz8011/beiming-engine/blob/main/docs/FAQ.md) for common questions. User-facing commands are all `beiming <subcommand>`; npm scripts meant only for development and maintenance are cataloged in [docs/CLI.md](https://github.com/zz8011/beiming-engine/blob/main/docs/CLI.md). Day-to-day checks:
 
 ```sh
-npm test                 # 全部 Node 与 Python 测试（缺前置环境的自动跳过并说明）
-npm run check            # 全量检查（规范、合规、案例、更新日志片段等）
-npm run check:pre-push   # 推送前快检（架构守卫、lint、更新日志与核心规则）
-npm run comp:scan        # 扫描凭据、本机路径与许可边界
+npm test                 # all Node and Python tests (missing prerequisites skip with a reason)
+npm run check            # full checks (conventions, compliance, casebook, changelog fragments)
+npm run check:pre-push   # fast pre-push pack (architecture guard, lint, changelog and core rules)
+npm run comp:scan        # scan for secrets, local paths and licence boundaries
 ```
 
-每个 PR 触发 `.github/workflows/ci.yml`（单元测试、规范检查、无显卡软件渲染冒烟、Linux 和 Windows 的环境自检）。本机复现 CI 的办法见 [tests/ci/README.md](https://github.com/zz8011/beiming-engine/blob/main/tests/ci/README.md)。仓库需以 LF 检出（`.gitattributes` 已固定），Windows 注意事项见 [THIRD-PARTY.md 第 5 节](THIRD-PARTY.md#5-windows-注意)。发版由维护者在 Actions 里手动触发 `.github/workflows/release.yml`（默认只演练），步骤见 [docs/RELEASING.md](https://github.com/zz8011/beiming-engine/blob/main/docs/RELEASING.md)。
+Every PR runs `.github/workflows/ci.yml` (unit tests, repo conventions, GPU-free software smoke renders, environment self-checks on Linux and Windows). To reproduce CI locally see [tests/ci/README.md](https://github.com/zz8011/beiming-engine/blob/main/tests/ci/README.md). Check the repository out with LF line endings (pinned by `.gitattributes`); Windows notes are in [THIRD-PARTY.md section 5](https://github.com/zz8011/beiming-engine/blob/main/THIRD-PARTY.md#5-windows-注意). Releases are cut by a maintainer running `.github/workflows/release.yml` by hand from Actions (dry run by default); see [docs/RELEASING.md](https://github.com/zz8011/beiming-engine/blob/main/docs/RELEASING.md).
 
-## 权利与许可
+## Rights & Licences
 
-- 仓库自有代码以 [MIT](LICENSE) 发布。第三方代码、字体与采样的来源和许可逐项列在 [THIRD-PARTY.md](THIRD-PARTY.md)。
-- 北冥原生 · BNE 的原生运行时源码位于仓内 `packages/r3d/`（`beiming-r3d`），在引擎仓库里经 `beiming b build-runtime` 构建到仓外缓存目录并由 `R3D_BIN` 指向，编译产物不提交进 git（见 [REUSE.toml](https://github.com/zz8011/beiming-engine/blob/main/REUSE.toml)、[D21](https://github.com/zz8011/beiming-engine/blob/main/docs/DECISIONS.md#D21) 与 [docs/rights/fsl-boundary.md](https://github.com/zz8011/beiming-engine/blob/main/docs/rights/fsl-boundary.md)）。
-- 仓内 3D 建模子包 `packages/for3d/` 的许可边界与构建说明见 [packages/for3d/README.md](https://github.com/zz8011/beiming-engine/blob/main/packages/for3d/README.md) 与 [REUSE.toml](https://github.com/zz8011/beiming-engine/blob/main/REUSE.toml)。
-- 北冥光追 · 物理路径追踪调用第三方开源路径追踪运行时 ThreeRT（meshy-dev/ThreeRT，MIT），运行包不随仓库分发。新系统核心帧源的路径追踪内核派生自 ThreeRT（MIT，版权归 Meshy LLC）与 Blender Cycles（BSD-3-Clause 与 Apache-2.0，版权归各文件头注明的作者）。
-- 《北冥》样片登记的图像素材只有 13 张底板（AI 生成后人工整理，来源见 [assets/plates/plates.json](https://github.com/zz8011/beiming-engine/blob/main/assets/plates/plates.json)），配乐采用 CC0 采样乐器代码编排（见 [audio/CREDITS](https://github.com/zz8011/beiming-engine/blob/main/audio/CREDITS)）；含 AI 生成内容的作品按 [docs/rights/aigc.md](https://github.com/zz8011/beiming-engine/blob/main/docs/rights/aigc.md) 标识。
-- 归档案例的技术状态、用户认可与权利状态相互独立，客户与 IP 相关内部素材默认不还原，不得用于新作品或对外物料（[授权登记](https://github.com/zz8011/beiming-engine/blob/main/docs/rights/register.md)）。
+- The repository's own code is released under [MIT](https://github.com/zz8011/beiming-engine/blob/main/LICENSE). Third-party code, fonts, and audio sample licences are listed item by item in [THIRD-PARTY.md](https://github.com/zz8011/beiming-engine/blob/main/THIRD-PARTY.md).
+- Beiming Native Edition (BNE) builds its native runtime from in-repo `packages/r3d/` (`beiming-r3d`) into an out-of-repo cache directory via `beiming b build-runtime` in the engine repository, pointed to by `R3D_BIN`; compiled artifacts are never committed to git (see [REUSE.toml](https://github.com/zz8011/beiming-engine/blob/main/REUSE.toml), [D21](https://github.com/zz8011/beiming-engine/blob/main/docs/DECISIONS.md#D21), and [docs/rights/fsl-boundary.md](https://github.com/zz8011/beiming-engine/blob/main/docs/rights/fsl-boundary.md)).
+- Licence boundaries and build notes for the in-repo 3D modeling package `packages/for3d/` are documented in [packages/for3d/README.md](https://github.com/zz8011/beiming-engine/blob/main/packages/for3d/README.md) and [REUSE.toml](https://github.com/zz8011/beiming-engine/blob/main/REUSE.toml).
+- Beiming Ray Tracing · Physical Path Tracing calls the third-party open-source path-tracing runtime ThreeRT (meshy-dev/ThreeRT, MIT), whose runtime package is not distributed with this repository. The path-tracing kernel of the new system's core frame source derives from ThreeRT (MIT, copyright Meshy LLC) and Blender Cycles (BSD-3-Clause and Apache-2.0, copyright the authors named in each file header).
+- The *Beiming* sample registers only 13 image plates (AI-generated then cleaned by hand; provenance in [assets/plates/plates.json](https://github.com/zz8011/beiming-engine/blob/main/assets/plates/plates.json)) and a code-arranged CC0 sample score ([audio/CREDITS](https://github.com/zz8011/beiming-engine/blob/main/audio/CREDITS)); works containing AI-generated content are labelled per [docs/rights/aigc.md](https://github.com/zz8011/beiming-engine/blob/main/docs/rights/aigc.md).
+- Each archived case tracks technical status, user acceptance, and rights independently. Internal client and IP assets are not restored by default and must not be reused in new works or external materials ([rights register](https://github.com/zz8011/beiming-engine/blob/main/docs/rights/register.md)).
 
 ## Star History
 
@@ -247,11 +247,11 @@ npm run comp:scan        # 扫描凭据、本机路径与许可边界
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/wonderx-w-icon-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/brand/wonderx-w-icon-light.svg" />
-  <img src="docs/brand/wonderx-w-icon-dark.svg" alt="WonderX" width="26" />
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/zz8011/beiming-engine/main/docs/brand/wonderx-w-icon-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/zz8011/beiming-engine/main/docs/brand/wonderx-w-icon-light.svg" />
+  <img src="https://raw.githubusercontent.com/zz8011/beiming-engine/main/docs/brand/wonderx-w-icon-dark.svg" alt="WonderX" width="26" />
 </picture>
 
-<sub>万有戏（上海）文化科技有限公司 · WonderX<br>上海市松江区车墩镇车嘉路179号上影昊浦智慧产业社区D栋 万有戏 · <a href="https://wonderx.video">wonderx.video</a> · <a href="mailto:hi@wonderx.video">hi@wonderx.video</a><br>万物有戏，各有知音</sub>
+<sub>WonderX · 万有戏（上海）文化科技有限公司<br><a href="https://wonderx.video">wonderx.video</a> · <a href="mailto:hi@wonderx.video">hi@wonderx.video</a><br>Every story finds its listener.</sub>
 
 </div>

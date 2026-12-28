@@ -60,7 +60,7 @@ export const ROOT_PURE_DOCS = new Set([
 // Windows CI 安全跳过白名单中的根目录纯文档、许可与 REUSE 元数据文件（不含 package*.json / Cargo.* / .gitattributes / 锁文件）
 export const ROOT_WINDOWS_SKIPPABLE = new Set([
   ...ROOT_PURE_DOCS,
-  'README.en.md',
+  'README.zh-CN.md',
   'THIRD-PARTY.md',
   'LICENSE',
   'REUSE.toml',

@@ -4,7 +4,7 @@
 
 按下面七步，在一台干净的 macOS、Windows 或 Linux 机器上把环境搭起来，跑通第一部短片出片，并可选择接入 AI 助手（MCP）。
 
-只想把北冥接到 AI 助手上、不自己做片的，不用走这七步：`npm install -g beiming-engine-server` 之后按 [README 的「接到你的 agent 上」](../README.md#1-接到你的-agent-上)登记即可。
+只想把北冥接到 AI 助手上、不自己做片的，不用走这七步：`npm install -g beiming-engine-server` 之后按 [README 的「接到你的 agent 上」](../README.zh-CN.md#1-接到你的-agent-上)登记即可。
 
 做片有两种装法：**只做片**，从 npm 装，不用克隆仓库；**还要改引擎**，检出仓库。只有第 2 步不一样，其余几步两种装法都照做。
 
