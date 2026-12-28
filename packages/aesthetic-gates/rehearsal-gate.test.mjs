@@ -336,6 +336,89 @@ test('R6 举一反三：其余逐帧实体数组的同帧重复 ID 一律 E_INVA
   mustOpen(clean({ texture: { frames: fr(2, () => ({ points: [POINTS[0], { ...POINTS[0], uv: [0.9, 0.2] }] })) } }), 'texture_swim', E.E_INVALID_INPUT); // 同帧两个参考点同名
 }));
 
+// ---------- L2-S+ R1 P1-1：4 个物理分检的帧号必须严格递增 ----------
+// 帧号乱序或重复不是「另一种写法」，而是能改写判定的坏证据：接触起点被清、眨眼占比被稀释、漂移帧被挪去当参考。
+test('P1-1 乱序 / 重复帧号必红：4 个物理分检先拒 E_INVALID_INPUT；签名分检仍用 E_FNV_MISMATCH 表达乱序', negCase('Cat4', () => {
+  const L = (x, contact = true) => [{ id: 'L', position: [x, 0, 0], contact }];
+  const normal = { blink: false, eyes: EYES };
+  const pt = (u) => [{ id: 'v1', space: 'rigid', uv: [u, 0] }];
+  const CHECK = { footSlide: ['foot_slide', detectFootSlide], grasp: ['grasp_wrist', detectGraspAndWrist], eyes: ['eye_occlusion', detectEyeOcclusion], texture: ['texture_swim', detectTextureSwim] };
+  const CASES = {
+    footSlide: [
+      // 重复帧号穿插 contact:false：每帧挪 0.5m、共 1.0m 的滑步被接触起点的反复重置藏起来
+      [{ index: 0, feet: L(0) }, { index: 0, feet: L(0, false) }, { index: 1, feet: L(0.5) }, { index: 1, feet: L(0.5, false) }, { index: 2, feet: L(1.0) }],
+      // 乱序：帧 1 排到帧 0 之前，接触起点被排在其后的离地帧清掉
+      [{ index: 1, feet: L(0.5) }, { index: 0, feet: L(0, false) }, { index: 2, feet: L(1.0) }],
+    ],
+    grasp: [
+      // 同 id 的两次夹持拆进两个同帧号的帧，躲开「同帧 id 唯一」
+      [{ index: 0, grasps: [{ ...GRASP, id: 'h1' }] }, { index: 0, grasps: [{ ...GRASP, id: 'h1' }] }],
+      [{ index: 1, grasps: [GRASP] }, { index: 0, grasps: [GRASP] }],
+    ],
+    eyes: [
+      // 重复正常帧把眨眼占比从 2/3 稀释到 2/10
+      [{ index: 0, blink: true, eyes: EYES }, { index: 1, blink: true, eyes: EYES }, ...Array.from({ length: 8 }, () => ({ index: 2, ...normal }))],
+      [{ index: 1, ...normal }, { index: 0, ...normal }],
+    ],
+    texture: [
+      [{ index: 0, points: POINTS }, { index: 0, points: POINTS }, { index: 1, points: POINTS }],
+      // 中点前置：UV 为 0 / 0.015 / 0.0075，正序时帧 1 漂移 0.015 必红；把中点帧挪到最前当参考，另两帧都只差 0.0075
+      [{ index: 2, points: pt(0.0075) }, { index: 0, points: pt(0) }, { index: 1, points: pt(0.015) }],
+    ],
+  };
+  for (const [key, [check, detect]] of Object.entries(CHECK)) {
+    for (const frames of CASES[key]) {
+      const r = detect({ frames });
+      assert.equal(r.status, 'FAIL', `${key}: ${JSON.stringify(r)}`); assert.equal(r.error_code, E.E_INVALID_INPUT, key); assert.match(r.message, /strictly increasing/);
+      mustOpen(clean({ [key]: { frames } }), check, E.E_INVALID_INPUT);
+    }
+  }
+  // 对照：同样的数据帧号唯一且正序时，被绕过的判定本身成立
+  assert.equal(detectFootSlide({ frames: [0, 0.5, 1.0].map((x, index) => ({ index, feet: L(x) })) }).error_code, E.E_FOOT_SLIDE);
+  assert.equal(detectGraspAndWrist({ frames: [{ index: 0, grasps: [{ ...GRASP, id: 'h1' }, { ...GRASP, id: 'h1' }] }] }).error_code, E.E_INVALID_INPUT);
+  assert.equal(detectEyeOcclusion({ frames: [{ index: 0, blink: true, eyes: EYES }, { index: 1, blink: true, eyes: EYES }, { index: 2, ...normal }] }).error_code, E.E_INVALID_INPUT);
+  assert.equal(detectTextureSwim({ frames: [0, 0.015, 0.0075].map((u, index) => ({ index, points: pt(u) })) }).error_code, E.E_TEXTURE_SWIM);
+  // 签名分检不吃这条规则：乱序照样走到哈希比对，用 E_FNV_MISMATCH 暴露
+  assert.equal(verifyFrameSignature({ frames: [...SIG].reverse(), expected: fnv1aReverseFrameSignature(SIG) }).error_code, E.E_FNV_MISMATCH);
+  assert.equal(verifyFrameSignature({ frames: SIG, expected: fnv1aReverseFrameSignature(SIG) }).status, 'PASS');
+}));
+
+// ---------- L2-S+ R1 P1-2：never-throw ----------
+test('P1-2 never-throw：非数组的可选列表、原始值入参都结构化返回 E_INVALID_INPUT，不抛异常', negCase('Cat6', () => {
+  for (const [key, check] of [['allowedSquashStretchBones', 'bone_drift'], ['decisiveFrames', 'track_regression']]) {
+    for (const bad of [{}, 123, 'upper', '0', true]) {
+      const r = mustOpen(clean({ [key]: bad }), check, E.E_INVALID_INPUT);
+      assert.equal(r.failed_checks.length, 1, `${key}=${JSON.stringify(bad)}`);
+    }
+  }
+  // 对照：数组本身合法。豁免唯一的刚性骨骼后无骨可检，compareTracks 自己拒；决定帧落在三轨上都干净时关门
+  assert.equal(runRehearsalGate(clean({ allowedSquashStretchBones: ['upper'] })).checks.bone_drift.error_code, E.E_INVALID_INPUT);
+  assert.equal(runRehearsalGate(clean({ decisiveFrames: [2] })).gate_state, 'closed');
+  for (const detect of [verifyFrameSignature, detectFootSlide, detectGraspAndWrist, detectEyeOcclusion, detectTextureSwim]) {
+    for (const bad of [null, undefined, 0, 5, NaN, '', 'x', true, false, [], [{ index: 0, feet: [] }]]) {
+      const r = detect(bad);
+      assert.equal(r.status, 'FAIL', `${detect.name}(${String(bad)}) => ${JSON.stringify(r)}`); assert.equal(r.error_code, E.E_INVALID_INPUT);
+    }
+  }
+  mustOpen(clean({ footSlide: null, grasp: null, eyes: null, texture: null, signatureFrames: null }), 'foot_slide', E.E_INVALID_INPUT);
+}));
+
+// ---------- L2-S+ R1 P1-3：poseDigest 不得含帧分隔符 ----------
+test('P1-3 poseDigest 含 | 或 : 时跨帧坍缩碰撞必红：1 帧冒充 3 帧', negCase('Cat3', () => {
+  const three = fnv1aReverseFrameSignature(SIG);
+  assert.equal(three, 'f4dc6337'); // 既有 FNV-1a 正常路径预言器不变
+  const forged = [{ index: 0, poseDigest: 'p0|1:p1|2:p2' }];
+  assert.equal(fnv1aReverseFrameSignature(forged), three); // 坍缩确实存在：原始哈希分不出这两份输入
+  for (const frames of [forged, [{ index: 0, poseDigest: 'a:b' }, { index: 1, poseDigest: 'c' }], [{ index: 0, poseDigest: 'a|b' }], [{ index: 0, poseDigest: 'ok' }, { index: 1, poseDigest: 'x|y:z' }]]) {
+    const r = verifyFrameSignature({ frames, expected: three });
+    assert.equal(r.status, 'FAIL', JSON.stringify(r)); assert.equal(r.error_code, E.E_INVALID_INPUT);
+  }
+  mustOpen(clean({ signatureFrames: forged, expectedSignature: three }), 'signature', E.E_INVALID_INPUT);
+  // 对照：不含分隔符的摘要照常走哈希比对
+  assert.equal(verifyFrameSignature({ frames: SIG, expected: three }).status, 'PASS');
+  assert.equal(verifyFrameSignature({ frames: SIG, expected: '00000000' }).error_code, E.E_FNV_MISMATCH);
+}));
+
 // ---------- 统计 ----------
 test('stats', () => {
   assert.deepEqual([...catOK].sort(), ['Cat1', 'Cat2', 'Cat3', 'Cat4', 'Cat5', 'Cat6', 'Cat7'], `negative categories: ${[...catOK].sort().join(',')}`);

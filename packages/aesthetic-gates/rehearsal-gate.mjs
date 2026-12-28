@@ -22,7 +22,8 @@ const isVec = (v) => Array.isArray(v) && v.length === 3 && v.every(isNum);
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const unit = (v) => { const n = Math.hypot(...v); return n > 1e-9 ? v.map((x) => x / n) : null; };
 const pass = (r) => ({ status: 'PASS', ...r });
-// 帧表公共守卫：非空数组，每帧是带非负安全整数帧号的对象（帧号进哈希与定位，缺失即 Fail-Closed）
+// 帧表公共守卫：非空数组，每帧是带非负安全整数帧号的对象（帧号进哈希与定位，缺失即 Fail-Closed）。
+// 各分检一律收 (input) 再从对象安全解构：null 或原始值入参不抛 TypeError，按坏证据返回 E_INVALID_INPUT。
 function framesOf(frames) {
   if (!Array.isArray(frames) || frames.length === 0) return 'frames must be a non-empty array';
   for (const [i, f] of frames.entries()) {
@@ -30,6 +31,14 @@ function framesOf(frames) {
   }
   return null;
 }
+// 物理分检还要求帧号严格递增（同时保证唯一与时间单调）：乱序或重复帧号能清掉接触起点、稀释眨眼占比、
+// 把漂移帧挪去当参考、把同 id 的夹持拆进两个同帧号的帧，必须在判定之前拒掉。签名分检不吃这条，它的职责正是用哈希暴露乱序。
+const orderedFramesOf = (frames) => {
+  const bad = framesOf(frames);
+  if (bad) return bad;
+  for (let i = 1; i < frames.length; i++) if (frames[i].index <= frames[i - 1].index) return `frames[${i}] index must be strictly increasing`;
+  return null;
+};
 const inputFail = (bad) => fail(C.E_INVALID_INPUT, bad);
 
 // ---- 1. FNV-1a 32 位逆序帧签名 ----
@@ -44,10 +53,12 @@ export function fnv1aReverseFrameSignature(frames) {
   }
   return h.toString(16).padStart(8, '0').split('').reverse().join('');
 }
-export function verifyFrameSignature({ frames, expected } = {}) {
+export function verifyFrameSignature(input) {
+  const { frames, expected } = isObj(input) ? input : {};
   const bad = framesOf(frames);
   if (bad) return inputFail(bad);
-  if (frames.some((f) => typeof f.poseDigest !== 'string' || f.poseDigest.length === 0)) return inputFail('every frame needs a non-empty poseDigest');
+  // 帧在哈希流里按「帧号:摘要|」编码，摘要里再出现 : 或 | 就能跨帧坍缩：单帧 p0|1:p1|2:p2 与三帧 p0/p1/p2 同哈希
+  if (frames.some((f) => typeof f.poseDigest !== 'string' || f.poseDigest.length === 0 || /[|:]/.test(f.poseDigest))) return inputFail('every frame needs a non-empty poseDigest without | or :');
   if (typeof expected !== 'string' || !/^[0-9a-f]{8}$/.test(expected)) return inputFail('expected signature must be 8 lowercase hex chars');
   const signature = fnv1aReverseFrameSignature(frames);
   return signature === expected ? pass({ signature }) : fail(C.E_FNV_MISMATCH, 'frame signature mismatch (tampered or out-of-order reuse)', { signature, expected });
@@ -55,8 +66,9 @@ export function verifyFrameSignature({ frames, expected } = {}) {
 
 // ---- 2. 脚部贴地与滑步 ----
 // 接触期（contact=true）足底相对接触起点的水平位移（整段连续接触累计）不得超阈、不得离地；任何帧足底穿透地面都红。同帧 foot id 必须唯一，各帧 foot id 集合必须一致。
-export function detectFootSlide({ frames, groundY = 0, maxContactSlideM = 0.02, maxLiftM = 0.01, maxPenetrationM = 0.005 } = {}) {
-  const bad = framesOf(frames);
+export function detectFootSlide(input) {
+  const { frames, groundY = 0, maxContactSlideM = 0.02, maxLiftM = 0.01, maxPenetrationM = 0.005 } = isObj(input) ? input : {};
+  const bad = orderedFramesOf(frames);
   if (bad) return inputFail(bad);
   if (![groundY, maxContactSlideM, maxLiftM, maxPenetrationM].every(isNum) || [maxContactSlideM, maxLiftM, maxPenetrationM].some((t) => t < 0)) {
     return inputFail('groundY and thresholds must be finite numbers (thresholds >= 0)');
@@ -105,8 +117,9 @@ export function detectFootSlide({ frames, groundY = 0, maxContactSlideM = 0.02, 
 // ---- 3. 有向双面夹持与腕角 ----
 // 每次夹持给两个接触面：手面法向与物面法向必须对向，两个物面法向必须分居物体两侧，
 // 间隙不得为负（穿模）也不得悬空；腕角是实际与生理中立位的偏角，超阈即红。
-export function detectGraspAndWrist({ frames, maxNormalMisalignDeg = 15, maxGapM = 0.01, maxPenetrationM = 0.005, maxWristAngleDeg = 60 } = {}) {
-  const bad = framesOf(frames);
+export function detectGraspAndWrist(input) {
+  const { frames, maxNormalMisalignDeg = 15, maxGapM = 0.01, maxPenetrationM = 0.005, maxWristAngleDeg = 60 } = isObj(input) ? input : {};
+  const bad = orderedFramesOf(frames);
   if (bad) return inputFail(bad);
   if ([maxNormalMisalignDeg, maxGapM, maxPenetrationM, maxWristAngleDeg].some((t) => !isNum(t) || t < 0) || maxNormalMisalignDeg > 90) {
     return inputFail('thresholds must be finite numbers >= 0 (maxNormalMisalignDeg <= 90)');
@@ -151,8 +164,9 @@ export function detectGraspAndWrist({ frames, maxNormalMisalignDeg = 15, maxGapM
 
 // ---- 4. 双瞳遮挡 ----
 // 眨眼帧跳过判红但必须占少数（全标眨眼等于没有证据）；非眨眼帧双眼同时被遮挡（含视线被挡）即红。
-export function detectEyeOcclusion({ frames, maxOccludedRatio = 0.35, maxBlinkRatio = 0.2 } = {}) {
-  const bad = framesOf(frames);
+export function detectEyeOcclusion(input) {
+  const { frames, maxOccludedRatio = 0.35, maxBlinkRatio = 0.2 } = isObj(input) ? input : {};
+  const bad = orderedFramesOf(frames);
   if (bad) return inputFail(bad);
   if (!isNum(maxOccludedRatio) || !isNum(maxBlinkRatio) || maxOccludedRatio < 0 || maxOccludedRatio > 1 || maxBlinkRatio < 0 || maxBlinkRatio >= 1) {
     return inputFail('maxOccludedRatio must be in [0, 1] and maxBlinkRatio in [0, 1)');
@@ -181,8 +195,9 @@ export function detectEyeOcclusion({ frames, maxOccludedRatio = 0.35, maxBlinkRa
 // ---- 5. 局部材质游泳 ----
 // 刚体/蒙皮表面上的局部参考点，UV 相对首帧参考值不得漂移（U 按 1 周期回绕）。
 // 参考点集合在首帧冻结且首帧必须非空：之后各帧出现未知 ID 或缺 ID 都是坏证据，绝不把新点并进基线。
-export function detectTextureSwim({ frames, maxUvDrift = 0.01 } = {}) {
-  const bad = framesOf(frames);
+export function detectTextureSwim(input) {
+  const { frames, maxUvDrift = 0.01 } = isObj(input) ? input : {};
+  const bad = orderedFramesOf(frames);
   if (bad) return inputFail(bad);
   if (frames.length < 2 || !isNum(maxUvDrift) || maxUvDrift < 0) return inputFail('need >= 2 frames and a finite maxUvDrift >= 0');
   const wrap = (d) => Math.abs(d - Math.round(d));
@@ -229,18 +244,18 @@ const trackGuard = ({ target, before, after }, r) => {
 };
 export const REHEARSAL_GATE_CHECKS = Object.freeze(['bone_drift', 'track_regression', 'signature', 'foot_slide', 'grasp_wrist', 'eye_occlusion', 'texture_swim']);
 export function runRehearsalGate(input) {
-  // 显式 null 节不能直接进分检（参数默认值只接住 undefined，null 会抛 TypeError）：先归一成 undefined，由各分检返回
-  // E_INVALID_INPUT。可选列表的 null 等同未提供（compareTracks 对 null 列表会直接抛）；阈值类的 null 不归一，照旧按
-  // 坏输入拒绝（NaN 序列化成 JSON 也是 null）。门禁 API 对任何输入都不抛。
-  const opt = (v) => v ?? undefined;
+  // 可选列表只接受「未提供」或数组：数字会让 new Set / .filter 直接抛，字符串会被拆成字符集，都拦在总门这一层。
+  // null 节不在这里归一（分检自己把非对象入参当坏证据）；阈值类的 null 照旧 E_INVALID_INPUT（NaN 序列化成 JSON 也是 null）。
+  const listOk = (v, name) => (v == null || Array.isArray(v) ? null : inputFail(`${name} must be an array when provided`));
+  const exempt = listOk(input?.allowedSquashStretchBones, 'allowedSquashStretchBones'); const decisive = listOk(input?.decisiveFrames, 'decisiveFrames');
   const checks = {
-    bone_drift: detectRigidBoneDrift({ restLengths: input?.restLengths, frames: input?.boneFrames, maxDriftPct: input?.maxDriftPct, allowedSquashStretchBones: opt(input?.allowedSquashStretchBones) }),
-    track_regression: trackGuard({ target: input?.targetTrack, before: input?.beforeTrack, after: input?.afterTrack }, compareTracks({ target: input?.targetTrack, before: input?.beforeTrack, after: input?.afterTrack, decisiveFrames: opt(input?.decisiveFrames) })),
+    bone_drift: exempt ?? detectRigidBoneDrift({ restLengths: input?.restLengths, frames: input?.boneFrames, maxDriftPct: input?.maxDriftPct, allowedSquashStretchBones: input?.allowedSquashStretchBones }),
+    track_regression: decisive ?? trackGuard({ target: input?.targetTrack, before: input?.beforeTrack, after: input?.afterTrack }, compareTracks({ target: input?.targetTrack, before: input?.beforeTrack, after: input?.afterTrack, decisiveFrames: input?.decisiveFrames ?? undefined })),
     signature: verifyFrameSignature({ frames: input?.signatureFrames, expected: input?.expectedSignature }),
-    foot_slide: detectFootSlide(opt(input?.footSlide)),
-    grasp_wrist: detectGraspAndWrist(opt(input?.grasp)),
-    eye_occlusion: detectEyeOcclusion(opt(input?.eyes)),
-    texture_swim: detectTextureSwim(opt(input?.texture)),
+    foot_slide: detectFootSlide(input?.footSlide),
+    grasp_wrist: detectGraspAndWrist(input?.grasp),
+    eye_occlusion: detectEyeOcclusion(input?.eyes),
+    texture_swim: detectTextureSwim(input?.texture),
   };
   const failed_checks = Object.entries(checks).filter(([, r]) => r.status !== 'PASS')
     .map(([name, r]) => ({ check: name, error_code: r.error_code ?? (name === 'track_regression' ? C.E_TRACK_REGRESSION : 'E_THRESHOLD_EXCEEDED'), message: r.message ?? 'regression or threshold exceeded' }));
