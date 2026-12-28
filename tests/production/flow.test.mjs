@@ -37,12 +37,12 @@ function setup(film = flowFilm(), files = { 'brief.md': BRIEF }) {
     const runId = run('build', { final: true });
     mkdirSync(join(t.dir, 'review', 'runs'), { recursive: true });
     writeFileSync(join(t.dir, 'review', 'runs', `${runId}.json`), JSON.stringify({ schemaVersion: 1, runId, film: film.id, profile, files: [{ file: 'master.mp4', kind: 'master', sha256: key }, { file: 'contact.jpg', kind: 'contact', sha256: sha('c') }], qa: { status: qa, failed: [] } }));
-    return { runId, key, reviewed: [{ path: `out/${runId}/master.mp4`, sha256: key, kind: 'video' }, { path: `out/${runId}/contact.jpg`, sha256: sha('c'), kind: 'image' }] };
+    return { runId, profile, key, reviewed: [{ path: `out/${runId}/master.mp4`, sha256: key, kind: 'video' }, { path: `out/${runId}/contact.jpg`, sha256: sha('c'), kind: 'image' }] };
   };
   const answers = film.shots.map(s => ({ id: s.id, sees: '看到了', answers: Array(9).fill('是') }));
   const watch = (kind, on, issues = [], rechecks = []) => add({
     gate: kind === 'final' ? 'final' : 'animatic', decision: 'comment', reviewer: { kind: 'ai', name: '看片代理' }, summary: '看过了', reviewed: on.reviewed,
-    issues, watch: { round: 1, kind, run: on.runId ?? on, shots: answers, rechecks },
+    issues, watch: { round: 1, kind, run: on.runId ?? on, profile: on.profile ?? 'web-1080p24', shots: answers, rechecks },
   });
   const settle = (list, extra = {}) => add({ gate: 'animatic', decision: 'comment', reviewer: AGENT, summary: '处置', settles: list, ...extra });
   const status = (opts = {}) => flowStatus(t.dir, opts);
@@ -188,6 +188,24 @@ test('出了两个档位的正式版：每个档位各看各的、各给负责�
   assert.match(s.status().next, /^正式出片：beiming film build \S+ --final$/);
   s.watch('final', s.final());
   assert.match(s.status().next, /^正式出片：beiming film build \S+ --final --profile master-1080p24$/);
+}, flowFilm({ deliveries: ['web-1080p24', 'master-1080p24'] })));
+
+test('两个档位只看过一个就改了：另一个那一版已经过时，不用补看，直接重出；看片次数各数各的', () => using(s => {
+  s.look();
+  s.watch('work', s.run('build'));
+  const web = s.final(), master = 'master-1080p24', fix = id => s.settle([{ id, as: 'fixed', note: '改了', run: s.run('build'), changed: 'picture' }]);
+  s.final(master);
+  s.watch('final', web, [wrong('W1')]);
+  fix('W1');
+  assert.match(s.status().next, /^正式出片：\S+ film build \S+ --final$/);
+  s.watch('final', s.final(), [], [{ id: 'W1', ok: true }]);
+  assert.match(s.status().next, new RegExp(`^正式出片：.* --profile ${master}$`));
+  assert.equal(s.status({ profile: master }).blocks.final, null, '照下一步敲不会被拒');
+  s.watch('final', s.final(master), [wrong('W2')]);
+  assert.match(s.status().blocks.final.message, /1 条毛病没有着落/, '网页档看过两次、母版档看过一次，没到上限');
+  fix('W2');
+  s.watch('final', s.final(), [], [{ id: 'W2', ok: false }]);
+  assert.match(s.status().blocks.final.message, /正式版看了 3 次，还有 1 条毛病没确认改好，要负责人定/);
 }, flowFilm({ deliveries: ['web-1080p24', 'master-1080p24'] })));
 
 test('删了镜头才算改好的，镜头又加回来，毛病跟着回来', () => using(s => {

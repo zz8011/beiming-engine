@@ -14,7 +14,7 @@
 // 正式出片从上往下看，缺的一起说：
 //   1 需求和镜头说明写清楚了（只有这一条也挡动态预演和工作版）      2、3 这张镜头表的小样有人看过（只管第一次正式出片）
 //   4 必须处置的毛病都有着落；说改了却没法和原来那一版比的，先有人看过    5 负责人认可过样张（每部新片都要）
-//   6 重出同一档位：上一版有人看过，助手自己的备注不算                7 没碰到返修上限
+//   6 重出同一档位：上一版有人看过（助手自己的备注不算），或者之后又改好过毛病    7 没碰到返修上限
 // 人的决定不拦：按原话认可或豁免 animatic，2、3 和看片代理之前提的毛病都算过；look 和 animatic 都豁免就是「直接出」，只剩人提的意见要有着落。
 // 放行只看随作品提交的东西（film.json、brief.md、review/），换一份检出照样判得对；out/ 里的运行只用来决定下一步说哪一句。
 import { existsSync, readFileSync } from 'node:fs';
@@ -61,12 +61,13 @@ export const mustSettle = x => x.source === 'human' || ['P0', 'P1'].includes(x.p
 /** 看片代理能不能判它改好没有：整片的意见、只改了声音的，它判不了，等负责人下一次认可或打回。 */
 export const watchCanJudge = x => x.scope !== 'film' && x.settle?.changed !== 'sound';
 const unproven = x => mustSettle(x) && watchCanJudge(x) && ['open', 'fixed'].includes(x.state);
-/** 从上一条带负责人原话的记录数起，正式版看过几次。 */
-const countFinalWatches = (n, rec) => (isHumanRecord(rec) ? 0 : n + (rec.watch?.kind === 'final' ? 1 : 0));
+/** 从上一条带负责人原话的记录数起，正式版看过几次：几个档位各数各的（每个档位都要看一遍，加在一起会提前到上限），取最多的那个。 */
+const countFinalWatches = (seen, rec) => (isHumanRecord(rec) ? {} : rec.watch?.kind === 'final' ? { ...seen, [rec.watch.profile]: (seen[rec.watch.profile] ?? 0) + 1 } : seen);
+const roundsOf = seen => Math.max(0, ...Object.values(seen));
 
 export function issueLedger(records) {
   const list = [], order = ['look', 'animatic', 'final'];
-  let rounds = 0;
+  let watches = {};
   for (const { name, record: rec } of records.filter(r => r.valid)) {
     const said = ['approve', 'waive'].includes(rec.decision), rank = order.indexOf(rec.gate);
     for (const x of list) {
@@ -93,8 +94,8 @@ export function issueLedger(records) {
       for (const i of rec.issues ?? []) if (ISSUE_ID.test(i.id ?? '')) list.push({ ...i, source: rec.watch ? 'watch' : 'human', gate: rec.gate, ...seen, last: seen, record: name, state: 'open' });
     }
     // 返修到头、该负责人定的：负责人没说到的那几条，之后也只能接着改，不能由助手说「不是毛病」
-    rounds = countFinalWatches(rounds, rec);
-    if (rounds >= MAX_FINAL_WATCHES) for (const x of list) if (unproven(x)) x.capped = true;
+    watches = countFinalWatches(watches, rec);
+    if (roundsOf(watches) >= MAX_FINAL_WATCHES) for (const x of list) if (unproven(x)) x.capped = true;
   }
   return list;
 }
@@ -158,7 +159,7 @@ export function flowStatus(target, { loaded = null, outRoot = null, profile = nu
   const open = issues.filter(x => x.state === 'open' && mustSettle(x));
   // 说改了，却没法和提毛病那一版比：光凭一句话不放行，要先有人看过这一版
   const unproved = direct ? [] : issues.filter(x => x.state === 'fixed' && x.settle.changed === 'unknown' && mustSettle(x) && watchCanJudge(x));
-  const rounds = valid.reduce((n, r) => countFinalWatches(n, r.record), 0);
+  const rounds = roundsOf(valid.reduce((seen, r) => countFinalWatches(seen, r.record), {}));
   // 返修到头了还没确认改好的：只有负责人能定
   const stuck = rounds < MAX_FINAL_WATCHES ? [] : issues.filter(unproven);
 
@@ -175,6 +176,9 @@ export function flowStatus(target, { loaded = null, outRoot = null, profile = nu
     return [{ runId: s.runId, profile: p, watched: about.some(r => r.watch), verdict: about.findLast(r => HUMAN_DECISIONS.includes(r.decision))?.decision ?? null,
       outdated: issues.some(({ settle: x }) => x?.as === 'fixed' && (x.run ? x.run > s.runId : Date.parse(x.at) > runTime(s.runId))) }];
   });
+
+  // 之后又改好过毛病的那一版已经过时，不用补看：为什么重出，写在那条毛病的着落里了
+  if (previous?.blocked && !previous.reason && finals.some(f => f.runId === previous.runId && f.outdated)) previous.blocked = false;
 
   const ids = list => list.map(x => x.id).join('、');
   const said = '--quote "<原话>" --source "<出处>" --reviewer "<负责人>"';

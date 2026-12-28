@@ -42,7 +42,7 @@ export function runView(film, run) {
   const e = run.expected, k = e.fps / film.fps;
   const now = new Map((film.raw.shots ?? []).map(s => [s.id, s]));
   return {
-    id: film.id, output: { fps: film.fps, frameCount: Math.round(e.frames / k) }, events: film.raw.events ?? [], style: film.raw.style ?? null,
+    id: film.id, profile: run.profile?.id ?? null, output: { fps: film.fps, frameCount: Math.round(e.frames / k) }, events: film.raw.events ?? [], style: film.raw.style ?? null,
     shots: e.shots.map(s => ({ ...now.get(s.id), id: s.id, in: Math.round(s.in / k), out: Math.round(s.out / k) })),
     at: f => clamp(Math.round(f * k), 0, e.frames - 1), from: f => Math.round(f / k),
   };
@@ -338,7 +338,7 @@ export function watchRecord(view, state, a, number) {
   const again = new Map((a.rechecks ?? []).map(r => [r.id, r.answer]));
   return {
     watch: {
-      kind: state.kind, run: state.run,
+      kind: state.kind, run: state.run, profile: view.profile,
       shots: view.shots.map(s => ({ id: s.id, sees: first.get(s.id).sees.trim(), answers: WATCH_QUESTIONS.map(q => (asked.includes(q.n) ? rows.get(s.id).answers[q.n] : null)), purpose: s.purpose ?? null })),
       retell: state.first.retell.trim(), unclear: state.first.unclear,
       rechecks: [...rechecks.map(q => ({ id: q.id, ok: q.file ? again.get(q.id) === q.newSide : again.get(q.id) === '否', how: q.file ? '修前修后并排' : '没有旧图可比' })), ...gone.map(id => ({ id, ok: true, how: '这一镜已经删掉' }))],
