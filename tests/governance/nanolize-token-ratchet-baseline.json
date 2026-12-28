@@ -92,8 +92,8 @@
       "tokens": 5370
     },
     "core/api/mux-codec.mjs": {
-      "loc": 216,
-      "tokens": 2141
+      "loc": 273,
+      "tokens": 2582
     },
     "core/api/offline-cli.mjs": {
       "loc": 91,
@@ -140,8 +140,8 @@
       "tokens": 2543
     },
     "core/api/verbs.mjs": {
-      "loc": 381,
-      "tokens": 3438
+      "loc": 397,
+      "tokens": 3507
     },
     "core/api/workbench/app.mjs": {
       "loc": 538,
@@ -431,17 +431,21 @@
       "loc": 23,
       "tokens": 206
     },
+    "core/comp/hw-codec.mjs": {
+      "loc": 65,
+      "tokens": 499
+    },
     "core/comp/index.mjs": {
-      "loc": 212,
-      "tokens": 2028
+      "loc": 482,
+      "tokens": 6040
     },
     "core/comp/lut.mjs": {
       "loc": 333,
       "tokens": 3339
     },
     "core/comp/noise.mjs": {
-      "loc": 63,
-      "tokens": 558
+      "loc": 109,
+      "tokens": 845
     },
     "core/comp/overlay-pixels.mjs": {
       "loc": 43,
@@ -592,16 +596,16 @@
       "tokens": 1806
     },
     "core/kernel/director-spec.mjs": {
-      "loc": 499,
-      "tokens": 6730
+      "loc": 514,
+      "tokens": 6904
     },
     "core/kernel/errors.mjs": {
       "loc": 199,
       "tokens": 2350
     },
     "core/kernel/film-ir.mjs": {
-      "loc": 360,
-      "tokens": 4397
+      "loc": 416,
+      "tokens": 5126
     },
     "core/kernel/id-allocator.mjs": {
       "loc": 109,
@@ -620,8 +624,8 @@
       "tokens": 1697
     },
     "core/kernel/otio-spine.mjs": {
-      "loc": 519,
-      "tokens": 5420
+      "loc": 566,
+      "tokens": 6044
     },
     "core/kernel/patch-apply.mjs": {
       "loc": 594,
@@ -736,8 +740,8 @@
       "tokens": 1676
     },
     "packages/audio/index.mjs": {
-      "loc": 24,
-      "tokens": 150
+      "loc": 26,
+      "tokens": 160
     },
     "packages/audio/master.mjs": {
       "loc": 320,
@@ -752,8 +756,8 @@
       "tokens": 3585
     },
     "packages/audio/timeline.mjs": {
-      "loc": 115,
-      "tokens": 865
+      "loc": 162,
+      "tokens": 1160
     }
   }
 }

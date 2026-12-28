@@ -659,7 +659,19 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p out/release
+          stash=$(mktemp -d "${RUNNER_TEMP:-/tmp}/bm-readme-stash.XXXXXX")
+          restore_readme() {
+            local rc=$?; set +e
+            for f in "$stash"/*; do [ -e "$f" ] || [ -L "$f" ] || continue; mv -f -- "$f" "./${f##*/}" || rc=1; done
+            rmdir "$stash" 2>/dev/null || rm -rf "$stash"; exit "$rc"
+          }
+          trap 'exit 130' INT; trap 'exit 143' TERM; trap restore_readme EXIT
+          shopt -s nullglob nocaseglob
+          for f in README*; do if [ "$f" != "README.md" ] && { [ -f "$f" ] || [ -L "$f" ]; }; then mv -- "$f" "$stash/$f"; fi; done
+          shopt -u nocaseglob
+          node tools/ci/release-readme-gate.mjs check-root
           npm pack --json --ignore-scripts --pack-destination out/release > out/release/pack.json
+          node tools/ci/release-readme-gate.mjs check-pack out/release/pack.json
           node -e '
             const [m] = JSON.parse(require("fs").readFileSync("out/release/pack.json", "utf8"));
             const lines = [`#### 发行包 ${m.filename}`, "", `${m.entryCount} 个文件，压缩后 ${m.size} 字节，解开 ${m.unpackedSize} 字节`, "", "```", ...m.files.map(f => `${String(f.size).padStart(9)}  ${f.path}`), "```"];
@@ -671,6 +683,17 @@ jobs:
           BEIMING_GPU: software-ok
         run: |
           set -euo pipefail
+          stash=$(mktemp -d "${RUNNER_TEMP:-/tmp}/bm-readme-stash.XXXXXX")
+          restore_readme() {
+            local rc=$?; set +e
+            for f in "$stash"/*; do [ -e "$f" ] || [ -L "$f" ] || continue; mv -f -- "$f" "./${f##*/}" || rc=1; done
+            rmdir "$stash" 2>/dev/null || rm -rf "$stash"; exit "$rc"
+          }
+          trap 'exit 130' INT; trap 'exit 143' TERM; trap restore_readme EXIT
+          shopt -s nullglob nocaseglob
+          for f in README*; do if [ "$f" != "README.md" ] && { [ -f "$f" ] || [ -L "$f" ]; }; then mv -- "$f" "$stash/$f"; fi; done
+          shopt -u nocaseglob
+          node tools/ci/release-readme-gate.mjs check-root
           code=0
           node tools/smoke-packed-packages.mjs --install || code=$?
           if [ "$code" = 3 ]; then
@@ -832,7 +855,19 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p out/release
+          stash=$(mktemp -d "${RUNNER_TEMP:-/tmp}/bm-readme-stash.XXXXXX")
+          restore_readme() {
+            local rc=$?; set +e
+            for f in "$stash"/*; do [ -e "$f" ] || [ -L "$f" ] || continue; mv -f -- "$f" "./${f##*/}" || rc=1; done
+            rmdir "$stash" 2>/dev/null || rm -rf "$stash"; exit "$rc"
+          }
+          trap 'exit 130' INT; trap 'exit 143' TERM; trap restore_readme EXIT
+          shopt -s nullglob nocaseglob
+          for f in README*; do if [ "$f" != "README.md" ] && { [ -f "$f" ] || [ -L "$f" ]; }; then mv -- "$f" "$stash/$f"; fi; done
+          shopt -u nocaseglob
+          node tools/ci/release-readme-gate.mjs check-root
           npm pack --json --ignore-scripts --pack-destination out/release > out/release/pack.json
+          node tools/ci/release-readme-gate.mjs check-pack out/release/pack.json
           node -e '
             const [m] = JSON.parse(require("fs").readFileSync("out/release/pack.json", "utf8"));
             const lines = [`#### 发行包 ${m.filename}`, "", `${m.entryCount} 个文件，压缩后 ${m.size} 字节，解开 ${m.unpackedSize} 字节`, "", "```", ...m.files.map(f => `${String(f.size).padStart(9)}  ${f.path}`), "```"];
@@ -844,6 +879,17 @@ jobs:
           BEIMING_GPU: software-ok
         run: |
           set -euo pipefail
+          stash=$(mktemp -d "${RUNNER_TEMP:-/tmp}/bm-readme-stash.XXXXXX")
+          restore_readme() {
+            local rc=$?; set +e
+            for f in "$stash"/*; do [ -e "$f" ] || [ -L "$f" ] || continue; mv -f -- "$f" "./${f##*/}" || rc=1; done
+            rmdir "$stash" 2>/dev/null || rm -rf "$stash"; exit "$rc"
+          }
+          trap 'exit 130' INT; trap 'exit 143' TERM; trap restore_readme EXIT
+          shopt -s nullglob nocaseglob
+          for f in README*; do if [ "$f" != "README.md" ] && { [ -f "$f" ] || [ -L "$f" ]; }; then mv -- "$f" "$stash/$f"; fi; done
+          shopt -u nocaseglob
+          node tools/ci/release-readme-gate.mjs check-root
           code=0
           node tools/smoke-packed-packages.mjs --install || code=$?
           if [ "$code" = 3 ]; then
@@ -889,8 +935,24 @@ jobs:
           DIST: ${{ steps.version.outputs.dist }}
         run: |
           set -euo pipefail
+          stash=$(mktemp -d "${RUNNER_TEMP:-/tmp}/bm-readme-stash.XXXXXX")
+          pkg_modified=0
+          restore_release() {
+            local rc=$?; set +e
+            for f in "$stash"/*; do [ -e "$f" ] || [ -L "$f" ] || continue; mv -f -- "$f" "./${f##*/}" || rc=1; done
+            rmdir "$stash" 2>/dev/null || rm -rf "$stash"
+            if [ "$pkg_modified" = "1" ]; then git checkout -- package.json || rc=1; fi
+            exit "$rc"
+          }
+          trap 'exit 130' INT; trap 'exit 143' TERM; trap restore_release EXIT
+          shopt -s nullglob nocaseglob
+          for f in README*; do if [ "$f" != "README.md" ] && { [ -f "$f" ] || [ -L "$f" ]; }; then mv -- "$f" "$stash/$f"; fi; done
+          shopt -u nocaseglob
+          node tools/ci/release-readme-gate.mjs check-root
           # 仓库里保留 private: true 防止在本机误发；只在这台运行器上临时去掉
+          pkg_modified=1
           npm pkg delete private
           npm publish --provenance --access public --tag "$DIST" --ignore-scripts
           git checkout -- package.json
+          pkg_modified=0
           echo "已发布 v$VERSION：npm 标签 $DIST，Release https://github.com/$GITHUB_REPOSITORY/releases/tag/v$VERSION" >> "$GITHUB_STEP_SUMMARY"

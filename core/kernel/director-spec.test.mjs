@@ -604,14 +604,19 @@ verifiedTest('20. BE-PR300-P2-2：shot.module 入口与 Schema 拦截目录穿�
     'shots\\..\\escape.mjs',
     'shots/a\0b.mjs',
     '\0',
+    '  ../escape.mjs',
+    '  /etc/passwd',
+    'shots/.. ',
+    'shots//a.mjs',
+    'shots/a\nb.mjs',
   ];
   for (const badMod of schemaRejected) {
     assert.equal(rawCheck(specWithModule(badMod)), false, `Schema 必须拦截危险路径：${JSON.stringify(badMod)}`);
     expectCode(() => validateDirectorSpec(specWithModule(badMod)), 'DIRECTORSPEC_SCHEMA_INVALID', '/shots/0/module');
     expectCode(() => compileDirectorSpecToFilmIR(specWithModule(badMod)), 'DIRECTORSPEC_SCHEMA_INVALID', '/shots/0/module');
   }
-  // 负例 B：首尾空白包裹穿越/绝对路径、空段、纯点目录由入口 assertSafeShotModule 兜底拦截
-  for (const entryRejected of ['  ../escape.mjs', '  /etc/passwd', 'shots/.. ', 'shots//a.mjs', 'shots/', '.', './']) {
+  // 负例 B：尾斜杠与纯点目录由入口 assertSafeShotModule 兜底拦截
+  for (const entryRejected of ['shots/', '.', './']) {
     expectCode(() => validateDirectorSpec(specWithModule(entryRejected)), 'DIRECTORSPEC_INVALID_MODULE', '/shots/0/module');
     expectCode(() => compileDirectorSpecToFilmIR(specWithModule(entryRejected)), 'DIRECTORSPEC_INVALID_MODULE', '/shots/0/module');
   }

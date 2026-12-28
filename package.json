@@ -1,6 +1,6 @@
 {
   "name": "beiming-engine-server",
-  "version": "2.3.1",
+  "version": "2.3.2",
   "description": "北冥引擎：代码即影片的三渲二 + 2.5D 风格化渲染管线",
   "private": true,
   "type": "module",
@@ -157,6 +157,7 @@
     "core/comp/exr-worker.mjs",
     "core/comp/exr.mjs",
     "core/comp/faststart.mjs",
+    "core/comp/hw-codec.mjs",
     "core/comp/index.mjs",
     "core/comp/lut.mjs",
     "core/comp/pool-worker.mjs",

@@ -1,10 +1,12 @@
 // 北冥引擎 · 同构 5 动词门面。所有传输层共用这里的内存实现。
 // SPDX-License-Identifier: MIT
 import fs from 'node:fs/promises';
+import { processEnv } from '../foundation/config.mjs';
 import { compileFilmIR, computeIrLockHash, MINIMAL_FILM_IR_EXAMPLE } from '../kernel/film-ir.mjs';
 import { frameToSampleIndex } from '../kernel/time.mjs';
 import { CoreError, createCoreError, formatErrorEnvelope, mapCanonicalErrorCode, mapLegacyErrorCode, CANONICAL_ERROR_TABLE, plainRecord } from '../kernel/errors.mjs';
 import { isFaststartFile, topLevelBoxesFile } from '../comp/faststart.mjs';
+import { isFastCodecMode } from '../comp/hw-codec.mjs';
 import { master, frameToSample, parseRational } from '../../packages/audio/index.mjs';
 import { attachEnvelope, assertPlainObject, envMissing, invalid, isAbortError, notFound, wrapCoreError } from './errors-helper.mjs';
 import { applyJsonPatchFix, repairError } from './repair.mjs';
@@ -122,12 +124,26 @@ export async function preview(planOrSpec, opts = {}) {
   }
 }
 
+// 终渲母带的入口守卫，两条都 Fail-Closed，是 render() 里排在最前的一步，任何渲染工作开始前就拒绝。
+// · codecMode='fast'（硬件编码，不跨机器确定）只属于预览路径：经由 options 传进 render() 的一律拒绝。
+// · BEIMING_AUDIO_STEMS 是统一出片传给声音脚本的分轨输出目录，母带渲染不能带着它跑。值是本机路径，报错里不回显；
+//   未设置与空字符串都算没开。经 processEnv() 读真实进程环境而不是收 opts 注入，调用方没法拿一份干净的环境绕过。
+function assertMasterRenderAllowed(opts) {
+  if (isFastCodecMode(opts?.codecMode)) {
+    throw invalid("终渲 render() 不接受 codecMode 'fast'（硬件编码只给显式 fast 的预览路径，母带固定走确定性软件编码）", '/codecMode', 'fast');
+  }
+  if (processEnv().BEIMING_AUDIO_STEMS) {
+    throw envMissing('ENV_AUDIO_STEMS_SET', '终渲 render() 要求 BEIMING_AUDIO_STEMS 未设置或为空（分轨输出目录不得带进母带渲染）', '/env/BEIMING_AUDIO_STEMS', '已设置且非空');
+  }
+}
+
 export async function render(planOrSpec, opts = {}) {
   const start = clock();
   const id = resolveRunId(opts);
   let plan;
   let sink = null;
   try {
+    assertMasterRenderAllowed(opts);
     plan = resolvePlan(planOrSpec, { ...opts, runId: id });
     if (opts.delivery !== undefined) {
       const validated = validateDeliveryOverride(plan.delivery, opts.delivery);

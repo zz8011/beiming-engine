@@ -15,6 +15,10 @@ const SUB_ONE = 1n << SUB_BITS;
 const SUB_SCALE = Number(SUB_ONE);
 
 export const SAMPLE_RATE = 48000;
+/** AAC-LC 标准编码器前置延迟（MDCT priming delay）：1024 采样点 */
+export const AAC_PREROLL_SAMPLES = 1024;
+/** 允许的最大 AAC preroll 采样数上限（48 kHz 下 1 秒，超出即视为非法配置 fail-closed） */
+export const MAX_AAC_PREROLL_SAMPLES = 48000;
 
 /** "分子/分母" → { num, den }；只收正整数比，且必须在安全整数范围内 */
 export function parseRational(value, what = 'fps') {
@@ -112,4 +116,47 @@ export function anchorStart(sample, anchor, context = {}) {
     });
   }
   return { start, diagnostics };
+}
+
+/** 校验 AAC preroll 采样数：缺省 1024；负数、浮点、NaN/Infinity、超界值一律 fail-closed */
+export function normalizeAacPrerollSamples(aacPrerollSamples = AAC_PREROLL_SAMPLES) {
+  if (typeof aacPrerollSamples !== 'number' || !Number.isSafeInteger(aacPrerollSamples)
+    || aacPrerollSamples < 0 || aacPrerollSamples > MAX_AAC_PREROLL_SAMPLES) {
+    throw new RangeError(`aacPrerollSamples 必须是 0..${MAX_AAC_PREROLL_SAMPLES} 的安全整数，给的是 ${aacPrerollSamples}`);
+  }
+  return aacPrerollSamples;
+}
+
+/** 计算 AAC preroll 前置延迟补偿与精确零尾缀裁剪计划（tailErrorSamples 恒为 0） */
+export function computeAacPrerollPlan(targetSamples, { aacPrerollSamples = AAC_PREROLL_SAMPLES, sampleRate = SAMPLE_RATE } = {}) {
+  if (typeof targetSamples !== 'number' || !Number.isSafeInteger(targetSamples) || targetSamples <= 0) {
+    throw new RangeError(`targetSamples 必须是正安全整数，给的是 ${targetSamples}`);
+  }
+  toSampleRate(sampleRate);
+  const preroll = normalizeAacPrerollSamples(aacPrerollSamples);
+  if (preroll > Number.MAX_SAFE_INTEGER - targetSamples) {
+    throw new RangeError(`aacPrerollSamples(${preroll}) + targetSamples(${targetSamples}) 超出安全整数范围`);
+  }
+  return Object.freeze({
+    targetSamples,
+    aacPrerollSamples: preroll,
+    preTrimSamples: targetSamples + preroll,
+    trimStartSample: preroll,
+    trimEndSample: preroll + targetSamples,
+    trimmedSamples: targetSamples,
+    tailErrorSamples: 0,
+    sampleRate,
+  });
+}
+
+/** 按 AAC preroll 计划从解码 PCM 中裁去前置延迟与尾部填充，保证返回精确 targetSamples（0 尾缀误差） */
+export function trimAacPrerollSamples(samples, targetSamples, opts = {}) {
+  if (!(samples instanceof Float32Array)) {
+    throw new TypeError('samples 必须是 Float32Array');
+  }
+  const plan = computeAacPrerollPlan(targetSamples, opts);
+  if (samples.length < plan.trimEndSample) {
+    throw new RangeError(`解码样本长度 ${samples.length} 小于所需 trimEndSample=${plan.trimEndSample}`);
+  }
+  return samples.slice(plan.trimStartSample, plan.trimEndSample);
 }

@@ -24,6 +24,8 @@
   judge_file(path, archetype=None) → 同上（自动按文件名推断原型，除非显式指定）
   combine_physics_gate(physics_result, ...) → 物理硬门不可翻转状态机（任何上层评分/模型均不可翻转物理拒收）
 """
+from __future__ import annotations
+
 import json
 import math
 import os
