@@ -263,6 +263,22 @@ test('findStyles 接入 BM25 0.52^(k-2) 衰减 + IDF<=3.3 + 1-edit didYouMean �
   assert.equal(ctrl.studyControl.disableExtract, false);
 });
 
+test('regression(CJK): 中文关键词 `水墨` 必命中 `水墨动画` 与长中文描述 `柔和的水墨笔触与纸张纹理`', () => {
+  const cjkCat = {
+    styles: [
+      { id: 'cjk-ink', name: '水墨动画', summary: '柔和的水墨笔触与纸张纹理', tags: ['国风动画'], clues: ['宣纸晕染'] },
+      { id: 'cjk-cyber', name: '赛博霓虹', summary: '高对比霓虹夜景街道', tags: ['科幻'], clues: ['雨夜反射'] },
+    ],
+  };
+  const hit1 = findStyles(cjkCat, { query: '水墨' });
+  assert.equal(hit1.length, 1);
+  assert.equal(hit1[0].id, 'cjk-ink');
+
+  const hit2 = findStyles(cjkCat, { query: '纸张纹理' });
+  assert.equal(hit2.length, 1);
+  assert.equal(hit2[0].id, 'cjk-ink');
+});
+
 test('BEIMING_STUDY_CONTROL 单变量消融显式透传 + 非法值 Fail-Closed（API 与 CLI）', async () => {
   assert.equal(resolveStudyControl(undefined).enabled, false);
   assert.equal(resolveStudyControl('').mode, 'treatment');

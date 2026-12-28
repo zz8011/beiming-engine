@@ -11,7 +11,24 @@ import { processEnv } from '../../core/foundation/config.mjs';
 const BM25_IDF_CAP = 3.3;
 const BM25_RANK_DECAY_BASE = 0.52;
 const BM25_RANK_DECAY_START = 2;
-const tokenizeTerms = (q) => String(q ?? '').toLowerCase().split(/[\s\p{P}]+/u).filter(Boolean);
+const CJK_RUN_RE = /[\u4e00-\u9fff]+/g;
+const ASCII_TOK_RE = /[A-Za-z0-9]+/g;
+const CAMEL_RE = /([a-z0-9])([A-Z])/g;
+function tokenizeTerms(input) {
+  const raw = String(input ?? '');
+  if (!raw.trim()) return [];
+  const out = [];
+  for (const part of raw.replace(CAMEL_RE, '$1 $2').match(ASCII_TOK_RE) ?? []) out.push(part.toLowerCase());
+  for (const run of raw.match(CJK_RUN_RE) ?? []) {
+    const chars = Array.from(run);
+    if (chars.length <= 4) out.push(run);
+    for (let i = 0; i < chars.length; i += 1) {
+      out.push(chars[i]);
+      if (i + 1 < chars.length) out.push(chars[i] + chars[i + 1]);
+    }
+  }
+  return out;
+}
 function isEditDistOne(a, b) {
   if (a === b || Math.abs(a.length - b.length) > 1) return false;
   if (a.length === b.length) {

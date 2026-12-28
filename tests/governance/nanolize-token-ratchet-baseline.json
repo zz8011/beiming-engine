@@ -40,8 +40,8 @@
       "tokens": 92
     },
     "core/api/index/bm25.mjs": {
-      "loc": 437,
-      "tokens": 3522
+      "loc": 471,
+      "tokens": 3779
     },
     "core/api/index/compiler.mjs": {
       "loc": 505,
@@ -52,8 +52,8 @@
       "tokens": 1514
     },
     "core/api/index/index.mjs": {
-      "loc": 310,
-      "tokens": 2349
+      "loc": 312,
+      "tokens": 2365
     },
     "core/api/index/tokenizer.mjs": {
       "loc": 188,
@@ -500,8 +500,8 @@
       "tokens": 6007
     },
     "core/foundation/config.mjs": {
-      "loc": 314,
-      "tokens": 3503
+      "loc": 315,
+      "tokens": 3552
     },
     "core/foundation/ffmpeg.mjs": {
       "loc": 52,

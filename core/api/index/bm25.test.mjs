@@ -356,3 +356,18 @@ test('PR-E7: 1-edit didYouMean 仅返回结构化建议，绝不静默改写查�
   const noSuggest = createBm25Index(DOCS, { enableDidYouMean: false });
   assert.deepEqual(noSuggest.search('camra').didYouMean, []);
 });
+
+test('PR-E7: 同词槽同义词去重防扇出——volumetric light shaft 在大语料与多灯光卡干扰下稳居 Top-2', () => {
+  const corpus = [
+    { id: 'post.volumetric', ns: 'card', grade: 'L1', costBand: 'low', title: '阴影体积光', summary: '按视线在有高度衰减的薄霭中积分形成亮束', tags: ['post', 'volumetric'] },
+    { id: 'recipe:multi-pass-vfx-teaser-12s', ns: 'recipe', grade: 'L2', costBand: 'high', title: '多通道体积光与冲击波预告 12s', summary: '阴影体积光束 + 发光体点光池', tags: ['recipe', 'volumetric', '体积光'] },
+    { id: 'light.emit-pool', ns: 'card', grade: 'L1', costBand: 'low', title: '发光体合成点光池', summary: '单盏点光源位置与半径', tags: ['lighting', 'light', 'emit'] },
+    { id: 'light.studio', ns: 'card', grade: 'L1', costBand: 'low', title: '摄影棚布光方案', summary: '矩形面光反射带与明暗层次', tags: ['lighting', 'light', 'studio'] },
+    { id: 'card:lighting.craft-deformed-point-shadow', ns: 'content', grade: 'L1', costBand: 'low', title: '变形点光源阴影', summary: 'Point light shadow craft', tags: ['light', 'lighting', 'shadow', '灯光', '光源'] },
+    ...Array.from({ length: 240 }, (_, i) => ({ id: `content:style:${i}`, ns: 'content', grade: 'L1', costBand: 'low', title: `Style ${i}`, summary: `Generic style ${i}`, tags: ['style', 'render'] })),
+  ];
+  const idx = createBm25Index(corpus);
+  const top2 = idx.search('volumetric light shaft', { limit: 3 }).hits.slice(0, 2).map((h) => h.doc.id);
+  assert.ok(top2.includes('post.volumetric'), `Top-2 应含 post.volumetric，实得 ${top2}`);
+  assert.ok(top2.includes('recipe:multi-pass-vfx-teaser-12s'), `Top-2 应含 recipe:multi-pass-vfx-teaser-12s，实得 ${top2}`);
+});

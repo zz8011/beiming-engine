@@ -429,3 +429,21 @@ test('EXP-PR64-P2-4: normalizeCardEntry 原样保留 card.pitfalls 数组', () =
   assert.ok(bare);
   assert.equal(Object.hasOwn(bare.sections.pitfalls, 'list'), false);
 });
+
+test('PR-E7: createCompiledIndex.search 透传 1-edit didYouMean、纳入 tokenEstimate 且绝不篡改主结果', () => {
+  const index = createCompiledIndex({ root: REPO_ROOT });
+  const typo = index.search('camra');
+  assert.equal(typo.totalMatches, 0);
+  assert.deepEqual(typo.items, []);
+  assert.ok(Array.isArray(typo.didYouMean) && typo.didYouMean.some((d) => d.token === 'camra' && d.suggestion === 'camera' && d.editDistance === 1));
+  assert.equal(typo.tokenEstimate, estimateTokens(JSON.stringify(typo)));
+  assert.ok(typo.tokenEstimate < L1_SEARCH_TOKEN_LIMIT);
+
+  // 混合查询：主结果与仅查精确词一致，didYouMean 单独透传错词建议
+  const exact = index.search('orbit');
+  const mixed = index.search('orbit camra');
+  assert.deepEqual(mixed.items.map((i) => i.id), exact.items.map((i) => i.id));
+  assert.ok(mixed.didYouMean.some((d) => d.token === 'camra' && d.suggestion === 'camera' && d.editDistance === 1));
+  assert.equal(mixed.tokenEstimate, estimateTokens(JSON.stringify(mixed)));
+  assert.ok(mixed.tokenEstimate < L1_SEARCH_TOKEN_LIMIT);
+});

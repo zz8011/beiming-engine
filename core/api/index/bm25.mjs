@@ -275,10 +275,13 @@ export function createBm25Index(
   function runQuery(rawQuery, facets, { recordStats = false } = {}) {
     const trimmed = String(rawQuery ?? '').trim();
     const rawLower = trimmed.toLowerCase();
-    const queryWeights = trimmed ? tokenizeWithWeights(trimmed, { expandSynonyms: true }) : null;
+    const rawSlots = trimmed
+      ? trimmed.replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[\s\p{P}]+/u).filter(Boolean)
+      : [];
+    const slotQueries = rawSlots.map((slot) => tokenizeWithWeights(slot, { expandSynonyms: true })).filter((m) => m.size > 0);
     const hits = [];
 
-    if (!queryWeights || queryWeights.size === 0) {
+    if (slotQueries.length === 0) {
       const idxs = facets.nsList.length > 0
         ? facets.nsList.flatMap((ns) => nsIndex.get(ns) ?? [])
         : null;
@@ -298,25 +301,56 @@ export function createBm25Index(
       }
     } else {
       const candidateContribs = new Map();
+      const seenDirectByDoc = new Map();
       let postingsVisited = 0;
 
-      for (const [term, qWeight] of queryWeights.entries()) {
-        const list = postings.get(term);
-        if (!list) continue;
-        const termIdf = idf(term);
-        if (termIdf === 0) continue;
-        for (let i = 0; i < list.length; i += 1) {
-          const { idx, tf: freq } = list[i];
-          postingsVisited += 1;
-          const row = rows[idx];
-          const norm = freq + k1 * (1 - b + (b * row.length) / avgLen);
-          const contrib = qWeight * termIdf * ((freq * (k1 + 1)) / norm);
+      for (let sIdx = 0; sIdx < slotQueries.length; sIdx += 1) {
+        const slotWeights = slotQueries[sIdx];
+        const slotDirectDocs = new Set();
+        const slotSynBest = new Map();
+
+        for (const [term, qWeight] of slotWeights.entries()) {
+          const list = postings.get(term);
+          if (!list) continue;
+          const termIdf = idf(term);
+          if (termIdf === 0) continue;
+          const isDirect = qWeight >= 0.85;
+          for (let i = 0; i < list.length; i += 1) {
+            const { idx, tf: freq } = list[i];
+            postingsVisited += 1;
+            const row = rows[idx];
+            const norm = freq + k1 * (1 - b + (b * row.length) / avgLen);
+            const contrib = qWeight * termIdf * ((freq * (k1 + 1)) / norm);
+            if (isDirect) {
+              let seenTerms = seenDirectByDoc.get(idx);
+              if (!seenTerms) {
+                seenTerms = new Set();
+                seenDirectByDoc.set(idx, seenTerms);
+              }
+              if (seenTerms.has(term)) continue;
+              seenTerms.add(term);
+              slotDirectDocs.add(idx);
+              let arr = candidateContribs.get(idx);
+              if (!arr) {
+                arr = [];
+                candidateContribs.set(idx, arr);
+              }
+              arr.push(contrib);
+            } else if (contrib > (slotSynBest.get(idx) ?? 0)) {
+              slotSynBest.set(idx, contrib);
+            }
+          }
+        }
+        // 同词槽若已直接命中，则不再叠加该词的同义词回声，防止单一泛词同义词扇出淹没精准多词召回；
+        // 未直接命中时取该词槽最强 1 条同义词贡献，完整保留跨语召回。
+        for (const [idx, bestSyn] of slotSynBest.entries()) {
+          if (slotDirectDocs.has(idx)) continue;
           let arr = candidateContribs.get(idx);
           if (!arr) {
             arr = [];
             candidateContribs.set(idx, arr);
           }
-          arr.push(contrib);
+          arr.push(bestSyn);
         }
       }
       if (rawLower.length >= 2) {
