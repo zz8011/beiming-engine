@@ -226,18 +226,32 @@ test('回归：出完片后调度多留两个轮询周期再返回，空等着�
 test('pull-lease 心跳续租：渲染耗时超过 leaseMs 时心跳自动延寿，一次完成不重派', async (t) => {
   const dir = mkTmp();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  let now = 1_000_000;
+  const LEASE_MS = 10_000;
+  const HEARTBEAT_MS = 3_000;
+  const TOTAL_ROUNDS = 9; // 9 × 3_000ms = 27_000ms = 2.7× LEASE_MS，统一假时钟与服务端时钟消除 Windows 调度抖动竞态
+  const timeoutsBefore = process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
+  const det = installDeterministicClock(t, { startNow: 1_000_000 });
   const reaped = [];
   const server = await createPullLeaseFarmServer({
     queueDir: path.join(dir, 'q'), casDir: path.join(dir, 'cas'),
-    clock: () => now, defaultLeaseMs: 350, maxAttempts: 2, onReap: (ev) => reaped.push(ev),
+    clock: () => det.clock.now, defaultLeaseMs: LEASE_MS, maxAttempts: 2, onReap: (ev) => reaped.push(ev),
   });
   t.after(() => server.close());
-  let heartbeats = 0, releaseRender = null;
+  let heartbeats = 0, releaseRender = null, markExecEntered = null, execSignal = null;
   const renderDoneP = new Promise((r) => { releaseRender = r; });
+  const execEnteredP = new Promise((r) => { markExecEntered = r; });
+  const hbDoneResolvers = [];
+  const teardown = new AbortController();
+  const sched = schedulePullLeaseShards({
+    server, shards: [[0, 12]], basePayload: stubPayload(), workDir: path.join(dir, 'out'),
+    leaseMs: LEASE_MS, retries: 1, pollMs: 40, farmTimeoutMs: 15_000, signal: teardown.signal,
+  });
   const wp = runPullLeaseWorker({
-    baseUrl: server.url, authToken: server.authToken, workerId: 'node-hb', leaseMs: 350, heartbeatMs: 90, pollMs: 20, idleExitMs: 2000,
+    baseUrl: server.url, authToken: server.authToken, workerId: 'node-hb',
+    leaseMs: LEASE_MS, heartbeatMs: HEARTBEAT_MS, pollMs: 20, idleExitMs: 2000, signal: teardown.signal,
     executor: async (payload, ctx) => {
+      execSignal = ctx.signal;
+      markExecEntered();
       await new Promise((res, rej) => {
         if (ctx.signal?.aborted) return rej(Object.assign(new Error('aborted'), { code: 'busy.lease-expired' }));
         const onAbort = () => rej(Object.assign(new Error('aborted'), { code: 'busy.lease-expired' }));
@@ -247,21 +261,51 @@ test('pull-lease 心跳续租：渲染耗时超过 leaseMs 时心跳自动延寿
       return fakeExecutor()(payload, ctx);
     },
     onEvent: (ev) => {
-      if (ev.type === 'claimed') now += 200;
       if (ev.type === 'heartbeat') {
         heartbeats++;
-        now += 250; // 每次真实 HTTP 心跳续租后推进逻辑时钟 250ms（< leaseMs），累计跨越 2.7× leaseMs
-        if (heartbeats >= 3) releaseRender();
+        hbDoneResolvers.shift()?.();
       }
     },
   });
-  const results = await schedulePullLeaseShards({ server, shards: [[0, 12]], basePayload: stubPayload(), workDir: path.join(dir, 'out'), leaseMs: 350, retries: 1, pollMs: 40, farmTimeoutMs: 15_000 });
-  await wp;
-  assert.equal(results[0].ok, true);
-  assert.equal(results[0].attempts, 1);
-  assert.equal(reaped.length, 0);
-  assert.ok(heartbeats >= 3, `应至少续租 3 次，实测 ${heartbeats}`);
-  assert.ok(now - 1_000_000 >= 950, `逻辑时钟应远超单次 leaseMs（350ms），实测 ${now - 1_000_000}ms`);
+  try {
+    await det.withRealWatchdog(execEnteredP, 10_000, 'worker 应在限定时间内抢单进入执行器');
+    assert.equal(execSignal.aborted, false, '进入执行器时不得提前中止');
+    for (let round = 0; round < TOTAL_ROUNDS; round++) {
+      const hbDone = new Promise((r) => hbDoneResolvers.push(r));
+      det.advance(HEARTBEAT_MS);
+      await det.withRealWatchdog(hbDone, 10_000, `第 ${round + 1} 轮心跳续租未完成`);
+      assert.equal(execSignal.aborted, false, '持续心跳续租期间不得中止执行器');
+      assert.equal(reaped.length, 0, '持续心跳续租期间不得触发租约回收');
+    }
+    const renderElapsed = det.clock.now - 1_000_000;
+    releaseRender();
+    await det.withRealWatchdog(wp, 10_000, '释放渲染后 worker 应在限定时间内完成切片');
+    assert.equal(det.getMockTimersOutstanding(), 1, 'wp 结算后仅允许调度器轮询 timer 存活');
+    let schedResult = null, schedError = null;
+    sched.then((r) => { schedResult = r; }, (e) => { schedError = e; });
+    for (let step = 0; step < 200 && schedResult === null && schedError === null; step++) {
+      det.advance(50);
+      await new Promise((r) => setImmediate(r));
+    }
+    if (schedResult === null && schedError === null) throw new Error('调度器未在假时钟推进下结算');
+    if (schedError) throw schedError;
+    const results = schedResult;
+    assert.equal(det.getMockTimersOutstanding(), 0, '结算后不得残留假时钟 timer');
+    det.restoreMocks();
+    const timeoutsAfter = process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
+    assert.equal(results[0].ok, true);
+    assert.equal(results[0].attempts, 1);
+    assert.equal(reaped.length, 0);
+    assert.ok(heartbeats >= TOTAL_ROUNDS, `应至少续租 ${TOTAL_ROUNDS} 次，实测 ${heartbeats}`);
+    assert.ok(renderElapsed >= 2.7 * LEASE_MS, `统一时钟应远超单次 leaseMs（${LEASE_MS}ms），实测 ${renderElapsed}ms`);
+    assert.ok(timeoutsAfter <= timeoutsBefore, `结束后不得残留活跃 Timeout：before=${timeoutsBefore}, after=${timeoutsAfter}`);
+  } finally {
+    teardown.abort();
+    releaseRender?.();
+    while (hbDoneResolvers.length) hbDoneResolvers.shift()?.();
+    await Promise.allSettled([wp, sched]);
+    det.restoreMocks();
+  }
 });
 
 test('pull-lease 租约过期自动回收重派：假死节点超时被回收，健康节点接管完成且迟到提交被拒', async (t) => {
