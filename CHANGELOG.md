@@ -17,6 +17,7 @@
 - 新增 DirectorSpec 中立通用槽位 `direction_gate`（签核闸：开启 `required: true` 或调用方传 `requireDirectionGate: true` 时，缺签核、空白签核、伪造字段、空形容词判据或硬栏未逐项通过一律 fail-closed 阻断）、`style_anchor`（默认 8–12 张静帧参考与全局色彩 / 对比度 / 影调基准，可经 `styleAnchorMinFrames` 调下限）、`look_bible`（主 / 辅色板、字体、影调与负面禁区表，拒绝空形容词与自相矛盾的禁区色）与 `gate_report`（硬栏 / VLM Advisory 双栏物理分栏：两栏之外没有总分，软栏没有任何裁决字段，硬栏结论只由逐项状态推导）。镜头级 `look_bible` 整体锁定并经深冻结快照落入 FilmIR 镜头扩展，镜头 `lighting_mood.palette_hex` 越出锁定色板即拒。对既有作品无影响：槽位全部可选，未开启时不改变任何校验。 (#388)
 - 新增真像素光流运动门禁 `core/verify/optical-flow-gate.mjs`（纯 JS 确定性块匹配 + 亚像素插值 + 6 参数全局仿射残差，经 `core/verify/index.mjs` 导出），fail-closed 拦截全静止帧、低活跃运动占比与单图均匀推拉缩放 Ken Burns 伪运动塌缩，并保持硬闸与软分物理隔离。 (#389)
 - 新增真音效库来源与声学物理门禁 `packages/audio/sfx-provenance-gate.mjs`（经 `packages/audio/index.mjs` 导出），硬拦截合成占位噪波/正弦脚本来源与缺失真实库元数据（`assetId`/`uri`/`sha256`）的音轨，并对真实 WAV/PCM 波形执行静音、单频正弦谱峰与平坦无调制伪白噪物理防伪检核。 (#389)
+- 新增自适应快门子时刻运动模糊探针与时间外观跳变守卫 `engine/render/lib/adaptive-shutter.mjs` 并集成进 `engine/render/lib/yuv.mjs`、`engine/render/lib/chunks.mjs`、`engine/render/{video,shots,still}.mjs`：在 `shutter > 0 && samples > 1` 时按屏幕像素位移对静止镜头短路至 1 时刻、缓动镜头按位移自适应缩减、快动镜头保满 `samples`，同时对材质/透明度/自发光/灯光/环境/贴图/UV/时间驱动着色器及未知动态回调实行 fail-closed 强制保满。 (#396)
 
 ### Changed
 
