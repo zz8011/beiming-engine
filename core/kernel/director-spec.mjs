@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { CoreError, copyJson, plainRecord, pointer, unsafeKey } from './errors.mjs';
 import { compileFilmIR } from './film-ir.mjs';
+import { checkCreativeContracts, checkShotLookLock } from './creative-gate.mjs';
 import { OTIO_SCHEMA_VERSION, filmIrToOtio, isValidShotId } from './otio-spine.mjs';
 import { SchemaRegistry } from './schema.mjs';
 import { createRenderBackendRegistry } from './spi.mjs';
@@ -30,7 +31,7 @@ const ASPECT_RATIO_SIZES = Object.freeze({
 });
 const ASPECT_RATIO_RE = /^(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*):(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)$/;
 const KEY_FILL_RATIO_RE = /^\d+:\d+$/;
-const DOC_OPTIONAL_EXT_KEYS = ['film_id', 'spec_revision', 'pack_id', 'resolution', 'frame_count', 'total_duration_sec', 'previous_digest_sha256', 'appendix_anchors'];
+const DOC_OPTIONAL_EXT_KEYS = ['film_id', 'spec_revision', 'pack_id', 'resolution', 'frame_count', 'total_duration_sec', 'previous_digest_sha256', 'appendix_anchors', 'direction_gate', 'style_anchor', 'look_bible', 'gate_report'];
 const SHOT_OPTIONAL_EXT_KEYS = ['scene_number', 'beat_id', 'beat_title', 'in_frame', 'out_frame', 'duration_frames', 'visual_prompt', 'dialogue_lines', 'on_screen_text', 'compliance_anchor_refs'];
 
 const SCHEMA_PATH = fileURLToPath(new URL('./director-spec.schema.json', import.meta.url));
@@ -267,6 +268,7 @@ function prepareSpec(spec, rawOptions = {}) {
     anchorIds.add(norm);
   });
   const seenShots = new Set();
+  const creative = checkCreativeContracts(clean, options);
   let cumTime = { num: 0n, den: 1n }, cursor = 0;
   const shots = clean.shots.map((shot, i) => {
     const at = `/shots/${i}`, id = shot.shot_id, idFold = id.toLowerCase();
@@ -339,7 +341,7 @@ function prepareSpec(spec, rawOptions = {}) {
       const key = ref.toLowerCase();
       if (unsafeKey(key) || !anchorIds.has(key)) fail('DIRECTORSPEC_UNKNOWN_ANCHOR_REF', `${at}/spatial_constraints/anchor_refs/${j}`, ref, '已登记的安全附录锚点标识');
     });
-    return { shot, id, in: start, out, renderTier, backend, refClass };
+    return { shot, id, in: start, out, renderTier, backend, refClass, ...checkShotLookLock(shot, creative, at) };
   });
   if (clean.frame_count !== undefined && cursor !== clean.frame_count) {
     fail('DIRECTORSPEC_FRAME_CONTINUITY_ERROR', '/frame_count', clean.frame_count, `末镜 out_frame (${cursor})`);
@@ -398,8 +400,8 @@ function compilePreparedToFilmIR({ clean, options: opts, fps, fpsText, size, sho
     aspect_ratio: clean.aspect_ratio, fps: fpsText, story_digest_sha256: clean.story_digest_sha256,
   };
   for (const key of DOC_OPTIONAL_EXT_KEYS) if (clean[key] !== undefined) docExt[key] = clean[key];
-  const irShots = shots.map(({ shot, id, in: start, out, renderTier, backend, refClass }) => {
-    const ext = { original_shot_id: shot.shot_id, film_ir_shot_id: id, render_tier: renderTier, duration_sec: shot.duration_sec, ...(refClass !== undefined ? { ref_class: refClass } : {}) };
+  const irShots = shots.map(({ shot, id, in: start, out, renderTier, backend, refClass, lookBible }) => {
+    const ext = { original_shot_id: shot.shot_id, film_ir_shot_id: id, render_tier: renderTier, duration_sec: shot.duration_sec, ...(refClass !== undefined ? { ref_class: refClass } : {}), ...(lookBible !== undefined ? { look_bible: lookBible } : {}) };
     for (const key of SHOT_OPTIONAL_EXT_KEYS) if (shot[key] !== undefined) ext[key] = shot[key];
     for (const group of DIRECTOR_EXTENSION_GROUPS) if (shot[group] !== undefined) ext[group] = shot[group];
     return {
