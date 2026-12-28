@@ -211,6 +211,8 @@ const stderrLog = { info: m => console.error(m), warn: m => console.error(`[提�
  * @param {boolean} [o.lenientAssets]       非脚本 / 文档类的本地 404 只记提示（默认判失败）
  * @param {boolean} [o.allowGlErrors]       着色器错误只记提示（调试用；默认判失败）
  * @param {boolean} [o.contract=true]       READY 后核对页面约定（DUR / render / FPS / TEXTS / 版本），不符退出码 4
+ * @param {object} [o.browser=null]         已开好的 Playwright Browser（如 QA 回访页与渲染页同浏览器）：跳过冷启动，
+ *                                          close() 只关本页所属上下文，不动共享浏览器
  * @param {number} [o.readyTimeoutMs]       等 READY 的上限（毫秒）
  * @param {{info,warn,error}} [o.log]       日志（默认只打印错误到 stderr）
  * @param {{closer: Function}} [o.life]     收尾登记（lib/command.mjs 的 Lifecycle）：浏览器登记为异步关闭，收到信号时也会被关掉
@@ -225,6 +227,7 @@ export async function openFilm(dir, {
   gpu, angle, allowNetwork = false, lenientAssets = false, allowGlErrors = false,
   effectiveFilm = null, filmDir = null,
   contract = true, pageQa = false, readyTimeoutMs: readyMs = readyTimeoutMs(), frameTimeoutMs: defaultFrameMs = null, hintAfterMs = 15000, log = quiet, life = null,
+  browser: sharedBrowser = null,
 } = {}) {
   const { rel } = locateFilm(dir);
   const { angle: ANGLE, source: angleSource } = resolveAngle(angle);
@@ -249,20 +252,36 @@ export async function openFilm(dir, {
     }
   }
   const origin = `http://127.0.0.1:${srv.port}`;
+  // sharedBrowser（QA 回访页等）：复用已开浏览器，不重复冷启动；close 只关本页上下文，绝不关共享浏览器。
+  const shared = sharedBrowser !== null && sharedBrowser !== undefined;
   let browser;
+  let openedPage = null;   // newPage 一返回就登记（见下），保证后续步骤抛错/超时回滚时 close() 关得到这一页
   try {
-    browser = await launchBrowser({ angle: ANGLE, handleSignals, timeoutMs: readyMs, signal });
+    browser = shared ? sharedBrowser : await launchBrowser({ angle: ANGLE, handleSignals, timeoutMs: readyMs, signal });
   } catch (err) {
     clearFilmOverrides();
     throw err;
   }
   if (signal?.aborted) {
     clearFilmOverrides();
-    await raceTimeout(browser.close(), 5000);
+    if (!shared) await raceTimeout(browser.close(), 5000);   // shared 模式走到这里还没有页，无可清理
     throw signal.reason;
   }
   let closing = null, unregister = () => {};
-  const close = () => (closing ??= (unregister(), clearFilmOverrides(), raceTimeout(browser.close(), 10000)));
+  // close 可能先于 newPage resolve（初始化失败/超时/信号取消/收尾竞态）：记 closeRequested，
+  // 迟到 resolve 的页一拿到就补关其 context，不能让它永久留在共享浏览器里（L1 盲审 P1）。
+  let closeRequested = false;
+  const closeSharedPage = () => {
+    const ctx = openedPage?.context?.();
+    return ctx ? ctx.close().catch(() => {}) : Promise.resolve();
+  };
+  const close = () => {
+    if (closing) return closing;
+    closeRequested = true;
+    const op = (unregister(), clearFilmOverrides(), shared ? closeSharedPage() : browser.close());
+    closing = raceTimeout(op.catch(() => {}), 10000);
+    return closing;
+  };
   if (life) unregister = life.closer(close);
   let fatal = null, rejectFailed;
   const failed = new Promise((_, reject) => { rejectFailed = reject; });
@@ -281,6 +300,11 @@ export async function openFilm(dir, {
   try {
     const page = await guardFilmOp({ failed, check }, async () => {
       const p = await browser.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
+      openedPage = p;   // 先登记再注探针：后续任何一步抛错/超时，回滚 close() 都能关到这一页
+      if (closeRequested) {   // close 早于 newPage resolve（超时/取消/收尾竞态）：补关迟到页，不留泄漏
+        await p.context().close().catch(() => {});
+        throw Object.assign(new Error('页面初始化期间已触发关闭'), { name: signal?.aborted ? 'AbortError' : 'Error' });
+      }
       await p.addInitScript(faultWatch);
       await watchPatchModules(p);
       await p.addInitScript(renderInfo, {
@@ -546,8 +570,11 @@ export async function guardFilmOp(film, fn, {
     }
   });
   guard.catch(() => {});
+  let fnP;
   try {
-    const out = await Promise.race([Promise.resolve().then(fn), guard]);
+    fnP = Promise.resolve().then(fn);
+    fnP.catch(() => {});   // 超时/取消后 fn 仍在后台跑到拒绝：迟到拒绝不得变成 unhandledRejection
+    const out = await Promise.race([fnP, guard]);
     if (signal?.aborted) throw signal.reason;
     film?.check?.();
     return out;

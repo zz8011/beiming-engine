@@ -473,7 +473,11 @@ export async function renderRange(o) {
     let film = k === 0 && o.firstFilm ? o.firstFilm : null;
     const history = [];
     let cursor = 0, sequentialFilm = null, seekFilm = null;
-    const openProbe = () => openSerial(() => openFilmFn(dir, { ...openOptions, handleSignals: false, signal }));
+    // QA 回访页开在渲染页所属的同一浏览器里：全新页（全新 JS 上下文）保证 sequential 镜头的
+    // 单向状态隔离与取证页的 times/reads 只含回访渲染（v11-contrast 契约），又不冷启浏览器进程——
+    // Windows SwiftShader 满载 runner 上，渲完 100% 帧后冷启动浏览器与别路关浏览器竞态曾触发
+    // timeout.page（item:2061，run 52367953438）。film 在回访被调用时必然存在（只从 renderChunk 进入）。
+    const openProbe = () => openSerial(() => openFilmFn(dir, { ...openOptions, handleSignals: false, signal, browser: film?.browser ?? null }));
     const replayOptions = { timeoutMs: frameTimeoutMs, settle, signal };
     async function replayFrame(probe, f, take, direct) {
       if (signal.aborted) throw signal.reason;
