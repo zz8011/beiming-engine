@@ -596,6 +596,7 @@
     "packages/audio/index.mjs",
     "packages/audio/master.mjs",
     "packages/audio/resolve-sfx.mjs",
+    "packages/audio/sfx-provenance-gate.mjs",
     "packages/audio/timeline.mjs",
     "packages/for3d/bin/beiming-for3d-mcp.mjs",
     "packages/for3d/bin/beiming-for3d.mjs",
