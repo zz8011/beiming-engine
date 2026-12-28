@@ -133,7 +133,7 @@
     },
     "core/api/shot-preview.mjs": {
       "loc": 344,
-      "tokens": 4287
+      "tokens": 4285
     },
     "core/api/stream-sink.mjs": {
       "loc": 428,

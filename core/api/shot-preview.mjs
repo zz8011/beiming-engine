@@ -146,7 +146,7 @@ function verifyPreviewSfxGate(opts, fullAudio, runId) {
 }
 
 async function prepareFullAxisAndTrimmedAudio(plan, opts, window) {
-  let audio = null;
+  let audio;
   if (opts.audioPath !== undefined) {
     const safeAudio = await resolveSafePath(opts.audioPath, { mode: 'read', at: '/audioPath', sandboxRoot: opts.sandboxRoot, transportSandboxed: opts.transportSandboxed });
     const parsed = parseWavPcm(await fs.readFile(safeAudio));
