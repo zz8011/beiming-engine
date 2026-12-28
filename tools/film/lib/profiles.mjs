@@ -78,6 +78,14 @@ export function resolveProfile(film, { override = null, size = null } = {}, warn
   return prof;
 }
 
+/** 叫人重出这部片的命令：正式版带 --final，用的不是这部片自己的档位就带 --profile，照敲出来还是同一种。交付清单（deliveries）外的档位出不了正式版，不带。 */
+export function rebuildCommand(film, { final, profile }) {
+  const deliveries = film.raw?.deliveries;
+  const other = profile?.id && !profile.custom && profile.id !== (film.profileId || resolveProfile(film).id)
+    && !(final && Array.isArray(deliveries) && deliveries.length && !deliveries.includes(profile.id));
+  return `beiming film build ${film.relDir}${final ? ' --final' : ''}${other ? ` --profile ${profile.id}` : ''}`;
+}
+
 // 档位帧率与 film.json 不同时，帧数按时长换算；不是整数帧时给出警告（页面契约要求 DUR × fps 为整数帧）。
 // 换了帧率或画幅的 build 交给机器 QA 时，作品描述用运行目录里换算好的 film.effective.json（tools/film/lib/effective.mjs）
 export function framesAt(film, fps, warnings = []) {

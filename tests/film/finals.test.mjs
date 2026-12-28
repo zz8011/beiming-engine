@@ -10,6 +10,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import { ROOT, TEST_ROOT, runCli, makeWork, cleanupTestRoot } from './helpers.mjs';
 import { FINALS_DIR, finalSummary, writeFinalSummary, readFinalSummaries } from '../../tools/film/lib/finals.mjs';
 import { buildReview, writeReview } from '../../engine/production/review.js';
@@ -310,6 +311,20 @@ test('film qa 补跑改了结论：摘要跟着更新，上一版变成机器 QA
   assert.ok(qa.json.outputs.some(o => o.kind === 'final-summary'), '信封要列出更新了的摘要');
   holdLock(w);
   assertPastGate(final(w), '上一版补跑后机器 QA 没过');
+});
+
+test('film qa 审不了的终渲（母版或生效描述不见了）：提示重新出片的命令带 --final', async () => {
+  const w = work();
+  const v1 = fakeFinal(w, '20261221-020000-abcdef12');
+  const hint = () => { const r = runCli(['qa', w.rel, '--run', v1.id, '--json']); assert.equal(r.code, 4, r.stderr); return [r.json.error.code, r.json.error.hint]; };
+  fs.writeFileSync(path.join(v1.dir, 'run.json'), JSON.stringify({ ...v1.run, filmEffective: { path: `${w.rel}/out/${v1.id}/film.effective.json` } }));
+  assert.deepEqual(hint(), ['contract.qa-effective-missing', `重新出片：beiming film build ${w.rel} --final`]);
+  await fsRetryRm(path.join(v1.dir, 'master.mp4'));
+  assert.deepEqual(hint(), ['contract.qa-no-master', `重新出片：beiming film build ${w.rel} --final`]);
+  fs.writeFileSync(path.join(v1.dir, 'run.json'), JSON.stringify({ ...v1.run, profile: { id: 'uhd-2160p24' } }));
+  const specFile = path.join(w.dir, 'film.json');
+  fs.writeFileSync(specFile, JSON.stringify({ ...readJson(specFile), deliveries: [PROFILE, 'uhd-2160p24'] }));
+  assert.deepEqual(hint(), ['contract.qa-no-master', `重新出片：beiming film build ${w.rel} --final --profile uhd-2160p24`], '换过档位的要带上，不然照敲出来是另一种规格');
 });
 
 test('review --issues-file：问题条目按 issue.schema 校验，不合格不写记录；缺原话、署名是 agent 的打回照旧拒绝', () => {

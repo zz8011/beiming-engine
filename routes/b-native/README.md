@@ -122,7 +122,7 @@ films/<名字>/
 | 工具与版式 | `node tools/run-tests.mjs --only native` | 全过（97 项，约 5–10 秒：资产桥重导出与基准逐字节比对、R01 睑缘墨线断言、逐帧版式、云堤收边的找边回归、预检拒绝路径、GPU 守卫与成片检查两道闸、失败信封、命令约定、仓库规则） |
 | 仓库规则 | `node tools/repo-check.mjs --only route-b` | 八条 0 错误 0 提示（`engine/native/runtime.lock.json` 锁定的 `packages/r3d` 源码树哈希与当前提交一致，入口 `VALIDATED` 版本一致） |
 | 中断与清理 | 出片中途 Ctrl+C | exit 130，原生进程被整组终止，`.part` 删除，run.json 记 interrupted |
-| 缺运行时 | `beiming b preflight films/<名字>`（没装过渲染程序，也不设 `R3D_BIN`） | exit 3，stderr 两行：`错误[env.no-runtime]：…` 与 `提示：…`（装好的包里是 `beiming install r3d`，引擎仓库里是 `node engine/native/runtime.mjs build`） |
+| 缺运行时 | `beiming b preflight films/<名字>`（没装过渲染程序，也不设 `R3D_BIN`） | exit 3，stderr 两行：`错误[env.no-runtime]：…` 与 `提示：…`（装好的包里：有适合本机的现成程序是 `beiming install r3d`，没有就叫你到引擎仓库里构建；引擎仓库里是 `node engine/native/runtime.mjs build`） |
 | 预检拒绝 | `tests/native/preflight.test.mjs`（假运行时） | 不在 git 工作树 exit 3；素材被改 exit 4；素材清单改了没重新准备 exit 4（提示 `--only <类>`） |
 | 两道闸 | `tests/native/gates.test.mjs`（假运行时 + FFmpeg 造片） | ComfyUI 队列忙时草图帧也 exit 5、不建运行目录；成片检查 P1 → exit 4、`checks.r3dCheck.ok = false`；失败信封带 `runJson` 与成片 |
 | 模版出片 | `new-film b` → `prepare` → `native.mjs` | exit 0：1920×1080 / 24fps / 108 帧，web-1080p24，−14.1 LUFS / −1.5 dBTP，`check.json`（`beiming-r3d floor`）文字全过（含对比度 ≥ 3:1），机器 QA 通过（29 过 2 提示），run.json `status: passed`、`selfCheck.ok` |

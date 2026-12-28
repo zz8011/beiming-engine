@@ -1439,10 +1439,10 @@ async function installRuntimeImpl({
     : (postinstall ? POSTINSTALL_TIMEOUT_MS : DEFAULT_TIMEOUT_MS);
   if (postinstall) {
     if (isTruthyFlag(env?.BEIMING_SKIP_R3D_INSTALL)) {
-      return postinstallSkip('skip-env', '检测到 BEIMING_SKIP_R3D_INSTALL，已跳过原生运行时预编译包下载（需要时运行 beiming install r3d）');
+      return postinstallSkip('skip-env', `检测到 BEIMING_SKIP_R3D_INSTALL，已跳过原生运行时预编译包下载；需要 B 路线时：${BUILD_HINT}`);
     }
     if (isTruthyFlag(env?.CI)) {
-      return postinstallSkip('ci-env', '检测到 CI 环境，已跳过原生运行时预编译包下载（需要时运行 beiming install r3d）');
+      return postinstallSkip('ci-env', `检测到 CI 环境，已跳过原生运行时预编译包下载；需要 B 路线时：${BUILD_HINT}`);
     }
   }
 
@@ -1471,7 +1471,7 @@ async function installRuntimeImpl({
 
   if (!archiveShaReady || !binaryShaReady || !bundleShaReady) {
     if (postinstall) {
-      return postinstallSkip('pending-release', `当前版本 ${relManifest.version}（${relPlat}）预编译包尚未发布（${entry.status || 'pending-ci'}），已跳过；可稍后运行 beiming install r3d 或源码构建`, { platform: relPlat, version: relManifest.version, dest: resolvedDest });
+      return postinstallSkip('pending-release', `当前版本 ${relManifest.version}（${relPlat}）预编译包尚未发布（${entry.status || 'pending-ci'}），已跳过；需要 B 路线时：${BUILD_HINT}`, { platform: relPlat, version: relManifest.version, dest: resolvedDest });
     }
     if (dryRun) {
       return { status: 'pending-release', dryRun: true, installed: false, cached: false, platform: relPlat, version: relManifest.version, dest: resolvedDest };

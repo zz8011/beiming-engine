@@ -279,4 +279,10 @@ test('保护超采样选镜依据（shotLock 与 lock 透传）及正常返回�
     () => captureGpuFrame(faultFilm, 0, { w: 2, h: 2, format: 'yuv420', samples: 1 }),
     e => e instanceof RenderError && e.code === 'failure.context-lost' && e.exitCode === 1,
   );
+  // 提示按这一页实际用的图形后端给
+  faultFilm.info = { angle: 'default' };
+  await assert.rejects(
+    () => captureGpuFrame(faultFilm, 0, { w: 2, h: 2, format: 'yuv420', samples: 1 }),
+    e => /BEIMING_ANGLE=vulkan/.test(e.hint) === (process.platform !== 'darwin'),
+  );
 });

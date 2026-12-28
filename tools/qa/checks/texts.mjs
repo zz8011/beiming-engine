@@ -611,7 +611,9 @@ export async function runTextsFromJson({ textsFile, doc = readPageRecord(textsFi
       const m = pairInfo.pair && measureContrast(...pairInfo.pair, d.box);
       rows.push({ id: tr.id, text: tr.text, frame: f, alpha: d.alpha, via: 'pathtrace-hideTexts', ...(m || { separable: false }) });
       if (!m || !m.separable) {
-        finding(ct, { key: `unmeasured@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧未能分离三维文字与背景，对比度需人工看关键帧核对`, hint: '在 scene.ts 中按 ctx.hideTexts 隐藏文字网格即可自动实测 WCAG 对比度' });
+        finding(ct, { key: `unmeasured@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', ...(pairInfo.pair
+          ? { message: `「${tr.text}」第 ${f} 帧开、关文字的两张图几乎一样，测不出对比度，要人看这一帧`, hint: '多半是字压在同样亮的东西上：把字挪开，或把字后面压暗。确认字看得清、还是测不出，再看 scene.ts 有没有按 ctx.hideTexts 藏字（模版已经这样写了）' }
+          : { message: `「${tr.text}」第 ${f} 帧没有开、关文字的对照图，测不出对比度，要人看这一帧`, hint: '重新出一次正式版就会有' }) });
         continue;
       }
       if (m.ratio < T.minContrast) finding(ct, { key: `low@${tr.id}`, target: tr.id, frames: [f, f + 1], message: `「${tr.text}」第 ${f} 帧对比度 ${m.ratio}:1，低于 ${T.minContrast}:1`, hint: '提高发光字自发光强度或加深晶圆底板对比度' });

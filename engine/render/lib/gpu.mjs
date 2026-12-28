@@ -54,6 +54,12 @@ export function resolveAngle(value, { platform = process.platform, env = process
 export const defaultAngle = () => {
   try { return resolveAngle().angle; } catch { return String(process.env.BEIMING_ANGLE).trim().toLowerCase(); }
 };
+/** WebGL 上下文丢失时怎么办。Linux / Windows 上没走 vulkan 的，先换后端（特意用 swiftshader 软件渲染的除外）：减少并行路数救不了落在软件渲染上的重场景。 */
+export function contextLostHint(angle = defaultAngle(), platform = process.platform) {
+  const less = '显存不够、驱动重置（Windows TDR）或页面调用了 loseContext：减少 --workers 或尺寸，查共享 GPU 上的其他任务';
+  if (platform === 'darwin' || angle === 'vulkan' || angle === 'swiftshader') return less;
+  return `先设 BEIMING_ANGLE=vulkan 再重跑：现在用的图形后端是 ${angle}，画面可能没落在独立显卡上（beiming doctor 能看出落在哪）。设了还这样，多半是${less}`;
+}
 export const chromeExecutable = () => process.env.BEIMING_CHROME || undefined;
 // Windows 11 / Server 2025 上 Chromium 默认开启 TcpPortRandomizationWin（SO_RANDOMIZE_PORT），
 // 在多 worker 环回（127.0.0.1）并发加载大量 ES 模块时会触发 tcpip.sys 误报 WSAENOBUFS（net::ERR_NO_BUFFER_SPACE，

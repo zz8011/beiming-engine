@@ -3,10 +3,10 @@ export const SECTIONS = Object.freeze(['这条路线是什么', '最快上手', 
 
 export default {
   id: 'core.manuals',
-  title: '三份路线手册齐全，8 节按顺序',
+  title: '每条路线的手册齐全，8 节按顺序',
   run(ctx) {
     const out = [];
-    if (!ctx.exists('routes/README.md')) out.push({ level: 'error', file: 'routes/README.md', message: '三路线总指引缺失', hint: '恢复 routes/README.md：新 agent 从这里选路线' });
+    if (!ctx.exists('routes/README.md')) out.push({ level: 'error', file: 'routes/README.md', message: '四条路线的总指引缺失', hint: '恢复 routes/README.md：新 agent 从这里选路线' });
     const reg = ctx.registry.registry;
     if (!reg) return out;
     for (const r of reg.routes) {

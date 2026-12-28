@@ -474,15 +474,24 @@ function repoSnapshot() {
   } catch { return null; }
 }
 
+// 出片自己会写进作品目录、又不在 out/ 里的：正式版摘要，和临时放给声音脚本读、跑完就还原的三份 JSON（含写到一半的临时名）
+const WRITTEN_BY_BUILD = /^(.+)\/(?:review\/runs\/[^/]+\.json(?:\.\d+\.tmp)?|(?:events|timeline|kinematics)\.json|\.(?:events|timeline|kinematics)\.json\.place-[\d-]+)$/;
+
 function repoTouched(ctx) {
-  if (!ctx.repoBefore) return [];
-  const after = repoSnapshot();
+  const after = ctx.repoBefore && repoSnapshot();
   if (!after) return [];
-  const mine = [ctx.film.dir, ctx.outRoot].map(d => rel(d).replace(/\/?$/, '/'));
+  return touchedSince(ctx.repoBefore, after, [ctx.film.dir, ctx.outRoot].map(d => rel(d)), d => fs.existsSync(path.join(ROOT, d, 'film.json')));
+}
+
+/** 两次 git status 之间，作品自己的目录（ownDirs）以外多出来的改动；同时在出的另一部片自己写的那几样不算。 */
+export function touchedSince(before, after, ownDirs, isFilmDir) {
+  const mine = ownDirs.map(d => d.replace(/\/?$/, '/'));
   const out = [];
   for (const line of after) {
-    if (ctx.repoBefore.has(line)) continue;
+    if (before.has(line)) continue;
     const file = line.slice(3);
+    const other = WRITTEN_BY_BUILD.exec(file)?.[1];
+    if (other && isFilmDir(other)) continue;
     if (!file || mine.some(m => (file + (file.endsWith('/') ? '' : '/')).startsWith(m) || file.startsWith(m))) continue;
     out.push({ path: file, state: line.slice(0, 2).trim() || '?' });
   }
