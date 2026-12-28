@@ -155,7 +155,7 @@ export async function settleCommand(opts, film, outRoot, idList) {
   }
   const newest = listRuns(outRoot).find(r => r.run && fs.existsSync(path.join(r.dir, 'player.html')));
   const warnings = [], page = newest ? await refreshPage(film, newest, outRoot, warnings) : [], after = flowOf(film, { outRoot });
-  const HOW = { picture: '画面变了', sound: '声音变了', 'shot-removed': '这一镜已经删掉，算改好', unknown: '旧的那一版不在这台机器上，没法比，照你写的记' };
+  const HOW = { picture: '画面变了', sound: '画面一帧没变，只有声音变了', 'shot-removed': '这一镜已经删掉，算改好', unknown: '旧的那一版不在这台机器上，没法比，照你写的记' };
   return {
     env: envelope({ command: 'film review settle', outputs: [...files.map(f => ({ path: f, sha256: null, kind: 'review' })), ...page], warnings, data: { settles: settles.map(s => s.entry), records: files, next: after.next } }),
     human: [

@@ -207,6 +207,8 @@ export function flowStatus(target, { loaded = null, outRoot = null, profile = nu
   return { film, filmDir, records, gates, direct, written, sampleWatched, issues, open, unconfirmed, rounds, previous, lastFinal, blocks, next };
 }
 
+const FINAL_SAID = { approve: '负责人认可了', reject: '负责人看过，要求修改', waive: '负责人说不用看' };
+
 export const flowData = ({ film, filmDir, records, gates, ...rest }) => rest;
 
 export function flowLines(f) {
@@ -220,6 +222,6 @@ export function flowLines(f) {
     `  小样            ${f.sampleWatched ? '看过了' : '还没有人看过'}`,
     `  毛病            ${count.length ? count.join('，') : '没有'}`,
     ...f.open.map(x => `    ${issueLine(x)}`),
-    f.lastFinal ? `  正式版          ${f.lastFinal.runId}  ${f.lastFinal.watched ? '有人看过' : '这一版还没有人看过'}` : null,
+    f.lastFinal ? `  正式版          ${f.lastFinal.runId}  ${FINAL_SAID[f.lastFinal.verdict] ?? (f.lastFinal.watched ? '有人看过' : '这一版还没有人看过')}` : null,
   ].filter(Boolean);
 }

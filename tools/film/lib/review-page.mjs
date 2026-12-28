@@ -37,11 +37,12 @@ export function reviewPanel(film, { id, dir, run }, outRoot) {
   };
   const should = x => (x.expected ? `本来该看到：${x.expected}` : undefined);
   const fixed = flow.issues.filter(x => x.state === 'fixed'), byHand = x => flow.direct || !watchCanJudge(x);
+  const how = x => `怎么改的：${x.settle.note}${x.settle.changed === 'sound' ? '（画面一帧没变，只有声音变了）' : ''}`;
   const open = flow.issues.filter(x => x.state === 'open'), last = watched?.watch;
   const groups = [
-    ['请你确认：改过了，要你自己看、自己听', fixed.filter(byHand).map(x => item(x, `怎么改的：${x.settle.note}`))],
+    ['请你确认：改过了，要你自己看、自己听', fixed.filter(byHand).map(x => item(x, how(x)))],
     ['还没好的', open.filter(mustSettle).map(x => item(x, x.recheck ? '说改好了，再看还是没好' : should(x)))],
-    ['改过了，还没有人再看', fixed.filter(x => !byHand(x)).map(x => item(x, `怎么改的：${x.settle.note}`))],
+    ['改过了，还没有人再看', fixed.filter(x => !byHand(x)).map(x => item(x, how(x)))],
     ['看片代理的参考意见，不挡出片', open.filter(x => !mustSettle(x)).map(x => item(x, should(x)))],
     ['说过不是毛病的', flow.issues.filter(x => x.state === 'explained').map(x => item(x, `理由：${x.settle.note}`))],
     ['看不清、看不懂的', !last ? [] : [

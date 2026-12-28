@@ -167,6 +167,7 @@ test('负责人的意见：整片的列在最上面；不能说「不是毛病�
   assert.equal(s.good('settle', 'H1', '--as', 'fixed', '--note', '配乐压低三成').settles[0].changed, 'sound');
   const page = fs.readFileSync(path.join(third.dir, 'player.html'), 'utf8');
   assert.match(page, /"groups": \[\{"title": "请你确认：改过了，要你自己看、自己听", "items": \[\{"id": "H1", "where": "整片"/);
+  assert.match(page, /怎么改的：配乐压低三成（画面一帧没变，只有声音变了）/, '只动了声音要写明，提的是画面时负责人一眼看得出没改到');
   s.refused('usage.bad-usage', 'settle', 'H2', '--as', 'keep');
   s.good('settle', 'H2', '--as', 'keep', '--quote', '那条不改了', ...SAID);
   assert.equal(runCli(['status', s.rel, '--json']).json.data.flow.open.length, 0);

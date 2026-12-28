@@ -14,6 +14,7 @@ import { headerInfo, licenseIds, parseReuseToml } from './compliance/lib/reuse.m
 import { CliError, defineCommand, EXIT, isMain, runCli } from '../core/foundation/cli.mjs';
 import { tarBin } from '../engine/native/install.mjs';
 import { BRIEF_SECTIONS } from '../engine/production/brief.js';
+import { readFilmDocument } from '../core/foundation/film-json.mjs';
 
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -598,10 +599,10 @@ function mcpSession(child) {
 /** 把新建作品的需求和镜头说明写好：没写好，小样和正片都不出。 */
 function writeUp(dir) {
   writeFileSync(path.join(dir, 'brief.md'), BRIEF_SECTIONS.map((s) => `## ${s.title}\n\n装包测试用的短片，内容照模版来。\n`).join('\n'));
-  const file = path.join(dir, 'film.json');
-  const film = JSON.parse(readFileSync(file, 'utf8'));
+  const filmFile = path.join(dir, 'film.json');
+  const { value: film } = readFilmDocument(filmFile);
   film.shots.forEach((s, i) => { s.purpose = `第 ${i + 1} 镜照模版的画面走完，片名要看得清`; });
-  writeFileSync(file, `${JSON.stringify(film, null, 2)}\n`);
+  writeFileSync(filmFile, `${JSON.stringify(film, null, 2)}\n`);
 }
 
 /** 照使用者的步骤做片。文件夹名带中文和空格：Windows 上最容易坏的写法。任何一步不对都经 step 抛错。 */

@@ -120,8 +120,7 @@ beiming new a my-film --title 晨渡           # scaffold films/my-film/ from a 
 beiming fonts fetch --only ma-shan-zheng,noto-sans-sc   # route A only, once per film folder: fetch the two fonts the template uses (about 24 MB, not committed)
 beiming fonts subset films/my-film           # route A only: subset fonts to the text in the film
 beiming film stills films/my-film            # look at a few still frames first
-# write down what to shoot: the request goes in films/my-film/brief.md, and each shot in film.json gets one line on what viewers must see
-beiming film build films/my-film             # working render into films/my-film/out/<run-id>/
+beiming film build films/my-film             # write films/my-film/brief.md and one line per shot in film.json first; working render into films/my-film/out/<run-id>/
 beiming film status films/my-film            # where you are and what to run next: the final needs your OK on the stills and a reviewed draft
 beiming film build films/my-film --final     # final render with automated QA
 ```

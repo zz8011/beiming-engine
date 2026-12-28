@@ -120,8 +120,7 @@ beiming new a my-film --title 晨渡           # 从路线模版生成 films/my-
 beiming fonts fetch --only ma-shan-zheng,noto-sans-sc   # 仅 A 路线需要，每个做片文件夹一次：取回模版用的两款字体（约 24 MB，不进 git）
 beiming fonts subset films/my-film           # 仅 A 路线需要：按片中文字生成子集
 beiming film stills films/my-film            # 先看几张静帧（样张）
-# 写清楚拍什么：需求写进 films/my-film/brief.md，film.json 里每个镜头写一句观众必须看见什么
-beiming film build films/my-film             # 出工作版，产物在 films/my-film/out/<run-id>/
+beiming film build films/my-film             # 先写好 films/my-film/brief.md 和 film.json 里每镜的一句说明；出工作版，产物在 films/my-film/out/<run-id>/
 beiming film status films/my-film            # 看片流程走到哪一步、下一步敲什么：样张你认可、小样有人看过，才出正式版
 beiming film build films/my-film --final     # 正式版，并跑自动质检
 ```

@@ -224,7 +224,7 @@ test('闸门（内置实现，与 engine/production/review.js 同格式）：没
     assert.equal(st.look.state, 'missing');
     assert.equal(st.look.comments, 1);
     assert.equal(passes(st.look), false);
-    await assert.rejects(async () => assertFinalAllowed(film, st), e => /内部豁免说明/.test(e.message));
+    await assert.rejects(async () => assertFinalAllowed(film, st), e => /只有 agent 的记录（不放行）/.test(e.message));
     // 用户认可 look、用户豁免 animatic → 放行
     const lookNow = new Date('2026-11-10T10:00:00Z');
     const look = await buildRecord(film, { gate: 'look', decision: 'approve', reviewer: { kind: 'human', name: '用户' }, quote: '这版可以', source: sourceOf('会话第 3 条', {}, lookNow), reviewed: [path.join(dir, 'seen.jpg')] }, { now: lookNow });

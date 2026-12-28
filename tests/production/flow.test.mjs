@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BRIEF_SECTIONS } from '../../engine/production/brief.js';
-import { flowStatus, humanIssues, issueLedger, shellPath } from '../../engine/production/flow.js';
+import { flowLines, flowStatus, humanIssues, issueLedger, shellPath } from '../../engine/production/flow.js';
 import { validateReview, writeReview } from '../../engine/production/review.js';
 import { filmStatus, recordReview } from '../../engine/production/state.js';
 import { minimalFilm, tempFilm } from './helpers.mjs';
@@ -155,9 +155,14 @@ test('重出：上一版没人看过要先看片，助手的备注不算；看�
   assert.match(b.hint, new RegExp(`review watch .* --run ${f.runId}`));
   assert.doesNotMatch(b.hint, /review note/);
   assert.equal(s.status({ profile: 'web-4k24' }).blocks.final, null);   // 换交付档位不是重出
+  const line = () => flowLines(s.status()).at(-1).split(/\s+/).at(-1);
+  assert.equal(line(), '这一版还没有人看过');
   s.watch('final', f);
+  assert.equal(line(), '有人看过');
   writeFileSync(s.file, JSON.stringify(flowFilm({ shots: [{ ...flowFilm().shots[0], out: 40 }, { ...flowFilm().shots[1], in: 40 }] })));
   assert.equal(s.status().blocks.final, null);
+  s.add({ gate: 'final', decision: 'reject', ...said('字太小'), reviewed: f.reviewed, issues: [{ id: 'H1', scope: 'film', problem: '字太小', priority: 'P1' }] });
+  assert.equal(line(), '负责人看过，要求修改');
 }));
 
 test('返修上限：正式版看满三次还有没确认改好的，交给负责人定；一句原话就放行', () => using(s => {
