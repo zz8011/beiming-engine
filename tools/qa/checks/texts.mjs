@@ -289,7 +289,8 @@ export async function runTexts({ pageDir, profile, film = null, step = 1, readyT
       }
       if (r.loaded === false) for (const ch of r.text) if (!SKIP_CP(ch.codePointAt(0))) miss(ch, r.text, r.font, 'document.fonts.check 为 false：画字时字体还没加载');
     }
-    // TEXTS 里有、但探针没记到画字调用的文字（例如画成路径的书法片名）：至少要被某个已加载的网页字体覆盖
+    // TEXTS 里有、但探针没记到画字调用的文字（画成路径的书法片名、自己一笔笔画的字）：报了 font 就照查；
+    // 没报、加载的网页字体里也没有这些字，就没东西可比，只请人看
     for (const tr of tracks.values()) {
       if (tr.fonts.size) {
         for (const font of tr.fonts) {
@@ -297,10 +298,13 @@ export async function runTexts({ pageDir, profile, film = null, step = 1, readyT
           for (const ch of tr.text) { const cp = ch.codePointAt(0); if (SKIP_CP(cp)) continue; checked++; const why = resolveChar(cp, spec); if (why) miss(ch, tr.text, font, why); }
         }
       } else {
-        for (const ch of tr.text) { const cp = ch.codePointAt(0); if (SKIP_CP(cp)) continue; checked++; if (!unionHas(cp)) miss(ch, tr.text, '(TEXTS 没写 font)', '没有任何已加载的网页字体含这个字'); }
+        const cps = [...tr.text].map(ch => ch.codePointAt(0)).filter(cp => !SKIP_CP(cp)), f = pickFrame(tr);
+        checked += cps.length;
+        if (f !== null && !cps.every(unionHas)) finding(gl, { key: `unfonted@${tr.id}`, target: tr.id, status: 'warn', frames: [f, f + 1],
+          message: `「${tr.text}」没报字体，页面也没用字体画过它，没法自动核对：请人看第 ${f} 帧是不是这行字`, hint: '自己画的笔画，看过没错就不用管；用字体画的，在 TEXTS 里给它写上 font' });
       }
     }
-    gl.value = misses.size ? `${misses.size} 个字缺字形：${[...misses.keys()].slice(0, 20).join('')}` : `查了 ${checked} 个字形，都在网页字体里`;
+    gl.value = misses.size ? `${misses.size} 个字缺字形：${[...misses.keys()].slice(0, 20).join('')}` : gl.findings.length ? `查了 ${checked} 个字形，${gl.findings.length} 行没报字体，要人看` : `查了 ${checked} 个字形，都在网页字体里`;
     gl.evidence = { faces: faces.map(f => ({ family: f.label, weight: f.range.join('–'), style: f.style, status: f.status, glyphs: f.cps ? f.cps.size : null, problem: f.problem, src: f.src })), checkedChars: checked };
     for (const m of misses.values()) {
       finding(gl, { key: `glyph@${m.ch}`, target: m.ch, message: `「${m.ch}」（U+${m.cp.toString(16).toUpperCase().padStart(4, '0')}）${[...m.why][0]}；出现在「${[...m.texts][0]}」，字体 ${[...m.fonts][0]}`,
@@ -355,6 +359,15 @@ export async function runTexts({ pageDir, profile, film = null, step = 1, readyT
   } finally {
     if (!recorded) await h.close();
   }
+}
+
+/** 一条字最不透明的那一帧（并列取中间）；从没显出来过是 null。 */
+function pickFrame(tr) {
+  const list = [...tr.frames.entries()].filter(([, d]) => (d.alpha ?? 1) > 0.02);
+  if (!list.length) return null;
+  const top = Math.max(...list.map(([, d]) => d.alpha ?? 1));
+  const best = list.filter(([, d]) => (d.alpha ?? 1) >= top - 1e-6).map(([f]) => f).sort((a, b) => a - b);
+  return best[Math.floor(best.length / 2)];
 }
 
 /** 参考形状用哪款字体：film.json 的 fonts 写了报的这个字族，就按它的编号在字体锁定清单里找；没写就按字族名找（这时字重只能猜）。清单里没有就不带 file。 */
@@ -543,13 +556,6 @@ export async function runTextsFromJson({ textsFile, doc = readPageRecord(textsFi
   cb.value = `${tracks.size} 条文字，${cb.findings.length} 处违规`;
   settle(cb);
 
-  const pickFrame = tr => {
-    const list = [...tr.frames.entries()].filter(([, d]) => (d.alpha ?? 1) > 0.02);
-    if (!list.length) return null;
-    const top = Math.max(...list.map(([, d]) => d.alpha ?? 1));
-    const best = list.filter(([, d]) => (d.alpha ?? 1) >= top - 1e-6).map(([f]) => f).sort((a, b) => a - b);
-    return best[Math.floor(best.length / 2)];
-  };
   /** 同一帧开、关文字的两张图：区分「完全没有」与「只缺一边」（fail-closed）。 */
   const readPair = f => {
     if (!contrastDir) return { state: 'missing' };

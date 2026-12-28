@@ -76,8 +76,11 @@ export function nativeDevice(ctx, stdout, stderrText) {
   };
 }
 
+const mixOf = ctx => (ctx.film.native?.audio ? path.join(ctx.film.dir, 'media', ctx.film.native.audio.out || 'mix.wav') : null);
+
 export const prepare = {
   id: 'prepare', title: '原生素材准备（engine/native/prepare.mjs）',
+  restored: ctx => ctx.afterMix?.(ctx, mixOf(ctx)),
   key: ctx => {
     const N = ctx.film.native || {};
     const srcs = [...(N.images || []), ...(N.models || [])].map(x => x.from || x.module).filter(Boolean)
@@ -108,6 +111,7 @@ export const prepare = {
   async run(ctx) {
     await ctx.exec(process.execPath, [PREPARE, ctx.film.dir], { label: '原生素材准备', env: ctx.env, timeoutSec: ctx.opts.timeout || 1800, stallSec: ctx.opts.stall || 600 });
     const p = readJson(path.join(ctx.film.dir, 'media', 'prepared.json'));
+    await ctx.afterMix?.(ctx, mixOf(ctx));
     return { assets: Object.keys(p?.assets || {}).length };
   },
 };

@@ -29,7 +29,7 @@ beiming fonts fetch --only ma-shan-zheng,noto-sans-sc   # 模版用的两款 OFL
 ```sh
 beiming new a my-film --title 晨渡                        # 模版 → films/my-film/（作品名用小写 ASCII，片名用 --title）
 beiming fonts subset films/my-film                        # 按 film.json 的 texts 生成本片字体子集；缺字直接失败
-beiming film check films/my-film                          # 只读检查：作品描述、页面契约、档位、镜头表、闸门
+beiming film check films/my-film                          # 只读检查：作品描述、页面契约、画面上的字（字体、停留、安全区、对比、缺字）、档位、镜头表、闸门
 beiming film stills films/my-film                         # 样张 + 联系表 → 给用户看，认可按原话记（look 闸）
                                                           # 再往下之前，写好 brief.md 和 film.json 里每镜的 purpose
 beiming film animatic films/my-film                       # 小样：半分辨率动态预演

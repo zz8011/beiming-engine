@@ -502,6 +502,8 @@ export const mix = {
     dialogue: listRel(ctx.run.dir, 'audio/dialogue'),
   }),
   async restored(ctx, meta) {
+    // 混音复用缓存时也要过一遍 afterMix（出片编排在里面提前查声画）
+    await ctx.afterMix?.(ctx, ctx.art.mix);
     if (!shouldRunAudioQa(ctx)) return;
     const audioDir = path.join(ctx.run.dir, 'audio');
     const reportPath = path.join(audioDir, 'qa.json');
@@ -524,6 +526,7 @@ export const mix = {
       const wavMeta = await checkWav(ctx, out, { source: ctx.rel(ctx.audio.path) });
       assertNotAborted(ctx);
       const audioQa = shouldRunAudioQa(ctx) ? await runAudioQa(ctx, out, audioDir) : null;
+      await ctx.afterMix?.(ctx, out);
       return { ...wavMeta, ...(audioQa ? { audioQa } : {}) };
     }
     const script = ctx.audio.path, ext = path.extname(script).toLowerCase();
@@ -593,6 +596,7 @@ export const mix = {
     }
     const wavMeta = await checkWav(ctx, out, { script: ctx.rel(script) });
     const audioQa = shouldRunAudioQa(ctx) ? await runAudioQa(ctx, out, audioDir) : null;
+    await ctx.afterMix?.(ctx, out);
     return { ...wavMeta, ...(dialogueMeta ? { dialogue: dialogueMeta } : {}), ...(audioQa ? { audioQa } : {}) };
   },
 };

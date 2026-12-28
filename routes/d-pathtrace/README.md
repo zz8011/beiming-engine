@@ -36,7 +36,7 @@ beiming doctor --route d
 ```bash
 beiming new d my-film --title 我的短片              # 从 routes/d-pathtrace/template 生成 films/my-film/（film.json v2）
 beiming fonts fetch --only noto-sans-sc            # 每个做片文件夹第一次：取片名用的开源字体（约 18 MB，进 .cache/fonts/，不进 git），取过就跳过
-beiming film check films/my-film                   # 只读检查：film.json、pathtrace 字段、镜头表、事件表、片名字体里有没有这些字、闸门
+beiming film check films/my-film                   # 只读检查：film.json、pathtrace 字段、镜头表、事件表、片名字体里有没有这些字、字有没有按 ctx.hideTexts 藏掉、停留和安全区、闸门
 beiming film stills films/my-film                  # 样张 + 联系表 → 给用户看，认可按原话记（look 闸）
                                                    # 再往下之前，写好 brief.md 和 film.json 里每镜的 purpose
 beiming film animatic films/my-film                # 小样：半分辨率 4 SPP 动态预演（带混音）

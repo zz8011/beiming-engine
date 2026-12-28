@@ -1,0 +1,103 @@
+// 北冥仓库 · 出片编排 · 成片质检才会拦的毛病，提前说：film check、animatic、build 混音之后三处用。
+// 全部调 tools/qa/cli.mjs 现成的子命令：标准、容差、措辞和豁免都和成片质检是同一份。
+// 查不了（缺环境、这条路线没有这一组）一律返回 null / 不说话，由成片质检兜底；提前查只会早说，不会多拦。
+import fs from 'node:fs';
+import path from 'node:path';
+import { ROOT } from './repo.mjs';
+import { qaCli, parseOut } from './qa.mjs';
+import { collectWaivers, applyWaivers } from '../../qa/lib/waivers.mjs';
+
+async function qaChecks(exec, args, o = {}) {
+  const cli = qaCli();
+  if (!cli) return null;
+  try {
+    const r = await exec(process.execPath, [cli, ...args, '--json'], { cwd: ROOT, label: `提前质检（qa ${args[0]}）`, timeoutSec: 900, quiet: true, sweep: false, okCodes: [0, 1, 2, 3, 4], ...o });
+    const checks = [0, 4].includes(r.code) ? parseOut(r.stdout)?.result?.checks : null;
+    return Array.isArray(checks) ? checks : null;
+  } catch (e) {
+    if (o.signal?.aborted) throw e;
+    return null;
+  }
+}
+
+/** 报告里没过的和要留意的，各写成一句：是什么、第几帧、怎么改。已豁免的状态是 waived，自然不在内；
+ *  「未执行」是提前查时故意不给料（如不看像素），不是作品的毛病，也不说。 */
+export function findingsOf(checks, skip = () => false) {
+  return checks.flatMap(c => (c.findings || [])
+    .filter(f => (f.status === 'fail' || f.status === 'warn') && f.key !== 'not-run' && !skip(c, f))
+    .map(f => ({
+      level: f.status, check: c.id,
+      message: `${f.message}${f.frames && !/第 ?\d/.test(f.message) ? `（第 ${f.frames[0]} 帧）` : ''}${f.hint ? `。改法：${f.hint}` : ''}`,
+    })));
+}
+
+const profileArgs = profile => (profile && !profile.custom ? ['--profile', profile.id] : []);
+
+// 现开页面截的图有时分不出字和背景，成片质检用的是渲染时记下的对照图：这一条提前报多半是假的。
+// 没有 window.TEXTS 在 film check 里已经单独提醒。
+const skipPageText = (c, f) => f.key.startsWith('unmeasured@') || f.key === 'no-texts';
+
+/** 网页画字的作品（A、C，离屏作品带 offscreen）：打开页面查文字那一组。 */
+export async function pageTexts(exec, { filmFile, pageDir, size, profile, offscreen = false, fps }, o) {
+  // 每秒抽 6 帧：十秒的片子十秒左右查完
+  const step = Math.max(1, Math.round(fps / 6));
+  const run = n => qaChecks(exec, ['texts', '--film', filmFile, '--page', pageDir, '--size', `${size[0]}x${size[1]}`, '--step', String(n), ...(offscreen ? ['--offscreen'] : []), ...profileArgs(profile)], o);
+  let checks = await run(step);
+  // 抽帧量的停留时长会差几帧：一有会拦的或时长问题就逐帧重查，说的数和成片质检一样，也不会因为抽帧误拦
+  const recheck = checks?.some(c => (c.findings || []).some(f => f.status === 'fail' || (c.id === 'texts.duration' && f.status === 'warn')));
+  if (step > 1 && recheck) checks = (await run(1)) ?? checks;
+  return checks && findingsOf(checks, skipPageText);
+}
+
+/** D 路线场景里的字：不看像素能查的几项（停留、安全区、出画、行首行尾）。
+ *  画没画出来要开、关文字的两张图，这里没有渲，不报（藏字另由 bundle.mjs 的 unhiddenTexts 查）。 */
+export async function sceneTexts(exec, { filmFile, textsFile, profile }, o) {
+  const checks = await qaChecks(exec, ['texts', '--film', filmFile, '--texts', textsFile, '--no-contrast', ...profileArgs(profile)], o);
+  return checks && findingsOf(checks, (c, f) => c.id === 'texts.glyphs' && f.key !== 'title-missing');
+}
+
+/** D 路线：场景没按 ctx.hideTexts 藏字（或根本没画）的字。不用看像素；豁免照成片质检的 texts.glyphs 认。 */
+export async function hiddenTextProblems(film, bundlePath, textsFile) {
+  if (film.pathtrace?.overlay === 'page' || !fs.existsSync(bundlePath) || !fs.existsSync(textsFile)) return [];
+  const { unhiddenTexts } = await import('../../../engine/pathtrace/bundle.mjs');
+  const found = await unhiddenTexts(bundlePath, JSON.parse(fs.readFileSync(textsFile, 'utf8')).frames || []);
+  const check = {
+    id: 'texts.glyphs', status: 'fail',
+    findings: found.map(({ id, text, frame }) => ({
+      key: `not-drawn@${id}`, target: id, status: 'fail', frames: [frame, frame + 1],
+      message: `「${text}」第 ${frame} 帧画面上没有这行字，或者场景没按 ctx.hideTexts 藏字：开、关文字交给渲染程序的画面一模一样`,
+      hint: '把这行字真的画出来，ctx.hideTexts 为 true 时只藏字、留着底牌（照 routes/d-pathtrace/README.md「给旧作品补片名」）',
+    })),
+  };
+  applyWaivers(check, collectWaivers({ film: { ...film.raw, id: film.id, file: path.join(film.dir, 'film.json') }, root: ROOT }).waivers);
+  return findingsOf([check]);
+}
+
+const eventArgs = ctx => {
+  const file = path.join(ctx.run.dir, 'events.json');
+  return !ctx.film.events.length && fs.existsSync(file) ? ['--events', file] : [];
+};
+
+/** 出整片：混音做完就查声画，有会被拦的当场停下，不等画面渲完。跳过成片质检的两种情况这里也跳过。 */
+export async function soundPrecheck(ctx, wav) {
+  if (ctx.kind !== 'build' || ctx.opts.noQa || ctx.sizeWork || !wav || !fs.existsSync(wav)) return;
+  const checks = await qaChecks(ctx.exec, ['sync', wav, '--film', ctx.filmEffective?.path || path.join(ctx.film.dir, 'film.json'), ...eventArgs(ctx), ...profileArgs(ctx.profile)], ctx.signal ? { signal: ctx.signal } : {});
+  const bad = checks ? findingsOf(checks).filter(f => f.level === 'fail') : [];
+  if (bad.length) ctx.fail(4, 'sound-picture-sync', `声音和画面没对上，整片没有渲：${bad.map(f => f.message).join('；')}`, `改完先跑 beiming film mix ${ctx.film.relDir} 单独查声音`);
+}
+
+/** 小样的画面异常和声画。半分辨率下边缘线、露底的位置和成片对不上（只是给人看的提醒），不在小样里报。 */
+export async function animaticPicture(ctx, { sync }) {
+  const skip = ['delivery', 'texts', 'plates', 'projection', 'layer-a', 'sweep', ...(sync ? [] : ['sync'])];
+  const checks = await qaChecks(ctx.exec, ['report', ctx.art.animatic, '--film', ctx.filmEffective?.path || path.join(ctx.film.dir, 'film.json'),
+    '--skip', skip.join(','), '--no-sheet', '--out', path.join(ctx.run.work, 'forecast'), ...(sync ? eventArgs(ctx) : []), ...profileArgs(ctx.profile)]);
+  return checks && findingsOf(checks.filter(c => /^(visual|sync)\./.test(c.id)), c => c.id === 'visual.edge-line' || c.id === 'visual.edge-clear');
+}
+
+export function forecastText(found, looked) {
+  const bad = found.filter(f => f.level === 'fail'), notes = found.filter(f => f.level === 'warn');
+  const lines = [bad.length ? `照这样出整片，会被拦的有 ${bad.length} 条：` : `照这样出整片：${looked.join('、') || '这次没有能提前查的项目，'}${looked.length ? '没查出会被拦的' : '到成片质检再看'}`,
+    ...bad.map((f, i) => `  ${i + 1}. ${f.message}`)];
+  if (notes.length) lines.push(`另有要留意的 ${notes.length} 条：`, ...notes.slice(0, 8).map(f => `  - ${f.message}`), ...(notes.length > 8 ? [`  - 其余 ${notes.length - 8} 条到成片质检报告里看`] : []));
+  return lines.join('\n');
+}

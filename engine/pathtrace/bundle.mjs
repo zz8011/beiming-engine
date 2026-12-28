@@ -652,6 +652,48 @@ export async function dropUnreadSampling(bundlePath, frames) {
   }
 }
 
+/**
+ * 「藏字」没起作用的字：probeFrames（work/texts.json 的 frames）里每条字挑开头、中间、末尾三个写全的帧，
+ * 藏字和不藏字各跑一次，三处交给渲染程序的画面都一模一样的，就是场景没画这行字、或没按 ctx.hideTexts 藏字，
+ * 成片质检的开、关文字对照图必然几乎一样。返回 [{ id, text, frame }]；认不准的（粒子、物理推动看不出画面）和跑不通的返回空，留给成片质检。
+ */
+export async function unhiddenTexts(bundlePath, probeFrames) {
+  const tracks = new Map();
+  for (const { frame, items = [] } of probeFrames) {
+    for (const { id, text, alpha = 1 } of items) {
+      if (!tracks.has(id)) tracks.set(id, { id, text, seen: [] });
+      tracks.get(id).seen.push({ frame, alpha });
+    }
+  }
+  const wanted = [...tracks.values()].map(({ id, text, seen }) => {
+    const peak = Math.max(...seen.map(s => s.alpha)), full = seen.filter(s => peak > 0 && s.alpha >= peak * 0.9).map(s => s.frame);
+    return { id, text, frames: full.length ? [...new Set([full[0], full[full.length >> 1], full.at(-1)])] : [] };
+  }).filter(t => t.frames.length);
+  if (!wanted.length) return [];
+  const code = fs.readFileSync(bundlePath, 'utf8');
+  const { end, readBoot } = splitBoot(code);
+  try {
+    const { fromStart } = await inspectScene(bundlePath);
+    const rec = recorder(), scene = await openScene(bundlePath, code, end, readBoot(), rec.onCall);
+    if (!scene) return [];
+    const at = new Set(wanted.flatMap(t => t.frames)), same = new Map();
+    const list = fromStart ? Array.from({ length: Math.max(...at) + 1 }, (_, f) => f) : [...at].sort((a, b) => a - b);
+    for (const frame of list) {
+      await scene.frame(frame);
+      rec.armed = true;
+      if (!at.has(frame)) continue;
+      const shown = rec.snapshot();
+      await scene.frame(frame, true);
+      same.set(frame, rec.snapshot() === shown);
+      await scene.frame(frame);
+    }
+    if (rec.oneShot) return [];
+    return wanted.filter(t => t.frames.every(f => same.get(f))).map(({ id, text, frames }) => ({ id, text, frame: frames[frames.length >> 1] }));
+  } catch {
+    return [];
+  }
+}
+
 /** 渲染预设里认的 post 键（给 no-effect.mjs 认拼错的键）。 */
 function presetPosts(presetsDir) {
   try {

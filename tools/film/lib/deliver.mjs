@@ -18,6 +18,7 @@ import path from 'node:path';
 import { ROOT } from './repo.mjs';
 import { resolveRenderer } from './spec.mjs';
 import { runQa } from './qa.mjs';
+import { animaticPicture, pageTexts, sceneTexts, hiddenTextProblems, forecastText } from './early-checks.mjs';
 import { PLAYER, reviewPanel } from './review-page.mjs';
 import { ffmpegMetadataArgs, parseImplicitLabel, EXPLICIT } from '../../../core/foundation/aigc.mjs';
 
@@ -207,7 +208,32 @@ export const qa = {
   },
 };
 
+// 小样出完顺手说一声：照这样出整片，质检会拦哪几条。只告诉：不改退出码、不记技术验收、不进闸门
+export const forecast = {
+  id: 'forecast', title: '照这样出整片会不会被拦（只告诉，不拦）',
+  async run(ctx) {
+    // 没有混音时小样放的是提示音；有对白表时小样用的是合成替身配音：这两种的声画和成片不是一回事，不查
+    const sync = Boolean(ctx.art.mix || (ctx.film.route === 'b' && ctx.film.native?.audio)) && !fs.existsSync(path.join(ctx.film.dir, 'dialogue.json'));
+    const size = [ctx.profile.width, ctx.profile.height];
+    const inputs = qaInputs({ film: ctx.film, runDir: ctx.run.dir, width: size[0], height: size[1], filmEffective: ctx.filmEffective?.path, renderer: ctx.opts.renderer });
+    const filmFile = inputs.filmFile || path.join(ctx.film.dir, 'film.json');
+    // 小样是半分辨率：网页文字按作品画幅另开页面查
+    const texts = () => (inputs.pageDir
+      ? pageTexts(ctx.exec, { filmFile, pageDir: inputs.pageDir, size, profile: ctx.profile, offscreen: inputs.offscreen, fps: ctx.fps })
+      : inputs.texts ? Promise.all([sceneTexts(ctx.exec, { filmFile, textsFile: inputs.texts, profile: ctx.profile }),
+        ctx.art.bundle ? hiddenTextProblems(ctx.film, ctx.art.bundle, inputs.texts) : []])
+        .then(([a, b]) => (a ? [...a, ...b] : b.length ? b : null)) : null);
+    const [picture, words] = await Promise.all([animaticPicture(ctx, { sync }), texts()]);
+    const found = [...(picture || []), ...(words || [])];
+    const said = forecastText(found, [...(picture ? ['画面异常', ...(sync ? ['声画'] : [])] : []), ...(words ? ['文字'] : [])]);
+    if (found.some(f => f.level === 'fail')) ctx.warn('forecast', said);
+    else ctx.log(said);
+    const of = level => found.filter(f => f.level === level).map(f => f.message);
+    return { wouldBlock: of('fail'), notes: of('warn') };
+  },
+};
+
 export function deliverSteps({ kind = 'build' } = {}) {
-  if (kind === 'animatic') return [label, contact, player];
+  if (kind === 'animatic') return [label, contact, player, forecast];
   return [web, label, poster, contact, player, qa];
 }

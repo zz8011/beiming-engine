@@ -326,7 +326,8 @@ export function exec(cmd, args, o = {}) {
         }
       }
       if (log) log.write(s);
-      if (!quiet) process.stderr.write(s);
+      // 并行的另一步已经失败、这个子进程是被叫停的：它收尾时那几句只进日志，别排在真正的原因前面
+      if (!quiet && !signal?.aborted) process.stderr.write(s);
     };
     child.stdout.on('data', b => onData(b, false));
     child.stderr.on('data', b => onData(b, true));

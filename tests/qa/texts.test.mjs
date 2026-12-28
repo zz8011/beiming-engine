@@ -1,4 +1,4 @@
-// qa texts：文字夹具页面（tests/qa/fixtures/texts-page）里 5 条字各踩一项：缺字、出画、停留太短、对比度低，合格的那条什么都不报。
+// qa texts：文字夹具页面（tests/qa/fixtures/texts-page）里 6 条字各踩一项：缺字、出画、停留太短、对比度低、自己画的笔画（只请人看），合格的那条什么都不报。
 // 需要无头浏览器（beiming setup 装的 chromium-headless-shell）；没有就跳过并写明原因。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -35,6 +35,12 @@ test('缺字按 cmap 判：报出「图」和字体名，不是只看 document.f
   const face = g.evidence.faces.find(x => x.family === 'QA SC');
   assert.equal(face.status, 'loaded', '字体本身加载成功（document.fonts.check 会说没问题），缺的是子集里的字');
   assert.ok(face.glyphs > 50);
+});
+
+test('自己画的笔画：没报字体、字体里也没有这些字时只请人看那一帧，不拦', { skip }, () => {
+  const [f, ...more] = check(r.env, 'texts.glyphs').findings.filter(x => x.target === 'strokes');
+  assert.deepEqual([f.status, more.length], ['warn', 0]);
+  assert.match(f.message, /「鲲跃」没报字体.*请人看第 \d+ 帧/);
 });
 
 test('豁免：用户批准的豁免把停留时长那条放行；agent 自己批准的无效', { skip }, () => {

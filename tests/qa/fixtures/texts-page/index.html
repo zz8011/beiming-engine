@@ -4,12 +4,13 @@
 </head><body>
 <canvas id="c" width="640" height="360"></canvas>
 <script type="module">
-// tests/qa 的文字夹具：一页里放 5 条字，各自只踩一项文字检查（页面约定见加固计划附录 C5）。
+// tests/qa 的文字夹具：一页里放 6 条字，各自只踩一项文字检查（页面约定见加固计划附录 C5）。
 //   ok      全在字体子集里、白字压深底、停 2 秒、在安全区内   → 什么都不该报
 //   glyph   「图」不在 fonts/NotoSansSC-var.woff2 的子集里        → texts.glyphs
 //   out     方框左边出画                                        → texts.inframe（也越出安全区）
 //   short   只亮 6 帧（0.25 秒）                                 → texts.duration
 //   lowc    深灰字压深底                                        → texts.contrast
+//   strokes 自己画的笔画，不报 font，字体子集里也没有这两个字     → texts.glyphs 只请人看，不拦
 const W = 640, H = 360, FPS = 24, DUR = 2;
 const cv = document.getElementById('c'), ctx = cv.getContext('2d');
 const face = new FontFace('QA SC', 'url(/fonts/NotoSansSC-var.woff2)', { weight: '300 500' });
@@ -22,8 +23,10 @@ const ITEMS = [
   { id: 'out', text: '导航 · 吴淞口', x: -30, y: 200, color: '#f4f1ea', show: () => 1 },
   { id: 'short', text: '识别', x: 400, y: 80, color: '#f4f1ea', show: f => (f >= 20 && f < 26 ? 1 : 0) },
   { id: 'lowc', text: '还有提醒', x: 400, y: 260, color: '#2a2e36', show: () => 1 },
+  { id: 'strokes', text: '鲲跃', box: [60, 250, 60, 26], color: '#f4f1ea', show: () => 1 },
 ];
 const boxOf = it => {
+  if (it.box) return it.box;
   ctx.font = FONT;
   const m = ctx.measureText(it.text);
   const x0 = it.x - m.actualBoundingBoxLeft, y0 = it.y - m.actualBoundingBoxAscent;
@@ -42,13 +45,14 @@ window.render = t => {
     if (a <= 0) continue;
     ctx.globalAlpha = a;
     ctx.fillStyle = it.color;
-    ctx.fillText(it.text, it.x, it.y);
+    if (it.box) for (let k = 0; k < 6; k++) ctx.fillRect(it.box[0] + k * 10, it.box[1], 5, it.box[3]);
+    else ctx.fillText(it.text, it.x, it.y);
   }
   ctx.globalAlpha = 1;
 };
 window.TEXTS = t => {
   const f = frameOf(t);
-  return ITEMS.filter(it => it.show(f) > 0).map(it => ({ id: it.id, text: it.text, box: boxOf(it), alpha: it.show(f), font: FONT }));
+  return ITEMS.filter(it => it.show(f) > 0).map(it => ({ id: it.id, text: it.text, box: boxOf(it), alpha: it.show(f), ...(it.box ? {} : { font: FONT }) }));
 };
 window.render(0);
 window.READY = true;

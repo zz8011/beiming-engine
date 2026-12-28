@@ -2,8 +2,9 @@
 //   1. 作品描述：转调 node engine/production/film.js check <作品> --json（P05，附录 C6 的 validateFilm）；它还不存在时退出码 3 并说明
 //   2. A / C：页面契约探测（engine/render/events.mjs --probe --no-events：render 是函数、DUR 有限正数、round(DUR×fps) = 帧数、GPU 不是软件渲染）；
 //      film.json 写了 fonts 的先核对字体：A 模版核对本片字体子集（tools/fonts/subset.mjs --check 同口径），D 模版核对片名字体；不合格就不开页面、不探测场景
-//      B：原生预检（engine/render/native.mjs --check-only：运行时版本、工具与 media/ 素材）
+//      B：原生预检（engine/render/native.mjs --check-only：运行时版本、工具与 media/ 素材），过了再把每个镜头第一帧试渲一张
 //      D：打包并逐帧探测场景，列出渲染程序没照写的画的设置；有硬件显卡时每个镜头第一帧试渲一张 160×90 的小图
+//      网页画字的打开页面抽帧查文字那一组；D 场景里的字查藏字、停留、安全区（都调 lib/early-checks.mjs，标准同成片质检）
 //   3. 编排视图：路线、档位、帧数、镜头表能否标切点、闸门要求
 // 退出码取最严重的一项：契约不过 4 > 缺环境 3 > 0。
 import fs from 'node:fs';
@@ -21,6 +22,8 @@ import { resolveProfile, framesAt } from '../lib/profiles.mjs';
 import { exec } from '../lib/proc.mjs';
 import { tryRenderPathtrace } from '../lib/pathtrace-steps.mjs';
 import { r3dInfo } from '../lib/native-steps.mjs';
+import { qaInputs } from '../lib/deliver.mjs';
+import { pageTexts, sceneTexts, hiddenTextProblems } from '../lib/early-checks.mjs';
 import { BUILD_HINT, REINSTALL_HINT } from '../../../engine/native/runtime.mjs';
 import { resolveGpuPolicy } from '../../../engine/render/lib/gpu.mjs';
 import { envelope } from '../lib/output.mjs';
@@ -41,7 +44,8 @@ export const CHECK_DOC = {
   usage: ['beiming film check <作品目录> [--profile <档位>] [--page <目录>] [--json]'],
   description: [
     '  1. 校验 film.json v2 的镜头、事件与文件引用；v1 先运行 node engine/production/film.js upgrade <作品目录> --write，按提示补齐字段',
-    '  2. 页面契约  A / C 打开页面等 READY，查 render / DUR / 帧数 / 软件渲染（写了 fonts 的先核对本片字体子集）；B 跑 native.mjs --check-only；D 打包并逐帧探测光追场景（写了 fonts 的先核对片名字体），列出渲染程序没照写的画的设置，有硬件显卡时每个镜头第一帧试渲一张 160×90 的小图',
+    '  2. 页面契约  A / C 打开页面等 READY，查 render / DUR / 帧数 / 软件渲染（写了 fonts 的先核对本片字体子集）；B 跑 native.mjs --check-only，再把每个镜头第一帧试渲一张；D 打包并逐帧探测光追场景（写了 fonts 的先核对片名字体），列出渲染程序没照写的画的设置，有硬件显卡时每个镜头第一帧试渲一张 160×90 的小图',
+    '     文字（会被成片质检拦的记不过）：网页画字的打开页面抽帧查字体、停留、安全区、对比、缺字；D 场景里的字查藏字、停留、安全区',
     '  3. 编排视图  路线、档位、帧数、切点、闸门要求',
   ],
   examples: ['beiming film check films/my-film'],
@@ -57,6 +61,13 @@ function parseLast(stdout) {
   try { return JSON.parse(line); } catch { return null; }
 }
 
+// 临时目录：用完 drop()，中途收到中断也删
+function tempDir(prefix) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const undo = onInterrupt(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  return { tmp, drop() { fs.rmSync(tmp, { recursive: true, force: true }); undo(); } };
+}
+
 export async function checkCommand(opts, positionals) {
   const film = loadFilm(positionals[0], { page: opts.page ? path.resolve(opts.page) : null });
   const warnings = [...film.warnings];
@@ -64,6 +75,9 @@ export async function checkCommand(opts, positionals) {
   const add = (id, status, message, extra = {}) => checks.push({ id, status, message, ...extra });
   // 没有显卡的机器（CI、虚拟机）自己设 BEIMING_GPU 放行软件渲染：页面与离屏两条路同一个判断
   const softOk = resolveGpuPolicy() !== 'required';
+
+  // 质检会拦的记不过、要留意的记提醒，一条一行
+  const early = found => { for (const f of found || []) add('texts', f.level, f.message, f.level === 'fail' ? { reason: true } : {}); };
 
   // 1 作品描述（P05）
   if (fs.existsSync(P05)) {
@@ -105,6 +119,22 @@ export async function checkCommand(opts, positionals) {
         add('native', res.code === 0 ? 'pass' : /media\/ 缺少/.test(res.stderr) ? 'fail' : 'env', res.code === 0 ? `原生预检通过（R3D ${r.version}）` : `原生预检不通过：${line}`, res.code !== 0 && /media\/ 缺少/.test(res.stderr) ? { hint: `先准备素材：node engine/native/prepare.mjs ${film.relDir}（film build 会自动做）` } : res.code !== 0 && hint ? { hint } : {});
       } catch (e) { add('native', 'env', e.message); }
     }
+    // 每个镜头第一帧按成片画幅试渲一张：写错的动画名、颜色、导入，都是这时候才报
+    if (checks.some(c => c.id === 'native' && c.status === 'pass')) {
+      const firsts = [...new Set(shotsAt(film, film.fps).map(s => s.in))].filter(f => f >= 0 && f < film.frameCount);
+      const { tmp, drop } = tempDir('film-native-check-');
+      try {
+        const res = await exec(process.execPath, [path.join(ROOT, 'engine/render/native.mjs'), film.dir, '--run-dir', path.join(tmp, 'run'), '--at', firsts.join(','), '--json'],
+          { cwd: ROOT, quiet: true, timeoutSec: 300, okCodes: [0, 1, 2, 3, 4], label: '原生试渲', env: { ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp } });
+        const why = parseLast(res.stdout)?.error?.message || res.stderr.trim().split('\n').at(-1) || `退出码 ${res.code}`;
+        // REFUSED 是渲染程序说作品写错了；其余（没有显卡、起不来）不算作品的毛病
+        const wrong = /REFUSED\s+(.*)/s.exec(why)?.[1];
+        if (res.code === 0) add('render', 'pass', `试渲通过（第 ${firsts.join('、')} 帧）`);
+        else if (wrong && !/adapter|\bGPU\b/i.test(wrong)) add('render', 'fail', `试渲不通过：${wrong.trim()}`, { reason: true, hint: `改 ${film.relDir} 里的画面代码后重跑 film check` });
+        else add('render', 'info', `没有试渲：${why}`);
+      } catch (e) { add('render', 'info', `没有试渲：${e.message}`); }
+      finally { drop(); }
+    }
   } else if (film.route === 'd') {
     const entryFile = path.resolve(film.pathBase, film.entry || 'scene.ts');
     if (!fs.existsSync(entryFile)) {
@@ -143,6 +173,11 @@ export async function checkCommand(opts, positionals) {
             add('scene', 'pass', `光追场景打包与 ${b.frameCount} 帧文字探测通过`);
             if (b.fromStart) add('from-start', 'info', '这部片的画面依赖前面的帧（逐帧出生的粒子、物理推动、逐帧累加等）：抽帧和补渲时会先从第 0 帧快速跑过来，画面和整片连着渲一致');
             for (const n of b.noEffect || []) add('no-effect', 'warn', `没照写的画：${n.what}。换成：${n.instead}`);
+            // 场景里的字：藏字、停留、安全区不用看像素，现在就查
+            if (film.pathtrace?.overlay !== 'page') {
+              early(await hiddenTextProblems(film, b.bundlePath, b.textsPath));
+              early(await sceneTexts(exec, { filmFile: path.join(film.dir, 'film.json'), textsFile: b.textsPath, profile }));
+            }
             if (software) add('render', 'info', '没有试渲：没有硬件显卡。着色代码和渲染程序自己的检查要到出图时才知道');
             else {
               const fps = profile?.fps || film.fps;
@@ -167,8 +202,7 @@ export async function checkCommand(opts, positionals) {
   } else if (fonts && !fonts.ok) {
     add('page', 'info', '没有探测页面：先按上面 fonts 一项生成本片字体子集');
   } else {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'film-check-'));
-    const undo = onInterrupt(() => fs.rmSync(tmp, { recursive: true, force: true }));
+    const { tmp, drop } = tempDir('film-check-');
     try {
       const pf = path.join(tmp, 'probe.json');
       const size = profile ? `${profile.width}x${profile.height}` : `${film.width}x${film.height}`;
@@ -184,7 +218,7 @@ export async function checkCommand(opts, positionals) {
         if (!p.hasTexts) add('texts', 'warn', '页面没有 window.TEXTS(t)：文字检查无从做起');
       }
     } catch (e) { add('page', e.exitCode === EXIT.TIMEOUT ? 'fail' : 'env', `页面探测失败：${e.message}`); }
-    finally { fs.rmSync(tmp, { recursive: true, force: true }); undo(); }
+    finally { drop(); }
   }
 
   // 离屏入口探测：backend = webgpu 或目录里带 offscreen.mjs 的双实现作品
@@ -213,6 +247,12 @@ export async function checkCommand(opts, positionals) {
         }
       } catch (e) { add('offscreen', e.exitCode === EXIT.TIMEOUT ? 'fail' : 'env', `离屏探测失败：${e.message}`); }
     }
+  }
+
+  // 网页画字的作品：打开页面隔几帧抽一次，查文字那一组（D 带网页叠层的也在这里）
+  if (film.route !== 'b' && profile && !(fonts && !fonts.ok) && !checks.some(c => ['page', 'gpu', 'offscreen', 'offscreen-gpu'].includes(c.id) && c.status !== 'pass' && c.status !== 'info')) {
+    const inputs = qaInputs({ film, runDir: film.dir, width: profile.width, height: profile.height, renderer: opts.renderer });
+    if (inputs.pageDir) early(await pageTexts(exec, { filmFile: path.join(film.dir, 'film.json'), pageDir: inputs.pageDir, size: [profile.width, profile.height], profile, offscreen: inputs.offscreen, fps: profile.fps }));
   }
 
   // 闸门要求；新片先看需求和镜头说明写清楚没有

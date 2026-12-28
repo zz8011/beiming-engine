@@ -32,6 +32,7 @@ import { preflight as envPreflight } from '../../env/preflight.mjs';
 import { USAGE_RECEIPT_ENV, writeUsageReceipt } from '../../../engine/render/lib/usage.mjs';
 import { OUTPUTS_MANIFEST_ENV, SAME_PRESS_MS } from '../../../core/foundation/cli.mjs';
 import { fontsCheck } from './fonts.mjs';
+import { soundPrecheck } from './early-checks.mjs';
 import { pythonEnv } from '../../../core/foundation/python.mjs';
 import { findSh, shFix } from '../../env/lib/sh.mjs';
 import { loadFilm, cutsOf, resolveRenderer } from './spec.mjs';
@@ -256,6 +257,8 @@ export async function openSession({ command, kind, filmArg, opts, plan = null, p
     outRoot, run, lock, pyInfo: py, python: py.cmd, pythonArgs: py.args, pythonExe: py.executable, sh: sh.path, tools, git, env, usageReceiptFile, warnings, notes, startedAt: new Date().toISOString(), repoBefore,
     art: {}, meta: {}, steps: [], timing: {}, qa: null, technical: null, gpu: null, nativeDevice: null, r3d: null, ptRuntime: null, outputs: [],
     sizeWork: !!p.sizeWork, filmEffective: null,
+    // 混音一出来就查声画（engine/render/build.mjs 的 mix、B 的 prepare 调）
+    afterMix: soundPrecheck,
     legacy: new Legacy(path.join(run.work, 'legacy-backup')), media, rel, hashTree, hashJson, fileHash, supports,
     log: m => process.stderr.write(`${m}\n`),
     warn: (code, message) => { warnings.push({ code, message }); process.stderr.write(`[警告] ${message}\n`); },
