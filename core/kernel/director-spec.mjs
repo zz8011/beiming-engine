@@ -315,6 +315,12 @@ function prepareSpec(spec, rawOptions = {}) {
     const start = cursor;
     checkShotFrames(shot, i, at, start, out);
     cursor = out;
+    if (cutExt !== undefined) {
+      const duration = out - start;
+      if (!Number.isSafeInteger(cutExt.sourceStart + duration) || cutExt.sourceStart + duration > cutExt.sourceTotal) {
+        fail('DIRECTORSPEC_INVALID_CUT_RANGE', `${at}/extensions/beiming.cut/sourceStart`, cutExt.sourceStart, `使 sourceStart + duration (${duration}) <= sourceTotal (${cutExt.sourceTotal}) 的安全整数`);
+      }
+    }
     shot.audio_beat_map?.beats?.forEach((b, j) => {
       nonBlank(b.label, `${at}/audio_beat_map/beats/${j}/label`);
       if (b.at_sec > shot.duration_sec) fail('DIRECTORSPEC_BEAT_OUT_OF_RANGE', `${at}/audio_beat_map/beats/${j}/at_sec`, b.at_sec, `<= ${shot.duration_sec}`);
@@ -481,17 +487,20 @@ export function compileDirectorSpecToOtio(spec, options = {}) {
       rawCues.push({ local, global: shotIn + local, name: `${id}:sfx:${j}`, color: 'ORANGE', payload: { cue_type: 'sfx_cue', shot_id: id, cue_id: cueId } });
     });
     rawCues.sort((a, b) => a.local - b.local || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    const clipMarkers = rawCues.map(c => ({
-      OTIO_SCHEMA: 'Marker.2', name: c.name, color: c.color, marked_range: tr(c.global, 1),
+    const cutStart = shot.extensions?.['beiming.cut']?.sourceStart;
+    const makeMarker = (c, startFrame) => ({
+      OTIO_SCHEMA: 'Marker.2', name: c.name, color: c.color, marked_range: tr(startFrame, 1),
       metadata: { [DIRECTOR_SPEC_EXTENSION_NS]: c.payload },
-    }));
-    trackMarkers.push(...clipMarkers);
+    });
+    const timelineMarkers = rawCues.map(c => makeMarker(c, c.global));
+    const videoMarkers = cutStart === undefined ? timelineMarkers : rawCues.map(c => makeMarker(c, cutStart + c.local));
+    trackMarkers.push(...timelineMarkers);
     audioClips.push({
       OTIO_SCHEMA: 'Clip.2', name: `${id}:audio`, source_range: tr(shotIn, shotFrames),
-      ...(clipMarkers.length ? { markers: clipMarkers } : {}),
+      ...(timelineMarkers.length ? { markers: timelineMarkers } : {}),
       metadata: { [DIRECTOR_SPEC_EXTENSION_NS]: { shot_id: id, ...(abm ? { audio_beat_map: abm } : {}) } },
     });
-    return clipMarkers.length ? { ...clip, markers: clipMarkers } : clip;
+    return videoMarkers.length ? { ...clip, markers: videoMarkers } : clip;
   });
   const tracks = [{ ...base.tracks.children[0], children: videoClips }];
   if (trackMarkers.length) tracks.push({ OTIO_SCHEMA: 'Track.1', name: 'audio_cues', kind: 'Audio', markers: trackMarkers, children: audioClips });

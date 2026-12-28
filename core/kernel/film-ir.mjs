@@ -95,10 +95,16 @@ function validateShotExtensions(shot, path) {
     if (cut.sourceStart >= cut.sourceTotal) {
       fail(pointer(cutAt, 'sourceStart'), cut.sourceStart, `小于 sourceTotal (${cut.sourceTotal}) 的非负整数`);
     }
+    if (uint(shot.in) && positive(shot.out) && shot.out > shot.in) {
+      const duration = shot.out - shot.in;
+      if (!Number.isSafeInteger(cut.sourceStart + duration) || cut.sourceStart + duration > cut.sourceTotal) {
+        fail(pointer(cutAt, 'sourceStart'), cut.sourceStart, `使 sourceStart + duration (${duration}) <= sourceTotal (${cut.sourceTotal}) 的安全整数`);
+      }
+    }
     field(cut, cutAt, 'grainStart', uint, '非负整数 grainStart');
     field(cut, cutAt, 'sharedClockId', isValidShotId, '字母开头、仅含 [A-Za-z0-9_-] 且长度 <= 64 的非保留时钟标识');
     field(cut, cutAt, 'cutMode', choice('hard', 'portal-occlusion'), 'hard 或 portal-occlusion');
-    field(cut, cutAt, 'note', v => text(v) && v.length <= 400, '长度 <= 400 的非空备注', true);
+    field(cut, cutAt, 'note', v => text(v) && Array.from(v).length <= 400, '长度 <= 400 字符的非空备注', true);
   }
   if (Object.hasOwn(shot.extensions, 'beiming.look')) {
     const look = shot.extensions['beiming.look'], lookAt = pointer(extAt, 'beiming.look');

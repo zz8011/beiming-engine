@@ -330,6 +330,95 @@ test('PR-E1 L2 必红负测：非法扩展、sourceStart>=sourceTotal、重叠�
   assertFail(() => otioToFilmIr(tamperedAvail), 'INVALID_OTIO_SPINE_RANGE', '/tracks/children/0/children/0/media_reference/available_range');
 });
 
+test('PR-E1 Codex P2 闭环 (F1/F2/F3)：完整 source 区间校验、Unicode code-point 计数与 video markers 重基准', () => {
+  // F1 正向边界：sourceStart + duration === sourceTotal 合法且 OTIO 往返一致
+  const exactBoundaryCut = { ...VALID_CUT, sourceStart: 432, sourceTotal: 480 };
+  const boundarySpec = specWithExt({ 'beiming.cut': exactBoundaryCut });
+  const boundaryOtio = compileDirectorSpecToOtio(boundarySpec);
+  assert.equal(boundaryOtio.tracks.children[0].children[0].source_range.start_time.value, 432);
+  assert.equal(boundaryOtio.tracks.children[0].children[0].source_range.duration.value, 48);
+  assert.deepEqual(otioToFilmIr(boundaryOtio).shots[0].extensions['beiming.cut'], exactBoundaryCut);
+  posSamples += 1;
+
+  // F1 负测：sourceStart + duration > sourceTotal 与 MAX_SAFE_INTEGER 溢出在全链路 fail-closed
+  const overrunCut = { ...VALID_CUT, sourceStart: 479, sourceTotal: 480 };
+  assertFail(() => validateDirectorSpec(specWithExt({ 'beiming.cut': overrunCut })), 'DIRECTORSPEC_INVALID_CUT_RANGE', '/shots/0/extensions/beiming.cut/sourceStart');
+  assertFail(() => compileDirectorSpecToFilmIR(specWithExt({ 'beiming.cut': overrunCut })), 'DIRECTORSPEC_INVALID_CUT_RANGE', '/shots/0/extensions/beiming.cut/sourceStart');
+  assertFail(() => compileFilmIR(baseFilmIr({ shots: [{ id: 'S001', in: 0, out: 48, backend: 'webgpu', module: 'a.mjs', colorRef: 'linear', extensions: { 'beiming.cut': overrunCut } }] })), 'INVALID_VALUE', '/shots/0/extensions/beiming.cut/sourceStart');
+  assertFail(() => filmIrToOtio(baseFilmIr({ shots: [{ id: 'S001', in: 0, out: 48, backend: 'webgpu', module: 'a.mjs', colorRef: 'linear', extensions: { 'beiming.cut': overrunCut } }] })), 'INVALID_OTIO_SPINE_RANGE', '/shots/0/extensions/beiming.cut/sourceStart');
+
+  const tamperedOverrunOtio = structuredClone(boundaryOtio);
+  tamperedOverrunOtio.tracks.children[0].children[0].source_range.start_time.value = 479;
+  tamperedOverrunOtio.tracks.children[0].children[0].metadata[BEIMING_OTIO_NS].extensions['beiming.cut'].sourceStart = 479;
+  assertFail(() => otioToFilmIr(tamperedOverrunOtio), 'INVALID_OTIO_SPINE_RANGE', '/tracks/children/0/children/0/metadata/org.wonderx.beiming/extensions/beiming.cut/sourceStart');
+
+  const maxSafeCut = { ...VALID_CUT, sourceStart: Number.MAX_SAFE_INTEGER - 1, sourceTotal: Number.MAX_SAFE_INTEGER };
+  assertFail(() => validateDirectorSpec(specWithExt({ 'beiming.cut': maxSafeCut })), 'DIRECTORSPEC_INVALID_CUT_RANGE', '/shots/0/extensions/beiming.cut/sourceStart');
+  assertFail(() => compileFilmIR(baseFilmIr({ shots: [{ id: 'S001', in: 0, out: 48, backend: 'webgpu', module: 'a.mjs', colorRef: 'linear', extensions: { 'beiming.cut': maxSafeCut } }] })), 'INVALID_VALUE', '/shots/0/extensions/beiming.cut/sourceStart');
+  assertFail(() => filmIrToOtio(baseFilmIr({ shots: [{ id: 'S001', in: 0, out: 48, backend: 'webgpu', module: 'a.mjs', colorRef: 'linear', extensions: { 'beiming.cut': maxSafeCut } }] })), 'INVALID_OTIO_SPINE_RANGE', '/shots/0/extensions/beiming.cut/sourceStart');
+
+  // F2 正向边界：201 个与 400 个 supplementary Unicode 字符（UTF-16 长度 402/800）与 Schema maxLength 一致通过编译
+  for (const count of [201, 400]) {
+    const emojiNote = '🎬'.repeat(count);
+    const plan = compileDirectorSpecToFilmIR(specWithExt({ 'beiming.cut': { ...VALID_CUT, note: emojiNote } }));
+    assert.equal(plan.shots[0].extensions['beiming.cut'].note, emojiNote);
+    const otio = compileDirectorSpecToOtio(specWithExt({ 'beiming.cut': { ...VALID_CUT, note: emojiNote } }));
+    assert.equal(otioToFilmIr(otio).shots[0].extensions['beiming.cut'].note, emojiNote);
+    posSamples += 1;
+  }
+
+  // F2 负测：401 个 supplementary Unicode 字符被 Schema 与 FilmIR 双重拒收
+  const tooLongNote = '🎬'.repeat(401);
+  assertFail(() => validateDirectorSpec(specWithExt({ 'beiming.cut': { ...VALID_CUT, note: tooLongNote } })), 'DIRECTORSPEC_SCHEMA_INVALID', '/shots/0/extensions/beiming.cut/note');
+  assertFail(() => compileFilmIR(baseFilmIr({ shots: [{ id: 'S001', in: 0, out: 48, backend: 'webgpu', module: 'a.mjs', colorRef: 'linear', extensions: { 'beiming.cut': { ...VALID_CUT, note: tooLongNote } } }] })), 'INVALID_VALUE', '/shots/0/extensions/beiming.cut/note');
+
+  // F3 正向与往返：beiming.cut + beat/TTS/SFX cues 混用时，video markers 重基准至 sourceStart + local，audio/track markers 保持 timeline clock
+  const cuedSpec = baseSpec({
+    shots: [
+      {
+        shot_id: 'S001',
+        duration_sec: 2,
+        render_tier: 'webgpu_final',
+        audio_beat_map: {
+          beats: [{ at_sec: 0.5, kind: 'accent' }],
+          tts_anchors: [{ anchor_id: 'a1', at_sec: 1.0, text_token: 'hello' }],
+          sfx_cue_ids: ['sfx_tick'],
+        },
+        extensions: { 'beiming.cut': VALID_CUT },
+      },
+      {
+        shot_id: 'S002',
+        duration_sec: 1,
+        render_tier: 'webgpu_final',
+        audio_beat_map: {
+          beats: [{ at_sec: 0.5, kind: 'downbeat' }],
+          symbolic_tts_anchors: [{ anchor_id: 's1', frame: 54, text: 'tick' }],
+        },
+        extensions: { 'beiming.cut': { sourceStart: 168, sourceTotal: 480, grainStart: 96, sharedClockId: 'clk_main', cutMode: 'hard' } },
+      },
+    ],
+  });
+  const cuedOtio = compileDirectorSpecToOtio(cuedSpec);
+  const videoClips = cuedOtio.tracks.children[0].children;
+  const audioTrack = cuedOtio.tracks.children[1];
+  const audioClips = audioTrack.children;
+
+  // Video clip 0 (source_range [120, 168)): sfx@0 -> 120, beat@12 -> 132, tts@24 -> 144
+  assert.deepEqual(videoClips[0].markers.map(m => m.marked_range.start_time.value), [120, 132, 144]);
+  // Video clip 1 (source_range [168, 192)): stts@local 6 -> 174, beat@local 12 -> 180
+  assert.deepEqual(videoClips[1].markers.map(m => m.marked_range.start_time.value), [174, 180]);
+  // Audio clips & track markers 留在 timeline/audio clock
+  assert.deepEqual(audioClips[0].markers.map(m => m.marked_range.start_time.value), [0, 12, 24]);
+  assert.deepEqual(audioClips[1].markers.map(m => m.marked_range.start_time.value), [54, 60]);
+  assert.deepEqual(audioTrack.markers.map(m => m.marked_range.start_time.value), [0, 12, 24, 54, 60]);
+  // OTIO 往返一致
+  const cuedRoundTrip = otioToFilmIr(cuedOtio);
+  assert.deepEqual(cuedRoundTrip.shots.map(s => [s.id, s.in, s.out]), [['S001', 0, 48], ['S002', 48, 72]]);
+  assert.equal(cuedRoundTrip.shots[0].extensions['beiming.cut'].sourceStart, 120);
+  assert.equal(cuedRoundTrip.shots[1].extensions['beiming.cut'].sourceStart, 168);
+  posSamples += 1;
+});
+
 test('PR-E1 样本分母守卫：pos >= 3 且 neg >= 15 并打印真实分母', (t) => {
   assert.ok(posSamples >= 3, `正样本分母不足：${posSamples}`);
   assert.ok(negSamples >= 15, `负样本分母不足：${negSamples}`);

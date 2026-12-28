@@ -87,11 +87,14 @@ function checkedShot(shot, path) {
   if (!uint(shot.out) || shot.out <= shot.in) fail(`${path}/out`, shot.out, '大于起点的整数终点', 'INVALID_OTIO_SPINE_SHOT');
 }
 
-function checkedCutExtension(cut, path) {
+function checkedCutExtension(cut, path, duration) {
   if (!plainRecord(cut)) fail(path, cut, 'beiming.cut 扩展对象', 'INVALID_OTIO_SPINE_METADATA');
   if (!uint(cut.sourceStart)) fail(`${path}/sourceStart`, cut.sourceStart, '非负整数 sourceStart', 'INVALID_OTIO_SPINE_METADATA');
   if (!uint(cut.sourceTotal) || cut.sourceTotal <= 0) fail(`${path}/sourceTotal`, cut.sourceTotal, '正整数 sourceTotal', 'INVALID_OTIO_SPINE_METADATA');
   if (cut.sourceStart >= cut.sourceTotal) fail(`${path}/sourceStart`, cut.sourceStart, `小于 sourceTotal (${cut.sourceTotal})`, 'INVALID_OTIO_SPINE_RANGE');
+  if (duration !== undefined && (!Number.isSafeInteger(cut.sourceStart + duration) || cut.sourceStart + duration > cut.sourceTotal)) {
+    fail(`${path}/sourceStart`, cut.sourceStart, `使 sourceStart + duration (${duration}) <= sourceTotal (${cut.sourceTotal}) 的安全整数范围`, 'INVALID_OTIO_SPINE_RANGE');
+  }
   if (!uint(cut.grainStart)) fail(`${path}/grainStart`, cut.grainStart, '非负整数 grainStart', 'INVALID_OTIO_SPINE_METADATA');
   if (!isValidShotId(cut.sharedClockId)) fail(`${path}/sharedClockId`, cut.sharedClockId, '安全非保留时钟标识', 'INVALID_OTIO_SPINE_METADATA');
   if (cut.cutMode !== 'hard' && cut.cutMode !== 'portal-occlusion') fail(`${path}/cutMode`, cut.cutMode, 'hard 或 portal-occlusion', 'INVALID_OTIO_SPINE_METADATA');
@@ -154,7 +157,7 @@ export function filmIrToOtio(ir) {
       validateAudioBackfill(shot.audio_backfill, shot.id, parsedFps, `${path}/audio_backfill`, { in: shot.in, out: shot.out });
     }
     const cut = shot.extensions?.['beiming.cut'] !== undefined
-      ? checkedCutExtension(shot.extensions['beiming.cut'], `${path}/extensions/beiming.cut`)
+      ? checkedCutExtension(shot.extensions['beiming.cut'], `${path}/extensions/beiming.cut`, shot.out - shot.in)
       : undefined;
     const metadata = {};
     metadata[BEIMING_NS] = {
@@ -351,10 +354,10 @@ export function otioToFilmIr(timeline) {
       fail(`${path}/metadata/${BEIMING_NS}`, rawNs, '对象', 'INVALID_OTIO_SPINE_METADATA');
     }
     const ns = rawNs ?? {};
-    const cut = ns.extensions?.['beiming.cut'] !== undefined
-      ? checkedCutExtension(ns.extensions['beiming.cut'], `${path}/metadata/${BEIMING_NS}/extensions/beiming.cut`)
-      : undefined;
     const { start, duration } = clipTime(clip, path, fps);
+    const cut = ns.extensions?.['beiming.cut'] !== undefined
+      ? checkedCutExtension(ns.extensions['beiming.cut'], `${path}/metadata/${BEIMING_NS}/extensions/beiming.cut`, duration)
+      : undefined;
     let shotIn, shotOut;
     if (cut !== undefined) {
       if (start !== cut.sourceStart) {
