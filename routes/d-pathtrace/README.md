@@ -62,7 +62,7 @@ films/<名字>/
   out/<run-id>/   出片产物（master.mp4、web.mp4、poster.jpg、contact.jpg、player.html、run.json、qa/report.json），永不提交
 ```
 
-运行目录 `out/<run-id>/` 内：`work/scene.bundle.js` 是 `esbuild` 打包出的单文件场景，`work/scene.render.js` 是它去掉渲染时没读过的采样数后、供 `threert-render serve` 的 QuickJS 环境热加载的那份，`work/texts.json` 是探测阶段导出的逐帧三维文字像素包围盒；帧序列按场景哈希缓存在 `out/cache/pt-frames/`：只改采样数（`spp`、`shotSpp`），采样数没变的帧直接硬链接复用；先用 `beiming film stills` 或 `beiming film render films/<名> --shot S02` 渲好的帧，出成片时照用。场景代码或 `film.json` 的其他内容（包括署名、音量这类不影响画面的）改了，全片重渲；渲染时场景代码自己读了的采样数改了，也全片重渲，先单独渲好的帧也可能用不上。
+运行目录 `out/<run-id>/` 内：`work/scene.bundle.js` 是 `esbuild` 打包出的单文件场景，`work/scene.render.js` 是它去掉渲染时没读过的采样数后、供 `threert-render serve` 的 QuickJS 环境热加载的那份，`work/texts.json` 是探测阶段导出的逐帧三维文字像素包围盒；帧序列按场景哈希缓存在 `out/cache/pt-frames/`：只改采样数（`spp`、`shotSpp`），采样数没变的帧直接硬链接复用；先用 `beiming film stills` 或 `beiming film render films/<名> --shot S02` 渲好的帧，出成片时照用；渲到一半停下（Ctrl+C、出错、断电），渲好的帧也留着，再跑同一条命令只渲剩下的。场景代码或 `film.json` 的其他内容（包括署名、音量这类不影响画面的）改了，全片重渲；渲染时场景代码自己读了的采样数改了，也全片重渲，先单独渲好的帧也可能用不上。
 
 ## 能力清单
 

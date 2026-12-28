@@ -10,7 +10,7 @@
 //   onCleanup(fn) / trackChild(cp) / runCleanups()   登记清理动作与子进程；退出、出错、收到信号时统一清理
 //   installSignalHandlers(opts)  SIGINT → 清理后 exit 130；SIGTERM → 清理后 exit 143（--json 时写出终止信封）
 //   log(...)                     供人阅读的日志，一律写 stderr
-import { commandEnvelope, scanArgv } from '../../../core/foundation/cli.mjs';
+import { SAME_PRESS_MS, commandEnvelope, scanArgv } from '../../../core/foundation/cli.mjs';
 import { QaError, EXIT } from '../../../engine/render/lib/qa-error.mjs';
 import { killChildren } from '../../../engine/render/lib/qa-process.mjs';
 export { QaError, EXIT };
@@ -101,23 +101,27 @@ export function withTimeout(promise, ms, onTimeout) {
   return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 }
 
-export async function runCleanups() {
+// 两处同时收尾时，后来的等先来的做完再往下走（否则正文出错在收尾、中断又到，会没收完就退出）
+let cleaning = Promise.resolve();
+export function runCleanups() {
   killChildren();
-  while (cleanups.length) {
-    const fn = cleanups.pop();
-    try { await withTimeout(Promise.resolve().then(fn), 5000, () => undefined); } catch { /* 清理失败不再抛 */ }
-  }
+  return (cleaning = cleaning.then(async () => {
+    while (cleanups.length) {
+      const fn = cleanups.pop();
+      try { await withTimeout(Promise.resolve().then(fn), 5000, () => undefined); } catch { /* 清理失败不再抛 */ }
+    }
+  }));
 }
 let installed = false;
 export function installSignalHandlers({ json = false, command = 'qa', onSignal = null, stdout = process.stdout, exit = code => process.exit(code) } = {}) {
   if (installed) return () => {};
   installed = true;
-  let signalled = false;
+  let signalled = false, signalledAt = 0;
   const handlers = [];
   for (const [sig, code] of [['SIGINT', EXIT.SIGINT], ['SIGTERM', EXIT.SIGTERM]]) {
     const handler = () => {
-      if (signalled) return;
-      signalled = true;
+      if (signalled) { if (performance.now() - signalledAt >= SAME_PRESS_MS) exit(code); return; }
+      signalled = true; signalledAt = performance.now();
       log(`收到 ${sig}，正在清理子进程与临时文件…`);
       onSignal?.(sig, code);
       runCleanups().finally(() => {
@@ -141,7 +145,7 @@ export function installSignalHandlers({ json = false, command = 'qa', onSignal =
         try { stdout.write('', bye); } catch { bye(); }
       });
     };
-    process.once(sig, handler);
+    process.on(sig, handler);
     handlers.push([sig, handler]);
   }
   return () => {

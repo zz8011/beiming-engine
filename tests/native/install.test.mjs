@@ -1882,7 +1882,7 @@ test('检出里的发版清单是 pending-ci：必须锚定缓存目录之外的
   const origBin = readFileSync(installed.exe);
 
   // 负向 1（Fail-Closed）：无任何外部已安装 beiming-engine-server 发版清单 → 两处双双拒绝
-  await assert.rejects(resolveRuntime({ env: bareEnv, root: fakeCheckout }), e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime');
+  await assert.rejects(resolveRuntime({ env: bareEnv, root: fakeCheckout }), e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime' && !/install r3d/.test(e.hint));
   assert.throws(
     () => verifyR3dD21Lock({ env: bareEnv, repoRoot: fakeCheckout, lockPath: 'engine/native/runtime.lock.json', requireBinary: true }),
     e => e.code === 'ENV_BACKEND_UNAVAILABLE',
@@ -1926,6 +1926,11 @@ test('检出里的发版清单是 pending-ci：必须锚定缓存目录之外的
   writeFileSync(installed.exe, evilBin, { mode: 0o755 });
   writeFileSync(markPath, JSON.stringify(evilMark, null, 2) + '\n');
   await assert.rejects(resolveRuntime({ env: envWithPrefix, root: fakeCheckout }), e => e.exitCode === EXIT.ENV && e.code === 'env.runtime-hash');
+  await assert.rejects(resolveRuntime({ env: envWithPrefix, root: fakeCheckout }), e => !/install r3d/.test(e.hint));
+  // 只换可执行文件、没改安装清单 → 明说被替换或改动过
+  writeFileSync(markPath, origMarkText);
+  await assert.rejects(resolveRuntime({ env: envWithPrefix, root: fakeCheckout }), e => e.code === 'env.runtime-hash' && /被替换或改动过/.test(e.message));
+  writeFileSync(markPath, JSON.stringify(evilMark, null, 2) + '\n');
   assert.throws(
     () => verifyR3dD21Lock({ env: envWithPrefix, repoRoot: fakeCheckout, lockPath: 'engine/native/runtime.lock.json', requireBinary: true }),
     e => e.code === 'ENV_BACKEND_UNAVAILABLE',
@@ -1933,6 +1938,41 @@ test('检出里的发版清单是 pending-ci：必须锚定缓存目录之外的
   writeFileSync(installed.exe, origBin, { mode: 0o755 });
   chmodSync(installed.exe, 0o755);
   writeFileSync(markPath, origMarkText);
+
+  // 负向 2b：渲染程序没人动过，只是和登记的不是同一版装的 → 照样拒绝，但不说成被改动过；这份引擎没有现成的，提示就不叫人去跑必定失败的 install r3d
+  const otherPrefix = join(work, 'npm-other-release');
+  const otherManifest = JSON.parse(JSON.stringify({ ...syn.manifest, releaseTag: 'v9.9.9' }));
+  for (const entry of Object.values(otherManifest.platforms)) entry.binarySha256 = 'e'.repeat(64);
+  writeExternalPkg(join(otherPrefix, 'lib', 'node_modules', 'beiming-engine-server'), otherManifest);
+  await assert.rejects(resolveRuntime({ env: { ...bareEnv, npm_config_prefix: otherPrefix }, root: fakeCheckout }), e => {
+    assert.equal(e.code, 'env.runtime-hash');
+    assert.match(e.message, /发版登记（v9\.9\.9）里的不是同一份/);
+    assert.doesNotMatch(e.message, /替换|改动/);
+    assert.match(e.hint, /没有适合本机的现成渲染程序/);
+    assert.doesNotMatch(e.hint, /install r3d/);
+    return true;
+  });
+  // 机器上只有这一版没登记的包 → 说清装的是哪一版、这一版引擎还没登记，不只丢一句清单没就绪
+  const selfPrefix = join(work, 'npm-self-pending');
+  const selfManifest = JSON.parse(JSON.stringify(syn.manifest));
+  for (const entry of Object.values(selfManifest.platforms)) Object.assign(entry, { status: 'pending-ci', binarySha256: '' });
+  writeExternalPkg(join(selfPrefix, 'lib', 'node_modules', 'beiming-engine-server'), selfManifest);
+  await assert.rejects(resolveRuntime({ env: { ...bareEnv, npm_config_prefix: selfPrefix }, root: fakeCheckout }), e => e.code === 'env.bad-runtime'
+    && /装好的渲染程序（[^）]*v[^）]+）没法核对，不能用：这一版引擎（[^）]+）还没登记/.test(e.message));
+  // 装好的包里没有源码：R3D_BIN 指着一个不是装出来的程序时叫人重装或改 R3D_BIN，不叫人去查仓库检出
+  const packagedReady = join(work, 'packaged-ready');
+  writeCheckout(packagedReady, { manifest: syn.manifest });
+  const strayBin = join(work, 'stray', 'bin', 'beiming-r3d');
+  mkdirSync(dirname(strayBin), { recursive: true });
+  writeFileSync(strayBin, 'stray', { mode: 0o755 });
+  await assert.rejects(resolveRuntime({ env: { ...bareEnv, R3D_BIN: strayBin }, root: packagedReady }), e => {
+    assert.match(e.hint, /beiming install r3d 重新装一份；设过 R3D_BIN 的/);
+    return true;
+  });
+  // 登记齐全的引擎里装着别的版本 → 同样不说成被改动过，叫人重装
+  const readyCheckout = join(work, 'checkout-ready');
+  writeCheckout(readyCheckout, { manifest: otherManifest });
+  await assert.rejects(resolveRuntime({ env: bareEnv, root: readyCheckout }), e => e.code === 'env.runtime-hash' && /不是同一份/.test(e.message) && /beiming install r3d/.test(e.hint));
 
   // 负向 3：同时篡改动态库 + 重写 .beiming-runtime.json → 两处必须双双拒绝
   const libFile = join(dirname(installed.exe), bundleLibName());

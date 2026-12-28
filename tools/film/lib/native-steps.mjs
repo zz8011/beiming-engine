@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT } from './repo.mjs';
 import { addUsageRecord } from './session.mjs';
-import { BUILD_HINT, discoverCachedRuntime } from '../../../engine/native/runtime.mjs';
+import { BUILD_HINT, REINSTALL_HINT, discoverCachedRuntime } from '../../../engine/native/runtime.mjs';
 
 const NATIVE = path.join(ROOT, 'engine/render/native.mjs');
 const PREPARE = path.join(ROOT, 'engine/native/prepare.mjs');
@@ -59,7 +59,7 @@ export function requireRaea(ctx) {
               ? `R3D_BIN 版本是 ${r.version}，runtime.lock.json 锁定为 ${r.expectedVersion}`
               : `R3D_BIN 源码树 ${r.sourceTree || '缺失'} 与 runtime.lock.json（${r.expectedSourceTree}）不一致（已过期）`;
   ctx.fail(3, 'r3d-missing', `B 路线原生运行时不可用（${why}）`,
-    BUILD_HINT);
+    r.reason === 'unset' ? BUILD_HINT : REINSTALL_HINT);
 }
 
 // 从运行时日志里认出实际设备、图形后端与编码器（日志没写的不猜，写 null）
@@ -142,7 +142,7 @@ function nativeStep({ kind }) {
       const nd = path.join(ctx.run.dir, 'native');
       // 显卡秒：原生渲染器把用量定稿（或 unmetered）写进 native/run.json，起进程前先登记
       addUsageRecord(ctx, path.join(nd, 'run.json'));
-      // 原生入口自己的网页版与机器 QA 交给编排器的交付步骤（网页版、AIGC 标识、联系表、QA 门三条路线同一套）
+      // 原生入口自己的网页版与机器 QA 交给编排器的交付步骤（网页版、AIGC 标识、联系表、QA 门四条路线同一套）
       const args = [NATIVE, ctx.film.dir, '--run-dir', nd, '--json', '--skip-qa', '--no-web', '--quality', draft ? 'draft' : 'master'];
       if (ctx.opts.timeout) args.push('--timeout', String(ctx.opts.timeout));
       await ctx.exec(process.execPath, args, { label: draft ? '原生预演' : '原生渲染', env: ctx.env, timeoutSec: ctx.opts.timeout || Math.round(300 + ctx.frames * 2), stallSec: ctx.opts.stall || 600, ipcStop: true });

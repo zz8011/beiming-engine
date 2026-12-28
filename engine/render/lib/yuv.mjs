@@ -10,6 +10,7 @@
 //                                        页面按它选镜头，硬切前一帧的曝光不混进下一镜；单样本只调 render(t)
 //   shotLock({ frame, start, fps, pageFps })   超采样时交给页面的选镜依据，成片采集、QA 重放、静帧、试渲共用这一条规则
 import { RenderError } from './errors.mjs';
+import { contextLostHint } from './gpu.mjs';
 import { evaluateReturning } from './patch-check.mjs';
 
 const clampByte = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -629,7 +630,7 @@ export async function captureGpuFrame(film, t, {
   res.b64 = null;
   if (res.faults > 0) {
     throw new RenderError('failure.context-lost', `${where}：WebGL 上下文丢失`, {
-      hint: '显存不够、驱动重置（Windows TDR）或页面调用了 loseContext：减少 --workers 或尺寸，查共享 GPU 上的其他任务',
+      hint: contextLostHint(film.info?.angle),
     });
   }
   film.check();

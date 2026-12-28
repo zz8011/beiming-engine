@@ -14,6 +14,7 @@ import path from 'node:path';
 import { EXIT, FilmError, usage } from '../lib/exit.mjs';
 import { ROOT, rel } from '../lib/repo.mjs';
 import { loadFilm } from '../lib/spec.mjs';
+import { rebuildCommand } from '../lib/profiles.mjs';
 import { GATES, GATE_KIND, GATE_LABEL, STATE_LABEL, SOURCE_KINDS, gateStatus, buildRecord, writeRecord, recordWaivers, hashFiles, sourceOf, repoRelIfInside, pathBaseOf, kindOfFile } from '../lib/gates.mjs';
 import { readLatest, writeAtomic, listRuns, jobOf } from '../lib/rundir.mjs';
 import { readFinalSummaries } from '../lib/finals.mjs';
@@ -131,7 +132,7 @@ function findRun(film, outRoot, gate, runId) {
   // look / animatic 审的是给用户看的东西：编排跑完（outcome = complete）就能审；final 审交付件，必须技术验收通过
   const viewable = gate === 'final' ? ['passed', 'accepted'].includes(run.status) : (run.outcome === 'complete' || ['passed', 'accepted'].includes(run.status));
   if (!viewable) throw new FilmError(EXIT.CONTRACT, 'run-not-passed', `运行 ${id} 的状态是 ${run.status}${run.outcome ? `（${run.outcome}）` : ''}，不能拿来审`, gate === 'final' ? '终渲要先过机器 QA 门；修好后重新终渲' : '先修好并重新出给用户看的东西');
-  if (gate === 'final' && !run.final) throw new FilmError(EXIT.CONTRACT, 'final-needs-final-run', `运行 ${id} 不是终渲（没加 --final），final 闸只审终渲`, `beiming film build ${film.relDir} --final`);
+  if (gate === 'final' && !run.final) throw new FilmError(EXIT.CONTRACT, 'final-needs-final-run', `运行 ${id} 不是终渲（没加 --final），final 闸只审终渲`, rebuildCommand(film, { final: true, profile: run.profile }));
   return { id, dir, run };
 }
 

@@ -36,7 +36,7 @@
   cues       节拍表与事件表（与 engine/core/tempo.js 同一公式）、起音登记 Onsets、页面遥测 Kinematics、按事件类型分派拟音
   filmspec   声音侧读 film.json（v1 / v2）与交付档位；event_times / shot_spans 给声音脚本取同源时间
   qa         声音 QA 门（python -m engine.audio.qa；Node 入口 tools/audio/qa.mjs；film build 的 mix 步骤自动前置拦截）：含响度、真峰值、左右平衡、分轨掩蔽（music_dominance / music_buried）、对白清晰度（audio.dialogue）与可选纯 CPU 运动学音画同步（audio.sync），硬项不达标退出 4
-  cuecheck   声画拍点核对（python -m engine.audio.cuecheck；tools/audio/cuecheck.mjs）：三条路线通用的事件表（页面导出的 events.json，
+  cuecheck   声画拍点核对（python -m engine.audio.cuecheck；tools/audio/cuecheck.mjs）：四条路线通用的事件表（页面导出的 events.json，
              或 film.json v2 的 events[].beat / audio，timeline 三种写法），超差退出 4
   scorecache 配乐缓存的输入键：乐谱、时长、采样清单变了就拒绝静默沿用旧配乐
   voice      配音、字幕（SRT / WebVTT / ASS）、window.TEXTS 数据与口型提示（python -m engine.audio.voice；tools/audio/voice.mjs；film build 自动发现 dialogue.json 构建；见 voice/README.md）

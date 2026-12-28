@@ -11,12 +11,13 @@ import { contactPlan } from '../../tools/film/lib/deliver.mjs';
 import { RUN_ID_RE, createRunDir, acquireLock, setLatest, readLatest, listRuns } from '../../tools/film/lib/rundir.mjs';
 import { Legacy } from '../../tools/film/lib/legacy.mjs';
 import * as cache from '../../tools/film/lib/cache.mjs';
-import { resolveProfile, framesAt, BUILTIN } from '../../tools/film/lib/profiles.mjs';
+import { rebuildCommand, resolveProfile, framesAt, BUILTIN } from '../../tools/film/lib/profiles.mjs';
 import { parseFilm, shotsAt, cutsOf, normalizeRoute, resolveRenderer } from '../../tools/film/lib/spec.mjs';
 import { gateStatus as rawGateStatus, assertFinalAllowed as rawAssertFinalAllowed, passes, reviewProblems, buildRecord, writeRecord, recordWaivers, sourceOf, repoRelIfInside, timingSnapshot, filmView, useBuiltinReviewLib } from '../../tools/film/lib/gates.mjs';
 import { reviewCommand } from '../../tools/film/commands/review.mjs';
+import { summarize } from '../../tools/film/commands/build.mjs';
 import { imageSize, encoderInfo, clickTrack, timecode, framemd5 } from '../../tools/film/lib/media.mjs';
-import { rerunCommand } from '../../tools/film/lib/session.mjs';
+import { rerunCommand, touchedSince } from '../../tools/film/lib/session.mjs';
 import { ROOT, cleanupTestRoot } from './helpers.mjs';
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 
@@ -1154,4 +1155,34 @@ test('网页版步骤（web）记录来源母版指纹并写入 step meta 与 ru
       assert.equal(await media.videoStreamSha256(exec, mp4), got, '容器加元数据后母版视频码流指纹不变');
     }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('终渲只跑一段：提示整片出片的命令带 --final；工作版不带', () => {
+  const next = final => summarize({ command: 'build', kind: 'build', final, film: { relDir: 'films/demo' }, run: { dir: path.join(ROOT, 'films/demo/out/r1') }, steps: [{ id: 'mix', status: 'done' }], outputs: [], warnings: [] }, { outcome: 'partial' })
+    .split('\n').at(-1).split('整片出片：')[1];
+  assert.deepEqual([next(true), next(false)], ['beiming film build films/demo --final', 'beiming film build films/demo']);
+});
+
+test('叫人重出的命令：用的不是作品自己的档位才带 --profile', () => {
+  const film = { relDir: 'films/demo', profileId: 'web-1080p24' };
+  assert.equal(rebuildCommand(film, { final: true, profile: { id: 'uhd-2160p24' } }), 'beiming film build films/demo --final --profile uhd-2160p24');
+  assert.equal(rebuildCommand(film, { final: true, profile: { id: 'web-1080p24' } }), 'beiming film build films/demo --final');
+  const listed = { ...film, raw: { deliveries: ['web-1080p24'] } };
+  assert.equal(rebuildCommand(listed, { final: true, profile: { id: 'uhd-2160p24' } }), 'beiming film build films/demo --final', '不在交付清单里的档位带上 --final 会被拒');
+  assert.equal(rebuildCommand(listed, { final: false, profile: { id: 'uhd-2160p24' } }), 'beiming film build films/demo --profile uhd-2160p24');
+  assert.equal(rebuildCommand({ relDir: 'films/demo', width: 1920, height: 1080, fps: 24 }, { final: false, profile: { id: 'web-1080p24' } }), 'beiming film build films/demo', '没写档位、按画幅对上的也算自己的');
+  assert.equal(rebuildCommand(film, { final: false, profile: { id: 'custom', custom: true } }), 'beiming film build films/demo');
+});
+
+test('改画幅的工作版：叫人出交付件的命令带 --final', () => {
+  const text = summarize({ command: 'build', kind: 'build', final: false, sizeWork: true, film: { relDir: 'films/demo' }, run: { dir: path.join(ROOT, 'films/demo/out/r1') }, steps: [], outputs: [], warnings: [] }, { outcome: 'complete', technicalAcceptance: { status: 'not-run' } });
+  assert.match(text, /要交付按档位出：beiming film build films\/demo --final --profile <档位>/);
+});
+
+test('运行期间作品目录以外的改动：另一部片同时出片自己写的不算，别的照报', () => {
+  const isFilm = d => ['films/a', 'films/b'].includes(d);
+  const touched = lines => touchedSince(new Set([' M docs/old.md']), new Set([' M docs/old.md', ...lines]), ['films/a', 'films/a/out'], isFilm).map(t => t.path);
+  assert.deepEqual(touched(['?? films/a/review/runs/1.json', '?? films/b/review/runs/20261226-1.json', '?? films/b/review/runs/20261226-1.json.77.tmp', '?? films/b/events.json', ' M films/b/timeline.json', '?? films/b/kinematics.json', '?? films/b/.events.json.place-77-1']), []);
+  const real = ['films/b/film.json', 'films/b/review/look-2026-12-26.json', 'docs/review/runs/1.json', 'engine/events.json', 'README.md'];
+  assert.deepEqual(touched(real.map(f => ` M ${f}`)), real);
 });

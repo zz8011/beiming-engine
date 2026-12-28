@@ -148,7 +148,7 @@ beiming film build films/my-film       # 完整出片（渲染画面 + 合成声
 
 常用后续命令：
 
-- **单独重渲或复检**：`beiming film render films/my-film`、`beiming film qa films/my-film`
+- **单独重渲或复检**：`beiming film render films/my-film --frames 0:24`（或 `--shot <镜头 id>`）、`beiming film qa films/my-film`
 - **查看状态与审片记录**：`beiming film status films/my-film`、`beiming film review`（使用 `--delivery-mode review` 人工闸门模式时记录批准与备注）
 
 `films/my-film/out/latest` 是只存运行号 `<run-id>` 的纯文本指针文件，不是目录（为兼容 Windows 不使用符号链接）。运行完成后，用下面任一方式查出本次 `<run-id>`，再打开目录 `films/my-film/out/<run-id>/`：

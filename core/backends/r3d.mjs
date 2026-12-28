@@ -318,7 +318,7 @@ function resolveExternalReleaseManifest({ env = {}, repoRoot = DEFAULT_REPO_ROOT
   if (!lockedVersion || !GIT_SHA1_RE.test(lockedTree)) return { ok: false, reason: 'incomplete', message: '检出 runtime.lock.json 缺少有效的 version 或 40 位 sourceTree，无法锚定外部发版清单' };
   const relPlat = releasePlatformKey(platform, arch);
   const forbidden = forbiddenCacheRoots({ env, installRoot, cacheDirs, platform });
-  let bestErr = { ok: false, reason: 'not-found', message: `检出清单处于 pending-ci，且未找到缓存目录之外匹配的已安装 ${EXTERNAL_PKG_NAME} 发版清单` };
+  let bestErr = { ok: false, reason: 'not-found', message: `这份引擎还没登记渲染程序的校验值，本机也没有装着登记了同一版本的 ${EXTERNAL_PKG_NAME}` };
   const recordErr = (err) => { if ((REASON_PRIORITY[err.reason] ?? 0) > (REASON_PRIORITY[bestErr.reason] ?? 0)) bestErr = err; };
   for (const pkgRoot of collectExternalPackageRoots({ env, repoRoot, platform })) {
     const pkgJson = path.join(pkgRoot, 'package.json');
@@ -336,7 +336,7 @@ function resolveExternalReleaseManifest({ env = {}, repoRoot = DEFAULT_REPO_ROOT
     if (typeof rel.sourceTree !== 'string' || rel.sourceTree !== lockedTree) { recordErr({ ok: false, reason: 'sourceTree-mismatch', message: `外部发版清单 sourceTree 与 runtime.lock.json 不符：${rel.sourceTree}` }); continue; }
     const entry = rel.platforms[relPlat];
     if (!plainRecord(entry) || entry.status !== 'ready' || !hasAllTrustAnchorHashes(entry)) {
-      recordErr({ ok: false, reason: 'incomplete', message: `外部发版清单平台 ${relPlat} 未就绪或缺少完整 64 位 SHA-256 校验值` }); continue;
+      recordErr({ ok: false, reason: 'incomplete', message: `这一版引擎还没登记 ${relPlat} 渲染程序的完整校验值` }); continue;
     }
     return { ok: true, manifest: rel };
   }
@@ -536,7 +536,7 @@ export function verifyR3dD21Lock({
     const expectedTree = String(releaseLock.sourceTree || lock?.sourceTree || '').trim();
     let binaryInfo = null;
     if (requireBinary) {
-      if (!resolvedBin || !fs.existsSync(resolvedBin)) throw d21Unavailable('/r3d/binary', '未找到已安装的 beiming-r3d 可执行文件（可运行 beiming install r3d 或设置 R3D_BIN）', resolvedBin ?? undefined);
+      if (!resolvedBin || !fs.existsSync(resolvedBin)) throw d21Unavailable('/r3d/binary', '未找到已安装的 beiming-r3d 可执行文件（装法见 beiming doctor --route b）', resolvedBin ?? undefined);
       binaryInfo = verifyBinaryInstall(resolvedBin, lock ?? releaseLock, expectedTree, { releaseEntry: relEntry, platform });
     }
     return Object.freeze({ ok: true, installMode: 'release', binaryPath: resolvedBin ?? null, sourceTreeSha256: expectedTree, ...(binaryInfo ? { installRoot: binaryInfo.installRoot, binarySha256: binaryInfo.binarySha256 } : {}), lock: Object.freeze({ ...(lock ?? releaseLock) }) });

@@ -66,7 +66,7 @@
 
 ## 5. 信号、超时与清理
 
-- 命令登记的清理（临时目录、子进程、分段文件）在 SIGINT / SIGTERM 与抛错时都会执行，然后以 130 / 143 退出；`--json` 时照样输出信封。
+- 命令登记的清理（临时目录、子进程、分段文件）在 SIGINT / SIGTERM 与抛错时都会执行，然后以 130 / 143 退出；`--json` 时照样输出信封。按一次 Ctrl+C，中断会到命令好几次（终端发一次，入口每层再转发一次），一秒内的都算同一次；隔一秒以上再按一次才不等清理、立即退出。Windows 上入口转发中断会直接结束子进程，清理不保证做完。
 - 有外部进程的命令给每个子进程设超时，超时按 124 退出并清理；不留残留进程和 `.segs-*`、`.new-*` 这类临时目录。
 - 写文件先写临时位置再改名：中途失败或被中断，不留半个产物。
 
@@ -259,7 +259,7 @@ npm run check:repo                              # 全部规则；--json、--only
 ```
 
 - 规则按域放在 `tools/repo-check/rules/<域>/`：`core` 由治理骨架维护；`comp`（合规）、`agent`（agent 执行层）、`render`、`spec`、`film`、`qa`、`baseline`、`env`、`route-a`、`route-b`、`route-c`、`route-d`、`cases` 由各自的工作包维护。写规则见 [tools/repo-check/core/README.md](../tools/repo-check/core/README.md)。
-- core 规则：路线注册表、路线 id、三份手册的 8 节、三个模版、全部非 vendor Markdown 的链接与锚点、入口口径（三条路线、上游项目名、产品名不带 RTX、选路线的判据只在 `routes/README.md`）、入口预算与可达性、根目录 CLAUDE.md 桥接、作品的 film.json 与占位符、`films/` 不提交媒体、`routes/` `films/` `tools/` `engine/` 的路径只用 ASCII、`engine/` 模块的中文注释、脚本与文档命令能照抄执行、`cases/vendor/` 快照只读。每条规则在 `tests/governance/fixtures/violations.json` 里至少有一个违规夹具，`node --test tests/governance` 断言报出对应规则 id 并退出 4。
+- core 规则：路线注册表、路线 id、四份手册的 8 节、三个模版、全部非 vendor Markdown 的链接与锚点、入口口径（四条路线、上游项目名、产品名不带 RTX、选路线的判据只在 `routes/README.md`）、入口预算与可达性、根目录 CLAUDE.md 桥接、作品的 film.json 与占位符、`films/` 不提交媒体、`routes/` `films/` `tools/` `engine/` 的路径只用 ASCII、`engine/` 模块的中文注释、脚本与文档命令能照抄执行、`cases/vendor/` 快照只读。每条规则在 `tests/governance/fixtures/violations.json` 里至少有一个违规夹具，`node --test tests/governance` 断言报出对应规则 id 并退出 4。
 - 退出码：0 没有错误（可以有提示）；4 有规范错误；2 用法错误；1 有规则自身出错（结果不完整）。
 - **限期豁免**：属主还没轮到改的存量问题记在 `tools/repo-check/core/waivers.json`（规则、文件、匹配文字、属主、原因）；命中的错误降为提示并标出属主，`--strict` 时不降。问题修好后条目不再命中，检查会提示删掉它：豁免只减不增。
 

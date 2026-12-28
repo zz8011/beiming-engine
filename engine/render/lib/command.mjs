@@ -15,7 +15,7 @@
 //   parseSize / parseFrames / positiveNumber   参数取值的校验（用法错误 → usage.bad-value，退出码 2）
 //   RENDER_OPTIONS              still / video / shots 共用的选项声明（core/foundation/cli.mjs 的写法）
 //   pickOptions(names)          从 RENDER_OPTIONS 里挑几项
-import { defineCommand } from '../../../core/foundation/cli.mjs';
+import { SAME_PRESS_MS, defineCommand } from '../../../core/foundation/cli.mjs';
 import { RenderError, CliError, RENDER_EXIT_CODES, EXIT, describeError } from './errors.mjs';
 import { GPU_POLICIES } from './gpu.mjs';
 
@@ -163,11 +163,12 @@ export class Lifecycle {
     this.killAll = kill;
     const onSignal = (sig, code, label = sig) => () => {
       if (this.signalled) {
-        // 收尾中又收到一次：立即杀掉子进程退出（外壳的处理器已摘掉，默认动作会直接结束进程，这里先把子进程带走）
+        if (performance.now() - this.signalledAt < SAME_PRESS_MS) return;
+        // 收尾中又收到一次：立即杀掉子进程退出
         kill();
         process.exit(code);
       }
-      this.signalled = sig;
+      this.signalled = sig; this.signalledAt = performance.now();
       this.abort(new RenderError(code === EXIT.SIGINT ? 'signal.sigint' : 'signal.sigterm',
         `收到 ${label}${label === 'SIGHUP' ? '（终端断开，按 SIGTERM 处理）' : ''}：已停下渲染，关闭浏览器与 FFmpeg，删掉临时文件`, { hint: null }));
       log?.error(`\n收到 ${label}：停下渲染，关闭浏览器与 FFmpeg，清理临时文件…${sig === 'SIGINT' ? '（再按一次 Ctrl-C 立即退出）' : ''}`);

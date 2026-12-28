@@ -440,6 +440,9 @@ function writeOutputsManifestFile(file, body, onWarn = () => {}) {
   }
 }
 
+/** 终端里按一次 Ctrl+C，中断会到好几次：终端发给整组进程，入口 tools/cli.mjs 每层又各转发一次。离第一次不到这么久的算同一次，不当成“再按一次、立即退出”。 */
+export const SAME_PRESS_MS = 1000;
+
 /**
  * 运行一个命令：解析 → run(ctx) → 输出 → 返回退出码（并设 process.exitCode）。
  * io 可注入 { stdout, stderr, env, exit, signals } 以便测试；默认用 process 的。
@@ -453,16 +456,14 @@ export async function runCli(cmd, argv = process.argv.slice(2), io = {}) {
   const warnings = [];
   const cleanups = [];
   let finished = false;
-  let signalled = null;   // 收到信号后的退出码：之后 run() 再结束（例如清理杀掉了它等着的子进程）也不再写结果，由信号处理写唯一的信封
-  let signalRunJson = null;
-  let signalData = null;
-  let signalOutputs = null;
+  let signalled = null, signalledAt = 0;   // 收到信号后的退出码：之后 run() 再结束（例如清理杀掉了它等着的子进程）也不再写结果，由信号处理写唯一的信封
+  const onSignal = {};   // 收到信号时随信封带回的东西，没设的由 finish 补默认值
 
-  const finish = (code, { error = null, data = null, outputs = [], runJson = null, humanError = true } = {}, { fromSignal = false } = {}) => {
+  const finish = (code, { error = null, data = null, outputs = [], runJson = null } = {}, { fromSignal = false } = {}) => {
     if (finished) return code;
     if (signalled !== null && !fromSignal) return signalled;
     finished = true;
-    if (error && humanError) {
+    if (error) {
       writeSafe(stderr, `错误[${error.code}]：${error.message}\n`);
       if (error.hint) writeSafe(stderr, `提示：${error.hint}\n`);
     }
@@ -484,8 +485,11 @@ export async function runCli(cmd, argv = process.argv.slice(2), io = {}) {
     return code;
   };
 
-  if (g.help) { writeSafe(stdout, formatHelp(cmd)); if (io.setExitCode !== false) process.exitCode = 0; return 0; }
-  if (g.version) { writeSafe(stdout, `${cmd.name} ${cmd.version ?? repoVersion()}\n`); if (io.setExitCode !== false) process.exitCode = 0; return 0; }
+  if (g.help || g.version) {
+    writeSafe(stdout, g.help ? formatHelp(cmd) : `${cmd.name} ${cmd.version ?? repoVersion()}\n`);
+    if (io.setExitCode !== false) process.exitCode = 0;
+    return 0;
+  }
 
   let parsed;
   try { parsed = parseArgs(cmd, argv); } catch (e) {
@@ -519,12 +523,14 @@ export async function runCli(cmd, argv = process.argv.slice(2), io = {}) {
     /** 登记异常退出时的清理（信号、抛错）；返回取消登记的函数。清理按登记的倒序执行。 */
     onCleanup: fn => { cleanups.push(fn); return () => { const i = cleanups.indexOf(fn); if (i >= 0) cleanups.splice(i, 1); }; },
     /** 收到信号由外壳写最终信封时，随信封带回运行记录路径、已确认用量/缺口与产物清单 */
-    setRunJson: p => { signalRunJson = p ?? null; },
-    setSignalData: d => { signalData = d ?? null; },
-    setSignalOutputs: o => { signalOutputs = Array.isArray(o) ? o : null; },
+    setRunJson: p => { onSignal.runJson = p; },
+    setSignalData: d => { onSignal.data = d; },
+    setSignalOutputs: o => { onSignal.outputs = Array.isArray(o) ? o : undefined; },
   };
 
-  const runCleanups = async () => {
+  // 两处同时收尾时，后来的等先来的做完再往下走（否则正文出错在收尾、中断又到，会没收完就退出）
+  let cleaning = Promise.resolve();
+  const runCleanups = () => (cleaning = cleaning.then(async () => {
     while (cleanups.length) {
       const fn = cleanups.pop();
       let timer;
@@ -533,44 +539,38 @@ export async function runCli(cmd, argv = process.argv.slice(2), io = {}) {
       } catch (e) { writeSafe(stderr, `清理失败：${e?.message ?? e}\n`); }
       finally { clearTimeout(timer); }
     }
-  };
+  }));
 
   const handlers = [];
-  if (signals) {
-    for (const [sig, code] of [['SIGINT', EXIT.SIGINT], ['SIGTERM', EXIT.SIGTERM]]) {
-      const h = async () => {
-        if (finished || signalled !== null) return;
-        signalled = code;
-        await runCleanups();
-        finish(code, {
-          error: new CliError(`signal.${sig.toLowerCase()}`, `收到 ${sig}，已停止并清理`, { hint: null }),
-          data: signalData,
-          outputs: signalOutputs ?? [],
-          runJson: signalRunJson,
-        }, { fromSignal: true });
-        // 管道上的 stdout 在 macOS 是异步写：等信封写完再退出，最多等 1 秒
-        const bye = () => process.exit(code);
-        setTimeout(bye, 1000);
-        try { stdout.write('', bye); } catch { bye(); }
-      };
-      process.once(sig, h);
-      handlers.push([sig, h]);
-    }
+  for (const [sig, code] of signals ? [['SIGINT', EXIT.SIGINT], ['SIGTERM', EXIT.SIGTERM]] : []) {
+    const h = async () => {
+      if (signalled !== null) { if (performance.now() - signalledAt >= SAME_PRESS_MS) process.exit(code); return; }
+      if (finished) return;
+      signalled = code; signalledAt = performance.now();
+      await runCleanups();
+      finish(code, { ...onSignal, error: new CliError(`signal.${sig.toLowerCase()}`, `收到 ${sig}，已停止并清理`, { hint: null }) }, { fromSignal: true });
+      // 管道上的 stdout 在 macOS 是异步写：等信封写完再退出，最多等 1 秒
+      const bye = () => process.exit(code);
+      setTimeout(bye, 1000);
+      try { stdout.write('', bye); } catch { bye(); }
+    };
+    process.on(sig, h);
+    handlers.push([sig, h]);
   }
   try {
     const r = (await cmd.run(ctx)) ?? {};
     for (const w of r.warnings ?? []) warnings.push(normalizeWarning(w));
     const code = r.exitCode ?? (r.error ? exitCodeFor(r.error.code) : 0);
-    return finish(code, { error: r.error ?? null, data: r.data ?? null, outputs: r.outputs ?? [], runJson: r.runJson ?? null });
+    return finish(code, { ...r, outputs: r.outputs ?? [] });
   } catch (e) {
     await runCleanups();
-    if (e instanceof CliError) return finish(e.exitCode, { error: e, data: e.data ?? null });
+    if (e instanceof CliError) return finish(e.exitCode, { error: e, data: e.data });
     const err = new CliError('failure.internal', `内部错误：${e?.message ?? e}`, {
       hint: env.BEIMING_DEBUG ? null : '设环境变量 BEIMING_DEBUG=1 重跑可看到堆栈；仍出错请把命令与输出一起报告',
     });
     if (env.BEIMING_DEBUG && e?.stack) writeSafe(stderr, `${e.stack}\n`);
     return finish(EXIT.FAILURE, { error: err });
   } finally {
-    for (const [sig, h] of handlers) process.removeListener(sig, h);
+    if (signalled === null) for (const [sig, h] of handlers) process.removeListener(sig, h);   // 收到中断后不摘：收尾没做完，再来一次会按系统默认直接结束进程
   }
 }

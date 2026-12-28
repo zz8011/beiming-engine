@@ -377,6 +377,9 @@ function writeOutputsManifestFile(file, body) {
   }
 }
 
+/** 终端里按一次 Ctrl+C，中断会到好几次：终端发给整组进程，入口 tools/cli.mjs 每层又各转发一次。离第一次不到这么久的算同一次，不当成“再按一次、立即退出”。 */
+const SAME_PRESS_MS = 1000;
+
 /**
  * 运行一个命令：解析 → run(ctx) → 输出 → 返回退出码（并设 process.exitCode）。
  * io 可注入 { stdout, stderr, env, exit, signals } 以便测试；默认用 process 的。
@@ -452,7 +455,9 @@ export async function runCli(cmd, argv = process.argv.slice(2), io = {}) {
     onCleanup: fn => { cleanups.push(fn); return () => { const i = cleanups.indexOf(fn); if (i >= 0) cleanups.splice(i, 1); }; },
   };
 
-  const runCleanups = async () => {
+  // 两处同时收尾时，后来的等先来的做完再往下走（否则正文出错在收尾、中断又到，会没收完就退出）
+  let cleaning = Promise.resolve();
+  const runCleanups = () => (cleaning = cleaning.then(async () => {
     while (cleanups.length) {
       const fn = cleanups.pop();
       let timer;
@@ -461,14 +466,16 @@ export async function runCli(cmd, argv = process.argv.slice(2), io = {}) {
       } catch (e) { writeSafe(stderr, `清理失败：${e?.message ?? e}\n`); }
       finally { clearTimeout(timer); }
     }
-  };
+  }));
 
   const handlers = [];
+  let signalledAt = 0;
   if (signals) {
     for (const [sig, code] of [['SIGINT', EXIT.SIGINT], ['SIGTERM', EXIT.SIGTERM]]) {
       const h = async () => {
-        if (finished || signalled !== null) return;
-        signalled = code;
+        if (signalled !== null) { if (performance.now() - signalledAt >= SAME_PRESS_MS) process.exit(code); return; }
+        if (finished) return;
+        signalled = code; signalledAt = performance.now();
         await runCleanups();
         finish(code, { error: new CliError(`signal.${sig.toLowerCase()}`, `收到 ${sig}，已停止并清理`, { hint: null }) }, { fromSignal: true });
         // 管道上的 stdout 在 macOS 是异步写：等信封写完再退出，最多等 1 秒
@@ -476,7 +483,7 @@ export async function runCli(cmd, argv = process.argv.slice(2), io = {}) {
         setTimeout(bye, 1000);
         try { stdout.write('', bye); } catch { bye(); }
       };
-      process.once(sig, h);
+      process.on(sig, h);
       handlers.push([sig, h]);
     }
   }
@@ -494,6 +501,7 @@ export async function runCli(cmd, argv = process.argv.slice(2), io = {}) {
     if (env.BEIMING_DEBUG && e?.stack) writeSafe(stderr, `${e.stack}\n`);
     return finish(EXIT.FAILURE, { error: err });
   } finally {
-    for (const [sig, h] of handlers) process.removeListener(sig, h);
+    // 收到中断后不摘：收尾还没做完，再来一次中断会按系统默认直接结束进程
+    if (signalled === null) for (const [sig, h] of handlers) process.removeListener(sig, h);
   }
 }

@@ -37,7 +37,7 @@ import { faultWatch, renderInfo } from './lib/inject.mjs';
 import { patchMiss, patchCheck, watchPatchModules, PATCH_TAG } from './lib/patch-check.mjs';
 import {
   chromeArgs, chromeExecutable, defaultAngle, isSoftwareRenderer, SOFTWARE_RENDERER,
-  resolveAngle, resolveGpuPolicy, launchBrowser, probeGpu, enforceGpu,
+  resolveAngle, resolveGpuPolicy, launchBrowser, probeGpu, enforceGpu, contextLostHint,
 } from './lib/gpu.mjs';
 
 export { chromeArgs, chromeExecutable, defaultAngle, isSoftwareRenderer, SOFTWARE_RENDERER };
@@ -321,7 +321,7 @@ export async function openFilm(dir, {
       const type = m.type(), text = m.text();
       if (CONTEXT_LOST.test(text)) {
         note(`[页面] ${text.slice(0, 200)}`);
-        return fail(new RenderError('failure.context-lost', `WebGL 上下文丢失：${text.slice(0, 160)}`, { hint: '显存不够、驱动重置（Windows TDR）或页面调用了 loseContext：减少 --workers 或尺寸，查共享 GPU 上的其他任务' }));
+        return fail(new RenderError('failure.context-lost', `WebGL 上下文丢失：${text.slice(0, 160)}`, { hint: contextLostHint(ANGLE) }));
       }
       // 页面自己接住了补丁没命中的错、打到 console.error：文字只是线索，当场去读 patch.js 里的记录，真有才判（不受 --allow-gl-errors 影响）
       if (type === 'error' && text.includes(PATCH_TAG)) patchCheck(page).catch(e => { if (e instanceof RenderError) fail(e); });
@@ -517,7 +517,7 @@ export async function renderFrame(film, t, { timeoutMs, settle = 'none', where =
     unsubFail();
   }
   if (faults > 0) {
-    throw new RenderError('failure.context-lost', `${where}：WebGL 上下文丢失`, { hint: '显存不够、驱动重置（Windows TDR）或页面调用了 loseContext：减少 --workers 或尺寸，查共享 GPU 上的其他任务' });
+    throw new RenderError('failure.context-lost', `${where}：WebGL 上下文丢失`, { hint: contextLostHint(film.info?.angle) });
   }
   film.check();
 }
@@ -568,7 +568,7 @@ export async function finalFaultCheck(film, { timeoutMs = frameTimeoutMs(), sign
   const n = await guardFilmOp(film, () => film.page.evaluate(() => new Promise(r => setTimeout(() => r(window.__BEIMING_FAULTS ? window.__BEIMING_FAULTS.length : 0), 0))), {
     timeoutMs, signal, where: '收尾', action: '上下文检查', code: 'timeout.frame',
   });
-  if (n > 0) throw new RenderError('failure.context-lost', 'WebGL 上下文丢失（最后一帧之后才报出来）', { hint: '减少 --workers 或尺寸，查共享 GPU 上的其他任务' });
+  if (n > 0) throw new RenderError('failure.context-lost', 'WebGL 上下文丢失（最后一帧之后才报出来）', { hint: contextLostHint(film.info?.angle) });
   film.check();
 }
 
