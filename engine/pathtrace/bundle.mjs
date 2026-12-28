@@ -27,7 +27,7 @@ import { setImmediate as promiseJobs } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { CliError, EXIT_MEANING, defineCommand, isMain, runCli, sha256 } from '../../core/foundation/cli.mjs';
-import { readFilmDocument } from '../../core/foundation/film-json.mjs';
+import { filmForPicture, readFilmDocument } from '../../core/foundation/film-json.mjs';
 import { legacyEvents, legacyTimeline, timingOf } from '../production/timeline.js';
 import { resolvePathtrace } from './runtime.mjs';
 import { packTitle, renderTitle, titleText } from './title.mjs';
@@ -362,7 +362,7 @@ function assertSupportedPathtraceOverlay(film) {
 }
 
 function normalizeFilmForBundle(rawFilm, overrides = {}) {
-  const base = rawFilm && typeof rawFilm === 'object' ? structuredClone(rawFilm) : {};
+  const base = rawFilm && typeof rawFilm === 'object' ? structuredClone(filmForPicture(rawFilm)) : {};
   const tm = (() => {
     try {
       return timingOf(base);

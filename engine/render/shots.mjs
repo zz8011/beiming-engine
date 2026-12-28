@@ -48,7 +48,7 @@ export const command = renderCommand({
 }, main);
 
 // film.json 里与画面无关、不进缓存键的作品级字段（时间由各镜头自己的 in / out 进键）
-const NON_PICTURE = new Set(['shots', 'events', 'audio', 'gates', 'credits', 'deliveries', 'aigc', 'review', 'reviews', 'notes', 'status', 'schemaVersion', 'next']);   // title 可能画进画面（片名），留在键里
+const NON_PICTURE = new Set(['shots', 'events', 'audio', 'gates', 'credits', 'deliveries', 'aigc', 'review', 'reviews', 'notes', 'docs', 'flow', 'status', 'schemaVersion', 'next']);   // title 可能画进画面（片名），留在键里
 const stable = v => (Array.isArray(v) ? v.map(stable) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, stable(v[k])])) : v);
 const fileHash = rel => { try { return createHash('sha256').update(fs.readFileSync(path.join(ROOT, rel))).digest('hex'); } catch { return null; } };
 const readJson = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
@@ -127,7 +127,7 @@ async function main({ opts, args, log, life, signal, setRunJson }) {
     const filmJsonRel = repoPath(ROOT, film.file);
     const exclusions = shotExclusions(ROOT, filmRel, film.shots);
     const keyOf = (s, deps) => sha256(JSON.stringify({
-      base, shot: stable(s.raw), events: events.filter(e => e?.shot === s.id || (Number.isInteger(e?.frame) && e.frame >= s.in && e.frame < s.out)).map(stable),
+      base, shot: stable({ ...s.raw, purpose: undefined }), events: events.filter(e => e?.shot === s.id || (Number.isInteger(e?.frame) && e.frame >= s.in && e.frame < s.out)).map(stable),
       deps: [...deps].sort().map(p => [p, fileHash(p)]),
     }));
     const capDesc = intermediate === 'yuv420' ? 'GPU 直出 yuv420p 有限范围 BT.709'

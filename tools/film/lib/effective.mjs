@@ -17,11 +17,13 @@
 //   differs(film, spec)                 → 本次规格与 film.json 是否不同（不同才需要生效描述）
 //   retimeShots(shots, k, frames)       → 换算后的镜头表（首尾相接时保持首尾相接，最后一镜止于 frames）；空镜头抛 CONTRACT
 //   effectiveFilm(film, spec)           → { raw, changes[] }；spec = { profileId, width, height, fps, frames }
-//   writeEffectiveFilm(runDir, film, spec) → { path, sha256, from, fromSha256, profile, changes[] }（绝对路径；记进 run.json 前转相对）
+//   writeEffectiveFilm(runDir, film, spec) → { path, sha256, picture, from, fromSha256, profile, changes[] }（绝对路径；记进 run.json 前转相对；
+//     picture 是去掉只给人看的字段之后的哈希，画面缓存用它）
 import fs from 'node:fs';
 import path from 'node:path';
 import { EXIT, FilmError } from './exit.mjs';
-import { rel, sha256File } from './repo.mjs';
+import { filmForPicture } from '../../../core/foundation/film-json.mjs';
+import { hashJson, rel, sha256File } from './repo.mjs';
 
 export const EFFECTIVE_NAME = 'film.effective.json';
 
@@ -216,5 +218,5 @@ export function writeEffectiveFilm(runDir, film, spec) {
   const tmp = `${file}.tmp-${process.pid}`;
   fs.writeFileSync(tmp, JSON.stringify(raw, null, 2) + '\n');
   fs.renameSync(tmp, file);
-  return { path: file, sha256: sha256File(file), from: film.file, fromSha256: fs.existsSync(film.file) ? sha256File(film.file) : null, profile: spec.profileId ?? null, changes };
+  return { path: file, sha256: sha256File(file), picture: hashJson(filmForPicture(raw)), from: film.file, fromSha256: fs.existsSync(film.file) ? sha256File(film.file) : null, profile: spec.profileId ?? null, changes };
 }

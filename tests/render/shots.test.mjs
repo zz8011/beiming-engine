@@ -36,7 +36,10 @@ test('镜头缓存：命中 0 帧重渲；只改一个镜头的模块只重渲�
     }
     const md5First = framemd5(out);
 
-    await t.test('第二次：三个镜头都命中缓存，0 帧重渲，成片逐帧相同', async () => {
+    await t.test('只改镜头说明再跑：三个镜头都命中缓存，0 帧重渲，成片逐帧相同', async () => {
+      const f = join(m.film, 'film.json'), j = JSON.parse(readFileSync(f, 'utf8'));
+      Object.assign(j, { flow: 1, docs: { brief: 'brief.md' } }).shots[0].purpose = '色块从左边进来';
+      writeFileSync(f, JSON.stringify(j, null, 2));
       const r = await shots();
       assert.equal(r.code, 0, r.log);
       assert.equal(rendered(r), 0);

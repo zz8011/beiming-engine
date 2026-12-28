@@ -3,7 +3,7 @@
 //   rel(p) / abs(r)            绝对路径 ↔ 仓库相对路径（一律用 / 分隔，跨平台可比）
 //   gitInfo()                  { commit, short, dirty }；做片目录里是装进来的引擎版本；两者都不是时三者都是 null（run-id 用 nogit）
 //   toolVersions(opts)         { node, playwright, browser, ffmpeg, python?, r3d? }，写进 run.json 的 tools
-//   sha256File(p) / hashTree(dir, { exclude }) / hashJson(v)   内容哈希；hashTree 按相对路径排序，跨机器稳定
+//   sha256File(p) / hashTree(dir, { exclude, film }) / hashJson(v)   内容哈希；hashTree 按相对路径排序，跨机器稳定；算作品的画面缓存用 film: true
 //   findPython(env)            选 Python：统一走 tools/env/py.mjs 的查找顺序（BEIMING_PYTHON → BEIMING_PY → PYTHON → .venv → python3 → python → py -3.12）
 //                              → { ok, cmd, args, executable, versionString, source, error, hint }；Windows 上没有 python3 也找得到
 //   ffmpegBins()               { ffmpeg, ffprobe }：认 FFMPEG / FFPROBE（tools/env/lib/ffmpeg.mjs，全仓库同一口径）
@@ -12,6 +12,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { filmForPicture, tryReadFilmDocument } from '../../../core/foundation/film-json.mjs';
 import { resolvePython } from '../../../core/foundation/python.mjs';
 import { packagedEngine } from '../../../core/foundation/workspace.mjs';
 import { ffmpegBins as envFfmpegBins } from '../../env/lib/ffmpeg.mjs';
@@ -59,8 +60,9 @@ export function fileHash(p) {
 }
 
 const DEFAULT_SKIP = new Set(['node_modules', '.git', '__pycache__', '.DS_Store']);
-// 目录树的内容哈希：列出全部文件（相对路径排序）与各自的 sha256；exclude 是相对 dir 的顶层名或路径前缀
-export function hashTree(dir, { exclude = [] } = {}) {
+// 目录树的内容哈希：列出全部文件（相对路径排序）与各自的 sha256；exclude 是相对 dir 的顶层名或路径前缀。
+// film: true（dir 是作品目录）：最外层的 .md 不算，film.json 去掉只给人看的字段再算，改一句说明不用整片重渲
+export function hashTree(dir, { exclude = [], film = false } = {}) {
   const h = crypto.createHash('sha256');
   if (!fs.existsSync(dir)) { h.update('missing'); return h.digest('hex'); }
   const skip = new Set(exclude.map(e => e.replace(/\/+$/, '')));
@@ -70,13 +72,15 @@ export function hashTree(dir, { exclude = [] } = {}) {
       if (DEFAULT_SKIP.has(e.name)) continue;
       const r = prefix ? `${prefix}/${e.name}` : e.name;
       if (skip.has(r) || skip.has(e.name) && !prefix) continue;
+      if (film && !prefix && e.name.endsWith('.md')) continue;
       const p = path.join(d, e.name);
       if (e.isDirectory()) walk(p, r);
       else if (e.isFile()) files.push([r, p]);
     }
   };
   walk(dir, '');
-  for (const [r, p] of files) h.update(`${r}\0${fileHash(p)}\n`);
+  const doc = film && tryReadFilmDocument(path.join(dir, 'film.json'))?.value;
+  for (const [r, p] of files) h.update(`${r}\0${doc && r === 'film.json' ? hashJson(filmForPicture(doc)) : fileHash(p)}\n`);
   return h.digest('hex');
 }
 

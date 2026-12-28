@@ -87,7 +87,7 @@ export const prepare = {
     const condFile = condBin && path.resolve(ROOT, condBin);
     const cond = condFile && fs.existsSync(condFile) && fs.statSync(condFile).isFile() ? { cond: ctx.fileHash(condFile) } : {};
     return ctx.hashJson({
-      step: 'prepare@1', film: ctx.hashTree(ctx.film.dir, { exclude: [...FILM_EXCLUDE, 'media'] }), srcs: srcs.map(f => [ctx.rel(f), ctx.fileHash(f)]),
+      step: 'prepare@1', film: ctx.hashTree(ctx.film.dir, { exclude: [...FILM_EXCLUDE, 'media'], film: true }), srcs: srcs.map(f => [ctx.rel(f), ctx.fileHash(f)]),
       native: ctx.hashTree(path.join(ROOT, 'engine/native')), audio: ctx.hashTree(path.join(ROOT, 'engine/audio')), python: ctx.tools.python || null, ...cond,
     });
   },
@@ -131,7 +131,7 @@ function nativeStep({ kind }) {
   return {
     id: 'native', title: draft ? '原生预演（--quality draft）' : '原生渲染与母版（native.mjs）',
     key: ctx => ctx.hashJson({
-      step: `native@2:${kind}`, film: ctx.hashTree(ctx.film.dir, { exclude: FILM_EXCLUDE }), native: ctx.hashTree(path.join(ROOT, 'engine/native')),
+      step: `native@2:${kind}`, film: ctx.hashTree(ctx.film.dir, { exclude: FILM_EXCLUDE, film: true }), native: ctx.hashTree(path.join(ROOT, 'engine/native')),
       entry: ctx.fileHash(NATIVE), quality: draft ? 'draft' : 'master', r3d: (ctx.r3d || {}).version || null, sourceTree: (ctx.r3d || {}).sourceTree || null,
       binarySha256: (ctx.r3d || {}).binarySha256 || null,
       backend: process.env.WGPU_BACKEND || null, platform: `${process.platform}-${process.arch}`,
@@ -198,7 +198,7 @@ export async function nativeStills(ctx, frames, destDir) {
 
 export function nativeKey(ctx) {
   const rt = r3dInfo({ env: ctx.env || process.env });
-  return ctx.hashJson({ step: 'native-stills@2', film: ctx.hashTree(ctx.film.dir, { exclude: FILM_EXCLUDE }), native: ctx.hashTree(path.join(ROOT, 'engine/native')), entry: ctx.fileHash(NATIVE), r3d: rt.version || null, sourceTree: rt.sourceTree || null, binarySha256: rt.binarySha256 || null, platform: `${process.platform}-${process.arch}` });
+  return ctx.hashJson({ step: 'native-stills@2', film: ctx.hashTree(ctx.film.dir, { exclude: FILM_EXCLUDE, film: true }), native: ctx.hashTree(path.join(ROOT, 'engine/native')), entry: ctx.fileHash(NATIVE), r3d: rt.version || null, sourceTree: rt.sourceTree || null, binarySha256: rt.binarySha256 || null, platform: `${process.platform}-${process.arch}` });
 }
 
 function readJson(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } }

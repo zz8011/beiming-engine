@@ -36,7 +36,7 @@ const ENGINE_NOT_PAGE = ['render', 'audio', 'native', 'pathtrace', 'production']
 const FILM_EXCLUDE = ['out', 'media', 'review', 'events.json', 'timeline.json', 'kinematics.json'];
 const PAGE_EXCLUDE = ['node_modules', 'cases', 'out', 'films', 'docs', 'media', 'site', 'tests', 'tools', 'examples', 'routes', 'audio', 'lab', '.github', '.claude', 'engine', 'fonts', 'assets', 'src'];
 export function pageTrees(ctx) {
-  const t = { film: ctx.hashTree(ctx.film.dir, { exclude: FILM_EXCLUDE }) };
+  const t = { film: ctx.hashTree(ctx.film.dir, { exclude: FILM_EXCLUDE, film: true }) };
   for (const d of SHARED_TREES) t[d] = ctx.hashTree(path.join(ROOT, d), d === 'engine' ? { exclude: ENGINE_NOT_PAGE } : {});
   if (path.resolve(ctx.film.pageDir) !== path.resolve(ctx.film.dir)) t.page = ctx.hashTree(ctx.film.pageDir, { exclude: PAGE_EXCLUDE });
   try { t.three = JSON.parse(fs.readFileSync(path.join(ROOT, 'node_modules/three/package.json'), 'utf8')).version; } catch { t.three = null; }
@@ -710,7 +710,7 @@ const video = {
     if (ctx.opts.renderer !== 'offscreen') {
       return ctx.hashJson({
         step: 'video@4', trees: pageTrees(ctx), args: videoArgs(ctx), qaProfile: ctx.profile.id,
-        effectiveFilm: ctx.filmEffective?.sha256 ?? null,
+        effectiveFilm: ctx.filmEffective?.picture ?? null,
         renderer: PAGE_VIDEO_FILES.map(f => (fs.existsSync(R(f)) ? ctx.fileHash(R(f)) : null)),
         playwright: ctx.tools.playwright, browser: ctx.tools.browser, ffmpeg: ctx.tools.ffmpeg,
         angle: process.env.BEIMING_ANGLE || null, chrome: process.env.BEIMING_CHROME || null, platform: `${process.platform}-${process.arch}`,

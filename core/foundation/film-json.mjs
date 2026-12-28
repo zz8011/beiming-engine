@@ -4,6 +4,11 @@
 import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 
+// 去掉只给人看的字段（镜头说明、文档位置、流程标记）：改了它们，画面一帧不变，画面缓存和 D 路线的场景包都按这份算
+export function filmForPicture({ docs, flow, ...film }) {
+  return Array.isArray(film.shots) ? { ...film, shots: film.shots.map(({ purpose, ...shot }) => shot) } : film;
+}
+
 export function parseFilmDocument(text, { stripBom = false } = {}) {
   if (stripBom && text.charCodeAt(0) === 0xfeff) text = text.slice(1);
   return { value: JSON.parse(text), text };

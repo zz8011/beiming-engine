@@ -560,7 +560,7 @@ async function withRealBundler(fn) {
   };
   try {
     setScene(REAL_SCENE);
-    await fn({ setScene, setFilm, build, stills, outRoot });
+    await fn({ dir: f.dir, setScene, setFilm, build, stills, outRoot });
   } finally {
     f.cleanup();
     await fsRetryRm(tmp, { recursive: true, force: true });
@@ -593,6 +593,19 @@ test('真打包器：场景代码、片名、种子、画质预设、降噪、�
     assert.equal((await build()).rendered, 36, `只改了${what}`);
   }
   assert.equal((await build({ width: 80 })).rendered, 36, '只改了画面尺寸');
+}));
+
+test('真打包器：只改镜头说明、需求文件、文档位置，静帧和成片都一帧不重渲', () => withRealBundler(async ({ dir, setFilm, build, stills }) => {
+  assert.equal((await stills([6, 24])).rendered, 2);
+  assert.equal((await build()).rendered, 34);
+  setFilm(film => { Object.assign(film, { flow: 1, docs: { brief: 'brief.md' } }).shots[1].purpose = '铭牌从黑里亮起来'; });
+  fs.writeFileSync(path.join(dir, 'brief.md'), '# 需求\n');
+  assert.equal((await stills([6, 24])).rendered, 0);
+  assert.equal((await build()).rendered, 0);
+  // 声音脚本也改了：场景要重新打包，打出来的包里没有说明，帧照样沿用
+  fs.writeFileSync(path.join(dir, 'mix.py'), '# 配乐轻一点\n');
+  setFilm(film => { film.shots[1].purpose = '铭牌从黑里慢慢亮起来'; });
+  assert.equal((await build()).rendered, 0);
 }));
 
 test('真打包器：场景代码自己读采样数，或看不出读没读，改 shotSpp 就全片重渲', () => withRealBundler(async ({ setScene, setFilm, build }) => {

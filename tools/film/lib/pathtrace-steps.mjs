@@ -393,7 +393,7 @@ export function createBundleStep(opts = {}) {
       const rt = await ensurePathtraceRuntime(ctx, opts);
       return ctx.hashJson({
         step: 'pt-bundle@1',
-        film: ctx.hashTree(ctx.film.dir, { exclude: ['out', 'media', 'review', 'events.json', 'timeline.json'] }),
+        film: ctx.hashTree(ctx.film.dir, { exclude: ['out', 'media', 'review', 'events.json', 'timeline.json'], film: true }),
         enginePt: fs.existsSync(path.join(ROOT, 'engine/pathtrace')) ? ctx.hashTree(path.join(ROOT, 'engine/pathtrace')) : null,
         runtimeVersion: rt.version,
         titleFont: titleFont(ctx.film)?.sha256,
