@@ -25,7 +25,7 @@ import { environment, baseRecord, writeRecord, sha256, repoPath, selfCheck } fro
 import { readFilm } from './lib/film.mjs';
 import { checkTexts } from './lib/contract.mjs';
 import { resolveOutputSpec, decideFps } from './video.mjs';
-import { captureGpuFrame, shotLock } from './lib/yuv.mjs';
+import { captureGpuFrame, createAdaptiveShutterStats, shotLock } from './lib/yuv.mjs';
 import { defaultStateFile, ensureDaemon, requestDaemon } from './daemon.mjs';
 import { createGpuMeter, writeUsageReceipt } from './lib/usage.mjs';
 import { meterPatchChecks } from './lib/patch-check.mjs';
@@ -228,6 +228,7 @@ async function main({ opts, args, ctx, log, life, signal, setRunJson }) {
     render: { fps, width: w, height: h, samples, shutter: samples > 1 ? shutter : null, settle } });
   record.tools.browser = f.info.browserVersion;
   const texts = opts.texts ? [] : null;
+  const shutterStats = samples > 1 ? createAdaptiveShutterStats() : null;
   // 计量边界：页面上补丁守卫读记录的耗时从显卡秒里扣掉（守卫照常判补丁失败），与 video.mjs 的各路相同
   meterPatchChecks(f.page, { pause: () => gpuMeter.pause(0), resume: () => gpuMeter.resume(0) });
   const onReadback = () => gpuMeter.end(0);   // 像素读回主机内存那一刻停表（之后的页面检查、写盘、哈希、TEXTS 都不算）
@@ -244,6 +245,7 @@ async function main({ opts, args, ctx, log, life, signal, setRunJson }) {
           w, h, format: p.format, quality: opts.quality, samples, shutter, fps: motionFps, dur: f.contract.dur,
           lock: shotLock({ frame: p.frame, start: t, fps: motionFps, pageFps: f.contract.pageFps }),
           timeoutMs: frameTimeoutMs, settle, where, signal, onReadback,
+          onShutterStats: shutterStats ? s => shutterStats.record(s) : null,
         });
       } else {
         await renderFrame(f, t, { settle, signal, where, timeoutMs: frameTimeoutMs });
@@ -272,11 +274,13 @@ async function main({ opts, args, ctx, log, life, signal, setRunJson }) {
     meterPatchChecks(f.page, null);
   }
   if (texts) record.texts = texts;
+  const shutterSummary = shutterStats?.summary();
+  if (shutterSummary) record.render.adaptiveShutter = shutterSummary;
   record.stage = 'rendered';
   await f.close();   // 定稿在浏览器关掉之后写：收尾做完才是这一轮的最终用量
   await finish('running');
   const usage = record.usage;
-  return { outputs: outputs.map(({ path: p, sha256: s, kind }) => ({ path: p, sha256: s, kind })), data: { count: outputs.length, dir: repoPath(ROOT, outDir), texts: texts ? texts.map(x => ({ name: x.name, entries: x.entries?.length ?? 0, problems: x.problems })) : null, cost: { gpuSeconds: usage.gpuSeconds, renderedFrames: usage.renderedFrames } } };
+  return { outputs: outputs.map(({ path: p, sha256: s, kind }) => ({ path: p, sha256: s, kind })), data: { count: outputs.length, dir: repoPath(ROOT, outDir), texts: texts ? texts.map(x => ({ name: x.name, entries: x.entries?.length ?? 0, problems: x.problems })) : null, ...(shutterSummary ? { adaptiveShutter: shutterSummary } : {}), cost: { gpuSeconds: usage.gpuSeconds, renderedFrames: usage.renderedFrames } } };
 }
 
 if (isMain(import.meta.url)) await runCli(command);

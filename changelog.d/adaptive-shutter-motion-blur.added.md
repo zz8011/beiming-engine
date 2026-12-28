@@ -1,0 +1,1 @@
+- 新增自适应快门子时刻运动模糊探针与时间外观跳变守卫 `engine/render/lib/adaptive-shutter.mjs` 并集成进 `engine/render/lib/yuv.mjs`、`engine/render/lib/chunks.mjs`、`engine/render/{video,shots,still}.mjs`：在 `shutter > 0 && samples > 1` 时按屏幕像素位移对静止镜头短路至 1 时刻、缓动镜头按位移自适应缩减、快动镜头保满 `samples`，同时对材质/透明度/自发光/灯光/环境/贴图/UV/时间驱动着色器及未知动态回调实行 fail-closed 强制保满。
