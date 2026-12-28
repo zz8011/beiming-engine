@@ -619,12 +619,6 @@ test('withSqliteTxSync 与 withSqliteBusyRetrySync 对 <1ms 瞬时 SQLITE_BUSY �
     assert.equal(timeout, 1234);
 
     calls = 0;
-    assert.throws(() => withSqliteTxSync(alwaysFastBusy, () => 'never', { retries: 5, timeoutMs: 15 }), (err) => isSqliteBusy(err));
-    // 5 次退避下界 2+4+8+16+25=55ms 远大于 15ms 预算，受 deadline 提前截断后必满足 1 <= calls < 6
-    assert.ok(calls >= 1 && calls < 6, `受 timeoutMs=15 预算截断，实测 calls=${calls}`);
-    assert.equal(timeout, 1234);
-
-    calls = 0;
     assert.throws(() => withSqliteTxSync(alwaysFastBusy, () => 'never', { retries: 0, timeoutMs: 2000 }), (err) => isSqliteBusy(err));
     assert.equal(calls, 1);
     assert.equal(timeout, 1234);
@@ -661,6 +655,44 @@ test('withSqliteTxSync 与 withSqliteBusyRetrySync 对 <1ms 瞬时 SQLITE_BUSY �
     assert.ok(permanentCalls >= 3 && permanentCalls <= 7, `应在 retries+1 次（机器卡顿时略多）后 Fail-Closed，实测 permanentCalls=${permanentCalls}`);
     assert.equal(timeout, 777);
   }
+});
+
+test('withSqliteTxSync 小预算（timeoutMs=15）的 Fail-Closed 次数由假时钟确定，不依赖真实墙钟与 Windows 调度停顿', (t) => {
+  const makeBusy = () => Object.assign(new Error('database is locked'), {
+    code: 'ERR_SQLITE_ERROR', errcode: 5, errstr: 'database is locked',
+  });
+  let clock = 1_000;
+  t.mock.method(performance, 'now', () => { clock += 0.01; return clock; });
+  const run = (stallMs) => {
+    let timeout = 1234;
+    let calls = 0;
+    const db = {
+      prepare(sql) {
+        if (sql === 'PRAGMA busy_timeout') return { get: () => ({ timeout }) };
+        throw new Error(`unexpected prepare: ${sql}`);
+      },
+      exec(sql) {
+        const match = /^PRAGMA busy_timeout = (\d+)$/.exec(sql);
+        if (match) { timeout = Number(match[1]); return; }
+        if (sql === 'BEGIN IMMEDIATE') { calls += 1; clock += stallMs; throw makeBusy(); }
+      },
+    };
+    const fakeFrom = clock;
+    assert.throws(() => withSqliteTxSync(db, () => 'never', { retries: 5, timeoutMs: 15 }), (err) => isSqliteBusy(err));
+    assert.equal(timeout, 1234, '失败后必须恢复原 busy_timeout');
+    return { calls, advancedMs: clock - fakeFrom };
+  };
+
+  // 无停顿：退避下界 2+4+8ms 后被 15ms 预算截断，必 < retries+1 次
+  const quiet = run(0);
+  assert.ok(quiet.calls >= 4 && quiet.calls < 6, `无停顿应被预算截断，实测 calls=${quiet.calls}`);
+
+  // 每次尝试被 1.5ms 调度停顿（>= 1ms 切片，被视为已睡满切片、不走退避）：这是 CI 的 calls=6 场景；
+  // 次数可超过 retries+1，但必须由 15ms 预算严格有界（不是死循环）
+  const stalled = run(1.5);
+  assert.ok(stalled.calls > 5, `停顿场景应暴露切片判定路径，实测 calls=${stalled.calls}`);
+  assert.ok(stalled.calls <= Math.ceil(15 / 1.5) + 1, `必须被 timeoutMs 预算有界截断，实测 calls=${stalled.calls}`);
+  assert.ok(stalled.advancedMs >= 15 && stalled.advancedMs < 15 + 1.6, `耗时应止于预算边界，实测 ${stalled.advancedMs.toFixed(2)}ms`);
 });
 
 test('Windows 调度抖动回归：>1ms 但小于 slice 的 SQLITE_BUSY 严禁重置 fastRetries，单次长停顿亦不归零', (t) => {
