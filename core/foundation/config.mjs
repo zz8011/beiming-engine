@@ -188,6 +188,7 @@ export const ENV_SCHEMA = Object.freeze([
   secret('ANTHROPIC_API_KEY', 'agent'), str('CLAUDE_CONFIG_DIR', 'agent'), str('BEIMING_SKIP_CLAUDE_DOCTOR', 'agent'),
   // 评测与实验
   str('BEIMING_EVAL_ROOT', 'eval'), str('BEIMING_EVAL_HOME', 'eval'), str('BEIMING_REQUIRE', 'eval'),
+  str('BEIMING_STUDY_CONTROL', 'eval', { enum: ['0', '1', 'true', 'false', 'on', 'off', 'treatment', 'control', 'baseline', 'no-ranking', 'no-extract', ''] }),
   bool('BEIMING_CHASSIS_E2E', 'eval'), bool('BEIMING_DUAL_HOST', 'eval'), list('BEIMING_CORE_TEST_PACKS', 'eval'), bool('X5_FULL_MATRIX', 'eval'),
   // 第三方工具
   bool('CARGO_NET_OFFLINE', 'vendor'), str('COMFY_URL', 'vendor'),
@@ -248,7 +249,7 @@ function parseValue(r, raw) {
     const value = Number(raw);
     if (Number.isFinite(value) && value >= r.min && value <= (r.max ?? Infinity)) return value;
   } else {
-    const value = r.key === 'BEIMING_ANGLE' ? raw.trim().toLowerCase() : raw;
+    const value = r.key === 'BEIMING_ANGLE' ? raw.trim().toLowerCase() : r.key === 'BEIMING_STUDY_CONTROL' ? raw.toLowerCase() : raw;
     if (!r.enum || r.enum.includes(value)) return value;
   }
   return { invalid: true, received: r.secret ? '[已脱敏]' : raw };

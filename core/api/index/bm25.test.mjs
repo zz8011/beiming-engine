@@ -11,10 +11,14 @@ import {
   truncateToTokens,
 } from './tokenizer.mjs';
 import {
+  DEFAULT_IDF_CAP,
+  DEFAULT_RANK_DECAY_BASE,
+  DEFAULT_RANK_DECAY_START,
   VALID_COST_BANDS,
   VALID_GRADES,
   VALID_NAMESPACES,
   createBm25Index,
+  isEditDistanceOne,
 } from './bm25.mjs';
 import { buildProxiedIndexSlices, runIndexSearchBench } from './__bench__/index-search.bench.mjs';
 
@@ -258,4 +262,132 @@ test('doc 与 filter 两侧对称规范化后端别名与大小写', () => {
   assert.equal(miss.totalMatches, 0);
   assert.deepEqual(miss.hits, []);
   assert.equal(miss.relaxedHints.find((h) => h.filter === 'backends')?.removedValue, 'beiming-page');
+});
+
+test('PR-E7: 0.52^(k-2) 排序衰减精确数值边界与长剧情堆词防淹没', () => {
+  assert.equal(DEFAULT_RANK_DECAY_BASE, 0.52);
+  assert.equal(DEFAULT_RANK_DECAY_START, 2);
+
+  // 4 个完全对称词项（同 tf、同 df，放 tags 避免 title 子串 exactBoost 叠加），验证 2 词无衰减、4 词按 1 + 1 + 0.52 + 0.52^2 精确衰减
+  const symDocs = [
+    { id: 'doc.sym', ns: 'card', grade: 'L1', costBand: 'low', title: 'symmetric', tags: ['alpha', 'beta', 'gamma', 'delta'] },
+    { id: 'doc.pad1', ns: 'card', grade: 'L1', costBand: 'low', title: 'unrelated one' },
+    { id: 'doc.pad2', ns: 'card', grade: 'L1', costBand: 'low', title: 'unrelated two' },
+  ];
+  const decayed = createBm25Index(symDocs);
+  const undecayed = createBm25Index(symDocs, { rankDecayBase: 1 });
+
+  // 2 词命中：k=1,2 权重均为 1，衰减前后分值严格相等
+  const twoDec = decayed.search('alpha beta').hits[0].score;
+  const twoRaw = undecayed.search('alpha beta').hits[0].score;
+  assert.ok(Math.abs(twoDec - twoRaw) < 1e-9, `2 词命中不得衰减: ${twoDec} vs ${twoRaw}`);
+
+  // 4 词命中：衰减后分值 / 未衰减分值 === (1 + 1 + 0.52 + 0.52^2) / 4
+  const fourDec = decayed.search('alpha beta gamma delta').hits[0].score;
+  const fourRaw = undecayed.search('alpha beta gamma delta').hits[0].score;
+  const expectedRatio = (1 + 1 + 0.52 + 0.52 ** 2) / 4;
+  assert.ok(Math.abs(fourDec / fourRaw - expectedRatio) < 1e-9, `4 词衰减比应为 ${expectedRatio}，实得 ${fourDec / fourRaw}`);
+
+  // 查询词顺序无关（确定性）
+  const shuffled = decayed.search('delta alpha gamma beta').hits[0].score;
+  assert.ok(Math.abs(fourDec - shuffled) < 1e-12);
+
+  // 长剧情堆词文档（body 堆 6 个弱词）在 0.52^(k-2) 衰减下不得压过精准短风格（title+tags 命中 2 个核心词）
+  const antiStuffingDocs = [
+    { id: 'style.concise', ns: 'card', grade: 'L1', costBand: 'low', title: 'sumi brush', tags: ['sumi', 'brush'], summary: 'clean ink' },
+    { id: 'style.stuffed', ns: 'card', grade: 'L1', costBand: 'low', title: 'epic collage', body: 'sumi brush rain wind moon cloud river mountain' },
+    ...Array.from({ length: 8 }, (_, i) => ({ id: `pad.${i}`, ns: 'card', grade: 'L1', costBand: 'low', title: `filler ${i}` })),
+  ];
+  const antiIdx = createBm25Index(antiStuffingDocs);
+  const res = antiIdx.search('sumi brush rain wind moon cloud river mountain');
+  assert.equal(res.hits[0].doc.id, 'style.concise', '精准短风格必须在衰减后排在长文本堆词文档之前');
+});
+
+test('PR-E7: IDF <= 3.3 封顶数值边界（防止罕见生僻词单点劫持排序）', () => {
+  assert.equal(DEFAULT_IDF_CAP, 3.3);
+  const corpus = [
+    { id: 'rare.doc', ns: 'card', grade: 'L1', costBand: 'low', title: 'xylophobe' },
+    ...Array.from({ length: 120 }, (_, i) => ({
+      id: `common.${i}`,
+      ns: 'card',
+      grade: 'L1',
+      costBand: 'low',
+      title: `scene template ${i}`,
+    })),
+  ];
+  const capped = createBm25Index(corpus);
+  const uncapped = createBm25Index(corpus, { idfCap: Infinity });
+
+  const rareUncapped = uncapped.getIdf('xylophobe');
+  const rareCapped = capped.getIdf('xylophobe');
+  assert.ok(rareUncapped > 4.0, `121 文档中 df=1 的原始 IDF 应 > 4.0，实得 ${rareUncapped}`);
+  assert.equal(rareCapped, 3.3, '封顶后 IDF 必须严格等于 3.3');
+  assert.ok(capped.getIdf('scene') < 3.3, '高频词 IDF 不受 3.3 封顶影响');
+});
+
+test('PR-E7: 1-edit didYouMean 仅返回结构化建议，绝不静默改写查询或污染主结果', () => {
+  assert.equal(isEditDistanceOne('fog', 'fogg'), true);
+  assert.equal(isEditDistanceOne('camera', 'camra'), true);
+  assert.equal(isEditDistanceOne('outline', 'outlin'), true);
+  assert.equal(isEditDistanceOne('fog', 'fag'), true);
+  assert.equal(isEditDistanceOne('fog', 'fog'), false);
+  assert.equal(isEditDistanceOne('fog', 'foxxx'), false);
+  assert.equal(isEditDistanceOne(null, 'fog'), false);
+
+  const index = createBm25Index(DOCS);
+
+  // 纯 1-edit 错词：hits 必为空（不改写），didYouMean 给出编辑距离 1 建议
+  const typo = index.search('camra');
+  assert.equal(typo.totalMatches, 0);
+  assert.deepEqual(typo.hits, []);
+  assert.ok(typo.didYouMean.some((d) => d.token === 'camra' && d.suggestion === 'camera' && d.editDistance === 1));
+
+  // 混合查询（正常词 + 1-edit 错词）：主结果与只查正常词一致，didYouMean 单独提示错词
+  const exactOnly = index.search('orbit');
+  const mixed = index.search('orbit camra');
+  assert.deepEqual(mixed.hits.map((h) => h.doc.id), exactOnly.hits.map((h) => h.doc.id));
+  assert.ok(mixed.didYouMean.some((d) => d.token === 'camra' && d.suggestion === 'camera' && d.editDistance === 1));
+
+  // 2-edit 以上错词不出 didYouMean
+  const farTypo = index.search('camxxx');
+  assert.deepEqual(farTypo.didYouMean, []);
+
+  // 关闭 didYouMean 时返回空数组
+  const noSuggest = createBm25Index(DOCS, { enableDidYouMean: false });
+  assert.deepEqual(noSuggest.search('camra').didYouMean, []);
+});
+
+test('PR-E7: 同词槽同义词去重防扇出——volumetric light shaft 在大语料与多灯光卡干扰下稳居 Top-2', () => {
+  const corpus = [
+    { id: 'post.volumetric', ns: 'card', grade: 'L1', costBand: 'low', title: '阴影体积光', summary: '按视线在有高度衰减的薄霭中积分形成亮束', tags: ['post', 'volumetric'] },
+    { id: 'recipe:multi-pass-vfx-teaser-12s', ns: 'recipe', grade: 'L2', costBand: 'high', title: '多通道体积光与冲击波预告 12s', summary: '阴影体积光束 + 发光体点光池', tags: ['recipe', 'volumetric', '体积光'] },
+    { id: 'light.emit-pool', ns: 'card', grade: 'L1', costBand: 'low', title: '发光体合成点光池', summary: '单盏点光源位置与半径', tags: ['lighting', 'light', 'emit'] },
+    { id: 'light.studio', ns: 'card', grade: 'L1', costBand: 'low', title: '摄影棚布光方案', summary: '矩形面光反射带与明暗层次', tags: ['lighting', 'light', 'studio'] },
+    { id: 'card:lighting.craft-deformed-point-shadow', ns: 'content', grade: 'L1', costBand: 'low', title: '变形点光源阴影', summary: 'Point light shadow craft', tags: ['light', 'lighting', 'shadow', '灯光', '光源'] },
+    ...Array.from({ length: 240 }, (_, i) => ({ id: `content:style:${i}`, ns: 'content', grade: 'L1', costBand: 'low', title: `Style ${i}`, summary: `Generic style ${i}`, tags: ['style', 'render'] })),
+  ];
+  const idx = createBm25Index(corpus);
+  const top2 = idx.search('volumetric light shaft', { limit: 3 }).hits.slice(0, 2).map((h) => h.doc.id);
+  assert.ok(top2.includes('post.volumetric'), `Top-2 应含 post.volumetric，实得 ${top2}`);
+  assert.ok(top2.includes('recipe:multi-pass-vfx-teaser-12s'), `Top-2 应含 recipe:multi-pass-vfx-teaser-12s，实得 ${top2}`);
+});
+
+test('PR-E7 R3 (#5077545658): 无空格中文多概念查询 `相机雾` 保留独立概念同义词，双概念文档排第 1', () => {
+  const idx = createBm25Index([
+    { id: 'doc.both', ns: 'card', grade: 'L1', costBand: 'low', title: '双概念', tags: ['camera', '雾'] },
+    { id: 'doc.fog', ns: 'card', grade: 'L1', costBand: 'low', title: '单雾', tags: ['雾'] },
+    { id: 'doc.pad', ns: 'card', grade: 'L1', costBand: 'low', title: '无关', tags: ['abc'] },
+  ]);
+  const res = idx.search('相机雾');
+  assert.equal(res.hits[0].doc.id, 'doc.both');
+});
+
+test('PR-E7 R3 (#5077557419): 重复词查询 `fog fog` 不泄漏同义词回声加成，聚焦文档稳居第 1', () => {
+  const idx = createBm25Index([
+    { id: 'doc.syn', ns: 'card', grade: 'L1', costBand: 'low', title: 'syn', summary: 'fog mist haze atmosphere' },
+    { id: 'doc.focus', ns: 'card', grade: 'L1', costBand: 'low', title: 'focus', summary: 'fog' },
+    { id: 'doc.cam', ns: 'card', grade: 'L1', costBand: 'low', title: 'cam', summary: 'camera' },
+  ]);
+  assert.equal(idx.search('fog').hits[0].doc.id, 'doc.focus');
+  assert.equal(idx.search('fog fog').hits[0].doc.id, 'doc.focus');
 });
