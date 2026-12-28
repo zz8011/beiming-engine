@@ -152,15 +152,26 @@ test('Windows 瞬态 EPERM/EBUSY 有界重试后成功；重试耗尽、EXDEV、
   await link(src, path.join(root, 'a.mp4'), root, { platform: 'win32', linkFn: flaky, sleepFn: async (ms) => sleeps.push(ms) });
   assert.equal((await fs.stat(path.join(root, 'a.mp4'))).nlink, 2);
   assert.deepEqual(sleeps, [2, 4]);
+  // 重试次数的断言一律显式注入 platform：宿主是 Windows 时默认值就是 win32，「非 win32 零重试」不能靠宿主平台来碰
   let calls = 0;
   const always = async () => { calls += 1; throw errOf('EPERM'); };
-  const noSleep = async () => {};
-  await assert.rejects(link(src, path.join(root, 'b.mp4'), root, { platform: 'win32', linkFn: always, sleepFn: noSleep }), rejected('link', 'EPERM'));
+  const backoffs = [];
+  const sleep = async (ms) => { backoffs.push(ms); };
+  await assert.rejects(link(src, path.join(root, 'b.mp4'), root, { platform: 'win32', linkFn: always, sleepFn: sleep }), rejected('link', 'EPERM'));
   assert.equal(calls, 1 + 3, '首次 + 3 次重试后停手');
+  assert.deepEqual(backoffs, [2, 4, 6], '退避间隔');
+  for (const platform of ['linux', 'darwin']) {
+    calls = 0;
+    backoffs.length = 0;
+    await assert.rejects(link(src, path.join(root, `c-${platform}.mp4`), root, { platform, linkFn: always, sleepFn: sleep }), rejected('link', 'EPERM'));
+    assert.equal(calls, 1, `${platform} 零重试`);
+    assert.deepEqual(backoffs, [], `${platform} 不得退避`);
+  }
   calls = 0;
-  await assert.rejects(link(src, path.join(root, 'c.mp4'), root, { linkFn: always, sleepFn: noSleep }), rejected('link', 'EPERM'));
-  assert.equal(calls, 1, '非 win32 零重试');
-  await assert.rejects(link(src, path.join(root, 'd.mp4'), root, { linkFn: async () => { throw errOf('EXDEV'); }, sleepFn: noSleep }), rejected('link', 'EXDEV'));
+  backoffs.length = 0;
+  await assert.rejects(link(src, path.join(root, 'd.mp4'), root, { platform: 'win32', linkFn: async () => { calls += 1; throw errOf('EXDEV'); }, sleepFn: sleep }), rejected('link', 'EXDEV'));
+  assert.equal(calls, 1, 'win32 上非瞬态错误也零重试');
+  assert.deepEqual(backoffs, []);
   assert.equal(await exists(path.join(root, 'd.mp4')), false);
 });
 
