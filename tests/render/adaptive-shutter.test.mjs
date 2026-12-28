@@ -129,6 +129,209 @@ test('fail-closed 边界条件：缺探针、探针抛错、NaN/0 除/相机背�
   });
 });
 
+test('必红负测 D（Codex #1）：静止父网格的 InstancedMesh 实例位移或不可确证实例必须保满 samples（绝不误判 static-shortcut）', async () => {
+  const makeInstancedScene = (tx, count = 2, includeMatrix = true) => {
+    const im = new Float32Array([
+      1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -0.3, 0, 0, 1,
+      1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, tx, 0, 0, 1,
+    ]);
+    const inst = {
+      uuid: 'inst-1',
+      isMesh: true,
+      isInstancedMesh: true,
+      visible: true,
+      count,
+      matrixWorld: { elements: ID_VP },
+      geometry: { boundingBox: { min: { x: -0.05, y: -0.05, z: -0.05 }, max: { x: 0.05, y: 0.05, z: 0.05 } } },
+      instanceMatrix: includeMatrix ? { array: im, count } : null,
+      material: { color: [0.3, 0.6, 0.9], roughness: 0.5, metalness: 0.1 },
+    };
+    return {
+      scene: { children: [inst], traverse(fn) { fn(this); fn(inst); } },
+      camera: { viewProj: ID_VP },
+    };
+  };
+
+  // 静止父网格下实例 1 在快门内移动 40px（1000px 宽下 NDC Δx = 0.08）→ 保满 8 时刻
+  const moving = await planAdaptiveExposure({
+    t: 0, samples: 8, shutter: 0.5, fps: 24, dur: 2, w: 1000, h: 500,
+    probe: pt => makeInstancedScene((pt / (0.5 / 24)) * 0.08),
+  });
+  assert.equal(moving.actualSamples, 8, `InstancedMesh 实例高速位移必须保满 8 时刻（reason=${moving.reason}）`);
+  assert.notEqual(moving.reason, 'static-shortcut');
+  assert.ok(moving.maxTravelPx > 35);
+
+  // 不可确证实例（实例数超限或缺失 instanceMatrix）→ 保守 fail-closed 保满
+  const tooMany = await planAdaptiveExposure({
+    t: 0, samples: 8, shutter: 0.5, fps: 24, dur: 2, w: 1000, h: 500,
+    probe: () => makeInstancedScene(0, 128, true),
+  });
+  assert.equal(tooMany.actualSamples, 8);
+  assert.equal(tooMany.guarded, true);
+  assert.equal(tooMany.reason, 'fail-closed:instanced-mesh');
+
+  const noMatrix = await planAdaptiveExposure({
+    t: 0, samples: 8, shutter: 0.5, fps: 24, dur: 2, w: 1000, h: 500,
+    probe: () => makeInstancedScene(0, 2, false),
+  });
+  assert.equal(noMatrix.actualSamples, 8);
+  assert.equal(noMatrix.guarded, true);
+
+  // 全部实例确证静止时仍可安全短路
+  const stillInst = await planAdaptiveExposure({
+    t: 0, samples: 8, shutter: 0.5, fps: 24, dur: 2, w: 1000, h: 500,
+    probe: () => makeInstancedScene(0.2),
+  });
+  assert.equal(stillInst.actualSamples, 1);
+  assert.equal(stillInst.reason, 'static-shortcut');
+});
+
+test('必红负测 E（Codex #2）：MeshPhongMaterial.shininess / specular 及物理扩展高光透射属性跳变保满 samples', async () => {
+  const cases = [
+    ['MeshPhongMaterial.shininess', pt => baseSnapshot({ objects: [{ ...baseSnapshot().objects[0], materials: [{ type: 'MeshPhongMaterial', color: [0.2, 0.4, 0.6], specular: [0.1, 0.1, 0.1], shininess: pt > 0 ? 120 : 10 }] }] })],
+    ['MeshPhongMaterial.specular', pt => baseSnapshot({ objects: [{ ...baseSnapshot().objects[0], materials: [{ type: 'MeshPhongMaterial', color: [0.2, 0.4, 0.6], specular: pt > 0 ? [1, 0.9, 0.2] : [0.05, 0.05, 0.05], shininess: 30 }] }] })],
+    ['specularIntensity 跳变', pt => baseSnapshot({ objects: [{ ...baseSnapshot().objects[0], materials: [{ ...baseSnapshot().objects[0].materials[0], specularIntensity: pt > 0 ? 1 : 0 }] }] })],
+    ['clearcoat / transmission 跳变', pt => baseSnapshot({ objects: [{ ...baseSnapshot().objects[0], materials: [{ ...baseSnapshot().objects[0].materials[0], clearcoat: pt > 0 ? 1 : 0, transmission: pt > 0 ? 0.5 : 0 }] }] })],
+  ];
+  for (const [label, probe] of cases) {
+    const plan = await planAdaptiveExposure({ t: 0, samples: 8, shutter: 0.5, fps: 24, dur: 2, w: 640, h: 360, probe });
+    assert.equal(plan.actualSamples, 8, `${label} 跳变必须保满 8 时刻（reason=${plan.reason}）`);
+    assert.equal(plan.appearanceJump, true);
+    assert.equal(plan.guarded, true);
+  }
+});
+
+test('必红负测 F（Codex #3）：Structured Probe 跨调用复用且原地修改 camera.viewProj 与 environment 不污染已有快照', async () => {
+  const sharedVp = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  const camPlan = await planAdaptiveExposure({
+    t: 0, samples: 8, shutter: 0.5, fps: 24, dur: 2, w: 1000, h: 500,
+    probe: pt => {
+      sharedVp[12] = (pt / (0.5 / 24)) * 0.08; // 原地修改同一个 viewProj 数组（40px 位移）
+      return {
+        camera: { viewProj: sharedVp },
+        objects: [{ id: 'static-box', points: [[-0.2, -0.2, 0], [0.2, 0.2, 0]], materials: [{ color: [0.5, 0.5, 0.5] }] }],
+        lights: [],
+        environment: null,
+      };
+    },
+  });
+  assert.equal(camPlan.actualSamples, 8, `复用可变 camera.viewProj 产生大位移绝不能误判 static-shortcut（reason=${camPlan.reason}）`);
+  assert.equal(camPlan.reason, 'fast-motion-full');
+  assert.ok(camPlan.maxTravelPx > 35);
+
+  const sharedEnv = { background: [0.1, 0.1, 0.1], fog: { type: 'linear', color: [0, 0, 0], near: 1, far: 10 } };
+  const envPlan = await planAdaptiveExposure({
+    t: 0, samples: 8, shutter: 0.5, fps: 24, dur: 2, w: 640, h: 360,
+    probe: pt => {
+      sharedEnv.background[0] = 0.1 + pt * 20;
+      sharedEnv.fog.near = 1 + pt * 50;
+      return {
+        camera: { viewProj: ID_VP },
+        objects: [{ id: 'static-box', points: [[-0.2, -0.2, 0], [0.2, 0.2, 0]], materials: [{ color: [0.5, 0.5, 0.5] }] }],
+        lights: [],
+        environment: sharedEnv,
+      };
+    },
+  });
+  assert.equal(envPlan.actualSamples, 8, `复用可变 environment 对象变化绝不能误判 static-shortcut（reason=${envPlan.reason}）`);
+  assert.equal(envPlan.appearanceJump, true);
+  assert.equal(envPlan.guarded, true);
+  assert.equal(envPlan.reason, 'environment-change');
+});
+
+test('必红负测 G（Node 隔离验证 · L1 R1 P2）：陈旧 state.adaptivePlan 在 first 抛错或 adaptive:false / 参数变更时绝不被 remaining 误消费', async () => {
+  const prevWindow = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevStyle = globalThis.getComputedStyle;
+  let capturedFn = null;
+  let renderCalls = 0;
+  let shouldThrowRender = false;
+  const noop = () => {};
+  const fakeGl = {
+    RGBA8: 1, RGBA16F: 2, RGBA: 3, UNSIGNED_BYTE: 4, HALF_FLOAT: 5,
+    VERTEX_SHADER: 6, FRAGMENT_SHADER: 7, COMPILE_STATUS: 8, LINK_STATUS: 9,
+    FRAMEBUFFER: 10, COLOR_ATTACHMENT0: 11, TEXTURE_2D: 12, TEXTURE0: 13,
+    TEXTURE_MIN_FILTER: 14, TEXTURE_MAG_FILTER: 15, TEXTURE_WRAP_S: 16, TEXTURE_WRAP_T: 17,
+    NEAREST: 18, LINEAR: 19, CLAMP_TO_EDGE: 20, COLOR_BUFFER_BIT: 21,
+    BLEND: 22, ONE: 23, ONE_MINUS_SRC_ALPHA: 24, CONSTANT_ALPHA: 25, ONE_MINUS_CONSTANT_ALPHA: 26,
+    TRIANGLES: 27, UNPACK_FLIP_Y_WEBGL: 28, UNPACK_PREMULTIPLY_ALPHA_WEBGL: 29, PACK_ALIGNMENT: 30,
+    getExtension: () => ({}), createShader: () => ({}), shaderSource: noop, compileShader: noop,
+    getShaderParameter: () => true, createProgram: () => ({}), attachShader: noop, linkProgram: noop,
+    getProgramParameter: () => true, deleteShader: noop, createVertexArray: () => ({}),
+    createTexture: () => ({}), bindTexture: noop, texParameteri: noop, texImage2D: noop,
+    createFramebuffer: () => ({}), bindFramebuffer: noop, framebufferTexture2D: noop,
+    deleteFramebuffer: noop, deleteTexture: noop, getUniformLocation: () => ({}),
+    viewport: noop, disable: noop, enable: noop, clearColor: noop, clear: noop,
+    useProgram: noop, bindVertexArray: noop, uniform1i: noop, uniform1f: noop, uniform2f: noop, uniform4f: noop,
+    activeTexture: noop, pixelStorei: noop, blendFunc: noop, blendColor: noop, drawArrays: noop,
+    readPixels: (_x, _y, _w, _h, _f, _t, buf) => { buf.fill(128); },
+  };
+  globalThis.window = {
+    __BEIMING_FAULTS: [],
+    __BEIMING_SHUTTER_PROBE__: () => ({
+      scene: {
+        children: [{ isMesh: true, visible: true, uuid: 'b1', matrixWorld: { elements: ID_VP }, geometry: { boundingBox: { min: { x: -0.1, y: -0.1, z: 0 }, max: { x: 0.1, y: 0.1, z: 0 } } }, material: { color: [0.5, 0.5, 0.5] } }],
+        traverse() {},
+      },
+      camera: { projectionMatrix: { elements: ID_VP }, matrixWorldInverse: { elements: ID_VP } },
+    }),
+    render: async () => {
+      renderCalls++;
+      if (shouldThrowRender) throw new Error('first-subframe-boom');
+    },
+  };
+  globalThis.document = {
+    body: {},
+    documentElement: {},
+    createElement: () => ({ width: 0, height: 0, getContext: () => fakeGl }),
+    querySelectorAll: () => [],
+  };
+  globalThis.getComputedStyle = () => ({ backgroundColor: 'rgb(0,0,0)' });
+  try {
+    const film = {
+      failed: null,
+      check: noop,
+      page: { evaluate: async (fn, arg) => { capturedFn = fn; return fn(arg); } },
+    };
+
+    // 1) first 阶段规划后、子帧 0 渲染抛错 → state.adaptivePlan 必须被清空为 null
+    shouldThrowRender = true;
+    await assert.rejects(
+      () => captureGpuFrame(film, 0.25, { w: 16, h: 16, samples: 8, shutter: 0.5, fps: 24, dur: 2, afterFirstSample: async () => {} }),
+      /first-subframe-boom/,
+    );
+    assert.equal(globalThis.window.__BEIMING_GPU_CAPTURE.adaptivePlan, null, 'first 异常路径必须清空 state.adaptivePlan');
+
+    // 2) first 正常规划并残留 static-shortcut plan，随后以 adaptive:false 进入 remaining → 绝不消费残留 plan，必须跑满 7 个剩余子帧并清零
+    shouldThrowRender = false;
+    await capturedFn({ times: [0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07], format: 'yuv420', w: 16, h: 16, adaptive: true, shutter: 0.5, fps: 24, dur: 2, phase: 'first' });
+    assert.ok(globalThis.window.__BEIMING_GPU_CAPTURE.adaptivePlan, 'first 成功后应暂存 plan');
+    renderCalls = 0;
+    const resNoAdap = await capturedFn({ times: [0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07], format: 'yuv420', w: 16, h: 16, adaptive: false, shutter: 0.5, fps: 24, dur: 2, phase: 'remaining' });
+    assert.equal(renderCalls, 7, 'adaptive:false 进入 remaining 不得消费陈旧 static-shortcut plan');
+    assert.equal(resNoAdap.shutterStats, null);
+    assert.equal(globalThis.window.__BEIMING_GPU_CAPTURE.adaptivePlan, null);
+
+    // 3) first 残留 plan 绑定 (t0=0, dt, samples=8, shutter=0.5)，参数 t0 / shutter / samples 任一变更进入 remaining → 回退常规时刻表并清零
+    for (const mutated of [
+      { times: [0.5, 0.51, 0.52, 0.53, 0.54, 0.55, 0.56, 0.57], shutter: 0.5, fps: 24 },
+      { times: [0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07], shutter: 0.25, fps: 24 },
+      { times: [0, 0.01, 0.02, 0.03], shutter: 0.5, fps: 24 },
+    ]) {
+      await capturedFn({ times: [0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07], format: 'yuv420', w: 16, h: 16, adaptive: true, shutter: 0.5, fps: 24, dur: 2, phase: 'first' });
+      renderCalls = 0;
+      const resMismatch = await capturedFn({ ...mutated, format: 'yuv420', w: 16, h: 16, adaptive: true, dur: 2, phase: 'remaining' });
+      assert.equal(renderCalls, mutated.times.length - 1, '参数指纹不匹配时应回退常规时刻表');
+      assert.equal(resMismatch.shutterStats, null);
+      assert.equal(globalThis.window.__BEIMING_GPU_CAPTURE.adaptivePlan, null);
+    }
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.document = prevDoc;
+    globalThis.getComputedStyle = prevStyle;
+  }
+});
+
 // ───────────────────────── 真浏览器 WebGL2 + Three.js 端到端负测 ─────────────────────────
 
 const browserSkip = !browserOk && '缺少 headless-shell，跳过真浏览器测试';
@@ -181,8 +384,8 @@ test('真浏览器 L2 必红负测 A/B/C：静止短路 1 次、缓动缩减、�
   assert.equal(fast.renderCalls, 8, '高速运动应自动拉满 8 次');
   assert.equal(fast.stats.reason, 'fast-motion-full');
 
-  // 负测 C：几何静止但颜色/alpha、自发光、灯光、UV、Shader uTime、无探针(opaque)全部保满 8 次，绝不误短路
-  for (const mode of ['color-jump', 'emissive-jump', 'light-jump', 'uv-jump', 'shader-time', 'opaque']) {
+  // 负测 C：几何静止但颜色/alpha、自发光、灯光、UV、Shader uTime、无探针(opaque)、Phong specular/shininess 全部保满 8 次，绝不误短路
+  for (const mode of ['color-jump', 'emissive-jump', 'light-jump', 'uv-jump', 'shader-time', 'phong-jump', 'opaque']) {
     const adap = await captureMode(mode, { samples: 8, adaptiveShutter: true });
     const full = await captureMode(mode, { samples: 8, adaptiveShutter: false });
     assert.equal(adap.renderCalls, 8, `${mode} 必须强制保满 8 次，绝不误短路（actual=${adap.renderCalls}, reason=${adap.stats?.reason}）`);
@@ -191,5 +394,52 @@ test('真浏览器 L2 必红负测 A/B/C：静止短路 1 次、缓动缩减、�
       const single = await captureMode(mode, { samples: 1, adaptiveShutter: false });
       assert.ok(maxRgbDiff(adap.rgb, single.rgb) > 5, `${mode} 时间混合像素必须真实反映快门内外观变化`);
     }
+  }
+
+  // 负测 D（真浏览器 · Codex #1）：静止父网格下的 InstancedMesh 实例位移必须保满 8 次，不触发 static-shortcut
+  const instAdap = await captureMode('instanced-move', { samples: 8, adaptiveShutter: true });
+  const instFull = await captureMode('instanced-move', { samples: 8, adaptiveShutter: false });
+  const instSingle = await captureMode('instanced-move', { samples: 1, adaptiveShutter: false });
+  assert.equal(instAdap.renderCalls, 8, `InstancedMesh 实例位移必须保满 8 次（actual=${instAdap.renderCalls}, reason=${instAdap.stats?.reason}）`);
+  assert.notEqual(instAdap.stats?.reason, 'static-shortcut');
+  assert.equal(maxRgbDiff(instAdap.rgb, instFull.rgb), 0);
+  assert.ok(maxRgbDiff(instAdap.rgb, instSingle.rgb) > 5, 'InstancedMesh 位移应产生真实运动模糊差异');
+
+  // 负测 G（真浏览器 · L1 R1 P2）：first 异常抛错或 afterFirstSample 中断后的 state.adaptivePlan 隔离
+  const film = await openFilm(FIX, { w: 160, h: 96, query: 'mode=static&dur=2&fps=24', gpu: 'software-ok', angle: process.env.BEIMING_ANGLE || 'swiftshader', handleSignals: false });
+  try {
+    await film.page.evaluate(() => {
+      const orig = window.render;
+      window.__ORIG_RENDER__ = orig;
+      window.__THROW_NEXT__ = true;
+      window.render = t => {
+        if (window.__THROW_NEXT__) { window.__THROW_NEXT__ = false; throw new Error('boom-first-subframe'); }
+        return orig(t);
+      };
+    });
+    await assert.rejects(
+      () => captureGpuFrame(film, 0.25, { w: 160, h: 96, format: 'yuv420', samples: 8, shutter: 0.5, fps: 24, dur: 2, afterFirstSample: async () => {} }),
+      /boom-first-subframe/,
+    );
+    const leakedPlan = await film.page.evaluate(() => window.__BEIMING_GPU_CAPTURE?.adaptivePlan ?? null);
+    assert.equal(leakedPlan, null, '真浏览器 first 子帧 0 抛错后不得残留 state.adaptivePlan');
+
+    // 若 afterFirstSample 抛错使 static-shortcut plan 暂留在 state，随后以 adaptiveShutter:false（或变更 t）重跑，绝不误消费旧 plan
+    await assert.rejects(
+      () => captureGpuFrame(film, 0.25, {
+        w: 160, h: 96, format: 'yuv420', samples: 8, shutter: 0.5, fps: 24, dur: 2,
+        afterFirstSample: async () => { throw new Error('after-first-abort'); },
+      }),
+      /after-first-abort/,
+    );
+    await film.page.evaluate(() => { window.__RENDER_CALLS__ = 0; });
+    await captureGpuFrame(film, 0.25, {
+      w: 160, h: 96, format: 'yuv420', samples: 8, shutter: 0.5, fps: 24, dur: 2,
+      adaptiveShutter: false, afterFirstSample: async () => {},
+    });
+    assert.equal(await film.page.evaluate(() => window.__RENDER_CALLS__), 8, 'adaptiveShutter:false 必须跑满 8 次，不被陈旧 static-shortcut 污染');
+    assert.equal(await film.page.evaluate(() => window.__BEIMING_GPU_CAPTURE?.adaptivePlan ?? null), null);
+  } finally {
+    await film.close();
   }
 });

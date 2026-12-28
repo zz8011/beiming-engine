@@ -10,12 +10,13 @@ export const DEFAULT_PX_PER_SAMPLE = 1.75;
 export const PROBE_FRACTIONS = Object.freeze([0, 0.4, 1]);
 
 const EPS = 1e-5;
+const MAX_TRACKED_INSTANCES = 64;
 const TIME_UNIFORM_RE = /(?:^|_)(?:u?time|itime|t|u?frame|uf|u?clock|u?sec|u?phase|elapsed)(?:$|_)/i;
-const TEX_SLOTS = ['map', 'alphaMap', 'emissiveMap', 'roughnessMap', 'metalnessMap', 'normalMap', 'bumpMap', 'displacementMap', 'aoMap', 'lightMap', 'envMap', 'specularMap', 'gradientMap', 'matcap', 'clearcoatMap', 'sheenColorMap', 'transmissionMap'];
-const MAT_NUMS = ['opacity', 'alpha', 'alphaTest', 'emissiveIntensity', 'roughness', 'metalness', 'ior', 'reflectivity', 'sheen', 'sheenRoughness', 'clearcoat', 'clearcoatRoughness', 'transmission', 'thickness', 'attenuationDistance', 'envMapIntensity', 'aoMapIntensity', 'lightMapIntensity', 'bumpScale', 'displacementScale', 'displacementBias'];
-const MAT_BOOLS = ['visible', 'transparent', 'vertexColors', 'wireframe', 'depthWrite', 'depthTest'];
+const TEX_SLOTS = ['map', 'alphaMap', 'emissiveMap', 'roughnessMap', 'metalnessMap', 'normalMap', 'bumpMap', 'displacementMap', 'aoMap', 'lightMap', 'envMap', 'specularMap', 'gradientMap', 'matcap', 'clearcoatMap', 'sheenColorMap', 'transmissionMap', 'specularIntensityMap', 'specularColorMap'];
+const MAT_NUMS = ['opacity', 'alpha', 'alphaTest', 'emissiveIntensity', 'roughness', 'metalness', 'ior', 'reflectivity', 'sheen', 'sheenRoughness', 'clearcoat', 'clearcoatRoughness', 'transmission', 'thickness', 'attenuationDistance', 'envMapIntensity', 'aoMapIntensity', 'lightMapIntensity', 'bumpScale', 'displacementScale', 'displacementBias', 'shininess', 'specularIntensity'];
+const MAT_BOOLS = ['visible', 'transparent', 'vertexColors', 'wireframe', 'depthWrite', 'depthTest', 'flatShading'];
 const MAT_ENUMS = ['side', 'blending', 'type'];
-const MAT_COLS = ['color', 'emissive', 'sheenColor', 'attenuationColor', 'specularColor'];
+const MAT_COLS = ['color', 'emissive', 'sheenColor', 'attenuationColor', 'specularColor', 'specular'];
 
 const isNum = v => typeof v === 'number' && Number.isFinite(v);
 const mulMat4 = (a, b) => {
@@ -70,18 +71,62 @@ function extractMaterial(mat) {
   return out;
 }
 
-function worldBoxCorners(obj) {
-  const m = obj.matrixWorld?.elements, g = obj.geometry;
+const cloneMat4 = m => (m && (Array.isArray(m) || ArrayBuffer.isView(m)) ? Array.from(m, Number) : m?.elements && (Array.isArray(m.elements) || ArrayBuffer.isView(m.elements)) ? Array.from(m.elements, Number) : null);
+
+function cloneSnapshotValue(v, seen = new WeakSet()) {
+  if (v == null || typeof v === 'boolean' || typeof v === 'number' || typeof v === 'string') return v;
+  if (typeof v !== 'object') return { __opaque: true };
+  if (seen.has(v)) return { __opaque: true };
+  if (v.isTexture) return extractTex(v);
+  if (ArrayBuffer.isView(v)) return Array.from(v);
+  seen.add(v);
+  try {
+    if (Array.isArray(v)) return v.map(x => cloneSnapshotValue(x, seen));
+    const proto = Object.getPrototypeOf(v);
+    if (proto !== null && proto !== Object.prototype && (v instanceof Map || v instanceof Set || v instanceof Date || v instanceof RegExp)) {
+      return { __opaque: true };
+    }
+    const out = {};
+    for (const k of Object.keys(v)) out[k] = cloneSnapshotValue(v[k], seen);
+    return out;
+  } finally {
+    seen.delete(v);
+  }
+}
+
+function extractObjectGeometry(obj) {
+  const g = obj.geometry;
   if (g && !g.boundingBox && typeof g.computeBoundingBox === 'function') g.computeBoundingBox();
-  const box = g?.boundingBox;
+  const box = g?.boundingBox, m = obj.matrixWorld?.elements;
+  if (obj.isInstancedMesh || obj.instanceMatrix) {
+    const count = obj.count ?? obj.instanceMatrix?.count;
+    const imArr = obj.instanceMatrix?.array;
+    if (!Number.isInteger(count) || count < 0 || count > MAX_TRACKED_INSTANCES || !imArr || imArr.length < count * 16 || !box || m?.length !== 16) {
+      return { points: [], instancedOpaque: true, instanceColor: null };
+    }
+    const pts = [];
+    for (let i = 0; i < count; i++) {
+      const wm = mulMat4(m, imArr.subarray(i * 16, i * 16 + 16));
+      for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) {
+        pts.push([wm[0] * x + wm[4] * y + wm[8] * z + wm[12], wm[1] * x + wm[5] * y + wm[9] * z + wm[13], wm[2] * x + wm[6] * y + wm[10] * z + wm[14]]);
+      }
+    }
+    let instanceColor = null;
+    if (obj.instanceColor?.array) {
+      if (obj.instanceColor.array.length < count * 3) return { points: [], instancedOpaque: true, instanceColor: null };
+      instanceColor = Array.from(obj.instanceColor.array.subarray(0, count * 3), Number);
+    }
+    return { points: pts, instancedOpaque: false, instanceColor };
+  }
   if (box && m?.length === 16) {
     const pts = [];
     for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) {
       pts.push([m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14]]);
     }
-    return pts;
+    return { points: pts, instancedOpaque: false, instanceColor: null };
   }
-  return m?.length === 16 ? [[m[12], m[13], m[14]]] : obj.position ? [readVec(obj.position)] : [];
+  const points = m?.length === 16 ? [[m[12], m[13], m[14]]] : obj.position ? [readVec(obj.position)] : [];
+  return { points, instancedOpaque: false, instanceColor: null };
 }
 
 const normLight = (l, i) => {
@@ -101,7 +146,7 @@ export function extractSceneSnapshot(raw) {
     return { opaqueDynamic: true, objects: [], lights: [], environment: null, camera: null };
   }
   const cam = raw.camera;
-  const vp = cam?.viewProj ?? (cam?.projectionMatrix?.elements && cam?.matrixWorldInverse?.elements ? mulMat4(cam.projectionMatrix.elements, cam.matrixWorldInverse.elements) : null);
+  const vp = cloneMat4(cam?.viewProj) ?? (cam?.projectionMatrix?.elements && cam?.matrixWorldInverse?.elements ? mulMat4(cam.projectionMatrix.elements, cam.matrixWorldInverse.elements) : null);
   if (raw.scene && typeof raw.scene.traverse === 'function') {
     const { scene } = raw;
     scene.updateMatrixWorld?.(true); cam?.updateMatrixWorld?.(true);
@@ -114,8 +159,11 @@ export function extractSceneSnapshot(raw) {
       if (n.isLight) lights.push(normLight(n, lights.length));
       else if (n.isMesh || n.isSprite || n.isPoints || n.isLine) {
         const mats = Array.isArray(n.material) ? n.material : n.material ? [n.material] : [];
+        const geom = extractObjectGeometry(n);
         objects.push({
-          id: n.uuid ?? n.name ?? `o${idx++}`, points: worldBoxCorners(n), materials: mats.map(extractMaterial),
+          id: n.uuid ?? n.name ?? `o${idx++}`, points: geom.points, materials: mats.map(extractMaterial),
+          instanceColor: geom.instanceColor,
+          instancedOpaque: geom.instancedOpaque,
           hasCustomOnBeforeRender: isCustomFn(n.onBeforeRender), deforming: Boolean(n.isSkinnedMesh || n.userData?.deforming),
           morphTargetInfluences: Array.isArray(n.morphTargetInfluences) ? n.morphTargetInfluences.slice() : null,
         });
@@ -132,15 +180,22 @@ export function extractSceneSnapshot(raw) {
     };
     return { opaqueDynamic: false, camera: { viewProj: vpNow }, objects, lights, environment };
   }
-  const objects = Array.isArray(raw.objects) ? raw.objects.filter(o => o && o.visible !== false).map((o, i) => ({
-    id: o.id ?? o.uuid ?? o.name ?? `o${i}`, points: Array.isArray(o.points) ? o.points.map(readVec) : null,
-    screenPoints: Array.isArray(o.screenPoints) ? o.screenPoints.map(readVec) : null,
-    materials: (Array.isArray(o.materials) ? o.materials : o.material ? [o.material] : []).map(extractMaterial),
-    hasCustomOnBeforeRender: Boolean(o.hasCustomOnBeforeRender || isCustomFn(o.onBeforeRender)), deforming: Boolean(o.deforming),
-    morphTargetInfluences: Array.isArray(o.morphTargetInfluences) ? o.morphTargetInfluences.slice() : null,
-  })) : [];
+  const objects = Array.isArray(raw.objects) ? raw.objects.filter(o => o && o.visible !== false).map((o, i) => {
+    const isInst = Boolean(o.isInstancedMesh || o.instanceMatrix);
+    const geom = isInst && !Array.isArray(o.screenPoints) ? extractObjectGeometry(o) : null;
+    return {
+      id: o.id ?? o.uuid ?? o.name ?? `o${i}`,
+      points: geom ? geom.points : Array.isArray(o.points) ? o.points.map(readVec) : null,
+      screenPoints: Array.isArray(o.screenPoints) ? o.screenPoints.map(readVec) : null,
+      materials: (Array.isArray(o.materials) ? o.materials : o.material ? [o.material] : []).map(extractMaterial),
+      instanceColor: geom ? geom.instanceColor : null,
+      instancedOpaque: Boolean(geom?.instancedOpaque),
+      hasCustomOnBeforeRender: Boolean(o.hasCustomOnBeforeRender || isCustomFn(o.onBeforeRender)), deforming: Boolean(o.deforming),
+      morphTargetInfluences: Array.isArray(o.morphTargetInfluences) ? o.morphTargetInfluences.slice() : null,
+    };
+  }) : [];
   const lights = Array.isArray(raw.lights) ? raw.lights.map(normLight) : [];
-  return { opaqueDynamic: false, camera: cam ? { viewProj: vp } : null, objects, lights, environment: raw.environment ?? null };
+  return { opaqueDynamic: false, camera: cam ? { viewProj: vp } : null, objects, lights, environment: raw.environment === undefined ? null : cloneSnapshotValue(raw.environment) };
 }
 
 function valuesEqual(a, b) {
@@ -165,6 +220,7 @@ export function detectAppearanceJump(snapshots) {
   const baseObjs = new Map(base.objects.map(o => [o.id, o]));
   const baseLights = new Map(base.lights.map(l => [l.id, l]));
   for (const obj of base.objects) {
+    if (obj.instancedOpaque) { guarded = true; reasons.push('fail-closed:instanced-mesh'); }
     if (obj.hasCustomOnBeforeRender || obj.deforming) { guarded = true; reasons.push('fail-closed:dynamic-object-hook'); }
     for (const mat of obj.materials) {
       if (!mat) continue;
@@ -187,8 +243,10 @@ export function detectAppearanceJump(snapshots) {
     for (const obj of cur.objects) {
       const bo = baseObjs.get(obj.id);
       if (!bo) { reasons.push('visibility-change'); break; }
+      if (obj.instancedOpaque) { guarded = true; reasons.push('fail-closed:instanced-mesh'); }
       if (obj.hasCustomOnBeforeRender || obj.deforming) { guarded = true; reasons.push('fail-closed:dynamic-object-hook'); }
       if (!valuesEqual(bo.morphTargetInfluences, obj.morphTargetInfluences)) reasons.push('morph-change');
+      if (!valuesEqual(bo.instanceColor, obj.instanceColor)) reasons.push('material-property-change');
       if (bo.materials.length !== obj.materials.length) { reasons.push('material-change'); continue; }
       for (let m = 0; m < bo.materials.length; m++) {
         const bm = bo.materials[m], cm = obj.materials[m];

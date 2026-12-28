@@ -47,6 +47,19 @@ if (mode === 'shader-time') {
     fragmentShader: 'uniform float uTime; void main(){ float v = fract(uTime * 12.0); gl_FragColor = vec4(v, 0.35, 1.0 - v, 1.0); }',
   });
   mesh = new THREE.Mesh(new THREE.PlaneGeometry(innerWidth * 0.6, innerHeight * 0.6), mat);
+} else if (mode === 'instanced-move') {
+  mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(0x44aaee), roughness: 0.45, metalness: 0.1 });
+  mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(innerWidth * 0.2, innerHeight * 0.2, 2), mat, 2);
+  mesh.setMatrixAt(0, new THREE.Matrix4().makeTranslation(-innerWidth * 0.22, 0, 0));
+  mesh.setMatrixAt(1, new THREE.Matrix4().makeTranslation(0, 0, 0));
+  mesh.instanceMatrix.needsUpdate = true;
+} else if (mode === 'phong-jump') {
+  mat = new THREE.MeshPhongMaterial({
+    color: new THREE.Color(0x224466),
+    specular: new THREE.Color(0x111111),
+    shininess: 30,
+  });
+  mesh = new THREE.Mesh(new THREE.SphereGeometry(Math.min(innerWidth, innerHeight) * 0.32, 24, 16), mat);
 } else {
   mat = new THREE.MeshStandardMaterial({
     color: new THREE.Color(0x44aaee),
@@ -75,7 +88,7 @@ if (work > 0) {
 
 function applyState(t) {
   // 复位默认态
-  mesh.position.set(0, 0, 0);
+  mesh.position.set(0, 0, mode === 'phong-jump' ? -35 : 0);
   dir.intensity = 1.0;
   dir.color.setRGB(1, 1, 1);
   if (mat.color) mat.color.setRGB(0.27, 0.67, 0.93);
@@ -86,7 +99,15 @@ function applyState(t) {
     mat.map.offset.set(t * 24, 0);
   }
 
-  if (mode === 'slow') {
+  if (mode === 'instanced-move') {
+    mesh.setMatrixAt(0, new THREE.Matrix4().makeTranslation(-innerWidth * 0.22, 0, 0));
+    mesh.setMatrixAt(1, new THREE.Matrix4().makeTranslation((t - 0.25) * 1920, 0, 0));
+    mesh.instanceMatrix.needsUpdate = true;
+  } else if (mode === 'phong-jump') {
+    const phase = (t * fps) % 1;
+    mat.shininess = phase > 0.2 ? 8 : 120;
+    mat.specular.setRGB(phase > 0.2 ? 1.0 : 0.02, phase > 0.2 ? 0.85 : 0.02, phase > 0.2 ? 0.2 : 0.02);
+  } else if (mode === 'slow') {
     // 快门 0.5/24 ≈ 0.02083s，位移约 3.5 px → 应自适应缩减为 3 时刻（1 < actual < 8）
     mesh.position.x = t * 168;
   } else if (mode === 'fast') {

@@ -419,166 +419,200 @@ async function browserCaptureStep(arg) {
 
   let activeTimes = times;
   let shutterStats = null;
-  if (times.length > 1 && arg.adaptive !== false) {
-    if (arg.phase === 'remaining' && state.adaptivePlan) {
-      ({ activeTimes, shutterStats } = state.adaptivePlan);
-      state.adaptivePlan = null;
-    } else {
-      const requested = times.length;
-      const probeFn = typeof window.__BEIMING_SHUTTER_PROBE__ === 'function' ? window.__BEIMING_SHUTTER_PROBE__ : null;
-      if (!probeFn) {
-        shutterStats = { requestedSamples: requested, actualSamples: requested, maxTravelPx: null, reason: 'fail-closed:no-probe', appearanceJump: false, guarded: true };
+  const shutterVal = arg.shutter ?? 0.5;
+  const fpsVal = arg.fps ?? 24;
+  const dtVal = shutterVal / fpsVal;
+  const t0Val = times[0];
+  if (arg.phase !== 'remaining' || arg.adaptive === false || times.length <= 1) {
+    state.adaptivePlan = null;
+  }
+  try {
+    if (times.length > 1 && arg.adaptive !== false) {
+      if (arg.phase === 'remaining') {
+        const plan = state.adaptivePlan;
+        state.adaptivePlan = null;
+        if (plan && plan.t0 === t0Val && plan.dt === dtVal && plan.samples === times.length && plan.shutter === shutterVal) {
+          ({ activeTimes, shutterStats } = plan);
+        }
       } else {
-        const dt = (arg.shutter ?? 0.5) / (arg.fps ?? 24), t0 = times[0];
-        const maxT = Number.isFinite(arg.dur) && arg.dur > 0 ? Math.max(0, arg.dur - 1e-6) : Infinity;
-        const pTimes = [t0, Math.min(maxT, t0 + 0.4 * dt), Math.min(maxT, t0 + dt)];
-        const TIME_RE = /(?:^|_)(?:u?time|itime|t|u?frame|uf|u?clock|u?sec|u?phase|elapsed)(?:$|_)/i;
-        const TEX_SLOTS = ['map', 'alphaMap', 'emissiveMap', 'roughnessMap', 'metalnessMap', 'normalMap', 'bumpMap', 'displacementMap', 'aoMap', 'lightMap', 'envMap', 'specularMap', 'gradientMap', 'matcap'];
-        const MAT_NUMS = ['opacity', 'alpha', 'alphaTest', 'emissiveIntensity', 'roughness', 'metalness', 'ior', 'reflectivity', 'sheen', 'sheenRoughness', 'clearcoat', 'clearcoatRoughness', 'transmission', 'thickness', 'envMapIntensity', 'aoMapIntensity', 'lightMapIntensity', 'bumpScale', 'displacementScale'];
-        const MAT_COLS = ['color', 'emissive', 'sheenColor', 'attenuationColor', 'specularColor'];
-        const mul4 = (a, b) => Array.from({ length: 16 }, (_, idx) => { const r = idx & 3, c = idx & 12; return a[r] * b[c] + a[r + 4] * b[c + 1] + a[r + 8] * b[c + 2] + a[r + 12] * b[c + 3]; });
-        const colOf = c => (c == null ? null : typeof c === 'number' ? [(c >> 16) & 255, (c >> 8) & 255, c & 255] : typeof c === 'object' && 'r' in c ? [c.r, c.g, c.b] : c);
-        const vecOf = v => (v == null ? null : Array.isArray(v) ? v.slice() : typeof v === 'object' && 'x' in v ? ('z' in v ? [v.x, v.y, v.z] : [v.x, v.y]) : null);
-        const customFn = fn => typeof fn === 'function' && !/\{\s*\}$/.test(Function.prototype.toString.call(fn).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '').trim());
-        const texOf = tx => (tx && typeof tx === 'object' ? { id: tx.uuid ?? tx.id ?? tx.src ?? null, img: tx.image?.src ?? tx.source?.uuid ?? null, ver: tx.version ?? 0, dyn: Boolean(tx.isVideoTexture || tx.isCanvasTexture || tx.needsUpdate || tx.dynamic || tx.procedural), off: vecOf(tx.offset), rep: vecOf(tx.repeat), ctr: vecOf(tx.center), rot: tx.rotation ?? 0, mat: tx.matrix?.elements ? Array.from(tx.matrix.elements) : null } : null);
-        const uVal = v => (v == null || typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string' ? v : typeof v === 'object' ? (v.elements?.length <= 16 ? Array.from(v.elements) : 'r' in v && 'g' in v && 'b' in v ? [v.r, v.g, v.b] : 'x' in v && 'y' in v ? vecOf(v) : v.isTexture ? texOf(v) : { __opaque: true }) : { __opaque: true });
-        const eq = (a, b) => (a === b ? (typeof a !== 'number' || Number.isFinite(a)) : typeof a === 'number' && typeof b === 'number' ? Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 1e-5 : !a || !b || typeof a !== typeof b ? false : Array.isArray(a) && Array.isArray(b) ? a.length === b.length && a.every((v, i) => eq(v, b[i])) : typeof a === 'object' && !a.__opaque && !b.__opaque && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => k in b && eq(a[k], b[k])));
-        const snapOf = raw => {
-          if (!raw || typeof raw !== 'object' || raw.opaque || raw.opaqueDynamic || raw.canInspectAppearance === false || raw.hasDynamicCallbacks || !raw.scene || typeof raw.scene.traverse !== 'function') return null;
-          const { scene, camera } = raw;
-          scene.updateMatrixWorld?.(true); camera?.updateMatrixWorld?.(true);
-          const vp = camera?.projectionMatrix?.elements && camera?.matrixWorldInverse?.elements ? mul4(camera.projectionMatrix.elements, camera.matrixWorldInverse.elements) : null;
-          const objs = [], lights = [];
-          let idx = 0, guardReason = null;
-          const walk = (n, pv) => {
-            const v = pv && n.visible !== false;
-            if (!v) return;
-            if (n.isLight) {
-              const m = n.matrixWorld?.elements, tm = n.target?.matrixWorld?.elements;
-              lights.push([n.uuid ?? n.name ?? `l${lights.length}`, n.type, n.intensity ?? 1, colOf(n.color), colOf(n.groundColor), n.distance ?? 0, n.decay ?? 2, n.angle ?? 0, n.penumbra ?? 0, Boolean(n.castShadow), m ? [m[12], m[13], m[14]] : vecOf(n.position), tm ? [tm[12], tm[13], tm[14]] : null]);
-            } else if (n.isMesh || n.isSprite || n.isPoints || n.isLine) {
-              if (customFn(n.onBeforeRender) || n.isSkinnedMesh || n.userData?.deforming) guardReason ??= 'fail-closed:dynamic-object-hook';
-              const g = n.geometry;
-              if (g && !g.boundingBox && typeof g.computeBoundingBox === 'function') g.computeBoundingBox();
-              const box = g?.boundingBox, m = n.matrixWorld?.elements, pts = [];
-              if (box && m) for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) pts.push([m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14]]);
-              else if (m) pts.push([m[12], m[13], m[14]]);
-              const mats = (Array.isArray(n.material) ? n.material : n.material ? [n.material] : []).map(mt => {
-                if (!mt) return null;
-                if (mt.procedural || mt.timeDependent || mt.userData?.procedural || mt.userData?.timeDependent || customFn(mt.onBeforeCompile)) guardReason ??= 'procedural-material';
-                const isSh = Boolean(mt.isShaderMaterial || mt.isRawShaderMaterial || mt.type === 'ShaderMaterial' || mt.type === 'RawShaderMaterial');
-                let unis = null;
-                if (mt.uniforms && typeof mt.uniforms === 'object') {
-                  unis = {};
-                  for (const [uk, ue] of Object.entries(mt.uniforms)) {
-                    if (isSh && TIME_RE.test(uk)) guardReason ??= `shader-time-uniform:${uk}`;
-                    const uv = uVal(ue && typeof ue === 'object' && 'value' in ue ? ue.value : ue);
-                    if (uv?.__opaque) guardReason ??= `fail-closed:shader-uniform:${uk}`;
-                    unis[uk] = uv;
+        const requested = times.length;
+        const probeFn = typeof window.__BEIMING_SHUTTER_PROBE__ === 'function' ? window.__BEIMING_SHUTTER_PROBE__ : null;
+        if (!probeFn) {
+          shutterStats = { requestedSamples: requested, actualSamples: requested, maxTravelPx: null, reason: 'fail-closed:no-probe', appearanceJump: false, guarded: true };
+        } else {
+          const dt = dtVal, t0 = t0Val;
+          const maxT = Number.isFinite(arg.dur) && arg.dur > 0 ? Math.max(0, arg.dur - 1e-6) : Infinity;
+          const pTimes = [t0, Math.min(maxT, t0 + 0.4 * dt), Math.min(maxT, t0 + dt)];
+          const TIME_RE = /(?:^|_)(?:u?time|itime|t|u?frame|uf|u?clock|u?sec|u?phase|elapsed)(?:$|_)/i;
+          const TEX_SLOTS = ['map', 'alphaMap', 'emissiveMap', 'roughnessMap', 'metalnessMap', 'normalMap', 'bumpMap', 'displacementMap', 'aoMap', 'lightMap', 'envMap', 'specularMap', 'gradientMap', 'matcap', 'clearcoatMap', 'sheenColorMap', 'transmissionMap', 'specularIntensityMap', 'specularColorMap'];
+          const MAT_NUMS = ['opacity', 'alpha', 'alphaTest', 'emissiveIntensity', 'roughness', 'metalness', 'ior', 'reflectivity', 'sheen', 'sheenRoughness', 'clearcoat', 'clearcoatRoughness', 'transmission', 'thickness', 'attenuationDistance', 'envMapIntensity', 'aoMapIntensity', 'lightMapIntensity', 'bumpScale', 'displacementScale', 'displacementBias', 'shininess', 'specularIntensity'];
+          const MAT_COLS = ['color', 'emissive', 'sheenColor', 'attenuationColor', 'specularColor', 'specular'];
+          const mul4 = (a, b) => Array.from({ length: 16 }, (_, idx) => { const r = idx & 3, c = idx & 12; return a[r] * b[c] + a[r + 4] * b[c + 1] + a[r + 8] * b[c + 2] + a[r + 12] * b[c + 3]; });
+          const colOf = c => (c == null ? null : typeof c === 'number' ? [(c >> 16) & 255, (c >> 8) & 255, c & 255] : Array.isArray(c) ? c.slice(0, 4).map(Number) : typeof c === 'object' && 'r' in c ? [Number(c.r), Number(c.g), Number(c.b)] : c);
+          const vecOf = v => (v == null ? null : Array.isArray(v) ? v.slice() : typeof v === 'object' && 'x' in v ? ('z' in v ? [v.x, v.y, v.z] : [v.x, v.y]) : null);
+          const customFn = fn => typeof fn === 'function' && !/\{\s*\}$/.test(Function.prototype.toString.call(fn).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '').trim());
+          const texOf = tx => (tx && typeof tx === 'object' ? { id: tx.uuid ?? tx.id ?? tx.src ?? null, img: tx.image?.src ?? tx.source?.uuid ?? null, ver: tx.version ?? 0, dyn: Boolean(tx.isVideoTexture || tx.isCanvasTexture || tx.needsUpdate || tx.dynamic || tx.procedural), off: vecOf(tx.offset), rep: vecOf(tx.repeat), ctr: vecOf(tx.center), rot: tx.rotation ?? 0, mat: tx.matrix?.elements ? Array.from(tx.matrix.elements) : null } : null);
+          const uVal = v => (v == null || typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string' ? v : typeof v === 'object' ? (v.elements?.length <= 16 ? Array.from(v.elements) : 'r' in v && 'g' in v && 'b' in v ? [v.r, v.g, v.b] : 'x' in v && 'y' in v ? vecOf(v) : v.isTexture ? texOf(v) : { __opaque: true }) : { __opaque: true });
+          const eq = (a, b) => (a === b ? (typeof a !== 'number' || Number.isFinite(a)) : typeof a === 'number' && typeof b === 'number' ? Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 1e-5 : !a || !b || typeof a !== typeof b ? false : Array.isArray(a) && Array.isArray(b) ? a.length === b.length && a.every((v, i) => eq(v, b[i])) : typeof a === 'object' && !a.__opaque && !b.__opaque && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => k in b && eq(a[k], b[k])));
+          const snapOf = raw => {
+            if (!raw || typeof raw !== 'object' || raw.opaque || raw.opaqueDynamic || raw.canInspectAppearance === false || raw.hasDynamicCallbacks || !raw.scene || typeof raw.scene.traverse !== 'function') return null;
+            const { scene, camera } = raw;
+            scene.updateMatrixWorld?.(true); camera?.updateMatrixWorld?.(true);
+            const vp = camera?.projectionMatrix?.elements && camera?.matrixWorldInverse?.elements ? mul4(camera.projectionMatrix.elements, camera.matrixWorldInverse.elements) : null;
+            const objs = [], lights = [];
+            let idx = 0, guardReason = null;
+            const walk = (n, pv) => {
+              const v = pv && n.visible !== false;
+              if (!v) return;
+              if (n.isLight) {
+                const m = n.matrixWorld?.elements, tm = n.target?.matrixWorld?.elements;
+                lights.push([n.uuid ?? n.name ?? `l${lights.length}`, n.type, n.intensity ?? 1, colOf(n.color), colOf(n.groundColor), n.distance ?? 0, n.decay ?? 2, n.angle ?? 0, n.penumbra ?? 0, Boolean(n.castShadow), m ? [m[12], m[13], m[14]] : vecOf(n.position), tm ? [tm[12], tm[13], tm[14]] : null]);
+              } else if (n.isMesh || n.isSprite || n.isPoints || n.isLine) {
+                if (customFn(n.onBeforeRender) || n.isSkinnedMesh || n.userData?.deforming) guardReason ??= 'fail-closed:dynamic-object-hook';
+                const g = n.geometry;
+                if (g && !g.boundingBox && typeof g.computeBoundingBox === 'function') g.computeBoundingBox();
+                const box = g?.boundingBox, m = n.matrixWorld?.elements, pts = [];
+                let instColor = null;
+                if (n.isInstancedMesh || n.instanceMatrix) {
+                  const cnt = n.count ?? n.instanceMatrix?.count, im = n.instanceMatrix?.array;
+                  if (!Number.isInteger(cnt) || cnt < 0 || cnt > 64 || !im || im.length < cnt * 16 || !box || m?.length !== 16) {
+                    guardReason ??= 'fail-closed:instanced-mesh';
+                  } else {
+                    for (let k = 0; k < cnt; k++) {
+                      const wm = mul4(m, im.subarray(k * 16, k * 16 + 16));
+                      for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) {
+                        pts.push([wm[0] * x + wm[4] * y + wm[8] * z + wm[12], wm[1] * x + wm[5] * y + wm[9] * z + wm[13], wm[2] * x + wm[6] * y + wm[10] * z + wm[14]]);
+                      }
+                    }
+                    if (n.instanceColor?.array) {
+                      if (n.instanceColor.array.length < cnt * 3) guardReason ??= 'fail-closed:instanced-mesh';
+                      else instColor = Array.from(n.instanceColor.array.subarray(0, cnt * 3), Number);
+                    }
                   }
-                } else if (isSh && !mt.staticAppearance && !mt.userData?.staticAppearance) guardReason ??= 'fail-closed:custom-shader';
-                const texs = {};
-                for (const sl of TEX_SLOTS) if (mt[sl]) { const tx = texOf(mt[sl]); if (tx?.dyn) guardReason ??= `dynamic-texture:${sl}`; texs[sl] = tx; }
-                return { nums: MAT_NUMS.map(k => (mt[k] === undefined ? null : Number(mt[k]))), cols: MAT_COLS.map(k => colOf(mt[k])), flags: [Boolean(mt.visible ?? true), Boolean(mt.transparent), mt.side ?? 0, mt.blending ?? 0, Boolean(mt.wireframe)], ns: vecOf(mt.normalScale), texs, unis };
-              });
-              objs.push({ id: n.uuid ?? n.name ?? `o${idx++}`, pts, mats, morph: Array.isArray(n.morphTargetInfluences) ? n.morphTargetInfluences.slice() : null });
-            }
-            if (Array.isArray(n.children)) for (const c of n.children) walk(c, v);
+                } else if (box && m) for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) pts.push([m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14]]);
+                else if (m) pts.push([m[12], m[13], m[14]]);
+                const mats = (Array.isArray(n.material) ? n.material : n.material ? [n.material] : []).map(mt => {
+                  if (!mt) return null;
+                  if (mt.procedural || mt.timeDependent || mt.userData?.procedural || mt.userData?.timeDependent || customFn(mt.onBeforeCompile)) guardReason ??= 'procedural-material';
+                  const isSh = Boolean(mt.isShaderMaterial || mt.isRawShaderMaterial || mt.type === 'ShaderMaterial' || mt.type === 'RawShaderMaterial');
+                  let unis = null;
+                  if (mt.uniforms && typeof mt.uniforms === 'object') {
+                    unis = {};
+                    for (const [uk, ue] of Object.entries(mt.uniforms)) {
+                      if (isSh && TIME_RE.test(uk)) guardReason ??= `shader-time-uniform:${uk}`;
+                      const uv = uVal(ue && typeof ue === 'object' && 'value' in ue ? ue.value : ue);
+                      if (uv?.__opaque) guardReason ??= `fail-closed:shader-uniform:${uk}`;
+                      unis[uk] = uv;
+                    }
+                  } else if (isSh && !mt.staticAppearance && !mt.userData?.staticAppearance) guardReason ??= 'fail-closed:custom-shader';
+                  const texs = {};
+                  for (const sl of TEX_SLOTS) if (mt[sl]) { const tx = texOf(mt[sl]); if (tx?.dyn) guardReason ??= `dynamic-texture:${sl}`; texs[sl] = tx; }
+                  return { nums: MAT_NUMS.map(k => (mt[k] === undefined ? null : Number(mt[k]))), cols: MAT_COLS.map(k => colOf(mt[k])), flags: [Boolean(mt.visible ?? true), Boolean(mt.transparent), mt.side ?? 0, mt.blending ?? 0, Boolean(mt.wireframe), Boolean(mt.flatShading)], ns: vecOf(mt.normalScale), texs, unis };
+                });
+                objs.push({ id: n.uuid ?? n.name ?? `o${idx++}`, pts, mats, instColor, morph: Array.isArray(n.morphTargetInfluences) ? n.morphTargetInfluences.slice() : null });
+              }
+              if (Array.isArray(n.children)) for (const c of n.children) walk(c, v);
+            };
+            walk(scene, true);
+            const env = [scene.background?.isTexture ? texOf(scene.background) : colOf(scene.background), scene.backgroundIntensity ?? 1, scene.environment ? texOf(scene.environment) : null, scene.environmentIntensity ?? 1, scene.fog ? [colOf(scene.fog.color), scene.fog.near ?? 0, scene.fog.far ?? 0, scene.fog.density ?? 0] : null];
+            return { vp, objs, lights, env, guardReason };
           };
-          walk(scene, true);
-          const env = [scene.background?.isTexture ? texOf(scene.background) : colOf(scene.background), scene.backgroundIntensity ?? 1, scene.environment ? texOf(scene.environment) : null, scene.environmentIntensity ?? 1, scene.fog ? [colOf(scene.fog.color), scene.fog.near ?? 0, scene.fog.far ?? 0, scene.fog.density ?? 0] : null];
-          return { vp, objs, lights, env, guardReason };
-        };
-        try {
-          const snaps = [];
-          for (const pt of pTimes) snaps.push(snapOf(await probeFn(pt, lock)));
-          let jumpReason = snaps.some(s => !s) ? 'fail-closed:opaque-dynamic' : snaps.find(s => s.guardReason)?.guardReason ?? null;
-          if (!jumpReason) {
-            const b0 = snaps[0], bMap = new Map(b0.objs.map(o => [o.id, o]));
-            for (let i = 1; i < snaps.length && !jumpReason; i++) {
-              const s = snaps[i];
-              if (!eq(b0.env, s.env)) jumpReason = 'environment-change';
-              else if (!eq(b0.lights, s.lights)) jumpReason = 'light-change';
-              else if (b0.objs.length !== s.objs.length) jumpReason = 'visibility-change';
-              else for (const o of s.objs) {
-                const bo = bMap.get(o.id);
-                if (!bo) { jumpReason = 'visibility-change'; break; }
-                if (!eq(bo.morph, o.morph) || !eq(bo.mats, o.mats)) { jumpReason = 'material-property-change'; break; }
+          try {
+            const snaps = [];
+            for (const pt of pTimes) snaps.push(snapOf(await probeFn(pt, lock)));
+            let jumpReason = snaps.some(s => !s) ? 'fail-closed:opaque-dynamic' : snaps.find(s => s.guardReason)?.guardReason ?? null;
+            if (!jumpReason) {
+              const b0 = snaps[0], bMap = new Map(b0.objs.map(o => [o.id, o]));
+              for (let i = 1; i < snaps.length && !jumpReason; i++) {
+                const s = snaps[i];
+                if (!eq(b0.env, s.env)) jumpReason = 'environment-change';
+                else if (!eq(b0.lights, s.lights)) jumpReason = 'light-change';
+                else if (b0.objs.length !== s.objs.length) jumpReason = 'visibility-change';
+                else for (const o of s.objs) {
+                  const bo = bMap.get(o.id);
+                  if (!bo) { jumpReason = 'visibility-change'; break; }
+                  if (!eq(bo.morph, o.morph) || !eq(bo.instColor, o.instColor) || !eq(bo.mats, o.mats)) { jumpReason = 'material-property-change'; break; }
+                }
               }
             }
-          }
-          let maxTravel = 0;
-          if (!jumpReason) {
-            const proj = (pt, vp) => { const cx = vp[0] * pt[0] + vp[4] * pt[1] + vp[8] * pt[2] + vp[12], cy = vp[1] * pt[0] + vp[5] * pt[1] + vp[9] * pt[2] + vp[13], cw = vp[3] * pt[0] + vp[7] * pt[1] + vp[11] * pt[2] + vp[15]; return !Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(cw) || cw <= 1e-6 ? null : [((cx / cw) * 0.5 + 0.5) * w, (0.5 - (cy / cw) * 0.5) * h]; };
-            const pMaps = snaps.map(s => (s.vp ? new Map(s.objs.map(o => [o.id, o.pts.map(p => proj(p, s.vp))])) : null));
-            if (pMaps.some(m => !m)) maxTravel = Infinity;
-            else for (const [ia, ib] of [[0, 1], [1, 2], [0, 2]]) for (const [id, pa] of pMaps[ia]) {
-              const pb = pMaps[ib].get(id);
-              if (!pb || pa.length !== pb.length) { maxTravel = Infinity; break; }
-              for (let k = 0; k < pa.length; k++) {
-                if (!pa[k] && !pb[k]) continue;
-                if (!pa[k] || !pb[k]) { maxTravel = Infinity; break; }
-                const d = Math.hypot(pb[k][0] - pa[k][0], pb[k][1] - pa[k][1]);
-                if (!Number.isFinite(d)) { maxTravel = Infinity; break; }
-                if (d > maxTravel) maxTravel = d;
+            let maxTravel = 0;
+            if (!jumpReason) {
+              const proj = (pt, vp) => { const cx = vp[0] * pt[0] + vp[4] * pt[1] + vp[8] * pt[2] + vp[12], cy = vp[1] * pt[0] + vp[5] * pt[1] + vp[9] * pt[2] + vp[13], cw = vp[3] * pt[0] + vp[7] * pt[1] + vp[11] * pt[2] + vp[15]; return !Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(cw) || cw <= 1e-6 ? null : [((cx / cw) * 0.5 + 0.5) * w, (0.5 - (cy / cw) * 0.5) * h]; };
+              const pMaps = snaps.map(s => (s.vp ? new Map(s.objs.map(o => [o.id, o.pts.map(p => proj(p, s.vp))])) : null));
+              if (pMaps.some(m => !m)) maxTravel = Infinity;
+              else for (const [ia, ib] of [[0, 1], [1, 2], [0, 2]]) for (const [id, pa] of pMaps[ia]) {
+                const pb = pMaps[ib].get(id);
+                if (!pb || pa.length !== pb.length) { maxTravel = Infinity; break; }
+                for (let k = 0; k < pa.length; k++) {
+                  if (!pa[k] && !pb[k]) continue;
+                  if (!pa[k] || !pb[k]) { maxTravel = Infinity; break; }
+                  const d = Math.hypot(pb[k][0] - pa[k][0], pb[k][1] - pa[k][1]);
+                  if (!Number.isFinite(d)) { maxTravel = Infinity; break; }
+                  if (d > maxTravel) maxTravel = d;
+                }
               }
             }
+            let actual = requested, reason = jumpReason ?? 'fast-motion-full';
+            if (!jumpReason && Number.isFinite(maxTravel)) {
+              if (maxTravel <= 0.25) { actual = 1; reason = 'static-shortcut'; }
+              else { actual = Math.max(2, Math.min(requested, Math.ceil(maxTravel / 1.75) + 1)); reason = actual < requested ? 'adaptive-reduced' : 'fast-motion-full'; }
+            } else if (!jumpReason) reason = 'fail-closed:non-finite-travel';
+            activeTimes = actual === 1 ? [t0] : Array.from({ length: actual }, (_, s) => Math.min(maxT, t0 + (s / actual) * dt));
+            shutterStats = { requestedSamples: requested, actualSamples: actual, maxTravelPx: jumpReason ? null : maxTravel, reason, appearanceJump: Boolean(jumpReason), guarded: Boolean(jumpReason || !Number.isFinite(maxTravel)) };
+          } catch {
+            shutterStats = { requestedSamples: requested, actualSamples: requested, maxTravelPx: null, reason: 'fail-closed:probe-error', appearanceJump: false, guarded: true };
           }
-          let actual = requested, reason = jumpReason ?? 'fast-motion-full';
-          if (!jumpReason && Number.isFinite(maxTravel)) {
-            if (maxTravel <= 0.25) { actual = 1; reason = 'static-shortcut'; }
-            else { actual = Math.max(2, Math.min(requested, Math.ceil(maxTravel / 1.75) + 1)); reason = actual < requested ? 'adaptive-reduced' : 'fast-motion-full'; }
-          } else if (!jumpReason) reason = 'fail-closed:non-finite-travel';
-          activeTimes = actual === 1 ? [t0] : Array.from({ length: actual }, (_, s) => Math.min(maxT, t0 + (s / actual) * dt));
-          shutterStats = { requestedSamples: requested, actualSamples: actual, maxTravelPx: jumpReason ? null : maxTravel, reason, appearanceJump: Boolean(jumpReason), guarded: Boolean(jumpReason || !Number.isFinite(maxTravel)) };
-        } catch {
-          shutterStats = { requestedSamples: requested, actualSamples: requested, maxTravelPx: null, reason: 'fail-closed:probe-error', appearanceJump: false, guarded: true };
+        }
+        if (arg.phase === 'first') {
+          state.adaptivePlan = { t0: t0Val, dt: dtVal, samples: requested, shutter: shutterVal, activeTimes, shutterStats };
         }
       }
-      if (arg.phase === 'first') state.adaptivePlan = { activeTimes, shutterStats };
     }
-  }
 
-  const count = activeTimes.length;
-  if (count > 1 && arg.phase !== 'remaining') {
-    gl.bindFramebuffer(gl.FRAMEBUFFER, state.accum.fbo);
-    gl.viewport(0, 0, w, h);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-  }
-
-  const end = arg.phase === 'first' ? 1 : count;
-  for (let s = arg.phase === 'remaining' ? 1 : 0; s < end; s++) {
-    if (times.length > 1 && lock) await window.render(activeTimes[s], lock);   // 整次曝光锁在同一镜：页面按 lock 选镜头
-    else await window.render(activeTimes[s]);
-    if (settle === 'raf2') await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-    compositeDomCanvases();
-    if (count > 1) {
+    const count = activeTimes.length;
+    if (count > 1 && arg.phase !== 'remaining') {
       gl.bindFramebuffer(gl.FRAMEBUFFER, state.accum.fbo);
       gl.viewport(0, 0, w, h);
-      gl.useProgram(state.accumProg);
-      gl.bindVertexArray(state.vao);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, state.sub.tex);
-      gl.uniform1i(state.uSub, 0);
-      gl.enable(gl.BLEND);
-      if (state.floatExt) {
-        gl.uniform1f(state.uWeight, 1 / count);
-        gl.blendFunc(gl.ONE, gl.ONE);
-      } else {
-        gl.uniform1f(state.uWeight, 1);
-        gl.blendColor(0, 0, 0, 1 / (s + 1));
-        gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA);
-      }
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-      gl.disable(gl.BLEND);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
     }
+
+    const end = arg.phase === 'first' ? 1 : count;
+    for (let s = arg.phase === 'remaining' ? 1 : 0; s < end; s++) {
+      if (times.length > 1 && lock) await window.render(activeTimes[s], lock);   // 整次曝光锁在同一镜：页面按 lock 选镜头
+      else await window.render(activeTimes[s]);
+      if (settle === 'raf2') await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      compositeDomCanvases();
+      if (count > 1) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, state.accum.fbo);
+        gl.viewport(0, 0, w, h);
+        gl.useProgram(state.accumProg);
+        gl.bindVertexArray(state.vao);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, state.sub.tex);
+        gl.uniform1i(state.uSub, 0);
+        gl.enable(gl.BLEND);
+        if (state.floatExt) {
+          gl.uniform1f(state.uWeight, 1 / count);
+          gl.blendFunc(gl.ONE, gl.ONE);
+        } else {
+          gl.uniform1f(state.uWeight, 1);
+          gl.blendColor(0, 0, 0, 1 / (s + 1));
+          gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA);
+        }
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.disable(gl.BLEND);
+      }
+    }
+  } catch (err) {
+    state.adaptivePlan = null;
+    throw err;
   }
 
   if (arg.phase === 'first') return;
   let srgbTex = state.sub.tex;
   let srgbFbo = state.sub.fbo;
-  if (count > 1) {
+  if (activeTimes.length > 1) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, state.resolved.fbo);
     gl.viewport(0, 0, w, h);
     gl.useProgram(state.resolveProg);
