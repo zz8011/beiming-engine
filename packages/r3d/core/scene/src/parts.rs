@@ -343,6 +343,13 @@ mod tests {
         assert!(skipped[0].starts_with("3 parts parked"), "{skipped:?}");
     }
 
+    // counted as one part at the set's own place, a set would hang in the air there and shade what it isn't over
+    #[test]
+    fn a_set_of_copies_is_left_out() {
+        let item = |at: Option<&str>| Item { kind: "mesh", props: Default::default(), shape: Some("box(1, 1, 1)".into()), at: at.map(Into::into), material: None, world: Mat4::IDENTITY };
+        assert_eq!(parts_of(&[item(None), item(Some("[50,0,0,0,0,0,1,1,1]"))], &[false; 2]).0.len(), 1);
+    }
+
     #[test]
     fn a_colour_with_any_light_in_it_glows() {
         use serde_json::json;
