@@ -190,6 +190,8 @@ const INPUT_CASES = [
   ['Cat6', () => detectEyeOcclusion({ frames: fr(2, () => ({ eyes: [EYES[0]] })) })],
   ['Cat6', () => detectTextureSwim({ frames: [{ index: 0, points: POINTS }, { index: 1, points: [POINTS[0]] }] })],
   ['Cat6', () => detectTextureSwim({ frames: [{ index: 0, points: POINTS }, { index: 1, points: [POINTS[0], { id: 'v9', space: 'rigid', uv: [0, 0] }] }] })],
+  ['Cat6', () => detectFootSlide({ frames: fr(3, (i) => ({ feet: [{ id: 'L', position: [i * 0.5, 0, 0], contact: true }, { id: 'L', position: [0, 0.1, 0], contact: false }] })) })], // 同帧重复 foot ID（Codex #5077670171）
+  ['Cat6', () => detectGraspAndWrist({ frames: [{ index: 0, grasps: [{ ...GRASP, id: 'h1' }, { ...GRASP, id: 'h1' }] }] })], // 同帧两只手共用一个 id
   // Cat7 阈值非法
   ['Cat7', () => detectFootSlide({ frames: fr(2, () => ({ feet: FEET })), maxContactSlideM: -1 })],
   ['Cat7', () => detectGraspAndWrist({ frames: fr(2, () => ({ grasps: [GRASP] })), maxNormalMisalignDeg: 120 })],
@@ -299,6 +301,39 @@ test('R5 显式 null 节必须结构化 E_INVALID_INPUT + open，绝不抛 TypeE
   mustOpen(clean({ maxDriftPct: null }), 'bone_drift', E.E_INVALID_INPUT); // null 阈值是坏输入
   assert.equal(runRehearsalGate(clean({ decisiveFrames: null, allowedSquashStretchBones: null })).gate_state, 'closed'); // null 的可选列表等同未提供：不设决定帧、不豁免骨骼
   for (const garbage of ['none', 0, false, []]) assert.equal(runRehearsalGate(clean({ footSlide: garbage, grasp: garbage, eyes: garbage, texture: garbage })).gate_state, 'open', JSON.stringify(garbage));
+}));
+
+// ---------- Codex R2（#5077670171）：同帧重复实体 ID ----------
+// 复现：每帧先是一个接地的 L（每帧挪 0.5m），后是一个不接地的 L。两个样本共用一个 contact anchor，
+// 第二个样本每帧删掉第一个的起点，1m 滑步被藏起来；重复 ID 在每帧都出现，跨帧集合校验也拦不住。
+const dupFeet = (i) => [{ id: 'L', position: [i * 0.5, 0, 0], contact: true }, { id: 'L', position: [0, 0.1, 0], contact: false }];
+test('R6 同帧重复 foot ID 必红：必须在改写任何 contact anchor 之前 E_INVALID_INPUT', negCase('Cat6', () => {
+  for (const frames of [
+    fr(3, (i) => ({ feet: dupFeet(i) })),
+    fr(3, (i) => ({ feet: [...dupFeet(i)].reverse() })), // 不接地的样本在前
+    [{ index: 0, feet: [{ id: 'L', position: [0, 0, 0], contact: true }] }, { index: 1, feet: [{ id: 'L', position: [0, 0, 0], contact: true }, { id: 'L', position: [0, 0, 0], contact: false }] }], // 只在一帧重复
+  ]) {
+    const r = detectFootSlide({ frames });
+    assert.equal(r.status, 'FAIL', JSON.stringify(r)); assert.equal(r.error_code, E.E_INVALID_INPUT); assert.match(r.message, /duplicate foot id/);
+  }
+  const g = mustOpen(clean({ footSlide: { frames: fr(3, (i) => ({ feet: dupFeet(i) })) } }), 'foot_slide', E.E_INVALID_INPUT);
+  assert.equal(g.checks.foot_slide.max_contact_slide_m, undefined); // 不得再报出 max_contact_slide_m: 0
+  // id 集合按真集合比对：['a|b','c'] 与 ['a','b|c'] 拼接后同为 a|b|c，但集合并不相同
+  const collide = [{ index: 0, feet: [{ id: 'a|b', position: [0, 0, 0], contact: true }, { id: 'c', position: [0, 0, 0], contact: true }] }, { index: 1, feet: [{ id: 'a', position: [0, 0, 0], contact: true }, { id: 'b|c', position: [0, 0, 0], contact: true }] }];
+  assert.equal(detectFootSlide({ frames: collide }).error_code, E.E_INVALID_INPUT);
+  mustOpen(clean({ footSlide: { frames: collide } }), 'foot_slide', E.E_INVALID_INPUT);
+}));
+test('R6 举一反三：其余逐帧实体数组的同帧重复 ID 一律 E_INVALID_INPUT', negCase('Cat6', () => {
+  const two = (a, b) => ({ frames: [{ index: 0, grasps: [{ ...GRASP, id: a }, { ...GRASP, id: b }] }, { index: 1, grasps: [{ ...GRASP, id: 'h1' }] }] });
+  assert.equal(detectGraspAndWrist(two('h1', 'h1')).error_code, E.E_INVALID_INPUT); // 同帧两只手共用一个 id
+  assert.equal(detectGraspAndWrist(two(7, 'h1')).error_code, E.E_INVALID_INPUT); // id 不是非空字符串
+  assert.equal(detectGraspAndWrist(two(null, 'h1')).error_code, E.E_INVALID_INPUT);
+  // 合法：同一只手跨帧同名；不带 id 的样本各自独立判定，谁也藏不了谁
+  assert.equal(detectGraspAndWrist({ frames: fr(2, () => ({ grasps: [{ ...GRASP, id: 'h1' }, { ...GRASP, id: 'h2' }] })) }).status, 'PASS');
+  assert.equal(detectGraspAndWrist({ frames: fr(2, () => ({ grasps: [GRASP, GRASP] })) }).status, 'PASS');
+  assert.equal(detectGraspAndWrist({ frames: fr(2, () => ({ grasps: [GRASP, { ...GRASP, wristAngleDeg: 95 }] })) }).error_code, E.E_WRIST_ANGLE); // 匿名样本里有一个越界照样红
+  mustOpen(clean({ eyes: { frames: fr(2, () => ({ eyes: [EYES[0], { ...EYES[0], occludedRatio: 0.9 }] })) } }), 'eye_occlusion', E.E_INVALID_INPUT); // 双眼共用一个 id
+  mustOpen(clean({ texture: { frames: fr(2, () => ({ points: [POINTS[0], { ...POINTS[0], uv: [0.9, 0.2] }] })) } }), 'texture_swim', E.E_INVALID_INPUT); // 同帧两个参考点同名
 }));
 
 // ---------- 统计 ----------

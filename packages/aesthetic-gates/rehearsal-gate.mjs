@@ -54,7 +54,7 @@ export function verifyFrameSignature({ frames, expected } = {}) {
 }
 
 // ---- 2. 脚部贴地与滑步 ----
-// 接触期（contact=true）足底相对接触起点的水平位移（整段连续接触累计）不得超阈、不得离地；任何帧足底穿透地面都红。各帧足部 id 集合必须一致。
+// 接触期（contact=true）足底相对接触起点的水平位移（整段连续接触累计）不得超阈、不得离地；任何帧足底穿透地面都红。同帧 foot id 必须唯一，各帧 foot id 集合必须一致。
 export function detectFootSlide({ frames, groundY = 0, maxContactSlideM = 0.02, maxLiftM = 0.01, maxPenetrationM = 0.005 } = {}) {
   const bad = framesOf(frames);
   if (bad) return inputFail(bad);
@@ -65,6 +65,9 @@ export function detectFootSlide({ frames, groundY = 0, maxContactSlideM = 0.02, 
   // 否则每帧挪一点、101 帧挪出 1m 也能过；离地即清掉起点，下一段接触重新起算。
   const anchors = new Map(); const flagged = { slide: [], lift: [], penetration: [] };
   let samples = 0, worstSlideM = 0, worstLiftM = 0, worstPenM = 0, firstIds = null;
+  // 第一遍只校验，第二遍才判定：同帧重复 foot ID 必须在任何 contact anchor 被改写之前拒掉。
+  // 两个样本共用一个 anchor，后一个样本每帧删掉前一个的起点，能把整段滑步藏起来；重复 ID 每帧都出现时，跨帧集合校验拦不住。
+  // id 集合按真集合比对，不靠拼接字符串：含分隔符的 id（'a|b' 与 'a'、'b|c'）会撞出同一个串。
   for (const f of frames) {
     if (!Array.isArray(f.feet)) return inputFail(`frame ${f.index} lacks feet array`);
     for (const foot of f.feet) {
@@ -72,9 +75,12 @@ export function detectFootSlide({ frames, groundY = 0, maxContactSlideM = 0.02, 
         return inputFail(`frame ${f.index} has a malformed foot`);
       }
     }
-    const ids = f.feet.map((x) => x.id).sort().join('|');
+    const ids = new Set(f.feet.map((x) => x.id));
+    if (ids.size !== f.feet.length) return inputFail(`frame ${f.index} has duplicate foot ids`);
     firstIds ??= ids;
-    if (ids !== firstIds) return inputFail(`frame ${f.index} foot id set differs from the first frame`);
+    if (ids.size !== firstIds.size || [...firstIds].some((id) => !ids.has(id))) return inputFail(`frame ${f.index} foot id set differs from the first frame`);
+  }
+  for (const f of frames) {
     for (const foot of f.feet) {
       samples++;
       const y = foot.position[1] - groundY;
@@ -110,11 +116,15 @@ export function detectGraspAndWrist({ frames, maxNormalMisalignDeg = 15, maxGapM
   let samples = 0, worstMisalignDeg = 0, worstWristDeg = 0;
   for (const f of frames) {
     if (!Array.isArray(f.grasps)) return inputFail(`frame ${f.index} lacks grasps array`);
+    const ids = new Set();
     for (const g of f.grasps) {
       const faces = g?.faces;
       if (!isObj(g) || !Array.isArray(faces) || faces.length !== 2 || !isNum(g.wristAngleDeg) || g.wristAngleDeg < 0) {
         return inputFail(`frame ${f.index} has a malformed grasp (needs exactly 2 faces and wristAngleDeg >= 0)`);
       }
+      // 夹持样本可以带 id（如左手）；带了就必须是同帧唯一的非空字符串，同帧两只手共用一个 id 属于坏证据
+      if (g.id !== undefined && (typeof g.id !== 'string' || !g.id || ids.has(g.id))) return inputFail(`frame ${f.index} has a malformed or duplicate grasp id`);
+      if (g.id !== undefined) ids.add(g.id);
       samples++;
       worstWristDeg = Math.max(worstWristDeg, g.wristAngleDeg);
       if (g.wristAngleDeg > maxWristAngleDeg + 1e-9) flagged.wrist.push(f.index);
