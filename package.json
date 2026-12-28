@@ -591,6 +591,7 @@
     "packages/aesthetic-gates/index.mjs",
     "packages/aesthetic-gates/manifold-gate.mjs",
     "packages/aesthetic-gates/motion-av-gate.mjs",
+    "packages/aesthetic-gates/rehearsal-gate.mjs",
     "packages/aesthetic-gates/style-index-cli.mjs",
     "packages/aesthetic-gates/visual-diff-gate.mjs",
     "packages/audio/audio-lock.mjs",

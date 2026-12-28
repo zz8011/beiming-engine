@@ -11,6 +11,7 @@ import test from 'node:test';
 import {
   AV_REVIEW_GATE_SCHEMA_VERSION, MOTION_AV_GATE_EXIT_CODES,
   compareTracks, detectCadenceMismatch, detectRigidBoneDrift, validateAvReviewGateReport,
+  evaluateAvReviewGate, resolveReviewerModelRouting, AV_GATE_STATES,
 } from './motion-av-gate.mjs';
 import {
   findStyles, showStyle, codeMapStyle, extractStyle, STYLE_INDEX_EXIT_CODES,
@@ -741,6 +742,52 @@ test('C3-P2-2: detectCadenceMismatch 混合证据相邻帧不可比 Fail-Closed 
   assert.equal(JSON.parse(cliMixed.stdout).error_code, MOTION_AV_GATE_EXIT_CODES.E_INCOMPARABLE_CADENCE_EVIDENCE);
   ok();
 });
+
+// ---------- PR-E6 审片模型异构路由：配置化、厂商中立、Fail-Closed ----------
+const ROUTING = { expectedModelId: 'reviewer-a', allowedModelIds: ['reviewer-b'], expectedModality: 'video' };
+test('routing: 期望模型原生执行 / 等价模型族路由 PASS，门随报告结论关闭', () => {
+  const native = validateAvReviewGateReport(dynReport({}, {}, { model_id: 'reviewer-a' }), { reviewerRouting: ROUTING });
+  assert.equal(native.valid, true); assert.equal(native.final_verdict, 'KEEP'); assert.equal(native.gate_state, 'closed'); assert.equal(native.routing.status, 'PASS');
+  const equivalent = evaluateAvReviewGate(dynReport({}, {}, { model_id: 'reviewer-b' }), { reviewerRouting: ROUTING });
+  assert.equal(equivalent.gate_state, 'closed'); assert.equal(equivalent.routing.model_id, 'reviewer-b'); assert.equal(equivalent.routing.modality, 'video');
+  assert.deepEqual(resolveReviewerModelRouting({ expectedModelId: 'reviewer-a', observedModelId: 'reviewer-a' }), { status: 'PASS', final_verdict: null, gate_state: null, model_id: 'reviewer-a', modality: null });
+  assert.equal(AV_GATE_STATES.OPEN, 'open'); assert.equal(AV_GATE_STATES.CLOSED, 'closed');
+  const revise = evaluateAvReviewGate(dynReport({ final_verdict: 'REVISE' }, {}, { model_id: 'reviewer-a' }), { reviewerRouting: ROUTING });
+  assert.equal(revise.gate_state, 'open'); assert.equal(revise.final_verdict, 'REVISE'); // 模型可信但结论不是 KEEP：门照样 open
+  ok();
+});
+test('Cat3: 审片模型缺失 / 被静默换模 / 仅静帧替代动态审片 → 强制 UNVERIFIED + open', negCase('Cat3', () => {
+  for (const [riOver, reason] of [
+    [{ model_id: '' }, 'model_unavailable'],
+    [{ model_id: 'weaker-model' }, 'model_mismatch'],           // 静默降级到弱模型
+    [{ model_id: 'reviewer-a', video_received: false }, 'modality_downgraded'], // 静帧替代动态审片
+  ]) {
+    const claimed = validateAvReviewGateReport(dynReport({}, {}, riOver), { reviewerRouting: ROUTING });
+    assert.equal(claimed.valid, false); assert.equal(claimed.final_verdict, 'UNVERIFIED'); assert.equal(claimed.gate_state, 'open'); assert.equal(claimed.routing.reason, reason);
+    assert.ok(claimed.errors.some((e) => e.startsWith(MOTION_AV_GATE_EXIT_CODES.E_REVIEWER_ROUTING_DEGRADED)));
+    const honest = evaluateAvReviewGate(dynReport({ final_verdict: 'UNVERIFIED' }, {}, riOver), { reviewerRouting: ROUTING });
+    assert.equal(honest.gate_state, 'open'); assert.equal(honest.final_verdict, 'UNVERIFIED'); // 报告如实写 UNVERIFIED：合法，但门不放行
+  }
+  assert.equal(evaluateAvReviewGate(dynReport()).gate_state, 'open'); // 路由未声明 = 没有可信审片证据
+  assert.equal(evaluateAvReviewGate(dynReport()).routing.reason, 'routing_undeclared');
+  assert.equal(evaluateAvReviewGate(dynReport(), { reviewerRouting: null }).final_verdict, 'UNVERIFIED');
+  assert.equal(evaluateAvReviewGate(dynReport({}, {}, { model_id: 'reviewer-a' }), { reviewerRouting: { expectedModelId: 'reviewer-a' } }).gate_state, 'closed');
+  assert.equal(evaluateAvReviewGate(dynReport({}, {}, { model_id: 'reviewer-b' }), { reviewerRouting: { ...ROUTING, allowedModelIds: 'reviewer-b' } }).gate_state, 'open'); // 等价族必须是数组
+}));
+test('Cat3: gate 子命令降级必非零退出、原生执行才 0；validate-report 不带路由 flag 返回形状不变', negCase('Cat3', () => {
+  const run = (args, report) => cli('motion-av-gate.mjs', [...args, '-'], JSON.stringify(report));
+  const degraded = run(['gate', '--expected-reviewer-model', 'reviewer-a', '--expected-reviewer-modality', 'video'], dynReport({}, {}, { model_id: 'weaker-model' }));
+  assert.equal(degraded.status, 1); assert.equal(JSON.parse(degraded.stdout).gate_state, 'open'); assert.equal(JSON.parse(degraded.stdout).final_verdict, 'UNVERIFIED');
+  assert.equal(JSON.parse(run(['gate'], dynReport()).stdout).routing.reason, 'routing_undeclared'); // 未声明期望模型
+  assert.equal(run(['gate', '--expected-reviewer-model', 'reviewer-a'], dynReport({}, {}, { model_id: 'reviewer-a', video_received: false })).status, 1);
+  const native = run(['gate', '--expected-reviewer-model', 'reviewer-a'], dynReport({}, {}, { model_id: 'reviewer-a' }));
+  assert.equal(native.status, 0); assert.equal(JSON.parse(native.stdout).gate_state, 'closed');
+  assert.equal(run(['gate', '--expected-reviewer-model', 'reviewer-a', '--allow-reviewer-model', 'reviewer-b'], dynReport({}, {}, { model_id: 'reviewer-b' })).status, 0);
+  const legacy = run(['validate-report'], dynReport());
+  assert.equal(legacy.status, 0); assert.deepEqual(Object.keys(JSON.parse(legacy.stdout)).sort(), ['errors', 'valid']);
+  const swapped = run(['validate-report', '--expected-reviewer-model', 'reviewer-a'], dynReport({}, {}, { model_id: 'weaker-model' }));
+  assert.equal(swapped.status, 1); assert.equal(JSON.parse(swapped.stdout).final_verdict, 'UNVERIFIED');
+}));
 
 // ---------- 统计 ----------
 test('stats', () => {

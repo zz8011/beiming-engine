@@ -10,6 +10,7 @@ export const MOTION_AV_GATE_EXIT_CODES = {
   E_STALE_REPORT_MISMATCH: 'E_STALE_REPORT_MISMATCH', E_REPORT_INVALID: 'E_REPORT_INVALID',
   E_INVALID_SCREEN_JUMP: 'E_INVALID_SCREEN_JUMP', E_UNKNOWN_FLAG: 'E_UNKNOWN_FLAG',
   E_DUPLICATE_FRAME_INDEX: 'E_DUPLICATE_FRAME_INDEX', E_INCOMPARABLE_CADENCE_EVIDENCE: 'E_INCOMPARABLE_CADENCE_EVIDENCE',
+  E_REVIEWER_ROUTING_DEGRADED: 'E_REVIEWER_ROUTING_DEGRADED',
 };
 const fail = (code, message, extra = {}) => ({ status: 'FAIL', error_code: code, message, ...extra });
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -172,6 +173,32 @@ const ALLOWED_KEYS = {
   dimension: ['verdict'],
   objection: ['timestamp_s', 'dimension', 'severity', 'description'],
 };
+// ---- 4b. 审片模型异构路由（配置化、厂商中立）----
+// 期望模型、等价模型族与审片模态全由调用方声明；这里不认识任何厂商，只比对「声明」与「报告里的实况」。
+export const AV_GATE_STATES = Object.freeze({ OPEN: 'open', CLOSED: 'closed' });
+const DEGRADED = { status: 'FAIL', final_verdict: 'UNVERIFIED', gate_state: 'open' };
+// 目标审片模型缺失、被换成未声明的模型、或只拿到静帧：一律 UNVERIFIED + open，绝不放行
+export function resolveReviewerModelRouting(routing) {
+  const declared = routing && typeof routing === 'object' && !Array.isArray(routing) ? routing : {};
+  const { expectedModelId, allowedModelIds = [], expectedModality, observedModelId, observedModality } = declared;
+  if (typeof expectedModelId !== 'string' || !expectedModelId) return { ...DEGRADED, reason: 'expected_model_undeclared' };
+  if (typeof observedModelId !== 'string' || !observedModelId) return { ...DEGRADED, reason: 'model_unavailable' };
+  if (observedModelId !== expectedModelId && !(Array.isArray(allowedModelIds) && allowedModelIds.includes(observedModelId))) return { ...DEGRADED, reason: 'model_mismatch' };
+  if (expectedModality !== undefined && expectedModality !== observedModality) return { ...DEGRADED, reason: 'modality_downgraded' };
+  return { status: 'PASS', final_verdict: null, gate_state: null, model_id: observedModelId, modality: observedModality ?? null };
+}
+// observed* 取自报告实况：video_received 不为 true 即只拿到静帧（或什么都没拿到）
+const routingOf = (report, declared) => resolveReviewerModelRouting({ ...(declared && typeof declared === 'object' ? declared : {}),
+  observedModelId: report?.reviewer_integrity?.model_id, observedModality: report?.reviewer_integrity?.video_received === true ? 'video' : 'still_frames' });
+// 门禁总评：路由未声明或降级、报告不合法、结论不是 KEEP，门都保持 open；降级时无视报告自称，强制 UNVERIFIED
+export function evaluateAvReviewGate(report, opts = {}) {
+  const declared = Object.prototype.hasOwnProperty.call(opts, 'reviewerRouting');
+  const routing = declared ? routingOf(report, opts.reviewerRouting) : { ...DEGRADED, reason: 'routing_undeclared' };
+  const { reviewerRouting, ...rest } = opts;
+  const v = validateAvReviewGateReport(report, declared ? opts : rest);
+  const final_verdict = routing.status === 'FAIL' ? 'UNVERIFIED' : report?.final_verdict;
+  return { ...v, final_verdict, gate_state: v.valid && routing.status === 'PASS' && final_verdict === 'KEEP' ? AV_GATE_STATES.CLOSED : AV_GATE_STATES.OPEN, routing };
+}
 export function validateAvReviewGateReport(report, opts = {}) {
   const errors = [];
   const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
@@ -291,7 +318,13 @@ export function validateAvReviewGateReport(report, opts = {}) {
   // 防陈旧残留：只要调用方传入了期望值（含空串/非法值）就必须严格匹配，绝不静默跳过
   if (Object.prototype.hasOwnProperty.call(opts, 'expectedExportSha256') && opts.expectedExportSha256 !== undefined && ex?.sha256 !== opts.expectedExportSha256) errors.push('E_STALE_REPORT_MISMATCH: exact_export.sha256 mismatch');
   if (Object.prototype.hasOwnProperty.call(opts, 'expectedShotId') && opts.expectedShotId !== undefined && r.shot_or_film_id !== opts.expectedShotId) errors.push('E_STALE_REPORT_MISMATCH: shot_or_film_id mismatch');
-  return { valid: errors.length === 0, errors };
+  // 未声明路由时保持纯结构校验（返回形状不变）；声明后按异构路由 Fail-Closed 追加门禁结论
+  if (!Object.prototype.hasOwnProperty.call(opts, 'reviewerRouting')) return { valid: errors.length === 0, errors };
+  const routing = routingOf(r, opts.reviewerRouting);
+  // 路由降级时报告不得自称已验证：结论不是 UNVERIFIED 即为错误
+  if (routing.status === 'FAIL' && r.final_verdict !== 'UNVERIFIED') errors.push(`${MOTION_AV_GATE_EXIT_CODES.E_REVIEWER_ROUTING_DEGRADED}(${routing.reason}): final_verdict must be UNVERIFIED`);
+  const valid = errors.length === 0;
+  return { valid, errors, final_verdict: routing.status === 'FAIL' ? 'UNVERIFIED' : r.final_verdict, gate_state: valid && routing.status === 'PASS' && r.final_verdict === 'KEEP' ? AV_GATE_STATES.CLOSED : AV_GATE_STATES.OPEN, routing };
 }
 // ---- 独立 CLI ----
 const readJson = (p) => JSON.parse(p === '-' ? readFileSync(0, 'utf8') : readFileSync(p, 'utf8'));
@@ -299,7 +332,16 @@ const cliErr = (code, message) => { const e = new Error(message); e.code = code;
 const VALIDATE_REPORT_FLAGS = new Map([
   ['--expected-sha256', 'expectedExportSha256'],
   ['--expected-shot-id', 'expectedShotId'],
+  ['--expected-reviewer-model', 'expectedReviewerModel'],
+  ['--allow-reviewer-model', 'allowedReviewerModels'],
+  ['--expected-reviewer-modality', 'expectedReviewerModality'],
 ]);
+// 任一路由 flag 出现才声明路由（gate 子命令未声明即 open）。等价模型族用逗号分隔
+const withRouting = (opts) => {
+  const keys = ['expectedReviewerModel', 'allowedReviewerModels', 'expectedReviewerModality'];
+  if (!keys.some((k) => Object.hasOwn(opts, k))) return opts;
+  return { ...opts, reviewerRouting: { expectedModelId: opts.expectedReviewerModel, allowedModelIds: opts.allowedReviewerModels?.split(','), expectedModality: opts.expectedReviewerModality } };
+};
 function parseCliArgs(rest, allowedFlags) {
   const opts = {};
   const pos = [];
@@ -339,11 +381,17 @@ export function runCli(argv) {
     if (cmd === 'compare-tracks') { const { inputPath } = parseCliArgs(rest, new Map()); const r = compareTracks(readJson(inputPath)); console.log(JSON.stringify(r, null, 2)); return r.status === 'PASS' ? 0 : 1; }
     if (cmd === 'validate-report') {
       const { inputPath, opts } = parseCliArgs(rest, VALIDATE_REPORT_FLAGS);
-      const r = validateAvReviewGateReport(readJson(inputPath), opts);
+      const r = validateAvReviewGateReport(readJson(inputPath), withRouting(opts));
       console.log(JSON.stringify(r, null, 2));
       return r.valid ? 0 : 1;
     }
-    console.error('usage: motion-av-gate.mjs <cadence|bones|compare-tracks|validate-report> <json-file|->');
+    if (cmd === 'gate') {
+      const { inputPath, opts } = parseCliArgs(rest, VALIDATE_REPORT_FLAGS);
+      const r = evaluateAvReviewGate(readJson(inputPath), withRouting(opts));
+      console.log(JSON.stringify(r, null, 2));
+      return r.gate_state === AV_GATE_STATES.CLOSED ? 0 : 1;
+    }
+    console.error('usage: motion-av-gate.mjs <cadence|bones|compare-tracks|validate-report|gate> <json-file|->');
     return 2;
   } catch (e) {
     console.error(JSON.stringify({ status: 'FAIL', error_code: e.code ?? MOTION_AV_GATE_EXIT_CODES.E_INVALID_INPUT, message: String(e.message ?? e) }));
