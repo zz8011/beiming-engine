@@ -43,8 +43,33 @@ const extractTex = tx => (!tx || typeof tx !== 'object' ? null : {
   flipY: tx.flipY ?? null, colorSpace: tx.colorSpace ?? null, offset: readVec(tx.offset), repeat: readVec(tx.repeat), center: readVec(tx.center), rotation: tx.rotation ?? 0,
   matrix: tx.matrix?.elements ? Array.from(tx.matrix.elements) : Array.isArray(tx.matrix) ? tx.matrix.slice() : null,
 });
+const isDynTex = tx => Boolean(tx?.isTexture && (tx.isVideoTexture || tx.isCanvasTexture || tx.dynamic || tx.procedural || tx.needsUpdate));
+const hasDynTexture = (v, depth = 0) => Boolean(v) && typeof v === 'object' && !ArrayBuffer.isView(v) && depth < 4
+  && (v.isTexture ? isDynTex(v) : (Array.isArray(v) ? v : Object.values(v)).slice(0, 64).some(x => hasDynTexture(x, depth + 1)));
+// 原地改 attr.array 不递增 version 时靠内容指纹捕获；超大数组等距抽样以免整数组深拷贝。
+const fingerprintArray = a => {
+  const n = a?.length;
+  if (!Number.isInteger(n)) return null;
+  const step = n > 65536 ? Math.ceil(n / 4096) : 1;
+  let s = 0, q = 0;
+  for (let i = 0; i < n; i += step) { const v = Number(a[i]); s += v * ((i % 251) + 1); q += v * v; }
+  if (n > 0) { const v = Number(a[n - 1]); s += v * 977; q += v; }
+  return [n, s, q];
+};
+const attrSig = a => (a && typeof a === 'object' ? { v: a.version ?? 0, n: a.count ?? 0, s: a.itemSize ?? 0, nu: Boolean(a.needsUpdate), fp: fingerprintArray(a.array ?? a.data?.array) } : null);
+const finiteOr = (x, d) => (Number.isFinite(x) ? x : d);
+function extractGeometrySig(g) {
+  if (!g || typeof g !== 'object') return null;
+  const attrs = {}, morph = {};
+  if (g.attributes && typeof g.attributes === 'object') for (const [k, a] of Object.entries(g.attributes)) attrs[k] = attrSig(a);
+  if (g.morphAttributes && typeof g.morphAttributes === 'object') for (const [k, arr] of Object.entries(g.morphAttributes)) morph[k] = Array.isArray(arr) ? arr.map(attrSig) : null;
+  return { drawRange: [finiteOr(g.drawRange?.start, 0), finiteOr(g.drawRange?.count, -1)], index: attrSig(g.index), attrs, morph };
+}
+const geoDirty = g => Boolean(g) && [g.index, ...Object.values(g.attrs ?? {}), ...Object.values(g.morph ?? {}).flat()].some(a => a?.nu);
+const isDynEnvTex = x => Boolean(x) && typeof x === 'object' && Boolean(x.dynamic || x.needsUpdate || x.isVideoTexture || x.isCanvasTexture);
+const isTexEnv = e => [e?.background, e?.environment].some(x => x && typeof x === 'object' && !Array.isArray(x) && !('r' in x));
 const extractUniform = val => (val == null || typeof val === 'boolean' || typeof val === 'string' || typeof val === 'number' ? val
-  : Array.isArray(val) || ArrayBuffer.isView(val) ? (val.length > 64 ? { __opaque: true } : Array.from(val, v => (typeof v === 'number' ? v : String(v))))
+  : Array.isArray(val) || ArrayBuffer.isView(val) ? (val.length > 64 ? { __opaque: true } : Array.from(val, v => (typeof v === 'number' ? v : v && typeof v === 'object' ? extractUniform(v) : String(v))))
     : typeof val === 'object' ? (val.elements?.length <= 16 ? Array.from(val.elements) : 'r' in val && 'g' in val && 'b' in val ? [Number(val.r), Number(val.g), Number(val.b)] : 'x' in val && 'y' in val ? readVec(val) : val.isTexture ? extractTex(val) : { __opaque: true }) : { __opaque: true });
 
 function extractMaterial(mat) {
@@ -55,6 +80,8 @@ function extractMaterial(mat) {
     customShader: Boolean(mat.isShaderMaterial || mat.isRawShaderMaterial || mat.customShader || mat.type === 'ShaderMaterial' || mat.type === 'RawShaderMaterial'),
     staticAppearance: mat.staticAppearance === true || mat.userData?.staticAppearance === true,
     hasCustomOnBeforeCompile: isCustomFn(mat.onBeforeCompile) || Boolean(mat.hasCustomOnBeforeCompile),
+    hasCustomOnBeforeRender: isCustomFn(mat.onBeforeRender) || Boolean(mat.hasCustomOnBeforeRender),
+    dynUniformTexture: false,
     scalars: {}, bools: {}, enums: {}, colors: {}, textures: {}, uniforms: null,
   };
   for (const k of MAT_NUMS) if (mat[k] !== undefined) out.scalars[k] = Number(mat[k]);
@@ -66,7 +93,11 @@ function extractMaterial(mat) {
   if (mat.textures && typeof mat.textures === 'object') for (const [k, v] of Object.entries(mat.textures)) if (v) out.textures[k] = extractTex(v);
   if (mat.uniforms && typeof mat.uniforms === 'object') {
     out.uniforms = {};
-    for (const [k, e] of Object.entries(mat.uniforms)) out.uniforms[k] = extractUniform(e && typeof e === 'object' && 'value' in e ? e.value : e);
+    for (const [k, e] of Object.entries(mat.uniforms)) {
+      const raw = e && typeof e === 'object' && 'value' in e ? e.value : e;
+      if (hasDynTexture(raw)) out.dynUniformTexture = true;
+      out.uniforms[k] = extractUniform(raw);
+    }
   }
   return out;
 }
@@ -134,6 +165,8 @@ const normLight = (l, i) => {
   return {
     id: l.id ?? l.uuid ?? l.name ?? `l${i}`, type: l.type ?? 'Light', visible: l.visible !== false,
     intensity: Number(l.intensity ?? 1), color: readColor(l.color), groundColor: readColor(l.groundColor),
+    width: Number(l.width ?? 0), height: Number(l.height ?? 0),
+    basis: m && (l.isRectAreaLight || l.type === 'RectAreaLight') ? [m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]] : null,
     distance: Number(l.distance ?? 0), decay: Number(l.decay ?? 0), angle: Number(l.angle ?? 0), penumbra: Number(l.penumbra ?? 0),
     castShadow: Boolean(l.castShadow), position: m ? [m[12], m[13], m[14]] : readVec(l.position), direction: readVec(l.direction), target: tm ? [tm[12], tm[13], tm[14]] : readVec(l.target),
   };
@@ -161,7 +194,7 @@ export function extractSceneSnapshot(raw) {
         const mats = Array.isArray(n.material) ? n.material : n.material ? [n.material] : [];
         const geom = extractObjectGeometry(n);
         objects.push({
-          id: n.uuid ?? n.name ?? `o${idx++}`, points: geom.points, materials: mats.map(extractMaterial),
+          id: n.uuid ?? n.name ?? `o${idx++}`, points: geom.points, materials: mats.map(extractMaterial), geo: extractGeometrySig(n.geometry),
           instanceColor: geom.instanceColor,
           instancedOpaque: geom.instancedOpaque,
           hasCustomOnBeforeRender: isCustomFn(n.onBeforeRender), deforming: Boolean(n.isSkinnedMesh || n.userData?.deforming),
@@ -186,7 +219,7 @@ export function extractSceneSnapshot(raw) {
     return {
       id: o.id ?? o.uuid ?? o.name ?? `o${i}`,
       points: geom ? geom.points : Array.isArray(o.points) ? o.points.map(readVec) : null,
-      screenPoints: Array.isArray(o.screenPoints) ? o.screenPoints.map(readVec) : null,
+      screenPoints: Array.isArray(o.screenPoints) ? o.screenPoints.map(readVec) : null, geo: extractGeometrySig(o.geometry),
       materials: (Array.isArray(o.materials) ? o.materials : o.material ? [o.material] : []).map(extractMaterial),
       instanceColor: geom ? geom.instanceColor : null,
       instancedOpaque: Boolean(geom?.instancedOpaque),
@@ -219,12 +252,15 @@ export function detectAppearanceJump(snapshots) {
   let guarded = false;
   const baseObjs = new Map(base.objects.map(o => [o.id, o]));
   const baseLights = new Map(base.lights.map(l => [l.id, l]));
+  for (const s of snapshots) if (isDynEnvTex(s.environment?.background) || isDynEnvTex(s.environment?.environment)) { guarded = true; reasons.push('dynamic-texture:scene-environment'); }
   for (const obj of base.objects) {
+    if (geoDirty(obj.geo)) { guarded = true; reasons.push('fail-closed:geometry-dirty'); }
     if (obj.instancedOpaque) { guarded = true; reasons.push('fail-closed:instanced-mesh'); }
     if (obj.hasCustomOnBeforeRender || obj.deforming) { guarded = true; reasons.push('fail-closed:dynamic-object-hook'); }
     for (const mat of obj.materials) {
       if (!mat) continue;
-      if (mat.procedural || mat.hasCustomOnBeforeCompile) { guarded = true; reasons.push('procedural-material'); }
+      if (mat.procedural || mat.hasCustomOnBeforeCompile || mat.hasCustomOnBeforeRender) { guarded = true; reasons.push('procedural-material'); }
+      if (mat.dynUniformTexture) { guarded = true; reasons.push('dynamic-texture:shader-uniform'); }
       if (mat.customShader) {
         if (!mat.uniforms && !mat.staticAppearance) { guarded = true; reasons.push('fail-closed:custom-shader'); }
         else if (mat.uniforms) for (const [k, v] of Object.entries(mat.uniforms)) {
@@ -238,6 +274,7 @@ export function detectAppearanceJump(snapshots) {
   for (let i = 1; i < snapshots.length; i++) {
     const cur = snapshots[i];
     if (!valuesEqual(base.environment, cur.environment)) reasons.push('environment-change');
+    if (isTexEnv(base.environment) && (!base.camera?.viewProj || !valuesEqual(base.camera.viewProj, cur.camera?.viewProj))) reasons.push('camera-move-over-texture-background');
     if (base.lights.length !== cur.lights.length || cur.lights.some(l => !valuesEqual(baseLights.get(l.id), l))) reasons.push('light-change');
     if (base.objects.length !== cur.objects.length) { reasons.push('visibility-change'); continue; }
     for (const obj of cur.objects) {
@@ -246,6 +283,7 @@ export function detectAppearanceJump(snapshots) {
       if (obj.instancedOpaque) { guarded = true; reasons.push('fail-closed:instanced-mesh'); }
       if (obj.hasCustomOnBeforeRender || obj.deforming) { guarded = true; reasons.push('fail-closed:dynamic-object-hook'); }
       if (!valuesEqual(bo.morphTargetInfluences, obj.morphTargetInfluences)) reasons.push('morph-change');
+      if (!valuesEqual(bo.geo, obj.geo)) reasons.push('geometry-change');
       if (!valuesEqual(bo.instanceColor, obj.instanceColor)) reasons.push('material-property-change');
       if (bo.materials.length !== obj.materials.length) { reasons.push('material-change'); continue; }
       for (let m = 0; m < bo.materials.length; m++) {

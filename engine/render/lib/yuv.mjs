@@ -454,6 +454,19 @@ async function browserCaptureStep(arg) {
           const texOf = tx => (tx && typeof tx === 'object' ? { id: tx.uuid ?? tx.id ?? tx.src ?? null, img: tx.image?.src ?? tx.source?.uuid ?? null, ver: tx.version ?? 0, dyn: Boolean(tx.isVideoTexture || tx.isCanvasTexture || tx.needsUpdate || tx.dynamic || tx.procedural), off: vecOf(tx.offset), rep: vecOf(tx.repeat), ctr: vecOf(tx.center), rot: tx.rotation ?? 0, mat: tx.matrix?.elements ? Array.from(tx.matrix.elements) : null } : null);
           const uVal = v => (v == null || typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string' ? v : typeof v === 'object' ? (v.elements?.length <= 16 ? Array.from(v.elements) : 'r' in v && 'g' in v && 'b' in v ? [v.r, v.g, v.b] : 'x' in v && 'y' in v ? vecOf(v) : v.isTexture ? texOf(v) : { __opaque: true }) : { __opaque: true });
           const eq = (a, b) => (a === b ? (typeof a !== 'number' || Number.isFinite(a)) : typeof a === 'number' && typeof b === 'number' ? Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 1e-5 : !a || !b || typeof a !== typeof b ? false : Array.isArray(a) && Array.isArray(b) ? a.length === b.length && a.every((v, i) => eq(v, b[i])) : typeof a === 'object' && !a.__opaque && !b.__opaque && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => k in b && eq(a[k], b[k])));
+          const dynTexIn = (v, d = 0) => Boolean(v) && typeof v === 'object' && !ArrayBuffer.isView(v) && d < 4 && (v.isTexture ? Boolean(v.isVideoTexture || v.isCanvasTexture || v.needsUpdate || v.dynamic || v.procedural) : (Array.isArray(v) ? v : Object.values(v)).slice(0, 64).some(x => dynTexIn(x, d + 1)));
+          const fpOf = a => { const n = a?.length; if (!Number.isInteger(n)) return null; const st = n > 65536 ? Math.ceil(n / 4096) : 1; let s = 0, q = 0; for (let i = 0; i < n; i += st) { const v = Number(a[i]); s += v * ((i % 251) + 1); q += v * v; } if (n > 0) { const v = Number(a[n - 1]); s += v * 977; q += v; } return [n, s, q]; };
+          const atOf = a => (a && typeof a === 'object' ? { v: a.version ?? 0, n: a.count ?? 0, s: a.itemSize ?? 0, nu: Boolean(a.needsUpdate), fp: fpOf(a.array ?? a.data?.array) } : null);
+          const fin = (x, d) => (Number.isFinite(x) ? x : d);
+          const geoOf = g => {
+            if (!g || typeof g !== 'object') return null;
+            const attrs = {}, morph = {};
+            if (g.attributes && typeof g.attributes === 'object') for (const [k, a] of Object.entries(g.attributes)) attrs[k] = atOf(a);
+            if (g.morphAttributes && typeof g.morphAttributes === 'object') for (const [k, arr] of Object.entries(g.morphAttributes)) morph[k] = Array.isArray(arr) ? arr.map(atOf) : null;
+            return { dr: [fin(g.drawRange?.start, 0), fin(g.drawRange?.count, -1)], index: atOf(g.index), attrs, morph };
+          };
+          const dynEnvTx = x => Boolean(x) && typeof x === 'object' && Boolean(x.dyn);
+          const isTexEnv = e => [e?.[0], e?.[2]].some(x => x && typeof x === 'object' && !Array.isArray(x));
           const snapOf = raw => {
             if (!raw || typeof raw !== 'object' || raw.opaque || raw.opaqueDynamic || raw.canInspectAppearance === false || raw.hasDynamicCallbacks || !raw.scene || typeof raw.scene.traverse !== 'function') return null;
             const { scene, camera } = raw;
@@ -466,10 +479,12 @@ async function browserCaptureStep(arg) {
               if (!v) return;
               if (n.isLight) {
                 const m = n.matrixWorld?.elements, tm = n.target?.matrixWorld?.elements;
-                lights.push([n.uuid ?? n.name ?? `l${lights.length}`, n.type, n.intensity ?? 1, colOf(n.color), colOf(n.groundColor), n.distance ?? 0, n.decay ?? 2, n.angle ?? 0, n.penumbra ?? 0, Boolean(n.castShadow), m ? [m[12], m[13], m[14]] : vecOf(n.position), tm ? [tm[12], tm[13], tm[14]] : null]);
+                lights.push([n.uuid ?? n.name ?? `l${lights.length}`, n.type, n.intensity ?? 1, colOf(n.color), colOf(n.groundColor), n.distance ?? 0, n.decay ?? 2, n.angle ?? 0, n.penumbra ?? 0, Boolean(n.castShadow), m ? [m[12], m[13], m[14]] : vecOf(n.position), tm ? [tm[12], tm[13], tm[14]] : null, n.width ?? 0, n.height ?? 0, m && (n.isRectAreaLight || n.type === 'RectAreaLight') ? [m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]] : null]);
               } else if (n.isMesh || n.isSprite || n.isPoints || n.isLine) {
                 if (customFn(n.onBeforeRender) || n.isSkinnedMesh || n.userData?.deforming) guardReason ??= 'fail-closed:dynamic-object-hook';
                 const g = n.geometry;
+                const geo = geoOf(g);
+                if (geo && [geo.index, ...Object.values(geo.attrs), ...Object.values(geo.morph).flat()].some(a => a?.nu)) guardReason ??= 'fail-closed:geometry-dirty';
                 if (g && !g.boundingBox && typeof g.computeBoundingBox === 'function') g.computeBoundingBox();
                 const box = g?.boundingBox, m = n.matrixWorld?.elements, pts = [];
                 let instColor = null;
@@ -493,7 +508,7 @@ async function browserCaptureStep(arg) {
                 else if (m) pts.push([m[12], m[13], m[14]]);
                 const mats = (Array.isArray(n.material) ? n.material : n.material ? [n.material] : []).map(mt => {
                   if (!mt) return null;
-                  if (mt.procedural || mt.timeDependent || mt.userData?.procedural || mt.userData?.timeDependent || customFn(mt.onBeforeCompile)) guardReason ??= 'procedural-material';
+                  if (mt.procedural || mt.timeDependent || mt.userData?.procedural || mt.userData?.timeDependent || customFn(mt.onBeforeCompile) || customFn(mt.onBeforeRender)) guardReason ??= 'procedural-material';
                   const isSh = Boolean(mt.isShaderMaterial || mt.isRawShaderMaterial || mt.type === 'ShaderMaterial' || mt.type === 'RawShaderMaterial');
                   let unis = null;
                   if (mt.uniforms && typeof mt.uniforms === 'object') {
@@ -501,6 +516,7 @@ async function browserCaptureStep(arg) {
                     for (const [uk, ue] of Object.entries(mt.uniforms)) {
                       if (isSh && TIME_RE.test(uk)) guardReason ??= `shader-time-uniform:${uk}`;
                       const uv = uVal(ue && typeof ue === 'object' && 'value' in ue ? ue.value : ue);
+                      if (dynTexIn(ue && typeof ue === 'object' && 'value' in ue ? ue.value : ue)) guardReason ??= `dynamic-texture:shader-uniform:${uk}`;
                       if (uv?.__opaque) guardReason ??= `fail-closed:shader-uniform:${uk}`;
                       unis[uk] = uv;
                     }
@@ -509,12 +525,13 @@ async function browserCaptureStep(arg) {
                   for (const sl of TEX_SLOTS) if (mt[sl]) { const tx = texOf(mt[sl]); if (tx?.dyn) guardReason ??= `dynamic-texture:${sl}`; texs[sl] = tx; }
                   return { nums: MAT_NUMS.map(k => (mt[k] === undefined ? null : Number(mt[k]))), cols: MAT_COLS.map(k => colOf(mt[k])), flags: [Boolean(mt.visible ?? true), Boolean(mt.transparent), mt.side ?? 0, mt.blending ?? 0, Boolean(mt.wireframe), Boolean(mt.flatShading)], ns: vecOf(mt.normalScale), texs, unis };
                 });
-                objs.push({ id: n.uuid ?? n.name ?? `o${idx++}`, pts, mats, instColor, morph: Array.isArray(n.morphTargetInfluences) ? n.morphTargetInfluences.slice() : null });
+                objs.push({ id: n.uuid ?? n.name ?? `o${idx++}`, pts, mats, instColor, geo, morph: Array.isArray(n.morphTargetInfluences) ? n.morphTargetInfluences.slice() : null });
               }
               if (Array.isArray(n.children)) for (const c of n.children) walk(c, v);
             };
             walk(scene, true);
             const env = [scene.background?.isTexture ? texOf(scene.background) : colOf(scene.background), scene.backgroundIntensity ?? 1, scene.environment ? texOf(scene.environment) : null, scene.environmentIntensity ?? 1, scene.fog ? [colOf(scene.fog.color), scene.fog.near ?? 0, scene.fog.far ?? 0, scene.fog.density ?? 0] : null];
+            if (dynEnvTx(env[0]) || dynEnvTx(env[2])) guardReason ??= 'dynamic-texture:scene-environment';
             return { vp, objs, lights, env, guardReason };
           };
           try {
@@ -526,12 +543,13 @@ async function browserCaptureStep(arg) {
               for (let i = 1; i < snaps.length && !jumpReason; i++) {
                 const s = snaps[i];
                 if (!eq(b0.env, s.env)) jumpReason = 'environment-change';
+                else if (isTexEnv(b0.env) && (!b0.vp || !eq(b0.vp, s.vp))) jumpReason = 'camera-move-over-texture-background';
                 else if (!eq(b0.lights, s.lights)) jumpReason = 'light-change';
                 else if (b0.objs.length !== s.objs.length) jumpReason = 'visibility-change';
                 else for (const o of s.objs) {
                   const bo = bMap.get(o.id);
                   if (!bo) { jumpReason = 'visibility-change'; break; }
-                  if (!eq(bo.morph, o.morph) || !eq(bo.instColor, o.instColor) || !eq(bo.mats, o.mats)) { jumpReason = 'material-property-change'; break; }
+                  if (!eq(bo.morph, o.morph) || !eq(bo.geo, o.geo) || !eq(bo.instColor, o.instColor) || !eq(bo.mats, o.mats)) { jumpReason = 'material-property-change'; break; }
                 }
               }
             }

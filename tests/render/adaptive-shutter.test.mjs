@@ -33,6 +33,29 @@ const baseSnapshot = (overrides = {}) => ({
   ...overrides,
 });
 
+const makeFakeGl = () => {
+  const noop = () => {};
+  return {
+    RGBA8: 1, RGBA16F: 2, RGBA: 3, UNSIGNED_BYTE: 4, HALF_FLOAT: 5,
+    VERTEX_SHADER: 6, FRAGMENT_SHADER: 7, COMPILE_STATUS: 8, LINK_STATUS: 9,
+    FRAMEBUFFER: 10, COLOR_ATTACHMENT0: 11, TEXTURE_2D: 12, TEXTURE0: 13,
+    TEXTURE_MIN_FILTER: 14, TEXTURE_MAG_FILTER: 15, TEXTURE_WRAP_S: 16, TEXTURE_WRAP_T: 17,
+    NEAREST: 18, LINEAR: 19, CLAMP_TO_EDGE: 20, COLOR_BUFFER_BIT: 21,
+    BLEND: 22, ONE: 23, ONE_MINUS_SRC_ALPHA: 24, CONSTANT_ALPHA: 25, ONE_MINUS_CONSTANT_ALPHA: 26,
+    TRIANGLES: 27, UNPACK_FLIP_Y_WEBGL: 28, UNPACK_PREMULTIPLY_ALPHA_WEBGL: 29, PACK_ALIGNMENT: 30,
+    getExtension: () => ({}), createShader: () => ({}), shaderSource: noop, compileShader: noop,
+    getShaderParameter: () => true, createProgram: () => ({}), attachShader: noop, linkProgram: noop,
+    getProgramParameter: () => true, deleteShader: noop, createVertexArray: () => ({}),
+    createTexture: () => ({}), bindTexture: noop, texParameteri: noop, texImage2D: noop,
+    createFramebuffer: () => ({}), bindFramebuffer: noop, framebufferTexture2D: noop,
+    deleteFramebuffer: noop, deleteTexture: noop, getUniformLocation: () => ({}),
+    viewport: noop, disable: noop, enable: noop, clearColor: noop, clear: noop,
+    useProgram: noop, bindVertexArray: noop, uniform1i: noop, uniform1f: noop, uniform2f: noop, uniform4f: noop,
+    activeTexture: noop, pixelStorei: noop, blendFunc: noop, blendColor: noop, drawArrays: noop,
+    readPixels: (_x, _y, _w, _h, _f, _t, buf) => { buf.fill(128); },
+  };
+};
+
 // ───────────────────────── 纯 Node 单元测试 ─────────────────────────
 
 test('必红负测 A（单测）：静止镜头在 shutter>0, samples=8 时短路为 1 时刻', async () => {
@@ -247,25 +270,8 @@ test('必红负测 G（Node 隔离验证 · L1 R1 P2）：陈旧 state.adaptiveP
   let renderCalls = 0;
   let shouldThrowRender = false;
   const noop = () => {};
-  const fakeGl = {
-    RGBA8: 1, RGBA16F: 2, RGBA: 3, UNSIGNED_BYTE: 4, HALF_FLOAT: 5,
-    VERTEX_SHADER: 6, FRAGMENT_SHADER: 7, COMPILE_STATUS: 8, LINK_STATUS: 9,
-    FRAMEBUFFER: 10, COLOR_ATTACHMENT0: 11, TEXTURE_2D: 12, TEXTURE0: 13,
-    TEXTURE_MIN_FILTER: 14, TEXTURE_MAG_FILTER: 15, TEXTURE_WRAP_S: 16, TEXTURE_WRAP_T: 17,
-    NEAREST: 18, LINEAR: 19, CLAMP_TO_EDGE: 20, COLOR_BUFFER_BIT: 21,
-    BLEND: 22, ONE: 23, ONE_MINUS_SRC_ALPHA: 24, CONSTANT_ALPHA: 25, ONE_MINUS_CONSTANT_ALPHA: 26,
-    TRIANGLES: 27, UNPACK_FLIP_Y_WEBGL: 28, UNPACK_PREMULTIPLY_ALPHA_WEBGL: 29, PACK_ALIGNMENT: 30,
-    getExtension: () => ({}), createShader: () => ({}), shaderSource: noop, compileShader: noop,
-    getShaderParameter: () => true, createProgram: () => ({}), attachShader: noop, linkProgram: noop,
-    getProgramParameter: () => true, deleteShader: noop, createVertexArray: () => ({}),
-    createTexture: () => ({}), bindTexture: noop, texParameteri: noop, texImage2D: noop,
-    createFramebuffer: () => ({}), bindFramebuffer: noop, framebufferTexture2D: noop,
-    deleteFramebuffer: noop, deleteTexture: noop, getUniformLocation: () => ({}),
-    viewport: noop, disable: noop, enable: noop, clearColor: noop, clear: noop,
-    useProgram: noop, bindVertexArray: noop, uniform1i: noop, uniform1f: noop, uniform2f: noop, uniform4f: noop,
-    activeTexture: noop, pixelStorei: noop, blendFunc: noop, blendColor: noop, drawArrays: noop,
-    readPixels: (_x, _y, _w, _h, _f, _t, buf) => { buf.fill(128); },
-  };
+  const fakeGl = makeFakeGl();
+
   globalThis.window = {
     __BEIMING_FAULTS: [],
     __BEIMING_SHUTTER_PROBE__: () => ({
@@ -330,6 +336,136 @@ test('必红负测 G（Node 隔离验证 · L1 R1 P2）：陈旧 state.adaptiveP
     globalThis.document = prevDoc;
     globalThis.getComputedStyle = prevStyle;
   }
+});
+
+// ───────────────────────── 双端 fail-closed 回归（Three.js 形态场景，规划器与 yuv 页内路径同测）─────────────────────────
+
+const runYuvShutter = async probe => {
+  const prev = { window: globalThis.window, document: globalThis.document, style: globalThis.getComputedStyle };
+  const noop = () => {};
+  let stats = null;
+  globalThis.window = { __BEIMING_FAULTS: [], __BEIMING_SHUTTER_PROBE__: probe, render: async () => {} };
+  globalThis.document = { body: {}, documentElement: {}, createElement: () => ({ width: 0, height: 0, getContext: () => makeFakeGl() }), querySelectorAll: () => [] };
+  globalThis.getComputedStyle = () => ({ backgroundColor: 'rgb(0,0,0)' });
+  try {
+    const film = { failed: null, check: noop, page: { evaluate: async (fn, arg) => fn(arg) } };
+    await captureGpuFrame(film, 0, { w: 16, h: 16, samples: 8, shutter: 0.5, fps: 24, dur: 2, onShutterStats: s => { stats = s; } });
+  } finally {
+    globalThis.window = prev.window; globalThis.document = prev.document; globalThis.getComputedStyle = prev.style;
+  }
+  return stats;
+};
+const threeMesh = (over = {}) => ({
+  isMesh: true, visible: true, uuid: 'm1', matrixWorld: { elements: ID_VP },
+  geometry: { boundingBox: { min: { x: -0.1, y: -0.1, z: 0 }, max: { x: 0.1, y: 0.1, z: 0 } } },
+  material: { color: [0.5, 0.5, 0.5] }, ...over,
+});
+const threeScene = ({ mesh = threeMesh(), lights = [], background, environment, proj = ID_VP } = {}) => {
+  const kids = [mesh, ...lights].filter(Boolean);
+  return {
+    scene: { children: kids, background, environment, traverse() {} },
+    camera: { projectionMatrix: { elements: proj }, matrixWorldInverse: { elements: ID_VP } },
+  };
+};
+const rectLight = (pt, { rot = 0, width = 2, height = 2 } = {}) => {
+  const c = Math.cos(rot), s = Math.sin(rot);
+  return { isLight: true, isRectAreaLight: true, type: 'RectAreaLight', uuid: 'rect', width, height, intensity: 1, color: [1, 1, 1], matrixWorld: { elements: [c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] } };
+};
+const videoTex = () => ({ isTexture: true, isVideoTexture: true, uuid: 'vid', version: 0 });
+const canvasTex = () => ({ isTexture: true, isCanvasTexture: true, uuid: 'cnv', version: 0 });
+
+test('双端 fail-closed：静止 Three 场景仍可 static-shortcut（对照）', async () => {
+  const probe = () => threeScene();
+  const plan = await planAdaptiveExposure({ t: 0, samples: 8, shutter: 0.5, fps: 24, dur: 2, w: 16, h: 16, probe });
+  assert.equal(plan.reason, 'static-shortcut');
+  assert.equal((await runYuvShutter(probe)).reason, 'static-shortcut');
+});
+
+test('双端 fail-closed：几何 buffer 原地修改 / version / drawRange / index 变化（含过时 boundingBox）必须保满 samples', async () => {
+  const mk = () => {
+    const pos = { version: 0, count: 3, itemSize: 3, array: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]) };
+    const index = { version: 0, count: 3, itemSize: 1, array: new Uint16Array([0, 1, 2]) };
+    const geometry = { attributes: { position: pos }, index, drawRange: { start: 0, count: Infinity }, boundingBox: { min: { x: -0.1, y: -0.1, z: 0 }, max: { x: 0.1, y: 0.1, z: 0 } } };
+    return { pos, index, geometry };
+  };
+  const cases = [
+    ['position 原地改写且 version 不变', (pt, g) => { g.pos.array[3] = pt > 0 ? 9 : 1; }],
+    ['position version 递增', (pt, g) => { g.pos.version = pt > 0 ? 1 : 0; }],
+    ['drawRange.count 变化', (pt, g) => { g.geometry.drawRange.count = pt > 0 ? 2 : Infinity; }],
+    ['index 内容变化', (pt, g) => { g.index.array[1] = pt > 0 ? 2 : 1; }],
+    ['attribute needsUpdate 脏标', (pt, g) => { g.pos.needsUpdate = true; }],
+  ];
+  for (const [label, mutate] of cases) {
+    const g = mk();
+    const probe = pt => { mutate(pt, g); return threeScene({ mesh: threeMesh({ geometry: g.geometry }) }); };
+    const plan = await planAdaptiveExposure({ t: 0, samples: 8, shutter: 0.5, fps: 24, dur: 2, w: 16, h: 16, probe });
+    assert.equal(plan.actualSamples, 8, `${label}（规划器 reason=${plan.reason}）`);
+    const g2 = mk();
+    const st = await runYuvShutter(pt => { mutate(pt, g2); return threeScene({ mesh: threeMesh({ geometry: g2.geometry }) }); });
+    assert.equal(st.actualSamples, 8, `${label}（yuv reason=${st.reason}）`);
+  }
+});
+
+test('双端 fail-closed：ShaderMaterial uniform 与 scene.background/environment 动态纹理必须保满 samples', async () => {
+  const shader = value => threeMesh({ material: { isShaderMaterial: true, uniforms: { uMap: { value } } } });
+  const cases = [
+    ['uniform VideoTexture', () => threeScene({ mesh: shader(videoTex()) })],
+    ['uniform CanvasTexture', () => threeScene({ mesh: shader(canvasTex()) })],
+    ['uniform needsUpdate 纹理', () => threeScene({ mesh: shader({ isTexture: true, needsUpdate: true, uuid: 't' }) })],
+    ['background VideoTexture', () => threeScene({ background: videoTex() })],
+    ['environment CanvasTexture', () => threeScene({ environment: canvasTex() })],
+  ];
+  for (const [label, probe] of cases) {
+    const plan = await planAdaptiveExposure({ t: 0, samples: 8, shutter: 0.5, fps: 24, dur: 2, w: 16, h: 16, probe });
+    assert.equal(plan.actualSamples, 8, `${label}（规划器 reason=${plan.reason}）`);
+    const st = await runYuvShutter(probe);
+    assert.equal(st.actualSamples, 8, `${label}（yuv reason=${st.reason}）`);
+  }
+  // 嵌套数组中的动态纹理（规划器端可解析）
+  const nested = await planAdaptiveExposure({ t: 0, samples: 8, shutter: 0.5, fps: 24, dur: 2, w: 16, h: 16, probe: () => threeScene({ mesh: shader([videoTex()]) }) });
+  assert.equal(nested.actualSamples, 8);
+  assert.equal(nested.reasons ?? nested.appearanceReasons.includes('dynamic-texture:shader-uniform'), true);
+});
+
+test('双端 fail-closed：空场景下相机在纹理 background / environment 前移动必须保满 samples', async () => {
+  const still = { isTexture: true, uuid: 'sky', version: 1 };
+  for (const slot of ['background', 'environment']) {
+    const probe = pt => threeScene({ mesh: null, [slot]: still, proj: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, pt * 10, 0, 0, 1] });
+    const plan = await planAdaptiveExposure({ t: 0, samples: 8, shutter: 0.5, fps: 24, dur: 2, w: 16, h: 16, probe });
+    assert.equal(plan.actualSamples, 8, `${slot}（规划器 reason=${plan.reason}）`);
+    assert.notEqual(plan.reason, 'static-shortcut');
+    const st = await runYuvShutter(probe);
+    assert.equal(st.actualSamples, 8, `${slot}（yuv reason=${st.reason}）`);
+  }
+  // 对照：相机不动时纹理背景仍可 static-shortcut
+  const calm = () => threeScene({ mesh: null, background: still });
+  assert.equal((await planAdaptiveExposure({ t: 0, samples: 8, shutter: 0.5, fps: 24, dur: 2, w: 16, h: 16, probe: calm })).reason, 'static-shortcut');
+});
+
+test('双端 fail-closed：自定义 material.onBeforeRender 必须保满 samples', async () => {
+  const probe = () => threeScene({ mesh: threeMesh({ material: { color: [0.5, 0.5, 0.5], onBeforeRender() { this.hits = (this.hits ?? 0) + 1; } } }) });
+  const plan = await planAdaptiveExposure({ t: 0, samples: 8, shutter: 0.5, fps: 24, dur: 2, w: 16, h: 16, probe });
+  assert.equal(plan.actualSamples, 8, plan.reason);
+  assert.equal((await runYuvShutter(probe)).actualSamples, 8);
+  const empty = () => threeScene({ mesh: threeMesh({ material: { color: [0.5, 0.5, 0.5], onBeforeRender() {} } }) });
+  assert.equal((await planAdaptiveExposure({ t: 0, samples: 8, shutter: 0.5, fps: 24, dur: 2, w: 16, h: 16, probe: empty })).reason, 'static-shortcut');
+});
+
+test('双端 fail-closed：RectAreaLight 朝向与 width/height 变化必须保满 samples', async () => {
+  const cases = [
+    ['旋转朝向', pt => rectLight(pt, { rot: pt > 0 ? 0.8 : 0 })],
+    ['width', pt => rectLight(pt, { width: pt > 0 ? 4 : 2 })],
+    ['height', pt => rectLight(pt, { height: pt > 0 ? 4 : 2 })],
+  ];
+  for (const [label, mk] of cases) {
+    const probe = pt => threeScene({ lights: [mk(pt)] });
+    const plan = await planAdaptiveExposure({ t: 0, samples: 8, shutter: 0.5, fps: 24, dur: 2, w: 16, h: 16, probe });
+    assert.equal(plan.actualSamples, 8, `${label}（规划器 reason=${plan.reason}）`);
+    const st = await runYuvShutter(probe);
+    assert.equal(st.actualSamples, 8, `${label}（yuv reason=${st.reason}）`);
+  }
+  const still = () => threeScene({ lights: [rectLight(0)] });
+  assert.equal((await planAdaptiveExposure({ t: 0, samples: 8, shutter: 0.5, fps: 24, dur: 2, w: 16, h: 16, probe: still })).reason, 'static-shortcut');
 });
 
 // ───────────────────────── 真浏览器 WebGL2 + Three.js 端到端负测 ─────────────────────────
