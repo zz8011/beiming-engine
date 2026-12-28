@@ -189,6 +189,7 @@ async function main({ opts, args, log, life, signal, setRunJson }) {
     record.shots = plan.map(p => ({ id: p.s.id, in: p.s.in, out: p.s.out, cached: p.hit, key: p.key.slice(0, 12), clip: repoPath(ROOT, p.clip), deps: p.meta.deps.length }));
     record.render.renderedFrames = rendered?.stats.renderedFrames ?? 0;
     record.render.perFrameMs = rendered?.stats.perFrameMs ?? null;
+    if (rendered?.stats.adaptiveShutter) record.render.adaptiveShutter = rendered.stats.adaptiveShutter;
     record.network = { allowed: Boolean(opts['allow-network']), external: rendered?.external ?? [] };
     for (const wn of rendered?.warnings ?? []) log.warn(wn.message, wn.code, wn.hint ?? null);
     const outputs2 = await Promise.all(plan.map(async p => ({ path: repoPath(ROOT, p.clip), sha256: p.meta.sha256 ?? await sha256File(p.clip), kind: 'shot', shot: p.s.id, cached: p.hit })));

@@ -1,0 +1,300 @@
+// 北冥引擎 · 自适应快门子时刻运动模糊探针与时间外观跳变守卫（Clean-Room 自研）。
+// 在 shutter > 0 && samples > 1 时采样关键探针时刻（0 / 0.4 / 1.0 × shutter）：
+//   1. 屏幕像素位移探针：将可见几何包围盒顶点经相机视图投影映到屏幕像素，求最大位移 maxTravelPx；
+//   2. 时间外观跳变守卫（fail-closed）：材质属性、灯光、环境/背景/雾、贴图/UV、着色器时间 uniform、
+//      程序纹理或未知动态回调任一项变化或不可确证静止，强制保满全量 samples；
+//   3. 动态缩减：静止（<= 0.25 px）短路为 1 时刻；缓动按 ~1.75 px/子时刻缩减；快动保满 samples。
+
+export const DEFAULT_STATIC_THRESHOLD_PX = 0.25;
+export const DEFAULT_PX_PER_SAMPLE = 1.75;
+export const PROBE_FRACTIONS = Object.freeze([0, 0.4, 1]);
+
+const EPS = 1e-5;
+const TIME_UNIFORM_RE = /(?:^|_)(?:u?time|itime|t|u?frame|uf|u?clock|u?sec|u?phase|elapsed)(?:$|_)/i;
+const TEX_SLOTS = ['map', 'alphaMap', 'emissiveMap', 'roughnessMap', 'metalnessMap', 'normalMap', 'bumpMap', 'displacementMap', 'aoMap', 'lightMap', 'envMap', 'specularMap', 'gradientMap', 'matcap', 'clearcoatMap', 'sheenColorMap', 'transmissionMap'];
+const MAT_NUMS = ['opacity', 'alpha', 'alphaTest', 'emissiveIntensity', 'roughness', 'metalness', 'ior', 'reflectivity', 'sheen', 'sheenRoughness', 'clearcoat', 'clearcoatRoughness', 'transmission', 'thickness', 'attenuationDistance', 'envMapIntensity', 'aoMapIntensity', 'lightMapIntensity', 'bumpScale', 'displacementScale', 'displacementBias'];
+const MAT_BOOLS = ['visible', 'transparent', 'vertexColors', 'wireframe', 'depthWrite', 'depthTest'];
+const MAT_ENUMS = ['side', 'blending', 'type'];
+const MAT_COLS = ['color', 'emissive', 'sheenColor', 'attenuationColor', 'specularColor'];
+
+const isNum = v => typeof v === 'number' && Number.isFinite(v);
+const mulMat4 = (a, b) => {
+  const o = new Array(16);
+  for (let c = 0; c < 4; c++) {
+    const j = c * 4, b0 = b[j], b1 = b[j + 1], b2 = b[j + 2], b3 = b[j + 3];
+    o[j] = a[0] * b0 + a[4] * b1 + a[8] * b2 + a[12] * b3;
+    o[j + 1] = a[1] * b0 + a[5] * b1 + a[9] * b2 + a[13] * b3;
+    o[j + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3;
+    o[j + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3;
+  }
+  return o;
+};
+const readColor = c => (c == null ? null : typeof c === 'number' ? (isNum(c) ? [(c >> 16) & 255, (c >> 8) & 255, c & 255] : [NaN, NaN, NaN]) : typeof c === 'string' ? c : Array.isArray(c) ? c.slice(0, 4).map(Number) : typeof c === 'object' && ('r' in c || 'g' in c || 'b' in c) ? [Number(c.r), Number(c.g), Number(c.b)] : String(c));
+const readVec = v => (v == null ? null : Array.isArray(v) ? v.map(Number) : typeof v === 'object' ? ('w' in v ? [Number(v.x), Number(v.y), Number(v.z), Number(v.w)] : 'z' in v ? [Number(v.x), Number(v.y), Number(v.z)] : 'x' in v && 'y' in v ? [Number(v.x), Number(v.y)] : null) : null);
+const isCustomFn = fn => {
+  if (typeof fn !== 'function') return false;
+  const src = Function.prototype.toString.call(fn).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '').trim();
+  return !/\{\s*\}$/.test(src);
+};
+const extractTex = tx => (!tx || typeof tx !== 'object' ? null : {
+  id: tx.uuid ?? tx.id ?? tx.name ?? tx.src ?? null, image: tx.image?.src ?? tx.image?.currentSrc ?? tx.source?.uuid ?? null,
+  version: tx.version ?? 0, needsUpdate: Boolean(tx.needsUpdate), dynamic: Boolean(tx.isVideoTexture || tx.isCanvasTexture || tx.dynamic || tx.procedural),
+  flipY: tx.flipY ?? null, colorSpace: tx.colorSpace ?? null, offset: readVec(tx.offset), repeat: readVec(tx.repeat), center: readVec(tx.center), rotation: tx.rotation ?? 0,
+  matrix: tx.matrix?.elements ? Array.from(tx.matrix.elements) : Array.isArray(tx.matrix) ? tx.matrix.slice() : null,
+});
+const extractUniform = val => (val == null || typeof val === 'boolean' || typeof val === 'string' || typeof val === 'number' ? val
+  : Array.isArray(val) || ArrayBuffer.isView(val) ? (val.length > 64 ? { __opaque: true } : Array.from(val, v => (typeof v === 'number' ? v : String(v))))
+    : typeof val === 'object' ? (val.elements?.length <= 16 ? Array.from(val.elements) : 'r' in val && 'g' in val && 'b' in val ? [Number(val.r), Number(val.g), Number(val.b)] : 'x' in val && 'y' in val ? readVec(val) : val.isTexture ? extractTex(val) : { __opaque: true }) : { __opaque: true });
+
+function extractMaterial(mat) {
+  if (!mat || typeof mat !== 'object') return null;
+  const out = {
+    id: mat.uuid ?? mat.id ?? null,
+    procedural: Boolean(mat.procedural || mat.timeDependent || mat.userData?.procedural || mat.userData?.timeDependent),
+    customShader: Boolean(mat.isShaderMaterial || mat.isRawShaderMaterial || mat.customShader || mat.type === 'ShaderMaterial' || mat.type === 'RawShaderMaterial'),
+    staticAppearance: mat.staticAppearance === true || mat.userData?.staticAppearance === true,
+    hasCustomOnBeforeCompile: isCustomFn(mat.onBeforeCompile) || Boolean(mat.hasCustomOnBeforeCompile),
+    scalars: {}, bools: {}, enums: {}, colors: {}, textures: {}, uniforms: null,
+  };
+  for (const k of MAT_NUMS) if (mat[k] !== undefined) out.scalars[k] = Number(mat[k]);
+  for (const k of MAT_BOOLS) if (mat[k] !== undefined) out.bools[k] = Boolean(mat[k]);
+  for (const k of MAT_ENUMS) if (mat[k] !== undefined) out.enums[k] = mat[k];
+  for (const k of MAT_COLS) if (mat[k] !== undefined) out.colors[k] = readColor(mat[k]);
+  if (mat.normalScale !== undefined) out.normalScale = readVec(mat.normalScale);
+  for (const s of TEX_SLOTS) if (mat[s]) out.textures[s] = extractTex(mat[s]);
+  if (mat.textures && typeof mat.textures === 'object') for (const [k, v] of Object.entries(mat.textures)) if (v) out.textures[k] = extractTex(v);
+  if (mat.uniforms && typeof mat.uniforms === 'object') {
+    out.uniforms = {};
+    for (const [k, e] of Object.entries(mat.uniforms)) out.uniforms[k] = extractUniform(e && typeof e === 'object' && 'value' in e ? e.value : e);
+  }
+  return out;
+}
+
+function worldBoxCorners(obj) {
+  const m = obj.matrixWorld?.elements, g = obj.geometry;
+  if (g && !g.boundingBox && typeof g.computeBoundingBox === 'function') g.computeBoundingBox();
+  const box = g?.boundingBox;
+  if (box && m?.length === 16) {
+    const pts = [];
+    for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) {
+      pts.push([m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14]]);
+    }
+    return pts;
+  }
+  return m?.length === 16 ? [[m[12], m[13], m[14]]] : obj.position ? [readVec(obj.position)] : [];
+}
+
+const normLight = (l, i) => {
+  const m = l.matrixWorld?.elements, tm = l.target?.matrixWorld?.elements;
+  return {
+    id: l.id ?? l.uuid ?? l.name ?? `l${i}`, type: l.type ?? 'Light', visible: l.visible !== false,
+    intensity: Number(l.intensity ?? 1), color: readColor(l.color), groundColor: readColor(l.groundColor),
+    distance: Number(l.distance ?? 0), decay: Number(l.decay ?? 0), angle: Number(l.angle ?? 0), penumbra: Number(l.penumbra ?? 0),
+    castShadow: Boolean(l.castShadow), position: m ? [m[12], m[13], m[14]] : readVec(l.position), direction: readVec(l.direction), target: tm ? [tm[12], tm[13], tm[14]] : readVec(l.target),
+  };
+};
+
+/** 将 Three.js `{ scene, camera }` 或结构化快照规范化为统一探针快照。 */
+export function extractSceneSnapshot(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (raw.opaque || raw.opaqueDynamic || raw.canInspectAppearance === false || raw.hasDynamicCallbacks) {
+    return { opaqueDynamic: true, objects: [], lights: [], environment: null, camera: null };
+  }
+  const cam = raw.camera;
+  const vp = cam?.viewProj ?? (cam?.projectionMatrix?.elements && cam?.matrixWorldInverse?.elements ? mulMat4(cam.projectionMatrix.elements, cam.matrixWorldInverse.elements) : null);
+  if (raw.scene && typeof raw.scene.traverse === 'function') {
+    const { scene } = raw;
+    scene.updateMatrixWorld?.(true); cam?.updateMatrixWorld?.(true);
+    const vpNow = cam?.projectionMatrix?.elements && cam?.matrixWorldInverse?.elements ? mulMat4(cam.projectionMatrix.elements, cam.matrixWorldInverse.elements) : vp;
+    const objects = [], lights = [];
+    let idx = 0;
+    const walk = (n, pv) => {
+      const vis = pv && n.visible !== false;
+      if (!vis) return;
+      if (n.isLight) lights.push(normLight(n, lights.length));
+      else if (n.isMesh || n.isSprite || n.isPoints || n.isLine) {
+        const mats = Array.isArray(n.material) ? n.material : n.material ? [n.material] : [];
+        objects.push({
+          id: n.uuid ?? n.name ?? `o${idx++}`, points: worldBoxCorners(n), materials: mats.map(extractMaterial),
+          hasCustomOnBeforeRender: isCustomFn(n.onBeforeRender), deforming: Boolean(n.isSkinnedMesh || n.userData?.deforming),
+          morphTargetInfluences: Array.isArray(n.morphTargetInfluences) ? n.morphTargetInfluences.slice() : null,
+        });
+      }
+      if (Array.isArray(n.children)) for (const c of n.children) walk(c, vis);
+    };
+    walk(scene, true);
+    const bg = scene.background;
+    const environment = {
+      background: bg?.isTexture ? extractTex(bg) : readColor(bg), backgroundIntensity: Number(scene.backgroundIntensity ?? 1),
+      backgroundBlurriness: Number(scene.backgroundBlurriness ?? 0), environment: scene.environment ? extractTex(scene.environment) : null,
+      environmentIntensity: Number(scene.environmentIntensity ?? 1),
+      fog: scene.fog ? { type: scene.fog.isFogExp2 ? 'exp2' : 'linear', color: readColor(scene.fog.color), near: Number(scene.fog.near ?? 0), far: Number(scene.fog.far ?? 0), density: Number(scene.fog.density ?? 0) } : null,
+    };
+    return { opaqueDynamic: false, camera: { viewProj: vpNow }, objects, lights, environment };
+  }
+  const objects = Array.isArray(raw.objects) ? raw.objects.filter(o => o && o.visible !== false).map((o, i) => ({
+    id: o.id ?? o.uuid ?? o.name ?? `o${i}`, points: Array.isArray(o.points) ? o.points.map(readVec) : null,
+    screenPoints: Array.isArray(o.screenPoints) ? o.screenPoints.map(readVec) : null,
+    materials: (Array.isArray(o.materials) ? o.materials : o.material ? [o.material] : []).map(extractMaterial),
+    hasCustomOnBeforeRender: Boolean(o.hasCustomOnBeforeRender || isCustomFn(o.onBeforeRender)), deforming: Boolean(o.deforming),
+    morphTargetInfluences: Array.isArray(o.morphTargetInfluences) ? o.morphTargetInfluences.slice() : null,
+  })) : [];
+  const lights = Array.isArray(raw.lights) ? raw.lights.map(normLight) : [];
+  return { opaqueDynamic: false, camera: cam ? { viewProj: vp } : null, objects, lights, environment: raw.environment ?? null };
+}
+
+function valuesEqual(a, b) {
+  if (a === b) return typeof a !== 'number' || Number.isFinite(a);
+  if (typeof a === 'number' && typeof b === 'number') return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= EPS;
+  if (a == null || b == null || typeof a !== typeof b) return false;
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => valuesEqual(v, b[i]));
+  if (typeof a === 'object') {
+    if (a.__opaque || b.__opaque) return false;
+    const ka = Object.keys(a), kb = Object.keys(b);
+    return ka.length === kb.length && ka.every(k => k in b && valuesEqual(a[k], b[k]));
+  }
+  return false;
+}
+
+/** 时间外观跳变守卫（fail-closed）：检测快门区间内材质/光照/贴图/UV/着色器/环境/可见性跳变。 */
+export function detectAppearanceJump(snapshots) {
+  if (!Array.isArray(snapshots) || snapshots.length < 2) return { jumped: true, guarded: true, reasons: ['fail-closed:insufficient-probes'] };
+  if (snapshots.some(s => !s || typeof s !== 'object' || s.opaqueDynamic)) return { jumped: true, guarded: true, reasons: ['fail-closed:opaque-dynamic'] };
+  const reasons = [], base = snapshots[0];
+  let guarded = false;
+  const baseObjs = new Map(base.objects.map(o => [o.id, o]));
+  const baseLights = new Map(base.lights.map(l => [l.id, l]));
+  for (const obj of base.objects) {
+    if (obj.hasCustomOnBeforeRender || obj.deforming) { guarded = true; reasons.push('fail-closed:dynamic-object-hook'); }
+    for (const mat of obj.materials) {
+      if (!mat) continue;
+      if (mat.procedural || mat.hasCustomOnBeforeCompile) { guarded = true; reasons.push('procedural-material'); }
+      if (mat.customShader) {
+        if (!mat.uniforms && !mat.staticAppearance) { guarded = true; reasons.push('fail-closed:custom-shader'); }
+        else if (mat.uniforms) for (const [k, v] of Object.entries(mat.uniforms)) {
+          if (TIME_UNIFORM_RE.test(k)) { guarded = true; reasons.push(`shader-time-uniform:${k}`); }
+          else if (v?.__opaque) { guarded = true; reasons.push(`fail-closed:shader-uniform:${k}`); }
+        }
+      }
+      for (const [slot, tex] of Object.entries(mat.textures)) if (tex?.dynamic || tex?.needsUpdate) { guarded = true; reasons.push(`dynamic-texture:${slot}`); }
+    }
+  }
+  for (let i = 1; i < snapshots.length; i++) {
+    const cur = snapshots[i];
+    if (!valuesEqual(base.environment, cur.environment)) reasons.push('environment-change');
+    if (base.lights.length !== cur.lights.length || cur.lights.some(l => !valuesEqual(baseLights.get(l.id), l))) reasons.push('light-change');
+    if (base.objects.length !== cur.objects.length) { reasons.push('visibility-change'); continue; }
+    for (const obj of cur.objects) {
+      const bo = baseObjs.get(obj.id);
+      if (!bo) { reasons.push('visibility-change'); break; }
+      if (obj.hasCustomOnBeforeRender || obj.deforming) { guarded = true; reasons.push('fail-closed:dynamic-object-hook'); }
+      if (!valuesEqual(bo.morphTargetInfluences, obj.morphTargetInfluences)) reasons.push('morph-change');
+      if (bo.materials.length !== obj.materials.length) { reasons.push('material-change'); continue; }
+      for (let m = 0; m < bo.materials.length; m++) {
+        const bm = bo.materials[m], cm = obj.materials[m];
+        if (!valuesEqual(bm?.scalars, cm?.scalars) || !valuesEqual(bm?.colors, cm?.colors) || !valuesEqual(bm?.bools, cm?.bools) || !valuesEqual(bm?.enums, cm?.enums) || !valuesEqual(bm?.normalScale, cm?.normalScale)) reasons.push('material-property-change');
+        if (!valuesEqual(bm?.textures, cm?.textures)) reasons.push('texture-uv-change');
+        if (!valuesEqual(bm?.uniforms, cm?.uniforms)) reasons.push('shader-uniform-change');
+      }
+    }
+  }
+  const uniq = [...new Set(reasons)];
+  return { jumped: uniq.length > 0, guarded: guarded || uniq.length > 0, reasons: uniq };
+}
+
+export function projectWorldPointToScreen(point, vp16, w, h) {
+  if (!point || !vp16 || vp16.length !== 16 || !isNum(w) || !isNum(h) || w <= 0 || h <= 0) return { x: NaN, y: NaN, behind: true };
+  const x = Array.isArray(point) ? point[0] : point.x, y = Array.isArray(point) ? point[1] : point.y, z = Array.isArray(point) ? point[2] : point.z;
+  if (!isNum(x) || !isNum(y) || !isNum(z)) return { x: NaN, y: NaN, behind: true };
+  const cx = vp16[0] * x + vp16[4] * y + vp16[8] * z + vp16[12], cy = vp16[1] * x + vp16[5] * y + vp16[9] * z + vp16[13], cw = vp16[3] * x + vp16[7] * y + vp16[11] * z + vp16[15];
+  if (!isNum(cx) || !isNum(cy) || !isNum(cw) || cw <= 1e-6) return { x: NaN, y: NaN, behind: true };
+  return { x: ((cx / cw) * 0.5 + 0.5) * w, y: (0.5 - (cy / cw) * 0.5) * h, behind: false };
+}
+
+export function computeMaxPixelTravel(snapshots, w, h) {
+  if (!Array.isArray(snapshots) || snapshots.length < 2 || !isNum(w) || !isNum(h) || w <= 0 || h <= 0) return Infinity;
+  const projected = snapshots.map(snap => {
+    if (!snap || snap.opaqueDynamic) return null;
+    const map = new Map();
+    for (const obj of snap.objects) {
+      if (Array.isArray(obj.screenPoints)) map.set(obj.id, obj.screenPoints.map(p => (p && isNum(p[0]) && isNum(p[1]) ? { x: p[0], y: p[1], behind: false } : { x: NaN, y: NaN, behind: true })));
+      else if (Array.isArray(obj.points) && obj.points.length) {
+        if (!snap.camera?.viewProj) return null;
+        map.set(obj.id, obj.points.map(p => projectWorldPointToScreen(p, snap.camera.viewProj, w, h)));
+      } else map.set(obj.id, []);
+    }
+    return map;
+  });
+  if (projected.some(p => p === null)) return Infinity;
+  let maxTravel = 0;
+  for (const [ia, ib] of snapshots.length >= 3 ? [[0, 1], [1, 2], [0, 2]] : [[0, 1]]) {
+    const ma = projected[ia], mb = projected[ib];
+    if (ma.size !== mb.size) return Infinity;
+    for (const [id, ptsA] of ma) {
+      const ptsB = mb.get(id);
+      if (!ptsB || ptsA.length !== ptsB.length) return Infinity;
+      for (let k = 0; k < ptsA.length; k++) {
+        const a = ptsA[k], b = ptsB[k];
+        if (a.behind && b.behind) continue;
+        if (a.behind !== b.behind || !isNum(a.x) || !isNum(a.y) || !isNum(b.x) || !isNum(b.y)) return Infinity;
+        const d = Math.hypot(b.x - a.x, b.y - a.y);
+        if (!isNum(d)) return Infinity;
+        if (d > maxTravel) maxTravel = d;
+      }
+    }
+  }
+  return maxTravel;
+}
+
+export function probeShutterTimes(t, shutter, fps, dur) {
+  if (!isNum(t) || !isNum(shutter) || !(shutter > 0) || !isNum(fps) || !(fps > 0)) return [t];
+  const dt = shutter / fps, maxT = isNum(dur) && dur > 0 ? Math.max(0, dur - 1e-6) : Infinity;
+  return PROBE_FRACTIONS.map(f => Math.min(maxT, t + f * dt));
+}
+
+export function chooseAdaptiveSampleCount({ samples, maxTravelPx, appearance, staticThresholdPx = DEFAULT_STATIC_THRESHOLD_PX, pxPerSample = DEFAULT_PX_PER_SAMPLE } = {}) {
+  const maxSamples = Math.max(1, samples | 0);
+  if (maxSamples === 1) return { count: 1, reason: 'single-sample' };
+  if (!appearance || appearance.jumped || appearance.guarded) return { count: maxSamples, reason: appearance?.reasons?.[0] ?? 'fail-closed' };
+  if (!isNum(maxTravelPx) || maxTravelPx < 0) return { count: maxSamples, reason: 'fail-closed:non-finite-travel' };
+  if (maxTravelPx <= staticThresholdPx) return { count: 1, reason: 'static-shortcut' };
+  const step = isNum(pxPerSample) && pxPerSample > 0 ? pxPerSample : DEFAULT_PX_PER_SAMPLE;
+  const count = Math.max(2, Math.min(maxSamples, Math.ceil(maxTravelPx / step) + 1));
+  return { count, reason: count < maxSamples ? 'adaptive-reduced' : 'fast-motion-full' };
+}
+
+const buildTimes = (t, count, shutter, fps, dur) => (count <= 1 ? [t] : Array.from({ length: count }, (_, s) => Math.min(isNum(dur) && dur > 0 ? Math.max(0, dur - 1e-6) : Infinity, t + (s / count) * (shutter / fps))));
+
+export async function planAdaptiveExposure({ t, samples = 1, shutter = 0.5, fps = 24, dur = Infinity, w = 0, h = 0, probe = null, lock = null, staticThresholdPx = DEFAULT_STATIC_THRESHOLD_PX, pxPerSample = DEFAULT_PX_PER_SAMPLE } = {}) {
+  const maxSamples = Math.max(1, samples | 0);
+  if (maxSamples === 1 || !(isNum(shutter) && shutter > 0)) {
+    return { times: [t], requestedSamples: maxSamples, actualSamples: 1, maxTravelPx: 0, reason: 'single-sample', appearanceJump: false, appearanceReasons: [], guarded: false };
+  }
+  const fullTimes = buildTimes(t, maxSamples, shutter, fps, dur);
+  if (typeof probe !== 'function') return { times: fullTimes, requestedSamples: maxSamples, actualSamples: maxSamples, maxTravelPx: null, reason: 'fail-closed:no-probe', appearanceJump: false, appearanceReasons: [], guarded: true };
+  const snapshots = [];
+  try {
+    for (const pt of probeShutterTimes(t, shutter, fps, dur)) snapshots.push(extractSceneSnapshot(await probe(pt, lock)));
+  } catch {
+    return { times: fullTimes, requestedSamples: maxSamples, actualSamples: maxSamples, maxTravelPx: null, reason: 'fail-closed:probe-error', appearanceJump: false, appearanceReasons: ['fail-closed:probe-error'], guarded: true };
+  }
+  const appearance = detectAppearanceJump(snapshots);
+  const maxTravelPx = appearance.jumped ? null : computeMaxPixelTravel(snapshots, w, h);
+  const { count, reason } = chooseAdaptiveSampleCount({ samples: maxSamples, maxTravelPx, appearance, staticThresholdPx, pxPerSample });
+  return { times: buildTimes(t, count, shutter, fps, dur), requestedSamples: maxSamples, actualSamples: count, maxTravelPx, reason, appearanceJump: appearance.jumped, appearanceReasons: appearance.reasons, guarded: appearance.guarded };
+}
+
+export function createAdaptiveShutterStats() {
+  const s = { frames: 0, requestedSubframes: 0, actualSubframes: 0, staticShortcuts: 0, adaptiveReduced: 0, fullSamples: 0, guardedFull: 0, savedSubframes: 0 };
+  return {
+    record(info) {
+      if (!info || !Number.isInteger(info.requestedSamples) || !Number.isInteger(info.actualSamples)) return;
+      s.frames++; s.requestedSubframes += info.requestedSamples; s.actualSubframes += info.actualSamples;
+      s.savedSubframes += Math.max(0, info.requestedSamples - info.actualSamples);
+      if (info.actualSamples === 1 && info.requestedSamples > 1) s.staticShortcuts++;
+      else if (info.actualSamples < info.requestedSamples) s.adaptiveReduced++;
+      else { s.fullSamples++; if (info.guarded || info.appearanceJump) s.guardedFull++; }
+    },
+    summary() { return s.frames > 0 ? { ...s } : null; },
+  };
+}

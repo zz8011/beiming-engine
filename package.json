@@ -503,6 +503,7 @@
     "engine/render/build.mjs",
     "engine/render/daemon.mjs",
     "engine/render/events.mjs",
+    "engine/render/lib/adaptive-shutter.mjs",
     "engine/render/lib/analysis-size.mjs",
     "engine/render/lib/chunks.mjs",
     "engine/render/lib/command.mjs",
