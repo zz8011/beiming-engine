@@ -6,7 +6,7 @@ import { ANGELO_BACKEND_ID, ANGELO_HANDOFF_FORMAT, ANGELO_ISOLATION, ASSET_REF }
 
 /** 资产引用里的反斜杠会让 Windows 路径解析分叉，名字里一并拒掉。 */
 const SAFE_SEGMENT = /^[a-z0-9][a-z0-9-]{0,63}$/;
-export const angeloAssetRef = name => `asset:angelo-${name}@1`;
+const angeloAssetRef = name => `asset:angelo-${name}@1`;
 
 /**
  * @param run createAngeloAdapter().runJob 的返回值

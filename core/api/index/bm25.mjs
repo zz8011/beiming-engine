@@ -10,7 +10,7 @@ export const VALID_GRADES = Object.freeze(['L1', 'L2']);
 const GRADE_RANK = Object.freeze({ L1: 1, L2: 2 });
 const NS_ORDER = Object.freeze({ capability: 0, recipe: 1, card: 2, asset: 3, prior: 4, content: 5 });
 
-export const FIELD_WEIGHTS = Object.freeze({
+const FIELD_WEIGHTS = Object.freeze({
   id: 3.2,
   tags: 2.6,
   title: 2.4,

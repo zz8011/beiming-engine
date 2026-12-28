@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "about": "nanolize.arch-boundary 的受审 createRequire 白名单：仅限带 try/catch 回退的可选原生加速或随 npm 包内容解析点；新增条目须人工评审并写明原因。",
+  "createRequire": [
+    { "file": "core/api/index/content-provider.mjs", "reason": "解析随 npm 包安装的 content 目录 catalog.json" },
+    { "file": "core/backends/page/http-server.mjs", "reason": "可选原生加速 uWebSockets.js，缺失时回退纯 Node HTTP" },
+    { "file": "core/backends/page/mask.mjs", "reason": "可选原生加速 bufferutil，缺失时回退 JS 实现" }
+  ]
+}

@@ -8,7 +8,7 @@ import { atomicWriteJson } from '../foundation/index.mjs';
 import { CoreError, plainRecord } from '../kernel/errors.mjs';
 import { attachEnvelope, invalid, notFound, trimRefusalKeep } from './errors-helper.mjs';
 
-export const MIME_BY_EXT = Object.freeze({
+const MIME_BY_EXT = Object.freeze({
   '.html': 'text/html; charset=utf-8', '.mjs': 'application/javascript; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png',
@@ -39,19 +39,19 @@ export const pathsOverlap = (a, b) => {
 // 数值路径段 = 数组位置下标（patch 引擎恒按下标解析）：其指称随集合成员增删而漂移，如删 shots/s01 后 shots/0 从 s01 变成 s02。
 const POSITIONAL_SEG_RE = /(^|\/)\d+(\/|$)/;
 // 数组下标 -> 实体 ID 映射（patch 同时接受 /shots/0/module 与 /shots/s01/module，重叠判定前先规整）。
-export const shotIndexMap = (doc) => {
+const shotIndexMap = (doc) => {
   const m = new Map();
   for (const [i, s] of (Array.isArray(doc?.shots) ? doc.shots : []).entries()) if (plainRecord(s) && s.id != null) m.set(String(i), String(s.id));
   return m;
 };
-export const normalizeShotPath = (p, idx) => {
+const normalizeShotPath = (p, idx) => {
   const seg = normPath(p).split('/');
   if (seg[0] !== 'shots' || seg.length < 2) return normPath(p);
   const id = idx?.get(seg[1]);
   return id && id !== seg[1] ? `shots/${id}${seg.length > 2 ? `/${seg.slice(2).join('/')}` : ''}` : normPath(p);
 };
 // op 触及的全部路径：move 等带 from 的 op 纳入源路径、rename 纳入同父新键目标（均与 op.path 同做数字下标->实体 ID 规整），供不相交变基双向冲突检测。
-export const opPaths = (o, idx) => {
+const opPaths = (o, idx) => {
   const p = normalizeShotPath(o?.path, idx);
   if (typeof o?.from === 'string' && o.from) return [p, normalizeShotPath(o.from, idx)];
   if (o?.op === 'rename' && typeof o.to === 'string' && o.to && !o.to.includes('/')) {
@@ -61,10 +61,10 @@ export const opPaths = (o, idx) => {
   return [p];
 };
 // 位置 op：path / move from / rename to 任一含数值段，入站与历史 op 同一判定。
-export const opHasPositionalSegment = (o) => [o?.path, o?.from, o?.to].some((p) => POSITIONAL_SEG_RE.test(normPath(p)));
+const opHasPositionalSegment = (o) => [o?.path, o?.from, o?.to].some((p) => POSITIONAL_SEG_RE.test(normPath(p)));
 
 // 调用方主体（principal）：authHook 决策中透传的归一化身份，仅接受普通对象 + 非空安全字符串 id，杜绝伪造与原型污染。
-export const PRINCIPAL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
+const PRINCIPAL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 export function normalizePrincipal(value) {
   if (!plainRecord(value)) return null;
   const id = typeof value.id === 'string' ? value.id.trim() : '';
@@ -86,7 +86,7 @@ function principalError(code, httpStatus, legacyCode, expected) {
 }
 
 // 自动化身份 token 两侧为行首/行尾、- _ : . / 或空白即命中；尾随数字（worker1）同样视为自动化，大小写与首尾空白先归一。
-export const AUTOMATED_ACTOR_RE = /(^|[-_:./\s])(agent|bot|automation|machine|worker|ci|service)\d*([-_:./\s]|$)/;
+const AUTOMATED_ACTOR_RE = /(^|[-_:./\s])(agent|bot|automation|machine|worker|ci|service)\d*([-_:./\s]|$)/;
 export const isAutomatedActor = (actor) => AUTOMATED_ACTOR_RE.test(String(actor ?? '').trim().toLowerCase());
 
 export function revConflict(baseRev, latestRev, changed, shotDeleted = false) {
@@ -170,7 +170,7 @@ export function safeDecodeURIComponent(seg) {
   }
 }
 
-export async function resolveJailedPath(rootDir, relSegments) {
+async function resolveJailedPath(rootDir, relSegments) {
   const rootAbs = await fs.realpath(rootDir).catch(() => path.resolve(rootDir));
   for (const seg of relSegments) {
     // 解码后的单段不得再含分隔符：否则 "..%2F..%2Fetc" 这类编码穿越会绕过逐段检查。
@@ -231,7 +231,7 @@ export function saveJob(dataDir, job) {
  * 等待指定 dataDir（缺省全部）下已排队的作业落盘全部结算；返回本轮是否确实等待了写入。
  * 写入失败由各自 saveJob 调用方承接，这里仅等待结算，避免目录清理时与后台写盘竞态（Windows ENOTEMPTY）。
  */
-export async function flushSaveQueues(dataDir = null) {
+async function flushSaveQueues(dataDir = null) {
   const targetDir = dataDir ? path.resolve(jobsDir(dataDir)) : null;
   const sameDir = (file) => {
     const dir = path.dirname(path.resolve(file));

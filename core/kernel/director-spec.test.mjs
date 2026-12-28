@@ -19,7 +19,7 @@ import {
 
 const STORY_TEXT = 'A lone lantern boat drifts across a misty river before dawn.';
 const STORY_DIGEST = computeStoryDigest(STORY_TEXT);
-const EXPECTED_CASES = 30;
+const EXPECTED_CASES = 31;
 let directorSpecCasesVerified = 0;
 let posCasesVerified = 0;
 let negCasesVerified = 0;
@@ -219,9 +219,9 @@ verifiedTest('01. 正向编译（整数 24fps + 5 组导演字段 + 真实 compi
   assert.equal(plan.seed, 42);
   assert.deepEqual(plan.output, { colorSpace: 'bt709', size: [1920, 1080], fps: '24/1', frames: 120 });
   assert.deepEqual(plan.shots.map(s => [s.id, s.in, s.out, s.backend, s.canonicalBackend, s.module, s.colorRef]), [
-    ['s001', 0, 60, 'page', 'beiming-page', 'shots/s001.mjs', 'srgb'],
-    ['shot_b2', 60, 96, 'beiming-webgpu', 'beiming-webgpu', 'shots/shot_b2.mjs', 'linear'],
-    ['s003_end', 96, 120, 'ext.blender', 'ext.blender', 'shots/custom_finale.mjs', 'linear'],
+    ['S001', 0, 60, 'page', 'beiming-page', 'shots/s001.mjs', 'srgb'],
+    ['Shot_B2', 60, 96, 'beiming-webgpu', 'beiming-webgpu', 'shots/shot_b2.mjs', 'linear'],
+    ['S003_End', 96, 120, 'ext.blender', 'ext.blender', 'shots/custom_finale.mjs', 'linear'],
   ]);
   const docExt = plan.extensions[DIRECTOR_SPEC_EXTENSION_NS];
   assert.equal(docExt.schema_version, DIRECTOR_SPEC_VERSION);
@@ -254,7 +254,7 @@ verifiedTest('02. 正向编译（字符串整数 "24" 与有理数 "30000/1001" 
     ],
   }));
   assert.deepEqual(ntsc.output, { colorSpace: 'bt709', size: [1080, 1920], fps: '30000/1001', frames: 120 });
-  assert.deepEqual(ntsc.shots.map(s => [s.id, s.in, s.out]), [['n01', 0, 30], ['n02', 30, 90], ['n03', 90, 120]]);
+  assert.deepEqual(ntsc.shots.map(s => [s.id, s.in, s.out]), [['N01', 0, 30], ['N02', 30, 90], ['N03', 90, 120]]);
   const driftFree = compileDirectorSpecToFilmIR(baseSpec({
     fps: '24/1', appendix_anchors: undefined,
     shots: Array.from({ length: 100 }, (_, i) => ({ shot_id: `S${String(i + 1).padStart(3, '0')}`, duration_sec: 0.52, render_tier: 'proxy_l1_animatic' })),
@@ -290,15 +290,15 @@ verifiedTest('03. OTIO v0.18.1 侧车编译：视频轨帧区间、音频节拍/
   assert.equal(otio.tracks.children.length, 2);
   const [videoTrack, audioTrack] = otio.tracks.children;
   assert.equal(videoTrack.kind, 'Video');
-  assert.deepEqual(videoTrack.children[0].markers.map(m => [m.name, m.marked_range.start_time.value]), [['s001:beat:0', 0], ['s001:tts:Line_01', 12], ['s001:beat:1', 30]]);
-  assert.deepEqual(videoTrack.children[1].markers.map(m => [m.name, m.marked_range.start_time.value]), [['shot_b2:beat:0', 72]]);
-  assert.deepEqual(videoTrack.children[2].markers.map(m => [m.name, m.marked_range.start_time.value]), [['s003_end:tts:Line_03', 102]]);
+  assert.deepEqual(videoTrack.children[0].markers.map(m => [m.name, m.marked_range.start_time.value]), [['S001:beat:0', 0], ['S001:tts:Line_01', 12], ['S001:beat:1', 30]]);
+  assert.deepEqual(videoTrack.children[1].markers.map(m => [m.name, m.marked_range.start_time.value]), [['Shot_B2:beat:0', 72]]);
+  assert.deepEqual(videoTrack.children[2].markers.map(m => [m.name, m.marked_range.start_time.value]), [['S003_End:tts:Line_03', 102]]);
   assert.equal(audioTrack.kind, 'Audio');
-  assert.deepEqual(audioTrack.children.map(c => [c.name, c.source_range.start_time.value, c.source_range.duration.value]), [['s001:audio', 0, 60], ['shot_b2:audio', 60, 36], ['s003_end:audio', 96, 24]]);
-  assert.deepEqual(audioTrack.children[0].markers.map(m => [m.name, m.marked_range.start_time.value]), [['s001:beat:0', 0], ['s001:tts:Line_01', 12], ['s001:beat:1', 30]]);
-  assert.deepEqual(audioTrack.children[1].markers.map(m => [m.name, m.marked_range.start_time.value]), [['shot_b2:beat:0', 72]]);
-  assert.deepEqual(audioTrack.children[2].markers.map(m => [m.name, m.marked_range.start_time.value]), [['s003_end:tts:Line_03', 102]]);
-  assert.deepEqual(audioTrack.markers.map(m => [m.name, m.marked_range.start_time.value]), [['s001:beat:0', 0], ['s001:tts:Line_01', 12], ['s001:beat:1', 30], ['shot_b2:beat:0', 72], ['s003_end:tts:Line_03', 102]]);
+  assert.deepEqual(audioTrack.children.map(c => [c.name, c.source_range.start_time.value, c.source_range.duration.value]), [['S001:audio', 0, 60], ['Shot_B2:audio', 60, 36], ['S003_End:audio', 96, 24]]);
+  assert.deepEqual(audioTrack.children[0].markers.map(m => [m.name, m.marked_range.start_time.value]), [['S001:beat:0', 0], ['S001:tts:Line_01', 12], ['S001:beat:1', 30]]);
+  assert.deepEqual(audioTrack.children[1].markers.map(m => [m.name, m.marked_range.start_time.value]), [['Shot_B2:beat:0', 72]]);
+  assert.deepEqual(audioTrack.children[2].markers.map(m => [m.name, m.marked_range.start_time.value]), [['S003_End:tts:Line_03', 102]]);
+  assert.deepEqual(audioTrack.markers.map(m => [m.name, m.marked_range.start_time.value]), [['S001:beat:0', 0], ['S001:tts:Line_01', 12], ['S001:beat:1', 30], ['Shot_B2:beat:0', 72], ['S003_End:tts:Line_03', 102]]);
   for (const track of [videoTrack, audioTrack]) {
     for (const clip of track.children) {
       const start = clip.source_range.start_time.value, end = start + clip.source_range.duration.value;
@@ -624,11 +624,11 @@ verifiedTest('21. 真实 Scripter.art PR #50 双镜夹具纯内核编译（FilmI
   const plan = compileDirectorSpecToFilmIR(spec);
   assert.equal(plan.id, 'harbor-lantern-study');
   assert.deepEqual(plan.output, { colorSpace: 'bt709', size: [1920, 1080], fps: '24/1', frames: 240 });
-  assert.deepEqual(plan.shots.map(s => [s.id, s.in, s.out]), [['s001', 0, 144], ['s002', 144, 240]]);
+  assert.deepEqual(plan.shots.map(s => [s.id, s.in, s.out]), [['S001', 0, 144], ['S002', 144, 240]]);
   assert.equal(plan.shots[0].extensions[DIRECTOR_SPEC_EXTENSION_NS].original_shot_id, 'S001');
-  assert.equal(plan.shots[0].extensions[DIRECTOR_SPEC_EXTENSION_NS].film_ir_shot_id, 's001');
+  assert.equal(plan.shots[0].extensions[DIRECTOR_SPEC_EXTENSION_NS].film_ir_shot_id, 'S001');
   assert.equal(plan.shots[1].extensions[DIRECTOR_SPEC_EXTENSION_NS].original_shot_id, 'S002');
-  assert.equal(plan.shots[1].extensions[DIRECTOR_SPEC_EXTENSION_NS].film_ir_shot_id, 's002');
+  assert.equal(plan.shots[1].extensions[DIRECTOR_SPEC_EXTENSION_NS].film_ir_shot_id, 'S002');
   assert.equal(plan.extensions[DIRECTOR_SPEC_EXTENSION_NS].pack_id, 'commercial_tvc');
   assert.deepEqual(plan.extensions[DIRECTOR_SPEC_EXTENSION_NS].appendix_anchors, ['Verified indoor lighting rig.']);
   const eventIds = plan.events.map(e => e.id);
@@ -806,17 +806,17 @@ verifiedTest('28. string appendix_anchors 与非空白校验兼容性及 narrati
   }
 });
 
-verifiedTest('29. 正向回归（Codex R2 Fix-2）：symbolic_tts_anchors 大写 shot_id 归一到 s001/s002，source_shot_id 保留原始 S001/S002（FilmIR event 与 OTIO marker 同步一致）', () => {
+verifiedTest('29. 正向回归（v2.3.0 大小写保留契约）：symbolic_tts_anchors 与 FilmIR/OTIO 主键严格保留 S001/S002 大小写，source_shot_id 与 Clip.2.name 1:1 往返', () => {
   const spec = scripterPr50Fixture();
   const plan = compileDirectorSpecToFilmIR(spec);
-  assert.equal(plan.shots[0].id, 's001');
-  assert.equal(plan.shots[1].id, 's002');
+  assert.equal(plan.shots[0].id, 'S001');
+  assert.equal(plan.shots[1].id, 'S002');
   const sttsEvents = plan.events.filter(e => e.data?.kind === 'symbolic_tts_anchor');
   assert.equal(sttsEvents.length, 2);
   const e0 = sttsEvents.find(e => e.frame === 0), e1 = sttsEvents.find(e => e.frame === 144);
-  assert.equal(e0.data.shot_id, 's001');
+  assert.equal(e0.data.shot_id, 'S001');
   assert.equal(e0.data.source_shot_id, 'S001');
-  assert.equal(e1.data.shot_id, 's002');
+  assert.equal(e1.data.shot_id, 'S002');
   assert.equal(e1.data.source_shot_id, 'S002');
   const recompiled = compileFilmIR({
     irVersion: plan.irVersion, id: plan.id, seed: plan.seed,
@@ -826,11 +826,13 @@ verifiedTest('29. 正向回归（Codex R2 Fix-2）：symbolic_tts_anchors 大写
     extensions: plan.extensions,
   }, { backends: createDirectorSpecBackendRegistry() });
   assert.equal(recompiled.lockHash, plan.lockHash);
-  const markers = compileDirectorSpecToOTIO(spec).tracks.children[1].markers;
-  const m0 = markers.find(m => m.name === 's001:stts:L001'), m1 = markers.find(m => m.name === 's002:stts:L001');
-  assert.equal(m0.metadata[DIRECTOR_SPEC_EXTENSION_NS].shot_id, 's001');
+  const otio = compileDirectorSpecToOTIO(spec);
+  assert.deepEqual(otio.tracks.children[0].children.map(c => c.name), ['S001', 'S002']);
+  const markers = otio.tracks.children[1].markers;
+  const m0 = markers.find(m => m.name === 'S001:stts:L001'), m1 = markers.find(m => m.name === 'S002:stts:L001');
+  assert.equal(m0.metadata[DIRECTOR_SPEC_EXTENSION_NS].shot_id, 'S001');
   assert.equal(m0.metadata[DIRECTOR_SPEC_EXTENSION_NS].source_shot_id, 'S001');
-  assert.equal(m1.metadata[DIRECTOR_SPEC_EXTENSION_NS].shot_id, 's002');
+  assert.equal(m1.metadata[DIRECTOR_SPEC_EXTENSION_NS].shot_id, 'S002');
   assert.equal(m1.metadata[DIRECTOR_SPEC_EXTENSION_NS].source_shot_id, 'S002');
 });
 
@@ -843,6 +845,14 @@ verifiedTest('30. 负测（Codex R2 Fix-2）：symbolic_tts_anchors 显式声明
   caseVariant.shots[1].audio_beat_map.symbolic_tts_anchors[0].shot_id = 's001';
   expectCode(() => validateDirectorSpec(caseVariant), 'INVALID_VALUE', '/shots/1/audio_beat_map/symbolic_tts_anchors/0/shot_id');
   expectCode(() => compileDirectorSpecToOTIO(caseVariant), 'INVALID_VALUE', '/shots/1/audio_beat_map/symbolic_tts_anchors/0/shot_id');
+}, 'neg');
+
+verifiedTest('31. L2 负测（v2.3.0 shot_id 契约）：非法 shot_id（../a、空串、空格、点号、数字开头、非 ASCII、控制符、超 64 字符）全数 Fail-Closed 拦截', () => {
+  const badIds = ['../a', '', 'S 01', 'S01.1', '1S01', '镜1', 'S01\n', 'S01\x00', 'A'.repeat(65)];
+  for (const badId of badIds) {
+    const bad = baseSpec({ appendix_anchors: undefined, shots: [{ shot_id: badId, duration_sec: 1, render_tier: 'cycles_final' }] });
+    assert.throws(() => validateDirectorSpec(bad), err => err instanceof CoreError && (err.code === 'DIRECTORSPEC_SCHEMA_INVALID' || err.code === 'DIRECTORSPEC_INVALID_SHOT_ID'));
+  }
 }, 'neg');
 
 test(`验证样本分母守卫：director_spec_cases_verified >= 15（精确等于 ${EXPECTED_CASES}）`, () => {

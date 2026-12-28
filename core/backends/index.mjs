@@ -26,6 +26,14 @@ export {
   assertLoadablePlugin, checkManifestBackend, registerManifestBackend, validatePluginManifest,
 } from './plugin-manifest.mjs';
 export { DEFAULT_IPC_TIMEOUT_MS, createIpcJsonlBackend, createIpcJsonlClient, decodeIpcFramePacket } from './ipc-jsonl.mjs';
+export {
+  ALLOWED_HYBRID_REF_CLASSES, GEN_IMAGE_BACKEND_ID, GEN_IMAGE_CONTRACT_FORMAT, GEN_MEDIA_CONTRACTS,
+  GEN_MEDIA_SCHEMA, GEN_VIDEO_BACKEND_ID, GEN_VIDEO_CONTRACT_FORMAT, RETAKE_BUDGET_MAX, RETAKE_BUDGET_MIN,
+  VALID_GEN_IMAGE_MODES, VALID_GEN_VIDEO_MODES, VALID_REF_CLASSES, VALID_RENDER_TIERS, VALID_TARGET_STYLES,
+  assertSafeRelativePath, assertSafeWorkspacePath, buildGenImageRequest, buildGenVideoRequest,
+  computeGenShotHash, validateGenImageRequest, validateGenVideoRequest,
+} from './gen-media/contract.mjs';
+export { createGenMediaAdapter, validateGenMediaPluginManifest, validateGenMediaResponse } from './gen-media/adapter.mjs';
 export { computeDirectorySha256, createR3dBackend, resolveR3dBinary, verifyR3dD21Lock } from './r3d.mjs';
 export { PATHTRACE_BACKEND_ENV_KEYS, createPathtraceBackend, resolvePathtraceBinary } from './pathtrace.mjs';
 export { BLENDER_ENV_KEYS, createBlenderBackend, resolveBlenderBinary } from './blender.mjs';

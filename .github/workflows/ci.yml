@@ -1130,6 +1130,20 @@ jobs:
           fi
           if [ -n "$EXTRA_ONLY" ]; then args+=(--extra-only "$EXTRA_ONLY"); fi
           node tests/ci/shard-tests.mjs "${args[@]}"
+      # 主干核心渲染链路的真 FFmpeg 端到端活检：tests/qa/live-render-biopsy.live.mjs 的文件名不带 .test，不被 run-tests 发现，
+      # 所以放在跑 tools 域单测的 tests-rest-b 片显式执行（unit-matrix 与 windows-paths (tests-other) 都不装 FFmpeg）；缺 ffmpeg/ffprobe 或 H.264 编码器时 ci:biopsy 与用例都 exit 3
+      - name: 实渲真图业务活检（4 帧 H.264 实渲 + ffprobe + PNG 解码；缺 FFmpeg 即失败）
+        if: matrix.part == 'tests-rest-b'
+        run: |
+          set -euo pipefail
+          npm run ci:biopsy
+          code=0
+          node --test --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/biopsy.tap" \
+            tests/qa/live-render-biopsy.live.mjs || code=$?
+          # 读回 TAP 判跳过（与 blender 任务同一把尺）：出现任何跳过、报告读不到或零用例都不过
+          node tests/ci/blender-skips.mjs "$RUNNER_TEMP/biopsy.tap"
+          exit "$code"
       - name: 上传测试报告
         if: always() && startsWith(matrix.part, 'tests')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

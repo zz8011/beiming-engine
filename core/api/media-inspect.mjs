@@ -386,7 +386,7 @@ export function srgbToLinear(c) {
 }
 
 /** 帧的有效色彩空间：未显式标注时按 rgba16f -> linear-rec709、其余 -> srgb 推断。 */
-export function effectiveColorSpace(frame) {
+function effectiveColorSpace(frame) {
   return frame?.colorSpace ?? (frame?.format === 'rgba16f' ? 'linear-rec709' : 'srgb');
 }
 

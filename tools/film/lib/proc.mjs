@@ -92,14 +92,14 @@ function winProcessSnapshot(timeoutMs) {
 }
 
 // Windows 上 PID 会被复用，已退父进程的旧 PID 仍挂在无关进程的 ppid 上：子进程启动时刻早于父实例时属于陈旧 PPID 链，不算本实例后代。
-function winDescendants(table, rootPid, rootStart = null, extraSeeds = []) {
+function winDescendants(table, rootPid, rootStart = null, extraSeeds = [], selfPid = process.pid) {
   const found = new Map(), queue = [[rootPid, table.get(rootPid)?.start ?? rootStart], ...extraSeeds];
   while (queue.length) {
     const [cur, curStart] = queue.shift();
     const owner = table.get(cur);
     const reusedAt = owner && instanceGone(owner, curStart) ? owner.start : null;
     for (const [pid, row] of table) {
-      if (pid !== process.pid && pid !== rootPid && row.ppid === cur && !found.has(pid)) {
+      if (pid !== selfPid && pid !== rootPid && row.ppid === cur && !found.has(pid)) {
         if (Number.isFinite(curStart) && Number.isFinite(row.start) && row.start < curStart) continue;
         if (reusedAt !== null && Number.isFinite(row.start) && row.start >= reusedAt) continue;
         found.set(pid, row.start); queue.push([pid, row.start]);
@@ -113,7 +113,7 @@ function winDescendants(table, rootPid, rootStart = null, extraSeeds = []) {
 // 工具报错（ETIMEDOUT/ENOENT）一律 fail-closed；非 0/128 退出码须核实终止前快照里的后代全部退出；
 // 补杀前须核验根进程启动时刻未变（防 PID 复用误杀无关进程）；全程共用同一个单调截止点，总预算不超 taskkillTimeoutMs + forceWaitMs。
 export async function killTreeWin32(pid, {
-  forceWaitMs = 2000, taskkillTimeoutMs = 15000, expectedStart = null, now = () => performance.now(),
+  forceWaitMs = 2000, taskkillTimeoutMs = 15000, expectedStart = null, selfPid = process.pid, now = () => performance.now(),
   taskkill = timeout => spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout }),
   isAlive = alive, snapshot = winProcessSnapshot, sleep = ms => new Promise(r => setTimeout(r, ms)),
 } = {}) {
@@ -127,13 +127,13 @@ export async function killTreeWin32(pid, {
   };
   const snap = takeSnapshot();
   const rootStart = expectedStart ?? snap?.get(pid)?.start ?? null;
-  const descendants = snap ? winDescendants(snap, pid, rootStart) : new Map();
+  const descendants = snap ? winDescendants(snap, pid, rootStart, [], selfPid) : new Map();
   const treeExited = (r, after = takeSnapshot()) => {
     if (r?.error) return false;
     if (r?.status === 0 || r?.status === 128) return true;
     if (!snap || !after) return false;
     // 后置快照中仍能沿父子链追溯到的进程（已排除陈旧 PPID 链）均为存活后代；原登记后代须确认 PID 消失或双边时刻非空且换主。
-    if (winDescendants(after, pid, rootStart, descendants).size > 0) return false;
+    if (winDescendants(after, pid, rootStart, descendants, selfPid).size > 0) return false;
     for (const [dPid, dStart] of descendants) if (!instanceGone(after.get(dPid), dStart)) return false;
     return true;
   };

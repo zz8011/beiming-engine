@@ -1,0 +1,1 @@
+- 新增开放生成式媒体插件契约 `ext.gen-video/1.0` 与 `ext.gen-image/1.0`（`core/backends/gen-media/`），支持三通道条件输入、PrevisWorld `refClass` 机械防呆（写实空镜 I2V / `hybrid_l1_ref` 禁用 `l3_hero`）、`retake_budget <= 3` 预算熔断、单镜 Shot-CAS 确定性哈希与 `ipc-jsonl` 子进程适配封装。

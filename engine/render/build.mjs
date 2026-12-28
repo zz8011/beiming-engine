@@ -64,7 +64,7 @@ export const probe = {
       try { p = JSON.parse(String(r.stdout || '').trim())?.data ?? null; } catch { p = null; }
       if (!p) ctx.fail(1, 'probe-missing', '离屏契约探测没有输出有效 JSON', `看 ${ctx.relLog('probe')}`);
       fs.writeFileSync(pf, JSON.stringify(p, null, 2) + '\n');
-      if (typeof p.dur === 'number' && Number.isFinite(p.dur)) {
+      if (!ctx.audioFirst && typeof p.dur === 'number' && Number.isFinite(p.dur)) {
         const got = Math.round(p.dur * ctx.fps);
         if (got !== ctx.frames) ctx.fail(4, 'offscreen-frames', `offscreen.mjs 的 dur = ${p.dur} 秒（${got} 帧），作品描述要求 ${ctx.frames} 帧`, '让 offscreen.mjs 的 dur 与 film.json 一致');
       }
@@ -82,8 +82,11 @@ export const probe = {
       : [];
     const gpuArgs = ctx.opts?.gpu ? ['--gpu', ctx.opts.gpu] : [];
     const fpsArgs = Number.isFinite(ctx.fps) && ctx.fps > 0 ? ['--fps', String(ctx.fps)] : [];
+    const effectiveFilmArgs = ctx.filmEffective?.path
+      ? ['--effective-film', ctx.filmEffective.path, ...(path.resolve(ctx.film.dir) !== path.resolve(ctx.film.pageDir) ? ['--film-dir', ctx.film.dir] : [])]
+      : [];
     const probeTimeout = wantTelemetry ? Math.max(300, ctx.opts.timeout || Math.round(180 + ctx.frames * 2)) : 300;
-    const r = await ctx.exec(process.execPath, [R('events.mjs'), ctx.film.pageDir, '--size', sizeArg(ctx), ...fpsArgs, ...gpuArgs, ...queryArgs(ctx), ...telemetryArgs, '--out', ctx.run.dir, '--probe', pf],
+    const r = await ctx.exec(process.execPath, [R('events.mjs'), ctx.film.pageDir, '--size', sizeArg(ctx), ...fpsArgs, ...gpuArgs, ...queryArgs(ctx), ...telemetryArgs, ...effectiveFilmArgs, '--out', ctx.run.dir, '--probe', pf],
       { label: wantTelemetry ? '页面探测与画面遥测（events.mjs --telemetry）' : '页面探测（events.mjs）', timeoutSec: probeTimeout, stallSec: 240, okCodes: [0, 3, 4] });
     if (r?.code === 3) {
       const text = `${r.stderr || ''}\n${r.stdout || ''}`;
@@ -356,6 +359,7 @@ async function runDialogueBuild(ctx, audioDir) {
     '--out', dialogueDir,
     '--cache', cacheDir,
     ...(ctx.kind === 'animatic' ? ['--provider', 'synthetic'] : []),
+    ...(ctx.opts?.audioFirst ? ['--audio-first'] : []),
     '--json',
   ];
   const r = await ctx.exec(...ctx.py(args), {
@@ -485,6 +489,7 @@ export const mix = {
       samples: process.env.BEIMING_SAMPLES || null,
       frames: ctx.frames,
       fps: ctx.fps,
+      audioFirst: Boolean(ctx.opts?.audioFirst),
       profileAudio: profileAudioConfig(ctx),
     });
   },
@@ -705,6 +710,7 @@ const video = {
     if (ctx.opts.renderer !== 'offscreen') {
       return ctx.hashJson({
         step: 'video@4', trees: pageTrees(ctx), args: videoArgs(ctx), qaProfile: ctx.profile.id,
+        effectiveFilm: ctx.filmEffective?.sha256 ?? null,
         renderer: PAGE_VIDEO_FILES.map(f => (fs.existsSync(R(f)) ? ctx.fileHash(R(f)) : null)),
         playwright: ctx.tools.playwright, browser: ctx.tools.browser, ffmpeg: ctx.tools.ffmpeg,
         angle: process.env.BEIMING_ANGLE || null, chrome: process.env.BEIMING_CHROME || null, platform: `${process.platform}-${process.arch}`,
@@ -734,7 +740,12 @@ const video = {
     const timeoutSec = ctx.opts.timeout || Math.round(240 + per * (ctx.opts.gpu === 'required' ? 6 : 12));
     try {
       const qaFilm = ctx.filmEffective?.path || path.join(ctx.film.dir, 'film.json');
-      await ctx.exec(process.execPath, [R('video.mjs'), ctx.film.pageDir, ...videoArgs(ctx), '--out', out, '--qa-records', ctx.run.work, '--qa-film', qaFilm],
+      const effectiveFilmArgs = ctx.filmEffective?.path && ctx.supports('video.mjs', '--effective-film')
+        ? ['--effective-film', ctx.filmEffective.path,
+           ...(path.resolve(ctx.film.dir) !== path.resolve(ctx.film.pageDir) && ctx.supports('video.mjs', '--film-dir')
+             ? ['--film-dir', ctx.film.dir] : [])]
+        : [];
+      await ctx.exec(process.execPath, [R('video.mjs'), ctx.film.pageDir, ...videoArgs(ctx), ...effectiveFilmArgs, '--out', out, '--qa-records', ctx.run.work, '--qa-film', qaFilm],
         // ipcStop：停止时先发 IPC 停止通知、等它自己收尾写完定稿（跨平台，Windows 上不能靠信号），等不到再结束进程树
         { label: '逐帧渲染（video.mjs）', timeoutSec, stallSec: ctx.opts.stall || 300, ipcStop: true, ...signalOpt(ctx) });
     } finally {

@@ -60,6 +60,7 @@ export const buildSpec = {
     '--to': { type: 'string', arg: '<步骤>', help: '跑到这一步为止（不更新 latest 指针）' },
     '--no-cache': { type: 'bool', help: '不复用任何步骤缓存' },
     '--no-qa': { type: 'bool', help: '不跑机器 QA（不能与 --final 同用）' },
+    '--audio-first': { type: 'bool', help: 'Audio-First 自动帧长回填：按实测 WAV 时长调用 otio-spine 回填镜头帧长并产出 timeline.otio（默认关闭，保持静态时长校验）' },
     ...COMMON,
   },
 };

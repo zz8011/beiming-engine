@@ -11,7 +11,7 @@ import { createInferCas } from './cas.mjs';
 
 export { MAX_APPROVAL_FILE_BYTES };
 
-export const INFER_KINDS = Object.freeze(['paint', 'audio', 'review']);
+const INFER_KINDS = Object.freeze(['paint', 'audio', 'review']);
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
 export function isLoopbackEndpoint(rawUrl) {

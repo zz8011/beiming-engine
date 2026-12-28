@@ -13,7 +13,7 @@ export const DEBUG_CHANNELS = Object.freeze(
   Array.from({ length: 16 }, (_, idx) => `debug:${idx}`),
 );
 
-export const STANDARD_CHANNELS = Object.freeze([
+const STANDARD_CHANNELS = Object.freeze([
   'beauty',
   'ink',
   'normal',

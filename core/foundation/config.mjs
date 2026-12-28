@@ -174,6 +174,8 @@ export const ENV_SCHEMA = Object.freeze([
   list('BEIMING_SFX_ROOT', 'audio'), str('BEIMING_SFX_CACHE', 'audio'), str('BEIMING_SFX_OFFLINE', 'audio'),
   str('BEIMING_SH', 'bin'), str('BEIMING_VENDOR_ROOT', 'path'), str('BEIMING_MACHINES', 'path'),
   str('BEIMING_PRECOMMIT_ALLOW', 'job'), int('BEIMING_PRECOMMIT_GIT_TIMEOUT_MS', 'job'),
+  // 仓库规范检查（tools/repo-check）：nanolize.tripwire 金丝雀哨兵的显式随机种子
+  str('BEIMING_NANOLIZE_SEED', 'job'),
   test('BEIMING_TEST_NETWORK'), test('BEIMING_TEST_FILES'),
   test('BEIMING_TEST_ROOT'), test('BEIMING_TEST_GREP'), test('BEIMING_TEST_SKIP'),
   // 对外服务与作业

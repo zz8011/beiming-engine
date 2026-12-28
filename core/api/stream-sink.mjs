@@ -5,6 +5,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { plainRecord } from '../kernel/errors.mjs';
+import { isValidShotId } from '../kernel/otio-spine.mjs';
 import { openRawVideoMux } from '../comp/stream-mux.mjs';
 import { topLevelBoxesFile } from '../comp/faststart.mjs';
 import { atomicTempPath } from '../foundation/index.mjs';
@@ -17,7 +18,6 @@ const execFileAsync = promisify(execFile);
 
 const LOCK_HASH_RE = /^sha256:[0-9a-f]{64}$/;
 const FPS_RE = /^[1-9]\d*\/[1-9]\d*$/;
-const SHOT_ID_RE = /^[a-z][a-z0-9_-]*$/;
 const UINT_STR_RE = /^(0|[1-9]\d*)$/;
 const RAW_EXTS = new Set(['.rgba', '.raw']);
 const CONTAINER_EXTS = new Set(['.mp4', '.m4v', '.mov', '.mkv', '.webm']);
@@ -58,8 +58,8 @@ export function assertValidPlan(value) {
     const shot = value.shots[i];
     const at = `/shots/${i}`;
     if (!plainRecord(shot)) throw invalid('镜头必须是对象', at, shot);
-    if (typeof shot.id !== 'string' || !SHOT_ID_RE.test(shot.id) || seenIds.has(shot.id)) {
-      throw invalid('镜头 id 必须唯一且匹配 ^[a-z][a-z0-9_-]*$', `${at}/id`, shot.id);
+    if (!isValidShotId(shot.id) || seenIds.has(shot.id)) {
+      throw invalid('镜头 id 必须唯一、非保留键且匹配 ^[A-Za-z][A-Za-z0-9_-]*$（<=64 字符）', `${at}/id`, shot.id);
     }
     seenIds.add(shot.id);
     if (!Number.isSafeInteger(shot.in) || shot.in !== cursor) {

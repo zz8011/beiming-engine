@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 export const CONTENT_PACKAGE = 'beiming-engine';
 export const CONTENT_NAMESPACE = 'content';
 export const PACK_KINDS = Object.freeze(['style', 'card', 'manual', 'template']);
-export const CONTENT_INSTALL_HINT = 'npm install -g beiming-engine-server（仓库检出里运行 npm ci）';
+const CONTENT_INSTALL_HINT = 'npm install -g beiming-engine-server（仓库检出里运行 npm ci）';
 
 const PACK_KIND_SET = new Set(PACK_KINDS);
 const SAFE_ERROR_CODE_RE = /^[A-Z0-9_]{2,64}$/;

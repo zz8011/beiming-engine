@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { createHash } from 'node:crypto';
 import { CoreError, copyJson, plainRecord, pointer, suggestField } from './errors.mjs';
+import { isValidShotId } from './otio-spine.mjs';
 import { createRenderBackendRegistry } from './spi.mjs';
 import { frameToSampleIndex, parseRationalFps } from './time.mjs';
 
@@ -122,7 +123,7 @@ function compileBackends(opts) {
 
 function validateShot(shot, path, backends) {
   fields(shot, path, 'id in out backend module packs colorRef shutter params overlay seed extensions');
-  field(shot, path, 'id', v => text(v) && /^[a-z][a-z0-9_-]*$/.test(v), '小写字母开头的镜头标识');
+  field(shot, path, 'id', isValidShotId, '字母开头、仅含 [A-Za-z0-9_-] 且长度 <= 64 的非保留镜头标识');
   field(shot, path, 'module', text, '镜头模块入口');
   field(shot, path, 'backend', text, '已注册的渲染后端');
   if (!registryAccess(() => backends.has(shot.backend))) {

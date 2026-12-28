@@ -223,6 +223,7 @@ const stderrLog = { info: m => console.error(m), warn: m => console.error(`[提�
 export async function openFilm(dir, {
   w = 1920, h = 1040, query = '', handleSignals = true, signal, render = null,
   gpu, angle, allowNetwork = false, lenientAssets = false, allowGlErrors = false,
+  effectiveFilm = null, filmDir = null,
   contract = true, pageQa = false, readyTimeoutMs: readyMs = readyTimeoutMs(), frameTimeoutMs: defaultFrameMs = null, hintAfterMs = 15000, log = quiet, life = null,
 } = {}) {
   const { rel } = locateFilm(dir);
@@ -230,15 +231,38 @@ export async function openFilm(dir, {
   const policy = resolveGpuPolicy(gpu);
   if (signal?.aborted) throw signal.reason;
   const srv = await serve();
-  srv.allowRoot(path.resolve(dir));
+  const dirAbs = path.resolve(dir);
+  srv.allowRoot(dirAbs);
+  const filmAbs = filmDir ? path.resolve(filmDir) : null;
+  if (filmAbs && filmAbs !== dirAbs) srv.allowRoot(filmAbs);
+  const overrideDisposers = [];
+  const clearFilmOverrides = () => { while (overrideDisposers.length) overrideDisposers.pop()(); };
+  if (effectiveFilm) {
+    const effAbs = path.resolve(effectiveFilm);
+    const targets = new Set([path.join(dirAbs, 'film.json')]);
+    if (filmAbs) targets.add(path.join(filmAbs, 'film.json'));
+    try {
+      for (const target of targets) overrideDisposers.push(srv.setFileOverride(target, effAbs));
+    } catch (err) {
+      clearFilmOverrides();
+      throw err;
+    }
+  }
   const origin = `http://127.0.0.1:${srv.port}`;
-  const browser = await launchBrowser({ angle: ANGLE, handleSignals });
+  let browser;
+  try {
+    browser = await launchBrowser({ angle: ANGLE, handleSignals, timeoutMs: readyMs, signal });
+  } catch (err) {
+    clearFilmOverrides();
+    throw err;
+  }
   if (signal?.aborted) {
+    clearFilmOverrides();
     await raceTimeout(browser.close(), 5000);
     throw signal.reason;
   }
   let closing = null, unregister = () => {};
-  const close = () => (closing ??= (unregister(), raceTimeout(browser.close(), 10000)));
+  const close = () => (closing ??= (unregister(), clearFilmOverrides(), raceTimeout(browser.close(), 10000)));
   if (life) unregister = life.closer(close);
   let fatal = null, rejectFailed;
   const failed = new Promise((_, reject) => { rejectFailed = reject; });
@@ -255,28 +279,34 @@ export async function openFilm(dir, {
   const localPath = url => { try { const u = new URL(url); return u.origin === origin ? decodeURIComponent(u.pathname).replace(/^\/+/, '') : null; } catch { return null; } };
   let phase = '打开页面';
   try {
-    const page = await browser.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
-    await page.addInitScript(faultWatch);
-    await watchPatchModules(page);
-    await page.addInitScript(renderInfo, {
-      fps: render?.fps ?? null, width: w, height: h, profile: render?.profile ?? null,
-      frameCount: render?.frameCount ?? null, contract: CONTRACT_VERSION,
+    const page = await guardFilmOp({ failed, check }, async () => {
+      const p = await browser.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
+      await p.addInitScript(faultWatch);
+      await watchPatchModules(p);
+      await p.addInitScript(renderInfo, {
+        fps: render?.fps ?? null, width: w, height: h, profile: render?.profile ?? null,
+        frameCount: render?.frameCount ?? null, contract: CONTRACT_VERSION,
+      });
+      await p.route('**/*', route => {
+        const url = route.request().url();
+        if (url.startsWith(origin + '/') || url.startsWith('data:') || url.startsWith('blob:')) return route.continue();
+        external.push(url);
+        if (allowNetwork) { warn(`页面访问了外网：${url}（--allow-network 放行，已记进运行记录）`, 'network-allowed'); return route.continue(); }
+        note(`[外网] ${url}`);
+        fail(new RenderError('failure.network-blocked', `页面要访问外网：${url}`, {
+          hint: '渲染必须离线可复现：把这个文件下载进作品目录（或 assets/），改成相对路径；确实要联网就加 --allow-network（会记进 run.json）',
+        }));
+        return route.abort('blockedbyclient');
+      });
+      if (pageQa) {
+        const { installPageQa } = await import('./lib/page-qa.mjs');
+        await installPageQa(p, origin);
+      }
+      return p;
+    }, {
+      timeoutMs: readyMs, signal, where: dir || '页面', action: '初始化页面', code: 'timeout.page',
+      hint: '浏览器新建页面或注入探针卡住：减少 --workers 或检查无头浏览器进程状态',
     });
-    await page.route('**/*', route => {
-      const url = route.request().url();
-      if (url.startsWith(origin + '/') || url.startsWith('data:') || url.startsWith('blob:')) return route.continue();
-      external.push(url);
-      if (allowNetwork) { warn(`页面访问了外网：${url}（--allow-network 放行，已记进运行记录）`, 'network-allowed'); return route.continue(); }
-      note(`[外网] ${url}`);
-      fail(new RenderError('failure.network-blocked', `页面要访问外网：${url}`, {
-        hint: '渲染必须离线可复现：把这个文件下载进作品目录（或 assets/），改成相对路径；确实要联网就加 --allow-network（会记进 run.json）',
-      }));
-      return route.abort('blockedbyclient');
-    });
-    if (pageQa) {
-      const { installPageQa } = await import('./lib/page-qa.mjs');
-      await installPageQa(page, origin);
-    }
     page.on('pageerror', e => {
       const where = String(e.stack ?? '').split('\n').slice(1, 3).map(s => s.trim()).join(' ← ');
       note(`[页面错误] ${e.message}`);
@@ -370,7 +400,9 @@ export async function openFilm(dir, {
       unsubFail();
     }
     check();
-    await patchCheck(page, '页面就绪之前：');
+    await guardFilmOp({ failed, check }, () => patchCheck(page, '页面就绪之前：'), {
+      timeoutMs: readyMs, signal, where: dir || '页面', action: '核对着色器补丁', code: 'timeout.page',
+    });
     phase = '读 GPU';
     const probe = await guardFilmOp({ failed, check }, () => probeGpu(page), {
       timeoutMs: readyMs, signal, where: dir || '页面', action: '探测 GPU', code: 'timeout.page',

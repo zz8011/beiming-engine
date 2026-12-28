@@ -2,10 +2,9 @@
 // SPDX-License-Identifier: MIT
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { plainRecord } from '../kernel/errors.mjs';
 import { assertPlainObject, invalid, notFound, permissionDenied } from './errors-helper.mjs';
 
-export const FORBIDDEN_TRANSPORT_KEYS = Object.freeze(new Set([
+const FORBIDDEN_TRANSPORT_KEYS = Object.freeze(new Set([
   'runDir', 'runId', 'argv', 'backendRegistry', 'backends', 'jobStore',
   'onPacket', 'muxFn', 'logger', 'logSink', 'envSnapshot', 'signal',
   'sandboxRoot', 'allowedDir', 'ffmpeg', 'keepFrames',
@@ -285,6 +284,3 @@ export function wireValue(value, { stripPixels = false, compactBase64 = false, m
   return value;
 }
 
-export function isPlainObjectValue(value) {
-  return plainRecord(value);
-}
