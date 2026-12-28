@@ -343,14 +343,14 @@ export default definePathtraceFilm(({ width, height, title }) => {
 写在 `film.json` 的 `pathtrace` 里：`preset` 用 `cinematic`（`preview` 弹射少，镜面之间会死黑，只看构图）；`spp` 24 是常用值，有光柱、玻璃占画面大的镜头用 `shotSpp` 提到 128–256。降噪别关。
 
 ## 写了没用：换成这个
-`film check` 会把“没照写的画”的设置逐条列出来，也说换成什么。下面这些别写：
+下面这些别写。结果是“没变化”的，多数 `film check` 也会点出来，说换成什么：
 | 写法 | 结果 | 换成 |
 |---|---|---|
 | `transparent` + `opacity` | 仍是实心 | 「淡出、半透明」那段 |
 | `thickness` / `attenuationColor`、`subsurface` | 没变化（做不出蜡、玉、皮肤的通透） | 玻璃用 `color` |
 | `sheen`、`anisotropy`、`iridescence`、`specularColor`、`reflectivity`、`envMapIntensity` | 没变化 | 拉丝自己写 `MaterialFunction`（模版 `brushed tungsten`） |
 | `bumpMap`、`displacementMap`、`wireframe`、`MeshToonMaterial` | 没变化 | `normalMap`、改顶点；卡通画风换路线 |
-| `MeshBasicMaterial` | 几乎全黑 | 自发光 `emissive` |
+| `MeshBasicMaterial`（不受光的平涂色块）直接写颜色 | 几乎全黑 | 颜色乘 100：`new T.Color(0xffd080).multiplyScalar(100)` |
 | `motionBlur`、`lensFlare`、`sharpen`、`tonemapper.type`、`toneMapping`、`colorGrading.gain/gamma/offset`、拼错的后期键名 | 没变化 | 见「调色和后期」；动态模糊没有替代 |
 | `camera.zoom` | 没变化 | `camera.fov` |
 | 有 `environment` 时的 `AmbientLight` / `HemisphereLight` | 没效果，没设过曝光时整幅可能惨白 | 调天空强度，或补一盏面光 |

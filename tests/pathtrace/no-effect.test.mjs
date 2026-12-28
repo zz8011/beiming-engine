@@ -47,6 +47,7 @@ globalThis.__threert = { setup() { __BEIMING_PT_MOD__.setup(); }, setState(json)
   };
   try {
     assert.equal(await inspect('stops', 'frame < 12 ? 1 : 0'), '');
+    assert.equal(await inspect('middle', 'frame > 9 && frame < 14 ? 1 : 0'), '');
     assert.match(await inspect('never', '0'), /一滴雨都没有/);
   } finally { await fsRetryRm(dir, { recursive: true, force: true }); }
 });

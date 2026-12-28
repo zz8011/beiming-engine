@@ -571,8 +571,8 @@ const inspected = new Map();
 /**
  * 把整片从头跑一遍认两件事。
  * fromStart：渲染程序只对要出图的帧（外加开场第 0 帧）执行场景代码，下面任一条成立时，单抽一帧会和整片连着渲的不一样：
- *   第 0 帧以后发过粒子出生、网格源或改变物理世界的指令；或者样点帧（每个镜头的最后一帧，加片长的三等分点）看得见的东西，
- *   和另起一份、从后往前跑到同一帧的不一样。倒着跑也一样，才说明场景代码只看当前帧。
+ *   第 0 帧以后发过粒子出生、网格源或改变物理世界的指令；或者有哪一帧看得见的东西，和另起一份、从后往前跑到同一帧的不一样。
+ *   每一帧都倒着跑也一样，才说明场景代码只看当前帧：只抽几帧比，中途打开、过几帧又关上的灯会漏掉。
  *   跑不通就算要：认错了只是多花一两秒，漏认了画面就错。
  * noEffect / posts：渲染程序没照写的画的场景设置（no-effect.mjs），和场景交给引擎的 overrides。
  */
@@ -592,10 +592,8 @@ async function inspectCode(bundlePath, code) {
     noEffect: [...[...found.values()].filter(h => !h.always || h.times === scans).map(({ what, instead }) => ({ what, instead })), ...noEffectNotes(logs)],
     posts: [...full.posts].map(p => JSON.parse(p)),
   });
-  let count, shots;
-  try { ({ output: { frameCount: count }, shots = [] } = readBoot().film); } catch { return result(false); }   // 不是打包出来的场景包
-  const samples = [...new Set([...shots.map(s => s.out - 1), Math.round(count / 3), Math.round((2 * count) / 3), count - 1])]
-    .filter(f => f > 0 && f < count).sort((a, b) => b - a);
+  let count;
+  try { count = readBoot().film.output.frameCount; } catch { return result(false); }   // 不是打包出来的场景包
   try {
     const scene = await openScene(bundlePath, code, end, readBoot(), full.onCall, logs);
     if (!scene) return result(false);
@@ -603,20 +601,20 @@ async function inspectCode(bundlePath, code) {
       scans++;
       for (const hit of noEffectInScene(scene.built() ?? {})) found.set(hit.what, { ...hit, times: (found.get(hit.what)?.times ?? 0) + 1 });
     };
-    const at = new Map();
+    const at = [], seen = rec => sha256(Buffer.from(rec.snapshot(), 'utf8'));
     scan();
     for (let f = 0; f < count; f++) {
       await scene.frame(f);
       full.armed = true;
-      if (f === 0 || samples.includes(f)) scan();
-      if (samples.includes(f)) at.set(f, full.snapshot());
+      scan();
+      at.push(seen(full));
     }
     if (full.oneShot) return result(true);
     const back = recorder(), again = await openScene(bundlePath, code, end, readBoot(), back.onCall);
     await again.frame(0);
-    for (const sample of samples) {
-      await again.frame(sample);
-      if (back.snapshot() !== at.get(sample)) return result(true);
+    for (let f = count - 1; f > 0; f--) {
+      await again.frame(f);
+      if (seen(back) !== at[f]) return result(true);
     }
     return result(false);
   } catch {

@@ -743,6 +743,12 @@ test('真打包器：打开了就不再关上的东西，倒着跑会不一样�
   assert.deepEqual(calls().map(j => j.state.frame), range(21));
 }));
 
+test('真打包器：中途打开、过几帧又关上的东西也认得出来，不管落在哪几帧', () => withRealBundler(async ({ setScene, stills, calls }) => {
+  setScene(TWO_SHOT_SCENE.replace('e.visible(2, f < 12);', 'if (f === 15) this.on = true; if (f === 18) this.on = false; e.visible(2, !!this.on);'));
+  await stills([16]);
+  assert.deepEqual(calls().map(j => j.state.frame), range(17));
+}));
+
 test('真打包器：要从头跑的片子渲到一半停下，接着渲时从第 0 帧补过来', () => withRealBundler(async ({ setScene, build }) => {
   setScene(SPAWN_SCENE);
   process.env.MOCK_PT_DIE_AFTER = 10;
