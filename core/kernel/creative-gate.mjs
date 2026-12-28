@@ -30,11 +30,12 @@ function concrete(value, path, code) {
 
 function paletteOf(bible, path) {
   const allowed = new Set([...bible.primary, ...(bible.accent ?? [])].map(hex => hex.toUpperCase()));
+  const declared = new Set([...allowed, ...(bible.tone?.paletteHex ?? []).map(hex => hex.toUpperCase())]);
   bible.negativeZones.forEach((zone, i) => {
     const at = `${path}/negativeZones/${i}`;
     concrete(zone.rule, `${at}/rule`, 'DIRECTORSPEC_SCHEMA_INVALID');
-    if (zone.forbiddenPalette?.some(hex => allowed.has(hex.toUpperCase()))) {
-      fail('DIRECTORSPEC_LOOK_BIBLE_CONFLICT', `${at}/forbiddenPalette`, zone.forbiddenPalette, '不含主 / 辅色板内颜色的禁区色板');
+    if (zone.forbiddenPalette?.some(hex => declared.has(hex.toUpperCase()))) {
+      fail('DIRECTORSPEC_LOOK_BIBLE_CONFLICT', `${at}/forbiddenPalette`, zone.forbiddenPalette, '不含主 / 辅 / 基调色板内颜色的禁区色板');
     }
   });
   return allowed;
@@ -77,6 +78,7 @@ function gateReportVerdict(report, path) {
   const verdict = hard.checks.every(check => check.status === 'pass') ? 'pass' : 'fail';
   if (hard.verdict !== verdict) fail('DIRECTORSPEC_GATE_VERDICT_FORGED', `${path}/hardGate/verdict`, hard.verdict, `由硬栏核查项推导的 ${verdict}`);
   if (soft.status === 'unavailable') {
+    if (soft.checks !== undefined) fail('DIRECTORSPEC_GATE_REPORT_MIXED', `${path}/vlmAdvisory/checks`, soft.checks, '软栏 unavailable 时不得携带 checks');
     if (typeof soft.reason !== 'string' || !soft.reason.trim()) fail('DIRECTORSPEC_GATE_ADVISORY_UNAVAILABLE', `${path}/vlmAdvisory/reason`, soft.reason, '软栏缺环境时必须写明缺什么');
   } else {
     if (!['pass', 'flag'].includes(soft.status)) fail('DIRECTORSPEC_GATE_REPORT_INVALID', `${path}/vlmAdvisory/status`, soft.status, 'pass / flag / unavailable');
@@ -115,7 +117,7 @@ export function checkCreativeContracts(spec, options = {}) {
   return { enforced, minFrames: min, lookBible: spec.look_bible, allowedPalette: spec.look_bible === undefined ? undefined : paletteOf(spec.look_bible, '/look_bible') };
 }
 
-/** 镜头级裁决：校验镜头自带的 Style Anchor / Look Bible 与色板越界，并把有效 Look Bible 固化为与输入脱钩的深冻结快照。 */
+/** 镜头级裁决：校验镜头自带的 Style Anchor / Look Bible 与色板越界，并把有效 Look Bible 与 Style Anchor 固化为与输入脱钩的深冻结快照。 */
 export function checkShotLookLock(shot, doc, at) {
   const anchor = shot.style_anchor;
   if (anchor !== undefined && !frameCountOk(anchor, doc.minFrames)) {
@@ -126,5 +128,8 @@ export function checkShotLookLock(shot, doc, at) {
   const allowed = bible === undefined ? undefined : paletteOf(bible, `${at}/look_bible`);
   const drift = allowed && (shot.lighting_mood?.palette_hex ?? []).filter(hex => !allowed.has(hex.toUpperCase()));
   if (drift?.length) fail('DIRECTORSPEC_LOOK_BIBLE_PALETTE_DRIFT', `${at}/lighting_mood/palette_hex`, drift, 'Look Bible 主 / 辅色板内的颜色');
-  return bible === undefined ? {} : { lookBible: copyJson(bible) };
+  return {
+    ...(bible === undefined ? {} : { lookBible: copyJson(bible) }),
+    ...(anchor === undefined ? {} : { styleAnchor: copyJson(anchor) }),
+  };
 }

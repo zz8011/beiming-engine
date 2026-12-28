@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compileDirectorSpecToFilmIR, computeStoryDigest, validateDirectorSpec } from './director-spec.mjs';
-import { DIRECTOR_SPEC_EXTENSION_NS } from './director-spec.mjs';
+import { compileDirectorSpecToFilmIR, compileDirectorSpecToOtio, computeStoryDigest, validateDirectorSpec, DIRECTOR_SPEC_EXTENSION_NS } from './director-spec.mjs';
+import { checkShotLookLock } from './creative-gate.mjs';
+import { BEIMING_OTIO_NS } from './otio-spine.mjs';
 
 // 七类负样本的真实样本分母：任何一类 0 样本即整文件 FAIL。
 const CLASSES = ['missing_slot', 'zero_samples', 'env_missing', 'stale_bleed', 'advisory_override', 'malformed_input', 'midway_residue'];
@@ -96,6 +97,15 @@ test('③ 缺环境显式报缺：硬栏 unavailable 不算通过，软栏 unava
   red('env_missing', () => validateDirectorSpec(spec({ gate_report: report({ verdict: 'pass', checks: HARD_PASS }, { status: 'unavailable' }) })), 'DIRECTORSPEC_GATE_ADVISORY_UNAVAILABLE', '/gate_report/vlmAdvisory/reason');
   const noVlm = compileDirectorSpecToFilmIR(spec({ direction_gate: GATE, gate_report: report({ verdict: 'pass', checks: HARD_PASS }, { status: 'unavailable', reason: 'no VLM endpoint configured' }) }));
   assert.equal(docExt(noVlm).gate_report.vlmAdvisory.status, 'unavailable');
+  // P1-3：软栏 status === 'unavailable' 时禁止携带 checks（防夹带 verdict / totalScore / 空项绕过校验入库）。
+  for (const badSoft of [
+    { status: 'unavailable', reason: 'no VLM endpoint configured', checks: [{ verdict: 'pass', totalScore: 100 }] },
+    { status: 'unavailable', checks: [{ verdict: 'pass', totalScore: 100 }] },
+    { status: 'unavailable', reason: 'no VLM endpoint configured', checks: [] },
+    { status: 'unavailable', reason: 'no VLM endpoint configured', checks: [{ id: 'style_drift', status: 'pass' }] },
+  ]) {
+    red('advisory_override', () => validateDirectorSpec(spec({ gate_report: report({ verdict: 'pass', checks: HARD_PASS }, badSoft) })), 'DIRECTORSPEC_GATE_REPORT_MIXED', '/gate_report/vlmAdvisory/checks');
+  }
 });
 
 test('⑤ 仅软栏参考项不能放行硬闸：总分、advisoryOnly / referenceOnly、跨栏字段与高参考分一律拒', () => {
@@ -124,6 +134,13 @@ test('⑥ 畸形输入判失败：越界色板、空形容词禁区、自相矛�
   red('malformed_input', () => validateDirectorSpec(spec({ look_bible: { ...BIBLE_A, negativeZones: [{ id: 'nz-empty', kind: 'tone', rule: '电影感' }] } })), 'DIRECTORSPEC_EMPTY_ADJECTIVE', '/look_bible/negativeZones/0/rule');
   red('malformed_input', () => validateDirectorSpec(spec({ look_bible: { ...BIBLE_A, negativeZones: [{ id: 'nz-empty', kind: 'tone', rule: '   ' }] } })), 'DIRECTORSPEC_SCHEMA_INVALID', '/look_bible/negativeZones/0/rule');
   red('malformed_input', () => validateDirectorSpec(spec({ look_bible: { ...BIBLE_A, negativeZones: [{ ...BIBLE_A.negativeZones[0], forbiddenPalette: ['#d9a441'] }] } })), 'DIRECTORSPEC_LOOK_BIBLE_CONFLICT', '/look_bible/negativeZones/0/forbiddenPalette');
+  // P1-2：tone.paletteHex 命中 negativeZones[].forbiddenPalette（大小写无关）必须 fail-closed 拒收，且不改变 lighting_mood.palette_hex 仅允许 primary+accent 的语义。
+  const toneConflictBible = { ...BIBLE_A, primary: ['#123456'], accent: [], tone: { paletteHex: ['#FF00FF'], contrastCurve: 'filmic_medium' }, negativeZones: [{ id: 'nz-tone', kind: 'color', rule: 'no neon magenta', forbiddenPalette: ['#ff00ff'] }] };
+  red('malformed_input', () => validateDirectorSpec(spec({ look_bible: toneConflictBible })), 'DIRECTORSPEC_LOOK_BIBLE_CONFLICT', '/look_bible/negativeZones/0/forbiddenPalette');
+  red('malformed_input', () => validateDirectorSpec(spec({ shots: [{ ...shots('S001')[0], look_bible: toneConflictBible }] })), 'DIRECTORSPEC_LOOK_BIBLE_CONFLICT', '/shots/0/look_bible/negativeZones/0/forbiddenPalette');
+  const toneNonPrimaryBible = { ...BIBLE_A, tone: { paletteHex: ['#AABBCC'], contrastCurve: 'filmic_medium' } };
+  assert.equal(compileDirectorSpecToFilmIR(spec({ look_bible: toneNonPrimaryBible, shots: [{ ...shots('S001')[0], lighting_mood: { palette_hex: ['#1B2230'] } }] })).shots.length, 1);
+  red('stale_bleed', () => validateDirectorSpec(spec({ look_bible: toneNonPrimaryBible, shots: [{ ...shots('S001')[0], lighting_mood: { palette_hex: ['#AABBCC'] } }] })), 'DIRECTORSPEC_LOOK_BIBLE_PALETTE_DRIFT', '/shots/0/lighting_mood/palette_hex');
   red('malformed_input', () => validateDirectorSpec(spec({ style_anchor: { frames: [{ uri: '../escape.png', role: 'hero' }], grade } })), 'DIRECTORSPEC_SCHEMA_INVALID', '/style_anchor/frames/0/uri');
   red('malformed_input', () => validateDirectorSpec(spec({ style_anchor: { frames: [{ uri: '/abs.png', role: 'hero' }], grade } })), 'DIRECTORSPEC_SCHEMA_INVALID', '/style_anchor/frames/0/uri');
   for (const broken of [[], 'pass', null, { hardGate: { verdict: 'pass', checks: HARD_PASS } }]) {
@@ -179,6 +196,42 @@ test('⑦ 半途报错零残留：失败的编译既不改输入也不留跨调�
     residue += 2;
   }
   redCount.midway_residue = residue;
+});
+
+test('P1-1 镜头级 style_anchor：FilmIR/OTIO 保留、lockHash 变更且深冻结与调用方输入解耦', () => {
+  const anchorA = { frames: frames(8), grade };
+  const anchorB = { frames: frames(8).map((f, i) => (i === 0 ? { ...f, uri: 'anchors/alt-hero.png', palette: ['#0E3B2E'] } : f)), grade: { ...grade, paletteHex: ['#0E3B2E'] } };
+  const baseDoc = spec();
+  const basePlan = compileDirectorSpecToFilmIR(baseDoc);
+  const baseOtio = compileDirectorSpecToOtio(baseDoc);
+  assert.equal(Object.hasOwn(basePlan.shots[0].extensions[DIRECTOR_SPEC_EXTENSION_NS], 'style_anchor'), false);
+
+  const mutableAnchor = structuredClone(anchorA);
+  const docA = spec({ shots: [{ ...shots('S001')[0], style_anchor: mutableAnchor }] });
+  const planA = compileDirectorSpecToFilmIR(docA);
+  const otioA = compileDirectorSpecToOtio(docA);
+  mutableAnchor.frames[0].uri = 'anchors/mutated.png';
+  mutableAnchor.grade.paletteHex.push('#FFFFFF');
+
+  const shotExtA = planA.shots[0].extensions[DIRECTOR_SPEC_EXTENSION_NS];
+  const otioExtA = otioA.tracks.children[0].children[0].metadata[BEIMING_OTIO_NS].extensions[DIRECTOR_SPEC_EXTENSION_NS];
+  assert.deepEqual(shotExtA.style_anchor, anchorA);
+  assert.deepEqual(otioExtA.style_anchor, anchorA);
+  assert.ok(Object.isFrozen(shotExtA.style_anchor) && Object.isFrozen(shotExtA.style_anchor.frames) && Object.isFrozen(shotExtA.style_anchor.frames[0]) && Object.isFrozen(shotExtA.style_anchor.grade));
+
+  const directInput = { shot_id: 'S001', style_anchor: structuredClone(anchorA) };
+  const directLock = checkShotLookLock(directInput, { minFrames: 8 }, '/shots/0');
+  directInput.style_anchor.frames[0].uri = 'anchors/caller-mutated.png';
+  assert.equal(directLock.styleAnchor.frames[0].uri, 'anchors/f1.png');
+  assert.ok(Object.isFrozen(directLock.styleAnchor) && Object.isFrozen(directLock.styleAnchor.frames));
+
+  const docB = spec({ shots: [{ ...shots('S001')[0], style_anchor: anchorB }] });
+  const planB = compileDirectorSpecToFilmIR(docB);
+  const otioB = compileDirectorSpecToOtio(docB);
+  assert.notEqual(planA.lockHash, basePlan.lockHash);
+  assert.notEqual(planA.lockHash, planB.lockHash);
+  assert.notEqual(JSON.stringify(otioA), JSON.stringify(baseOtio));
+  assert.notEqual(JSON.stringify(otioA), JSON.stringify(otioB));
 });
 
 test('负样本分母：七类负样本全部有真实样本，0 样本即 FAIL', t => {

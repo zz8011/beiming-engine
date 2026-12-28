@@ -400,8 +400,8 @@ function compilePreparedToFilmIR({ clean, options: opts, fps, fpsText, size, sho
     aspect_ratio: clean.aspect_ratio, fps: fpsText, story_digest_sha256: clean.story_digest_sha256,
   };
   for (const key of DOC_OPTIONAL_EXT_KEYS) if (clean[key] !== undefined) docExt[key] = clean[key];
-  const irShots = shots.map(({ shot, id, in: start, out, renderTier, backend, refClass, lookBible }) => {
-    const ext = { original_shot_id: shot.shot_id, film_ir_shot_id: id, render_tier: renderTier, duration_sec: shot.duration_sec, ...(refClass !== undefined ? { ref_class: refClass } : {}), ...(lookBible !== undefined ? { look_bible: lookBible } : {}) };
+  const irShots = shots.map(({ shot, id, in: start, out, renderTier, backend, refClass, lookBible, styleAnchor }) => {
+    const ext = { original_shot_id: shot.shot_id, film_ir_shot_id: id, render_tier: renderTier, duration_sec: shot.duration_sec, ...(refClass !== undefined ? { ref_class: refClass } : {}), ...(lookBible !== undefined ? { look_bible: lookBible } : {}), ...(styleAnchor !== undefined ? { style_anchor: styleAnchor } : {}) };
     for (const key of SHOT_OPTIONAL_EXT_KEYS) if (shot[key] !== undefined) ext[key] = shot[key];
     for (const group of DIRECTOR_EXTENSION_GROUPS) if (shot[group] !== undefined) ext[group] = shot[group];
     return {
