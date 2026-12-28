@@ -1,4 +1,6 @@
 """以稳定的旁路文件串行化资产锁和索引的跨进程读改写。"""
+from __future__ import annotations
+
 import contextlib
 import errno
 import math
