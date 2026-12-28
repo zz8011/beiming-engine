@@ -20,7 +20,7 @@
       "grade": "template",
       "title": "风格锁定模板（Markdown）",
       "ref": "routes/directing/templates/STYLE-LOCK.md",
-      "why": "Look Bible 与负面禁区的唯一权威落点，参数与例外同处登记。"
+      "why": "Look Bible 与负面禁区的落点模板，参数与例外同处登记；目前为文档约定，尚无门禁校验。"
     },
     {
       "id": "style-lock-json",
@@ -29,7 +29,7 @@
       "grade": "template",
       "title": "风格锁定模板（JSON）",
       "ref": "routes/directing/templates/style-lock.json",
-      "why": "机器可读的风格锁，供门禁与出片链按同一份参数取值。"
+      "why": "机器可读的风格锁模板；风格锁校验尚未接入渲染与门禁执行，目前只是文档约定（见 routes/directing/README.md 第 3 条硬口径）。"
     },
     {
       "id": "cut-extension-spine",
@@ -48,6 +48,15 @@
       "title": "连续镜头工艺",
       "ref": "routes/directing/craft/continuous-take.md",
       "why": "长镜头与硬切的取舍写成可复核的做法。"
+    },
+    {
+      "id": "optical-flow-gate",
+      "law_id": "beiming.law.motion@v1",
+      "craft": "防静止塌缩",
+      "grade": "gate-backed",
+      "title": "真像素光流硬闸",
+      "ref": "core/verify/optical-flow-gate.mjs",
+      "why": "块匹配光流与全局仿射残差判定静止与 Ken Burns 塌缩，环境不可用即 fail-closed，顾问分不得覆盖。"
     },
     {
       "id": "cadence-mismatch-gate",

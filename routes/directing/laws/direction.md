@@ -47,16 +47,16 @@
 
 ## 3. 三阶段轻拍板
 
-三阶段**依次**通过，前一阶段未签字，后一阶段不得开工：
+三阶段对应仓内四闸门状态机（`engine/production/review.js`、`tools/film/lib/gates.mjs`，决定 D08）：阶段一对应 `structure`（只记录、不阻断），阶段二对应 `look`，阶段三对应 `animatic`，成片后另有 `final`。
 
-| 阶段 | 名称 | 产出 | 人类签字内容 |
-|---|---|---|---|
-| 一 | Direction Lock（方向锁定） | 方向文档 + Look Bible + 负面禁区 | 概念、记忆锚、禁区 |
-| 二 | Style Frames + Voiceover Gate（风格帧与旁白门） | 每个关键场景 1 张风格帧；旁白定稿并实测时长 | 画面质感、旁白口吻与时长 |
-| 三 | Shot Preview & NLE Refinement（镜头预演与剪辑精修） | 每镜 2 秒带声预演；在剪辑时间线上精修 | 节奏、声画关系、衔接 |
+| 阶段 | 名称 | 对应闸 | 产出 | 人类签字内容 |
+|---|---|---|---|---|
+| 一 | Direction Lock（方向锁定） | `structure` | 方向文档 + Look Bible + 负面禁区 | 概念、记忆锚、禁区 |
+| 二 | Style Frames + Voiceover Gate（风格帧与旁白门） | `look` | 每个关键场景 1 张风格帧；旁白定稿并实测时长 | 画面质感、旁白口吻与时长 |
+| 三 | Shot Preview & NLE Refinement（镜头预演与剪辑精修） | `animatic` | 每镜 2 秒带声预演；在剪辑时间线上精修 | 节奏、声画关系、衔接 |
 
-**D3.1 签字的是人，不是模型。** 三道拍板由人类导演（或其明确指定的人）完成；VLM 与奖励模型的意见只作参考，不能替代签字（见 `beiming.law.screening@v1`）。
-- 判据：每阶段留一份带日期的签字记录；缺记录视为未过。
+**D3.1 签字的是人，不是模型；强制人工签字只在 `--delivery-mode review`。** review 模式下，终渲前 `look` 与 `animatic` 须为 approved 或 waived（豁免须带用户原话与出处，`final` 不可豁免），三阶段依次通过，前一阶段未签字，后一阶段不得开工；agent 只能写 comment，推不动闸门。默认 `--delivery-mode automatic` 不被人工签字阻塞，机器 QA 与硬门禁照常强制。VLM 与奖励模型的意见只作参考，不能替代签字（见 `beiming.law.screening@v1`）。
+- 判据：review 模式下每阶段留一份带日期的记录（`films/<名字>/review/`），缺记录视为未过；automatic 模式不要求人工记录。
 
 **D3.2 旁白先于镜头。** 旁白文字与实测音频时长在阶段二锁定，阶段三的镜头时长向旁白对齐，不允许反过来用镜头时长去压缩旁白。
 - 判据：镜头时长来自实测音频（毫秒）换算的帧数，不来自估算；换算规则见 `core/kernel/time.mjs`。
