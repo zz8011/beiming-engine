@@ -7,8 +7,22 @@
 // 改了其中一版，另一版照着改；本测试报出的就是两边不一致或门禁违规的那几项。
 //   node --test tests/governance/readme-bilingual.test.mjs
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import process from 'node:process';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
+import { parse as parseYaml } from '../../core/foundation/yaml.mjs';
+import { ZH_MIRROR_URL, validatePackManifest, validatePublishWorkspaceRoot } from '../../tools/ci/release-readme-gate.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const GATE_CLI = path.join(ROOT, 'tools/ci/release-readme-gate.mjs');
+const findNpmCliJs = () => [process.env.npm_execpath, ...[path.dirname(process.execPath), path.dirname(fs.realpathSync(process.execPath))].flatMap(d => [
+  path.join(d, 'node_modules', 'npm', 'bin', 'npm-cli.js'), path.join(d, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+])].find(p => typeof p === 'string' && path.isAbsolute(p) && /(?:^|[\\/])npm-cli\.js$/i.test(p) && fs.existsSync(p));
 
 const read = name => fs.readFileSync(new URL(`../../${name}`, import.meta.url), 'utf8');
 const exists = name => fs.existsSync(new URL(`../../${name}`, import.meta.url));
@@ -162,4 +176,101 @@ test('两版首页的链接与图片指向同一组目标', () => {
 
 test('两版首页正文里的数字相同', () => {
   assert.deepEqual(diff(numbers(zh), numbersEn(en)), { 只在中文版: [], 只在英文版: [] });
+});
+
+const isolatedNpmEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toLowerCase() !== 'node_options')), NODE_PATH: '' });
+const runGateCli = (args, cwd = ROOT) => {
+  const res = spawnSync(process.execPath, [GATE_CLI, ...args], { cwd, encoding: 'utf8', timeout: 30_000, env: isolatedNpmEnv() });
+  assert.ok(!res.error, `release-readme-gate.mjs 执行失败：${res.error?.message ?? res.error}`);
+  return res;
+};
+
+test('release.yml：dry-run 与 publish-release 均具备非默认根级 README 隔离、trap 回滚与 fail-closed 断言', () => {
+  const doc = parseYaml(read('.github/workflows/release.yml'), { strict: true, uniqueKeys: true });
+  let jobsChecked = 0;
+  for (const jobName of ['release-dry-run', 'publish-release']) {
+    const steps = doc.jobs?.[jobName]?.steps ?? [];
+    const packStep = steps.find(s => typeof s.run === 'string' && s.run.includes('npm pack --json'));
+    const smokeStep = steps.find(s => typeof s.run === 'string' && s.run.includes('smoke-packed-packages.mjs --install'));
+    assert.ok(packStep && smokeStep, `${jobName} 缺少打包或冒烟步骤`);
+    for (const [label, step] of [['pack', packStep], ['smoke', smokeStep]]) {
+      assert.match(step.run, /trap restore_readme EXIT/, `${jobName} ${label} 必须用 trap restore_readme EXIT`);
+      assert.match(step.run, /for f in README\*[\s\S]*"\$f" != "README\.md"/, `${jobName} ${label} 必须剥离除 README.md 外的根级 README*`);
+      assert.match(step.run, /node tools\/ci\/release-readme-gate\.mjs check-root/, `${jobName} ${label} 必须运行 check-root`);
+    }
+    assert.match(packStep.run, /node tools\/ci\/release-readme-gate\.mjs check-pack out\/release\/pack\.json/, `${jobName} 必须运行 check-pack`);
+    jobsChecked += 1;
+  }
+  const pubStep = (doc.jobs['publish-release']?.steps ?? []).find(s => typeof s.run === 'string' && s.run.includes('npm publish --provenance'));
+  assert.ok(pubStep, 'publish-release 缺少 npm publish --provenance 步骤');
+  assert.match(pubStep.run, /trap restore_release EXIT/, 'npm publish 步骤必须注册 trap restore_release EXIT');
+  assert.match(pubStep.run, /git checkout -- package\.json/, 'npm publish trap 必须恢复 package.json');
+  assert.ok(pubStep.run.indexOf('release-readme-gate.mjs check-root') < pubStep.run.indexOf('npm publish --provenance'), 'check-root 必须早于 npm publish');
+  assert.equal(jobsChecked, 2);
+  console.log(`[sample-count] release_readme_isolation_jobs=${jobsChecked}`);
+});
+
+test('沙箱正/负向回归：多语言根 README 未剥离必红拦截，剥离后 npm pack --json 稳定选定 README.md', async () => {
+  const npmCli = findNpmCliJs();
+  assert.ok(npmCli, '必须解析出随 Node 捆绑的 npm-cli.js');
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bm-readme-gate-')));
+  let samples = 0;
+  try {
+    const pkgDir = path.join(tmp, 'pkg'), packJsonPath = path.join(tmp, 'pack.json');
+    fs.mkdirSync(pkgDir, { recursive: true });
+    fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'readme-gate-sandbox', version: '1.0.0', files: ['index.js'] }));
+    fs.writeFileSync(path.join(pkgDir, 'index.js'), 'export const ok = true;\n');
+    const enBody = `# Demo\n\nEnglish · [简体中文](${ZH_MIRROR_URL})\n\n## What It Is\n`;
+    const runPack = () => {
+      const r = spawnSync(process.execPath, [npmCli, 'pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: pkgDir, encoding: 'utf8', timeout: 60_000, env: isolatedNpmEnv() });
+      assert.ok(!r.error && r.status === 0, `沙箱 npm pack 失败：${r.stderr || r.error?.message}`);
+      fs.writeFileSync(packJsonPath, r.stdout);
+      return r.stdout;
+    };
+    const assertRootFails = (re) => { assert.throws(() => validatePublishWorkspaceRoot(pkgDir), re); assert.notEqual(runGateCli(['check-root', '--root', pkgDir]).status, 0); };
+    const assertPackFails = (raw, re) => { assert.throws(() => validatePackManifest(raw), re); assert.notEqual(runGateCli(['check-pack', packJsonPath]).status, 0); };
+    // 负样本 1：未剥离 README.zh-CN.md / README.ja.md 时，check-pack 与 check-root 双必红
+    fs.writeFileSync(path.join(pkgDir, 'README.md'), enBody);
+    fs.writeFileSync(path.join(pkgDir, 'README.zh-CN.md'), '# 示例\n\n## 这是什么\n');
+    fs.writeFileSync(path.join(pkgDir, 'README.ja.md'), '# デモ\n');
+    assertPackFails(runPack(), /README\.md/); assertRootFails(/README\.md/); samples += 1;
+    // 负样本 2：README.md 误为中文默认或缺失中文绝对链接时必红
+    fs.unlinkSync(path.join(pkgDir, 'README.zh-CN.md')); fs.unlinkSync(path.join(pkgDir, 'README.ja.md'));
+    fs.writeFileSync(path.join(pkgDir, 'README.md'), '# 中文误占默认\n\n## 这是什么\n');
+    assertRootFails(/绝对链接|中文默认/); samples += 1;
+    // 负样本 3-4：缺 README.md 时双必红；空 pack.json 或 npm 11 {data} 含多余 README 时必红
+    fs.unlinkSync(path.join(pkgDir, 'README.md'));
+    assertRootFails(/README\.md/); assertPackFails(runPack(), /README\.md/);
+    fs.writeFileSync(packJsonPath, '[]'); assertPackFails('[]', /有效的 filename \/ files/);
+    assert.throws(() => validatePackManifest({ data: { filename: 'x.tgz', files: [{ path: './README.md' }, { path: 'README.zh-CN.md' }] } }), /README\.md/);
+    samples += 2;
+    // 正样本 1：仅留英文默认 README.md 后，check-root 与 npm pack --json + check-pack 稳定全绿（含 npm 11 {data} 信封）
+    fs.writeFileSync(path.join(pkgDir, 'README.md'), enBody);
+    assert.deepEqual(validatePublishWorkspaceRoot(pkgDir).rootReadmeFiles, ['README.md']);
+    assert.equal(runGateCli(['check-root', '--root', pkgDir]).status, 0);
+    assert.deepEqual(validatePackManifest(runPack()).rootReadmes, ['README.md']);
+    assert.equal(runGateCli(['check-pack', packJsonPath]).status, 0);
+    assert.deepEqual(validatePackManifest({ data: { filename: 'x.tgz', files: [{ path: 'README.md' }, { path: 'routes/README.zh-CN.md' }] } }).rootReadmes, ['README.md']);
+    samples += 1;
+    // 正样本 2（POSIX bash）：模拟 release.yml trap 在中途失败时原子恢复多语言 README，零残留 stash 目录
+    if (process.platform !== 'win32') {
+      fs.writeFileSync(path.join(pkgDir, 'README.zh-CN.md'), '# 示例\n'); fs.writeFileSync(path.join(pkgDir, 'README.ja.md'), '# デモ\n');
+      const stashParent = path.join(tmp, 'runner-temp'); fs.mkdirSync(stashParent, { recursive: true });
+      const script = [
+        'set -euo pipefail', `stash=$(mktemp -d "${stashParent}/bm-readme-stash.XXXXXX")`,
+        'restore_readme() { local rc=$?; set +e; for f in "$stash"/*; do [ -e "$f" ] || [ -L "$f" ] || continue; mv -f -- "$f" "./${f##*/}" || rc=1; done; rmdir "$stash" 2>/dev/null || rm -rf "$stash"; exit "$rc"; }',
+        'trap restore_readme EXIT; shopt -s nullglob nocaseglob',
+        'for f in README*; do if [ "$f" != "README.md" ] && { [ -f "$f" ] || [ -L "$f" ]; }; then mv -- "$f" "$stash/$f"; fi; done',
+        `shopt -u nocaseglob; node "${GATE_CLI}" check-root; exit 42`,
+      ].join('\n');
+      const bashRes = spawnSync('bash', ['-c', script], { cwd: pkgDir, encoding: 'utf8', timeout: 30_000, env: isolatedNpmEnv() });
+      assert.equal(bashRes.status, 42, `模拟失败应保留退出码 42，实际 ${bashRes.status}：${bashRes.stderr}`);
+      assert.equal(fs.existsSync(path.join(pkgDir, 'README.md')) && fs.existsSync(path.join(pkgDir, 'README.zh-CN.md')) && fs.existsSync(path.join(pkgDir, 'README.ja.md')), true);
+      assert.deepEqual(fs.readdirSync(stashParent), []); samples += 1;
+    }
+    assert.ok(samples >= 5, `沙箱样本分母不得为 0，实际=${samples}`);
+    console.log(`[sample-count] readme_gate_sandbox_samples=${samples}`);
+  } finally {
+    await fsRetryRm(tmp, { recursive: true, force: true });
+  }
 });
