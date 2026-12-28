@@ -21,9 +21,10 @@ fn main() {
         return;
     }
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    // OUT_DIR is target/<profile>/build/beiming_r3d-runtime-react-<hash>/out: the binaries are three folders up
+    // OUT_DIR is target/<profile>/build/beiming_r3d-runtime-react-<hash>/out, from Cargo 1.100 build/<package>/<hash>/out:
+    // the binaries are beside build/
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    let bins = out.ancestors().nth(3).expect("target/<profile>").to_path_buf();
+    let bins = out.ancestors().find(|p| p.ends_with("build")).and_then(|p| p.parent()).expect("target/<profile>").to_path_buf();
     // its own target folder inside the same target folder, so its build is kept between beiming_r3d's
     let target = bins.parent().expect("target").join("beiming_r3d-bundle");
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());

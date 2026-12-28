@@ -163,6 +163,15 @@ beiming film stills films/my-film --frames 12   # 图在 films/my-film/out/<运�
 
 墙角、接地处要压暗，场景里加 `<AmbientOcclusion quality="ultra" thickness={0.5} />`（环境光占比大时才看得出）。
 
+### 灯：天空照明
+
+晴天户外不用素材：天空按太阳高度算出来，同时给场景和模型打光。把起手场景的 `<Environment>` 和 `<DirectionalLight>` 两行换成：
+
+```tsx
+<Atmosphere light />
+<DirectionalLight transform={Transform.fromXyz(-4, 1.2, 2).lookingAt([0, 0, 0])} illuminance={20000} shadow_maps_enabled />
+```
+
 ### 颜色反到旁边（全局光照）
 
 “挂在镜头上”处加：
@@ -288,7 +297,7 @@ fn shade(in: FullscreenVertexOutput) -> vec4<f32> {
 
 - 各模型的原点和大小不一，先出一张看位置，再调 `position`、`scale`。用到的 `.glb` 都要列进 `film.json` 的 `native.models`。
 - 两个东西穿插在一起会**拒绝出图**，报错里写着往哪挪几米；确实要穿插的 `<Model>` 加 `allowOverlap`。
-- `<Instances src>` 的穿插检查按它自己的 `position` 算，同一个模型另有单放的，给它设一个离开的 `position`。
+- `<Instances>` 成片摆的不查穿插（撒石头、种草本来就要往地里埋一点），有没有摆进别的东西要自己看图。
 - 带骨骼动画的模型写 `animation="动作名" time={f / fps} loop`。
 
 ### 草
@@ -330,7 +339,6 @@ fn surface(in: VertexOutput, pbr: ptr<function, PbrInput>) {
 | 写法 | 换成 |
 |---|---|
 | `shadows_enabled` | `shadow_maps_enabled` |
-| `<Atmosphere light />` 和 `.glb` 模型同场（渲染程序崩溃） | 用带天空的环境图 |
 | `emissive="#rrggbb"` 想要光晕 | `LinearRgba.from(Srgba.hex(…)).mul(30)` 加 `<Bloom>` |
 | `<ContactShadows>` | 太阳投影，或 `<AmbientOcclusion>` |
 | `anisotropy_strength`（拉丝金属） | 不要用：球和方块会变成死白加黑边 |
