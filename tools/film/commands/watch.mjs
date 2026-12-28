@@ -62,8 +62,8 @@ export async function watchCommand(opts, film, outRoot) {
   const state = going ? had : await makePacket(film, r), t = handOver(film, state), n = state.images.length;
   const waiting = flow.issues.filter(x => x.state === 'open' && mustSettle(x) && x.run && x.run < r.id);
   const warnings = waiting.length ? [{ code: 'watch-unsettled', message: `${waiting.map(x => x.id).join('、')} 还没说改没改，这次看片不会核对它们：先用 review settle 记上再看，省得再看一遍` }] : [];
-  // 试审量过：一次看片约 12 万 token，每张图另加约 3 千
-  const tokens = 120000 + 3000 * n;
+  // 实测：11 张图 17.5 万 token、37 张图 25.3 万，折成固定约 14 万，每张图另加约 3 千
+  const tokens = 140000 + 3000 * n;
   return {
     env: envelope({ command: 'film review watch', outputs: [], warnings, data: { run: r.id, kind: state.kind, stage: state.stage, packet: state.packet, dir: `${state.dir}/${state.stage}`, images: n, tokens, prompt: t.prompt, next: t.next } }),
     human: [`看片材料${going ? '还没答完，接着用' : '打好了'}：${WATCH_KINDS[state.kind]} ${r.id}，${n} 张图，预计约 ${Math.round(tokens / 10000)} 万 token`, ...warnings.map(w => `[警告] ${w.message}`), t.text].join('\n'),

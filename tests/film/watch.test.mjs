@@ -7,6 +7,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { parseIssues, placeIssues } from '../../tools/film/lib/issues.mjs';
 import { checkFirst, pairPage, parseAnswers, runView, sheetPlan } from '../../tools/film/lib/watch.mjs';
+import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import { ffmpegBins } from '../../tools/env/lib/ffmpeg.mjs';
 import { ROOT, cleanupTestRoot, editFilm, makeWork, runCli, withoutFlow, writeBrief } from './helpers.mjs';
 
@@ -14,7 +15,15 @@ const { ffmpeg } = ffmpegBins(process.env);
 const ok = (cmd, args) => spawnSync(cmd, args, { cwd: ROOT, encoding: 'utf8' }).status === 0;
 const skip = !ok(process.execPath, ['tools/env/py.mjs', '-c', 'import PIL']) ? '缺少 Pillow' : !ok(ffmpeg, ['-version']) ? '缺少 ffmpeg' : false;
 const works = [];
-after(() => { for (const w of works) w.cleanup(); cleanupTestRoot(); });
+after(async () => {
+  // 没答完的材料在仓库最外层的 .watch/ 里，作品删了它不会跟着走
+  for (const { real } of works) for (const id of fs.existsSync(path.join(real, 'out')) ? fs.readdirSync(path.join(real, 'out')) : []) {
+    const file = path.join(real, 'out', id, 'work/watch.json'), dir = fs.existsSync(file) ? read(file).dir : '';
+    if (dir.startsWith('.watch/')) await fsRetryRm(path.join(ROOT, dir), { recursive: true, force: true });
+  }
+  for (const w of works) w.cleanup();
+  cleanupTestRoot();
+});
 
 const SHOTS = [{ id: 'S1', in: 0, out: 1 }, { id: 'S2', in: 1, out: 60 }, { id: 'S3', in: 60, out: 192 }];
 const SAID = ['--source', '测试会话第 3 条', '--reviewer', '负责人'];
@@ -57,18 +66,18 @@ function setup() {
     fs.writeFileSync(path.join(ROOT, file), JSON.stringify(a));
     return file;
   };
-  const say = (a, shot, question, over = {}) => { a.shots.find(s => s.id === shot).answers[question] = '否'; a.issues.push({ shot, question, frame: 100, place: '画面中间', problem: '鞋跟没断', should: '鞋跟断成两截', certain: true, ...over }); };
+  const say = (a, shot, question, over = {}) => { const questions = [question].flat(); for (const n of questions) a.shots.find(s => s.id === shot).answers[n] = '否'; a.issues.push({ shot, questions, frame: 100, place: '画面中间', problem: '鞋跟没断', should: '鞋跟断成两截', certain: true, ...over }); };
   /** 从打包到第二遍交卷，一口气看完；返回 answer 的结果。 */
   const watch = (r, change) => { good('watch', '--run', r.id); good('answer', '--file', fill(r, 'first')); return good('answer', '--file', fill(r, 'second', change)); };
   return { ...w, run, review, good, refused, fill, say, watch };
 }
 
-test('看图单：每镜一张，长镜头每 5 秒一张；只有一两帧的镜头不越界；连续五格每格隔 1/12 秒', () => {
+test('看图单：每镜一张，长镜头每 5 秒一张；只有一两帧的镜头不越界；从头到尾均匀八格；连续五格每格隔 1/12 秒', () => {
   const plan = sheetPlan([{ id: 'S1', in: 0, out: 1 }, { id: 'S2', in: 1, out: 3 }, { id: 'S3', in: 3, out: 123 }, { id: 'S4', in: 123, out: 244 }], 24);
   assert.deepEqual(plan.map(p => p.file), ['01-S1.jpg', '02-S2.jpg', '03-S3.jpg', '04-S4-1.jpg', '04-S4-2.jpg']);
-  assert.deepEqual([plan[0].cells, plan[0].strip], [[0, 0, 0], [0]]);
-  assert.deepEqual([plan[1].cells, plan[1].strip], [[1, 1, 1], [1, 2]]);
-  assert.deepEqual([plan[2].cells, plan[2].strip], [[6, 62, 119], [58, 60, 62, 64, 66]]);
+  assert.deepEqual([plan[0].cells, plan[0].even, plan[0].strip], [[0, 0, 0], [0], [0]]);
+  assert.deepEqual([plan[1].cells, plan[1].even, plan[1].strip], [[1, 1, 1], [1, 2], [1, 2]]);
+  assert.deepEqual([plan[2].cells, plan[2].even, plan[2].strip], [[6, 62, 119], [10, 25, 40, 55, 70, 85, 100, 115], [58, 60, 62, 64, 66]]);
   assert.deepEqual(plan.slice(3).map(p => p.frames), [[123, 183], [184, 243]]);
 });
 
@@ -98,7 +107,7 @@ test('负责人的意见：时间、帧号、镜头、整片各记各的；超�
 test('第一遍的材料里搜不到片名、目录名和镜头说明；没答完再打包还是同一份', { skip }, () => {
   const s = setup(), r = s.run(), w = s.good('watch');
   assert.match(w.dir, /^\.watch\/[0-9a-f]{8}\/first$/);
-  assert.deepEqual([w.images, w.tokens, w.run], [4, 132000, r.id]);
+  assert.deepEqual([w.images, w.tokens, w.run], [4, 152000, r.id]);
   const files = fs.readdirSync(path.join(ROOT, w.dir)), text = ['task.md', 'answers.json'].map(f => fs.readFileSync(path.join(ROOT, w.dir, f), 'utf8')).join('\n');
   assert.deepEqual(files.sort(), ['01-S1.jpg', '02-S2.jpg', '03-S3-1.jpg', '03-S3-2.jpg', 'answers.json', 'task.md']);
   for (const word of ['红鞋', s.name, '照模版', r.id]) assert.ok(!`${files} ${text} ${w.prompt}`.includes(word), `第一遍的材料里有「${word}」`);
@@ -118,12 +127,13 @@ test('答卷不合格逐条退回，没交第一遍拿不到第二遍；看完�
   const { dir } = read(path.join(r.dir, 'work/watch.json')), task = fs.readFileSync(path.join(ROOT, dir, 'second/task.md'), 'utf8');
   assert.match(task, /### S2（第 1–59 帧，图 02-S2\.jpg）\n\n要拍的：第 2 镜照模版的画面走完/);
   assert.doesNotMatch(task, /7\. |9\. /, '动态预演画质从简，不问完成度和画法');
-  const second = s.refused('contract.answers-incomplete', 'answer', '--file', s.fill(r, 'second', a => { a.shots[0].answers[2] = '否'; a.shots[1].answers[4] = '大概'; s.say(a, 'S3', 4, { frame: undefined }); a.issues.push({ shot: 'S3', question: 5, frame: 3, place: 'x', problem: 'x', should: 'x', certain: true }); a.verdict = ''; }));
+  const second = s.refused('contract.answers-incomplete', 'answer', '--file', s.fill(r, 'second', a => { a.shots[0].answers[2] = '否'; a.shots[1].answers[4] = '大概'; s.say(a, 'S3', 4, { frame: undefined }); a.issues.push({ shot: 'S3', questions: [5], frame: 3, place: 'x', problem: 'x', should: 'x', certain: true }); a.verdict = ''; }));
   for (const line of ['S1 第 2 题答了「否」，issues 里没有对应的一条', 'S2 第 4 题答的是「大概」', 'issues 第 1 条（S3） 没写哪一帧', 'S3 第 5 题答的是「是」，issues 里却写了它的毛病', 'issues 第 2 条（S3） 写的第 3 帧不在这个镜头里（60–191）', '没有写结论']) assert.ok(second.message.includes(line), second.message);
   assert.ok(!fs.existsSync(path.join(s.dir, 'review')), '退回时不写记录');
 
-  const done = s.good('answer', '--file', s.fill(r, 'second', a => { a.issues = []; for (const x of a.shots) for (const k of Object.keys(x.answers)) x.answers[k] = '是'; a.verdict = '先改再给人看'; s.say(a, 'S3', 4); s.say(a, 'S3', 2, { certain: '不确定' }); s.say(a, 'S2', 6, { frame: 30 }); a.shots[0].answers[5] = '看不清'; }));
+  const done = s.good('answer', '--file', s.fill(r, 'second', a => { a.issues = []; for (const x of a.shots) for (const k of Object.keys(x.answers)) x.answers[k] = '是'; a.verdict = '先改再给人看'; s.say(a, 'S3', [5, 4]); s.say(a, 'S3', 2, { certain: '不确定' }); s.say(a, 'S2', 6, { frame: 30 }); a.shots[0].answers[5] = '看不清'; }));
   assert.deepEqual(done.issues.map(x => [x.id, x.priority, x.shot]), [['W1', 'P1', 'S3'], ['W2', 'P2', 'S3'], ['W3', 'P2', 'S2']]);
+  assert.deepEqual(read(path.join(ROOT, done.record)).issues[0].questions, [4, 5], '一件事让两道题都答「否」，只记一条');
   assert.deepEqual(done.unsure, ['S1 第 5 题']);
   assert.match(done.next, /^出样张给负责人看：.*给 W1 一个着落/);
   assert.ok(!fs.existsSync(path.join(ROOT, dir)) && fs.existsSync(path.join(r.dir, 'watch', path.basename(dir), 'second/task.md')), '材料收进运行目录');
@@ -205,6 +215,12 @@ test('复看：新旧两版左右并排；看不出区别就重新打开，再�
   s.watch(third);
   assert.equal(flow().W1, 'verified');
   assert.match(fs.readFileSync(path.join(third.dir, 'player.html'), 'utf8'), /"before": "data:image\/jpeg;base64,[^"]+", "after": "data:image\/jpeg;base64,[^"]+", "caption": "W1 {2}S3 第 100 帧 {2}画面中间：鞋跟没断。看片代理认为改好了"/);
+  // 负责人提的，看片代理确认改好以后照样列在送审页上：负责人打开要找得到自己提过的
+  assert.equal(runCli(['review', 'reject', 'animatic', s.rel, '--quote', '第三镜太暗', '--issues', 'S3: 太暗', ...SAID]).code, 0);
+  const fourth = s.run({ picture: { S3: 'd' } });
+  s.good('settle', 'H1', '--as', 'fixed', '--note', '补了一盏灯');
+  s.watch(fourth);
+  assert.match(fs.readFileSync(path.join(fourth.dir, 'player.html'), 'utf8'), /"title": "你提过的，改好了", "items": \[\{"id": "H1"[^\]]*怎么改的：补了一盏灯。看片代理比过修前修后，认为改好了/);
 });
 
 test('老作品用不上这三个动作，说清楚照原来的规矩走', { skip }, () => {

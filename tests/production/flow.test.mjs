@@ -47,7 +47,7 @@ function setup(film = flowFilm(), files = { 'brief.md': BRIEF }) {
   const status = (opts = {}) => flowStatus(t.dir, opts);
   return { ...t, add, run, final, watch, settle, status, look: () => add({ gate: 'look', decision: 'approve', ...said('样张可以'), reviewed: [{ path: 'out/look.png', sha256: sha('a'), kind: 'image' }] }) };
 }
-const wrong = (id, over = {}) => ({ id, source: 'watch', question: 2, certain: true, priority: 'P1', shot: 'S2', frame: 60, problem: '鞋跟没断', status: 'open', ...over });
+const wrong = (id, over = {}) => ({ id, source: 'watch', questions: [2], certain: true, priority: 'P1', shot: 'S2', frame: 60, problem: '鞋跟没断', status: 'open', ...over });
 const using = fn => { const s = setup(); try { return fn(s); } finally { s.cleanup(); } };
 
 test('没有 flow 标记的作品不归它管', () => {
@@ -184,7 +184,7 @@ test('返修上限：正式版看满三次还有没确认改好的，交给负�
 test('复看：改好了记成确认，没改好重新打开；只改了声音的不归看片代理判', () => {
   const rec = (record, i) => ({ name: `r${i}`, valid: true, record });
   const base = [
-    { gate: 'animatic', decision: 'comment', watch: { kind: 'work', run: 'r', rechecks: [] }, issues: [wrong('W1'), wrong('W2'), { ...wrong('W3'), question: 3 }] },
+    { gate: 'animatic', decision: 'comment', watch: { kind: 'work', run: 'r', rechecks: [] }, issues: [wrong('W1'), wrong('W2'), { ...wrong('W3'), questions: [3] }] },
     { gate: 'animatic', decision: 'comment', settles: [{ id: 'W1', as: 'fixed', note: 'x' }, { id: 'W2', as: 'fixed', note: 'x' }, { id: 'W3', as: 'fixed', note: 'x', changed: 'sound' }] },
     { gate: 'final', decision: 'comment', watch: { kind: 'final', run: 'r2', rechecks: [{ id: 'W1', ok: true }, { id: 'W2', ok: false }] } },
   ];

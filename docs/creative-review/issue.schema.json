@@ -21,7 +21,7 @@
     "dimension": { "enum": ["style", "texture", "narrative", "camera", "composition", "avText"], "description": "影响的评分维度（docs/quality/RUBRIC.md §2：风格还原、质感、叙事清楚、镜头与节奏、构图与留白、声画与文字）" },
     "problem": { "type": "string", "minLength": 1, "description": "看到了什么（现象，不写猜测的原因）" },
     "expected": { "type": "string", "minLength": 1, "description": "本来该看到什么" },
-    "question": { "type": "integer", "minimum": 1, "maximum": 9, "description": "看片九题里的第几题（engine/production/vocab.js 的 WATCH_QUESTIONS）" },
+    "questions": { "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 9 }, "minItems": 1, "uniqueItems": true, "description": "这件事让看片九题里的哪几题答「否」（engine/production/vocab.js 的 WATCH_QUESTIONS）" },
     "certain": { "type": "boolean", "description": "看片代理说确定还是不确定" },
     "source": { "enum": ["watch", "human"], "description": "谁提的：看片代理，或者人" },
     "fix": { "type": "string", "description": "改法：改哪个文件、怎么改" },

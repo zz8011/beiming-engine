@@ -12,8 +12,8 @@
       旧用法：按给定顺序拼图，每格上方标文件名（Windows 反斜杠路径也只显示文件名）。
   python tools/contact_sheet.py --watch <清单.json>
       看片用的图（beiming film review watch / answer 调用），一次拼好几张，只印镜头号、帧号和随机码：
-      sheets: [{ out, shot, frames: [起, 止], code, cells: [{file, frame}×3], crop: {file, frame}, strip: [{file, frame}…] }]
-        每镜一张：开头、中间、结尾三格，中间那帧正中央的原尺寸局部一格，最下面一排是中间前后连续的几帧
+      sheets: [{ out, shot, frames: [起, 止], code, cells: [{file, frame}×3], crop: {file, frame}, even: [{file, frame}…], strip: [{file, frame}…] }]
+        每镜一张：开头、中间、结尾三格，中间那帧正中央的原尺寸局部一格，下面两排是从头到尾均匀的几帧、中间前后连续的几帧
       pairs: [{ out, id, code, left: {file, strip: […]}, right: {file, strip: […]}, page: {left, right} }]
       page 可不写：左右两块画面再各存一张，不带字和码，给送审页写「修前」「修后」用
         修前修后并排：两边先缩到同样大小再放大，免得哪一边只因为更清楚就被选中；不印帧号，看不出哪边是新的
@@ -341,20 +341,22 @@ def watch_sheets(m):
         h = round(w * H / W)
         cells = [(c, fit(Image, open_rgb(Image, c['file']), w, h), f"F{c['frame']}") for c in s['cells']]
         cells.append((s['crop'], center_crop(Image, open_rgb(Image, s['crop']['file']), w, h), f"F{s['crop']['frame']} CENTER 1:1"))
-        sw = (1600 - GAP * 4) // 5
-        sh = round(sw * H / W)
+        bands = [(row, (1600 - GAP * (n - 1)) // n) for row, n in ((s['even'], 8), (s['strip'], 5))]
         rows = 4 // cols
         a, b = s['frames']
-        im, d = canvas(1600, 44 + rows * (h + CAP_H) + sh + CAP_H, [(12, f"{s['shot']}   F{a}-{b}"), (1440, s['code'])])
+        im, d = canvas(1600, 44 + rows * (h + CAP_H) + sum(round(bw * H / W) + CAP_H for _, bw in bands), [(12, f"{s['shot']}   F{a}-{b}"), (1440, s['code'])])
         for k, (_, pic, label) in enumerate(cells):
             x, y = (k % cols) * (w + GAP), 44 + (k // cols) * (h + CAP_H)
             d.text((x + 8, y + 2), label, font=small, fill=FG)
             im.paste(pic, (x, y + CAP_H))
         y = 44 + rows * (h + CAP_H)
-        for k, c in enumerate(s['strip']):
-            x = k * (sw + GAP)
-            d.text((x + 8, y + 2), f"F{c['frame']}", font=small, fill=FG)
-            im.paste(fit(Image, open_rgb(Image, c['file']), sw, sh), (x, y + CAP_H))
+        for row, bw in bands:
+            bh = round(bw * H / W)
+            for k, c in enumerate(row):
+                x = k * (bw + GAP)
+                d.text((x + 8, y + 2), f"F{c['frame']}", font=small, fill=FG)
+                im.paste(fit(Image, open_rgb(Image, c['file']), bw, bh), (x, y + CAP_H))
+            y += bh + CAP_H
         save_jpeg(im, s['out'])
 
     for p in m.get('pairs') or []:

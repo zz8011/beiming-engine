@@ -1,6 +1,6 @@
 // 北冥仓库 · 出片编排 · 看片：把一次小样或正式版打成看图单和题，核对答卷，核对「改了」是不是真改了。命令在 commands/watch.mjs。
 //
-//   makePacket(film, r)                    第一遍的材料：每镜一张图（开头、中间、结尾、正中央局部、连续五格），加题和空白答卷；不写片名、镜头说明
+//   makePacket(film, r)                    第一遍的材料：每镜一张图（开头、中间、结尾、正中央局部、均匀八格、连续五格），加题和空白答卷；不写片名、镜头说明
 //   checkFirst(state, 答卷) / checkSecond(state, view, 答卷)   → 不合格的地方逐条写明；空数组 = 收下
 //   writeSecond(film, flow, r, state)      第一遍收下以后才写的第二遍：镜头说明、旁白、画风参照、改过的毛病（修前修后并排）
 //   watchRecord(film, view, state, 答卷)    收下的答卷 → 审片记录的 watch 与 issues
@@ -60,11 +60,13 @@ export function sheetPlan(shots, fps) {
       const mid = Math.floor((a + b) / 2);
       return {
         shot: s.id, file: `${String(i + 1).padStart(digits, '0')}-${s.id}${n > 1 ? `-${k + 1}` : ''}.jpg`, frames: [a, b],
-        cells: [Math.min(a + 3, mid), mid, Math.max(b - 3, mid)], crop: mid, strip: around(mid, a, b, fps),
+        cells: [Math.min(a + 3, mid), mid, Math.max(b - 3, mid)], crop: mid, even: spread(a, b), strip: around(mid, a, b, fps),
       };
     });
   });
 }
+// 从头到尾均匀八格：只看头、中、尾，中间一闪而过的东西会被说成“没有出现”
+const spread = (a, b) => [...new Set(Array.from({ length: 8 }, (_, j) => a + Math.floor((b - a + 1) * (j + 0.5) / 8)))];
 // 前后连续五格，每格隔 1/12 秒
 const around = (f, a, b, fps) => { const step = Math.max(1, Math.round(fps / 12)); return [...new Set([-2, -1, 0, 1, 2].map(j => clamp(f + j * step, a, b)))]; };
 
@@ -78,7 +80,7 @@ async function withTools(dir, work) {
   const run = (cmd, args, o = {}) => exec(cmd, args, { env, ...o });
   try {
     return await work({
-      frames: (video, list, name) => extractFrames(run, video, list, path.join(tmp, name)),
+      frames: (video, list, name, maxWidth) => extractFrames(run, video, list, path.join(tmp, name), { maxWidth }),
       draw: m => {
         const file = path.join(tmp, 'sheets.json');
         fs.writeFileSync(file, JSON.stringify(m));
@@ -96,10 +98,12 @@ export async function makePacket(film, { id, dir, run }) {
   const packet = crypto.randomBytes(4).toString('hex'), first = path.join(ROOT, '.watch', packet, 'first');
   try {
     await withTools(dir, async t => {
-      const got = await t.frames(videoOf(dir, run), sheets.flatMap(s => [...s.cells, ...s.strip]).map(view.at), 'frames');
+      // 只有正中央局部要原尺寸，别的格子最宽八百来个点：4K 片子不必每帧都存一张 4K 图
+      const got = await t.frames(videoOf(dir, run), sheets.flatMap(s => [...s.cells, ...s.even, ...s.strip]).map(view.at), 'frames', 1600);
+      const full = await t.frames(videoOf(dir, run), sheets.map(s => view.at(s.crop)), 'full');
       const pic = f => ({ file: got.get(view.at(f)), frame: f });
       fs.mkdirSync(first, { recursive: true });
-      await t.draw({ sheets: sheets.map(s => ({ ...s, out: path.join(first, s.file), cells: s.cells.map(pic), crop: pic(s.crop), strip: s.strip.map(pic) })) });
+      await t.draw({ sheets: sheets.map(s => ({ ...s, out: path.join(first, s.file), cells: s.cells.map(pic), crop: { file: full.get(view.at(s.crop)), frame: s.crop }, even: s.even.map(pic), strip: s.strip.map(pic) })) });
     });
     const codes = shot => Object.fromEntries(sheets.filter(s => s.shot === shot).map(s => [s.file, '']));
     writeJson(path.join(first, 'answers.json'), { format: FORMATS.first, packet, watcher: '', shots: view.shots.map(s => ({ id: s.id, codes: codes(s.id), sees: '' })), retell: '', unclear: [] });
@@ -116,7 +120,7 @@ const firstTask = (sheets, shots, fps) => `# 第一遍：只看图
 
 ## 图怎么看
 
-每个镜头一张图，超过 ${LONG_SHOT_SEC} 秒的镜头分成几张。前三格是开头、中间、结尾三个瞬间；标着 CENTER 的那一格是中间那个瞬间正中央的原尺寸局部，用来看细节；最下面一排是中间前后连续的几个瞬间，从左到右每格隔 1/12 秒，用来看动作。每格上方印着帧号，图的左上角印着镜头号和起止帧，右上角是一个四位码。
+每个镜头一张图，超过 ${LONG_SHOT_SEC} 秒的镜头分成几张。前三格是开头、中间、结尾三个瞬间；标着 CENTER 的那一格是中间那个瞬间正中央的原尺寸局部，用来看细节；倒数第二排是从头到尾均匀取的几格，用来看中间发生过什么；最下面一排是中间前后连续的几个瞬间，从左到右每格隔 1/12 秒，用来看动作。每格上方印着帧号，图的左上角印着镜头号和起止帧，右上角是一个四位码。
 
 | 镜头 | 起止帧 | 时长 | 图 |
 |---|---|---|---|
@@ -160,6 +164,7 @@ export function checkFirst(state, a) {
   return bad.filter(Boolean);
 }
 
+const asks = x => [x?.questions ?? []].flat().map(Number);
 const certainOf = v => ({ true: true, false: false, 确定: true, 不确定: false })[String(v)];
 
 export function checkSecond(state, view, a) {
@@ -170,7 +175,7 @@ export function checkSecond(state, view, a) {
     const r = rows.get(s.id);
     if (!r) { bad.push(`${s.id} 没有答`); continue; }
     for (const n of asked) {
-      const v = r.answers?.[n], mine = issues.some(x => x?.shot === s.id && Number(x.question) === n);
+      const v = r.answers?.[n], mine = issues.some(x => x?.shot === s.id && asks(x).includes(n));
       if (!WATCH_ANSWERS.includes(v)) bad.push(`${s.id} 第 ${n} 题${isStr(v) ? `答的是「${v}」` : '没有答'}：只能写 ${WATCH_ANSWERS.join(' / ')}`);
       else if (v === '否' && !mine) bad.push(`${s.id} 第 ${n} 题答了「否」，issues 里没有对应的一条（写清哪一帧、什么位置）`);
       else if (v !== '否' && mine) bad.push(`${s.id} 第 ${n} 题答的是「${v}」，issues 里却写了它的毛病：两处要对得上`);
@@ -179,7 +184,7 @@ export function checkSecond(state, view, a) {
   issues.forEach((x, i) => {
     const s = view.shots.find(v => v.id === x?.shot), at = `issues 第 ${i + 1} 条${s ? `（${s.id}）` : ''}`;
     if (!s) { bad.push(`${at} 没写是哪个镜头（shot）`); return; }
-    if (!asked.includes(Number(x.question))) bad.push(`${at} 没写是第几题（question：${asked.join(' / ')}）`);
+    if (!asks(x).length || asks(x).some(n => !asked.includes(n))) bad.push(`${at} 没写是第几题（questions 写题号的数组，只能是 ${asked.join(' / ')}）`);
     if (!Number.isInteger(x.frame)) bad.push(`${at} 没写哪一帧（frame，照图上印的帧号）`);
     else if (x.frame < s.in || x.frame >= s.out) bad.push(`${at} 写的第 ${x.frame} 帧不在这个镜头里（${s.in}–${s.out - 1}）`);
     for (const [k, what] of [['place', '画面哪个位置'], ['problem', '看到了什么'], ['should', '本来该看到什么']]) if (!isStr(x[k])) bad.push(`${at} 没写${what}（${k}）`);
@@ -296,9 +301,9 @@ ${asked.map(q => `${q.n}. ${q.name}：${q.ask}`).join('\n')}
 
 ## 规矩
 
-- 每个「否」在 answers.json 的 issues 里至少写一条，写成这样：
-  { "shot": "镜头号", "question": 题号, "frame": 图上印的帧号, "place": "画面哪个位置", "problem": "看到了什么", "should": "本来该看到什么", "certain": true 或 false }
-- 只说看到的现象，不说该怎么改。拿不准的写 "certain": false。
+- 每个「否」都要在 answers.json 的 issues 里有交代。一件事只写一条：同一件事让这一镜好几道题都答「否」，就把这几题的题号都写进 questions；不同的事分开写。写成这样：
+  { "shot": "镜头号", "questions": [题号, 题号], "frame": 图上印的帧号, "place": "画面哪个位置", "problem": "看到了什么", "should": "本来该看到什么", "certain": true 或 false }
+- 只说看到的现象，不说该怎么改。拿不准的写 "certain": false。图上两格之间还有没取到的画面：说明里写的是一闪而过的事，图上没见着，也写 false。
 - 看不清就答「看不清」：不算通过，也不算毛病。
 - 连续几格里正在进行的动作不要当成错。安静、留白、简单、暗，本身不是毛病。没有问题就不写，不要凑数。
 - top 写最该先改的，最多五条，按严重程度排，带镜头号；没有就留空。
@@ -340,8 +345,8 @@ export function watchRecord(view, state, a, number) {
       top: (Array.isArray(a.top) ? a.top : []).filter(isStr).slice(0, 5), verdict: a.verdict,
     },
     issues: a.issues.map(x => {
-      const q = WATCH_QUESTIONS.find(v => v.n === Number(x.question)), certain = certainOf(x.certain);
-      return { id: number('W'), shot: x.shot, frame: x.frame, question: q.n, problem: `${x.place.trim()}：${x.problem.trim()}`, expected: x.should.trim(), certain, source: 'watch', priority: q.must && certain ? 'P1' : 'P2', status: 'open' };
+      const qs = WATCH_QUESTIONS.filter(q => asks(x).includes(q.n)), certain = certainOf(x.certain);
+      return { id: number('W'), shot: x.shot, frame: x.frame, questions: qs.map(q => q.n), problem: `${x.place.trim()}：${x.problem.trim()}`, expected: x.should.trim(), certain, source: 'watch', priority: certain && qs.some(q => q.must) ? 'P1' : 'P2', status: 'open' };
     }),
   };
 }
@@ -389,7 +394,7 @@ export function whatChanged(film, x, outRoot) {
   } else { a = video(old, shotOld); b = video(now, shotNow); }
   if (!a.length || !b.length) return { run: now.id, changed: 'unknown' };
   if (!same(a, b)) return { run: now.id, changed: 'picture' };
-  const heard = x.source === 'human' || WATCH_QUESTIONS.find(q => q.n === x.question)?.sound;
+  const heard = x.source === 'human' || WATCH_QUESTIONS.some(q => q.sound && x.questions?.includes(q.n));
   if (heard && (old.run.audioHash ?? null) !== (now.run.audioHash ?? null)) return { run: now.id, changed: 'sound' };
   throw new FilmError(EXIT.CONTRACT, 'settle-unchanged', `${x.id} 说改了，但${x.shot ? ` ${x.shot} 的` : '整片的'}画面${heard ? '和声音都' : ''}和${before === x.run ? '提毛病' : '上次看'}那一版一模一样（${old.id} → ${now.id}）`,
     `只改镜头说明不算改。真改了画面${heard ? '或声音' : ''}再重出：${REMAKE[kind]} ${film.relDir}`);

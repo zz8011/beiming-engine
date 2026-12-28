@@ -56,10 +56,11 @@ test('issue.schema.json 的取值与 vocab.js 一致，必填项与 validateIssu
   const whole = { id: 'H1', scope: 'film', problem: '配乐太吵', priority: 'P1', source: 'human' };
   assert.deepEqual(validateIssue(whole, { film }), []);
   assert.ok(validateIssue({ ...whole, frame: 3 }, { film }).some(d => d.code === 'issue-frames'));
-  const seen = { id: 'W1', frame: 101, shot: 'B', problem: '脚没穿进鞋里', expected: '脚在鞋里', question: 4, certain: true, priority: 'P1', source: 'watch', status: 'open' };
+  const seen = { id: 'W1', frame: 101, shot: 'B', problem: '脚没穿进鞋里', expected: '脚在鞋里', questions: [4], certain: true, priority: 'P1', source: 'watch', status: 'open' };
   assert.deepEqual(validateIssue(seen, { film }), []);
   for (const k of [...Object.keys(whole), ...Object.keys(seen)]) assert.ok(Object.hasOwn(s.properties, k), `schema 缺字段 ${k}`);
-  assert.equal(s.properties.question.maximum, WATCH_QUESTIONS.length);
+  assert.equal(s.properties.questions.items.maximum, WATCH_QUESTIONS.length);
+  for (const questions of [4, [], [10]]) assert.ok(validateIssue({ ...seen, questions }, { film }).some(d => d.code === 'issue-questions'), JSON.stringify(questions));
 });
 
 test('README.md 的状态文字与关口和 state.js / review.js 一致；同目录的文档都在', () => {

@@ -213,7 +213,7 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:
 body{display:flex;align-items:center;justify-content:center;overflow:hidden}
 .stage{position:relative;width:min(100vw,calc(100vh*__W__/__H__));aspect-ratio:__W__/__H__}
 video{width:100%;height:100%;display:block;background:#000}
-.top{position:absolute;left:16px;top:14px;right:140px;font-size:13px;line-height:1.5;color:var(--dim);transition:opacity .4s;pointer-events:none}
+.top{position:absolute;left:16px;top:14px;right:140px;font-size:13px;line-height:1.5;color:var(--dim);text-shadow:0 0 4px var(--bg),0 0 8px var(--bg);transition:opacity .4s;pointer-events:none}
 .top b{color:var(--fg);font-weight:500;font-size:14px}
 .top .aigc{display:inline-block;margin-top:4px;padding:1px 8px;border:1px solid var(--faint);border-radius:999px;font-size:11px}
 .ui{position:absolute;left:0;right:0;bottom:0;padding:22px 16px 12px;background:linear-gradient(transparent,rgba(13,14,28,.78));transition:opacity .4s}
@@ -227,7 +227,7 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .bar{height:4px;border-radius:2px;background:var(--faint);position:relative}
 .bar i{position:absolute;left:0;top:0;bottom:0;background:var(--accent);border-radius:2px;width:0}
 .shots{position:relative;height:14px;margin-top:6px;font-size:10px;color:var(--dim)}
-.shots span{position:absolute;top:0;bottom:0;border-left:1px solid var(--faint);padding-left:4px;overflow:hidden;white-space:nowrap}
+.shots span{position:absolute;top:0;bottom:0;box-sizing:border-box;border-left:1px solid var(--faint);padding-left:4px;overflow:hidden;white-space:nowrap}
 .shots span.cut{border-left:2px solid var(--cut)}
 .t{font-size:12px;color:var(--dim);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
 .t b{color:var(--fg);font-weight:500}
@@ -334,6 +334,7 @@ body.review{display:grid;grid-template:"stage notice" auto "stage side" minmax(0
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
   if (!reduce) v.play().catch(() => { v.muted = true; snd.style.display = 'block'; v.play().catch(() => {}); });
   label(); draw();
+  for (const el of sh.children) if (el.scrollWidth > el.clientWidth) el.textContent = '';   // 太短的镜头写不下镜头号：不写，免得压到旁边；悬停照样看得到
   addEventListener('keydown', e => {
     const k = e.key;
     if (e.code === 'Space' && e.target.closest?.('.side button')) return;   // 用键盘选中清单里的一条时，空格是点它

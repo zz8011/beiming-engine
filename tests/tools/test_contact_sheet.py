@@ -20,7 +20,7 @@ except ImportError:
 
 @unittest.skipUnless(HAS_PIL, '缺少 Pillow')
 class WatchSheetsTests(unittest.TestCase):
-    def draw(self, tmp, sizes, strip):
+    def draw(self, tmp, sizes, even, strip):
         files = []
         for i, size in enumerate(sizes):
             files.append(str(Path(tmp) / f'{i}.png'))
@@ -28,16 +28,16 @@ class WatchSheetsTests(unittest.TestCase):
         out = Path(tmp) / 'sheet.jpg'
         cells = [{'file': files[0], 'frame': 7}] * 3
         n = cs.watch_sheets({'sheets': [{'out': str(out), 'shot': 'S1', 'frames': [7, 7], 'code': 'AB34', 'cells': cells, 'crop': cells[0],
-                                         'strip': [{'file': files[0], 'frame': 7}] * strip}]})
+                                         'even': cells[:1] * even, 'strip': cells[:1] * strip}]})
         self.assertEqual(n, (1, 0))
         return Image.open(out)
 
     def test_wide_two_by_two_tall_four_in_a_row(self):
         with tempfile.TemporaryDirectory(prefix='watch-sheet-') as tmp:
-            wide = self.draw(tmp, [(1920, 1080)], 5)
-            self.assertEqual(wide.size, (1600, 44 + 2 * (448 + 24) + 176 + 24))
+            wide = self.draw(tmp, [(1920, 1080)], 8, 5)
+            self.assertEqual(wide.size, (1600, 44 + 2 * (448 + 24) + 109 + 24 + 176 + 24))
             self.assertLess(max(wide.getpixel((800, 300))), 60, '左右两格之间要有缝')
-            tall = self.draw(tmp, [(540, 960)], 1)     # 只有一帧的镜头：连续几格只剩一格
+            tall = self.draw(tmp, [(540, 960)], 1, 1)     # 只有一帧的镜头：两排小格各剩一格
             self.assertEqual(tall.width, 1600)
             self.assertGreater(tall.getpixel((100, 300))[0], 150)
             self.assertLess(max(tall.getpixel((1000, tall.height - 100))), 60)

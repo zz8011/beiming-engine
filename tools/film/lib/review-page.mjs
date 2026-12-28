@@ -1,7 +1,7 @@
 // 北冥仓库 · 出片编排 · 送审页：走看片流程的作品，播放页旁边多一栏，负责人打开就知道这一版有没有人看过、还有什么要自己定。
 //   reviewPanel(film, { id, dir, run }, outRoot)   播放页清单（work/player.json）的 review 段；老作品返回 null，页面照旧
 //   refreshPage(film, r, outRoot, warnings)        看完片、记了着落、记了负责人的话以后，把那次运行的 player.html 重做一遍（不重渲）
-// 从上到下：谁看过、是不是小样 → 要负责人自己确认的 → 还没好的 → 改了没再看的 → 参考意见 → 解释过的 → 看不清的 → 修前修后 → 改过的镜头说明 → 没人查过的。
+// 从上到下：谁看过、是不是小样 → 要负责人自己确认的 → 负责人提过、已经改好的 → 还没好的 → 改了没再看的 → 参考意见 → 解释过的 → 看不清的 → 修前修后 → 改过的镜头说明 → 没人查过的。
 import fs from 'node:fs';
 import path from 'node:path';
 import { WATCH_FILE, issueLine, mustSettle, runOf, skippedFlow, watchCanJudge } from '../../../engine/production/flow.js';
@@ -41,6 +41,7 @@ export function reviewPanel(film, { id, dir, run }, outRoot) {
   const open = flow.issues.filter(x => x.state === 'open'), last = watched?.watch;
   const groups = [
     ['请你确认：改过了，要你自己看、自己听', fixed.filter(byHand).map(x => item(x, how(x)))],
+    ['你提过的，改好了', flow.issues.filter(x => x.source === 'human' && x.state === 'verified').map(x => item(x, `${how(x)}${x.recheck?.ok ? '。看片代理比过修前修后，认为改好了' : ''}`))],
     ['还没好的', open.filter(mustSettle).map(x => item(x, x.recheck ? '说改好了，再看还是没好' : should(x)))],
     ['改过了，还没有人再看', fixed.filter(x => !byHand(x)).map(x => item(x, how(x)))],
     ['看片代理的参考意见，不挡出片', open.filter(x => !mustSettle(x)).map(x => item(x, should(x)))],

@@ -218,7 +218,7 @@ export function validateIssue(issue, { film = null, path = 'issue' } = {}) {
   if (issue.region !== undefined && !(Array.isArray(issue.region) && issue.region.length === 4 && issue.region.every(v => typeof v === 'number' && v >= 0 && v <= 1))) {
     err('issue-region', `${path}.region`, 'region 是画面比例坐标 [x, y, w, h]，都在 0–1 之间');
   }
-  if (issue.question !== undefined && !WATCH_QUESTIONS.some(q => q.n === issue.question)) err('issue-question', `${path}.question`, `question 是看片九题的题号 1–${WATCH_QUESTIONS.length}`);
+  if (issue.questions !== undefined && !(Array.isArray(issue.questions) && issue.questions.length && issue.questions.every(n => WATCH_QUESTIONS.some(q => q.n === n)))) err('issue-questions', `${path}.questions`, `questions 是看片九题的题号数组，题号 1–${WATCH_QUESTIONS.length}`);
   if (issue.certain !== undefined && typeof issue.certain !== 'boolean') err('issue-certain', `${path}.certain`, 'certain 是 true（确定）或 false（不确定）');
   if (issue.source !== undefined && !['watch', 'human'].includes(issue.source)) err('issue-source', `${path}.source`, 'source 是 watch（看片代理提的）或 human（人提的）');
   if (issue.expected !== undefined && !isStr(issue.expected)) err('issue-expected', `${path}.expected`, 'expected 写本来该看到什么');
