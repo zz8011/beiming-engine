@@ -444,7 +444,7 @@ test('film stats：按路线与作品站分类汇总——作品数、终渲版�
   assert.equal(r.code, 0, r.stderr);
   assert.equal(r.json.command, 'film stats');
   const d = r.json.data;
-  assert.deepEqual(d.totals, { films: 3, finals: 4, finalsQaPassed: 3, filmsWithReviews: 2, reviews: 4, invalidReviews: 0, approvedFilms: 1, rejects: 2, unlocatedRejects: 1 });
+  assert.deepEqual(d.totals, { films: 3, finals: 4, finalsQaPassed: 3, filmsWithReviews: 2, reviews: 4, watches: 0, settles: 0, invalidReviews: 0, approvedFilms: 1, rejects: 2, unlocatedRejects: 1 });
   assert.deepEqual(d.types.map(t => t.route), ['a', 'c']);
   const [a, c] = d.types;
   assert.match(a.brand, /北冥风格路线/);

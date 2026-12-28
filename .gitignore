@@ -1,5 +1,7 @@
 node_modules
 out/
+# 看片材料（beiming film review watch）：放在最外层，路径里不带片名
+.watch/
 audio/check/
 audio/stems/
 audio/samples/

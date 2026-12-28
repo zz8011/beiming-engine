@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """联系表（接触印）：把一次运行的若干帧拼成一张审片图——概览格子 + 切点逐帧条 + 镜头时间条。
 
-两种用法：
+三种用法：
   python tools/contact_sheet.py <输出.jpg> --manifest <清单.json> [--width 400]
       清单由 node tools/film/cli.mjs 写（build / animatic / stills / render 都会调用）：
       { title, film, run, profile, kind, final, width, height, fps, frames, shots: [{id, in, out}], cuts: [帧号],
@@ -10,6 +10,12 @@
       标题、画幅、帧率、时长全部来自清单（清单来自 film.json 与本次运行），本脚本不写死任何一部片子。
   python tools/contact_sheet.py <输出.jpg> a.jpg b.jpg … [--cols 4] [--w 480]
       旧用法：按给定顺序拼图，每格上方标文件名（Windows 反斜杠路径也只显示文件名）。
+  python tools/contact_sheet.py --watch <清单.json>
+      看片用的图（beiming film review watch / answer 调用），一次拼好几张，只印镜头号、帧号和随机码：
+      sheets: [{ out, shot, frames: [起, 止], code, cells: [{file, frame}×3], crop: {file, frame}, strip: [{file, frame}…] }]
+        每镜一张：开头、中间、结尾三格，中间那帧正中央的原尺寸局部一格，最下面一排是中间前后连续的几帧
+      pairs: [{ out, id, code, left: {file, strip: […]}, right: {file, strip: […]} }]
+        修前修后并排：两边先缩到同样大小再放大，免得哪一边只因为更清楚就被选中；不印帧号，看不出哪边是新的
 
 只用 Pillow。字体：逐段检查字形覆盖，依次试 BEIMING_CJK_FONT（与声音自检图共用的中文字体设置）、系统里同时含中文与拉丁字母的字体
 （macOS 冬青黑体 / 华文黑体、Linux Noto Sans CJK / 文泉驿、Windows 微软雅黑 / 黑体）、系统拉丁字体，最后用 Pillow 自带字体；
@@ -289,6 +295,86 @@ def manifest_sheet(out, m, tile_w):
     return sheet.size
 
 
+CAP_H = 24      # 看片图每格上方写帧号的一条
+GAP = 8         # 看片图格子之间的缝：贴在一起容易看成一整张
+
+
+def save_jpeg(im, out):
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        im.save(out, quality=90, optimize=True)
+    except Exception as e:
+        raise SheetError(f'写不了 {out}：{e}')
+
+
+def center_crop(Image, im, w, h):
+    """正中央 w×h 的原尺寸局部；原图更小时整张放上去，四周留底色。"""
+    cw, ch = min(w, im.width), min(h, im.height)
+    x, y = (im.width - cw) // 2, (im.height - ch) // 2
+    cell = Image.new('RGB', (w, h), PANEL)
+    cell.paste(im.crop((x, y, x + cw, y + ch)), ((w - cw) // 2, (h - ch) // 2))
+    return cell
+
+
+def watch_sheets(m):
+    Image, ImageDraw, ImageFont = load_pil()
+    F = Fonts(Image, ImageDraw, ImageFont)
+
+    def canvas(w, h, heads):
+        im = Image.new('RGB', (w, h), BG)
+        d = ImageDraw.Draw(im)
+        for x, text in heads:
+            font = F.pick(26, text)
+            if not font:
+                raise SheetError('找不到能写标注的字体（Pillow 太旧且系统没有可用字体）：升级 Pillow ≥ 10.1，或设 BEIMING_CJK_FONT=<字体文件>')
+            d.text((x, 8), text, font=font, fill=FG)
+        return im, d
+
+    small = F.pick(17, 'F0123456789 CENTER 1:1')
+    for s in m.get('sheets') or []:
+        first = open_rgb(Image, s['cells'][0]['file'])
+        W, H = first.size
+        cols = 2 if W >= 1.2 * H else 4                       # 横的排两行两列，竖的、方的排一行四格
+        w = (1600 - GAP * (cols - 1)) // cols
+        h = round(w * H / W)
+        cells = [(c, fit(Image, open_rgb(Image, c['file']), w, h), f"F{c['frame']}") for c in s['cells']]
+        cells.append((s['crop'], center_crop(Image, open_rgb(Image, s['crop']['file']), w, h), f"F{s['crop']['frame']} CENTER 1:1"))
+        sw = (1600 - GAP * 4) // 5
+        sh = round(sw * H / W)
+        rows = 4 // cols
+        a, b = s['frames']
+        im, d = canvas(1600, 44 + rows * (h + CAP_H) + sh + CAP_H, [(12, f"{s['shot']}   F{a}-{b}"), (1440, s['code'])])
+        for k, (_, pic, label) in enumerate(cells):
+            x, y = (k % cols) * (w + GAP), 44 + (k // cols) * (h + CAP_H)
+            d.text((x + 8, y + 2), label, font=small, fill=FG)
+            im.paste(pic, (x, y + CAP_H))
+        y = 44 + rows * (h + CAP_H)
+        for k, c in enumerate(s['strip']):
+            x = k * (sw + GAP)
+            d.text((x + 8, y + 2), f"F{c['frame']}", font=small, fill=FG)
+            im.paste(fit(Image, open_rgb(Image, c['file']), sw, sh), (x, y + CAP_H))
+        save_jpeg(im, s['out'])
+
+    for p in m.get('pairs') or []:
+        sides = [p['left'], p['right']]
+        sizes = [open_rgb(Image, s['file']).size for s in sides]
+        common = min(sizes)                                    # 画质从简的那一边的大小
+        W, H = common
+        w = 800 if W >= H else 480
+        h = round(w * H / W)
+        sw = (w - GAP * 4) // 5
+        sh = round(sw * H / W) if any(s.get('strip') for s in sides) else 0
+        im, d = canvas(2 * w + 24, 44 + h + GAP + sh, [(12, f"{p['id']}  LEFT"), (w + 36, 'RIGHT'), (2 * w - 118, p['code'])])
+        for k, s in enumerate(sides):
+            x = k * (w + 24)
+            im.paste(fit(Image, fit(Image, open_rgb(Image, s['file']), *common), w, h), (x, 44))
+            for i, f in enumerate(s.get('strip') or []):
+                im.paste(fit(Image, fit(Image, open_rgb(Image, f), *common), sw, sh), (x + i * (sw + GAP), 44 + h + GAP))
+        save_jpeg(im, p['out'])
+    return len(m.get('sheets') or []), len(m.get('pairs') or [])
+
+
 def legacy_sheet(out, files, cols, width):
     Image, ImageDraw, ImageFont = load_pil()
     if not files:
@@ -340,9 +426,10 @@ def main(argv):
         print(__doc__.strip())
         return 0
     ap, CliError = strict_parser(prog='python tools/contact_sheet.py')
-    ap.add_argument('out', help='输出 JPEG 路径')
+    ap.add_argument('out', nargs='?', help='输出 JPEG 路径（--watch 时不写）')
     ap.add_argument('images', nargs='*', help='旧用法：按顺序拼的图片')
     ap.add_argument('--manifest', help='film CLI 写的清单 JSON')
+    ap.add_argument('--watch', help='看片图的清单 JSON（beiming film review watch / answer 写）')
     ap.add_argument('--width', type=int, default=0, help='新用法：概览每格的宽（像素，默认横屏 400 / 竖屏 220）')
     ap.add_argument('--cols', type=int, default=4, help='旧用法：每行几格（默认 4）')
     ap.add_argument('--w', type=int, default=480, help='旧用法：每格宽（默认 480）')
@@ -354,20 +441,31 @@ def main(argv):
         if CliError is not None and isinstance(e, CliError):
             die(f'用法错误：{e.message}（{e.hint or "加 --help 看用法"}）', 2)
         raise
-    out = Path(a.out)
+    if a.watch and (a.out or a.manifest):
+        die('用法错误：--watch 单独用，输出路径写在清单里', 2)
+    if not a.watch and not a.out:
+        die('用法错误：缺输出路径（加 --help 看用法）', 2)
+
+    def read_manifest(file):
+        try:
+            m = json.loads(Path(file).read_text(encoding='utf-8'))
+        except Exception as e:
+            die(f'读不了清单 {file}：{e}', 2)
+        if not isinstance(m, dict):
+            die(f'清单 {file} 顶层必须是对象', 2)
+        return m
+
     try:
+        if a.watch:
+            print('看片图 %d 张，并排图 %d 张' % watch_sheets(read_manifest(a.watch)))
+            return 0
+        out = Path(a.out)
         if a.manifest:
             if a.images:
                 die('用法错误：--manifest 与图片列表只能用一种', 2)
             if a.width and not 64 <= a.width <= 2000:
                 die('用法错误：--width 要在 64–2000 之间', 2)
-            try:
-                m = json.loads(Path(a.manifest).read_text(encoding='utf-8'))
-            except Exception as e:
-                die(f'读不了清单 {a.manifest}：{e}', 2)
-            if not isinstance(m, dict):
-                die(f'清单 {a.manifest} 顶层必须是对象', 2)
-            size = manifest_sheet(out, m, a.width)
+            size = manifest_sheet(out, read_manifest(a.manifest), a.width)
         else:
             if not a.images:
                 die('用法错误：要么给 --manifest <清单.json>，要么给至少一张图（旧用法：out.jpg a.jpg b.jpg …）', 2)

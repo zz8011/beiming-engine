@@ -222,7 +222,7 @@ Three 适配器先包装现有镜头，不直接改写其全局 `update(t,f)` �
 | `projectId`、`shotId`（整片写 `film`）、`route`、`backend` | 身份；`route` 取注册表 id |
 | `sourceCommit`、`dirty`、`argv`、`tools{node, playwright, browser, ffmpeg, python?, r3d?}` | 来源与工具版本 |
 | `actualDevice`、`actualGraphicsBackend`、`actualEncoder`、`softwareFallback` | 实际执行证据（rendered / passed / accepted 必填前三项） |
-| `output{path, sha256, width, height, fps, frames, pixFmt, color}`、`frameHashes`、`timing{阶段: 秒}` | 产物与耗时 |
+| `output{path, sha256, width, height, fps, frames, pixFmt, color}`、`frameHashes`、`audioHash`（声音解码后的指纹，没有音轨是 null）、`timing{阶段: 秒}` | 产物与耗时 |
 | `technicalAcceptance{status, evidence[]}` | 渲染器只写 `not-run`；`passed` 必须指向一份可解析、`ok: true` 的 QA 报告（`tools/qa` 写的仓库相对路径，或相对运行目录的 `qa/report.json`） |
 | `creativeAcceptance{status, reviews[]}` | `status`：`not-reviewed` / `ai-reviewed` / `rejected` / `accepted`；`reviews[]` 每条 `{ reviewerKind: human \| ai, reviewer, decision, quote, source{kind, ref, at}, scores?, vetoes?, evidenceFrames?, record? }`（`scores` / `vetoes` 的 id 见 [docs/creative-review/SCORING-GUIDE.md](../creative-review/SCORING-GUIDE.md) §1）。AI 只能 `comment`；`accepted` 至少要一条人工 `approve`，带审阅人原话与出处。出片编排用 `creativeAcceptanceOf(作品, { runShas })`（`engine/production/state.js`）从审片记录生成，不手拼 |
 

@@ -71,6 +71,8 @@ async function filmRow(dir, name, meta, warnings, L) {
   const film = await resolveFilm(L, { dir, id, raw: raw || {} });
   const { records } = readReviews(dir, { film });
   const valid = records.filter(r => r.valid);
+  // 看片代理的答卷、助手记的着落也是审片记录：单独数，别把「审片记录几条」撑大
+  const watches = valid.filter(r => r.record.watch).length, settles = valid.filter(r => r.record.settles && !r.record.watch).length;
   const rejects = valid.filter(r => r.record.decision === 'reject');
   const layers = {};
   for (const r of rejects) for (const x of r.record.issues || []) if (x?.layer) count(layers, x.layer);
@@ -84,7 +86,7 @@ async function filmRow(dir, name, meta, warnings, L) {
     id, dir: name, title: typeof raw?.title === 'string' ? raw.title : null, route: normalizeRoute(raw?.route)?.id ?? null,
     family: meta.families.some(f => f.key === family) ? family : null,
     finals: summaries.length, finalsQaPassed: summaries.filter(x => x.qa?.status === 'passed').length,
-    reviews: valid.length, invalidReviews: records.length - valid.length,
+    reviews: valid.length - watches - settles, watches, settles, invalidReviews: records.length - valid.length,
     approved: gateVerdict(records, 'final', film).status === 'approved',
     rejects: rejects.length, unlocatedRejects: rejects.filter(r => !(r.record.issues || []).some(x => x?.layer)).length,
     rejectLayers: layers, passedButRejected,
@@ -122,7 +124,7 @@ export async function statsCommand(opts, positionals) {
   });
   const totals = {
     films: rows.length, finals: sum(rows, 'finals'), finalsQaPassed: sum(rows, 'finalsQaPassed'),
-    filmsWithReviews: rows.filter(r => r.reviews > 0).length, reviews: sum(rows, 'reviews'), invalidReviews: sum(rows, 'invalidReviews'),
+    filmsWithReviews: rows.filter(r => r.reviews > 0).length, reviews: sum(rows, 'reviews'), watches: sum(rows, 'watches'), settles: sum(rows, 'settles'), invalidReviews: sum(rows, 'invalidReviews'),
     approvedFilms: rows.filter(r => r.approved).length, rejects: sum(rows, 'rejects'), unlocatedRejects: sum(rows, 'unlocatedRejects'),
   };
   const passedButRejected = rows.flatMap(r => r.passedButRejected);
@@ -137,7 +139,7 @@ export async function statsCommand(opts, positionals) {
   const lines = [
     `片型表：${shownRoot}`,
     `${totals.films} 部作品 · 终渲 ${totals.finals} 版，其中机器 QA 通过 ${totals.finalsQaPassed} 版 · 用户认可 ${totals.approvedFilms} 部`,
-    `有审片记录的作品 ${totals.filmsWithReviews} 部 · 审片记录 ${totals.reviews} 条 · 打回 ${totals.rejects} 条${totals.invalidReviews ? ` · 另有 ${totals.invalidReviews} 条不合格的记录没有计入` : ''}`,
+    `有审片记录的作品 ${totals.filmsWithReviews} 部 · 审片记录 ${totals.reviews} 条 · 打回 ${totals.rejects} 条${totals.watches ? ` · 看片 ${totals.watches} 次` : ''}${totals.settles ? ` · 记着落 ${totals.settles} 次` : ''}${totals.invalidReviews ? ` · 另有 ${totals.invalidReviews} 条不合格的记录没有计入` : ''}`,
   ];
   for (const t of types) {
     lines.push('', `${t.brand}${t.route ? `（${t.route}）` : ''}：作品 ${t.films} 部 · 终渲 ${t.finals} 版 · 机器 QA 通过 ${t.finalsQaPassed} 版 · 用户认可 ${t.approvedFilms} 部 · 打回 ${t.rejects} 条`);

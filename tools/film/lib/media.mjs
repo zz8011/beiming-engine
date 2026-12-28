@@ -1,6 +1,7 @@
 // 北冥仓库 · 出片编排 · 媒体工具（全部经 FFmpeg / ffprobe，路径与参数都不经 shell）：
 //   probe(file)                  ffprobe 完整解码计数：{ width, height, fps, frames, duration, pixFmt, color{range,space,transfer,primaries}, audio{codec,rate,channels}|null }
 //   framemd5(file)               解码后逐帧 md5（写进 run.json 的 frameHashes，复现时逐帧比对）
+//   audioMd5(file)               声音解码后的 md5（写进 run.json 的 audioHash，「声音改没改」看它；四条路线同一个写法）
 //   videoStreamSha256(exec, file) 视频首流码流 SHA-256（与 engine/render/lib/video-stream-hash.mjs 同口径，不受容器元数据修改影响）
 //   extractFrames(file, frames, dir)   一次解码按帧号取出 PNG（联系表、海报只用本次运行的帧；按色彩标记精确换算成 RGB）
 //   encodeWeb({ src, audioFrom, out, fps })   网页版：H.264 High@4.1、GOP 2 秒、faststart；色彩一次性转成 BT.709 有限范围并写全四个标签；
@@ -90,6 +91,11 @@ export async function framemd5(exec, file) {
   } finally {
     fs.rmSync(tmp, { force: true });
   }
+}
+
+export async function audioMd5(exec, file) {
+  const r = await exec(FFMPEG(), ['-hide_banner', '-loglevel', 'error', '-i', file, '-map', '0:a:0', '-f', 'md5', '-'], { label: '声音指纹', quiet: true, timeoutSec: 600, sweep: false });
+  return /MD5=([0-9a-f]{32})/i.exec(r.stdout)[1];
 }
 
 export async function videoStreamSha256(exec, file) {

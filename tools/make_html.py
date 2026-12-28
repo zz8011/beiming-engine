@@ -15,7 +15,9 @@
   （超过 300 MB 报错：浏览器单个字符串放不下）；never 一律引用（播放页与视频要放在一起）。
 播放：先有声自动播放，被浏览器拦下就转静音并显示「开启声音」；系统开了「减少动态效果」时不自动播放；结束后停在最后一帧。
 按键：空格 / K 播放暂停 · ← → 逐帧（会暂停）· Shift + ← → 上一个 / 下一个切点 · Home / End · M 静音 · F 全屏 · I 片子信息。
-进度条下方是镜头分段与切点；右下角是时间码（时:分:秒:帧）与帧号——审片意见按帧号写（beiming film review … --issues "72: …"）。
+进度条下方是镜头分段与切点；右下角是时间码（时:分:秒:帧）与帧号——审片意见按帧号或时间写（beiming film review … --issues "72: …；00:47 …"）。
+送审：--meta 里有 review 段的（走看片流程的作品，tools/film/lib/review-page.mjs 写），旁边多一栏：谁看过这一版、还有什么要自己定；
+  点一条就停在那一帧。手机上排在视频下面，视频留在屏幕顶上。没有 review 段的页面不变。
 退出码：0 成功；1 读写失败；2 用法错误；3 缺 ffprobe 且没有别的画幅来源。出错只打印一行原因。stdout / stderr 一律 UTF-8。
 ffprobe 认环境变量 FFPROBE（与 tools/env/lib/ffmpeg.mjs 同一口径）。
 """
@@ -178,7 +180,12 @@ def main(argv):
         reel = ''
         video_src = os.path.relpath(src.resolve(), dst.resolve().parent).replace(os.sep, '/')
 
-    public = {k: meta.get(k) for k in ('title', 'film', 'run', 'kind', 'final', 'profile', 'fps', 'frames', 'width', 'height', 'duration', 'shots', 'cuts', 'aigc')}
+    try:
+        for p in (meta.get('review') or {}).get('pairs', []):   # 修前修后的图总是内嵌：页面单独拿走也看得到
+            p['src'] = 'data:image/jpeg;base64,' + base64.b64encode((dst.parent / p.pop('file')).read_bytes()).decode('ascii')
+    except OSError as e:
+        die(f'读不了修前修后的图：{e}', 1)
+    public = {k: meta.get(k) for k in ('title', 'film', 'run', 'kind', 'final', 'profile', 'fps', 'frames', 'width', 'height', 'duration', 'shots', 'cuts', 'aigc', 'review')}
     page = (HTML.replace('__TITLE__', html.escape(meta['title']))
             .replace('__W__', str(int(meta['width']))).replace('__H__', str(int(meta['height'])))
             .replace('__META__', json.dumps(public, ensure_ascii=False).replace('</', '<\\/'))
@@ -228,6 +235,28 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   background:rgba(13,14,28,.88);border:1px solid var(--faint);border-radius:10px;padding:10px 14px;color:var(--dim)}
 #info b{color:var(--fg);font-weight:500}
 #info table{border-collapse:collapse;margin-top:6px}#info td{padding:0 10px 0 0;font-variant-numeric:tabular-nums}
+/* 送审：右边一栏；窄屏先是结论，再是视频（留在屏幕顶上），再是清单 */
+body.review{display:grid;grid-template:"stage notice" auto "stage side" minmax(0,1fr)/minmax(0,1fr) 400px;align-items:stretch;justify-content:stretch}
+.review .stage{grid-area:stage;place-self:center;width:min(calc(100vw - 400px),calc(100vh*__W__/__H__))}
+.notice{grid-area:notice;padding:20px 24px 16px;border-left:1px solid var(--faint);border-bottom:1px solid var(--faint);font-size:14px;line-height:1.6}
+.notice p{margin:0}.notice p+p{margin-top:4px}.notice .warn{color:var(--cut);font-size:16px;font-weight:600}
+.side{grid-area:side;overflow:auto;padding:4px 24px 32px;border-left:1px solid var(--faint);font-size:14px;line-height:1.6}
+.side h2{margin:24px 0 6px;font-size:13px;font-weight:500;color:var(--dim)}
+.side ul{list-style:none;margin:0 -12px;padding:0}
+.side .at{display:block;box-sizing:border-box;width:100%;padding:8px 12px;border:0;border-radius:8px;background:none;color:inherit;font:inherit;text-align:left}
+.side button.at{cursor:pointer}.side button.at:hover,.side button.at[aria-current]{background:rgba(234,246,255,.1)}
+.side .at b{display:block;font-size:12px;font-weight:500;color:var(--dim);font-variant-numeric:tabular-nums}.side button.at b{color:var(--accent)}
+.side small{display:block;font-size:13px;color:var(--dim)}
+.side figure{margin:8px 0 18px}.side img{display:block;width:100%;border-radius:6px}.side figcaption{margin-top:6px;font-size:13px;color:var(--dim)}
+.side dl{margin:8px 0 16px}.side dt{font-size:12px;color:var(--dim)}.side dd{margin:0 0 6px}.side p{margin:6px 0;color:var(--dim)}
+@media (max-width:820px){
+  html,body.review{height:auto}
+  body.review{grid-template:"notice" auto "stage" auto "side" auto/minmax(0,1fr);overflow:visible}
+  /* 占满整行、底色不透明：竖屏片比屏幕窄，清单滚到下面时不从两边露出来 */
+  .review .stage{position:sticky;top:0;z-index:1;place-self:stretch;width:auto;height:min(50vh,calc(100vw*__H__/__W__));aspect-ratio:auto;background:var(--bg)}
+  .review video{background:none}
+  .notice{padding:14px 16px;border:0}.side{overflow:visible;padding:4px 16px 32px;border:0}
+}
 </style></head><body>
 <div class="stage" id="stage">
   <video id="v" playsinline preload="auto"__SRCATTR__></video>
@@ -271,6 +300,26 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   info.innerHTML = `<b>${esc(M.title)}</b><br>${esc(M.film || '')} ${esc(M.run || '')}<br>${M.width}×${M.height} · ${fps} fps · ${frames} 帧 · ${(frames / fps).toFixed(2)} 秒${M.profile ? ' · ' + esc(M.profile) : ''}`
     + ((M.shots || []).length ? '<table>' + M.shots.map(s => `<tr><td>${esc(s.id)}</td><td>${s.in}–${s.out - 1}</td><td>${tc(s.in)}</td></tr>`).join('') + '</table>' : '');
   function tc(f) { const s = Math.floor(f / fps), p = n => String(n).padStart(2, '0'); return `${p(Math.floor(s / 3600))}:${p(Math.floor(s / 60) % 60)}:${p(s % 60)}:${p(f % fps)}`; }
+  // 送审那一栏
+  const R = M.review;
+  if (R) {
+    document.body.classList.add('review');
+    const notice = document.createElement('header'), side = document.createElement('aside');
+    notice.className = 'notice'; side.className = 'side';
+    const line = x => { const t = `<b>${esc(x.where)}</b>${esc(x.text)}${x.more ? `<small>${esc(x.more)}</small>` : ''}`; return `<li>${Number.isInteger(x.frame) ? `<button type="button" class="at" data-frame="${x.frame}">${t}</button>` : `<div class="at">${t}</div>`}</li>`; };
+    notice.innerHTML = R.head.map(x => `<p${x.warn ? ' class="warn"' : ''}>${esc(x.text)}</p>`).join('');
+    side.innerHTML = R.groups.map(g => `<h2>${esc(g.title)}</h2><ul>${g.items.map(line).join('')}</ul>`).join('')
+      + ((R.pairs || []).length ? '<h2>修前修后</h2>' + R.pairs.map(p => `<figure><img src="${p.src}" alt="${esc(p.caption)}"><figcaption>${esc(p.caption)}</figcaption></figure>`).join('') : '')
+      + ((R.purposes || []).length ? '<h2>看过小样以后又改过的镜头说明</h2>' + R.purposes.map(p => `<dl><dt>${esc(p.shot)} 原来</dt><dd>${esc(p.was)}</dd><dt>${esc(p.shot)} 现在</dt><dd>${esc(p.now)}</dd></dl>`).join('') : '')
+      + (R.unchecked ? `<h2>没人查过的</h2><p>${esc(R.unchecked)}</p>` : '');
+    side.onclick = e => {
+      const b = e.target.closest('button[data-frame]');
+      if (!b) return;
+      side.querySelector('[aria-current]')?.removeAttribute('aria-current'); b.setAttribute('aria-current', 'true');
+      v.pause(); seekFrame(Number(b.dataset.frame)); wake();
+    };
+    stage.before(notice); stage.after(side);
+  }
   const frameNow = () => Math.min(frames - 1, Math.max(0, Math.floor(v.currentTime * fps + 1e-4)));
   const seekFrame = f => { f = Math.min(frames - 1, Math.max(0, f)); v.currentTime = (f + 0.5) / fps; };
   const label = () => { pp.textContent = v.paused ? (v.ended ? '重播' : '播放') : '暂停'; };
@@ -286,6 +335,7 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   label(); draw();
   addEventListener('keydown', e => {
     const k = e.key;
+    if (e.code === 'Space' && e.target.closest?.('.side button')) return;   // 用键盘选中清单里的一条时，空格是点它
     if (e.code === 'Space' || k === 'k' || k === 'K') { e.preventDefault(); toggle(); }
     else if (k === 'ArrowLeft' || k === 'ArrowRight') {
       e.preventDefault(); v.pause(); const f = frameNow(), d = k === 'ArrowRight' ? 1 : -1;

@@ -3,7 +3,7 @@
 import path from 'node:path';
 import { rel } from '../lib/repo.mjs';
 import { loadFilm } from '../lib/spec.mjs';
-import { flowData, flowLines } from '../../../engine/production/flow.js';
+import { flowData, flowLines, skippedFlow } from '../../../engine/production/flow.js';
 import { GATES, GATE_LABEL, STATE_LABEL, flowOf, gateStatus, passes, previousFinal } from '../lib/gates.mjs';
 import { listRuns, readLatest, jobOf } from '../lib/rundir.mjs';
 import { envelope } from '../lib/output.mjs';
@@ -80,6 +80,7 @@ export async function statusCommand(opts, positionals) {
     `终渲状态：${lastFinal ? `${lastFinal.id} · 已输出 ✓ · 技术检查 ${fs.technical} · 人工认可 ${fs.creative}${fs.delivered ? ' · 已交付（用户已认可）' : ''}` : '还没有终渲'}`,
     prev ? `入库的终渲摘要：最近一版 ${prev.runId}（档位 ${prev.profile}）· 机器 QA ${prev.qa} · ${prev.qa !== 'passed' ? '重出前不需要另记结论' : prev.blocked ? '还没有结论（重出终渲前要先记）' : `已有结论 ${prev.reviews.join('、')}`}` : null,
     ...(flow ? flowLines(flow) : []),
+    skippedFlow(film.raw) ? '⚠ 这部片没走看片流程：film.json 里的 "flow": 1 被去掉了' : null,
     `下一步：${next}`,
   ].filter(Boolean);
   return {

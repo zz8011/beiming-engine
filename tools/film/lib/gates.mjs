@@ -26,6 +26,7 @@ import {
 import { flowStatus, usesFlow } from '../../../engine/production/flow.js';
 import { EXIT, FilmError } from './exit.mjs';
 import { ROOT, rel, sha256File } from './repo.mjs';
+import { jobOf } from './rundir.mjs';
 
 export {
   GATES, RECORD_GATES, DECISIONS, HUMAN_DECISIONS, SOURCE_KINDS,
@@ -98,9 +99,9 @@ export function reviewProblems(r, { filmId = null } = {}) {
 export const pathBaseOf = film => film.pathBase || film.dir;
 
 /**
- * 拼一条记录（还没写盘）。input = { gate, decision, reviewer?: {kind,name}, quote?, source?: {kind,ref,at}, recordedBy?, reviewed?: [绝对路径或 {path,sha256,kind}], summary?, notes?, evidenceFrames?, mustChange? }
+ * 拼一条记录（还没写盘）；view 是所看那次运行自己的镜头表（lib/watch.mjs 的 runView），不给就按现在的 film.json。input = { gate, decision, reviewer?: {kind,name}, quote?, source?: {kind,ref,at}, recordedBy?, reviewed?: [绝对路径或 {path,sha256,kind}], summary?, notes?, evidenceFrames?, mustChange? }
  */
-export async function buildRecord(film, input, { now = new Date() } = {}) {
+export async function buildRecord(film, input, { now = new Date(), view = null } = {}) {
   const base = pathBaseOf(film);
   const reviewed = (input.reviewed || []).map(x => {
     if (typeof x === 'string') return { path: path.relative(base, x).split(path.sep).join('/'), sha256: sha256File(x), kind: kindOfFile(x) };
@@ -108,8 +109,8 @@ export async function buildRecord(film, input, { now = new Date() } = {}) {
   });
   const L = await productionLib();
   const extra = {};
-  for (const k of ['summary', 'notes', 'evidenceFrames', 'mustChange', 'rejectedOn', 'issues', 'shots', 'scores', 'vetoes']) if (input[k] !== undefined) extra[k] = input[k];
-  const pf = await resolveFilm(L, film);
+  for (const k of ['summary', 'notes', 'evidenceFrames', 'mustChange', 'rejectedOn', 'issues', 'shots', 'scores', 'vetoes', 'watch', 'settles']) if (input[k] !== undefined) extra[k] = input[k];
+  const pf = view ?? await resolveFilm(L, film);
   return buildReview({
     film: pf, pathBase: base, gate: input.gate, decision: input.decision, quote: input.quote, source: input.source,
     reviewer: input.reviewer, recordedBy: input.recordedBy, reviewed, ...extra,
@@ -119,9 +120,9 @@ export async function buildRecord(film, input, { now = new Date() } = {}) {
 export const kindOfFile = f => (/\.(mp4|mov)$/i.test(f) ? 'video' : /\.(jpe?g|png|webp)$/i.test(f) ? 'image' : /\.html?$/i.test(f) ? 'page' : 'file');
 
 /** 校验并写一条记录（只增不改）；不合格抛 FilmError(4)。返回仓库相对路径。 */
-export async function writeRecord(film, record) {
+export async function writeRecord(film, record, { view = null } = {}) {
   const L = await productionLib();
-  const pf = await resolveFilm(L, film);
+  const pf = view ?? await resolveFilm(L, film);
   const v = validateReview(record, { film: pf });
   const errs = v.diagnostics.filter(d => d.level === 'error');
   if (errs.length) throw new FilmError(EXIT.CONTRACT, 'review-invalid', `审片记录不合格，没有写入：${errs.map(d => d.message).join('；')}`, errs.find(d => d.hint)?.hint || '按 beiming film review --help 的写法补全');
@@ -231,6 +232,14 @@ export function sourceOf(ref, { kind = 'session', at = null } = {}, now = new Da
     }
   }
   return { kind, ref: out, at: at || isoLocal(now) };
+}
+
+/** 一次运行里拿给人看的文件：样张、动态预演、成片各是哪几个。 */
+export function shownFiles(dir, run) {
+  const p = n => path.join(dir, n), job = jobOf(run);
+  if (job === 'animatic') return [p('animatic.mp4'), p('contact.jpg')];
+  if (job === 'build') return [p('master.mp4'), p('web.mp4'), p('contact.jpg')];
+  return [p('contact.jpg'), ...(fs.existsSync(p('stills')) ? fs.readdirSync(p('stills')).sort().map(n => path.join(p('stills'), n)) : [])];
 }
 
 /** 用户看过的文件 → [{ path（相对路径基准）, sha256, kind }] */

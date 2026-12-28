@@ -216,7 +216,7 @@ export async function runBuild(kind, opts, positionals, command = kind) {
   if (opts.final && o.mode === 'fast') {
     ctx.warn('encode-mode-fast-final', '--mode fast 是 NVENC 预览档，终渲交付请用默认 --mode pro（Fast 母版 High@5.1，web-1080p24 的 delivery.codec 会软告警；web.mp4 仍重编为 High@4.1）');
   }
-  let error = null, complete = false, output = null, frameHashes = null;
+  let error = null, complete = false, output = null, frameHashes = null, audioHash = null;
   try {
     ({ complete } = await runSteps(ctx, steps, { from: opts.from || null, to: opts.to || null, noCache: !!opts.noCache }));
     // 汇总产物
@@ -227,7 +227,7 @@ export async function runBuild(kind, opts, positionals, command = kind) {
     if (ctx.film.route === 'd' && !ctx.nativeDevice && ctx.meta.pathtrace?.device) ctx.nativeDevice = ctx.meta.pathtrace.device;
     if (!ctx.nativeDevice && !ctx.gpu && ctx.meta.video?.gpu) ctx.gpu = ctx.meta.video.gpu;
     if (main && complete) {
-      ({ output, frameHashes } = await checkOutput(ctx, main));
+      ({ output, frameHashes, audioHash } = await checkOutput(ctx, main));
       if (kind === 'animatic' || ctx.sizeWork) {
         // 预演、改画幅（--size）的工作版不是交付件：不跑交付 QA，编排器核对规格（帧数、画幅、帧率、音轨），证据是 checks/output.json；
         // 规格不符时 checkOutput 已按退出码 4 失败
@@ -239,7 +239,7 @@ export async function runBuild(kind, opts, positionals, command = kind) {
       }
     }
   } catch (e) { error = e; }
-  const body = await closeSession(ctx, { error, complete, output, frameHashes });
+  const body = await closeSession(ctx, { error, complete, output, frameHashes, extra: { audioHash } });
   // 终渲出了成片（机器 QA 没过的也算）：摘要写进 <作品>/review/runs/，随作品提交
   ctx.finalSummary = writeFinalSummary(ctx.film.dir, body)?.path || null;
   if (error) {
@@ -283,7 +283,7 @@ async function checkOutput(ctx, main) {
   else if (problems.length) ctx.fail(4, 'output-contract', `${path.basename(main)} 与作品描述不符：${problems.join('、')}`, `核对记录见 ${rel(path.join(dir, 'output.json'))}；看 logs/ 下对应步骤的输出`);
   const frameHashes = await ctx.media.framemd5(ctx.exec, main);
   if (frameHashes.length !== ctx.frames) ctx.fail(4, 'output-decode', `${path.basename(main)} 逐帧解码只得到 ${frameHashes.length} 帧（应为 ${ctx.frames}）`, '成片可能损坏；看 logs/ 后重跑');
-  return { output, frameHashes };
+  return { output, frameHashes, audioHash: info.audio ? `decoded-md5:${await ctx.media.audioMd5(ctx.exec, main)}` : null };
 }
 
 export function summarize(ctx, body) {

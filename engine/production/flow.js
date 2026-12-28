@@ -18,7 +18,7 @@
 // 放行只看随作品提交的东西（film.json、brief.md、review/），换一份检出照样判得对；out/ 里的运行只用来决定下一步说哪一句。
 import { existsSync, readFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
-import { writeNext, writtenProblems } from './brief.js';
+import { BRIEF_FILE, writeNext, writtenProblems } from './brief.js';
 import { assertValidFilm, loadFilm } from './film-core.js';
 import { REPO_ROOT } from './io.js';
 import { GATES, HUMAN_DECISIONS, ISSUE_ID, finalReviewsFor, gateVerdict, previousFinalProblem, previousFinalVerdict, readFinalSummaries, readReviews, recordTime, timingSnapshot } from './review.js';
@@ -31,6 +31,8 @@ export const MAX_FINAL_WATCHES = 3;
 export const WATCH_FILE = 'work/watch.json';
 
 export const usesFlow = raw => raw?.flow === 1;
+/** 本来是新片（需求文件是 beiming new 写的），flow 标记却没了：看状态和送审页要写明。 */
+export const skippedFlow = raw => !usesFlow(raw) && raw?.docs?.brief === BRIEF_FILE;
 export const isHumanRecord = rec => HUMAN_DECISIONS.includes(rec.decision) || (rec.settles ?? []).some(s => s.as === 'keep');
 /** 这条记录说的是哪一次运行：看片记录直接写着；人的记录从所看文件的路径里认。 */
 export const runOf = rec => rec.watch?.run ?? (rec.reviewed ?? []).flatMap(x => String(x.path ?? '').split('/')).find(p => RUN_ID_RE.test(p)) ?? null;
@@ -55,7 +57,11 @@ export function issueLedger(records) {
       if (said && rank > 0 && x.source === 'watch' && ['open', 'fixed'].includes(x.state)) x.state = 'passed';
       else if (rec.decision === 'approve' && x.source === 'human' && x.state === 'fixed' && order.indexOf(x.gate) <= rank) x.state = 'verified';
       const again = rec.watch?.rechecks?.find(c => c.id === x.id);
-      if (again && x.state === 'fixed') { x.state = again.ok ? 'verified' : 'open'; x.recheck = { ...again, run: rec.watch.run, record: name }; }
+      if (again && x.state === 'fixed') {
+        x.state = again.ok ? 'verified' : 'open';
+        x.recheck = { ...again, record: name };
+        if (!again.ok) x.last = { run: rec.watch.run, kind: rec.watch.kind };
+      }
       const settle = rec.settles?.find(s => s.id === x.id);
       if (settle) {
         // 镜头整个删掉的，毛病跟着没了，不用再确认
@@ -63,9 +69,12 @@ export function issueLedger(records) {
         x.settle = { ...settle, record: name, at: recordTime(rec), ...(rec.quote ? { quote: rec.quote } : {}) };
       }
     }
+    // 整片重新看过一遍，以前提的参考意见以这次的为准；必须有着落的不跟着作废，这次复看说还没好的也留着
+    if (rec.watch) for (const x of list) if (x.source === 'watch' && x.state === 'open' && !mustSettle(x) && x.recheck?.record !== name) x.state = 'replaced';
     // 只收看片答卷和人的决定里的条目：助手自己的备注（note）不算谁提的意见；没编号的是走看片流程之前的旧意见，不追
     if (rec.watch || HUMAN_DECISIONS.includes(rec.decision)) {
-      for (const i of rec.issues ?? []) if (ISSUE_ID.test(i.id ?? '')) list.push({ ...i, source: rec.watch ? 'watch' : 'human', gate: rec.gate, kind: kindOf(rec), run: runOf(rec), record: name, state: 'open' });
+      const seen = { run: runOf(rec), kind: kindOf(rec) };   // last：最近一次看到毛病还在的那一版，再说「改了」要和它不一样
+      for (const i of rec.issues ?? []) if (ISSUE_ID.test(i.id ?? '')) list.push({ ...i, source: rec.watch ? 'watch' : 'human', gate: rec.gate, ...seen, last: seen, record: name, state: 'open' });
     }
   }
   return list;
@@ -84,7 +93,7 @@ export function humanIssues(records, { decision, issues, mustChange, quote }) {
 }
 
 /** 毛病现在到哪一步，给人看的说法。 */
-export const ISSUE_STATE_LABELS = Object.freeze({ open: '还没有着落', fixed: '改了，等确认', verified: '确认改好', wontfix: '负责人说不改', explained: '解释过，不是毛病', passed: '负责人认可时一并算过' });
+export const ISSUE_STATE_LABELS = Object.freeze({ open: '还没有着落', fixed: '改了，等确认', verified: '确认改好', wontfix: '负责人说不改', explained: '解释过，不是毛病', passed: '负责人认可时一并算过', replaced: '后来重新看过，以新的为准' });
 /** 「S02 第 63 帧」「整片」：一条毛病说的是哪里。 */
 export const whereOf = x => (x.scope === 'film' ? '整片' : `${x.shot ? `${x.shot} ` : ''}第 ${x.frame ?? `${x.frames[0]}–${x.frames[1] - 1}`} 帧`);
 export const issueLine = x => `${x.id}  ${whereOf(x)}  ${x.problem}`;
@@ -94,7 +103,8 @@ const finalWatches = records => records.reduce((n, { valid, record: rec }) => (!
 
 // ───────────────────────── 本机的运行 ─────────────────────────
 
-const shotsKey = (shots, fps) => JSON.stringify([fps, (shots ?? []).map(s => [s.id, s.in, s.out])]);
+/** 两张镜头表是不是同一张。 */
+export const shotsKey = (shots, fps) => JSON.stringify([fps, (shots ?? []).map(s => [s.id, s.in, s.out])]);
 /** 是不是一次完整的小样：动态预演或工作版，跑完了，没改过画幅。 */
 export const isSample = run => (jobOf(run) === 'animatic' || (jobOf(run) === 'build' && !run.final)) && run.outcome === 'complete' && !run.profile?.sizeOverride;
 
@@ -168,7 +178,7 @@ export function flowStatus(target, { loaded = null, outRoot = null, profile = nu
     }
     if (open.length) {
       return { why: `${open.length} 条毛病没有着落`, lines: [...open.map(issueLine), '每条三选一：改了 / 不是毛病（写理由；负责人提的不能选）/ 不改（要负责人的原话）'],
-        next: `给 ${ids(open)} 一个着落。改好的先重出（${REMAKE[open[0].kind]} ${arg}）再记：beiming film review settle ${arg} ${open[0].id} --as fixed --note "<怎么改的>"；`
+        next: `给 ${ids(open)} 一个着落。改好的先重出（${REMAKE[open[0].last.kind]} ${arg}）再记：beiming film review settle ${arg} ${open[0].id} --as fixed --note "<怎么改的>"；`
           + `${open.some(x => x.source === 'watch') ? '不是毛病的换成 --as not-a-problem，写理由；' : ''}负责人说不改的换成 --as keep，带原话` };
     }
     if (previous?.reason) return { why: previous.reason, next: previousFinalProblem(previous, arg).hint };
@@ -201,7 +211,9 @@ export const flowData = ({ film, filmDir, records, gates, ...rest }) => rest;
 
 export function flowLines(f) {
   if (f.direct) return ['看片流程：负责人说过直接出，不再看片，只管负责人提的意见', ...f.open.map(x => `    ${issueLine(x)}`)];
-  const count = Object.entries(ISSUE_STATE_LABELS).map(([state, label]) => [f.issues.filter(x => x.state === state).length, label]).filter(([n]) => n).map(([n, label]) => `${n} 条${label}`);
+  const minor = f.issues.filter(x => x.state === 'open').length - f.open.length;
+  const count = [...Object.entries(ISSUE_STATE_LABELS).map(([state, label]) => [state === 'open' ? f.open.length : f.issues.filter(x => x.state === state).length, label]), [minor, '参考意见，不挡出片']]
+    .filter(([n]) => n).map(([n, label]) => `${n} 条${label}`);
   return [
     '看片流程：',
     `  需求和镜头说明  ${f.written.length ? `还差 ${f.written.length} 处` : '写清楚了'}`,

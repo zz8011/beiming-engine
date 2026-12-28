@@ -11,7 +11,7 @@
 //   schemaVersion 1、kind、final、status、outcome、projectId、shotId（整片 film）、route、backend、sourceCommit、dirty、argv、rerun、
 //   tools{node,playwright,browser,ffmpeg,python?,r3d?}、actualDevice、actualGraphicsBackend、actualEncoder、softwareFallback、
 //   profile、expected、output{path,sha256,width,height,fps,frames,pixFmt,color,audio}、outputs[{path,sha256,kind}]、
-//   frameHashes（解码后的逐帧 md5）、timing{步骤: 秒}、steps[]、technicalAcceptance{status, evidence[], by}、
+//   frameHashes（解码后的逐帧 md5）、audioHash（声音解码后的 md5，没有音轨是 null）、timing{步骤: 秒}、steps[]、technicalAcceptance{status, evidence[], by}、
 //   creativeAcceptance{status, reviews[]}、gates、warnings[]、notes[]、error、legacyRestored[]、repoTouched[]
 // status 用 RenderResult 的取值，含义与校验器一致（validateRenderResult）：
 //   passed   技术验收通过：build 由机器 QA 门（P07）判定；stills / render / animatic 不是交付件，由编排器核对规格（帧数、画幅、帧率、音轨）

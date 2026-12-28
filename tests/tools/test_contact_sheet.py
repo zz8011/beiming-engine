@@ -19,6 +19,44 @@ except ImportError:
 
 
 @unittest.skipUnless(HAS_PIL, '缺少 Pillow')
+class WatchSheetsTests(unittest.TestCase):
+    def draw(self, tmp, sizes, strip):
+        files = []
+        for i, size in enumerate(sizes):
+            files.append(str(Path(tmp) / f'{i}.png'))
+            Image.new('RGB', size, (200, 40 + 30 * i, 40)).save(files[-1])
+        out = Path(tmp) / 'sheet.jpg'
+        cells = [{'file': files[0], 'frame': 7}] * 3
+        n = cs.watch_sheets({'sheets': [{'out': str(out), 'shot': 'S1', 'frames': [7, 7], 'code': 'AB34', 'cells': cells, 'crop': cells[0],
+                                         'strip': [{'file': files[0], 'frame': 7}] * strip}]})
+        self.assertEqual(n, (1, 0))
+        return Image.open(out)
+
+    def test_wide_two_by_two_tall_four_in_a_row(self):
+        with tempfile.TemporaryDirectory(prefix='watch-sheet-') as tmp:
+            wide = self.draw(tmp, [(1920, 1080)], 5)
+            self.assertEqual(wide.size, (1600, 44 + 2 * (448 + 24) + 176 + 24))
+            self.assertLess(max(wide.getpixel((800, 300))), 60, '左右两格之间要有缝')
+            tall = self.draw(tmp, [(540, 960)], 1)     # 只有一帧的镜头：连续几格只剩一格
+            self.assertEqual(tall.width, 1600)
+            self.assertGreater(tall.getpixel((100, 300))[0], 150)
+            self.assertLess(max(tall.getpixel((1000, tall.height - 100))), 60)
+
+    def test_pairs_are_shrunk_to_the_same_size_first(self):
+        with tempfile.TemporaryDirectory(prefix='watch-pair-') as tmp:
+            a, b, out = Path(tmp) / 'a.png', Path(tmp) / 'b.png', Path(tmp) / 'pairs' / 'W1.jpg'
+            fine = Image.new('RGB', (1920, 1080), (0, 0, 0))
+            fine.putdata([(255, 255, 255) if x % 2 else (0, 0, 0) for _ in range(1080) for x in range(1920)])   # 一像素宽的竖条
+            fine.save(a)
+            Image.new('RGB', (480, 270), (90, 90, 90)).save(b)
+            self.assertEqual(cs.watch_sheets({'pairs': [{'out': str(out), 'id': 'W1', 'code': 'KM48', 'left': {'file': str(a), 'strip': []}, 'right': {'file': str(b), 'strip': []}}]}), (0, 1))
+            im = Image.open(out)
+            self.assertEqual(im.size, (1624, 44 + 450 + 8))
+            row = [im.getpixel((x, 250))[0] for x in range(300, 340)]
+            self.assertLess(max(row) - min(row), 30, '大图先缩到小图那么大：细节多的一边不占便宜')
+
+
+@unittest.skipUnless(HAS_PIL, '缺少 Pillow')
 class ContactSheetFontsTests(unittest.TestCase):
     def test_covers_caches_missing_glyph_per_font_size(self):
         fonts = cs.Fonts(Image, ImageDraw, ImageFont)
