@@ -8,6 +8,8 @@ import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import {
   SFX_GATE_CODES,
   FORBIDDEN_SYNTH_SOURCE_KINDS,
+  ALLOWED_REAL_SFX_SOURCE_KINDS,
+  analyzeSfxAcoustics,
   evaluateRealSfxGate,
 } from './sfx-provenance-gate.mjs';
 
@@ -172,4 +174,77 @@ test('real-SFX gate: 覆盖 7 类负样本并打印真实分母', async (t) => {
   for (const [k, n] of Object.entries(counts)) assert.ok(n > 0, `负样本类别 ${k} 分母不得为 0`);
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
   t.diagnostic(`real-sfx-gate 负样本分母 ${JSON.stringify(counts)} 合计 ${total}`);
+});
+
+test('real-SFX gate P1-1/P1-2/P1-4: 短窗 8kHz FFT、驼峰来源与白名单校验、非法阈值 fail-closed', () => {
+  const goodWav = encodeWav16(makeRealisticFoley(SR));
+
+  // P1-1: 8000 Hz 440 样本（0.055s >= 0.05s 但 < 512）纯 440Hz 正弦波与平坦白噪必红；不足最小 FFT 窗必红
+  const sr8k = 8000;
+  const shortLen = 440;
+  const shortSine = Float64Array.from({ length: shortLen }, (_, i) => 0.35 * Math.sin((2 * Math.PI * 440 * i) / sr8k));
+  const shortSineRes = evaluateRealSfxGate({ provenance: VALID_PROV, wavBuffer: encodeWav16(shortSine, sr8k) });
+  assert.equal(shortSineRes.status, 'FAIL');
+  assert.equal(shortSineRes.hardGate.errorCode, SFX_GATE_CODES.PURE_TONE_DETECTED);
+
+  const shortNoiseRes = evaluateRealSfxGate({ provenance: VALID_PROV, wavBuffer: encodeWav16(makeFlatWhiteNoise(shortLen), sr8k) });
+  assert.equal(shortNoiseRes.status, 'FAIL');
+  assert.equal(shortNoiseRes.hardGate.errorCode, SFX_GATE_CODES.FLAT_NOISE_DETECTED);
+
+  const tinyRes = evaluateRealSfxGate({
+    provenance: VALID_PROV,
+    wavBuffer: encodeWav16(makeFlatWhiteNoise(48), sr8k),
+    thresholds: { minDurationSec: 0.001 },
+  });
+  assert.equal(tinyRes.status, 'FAIL');
+  assert.equal(tinyRes.hardGate.errorCode, SFX_GATE_CODES.ZERO_SAMPLES);
+
+  // P1-2: 驼峰/分隔符绕过来源必拒，缺失/空白/未知非白名单 sourceKind 必拒，显式白名单全部放行
+  for (const badSynth of ['synthetic-noise', 'syntheticNoise', 'numpyNoise', 'numpySine', 'synthetic_tone', 'ai_placeholder']) {
+    const r = evaluateRealSfxGate({ provenance: { ...VALID_PROV, sourceKind: badSynth }, wavBuffer: goodWav });
+    assert.equal(r.status, 'FAIL', `sourceKind=${badSynth} 必须拦截`);
+    assert.equal(r.hardGate.errorCode, SFX_GATE_CODES.SYNTHETIC_SOURCE_REJECTED);
+  }
+  for (const badMissing of [undefined, '', '   ', 'unknown']) {
+    const prov = { ...VALID_PROV };
+    if (badMissing === undefined) delete prov.sourceKind;
+    else prov.sourceKind = badMissing;
+    const r = evaluateRealSfxGate({ provenance: prov, wavBuffer: goodWav });
+    assert.equal(r.status, 'FAIL', `sourceKind=${String(badMissing)} 必须拒收`);
+    assert.equal(r.hardGate.errorCode, SFX_GATE_CODES.PROVENANCE_MISSING);
+  }
+  for (const allowed of ALLOWED_REAL_SFX_SOURCE_KINDS) {
+    const r = evaluateRealSfxGate({ provenance: { ...VALID_PROV, sourceKind: allowed }, wavBuffer: goodWav });
+    assert.equal(r.status, 'PASS', `白名单 sourceKind=${allowed} 应通过`);
+  }
+
+  // P1-4: NaN / Infinity / 越界阈值激活 INVALID_INPUT，静音与纯正弦绝不能靠 NaN 放行
+  const silentWav = encodeWav16(new Float64Array(SR));
+  const sineWav = encodeWav16(Float64Array.from({ length: SR }, (_, i) => 0.3 * Math.sin((2 * Math.PI * 440 * i) / SR)));
+  const badThresholdsList = [
+    { minDurationSec: Number.NaN },
+    { minDurationSec: 0 },
+    { minDurationSec: Number.POSITIVE_INFINITY },
+    { minRmsDbfs: Number.NaN },
+    { minRmsDbfs: 1 },
+    { maxSingleToneDominance: Number.NaN },
+    { maxSingleToneDominance: 1.2 },
+    { maxSingleToneDominance: -0.1 },
+    { minEnvelopeModulationCv: Number.NaN },
+    { minEnvelopeModulationCv: -0.5 },
+    { maxSpectralFlatnessForUnmodulated: Number.NaN },
+    { maxSpectralFlatnessForUnmodulated: 1.5 },
+    'not-an-object',
+  ];
+  for (const th of badThresholdsList) {
+    const r1 = evaluateRealSfxGate({ provenance: VALID_PROV, wavBuffer: silentWav, thresholds: th });
+    assert.equal(r1.status, 'FAIL');
+    assert.equal(r1.hardGate.errorCode, SFX_GATE_CODES.INVALID_INPUT);
+    const r2 = evaluateRealSfxGate({ provenance: VALID_PROV, wavBuffer: sineWav, thresholds: th });
+    assert.equal(r2.status, 'FAIL');
+    assert.equal(r2.hardGate.errorCode, SFX_GATE_CODES.INVALID_INPUT);
+  }
+  const directBad = analyzeSfxAcoustics(makeRealisticFoley(SR), SR, { maxSingleToneDominance: Number.NaN });
+  assert.equal(directBad.ok, false);
+  assert.equal(directBad.errorCode, SFX_GATE_CODES.INVALID_INPUT);
 });

@@ -23,6 +23,21 @@ const failResult = (errorCode, message, { metrics = null, advisory = null } = {}
   ...(advisory !== null ? { advisory } : {}),
 });
 
+function validateOpticalFlowConfig(cfg, width = null, height = null) {
+  const bad = (message) => ({ ok: false, errorCode: OPTICAL_FLOW_GATE_CODES.INVALID_INPUT, message });
+  if (!Number.isSafeInteger(cfg.step) || cfg.step < 1) return bad(`invalid threshold step: ${String(cfg.step)}`);
+  if (!Number.isSafeInteger(cfg.blockSize) || cfg.blockSize < 2) return bad(`invalid threshold blockSize: ${String(cfg.blockSize)}`);
+  if (!Number.isSafeInteger(cfg.searchRadius) || cfg.searchRadius < 1 || cfg.searchRadius > 64) return bad(`invalid threshold searchRadius: ${String(cfg.searchRadius)}`);
+  if (!isFin(cfg.minPatchVariance) || cfg.minPatchVariance < 0) return bad(`invalid threshold minPatchVariance: ${String(cfg.minPatchVariance)}`);
+  for (const k of ['minFlowPx', 'minActiveRatio', 'minNonAffineResidual', 'activePixelThresholdPx']) {
+    if (!isFin(cfg[k]) || cfg[k] < 0) return bad(`invalid threshold ${k}: ${String(cfg[k])}`);
+  }
+  if (width !== null && height !== null && 2 * cfg.searchRadius + cfg.blockSize > Math.min(width, height)) {
+    return bad(`geometry 2*searchRadius+blockSize (${2 * cfg.searchRadius + cfg.blockSize}) > min(${width}, ${height})`);
+  }
+  return { ok: true };
+}
+
 function solve3x3(A, b) {
   const M = A.map((row, i) => [...row, b[i]]);
   for (let col = 0; col < 3; col++) {
@@ -66,11 +81,18 @@ export function toGrayscalePlane(frame) {
 
 /** 计算相邻两帧灰度平面的真实像素光流位移场与全局仿射（Ken Burns）残差。 */
 export function computeOpticalFlowPair(prevGray, nextGray, width, height, opts = {}) {
-  const B = opts.blockSize ?? DEFAULT_OPTICAL_FLOW_THRESHOLDS.blockSize;
-  const R = opts.searchRadius ?? DEFAULT_OPTICAL_FLOW_THRESHOLDS.searchRadius;
-  const step = opts.step ?? DEFAULT_OPTICAL_FLOW_THRESHOLDS.step;
-  const minVar = opts.minPatchVariance ?? DEFAULT_OPTICAL_FLOW_THRESHOLDS.minPatchVariance;
-  const actTh = opts.activePixelThresholdPx ?? DEFAULT_OPTICAL_FLOW_THRESHOLDS.activePixelThresholdPx;
+  if (opts !== undefined && (opts === null || typeof opts !== 'object' || Array.isArray(opts))) {
+    return { ok: false, errorCode: OPTICAL_FLOW_GATE_CODES.INVALID_INPUT, message: 'opts must be a plain object', meanFlowPx: 0, p90FlowPx: 0, activeMotionRatio: 0, nonAffineResidual: 0, totalBlocks: 0, texturedBlocks: 0 };
+  }
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 2 || height < 2 || !prevGray || !nextGray || prevGray.length < width * height || nextGray.length < width * height) {
+    return { ok: false, errorCode: OPTICAL_FLOW_GATE_CODES.INVALID_INPUT, message: 'invalid dimensions or grayscale plane buffers', meanFlowPx: 0, p90FlowPx: 0, activeMotionRatio: 0, nonAffineResidual: 0, totalBlocks: 0, texturedBlocks: 0 };
+  }
+  const cfg = { ...DEFAULT_OPTICAL_FLOW_THRESHOLDS, ...opts };
+  const valid = validateOpticalFlowConfig(cfg, width, height);
+  if (!valid.ok) {
+    return { ok: false, errorCode: valid.errorCode, message: valid.message, meanFlowPx: 0, p90FlowPx: 0, activeMotionRatio: 0, nonAffineResidual: 0, totalBlocks: 0, texturedBlocks: 0 };
+  }
+  const B = cfg.blockSize, R = cfg.searchRadius, step = cfg.step, minVar = cfg.minPatchVariance, actTh = cfg.activePixelThresholdPx;
   const span = 2 * R + 1, sadGrid = new Float64Array(span * span), vectors = [];
   let totalBlocks = 0, activeBlocks = 0;
 
@@ -106,7 +128,7 @@ export function computeOpticalFlowPair(prevGray, nextGray, width, height, opts =
       vectors.push({ u: (bx + B / 2 - width / 2) / (width / 2), v: (by + B / 2 - height / 2) / (height / 2), vx, vy, mag });
     }
   }
-  if (!totalBlocks || !vectors.length) return { meanFlowPx: 0, p90FlowPx: 0, activeMotionRatio: 0, nonAffineResidual: 0, totalBlocks, texturedBlocks: 0 };
+  if (!totalBlocks || !vectors.length) return { ok: true, meanFlowPx: 0, p90FlowPx: 0, activeMotionRatio: 0, nonAffineResidual: 0, totalBlocks, texturedBlocks: 0 };
   const mags = vectors.map((p) => p.mag).sort((a, b) => a - b);
   const meanFlowPx = mags.reduce((s, x) => s + x, 0) / mags.length;
   const p90FlowPx = mags[Math.min(mags.length - 1, Math.floor(0.9 * (mags.length - 1)))];
@@ -126,20 +148,21 @@ export function computeOpticalFlowPair(prevGray, nextGray, width, height, opts =
       nonAffineResidual = resSum / vectors.length;
     }
   }
-  return { meanFlowPx: round(meanFlowPx), p90FlowPx: round(p90FlowPx), activeMotionRatio: round(activeBlocks / totalBlocks), nonAffineResidual: round(nonAffineResidual), totalBlocks, texturedBlocks: vectors.length };
+  return { ok: true, meanFlowPx: round(meanFlowPx), p90FlowPx: round(p90FlowPx), activeMotionRatio: round(activeBlocks / totalBlocks), nonAffineResidual: round(nonAffineResidual), totalBlocks, texturedBlocks: vectors.length };
 }
 
 /** 评估真实像素帧序列的 MotionTaste 光流下限与 Ken Burns 塌缩硬闸（双栏物理隔离、Fail-Closed）。 */
 export function evaluateOpticalFlowMotionGate(input, options = {}) {
-  const cfg = { ...DEFAULT_OPTICAL_FLOW_THRESHOLDS, ...(options.thresholds ?? input?.thresholds ?? {}) };
+  const rawTh = options.thresholds ?? input?.thresholds;
   const advisory = input?.advisoryScore !== undefined ? Object.freeze({ score: input.advisoryScore, note: 'advisory-only; never overrides hardGate' }) : null;
   if (input?.overrideWithAdvisory === true || options.overrideWithAdvisory === true) return failResult(OPTICAL_FLOW_GATE_CODES.ADVISORY_OVERRIDE_FORBIDDEN, 'advisory score cannot override optical-flow hard gate', { advisory });
   if (typeof input?.envUnavailableReason === 'string' && input.envUnavailableReason.trim()) return failResult(OPTICAL_FLOW_GATE_CODES.ENV_UNAVAILABLE, `environment unavailable: ${input.envUnavailableReason.trim()}`, { advisory });
   const expId = options.expectedRunId ?? input?.expectedRunId;
   if (expId !== undefined && (typeof expId !== 'string' || !expId.trim() || input?.reportRunId !== expId)) return failResult(OPTICAL_FLOW_GATE_CODES.STALE_REPORT, `runId mismatch: expected ${String(expId)}, saw ${String(input?.reportRunId)}`, { advisory });
-  for (const k of ['minFlowPx', 'minActiveRatio', 'minNonAffineResidual', 'activePixelThresholdPx']) {
-    if (!isFin(cfg[k]) || cfg[k] < 0) return failResult(OPTICAL_FLOW_GATE_CODES.INVALID_INPUT, `invalid threshold ${k}`, { advisory });
-  }
+  if (rawTh !== undefined && (rawTh === null || typeof rawTh !== 'object' || Array.isArray(rawTh))) return failResult(OPTICAL_FLOW_GATE_CODES.INVALID_INPUT, 'thresholds must be a plain object', { advisory });
+  const cfg = { ...DEFAULT_OPTICAL_FLOW_THRESHOLDS, ...(rawTh ?? {}) };
+  const validCfg = validateOpticalFlowConfig(cfg);
+  if (!validCfg.ok) return failResult(validCfg.errorCode, validCfg.message, { advisory });
   const allowStatic = input?.allowStaticSlate === true;
   if (allowStatic && (typeof input?.staticSlateReason !== 'string' || !input.staticSlateReason.trim())) return failResult(OPTICAL_FLOW_GATE_CODES.INVALID_INPUT, 'allowStaticSlate requires non-empty staticSlateReason', { advisory });
   const frames = input?.frames;
@@ -151,8 +174,14 @@ export function evaluateOpticalFlowMotionGate(input, options = {}) {
     if (i > 0 && (p.width !== planes[0].width || p.height !== planes[0].height)) return failResult(OPTICAL_FLOW_GATE_CODES.CORRUPT_FRAME, `frames[${i}] dimensions ${p.width}x${p.height} !== ${planes[0].width}x${planes[0].height}`, { advisory });
     planes.push(p);
   }
+  const validGeom = validateOpticalFlowConfig(cfg, planes[0].width, planes[0].height);
+  if (!validGeom.ok) return failResult(validGeom.errorCode, validGeom.message, { advisory });
   const pairs = [];
-  for (let i = 1; i < planes.length; i++) pairs.push(computeOpticalFlowPair(planes[i - 1].gray, planes[i].gray, planes[0].width, planes[0].height, cfg));
+  for (let i = 1; i < planes.length; i++) {
+    const pair = computeOpticalFlowPair(planes[i - 1].gray, planes[i].gray, planes[0].width, planes[0].height, cfg);
+    if (pair.ok === false) return failResult(pair.errorCode ?? OPTICAL_FLOW_GATE_CODES.INVALID_INPUT, pair.message ?? 'optical flow calculation failed', { advisory });
+    pairs.push(pair);
+  }
   const avg = (fn) => round(pairs.reduce((s, p) => s + fn(p), 0) / pairs.length);
   const metrics = Object.freeze({
     frameCount: planes.length, pairCount: pairs.length, meanFlowPx: avg((p) => p.meanFlowPx),

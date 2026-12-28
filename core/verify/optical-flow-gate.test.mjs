@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fsRetryRm } from '../foundation/atomic-fs.mjs';
 import {
   OPTICAL_FLOW_GATE_CODES,
+  computeOpticalFlowPair,
   evaluateOpticalFlowMotionGate,
 } from './optical-flow-gate.mjs';
 
@@ -143,4 +144,48 @@ test('optical-flow hard gate: 覆盖 7 类负样本并打印真实分母', async
   for (const [k, n] of Object.entries(counts)) assert.ok(n > 0, `负样本类别 ${k} 分母不得为 0`);
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
   t.diagnostic(`optical-flow-gate 负样本分母 ${JSON.stringify(counts)} 合计 ${total}`);
+});
+
+test('optical-flow hard gate P1-3: 几何与搜索阈值参数非法及小帧越界返回 INVALID_INPUT（零挂死/零未捕获异常）', () => {
+  const realFrames = [
+    renderRgbaFrame({ subject: { x: 24, y: 24, w: 32, h: 32 } }),
+    renderRgbaFrame({ subject: { x: 28, y: 26, w: 32, h: 32 } }),
+  ];
+  const badConfigs = [
+    { step: 0 },
+    { step: -1 },
+    { step: 1.5 },
+    { searchRadius: Number.POSITIVE_INFINITY },
+    { searchRadius: 0 },
+    { searchRadius: 65 },
+    { blockSize: 1 },
+    { blockSize: 2.5 },
+    { minPatchVariance: -1 },
+    { minPatchVariance: Number.NaN },
+    'invalid-thresholds-object',
+  ];
+  for (const th of badConfigs) {
+    const r = evaluateOpticalFlowMotionGate({ frames: realFrames, thresholds: th });
+    assert.equal(r.status, 'FAIL', `thresholds=${JSON.stringify(th)} 必须 FAIL`);
+    assert.equal(r.hardGate.verdict, 'fail');
+    assert.equal(r.hardGate.errorCode, OPTICAL_FLOW_GATE_CODES.INVALID_INPUT);
+  }
+
+  // 16x16 小帧越出默认 2*R+B=20 几何边界，必返 INVALID_INPUT
+  const tiny = { width: 16, height: 16, gray: new Uint8Array(16 * 16) };
+  const tinyRes = evaluateOpticalFlowMotionGate({ frames: [tiny, tiny] });
+  assert.equal(tinyRes.status, 'FAIL');
+  assert.equal(tinyRes.hardGate.errorCode, OPTICAL_FLOW_GATE_CODES.INVALID_INPUT);
+
+  // 直接调用 computeOpticalFlowPair 传非法参数同样 fail-closed 返回 INVALID_INPUT（不进入死循环也不抛 RangeError）
+  const g0 = new Float32Array(W * H);
+  const g1 = new Float32Array(W * H);
+  for (const badOpts of [{ step: 0 }, { searchRadius: Number.POSITIVE_INFINITY }, { blockSize: 1 }]) {
+    const p = computeOpticalFlowPair(g0, g1, W, H, badOpts);
+    assert.equal(p.ok, false);
+    assert.equal(p.errorCode, OPTICAL_FLOW_GATE_CODES.INVALID_INPUT);
+  }
+  const smallPair = computeOpticalFlowPair(new Float32Array(256), new Float32Array(256), 16, 16);
+  assert.equal(smallPair.ok, false);
+  assert.equal(smallPair.errorCode, OPTICAL_FLOW_GATE_CODES.INVALID_INPUT);
 });

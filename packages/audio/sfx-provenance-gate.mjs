@@ -11,7 +11,13 @@ export const SFX_GATE_CODES = Object.freeze({
 });
 
 export const FORBIDDEN_SYNTH_SOURCE_KINDS = Object.freeze([
-  'numpy_noise', 'numpy_sine', 'synthetic_noise', 'white_noise_synth', 'sine_synth', 'procedural_placeholder',
+  'numpy_noise', 'numpy_sine', 'synthetic_noise', 'synthetic_tone',
+  'white_noise_synth', 'sine_synth', 'procedural_placeholder', 'ai_placeholder',
+]);
+
+export const ALLOWED_REAL_SFX_SOURCE_KINDS = Object.freeze([
+  'library', 'sfx_library', 'licensed_library', 'library_foley',
+  'foley_recording', 'field_recording', 'studio_recording', 'cc0_library',
 ]);
 
 export const DEFAULT_SFX_GATE_THRESHOLDS = Object.freeze({
@@ -19,9 +25,15 @@ export const DEFAULT_SFX_GATE_THRESHOLDS = Object.freeze({
   maxSpectralFlatnessForUnmodulated: 0.65, minDurationSec: 0.05,
 });
 
+const MIN_FFT_WINDOW = 64;
 const FORBIDDEN_SET = new Set(FORBIDDEN_SYNTH_SOURCE_KINDS);
-const SYNTH_PATTERN_RE = /(?:^|[^a-z0-9])(?:numpy|np\.random|np\.sin|scipy\.signal|synth[_-]?noise|white[_-]?noise[_-]?synth|sine[_-]?synth|procedural[_-]?placeholder)(?:$|[^a-z0-9])/i;
+const ALLOWED_SOURCE_SET = new Set(ALLOWED_REAL_SFX_SOURCE_KINDS);
+const SYNTH_PATTERN_RE = /(?:^|[^a-z0-9])(?:numpy|np\.random|np\.sin|scipy\.signal|synth(?:etic)?[_-]?(?:noise|tone)|white[_-]?noise[_-]?synth|sine[_-]?synth|procedural[_-]?placeholder|ai[_-]?placeholder)(?:$|[^a-z0-9])/i;
 const HEX64_RE = /^[0-9a-f]{64}$/;
+const splitCamel = (s) => s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2');
+const normalizeSourceKind = (raw) => (typeof raw === 'string'
+  ? splitCamel(raw.trim()).replace(/[-.\s/]+/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '').toLowerCase()
+  : '');
 const round = (v, d = 4) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : v);
 const failResult = (errorCode, message, { metrics = null, provenance = null, advisory = null } = {}) => Object.freeze({
   status: 'FAIL',
@@ -29,21 +41,42 @@ const failResult = (errorCode, message, { metrics = null, provenance = null, adv
   ...(advisory !== null ? { advisory } : {}),
 });
 
-/** 校验音效资产来源：硬拦截 numpy 噪波/正弦等合成占位来源与缺失真实库元信息（assetId/uri/sha256）。 */
+/** 校验音效声学物理阈值有限性与物理边界，防 NaN/越界致硬闸静默失效。 */
+function validateSfxThresholds(thresholds) {
+  if (thresholds !== undefined && (thresholds === null || typeof thresholds !== 'object' || Array.isArray(thresholds))) {
+    return { ok: false, errorCode: SFX_GATE_CODES.INVALID_INPUT, message: 'thresholds must be a plain object' };
+  }
+  const cfg = { ...DEFAULT_SFX_GATE_THRESHOLDS, ...(thresholds ?? {}) };
+  const isFin = (v) => typeof v === 'number' && Number.isFinite(v);
+  if (!isFin(cfg.minDurationSec) || cfg.minDurationSec <= 0) return { ok: false, errorCode: SFX_GATE_CODES.INVALID_INPUT, message: `invalid threshold minDurationSec: ${String(cfg.minDurationSec)}` };
+  if (!isFin(cfg.minRmsDbfs) || cfg.minRmsDbfs > 0) return { ok: false, errorCode: SFX_GATE_CODES.INVALID_INPUT, message: `invalid threshold minRmsDbfs: ${String(cfg.minRmsDbfs)}` };
+  if (!isFin(cfg.maxSingleToneDominance) || cfg.maxSingleToneDominance < 0 || cfg.maxSingleToneDominance > 1) return { ok: false, errorCode: SFX_GATE_CODES.INVALID_INPUT, message: `invalid threshold maxSingleToneDominance: ${String(cfg.maxSingleToneDominance)}` };
+  if (!isFin(cfg.minEnvelopeModulationCv) || cfg.minEnvelopeModulationCv < 0) return { ok: false, errorCode: SFX_GATE_CODES.INVALID_INPUT, message: `invalid threshold minEnvelopeModulationCv: ${String(cfg.minEnvelopeModulationCv)}` };
+  if (!isFin(cfg.maxSpectralFlatnessForUnmodulated) || cfg.maxSpectralFlatnessForUnmodulated < 0 || cfg.maxSpectralFlatnessForUnmodulated > 1) return { ok: false, errorCode: SFX_GATE_CODES.INVALID_INPUT, message: `invalid threshold maxSpectralFlatnessForUnmodulated: ${String(cfg.maxSpectralFlatnessForUnmodulated)}` };
+  return { ok: true, cfg };
+}
+
+/** 校验音效资产来源：先驼峰/分隔符规范化再查黑名单与显式真实库白名单，禁空默认放行（Fail-Closed）。 */
 export function assertRealSfxProvenance(provenance) {
   if (!provenance || typeof provenance !== 'object' || Array.isArray(provenance)) return { ok: false, errorCode: SFX_GATE_CODES.PROVENANCE_MISSING, message: 'missing real SFX provenance object' };
-  const kind = typeof provenance.sourceKind === 'string' ? provenance.sourceKind.trim().toLowerCase() : '';
-  if (kind && FORBIDDEN_SET.has(kind)) return { ok: false, errorCode: SFX_GATE_CODES.SYNTHETIC_SOURCE_REJECTED, message: `forbidden synthetic sourceKind: ${provenance.sourceKind}` };
+  const rawKind = typeof provenance.sourceKind === 'string' ? provenance.sourceKind.trim() : '';
+  const kind = normalizeSourceKind(rawKind);
+  if (kind && (FORBIDDEN_SET.has(kind) || SYNTH_PATTERN_RE.test(kind) || SYNTH_PATTERN_RE.test(rawKind))) {
+    return { ok: false, errorCode: SFX_GATE_CODES.SYNTHETIC_SOURCE_REJECTED, message: `forbidden synthetic sourceKind: ${provenance.sourceKind}` };
+  }
   for (const field of ['sourceKind', 'uri', 'assetId', 'generator', 'script', 'notes']) {
-    if (typeof provenance[field] === 'string' && SYNTH_PATTERN_RE.test(provenance[field])) {
+    const val = provenance[field];
+    if (typeof val === 'string' && (SYNTH_PATTERN_RE.test(val) || SYNTH_PATTERN_RE.test(splitCamel(val)))) {
       return { ok: false, errorCode: SFX_GATE_CODES.SYNTHETIC_SOURCE_REJECTED, message: `provenance.${field} matches forbidden synthetic generator signature` };
     }
   }
+  if (!kind) return { ok: false, errorCode: SFX_GATE_CODES.PROVENANCE_MISSING, message: 'real SFX provenance requires explicit non-empty sourceKind' };
+  if (!ALLOWED_SOURCE_SET.has(kind)) return { ok: false, errorCode: SFX_GATE_CODES.PROVENANCE_MISSING, message: `sourceKind "${provenance.sourceKind}" is not in allowed real SFX library whitelist` };
   const assetId = typeof provenance.assetId === 'string' ? provenance.assetId.trim() : '';
   const uri = typeof provenance.uri === 'string' ? provenance.uri.trim() : '';
   const sha256 = typeof provenance.sha256 === 'string' ? provenance.sha256.trim().toLowerCase() : '';
   if (!assetId || !uri || !HEX64_RE.test(sha256)) return { ok: false, errorCode: SFX_GATE_CODES.PROVENANCE_MISSING, message: 'real SFX provenance requires non-empty assetId, uri, and 64-hex sha256' };
-  return { ok: true, normalized: Object.freeze({ assetId, uri, sha256, sourceKind: kind || 'library' }) };
+  return { ok: true, normalized: Object.freeze({ assetId, uri, sha256, sourceKind: kind }) };
 }
 
 /** 纯 JS 严格解析 RIFF/WAVE（8/16-bit PCM 或 32-bit IEEE Float）为单声道归一化 Float64Array。 */
@@ -107,7 +140,9 @@ function fftPower(re, im) {
 
 /** 对真实 PCM 样本执行声学物理防伪检测（静音轨 / 纯单频正弦波 / 平坦无调制伪白噪）。 */
 export function analyzeSfxAcoustics(samples, sampleRate, thresholds = {}) {
-  const cfg = { ...DEFAULT_SFX_GATE_THRESHOLDS, ...thresholds };
+  const tv = validateSfxThresholds(thresholds);
+  if (!tv.ok) return tv;
+  const cfg = tv.cfg;
   if (!samples || typeof samples.length !== 'number' || !samples.length || !Number.isFinite(sampleRate) || sampleRate <= 0) return { ok: false, errorCode: SFX_GATE_CODES.ZERO_SAMPLES, message: 'empty PCM samples or invalid sampleRate' };
   const n = samples.length, durationSec = n / sampleRate;
   if (durationSec < cfg.minDurationSec) return { ok: false, errorCode: SFX_GATE_CODES.ZERO_SAMPLES, message: `duration ${round(durationSec)}s < minDurationSec ${cfg.minDurationSec}s` };
@@ -130,7 +165,10 @@ export function analyzeSfxAcoustics(samples, sampleRate, thresholds = {}) {
   const envVar = envs.length ? envs.reduce((s, x) => s + (x - envMean) ** 2, 0) / envs.length : 0;
   const envelopeModulationCv = envMean > 1e-12 ? Math.sqrt(envVar) / envMean : 0;
 
-  const N = 512, half = N >> 1, avgP = new Float64Array(half), re = new Float64Array(N), im = new Float64Array(N);
+  let N = 512;
+  while (N > Math.floor(n / 2) && N > MIN_FFT_WINDOW) N >>= 1;
+  if (n < N) return { ok: false, errorCode: SFX_GATE_CODES.ZERO_SAMPLES, message: `sampleCount ${n} < minFftWindow ${N}` };
+  const half = N >> 1, avgP = new Float64Array(half), re = new Float64Array(N), im = new Float64Array(N);
   let frames = 0;
   for (let off = 0; off + N <= n; off += N >> 1) {
     for (let i = 0; i < N; i++) { re[i] = (samples[off + i] - mean) * 0.5 * (1 - Math.cos((2 * Math.PI * i) / (N - 1))); im[i] = 0; }
@@ -138,9 +176,10 @@ export function analyzeSfxAcoustics(samples, sampleRate, thresholds = {}) {
     for (let k = 1; k < half; k++) avgP[k] += re[k] * re[k] + im[k] * im[k];
     frames++;
   }
+  if (frames === 0) return { ok: false, errorCode: SFX_GATE_CODES.ZERO_SAMPLES, message: `insufficient samples (${n}) for FFT window ${N}` };
   let totalP = 0, maxBin = 1, maxP = -1, logSum = 0;
   for (let k = 1; k < half; k++) {
-    const p = frames ? avgP[k] / frames : 0;
+    const p = avgP[k] / frames;
     avgP[k] = p; totalP += p; logSum += Math.log(p + 1e-18);
     if (p > maxP) { maxP = p; maxBin = k; }
   }
@@ -167,6 +206,8 @@ export function evaluateRealSfxGate(input, options = {}) {
   if (typeof input?.envUnavailableReason === 'string' && input.envUnavailableReason.trim()) return failResult(SFX_GATE_CODES.ENV_UNAVAILABLE, `environment unavailable: ${input.envUnavailableReason.trim()}`, { advisory });
   const expId = options.expectedRunId ?? input?.expectedRunId;
   if (expId !== undefined && (typeof expId !== 'string' || !expId.trim() || input?.reportRunId !== expId)) return failResult(SFX_GATE_CODES.STALE_REPORT, `runId mismatch: expected ${String(expId)}, saw ${String(input?.reportRunId)}`, { advisory });
+  const tv = validateSfxThresholds(options.thresholds ?? input?.thresholds);
+  if (!tv.ok) return failResult(tv.errorCode, tv.message, { advisory });
   const prov = assertRealSfxProvenance(input?.provenance);
   if (!prov.ok) return failResult(prov.errorCode, prov.message, { advisory });
   let samples = input?.samples, sampleRate = input?.sampleRate;
@@ -175,7 +216,7 @@ export function evaluateRealSfxGate(input, options = {}) {
     if (!parsed.ok) return failResult(parsed.errorCode, parsed.message, { provenance: prov.normalized, advisory });
     samples = parsed.samples; sampleRate = parsed.sampleRate;
   }
-  const ac = analyzeSfxAcoustics(samples, sampleRate, options.thresholds ?? input?.thresholds);
+  const ac = analyzeSfxAcoustics(samples, sampleRate, tv.cfg);
   if (!ac.ok) return failResult(ac.errorCode, ac.message, { metrics: ac.metrics ?? null, provenance: prov.normalized, advisory });
   return Object.freeze({ status: 'PASS', hardGate: Object.freeze({ verdict: 'pass', errorCode: null, reasons: Object.freeze([]), metrics: ac.metrics, provenance: prov.normalized }), ...(advisory !== null ? { advisory } : {}) });
 }

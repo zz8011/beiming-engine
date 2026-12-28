@@ -704,8 +704,8 @@
       "tokens": 2660
     },
     "core/verify/optical-flow-gate.mjs": {
-      "loc": 168,
-      "tokens": 2940
+      "loc": 197,
+      "tokens": 3563
     },
     "core/verify/perceptual.mjs": {
       "loc": 141,
@@ -744,8 +744,8 @@
       "tokens": 3570
     },
     "packages/audio/sfx-provenance-gate.mjs": {
-      "loc": 181,
-      "tokens": 2918
+      "loc": 222,
+      "tokens": 3585
     },
     "packages/audio/timeline.mjs": {
       "loc": 115,
