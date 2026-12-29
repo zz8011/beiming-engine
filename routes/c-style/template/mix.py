@@ -89,7 +89,7 @@ def bristles(d, bright=1.0, dry=0.0):
 
 
 # ———— 拟音与音乐：按事件类型分派（顺序与 events.json 一致，随机数序列因此确定） ————
-LAND = {'s1': ('pluck', 'A2', 1.0, 1.9), 's2': ('pluck', 'D3', 0.8, 1.5), 's3': ('harmonic', 'A4', 0.5, 1.8)}
+LAND = {'s1': ('pluck', 'A2', 1.0, 1.9), 's2': ('pluck', 'D3', 0.8, 1.5), 's3': ('harmonic', 'A4', 0.6, 1.8)}
 breath = []
 
 
@@ -190,7 +190,7 @@ def build_breath_curve(n_samples, dur_s, spans):
 
 
 breath_env = build_breath_curve(L, DUR, breath)
-edge_env = volume_curve(L, [(0.0, -24.0), (0.04, 0.0), (max(0.1, DUR - 0.28), 0.0), (DUR, -30.0)], dur=DUR)
+edge_env = volume_curve(L, [(0.0, 0.0), (max(0.1, DUR - 0.28), 0.0), (DUR, -30.0)], dur=DUR)   # 片头不渐入：第 0 帧就落笔，渐入会把起音压没（防爆音靠下面各路 10–20 毫秒的 fade）
 
 # 音乐总线的均衡与空间：低频架子削一点防发闷，2.8 kHz 提弦味；互补 EQ 分槽后进四步透明母带
 music = shelf(peq(shelf(music, 140, -4.0, 'low'), 2800, 4.0, 0.8), 6000, 2.0, 'high')

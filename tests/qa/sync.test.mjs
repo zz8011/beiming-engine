@@ -63,6 +63,22 @@ test('准点处有清楚的一下就认它，旁边更响的脚步不算它错�
   assert.equal(findOnset(synth({ hits: [step, { ...bell, amp: 0.7 }] }), SR, 1.0, ok).louder, undefined);
 });
 
+test('准点处有大小两声：都准时，不提醒另有更响的', () => {
+  const ok = { okEarly: 0.0104, okLate: 0.0417 }, on = findOnset(synth({ hits: [{ at: 1.0, amp: 0.01, freq: 800, attack: 0.002 }, { at: 1.03, amp: 0.9, freq: 3000, len: 0.02 }] }), SR, 1.0, ok);
+  assert.ok(on.t >= 0.99 && on.t <= 1.0417, JSON.stringify(on));
+  assert.equal(on.louder, undefined);
+});
+
+test('第 0 帧就响的那一声认得出；一开头就响的音乐、慢慢起来的房间底噪，不当成别的事件的声音', () => {
+  const ok = { okEarly: 0.0104, okLate: 0.0417 }, first = findOnset(synth({ hits: [{ at: 0, freq: 800, attack: 0.002 }] }), SR, 0, ok);
+  assert.ok(first && Math.abs(first.t) <= 0.003, JSON.stringify(first));
+  const music = synth({}).map((v, i) => v + 0.3 * Math.sin(2 * Math.PI * 440 * i / SR));
+  assert.ok(findOnset(music, SR, 0, ok), '第 0 帧的事件：音乐就是它的声音');
+  assert.equal(findOnset(music, SR, 0.125, ok), null, '第 3 帧的事件没有自己的声音：不能拿第 0 帧的音乐说它早了 125 毫秒');
+  const room = findOnset(synth({ noise: 0.02 }).map((v, i) => v * Math.min(1, i / (0.4 * SR))), SR, 0, ok);
+  assert.ok(!room || room.riseDb < 10, `底噪自己的起伏不到 10 dB，检查会说「很轻的一下」：${JSON.stringify(room)}`);
+});
+
 test('只有底噪：不报假起音', () => {
   const x = synth({ noise: 0.0001 });
   assert.equal(findOnset(x, SR, 1.5, {}), null);

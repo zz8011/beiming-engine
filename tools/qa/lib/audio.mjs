@@ -10,7 +10,7 @@
 // 每路取 2 ms 窗、0.5 ms 步长的 RMS 包络；候选点是包络比此前 5–20 ms 的底噪抬高 ≥ minRiseDb（默认 8 dB）的局部峰；
 // 四路的候选放在一起，取抬升最大的，若另一个候选抬升不低于它的 70% 且更靠近事件时刻，取那一个（混音里低频很满时，
 // 界面提示音这类高频短音只在它自己的频带里看得出抬升）。准点处（−okEarly … +okLate）已经有抬升 ≥ 12 dB 的一下，就只在那里挑：
-// 旁边更响的脚步、雨点、火苗噼啪是别的声音，不能算这一下错位；认下的那一下抬升不到旁边最响那一下的 70% 时，把后者放进 louder，由调用的人提醒。起音时刻取峰前包络首次越过「底噪 + 20%×(峰 − 底噪)」的位置（线性插值）。
+// 旁边更响的脚步、雨点、火苗噼啪是别的声音，不能算这一下错位；认下的那一下抬升不到旁边最响那一下的 70% 时，把后者放进 louder，由调用的人提醒（那一下也在准点处就不提）。起音时刻取峰前包络首次越过「底噪 + 20%×(峰 − 底噪)」的位置（线性插值）。
 // 用合成点击、短音与「低频垫底上的弱提示音」实测，误差在 ±1.5 ms 内（tests/qa/sync.test.mjs）。
 import { run, tool, tail } from './proc.mjs';
 import { QaError, EXIT } from './cli-kit.mjs';
@@ -89,25 +89,33 @@ function envelope(sig, sr, base) {
 
 export const ONSET_BANDS = [['全频带', null, null], ['150–1000 Hz', 150, 1000], ['1–4 kHz', 1000, 4000], ['4–12 kHz', 4000, 12000]];
 
-export function findOnset(x, sr, t, { early = 0.15, late = 0.25, minRiseDb = 8, okEarly = 0, okLate = 0 } = {}) {
-  const warm = 0.05, pre = 0.03;
+const QUIET = 10 ** (-50 / 20);   // 片头之前当作这么安静：第 0 帧就响的那一声才有底噪可比
+
+export function findOnset(x, sr, t, { early = 0.15, late = 0.25, minRiseDb = 8, okEarly = 0, okLate = 0, start = -Infinity } = {}) {
+  const warm = 0.05, pre = 0.03, lead = Math.ceil((early + pre + warm - t) * sr);
+  if (lead > 0) {
+    const y = new Float32Array(lead + Math.min(x.length, Math.ceil((t + late + 0.05) * sr)));
+    y.set(x.subarray(0, y.length - lead), lead);
+    const on = findOnset(y, sr, t + lead / sr, { early, late, minRiseDb, okEarly, okLate, start: Math.max(start, 0) + lead / sr }), back = o => ({ ...o, t: +(o.t - lead / sr).toFixed(5) });
+    return on && { ...back(on), ...(on.louder && { louder: back(on.louder) }) };
+  }
   const a = Math.max(0, Math.floor((t - early - pre - warm) * sr)), b = Math.min(x.length, Math.ceil((t + late + 0.03) * sr));
   if (b - a < sr * 0.02) return null;
-  const all = [];
+  const all = [], onTime = c => c.t >= t - okEarly && c.t <= t + okLate;
   for (const [band, lo, hi] of ONSET_BANDS) {
     if (hi && hi >= sr / 2) continue;
     const sig = lo ? bandpass(x, sr, lo, hi, a, b) : x.subarray(a, b);
     const skip = lo ? Math.round(warm * sr) : 0;   // 带通的起振段不用
-    for (const c of onsetIn(sig.subarray(skip), sr, a + skip, t, { early, late, minRiseDb })) all.push({ ...c, band });
+    for (const c of onsetIn(sig.subarray(skip), sr, a + skip, t, { early, late, minRiseDb, start })) if (!c.head || onTime(c)) all.push({ ...c, band });   // 一开头就响的音乐，只有事件也在那一刻才算它的声音
   }
   if (!all.length) return null;
-  const here = all.filter(c => c.rise >= 12 && c.t >= t - okEarly && c.t <= t + okLate), pool = here.length ? here : all;
+  const here = all.filter(c => c.rise >= 12 && onTime(c)), pool = here.length ? here : all;
   const top = all.reduce((p, q) => (q.rise > p.rise ? q : p));
   pool.sort((p, q) => q.rise - p.rise);
   let best = pool[0];
   for (const c of pool.slice(1)) if (c.rise >= 0.7 * best.rise && Math.abs(c.t - t) < Math.abs(best.t - t)) best = c;
   return { t: best.t, riseDb: +best.rise.toFixed(1), floorDb: +best.floorDb.toFixed(1), peakDb: +best.peakDb.toFixed(1), band: best.band, candidates: all.length,
-    ...(best.rise < 0.7 * top.rise && { louder: { t: top.t, riseDb: +top.rise.toFixed(1) } }) };
+    ...(best.rise < 0.7 * top.rise && !onTime(top) && { louder: { t: top.t, riseDb: +top.rise.toFixed(1) } }) };
 }
 
 // 复合音效的感知中心（P-Center / Perceptual Attack Time，Morton 1976 / Scott 1998）：
@@ -179,8 +187,8 @@ export function findPCenter(x, sr, t, { early = 0.15, late = 0.25, minRiseDb = 7
   };
 }
 
-// 一路包络里的全部候选：{ t: 起音秒, rise, floorDb, peakDb }
-function onsetIn(sig, sr, base, t, { early, late, minRiseDb }) {
+// 一路包络里的全部候选：{ t: 起音秒, rise, floorDb, peakDb, head: 底噪要拿片头之前的来比 }
+function onsetIn(sig, sr, base, t, { early, late, minRiseDb, start }) {
   const { env, t0, hop, win } = envelope(sig, sr, base);
   if (env.length < 8) return [];
   const k0 = Math.max(1, Math.round((t - early - t0) / hop)), k1 = Math.min(env.length - 2, Math.round((t + late - t0) / hop));
@@ -202,7 +210,7 @@ function onsetIn(sig, sr, base, t, { early, late, minRiseDb }) {
     let pk = k;
     for (let j = k; j <= Math.min(env.length - 1, k + Math.round(0.01 / hop)); j++) if (env[j] > env[pk]) pk = j;
     if (pk !== k) continue;
-    const fl = floorAt(k);
+    const head = t0 + (k - fl1) * hop < start, fl = head ? Math.max(QUIET, floorAt(k)) : floorAt(k);
     const rise = db(env[k] + 1e-9) - db(fl + 1e-9);
     if (rise < minRiseDb) continue;
     const thr = fl + 0.2 * (env[k] - fl);
@@ -210,7 +218,7 @@ function onsetIn(sig, sr, base, t, { early, late, minRiseDb }) {
     while (j > 0 && env[j - 1] >= thr) j--;
     const jj = j > 0 ? j - 1 + (thr - env[j - 1]) / Math.max(1e-12, env[j] - env[j - 1]) : 0;
     // 阶跃信号的 RMS 窗只进了 4% 时才到 20% 阈值：那时窗中心 = 起点 − 0.46×窗长，所以起点 = 越线时的窗中心 + 0.46×窗长
-    out.push({ t: Number((t0 + jj * hop + 0.46 * win).toFixed(5)), rise, floorDb: db(fl + 1e-9), peakDb: db(env[k] + 1e-9) });
+    out.push({ t: Number((t0 + jj * hop + 0.46 * win).toFixed(5)), rise, floorDb: db(fl + 1e-9), peakDb: db(env[k] + 1e-9), head });
   }
   return out;
 }

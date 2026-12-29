@@ -100,7 +100,7 @@ export async function runVisual({ input, profile, film = null, probe = null, tim
   for (const [i, s] of cand) if (!detected.some(d => Math.abs(d.frame - i) <= V.cutNmsFrames)) detected.push({ frame: i, score: +s.toFixed(2) });
   detected.sort((a, b) => a.frame - b.frame);
   const cuts = makeCheck('visual.cuts', { expected: film?.cuts?.length ? `镜头表切点 ${film.cuts.map(c => c.frame).join('、')}（±${V.cutTolFrames} 帧）` : '有镜头表时逐一对应' });
-  const flashes = ofKind('flash');
+  const flashes = ofKind('flash'), blackEdges = new Set(ofKind('black').flatMap(b => [b.from, b.to]));   // 声明过的黑场，进出那两下是有意的
   const soft = (film?.cuts || []).filter(c => c.transition && c.transition !== 'cut');
   const hard = (film?.cuts || []).filter(c => !c.transition || c.transition === 'cut');
   const matched = new Set();
@@ -113,7 +113,7 @@ export async function runVisual({ input, profile, film = null, probe = null, tim
     }
     for (const d of detected) {
       if (matched.has(d)) continue;
-      if (soft.some(c => Math.abs(c.frame - d.frame) <= 2) || covered([d.frame, d.frame + 1], flashes, 1)) continue;
+      if (soft.some(c => Math.abs(c.frame - d.frame) <= 2) || covered([d.frame, d.frame + 1], flashes, 1) || near(d.frame, blackEdges, V.cutTolFrames)) continue;
       finding(cuts, { key: `extra@${d.frame}`, frames: [d.frame, d.frame + 1], message: `第 ${d.frame} 帧（${(d.frame / fps).toFixed(2)} 秒）检出镜头表里没有的切点（分数 ${d.score}）`, hint: '镜头表与画面不一致：改 film.json 的 shots 或修画面；灯一下亮起来、刻意的闪白写进 qa.intentional（kind: "flash"）' });
       foi.add(d.frame);
     }
@@ -157,8 +157,10 @@ export async function runVisual({ input, profile, film = null, probe = null, tim
   flick.value = `最大偏差 ${maxDev.toFixed(2)} 级${maxAt >= 0 ? `（第 ${maxAt} 帧）` : ''}`;
   flick.evidence = { maxDeviation: +maxDev.toFixed(2), at: maxAt };
   for (const r of runs(flagged, n)) {
-    const peak = Math.max(...Array.from(dev.slice(r[0], r[1])).map(Math.abs));
-    finding(flick, { key: `flicker@${r[0]}`, frames: r, message: `闪帧：${fmtRange(r, fps)}，亮度跳变 ${peak.toFixed(1)} 级`, hint: '单帧亮度突变多半是渲染异常（资源没就绪、后期参数跳变）；刻意的闪白写进 qa.intentional（kind: "flash"）' });
+    const peak = Math.max(...Array.from(dev.slice(r[0], r[1])).map(Math.abs)), [s0, s1] = segOf(r[0]);
+    finding(flick, { key: `flicker@${r[0]}`, frames: r, message: `闪帧：${fmtRange(r, fps)}，亮度跳变 ${peak.toFixed(1)} 级`, hint: r[0] - s0 < H || s1 - r[1] < H
+      ? `离片头、片尾或切点不到 ${H} 帧，分不清是闪了一下，还是亮了（暗了）就不回头：有意的写进 qa.intentional（kind: "flash"），或者把这一下挪开几帧；不是有意的，多半是渲染异常`
+      : '单帧亮度突变多半是渲染异常（资源没就绪、后期参数跳变）；刻意的闪白写进 qa.intentional（kind: "flash"）' });
     foi.add(r[0]);
   }
   checks.push(settle(flick));

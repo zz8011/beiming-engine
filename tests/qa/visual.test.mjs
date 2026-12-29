@@ -50,6 +50,9 @@ test('声明过的黑场（qa.intentional kind=black）放行', { skip }, () => 
     film({ qa: { intentional: [{ kind: 'black', from: 30, to: 42, reason: '转场黑场' }] } }));
   const r = qa(['visual', f, ...P]);
   assert.equal(status(r, 'visual.black'), 'pass');
+  assert.ok(check(r.env, 'visual.cuts').evidence.detected.length >= 1, '进出黑场那两下像切点：这个例子才有意义');
+  assert.equal(status(r, 'visual.cuts'), 'pass', '声明过黑场，进出那两下不用再声明一次');
+  assert.equal(r.code, 0, r.stdout);
 });
 
 test('静帧 12 帧：visual.freeze 不通过', { skip }, () => {
