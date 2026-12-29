@@ -377,7 +377,7 @@ ${view.shots.map(s => `
 `).join('')}${rechecks.length ? `
 ## 上次的毛病，说是改好了
 
-逐条看，答在 answers.json 的 rechecks 里。答「看不出区别」「是」「看不清」的，在 why 里写一句为什么。这里列着的不用再写进 issues。
+逐条看，答在 answers.json 的 rechecks 里。答「看不出区别」「是」「看不清」的，在 why 里写一句为什么；轻了但没好透的，也在 why 里写还剩什么。这里列着的不用再写进 issues。
 ${rechecks.map(({ id, file, issue: x }) => `
 - ${id}（${whereOf(x)}）：${x.problem}${x.expected ? `。本来该看到：${x.expected}` : ''}
   ${file ? `看 ${file}，抄下右上角的码。这条毛病，哪一边更轻？答「左」「右」「看不出区别」。说明里要的东西被删掉、压暗、虚化，不算更轻；说明里已经不要的东西整个没了，算更轻。` : '没有旧图可以比。这条说的毛病，现在还看得到吗？答「是」「否」「看不清」。'}`).join('\n')}

@@ -62,7 +62,7 @@ export function reviewPanel(film, { dir, run }, outRoot) {
     const files = pairPage(dir, c.id);
     if (!byId.has(c.id) || !files.every(f => fs.existsSync(f))) return [];
     const [before, after] = files.map(f => path.relative(dir, f).split(path.sep).join('/'));
-    return [{ before, after, caption: `${issueLine(byId.get(c.id))}。看片代理认为${c.ok ? '改好了' : '还没好'}` }];
+    return [{ before, after, caption: `${issueLine(byId.get(c.id))}。看片代理认为${c.ok ? '改好了' : '还没好'}${c.ok && c.why ? `（${c.why}）` : ''}` }];
   });
   // 看过小样以后又改过的镜头说明：说明跟着画面改、把毛病说没了，要让负责人看得见
   const sampled = flow.records.findLast(r => r.valid && r.record.watch && r.record.watch.kind !== 'final')?.record.watch;
