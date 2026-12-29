@@ -26,7 +26,7 @@ def picture(path):
 
 @unittest.skipUnless(HAS_PIL, '缺少 Pillow')
 class WatchSheetsTests(unittest.TestCase):
-    def draw(self, tmp, sizes, even, strip):
+    def draw(self, tmp, sizes, even, strip, zoom=None, **more):
         files = []
         for i, size in enumerate(sizes):
             files.append(str(Path(tmp) / f'{i}.png'))
@@ -34,19 +34,39 @@ class WatchSheetsTests(unittest.TestCase):
         out = Path(tmp) / 'sheet.jpg'
         cells = [{'file': files[0], 'frame': 7}] * 3
         n = cs.watch_sheets({'sheets': [{'out': str(out), 'shot': 'S1', 'frames': [7, 7], 'code': 'AB34', 'cells': cells, 'crop': cells[0],
-                                         'even': cells[:1] * even, 'strip': cells[:1] * strip}]})
+                                         'even': cells[:1] * even, 'strips': [{'zoom': zoom, 'cells': cells[:1] * strip}], **more}]})
         self.assertEqual(n, (1, 0))
         return picture(out)
 
     def test_wide_two_by_two_tall_four_in_a_row(self):
         with tempfile.TemporaryDirectory(prefix='watch-sheet-') as tmp:
             wide = self.draw(tmp, [(1920, 1080)], 8, 5)
-            self.assertEqual(wide.size, (1600, 44 + 2 * (448 + 24) + 109 + 24 + 176 + 24))
+            self.assertEqual(wide.size, (1600, 44 + 2 * (448 + 24) + 2 * (222 + 24) + 176 + 24))     # 从头到尾八格：横片一排四格
             self.assertLess(max(wide.getpixel((800, 300))), 60, '左右两格之间要有缝')
             tall = self.draw(tmp, [(540, 960)], 1, 1)     # 只有一帧的镜头：两排小格各剩一格
             self.assertEqual(tall.width, 1600)
             self.assertGreater(tall.getpixel((100, 300))[0], 150)
             self.assertLess(max(tall.getpixel((1000, tall.height - 100))), 60)
+
+    def test_tail_adds_a_native_cell_and_zoomed_strip_shows_where(self):
+        with tempfile.TemporaryDirectory(prefix='watch-zoom-') as tmp:
+            # 左半红、右半蓝：只截右下那一框，连续格里只剩蓝的，第一格离变化最远的角上是整幅小图
+            src = Path(tmp) / 'half.png'
+            im = Image.new('RGB', (1920, 1080), (200, 0, 0))
+            im.paste((0, 0, 200), (960, 0, 1920, 1080))
+            im.save(src)
+            cell, out = {'file': str(src), 'frame': 7}, Path(tmp) / 'z.jpg'
+            zoom = {'x': 0.6, 'y': 0.6, 'side': 0.25, 'at': [0.4, 0.4]}
+            cs.watch_sheets({'sheets': [{'out': str(out), 'shot': 'S1', 'frames': [0, 7], 'code': 'AB34', 'cells': [cell] * 3, 'crop': cell, 'tail': cell,
+                                         'even': [], 'strips': [{'zoom': zoom, 'cells': [cell] * 5}]}]})
+            sheet = picture(out)
+            # 最后一张多一格：上面分成三格一排、两格一排，不比四格的高
+            self.assertEqual(sheet.size, (1600, 44 + 297 + 24 + 448 + 24 + 176 + 24))
+            top = sheet.height - 176
+            self.assertGreater(sheet.getpixel((318 + 100, top + 80))[2], 150, '第二格只有截下来的蓝')
+            self.assertGreater(sheet.getpixel((20, top + 176 - 20))[2], 150, '小图不在左下角')
+            thumb = sheet.getpixel((313 - 104 + 20, top + 176 - 20))
+            self.assertGreater(thumb[0], 150, f'右下角的整幅小图里左边是红的：{thumb}')
 
     def test_pairs_are_shrunk_to_the_same_size_first(self):
         with tempfile.TemporaryDirectory(prefix='watch-pair-') as tmp:

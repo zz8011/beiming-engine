@@ -1,6 +1,6 @@
 // 北冥仓库 · 出片编排 · 看片：把一次小样或正式版打成看图单和题，核对答卷，核对「改了」是不是真改了。命令在 commands/watch.mjs。
 //
-//   makePacket(film, r)                    第一遍的材料：每镜一张图（开头、中间、结尾、细节局部、从头到尾八格、动作最大处连续五格），加题和空白答卷；不写片名、镜头说明
+//   makePacket(film, r)                    第一遍的材料：每镜一张图（开头、中间、结尾、细节局部、从头到尾八格、要紧那一下的连续五格），加题和空白答卷；不写片名、镜头说明
 //   checkFirst(state, 答卷) / checkSecond(state, view, 答卷)   → 不合格的地方逐条写明；空数组 = 收下
 //   writeSecond(film, flow, r, state)      第一遍收下以后才写的第二遍：镜头说明、旁白、画风参照、改过的毛病（修前修后并排）
 //   watchRecord(film, view, state, 答卷)    收下的答卷 → 审片记录的 watch 与 issues
@@ -17,7 +17,7 @@ import { fileInside, styleOf } from '../../../engine/production/brief.js';
 import { ONE_OFF, WATCH_FILE, oneOff, remake, whereOf, watchCanJudge } from '../../../engine/production/flow.js';
 import { WATCH_ANSWERS, WATCH_KINDS, WATCH_QUESTIONS } from '../../../engine/production/vocab.js';
 import { EXIT, FilmError } from './exit.mjs';
-import { extractFrames, frameChanges } from './media.mjs';
+import { CHANGE_GRID, extractFrames, frameChanges } from './media.mjs';
 import { exec, isolatedEnv } from './proc.mjs';
 import { ROOT, findPython, rel, sha256File } from './repo.mjs';
 import { jobOf, listRuns, writeAtomic } from './rundir.mjs';
@@ -41,28 +41,32 @@ const videoOf = (dir, run) => path.join(dir, jobOf(run) === 'animatic' ? 'animat
 export function runView(film, run) {
   const e = run.expected, k = e.fps / film.fps;
   const now = new Map((film.raw.shots ?? []).map(s => [s.id, s]));
+  const soft = new Set((film.raw.events ?? []).filter(x => x.sync === 'soft' || x.sync === 'none').map(x => x.id));   // 缓起声、铺底声的事件多半不是要紧的那一下
   return {
     id: film.id, profile: run.profile?.id ?? null, output: { fps: film.fps, frameCount: Math.round(e.frames / k) }, events: film.raw.events ?? [], style: film.raw.style ?? null,
     shots: e.shots.map(s => ({ ...now.get(s.id), id: s.id, in: Math.round(s.in / k), out: Math.round(s.out / k) })),
-    beats: (e.events ?? []).map(x => ({ id: x.id, frame: Math.round(x.frame / k) })),   // 出那一版时片子登记的事件（灯亮、水滴落下）
+    beats: (e.events ?? []).map(x => ({ id: x.id, frame: Math.round(x.frame / k), soft: soft.has(x.id) })),   // 出那一版时片子登记的事件（灯亮、水滴落下）
     at: f => clamp(Math.round(f * k), 0, e.frames - 1), from: f => Math.round(f / k),
   };
 }
 
 // ───────────────────────── 第一遍 ─────────────────────────
 
-/** 看图单取哪些帧：每镜一张，长镜头每 5 秒一张；只有一两帧的镜头也不越界。moved(f) 是第 f 帧和前一帧差多少，beats 是片子登记的事件。 */
-export function sheetPlan(shots, fps, moved = () => 0, beats = []) {
+/** 看图单取哪些帧：每镜一张，长镜头每 5 秒一张；只有一两帧的镜头也不越界。moved(f) 是第 f 帧和前一帧差多少，between(i, j) 是两帧逐块差多少，beats 是片子登记的事件。 */
+export function sheetPlan(shots, fps, moved = () => 0, beats = [], between = () => null) {
   const digits = Math.max(2, String(shots.length).length);
   return shots.flatMap((s, i) => {
     const n = Math.max(1, Math.ceil((s.out - s.in) / (LONG_SHOT_SEC * fps)));
+    const odd = unusual(between, s.in, s.out, Math.max(1, Math.round(fps / 6)));
     return Array.from({ length: n }, (_, k) => {
       const a = s.in + Math.round((s.out - s.in) * k / n), b = s.in + Math.round((s.out - s.in) * (k + 1) / n) - 1;
       const mid = Math.floor((a + b) / 2);
       return {
         shot: s.id, file: `${String(i + 1).padStart(digits, '0')}-${s.id}${n > 1 ? `-${k + 1}` : ''}.jpg`, frames: [a, b],
         cells: [Math.min(a + 3, mid), mid, b],   // 尾格取最后一帧：最后一两帧才冒出来的东西也要看得见
-        crop: mid, even: onBeats(spread(a, b, moved), beats, a, b), strip: around(busiest(a, b, fps, moved), a, b, fps),
+        crop: mid, ...(i === shots.length - 1 && k === n - 1 ? { tail: b } : {}),   // 片名和构图最后停在片尾那一帧
+        even: onBeats(spread(a, b, moved), beats, a, b),
+        strips: moments(a, b, fps, odd, beats).map(x => ({ frames: around(x.frame, a, b, fps), zoom: x.zoom })),
       };
     });
   });
@@ -93,14 +97,45 @@ function onBeats(picked, beats, a, b) {
   }
   return row.sort((p, q) => p - q);
 }
-/** 动作最大的一刻：前后一小段里画面变得最多；和上一镜比出来的那一格不算。都一样就取中间。 */
-function busiest(a, b, fps, moved) {
-  const r = Math.max(1, Math.round(fps / 12));
-  let best = Math.floor((a + b) / 2), top = -1;
-  const near = f => { let sum = 0; for (let k = f - r; k <= f + r; k++) sum += moved(k) * (r + 1 - Math.abs(k - f)); return sum; };
-  if (best - r > a && best + r <= b) top = near(best);
-  for (let f = a + 1 + r; f <= b - r; f++) { const v = near(f); if (v > top) { top = v; best = f; } }
-  return best;
+/**
+ * 第 f 帧前后各 r 帧之间，每一块比它平时（同样间隔的中位数）多变了多少。隔开几帧比首尾：草来回晃会抵消，进出画面、光色慢慢转暖越积越多，
+ * 匀速推的镜头平时就在变，多出来的就少。切镜两边不拿来比。
+ */
+function unusual(between, from, to, r) {
+  const size = CHANGE_GRID.cols * CHANGE_GRID.rows;
+  const inside = Array.from({ length: Math.max(0, to - from - 2 * r) }, (_, i) => between(from + i, from + i + 2 * r));
+  const usual = Array.from({ length: size }, (_, q) => inside.map(d => d?.[q] ?? 0).sort((x, y) => x - y)[inside.length >> 1] ?? 0);
+  // 平时就在大变的块，同样多出几级更不稀奇，再打个折
+  return f => { const d = between(f - r, f + r); return usual.map((u, q) => { const over = Math.max(0, (d?.[q] ?? 0) - u); return over * over / (over + u + 2); }); };
+}
+const NOTABLE = 1;   // 一块平均色前后只多变了不到一级，看不出来
+/** 连续格取哪一两刻：有事件就在事件附近挑最不寻常的（缓起声、铺底声的事件靠后）；另有一处至少一秒开外、够得上它三成的，再取一刻。都没动静就取中间。 */
+function moments(a, b, fps, odd, beats) {
+  const r = Math.max(1, Math.round(fps / 6)), still = [{ frame: Math.floor((a + b) / 2), zoom: null }];
+  const all = [];
+  for (let frame = a + 1 + r; frame <= b - r; frame++) { const by = odd(frame); all.push({ frame, by, v: Math.max(...by) }); }
+  // 一下子的变化（灯亮）前后几帧分数一样高：取正中那一帧，连续格才能两头都看到
+  const best = list => { const top = Math.max(...list.map(x => x.v)), tied = list.filter(x => x.v >= top - 1e-6); return tied[tied.length >> 1]; };
+  const inside = beats.filter(e => e.frame >= a && e.frame <= b), firm = inside.filter(e => !e.soft);
+  // 事情多半在结果帧之后展开（光开始扫过来、鸟踩上去再收翅），往后看得比往前远
+  const near = list => list.map(e => best(all.filter(x => x.frame >= e.frame - fps / 4 && x.frame <= e.frame + fps * 3 / 4))).filter(x => x?.v >= NOTABLE);
+  const events = near(firm.length ? firm : inside);
+  const first = best(events.length ? events : all);
+  if (!(first?.v >= NOTABLE)) return still;
+  const other = x => Math.abs(x.frame - first.frame) >= fps && x.v >= Math.max(NOTABLE, first.v * 0.3);
+  // 第二刻：还有陪衬的事件（扑翅、脚步）先看它们，没有再看整段
+  const second = best(near(inside.filter(e => e.soft)).filter(other)) ?? best(all.filter(other));
+  return [first, second].filter(Boolean).sort((p, q) => p.frame - q.frame).map(x => ({ frame: x.frame, zoom: zoomOn(x.by) }));
+}
+/** 把变化够得上最大那一块三成半的几块框在一起，四周留一块余量：按画面比例截的一框 { x, y, side }（都是占整幅的几分之几）和框住的中心在框里的位置 at。要框大半幅就不截。 */
+function zoomOn(by) {
+  const { cols, rows } = CHANGE_GRID, top = Math.max(...by), hot = by.flatMap((v, q) => (v >= top * 0.35 ? [q] : []));
+  const xs = hot.map(q => q % cols), ys = hot.map(q => Math.floor(q / cols));
+  const [l, r, t, b] = [Math.min(...xs), Math.max(...xs) + 1, Math.min(...ys), Math.max(...ys) + 1];
+  const side = Math.max((r - l + 2) / cols, (b - t + 2) / rows, 0.25);   // 最小截四分之一宽：再小放大就糊了
+  if (side > 0.7) return null;
+  const cx = (l + r) / 2 / cols, cy = (t + b) / 2 / rows, x = clamp(cx - side / 2, 0, 1 - side), y = clamp(cy - side / 2, 0, 1 - side);
+  return { x, y, side, at: [(cx - x) / side, (cy - y) / side] };
 }
 // 前后连续五格，每格隔 1/12 秒
 const around = (f, a, b, fps) => { const step = Math.max(1, Math.round(fps / 12)); return [...new Set([-2, -1, 0, 1, 2].map(j => clamp(f + j * step, a, b)))]; };
@@ -135,14 +170,14 @@ export async function makePacket(film, { id, dir, run }) {
   const packet = crypto.randomBytes(4).toString('hex'), first = path.join(ROOT, '.watch', packet, 'first');
   try {
     await withTools(dir, async t => {
-      const changes = await t.changes(videoOf(dir, run));
-      sheets = sheetPlan(view.shots, film.fps, f => changes[view.at(f)] ?? 0, view.beats).map(s => ({ ...s, code: newCode() }));
+      const { all, between } = await t.changes(videoOf(dir, run));
+      sheets = sheetPlan(view.shots, film.fps, f => all[view.at(f)] ?? 0, view.beats, (i, j) => between(view.at(i), view.at(j))).map(s => ({ ...s, code: newCode() }));
       // 只有细节局部要原尺寸，别的格子最宽八百来个点：4K 片子不必每帧都存一张 4K 图
-      const got = await t.frames(videoOf(dir, run), sheets.flatMap(s => [...s.cells, ...s.even, ...s.strip]).map(view.at), 'frames', 1600);
-      const full = await t.frames(videoOf(dir, run), sheets.map(s => view.at(s.crop)), 'full');
-      const pic = f => ({ file: got.get(view.at(f)), frame: f });
+      const got = await t.frames(videoOf(dir, run), sheets.flatMap(s => [...s.cells, ...s.even, ...s.strips.flatMap(x => x.frames)]).map(view.at), 'frames', 1600);
+      const full = await t.frames(videoOf(dir, run), sheets.flatMap(s => [s.crop, s.tail ?? s.crop]).map(view.at), 'full');
+      const pic = f => ({ file: got.get(view.at(f)), frame: f }), native = f => ({ file: full.get(view.at(f)), frame: f });
       fs.mkdirSync(first, { recursive: true });
-      await t.draw({ sheets: sheets.map(s => ({ ...s, out: path.join(first, s.file), cells: s.cells.map(pic), crop: { file: full.get(view.at(s.crop)), frame: s.crop }, even: s.even.map(pic), strip: s.strip.map(pic) })) });
+      await t.draw({ sheets: sheets.map(s => ({ ...s, out: path.join(first, s.file), cells: s.cells.map(pic), crop: native(s.crop), ...(s.tail === undefined ? {} : { tail: native(s.tail) }), even: s.even.map(pic), strips: s.strips.map(x => ({ zoom: x.zoom, cells: x.frames.map(pic) })) })) });
     });
     const codes = shot => Object.fromEntries(sheets.filter(s => s.shot === shot).map(s => [s.file, '']));
     writeJson(path.join(first, 'answers.json'), { format: FORMATS.first, packet, watcher: '', shots: view.shots.map(s => ({ id: s.id, codes: codes(s.id), sees: '' })), retell: '', unclear: [] });
@@ -159,7 +194,7 @@ const firstTask = (sheets, shots, fps, draft) => `# 第一遍：只看图
 
 ## 图怎么看
 
-每个镜头一张图，超过 ${LONG_SHOT_SEC} 秒的镜头分成几张。前三格是开头、中间、结尾三个瞬间；标着 DETAIL 的那一格是中间那个瞬间细节最多的一块，原尺寸，用来看细节；倒数第二排是从头到尾取的几格，动得多的地方取得密一些，用来看中间发生过什么；最下面一排是动作最大的那一刻前后连续的几个瞬间，从左到右每格隔 1/12 秒，用来看动作。每格上方印着帧号，图的左上角印着镜头号和起止帧，右上角是一个四位码。${draft ? '画面底边要是有一条带刻度的线，那是试看版用来标时间的，正式版没有，不算画面。' : ''}
+每个镜头一张图，超过 ${LONG_SHOT_SEC} 秒的镜头分成几张。前三格是开头、中间、结尾三个瞬间；标着 DETAIL 的格子是细节最多的一块，原尺寸，用来看细节（取自中间那个瞬间，最后一张图另有一格取自片尾停住的画面）；往下是从头到尾取的几格，动得多的地方取得密一些，用来看中间发生过什么；最下面一排或两排是画面变化最不寻常的那一刻前后连续的几个瞬间，从左到右每格隔 1/12 秒，用来看动作和变化。连续格多半只截了发生变化的那一块放大看，第一格角上的小图里框出截的是哪里。每格上方印着帧号，图的左上角印着镜头号和起止帧，右上角是一个四位码。${draft ? '画面底边要是有一条带刻度的线，那是试看版用来标时间的，正式版没有，不算画面。' : ''}
 
 | 镜头 | 起止帧 | 时长 | 图 |
 |---|---|---|---|
@@ -260,10 +295,10 @@ export function styleRefs(film, flow) {
   const base = film.pathBase || film.dir, look = flow.gates.look;
   const stills = look.status !== 'approved' ? [] : look.reviewed.filter(x => /(^|\/)stills\//.test(x.path)).map(x => ({ ...x, abs: fileInside(base, x.path) }));
   const approved = stills.filter(x => x.abs && sha256File(x.abs) === x.sha256).map(x => x.abs);
-  const some = approved.length <= 6 ? approved : Array.from({ length: 6 }, (_, i) => approved[Math.round(i * (approved.length - 1) / 5)]);
+  const some = approved.length <= 6 ? approved : Array.from({ length: 6 }, (_, i) => approved[Math.round(i * (approved.length - 1) / 5)]);   // 排在 images 最前面的 liked 张
   const { text, images, unusable } = styleOf(film.dir, film.raw);
   // 样张还在、却解析到了作品目录外：out 整个链到别的盘就是这样
-  return { text, images: [...some, ...images], unusable: [...stills.filter(x => !x.abs && fs.existsSync(path.resolve(base, x.path))).map(x => x.path), ...unusable] };
+  return { text, images: [...some, ...images], liked: some.length, unusable: [...stills.filter(x => !x.abs && fs.existsSync(path.resolve(base, x.path))).map(x => x.path), ...unusable] };
 }
 
 /** 旧画面第 f 帧，到新画面里是第几帧：镜头的头尾和两版都登记了的事件对齐，中间按比例。只按比例，节奏改过的镜头会错过要看的那一下。 */
@@ -361,8 +396,9 @@ ${asked.map(q => `${q.n}. ${q.name}：${q.ask}`).join('\n')}
 
 - 每个「否」都要在 answers.json 的 issues 里有交代。一件事只写一条：同一件事让这一镜好几道题都答「否」，就把这几题的题号都写进 questions；不同的事分开写。写成这样：
   { "shot": "镜头号", "questions": [题号, 题号], "frame": 图上印的帧号, "place": "画面哪个位置", "problem": "看到了什么", "should": "本来该看到什么", "certain": true 或 false }
-- 只说看到的现象，不说该怎么改。拿不准的写 "certain": false。图上两格之间还有没取到的画面：说明里写的是一闪而过的事，图上没见着，也写 false。
-- 看不清就答「看不清」：不算通过，也不算毛病。
+- 只说看到的现象，不说该怎么改。拿不准的写 "certain": false。
+- 说明里点名的动作：图上取到了那一刻却没看见，答「否」，certain 写 false；图上没取到那一刻（两格之间还有没取到的画面），答「看不清」。
+- 「看不清」不算通过，也不算毛病。
 - 连续几格里正在进行的动作不要当成错。安静、留白、简单、暗，本身不是毛病。没有问题就不写，不要凑数。
 - top 写最该先改的，最多五条，按严重程度排，带镜头号；没有就留空。哪一题都装不下的毛病（镜头动得顺不顺、颗粒前后不一样这些）也写在这里。
 ${sound ? '- 这部片有声音，图里听不到。要靠声音才明白的地方答「看不清」。\n' : ''}- verdict 写「${VERDICTS.join('」或「')}」。
@@ -370,7 +406,7 @@ ${sound ? '- 这部片有声音，图里听不到。要靠声音才明白的地�
 ## 画风
 
 ${style.text || '没有写。'}
-${refs.length ? `\n负责人认可过的样子，第 7、9 题拿它比：${refs.map(x => x.to).join('、')}\n` : ''}
+${[['负责人认可过的样子', refs.slice(0, style.liked)], ['作品自己定的画风参考', refs.slice(style.liked)]].filter(([, list]) => list.length).map(([what, list]) => `\n${what}，第 7、9 题拿它比：${list.map(x => x.to).join('、')}\n`).join('')}
 ## 每个镜头要拍什么
 ${view.shots.map(s => `
 ### ${s.id}（第 ${s.in}–${s.out - 1} 帧，图 ${state.images.filter(x => x.shot === s.id).map(x => x.file).join('、')}）
