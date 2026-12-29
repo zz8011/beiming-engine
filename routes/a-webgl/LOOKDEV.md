@@ -93,6 +93,8 @@ node tools/lookdev/sweep.mjs . --t 1.0 --q test=look --q kr=3,5,7      # 自测�
 
 上面是定画风的流程，这一半是写法：每段代码都在 1080p 上真出过图。先把「起手」的三个文件换好，再把后面的代码一段一段贴进 `shots/s1.js` 的标记处；开头注释写了别的文件名的，贴到那个文件。
 
+模版是另一套写法（[README](README.md)：画风注册表、`world.js`、太阳、题款片名）。沿用北冥画风、只换画面内容，改模版的 `shots/` 和 `world.js`；自己定画风、画面从头写，用这里的「起手」把三个文件整个换掉。两套的代码别混着贴。
+
 - 单位是米和弧度。画面只能按帧号算：不用 `Math.random` 和时钟，随机用 `mulberry(种子)`；也别一帧一帧累加。任意一帧单独出，都要和整片里那一帧一样。
 - 每加一样，先 `beiming film check`，再出一张图看。材质和后期的参数名拼错，`check` 会列出来；它查不出来的几条在最后「写了没反应」。
 
@@ -116,7 +118,7 @@ beiming new a my-film --title 我的片子
 "aigc": { "contains": false, "note": "画面全部由代码生成" }
 ```
 
-两个事件的名字别改，模版的声音认这两个名字；换成自己的声音见「声音」。
+两个事件的名字别改，模版的声音认这两个名字；换成自己的声音见「声音」。`events` 里自己另加的字段引擎不看、镜头也收不到，给镜头用的数写在镜头文件里。命令行 `--query size=3` 给的参数，作品里用 `new URLSearchParams(location.search).get('size')` 读。
 
 画风全在 `look.js` 一个文件里，换画风只改它：
 
@@ -126,6 +128,8 @@ export const TOON = { step1: 0.62, step2: 0.4, shade1Tint: [0.6, 0.6, 0.82], sha
 export const LAYERS = [];                                                   // 材质上的手绘层，水彩和厚涂用
 export const LOOK = { outline: { width: 3, color: '#1b1a22', darken: 9 } }; // 后期：写了哪项就开哪项
 ```
+
+墨线的颜色逐通道取 `color` 和「底色 × `darken`」里暗的那个，所以线不会比 `color` 亮。亮场写 9，线就是 `color`；夜景、暗场照抄 `#1b1a22` 会勾出发黑的线，写法见「光」。
 
 ```js
 // main.js 整个换成这份，以后很少再改
@@ -293,7 +297,7 @@ export const LAYERS = [paintLayer];
 export const LOOK = { kuwahara: { radius: 11, farRadius: 11, anisotropy: 1 }, paper: { strength: 0.4, scale: 1.5 }, grade: { saturation: 1.3, gamma: 0.92, gain: 1.05 } };
 ```
 
-`dabAmt` 别超过 0.25，再大会出现成片的黑块。
+`dabAmt` 别超过 0.25，再大会出现成片的黑块。这是把整个画面抹成色块的滤镜；一笔一笔分得开、有厚度的颜料，现在没有现成的。
 
 ### 黑白木刻：自己写一道整屏效果
 
@@ -407,7 +411,16 @@ box.material.emissive.set('#ffcc55'); box.material.emissiveIntensity = 3; look.b
 
 卡通材质只认第一盏投影的平行光，而且只认方向和影子。点光源、环境光、灯的颜色和强度都不起作用：冷暖亮暗写在材质里，局部的灯用 `look.stage.lights`。
 
-画面变了，`main.js` 里的片名也要跟着改，不然看不清，`check` 会拦：夜里把 `INK` 换成浅色；逆光时天亮地黑，字跨在地平线上深浅都不行，把 `size` 改成 `110 * K`、`Y` 改成 `125 * K`，整个放进天里。
+画面变了，`main.js` 里的片名也要跟着改，不然看不清，`check` 会拦：夜里把 `INK` 换成浅色，墨线也换一种（`night()` 后面贴一行）：
+
+```js
+// 二选一：月光勾一圈亮边
+look.outline = { width: 3, color: '#8fa6e0', darken: 9 };
+// 线跟着底色走，比它挨着的面暗一档
+look.outline = { width: 3, color: '#5a6090', darken: 0.6 };
+```
+
+逆光时天亮地黑，字跨在地平线上深浅都不行，把 `size` 改成 `110 * K`、`Y` 改成 `125 * K`，整个放进天里。
 
 ### 换方向，换冷暖
 
@@ -772,7 +785,7 @@ const paint = (color, base, amp, k) => { const L = canvasLayer(2048, 512), c = L
 
 ## 片名和字
 
-字画在最上面，不受笔触、辉光影响。**改了字要改 `film.json` 的 `texts`，再重新生成字体**：`beiming fonts subset films/my-film`。字和后面颜色的对比不到 3 比 1，质检会拦；3 到 4.5 之间只提醒。
+字画在最上面，不受笔触、辉光影响。**改了字要改 `film.json` 的 `texts`，再重新生成字体**：`beiming fonts subset films/my-film`。字和后面颜色的对比不到 3 比 1，质检会拦；3 到 4.5 之间只提醒。说「对比度没测到」时：`film check` 里的不用管，成片质检会再量；成片质检还这么说，打开那一帧看，字和背景几乎同色就换颜色，画在三维画面里的字照「招牌」那节认 `notext`。
 
 `main.js` 里「片名」两条线之间是洇墨。换成一笔一笔写出来：
 
@@ -783,6 +796,21 @@ const size = 170 * K, font = fontSpec(400, size, [title.font]), X = 130 * K, Y =
 const G = [...title.text].map((ch, i) => buildAutoBrushGlyph(ch, { font, size, span: [i * 0.6, i * 0.6 + 0.55] }));   // 每个字从第几秒写到第几秒
 words.push({ ...title, from, box: [X, Y - size / 2, G.length * size * 1.05, size],
   draw: (ctx, f) => G.forEach((g, i) => { paintBrushGlyph(g, (f + 1) / fps, { rgb: INK }); ctx.drawImage(g.out, X + i * size * 1.05, Y - g.size / 2); }) });
+```
+
+笔画是从字形里猜的，先后只猜到部件（先左后右、先上后下），**写完要逐字看一遍**；走之、国字框、门字框这类包围结构猜不对。改法是给 `buildAutoBrushGlyph` 传 `order`：每项写第几条骨架，或 `[第几条, 从哪, 到哪, 要不要掉头]`（从哪、到哪是 0 到 1），没列到的骨架不走笔（它那块墨跟着最近的一笔一起出来）。第几条是哪一笔，这样看：
+
+```js
+// main.js 临时加在上面那段后面，出一张写完的静帧看序号，看完删掉；import 里加上 extractGlyphStrokes（和 buildAutoBrushGlyph 同一个文件）
+{ const S = [...title.text].map(ch => extractGlyphStrokes(ch, { font, size }).strokes), w = words.at(-1), draw = w.draw;
+  w.draw = (ctx, f) => { draw(ctx, f); ctx.font = `${24 * K}px sans-serif`; ctx.fillStyle = '#d00';
+    S.forEach((strokes, i) => strokes.forEach((s, n) => ctx.fillText(n, X + i * size * 1.05 + G[i].size / 2 + s[0][0] * size, Y + s[0][1] * size))); }; }
+```
+
+```js
+// 上面那段的 G 换成这两行：「片」先写第 2 条；第 0 条拆两半写，后一半倒着走；最后第 1、3 条
+const ORDER = { 片: [2, [0, 0, 0.5], [0, 0.5, 1, true], 1, 3] };
+const G = [...title.text].map((ch, i) => buildAutoBrushGlyph(ch, { font, size, span: [i * 0.6, i * 0.6 + 0.55], order: ORDER[ch] }));
 ```
 
 换成逐字动效：
@@ -797,7 +825,7 @@ words.push({ ...title, from, box: [X, Y, L.width, L.height], draw: (ctx, f) => d
 
 `effect` 能写：`bounce` 弹出来、`typewriter` 打字、`tracking` 字距收拢、`flip` 翻牌、`scramble` 乱码变成字、`neon` 霓虹闪亮、`inkBleed` 墨洇、`wave` 波浪、`blurFocus` 由糊变清、`maskWipe` 擦出、`pieceAssemble` 碎片拼成、`pieceReveal` 一块块显出来。
 
-不用字体，自己一笔一笔画（字库里没有的写法、手写签名、图形一样的字）。`film.json` 的 `texts` 写成 `[]`，只在这里报上去，不写 `font`，写上 `drawn: true`：
+不用字体，自己一笔一笔画（字库里没有的写法、手写签名、图形一样的字）。只有这种才把 `film.json` 的 `texts` 写成 `[]`，只在这里报上去，不写 `font`，写上 `drawn: true`：
 
 ```js
 // main.js 换掉片名那一段；每一笔是一条线，坐标在 200×200 的格子里
@@ -827,7 +855,8 @@ words.push({ id: 'title', text: '木', drawn: true, from, box: [X, Y, 200 * S, 2
 
 ```js
 clear(); const text = '茶馆', L = canvasLayer(1024, 512), c = L.ctx;
-c.fillStyle = '#efe3c8'; c.fillRect(0, 0, 1024, 512); c.fillStyle = '#2a2d52'; c.font = '400 330px "BM Title"'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(text, 512, 270);
+c.fillStyle = '#efe3c8'; c.fillRect(0, 0, 1024, 512); c.fillStyle = '#2a2d52'; c.font = '400 330px "BM Title"'; c.textAlign = 'center'; c.textBaseline = 'middle';
+if (!new URLSearchParams(location.search).has('notext')) c.fillText(text, 512, 270);   // 质检带 notext 来取没有字的背景
 const sign = new THREE.Mesh(new THREE.PlaneGeometry(4.8, 2.4), new THREE.MeshBasicMaterial({ map: L.tex })); sign.position.set(0, 2, 0); sign.rotation.y = 0.35; sign.userData.outline = true; scene.add(sign);
 words.push({ id: 'sign', text, font: 'BM Title', from: shot.in, to: shot.out, draw() {}, box: () => {   // 算出它在画面上的位置，质检才知道这里有字
   camera.updateMatrixWorld(); sign.updateMatrixWorld();
@@ -835,7 +864,7 @@ words.push({ id: 'sign', text, font: 'BM Title', from: shot.in, to: shot.out, dr
   return [Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)]; } });
 ```
 
-招牌上的字也要写进 `film.json` 的 `texts`，字体里才有它。
+招牌上的字也要写进 `film.json` 的 `texts`，字体里才有它。凡是自己把字画进三维画面的（贴图、挤出的字形、笔画模型），网址带 `notext=1` 时只把字去掉、底板照画，不然质检量不出对比度。
 
 ## 声音
 
@@ -877,6 +906,8 @@ sf.write(out, master_chain(mix, target_lufs=-14.0, max_tp=-1.5)[0], SR, subtype=
 | 雷 | `put(P.thunder_strike(dur=4.0, distance_m=450, seed=1), 1.0, 0.6)` |
 | 脚步 | `for i, w in enumerate(np.arange(0.2, D - 0.3, 0.55)): put(P.phisem_particles(dur=0.18, count=40, material='gravel', seed=i + 1), w, 0.3)` |
 | 踩落叶 | 同上，`dur=0.7, count=60, material='dry_leaves'` |
+
+`put` 两种返回值都认。要自己混（`mix += …`、接滤波）时注意：风、钟和木鼓、呼声、雷、脚步给回来的是一对，第一个才是声音（`x, gust = ambience.wind(D, 7)`）；水和八音盒直接就是声音。
 
 引擎里没有现成的雨、鸟叫、火、弦乐，几行拼出来：
 
