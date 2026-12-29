@@ -195,7 +195,7 @@ export async function checkCommand(opts, positionals) {
                 const hidden = await hiddenTextProblems(film, b.bundlePath, b.textsPath);
                 const scene = await sceneTexts(exec, { filmFile: path.join(film.dir, 'film.json'), textsFile: b.textsPath, profile }, o);
                 return scene ? [...hidden, ...scene] : hidden.length ? hidden : null;
-              }, '和背景的对比度要到成片质检才知道');
+              }, '和背景的对比度、画的是不是这行字，要到成片质检才知道');
             }
             if (software) add('render', 'info', '没有试渲：没有硬件显卡。着色代码和渲染程序自己的检查要到出图时才知道');
             else {

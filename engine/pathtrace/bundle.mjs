@@ -32,7 +32,7 @@ import vm from 'node:vm';
 import { CliError, EXIT_MEANING, defineCommand, isMain, runCli, sha256 } from '../../core/foundation/cli.mjs';
 import { filmForPicture, readFilmDocument } from '../../core/foundation/film-json.mjs';
 import { legacyEvents, legacyTimeline, timingOf } from '../production/timeline.js';
-import { noEffectInPost, noEffectInScene, noEffectNotes } from './no-effect.mjs';
+import { noEffectInModels, noEffectInPost, noEffectInScene, noEffectNotes } from './no-effect.mjs';
 import { resolvePathtrace } from './runtime.mjs';
 import { packTitle, renderTitle, titleText } from './title.mjs';
 
@@ -597,7 +597,7 @@ const inspected = new Map();
  *   第 0 帧也算：打开场景时它的代码已经跑过一遍，整片连着渲轮到它又跑一遍，单抽别的帧就少推一下、少撒一把。
  *   每一帧都倒着跑也一样，才说明场景代码只看当前帧：只抽几帧比，中途打开、过几帧又关上的灯会漏掉。
  *   跑不通就算要：认错了只是多花补帧的时间，漏认了画面就错。
- * noEffect / posts：渲染程序没照写的画的场景设置（no-effect.mjs），和场景交给引擎的 overrides。
+ * noEffect / posts / models：渲染程序没照写的画的场景设置（no-effect.mjs）、场景交给引擎的 overrides、按材质名换过材质的模型。
  */
 export function inspectScene(bundlePath) {
   const code = fs.readFileSync(bundlePath, 'utf8');
@@ -608,16 +608,17 @@ export function inspectScene(bundlePath) {
 
 async function inspectCode(bundlePath, code) {
   const { end, readBoot } = splitBoot(code);
-  const logs = [], found = new Map(), full = recorder();
+  const logs = [], found = new Map(), models = new Map(), full = recorder();
   let scans = 0, built = null;
   const scan = () => {
     scans++;
-    for (const hit of noEffectInScene(built ?? {})) found.set(hit.what, { ...hit, times: (found.get(hit.what)?.times ?? 0) + 1 });
+    for (const hit of noEffectInScene(built ?? {}, (uri, prefixes) => prefixes.forEach(p => models.set(`${uri}\n${p}`, [uri, p])))) found.set(hit.what, { ...hit, times: (found.get(hit.what)?.times ?? 0) + 1 });
   };
   const result = fromStart => ({
     fromStart,
     noEffect: [...[...found.values()].filter(h => !h.always || h.times === scans).map(({ what, instead }) => ({ what, instead })), ...noEffectNotes(logs)],
     posts: [...full.posts].map(p => JSON.parse(p)),
+    models: [...models.values()],
   });
   let count;
   try { count = readBoot().film.output.frameCount; } catch { return result(false); }   // 不是打包出来的场景包
@@ -712,6 +713,16 @@ export async function unhiddenTexts(bundlePath, probeFrames) {
     return wanted.filter(t => t.frames.every(f => same.get(f))).map(({ id, text, frames }) => ({ id, text, frame: frames[frames.length >> 1] }));
   } catch {
     return [];
+  }
+}
+
+/** 模型里的材质名：.gltf 整个是 JSON，.glb 的 JSON 在第一块。 */
+function materialNames(file) {
+  try {
+    const b = fs.readFileSync(file), json = b.toString('latin1', 0, 4) === 'glTF' ? b.subarray(20, 20 + b.readUInt32LE(12)) : b;
+    return (JSON.parse(json.toString('utf8')).materials ?? []).map(m => m.name ?? '');
+  } catch {
+    return null;
   }
 }
 
@@ -915,7 +926,7 @@ export async function bundlePathtraceFilm(options = {}) {
 
   const inspection = await inspectScene(bundlePath);
   const posts = presetPosts(presetsDir);
-  const noEffect = [...inspection.noEffect, ...inspection.posts.flatMap(o => noEffectInPost(o, posts))];
+  const noEffect = [...inspection.noEffect, ...noEffectInModels(inspection.models, uri => materialNames(path.resolve(filmDir, uri))), ...inspection.posts.flatMap(o => noEffectInPost(o, posts))];
 
   return {
     fromStart: inspection.fromStart && !inspection.broken,   // 跑不通的不说它依赖前面的帧，试渲会报出真正的原因

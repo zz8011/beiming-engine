@@ -169,7 +169,7 @@ films/<名字>/
   - `out/mix.wav`（48 kHz 立体声）
   - `out/stems/*.wav`
   - `out/score_onsets.json`（`{onsets: {cue: 秒}, notes: [秒...]}`）
-  - 重物落地、浪底、雷这类低沉的声音别放进 `foley`、`amb`：混音时这两路 130 Hz、110 Hz 以下会被切掉，给音乐让位，60 Hz 的一声闷响放进去轻 11–14 分贝，检查也不会提醒。另开一路，以 `fx` 传给 `sculpt_stem_eq`，再加进总和。
+  - 重物落地、浪底、雷这类低沉的声音别放进 `foley`、`amb`：混音时这两路 130 Hz、110 Hz 以下会被切掉，给音乐让位，60 Hz 的一声闷响放进去轻 11–14 分贝，检查也不会提醒。另开一路：`fx = np.zeros((L, 2))`，声音 `place` 进去；`sculpt_stem_eq({…原来三路…, 'fx': fade(fx, 0.01, 0.16)})`；`pre` 再加上 `sculpted['fx']`。
 - **整数帧**：打点必须落在整帧上。24 fps 下 90 BPM 一拍 16 帧、120 BPM 一拍 12 帧；30 fps 下 90 BPM 一拍 20 帧。cuecheck 默认容差 0.5 ms。
 - **占位符**：模版只用 `{{NAME}}`（目录名）和 `{{TITLE}}`（片名）。
 - **历史页面**：Lemo 的页面与我们是同一套约定（`DUR` / `render(t)` / `READY`），只是不声明 `window.FPS`。SY 用 `Reel.scene` 契约：带 `?render=1` 时暴露 `window.__seek(t)` / `__duration` / `__fps`，不能直接交给 `engine/render`。

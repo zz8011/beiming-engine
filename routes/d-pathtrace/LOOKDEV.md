@@ -204,16 +204,22 @@ export default definePathtraceFilm(({ width, height, title }) => {
 ```ts
   night(5);
   const GONE = new T.MaterialFunction('gone', { code: 'o.opacity = 0.0;' });
-  put(new T.GLTFModel('assets/lamp/lamp.gltf', { functions: { glass: GONE.with() } }), 0, -2.9, -0.2);   // glass 是模型里玻璃那块材质名字的开头
+  put(new T.GLTFModel('assets/lamp/lamp.gltf', { functions: { glass: GONE.with() } }), 0, -2.9, -0.2);   // glass 换成你的模型里玻璃那块材质名字的开头；写错了 check 会列出模型里有哪些
   const filament = new T.MeshStandardMaterial({ color: 0x000000, emissive: 0xffa050, emissiveIntensity: 20000 });
   put(new T.Mesh(new T.SphereGeometry(0.03, 32, 24), filament), 0, 0.36, -0.2);
 ```
-模型里的玻璃多半是半透明材质，这里按不透明算，灯放在里面照不出来。上面把玻璃整块变没，再放一颗自己发光的小球当灯丝：它既看得见，又真的照亮周围。换成 `T.PointLight` 也照得出来，只是看不见灯丝。
+模型里的玻璃多半是半透明材质，这里按不透明算，灯放在里面照不出来。上面把玻璃整块变没，再放一颗自己发光的小球当灯丝：它既看得见，又真的照亮周围。换成 `T.PointLight` 也行，只是看不见灯丝，而且不能放在模型自己的灯泡里面（灯泡是实心的，会把光全挡住）：往旁边挪几厘米。
 ### 雾：远处发灰，拉开层次
 ```ts
   scene.fog = new T.FogExp2(0xc8b8a8, 0.12);
 ```
-颜色、每米浓度。雾有多亮跟着太阳走：`night()` 把太阳关了，雾就成了黑雾，要再写 `scene.fog.intensity = 5;`（薄雾），10 偏浓。贴地的雾用 `new T.ExponentialHeightFog(0.12, 0.5, 0xc8b8a8)`：每米浓度、往上衰减多快、颜色；它不跟太阳走，`intensity` 要自己给，白天 15000 左右，不给就是黑雾。一团局部薄雾用 `T.FogVolume({ radialExtinction: 5, heightExtinction: 5, heightFalloff: 4 })`，`scale` 是直径，`heightExtinction` 给 0 整团消失。
+颜色、每米浓度。雾有多亮跟着太阳走：`night()` 把太阳关了，雾就成了黑雾，要再写 `scene.fog.intensity = 5;`（薄雾），10 偏浓。贴地的雾用 `new T.ExponentialHeightFog(0.12, 0.5, 0xc8b8a8)`：每米浓度、往上衰减多快、颜色；它不跟太阳走，`intensity` 要自己给，白天 15000 左右，不给就是黑雾。
+
+只要一团局部的薄雾：
+```ts
+  const mist = new T.FogVolume({ radialExtinction: 5, heightExtinction: 5, heightFalloff: 4 });
+  mist.scale.set(0.7, 0.3, 0.7); put(mist, 0, 0.1, 0.1);   // scale 是直径（米）；heightExtinction 给 0 整团消失
+```
 ### 光柱：薄雾、窄聚光、几根挡条
 ```ts
   night(5);

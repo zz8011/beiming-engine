@@ -390,6 +390,10 @@ function referenceFont(spec, fonts, lock) {
   return src ? { declared: Boolean(own), file: cachedFont(src, { lock }), weight: own?.weight ?? (src.variable ? weight : src.weight) } : { source: own?.source };
 }
 
+/** 藏字时连牌子一起藏掉了：字框里几乎处处都变了（真对照图里量过：只藏字的最多变了 0.51，藏掉牌子的 0.86 以上）。 */
+const hidPlate = drawn => Boolean(drawn) && drawn.ink.filter(v => v >= 0.2).length > 0.75 * drawn.ink.length;
+const HID_PLATE = '藏字时把字后面的牌子也一起藏掉了，量到的是牌子，不是字';
+const KEEP_PLATE = 'ctx.hideTexts 为 true 时只藏字、留着底牌：换成一块没有字的同样的牌子（照 routes/d-pathtrace/LOOKDEV.md「片名做成场景里的牌子」）';
 const DRAW_IT = '把这行字真的画出来（照 routes/d-pathtrace/README.md「给旧作品补片名」），别压在同样亮的东西上，ctx.hideTexts 为 true 时只藏字、留着底牌；只有字带透视、竖排或拉开了字距、机器比不了的，textsAt 里才不报 font，质检会改记一条注意，要有人看过那一帧';
 
 /** D 路线的一条文字在第 f 帧是不是真的画出来了 → { row, finding? } */
@@ -414,6 +418,7 @@ async function checkDrawnText(tr, f, pairInfo, fonts, lock) {
     return bad({}, `没法核对：${e.message}`, [e.hint, !fonts.length && OLD_PLATE].filter(Boolean).join('。'));
   }
   const { verdict, score, wrong } = compareGlyphs(drawn, shape), which = wrong.map(ch => `「${ch}」`).join('');
+  if (verdict !== 'same' && hidPlate(drawn)) return { row: { font, score }, finding: { ...(verdict !== 'other' && { status: 'warn' }), message: `${at}${HID_PLATE}`, hint: KEEP_PLATE } };
   if (verdict === 'other') return bad({ score }, `画的不是这行字（和「${font}」的字形相似度 ${score}，画对了在 0.9 以上）`, drawIt);
   if (verdict === 'wrong' && ref.declared) {
     return bad({ score, wrong }, `有字对不上：${which}`, '核对画面上写的和 textsAt 报的是不是同一行字；字没写错，就看 film.json 的 fonts 里的字重和画面用的是不是一样、字是不是压在了同样亮的东西上');
@@ -626,8 +631,12 @@ export async function runTextsFromJson({ textsFile, doc = readPageRecord(textsFi
           hint: '确认场景响应 ctx.hideTexts 并重新出一次正式版以补齐对照帧' });
         continue;
       }
-      const m = pairInfo.pair && measureContrast(...pairInfo.pair, d.box);
+      const plate = pairInfo.pair && hidPlate(drawnInk(...pairInfo.pair, d.box)), m = pairInfo.pair && !plate && measureContrast(...pairInfo.pair, d.box);
       rows.push({ id: tr.id, text: tr.text, frame: f, alpha: d.alpha, via: 'pathtrace-hideTexts', ...(m || { separable: false }) });
+      if (plate) {
+        finding(ct, { key: `plate@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧${HID_PLATE}：对比度没法算，要人看这一帧字清不清楚`, hint: KEEP_PLATE });
+        continue;
+      }
       if (!m || !m.separable) {
         finding(ct, { key: `unmeasured@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', ...(pairInfo.pair
           ? { message: `「${tr.text}」第 ${f} 帧开、关文字的两张图几乎一样，测不出对比度，要人看这一帧`, hint: '多半是字压在同样亮的东西上：把字挪开，或把字后面压暗。确认字看得清、还是测不出，再看 scene.ts 有没有按 ctx.hideTexts 藏字（模版已经这样写了）' }

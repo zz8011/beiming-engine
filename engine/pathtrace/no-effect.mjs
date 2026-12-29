@@ -1,7 +1,9 @@
 // 北冥引擎 · 光追路线「没照写的画」的清单：渲染程序不认的设置（画面一个像素都不变），和它换了算法画的，这里逐条说出是哪一样、换成什么。
 // 每一行是「判断条件 + 是什么 + 换成什么」，只靠本机求值出来的场景对象和设置，不要显卡、不要渲染程序。只提醒，不拦出片。
 //
-//   noEffectInScene({ scene, camera }) -> [{ what, instead, always }]  场景里的物体、材质、灯、相机；always 为真的，每一帧都这样才算数
+//   noEffectInScene({ scene, camera }, onModel) -> [{ what, instead, always }]  场景里的物体、材质、灯、相机；always 为真的，每一帧都这样才算数；
+//                                                                      带 functions 的模型交给 onModel(文件, 名字开头们)
+//   noEffectInModels(used, materialsOf) -> [{ what, instead }]         现成模型的 functions 按材质名开头换材质，一个也没对上的
 //   noEffectInPost(overrides, presetPosts) -> [{ what, instead }]      options.overrides.post；presetPosts 是渲染预设里的 post
 //   noEffectNotes(lines) -> [{ what, instead }]                        场景库自己打印的 unsupported / mapped 提示
 //
@@ -50,10 +52,11 @@ function collect() {
   return { add: (what, instead, always) => found.set(what, { what, instead, ...(always && { always }) }), list: () => [...found.values()] };
 }
 
-export function noEffectInScene({ scene, camera } = {}) {
+export function noEffectInScene({ scene, camera } = {}, onModel) {
   const out = collect();
   const visit = o => {
     for (const [when, what, instead, always] of OBJECT) if (when(o, scene)) out.add(what, instead, always);
+    if (o.type === 'GLTFModel' && o.functions) onModel?.(o.uri, Object.keys(o.functions));
     const particles = o.emitter !== undefined || o.program !== undefined;
     for (const m of o.materials ?? (o.material ? [o.material] : [])) {
       if (!m || o.type === 'GLTFModel') continue;
@@ -70,6 +73,16 @@ export function noEffectInScene({ scene, camera } = {}) {
   if (scene?.environment?.kind === 'hdri') out.add('天空环境图（HDRIEnvironment，出图会报错 not an object）', '要实拍全景，照手册 routes/d-pathtrace/LOOKDEV.md「实拍全景」那段写；不要实拍的，用 SkyAtmosphere、SkyGradient 或 SkyColor');
   if (scene?.fog?.volumetric) out.add('高度雾的体积散射（setVolumetric，画面会出一道道竖条纹）', '光柱、灯的光晕用 HomogeneousVolume');
   if (camera) visit(camera);   // 相机可以不挂在场景里
+  return out.list();
+}
+
+/** used：[[模型文件, 名字开头], …]；materialsOf(文件) 给出模型里的材质名，读不出来的给 null（留给渲染程序报）。 */
+export function noEffectInModels(used, materialsOf) {
+  const out = collect();
+  for (const [uri, prefix] of used) {
+    const names = materialsOf(uri);
+    if (names && !names.some(n => n.startsWith(prefix))) out.add(`模型 ${uri} 的 functions 里的「${prefix}」（模型里没有名字这样开头的材质，等于没写）`, `模型里有的材质名：${names.filter(Boolean).join('、') || '（都没起名字）'}`);
+  }
   return out.list();
 }
 

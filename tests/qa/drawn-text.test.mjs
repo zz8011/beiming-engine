@@ -96,6 +96,18 @@ test('字压在同样亮的东西上，看不出笔画：不通过，提示里�
   }
 });
 
+test('藏字时把整块牌子也藏掉：说清量到的是牌子，不拿牌子和墙的对比度当成字的', { skip }, async () => {
+  for (const [plate, status] of [['#ffffff', 'fail'], ['#2f4a7a', 'warn']]) {   // 白牌子：看不出字形，拦；深色牌子：字形还看得出七八分，提醒
+    const paint = async g => { g.fillStyle = plate; g.fillRect(X - 38, Y - 10, 420, 92); await write('品牌短片')(g); };
+    const c = await glyphs({ paint });
+    assert.equal(c.status, status);
+    assert.match(c.findings[0].message, /把字后面的牌子也一起藏掉了/);
+    const plain = await glyphs({ paint, font: null });
+    assert.equal(plain.contrast.status, 'warn', JSON.stringify(plain.contrast.findings));
+    assert.match(plain.contrast.findings[0].message, /对比度没法算/);
+  }
+});
+
 test('film.json 没写 fonts 时不知道画面用的字重：个别字对不上只请人看，不当成写错字', { skip }, async () => {
   const c = await glyphs({ paint: write('概念样品'), says: '概念样片', title: '概念样片', fonts: [] });
   assert.equal(c.status, 'warn', JSON.stringify(c.findings));
