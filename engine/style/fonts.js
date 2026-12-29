@@ -75,7 +75,7 @@ export async function loadFilmFonts(baseUrl, { manifest = null, resolve = null }
 export function fontsOf(M) {
   const entry = family => {
     const e = M.fonts.find(f => f.family === family);
-    if (!e) throw new GlyphError(`字体清单里没有字族「${family}」：在 film.json 的 fonts 里声明它，再重跑 tools/fonts/subset.mjs`);
+    if (!e) throw new GlyphError(`字体清单里没有字族「${family}」：在 film.json 的 fonts 里声明它、把要用它画的字写进 texts，再重跑 tools/fonts/subset.mjs`);
     return e;
   };
   return {
