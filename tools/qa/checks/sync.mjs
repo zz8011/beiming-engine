@@ -61,7 +61,7 @@ export async function runSync({ input, profile, film = null, events, probe = nul
     if (d < -earlyTol - 1e-6) {
       finding(c, { key: `early@${e.id}`, target: e.id, frames: fr, status: e.soft ? 'warn' : undefined,
         message: `事件 ${e.id}：声音比结果帧早 ${(-d).toFixed(1)} ms（${(-d / fd).toFixed(2)} 帧），超过容许的 ${earlyTol.toFixed(1)} ms`,
-        hint: `声音超前最容易被察觉：把声音挪到结果帧上或稍后；拍点不落整帧时画面结果帧取 floor、声音留在网格原位（animation.md §5.7）。${MASKED}` });
+        hint: `声音超前最容易被察觉：把声音挪到结果帧上或稍后；声音是缓缓起来的（铺底、弦乐），就在这个事件上写 sync: "soft"；拍点不落整帧时画面结果帧取 floor、声音留在网格原位（animation.md §5.7）。${MASKED}` });
     } else if (d > lateTol + 1e-6) {
       finding(c, { key: `late@${e.id}`, target: e.id, frames: fr, status: e.soft ? 'warn' : undefined,
         message: `事件 ${e.id}：声音比结果帧晚 ${d.toFixed(1)} ms（${(d / fd).toFixed(2)} 帧），超过容许的 ${lateTol.toFixed(1)} ms`,

@@ -396,7 +396,7 @@ function printHuman(report) {
   const lines = [`${report.ok ? '✔ 机器检查通过' : '✘ 机器检查不通过'}\u3000档位 ${report.profile.id}${report.input ? `\u3000${report.input.path}` : ''}`];
   for (const c of report.checks) {
     lines.push(`  ${W[c.status].padEnd(4)} ${c.id.padEnd(22)} ${String(c.value ?? '').slice(0, 70)}`);
-    for (const f of (c.findings || []).filter(x => x.status === 'fail' || x.status === 'warn').slice(0, 4)) lines.push(`         · ${f.message}`);
+    for (const f of (c.findings || []).filter(x => x.status === 'fail' || x.status === 'warn').slice(0, 4)) lines.push(`         · ${f.message}${f.status === 'fail' && f.hint ? `\n           改法：${f.hint}` : ''}`);
   }
   if (report.skipped.length) lines.push(`  未执行：${report.skipped.map(s => `${s.group}（${s.reason}）`).join('；')}`);
   for (const w of report.warnings) lines.push(`  提示：${w}`);

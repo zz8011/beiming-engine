@@ -42,7 +42,7 @@ export function findingsOf(checks, skip = () => false) {
 
 const profileArgs = profile => (profile && !profile.custom ? ['--profile', profile.id] : []);
 
-// 现开页面截的图有时分不出字和背景，成片质检用的是渲染时记下的对照图：这里没量到不算毛病，只说一声还不知道。
+// 现开页面截的图有时分不出字和背景，成片质检用的是渲染时记下的对照图：这里没量到不算毛病，只说一声还不知道、怎么让它量得到。
 // 没有 window.TEXTS 在 film check 里已经单独提醒。
 const unmeasured = f => f.key.startsWith('unmeasured@');
 const skipPageText = (c, f) => unmeasured(f) || f.key === 'no-texts';
@@ -63,7 +63,7 @@ export async function pageTexts(exec, { filmFile, pageDir, size, profile, offscr
   if (!checks) return checks;
   const found = findingsOf(checks, skipPageText);
   return [...found, ...checks.flatMap(c => (c.findings || []).filter(unmeasured)
-    .map(f => ({ level: 'info', check: c.id, message: `${f.message}，够不够要到成片质检才知道` }))),
+    .map(f => ({ level: 'info', check: c.id, message: `${f.message}，够不够要到成片质检才知道${f.hint ? `。${f.hint}` : ''}` }))),
     ...(rough && found.some(f => f.check === 'texts.duration') ? [{ level: 'info', check: 'texts.duration', message: `停留时长的准数（上面是隔 ${step} 帧量的，最多差 ${(step / fps).toFixed(1)} 秒）到成片质检才有` }] : [])];
 }
 

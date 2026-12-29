@@ -129,7 +129,24 @@ export const PROBE = cfg => {
   // 记录：图片地址与原尺寸、四角的裁剪空间坐标（左上、右上、左下、右下）、四角对应的贴图 uv（已含 map.matrix 或裁切面片的 rect）、
   // 不透明度、是否横向循环、裁切面片的软边参数。同一帧里同一个面片只记一次（后期会把场景渲好几遍）。
   QA.plates = []; QA.platesSeen = new Set(); QA.platesRec = false; QA.platesErr = null; QA.three = null;
-  QA.installThree = T => { if (!QA.three && T && T.WebGLRenderer) { QA.three = T.REVISION || 'unknown'; QA.T = T; } };
+  QA.installThree = T => {
+    if (QA.three || !T || !T.WebGLRenderer) return;
+    QA.three = T.REVISION || 'unknown'; QA.T = T;
+    // 记下每件几何体是作品哪一行建的，算坏时说得出（NAN_WATCH）。只在检查时记：出片装的探针 cfg 是 null
+    const proto = cfg && T.BufferGeometry?.prototype, set = proto?.setAttribute;
+    if (!set) return;
+    QA.made = new WeakMap();
+    proto.setAttribute = function (...args) {
+      if (!QA.made.has(this)) {
+        const limit = Error.stackTraceLimit;
+        Error.stackTraceLimit = 40;
+        const own = String(new Error().stack).split('\n').find(s => /https?:\/\//.test(s) && !/\/(engine|node_modules)\//.test(s));   // 注入脚本自己那一层没有网址
+        Error.stackTraceLimit = limit;
+        QA.made.set(this, own?.match(/https?:\/\/[^/]+\/(.+):\d+\)?$/)?.[1] ?? null);
+      }
+      return set.apply(this, args);
+    };
+  };
   QA.wrapRenderer = renderer => {
     const T = QA.T;
     if (!T || !renderer || typeof renderer.render !== 'function' || renderer.__bmqa) return;
@@ -189,6 +206,25 @@ export const PROBE = cfg => {
   };
 };
 
+/** 三维库报「形状算坏了」时把几何体一起交给了控制台：从它身上取名字、造型参数、第几个点、哪一行建的，接在原话后面 */
+export const NAN_WATCH = () => {
+  const say = console.error;
+  console.error = function (...args) {
+    const g = typeof args[0] === 'string' && args[0].includes('likely to have NaN') && args.find(a => a?.attributes?.position);
+    if (!g) return say.apply(this, args);
+    let what = '';
+    try {
+      const p = g.attributes.position, params = Object.entries(g.parameters || {}).filter(([, v]) => ['number', 'boolean'].includes(typeof v));
+      let i = 0;
+      while (i < p.count && Number.isFinite(p.getX(i) + p.getY(i) + p.getZ(i))) i++;
+      const at = window.__BMQA?.made?.get(g);
+      what = [g.name ? `「${g.name}」（${g.type}）` : g.type, params.length && `造型参数 ${params.map(([k, v]) => `${k}=${+v.toFixed(4)}`).join('、')}`,
+        i < p.count && `第 ${i} 个点（从 0 数，共 ${p.count} 个）开始坏`, at && `建在 ${at}`].filter(Boolean).join('，');
+    } catch { /* 取不到就保持原话 */ }
+    return say.call(this, what ? `${args[0]}〔形状：${what}〕` : args[0], ...args.slice(1));
+  };
+};
+
 /** 页面报错在哪：最里面两层，再加作品自己的那一行（错在引擎函数深处时，光看前两层不知道是哪一句写错了） */
 export function errorWhere(stack) {
   const at = String(stack ?? '').split('\n').slice(1).map(s => s.trim()), own = at.find(s => /:\d+:\d+\)?$/.test(s) && !/\/(engine|node_modules)\//.test(s));
@@ -197,7 +233,10 @@ export function errorWhere(stack) {
 
 /** 页面控制台里值得转给人看的一句：引擎的提醒（engine/core/guard.js）、three 自己的警告、算坏的形状；别的返回 null */
 export function pageHint(type, text) {
-  if (type === 'error' && /likely to have NaN/.test(text)) return '有一件东西的形状算坏了（顶点坐标不是数字），画面里看不到它：多半是造型函数少写了参数，或者参数名写错了';
+  if (type === 'error' && /likely to have NaN/.test(text)) {
+    const what = text.match(/〔形状：(.*)〕/)?.[1];
+    return `有一件东西的形状算坏了（顶点坐标不是数字），画面里看不到它：${what ? `是 ${what}。` : ''}多半是造型函数少写了参数、参数名写错了，或者算出了不是数的值（如负数开方）`;
+  }
   // 着色器编译日志不转；PCFSoft 是 createFilm 的默认值，three r187 自己换成 PCF，投影边缘由 engine/shade/patch.js 换回来，画面没变
   if (type === 'warning' && /^(\[提醒\]|THREE\.(?!WebGLProgram|WebGLShadowMap: PCFSoft))/.test(text)) return text.replace(/^\[提醒\] /, '').split('\n')[0].slice(0, 300);
   return null;

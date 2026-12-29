@@ -154,9 +154,12 @@ function updatePeaks(peaks, row, derived, width, height) {
   for (const it of sampleTextItems(row, derived, width, height)) if (!it.bad) items.set(JSON.stringify([it.id, it.text]), it);
   const changed = [];
   for (const [key, it] of items) {
-    const alpha = it.alpha ?? 1;
-    if (alpha <= (peaks.get(key)?.alpha ?? 0.02)) continue;
-    const peak = { row, it, alpha };
+    const alpha = it.alpha ?? 1, prev = peaks.get(key);
+    if (alpha <= (prev?.alpha ?? 0.02)) {
+      if (alpha === prev?.alpha) prev.tied.push({ row, it });   // 并列帧留着：第一帧量不到时换一帧
+      continue;
+    }
+    const peak = { row, it, alpha, tied: [{ row, it }] };
     peaks.set(key, peak); changed.push(peak);
   }
   return changed;
@@ -208,7 +211,17 @@ async function snapshotPeaks(film, peaks, onPng) {
         }
       }
     }
+    for (const { peak, region } of regions) if (peak.measurement && !peak.measurement.separable) peak.blind = region;
   } finally { await setCSS(''); }
+}
+
+// 画进画面里的字藏不掉：probe 是带 ?notext=1 的同一帧，拿它当背景；两张一样（作品不认 notext）就还是没量到
+async function snapshotBare(probe, peaks) {
+  const { capture } = await inspectorSheet(probe.page);
+  for (const peak of peaks) {
+    const { clip, on, box } = peak.blind, m = measureContrast(on, decodePng(await capture(clip)), box);
+    if (m?.separable) { peak.measurement = m; peak.via = 'notext'; }
+  }
 }
 
 export function samplePageQaFrame(film, frame, fps) {
@@ -239,13 +252,26 @@ export async function endPageQaFrame(film, { frame, fps, peaks, onPng = null }) 
 export async function finishPageQaChunk(film, rows, peaks, revisit, plateOpts = {}) {
   const { signal = null, guardOp = null } = plateOpts;
   const runOp = (fn, action) => (guardOp ? guardOp(fn, action) : fn());
-  const byFrame = Map.groupBy([...peaks.values()], p => p.row.f);
-  for (const f of [...byFrame.keys()].sort((a, b) => a - b)) {
+  // 按帧号从小到大回访；量不到的换到本块并列帧的最后一帧（只会往后，顺序累积页不用倒回去）
+  const due = Map.groupBy([...peaks.values()], p => p.row.f);
+  while (due.size) {
     signal?.throwIfAborted?.();
-    const list = byFrame.get(f), missing = list.filter(p => !p.sampled);
+    const f = Math.min(...due.keys()), list = due.get(f), missing = list.filter(p => !p.sampled);
+    due.delete(f);
     if (missing.length) await revisit(f, probe => snapshotPeaks(probe, missing, null));
-    for (const { it: { id, text, box }, row, measurement, outside, via = 'text' } of list) {
-      if (measurement || outside) row.contrast.push({ id, text, box, via, ...(measurement || { separable: false }) });
+    const blind = list.filter(p => p.blind);
+    if (blind.length) {
+      // 作品的 notext 这条路自己出错不该拖垮出片：照旧记没测到
+      try { await revisit(f, probe => snapshotBare(probe, blind), true); } catch { signal?.throwIfAborted?.(); }
+    }
+    for (const peak of list) {
+      const { it: { id, text, box }, row, measurement, outside, via = 'text', tied } = peak;
+      const other = tied?.at(-1) ?? peak;
+      // 刚淡入、还没画出来几笔的第一帧量不到，不算“没测到”：换一帧再量
+      if (!measurement?.separable && !outside && other.row.f > f) {
+        Object.assign(peak, other, { sampled: false, measurement: undefined, blind: undefined, via: undefined });
+        due.set(other.row.f, [...due.get(other.row.f) ?? [], peak]);
+      } else if (measurement || outside) row.contrast.push({ id, text, box, via, ...(measurement || { separable: false }) });
     }
   }
   signal?.throwIfAborted?.();
@@ -281,6 +307,14 @@ export function mergePageQaChunks(parts, { width, height, fps, frameCount, first
   if (parts.some(p => p.info.hasTexts !== info.hasTexts || p.three !== parts[0].three)) throw new Error('页面 QA 分块的探针契约不一致');
   const peaks = new Map();
   for (const row of rows) updatePeaks(peaks, row, !info.hasTexts, width, height);
+  // 认第一帧；它量不到（刚淡入、还在一笔笔画出来）就认并列帧里笔画量到最多的那次
+  // shortcut: 字露出来的过程比一个分块长、又只出现在这一块里时，量的可能还没画全；要更准得让分块之间通气
+  for (const [key, peak] of peaks) {
+    const [id, text] = JSON.parse(key), saved = t => t.row.contrast.find(x => x.id === id && x.text === text);
+    if (saved(peak)?.separable) continue;
+    const best = peak.tied.filter(t => saved(t)?.separable).sort((a, b) => saved(b).fgPixels - saved(a).fgPixels)[0];
+    peak.row = (best ?? peak.tied.find(saved) ?? peak).row;
+  }
   const uniq = list => [...new Set(list.map(x => JSON.stringify(x)))].map(x => JSON.parse(x));
   const base = { schemaVersion: 1, source: 'page-render', width, height, fps, frameCount, firstFrame };
   const fonts = Object.fromEntries(['faces', 'set', 'errors', 'inked'].map(k => [k, uniq(parts.flatMap(p => p.fonts[k] ?? []))]));

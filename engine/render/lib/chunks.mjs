@@ -472,12 +472,11 @@ export async function renderRange(o) {
   async function worker(k) {
     let film = k === 0 && o.firstFilm ? o.firstFilm : null;
     const history = [];
-    let cursor = 0, sequentialFilm = null, seekFilm = null;
     // QA 回访页开在渲染页所属的同一浏览器里：全新页（全新 JS 上下文）保证 sequential 镜头的
     // 单向状态隔离与取证页的 times/reads 只含回访渲染（v11-contrast 契约），又不冷启浏览器进程——
     // Windows SwiftShader 满载 runner 上，渲完 100% 帧后冷启动浏览器与别路关浏览器竞态曾触发
     // timeout.page（item:2061，run 52367953438）。film 在回访被调用时必然存在（只从 renderChunk 进入）。
-    const openProbe = () => openSerial(() => openFilmFn(dir, { ...openOptions, handleSignals: false, signal, browser: film?.browser ?? null }));
+    const openProbe = extra => openSerial(() => openFilmFn(dir, { ...openOptions, ...extra, handleSignals: false, signal, browser: film?.browser ?? null }));
     const replayOptions = { timeoutMs: frameTimeoutMs, settle, signal };
     async function replayFrame(probe, f, take, direct) {
       if (signal.aborted) throw signal.reason;
@@ -491,25 +490,34 @@ export async function renderRange(o) {
       if (take) await guardFilmOp(probe, () => take(probe), { timeoutMs: frameTimeoutMs, signal, where, action: '页面质检峰值截图', code: 'timeout.frame' });
       if (!direct) for (const t of times.slice(1)) await renderFrame(probe, t, own);
     }
-    async function seek(target, take) {
-      if (signal.aborted) throw signal.reason;
-      seekFilm ??= await openProbe();
-      await replayFrame(seekFilm, target, take, true);
+    // 回访器：原样的一套、带 ?notext=1 的一套（量画进画面里的字用），各开各的页、各记各的进度，用到才开
+    function revisiter(extra) {
+      let sequentialFilm = null, seekFilm = null, cursor = 0, at = null;
+      return {
+        async seek(target, take) {
+          if (signal.aborted) throw signal.reason;
+          seekFilm ??= await openProbe(extra);
+          await replayFrame(seekFilm, target, take, true);
+        },
+        async replay(target, take) {
+          // 只追本路领取的分块，跳过缓存和其他路。整条曝光历史只向前走一遍；逐帧独立限时，不对整段历史设固定总上限。
+          if (signal.aborted) throw signal.reason;
+          sequentialFilm ??= await openProbe(extra);
+          while (cursor < history.length) {
+            if (signal.aborted) throw signal.reason;
+            const [from, to] = history[cursor], f = at ?? from;
+            at = f + 1 === to ? null : f + 1;
+            if (at === null) cursor++;
+            if (f > target) break;
+            await replayFrame(sequentialFilm, f, f === target ? take : null, false);
+            if (f === target) return;
+          }
+          throw new Error(`文字对比度目标帧 ${target} 不在本路尚未重放的帧内`);
+        },
+        close: () => Promise.all([sequentialFilm?.close(), seekFilm?.close()]),
+      };
     }
-    async function replay(target, take) {
-      // 只追本路领取的分块，跳过缓存和其他路。整条曝光历史只向前走一遍；逐帧独立限时，不对整段历史设固定总上限。
-      if (signal.aborted) throw signal.reason;
-      sequentialFilm ??= await openProbe();
-      while (cursor < history.length) {
-        if (signal.aborted) throw signal.reason;
-        const range = history[cursor], f = range[0]++;
-        if (range[0] === range[1]) cursor++;
-        if (f > target) break;
-        await replayFrame(sequentialFilm, f, f === target ? take : null, false);
-        if (f === target) return;
-      }
-      throw new Error(`文字对比度目标帧 ${target} 不在本路尚未重放的帧内`);
-    }
+    const plain = revisiter(), bare = revisiter({ query: [openOptions.query, 'notext=1'].filter(Boolean).join('&') });
     let tail = null;   // 上一块的收尾：每路最多一块在后台收尾
     try {
       if (signal.aborted) throw signal.reason;
@@ -524,7 +532,8 @@ export async function renderRange(o) {
         const [a, b] = chunks[i];
         if (qa) history.push([a, b]);
         const randomAccess = qa && o.shots?.some(s => s.in <= a && b <= s.out && ['absolute', 'baked'].includes(s.raw?.evaluation));
-        const { done: fin } = await renderChunk(film, i, k, randomAccess ? seek : replay);
+        const how = randomAccess ? 'seek' : 'replay';
+        const { done: fin } = await renderChunk(film, i, k, (f, take, notext) => (notext ? bare : plain)[how](f, take));
         fin.catch(abort);   // 收尾出错立即中止所有块，不等下一次 await
         const prev = tail;
         tail = fin;
@@ -537,7 +546,7 @@ export async function renderRange(o) {
       throw e;
     } finally {
       if (tail) await tail.catch(() => {});   // 关浏览器、返回之前，后台收尾的 FFmpeg 与半成品都已清理
-      await Promise.all([sequentialFilm?.close(), seekFilm?.close()]);
+      await Promise.all([plain.close(), bare.close()]);
       if (film) {
         if (gpuMeter) meterPatchChecks(film.page, null);
         for (const [p, s] of film.requests) deps.set(p, s);
