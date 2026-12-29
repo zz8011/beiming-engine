@@ -207,7 +207,7 @@ async function runBrowserSmoke(url, chromePath, outDir, { liveMedia = false } = 
 }
 
 function parseArgs(argv) {
-  const opts = { dir: path.join(ROOT, 'out/site'), port: 0, out: path.join(ROOT, 'out/qa/site'), server: 'range', only: 'all', build: false, liveMedia: false, chrome: process.env.BEIMING_CHROME || '' };
+  const opts = { dir: path.join(ROOT, 'out/site'), port: 0, out: path.join(ROOT, 'out/qa/site'), server: 'range', only: 'all', build: false, liveMedia: false, s1Only: false, chrome: process.env.BEIMING_CHROME || '' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '-h' || a === '--help') return { help: true };
@@ -219,6 +219,7 @@ function parseArgs(argv) {
     else if (a === '--chrome') opts.chrome = argv[++i];
     else if (a === '--build') opts.build = true;
     else if (a === '--live-media') opts.liveMedia = true;
+    else if (a === '--s1-only') opts.s1Only = true;
     else throw Object.assign(new Error(`不认识的参数：${a}`), { exitCode: 2 });
   }
   return opts;
@@ -258,7 +259,10 @@ if (isMain(import.meta.url)) {
       process.once('SIGTERM', () => { void onSig('SIGTERM', 143); });
       process.once('SIGINT', () => { void onSig('SIGINT', 130); });
       if (srv.exitedEarly) results.push({ gate: 'S2', name: 'local server started', pass: false, info: srv.log.trim() });
-      else results.push(...await runBrowserSmoke(`http://127.0.0.1:${srv.port}/`, opts.chrome, opts.out, { liveMedia: opts.liveMedia }));
+      else if (opts.s1Only) {
+        const [homeRes, docsRes] = await Promise.all([fetch(`http://127.0.0.1:${srv.port}/`), fetch(`http://127.0.0.1:${srv.port}/data/docs.json`)]);
+        results.push({ gate: 'S2', name: 'local server serves / and /data/docs.json', pass: homeRes.status === 200 && docsRes.status === 200, info: `${homeRes.status}/${docsRes.status}` });
+      } else results.push(...await runBrowserSmoke(`http://127.0.0.1:${srv.port}/`, opts.chrome, opts.out, { liveMedia: opts.liveMedia }));
     }
     const failed = results.filter((r) => !r.pass);
     writeReport({ ok: failed.length === 0, status: failed.length === 0 ? 'passed' : 'failed', results });

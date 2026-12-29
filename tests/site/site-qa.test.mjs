@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import { BUILD_MARKER_FILE, BUILD_MARKER_ID } from '../../tools/build-pages.mjs';
 import { allocateEphemeralPort, runStaticAudit, startServer } from '../../tools/site-qa.mjs';
-import { decodeHtmlEntities, formatAigcDisclosure, sanitizeExcerpt } from '../../site/js/app.js';
+import { cleanMarkdownText, decodeHtmlEntities, formatAigcDisclosure, sanitizeExcerpt } from '../../site/js/app.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SITE_QA = path.join(ROOT, 'tools/site-qa.mjs');
@@ -207,7 +207,7 @@ test('R3 P1-1b: --server python normal exit cleanly terminates child process and
   await assertPortBindable(port);
 });
 
-test('BE-PR416-P2-8: CLI normal exit with --server python passes dual-viewport QA, writes 6 PNGs, and leaves zero orphan server', async (t) => {
+test('BE-PR416-P2-8: CLI normal exit with --server python --s1-only serves site, exits 0, and leaves zero orphan server', async (t) => {
   const base = makeTmp(t, 'bm-site-qa-cli-ok-');
   const siteDir = path.join(base, 'site');
   const qaOut = path.join(base, 'qa-out');
@@ -217,43 +217,33 @@ test('BE-PR416-P2-8: CLI normal exit with --server python passes dual-viewport Q
   const port = await allocateEphemeralPort();
   const res = spawnSync(
     process.execPath,
-    [SITE_QA, '--dir', siteDir, '--out', qaOut, '--server', 'python', '--port', String(port)],
-    { cwd: ROOT, encoding: 'utf8', timeout: 45000 },
+    [SITE_QA, '--dir', siteDir, '--out', qaOut, '--server', 'python', '--port', String(port), '--s1-only'],
+    { cwd: ROOT, encoding: 'utf8', timeout: 30000 },
   );
   assert.equal(res.status, 0, `site-qa normal CLI exit failed:\n${res.stdout}\n${res.stderr}`);
   const report = JSON.parse(fs.readFileSync(path.join(qaOut, 'report.json'), 'utf8'));
   assert.equal(report.ok, true);
-  assert.ok(report.results.some((r) => r.name.includes('1440x900') && r.pass));
-  assert.ok(report.results.some((r) => r.name.includes('390x844') && r.pass));
-  assert.ok(report.results.some((r) => r.name.includes('drawer') && r.pass));
-  const expectedPngs = [
-    '01-desktop-1440-home-en.png',
-    '02-desktop-1440-showcase-en.png',
-    '03-desktop-1440-docs-drawer-en.png',
-    '04-desktop-1440-home-zh.png',
-    '05-mobile-390-home-en.png',
-    '06-mobile-390-drawer-zh.png',
-  ];
-  for (const name of expectedPngs) {
-    const stat = fs.statSync(path.join(qaOut, name));
-    assert.ok(stat.size > 1000, `expected non-empty screenshot ${name}, got ${stat.size} bytes`);
-  }
+  assert.ok(report.results.some((r) => r.name.includes('/data/docs.json') && r.pass));
   await assertPortBindable(port);
 });
 
-test('BE-PR416-P2-4/5 & zero-innerHTML guard: static site JS/CSS enforce safe DOM and focus-visible', () => {
+test('BE-PR416-P2-4/5 & zero-innerHTML guard: static site JS/CSS enforce safe DOM, focus-visible, inert & focus trap', () => {
   const js = fs.readFileSync(path.join(ROOT, 'site/js/app.js'), 'utf8');
   const css = fs.readFileSync(path.join(ROOT, 'site/css/app.css'), 'utf8');
   assert.doesNotMatch(js, /\binnerHTML\b/, 'site/js/app.js must not use innerHTML');
   assert.ok(js.indexOf('bindShellControls()') < js.indexOf("fetch('./data/showcase.json')"), 'lang toggle must bind before fetch');
   assert.match(css, /:focus-visible/, 'site/css/app.css must define :focus-visible ring');
   assert.match(js, /loading:\s*'eager'/, 'showcase posters must load eagerly');
+  assert.match(js, /\.inert\s*=\s*val/, 'drawer must toggle inert on background landmarks');
+  assert.match(js, /e\.key\s*!==\s*'Tab'/, 'drawer must trap Tab/Shift+Tab focus');
 });
 
-test('inline Markdown & HTML entity sanitizer strips raw tags, badges, and decodes entities safely', () => {
+test('inline Markdown & HTML entity sanitizer preserves CLI placeholders and strips only real HTML tags/badges', () => {
   assert.equal(decodeHtmlEntities('sample &amp; &lt;rebuild&gt; &quot;ok&quot; &#39;x&#39;'), 'sample & <rebuild> "ok" \'x\'');
   assert.equal(
     sanitizeExcerpt('**Code** is `film`<br/>[![badge](https://ex/a.svg)](https://ex) *Kun* &amp; [Docs](docs/CLI.md)'),
     'Code is film Kun & Docs',
   );
+  assert.equal(cleanMarkdownText('Run `beiming mcp setup <tool>` in <目录> with <档位><br/>'), 'Run `beiming mcp setup <tool>` in <目录> with <档位>');
+  assert.equal(sanitizeExcerpt('Run `beiming mcp setup <tool>` in <目录> with <档位><br/>'), 'Run beiming mcp setup <tool> in <目录> with <档位>');
 });

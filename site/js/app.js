@@ -52,17 +52,22 @@ let lang = 'en', activeGroup = 'all', searchQuery = '', activeDoc = null, loadFa
 let state = { showcase: [], docs: [], groups: [] };
 
 const HTML_ENTITIES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&apos;': "'", '&nbsp;': ' ' };
+const HTML_TAG_RE = /<\/?(?:br|div|span|p|a|img|picture|source|table|thead|tbody|tr|th|td|details|summary|hr|sup|sub|strong|em|b|i|code|pre|h[1-6]|ul|ol|li)\b[^>]*>/gi;
 export const decodeHtmlEntities = (s) => String(s || '').replace(/&(?:amp|lt|gt|quot|#39|apos|nbsp);/g, (m) => HTML_ENTITIES[m] || m);
 
+export function cleanMarkdownText(s) {
+  return String(s || '').split(/(`[^`]+`)/g).map((seg, i) => {
+    if (i % 2 === 1) return decodeHtmlEntities(seg);
+    return decodeHtmlEntities(seg)
+      .replace(/\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)/g, '')
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+      .replace(HTML_TAG_RE, ' ')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+  }).join('').replace(/\s+/g, ' ').trim();
+}
+
 export function sanitizeExcerpt(s) {
-  return decodeHtmlEntities(String(s || ''))
-    .replace(/\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)/g, '')
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/[`*_]+/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return cleanMarkdownText(s).replace(/[`*_]+/g, '').replace(/\s+/g, ' ').trim();
 }
 
 function appendInlineMarkdown(parent, text) {
@@ -94,7 +99,7 @@ function renderMarkdownSafe(container, markdown) {
     }
     if (inCode) { codeBuf.push(line); continue; }
     if (!trimmed || /^<\/?(?:div|picture|source|img|br|table|thead|tbody|tr|th|td|details|summary|hr)\b/i.test(trimmed) || /^!?\[!\[/.test(trimmed) || /^!\[[^\]]*\]\([^)]*\)$/.test(trimmed)) { flushList(); continue; }
-    const clean = decodeHtmlEntities(trimmed.replace(/\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)/g, '').replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/<[^>]+>/g, ' ').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')).replace(/\s+/g, ' ').trim();
+    const clean = cleanMarkdownText(trimmed);
     if (!clean || /^![A-Za-z0-9]/.test(clean)) { flushList(); continue; }
     const h = /^(#{1,3})\s+(.+)$/.exec(clean);
     if (h) { flushList(); nodes.push(el(`h${h[1].length}`, {}, h[2].replace(/[`*_]/g, ''))); continue; }
@@ -109,6 +114,8 @@ function renderMarkdownSafe(container, markdown) {
   container.replaceChildren(...nodes);
 }
 
+const setBgInert = (val) => { for (const n of document.querySelectorAll('body > header, body > main, body > footer')) n.inert = val; };
+
 function openDrawer(doc, trigger) {
   const drawer = document.querySelector('[data-doc-drawer]'), backdrop = document.querySelector('[data-drawer-backdrop]');
   if (!drawer || !backdrop) return;
@@ -118,6 +125,7 @@ function openDrawer(doc, trigger) {
   const gh = document.querySelector('[data-drawer-github]');
   if (gh) gh.href = doc.githubUrl;
   renderMarkdownSafe(document.querySelector('[data-drawer-body]'), doc.markdown);
+  setBgInert(true);
   backdrop.hidden = false; drawer.hidden = false;
   document.querySelector('[data-drawer-close]')?.focus();
 }
@@ -126,6 +134,7 @@ function closeDrawer() {
   const drawer = document.querySelector('[data-doc-drawer]'), backdrop = document.querySelector('[data-drawer-backdrop]');
   if (!drawer || !backdrop || drawer.hidden) return;
   drawer.hidden = true; backdrop.hidden = true; activeDoc = null;
+  setBgInert(false);
   if (lastFocus?.focus) lastFocus.focus();
 }
 
@@ -216,7 +225,16 @@ function bindShellControls() {
   document.querySelector('[data-doc-search]')?.addEventListener('input', (e) => { searchQuery = e.target.value || ''; renderDocs(); });
   document.querySelector('[data-drawer-close]')?.addEventListener('click', closeDrawer);
   document.querySelector('[data-drawer-backdrop]')?.addEventListener('click', closeDrawer);
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { closeDrawer(); return; }
+    const drawer = document.querySelector('[data-doc-drawer]');
+    if (e.key !== 'Tab' || !drawer || drawer.hidden) return;
+    const focusables = [...drawer.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])')];
+    if (!focusables.length) return;
+    const first = focusables[0], last = focusables[focusables.length - 1];
+    if (e.shiftKey && (document.activeElement === first || !drawer.contains(document.activeElement))) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && (document.activeElement === last || !drawer.contains(document.activeElement))) { e.preventDefault(); first.focus(); }
+  });
 }
 
 async function init() {
