@@ -22,7 +22,7 @@ import { OLD_PLATE } from '../../../engine/pathtrace/title.mjs';
 import { resolveProfile, framesAt } from '../lib/profiles.mjs';
 import { exec } from '../lib/proc.mjs';
 import { tryRenderPathtrace } from '../lib/pathtrace-steps.mjs';
-import { r3dInfo } from '../lib/native-steps.mjs';
+import { preflightVerdict, r3dInfo } from '../lib/native-steps.mjs';
 import { qaInputs } from '../lib/deliver.mjs';
 import { pageTexts, sceneTexts, hiddenTextProblems } from '../lib/early-checks.mjs';
 import { BUILD_HINT, REINSTALL_HINT } from '../../../engine/native/runtime.mjs';
@@ -132,11 +132,8 @@ export async function checkCommand(opts, positionals) {
     else {
       try {
         const res = await exec(process.execPath, [path.join(ROOT, 'engine/render/native.mjs'), film.dir, '--check-only'], { cwd: ROOT, quiet: true, timeoutSec: 120, okCodes: [0, 1, 2, 3, 4], label: 'native.mjs --check-only', sweep: false });
-        const lines = (res.stdout + res.stderr).trim().split('\n').filter(Boolean), hint = lines.findLast(l => l.startsWith('提示：'))?.slice(3);
-        const line = lines.findLast(l => !l.startsWith('提示：')) || '';
-        // 素材还没准备（3），或者准备以后又改过（4），都是作品要处理的，不算缺环境
-        const own = res.code === EXIT.CONTRACT || /media\/ 缺少/.test(res.stderr);
-        add('native', res.code === 0 ? 'pass' : own ? 'fail' : 'env', res.code === 0 ? `原生预检通过（R3D ${r.version}）` : `原生预检不通过：${line}`, res.code !== 0 && hint ? { hint: /beiming b prepare/.test(hint) ? `${hint}（film build 会自动做）` : hint } : {});
+        const { status, message, ...more } = preflightVerdict(res, r.version);
+        add('native', status, message, more);
       } catch (e) { add('native', 'env', e.message); }
     }
     // 每个镜头第一帧按成片画幅试渲一张：写错的动画名、颜色、导入，都是这时候才报

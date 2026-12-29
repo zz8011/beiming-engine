@@ -19,7 +19,7 @@ import {
 } from '../../tools/film/lib/session.mjs';
 import { exec, killAll } from '../../tools/film/lib/proc.mjs';
 import { pathtraceFrameMs, renderPathtraceFrames, createPathtraceStep } from '../../tools/film/lib/pathtrace-steps.mjs';
-import { cachedStillsDevice, nativeSteps, nativeStills, r3dInfo } from '../../tools/film/lib/native-steps.mjs';
+import { cachedStillsDevice, nativeSteps, nativeStills, preflightVerdict, r3dInfo } from '../../tools/film/lib/native-steps.mjs';
 import { defaultReleaseCacheDirs } from '../../engine/native/runtime.mjs';
 import { preflight as envPreflight } from '../../tools/env/preflight.mjs';
 import { browserOk } from '../ci/browser.mjs';
@@ -565,6 +565,17 @@ test('B 路线渲染程序：没设 R3D_BIN 时自动用 beiming install r3d 装
     assert.equal(r3dInfo({ env }).reason, 'stale');
     assert.equal(r3dInfo({ env: { ...env, R3D_BIN: path.join(dir, 'none') } }).reason, 'missing', '自己设了 R3D_BIN 就只认它');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('film check 的原生预检：素材没准备、准备后又改了清单，算作品的毛病，写明原因和命令；缺工具才算缺环境', () => {
+  const said = (code, reason, hint) => preflightVerdict({ code, stderr: `${reason}\n提示：${hint}\n` }, '1.0');
+  const stale = said(4, '错误[contract.stale-assets]：film.json 的素材清单（images）在 prepare 之后改过', '重新准备：beiming b prepare films/x --only images');
+  assert.equal(stale.status, 'fail');
+  assert.match(stale.message, /素材清单（images）在 prepare 之后改过/);
+  assert.equal(stale.hint, '重新准备：beiming b prepare films/x --only images（film build 会自动做）');
+  assert.equal(said(3, '错误[env.missing-assets]：media/ 缺少：a.png', '先准备素材：beiming b prepare films/x').status, 'fail');
+  assert.deepEqual(said(3, '错误[env.no-ffmpeg]：找不到 FFmpeg', '运行 beiming setup'), { status: 'env', message: '原生预检不通过：错误[env.no-ffmpeg]：找不到 FFmpeg', hint: '运行 beiming setup' });
+  assert.equal(preflightVerdict({ code: 0 }, '1.0').status, 'pass');
 });
 
 test('原生 B 路线（native-steps.mjs）：登记 native/run.json 与多批静帧记录、启用 ipcStop、缓存复用报 0', async () => {

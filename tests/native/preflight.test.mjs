@@ -13,7 +13,6 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import { specHash } from '../../engine/native/prepare.mjs';
 import { INSTALL_MARK, bundleLibName, hashSdkTree, platformKey } from '../../engine/native/runtime.mjs';
 
@@ -116,20 +115,6 @@ test('素材清单在 prepare 之后改过（改了 edge 没重做）：exit 4�
     assert.equal(e.error.code, 'contract.stale-assets');
     assert.match(e.error.hint, /--only images/);
   } finally { rmSync(s.root, { recursive: true, force: true }); }
-});
-
-test('film check：素材准备以后又改了清单，说成作品的毛病，写明原因和要敲的命令，不说缺环境', { skip: !hasFFmpeg && '本机没有带 libx264 的 FFmpeg' }, async () => {
-  const s = setup();
-  try {
-    const f = join(s.film, 'film.json'), film = JSON.parse(readFileSync(f, 'utf8'));
-    film.native.images[0].edge = { left: 0.2 };
-    writeFileSync(f, JSON.stringify(film));
-    const r = spawnSync(process.execPath, [fileURLToPath(new URL('../../tools/film/cli.mjs', import.meta.url)), 'check', s.film, '--json'], { encoding: 'utf8', env: s.env, timeout: 60000 });
-    const native = envOf(r).data.checks.find(c => c.id === 'native');
-    assert.equal(native.status, 'fail', r.stderr);
-    assert.match(native.message, /素材清单（images）在 prepare 之后改过/);
-    assert.match(native.hint, /beiming b prepare .* --only images（film build 会自动做）/);
-  } finally { await fsRetryRm(s.root, { recursive: true, force: true }); }
 });
 
 test('specHash：键的顺序不影响指纹，内容变了指纹就变', () => {

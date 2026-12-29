@@ -8,6 +8,7 @@
 // 渲染程序先认 R3D_BIN，没设就找 beiming install r3d（装包时也会自动跑）装在默认缓存里的那份；都没有或已过期时一行中文指引 + 退出码 3。
 import fs from 'node:fs';
 import path from 'node:path';
+import { EXIT } from './exit.mjs';
 import { ROOT } from './repo.mjs';
 import { addUsageRecord } from './session.mjs';
 import { BUILD_HINT, REINSTALL_HINT, discoverCachedRuntime } from '../../../engine/native/runtime.mjs';
@@ -16,6 +17,17 @@ const NATIVE = path.join(ROOT, 'engine/render/native.mjs');
 const PREPARE = path.join(ROOT, 'engine/native/prepare.mjs');
 const LOCK_FILE = path.join(ROOT, 'engine/native/runtime.lock.json');
 const FILM_EXCLUDE = ['out', 'review', 'events.json', 'timeline.json'];
+
+/** film check 用：原生预检（native.mjs --check-only）的结果怎么算。素材没准备、或者准备以后又改过，是作品要处理的，不算缺环境。 */
+export function preflightVerdict({ code, stdout = '', stderr = '' }, version) {
+  if (code === 0) return { status: 'pass', message: `原生预检通过（R3D ${version}）` };
+  const lines = (stdout + stderr).trim().split('\n').filter(Boolean), hint = lines.findLast(l => l.startsWith('提示：'))?.slice(3);
+  return {
+    status: code === EXIT.CONTRACT || /media\/ 缺少/.test(stderr) ? 'fail' : 'env',
+    message: `原生预检不通过：${lines.findLast(l => !l.startsWith('提示：')) || ''}`,
+    ...(hint && { hint: /beiming b prepare/.test(hint) ? `${hint}（film build 会自动做）` : hint }),
+  };
+}
 
 export function r3dInfo({ env = process.env, lockFile = LOCK_FILE, cwd = ROOT } = {}) {
   const rawBin = env.R3D_BIN || discoverCachedRuntime({ env, lock: readJson(lockFile) })?.exe;
