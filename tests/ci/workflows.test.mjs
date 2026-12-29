@@ -2090,6 +2090,19 @@ test('release.yml：两段式 PR 发版与 production-release 环境审批门控
   }
 });
 
+test('release.yml：npm 上已经有这一版就不再发，查不到官方源也不发', () => {
+  const text = read('.github/workflows/release.yml');
+  assert.match(text, /assert_not_on_npm "\$version"\n +assert_publish_tag_reusable "\$version"/, '要在复用标签之前先查 npm');
+  const fn = / {10}assert_not_on_npm\(\) \{\n[\s\S]*?\n {10}\}\n/.exec(text)?.[0];
+  assert.ok(fn, 'guard 缺 assert_not_on_npm');
+  if (process.platform === 'win32') return;
+  const code = npm => spawnSync('bash', ['-c', `set -euo pipefail\nnpm() { ${npm}; }\n${fn}assert_not_on_npm 9.9.9`], { encoding: 'utf8' }).status;
+  assert.equal(code('echo 9.9.9'), 4, '已经上架');
+  assert.equal(code('echo "npm error code E404" >&2; return 1'), 0, '没有这一版');
+  assert.equal(code('true'), 0, '旧版 npm 查不到时什么都不打印');
+  assert.equal(code('echo "npm error network timeout" >&2; return 1'), 3, '官方源连不上');
+});
+
 test('release.yml：两段式安全守卫负向变异自检（直推 main / 漏挂或误挂 production-release / guard 读密钥 / 令牌校验滞后均必红）', () => {
   const base = read('.github/workflows/release.yml');
   assertReleaseTwoStageSecurity(base);
@@ -2358,12 +2371,18 @@ test('release.yml：guard 前置 Fail-Fast 与 publish-release 令牌门禁实�
     git(repo, ['commit', '-q', '-m', 'init release guard fixture']);
     git(repo, ['push', '-q', 'origin', 'main']);
 
+    // npm view 不连网：ON_NPM 有值就当这一版已经上架，否则答没有；别的 npm 命令照旧用真的
+    const bin = path.join(tmp, 'bin');
+    fs.mkdirSync(bin);
+    const realNpm = spawnSync('bash', ['-c', 'command -v npm'], { encoding: 'utf8' }).stdout.trim();
+    fs.writeFileSync(path.join(bin, 'npm'), `#!/bin/bash\nif [ "$1" != view ]; then exec "${realNpm}" "$@"; fi\n[ -n "\${ON_NPM:-}" ] && { echo "$ON_NPM"; exit 0; }\necho "npm error code E404" >&2; exit 1\n`, { mode: 0o755 });
+
     const runPreflight = (mode, bump = 'prerelease', extraEnv = {}) => {
       const ghOut = path.join(tmp, `gh-out-${mode}-${Date.now()}-${Math.random().toString(16).slice(2)}.txt`);
       fs.writeFileSync(ghOut, '');
       const res = spawnSync('bash', ['-c', preflightScript], {
         cwd: repo,
-        env: { ...process.env, MODE: mode, BUMP: bump, GITHUB_OUTPUT: ghOut, RUNNER_TEMP: runnerTemp, ...extraEnv },
+        env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, MODE: mode, BUMP: bump, GITHUB_OUTPUT: ghOut, RUNNER_TEMP: runnerTemp, ...extraEnv },
         encoding: 'utf8',
       });
       return { ...res, output: fs.readFileSync(ghOut, 'utf8') };
@@ -2447,6 +2466,10 @@ test('release.yml：guard 前置 Fail-Fast 与 publish-release 令牌门禁实�
     assert.equal(rRetrySameHead.status, 0, `publish 同 HEAD 远端标签重试应幂等放行：${rRetrySameHead.stdout} ${rRetrySameHead.stderr}`);
     assert.match(rRetrySameHead.stdout, /幂等复用标签/);
     assert.match(rRetrySameHead.output, /^version=2\.1\.0$/m);
+    // 同一版被启动两次：第一次发完，排在后面的那次标签也指向同一 HEAD，但 npm 上已经有了 → 停，不去覆盖发布页附件
+    const rTwice = runPreflight('publish', 'prerelease', { ON_NPM: '2.1.0' });
+    assert.equal(rTwice.status, 4, `npm 上已有这一版必须退出 4：${rTwice.stdout} ${rTwice.stderr}`);
+    assert.match(rTwice.stdout + rTwice.stderr, /这一版已经上架/);
     git(repo, ['push', '-q', 'origin', ':refs/tags/v2.1.0']);
     git(repo, ['tag', '-d', 'v2.1.0']);
 

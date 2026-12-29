@@ -124,6 +124,19 @@ jobs:
               echo "::notice title=幂等复用标签::标签 v$ver 已指向当前 HEAD $head_sha，按重试路径继续"
             fi
           }
+          # 已经上架的版本不重来：整套重跑会重编渲染程序、覆盖发布页附件，和 npm 包里登记的校验值对不上（2.5.0 相隔 9 秒被启动过两次）
+          assert_not_on_npm() {
+            local ver="$1" out
+            if out=$(npm view "beiming-engine-server@$ver" version --registry https://registry.npmjs.org/ 2>&1); then
+              if [ -z "$out" ]; then return 0; fi
+              echo "::error title=这一版已经上架::npm 上已经有 v$ver，不重复发布；要发下一版先跑 mode=prepare-pr"
+              exit 4
+            fi
+            if ! grep -q E404 <<<"$out"; then
+              echo "::error title=查不到官方源::没能确认 v$ver 有没有上架，先不发；过一会儿重跑 mode=publish"
+              exit 3
+            fi
+          }
           has_changelog_section() {
             node -e 'const fs=require("node:fs"); const v=process.argv[1]; const esc=v.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"); process.exit(new RegExp(`^## \\[${esc}\\]`, "m").test(fs.readFileSync("CHANGELOG.md","utf8")) ? 0 : 1)' "$1"
           }
@@ -138,6 +151,7 @@ jobs:
           if [ "$MODE" = "publish" ]; then
             assert_clean_worktree
             version=$(node -p 'require("./package.json").version')
+            assert_not_on_npm "$version"
             assert_publish_tag_reusable "$version"
             if ! has_changelog_section "$version"; then
               echo "::error title=更新日志未切段::CHANGELOG.md 缺少 ## [$version] 切段；请先运行 mode=prepare-pr 提 Release PR 并合入 main"
