@@ -590,7 +590,7 @@ test('film check：没写 fonts 的 D 作品先提醒牌子上没有字，不等
   } finally { await fsRetryRm(root, { recursive: true, force: true }); }
 });
 
-test('film check：镜头的 shotSpp 比全片的 spp 还低，提醒这一镜加不上采样；模版自己不提醒', async () => {
+test('film check：镜头的 shotSpp 比全片的 spp 还低，说一声这一镜加不上采样，不算警告；模版自己不说', async () => {
   const { checkCommand } = await import('../../tools/film/commands/check.mjs');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-check-spp-')), dir = path.join(root, 'old');
   try {
@@ -603,8 +603,8 @@ test('film check：镜头的 shotSpp 比全片的 spp 还低，提醒这一镜�
     };
     assert.equal(await row(0), undefined);
     const low = await row(192);
-    assert.equal(low.status, 'warn');
-    assert.match(low.message, /镜头 S02 的 shotSpp 是 48，比全片的 spp（192）还低/);
+    assert.equal(low.status, 'info');
+    assert.match(low.message, /镜头 S02 单独用 48 采样，比全片的 192 低/);
   } finally { await fsRetryRm(root, { recursive: true, force: true }); }
 });
 

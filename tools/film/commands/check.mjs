@@ -157,7 +157,7 @@ export async function checkCommand(opts, positionals) {
       add('scene', 'fail', `${rel(film.dir)} 下没有光追场景入口 ${film.entry || 'scene.ts'}`);
     } else {
       const { spp, shotSpp = {} } = film.pathtrace ?? {}, low = Object.entries(shotSpp).filter(([, v]) => v < spp);
-      if (low.length) add('samples', 'warn', `${low.map(([id, v]) => `镜头 ${id} 的 shotSpp 是 ${v}`).join('、')}，比全片的 spp（${spp}）还低：全片加了采样，轮不到它。要一样清楚，把 shotSpp 里这一项删掉或加上去`);
+      if (low.length) add('samples', 'info', `${low.map(([id, v]) => `镜头 ${id} 单独用 ${v} 采样`).join('、')}，比全片的 ${spp} 低，全片再加采样也轮不到它；想一样清楚，把 pathtrace.shotSpp 里这一项删掉或加上去`);
       const rtModFile = path.join(ROOT, 'engine/pathtrace/runtime.mjs');
       const bundleModFile = path.join(ROOT, 'engine/pathtrace/bundle.mjs');
       if (!fs.existsSync(rtModFile) || !fs.existsSync(bundleModFile)) {
