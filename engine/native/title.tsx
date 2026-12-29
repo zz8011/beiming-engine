@@ -1,7 +1,7 @@
 // 北冥引擎 · 原生层 · 片名与显示层：叠在三维之上的文字层（不受三维光照和后期影响），全部是时间的纯函数。
 //
 //   <FontFace family src />       声明字体：src 是 staticFile('fonts/x.woff2')（作品 media/ 下）或 data: URL
-//                                 （原实验在 Windows 中文路径下外部字体加载失败，片名用内嵌 data URL 规避）
+//                                 （不声明就用系统字体：换机器字形会变，那台机器没有的字出片时会停下来说）
 //   fadeWindow(t, a, b, fin, fout)   [a, b) 区间内的不透明度：a 起 fin 秒淡入，b 前 fout 秒淡出；区间外为 0
 //   <TitleReveal text t at style stagger? settle? rise? spread? until? fadeOut? rule? />
 //                                 片名「逐字落定」：每个字晚 stagger 秒起动，在 settle 秒里从下方 rise（em）处、略放大、字距略松

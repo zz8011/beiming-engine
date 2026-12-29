@@ -252,7 +252,7 @@ export function runtimeExecutable(rt) {
 }
 
 export async function r3dRender(rt, spec, args, { label, logFile, timeoutMs, env, onStats = null, spawnFn = spawnStream }) {
-  const errors = [];
+  const errors = [], noGlyph = new Set();
   let errorTail = 0, stats = null, applied = null, sysinfo = null, backendSeen = null, encoderSeen = null, softwareSeen = false;
   const r = await spawnFn(runtimeExecutable(rt), args, {
     cwd: spec.dir, env, timeoutMs, logFile, quiet: true, label,
@@ -270,6 +270,8 @@ export async function r3dRender(rt, spec, args, { label, logFile, timeoutMs, env
           }
         } catch { /* 不是统计行 */ }
       }
+      const lacks = /no font has '.+?' \(U\+([0-9A-F]+)\)/.exec(l);   // packages/r3d/systems/fonts/src/lib.rs 的 missing()：每个字只说一次
+      if (lacks) noGlyph.add(String.fromCodePoint(parseInt(lacks[1], 16)));
       if (/\bERROR\b/.test(l) || /^beiming_r3d(?:\s+render)?:\s*(?:error\b|[1-9]\d*\s+errors?\b)/i.test(trimmed)) { errors.push(trimmed); errorTail = 8; log(`  │ ${l}`); return; }
       if (errorTail > 0 && trimmed && !/^APPLIED\b/.test(l)) { errors[errors.length - 1] += `\n${trimmed}`; errorTail--; return; }
       if (/^APPLIED\b/.test(l)) { applied = trimmed; log(`  │ ${trimmed}`); }
@@ -288,6 +290,10 @@ export async function r3dRender(rt, spec, args, { label, logFile, timeoutMs, env
     throw fail(EXIT.FAIL, 'native-render', `${label}失败（运行时退出码 ${r.code ?? r.signal}）${refused ? `：${refused[0].trim()}` : errors[0] ? `：${errors[0].split('\n').slice(0, 4).join(' ')}` : ''}`, `完整日志：${repoRel(logFile)}`);
   }
   if (errors.length) throw fail(EXIT.FAIL, 'native-error', `${label}日志里有 ERROR（运行时仍返回 0，画面可能缺了一层）：${errors[0].split('\n').slice(0, 6).join(' ⏎ ')}`, `完整日志：${repoRel(logFile)}；着色器报错先修对应的 WESL`);
+  if (noGlyph.size) {
+    throw fail(EXIT.CONTRACT, 'missing-glyphs', `${label}：这台机器上没有字体能画「${[...noGlyph].join('')}」，画面上会变成方框`,
+      '把有这几个字的字体放进作品的 media/fonts/，用 <FontFace> 声明，写字的地方写上它的 fontFamily（写法见 engine/native/title.tsx 开头）；只在这台机器上出片，装一款中文字体也行');
+  }
   return { stats, applied, sysinfo, backend: backendSeen, encoder: stats?.video ?? encoderSeen, software: softwareSeen };
 }
 

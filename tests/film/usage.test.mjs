@@ -600,6 +600,7 @@ test('film check 的原生试渲：写错了、模型互相插进去都算作品
   assert.match(clips.message, /^试渲不通过：clips .*move a\.glb \+0\.41/);
   assert.doesNotMatch(probeVerdict(`${failed}beiming_r3d: error clips  frame 0  a.glb: move it EXPOSURE  mean luma 0.50, p01 0.07`, 'films/x').message, /EXPOSURE/, '跟在后面的曝光读数不是原因');
   assert.equal(probeVerdict(`${failed}REFUSED  no clip "Idel" (it has Idle)`, 'films/x').message, '试渲不通过：no clip "Idel" (it has Idle)');
+  assert.deepEqual([probeVerdict('原生草图帧：这台机器上没有字体能画「试」，画面上会变成方框', 'films/x')].map(v => [v.status, v.message])[0], ['fail', '试渲不通过：这台机器上没有字体能画「试」，画面上会变成方框']);
   for (const why of [`${failed}REFUSED  no GPU adapter`, '原生试渲 失败（退出码 5）：共享工作站空闲后再渲', '找不到运行时']) assert.deepEqual(probeVerdict(why, 'films/x'), { status: 'info', message: `没有试渲：${why}` });
 });
 
