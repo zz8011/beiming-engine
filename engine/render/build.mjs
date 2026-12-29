@@ -117,7 +117,7 @@ export const probe = {
       if (ctx.opts.gpu === 'required') ctx.fail(3, 'software-render', msg, 'macOS 设 BEIMING_ANGLE=metal、Windows / Linux RTX 设 BEIMING_ANGLE=vulkan；只在 CI 冒烟时加 --gpu software-ok');
       ctx.warn('software-render', msg);
     }
-    if (!p.hasTexts) ctx.warn('no-texts', '页面没有 window.TEXTS(t)：文字安全区、停留时长与缺字检查无从做起（附录 C5 推荐提供）');
+    if (!p.hasTexts) ctx.warn('no-texts', '页面没有 window.TEXTS(t)：安全区和缺字改按画字记录和网页文字来查，停留时长只作提醒（附录 C5 推荐提供）');
     return { dur: p.dur, gpu: p.gpu, software: p.software, evCount: p.evCount, hasTimeline: p.hasTimeline, hasKinematics: !!p.hasKinematics, telemetry: wantTelemetry, hasTexts: p.hasTexts, pageFps: pageRate, fpsDeclared: p.fpsDeclared ?? null, timelineFps: p.timelineFps ?? null, anyFps: ctx.anyFps, title: p.title };
   },
 };

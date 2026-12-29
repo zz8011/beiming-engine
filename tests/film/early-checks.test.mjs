@@ -34,6 +34,7 @@ test('小样的话：有几条会被拦；没有就一行说完；小样最后�
   assert.equal(deliverSteps({ kind: 'animatic' }).at(-1).id, 'forecast');
   assert.match(forecastText([{ level: 'fail', message: '甲' }, { level: 'warn', message: '乙' }], ['画面异常']), /会被拦的有 1 条：\n {2}1\. 甲\n另有要留意的 1 条：\n {2}- 乙/);
   assert.equal(forecastText([], ['画面异常', '文字']), '照这样出整片：画面异常、文字没查出会被拦的');
+  assert.match(forecastText([{ level: 'info', message: '「听雪」分不出字和背景' }], ['文字（除了对比度）']), /^照这样出整片：文字（除了对比度）没查出会被拦的\n还不知道：「听雪」/);
 });
 
 const buildCtx = (exec, more = {}) => ({
@@ -87,7 +88,7 @@ test('被叫停的渲染进程收尾时说的话不进终端，免得排在真�
   assert.deepEqual(said.filter(s => /signal/.test(s)), []);
 });
 
-test('网页文字：抽帧查到毛病就逐帧重查，说的数和成片质检一样；分不出字和背景那条不提前报', async () => {
+test('网页文字：抽帧查到毛病就逐帧重查，说的数和成片质检一样；现在量不出对比度的只说还不知道', async () => {
   const steps = [];
   const found = await pageTexts(async (cmd, args) => {
     const step = args[args.indexOf('--step') + 1];
@@ -95,7 +96,10 @@ test('网页文字：抽帧查到毛病就逐帧重查，说的数和成片质�
     return envelope([check('texts.duration', bad(`停留 ${step}`)), check('texts.contrast', note('没测到', { key: 'unmeasured@a' }))]);
   }, { filmFile: 'f', pageDir: 'p', size: [1920, 1080], profile: { id: 'web-1080p24' }, fps: 24 });
   assert.deepEqual(steps, ['4', '1']);
-  assert.deepEqual(found.map(f => f.message), ['停留 1']);
+  assert.deepEqual(found.map(f => [f.level, f.message]), [['fail', '停留 1'], ['info', '没测到，够不够要到成片质检才知道']]);
+  let why = '';
+  assert.equal(await pageTexts(async () => ({ code: 1, stdout: JSON.stringify({ error: { message: '页面崩了' } }) }), { filmFile: 'f', pageDir: 'p', size: [1920, 1080], fps: 24 }, { onMiss: m => { why = m; } }), null);
+  assert.equal(why, '页面崩了');
 });
 
 test('小样画面：半分辨率下位置对不上的提醒不报；没有混音不查声画', async () => {

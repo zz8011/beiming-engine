@@ -289,8 +289,8 @@ export async function runTexts({ pageDir, profile, film = null, step = 1, readyT
       }
       if (r.loaded === false) for (const ch of r.text) if (!SKIP_CP(ch.codePointAt(0))) miss(ch, r.text, r.font, 'document.fonts.check 为 false：画字时字体还没加载');
     }
-    // TEXTS 里有、但这一帧没记到画字调用的文字：报了 font 就照查。没报的，看加载的网页字体里没有的那些字：
-    // 页面（含开页时）用字体写过，写它的只能是系统字体，照缺字拦；没写过的是自己一笔笔画的，没东西可比，只请人看
+    // TEXTS 里有、但这一帧没记到画字调用的文字：报了 font 就照查。没报的分两种：页面（含开页时）用字体写过，
+    // 加载的网页字体里又没有，写它的只能是系统字体，照缺字拦；一次都没写过的是自己一笔笔画的（或贴的图），没东西可比，只请人看
     const inked = new Map(inv.inked ?? []);   // 旧的渲染记录里没有这一项
     for (const r of runFonts) for (const ch of r.text) if (!inked.has(ch)) inked.set(ch, r.font);
     for (const tr of tracks.values()) {
@@ -304,7 +304,8 @@ export async function runTexts({ pageDir, profile, film = null, step = 1, readyT
         checked += chars.length;
         const lost = chars.filter(ch => !unionHas(ch.codePointAt(0))), typed = lost.filter(ch => inked.has(ch));
         for (const ch of typed) miss(ch, tr.text, inked.get(ch), resolveChar(ch.codePointAt(0), parseFontSpec(inked.get(ch))));
-        if (f !== null && lost.length && !typed.length) finding(gl, { key: `unfonted@${tr.id}`, target: tr.id, status: 'warn', frames: [f, f + 1],
+        const own = (inv.inked ? chars : lost).filter(ch => !inked.has(ch));
+        if (f !== null && own.length && !typed.length) finding(gl, { key: `unfonted@${tr.id}`, target: tr.id, status: 'warn', frames: [f, f + 1],
           message: `「${tr.text}」没报字体，页面也没用字体画过它，没法自动核对：请人看第 ${f} 帧是不是这行字`, hint: '自己画的笔画，看过没错就不用管；用字体画的，在 TEXTS 里给它写上 font' });
       }
     }

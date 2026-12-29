@@ -1,4 +1,4 @@
-// qa texts：文字夹具页面（tests/qa/fixtures/texts-page）里 8 条字各踩一项：缺字（三种写法）、出画、停留太短、对比度低、自己画的笔画（只请人看），合格的那条什么都不报。
+// qa texts：文字夹具页面（tests/qa/fixtures/texts-page）里 9 条字各踩一项：缺字（三种写法）、出画、停留太短、对比度低、自己画的笔画（只请人看），合格的那条什么都不报。
 // 需要无头浏览器（beiming setup 装的 chromium-headless-shell）；没有就跳过并写明原因。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -37,10 +37,12 @@ test('缺字按 cmap 判：报出「图」和字体名，不是只看 document.f
   assert.ok(face.glyphs > 50);
 });
 
-test('自己画的笔画：没报字体、字体里也没有这些字时只请人看那一帧，不拦', { skip }, () => {
-  const [f, ...more] = check(r.env, 'texts.glyphs').findings.filter(x => x.target === 'strokes');
-  assert.deepEqual([f.status, more.length], ['warn', 0]);
-  assert.match(f.message, /「鲲跃」没报字体.*请人看第 \d+ 帧/);
+test('自己画的笔画：没报字体就请人看那一帧，不拦；字体里碰巧有这几个字也一样要看', { skip }, () => {
+  for (const [id, text] of [['strokes', '鲲跃'], ['drawn', '钟乐']]) {
+    const [f, ...more] = check(r.env, 'texts.glyphs').findings.filter(x => x.target === id);
+    assert.deepEqual([f.status, more.length], ['warn', 0]);
+    assert.match(f.message, new RegExp(`「${text}」没报字体.*请人看第 \\d+ 帧`));
+  }
 });
 
 test('没报字体、其实是系统字体写的：开页就写好再贴图的、网页元素写的都照缺字拦，不降成「请人看」', { skip }, () => {

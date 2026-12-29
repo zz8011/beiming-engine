@@ -306,7 +306,7 @@ export function summarize(ctx, body) {
   if (cached.length) lines.push(`  复用缓存   ${cached.join('、')}`);
   if (body.outcome === 'partial') {
     lines.push(`状态：只跑了一段（${ctx.steps.filter(s => s.status !== 'skipped').map(s => s.id).join(' → ')}），不是成片；整片出片：${rebuildCommand(ctx.film, ctx)}`);
-    if (ctx.warnings.length) lines.push(`警告 ${ctx.warnings.length} 条（--json 看全部）：${ctx.warnings.slice(0, 3).map(w => w.message).join('；')}${ctx.warnings.length > 3 ? ' …' : ''}`);
+    if (ctx.warnings.length) lines.push(`警告 ${ctx.warnings.length} 条（--json 看全部）：${ctx.warnings.slice(0, 3).map(w => w.message.split('\n')[0]).join('；')}${ctx.warnings.length > 3 ? ' …' : ''}`);
     return lines.join('\n');
   }
   const techText = tech.status === 'passed' ? (ctx.kind === 'animatic' ? '预演规格核对通过 ✓' : '机器 QA 通过 ✓') : tech.status === 'failed' ? '不通过 ✗' : ctx.sizeWork ? '未运行（不是交付件；规格核对通过 ✓）' : `未运行（${tech.summary || '没有机器 QA'}）`;
@@ -320,7 +320,7 @@ export function summarize(ctx, body) {
   else if (!ctx.final && ctx.unreviewedFinal) lines.push(`下一步：这是工作版。上一版终渲 ${ctx.unreviewedFinal} 还没有结论，重出终渲前先记：beiming film review note final ${ctx.film.relDir} --run ${ctx.unreviewedFinal} --note "<结论>"（用户看过的按原话记 beiming film review approve|reject final ${ctx.film.relDir} --run ${ctx.unreviewedFinal} …）`);
   else if (!ctx.final) lines.push(`下一步：这是工作版。终渲：${rebuildCommand(ctx.film, { final: true, profile: ctx.profile })}（默认直接终渲并跑机器质检；要逐步请人审片，加 --delivery-mode review）`);   // 只对老作品说；新片的下一步在上面
   else lines.push(`下一步：成片给用户看；用户认可后 beiming film review approve final ${ctx.film.relDir} --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"，之后才能称「已交付」。要重出这一版，先记下它的结论（用户打回用 review reject，agent 自己的判断用 review note final ${ctx.film.relDir} --run ${ctx.run.id}）`);
-  if (ctx.warnings.length) lines.push(`警告 ${ctx.warnings.length} 条（--json 看全部）：${ctx.warnings.slice(0, 3).map(w => w.message).join('；')}${ctx.warnings.length > 3 ? ' …' : ''}`);
+  if (ctx.warnings.length) lines.push(`警告 ${ctx.warnings.length} 条（--json 看全部）：${ctx.warnings.slice(0, 3).map(w => w.message.split('\n')[0]).join('；')}${ctx.warnings.length > 3 ? ' …' : ''}`);
   return lines.join('\n');
 }
 

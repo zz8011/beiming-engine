@@ -111,7 +111,7 @@ films/<名>/review/
 | 预演 | A、C：`probe → mix → video → preview → label → contact → player`；B：`prepare → preflight → native(draft) → label → contact → player`；D：`preflight → bundle → mix → pathtrace(preview) → preview → label → contact → player`；三条最后都有 `forecast` | 同上 |
 
 - 页面型（与离屏切换）步骤定义在 `engine/render/build.mjs`，B 的在 `tools/film/lib/native-steps.mjs`，D 的在 `tools/film/lib/pathtrace-steps.mjs`，四条路线共用的交付步骤（网页版、AIGC 标识、海报、联系表、播放页、QA）在 `tools/film/lib/deliver.mjs`。
-- **提前查**（`tools/film/lib/early-checks.mjs`，调的是 `tools/qa/cli.mjs`，标准、容差、豁免同成片质检）：`build` 和 `mix` 在混音做完时拿混音文件查声画，有会被拦的当场停（退出码 4），正在渲的画面一起停掉；`--no-qa` 和 `--size` 的工作版不查。小样的 `forecast` 步骤按半分辨率看，边缘线和露底的位置提醒不报；有对白表或没有混音时不查声画（小样放的是替身声音）；B 路线的字和 D 路线的对比度要到成片质检才查得出。
+- **提前查**（`tools/film/lib/early-checks.mjs`，调的是 `tools/qa/cli.mjs`，标准、容差、豁免同成片质检）：`build` 和 `mix` 在混音做完时拿混音文件查声画，有会被拦的当场停（退出码 4），正在渲的画面一起停掉；`--no-qa` 和 `--size` 的工作版不查。小样的 `forecast` 步骤按半分辨率看，边缘线和露底的位置提醒不报；有对白表或没有混音时不查声画（小样放的是替身声音）；B 路线的字由渲染程序在出小样和出整片时各查一遍（裁切、安全区、停留、对比度），成片质检不查，缺字要人看；D 路线的对比度要到成片质检才查得出；网页里的字有时现在量不出对比度，会说“还不知道”。
 - **开工前预检**：建运行目录后、渲染第一帧之前调 `tools/env/preflight.mjs`（约 1 秒，不启动浏览器）：全部要 ffmpeg、python（另查 Pillow）、browser；A / C 出片有声时要 sh（`mux.sh`）；要跑声音脚本、拍点核对或 B 的素材准备时要 `python:audio`；B 要 `r3d`。缺什么一次说清，退出码 3。
 - **缓存**：带输入哈希的步骤（mix、cuecheck、video、mux、web、prepare、native）输入没变就复用。video 的键包括作品目录（最外层的 `.md`，和 film.json 里的 `docs`、`flow`、每镜 `purpose` 不算，改了不重渲）、页面会 import 的 engine 层（core、form、shade、stage、look、paint、overlay、assets）、fonts、assets、src、渲染器文件、传给 video.mjs 的参数、Playwright 与浏览器版本、`BEIMING_ANGLE`、平台。`--no-cache` 全部重跑；`--from X` 从 X 起强制重跑，X 之前带哈希的步骤必须能复用（否则用法错误并说明是哪一步）。
 - **页面帧率**：video.mjs 按 `window.FPS`（没声明按 24）量化一拍二 / 一拍三。与档位帧率不同时，终渲退出码 4；工作版告警并加 `--any-fps`。

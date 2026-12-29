@@ -218,14 +218,17 @@ export const forecast = {
     const inputs = qaInputs({ film: ctx.film, runDir: ctx.run.dir, width: size[0], height: size[1], filmEffective: ctx.filmEffective?.path, renderer: ctx.opts.renderer });
     const filmFile = inputs.filmFile || path.join(ctx.film.dir, 'film.json');
     // 小样是半分辨率：网页文字按作品画幅另开页面查
+    let missed = '';
+    const onMiss = why => { missed = why; };
     const texts = () => (inputs.pageDir
-      ? pageTexts(ctx.exec, { filmFile, pageDir: inputs.pageDir, size, profile: ctx.profile, offscreen: inputs.offscreen, fps: ctx.fps })
-      : inputs.texts ? Promise.all([sceneTexts(ctx.exec, { filmFile, textsFile: inputs.texts, profile: ctx.profile }),
+      ? pageTexts(ctx.exec, { filmFile, pageDir: inputs.pageDir, size, profile: ctx.profile, offscreen: inputs.offscreen, fps: ctx.fps }, { onMiss })
+      : inputs.texts ? Promise.all([sceneTexts(ctx.exec, { filmFile, textsFile: inputs.texts, profile: ctx.profile }, { onMiss }),
         ctx.art.bundle ? hiddenTextProblems(ctx.film, ctx.art.bundle, inputs.texts) : []])
         .then(([a, b]) => (a ? [...a, ...b] : b.length ? b : null)) : null);
     const [picture, words] = await Promise.all([animaticPicture(ctx, { sync }), texts()]);
     const found = [...(picture || []), ...(words || [])];
-    const said = forecastText(found, [...(picture ? ['画面异常', ...(sync ? ['声画'] : [])] : []), ...(words ? ['文字'] : [])]);
+    const wordsAs = words?.some(f => f.level === 'info') || !inputs.pageDir ? '文字（除了对比度）' : '文字';
+    const said = [forecastText(found, [...(picture ? ['画面异常', ...(sync ? ['声画'] : [])] : []), ...(words ? [wordsAs] : [])]), missed && `文字没查成，要到成片质检再看：${missed}`].filter(Boolean).join('\n');
     if (found.some(f => f.level === 'fail')) ctx.warn('forecast', said);
     else ctx.log(said);
     const of = level => found.filter(f => f.level === level).map(f => f.message);

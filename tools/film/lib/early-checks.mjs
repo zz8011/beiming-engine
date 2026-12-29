@@ -1,23 +1,30 @@
 // 北冥仓库 · 出片编排 · 成片质检才会拦的毛病，提前说：film check、animatic、build 混音之后三处用。
 // 全部调 tools/qa/cli.mjs 现成的子命令：标准、容差、措辞和豁免都和成片质检是同一份。
-// 查不了（缺环境、这条路线没有这一组）一律返回 null / 不说话，由成片质检兜底；提前查只会早说，不会多拦。
+// 查不了（缺环境、质检自己出错）返回 null，原因交给 onMiss；提前查只会早说，不会多拦。
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT } from './repo.mjs';
 import { qaCli, parseOut } from './qa.mjs';
 import { collectWaivers, applyWaivers } from '../../qa/lib/waivers.mjs';
 
-async function qaChecks(exec, args, o = {}) {
+async function qaChecks(exec, args, { onMiss = () => {}, ...o } = {}) {
   const cli = qaCli();
   if (!cli) return null;
   try {
     const r = await exec(process.execPath, [cli, ...args, '--json'], { cwd: ROOT, label: `提前质检（qa ${args[0]}）`, timeoutSec: 900, quiet: true, sweep: false, okCodes: [0, 1, 2, 3, 4], ...o });
-    const checks = [0, 4].includes(r.code) ? parseOut(r.stdout)?.result?.checks : null;
-    return Array.isArray(checks) ? checks : null;
+    const out = parseOut(r.stdout);
+    const hints = [...new Set(String(r.stderr || '').split('\n').filter(l => l.startsWith('[提醒] ')))]
+      .map(l => ({ id: 'page', findings: [{ key: 'hint', status: 'warn', message: l.slice(5) }] }));
+    // 作品自己有一帧画不出来：不是查不了，出片时会停在同一帧
+    if (/^(page|offscreen)\.(render|error|load)$/.test(out?.error?.code)) return [{ id: 'page', findings: [{ key: 'broken', status: 'fail', message: `画面渲不出来：${out.error.message}` }] }, ...hints];
+    const checks = [0, 4].includes(r.code) ? out?.result?.checks : null;
+    if (Array.isArray(checks)) return [...checks, ...hints];
+    onMiss(out?.error?.message || `质检退出码 ${r.code}`);
   } catch (e) {
     if (o.signal?.aborted) throw e;
-    return null;
+    onMiss(e.message);
   }
+  return null;
 }
 
 /** 报告里没过的和要留意的，各写成一句：是什么、第几帧、怎么改。已豁免的状态是 waived，自然不在内；
@@ -34,9 +41,10 @@ export function findingsOf(checks, skip = () => false) {
 
 const profileArgs = profile => (profile && !profile.custom ? ['--profile', profile.id] : []);
 
-// 现开页面截的图有时分不出字和背景，成片质检用的是渲染时记下的对照图：这一条提前报多半是假的。
+// 现开页面截的图有时分不出字和背景，成片质检用的是渲染时记下的对照图：这里没量到不算毛病，只说一声还不知道。
 // 没有 window.TEXTS 在 film check 里已经单独提醒。
-const skipPageText = (c, f) => f.key.startsWith('unmeasured@') || f.key === 'no-texts';
+const unmeasured = f => f.key.startsWith('unmeasured@');
+const skipPageText = (c, f) => unmeasured(f) || f.key === 'no-texts';
 
 /** 网页画字的作品（A、C，离屏作品带 offscreen）：打开页面查文字那一组。 */
 export async function pageTexts(exec, { filmFile, pageDir, size, profile, offscreen = false, fps }, o) {
@@ -45,9 +53,10 @@ export async function pageTexts(exec, { filmFile, pageDir, size, profile, offscr
   const run = n => qaChecks(exec, ['texts', '--film', filmFile, '--page', pageDir, '--size', `${size[0]}x${size[1]}`, '--step', String(n), ...(offscreen ? ['--offscreen'] : []), ...profileArgs(profile)], o);
   let checks = await run(step);
   // 抽帧量的停留时长会差几帧：一有会拦的或时长问题就逐帧重查，说的数和成片质检一样，也不会因为抽帧误拦
-  const recheck = checks?.some(c => (c.findings || []).some(f => f.status === 'fail' || (c.id === 'texts.duration' && f.status === 'warn')));
+  const recheck = checks?.some(c => c.id !== 'page' && (c.findings || []).some(f => f.status === 'fail' || (c.id === 'texts.duration' && f.status === 'warn')));
   if (step > 1 && recheck) checks = (await run(1)) ?? checks;
-  return checks && findingsOf(checks, skipPageText);
+  return checks && [...findingsOf(checks, skipPageText), ...checks.flatMap(c => (c.findings || []).filter(unmeasured)
+    .map(f => ({ level: 'info', check: c.id, message: `${f.message}，够不够要到成片质检才知道` })))];
 }
 
 /** D 路线场景里的字：不看像素能查的几项（停留、安全区、出画、行首行尾）。
@@ -100,5 +109,6 @@ export function forecastText(found, looked) {
   const lines = [bad.length ? `照这样出整片，会被拦的有 ${bad.length} 条：` : `照这样出整片：${looked.join('、') || '这次没有能提前查的项目，'}${looked.length ? '没查出会被拦的' : '到成片质检再看'}`,
     ...bad.map((f, i) => `  ${i + 1}. ${f.message}`)];
   if (notes.length) lines.push(`另有要留意的 ${notes.length} 条：`, ...notes.slice(0, 8).map(f => `  - ${f.message}`), ...(notes.length > 8 ? [`  - 其余 ${notes.length - 8} 条到成片质检报告里看`] : []));
+  lines.push(...found.filter(f => f.level === 'info').map(f => `还不知道：${f.message}`));
   return lines.join('\n');
 }

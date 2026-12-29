@@ -5,13 +5,14 @@
 <canvas id="c" width="640" height="360"></canvas>
 <div style="position:absolute;left:200px;top:286px;font:24px serif;color:#f4f1ea">鸿鹄</div>
 <script type="module">
-// tests/qa 的文字夹具：一页里放 8 条字，各自只踩一项文字检查（页面约定见加固计划附录 C5）。
+// tests/qa 的文字夹具：一页里放 9 条字，各自只踩一项文字检查（页面约定见加固计划附录 C5）。
 //   ok      全在字体子集里、白字压深底、停 2 秒、在安全区内   → 什么都不该报
 //   glyph   「图」不在 fonts/NotoSansSC-var.woff2 的子集里        → texts.glyphs
 //   out     方框左边出画                                        → texts.inframe（也越出安全区）
 //   short   只亮 6 帧（0.25 秒）                                 → texts.duration
 //   lowc    深灰字压深底                                        → texts.contrast
 //   strokes 自己画的笔画，不报 font，字体子集里也没有这两个字     → texts.glyphs 只请人看，不拦
+//   drawn   也是自己画的笔画，但字体子集里碰巧有这两个字          → texts.glyphs 同样请人看
 //   baked   开页时用系统字体写进离屏画布、之后只贴图，不报 font    → texts.glyphs（逐帧记录里没有它的画字调用）
 //   dom     网页元素用系统字体写的，不报 font                     → texts.glyphs，只报缺字，不再多一条「请人看」
 const W = 640, H = 360, FPS = 24, DUR = 2;
@@ -27,6 +28,7 @@ const ITEMS = [
   { id: 'short', text: '识别', x: 400, y: 80, color: '#f4f1ea', show: f => (f >= 20 && f < 26 ? 1 : 0) },
   { id: 'lowc', text: '还有提醒', x: 400, y: 260, color: '#2a2e36', show: () => 1 },
   { id: 'strokes', text: '鲲跃', box: [60, 250, 60, 26], color: '#f4f1ea', show: () => 1 },
+  { id: 'drawn', text: '钟乐', box: [400, 130, 60, 26], color: '#f4f1ea', show: () => 1 },
   { id: 'baked', text: '鹏鳍', box: [200, 250, 60, 26], color: '#f4f1ea', show: () => 1 },
   { id: 'dom', text: '鸿鹄', box: [200, 290, 60, 26], color: '#f4f1ea', show: () => 1 },
 ];
