@@ -182,10 +182,13 @@ def _address(tempo, t, grid):
     return f"{s['id']}{int(bar) + 1}.{int(beat) + 1}" + (f'+{frac.numerator}/{frac.denominator}' if frac else '')
 
 
-def measure_onset(x, sr, t, early=0.15, late=0.25, min_rise_db=9.0):
+def measure_onset(x, sr, t, early=0.15, late=0.25, min_rise_db=9.0, ok=None):
     """t 附近（前 early、后 late 秒）找最像"这一下"的起音：一阶预加重与全频带两路 2 ms RMS 包络（0.5 ms 步长），
     候选是比此前 5–20 ms 底噪抬高 ≥ min_rise_db 的局部峰，起音取峰前越过「底噪 + 20%×(峰 − 底噪)」的位置。
+    ok=(早, 晚)：准点处这么多秒以内已经有抬升 ≥ 12 dB 的一下就认它，旁边更响的脚步、雨点是别的声音。
     方法与 tools/qa/lib/audio.mjs 的 findOnset 相同（同一仓库的声画同步检查，口径一致）。返回秒或 None"""
+    if ok and (here := measure_onset(x, sr, t, *ok, 12.0)) is not None:
+        return here
     best = None
     for emph in (0.0, 0.97):
         r = _onset_in(x, sr, t, early, late, min_rise_db, emph)
@@ -458,11 +461,11 @@ def run_check(film_dir, *, tol_ms=None, grid=None, silences=None, quiet_db=None,
                 ev_obj.get('syncMode') == 'pcenter' or cue.get('syncMode') == 'pcenter'
                 or r['id'] in pcenter_set or r['audio'] in pcenter_set or def_sync_mode == 'pcenter'
             )
+            late = (2.0 if r.get('sync') == 'lip' else late_frames) * fd
             if use_pc:
                 o = measure_pcenter(sig, sr, r['soundT'], early=0.10, late=0.14)
             else:
-                o = measure_onset(sig, sr, r['soundT'], early=0.04, late=0.08)
-            late = (2.0 if r.get('sync') == 'lip' else late_frames) * fd
+                o = measure_onset(sig, sr, r['soundT'], early=0.04, late=0.08, ok=(early, late))
             if o is None:
                 sync_rows.append({'id': r['id'], 'audio': r['audio'], 'frame': r['frame'], 'kind': 'measured', 'status': 'warn', 'signal': src,
                                   'syncMode': 'pcenter' if use_pc else 'onset',

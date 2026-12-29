@@ -52,6 +52,13 @@ test('相邻两声：按中点分窗后各取各的；不分窗时强的一下�
   assert.ok(first && Math.abs(first.t - 1.0) <= 0.0015, JSON.stringify(first));
 });
 
+test('准点处有清楚的一下就认它，旁边更响的脚步不算它错位；真早了的照样看得出', () => {
+  const ok = { okEarly: 0.0104, okLate: 0.0417 }, step = { at: 0.91, amp: 0.9, freq: 3000, len: 0.02 }, bell = { at: 1.0, amp: 0.01, freq: 800, attack: 0.002 };
+  assert.ok(Math.abs(findOnset(synth({ hits: [step, bell] }), SR, 1.0, {}).t - 0.91) <= 0.002, '不给容差时认了更响的脚步：这个例子才有意义');
+  assert.ok(Math.abs(findOnset(synth({ hits: [step, bell] }), SR, 1.0, ok).t - 1.0) <= 0.002);
+  assert.ok(Math.abs(findOnset(synth({ hits: [{ ...bell, at: 0.963 }] }), SR, 1.0, ok).t - 0.963) <= 0.002);
+});
+
 test('只有底噪：不报假起音', () => {
   const x = synth({ noise: 0.0001 });
   assert.equal(findOnset(x, SR, 1.5, {}), null);

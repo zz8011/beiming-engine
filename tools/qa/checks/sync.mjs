@@ -11,6 +11,8 @@ import { probeFile } from '../lib/probe.mjs';
 import { decodeMono, findOnset, findPCenter } from '../lib/audio.mjs';
 import { fpsOf } from '../lib/profiles.mjs';
 
+const MASKED = '时刻本来就对的话，是它自己太轻、检出的是旁边的雨点或脚步：把它调响一点';
+
 export async function runSync({ input, profile, film = null, events, probe = null, timeoutMs }) {
   const pr = probe || await probeFile(input, { timeoutMs });
   const c = makeCheck('sync.events');
@@ -29,11 +31,11 @@ export async function runSync({ input, profile, film = null, events, probe = nul
     // 相邻事件挨得近时，各自只在到邻居的中点为止的范围里找（免得把前一下的起音认成这一下的）
     const early = Math.min(Y.searchEarlySec, i > 0 ? (t - list[i - 1].t) / 2 : Infinity);
     const late = Math.min(Y.searchLateSec, i + 1 < list.length ? (list[i + 1].t - t) / 2 : Infinity);
-    const searchOpts = { early: Math.max(early, 0.5 / fps), late: Math.max(late, 1.5 / fps), minRiseDb: Y.minRiseDb ?? 8 };
+    const lateTol = (e.kind === 'lip' ? Y.lipLateFrames : Y.lateFrames) * fd, earlyTol = Y.earlyFrames * fd;
+    const searchOpts = { early: Math.max(early, 0.5 / fps), late: Math.max(late, 1.5 / fps), minRiseDb: Y.minRiseDb ?? 8, okEarly: earlyTol / 1000, okLate: lateTol / 1000 };
     const on = e.syncMode === 'pcenter'
       ? (findPCenter(x, sr, t, { ...searchOpts, minRiseDb: Math.min(searchOpts.minRiseDb, 7.5) }) ?? findOnset(x, sr, t, searchOpts))
       : findOnset(x, sr, t, searchOpts);
-    const lateTol = (e.kind === 'lip' ? Y.lipLateFrames : Y.lateFrames) * fd, earlyTol = Y.earlyFrames * fd;
     const at = e.frame ?? +(t * fps).toFixed(2);
     const fr = Number.isInteger(e.frame) ? [e.frame, e.frame + 1] : undefined;
     if (!on) {
@@ -48,11 +50,11 @@ export async function runSync({ input, profile, film = null, events, probe = nul
     if (d < -earlyTol - 1e-6) {
       finding(c, { key: `early@${e.id}`, target: e.id, frames: fr, status: e.soft ? 'warn' : undefined,
         message: `事件 ${e.id}：声音比结果帧早 ${(-d).toFixed(1)} ms（${(-d / fd).toFixed(2)} 帧），超过容许的 ${earlyTol.toFixed(1)} ms`,
-        hint: '声音超前最容易被察觉：把声音挪到结果帧上或稍后；拍点不落整帧时画面结果帧取 floor、声音留在网格原位（animation.md §5.7）' });
+        hint: `声音超前最容易被察觉：把声音挪到结果帧上或稍后；拍点不落整帧时画面结果帧取 floor、声音留在网格原位（animation.md §5.7）。${MASKED}` });
     } else if (d > lateTol + 1e-6) {
       finding(c, { key: `late@${e.id}`, target: e.id, frames: fr, status: e.soft ? 'warn' : undefined,
         message: `事件 ${e.id}：声音比结果帧晚 ${d.toFixed(1)} ms（${(d / fd).toFixed(2)} 帧），超过容许的 ${lateTol.toFixed(1)} ms`,
-        hint: '检查声音表的偏移（offsetSec、anchor）与事件帧号是否同源；刻意的「晚到」要在事件上写 sync: "soft" 并在阐述里说明' });
+        hint: `检查声音表的偏移（offsetSec、anchor）与事件帧号是否同源；刻意的「晚到」要在事件上写 sync: "soft" 并在阐述里说明。${MASKED}` });
     }
   }
   // 一个起音都没检出：多半是整条声音错位、混音没进成片或事件表不是这部片的，判硬失败
