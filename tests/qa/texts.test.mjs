@@ -89,6 +89,17 @@ test('对比度测量：白字压黑底约 21:1，灰字压灰底低于 3:1（�
   for (let k = 0; k < 6; k++) paint(on2, [10 + k * 10, 12, 14 + k * 10, 28], 140);
   const m2 = measureContrast(on2, off2, [8, 10, 72, 30]);
   assert.ok(m2.separable && m2.ratio < 3, JSON.stringify(m2));
+
+  // 浅底深字的竖牌子挂在暗墙上：字的底色是牌子，不是牌子外面的墙。换成和牌子一样深的字，仍要判看不清
+  const sign = ink => {
+    const wall = mk(200, 260, 30); paint(wall, [70, 40, 130, 220], 230);
+    const lit = { ...wall, data: wall.data.slice() };
+    for (const y of [60, 90, 140, 170]) paint(lit, [80, y, 120, y + 8], ink);
+    for (const x of [84, 108]) for (const y of [60, 140]) paint(lit, [x, y, x + 6, y + 38], ink);
+    return measureContrast(lit, wall, [70, 40, 130, 220]);
+  };
+  assert.ok(sign(25).ratio > 12, JSON.stringify(sign(25)));
+  assert.ok(sign(190).ratio < 3, JSON.stringify(sign(190)));
 });
 
 test('行首行尾禁则（纯函数）：硬换行分出的每一行单独查，规则表来自 cjk.js', () => {

@@ -45,7 +45,7 @@ export const CHECK_DOC = {
   usage: ['beiming film check <作品目录> [--profile <档位>] [--page <目录>] [--json]'],
   description: [
     '  1. 校验 film.json v2 的镜头、事件与文件引用；v1 先运行 node engine/production/film.js upgrade <作品目录> --write，按提示补齐字段',
-    '  2. 页面契约  A / C 打开页面等 READY，查 render / DUR / 帧数 / 软件渲染（写了 fonts 的先核对本片字体子集）；B 跑 native.mjs --check-only，再把每个镜头第一帧试渲一张；D 打包并逐帧探测光追场景（写了 fonts 的先核对片名字体），列出渲染程序没照写的画的设置，有硬件显卡时每个镜头第一帧试渲一张 160×90 的小图',
+    '  2. 页面契约  A / C 打开页面等 READY，查 render / DUR / 帧数 / 软件渲染（写了 fonts 的先核对本片字体子集）；B 跑 native.mjs --check-only，再把每个镜头第一帧试渲一张（显存不够才跳过；镜头中途才出现的错、画面上的字，要到出小样才查）；D 打包并逐帧探测光追场景（写了 fonts 的先核对片名字体），列出渲染程序没照写的画的设置，有硬件显卡时每个镜头第一帧试渲一张 160×90 的小图',
     '     文字（会被成片质检拦的记不过）：网页画字的打开页面抽帧查字体、停留、安全区、对比、缺字；D 场景里的字查藏字、停留、安全区',
     '  3. 编排视图  路线、档位、帧数、切点、闸门要求',
   ],
@@ -85,7 +85,8 @@ export async function checkCommand(opts, positionals) {
     const found = await look({ onMiss: m => { why = m; } });
     early(found);
     if (!found) add('texts', 'warn', `没有查成文字：${why || '这台机器上没有质检工具'}`);
-    else if (!found.some(f => f.check !== 'page' && (f.level === 'fail' || f.level === 'warn'))) add('texts', 'pass', `画面上的字查过了，没有会被拦的${rest}`);
+    else if (!found.some(f => f.level === 'fail' || (f.level === 'warn' && f.check !== 'page'))) add('texts', 'pass', `画面上的字查过了，没有会被拦的${rest && `（${rest}）`}`);
+    else if (rest) add('texts', 'info', `画面上的字：${rest}`);
   };
 
   // 1 作品描述（P05）
@@ -194,7 +195,7 @@ export async function checkCommand(opts, positionals) {
                 const hidden = await hiddenTextProblems(film, b.bundlePath, b.textsPath);
                 const scene = await sceneTexts(exec, { filmFile: path.join(film.dir, 'film.json'), textsFile: b.textsPath, profile }, o);
                 return scene ? [...hidden, ...scene] : hidden.length ? hidden : null;
-              }, '（对比度要到成片质检才知道）');
+              }, '和背景的对比度要到成片质检才知道');
             }
             if (software) add('render', 'info', '没有试渲：没有硬件显卡。着色代码和渲染程序自己的检查要到出图时才知道');
             else {

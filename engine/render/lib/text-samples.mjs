@@ -39,7 +39,8 @@ const pctl = (arr, p) => { if (!arr.length) return 0; const s = Float64Array.fro
 
 // 同一帧「照常」与「关掉文字」两张图里，按方框算文字对比度（两张图都按 sRGB 解码成 WCAG 相对亮度）：
 //   方框内差值 ≥ 0.5×P99 的像素是字的笔画核心；方框向外扩 max(4 px, 0.3×字高) 的范围里、差值 < max(6, 0.1×P99) 的像素是字周围
-//   没被改动的背景；两者之间（抗锯齿边、辉光）两边都不算。字取笔画核心亮度的 P75（亮字）/ P25（暗字），
+//   没被改动的背景；两者之间（抗锯齿边、辉光）两边都不算。背景只取离笔画近的，不超过 max(4 px, 0.12×字框短边)：牌子、卡片外面的墙不是
+//   字的底色，算进来会把「浅底深字的牌子挂在暗墙上」判成看不清；近处几乎都是辉光、剩不下几个像素时才用整圈。字取笔画核心亮度的 P75（亮字）/ P25（暗字），
 //   背景取对字不利的一侧四分位（亮字取背景 P75、暗字取 P25），按 WCAG 公式求比值。
 //   背景按「照常」那张图取：字后面的半透明底板、描边、暗晕都算进背景（它们本来就是为可读性画的）。
 export function measureContrast(on, off, box) {
@@ -54,13 +55,20 @@ export function measureContrast(on, off, box) {
   for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) inner.push(diffAt((y * W + x) * 4));
   const top = pctl(inner, 0.99);
   const hi = Math.max(24, 0.5 * top), lo = Math.max(6, 0.1 * top);
-  const fg = [], bg = [];
-  for (let y = Y0; y < Y1; y++) for (let x = X0; x < X1; x++) {
-    const i = (y * W + x) * 4, d = diffAt(i);
-    const inBox = x >= x0 && x < x1 && y >= y0 && y < y1;
-    if (inBox && d >= hi) fg.push(lum(on.data, i));
-    else if (d < lo) bg.push(lum(on.data, i));
+  const fg = [], all = [], bgAt = [];
+  const w = X1 - X0, h = Y1 - Y0, sum = new Int32Array((w + 1) * (h + 1));   // 笔画像素的积分图：一个方框里有没有笔画，四个数就知道
+  for (let y = Y0; y < Y1; y++) for (let x = X0, row = 0; x < X1; x++) {
+    const i = (y * W + x) * 4, d = diffAt(i), at = (y - Y0 + 1) * (w + 1) + x - X0 + 1;
+    const stroke = x >= x0 && x < x1 && y >= y0 && y < y1 && d >= hi;
+    if (stroke) { fg.push(lum(on.data, i)); row++; } else if (d < lo) { all.push(lum(on.data, i)); bgAt.push(at); }
+    sum[at] = sum[at - w - 1] + row;
   }
+  const r = Math.max(4, Math.round(0.12 * Math.min(x1 - x0, y1 - y0)));
+  const near = all.filter((_, k) => {
+    const c = bgAt[k] % (w + 1), v = (bgAt[k] - c) / (w + 1), l = Math.max(0, c - 1 - r), t = Math.max(0, v - 1 - r), R = Math.min(w, c + r), B = Math.min(h, v + r);
+    return sum[B * (w + 1) + R] - sum[t * (w + 1) + R] - sum[B * (w + 1) + l] + sum[t * (w + 1) + l] > 0;
+  });
+  const bg = near.length >= Math.max(12, 0.1 * fg.length) ? near : all;
   if (fg.length < Math.max(12, 0.004 * inner.length) || bg.length < 12) return { separable: false, fgPixels: fg.length, bgPixels: bg.length };
   const bright = pctl(fg, 0.5) >= pctl(bg, 0.5);
   const Lf = bright ? pctl(fg, 0.75) : pctl(fg, 0.25);
