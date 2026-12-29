@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 北冥 · 一键建环境（beiming setup）。在哪里跑，建的东西不一样：
 //   仓库检出里       npm 依赖 → 锁定版本的无头浏览器 → 仓库内 Python 3.12 虚拟环境 → git 钩子
-//   从 npm 装好之后  把当前文件夹变成做片目录（放引擎文件、连上依赖，见 lib/workspace.mjs）→ 浏览器 → 目录内 Python 环境 → git
+//   从 npm 装好之后  把当前文件夹变成做片目录（放引擎文件、连上依赖，见 lib/workspace.mjs）→ 浏览器 → 目录内 Python 环境 → 原生渲染程序 → git
 //   beiming setup [--dry-run] [--json] [--skip-npm] [--skip-browser] [--skip-python] [--with-deps] [--recreate-venv] [--no-uv] [--python <解释器>] [--venv <目录>] [--no-hooks]
 //
 // 幂等：每一步先判断是否已经满足（npm 依赖与 package-lock.json 一致、headless shell r1243 已装全、.venv 与 requirements.lock 一致），
@@ -12,6 +12,7 @@
 //   Python   有 uv：uv venv --python 3.12 .venv + uv pip sync --require-hashes --only-binary :all: --compile-bytecode requirements.lock；
 //            没有 uv：找 Python 3.12 → python -m venv .venv → pip install --require-hashes --only-binary :all: -r requirements.lock；
 //            装完导入一次 numpy / scipy / soundfile / soxr / PIL（新环境第一次加载原生库要 30–60 秒，提前付掉）
+//   渲染程序 （做片目录）B 路线要用；装包时没跟着装上的在这里补，装不上只提醒，不挡别的路线
 //   钩子     仓库有 .githooks/ 时设 git config core.hooksPath .githooks
 //   git      （做片目录）不在任何 git 仓库里就 git init：B 路线的渲染程序按 git 目录认作品放在哪；没装 git 就跳过
 // 退出码：0 成功；2 用法错误；3 缺前置条件（Node 太旧、没有 uv 也没有 Python 3.12、拒绝改动链接的 node_modules 或 .venv）；1 某一步执行失败；124 超时；130/143 被中断（已结束子进程）。
@@ -24,6 +25,7 @@ import { sha256 } from './lib/lockfile.mjs';
 import * as C from './lib/checks.mjs';
 import { assertUsableFolder, linkDependencies, planSync, syncWorkspace } from './lib/workspace.mjs';
 import { findHome, readWorkspace } from '../../core/foundation/workspace.mjs';
+import { installRuntime } from '../../engine/native/install.mjs';
 
 const HELP = `北冥 · 一键建环境（幂等，可重复运行）
 
@@ -38,7 +40,8 @@ const HELP = `北冥 · 一键建环境（幂等，可重复运行）
   1 引擎     （做片目录）放引擎文件、连上安装包的依赖；（仓库）npm ci
   2 浏览器   安装 playwright-core 1.63.0 配套的 chromium-headless-shell r1243（不会拉更新的版本）
   3 Python   在目录内建 .venv（Python 3.12）并按 requirements.lock 安装（带哈希校验，只用二进制轮子）；装完预先导入一次
-  4 git      （做片目录）没有 git 仓库时 git init，B 路线要用；（仓库）有 .githooks/ 时设 core.hooksPath
+  4 渲染程序 （做片目录）B 路线用的，装包时没跟着装上就在这里补；装不上只提醒，不挡别的路线
+  5 git      （做片目录）没有 git 仓库时 git init，B 路线要用；（仓库）有 .githooks/ 时设 core.hooksPath
 
 选项：
   --dry-run          只列出每一步会做什么，不下载、不写文件
@@ -249,6 +252,15 @@ async function stepPython(o, spec) {
   finishStep(s, 'done', `${uv ? 'uv' : 'pip'}：${v.found}${v.detail ? `；${v.detail}` : ''}`);
 }
 
+// 装 npm 包时本来会自动装；npm 12 起默认不跑依赖包的安装脚本，那一下网断了也装不上，都在这里补
+async function stepRenderer(o) {
+  const s = step('renderer', '原生渲染程序（B 路线）');
+  const r = await installRuntime({ postinstall: true, dryRun: !!o['dry-run'], timeoutMs: 120_000 });
+  if (r.status === 'cached') return finishStep(s, 'skipped', `已经装好：${r.version}`);
+  if (r.status === 'dry-run') return finishStep(s, 'planned', `下载 ${r.source}`);
+  finishStep(s, r.installed ? 'done' : 'skipped', r.installed ? `装好了：${r.version}` : '没装，不影响别的路线；要用 B 路线时运行 beiming install r3d');
+}
+
 async function stepGit(o) {
   const s = step('git', 'git（B 路线按它认作品放在哪）');
   if (o['no-hooks']) return finishStep(s, 'skipped', '--no-hooks');
@@ -286,6 +298,7 @@ export async function setup(o = {}) {
   await (workspace ? stepEngine(o) : stepNpm(o, spec));
   await stepBrowser(o, spec);
   await stepPython(o, spec);
+  if (workspace) await stepRenderer(o);
   await (workspace ? stepGit(o) : stepHooks(o));
   return { home, workspace };
 }

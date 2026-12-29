@@ -5,7 +5,7 @@
 //              声音按 BS.1770 线性增益编 AAC）；网页版、AIGC 标识、联系表、机器 QA 由编排器的交付步骤统一做。
 //              预演用 --quality draft 出 animatic.mp4。实测设备、图形后端、编码器取 native/run.json。
 // B 的画幅与帧率来自 film.json（native.mjs 与 film.tsx 都读它），档位不一致时拒绝（退出码 4），不偷偷改画面尺寸。
-// 渲染程序先认 R3D_BIN，没设就找 beiming install r3d（装包时也会自动跑）装在默认缓存里的那份；都没有或已过期时一行中文指引 + 退出码 3。
+// 渲染程序先认 R3D_BIN，没设就找 beiming install r3d（装包和 beiming setup 时也会自动跑）装在默认缓存里的那份；都没有或已过期时一行中文指引 + 退出码 3。
 import fs from 'node:fs';
 import path from 'node:path';
 import { EXIT } from './exit.mjs';

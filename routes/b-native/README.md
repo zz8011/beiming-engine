@@ -17,7 +17,7 @@
 
 ```sh
 beiming setup                                         # 无头 Chromium、目录内的 .venv（声音脚本的 numpy / scipy / soundfile / numba）；在引擎仓库里还装 node 依赖
-beiming install r3d                                   # 渲染程序：装 npm 包时已自动装过，没装上才要补跑；装好自动找到，不用设 R3D_BIN
+beiming install r3d                                   # 渲染程序：装 npm 包或 beiming setup 时已自动装过，没装上才要补跑；装好自动找到，不用设 R3D_BIN
 beiming doctor --route b                              # 逐项核对；缺什么按它给的命令补
 
 beiming new b my-film --title 我的片子                 # 从 routes/b-native/template 复制到 films/my-film/（名字只用小写 ASCII）

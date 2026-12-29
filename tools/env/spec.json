@@ -988,7 +988,7 @@
     {
       "name": "BEIMING_R3D_MIRROR",
       "group": "B 路线（北冥原生 · BNE）",
-      "purpose": "预编译原生运行时（beiming-r3d）归档的镜像基址覆写；beiming install r3d 与 postinstall 从该地址拉取并仍按 runtime-release.json 严格核验 SHA-256",
+      "purpose": "预编译原生运行时（beiming-r3d）归档的镜像基址覆写；beiming install r3d、beiming setup 与 postinstall 从该地址拉取并仍按 runtime-release.json 严格核验 SHA-256",
       "default": "不设（默认使用 engine/native/runtime-release.json 的 GitHub Releases 基址 releaseBase）",
       "readBy": [
         "engine/native/install.mjs"
@@ -997,8 +997,8 @@
     {
       "name": "BEIMING_SKIP_R3D_INSTALL",
       "group": "B 路线（北冥原生 · BNE）",
-      "purpose": "设为 1 / true 时，npm postinstall 阶段跳过自动拉取预编译 beiming-r3d（不影响之后手动执行 beiming install r3d）",
-      "default": "不设（仅 postinstall 在非 CI 且锁清单已填正式 SHA 时自动拉取）",
+      "purpose": "设为 1 / true 时，npm postinstall 和 beiming setup 跳过自动拉取预编译 beiming-r3d（不影响之后手动执行 beiming install r3d）",
+      "default": "不设（postinstall 和 beiming setup 在非 CI 且锁清单已填正式 SHA 时自动拉取）",
       "readBy": [
         "engine/native/install.mjs"
       ]

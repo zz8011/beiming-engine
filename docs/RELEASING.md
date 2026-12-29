@@ -14,7 +14,7 @@
 | `beiming doctor` | 体检本机缺什么。还没建做片目录时，要等 `beiming setup` 之后才有的几项（浏览器、Python 环境等）标成「不检查」，不算不合格 |
 | `beiming capabilities` | 能做什么、不能做什么，和 MCP 的 capabilities 工具同一份（含内置 beiming-for3D 建模状态与已验证的预编译原生运行时状态） |
 | `beiming for3d` | 随主包内置分发的无头三维建模 CLI 与 MCP（`beiming for3d eval` / `spec` / `mcp`），基于内置 MIT WASM，零 Rust 工具链与显卡依赖 |
-| `beiming install r3d` | 从 GitHub Releases、镜像（`BEIMING_R3D_MIRROR` / `--mirror`）或本地归档（`--from`）拉取、核验四项 SHA-256 并原子安装 B 路线预编译原生运行时（`beiming-r3d`）到默认缓存；主包 `postinstall` 也会自动尝试静默安装（失败不阻断装包） |
+| `beiming install r3d` | 从 GitHub Releases、镜像（`BEIMING_R3D_MIRROR` / `--mirror`）或本地归档（`--from`）拉取、核验四项 SHA-256 并原子安装 B 路线预编译原生运行时（`beiming-r3d`）到默认缓存；主包 `postinstall` 和 `beiming setup` 也会自动尝试安装（失败不阻断；npm 12 起默认不跑 `postinstall`） |
 | `beiming mcp connect` | 给 agent 工具起的连接，八个工具，能试渲、能出片；数据默认在家目录的 `.beiming`，`--data-dir` 或 `BEIMING_HOME` 可换 |
 | `beiming mcp setup` | 一次性把主引擎 `beiming`（`beiming mcp connect`）与内置建模 `beiming-for3d`（`beiming for3d mcp`）登记到 Claude Code、Codex、Cursor、Gemini CLI |
 | `beiming content find` / `get` | 到主仓的内容包 `beiming-engine` 里找和取风格、卡、手册、路线模版；内容包是引擎包的依赖，一起装上 |

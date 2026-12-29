@@ -22,7 +22,7 @@ beiming doctor --route a
 ```
 
 - `npm link` 让 `beiming` 命令可用，只需一次；不想链接就把下面的 `beiming` 换成 `node tools/cli.mjs`。
-- `beiming setup` 建好全部依赖：锁定版本的无头浏览器、所在目录内的 Python 3.12 虚拟环境 `.venv`；从 npm 装好的，还把当前文件夹变成做片目录（放进引擎文件，`films/` 归你），在仓库里还装 npm 包。它是幂等的，第二次运行不下载任何东西。
+- `beiming setup` 建好全部依赖：锁定版本的无头浏览器、所在目录内的 Python 3.12 虚拟环境 `.venv`；从 npm 装好的，还把当前文件夹变成做片目录（放进引擎文件，`films/` 归你），并补上装包时没装上的 B 路线渲染程序；在仓库里还装 npm 包。它是幂等的，第二次运行不下载任何东西。
 - `beiming doctor` 只读体检。每一项给出「修复」命令，必需项不合格时退出码 3；照着修完再跑，直到退出码 0。`--route a|b|c|d` 只看某条路线需要的项。它也核对环境变量取值是否合规（`env.config`，和 core 启动时同一张登记表）、凭据目录 `~/.beiming` 与令牌文件的权限（`perm.home`、`perm.token`），并探测本机回环上的 ComfyUI（`loopback.*`，可选，`--quick` 不探测）。
 - 仓库里脚本注册之前，直接运行同一个文件：`node tools/env/setup.mjs`、`node tools/env/doctor.mjs`。
 
@@ -232,8 +232,8 @@ doctor 的 `env.vars` 一项会列出当前生效的变量，并提示 `BEIMING_
 | `BEIMING_PLATES_MIRROR` | 共享图（tools/plates） | 共享底板与画风参考图拉取镜像基址覆写（仅允许 `https` 或本机回环 `http`，仍逐字节核对登记的 SHA-256，显式设置时不回落公网） | 不设（默认从 `raw.githubusercontent.com/zz8011/beiming-engine` 按版本标签与 `main` 拉取） |
 | `BEIMING_SH` | 过渡期 sh | POSIX sh 的完整路径（Windows 上 Git for Windows 装在非默认位置时用）；常规出片已默认走 Node / Python，仅直接调用 `.sh` 兼容壳或 `.sh` 声音脚本时需要 | PATH 里的 sh；Windows 上自动查找 Git for Windows 的 `bin\sh.exe` |
 | `R3D_BIN` | B 路线 | 原生运行时（`beiming-r3d`）可执行文件完整路径；不设时自动发现 `beiming install r3d` 安装到默认缓存的发版运行时（安装目录含 `bin/`、`share/beiming_r3d/VERSION` 与 `.beiming-runtime.json`） | 不设（还没装时运行 `beiming install r3d`；在引擎仓库里也可以用 `beiming b build-runtime` 自己构建再设） |
-| `BEIMING_R3D_MIRROR` | B 路线 | `beiming install r3d` 与 `postinstall` 拉取预编译 `beiming-r3d` 归档的镜像基址覆写（`--mirror` 优先；仍按 `engine/native/runtime-release.json` 严格校验 SHA-256） | 不设（默认 GitHub Releases `releaseBase`） |
-| `BEIMING_SKIP_R3D_INSTALL` | B 路线 | 设为 `1` / `true` 时，npm `postinstall` 阶段跳过自动拉取预编译 `beiming-r3d`（不影响之后手动执行 `beiming install r3d`） | 不设 |
+| `BEIMING_R3D_MIRROR` | B 路线 | `beiming install r3d`、`beiming setup` 与 `postinstall` 拉取预编译 `beiming-r3d` 归档的镜像基址覆写（`--mirror` 优先；仍按 `engine/native/runtime-release.json` 严格校验 SHA-256） | 不设（默认 GitHub Releases `releaseBase`） |
+| `BEIMING_SKIP_R3D_INSTALL` | B 路线 | 设为 `1` / `true` 时，npm `postinstall` 和 `beiming setup` 跳过自动拉取预编译 `beiming-r3d`（不影响之后手动执行 `beiming install r3d`） | 不设 |
 | `BEIMING_R3D_AUDIO_MUTE` | B 路线 | 原生运行时静音开关；`native.mjs` 默认传 `1` 使渲染与测试保持静音，设 `0` 取消静音 | `1`（由 `native.mjs` 补全） |
 | `BEIMING_R3D_GOAL_RENDER` | B 路线 | 原生渲染结束后的目标检查开关；`native.mjs` 渲染无声中间视频 `native.mp4` 时设为 `0`，成片检查由 `beiming-r3d floor` 单独执行 | `0`（由 `native.mjs` 设置） |
 | `CARGO_TARGET_DIR` | B 路线（Cargo） | `node engine/native/runtime.mjs build` 的 Cargo 编译缓存目录（`--target-dir` 优先）；默认落仓库外缓存 | `<缓存>/beiming/r3d/target` |

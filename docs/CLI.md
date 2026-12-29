@@ -119,7 +119,7 @@
 | 子命令 | 入口 | 属主 | 状态 |
 |---|---|---|---|
 | `beiming doctor` | `tools/env/doctor.mjs` | 环境 | 已接入：唯一的环境体检（`--route`、`--gpu`、`--quick`、`--out`） |
-| `beiming setup` | `tools/env/setup.mjs` | 环境 | 已接入：从 npm 装好的，把当前文件夹变成做片目录并装好浏览器与 Python 环境；在仓库里装依赖、浏览器、Python 环境与 git 钩子；npm 脚本 `setup` 也留着（`.githooks/` 的提示里写的是它，只读区不改） |
+| `beiming setup` | `tools/env/setup.mjs` | 环境 | 已接入：从 npm 装好的，把当前文件夹变成做片目录，装好浏览器与 Python 环境，B 路线的渲染程序装包时没装上的在这里补；在仓库里装依赖、浏览器、Python 环境与 git 钩子；npm 脚本 `setup` 也留着（`.githooks/` 的提示里写的是它，只读区不改） |
 | `beiming capabilities` | `beiming/api/render-cli.mjs capabilities` | 接口 | 能力清单，和 MCP `capabilities` 工具同一份（`--json` 机器读，`--view router\|full`，含内容包安装状态与各类条目数）；参数解析是自带的，契约测试登记为已知例外 |
 | `beiming new` | `tools/new-film.mjs` | 治理骨架 | 已接入（支持 `--backend webgpu` 生成 A/C 同源离屏作品，D12） |
 | `beiming film` | `tools/film/cli.mjs` | 出片编排 | 已接入：四条路线统一的 `beiming film build films/<名字>`（子命令 new / check / stills / animatic / build / mix / assemble / render / review / status / stats / qa / plan / job-status / job-cancel / paint-plan / paint-approve / paint-act / paint-status；终渲在作品目录留一份摘要 `review/runs/<run-id>.json`（成片指纹与机器 QA 结论，随作品提交），同一档位重出终渲前上一版要先有审片结论（用户的认可或打回都算，新片另认看片的答卷，老作品另认 agent 的 `review note final`）；`stats` 把一个目录下全部作品的终渲摘要与审片记录按路线和作品分类汇成片型表；`job-status`、`job-cancel` 查看和取消作品的后台任务，状态在 `<作品>/out/jobs/`；绘制贴图先 `paint-plan` 出带估算的计划，花钱的计划要 `paint-approve` 记下人的原话才能 `paint-act` 在后台执行，审批单和花费台账在 `<作品>/approvals/`；批准花钱的 `paint-approve` 只能来自人的原话；`beiming new` 新建的片子走完看片流程才能终渲（`review watch` 打包看片材料、`review answer` 收答卷、`review settle` 给毛病一个着落），老作品照旧直接出，`--delivery-mode review` 另要用户认可 look 与 animatic；A/C 支持 `audio.telemetry: true` 导出 `kinematics.json` / `BEIMING_KINEMATICS`、`dialogue.json` 自动合成 `BEIMING_DIALOGUE_DIR`、`BEIMING_AUDIO_STEMS` 分轨收集，以及 `mix` 阶段 `engine.audio.qa` 前置快败硬门 `audio/qa.json`） |
@@ -178,7 +178,7 @@ stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC
 | npm 脚本 | 指向 | 属主 | 状态 |
 |---|---|---|---|
 | `cli` | `tools/cli.mjs` | 治理骨架 | 已接入：统一命令行入口 `beiming`（见 9.1）；`npm run cli -- <子命令>` 等价于 `beiming <子命令>` |
-| `postinstall` | `engine/native/install.mjs --postinstall` | B 路线 | 已接入：npm 生命周期钩子，静默拉取并校验当前平台预编译原生运行时（`beiming-r3d`）到默认缓存；遇 `CI` / `BEIMING_SKIP_R3D_INSTALL=1` / 离线 / 校验或下载失败均安全退出 0，不阻断主包安装 |
+| `postinstall` | `engine/native/install.mjs --postinstall` | B 路线 | 已接入：npm 生命周期钩子，静默拉取并校验当前平台预编译原生运行时（`beiming-r3d`）到默认缓存；遇 `CI` / `BEIMING_SKIP_R3D_INSTALL=1` / 离线 / 校验或下载失败均安全退出 0，不阻断主包安装；npm 12 起默认不跑它，由 `beiming setup` 补 |
 | `setup` | `tools/env/setup.mjs` | 环境 | 已接入；使用者写 `beiming setup`，脚本留着是因为 `requirements.in`、`THIRD-PARTY.md` 与 `cases/vendor/` 快照的说明里写的是 `npm run setup` |
 | `check:repo` | `tools/repo-check.mjs` | 治理骨架 | 已接入 |
 | `check:fence` | `tools/check-fence.mjs` | 治理骨架 | 已接入（改动围栏硬门禁：自 `--base` 以来已提交、未提交、未跟踪的改动都要在 `--fence` 内、`--forbidden` 外；围栏越界、碰 forbidden、围栏没填或契约写法不对、零改动、有 assume-unchanged / skip-worktree 隐藏改动退出 4，git 执行失败退出 1；不接进 `check`，PR 作者自检用） |

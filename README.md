@@ -52,7 +52,7 @@ Beiming writes a film as code: geometry, lighting, cameras, typography, and the 
 | Works today | Not yet |
 |---|---|
 | `npm install -g beiming-engine-server` is enough to make films: run `beiming setup` once in the folder that will hold them, and one `beiming` command covers four render routes, audio, automated QA, and review records | Route D needs a separate path-tracing runtime; Beiming's own models (the Kun, the Peng, and so on) are source code of the film *Beiming* and live only in the repository |
-| The same package also checks your machine, runs the built-in headless 3D modeler (`beiming for3d`), and connects Beiming to an agent | The route B renderer is fetched during install; if that fails, run `beiming install r3d` once |
+| The same package also checks your machine, runs the built-in headless 3D modeler (`beiming for3d`), and connects Beiming to an agent | The route B renderer is fetched during install or by `beiming setup`; if both fail, run `beiming install r3d` once |
 | Agents use the eight tools behind `beiming mcp connect` to open a workspace, probe a frame, and render a full film | Only rendering is wired through this entry; verify, deliver, review, and the other actions are not ([itemized list](https://github.com/zz8011/beiming-engine/blob/main/beiming/api/RENDER.md)) |
 | A 3D modeling kernel that runs without a GPU, and local multi-view texture painting; everything runs offline on your workstation or self-hosted CI | No cloud hosting, and not a drag-and-drop editor or modeling app |
 
@@ -81,7 +81,7 @@ npm install -g beiming-engine-server
 beiming doctor    # read-only check: lists what is missing with the exact fix command
 ```
 
-`postinstall` automatically fetches the precompiled route B native runtime for your platform (offline or mirror errors never block installation and can be retried with `beiming install r3d`). Making films also needs uv or Python 3.12, for audio and fonts.
+`postinstall` automatically fetches the precompiled route B native runtime for your platform. npm 12 and later skip install scripts by default and warn that 3 packages had them blocked; you can ignore that warning, because `beiming setup` fetches the runtime instead. Offline or mirror errors never block either step and can be retried with `beiming install r3d`. Making films also needs uv or Python 3.12, for audio and fonts.
 
 Changing the engine or rebuilding the samples (way 4) needs a checkout:
 
@@ -125,7 +125,7 @@ beiming film status films/my-film            # where you are and what to run nex
 beiming film build films/my-film --final     # final render with automated QA
 ```
 
-The films in `films/` are yours. After you install a newer engine, the first `beiming` command you run in this folder swaps in the new engine files and leaves `films/` alone; reinstalling and uninstalling leave it alone too. If you have a checkout, start from `beiming new` right inside it. The route B renderer is already fetched during install; in the engine repository you can also compile it yourself with `beiming b build-runtime` (needs Rust, Bun, and GPU drivers). The route D renderer is not shipped with the engine; if you have one, point `BEIMING_PT_BIN` to it. Before the first route D film in each folder, fetch the title font: `beiming fonts fetch --only noto-sans-sc` (about 18 MB). To pick a route read [routes/README.md](https://github.com/zz8011/beiming-engine/blob/main/routes/README.md); every subcommand is in `beiming --help` and [docs/CLI.md](https://github.com/zz8011/beiming-engine/blob/main/docs/CLI.md).
+The films in `films/` are yours. After you install a newer engine, the first `beiming` command you run in this folder swaps in the new engine files and leaves `films/` alone; reinstalling and uninstalling leave it alone too. If you have a checkout, start from `beiming new` right inside it. The route B renderer is already there after install or `beiming setup`; in the engine repository you can also compile it yourself with `beiming b build-runtime` (needs Rust, Bun, and GPU drivers). The route D renderer is not shipped with the engine; if you have one, point `BEIMING_PT_BIN` to it. Before the first route D film in each folder, fetch the title font: `beiming fonts fetch --only noto-sans-sc` (about 18 MB). To pick a route read [routes/README.md](https://github.com/zz8011/beiming-engine/blob/main/routes/README.md); every subcommand is in `beiming --help` and [docs/CLI.md](https://github.com/zz8011/beiming-engine/blob/main/docs/CLI.md).
 
 ### 3. 3D modeling and textures
 

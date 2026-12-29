@@ -52,7 +52,7 @@
 | 今天能用 | 还做不到 |
 |---|---|
 | `npm install -g beiming-engine-server` 装好就能做片：在放片子的文件夹里运行一次 `beiming setup`，四条出片路线、声音、自动质检和审片记录都用 `beiming` 一个命令 | D 路线要另备路径追踪运行时；北冥自己的模型（鲲、鹏等）是《北冥》的源码，只在仓库里有 |
-| 同一个包还能体检本机、做无头三维建模（`beiming for3d`），并把北冥接到 agent 上 | B 路线的渲染程序装包时自动拉取，拉不到要补跑一次 `beiming install r3d` |
+| 同一个包还能体检本机、做无头三维建模（`beiming for3d`），并把北冥接到 agent 上 | B 路线的渲染程序在装包或 `beiming setup` 时自动拉取，都没拉到要补跑一次 `beiming install r3d` |
 | agent 经 `beiming mcp connect` 的八个工具建工作区、试渲一帧、出整片 | 这条连接只接通了出片；验收、交付、审片等动作还没接上（[逐项清单](https://github.com/zz8011/beiming-engine/blob/main/beiming/api/RENDER.md)） |
 | 不用显卡就能跑的三维建模内核，本机多视角贴图绘制；全部在本机或自建 CI 上离线运行 | 不提供云端托管，也不是拖拽式的剪辑或建模软件 |
 
@@ -81,7 +81,7 @@ npm install -g beiming-engine-server
 beiming doctor    # 只读体检：缺什么，逐条给出修复命令
 ```
 
-装包时 `postinstall` 会自动尝试拉取当前平台的 B 路线预编译原生运行时（失败或离线不阻断安装，可随时补跑 `beiming install r3d`）。做片还要 uv 或 Python 3.12，声音和字体用。
+装包时 `postinstall` 会自动尝试拉取当前平台的 B 路线预编译原生运行时。npm 12 起默认不跑安装脚本，会提醒有 3 个包的脚本被拦下：不用管，`beiming setup` 会补上。失败或离线都不挡安装，可随时补跑 `beiming install r3d`。做片还要 uv 或 Python 3.12，声音和字体用。
 
 改引擎、重建样片（第 4 条路）要检出仓库：
 
@@ -125,7 +125,7 @@ beiming film status films/my-film            # 看片流程走到哪一步、下
 beiming film build films/my-film --final     # 正式版，并跑自动质检
 ```
 
-`films/` 里的作品归你。装了新版引擎后，第一次在这个文件夹里敲 `beiming` 会自动换上新的引擎文件，不碰 `films/`；重装、卸载也不碰。检出了仓库的，直接在仓库里从 `beiming new` 开始。B 路线用的渲染程序装包时已经拉好；在引擎仓库里也可以用 `beiming b build-runtime` 自己编译（要 Rust、Bun 和显卡驱动）。D 路线的渲染程序不随引擎提供，手上有的用 `BEIMING_PT_BIN` 指过去；每个做片文件夹第一次出 D 的片子前，先取片名用的字体：`beiming fonts fetch --only noto-sans-sc`（约 18 MB）。选哪条路线看 [routes/README.md](https://github.com/zz8011/beiming-engine/blob/main/routes/README.md)，全部子命令看 `beiming --help` 和 [docs/CLI.md](https://github.com/zz8011/beiming-engine/blob/main/docs/CLI.md)。
+`films/` 里的作品归你。装了新版引擎后，第一次在这个文件夹里敲 `beiming` 会自动换上新的引擎文件，不碰 `films/`；重装、卸载也不碰。检出了仓库的，直接在仓库里从 `beiming new` 开始。B 路线用的渲染程序在装包或 `beiming setup` 时已经拉好；在引擎仓库里也可以用 `beiming b build-runtime` 自己编译（要 Rust、Bun 和显卡驱动）。D 路线的渲染程序不随引擎提供，手上有的用 `BEIMING_PT_BIN` 指过去；每个做片文件夹第一次出 D 的片子前，先取片名用的字体：`beiming fonts fetch --only noto-sans-sc`（约 18 MB）。选哪条路线看 [routes/README.md](https://github.com/zz8011/beiming-engine/blob/main/routes/README.md)，全部子命令看 `beiming --help` 和 [docs/CLI.md](https://github.com/zz8011/beiming-engine/blob/main/docs/CLI.md)。
 
 ### 3. 三维建模与贴图
 
