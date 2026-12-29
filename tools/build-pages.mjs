@@ -124,6 +124,7 @@ export function validateShowcaseManifest(raw) {
     ids.add(item.id);
     if (typeof item.fps !== 'number' || item.fps <= 0) throw new Error(`Showcase "${item.id}" invalid fps`);
     if (typeof item.duration_sec !== 'number' || item.duration_sec <= 0) throw new Error(`Showcase "${item.id}" invalid duration_sec`);
+    if (typeof item.aigc !== 'boolean') throw new Error(`Showcase "${item.id}" invalid aigc (must be boolean)`);
     if (typeof item.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(item.sha256)) throw new Error(`Showcase "${item.id}" invalid sha256`);
     if (!item.video_url.startsWith(RELEASE_ASSET_PREFIX) || !item.video_url.endsWith('.mp4')) {
       throw new Error(`Showcase "${item.id}" video_url must target pages-showcase-assets/*.mp4`);

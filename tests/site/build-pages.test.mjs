@@ -49,6 +49,7 @@ function validManifest(override = {}) {
         sha256: 'a'.repeat(64),
         video_url: `${RELEASE_ASSET_PREFIX}sample-one.mp4`,
         poster_url: `${RELEASE_ASSET_PREFIX}sample-one-poster.webp`,
+        aigc: false,
         ...override,
       },
     ],
@@ -201,6 +202,9 @@ test('L2 negative 3: public banned rules & --extra-banned-file synthetic denylis
 test('L2 negative 4: empty EN or ZH showcase copy or empty/missing bilingual SSOT doc fails closed', async (t) => {
   assert.throws(() => validateShowcaseManifest(validManifest({ title_en: '   ' })), /title_en/);
   assert.throws(() => validateShowcaseManifest(validManifest({ summary_zh: '' })), /summary_zh/);
+  for (const badAigc of [undefined, null, 'true', 1]) {
+    assert.throws(() => validateShowcaseManifest(validManifest({ aigc: badAigc })), /invalid aigc/);
+  }
 
   const tmp = makeSandbox(t, 'bm-pages-neg4-');
   const { manifestPath, docGroups } = seedMinimalRepo(tmp);

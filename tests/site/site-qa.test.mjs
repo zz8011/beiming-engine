@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import { BUILD_MARKER_FILE, BUILD_MARKER_ID } from '../../tools/build-pages.mjs';
 import { allocateEphemeralPort, runStaticAudit, startServer } from '../../tools/site-qa.mjs';
-import { formatAigcDisclosure } from '../../site/js/app.js';
+import { cleanMarkdownText, decodeHtmlEntities, formatAigcDisclosure, sanitizeExcerpt } from '../../site/js/app.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SITE_QA = path.join(ROOT, 'tools/site-qa.mjs');
@@ -205,4 +205,77 @@ test('R3 P1-1b: --server python normal exit cleanly terminates child process and
   await srv.stop();
   assert.notEqual(srv.child.exitCode === null && srv.child.signalCode === null, true, 'python child must have exited');
   await assertPortBindable(port);
+});
+
+test('BE-PR416-P2-8: CLI normal exit with --server python --s1-only serves site, exits 0, and leaves zero orphan server', async (t) => {
+  const base = makeTmp(t, 'bm-site-qa-cli-ok-');
+  const siteDir = path.join(base, 'site');
+  const qaOut = path.join(base, 'qa-out');
+  const buildRes = spawnSync(process.execPath, [path.join(ROOT, 'tools/build-pages.mjs'), '--out', siteDir], { cwd: ROOT, encoding: 'utf8' });
+  assert.equal(buildRes.status, 0);
+
+  const port = await allocateEphemeralPort();
+  const res = spawnSync(
+    process.execPath,
+    [SITE_QA, '--dir', siteDir, '--out', qaOut, '--server', 'python', '--port', String(port), '--s1-only'],
+    { cwd: ROOT, encoding: 'utf8', timeout: 30000 },
+  );
+  assert.equal(res.status, 0, `site-qa normal CLI exit failed:\n${res.stdout}\n${res.stderr}`);
+  const report = JSON.parse(fs.readFileSync(path.join(qaOut, 'report.json'), 'utf8'));
+  assert.equal(report.ok, true);
+  assert.ok(report.results.some((r) => r.name.includes('/data/docs.json') && r.pass));
+  await assertPortBindable(port);
+});
+
+test('BE-PR416-P2-4/5 & R1 P1-1..4 guards: safe DOM, pre-fetch bind ordering inside init(), SSOT route names, clipboard failure state, and focusable drawer', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'site/index.html'), 'utf8');
+  const js = fs.readFileSync(path.join(ROOT, 'site/js/app.js'), 'utf8');
+  const css = fs.readFileSync(path.join(ROOT, 'site/css/app.css'), 'utf8');
+  assert.doesNotMatch(js, /\binnerHTML\b/, 'site/js/app.js must not use innerHTML');
+
+  // P1-4: parse init() body directly so declaration order cannot cause a false pass (kills M4a)
+  const initMatch = /(?:async\s+)?function\s+init\s*\([^)]*\)\s*\{([\s\S]*?)\n\}/.exec(js);
+  assert.ok(initMatch, 'site/js/app.js must define init()');
+  const initBody = initMatch[1];
+  const bindIdx = initBody.indexOf('bindShellControls()');
+  const fetchIdx = initBody.indexOf("fetch('./data/showcase.json')");
+  assert.ok(bindIdx !== -1 && fetchIdx !== -1 && bindIdx < fetchIdx, 'init() must call bindShellControls() before fetch()');
+
+  // P1-1: SSOT registered public route names in HTML fallback and EN/ZH COPY
+  for (const enName of ['Beiming Style · WebGL Cel-Shading', 'Beiming Native Edition (BNE)', 'Beiming Code-Animation Styles · 86 Styles', 'Beiming Ray Tracing · Physical Path Tracing']) {
+    assert.ok(html.includes(enName), `site/index.html missing SSOT EN route name: ${enName}`);
+    assert.ok(js.includes(enName), `site/js/app.js missing SSOT EN route name: ${enName}`);
+  }
+  for (const zhName of ['北冥风格路线 · WebGL 三渲二', '北冥原生 · BNE', '北冥代码动画风格 · 86 式', '北冥光追 · 物理路径追踪']) {
+    assert.ok(js.includes(zhName), `site/js/app.js missing SSOT ZH route name: ${zhName}`);
+  }
+  for (const legacy of ['WebGPU TSL Toon', 'Native BNE Runtime']) {
+    assert.equal(html.includes(legacy), false, `site/index.html must not contain unregistered route name: ${legacy}`);
+    assert.equal(js.includes(legacy), false, `site/js/app.js must not contain unregistered route name: ${legacy}`);
+  }
+
+  // P1-2: explicit Clipboard API check, bilingual failure copy, and timer cleanup
+  assert.match(js, /typeof\s+navigator\.clipboard\?\.writeText\s*===\s*'function'/, 'copy CLI must check navigator.clipboard.writeText is a function');
+  assert.match(js, /copyFailed:\s*'Copy failed'/, 'EN copyFailed copy required');
+  assert.match(js, /copyFailed:\s*'复制失败'/, 'ZH copyFailed copy required');
+  assert.match(js, /clearTimeout\(/, 'copy CLI must clear previous reset timer');
+
+  // P1-3: focusable scrollable drawer body + focus-visible + inert + focus trap
+  assert.match(html, /data-drawer-body[^>]*tabindex="0"/, 'drawer body must have tabindex="0"');
+  assert.match(html, /data-drawer-body[^>]*role="region"/, 'drawer body must have role="region"');
+  assert.match(css, /:focus-visible/, 'site/css/app.css must define :focus-visible ring');
+  assert.match(js, /loading:\s*'eager'/, 'showcase posters must load eagerly');
+  assert.match(js, /\.inert\s*=\s*val/, 'drawer must toggle inert on background landmarks');
+  assert.match(js, /e\.key\s*!==\s*'Tab'/, 'drawer must trap Tab/Shift+Tab focus');
+  assert.match(js, /\[tabindex\]:not\(\[tabindex="-1"\]\)/, 'drawer focus trap must include tabindex="0"');
+});
+
+test('inline Markdown & HTML entity sanitizer preserves CLI placeholders and strips only real HTML tags/badges', () => {
+  assert.equal(decodeHtmlEntities('sample &amp; &lt;rebuild&gt; &quot;ok&quot; &#39;x&#39;'), 'sample & <rebuild> "ok" \'x\'');
+  assert.equal(
+    sanitizeExcerpt('**Code** is `film`<br/>[![badge](https://ex/a.svg)](https://ex) *Kun* &amp; [Docs](docs/CLI.md)'),
+    'Code is film Kun & Docs',
+  );
+  assert.equal(cleanMarkdownText('Run `beiming mcp setup <tool>` in <目录> with <档位><br/>'), 'Run `beiming mcp setup <tool>` in <目录> with <档位>');
+  assert.equal(sanitizeExcerpt('Run `beiming mcp setup <tool>` in <目录> with <档位><br/>'), 'Run beiming mcp setup <tool> in <目录> with <档位>');
 });
