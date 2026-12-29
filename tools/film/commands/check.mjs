@@ -290,7 +290,7 @@ export async function checkCommand(opts, positionals) {
   const worst = checks.some(c => c.status === 'fail') ? EXIT.CONTRACT : checks.some(c => c.status === 'env') ? EXIT.ENV : EXIT.OK;
   // 试渲没过的，原因直接写进第一行
   const why = checks.find(c => c.status === 'fail' && c.reason)?.message;
-  const err = worst === EXIT.OK ? null : new FilmError(worst, worst === EXIT.CONTRACT ? 'check-failed' : 'check-env', worst === EXIT.CONTRACT ? `检查不通过：${why || checks.filter(c => c.status === 'fail').map(c => c.id).join('、')}` : `检查没做全（缺环境）：${checks.filter(c => c.status === 'env').map(c => c.id).join('、')}`, checks.find(c => c.hint && c.status !== 'pass')?.hint || null);
+  const err = worst === EXIT.OK ? null : new FilmError(worst, worst === EXIT.CONTRACT ? 'check-failed' : 'check-env', worst === EXIT.CONTRACT ? `检查不通过：${why || checks.filter(c => c.status === 'fail').map(c => c.id).join('、')}` : `检查没做全（缺环境）：${checks.filter(c => c.status === 'env').map(c => c.id).join('、')}`, checks.find(c => c.hint && c.status === (worst === EXIT.CONTRACT ? 'fail' : 'env'))?.hint || null);
   const mark = { pass: '✓', fail: '✗', env: '…', warn: '!', info: '·' };
   const human = [`检查 ${film.relDir}（${film.routeInfo.brand}）`, ...checks.map(c => `  ${mark[c.status]} ${c.id.padEnd(14)} ${c.message}`)].join('\n');
   return { env: envelope({ command: 'film check', exitCode: worst, error: err, warnings, data: { film: film.relDir, route: film.route, checks, python: (await findPython()).versionString } }), human, exitCode: worst };

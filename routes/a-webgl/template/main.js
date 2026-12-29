@@ -95,8 +95,8 @@ const nG = T.glyphs.length, stagger = nG > 1 ? Math.min(8, 12 / (nG - 1)) : 0, d
 // 声音（sound.py 的落笔声）同帧起音——结果帧对拍，声音不抢在画面前面（craft/animation.md §5.4、§5.7）
 const titleP = f => { const h = hold(f - fIn, 2) * 2 + 2; return T.glyphs.map((_, i) => { const u = seg(h, i * stagger, i * stagger + dev); return 1 - (1 - u) * (1 - u); }); };
 const subStart = fIn + Math.round(stagger * (nG - 1)) + 8;   // 最后一个字洇开一阵之后再落款：先读片名，再读副标题
-const subF = fontSpec(weightOf(tSub.font), 32 * K, [tSub.font]), subX = 222 * K, subY = 330 * K + 158 * K * 0.55 + 62 * K, subLs = 0.18 * 32 * K;
-const subA = f => ss(seg(f, subStart, subStart + 10));   // 完整停留 ≥ 字数 ÷ 4.5 + 1.5 秒（DIRECTING 步骤 9 的读字时长）
+const subF = tSub && fontSpec(weightOf(tSub.font), 32 * K, [tSub.font]), subX = 222 * K, subY = 330 * K + 158 * K * 0.55 + 62 * K, subLs = 0.18 * 32 * K;
+const subA = f => tSub ? ss(seg(f, subStart, subStart + 10)) : 0;   // 完整停留 ≥ 字数 ÷ 4.5 + 1.5 秒（DIRECTING 步骤 9 的读字时长）
 function drawText(ctx, f) {
   if (q.has('notext') || f < fIn) return;
   T.draw(ctx, titleP(f));

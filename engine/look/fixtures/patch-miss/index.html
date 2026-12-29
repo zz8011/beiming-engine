@@ -88,7 +88,7 @@ const make = () => {
   if (q.get('probe') === 'id-callback') {
     const probe = new THREE.Mesh(new THREE.BoxGeometry(.4, .4, .4), new THREE.MeshBasicMaterial({ color: '#ffffff' }));
     probe.position.set(0, 2.6, 2); probe.userData.outline = true;
-    probe.onBeforeRender = (r, s, c, g, m) => { if (m.uniforms?.uBaseId) inject('void main(){}', '#include <color_fragment>', 'x', 'after', 's6-id-callback'); };
+    probe.onBeforeRender = (r, s, c, g, m) => { if (m.uniforms?.bmIdBase) inject('void main(){}', '#include <color_fragment>', 'x', 'after', 's6-id-callback'); };
     p.scene.add(probe);
   }
   return p;

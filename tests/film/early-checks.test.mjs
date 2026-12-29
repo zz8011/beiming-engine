@@ -51,7 +51,9 @@ test('混音完先查声画：会被拦的当场停（退出码 4），提醒和
     await assert.rejects(soundPrecheck(buildCtx(async (cmd, args) => { asked = args; return envelope([check('sync.events', bad('事件 door：声音比结果帧早 68.4 ms'))]); }), wav),
       e => e.code === 4 && /整片没有渲.*door.*68\.4 ms/.test(e.message));
     assert.deepEqual(asked.slice(1, 3), ['sync', wav]);
-    await soundPrecheck(buildCtx(async () => envelope([check('sync.events', note('事件 door：没测到起音'))])), wav);
+    const told = [];
+    await soundPrecheck(buildCtx(async () => envelope([check('sync.events', note('事件 door：没测到起音'))]), { warn: (code, m) => told.push(m) }), wav);
+    assert.deepEqual(told, ['事件 door：没测到起音']);
     await soundPrecheck(buildCtx(async () => ({ code: 3, stdout: '' })), wav);
     const never = async () => assert.fail('这种情况不该查');
     await soundPrecheck(buildCtx(never, { opts: { noQa: true } }), wav);

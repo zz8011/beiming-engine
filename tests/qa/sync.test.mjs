@@ -126,6 +126,15 @@ test('事件与声音对齐：sync.events 通过，偏差在 0–2 ms', { skip }
   for (const e of rows) assert.ok(e.deltaMs >= -1 && e.deltaMs <= 3, JSON.stringify(e));
 });
 
+test('准点处只有很轻的一下：不拦，提醒一句可能漏放了；清楚的一声不提', { skip }, () => {
+  const wav = (name, amp) => { const p = path.join(dir, name); clip(p, { size: '640x360', audio: `aevalsrc='0.01*sin(2*PI*500*t)*(1+${amp}*gte(t,1)*exp(-8*(t-1))*(1-exp(-400*(t-1))))':s=48000:d=4` }); return p; };
+  const keys = f => check(qa(['sync', f, '--film', writeJson(path.join(dir, 'faint.json'), film([{ id: 'bell', frame: 24, audio: 'bell' }])), '--profile', 't-360p24', '--profiles-file', TEST_PROFILES]).env, 'sync.events');
+  const faint = keys(wav('faint.mp4', 2));
+  assert.deepEqual([faint.status, faint.findings.map(f => f.key)], ['warn', ['faint@bell']]);
+  assert.match(faint.findings[0].message, /准点处只有很轻的一下.*分不清是不是它/);
+  assert.equal(keys(wav('clear.mp4', 20)).status, 'pass');
+});
+
 test('声音晚 3 帧（125 ms）：sync.events 不通过并指出事件', { skip }, () => {
   const r = run([{ id: 'a', frame: 24, audio: 'click' }, { id: 'late', frame: 72, audio: 'click' }]);
   assert.equal(r.code, 4);

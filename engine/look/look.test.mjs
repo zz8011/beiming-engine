@@ -40,10 +40,10 @@ const outlined = (n = 3) => {
   for (let i = 0; i < n; i++) { const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()); m.userData.outline = true; m.position.x = i; scene.add(m); }
   return scene;
 };
-// 数 ID 材质（顶点着色器带 uBaseId 的 ShaderMaterial）被释放了几次
+// 数 ID 材质（顶点着色器带 bmIdBase 的 ShaderMaterial）被释放了几次
 function countIdDisposals(fn) {
   const orig = THREE.ShaderMaterial.prototype.dispose, seen = new Set();
-  THREE.ShaderMaterial.prototype.dispose = function () { if (/uBaseId/.test(this.vertexShader)) seen.add(this); return orig.call(this); };
+  THREE.ShaderMaterial.prototype.dispose = function () { if (/bmIdBase/.test(this.vertexShader)) seen.add(this); return orig.call(this); };
   try { fn(); } finally { THREE.ShaderMaterial.prototype.dispose = orig; }
   return seen.size;
 }
@@ -166,8 +166,8 @@ test('R40 ID 通道：材质不可见的网格原样跳过；不挡线物体换�
   assert.equal(during.ghostChild, ghostChildMat, '继承了描边的隐形子物体也不描边');
   assert.equal(during.glowVisible, true, '不挡线的物体不靠 visible=false 隐藏（那样会连子物体一起剪掉）');
   assert.equal(during.glowMatVisible, false);
-  assert.match(during.child.vertexShader, /uBaseId/, '子物体照常换上 ID 材质');
-  assert.ok(Array.isArray(during.multi) && /uBaseId/.test(during.multi[0].vertexShader) && during.multi[1] === multiMats[1], '多材质：只换可见的组');
+  assert.match(during.child.vertexShader, /bmIdBase/, '子物体照常换上 ID 材质');
+  assert.ok(Array.isArray(during.multi) && /bmIdBase/.test(during.multi[0].vertexShader) && during.multi[1] === multiMats[1], '多材质：只换可见的组');
   assert.equal(glow.material.blending, THREE.AdditiveBlending, '渲完换回原材质');
   assert.equal(multi.material, multiMats);
   assert.equal(countIdDisposals(() => ids.dispose()), 5, '3 个描边网格 + 子物体 + 多材质网格的 ID 材质');
@@ -204,8 +204,8 @@ test('R33 回归 noId：只跳过用 noId 材质画的那一个网格（多材�
   const kind = toonKind({ name: 'r33ids' });
   const r = fakeRenderer(), ids = createIdPass(r);
   const scene = outlined(1);
-  const isId = m => !!m && /uBaseId/.test(m.vertexShader || '');
-  const id = m => isId(m) ? { base: m.uniforms.uBaseId.value, w: m.uniforms.uWidth.value } : null;
+  const isId = m => !!m && /bmIdBase/.test(m.vertexShader || '');
+  const id = m => isId(m) ? { base: m.uniforms.bmIdBase.value, w: m.uniforms.bmIdWidth.value } : null;
   // 1) 卡通 noId 父物体（outline:false）+ 普通不透明子网格（自己不写 userData）：子网格在主渲染里是实心的，应当挡线
   const pm = kind.make({ noId: true }), parent = kind.bind(new THREE.Mesh(new THREE.PlaneGeometry(), pm), pm, { outline: false });
   const child = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()); parent.add(child); scene.add(parent);

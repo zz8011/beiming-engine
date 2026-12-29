@@ -253,7 +253,7 @@ test('3. 前置快速失败闸门：过载削波、时长错误、声音比画�
       const c = runSandboxCli(['check', w.rel, '--json'], { env: { BEIMING_GPU: 'software-ok', TMPDIR: tmp, TMP: tmp, TEMP: tmp } });
       assert.equal(c.code, 4, `check 应退出 4，实得 ${c.code}：${c.stderr.slice(-1000)}`);
       const lines = c.json?.data?.checks.filter(x => x.status !== 'pass');
-      return { first: c.json?.error?.message, has: (id, status, re) => assert.ok(lines.some(x => x.id === id && x.status === status && re.test(x.message)), JSON.stringify(lines)) };
+      return { first: c.json?.error?.message, hint: c.json?.error?.hint, has: (id, status, re) => assert.ok(lines.some(x => x.id === id && x.status === status && re.test(x.message)), JSON.stringify(lines)) };
     };
     page('window.render = () => { if (Math.random() < 2) console.warn("[提醒] 材质不认识 colour"); }');
     const c = check();
@@ -263,8 +263,10 @@ test('3. 前置快速失败闸门：过载削波、时长错误、声音比画�
     c.has('random', 'warn', /index\.html:2 Math\.random/);
 
     // 3e) 页面自己出错：说出是哪一帧、什么错，不说成“缺环境”
-    page('window.render = t => { if (t > 1) throw new Error("镜头模块没有这个预设"); }');
-    check().has('page', 'fail', /render\(\d+\/24\).*没有这个预设/);
+    page('window.render = t => { if (t > 1 + 0 * Math.random()) throw new Error("镜头模块没有这个预设"); }');
+    const broke = check();
+    broke.has('page', 'fail', /render\(\d+\/24\).*没有这个预设/);
+    assert.doesNotMatch(broke.hint || '', /mulberry/, '提示说的是出错的那一条，不是排在前面的提醒');
     page('window.render = () => {}; throw new Error("画风没有登记")');
     const e = check();
     e.has('page', 'fail', /画风没有登记/);

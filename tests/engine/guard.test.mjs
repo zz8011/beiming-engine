@@ -73,26 +73,42 @@ test('颜色名写错直接报错，不再悄悄变白', () => {
 });
 
 // 收下 ID 图里每个网格换上的材质（不真渲染）
-function idMaterials(scene, meshes) {
-  let seen;
-  createIdPass({ autoClear: true, getRenderTarget: () => null, setRenderTarget() {}, getClearColor: c => c, getClearAlpha: () => 1, setClearColor() {}, clear() {}, render() { seen = meshes.map(m => m.material); }, shadowMap: {} })
-    .render(scene, new THREE.PerspectiveCamera(), {});
-  return seen;
+function idPass() {
+  let meshes, seen;
+  const ids = createIdPass({ autoClear: true, getRenderTarget: () => null, setRenderTarget() {}, getClearColor: c => c, getClearAlpha: () => 1, setClearColor() {}, clear() {}, render() { seen = meshes.map(m => m.material); }, shadowMap: {} });
+  return (scene, list) => { meshes = list; ids.render(scene, new THREE.PerspectiveCamera(), {}); return seen; };
 }
+const idMaterials = (scene, meshes) => idPass()(scene, meshes);
 
-test('挪顶点的代码用到了墨线图里没有的名字：不照抄（编不过，整片出不来），提醒一句；不挪顶点的、包在 TOON 里的、自己声明过的都不说', () => {
+test('墨线跟着卡通材质的顶点钩子走：它的传值、顶点色、宏、法线钩子都带过去；贴图坐标这类补不了的不照抄（编不过，整片出不来），提醒一句', () => {
   const kind = toonKind({}), scene = new THREE.Scene(), add = (name, opts) => { const mat = kind.make(opts), m = kind.bind(new THREE.Mesh(new THREE.PlaneGeometry(), mat), mat); m.name = name; scene.add(m); return m; };
-  const puff = add('团', { vertexBegin: 'vNormal = normalize( vNormal + vec3( 0.0, 0.4, 0.0 ) ); transformed.y *= 1.2;' });
-  const lit = add('只改受光', { vertexBegin: 'vNormal = vec3( 0.0, 1.0, 0.0 );' });
-  const guarded = add('包起来', { vertexBegin: '// vNormal 只在卡通材质里改\n#ifdef TOON\nvNormal = vec3( 0.0, 1.0, 0.0 );\n#endif\ntransformed.x += 2.0;' });
-  const passed = add('自己声明', { vertexPars: 'varying float vA, vSway;', vertexBegin: 'vSway = position.y; vec3 vTip = position; transformed.x += vSway + vTip.x;' });
+  const flow = add('水', { vertexBegin: 'vMapUv.y += 0.1; transformed.y *= 1.2;' });
+  const lit = add('只挪贴图', { vertexBegin: 'vMapUv.y += 0.1;' });
+  const guarded = add('包起来', { vertexBegin: '// vMapUv 只在卡通材质里改\n#ifdef TOON\nvMapUv.y += 0.1;\n#endif\ntransformed.x += 2.0;' });
+  const passed = add('自己声明', { vertexPars: 'attribute vec4 aSide, tangent;', vertexBegin: 'transformed.x += tangent.x;' });
   const painted = add('顶点色当轻重', { vertexColors: true, vertexBegin: 'transformed.x += color.r * 0.4;' });
-  let mats; const said = heard(() => { mats = idMaterials(scene, [puff, lit, guarded, passed, painted]); });
+  const puff = add('团', { defines: { SWAY: '0.2' }, vertexNormal: 'float bump = SWAY;', vertexBegin: 'vNormal = normalize( vNormal + vToonObj ); transformed.y *= bump;' });
+  let mats; const said = heard(() => { mats = idMaterials(scene, [flow, lit, guarded, passed, painted, puff]); });
   assert.equal(said.length, 1, said.join('\n'));
-  assert.match(said[0], /「团」的墨线没跟着形变.*vNormal/);
-  assert.deepEqual(mats.map(m => /transformed\.\w+ [*+]=/.test(m.vertexShader)), [false, false, true, true, true]);
-  assert.doesNotMatch(mats[0].vertexShader + mats[1].vertexShader, /vNormal/);
-  assert.deepEqual(mats.map(m => m.vertexColors), [false, false, false, false, true]);
+  assert.match(said[0], /「水」的墨线没跟着形变.*vMapUv/);
+  assert.deepEqual(mats.map(m => /transformed\.\w+ [*+]=/.test(m.vertexShader)), [false, false, true, true, true, true]);
+  assert.doesNotMatch(mats[0].vertexShader + mats[1].vertexShader, /vMapUv/);
+  assert.deepEqual(mats.map(m => m.vertexColors), [false, false, false, false, true, false]);
+  assert.match(mats[5].vertexShader, /vec3 vNormal, vToonObj;[^]*float bump = SWAY;[^]*transformed\.y \*= bump;/);
+  assert.equal(mats[5].defines.SWAY, '0.2');
+});
+
+test('墨线那一遍不碰作品自己的 uniform；整组写空的 outlineVertex 就都不跟；中途换材质，数值跟新的走', () => {
+  const kind = toonKind({}), scene = new THREE.Scene(), hang = (parent, w) => { const mat = kind.make({ uniforms: { uWidth: { value: w }, uAlpha: { value: 0.3 } }, vertexPars: 'uniform float uWidth, uAlpha;', vertexBegin: 'transformed.y *= uWidth;' }), m = kind.bind(new THREE.Mesh(new THREE.PlaneGeometry(), mat), mat); parent.add(m); return m; };
+  const still = new THREE.Group(); still.userData.outlineVertex = { head: '', body: '' }; scene.add(still);
+  const ribbon = hang(scene, 0.18), held = hang(still, 1), u = ribbon.material.userData.toon, pass = idPass();
+  const [a, b] = pass(scene, [ribbon, held]);
+  assert.deepEqual([u.uWidth.value, u.uAlpha.value], [0.18, 0.3], '以前每渲一帧就被改成线宽和线的可见度');
+  assert.equal(a.uniforms.uWidth, u.uWidth);
+  assert.doesNotMatch(b.vertexShader, /uWidth/);
+  const other = hang(new THREE.Group(), 5); ribbon.material = other.material;
+  const [again] = pass(scene, [ribbon]);
+  assert.equal(again, a, '代码一样，不重建'); assert.equal(again.uniforms.uWidth.value, 5);
 });
 
 test('离屏版和页面版一样：参数写错会点名，材质的 outlineW 直接管线宽，写空的 outlineVertex 就是没写', async () => {
@@ -119,12 +135,10 @@ test('材质挪了顶点，墨线自动跟着挪；材质的 outlineW 也直接�
   const rock = add(scene, { vertexBegin: 'transformed.y += 1.0;' }); rock.userData.outline = false;   // 不描边、只挡线的也要跟着挪
   const group = new THREE.Group(); group.userData.outlineWidth = 2; scene.add(group);   // 整组加粗照旧管用：接过材质的、没接过的都算
   const tile = add(group, {}), plain = new THREE.Mesh(new THREE.PlaneGeometry()); plain.userData.outline = true; group.add(plain);
-  let seen;
-  createIdPass({ autoClear: true, getRenderTarget: () => null, setRenderTarget() {}, getClearColor: c => c, getClearAlpha: () => 1, setClearColor() {}, clear() {}, render() { seen = [leaf, dew, rock, tile, plain].map(m => m.material); }, shadowMap: {} })
-    .render(scene, new THREE.PerspectiveCamera(), {});
-  assert.match(seen[0].vertexShader, /uniform float uSway;[^]*vec3 objectNormal = vec3\( normal \);[^]*transformed \+= objectNormal \* uSway;/);
+  const seen = idMaterials(scene, [leaf, dew, rock, tile, plain]);
+  assert.match(seen[0].vertexShader, /uniform float uSway;[^]*#include <beginnormal_vertex>[^]*transformed \+= objectNormal \* uSway;/);
   assert.equal(seen[0].uniforms.uSway, leaf.material.userData.toon.uSway, '同一个 uniform：动画时一起动');
-  assert.deepEqual(seen.map(m => m.uniforms.uWidth.value), [0.5, 1, 0, 2, 2]);
+  assert.deepEqual(seen.map(m => m.uniforms.bmIdWidth.value), [0.5, 1, 0, 2, 2]);
   assert.doesNotMatch(seen[1].vertexShader, /uSway/, '挂在下面、自己不动的部件不跟着变形');
   assert.match(seen[2].vertexShader, /transformed\.y \+= 1\.0;/);
 });

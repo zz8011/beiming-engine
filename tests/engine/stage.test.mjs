@@ -163,7 +163,7 @@ test('camera.screenAnchor：屏幕位置与 project 一致，尺度按距离反�
   assert.throws(() => screenAnchor(cam, 1920, 1080, p, 0), TypeError);
 });
 
-test('wireOutlines：保留网格已有的 outlineVertex，不覆写自定义描边顶点或离屏节点', () => {
+test('wireOutlines：只写线宽、透明度和归组，不碰 outlineVertex（卡通材质的形变由 ID 图自己跟）', () => {
   const root = new THREE.Group();
   const makeToonMat = () => {
     const mat = new THREE.MeshBasicMaterial();
@@ -179,7 +179,6 @@ test('wireOutlines：保留网格已有的 outlineVertex，不覆写自定义描
   const tslOv = { tsl: () => null };
   const mTsl = new THREE.Mesh(new THREE.BoxGeometry(), makeToonMat());
   mTsl.userData = { outline: true, outlineId: 2, outlineVertex: tslOv };
-  // 尚未设置 outlineVertex：应按材质 toonOpts 补齐
   const mPlain = new THREE.Mesh(new THREE.BoxGeometry(), makeToonMat());
   mPlain.userData = { outline: true, outlineId: 3 };
   root.add(mCustom, mTsl, mPlain);
@@ -191,9 +190,7 @@ test('wireOutlines：保留网格已有的 outlineVertex，不覆写自定义描
   assert.equal(mCustom.userData.outlineAlpha, 0.6);
   assert.equal(mCustom.userData.outlineWidth, 1.5);
   assert.equal(mCustom.userData.outlineGroup, 'hero');
-  assert.equal(mPlain.userData.outlineVertex.head, 'uniform float uT;\n', '未预设时从 toonOpts 生成');
-  assert.equal(mPlain.userData.outlineVertex.body, '/* start */\ntransformed.y += uT;');
-  assert.equal(mPlain.userData.outlineVertex.uniforms, mPlain.material.userData.toon);
+  assert.deepEqual(mPlain.userData, { outline: true, outlineId: 3, outlineWidth: 1, outlineAlpha: 0.6 });
 });
 
 test('loadPlates：检查 plates.json 响应状态并按 dir 与 file 拼接贴图路径', async () => {

@@ -92,7 +92,8 @@ const eventArgs = ctx => {
 export async function soundPrecheck(ctx, wav) {
   if (ctx.kind !== 'build' || ctx.opts.noQa || ctx.sizeWork || !wav || !fs.existsSync(wav)) return;
   const checks = await qaChecks(ctx.exec, ['sync', wav, '--film', ctx.filmEffective?.path || path.join(ctx.film.dir, 'film.json'), ...eventArgs(ctx), ...profileArgs(ctx.profile)], ctx.signal ? { signal: ctx.signal } : {});
-  const bad = checks ? findingsOf(checks).filter(f => f.level === 'fail') : [];
+  const { fail: bad = [], warn: notes = [] } = Object.groupBy(checks ? findingsOf(checks) : [], f => f.level);
+  for (const f of notes) ctx.warn('sound-picture-look', f.message);   // 成片质检只说有几条要留意，这里逐条说
   if (bad.length) ctx.fail(4, 'sound-picture-sync', `声音和画面没对上，整片没有渲：${bad.map(f => f.message).join('；')}`, `改完先跑 beiming film mix ${ctx.film.relDir} 单独查声音`);
 }
 

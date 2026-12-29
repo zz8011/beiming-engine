@@ -47,7 +47,7 @@ test('自己画的笔画：没报字体就请人看那一帧，不拦；字体�
 
 test('没报字体、其实是系统字体写的：开页就写好再贴图的、网页元素写的都照缺字拦，不降成「请人看」', { skip }, () => {
   const all = check(r.env, 'texts.glyphs').findings;
-  for (const [ch, id, text] of [['鹏', 'baked', '鹏鳍'], ['鹄', 'dom', '鸿鹄']]) {
+  for (const [ch, id, text] of [['鹏', 'baked', '鹏鳍'], ['已', 'sysfont', '已发'], ['鹄', 'dom', '鸿鹄']]) {
     assert.match(all.find(f => f.target === ch).message, new RegExp(`落到通用字体族 serif.*出现在「${text}」`));
     assert.deepEqual(all.filter(f => f.target === id), []);
   }

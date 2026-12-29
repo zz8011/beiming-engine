@@ -91,7 +91,7 @@ w = wpx/W·2·hw，h = hpx/H·2·hh                 // 不给 hpx 时，h = w / 
 
 **③ 墨线和笔触也随深度变化。**
 
-- 墨线的 near/far/farScale：镜头 A 从 300 m 到 3000 m 线宽降到 0.6 倍（src/shotA.js:147）；镜头 C 从 90 m 到 700 m 降到 0.55 倍（src/shotC.js:205）。远景鲲的墨线整体透明度压到 0.5（src/shotA.js:60；engine/stage/outline.js:22）。
+- 墨线的 near/far/farScale：镜头 A 从 300 m 到 3000 m 线宽降到 0.6 倍（src/shotA.js:147）；镜头 C 从 90 m 到 700 m 降到 0.55 倍（src/shotC.js:205）。远景鲲的墨线整体透明度压到 0.5（src/shotA.js:60；engine/stage/outline.js:12）。
 - Kuwahara 笔触半径按深度从 radius 过渡到 farRadius（engine/look/kuwahara.js:29-34）：镜头 A 在 700 m 到 2200 m 之间，从 3 px 过渡到 6.5 px（src/shotA.js:148）。
 
 **屏幕空间雾**（engine/look/fog.js）三个镜头都关着（`fog: null`，见 src/shotA.js:151、src/shotB.js:63、src/shotC.js:209、src/look.js:44）。它根据深度缓冲重建距离（fog.js:51-57），而底板不写深度。【推断】如果打开它，底板像素会按"它背后那个三维物体，或者清屏"的深度加雾：前景云片盖在鲲上的地方，会出现鲲形状的雾量差。fog.js 为此留了两个参数：`cutoff`（超过这个距离的不加雾，给远处底板留原色）和 `sky`（清屏处的雾浓度）（fog.js:9-14, 22-28）。它只在以三维为主的场景里用过，见自测配置 lab/look.js:233。
@@ -577,7 +577,7 @@ o = f·|T⊥|/D + f·tan|Δ转角| − a·(1 − 1/m)
 - engine/stage/dome.js:1-4, 12-31, 15-18, 33-37
 - engine/stage/motion.js:10-32（逐帧积分 16-23）
 - engine/stage/film.js:2-4, 20-21, 25, 30-33, 46-47
-- engine/stage/outline.js:22
+- engine/stage/outline.js:12
 - engine/paint/light.js:10, 52
 
 **后期**

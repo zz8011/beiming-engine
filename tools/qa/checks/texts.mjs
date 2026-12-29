@@ -307,8 +307,10 @@ export async function runTexts({ pageDir, profile, film = null, step = 1, readyT
       } else {
         const chars = [...tr.text].filter(ch => !SKIP_CP(ch.codePointAt(0))), f = pickFrame(tr);
         checked += chars.length;
-        const lost = chars.filter(ch => !unionHas(ch.codePointAt(0))), typed = lost.filter(ch => inked.has(ch));
-        for (const ch of typed) miss(ch, tr.text, inked.get(ch), resolveChar(ch.codePointAt(0), parseFontSpec(inked.get(ch))));
+        // 用字体写过的按写它的那款字体判：字在子集里也不算数，写的时候可能用的是系统字体
+        const why = ch => inked.has(ch) && resolveChar(ch.codePointAt(0), parseFontSpec(inked.get(ch)));
+        const lost = chars.filter(ch => !unionHas(ch.codePointAt(0))), typed = chars.filter(why);
+        for (const ch of typed) miss(ch, tr.text, inked.get(ch), why(ch));
         const own = (inv.inked ? chars : lost).filter(ch => !inked.has(ch));
         if (f !== null && own.length && !typed.length) finding(gl, { key: `unfonted@${tr.id}`, target: tr.id, status: 'warn', frames: [f, f + 1],
           message: `「${tr.text}」没报字体，页面也没用字体画过它，没法自动核对：请人看第 ${f} 帧是不是这行字`, hint: '自己画的笔画，看过没错就不用管；用字体画的，在 TEXTS 里给它写上 font' });
