@@ -142,7 +142,7 @@ async function checkAssets(spec) {
       for (let i = 0; i < sheet.frames; i++) if (!existsSync(join(p, `${String(i).padStart(6, '0')}.png`))) { missing.push(`${a.name}/${String(i).padStart(6, '0')}.png`); break; }
     }
   }
-  if (missing.length) throw fail(EXIT.ENV, 'missing-assets', `media/ 缺少：${missing.slice(0, 8).join('、')}${missing.length > 8 ? ` 等 ${missing.length} 项` : ''}`, `先准备素材：node engine/native/prepare.mjs ${repoRel(spec.dir)}`);
+  if (missing.length) throw fail(EXIT.ENV, 'missing-assets', `media/ 缺少：${missing.slice(0, 8).join('、')}${missing.length > 8 ? ` 等 ${missing.length} 项` : ''}`, `先准备素材：beiming b prepare ${repoRel(spec.dir)}`);
   let prepared = null;
   try { prepared = JSON.parse(await readFile(join(media, 'prepared.json'), 'utf8')); } catch { /* 下面判 */ }
   const hashes = {}, undeclared = [];
@@ -150,13 +150,13 @@ async function checkAssets(spec) {
     const h = await hashAsset(join(media, a.name));
     hashes[a.name] = h;
     if (a.undeclared) { undeclared.push(a.name); continue; }
-    if (!prepared) throw fail(EXIT.CONTRACT, 'no-prepared', 'media/prepared.json 不存在：素材不是由 prepare 生成的，无法核对', `重新准备：node engine/native/prepare.mjs ${repoRel(spec.dir)}`);
+    if (!prepared) throw fail(EXIT.CONTRACT, 'no-prepared', 'media/prepared.json 不存在：素材不是由 prepare 生成的，无法核对', `重新准备：beiming b prepare ${repoRel(spec.dir)}`);
     const want = prepared.assets?.[a.name];
-    if (want !== h) throw fail(EXIT.CONTRACT, 'asset-hash', `media/${a.name} 的 sha256 与 prepared.json 记录不符（${want ? '素材在 prepare 之后被改过或替换' : 'prepared.json 里没有这一项'}）`, `重新准备：node engine/native/prepare.mjs ${repoRel(spec.dir)}`);
+    if (want !== h) throw fail(EXIT.CONTRACT, 'asset-hash', `media/${a.name} 的 sha256 与 prepared.json 记录不符（${want ? '素材在 prepare 之后被改过或替换' : 'prepared.json 里没有这一项'}）`, `重新准备：beiming b prepare ${repoRel(spec.dir)}`);
   }
   // film.json 的素材清单在 prepare 之后改过（例如改了 edge 参数）：media/ 里的东西已经不是清单描述的样子
   const stale = prepared?.specs ? SPEC_KINDS.filter(k => prepared.specs[k] !== undefined && prepared.specs[k] !== specHash(spec.native, k)) : [];
-  if (stale.length) throw fail(EXIT.CONTRACT, 'stale-assets', `film.json 的素材清单（${stale.join('、')}）在 prepare 之后改过，media/ 里的素材已过期`, `重新准备：node engine/native/prepare.mjs ${repoRel(spec.dir)} --only ${stale.join(',')}`);
+  if (stale.length) throw fail(EXIT.CONTRACT, 'stale-assets', `film.json 的素材清单（${stale.join('、')}）在 prepare 之后改过，media/ 里的素材已过期`, `重新准备：beiming b prepare ${repoRel(spec.dir)} --only ${stale.join(',')}`);
   if (prepared && !prepared.specs) warn('media/prepared.json 是旧格式（没有素材清单指纹），发现不了「清单改了没重做」：重新准备一次即可补上');
   if (undeclared.length) warn(`源码引用了未在 film.json 声明的素材：${undeclared.join('、')}（无法由 prepare 复现；请写进 native.images / models / sequences）`);
   return { hashes, prepared: prepared ? { film: prepared.film, tools: prepared.tools ?? null } : null, undeclared };
