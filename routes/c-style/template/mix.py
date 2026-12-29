@@ -198,6 +198,7 @@ music = reverb(music, make_ir(rt=2.6, pre=0.02, seed=3), wet=0.34, cross=0.40) *
 foley = reverb(foley, make_ir(rt=0.7, pre=0.006, seed=4), wet=0.14, cross=0.32) * 1.45 * breath_env * edge_env
 amb = (air * breath_env + room_tone) * edge_env
 
+# foley 会切掉 130 Hz 以下、amb 切掉 110 Hz 以下，给音乐让位。重物落地、浪底、雷这类低沉的声音另开一路，以 'fx' 传进来（只切 30 Hz 以下），再加进 pre
 sculpted = sculpt_stem_eq({'music': fade(music, 0.015, 0.16), 'foley': fade(foley, 0.010, 0.16), 'amb': fade(amb, 0.020, 0.16)})
 pre = sculpted['music'] + sculpted['foley'] + sculpted['amb']
 mix, diag = master_chain(pre, target_lufs=-14.0, max_tp=-1.5)
