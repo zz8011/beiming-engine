@@ -5,7 +5,7 @@
 <canvas id="c" width="640" height="360"></canvas>
 <div style="position:absolute;left:200px;top:286px;font:24px serif;color:#f4f1ea">鸿鹄</div>
 <script type="module">
-// tests/qa 的文字夹具：一页里放 9 条字，各自只踩一项文字检查（页面约定见加固计划附录 C5）。
+// tests/qa 的文字夹具：一页里放 10 条字，各自只踩一项文字检查（页面约定见加固计划附录 C5）。
 //   ok      全在字体子集里、白字压深底、停 2 秒、在安全区内   → 什么都不该报
 //   glyph   「图」不在 fonts/NotoSansSC-var.woff2 的子集里        → texts.glyphs
 //   out     方框左边出画                                        → texts.inframe（也越出安全区）
@@ -15,6 +15,7 @@
 //   drawn   也是自己画的笔画，但字体子集里碰巧有这两个字          → texts.glyphs 同样请人看
 //   baked   开页时用系统字体写进离屏画布、之后只贴图，不报 font    → texts.glyphs（逐帧记录里没有它的画字调用）
 //   dom     网页元素用系统字体写的，不报 font                     → texts.glyphs，只报缺字，不再多一条「请人看」
+//   typo    报的 font 是对的，写进离屏画布时字体名拼错了           → texts.glyphs，说出拼错的那个名字
 const W = 640, H = 360, FPS = 24, DUR = 2;
 const cv = document.getElementById('c'), ctx = cv.getContext('2d');
 const face = new FontFace('QA SC', 'url(/fonts/NotoSansSC-var.woff2)', { weight: '300 500' });
@@ -31,9 +32,10 @@ const ITEMS = [
   { id: 'drawn', text: '钟乐', box: [400, 130, 60, 26], color: '#f4f1ea', show: () => 1 },
   { id: 'baked', text: '鹏鳍', box: [200, 250, 60, 26], color: '#f4f1ea', show: () => 1 },
   { id: 'dom', text: '鸿鹄', box: [200, 290, 60, 26], color: '#f4f1ea', show: () => 1 },
+  { id: 'typo', text: '镜送', box: [400, 180, 60, 26], font: FONT, color: '#f4f1ea', show: () => 1 },
 ];
-const baked = new OffscreenCanvas(60, 26), bx = baked.getContext('2d');
-bx.font = '24px serif'; bx.fillStyle = '#f4f1ea'; bx.fillText('鹏鳍', 0, 22);
+const bake = (text, font) => { const c = new OffscreenCanvas(60, 26), b = c.getContext('2d'); b.font = font; b.fillStyle = '#f4f1ea'; b.fillText(text, 0, 22); return c; };
+const baked = { baked: bake('鹏鳍', '24px serif'), typo: bake('镜送', '400 22px "QA SCC"') };
 const boxOf = it => {
   if (it.box) return it.box;
   ctx.font = FONT;
@@ -54,16 +56,17 @@ window.render = t => {
     if (a <= 0) continue;
     ctx.globalAlpha = a;
     ctx.fillStyle = it.color;
-    if (it.id === 'baked') ctx.drawImage(baked, it.box[0], it.box[1]);
+    if (baked[it.id]) ctx.drawImage(baked[it.id], it.box[0], it.box[1]);
     else if (it.id === 'dom') continue;
     else if (it.box) for (let k = 0; k < 6; k++) ctx.fillRect(it.box[0] + k * 10, it.box[1], 5, it.box[3]);
     else ctx.fillText(it.text, it.x, it.y);
   }
   ctx.globalAlpha = 1;
 };
+ctx.strokeStyle = 'inkk'; ctx.shadowColor = undefined; ctx.strokeStyle = 'rgb(0 0 0 / 50%)'; ctx.fillStyle = ctx.createLinearGradient(0, 0, 1, 1);   // 前两个写错了，检查时要说一声；后两个没错
 window.TEXTS = t => {
   const f = frameOf(t);
-  return ITEMS.filter(it => it.show(f) > 0).map(it => ({ id: it.id, text: it.text, box: boxOf(it), alpha: it.show(f), ...(it.box ? {} : { font: FONT }) }));
+  return ITEMS.filter(it => it.show(f) > 0).map(it => ({ id: it.id, text: it.text, box: boxOf(it), alpha: it.show(f), ...(it.box ? it.font && { font: it.font } : { font: FONT }) }));
 };
 window.render(0);
 window.READY = true;

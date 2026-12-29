@@ -1,4 +1,4 @@
-// qa texts：文字夹具页面（tests/qa/fixtures/texts-page）里 9 条字各踩一项：缺字（三种写法）、出画、停留太短、对比度低、自己画的笔画（只请人看），合格的那条什么都不报。
+// qa texts：文字夹具页面（tests/qa/fixtures/texts-page）里 10 条字各踩一项：缺字（四种写法）、出画、停留太短、对比度低、自己画的笔画（只请人看），合格的那条什么都不报。
 // 需要无头浏览器（beiming setup 装的 chromium-headless-shell）；没有就跳过并写明原因。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,7 +16,7 @@ test('文字夹具：每项检查只抓到它该抓的那条字，exit 4', { ski
   r = qa(['texts', '--film', PAGE, '--profiles-file', TEST_PROFILES]);
   assert.equal(r.code, 4, r.stderr);
   assert.equal(check(r.env, 'texts.contract').status, 'pass');
-  assert.deepEqual(bad('texts.glyphs').sort(), ['图', '鳍', '鸿', '鹄', '鹏'].sort());
+  assert.deepEqual(bad('texts.glyphs').sort(), ['图', '鳍', '鸿', '鹄', '鹏', '镜', '送'].sort());
   assert.deepEqual(bad('texts.inframe'), ['out']);
   assert.deepEqual(bad('texts.safe-area'), ['out']);
   assert.deepEqual(bad('texts.duration'), ['short']);
@@ -51,6 +51,14 @@ test('没报字体、其实是系统字体写的：开页就写好再贴图的�
     assert.match(all.find(f => f.target === ch).message, new RegExp(`落到通用字体族 serif.*出现在「${text}」`));
     assert.deepEqual(all.filter(f => f.target === id), []);
   }
+});
+
+test('报的字体是对的、写字时名字拼错了：照系统字体拦，说出拼错的那个名字', { skip }, () => {
+  assert.match(check(r.env, 'texts.glyphs').findings.find(f => f.target === '镜').message, /字体族「QA SCC」不是页面加载的网页字体.*出现在「镜送」/);
+});
+
+test('画布颜色写错了，浏览器不吭声、接着用上一次的颜色：检查替它说，写对的不冒', { skip }, () => {
+  assert.deepEqual(r.stderr.match(/画布不认识这个颜色：.*?）/g), ['画布不认识这个颜色：inkk（strokeStyle）', '画布不认识这个颜色：undefined（shadowColor）']);
 });
 
 test('豁免：用户批准的豁免把停留时长那条放行；agent 自己批准的无效', { skip }, () => {

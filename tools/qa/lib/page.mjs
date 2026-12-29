@@ -18,6 +18,23 @@ import { QaError, EXIT, onCleanup, withTimeout, usageError } from './cli-kit.mjs
 import { checkRecordHash } from './probe.mjs';
 import { resolveAngle, chromeArgs as gpuChromeArgs, chromeExecutable } from '../../../engine/render/lib/gpu.mjs';
 
+// 画布遇到不认识的颜色一声不吭，接着用上一次的颜色：检查时替它说一声（每个写法只说一次）
+const COLOR_WATCH = () => {
+  const told = new Set();
+  for (const Ctx of [window.CanvasRenderingContext2D, window.OffscreenCanvasRenderingContext2D].filter(Boolean)) {
+    for (const name of ['fillStyle', 'strokeStyle', 'shadowColor']) {
+      const own = Object.getOwnPropertyDescriptor(Ctx.prototype, name);
+      Object.defineProperty(Ctx.prototype, name, { ...own, set(v) {
+        if ((v === null || typeof v !== 'object') && !told.has(v) && !window.CSS.supports('color', String(v))) {
+          told.add(v);
+          console.warn(`[提醒] 画布不认识这个颜色：${v}（${name}），画出来的还是上一次的颜色`);
+        }
+        own.set.call(this, v);
+      } });
+    }
+  }
+};
+
 export function readPageRecord(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
   catch (e) { throw usageError(`${path.basename(file)} 不是可读取的 JSON：${e.message}`); }
@@ -117,6 +134,7 @@ export async function openPage({ root, pageDir, width, height, fps, profileId, r
       return route.abort();
     });
     await page.addInitScript(PROBE, { fps, width, height, profile: profileId });
+    await page.addInitScript(COLOR_WATCH);
     const url = `${origin}/${relDir ? relDir.split(path.sep).map(encodeURIComponent).join('/') + '/' : ''}index.html`;
     await page.goto(url, { timeout: readyTimeoutMs }).catch(e => { throw new QaError('page.load', `页面打不开：${e.message.split('\n')[0]}`, { exitCode: EXIT.RUNTIME }); });
     const t0 = Date.now();

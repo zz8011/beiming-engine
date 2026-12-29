@@ -10,7 +10,7 @@ import { toColor } from '../../engine/look/params.js';
 import { toColor as offscreenColor } from '../../engine/offscreen/tsl/color.js';
 import { LOOK_BASE, lookDefaults, lookParams } from '../../engine/look/index.js';
 import { createIdPass } from '../../engine/look/ids.js';
-import { pageHint } from '../../engine/render/lib/page-probe.mjs';
+import { errorWhere, pageHint } from '../../engine/render/lib/page-probe.mjs';
 import { instanced, placeAligned, placeOnSurface } from '../../engine/form/scatter.js';
 
 // 跑一段，收下它在控制台提醒的话
@@ -54,6 +54,14 @@ test('页面控制台里，算坏的形状和写错的属性转给人看，用�
   assert.equal(pageHint('warning', '[提醒] 材质不认识 colour'), '材质不认识 colour');
   assert.match(pageHint('warning', "THREE.Material: 'colour' is not a property of THREE.MeshBasicMaterial."), /colour/);
   for (const t of ['THREE.WebGLShadowMap: PCFSoftShadowMap has been removed. Using PCFShadowMap instead.', 'THREE.WebGLProgram: Program Info Log: warning', '别的话']) assert.equal(pageHint('warning', t), null, t);
+});
+
+test('页面报错的位置：错在引擎函数深处，也说出作品自己是哪一行', () => {
+  const at = (fn, file) => `    at ${fn} (http://127.0.0.1:1/${file})`, build = 'at Module.build (http://127.0.0.1:1/films/x/shots/s1.js:50:37)';
+  const deep = ['TypeError: x', at('profileBody', 'engine/form/loft.js:23:55'), '    at Array.map (<anonymous>)', at('loft', 'engine/form/loft.js:20:3'), `    ${build}`, at('run', 'films/x/main.js:31:9')].join('\n');
+  assert.equal(errorWhere(deep), `at profileBody (http://127.0.0.1:1/engine/form/loft.js:23:55) ← at Array.map (<anonymous>) ← ${build}`);
+  assert.equal(errorWhere(`Error: y\n    ${build}`), build, '错在作品自己那一行的不重复说');
+  assert.equal(errorWhere(undefined), '');
 });
 
 test('颜色名写错直接报错，不再悄悄变白', () => {

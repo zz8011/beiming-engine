@@ -184,6 +184,12 @@ export const PROBE = cfg => {
   };
 };
 
+/** 页面报错在哪：最里面两层，再加作品自己的那一行（错在引擎函数深处时，光看前两层不知道是哪一句写错了） */
+export function errorWhere(stack) {
+  const at = String(stack ?? '').split('\n').slice(1).map(s => s.trim()), own = at.find(s => /:\d+:\d+\)?$/.test(s) && !/\/(engine|node_modules)\//.test(s));
+  return [...new Set([...at.slice(0, 2), own].filter(Boolean))].join(' ← ');
+}
+
 /** 页面控制台里值得转给人看的一句：引擎的提醒（engine/core/guard.js）、three 自己的警告、算坏的形状；别的返回 null */
 export function pageHint(type, text) {
   if (type === 'error' && /likely to have NaN/.test(text)) return '有一件东西的形状算坏了（顶点坐标不是数字），画面里看不到它：多半是造型函数少写了参数，或者参数名写错了';

@@ -299,6 +299,11 @@ export async function runTexts({ pageDir, profile, film = null, step = 1, readyT
           const spec = parseFontSpec(font);
           for (const ch of tr.text) { const cp = ch.codePointAt(0); if (SKIP_CP(cp)) continue; checked++; const why = resolveChar(cp, spec); if (why) miss(ch, tr.text, font, why); }
         }
+        // 报的字体是对的，写字时用的不一定：画字的字体名写错了，先用系统字体写进离屏画布、再贴上来，逐帧记录里看不到
+        for (const ch of tr.text) {
+          const used = inked.get(ch), why = used && !SKIP_CP(ch.codePointAt(0)) && resolveChar(ch.codePointAt(0), parseFontSpec(used));
+          if (why) miss(ch, tr.text, used, why);
+        }
       } else {
         const chars = [...tr.text].filter(ch => !SKIP_CP(ch.codePointAt(0))), f = pickFrame(tr);
         checked += chars.length;
