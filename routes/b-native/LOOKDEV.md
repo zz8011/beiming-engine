@@ -344,6 +344,10 @@ import 里加一行 `import { TitleReveal } from '../../engine/native/index.ts';
 
 逐字落定，约一秒写完；`at` 是第一个字起动的秒数，声音要跟它对上。加 `until={4}` 到点淡出，加 `rule={{}}` 在字下面写出一道细线。原生路线的质检不看字：离四边够不够远、和背后分不分得开、停够没有（写完再留一秒半以上），自己出图看。
 
+### 声音
+
+模版的声音挂在 `title` 这个事件上。要自己配，把 `sound.py` 整个换成[三渲二手册「声音」](../a-webgl/LOOKDEV.md#声音)里的那份，每个声音挂在 `film.json` 的一个事件上；风、水、钟、雷、脚步、雨、鸟叫、火、弦乐的写法也在那里。改两处：`BEIMING_AUDIO_OUT` 换成 `BNE_OUT`，`at['…']` 里换成自己的事件名。先单独出声音听：`beiming film mix films/<名>`，声音在 `films/<名>/media/`。
+
 ## 写了没用
 
 | 写法 | 换成 |

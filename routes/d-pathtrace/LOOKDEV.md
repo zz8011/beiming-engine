@@ -343,6 +343,10 @@ export default definePathtraceFilm(({ width, height, title }) => {
 ```
 `whiteTemp` 默认 6500，调低偏蓝；`saturation: 0` 是黑白；`vignette` 默认 0.4，`bloom.intensity` 默认 0.675。只有一套胶片曲线，能调它的形状，不能换 `aces` 之类。中途要变，每帧都给同一个键赋值。
 
+## 声音
+
+模版的 `mix.py` 只认 `sweep-strike`、`reveal-lock` 两个事件，换了内容就整个换掉：用[三渲二手册「声音」](../a-webgl/LOOKDEV.md#声音)里的那份，每个声音挂在 `film.json` 的一个事件上，`at['…']` 里换成自己的事件名；风、水、钟、雷、脚步、雨、鸟叫、火、弦乐的写法也在那里。先单独出声音听：`beiming film mix films/<名>`，声音在 `films/<名>/out/<运行号>/audio/`。
+
 ## 画质
 写在 `film.json` 的 `pathtrace` 里：`preset` 用 `cinematic`（`preview` 弹射少，镜面之间会死黑，只看构图）；`spp` 24 是常用值，有光柱、玻璃占画面大的镜头用 `shotSpp` 提到 128–256。降噪别关。
 
