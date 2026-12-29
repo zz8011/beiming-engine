@@ -40,3 +40,13 @@ for (const [name, route, backend] of [['A', 'a'], ['B', 'b'], ['C', 'c'], ['D', 
     nothingWritten(w);
   });
 }
+
+test('film.json 写错了，出静帧先报错，一帧都不渲', () => {
+  const w = work('d'), file = path.join(w.dir, 'film.json'), json = JSON.parse(fs.readFileSync(file, 'utf8'));
+  json.events[0].domain = 'foley';
+  fs.writeFileSync(file, JSON.stringify(json));
+  const r = runCli(['stills', w.rel, '--frames', '0', '--json']);
+  assert.equal(r.code, 4, r.stdout + r.stderr);
+  assert.match(r.json.error.message, /domain 只能是/);
+  nothingWritten(w);
+});

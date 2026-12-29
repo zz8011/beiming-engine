@@ -17,7 +17,7 @@
 //     -> Promise<{ code, fromStart }>：code 是交给渲染程序的场景包代码，去掉了渲 frames 这些帧时场景代码没读过的采样数；
 //       fromStart 为真时这部片的画面依赖前面的帧，渲任何一帧都要从第 0 帧按顺序跑过来
 //   inspectScene(bundlePath)
-//     -> Promise<{ fromStart, noEffect, posts }>：同一份假引擎把整片跑一遍认出来的事；noEffect 是渲染程序没照写的画的场景设置
+//     -> Promise<{ fromStart, broken, noEffect, posts }>：broken 是场景代码跑不通；同一份假引擎把整片跑一遍认出来的事；noEffect 是渲染程序没照写的画的场景设置
 //
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
@@ -619,7 +619,7 @@ async function inspectCode(bundlePath, code) {
     }
     return result(false);
   } catch {
-    return result(true);
+    return { ...result(true), broken: true };
   }
 }
 
@@ -892,7 +892,7 @@ export async function bundlePathtraceFilm(options = {}) {
   const noEffect = [...inspection.noEffect, ...inspection.posts.flatMap(o => noEffectInPost(o, posts))];
 
   return {
-    fromStart: inspection.fromStart,
+    fromStart: inspection.fromStart && !inspection.broken,   // 跑不通的不说它依赖前面的帧，试渲会报出真正的原因
     noEffect: [...new Map(noEffect.map(n => [n.what, n])).values()],
     bundlePath,
     bundleSha256,

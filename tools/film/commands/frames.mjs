@@ -146,6 +146,8 @@ export async function runFrames(kind, opts, positionals) {
     const status = await gateStatus(film, opts);
     gateBasis = { checked: Boolean(flow) || opts.deliveryMode === 'review', mode: opts.deliveryMode || 'automatic', by: status.by, basis: assertFinalAllowed(film, status, { ...opts, flow }) };
   }
+  // 新片出完静帧要说下一步，film.json 写错了到那时才报：先报，别等帧都渲完
+  if (kind === 'stills') flowOf(loadFilm(positionals[0], { page: opts.page ? path.resolve(opts.page) : null }), opts.outRoot ? { outRoot: path.resolve(opts.outRoot) } : {});
   if (kind === 'render' && !opts.frames && !opts.shot) throw usage('render 要给 --frames <帧段> 或 --shot <镜头 id>', '例：beiming film render films/my-film --frames 72:120；整片终渲用 beiming film build <作品目录> --final');
   const o = { ...opts, gpu: resolveGpuPolicy(opts.gpu) };
   const plan = planSession({ kind, filmArg: positionals[0], opts: o });

@@ -57,6 +57,24 @@ globalThis.__threert = { setup() { __BEIMING_PT_MOD__.setup(); }, setState(json)
   } finally { await fsRetryRm(dir, { recursive: true, force: true }); }
 });
 
+test('场景代码跑不通：照样从头补帧，但说得清是跑不通', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-broken-'));
+  const inspect = async (name, body) => {
+    const file = path.join(dir, `${name}.js`);
+    fs.writeFileSync(file, `globalThis.__BEIMING_FILM_BOOT__ = {"fps":24,"film":{"id":"broken","output":{"frameCount":6}}};
+const scene = { traverse() {} };
+globalThis.__BEIMING_PT_MOD__ = { setup: () => ({ scene }) };
+globalThis.__threert = { setup() { __BEIMING_PT_MOD__.setup(); }, setState() { ${body} }, seek() {}, sync() {} };
+`);
+    const { fromStart, broken = false } = await inspectScene(file);
+    return { fromStart, broken };
+  };
+  try {
+    assert.deepEqual(await inspect('fine', ''), { fromStart: false, broken: false });
+    assert.deepEqual(await inspect('throws', "throw new Error('parameters exceed 8 vec4');"), { fromStart: true, broken: true });
+  } finally { await fsRetryRm(dir, { recursive: true, force: true }); }
+});
+
 test('干净的场景一条也不报；粒子的半透明、没有 environment 时的环境光是有效的', () => {
   const clean = [
     mesh({ roughness: 0.4, opacity: 1, transparent: false, clearcoat: 1 }),

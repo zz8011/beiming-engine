@@ -116,7 +116,7 @@ export default definePathtraceFilm(({ width, height, title }) => {
 ```
 `scene.wetness`、`scene.rain` 只对湿地面这类材质起作用，普通材质毫无变化。没写 `scene.rain` 就一滴雨也没有。雨不进反射。旧墙污渍、不用贴图的积水用 `SurfaceMaterial({ grime: { amount: 1, scale: 0.5 } })` 或 `({ wet: 0.2, puddles: { scale: 0.3, amount: 0.6 } })`。
 ### 自己写花纹（大理石、流动发光）
-自己写一段 WGSL：读 `i.wp`（世界坐标，米）、`i.uv`、`i.time`，写 `o.base / roughness / metallic / emissive / opacity / normal`。
+自己写一段 WGSL：读 `i.wp`（世界坐标，米）、`i.uv`、`i.time`，写 `o.base / roughness / metallic / emissive / opacity / normal`。物体会移动的，`i.wp` 换成 `i.wp - i.op`（`i.op` 是物体摆在哪），不然花纹在表面上滑；还会转的，把转角当参数传进去转回来。
 ```ts
   const MARBLE = new T.MaterialFunction('marble', { code: `
     let n = sin(i.wp.x * 31.0 + i.wp.y * 17.0) * sin(i.wp.z * 23.0 - i.wp.y * 41.0);
@@ -134,7 +134,11 @@ export default definePathtraceFilm(({ width, height, title }) => {
     o.emissive = vec3<f32>(0.1, 0.9, 1.0) * s * 8.0;` });
   ball.material.shader = FLOW.with({ Speed: 1.5 });
 ```
-参数在代码里写成 `$名字`。变量别叫 `p`（在粒子和体积函数里会重名）。写错了 `film check` 当场报。
+- 参数在代码里写成 `$名字`，最多占 8 格：两到四个数的一组占一格，单个数每四个占一格。变量别叫 `p`（在粒子和体积函数里会重名）。
+- 公用的小函数写在 `helpers: 'fn …'` 里。整部片的材质拼在一起编译，不同材质里的小函数不能同名，各加各的前缀。
+- 自己算的 `o.normal` 要朝看的人那一侧：`if (dot(n, i.ng) < 0.0) { n = -n; }`。反了不报错，玻璃这类透光的面整块全黑。
+
+别的写错了 `film check` 当场报。
 ### 淡出、半透明：按位置抖点
 ```ts
   const FADE = new T.MaterialFunction('fade', { params: { Alpha: 1 }, code: `
@@ -173,7 +177,7 @@ export default definePathtraceFilm(({ width, height, title }) => {
   const rim = new T.RectAreaLight(0x9fc0ff, 2500, 0.15, 1);
   rim.card = false; rim.position.set(1, 0.6, -0.9); rim.lookAt(0, 0.2, 0); scene.add(rim);
 ```
-灯越大影越软；总光量是亮度乘面积。`card = false` 是灯板不入镜。曝光每加 1 暗一半。`SkyColor`、`SkyGradient` 这类 `environment` 一在，`AmbientLight`、`HemisphereLight` 就没效果。
+灯越大影越软；总光量是亮度乘面积。`card = false` 是灯板不入镜，但光滑的玻璃、镜面里仍会照出一片亮噪点：把灯挪到反射照不见的地方，或者就让 `card = true`，反射是干净的。曝光每加 1 暗一半。`SkyColor`、`SkyGradient` 这类 `environment` 一在，`AmbientLight`、`HemisphereLight` 就没效果。
 ### 聚光和灯泡
 ```ts
   night(5);
