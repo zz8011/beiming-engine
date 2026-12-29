@@ -248,6 +248,26 @@ export default definePathtraceFilm(({ width, height, title }) => {
   });
 ```
 对焦距离是米，`fStop` 越小越虚；虚化主要靠“主体近、背景远”。没有 `setFocalLength`，`camera.zoom` 不起作用，改 `fov`。起手场景是自动曝光，要做淡出得换成手动曝光（日光约 EV 13）。
+### 快动作的拖影：同一件东西叠 8 份
+渲染程序没有动态模糊。动得快的东西放 8 份，时间错开在快门里，每条光路只看见其中一份，影子也跟着虚：
+```ts
+  const N = 8, SHUTTER = 0.5 / 24;   // 快门开半帧
+  const SMEAR = new T.MaterialFunction('smear', { code: `
+    o.opacity = select(0.0, 1.0, (RNG_INDEX + (RNG_SEED >> 7u)) % u32(i.custom.y) == u32(i.custom.x));` });
+  const red = new T.MeshPhysicalMaterial({ color: 0xb01818, roughness: 0.25, clearcoat: 1, alphaTest: 0.5 }); red.shader = SMEAR.with();
+  const at = (t: number) => new T.Vector3(0.5 * Math.sin(t * 9), 0.3 + 0.12 * Math.cos(t * 18), 0.2);   // 第 t 秒在哪
+  const copies = Array.from({ length: N }, () => { const m = put(new T.Mesh(new T.SphereGeometry(0.05, 64, 48), red), 0, 0, 0); m.movable = true; return m; });
+  onFrame.push((t) => {
+    const n = at(t - SHUTTER / 2).distanceTo(at(t + SHUTTER / 2)) > 0.01 ? N : 1;   // 快门里挪不到 1 厘米，只放一份
+    copies.forEach((m, k) => {
+      m.visible = k < n; m.customData = [k, n, 0, 0];
+      m.position.copy(at(t + ((k + 0.5) / n - 0.5) * SHUTTER)); m.position.z += n > 1 ? 0.003 * k : 0;   // 朝镜头各错开 3 毫米
+    });
+  });
+```
+- “慢的时候只放一份”和“错开几毫米”都别省：几份贴在一起会漏光，方块的正面整个看不见。两个数按你的东西大小改。
+- 最多 8 份：一条光路只穿得过 16 层面，一份占前后两层，再多会露出实心的一块。碗、罐这种里外两层壁的放 4 份。
+- 现成模型：`functions` 里挂 `SMEAR.with()`，再把模型文件里那个材质的 `alphaMode` 写成 `"MASK"`。不写的话是一串实心的。
 
 ## 烟、火、雨水
 烟火类按时间算，单抽任一帧都和整片一致。
@@ -388,7 +408,7 @@ export default definePathtraceFilm(({ width, height, title }) => {
 | `sheen`、`anisotropy`、`iridescence`、`specularColor`、`reflectivity`、`envMapIntensity` | 没变化 | 拉丝自己写 `MaterialFunction`（模版 `brushed tungsten`） |
 | `bumpMap`、`displacementMap`、`wireframe`、`MeshToonMaterial` | 没变化 | `normalMap`、改顶点；卡通画风换路线 |
 | 白天的 `MeshBasicMaterial`（不受光的平涂色块）直接写颜色 | 几乎全黑 | 颜色乘 10000 左右：`new T.Color(0xffd080).multiplyScalar(10000)`；`night()` 里乘 8 左右 |
-| `motionBlur`（写成数字或 `true` 直接渲不出来）、`lensFlare`、`sharpen`、`tonemapper.type`、`toneMapping`、`colorGrading.gain/gamma/offset`、拼错的后期键名 | 没变化 | 见「调色和后期」；动态模糊没有替代 |
+| `motionBlur`（写成数字或 `true` 直接渲不出来）、`lensFlare`、`sharpen`、`tonemapper.type`、`toneMapping`、`colorGrading.gain/gamma/offset`、拼错的后期键名 | 没变化 | 见「调色和后期」；动态模糊见「快动作的拖影」 |
 | `camera.zoom` | 没变化 | `camera.fov` |
 | 有 `environment` 时的 `AmbientLight` / `HemisphereLight` | 没效果，没设过曝光时整幅可能惨白 | 调天空强度，或补一盏面光 |
 | 太阳关了以后（`night()`、影棚）暗色的 `scene.background` | 几乎纯黑 | 颜色乘 100：`new T.Color(0x202830).multiplyScalar(100)`；有太阳时直接写颜色，乘了会一片死白 |

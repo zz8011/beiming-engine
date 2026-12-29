@@ -97,7 +97,7 @@ const EXTRA_POST = {
 };
 
 const POST = [
-  [p => p.motionBlur !== undefined && p.motionBlur?.amount !== 0, ['motionBlur'], '动态模糊（post.motionBlur）', '渲染程序不支持，删掉；写成数字或 true 会直接渲不出来'],
+  [p => p.motionBlur !== undefined && p.motionBlur?.amount !== 0, ['motionBlur'], '动态模糊（post.motionBlur）', '渲染程序不支持，删掉；快动作要拖影，照 routes/d-pathtrace/LOOKDEV.md「快动作的拖影」叠几份。写成数字或 true 会直接渲不出来'],
   [p => set(p.tonemapper?.type) && p.tonemapper.type !== 'ue-filmic', [], 'post.tonemapper.type（只有一套胶片曲线）', '用 tonemapper 的 slope / toe / shoulder 调曲线'],
   [p => ['gain', 'gamma', 'offset'].some(k => p.colorGrading?.[k] !== undefined), ['colorGrading.gain', 'colorGrading.gamma', 'colorGrading.offset'], 'post.colorGrading 的 gain / gamma / offset', '用 contrast、saturation、shadowsGain'],
   [p => set(p.lensFlare), ['lensFlare'], '镜头光晕（post.lensFlare）', '用 bloom.intensity'],

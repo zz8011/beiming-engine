@@ -123,6 +123,7 @@ test('渲染报错取出真正的那一行，不取 RUST_BACKTRACE 那句', () =
   assert.equal(pathtraceReason(wgsl), "Shader 'particles' parsing error: redefinition of `p`（出错的那一行：var p = 1;）。这个名字已经有人用了（别的自写材质、自带材质里的小函数）：改个名，比如前面加上材质名");
   assert.match(pathtraceReason('Error: material function many: parameters exceed 8 vec4'), /参数超过 8 格/);
   assert.match(pathtraceReason('Error: engine.environment: invalid type: boolean `true`, expected f32'), /别的类型/);
+  assert.match(pathtraceReason('Error: interrupted\n    at set (eval_script:4527:159)'), /每帧只给 50 毫秒/);
   const type = `Shader validation error: Function [123] 'mf_x' is invalid\n     ┌─ pathtrace+functions:1087:1\n     │  \n1087 │ ╭ fn mf_x(i: MatIn) -> MatOut {\n1089 │ │     o.base = 0.5;\n     │ │     ^^^^^^   ^^^ naga::ir::Expression [5]\n1092 │ │ }\n     │ ╰─^ naga::ir::Function [123]\n     │  \n     = The type of [5] doesn't match the type stored in [4]\n`;
   assert.equal(pathtraceReason(type), "Shader validation error: Function [123] 'mf_x' is invalid：等号两边的类型不一样，颜色、法线要写成 vec3<f32>(…)，粗糙度、金属度是一个小数（出错的那一行：o.base = 0.5;）");
   assert.equal(pathtraceReason('Error: group_1: needs a shape\n    at sync (eval_script:1:1)\n'), 'Error: group_1: needs a shape');
