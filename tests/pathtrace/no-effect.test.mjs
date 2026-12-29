@@ -33,9 +33,9 @@ test('场景里渲染程序没照写的画的设置，每一类各报一条', ()
   }
 });
 
-test('材质参数拼错、写了天空环境图：点名；认识的参数不提', () => {
+test('材质参数拼错、写了天空环境图：点名；认识的参数、照现成材质抄的普通对象不提', () => {
   class Std { isMaterial = true; roughness = 1; side = 'front'; constructor(p = {}) { Object.assign(this, p); } }
-  const list = noEffectInScene({ scene: scene([{ material: new Std({ roughnes: 0.9, roughness: 0.2, sheen: 1 }) }, { material: new Std({ side: 'double' }) }], { environment: { kind: 'hdri' } }) });
+  const list = noEffectInScene({ scene: scene([{ material: new Std({ roughnes: 0.9, roughness: 0.2, sheen: 1 }) }, { material: new Std({ side: 'double' }) }, { material: { ...new Std() } }], { environment: { kind: 'hdri' } }) });
   assert.deepEqual(list.map(n => n.what.replace(/（.*/, '')), ['绒面', '材质参数 roughnes', '天空环境图']);
 });
 
@@ -63,21 +63,22 @@ globalThis.__threert = { setup() { __BEIMING_PT_MOD__.setup(); }, setState(json)
   } finally { await fsRetryRm(dir, { recursive: true, force: true }); }
 });
 
-test('场景代码跑不通：照样从头补帧，但说得清是跑不通', async () => {
+test('场景代码跑不通：照样从头补帧，但说得清是跑不通；一打开就跑不通的，写错的设置照样点名', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-broken-'));
-  const inspect = async (name, body) => {
+  const inspect = async (name, body, sync = '') => {
     const file = path.join(dir, `${name}.js`);
     fs.writeFileSync(file, `globalThis.__BEIMING_FILM_BOOT__ = {"fps":24,"film":{"id":"broken","output":{"frameCount":6}}};
-const scene = { traverse() {} };
+const scene = { traverse() {}, environment: { kind: '${name}' } };
 globalThis.__BEIMING_PT_MOD__ = { setup: () => ({ scene }) };
-globalThis.__threert = { setup() { __BEIMING_PT_MOD__.setup(); }, setState() { ${body} }, seek() {}, sync() {} };
+globalThis.__threert = { setup() { __BEIMING_PT_MOD__.setup(); }, setState() { ${body} }, seek() {}, sync() { ${sync} } };
 `);
-    const { fromStart, broken = false } = await inspectScene(file);
-    return { fromStart, broken };
+    const { fromStart, broken = false, noEffect } = await inspectScene(file);
+    return { fromStart, broken, noEffect: noEffect.map(n => n.what.replace(/（.*/, '')) };
   };
   try {
-    assert.deepEqual(await inspect('fine', ''), { fromStart: false, broken: false });
-    assert.deepEqual(await inspect('throws', "throw new Error('parameters exceed 8 vec4');"), { fromStart: true, broken: true });
+    assert.deepEqual(await inspect('fine', ''), { fromStart: false, broken: false, noEffect: [] });
+    assert.deepEqual(await inspect('throws', "throw new Error('parameters exceed 8 vec4');"), { fromStart: true, broken: true, noEffect: [] });
+    assert.deepEqual(await inspect('hdri', '', "throw new Error('not an object');"), { fromStart: true, broken: true, noEffect: ['天空环境图'] });
   } finally { await fsRetryRm(dir, { recursive: true, force: true }); }
 });
 

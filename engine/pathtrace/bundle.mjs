@@ -487,9 +487,9 @@ function splitBoot(code) {
 
 /**
  * 照渲染的走法打开场景包：引擎换成只收指令的假引擎（onCall 看得见每一条），跑完 setup。
- * 返回 frame(帧号, hideTexts) 跑一帧、built() 拿场景代码 setup 交出来的 { scene, camera }；不是场景包返回 null。
+ * onSetup 收场景代码 setup 交出来的 { scene, camera }：交给渲染程序那一步出错时也已经收到。返回 frame(帧号, hideTexts) 跑一帧；不是场景包返回 null。
  */
-async function openScene(bundlePath, code, end, boot, onCall, logs) {
+async function openScene(bundlePath, code, end, boot, onCall, logs, onSetup) {
   const sandbox = createSandbox(logs);
   sandbox.__BEIMING_FILM_BOOT__ = boot;
   sandbox.__engine = new Proxy({}, {
@@ -499,16 +499,14 @@ async function openScene(bundlePath, code, end, boot, onCall, logs) {
   vm.runInNewContext(code.slice(end + 2), sandbox, { filename: bundlePath, timeout: 60000 });
   const host = sandbox.__threert, mod = sandbox.__BEIMING_PT_MOD__;
   if (!host) return null;
-  let built = null;
   if (typeof mod?.setup === 'function') {
     const { setup } = mod;
-    mod.setup = (...args) => (built = setup.apply(mod, args));
+    mod.setup = (...args) => { const built = setup.apply(mod, args); onSetup?.(built); return built; };
   }
   // 渲染程序每进一次场景代码，都接着跑完 Promise 回调、再交一次场景
   const enter = async (method, ...args) => { host[method](...args); await promiseJobs(); host.sync(); };
   await enter('setup', boot.film.id, boot.film.pathtrace?.seed);
   return {
-    built: () => built,
     async frame(frame, hideTexts = false) {
       await enter('setState', JSON.stringify({ frame, hideTexts }), frame);
       await enter('seek', frame / boot.fps, 0);
@@ -611,7 +609,11 @@ export function inspectScene(bundlePath) {
 async function inspectCode(bundlePath, code) {
   const { end, readBoot } = splitBoot(code);
   const logs = [], found = new Map(), full = recorder();
-  let scans = 0;
+  let scans = 0, built = null;
+  const scan = () => {
+    scans++;
+    for (const hit of noEffectInScene(built ?? {})) found.set(hit.what, { ...hit, times: (found.get(hit.what)?.times ?? 0) + 1 });
+  };
   const result = fromStart => ({
     fromStart,
     noEffect: [...[...found.values()].filter(h => !h.always || h.times === scans).map(({ what, instead }) => ({ what, instead })), ...noEffectNotes(logs)],
@@ -620,12 +622,8 @@ async function inspectCode(bundlePath, code) {
   let count;
   try { count = readBoot().film.output.frameCount; } catch { return result(false); }   // 不是打包出来的场景包
   try {
-    const scene = await openScene(bundlePath, code, end, readBoot(), full.onCall, logs);
+    const scene = await openScene(bundlePath, code, end, readBoot(), full.onCall, logs, made => { built = made; });
     if (!scene) return result(false);
-    const scan = () => {
-      scans++;
-      for (const hit of noEffectInScene(scene.built() ?? {})) found.set(hit.what, { ...hit, times: (found.get(hit.what)?.times ?? 0) + 1 });
-    };
     const at = [], seen = rec => sha256(Buffer.from(rec.snapshot(), 'utf8'));
     scan();
     full.armed = true;
@@ -642,6 +640,7 @@ async function inspectCode(bundlePath, code) {
     }
     return result(false);
   } catch {
+    if (!scans) scan();   // 一打开就跑不通的，也要说出是哪样设置（天空环境图就是这样）
     return { ...result(true), broken: true };
   }
 }
