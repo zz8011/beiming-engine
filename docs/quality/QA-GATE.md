@@ -46,7 +46,7 @@
 ## 3. 期望值从哪来
 
 - **交付档位**：权威表是 `engine/production/profiles.json`（P05 维护，D07）。缺这个文件、缺某个档位或缺字段时，用 `engine/render/lib/qa-profiles.builtin.json` 的内置值兜底，**报告里逐项写 warn**，说明哪些值来自兜底。内置值与 D07 一致：默认 `web-1080p24`（1920×1080、24 fps、H.264 High、yuv420p、BT.709 有限范围且四项标注齐全、AAC-LC 48 kHz 立体声、−14 LUFS ±1 LU、真峰值 ≤ −1.0 dBTP）；另有 `master-1080p24`、`uhd-2160p24`、`vertical-1080x1920-30`、`broadcast-1080p25`（−23 LUFS ±0.5）、《北冥》专用 `beiming-1040p24`。
-- **作品描述 film.json**（v2，附录 C6）：帧数、画幅、镜头表（切点）、事件（声画同步）、`aigc`（D11 标识）、`audio.mode`（`none` 时不要求音轨），以及下面的 `qa` 段。
+- **作品描述 film.json**（v2，附录 C6）：帧数、画幅、镜头表（切点）、事件（声画同步）、`aigc`（D11 标识）、`audio.mode`（`none` 时不要求音轨，也不查响度和声画：出片时放的是一条静音音轨），以及下面的 `qa` 段。
 - 检查代码里不写死数字；阈值都在档位的 `visual`、`texts`、`plates`、`projection`、`sync`、`safeArea` 段，作品可在 film.json 的 `qa` 段按需覆盖（覆盖了什么，报告的「期望」一栏照实写出）。
 
 ### film.json 的 `qa` 段
@@ -89,7 +89,7 @@
 | `delivery.pix-fmt` | 硬门 | yuv420p（不是全范围的 yuvj420p） | 编码前 `scale` 做 full→tv 范围转换 |
 | `delivery.color` | 硬门 | `color_range=tv`，`colorspace`、`color_primaries`、`color_trc` 都是 bt709 | 像素与标签一起改：`scale=out_color_matrix=bt709:out_range=tv` 后接 `setparams=…`，再写四个 `-color_*` 参数（FFmpeg 8 实测：帧上没有原色 / 传递属性时只写编码器参数会是 unknown） |
 | `delivery.range-pixels` | 软项 | 标成有限范围时，抽 5 帧原尺寸 Y 平面，超出 16–235 的像素 < 1% | 抓「只改标签不改像素」 |
-| `delivery.audio-stream` | 硬门 | AAC（LC 为软项）、48 kHz、立体声；`audio.mode = "none"` 时不要求音轨 | 混音没进成片，或采样率不对 |
+| `delivery.audio-stream` | 硬门 | AAC（LC 为软项）、48 kHz、立体声；`audio.mode = "none"` 时不要求音轨，静音音轨也算对 | 混音没进成片，或采样率不对 |
 | `delivery.av-align` | 硬门 | 音画起点差、终点差都 ≤ 1 帧 | 混音时长要等于 帧数 ÷ 帧率 |
 | `delivery.loudness` | 硬门 | 对**最终文件**跑 ebur128（BS.1770 门限积分）：档位目标 ± 容差 | 在混音阶段算好增益；封装时别再跑会压动态的 loudnorm（craft/video.md §5.8） |
 | `delivery.true-peak` | 硬门 | 4 倍过采样真峰值 ≤ 档位上限 | AAC 会抬高样本间峰值，混音真峰值留在 −1.5 到 −2 dBTP |
