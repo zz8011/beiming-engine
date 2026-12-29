@@ -280,7 +280,7 @@ export function exec(cmd, args, o = {}) {
   const {
     cwd, env = process.env, label = path.basename(cmd), timeoutSec = 0, stallSec = 0, logFile = null, quiet = false, input = null,
     okCodes = [0], sweep = true, ipcStop = false, stopGraceMs = STOP_GRACE_MS, killGraceMs = 2500, forceWaitMs = 2000, killTree: killTreeFn = killTree,
-    onStdoutLine = null, onStop = null, onStopped = null, signal = null,
+    onStdoutLine = null, onStderrLine = null, onStop = null, onStopped = null, signal = null,
   } = o;
   if (signal?.aborted) return Promise.reject(abortError(signal, label));
   const resolved = which(cmd);
@@ -300,7 +300,7 @@ export function exec(cmd, args, o = {}) {
     const child = spawn(resolved, args, { cwd, env, detached: !WIN, shell: useShell, windowsHide: true, stdio: [input === null ? 'ignore' : 'pipe', 'pipe', 'pipe', ...(ipcStop ? ['ipc'] : [])] });
     const entry = { child, label, ipcStop, stopGraceMs, killGraceMs, forceWaitMs, killTree: killTreeFn, ipcSent: false, stopNotified: false, onStop, onStopped, stopping: null };
     active.add(entry);
-    let stdout = '', stderr = '', stdoutCarry = '', last = performance.now(), done = false, why = null;
+    let stdout = '', stderr = '', last = performance.now(), done = false, why = null;
     const tail = s => s.length > 400000 ? s.slice(-400000) : s;
     const stop = reason => {
       if (done || why) return;
@@ -312,19 +312,20 @@ export function exec(cmd, args, o = {}) {
       });
     };
     const onAbort = () => stop('abort');
+    // 按行转交（onStdoutLine / onStderrLine）：半行先留着，等下一段或进程结束
+    const carry = new Map();
+    const passLines = (onLine, s, end = false) => {
+      if (!onLine) return;
+      const lines = ((carry.get(onLine) ?? '') + s).split(/\r?\n/);
+      carry.set(onLine, end ? '' : lines.pop());
+      for (const line of lines) if (line || !end) onLine(line, onAbort);
+    };
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
     const onData = (buf, isErr) => {
       last = performance.now();
       const s = buf.toString();
-      if (isErr) stderr = tail(stderr + s);
-      else {
-        stdout = tail(stdout + s);
-        if (onStdoutLine) {
-          const lines = (stdoutCarry + s).split(/\r?\n/);
-          stdoutCarry = lines.pop();
-          for (const line of lines) onStdoutLine(line, () => stop('abort'));
-        }
-      }
+      if (isErr) stderr = tail(stderr + s); else stdout = tail(stdout + s);
+      passLines(isErr ? onStderrLine : onStdoutLine, s);
       if (log) log.write(s);
       // 并行的另一步已经失败、这个子进程是被叫停的：它收尾时那几句只进日志，别排在真正的原因前面
       if (!quiet && !signal?.aborted) process.stderr.write(s);
@@ -339,7 +340,8 @@ export function exec(cmd, args, o = {}) {
       if (done) return;
       done = true;
       if (signal) signal.removeEventListener('abort', onAbort);
-      if (onStdoutLine && stdoutCarry) { const rem = stdoutCarry; stdoutCarry = ''; onStdoutLine(rem, () => stop('abort')); }
+      passLines(onStderrLine, '', true);
+      passLines(onStdoutLine, '', true);
       timers.forEach(t => { clearTimeout(t); clearInterval(t); });
       const seconds = Math.max(0, (performance.now() - t0) / 1000);
       const settle = async () => {

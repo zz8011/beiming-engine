@@ -200,14 +200,26 @@ function pickContrastFrames(textsPath) {
   return [...picked].sort((a, b) => a - b);
 }
 
+// 自写的着色代码有语法错时，渲染程序把它们全部去掉、照样画、照样应答成功，只在错误输出里说这一句
+const DROPPED = /functions do not compile, so it is drawn without them: (?:.*?\berror: )?(?:chars [\d.]+: )?(.+?)(?:, expected .*)?$/;
+
 // 渲染程序的报错里取真正的那一行：着色代码编译错误取 parsing / validation error 那几行，脚本错误去掉调用栈。
 // 崩掉时最后一行永远是「run with RUST_BACKTRACE=1」，原因在前面
 export function pathtraceReason(text) {
   const lines = String(text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  const shader = lines.find(l => /(parsing|validation) error:/i.test(l) && !/^wgpu error/i.test(l));
+  const syntax = lines.map(l => DROPPED.exec(l)?.[1]).find(Boolean);
+  const shader = syntax ? `自写的着色代码有语法错：${syntax}` : lines.find(l => /(parsing|validation) error:/i.test(l) && !/^wgpu error/i.test(l));
   if (shader) {
-    const source = lines.map(l => /^\d+\s*│\s*(.+)/.exec(l)?.[1]).filter(Boolean).at(-1);
-    return `${shader}${source ? `（出错的那一行：${source}）` : ''}`;
+    // 源码片段里带行号的是代码，出错的是下面画了 ^ 的那一行；类型错误的原因写在最后的「= …」里
+    let last = null, source = null;
+    for (const l of lines) {
+      const code = /^\d+\s*[│|][│╭╰─\s]*(.+)/.exec(l)?.[1];
+      if (code) last = code;
+      else if (last && !source && l.includes('^') && !l.includes('╰')) source = last;
+    }
+    source ??= last;
+    const why = lines.map(l => /^= (?!note:)(.+)/.exec(l)?.[1]).find(Boolean);
+    return `${shader}${why ? `：${why}` : ''}${source ? `（出错的那一行：${source}${syntax ? '；也可能是它上一行少了分号或括号' : ''}）` : ''}`;
   }
   const panic = lines.findIndex(l => l.includes('panicked at '));
   if (panic >= 0) return lines.slice(panic + 1).filter(l => !/^(note:|at )/.test(l)).slice(0, 4).join(' ') || null;
@@ -240,7 +252,7 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
   const seenMeterIds = new Set();
   const results = new Map();
   let adapter = null, traceMs = 0, completedGpuMs = 0, completedFrames = 0;
-  let readySeen = false, timingInvalid = false, overflowed = false, frozen = false, finalized = false, firstJobError = null;
+  let readySeen = false, timingInvalid = false, overflowed = false, frozen = false, finalized = false, firstJobError = null, dropped = null;
   const writeUsage = usage => {
     if (!usageFile) return;
     try { writeUsageFile(usageFile, { schemaVersion: 1, command: 'pathtrace serve', usage }); } catch { /* 写不了按不完整处理 */ }
@@ -279,6 +291,14 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
     writeUsage({ gpuSeconds: 0, renderedFrames: 0, final: false });
     addUsageRecord(ctx, usageFile);
   }
+  // 去掉自写着色代码照样画出来的图是错的：当场停，一张也不收
+  const onStderrLine = (line, stopNow) => {
+    if (!dropped && !DROPPED.test(line)) return;
+    dropped ??= { job: jobs.find(j => !results.has(j.id)) ?? jobs.at(-1), lines: [] };
+    dropped.lines.push(line);
+    freeze();
+    if (/^\s*\d+\s*\|/.test(line)) stopNow?.();   // 写着源码的那一行到了再停，报错里要用
+  };
   const onStdoutLine = (raw, stopNow) => {
     const line = String(raw || '').trim();
     if (!line) return;
@@ -288,8 +308,9 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
     if (msg.ready && !frozen && !readySeen) readySeen = true;
     if (msg.id === undefined) return;
     results.set(msg.id, msg);
+    if (dropped) stopNow?.();
     if (frozen) return;   // 停止/失败后清理期间晚到的应答一律不记，那几帧也不进缓存：下次重渲，用量才对得上
-    if (msg.ok) onFrame?.(msg.id);   // 渲染程序写完图才应答
+    if (msg.ok) setImmediate(() => { if (!dropped) onFrame?.(msg.id); });   // 渲染程序写完图才应答；晚一步收，等同一时刻的错误输出先读到
     if (msg.ok === false) {
       firstJobError ??= { msg, line };
       freeze();
@@ -317,6 +338,7 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
   // 任务号对到帧号；崩掉时没有应答，出事的是第一个还没应答的任务
   const failJob = (job, reason) => ctx.fail(EXIT.RUN, 'pathtrace-job-failed', `光追第 ${job?.seq ?? '?'} 帧渲不出来：${reason}`,
     ctx.currentStep ? `完整输出见 ${ctx.relLog(ctx.currentStep)}` : null);
+  const failDropped = () => failJob(dropped.job, pathtraceReason(dropped.lines.join('\n')));
   const failReply = () => failJob(jobs.find(j => j.id === firstJobError.msg.id), pathtraceReason(firstJobError.msg.error) || firstJobError.line.slice(0, 200));
 
   if (ctx.signal?.aborted) {
@@ -328,12 +350,13 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
     r = await ctx.exec(rt.exe, ['serve', '--presets', presetsDir], {
       label, input, quiet: true, timeoutSec, stallSec: ctx.opts?.stall || 600,
       ...(ctx.signal ? { signal: ctx.signal } : {}),
-      onStdoutLine,
+      onStdoutLine, onStderrLine,
       onStop: () => freeze(),
       onStopped: res => { finalize(Boolean(res?.exited)); onStopped?.(); },
     });
   } catch (e) {
     finalize(e?.details?.exited !== false);
+    if (dropped) failDropped();
     if (firstJobError) failReply();
     const crash = e?.short === 'step-failed' && e.details?.stderr?.includes('panicked at ') ? pathtraceReason(e.details.stderr) : null;
     if (crash) failJob(jobs.find(j => !results.has(j.id)), crash);
@@ -347,8 +370,9 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
   if (!readySeen && seenMeterIds.size === 0 && r?.stdout) {
     for (const line of String(r.stdout).split(/\r?\n/)) onStdoutLine(line);
   }
-  if (firstJobError) {
+  if (dropped || firstJobError) {
     finalize(r?.exited !== false);
+    if (dropped) failDropped();
     failReply();
   }
   if (completedFrames !== meterIds.size) timingInvalid = true;

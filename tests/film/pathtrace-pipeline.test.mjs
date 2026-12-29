@@ -118,6 +118,13 @@ if (sub === 'serve' && process.argv[2] === '--presets') {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000);
     }
     const job = JSON.parse(line);
+    // 自写的着色代码有语法错：渲染程序去掉它们照样画、照样应答成功，只在错误输出里说一句
+    if (job.state?.frame === Number(process.env.MOCK_PT_DROPPED_AT)) {
+      const nap = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 80);   // 真渲一帧要几十毫秒，前后两帧不会挤在一起
+      nap();
+      fs.writeSync(2, "[game error] this scene's material, volume or geometry functions do not compile, so it is drawn without them: the kernel's WESL: error: chars 9..10: unexpected token \`identifier \`o\`\`, expected \`;\`\\n    --> package::kernel:1131:5\\n     |\\n1131 |     o.base = vec3<f32>(n);\\n     |     ^ chars 9..10\\n");
+      nap();
+    }
     fs.appendFileSync(CALLS, JSON.stringify(job) + '\\n');
     writeTestPng(job.out, job.width, job.height, job.state?.frame ?? 0, Boolean(job.state?.hideTexts));
     process.stdout.write(JSON.stringify({ id: job.id, ok: true, stats: { timings_ms: { trace_ms: 4.2 } } }) + '\\n');
@@ -679,6 +686,16 @@ test('真打包器：渲到一半停下，渲好的帧下次接着用，只渲�
   await half(10, () => build({ width: 80 }));
   setScene(REAL_SCENE.replace('[12, 8, 20, 6]', '[13, 8, 20, 6]'));
   assert.equal((await build({ width: 80 })).rendered, 36);
+}));
+
+test('真打包器：自写着色代码有语法错，渲染程序去掉它们照样画：当场停、说出是哪一行，画错的帧不进缓存', () => withRealBundler(async ({ stills }) => {
+  process.env.MOCK_PT_DROPPED_AT = 22;
+  try {
+    await assert.rejects(() => stills([20, 21, 22, 23]), e => e.short === 'pathtrace-job-failed'
+      && /第 22 帧渲不出来：自写的着色代码有语法错：unexpected token `identifier `o``（出错的那一行：o\.base = vec3<f32>\(n\);；也可能是它上一行少了分号或括号）/.test(e.message));
+    await assert.rejects(() => stills([22]), /语法错/, '画错的那张没进缓存，再出一次还是要拦');
+  } finally { delete process.env.MOCK_PT_DROPPED_AT; }
+  assert.equal((await stills([20, 21, 22, 23])).rendered, 2, '出错之前渲好的两帧照用');
 }));
 
 test('真打包器：按新采样数渲好的帧，写进缓存时中途停掉，之后不会被当成原来采样数的帧', () => withRealBundler(async ({ setFilm, build, stills, outRoot }) => {

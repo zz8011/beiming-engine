@@ -104,5 +104,7 @@ test('场景库打印的 unsupported / mapped 提示换成中文和替代写法'
 test('渲染报错取出真正的那一行，不取 RUST_BACKTRACE 那句', () => {
   const wgsl = `thread 'main' panicked at x.rs:1:1:\nwgpu error: Validation Error\n\nCaused by:\n  In Device::create_shader_module\n\nShader 'particles' parsing error: redefinition of \`p\`\n   │\n99 │   var p = 1;\n   │       ^ redefinition\n\nnote: run with \`RUST_BACKTRACE=1\` environment variable to display a backtrace\n`;
   assert.equal(pathtraceReason(wgsl), "Shader 'particles' parsing error: redefinition of `p`（出错的那一行：var p = 1;）");
+  const type = `Shader validation error: Function [123] 'mf_x' is invalid\n     ┌─ pathtrace+functions:1087:1\n     │  \n1087 │ ╭ fn mf_x(i: MatIn) -> MatOut {\n1089 │ │     o.base = 0.5;\n     │ │     ^^^^^^   ^^^ naga::ir::Expression [5]\n1092 │ │ }\n     │ ╰─^ naga::ir::Function [123]\n     │  \n     = The type of [5] doesn't match the type stored in [4]\n`;
+  assert.equal(pathtraceReason(type), "Shader validation error: Function [123] 'mf_x' is invalid：The type of [5] doesn't match the type stored in [4]（出错的那一行：o.base = 0.5;）");
   assert.equal(pathtraceReason('Error: group_1: needs a shape\n    at sync (eval_script:1:1)\n'), 'Error: group_1: needs a shape');
 });
