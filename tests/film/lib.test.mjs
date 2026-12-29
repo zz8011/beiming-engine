@@ -523,7 +523,7 @@ test('本片字体子集（A 模版写了 fonts）：没生成时 build 在开�
     const view = () => ({ route: 'a', dir: w.dir, relDir: w.rel, raw: JSON.parse(fs.readFileSync(path.join(w.dir, 'film.json'), 'utf8')) });
     const r = fontsCheck(view());
     assert.equal(r.ok, false);
-    assert.ok(r.hint.includes(`node tools/fonts/subset.mjs ${w.rel}`), r.hint);
+    assert.ok(r.hint.includes(`beiming fonts subset ${w.rel}`), r.hint);
     assert.deepEqual(fs.readdirSync(w.dir).sort(), before, '只核对：不写作品目录、不建 out/');
     // 字体声明写错（texts 用了没声明的字族）：同样退出码 4，信息来自字体工具
     fs.writeFileSync(path.join(w.dir, 'film.json'), JSON.stringify({ ...view().raw, texts: [{ id: 'x', text: '晨', font: 'No Such Family' }] }));

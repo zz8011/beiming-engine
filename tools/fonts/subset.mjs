@@ -23,7 +23,7 @@ export function readFilm(dir) {
   if (!fs.existsSync(fj)) throw new CliError('usage.not-a-film', `${rel(dir)} 下没有 film.json`, '参数要给作品目录，例如 films/chendu');
   let film;
   try { film = readFilmDocument(fj).value; } catch (e) { throw new CliError('contract.film-json', `${rel(fj)} 不是合法 JSON：${e.message}`, '修好 JSON 语法后重跑'); }
-  const bad = m => new CliError('contract.film-fonts', `${rel(fj)}：${m}`, '写法见 node tools/fonts/subset.mjs --help');
+  const bad = m => new CliError('contract.film-fonts', `${rel(fj)}：${m}`, '写法见 beiming fonts subset --help');
   const { fonts, texts } = film;
   if (!Array.isArray(fonts) || !fonts.length) throw bad('缺 fonts（字族 → 锁定原始字体的对应）：画面上有字就必须声明');
   if (!Array.isArray(texts)) throw bad('缺 texts（画面文字白名单）');
@@ -169,7 +169,7 @@ export const command = defineCommand({
 
     if (ctx.opts.check) {
       const stale = checkExisting(outDir, items);
-      if (stale.length) throw new CliError('contract.subset-stale', `字体子集过期：${stale.join('；')}`, `重跑 node tools/fonts/subset.mjs ${rel(dir)}`);
+      if (stale.length) throw new CliError('contract.subset-stale', `字体子集过期：${stale.join('；')}`, `重跑 beiming fonts subset ${rel(dir)}`);
       ctx.log.info(`✓ ${rel(outDir)} 覆盖 film.json 的全部文字`);
       return { data: { film: filmId, fonts: items.map(it => ({ family: it.family, codepoints: it.cps.length })) } };
     }

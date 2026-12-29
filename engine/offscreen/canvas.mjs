@@ -147,7 +147,7 @@ export async function loadFilmFonts(dir) {
   await loadCanvas();
   let M;
   try { M = parseFontsManifest(JSON.parse(readFileSync(join(dir, 'fonts.json'), 'utf8'))); }
-  catch (e) { throw e instanceof GlyphError ? e : new GlyphError(`找不到或读不了字体清单 ${join(dir, 'fonts.json')}（${e.message}）：先跑 node tools/fonts/subset.mjs <作品目录>`); }
+  catch (e) { throw e instanceof GlyphError ? e : new GlyphError(`找不到或读不了字体清单 ${join(dir, 'fonts.json')}（${e.message}）：先跑 beiming fonts subset <作品目录>`); }
   for (const f of M.fonts) {
     const abs = resolve(join(dir, f.file));
     if (!(await registerSkiaFont(abs, f.family))) {

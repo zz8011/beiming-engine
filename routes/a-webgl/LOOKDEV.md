@@ -35,7 +35,7 @@
 用正片代码出图，不用参考图拼贴、不用别的工具画：
 
 ```sh
-node tools/fonts/subset.mjs films/<名>
+beiming fonts subset films/<名>
 beiming film stills films/<名> --times 1.5,3.6,6.5                    # 钥匙帧 + 联系表，在 out/<运行号>/stills/
 beiming film stills films/<名> --times 1.5,6.5 --query sil=1          # 剪影检查（三维主体涂黑、白底、不过后期）
 ```
