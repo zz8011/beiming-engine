@@ -269,7 +269,7 @@ export async function r3dRender(rt, spec, args, { label, logFile, timeoutMs, env
         } catch { /* 不是统计行 */ }
       }
       if (/\bERROR\b/.test(l) || /^beiming_r3d(?:\s+render)?:\s*(?:error\b|[1-9]\d*\s+errors?\b)/i.test(trimmed)) { errors.push(trimmed); errorTail = 8; log(`  │ ${l}`); return; }
-      if (errorTail > 0 && trimmed) { errors[errors.length - 1] += `\n${trimmed}`; errorTail--; return; }
+      if (errorTail > 0 && trimmed && !/^APPLIED\b/.test(l)) { errors[errors.length - 1] += `\n${trimmed}`; errorTail--; return; }
       if (/^APPLIED\b/.test(l)) { applied = trimmed; log(`  │ ${trimmed}`); }
       if (/REFUSED/.test(l)) log(`  │ ${trimmed}`);
       if (/SystemInfo/.test(l) && !sysinfo) sysinfo = trimmed;
@@ -669,7 +669,7 @@ async function run(ctx) {
         ? `（帧 ${Array.isArray(i.frames) ? i.frames.join('–') : i.frames}）`
         : i?.at !== undefined ? `（${Number(i.at).toFixed(2)} 秒）` : '';
       for (const i of issues) log(`  ${/^(?:error|P[01])$/i.test(rank(i)) ? '✗' : '!'} [${rank(i) || '?'}] ${i?.says ?? JSON.stringify(i)}${whereOf(i)}`);
-      if (c.code !== 0 || severe.length) throw fail(EXIT.CONTRACT, 'r3d-check', `运行时自带的成片检查发现严重问题 ${severe.length || '（退出码 1）'} 项`, `看 ${repoRel(out)} 与 ${repoRel(join(runDir, 'contact.jpg'))}，修好后重渲`);
+      if (c.code !== 0 || severe.length) throw fail(EXIT.CONTRACT, 'r3d-check', `运行时自带的成片检查发现严重问题 ${severe.length || '（退出码 1）'} 项${severe.length ? `：${severe.slice(0, 3).map(i => `${i?.says ?? JSON.stringify(i)}${whereOf(i)}`).join('；')}${severe.length > 3 ? '……' : ''}` : ''}`, `看 ${repoRel(out)} 与 ${repoRel(join(runDir, 'contact.jpg'))}，修好后重渲`);
     } else record.checks.r3dCheck = { ran: false, status: 'not-run' };
     timing.evidence = now() - t;
     const evidence = ['check.json', 'framemd5.txt', 'contact.jpg'].filter(f => existsSync(join(runDir, f))).map(f => repoRel(join(runDir, f)));

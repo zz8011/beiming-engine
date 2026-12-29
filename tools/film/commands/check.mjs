@@ -22,7 +22,7 @@ import { OLD_PLATE } from '../../../engine/pathtrace/title.mjs';
 import { resolveProfile, framesAt } from '../lib/profiles.mjs';
 import { exec } from '../lib/proc.mjs';
 import { tryRenderPathtrace } from '../lib/pathtrace-steps.mjs';
-import { preflightVerdict, r3dInfo } from '../lib/native-steps.mjs';
+import { preflightVerdict, probeVerdict, r3dInfo } from '../lib/native-steps.mjs';
 import { qaInputs } from '../lib/deliver.mjs';
 import { pageTexts, sceneTexts, hiddenTextProblems } from '../lib/early-checks.mjs';
 import { BUILD_HINT, REINSTALL_HINT } from '../../../engine/native/runtime.mjs';
@@ -144,11 +144,8 @@ export async function checkCommand(opts, positionals) {
         const res = await exec(process.execPath, [path.join(ROOT, 'engine/render/native.mjs'), film.dir, '--run-dir', path.join(tmp, 'run'), '--at', firsts.join(','), '--json'],
           { cwd: ROOT, quiet: true, timeoutSec: 300, okCodes: [0, 1, 2, 3, 4], label: '原生试渲', env: { ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp } });
         const why = parseLast(res.stdout)?.error?.message || res.stderr.trim().split('\n').at(-1) || `退出码 ${res.code}`;
-        // REFUSED 是渲染程序说作品写错了；其余（没有显卡、起不来）不算作品的毛病
-        const wrong = /REFUSED\s+(.*)/s.exec(why)?.[1];
-        if (res.code === 0) add('render', 'pass', `试渲通过（第 ${firsts.join('、')} 帧）`);
-        else if (wrong && !/adapter|\bGPU\b/i.test(wrong)) add('render', 'fail', `试渲不通过：${wrong.trim()}`, { reason: true, hint: `改 ${film.relDir} 里的画面代码后重跑 film check` });
-        else add('render', 'info', `没有试渲：${why}`);
+        const { status, message, ...more } = res.code === 0 ? { status: 'pass', message: `试渲通过（第 ${firsts.join('、')} 帧）` } : probeVerdict(why, film.relDir);
+        add('render', status, message, more);
       } catch (e) { add('render', 'info', `没有试渲：${e.message}`); }
       finally { drop(); }
     }

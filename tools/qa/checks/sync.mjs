@@ -60,10 +60,10 @@ export async function runSync({ input, profile, film = null, events, probe = nul
   // 一个起音都没检出：多半是整条声音错位、混音没进成片或事件表不是这部片的，判硬失败
   const hard = list.filter(e => !e.soft);
   if (hard.length && rows.filter(r => r.deltaMs !== null && hard.some(e => e.id === r.id)).length === 0) {
-    finding(c, { key: 'none-at-all', message: `${hard.length} 个要求有声的事件一个起音都没检出`, hint: '确认成片封装的是这部片的混音、事件表帧号与这部片同源；再带声看一遍' });
+    finding(c, { key: 'none-at-all', message: `${hard.length} 个要求有声的事件一个起音都没检出：${hard.slice(0, 5).map(e => `${e.id}（第 ${e.frame ?? +(e.t * fps).toFixed(2)} 帧）`).join('、')}${hard.length > 5 ? '……' : ''}`, hint: '确认成片封装的是这部片的混音、事件表帧号与这部片同源；再带声看一遍' });
   }
   const ok = rows.filter(r => r.deltaMs !== null);
   c.value = ok.length ? `${ok.length}/${rows.length} 个事件检出起音，偏差 ${Math.min(...ok.map(r => r.deltaMs)).toFixed(1)} … ${Math.max(...ok.map(r => r.deltaMs)).toFixed(1)} ms` : `${rows.length} 个事件都没检出起音`;
-  c.evidence = { events: rows, sampleRate: sr, method: '全频带与高频强调两路 2 ms RMS 包络，取抬升 ≥ 9 dB 的局部峰，起音 = 峰前越过「底噪 + 20%」的位置' };
+  c.evidence = { events: rows, sampleRate: sr, method: `全频带、150–1000 Hz、1–4 kHz、4–12 kHz 四路 2 ms RMS 包络，取抬升 ≥ ${Y.minRiseDb ?? 8} dB 的局部峰，准点处有 ≥ 12 dB 的一下就只认它；起音 = 峰前越过「底噪 + 20%」的位置` };
   return { checks: [settle(c)] };
 }

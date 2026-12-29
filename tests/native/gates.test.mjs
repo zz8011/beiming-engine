@@ -151,6 +151,7 @@ test('成片检查（0.1.4 findings 格式）：findings 含 level=error → exi
     assert.equal(r.code, 4, r.err);
     const e = JSON.parse(r.out);
     assert.equal(e.error.code, 'contract.r3d-check');
+    assert.match(e.error.message, /严重问题 1 项：字幕超出画框（0\.1\.4 格式）（帧 22–50）$/);
     const record = JSON.parse(readFileSync(join(s.film, 'out', 'f014-err', 'run.json'), 'utf8'));
     assert.equal(record.checks.r3dCheck.ok, false);
     assert.deepEqual(record.checks.r3dCheck.issues, failCheck.findings);

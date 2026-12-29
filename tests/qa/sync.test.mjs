@@ -138,6 +138,12 @@ test('口型类（sync: "lip"）也只放宽到 2 帧：晚 3 帧照样不通过
   assert.equal(soft.code, 0);
 });
 
+test('要求有声的事件一声都没放：不通过，说出是哪几个事件、在第几帧', { skip }, () => {
+  const c = check(run([{ id: 'bell', frame: 54, audio: 'click' }]).env, 'sync.events');
+  assert.equal(c.status, 'fail');
+  assert.match(c.findings.find(f => f.status === 'fail').message, /^1 个要求有声的事件一个起音都没检出：bell（第 54 帧）$/);
+});
+
 test('声音早于结果帧：事件写在第 25 帧（声音早 41.7 ms），不通过', { skip }, () => {
   const r = run([{ id: 'early', frame: 25, audio: 'click' }]);
   assert.equal(check(r.env, 'sync.events').status, 'fail');
