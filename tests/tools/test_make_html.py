@@ -105,12 +105,17 @@ class MakeHtmlTests(unittest.TestCase):
     def test_bad_numbers_are_refused_in_one_plain_line(self):
         nan, inf = float('nan'), float('inf')
         for key, name, code, values in (('fps', '帧率', 2, ['24', 0, -1, True, nan, inf, [24]]), ('frames', '总帧数', 2, ['48', 0, -3, 1.5, True]),
-                                        ('width', '宽', 3, ['640', 0, inf]), ('duration', '时长', 3, [nan, inf, True])):
+                                        ('width', '宽', 3, ['640', 0, inf]), ('width', '宽', 2, [640.5]), ('height', '高', 2, [360.0]), ('duration', '时长', 3, [nan, inf, True])):
             for value in values:
                 with self.subTest(key=key, value=value):
                     got, page, err = self.make(**{key: value})
                     self.assertEqual((got, page, err.count('\n')), (code, None, 1), err)
                     self.assertIn(name, err)
+        for review in ('x', [1], {'pairs': 'x'}, {'pairs': [1]}):
+            with self.subTest(review=review):
+                got, page, err = self.make(review=review)
+                self.assertEqual((got, page, err.count('\n')), (2, None, 1), err)
+                self.assertIn('review', err)
         self.assertEqual(json.loads(self.written(fps=None, frames=None)[1])['frames'], 48, '没写的照旧按时长算')
 
     def page_html(self, meta, blank=False):

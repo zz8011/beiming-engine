@@ -219,17 +219,16 @@ export const forecast = {
     const inputs = qaInputs({ film: ctx.film, runDir: ctx.run.dir, width: size[0], height: size[1], filmEffective: ctx.filmEffective?.path, renderer: ctx.opts.renderer });
     const filmFile = inputs.filmFile || path.join(ctx.film.dir, 'film.json');
     // 小样是半分辨率：网页文字按作品画幅另开页面查
-    let missed = '';
-    const onMiss = why => { missed = why; };
+    const missed = new Map(), miss = what => why => missed.set(what, why);   // 文字可能查两遍，同一项只说一次
     const texts = () => (inputs.pageDir
-      ? pageTexts(ctx.exec, { filmFile, pageDir: inputs.pageDir, size, profile: ctx.profile, offscreen: inputs.offscreen, fps: ctx.fps }, { onMiss })
-      : inputs.texts ? Promise.all([sceneTexts(ctx.exec, { filmFile, textsFile: inputs.texts, profile: ctx.profile }, { onMiss }),
+      ? pageTexts(ctx.exec, { filmFile, pageDir: inputs.pageDir, size, profile: ctx.profile, offscreen: inputs.offscreen, fps: ctx.fps }, { onMiss: miss('文字') })
+      : inputs.texts ? Promise.all([sceneTexts(ctx.exec, { filmFile, textsFile: inputs.texts, profile: ctx.profile }, { onMiss: miss('文字') }),
         ctx.art.bundle ? hiddenTextProblems(ctx.film, ctx.art.bundle, inputs.texts) : []])
         .then(([a, b]) => (a ? [...a, ...b] : b.length ? b : null)) : null);
-    const [picture, sound, words] = await Promise.all([animaticPicture(ctx), animaticSound(ctx, mix), texts()]);
+    const [picture, sound, words] = await Promise.all([animaticPicture(ctx, miss('画面异常')), animaticSound(ctx, mix, miss('声画')), texts()]);
     const found = [...(picture || []), ...(sound || []), ...(words || [])];
     const wordsAs = words?.some(f => f.level === 'info' && f.check === 'texts.contrast') || !inputs.pageDir ? '文字（除了对比度）' : '文字';
-    const said = [forecastText(found, [...(picture ? ['画面异常'] : []), ...(sound ? ['声画'] : []), ...(words ? [wordsAs] : [])]), missed && `文字没查成，要到成片质检再看：${missed}`].filter(Boolean).join('\n');
+    const said = [forecastText(found, [...(picture ? ['画面异常'] : []), ...(sound ? ['声画'] : []), ...(words ? [wordsAs] : [])]), ...[...missed].map(([what, why]) => `${what}没查成，要到成片质检再看：${why}`)].join('\n');
     if (found.some(f => f.level === 'fail')) ctx.warn('forecast', said);
     else ctx.log(said);
     const of = level => found.filter(f => f.level === level).map(f => f.message);

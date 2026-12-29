@@ -97,26 +97,26 @@ const eventArgs = ctx => {
 
 const filmFileOf = ctx => ctx.filmEffective?.path || path.join(ctx.film.dir, 'film.json');
 /** 声画拿混音本身查：小样里的声音压得狠，压在门槛边上的起音会翻过来，说「会被拦」，整片却没事。 */
-const soundChecks = (ctx, wav) => qaChecks(ctx.exec, ['sync', wav, '--film', filmFileOf(ctx), ...eventArgs(ctx), ...profileArgs(ctx.profile)], ctx.signal ? { signal: ctx.signal } : {});
+const soundChecks = (ctx, wav, onMiss) => qaChecks(ctx.exec, ['sync', wav, '--film', filmFileOf(ctx), ...eventArgs(ctx), ...profileArgs(ctx.profile)], { onMiss, ...(ctx.signal ? { signal: ctx.signal } : {}) });
 
 /** 出整片：混音做完就查声画，有会被拦的当场停下，不等画面渲完。跳过成片质检的两种情况这里也跳过。 */
 export async function soundPrecheck(ctx, wav) {
   if (ctx.kind !== 'build' || ctx.opts.noQa || ctx.sizeWork || !wav || !fs.existsSync(wav)) return;
-  const checks = await soundChecks(ctx, wav);
+  const checks = await soundChecks(ctx, wav, why => ctx.warn('sound-picture-look', `声画这会儿没查成，画面照常接着渲，成片质检再查：${why}`));
   const { fail: bad = [], warn: notes = [] } = Object.groupBy(checks ? findingsOf(checks) : [], f => f.level);
   for (const f of notes) ctx.warn('sound-picture-look', f.message);   // 成片质检只说有几条要留意，这里逐条说
   if (bad.length) ctx.fail(4, 'sound-picture-sync', `声音和画面没对上，画面没有接着渲：${bad.map(f => f.message).join('；')}`, `改完先跑 beiming film mix ${ctx.film.relDir} 单独查声音`);
 }
 
 /** 小样的画面异常。半分辨率下边缘线、露底的位置和成片对不上（只是给人看的提醒），不在小样里报。 */
-export async function animaticPicture(ctx) {
+export async function animaticPicture(ctx, onMiss) {
   const checks = await qaChecks(ctx.exec, ['report', ctx.art.animatic, '--film', filmFileOf(ctx),
-    '--skip', 'delivery,texts,plates,projection,layer-a,sweep,sync', '--no-sheet', '--out', path.join(ctx.run.work, 'forecast'), ...profileArgs(ctx.profile)]);
+    '--skip', 'delivery,texts,plates,projection,layer-a,sweep,sync', '--no-sheet', '--out', path.join(ctx.run.work, 'forecast'), ...profileArgs(ctx.profile)], { onMiss });
   return checks && findingsOf(checks.filter(c => c.id.startsWith('visual.')), c => c.id === 'visual.edge-line' || c.id === 'visual.edge-clear');
 }
 /** 小样的声画。没有混音就没得查。 */
-export async function animaticSound(ctx, wav) {
-  const checks = wav && fs.existsSync(wav) ? await soundChecks(ctx, wav) : null;
+export async function animaticSound(ctx, wav, onMiss) {
+  const checks = wav && fs.existsSync(wav) ? await soundChecks(ctx, wav, onMiss) : null;
   return checks && findingsOf(checks);
 }
 

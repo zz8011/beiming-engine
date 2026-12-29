@@ -76,7 +76,8 @@ export function run(bin, args, { cwd, signal, capture = false, live, timeoutMs =
       try { p.stderr?.destroy(); } catch { /* 通道已关 */ }
     };
     const killHard = () => {
-      try { p.kill('SIGKILL'); } catch { /* 进程已退出 */ }
+      // 没启动起来的子进程没有进程号，这时叫停会停掉自己这一整组进程
+      try { if (p.pid) p.kill('SIGKILL'); } catch { /* 进程已退出 */ }
       destroyStdio();
     };
     const onAbort = () => {

@@ -54,7 +54,9 @@ test('混音完先查声画：会被拦的当场停（退出码 4），提醒和
     const told = [];
     await soundPrecheck(buildCtx(async () => envelope([check('sync.events', note('事件 door：没测到起音'))]), { warn: (code, m) => told.push(m) }), wav);
     assert.deepEqual(told, ['事件 door：没测到起音']);
-    await soundPrecheck(buildCtx(async () => ({ code: 3, stdout: '' })), wav);
+    told.length = 0;
+    await soundPrecheck(buildCtx(async () => ({ code: 3, stdout: '' }), { warn: (code, m) => told.push(m) }), wav);
+    assert.match(told.join(), /声画这会儿没查成.*成片质检再查.*退出码 3/);
     const never = async () => assert.fail('这种情况不该查');
     await soundPrecheck(buildCtx(never, { opts: { noQa: true } }), wav);
     await soundPrecheck(buildCtx(never, { sizeWork: true }), wav);
@@ -173,6 +175,9 @@ test('小样画面：半分辨率下位置对不上的提醒不报；声画拿�
     assert.deepEqual([asked.slice(1, 3), sound.map(f => f.message)], [['sync', wav], ['声音早了 68.4 ms']]);
   } finally { await fsRetryRm(wav, { force: true }); }
   assert.equal(await animaticSound(buildCtx(async () => assert.fail('没有混音，不该查')), null), null);
+  const missed = [], broken = buildCtx(async () => ({ code: 3, stdout: '' }));
+  assert.equal(await animaticPicture({ ...broken, art: { animatic: '/x.mp4' }, run: { work: '/w' } }, why => missed.push(why)), null);
+  assert.deepEqual(missed, ['质检退出码 3']);   // 没查成要说得出原因，不能和查过没事一个样
 });
 
 // 假场景包：宿主按 hideTexts 决定字看不看得见。hide=false 就是「没按 ctx.hideTexts 藏字」
