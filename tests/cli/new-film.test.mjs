@@ -30,7 +30,7 @@ function sandbox({ withEngine = false } = {}) {
   fs.cpSync(path.join(ROOT, 'engine/production/profiles.mjs'), path.join(dir, 'engine/production/profiles.mjs'));
   fs.cpSync(path.join(ROOT, 'routes'), path.join(dir, 'routes'), { recursive: true });
   fs.cpSync(path.join(ROOT, 'fonts'), path.join(dir, 'fonts'), { recursive: true });
-  for (const f of ['engine/production/brief.js', 'tools/env/lib/pkg.mjs', 'tools/plates/fetch.mjs', 'tools/fonts', 'engine/assets', 'engine/style/beiming-original.v1.json']) fs.cpSync(path.join(ROOT, f), path.join(dir, f), { recursive: true });
+  for (const f of ['engine/production/brief.js', 'tools/env/lib/pkg.mjs', 'tools/plates/fetch.mjs', 'tools/fonts', 'engine/native/cli.mjs', 'engine/assets', 'engine/style/beiming-original.v1.json']) fs.cpSync(path.join(ROOT, f), path.join(dir, f), { recursive: true });
   // 共享图（底板、画风参考图）用目录链接，免得测试去联网取（Windows 上 junction 不要管理员权限）
   for (const d of ['assets', 'media']) fs.symlinkSync(path.join(ROOT, d), path.join(dir, d), 'junction');
   fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(dir, 'package.json'));
