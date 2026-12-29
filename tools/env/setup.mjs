@@ -74,7 +74,7 @@ const step = (id, title) => {
   return s;
 };
 const SAY = { done: '完成', skipped: '跳过', planned: '计划', missing: '没装' };
-const finishStep = (s, status, detail) => { s.status = status; s.detail = detail; s.ms = Date.now() - s.t0; delete s.t0; log(`   ${SAY[status] || '失败'}：${detail}`); };
+const finishStep = (s, status, detail) => { s.status = status; s.detail = detail; s.ms = Date.now() - s.t0; delete s.t0; log(`   ${SAY[status] || '失败'}：${detail}`); return s; };
 
 async function must(s, cmd, args, { timeout, cwd = ROOT, env = process.env, what, shell = false }) {
   log(`   $ ${[cmd, ...args].map(a => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`);
@@ -257,14 +257,14 @@ async function stepPython(o, spec) {
 
 // 装 npm 包时本来会自动装；npm 12 起默认不跑依赖包的安装脚本，那一下网断了也装不上，都在这里补。
 // setup 是使用者自己敲的，流水线（CI）里也照装；不想装就设 BEIMING_SKIP_R3D_INSTALL
-async function stepRenderer(o) {
+export async function stepRenderer(o) {
   const s = step('renderer', '原生渲染程序（只有 B 路线用；前面几步都做完了，不做 B 路线可以按 Ctrl-C 停在这里）');
   onCleanup(cleanupAll);   // 下到一半按 Ctrl-C，半截的安装包也清掉
   const r = await installRuntime({ postinstall: true, dryRun: !!o['dry-run'], timeoutMs: 120_000, env: { ...process.env, CI: '' } });
   if (r.status === 'cached') return finishStep(s, 'skipped', `已经装好：${r.version}`);
   if (r.status === 'dry-run') return finishStep(s, 'planned', `下载 ${r.source}`);
   if (r.reason === 'skip-env') return finishStep(s, 'skipped', 'BEIMING_SKIP_R3D_INSTALL');
-  finishStep(s, r.installed ? 'done' : 'missing', r.installed ? `装好了：${r.version}` : `不影响别的路线；要用 B 路线时：${BUILD_HINT}`);
+  return finishStep(s, r.installed ? 'done' : 'missing', r.installed ? `装好了：${r.version}` : `不影响别的路线；要用 B 路线时：${BUILD_HINT}`);
 }
 
 async function stepGit(o) {

@@ -9,6 +9,8 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { checkR3d, r3dValidatedVersion, loadSpec } from '../../tools/env/lib/checks.mjs';
+import { stepRenderer } from '../../tools/env/setup.mjs';
+import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import { INSTALL_MARK, binaryFileName, bundleLibName, hashSdkTree, platformKey } from '../../engine/native/runtime.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -52,6 +54,20 @@ function fakeRuntime({ version = LOCK.version, sourceTree = LOCK.sourceTree, bod
   }
   return { dir, exe, sha };
 }
+
+test('setup 装渲染程序：下载不到只记成没装上，说清不影响别的路线，不让整个 setup 失败', async () => {
+  const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-r3d-step-')), names = ['XDG_CACHE_HOME', 'LOCALAPPDATA', 'BEIMING_R3D_MIRROR', 'BEIMING_SKIP_R3D_INSTALL'];
+  const old = names.map(n => process.env[n]);
+  Object.assign(process.env, { XDG_CACHE_HOME: cache, LOCALAPPDATA: cache, BEIMING_R3D_MIRROR: 'http://127.0.0.1:9', BEIMING_SKIP_R3D_INSTALL: '' });
+  try {
+    const s = await stepRenderer({});
+    assert.equal(s.status, 'missing', s.detail);
+    assert.match(s.detail, /^不影响别的路线/);
+  } finally {
+    names.forEach((n, i) => { if (old[i] === undefined) delete process.env[n]; else process.env[n] = old[i]; });
+    await fsRetryRm(cache, { recursive: true, force: true });
+  }
+});
 
 test('已验证版本从 engine/render/native.mjs 读，与 spec 备用值及 runtime.lock.json 一致', () => {
   assert.equal(r3dValidatedVersion(ROOT, SPEC), SPEC.r3d.fallbackVersion);
