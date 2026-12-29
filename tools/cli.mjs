@@ -338,7 +338,7 @@ async function runEntry(label, entry, rest, io) {
         const ws = readWorkspace(home.root);
         const installedVer = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
         if (ws && isValidSemver(installedVer) && ws.version !== installedVer) {
-          note = `做片目录版本为 ${ws.version}（本机 ${installedVer}），本次按只读检查，未修改目录文件；如需同步请运行 beiming setup`;
+          note = `做片目录还是 ${ws.version} 版，装的包已经是 ${installedVer}；体检只看不改，下面按旧目录查，原生渲染程序那一项可能报新旧不一致。先运行 beiming setup 同步，再体检`;
         }
       } catch (e) {
         note = `做片目录标记不可用（${e.message}），本次按只读检查，未修改目录文件；如需修复请运行 beiming setup`;
