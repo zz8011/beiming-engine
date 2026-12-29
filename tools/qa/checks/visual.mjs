@@ -5,7 +5,7 @@
 // 阈值都在档位的 visual 段（engine/render/lib/qa-profiles.builtin.json，含义与出处见 docs/quality/QA-GATE.md）：
 //   黑场：像素亮度 ≤ blackPixel×255 的比例 ≥ blackRatio（同 ffmpeg blackdetect 的 pix_th=0.02 / pic_th=0.98）
 //   静帧：与静帧起点帧的分块平均绝对差都 < 10^(freezeNoiseDb/20)×255（同 freezedetect 的 n=−50 dB），持续 ≥ freezeMinSec
-//   闪帧：|该帧平均亮度 − 前后各 flickerHalfWindow 帧的中值| ≥ flickerLevels，切点 ±1 帧除外
+//   闪帧：该帧平均亮度比前 flickerHalfWindow 帧的中值、后 flickerHalfWindow 帧的中值都高（或都低）≥ flickerLevels，切点 ±1 帧除外
 //   切点：分数 = min(帧差%, |帧差% − 上一帧帧差%|)（同 ffmpeg scdet 的算法）≥ cutScore，±cutNmsFrames 内非极大值抑制，与镜头表 ±cutTolFrames 对应
 //   跳帧：帧差 ≥ jumpRatio × 前后 6 帧帧差中值，且至少高出 jumpMinLevels 级（方法借鉴 cases/source/style-18-art-deco/tools/motioncheck.py@1046c14 的帧差对中值倍数，代码重写）
 //
@@ -114,7 +114,7 @@ export async function runVisual({ input, profile, film = null, probe = null, tim
     for (const d of detected) {
       if (matched.has(d)) continue;
       if (soft.some(c => Math.abs(c.frame - d.frame) <= 2) || covered([d.frame, d.frame + 1], flashes, 1)) continue;
-      finding(cuts, { key: `extra@${d.frame}`, frames: [d.frame, d.frame + 1], message: `第 ${d.frame} 帧（${(d.frame / fps).toFixed(2)} 秒）检出镜头表里没有的切点（分数 ${d.score}）`, hint: '镜头表与画面不一致：改 film.json 的 shots 或修画面；刻意的闪白写进 qa.intentional（kind: "flash"）' });
+      finding(cuts, { key: `extra@${d.frame}`, frames: [d.frame, d.frame + 1], message: `第 ${d.frame} 帧（${(d.frame / fps).toFixed(2)} 秒）检出镜头表里没有的切点（分数 ${d.score}）`, hint: '镜头表与画面不一致：改 film.json 的 shots 或修画面；灯一下亮起来、刻意的闪白写进 qa.intentional（kind: "flash"）' });
       foi.add(d.frame);
     }
   } else {
@@ -126,9 +126,9 @@ export async function runVisual({ input, profile, film = null, probe = null, tim
   const cutFrames = new Set([...detected.map(d => d.frame), ...(film?.cuts || []).map(c => c.frame)]);
 
   // ── 闪帧 ──
-  // 中值窗只取同一镜头内的帧（不跨切点）；另要求相对前后两帧均值也跳变 ≥ 阈值的一半，
-  // 这样镜头里平滑的明暗推移（开场渐亮、曝光爬升）不会被当成闪帧，单帧、两帧的突变照样抓到
-  const flick = makeCheck('visual.flicker', { expected: `|平均亮度 − 同镜头前后 ${V.flickerHalfWindow} 帧中值| < ${V.flickerLevels} 级` });
+  // 跳出去又回来才算闪，所以前后分开比：灯亮、开门是亮上去就不下来，不算（那一下由跳帧检查提醒看一眼）。
+  // 中值窗只取同一镜头内的帧（不跨切点）；另要求相对前后两帧均值也跳变 ≥ 阈值的一半，镜头里平滑的明暗起伏不会被当成闪帧
+  const flick = makeCheck('visual.flicker', { expected: `没有哪一帧比同镜头前 ${V.flickerHalfWindow} 帧和后 ${V.flickerHalfWindow} 帧都亮（或都暗）${V.flickerLevels} 级` });
   const dev = new Float64Array(n);
   const flagged = new Array(n).fill(false);
   const bounds = [0, ...[...cutFrames].filter(c => c > 0 && c < n).sort((a, b) => a - b), n];
@@ -136,10 +136,10 @@ export async function runVisual({ input, profile, film = null, probe = null, tim
   let maxDev = 0, maxAt = -1;
   for (let i = 0; i < n; i++) {
     const [s0, s1] = segOf(i);
-    const nb2 = [];
-    for (let k = Math.max(s0, i - V.flickerHalfWindow); k <= Math.min(s1 - 1, i + V.flickerHalfWindow); k++) if (k !== i) nb2.push(S.yavg[k]);
-    if (nb2.length < 2) continue;
-    dev[i] = S.yavg[i] - median(nb2);
+    const sides = [S.yavg.slice(Math.max(s0, i - V.flickerHalfWindow), i), S.yavg.slice(i + 1, Math.min(s1, i + 1 + V.flickerHalfWindow))].filter(x => x.length);
+    if (sides.flat().length < 2) continue;
+    const levels = sides.map(median), y = S.yavg[i];
+    dev[i] = y - Math.min(Math.max(y, Math.min(...levels)), Math.max(...levels));
     const a = i > s0 ? S.yavg[i - 1] : S.yavg[i + 1], b = i + 1 < s1 ? S.yavg[i + 1] : S.yavg[i - 1];
     const local = a === undefined || b === undefined ? dev[i] : S.yavg[i] - (a + b) / 2;
     if (near(i, cutFrames, 1) || covered([i, i + 1], flashes, 0)) continue;
@@ -172,7 +172,7 @@ export async function runVisual({ input, profile, film = null, probe = null, tim
   const jumpRuns = runs(jumpFlags, n);
   jump.value = jumpRuns.length ? `${jumpRuns.length} 处可疑` : '无';
   for (const r of jumpRuns.slice(0, 8)) {
-    finding(jump, { key: `jump@${r[0]}`, frames: r, message: `疑似跳帧：第 ${r[0]} 帧帧差 ${S.mafd[r[0]].toFixed(1)} 级，是邻近中值的数倍`, hint: '逐帧看这几帧：动作是否突然跳一截（漏帧、重复帧、相机参数跳变）' });
+    finding(jump, { key: `jump@${r[0]}`, frames: r, message: `疑似跳帧：第 ${r[0]} 帧帧差 ${S.mafd[r[0]].toFixed(1)} 级，是邻近中值的数倍`, hint: '逐帧看这几帧：动作是否突然跳一截（漏帧、重复帧、相机参数跳变）；灯一下亮起来也会报，是有意的就不用管' });
     foi.add(r[0]);
   }
   checks.push(settle(jump));

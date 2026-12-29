@@ -78,6 +78,15 @@ test('单帧亮度 +20：visual.flicker 不通过，定位到那一帧', { skip 
   assert.deepEqual(c.findings.filter(x => x.status === 'fail').map(x => x.frames), [[50, 51]]);
 });
 
+test('灯一下亮起来、亮了就不下来：不是闪帧，只提醒看一眼；闪两帧又回去的照样拦', { skip }, () => {
+  const on = sample('lamp-on', { vf: "lutyuv=y='clip(val+20,0,255)':enable='gte(n,50)'" }, film());
+  const r = qa(['visual', on, ...P]);
+  assert.equal(status(r, 'visual.flicker'), 'pass', JSON.stringify(check(r.env, 'visual.flicker')));
+  assert.deepEqual(check(r.env, 'visual.jumps').findings.map(x => [x.status, x.frames[0]]), [['warn', 50]]);
+  const twice = sample('blink', { vf: "lutyuv=y='clip(val+20,0,255)':enable='between(n,50,51)'" }, film());
+  assert.deepEqual(check(qa(['visual', twice, ...P]).env, 'visual.flicker').findings.map(x => [x.status, x.frames]), [['fail', [50, 52]]]);
+});
+
 test('多余切点：镜头表只有一个镜头、画面在第 48 帧硬切，visual.cuts 不通过；镜头表写上切点后通过', { skip }, () => {
   const src = "testsrc2=s={S}:r={R}:d=2[a];smptehdbars=s={S}:r={R}:d=2[b];[a][b]concat=n=2:v=1:a=0";
   const f = sample('cut', { src }, film());
