@@ -6,21 +6,23 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { CliError, defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
+import { downloadNote } from '../../engine/native/cli.mjs';
 import { loadLock, cacheDir, cacheLabel, cacheStatus, fontById } from './lock.mjs';
 
 export const PROXY_HINT = '要走代理时设 HTTPS_PROXY 并加 NODE_USE_ENV_PROXY=1（Node 内置 fetch 只在这时读代理变量）';
 const CACHE_HINT = '内网可把清单里的文件拷进缓存目录后跑 --check';
 
 /** 下载到 part 并边写边算 sha256；中断或超时就停。tools/plates/fetch.mjs 也用它。 */
-export async function download(url, part, timeoutMs, onCleanup, { redirect = 'follow' } = {}) {
+export async function download(url, part, timeoutMs, { onCleanup, log }, { redirect = 'follow' } = {}) {
   const ac = new AbortController(), timer = setTimeout(() => ac.abort(new Error(`超过 ${Math.round(timeoutMs / 1000)} 秒`)), timeoutMs);
   const undo = onCleanup(() => ac.abort(new Error('被中断')));
   try {
     const r = await fetch(url, { signal: ac.signal, redirect });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const h = crypto.createHash('sha256'), fd = fs.openSync(part, 'w');
+    const note = downloadNote(log.info, r.headers.get('content-encoding') ? 0 : Number(r.headers.get('content-length')));
     let n = 0;
-    try { for await (const chunk of r.body) { h.update(chunk); fs.writeSync(fd, chunk); n += chunk.length; } } finally { fs.closeSync(fd); }
+    try { for await (const chunk of r.body) { h.update(chunk); fs.writeSync(fd, chunk); n += chunk.length; note(n); } } finally { fs.closeSync(fd); }
     return { sha256: h.digest('hex'), bytes: n };
   } catch (e) {
     const cause = e?.cause?.code || e?.cause?.message;
@@ -74,7 +76,7 @@ export const command = defineCommand({
       for (const url of f.urls) {
         try {
           ctx.log.info(`↓ ${f.id}  ${url}`);
-          const got = await download(url, part, timeoutMs, ctx.onCleanup);
+          const got = await download(url, part, timeoutMs, ctx);
           if (got.sha256 !== f.sha256 || got.bytes !== f.bytes) {
             tried.push({ url, wrong: true, why: `内容不符（${got.bytes} 字节，sha256 ${got.sha256.slice(0, 12)}…）` });
             fs.rmSync(part, { force: true });

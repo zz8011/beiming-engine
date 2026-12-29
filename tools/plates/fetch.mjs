@@ -147,7 +147,7 @@ export async function fetchImages(files, ctx, timeoutS = 600, { root = ROOT, env
       for (const source of sources) {
         try {
           ctx.log.info(`↓ ${rel}（${source.label}）`);
-          const got = await download(source.url, part, effectiveTimeoutS * 1000, ctx.onCleanup, source.isMirror ? { redirect: 'error' } : undefined);
+          const got = await download(source.url, part, effectiveTimeoutS * 1000, ctx, source.isMirror ? { redirect: 'error' } : undefined);
           if (got.sha256 !== images.get(rel)) throw new Error('内容和登记的指纹不符');
           fs.renameSync(part, dst);
           ctx.log.info(`✓ ${rel}（${(got.bytes / 1e6).toFixed(1)} MB，已核对）`);

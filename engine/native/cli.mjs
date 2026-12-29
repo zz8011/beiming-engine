@@ -35,6 +35,16 @@ export function fail(exit, name, message, hint = null) {
 let current = null;
 const warnings = [];
 export const log = msg => { if (current) current.log.info(String(msg)); else process.stderr.write(`${msg}\n`); };
+/** 下载慢时每 10 秒说一次下到哪了：每收到一块调一次，传已下的字节数；total 不知道就只说已下的。 */
+export function downloadNote(say, total) {
+  const mb = n => (n / 1e6).toFixed(1);
+  let said = Date.now();
+  return bytes => {
+    if (Date.now() - said < 10_000) return;
+    said = Date.now();
+    say(`  已下 ${mb(bytes)}${total ? ` / ${mb(total)}` : ''} MB`);
+  };
+}
 export const warn = msg => {
   warnings.push(String(msg));
   if (current) current.warn('native.warning', String(msg)); else process.stderr.write(`提示：${msg}\n`);
