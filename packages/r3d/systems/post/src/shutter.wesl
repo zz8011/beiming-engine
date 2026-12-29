@@ -12,6 +12,7 @@
 // the open shutter the edge is over it, as a camera has it (McGuire et al. 2012's tiles and depth split, its cone
 // weights replaced by the box shutter's own).
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
+import bevy_render::view::View;
 
 struct Params {
     open: f32,
@@ -32,6 +33,7 @@ struct Params {
 }
 @group(0) @binding(3) var near_tex: texture_2d<f32>;
 @group(0) @binding(4) var<uniform> p: Params;
+@group(0) @binding(5) var<uniform> view: View;
 
 // how much nearer than its depth a surface must be to count as in front of it: a share of the distance
 const FRONT_SOFT = 0.02;
@@ -86,8 +88,10 @@ fn noise(q: vec2<i32>, frame: u32) -> f32 {
 
 @fragment
 fn gather(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    let dims = vec2<i32>(textureDimensions(colour_tex));
-    let size = vec2<f32>(dims);
+    // the view's own pixels: a render's target has one more row under the frame (its tag), black
+    let size = view.viewport.zw;
+    let lo = vec2<i32>(view.viewport.xy);
+    let hi = lo + vec2<i32>(size) - 1;
     let x = vec2<i32>(in.position.xy);
     let centre = textureLoad(colour_tex, x, 0);
     let tiles = vec2<i32>(textureDimensions(near_tex));
@@ -109,7 +113,7 @@ fn gather(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     for (var i = 0u; i < n; i++) {
         let along = vn * ((f32(i) + j) / f32(n) - 0.5);
         let y = vec2<i32>(floor(vec2<f32>(x) + 0.5 + along));
-        if any(y < vec2(0)) || any(y >= dims) { continue; }
+        if any(y < lo) || any(y > hi) { continue; }
         let d = length(along);
         let front = in_front(textureLoad(depth_tex, y, 0), zx);
         let ly = length(opened(y, size));

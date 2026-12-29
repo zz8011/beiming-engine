@@ -12,6 +12,7 @@
 // A sample outside the picture takes the nearest edge pixel (clamped), or black when `black` is set.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
+import bevy_render::view::View;
 
 @group(0) @binding(0) var screen: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
@@ -23,6 +24,7 @@ struct Lens {
     b: vec4<f32>,
 }
 @group(0) @binding(2) var<uniform> lens: Lens;
+@group(0) @binding(3) var<uniform> view: View;
 
 const HALF_PI: f32 = 1.5707963;
 
@@ -51,10 +53,13 @@ fn source_radius(rho: f32, edge: f32) -> f32 {
 }
 
 fn sample_at(uv: vec2<f32>) -> vec4<f32> {
-    if lens.b.w > 0.5 && (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
+    // the picture is the view's own pixels: a render's target has one more row under it (its tag), black
+    let size = vec2<f32>(textureDimensions(screen));
+    let at = uv * size - view.viewport.xy;
+    if lens.b.w > 0.5 && (any(at < vec2<f32>(0.0)) || any(at > view.viewport.zw)) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
-    return textureSampleLevel(screen, samp, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+    return textureSampleLevel(screen, samp, (view.viewport.xy + clamp(at, vec2<f32>(0.5), view.viewport.zw - 0.5)) / size, 0.0);
 }
 
 @fragment

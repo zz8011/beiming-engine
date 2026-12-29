@@ -295,8 +295,8 @@ fn fallback_hook() -> Option<FallbackHook> {
     None
 }
 
-/// beiming_r3d: told of a character cluster no face has, after every fallback (the style's families, the platform's pick, the
-/// collection's fallback families): it draws as the picked face's missing glyph (tofu), so the host can say so.
+/// beiming_r3d: told of a cluster's characters no face has, after every fallback (the style's families, the platform's pick, the
+/// collection's fallback families): they draw as the picked face's missing glyph (tofu), so the host can say so.
 pub type MissingHook = fn(text: &str);
 
 #[cfg(feature = "std")]
@@ -312,14 +312,17 @@ pub fn set_missing_hook(hook: MissingHook) {
     let _ = hook;
 }
 
-fn missing(cluster: &CharCluster) {
+/// Only what `picked`, the face the cluster draws with, lacks: with a base it has and a variation selector it doesn't, the base draws fine.
+fn missing(cluster: &CharCluster, picked: Option<&QueryFont>) {
     #[cfg(feature = "std")]
     if let Some(hook) = MISSING_HOOK.read().ok().and_then(|h| *h) {
-        let text: alloc::string::String = cluster.chars().iter().map(|c| c.ch).collect();
+        let charmap = picked.and_then(|f| f.charmap());
+        let lacks = |ch| charmap.as_ref().and_then(|m| m.map(ch)).unwrap_or_default() == 0;
+        let text: alloc::string::String = cluster.chars().iter().map(|c| c.ch).filter(|c| lacks(*c)).collect();
         hook(&text);
     }
     #[cfg(not(feature = "std"))]
-    let _ = cluster;
+    let _ = (cluster, picked);
 }
 
 /// The best-covering font `query` yields for `cluster` and its coverage (the first font when none covers any of it).
@@ -584,7 +587,7 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
             }
         }
         if !covered {
-            missing(cluster);
+            missing(cluster, picked.as_ref());
         }
         self.chosen = picked.map(|f| FontInstance {
             font: FontData {

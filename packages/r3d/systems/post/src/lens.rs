@@ -20,7 +20,7 @@ use bevy::render::{
         *,
     },
     renderer::{RenderContext, RenderDevice, ViewQuery},
-    view::ViewTarget,
+    view::{ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms},
     RenderApp, RenderStartup,
 };
 
@@ -106,7 +106,7 @@ fn init_pipeline(mut commands: Commands, device: Res<RenderDevice>, fullscreen: 
         "beiming_r3d_lens",
         &BindGroupLayoutEntries::sequential(
             ShaderStages::FRAGMENT,
-            (texture_2d(TextureSampleType::Float { filterable: true }), sampler(SamplerBindingType::Filtering), uniform_buffer::<Lens>(true)),
+            (texture_2d(TextureSampleType::Float { filterable: true }), sampler(SamplerBindingType::Filtering), uniform_buffer::<Lens>(true), uniform_buffer::<ViewUniform>(true)),
         ),
     );
     let sampler = device.create_sampler(&SamplerDescriptor {
@@ -136,14 +136,15 @@ fn init_pipeline(mut commands: Commands, device: Res<RenderDevice>, fullscreen: 
 }
 
 fn lens_pass(
-    view: ViewQuery<(&ViewTarget, &Lens, &DynamicUniformIndex<Lens>)>,
+    view: ViewQuery<(&ViewTarget, &Lens, &DynamicUniformIndex<Lens>, &ViewUniformOffset)>,
     pipeline: Option<Res<LensPipeline>>,
     cache: Res<PipelineCache>,
     uniforms: Res<ComponentUniforms<Lens>>,
+    views: Res<ViewUniforms>,
     mut ctx: RenderContext,
 ) {
     let Some(pipeline) = pipeline else { return };
-    let (target, lens, index) = view.into_inner();
+    let (target, lens, index, offset) = view.into_inner();
     if lens.identity() {
         return;
     }
@@ -155,12 +156,12 @@ fn lens_pass(
         return;
     };
     let Some(render_pipeline) = cache.get_render_pipeline(id) else { return };
-    let Some(binding) = uniforms.uniforms().binding() else { return };
+    let (Some(binding), Some(view)) = (uniforms.uniforms().binding(), views.uniforms.binding()) else { return };
     let post = target.post_process_write();
     let bind = ctx.render_device().create_bind_group(
         "beiming_r3d_lens",
         &cache.get_bind_group_layout(&pipeline.layout),
-        &BindGroupEntries::sequential((post.source, &pipeline.sampler, binding.clone())),
+        &BindGroupEntries::sequential((post.source, &pipeline.sampler, binding.clone(), view)),
     );
     let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("beiming_r3d_lens"),
@@ -171,7 +172,7 @@ fn lens_pass(
         multiview_mask: None,
     });
     pass.set_pipeline(render_pipeline);
-    pass.set_bind_group(0, &bind, &[index.index()]);
+    pass.set_bind_group(0, &bind, &[index.index(), offset.offset]);
     pass.draw(0..3, 0..1);
 }
 

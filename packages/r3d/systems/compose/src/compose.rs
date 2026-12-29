@@ -42,7 +42,7 @@ use bevy::{
         },
         renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
         texture::{CachedTexture, GpuImage, TextureCache},
-        view::ViewTarget,
+        view::{ExtractedView, ViewTarget},
         Render, RenderApp, RenderStartup, RenderSystems,
     },
 };
@@ -247,9 +247,9 @@ fn patch_pbr_prepass(bevy: &str) -> String {
 }
 
 /// The mask: each pixel's pass from the normal prepass, blurred along x into `half`, then along y into the mask.
-fn mask(view: ViewQuery<(&ComposeView, &ViewPrepassTextures, &Kept)>, p: Option<Res<Pipelines>>, cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, queue: Res<RenderQueue>, mut ctx: RenderContext) {
+fn mask(view: ViewQuery<(&ComposeView, &ExtractedView, &ViewPrepassTextures, &Kept)>, p: Option<Res<Pipelines>>, cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, queue: Res<RenderQueue>, mut ctx: RenderContext) {
     let Some(p) = p else { return };
-    let (cv, prepass, kept) = view.into_inner();
+    let (cv, seen, prepass, kept) = view.into_inner();
     if !cv.write {
         return;
     }
@@ -261,7 +261,7 @@ fn mask(view: ViewQuery<(&ComposeView, &ViewPrepassTextures, &Kept)>, p: Option<
     let device = ctx.render_device().clone();
     let layout = cache.get_bind_group_layout(&p.mask_layout);
     for (dir, pipeline, from, to) in [(Vec2::X, h, normal, &kept.half.default_view), (Vec2::Y, v, &kept.half.default_view, &out.texture_view)] {
-        let u = params(&device, &queue, Params { hold: Vec4::new(cv.bokeh as u8 as f32, 0.0, 0.0, 0.0), coc: cv.coc, z: Vec4::new(cv.near, cv.far, dir.x, dir.y) });
+        let u = params(&device, &queue, Params { hold: Vec4::new(cv.bokeh as u8 as f32, (seen.viewport.y + seen.viewport.w - 1) as f32, 0.0, 0.0), coc: cv.coc, z: Vec4::new(cv.near, cv.far, dir.x, dir.y) });
         let group = device.create_bind_group("beiming_r3d_compose_mask", &layout, &BindGroupEntries::with_indices(((0, u.binding().unwrap()), (1, from), (3, depth))));
         draw(&mut ctx, "beiming_r3d_compose_mask", pipeline, &group, to);
     }

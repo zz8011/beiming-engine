@@ -20,7 +20,7 @@ use bevy::{
             *,
         },
         renderer::{RenderContext, RenderDevice, ViewQuery},
-        view::ViewTarget,
+        view::{ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms},
         RenderApp, RenderStartup,
     },
 };
@@ -69,6 +69,7 @@ fn init_pipeline(mut commands: Commands, device: Res<RenderDevice>, assets: Res<
                 uniform_buffer::<InkOutline>(true),
                 texture_depth_2d(),
                 texture_2d(TextureSampleType::Float { filterable: false }),
+                uniform_buffer::<ViewUniform>(true),
             ),
         ),
     );
@@ -93,23 +94,24 @@ fn init_pipeline(mut commands: Commands, device: Res<RenderDevice>, assets: Res<
 fn draw(
     // the outline itself as well as its index: a camera whose <Outline> went (a cartoon scene, then a plain one) keeps
     // a stale index into a buffer that no longer has its entry, which drew the plain scene's surfaces solid ink
-    view: ViewQuery<(&ViewTarget, &ViewPrepassTextures, &DynamicUniformIndex<InkOutline>, &InkOutline)>,
+    view: ViewQuery<(&ViewTarget, &ViewPrepassTextures, &DynamicUniformIndex<InkOutline>, &ViewUniformOffset, &InkOutline)>,
     pipeline: Option<Res<OutlinePipeline>>,
     cache: Res<PipelineCache>,
     uniforms: Res<ComponentUniforms<InkOutline>>,
+    views: Res<ViewUniforms>,
     mut ctx: RenderContext,
 ) {
     let Some(p) = pipeline else { return };
-    let (target, prepass, index, _) = view.into_inner();
+    let (target, prepass, index, offset, _) = view.into_inner();
     let id = if target.main_texture_format() == super::bevy_api::HDR_FORMAT { p.hdr } else { p.ldr };
-    let (Some(rp), Some(binding), Some(depth), Some(normal)) = (cache.get_render_pipeline(id), uniforms.uniforms().binding(), prepass.depth_only_view(), prepass.normal_view()) else {
+    let (Some(rp), Some(binding), Some(view), Some(depth), Some(normal)) = (cache.get_render_pipeline(id), uniforms.uniforms().binding(), views.uniforms.binding(), prepass.depth_only_view(), prepass.normal_view()) else {
         return;
     };
     let post = target.post_process_write();
     let group = ctx.render_device().create_bind_group(
         "ink_outline_group",
         &cache.get_bind_group_layout(&p.layout),
-        &BindGroupEntries::sequential((post.source, &p.sampler, binding.clone(), depth, normal)),
+        &BindGroupEntries::sequential((post.source, &p.sampler, binding.clone(), depth, normal, view)),
     );
     let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("ink_outline"),
@@ -120,6 +122,6 @@ fn draw(
         multiview_mask: None,
     });
     pass.set_pipeline(rp);
-    pass.set_bind_group(0, &group, &[index.index()]);
+    pass.set_bind_group(0, &group, &[index.index(), offset.offset]);
     pass.draw(0..3, 0..1);
 }
