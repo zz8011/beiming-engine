@@ -88,6 +88,7 @@ export async function runQa({ master, film, filmFile = null, profile, runDir, ex
   // QA 自己写了 qa/report.json（--out）；测试替身只在 stdout 给报告时由这里补写
   if (!fs.existsSync(reportPath)) fs.writeFileSync(reportPath, JSON.stringify(report, null, 1) + '\n');
   const failed = report.checks.filter(c => c.status === 'fail');
+  const bad = c => (c.findings ?? []).filter(f => f.status === 'fail');
   const ok = res.code === 0 && report.ok && !failed.length;
   const ta = report.technicalAcceptance && typeof report.technicalAcceptance === 'object' ? report.technicalAcceptance : null;
   const technical = {
@@ -105,8 +106,9 @@ export async function runQa({ master, film, filmFile = null, profile, runDir, ex
     status: ok ? 'passed' : 'failed', report, reportPath, exitCode: res.code, technical,
     outputs: Array.isArray(out?.outputs) ? out.outputs : [],
     failed: technical.failed,
+    fix: failed.flatMap(bad).find(f => f.hint)?.hint ?? null,
     warned: report.checks.filter(c => c.status === 'warn').map(c => c.id),
     look: (report.checks.find(c => c.id === 'texts.glyphs')?.findings ?? []).filter(f => f.status === 'warn').map(f => f.message),
-    message: ok ? `QA 通过：${report.checks.length} 项（注意 ${report.checks.filter(c => c.status === 'warn').length} 项）` : `QA 硬门不通过：${failed.map(c => c.id).join('、') || `退出码 ${res.code}`}`,
+    message: ok ? `QA 通过：${report.checks.length} 项（注意 ${report.checks.filter(c => c.status === 'warn').length} 项）` : `QA 硬门不通过：${failed.map(c => { const why = c.message ?? bad(c)[0]?.message; return why ? `${why}（${c.id}）` : c.id; }).join('；') || `退出码 ${res.code}`}`,
   };
 }

@@ -377,6 +377,7 @@ test('automatic delivery: final succeeds without review records and still runs m
     const o = opts(sysTmp());
     const failed = runCli(['build', w.rel, '--final', '--json'], { ...o, env: { ...o.env, QA_STUB_FAIL: '1' } });
     assert.equal(failed.json.error.code, 'contract.qa-failed', failed.stderr.slice(-1500));
+    assert.match(failed.json.error.message, /QA_STUB_FAIL=1：故意不通过（delivery\.frame-count）/);
     const added = fs.readdirSync(path.join(w.dir, 'review', 'runs')).find(n => ![`${run.runId}.json`, `${run3.runId}.json`].includes(n));
     assert.ok(added && failed.json.error.hint.includes(`${w.rel}/review/runs/${added}`), failed.json.error.hint);
     assert.ok(failed.json.error.hint.includes(`beiming film build ${w.rel} --final`), '改完重跑的命令仍是终渲');
