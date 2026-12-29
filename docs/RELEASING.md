@@ -2,7 +2,7 @@
 
 读者｜第一次给北冥发版的维护者。发版是公开动作：发到 npm 的版本号永远不能复用，打出去的标签和 Release 别人立刻看得到。
 
-本仓库采用 **两段式 PR 发版（two-stage PR release）+ GitHub Environment（`production-release`）人工审批** 机制：`main` 保持 Classic Branch Protection 必走 PR，任何流水线路径绝不向 `main` 直推提交；演练与提 Release PR 路径不绑定审批环境，随时可跑；只有正式发布作业挂载 `environment: production-release`，必须由仓库所有者点击审批后才可读取 `NPM_TOKEN` 并对外发布。
+本仓库采用 **两段式 PR 发版（two-stage PR release）**：`main` 保持 Classic Branch Protection 必走 PR，任何流水线路径绝不向 `main` 直推提交；演练与提 Release PR 随时可跑；只有正式发布作业挂载 `environment: production-release`，才读得到 `NPM_TOKEN`、对外发布。**启动 `mode=publish` 就会一路发到 npm，中途没有再点一次批准的步骤**，启动前先得到仓库所有者同意。
 
 ## 1. 这一版的包里有什么
 
@@ -33,14 +33,14 @@
 只需要由仓库所有者本人操作一次（以下仓库设置均由维护者手操，流水线与代理绝不触碰）：
 
 1. **npm 上的包名**：确认 `beiming-engine-server` 在 npm 上没被别人占（`npm view beiming-engine-server` 返回 404 才行）。被占了要先改 `package.json` 的 `name`，同时改本页和插件清单里的写法。`package.json` 的 `repository` 写的是 `zz8011/beiming-engine`：发包时附的来源证明（`--provenance`）要求它和跑流水线的仓库一致，换仓库发要一起改。
-2. **创建 `production-release` 环境与审批门禁**：
+2. **创建 `production-release` 环境**：
    - 进入 GitHub 仓库的 **Settings → Environments → New environment**，名称严格填 `production-release`。
-   - 勾选 **Required reviewers**，仅添加仓库所有者本人作为审批人（确保任何正式发版必须由所有者在 GitHub UI 中亲自点「Approve and deploy」放行）。
+   - **Required reviewers** 不勾（负责人的决定）：要不要发，在启动 `mode=publish` 之前就定好。
    - 建议在 Deployment branches and tags 中限定只允许 `main` 分支部署。
 3. **将 `NPM_TOKEN` 放在 `production-release` Environment Secrets（不要放在仓库级 Secrets）**：
    - 用有发布权的 npm 账号建一个「Automation」类型的令牌（开启两步验证也能在流水线里用）。
    - 存进 **Settings → Environments → `production-release` → Environment secrets**，名称叫 `NPM_TOKEN`；并删除旧的仓库级（Repository secrets）`NPM_TOKEN`。
-   - 这样一来：只有挂载 `environment: production-release` 且经维护者审批放行的 `publish-release` 作业才能读取 `NPM_TOKEN`；未挂环境的 `guard`、`prepare-pr`、`release-dry-run` 等作业无法也不应访问该密钥。令牌只存放在环境密钥里，绝不写进任何文件或聊天记录。
+   - 这样一来：只有挂载 `environment: production-release` 的 `publish-release` 作业才能读取 `NPM_TOKEN`；未挂环境的 `guard`、`prepare-pr`、`release-dry-run` 等作业无法也不应访问该密钥。令牌只存放在环境密钥里，绝不写进任何文件或聊天记录。
 4. **保持 `main` 分支保护（无需任何绕过权）与 Actions 权限**：
    - `main` 的 Classic Branch Protection 保持必走 PR、必过必需检查，**不需要**为 GitHub Actions 开任何直推绕过权：两段式发版的任何路径都不再执行 `git push origin HEAD:main`。
    - 在 **Settings → Actions → General → Workflow permissions** 中，勾选允许 GitHub Actions 创建和批准 Pull Request（`Allow GitHub Actions to create and approve pull requests`），供阶段 A（`mode=prepare-pr`）自动创建/更新 Release PR；流水线内部遵循最小权限原则，顶层只读 `contents: read`，仅 `prepare-pr`（推 `release/v*` 与建 PR）和 `publish-release`（打 `v*` 标签、建 Release 与 OIDC provenance）按需声明写权限。
@@ -52,19 +52,19 @@
    - 原历史预编译标签 `r3d-v0.1.0` 已不在仓库中（需重新发布；是否单独补发及发布时机由仓库所有者决定）。
    - 当前在 `mode=publish`（及 `mode=dry-run`）时，`guard` 会按 `packages/r3d` 源码树与 `engine/native/runtime-release.json` 自动判定 `need_r3d_build`：若清单未就绪、源码变更或手动勾选 `rebuild_r3d`，流水线会自动触发 `build-r3d` 编出三平台归档（`darwin-arm64` / `linux-x64` / `win32-x64`），并在 `publish-release` 运行器本地执行 `package-native-release.mjs assemble` 生成 `runtime-release.json`（直接打进本次 npm 发行包，**绝不回推 `main`**），同时将三平台归档、`beiming-for3d-v<版本>.wasm` 与 `SHA256SUMS` 一起上传到 `v<版本>` GitHub Release。
 
-## 3. 标准发版步骤（演练 → 阶段 A 提 PR → 阶段 B 审批发布）
+## 3. 标准发版步骤（演练 → 阶段 A 提 PR → 阶段 B 发布）
 
 发版入口统一在仓库的 **Actions → release → Run workflow**，分支必须选 **main**（选其他分支会在 `guard` 第一步以退出码 2 直接失败）。
 
-### 步骤 0：演练（`mode=dry-run`，默认，无需审批）
+### 步骤 0：演练（`mode=dry-run`，默认）
 
 1. 分支选 **main**，`mode` 保持默认 **`dry-run`**，`bump` 选拟发档位（`prerelease` / `patch` / `minor` / `major`，若要演练 `main` 上已升好的版本则选 `current`），`rebuild_r3d` 默认 `false`（按源码树与清单自动判定）。
 2. 点 **Run workflow**。
-3. 演练路径 **不挂 `production-release` 环境**，不触发人工审批，也不触碰 `NPM_TOKEN`：
+3. 演练路径 **不挂 `production-release` 环境**，不触碰 `NPM_TOKEN`：
    - 跑 `guard` → 并行跑整套 `ci`、`build-for3d-wasm` 与按需 `build-r3d` → `release-dry-run`（本地模拟升版/组装/校验/打包/安装冒烟并输出文件清单、体积与 `SHA256SUMS`）。
    - 零远端写入：不推分支、不打标签、不建 Release、不发 npm。
 
-### 步骤 1：阶段 A — 提 Release PR（`mode=prepare-pr`，无需审批，快速出 PR）
+### 步骤 1：阶段 A — 提 Release PR（`mode=prepare-pr`，快速出 PR）
 
 确认演练无误后，准备目标版本的元数据与更新日志切段：
 
@@ -87,22 +87,22 @@
 5. 审阅该 Release PR 的版本号、插件清单与 `CHANGELOG.md` 切段，确认 CI 全绿后合入 `main`。
    - 提示：GitHub 出于防递归限制，由默认 `GITHUB_TOKEN` 创建的 PR 可能不会自动触发 `pull_request` 工作流；若未自动触发 CI，关闭再重新打开该 PR 即可触发完整检查。
 
-### 步骤 2：阶段 B — 正式发布（`mode=publish`，经 `production-release` 审批放行）
+### 步骤 2：阶段 B — 正式发布（`mode=publish`，启动后一路发到 npm）
 
 Release PR 合入 `main` 后，执行正式发布。发布的是 `main` 当时的最新提交，先核对它就是在 Mac 上测过的内容：`git fetch origin main` 后运行 `git diff --stat <实测的提交号> origin/main`，没有输出才能往下走；有差别（别的改动先后合进了 `main`），就 `git checkout --detach origin/main`，把步骤 1 第 4 条的后两条命令重跑一遍。
 
 1. 分支选 **main**，`mode` 选 **`publish`**（`bump` 在此模式下不生效，流水线严格发布 `main` 当前已合入版本，绝不改写版本或向 `main` 推送提交）；`rebuild_r3d` 默认 `false`（按需自动构建三平台原生运行时，如需强行重编可勾选 `true`）。
 2. 点 **Run workflow**。
 3. **`guard` 前置 10 秒 Fail-Fast 门禁**（在启动耗时 ~56 分钟的构建与 CI 之前执行，且不读取 `NPM_TOKEN`）：
-   - 确认分支为 `refs/heads/main`，记录当前不可变提交 SHA（后续全部作业锁定同一 `github.sha`，避免等待审批期间 `main` 新提交引发漂移）。
+   - 确认分支为 `refs/heads/main`，记录当前不可变提交 SHA（后续全部作业锁定同一 `github.sha`，避免构建期间 `main` 新提交引发漂移）。
    - 确认 `main` 上 `package.json` 版本对应的本地与远端标签 `refs/tags/v<版本>` 尚不存在。
    - 确认 `CHANGELOG.md` 已含 `## [<版本>]` 切段且 `changelog.d/` 无未并入散落片段（否则当场红灯，提示先跑 `mode=prepare-pr`）。
    - 运行 5 项轻检查（`repo-check`、`guard`、`changelog check`、`sync-agent-versions --check`、`pack-files --check`）。
    - 生成 `notes.md` 并确认字符数 `<= 120000`（严守 GitHub 125000 上限）。
    - 确认工作区零未提交 diff，保证发布阶段无需也不回写 `main`。
 4. 并行执行整套 `ci`、`build-for3d-wasm` 与按需 `build-r3d`（全部锁定同一 `github.sha`）。
-5. 进入 **`publish-release`** 作业：因该作业绑定 `environment: production-release`，流水线自动暂停等待审批；由仓库所有者在 GitHub Actions 页面点击 **Review deployments → Approve and deploy** 放行。
-6. 审批通过后，`publish-release` 按以下不可逆顺序执行：
+5. 前面几路都过了，**`publish-release`** 作业自动开始，不会停下来等批准。临时不想发了，要在它开始之前到 Actions 页面取消整条流水线。
+6. `publish-release` 按以下不可逆顺序执行：
    - **第一步**先校验 `production-release` 环境密钥 `NPM_TOKEN` 非空（为空则立即以退出码 3 失败，不打标签、不建 Release、不发包）。
    - 核验 `HEAD` 在 `origin/main` 历史内、版本号与 `guard` 一致、标签 `v<版本>` 仍未占用；在 runner 本地组装 `runtime-release.json`、`out/release/assets/*` 与 `SHA256SUMS`（仅用于打进 npm 包与上传 Release，绝不推回 `main`）。
    - 跑版本一致性检查、更新说明生成与长度核验、`npm pack` 及 `tools/smoke-packed-packages.mjs --install`：把包装进空目录，照使用者的步骤从 `beiming setup` 开始，照看片流程做到出正式版、再出一版、汇总，再经 `beiming mcp connect` 出一段片（出片被跳过退出 3 视为失败、不发布）。同一套步骤在每个改到随包文件的合并请求上也会跑（`env-smoke`，Linux 和 Windows，没有显卡，不含经 mcp 出片）。
@@ -119,7 +119,7 @@ Release PR 合入 `main` 后，执行正式发布。发布的是 `main` 当时�
 | `build-for3d-wasm`（构建并烟测 WASM） | 无 | 只读 | 跑 | 不跑 | 跑 |
 | `build-r3d`（按判定编三平台原生运行时） | 无 | 只读 | 按判定跑 | 不跑 | 按判定跑 |
 | `release-dry-run`（本地模拟组装、打包、出片冒烟） | 无 | 只读 | 跑 | 不跑 | 不跑 |
-| `publish-release`（令牌校验、组装、冒烟、打标、Release、npm） | **`production-release`** | `contents: write`, `id-token: write` | 不跑 | 不跑 | 跑（需审批） |
+| `publish-release`（令牌校验、组装、冒烟、打标、Release、npm） | **`production-release`** | `contents: write`, `id-token: write` | 不跑 | 不跑 | 跑 |
 
 仓库里的 `package.json` 一直保留 `"private": true`，防止有人在本机误发；只有 `publish-release` 在发包前临时去掉，且绝不提交回仓库。
 
@@ -144,10 +144,10 @@ node tools/smoke-packed-packages.mjs --install
   - 10 秒内快速止损，未跑 56 分钟构建、未动任何远端状态。
   - 若报「更新日志未切段」或「还有未并入的更新日志片段」：先运行 `mode=prepare-pr` 提 Release PR 并合入 `main`，再重新触发 `mode=publish`。
   - 若报「标签 `vX` 已存在」：确认是否已发过该版本；要发下一版请通过 `mode=prepare-pr` 升新版本。
-  - 若报「这一版已经上架」：npm 上已经有这一版，不用再发。同一版被启动两次时，排在后面的那次会停在这里。
+  - 若报「这一版已经上架」：npm 上已经有这一版，不用再发。同一版被启动两次时，排在后面的那次会停下：多半在最前面就停；前一次刚发完、npm 还查不到时，停在打标签、传附件之前。
 - **`build-r3d` 报「打好的渲染程序打不开」**：那个平台编出来的程序启动不了，多半是缺动态库或签名坏了。看这一步报的原话，修好再发。
-- **阶段 B 在 `production-release` 审批被拒或 `NPM_TOKEN` 校验失败（退出码 3）**：
-  - 此时尚未打标签、未建 Release、未发 npm。检查 **Settings → Environments → `production-release` → Environment secrets** 是否正确配置了 `NPM_TOKEN`，补好后重新运行 `mode=publish` 并审批。
+- **阶段 B 的 `NPM_TOKEN` 校验失败（退出码 3）**：
+  - 此时尚未打标签、未建 Release、未发 npm。检查 **Settings → Environments → `production-release` → Environment secrets** 是否正确配置了 `NPM_TOKEN`，补好后重新运行 `mode=publish`。
 - **阶段 B 在打包或出片冒烟失败**：
   - 此时尚未打标签、未建 Release、未发 npm。按日志修好并合入 `main` 后重跑 `mode=publish`。
 - **阶段 B 在打标签 / 建 Release 成功之后、`npm publish` 之前或过程中失败**：
