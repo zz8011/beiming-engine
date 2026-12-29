@@ -336,7 +336,7 @@ function recheckPlan(film, flow, { id, run, outRoot }, view) {
     if (jobOf(old.run) === 'stills') {
       const still = (readJson(path.join(old.dir, 'frames.json'))?.frames ?? []).filter(f => f.frame >= from.in && f.frame < from.out).sort((p, q) => Math.abs(p.frame - before.mid) - Math.abs(q.frame - before.mid))[0];
       const file = still && path.join(old.dir, 'stills', path.basename(still.path));
-      return file && fs.existsSync(file) ? { issue: x, old: { still: file }, now: { mid: move(still.frame), strip: [] } } : { issue: x };
+      return file && fs.existsSync(file) ? { issue: x, old: { still: file, mid: still.frame }, now: { mid: move(still.frame), strip: [] } } : { issue: x };
     }
     return fs.existsSync(videoOf(old.dir, old.run)) ? { issue: x, old: { ...before, video: videoOf(old.dir, old.run), at: was.at, run: old.id }, now } : { issue: x };
   });
@@ -358,9 +358,9 @@ export async function writeSecond(film, flow, r, state) {
         if (before.has(o.run)) continue;
         before.set(o.run, await t.frames(o.video, pairs.filter(p => p.old.run === o.run).flatMap(p => [p.old.mid, ...p.old.strip]).map(o.at), `old-${o.run}`));
       }
-      const side = (map, at, x) => ({ file: map.get(at(x.mid)), strip: x.strip.map(f => map.get(at(f))) });
+      const side = (map, at, x) => ({ file: map.get(at(x.mid)), frame: x.mid, strip: x.strip.map(f => map.get(at(f))) });
       await t.draw({ pairs: pairs.map(p => {
-        const n = side(now, view.at, p.now), o = p.old.still ? { file: p.old.still, strip: [] } : side(before.get(p.old.run), p.old.at, p.old);
+        const n = side(now, view.at, p.now), o = p.old.still ? { file: p.old.still, frame: p.old.mid, strip: [] } : side(before.get(p.old.run), p.old.at, p.old);
         // 看片代理拿到的左右随机、不写哪边是新的；给负责人看的送审页另存两张，写明修前修后
         const [was, fixed] = pairPage(dir, p.issue.id);
         return { out: path.join(home, 'pairs', `${p.issue.id}.jpg`), id: p.issue.id, code: p.code, ...(p.newSide === '左' ? { left: n, right: o, page: { left: fixed, right: was } } : { left: o, right: n, page: { left: was, right: fixed } }) };
@@ -415,7 +415,7 @@ ${view.shots.map(s => `
 `).join('')}${rechecks.length ? `
 ## 上次的毛病，说是改好了
 
-逐条看，答在 answers.json 的 rechecks 里。答「看不出区别」「是」「看不清」的，在 why 里写一句为什么；轻了但没好透的，也在 why 里写还剩什么。这里列着的不用再写进 issues，逐镜答题时也不算它们：那一题只有这里的毛病，就答「是」。
+逐条看，答在 answers.json 的 rechecks 里。答「看不出区别」「是」「看不清」的，在 why 里写一句为什么；轻了但没好透的，也在 why 里写还剩什么。这里列着的不用再写进 issues，逐镜答题时也不算它们：那一题只有这里的毛病，就答「是」。对比图两边印着各自的帧号，取的是同一个动作的那一刻，动作挪过时间的，两边帧号不一样。
 ${rechecks.map(({ id, file, issue: x }) => `
 - ${id}（${whereOf(x)}）：${x.problem}${x.expected ? `。本来该看到：${x.expected}` : ''}
   ${file ? `看 ${file}，抄下右上角的码。这条毛病，哪一边更轻？答「左」「右」「看不出区别」。说明里要的东西被删掉、压暗、虚化，不算更轻；说明里已经不要的东西整个没了，算更轻。` : '没有旧图可以比。这条说的毛病，现在还看得到吗？答「是」「否」「看不清」。'}`).join('\n')}

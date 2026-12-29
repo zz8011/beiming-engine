@@ -75,7 +75,7 @@ class WatchSheetsTests(unittest.TestCase):
             fine.putdata([(255, 255, 255) if x % 2 else (0, 0, 0) for _ in range(1080) for x in range(1920)])   # 一像素宽的竖条
             fine.save(a)
             Image.new('RGB', (480, 270), (90, 90, 90)).save(b)
-            self.assertEqual(cs.watch_sheets({'pairs': [{'out': str(out), 'id': 'W1', 'code': 'KM48', 'left': {'file': str(a), 'strip': []}, 'right': {'file': str(b), 'strip': []},
+            self.assertEqual(cs.watch_sheets({'pairs': [{'out': str(out), 'id': 'W1', 'code': 'KM48', 'left': {'file': str(a), 'frame': 12, 'strip': []}, 'right': {'file': str(b), 'frame': 20, 'strip': []},
                                                          'page': {'left': str(Path(tmp) / 'l.jpg'), 'right': str(Path(tmp) / 'r.jpg')}}]}), (0, 1))
             for name in ('l.jpg', 'r.jpg'):   # 给送审页的两张：只有画面，没有上面那行字和码
                 self.assertEqual(picture(Path(tmp) / name).size, (800, 450 + 8))

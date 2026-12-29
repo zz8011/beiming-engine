@@ -413,7 +413,7 @@ def watch_sheets(m):
         h = round(w * H / W)
         sw = (w - GAP * 4) // 5
         sh = round(sw * H / W) if any(s.get('strip') for s in sides) else 0
-        im, d = canvas(2 * w + 24, 44 + h + GAP + sh, [(12, f"{p['id']}  LEFT"), (w + 36, 'RIGHT'), (2 * w - 118, p['code'])])
+        im, d = canvas(2 * w + 24, 44 + h + GAP + sh, [(12, f"{p['id']}  LEFT  F{p['left']['frame']}"), (w + 36, f"RIGHT  F{p['right']['frame']}"), (2 * w - 118, p['code'])])
         for k, s in enumerate(sides):
             x = k * (w + 24)
             im.paste(fit(Image, fit(Image, open_rgb(Image, s['file']), *common), w, h), (x, 44))
