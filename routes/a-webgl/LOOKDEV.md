@@ -893,7 +893,7 @@ put(P.modal_impact('wood_hollow', dur=0.3, hardness=0.7, seed=42), at['title-in'
 mix = reverb(mix, make_ir(rt=1.6, seed=5, length=min(2.0, D)), wet=0.18)
 mix *= (smoothstep(0, 0.08, t) * (1 - smoothstep(D - 0.3, D, t)))[:, None]
 out = os.environ.get('BEIMING_AUDIO_OUT') or os.path.join(HERE, 'out', 'mix.wav'); os.makedirs(os.path.dirname(out), exist_ok=True)
-sf.write(out, master_chain(mix, target_lufs=-14.0, max_tp=-1.5)[0], SR, subtype='PCM_24')
+sf.write(out, master_chain(mix, target_lufs=-14.0, max_tp=-2.0)[0], SR, subtype='PCM_24')   # 峰值留到 −2：压成片时还会冒高一点，风声、拍翅能冒半分贝多
 ```
 
 | 声音 | 写法 |

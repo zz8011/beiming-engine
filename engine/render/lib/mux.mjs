@@ -122,7 +122,7 @@ export async function mux({ video, audio, out, fps = null, frames = null, grain 
       }
       loud = { I0, P0, gain: G, limited: LIMITED };
       if (LIMITED) log?.warn(`混音的真峰值余量不够：线性增益 ${G} dB 后 AAC 的真峰值超过 ${AIM.toFixed(1)} dBTP，已在 4 倍过采样上限幅（只削峰，积分响度补回目标）`,
-        'loudness-limited', '更好的做法是回混音阶段把真峰值压到 −1.5～−2 dBTP，封装就只做线性增益');
+        'loudness-limited', '不影响交付。想省掉这一次：混音时把真峰值限到 −2 dBTP（master_chain 的 max_tp=-2）。压成片时峰值会再冒高一点，风声、拍翅这类声音能冒半分贝多');
     }
 
     // 色彩（见开头说明）
@@ -189,7 +189,7 @@ export async function mux({ video, audio, out, fps = null, frames = null, grain 
       const I = Number(result.loudness.I), P = Number(result.loudness.truePeak);
       if (!(Math.abs(I - target) <= tolerance && P <= truePeak)) {
         throw new RenderError('contract.loudness', `成片响度不达标：I=${result.loudness.I} LUFS（目标 ${target}±${tolerance}）、真峰值 ${result.loudness.truePeak} dBTP（上限 ${truePeak}）：${out}`, {
-          hint: '混音的峰值余量不够：回到混音阶段把真峰值压到 −1.5～−2 dBTP 再封装',
+          hint: '混音的峰值余量不够：回到混音阶段把真峰值压到 −2 dBTP 再封装',
         });
       }
     }
