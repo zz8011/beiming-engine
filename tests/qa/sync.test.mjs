@@ -57,6 +57,10 @@ test('准点处有清楚的一下就认它，旁边更响的脚步不算它错�
   assert.ok(Math.abs(findOnset(synth({ hits: [step, bell] }), SR, 1.0, {}).t - 0.91) <= 0.002, '不给容差时认了更响的脚步：这个例子才有意义');
   assert.ok(Math.abs(findOnset(synth({ hits: [step, bell] }), SR, 1.0, ok).t - 1.0) <= 0.002);
   assert.ok(Math.abs(findOnset(synth({ hits: [{ ...bell, at: 0.963 }] }), SR, 1.0, ok).t - 0.963) <= 0.002);
+  // 认下的那一下比旁边弱得多：把旁边那一下也交出来，由检查提醒；差不多响的不提
+  const both = findOnset(synth({ hits: [step, bell] }), SR, 1.0, ok);
+  assert.ok(Math.abs(both.louder.t - 0.91) <= 0.002 && both.louder.riseDb > both.riseDb, JSON.stringify(both));
+  assert.equal(findOnset(synth({ hits: [step, { ...bell, amp: 0.7 }] }), SR, 1.0, ok).louder, undefined);
 });
 
 test('只有底噪：不报假起音', () => {

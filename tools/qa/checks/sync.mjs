@@ -47,6 +47,12 @@ export async function runSync({ input, profile, film = null, events, probe = nul
     }
     const d = (on.t - t) * 1000;
     rows.push({ id: e.id, frame: at, t: +t.toFixed(5), onset: on.t, deltaMs: +d.toFixed(1), deltaFrames: +(d / fd).toFixed(2), riseDb: on.riseDb, band: on.band, kind: e.kind });
+    if (on.louder && d >= -earlyTol - 1e-6 && d <= lateTol + 1e-6) {
+      const off = (on.louder.t - t) * 1000;
+      finding(c, { key: `louder@${e.id}`, target: e.id, frames: fr, status: 'warn',
+        message: `事件 ${e.id}（第 ${at} 帧）：准点处有一声，可${off < 0 ? '早' : '晚'} ${Math.abs(off).toFixed(0)} ms 处另有一声明显得多（抬升 ${on.louder.riseDb} dB，准点处只有 ${on.riseDb} dB），分不清哪一声才是它`,
+        hint: '带声看这一处：真正那一声要是明显的那个，就是没对上，把它挪到结果帧；那是别的动静（脚步、雨点）就不用改，或者把这一声调响一点' });
+    }
     if (d < -earlyTol - 1e-6) {
       finding(c, { key: `early@${e.id}`, target: e.id, frames: fr, status: e.soft ? 'warn' : undefined,
         message: `事件 ${e.id}：声音比结果帧早 ${(-d).toFixed(1)} ms（${(-d / fd).toFixed(2)} 帧），超过容许的 ${earlyTol.toFixed(1)} ms`,

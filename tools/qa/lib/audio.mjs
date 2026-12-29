@@ -4,13 +4,13 @@
 //   measureLoudness(file)   → { integrated, lra, truePeak, maxMomentary, maxShortTerm, threshold }（LUFS / LU / dBTP）
 //   decodeMono(file, sr)    → Float32Array（声道平均，sr 默认 48000）
 //   findOnset(x, sr, t, { early, late, minRiseDb, okEarly, okLate })   在 [t−early, t+late] 里找最像「这一下」的起音，返回
-//        { t: 起音秒, riseDb, floorDb, peakDb, band, candidates } 或 null
+//        { t: 起音秒, riseDb, floorDb, peakDb, band, candidates, louder? } 或 null
 //
 // 起音的定义（docs/quality/QA-GATE.md「sync」）：把这一段分成全频带、150–1000 Hz、1–4 kHz、4–12 kHz 四路（RBJ 带通各串两级），
 // 每路取 2 ms 窗、0.5 ms 步长的 RMS 包络；候选点是包络比此前 5–20 ms 的底噪抬高 ≥ minRiseDb（默认 8 dB）的局部峰；
 // 四路的候选放在一起，取抬升最大的，若另一个候选抬升不低于它的 70% 且更靠近事件时刻，取那一个（混音里低频很满时，
 // 界面提示音这类高频短音只在它自己的频带里看得出抬升）。准点处（−okEarly … +okLate）已经有抬升 ≥ 12 dB 的一下，就只在那里挑：
-// 旁边更响的脚步、雨点、火苗噼啪是别的声音，不能算这一下错位。起音时刻取峰前包络首次越过「底噪 + 20%×(峰 − 底噪)」的位置（线性插值）。
+// 旁边更响的脚步、雨点、火苗噼啪是别的声音，不能算这一下错位；认下的那一下抬升不到旁边最响那一下的 70% 时，把后者放进 louder，由调用的人提醒。起音时刻取峰前包络首次越过「底噪 + 20%×(峰 − 底噪)」的位置（线性插值）。
 // 用合成点击、短音与「低频垫底上的弱提示音」实测，误差在 ±1.5 ms 内（tests/qa/sync.test.mjs）。
 import { run, tool, tail } from './proc.mjs';
 import { QaError, EXIT } from './cli-kit.mjs';
@@ -102,10 +102,12 @@ export function findOnset(x, sr, t, { early = 0.15, late = 0.25, minRiseDb = 8, 
   }
   if (!all.length) return null;
   const here = all.filter(c => c.rise >= 12 && c.t >= t - okEarly && c.t <= t + okLate), pool = here.length ? here : all;
+  const top = all.reduce((p, q) => (q.rise > p.rise ? q : p));
   pool.sort((p, q) => q.rise - p.rise);
   let best = pool[0];
   for (const c of pool.slice(1)) if (c.rise >= 0.7 * best.rise && Math.abs(c.t - t) < Math.abs(best.t - t)) best = c;
-  return { t: best.t, riseDb: +best.rise.toFixed(1), floorDb: +best.floorDb.toFixed(1), peakDb: +best.peakDb.toFixed(1), band: best.band, candidates: all.length };
+  return { t: best.t, riseDb: +best.rise.toFixed(1), floorDb: +best.floorDb.toFixed(1), peakDb: +best.peakDb.toFixed(1), band: best.band, candidates: all.length,
+    ...(best.rise < 0.7 * top.rise && { louder: { t: top.t, riseDb: +top.rise.toFixed(1) } }) };
 }
 
 // 复合音效的感知中心（P-Center / Perceptual Attack Time，Morton 1976 / Scott 1998）：
