@@ -9,7 +9,7 @@ import net from 'node:net';
 import { createHash } from 'node:crypto';
 import fs, { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, win32 } from 'node:path';
+import { basename, dirname, join, win32 } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Transform } from 'node:stream';
@@ -2817,11 +2817,15 @@ test('packNativeRelease（R2 P1-1）：bin 符号链接、.pdb 符号链接与�
     writeFileSync(join(fromDir, 'bin', bundleLibName(osKey)), `${osKey}-lib\n`, { mode: 0o755 });
     makeSymlinkDir(extDir, join(fromDir, 'share', 'beiming_r3d', 'sdk', 'stray-dir'));
 
-    let stripCallsCount = 0;
+    let stripCallsCount = 0, startStatus = 0, started = 0;
     const spyRun = (cmd, args, opts = {}) => {
       if (cmd === 'strip' || cmd === 'codesign') {
         stripCallsCount++;
         return { status: 0, stdout: '', stderr: 'allow-jit' };
+      }
+      if (basename(cmd) === binaryFileName('beiming-r3d', osKey)) {
+        started++;
+        return { status: startStatus, stdout: '', stderr: '缺动态库' };
       }
       const { timeoutMs, label, ...rest } = opts;
       return spawnSync(cmd, args, {
@@ -2854,6 +2858,16 @@ test('packNativeRelease（R2 P1-1）：bin 符号链接、.pdb 符号链接与�
     const cleanRes = await packNativeRelease({ outDir, platform: targetPlat, fromDir, skipStrip: false, run: spyRun, hostPlatform: osKey });
     assert.equal(stripCallsCount, targetPlat === 'linux-x64' ? 2 : 5, `[${targetPlat}] 无符号链接时必须真实触达 strip/codesign 分支`);
     assert.ok(cleanRes.meta, `[${targetPlat}] 对照场景应打包成功`);
+    assert.equal(started, 1, `[${targetPlat}] 打包前要真的打开一次`);
+
+    // 打不开的渲染程序不许打包
+    startStatus = 127;
+    const brokenOut = join(caseDir, 'out-broken');
+    await assert.rejects(
+      packNativeRelease({ outDir: brokenOut, platform: targetPlat, fromDir, skipStrip: false, run: spyRun, hostPlatform: osKey }),
+      e => e.code.endsWith('start-failed') && e.message.includes('缺动态库'),
+    );
+    assert.deepEqual(readdirSync(brokenOut), []);
   }
 
   // 子场景 5：bin 为真实目录，但 bin/<binName> 本身为符号链接（验证 assertNoSymlinkPaths 覆盖 bin/<binName> 且不调用 strip）

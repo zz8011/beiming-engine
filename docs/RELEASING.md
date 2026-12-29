@@ -145,6 +145,7 @@ node tools/smoke-packed-packages.mjs --install
   - 若报「更新日志未切段」或「还有未并入的更新日志片段」：先运行 `mode=prepare-pr` 提 Release PR 并合入 `main`，再重新触发 `mode=publish`。
   - 若报「标签 `vX` 已存在」：确认是否已发过该版本；要发下一版请通过 `mode=prepare-pr` 升新版本。
   - 若报「这一版已经上架」：npm 上已经有这一版，不用再发。同一版被启动两次时，排在后面的那次会停在这里。
+- **`build-r3d` 报「打好的渲染程序打不开」**：那个平台编出来的程序启动不了，多半是缺动态库或签名坏了。看这一步报的原话，修好再发。
 - **阶段 B 在 `production-release` 审批被拒或 `NPM_TOKEN` 校验失败（退出码 3）**：
   - 此时尚未打标签、未建 Release、未发 npm。检查 **Settings → Environments → `production-release` → Environment secrets** 是否正确配置了 `NPM_TOKEN`，补好后重新运行 `mode=publish` 并审批。
 - **阶段 B 在打包或出片冒烟失败**：
