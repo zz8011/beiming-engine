@@ -158,6 +158,7 @@ class RouteTemplatesRealFirstTest(unittest.TestCase):
             if shots: film['shots'] = film['shots'][:shots]
             film['events'] = [e for e in film['events'] if frames.get(e['id'], 0) is not None]
             for e in film['events']: e['frame'] = frames.get(e['id'], e['frame'])
+            if not film['events']: del film['events']   # 一个事件都不要了，整项删掉也是一种写法
             p.write_text(json.dumps(film, ensure_ascii=False), encoding='utf-8')
         cases = [
             ('a', {'shots': 1, 'sun-break': 48, 'title-in': 60}, 0, ''),
@@ -165,6 +166,7 @@ class RouteTemplatesRealFirstTest(unittest.TestCase):
             ('a', {'title-in': 188}, 4, '事件 title-in 在第 188 帧'),
             ('d', {'reveal-lock': 10 ** 6}, 4, '事件 reveal-lock'),
             ('b', {'title': None}, 1, '没有 title'),
+            ('b', {'title': 107}, 1, '事件 title 在第 107 帧'),
         ]
         for route, change, code, said in cases:
             with self.subTest(route=route, change=change), tempfile.TemporaryDirectory() as td:

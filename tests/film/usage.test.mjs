@@ -25,6 +25,8 @@ import { preflight as envPreflight } from '../../tools/env/preflight.mjs';
 import { browserOk } from '../ci/browser.mjs';
 import { ROOT, CLI, runCli, makeWork, cleanupTestRoot, hasTool, removeLink, withoutFlow } from './helpers.mjs';
 import { repoVenvDir } from '../../core/foundation/python.mjs';
+import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
+import { hasFFmpeg, setup as nativeWork } from '../native/fixtures/fake-runtime.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const IS_WIN = process.platform === 'win32';
@@ -576,6 +578,18 @@ test('film check 的原生预检：素材没准备、准备后又改了清单，
   assert.equal(said(3, '错误[env.missing-assets]：media/ 缺少：a.png', '先准备素材：beiming b prepare films/x').status, 'fail');
   assert.deepEqual(said(3, '错误[env.no-ffmpeg]：找不到 FFmpeg', '运行 beiming setup'), { status: 'env', message: '原生预检不通过：错误[env.no-ffmpeg]：找不到 FFmpeg', hint: '运行 beiming setup' });
   assert.equal(preflightVerdict({ code: 0 }, '1.0').status, 'pass');
+});
+
+test('film check 真跑一遍原生预检：准备以后又改了清单，写成作品的毛病，不说缺环境', { skip: !hasFFmpeg && '本机没有带 libx264 的 FFmpeg' }, async () => {
+  const s = nativeWork();
+  try {
+    const f = path.join(s.film, 'film.json'), film = JSON.parse(fs.readFileSync(f, 'utf8'));
+    film.native.images[0].edge = { left: 0.2 };
+    fs.writeFileSync(f, JSON.stringify(film));
+    const native = runCli(['check', s.film, '--json'], { env: s.env }).json.data.checks.find(c => c.id === 'native');
+    assert.equal(native.status, 'fail', JSON.stringify(native));
+    assert.match(native.message, /素材清单（images）在 prepare 之后改过/);
+  } finally { await fsRetryRm(s.root, { recursive: true, force: true }); }
 });
 
 test('film check 的原生试渲：写错了、模型互相插进去都算作品的毛病；没有显卡、正忙只说没试成', () => {

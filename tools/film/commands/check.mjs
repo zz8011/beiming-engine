@@ -85,7 +85,7 @@ export async function checkCommand(opts, positionals) {
     const found = await look({ onMiss: m => { why = m; } });
     early(found);
     if (!found) add('texts', 'warn', `没有查成文字：${why || '这台机器上没有质检工具'}`);
-    else if (!found.some(f => f.level === 'fail' || f.level === 'warn')) add('texts', 'pass', `画面上的字查过了，没有会被拦的${rest}`);
+    else if (!found.some(f => f.check !== 'page' && (f.level === 'fail' || f.level === 'warn'))) add('texts', 'pass', `画面上的字查过了，没有会被拦的${rest}`);
   };
 
   // 1 作品描述（P05）
