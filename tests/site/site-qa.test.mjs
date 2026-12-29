@@ -5,13 +5,14 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import { BUILD_MARKER_FILE, BUILD_MARKER_ID } from '../../tools/build-pages.mjs';
-import { runStaticAudit, startServer } from '../../tools/site-qa.mjs';
+import { allocateEphemeralPort, runStaticAudit, startServer } from '../../tools/site-qa.mjs';
 import { formatAigcDisclosure } from '../../site/js/app.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -161,4 +162,47 @@ test('P1-2: site-qa overwrites stale ok=true report.json with ok=false and error
   const report = JSON.parse(fs.readFileSync(path.join(qaOut, 'report.json'), 'utf8'));
   assert.equal(report.ok, false, 'stale ok=true report.json must be overwritten');
   assert.ok(typeof report.error === 'string' && report.error.length > 0, 'error field must be populated');
+});
+
+function assertPortBindable(port) {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.once('error', (err) => reject(new Error(`port ${port} still busy (orphan server): ${err.code || err.message}`)));
+    srv.listen(port, '127.0.0.1', () => srv.close(() => resolve()));
+  });
+}
+
+test('R3 P1-1a: --server python abnormal exit stops child process and releases listening port', async (t) => {
+  const base = makeTmp(t, 'bm-site-qa-py-err-');
+  const siteDir = path.join(base, 'site');
+  const qaOut = path.join(base, 'qa-out');
+  const buildRes = spawnSync(process.execPath, [path.join(ROOT, 'tools/build-pages.mjs'), '--out', siteDir], { cwd: ROOT, encoding: 'utf8' });
+  assert.equal(buildRes.status, 0);
+
+  const port = await allocateEphemeralPort();
+  const res = spawnSync(
+    process.execPath,
+    [SITE_QA, '--dir', siteDir, '--out', qaOut, '--server', 'python', '--port', String(port), '--chrome', '/nonexistent/chrome-bin'],
+    { cwd: ROOT, encoding: 'utf8', timeout: 30000 },
+  );
+  assert.notEqual(res.status, 0);
+  const report = JSON.parse(fs.readFileSync(path.join(qaOut, 'report.json'), 'utf8'));
+  assert.equal(report.ok, false);
+  await assertPortBindable(port);
+});
+
+test('R3 P1-1b: --server python normal exit cleanly terminates child process and releases listening port', async (t) => {
+  const base = makeTmp(t, 'bm-site-qa-py-ok-');
+  const siteDir = path.join(base, 'site');
+  const buildRes = spawnSync(process.execPath, [path.join(ROOT, 'tools/build-pages.mjs'), '--out', siteDir], { cwd: ROOT, encoding: 'utf8' });
+  assert.equal(buildRes.status, 0);
+
+  const port = await allocateEphemeralPort();
+  const srv = await startServer(siteDir, port, 'python');
+  const r = await fetch(`http://127.0.0.1:${port}/index.html`);
+  assert.equal(r.status, 200);
+  await srv.stop();
+  assert.notEqual(srv.child.exitCode === null && srv.child.signalCode === null, true, 'python child must have exited');
+  await assertPortBindable(port);
 });

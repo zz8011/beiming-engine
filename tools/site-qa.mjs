@@ -55,6 +55,32 @@ export function allocateEphemeralPort() {
   });
 }
 
+function stopChild(child, timeoutMs = 2000) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  return new Promise((resolve) => {
+    let done = false;
+    let killTimer;
+    let hardTimer;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(killTimer);
+      clearTimeout(hardTimer);
+      resolve();
+    };
+    child.once('exit', finish);
+    child.once('close', finish);
+    try { child.kill('SIGTERM'); } catch { finish(); return; }
+    killTimer = setTimeout(() => {
+      if (done) return;
+      try { child.kill('SIGKILL'); } catch { finish(); }
+    }, timeoutMs);
+    killTimer.unref();
+    hardTimer = setTimeout(finish, timeoutMs + 1000);
+    hardTimer.unref();
+  });
+}
+
 export async function startServer(dir, port, kind) {
   if (kind === 'python') {
     const py = await resolvePython({ root: ROOT });
@@ -66,11 +92,11 @@ export async function startServer(dir, port, kind) {
     child.stderr.on('data', (d) => { log += d; });
     const deadline = Date.now() + 8000;
     while (Date.now() < deadline) {
-      if (child.exitCode !== null) return { stop: () => {}, log, exitedEarly: true, port: actualPort };
-      try { const r = await fetch(`http://127.0.0.1:${actualPort}/`); if (r.ok || r.status === 404) return { stop: () => child.kill('SIGTERM'), log, child, port: actualPort }; } catch { /* retry */ }
+      if (child.exitCode !== null) return { stop: () => Promise.resolve(), log, exitedEarly: true, port: actualPort };
+      try { const r = await fetch(`http://127.0.0.1:${actualPort}/`); if (r.ok || r.status === 404) return { stop: () => stopChild(child), log, child, port: actualPort }; } catch { /* retry */ }
       await new Promise((r) => setTimeout(r, 120));
     }
-    child.kill('SIGTERM');
+    await stopChild(child);
     throw new Error(`Python http.server failed to start:\n${log}`);
   }
   const realRoot = fs.realpathSync(dir);
@@ -160,6 +186,7 @@ if (isMain(import.meta.url)) {
   };
   const results = [];
   let srv = null;
+  let exitCode = 1;
   try {
     if (opts.build) {
       const r = spawnSync(process.execPath, ['tools/build-pages.mjs', '--out', opts.dir], { cwd: ROOT, encoding: 'utf8', windowsHide: true });
@@ -172,21 +199,25 @@ if (isMain(import.meta.url)) {
     if (opts.only !== 'static') {
       srv = await startServer(opts.dir, opts.port, opts.server);
       if (srv.log) fs.writeFileSync(path.join(opts.out, 'server.log'), srv.log, 'utf8');
-      const onSig = (sig, code) => { srv?.stop(); writeReport({ ok: false, status: 'interrupted', error: sig, results }); process.exit(code); };
-      process.once('SIGTERM', () => onSig('SIGTERM', 143));
-      process.once('SIGINT', () => onSig('SIGINT', 130));
+      const onSig = async (sig, code) => {
+        writeReport({ ok: false, status: 'interrupted', error: sig, results });
+        if (srv) await srv.stop();
+        process.exit(code);
+      };
+      process.once('SIGTERM', () => { void onSig('SIGTERM', 143); });
+      process.once('SIGINT', () => { void onSig('SIGINT', 130); });
       if (srv.exitedEarly) results.push({ gate: 'S2', name: 'local server started', pass: false, info: srv.log.trim() });
       else results.push(...await runBrowserSmoke(`http://127.0.0.1:${srv.port}/`, opts.chrome));
     }
     const failed = results.filter((r) => !r.pass);
     writeReport({ ok: failed.length === 0, status: failed.length === 0 ? 'passed' : 'failed', results });
     for (const r of results) console.log(`[${r.gate}] ${r.pass ? 'PASS' : 'FAIL'} ${r.name}${r.info ? ` (${r.info})` : ''}`);
-    process.exit(failed.length === 0 ? 0 : 1);
+    exitCode = failed.length === 0 ? 0 : 1;
   } catch (err) {
     writeReport({ ok: false, status: 'error', error: String(err?.message || err), results });
     console.error(`[site-qa] ERROR: ${err?.message || err}`);
-    process.exit(1);
   } finally {
     if (srv) await srv.stop();
   }
+  process.exit(exitCode);
 }
