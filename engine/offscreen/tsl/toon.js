@@ -137,7 +137,8 @@ export function toonKind({ THREE, TSL }, spec = {}) {
     const hooked = GLSL_HOOKS.filter(h => o[h]);
     if (hooked.length && !o.tsl) throw unsupported(`材质钩子 ${hooked.join('、')} 只有 GLSL 版：给 opts.tsl 一份 TSL 版（${k.name}）`);
     for (const key of ['map', 'normalMap', 'aoMap', 'ormMap', 'bentNormalMap']) if (o[key]) throw unsupported(`${key}（${k.name}）`);
-    if (o.outlineVertex && !o.outlineVertex.tsl) throw unsupported(`outlineVertex 只有 GLSL 版（${k.name}）`);
+    const ov = o.outlineVertex;   // head、body 都空是“别跟着形变”的写法（engine/look/ids.js）：离屏版按 positionNode 走，当没写
+    if (ov && !ov.tsl && (ov.head || ov.body)) throw unsupported(`outlineVertex 只有 GLSL 版（${k.name}）`);
     if (o.defines && Object.keys(o.defines).length) throw unsupported(`defines（${k.name}）`);
     const t1 = o.shade1 ? tintFrom(o.color, o.shade1) : vec3Of(o.shade1Tint);
     const t2 = o.shade2 ? tintFrom(o.color, o.shade2) : vec3Of(o.shade2Tint);
@@ -306,7 +307,7 @@ export function toonKind({ THREE, TSL }, spec = {}) {
       outlinePerInstance: perInstance ?? (!!mesh.isInstancedMesh && u.uInstIdOn.value > 0.5),
       instanced: !!mesh.isInstancedMesh,
     });
-    if (o.outlineVertex) mesh.userData.outlineVertex = o.outlineVertex;
+    if (o.outlineVertex?.tsl) mesh.userData.outlineVertex = o.outlineVertex;
     return mesh;
   }
 

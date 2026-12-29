@@ -15,7 +15,8 @@
 //                            auto：透明材质 → soft；加色 / 正片叠底 / Points / Line → 不挡；ShaderMaterial → own；其它 → solid
 //   outlineVertex: { head, body, uniforms }  物体在自己写的着色器里挪了顶点时，把同样的 GLSL 交给 ID 图
 //                            （head 放在 main 之前，body 放在 #include <begin_vertex> 之后，改 transformed）；
-//                            卡通材质的顶点钩子（vertexBegin 等）不用写，这里自动照样挪；不想让它跟就写 { head: '', body: '' }
+//                            卡通材质的顶点钩子（vertexBegin 等）不用写，这里自动照样挪；不想让它跟就写 { head: '', body: '' }；
+//                            代码里用到了卡通材质才有的名字（vNormal 这类）就不跟，提醒一句
 // 带贴图且 alphaTest / transparent 的材质按贴图 alpha 镂空。渲 ID 图期间物体的 onBeforeRender 出错会被吞掉
 // （它可能去改自己材质的 uniform，而此刻挂着的是 ID 材质）；'soft' / 'own' 沿用的材质若自带 onBeforeRender（例如按通道切混合），
 // 回调之后会重新套上挡线混合。
@@ -28,6 +29,7 @@
 //                            作用范围一致（engine/shade/toon.js 的 noId 材质自动带上它）。
 
 import * as THREE from 'three';
+import { hint } from '../core/guard.js';
 
 function idVertexShader(head = '', body = '') {
   return /* glsl */`
@@ -45,6 +47,7 @@ void main(){
   #include <skinbase_vertex>
   #include <morphinstance_vertex>
   #include <begin_vertex>
+  ${/\bobjectNormal\b/.test(body) ? 'vec3 objectNormal = vec3( normal );' : ''}
   ${body}
   #include <morphtarget_vertex>
   #include <skinning_vertex>
@@ -74,11 +77,23 @@ const own = new WeakMap();
 function ownVertex(m) {
   const h = m?.userData?.toonOpts;
   if (!h?.vertexBegin) return undefined;
-  if (!own.has(m)) {
-    const body = `${h.vertexMainStart || ''}\n${h.vertexBegin}`;
-    own.set(m, { head: h.vertexPars || '', body: /\bobjectNormal\b/.test(body) ? `vec3 objectNormal = vec3( normal );\n${body}` : body, uniforms: m.userData.toon });
-  }
+  if (!own.has(m)) own.set(m, { head: h.vertexPars || '', body: `${h.vertexMainStart || ''}\n${h.vertexBegin}`, uniforms: m.userData.toon });
   return own.get(m);
+}
+
+// 挪顶点的代码用到了卡通材质的着色器才有的名字（vNormal 这类传值、切线、第二套起的 uv）：抄进 ID 图编不过，整片都出不来。
+// 这种不抄，线留在原地，提醒一句
+const TOON_ONLY = /\b(?:v[A-Z]\w*|transformed(?:Normal|Tangent)|objectTangent|tangent|uv[123])\b/g;
+const DECLARES = /\b(?:float|u?int|bool|sampler\w+|[biu]?vec[234]|mat[234](?:x[234])?)\s+([^;(){}]+)/g;
+const fits = new WeakMap();
+function usable(ov, o) {
+  if (!ov || fits.has(ov)) return ov && fits.get(ov);
+  const code = `${ov.head || ''}\n${ov.body || ''}`.replace(/\/\/.*|\/\*[^]*?\*\//g, '').replace(/#ifdef TOON\b[^]*?#endif/g, '');   // TOON 只有卡通材质有，包在里面的本来就不进 ID 图
+  const own = new Set([...code.matchAll(DECLARES)].flatMap(m => m[1].split(',').map(s => /^\s*(\w+)/.exec(s)?.[1])));
+  const lack = [...new Set(code.match(TOON_ONLY))].filter(n => !own.has(n));
+  if (lack.length && /\btransformed\b/.test(code)) hint(`物体${o.name ? `「${o.name}」` : ''}的墨线没跟着形变：挪顶点的代码用到了 ${lack.join('、')}，描墨线的那一遍没有。要跟着走，在材质参数里写 outlineVertex: { head, body, uniforms }，只放挪顶点的那几句；不用跟，写 outlineVertex: { head: '', body: '' }`);
+  fits.set(ov, lack.length ? undefined : ov);
+  return fits.get(ov);
 }
 
 const BLEND_KEYS = ['blending', 'blendSrc', 'blendDst', 'blendEquation', 'blendSrcAlpha', 'blendDstAlpha', 'blendEquationAlpha', 'depthWrite'];
@@ -91,7 +106,8 @@ export function createIdPass(renderer) {
   function idMaterialFor(o, m0, ov, occluder) {
     const cut = !!(m0 && m0.map && (m0.alphaTest > 0 || m0.transparent));
     const side = m0 ? m0.side : THREE.FrontSide;
-    const sig = `${cut ? m0.map.uuid : ''}|${side}|${occluder}|${ov ? ov.head + ov.body : ''}`;
+    const colors = !!(ov && m0?.vertexColors);   // 摆动的轻重常画在顶点色里
+    const sig = `${cut ? m0.map.uuid : ''}|${side}|${occluder}|${colors}|${ov ? ov.head + ov.body : ''}`;
     let e = cache.get(o);
     if (!e || e.sig !== sig) {
       if (e) { e.mat.dispose(); made.delete(e.mat); }
@@ -100,7 +116,7 @@ export function createIdPass(renderer) {
         uniforms: { uBaseId: { value: 0 }, uPerInstance: { value: 0 }, uWidth: { value: 1 }, uAlpha: { value: 1 },
           uCutMap: { value: cut ? m0.map : null }, uCutRef: { value: cut ? (m0.alphaTest > 0 ? m0.alphaTest : .5) : 0 }, uCutTransform: { value: new THREE.Matrix3() },
           ...(ov?.uniforms || {}) },
-        defines: cut ? { CUTOUT: '' } : {}, side,
+        defines: cut ? { CUTOUT: '' } : {}, side, vertexColors: colors,
       });
       e = { mat: m, sig }; cache.set(o, e); made.add(m);
     }
@@ -147,7 +163,7 @@ export function createIdPass(renderer) {
       const mats = (o.isMesh || o.isSprite || o.isPoints || o.isLine) ? (Array.isArray(o.material) ? o.material : [o.material]) : null;
       const shown = mats ? mats.filter(inId) : [];
       if (shown.length) {   // 有要进 ID 图的材质（组）才处理；材质全不可见的物体原样留着（主渲染和 ID 图里 three 都跳过它）
-        const m0 = shown[0], ov = u.outlineVertex ?? ownVertex(m0) ?? st.ov;
+        const m0 = shown[0], ov = usable(u.outlineVertex ?? ownVertex(m0) ?? st.ov, o);
         // 换材质：进 ID 图的组换成 m（null = 沿用自身材质），noId 的组换成不可见材质，主渲染本来就不画的组保持不画
         const swapIn = m => {
           swaps.push([o, o.material]);

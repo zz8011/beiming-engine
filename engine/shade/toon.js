@@ -309,7 +309,7 @@ ${join(L, 'surface')}${o.fragmentAlbedo || ''}${join(L, 'post')}`;
     mat.customProgramCacheKey = () => key;
     mat.userData.toon = u;
     mat.userData.toonOpts = params;
-    const idle = unread(Object.keys(opts)).filter(n => !(n in defaults) && n !== 'outlineVertex');   // outlineVertex 在 bind 里才读
+    const idle = unread(Object.keys(opts)).filter(n => !(n in defaults) && n !== 'outlineVertex' && n !== 'tsl');   // outlineVertex 在 bind 里才读；tsl 归离屏版：同一份参数两版共用时会带着
     if (idle.length) hint(`卡通材质（${who}）不认识这几个参数，写了不起作用：${idle.join('、')}（能写的见 engine/shade/toon.js 的 TOON_BASE）`);
     if (o.noId) mat.userData.noId = true;   // engine/look 的 ID 图按材质跳过（只管用它画的网格，不传给子物体）
     if (o.translucent) {

@@ -138,6 +138,7 @@ export function createAnalyzer({ w, h, visual, clearLuma = 0 }) {
       for (let x = 3; x < w - 3; x++) {
         if (best[x] < minRun || best[x] < best[x - 1] || best[x] <= best[x + 1]) continue;
         const y1 = end[x] + 1, y0 = y1 - best[x], other = up.best[x] >= down.best[x] ? down : up;
+        // shortcut: 离得不到 6% 画宽的两条反向边就当一根竖着的东西，底板之间的窄缝、紧挨着竖物的截断边也会放过；真片里漏过一次再细分
         let paired = false;
         for (let k = Math.max(3, x - bar); k <= Math.min(w - 4, x + bar) && !paired; k++) {
           paired = Math.min(y1, other.end[k] + 1) - Math.max(y0, other.end[k] + 1 - other.best[k]) >= best[x] / 2;

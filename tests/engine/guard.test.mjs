@@ -34,7 +34,7 @@ test('材质参数写错名字会点名；认识的、材质族自己读的都�
   assert.match(said[0], /^\[提醒\] .*瓦.*colour、rimPowerr/);
   const own = toonKind({ name: '釉', uniforms: o => ({ uGlaze: { value: o.glaze } }) });
   assert.deepEqual(heard(() => own.make({ glaze: 1, side: THREE.DoubleSide, map: new THREE.Texture(), opacity: 0.5, uniforms: {}, defines: {}, objectId: 9,
-    vertexPars: '', vertexBegin: '', outlineVertex: { head: '', body: '' }, fragmentNormal: '' })), []);
+    vertexPars: '', vertexBegin: '', outlineVertex: { head: '', body: '' }, fragmentNormal: '', tsl: undefined })), []);
 });
 
 test('后期写错名字会点名，字段写错也说；默认值和登记的画风一句都不说', () => {
@@ -67,9 +67,44 @@ test('页面报错的位置：错在引擎函数深处，也说出作品自己�
 test('颜色名写错直接报错，不再悄悄变白', () => {
   const at = c => instanced(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial(), [{ m: new THREE.Matrix4(), c }], 'x');
   heard(() => {   // three 自己也会在控制台说一句
-    for (const f of [colorOf, c => toColor(c), c => offscreenColor(THREE, c), at]) for (const c of ['tomatoo', '#12']) assert.throws(() => f(c), /不认识的颜色/);
+    for (const f of [colorOf, c => toColor(c), c => offscreenColor(THREE, c), at]) for (const c of ['tomatoo', '#12', '#1b1a2280', '']) assert.throws(() => f(c), /不认识的颜色/);
   });
   for (const c of ['tomato', '#f00', 0xff0000, 0, 'rgb(1, 2, 3)']) { assert.ok(colorOf(c).equals(new THREE.Color(c)), String(c)); assert.ok(toColor(c).equals(new THREE.Color(c))); at(c); }
+});
+
+// 收下 ID 图里每个网格换上的材质（不真渲染）
+function idMaterials(scene, meshes) {
+  let seen;
+  createIdPass({ autoClear: true, getRenderTarget: () => null, setRenderTarget() {}, getClearColor: c => c, getClearAlpha: () => 1, setClearColor() {}, clear() {}, render() { seen = meshes.map(m => m.material); }, shadowMap: {} })
+    .render(scene, new THREE.PerspectiveCamera(), {});
+  return seen;
+}
+
+test('挪顶点的代码用到了墨线图里没有的名字：不照抄（编不过，整片出不来），提醒一句；不挪顶点的、包在 TOON 里的、自己声明过的都不说', () => {
+  const kind = toonKind({}), scene = new THREE.Scene(), add = (name, opts) => { const mat = kind.make(opts), m = kind.bind(new THREE.Mesh(new THREE.PlaneGeometry(), mat), mat); m.name = name; scene.add(m); return m; };
+  const puff = add('团', { vertexBegin: 'vNormal = normalize( vNormal + vec3( 0.0, 0.4, 0.0 ) ); transformed.y *= 1.2;' });
+  const lit = add('只改受光', { vertexBegin: 'vNormal = vec3( 0.0, 1.0, 0.0 );' });
+  const guarded = add('包起来', { vertexBegin: '// vNormal 只在卡通材质里改\n#ifdef TOON\nvNormal = vec3( 0.0, 1.0, 0.0 );\n#endif\ntransformed.x += 2.0;' });
+  const passed = add('自己声明', { vertexPars: 'varying float vA, vSway;', vertexBegin: 'vSway = position.y; vec3 vTip = position; transformed.x += vSway + vTip.x;' });
+  const painted = add('顶点色当轻重', { vertexColors: true, vertexBegin: 'transformed.x += color.r * 0.4;' });
+  let mats; const said = heard(() => { mats = idMaterials(scene, [puff, lit, guarded, passed, painted]); });
+  assert.equal(said.length, 1, said.join('\n'));
+  assert.match(said[0], /「团」的墨线没跟着形变.*vNormal/);
+  assert.deepEqual(mats.map(m => /transformed\.\w+ [*+]=/.test(m.vertexShader)), [false, false, true, true, true]);
+  assert.doesNotMatch(mats[0].vertexShader + mats[1].vertexShader, /vNormal/);
+  assert.deepEqual(mats.map(m => m.vertexColors), [false, false, false, false, true]);
+});
+
+test('离屏版和页面版一样：参数写错会点名，材质的 outlineW 直接管线宽，写空的 outlineVertex 就是没写', async () => {
+  const [T, TSL] = await Promise.all([import('three/webgpu'), import('three/tsl')]), { toonKind: offscreenKind } = await import('../../engine/offscreen/tsl/toon.js'), { createIdPass: offscreenIds } = await import('../../engine/offscreen/tsl/idpass.js');
+  const kind = offscreenKind({ THREE: T, TSL }, { name: '离屏瓦' });
+  assert.match(heard(() => kind.make({ colour: '#f00' })).join(), /离屏瓦.*colour/);
+  const scene = new T.Scene(), mat = kind.make({ outlineW: 0.5, outlineVertex: { head: '', body: '' } }), mesh = kind.bind(new T.Mesh(new T.PlaneGeometry(), mat), mat), plain = new T.Mesh(new T.PlaneGeometry(), new T.MeshBasicNodeMaterial());
+  plain.userData = { outline: true, outlineVertex: { head: '', body: '' } };
+  scene.add(mesh, plain);
+  const { entries } = offscreenIds({ THREE: T, TSL, renderer: {} }).collect(scene);
+  assert.deepEqual(entries.map(e => [e.wmul, e.ov]), [[0.5, undefined], [1, null]]);
+  assert.throws(() => kind.make({ outlineVertex: { head: '', body: 'transformed.y += 1.0;' } }), /outlineVertex 只有 GLSL 版/);
 });
 
 test('散布的大小写一个数和写 Vector3 一样', () => {

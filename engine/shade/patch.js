@@ -96,7 +96,7 @@ export function colorOf(c) {
   if (c === undefined || c === null || typeof c === 'string' || typeof c === 'number') {
     // 和 core/guard.js 的 setColor 同一个判断：这个文件会被单独当 Blob、换个地址加载，不能引用别的相对路径
     const out = new THREE.Color(-1, -1, -1).set(c ?? 0xffffff);
-    if (out.r < 0) throw new TypeError(`不认识的颜色：${String(c).slice(0, 40)}（写 '#hex'、0xhex 或 CSS 颜色名）`);
+    if (out.r < 0) throw new TypeError(`不认识的颜色：${String(c).slice(0, 40) || '（空的）'}。能写 '#rgb'、'#rrggbb'（不带透明度）、0xhex、颜色名、rgb(r, g, b)`);
     return out;
   }
   throw new TypeError(`颜色要写 '#hex' / 0xhex / THREE.Color / [r, g, b]（sRGB 0..1），收到 ${typeof c}：${String(c).slice(0, 40)}`);

@@ -88,7 +88,7 @@ test('未支持的语义显式抛错（不静默画错），并且抛错后场�
   const cases = {
     '多材质数组的 soft 遮挡': (scene, o) => { o.D.material.transparent = true; o.D.material = [o.D.material, o.D.material.clone()]; },
     '多材质数组': (scene, o) => { o.C.material = [o.C.material, o.C.material.clone()]; },
-    '只有 GLSL 的 outlineVertex': (scene, o) => { o.C.userData.outlineVertex = { head: '', body: '' }; },
+    '只有 GLSL 的 outlineVertex': (scene, o) => { o.C.userData.outlineVertex = { head: '', body: 'transformed.y += 1.0;' }; },
   };
   try {
     for (const [name, mutate] of Object.entries(cases)) {

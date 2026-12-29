@@ -157,10 +157,10 @@ export function createIdPass({ THREE, TSL, renderer }) {
     let nextId = 1, maxWidth = 0;
     const visit = (o, inh) => {
       if (!o.visible) return;
-      const u = o.userData;
+      const u = o.userData, own = u.outlineVertex;   // head、body 都空：别跟着形变，也不接上级的
       const st = {
         outline: u.outline ?? inh.outline, width: u.outlineWidth ?? inh.width, alpha: u.outlineAlpha ?? inh.alpha,
-        occ: u.outlineOccluder ?? inh.occ, per: u.outlinePerInstance ?? inh.per, ov: u.outlineVertex ?? inh.ov,
+        occ: u.outlineOccluder ?? inh.occ, per: u.outlinePerInstance ?? inh.per, ov: own && !own.tsl && !own.head && !own.body ? null : own ?? inh.ov,
         grp: u.outlineGroup ?? inh.grp,
       };
       const mats = (o.isMesh || o.isSprite || o.isPoints || o.isLine) ? (Array.isArray(o.material) ? o.material : [o.material]) : null;

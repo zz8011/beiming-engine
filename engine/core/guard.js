@@ -16,6 +16,6 @@ export function trackReads(obj) {
 }
 
 export function setColor(out, v) {
-  if (out.setRGB(-1, -1, -1).set(v).r < 0) throw new TypeError(`不认识的颜色：${String(v).slice(0, 40)}（写 '#hex'、0xhex 或 CSS 颜色名）`);
+  if (out.setRGB(-1, -1, -1).set(v).r < 0) throw new TypeError(`不认识的颜色：${String(v).slice(0, 40) || '（空的）'}。能写 '#rgb'、'#rrggbb'（不带透明度）、0xhex、颜色名、rgb(r, g, b)`);
   return out;
 }

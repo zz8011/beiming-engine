@@ -6,7 +6,7 @@ import { createKun } from '../films/beiming-10s/src/kun_qinglv.js';
 import { setToonGlobals } from '../films/beiming-10s/src/toon.js';
 import { createLook } from '../films/beiming-10s/src/look.js';
 import { frameOf, heldTime, hold } from '../engine/core/clock.js';
-import { loadSky } from './kun_bench.js';
+import { holdInk, loadSky } from './kun_bench.js';
 
 const q = new URLSearchParams(location.search);
 const W = innerWidth, H = innerHeight;
@@ -23,6 +23,7 @@ sky.colorSpace = THREE.SRGBColorSpace; scene.background = sky;
 const camera = new THREE.PerspectiveCamera(30, W / H, 5, 6000);
 const kun = createKun({});
 scene.add(kun.group);
+holdInk(scene);
 const KEY_DIR = new THREE.Vector3(0.75, 0.1, 0.65).normalize();
 const key = new THREE.DirectionalLight('#ffd3b0', 1);
 key.position.copy(KEY_DIR); scene.add(key, key.target);

@@ -109,8 +109,8 @@ export async function checkCommand(opts, positionals) {
 
   // 2 随机数和时钟：同一帧每次渲都不一样，断点续出、多进程分段都接不上（B 的渲染程序按帧给随机数，不查）
   if (film.route !== 'b') {
-    const found = scanFiles(film.dir, listFiles(film.dir, ['.'])).errors;
-    if (found.length) add('random', 'warn', `作品里用了随机数或时钟，同一帧每次渲出来会不一样：${found.slice(0, 5).map(f => `${f.file}:${f.line} ${f.api}`).join('、')}${found.length > 5 ? ` 等 ${found.length} 处` : ''}`,
+    const found = [...new Set(scanFiles(film.dir, listFiles(film.dir, ['.'])).errors.map(f => `${f.file}:${f.line} ${f.api}`))];
+    if (found.length) add('random', 'warn', `作品里用了随机数或时钟，同一帧每次渲出来可能不一样（只拿来计时的不用管）：${found.slice(0, 5).join('、')}${found.length > 5 ? ` 等 ${found.length} 处` : ''}`,
       { hint: '随机改用 engine/core/math.js 的 mulberry(种子)，时间只用传进来的 t；确实不影响画面的，在那一行写注释 determinism-ok: 理由' });
   }
 
