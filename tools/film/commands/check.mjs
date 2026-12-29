@@ -18,6 +18,7 @@ import { listFiles, scanFiles } from '../../../engine/production/determinism-sca
 import { readRegistry } from '../../lib/routes.mjs';
 import { loadFilm, shotsAt } from '../lib/spec.mjs';
 import { fontsCheck, titleFont } from '../lib/fonts.mjs';
+import { imagesUsedBy, missingImages } from '../../plates/fetch.mjs';
 import { OLD_PLATE } from '../../../engine/pathtrace/title.mjs';
 import { resolveProfile, framesAt } from '../lib/profiles.mjs';
 import { exec } from '../lib/proc.mjs';
@@ -107,6 +108,11 @@ export async function checkCommand(opts, positionals) {
     add('spec', problems.length ? 'fail' : 'pass', problems.length ? `作品描述结构不合格：${problems.join('；')}` : '作品描述结构自检通过（tools/lib/filmspec.mjs；字段级完整校验等作品描述包的 engine/production/film.js 合入）', { by: 'tools/lib/filmspec.mjs' });
     warnings.push({ code: 'spec-validator-missing', message: '作品描述校验器 engine/production/film.js 还不存在：只做了结构自检（路线、片名、帧数、画幅、兼容字段一致）' });
   }
+
+  // 共享底板和参考图不随作品提交：换台电脑接着做时会缺，一次说全
+  let lost = [];
+  try { lost = missingImages(imagesUsedBy(film.raw, JSON.stringify(film.raw))).map(rel => path.parse(rel).name); } catch { /* 资产名写错了，上面的作品描述校验会说 */ }
+  if (lost.length) add('images', 'env', `这部作品用的共享图还没取到这台电脑，取回来就行：beiming plates fetch ${lost.join(' ')}`);
 
   // 2 随机数和时钟：同一帧每次渲都不一样，断点续出、多进程分段都接不上（B 的渲染程序按帧给随机数，不查）
   if (film.route !== 'b') {
