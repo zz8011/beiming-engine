@@ -14,7 +14,7 @@
 
 [7ee01c9998f05f02f0053a7b11e1a63b93428498](https://github.com/FunTechInc/mekuri/tree/7ee01c9998f05f02f0053a7b11e1a63b93428498)
 
-[上游 README](https://github.com/FunTechInc/mekuri#features-) · [北冥作品进出动画](../../site/js/works.js#L324)
+[上游 README](https://github.com/FunTechInc/mekuri#features-) · [北冥站点契约](../../site/CONTRACT.md)
 
 | 功能 | 上游源码行为 | 北冥对应 | 已记录的上游或既有实验结果 | 北冥视频 ID |
 |---|---|---|---|---|
@@ -80,7 +80,7 @@
 [338e63427310a6b13947f68c5863e4cf4bbb62f1](https://github.com/FunTechInc/use-shader-fx/tree/338e63427310a6b13947f68c5863e4cf4bbb62f1)
 
 [上游公开导出](https://github.com/FunTechInc/use-shader-fx/blob/338e63427310a6b13947f68c5863e4cf4bbb62f1/packages/use-shader-fx/src/index.js) · [Storybook 特效索引](https://use-shader-fx-stories.vercel.app/) · [Cream 源码](https://github.com/FunTechInc/use-shader-fx/blob/338e63427310a6b13947f68c5863e4cf4bbb62f1/app/cream/Playground.tsx) · [北冥材质补丁](../../engine/shade/patch.js#L39) · [北冥笔画](../../engine/overlay/brush.js#L64) · [北冥雾](../../engine/look/fog.js#L60) · [C 路线形变参考](../../routes/c-style/STYLES.md) · [雨滴样片源码](../../films/rain-ripple-ab/shots/rain.js)
-[上游公开导出与实现](https://github.com/FunTechInc/use-shader-fx/tree/338e63427310a6b13947f68c5863e4cf4bbb62f1/packages/use-shader-fx/src) · [北冥全屏渲染工具](../../engine/look/pass.js#L16) · [叠层](../../engine/look/layers.js#L196) · [底板](../../engine/stage/plates.js#L29) · [画质调节](../../site/js/stage/quality.js#L54) · [逐帧渲染契约](../../engine/render/README.md)
+[上游公开导出与实现](https://github.com/FunTechInc/use-shader-fx/tree/338e63427310a6b13947f68c5863e4cf4bbb62f1/packages/use-shader-fx/src) · [北冥全屏渲染工具](../../engine/look/pass.js#L16) · [叠层](../../engine/look/layers.js#L196) · [底板](../../engine/stage/plates.js#L29) · [画质与回退契约](../../site/CONTRACT.md) · [逐帧渲染契约](../../engine/render/README.md)
 
 | 功能 | 上游源码行为 | 北冥对应 | 已记录的上游或既有实验结果 | 北冥视频 ID |
 |---|---|---|---|---|
@@ -261,7 +261,7 @@
 
 [e8f72f3ed5257765b286c60c0cce7f3400df22db](https://github.com/FunTechInc/React-WebGL-Scroll-Sync/tree/e8f72f3ed5257765b286c60c0cce7f3400df22db)
 
-[上游画布实现](https://github.com/FunTechInc/React-WebGL-Scroll-Sync/blob/e8f72f3ed5257765b286c60c0cce7f3400df22db/src/components/WebGLCanvas.tsx) · [上游噪声片元](https://github.com/FunTechInc/React-WebGL-Scroll-Sync/blob/e8f72f3ed5257765b286c60c0cce7f3400df22db/src/shaders/img.frag) · [北冥作品站舞台](../../site/CONTRACT.md) · [作品列表实现](../../site/js/works.js#L448)
+[上游画布实现](https://github.com/FunTechInc/React-WebGL-Scroll-Sync/blob/e8f72f3ed5257765b286c60c0cce7f3400df22db/src/components/WebGLCanvas.tsx) · [上游噪声片元](https://github.com/FunTechInc/React-WebGL-Scroll-Sync/blob/e8f72f3ed5257765b286c60c0cce7f3400df22db/src/shaders/img.frag) · [北冥作品站舞台](../../site/CONTRACT.md)
 
 | 功能 | 上游源码行为 | 北冥对应 | 已记录的上游或既有实验结果 | 北冥视频 ID |
 |---|---|---|---|---|

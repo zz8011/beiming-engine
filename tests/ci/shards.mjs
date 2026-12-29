@@ -44,7 +44,7 @@ export const UNIT_LEGS = [
 export const UNIT24_LEGS = [
   leg('unit-node24-a', { only: ['ci'], shard: 'a', shard_domain: 'ci' }),
   leg('unit-node24-b', { only: ['ci'], shard: 'b', shard_domain: 'ci' }),
-  leg('unit-node24-c', { only: ['agent-layer', 'assets', 'beiming-bench', 'chaos', 'cli', 'dcc', 'evals', 'governance', 'invariants', 'lab', 'packages', 'pathtrace', 'routes'] }),
+  leg('unit-node24-c', { only: ['agent-layer', 'assets', 'beiming-bench', 'chaos', 'cli', 'dcc', 'evals', 'governance', 'invariants', 'lab', 'packages', 'pathtrace', 'routes', 'site'] }),
 ];
 
 const HEAVY = { setup_browser: true, require_caps: 'browser,ffmpeg,python' };
@@ -368,7 +368,7 @@ export function isSmokePath(p) {
 // engine/ 不进表有两个原因：页面在浏览器里加载这些模块，引用图看不到；engine/audio/ 还被出片链以 python -m engine.audio.voice / engine.audio.qa 调用，
 // tests/native、tests/offscreen、tests/style、beiming/jobs 的测试都会跑到它（ci-plan.test.mjs 按引用图算出来 12 个域）。
 const BEIMING_CORE_DOMAINS = ['beiming', 'beiming-bench', 'chaos', 'ci', 'cli', 'env', 'film', 'invariants', 'offscreen', 'style', 'tools'];
-const ROUTE_COMMON_DOMAINS = ['assets', 'audio', 'beiming', 'c-style', 'ci', 'cli', 'env', 'film', 'governance', 'offscreen', 'production', 'qa', 'render', 'routes', 'style', 'tools'];
+const ROUTE_COMMON_DOMAINS = ['assets', 'audio', 'beiming', 'c-style', 'ci', 'cli', 'env', 'film', 'governance', 'offscreen', 'production', 'qa', 'render', 'routes', 'site', 'style', 'tools'];
 export const ROUTABLE = {
   'core/api/index/': { domains: ['beiming', 'ci', 'cli', 'core', 'evals', 'tools'], halves: ['b'], golden: false, smoke: false, fileTia: true },
   'core/api/infer/': { domains: ['ci', 'core'], golden: false, smoke: false, fileTia: true },
