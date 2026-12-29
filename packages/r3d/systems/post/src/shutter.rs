@@ -165,7 +165,7 @@ fn pass(ctx: &mut RenderContext, label: &'static str, out: &TextureView, rp: &Re
     pass.draw(0..3, 0..1);
 }
 
-fn draw(view: ViewQuery<(&ExtractedCamera, &ViewTarget, &ViewPrepassTextures, &ShutterFrame, &Msaa, Option<&CameraCut>)>, pipeline: Option<Res<ShutterPipeline>>, cache: Res<PipelineCache>, mut ctx: RenderContext) {
+fn draw(view: ViewQuery<(&ExtractedCamera, &ViewTarget, &ViewPrepassTextures, &ShutterFrame, &Msaa, Option<&CameraCut>), With<Shutter>>, pipeline: Option<Res<ShutterPipeline>>, cache: Res<PipelineCache>, mut ctx: RenderContext) {
     let Some(p) = pipeline else { return };
     let (camera, target, prepass, f, msaa, cut) = view.into_inner();
     // a cut's motion is the jump, not anything the shutter saw (cut.rs)

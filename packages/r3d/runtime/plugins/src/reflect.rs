@@ -78,7 +78,22 @@ pub fn insert_reflect(world: &mut World, e: Entity, path: &str, json: &Value) ->
     let reg = registry.read();
     let r = registration(&reg, path)?;
     let rc = r.data::<ReflectComponent>().ok_or_else(|| format!("{path} isn't a component"))?;
+    // gone from this frame's scene (runtime/look `components`): the entity as it was before it was put on
+    if json.get("$gone").is_some() {
+        let Some((added, was)) = world.get_resource_mut::<Before>().and_then(|mut b| b.0.remove(&(e, path.to_string()))) else { return Ok(()) };
+        let mut em = world.entity_mut(e);
+        match was {
+            Some(was) => rc.apply(&mut em, was.as_ref()),
+            None => rc.remove(&mut em),
+        }
+        for id in added {
+            em.remove_by_id(id);
+        }
+        return Ok(());
+    }
     let v = value_of(world, &reg, r, path, json)?;
+    let had: Vec<bevy::ecs::component::ComponentId> = world.entity(e).archetype().components().to_vec();
+    let was = rc.reflect(world.entity(e)).and_then(|c| c.reflect_clone().ok()).map(|c| c.into_partial_reflect());
     // a component the entity already has (the engine's Camera on a <PerspectiveCamera>) takes the fields given over
     // its own; a new one is the type's default with them
     let mut em = world.entity_mut(e);
@@ -87,8 +102,15 @@ pub fn insert_reflect(world: &mut World, e: Entity, path: &str, json: &Value) ->
     } else {
         rc.insert(&mut em, v.as_partial_reflect(), &reg);
     }
+    // what it brought with it (required components), for when it's gone
+    let added = world.entity(e).archetype().components().iter().copied().filter(|c| !had.contains(c)).collect();
+    world.get_resource_or_init::<Before>().0.entry((e, path.to_string())).or_insert((added, was));
     Ok(())
 }
+
+/// Each component put on by a row, as its entity was before it: what it added, and the value it wrote over.
+#[derive(Resource, Default)]
+struct Before(std::collections::HashMap<(Entity, String), (Vec<bevy::ecs::component::ComponentId>, Option<Box<dyn bevy::reflect::PartialReflect>>)>);
 
 /// One resource from JSON, the same way.
 pub fn insert_reflect_resource(world: &mut World, path: &str, json: &Value) -> Result<(), String> {

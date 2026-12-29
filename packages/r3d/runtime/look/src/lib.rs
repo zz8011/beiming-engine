@@ -417,8 +417,17 @@ pub fn skip_list(props: &Map<String, Value>) -> Option<String> {
 /// A part's Bevy components (runtime/plugins/src/lib.rs): each type's value from the first frame it's there, and
 /// again from each frame its value changes (or from the frame its `from` names), as `component` rows on the part's row.
 pub fn components(p: &mut Program, id: &str, its: &[Item]) {
-    let each = its.iter().enumerate().flat_map(|(f, it)| it.props.get("components").and_then(Value::as_array).into_iter().flatten().map(move |c| (f, c)));
-    keyed(p, "component", Some(id), "c", each);
+    let of = |it: &Item| it.props.get("components").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut each: Vec<(usize, Value)> = Vec::new();
+    let mut had: Vec<Value> = Vec::new();
+    for (f, it) in its.iter().enumerate() {
+        let now = of(it);
+        // one the frame before had and this one hasn't is sent as gone (plugins' insert_reflect takes it off)
+        each.extend(had.iter().filter_map(|c| c.get("type")).filter(|t| !now.iter().any(|c| c.get("type") == Some(t))).map(|t| (f, serde_json::json!({ "type": t, "value": { "$gone": true } }))));
+        each.extend(now.iter().map(|c| (f, c.clone())));
+        had = now;
+    }
+    keyed(p, "component", Some(id), "c", each.iter().map(|(f, v)| (*f, v)));
 }
 
 /// A StandardMaterial's fields its `animate` names beyond the row columns' four (docs/control.feature FC1c): sampled each
@@ -474,8 +483,9 @@ fn keyed<'a>(p: &mut Program, kind: &str, target: Option<&str>, tag: &str, each:
         if last.get(ty) == Some(&value) {
             continue;
         }
-        last.insert(ty.to_string(), value.clone());
-        let from = c.get("from").and_then(Value::as_f64).unwrap_or(f as f64);
+        // back after being gone: from this frame, not the `from` it was first given
+        let back = last.insert(ty.to_string(), value.clone()).is_some_and(|v| v.contains("$gone"));
+        let from = c.get("from").and_then(Value::as_f64).filter(|_| !back).unwrap_or(f as f64);
         let mut row = BTreeMap::new();
         row.insert("id".into(), V::S(match target { Some(id) => format!("{id}-{tag}{n}"), None => format!("res{n}") }));
         if let Some(id) = target {

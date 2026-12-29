@@ -139,6 +139,12 @@ fn walk(n: &Node3, parent: Mat4, out: &mut Vec<Item>) {
                 "RectAreaLight" => "rect",
                 _ => "spot",
             };
+            // the scene's components written inside the camera (<AntiAliasing>, <Grade>) are the scene's all the same
+            if kind == "camera" {
+                for k in n.kids.iter().filter(|k| &*k.kind != "AmbientLight" && BY_PARENT.iter().any(|(n, _)| *n == &*k.kind)) {
+                    walk(k, parent, out);
+                }
+            }
             let mut it = item(kind, parent, None);
             bevy_parts(n, &mut it);
             out.push(it)
@@ -191,6 +197,65 @@ fn bevy_parts(n: &Node3, it: &mut Item) {
 /// into a render image (R3F23c: what it drew lasts, a ping-pong's start drawn at frame 0), so a still steps every frame before it (beiming_r3d-runtime-export's scene_frames).
 pub fn carries_state(scene: &[Node3]) -> bool {
     scene.iter().any(|n| (&*n.kind == "Compute" && n.props.get("shader").is_some_and(|s| s.get("file").is_some() || s.get("buffers").and_then(Value::as_object).is_some_and(|b| !b.is_empty()))) || (&*n.kind == "PerspectiveCamera" && n.props.get("target").is_some_and(Value::is_string)) || carries_state(&n.kids))
+}
+
+/// What a render can't do with these frames' parts, said before anything is drawn: which component, which frame, and
+/// how to write it instead.
+pub fn refusals<'a>(frames: impl Iterator<Item = (i64, &'a [Item])>) -> Result<(), String> {
+    let solari = |its: &[Item]| -> String { its.iter().filter(|i| i.kind == "camera").flat_map(|i| i.props.get("components").and_then(Value::as_array).into_iter().flatten()).filter(|c| c.get("type").and_then(Value::as_str).is_some_and(|t| t.to_ascii_lowercase().contains("solari"))).map(Value::to_string).collect() };
+    let mut first: Option<String> = None;
+    let mut resources: std::collections::BTreeSet<String> = Default::default();
+    let mut sources: std::collections::BTreeSet<String> = Default::default();
+    for (f, its) in frames {
+        if its.iter().filter(|i| i.kind == "grade").count() > 1 {
+            return Err(format!("Grade: two of them on frame {f}, and only one would take; write them as one <Grade> with all their props"));
+        }
+        let now = solari(its);
+        if first.get_or_insert_with(|| now.clone()) != &now {
+            return Err(format!("SolariLighting: it comes, goes or changes on frame {f}, and the ray-traced lighting is set up once for a whole render; keep it the same on every frame (a part without it is a film of its own)"));
+        }
+        let here: std::collections::BTreeSet<String> = its.iter().filter(|i| i.kind == "resource").filter_map(|i| Some(i.props.get("type")?.as_str()?.to_string())).collect();
+        if let Some(t) = resources.iter().find(|t| !here.contains(*t)) {
+            return Err(format!("BevyResource {t}: it's gone on frame {f}, and a resource once set stays; keep it on every frame with the value that frame wants"));
+        }
+        resources.extend(here);
+        for (id, i) in beiming_r3d_core_scene::ids_of(its, &["frame_pass", "compute", "surface_shader", "grass"]) {
+            sources.insert(id);
+            // each source is built once and held for the whole render
+            if sources.len() > 32 {
+                return Err(format!("{}: more than 32 different sources (a grass field: specs) by frame {f}; keep the source (spec) the same and animate its uniforms", match i.kind { "frame_pass" => "FramePass", "compute" => "Compute", "surface_shader" => "SurfaceShader", _ => "Grass" }));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What a live render takes only when its 3D opens (it follows the parts, the lights and the post stack's values, not
+/// these): a frame where it differs starts the video again from every frame's rows, which hold each frame's own.
+pub fn opening_only(its: &[Item]) -> String {
+    let mut held: Vec<String> = its.iter().filter_map(|i| {
+        let p = |k: &str| i.props.get(k).map_or_else(String::new, Value::to_string);
+        Some(match i.kind {
+            "ambient" => format!("ambient {}", p("color")),
+            "fisheye" | "distortion" => format!("{} {} {}", i.kind, p("mode"), p("edges")),
+            "mblur" => format!("mblur {} {}", p("kind"), p("samples")),
+            "environment" | "skybox" => format!("{} {}", i.kind, p("background")),
+            "frame_pass" | "compute" => {
+                let mut sh = i.props.get("shader").cloned().unwrap_or_default();
+                if let Some(o) = sh.as_object_mut() {
+                    o.remove("uniforms");
+                }
+                format!("{} {sh}", i.kind)
+            }
+            "surface_shader" => format!("surface_shader {}", p("shader")),
+            "grass" => format!("grass {}", p("spec")),
+            "resource" => format!("resource {}", p("type")),
+            "camera" => i.props.get("components").and_then(Value::as_array).into_iter().flatten().filter_map(|c| c.get("type").and_then(Value::as_str).map(|t| if t.to_ascii_lowercase().contains("solari") { c.to_string() } else { t.to_string() })).collect::<Vec<_>>().join(" "),
+            _ => return None,
+        })
+    }).filter(|s| !s.is_empty()).collect();
+    held.sort();
+    held.join("\n")
 }
 
 /// A frame's scene walked into its parts, each placed in the world.
@@ -296,4 +361,78 @@ fn rows_into_of(all: &[Vec<Item>], tr: &Tracks, p: &mut Program) {
     // baked simulations (<MeshSequence>, <Goo>): meshseq.rs
     meshseq::rows(&tr.meshseqs, p);
     render_cameras(all, &tracks_of(all, &["rendercam"]), p); // cameras into images (R3F23a): beiming_r3d-runtime-look rendercam.rs
+}
+
+#[cfg(test)]
+mod mid_film {
+    use super::*;
+    use serde_json::json;
+
+    fn node(kind: &str, props: Value, kids: Vec<Node3>) -> Node3 {
+        Node3 { kind: kind.into(), props: std::sync::Arc::new(props.as_object().unwrap().clone()), shape: None, at: None, kids: kids.into() }
+    }
+
+    /// A row's column on each frame: its keys where it has them, else its value.
+    fn col(p: &Program, id: &str, name: &str, frames: i64) -> Vec<f64> {
+        let base = p.spawns.iter().flat_map(|s| &s.1).find(|r| r.get("id") == Some(&V::S(id.into()))).unwrap_or_else(|| panic!("no row {id}"))[name].num();
+        let keys = p.keys.get(&(id.to_string(), name.to_string()));
+        (0..frames).map(|f| keys.and_then(|k| k.iter().rev().find(|k| k.0 <= f)).map_or(base, |k| k.1)).collect()
+    }
+
+    fn made(frames: &[Vec<Node3>]) -> Program {
+        let mut p = Program::default();
+        rows(&frames.iter().map(|f| items_of(f)).collect::<Vec<_>>(), &mut p);
+        p
+    }
+
+    fn pass(src: &str) -> Node3 {
+        node("FramePass", json!({"shader": {"wgsl": src}, "uniforms": "{\"a\":1}"}), vec![])
+    }
+
+    #[test]
+    fn what_comes_late_or_goes_is_on_only_on_its_frames() {
+        let grass = node("Grass", json!({"spec": {"density": 4}}), vec![]);
+        let shader = node("SurfaceShader", json!({"shader": {"wgsl": "s", "uniforms": {"r": 1}}}), vec![]);
+        // "late" is written before "early" and comes after it
+        let p = made(&[vec![pass("early")], vec![pass("late"), pass("early"), grass.clone(), shader.clone()], vec![pass("late"), grass, shader]]);
+        assert_eq!(col(&p, "frame_pass0", "on", 3), [0.0, 1.0, 1.0]);
+        assert_eq!(col(&p, "frame_pass1", "on", 3), [1.0, 1.0, 0.0]);
+        assert_eq!(col(&p, "grass0", "visible", 3), [0.0, 1.0, 1.0]);
+        assert_eq!(col(&p, "surface_shader0", "on", 3), [0.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn a_frame_without_an_ambient_light_has_none_on_its_camera() {
+        let cam = node("PerspectiveCamera", json!({}), vec![]);
+        let light = node("AmbientLight", json!({"intensity": 1.0}), vec![]);
+        let all: Vec<Vec<Item>> = [vec![cam.clone()], vec![cam.clone(), light], vec![cam]].iter().map(|f| items_of(f)).collect();
+        let (mut p, mut row) = (Program::default(), BTreeMap::from([("id".to_string(), V::S("cam".into()))]));
+        beiming_r3d_runtime_look::camera(&all, &mut p, &mut row);
+        p.spawns.push(("camera".into(), vec![row]));
+        let a = col(&p, "cam", "ambient", 3);
+        assert!(a[0] < 0.0 && a[1] > 0.0 && a[2] < 0.0, "{a:?}");
+    }
+
+    #[test]
+    fn what_is_written_in_the_camera_is_the_scene_s_and_two_grades_are_refused() {
+        let aa = node("AntiAliasing", json!({"mode": "none"}), vec![]);
+        assert!(items_of(&[node("PerspectiveCamera", json!({}), vec![aa])]).iter().any(|i| i.kind == "aa"));
+        let grade = node("Grade", json!({}), vec![]);
+        let its = items_of(&[grade.clone(), grade]);
+        assert!(refusals(std::iter::once((7, &its[..]))).unwrap_err().contains("frame 7"));
+    }
+
+    #[test]
+    fn a_mesh_given_a_shader_is_spawned_again() {
+        let sig = |mat: Value| beiming_r3d_core_scene::spawn_sig(&items_of(&[node("Mesh", json!({}), vec![node("BoxGeometry", json!({}), vec![]), node("MeshStandardMaterial", mat, vec![])])])[0], false);
+        assert_ne!(sig(json!({})), sig(json!({"shader": {"wgsl": "s", "uniforms": {"r": 1}}})));
+        assert_eq!(sig(json!({"shader": {"wgsl": "s", "uniforms": {"r": 1}}})), sig(json!({"shader": {"wgsl": "s", "uniforms": {"r": 2}}})));
+    }
+
+    #[test]
+    fn a_live_render_is_outgrown_by_what_it_only_takes_opening() {
+        let held = |n: Vec<Node3>| opening_only(&items_of(&n));
+        assert_ne!(held(vec![]), held(vec![pass("a")]));
+        assert_eq!(held(vec![pass("a")]), held(vec![node("FramePass", json!({"shader": {"wgsl": "a", "uniforms": {"a": 2}}}), vec![])]));
+    }
 }

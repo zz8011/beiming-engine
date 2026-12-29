@@ -53,8 +53,8 @@ Put these beside the camera, once each:
   `"reinhard"` and `"none"` are there too. `exposure` is in stops: `+1` twice as bright, `-1` half.
 - `<DepthOfField focal_distance aperture_f_stops mode max_circle_of_confusion_diameter />` inside the
   `<Camera3d>`, as Bevy has it, a component on the camera: a lens's depth of field. What's nearer or farther than
-  `focal_distance` (metres, 10 by default) blurs. `aperture_f_stops` is the f-number: 1.4 dreamy, 2.8 cinematic, 8
-  nearly sharp. Pull focus by animating `focal_distance`: it changes every frame, as the fov does.
+  `focal_distance` (metres, 10 by default) blurs. `aperture_f_stops` is the f-number on a real 18.66 mm-high
+  sensor, so in a scene a few metres deep 1.4 to 8 all look sharp: 0.1 to 0.5 is where a soft background shows. Pull focus by animating `focal_distance`: it changes every frame, as the fov does.
 - `<Look mode pixelSize theme color lift gain />`: the whole frame in a model look's grain (`bevy/assets`): `"site"`
   (beiming-r3d.io's six greys, Bayer-dithered) or `"pixel"`, a cell to `pixelSize` pixels. Bloom, fog and depth of field
   happen inside the grain. `color` (0..1, 1 by default) is how much of each cell's hue its grey keeps, so emissive

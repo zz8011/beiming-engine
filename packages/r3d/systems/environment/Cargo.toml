@@ -8,7 +8,7 @@ description = "An <Environment>: equirectangular panoramas made into cubemaps, l
 
 [dependencies]
 serde_json = "1"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "hdr"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "hdr", "exr"] }
 beiming-r3d-sys-frame = { path = "../frame" }
 beiming-r3d-core-program = { path = "../../core/program" }
 bevy = { version = "=0.20.0", default-features = false, features = ["std", "default_app", "3d_bevy_render", "bevy_solari"] }

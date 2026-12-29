@@ -42,11 +42,15 @@ pub fn render_cameras(all: &[Vec<Item>], tracks: &[(String, Vec<Option<Item>>)],
 /// Bevy's does; with none, the camera keeps Bevy's default 80.
 pub(crate) fn ambient_columns(all: &[Vec<Item>], p: &mut Program, row: &mut BTreeMap<String, V>, id: &str, layers: &[u64]) {
     let Some(first) = ambients(all.iter().flatten(), layers).next() else { return };
-    column(p, row, id, "ambient", &all.iter().map(|its| ambient_on(its, layers)).collect::<Vec<_>>());
+    column(p, row, id, "ambient", &all.iter().map(|its| if ambients(its, layers).next().is_some() { ambient_on(its, layers) } else { NO_AMBIENT }).collect::<Vec<_>>());
     if let Some(c) = hex(first.props.get("color")).filter(|c| c != "#ffffff") {
         row.insert("ambient_color".into(), V::S(c));
     }
 }
+
+/// The camera's `ambient` on a frame without an <AmbientLight>: no component of its own, so Bevy's GlobalAmbientLight
+/// lights it as if the film never had one (0 was darker than never).
+pub const NO_AMBIENT: f64 = -1.0;
 
 /// A part's render layers (its `layers` prop), layer 0 when it names none, as Bevy's RenderLayers default.
 pub fn layers_of(props: &Map<String, Value>) -> Vec<u64> {

@@ -205,7 +205,7 @@ pub fn sync_meshes(
 /// once, and a row that moves (or moves back) writes every frame it changes. An entity with no entry always writes,
 /// so a render seeking straight to frame N places its camera.
 #[allow(clippy::type_complexity)]
-pub fn sync_camera(frame: Res<FrameRows>, edit: Option<Res<Edit>>, mut placed: Local<bevy::platform::collections::HashMap<Entity, (Vec3, Vec3, Option<Quat>)>>, mut shown: Local<bevy::platform::collections::HashMap<Entity, bool>>, mut q: Query<(Entity, &mut Transform, Option<&mut Projection>, Option<&mut AmbientLight>, Option<&mut bevy::post_process::dof::DepthOfField>, Option<&mut super::lens::Lens>, Option<&mut bevy::post_process::effect_stack::ChromaticAberration>, Option<&mut Camera>), (With<Camera3d>, Without<super::BareEntity>)>) {
+pub fn sync_camera(mut commands: Commands, frame: Res<FrameRows>, edit: Option<Res<Edit>>, mut placed: Local<bevy::platform::collections::HashMap<Entity, (Vec3, Vec3, Option<Quat>)>>, mut shown: Local<bevy::platform::collections::HashMap<Entity, bool>>, mut q: Query<(Entity, &mut Transform, Option<&mut Projection>, Option<&mut AmbientLight>, Option<&mut bevy::post_process::dof::DepthOfField>, Option<&mut super::lens::Lens>, Option<&mut bevy::post_process::effect_stack::ChromaticAberration>, Option<&mut Camera>), (With<Camera3d>, Without<super::BareEntity>)>) {
     for (e, mut t, proj, amb, dof, lens, ab, mut cam) in &mut q {
         let Some(v) = frame.vals(e) else { continue };
         let v = &v;
@@ -281,10 +281,20 @@ pub fn sync_camera(frame: Res<FrameRows>, edit: Option<Res<Edit>>, mut placed: L
                 c.intensity = a;
             }
         }
-        if let (Some(b), Some(mut a)) = (v.get("ambient"), amb) {
-            if a.brightness != b.num() as f32 {
-                a.brightness = b.num() as f32;
+        // below 0: a frame without an <AmbientLight>, so the camera has none of its own (rendercam.rs NO_AMBIENT)
+        match (v.get("ambient").map(|b| b.num() as f32), amb) {
+            (Some(b), Some(_)) if b < 0.0 => {
+                commands.entity(e).remove::<AmbientLight>();
             }
+            (Some(b), Some(mut a)) => {
+                if a.brightness != b {
+                    a.brightness = b;
+                }
+            }
+            (Some(b), None) if b >= 0.0 => {
+                commands.entity(e).insert(AmbientLight { color: colour(v.get("ambient_color"), [1.0, 1.0, 1.0, 1.0]), brightness: b, affects_lightmapped_meshes: true });
+            }
+            _ => {}
         }
         // a camera into an image drawn only on its frames (`on`, keyed: beiming_r3d-runtime-look's rendercam.rs), written when
         // the row changes it, so a load's views::off (#48) keeps it off until views::on as it does the rest

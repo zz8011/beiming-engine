@@ -2,26 +2,64 @@ use super::*;
 
 /// the scene's <SurfaceShader>, from the first frame: its spec as JSON (beiming_r3d-runtime-scene3d's shaded.rs)
 pub(crate) fn surface_shader_rows(all: &[Vec<Item>], p: &mut Program) {
-    let Some(f0) = all.first() else { return };
-    let Some(it) = f0.iter().find(|it| matches!(&*it.kind, "surface_shader")) else { return };
-    p.spawns.push(("surface_shader".into(), vec![shader_row("surface_shader0".into(), it)]));
+    for (i, track) in shader_tracks(all, "surface_shader").iter().enumerate() {
+        let its = filled(track);
+        let id = format!("surface_shader{i}");
+        let mut row = shader_row(id.clone(), &its[0]);
+        shown(p, &mut row, &id, track);
+        let uniforms: Vec<String> = its.iter().map(|it| it.props.get("shader").and_then(|s| s.get("uniforms")).map_or_else(String::new, Value::to_string)).collect();
+        if uniforms.iter().any(|u| *u != uniforms[0]) {
+            keyed_strings(p, &mut row, &id, "uniforms", &uniforms);
+        }
+        p.spawns.push(("surface_shader".into(), vec![row]));
+    }
 }
 
-/// the scene's <FramePass>es or <Compute>s (`kind` frame_pass or compute), from the first frame, in the order written:
+/// the scene's <FramePass>es or <Compute>s (`kind` frame_pass or compute) over the whole run, in the order written:
 /// frame_pass0, frame_pass1, …; a compute or pass as written's `entry`, `bind` and `uniforms`, and three's compute's
 /// `kernels`, `shared` and `runs` (docs/r3f.feature R3F22), keyed (strings that change frame by frame)
 pub(crate) fn ordered_shader_rows(all: &[Vec<Item>], p: &mut Program, kind: &str) {
-    let Some(f0) = all.first() else { return };
-    let mut rows: Vec<_> = f0.iter().filter(|it| *it.kind == *kind).enumerate().map(|(i, it)| shader_row(format!("{kind}{i}"), it)).collect();
-    for (i, row) in rows.iter_mut().enumerate() {
+    let mut rows = Vec::new();
+    for (i, track) in shader_tracks(all, kind).iter().enumerate() {
+        let its = filled(track);
         let id = format!("{kind}{i}");
-        for prop in ["entry", "bind", "uniforms", "kernels", "shared", "runs"].into_iter().filter(|k| f0.iter().filter(|it| *it.kind == *kind).nth(i).is_some_and(|it| it.props.contains_key(*k))) {
-            let vals: Vec<String> = all.iter().map(|f| f.iter().filter(|it| *it.kind == *kind).nth(i).and_then(|it| it.props.get(prop)?.as_str()).unwrap_or("").to_string()).collect();
-            keyed_strings(p, row, &id, prop, &vals);
+        let mut row = shader_row(id.clone(), &its[0]);
+        shown(p, &mut row, &id, track);
+        for prop in ["entry", "bind", "uniforms", "kernels", "shared", "runs"].into_iter().filter(|k| its[0].props.contains_key(*k)) {
+            let vals: Vec<String> = its.iter().map(|it| it.props.get(prop).and_then(Value::as_str).unwrap_or("").to_string()).collect();
+            keyed_strings(p, &mut row, &id, prop, &vals);
         }
+        rows.push(row);
     }
     if !rows.is_empty() {
         p.spawns.push((kind.into(), rows));
+    }
+}
+
+/// Each source's track over every frame (tracks_of), ordered as the frames write them (one that comes later but is
+/// written first runs first).
+fn shader_tracks(all: &[Vec<Item>], kind: &str) -> Vec<Vec<Option<Item>>> {
+    let mut by: std::collections::HashMap<String, Vec<Option<Item>>> = tracks_of(all, &[kind]).into_iter().collect();
+    let mut order: Vec<String> = Vec::new();
+    for f in all {
+        let mut at = 0;
+        for (id, _) in ids_of(f, &[kind]) {
+            match order.iter().position(|o| *o == id) {
+                Some(i) => at = at.max(i + 1),
+                None => {
+                    order.insert(at, id);
+                    at += 1;
+                }
+            }
+        }
+    }
+    order.iter().filter_map(|id| by.remove(id)).collect()
+}
+
+/// `on`: 0 on the frames a shader's part isn't in the scene.
+fn shown(p: &mut Program, row: &mut BTreeMap<String, V>, id: &str, track: &[Option<Item>]) {
+    if track.iter().any(Option::is_none) {
+        column(p, row, id, "on", &track.iter().map(|t| t.is_some() as u8 as f64).collect::<Vec<_>>());
     }
 }
 

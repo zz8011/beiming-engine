@@ -6,7 +6,7 @@
 //! beiming_r3d-sys-compute).
 
 use super::*;
-use beiming_r3d_sys_shader::{self as shader_ext, OwnSurface, ShadedMaterial, ShaderExt};
+use beiming_r3d_sys_shader::{self as shader_ext, OwnSurface, Shaded, ShadedMaterial, ShaderExt};
 use std::collections::HashMap;
 
 /// A mesh row's surface shader, until the rows are applied (shade_rows).
@@ -16,9 +16,18 @@ pub struct MeshShader {
     pub spec: serde_json::Value,
 }
 
-/// The scene's <SurfaceShader>, built.
-#[derive(Resource)]
-pub struct SceneShader(pub ShaderExt);
+/// The scene's <SurfaceShader>s, built: each row's (one a source), the one on now with its uniforms, and the shaded
+/// materials made for it.
+#[derive(Resource, Default)]
+pub struct SceneShader {
+    tracks: Vec<(String, ShaderExt)>,
+    now: Option<(usize, String)>,
+    made: Made,
+}
+
+/// A part the scene's shader is on (not one of its own), so it comes off on a frame without it.
+#[derive(Component)]
+struct ByScene;
 
 type Made = HashMap<(AssetId<StandardMaterial>, u128), Handle<ShadedMaterial>>;
 
@@ -26,10 +35,13 @@ type Made = HashMap<(AssetId<StandardMaterial>, u128), Handle<ShadedMaterial>>;
 /// last edit's first).
 pub fn shade_rows(world: &mut World, inserted: &[Tup]) -> Result<(), String> {
     world.remove_resource::<shader_ext::own::OwnMade>(); // a load's <Material>s share only among themselves
-    if let Some(t) = inserted.iter().find(|t| t.kind == "surface_shader") {
-        let v = spec(t)?;
-        let ext = shader_ext::build(world, &v, plugins::image).map_err(|e| format!("SurfaceShader: {e}"))?;
-        world.insert_resource(SceneShader(ext));
+    let scene = ordered(inserted, "surface_shader");
+    if !scene.is_empty() {
+        let mut tracks = Vec::new();
+        for t in scene {
+            tracks.push((t.id.clone(), shader_ext::build(world, &spec(t)?, plugins::image).map_err(|e| format!("SurfaceShader: {e}"))?));
+        }
+        world.insert_resource(SceneShader { tracks, ..default() });
     }
     shade_meshes(world)?;
     pass_rows(world, inserted)?;
@@ -152,14 +164,61 @@ pub fn shade_model(world: &mut World, root: Entity, specs: &[(Option<String>, se
 /// own surfaces on: a part under a model that keeps its own (a `flat` or looked one, or one shaded by its own spec) is
 /// left, as is an unlit part; both are marked so they aren't looked at again.
 pub fn shade_scene(world: &mut World) {
-    let Some(ext) = world.get_resource::<SceneShader>().map(|s| s.0.clone()) else { return };
+    if !world.contains_resource::<SceneShader>() {
+        return;
+    }
     let mut models = world.query::<&Model3d>();
     if models.iter(world).any(|m| !m.settled()) {
         return;
     }
+    world.resource_scope(|world, mut scene: Mut<SceneShader>| {
+        if let Err(e) = follow_scene(world, &mut scene) {
+            world.resource_mut::<Error>().0.get_or_insert(format!("SurfaceShader: {e}"));
+        }
+        shade_parts(world, &mut scene);
+    });
+}
+
+/// This frame's scene shader from its rows: a part wearing another, or one the frame doesn't have, goes back to its
+/// standard material; uniforms that moved are packed into the materials made.
+fn follow_scene(world: &mut World, scene: &mut SceneShader) -> Result<(), String> {
+    let now = scene.tracks.iter().enumerate().find_map(|(i, (id, _))| {
+        let rows = world.get_resource::<FrameRows>();
+        let row = rows.and_then(|f| Some((f, f.cols.id.iter().position(|x| x == id)?)));
+        let off = row.is_some_and(|(f, r)| f.at(r, "on").is_some_and(|v| !v.truthy()));
+        (!off).then(|| (i, row.and_then(|(f, r)| beiming_r3d_sys_frame::keyed(|c| f.at(r, c), "uniforms")).unwrap_or_default()))
+    });
+    if now == scene.now {
+        return Ok(());
+    }
+    if now.as_ref().map(|n| n.0) != scene.now.as_ref().map(|n| n.0) {
+        let worn: Vec<(Entity, Handle<StandardMaterial>)> = world.query_filtered::<(Entity, &Shaded), With<ByScene>>().iter(world).map(|(e, s)| (e, s.std.clone())).collect();
+        for (e, std) in worn {
+            world.entity_mut(e).remove::<(MeshMaterial3d<ShadedMaterial>, Shaded, OwnSurface, ByScene)>().insert(MeshMaterial3d(std));
+        }
+        scene.made.clear();
+    }
+    if let Some((i, uniforms)) = now.as_ref().filter(|n| !n.1.is_empty()) {
+        let given: serde_json::Map<String, serde_json::Value> = serde_json::from_str(uniforms).map_err(|e| format!("its uniforms: {e}"))?;
+        let ext = &mut scene.tracks[*i].1;
+        if ext.follow(&given)? {
+            let mut mats = world.resource_mut::<Assets<ShadedMaterial>>();
+            for h in scene.made.values() {
+                if let Some(mut m) = mats.get_mut(h) {
+                    m.extension = ext.clone();
+                }
+            }
+        }
+    }
+    scene.now = now;
+    Ok(())
+}
+
+fn shade_parts(world: &mut World, scene: &mut SceneShader) {
+    let Some(&(i, _)) = scene.now.as_ref() else { return };
+    let ext = scene.tracks[i].1.clone();
     let mut q = world.query_filtered::<(Entity, &MeshMaterial3d<StandardMaterial>), (With<Mesh3d>, Without<OwnSurface>)>();
     let parts: Vec<(Entity, Handle<StandardMaterial>)> = q.iter(world).map(|(e, m)| (e, m.0.clone())).collect();
-    let mut made = Made::new();
     for (e, std) in parts {
         let mut up = world.get::<ChildOf>(e).map(ChildOf::parent);
         let mut own = false;
@@ -175,6 +234,8 @@ pub fn shade_scene(world: &mut World) {
             world.entity_mut(e).insert(OwnSurface);
             continue;
         }
-        shader_ext::shade(world, e, &ext, &mut made);
+        if shader_ext::shade(world, e, &ext, &mut scene.made) {
+            world.entity_mut(e).insert(ByScene);
+        }
     }
 }

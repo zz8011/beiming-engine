@@ -1,0 +1,3 @@
+- B 路线：`Grade` 的 `temperature`、`tint`、`shadows`、`midtones`、`highlights` 不开 `Bloom` 时一点用没有，现在生效。写了这几项的旧片子画面会变；环境图背景会跟着过色调映射（`aces` 下约暗一到两成，和开了 `Bloom` 时一样）。没写的片子画面不变。
+- B 路线：写在 `Camera3d` 里的 `AntiAliasing` 等场景组件以前被悄悄丢掉，现在生效；`<>…</>` 里的 `DepthOfField`、`AmbientLight` 认得出是在镜头里。一个场景写两个 `Grade` 以前后一个不起作用，现在停下来要求合成一个。
+- B 路线：`Instances` 的 `scale`、`Mesh3d` 的数字 `scale` 可以写 0，那一帧那一份不画（负数照样拒绝）。

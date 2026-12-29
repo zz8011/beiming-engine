@@ -62,7 +62,7 @@ pub(crate) fn spawn_camera(world: &mut World, e: Entity, vals: &BTreeMap<String,
                 if let Some(fov) = vals.get("fov").map(V::num) {
                     world.entity_mut(e).insert(Projection::Perspective(PerspectiveProjection { fov: (fov as f32).to_radians(), ..default() }));
                 }
-                if let Some(b) = vals.get("ambient").map(V::num) {
+                if let Some(b) = vals.get("ambient").map(V::num).filter(|b| *b >= 0.0) {
                     world.entity_mut(e).insert(AmbientLight { color: colour(vals.get("ambient_color"), [1.0, 1.0, 1.0, 1.0]), brightness: b as f32, affects_lightmapped_meshes: true });
                 }
                 // the lens and post-processing (bloom, fog, tonemapping, exposure): scene3d

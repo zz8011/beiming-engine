@@ -39,6 +39,8 @@ pub const IMAGES: usize = 4;
 /// One compute, built.
 #[derive(Clone, Debug)]
 pub struct Compute {
+    /// false on a frame without its <Compute> (the row's `on`)
+    pub on: bool,
     pub shader: u128,
     pub workgroups: [u32; 3],
     pub slots: [Vec4; SLOTS],
@@ -92,7 +94,7 @@ pub fn build(world: &mut World, v: &Value, id: &str, mut image: impl FnMut(&mut 
     let workgroups = workgroups(o)?;
     if o.contains_key("file") {
         let (shader, w) = written::build(world, o, id, &mut image)?;
-        return Ok(Compute { shader, workgroups, slots: [Vec4::ZERO; SLOTS], buffers: vec![], images: vec![], written: Some(w), three: None, id: id.to_string(), names: vec![], given: String::new() });
+        return Ok(Compute { on: true, shader, workgroups, slots: [Vec4::ZERO; SLOTS], buffers: vec![], images: vec![], written: Some(w), three: None, id: id.to_string(), names: vec![], given: String::new() });
     }
     let ins = Inputs::read(world, o, "a compute", &mut image)?;
     if !ins.textures.is_empty() || ins.array.is_some() {
@@ -144,7 +146,7 @@ pub fn build(world: &mut World, v: &Value, id: &str, mut image: impl FnMut(&mut 
     let bnames: Vec<String> = buffers.iter().map(|b| b.0.clone()).collect();
     let shader = register(world, module(&ins.src, &names, &bnames, &inames), &ins.defs, "beiming_r3d compute", "beiming_r3d_sys_compute");
     let uniforms = names.iter().map(|(n, _)| n.clone()).collect();
-    Ok(Compute { shader, workgroups, slots: ins.slots(), buffers, images, written: None, three: None, id: id.to_string(), names: uniforms, given: String::new() })
+    Ok(Compute { on: true, shader, workgroups, slots: ins.slots(), buffers, images, written: None, three: None, id: id.to_string(), names: uniforms, given: String::new() })
 }
 
 /// A spec's workgroups, [x(, y(, z))], each 1 to 65535.
@@ -197,6 +199,8 @@ fn follow(frame: Option<Res<beiming_r3d_sys_frame::FrameRows>>, mut c: ResMut<Co
     let cols = &frame.cols;
     for c in c.list.iter_mut() {
         let Some(r) = cols.id.iter().position(|i| *i == c.id) else { continue };
+        // a frame without its <Compute> (the row's `on`) dispatches nothing
+        c.on = frame.at(r, "on").is_none_or(|v| v.truthy());
         let s = |k: &str| column(&frame, r, k);
         let Some(w) = c.written.as_mut() else {
             if let Err(e) = inline_uniforms(c, &s("uniforms")) {
@@ -316,6 +320,9 @@ fn dispatch(c: Option<Res<Computes>>, mut s: ResMut<State>, cache: Res<PipelineC
     s.backlog.drain(..ready.len());
     groups.extend(ready);
     'computes: for (n, k) in c.list.iter().enumerate() {
+        if !k.on {
+            continue;
+        }
         if k.three.is_some() {
             continue;
         }

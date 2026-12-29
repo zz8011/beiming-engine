@@ -150,7 +150,7 @@ pub fn follow(world: &mut World) {
     let cols: Vec<(usize, [String; 3])> = {
         let Some(frame) = world.get_resource::<beiming_r3d_sys_frame::FrameRows>() else { return };
         let Some(c) = world.get_resource::<crate::Computes>() else { return };
-        c.list.iter().enumerate().filter(|(_, k)| k.three.is_some()).filter_map(|(i, k)| {
+        c.list.iter().enumerate().filter(|(_, k)| k.three.is_some() && k.on).filter_map(|(i, k)| {
             let r = frame.cols.id.iter().position(|x| *x == k.id)?;
             Some((i, ["kernels", "shared", "runs"].map(|col| crate::column(frame, r, col))))
         }).collect()
@@ -175,7 +175,7 @@ pub fn follow(world: &mut World) {
 
 /// A <Compute kernels>'s spec ({three: true}): its kernels and runs arrive in its keyed columns (follow).
 pub fn build(id: &str) -> crate::Compute {
-    crate::Compute { shader: 0, workgroups: [1, 1, 1], slots: [Vec4::ZERO; beiming_r3d_sys_material::shader_material::SLOTS], buffers: vec![], images: vec![], written: None, three: Some(Three::default()), id: id.to_string(), names: vec![], given: String::new() }
+    crate::Compute { on: true, shader: 0, workgroups: [1, 1, 1], slots: [Vec4::ZERO; beiming_r3d_sys_material::shader_material::SLOTS], buffers: vec![], images: vec![], written: None, three: Some(Three::default()), id: id.to_string(), names: vec![], given: String::new() }
 }
 
 #[cfg(test)]

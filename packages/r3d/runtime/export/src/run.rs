@@ -64,7 +64,9 @@ pub fn scene_program(js: &Path, dir: &Path) -> R<Option<beiming_r3d_core_program
 /// `scene_program` stepped through frame `upto - 1` at least: a game's frame past the composition's length (it plays on
 /// past it, live) has its 3D, not the base pose a frame past the program's last shows.
 pub(crate) fn scene_program_to(js: &Path, dir: &Path, upto: i64) -> R<Option<beiming_r3d_core_program::ir::Program>> {
-    Ok(scene_frames_to(js, dir, upto)?.map(|(frames, w, h, fps)| program(&frames, w, h, fps)))
+    let Some((frames, w, h, fps)) = scene_frames_to(js, dir, upto)? else { return Ok(None) };
+    refused(&frames, None)?;
+    Ok(Some(program(&frames, w, h, fps)))
 }
 
 /// A render's 3D rows as `scene_program_to` makes them, and the 3D parts that pass through each other on screen in
@@ -90,6 +92,7 @@ pub(crate) fn scene_program_checked(js: &Path, dir: &Path, upto: i64, wanted: Op
     let Some((frames, w, h, fps)) = got else { return Ok(None) };
     // the count too: tools/bevy-parity charges beiming_r3d the time a frame takes to step (docs/control.feature FC0a)
     beiming_r3d_runtime_react::startup_mark(&format!("the 3D's rows: {} frames stepped", frames.len()));
+    refused(&frames, wanted)?;
     let p = program(&frames, w, h, fps);
     beiming_r3d_runtime_react::startup_mark("the 3D's rows: program made");
     // a still or an --at list: its own frames (the rest are only stepped, or copies: scene_frames)
@@ -114,4 +117,11 @@ pub(crate) fn scene_program_checked(js: &Path, dir: &Path, upto: i64, wanted: Op
         scene::told_taking(&mut o.0, None, w, h, fps)
     }));
     Ok(Some(p))
+}
+
+/// The frames drawn (`wanted`, else all) looked over for what a render can't do (runtime/scene refusals).
+fn refused(frames: &[(i64, Frame)], wanted: Option<&[i64]>) -> R<()> {
+    let drawn = frames.iter().filter(|(f, _)| wanted.is_none_or(|w| w.is_empty() || w.contains(f)));
+    let items: Vec<(i64, Vec<beiming_r3d_core_scene::Item>)> = drawn.map(|(f, fr)| (*f, beiming_r3d_runtime_scene::items_of(&fr.scene))).collect();
+    beiming_r3d_runtime_scene::refusals(items.iter().map(|(f, i)| (*f, &i[..])))
 }

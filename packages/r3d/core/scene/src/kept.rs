@@ -134,6 +134,8 @@ pub fn spawn_sig(it: &Item, swapped: bool) -> u64 {
     match it.kind {
         "mesh" => {
             it.shape.hash(&mut h);
+            // its shader too: the live fast path names parts without it, and drew a late <ExtendedMaterial> unshaded
+            crate::surface_ident(it).hash(&mut h);
             if let Some(m) = &it.material {
                 m.kind.hash(&mut h);
                 let swap = swapped && swaps_maps(it);

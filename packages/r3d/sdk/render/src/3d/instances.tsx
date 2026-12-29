@@ -80,7 +80,8 @@ export function packInstances(owner: string, at: Instance[]): number[] {
     checkVec(owner, `at[${i}].rotation`, rotation);
     const s: Vec3 = typeof scale === "number" ? [scale, scale, scale] : scale;
     checkVec(owner, `at[${i}].scale`, s);
-    if (!s.every((v) => v > 0)) throw new RangeError(`${owner}: at[${i}].scale must be positive, got ${JSON.stringify(scale)}`);
+    // 0: that copy isn't drawn on that frame
+    if (!s.every((v) => v >= 0)) throw new RangeError(`${owner}: at[${i}].scale must be 0 or positive, got ${JSON.stringify(scale)}`);
     const o = i * stride;
     for (let k = 0; k < 3; k++) {
       out[o + k] = r5(position[k]);

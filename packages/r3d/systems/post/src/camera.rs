@@ -61,7 +61,7 @@ fn take_off_brought(world: &mut World, e: Entity, by: &mut [bool; 3]) {
     // a pass after the camera reads its prepasses (--aov, BEIMING_R3D_PASS): they stay
     let read = w.contains::<PrepassRead>();
     let need = [
-        w.contains::<bevy::post_process::bloom::Bloom>() || w.contains::<bevy::pbr::AtmosphereSettings>() || w.contains::<DeferredPrepass>(),
+        w.contains::<bevy::post_process::bloom::Bloom>() || w.contains::<bevy::pbr::AtmosphereSettings>() || w.contains::<DeferredPrepass>() || w.get::<bevy::render::view::ColorGrading>().is_some_and(on::needs_hdr),
         ao || read || w.contains::<bevy::post_process::motion_blur::MotionBlur>() || w.contains::<DeferredPrepass>(),
         ao || read,
     ];

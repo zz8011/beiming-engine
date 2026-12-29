@@ -222,7 +222,10 @@ pub fn render_bundle(js: &Path, dir: &Path, out: &Path, wanted: Option<Vec<i64>>
         // beiming_r3d check --quick's three stills of a 13,175-frame film took 10.4 GB that way and 0.8 GB live, the same pixels as the film's (SG4a)
         if how != "program" && upto > LIVE_PAST && beiming_r3d_runtime_view::gpuview::paint_device().is_some() && still.as_deref().is_some_and(|w| crate::fed::stills_live(js, dir, w).unwrap_or(false)) {
             beiming_r3d_runtime_react::startup_mark("stills past the rows' reach: the 3D made live at each");
-            return render_bundle_with(js, dir, out, still, false, None, true);
+            let r = restartable(|| render_bundle_with(js, dir, out, still.clone(), false, None, true));
+            if !r.as_ref().err().is_some_and(|e| e.contains(OUTGROWN)) {
+                return r;
+            }
         }
         if let Some(scene) = scene_program_checked(js, dir, upto, still.as_deref())? {
             return render_bundle_with(js, dir, out, still, false, Some(scene), false);
@@ -236,7 +239,12 @@ pub fn render_bundle(js: &Path, dir: &Path, out: &Path, wanted: Option<Vec<i64>>
     // ~300 ms of a warm 150-frame 3D render (11-16). BEIMING_R3D_3D_FIRST=1 until checked against the probe's frames
     if video && how != "program" && std::env::var("BEIMING_R3D_3D_FIRST").as_deref() == Ok("1") && std::fs::read_to_string(js).is_ok_and(|t| t.contains("data-3d")) {
         beiming_r3d_runtime_react::startup_mark("the bundle holds 3D: the render starts with its 3D");
-        return live_3d(js, dir, out);
+        let r = live_3d(js, dir, out);
+        if !r.as_ref().err().is_some_and(|e| e.contains(OUTGROWN)) {
+            return r;
+        }
+        let scene = scene_program_checked(js, dir, 0, None)?;
+        return render_bundle_with(js, dir, out, None, scene.is_some(), scene, false);
     }
     BEVY_3D_PROBE.store(video, std::sync::atomic::Ordering::Relaxed);
     let r = render_bundle_with(js, dir, out, wanted, video, None, false);
@@ -245,7 +253,11 @@ pub fn render_bundle(js: &Path, dir: &Path, out: &Path, wanted: Option<Vec<i64>>
         beiming_r3d_runtime_react::startup_mark("a 3D frame met: the render starts again with its 3D");
         // BEIMING_R3D_3D=program makes its rows first
         if how != "program" {
-            return live_3d(js, dir, out);
+            let r = live_3d(js, dir, out);
+            if !r.as_ref().err().is_some_and(|e| e.contains(OUTGROWN)) {
+                return r;
+            }
+            beiming_r3d_runtime_react::startup_mark("the 3D's parts outgrew the live engine: the render starts again from every frame's rows");
         }
         let scene = scene_program_checked(js, dir, 0, None)?;
         return render_bundle_with(js, dir, out, None, scene.is_some(), scene, false);
@@ -257,8 +269,19 @@ pub fn render_bundle(js: &Path, dir: &Path, out: &Path, wanted: Option<Vec<i64>>
 /// clipping check at its end.
 fn live_3d(js: &Path, dir: &Path, out: &Path) -> R<String> {
     LIVE_CLIPS.store(true, std::sync::atomic::Ordering::Relaxed);
-    let r = render_bundle_with(js, dir, out, None, true, None, true);
+    let r = restartable(|| render_bundle_with(js, dir, out, None, true, None, true));
     LIVE_CLIPS.store(false, std::sync::atomic::Ordering::Relaxed);
+    r
+}
+
+/// A render whose live 3D may be left for the rows' (live_scene's OUTGROWN). A game's can't: it's stepped once.
+pub(crate) static RESTARTABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) const OUTGROWN: &str = "the scene outgrew its live 3D engine";
+
+fn restartable(r: impl FnOnce() -> R<String>) -> R<String> {
+    RESTARTABLE.store(true, std::sync::atomic::Ordering::Relaxed);
+    let r = r();
+    RESTARTABLE.store(false, std::sync::atomic::Ordering::Relaxed);
     r
 }
 

@@ -473,7 +473,7 @@ export function Mesh(props: MeshProps) {
   checkVec("Mesh", "position", position);
   checkVec("Mesh", "rotation", rotation);
   if (typeof scale === "number") {
-    if (!(scale > 0) || !Number.isFinite(scale)) throw new RangeError(`Mesh: scale must be a positive number, got ${scale}`);
+    if (!(scale >= 0) || !Number.isFinite(scale)) throw new RangeError(`Mesh: scale must be 0 or positive, got ${scale}`);
   } else checkVec("Mesh", "scale", scale);
   if (props.shadow !== undefined && typeof props.shadow !== "boolean" && props.shadow !== "only" && props.shadow !== "catch") throw new TypeError(`Mesh: shadow is true, false, "only" or "catch", got ${JSON.stringify(props.shadow)}`);
   if (props.material !== undefined && props.material !== false) throw new TypeError(`Mesh: material is false (no material) or left out, got ${JSON.stringify(props.material)}`);

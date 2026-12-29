@@ -101,3 +101,26 @@ fn a_file_s_own_tables_give_ffprobe_s_frame_times() {
     // a file in fragments, or of another kind, is asked of ffprobe as before
     assert!(mov::frame_times(Path::new("a.webm")).is_none());
 }
+
+/// Flat colours through the encoder come back within 2 levels, the file tagged limited-range BT.709
+#[test]
+fn a_render_s_colours_are_bt709_and_say_so() {
+    if listed().is_none() || Command::new("ffmpeg").arg("-version").output().is_err() {
+        return eprintln!("skipped: no ffmpeg with an H.264 encoder here");
+    }
+    let out = std::env::temp_dir().join(format!("beiming_r3d-ffmpeg-colour-{}.mp4", std::process::id()));
+    for c in [[128, 128, 128], [255, 0, 0], [0, 255, 0], [0, 0, 255], [224, 172, 145], [10, 20, 90]] {
+        let o = EncodeOpts { width: 1280, height: 720, fps: 24.0, kbps: 8000, quality: Some(0.95), nv12: false, realtime: false };
+        let mut e = Ffmpeg.encoder(&out, &o).unwrap();
+        let frame = [c[0], c[1], c[2], 255].repeat(1280 * 720);
+        for _ in 0..3 {
+            e.push(&frame).unwrap();
+        }
+        e.finish(None).unwrap();
+        let got = Ffmpeg.open_video(&out).unwrap().frame_at(0.0).unwrap().rgba;
+        assert!((0..3).all(|i| got[i].abs_diff(c[i]) <= 2), "{c:?} came back {:?}", &got[..3]);
+    }
+    let said = Command::new("ffprobe").args(["-v", "error", "-show_entries", "stream=color_range,color_space,color_transfer,color_primaries", "-of", "csv=p=0"]).arg(&out).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&said.stdout).trim(), "tv,bt709,bt709,bt709");
+    let _ = std::fs::remove_file(&out);
+}

@@ -1,0 +1,1 @@
+- B 路线：`FramePass`、`Compute`、`SurfaceShader`、`Grass`、`Environment`、`AmbientLight`、`MotionBlur`、`Fisheye`、`LensDistortion`、相机上的 `BevyComponent` 中途挂上、摘掉或换参数，以前整片里可能不出现、摘不掉或不认，单抽一帧看却是对的；现在整片跟单帧一致。跟不了的当场停下并说明是哪个组件、第几帧、怎么改写：`SolariLighting` 中途变化、`BevyResource` 中途消失。这类中途增减组件的片子会改走「先收集全部帧再渲」的路，长片用内存更多。

@@ -145,21 +145,9 @@ fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
-/// A panorama file decoded: Radiance HDR and 8-bit pictures through `image`, OpenEXR through ffmpeg (as a PFM, so
-/// the engine needs no EXR decoder of its own).
+/// A panorama file decoded by `image` (Radiance HDR, OpenEXR, 8-bit pictures). Not ffmpeg: it fails every block of
+/// some PIZ .exr files and still exits 0, so the sky came out black with nothing said.
 fn equirect(path: &Path) -> Result<Equirect, String> {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    if ext == "exr" {
-        let out = std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-i"]).arg(path)
-            .args(["-frames:v", "1", "-c:v", "pfm", "-pix_fmt", "gbrpf32le", "-f", "image2pipe", "-"])
-            .output()
-            .map_err(|e| format!("{}: an .exr is read with ffmpeg, which didn't run ({e}); give an .hdr instead", path.display()))?;
-        if !out.status.success() {
-            return Err(format!("{}: ffmpeg couldn't read it: {}", path.display(), String::from_utf8_lossy(&out.stderr).trim()));
-        }
-        return pfm(&out.stdout).ok_or_else(|| format!("{}: ffmpeg's PFM didn't parse", path.display()));
-    }
     let img = image::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let hdr = matches!(img, image::DynamicImage::ImageRgb32F(_) | image::DynamicImage::ImageRgba32F(_));
     let rgb = img.to_rgb32f();
@@ -177,41 +165,6 @@ fn source(inserted: &[Tup], src: &str, dir: &Path) -> Result<Equirect, String> {
     }
     let path = resolve_src(inserted, src, dir).map_err(|e| format!("Environment: {e}"))?;
     equirect(&path).map_err(|e| format!("Environment: {e}"))
-}
-
-/// A PFM (colour, "PF"): its header, then RGB floats row by row from the bottom; a negative scale is little-endian.
-fn pfm(b: &[u8]) -> Option<Equirect> {
-    let mut fields = Vec::new();
-    let mut i = 0;
-    while fields.len() < 4 {
-        while i < b.len() && b[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let s = i;
-        while i < b.len() && !b[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        fields.push(std::str::from_utf8(&b[s..i]).ok()?.to_string());
-    }
-    i += 1;
-    if fields[0] != "PF" {
-        return None;
-    }
-    let (w, h): (usize, usize) = (fields[1].parse().ok()?, fields[2].parse().ok()?);
-    let le = fields[3].parse::<f32>().ok()? < 0.0;
-    let data = b.get(i..i + w * h * 12)?;
-    let f = |k: usize| {
-        let x = [data[k * 4], data[k * 4 + 1], data[k * 4 + 2], data[k * 4 + 3]];
-        if le { f32::from_le_bytes(x) } else { f32::from_be_bytes(x) }
-    };
-    let mut px = vec![[0.0f32; 3]; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let k = ((h - 1 - y) * w + x) * 3;
-            px[y * w + x] = [f(k), f(k + 1), f(k + 2)];
-        }
-    }
-    Some(Equirect { w, h, px })
 }
 
 impl Equirect {

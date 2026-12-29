@@ -36,6 +36,7 @@ pub struct LiveScene {
     /// what the lights' sets and the parts' components were made from when the full path last made them (scene_sig):
     /// the fast path, which doesn't make them, goes the full way when it differs
     pub(crate) light_sig: String,
+    opened_with: String,
 }
 
 #[derive(Clone)]
@@ -98,7 +99,7 @@ impl LiveScene {
         let keyed = |k: &str| cam_keyed(k) || matches!(k, "frame_sets" | "frame_set_i" | "bg_r" | "bg_g" | "bg_b" | "bg_a" | "shot");
         // the ambient and the shot back to 0 when the row stops holding them (no light; the first camera's shot again)
         for k in cam.keys().map(String::as_str).filter(|k| keyed(k)).chain(["ambient", "shot"]) {
-            let v = cam.get(k).cloned().or_else(|| (matches!(k, "ambient" | "shot") && sent.contains_key(k)).then_some(V::N(0.0)));
+            let v = cam.get(k).cloned().or_else(|| (matches!(k, "ambient" | "shot") && sent.contains_key(k)).then_some(V::N(if k == "ambient" { -1.0 } else { 0.0 })));
             if let Some(v) = v {
                 if sent.get(k) != Some(&v) {
                     sent.insert(k.into(), v.clone());
@@ -205,6 +206,7 @@ impl LiveScene {
     /// The program the live engine opens with: this frame's camera and parts (a render's rows at this frame).
     pub fn open(&mut self, f: Shot, w: u32, h: u32, fps: f64) -> Program {
         self.reset();
+        self.opened_with = opening_only(&items_of(f.scene));
         let (cam, rows) = self.current(f);
         let mut p = Program { fps, width: w, height: h, frames: 1, ..Default::default() };
         self.cam = cam.clone();
@@ -218,6 +220,11 @@ impl LiveScene {
             p.spawns.push((kind, vec![row]));
         }
         p
+    }
+
+    /// Whether `scene` holds what this live engine can't take up since it opened (opening_only).
+    pub fn outgrown(&self, scene: &[Node3]) -> bool {
+        self.opened_with != opening_only(&items_of(scene))
     }
 
     /// What this frame changes: the rows to set (a new part's whole row; for one seen before, only the columns whose

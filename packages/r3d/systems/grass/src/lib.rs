@@ -76,12 +76,18 @@ pub fn spawn(world: &mut World, e: Entity, vals: &BTreeMap<String, V>) -> Result
 /// in this frame's visibility).
 pub fn retile(
     mut commands: Commands,
-    mut fields: Query<(Entity, &mut Field)>,
+    frame: Res<beiming_r3d_sys_frame::FrameRows>,
+    mut fields: Query<(Entity, &mut Field, &mut Visibility)>,
     cams: Query<(&Camera, &Transform), With<Camera3d>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let Some(eye) = cams.iter().filter(|(c, _)| c.is_active).min_by_key(|(c, _)| c.order).map(|(_, t)| t.translation) else { return };
-    for (fe, mut f) in &mut fields {
+    for (fe, mut f, mut seen) in &mut fields {
+        // `visible` 0: a frame without its <Grass>; its tiles are its children, hidden with it
+        let want = if frame.get(fe, "visible").is_some_and(|v| !v.truthy()) { Visibility::Hidden } else { Visibility::Visible };
+        if *seen != want {
+            *seen = want;
+        }
         let f = &mut *f;
         for t in &mut f.tiles {
             let want = f.spec.lod_at(f.spec.distance(t.ix, t.iz, eye));
