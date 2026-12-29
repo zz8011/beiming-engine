@@ -726,15 +726,17 @@ function presetPosts(presetsDir) {
   }
 }
 
-function executeNodeProbe(bundleCode, bundlePath, normalizedFilm, { width, height, fps }) {
+function executeNodeProbe(bundleCode, bundlePath, normalizedFilm, { width, height, fps, missing = [] }) {
+  const lost = missing.length ? `。场景里用到、渲染程序没有的：${missing.join('、')}` : '';
+  const swap = lost && '换成什么见 routes/d-pathtrace/LOOKDEV.md「出图会直接报错的」那张表';
   const sandbox = createSandbox();
   try {
     vm.runInNewContext(bundleCode, sandbox, { filename: bundlePath, timeout: 60000 });
   } catch (cause) {
     throw new CliError(
       'failure.pathtrace-probe-eval',
-      `执行光追场景包失败：${cause?.message ?? cause}`,
-      '检查 scene.ts 是否存在顶层异常或访问了浏览器专属 DOM 接口',
+      `执行光追场景包失败：${cause?.message ?? cause}${lost}`,
+      swap || '检查 scene.ts 是否存在顶层异常或访问了浏览器专属 DOM 接口',
       { cause },
     );
   }
@@ -746,8 +748,8 @@ function executeNodeProbe(bundleCode, bundlePath, normalizedFilm, { width, heigh
     } catch (cause) {
       throw new CliError(
         'contract.pathtrace-probe',
-        `场景 probeFilm 逐帧求值失败：${cause?.message ?? cause}`,
-        cause?.hint ?? '确认 renderFrame(frame, ctx) 与 textsAt(frame, ctx) 为纯帧号函数且不依赖外部 I/O',
+        `场景 probeFilm 逐帧求值失败：${cause?.message ?? cause}${lost}`,
+        cause?.hint ?? (swap || '确认 renderFrame(frame, ctx) 与 textsAt(frame, ctx) 为纯帧号函数且不依赖外部 I/O'),
         { cause },
       );
     }
@@ -850,7 +852,7 @@ export async function bundlePathtraceFilm(options = {}) {
   ].join('\n');
 
   const esbuild = loadEsbuild(sdkDir);
-  let bundleCode;
+  let bundleCode, missing = [];
   if (esbuild) {
     const nodePaths = [];
     if (fs.existsSync(path.join(sdkDir, 'node_modules'))) nodePaths.push(path.join(sdkDir, 'node_modules'));
@@ -876,6 +878,8 @@ export async function bundlePathtraceFilm(options = {}) {
         logLevel: 'silent',
       });
       bundleCode = built.outputFiles[0].text;
+      // T.某某 不存在时打包照样成功，运行起来只说「(void 0) is not a constructor」：名字和行号只有打包的警告里有
+      missing = [...new Set(built.warnings.filter(w => w.id === 'import-is-undefined').map(w => `${/"(.+?)"/.exec(w.text)?.[1]}（${path.basename(w.location?.file ?? '')} 第 ${w.location?.line} 行）`))];
     } catch (cause) {
       const detail = cause?.errors?.[0]?.text || cause?.message || String(cause);
       throw new CliError('failure.pathtrace-bundle', `esbuild 打包光追场景失败：${detail}`, '检查 scene.ts 的语法与类型导入', { cause });
@@ -887,7 +891,7 @@ export async function bundlePathtraceFilm(options = {}) {
   writeAtomic(bundlePath, bundleCode);
   const bundleSha256 = sha256(Buffer.from(bundleCode, 'utf8'));
 
-  const probe = executeNodeProbe(bundleCode, bundlePath, normalizedFilm, { width, height, fps });
+  const probe = executeNodeProbe(bundleCode, bundlePath, normalizedFilm, { width, height, fps, missing });
   const eventsData = legacyEvents(normalizedFilm);
   const timelineData = legacyTimeline(normalizedFilm);
   const textsData = {

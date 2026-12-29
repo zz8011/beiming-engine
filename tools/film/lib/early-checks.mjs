@@ -94,7 +94,7 @@ export async function soundPrecheck(ctx, wav) {
   const checks = await qaChecks(ctx.exec, ['sync', wav, '--film', ctx.filmEffective?.path || path.join(ctx.film.dir, 'film.json'), ...eventArgs(ctx), ...profileArgs(ctx.profile)], ctx.signal ? { signal: ctx.signal } : {});
   const { fail: bad = [], warn: notes = [] } = Object.groupBy(checks ? findingsOf(checks) : [], f => f.level);
   for (const f of notes) ctx.warn('sound-picture-look', f.message);   // 成片质检只说有几条要留意，这里逐条说
-  if (bad.length) ctx.fail(4, 'sound-picture-sync', `声音和画面没对上，整片没有渲：${bad.map(f => f.message).join('；')}`, `改完先跑 beiming film mix ${ctx.film.relDir} 单独查声音`);
+  if (bad.length) ctx.fail(4, 'sound-picture-sync', `声音和画面没对上，画面没有接着渲：${bad.map(f => f.message).join('；')}`, `改完先跑 beiming film mix ${ctx.film.relDir} 单独查声音`);
 }
 
 /** 小样的画面异常和声画。半分辨率下边缘线、露底的位置和成片对不上（只是给人看的提醒），不在小样里报。 */

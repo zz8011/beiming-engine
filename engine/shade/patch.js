@@ -31,6 +31,7 @@
 //                                           投影块既不是 r187 的写法、也没有 r170 自带的软阴影核时报错（不按没换核的样子出图）
 //   hasVertexHooks(hooks)                   有没有会改形体的顶点钩子（vertexPars / vertexMainStart / vertexBegin）
 //   makeDepthMaterial({ hooks, uniforms, defines, key, side, who })   带同样顶点形变的阴影深度材质，投影才跟形体对得上
+//   borrowVertex(hooks)                     顶点钩子搬到别的着色器（投影、墨线的 ID 图）里用：{ head, body, code }，把 vNormal、顶点色这些名字补上
 //   bindPatched(mesh, mat, { castShadow, receiveShadow, outline, depth, id, weight, perInstance })
 //                                           挂材质 + 投影（depth 是返回深度材质的函数，只在投影时挂）+ 描边元数据
 //                                           userData：outline / outlineId / outlineWeight / outlinePerInstance / instanced
@@ -147,13 +148,27 @@ export function quantizeShadow(frag, lo, hi, who = 'patch.js') {
 
 export const hasVertexHooks = h => !!(h.vertexPars || h.vertexBegin || h.vertexMainStart);
 
+// 卡通材质的顶点钩子搬到别的着色器（投影的深度材质、墨线的 ID 图）里用：它的传值 vNormal、vToonObj、vToonInst 在那里补成同名的普通变量，
+// 先后顺序照 three 的卡通着色器，钩子里读写都编得过。head 放 main 之前，body 放 <begin_vertex> 之后；code 是去掉注释和 #ifdef TOON 段的原文，给调用方查名字
+export function borrowVertex({ rest, vertexPars, vertexMainStart, vertexNormal, vertexBegin }) {
+  return {
+    code: [vertexPars, vertexMainStart, vertexNormal, vertexBegin].join('\n').replace(/\/\/.*|\/\*[^]*?\*\//g, '').replace(/#ifdef TOON\b[^]*?#endif/g, ''),
+    head: `#include <color_pars_vertex>\nvec3 vNormal, vToonObj; float vToonInst;\n${rest ? 'attribute vec3 aRest;\n' : ''}${vertexPars || ''}`,
+    body: `#include <color_vertex>\n${vertexMainStart || ''}\n#include <beginnormal_vertex>\n${vertexNormal || ''}\n#include <morphnormal_vertex>\n#include <skinnormal_vertex>\n#include <defaultnormal_vertex>
+vNormal = normalize( transformedNormal ); vToonObj = ${rest ? 'aRest' : 'position + float( gl_InstanceID ) * vec3( 1.618, 2.718, 3.1416 )'}; vToonInst = float( gl_InstanceID );\n${vertexBegin || ''}`,
+  };
+}
+const BORROWED = /\b(?:vNormal|objectNormal|transformedNormal|v?[cC]olor|vToonObj|vToonInst|aRest)\b/;
+
 export function makeDepthMaterial({ hooks = {}, uniforms = {}, defines = {}, key = 'depth', side = THREE.FrontSide, who } = {}) {
-  const d = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side });
-  const k = programKey(key, [hooks.vertexPars, hooks.vertexMainStart, hooks.vertexBegin, JSON.stringify(defines)]);
+  const lent = BORROWED.test(borrowVertex({ ...hooks, vertexNormal: '' }).code) && borrowVertex(hooks);   // 没用到那些名字的，着色器和原来一字不差
+  const h = lent ? { vertexPars: lent.head, vertexBegin: lent.body } : { ...hooks, vertexNormal: '' };
+  const d = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side, vertexColors: !!(lent && hooks.vertexColors) });
+  const k = programKey(key, [h.vertexPars, h.vertexMainStart, h.vertexBegin, JSON.stringify(defines)]);
   d.onBeforeCompile = sh => {
     Object.assign(sh.uniforms, uniforms);
     Object.assign(sh.defines || (sh.defines = {}), defines);
-    sh.vertexShader = patchVertex(sh.vertexShader, { ...hooks, vertexNormal: '' }, {}, who);
+    sh.vertexShader = patchVertex(sh.vertexShader, h, {}, who);
   };
   d.customProgramCacheKey = () => k;
   return d;

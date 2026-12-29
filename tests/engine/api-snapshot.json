@@ -327,6 +327,7 @@
    "stability": "stable",
    "exports": [
     "bindPatched",
+    "borrowVertex",
     "colorOf",
     "counter",
     "hasVertexHooks",

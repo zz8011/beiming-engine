@@ -30,66 +30,59 @@
 
 import * as THREE from 'three';
 import { hint } from '../core/guard.js';
+import { borrowVertex } from '../shade/patch.js';
 
-// 自己用的名字都带 bmId：作品的 uniform 也会接进来，撞了名两边都错
-function idVertexShader(head = '', body = '') {
-  return /* glsl */`
+// 两段着色器里自己的名字；作品抄进来的顶点代码、uniform 里有同名的（uWidth 做飘带宽、vId 做编号），就整份加前缀，免得改掉作品的数值
+const OURS = /\b(?:uBaseId|uPerInstance|uWidth|uAlpha|uCutMap|uCutRef|uCutTransform|vId|vCutUv|CUTOUT)\b/g, PRE = 'bmId_';
+const ID_VS = /* glsl */`
 #include <common>
 #include <batching_pars_vertex>
 #include <morphtarget_pars_vertex>
 #include <skinning_pars_vertex>
-uniform float bmIdBase, bmIdPer;
-uniform mat3 bmIdCutM;
-flat varying float bmIdV;
-varying vec2 bmIdCutUv;
-${head}
+uniform float uBaseId, uPerInstance;
+uniform mat3 uCutTransform;
+flat varying float vId;
+varying vec2 vCutUv;
+@head
 void main(){
   #include <batching_vertex>
   #include <skinbase_vertex>
   #include <morphinstance_vertex>
   #include <begin_vertex>
-  ${body}
+  @body
   #include <morphtarget_vertex>
   #include <skinning_vertex>
   #include <project_vertex>
   #ifdef USE_INSTANCING
-    bmIdV = bmIdBase + bmIdPer * float(gl_InstanceID);
+    vId = uBaseId + uPerInstance * float(gl_InstanceID);
   #else
-    bmIdV = bmIdBase;
+    vId = uBaseId;
   #endif
-  bmIdCutUv = (bmIdCutM * vec3(uv, 1.)).xy;
+  vCutUv = (uCutTransform * vec3(uv, 1.)).xy;
 }`;
-}
 const ID_FS = /* glsl */`
-uniform float bmIdWidth, bmIdAlpha;
-uniform sampler2D bmIdCutMap; uniform float bmIdCutRef;
-flat varying float bmIdV;
-varying vec2 bmIdCutUv;
+uniform float uWidth, uAlpha;
+uniform sampler2D uCutMap; uniform float uCutRef;
+flat varying float vId;
+varying vec2 vCutUv;
 void main(){
-  #ifdef BM_ID_CUT
-    if (texture2D(bmIdCutMap, bmIdCutUv).a < bmIdCutRef) discard;
+  #ifdef CUTOUT
+    if (texture2D(uCutMap, vCutUv).a < uCutRef) discard;
   #endif
-  gl_FragColor = vec4(mod(bmIdV, 2048.), floor(bmIdV / 2048.), bmIdWidth, bmIdAlpha);
+  gl_FragColor = vec4(mod(vId, 2048.), floor(vId / 2048.), uWidth, uAlpha);
 }`;
 
-// 卡通材质自己挪了顶点（engine/shade/toon.js 的四个顶点钩子）：ID 图照样挪，墨线才贴得住形体。先后顺序照 three 的卡通着色器，
-// 它的传值 vNormal、vToonObj、vToonInst 在这里是同名的普通变量，钩子里读写都编得过
+// 卡通材质自己挪了顶点（engine/shade/toon.js 的四个顶点钩子）：ID 图照样挪，墨线才贴得住形体
 const own = new WeakMap();
 const TOON_ONLY = /\b(?:v\w*MapUv|vViewPosition|vTangent|vBitangent|tangent|objectTangent|transformedTangent|uv[123])\b/g;   // 补不了的：贴图坐标、切线这些要靠材质的贴图才有
 function ownVertex(m, o) {
   const h = m?.userData?.toonOpts;
   if (!h?.vertexBegin) return undefined;
   if (own.has(m)) return own.get(m);
-  const { vertexPars = '', vertexMainStart = '', vertexNormal = '', vertexBegin } = h;
-  const code = [vertexPars, vertexMainStart, vertexNormal, vertexBegin].join('\n').replace(/\/\/.*|\/\*[^]*?\*\//g, '').replace(/#ifdef TOON\b[^]*?#endif/g, '');   // TOON 只有卡通材质有，包在里面的不进 ID 图
+  const { code, head, body } = borrowVertex(h);
   const lack = [...new Set(code.match(TOON_ONLY))].filter(n => !new RegExp(`\\b(?:float|vec[234])\\s[^;(){}]*\\b${n}\\b`).test(code));   // 自己声明过的不算
   if (lack.length && /\btransformed\b/.test(code)) hint(`物体${o.name ? `「${o.name}」` : ''}的墨线没跟着形变：挪顶点的代码用到了 ${lack.join('、')}，描墨线的那一遍没有。要跟着走，在材质参数里写 outlineVertex: { head, body, uniforms }，只放挪顶点的那几句；不用跟，写 outlineVertex: { head: '', body: '' }`);
-  own.set(m, lack.length ? undefined : {
-    head: `#include <color_pars_vertex>\nvec3 vNormal, vToonObj; float vToonInst;\n${h.rest ? 'attribute vec3 aRest;\n' : ''}${vertexPars}`,
-    body: `#include <color_vertex>\n${vertexMainStart}\n#include <beginnormal_vertex>\n${vertexNormal}\n#include <morphnormal_vertex>\n#include <skinnormal_vertex>\n#include <defaultnormal_vertex>
-vNormal = normalize( transformedNormal ); vToonObj = ${h.rest ? 'aRest' : 'position + float( gl_InstanceID ) * vec3( 1.618, 2.718, 3.1416 )'}; vToonInst = float( gl_InstanceID );\n${vertexBegin}`,
-    uniforms: m.userData.toon, defines: h.defines, vertexColors: !!h.vertexColors,
-  });
+  own.set(m, lack.length ? undefined : { head, body, uniforms: m.userData.toon, defines: h.defines, vertexColors: !!h.vertexColors });
   return own.get(m);
 }
 
@@ -107,17 +100,20 @@ export function createIdPass(renderer) {
     let e = cache.get(o);
     if (!e || e.sig !== sig) {
       if (e) { e.mat.dispose(); made.delete(e.mat); }
+      const id = { uBaseId: { value: 0 }, uPerInstance: { value: 0 }, uWidth: { value: 1 }, uAlpha: { value: 1 },
+        uCutMap: { value: cut ? m0.map : null }, uCutRef: { value: cut ? (m0.alphaTest > 0 ? m0.alphaTest : .5) : 0 }, uCutTransform: { value: new THREE.Matrix3() } };
+      const pre = ov && `${ov.head}\n${ov.body}\n${Object.keys({ ...ov.uniforms, ...ov.defines }).join(' ')}`.search(OURS) >= 0 ? PRE : '', named = s => pre ? s.replace(OURS, pre + '$&') : s;
       const m = new THREE.ShaderMaterial({
-        vertexShader: idVertexShader(ov?.head, ov?.body), fragmentShader: ID_FS,
-        uniforms: { bmIdBase: { value: 0 }, bmIdPer: { value: 0 }, bmIdWidth: { value: 1 }, bmIdAlpha: { value: 1 },
-          bmIdCutMap: { value: cut ? m0.map : null }, bmIdCutRef: { value: cut ? (m0.alphaTest > 0 ? m0.alphaTest : .5) : 0 }, bmIdCutM: { value: new THREE.Matrix3() } },
-        defines: { ...ov?.defines, ...(cut && { BM_ID_CUT: '' }) }, side, vertexColors: !!ov?.vertexColors,
+        vertexShader: named(ID_VS).replace('@head', () => ov?.head ?? '').replace('@body', () => ov?.body ?? ''), fragmentShader: named(ID_FS),
+        uniforms: Object.fromEntries(Object.entries(id).map(([k, v]) => [pre + k, v])),
+        defines: { ...ov?.defines, ...(cut && { [pre + 'CUTOUT']: '' }) }, side, vertexColors: !!ov?.vertexColors,
       });
+      m.userData.id = id;
       e = { mat: m, sig }; cache.set(o, e); made.add(m);
     }
     if (e.from !== ov?.uniforms) Object.assign(e.mat.uniforms, e.from = ov?.uniforms);   // 中途换了材质：代码一样，数值跟新的那份走
-    if (cut) { if (m0.map.matrixAutoUpdate) m0.map.updateMatrix(); e.mat.uniforms.bmIdCutM.value.copy(m0.map.matrix); }
-    else e.mat.uniforms.bmIdCutM.value.copy(IDENT3);
+    if (cut) { if (m0.map.matrixAutoUpdate) m0.map.updateMatrix(); e.mat.userData.id.uCutTransform.value.copy(m0.map.matrix); }
+    else e.mat.userData.id.uCutTransform.value.copy(IDENT3);
     return e.mat;
   }
 
@@ -167,17 +163,17 @@ export function createIdPass(renderer) {
           guard(o);
         };
         if (st.outline === true && o.isMesh) {
-          const m = idMaterialFor(o, m0, ov, false);
+          const m = idMaterialFor(o, m0, ov, false), { id } = m.userData;
           if (st.grp !== undefined && st.grp !== null) {   // 同组共用一个 ID：组内部件之间不出线
             if (!groups.has(st.grp)) groups.set(st.grp, nextId++);
-            m.uniforms.bmIdBase.value = groups.get(st.grp); m.uniforms.bmIdPer.value = 0;
+            id.uBaseId.value = groups.get(st.grp); id.uPerInstance.value = 0;
           } else {
             const n = o.isInstancedMesh && st.per !== false ? o.count : 1;
-            m.uniforms.bmIdBase.value = nextId; m.uniforms.bmIdPer.value = n > 1 ? 1 : 0; nextId += Math.max(1, n);
+            id.uBaseId.value = nextId; id.uPerInstance.value = n > 1 ? 1 : 0; nextId += Math.max(1, n);
           }
           const wmul = u.outlineWidth ?? (u.outlineWeight === 1 ? null : u.outlineWeight) ?? st.width ?? 1; maxWidth = Math.max(maxWidth, wmul);
-          m.uniforms.bmIdWidth.value = wmul;
-          m.uniforms.bmIdAlpha.value = (st.alpha ?? 1) * (m0 && m0.transparent ? m0.opacity : 1);
+          id.uWidth.value = wmul;
+          id.uAlpha.value = (st.alpha ?? 1) * (m0 && m0.transparent ? m0.opacity : 1);
           swapIn(m);
         } else {
           let mode = st.occ ?? 'auto';
@@ -193,8 +189,8 @@ export function createIdPass(renderer) {
             if (shown.length < mats.filter(drawn).length) swapIn(null);   // 多材质里 noId 的那几组：本组不画
           }
           else if (o.isMesh) {   // solid：ID=0、实心挡线
-            const m = idMaterialFor(o, m0, ov, true);
-            m.uniforms.bmIdBase.value = 0; m.uniforms.bmIdPer.value = 0; m.uniforms.bmIdWidth.value = 0; m.uniforms.bmIdAlpha.value = 0;
+            const m = idMaterialFor(o, m0, ov, true), { id } = m.userData;
+            id.uBaseId.value = 0; id.uPerInstance.value = 0; id.uWidth.value = 0; id.uAlpha.value = 0;
             swapIn(m);
           } else hide(o);
         }

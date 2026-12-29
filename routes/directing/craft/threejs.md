@@ -241,7 +241,7 @@ Kuwahara（sRGB 空间）→ 合成（墨色用 srgbVec）…… kuwahara.js:2�
 - 【仓库实证】形变用的 uniform 在三处共用：
   - 鲲的 `U` 传进各个材质（src/kun.js:152-158）。
   - 深度材质 `Object.assign` 同一批对象（patch.js:55；toon.js:263）。
-  - ID 通道接的也是 `mat.userData.toon` 这一份（ids.js 的 `ownVertex`），再进 ID 用的 ShaderMaterial；它自己的 uniform 都带 `bmId` 前缀，不会和作品的撞名。
+  - ID 通道接的也是 `mat.userData.toon` 这一份（ids.js 的 `ownVertex`），再进 ID 用的 ShaderMaterial；作品里有和它同名的（`uWidth`、`vId`），它自己的就整份加 `bmId_` 前缀。
   - 因此同一个 `uKunT` 同时驱动彩色、投影和墨线。
 - 【仓库实证】材质里画的线和屏幕墨线同拍沸腾：`uInkTime = hold(f, 2)`（src/shotA.js:142；src/kun.js:183）；屏幕墨线的种子是 `floor(t×12)`（ink.js:2、128；src/look.js:27）。
 - 【仓库实证】反例：模块级临时对象的状态泄漏。src/kun.js:514 在收到 `look` 参数后改了复用 Euler 的 `order`，造成历史依赖（docs/routes/beiming-style.md:205-226 测得角差 0.00025 / 0.00138 弧度）。【通用工艺】临时的 Euler、Quaternion、Vector3 每次使用前，显式设好全部状态，包括 `order`。
@@ -281,7 +281,7 @@ r170 的投影行为【仓库实证】：
 - **`gl_InstanceID` 的三种用途。**【仓库实证】
   1. 每个实例的噪声坐标错开，斑块各不相同（toon.js:75）。
   2. `flat varying` 传实例号（toon.js:74、76；ids.js:31）。ID 不能插值，所以要用 flat。
-  3. ID 通道：`bmIdV = bmIdBase + bmIdPer × gl_InstanceID`（ids.js:55-59）。分配 ID 时按 `count` 预留一段（ids.js:123-124）。编码是 `(id mod 2048, floor(id/2048))`；HalfFloat 能精确表示 0..2048 的整数，所以约可容纳 400 万个 ID（ids.js:2、60；ink.js:33）。
+  3. ID 通道：`vId = uBaseId + uPerInstance × gl_InstanceID`（ids.js:56-60）。分配 ID 时按 `count` 预留一段（ids.js:123-124）。编码是 `(id mod 2048, floor(id/2048))`；HalfFloat 能精确表示 0..2048 的整数，所以约可容纳 400 万个 ID（ids.js:2、60；ink.js:33）。
 - **要不要在实例之间出线。**【仓库实证】材质选项 `instanceId`（toon.js:68）→ `bind` 推出 `perInstance`（toon.js:273）→ `userData.outlinePerInstance`（patch.js:70）→ ID 通道（ids.js:12、123）。例子：鲲背的海草团设了 `instanceId:false`，整团只留外轮廓（src/kun.js:351）；藤壶走默认值，每颗单独出线（src/kun.js:434、464）。多部件想共用一个 ID 时用 `outlineGroup`（ids.js:13、119-121；outline.js:13）。
 - **出线归属。**【仓库实证】ID 跳变时只有较近的一侧画线；深度几乎相同时，固定让 ID 大的一侧画，避免两边轮流画出锯齿状的双线（ink.js:46-49）。
 - **ID 图的硬性要求。**【仓库实证】Nearest 过滤、不开 MSAA、带深度纹理，读取用 `texelFetch`（index.js:82；ids.js:6；ink.js:32-33）。【通用工艺】ID 图一旦开 MSAA 或线性过滤，边缘会混出不存在的 ID，产生乱线。

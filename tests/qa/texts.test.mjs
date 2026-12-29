@@ -16,7 +16,7 @@ test('文字夹具：每项检查只抓到它该抓的那条字，exit 4', { ski
   r = qa(['texts', '--film', PAGE, '--profiles-file', TEST_PROFILES]);
   assert.equal(r.code, 4, r.stderr);
   assert.equal(check(r.env, 'texts.contract').status, 'pass');
-  assert.deepEqual(bad('texts.glyphs').sort(), ['图', '鳍', '鸿', '鹄', '鹏', '镜', '送'].sort());
+  assert.deepEqual(bad('texts.glyphs').sort(), ['图', '鳍', '鸿', '鹄', '鹏', '镜', '送', '已', '发'].sort());
   assert.deepEqual(bad('texts.inframe'), ['out']);
   assert.deepEqual(bad('texts.safe-area'), ['out']);
   assert.deepEqual(bad('texts.duration'), ['short']);

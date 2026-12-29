@@ -35,6 +35,16 @@ const OBJECT = [
   [o => set(o.zoom) && o.zoom !== 1, '相机 zoom', '改 fov'],
 ];
 
+// 材质把构造参数原样挂到自己身上：同一类的新材质没有的键，就是它不认识的。上面表里点过名的不重复说
+const NAMED = new Set(['thickness', 'attenuationColor', 'attenuationDistance', 'subsurface', 'subsurfaceColor', 'sheen', 'sheenColor', 'anisotropy', 'iridescence', 'specularColor', 'reflectivity', 'envMapIntensity', 'bumpMap', 'displacementMap']);
+const blank = new Map();
+function strangers(m) {
+  if (!m.isMaterial) return [];
+  if (!blank.has(m.constructor)) { try { blank.set(m.constructor, new m.constructor()); } catch { blank.set(m.constructor, null); } }
+  const known = blank.get(m.constructor);
+  return known ? Object.keys(m).filter(k => !(k in known) && !NAMED.has(k)) : [];
+}
+
 function collect() {
   const found = new Map();
   return { add: (what, instead, always) => found.set(what, { what, instead, ...(always && { always }) }), list: () => [...found.values()] };
@@ -49,6 +59,7 @@ export function noEffectInScene({ scene, camera } = {}) {
       if (!m || o.type === 'GLTFModel') continue;
       for (const [when, what, instead] of MATERIAL) if (when(m)) out.add(what, instead);
       if (!particles) for (const [when, what, instead] of MESH_MATERIAL) if (when(m)) out.add(what, instead);
+      for (const k of strangers(m)) out.add(`材质参数 ${k}（渲染程序没有这一项）`, '检查拼写；没拼错就是用不了，删掉');
       const { params, fn } = m.shader ?? {};
       for (const name of Object.keys(params ?? {})) {
         if (!(name in (fn?.params ?? {}))) out.add(`材质函数 ${fn?.name} 没有的参数 ${name}`, `改成它声明过的参数：${Object.keys(fn?.params ?? {}).join('、') || '（一个也没有）'}`);
@@ -56,6 +67,7 @@ export function noEffectInScene({ scene, camera } = {}) {
     }
   };
   scene?.traverse?.(visit);
+  if (scene?.environment?.kind === 'hdri') out.add('天空环境图（HDRIEnvironment，出图会报错 not an object）', '用 SkyAtmosphere、SkyGradient 或 SkyColor');
   if (scene?.fog?.volumetric) out.add('高度雾的体积散射（setVolumetric，画面会出一道道竖条纹）', '光柱、灯的光晕用 HomogeneousVolume');
   if (camera) visit(camera);   // 相机可以不挂在场景里
   return out.list();

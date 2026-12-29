@@ -49,7 +49,7 @@ test('混音完先查声画：会被拦的当场停（退出码 4），提醒和
   try {
     let asked = null;
     await assert.rejects(soundPrecheck(buildCtx(async (cmd, args) => { asked = args; return envelope([check('sync.events', bad('事件 door：声音比结果帧早 68.4 ms'))]); }), wav),
-      e => e.code === 4 && /整片没有渲.*door.*68\.4 ms/.test(e.message));
+      e => e.code === 4 && /没有接着渲.*door.*68\.4 ms/.test(e.message));
     assert.deepEqual(asked.slice(1, 3), ['sync', wav]);
     const told = [];
     await soundPrecheck(buildCtx(async () => envelope([check('sync.events', note('事件 door：没测到起音'))]), { warn: (code, m) => told.push(m) }), wav);

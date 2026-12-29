@@ -218,7 +218,7 @@ export function pathtraceReason(text) {
       else if (last && !source && l.includes('^') && !l.includes('╰')) source = last;
     }
     source ??= last;
-    const why = lines.map(l => /^= (?!note:)(.+)/.exec(l)?.[1]).find(Boolean);
+    const why = lines.map(l => /^= (?!note:)(.+)/.exec(l)?.[1]).find(Boolean)?.replace(/^The type of .* doesn't match the type stored in .*/, '等号两边的类型不一样，颜色、法线要写成 vec3<f32>(…)，粗糙度、金属度是一个小数');
     return `${shader}${why ? `：${why}` : ''}${source ? `（出错的那一行：${source}${syntax ? '；也可能是它上一行少了分号或括号' : ''}）` : ''}`;
   }
   const panic = lines.findIndex(l => l.includes('panicked at '));

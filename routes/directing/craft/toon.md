@@ -223,7 +223,7 @@ out = col × uExposure + 自发光                                          toon
 | 天光 | `skyTint/skyAmt`（`skyStep`） | `toon.js:130-135` | `skyStep` 只在 `skyStepUniform: true` 的族里是参数，否则固定 0.3 |
 | 材质内墨线 | `inkColor` + 钩子写 `toonInk` | `toon.js:167`、`toon.js:195` | 线宽由钩子里的 `fwidth` 决定（像素恒定，见 F16） |
 | 不受光覆盖色 | 钩子写 `toonOverlay` | `toon.js:168`、`toon.js:196` | 眼睛高光就是这样贴在眼窝坐标上（`src/kun.js:129`、`src/kun.js:289-292`） |
-| 描边权重 / 实例 ID | `outlineW`、`instanceId` | `toon.js:68`、`toon.js:267-276` | `outlineW` 经 `bind` → `outlineWeight` → 线宽系数（`patch.js:69`、`engine/look/ids.js:178`） |
+| 描边权重 / 实例 ID | `outlineW`、`instanceId` | `toon.js:68`、`toon.js:267-276` | `outlineW` 经 `bind` → `outlineWeight` → 线宽系数（`patch.js:69`、`engine/look/ids.js:174`） |
 | CPU 形变的纹样固定 | `rest: true` + `aRest` 属性 | `toon.js:70`、`toon.js:73-77` | GPU 形变不需要：`vToonObj` 取未变形的 `position` |
 | 遮蔽贴图 | `aoMap` 或 `ormMap`（读 R 通道）、`aoIntensity` | `shadeGlsl` 里紧跟 `float hlS`（`#ifdef USE_AOMAP`） | 只压第一道分档：遮蔽暗处从亮档掉进一影，二影位置不动；`aoIntensity` 默认 0，给了贴图也要调它才生效；网格要有 `uv`；离屏 TSL 版不支持（抛 `unsupported.toon`） |
 | 弯曲法线贴图 | `bentNormalMap`（RGBA8：RGB 是物体空间弯曲法线 `n·0.5+0.5`，A 是可见度）、`bentSkyTint`（0..1） | `shadeGlsl` 里 `BENT_SHADE`（`V` 之后）、`BENT_SKY`、`BENT_SKY_M`、`BENT_RIM` 四处 | 管三件事：天空冷光的朝向按弯曲法线取、天光量乘可见度、背光侧与受光侧边缘光乘相对锥体遮蔽（光锥半角 π/4，除以不挡时的值，开阔面不变）；`bentSkyTint` 默认 0，给了贴图也要调它才生效；不碰分档、投影、补光、墨线，和 `aoMap` 互不干扰；解出长度 ≤ 0.25 的纹素不起作用；贴图按线性数据取；网格要有 `uv`；蒙皮、变形目标与 `BatchedMesh` 不随形变；离屏 TSL 版不支持（抛 `unsupported.toon`） |

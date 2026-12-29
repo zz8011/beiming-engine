@@ -105,6 +105,7 @@ test('墨线那一遍不碰作品自己的 uniform；整组写空的 outlineVert
   const [a, b] = pass(scene, [ribbon, held]);
   assert.deepEqual([u.uWidth.value, u.uAlpha.value], [0.18, 0.3], '以前每渲一帧就被改成线宽和线的可见度');
   assert.equal(a.uniforms.uWidth, u.uWidth);
+  assert.match(a.vertexShader, /bmId_vId = bmId_uBaseId/, '撞了名才加前缀');
   assert.doesNotMatch(b.vertexShader, /uWidth/);
   const other = hang(new THREE.Group(), 5); ribbon.material = other.material;
   const [again] = pass(scene, [ribbon]);
@@ -138,7 +139,8 @@ test('材质挪了顶点，墨线自动跟着挪；材质的 outlineW 也直接�
   const seen = idMaterials(scene, [leaf, dew, rock, tile, plain]);
   assert.match(seen[0].vertexShader, /uniform float uSway;[^]*#include <beginnormal_vertex>[^]*transformed \+= objectNormal \* uSway;/);
   assert.equal(seen[0].uniforms.uSway, leaf.material.userData.toon.uSway, '同一个 uniform：动画时一起动');
-  assert.deepEqual(seen.map(m => m.uniforms.bmIdWidth.value), [0.5, 1, 0, 2, 2]);
+  assert.match(seen[0].vertexShader, /\n {4}vId = uBaseId;/, '没撞名的原文不变：对拍测试冻结着它的摘要');
+  assert.deepEqual(seen.map(m => m.userData.id.uWidth.value), [0.5, 1, 0, 2, 2]);
   assert.doesNotMatch(seen[1].vertexShader, /uSway/, '挂在下面、自己不动的部件不跟着变形');
   assert.match(seen[2].vertexShader, /transformed\.y \+= 1\.0;/);
 });

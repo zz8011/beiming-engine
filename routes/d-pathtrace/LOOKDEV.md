@@ -369,7 +369,8 @@ export default definePathtraceFilm(({ width, height, title }) => {
 | 太阳关了以后（`night()`、影棚）暗色的 `scene.background` | 几乎纯黑 | 颜色乘 100：`new T.Color(0x202830).multiplyScalar(100)`；有太阳时直接写颜色，乘了会一片死白 |
 | `ExponentialHeightFog.setVolumetric` | 满屏竖条纹 | 「光柱」那段 |
 | `SimulatedSmoke` 逐帧 `puff()` | 攒不起来 | `SmokeColumn` |
-| 材质参数、特效参数拼错名字 | 悄悄用默认值 | 对着本页抄 |
+| 材质参数拼错名字 | 悄悄用默认值 | `film check` 会点名 |
+| 特效参数拼错名字 | 悄悄用默认值 | 对着本页抄 |
 | `RainCurtain` 没写 `scene.rain`；`Debris` 漏 `fire` / `update` | 什么都没有 | 「湿地面和下雨」「火星和碎块」 |
 
 出图会直接报错的（`film check` 就能看到）：
