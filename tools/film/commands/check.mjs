@@ -109,9 +109,10 @@ export async function checkCommand(opts, positionals) {
     warnings.push({ code: 'spec-validator-missing', message: '作品描述校验器 engine/production/film.js 还不存在：只做了结构自检（路线、片名、帧数、画幅、兼容字段一致）' });
   }
 
-  // 共享底板和参考图不随作品提交：换台电脑接着做时会缺，一次说全
+  // 共享底板和参考图不随作品提交：换台电脑接着做时会缺，一次说全；登记在 film.json 里的、直接写在代码里的都算
   let lost = [];
-  try { lost = missingImages(imagesUsedBy(film.raw, JSON.stringify(film.raw))).map(rel => path.parse(rel).name); } catch { /* 资产名写错了，上面的作品描述校验会说 */ }
+  const written = [JSON.stringify(film.raw), ...listFiles(film.dir, ['.']).map(f => fs.readFileSync(path.join(film.dir, f), 'utf8'))].join('\n');
+  try { lost = missingImages(imagesUsedBy(film.raw, written)).map(rel => path.parse(rel).name); } catch { /* 资产名写错了，上面的作品描述校验会说 */ }
   if (lost.length) add('images', 'env', `这部作品用的共享图还没取到这台电脑，取回来就行：beiming plates fetch ${lost.join(' ')}`);
 
   // 2 随机数和时钟：同一帧每次渲都不一样，断点续出、多进程分段都接不上（B 的渲染程序按帧给随机数，不查）
@@ -150,8 +151,8 @@ export async function checkCommand(opts, positionals) {
       try {
         const res = await exec(process.execPath, [path.join(ROOT, 'engine/render/native.mjs'), film.dir, '--run-dir', path.join(tmp, 'run'), '--at', firsts.join(','), '--json'],
           { cwd: ROOT, quiet: true, timeoutSec: 300, okCodes: [0, 1, 2, 3, 4], label: '原生试渲', env: { BEIMING_GPU_BUSY_UTIL: '100', ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp } });   // 只渲一两张，显卡有人在用也试；显存不够照样不试
-        const why = parseLast(res.stdout)?.error?.message || res.stderr.trim().split('\n').at(-1) || `退出码 ${res.code}`;
-        const { status, message, ...more } = res.code === 0 ? { status: 'pass', message: `试渲通过（第 ${firsts.join('、')} 帧）` } : probeVerdict(why, film.relDir);
+        const error = parseLast(res.stdout)?.error, why = error?.message || res.stderr.trim().split('\n').at(-1) || `退出码 ${res.code}`;
+        const { status, message, ...more } = res.code === 0 ? { status: 'pass', message: `试渲通过（第 ${firsts.join('、')} 帧）` } : probeVerdict(why, film.relDir, error?.hint);
         add('render', status, message, more);
       } catch (e) { add('render', 'info', `没有试渲：${e.message}`); }
       finally { drop(); }

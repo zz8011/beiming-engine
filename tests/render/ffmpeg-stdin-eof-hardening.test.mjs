@@ -749,3 +749,17 @@ test('10. Codex P2 回归与负测：Windows spool 模式 planMode 磁盘估算�
   assert.equal(samples, 5);
   process.stderr.write(`[ffmpeg-stdin-eof-hardening] planMode Windows spool disk estimate+gate verified samples=${samples}/5\n`);
 });
+
+test('FFmpeg 没启动起来、同一拍又叫停：质检、离屏编码、流式封装都不会把自己这一整组进程停掉', { skip: process.platform === 'win32' }, () => {
+  const url = rel => JSON.stringify(new URL(`../../${rel}`, import.meta.url).href), none = '/nonexistent/ffmpeg';
+  for (const [name, code] of [
+    ['质检', `const { run } = await import(${url('engine/render/lib/qa-process.mjs')}); const p = run(${JSON.stringify(none)}, [], { signal: ac.signal }); ac.abort(why); await p`],
+    ['离屏编码', `const { startEncoder } = await import(${url('engine/offscreen/encode.mjs')}); const e = startEncoder({ out: null, width: 64, height: 64, fps: 24, signal: ac.signal }); ac.abort(why); await e.finish()`],
+    ['流式封装', `const { openRawVideoMux } = await import(${url('core/comp/stream-mux.mjs')}); const m = openRawVideoMux({ ffmpeg: ${JSON.stringify(none)}, width: 64, height: 64, fps: '24/1' }); await m.abort(why); await m.finish()`],
+  ]) {
+    // 单独一组：真停错了，只停掉它自己
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', `const ac = new AbortController(), why = new Error('叫停'); let got; try { ${code}; } catch (e) { got = e; } setTimeout(() => console.log(got ? '还在' : '没报错'), 100);`],
+      { detached: true, encoding: 'utf8', timeout: 30_000, env: { ...process.env, FFMPEG: none } });
+    assert.deepEqual([r.status, r.signal, r.stdout.trim()], [0, null, '还在'], `${name}：${r.stderr}`);
+  }
+});

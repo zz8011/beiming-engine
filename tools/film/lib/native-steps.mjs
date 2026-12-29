@@ -31,10 +31,11 @@ export function preflightVerdict({ code, stdout = '', stderr = '' }, version) {
 }
 
 /** film check 用：每个镜头试渲一帧没成，是作品的错（渲染程序说 REFUSED，或自己查出 error，例如互相插进去），还是这台机器没试成（没有显卡、正忙、起不来）。 */
-export function probeVerdict(why, filmDir) {
-  const wrong = /(?:REFUSED|beiming_r3d(?: render)?: error)\s+(.*?)(?:\s+EXPOSURE\s|$)/s.exec(why)?.[1].trim() ?? /这台机器上没有字体能画.*/.exec(why)?.[0];
+export function probeVerdict(why, filmDir, fix = null) {
+  const noFont = /这台机器上没有字体能画.*/.exec(why)?.[0];   // 怎么补字体，渲染入口的提示里写着，原样带出来
+  const wrong = noFont ?? /(?:REFUSED|beiming_r3d(?: render)?: error)\s+(.*?)(?:\s+EXPOSURE\s|$)/s.exec(why)?.[1].trim();
   return wrong && !/adapter|\bGPU\b/i.test(wrong)
-    ? { status: 'fail', message: `试渲不通过：${wrong}`, reason: true, hint: `改 ${filmDir} 里的画面代码后重跑 film check` }
+    ? { status: 'fail', message: `试渲不通过：${wrong}`, reason: true, hint: (noFont && fix) || `改 ${filmDir} 里的画面代码后重跑 film check` }
     : { status: 'info', message: `没有试渲：${why}` };
 }
 

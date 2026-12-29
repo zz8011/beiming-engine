@@ -57,6 +57,9 @@ test('混音完先查声画：会被拦的当场停（退出码 4），提醒和
     told.length = 0;
     await soundPrecheck(buildCtx(async () => ({ code: 3, stdout: '' }), { warn: (code, m) => told.push(m) }), wav);
     assert.match(told.join(), /声画这会儿没查成.*成片质检再查.*退出码 3/);
+    told.length = 0;
+    await soundPrecheck(buildCtx(async () => ({ code: 2, stdout: JSON.stringify({ ok: false, error: { code: 'usage.nothing-to-check', message: '作品描述没有要求有声的事件' } }) }), { warn: (code, m) => told.push(m) }), wav);
+    assert.deepEqual(told, [], '没有要出声的事件，不是没查成');
     const never = async () => assert.fail('这种情况不该查');
     await soundPrecheck(buildCtx(never, { opts: { noQa: true } }), wav);
     await soundPrecheck(buildCtx(never, { sizeWork: true }), wav);
@@ -84,9 +87,10 @@ test('复用混音时被拦停：运行记录里这一步是失败，带原因�
 
 test('一步没做成：最后那句总结说的是原因，不是跟在后面的提示', async () => {
   const say = s => ['-e', `console.error(${JSON.stringify(s)}); process.exit(4)`];
-  for (const s of ['错误[contract.x]：没有字体能画「试」\n提示：换一款字体', '没有字体能画「试」']) {
+  for (const s of ['错误[contract.x]：没有字体能画「试」\n提示：换一款字体', '没有字体能画「试」', '错误[contract.x]：没有字体能画「试」\n提示：第一行\n接着写的第二行', '错误：没有字体能画「试」\n下一步：换一款字体']) {
     await assert.rejects(exec(process.execPath, say(s), { quiet: true, label: '出图' }), { message: '出图 失败（退出码 4）：没有字体能画「试」' });
   }
+  await assert.rejects(exec(process.execPath, ['-e', "throw new Error('palette.json 里没有 sky')"], { quiet: true, label: '出图' }), { message: '出图 失败（退出码 1）：Error: palette.json 里没有 sky' });
 });
 
 test('被叫停的渲染进程收尾时说的话不进终端，免得排在真正的原因前面', { skip: process.platform === 'win32' }, async () => {

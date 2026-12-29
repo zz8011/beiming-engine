@@ -377,7 +377,7 @@ export async function openFilm(dir, {
       note(`[页面] ${msg}`);
       if (lenientAssets && !['script', 'document', 'stylesheet'].includes(type)) { warn(`${msg}：--lenient-assets 放行（页面自己有回退）`, 'asset-missing-allowed'); return; }
       fail(new RenderError('failure.asset-missing', msg, {
-        hint: r.status() === 404 ? p.startsWith('assets/plates/') ? `共享底板不随作品走，取回来就行：beiming plates fetch ${p.split('/').pop().replace(/\.\w+$/, '')}（还缺别的，beiming film check 会一次列全）`
+        hint: r.status() === 404 ? p.startsWith('assets/plates/') ? `共享底板不随作品走，取回来就行：beiming plates fetch ${p.split('/').pop().replace(/\.\w+$/, '')}（别的图也缺的话，取回后再跑会接着说）`
           : `检查路径（页面里用相对路径或 /assets/… 这样的仓库绝对路径）；素材没下载就先准备素材；确属可选文件加 --lenient-assets`
           : r.status() === 403 ? '这个文件在允许的根外面（链接逃逸）或是点文件：把素材放进仓库或作品目录' : '静态服务器拒绝了这个请求',
       }));

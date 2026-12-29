@@ -19,6 +19,7 @@ async function qaChecks(exec, args, { onMiss = () => {}, ...o } = {}) {
     if (/^(page|offscreen)\.(render|error|load)$/.test(out?.error?.code)) return [{ id: 'page', findings: [{ key: 'broken', status: 'fail', message: `画面渲不出来：${out.error.message}` }] }, ...hints];
     const checks = [0, 4].includes(r.code) ? out?.result?.checks : null;
     if (Array.isArray(checks)) return [...checks, ...hints];
+    if (out?.error?.code === 'usage.nothing-to-check') return null;   // 没有要出声的事件：不是没查成，成片质检也不查
     onMiss(out?.error?.message || `质检退出码 ${r.code}`);
   } catch (e) {
     if (o.signal?.aborted) throw e;

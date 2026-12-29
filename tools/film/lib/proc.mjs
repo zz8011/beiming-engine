@@ -362,8 +362,10 @@ export function exec(cmd, args, o = {}) {
             return reject(ae);
           }
           if (!okCodes.includes(code)) {
-            const lines = (stderr.trim() || stdout.trim()).split('\n').filter(Boolean);   // 末行常是「提示：」，原因在它前面
-            const lastLine = (lines.findLast(l => !l.startsWith('提示：')) || '').replace(/^错误\[[^\]]*\]：/, '');
+            const lines = (stderr.trim() || stdout.trim()).split('\n').filter(l => l.trim());
+            // 原因在「错误」那一行；没有这样的行就取最后一句，跳过跟在后面的提示、报错的代码位置和 Node 的版本号
+            const cause = lines.findLast(l => /^错误(\[[^\]]*\])?：/.test(l)) ?? lines.findLast(l => !/^\s*(提示：|下一步：|note: |at )|^Node\.js v\d/.test(l)) ?? lines.at(-1) ?? '';
+            const lastLine = cause.trim().replace(/^错误(\[[^\]]*\])?：/, '');
             return reject(new FilmError(EXIT.RUN, 'step-failed', `${label} 失败（退出码 ${code ?? sig}）${lastLine ? `：${lastLine.slice(0, 300)}` : ''}`, logFile ? `完整输出见 ${logFile}` : null, { code, signal: sig, stdout, stderr, seconds, exited }));
           }
           resolve({ code, stdout, stderr, seconds, exited });

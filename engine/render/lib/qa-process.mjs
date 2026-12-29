@@ -9,8 +9,10 @@ export function trackChild(cp) {
   cp.once('error', () => children.delete(cp));
   return cp;
 }
+// 没启动起来的子进程没有进程号，这时叫停会停掉自己这一整组进程（ffmpeg.mjs 的 killHard 同理）
+const kill = cp => { try { if (cp.pid) cp.kill('SIGKILL'); } catch { /* 已退出 */ } };
 export function killChildren() {
-  for (const cp of children) { try { cp.kill('SIGKILL'); } catch { /* 已退出 */ } }
+  for (const cp of children) kill(cp);
   children.clear();
 }
 
@@ -25,30 +27,31 @@ export function run(cmd, args, { timeoutMs = 10 * 60 * 1000, onStdout = null, ma
     signal?.throwIfAborted();
     let cp;
     try {
-      cp = spawn(cmd, args, { stdio: [stdin == null ? 'ignore' : 'pipe', 'pipe', 'pipe'], windowsHide: true, signal, killSignal: 'SIGKILL' });
+      cp = spawn(cmd, args, { stdio: [stdin == null ? 'ignore' : 'pipe', 'pipe', 'pipe'], windowsHide: true });
     } catch (e) {
       reject(new QaError('env.tool-missing', `无法启动 ${cmd}：${e.message}`, { hint: INSTALL_HINT, exitCode: EXIT.ENV }));
       return;
     }
     trackChild(cp);
+    const abort = () => kill(cp);
+    signal?.addEventListener('abort', abort, { once: true });
     const out = [];
     let outLen = 0, err = '', settled = false, overflow = false;
-    const done = (fn, v) => { if (!settled) { settled = true; clearTimeout(timer); fn(v); } };
+    const done = (fn, v) => { if (!settled) { settled = true; clearTimeout(timer); signal?.removeEventListener('abort', abort); fn(v); } };
     const timer = setTimeout(() => {
-      try { cp.kill('SIGKILL'); } catch { /* 已退出 */ }
+      kill(cp);
       done(reject, new QaError('timeout', `${cmd} 超过 ${Math.round(timeoutMs / 1000)} 秒没有结束，已终止`,
         { hint: '文件很长时用 --timeout 放宽（单位秒）；否则检查输入是否损坏', exitCode: EXIT.TIMEOUT }));
     }, timeoutMs);
     cp.on('error', e => {
-      // 取消通知早于系统回收进程；等 close 再把渲染中断原因交给调用方。
-      if (e.code === 'ABORT_ERR' && signal?.aborted) { clearTimeout(timer); return; }
+      if (signal?.aborted) return;   // 叫停在先：等 close 再把中断原因交给调用方
       const missing = e.code === 'ENOENT';
       done(reject, new QaError(missing ? 'env.tool-missing' : 'runtime', missing ? `找不到 ${cmd}` : `${cmd} 启动失败：${e.message}`,
         { hint: missing ? INSTALL_HINT : null, exitCode: missing ? EXIT.ENV : EXIT.RUNTIME }));
     });
     cp.stdout.on('data', chunk => {
       if (onStdout) {
-        try { onStdout(chunk); } catch (e) { try { cp.kill('SIGKILL'); } catch { /* 已退出 */ } done(reject, e); }
+        try { onStdout(chunk); } catch (e) { kill(cp); done(reject, e); }
         return;
       }
       if (outLen + chunk.length > maxStdout) { overflow = true; return; }

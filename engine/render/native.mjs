@@ -252,7 +252,7 @@ export function runtimeExecutable(rt) {
 }
 
 export async function r3dRender(rt, spec, args, { label, logFile, timeoutMs, env, onStats = null, spawnFn = spawnStream }) {
-  const errors = [], noGlyph = new Set();
+  const errors = [], noGlyph = new Set(), noFamily = new Set();
   let errorTail = 0, stats = null, applied = null, sysinfo = null, backendSeen = null, encoderSeen = null, softwareSeen = false;
   const r = await spawnFn(runtimeExecutable(rt), args, {
     cwd: spec.dir, env, timeoutMs, logFile, quiet: true, label,
@@ -270,8 +270,12 @@ export async function r3dRender(rt, spec, args, { label, logFile, timeoutMs, env
           }
         } catch { /* 不是统计行 */ }
       }
-      const lacks = /no font has '.+?' \(U\+([0-9A-F]+)\)/.exec(l);   // packages/r3d/systems/fonts/src/lib.rs 的 missing()：每个字只说一次
-      if (lacks) noGlyph.add(String.fromCodePoint(parseInt(lacks[1], 16)));
+      // 页面和三维里的字由 packages/r3d/systems/fonts/src/lib.rs 的 missing() 说，每个字一次；SVG 里的 <text> 是 usvg 自己排的，说法不同
+      const lacks = /no font has '.+?' \(U\+([0-9A-F]+)\)|No fonts with a .+?\/U\+([0-9A-F]+) character/.exec(l);
+      const glyph = lacks && String.fromCodePoint(parseInt(lacks[1] ?? lacks[2], 16));
+      if (glyph && !/\p{Default_Ignorable_Code_Point}/u.test(glyph)) noGlyph.add(glyph);   // 看不见的选择符、连接符不算缺字
+      const family = /No match for '(.+)' font-family/.exec(l);
+      if (family) noFamily.add(family[1]);
       if (/\bERROR\b/.test(l) || /^beiming_r3d(?:\s+render)?:\s*(?:error\b|[1-9]\d*\s+errors?\b)/i.test(trimmed)) { errors.push(trimmed); errorTail = 8; log(`  │ ${l}`); return; }
       if (errorTail > 0 && trimmed && !/^APPLIED\b/.test(l)) { errors[errors.length - 1] += `\n${trimmed}`; errorTail--; return; }
       if (/^APPLIED\b/.test(l)) { applied = trimmed; log(`  │ ${trimmed}`); }
@@ -292,7 +296,11 @@ export async function r3dRender(rt, spec, args, { label, logFile, timeoutMs, env
   if (errors.length) throw fail(EXIT.FAIL, 'native-error', `${label}日志里有 ERROR（运行时仍返回 0，画面可能缺了一层）：${errors[0].split('\n').slice(0, 6).join(' ⏎ ')}`, `完整日志：${repoRel(logFile)}；着色器报错先修对应的 WESL`);
   if (noGlyph.size) {
     throw fail(EXIT.CONTRACT, 'missing-glyphs', `${label}：这台机器上没有字体能画「${[...noGlyph].join('')}」，画面上会变成方框`,
-      '把有这几个字的字体放进作品的 media/fonts/，用 <FontFace> 声明，写字的地方写上它的 fontFamily（写法见 engine/native/title.tsx 开头）；只在这台机器上出片，装一款中文字体也行');
+      '把有这几个字的字体放进作品的 media/fonts/，用 <FontFace> 声明，写字的地方写上它的 fontFamily（写法见 engine/native/title.tsx 开头）；只在这台机器上出片，装一款有这几个字的字体也行');
+  }
+  if (noFamily.size) {
+    throw fail(EXIT.CONTRACT, 'missing-glyphs', `${label}：SVG 里的字没画出来，这台机器上没有它写的字体（${[...noFamily].join('；')}）`,
+      '给 <text> 写上这台机器有的 fontFamily，或者把字改写在页面里（<div>），用 <FontFace> 带上字体');
   }
   return { stats, applied, sysinfo, backend: backendSeen, encoder: stats?.video ?? encoderSeen, software: softwareSeen };
 }
