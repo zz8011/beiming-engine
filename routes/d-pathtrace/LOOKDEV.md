@@ -114,7 +114,7 @@ export default definePathtraceFilm(({ width, height, title }) => {
   floor.material = new T.WetGroundMaterial({ color: 0x4a4a4c, puddles: 1, puddleScale: 1.2 });
   scene.add(new T.RainCurtain({ opacity: 0.6, width: 0.004 }));
 ```
-`scene.wetness`、`scene.rain` 只对湿地面这类材质起作用，普通材质毫无变化。没写 `scene.rain` 就一滴雨也没有。雨不进反射。旧墙污渍、不用贴图的积水用 `SurfaceMaterial({ grime: { amount: 1, scale: 0.5 } })` 或 `({ wet: 0.2, puddles: { scale: 0.3, amount: 0.6 } })`。
+`scene.wetness`、`scene.rain` 只对湿地面这类材质起作用，普通材质毫无变化。没写 `scene.rain` 就一滴雨也没有；降到 0.33 以下，雨丝变少的同时也跟着变淡，雨停前的最后几滴看不清，要看得清就停掉雨帘、自己写几滴粒子。雨不进反射。旧墙污渍、不用贴图的积水用 `SurfaceMaterial({ grime: { amount: 1, scale: 0.5 } })` 或 `({ wet: 0.2, puddles: { scale: 0.3, amount: 0.6 } })`。
 ### 自己写花纹（大理石、流动发光）
 自己写一段 WGSL：读 `i.wp`（世界坐标，米）、`i.uv`、`i.time`，写 `o.base / roughness / metallic / emissive / opacity / normal`。物体会移动的，`i.wp` 换成 `i.wp - i.op`（`i.op` 是物体摆在哪），不然花纹在表面上滑；还会转的，把转角当参数传进去转回来。
 ```ts
