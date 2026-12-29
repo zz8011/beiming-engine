@@ -367,7 +367,7 @@ export async function writeSecond(film, flow, r, state) {
       }) });
     });
   }
-  const refs = styled ? style.images.map((f, i) => ({ from: f, to: `style/${i + 1}${path.extname(f).toLowerCase()}` })) : [];
+  const refs = styled ? style.images.map((f, i) => ({ from: f, to: `style/${i + 1}${path.extname(f).toLowerCase()}`, name: i < style.liked ? '' : `（上面写的 ${path.relative(film.dir, f).split(path.sep).join('/')}）` })) : [];
   if (refs.length) fs.mkdirSync(path.join(home, 'style'), { recursive: true });
   for (const x of refs) fs.copyFileSync(x.from, path.join(home, x.to));
   const asked = questionsFor({ styled, shots: view.shots.length }), sound = !!run.audioHash;
@@ -406,7 +406,7 @@ ${sound ? '- 这部片有声音，图里听不到。要靠声音才明白的地�
 ## 画风
 
 ${style.text || '没有写。'}
-${[['负责人认可过的样子', refs.slice(0, style.liked)], ['作品自己定的画风参考', refs.slice(style.liked)]].filter(([, list]) => list.length).map(([what, list]) => `\n${what}，第 7、9 题拿它比：${list.map(x => x.to).join('、')}\n`).join('')}
+${!refs.length && style.images.length ? '\n上面写到的图片这次没有附：动态预演不比画风，不用找。\n' : ''}${[['负责人认可过的样子', refs.slice(0, style.liked)], ['作品自己定的画风参考', refs.slice(style.liked)]].filter(([, list]) => list.length).map(([what, list]) => `\n${what}，第 7、9 题拿它比：${list.map(x => x.to + x.name).join('、')}\n`).join('')}
 ## 每个镜头要拍什么
 ${view.shots.map(s => `
 ### ${s.id}（第 ${s.in}–${s.out - 1} 帧，图 ${state.images.filter(x => x.shot === s.id).map(x => x.file).join('、')}）

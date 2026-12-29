@@ -255,7 +255,8 @@ test('画风参照只收作品目录里的图：需求里写了却在外面的�
   // 样张这道闸没认可过：需求里列的图不许说成负责人认可的
   const second = run => { s.good('watch', '--run', run.id); s.good('answer', '--file', s.fill(run, 'first')); return fs.readFileSync(path.join(ROOT, read(path.join(run.dir, 'work/watch.json')).dir, 'second/task.md'), 'utf8'); };
   const before = second(s.run({ job: 'build' }));
-  assert.match(before, /作品自己定的画风参考，第 7、9 题拿它比：style\/1\.png/);
+  assert.match(before, /作品自己定的画风参考，第 7、9 题拿它比：style\/1\.png（上面写的 ref\.png）/);
+  assert.match(second(s.run()), /上面写到的图片这次没有附/);
   assert.doesNotMatch(before, /认可过/);
   assert.match(before, /图上取到了那一刻却没看见，答「否」，certain 写 false；图上没取到那一刻.*答「看不清」/);
   let leaked = true;
