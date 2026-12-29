@@ -53,4 +53,4 @@ rolldown_utils = "=1.2.12"
 
 # the rolldown_* lines above are version holds, not uses (see their comment): cargo-shear leaves them be
 [package.metadata.cargo-shear]
-ignored = ["rolldown_dev_common", "rolldown_devtools", "rolldown_devtools_action", "rolldown_ecmascript", "rolldown_ecmascript_utils", "rolldown_error", "rolldown_fs", "rolldown_plugin_asset_module", "rolldown_plugin_chunk_import_map", "rolldown_plugin_copy_module", "rolldown_plugin_data_url", "rolldown_plugin_hmr", "rolldown_plugin_lazy_compilation", "rolldown_plugin_oxc_runtime", "rolldown_plugin_utils", "rolldown_resolver", "rolldown_sourcemap", "rolldown_std_utils", "rolldown_tracing", "rolldown_utils"]
+ignored = ["rolldown_dev_common", "rolldown_devtools", "rolldown_devtools_action", "rolldown_ecmascript", "rolldown_ecmascript_utils", "rolldown_fs", "rolldown_plugin_asset_module", "rolldown_plugin_chunk_import_map", "rolldown_plugin_copy_module", "rolldown_plugin_data_url", "rolldown_plugin_hmr", "rolldown_plugin_lazy_compilation", "rolldown_plugin_oxc_runtime", "rolldown_plugin_utils", "rolldown_resolver", "rolldown_sourcemap", "rolldown_std_utils", "rolldown_tracing", "rolldown_utils"]

@@ -415,7 +415,7 @@ export function validateFilm(input, opts = {}) {
     err('fonts-invalid', 'fonts', 'fonts 必须是 [{ family, source, ... }] 数组');
   }
   if (f.texts !== undefined && (!Array.isArray(f.texts) || f.texts.some(item => !isObj(item) || !isStr(item.id) || typeof item.text !== 'string' || !isStr(item.font)))) {
-    err('texts-invalid', 'texts', 'texts 必须是 [{ id, text, font, ... }] 数组');
+    err('texts-invalid', 'texts', 'texts 必须是 [{ id, text, font, ... }] 数组', '一条没写 font：补上 fonts 里登记的那个 family。不用字体、自己一笔笔画出来的字不登记在这里（整部都是就写 []），只在页面的 words 里报');
   }
   if (f.standalone !== undefined && !isObj(f.standalone)) {
     err('standalone-invalid', 'standalone', 'standalone 必须是对象');
@@ -641,8 +641,8 @@ export function validateFilm(input, opts = {}) {
       }
     }
     if (e.end !== undefined) {
-      if (!nonNegInt(e.end) || e.end <= e.frame) err('event-end-invalid', `${p}.end`, `end（不含）必须是大于 frame 的整数帧，收到 ${JSON.stringify(e.end)}`);
-      else if (frameCount !== null && e.end > frameCount) err('event-end-invalid', `${p}.end`, `end=${e.end} 超出整片 ${frameCount}`);
+      if (!nonNegInt(e.end) || e.end <= e.frame) err('event-end-invalid', `${p}.end`, `事件 ${e.id} 的 end（不含）必须是大于 frame 的整数帧，收到 ${JSON.stringify(e.end)}`);
+      else if (frameCount !== null && e.end > frameCount) err('event-end-invalid', `${p}.end`, `事件 ${e.id} 的 end=${e.end} 超出整片 ${frameCount} 帧`);
     }
     if (e.audio !== undefined && !(isStr(e.audio) && CUE_ID.test(e.audio))) {
       err('event-audio-invalid', `${p}.audio`, `audio 写声音表里的 cue id：字母或数字开头，只用英文字母、数字和 . _ : -，最长 128 个字符；收到 ${JSON.stringify(e.audio)}`,

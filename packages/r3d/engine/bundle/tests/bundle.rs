@@ -90,6 +90,16 @@ fn no_css_is_empty() {
     assert_eq!(b.css, "");
 }
 
+#[test]
+fn a_slip_says_its_file_and_line() {
+    let d = folder("slip");
+    std::fs::write(d.join("film.tsx"), "export const a = 1;\nexport const B = () => <i/><b/>;\n").unwrap();
+    std::fs::write(d.join("entry.tsx"), "import { a } from \"./film\";\nconsole.log(a);\n").unwrap();
+    let e = beiming_r3d_bundle::bundle(&d.join("entry.tsx")).unwrap_err();
+    let _ = std::fs::remove_dir_all(&d);
+    assert!(e.starts_with("film.tsx:2:"), "{e}");
+}
+
 /// A script's bundle with the engine's resolution (script.rs, as react/js/bundle.ts did on bun's)
 #[test]
 fn bundles_a_script_with_the_engines_resolution() {
