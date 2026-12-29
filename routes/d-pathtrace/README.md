@@ -162,7 +162,7 @@ films/<名字>/
 - **忘记设 `.movable = true` 导致画面静止**：静态网格在首帧建好加速结构后默认固定；逐帧运动的物体、相机附着件与穿梭灯光必须在 `setup` 阶段显式标 `.movable = true`。
 - **长片名读不完**：片名太长会整行缩小，不会出画；但片名所在的镜头默认只有 1.5 秒，超过 12 个字质检的 `texts.duration` 就不通过（每个字至少 0.12 秒）。把这个镜头放长就行，例如 30 个字要 3.6 秒，也就是 87 帧，在做片文件夹的根目录运行 `node engine/production/film.js retime films/my-film --shot S02 --length 87 --write`。字多就小（1080p 横屏 26 个字时约 26 像素高）：字重别超过 600，「鬣」「矗」这样笔画特别密的字会糊在一起。质检只管写的是不是这个字，不管清不清楚；长得很像的错字（「果」画成「杲」、「雪」画成「雷」）也不是每次都认得出，大约十个里漏一个，字高不到 20 像素（720p 横屏 22 个字以上、1080p 横屏 33 个字以上）时漏得最多，又粗又窄的 Barlow Condensed Black 里「e」和「o」这类字母也常认错，都要自己看成片。
 - **`shotSpp` 写了帧号报错**：`shotSpp` 的键只能写 `shots[]` 里存在的镜头 ID（如 `"S02": 48`），写 `"36-72"` 或加 `startFrame` 会被校验器按非法时间字段直接拒绝（exit 4）。
-- **禁止跨帧累加可变状态与 `Math.random()`**：`renderFrame` 内用 `let angle += 0.02` 或 `Math.random()` 会让 `stills` 抽帧、分段续跑与 `animatic` 画面彻底错位；随机抖动与粒子相位一律用 `frameSeed(film.pathtrace.seed, frame)` 或纯解析函数。
+- **不用 `Math.random()`，累加能不写就不写**：随机抖动与粒子相位用 `frameSeed(film.pathtrace.seed, frame)` 或纯解析函数。`angle += 0.02` 这种累加出得对（`film check` 认得出，抽帧、续跑时先从第 0 帧跑过来），但抽帧变慢，而且同一帧里 `renderFrame` 会跑两遍，累加的量也是两份。
 - **降噪器如实记录**：`runtime.lock.json` 的 `oidn` 布尔值必须如实反映二进制是否真实链接了 Open Image Denoise；`denoise: "auto"` 在无 OIDN 环境下自动退回内置引导降噪，不伪造运行记录。
 - **命名与 AI 标识（D04、D11、D13）**：对外只写「北冥光追 · 物理路径追踪」，产品与路线名不带 `RTX`，不用 `ThreeRT` 命名目录、文件、脚本或环境变量；含 AI 生成贴图时在 `film.json` 如实填 `aigc.contains: true`。
 

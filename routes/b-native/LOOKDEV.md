@@ -15,7 +15,7 @@ beiming new b my-film --title 我的片子
 
 | 文件 | 是什么 |
 |---|---|
-| `sky.exr` | 实景环境图（等距柱状全景，HDR） |
+| `sky.exr` | 实景环境图（等距柱状全景，HDR）。挑阴天或不带太阳的；带太阳的会在粗糙的表面上糊出一块块白斑，改用同一张的普通 `.jpg`（文件名跟着改）就没了，太阳本来就由 `DirectionalLight` 给 |
 | `ground_diff.jpg`、`ground_nor.jpg`、`ground_rough.jpg` | 一套地面贴图：颜色、法线（OpenGL 方向）、粗糙度 |
 | `subject.glb`、`back.glb` | 主体模型和一件背景道具。高 1 米左右、底部在原点最省事 |
 
@@ -117,13 +117,19 @@ beiming film stills films/my-film --frames 12   # 图在 films/my-film/out/<运�
 
 把地面调光滑，像刚下过雨，泛出一层天光：起手场景的地面材质里删掉 `metallic_roughness_texture`，`perceptual_roughness` 改成 `0.12`。
 
-要映出场景里的物体，得开屏幕空间反射（下面这套出来是镜面地面）。四样缺一不可，少一样就没效果也不报错：`DepthPrepass`、`DeferredPrepass`、关掉 MSAA、地面材质写 `opaque_render_method="Deferred"`。
+要映出场景里的物体，得开屏幕空间反射（下面这套出来是镜面地面）。四样缺一不可，少一样就没效果也不报错：`DepthPrepass`、`DeferredPrepass`、关掉 MSAA、全场材质改成 `Deferred`。
 
-- 文件顶部加一行 `import { ScreenSpaceReflections } from 'beiming-r3d/bevy-own';`
+- 文件顶部加两行 `import { ScreenSpaceReflections } from 'beiming-r3d/bevy-own';`、`import { BevyResource } from 'beiming-r3d/3d';`
 - 地面的 `<StandardMaterial … />` 换成下面这一行：
 
 ```tsx
-<StandardMaterial base_color="#555555" metallic={1} perceptual_roughness={0.02} opaque_render_method="Deferred" />
+<StandardMaterial base_color="#555555" metallic={1} perceptual_roughness={0.02} />
+```
+
+- “往场景里加东西”处加这一行，全场的材质（现成模型也算）一起改过来。只改地面的话，倒影是一团团黑：
+
+```tsx
+<BevyResource type="bevy_pbr::material::DefaultOpaqueRendererMethod" value="Deferred" />
 ```
 
 - “挂在镜头上”处加：
@@ -183,6 +189,7 @@ beiming film stills films/my-film --frames 12   # 图在 films/my-film/out/<运�
 
 - 要关 MSAA。参数照抄，默认参数满屏噪点；照抄后暗处相邻帧仍有细噪点。
 - 开了以后弱发光体会变黑，发光倍数要上千。
+- 单抽一帧和整片里的同一帧不完全一样（它靠前面的帧攒光），看准了以小样为准。
 
 ### 雾和光柱
 
@@ -216,6 +223,8 @@ beiming film stills films/my-film --frames 12   # 图在 films/my-film/out/<运�
 ### 镜头：景深和运动模糊
 
 景深在起手场景里了：`focal_distance` 是相机到清晰处的米数；`aperture_f_stops` 要 **0.1–0.5** 才看得出虚化，1.4 几乎没变化。`DepthOfField` 放在 `Camera3d` 里面。主体轮廓会有一圈淡晕。
+
+镜头起步和停下都要缓：一格之内从不动到全速、或者从全速到不动，渲染程序会拒绝出图（`camera-lurch`）。要急停，留给切镜。
 
 运动模糊让快动的东西拖影：
 
@@ -280,7 +289,7 @@ fn shade(in: FullscreenVertexOutput) -> vec4<f32> {
 })}><StandardMaterial base_color="#000000" emissive={LinearRgba.from(Srgba.hex('#ffb040')).mul(8)} /></Instances>
 ```
 
-雨同理，细长条往下掉、到地面回到顶上：
+雨同理，细长条往下掉、到地面回到顶上。白天、亮背景前几乎看不见，要配夜景或暗的背景：
 
 ```tsx
 <Instances shape="box(0.002, 0.18, 0.002)" shadow={false} at={Array.from({ length: 1500 }, (_, i) => ({
@@ -299,6 +308,7 @@ fn shade(in: FullscreenVertexOutput) -> vec4<f32> {
 - 两个东西穿插在一起会**拒绝出图**，报错里写着往哪挪几米；确实要穿插的 `<Model>` 加 `allowOverlap`。
 - `<Instances>` 成片摆的不查穿插（撒石头、种草本来就要往地里埋一点），有没有摆进别的东西要自己看图。
 - 带骨骼动画的模型写 `animation="动作名" time={f / fps} loop`。
+- 一个 `.glb` 超过 20 MB，或者用了没放行的扩展，`b prepare` 会拒绝，提示里给出放开的写法，就是在 `film.json` 那一条模型里加 `"validate": { "maxBytes": 100000000, "allowExtensions": ["KHR_texture_transform"] }`。80 MB 的树照这样用过。
 
 ### 草
 
@@ -342,7 +352,7 @@ import 里加一行 `import { TitleReveal } from '../../engine/native/index.ts';
 <TitleReveal text="雨后" t={f / fps} at={1.5} style={{ left: 0.08 * W, top: 0.17 * H, fontSize: 0.09 * H, letterSpacing: 0.012 * H, color: '#fff3dc', fontWeight: 500 }} />
 ```
 
-逐字落定，约一秒写完；`at` 是第一个字起动的秒数，声音要跟它对上。加 `until={4}` 到点淡出，加 `rule={{}}` 在字下面写出一道细线。渲染程序会查字：伸出画面、太贴四边、和背后的对比不到 3 比 1，出小样和整片时都会停下来，说是哪几个字；停得太短只提醒，写完再留一秒半以上。单出静帧时不查，先自己看图。
+逐字落定，约一秒写完；`at` 是第一个字起动的秒数，再过 0.35 秒落定；声音对着落定那一刻，`film.json` 的事件就写 `at` 加 0.35 秒的那一帧。加 `until={4}` 到点淡出，加 `rule={{}}` 在字下面写出一道细线。渲染程序会查字：伸出画面、太贴四边、和背后的对比不到 3 比 1，出小样和整片时都会停下来，说是哪几个字；停得太短只提醒，写完再留一秒半以上。单出静帧时不查，先自己看图。
 
 ### 声音
 

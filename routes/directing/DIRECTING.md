@@ -233,7 +233,7 @@
 - 写明主导方式：画面主导、节拍主导或旁白主导（[craft/animation.md §5.1](craft/animation.md)）。
 - 速度让每拍落在整帧：每拍帧数＝fps×60/BPM。24 fps 下 72／90／120／144 BPM 是 20／16／12／10 帧；96 BPM 每拍 15 帧但半拍 7.5 帧；100 BPM 每拍 14.4 帧，不落整帧。子拍也要看：90 BPM 一路到三十二分音符都是整帧。做不到时用三连音或统一取整函数，并写明误差上限（`keynote-C-kaitou/TREATMENT.md:99`；`style-09-papercut-red/TREATMENT.md:110` 写明最大误差 20.8 ms）。
 - 拍点那一帧已经是结果（撞击、落定、字落稳）；起步放在它之前（`style-34-silent-film/film.js:49-58` 字提前 3 帧落下，拍点上落稳）。
-- 至少一次明显加速、一次减速或急停、一处喘息（`$甲/DIRECTOR.md §7`）。变速写成逐拍帧数（`style-66-city-symphony/timeline.js:6-27`；`style-19-blueprint/TREATMENT.md:73`）。
+- 至少一次明显加速、一次减速或急停、一处喘息（`$甲/DIRECTOR.md §7`）。原生路线的镜头不能急停（一格之内从全速到不动，渲染程序拒绝出图），急停放在切镜上。变速写成逐拍帧数（`style-66-city-symphony/timeline.js:6-27`；`style-19-blueprint/TREATMENT.md:73`）。
 - 事件只写一处，画面、混音、字幕、核对都读它；有核对脚本：同源数值偏差 0；成片实测按 [craft/animation.md §5.7](craft/animation.md) 的同步容差表判定——声音可以比结果帧晚 0–1 帧，早于结果帧不超过约 10 ms（四方核对的写法见 `style-15-woodcut/tools/cuecheck.py:14-51`）。
 - 一次性事件对画面帧，连续节奏型对音乐网格（`keynote-B-kaitou/TREATMENT.md:86`）；"画面时刻"有定义：落定类取第一次到位那一帧，起动类取第一帧变化（`keynote-C-kaitou/TREATMENT.md:17`）。
 

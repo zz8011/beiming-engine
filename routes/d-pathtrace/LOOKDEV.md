@@ -79,7 +79,7 @@ export default definePathtraceFilm(({ width, height, title }) => {
 片名有两种放法：做成场景里的实物，见「片名做成场景里的牌子」；贴在画面角上，见 [README](README.md)「给旧作品补片名」。不放片名就什么都不用加。声音仍是模版的 `mix.py`，按新画面改它和 `film.json` 的 `events`。
 
 ## 怎么用下面的段落
-- 每段贴在标记处即可，名字沿用起手场景里的 `scene`、`camera`、`sun`、`floor`、`vase`、`ball`、`glass`、`post`、`onFrame`、`texts`、`night`。一次试一段，再合并。画面只由帧号决定：不用 `Math.random()`，不写 `x += 0.01` 这种累加。
+- 每段贴在标记处即可，名字沿用起手场景里的 `scene`、`camera`、`sun`、`floor`、`vase`、`ball`、`glass`、`post`、`onFrame`、`texts`、`night`。一次试一段，再合并。画面最好只由帧号算出来，单抽任一帧都快；不用 `Math.random()`。写 `x += 0.01` 这种累加也出得对，但抽帧、补渲要先从第 0 帧跑过来，而且同一帧里这段代码会跑两遍，累加的量也是两份。
 - **逐帧会动的物体、灯和相机要设 `.movable = true`**，不然画面里不动。
 - `assets/` 路径从作品目录算起（`films/<片>/assets/`）。文件名是假设的，换成你的。
 - 找素材：搜“CC0 PBR 贴图”“CC0 glTF 模型”“CC BY 3D 模型”一类网站。能不能商用、要不要署名，逐个核对原页面，记进 `film.json` 的 `credits`。
@@ -102,12 +102,12 @@ export default definePathtraceFilm(({ width, height, title }) => {
 ### 杯子里的液体：玻璃圆柱里套一个小一圈的有色圆柱
 ```ts
   const cup = new T.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.01, transmission: 1, ior: 1.5 });
-  const tea = new T.MeshPhysicalMaterial({ color: 0xffa62b, roughness: 0, transmission: 1, ior: 1.33 });
+  const tea = new T.MeshPhysicalMaterial({ color: 0xffdcaa, roughness: 0, transmission: 1, ior: 1.33 });   // 茶汤的橙黄
   glass.visible = false;
   put(new T.Mesh(new T.CylinderGeometry(0.06, 0.06, 0.16, 96), cup), 0.2, 0.08, 0.14);
   put(new T.Mesh(new T.CylinderGeometry(0.054, 0.054, 0.09, 96), tea), 0.2, 0.053, 0.14);
 ```
-里面的圆柱半径和底面都要比杯子小一点，别重面。
+里面的圆柱半径和底面都要比杯子小一点，别重面。液体出来比 `color` 深得多：`0xffa62b` 是深红，`0xffc878` 橙红，`0xffdcaa` 橙黄，`0xffeed8` 淡茶色。
 ### 湿地面和下雨：积水有倒影，雨丝跟着镜头
 ```ts
   scene.wetness = 1; scene.rain = 1;
@@ -168,7 +168,20 @@ export default definePathtraceFilm(({ width, height, title }) => {
   sun.intensity = 12000; sun.color.set(0xffc890);
   sun.setSunAngles(6, 130);   // 只换时段不换天：只留这一行
 ```
-仰角越低影子越长；方位角 0 是光从镜头背后打向 -Z，180 是逆光。要看见天空，别设 `scene.background`。`intensity` 要和太阳、曝光在一个量级。
+仰角越低影子越长；方位角 0 是光从镜头背后打向 -Z，180 是逆光。要看见天空，别设 `scene.background`。`intensity` 要和太阳、曝光在一个量级。云不会动。
+### 实拍全景：当背景，也当光
+渲染程序不收天空环境图。把一张普通的 360 度全景照片（宽是高的两倍，`.jpg`）贴在大球里面，让它自己发光：远处是真的街景，金属和玻璃里也映得出来。
+```ts
+  const PANO = new T.MaterialFunction('pano', { params: { Turn: 0, Nit: 3000 }, textures: ['Map'], code: `
+    let d = normalize(i.wp);
+    let uv = vec2<f32>(fract(atan2(d.x, -d.z) / 6.2831853 + 0.5 + $Turn), acos(clamp(d.y, -1.0, 1.0)) / 3.14159265);
+    o.base = vec3<f32>(0.0); o.specular = 0.0;
+    o.emissive = pow(msample(m, i, $Map, uv, 0.0004).rgb, vec3<f32>(2.2)) * $Nit;` });
+  const inside = new T.MeshStandardMaterial({ color: 0x000000, side: 'double' });
+  inside.shader = PANO.with({ Turn: 0, Nit: 3000 }, { Map: new T.Texture('assets/pano.jpg', 'linear') });
+  const dome = put(new T.Mesh(new T.SphereGeometry(400, 128, 64), inside), 0, 0, 0); dome.castShadow = false;
+```
+`Turn` 0 到 1 是转一圈，挑哪一面当背景；`Nit` 是最亮处有多亮：白天、黄昏 3000 左右，`night(5)` 里 60 左右。照片里的太阳照不出影子，太阳仍用 `sun`，方向自己对上。素材多半是 `.hdr`、`.exr`，先转成 `.jpg`：能读这种图的软件里把曝光调到天空不发白，再存。地面仍是起手场景的，接缝在远处，靠景深虚掉。
 ### 影棚柔光：深色背景大柔光箱，拍产品用
 ```ts
   sun.intensity = 0; scene.environment = new T.SkyColor(0xb8c0cc, 8); camera.setManualExposure(6);
@@ -207,13 +220,13 @@ export default definePathtraceFilm(({ width, height, title }) => {
   const haze = new T.HomogeneousVolume({ extinction: 0.15, albedo: [0.9, 0.9, 0.9], anisotropy: 0.5 });
   haze.scale.set(5, 2.4, 4); put(haze, 0, 1.2, -0.5);
   const beam = new T.SpotLight(0xffe6bf, 3000, 0, 0.3, 0.2);
-  beam.position.set(-1.4, 1.8, -0.9); beam.target!.position.set(0.1, 0, 0.1); scene.add(beam);
-  for (let k = -4; k <= 4; k++) {
-    const slat = put(new T.Mesh(new T.BoxGeometry(0.04, 0.012, 0.6), new T.MeshStandardMaterial({ color: 0x111111 })), -0.95 + k * 0.06, 1.28 - k * 0.05, -0.64);
-    slat.rotation.z = -0.7;
+  beam.position.set(-1.4, 1.8, -0.9); beam.target!.position.set(0.1, 0, 0.1); beam.radius = 0.005; scene.add(beam);   // 灯越小，光柱的边越清楚
+  for (let k = -4; k <= 4; k++) {                          // 挡条一根根横在光路上，正对着灯
+    const slat = put(new T.Mesh(new T.BoxGeometry(0.04, 0.012, 0.6), new T.MeshStandardMaterial({ color: 0x111111 })), -0.97 + k * 0.05, 1.28 + k * 0.042, -0.61);
+    slat.rotation.z = 0.7;
   }
 ```
-采样少时颗粒明显：在 `film.json` 给这一镜加大 `pathtrace.shotSpp`（如 192）。体积雾用它，别用高度雾的 `setVolumetric`。
+24 采样满是颗粒，64 能看，在 `film.json` 给这一镜把 `pathtrace.shotSpp` 加到 192 才干净。挡条要排在灯照出去的路上、和光垂直；顺着光排，出来就是一大片光加一道黑影。体积雾用它，别用高度雾的 `setVolumetric`。
 
 ## 镜头
 ### 视角、环绕、移焦、淡出
@@ -292,6 +305,11 @@ export default definePathtraceFilm(({ width, height, title }) => {
   const kicked = cube(0.35, 0.035, 0.15);
   onFrame.push((_t, f) => { if (f === 24) kicked.setLinearVelocity(new T.Vector3(-0.8, 1.5, 0)); });
 ```
+镜头或灯要跟着会掉的东西走，每帧直接读它的位置：
+```ts
+  const faller = cube(0.2, 1.2, 0.2);
+  onFrame.push(() => camera.lookAt(faller.position.x, faller.position.y, faller.position.z));
+```
 起手场景的瓶子没设 `physics`，碎块会穿过它。`physics` 只能给网格；给 `Group` 要另写 `shape`。绳子和铰链是 `T.RopeJoint(a, b, { length })`、`T.HingeJoint(a, b, { anchorA, anchorB, axis })`，两端碰撞体别重叠。
 
 ## 形体和模型
@@ -349,10 +367,10 @@ export default definePathtraceFilm(({ width, height, title }) => {
 
 ## 声音
 
-模版的 `mix.py` 只认 `sweep-strike`、`reveal-lock` 两个事件，换了内容就整个换掉：用[三渲二手册「声音」](../a-webgl/LOOKDEV.md#声音)里的那份，每个声音挂在 `film.json` 的一个事件上，`at['…']` 里换成自己的事件名；风、水、钟、雷、脚步、雨、鸟叫、火、弦乐的写法也在那里。先单独出声音听：`beiming film mix films/<名>`，声音在 `films/<名>/out/<运行号>/audio/`。
+模版的 `mix.py` 只认 `sweep-strike`、`reveal-lock` 两个事件，换了内容就整个换掉：用[三渲二手册「声音」](../a-webgl/LOOKDEV.md#声音)里的那份（那边叫 `sound.py`，这里仍存成 `mix.py`），每个声音挂在 `film.json` 的一个事件上，`at['…']` 里换成自己的事件名；风、水、钟、雷、脚步、雨、鸟叫、火、弦乐的写法也在那里。先单独出声音听：`beiming film mix films/<名>`，声音在 `films/<名>/out/<运行号>/audio/`。
 
 ## 画质
-写在 `film.json` 的 `pathtrace` 里：`preset` 用 `cinematic`（`preview` 弹射少，镜面之间会死黑，只看构图）；`spp` 24 是常用值，有光柱、玻璃占画面大的镜头用 `shotSpp` 提到 128–256。降噪别关。
+写在 `film.json` 的 `pathtrace` 里：`preset` 用 `cinematic`（`preview` 弹射少，镜面之间会死黑，只看构图）；`spp` 24 是常用值，有光柱、玻璃占画面大的镜头用 `shotSpp` 提到 128–256。只改一镜的采样，别的镜头不用重渲；有粒子、物理或累加的片子例外，整部重来。降噪别关。
 
 ## 写了没用：换成这个
 下面这些别写。结果是“没变化”的，多数 `film check` 也会点出来，说换成什么：
@@ -363,7 +381,7 @@ export default definePathtraceFilm(({ width, height, title }) => {
 | `sheen`、`anisotropy`、`iridescence`、`specularColor`、`reflectivity`、`envMapIntensity` | 没变化 | 拉丝自己写 `MaterialFunction`（模版 `brushed tungsten`） |
 | `bumpMap`、`displacementMap`、`wireframe`、`MeshToonMaterial` | 没变化 | `normalMap`、改顶点；卡通画风换路线 |
 | 白天的 `MeshBasicMaterial`（不受光的平涂色块）直接写颜色 | 几乎全黑 | 颜色乘 10000 左右：`new T.Color(0xffd080).multiplyScalar(10000)`；`night()` 里乘 8 左右 |
-| `motionBlur`、`lensFlare`、`sharpen`、`tonemapper.type`、`toneMapping`、`colorGrading.gain/gamma/offset`、拼错的后期键名 | 没变化 | 见「调色和后期」；动态模糊没有替代 |
+| `motionBlur`（写什么值都一样）、`lensFlare`、`sharpen`、`tonemapper.type`、`toneMapping`、`colorGrading.gain/gamma/offset`、拼错的后期键名 | 没变化 | 见「调色和后期」；动态模糊没有替代 |
 | `camera.zoom` | 没变化 | `camera.fov` |
 | 有 `environment` 时的 `AmbientLight` / `HemisphereLight` | 没效果，没设过曝光时整幅可能惨白 | 调天空强度，或补一盏面光 |
 | 太阳关了以后（`night()`、影棚）暗色的 `scene.background` | 几乎纯黑 | 颜色乘 100：`new T.Color(0x202830).multiplyScalar(100)`；有太阳时直接写颜色，乘了会一片死白 |
@@ -376,7 +394,7 @@ export default definePathtraceFilm(({ width, height, title }) => {
 出图会直接报错的（`film check` 就能看到）：
 | 写法 | 换成 |
 |---|---|
-| `HDRIEnvironment`（天空环境图） | `SkyAtmosphere`、`SkyGradient`、`SkyColor` |
+| `HDRIEnvironment`（天空环境图） | 「实拍全景」那段；或 `SkyAtmosphere`、`SkyGradient`、`SkyColor` |
 | `ExtrudeGeometry`、`TubeGeometry`、`RoundedBoxGeometry`、`setFocalLength` | 自己拼顶点；改 `fov` |
 | 着色代码写错；粒子、体积函数里变量叫 `p` | 改代码 |
 | `Group` 设 `physics` 不给 `shape` | 给每个网格单独设 |

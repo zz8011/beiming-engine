@@ -434,7 +434,7 @@ look.bloom = { strength: 1, threshold: 0.9, radius: 0.8 };
 look.stage = { lights: [{ pos: lamp.position.toArray(), color: '#ffb050', range: 7, intensity: 3, glow: 0.25, soft: 0.35, step1: 0.62, step2: 0.2 }] };
 ```
 
-最多四盏。`soft` 写小了，照亮的边会有锯齿。
+最多四盏。`soft` 写小了，照亮的边会有锯齿。要让灯灭，`intensity` 和 `glow` 一起写 0（`glow` 是另加的暖光，不跟着 `intensity` 走），灯笼自己的颜色也压暗。
 
 ### 夜里贴地的雾
 
@@ -706,7 +706,7 @@ void main(){ float y = v.y, x = (v.x - 0.5) * 2.0 + y * (0.35 * sin(y * 7.0 - uT
   #include <colorspace_fragment>
 }` })); m.position.set(0, 0.1, 0.01 * i); m.renderOrder = 5 + i; scene.add(m); });
 const sparks = Array.from({ length: 40 }, () => { const m = new THREE.Mesh(new THREE.CircleGeometry(0.015, 6), new THREE.MeshBasicMaterial({ color: '#ffd27a' })); scene.add(m); return { m, x: R() - 0.5, a: R() }; });
-const fire = { pos: [0, 0.9, 0.3], color: '#ff9040', range: 6, intensity: 3, glow: 1.5, soft: 0.35, step1: 0.62, step2: 0.2 };   // 照亮周围；glow 越大，照到的地方越暖
+const fire = { pos: [0, 0.9, 0.3], color: '#ff9040', range: 6, intensity: 3, glow: 1.5, soft: 0.35, step1: 0.62, step2: 0.2 };   // 照亮周围；glow 越大，照到的地方越暖；火灭时 intensity、glow 都写 0
 look.stage = { lights: [fire] };
 cam = () => { camera.position.set(0, 1.8, 8); camera.lookAt(0, 0.9, 0); };
 tick.push(s => { uT.value = s; fire.intensity = 3 + 0.7 * Math.sin(s * 13) * Math.sin(s * 7.3);
@@ -772,7 +772,7 @@ const paint = (color, base, amp, k) => { const L = canvasLayer(2048, 512), c = L
 
 ## 片名和字
 
-字画在最上面，不受笔触、辉光影响。**改了字要改 `film.json` 的 `texts`，再重新生成字体**：`beiming fonts subset films/my-film`。
+字画在最上面，不受笔触、辉光影响。**改了字要改 `film.json` 的 `texts`，再重新生成字体**：`beiming fonts subset films/my-film`。字和后面颜色的对比不到 3 比 1，质检会拦；3 到 4.5 之间只提醒。
 
 `main.js` 里「片名」两条线之间是洇墨。换成一笔一笔写出来：
 
@@ -797,6 +797,20 @@ words.push({ ...title, from, box: [X, Y, L.width, L.height], draw: (ctx, f) => d
 
 `effect` 能写：`bounce` 弹出来、`typewriter` 打字、`tracking` 字距收拢、`flip` 翻牌、`scramble` 乱码变成字、`neon` 霓虹闪亮、`inkBleed` 墨洇、`wave` 波浪、`blurFocus` 由糊变清、`maskWipe` 擦出、`pieceAssemble` 碎片拼成、`pieceReveal` 一块块显出来。
 
+不用字体，自己一笔一笔画（字库里没有的写法、手写签名、图形一样的字）。`film.json` 的 `texts` 写成 `[]`，只在这里报上去，不写 `font`：
+
+```js
+// main.js 换掉片名那一段；每一笔是一条线，坐标在 200×200 的格子里
+const from = FILM.events.find(e => e.id === 'title-in').frame, X = 130 * K, Y = 90 * K, S = 1.2 * K;
+const PEN = ['M20 62 L180 58', 'M100 12 L100 190', 'M98 64 C84 120 54 158 16 180', 'M102 64 C116 120 146 158 186 180'].map(d => {   // 「木」的四笔
+  const el = document.createElementNS('http://www.w3.org/2000/svg', 'path'); el.setAttribute('d', d); return { line: new Path2D(d), len: el.getTotalLength() }; });
+words.push({ id: 'title', text: '木', from, box: [X, Y, 200 * S, 200 * S], draw: (ctx, f) => {
+  ctx.translate(X, Y); ctx.scale(S, S); ctx.strokeStyle = '#2a2d52'; ctx.lineWidth = 17; ctx.lineCap = 'round';
+  PEN.forEach(({ line, len }, i) => { const u = ss(seg(f, i * 8, i * 8 + 7)); if (u > 0) { ctx.setLineDash([len * u, len + 40]); ctx.stroke(line); } }); } });   // 一笔 7 帧，歇 1 帧
+```
+
+质检认不出这样画的字写得对不对，会请人看一眼。
+
 ### 旁白、字幕：自动断行
 
 先在 `film.json` 的 `texts` 里加一条 `{ "id": "line-1", "text": "…", "font": "BM Text" }`，再贴到 `main.js` 片名那段的后面：
@@ -805,7 +819,7 @@ words.push({ ...title, from, box: [X, Y, L.width, L.height], draw: (ctx, f) => d
 // main.js 加在片名那一段后面
 { const line = FILM.texts.find(x => x.id === 'line-1'), size = 52 * K, font = fontSpec(500, size, [line.font]), X = 130 * K, Y = 820 * K;
   const L = layoutText(line.text, { size, maxWidth: 900 * K, measure: canvasMeasure(font) });   // 最宽 900 像素，超了换行
-  words.push({ ...line, from: 24, to: 120, box: [X, Y, L.width, L.height],                      // 第 24 帧出来，第 120 帧收掉
+  words.push({ ...line, from: 24, to: 120, box: [X, Y, L.width, L.height],                      // 第 24 帧出来，第 120 帧收掉；停几秒＝字数 ÷ 4.5 ＋ 1.5
     draw: ctx => { ctx.font = font; ctx.fillStyle = '#2a2d52'; for (const g of L.glyphs) ctx.fillText(g.ch, X + g.x, Y + g.y); } }); }
 ```
 
@@ -882,7 +896,14 @@ for i, w in enumerate(rng(9).uniform(0, D - 0.2, int(15 * D))): put(P.phisem_par
 s = sum(2 * ((t * f * k) % 1) - 1 for f in (130.81, 196.0, 261.63, 329.63) for k in (0.997, 1.0, 1.004)); put(stereo(lp(s, 1800) * smoothstep(0, 1.2, t)), 0, 0.2)
 ```
 
-最响的那一声前面留半秒安静，比把它调大更管用。钢琴、真的弦乐要录音素材，引擎里没有。
+最响的那一声前面留半秒安静，比把它调大更管用。整段很轻、只有一两下很响的片子，最后统一响度时会把那一下压回去，出声时会提醒压了多少分贝。这时再调大它没有用：给它接一段余响，再把别的声音调低一半：
+
+```python
+# sound.py 贴在标记处：给 title-in 那一声接一段低沉的余响
+d = 1.4; put(lp(pink(N(d), rng(3)), 600) * np.exp(-T(d) / 0.35), at['title-in'], 0.4)
+```
+
+钢琴、真的弦乐要录音素材，引擎里没有。
 
 ## 写了没反应
 
