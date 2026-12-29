@@ -102,7 +102,7 @@ const LAYOUTS = {
   },
 };
 
-const CJK = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}　-〿！-～·]+$/u;
+const CJK = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u3000-\u303f\uff01-\uff5e·]+$/u;
 
 let g, W, H, S, L, O, F, paper, tooth, strokes, masses, seal, title, report;
 
