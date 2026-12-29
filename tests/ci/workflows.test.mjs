@@ -29,6 +29,7 @@ const WORKFLOWS = [
   '.github/workflows/release.yml',
   '.github/workflows/conformance-5090.yml',
   '.github/workflows/cache-cleanup.yml',
+  '.github/workflows/pages.yml',
 ];
 // 三个矩阵与三个汇总门要核对的各路都不手写在 ci.yml 里，统一取 filter 的分片计划（表在 tests/ci/shards.mjs）
 const FULL = planCi({ full: true });
@@ -5548,5 +5549,78 @@ test('流水线不测 macOS：全部流程里只有 release.yml 编 macOS 版渲
     for (const need of ['npm ci', 'node tools/smoke-packed-packages.mjs --install', 'Mac 实测', 'git diff --stat <实测的提交号> origin/main']) {
       assert.ok(text.includes(need), `${where}要写明「${need}」：流水线不测 macOS，这一步只能靠维护者照着做`);
     }
+  }
+});
+
+test('pages.yml：GitHub Pages 构建与部署契约（最小权限、无 paths 过滤、并发不取消、40 位 SHA 钉死、产物非空断言与负向变异）', () => {
+  const parsed = parseYaml(read('.github/workflows/pages.yml'), { strict: true, uniqueKeys: true });
+  const assertPagesContract = (doc) => {
+    // 1) 触发器：push main（无 paths/paths-ignore）+ workflow_dispatch
+    assert.deepEqual(doc.on?.push, { branches: ['main'] }, 'pages.yml on.push 只能限 branches: [main]，禁止添加 paths / paths-ignore');
+    assert.equal(doc.on?.push?.paths, undefined);
+    assert.equal(doc.on?.push?.['paths-ignore'], undefined);
+    assert.ok('workflow_dispatch' in (doc.on ?? {}), 'pages.yml 必须支持 workflow_dispatch');
+
+    // 2) 顶层最小权限 + 并发防中断
+    assert.deepEqual(doc.permissions, {}, 'pages.yml 顶层必须声明 permissions: {}');
+    assert.equal(doc.concurrency?.group, 'pages', 'pages.yml 并发组必须为 pages');
+    assert.equal(doc.concurrency?.['cancel-in-progress'], false, 'pages.yml 并发必须 cancel-in-progress: false');
+
+    // 3) build job 契约
+    const build = doc.jobs?.build;
+    assert.ok(build, 'pages.yml 缺少 build job');
+    assert.equal(build['runs-on'], 'ubuntu-24.04');
+    assert.ok(Number.isInteger(build['timeout-minutes']) && build['timeout-minutes'] > 0 && build['timeout-minutes'] <= 15, 'build 必须设合理 timeout-minutes');
+    assert.deepEqual(build.permissions, { contents: 'read' }, 'build job 权限仅允许 contents: read');
+    const buildSteps = build.steps ?? [];
+    const buildRun = buildSteps.find(s => typeof s.run === 'string' && s.run.includes('tools/build-pages.mjs'));
+    assert.ok(buildRun, 'build 必须执行 node tools/build-pages.mjs --out _site');
+    assert.match(buildRun.run, /node tools\/build-pages\.mjs --out _site\b/);
+    for (const reqFile of ['_site/index.html', '_site/data/showcase.json', '_site/data/docs.json']) {
+      assert.ok(buildRun.run.includes(reqFile), `build 必须断言关键产物存在非空：${reqFile}`);
+    }
+    const uploadStep = buildSteps.find(s => String(s.uses ?? '').startsWith('actions/upload-pages-artifact@'));
+    assert.ok(uploadStep, 'build 必须调用 actions/upload-pages-artifact');
+    assert.equal(uploadStep.with?.path, '_site', 'upload-pages-artifact path 必须为 _site');
+    assert.ok(buildSteps.some(s => String(s.uses ?? '').startsWith('actions/configure-pages@')), 'build 必须调用 actions/configure-pages');
+
+    // 4) deploy job 契约
+    const deploy = doc.jobs?.deploy;
+    assert.ok(deploy, 'pages.yml 缺少 deploy job');
+    assert.equal(deploy.needs, 'build', 'deploy 必须依赖 build');
+    assert.ok(Number.isInteger(deploy['timeout-minutes']) && deploy['timeout-minutes'] > 0 && deploy['timeout-minutes'] <= 15, 'deploy 必须设合理 timeout-minutes');
+    assert.deepEqual(deploy.permissions, { pages: 'write', 'id-token': 'write' }, 'deploy job 权限仅允许 pages: write + id-token: write');
+    assert.equal(deploy.environment?.name, 'github-pages');
+    assert.equal(deploy.environment?.url, '${{ steps.deployment.outputs.page_url }}');
+    const deployStep = (deploy.steps ?? []).find(s => String(s.uses ?? '').startsWith('actions/deploy-pages@'));
+    assert.ok(deployStep && deployStep.id === 'deployment', 'deploy 必须使用 id: deployment 调用 actions/deploy-pages');
+
+    // 5) 所有第三方 action 40 位 SHA 钉死 + 禁止 continue-on-error
+    for (const job of [build, deploy]) {
+      assert.equal(job['continue-on-error'], undefined);
+      for (const s of job.steps ?? []) {
+        assert.equal(s['continue-on-error'], undefined);
+        if (s.uses) assert.match(String(s.uses), /^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/, `action 未钉死 40 位 SHA：${s.uses}`);
+      }
+    }
+  };
+  assertPagesContract(parsed);
+
+  // 负向变异：放宽权限、加 paths 过滤、开启 cancel-in-progress、删超时、取消 SHA 钉死、删产物断言均必红
+  const mutations = [
+    ['顶层放宽写权限', d => { d.permissions = { contents: 'write' }; }],
+    ['push main 加 paths 过滤', d => { d.on.push.paths = ['site/**']; }],
+    ['concurrency 开启 cancel-in-progress', d => { d.concurrency['cancel-in-progress'] = true; }],
+    ['build 删除 timeout-minutes', d => { delete d.jobs.build['timeout-minutes']; }],
+    ['deploy 取消 SHA 钉死', d => { d.jobs.deploy.steps[0].uses = 'actions/deploy-pages@v5'; }],
+    ['build 删掉 _site/data/docs.json 断言', d => {
+      const s = d.jobs.build.steps.find(x => x.run?.includes('tools/build-pages.mjs'));
+      s.run = s.run.replace('_site/data/docs.json', '');
+    }],
+  ];
+  for (const [label, fn] of mutations) {
+    const copy = structuredClone(parsed);
+    fn(copy);
+    assert.throws(() => assertPagesContract(copy), assert.AssertionError, `负向变异未拦截：${label}`);
   }
 });
