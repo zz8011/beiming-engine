@@ -91,6 +91,8 @@ test('一步没做成：最后那句总结说的是原因，不是跟在后面�
     await assert.rejects(exec(process.execPath, say(s), { quiet: true, label: '出图' }), { message: '出图 失败（退出码 4）：没有字体能画「试」' });
   }
   await assert.rejects(exec(process.execPath, ['-e', "throw new Error('palette.json 里没有 sky')"], { quiet: true, label: '出图' }), { message: '出图 失败（退出码 1）：Error: palette.json 里没有 sky' });
+  await assert.rejects(exec(process.execPath, ['-e', "require('fs').readFileSync('/没有/palette.json')"], { quiet: true, label: '出图' }), { message: "出图 失败（退出码 1）：Error: ENOENT: no such file or directory, open '/没有/palette.json'" });
+  await assert.rejects(exec(process.execPath, say('[vost#0:0/libx264] Error while opening encoder - maybe incorrect width or height\n[out#0/mp4] Nothing was written into output file\nConversion failed!'), { quiet: true, label: '编码' }), /：\[vost#0:0\/libx264\] Error while opening encoder/);
 });
 
 test('被叫停的渲染进程收尾时说的话不进终端，免得排在真正的原因前面', { skip: process.platform === 'win32' }, async () => {

@@ -18,6 +18,7 @@
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { ffmpegFailureLines } from '../../../engine/offscreen/encode.mjs';
 import { EXIT, FilmError } from './exit.mjs';
 
 const WIN = process.platform === 'win32';
@@ -363,8 +364,11 @@ export function exec(cmd, args, o = {}) {
           }
           if (!okCodes.includes(code)) {
             const lines = (stderr.trim() || stdout.trim()).split('\n').filter(l => l.trim());
-            // 原因在「错误」那一行；没有这样的行就取最后一句，跳过跟在后面的提示、报错的代码位置和 Node 的版本号
-            const cause = lines.findLast(l => /^错误(\[[^\]]*\])?：/.test(l)) ?? lines.findLast(l => !/^\s*(提示：|下一步：|note: |at )|^Node\.js v\d/.test(l)) ?? lines.at(-1) ?? '';
+            // 原因在「错误」那一行，或顶格的「XxxError: …」（Node 后面还会打印整个对象）；FFmpeg 的原因在前面，最后只有一句 Conversion failed!；
+            // 都没有就取最后一句有字的，跳过跟在后面的提示、报错的代码位置和 Node 的版本号
+            const cause = lines.findLast(l => /^错误(\[[^\]]*\])?：/.test(l)) ?? lines.findLast(l => /^[\w.]*(?:Error|Exception)\b[^:]*: \S/.test(l))
+              ?? (lines.at(-1)?.startsWith('Conversion failed!') ? ffmpegFailureLines(stderr)[0] : null)
+              ?? lines.findLast(l => /[\p{L}\p{N}]/u.test(l) && !/^\s*(提示：|下一步：|note: |at )|^Node\.js v\d/.test(l)) ?? lines.at(-1) ?? '';
             const lastLine = cause.trim().replace(/^错误(\[[^\]]*\])?：/, '');
             return reject(new FilmError(EXIT.RUN, 'step-failed', `${label} 失败（退出码 ${code ?? sig}）${lastLine ? `：${lastLine.slice(0, 300)}` : ''}`, logFile ? `完整输出见 ${logFile}` : null, { code, signal: sig, stdout, stderr, seconds, exited }));
           }

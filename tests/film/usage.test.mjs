@@ -602,6 +602,7 @@ test('film check 的原生试渲：写错了、模型互相插进去都算作品
   assert.equal(probeVerdict(`${failed}REFUSED  no clip "Idel" (it has Idle)`, 'films/x').message, '试渲不通过：no clip "Idel" (it has Idle)');
   const noFont = probeVerdict('原生草图帧：这台机器上没有字体能画「试」，画面上会变成方框', 'films/x', '把字体放进 media/fonts/');
   assert.deepEqual([noFont.status, noFont.message, noFont.hint], ['fail', '试渲不通过：这台机器上没有字体能画「试」，画面上会变成方框', '把字体放进 media/fonts/'], '怎么补字体要带出来');
+  assert.equal(probeVerdict('原生草图帧：SVG 里的字没画出来，这台机器上没有它写的字体（Foo）', 'films/x', '换一款').status, 'fail');
   for (const why of [`${failed}REFUSED  no GPU adapter`, '原生试渲 失败（退出码 5）：共享工作站空闲后再渲', '找不到运行时']) assert.deepEqual(probeVerdict(why, 'films/x'), { status: 'info', message: `没有试渲：${why}` });
 });
 

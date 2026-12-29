@@ -273,7 +273,7 @@ export async function r3dRender(rt, spec, args, { label, logFile, timeoutMs, env
       // 页面和三维里的字由 packages/r3d/systems/fonts/src/lib.rs 的 missing() 说，每个字一次；SVG 里的 <text> 是 usvg 自己排的，说法不同
       const lacks = /no font has '.+?' \(U\+([0-9A-F]+)\)|No fonts with a .+?\/U\+([0-9A-F]+) character/.exec(l);
       const glyph = lacks && String.fromCodePoint(parseInt(lacks[1] ?? lacks[2], 16));
-      if (glyph && !/\p{Default_Ignorable_Code_Point}/u.test(glyph)) noGlyph.add(glyph);   // 看不见的选择符、连接符不算缺字
+      if (glyph && !/[\p{Default_Ignorable_Code_Point}\p{White_Space}\p{Cc}]/u.test(glyph)) noGlyph.add(glyph);   // 看不见的选择符、连接符、空格不算缺字
       const family = /No match for '(.+)' font-family/.exec(l);
       if (family) noFamily.add(family[1]);
       if (/\bERROR\b/.test(l) || /^beiming_r3d(?:\s+render)?:\s*(?:error\b|[1-9]\d*\s+errors?\b)/i.test(trimmed)) { errors.push(trimmed); errorTail = 8; log(`  │ ${l}`); return; }

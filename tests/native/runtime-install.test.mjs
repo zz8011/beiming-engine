@@ -528,6 +528,17 @@ test('r3dRender 执行目标绑定 rt.real 且 R3D_BIN 符号链接策略统一 
         return { code: 0, signal: null, stdout: '', stderr: '' };
       },
     }), { exitCode: EXIT.CONTRACT, message: /没有字体能画「试帧」，画面上会变成方框/ });
+    // SVG 里的 <text> 由 usvg 排，说法不同；看不见的连接符、选择符、空格不算缺字
+    const usvg = f => readFileSync(join(REPO_ROOT, 'packages/r3d/vendor/usvg/src/text', f), 'utf8');
+    assert.ok(usvg('layout.rs').includes('No fonts with a {}/U+{:X} character were found.') && usvg('mod.rs').includes("No match for '{}' font-family."), 'usvg 改了这两句话，native.mjs 里认它的地方要一起改');
+    const svg = line => r3dRender({ real: realBin }, { dir: work }, ['render', 'film.tsx'], {
+      label: '原生渲染', logFile: join(work, 'r4.log'), timeoutMs: 5000, env: {},
+      spawnFn: async (bin, args, { onLine }) => { onLine(`WARN usvg::text: ${line}`); return { code: 0, signal: null, stdout: '', stderr: '' }; },
+    });
+    const lacks = c => svg(`No fonts with a ${c}/U+${c.codePointAt(0).toString(16).toUpperCase()} character were found.`);
+    await assert.rejects(lacks('试'), { exitCode: EXIT.CONTRACT, message: /没有字体能画「试」/ });
+    for (const c of ['\u200d', '\ufe0f', '\u3000', '\u202f', '\t']) await lacks(c);
+    await assert.rejects(svg("No match for '没有的字体' font-family."), { exitCode: EXIT.CONTRACT, message: /SVG 里的字没画出来.*没有的字体/ });
 
     // 2. resolveRuntime 与 hash 子命令对有效链接、悬空链接、循环链接、非普通目标与越界链接保持统一策略
     if (process.platform !== 'win32') {
