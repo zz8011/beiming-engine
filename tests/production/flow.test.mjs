@@ -69,7 +69,7 @@ test('没写清楚：动态预演和正式出片都挡，逐处点名；写好�
   } finally { s.cleanup(); }
   using(s2 => {
     assert.equal(s2.status().blocks.draft, null);
-    assert.match(s2.status().next, /^出样张给负责人看：beiming film stills .*等的时候先做：出一版小样/);
+    assert.match(s2.status().next, /^出样张给负责人看：beiming film stills .*\n等的时候先做：出一版小样/);
   });
 });
 

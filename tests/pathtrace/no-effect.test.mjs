@@ -33,6 +33,11 @@ test('场景里渲染程序没照写的画的设置，每一类各报一条', ()
   }
 });
 
+test('高度雾只有开了体积散射才提醒', () => {
+  assert.match(whats(noEffectInScene({ scene: scene([], { fog: { density: 0.02, volumetric: { scattering: 0.5 } } }) })), /竖条纹/);
+  assert.deepEqual(noEffectInScene({ scene: scene([], { fog: { density: 0.02, volumetric: null } }) }), []);
+});
+
 test('雨下一阵停一阵不算没下；从头到尾没下过才报', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-rain-'));
   const inspect = async (name, rain) => {

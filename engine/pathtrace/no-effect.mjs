@@ -56,6 +56,7 @@ export function noEffectInScene({ scene, camera } = {}) {
     }
   };
   scene?.traverse?.(visit);
+  if (scene?.fog?.volumetric) out.add('高度雾的体积散射（setVolumetric，画面会出一道道竖条纹）', '光柱、灯的光晕用 HomogeneousVolume');
   if (camera) visit(camera);   // 相机可以不挂在场景里
   return out.list();
 }

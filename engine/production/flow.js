@@ -238,7 +238,7 @@ export function flowStatus(target, { loaded = null, outRoot = null, profile = nu
   };
 
   // 负责人还没点头：先拿样张给负责人看，等的时候别的照做，只有正式出片要等。说明没写好时先写说明
-  const next = settled('look') || step.draft ? step.next : `${showLook()}${step.why ? `。等的时候先做：${step.next}` : ''}`;
+  const next = settled('look') || step.draft ? step.next : `${showLook()}${step.why ? `\n等的时候先做：${step.next}` : ''}`;
   const why = [step.why, settled('look') ? null : { missing: '样张还没有给负责人看过', rejected: '负责人打回了样张', stale: `样张要重新给负责人看：${gates.look.reason}` }[gates.look.status]].filter(Boolean);
   const refuse = head => ({ message: [head, ...(step.lines ?? []).map(x => `  ${x}`)].join('\n'), hint: next });
   const blocks = { draft: step.draft ? refuse(`先不出整片：${step.why}`) : null, final: why.length ? refuse(`还不能正式出片：${why.join('；')}`) : null };
