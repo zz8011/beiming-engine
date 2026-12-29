@@ -1,1 +1,0 @@
-- 新增 `core/api/shot-preview.mjs`：提供 2s 全轴先算后切带声硬编预演（`renderShotPreview`）与 320×180 中性灰屏单轨盲听封装（`renderBlindAudioSlate`），通过 `probeHardwareEncoder({ codecMode: 'fast' })` 选用硬编并在运行期失败时 Fail-Closed 自动降级 `libx264`（结构化 `proof` 如实记录 `encoder` 与 `fallbackReason`），强挂接 `packages/audio/sfx-provenance-gate.mjs` 拦截 `numpy`/正弦假音效与缺失溯源，并经 `ffprobe` 校验实际切片时长容差与原子落盘清理。
