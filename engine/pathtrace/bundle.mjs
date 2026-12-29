@@ -17,7 +17,7 @@
 //     -> Promise<{ code, fromStart }>：code 是交给渲染程序的场景包代码，去掉了渲 frames 这些帧时场景代码没读过的采样数；
 //       fromStart 为真时这部片的画面依赖前面的帧，渲任何一帧都要从第 0 帧按顺序跑过来
 //   inspectScene(bundlePath)
-//     -> Promise<{ fromStart, broken, noEffect, posts }>：broken 是场景代码跑不通；同一份假引擎把整片跑一遍认出来的事；noEffect 是渲染程序没照写的画的场景设置
+//     -> Promise<{ fromStart, broken, noEffect, posts, slow }>：broken 是场景代码跑不通；slow 是一帧里算太久的；同一份假引擎把整片跑一遍认出来的事；noEffect 是渲染程序没照写的画的场景设置
 //
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
@@ -606,9 +606,24 @@ export function inspectScene(bundlePath) {
   return inspected.get(key);
 }
 
+// 渲染程序每帧只给场景代码 50 毫秒，超了整条停住。它和这里差不多快：63 毫秒的被掐断，69、93 毫秒的没有；一百来份真场景最慢 1.9 毫秒
+// shortcut: 量的是这台机器这一刻的快慢，一帧偶尔慢是机器忙，两帧以上才算；渲染程序哪天给得更久，改这个数
+const SLOW_MS = 25;
+function slowFrames(cost) {
+  const over = [...cost.keys()].filter(f => cost[f] > SLOW_MS);
+  if (over.length < 2) return null;
+  const frame = over.reduce((a, b) => (cost[b] > cost[a] ? b : a));
+  return { frame, ms: Math.round(cost[frame]), count: over.length };
+}
+
 async function inspectCode(bundlePath, code) {
   const { end, readBoot } = splitBoot(code);
   const logs = [], found = new Map(), models = new Map(), full = recorder();
+  const cost = [], timed = async (scene, f) => {   // 正着倒着两遍，取快的那遍
+    const t0 = performance.now();   // determinism-ok: 只量用时给 film check 提醒，不进画面
+    await scene.frame(f);
+    cost[f] = Math.min(cost[f] ?? Infinity, performance.now() - t0);   // determinism-ok: 同上
+  };
   let scans = 0, built = null;
   const scan = () => {
     scans++;
@@ -619,6 +634,7 @@ async function inspectCode(bundlePath, code) {
     noEffect: [...[...found.values()].filter(h => !h.always || h.times === scans).map(({ what, instead }) => ({ what, instead })), ...noEffectNotes(logs)],
     posts: [...full.posts].map(p => JSON.parse(p)),
     models: [...models.values()],
+    slow: slowFrames(cost),
   });
   let count;
   try { count = readBoot().film.output.frameCount; } catch { return result(false); }   // 不是打包出来的场景包
@@ -629,14 +645,14 @@ async function inspectCode(bundlePath, code) {
     scan();
     full.armed = true;
     for (let f = 0; f < count; f++) {
-      await scene.frame(f);
+      await timed(scene, f);
       scan();
       at.push(seen(full));
     }
     if (full.oneShot) return result(true);
     const back = recorder(), again = await openScene(bundlePath, code, end, readBoot(), back.onCall);
     for (let f = count - 1; f > 0; f--) {
-      await again.frame(f);
+      await timed(again, f);
       if (seen(back) !== at[f]) return result(true);
     }
     return result(false);
@@ -931,6 +947,7 @@ export async function bundlePathtraceFilm(options = {}) {
   return {
     fromStart: inspection.fromStart && !inspection.broken,   // 跑不通的不说它依赖前面的帧，试渲会报出真正的原因
     noEffect: [...new Map(noEffect.map(n => [n.what, n])).values()],
+    slow: inspection.slow,
     bundlePath,
     bundleSha256,
     eventsPath,

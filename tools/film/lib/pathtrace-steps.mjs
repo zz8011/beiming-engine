@@ -203,12 +203,15 @@ function pickContrastFrames(textsPath) {
 // 自写的着色代码有语法错时，渲染程序把它们全部去掉、照样画、照样应答成功，只在错误输出里说这一句
 const DROPPED = /functions do not compile, so it is drawn without them: (?:.*?\berror: )?(?:chars [\d.]+: )?(.+?)(?:, expected .*)?$/;
 
+/** 一帧里算太久怎么办：渲染时的报错和 film check 的提醒说同一句 */
+export const FRAME_TIME = '每帧只给 50 毫秒。逐点算的大网格先在外面算好，存成带骨骼动画的 GLB，渲染时只播放；不随时间变的放到开头算一次';
+
 // 原话是英文的几种常见错，后面补一句是什么、怎么改
 const MEANS = [
   [/parameters exceed \d+ vec4/, '这种材质的参数超过 8 格了：两到四个数的一组占一格，单个数每四个占一格，减掉几个'],
   [/redefinition of `/, '这个名字已经有人用了（别的自写材质、自带材质里的小函数）：改个名，比如前面加上材质名'],
   [/is invalid.*m\.mp\[\d+\](?!\.)/, '写成数组的参数取出来是四个数：当颜色、坐标用要写成 $名字.xyz'],
-  [/\binterrupted\b/, '这一帧的场景代码跑得太久，被渲染程序掐断了：每帧只给 50 毫秒。逐点算的大网格先在外面算好，存成带动画的 GLB，渲染时只播放；不随时间变的放到开头算一次'],
+  [/\binterrupted\b/, `这一帧的场景代码跑得太久，被渲染程序掐断了：${FRAME_TIME}`],
   [/invalid type: .+, expected /, '有一项设置写成了别的类型：expected 后面是它要的，f32 是一个数字，struct 是 { … } 这样一组'],
 ];
 export function pathtraceReason(text) {

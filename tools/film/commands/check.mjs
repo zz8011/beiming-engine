@@ -21,7 +21,7 @@ import { fontsCheck, titleFont } from '../lib/fonts.mjs';
 import { OLD_PLATE } from '../../../engine/pathtrace/title.mjs';
 import { resolveProfile, framesAt } from '../lib/profiles.mjs';
 import { exec } from '../lib/proc.mjs';
-import { tryRenderPathtrace } from '../lib/pathtrace-steps.mjs';
+import { FRAME_TIME, tryRenderPathtrace } from '../lib/pathtrace-steps.mjs';
 import { preflightVerdict, probeVerdict, r3dInfo } from '../lib/native-steps.mjs';
 import { qaInputs } from '../lib/deliver.mjs';
 import { pageTexts, sceneTexts, hiddenTextProblems } from '../lib/early-checks.mjs';
@@ -190,6 +190,7 @@ export async function checkCommand(opts, positionals) {
             });
             add('scene', 'pass', `光追场景打包与 ${b.frameCount} 帧文字探测通过`);
             if (b.fromStart) add('from-start', 'info', '这部片的画面依赖前面的帧（逐帧出生的粒子、物理推动、逐帧累加等）：抽帧和补渲时会先从第 0 帧快速跑过来，画面和整片连着渲一致；模型多的场景大约每 100 帧多等 50 秒');
+            if (b.slow) add('frame-time', 'warn', `第 ${b.slow.frame} 帧的场景代码要算 ${b.slow.ms} 毫秒，这样的帧有 ${b.slow.count} 个，渲到那里可能被渲染程序掐断：${FRAME_TIME}`);
             for (const n of b.noEffect || []) add('no-effect', 'warn', `没照写的画：${n.what}。换成：${n.instead}`);
             // 场景里的字：藏字、停留、安全区不用看像素，现在就查
             if (film.pathtrace?.overlay !== 'page') {

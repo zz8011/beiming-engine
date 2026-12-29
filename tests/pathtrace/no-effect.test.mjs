@@ -91,6 +91,26 @@ globalThis.__threert = { setup() { __BEIMING_PT_MOD__.setup(); }, setState() { $
   } finally { await fsRetryRm(dir, { recursive: true, force: true }); }
 });
 
+test('场景代码在一帧里算太久：渲染程序会掐断，检查时先说是哪一帧；偶尔慢一帧不算', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-slow-'));
+  const inspect = async (name, when) => {
+    const file = path.join(dir, `${name}.js`);
+    fs.writeFileSync(file, `globalThis.__BEIMING_FILM_BOOT__ = {"fps":24,"film":{"id":"slow","output":{"frameCount":6}}};
+const scene = { traverse() {} };
+globalThis.__BEIMING_PT_MOD__ = { setup: () => ({ scene }) };
+globalThis.__threert = { setup() { __BEIMING_PT_MOD__.setup(); }, setState(json) { const { frame } = JSON.parse(json), end = Date.now() + (${when}); while (Date.now() < end); }, seek() {}, sync() {} };
+`);
+    return (await inspectScene(file)).slow;
+  };
+  try {
+    assert.equal(await inspect('fine', '0'), null);
+    assert.equal(await inspect('once', 'frame === 3 ? 60 : 0'), null);
+    const slow = await inspect('slow', 'frame === 4 ? 90 : frame > 2 ? 45 : 0');
+    assert.deepEqual([slow.frame, slow.count], [4, 3]);
+    assert.ok(slow.ms >= 88, `${slow.ms} 毫秒`);
+  } finally { await fsRetryRm(dir, { recursive: true, force: true }); }
+});
+
 test('干净的场景一条也不报；粒子的半透明、没有 environment 时的环境光是有效的', () => {
   const clean = [
     mesh({ roughness: 0.4, opacity: 1, transparent: false, clearcoat: 1 }),

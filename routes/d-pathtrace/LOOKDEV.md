@@ -382,6 +382,7 @@ export default definePathtraceFilm(({ width, height, title }) => {
   g.computeVertexNormals();
   ball.geometry = g;
 ```
+这是开头捏一次。布料、手套这类每帧都要变的别放进 `onFrame` 逐点算：场景代码每帧只有 50 毫秒，十来万个点就超了，渲染会停在那一帧（`film check` 会先提醒）。在外面算好，绑上骨头存成带骨骼动画的 GLB，照上一段播放。
 成百上千个重复件用 `InstancedMesh`（`setMatrixAt` / `setColorAt`），风吹草动用 `T.windSway(物体, { strength, frequency })`。没有挤出、管道、圆角盒（`ExtrudeGeometry`、`TubeGeometry`、`RoundedBoxGeometry`）：用 `BufferGeometry` 自己拼三角形。`bumpMap`、`displacementMap` 不起作用。
 
 ## 调色和后期
