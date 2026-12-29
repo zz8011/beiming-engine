@@ -5582,7 +5582,8 @@ test('pages.yml：GitHub Pages 构建与部署契约（最小权限、无 paths 
     const uploadStep = buildSteps.find(s => String(s.uses ?? '').startsWith('actions/upload-pages-artifact@'));
     assert.ok(uploadStep, 'build 必须调用 actions/upload-pages-artifact');
     assert.equal(uploadStep.with?.path, '_site', 'upload-pages-artifact path 必须为 _site');
-    assert.ok(buildSteps.some(s => String(s.uses ?? '').startsWith('actions/configure-pages@')), 'build 必须调用 actions/configure-pages');
+    const usesConfigurePages = buildSteps.some(s => String(s.uses ?? '').startsWith('actions/configure-pages@'));
+    assert.equal(usesConfigurePages && !build.permissions?.pages, false, 'build 仅具 contents: read（无 pages 权限）时禁止调用未使用的 actions/configure-pages（必返 HTTP 403）');
 
     // 4) deploy job 契约
     const deploy = doc.jobs?.deploy;
@@ -5616,6 +5617,9 @@ test('pages.yml：GitHub Pages 构建与部署契约（最小权限、无 paths 
     ['build 删掉 _site/data/docs.json 断言', d => {
       const s = d.jobs.build.steps.find(x => x.run?.includes('tools/build-pages.mjs'));
       s.run = s.run.replace('_site/data/docs.json', '');
+    }],
+    ['build 无 pages 权限却调用 actions/configure-pages（必 403）', d => {
+      d.jobs.build.steps.push({ uses: 'actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d' });
     }],
   ];
   for (const [label, fn] of mutations) {
