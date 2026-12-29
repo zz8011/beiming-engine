@@ -239,13 +239,13 @@ test('P1-2：新版/旧版/损坏/恶意做片目录下 --help 与只读 doctor�
   );
   const run = (args, cwd) => spawnSync(process.execPath, [wrap, ...args], { cwd, encoding: 'utf8', timeout: 60_000 });
   const states = [
-    ['newer', JSON.stringify({ version: '9.9.9', files: {} })],
+    ['newer', JSON.stringify({ version: '9.9.9', files: {} }), /比它旧.*npm install -g beiming-engine-server@9\.9\.9/],
     ['older', JSON.stringify({ version: '0.1.0', files: { 'engine/old.js': '0'.repeat(64) } })],
     ['corrupt', '{ 半截'],
     ['malicious', JSON.stringify({ version: '0.0.1-/../../../poc', files: { '../victim.txt': 'a'.repeat(64) } })],
   ];
   assert.equal(states.length, 4);
-  for (const [label, marker] of states) {
+  for (const [label, marker, fix = /beiming setup/] of states) {
     const ws = path.join(base, `ws-${label}`);
     fs.mkdirSync(path.join(ws, 'engine'), { recursive: true });
     fs.mkdirSync(path.join(ws, 'films', 'demo'), { recursive: true });
@@ -264,7 +264,7 @@ test('P1-2：新版/旧版/损坏/恶意做片目录下 --help 与只读 doctor�
 
     const rHuman = run(['doctor', '--quick'], ws);
     assert.ok(rHuman.status === 0 || rHuman.status === 3, `${label} doctor 退出码应为 0/3，实际 ${rHuman.status}: ${rHuman.stderr}`);
-    assert.match(rHuman.stderr, /beiming setup/, `${label} doctor 应提示修复命令`);
+    assert.match(rHuman.stderr, fix, `${label} doctor 应提示修复命令`);
     assert.equal(fs.existsSync(path.join(ws, 'engine-backup')), false, `${label} doctor 不得创建 engine-backup`);
     assert.deepEqual(snapshotTree(ws), before, `${label} doctor 不得改动做片目录`);
 
@@ -274,7 +274,7 @@ test('P1-2：新版/旧版/损坏/恶意做片目录下 --help 与只读 doctor�
     assert.equal(parsed.schemaVersion, 1, `${label} doctor --json 应返回 C2 信封`);
     assert.equal(parsed.exitCode, rJson.status, `${label} doctor --json 信封 exitCode 应与进程退出码一致`);
     assert.ok(Array.isArray(parsed.checks), `${label} doctor --json 应含 checks 数组`);
-    assert.match(rJson.stderr, /beiming setup/, `${label} doctor --json stderr 应提示修复命令`);
+    assert.match(rJson.stderr, fix, `${label} doctor --json stderr 应提示修复命令`);
     assert.equal(fs.existsSync(path.join(ws, 'engine-backup')), false, `${label} doctor --json 不得创建 engine-backup`);
     assert.deepEqual(snapshotTree(ws), before, `${label} doctor --json 不得改动做片目录`);
   }

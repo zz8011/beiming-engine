@@ -998,7 +998,7 @@
       "name": "BEIMING_SKIP_R3D_INSTALL",
       "group": "B 路线（北冥原生 · BNE）",
       "purpose": "设为 1 / true 时，npm postinstall 和 beiming setup 跳过自动拉取预编译 beiming-r3d（不影响之后手动执行 beiming install r3d）",
-      "default": "不设（postinstall 和 beiming setup 在非 CI 且锁清单已填正式 SHA 时自动拉取）",
+      "default": "不设（锁清单已填正式 SHA 时，beiming setup 自动拉取；postinstall 还要求不在 CI 里）",
       "readBy": [
         "engine/native/install.mjs"
       ]

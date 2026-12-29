@@ -18,14 +18,16 @@
 // 退出码：0 成功；2 用法错误；3 缺前置条件（Node 太旧、没有 uv 也没有 Python 3.12、拒绝改动链接的 node_modules 或 .venv）；1 某一步执行失败；124 超时；130/143 被中断（已结束子进程）。
 import fs from 'node:fs';
 import path from 'node:path';
-import { EXIT, CliError, runCli, isMain, log } from './lib/cli.mjs';
+import { EXIT, CliError, runCli, isMain, log, onCleanup } from './lib/cli.mjs';
 import { run, which, npmInvocation } from './lib/proc.mjs';
 import { ROOT, probePython, venvPython } from '../../core/foundation/python.mjs';
 import { sha256 } from './lib/lockfile.mjs';
 import * as C from './lib/checks.mjs';
 import { assertUsableFolder, linkDependencies, planSync, syncWorkspace } from './lib/workspace.mjs';
 import { findHome, readWorkspace } from '../../core/foundation/workspace.mjs';
+import { cleanupAll } from '../../engine/native/cli.mjs';
 import { installRuntime } from '../../engine/native/install.mjs';
+import { BUILD_HINT } from '../../engine/native/runtime.mjs';
 
 const HELP = `北冥 · 一键建环境（幂等，可重复运行）
 
@@ -40,8 +42,8 @@ const HELP = `北冥 · 一键建环境（幂等，可重复运行）
   1 引擎     （做片目录）放引擎文件、连上安装包的依赖；（仓库）npm ci
   2 浏览器   安装 playwright-core 1.63.0 配套的 chromium-headless-shell r1243（不会拉更新的版本）
   3 Python   在目录内建 .venv（Python 3.12）并按 requirements.lock 安装（带哈希校验，只用二进制轮子）；装完预先导入一次
-  4 渲染程序 （做片目录）B 路线用的，装包时没跟着装上就在这里补；装不上只提醒，不挡别的路线
-  5 git      （做片目录）没有 git 仓库时 git init，B 路线要用；（仓库）有 .githooks/ 时设 core.hooksPath
+  4 git      （做片目录）没有 git 仓库时 git init，B 路线要用；（仓库）有 .githooks/ 时设 core.hooksPath
+  5 渲染程序 （做片目录）B 路线用的，装包时没跟着装上就在这里补；装不上只提醒，不挡别的路线
 
 选项：
   --dry-run          只列出每一步会做什么，不下载、不写文件
@@ -56,7 +58,7 @@ const HELP = `北冥 · 一键建环境（幂等，可重复运行）
   --json             stdout 只输出一个 JSON 对象（C2 信封，steps 字段是每一步的结果）
 
 镜像与离线：PLAYWRIGHT_DOWNLOAD_HOST（浏览器）、UV_DEFAULT_INDEX / PIP_INDEX_URL（PyPI）、npm_config_registry（npm）、
-UV_PYTHON_INSTALL_MIRROR（uv 下载 Python）。详见 docs/ENVIRONMENT.md。
+UV_PYTHON_INSTALL_MIRROR（uv 下载 Python）、BEIMING_R3D_MIRROR（渲染程序；不想装就设 BEIMING_SKIP_R3D_INSTALL=1）。详见 docs/ENVIRONMENT.md。
 装完运行 beiming doctor 确认。
 退出码：0 成功；2 用法错误；3 缺前置条件；1 某一步失败；124 超时；130/143 被中断。`;
 
@@ -71,7 +73,8 @@ const step = (id, title) => {
   log(`== ${steps.length} ${title}`);
   return s;
 };
-const finishStep = (s, status, detail) => { s.status = status; s.detail = detail; s.ms = Date.now() - s.t0; delete s.t0; log(`   ${status === 'skipped' ? '跳过' : status === 'planned' ? '计划' : status === 'done' ? '完成' : '失败'}：${detail}`); };
+const SAY = { done: '完成', skipped: '跳过', planned: '计划', missing: '没装' };
+const finishStep = (s, status, detail) => { s.status = status; s.detail = detail; s.ms = Date.now() - s.t0; delete s.t0; log(`   ${SAY[status] || '失败'}：${detail}`); };
 
 async function must(s, cmd, args, { timeout, cwd = ROOT, env = process.env, what, shell = false }) {
   log(`   $ ${[cmd, ...args].map(a => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`);
@@ -252,13 +255,16 @@ async function stepPython(o, spec) {
   finishStep(s, 'done', `${uv ? 'uv' : 'pip'}：${v.found}${v.detail ? `；${v.detail}` : ''}`);
 }
 
-// 装 npm 包时本来会自动装；npm 12 起默认不跑依赖包的安装脚本，那一下网断了也装不上，都在这里补
+// 装 npm 包时本来会自动装；npm 12 起默认不跑依赖包的安装脚本，那一下网断了也装不上，都在这里补。
+// setup 是使用者自己敲的，流水线（CI）里也照装；不想装就设 BEIMING_SKIP_R3D_INSTALL
 async function stepRenderer(o) {
-  const s = step('renderer', '原生渲染程序（B 路线）');
-  const r = await installRuntime({ postinstall: true, dryRun: !!o['dry-run'], timeoutMs: 120_000 });
+  const s = step('renderer', '原生渲染程序（只有 B 路线用；前面几步都做完了，不做 B 路线可以按 Ctrl-C 停在这里）');
+  onCleanup(cleanupAll);   // 下到一半按 Ctrl-C，半截的安装包也清掉
+  const r = await installRuntime({ postinstall: true, dryRun: !!o['dry-run'], timeoutMs: 120_000, env: { ...process.env, CI: '' } });
   if (r.status === 'cached') return finishStep(s, 'skipped', `已经装好：${r.version}`);
   if (r.status === 'dry-run') return finishStep(s, 'planned', `下载 ${r.source}`);
-  finishStep(s, r.installed ? 'done' : 'skipped', r.installed ? `装好了：${r.version}` : '没装，不影响别的路线；要用 B 路线时运行 beiming install r3d');
+  if (r.reason === 'skip-env') return finishStep(s, 'skipped', 'BEIMING_SKIP_R3D_INSTALL');
+  finishStep(s, r.installed ? 'done' : 'missing', r.installed ? `装好了：${r.version}` : `不影响别的路线；要用 B 路线时：${BUILD_HINT}`);
 }
 
 async function stepGit(o) {
@@ -298,8 +304,8 @@ export async function setup(o = {}) {
   await (workspace ? stepEngine(o) : stepNpm(o, spec));
   await stepBrowser(o, spec);
   await stepPython(o, spec);
-  if (workspace) await stepRenderer(o);
   await (workspace ? stepGit(o) : stepHooks(o));
+  if (workspace) await stepRenderer(o);   // 放最后：网慢时要下很久，中途停掉也不耽误别的
   return { home, workspace };
 }
 
@@ -322,10 +328,10 @@ if (isMain(import.meta.url)) {
         throw Object.assign(e, { extra: { steps } });
       }
       const seconds = +((Date.now() - t0) / 1000).toFixed(1);
-      const ran = steps.filter(s => s.status === 'done').map(s => s.id);
+      const ran = steps.some(s => s.status === 'done'), missing = steps.some(s => s.status === 'missing');
       return {
         steps, seconds, dryRun: !!o['dry-run'], ...where,
-        human: `${o['dry-run'] ? '演练完成（没有改动任何东西）' : '环境就绪'}：${steps.map(s => `${s.id} ${({ done: '完成', skipped: '跳过', planned: '计划' })[s.status] || s.status}`).join('，')}；用时 ${seconds} 秒。${ran.length || o['dry-run'] ? '' : '（全部已满足，没有下载）'}\n${where.workspace ? `做片目录：${where.home}（作品放在里面的 films/，升级或重装 beiming 都不会动它们）\n下一步：beiming doctor 体检，再 beiming new c my-film --title 片名` : '下一步：beiming doctor'}`,
+        human: `${o['dry-run'] ? '演练完成（没有改动任何东西）' : missing ? `环境就绪，只差原生渲染程序没装（要用 B 路线时：${BUILD_HINT}）` : '环境就绪'}：${steps.map(s => `${s.id} ${SAY[s.status] || s.status}`).join('，')}；用时 ${seconds} 秒。${ran || missing || o['dry-run'] ? '' : '（全部已满足，没有下载）'}\n${where.workspace ? `做片目录：${where.home}（作品放在里面的 films/，升级或重装 beiming 都不会动它们）\n下一步：beiming doctor 体检，再 beiming new c my-film --title 片名` : '下一步：beiming doctor'}`,
       };
     },
   });

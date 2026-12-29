@@ -125,6 +125,7 @@ beiming doctor --route a
 | Python | 有 uv：`uv venv --python 3.12 .venv`，再 `uv pip sync --require-hashes --only-binary :all: --compile-bytecode requirements.lock`；没有 uv：`python3.12 -m venv .venv`，再 `pip install --require-hashes --only-binary :all: -r requirements.lock`；装完导入一次核心模块；`.venv` 里写一个 `.gitignore`，整个虚拟环境不进 git | `.venv` 是 setup 建的、Python 3.12、记录的锁文件哈希与现在一致，且核对通过 |
 | git（做片目录） | `git init`，只跟踪 `films/`；B 路线的渲染程序按 git 目录认作品放在哪 | 已经在 git 仓库里，或没有装 git |
 | 钩子（仓库） | `git config core.hooksPath .githooks` | 仓库里没有 `.githooks/`，或已经设好 |
+| 渲染程序（做片目录） | 装包时没跟着装上的，在这里从 GitHub Releases 下载 B 路线的现成渲染程序；装不上只提醒，不算失败 | 已经装好，或设了 `BEIMING_SKIP_R3D_INSTALL` |
 
 - `--dry-run` 只列出每一步会做什么，不下载、不写文件。`--json` 输出 C2 信封（`steps` 字段是每一步的结果）。
 - `.venv` 不是 setup 建的、又不能用（例如 Python 版本不对）时，setup 不会擅自删除，会退出 3 并提示 `--recreate-venv`。
