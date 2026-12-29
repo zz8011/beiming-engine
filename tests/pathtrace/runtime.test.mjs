@@ -550,7 +550,7 @@ test('真机 GPU 1 帧冒烟（当本地缓存运行时与 GPU 可用时执行�
     ].join('\n'));
 
     const bundled = await bundlePathtraceFilm({ filmDir, sdkDir: rt.sdkDir, probeOut: path.join(dir, 'out') });
-    const code = await dropUnreadSampling(bundled.bundlePath, [0]);
+    const { code } = await dropUnreadSampling(bundled.bundlePath, [0]);
     assert.doesNotMatch(code.split('\n', 1)[0], /spp/i, '真场景库也要看得出场景没读过采样数');
     fs.writeFileSync(bundled.bundlePath, code);
     const outPng = path.join(dir, 'frame_000000.png');
@@ -1083,7 +1083,8 @@ exports.build = async function build(opts) {
     '})();',
   ].join('\\n');
   const banner = opts.banner && opts.banner.js ? opts.banner.js + '\\n' : '';
-  return { outputFiles: [{ text: banner + iife + '\\n' }] };
+  const line = opts.stdin && fs.readFileSync(path.join(opts.stdin.resolveDir, 'scene.ts'), 'utf8').split('\\n').findIndex(l => l.includes('RoundedBox')) + 1;
+  return { outputFiles: [{ text: banner + iife + '\\n' }], warnings: line ? [{ id: 'import-is-undefined', text: 'Import "RoundedBoxGeometry" will always be undefined', location: { file: 'films/x/scene.ts', line } }] : [] };
 };
 `,
   );
@@ -1145,6 +1146,11 @@ test('esbuild 打包 ESM 场景时启动标记 __BEIMING_FILM_BOOT__ 在导入�
       assert.equal(sandbox.__BOOT_SEEN_AT_IMPORT__.film.pathtrace.seed, 7777, `${label}: 启动标记中的 seed 应已就绪`);
       assert.equal(sandbox.__BEIMING_PT_MOD__.seed, 7777, `${label}: definePathtraceFilm 顶层求值应读到 film.json 的 seed 而非默认值 2026`);
     }
+
+    // 用了渲染程序没有的类：说出是哪个、第几行、去哪查，不只剩「(void 0) is not a constructor」
+    fs.writeFileSync(path.join(filmDir, 'scene.ts'), 'export default () => {};\nconst RoundedBox = undefined; new RoundedBox();\n');
+    await assert.rejects(bundlePathtraceFilm({ filmDir, sdkDir: sdkWithEsbuild, probeOut: path.join(dir, 'out-lost') }),
+      e => /RoundedBoxGeometry（scene\.ts 第 2 行）/.test(e.message) && /LOOKDEV/.test(e.hint));
   });
 });
 
@@ -1174,7 +1180,7 @@ test('交给渲染程序的场景包只带场景代码读过的采样数：没�
           marks: [], pathtrace: { preset: 'cinematic', seed: 7, ...sampling },
         },
       });
-      return dropUnreadSampling(bundlePath, [0, 1, 2, 3]);
+      return (await dropUnreadSampling(bundlePath, [0, 1, 2, 3])).code;
     };
     const before = { spp: 24, animaticSpp: 4, shotSpp: { S02: 48 } }, after = { spp: 32, animaticSpp: 8, shotSpp: { S02: 40 } };
     const cases = [

@@ -1,6 +1,6 @@
 # B · 北冥原生 · BNE 路线手册
 
-终渲默认自动交付模式：`beiming film build films/<名字> --final` 无需 look / animatic 用户原话，机器 QA 照常执行。需要逐步人工审阅时加 `--delivery-mode review`，沿用 look → animatic → final 记录；只有真实成片认可才可写 accepted。
+正式出片（`beiming film build films/<名字> --final`）：`beiming new` 新建的片子要先走完看片流程才放行——写好需求和每镜说明，用户认可样张，小样有人看过、毛病都有着落；走到哪一步、下一步做什么，`beiming film status films/<名字>` 随时会说，规矩见 [审片总页](../../docs/creative-review/README.md)「新片的看片流程」。没有流程标记的老作品照旧直接出。用户要逐步审阅的加 `--delivery-mode review`，look、animatic 都等用户认可。机器 QA 哪一种都必过；只有用户认可了真实成片才可写 accepted。
 
 ## 这条路线是什么
 
@@ -23,8 +23,11 @@ beiming doctor --route b                              # 逐项核对；缺什么
 beiming new b my-film --title 我的片子                 # 从 routes/b-native/template 复制到 films/my-film/（名字只用小写 ASCII）
 beiming b prepare films/my-film                       # 素材进 media/：底板（含软边）、道具 GLB（Idle 动作）、声音，写 prepared.json
 beiming b preflight films/my-film                     # 预检：源码树与运行时哈希、git 工作树、FFmpeg、素材哈希；不启动 GPU
-beiming film stills films/my-film --frames 0,30,107   # 先看几帧 → films/my-film/out/<run-id>/stills/f<帧号>.png 和联系表 contact.jpg
-beiming film build films/my-film                      # 出片 + 成片检查 + 机器 QA → films/my-film/out/<run-id>/；终渲加 --final
+beiming film stills films/my-film --frames 0,30,107   # 先看几帧 → films/my-film/out/<run-id>/stills/f<帧号>.png 和联系表 contact.jpg；给用户看样张也用它（look 闸）
+                                                      # 再往下之前，写好 brief.md 和 film.json 里每镜的 purpose
+beiming film build films/my-film                      # 小样：出片 + 成片检查 + 机器 QA → films/my-film/out/<run-id>/
+beiming film review watch films/my-film               # 另找一个没参与制作的 agent 看片；答卷、着落敲什么它会接着说
+beiming film build films/my-film --final              # 正式出片：上面都走完才放行
 ```
 
 改运行时源码（`packages/r3d/`）的才自己编译，在引擎仓库的根目录里（需要 Cargo 与 Bun 1.4 或更新版本；macOS 第一次构建前先运行一次 `xcodebuild -downloadComponent MetalToolchain`，Xcode 26 默认不带 Metal 工具链；macOS / Linux 用 export，Windows PowerShell 用 `$env:R3D_BIN = '…'`；不需要 Git Bash）：
@@ -41,12 +44,14 @@ node tools/run-tests.mjs --only native                 # 版式逐帧核对与�
 
 ```text
 films/<名字>/
-  film.json      唯一配置源：片长、帧率、尺寸、events（帧号）、aigc、credits、native 段（素材清单）
+  brief.md       需求六节：需求原文、给谁看、规格、路线、画风、素材授权；写好才出整片（新建时放好空白稿）
+  film.json      唯一配置源：片长、帧率、尺寸、shots（每镜的 purpose 写观众必须看见什么）、events（帧号）、aigc、credits、native 段（素材清单）
   film.tsx       编排；只能从作品目录之外 import engine/native/index.ts
   layout.js      机位、主体、片名框、面片（纯函数；tests/native 逐帧核对）
   motion.js      道具动作公式（纯函数，prop.js 与 film.tsx 共用）
   palette.json   色板（按名字取色）     prop.js   造型（浏览器端 three.js，准备阶段导出 GLB）     sound.py   声音
   media/         prepare 生成，不提交   out/<run-id>/  渲染产物，不提交；out/latest 是最近一次成功的 run-id
+  review/        用户的原话、看片的答卷和毛病的着落（film review 写，提交）
 ```
 
 `out/<run-id>/`（run-id = `YYYYMMDD-HHMMSS-<短提交>[-dirty]`）：`master.mp4`（原生视频轨**逐位复制** + AAC 48 kHz，母版不二次有损）、`web.mp4`（交付网页版：H.264 High、yuv420p、BT.709 有限范围且四个色彩标签写全、AAC 48 kHz 立体声、−14 LUFS ±1、真峰值 ≤ −1 dBTP；交付档位按 film.json 或尺寸帧率推断，见 `engine/native/delivery.mjs`）、`check.json`（运行时自带的成片检查：字幕裁切、安全区、对比度、冻帧、频闪；`error` 或旧版 `P0` / `P1` 即 exit 4）、`qa/report.json` 与 `qa/report.md`（仓库的机器 QA 门 `tools/qa`：规格、色彩、响度、画面、声画、底板；硬门不通过 exit 4）、`run.json`、`contact.jpg`、`player.html`、`framemd5.txt`、`render.log`。
@@ -54,6 +59,8 @@ films/<名字>/
 `run.json`（附录 C8）：`tools.r3d` 是运行时版本，`runtime` 记平台、`sourceTree` 与可执行文件实测 sha256；`actualDevice`（显卡）、`actualGraphicsBackend`（运行时日志里认出的 metal / vulkan / dx12）、`softwareFallback`、`actualEncoder`（母版的原生编码器与网页版的 libx264）；`inputs` 记作品每个源文件（含 film.tsx）与每个素材的 sha256、准备阶段的工具版本；`output` 是交付件的路径、哈希、尺寸、帧数、像素格式与色彩；`frameHashes`、`audio`（实测响度与增益）、`aigc`、`timing`。`status`：机器 QA 通过记 `passed`（`technicalAcceptance` 同时记 passed 并附报告路径），`--skip-qa` 或草图帧记 `rendered`，失败记 `failed`；`creativeAcceptance` 始终是 not-reviewed——技术通过不等于用户认可（D08）。末尾用 `engine/production/project.js` 的校验器自检，结论在 `selfCheck`。
 
 ## 能力清单
+
+做写实画面（材质、灯和天空、景深、火和雨、模型、调色）能用什么、照抄哪段代码、哪些写了没用，见 [LOOKDEV.md](LOOKDEV.md)。下表只说素材怎么进场景。
 
 | 输入（render anything） | 做法 | 状态 |
 |---|---|---|

@@ -31,13 +31,13 @@ export function fontsCheck(film, lock) {
       return { ok: false, exitCode: e.exitCode || EXIT.RUN, code: 'title-font', message: `片名字体不能用：${e.message}`, hint: e.hint };
     }
   }
-  const fix = `node tools/fonts/subset.mjs ${film.relDir}`;
+  const fix = `beiming fonts subset ${film.relDir}`;
   try {
     const stale = checkExisting(path.join(film.dir, 'fonts'), plan(loadLock(), readFilm(film.dir).fam));
     if (!stale.length) return { ok: true, message: `本片字体子集覆盖 film.json 的全部文字（${film.relDir}/fonts）` };
     return { ok: false, exitCode: EXIT.CONTRACT, code: 'fonts-stale', message: `本片字体子集没生成或已过期：${stale.join('；')}`, hint: `先生成：${fix}（改了 film.json 的 texts 或 fonts 都要重跑）` };
   } catch (e) {
     // 字体工具抛的是命令约定库的错误（contract.* 退出码 4）：film.json 的 fonts / texts 写法或字体锁定清单不合格
-    return { ok: false, exitCode: e.exitCode || EXIT.RUN, code: 'fonts-spec', message: `本片字体声明不合格：${e.message}`, hint: e.hint || 'node tools/fonts/subset.mjs --help 看写法' };
+    return { ok: false, exitCode: e.exitCode || EXIT.RUN, code: 'fonts-spec', message: `本片字体声明不合格：${e.message}`, hint: e.hint || 'beiming fonts subset --help 看写法' };
   }
 }

@@ -13,6 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { codepointsOf, missingChars, unicodeRange, parseFontsManifest, GlyphError } from '../../engine/style/fonts.js';
 import { validateLock, loadLock, cacheStatus, cacheDir, findFontPython } from '../../tools/fonts/lock.mjs';
 import { plan, readFilm, checkExisting } from '../../tools/fonts/subset.mjs';
+import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SUBSET = path.join(ROOT, 'tools/fonts/subset.mjs');
@@ -329,6 +330,16 @@ test('真正子集化：缺字立即失败；成功时子集覆盖全部文字�
     assert.match(JSON.parse(r2.stdout).error.message, /缺字.*𠀀/);
     assert.equal(JSON.parse(r2.stdout).error.code, 'contract.missing-glyphs');
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+
+test('readFilm：声明了但没有字用到的字族不生成（空字体浏览器加载不了，页面会打不开）；写了 extra 的照样生成', async () => {
+  const one = tmpFilm({ ...FILM, texts: FILM.texts.slice(0, 1) });
+  const extra = tmpFilm({ ...FILM, texts: FILM.texts.slice(0, 1), fonts: [FILM.fonts[0], { ...FILM.fonts[1], extra: '0123' }] });
+  try {
+    const { fam, unused } = readFilm(one);
+    assert.deepEqual([fam.map(f => f.family), unused], [['BM Title'], ['BM Text']]);
+    assert.deepEqual(readFilm(extra).fam.map(f => f.family), ['BM Title', 'BM Text']);
+  } finally { for (const d of [one, extra]) await fsRetryRm(d, { recursive: true, force: true }); }
 });
 
 test('plan：字族 slug 撞名时加短哈希避免覆写，现有 ASCII 字族文件名不变', () => {

@@ -25,7 +25,7 @@
       "shouldTrigger": true,
       "locale": "zh",
       "prompt": "审一下片并记录本轮返修意见和 proposed 状态豁免草案，不要替用户签字",
-      "reason": "代理审片与人类闸门记录边界"
+      "reason": "自查、返修记录与用户原话的边界"
     },
     {
       "id": "review-neg-sound-mixing",

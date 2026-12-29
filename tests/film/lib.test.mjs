@@ -224,7 +224,7 @@ test('闸门（内置实现，与 engine/production/review.js 同格式）：没
     assert.equal(st.look.state, 'missing');
     assert.equal(st.look.comments, 1);
     assert.equal(passes(st.look), false);
-    await assert.rejects(async () => assertFinalAllowed(film, st), e => /内部豁免说明/.test(e.message));
+    await assert.rejects(async () => assertFinalAllowed(film, st), e => /只有 agent 的记录（不放行）/.test(e.message));
     // 用户认可 look、用户豁免 animatic → 放行
     const lookNow = new Date('2026-11-10T10:00:00Z');
     const look = await buildRecord(film, { gate: 'look', decision: 'approve', reviewer: { kind: 'human', name: '用户' }, quote: '这版可以', source: sourceOf('会话第 3 条', {}, lookNow), reviewed: [path.join(dir, 'seen.jpg')] }, { now: lookNow });
@@ -513,17 +513,17 @@ test('交给 video.mjs 的参数：档位换了帧率加 --any-fps（帧数已�
 });
 
 test('本片字体子集（A 模版写了 fonts）：没生成时 build 在开运行目录前退出码 4 并给出生成命令；声明写错同样 4；B、没写 fonts 的不适用', async () => {
-  const { planSession } = await import('../../tools/film/lib/session.mjs');
+  const { openSession } = await import('../../tools/film/lib/session.mjs');
   const { fontsCheck } = await import('../../tools/film/lib/fonts.mjs');
   const { makeWork } = await import('./helpers.mjs');
   const w = makeWork('a', { fonts: false });
   try {
     const before = fs.readdirSync(w.dir).sort();
-    throwsCode(() => planSession({ kind: 'build', filmArg: w.dir, opts: {} }), EXIT.CONTRACT, 'fonts-stale');
+    await assert.rejects(openSession({ command: 'build', kind: 'build', filmArg: w.dir, opts: {} }), e => e.exitCode === EXIT.CONTRACT && e.short === 'fonts-stale');
     const view = () => ({ route: 'a', dir: w.dir, relDir: w.rel, raw: JSON.parse(fs.readFileSync(path.join(w.dir, 'film.json'), 'utf8')) });
     const r = fontsCheck(view());
     assert.equal(r.ok, false);
-    assert.ok(r.hint.includes(`node tools/fonts/subset.mjs ${w.rel}`), r.hint);
+    assert.ok(r.hint.includes(`beiming fonts subset ${w.rel}`), r.hint);
     assert.deepEqual(fs.readdirSync(w.dir).sort(), before, '只核对：不写作品目录、不建 out/');
     // 字体声明写错（texts 用了没声明的字族）：同样退出码 4，信息来自字体工具
     fs.writeFileSync(path.join(w.dir, 'film.json'), JSON.stringify({ ...view().raw, texts: [{ id: 'x', text: '晨', font: 'No Such Family' }] }));
@@ -587,6 +587,24 @@ test('film check：没写 fonts 的 D 作品先提醒牌子上没有字，不等
     assert.equal(old.status, 'warn');
     assert.match(old.message, /routes\/d-pathtrace\/README\.md「给旧作品补片名」/);
     assert.notEqual((await row(true)).status, 'warn', '写了 fonts 的照常核对字体');
+  } finally { await fsRetryRm(root, { recursive: true, force: true }); }
+});
+
+test('film check：镜头的 shotSpp 比全片的 spp 还低，说一声这一镜加不上采样，不算警告；模版自己不说', async () => {
+  const { checkCommand } = await import('../../tools/film/commands/check.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-check-spp-')), dir = path.join(root, 'old');
+  try {
+    fs.cpSync(path.join(ROOT, 'routes/d-pathtrace/template'), dir, { recursive: true });
+    const row = async spp => {
+      const doc = JSON.parse(fs.readFileSync(path.join(ROOT, 'routes/d-pathtrace/template/film.json'), 'utf8').replaceAll('{{NAME}}', 'old').replaceAll('{{TITLE}}', '北冥'));
+      if (spp) doc.pathtrace.spp = spp;
+      fs.writeFileSync(path.join(dir, 'film.json'), JSON.stringify(doc));
+      return (await checkCommand({}, [dir])).env.data.checks.find(c => c.id === 'samples');
+    };
+    assert.equal(await row(0), undefined);
+    const low = await row(192);
+    assert.equal(low.status, 'info');
+    assert.match(low.message, /镜头 S02 单独用 48 采样，比全片的 192 低/);
   } finally { await fsRetryRm(root, { recursive: true, force: true }); }
 });
 

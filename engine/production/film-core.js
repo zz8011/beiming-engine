@@ -65,7 +65,7 @@ export const AIGC_KINDS = Object.freeze({ visual: '含 AI 生成画面', voice: 
 export const AIGC_MARK = AIGC_KINDS.visual;
 
 const FIELDS = {
-  top: ['schemaVersion', '$comment', 'id', 'title', 'route', 'backend', 'entry', 'output', 'shots', 'events', 'drive', 'timeline', 'tempo', 'cues',
+  top: ['schemaVersion', '$comment', 'id', 'title', 'flow', 'route', 'backend', 'entry', 'output', 'shots', 'events', 'drive', 'timeline', 'tempo', 'cues',
     'audio', 'deliveries', 'style', 'assets', 'credits', 'aigc', 'gates', 'native', 'pathtrace', 'cuecheck', 'qa', 'posterFrame', 'docs', 'methodRefs', 'mirror', 'next', 'notes'],
   compat: ['dur', 'fps', 'size'],
   output: ['profile', 'width', 'height', 'fps', 'frameCount'],
@@ -415,7 +415,7 @@ export function validateFilm(input, opts = {}) {
     err('fonts-invalid', 'fonts', 'fonts 必须是 [{ family, source, ... }] 数组');
   }
   if (f.texts !== undefined && (!Array.isArray(f.texts) || f.texts.some(item => !isObj(item) || !isStr(item.id) || typeof item.text !== 'string' || !isStr(item.font)))) {
-    err('texts-invalid', 'texts', 'texts 必须是 [{ id, text, font, ... }] 数组');
+    err('texts-invalid', 'texts', 'texts 必须是 [{ id, text, font, ... }] 数组', '一条没写 font：补上 fonts 里登记的那个 family。不用字体、自己一笔笔画出来的字不登记在这里（整部都是就写 []），只在页面的 words 里报，写上 drawn: true');
   }
   if (f.standalone !== undefined && !isObj(f.standalone)) {
     err('standalone-invalid', 'standalone', 'standalone 必须是对象');
@@ -424,6 +424,7 @@ export function validateFilm(input, opts = {}) {
     err('holds-moved', 'holds', '顶层 holds 已并入 qa.intentional：机器 QA 只读 qa.intentional，写在 holds 里的停顿与黑场不会被放行',
       '改成 "qa": { "intentional": [{ "kind": "freeze" | "black" | "flash", "from": 起帧, "to": 止帧, "reason": "为什么" }] }；node engine/production/film.js upgrade <作品> --write 会自动搬');
   }
+  if (f.flow !== undefined && f.flow !== 1) err('flow-invalid', 'flow', `flow 只有一种写法：1（走看片流程，见 engine/production/flow.js），收到 ${JSON.stringify(f.flow)}`, '不走看片流程就删掉这个字段');
   if (f.next !== undefined) {
     if (!template) warn('next-in-film', 'next', 'next 是模版专用字段（new-film 生成作品时会去掉它）：作品的下一步由路线注册表与出片命令给出', '删掉 next');
     else for (const d of validateSteps(f.next, 'next')) err('next-invalid', d.path, d.message, d.hint ?? '格式同 routes/routes.json 的 next（docs/CLI.md §10）');
@@ -556,7 +557,8 @@ export function validateFilm(input, opts = {}) {
       if (!TRANSITIONS.includes(s.transition)) err('shot-transition-invalid', `${p}.transition`, `transition（进入本镜的方式）只能是 ${TRANSITIONS.join(' / ')}`);
       else if (i === 0 && !['cut', 'fade'].includes(s.transition)) err('shot-transition-invalid', `${p}.transition`, '第一镜只能是 cut（直接开始）或 fade（从黑场淡入）');
     }
-    for (const k of ['name', 'purpose', 'lookPreset', 'framing', 'angle', 'desc', 'note']) if (s[k] !== undefined && !isStr(s[k])) err('shot-field-invalid', `${p}.${k}`, `${k} 必须是非空字符串`);
+    const unwritten = input.flow === 1 && typeof s.purpose === 'string';   // 新片的说明空着不算格式错：看片流程会逐镜点名（brief.js）
+    for (const k of ['name', 'purpose', 'lookPreset', 'framing', 'angle', 'desc', 'note']) if (s[k] !== undefined && !isStr(s[k]) && !(k === 'purpose' && unwritten)) err('shot-field-invalid', `${p}.${k}`, `${k} 必须是非空字符串`);
     const tracks = s.tracks;
     const trackIds = new Set();
     if (tracks !== undefined) {
@@ -627,7 +629,7 @@ export function validateFilm(input, opts = {}) {
     else if (eventIds.has(e.id)) err('event-id-duplicate', `${p}.id`, `事件 id 重复：${e.id}`);
     else eventIds.add(e.id);
     if (!nonNegInt(e.frame)) { err('event-frame-invalid', `${p}.frame`, `frame 必须是非负整数帧（结果帧），收到 ${JSON.stringify(e.frame)}`); return; }
-    if (frameCount !== null && e.frame >= frameCount) err('event-out-of-range', `${p}.frame`, `第 ${e.frame} 帧超出整片 [0, ${frameCount})`);
+    if (frameCount !== null && e.frame >= frameCount) err('event-out-of-range', `${p}.frame`, `事件 ${e.id} 在第 ${e.frame} 帧，超出整片 [0, ${frameCount})`);
     if (!isStr(e.shot)) err('event-shot-missing', `${p}.shot`, '每个事件写明所属镜头 shot（结果帧所在的镜头）');
     else if (!shotById.has(e.shot)) err('event-shot-unknown', `${p}.shot`, `没有镜头 ${e.shot}`, `可用：${[...shotById.keys()].join('、')}`);
     else if (shotsOk) {
@@ -639,8 +641,8 @@ export function validateFilm(input, opts = {}) {
       }
     }
     if (e.end !== undefined) {
-      if (!nonNegInt(e.end) || e.end <= e.frame) err('event-end-invalid', `${p}.end`, `end（不含）必须是大于 frame 的整数帧，收到 ${JSON.stringify(e.end)}`);
-      else if (frameCount !== null && e.end > frameCount) err('event-end-invalid', `${p}.end`, `end=${e.end} 超出整片 ${frameCount}`);
+      if (!nonNegInt(e.end) || e.end <= e.frame) err('event-end-invalid', `${p}.end`, `事件 ${e.id} 的 end（不含）必须是大于 frame 的整数帧，收到 ${JSON.stringify(e.end)}`);
+      else if (frameCount !== null && e.end > frameCount) err('event-end-invalid', `${p}.end`, `事件 ${e.id} 的 end=${e.end} 超出整片 ${frameCount} 帧`);
     }
     if (e.audio !== undefined && !(isStr(e.audio) && CUE_ID.test(e.audio))) {
       err('event-audio-invalid', `${p}.audio`, `audio 写声音表里的 cue id：字母或数字开头，只用英文字母、数字和 . _ : -，最长 128 个字符；收到 ${JSON.stringify(e.audio)}`,

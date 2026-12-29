@@ -1,6 +1,7 @@
 // 北冥引擎 · 作品状态机与闸门判定（决策 D08）：draft → look-approved → animatic-approved → rendered → qa-passed → accepted。
 // 状态不写进任何文件，每次由三样东西现算：film.json、review/ 里的审片记录、最近一次运行 out/latest → <run-id>/run.json 与 qa/report.json。
 // 能否终渲（canFinal）另看入库的终渲摘要 review/runs/：同一档位的上一版机器 QA 通过却没有结论时不能重出（review.js 的 previousFinalVerdict）。
+// 新片（film.json 写了 "flow": 1）能不能终渲、下一步是什么都取 flow.js 的判断，这里不另判。
 // 只有连续满足的阶段才算数：QA 报告对不上成片的、用户认可的不是这一版成片的，都不往上走；look / animatic 默认（automatic）不看，deliveryMode=review 时没过这两道就出的终渲也不往上走。
 //
 //   filmStatus(target)               → { state, label, film, gates, run, qa, previousFinal, canFinal, diagnostics, next, nextRequired }
@@ -23,6 +24,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { FilmError, loadFilm, loadProfiles } from './film-core.js';
+import { flowStatus, humanIssues, skippedFlow, usesFlow } from './flow.js';
 import { REPO_ROOT, readJsonFile } from './io.js';
 import { validateRenderResult } from './project.js';
 import { GATES, HUMAN_DECISIONS, buildReview, finalReviewsFor, gateVerdict, previousFinalProblem, previousFinalVerdict, readReviews, recordTime, validateReview, writeReview } from './review.js';
@@ -213,7 +215,9 @@ export function filmStatus(target, { loaded = null, deliveryMode = 'automatic', 
   const passed = g => ['approved', 'waived'].includes(gates[g].status);
   const lookOk = passed('look'), animaticOk = lookOk && passed('animatic');
   const effectiveProfile = resolveProfileOption(profile, film.output.profile);
-  const previousFinal = previousFinalVerdict(L.filmDir, effectiveProfile, reviews.records, { filmId: film.id });
+  const flow = flowStatus(L.filmDir, { loaded: L, profile: effectiveProfile });
+  if (skippedFlow(film)) diagnostics.push({ level: 'warning', code: 'flow-skipped', path: 'film.json:flow', message: '这部片没走看片流程：film.json 里的 "flow": 1 被去掉了' });
+  const previousFinal = flow ? flow.previous : previousFinalVerdict(L.filmDir, effectiveProfile, reviews.records, { filmId: film.id });
   if (previousFinal?.blocked && previousFinal.reason) {
     diagnostics.push({ level: 'error', code: 'final-summary-invalid', path: 'review/runs', message: previousFinal.reason, hint: previousFinalProblem(previousFinal).hint });
   }
@@ -252,13 +256,14 @@ export function filmStatus(target, { loaded = null, deliveryMode = 'automatic', 
 
   const cmd = `node engine/production/film.js review ${L.filmDir === resolve(L.filmDir) ? '<作品>' : L.filmDir}`;
   // 卡住状态往上走的那一步（至多一步）；⛔1 结构确认只记录不阻断，单列为建议，不能当成交付或终渲的前置
-  // 上一版终渲没有结论时终渲会被拒：下一步是先记结论，不是直接终渲
+  // 上一版终渲没有结论时终渲会被拒：下一步是先记结论，不是接着再出一版
   const recordPrevious = previousFinal?.blocked
     ? (previousFinal.reason
       ? `终渲摘要校验失败：${previousFinal.reason}。${previousFinalProblem(previousFinal).hint}`
       : `上一版终渲 ${previousFinal.runId} 还没有结论。${previousFinalProblem(previousFinal).hint}`)
     : null;
-  const nextRequired = deliveryMode !== 'review' && !rendered ? (recordPrevious ?? '终渲：beiming film build <作品> --final（默认 automatic；机器 QA 照常执行）')
+  const nextRequired = flow && (deliveryMode !== 'review' || flow.blocks.final) ? flow.next
+    : deliveryMode !== 'review' && !rendered ? (recordPrevious ?? '终渲：beiming film build <作品> --final（默认 automatic；机器 QA 照常执行）')
     : deliveryMode === 'review' && !lookOk ? `⛔2 风格：出风格帧 / 色彩脚本条给用户看，记录认可：${cmd} --gate look --decision approve --file <风格帧> --quote "<原话>" --source-ref "<出处>"`
     : deliveryMode === 'review' && !animaticOk ? `⛔3 动态预演：按正片时间轴出预演给用户看，记录认可：${cmd} --gate animatic --decision approve --file <预演片> --quote "<原话>" --source-ref "<出处>"`
       : !rendered ? (recordPrevious ?? '终渲：beiming film build <作品> --final --delivery-mode review（机器 QA 照常执行）')
@@ -266,10 +271,10 @@ export function filmStatus(target, { loaded = null, deliveryMode = 'automatic', 
           : !accepted ? `⛔4 成片：把这次的成片给用户全速带声看完，记录认可：${cmd} --gate final --decision approve --file <成片> --quote "<原话>" --source-ref "<出处>"`
             : null;
   const next = [];
-  if (gates.structure.status === 'missing') next.push('（建议）⛔1 结构确认：把一句话、三候选结构与对标表给用户，记录原话（--gate structure）');
+  if (!flow && gates.structure.status === 'missing') next.push('（建议）⛔1 结构确认：把一句话、三候选结构与对标表给用户，记录原话（--gate structure）');
   if (nextRequired) next.push(nextRequired);
 
-  return { state, label: STATE_LABELS[state], film: { id: film.id, title: film.title, frameCount: film.output.frameCount, fps: film.output.fps, profile: film.output.profile }, filmDir: L.filmDir, gates, run: runInfo, qa: qaInfo, previousFinal, canFinal: (deliveryMode !== 'review' || animaticOk) && !previousFinal?.blocked, diagnostics, next, nextRequired };
+  return { state, label: STATE_LABELS[state], film: { id: film.id, title: film.title, frameCount: film.output.frameCount, fps: film.output.fps, profile: film.output.profile }, filmDir: L.filmDir, gates, run: runInfo, qa: qaInfo, ...(flow ? { flow } : {}), previousFinal, canFinal: (deliveryMode !== 'review' || animaticOk) && !(flow ? flow.blocks.final : previousFinal?.blocked), diagnostics, next, nextRequired };
 }
 
 /**
@@ -284,7 +289,9 @@ export function recordReview(target, input, { dryRun = false, now = new Date() }
     const e = L.diagnostics.find(d => d.level === 'error');
     throw new FilmError('contract', `film.json 不合格，不能记录审片：[${e.code}] ${e.path}：${e.message}`, { exitCode: 4, hint: e.hint || 'node engine/production/film.js check <作品>', diagnostics: L.diagnostics });
   }
-  const record = buildReview({ ...input, film: L.film, pathBase: L.pathBase }, { now });
+  // 新片：负责人的意见逐条编号，才追得到有没有着落
+  const issues = usesFlow(L.raw) && HUMAN_DECISIONS.includes(input.decision) ? humanIssues(readReviews(L.filmDir, { film: L.film }).records, input) : input.issues;
+  const record = buildReview({ ...input, issues: issues?.length ? issues : undefined, film: L.film, pathBase: L.pathBase }, { now });
   const v = validateReview(record, { film: L.film });
   const errors = v.diagnostics.filter(d => d.level === 'error');
   if (errors.length) throw new FilmError(errors[0].code, `审片记录不合格，没有写文件：${errors[0].message}`, { exitCode: 4, hint: errors[0].hint, diagnostics: v.diagnostics });
@@ -297,7 +304,7 @@ export function recordReview(target, input, { dryRun = false, now = new Date() }
  * 运行记录的创作验收（附录 C8 的 creativeAcceptance）：只收 final 关口、看过这次成片（reviewed 里有 runShas 之一）的有效记录。
  *   accepted     最后一条人工结论是 approve（且状态机现算也是 accepted 时，出片编排才应把 run.json 的 status 写成 accepted）
  *   rejected     最后一条人工结论是 reject
- *   ai-reviewed  只有 agent 的代理审片（comment）
+ *   ai-reviewed  只有 agent 的 comment（看片的答卷、备注）
  *   not-reviewed 没有看过这次成片的记录
  * reviews[] 的形状满足 project.js 的 validateCreativeAcceptance：{ reviewerKind, reviewer, decision, quote?, source?, scores?, vetoes?, evidenceFrames?, record }。
  */
@@ -323,6 +330,7 @@ export function assertFinalAllowed(target, opts = {}) {
   const s = filmStatus(target, opts);
   if (s.state === 'invalid') throw new GateError('film.json 不合格，不能终渲', { hint: s.nextRequired, status: s });
   if (s.canFinal) return s;
+  if (s.flow?.blocks.final) throw new GateError(s.flow.blocks.final.message, { hint: s.flow.blocks.final.hint, status: s });
   if (s.previousFinal?.blocked) {
     const p = previousFinalProblem(s.previousFinal);
     throw new GateError(p.message, { hint: p.hint, status: s });

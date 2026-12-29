@@ -82,13 +82,19 @@ async function runSingleStep(stepCtx, s, { forced, needCache, from, signal = nul
   checkAborted();
   const key = s.key ? await s.key(stepCtx) : null;
   checkAborted();
+  const failed = e => {
+    rec.status = 'failed';
+    if (signal?.aborted) rec._abortedBySibling = true;
+    rec.error = e?.message ? String(e.message).split('\n')[0].slice(0, 500) : String(e);
+    throw e;
+  };
   if (key && !forced) {
     const hit = s.cacheHit ? s.cacheHit(stepCtx, key) : cache.lookup(stepCtx.outRoot, s.id, key);
     if (hit) {
       const meta = s.cacheHit ? { ...(hit.meta || {}) } : cache.restore(hit, stepCtx.run.dir);
       fillArt(stepCtx, s);
       stepCtx.meta[s.id] = meta;
-      if (s.restored) await s.restored(stepCtx, meta);
+      try { await s.restored?.(stepCtx, meta); } catch (e) { failed(e); }
       rec.status = 'cached'; rec.key = key; rec.from = hit.runId || null; rec.seconds = +((Date.now() - t0) / 1000).toFixed(2);
       if (meta && Object.keys(meta).length) rec.meta = meta;
       stepCtx.log(`· ${s.title}：输入没变，复用 ${hit.runId || '上次'} 的结果`);
@@ -116,10 +122,7 @@ async function runSingleStep(stepCtx, s, { forced, needCache, from, signal = nul
     }
     return rec;
   } catch (e) {
-    rec.status = 'failed';
-    if (signal?.aborted) rec._abortedBySibling = true;
-    rec.error = e?.message ? String(e.message).split('\n')[0].slice(0, 500) : String(e);
-    throw e;
+    failed(e);
   } finally {
     rec.seconds = +((Date.now() - t0) / 1000).toFixed(2);
     if (!rec._abortedBySibling) stepCtx.timing[s.id] = rec.seconds;

@@ -11,6 +11,8 @@ import { probeFile } from '../lib/probe.mjs';
 import { decodeMono, findOnset, findPCenter } from '../lib/audio.mjs';
 import { fpsOf } from '../lib/profiles.mjs';
 
+const MASKED = '时刻本来就对的话，是它自己太轻、检出的是旁边的雨点或脚步：把它调响一点';
+
 export async function runSync({ input, profile, film = null, events, probe = null, timeoutMs }) {
   const pr = probe || await probeFile(input, { timeoutMs });
   const c = makeCheck('sync.events');
@@ -29,11 +31,11 @@ export async function runSync({ input, profile, film = null, events, probe = nul
     // 相邻事件挨得近时，各自只在到邻居的中点为止的范围里找（免得把前一下的起音认成这一下的）
     const early = Math.min(Y.searchEarlySec, i > 0 ? (t - list[i - 1].t) / 2 : Infinity);
     const late = Math.min(Y.searchLateSec, i + 1 < list.length ? (list[i + 1].t - t) / 2 : Infinity);
-    const searchOpts = { early: Math.max(early, 0.5 / fps), late: Math.max(late, 1.5 / fps), minRiseDb: Y.minRiseDb ?? 8 };
+    const lateTol = (e.kind === 'lip' ? Y.lipLateFrames : Y.lateFrames) * fd, earlyTol = Y.earlyFrames * fd;
+    const searchOpts = { early: Math.max(early, 0.5 / fps), late: Math.max(late, 1.5 / fps), minRiseDb: Y.minRiseDb ?? 8, okEarly: earlyTol / 1000, okLate: lateTol / 1000 };
     const on = e.syncMode === 'pcenter'
       ? (findPCenter(x, sr, t, { ...searchOpts, minRiseDb: Math.min(searchOpts.minRiseDb, 7.5) }) ?? findOnset(x, sr, t, searchOpts))
       : findOnset(x, sr, t, searchOpts);
-    const lateTol = (e.kind === 'lip' ? Y.lipLateFrames : Y.lateFrames) * fd, earlyTol = Y.earlyFrames * fd;
     const at = e.frame ?? +(t * fps).toFixed(2);
     const fr = Number.isInteger(e.frame) ? [e.frame, e.frame + 1] : undefined;
     if (!on) {
@@ -45,23 +47,34 @@ export async function runSync({ input, profile, film = null, events, probe = nul
     }
     const d = (on.t - t) * 1000;
     rows.push({ id: e.id, frame: at, t: +t.toFixed(5), onset: on.t, deltaMs: +d.toFixed(1), deltaFrames: +(d / fd).toFixed(2), riseDb: on.riseDb, band: on.band, kind: e.kind });
+    const onTime = d >= -earlyTol - 1e-6 && d <= lateTol + 1e-6;
+    if (onTime && on.louder) {
+      const off = (on.louder.t - t) * 1000;
+      finding(c, { key: `louder@${e.id}`, target: e.id, frames: fr, status: 'warn',
+        message: `事件 ${e.id}（第 ${at} 帧）：准点处有一声，可${off < 0 ? '早' : '晚'} ${Math.abs(off).toFixed(0)} ms 处另有一声明显得多（抬升 ${on.louder.riseDb} dB，准点处只有 ${on.riseDb} dB），分不清哪一声才是它`,
+        hint: '带声看这一处：真正那一声要是明显的那个，就是没对上，把它挪到结果帧；那是别的动静（脚步、雨点）就不用改，或者把这一声调响一点' });
+    } else if (onTime && on.riseDb < 10 && !e.soft && e.syncMode !== 'pcenter') {   // 真混音里量过：背景自己的起伏多半不到 10 dB，真声音有不到一成这么轻
+      finding(c, { key: `faint@${e.id}`, target: e.id, frames: fr, status: 'warn',
+        message: `事件 ${e.id}（第 ${at} 帧）：准点处只有很轻的一下（抬升 ${on.riseDb} dB），背景自己的起伏也常有这么大，分不清是不是它`,
+        hint: '带声听这一处：没有就是漏放了，去声音脚本里补上；有就把它调响一点，或者让背景在这里退一退' });
+    }
     if (d < -earlyTol - 1e-6) {
       finding(c, { key: `early@${e.id}`, target: e.id, frames: fr, status: e.soft ? 'warn' : undefined,
         message: `事件 ${e.id}：声音比结果帧早 ${(-d).toFixed(1)} ms（${(-d / fd).toFixed(2)} 帧），超过容许的 ${earlyTol.toFixed(1)} ms`,
-        hint: '声音超前最容易被察觉：把声音挪到结果帧上或稍后；拍点不落整帧时画面结果帧取 floor、声音留在网格原位（animation.md §5.7）' });
+        hint: `声音超前最容易被察觉：把声音挪到结果帧上或稍后；拍点不落整帧时画面结果帧取 floor、声音留在网格原位（animation.md §5.7）。${MASKED}` });
     } else if (d > lateTol + 1e-6) {
       finding(c, { key: `late@${e.id}`, target: e.id, frames: fr, status: e.soft ? 'warn' : undefined,
         message: `事件 ${e.id}：声音比结果帧晚 ${d.toFixed(1)} ms（${(d / fd).toFixed(2)} 帧），超过容许的 ${lateTol.toFixed(1)} ms`,
-        hint: '检查声音表的偏移（offsetSec、anchor）与事件帧号是否同源；刻意的「晚到」要在事件上写 sync: "soft" 并在阐述里说明' });
+        hint: `检查声音表的偏移（offsetSec、anchor）与事件帧号是否同源；刻意的「晚到」要在事件上写 sync: "soft" 并在阐述里说明。${MASKED}` });
     }
   }
   // 一个起音都没检出：多半是整条声音错位、混音没进成片或事件表不是这部片的，判硬失败
   const hard = list.filter(e => !e.soft);
   if (hard.length && rows.filter(r => r.deltaMs !== null && hard.some(e => e.id === r.id)).length === 0) {
-    finding(c, { key: 'none-at-all', message: `${hard.length} 个要求有声的事件一个起音都没检出`, hint: '确认成片封装的是这部片的混音、事件表帧号与这部片同源；再带声看一遍' });
+    finding(c, { key: 'none-at-all', message: `${hard.length} 个要求有声的事件一个起音都没检出：${hard.slice(0, 5).map(e => `${e.id}（第 ${e.frame ?? +(e.t * fps).toFixed(2)} 帧）`).join('、')}${hard.length > 5 ? '……' : ''}`, hint: '确认成片封装的是这部片的混音、事件表帧号与这部片同源；再带声看一遍' });
   }
   const ok = rows.filter(r => r.deltaMs !== null);
   c.value = ok.length ? `${ok.length}/${rows.length} 个事件检出起音，偏差 ${Math.min(...ok.map(r => r.deltaMs)).toFixed(1)} … ${Math.max(...ok.map(r => r.deltaMs)).toFixed(1)} ms` : `${rows.length} 个事件都没检出起音`;
-  c.evidence = { events: rows, sampleRate: sr, method: '全频带与高频强调两路 2 ms RMS 包络，取抬升 ≥ 9 dB 的局部峰，起音 = 峰前越过「底噪 + 20%」的位置' };
+  c.evidence = { events: rows, sampleRate: sr, method: `全频带、150–1000 Hz、1–4 kHz、4–12 kHz 四路 2 ms RMS 包络，取抬升 ≥ ${Y.minRiseDb ?? 8} dB 的局部峰，准点处有 ≥ 12 dB 的一下就只认它；起音 = 峰前越过「底噪 + 20%」的位置` };
   return { checks: [settle(c)] };
 }

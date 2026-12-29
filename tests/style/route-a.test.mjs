@@ -193,7 +193,6 @@ test('模版 film.json 是 v2 且自洽：画幅 1920×1080 web-1080p24、事件
   assert.ok(!('dur' in TPL) && !('size' in TPL) && !('poster' in TPL), 'v1 的 dur / size / poster 不再出现');
   const runs = NEXT.map(s => s.run.join(' '));
   assert.ok(runs.some(r => r.startsWith('beiming fonts subset')), '下一步先生成本片字体子集');
-  assert.ok(runs.some(r => /^beiming film build /.test(r)), '出片走统一入口 beiming film build');
   assert.ok(!runs.some(r => /build\.sh/.test(r)), '模版不再带 build.sh');
 });
 
@@ -342,30 +341,24 @@ test('A 模版页面入口：时间超采样切镜不串镜（24/25/30 fps），
   assert.match(drawMatch[1], /frameOf\s*\(\s*t\s*,\s*FPS\s*\)/, 'draw 回调应保持 frameOf(t, FPS) 与基线一致');
 });
 
-test('A 路线手册与模版说明对齐 build 的默认自动交付口径：区分 --final 与 --delivery-mode review', () => {
+test('A 路线手册与模版说明和 build 的放行口径一致：新片先走看片流程，用户要逐步审阅才加 --delivery-mode review', () => {
   assert.ok(buildSpec.options['--delivery-mode'], 'build 命令支持 --delivery-mode');
   assert.match(buildSpec.options['--final'].help, /--delivery-mode review/);
 
   const routeDoc = fs.readFileSync(path.join(ROOT, 'routes/a-webgl/README.md'), 'utf8');
   const tplDoc = fs.readFileSync(path.join(ROOT, 'routes/a-webgl/template/README.md'), 'utf8');
 
-  // 1. A 路线手册：不得暗示 --final 默认必拦人工前置闸，三道闸说明与表格须标明 --delivery-mode review
+  // 1. A 路线手册：样张的认可每部新片都要；小样平时由看片把关，要用户逐步审阅才加 --delivery-mode review
   assert.doesNotMatch(routeDoc, /不加\s*`--final`\s*的工作版不查闸门/, '路线手册不应暗示仅工作版不查人工前置闸');
   const gateParaMatch = /\*\*从定调到交付：三道闸\*\*[^\n]+/.exec(routeDoc);
   assert.ok(gateParaMatch, '路线手册应包含三道闸说明段');
-  assert.match(gateParaMatch[0], /--delivery-mode review/, '三道闸说明段应区分默认 --final 与 --delivery-mode review');
+  assert.match(gateParaMatch[0], /新片的 look 每部都要.*--delivery-mode review/, '三道闸说明段应写明新片的 look 每部都要，逐步审阅才加 --delivery-mode review');
   const lookRow = routeDoc.split('\n').find(l => /\*\*look 闸\*\*/.test(l));
   const animaticRow = routeDoc.split('\n').find(l => /\*\*animatic 闸\*\*/.test(l));
-  assert.ok(lookRow && /--delivery-mode review/.test(lookRow), '流程表 look 闸行应注明人工审阅模式 --delivery-mode review');
+  assert.ok(lookRow && /新片每部都要/.test(lookRow), '流程表 look 闸行应注明新片每部都要');
   assert.ok(animaticRow && /--delivery-mode review/.test(animaticRow), '流程表 animatic 闸行应注明人工审阅模式 --delivery-mode review');
 
   // 2. 模版 README：须区分默认 --final 与 --delivery-mode review
   assert.match(tplDoc, /--delivery-mode review/, '模版 README 应写明人工审阅模式需加 --delivery-mode review');
   assert.doesNotMatch(tplDoc, /不加\s*`--final`\s*是不查闸门的工作版/, '模版 README 不应暗示 --final 默认必查人工前置闸');
-
-  // 3. 新建后打印的出片那一步：须区分默认 --final 与 --delivery-mode review
-  const buildNext = NEXT.find(s => s.run.includes('build'));
-  assert.ok(buildNext, '新建后打印的步骤应包含 build');
-  assert.match(buildNext.title, /--delivery-mode review/, 'build 那一步应写明人工闸需加 --delivery-mode review');
-  assert.doesNotMatch(buildNext.title, /终渲加 --final，要先过 look 与 animatic 闸/, 'build 那一步不应写 --final 默认先过人工前置闸');
 });

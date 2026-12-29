@@ -1,7 +1,7 @@
 # 导演方法
 
 > **解决什么**：把一个需求导成一部能交付、能复核的风格化动画短片。本文规定导演工作的十步：每一步交什么、怎样算过、常见错在哪、仓库里哪件作品可以照着看，以及 A／B／C 三条路线在哪几步做法不同。
-> **按什么顺序用**：先对照 §2 的能力边界，再照 §1 的十步（加一道动态预演）走，上一步的产出物齐了再进下一步；标 ⛔ 的四个关口，在用户要逐步审片时（出片加 `--delivery-mode review`）拿到确认才往下做；默认自动交付不用停。小样怎么减负见 [README](README.md)"按规模选路径"。阐述按 [templates/TREATMENT.md](templates/TREATMENT.md) 写；画风规则按 [VISUAL-DESIGN.md](VISUAL-DESIGN.md)；"在本仓库里怎么做到"查 [craft/](craft/README.md)；时间、事件、声音的数据格式见 [PRODUCTION-SPEC.md](PRODUCTION-SPEC.md)；每一步的好例子和反例集中在 [EXEMPLARS.md](EXEMPLARS.md)。
+> **按什么顺序用**：先对照 §2 的能力边界，再照 §1 的十步（加一道动态预演）走，上一步的产出物齐了再进下一步；标 ⛔ 的四个关口都要给用户看、记下原话。新片（`beiming new` 建的）的 ⛔2 画风没点头，出不了正式版；⛔4 成片没点头，不能写「已交付」；⛔1 与 ⛔3 平时不用停下来等，用户要逐步审片时（出片加 `--delivery-mode review`），⛔3 也要拿到确认才往下做。两次确认之间由没参与制作的 agent 看片把关，规矩见 [审片总页](../../docs/creative-review/README.md)「新片的看片流程」。小样怎么减负见 [README](README.md)"按规模选路径"。阐述按 [templates/TREATMENT.md](templates/TREATMENT.md) 写；画风规则按 [VISUAL-DESIGN.md](VISUAL-DESIGN.md)；"在本仓库里怎么做到"查 [craft/](craft/README.md)；时间、事件、声音的数据格式见 [PRODUCTION-SPEC.md](PRODUCTION-SPEC.md)；每一步的好例子和反例集中在 [EXEMPLARS.md](EXEMPLARS.md)。
 > **适用**：A 北冥风格路线 · WebGL 三渲二、B 北冥原生路线 · BNE、C 北冥代码动画风格 · 86 式。路径里的 `r3d` 是上游项目名（内部目录沿用），`cases/vendor` 是第三方快照目录，都只用来定位文件，不是对外名称（`AGENTS.md:3`）。
 
 ## 0. 读前须知
@@ -34,7 +34,7 @@
 | 7.5 | 动态预演 | 由正片时间轴驱动的整片预演（占位主体、临时声）及其联系表 | `preview/`；阐述 §21 第 0 轮 | ⛔3 用户确认节奏与镜头 |
 | 8 | 声音设计 | 声音表、静默规格、"最重要的一声"、声音转场、响度目标 | 阐述 §13；`sound/cues.json` | — |
 | 9 | 字幕与标题 | 文字白名单、字体清单、读字时长表、安全区与版式数字、片名设计 | 阐述 §14；`subs/` | — |
-| 10 | 审片与返修 | 代理审片证据、人工观看记录、返修表、自检表、三种状态 | 阐述 §20–§22；`delivery/` | ⛔4 用户确认成片 |
+| 10 | 审片与返修 | 看片记录和毛病的着落、人工观看记录、返修表、自检表、三种状态 | 阐述 §20–§22；`delivery/` | ⛔4 用户确认成片 |
 
 第 6–9 步先在阐述里写成表；第 7.5 步用占位主体和临时声把第 6、7 步的表做成一条能看的整片，第 8、9 步的表可以同时起草。⛔3 之后才进入正式着色、后期、混音和字幕制作。制作中改了什么，回写阐述的"计划与实际"一节，并同步改前面的表。
 
@@ -48,7 +48,7 @@
 
 | 路线 | 已有 | 尚未接入（待实现） |
 |---|---|---|
-| A 北冥风格路线 · WebGL 三渲二 | 三维非人生物与器物的三渲二（三档分档、换色相的阴影、两种边缘光、ID 墨线、Kuwahara 笔触、纸纹颗粒，见 [craft/toon.md](craft/toon.md)）；2.5D 底板、穹顶与抠像面片（[craft/two-five-d.md](craft/two-five-d.md)）；Canvas 2D 画的人物，靠矩阵层级和点形变做有限表演（`src/girl.js`；[craft/animation.md §4.4](craft/animation.md)）；不经后期的显示层文字 | 三维人物与人脸着色（[craft/toon.md](craft/toon.md) 判据 4 末尾）；通用骨骼表演、口型、换手型（`docs/routes/beiming-style.md:42,201`）；完整人物表演（`docs/TRACKS.md:15`，T03–T08）；群体角色；点光源卡通着色（卡通材质只取第一盏平行光的方向，`engine/shade/toon.js:107-112`）；运动模糊、景深；节拍网格与事件表模块 |
+| A 北冥风格路线 · WebGL 三渲二 | 三维非人生物与器物的三渲二（三档分档、换色相的阴影、两种边缘光、ID 墨线、Kuwahara 笔触、纸纹颗粒，见 [craft/toon.md](craft/toon.md)）；2.5D 底板、穹顶与抠像面片（[craft/two-five-d.md](craft/two-five-d.md)）；Canvas 2D 画的人物，靠矩阵层级和点形变做有限表演（`src/girl.js`；[craft/animation.md §4.4](craft/animation.md)）；不经后期的显示层文字 | 三维人物与人脸着色（[craft/toon.md](craft/toon.md) 判据 4 末尾）；通用骨骼表演、口型、换手型（`docs/routes/beiming-style.md:42,201`）；完整人物表演（`docs/TRACKS.md:15`，T03–T08）；群体角色；卡通材质直接认点光源（只取第一盏平行光的方向；局部的灯用后期 `look.stage.lights`，最多四盏）；整片的运动模糊（出片命令 `beiming film build` 没有这个开关；直接调 `engine/render/still.mjs`、`video.mjs` 时加 `--samples 8 --shutter 0.5` 才有） |
 | B 北冥原生路线 · BNE | 独立 10 秒实验、资产转换与回读验证（`docs/TRACKS.md:27`） | 人物表演；原版 ID 墨线与 Kuwahara 的等价实现（`docs/TRACKS.md:29`）；GLB 不带屏幕墨线和后期（`AGENTS.md:39`） |
 | C 北冥代码动画风格 · 86 式 | 96 个历史案例的方法、阐述与源码（只读快照，`python3 tools/casebook.py restore <id>` 还原，`AGENTS.md:57`） | 不是第三套后端；新片的执行落回 A 或 B（`docs/TRACKS.md:43`） |
 
@@ -233,7 +233,7 @@
 - 写明主导方式：画面主导、节拍主导或旁白主导（[craft/animation.md §5.1](craft/animation.md)）。
 - 速度让每拍落在整帧：每拍帧数＝fps×60/BPM。24 fps 下 72／90／120／144 BPM 是 20／16／12／10 帧；96 BPM 每拍 15 帧但半拍 7.5 帧；100 BPM 每拍 14.4 帧，不落整帧。子拍也要看：90 BPM 一路到三十二分音符都是整帧。做不到时用三连音或统一取整函数，并写明误差上限（`keynote-C-kaitou/TREATMENT.md:99`；`style-09-papercut-red/TREATMENT.md:110` 写明最大误差 20.8 ms）。
 - 拍点那一帧已经是结果（撞击、落定、字落稳）；起步放在它之前（`style-34-silent-film/film.js:49-58` 字提前 3 帧落下，拍点上落稳）。
-- 至少一次明显加速、一次减速或急停、一处喘息（`$甲/DIRECTOR.md §7`）。变速写成逐拍帧数（`style-66-city-symphony/timeline.js:6-27`；`style-19-blueprint/TREATMENT.md:73`）。
+- 至少一次明显加速、一次减速或急停、一处喘息（`$甲/DIRECTOR.md §7`）。原生路线的镜头不能急停（一格之内从全速到不动，渲染程序拒绝出图），急停放在切镜上。变速写成逐拍帧数（`style-66-city-symphony/timeline.js:6-27`；`style-19-blueprint/TREATMENT.md:73`）。
 - 事件只写一处，画面、混音、字幕、核对都读它；有核对脚本：同源数值偏差 0；成片实测按 [craft/animation.md §5.7](craft/animation.md) 的同步容差表判定——声音可以比结果帧晚 0–1 帧，早于结果帧不超过约 10 ms（四方核对的写法见 `style-15-woodcut/tools/cuecheck.py:14-51`）。
 - 一次性事件对画面帧，连续节奏型对音乐网格（`keynote-B-kaitou/TREATMENT.md:86`）；"画面时刻"有定义：落定类取第一次到位那一帧，起动类取第一帧变化（`keynote-C-kaitou/TREATMENT.md:17`）。
 
@@ -254,13 +254,15 @@
 - 相机、切点、镜头时长全部取自正片的时间轴（第 7 步）；主体用占位（低 LOD、灰模、剪影或简化几何），显示层文字用占位框；后期可以全关，可以半分辨率。
 - 声音用临时声：节拍器、拍点提示音或临时配乐，按 `events.json` 落点。
 
-**怎么做（A 路线）**：在作品自己的 look 配方里加一个预演开关（例如 `?previs=1` 时把墨线、Kuwahara、纸纹、颗粒设成 false；每帧参数填 false 或 null 即关掉该道后期，`src/look.js:14`），再用现有渲染器出半分辨率整片：
+**怎么做**：四条路线都用同一条命令出整片预演，时间轴、切点、声音和正片同源；A、C、D 出半分辨率，B 用低质量档、画幅同正片：
 
 ```sh
-node engine/render/video.mjs . --size 960x520 --query previs=1 --out <输出目录>/previs.mp4
+beiming film animatic films/<名字>
 ```
 
-`--size` 必须是不小于 16 的偶数（`engine/render/page.mjs:55-63`）；`--query` 原样传给页面（`engine/render/video.mjs:14`）。预演开关要在作品里自写，一键预演工具仓库暂未提供（占位卡：一键低成本动态预演开关，只读过，尚未接入渲染）。B 路线用原生运行时的低质量档出片，同样配临时声。
+A 路线想连墨线、Kuwahara、纸纹、颗粒也关掉的，在作品自己的 look 配方里加一个预演开关（例如 `?previs=1` 时把它们设成 false；每帧参数填 false 或 null 即关掉该道后期，`src/look.js:14`），再用渲染器单出一条：`node engine/render/video.mjs . --size 960x520 --query previs=1 --out <输出目录>/previs.mp4`。
+
+`--size` 必须是不小于 16 的偶数（`engine/render/page.mjs:55-63`）；`--query` 原样传给页面（`engine/render/video.mjs:14`）。这个开关要在作品里自写（占位卡：一键低成本动态预演开关，只读过，尚未接入渲染）；这样单出的一条不进运行目录，不算小样，看片还要用 `beiming film animatic` 出的那版。
 
 **判定标准**
 
@@ -272,7 +274,9 @@ node engine/render/video.mjs . --size 960x520 --query previs=1 --out <输出目�
 
 **依据**：动态预演（animatic）是动画行业的通行做法【通用工艺】。仓库有两件技术预演作品（catalog 状态 previs：`local-tenet-highway-previs`、`local-fast5-train-previs`），说明预演是现成的工作类型，只是还没进入导演流程。`$甲/DIRECTOR.md §5` 也有"用户要分镜时出联系表、等确认"的做法。
 
-**⛔ 关口 3**：预演和联系表给用户，记下确认人、日期、原话。
+**看片**：预演（或工作版）出来以后，另找一个没参与制作的 agent 看：`beiming film review watch films/<名字>` 打包材料，它提的毛病逐条给着落，见 [审片总页](../../docs/creative-review/README.md)「新片的看片流程」。节奏不对、镜头看不懂，在这一步改最省。
+
+**⛔ 关口 3**：预演和联系表给用户看的，记下确认人、日期、原话；用户认可了，看片这一段就算过。
 
 ### 步骤 8 · 声音设计
 
@@ -312,11 +316,12 @@ node engine/render/video.mjs . --size 960x520 --query previs=1 --out <输出目�
 
 ### 步骤 10 · 审片与返修
 
-**产出物**：代理审片证据；人工观看记录（审片人、日期、看的版本、意见原话）；返修表；自检表；状态记录。
+**产出物**：看片记录和每条毛病的着落；人工观看记录（审片人、日期、看的版本、意见原话）；返修表；自检表；状态记录。
 
 **判定标准**
 
-- **代理审片（agent 做）**：运行统一 QA 门 `node tools/qa/cli.mjs report <成片>`（自动生成 `contact.jpg` 联系表，并核验 `delivery.*`、`visual.*`、`texts.*`、`plates.*`、`sync.events`），每 1–2 秒一张联系表至少看两遍；关键动作做 0.2 秒步长的帧条和 24 fps 连续帧条；切点和分段边界前后至少各 3 帧（`docs/routes/validation-and-rtx.md:321-322`），建议 6 帧；逐帧变化曲线（可用下述 ffmpeg 命令或 `beiming/observe/` 的 `sheet.mjs` / `curves.mjs` / `query.mjs`），用来找卡帧、频闪和跳拍；声画对齐图（波形或声谱叠上事件帧号，占位卡：声画对齐波形叠帧图，只读过，尚未接入渲染）；读字与安全区检查已由 `tools/qa/checks/texts.mjs` 自动化覆盖（卡片库对应条核对文字可读时长、检查文字安全区仍登记为只读占位卡）。结论只能写"代理检查通过"。这一层的帧条与联系表做法改编自 `$甲/TECHNIQUE.md §8`。
+- **先自己查一遍（做片的 agent 做）**：运行统一 QA 门 `node tools/qa/cli.mjs report <成片>`（自动生成 `contact.jpg` 联系表，并核验 `delivery.*`、`visual.*`、`texts.*`、`plates.*`、`sync.events`），每 1–2 秒一张联系表至少看两遍；关键动作做 0.2 秒步长的帧条和 24 fps 连续帧条；切点和分段边界前后至少各 3 帧（`docs/routes/validation-and-rtx.md:321-322`），建议 6 帧；逐帧变化曲线（可用下述 ffmpeg 命令或 `beiming/observe/` 的 `sheet.mjs` / `curves.mjs` / `query.mjs`），用来找卡帧、频闪和跳拍；声画对齐图（波形或声谱叠上事件帧号，占位卡：声画对齐波形叠帧图，只读过，尚未接入渲染）；读字与安全区检查已由 `tools/qa/checks/texts.mjs` 自动化覆盖（卡片库对应条核对文字可读时长、检查文字安全区仍登记为只读占位卡）。结论只能写"代理检查通过"，不给自己打分。这一层的帧条与联系表做法改编自 `$甲/TECHNIQUE.md §8`。
+- **看片（另找的 agent 做）**：正式版出来以后换一个没参与制作的 agent，先只看图说出每镜看见了什么，再对着说明逐镜答九道题；改过的地方拿修前修后的图并排再问一次。命令和规矩见 [审片总页](../../docs/creative-review/README.md)「新片的看片流程」。它的意见只是建议，不能替用户批准。
 - **人工观看（人做）**：全速、带声、从头到尾，由用户或指定审片人完成，记下原话（`AGENTS.md:38`；`docs/routes/validation-and-rtx.md:324`）。音色与混音好坏同样只能由人判断；agent 只提供响度、频谱、静默电平这些数据。agent 不得替人勾选这一项。
 - 技术检查有工具、有数字、有证据路径：帧数、时间戳、尺寸、色彩标签、黑场、代理静帧、切点对照镜头表、响度、哈希（[craft/video.md §6](craft/video.md)）。
 - 返修表六列：意见原话｜根因｜改法｜是否动拍点｜改了哪个文件｜复测数字。返修后回改阐述里所有受影响的表。
@@ -336,7 +341,7 @@ ffmpeg -hide_banner -nostats -i <成片>.mp4 -an -vf "scale=240:-2,gblur=sigma=2
 
 **仓库范例**：`style-42-tilt-shift/TREATMENT.md:104-112`（现象→根因→改法→实测，查出灯塔光锥在焦外成斑、云影要同时压天空反射）；`style-23-dataviz/TREATMENT.md:126-133`（审片意见→改法→复查实测三列）；`keynote-B-kaitou/TREATMENT.md:142-153`（"卡拍影响"列）；`ppt-jianlong/jianlong/ARCH.md` 第 11–13 节（用户一句"结尾的龙不够有张力"拆成节奏表，换旁白后逐帧比对证明只改了该改的地方）。
 
-**⛔ 关口 4**：成片、代理审片证据和自检表给用户，记下认可或否定的原话。
+**⛔ 关口 4**：送审页（成片，旁边列着毛病和着落）和自检表给用户，记下认可或否定的原话。
 
 ## 4. 交付前清单
 
@@ -347,7 +352,7 @@ ffmpeg -hide_banner -nostats -i <成片>.mp4 -an -vf "scale=240:-2,gblur=sigma=2
 - [ ] 文字全在白名单；读字时长过检或登记了例外；字体子集无缺字；世界内文字另做了可读性检查。
 - [ ] IP、品牌、事实、地图按 [VISUAL-DESIGN.md §7](VISUAL-DESIGN.md) 自查；每一件第三方作品、角色、品牌、地图数据都有权利依据，授权证据写进 CREDITS；事实片有 FACTS.md，虚构片写明"无事实陈述"。
 - [ ] 成片里没有第三方风格库的署名或水印（`$甲/AGENTS.md:16`；`ppt-jianlong/制作规范.md:170`）；工程的 CREDITS 列全第三方素材和许可；沿用了 `$甲` 代码的文件保留版权与许可声明。
-- [ ] 质检命令跑过并判定，不只打印；代理审片证据齐全。
+- [ ] 质检命令跑过并判定，不只打印；正式版另找 agent 看过，必须处置的毛病都有着落。
 - [ ] 人工全速带声观看：审片人／日期／原话（agent 不填这一项）。
 - [ ] 三种状态分开记录，附证据。
 
@@ -357,7 +362,7 @@ ffmpeg -hide_banner -nostats -i <成片>.mp4 -an -vf "scale=240:-2,gblur=sigma=2
 
 ## 6. 出处与许可
 
-- 本文十步的前五步（接需求、找对标、故事成形、写阐述、证明画风），以及步骤 2、3、5、6、8、10 的判定条目，改编自 `$甲/DIRECTOR.md`（MIT）第 1–8、10–13 节；能力边界速查、步骤 7.5 动态预演、镜头间连续性、代理审片与人工观看的划分、按规模选路径是本规范新增。本仓库 75 份自有阐述（`cases/source/*/TREATMENT.md`）与发布会、PPT 片工程文档用来补证据和反例；其中 66 个 `style-*` 案例本身是按 `$甲` 的方法、在它的固定提交运行时上做的（`THIRD-PARTY.md:10`）。全部为转述，没有复制原文。
+- 本文十步的前五步（接需求、找对标、故事成形、写阐述、证明画风），以及步骤 2、3、5、6、8、10 的判定条目，改编自 `$甲/DIRECTOR.md`（MIT）第 1–8、10–13 节；能力边界速查、步骤 7.5 动态预演、镜头间连续性、自查、看片与人工观看的划分、按规模选路径是本规范新增。本仓库 75 份自有阐述（`cases/source/*/TREATMENT.md`）与发布会、PPT 片工程文档用来补证据和反例；其中 66 个 `style-*` 案例本身是按 `$甲` 的方法、在它的固定提交运行时上做的（`THIRD-PARTY.md:10`）。全部为转述，没有复制原文。
 - `$甲` = `cases/vendor/lemo-opuscar`（风格库甲，MIT，LemoLab，固定提交 `bebbbe1a`）。本文改编或转述了它的 `DIRECTOR.md` 第 1–8、10–13 节，`TECHNIQUE.md` 第 3、8 节，`MY-STYLES.md` 第 2–4 节，`AGENTS.md:16,34`，`core/README.md:44` 的读字检查规则，`styles/silent-film/DEMO.md:26` 的一条制作记录，`styles/shadow-puppet/STYLE.md:87-91` 的原生手段名，以及 `styles/swiss-motion/STYLE.md` 的设计系统写法（经 `style-16` 间接引用）。随仓库分发时保留 `docs/rights/third-party-notices/LemoLab-MIT.txt`；单独发布本文须附该许可全文。
 - `$乙` = `cases/vendor/sy-style-100`（风格库乙，MIT，肖雄 XIAOXIONG，固定提交 `e41dee31`）。本文转述了 `styles/SKILL.md:73-82` 的 10 秒片节奏模板，以及 `industry/README.md:3`"同一风格的几条片子镜头、动效、叙事各不相同"的做法。
 - 详细出处、许可与义务见 [SOURCES.md](SOURCES.md)。快照只读，许可证与署名不得删改（`AGENTS.md:51,56`；`THIRD-PARTY.md:32-38`）。

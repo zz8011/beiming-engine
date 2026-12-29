@@ -12,12 +12,14 @@
 //   3. 按 v2 模版生成 film.json（附录 C6）：id = 名字；
 //      output 按交付档位（--profile > 模版声明 > 注册表默认 web-1080p24，D07）；没有镜头表时整片一个镜头 S1；
 //      gates 三道闸（D08）；backend、audio、style、aigc、credits 取模版声明，缺省值由注册表的 templateDefaults 补齐；
+//      写上 flow = 1（走看片流程），配一份空白需求文件 brief.md，每个镜头的 purpose 放一句占位话；这两样写好之前不出整片；
 //      模版里有 dur / fps / size（v1 写法）时保留为兼容镜像，数值按 output 重写。
 //      档位帧率与模版不同时，镜头、事件、停顿、海报帧按帧率比例换算（按节拍写的事件无法换算，拒绝并说明）。
 //   4. 模版带字体文件而同目录没有许可文本时：字体与仓库 fonts/ 里的同一份 → 附上 fonts/LICENSE.md；否则退出 4。
 //   5. 有作品描述校验器 engine/production/film.js 时，在暂存目录上跑 `film.js check --json`：不过退出 4、不留目录；
 //      校验器自身出错退出 1、超时（--check-timeout，默认 60 秒）退出 124（不放过没校验的作品）；--dry-run 不写任何文件，也就不调用校验器。
-//   6. 下一步命令取模版 film.json 的 next，没有就取注册表这条路线的 next（生成的 film.json 里不保留 next）；做片目录里去掉仓库规范检查那一步。
+//   6. 下一步那一句和 film status 说的是同一句（engine/production/brief.js）；出画面前要先跑的准备命令取模版 film.json 的 next，
+//      没有就取注册表这条路线的 next（生成的 film.json 里不保留 next）；做片目录里去掉仓库规范检查那一步。
 //   7. 模版用到、本机还没有的共享底板与参考图先取回来（安装包不带图，tools/plates/fetch.mjs）；取不到退出 3，什么都不写。
 // 不改模版、不渲染、不覆盖已有目录；--dry-run 不写仓库里的任何文件。
 import { spawn } from 'node:child_process';
@@ -28,6 +30,7 @@ import { fileURLToPath } from 'node:url';
 import { CliError, defineCommand, isMain, runCli, sha256, suggest } from '../core/foundation/cli.mjs';
 import { RESTORE, expandSteps, filmVars, formatStep, loadRegistry, readRegistry, validateRegistry } from './lib/routes.mjs';
 import { DEFAULT_PROFILE, loadProfiles } from '../engine/production/profiles.mjs';
+import { BRIEF_FILE, PURPOSE_PLACEHOLDER, briefTemplate, writeNext, writtenProblems } from '../engine/production/brief.js';
 import { filmJsonProblems, findPlaceholders, formatFilmJson, nameProblem, titleProblem } from './lib/filmspec.mjs';
 import { parseFilmDocument } from '../core/foundation/film-json.mjs';
 import { applyWebgpuScaffold } from './lib/webgpu-scaffold.mjs';
@@ -220,9 +223,9 @@ function buildFilm({ tpl, timing, route, name, title, profile, profileFromOpt, b
   const film = { schemaVersion: 2 };
   if (tpl.$comment !== undefined) film.$comment = tpl.$comment;
   else if (mirrors.length) film.$comment = `${mirrors.join(' / ')} 是 v1 兼容镜像：现有出片脚本还在读，数值与 output 一致；改时长或画幅时两处一起改（beiming film check 会核对）`;
-  Object.assign(film, { id: name, title, route: route.id, backend });
+  Object.assign(film, { flow: 1, id: name, title, route: route.id, backend });
   film.output = { profile: profile.id, width: profile.width, height: profile.height, fps: profile.fps, frameCount };
-  film.shots = Array.isArray(tpl.shots) && tpl.shots.length ? clone(tpl.shots) : [{ id: 'S1', in: 0, out: frameCount }];
+  film.shots = (Array.isArray(tpl.shots) && tpl.shots.length ? clone(tpl.shots) : [{ id: 'S1', in: 0, out: frameCount }]).map(s => ({ ...s, purpose: s.purpose ?? PURPOSE_PLACEHOLDER }));
   film.events = Array.isArray(tpl.events) ? clone(tpl.events) : [];
   for (const k of ['holds', 'drive', 'timeline']) if (tpl[k] !== undefined) film[k] = clone(tpl[k]);
   const audio = pickAudio(tpl, route, files, warn);
@@ -234,7 +237,8 @@ function buildFilm({ tpl, timing, route, name, title, profile, profileFromOpt, b
   film.credits = clone(tpl.credits ?? d.credits ?? []);
   film.aigc = clone(aigc);
   film.gates = tpl.gates ? clone(tpl.gates) : { look: 'required', animatic: 'required', final: 'required' };
-  for (const k of ['docs', 'methodRefs', 'native', 'cuecheck', 'entry', 'notes']) if (tpl[k] !== undefined) film[k] = clone(tpl[k]);
+  film.docs = { ...clone(tpl.docs ?? {}), brief: BRIEF_FILE };
+  for (const k of ['methodRefs', 'native', 'cuecheck', 'entry', 'notes']) if (tpl[k] !== undefined) film[k] = clone(tpl[k]);
   if (tpl.posterFrame !== undefined) film.posterFrame = tpl.posterFrame;
   // 模版自己的扩展字段原样带上（作品描述校验器会对不认识的字段给提示）
   for (const [k, v] of Object.entries(tpl)) if (!consumed.has(k)) film[k] = clone(v);
@@ -402,7 +406,8 @@ async function run(ctx) {
   const repoFonts = new Map();
   const fontsDir = path.join(ROOT, 'fonts');
   if (fs.existsSync(fontsDir)) for (const f of fs.readdirSync(fontsDir)) if (FONT_EXT.has(path.extname(f).toLowerCase())) repoFonts.set(sha256(fs.readFileSync(path.join(fontsDir, f))), f);
-  const extra = [];
+  const brief = briefTemplate({ title, route: route.label });
+  const extra = [{ rel: BRIEF_FILE, mode: 0o644, out: Buffer.from(brief, 'utf8') }];
   for (const f of planned.filter(x => FONT_EXT.has(path.extname(x.rel).toLowerCase()))) {
     const dir = path.posix.dirname(f.rel);
     if (planned.some(x => path.posix.dirname(x.rel) === dir && LICENSE_RE.test(path.posix.basename(x.rel))) || extra.some(x => path.posix.dirname(x.rel) === dir)) continue;
@@ -432,6 +437,7 @@ async function run(ctx) {
     files: fileList.map(f => ({ ...f, action: opts['dry-run'] ? 'create' : 'created' })),
     filmJson: film,
     notes,
+    flow: { next: writeNext(dirRel, writtenProblems(dst, film, brief)) },
     next: steps.map(s => ({ stage: s.stage, title: s.title, argv: s.argv, env: s.env, requires: s.requires, output: s.output, display: s.command, notes: s.notes })),
     validation: null,
   };
@@ -445,11 +451,13 @@ async function run(ctx) {
     if (opts['dry-run'] && images.length) lines.push(`  先取回 ${images.length} 张共享图：${images.join('、')}`);
     if (opts['dry-run']) for (const f of fileList) lines.push(`  + ${f.path}（${f.size} 字节）`);
     else lines.push(`  写入 ${fileList.length} 个文件`);
-    lines.push(`下一步（在${packaged ? '做片目录' : '仓库根目录'}里执行）：`);
+    lines.push(`下一步：${data.flow.next}`);
+    if (steps.length) lines.push(`出画面前先跑这几步（在${packaged ? '做片目录' : '仓库根目录'}里执行）：`);
     steps.forEach((s, i) => {
       lines.push(`  ${i + 1}. ${s.title}`, `     ${s.command}`);
       for (const n of s.notes) lines.push(`     ${n}`);
     });
+    lines.push(`之后每一步做完都会说下一步做什么，随时能看：beiming film status ${dirRel}`);
     lines.push(`路线手册：${route.manual}；产物只写到 ${dirRel}/out/（不提交）。`);
     return lines.join('\n');
   };
@@ -506,7 +514,7 @@ async function run(ctx) {
 
 export const command = defineCommand({
   name: 'new-film',
-  summary: '从路线模版新建一部作品：复制 routes/<路线>/template 到 films/<名字>/，生成并校验 film.json v2，打印下一步命令',
+  summary: '从路线模版新建一部作品：复制 routes/<路线>/template 到 films/<名字>/，生成并校验 film.json v2，配一份空白需求文件 brief.md，打印下一步',
   usage: ['node tools/new-film.mjs <路线> <名字> [--title 片名] [--profile 档位] [--backend 后端] [--dry-run] [--json]', 'beiming new <路线> <名字> [选项]'],
   description: () => {
     const { raw } = readRegistry(ROOT);
@@ -524,7 +532,7 @@ export const command = defineCommand({
     title: { type: 'string', arg: '<片名>', describe: '片名，默认等于名字；不能含 " \' ` \\ < >', example: '破晓' },
     profile: { type: 'string', arg: '<档位>', describe: '交付档位，默认取模版声明的，否则 web-1080p24（D07）', example: 'vertical-1080x1920-30' },
     backend: { type: 'string', arg: '<后端>', describe: '渲染后端（默认取模版声明的；A、C 可选 webgpu 生成同源离屏作品，D12）', example: 'webgpu' },
-    'dry-run': { type: 'boolean', describe: '只列出将要写的文件、film.json 与下一步命令，不写任何文件（也不调用校验器）' },
+    'dry-run': { type: 'boolean', describe: '只列出将要写的文件、film.json 与下一步，不写任何文件（也不调用校验器）' },
     'check-timeout': { type: 'number', arg: '<秒>', describe: `作品描述校验器的超时，默认 ${VALIDATOR_TIMEOUT_S} 秒；超时退出 124`, min: 0.1, example: '120' },
   },
   examples: [

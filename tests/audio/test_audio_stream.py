@@ -11,6 +11,8 @@
   · 内存：tests/audio/longmix_probe.py 合成整条混音（三层底层、几百个音效、旁白让路、分块母带、写盘），60 秒与 180 秒两次的峰值
     内存差按秒算的斜率 × 600 秒加上 180 秒的读数要 < 1.5 GB；设 BEIMING_TEST_SLOW=1 时另外真跑 600 秒（约 30 秒、临时写约 0.9 GB）。
 """
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -59,6 +61,23 @@ class Equivalence(unittest.TestCase):
         y = hot.copy()
         S.limit(y, -1.0, look=0.004, rel=0.10, chunk_s=3.3)
         self.assertLess(float(np.abs(y - ref).max()), 1e-10)      # 分块只改变均值滤波的求和顺序（实测约 1e-12）
+
+    def test_loudness_to_says_when_the_loudest_hit_is_pushed_back(self):
+        """整段很轻、只有一下很响：定响度会把那一下压回去一大截，两种混音写法都要说一声；平稳的声音不出声。"""
+        SR = dsp.SR
+        n = SR * 4
+        quiet = 0.01 * np.random.default_rng(1).standard_normal((n, 2))
+        quiet[2 * SR:2 * SR + 2400] += 0.9 * np.exp(-np.arange(2400) / 400.0)[:, None]
+        even = 0.2 * np.sin(2 * np.pi * 300 * np.arange(n) / SR)[:, None] * np.ones((1, 2))
+        for name, to in (('mixing', mixing.loudness_to), ('stream', S.loudness_to)):
+            said = []
+            for x in (quiet, even):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    to(x.copy(), -14.0, -1.5)
+                said.append(err.getvalue())
+            self.assertRegex(said[0], r'\[提醒\] .*被压回 \d+\.\d dB', name)
+            self.assertEqual(said[1], '', name)
 
     def test_limiter_release_state_carries_over_quiet_plateaus(self):
         """稀疏响声之间的安静平台（瞬时增益恒为 1.0）：释放尾巴 v < 1.0 跨块带过去，平台段从这份状态继续释放，

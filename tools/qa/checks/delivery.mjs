@@ -222,10 +222,13 @@ export async function runDelivery({ input, profile, film = null, timeoutMs }) {
   if (a) {
     try {
       const L = await measureLoudness(input, { timeoutMs });
-      loud.value = `${L.integrated.toFixed(1)} LUFS`;
+      const silent = L.integrated < -69;   // 无声片出片时放的是一条静音音轨
+      loud.value = silent ? '音轨是静音' : `${L.integrated.toFixed(1)} LUFS`;
       loud.evidence = { integrated: L.integrated, lra: L.lra, maxMomentary: L.maxMomentary, maxShortTerm: L.maxShortTerm, gateThreshold: L.threshold };
       const dev = L.integrated - profile.audio.integratedLufs;
-      if (Math.abs(dev) > profile.audio.lufsTolerance + 1e-9) {
+      if (silent) {
+        if (profile.audio.required) finding(loud, { key: 'silent', message: '音轨是静音', hint: '检查声音脚本有没有写进东西；本来就是无声片，在 film.json 写 audio.mode = "none"' });
+      } else if (Math.abs(dev) > profile.audio.lufsTolerance + 1e-9) {
         finding(loud, { key: 'integrated', message: `积分响度 ${L.integrated.toFixed(1)} LUFS，偏离目标 ${dev > 0 ? '+' : ''}${dev.toFixed(1)} LU`, hint: '在混音阶段按 BS.1770 算好增益；封装时不要再跑 loudnorm（会把 −14.1 压成 −14.9，见 routes/directing/craft/video.md §5.8）' });
       }
       tp.value = `${Number.isFinite(L.truePeak) ? L.truePeak.toFixed(1) : '−∞'} dBTP`;

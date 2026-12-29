@@ -19,7 +19,7 @@ import { exec as rawExec, isolatedEnv, killAll } from '../../tools/film/lib/proc
 import { fileHash, hashJson, hashTree, rel } from '../../tools/film/lib/repo.mjs';
 import { createRunDir } from '../../tools/film/lib/rundir.mjs';
 import { loadFilm } from '../../tools/film/lib/spec.mjs';
-import { openSession, closeSession, addOutput, planSession } from '../../tools/film/lib/session.mjs';
+import { openSession, closeSession, addOutput } from '../../tools/film/lib/session.mjs';
 import { runSteps } from '../../tools/film/lib/pipeline.mjs';
 import { deliverSteps } from '../../tools/film/lib/deliver.mjs';
 import { createPathtraceStep, pathtraceSteps, renderPathtraceFrames } from '../../tools/film/lib/pathtrace-steps.mjs';
@@ -83,7 +83,7 @@ function writeTestPng(file, W, H, frame, hideTexts) {
       let pr = r, pg = g, pb = b;
       if (x >= barX && x < barX + 64) { pr += 55; pg += 45; pb += 35; }
       if (!hideTexts && shot2 && x >= tx0 && x < tx1 && y >= ty0 && y < ty1) {
-        const stripe = ((x + y) % 7) !== 0;
+        const stripe = (x + y) % 7 < 3;   // 笔画占四成多，和真字差不多
         if (stripe) { pr = 242; pg = 245; pb = 250; }
       }
       const p = row + 1 + x * 3;
@@ -118,9 +118,19 @@ if (sub === 'serve' && process.argv[2] === '--presets') {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000);
     }
     const job = JSON.parse(line);
+    // 自写的着色代码有语法错：渲染程序去掉它们照样画、照样应答成功，只在错误输出里说一句。MOCK_PT_DROPPED_LATE：应答先到、那句话后到
+    const dropped = () => {
+      if (job.state?.frame !== Number(process.env.MOCK_PT_DROPPED_AT)) return;
+      const nap = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 80);   // 真渲一帧要几十毫秒，前后两帧不会挤在一起
+      nap();
+      fs.writeSync(2, "[game error] this scene's material, volume or geometry functions do not compile, so it is drawn without them: the kernel's WESL: error: chars 9..10: unexpected token \`identifier \`o\`\`, expected \`;\`\\n    --> package::kernel:1131:5\\n     |\\n1131 |     o.base = vec3<f32>(n);\\n     |     ^ chars 9..10\\n");
+      nap();
+    };
+    if (!process.env.MOCK_PT_DROPPED_LATE) dropped();
     fs.appendFileSync(CALLS, JSON.stringify(job) + '\\n');
     writeTestPng(job.out, job.width, job.height, job.state?.frame ?? 0, Boolean(job.state?.hideTexts));
     process.stdout.write(JSON.stringify({ id: job.id, ok: true, stats: { timings_ms: { trace_ms: 4.2 } } }) + '\\n');
+    if (process.env.MOCK_PT_DROPPED_LATE) dropped();
   }
   process.exit(0);
 }
@@ -374,7 +384,7 @@ test('film.json 写了 fonts 的 D 作品：本机没取过片名字体时，开
   const f = createTempRouteDFilm(`pt-font-${process.pid}`, { fonts: [{ family: 'Noto Sans SC', source: 'noto-sans-sc', weight: 600 }] });
   try {
     process.env.BEIMING_FONT_CACHE = tmp;
-    assert.throws(() => planSession({ kind: 'build', filmArg: f.dir, opts: {} }), e => e.exitCode === 3 && e.short === 'title-font' && /--only noto-sans-sc/.test(e.hint));
+    await assert.rejects(openSession({ command: 'build', kind: 'build', filmArg: f.dir, opts: {} }), e => e.exitCode === 3 && e.short === 'title-font' && /--only noto-sans-sc/.test(e.hint));
     assert.ok(!fs.existsSync(path.join(f.dir, 'out')));
   } finally {
     if (before === undefined) delete process.env.BEIMING_FONT_CACHE; else process.env.BEIMING_FONT_CACHE = before;
@@ -560,7 +570,7 @@ async function withRealBundler(fn) {
   };
   try {
     setScene(REAL_SCENE);
-    await fn({ setScene, setFilm, build, stills, outRoot });
+    await fn({ dir: f.dir, setScene, setFilm, build, stills, outRoot, calls: () => mock.readCalls() });
   } finally {
     f.cleanup();
     await fsRetryRm(tmp, { recursive: true, force: true });
@@ -593,6 +603,19 @@ test('真打包器：场景代码、片名、种子、画质预设、降噪、�
     assert.equal((await build()).rendered, 36, `只改了${what}`);
   }
   assert.equal((await build({ width: 80 })).rendered, 36, '只改了画面尺寸');
+}));
+
+test('真打包器：只改镜头说明、需求文件、文档位置，静帧和成片都一帧不重渲', () => withRealBundler(async ({ dir, setFilm, build, stills }) => {
+  assert.equal((await stills([6, 24])).rendered, 2);
+  assert.equal((await build()).rendered, 34);
+  setFilm(film => { Object.assign(film, { flow: 1, docs: { brief: 'brief.md' } }).shots[1].purpose = '铭牌从黑里亮起来'; });
+  fs.writeFileSync(path.join(dir, 'brief.md'), '# 需求\n');
+  assert.equal((await stills([6, 24])).rendered, 0);
+  assert.equal((await build()).rendered, 0);
+  // 声音脚本也改了：场景要重新打包，打出来的包里没有说明，帧照样沿用
+  fs.writeFileSync(path.join(dir, 'mix.py'), '# 配乐轻一点\n');
+  setFilm(film => { film.shots[1].purpose = '铭牌从黑里慢慢亮起来'; });
+  assert.equal((await build()).rendered, 0);
 }));
 
 test('真打包器：场景代码自己读采样数，或看不出读没读，改 shotSpp 就全片重渲', () => withRealBundler(async ({ setScene, setFilm, build }) => {
@@ -668,6 +691,28 @@ test('真打包器：渲到一半停下，渲好的帧下次接着用，只渲�
   assert.equal((await build({ width: 80 })).rendered, 36);
 }));
 
+// 那句话走错误输出、应答走标准输出，两条管子谁先到都不能让画错的帧留下来
+for (const late of [false, true]) {
+  test(`真打包器：自写着色代码有语法错，渲染程序去掉它们照样画（那句话比应答${late ? '晚' : '早'}到）：当场停、说出是哪一行，这一批一张也不进缓存和成片`, () => withRealBundler(async ({ stills, build, outRoot }) => {
+    const failed = e => e.exitCode === 1 && e.short === 'pathtrace-job-failed'
+      && /渲不出来：自写的着色代码有语法错：unexpected token `identifier `o``（出错的那一行：o\.base = vec3<f32>\(n\);；也可能是它上一行少了分号或括号）/.test(e.message);
+    const kept = () => fs.readdirSync(outRoot, { recursive: true }).filter(n => /pt-frames.*\.png$|video\.mp4$/.test(n));
+    assert.equal((await stills([20])).rendered, 1);
+    process.env.MOCK_PT_DROPPED_AT = 22;
+    if (late) process.env.MOCK_PT_DROPPED_LATE = 1;
+    try {
+      // 第 22 帧排第一：应答一到就存；只有它一张：应答收齐了那句话才到；排在后面：先攒着，停下时才存。每次都是接着上一次再渲
+      for (const frames of [[22, 23], [22], [20, 21, 22, 23]]) {
+        await assert.rejects(() => stills(frames), e => failed(e) && (late || e.message.includes('第 22 帧')));
+        assert.deepEqual(kept(), []);
+      }
+      await assert.rejects(() => build(), failed);
+      assert.deepEqual(kept(), []);
+    } finally { delete process.env.MOCK_PT_DROPPED_AT; delete process.env.MOCK_PT_DROPPED_LATE; }
+    assert.equal((await stills([20, 21, 22, 23])).rendered, 4, '出过错的那一批，一张也不接着用');
+  }));
+}
+
 test('真打包器：按新采样数渲好的帧，写进缓存时中途停掉，之后不会被当成原来采样数的帧', () => withRealBundler(async ({ setFilm, build, stills, outRoot }) => {
   const frames = [12, 13, 14];
   for (const interrupted of [() => stills(frames), () => build()]) {
@@ -683,4 +728,73 @@ test('真打包器：按新采样数渲好的帧，写进缓存时中途停掉�
     setFilm(film => { film.pathtrace.shotSpp.S02 = 48; });
     assert.equal((await stills(frames)).rendered, 3);
   }
+}));
+
+// 画面依赖前面帧的场景：有逐帧出生的粒子、逐帧累加，或者场景代码看物理推到哪了
+const frameScene = body => REAL_SCENE.replace('renderFrame() {}', `renderFrame(f) { ${body} }`);
+const SPAWN_SCENE = frameScene('if (f > 0 && f <= 20) globalThis.__engine?.particlesSpawn(1, []);');
+const ACCUMULATE_SCENE = REAL_SCENE.replace('scene: {}, camera: {}, renderFrame() {},', 'scene: { x: 0 }, camera: {}, renderFrame() { this.scene.x += 1; },');
+const warmFrames = jobs => jobs.filter(j => j.width === 64 && j.spp === 1).map(j => j.state.frame);
+const range = n => Array.from({ length: n }, (_, f) => f);
+for (const [what, scene] of [['逐帧出生的粒子', SPAWN_SCENE], ['逐帧累加', ACCUMULATE_SCENE],
+  ['第 0 帧推一下', frameScene("if (f === 0) globalThis.__engine?.physics('impulse', { body: 1 });")],
+  ['镜头跟着物理物体', frameScene('globalThis.__engine?.physicsPoses?.();')],
+  ['落地才亮灯', frameScene("globalThis.__engine?.physics('contacts', {});")]]) {
+  test(`真打包器：${what}的场景单抽一帧，先按顺序补跑前面的帧，补的帧不进缓存、不算渲了几帧`, () => withRealBundler(async ({ setScene, stills, calls, outRoot }) => {
+    setScene(scene);
+    assert.equal((await stills([9])).rendered, 1);
+    const jobs = calls();
+    assert.deepEqual(jobs.map(j => j.state.frame), range(10));
+    assert.deepEqual(warmFrames(jobs), range(9));
+    const [key] = fs.readdirSync(path.join(outRoot, 'cache', 'pt-frames'));
+    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(outRoot, 'cache', 'pt-frames', key, 'spp.json'), 'utf8'))), ['9']);
+    assert.equal((await stills([9])).rendered, 0);
+    assert.deepEqual(calls(), []);
+  }));
+}
+
+test('真打包器：画面只由帧号决定的场景不补帧', () => withRealBundler(async ({ setScene, stills, calls }) => {
+  setScene(REAL_SCENE.replace('scene: {}, camera: {}, renderFrame() {},', 'scene: { x: 0 }, camera: {}, renderFrame(f) { this.scene.x = f * 2; },'));
+  await stills([9]);
+  assert.deepEqual(calls().map(j => j.state.frame), [9]);
+}));
+
+// 两个镜头各画各的：水面只在 S01（第 0–11 帧）里更新，切走就藏起来，停在第 11 帧的样子
+const TWO_SHOT_SCENE = REAL_SCENE.replace('renderFrame() {}', `renderFrame(f) {
+  const e = globalThis.__engine;
+  if (!e) return;
+  if (!this.made) { this.made = true; e.material(1, { color: [0, 0, 0] }); e.object(2, { name: 'water', parent: null, kind: 'mesh', geometry: 1, material: 1 }); }
+  e.visible(2, f < 12);
+  if (f < 12) e.material(1, { color: [f, 0, 0] });
+}`);
+test('真打包器：别的镜头里藏起来的东西停在哪一帧，不算依赖前面的帧', () => withRealBundler(async ({ setScene, stills, calls }) => {
+  setScene(TWO_SHOT_SCENE);
+  await stills([20]);
+  assert.deepEqual(calls().map(j => j.state.frame), [20]);
+}));
+
+test('真打包器：打开了就不再关上的东西，倒着跑会不一样，要从头跑', () => withRealBundler(async ({ setScene, stills, calls }) => {
+  setScene(TWO_SHOT_SCENE.replace('e.visible(2, f < 12);', 'this.open ||= f >= 12; e.visible(2, !!this.open);'));
+  await stills([20]);
+  assert.deepEqual(calls().map(j => j.state.frame), range(21));
+}));
+
+test('真打包器：中途打开、过几帧又关上的东西也认得出来，不管落在哪几帧', () => withRealBundler(async ({ setScene, stills, calls }) => {
+  setScene(TWO_SHOT_SCENE.replace('e.visible(2, f < 12);', 'if (f === 15) this.on = true; if (f === 18) this.on = false; e.visible(2, !!this.on);'));
+  await stills([16]);
+  assert.deepEqual(calls().map(j => j.state.frame), range(17));
+}));
+
+test('真打包器：要从头跑的片子渲到一半停下，接着渲时从第 0 帧补过来', () => withRealBundler(async ({ setScene, build }) => {
+  setScene(SPAWN_SCENE);
+  process.env.MOCK_PT_DIE_AFTER = 10;
+  try { await assert.rejects(() => build()); } finally { delete process.env.MOCK_PT_DIE_AFTER; }
+  const { jobs } = await build();
+  // 成片帧一个渲染进程：第 0–9 帧已经有了，只补跑；文字对照帧另起一个进程，也从第 0 帧补到它
+  const main = jobs.slice(0, 36);
+  assert.deepEqual(main.map(j => j.state.frame), range(36));
+  assert.deepEqual(warmFrames(main), range(10));
+  const contrast = jobs.slice(36);
+  assert.equal(contrast.filter(j => j.state.hideTexts).length, 1);
+  assert.deepEqual(contrast.map(j => j.state.frame), range(contrast.length));
 }));

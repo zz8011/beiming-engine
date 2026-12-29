@@ -25,6 +25,14 @@ function boxBlur(src, dst, tmp, w, h) {
   }
 }
 
+const BAR_WIDTH = 0.06; // 竖着的东西最宽算到画宽的 6%（1080p 约 115 px）；再宽的（楼、门）两条边离得远，照样报出来请人看
+
+/** 每一列最长的一段连续命中：add(x, y, hit) 逐行喂，best / end 是长度和最后一行。 */
+function columnRuns(w) {
+  const run = new Uint16Array(w), best = new Uint16Array(w), end = new Uint16Array(w);
+  return { best, end, add(x, y, hit) { if (!hit) run[x] = 0; else if (++run[x] > best[x]) { best[x] = run[x]; end[x] = y; } } };
+}
+
 export function createAnalyzer({ w, h, visual, clearLuma = 0 }) {
   const N = w * h;
   const gx = 16, gy = Math.max(4, Math.round(16 * h / w));
@@ -109,24 +117,33 @@ export function createAnalyzer({ w, h, visual, clearLuma = 0 }) {
           }
         }
       }
-      // 笔直竖边：每行取横向梯度的局部极大点，再看同一列（±1）连续多少行都有
-      const g = 10, minRun = Math.round(visual.edgeLineMinFrac * h);
-      const colRun = new Uint16Array(w), best = new Uint16Array(w), bestEnd = new Uint16Array(w);
-      const edge = new Uint8Array(w);
+      // 笔直竖边：每行取横向梯度的局部极大点，再看同一列（±1）连续多少行都有。
+      // 截断边只有一侧有东西；树干、桅杆、灯柱、门框是一明一暗两条边挨着并排走，明变暗、暗变明分开数，用来认出它们
+      const g = 10, minRun = Math.round(visual.edgeLineMinFrac * h), bar = Math.round(w * BAR_WIDTH);
+      const [any, up, down] = [columnRuns(w), columnRuns(w), columnRuns(w)];
+      const edge = new Int8Array(w);
       for (let y = 0; y < h; y++) {
         const o = y * w;
         edge.fill(0);
         for (let x = 2; x < w - 2; x++) {
-          const d = Math.abs(blur1[o + x + 1] - blur1[o + x - 1]);
-          if (d >= g && d >= Math.abs(blur1[o + x] - blur1[o + x - 2]) && d >= Math.abs(blur1[o + x + 2] - blur1[o + x])) edge[x] = 1;
+          const step = blur1[o + x + 1] - blur1[o + x - 1], d = Math.abs(step);
+          if (d >= g && d >= Math.abs(blur1[o + x] - blur1[o + x - 2]) && d >= Math.abs(blur1[o + x + 2] - blur1[o + x])) edge[x] = step > 0 ? 1 : -1;
         }
         for (let x = 3; x < w - 3; x++) {
-          if (edge[x - 1] || edge[x] || edge[x + 1]) { colRun[x]++; if (colRun[x] > best[x]) { best[x] = colRun[x]; bestEnd[x] = y; } }
-          else colRun[x] = 0;
+          const a = edge[x - 1], b = edge[x], c = edge[x + 1];
+          any.add(x, y, a || b || c); up.add(x, y, a > 0 || b > 0 || c > 0); down.add(x, y, a < 0 || b < 0 || c < 0);
         }
       }
+      const { best, end } = any;
       for (let x = 3; x < w - 3; x++) {
-        if (best[x] >= minRun && best[x] >= best[x - 1] && best[x] > best[x + 1]) S.lines.push({ frame: i, x, run: best[x], y1: bestEnd[x] + 1, y0: bestEnd[x] + 1 - best[x] });
+        if (best[x] < minRun || best[x] < best[x - 1] || best[x] <= best[x + 1]) continue;
+        const y1 = end[x] + 1, y0 = y1 - best[x], other = up.best[x] >= down.best[x] ? down : up;
+        // shortcut: 离得不到 6% 画宽的两条反向边就当一根竖着的东西，底板之间的窄缝、紧挨着竖物的截断边也会放过；真片里漏过一次再细分
+        let paired = false;
+        for (let k = Math.max(3, x - bar); k <= Math.min(w - 4, x + bar) && !paired; k++) {
+          paired = Math.min(y1, other.end[k] + 1) - Math.max(y0, other.end[k] + 1 - other.best[k]) >= best[x] / 2;
+        }
+        if (!paired) S.lines.push({ frame: i, x, run: best[x], y1, y0 });
       }
       S.n = i + 1;
     },

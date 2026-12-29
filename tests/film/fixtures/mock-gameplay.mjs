@@ -4,7 +4,7 @@ export const defineGame = game => game;
 export function installNodeHost(game) {
   let built, state = { ...game.state }, time = 0;
   const tx = { set(k, v) { state[k] = v; } };
-  const sync = () => { globalThis.__engine.object(1, JSON.stringify(built.scene)); };
+  const sync = () => { globalThis.__engine.object(1, { name: 'scene', parent: null, scene: JSON.stringify(built.scene) }); };
   const show = () => { game.frame?.({ state, time, scene: built.scene }); sync(); };
   globalThis.__threert = {
     setup() { built = game.setup({}); show(); },

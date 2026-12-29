@@ -11,7 +11,7 @@
 //   schemaVersion 1、kind、final、status、outcome、projectId、shotId（整片 film）、route、backend、sourceCommit、dirty、argv、rerun、
 //   tools{node,playwright,browser,ffmpeg,python?,r3d?}、actualDevice、actualGraphicsBackend、actualEncoder、softwareFallback、
 //   profile、expected、output{path,sha256,width,height,fps,frames,pixFmt,color,audio}、outputs[{path,sha256,kind}]、
-//   frameHashes（解码后的逐帧 md5）、timing{步骤: 秒}、steps[]、technicalAcceptance{status, evidence[], by}、
+//   frameHashes（解码后的逐帧 md5）、audioHash（声音解码后的 md5，没有音轨是 null）、timing{步骤: 秒}、steps[]、technicalAcceptance{status, evidence[], by}、
 //   creativeAcceptance{status, reviews[]}、gates、warnings[]、notes[]、error、legacyRestored[]、repoTouched[]
 // status 用 RenderResult 的取值，含义与校验器一致（validateRenderResult）：
 //   passed   技术验收通过：build 由机器 QA 门（P07）判定；stills / render / animatic 不是交付件，由编排器核对规格（帧数、画幅、帧率、音轨）
@@ -32,6 +32,7 @@ import { preflight as envPreflight } from '../../env/preflight.mjs';
 import { USAGE_RECEIPT_ENV, writeUsageReceipt } from '../../../engine/render/lib/usage.mjs';
 import { OUTPUTS_MANIFEST_ENV, SAME_PRESS_MS } from '../../../core/foundation/cli.mjs';
 import { fontsCheck } from './fonts.mjs';
+import { soundPrecheck } from './early-checks.mjs';
 import { pythonEnv } from '../../../core/foundation/python.mjs';
 import { findSh, shFix } from '../../env/lib/sh.mjs';
 import { loadFilm, cutsOf, resolveRenderer } from './spec.mjs';
@@ -133,7 +134,7 @@ export function parseGpu(s) {
   return { device: device || s, backend: backend ? `WebGL2 / ANGLE ${backend}` : 'WebGL2 / ANGLE' };
 }
 
-// 开运行目录之前的全部检查与换算：作品描述、页面目录、本片字体子集（A）、--size / --final、交付档位、B 路线的档位一致性、--audio、本次规格
+// 开运行目录之前的全部检查与换算：作品描述、页面目录、--size / --final、交付档位、B 路线的档位一致性、--audio、本次规格
 // （画幅、帧率、帧数、镜头表）。不写任何文件、不起进程：用法或契约有问题都在这里抛（退出码 2 / 4），
 // build 的 --waive 在它之后才写审片记录，所以用法错误不会留下记录。
 export function planSession({ kind, filmArg, opts }) {
@@ -162,8 +163,6 @@ export function planSession({ kind, filmArg, opts }) {
     const rr = path.relative(fs.realpathSync(ROOT), real);
     if (rr.startsWith('..') || path.isAbsolute(rr)) throw new FilmError(EXIT.USAGE, 'native-outside', `B 路线作品目录的真实位置不在仓库里（${real}）：原生运行时按真实路径打包 film.tsx，../../engine/native 会找不到`, '把作品目录本身放进仓库的 films/ 下（不要用指向仓库外的链接）');
   }
-  const fonts = fontsCheck(film);
-  if (fonts && !fonts.ok) throw new FilmError(fonts.exitCode, fonts.code, fonts.message, fonts.hint);
   if (opts.size && opts.final) throw new FilmError(EXIT.USAGE, 'size-final', '--final 只按交付档位出片，不能再用 --size 改画幅', '要别的画幅就换档位：--profile <档位>');
   const size = opts.size ? parseSize(opts.size) : null;
   if (size && film.route === 'b') throw new FilmError(EXIT.USAGE, 'size-native', 'B 路线的画幅来自 film.json（native.mjs 与 film.tsx 都读它），不能用 --size 覆盖', '改 film.json 的 size');
@@ -209,25 +208,36 @@ export function planSession({ kind, filmArg, opts }) {
   }
   const cuts = cutsOf(shots);
   const newShotsById = new Map(shots.map(s => [s.id, s]));
-  const markFrames = [...new Set(film.events.map(e => mapTimelineFrame(e.frame, {
-    origShots: audioFirst ? film.shots : [],
-    newShotsById: audioFirst ? newShotsById : new Map(),
-    k,
-    frames,
-    isEnd: false,
-  })).filter(f => f >= 0 && f < frames))];
+  const events = film.events.map(e => ({
+    id: e.id,
+    frame: mapTimelineFrame(e.frame, {
+      origShots: audioFirst ? film.shots : [],
+      newShotsById: audioFirst ? newShotsById : new Map(),
+      k,
+      frames,
+      isEnd: false,
+    }),
+  })).filter(e => e.frame >= 0 && e.frame < frames);
+  const markFrames = [...new Set(events.map(e => e.frame))];
   const outRoot = opts.outRoot ? path.resolve(opts.outRoot) : film.outRoot;
   // --size 改了画幅的 build 是工作版、不是交付件：交付 QA 按档位查画幅必然不过，所以不跑，只核对规格（见 commands/build.mjs）
   const sizeWork = kind === 'build' && !!size;
   if (sizeWork) warnings.push({ code: 'size-not-deliverable', message: `按 --size ${size[0]}x${size[1]} 改了画幅：这是工作版，不是交付件——不跑机器 QA（档位 ${profile.id} 要 ${profile.baseWidth}×${profile.baseHeight}），只核对帧数、画幅、帧率与音轨；要交付请换档位：--profile <档位>` });
   // 本次规格与 film.json 不同、又要交给机器 QA 的（页面型路线的 build），或启用 --audio-first 改写了镜头/总帧数：开运行目录后写生效描述
   const effective = kind === 'build' && film.route !== 'b' && (Boolean(audioFirst) || (!sizeWork && differs(film, { width, height, fps, frames })));
-  return { film, profile, width, height, fps, frames, shots, cuts, markFrames, query, audio, audioFirst, outRoot, size, sizeWork, effective, warnings, notes };
+  return { film, profile, width, height, fps, frames, shots, cuts, events, markFrames, query, audio, audioFirst, outRoot, size, sizeWork, effective, warnings, notes };
+}
+
+/** 本片字体子集没生成或过期就退出。和 planSession 分开：新片要先判流程，需求都没写就不必先报缺字体。 */
+export function assertFonts(film) {
+  const fonts = fontsCheck(film);
+  if (fonts && !fonts.ok) throw new FilmError(fonts.exitCode, fonts.code, fonts.message, fonts.hint);
 }
 
 export async function openSession({ command, kind, filmArg, opts, plan = null, preflightFn = preflight }) {
   const p = plan || planSession({ kind, filmArg, opts });
-  const { film, profile, width, height, fps, frames, shots, cuts, markFrames, query, audio, outRoot, warnings, notes } = p;
+  const { film, profile, width, height, fps, frames, shots, cuts, events, markFrames, query, audio, outRoot, warnings, notes } = p;
+  assertFonts(film);
 
   const repoBefore = repoSnapshot();
   const lock = acquireLock(outRoot, { command, kind }, warnings);
@@ -247,10 +257,12 @@ export async function openSession({ command, kind, filmArg, opts, plan = null, p
   const sh = findSh({ env: process.env });
 
   const ctx = {
-    command, kind, final: !!opts.final, opts, film, profile, width, height, fps, frames, shots, cuts, markFrames, query, audio,
+    command, kind, final: !!opts.final, opts, film, profile, width, height, fps, frames, shots, cuts, events, markFrames, query, audio,
     outRoot, run, lock, pyInfo: py, python: py.cmd, pythonArgs: py.args, pythonExe: py.executable, sh: sh.path, tools, git, env, usageReceiptFile, warnings, notes, startedAt: new Date().toISOString(), repoBefore,
     art: {}, meta: {}, steps: [], timing: {}, qa: null, technical: null, gpu: null, nativeDevice: null, r3d: null, ptRuntime: null, outputs: [],
     sizeWork: !!p.sizeWork, filmEffective: null,
+    // 混音一出来就查声画（engine/render/build.mjs 的 mix、B 的 prepare 调）
+    afterMix: soundPrecheck,
     legacy: new Legacy(path.join(run.work, 'legacy-backup')), media, rel, hashTree, hashJson, fileHash, supports,
     log: m => process.stderr.write(`${m}\n`),
     warn: (code, message) => { warnings.push({ code, message }); process.stderr.write(`[警告] ${message}\n`); },
@@ -435,7 +447,7 @@ export function runJsonBody(ctx, extra = {}) {
     actualEncoder: encoderOf(ctx),
     softwareFallback: Boolean(nd?.software) || SOFTWARE.test(String(ctx.gpu || '')),
     profile: { id: ctx.profile.id, source: ctx.profile.source, width: ctx.width, height: ctx.height, fps: ctx.fps, lufs: ctx.profile.lufs, lufsTol: ctx.profile.lufsTol, truePeak: ctx.profile.truePeak, ...(ctx.profile.sizeOverride ? { sizeOverride: true } : {}), ...(ctx.profile.custom ? { custom: true, base: ctx.profile.base } : {}) },
-    expected: { frames: ctx.frames, width: ctx.width, height: ctx.height, fps: ctx.fps, shots: ctx.shots.filter(s => !s.implicit).map(s => ({ id: s.id, in: s.in, out: s.out })), cuts: ctx.cuts },
+    expected: { frames: ctx.frames, width: ctx.width, height: ctx.height, fps: ctx.fps, shots: ctx.shots.filter(s => !s.implicit).map(s => ({ id: s.id, in: s.in, out: s.out })), cuts: ctx.cuts, events: ctx.events },
     // 本次规格与 film.json 不同时交给机器 QA 的作品描述（运行目录里的 film.effective.json）；与 film.json 一致时为 null，QA 直接读 film.json
     filmEffective: ctx.filmEffective ? { path: rel(ctx.filmEffective.path), sha256: ctx.filmEffective.sha256, from: rel(ctx.filmEffective.from), fromSha256: ctx.filmEffective.fromSha256, profile: ctx.filmEffective.profile, changes: ctx.filmEffective.changes } : null,
     deliverable: ctx.kind === 'build' && !ctx.sizeWork,
@@ -527,7 +539,7 @@ async function selfValidate(ctx, body) {
 
 // 接了逐帧显卡秒计量的命令，全仓库只在这里登记：登记了的命令在信封里报 data.cost（含确认一帧都没渲时的 0），
 // 量不准时报 data.costGap（缺口的原因，远程派发据此把这一轮标为用量不完整、进待补账，见 tools/remote/agent.mjs）；
-// 没登记的命令（check、qa、review……，不渲帧）二者都不带。
+// 没登记的命令（check、qa、review……，不出帧；D 路线 check 试渲的小图也不计）二者都不带。
 export const METERED_COMMANDS = Object.freeze({
   build: '出片（render --final 不给帧段时同此）',
   animatic: '预演',

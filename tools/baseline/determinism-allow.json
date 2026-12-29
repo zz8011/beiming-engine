@@ -1,5 +1,5 @@
 {
-  "说明": "确定性静态扫描的存量登记（tools/baseline/lib/scan.mjs）。只减不增：新代码一律不许用 Math.random / Date.now / performance.now / new Date；真要计时，在同一行写 // determinism-ok: <理由>。每条写明为什么暂时允许、由谁来修。match 是对该行代码的正则。",
+  "说明": "确定性静态扫描的存量登记（engine/production/determinism-scan.mjs）。只减不增：新代码一律不许用 Math.random / Date.now / performance.now / new Date；真要计时，在同一行写 // determinism-ok: <理由>。每条写明为什么暂时允许、由谁来修。match 是对该行代码的正则。",
   "allow": [
     {
       "file": "films/beiming-10s/src/kun_bronze.js",

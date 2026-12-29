@@ -1,13 +1,13 @@
 # D · 北冥光追 · 物理路径追踪
 
-终渲默认自动交付模式：`beiming film build films/<名字> --final` 无需 look / animatic 用户原话，机器 QA 照常执行。需要逐步人工审阅时加 `--delivery-mode review`，沿用 look → animatic → final 记录；只有真实成片认可才可写 accepted。
+正式出片（`beiming film build films/<名字> --final`）：`beiming new` 新建的片子要先走完看片流程才放行——写好需求和每镜说明，用户认可样张，小样有人看过、毛病都有着落；走到哪一步、下一步做什么，`beiming film status films/<名字>` 随时会说，规矩见 [审片总页](../../docs/creative-review/README.md)「新片的看片流程」。没有流程标记的老作品照旧直接出。用户要逐步审阅的加 `--delivery-mode review`，look、animatic 都等用户认可。机器 QA 哪一种都必过；只有用户认可了真实成片才可写 accepted。
 
 > 路线手册。第一次进仓库、要用这条路线做片，读完这一份就能开工；四条路线怎么选见 [routes/README.md](../README.md)。
 > 导演方法、画面规范与六章工艺在 [routes/directing/](../directing/README.md)，这里只写 D 路线怎么落地，不重复它们。
 
 ## 这条路线是什么
 
-**北冥光追 · 物理路径追踪**（`d-pathtrace`）是本仓库基于硬件光追与 Compute BVH 回退的**确定性物理三维出片路线**：多次弹射全局光照（GI）、面光源软阴影、各向异性拉丝金属与清漆镜面、体积雾与粒子火球、三维微晶 HUD 同场解算，由热驻留进程直出无损 8-bit BT.709 PNG 序列交 `engine/render/lib/mux.mjs` 一次封装成片，不经无头浏览器二次翻拍。
+**北冥光追 · 物理路径追踪**（`d-pathtrace`）是本仓库基于硬件光追与 Compute BVH 回退的**确定性物理三维出片路线**：多次弹射全局光照（GI）、面光源软阴影、拉丝金属（自写材质）与清漆镜面、体积雾与粒子火球、三维微晶 HUD 同场解算，由热驻留进程直出无损 8-bit BT.709 PNG 序列交 `engine/render/lib/mux.mjs` 一次封装成片，不经无头浏览器二次翻拍。
 
 - **开源与商业可用**：底层调用第三方开源运行时 `ThreeRT`（`meshy-dev/ThreeRT`，**MIT 许可**；可选启用 Intel Open Image Denoise `Apache-2.0` 降噪），不带 FSL 竞争性使用限制，可合法用于自制影片与商业交付（决定 D13）。运行时可执行文件放仓库外缓存或由 `BEIMING_PT_BIN` 指向，经 `engine/pathtrace/runtime.lock.json` 锁定版本与 `sha256`，不把二进制或 Rust / WGSL 源码提交进 git（决定 D10）。
 - **纯帧号确定性**：场景入口 `scene.ts` 经 `definePathtraceFilm` 按整数帧 `frame` 纯函数求值（`evaluation: "absolute"`），单帧抽检、分段续跑、多机分片逐像素一致。
@@ -31,20 +31,22 @@ $env:BEIMING_PT_BIN = "$HOME\.cache\beiming\pathtrace\0.1.1-beiming.1\bin\threer
 beiming doctor --route d
 ```
 
-新建作品，按 look → animatic → final（决定 D08）推进：
+新建作品，按样张 → 小样 → 看片 → 正式版（决定 D08）推进：
 
 ```bash
 beiming new d my-film --title 我的短片              # 从 routes/d-pathtrace/template 生成 films/my-film/（film.json v2）
 beiming fonts fetch --only noto-sans-sc            # 每个做片文件夹第一次：取片名用的开源字体（约 18 MB，进 .cache/fonts/，不进 git），取过就跳过
-beiming film check films/my-film                   # 只读检查：film.json、pathtrace 字段、镜头表、事件表、片名字体里有没有这些字、闸门
-beiming film stills films/my-film                  # 风格关键帧 + 联系表 → 给用户定画风（look 闸）
-beiming film animatic films/my-film                # 半分辨率 4 SPP 动态预演（带混音）→ 给用户定节奏（animatic 闸）
-beiming film build films/my-film                   # 工作版整片：打包 → 探测 → 混音 → 光追逐帧 → 封装 → 机器 QA
-beiming film build films/my-film --final           # 终渲（默认自动交付，机器 QA 必过；启用 look / animatic 人工前置闸加 --delivery-mode review）
-beiming film status films/my-film                  # 查看闸门、最近运行与下一步
+beiming film check films/my-film                   # 只读检查：film.json、pathtrace 字段、镜头表、事件表、片名字体里有没有这些字、字有没有按 ctx.hideTexts 藏掉、停留和安全区、闸门
+beiming film stills films/my-film                  # 样张 + 联系表 → 给用户看，认可按原话记（look 闸）
+                                                   # 再往下之前，写好 brief.md 和 film.json 里每镜的 purpose
+beiming film animatic films/my-film                # 小样：半分辨率 4 SPP 动态预演（带混音）
+beiming film review watch films/my-film            # 另找一个没参与制作的 agent 看片；答卷、着落敲什么它会接着说
+beiming film build films/my-film                   # 工作版整片，也能当小样：打包 → 探测 → 混音 → 光追逐帧 → 封装 → 机器 QA
+beiming film build films/my-film --final           # 正式出片：看片走完才放行，机器 QA 必过
+beiming film status films/my-film                  # 任何时候：走到哪一步、下一步做什么
 ```
 
-要逐步请用户审片时（`--delivery-mode review`），每道闸都停下来请用户看；用户原话用 `beiming film review approve <闸> films/my-film --quote "<用户原话>" --source "<出处>" --reviewer "<审阅人>"` 记录。**agent 不得自己批准闸门**，代理自查结论用 `review note` 记为 `comment`。「已交付」「用户已认可」只在 `status` 显示 `accepted` 时写。要让另一台大显卡的机器终渲：作品放在引擎仓库里的，用 `node tools/remote/cli.mjs render <机器名> films/my-film`，不写私有传输脚本；从 npm 装的，在那台机器上也运行一次 `beiming setup`，把 `films/my-film/` 拷过去再出。那台机器也要取一次片名字体。
+用户要逐步审片时（`--delivery-mode review`），每道闸都停下来请用户看；用户原话用 `beiming film review approve <闸> films/my-film --quote "<用户原话>" --source "<出处>" --reviewer "<审阅人>"` 记录。**agent 不得自己批准闸门**；看片的答卷由 `review answer` 记，做片的 agent 自己的备注用 `review note` 记。「已交付」「用户已认可」只在 `status` 显示 `accepted` 时写。要让另一台大显卡的机器终渲：作品放在引擎仓库里的，用 `node tools/remote/cli.mjs render <机器名> films/my-film`，不写私有传输脚本；从 npm 装的，在那台机器上也运行一次 `beiming setup`，把 `films/my-film/` 拷过去再出。那台机器也要取一次片名字体。
 
 ## 一部作品的目录
 
@@ -58,13 +60,16 @@ films/<名字>/
   TREATMENT.md    导演阐述：规格头、三候选结构、弧线、视觉系统、镜头表、节拍表、Cue map、声音设计与自检记录
   README.md       本片改哪里、怎么出片
   assets/         本片自有贴图或离线生成的微晶 HUD 纹理（可选，5 MiB 以内）
-  review/         三道闸门的用户审阅记录（film review 生成，随作品提交）；runs/ 是每版终渲的摘要（build --final 生成，随作品提交）
+  brief.md        需求六节：需求原文、给谁看、规格、路线、画风、素材授权；写好才出整片
+  review/         用户的原话、看片的答卷和毛病的着落（film review 生成，随作品提交）；runs/ 是每版终渲的摘要（build --final 生成，随作品提交）
   out/<run-id>/   出片产物（master.mp4、web.mp4、poster.jpg、contact.jpg、player.html、run.json、qa/report.json），永不提交
 ```
 
-运行目录 `out/<run-id>/` 内：`work/scene.bundle.js` 是 `esbuild` 打包出的单文件场景，`work/scene.render.js` 是它去掉渲染时没读过的采样数后、供 `threert-render serve` 的 QuickJS 环境热加载的那份，`work/texts.json` 是探测阶段导出的逐帧三维文字像素包围盒；帧序列按场景哈希缓存在 `out/cache/pt-frames/`：只改采样数（`spp`、`shotSpp`），采样数没变的帧直接硬链接复用；先用 `beiming film stills` 或 `beiming film render films/<名> --shot S02` 渲好的帧，出成片时照用；渲到一半停下（Ctrl+C、出错、断电），渲好的帧也留着，再跑同一条命令只渲剩下的。场景代码或 `film.json` 的其他内容（包括署名、音量这类不影响画面的）改了，全片重渲；渲染时场景代码自己读了的采样数改了，也全片重渲，先单独渲好的帧也可能用不上。
+运行目录 `out/<run-id>/` 内：`work/scene.bundle.js` 是 `esbuild` 打包出的单文件场景，`work/scene.render.js` 是它去掉渲染时没读过的采样数后、供 `threert-render serve` 的 QuickJS 环境热加载的那份，`work/texts.json` 是探测阶段导出的逐帧三维文字像素包围盒；帧序列按场景哈希缓存在 `out/cache/pt-frames/`：只改采样数（`spp`、`shotSpp`），采样数没变的帧直接硬链接复用；先用 `beiming film stills` 或 `beiming film render films/<名> --shot S02` 渲好的帧，出成片时照用；渲到一半停下（Ctrl+C、出错、断电），渲好的帧也留着，再跑同一条命令只渲剩下的；自写的着色代码有语法错的例外，那份场景渲出来的图是错的，一张不留。场景代码或 `film.json` 的其他内容（包括署名、音量这类不影响画面的）改了，全片重渲，只改镜头说明、需求文件不重渲；渲染时场景代码自己读了的采样数改了，也全片重渲，先单独渲好的帧也可能用不上。
 
 ## 能力清单
+
+想做写实画面，先看 [写实画面能用什么、怎么写](LOOKDEV.md)：能照抄的代码按“想要什么效果”排，还有一张写了没用的表。
 
 | 领域 | 模块与原语 | 能做什么 |
 |---|---|---|
@@ -73,12 +78,13 @@ films/<名字>/
 | 三维纳米晶圆 HUD | `engine/pathtrace/hud.js`（`createWaferHudMaterial`） | 自动注入 `o.base = vec3<f32>(0.0); o.specular = 0.0;` WGSL 材质并约束厚度 `z ≤ 0.0015`，强聚光灯扫过前景时暗底零泛白、广角零百叶窗拉伸 |
 | 片名真字 | `engine/pathtrace/title.mjs`，场景里从工厂函数的 `title` 参数拿 | 打包时按 `film.json` 的 `title` 和 `fonts` 第一项画好字形，随场景包走；改了片名或字体重新出片就跟着变，质检用同一个函数核对画面上真是这行字 |
 | 实心倒角与基础几何 | `@threert/scene`（`BoxGeometry`、`CylinderGeometry`、`PlaneGeometry`、`RingGeometry`、`OctahedronGeometry`、`BufferGeometry`） | 硬表面工业体块、多边形内缩斜切倒角（bevel crown + armor）、精密刻度环与承力构件 |
-| 物理金属与程序化 WGSL | `MeshStandardMaterial`、`MeshPhysicalMaterial`、`MaterialFunction` | 各向异性拉丝钨钢、清漆镜面黑曜石、自发光熔核；用 WGSL 字符串按世界坐标 `i.wp` 或 `i.uv` 实时计算六角晶格、CNC 刀纹与解析天幕 |
-| 物理光源与环境天幕 | `RectAreaLight`、`SpotLight`、`DirectionalLight`、`PointLight`、`SkyGradient` | 影棚柔光箱面光源软阴影、窄束高光灯刃（Light-Wand）、双色追光灯阵、零散射噪点的解析天幕环境光 |
-| 体积与粒子奇观 | `FogVolume`、`SparkBurst`、`Fireball`、`WaterBody`、`Debris` | 局部体积雾、锻造飞溅火花束、热核火球、物理折射水面与刚体碎屑（均由帧号确定性驱动） |
+| 物理金属与程序化 WGSL | `MeshStandardMaterial`、`MeshPhysicalMaterial`、`MaterialFunction` | 清漆镜面黑曜石、自发光熔核、玻璃、贴图；拉丝钨钢这类拉丝感要自己用 WGSL 写（`anisotropy` 不起作用）；用 WGSL 字符串按世界坐标 `i.wp` 或 `i.uv` 实时计算六角晶格、CNC 刀纹与解析天幕 |
+| 物理光源与环境天幕 | `RectAreaLight`、`SpotLight`、`DirectionalLight`、`PointLight`、`SkyAtmosphere`、`SkyGradient` | 影棚柔光箱面光源软阴影、窄束高光灯刃（Light-Wand）、双色追光灯阵、太阳加物理天空、零散射噪点的解析天幕环境光（天空环境图 `HDRIEnvironment` 不支持） |
+| 体积与粒子奇观 | `FogVolume`、`HomogeneousVolume`、`SmokeColumn`、`SparkBurst`、`Fireball`、`RainCurtain`、`WaterBody`、`Debris` | 局部体积雾、光柱、烟、雨、锻造飞溅火花束、热核火球、物理折射水面与刚体碎屑（按帧号驱动，单抽一帧和整片一致） |
+| 模型与物理 | `GLTFModel`、`LatheGeometry`、`InstancedMesh`、`physics`、`GpuParticles` | 现成模型和骨骼动画、旋转体、大量重复件、刚体、有状态粒子 |
 | 声音合成与拍点核对 | `engine/audio/`（`dsp`、`mixing`、`meter`、`foley`、`director`、`cuecheck`） | 48 kHz 程序化金属瞬态、低频腔体共鸣、感知响度归一（−14 LUFS）与事件结果帧起音自检 |
 
-**未实现**（不要报告成已有）：A 路线的屏幕空间 ID 墨线与 Kuwahara 纸纹后期尚未合入 `threert-render` 的 16-bit 分层通道（`--channels` 在规划中，见 [工程规格书](../../docs/routes/pathtrace.md)）；封装前叠合透明页面字幕层（`pathtrace.overlay: "page"`）尚未实现，当前仅支持 `"none"`（片名用 `title`；别的字自备字形贴图，贴在 `createWaferHudMaterial` 的平板上）；复杂蒙皮角色骨骼 IK 表演请选 B 路线。
+**未实现**（不要报告成已有）：A 路线的屏幕空间 ID 墨线与 Kuwahara 纸纹后期尚未合入 `threert-render` 的 16-bit 分层通道（`--channels` 在规划中，见 [工程规格书](../../docs/routes/pathtrace.md)）；封装前叠合透明页面字幕层（`pathtrace.overlay: "page"`）尚未实现，当前仅支持 `"none"`（片名用 `title`；别的字自备字形贴图，贴在 `createWaferHudMaterial` 的平板上）；模型自带的骨骼动画能播，复杂蒙皮角色骨骼 IK 表演请选 B 路线；动态模糊、通透感（次表面）没有。
 
 ## 契约
 
@@ -116,6 +122,7 @@ films/<名字>/
    titleTex.wrap = 'clamp';
    const titleGlyphs = new Mesh(new PlaneGeometry(1, 1), createWaferHudMaterial(titleTex, { boost: 32, scanSpeed: 0 }));
    titleGlyphs.movable = true;
+   titleGlyphs.castShadow = false;   // 挂在镜头前的牌子不往场景里投影
    scene.add(titleGlyphs);
    ```
 
@@ -139,7 +146,7 @@ films/<名字>/
 
 1. **暗底三维晶圆零冲灰（`o.base = 0; o.specular = 0;`）**：标准 PBR 电介质表面默认带约 `4%` 菲涅尔镜面反射（`F0 ≈ 0.04`）。当前景掠过数千坎德拉的近距聚光灯或柔光箱时，普通暗色贴图面片会被洗成一片灰白并投下硬影。所有深色 HUD 晶片与解析背景板统一注入 `o.base = vec3<f32>(0.0); o.specular = 0.0;`，只由 `o.emissive` 输出纯净发光字形与刻度。
 2. **近裁面附着件厚度锁 `z ≤ 1.5 mm`**：用 `placeInCameraFrustum` 挂在镜头前的边框、刻度条或铭牌，局部 Z 厚度必须 `≤ 0.0015` 米（`1.5 mm`）。超过 `5 mm` 的薄盒在广角视锥边缘会被透视拉出明显的侧壁百叶窗伪影，遮挡主视觉。
-3. **解析天幕优先，按镜头预算 SPP**：大面积远景渐变、日冕环与星盘背景优先用 `SkyGradient` 或纯解析 `MaterialFunction`（0 散射噪点，`24–32 SPP` 即丝滑干净）；随机步进的 `FogVolume` 只放在需要体积光束的局部空间，并通过 `pathtrace.shotSpp` 单独给重散射或终局微距亮相镜头升采样（如 `48–96 SPP`），把整片渲染耗时压在数十秒级。
+3. **解析天幕优先，按镜头预算 SPP**：大面积远景渐变、日冕环与星盘背景优先用 `SkyGradient` 或纯解析 `MaterialFunction`（0 散射噪点，`24–32 SPP` 即丝滑干净）；随机步进的体积（光束用 `HomogeneousVolume`，局部薄雾用 `FogVolume`）只放在需要的局部空间，并通过 `pathtrace.shotSpp` 单独给重散射或终局微距亮相镜头升采样（如 `48–96 SPP`），把整片渲染耗时压在数十秒级。
 
 ## 验收
 
@@ -147,7 +154,7 @@ films/<名字>/
 2. **统一出片与机器 QA 硬门**：`beiming film build films/<名>` 退出码 `0`，运行目录生成 `master.mp4`、`web.mp4`、`poster.jpg`、`contact.jpg`、`run.json` 与 `qa/report.json`（交付规格、BT.709 `tv` 四项色彩标签、−14 LUFS 响度与真峰值、黑场/静帧/闪帧/切点、文字安全区与对比度、片名真的画在画面上、声画同步全部通过）。
 3. **确定性与接缝一致性**：同一提交连续两次 `build --no-cache` 解码帧哈希（`framemd5`）逐帧一致；`beiming film render films/<名> --shot S02` 局部重渲与全量渲染在切点前后逐像素一致。
 4. **仓库护栏与合规扫描**（作品放在引擎仓库里才要）：`npm run check:repo -- --only route-d` 与 `npm run comp:scan` 退出码 `0`。
-5. **人工审片（D08）**：机器 QA 通过只代表「代理检查通过」；全速带声观看整片并按 [RUBRIC.md](../../docs/quality/RUBRIC.md) 记下用户原话批准 `final` 闸后，才可写「已交付 / 用户已认可」。
+5. **看片与人工审片（D08）**：机器 QA 通过只代表「代理检查通过」；另找一个没参与制作的 agent 看过正式版，再由用户全速带声看完整片，记下原话批准 `final` 闸，才可写「已交付 / 用户已认可」。
 
 ## 边界与常见坑
 
@@ -155,7 +162,7 @@ films/<名字>/
 - **忘记设 `.movable = true` 导致画面静止**：静态网格在首帧建好加速结构后默认固定；逐帧运动的物体、相机附着件与穿梭灯光必须在 `setup` 阶段显式标 `.movable = true`。
 - **长片名读不完**：片名太长会整行缩小，不会出画；但片名所在的镜头默认只有 1.5 秒，超过 12 个字质检的 `texts.duration` 就不通过（每个字至少 0.12 秒）。把这个镜头放长就行，例如 30 个字要 3.6 秒，也就是 87 帧，在做片文件夹的根目录运行 `node engine/production/film.js retime films/my-film --shot S02 --length 87 --write`。字多就小（1080p 横屏 26 个字时约 26 像素高）：字重别超过 600，「鬣」「矗」这样笔画特别密的字会糊在一起。质检只管写的是不是这个字，不管清不清楚；长得很像的错字（「果」画成「杲」、「雪」画成「雷」）也不是每次都认得出，大约十个里漏一个，字高不到 20 像素（720p 横屏 22 个字以上、1080p 横屏 33 个字以上）时漏得最多，又粗又窄的 Barlow Condensed Black 里「e」和「o」这类字母也常认错，都要自己看成片。
 - **`shotSpp` 写了帧号报错**：`shotSpp` 的键只能写 `shots[]` 里存在的镜头 ID（如 `"S02": 48`），写 `"36-72"` 或加 `startFrame` 会被校验器按非法时间字段直接拒绝（exit 4）。
-- **禁止跨帧累加可变状态与 `Math.random()`**：`renderFrame` 内用 `let angle += 0.02` 或 `Math.random()` 会让 `stills` 抽帧、分段续跑与 `animatic` 画面彻底错位；随机抖动与粒子相位一律用 `frameSeed(film.pathtrace.seed, frame)` 或纯解析函数。
+- **不用 `Math.random()`，累加能不写就不写**：随机抖动与粒子相位用 `frameSeed(film.pathtrace.seed, frame)` 或纯解析函数。`angle += 0.02` 这种累加出得对（`film check` 认得出，抽帧、续跑时先从第 0 帧跑过来），但抽帧变慢，而且同一帧里 `renderFrame` 会跑两遍，累加的量也是两份。
 - **降噪器如实记录**：`runtime.lock.json` 的 `oidn` 布尔值必须如实反映二进制是否真实链接了 Open Image Denoise；`denoise: "auto"` 在无 OIDN 环境下自动退回内置引导降噪，不伪造运行记录。
 - **命名与 AI 标识（D04、D11、D13）**：对外只写「北冥光追 · 物理路径追踪」，产品与路线名不带 `RTX`，不用 `ThreeRT` 命名目录、文件、脚本或环境变量；含 AI 生成贴图时在 `film.json` 如实填 `aigc.contains: true`。
 

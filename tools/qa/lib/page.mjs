@@ -9,7 +9,7 @@
 //   screenshotSet(h, f, fps)                  → { on, text, layer }（PNG）：同一帧照常、只关文字、关文字并藏掉显示层各截一张无损图
 //   samplePlates(h, frames, { fps })          → [{ f, plates: [贴图面片] }]（openPage 要带 shimThree: true）
 /* global window, document, innerWidth, innerHeight */ // 只在 page.evaluate 传进浏览器的函数里用
-import { PROBE, THREE_MODULE, threeShim } from '../../../engine/render/lib/page-probe.mjs';
+import { PROBE, THREE_MODULE, pageHint, threeShim } from '../../../engine/render/lib/page-probe.mjs';
 export { PROBE, THREE_MODULE, threeShim, fontInventory } from '../../../engine/render/lib/page-probe.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -17,6 +17,23 @@ import path from 'node:path';
 import { QaError, EXIT, onCleanup, withTimeout, usageError } from './cli-kit.mjs';
 import { checkRecordHash } from './probe.mjs';
 import { resolveAngle, chromeArgs as gpuChromeArgs, chromeExecutable } from '../../../engine/render/lib/gpu.mjs';
+
+// 画布遇到不认识的颜色一声不吭，接着用上一次的颜色：检查时替它说一声（每个写法只说一次）
+const COLOR_WATCH = () => {
+  const told = new Set();
+  for (const Ctx of [window.CanvasRenderingContext2D, window.OffscreenCanvasRenderingContext2D].filter(Boolean)) {
+    for (const name of ['fillStyle', 'strokeStyle', 'shadowColor']) {
+      const own = Object.getOwnPropertyDescriptor(Ctx.prototype, name);
+      Object.defineProperty(Ctx.prototype, name, { ...own, set(v) {
+        if ((v === null || typeof v !== 'object') && !told.has(v) && !window.CSS.supports('color', String(v))) {
+          told.add(v);
+          console.warn(`[提醒] 画布不认识这个颜色：${v}（${name}），画出来的还是上一次的颜色`);
+        }
+        own.set.call(this, v);
+      } });
+    }
+  }
+};
 
 export function readPageRecord(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
@@ -105,7 +122,11 @@ export async function openPage({ root, pageDir, width, height, fps, profileId, r
     const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 });
     const externalRequests = [], pageErrors = [], consoleErrors = [];
     page.on('pageerror', e => pageErrors.push(String(e.message || e).slice(0, 400)));
-    page.on('console', m => { if (m.type() === 'error') consoleErrors.push(m.text().slice(0, 300)); });
+    page.on('console', m => {
+      if (m.type() === 'error') consoleErrors.push(m.text().slice(0, 300));
+      const hint = pageHint(m.type(), m.text());
+      if (hint) console.error(`[提醒] ${hint}`);   // film check 按这个开头收（tools/film/lib/early-checks.mjs）
+    });
     await page.route('**/*', route => {
       const u = route.request().url();
       if (u.startsWith(origin + '/') || u.startsWith('data:') || u.startsWith('blob:')) return route.continue();
@@ -113,6 +134,7 @@ export async function openPage({ root, pageDir, width, height, fps, profileId, r
       return route.abort();
     });
     await page.addInitScript(PROBE, { fps, width, height, profile: profileId });
+    await page.addInitScript(COLOR_WATCH);
     const url = `${origin}/${relDir ? relDir.split(path.sep).map(encodeURIComponent).join('/') + '/' : ''}index.html`;
     await page.goto(url, { timeout: readyTimeoutMs }).catch(e => { throw new QaError('page.load', `页面打不开：${e.message.split('\n')[0]}`, { exitCode: EXIT.RUNTIME }); });
     const t0 = Date.now();

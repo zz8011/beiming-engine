@@ -131,6 +131,17 @@ test('FX22 片段补丁没命中直接抛错：inject / patchVertex / quantizeSh
   assert.throws(() => depth.onBeforeCompile(shaderOf(THREE.ShaderLib.depth, x => x.replace('#include <begin_vertex>', THREE.ShaderChunk.begin_vertex))), missing('#include <begin_vertex>'));
 });
 
+test('投影跟着顶点钩子走：用到 vNormal、顶点色这些名字的补上；没用到的着色器一字不变', () => {
+  const depth = hooks => { const d = makeDepthMaterial({ hooks, who: 't' }), sh = { uniforms: {}, defines: {}, vertexShader: THREE.ShaderLib.depth.vertexShader }; d.onBeforeCompile(sh); return { d, text: sh.vertexShader }; };
+  const plain = depth({ vertexBegin: '// color 只在注释里\ntransformed.y += 0.1;\n', vertexNormal: 'objectNormal.y += 1.0;\n', vertexColors: true });
+  assert.equal(plain.text, patchVertex(THREE.ShaderLib.depth.vertexShader, { vertexBegin: '// color 只在注释里\ntransformed.y += 0.1;\n' }, {}, 't'));
+  assert.equal(plain.d.vertexColors, false);
+  const grass = depth({ vertexBegin: 'transformed.x += color.r * vNormal.y;\n', vertexNormal: 'objectNormal.y += 1.0;\n', vertexColors: true });
+  assert.equal(grass.d.vertexColors, true, '不开顶点色，着色器里没有 color 这个名字');
+  assert.match(grass.text, /vec3 vNormal, vToonObj;[^]*<begin_vertex>[^]*<beginnormal_vertex>\nobjectNormal\.y \+= 1\.0;[^]*vNormal = normalize[^]*transformed\.x \+= color\.r/);
+  assert.notEqual(grass.d.customProgramCacheKey(), plain.d.customProgramCacheKey());
+});
+
 test('FX22 投影量化只认对拍过的投影块原文（three r170 / r187 发行包里的）：这段文本怎么改都报错，不交出漏换了返回的着色器', () => {
   const frag = THREE.ShaderLib.toon.fragmentShader, keep = THREE.ShaderChunk.shadowmap_pars_fragment, RET = 'return mix( 1.0, shadow, shadowIntensity );';
   const out = chunk => { THREE.ShaderChunk.shadowmap_pars_fragment = chunk; return quantizeShadow(frag, 'a', 'b', 'fx22'); };

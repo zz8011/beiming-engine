@@ -1,6 +1,7 @@
 // 北冥仓库 · 出片编排 · 媒体工具（全部经 FFmpeg / ffprobe，路径与参数都不经 shell）：
 //   probe(file)                  ffprobe 完整解码计数：{ width, height, fps, frames, duration, pixFmt, color{range,space,transfer,primaries}, audio{codec,rate,channels}|null }
 //   framemd5(file)               解码后逐帧 md5（写进 run.json 的 frameHashes，复现时逐帧比对）
+//   audioMd5(file)               声音解码后的 md5（写进 run.json 的 audioHash，「声音改没改」看它；四条路线同一个写法）
 //   videoStreamSha256(exec, file) 视频首流码流 SHA-256（与 engine/render/lib/video-stream-hash.mjs 同口径，不受容器元数据修改影响）
 //   extractFrames(file, frames, dir)   一次解码按帧号取出 PNG（联系表、海报只用本次运行的帧；按色彩标记精确换算成 RGB）
 //   encodeWeb({ src, audioFrom, out, fps })   网页版：H.264 High@4.1、GOP 2 秒、faststart；色彩一次性转成 BT.709 有限范围并写全四个标签；
@@ -92,6 +93,11 @@ export async function framemd5(exec, file) {
   }
 }
 
+export async function audioMd5(exec, file) {
+  const r = await exec(FFMPEG(), ['-hide_banner', '-loglevel', 'error', '-i', file, '-map', '0:a:0', '-f', 'md5', '-'], { label: '声音指纹', quiet: true, timeoutSec: 600, sweep: false });
+  return /MD5=([0-9a-f]{32})/i.exec(r.stdout)[1];
+}
+
 export async function videoStreamSha256(exec, file) {
   return rawVideoStreamSha256(file, args => exec(FFMPEG(), ['-hide_banner', ...args], {
     label: `视频码流指纹 ${path.basename(file)}`, quiet: true, timeoutSec: 600, sweep: false, okCodes: [0, 1],
@@ -106,32 +112,49 @@ export function rgbDecode(color = {}) {
   return `scale=in_range=${range}:in_color_matrix=${matrix}:flags=accurate_rnd+full_chroma_int,format=rgb24`;
 }
 
-// 帧号从 0 起；输出 <dir>/f000123.png；select 表达式过长时分批；color 不给时先读码流的色彩标记
-export async function extractFrames(exec, file, frames, dir, { logFile, color = null } = {}) {
+// 帧号从 0 起；输出 <dir>/f000123.png；color 不给时先读码流的色彩标记；maxWidth 写了就把更宽的画面缩到这个宽度
+// select 表达式只写得下一百来项，每 60 帧写一段；一条命令带十段，长片也只从头解码一遍
+export async function extractFrames(exec, file, frames, dir, { logFile, color = null, maxWidth = 0 } = {}) {
   fs.mkdirSync(dir, { recursive: true });
   const uniq = [...new Set(frames)].sort((a, b) => a - b);
   const out = new Map();
-  const decode = rgbDecode(color || (await probe(exec, file, { count: false })).color);
-  for (let i = 0; i < uniq.length; i += 60) {
-    const batch = uniq.slice(i, i + 60);
-    const tmp = path.join(dir, `.batch-${i}`);
-    fs.mkdirSync(tmp, { recursive: true });
-    const sel = batch.map(f => `eq(n\\,${f})`).join('+');
-    await exec(FFMPEG(), ['-hide_banner', '-loglevel', 'error', '-y', '-i', file, '-map', '0:v:0', '-vf', `select='${sel}',${decode}`, '-fps_mode', 'passthrough', '-f', 'image2', path.join(tmp, '%06d.png')],
-      { label: '取帧', quiet: true, timeoutSec: 1800, logFile, sweep: false });
-    const got = fs.readdirSync(tmp).filter(n => n.endsWith('.png')).sort();
-    if (got.length !== batch.length) {
-      fs.rmSync(tmp, { recursive: true, force: true });
-      throw new FilmError(EXIT.CONTRACT, 'extract-frames', `从 ${path.basename(file)} 取帧只得到 ${got.length}/${batch.length} 张：成片帧数可能少于预期`);
+  const decode = rgbDecode(color || (await probe(exec, file, { count: false })).color) + (maxWidth ? `,scale=w='min(iw\\,${maxWidth})':h=-2:flags=lanczos` : '');
+  const tmp = path.join(dir, '.batch'), parts = [];
+  for (let i = 0; i < uniq.length; i += 60) parts.push({ want: uniq.slice(i, i + 60), at: path.join(tmp, String(i)) });
+  try {
+    for (let i = 0; i < parts.length; i += 10) {
+      const now = parts.slice(i, i + 10);
+      for (const p of now) fs.mkdirSync(p.at, { recursive: true });
+      await exec(FFMPEG(), ['-hide_banner', '-loglevel', 'error', '-y', '-i', file, ...now.flatMap(p => ['-map', '0:v:0', '-vf', `select='${p.want.map(f => `eq(n\\,${f})`).join('+')}',${decode}`, '-fps_mode', 'passthrough', '-f', 'image2', path.join(p.at, '%06d.png')])],
+        { label: '取帧', quiet: true, timeoutSec: 1800, logFile, sweep: false });
+      for (const { want, at } of now) {
+        const got = fs.readdirSync(at).filter(n => n.endsWith('.png')).sort();
+        if (got.length !== want.length) throw new FilmError(EXIT.CONTRACT, 'extract-frames', `从 ${path.basename(file)} 取帧只得到 ${got.length}/${want.length} 张：成片帧数可能少于预期`);
+        got.forEach((n, k) => {
+          const dst = path.join(dir, `f${String(want[k]).padStart(6, '0')}.png`);
+          fs.renameSync(path.join(at, n), dst);
+          out.set(want[k], dst);
+        });
+      }
     }
-    got.forEach((n, k) => {
-      const dst = path.join(dir, `f${String(batch[k]).padStart(6, '0')}.png`);
-      fs.renameSync(path.join(tmp, n), dst);
-      out.set(batch[k], dst);
-    });
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   return out;
+}
+
+/** 每一帧和前一帧差多少（缩成 64×36 的灰度图，逐点差的平均）：第 0 帧是 0。用来找动作最大的那一刻。两帧先折算到一样亮：整幅画面一起变亮变暗（淡入、淡出）不算动作。 */
+export async function frameChanges(exec, file, dir, { logFile } = {}) {
+  const size = 64 * 36, raw = path.join(dir, 'changes.gray');
+  fs.mkdirSync(dir, { recursive: true });
+  await exec(FFMPEG(), ['-hide_banner', '-loglevel', 'error', '-y', '-i', file, '-map', '0:v:0', '-vf', 'scale=64:36:flags=area,format=gray', '-fps_mode', 'passthrough', '-f', 'rawvideo', raw], { label: '量画面变化', quiet: true, timeoutSec: 1800, logFile, sweep: false });
+  const px = fs.readFileSync(raw);
+  const mean = Array.from({ length: Math.floor(px.length / size) }, (_, f) => px.subarray(f * size, (f + 1) * size).reduce((s, v) => s + v, 0) / size);
+  return mean.map((now, f) => {
+    if (!f) return 0;
+    const was = mean[f - 1], top = Math.max(now, was, 1);
+    let sum = 0;
+    for (let i = f * size; i < (f + 1) * size; i++) sum += Math.abs(px[i] * was - px[i - size] * now) / top;
+    return sum / size;
+  });
 }
 
 const COLOR_IN = { range: { pc: 'pc', jpeg: 'pc', tv: 'tv', mpeg: 'tv' }, space: { bt470bg: 'bt470bg', smpte170m: 'smpte170m', bt709: 'bt709' } };

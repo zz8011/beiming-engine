@@ -14,7 +14,7 @@
 | [continuous-take.md](continuous-take.md) 长镜头与媒介交接 | 节拍编排、相机与主体的连续性、平面与三维对位、解码帧对照与审片 | 写镜头交接、修段落跳位或遮挡穿帮时 | C 实跑，其他路线可取方法 |
 | [onetake-study.md](onetake-study.md) OneTake 技术考察 | 固定提交的参考度量、轨迹身份、相机投影、快门和录制/声音数据流，附对照实验 | 核对交接判分、排查快门漏采、复核操作与声音时点 | C 实跑，其他路线可取方法 |
 | [video.md](video.md) 代码渲染视频工程 | 确定性、分辨率无关、色彩管线与 YUV 标签、编码封装、响度、质量门、性能与故障 | 出片、交付、排查渲染问题时 | A（B 封装） |
-| [threejs.md](threejs.md) three.js r170 实践 | 版本锁定与升级、材质补丁与缓存键、形变三处一致、实例化与描边、阴影、后期渲染目标、显存、调试视图 | 改材质、改后期、升级 three 时 | A |
+| [threejs.md](threejs.md) three.js 实践 | 版本锁定与升级、材质补丁与缓存键、形变三处一致、实例化与描边、阴影、后期渲染目标、显存、调试视图 | 改材质、改后期、升级 three 时 | A |
 | [sound.md](sound.md) 音效设计与拟音工艺 | 八条音效法则（因果本体、200 ms 可听积分、洁净增益、焦点声像、四层超真实、家族同构、P-Center 同步、层级留白）、九步工作流、微机械与高科技 HUD 配方库、跨路线参数矩阵、听感词翻译表与审片十问；配套检索词表见 [sfx-vocab.md](sfx-vocab.md) | 搜音效、切采样、做拟音分层、摆声像、排查听感问题时 | A / B / C 通用 |
 | [styles/README.md](styles/README.md) 同化风格工艺库（33 式） | 33 种脱敏同化视觉风格的媒介物理规律、色彩职责锁、分层节拍、声画协同、北冥模块映射与常见陷阱，附机器可读目录 [catalog.json](styles/catalog.json) | 在 86 式固定快照之外挑选新风格、写画风锁定或规划引擎复用能力时 | C / A 通用 |
 
@@ -110,7 +110,7 @@ B 北冥原生路线 · BNE 的材质、场景与运行在 `docs/routes/r3d-nati
 | 全范围／有限范围 | YUV 的 0–255 与 16–235；标签与像素要一致（video §4） |
 | 质量门 | 判定而不只是打印的交付检查（video §6） |
 | 状态三分离 | 已输出、技术检查通过、用户认可分别记录（`docs/TRACKS.md:57`） |
-| 代理审片／人工观看 | agent 能做的帧条、切点邻帧、逐帧变化曲线、声画对齐与读字检查／人做的全速带声完整观看（DIRECTING 步骤 10） |
+| 自查／看片／人工观看 | 做片的 agent 查帧条、切点邻帧、逐帧变化曲线、声画对齐与读字／没参与制作的 agent 看图答题提毛病／人做的全速带声完整观看（DIRECTING 步骤 10） |
 
 **导演**
 
@@ -155,7 +155,7 @@ C 路线的风格（木刻、水彩、像素、皮影……）落到 A 路线执
 | 分对象帧率 | `hold(f, n)`、`heldTime(f, n)`（`engine/core/clock.js:12-13`） | 切换锚点见 animation §2.9 |
 | 时间线、事件表、cuecheck | 作品按 `film.json` 接 `engine/production/timeline.js` 与 `engine/core/tempo.js` | A/C 对齐核验已接入 `tools/qa/checks/sync.mjs`（`sync.events`）与 `engine/audio/cuecheck.py`；卡片库独立节拍网格卡仍为只读（占位卡：只读过，尚未接入渲染） |
 | 读字检查 | 页面已有 `window.TEXTS`（`src/hud.js:362-381`） | `tools/qa/checks/texts.mjs`（`beiming qa texts`）已自动核验画内、安全区、停留时长、对比度、cmap 缺字与中文断行（独立卡：核对文字可读时长、检查文字安全区在卡片库仍为只读占位卡；C 快照旧脚本直接跑 A 片会 404，见 video §6） |
-| 运动模糊 | — | A 路线（占位卡：只读过，尚未接入渲染）；做法参照 two-five-d §3.3 |
+| 运动模糊 | `engine/render/still.mjs`、`video.mjs` 的 `--samples 8 --shutter 0.5`（整帧时间超采样） | 出片命令 `beiming film build` 没有这个开关；做法参照 two-five-d §3.3 |
 | 矢量或 SVG 管线、二维骨架、精灵表 | — | 占位卡：矢量或 SVG 管线、通用二维骨架、精灵表（均只读过，尚未接入渲染） |
 
 ## 7. 待实现能力与占位卡去哪查

@@ -29,7 +29,7 @@ if (!depsMissing && [FFMPEG(), FFPROBE()].some(bin => run(bin, ['-version']).err
 
 test('字形门禁列出可见的缺字和完整码位', () => {
   const sets = [new Set([0x6668]), new Set([0x6e21])];
-  assert.doesNotThrow(() => assertGlyphCoverage(['晨 渡\n\t　', { text: '𠀀', alpha: 0 }], sets));
+  assert.doesNotThrow(() => assertGlyphCoverage(['晨 渡\n\t　', { text: '𠀀', alpha: 0 }, { text: '𠀀', drawn: true }], sets));
   assert.throws(() => assertGlyphCoverage([{ text: '晨𠀀A𠀀' }], sets), error => {
     assert.equal(error.code, 'contract.font-missing');
     assert.equal(error.exitCode, 4);

@@ -151,10 +151,15 @@ const A_README_MD = `# {{TITLE}}（A 路线 · WebGPU 同源离屏）
 beiming fonts fetch --only ma-shan-zheng,noto-sans-sc   # 每个做片文件夹一次：取两款开源字体（约 24 MB，要联网）
 beiming fonts subset  films/{{NAME}}                           # 生成本片字体子集（改了 film.json 的 texts 后重跑）
 beiming film check    films/{{NAME}}                           # 只读契约与作品描述检查
-beiming film stills   films/{{NAME}}                           # 风格关键帧（look 闸）
-beiming film animatic films/{{NAME}}                           # 半分辨率动态预演（animatic 闸）
-beiming film build    films/{{NAME}} --mode fast               # 工作版整片构建（NVENC 预览档；终渲加 --final，默认 --mode pro）
+beiming film stills   films/{{NAME}}                           # 样张，给用户看（look 闸）
+                                                              # 再往下之前，写好 brief.md 和 film.json 里每镜的 purpose
+beiming film animatic films/{{NAME}}                           # 小样：半分辨率动态预演
+beiming film build    films/{{NAME}} --mode fast               # 工作版整片，也能当小样（NVENC 预览档；默认 --mode pro）
+beiming film review watch films/{{NAME}}                       # 另找一个没参与制作的 agent 看片，毛病条条给着落
+beiming film build    films/{{NAME}} --final                   # 正式出片：上面都走完才放行
 \`\`\`
+
+走到哪一步、下一步敲什么，随时用 \`beiming film status films/{{NAME}}\` 看；规矩见 [审片总页](../../docs/creative-review/README.md)「新片的看片流程」。
 
 路线规范见 [routes/a-webgl/README.md](../../routes/a-webgl/README.md) 与 [docs/offscreen/README.md](../../docs/offscreen/README.md)。
 `;
@@ -167,10 +172,15 @@ const C_README_MD = `# {{TITLE}}（C 路线 · WebGPU 同源离屏）
 
 \`\`\`sh
 beiming film check    films/{{NAME}}                           # 只读契约与作品描述检查
-beiming film stills   films/{{NAME}}                           # 风格关键帧（look 闸）
-beiming film animatic films/{{NAME}}                           # 半分辨率动态预演（animatic 闸）
-beiming film build    films/{{NAME}} --mode fast               # 工作版整片构建（NVENC 预览档；终渲加 --final，默认 --mode pro）
+beiming film stills   films/{{NAME}}                           # 样张，给用户看（look 闸）
+                                                              # 再往下之前，写好 brief.md 和 film.json 里每镜的 purpose
+beiming film animatic films/{{NAME}}                           # 小样：半分辨率动态预演
+beiming film build    films/{{NAME}} --mode fast               # 工作版整片，也能当小样（NVENC 预览档；默认 --mode pro）
+beiming film review watch films/{{NAME}}                       # 另找一个没参与制作的 agent 看片，毛病条条给着落
+beiming film build    films/{{NAME}} --final                   # 正式出片：上面都走完才放行
 \`\`\`
+
+走到哪一步、下一步敲什么，随时用 \`beiming film status films/{{NAME}}\` 看；规矩见 [审片总页](../../docs/creative-review/README.md)「新片的看片流程」。
 
 路线规范见 [routes/c-style/README.md](../../routes/c-style/README.md) 与 [docs/offscreen/README.md](../../docs/offscreen/README.md)。
 `;
@@ -193,25 +203,6 @@ export function applyWebgpuScaffold(root, route, files) {
         title: '只读检查：作品描述、离屏契约探测、档位、镜头表与闸门（免浏览器）',
         run: ['beiming', 'film', 'check', '{dir}'],
         requires: ['gpu'],
-      },
-      {
-        stage: 'look',
-        title: '风格关键帧与联系表，给用户定画风（D08 的 look 闸）',
-        run: ['beiming', 'film', 'stills', '{dir}'],
-        requires: ['gpu', 'ffmpeg', 'python'],
-      },
-      {
-        stage: 'animatic',
-        title: '半分辨率动态预演（时长、切点、声音事件同正片），给用户确认节奏（animatic 闸）',
-        run: ['beiming', 'film', 'animatic', '{dir}'],
-        requires: ['gpu', 'ffmpeg', 'python'],
-      },
-      {
-        stage: 'build',
-        title: '离屏出片：声音 → Dawn 逐帧 → 封装 → 网页版 → 免浏览器机器 QA（终渲加 --final）',
-        run: ['beiming', 'film', 'build', '{dir}'],
-        requires: ['gpu', 'ffmpeg', 'python'],
-        output: '{dir}/out/latest',
       },
       {
         stage: 'check',
@@ -247,25 +238,6 @@ export function applyWebgpuScaffold(root, route, files) {
         title: '只读检查：作品描述、离屏契约与事件表探测（免浏览器）',
         run: ['beiming', 'film', 'check', '{dir}'],
         requires: ['gpu'],
-      },
-      {
-        stage: 'look',
-        title: '风格关键帧与联系表，给用户定画风（D08 的 look 闸）',
-        run: ['beiming', 'film', 'stills', '{dir}'],
-        requires: ['gpu', 'ffmpeg', 'python'],
-      },
-      {
-        stage: 'animatic',
-        title: '半分辨率动态预演，给用户确认节奏（animatic 闸）',
-        run: ['beiming', 'film', 'animatic', '{dir}'],
-        requires: ['gpu', 'ffmpeg', 'python'],
-      },
-      {
-        stage: 'build',
-        title: '离屏出片：事件探测 → 混音 → 拍点核对 → Dawn 逐帧 → 封装 → 免浏览器机器 QA（终渲加 --final）',
-        run: ['beiming', 'film', 'build', '{dir}'],
-        requires: ['gpu', 'ffmpeg', 'python'],
-        output: '{dir}/out/latest',
       },
       {
         stage: 'check',

@@ -210,6 +210,7 @@ export default definePathtraceFilm(({ width, height, fps, frameCount, seed, film
   });
   const titlePlate = new Mesh(new PlaneGeometry(1, 1), plateMat);
   titlePlate.movable = true;
+  titlePlate.castShadow = false;   // 牌子挂在镜头前，不该往场景里投影；棚灯下看不出，换成太阳光就有两块没来由的影子
   titlePlate.visible = false;
   scene.add(titlePlate);
 
@@ -220,6 +221,7 @@ export default definePathtraceFilm(({ width, height, fps, frameCount, seed, film
   const glyphMat = createWaferHudMaterial(titleTex, { name: 'title-glyphs', boost: 32, scanSpeed: 0 });
   const titleGlyphs = new Mesh(new PlaneGeometry(1, 1), glyphMat);
   titleGlyphs.movable = true;
+  titleGlyphs.castShadow = false;
   titleGlyphs.visible = false;
   scene.add(titleGlyphs);
 

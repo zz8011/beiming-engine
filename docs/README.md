@@ -29,7 +29,7 @@
 | [执行面技术分档](TRACKS.md) | 四条路线及离屏执行面各自在哪里运行、做到哪一步、怎么验收 |
 | [出片编排 tools/film](../tools/film/README.md) | 子命令、运行目录、出片链、闸门记录、run.json 与退出码 |
 | [作品描述 engine/production](../engine/production/README.md) | film.json v2、整数帧时间轴、改切点、交付档位、创作闸门与状态机 |
-| [创作闸门与审片](creative-review/README.md) | 什么时候能终渲、什么时候能说「已交付」；生产链 SOP 与审片落分 |
+| [创作闸门与审片](creative-review/README.md) | 新片从需求到交付的看片流程、什么时候能终渲、什么时候能说「已交付」；生产链 SOP 与问题条目写法 |
 | [渲染器 engine/render](../engine/render/README.md) | 渲染器 v2 规格：页面约定（含 `__RENDER`）、编码链、错误码、镜头缓存与续跑 |
 | [离屏出片 docs/offscreen](offscreen/README.md) | A、C 新作品可选的 WebGPU + TSL 同源离屏渲染（Node + Dawn，D12） |
 | [配音、字幕与口型](../engine/audio/voice/README.md) | `dialogue.json` 写法、配音服务、字幕与口型提示 |

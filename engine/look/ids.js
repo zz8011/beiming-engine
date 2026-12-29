@@ -7,14 +7,16 @@
 //
 // 物体上的开关（userData，子物体继承父物体，子物体显式写了就以子物体为准）：
 //   outline: true            只有它为 true 的 Mesh / InstancedMesh 才描边；底板面片不要设
-//   outlineWidth: 1          线宽系数
+//   outlineWidth: 1          线宽系数；没写就用自己材质的 outlineW（默认的 1 不盖过上级物体写的；也不往下传）
 //   outlineAlpha: 1          线的不透明度系数（透明材质再乘自身 opacity）
 //   outlinePerInstance: true InstancedMesh 默认每个实例一个 ID；false = 整个 InstancedMesh 共用一个 ID
 //   outlineGroup: 'body'     同组的物体共用一个 ID，组内部件相接处不出线（只留外轮廓和深度折痕）
 //   outlineOccluder: 'auto'  不描边物体怎么挡线：'auto' | 'solid'(实心挡) | 'soft'(按自身 alpha 半挡) | 'own'(用自身材质实心挡) | false(不挡)
 //                            auto：透明材质 → soft；加色 / 正片叠底 / Points / Line → 不挡；ShaderMaterial → own；其它 → solid
-//   outlineVertex: { head, body, uniforms }  描边物体如果在自己的材质里做了顶点位移，把同样的 GLSL 交给 ID 图
-//                            （head 放在 main 之前，body 放在 #include <begin_vertex> 之后，改 transformed）
+//   outlineVertex: { head, body, uniforms }  物体在自己写的着色器里挪了顶点时，把同样的 GLSL 交给 ID 图
+//                            （head 放在 main 之前，body 放在 #include <begin_vertex> 之后，改 transformed）；
+//                            卡通材质的顶点钩子（vertexBegin 等）不用写，这里自动照样挪；不想让它跟就写 { head: '', body: '' }，
+//                            写在上级物体上就整组都不跟
 // 带贴图且 alphaTest / transparent 的材质按贴图 alpha 镂空。渲 ID 图期间物体的 onBeforeRender 出错会被吞掉
 // （它可能去改自己材质的 uniform，而此刻挂着的是 ID 材质）；'soft' / 'own' 沿用的材质若自带 onBeforeRender（例如按通道切混合），
 // 回调之后会重新套上挡线混合。
@@ -27,9 +29,12 @@
 //                            作用范围一致（engine/shade/toon.js 的 noId 材质自动带上它）。
 
 import * as THREE from 'three';
+import { hint } from '../core/guard.js';
+import { borrowVertex } from '../shade/patch.js';
 
-function idVertexShader(head = '', body = '') {
-  return /* glsl */`
+// 两段着色器里自己的名字；作品抄进来的顶点代码、uniform 里有同名的（uWidth 做飘带宽、vId 做编号），就整份加前缀，免得改掉作品的数值
+const OURS = /\b(?:uBaseId|uPerInstance|uWidth|uAlpha|uCutMap|uCutRef|uCutTransform|vId|vCutUv|CUTOUT)\b/g, PRE = 'bmId_';
+const ID_VS = /* glsl */`
 #include <common>
 #include <batching_pars_vertex>
 #include <morphtarget_pars_vertex>
@@ -38,13 +43,13 @@ uniform float uBaseId, uPerInstance;
 uniform mat3 uCutTransform;
 flat varying float vId;
 varying vec2 vCutUv;
-${head}
+@head
 void main(){
   #include <batching_vertex>
   #include <skinbase_vertex>
   #include <morphinstance_vertex>
   #include <begin_vertex>
-  ${body}
+  @body
   #include <morphtarget_vertex>
   #include <skinning_vertex>
   #include <project_vertex>
@@ -55,7 +60,6 @@ void main(){
   #endif
   vCutUv = (uCutTransform * vec3(uv, 1.)).xy;
 }`;
-}
 const ID_FS = /* glsl */`
 uniform float uWidth, uAlpha;
 uniform sampler2D uCutMap; uniform float uCutRef;
@@ -68,6 +72,20 @@ void main(){
   gl_FragColor = vec4(mod(vId, 2048.), floor(vId / 2048.), uWidth, uAlpha);
 }`;
 
+// 卡通材质自己挪了顶点（engine/shade/toon.js 的四个顶点钩子）：ID 图照样挪，墨线才贴得住形体
+const own = new WeakMap();
+const TOON_ONLY = /\b(?:v\w*MapUv|vViewPosition|vTangent|vBitangent|tangent|objectTangent|transformedTangent|uv[123])\b/g;   // 补不了的：贴图坐标、切线这些要靠材质的贴图才有
+function ownVertex(m, o) {
+  const h = m?.userData?.toonOpts;
+  if (!h?.vertexBegin) return undefined;
+  if (own.has(m)) return own.get(m);
+  const { code, head, body } = borrowVertex(h);
+  const lack = [...new Set(code.match(TOON_ONLY))].filter(n => !new RegExp(`\\b(?:float|vec[234])\\s[^;(){}]*\\b${n}\\b`).test(code));   // 自己声明过的不算
+  if (lack.length && /\btransformed\b/.test(code)) hint(`物体${o.name ? `「${o.name}」` : ''}的墨线没跟着形变：挪顶点的代码用到了 ${lack.join('、')}，描墨线的那一遍没有。要跟着走，在材质参数里写 outlineVertex: { head, body, uniforms }，只放挪顶点的那几句；不用跟，写 outlineVertex: { head: '', body: '' }`);
+  own.set(m, lack.length ? undefined : { head, body, uniforms: m.userData.toon, defines: h.defines, vertexColors: !!h.vertexColors });
+  return own.get(m);
+}
+
 const BLEND_KEYS = ['blending', 'blendSrc', 'blendDst', 'blendEquation', 'blendSrcAlpha', 'blendDstAlpha', 'blendEquationAlpha', 'depthWrite'];
 const IDENT3 = new THREE.Matrix3();
 
@@ -78,21 +96,24 @@ export function createIdPass(renderer) {
   function idMaterialFor(o, m0, ov, occluder) {
     const cut = !!(m0 && m0.map && (m0.alphaTest > 0 || m0.transparent));
     const side = m0 ? m0.side : THREE.FrontSide;
-    const sig = `${cut ? m0.map.uuid : ''}|${side}|${occluder}|${ov ? ov.head + ov.body : ''}`;
+    const sig = `${cut ? m0.map.uuid : ''}|${side}|${occluder}|${ov ? `${ov.vertexColors}${JSON.stringify(ov.defines)}${ov.head}${ov.body}` : ''}`;
     let e = cache.get(o);
     if (!e || e.sig !== sig) {
       if (e) { e.mat.dispose(); made.delete(e.mat); }
+      const id = { uBaseId: { value: 0 }, uPerInstance: { value: 0 }, uWidth: { value: 1 }, uAlpha: { value: 1 },
+        uCutMap: { value: cut ? m0.map : null }, uCutRef: { value: cut ? (m0.alphaTest > 0 ? m0.alphaTest : .5) : 0 }, uCutTransform: { value: new THREE.Matrix3() } };
+      const pre = ov && `${ov.head}\n${ov.body}\n${Object.keys({ ...ov.uniforms, ...ov.defines }).join(' ')}`.search(OURS) >= 0 ? PRE : '', named = s => pre ? s.replace(OURS, pre + '$&') : s;
       const m = new THREE.ShaderMaterial({
-        vertexShader: idVertexShader(ov?.head, ov?.body), fragmentShader: ID_FS,
-        uniforms: { uBaseId: { value: 0 }, uPerInstance: { value: 0 }, uWidth: { value: 1 }, uAlpha: { value: 1 },
-          uCutMap: { value: cut ? m0.map : null }, uCutRef: { value: cut ? (m0.alphaTest > 0 ? m0.alphaTest : .5) : 0 }, uCutTransform: { value: new THREE.Matrix3() },
-          ...(ov?.uniforms || {}) },
-        defines: cut ? { CUTOUT: '' } : {}, side,
+        vertexShader: named(ID_VS).replace('@head', () => ov?.head ?? '').replace('@body', () => ov?.body ?? ''), fragmentShader: named(ID_FS),
+        uniforms: Object.fromEntries(Object.entries(id).map(([k, v]) => [pre + k, v])),
+        defines: { ...ov?.defines, ...(cut && { [pre + 'CUTOUT']: '' }) }, side, vertexColors: !!ov?.vertexColors,
       });
+      m.userData.id = id;
       e = { mat: m, sig }; cache.set(o, e); made.add(m);
     }
-    if (cut) { if (m0.map.matrixAutoUpdate) m0.map.updateMatrix(); e.mat.uniforms.uCutTransform.value.copy(m0.map.matrix); }
-    else e.mat.uniforms.uCutTransform.value.copy(IDENT3);
+    if (e.from !== ov?.uniforms) Object.assign(e.mat.uniforms, e.from = ov?.uniforms);   // 中途换了材质：代码一样，数值跟新的那份走
+    if (cut) { if (m0.map.matrixAutoUpdate) m0.map.updateMatrix(); e.mat.userData.id.uCutTransform.value.copy(m0.map.matrix); }
+    else e.mat.userData.id.uCutTransform.value.copy(IDENT3);
     return e.mat;
   }
 
@@ -134,7 +155,7 @@ export function createIdPass(renderer) {
       const mats = (o.isMesh || o.isSprite || o.isPoints || o.isLine) ? (Array.isArray(o.material) ? o.material : [o.material]) : null;
       const shown = mats ? mats.filter(inId) : [];
       if (shown.length) {   // 有要进 ID 图的材质（组）才处理；材质全不可见的物体原样留着（主渲染和 ID 图里 three 都跳过它）
-        const m0 = shown[0];
+        const m0 = shown[0], ov = st.ov && !st.ov.head && !st.ov.body ? undefined : u.outlineVertex ?? ownVertex(m0, o) ?? st.ov;   // 空的 = 不跟，写在上级物体上也算
         // 换材质：进 ID 图的组换成 m（null = 沿用自身材质），noId 的组换成不可见材质，主渲染本来就不画的组保持不画
         const swapIn = m => {
           swaps.push([o, o.material]);
@@ -142,17 +163,17 @@ export function createIdPass(renderer) {
           guard(o);
         };
         if (st.outline === true && o.isMesh) {
-          const m = idMaterialFor(o, m0, st.ov, false);
+          const m = idMaterialFor(o, m0, ov, false), { id } = m.userData;
           if (st.grp !== undefined && st.grp !== null) {   // 同组共用一个 ID：组内部件之间不出线
             if (!groups.has(st.grp)) groups.set(st.grp, nextId++);
-            m.uniforms.uBaseId.value = groups.get(st.grp); m.uniforms.uPerInstance.value = 0;
+            id.uBaseId.value = groups.get(st.grp); id.uPerInstance.value = 0;
           } else {
             const n = o.isInstancedMesh && st.per !== false ? o.count : 1;
-            m.uniforms.uBaseId.value = nextId; m.uniforms.uPerInstance.value = n > 1 ? 1 : 0; nextId += Math.max(1, n);
+            id.uBaseId.value = nextId; id.uPerInstance.value = n > 1 ? 1 : 0; nextId += Math.max(1, n);
           }
-          const wmul = st.width ?? 1; maxWidth = Math.max(maxWidth, wmul);
-          m.uniforms.uWidth.value = wmul;
-          m.uniforms.uAlpha.value = (st.alpha ?? 1) * (m0 && m0.transparent ? m0.opacity : 1);
+          const wmul = u.outlineWidth ?? (u.outlineWeight === 1 ? null : u.outlineWeight) ?? st.width ?? 1; maxWidth = Math.max(maxWidth, wmul);
+          id.uWidth.value = wmul;
+          id.uAlpha.value = (st.alpha ?? 1) * (m0 && m0.transparent ? m0.opacity : 1);
           swapIn(m);
         } else {
           let mode = st.occ ?? 'auto';
@@ -168,8 +189,8 @@ export function createIdPass(renderer) {
             if (shown.length < mats.filter(drawn).length) swapIn(null);   // 多材质里 noId 的那几组：本组不画
           }
           else if (o.isMesh) {   // solid：ID=0、实心挡线
-            const m = idMaterialFor(o, m0, st.ov, true);
-            m.uniforms.uBaseId.value = 0; m.uniforms.uPerInstance.value = 0; m.uniforms.uWidth.value = 0; m.uniforms.uAlpha.value = 0;
+            const m = idMaterialFor(o, m0, ov, true), { id } = m.userData;
+            id.uBaseId.value = 0; id.uPerInstance.value = 0; id.uWidth.value = 0; id.uAlpha.value = 0;
             swapIn(m);
           } else hide(o);
         }

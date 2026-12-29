@@ -14,7 +14,10 @@
 //       字族与字重取 film.json 的 fonts 第一项，也可以一并写在 titleFont 里
 //
 //   dropUnreadSampling(bundlePath, frames)
-//     -> Promise<string>：交给渲染程序的场景包代码，去掉了渲 frames 这些帧时场景代码没读过的采样数
+//     -> Promise<{ code, fromStart }>：code 是交给渲染程序的场景包代码，去掉了渲 frames 这些帧时场景代码没读过的采样数；
+//       fromStart 为真时这部片的画面依赖前面的帧，渲任何一帧都要从第 0 帧按顺序跑过来
+//   inspectScene(bundlePath)
+//     -> Promise<{ fromStart, broken, noEffect, posts, slow }>：broken 是场景代码跑不通；slow 是一帧里算太久的；同一份假引擎把整片跑一遍认出来的事；noEffect 是渲染程序没照写的画的场景设置
 //
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
@@ -27,8 +30,9 @@ import { setImmediate as promiseJobs } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { CliError, EXIT_MEANING, defineCommand, isMain, runCli, sha256 } from '../../core/foundation/cli.mjs';
-import { readFilmDocument } from '../../core/foundation/film-json.mjs';
+import { filmForPicture, readFilmDocument } from '../../core/foundation/film-json.mjs';
 import { legacyEvents, legacyTimeline, timingOf } from '../production/timeline.js';
+import { noEffectInModels, noEffectInPost, noEffectInScene, noEffectNotes } from './no-effect.mjs';
 import { resolvePathtrace } from './runtime.mjs';
 import { packTitle, renderTitle, titleText } from './title.mjs';
 
@@ -362,7 +366,7 @@ function assertSupportedPathtraceOverlay(film) {
 }
 
 function normalizeFilmForBundle(rawFilm, overrides = {}) {
-  const base = rawFilm && typeof rawFilm === 'object' ? structuredClone(rawFilm) : {};
+  const base = rawFilm && typeof rawFilm === 'object' ? structuredClone(filmForPicture(rawFilm)) : {};
   const tm = (() => {
     try {
       return timingOf(base);
@@ -408,8 +412,7 @@ function normalizeFilmForBundle(rawFilm, overrides = {}) {
   };
 }
 
-function createSandbox() {
-  const logs = [];
+function createSandbox(logs = []) {
   const sandbox = {
     console: {
       log: (...a) => logs.push(a.map(String).join(' ')),
@@ -476,50 +479,292 @@ function watchReads(pathtrace, seen) {
   });
 }
 
+// 首行是 globalThis.__BEIMING_FILM_BOOT__ = {…};
+function splitBoot(code) {
+  const start = code.indexOf('{'), end = code.indexOf(';\n');
+  return { start, end, readBoot: () => JSON.parse(code.slice(start, end)) };
+}
+
+/**
+ * 照渲染的走法打开场景包：引擎换成只收指令的假引擎（onCall 看得见每一条），跑完 setup。
+ * onSetup 收场景代码 setup 交出来的 { scene, camera }：交给渲染程序那一步出错时也已经收到。返回 frame(帧号, hideTexts) 跑一帧；不是场景包返回 null。
+ */
+async function openScene(bundlePath, code, end, boot, onCall, logs, onSetup) {
+  const sandbox = createSandbox(logs);
+  sandbox.__BEIMING_FILM_BOOT__ = boot;
+  sandbox.__engine = new Proxy({}, {
+    // physics 要回话，查询和指令都回 "null"；physicsPoses 回空，场景库就当位置还没动
+    get: (_, method) => (...args) => { onCall(method, args); return method === 'physicsPoses' ? undefined : 'null'; },
+  });
+  vm.runInNewContext(code.slice(end + 2), sandbox, { filename: bundlePath, timeout: 60000 });
+  const host = sandbox.__threert, mod = sandbox.__BEIMING_PT_MOD__;
+  if (!host) return null;
+  if (typeof mod?.setup === 'function') {
+    const { setup } = mod;
+    mod.setup = (...args) => { const built = setup.apply(mod, args); onSetup?.(built); return built; };
+  }
+  // 渲染程序每进一次场景代码，都接着跑完 Promise 回调、再交一次场景
+  const enter = async (method, ...args) => { host[method](...args); await promiseJobs(); host.sync(); };
+  await enter('setup', boot.film.id, boot.film.pathtrace?.seed);
+  return {
+    // 返回后一遍算了多少毫秒：渲染程序每帧把场景代码跑两遍，前一遍给 1 秒，只有后一遍限 50 毫秒。机器忙时会被系统打断，那段不算，所以也看处理器时间
+    async frame(frame, hideTexts = false) {
+      await enter('setState', JSON.stringify({ frame, hideTexts }), frame);
+      const t0 = performance.now(), cpu0 = process.cpuUsage();   // determinism-ok: 只量用时给 film check 提醒，不进画面
+      await enter('seek', frame / boot.fps, 0);
+      const { user, system } = process.cpuUsage(cpu0);
+      return Math.min(performance.now() - t0, (user + system) / 1000);   // determinism-ok: 同上
+    },
+  };
+}
+
+// 按编号覆盖的指令：引擎里的样子 = 每个编号最后一次收到的值。前一组跟着物体走，后一组是物体引用的东西
+const OBJECT_STATE = ['transform', 'visible', 'power', 'customData', 'sway', 'light', 'camera', 'animation', 'instances'];
+const SHAPES = ['geometry', 'procedural', 'proceduralAsset'];
+const OVERWRITES = new Set([...OBJECT_STATE, ...SHAPES, 'texture', 'densityGrid']);
+// 场景库每帧例行问一遍的物理调用，和场景代码写了什么无关
+const PHYSICS_ROUTINE = new Set(['hash', 'faults', 'joint_changes']);
+// 位置这样的短数组写成数字：场景库拿 !== 看变没变，分不出 0 和 -0，按字节算哈希会当成不一样
+const stable = value => JSON.stringify(value, (_, v) => (!ArrayBuffer.isView(v) ? v : v.length <= 16 ? Array.from(v) : sha256(Buffer.from(v.buffer, v.byteOffset, v.byteLength))));
+
+/** 记下假引擎收到的指令：最后的样子（snapshot），和场景代码有没有做过离不开前面帧的事（armed 之后的才算）：
+ *  只发生一次的动作（粒子出生、推一下），或者读物理推到哪了、碰没碰到（镜头跟拍、灯跟着走、落地才亮）。 */
+function recorder() {
+  const state = new Map(), rec = { armed: false, oneShot: false, posts: new Set() };
+  // 每个物体的样子只存一个哈希；readers 记着哪几个物体用到了哪一项，那一项变了才重算它们：几千个物体的长片，一帧里动的只有几个
+  const looks = new Map(), readers = new Map(), stale = new Set();
+  let total = 0n, reading = null;
+  const put = (key, value) => {
+    if (typeof value === 'string' && state.get(key) === value) return;
+    state.set(key, value);
+    for (const id of readers.get(key) ?? []) stale.add(id);
+  };
+  const get = (method, id) => {
+    const key = `${method}:${id}`;
+    if (!readers.has(key)) readers.set(key, new Set());
+    readers.get(key).add(reading);
+    return state.get(key) ?? null;
+  };
+  rec.onCall = (method, [id, ...rest]) => {
+    if (['particlesSpawn', 'gridSources', 'physicsPoses'].includes(method) || (method === 'physics' && !PHYSICS_ROUTINE.has(id))) rec.oneShot ||= rec.armed;
+    else if (method === 'remove') put(`object:${id}`, null);
+    else if (method === 'material') put(`material:${id}`, rest[0]);
+    else if (method === 'object') {
+      const { light = null, camera = null, animation = null, ...desc } = rest[0];
+      put(`object:${id}`, desc);
+      stale.add(id);
+      // 新建的物体只在和默认值不同时才单独发这几项：先把默认值记上，「改过又改回来」才不会当成不一样
+      const first = { visible: true, power: 1, customData: [0, 0, 0, 0], sway: null, light, camera, animation };
+      for (const [key, value] of Object.entries(first)) put(`${key}:${id}`, stable([value]));
+    } else if (method === 'environment' || method === 'settings') {
+      state.set(method, stable(id));
+      if (id?.overrides) rec.posts.add(stable(id.overrides));
+    } else if (method === 'instances' || method === 'densityGrid') {
+      // 这两条里的 null 表示「沿用原来的」
+      const last = JSON.parse(state.get(`${method}:${id}`) ?? '[]');
+      put(`${method}:${id}`, stable(rest.map((v, i) => (v === null ? last[i] ?? null : stable(v)))));
+    } else if (OVERWRITES.has(method)) put(`${method}:${id}`, stable(rest));
+  };
+  // 只比画得出来又看得见的物体，连同它上面各层的位置；材质、贴图、形状按内容比。
+  // 镜头切走后藏起来的停在哪一帧都不影响画面，编号先后只看谁先用到
+  const inline = desc => JSON.stringify(desc, (key, v) => (key === 'textures' ? v.map(t => get('texture', t)) : typeof v === 'number' && /map$/i.test(key) ? get('texture', v) : v));
+  const look = id => {
+    reading = id;
+    const node = get('object', id);
+    if (!node) return 0n;
+    const { geometry, grid, material, materials: more = [], ...own } = node, chain = [];
+    let up = id;
+    while (up != null && get('visible', up) !== '[false]') { chain.push(OBJECT_STATE.map(m => get(m, up))); up = get('object', up)?.parent; }
+    if (up != null || own.kind === 'group') return 0n;
+    const row = JSON.stringify([inline(own), chain, get('densityGrid', grid), ...SHAPES.map(m => get(m, geometry)), ...[material, ...more].map(m => inline(get('material', m)))]);
+    return BigInt(`0x${sha256(Buffer.from(row, 'utf8'))}`);
+  };
+  // 各物体的哈希加起来，先后不影响结果
+  rec.snapshot = () => {
+    for (const id of stale) {
+      const now = look(id);
+      total += now - (looks.get(id) ?? 0n);
+      looks.set(id, now);
+    }
+    stale.clear();
+    return JSON.stringify([state.get('environment'), state.get('settings'), String(total)]);
+  };
+  return rec;
+}
+
+const inspected = new Map();
+
+/**
+ * 把整片从头跑一遍认两件事。
+ * fromStart：渲染程序只对要出图的帧执行场景代码，下面任一条成立时，单抽一帧会和整片连着渲的不一样：
+ *   发过粒子出生、网格源或改变物理世界的指令，或者读过物理物体的位置和碰撞；或者有哪一帧看得见的东西，和另起一份、从后往前跑到同一帧的不一样。
+ *   第 0 帧也算：打开场景时它的代码已经跑过一遍，整片连着渲轮到它又跑一遍，单抽别的帧就少推一下、少撒一把。
+ *   每一帧都倒着跑也一样，才说明场景代码只看当前帧：只抽几帧比，中途打开、过几帧又关上的灯会漏掉。
+ *   跑不通就算要：认错了只是多花补帧的时间，漏认了画面就错。
+ * noEffect / posts / models：渲染程序没照写的画的场景设置（no-effect.mjs）、场景交给引擎的 overrides、按材质名换过材质的模型。
+ */
+export function inspectScene(bundlePath) {
+  const code = fs.readFileSync(bundlePath, 'utf8');
+  const key = sha256(Buffer.from(code, 'utf8'));
+  if (!inspected.has(key)) inspected.set(key, inspectCode(bundlePath, code));
+  return inspected.get(key);
+}
+
+// 场景代码一帧算过这么多毫秒（openScene 的 frame 量的），渲染程序就可能掐断它。一百来份真场景都不到 1 毫秒
+// shortcut: 渲染程序的引擎比这里慢，慢多少看写法：循环里反复取 Math 的差不多，自己写的噪声函数慢三倍，只做加减乘除、改物体属性的慢几十倍。
+//   最后这种在那边要 50 毫秒，在这里只有一两毫秒，量不出来，只能靠 film check 试渲每个镜头的第一帧；渲染程序哪天给得更久，改这个数
+const SLOW_MS = 12;
+// 只量过一遍的，一帧慢可能是垃圾回收，两帧以上才算
+function slowFrames(cost, once) {
+  const over = [...cost.keys()].filter(f => cost[f] > SLOW_MS);
+  if (over.length < (once ? 2 : 1)) return null;
+  const frame = over.reduce((a, b) => (cost[b] > cost[a] ? b : a));
+  return { frame, ms: Math.round(cost[frame]), count: over.length };
+}
+
+async function inspectCode(bundlePath, code) {
+  const { end, readBoot } = splitBoot(code);
+  const logs = [], found = new Map(), models = new Map(), full = recorder();
+  const cost = [], timed = async (scene, f) => { cost[f] = Math.min(cost[f] ?? Infinity, await scene.frame(f)); };   // 正着倒着两遍，取快的那遍
+  let scans = 0, built = null;
+  const scan = () => {
+    scans++;
+    for (const hit of noEffectInScene(built ?? {}, (uri, prefixes) => prefixes.forEach(p => models.set(`${uri}\n${p}`, [uri, p])))) found.set(hit.what, { ...hit, times: (found.get(hit.what)?.times ?? 0) + 1 });
+  };
+  const result = fromStart => ({
+    fromStart,
+    noEffect: [...[...found.values()].filter(h => !h.always || h.times === scans).map(({ what, instead }) => ({ what, instead })), ...noEffectNotes(logs)],
+    posts: [...full.posts].map(p => JSON.parse(p)),
+    models: [...models.values()],
+    slow: slowFrames(cost, fromStart),
+  });
+  let count;
+  try { count = readBoot().film.output.frameCount; } catch { return result(false); }   // 不是打包出来的场景包
+  try {
+    const scene = await openScene(bundlePath, code, end, readBoot(), full.onCall, logs, made => { built = made; });
+    if (!scene) return result(false);
+    const at = [], seen = rec => sha256(Buffer.from(rec.snapshot(), 'utf8'));
+    scan();
+    full.armed = true;
+    for (let f = 0; f < count; f++) {
+      await timed(scene, f);
+      scan();
+      at.push(seen(full));
+    }
+    if (full.oneShot) return result(true);
+    const back = recorder(), again = await openScene(bundlePath, code, end, readBoot(), back.onCall);
+    for (let f = count - 1; f >= 0; f--) {   // 第 0 帧不比，只再量一遍用时
+      await timed(again, f);
+      if (f && seen(back) !== at[f]) return result(true);
+    }
+    return result(false);
+  } catch {
+    if (!scans) scan();   // 一打开就跑不通的，也要说出是哪样设置（天空环境图就是这样）
+    return { ...result(true), broken: true };
+  }
+}
+
 /**
  * 交给渲染程序的场景包代码：照渲染的走法把 frames 这些帧跑一遍，场景代码一次都没读过的采样数从首行的 film.json 里去掉；跑不通的原样返回。
  * 帧缓存拿它的哈希当钥匙：改一个镜头的 shotSpp，别的镜头才不会也重渲。
  * 宿主就是场景包里那一份，渲染时会执行的场景代码这里都执行，怎么绕着读都看得见。
+ * 要从头跑的片子，渲染时执行的是第 0 帧到最后一个要渲的帧，这里跟着跑同样这些。
  */
 export async function dropUnreadSampling(bundlePath, frames) {
   const code = fs.readFileSync(bundlePath, 'utf8');
-  const start = code.indexOf('{'), end = code.indexOf(';\n');   // 首行是 globalThis.__BEIMING_FILM_BOOT__ = {…};
-  const readBoot = () => JSON.parse(code.slice(start, end));
+  const { start, end, readBoot } = splitBoot(code);
+  const { fromStart } = await inspectScene(bundlePath);
   try {
-    const boot = readBoot(), { film, fps } = boot, seen = new Set();
+    const boot = readBoot(), { film } = boot, seen = new Set();
     if (film.pathtrace) film.pathtrace = watchReads(film.pathtrace, seen);
-    const sandbox = createSandbox();
-    sandbox.__BEIMING_FILM_BOOT__ = boot;
-    // 引擎换成光收指令的。只有物理要它回话，等它回话才执行的代码（碰撞回调等）看不见：场景用了物理就当作全读过
-    sandbox.__engine = new Proxy({}, { get: (_, method) => () => { if (method === 'physics') SAMPLING_FIELDS.forEach(key => seen.add(key)); } });
-    vm.runInNewContext(code.slice(end + 2), sandbox, { filename: bundlePath, timeout: 60000 });
-    const host = sandbox.__threert;
-    // 渲染程序每进一次场景代码，都接着跑完 Promise 回调、再交一次场景
-    const enter = async (method, ...args) => { host[method](...args); await promiseJobs(); host.sync(); };
-    await enter('setup', film.id, film.pathtrace?.seed);
-    for (const frame of frames) {
-      for (const hideTexts of [false, true]) {
-        await enter('setState', JSON.stringify({ frame, hideTexts }), frame);
-        await enter('seek', frame / fps, 0);
-      }
+    let list = [...frames];
+    if (fromStart) list = Array.from({ length: Math.max(-1, ...list) + 1 }, (_, f) => f);
+    // 只有物理要引擎回话，等它回话才执行的代码（碰撞回调等）看不见：场景用了物理就当作全读过
+    const scene = await openScene(bundlePath, code, end, boot, method => { if (method === 'physics') SAMPLING_FIELDS.forEach(key => seen.add(key)); });
+    for (const frame of list) {
+      for (const hideTexts of [false, true]) await scene.frame(frame, hideTexts);
     }
     const kept = readBoot();
     for (const key of SAMPLING_FIELDS) if (!seen.has(key)) delete kept.film.pathtrace?.[key];
-    return code.slice(0, start) + JSON.stringify(kept) + code.slice(end);
+    return { code: code.slice(0, start) + JSON.stringify(kept) + code.slice(end), fromStart };
   } catch {
-    return code;
+    return { code, fromStart };
   }
 }
 
-function executeNodeProbe(bundleCode, bundlePath, normalizedFilm, { width, height, fps }) {
+/**
+ * 「藏字」没起作用的字：probeFrames（work/texts.json 的 frames）里每条字挑开头、中间、末尾三个写全的帧，
+ * 藏字和不藏字各跑一次，三处交给渲染程序的画面都一模一样的，就是场景没画这行字、或没按 ctx.hideTexts 藏字，
+ * 成片质检的开、关文字对照图必然几乎一样。返回 [{ id, text, frame }]；认不准的（粒子、物理推动看不出画面）和跑不通的返回空，留给成片质检。
+ */
+export async function unhiddenTexts(bundlePath, probeFrames) {
+  const tracks = new Map();
+  for (const { frame, items = [] } of probeFrames) {
+    for (const { id, text, alpha = 1 } of items) {
+      if (!tracks.has(id)) tracks.set(id, { id, text, seen: [] });
+      tracks.get(id).seen.push({ frame, alpha });
+    }
+  }
+  const wanted = [...tracks.values()].map(({ id, text, seen }) => {
+    const peak = Math.max(...seen.map(s => s.alpha)), full = seen.filter(s => peak > 0 && s.alpha >= peak * 0.9).map(s => s.frame);
+    return { id, text, frames: full.length ? [...new Set([full[0], full[full.length >> 1], full.at(-1)])] : [] };
+  }).filter(t => t.frames.length);
+  if (!wanted.length) return [];
+  const code = fs.readFileSync(bundlePath, 'utf8');
+  const { end, readBoot } = splitBoot(code);
+  try {
+    const { fromStart } = await inspectScene(bundlePath);
+    const rec = recorder(), scene = await openScene(bundlePath, code, end, readBoot(), rec.onCall);
+    if (!scene) return [];
+    const at = new Set(wanted.flatMap(t => t.frames)), same = new Map();
+    const list = fromStart ? Array.from({ length: Math.max(...at) + 1 }, (_, f) => f) : [...at].sort((a, b) => a - b);
+    for (const frame of list) {
+      await scene.frame(frame);
+      rec.armed = true;
+      if (!at.has(frame)) continue;
+      const shown = rec.snapshot();
+      await scene.frame(frame, true);
+      same.set(frame, rec.snapshot() === shown);
+      await scene.frame(frame);
+    }
+    if (rec.oneShot) return [];
+    return wanted.filter(t => t.frames.every(f => same.get(f))).map(({ id, text, frames }) => ({ id, text, frame: frames[frames.length >> 1] }));
+  } catch {
+    return [];
+  }
+}
+
+/** 模型里的材质名：.gltf 整个是 JSON，.glb 的 JSON 在第一块。 */
+function materialNames(file) {
+  try {
+    const b = fs.readFileSync(file), json = b.toString('latin1', 0, 4) === 'glTF' ? b.subarray(20, 20 + b.readUInt32LE(12)) : b;
+    return (JSON.parse(json.toString('utf8')).materials ?? []).map(m => m.name ?? '');
+  } catch {
+    return null;
+  }
+}
+
+/** 渲染预设里认的 post 键（给 no-effect.mjs 认拼错的键）。 */
+function presetPosts(presetsDir) {
+  try {
+    return fs.readdirSync(presetsDir).filter(n => n.endsWith('.json'))
+      .map(n => JSON.parse(fs.readFileSync(path.join(presetsDir, n), 'utf8')).post ?? {});
+  } catch {
+    return [];
+  }
+}
+
+function executeNodeProbe(bundleCode, bundlePath, normalizedFilm, { width, height, fps, missing = [] }) {
+  const lost = missing.length ? `。场景里用到、渲染程序没有的：${missing.join('、')}` : '';
+  const swap = lost && '换成什么见 routes/d-pathtrace/LOOKDEV.md「出图会直接报错的」那张表';
   const sandbox = createSandbox();
   try {
     vm.runInNewContext(bundleCode, sandbox, { filename: bundlePath, timeout: 60000 });
   } catch (cause) {
     throw new CliError(
       'failure.pathtrace-probe-eval',
-      `执行光追场景包失败：${cause?.message ?? cause}`,
-      '检查 scene.ts 是否存在顶层异常或访问了浏览器专属 DOM 接口',
+      `执行光追场景包失败：${cause?.message ?? cause}${lost}`,
+      swap || '检查 scene.ts 是否存在顶层异常或访问了浏览器专属 DOM 接口',
       { cause },
     );
   }
@@ -531,8 +776,8 @@ function executeNodeProbe(bundleCode, bundlePath, normalizedFilm, { width, heigh
     } catch (cause) {
       throw new CliError(
         'contract.pathtrace-probe',
-        `场景 probeFilm 逐帧求值失败：${cause?.message ?? cause}`,
-        cause?.hint ?? '确认 renderFrame(frame, ctx) 与 textsAt(frame, ctx) 为纯帧号函数且不依赖外部 I/O',
+        `场景 probeFilm 逐帧求值失败：${cause?.message ?? cause}${lost}`,
+        cause?.hint ?? (swap || '确认 renderFrame(frame, ctx) 与 textsAt(frame, ctx) 为纯帧号函数且不依赖外部 I/O'),
         { cause },
       );
     }
@@ -635,7 +880,7 @@ export async function bundlePathtraceFilm(options = {}) {
   ].join('\n');
 
   const esbuild = loadEsbuild(sdkDir);
-  let bundleCode;
+  let bundleCode, missing = [];
   if (esbuild) {
     const nodePaths = [];
     if (fs.existsSync(path.join(sdkDir, 'node_modules'))) nodePaths.push(path.join(sdkDir, 'node_modules'));
@@ -661,6 +906,8 @@ export async function bundlePathtraceFilm(options = {}) {
         logLevel: 'silent',
       });
       bundleCode = built.outputFiles[0].text;
+      // T.某某 不存在时打包照样成功，运行起来只说「(void 0) is not a constructor」：名字和行号只有打包的警告里有
+      missing = [...new Set(built.warnings.filter(w => w.id === 'import-is-undefined').map(w => `${/"(.+?)"/.exec(w.text)?.[1]}（${path.basename(w.location?.file ?? '')} 第 ${w.location?.line} 行）`))];
     } catch (cause) {
       const detail = cause?.errors?.[0]?.text || cause?.message || String(cause);
       throw new CliError('failure.pathtrace-bundle', `esbuild 打包光追场景失败：${detail}`, '检查 scene.ts 的语法与类型导入', { cause });
@@ -672,7 +919,7 @@ export async function bundlePathtraceFilm(options = {}) {
   writeAtomic(bundlePath, bundleCode);
   const bundleSha256 = sha256(Buffer.from(bundleCode, 'utf8'));
 
-  const probe = executeNodeProbe(bundleCode, bundlePath, normalizedFilm, { width, height, fps });
+  const probe = executeNodeProbe(bundleCode, bundlePath, normalizedFilm, { width, height, fps, missing });
   const eventsData = legacyEvents(normalizedFilm);
   const timelineData = legacyTimeline(normalizedFilm);
   const textsData = {
@@ -695,7 +942,14 @@ export async function bundlePathtraceFilm(options = {}) {
   writeAtomic(timelinePath, JSON.stringify(timelineData, null, 1) + '\n');
   writeAtomic(textsPath, JSON.stringify(textsData, null, 2) + '\n');
 
+  const inspection = await inspectScene(bundlePath);
+  const posts = presetPosts(presetsDir);
+  const noEffect = [...inspection.noEffect, ...noEffectInModels(inspection.models, uri => materialNames(path.resolve(filmDir, uri))), ...inspection.posts.flatMap(o => noEffectInPost(o, posts))];
+
   return {
+    fromStart: inspection.fromStart && !inspection.broken,   // 跑不通的不说它依赖前面的帧，试渲会报出真正的原因
+    noEffect: [...new Map(noEffect.map(n => [n.what, n])).values()],
+    slow: inspection.slow,
     bundlePath,
     bundleSha256,
     eventsPath,

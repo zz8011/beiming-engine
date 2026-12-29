@@ -35,7 +35,7 @@ node engine/render/video.mjs films/x                          # 出到 films/x/o
 | `window.render(t)` | 必选。把画面画到时刻 `t`（秒），可同步也可返回 Promise。**必须确定**：只依赖 `t`，任意帧可单独、乱序重渲。时间超采样（`--samples` 大于 1）时，渲染器调的是 `render(样本时刻, { frame: 输出帧号 })`（按帧取、出片帧率与页面帧率一致）或 `render(样本时刻, { start: 曝光起点秒 })`（按秒取静帧，或 `--any-fps` 下帧率不一致）：页面把整次曝光锁在这一帧 / 起点时刻所属的镜头，也就是同一时刻单样本会选中的那一镜，硬切前一帧的曝光才不会混进下一镜（`engine/stage/film.js` 已处理）；不认第二个参数的页面照旧。单样本只调 `render(t)`。**帧号镜头表按时刻四舍五入到帧选镜**（`f = round(t × fps)`，`f ≥ in` 起用这一镜）：整帧时刻上与按秒切一致，不落在整帧上的时刻（手写秒数取静帧、预览播放、`--any-fps` 换帧率出片）在切点前半帧内已归下一镜 |
 | `window.READY` | 必选。贴图、字体、着色器都就绪后置 `true`；上限 180 秒（`--ready-timeout`），15 秒还没好先打印已看到的报错与没回来的请求 |
 | `window.FPS` | 可选。页面按什么帧率量化一拍二 / 一拍三；不写按 24。与请求的帧率不同退出 4（`--any-fps` 放行并记警告）。**帧率自适应的页面**（跟着交付档位走，例如竖屏 30 fps）写 `window.FPS = window.__RENDER?.fps ?? 24`：只读 `__RENDER.fps` 而不声明 `window.FPS` 时，渲染器仍按 24 核对 |
-| `window.TEXTS(t)` | 推荐。该时刻画面上的文字：`[{ text, box: [x, y, w, h], alpha, font }]`（画布像素、0–1 不透明度、CSS 字体串）。QA 用它查安全区、停留、对比度与缺字。旧写法 `{ id, text, x0, y0, x1, y1 }` 仍认，但会提示补 `alpha`、`font`；`still.mjs --texts` 逐张读回核对 |
+| `window.TEXTS(t)` | 推荐。该时刻画面上的文字：`[{ text, box: [x, y, w, h], alpha, font }]`（画布像素、0–1 不透明度、CSS 字体串；自己画的字写 `drawn: true`、不写 `font`）。QA 用它查安全区、停留、对比度与缺字。旧写法 `{ id, text, x0, y0, x1, y1 }` 仍认，但会提示补 `alpha`、`font`；`still.mjs --texts` 逐张读回核对 |
 | `window.EV`、`window.TIMELINE` | 可选。声画事件表 / 节拍表（`events.mjs` 导出） |
 | `window.BEIMING_CONTRACT` | 可选，缺省 1；本渲染器只认 1 |
 | `window.__RENDER` | 渲染器在页面脚本之前注入（只读）：`{ fps, width, height, profile, frameCount, contract }`；没请求帧率时 `fps` 为 `null`。页面要按交付档位的帧率量化时读 `__RENDER.fps`，并照上一行声明 `window.FPS` |
@@ -124,7 +124,7 @@ node engine/render/video.mjs films/x                          # 出到 films/x/o
   - 原生（B）运行时缺逐帧分段统计（仅报含编码的 `APPLIED` 摘要或草图帧无分段计时：`native-no-frame-timings`），或在 `r3d` 渲染中途被中断 / 超时 / 崩溃（`native-interrupted-mid-render` / `native-timeout-mid-render` / `native-failed-mid-render`）；
   - 光追（D）运行时应答缺有效 `timings_ms.trace_ms`（`pathtrace-timings-missing`），或在单帧在途时被取消 / 超时（`pathtrace-inflight-unmetered`，保留已完成帧的已核验小计）；
   - 任何路线强杀后子进程树未确认退出（`exit-unconfirmed`）、未写出 `final: true` 定稿（`usage-not-final` / `usage-record-missing`）或数值累计溢出（`usage-overflow`）。
-  哪些命令报用量只登记在 `tools/film/lib/session.mjs` 的 `METERED_COMMANDS` 一处（`build`、`animatic`、`stills`、`render`）；不渲帧的命令（`mix`、`assemble`、`qa`、`check` 等）既不带 `data.cost` 也不带 `data.costGap`。
+  哪些命令报用量只登记在 `tools/film/lib/session.mjs` 的 `METERED_COMMANDS` 一处（`build`、`animatic`、`stills`、`render`）；不出帧的命令（`mix`、`assemble`、`qa`、`check` 等）既不带 `data.cost` 也不带 `data.costGap`；D 路线的 `check` 会试渲几张小图，也不计。
 
 ## 8. 失败、信号与退出码
 

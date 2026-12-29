@@ -22,7 +22,7 @@ export const codepointsOf = text => [...new Set([...String(text).normalize('NFC'
 const hex = cp => 'U+' + cp.toString(16).toUpperCase().padStart(4, '0');
 
 export function parseFontsManifest(json) {
-  if (!json || json.schemaVersion !== 1 || !Array.isArray(json.fonts)) throw new GlyphError('fonts.json 不是 schemaVersion 1 的字体清单（重跑 node tools/fonts/subset.mjs <作品目录>）');
+  if (!json || json.schemaVersion !== 1 || !Array.isArray(json.fonts)) throw new GlyphError('fonts.json 不是 schemaVersion 1 的字体清单（重跑 beiming fonts subset <作品目录>）');
   const fonts = json.fonts.map(f => {
     if (!f.family || !f.file || typeof f.chars !== 'string') throw new GlyphError(`fonts.json 的字族项缺 family / file / chars：${JSON.stringify(f).slice(0, 120)}`);
     return { ...f, cps: new Set(codepointsOf(f.chars)) };
@@ -54,7 +54,7 @@ export async function loadFilmFonts(baseUrl, { manifest = null, resolve = null }
   let M = manifest;
   if (!M) {
     const where = new URL('fonts.json', baseOf()), r = await fetch(where);
-    if (!r.ok) throw new GlyphError(`找不到字体清单 ${where.pathname}（HTTP ${r.status}）：先跑 node tools/fonts/subset.mjs <作品目录> 生成本片的字体子集`);
+    if (!r.ok) throw new GlyphError(`找不到字体清单 ${where.pathname}（HTTP ${r.status}）：先跑 beiming fonts subset <作品目录> 生成本片的字体子集`);
     M = await r.json();
   }
   M = parseFontsManifest(M);
@@ -75,7 +75,7 @@ export async function loadFilmFonts(baseUrl, { manifest = null, resolve = null }
 export function fontsOf(M) {
   const entry = family => {
     const e = M.fonts.find(f => f.family === family);
-    if (!e) throw new GlyphError(`字体清单里没有字族「${family}」：在 film.json 的 fonts 里声明它，再重跑 tools/fonts/subset.mjs`);
+    if (!e) throw new GlyphError(`字体清单里没有字族「${family}」：在 film.json 的 fonts 里声明它、把要用它画的字写进 texts，再重跑 tools/fonts/subset.mjs`);
     return e;
   };
   return {
@@ -83,7 +83,7 @@ export function fontsOf(M) {
     entry,
     assert(family, text, where = '') {
       const miss = missingChars(entry(family), text);
-      if (miss.length) throw new GlyphError(`缺字：${miss.map(c => `「${c}」${hex(c.codePointAt(0))}`).join('、')} 不在 ${family} 子集里${where ? `（${where}）` : ''}：把文字写进 film.json 的 texts 后重跑 node tools/fonts/subset.mjs <作品目录>`);
+      if (miss.length) throw new GlyphError(`缺字：${miss.map(c => `「${c}」${hex(c.codePointAt(0))}`).join('、')} 不在 ${family} 子集里${where ? `（${where}）` : ''}：把文字写进 film.json 的 texts 后重跑 beiming fonts subset <作品目录>`);
       return true;
     },
   };

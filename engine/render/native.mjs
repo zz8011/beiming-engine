@@ -142,7 +142,9 @@ async function checkAssets(spec) {
       for (let i = 0; i < sheet.frames; i++) if (!existsSync(join(p, `${String(i).padStart(6, '0')}.png`))) { missing.push(`${a.name}/${String(i).padStart(6, '0')}.png`); break; }
     }
   }
-  if (missing.length) throw fail(EXIT.ENV, 'missing-assets', `media/ 缺少：${missing.slice(0, 8).join('、')}${missing.length > 8 ? ` 等 ${missing.length} 项` : ''}`, `先准备素材：node engine/native/prepare.mjs ${repoRel(spec.dir)}`);
+  const strange = missing.filter(n => names.get(n)?.undeclared);
+  if (strange.length) throw fail(EXIT.CONTRACT, 'unknown-assets', `画面代码里用到的 ${strange.slice(0, 8).join('、')} 不在 film.json 的素材清单里`, '名字写错了就改代码；是新素材，先写进 native.images 或 native.models，再运行 beiming b prepare');
+  if (missing.length) throw fail(EXIT.ENV, 'missing-assets', `media/ 缺少：${missing.slice(0, 8).join('、')}${missing.length > 8 ? ` 等 ${missing.length} 项` : ''}`, `先准备素材：beiming b prepare ${repoRel(spec.dir)}`);
   let prepared = null;
   try { prepared = JSON.parse(await readFile(join(media, 'prepared.json'), 'utf8')); } catch { /* 下面判 */ }
   const hashes = {}, undeclared = [];
@@ -150,13 +152,13 @@ async function checkAssets(spec) {
     const h = await hashAsset(join(media, a.name));
     hashes[a.name] = h;
     if (a.undeclared) { undeclared.push(a.name); continue; }
-    if (!prepared) throw fail(EXIT.CONTRACT, 'no-prepared', 'media/prepared.json 不存在：素材不是由 prepare 生成的，无法核对', `重新准备：node engine/native/prepare.mjs ${repoRel(spec.dir)}`);
+    if (!prepared) throw fail(EXIT.CONTRACT, 'no-prepared', 'media/prepared.json 不存在：素材不是由 prepare 生成的，无法核对', `重新准备：beiming b prepare ${repoRel(spec.dir)}`);
     const want = prepared.assets?.[a.name];
-    if (want !== h) throw fail(EXIT.CONTRACT, 'asset-hash', `media/${a.name} 的 sha256 与 prepared.json 记录不符（${want ? '素材在 prepare 之后被改过或替换' : 'prepared.json 里没有这一项'}）`, `重新准备：node engine/native/prepare.mjs ${repoRel(spec.dir)}`);
+    if (want !== h) throw fail(EXIT.CONTRACT, 'asset-hash', `media/${a.name} 的 sha256 与 prepared.json 记录不符（${want ? '素材在 prepare 之后被改过或替换' : 'prepared.json 里没有这一项'}）`, `重新准备：beiming b prepare ${repoRel(spec.dir)}`);
   }
   // film.json 的素材清单在 prepare 之后改过（例如改了 edge 参数）：media/ 里的东西已经不是清单描述的样子
   const stale = prepared?.specs ? SPEC_KINDS.filter(k => prepared.specs[k] !== undefined && prepared.specs[k] !== specHash(spec.native, k)) : [];
-  if (stale.length) throw fail(EXIT.CONTRACT, 'stale-assets', `film.json 的素材清单（${stale.join('、')}）在 prepare 之后改过，media/ 里的素材已过期`, `重新准备：node engine/native/prepare.mjs ${repoRel(spec.dir)} --only ${stale.join(',')}`);
+  if (stale.length) throw fail(EXIT.CONTRACT, 'stale-assets', `film.json 的素材清单（${stale.join('、')}）在 prepare 之后改过，media/ 里的素材已过期`, `重新准备：beiming b prepare ${repoRel(spec.dir)} --only ${stale.join(',')}`);
   if (prepared && !prepared.specs) warn('media/prepared.json 是旧格式（没有素材清单指纹），发现不了「清单改了没重做」：重新准备一次即可补上');
   if (undeclared.length) warn(`源码引用了未在 film.json 声明的素材：${undeclared.join('、')}（无法由 prepare 复现；请写进 native.images / models / sequences）`);
   return { hashes, prepared: prepared ? { film: prepared.film, tools: prepared.tools ?? null } : null, undeclared };
@@ -269,7 +271,7 @@ export async function r3dRender(rt, spec, args, { label, logFile, timeoutMs, env
         } catch { /* 不是统计行 */ }
       }
       if (/\bERROR\b/.test(l) || /^beiming_r3d(?:\s+render)?:\s*(?:error\b|[1-9]\d*\s+errors?\b)/i.test(trimmed)) { errors.push(trimmed); errorTail = 8; log(`  │ ${l}`); return; }
-      if (errorTail > 0 && trimmed) { errors[errors.length - 1] += `\n${trimmed}`; errorTail--; return; }
+      if (errorTail > 0 && trimmed && !/^APPLIED\b/.test(l)) { errors[errors.length - 1] += `\n${trimmed}`; errorTail--; return; }
       if (/^APPLIED\b/.test(l)) { applied = trimmed; log(`  │ ${trimmed}`); }
       if (/REFUSED/.test(l)) log(`  │ ${trimmed}`);
       if (/SystemInfo/.test(l) && !sysinfo) sysinfo = trimmed;
@@ -662,14 +664,16 @@ async function run(ctx) {
       if (!check) throw fail(EXIT.FAIL, 'r3d-check', `运行时成片检查（floor）没有写出结果（退出码 ${c.code}）：${c.stderr.replace(ANSI, '').trim().split('\n').slice(-2).join(' ')}`);
       const issues = check.findings || check.issues || [];
       const rank = i => String(i?.level ?? i?.p ?? i?.severity ?? i?.rank ?? (JSON.stringify(i).match(/\b(?:error|warn|note|P[0-3])\b/) || [''])[0]);
-      const severe = issues.filter(i => /^(?:error|P[01])$/i.test(rank(i)));
-      record.checks.r3dCheck = { ran: true, exitCode: c.code, ok: c.code === 0 && severe.length === 0, file: repoRel(out), passed: check.passed || [], issues };
+      // 停住不动交给机器 QA 的 visual.freeze 判：它更严，也认 film.json 的 qa.intentional；运行时这一条认不出刻意的定格
+      const still = i => (i?.check ?? i?.rule) === 'frozen', bad = i => /^(?:error|P[01])$/i.test(rank(i)) && !still(i);
+      const severe = issues.filter(bad), failed = severe.length > 0 || (c.code !== 0 && !issues.some(still));
+      record.checks.r3dCheck = { ran: true, exitCode: c.code, ok: !failed, file: repoRel(out), passed: check.passed || [], issues };
       for (const l of (check.passed || [])) log(`  ✓ ${l}`);
       const whereOf = i => i?.frames !== undefined
         ? `（帧 ${Array.isArray(i.frames) ? i.frames.join('–') : i.frames}）`
         : i?.at !== undefined ? `（${Number(i.at).toFixed(2)} 秒）` : '';
-      for (const i of issues) log(`  ${/^(?:error|P[01])$/i.test(rank(i)) ? '✗' : '!'} [${rank(i) || '?'}] ${i?.says ?? JSON.stringify(i)}${whereOf(i)}`);
-      if (c.code !== 0 || severe.length) throw fail(EXIT.CONTRACT, 'r3d-check', `运行时自带的成片检查发现严重问题 ${severe.length || '（退出码 1）'} 项`, `看 ${repoRel(out)} 与 ${repoRel(join(runDir, 'contact.jpg'))}，修好后重渲`);
+      for (const i of issues) log(`  ${bad(i) ? '✗' : '!'} [${rank(i) || '?'}] ${i?.says ?? JSON.stringify(i)}${whereOf(i)}`);
+      if (failed) throw fail(EXIT.CONTRACT, 'r3d-check', `运行时自带的成片检查发现严重问题 ${severe.length || '（退出码 1）'} 项${severe.length ? `：${severe.slice(0, 3).map(i => `${i?.says ?? JSON.stringify(i)}${whereOf(i)}`).join('；')}${severe.length > 3 ? '……' : ''}` : ''}`, `看 ${repoRel(out)} 与 ${repoRel(join(runDir, 'contact.jpg'))}，修好后重渲`);
     } else record.checks.r3dCheck = { ran: false, status: 'not-run' };
     timing.evidence = now() - t;
     const evidence = ['check.json', 'framemd5.txt', 'contact.jpg'].filter(f => existsSync(join(runDir, f))).map(f => repoRel(join(runDir, f)));

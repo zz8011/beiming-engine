@@ -39,7 +39,7 @@
       "id": "film-neg-only-qa",
       "shouldTrigger": false,
       "locale": "zh",
-      "prompt": "这部成片已经渲染完了，帮我跑一下 QA 门禁和代理审片报告",
+      "prompt": "这部成片已经渲染完了，帮我跑一下 QA 门禁，再安排人看一遍片",
       "expectedSkill": "beiming-review",
       "reason": "纯审片验收任务应命中 beiming-review"
     },

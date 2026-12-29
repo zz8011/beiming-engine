@@ -40,6 +40,8 @@ def load_film(film_dir):
     for need in ('sweep-strike', 'reveal-lock'):
         if need not in ev or not isinstance(ev[need].get('frame'), int):
             die(4, f'film.json 的 events 缺少整数帧事件 {need}', '改了事件 id 时请同步更新 mix.py')
+        if ev[need]['frame'] > nf - fps / 2:
+            die(4, f'事件 {need} 在第 {ev[need]["frame"]} 帧，离片尾不到半秒，模版的声音放不下', '把这个事件往前挪，或者换成自己的 mix.py')
     cuts = [s['in'] for s in (film.get('shots') or []) if isinstance(s, dict) and isinstance(s.get('in'), int) and s['in'] > 0]
     return film, fps, nf, ev, cuts
 
@@ -176,7 +178,7 @@ def main():
         t0 = ev[eid]['frame'] / fps
         on = detect_onset(mix, t0, fps, sr)
         if on < t0 - 0.25 / fps or on > t0 + 1.0 / fps:
-            die(4, f'{label}起音 {on}s 与事件 {eid}（第 {ev[eid]["frame"]} 帧 = {t0:.4f}s）偏差超限')
+            die(4, f'{label}和 {eid}（第 {ev[eid]["frame"]} 帧 = {t0:.4f} 秒）对不上：起音 {on:.4f} 秒，{"早" if on < t0 else "晚"} {abs(on - t0) * 1000:.0f} 毫秒（要同帧或晚不超过 1 帧）')
         onsets[eid] = {'frame': ev[eid]['frame'], 'onset': on, 'errFrames': round((on - t0) * fps, 3)}
 
     lufs = float(integrated(mix))

@@ -9,6 +9,7 @@
 //   contact  联系表：概览（约每 1–2 秒一格，含片尾帧）+ 每个切点前 3 后 3 帧的逐帧条；标帧号、时间码、镜头号与切点 → contact.jpg
 //            只取本次运行的帧（从本次的视频里按帧号解码），不会混进旧静帧（加固计划 TOOLS-08）
 //   player   单文件播放页：标题、画幅、时长、镜头分段与切点来自 film.json 与 ffprobe；逐帧步进、跳切点 → player.html
+//            走看片流程的作品旁边多一栏送审的内容（lib/review-page.mjs），看完片、记了着落以后重做
 //   qa       node tools/qa/cli.mjs report（机器 QA 门）→ qa/report.json、report.md、contact.jpg；硬门不过退出码 4。
 //            本次规格与 film.json 不同时作品描述给 film.effective.json；--no-qa 与 --size 的工作版（不是交付件）不跑
 // 这些步骤都很轻，不进缓存（--from 时照常重跑）。
@@ -17,10 +18,12 @@ import path from 'node:path';
 import { ROOT } from './repo.mjs';
 import { resolveRenderer } from './spec.mjs';
 import { runQa } from './qa.mjs';
+import { mixOf } from './native-steps.mjs';
+import { animaticPicture, animaticSound, pageTexts, sceneTexts, hiddenTextProblems, forecastText } from './early-checks.mjs';
+import { PLAYER, reviewPanel } from './review-page.mjs';
 import { ffmpegMetadataArgs, parseImplicitLabel, EXPLICIT } from '../../../core/foundation/aigc.mjs';
 
 const CONTACT = path.join(ROOT, 'tools/contact_sheet.py');
-const PLAYER = path.join(ROOT, 'tools/make_html.py');
 
 // 画面源：A / C 用逐帧中间件（work/video.mp4，比母版少一代有损）；B 用原生母版
 const pictureSource = ctx => ctx.art.video || ctx.art.master || ctx.art.animatic;
@@ -151,10 +154,12 @@ export const player = {
       width: ctx.width, height: ctx.height, duration: ctx.frames / ctx.fps,
       shots: ctx.shots.filter(s => !s.implicit).map(s => ({ id: s.id, in: s.in, out: s.out })), cuts: ctx.cuts,
       aigc: ctx.film.raw?.aigc?.contains === true ? (ctx.film.raw.aigc.note || '含 AI 生成画面') : null,
+      embed: ctx.opts.embed || 'auto',
+      review: reviewPanel(ctx.film, { dir: ctx.run.dir, run: { job: ctx.kind, final: !!ctx.final, expected: { fps: ctx.fps, frames: ctx.frames, shots: ctx.shots } } }, ctx.outRoot),
     };
     const mf = path.join(ctx.run.work, 'player.json');
     fs.writeFileSync(mf, JSON.stringify(meta, null, 1));
-    await ctx.exec(...ctx.py([PLAYER, video, path.join(ctx.run.dir, 'player.html'), '--meta', mf, '--embed', ctx.opts.embed || 'auto']), { label: '播放页', timeoutSec: 600, logFile: ctx.logFile('player'), quiet: true, sweep: false });
+    await ctx.exec(...ctx.py([PLAYER, video, path.join(ctx.run.dir, 'player.html'), '--meta', mf, '--embed', meta.embed]), { label: '播放页', timeoutSec: 600, logFile: ctx.logFile('player'), quiet: true, sweep: false });
     return { video: path.basename(video) };
   },
 };
@@ -204,7 +209,35 @@ export const qa = {
   },
 };
 
+// 小样出完顺手说一声：照这样出整片，质检会拦哪几条。只告诉：不改退出码、不记技术验收、不进闸门
+export const forecast = {
+  id: 'forecast', title: '照这样出整片会不会被拦（只告诉，不拦）',
+  async run(ctx) {
+    // 没有混音时小样放的是提示音；有对白表时小样用的是合成替身配音：这两种的声画和成片不是一回事，不查
+    const mix = fs.existsSync(path.join(ctx.film.dir, 'dialogue.json')) ? null : ctx.film.route === 'b' ? mixOf(ctx) : ctx.art.mix;
+    const size = [ctx.profile.width, ctx.profile.height];
+    const inputs = qaInputs({ film: ctx.film, runDir: ctx.run.dir, width: size[0], height: size[1], filmEffective: ctx.filmEffective?.path, renderer: ctx.opts.renderer });
+    const filmFile = inputs.filmFile || path.join(ctx.film.dir, 'film.json');
+    // 小样是半分辨率：网页文字按作品画幅另开页面查
+    let missed = '';
+    const onMiss = why => { missed = why; };
+    const texts = () => (inputs.pageDir
+      ? pageTexts(ctx.exec, { filmFile, pageDir: inputs.pageDir, size, profile: ctx.profile, offscreen: inputs.offscreen, fps: ctx.fps }, { onMiss })
+      : inputs.texts ? Promise.all([sceneTexts(ctx.exec, { filmFile, textsFile: inputs.texts, profile: ctx.profile }, { onMiss }),
+        ctx.art.bundle ? hiddenTextProblems(ctx.film, ctx.art.bundle, inputs.texts) : []])
+        .then(([a, b]) => (a ? [...a, ...b] : b.length ? b : null)) : null);
+    const [picture, sound, words] = await Promise.all([animaticPicture(ctx), animaticSound(ctx, mix), texts()]);
+    const found = [...(picture || []), ...(sound || []), ...(words || [])];
+    const wordsAs = words?.some(f => f.level === 'info' && f.check === 'texts.contrast') || !inputs.pageDir ? '文字（除了对比度）' : '文字';
+    const said = [forecastText(found, [...(picture ? ['画面异常'] : []), ...(sound ? ['声画'] : []), ...(words ? [wordsAs] : [])]), missed && `文字没查成，要到成片质检再看：${missed}`].filter(Boolean).join('\n');
+    if (found.some(f => f.level === 'fail')) ctx.warn('forecast', said);
+    else ctx.log(said);
+    const of = level => found.filter(f => f.level === level).map(f => f.message);
+    return { wouldBlock: of('fail'), notes: of('warn') };
+  },
+};
+
 export function deliverSteps({ kind = 'build' } = {}) {
-  if (kind === 'animatic') return [label, contact, player];
+  if (kind === 'animatic') return [label, contact, player, forecast];
   return [web, label, poster, contact, player, qa];
 }

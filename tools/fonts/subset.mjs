@@ -16,13 +16,14 @@ const GEN = 'tools/fonts/subset.mjs@1';
 const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'font';
 const hexcp = cp => 'U+' + cp.toString(16).toUpperCase().padStart(4, '0');
 
-/** 读作品的 film.json，核对 fonts / texts 的写法 → { film, fam: [{ family, source, weight?, extra?, texts: [] }] }。 */
+/** 读作品的 film.json，核对 fonts / texts 的写法 → { film, fam: [{ family, source, weight?, extra?, texts: [] }], unused: [字族名] }。
+ *  没有字用到的字族不进 fam：照样子集化会得到一个空字体，浏览器加载不了，整个页面就打不开。 */
 export function readFilm(dir) {
   const fj = path.join(dir, 'film.json');
   if (!fs.existsSync(fj)) throw new CliError('usage.not-a-film', `${rel(dir)} 下没有 film.json`, '参数要给作品目录，例如 films/chendu');
   let film;
   try { film = readFilmDocument(fj).value; } catch (e) { throw new CliError('contract.film-json', `${rel(fj)} 不是合法 JSON：${e.message}`, '修好 JSON 语法后重跑'); }
-  const bad = m => new CliError('contract.film-fonts', `${rel(fj)}：${m}`, '写法见 node tools/fonts/subset.mjs --help');
+  const bad = m => new CliError('contract.film-fonts', `${rel(fj)}：${m}`, '写法见 beiming fonts subset --help');
   const { fonts, texts } = film;
   if (!Array.isArray(fonts) || !fonts.length) throw bad('缺 fonts（字族 → 锁定原始字体的对应）：画面上有字就必须声明');
   if (!Array.isArray(texts)) throw bad('缺 texts（画面文字白名单）');
@@ -43,7 +44,8 @@ export function readFilm(dir) {
     if (!fam.has(t.font)) throw bad(`texts.${t.id} 用了没声明的字族 ${JSON.stringify(t.font)}`);
     fam.get(t.font).texts.push(t);
   }
-  return { film, fam: [...fam.values()] };
+  const used = f => f.texts.length > 0 || !!f.extra, all = [...fam.values()];
+  return { film, fam: all.filter(used), unused: all.filter(f => !used(f)).map(f => f.family) };
 }
 
 /** 每个字族要收哪些码位、从哪款锁定字体、定什么字重。 */
@@ -162,12 +164,12 @@ export const command = defineCommand({
   async run(ctx) {
     const dir = path.resolve(ctx.args.film), outDir = path.join(dir, 'fonts');
     if (path.resolve(outDir) === path.join(ROOT, 'fonts')) throw new CliError('usage.shared-fonts', '仓库根的 fonts/ 是《北冥》共用的冻结子集，不能当作品目录', '给作品目录，例如 films/chendu');
-    const lock = loadLock(), { film, fam } = readFilm(dir), items = plan(lock, fam);
+    const lock = loadLock(), { film, fam, unused } = readFilm(dir), items = plan(lock, fam);
     const filmId = film.id ?? path.basename(dir);
 
     if (ctx.opts.check) {
       const stale = checkExisting(outDir, items);
-      if (stale.length) throw new CliError('contract.subset-stale', `字体子集过期：${stale.join('；')}`, `重跑 node tools/fonts/subset.mjs ${rel(dir)}`);
+      if (stale.length) throw new CliError('contract.subset-stale', `字体子集过期：${stale.join('；')}`, `重跑 beiming fonts subset ${rel(dir)}`);
       ctx.log.info(`✓ ${rel(outDir)} 覆盖 film.json 的全部文字`);
       return { data: { film: filmId, fonts: items.map(it => ({ family: it.family, codepoints: it.cps.length })) } };
     }
@@ -301,6 +303,7 @@ export const command = defineCommand({
       for (const f of old) if (f.file && !keep.has(f.file) && /^[\w.-]+\.woff2$/.test(f.file)) fs.rmSync(path.join(outDir, f.file), { force: true });
       outputs.push({ path: rel(mf), sha256: mfSha, kind: 'manifest' });
       const rows = manifest.coverage.map(c => `${c.text}（${c.font}）${c.covered}/${c.chars}`);
+      if (unused.length) ctx.log.info(`${unused.join('、')}：texts 里没有用它的字，没生成`);
       ctx.log.info(`覆盖率：${rows.join('；')} —— 缺字 0`);
       return { data: { film: filmId, dir: rel(outDir), fontTools: py.fontTools, python: py.source, fonts: manifest.fonts.map(f => ({ family: f.family, file: f.file, codepoints: f.codepoints, bytes: f.bytes, source: `${f.source.id}@${f.source.version}` })), coverage: manifest.coverage }, outputs };
     } finally {

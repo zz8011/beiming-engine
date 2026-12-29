@@ -48,6 +48,7 @@ test('事件：落在所属镜头里、在片长之内、id 唯一、end 在 fra
   assert.match(r.diagnostics.find(d => d.code === 'event-outside-shot').message, /落在 S1/);
   const range = minimalFilm(); range.events[0].frame = 96;
   assert.ok(errors(v(range)).includes('event-out-of-range'));
+  assert.ok(v(range).diagnostics.find(d => d.code === 'event-out-of-range').message.includes(range.events[0].id), '要说是哪个事件');
   const unknown = minimalFilm(); unknown.events[0].shot = 'S9';
   assert.ok(errors(v(unknown)).includes('event-shot-unknown'));
   const dup = minimalFilm(); dup.events.push({ ...dup.events[0] });

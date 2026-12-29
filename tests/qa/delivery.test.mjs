@@ -64,6 +64,20 @@ test('作品声明无声（audio.mode = none）时缺音轨不算错', { skip },
   assert.equal(r.code, 0, fails(r.env).join());
 });
 
+test('音轨是静音：作品声明无声的通过（出片时放的就是静音音轨），没声明的不通过并说怎么声明', { skip }, () => {
+  const f = clip(path.join(dir, 'silent-track.mp4'), { audio: 'anullsrc=r=48000:cl=stereo:d=4' });
+  const fm = writeJson(path.join(dir, 'film-silent-track.json'), { ...JSON.parse(fs.readFileSync(film, 'utf8')), audio: { mode: 'none' } });
+  const ok = qa(['delivery', f, '--film', fm]);
+  assert.equal(ok.code, 0, ok.stdout);
+  const ev = writeJson(path.join(dir, 'events-silent.json'), [{ id: 'bell', frame: 24, audio: 'bell' }]);   // 事件里还留着声音名
+  const all = qa(['report', f, '--film', fm, '--events', ev, '--skip', 'visual,texts,plates,projection', '--no-sheet', '--out', path.join(dir, 'silent-report')]);
+  assert.equal(all.code, 0, all.stdout);
+  assert.equal(check(all.env, 'sync.events'), null, '无声片不查声画');
+  const bad = qa(['delivery', f, '--film', film]);
+  assert.equal(bad.code, 4);
+  assert.match(check(bad.env, 'delivery.loudness').findings[0].hint, /audio\.mode = "none"/);
+});
+
 test('截短的文件：完整解码或帧数不通过，exit 4', { skip }, () => {
   const buf = fs.readFileSync(good);
   const f = path.join(dir, 'truncated.mp4');

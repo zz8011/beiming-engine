@@ -4,7 +4,7 @@
 // 所有时刻来自 timeline.js（它读 film.json）。
 //   setup(canvas) → 报告 { layout, scale, fonts }  生成纸、笔画几何、山体的染、印；选字体并检查缺字
 //   render(t)                                    画时刻 t（确定性：不读时钟、不留上一帧的状态，任意帧可单独、乱序重渲）
-//   TEXTS(t)                                     画面上的字：[{ id, text, box:[x,y,w,h], x0,y0,x1,y1, alpha, font, missing }]（屏幕像素）
+//   TEXTS(t)                                     画面上的字：[{ id, text, box:[x,y,w,h], x0,y0,x1,y1, alpha, font, missing }]（屏幕像素）；自己一笔笔画的不写 font，写 drawn: true
 //   scene()                                      给 timeline.buildEvents：声像（按画面位置）与题字字数
 //   toScreen(x, y, z)                            设计坐标 → 屏幕像素（画、量字、声像共用这一个函数）
 // 工艺取舍（模版示范的几条，改之前先读同目录 README.md 的"工艺对照"）：
@@ -102,7 +102,7 @@ const LAYOUTS = {
   },
 };
 
-const CJK = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}　-〿！-～·]+$/u;
+const CJK = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u3000-\u303f\uff01-\uff5e·]+$/u;
 
 let g, W, H, S, L, O, F, paper, tooth, strokes, masses, seal, title, report;
 

@@ -72,7 +72,7 @@ export const VARIANTS = {
   'abl-id-group': ablId('躯干与头不再同组（各编各的号，相接处出线）', { group: false }),
   'abl-id-cutout': ablId('叶片不按贴图 alpha 镂空', { cutout: false }),
   'abl-id-cut-uv': ablId('叶片贴图的 UV 变换（repeat / offset）不生效', { cutUv: false }),
-  'abl-id-vertex': ablId('芦苇的顶点位移不交给 ID 图（不给 outlineVertex）', { vertex: false }),
+  'abl-id-vertex': ablId('芦苇的顶点位移不交给 ID 图（outlineVertex 写成空的，不自动跟随）', { vertex: false }),
   'abl-id-width': ablId('球的线宽系数 1.6 → 1', { width: 1 }),
   'abl-id-alpha': ablId('球的线可见度 0.7 → 1', { alpha: 1 }),
   'abl-id-soft': ablId('半透明玻璃不再半挡（改成不挡线）', { soft: false }),
@@ -166,7 +166,7 @@ export function build(v = {}) {
   // 芦苇：材质里做顶点位移（带阴影深度材质与法线钩子），同样的 GLSL 经 outlineVertex 交给 ID 图
   const uS6Bend = { value: 1.1 };
   const reed = at(toon(new THREE.BoxGeometry(0.4, 2.6, 0.4, 2, 20, 2), { color: '#5c9e58', uniforms: { uS6Bend }, vertexPars: 'uniform float uS6Bend;\n', vertexBegin: BEND,
-    vertexNormal: 'objectNormal = normalize( objectNormal );\n', ...(I.vertex === false ? {} : { outlineVertex: { head: 'uniform float uS6Bend;\n', body: BEND, uniforms: { uS6Bend } } }) }), 2.2, 1.3, 1.2);
+    vertexNormal: 'objectNormal = normalize( objectNormal );\n', outlineVertex: I.vertex === false ? { head: '', body: '' } : { head: 'uniform float uS6Bend;\n', body: BEND, uniforms: { uS6Bend } } }), 2.2, 1.3, 1.2);
 
   // 挡线的几种：false（彩色里挡着芦苇根，ID 图里不挡）、'own'（卡通材质自身实心挡）、soft（透明材质半挡）、自动判成 own 的 ShaderMaterial、显式 'solid'
   const ghost = at(plain(new THREE.BoxGeometry(1.1, 0.9, 0.2), new THREE.MeshBasicMaterial({ color: '#d9b25b' }), { outlineOccluder: I.ghost ?? false }), 2.3, 0.45, 2.3);

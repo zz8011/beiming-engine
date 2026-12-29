@@ -1,6 +1,6 @@
 # C 路线 · 北冥代码动画风格 · 86 式
 
-终渲默认自动交付模式：`beiming film build films/<名字> --final` 无需 look / animatic 用户原话，机器 QA 照常执行。需要逐步人工审阅时加 `--delivery-mode review`，沿用 look → animatic → final 记录；只有真实成片认可才可写 accepted。
+正式出片（`beiming film build films/<名字> --final`）：`beiming new` 新建的片子要先走完看片流程才放行——写好需求和每镜说明，用户认可样张，小样有人看过、毛病都有着落；走到哪一步、下一步做什么，`beiming film status films/<名字>` 随时会说，规矩见 [审片总页](../../docs/creative-review/README.md)「新片的看片流程」。没有流程标记的老作品照旧直接出。用户要逐步审阅的加 `--delivery-mode review`，look、animatic 都等用户认可。机器 QA 哪一种都必过；只有用户认可了真实成片才可写 accepted。
 
 写给第一次进仓库的 agent：读完这一页，就能用 C 模版出一部片、从 86 式里挑风格，或者复刻一部历史作品。命令都在做片目录或引擎仓库的根目录执行，路径都相对这个根目录；历史复刻只在引擎仓库里做。
 
@@ -26,15 +26,19 @@ C 模版默认 8 秒、24 fps、1920×1080、有声。竖屏新建时加 `--prof
 ```bash
 beiming setup                                          # 首次运行：装 Node 依赖、无头浏览器，并按锁文件建仓库 .venv
 beiming new c my-film --title 墨线                      # 复制模版到 films/my-film，生成 film.json v2，并打印下一步
-beiming film stills films/my-film                      # 关键帧 + 联系表，给用户定画风（look 闸）
-beiming film build films/my-film                       # 出片：事件表 → 混音 → 拍点核对 → 逐帧 → 封装（−14 LUFS）→ 海报 → 机器 QA，产物在 out/<run-id>/
+beiming film stills films/my-film                      # 样张 + 联系表 → 给用户看，认可按原话记（look 闸）
+                                                       # 再往下之前，写好 brief.md 和 film.json 里每镜的 purpose
+beiming film build films/my-film                       # 小样：事件表 → 混音 → 拍点核对 → 逐帧 → 封装（−14 LUFS）→ 海报 → 机器 QA，产物在 out/<run-id>/
+beiming film review watch films/my-film                # 另找一个没参与制作的 agent 看片；答卷、着落敲什么它会接着说
+beiming film build films/my-film --final               # 正式出片：上面都走完才放行
 beiming film qa films/my-film                          # 补跑/重跑机器 QA（默认读取 out/latest 指针指向的 out/<run-id>/master.mp4）
 ```
 
 - **Python**：统一出片命令 `beiming film build` 会经 `node tools/env/py.mjs` 自动选用仓库 `.venv` 里的 Python，无需手动设 `BEIMING_PY`。独立运行 `mix.py` 时执行 `node tools/env/py.mjs films/<名字>/mix.py`；若仍使用兼容旧入口 `engine/render/build.mjs`，可先运行 `node tools/env/py.mjs --which` 查看解释器路径。
 - **片名字体**：模版自带马善政毛笔楷书的全部简体字（GB 2312 的 6763 个汉字，见 [fonts/](fonts/README.md)），页面只下载片名用到的那几片。片名里有繁体字或生僻字时，渲染日志会报 `[字体缺字]`，QA 的 `texts.glyphs` 不会通过。解决办法：把含这些字的 OFL 字体放进作品的 `fonts/` 目录，登记到 `film.js` 的 `FONTS` 最前面；或者改用简体字。
+- **片名自己一笔笔画**（不用字体，和画面同一种笔触）：`film.js` 的 `TEXTS` 里照样报 `text`、`box`、`alpha`，不写 `font`，写上 `drawn: true`：`out.push({ ...textBox('title', TITLE, box, z, 1), drawn: true })`。机器没有字形可比，质检会记一条提醒，写明请人看第几帧；漏了 `drawn: true`、作品的字体里又没有这几个字，会被拦，它分不清是你画的，还是用了字体却没报。
 - **只要声音和拍点核对、不渲画面**：`beiming film build films/my-film --to cuecheck`（兼容旧入口 `engine/render/build.mjs --skip-video` 也等价转调至此）。
-- **三道闸**（D08）：默认自动交付，`--final` 不查 look（关键帧）与 animatic（完整的低成本片：C 的短片完整出一遍只要十几秒）；要逐步请用户审片时加 `--delivery-mode review`，两道都拿到用户认可才放行终渲。具体做法见 [routes/README.md](../README.md)「一部作品怎么做」第 4 步。
+- **三道闸**（D08）：新片的 look（样张）每部都要用户点头；animatic 平时由看片把关，C 的短片完整出一遍只要十几秒，直接拿工作版当小样就行；用户要逐步审片时加 `--delivery-mode review`，两道都拿到用户认可才放行终渲。具体做法见 [routes/README.md](../README.md)「一部作品怎么做」第 4 步。
 - **改哪里**：模版每一处示范了哪条工艺，见 [template/README.md](template/README.md)。
 
 ### 挑风格
@@ -78,8 +82,9 @@ node tools/c-styles.mjs find poetry --tech canvas2d --made    # 只要 Canvas 2D
 
 ```
 films/<名字>/
+  brief.md      需求六节：需求原文、给谁看、规格、路线、画风、素材授权；写好才出整片（新建时放好空白稿）
   film.json     作品描述 v2：id、title、route "c"、backend、output（交付档位、宽高、帧率、总帧数）、audio、credits、aigc、gates、
-                posterFrame；C 路线另有 tempo（节拍段落）、cues（画面打点地址）、cuecheck（拍点核对参数）。dur / fps / size 是兼容镜像
+                posterFrame、shots（每镜的 purpose 写观众必须看见什么）；C 路线另有 tempo（节拍段落）、cues（画面打点地址）、cuecheck（拍点核对参数）。dur / fps / size 是兼容镜像
   index.html    一个 <canvas id="c">，加载 main.js
   main.js       页面约定：登记字体 → 只下载用到的分片 → setup → 挂 window.FPS / DUR / render / READY / EV / TIMELINE / TEXTS
   timeline.js   只做换算：film.json → 打点秒数与整数帧、动作时间窗 ACT、声画事件 EV、TIMELINE
@@ -87,6 +92,7 @@ films/<名字>/
   brush.js paper.js seal.js type.js     模版的画法模块：毛笔笔触与山体的染、宣纸、白文印、字体与缺字检查（换风格时换掉）
   mix.py        声音：读 events.json / timeline.json → out/mix.wav、out/stems/、out/score_onsets.json
   README.md     改哪里、怎么出片、工艺对照
+  review/       用户的原话、看片的答卷和毛病的着落（film review 写，提交）
   events.json timeline.json   生成物：build 第 1 步由页面导出
   out/          生成物：<run-id>/（master.mp4、web.mp4、poster.jpg、contact.jpg、player.html、run.json、qa/、work/、logs/）与 latest 指针文件（仅存最近一次完整 build 的 run-id）
 ```
@@ -152,7 +158,7 @@ films/<名字>/
   - `window.render(t)`：必须确定。不读 `Date.now()`，不用无种子随机，不依赖上一帧的状态，任意帧都能单独、乱序重渲。
   - `window.READY = true`：资源就绪后置上。
   - `window.FPS`：页面量化用的帧率。模版取 film.json 的帧率，渲染器默认按它出片，`--fps` 与它不一致时直接报错。
-  - `window.TEXTS(t)`（可选）：返回 `[{ id, text, box:[x,y,w,h], x0, y0, x1, y1, alpha, font, missing }]`。
+  - `window.TEXTS(t)`（可选）：返回 `[{ id, text, box:[x,y,w,h], x0, y0, x1, y1, alpha, font, missing }]`；自己一笔笔画的字不写 `font`，写 `drawn: true`。
 - **C 路线附加**：`window.EV = [{t, type, ...}]`，`t` 以秒计、保留 6 位小数，带 `cue` 的是画面打点；`window.TIMELINE = { fps, secs, dur, cues, t, act }`。
 - **film.json**（附录 C6 的 v2）：
   - 时间只写在 `output.frameCount`、`output.fps`、`tempo: [{ id, t0, bpm, meter }]`、`cues: { 名字: [段落, 小节, 拍, 拍内分数] }` 里，`timeline.js` 从它们推导一切。
@@ -163,6 +169,7 @@ films/<名字>/
   - `out/mix.wav`（48 kHz 立体声）
   - `out/stems/*.wav`
   - `out/score_onsets.json`（`{onsets: {cue: 秒}, notes: [秒...]}`）
+  - 重物落地、浪底、雷这类低沉的声音别放进 `foley`、`amb`：混音时这两路 130 Hz、110 Hz 以下会被切掉，给音乐让位，60 Hz 的一声闷响放进去轻 11–14 分贝，检查也不会提醒。另开一路：`fx = np.zeros((L, 2))`，声音 `place` 进去；`sculpt_stem_eq({…原来三路…, 'fx': fade(fx, 0.01, 0.16)})`；`pre` 再加上 `sculpted['fx']`。
 - **整数帧**：打点必须落在整帧上。24 fps 下 90 BPM 一拍 16 帧、120 BPM 一拍 12 帧；30 fps 下 90 BPM 一拍 20 帧。cuecheck 默认容差 0.5 ms。
 - **占位符**：模版只用 `{{NAME}}`（目录名）和 `{{TITLE}}`（片名）。
 - **历史页面**：Lemo 的页面与我们是同一套约定（`DUR` / `render(t)` / `READY`），只是不声明 `window.FPS`。SY 用 `Reel.scene` 契约：带 `?render=1` 时暴露 `window.__seek(t)` / `__duration` / `__fps`，不能直接交给 `engine/render`。

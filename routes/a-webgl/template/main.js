@@ -1,6 +1,6 @@
 // {{TITLE}} · 页面入口：读 film.json（唯一的时间与规格来源）→ 本片字体子集 → 画风注册表 → 按镜头表加载镜头模块 → 交给影片外壳。
 // 这里不写任何镜头时间、帧率、画幅的数字：切点、事件、字幕都从 film.json 来，改 film.json 不用改代码（镜头运镜按自己的 in/out 伸缩）。
-// 页面约定（附录 C5）：window.DUR = frameCount / fps；render(t) 确定；READY；TEXTS(t) → [{ id, text, box:[x,y,w,h], alpha, font }]；
+// 页面约定（附录 C5）：window.DUR = frameCount / fps；render(t) 确定；READY；TEXTS(t) → [{ id, text, box:[x,y,w,h], alpha, font }]，自己一笔笔画的字不写 font、写 drawn: true；
 // 另给 window.TIMELINE（镜头表与事件表，单位：帧）。查询参数（都只给自查用，成片不带）：
 //   ?animatic=1  动态预演：关笔触与纸纹、底部画时间条（给 animatic 闸用，DIRECTING.md 步骤 7.5）；出片链的 film animatic 传的是 previs=1，两个都认
 //   ?guides=1    构图参考线：三分线、图文安全区 90%、动作安全区 93%、本帧文字方框（VISUAL-DESIGN §4.1、§6.3）
@@ -95,8 +95,8 @@ const nG = T.glyphs.length, stagger = nG > 1 ? Math.min(8, 12 / (nG - 1)) : 0, d
 // 声音（sound.py 的落笔声）同帧起音——结果帧对拍，声音不抢在画面前面（craft/animation.md §5.4、§5.7）
 const titleP = f => { const h = hold(f - fIn, 2) * 2 + 2; return T.glyphs.map((_, i) => { const u = seg(h, i * stagger, i * stagger + dev); return 1 - (1 - u) * (1 - u); }); };
 const subStart = fIn + Math.round(stagger * (nG - 1)) + 8;   // 最后一个字洇开一阵之后再落款：先读片名，再读副标题
-const subF = fontSpec(weightOf(tSub.font), 32 * K, [tSub.font]), subX = 222 * K, subY = 330 * K + 158 * K * 0.55 + 62 * K, subLs = 0.18 * 32 * K;
-const subA = f => ss(seg(f, subStart, subStart + 10));   // 完整停留 ≥ 字数 ÷ 4.5 + 1.5 秒（DIRECTING 步骤 9 的读字时长）
+const subF = tSub && fontSpec(weightOf(tSub.font), 32 * K, [tSub.font]), subX = 222 * K, subY = 330 * K + 158 * K * 0.55 + 62 * K, subLs = 0.18 * 32 * K;
+const subA = f => tSub ? ss(seg(f, subStart, subStart + 10)) : 0;   // 完整停留 ≥ 字数 ÷ 4.5 + 1.5 秒（DIRECTING 步骤 9 的读字时长）
 function drawText(ctx, f) {
   if (q.has('notext') || f < fIn) return;
   T.draw(ctx, titleP(f));

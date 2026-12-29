@@ -10,6 +10,7 @@
     "$comment": { "type": "string" },
     "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$", "description": "作品 id，与作品目录名相同" },
     "title": { "type": "string", "minLength": 1, "description": "片名（不含 \" \\ ` < > 与换行）" },
+    "flow": { "const": 1, "description": "走看片流程：需求和镜头说明写清楚、负责人看过样张、小样有人看过、毛病都有着落，才放行正式出片（engine/production/flow.js）。beiming new 写入；没有它的作品按原来的规矩走" },
     "route": { "enum": ["a", "b", "c", "d"], "description": "路线注册表 id：a 北冥风格路线 · WebGL 三渲二，b 北冥原生 · BNE，c 北冥代码动画风格 · 86 式，d 北冥光追 · 物理路径追踪；别名 beiming / r3d / a-webgl / b-native / c-style / d-pathtrace / pathtrace 能读但会提示" },
     "backend": { "enum": ["three", "webgpu", "native", "canvas", "svg", "dom", "webgl", "pathtrace"], "description": "a 用 three / webgpu；b 用 native；c 用 canvas / svg / dom / three / webgl / webgpu；d 用 pathtrace" },
     "entry": { "type": "string", "description": "入口（相对作品目录）：a / c 默认 index.html（backend=webgpu 时默认 offscreen.mjs），b 默认 native.entry 或 film.tsx，d 默认 scene.ts" },
@@ -140,7 +141,7 @@
     },
     "gates": {
       "type": "object",
-      "description": "三道闸只能全开（required）；跳过要在 review/ 里记录用户原话的豁免",
+      "description": "三道闸只能全开（required）；跳过 look、animatic 要在 review/ 里记录用户原话的豁免，final 不能跳过",
       "properties": { "look": { "const": "required" }, "animatic": { "const": "required" }, "final": { "const": "required" } },
       "additionalProperties": false
     },

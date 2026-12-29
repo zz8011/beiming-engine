@@ -677,7 +677,7 @@
     },
     {
       "id": "abl-id-vertex",
-      "what": "芦苇的顶点位移不交给 ID 图（不给 outlineVertex）",
+      "what": "芦苇的顶点位移不交给 ID 图（outlineVertex 写成空的，不自动跟随）",
       "pass": false,
       "idDiffCount": 13181,
       "idLoDiffCount": 13181,

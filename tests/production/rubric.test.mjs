@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ISSUE_LAYERS, ISSUE_PRIORITIES, ISSUE_STATUSES, RUBRIC_DIMENSIONS, VETOES } from '../../engine/production/vocab.js';
+import { ISSUE_LAYERS, ISSUE_PRIORITIES, ISSUE_STATUSES, RUBRIC_DIMENSIONS, VETOES, WATCH_QUESTIONS } from '../../engine/production/vocab.js';
 import { RECORD_GATES, validateIssue } from '../../engine/production/review.js';
 import { STATE_LABELS } from '../../engine/production/state.js';
 import { REPO } from './helpers.mjs';
@@ -42,24 +42,31 @@ test('issue.schema.json 的取值与 vocab.js 一致，必填项与 validateIssu
   assert.deepEqual(s.properties.dimension.enum, Object.keys(RUBRIC_DIMENSIONS));
   assert.deepEqual(s.properties.priority.enum, ISSUE_PRIORITIES);
   assert.deepEqual(s.properties.status.enum, ISSUE_STATUSES);
-  assert.deepEqual(s.required.sort(), ['layer', 'priority', 'problem']);
+  assert.deepEqual(s.required.sort(), ['priority', 'problem']);
+  assert.deepEqual(s.anyOf, [{ required: ['layer'] }, { required: ['source'] }]);
   const film = { output: { frameCount: 240 }, shots: [{ id: 'A' }, { id: 'B' }] };
   const ok = { id: 'R1', frame: 101, shot: 'B', region: [0.4, 0.3, 0.1, 0.1], layer: 'performance', dimension: 'narrative', problem: '发丝穿过镜框', fix: '收短发丝路径', priority: 'P2', evidence: ['review/strips/b.jpg'], status: 'open' };
   assert.deepEqual(validateIssue(ok, { film }), []);
   for (const k of Object.keys(ok)) assert.ok(Object.hasOwn(s.properties, k), `schema 缺字段 ${k}`);
-  for (const [bad, code] of [[{ layer: 'colour' }, 'issue-layer'], [{ priority: 'high' }, 'issue-priority'], [{ frame: 240 }, 'issue-frames'], [{ frames: [10, 20] }, 'issue-frames'], [{ problem: '' }, 'issue-problem'], [{ region: [0, 0, 2, 1] }, 'issue-region'], [{ shot: 'Z' }, 'issue-shot']]) {
+  for (const [bad, code] of [[{ layer: 'colour' }, 'issue-layer'], [{ layer: undefined }, 'issue-layer'], [{ priority: 'high' }, 'issue-priority'], [{ frame: 240 }, 'issue-frames'], [{ frames: [10, 20] }, 'issue-frames'], [{ problem: '' }, 'issue-problem'], [{ region: [0, 0, 2, 1] }, 'issue-region'], [{ shot: 'Z' }, 'issue-shot']]) {
     assert.ok(validateIssue({ ...ok, ...bad }, { film }).some(d => d.code === code), JSON.stringify(bad));
   }
   const range = { ...ok }; delete range.frame; range.frames = [96, 106];
   assert.deepEqual(validateIssue(range, { film }), []);
+  // 整片的意见没有帧号；看片代理只说现象，不写是哪一层
+  const whole = { id: 'H1', scope: 'film', problem: '配乐太吵', priority: 'P1', source: 'human' };
+  assert.deepEqual(validateIssue(whole, { film }), []);
+  assert.ok(validateIssue({ ...whole, frame: 3 }, { film }).some(d => d.code === 'issue-frames'));
+  const seen = { id: 'W1', frame: 101, shot: 'B', problem: '脚没穿进鞋里', expected: '脚在鞋里', questions: [4], certain: true, priority: 'P1', source: 'watch', status: 'open' };
+  assert.deepEqual(validateIssue(seen, { film }), []);
+  for (const k of [...Object.keys(whole), ...Object.keys(seen)]) assert.ok(Object.hasOwn(s.properties, k), `schema 缺字段 ${k}`);
+  assert.equal(s.properties.questions.items.maximum, WATCH_QUESTIONS.length);
+  for (const questions of [4, [], [10]]) assert.ok(validateIssue({ ...seen, questions }, { film }).some(d => d.code === 'issue-questions'), JSON.stringify(questions));
 });
 
 test('README.md 的状态文字与关口和 state.js / review.js 一致；同目录的文档都在', () => {
   const md = doc('README.md');
   for (const label of Object.values(STATE_LABELS)) assert.ok(md.includes(label), `状态文字「${label}」`);
   for (const g of RECORD_GATES) assert.ok(md.includes(`\`${g}\``), `关口 ${g}`);
-  for (const f of ['SOP.md', 'SCORING-GUIDE.md', 'review.template.md', 'issue.schema.json']) assert.ok(existsSync(join(REPO, 'docs', 'creative-review', f)), f);
-  // 送审单模板的评分表覆盖全部维度
-  const tpl = doc('review.template.md');
-  for (const [id, label] of Object.entries(RUBRIC_DIMENSIONS)) assert.ok(tpl.includes(`\`${id}\` ${label}`), `送审单缺 ${id}`);
+  for (const f of ['SOP.md', 'SCORING-GUIDE.md', 'issue.schema.json']) assert.ok(existsSync(join(REPO, 'docs', 'creative-review', f)), f);
 });

@@ -36,7 +36,7 @@ const ENGINE_NOT_PAGE = ['render', 'audio', 'native', 'pathtrace', 'production']
 const FILM_EXCLUDE = ['out', 'media', 'review', 'events.json', 'timeline.json', 'kinematics.json'];
 const PAGE_EXCLUDE = ['node_modules', 'cases', 'out', 'films', 'docs', 'media', 'site', 'tests', 'tools', 'examples', 'routes', 'audio', 'lab', '.github', '.claude', 'engine', 'fonts', 'assets', 'src'];
 export function pageTrees(ctx) {
-  const t = { film: ctx.hashTree(ctx.film.dir, { exclude: FILM_EXCLUDE }) };
+  const t = { film: ctx.hashTree(ctx.film.dir, { exclude: FILM_EXCLUDE, film: true }) };
   for (const d of SHARED_TREES) t[d] = ctx.hashTree(path.join(ROOT, d), d === 'engine' ? { exclude: ENGINE_NOT_PAGE } : {});
   if (path.resolve(ctx.film.pageDir) !== path.resolve(ctx.film.dir)) t.page = ctx.hashTree(ctx.film.pageDir, { exclude: PAGE_EXCLUDE });
   try { t.three = JSON.parse(fs.readFileSync(path.join(ROOT, 'node_modules/three/package.json'), 'utf8')).version; } catch { t.three = null; }
@@ -117,7 +117,7 @@ export const probe = {
       if (ctx.opts.gpu === 'required') ctx.fail(3, 'software-render', msg, 'macOS 设 BEIMING_ANGLE=metal、Windows / Linux RTX 设 BEIMING_ANGLE=vulkan；只在 CI 冒烟时加 --gpu software-ok');
       ctx.warn('software-render', msg);
     }
-    if (!p.hasTexts) ctx.warn('no-texts', '页面没有 window.TEXTS(t)：文字安全区、停留时长与缺字检查无从做起（附录 C5 推荐提供）');
+    if (!p.hasTexts) ctx.warn('no-texts', '页面没有 window.TEXTS(t)：安全区和缺字改按画字记录和网页文字来查，停留时长只作提醒（附录 C5 推荐提供）');
     return { dur: p.dur, gpu: p.gpu, software: p.software, evCount: p.evCount, hasTimeline: p.hasTimeline, hasKinematics: !!p.hasKinematics, telemetry: wantTelemetry, hasTexts: p.hasTexts, pageFps: pageRate, fpsDeclared: p.fpsDeclared ?? null, timelineFps: p.timelineFps ?? null, anyFps: ctx.anyFps, title: p.title };
   },
 };
@@ -502,6 +502,8 @@ export const mix = {
     dialogue: listRel(ctx.run.dir, 'audio/dialogue'),
   }),
   async restored(ctx, meta) {
+    // 混音复用缓存时也要过一遍 afterMix（出片编排在里面提前查声画）
+    await ctx.afterMix?.(ctx, ctx.art.mix);
     if (!shouldRunAudioQa(ctx)) return;
     const audioDir = path.join(ctx.run.dir, 'audio');
     const reportPath = path.join(audioDir, 'qa.json');
@@ -524,6 +526,7 @@ export const mix = {
       const wavMeta = await checkWav(ctx, out, { source: ctx.rel(ctx.audio.path) });
       assertNotAborted(ctx);
       const audioQa = shouldRunAudioQa(ctx) ? await runAudioQa(ctx, out, audioDir) : null;
+      await ctx.afterMix?.(ctx, out);
       return { ...wavMeta, ...(audioQa ? { audioQa } : {}) };
     }
     const script = ctx.audio.path, ext = path.extname(script).toLowerCase();
@@ -593,6 +596,7 @@ export const mix = {
     }
     const wavMeta = await checkWav(ctx, out, { script: ctx.rel(script) });
     const audioQa = shouldRunAudioQa(ctx) ? await runAudioQa(ctx, out, audioDir) : null;
+    await ctx.afterMix?.(ctx, out);
     return { ...wavMeta, ...(dialogueMeta ? { dialogue: dialogueMeta } : {}), ...(audioQa ? { audioQa } : {}) };
   },
 };
@@ -710,7 +714,7 @@ const video = {
     if (ctx.opts.renderer !== 'offscreen') {
       return ctx.hashJson({
         step: 'video@4', trees: pageTrees(ctx), args: videoArgs(ctx), qaProfile: ctx.profile.id,
-        effectiveFilm: ctx.filmEffective?.sha256 ?? null,
+        effectiveFilm: ctx.filmEffective?.picture ?? null,
         renderer: PAGE_VIDEO_FILES.map(f => (fs.existsSync(R(f)) ? ctx.fileHash(R(f)) : null)),
         playwright: ctx.tools.playwright, browser: ctx.tools.browser, ffmpeg: ctx.tools.ffmpeg,
         angle: process.env.BEIMING_ANGLE || null, chrome: process.env.BEIMING_CHROME || null, platform: `${process.platform}-${process.arch}`,

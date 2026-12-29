@@ -30,6 +30,7 @@ import * as THREE from 'three';
 import { inject, programKey, vec3Of, colorOf, patchVertex, quantizeShadow, hasVertexHooks, makeDepthMaterial, bindPatched, counter } from './patch.js';
 import { NOISE_GLSL } from './noise.glsl.js';
 import { SS_GLSL, LUM_GLSL, glf } from './util.glsl.js';
+import { hint, trackReads } from '../core/guard.js';
 
 export function makeToonShared({ fillDir = [0, -1, 0], skyDir = [0, 1, 0], keyDir = [0.3, 0.8, 0.5] } = {}) {
   return {
@@ -253,9 +254,11 @@ vec4 toonOverlay = vec4( 0.0 ); // 钩子可写：不受光照的覆盖色（rgb
 ${k.vars || ''}${join(L, 'vars')}${o.fragmentBase || ''}
 vec3 toonBase = diffuseColor.rgb;
 ${join(L, 'surface')}${o.fragmentAlbedo || ''}${join(L, 'post')}`;
+  // 本族自己的着色器文字也进缓存键：两族重名（不写 name 都叫 toon）时，后一族不会拿到前一族的花纹
+  const OWN = [PARS, PASS, shadeGlsl(k, k.shade), albedo({})].join('§');
 
   function make(opts = {}) {
-    const o = { ...defaults, ...opts };
+    const params = { ...defaults, ...opts }, { obj: o, unread } = trackReads(params);
     const t1 = o.shade1 ? tintFrom(o.color, o.shade1) : vec3Of(o.shade1Tint);
     const t2 = o.shade2 ? tintFrom(o.color, o.shade2) : vec3Of(o.shade2Tint);
     const mat = new THREE.MeshToonMaterial({ color: colorOf(o.color), side: o.side, fog: o.fog,
@@ -286,7 +289,7 @@ ${join(L, 'surface')}${o.fragmentAlbedo || ''}${join(L, 'post')}`;
       ...shared, ...(o.uniforms || {}),
     };
     const defines = { ...(o.defines || {}), ...(o.noId ? { TOON_NO_ID: 1 } : {}) };
-    const key = programKey(k.name, [o.rest, o.vertexPars, o.vertexMainStart, o.vertexBegin, o.vertexNormal, o.fragmentPars, o.fragmentBase, o.fragmentAlbedo, o.fragmentNormal, JSON.stringify(defines), ...(ao ? ['ao'] : []), ...(bent ? ['bent'] : [])]);
+    const key = programKey(k.name, [OWN, o.rest, o.vertexPars, o.vertexMainStart, o.vertexBegin, o.vertexNormal, o.fragmentPars, o.fragmentBase, o.fragmentAlbedo, o.fragmentNormal, JSON.stringify(defines), ...(ao ? ['ao'] : []), ...(bent ? ['bent'] : [])]);
     mat.onBeforeCompile = sh => {
       Object.assign(sh.uniforms, u);
       Object.assign(sh.defines || (sh.defines = {}), defines);
@@ -305,7 +308,9 @@ ${join(L, 'surface')}${o.fragmentAlbedo || ''}${join(L, 'post')}`;
     };
     mat.customProgramCacheKey = () => key;
     mat.userData.toon = u;
-    mat.userData.toonOpts = o;
+    mat.userData.toonOpts = params;
+    const idle = unread(Object.keys(opts)).filter(n => !(n in defaults) && n !== 'outlineVertex' && n !== 'tsl');   // outlineVertex 在 bind 里才读；tsl 归离屏版：同一份参数两版共用时会带着
+    if (idle.length) hint(`卡通材质（${who}）不认识这几个参数，写了不起作用：${idle.join('、')}（能写的见 engine/shade/toon.js 的 TOON_BASE）`);
     if (o.noId) mat.userData.noId = true;   // engine/look 的 ID 图按材质跳过（只管用它画的网格，不传给子物体）
     if (o.translucent) {
       // 彩色通道：正常混合、不写深度；法线 / ID 通道：不混合、写深度（在渲染前按 uToonPass 切换）

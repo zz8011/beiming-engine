@@ -52,6 +52,49 @@ test('相邻两声：按中点分窗后各取各的；不分窗时强的一下�
   assert.ok(first && Math.abs(first.t - 1.0) <= 0.0015, JSON.stringify(first));
 });
 
+test('准点处有清楚的一下就认它，旁边更响的脚步不算它错位；真早了的照样看得出', () => {
+  const ok = { okEarly: 0.0104, okLate: 0.0417 }, step = { at: 0.91, amp: 0.9, freq: 3000, len: 0.02 }, bell = { at: 1.0, amp: 0.01, freq: 800, attack: 0.002 };
+  assert.ok(Math.abs(findOnset(synth({ hits: [step, bell] }), SR, 1.0, {}).t - 0.91) <= 0.002, '不给容差时认了更响的脚步：这个例子才有意义');
+  assert.ok(Math.abs(findOnset(synth({ hits: [step, bell] }), SR, 1.0, ok).t - 1.0) <= 0.002);
+  assert.ok(Math.abs(findOnset(synth({ hits: [{ ...bell, at: 0.963 }] }), SR, 1.0, ok).t - 0.963) <= 0.002);
+  // 认下的那一下比旁边弱得多：把旁边那一下也交出来，由检查提醒；差不多响的不提
+  const both = findOnset(synth({ hits: [step, bell] }), SR, 1.0, ok);
+  assert.ok(Math.abs(both.louder.t - 0.91) <= 0.002 && both.louder.riseDb > both.riseDb, JSON.stringify(both));
+  assert.equal(findOnset(synth({ hits: [step, { ...bell, amp: 0.7 }] }), SR, 1.0, ok).louder, undefined);
+});
+
+test('准点处那一下抬升满 12 分贝才先认它：11.9 分贝、旁边有 30 分贝的，判的还是旁边那一下', () => {
+  const ok = { okEarly: 0.0104, okLate: 0.0417 }, step = { at: 0.91, amp: 0.0168, freq: 3000, len: 0.02 };
+  const at = (amp, ...more) => findOnset(synth({ noise: 0.0001, pad: 0.05, hits: [...more, { at: 1.0, amp, freq: 2000, attack: 0.002 }] }), SR, 1.0, ok);
+  const faint = 0.00117, clear = 0.00124;
+  assert.deepEqual([at(faint).riseDb, at(clear).riseDb], [11.9, 12.4], '旁边没有别的声音时，准点处这两下要落在门槛两边，例子才有意义');
+  const wrong = at(faint, step), right = at(clear, step);
+  assert.ok(Math.abs(wrong.t - 0.91) <= 0.002 && wrong.riseDb > 30, JSON.stringify(wrong));
+  assert.ok(Math.abs(right.t - 1.0) <= 0.002 && Math.abs(right.louder.t - 0.91) <= 0.002, JSON.stringify(right));
+});
+
+test('一样响的连敲两下、事件登记在第二下：它被第一下的余音垫着，抬升只有第一下的零头，也算准', () => {
+  const knock = { amp: 0.4, freq: 900, len: 0.15, attack: 0.002 };
+  const on = findOnset(synth({ hits: [{ ...knock, at: 0.91 }, { ...knock, at: 1.0 }] }), SR, 1.0, { okEarly: 0.0104, okLate: 0.0417 });
+  assert.ok(Math.abs(on.t - 1.0) <= 0.002 && on.riseDb < 0.25 * on.louder.riseDb, JSON.stringify(on));
+});
+
+test('准点处有大小两声：都准时，不提醒另有更响的', () => {
+  const ok = { okEarly: 0.0104, okLate: 0.0417 }, on = findOnset(synth({ hits: [{ at: 1.0, amp: 0.01, freq: 800, attack: 0.002 }, { at: 1.03, amp: 0.9, freq: 3000, len: 0.02 }] }), SR, 1.0, ok);
+  assert.ok(on.t >= 0.99 && on.t <= 1.0417, JSON.stringify(on));
+  assert.equal(on.louder, undefined);
+});
+
+test('第 0 帧就响的那一声认得出；一开头就响的音乐、慢慢起来的房间底噪，不当成别的事件的声音', () => {
+  const ok = { okEarly: 0.0104, okLate: 0.0417 }, first = findOnset(synth({ hits: [{ at: 0, freq: 800, attack: 0.002 }] }), SR, 0, ok);
+  assert.ok(first && Math.abs(first.t) <= 0.003, JSON.stringify(first));
+  const music = synth({}).map((v, i) => v + 0.3 * Math.sin(2 * Math.PI * 440 * i / SR));
+  assert.ok(findOnset(music, SR, 0, ok), '第 0 帧的事件：音乐就是它的声音');
+  assert.equal(findOnset(music, SR, 0.125, ok), null, '第 3 帧的事件没有自己的声音：不能拿第 0 帧的音乐说它早了 125 毫秒');
+  const room = findOnset(synth({ noise: 0.02 }).map((v, i) => v * Math.min(1, i / (0.4 * SR))), SR, 0, ok);
+  assert.ok(!room || room.riseDb < 10, `底噪自己的起伏不到 10 dB，检查会说「很轻的一下」：${JSON.stringify(room)}`);
+});
+
 test('只有底噪：不报假起音', () => {
   const x = synth({ noise: 0.0001 });
   assert.equal(findOnset(x, SR, 1.5, {}), null);
@@ -115,6 +158,15 @@ test('事件与声音对齐：sync.events 通过，偏差在 0–2 ms', { skip }
   for (const e of rows) assert.ok(e.deltaMs >= -1 && e.deltaMs <= 3, JSON.stringify(e));
 });
 
+test('准点处只有很轻的一下：不拦，提醒一句可能漏放了；清楚的一声不提', { skip }, () => {
+  const wav = (name, amp) => { const p = path.join(dir, name); clip(p, { size: '640x360', audio: `aevalsrc='0.01*sin(2*PI*500*t)*(1+${amp}*gte(t,1)*exp(-8*(t-1))*(1-exp(-400*(t-1))))':s=48000:d=4` }); return p; };
+  const keys = f => check(qa(['sync', f, '--film', writeJson(path.join(dir, 'faint.json'), film([{ id: 'bell', frame: 24, audio: 'bell' }])), '--profile', 't-360p24', '--profiles-file', TEST_PROFILES]).env, 'sync.events');
+  const faint = keys(wav('faint.mp4', 2));
+  assert.deepEqual([faint.status, faint.findings.map(f => f.key)], ['warn', ['faint@bell']]);
+  assert.match(faint.findings[0].message, /准点处只有很轻的一下.*分不清是不是它/);
+  assert.equal(keys(wav('clear.mp4', 20)).status, 'pass');
+});
+
 test('声音晚 3 帧（125 ms）：sync.events 不通过并指出事件', { skip }, () => {
   const r = run([{ id: 'a', frame: 24, audio: 'click' }, { id: 'late', frame: 72, audio: 'click' }]);
   assert.equal(r.code, 4);
@@ -129,6 +181,12 @@ test('口型类（sync: "lip"）也只放宽到 2 帧：晚 3 帧照样不通过
   const soft = run([{ id: 'soft', frame: 72, audio: 'vo', sync: 'soft' }]);
   assert.equal(check(soft.env, 'sync.events').status, 'warn');
   assert.equal(soft.code, 0);
+});
+
+test('要求有声的事件一声都没放：不通过，说出是哪几个事件、在第几帧', { skip }, () => {
+  const c = check(run([{ id: 'bell', frame: 54, audio: 'click' }]).env, 'sync.events');
+  assert.equal(c.status, 'fail');
+  assert.match(c.findings.find(f => f.status === 'fail').message, /^1 个要求有声的事件一个起音都没检出：bell（第 54 帧）$/);
 });
 
 test('声音早于结果帧：事件写在第 25 帧（声音早 41.7 ms），不通过', { skip }, () => {

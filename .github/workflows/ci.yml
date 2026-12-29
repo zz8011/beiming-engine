@@ -1367,7 +1367,7 @@ jobs:
           node tools/env/doctor.mjs --route a --json > out/ci/doctor-a.json || rc=$?
           node tools/env/doctor.mjs --route c --json > out/ci/doctor-c.json || rc=$?
           exit $rc
-      - name: 装好的包真做一支片（beiming setup → 四条路线新建 → 出正式版、记意见、再出）
+      - name: 装好的包真做一支片（beiming setup → 四条路线新建 → 照看片流程出正式版、再出一版）
         env:
           BEIMING_ANGLE: swiftshader   # 托管机器没有显卡，软件渲染放行；经 mcp connect 的 WebGPU 出片由 release.yml 跑
           BEIMING_GPU: software-ok

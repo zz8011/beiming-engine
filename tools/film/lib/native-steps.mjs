@@ -8,6 +8,7 @@
 // 渲染程序先认 R3D_BIN，没设就找 beiming install r3d（装包时也会自动跑）装在默认缓存里的那份；都没有或已过期时一行中文指引 + 退出码 3。
 import fs from 'node:fs';
 import path from 'node:path';
+import { EXIT } from './exit.mjs';
 import { ROOT } from './repo.mjs';
 import { addUsageRecord } from './session.mjs';
 import { BUILD_HINT, REINSTALL_HINT, discoverCachedRuntime } from '../../../engine/native/runtime.mjs';
@@ -16,6 +17,26 @@ const NATIVE = path.join(ROOT, 'engine/render/native.mjs');
 const PREPARE = path.join(ROOT, 'engine/native/prepare.mjs');
 const LOCK_FILE = path.join(ROOT, 'engine/native/runtime.lock.json');
 const FILM_EXCLUDE = ['out', 'review', 'events.json', 'timeline.json'];
+
+/** film check 用：原生预检（native.mjs --check-only）的结果怎么算。素材没准备、或者准备以后又改过，是作品要处理的，不算缺环境。 */
+export function preflightVerdict({ code, stdout = '', stderr = '' }, version) {
+  if (code === 0) return { status: 'pass', message: `原生预检通过（R3D ${version}）` };
+  const lines = (stdout + stderr).trim().split('\n').filter(Boolean), hint = lines.findLast(l => l.startsWith('提示：'))?.slice(3);
+  const status = code === EXIT.CONTRACT || /media\/ 缺少/.test(stderr) ? 'fail' : 'env';
+  return {
+    status, message: `原生预检不通过：${lines.findLast(l => !l.startsWith('提示：'))?.replace(/^错误\[[^\]]*\]：/, '') || ''}`,
+    ...(status === 'fail' && { reason: true }),
+    ...(hint && { hint: /beiming b prepare/.test(hint) ? `${hint}（film build 会自动做）` : hint }),
+  };
+}
+
+/** film check 用：每个镜头试渲一帧没成，是作品的错（渲染程序说 REFUSED，或自己查出 error，例如互相插进去），还是这台机器没试成（没有显卡、正忙、起不来）。 */
+export function probeVerdict(why, filmDir) {
+  const wrong = /(?:REFUSED|beiming_r3d(?: render)?: error)\s+(.*?)(?:\s+EXPOSURE\s|$)/s.exec(why)?.[1].trim();
+  return wrong && !/adapter|\bGPU\b/i.test(wrong)
+    ? { status: 'fail', message: `试渲不通过：${wrong}`, reason: true, hint: `改 ${filmDir} 里的画面代码后重跑 film check` }
+    : { status: 'info', message: `没有试渲：${why}` };
+}
 
 export function r3dInfo({ env = process.env, lockFile = LOCK_FILE, cwd = ROOT } = {}) {
   const rawBin = env.R3D_BIN || discoverCachedRuntime({ env, lock: readJson(lockFile) })?.exe;
@@ -76,8 +97,11 @@ export function nativeDevice(ctx, stdout, stderrText) {
   };
 }
 
+export const mixOf = ctx => (ctx.film.native?.audio ? path.join(ctx.film.dir, 'media', ctx.film.native.audio.out || 'mix.wav') : null);
+
 export const prepare = {
   id: 'prepare', title: '原生素材准备（engine/native/prepare.mjs）',
+  restored: ctx => ctx.afterMix?.(ctx, mixOf(ctx)),
   key: ctx => {
     const N = ctx.film.native || {};
     const srcs = [...(N.images || []), ...(N.models || [])].map(x => x.from || x.module).filter(Boolean)
@@ -87,7 +111,7 @@ export const prepare = {
     const condFile = condBin && path.resolve(ROOT, condBin);
     const cond = condFile && fs.existsSync(condFile) && fs.statSync(condFile).isFile() ? { cond: ctx.fileHash(condFile) } : {};
     return ctx.hashJson({
-      step: 'prepare@1', film: ctx.hashTree(ctx.film.dir, { exclude: [...FILM_EXCLUDE, 'media'] }), srcs: srcs.map(f => [ctx.rel(f), ctx.fileHash(f)]),
+      step: 'prepare@1', film: ctx.hashTree(ctx.film.dir, { exclude: [...FILM_EXCLUDE, 'media'], film: true }), srcs: srcs.map(f => [ctx.rel(f), ctx.fileHash(f)]),
       native: ctx.hashTree(path.join(ROOT, 'engine/native')), audio: ctx.hashTree(path.join(ROOT, 'engine/audio')), python: ctx.tools.python || null, ...cond,
     });
   },
@@ -108,6 +132,7 @@ export const prepare = {
   async run(ctx) {
     await ctx.exec(process.execPath, [PREPARE, ctx.film.dir], { label: '原生素材准备', env: ctx.env, timeoutSec: ctx.opts.timeout || 1800, stallSec: ctx.opts.stall || 600 });
     const p = readJson(path.join(ctx.film.dir, 'media', 'prepared.json'));
+    await ctx.afterMix?.(ctx, mixOf(ctx));
     return { assets: Object.keys(p?.assets || {}).length };
   },
 };
@@ -131,7 +156,7 @@ function nativeStep({ kind }) {
   return {
     id: 'native', title: draft ? '原生预演（--quality draft）' : '原生渲染与母版（native.mjs）',
     key: ctx => ctx.hashJson({
-      step: `native@2:${kind}`, film: ctx.hashTree(ctx.film.dir, { exclude: FILM_EXCLUDE }), native: ctx.hashTree(path.join(ROOT, 'engine/native')),
+      step: `native@2:${kind}`, film: ctx.hashTree(ctx.film.dir, { exclude: FILM_EXCLUDE, film: true }), native: ctx.hashTree(path.join(ROOT, 'engine/native')),
       entry: ctx.fileHash(NATIVE), quality: draft ? 'draft' : 'master', r3d: (ctx.r3d || {}).version || null, sourceTree: (ctx.r3d || {}).sourceTree || null,
       binarySha256: (ctx.r3d || {}).binarySha256 || null,
       backend: process.env.WGPU_BACKEND || null, platform: `${process.platform}-${process.arch}`,
@@ -198,7 +223,7 @@ export async function nativeStills(ctx, frames, destDir) {
 
 export function nativeKey(ctx) {
   const rt = r3dInfo({ env: ctx.env || process.env });
-  return ctx.hashJson({ step: 'native-stills@2', film: ctx.hashTree(ctx.film.dir, { exclude: FILM_EXCLUDE }), native: ctx.hashTree(path.join(ROOT, 'engine/native')), entry: ctx.fileHash(NATIVE), r3d: rt.version || null, sourceTree: rt.sourceTree || null, binarySha256: rt.binarySha256 || null, platform: `${process.platform}-${process.arch}` });
+  return ctx.hashJson({ step: 'native-stills@2', film: ctx.hashTree(ctx.film.dir, { exclude: FILM_EXCLUDE, film: true }), native: ctx.hashTree(path.join(ROOT, 'engine/native')), entry: ctx.fileHash(NATIVE), r3d: rt.version || null, sourceTree: rt.sourceTree || null, binarySha256: rt.binarySha256 || null, platform: `${process.platform}-${process.arch}` });
 }
 
 function readJson(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } }

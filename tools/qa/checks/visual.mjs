@@ -5,7 +5,7 @@
 // 阈值都在档位的 visual 段（engine/render/lib/qa-profiles.builtin.json，含义与出处见 docs/quality/QA-GATE.md）：
 //   黑场：像素亮度 ≤ blackPixel×255 的比例 ≥ blackRatio（同 ffmpeg blackdetect 的 pix_th=0.02 / pic_th=0.98）
 //   静帧：与静帧起点帧的分块平均绝对差都 < 10^(freezeNoiseDb/20)×255（同 freezedetect 的 n=−50 dB），持续 ≥ freezeMinSec
-//   闪帧：|该帧平均亮度 − 前后各 flickerHalfWindow 帧的中值| ≥ flickerLevels，切点 ±1 帧除外
+//   闪帧：|该帧平均亮度 − 前后各 flickerHalfWindow 帧的中值| ≥ flickerLevels；切点 ±1 帧、亮上去不下来的（灯亮、开门）除外
 //   切点：分数 = min(帧差%, |帧差% − 上一帧帧差%|)（同 ffmpeg scdet 的算法）≥ cutScore，±cutNmsFrames 内非极大值抑制，与镜头表 ±cutTolFrames 对应
 //   跳帧：帧差 ≥ jumpRatio × 前后 6 帧帧差中值，且至少高出 jumpMinLevels 级（方法借鉴 cases/source/style-18-art-deco/tools/motioncheck.py@1046c14 的帧差对中值倍数，代码重写）
 //
@@ -100,7 +100,7 @@ export async function runVisual({ input, profile, film = null, probe = null, tim
   for (const [i, s] of cand) if (!detected.some(d => Math.abs(d.frame - i) <= V.cutNmsFrames)) detected.push({ frame: i, score: +s.toFixed(2) });
   detected.sort((a, b) => a.frame - b.frame);
   const cuts = makeCheck('visual.cuts', { expected: film?.cuts?.length ? `镜头表切点 ${film.cuts.map(c => c.frame).join('、')}（±${V.cutTolFrames} 帧）` : '有镜头表时逐一对应' });
-  const flashes = ofKind('flash');
+  const flashes = ofKind('flash'), blackEdges = new Set(ofKind('black').flatMap(b => [b.from, b.to]));   // 声明过的黑场，进出那两下是有意的
   const soft = (film?.cuts || []).filter(c => c.transition && c.transition !== 'cut');
   const hard = (film?.cuts || []).filter(c => !c.transition || c.transition === 'cut');
   const matched = new Set();
@@ -113,8 +113,8 @@ export async function runVisual({ input, profile, film = null, probe = null, tim
     }
     for (const d of detected) {
       if (matched.has(d)) continue;
-      if (soft.some(c => Math.abs(c.frame - d.frame) <= 2) || covered([d.frame, d.frame + 1], flashes, 1)) continue;
-      finding(cuts, { key: `extra@${d.frame}`, frames: [d.frame, d.frame + 1], message: `第 ${d.frame} 帧（${(d.frame / fps).toFixed(2)} 秒）检出镜头表里没有的切点（分数 ${d.score}）`, hint: '镜头表与画面不一致：改 film.json 的 shots 或修画面；刻意的闪白写进 qa.intentional（kind: "flash"）' });
+      if (soft.some(c => Math.abs(c.frame - d.frame) <= 2) || covered([d.frame, d.frame + 1], flashes, 1) || near(d.frame, blackEdges, V.cutTolFrames)) continue;
+      finding(cuts, { key: `extra@${d.frame}`, frames: [d.frame, d.frame + 1], message: `第 ${d.frame} 帧（${(d.frame / fps).toFixed(2)} 秒）检出镜头表里没有的切点（分数 ${d.score}）`, hint: '镜头表与画面不一致：改 film.json 的 shots 或修画面；灯一下亮起来、刻意的闪白写进 qa.intentional（kind: "flash"）' });
       foi.add(d.frame);
     }
   } else {
@@ -128,7 +128,15 @@ export async function runVisual({ input, profile, film = null, probe = null, tim
   // ── 闪帧 ──
   // 中值窗只取同一镜头内的帧（不跨切点）；另要求相对前后两帧均值也跳变 ≥ 阈值的一半，
   // 这样镜头里平滑的明暗推移（开场渐亮、曝光爬升）不会被当成闪帧，单帧、两帧的突变照样抓到
-  const flick = makeCheck('visual.flicker', { expected: `|平均亮度 − 同镜头前后 ${V.flickerHalfWindow} 帧中值| < ${V.flickerLevels} 级` });
+  const H = V.flickerHalfWindow;
+  const flick = makeCheck('visual.flicker', { expected: `|平均亮度 − 同镜头前后 ${H} 帧中值| < ${V.flickerLevels} 级（亮上去不下来的不算）` });
+  // 灯亮、开门：前后各 10 帧里只朝一个方向走、没有回头，不算闪（那一下由跳帧检查提醒看一眼）。离切点、片头片尾不到 5 帧时看不出回不回头，不放行
+  const oneWay = (i, s0, s1) => {
+    if (i - s0 < H || s1 - 1 - i < H) return false;
+    const w = S.yavg.slice(Math.max(s0, i - 2 * H), Math.min(s1, i + 2 * H + 1)), up = median(w.slice(-H)) > median(w.slice(0, H)) ? 1 : -1;
+    let top = -Infinity;
+    return w.every(y => { top = Math.max(top, up * y); return top - up * y < V.flickerLevels; });
+  };
   const dev = new Float64Array(n);
   const flagged = new Array(n).fill(false);
   const bounds = [0, ...[...cutFrames].filter(c => c > 0 && c < n).sort((a, b) => a - b), n];
@@ -137,20 +145,22 @@ export async function runVisual({ input, profile, film = null, probe = null, tim
   for (let i = 0; i < n; i++) {
     const [s0, s1] = segOf(i);
     const nb2 = [];
-    for (let k = Math.max(s0, i - V.flickerHalfWindow); k <= Math.min(s1 - 1, i + V.flickerHalfWindow); k++) if (k !== i) nb2.push(S.yavg[k]);
+    for (let k = Math.max(s0, i - H); k <= Math.min(s1 - 1, i + H); k++) if (k !== i) nb2.push(S.yavg[k]);
     if (nb2.length < 2) continue;
     dev[i] = S.yavg[i] - median(nb2);
     const a = i > s0 ? S.yavg[i - 1] : S.yavg[i + 1], b = i + 1 < s1 ? S.yavg[i + 1] : S.yavg[i - 1];
     const local = a === undefined || b === undefined ? dev[i] : S.yavg[i] - (a + b) / 2;
-    if (near(i, cutFrames, 1) || covered([i, i + 1], flashes, 0)) continue;
+    if (near(i, cutFrames, 1) || covered([i, i + 1], flashes, 0) || (Math.abs(dev[i]) >= V.flickerLevels && oneWay(i, s0, s1))) continue;
     if (Math.abs(dev[i]) > maxDev) { maxDev = Math.abs(dev[i]); maxAt = i; }
     if (Math.abs(dev[i]) >= V.flickerLevels && Math.abs(local) >= V.flickerLevels / 2) flagged[i] = true;
   }
   flick.value = `最大偏差 ${maxDev.toFixed(2)} 级${maxAt >= 0 ? `（第 ${maxAt} 帧）` : ''}`;
   flick.evidence = { maxDeviation: +maxDev.toFixed(2), at: maxAt };
   for (const r of runs(flagged, n)) {
-    const peak = Math.max(...Array.from(dev.slice(r[0], r[1])).map(Math.abs));
-    finding(flick, { key: `flicker@${r[0]}`, frames: r, message: `闪帧：${fmtRange(r, fps)}，亮度跳变 ${peak.toFixed(1)} 级`, hint: '单帧亮度突变多半是渲染异常（资源没就绪、后期参数跳变）；刻意的闪白写进 qa.intentional（kind: "flash"）' });
+    const peak = Math.max(...Array.from(dev.slice(r[0], r[1])).map(Math.abs)), [s0, s1] = segOf(r[0]);
+    finding(flick, { key: `flicker@${r[0]}`, frames: r, message: `闪帧：${fmtRange(r, fps)}，亮度跳变 ${peak.toFixed(1)} 级`, hint: r[0] - s0 < H || s1 - r[1] < H
+      ? `离片头、片尾或切点不到 ${H} 帧，分不清是闪了一下，还是亮了（暗了）就不回头：有意的写进 qa.intentional（kind: "flash"），或者把这一下挪开几帧；不是有意的，多半是渲染异常`
+      : '单帧亮度突变多半是渲染异常（资源没就绪、后期参数跳变）；刻意的闪白写进 qa.intentional（kind: "flash"）' });
     foi.add(r[0]);
   }
   checks.push(settle(flick));
@@ -172,7 +182,7 @@ export async function runVisual({ input, profile, film = null, probe = null, tim
   const jumpRuns = runs(jumpFlags, n);
   jump.value = jumpRuns.length ? `${jumpRuns.length} 处可疑` : '无';
   for (const r of jumpRuns.slice(0, 8)) {
-    finding(jump, { key: `jump@${r[0]}`, frames: r, message: `疑似跳帧：第 ${r[0]} 帧帧差 ${S.mafd[r[0]].toFixed(1)} 级，是邻近中值的数倍`, hint: '逐帧看这几帧：动作是否突然跳一截（漏帧、重复帧、相机参数跳变）' });
+    finding(jump, { key: `jump@${r[0]}`, frames: r, message: `疑似跳帧：第 ${r[0]} 帧帧差 ${S.mafd[r[0]].toFixed(1)} 级，是邻近中值的数倍`, hint: '逐帧看这几帧：动作是否突然跳一截（漏帧、重复帧、相机参数跳变）；灯一下亮起来也会报，是有意的就不用管' });
     foi.add(r[0]);
   }
   checks.push(settle(jump));

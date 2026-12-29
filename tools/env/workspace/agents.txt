@@ -4,7 +4,7 @@
 
 - **只写 `films/<名字>/`**，产物在 `films/<名字>/out/`。其余都是引擎文件，装了新版 beiming 会自动换；改过的会另存到 `engine-backup/`，别在里面改。
 - 开工先跑 `beiming doctor`（本机缺什么）和 `beiming capabilities`（能做什么、不能做什么）。
-- 做片照 `skills/beiming-film/SKILL.md`：选路线、建作品、写内容、出片、看质检、返修、记审片意见。选路线看 `routes/README.md`，全部命令看 `beiming --help`。
+- 做片照 `skills/beiming-film/SKILL.md`：选路线、建作品、写需求和内容、给用户看样张、出小样、另找一个 agent 看片、返修、出正式版、记用户的原话。走到哪一步、下一步敲什么，`beiming film status films/<名字>` 随时会说。选路线看 `routes/README.md`，全部命令看 `beiming --help`。
 - 手册里的 `npm run …`、`node tests/…`、`node tools/run-tests.mjs`、`node tools/repo-check.mjs` 是维护引擎用的，这里没有，做片也用不到。
 - 手册里链到 `cases/`、`examples/` 的案例不在这里：用 `beiming content find <关键词>` 找，`beiming content get <编号> --to <空目录>` 取。
 - 涉及花钱的 `beiming film paint-approve`，agent 不许自批；`beiming film review approve` 只记用户亲口说的原话。

@@ -494,6 +494,21 @@ class PrecisionSyncAndKinematics(unittest.TestCase):
         self.assertIsNotNone(pc_t)
         self.assertLessEqual(abs(pc_t - 1.000), 0.003, f'pcenter={pc_t}, onset={on_t}')
 
+        # 准点处有清楚的一下就认它：前面 0.06 s 更响的脚步不算它错位
+        t = np.arange(D.N(0.02)) / D.SR
+
+        def near(hit):
+            x = np.random.default_rng(3).standard_normal(D.N(3.0)) * 1e-4
+            for at, amp in ((0.94, 0.9), (1.0, hit)):
+                x[D.N(at):D.N(at) + len(t)] += amp * np.sin(2 * np.pi * 3000 * t)
+            return x
+        ok = (0.0104, 0.0417)
+        self.assertAlmostEqual(measure_onset(near(0.02), D.SR, 1.0), 0.94, delta=0.002)
+        self.assertAlmostEqual(measure_onset(near(0.02), D.SR, 1.0, ok=ok), 1.0, delta=0.002)
+        # 门槛是 12 dB：准点处只抬升 11.9 dB 的不先认，判的还是脚步；12.6 dB 的才先认
+        self.assertAlmostEqual(measure_onset(near(0.000535), D.SR, 1.0, ok=ok), 0.94, delta=0.002)
+        self.assertAlmostEqual(measure_onset(near(0.00058), D.SR, 1.0, ok=ok), 1.0, delta=0.002)
+
         # 写声音表声明 pan=+0.65（右），而实测波形在左 (-0.65)，外加第 49 帧落在 1 拍 2 保持帧上
         H.write_wav(os.path.join(self.td, 'out', 'mix.wav'), buf)
         write(os.path.join(self.td, 'cues.json'), {

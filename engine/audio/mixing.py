@@ -28,7 +28,7 @@ from scipy.signal import butter, sosfiltfilt
 
 from .dsp import SR, N, smoothstep, undb, db, place, stereo, hp, shelf, tp_limit, fade, rms, _follow
 from .meter import momentary_max, integrated, true_peak, band_energy, _require_finite
-from .stream import Loudness
+from .stream import Loudness, note_limiting, still_off
 
 
 def at(x, t0, n):
@@ -98,11 +98,12 @@ def loudness_to(mix, lufs, tp, look=0.005, rel=0.12, tol=0.03, iters=8):
         lim, gr = tp_limit(mix * undb(g), tp, look=look, rel=rel)
         err = lufs - integrated(lim)
         if abs(err) < tol:
-            return lim, g, gr
+            break
         if k < iters - 1:
             g += err
-    warnings.warn(f'loudness_to：{iters} 轮后仍差 {err:+.2f} LU 没到 {lufs} LUFS（真峰值上限 {tp} dBTP 可能太紧）；'
-                  f'返回的是实际作用的总增益 {g:.2f} dB', RuntimeWarning, stacklevel=2)
+    else:
+        warnings.warn(f'{still_off(err, lufs, tp, iters)}；返回的是实际作用的总增益 {g:.2f} dB', RuntimeWarning, stacklevel=2)
+    note_limiting(-float(db(float(np.min(gr)))) if len(gr) else 0.0, g)
     return lim, g, gr
 
 

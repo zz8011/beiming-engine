@@ -5,7 +5,7 @@
 //   window.render(t)  必选。把画面画到时刻 t，可同步也可返回 Promise；必须确定——同一个 t 永远画出同一张图，任意帧可单独重渲
 //   window.READY      必选。资源（贴图、字体、着色器）全部就绪后置 true
 //   window.FPS        可选。页面量化一拍二 / 一拍三用的帧率；没声明按引擎默认 24。与渲染帧率不一致 → 退出码 4
-//   window.TEXTS(t)   推荐。返回该时刻画面上的文字 [{ text, box, alpha, font }]，供 QA 检查
+//   window.TEXTS(t)   推荐。返回该时刻画面上的文字 [{ text, box, alpha, font }]，供 QA 检查；自己画的字写 drawn: true、不写 font
 //   window.EV / TIMELINE   可选。声画事件表 / 节拍表（engine/render/events.mjs 导出）
 //   window.BEIMING_CONTRACT   可选，缺省 1；本渲染器只认 1
 //   window.__RENDER   渲染器注入（页面脚本运行之前）：{ fps, width, height, profile, frameCount, contract }
@@ -35,6 +35,7 @@ import { createServer } from './lib/server.mjs';
 import { RenderError, EXIT } from './lib/errors.mjs';
 import { faultWatch, renderInfo } from './lib/inject.mjs';
 import { patchMiss, patchCheck, watchPatchModules, PATCH_TAG } from './lib/patch-check.mjs';
+import { errorWhere, pageHint } from './lib/page-probe.mjs';
 import {
   chromeArgs, chromeExecutable, defaultAngle, isSoftwareRenderer, SOFTWARE_RENDERER,
   resolveAngle, resolveGpuPolicy, launchBrowser, probeGpu, enforceGpu, contextLostHint,
@@ -332,7 +333,7 @@ export async function openFilm(dir, {
       hint: '浏览器新建页面或注入探针卡住：减少 --workers 或检查无头浏览器进程状态',
     });
     page.on('pageerror', e => {
-      const where = String(e.stack ?? '').split('\n').slice(1, 3).map(s => s.trim()).join(' ← ');
+      const where = errorWhere(e.stack);
       note(`[页面错误] ${e.message}`);
       log.error(`[页面错误] ${e.message}${where ? `（${where}）` : ''}`);
       fail(patchMiss(e.message) ?? new RenderError('failure.page-error', `页面错误：${e.message}${where ? `（${where}）` : ''}`, { hint: '页面脚本抛了未捕获的异常：按位置修好页面代码；用 node engine/render/still.mjs <目录> 0 单独复现' }));
@@ -361,6 +362,8 @@ export async function openFilm(dir, {
       if (/^Failed to load resource/.test(text)) return;   // 由下面的 response / requestfailed 带 URL 报
       if (GL_WARNING.test(text)) { warn(`WebGL 警告：${text.slice(0, 200)}`, 'gl-warning'); return; }
       if (type === 'error') { note(`[页面] ${text.slice(0, 300)}`); log.error(`[页面] ${text.slice(0, 300)}`); }
+      const hint = pageHint(type, text);
+      if (hint) warn(hint, 'page-hint');
     });
     page.on('request', r => { inflight.add(r); });
     page.on('requestfinished', r => { inflight.delete(r); });

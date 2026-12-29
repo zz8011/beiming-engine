@@ -29,7 +29,7 @@ export const CHECKS = {
   'delivery.aigc-label': { group: 'delivery', severity: 'hard', title: '含 AI 生成画面时，mp4 comment 元数据有 AIGC 标识（D11）' },
   'visual.black': { group: 'visual', severity: 'hard', title: '没有未声明的黑场' },
   'visual.freeze': { group: 'visual', severity: 'hard', title: '没有未声明的静帧（≥ 档位 freezeMinSec 的整帧不动）' },
-  'visual.flicker': { group: 'visual', severity: 'hard', title: '没有闪帧：逐帧平均亮度与前后 5 帧中值之差不超过阈值（切点除外）' },
+  'visual.flicker': { group: 'visual', severity: 'hard', title: '没有闪帧：逐帧平均亮度与前后 5 帧中值之差不超过阈值（切点、亮上去不下来的除外）' },
   'visual.cuts': { group: 'visual', severity: 'hard', title: '检出的切点与镜头表一一对应（±1 帧）；多出的切点是硬失败，漏检是软项' },
   'visual.jumps': { group: 'visual', severity: 'soft', title: '镜头内没有异常的帧差尖峰（疑似跳帧）' },
   'visual.flash-rate': { group: 'visual', severity: 'soft', title: '大面积闪烁每秒不超过 3 次（ITU-R BT.1702 的近似筛查）' },

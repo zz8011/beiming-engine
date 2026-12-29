@@ -283,7 +283,7 @@ export function mergePageQaChunks(parts, { width, height, fps, frameCount, first
   for (const row of rows) updatePeaks(peaks, row, !info.hasTexts, width, height);
   const uniq = list => [...new Set(list.map(x => JSON.stringify(x)))].map(x => JSON.parse(x));
   const base = { schemaVersion: 1, source: 'page-render', width, height, fps, frameCount, firstFrame };
-  const fonts = Object.fromEntries(['faces', 'set', 'errors'].map(k => [k, uniq(parts.flatMap(p => p.fonts[k]))]));
+  const fonts = Object.fromEntries(['faces', 'set', 'errors', 'inked'].map(k => [k, uniq(parts.flatMap(p => p.fonts[k] ?? []))]));
   return {
     texts: { ...base, info: { ...info, viewport: [width, height] }, fonts, externalRequests: [...new Set(parts.flatMap(p => p.externalRequests))],
       frames: rows.map(({ plates, contrast, ...s }, f) => ({ ...s, f, contrast: contrast.filter(x => peaks.get(JSON.stringify([x.id, x.text]))?.row.f === s.f) })) },

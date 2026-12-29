@@ -132,7 +132,7 @@
 | `abl-id-group` | 躯干与头不再同组（各编各的号，相接处出线） | 29496 | 0 | 拦住 |
 | `abl-id-cutout` | 叶片不按贴图 alpha 镂空 | 8842 | 8842 | 拦住 |
 | `abl-id-cut-uv` | 叶片贴图的 UV 变换（repeat / offset）不生效 | 8755 | 8755 | 拦住 |
-| `abl-id-vertex` | 芦苇的顶点位移不交给 ID 图（不给 outlineVertex） | 13181 | 11768 | 拦住 |
+| `abl-id-vertex` | 芦苇的顶点位移不交给 ID 图（outlineVertex 写成空的，不自动跟随） | 13181 | 11768 | 拦住 |
 | `abl-id-width` | 球的线宽系数 1.6 → 1 | 0 | 16980 | 拦住 |
 | `abl-id-alpha` | 球的线可见度 0.7 → 1 | 0 | 16980 | 拦住 |
 | `abl-id-soft` | 半透明玻璃不再半挡（改成不挡线） | 0 | 5126 | 拦住 |

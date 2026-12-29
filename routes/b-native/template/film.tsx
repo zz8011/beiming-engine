@@ -25,7 +25,9 @@ const { width: W, height: H, fps: FPS, frameCount: FRAMES } = film.output;
 const DUR = FRAMES / FPS;
 const L = layout({ W, H, DUR });
 const CLIP = film.native.models[0].clip.duration;                       // Idle 动作一圈的秒数
-const LAND = film.events.find(e => e.id === 'title').frame / FPS;      // 第一个字落定（与玻璃铃同一时刻）
+const TITLE_ON = film.events.find(e => e.id === 'title');
+if (!TITLE_ON) throw new Error('film.json 的 events 里没有 title：片名哪一帧落定要写在那里；不要片名就把用到 LAND 的几处一起删掉');
+const LAND = TITLE_ON.frame / FPS;                                      // 第一个字落定（与玻璃铃同一时刻）
 const TITLE = '{{TITLE}}', T = L.title(TITLE);
 const [BACK, FRONT] = L.mists;
 const Mist = ({ m, t }: { m: typeof BACK, t: number }) => <PlateCard name={m.name} src={staticFile('mist.png')} t={t} position={m.position} drift={m.drift} width={m.width} />;

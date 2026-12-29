@@ -19,12 +19,14 @@ import {
 } from '../../tools/film/lib/session.mjs';
 import { exec, killAll } from '../../tools/film/lib/proc.mjs';
 import { pathtraceFrameMs, renderPathtraceFrames, createPathtraceStep } from '../../tools/film/lib/pathtrace-steps.mjs';
-import { cachedStillsDevice, nativeSteps, nativeStills, r3dInfo } from '../../tools/film/lib/native-steps.mjs';
+import { cachedStillsDevice, nativeSteps, nativeStills, preflightVerdict, probeVerdict, r3dInfo } from '../../tools/film/lib/native-steps.mjs';
 import { defaultReleaseCacheDirs } from '../../engine/native/runtime.mjs';
 import { preflight as envPreflight } from '../../tools/env/preflight.mjs';
 import { browserOk } from '../ci/browser.mjs';
-import { ROOT, CLI, runCli, makeWork, cleanupTestRoot, hasTool, removeLink } from './helpers.mjs';
+import { ROOT, CLI, runCli, makeWork, cleanupTestRoot, hasTool, removeLink, withoutFlow } from './helpers.mjs';
 import { repoVenvDir } from '../../core/foundation/python.mjs';
+import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
+import { hasFFmpeg, setup as nativeWork } from '../native/fixtures/fake-runtime.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const IS_WIN = process.platform === 'win32';
@@ -567,6 +569,40 @@ test('B 路线渲染程序：没设 R3D_BIN 时自动用 beiming install r3d 装
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('film check 的原生预检：素材没准备、准备后又改了清单，算作品的毛病，写明原因和命令；缺工具才算缺环境', () => {
+  const said = (code, reason, hint) => preflightVerdict({ code, stderr: `${reason}\n提示：${hint}\n` }, '1.0');
+  const stale = said(4, '错误[contract.stale-assets]：film.json 的素材清单（images）在 prepare 之后改过', '重新准备：beiming b prepare films/x --only images');
+  assert.equal(stale.status, 'fail');
+  assert.equal(stale.reason, true, '最后那句「检查不通过」要带上原因');
+  assert.match(stale.message, /素材清单（images）在 prepare 之后改过/);
+  assert.equal(stale.hint, '重新准备：beiming b prepare films/x --only images（film build 会自动做）');
+  assert.equal(said(3, '错误[env.missing-assets]：media/ 缺少：a.png', '先准备素材：beiming b prepare films/x').status, 'fail');
+  assert.deepEqual(said(3, '错误[env.no-ffmpeg]：找不到 FFmpeg', '运行 beiming setup'), { status: 'env', message: '原生预检不通过：找不到 FFmpeg', hint: '运行 beiming setup' });
+  assert.equal(preflightVerdict({ code: 0 }, '1.0').status, 'pass');
+});
+
+test('film check 真跑一遍原生预检：准备以后又改了清单，写成作品的毛病，不说缺环境', { skip: !hasFFmpeg && '本机没有带 libx264 的 FFmpeg' }, async () => {
+  const s = nativeWork();
+  try {
+    const f = path.join(s.film, 'film.json'), film = JSON.parse(fs.readFileSync(f, 'utf8'));
+    film.native.images[0].edge = { left: 0.2 };
+    fs.writeFileSync(f, JSON.stringify(film));
+    const native = runCli(['check', s.film, '--json'], { env: s.env }).json.data.checks.find(c => c.id === 'native');
+    assert.equal(native.status, 'fail', JSON.stringify(native));
+    assert.match(native.message, /素材清单（images）在 prepare 之后改过/);
+  } finally { await fsRetryRm(s.root, { recursive: true, force: true }); }
+});
+
+test('film check 的原生试渲：写错了、模型互相插进去都算作品的毛病；没有显卡、正忙只说没试成', () => {
+  const failed = '原生草图帧失败（运行时退出码 1）：';
+  const clips = probeVerdict(`${failed}beiming_r3d: error clips  frame 12  a.glb, b.glb: a.glb passes 0.07 m into b.glb: move a.glb +0.41 along world y`, 'films/x');
+  assert.equal(clips.status, 'fail');
+  assert.match(clips.message, /^试渲不通过：clips .*move a\.glb \+0\.41/);
+  assert.doesNotMatch(probeVerdict(`${failed}beiming_r3d: error clips  frame 0  a.glb: move it EXPOSURE  mean luma 0.50, p01 0.07`, 'films/x').message, /EXPOSURE/, '跟在后面的曝光读数不是原因');
+  assert.equal(probeVerdict(`${failed}REFUSED  no clip "Idel" (it has Idle)`, 'films/x').message, '试渲不通过：no clip "Idel" (it has Idle)');
+  for (const why of [`${failed}REFUSED  no GPU adapter`, '原生试渲 失败（退出码 5）：共享工作站空闲后再渲', '找不到运行时']) assert.deepEqual(probeVerdict(why, 'films/x'), { status: 'info', message: `没有试渲：${why}` });
+});
+
 test('原生 B 路线（native-steps.mjs）：登记 native/run.json 与多批静帧记录、启用 ipcStop、缓存复用报 0', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-b-steps-'));
   const origRaea = process.env.R3D_BIN;
@@ -740,6 +776,7 @@ test('端到端 film stills / film build（--renderer offscreen）：正常报 c
     const realDir = path.join(sandbox, relDir);
     const mk = spawnSync(process.execPath, [path.join(sandbox, 'tools/new-film.mjs'), 'c', name, '--backend', 'webgpu', '--title', '离屏计量'], { cwd: sandbox, encoding: 'utf8' });
     assert.equal(mk.status, 0, mk.stderr || mk.stdout);
+    withoutFlow(realDir);
     const w = { rel: relDir, dir: realDir };
     // 1) film stills --renderer offscreen 首轮
     const r1 = runSandboxCli(['stills', w.rel, '--frames', '0,4,8', '--size', '64x64', '--out-root', tmpDir, '--json']);

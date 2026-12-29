@@ -512,16 +512,20 @@
       "tokens": 506
     },
     "core/foundation/film-json.mjs": {
-      "loc": 42,
-      "tokens": 243
+      "loc": 47,
+      "tokens": 295
+    },
+    "core/foundation/flavor-words.mjs": {
+      "loc": 6,
+      "tokens": 18
     },
     "core/foundation/font.mjs": {
       "loc": 182,
       "tokens": 2225
     },
     "core/foundation/index.mjs": {
-      "loc": 29,
-      "tokens": 287
+      "loc": 30,
+      "tokens": 294
     },
     "core/foundation/logger.mjs": {
       "loc": 104,
@@ -592,8 +596,8 @@
       "tokens": 1653
     },
     "core/kernel/creative-gate.mjs": {
-      "loc": 149,
-      "tokens": 1874
+      "loc": 148,
+      "tokens": 1806
     },
     "core/kernel/director-spec.mjs": {
       "loc": 514,

@@ -117,6 +117,15 @@ test('闸门：没有 look / animatic 认可时 build --final 与 render --final
   assert.ok(!fs.existsSync(path.join(w.dir, 'out')), '拒绝终渲时不该建运行目录');
 });
 
+test('老作品的意见照原样记，不挑写法：超出片长的「时间」、没有的镜头号都不拒', () => {
+  const w = makeWork('c');
+  works.push(w);
+  const r = runCli(['review', 'note', 'look', w.rel, '--note', '画幅', '--issues', '16:10 比例不对；S99: 太亮', '--json']);
+  assert.equal(r.code, 0, r.stderr);
+  const rec = JSON.parse(fs.readFileSync(path.join(ROOT, r.json.data.record), 'utf8'));
+  assert.deepEqual([rec.notes, rec.evidenceFrames], ['16:10 比例不对；S99: 太亮', [16]]);
+});
+
 test('审阅记录：approve 要原话、出处与审阅人；agent 的 note 与没有原话的豁免只记 comment、不放行终渲；final 不能豁免', () => {
   // 这条只测审阅记录与闸门，用 C 模版：A 模版要先生成字体子集（要 Python fontTools 与字体缓存），秒级单元测试不该依赖它
   const w = makeWork('c');
@@ -134,12 +143,12 @@ test('审阅记录：approve 要原话、出处与审阅人；agent 的 note 与
   assert.ok(waive.json.warnings.some(x => x.code === 'waiver-internal'));
   const st = runCli(['status', w.rel, '--json']);
   assert.equal(st.code, 0, st.stderr);
-  assert.equal(st.json.data.gates.look.state, 'missing', '代理审片与内部豁免说明都不算数');
+  assert.equal(st.json.data.gates.look.state, 'missing', 'agent 的备注与内部豁免说明都不算数');
   assert.equal(st.json.data.gates.look.comments, 2);
   assert.deepEqual(st.json.data.invalidRecords, []);
   const fin = runCli(['build', w.rel, '--final', '--delivery-mode', 'review', '--profile', 'web-1080p24', '--json']);
   assert.equal(fin.code, 4, '内部豁免不放行终渲');
-  assert.match(fin.json.error.message, /只有代理审片或内部豁免说明/);
+  assert.match(fin.json.error.message, /只有 agent 的记录（不放行）/);
   const names = fs.readdirSync(path.join(w.dir, 'review')).sort();
   assert.ok(names.every(n => /^(look|animatic)-\d{4}-\d{2}-\d{2}(-\d+)?\.json$/.test(n)), names.join(' '));
   const recs = names.map(n => JSON.parse(fs.readFileSync(path.join(w.dir, 'review', n), 'utf8')));

@@ -257,7 +257,7 @@ C 路线的分对象节拍可以借：浪片 12 fps、人偶与镜头 24 fps（`
 | 连续性 | 轴线、视线、落点、光向（§4.4） | 切点前后各一帧并排，量主体中心距离与主光方位 | 无 |
 | 文字 | 世界内文字可读 | 4K 与 1080 对照帧；投影成屏幕框加入 `TEXTS` | 无 |
 | 生成素材 | 伪文字、水印、标识 | 放大逐张看；`delivery.aigc-label` 核元数据 | `tools/qa/checks/delivery.mjs`（`delivery.aigc-label` 查 D11 隐式元数据）；伪文字/水印人工看 |
-| 全片 | 联系表、帧条、逐帧变化曲线（代理审片） | `tools/qa/cli.mjs report`（自动出 `contact.jpg`、`visual.*`）、`tools/contact_sheet.py`、DIRECTING 步骤 10 的 ffmpeg 命令 | `tools/qa/checks/visual.mjs`、`beiming/observe/`（`sheet.mjs`、`curves.mjs`、`query.mjs`）、`tools/contact_sheet.py` |
+| 全片 | 联系表、帧条、逐帧变化曲线（做片的 agent 自查） | `tools/qa/cli.mjs report`（自动出 `contact.jpg`、`visual.*`）、`tools/contact_sheet.py`、DIRECTING 步骤 10 的 ffmpeg 命令 | `tools/qa/checks/visual.mjs`、`beiming/observe/`（`sheet.mjs`、`curves.mjs`、`query.mjs`）、`tools/contact_sheet.py` |
 | 全片 | 全速带声完整观看 | 由用户或指定审片人做，记原话（DIRECTING 步骤 10） | 人工 |
 
 **审美复核**（技术检查通过之后另做；每项写由谁做、用什么、结果）【通用工艺·建议】：

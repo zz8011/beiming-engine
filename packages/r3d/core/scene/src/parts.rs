@@ -169,7 +169,8 @@ pub fn own_tris(it: &Item) -> Result<Arc<(Vec<(String, Vec<[Vec3; 3]>)>, bool)>,
 
 pub fn parts_of(its: &[Item], moving: &[bool]) -> (Vec<Part>, Vec<Item>, Vec<String>) {
     let (mut parts, mut items, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
-    for (it, &moves) in its.iter().zip(moving).filter(|(it, _)| (it.kind == "mesh" || it.kind == "model") && !it.props.contains_key("at")) {
+    // a set of copies (<Instances>) is left out: its world is the set's own place, not where any copy is drawn
+    for (it, &moves) in its.iter().zip(moving).filter(|(it, _)| (it.kind == "mesh" || it.kind == "model") && it.at.is_none() && !it.props.contains_key("at")) {
         let name = label(it, "");
         let own = match own_tris(it) {
             Ok(t) => t,
@@ -340,6 +341,13 @@ mod tests {
         let (kept, _) = unparked(parts, vec![(); 6], &mut skipped);
         assert_eq!(kept.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(), ["floor", "bench", "water0"]);
         assert!(skipped[0].starts_with("3 parts parked"), "{skipped:?}");
+    }
+
+    // counted as one part at the set's own place, a set would hang in the air there and shade what it isn't over
+    #[test]
+    fn a_set_of_copies_is_left_out() {
+        let item = |at: Option<&str>| Item { kind: "mesh", props: Default::default(), shape: Some("box(1, 1, 1)".into()), at: at.map(Into::into), material: None, world: Mat4::IDENTITY };
+        assert_eq!(parts_of(&[item(None), item(Some("[50,0,0,0,0,0,1,1,1]"))], &[false; 2]).0.len(), 1);
     }
 
     #[test]

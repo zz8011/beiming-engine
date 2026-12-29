@@ -1,18 +1,21 @@
 // tests/film 共用的小工具：在仓库根跑出片命令、建临时作品（放仓库外，films/ 里只留链接）、比对目录前后。
 //   runCli(args, { env, stubQa }) → { code, stdout, stderr, json }   json = stdout 整体解析出的单个对象（--json 时；解析不了为 null）
 //     stubQa: true 时用预加载钩子把机器 QA 门换成测试替身（QA_NODE_ARGS，见 fixtures/qa-stub-hook.mjs）
-//   makeWork(route, { title, fonts }) → { name, rel, dir, real, cleanup() }
+//   makeWork(route, { title, fonts, flow }) → { name, rel, dir, real, cleanup() }
 //     A / C：作品本体放在 FILM_TEST_ROOT（默认系统临时目录下的 beiming-film-tests-<pid>），films/<名> 是指向它的链接
 //            （Windows 用目录联接，不需要管理员权限）；B：原生运行时按真实路径打包，作品必须真实位于 films/ 下，结束时删除
 //     FILM_TEST_KEEP=1 时不删作品本体，方便事后看产物
 //     film.json 写了 fonts 的（A 模版）按模版说明接着生成本片字体子集（tools/fonts/subset.mjs：要 Python fontTools 与字体缓存，
 //     缓存见 node tools/fonts/fetch.mjs 或 BEIMING_FONT_CACHE）；fonts: false 时不生成（测「没生成子集」的用例）
+//     默认去掉看片流程的标记（film.json 的 flow）：这里大多数用例测的是没有它的作品；测看片流程的用 flow: true
+//   writeBrief(dir)   把新建作品的需求和镜头说明写好（不写好出不了整片）
 //   snapshotDir(dir) → Set(名字)   newEntries(before, dir) → 新出现的名字
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { BRIEF_SECTIONS } from '../../engine/production/brief.js';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const CLI = path.join(ROOT, 'tools/film/cli.mjs');
@@ -29,8 +32,19 @@ export function runCli(args, { env = {}, timeout = 600000, stubQa = false } = {}
   return { code: r.status, signal: r.signal, stdout: r.stdout || '', stderr: r.stderr || '', json, lines };
 }
 
+export const editFilm = (dir, change) => {
+  const file = path.join(dir, 'film.json'), film = JSON.parse(fs.readFileSync(file, 'utf8'));
+  change(film);
+  fs.writeFileSync(file, `${JSON.stringify(film, null, 2)}\n`);
+};
+export const withoutFlow = dir => editFilm(dir, film => { delete film.flow; });
+export function writeBrief(dir) {
+  fs.writeFileSync(path.join(dir, 'brief.md'), BRIEF_SECTIONS.map(s => `## ${s.title}\n\n测试用的短片，内容照模版来。\n`).join('\n'));
+  editFilm(dir, film => film.shots.forEach((s, i) => { s.purpose = `第 ${i + 1} 镜照模版的画面走完，片名要看得清`; }));
+}
+
 let seq = 0;
-export function makeWork(route, { title = '自检短片', fonts = true, backend = null } = {}) {
+export function makeWork(route, { title = '自检短片', fonts = true, backend = null, flow = false } = {}) {
   const name = `p06t-${route}-${process.pid}-${++seq}`;
   const rel = `films/${name}`;
   const inRepo = path.join(ROOT, rel);
@@ -38,6 +52,7 @@ export function makeWork(route, { title = '自检短片', fonts = true, backend 
   if (backend) args.push('--backend', backend);
   const r = spawnSync(process.execPath, args, { cwd: ROOT, encoding: 'utf8' });
   if (r.status !== 0) throw new Error(`new-film 失败：${r.stderr || r.stdout}`);
+  if (!flow) withoutFlow(inRepo);
   let real = inRepo;
   const keepInRepo = route === 'b' || route === 'd';
   if (!keepInRepo) {

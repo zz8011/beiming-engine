@@ -79,7 +79,7 @@ out = col × uExposure + 自发光                                          toon
 - 北冥日出段选的是低角度逆光（`docs/作品.md:63`：日出一行写"粉紫、橙、金，逆光"）；色彩脚本的其他四段光向未定。样片主光仰角：镜头 A `(-0.72, 0.12, -0.68)` 约 6.9°（`src/shotA.js:53-55`），镜头 C `dirOf(30°, 7°)` 即 7.0°（`src/shotC.js:110-112`）；自测页 `(0.75, 0.1, 0.65)` 约 5.8°（`lab/kun.js:34-35`），不属于样片【仓库实证·复算，见 §5.1】。
 - 青铜变体的色板注释直接写明：逆光里镜头看到的大多是一档阴影色（`src/toon_bronze.js:21`）。
 - 灯只给方向和投影，颜色按色板绝对给定（`src/toon.js:4-5`）；场景里没有平行光时用共享的 `uKeyDirW`（`engine/shade/toon.js:108-112`）。主光方向可以逐镜设：`setToonGlobals({ keyDir })`（`src/shotA.js:142`、`src/shotC.js:198`）。
-- 卡通材质只认第一盏平行光的方向（`engine/shade/toon.js:107-112`），点光源、聚光的位置、颜色、衰减都不进来；"灯照到哪里哪里才亮"这种局部光（占位卡：只读过，尚未接入渲染），要做得在材质族钩子里新写点光分支和照射范围遮罩。
+- 卡通材质只认第一盏平行光的方向（`engine/shade/toon.js:107-112`），点光源、聚光的位置、颜色、衰减都不进来；"灯照到哪里哪里才亮"这种局部光由后期补：`look.stage.lights`，最多四盏（`engine/look/stage.js`；写法见 [LOOKDEV「光」](../../a-webgl/LOOKDEV.md#光)）。
 - 主光移动后要每帧重新罩阴影相机：`kun.fitShadow(light, { size })`（`src/kun.js:519-533`，镜头里见 `src/shotA.js:110`、`src/shotC.js:174`）。
 
 【自检】改主光方向时，交界线、投影、两种边缘光、天光遮罩会一起变；改 `DirectionalLight` 的颜色或强度，卡通材质**没有任何变化**是正常的。逆光镜头另看灰度缩略图：主体落进阴影档后，与背景的明度差常常不够（§5.2 末尾的北冥实例），要靠墨线、边缘光、补光承担分离。
@@ -223,7 +223,7 @@ out = col × uExposure + 自发光                                          toon
 | 天光 | `skyTint/skyAmt`（`skyStep`） | `toon.js:130-135` | `skyStep` 只在 `skyStepUniform: true` 的族里是参数，否则固定 0.3 |
 | 材质内墨线 | `inkColor` + 钩子写 `toonInk` | `toon.js:167`、`toon.js:195` | 线宽由钩子里的 `fwidth` 决定（像素恒定，见 F16） |
 | 不受光覆盖色 | 钩子写 `toonOverlay` | `toon.js:168`、`toon.js:196` | 眼睛高光就是这样贴在眼窝坐标上（`src/kun.js:129`、`src/kun.js:289-292`） |
-| 描边权重 / 实例 ID | `outlineW`、`instanceId` | `toon.js:68`、`toon.js:267-276` | `outlineW` 经 `bind` → `outlineWeight` → `wireOutlines` → `outlineWidth`（`patch.js:69`、`engine/stage/outline.js:21`） |
+| 描边权重 / 实例 ID | `outlineW`、`instanceId` | `toon.js:68`、`toon.js:267-276` | `outlineW` 经 `bind` → `outlineWeight` → 线宽系数（`patch.js:69`、`engine/look/ids.js:174`） |
 | CPU 形变的纹样固定 | `rest: true` + `aRest` 属性 | `toon.js:70`、`toon.js:73-77` | GPU 形变不需要：`vToonObj` 取未变形的 `position` |
 | 遮蔽贴图 | `aoMap` 或 `ormMap`（读 R 通道）、`aoIntensity` | `shadeGlsl` 里紧跟 `float hlS`（`#ifdef USE_AOMAP`） | 只压第一道分档：遮蔽暗处从亮档掉进一影，二影位置不动；`aoIntensity` 默认 0，给了贴图也要调它才生效；网格要有 `uv`；离屏 TSL 版不支持（抛 `unsupported.toon`） |
 | 弯曲法线贴图 | `bentNormalMap`（RGBA8：RGB 是物体空间弯曲法线 `n·0.5+0.5`，A 是可见度）、`bentSkyTint`（0..1） | `shadeGlsl` 里 `BENT_SHADE`（`V` 之后）、`BENT_SKY`、`BENT_SKY_M`、`BENT_RIM` 四处 | 管三件事：天空冷光的朝向按弯曲法线取、天光量乘可见度、背光侧与受光侧边缘光乘相对锥体遮蔽（光锥半角 π/4，除以不挡时的值，开阔面不变）；`bentSkyTint` 默认 0，给了贴图也要调它才生效；不碰分档、投影、补光、墨线，和 `aoMap` 互不干扰；解出长度 ≤ 0.25 的纹素不起作用；贴图按线性数据取；网格要有 `uv`；蒙皮、变形目标与 `BatchedMesh` 不随形变；离屏 TSL 版不支持（抛 `unsupported.toon`） |
@@ -257,7 +257,7 @@ out = col × uExposure + 自发光                                          toon
 |---|---|---|
 | 墨线 | `outline { width, color, wobble, boilFps, warp, pressure, breakup, inner, silhouette, depthThreshold, near, far, farScale, opacity, tint, darken, fogFade }` | `engine/look/ink.js:13-17`、`engine/look/compose.js:8` |
 | 物体级描边开关 | `userData.outline / outlineWidth / outlineAlpha / outlinePerInstance / outlineGroup / outlineOccluder / outlineVertex` | `engine/look/ids.js:8-19` |
-| 把卡通材质接到描边 | `wireOutlines(root, { alpha, group })` | `engine/stage/outline.js:5-8` |
+| 给整棵树调墨线透明度、把部件归组 | `wireOutlines(root, { alpha, group })` | `engine/stage/outline.js:4-7` |
 | 笔触 | `kuwahara { radius, strength, q, farRadius, farStart, farEnd, protect }` | `engine/look/kuwahara.js:7-9` |
 | 调色 | `grade { exposure, warmth, lift, gamma, gain, saturation, shoulder }` | `engine/look/grade.js:7-8` |
 | 纸、暗角、颗粒 | `paper { strength, scale, tex, mid }`、`vignette`、`grain` | `engine/look/index.js:28-29` |
@@ -299,7 +299,7 @@ out = col × uExposure + 自发光                                          toon
 | 手绘墨线基准 | `outline` | `width 2.6, color #2A2D52, wobble 1.2, boilFps 12, warp 70, pressure 0.35, breakup 0.1, inner 0.55`（`src/look.js:24-31`） | 样片 | 4K 下 `width × 最大 outlineWidth` 超过约 2.69 会碰到笔画搜索上限（F17） |
 | 远景线细且淡 | `near/far/farScale` + 整棵树的线透明度 | `300/3000/0.6` + `wireOutlines(..., { alpha: 0.5 })`（`src/shotA.js:147`、`src/shotA.js:60`） | 样片 | — |
 | 植被团只描外轮廓 | `instanceId:false` + 细一点 | `outlineW 0.45`（`src/kun.js:351`） | 样片 | — |
-| 部件相接处不出线 | 正片用 `outlineGroup`（或 `wireOutlines` 的 `group` 映射） | `engine/look/ids.js:13`、`engine/stage/outline.js:7`、`engine/stage/outline.js:23` | 引擎 | — |
+| 部件相接处不出线 | 正片用 `outlineGroup`（或 `wireOutlines` 的 `group` 映射） | `engine/look/ids.js:13`、`engine/stage/outline.js:6`、`engine/stage/outline.js:13` | 引擎 | — |
 | 人脸笔触小、天空笔触大 | `kuwahara` 近/远半径与过渡距离 | `1.6 / 6 / 30 / 60`（`src/shotB.js:60`） | 样片 | 半径按输出高度/1080 放大；原生 4K 下会抹掉材质内画线（F16） |
 | 灯点不被抹成星形 | `kuwahara.protect` | `[1.05, 1.6]`（`src/look.js:41`） | 样片 | 只保护 HDR 最大通道落在区间里的像素 |
 | 纸感 | `paper / vignette / grain` | 0.12–0.14 / 0.22–0.26 / 0.65（`src/look.js:45-47`、`src/shotA.js:151`、`src/shotB.js:63`、`src/shotC.js:209`） | 样片 | `grain 0.65` 是着色器输入量，不是不透明度；外部纸纹按输出像素平铺，4K 下变细（video §3.3） |
@@ -394,7 +394,7 @@ node engine/render/still.mjs . 7.5 --size 3840x2080 --query "dbg=scene&nohud=1" 
 | F2 | 远处斑块、笔触、斑点闪烁或出摩尔纹 | 高频纹理频率超过像素 | 表面层按像素覆盖量淡出（`engine/shade/surface.js:103`、`surface.js:108`、`surface.js:120`、`surface.js:126`、`surface.js:134`、`surface.js:144`、`surface.js:157`）；`toonAA`、`toonFar`（`engine/shade/util.glsl.js:24-26`、`util.glsl.js:39-41`） | 已有 |
 | F3 | 纹样随形变"滑动"，交界线噪声游移 | 噪声坐标取了变形后或世界坐标 | `vToonObj` 取未变形的 `position`（`engine/shade/toon.js:73-77`）；CPU 形变用 `rest:true` + `aRest`（`engine/shade/toon.js:18`、`src/toon_peng.js:5`）；法线与位置同步弯（`engine/form/bend.js:36-40`） | 已有 |
 | F4 | 交界线呈锯齿台阶、形变时"爬" | 网格太粗，插值法线把交界线切成折线【通用工艺】；姿态每帧都变 | 提高细分（鲲 `NU 90–230 / NV 56–128` 随 lod，`src/kun.js:165`）；姿态按拍保持，交界线只在换拍时变（`engine/core/clock.js:13`、`src/shotC.js:165`） | 部分 |
-| F5 | 投影和形体对不上；描边不跟形变 | 彩色、深度、ID 三个通道的顶点形变不一致 | `bind` 自动挂同形变的阴影深度材质（`engine/shade/toon.js:260-276`、`engine/shade/patch.js:51-61`）；`wireOutlines` 把顶点钩子交给 ID 图（`engine/stage/outline.js:14-20`、`engine/look/ids.js:16-17`）；手册要求三通道同形变（`docs/routes/beiming-style.md:38`） | 已有（忘了调用就会坏） |
+| F5 | 投影和形体对不上；描边不跟形变 | 彩色、深度、ID 三个通道的顶点形变不一致 | `bind` 自动挂同形变的阴影深度材质（`engine/shade/toon.js:260-276`、`engine/shade/patch.js:51-61`）；ID 图自动照卡通材质的顶点钩子挪（`engine/look/ids.js` 的 `ownVertex`）；手册要求三通道同形变（`docs/routes/beiming-style.md:38`） | 已有 |
 | F6 | 阴影痤疮、条纹 | 深度偏移不够、阴影相机罩得太大 | `fitShadow`：阴影相机紧罩主体，`normalBias = 1.5 × 缩放`、`bias -0.0005`，近景 4096、远景 2048（`src/kun.js:519-533`、`src/shotC.js:174`、`src/shotA.js:110`）；同处写的 `radius 2` 在正片的 PCFSoft 下不起作用（[threejs.md §5](threejs.md)） | 已有（只在鲲上） |
 | F7 | 投影边软糊，和色阶语言不一致 | PCF 软阴影的渐变直接进画面 | 投影量化 `shadowLo/Hi`（`engine/shade/patch.js:42-47`） | 已有 |
 | F8 | 投影边在镜头运动时轻微爬动 | 阴影相机随主体重摆，阴影贴图像素没对齐【通用工艺】 | 主体按拍保持时阴影相机也只在换拍时动（`src/shotC.js:165-174`）；高分辨率阴影贴图 | 部分；阴影相机按像素对齐（占位卡：只读过，尚未接入渲染） |
@@ -442,7 +442,7 @@ node engine/render/still.mjs . 7.5 --size 3840x2080 --query "dbg=scene&nohud=1" 
 
 | 手段 | 仓库已有 | 尚未接入（见占位卡） |
 |---|---|---|
-| 柔光、辉光 | 后期 bloom（`engine/look/bloom.js:49`；镜头参数见 `src/look.js:42-43`）；加色辉光精灵 `glowSprite`（`engine/stage/plates.js:98`，用法 `src/shotA.js:50`） | — |
+| 柔光、辉光 | 后期 bloom（`engine/look/bloom.js:49`；镜头参数见 `src/look.js:42-43`）；加色辉光精灵 `glowSprite`（`engine/stage/plates.js:98`，用法 `src/shotA.js:50`；四边没有收到全黑，暗背景上会露出方框，夜里改用 `look.stage.lights`） | — |
 | 透光 | 青绿族的 `toonTrans` 钩子（`src/toon_qinglv.js:53-57`） | 通用的背光透射 |
 | 渐变覆盖 | 暗角 `vignette`；调色 `grade` 的暖度与提亮（`src/look.js:42-47`） | 按镜头画的渐变遮罩层 |
 | 光包裹 | 2D 画布层的 `lightWrap`（`engine/paint/light.js:52`，用法 `src/girl.js:592`） | 三维物体与底板之间、按真实背景取色的光包裹（[two-five-d.md §4.1](two-five-d.md)） |
@@ -458,13 +458,13 @@ node engine/render/still.mjs . 7.5 --size 3840x2080 --query "dbg=scene&nohud=1" 
 4. **定光**：按色彩脚本该段与本镜的读形目标定主光方向（判据 2；北冥日出段是低角度逆光，其他段不默认），`fitShadow` 罩阴影相机；`setToonGlobals` 定补光/天光方向与倍率。
 5. **定分档**：`step1/step2/feather*`；`edgeNoiseScale` 按资产尺度换算。
 6. **定边缘光**、再加表面层（量从小开始，参照 §4）。
-7. **接描边**：`bindToon` → `wireOutlines`；决定哪些实例只描外轮廓、哪些部件同组。
+7. **接描边**：`bindToon`（要调透明度或归组再加 `wireOutlines`）；决定哪些实例只描外轮廓、哪些部件同组。
 8. **定后期**：每个镜头一个 `look(t)`，只覆盖与默认不同的字段（`src/look.js:14`）。
 9. **验证**（全部是现有命令）：
    - 中间缓冲：`node engine/render/still.mjs . <t> --query "dbg=edge&nohud=1" --out <dir>`，`dbg` 可选 `id / depth / edge / line / bloom / paper / kuwahara / scene`（`src/main.js:39`、`engine/stage/film.js:44`、`engine/look/debug.js:6-7`）。
    - 后期开关对照：`?test=look&cfg=raw|line|kuwa|grade|paper|full|nolines|nokuwa`、`&still=1` 看沸腾（`lab/look.js:6-10`）；注意它用的是测试材质。
    - 原生 4K 对照：同一 `t` 渲 1080 与 3840×2080，按 §5.3 的方法裁同一区域 1:1 比较（`docs/渲染与4K.md:58-67`）。必须同时看屏幕墨线和材质内画线。
-   - 验收表逐项写"通过/失败/未复核"（`docs/routes/validation-and-rtx.md:318-319`）；再做 VISUAL-DESIGN §8 的审美复核。技术检查通过不能替代观看整片（`AGENTS.md:38`）：agent 交代理审片证据，全速带声的完整观看由人做（DIRECTING 步骤 10）。
+   - 验收表逐项写"通过/失败/未复核"（`docs/routes/validation-and-rtx.md:318-319`）；再做 VISUAL-DESIGN §8 的审美复核。技术检查通过不能替代观看整片（`AGENTS.md:38`）：agent 交自查证据，全速带声的完整观看由人做（DIRECTING 步骤 10）。
 
 ---
 
@@ -479,7 +479,7 @@ node engine/render/still.mjs . 7.5 --size 3840x2080 --query "dbg=scene&nohud=1" 
 - 笔画搜索半径随分辨率放宽（F17）。
 - 按屏幕线密度自动简化远景线条；阴影相机按像素对齐。
 - 按材质族分开的墨线沸腾时钟：给各族各自的 `uInkTime`（鲲取 `hold(f, 3)`），屏幕墨线按 ID 分组取种子，至少给鲲单独一个种子（判据 8 的已知偏差）。
-- 点光源与聚光的卡通分支（每片元 L＝normalize(灯位−世界坐标)）和照射范围遮罩（判据 2）。
+- 点光源与聚光在材质里的卡通分支（每片元 L＝normalize(灯位−世界坐标)）；现在的局部灯是后期补的（`look.stage.lights`，判据 2）。
 - 正片的剪影开关与灰度缩略图工具（VISUAL-DESIGN §3）。
 - A 路线的色指定表 / 风格版本数据结构（T06 planned），正式材质的灰模/纯反照率检查开关，风格校准场景（T05 planned），着色回归测试（`tests/` 下没有着色相关测试）。
 
@@ -489,7 +489,7 @@ node engine/render/still.mjs . 7.5 --size 3840x2080 --query "dbg=scene&nohud=1" 
 
 - **路径缩写**：`$甲` = `cases/vendor/lemo-opuscar`（风格库甲，固定提交 `bebbbe1a`，MIT，LemoLab）；`$乙` = `cases/vendor/sy-style-100`（风格库乙，固定提交 `e41dee31`，MIT，肖雄 XIAOXIONG）；`<研究工作区>` = 研究期的临时目录，未入库（说明见 [README](README.md) §8）。快照只读，许可与署名不得删改（`AGENTS.md:51,56`；`THIRD-PARTY.md:32-38`）。
 
-- **three.js r170**（MIT）：`package.json:26`，`THIRD-PARTY.md:21`，许可文件 `docs/rights/third-party-notices/three-MIT.txt`。卡通材质是对它的 `MeshToonMaterial` 注入补丁，锚点按 r170 写，升级后锚点缺失会直接报错（`engine/shade/patch.js:18-24`）。本章核对过锚点：
+- **three.js r187**（MIT）：`package.json` 的 `dependencies.three`，许可文件 `docs/rights/third-party-notices/three-MIT.txt`。卡通材质是对它的 `MeshToonMaterial` 注入补丁，锚点在 r170、r187 两版上对拍过，升级后锚点缺失会直接报错（`engine/shade/patch.js:18-24`）。本章核对过锚点：
   ```sh
   node --input-type=module -e "import * as THREE from 'three'; const a='return mix( 1.0, shadow, shadowIntensity );'; console.log(THREE.REVISION, THREE.ShaderChunk.shadowmap_pars_fragment.split(a).length-1, THREE.ShaderLib.toon.fragmentShader.includes('vec3 outgoingLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + totalEmissiveRadiance;'))"
   # 输出：170 2 true（阴影量化锚点 2 处，被 replaceAll 一起替换；光照锚点存在）

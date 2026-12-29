@@ -14,6 +14,7 @@ import { tryReadFilmDocument } from '../../core/foundation/film-json.mjs';
 import {
   FilmError, assertValidFilm, filmSummary, loadFilm, loadProfiles, migrateV2, qaExpectations, retime, upgradeFilm, validateFilm, writeFilmJson,
 } from './film-core.js';
+import { flowData, flowLines } from './flow.js';
 import { REPO_ROOT, cleanupTemps, formatJson, readJsonFile, repoRelative, toPosix, writeJsonAtomic } from './io.js';
 import { DECISIONS, RECORD_GATES, REVIEWER_KINDS, RUBRIC_DIMENSIONS, SOURCE_KINDS, VETOES, isoLocal } from './review.js';
 import { TimelineError, cutList, legacyEvents, legacyTimeline } from './timeline.js';
@@ -199,13 +200,14 @@ const validateResult = defineCommand({
 function statusText(s) {
   const mark = { approved: '✓', waived: '≈', rejected: '✗', stale: '↺', missing: '·' };
   const lines = [`${s.film ? `${s.film.id}「${s.film.title}」` : shown(s.filmDir)}：${s.state} — ${s.label}`];
-  for (const [g, v] of Object.entries(s.gates)) lines.push(`  ${mark[v.status] ?? '?'} ${g.padEnd(9)} ${v.status.padEnd(8)} ${v.reason}${v.record ? `（${v.record.file}）` : ''}${v.comments ? `；代理审片 ${v.comments} 条（不推进状态）` : ''}`);
+  for (const [g, v] of Object.entries(s.gates)) lines.push(`  ${mark[v.status] ?? '?'} ${g.padEnd(9)} ${v.status.padEnd(8)} ${v.reason}${v.record ? `（${v.record.file}）` : ''}${v.comments ? `；agent 的记录 ${v.comments} 条（不推进状态）` : ''}`);
   if (s.run) lines.push(`  运行 ${s.run.runId}：kind ${s.run.kind ?? '未写'}，status ${s.run.status ?? '未写'}${s.qa ? `；QA ${s.qa.ok === true ? '通过' : `未通过${s.qa.failed.length ? `（${s.qa.failed.join('、')}）` : ''}`}` : '；没有 QA 报告'}`);
+  if (s.flow) lines.push(...flowLines(s.flow).map(x => `  ${x}`));
   for (const n of s.next) lines.push(`  下一步：${n}`);
-  for (const d of s.diagnostics.filter(d => d.level === 'error' || ['render-bypassed-gate', 'gate-order', 'run-kind-missing'].includes(d.code))) lines.push(`  ${fmtDiag(d)}`);
+  for (const d of s.diagnostics.filter(d => d.level === 'error' || ['flow-skipped', 'render-bypassed-gate', 'gate-order', 'run-kind-missing'].includes(d.code))) lines.push(`  ${fmtDiag(d)}`);
   return lines.join('\n');
 }
-const statusData = s => ({ ...s, filmDir: shown(s.filmDir) });
+const statusData = ({ flow, ...s }) => ({ ...s, filmDir: shown(s.filmDir), ...(flow ? { flow: flowData(flow) } : {}) });
 
 const status = defineCommand({
   name: 'film.js status',
@@ -225,11 +227,11 @@ const status = defineCommand({
 
 const gate = defineCommand({
   options: {
-    'delivery-mode': { type: 'string', choices: ['automatic', 'review'], default: 'automatic', describe: 'automatic 默认；review 启用人工前置闸' },
+    'delivery-mode': { type: 'string', choices: ['automatic', 'review'], default: 'automatic', describe: 'automatic 默认：新片看流程走完没有，老作品直接放行；review 另查 look / animatic 有没有用户认可或豁免' },
     profile: { type: 'string', describe: '要出的交付档位（默认 film.json 的 output.profile）：「重出终渲前上一版要有结论」按档位判' },
   },
   name: 'film.js gate',
-  summary: '闸门判定：默认允许自动终渲（同一档位的上一版终渲要先有审片结论）；review 模式检查 look / animatic；deliver 检查用户认可',
+  summary: '能不能正式出片（final）、能不能写「已交付」（deliver）：新片要走完看片流程；其余作品默认放行，只要同一档位的上一版先有审片结论，review 模式另查 look / animatic',
   usage: [`${PROG} gate <作品目录> final|deliver [--json]`],
   positionals: [
     { name: 'target', label: '<作品目录>', describe: '作品目录（films/<名>）' },
@@ -312,7 +314,7 @@ const review = defineCommand({
   positionals: [{ name: 'target', label: '<作品目录>', describe: '作品目录（films/<名>）' }],
   options: {
     gate: { type: 'string', arg: '<闸>', choices: [...RECORD_GATES], describe: '哪道闸（structure 只记录不阻断）' },
-    decision: { type: 'string', arg: '<结论>', choices: [...DECISIONS], describe: 'approve / reject / waive 只能由人做；agent 的代理审片写 comment' },
+    decision: { type: 'string', arg: '<结论>', choices: [...DECISIONS], describe: 'approve / reject / waive 只能由人做；agent 的备注写 comment' },
     quote: { type: 'string', arg: '<原话>', describe: '用户原话，逐字照录（含标点）' },
     'quote-file': { type: 'string', arg: '<文件>', describe: '从 UTF-8 文本文件读原话（原话很长或含引号时用）' },
     'source-ref': { type: 'string', arg: '<出处>', describe: '能找回这句话的地方，如「Claude Code 会话 2026-11-10 用户第 14 条消息」' },
@@ -326,7 +328,7 @@ const review = defineCommand({
     shot: { type: 'list', arg: '<镜头=结论>', describe: '逐镜结论 <镜头>=pass|fail|note[:说明]，可重复' },
     'rejected-on': { type: 'list', arg: '<维度>', split: ',', describe: `reject 时否定的维度（${Object.keys(RUBRIC_DIMENSIONS).join(',')}）` },
     'must-change': { type: 'string', arg: '<文字>', describe: 'reject 时下次必须改什么' },
-    summary: { type: 'string', arg: '<文字>', describe: 'comment（代理审片）的结论' },
+    summary: { type: 'string', arg: '<文字>', describe: 'comment（agent 的备注）写什么' },
     notes: { type: 'string', arg: '<文字>', describe: '备注' },
     score: { type: 'list', arg: '<维度=分>', describe: '评分 1–10，可重复（docs/creative-review/SCORING-GUIDE.md）' },
     veto: { type: 'list', arg: '<否决项>', describe: `一票否决项，可重复（${Object.keys(VETOES).join(' / ')}）` },

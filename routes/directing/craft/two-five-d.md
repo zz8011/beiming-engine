@@ -91,7 +91,7 @@ w = wpx/W·2·hw，h = hpx/H·2·hh                 // 不给 hpx 时，h = w / 
 
 **③ 墨线和笔触也随深度变化。**
 
-- 墨线的 near/far/farScale：镜头 A 从 300 m 到 3000 m 线宽降到 0.6 倍（src/shotA.js:147）；镜头 C 从 90 m 到 700 m 降到 0.55 倍（src/shotC.js:205）。远景鲲的墨线整体透明度压到 0.5（src/shotA.js:60；engine/stage/outline.js:22）。
+- 墨线的 near/far/farScale：镜头 A 从 300 m 到 3000 m 线宽降到 0.6 倍（src/shotA.js:147）；镜头 C 从 90 m 到 700 m 降到 0.55 倍（src/shotC.js:205）。远景鲲的墨线整体透明度压到 0.5（src/shotA.js:60；engine/stage/outline.js:12）。
 - Kuwahara 笔触半径按深度从 radius 过渡到 farRadius（engine/look/kuwahara.js:29-34）：镜头 A 在 700 m 到 2200 m 之间，从 3 px 过渡到 6.5 px（src/shotA.js:148）。
 
 **屏幕空间雾**（engine/look/fog.js）三个镜头都关着（`fog: null`，见 src/shotA.js:151、src/shotB.js:63、src/shotC.js:209、src/look.js:44）。它根据深度缓冲重建距离（fog.js:51-57），而底板不写深度。【推断】如果打开它，底板像素会按"它背后那个三维物体，或者清屏"的深度加雾：前景云片盖在鲲上的地方，会出现鲲形状的雾量差。fog.js 为此留了两个参数：`cutoff`（超过这个距离的不加雾，给远处底板留原色）和 `sky`（清屏处的雾浓度）（fog.js:9-14, 22-28）。它只在以三维为主的场景里用过，见自测配置 lab/look.js:233。
@@ -418,7 +418,7 @@ o = f·|T⊥|/D + f·tan|Δ转角| − a·(1 − 1/m)
 
 **速度上限。**【仓库实证·复算】镜头 C 片尾下摇的峰值是 24.4°/s（t≈9.21），在 1920×1040 下相当于每帧 33.3 px，是全片最快的运动；中段左摇峰值 9.5°/s。【通用工艺】24 fps、180° 快门的实拍经验是：高反差的硬边沿运动方向穿过画面至少要 5–7 秒，否则容易抖（judder）；写成与分辨率无关的比例，就是每秒移动不超过画面（横移按画宽、竖移按画高）的约 1/5–1/7。A 路线没有运动模糊，同样的速度频闪更明显，应取更严的一端。柔软的云对速度更宽容。按此对照镜头 C 的 9.0–9.5 秒：峰值时约 1.3 秒扫过一个画高，比经验值快约 4–5 倍（按画宽算也有 2–3 倍），而且硬边天际线在画内——列为看片重点【推断，需看片】。北冥定调本身要求"不甩镜"（`docs/作品.md:69`）。
 
-**运动模糊。** A 路线没有（engine、src、lab 中都搜不到相关实现）（占位卡：只读过，尚未接入渲染）。C 路线有三种现成写法，都是对相机运动做子帧累积，只作方法参照（三件都是 historical-render）：`cases/source/keynote-B-kaitou/main.js:583-590` 平移时按屏幕速度取 4–20 个子采样平均；`cases/source/style-52-hologram-hud/film.js:432-440` 只在甩镜内做 5 个子帧、180° 快门，显示层只画一次以保持锐利；`cases/source/style-77-desktop-flythrough/src/main.js:39-50` 按相机角速度自适应快门，子帧累积加 Halton 抖动，把拖影限制在约 8 px。后两段代码来自风格库甲的示例（见本章出处段），借用时保留其许可声明。【通用工艺】三渲二的取舍：只对相机运动做子帧累积；一拍 n 的角色在快门内姿态不变；显示层和字幕不参与累积。成本是 N 倍渲染。C 路线还有一个例子用画布模糊给快速层做拖影，见 §7。
+**运动模糊。** 出片命令 `beiming film build` 没有这个开关；直接调 `engine/render/still.mjs`、`video.mjs` 时加 `--samples 8 --shutter 0.5` 才有（整帧时间超采样，`engine/render/lib/command.mjs`）。C 路线有三种现成写法，都是对相机运动做子帧累积，只作方法参照（三件都是 historical-render）：`cases/source/keynote-B-kaitou/main.js:583-590` 平移时按屏幕速度取 4–20 个子采样平均；`cases/source/style-52-hologram-hud/film.js:432-440` 只在甩镜内做 5 个子帧、180° 快门，显示层只画一次以保持锐利；`cases/source/style-77-desktop-flythrough/src/main.js:39-50` 按相机角速度自适应快门，子帧累积加 Halton 抖动，把拖影限制在约 8 px。后两段代码来自风格库甲的示例（见本章出处段），借用时保留其许可声明。【通用工艺】三渲二的取舍：只对相机运动做子帧累积；一拍 n 的角色在快门内姿态不变；显示层和字幕不参与累积。成本是 N 倍渲染。C 路线还有一个例子用画布模糊给快速层做拖影，见 §7。
 
 ### 3.4 缓动怎么选
 
@@ -504,7 +504,7 @@ o = f·|T⊥|/D + f·tan|Δ转角| − a·(1 − 1/m)
 
 【通用工艺】景深是 2.5D 卖纵深的主要手段之一：焦内锐、焦外虚，引导视线；焦点转移（拉焦）能在不动机位的情况下换主体。在三渲二里，景深和 Kuwahara 的远近半径都按深度变化，作用相近但不同：Kuwahara 改的是笔触尺度，景深改的是清晰度；两者同时用，焦外会既虚又粗，要先决定由谁负责"远"。
 
-【仓库实证】A 路线没有景深实现（engine、src、lab 中都搜不到）（占位卡：只读过，尚未接入渲染）。现有替代：镜头 B 的天空底板预先虚化（src/shotB.js:2："轻微虚焦当景深"）；按深度加大笔触半径（§1.6）。焦点转移（占位卡：只读过，尚未接入渲染）；C 路线 `style-41-paper-popup` 的相机关键帧带光圈和焦点两项（cases/source/style-41-paper-popup/TREATMENT.md:29），写法可以参照。
+【仓库实证】A 路线的景深是后期 `look.stage.dof`（对焦距离和前后虚化的范围，`engine/look/stage.js`；写法见 [LOOKDEV「后期」](../../a-webgl/LOOKDEV.md#后期)）；《北冥》原片没有用它，用的是：镜头 B 的天空底板预先虚化（src/shotB.js:2："轻微虚焦当景深"）；按深度加大笔触半径（§1.6）。焦点转移就是逐帧改 `dof.focus`；C 路线 `style-41-paper-popup` 的相机关键帧带光圈和焦点两项（cases/source/style-41-paper-popup/TREATMENT.md:29），写法可以参照。
 
 ---
 
@@ -577,7 +577,7 @@ o = f·|T⊥|/D + f·tan|Δ转角| − a·(1 − 1/m)
 - engine/stage/dome.js:1-4, 12-31, 15-18, 33-37
 - engine/stage/motion.js:10-32（逐帧积分 16-23）
 - engine/stage/film.js:2-4, 20-21, 25, 30-33, 46-47
-- engine/stage/outline.js:22
+- engine/stage/outline.js:12
 - engine/paint/light.js:10, 52
 
 **后期**

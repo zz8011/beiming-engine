@@ -29,7 +29,7 @@ export function qaCli() {
   return fs.existsSync(f) ? f : null;
 }
 
-function parseOut(stdout) {
+export function parseOut(stdout) {
   const s = String(stdout || '').trim();
   if (!s) return null;
   try { return JSON.parse(s); } catch { /* 可能前面混了日志 */ }

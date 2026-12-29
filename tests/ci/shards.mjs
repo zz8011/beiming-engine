@@ -376,8 +376,8 @@ export const ROUTABLE = {
   // 决定 D23（docs/DECISIONS.md#D23）放行旧目录（engine/offscreen/、tools/）静态引用 core/backends/webgpu/，其依赖 tsl/resources.mjs 与 core/kernel/errors.mjs；
   // 目录级设 golden: true、smoke: true 作为未传 tiaGraph 或回落目录级时的 Fail-Closed 保守上界；
   // 传入 tiaGraph 且命中文件级 TIA 收窄时，由 ci-filter.mjs 按 pixelClosure / smokeClosure 精确判定单个文件是否触发 golden / smoke。
-  'core/backends/webgpu/tsl/': { domains: ['beiming', 'c-style', 'ci', 'cli', 'core', 'env', 'film', 'golden', 'native', 'offscreen', 'production', 'qa', 'render', 'style', 'tools'], golden: true, smoke: true, fileTia: true },
-  'core/backends/': { domains: ['beiming', 'c-style', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'golden', 'invariants', 'native', 'offscreen', 'production', 'qa', 'render', 'style', 'tools'], golden: true, smoke: true, fileTia: true },
+  'core/backends/webgpu/tsl/': { domains: ['beiming', 'c-style', 'ci', 'cli', 'core', 'env', 'film', 'golden', 'native', 'offscreen', 'pathtrace', 'production', 'qa', 'render', 'style', 'tools'], golden: true, smoke: true, fileTia: true },
+  'core/backends/': { domains: ['beiming', 'c-style', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'golden', 'invariants', 'native', 'offscreen', 'pathtrace', 'production', 'qa', 'render', 'style', 'tools'], golden: true, smoke: true, fileTia: true },
   'core/comp/': { domains: ['beiming', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'invariants', 'offscreen', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
   // 决定 D23（docs/DECISIONS.md#D23）放行旧目录（engine/、tools/、routes/）静态引用 core/foundation/；
   // 目录级设 golden: true、smoke: true 作为未传 tiaGraph 或回落目录级时的 Fail-Closed 保守上界；
@@ -391,7 +391,7 @@ export const ROUTABLE = {
     golden: true, smoke: true, fileTia: true,
   },
   'core/jobs/': { domains: ['beiming', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'invariants', 'offscreen', 'tools'], golden: false, smoke: false, fileTia: true },
-  'core/kernel/': { domains: ['beiming', 'c-style', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'golden', 'invariants', 'native', 'offscreen', 'production', 'qa', 'render', 'style', 'tools'], golden: true, smoke: true, fileTia: true },
+  'core/kernel/': { domains: ['beiming', 'c-style', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'golden', 'invariants', 'native', 'offscreen', 'pathtrace', 'production', 'qa', 'render', 'style', 'tools'], golden: true, smoke: true, fileTia: true },
   'core/media/': { domains: ['beiming', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'invariants', 'offscreen', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
   'packages/audio/': { domains: ['audio', 'beiming', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'invariants', 'offscreen', 'packages', 'style', 'tools'], golden: false, smoke: false },
   'audio/': { domains: ['audio', 'cli', 'env', 'film', 'production', 'render', 'tools'], golden: true, smoke: true },
@@ -409,8 +409,8 @@ export const ROUTABLE = {
   'tools/offscreen/': { domains: ['ci', 'offscreen'], golden: false, smoke: false },
   'tools/policy/': { domains: ['engine', 'tools'], golden: false, smoke: false },
   'tools/release/': { domains: ['ci', 'tools'], golden: false, smoke: false },
-  'routes/a-webgl/': { domains: [...ROUTE_COMMON_DOMAINS, 'core', 'evals', 'golden', 'native'].sort(), halves: ['b', 'c'], golden: true, smoke: true },
-  'routes/b-native/': { domains: [...ROUTE_COMMON_DOMAINS, 'native'].sort(), halves: ['b', 'c'], golden: false, smoke: true },
+  'routes/a-webgl/': { domains: [...ROUTE_COMMON_DOMAINS, 'core', 'evals', 'golden', 'native', 'pathtrace'].sort(), halves: ['b', 'c'], golden: true, smoke: true },
+  'routes/b-native/': { domains: [...ROUTE_COMMON_DOMAINS, 'native', 'pathtrace'].sort(), halves: ['b', 'c'], golden: false, smoke: true },
   'routes/d-pathtrace/': { domains: [...ROUTE_COMMON_DOMAINS, 'golden', 'pathtrace'].sort(), halves: ['b', 'c'], golden: false, smoke: true },
   '.claude/skills/': { domains: ['agent-layer'], fileRe: /\.md$/i, golden: false, smoke: true },
   'tools/repo-check/rules/agent/': { domains: ['agent-layer', 'c-style', 'env', 'golden', 'governance', 'native', 'production', 'style'], golden: false, smoke: false },

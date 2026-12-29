@@ -14,7 +14,7 @@ export const threeShim = name => [
 // 页面里的探针（在页面任何脚本之前运行）
 export const PROBE = cfg => {
   if (cfg && !window.__RENDER) window.__RENDER = { fps: cfg.fps, width: cfg.width, height: cfg.height, profile: cfg.profile };
-  const QA = window.__BMQA = { rec: false, hide: false, runs: [], fonts: [], ids: new WeakMap(), next: 1 };
+  const QA = window.__BMQA = { rec: false, hide: false, runs: [], fonts: [], inked: new Map(), ids: new WeakMap(), next: 1 };
   const alphaOf = s => {
     if (typeof s !== 'string') return 1;
     let m = /^#([0-9a-f]{8})$/i.exec(s);
@@ -37,11 +37,18 @@ export const PROBE = cfg => {
     Wrapped.prototype = NFF.prototype;
     Object.defineProperty(window, 'FontFace', { value: Wrapped, writable: true, configurable: true });
   }
+  // 写这几个字的这一刻，字体到没到：还没放进页面的字体，document.fonts.check 也说「能用」，要自己再认一遍名字
+  const ready = (font, str) => { try { return document.fonts.check(font, str) && [...document.fonts].some(f => font.toLowerCase().includes(f.family.toLowerCase().replace(/["']/g, ''))); } catch { return null; } };
   const idOf = c => { if (!c) return 0; let id = QA.ids.get(c); if (!id) { id = QA.next++; QA.ids.set(c, id); } return id; };
   for (const Ctx of [window.CanvasRenderingContext2D, window.OffscreenCanvasRenderingContext2D].filter(Boolean)) {
     for (const name of ['fillText', 'strokeText']) {
       const orig = Ctx.prototype[name];
       Ctx.prototype[name] = function (text, x, y) {
+        // 开页时就写进离屏画布、之后只贴图的字不在逐帧记录里：写过什么、用的哪款字体、那时字体到没到，从开页起一直记。
+        // 同样的字换了字体再写也要记；字号每帧都可能变，不算换字体；字体到了以后又写过一遍的，按后来那遍记。
+        // engine/offscreen/canvas.mjs 里是同一种记法（那边字体总是先装好）
+        const ink = `${text}\n${this.font.replace(/[\d.]+px/, '')}`, was = QA.inked.get(ink);
+        if (!was || was[2] === false) QA.inked.set(ink, [String(text), this.font, ready(this.font, String(text))]);
         if (QA.rec) {
           const str = String(text);
           try {
@@ -182,6 +189,20 @@ export const PROBE = cfg => {
   };
 };
 
+/** 页面报错在哪：最里面两层，再加作品自己的那一行（错在引擎函数深处时，光看前两层不知道是哪一句写错了） */
+export function errorWhere(stack) {
+  const at = String(stack ?? '').split('\n').slice(1).map(s => s.trim()), own = at.find(s => /:\d+:\d+\)?$/.test(s) && !/\/(engine|node_modules)\//.test(s));
+  return [...new Set([...at.slice(0, 2), own].filter(Boolean))].join(' ← ');
+}
+
+/** 页面控制台里值得转给人看的一句：引擎的提醒（engine/core/guard.js）、three 自己的警告、算坏的形状；别的返回 null */
+export function pageHint(type, text) {
+  if (type === 'error' && /likely to have NaN/.test(text)) return '有一件东西的形状算坏了（顶点坐标不是数字），画面里看不到它：多半是造型函数少写了参数，或者参数名写错了';
+  // 着色器编译日志不转；PCFSoft 是 createFilm 的默认值，three r187 自己换成 PCF，投影边缘由 engine/shade/patch.js 换回来，画面没变
+  if (type === 'warning' && /^(\[提醒\]|THREE\.(?!WebGLProgram|WebGLShadowMap: PCFSoft))/.test(text)) return text.replace(/^\[提醒\] /, '').split('\n')[0].slice(0, 300);
+  return null;
+}
+
 export async function fontInventory(h) {
   return h.page.evaluate(() => {
     const QA = window.__BMQA;
@@ -198,6 +219,6 @@ export async function fontInventory(h) {
     for (const sh of document.styleSheets) { try { walk(sh.cssRules, sh.href || document.baseURI); } catch { errors.push(`读不到样式表 ${sh.href}（跨域）`); } }
     const set = [];
     document.fonts.forEach(ff => set.push({ family: ff.family, weight: ff.weight, style: ff.style, unicodeRange: ff.unicodeRange, status: ff.status }));
-    return { faces, set, errors };
+    return { faces, set, errors, inked: [...QA.inked.values()] };
   });
 }

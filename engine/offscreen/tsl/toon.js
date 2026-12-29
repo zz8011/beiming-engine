@@ -19,6 +19,7 @@
 // 不支持（抛 Error，code unsupported.toon）：map、normalMap、aoMap、ormMap、bentNormalMap、defines、spec.shade / pars / glsl / vars / uniforms（GLSL 的插桩钩子）。
 import { TOON_BASE, tintFrom, setToonShared } from '../../shade/toon.js';
 import { colorOf, vec3Of } from '../../shade/patch.js';
+import { hint, trackReads } from '../../core/guard.js';
 
 export { setToonShared, TOON_BASE };
 const unsupported = msg => Object.assign(new Error(`离屏卡通材质未支持：${msg}`), { code: 'unsupported.toon' });
@@ -132,11 +133,12 @@ export function toonKind({ THREE, TSL }, spec = {}) {
   }
 
   function make(opts = {}) {
-    const o = { ...defaults, ...opts };
+    const params = { ...defaults, ...opts }, { obj: o, unread } = trackReads(params);
     const hooked = GLSL_HOOKS.filter(h => o[h]);
     if (hooked.length && !o.tsl) throw unsupported(`材质钩子 ${hooked.join('、')} 只有 GLSL 版：给 opts.tsl 一份 TSL 版（${k.name}）`);
     for (const key of ['map', 'normalMap', 'aoMap', 'ormMap', 'bentNormalMap']) if (o[key]) throw unsupported(`${key}（${k.name}）`);
-    if (o.outlineVertex && !o.outlineVertex.tsl) throw unsupported(`outlineVertex 只有 GLSL 版（${k.name}）`);
+    const ov = o.outlineVertex;   // head、body 都空是“别跟着形变”的写法（engine/look/ids.js）：离屏版按 positionNode 走，当没写
+    if (ov && !ov.tsl && (ov.head || ov.body)) throw unsupported(`outlineVertex 只有 GLSL 版（${k.name}）`);
     if (o.defines && Object.keys(o.defines).length) throw unsupported(`defines（${k.name}）`);
     const t1 = o.shade1 ? tintFrom(o.color, o.shade1) : vec3Of(o.shade1Tint);
     const t2 = o.shade2 ? tintFrom(o.color, o.shade2) : vec3Of(o.shade2Tint);
@@ -289,8 +291,10 @@ export function toonKind({ THREE, TSL }, spec = {}) {
     })();
     mat.toonLit = toonShade(pL, pAtt); mat.toonUnlit = toonShade(keyL(), float(1));
     mat.userData.toon = u;
-    mat.userData.toonOpts = o;
+    mat.userData.toonOpts = params;
     if (o.noId) mat.userData.noId = true;
+    const idle = unread(Object.keys(opts)).filter(n => !(n in defaults) && n !== 'uniforms');   // uniforms 归 GLSL 钩子：同一份参数两版共用时会带着
+    if (idle.length) hint(`卡通材质（${k.name}）不认识这几个参数，写了不起作用：${idle.join('、')}（能写的见 engine/shade/toon.js 的 TOON_BASE）`);
     return mat;
   }
 
@@ -303,7 +307,7 @@ export function toonKind({ THREE, TSL }, spec = {}) {
       outlinePerInstance: perInstance ?? (!!mesh.isInstancedMesh && u.uInstIdOn.value > 0.5),
       instanced: !!mesh.isInstancedMesh,
     });
-    if (o.outlineVertex) mesh.userData.outlineVertex = o.outlineVertex;
+    if (o.outlineVertex?.tsl) mesh.userData.outlineVertex = o.outlineVertex;
     return mesh;
   }
 

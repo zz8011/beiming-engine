@@ -105,8 +105,8 @@ pub fn bundle_with(entry: &Path, o: Options) -> Result<Bundle, String> {
                 if let Some(e) = o.edit {
                     plugins.push(Pluginable::new_shared(edit::EditResolve::new(e)));
                 }
-                let mut b = Bundler::with_plugins(opts, plugins).map_err(|e| e.to_string())?;
-                let out = b.generate().await.map_err(|e| e.to_string())?;
+                let mut b = Bundler::with_plugins(opts, plugins).map_err(placed)?;
+                let out = b.generate().await.map_err(placed)?;
                 out.assets
                     .iter()
                     .find_map(|a| match a {
@@ -123,6 +123,15 @@ pub fn bundle_with(entry: &Path, o: Options) -> Result<Bundle, String> {
     let sheets = sheets.lock().unwrap();
     let css: Vec<&str> = order.lock().unwrap().iter().filter_map(|id| sheets.get(id).map(String::as_str)).filter(|c| !c.is_empty()).collect();
     Ok(Bundle { js, css: css.join("\n") })
+}
+
+/// each error as `file:line:column: message`: the batch's own Display has only the messages
+fn placed(e: rolldown_error::BatchedBuildDiagnostic) -> String {
+    let one = |d: &rolldown_error::BuildDiagnostic| match d.to_diagnostic().get_primary_location() {
+        Some((file, line, column, _)) => format!("{}:{line}:{}: {d}", Path::new(&file).file_name().unwrap_or_default().to_string_lossy(), column + 1),
+        None => d.to_string(),
+    };
+    e.into_vec().iter().map(one).collect::<Vec<_>>().join("\n")
 }
 
 /// compiled CSS by module id

@@ -5,7 +5,7 @@
 // 时钟：显影进度一拍二（画出来的墨，一张一张地洇开；craft/animation.md §2），显完后字静止、永远锐利（显示层不过后期）。
 // 可读性：墨色字压在亮天上，对比度远高于 3:1（QA 的 texts.contrast，VISUAL-DESIGN §6.3）；换成浅色字压亮天就读不出来，
 // 那时要给字找暗的落点或在场景里垫一块暗的云影，不要靠字自己的光晕（光晕不算背景，QA 照样判不过）。
-// 要逐笔「书写」时，用 engine/overlay/brush.js（需要按笔顺的骨架，现有只有《北冥》两个字；新片名的笔画骨架工具尚未实现，见 routes/a-webgl/README.md「能力清单」）。
+// 要逐笔「书写」时，用 engine/overlay/brush.js，笔画用 engine/overlay/skeleton.js 的 buildAutoBrushGlyph 从字体里自动取，写法见 routes/a-webgl/LOOKDEV.md「片名和字」。
 //   createTitle({ text, font, size, x, y, ls, color, feather }) → { glyphs, draw(ctx, p), box() }
 //     text 片名；font CSS 字体串（字族必须在本片字体子集里）；size 字号（像素）；x 左缘、y 字的中线（像素）；ls 字距（em）
 //     color 墨色 [r, g, b]（默认画风的墨 #2A2D52）；feather 洇边强度（墨渗进纸纤维的一圈淡墨，0 = 不要）

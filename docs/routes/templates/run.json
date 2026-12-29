@@ -19,6 +19,7 @@
   "output": { "path": null, "sha256": null, "width": null, "height": null, "fps": null, "frames": null, "pixFmt": null, "color": null },
   "outputs": [],
   "frameHashes": null,
+  "audioHash": null,
   "timing": {},
   "technicalAcceptance": { "status": "not-run", "evidence": [] },
   "creativeAcceptance": { "status": "not-reviewed", "reviews": [] }

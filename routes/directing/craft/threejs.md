@@ -39,7 +39,7 @@
 4. 渲染器固定输出 sRGB、`NoToneMapping`、像素比 1。在 look 管线里，材质上的 `toneMapped:false` 不起作用（§2）。
 5. 颜色贴图标 sRGB，数据贴图标 NoColorSpace。2D 画布层按实际像素建，即设计尺寸乘 K（§2.3、§2.4）。
 6. 后期在 OutputPass 之前是线性空间，之后是 sRGB 编码值。颜色参数按所在空间选 `linVec` 或 `srgbVec`。OutputPass 之后不要再编码（§6.3）。
-7. 顶点形变必须三处一致：主材质、`customDepthMaterial`、ID 通道的 `outlineVertex`。用 `bindToon` 加 `wireOutlines` 完成。另一种做法是改用 CPU 形变加 `aRest`（§3.4）。
+7. 顶点形变必须三处一致：主材质、`customDepthMaterial`、ID 通道。卡通材质经 `bind` 三处自动一致；自己写的着色器要给 `outlineVertex`。另一种做法是改用 CPU 形变加 `aRest`（§3.4）。
 8. 共享 uniform 只改 `.value`。镜头每帧整组写全（§3.3）。
 9. ID 图用 Nearest 过滤、不开 MSAA、用 `texelFetch` 读取。实例之间要不要出线，由 `instanceId`、`outlinePerInstance`、`outlineGroup` 决定（§4）。
 10. 主光是第一盏投影平行光。r170 的 PCFSoft 不读 `shadow.radius`。`fitShadow` 每帧贴合，`normalBias` 按模型尺度给（§5）。
@@ -241,7 +241,7 @@ Kuwahara（sRGB 空间）→ 合成（墨色用 srgbVec）…… kuwahara.js:2�
 - 【仓库实证】形变用的 uniform 在三处共用：
   - 鲲的 `U` 传进各个材质（src/kun.js:152-158）。
   - 深度材质 `Object.assign` 同一批对象（patch.js:55；toon.js:263）。
-  - ID 通道的 `outlineVertex.uniforms` 就是 `mat.userData.toon`（engine/stage/outline.js:15-19），再进 ID 用的 ShaderMaterial（ids.js:76-79）。
+  - ID 通道接的也是 `mat.userData.toon` 这一份（ids.js 的 `ownVertex`），再进 ID 用的 ShaderMaterial；作品里有和它同名的（`uWidth`、`vId`），它自己的就整份加 `bmId_` 前缀。
   - 因此同一个 `uKunT` 同时驱动彩色、投影和墨线。
 - 【仓库实证】材质里画的线和屏幕墨线同拍沸腾：`uInkTime = hold(f, 2)`（src/shotA.js:142；src/kun.js:183）；屏幕墨线的种子是 `floor(t×12)`（ink.js:2、128；src/look.js:27）。
 - 【仓库实证】反例：模块级临时对象的状态泄漏。src/kun.js:514 在收到 `look` 参数后改了复用 Euler 的 `order`，造成历史依赖（docs/routes/beiming-style.md:205-226 测得角差 0.00025 / 0.00138 弧度）。【通用工艺】临时的 Euler、Quaternion、Vector3 每次使用前，显式设好全部状态，包括 `order`。
@@ -253,7 +253,7 @@ Kuwahara（sRGB 空间）→ 合成（墨色用 srgbVec）…… kuwahara.js:2�
 | 环节 | 仓库做法 | 证据 |
 |---|---|---|
 | 投影 | `bindToon` → `bindPatched`：有顶点钩子时挂 `customDepthMaterial`；深度材质套用同样的 `vertexPars`、`MainStart`、`Begin`，跳过 `vertexNormal` | 【仓库实证】toon.js:260-276；patch.js:49、51-61、65 |
-| 墨线 | `wireOutlines` 把材质的顶点钩子复制成 `outlineVertex`；ID 着色器把 head 放在 main 之前，body 放在 `begin_vertex` 之后 | 【仓库实证】outline.js:9-25；ids.js:16-17、33、39；bend.js:42-47、55 |
+| 墨线 | ID 图自动照卡通材质的顶点钩子挪；ID 着色器把 head 放在 main 之前，body 放在 `begin_vertex` 之后 | 【仓库实证】ids.js 的 `ownVertex`、`idVertexShader`；bend.js:42-47、55 |
 | 实例矩阵弯曲 | 用 `#define instanceMatrix pIM` 把实例矩阵换成弯过的版本。three 自带的块都读 `instanceMatrix`，所以彩色、深度、ID 三处自动一致 | 【仓库实证】bend.js:25-32 |
 | 挂件 | 同一公式的 JS 镜像，用来给 CPU 摆位的鳍、眼睛定位 | 【仓库实证】bend.js:12、91-96；src/kun.js:503-511 |
 | 另一种做法：CPU 形变 | 直接改顶点数据，阴影和 ID 自动一致，因此该材质族不挂深度材质；`rest:true` 时噪声坐标取 `aRest`，纹样不会随形变滑动 | 【仓库实证】src/toon_peng.js:56-57；toon.js:18、74-75；src/kun_peng.js:926、962 |
@@ -281,8 +281,8 @@ r170 的投影行为【仓库实证】：
 - **`gl_InstanceID` 的三种用途。**【仓库实证】
   1. 每个实例的噪声坐标错开，斑块各不相同（toon.js:75）。
   2. `flat varying` 传实例号（toon.js:74、76；ids.js:31）。ID 不能插值，所以要用 flat。
-  3. ID 通道：`vId = uBaseId + uPerInstance × gl_InstanceID`（ids.js:43-47）。分配 ID 时按 `count` 预留一段（ids.js:123-124）。编码是 `(id mod 2048, floor(id/2048))`；HalfFloat 能精确表示 0..2048 的整数，所以约可容纳 400 万个 ID（ids.js:2、60；ink.js:33）。
-- **要不要在实例之间出线。**【仓库实证】材质选项 `instanceId`（toon.js:68）→ `bind` 推出 `perInstance`（toon.js:273）→ `userData.outlinePerInstance`（patch.js:70）→ ID 通道（ids.js:12、123）。例子：鲲背的海草团设了 `instanceId:false`，整团只留外轮廓（src/kun.js:351）；藤壶走默认值，每颗单独出线（src/kun.js:434、464）。多部件想共用一个 ID 时用 `outlineGroup`（ids.js:13、119-121；outline.js:23）。
+  3. ID 通道：`vId = uBaseId + uPerInstance × gl_InstanceID`（ids.js:56-60）。分配 ID 时按 `count` 预留一段（ids.js:123-124）。编码是 `(id mod 2048, floor(id/2048))`；HalfFloat 能精确表示 0..2048 的整数，所以约可容纳 400 万个 ID（ids.js:2、60；ink.js:33）。
+- **要不要在实例之间出线。**【仓库实证】材质选项 `instanceId`（toon.js:68）→ `bind` 推出 `perInstance`（toon.js:273）→ `userData.outlinePerInstance`（patch.js:70）→ ID 通道（ids.js:12、123）。例子：鲲背的海草团设了 `instanceId:false`，整团只留外轮廓（src/kun.js:351）；藤壶走默认值，每颗单独出线（src/kun.js:434、464）。多部件想共用一个 ID 时用 `outlineGroup`（ids.js:13、119-121；outline.js:13）。
 - **出线归属。**【仓库实证】ID 跳变时只有较近的一侧画线；深度几乎相同时，固定让 ID 大的一侧画，避免两边轮流画出锯齿状的双线（ink.js:46-49）。
 - **ID 图的硬性要求。**【仓库实证】Nearest 过滤、不开 MSAA、带深度纹理，读取用 `texelFetch`（index.js:82；ids.js:6；ink.js:32-33）。【通用工艺】ID 图一旦开 MSAA 或线性过滤，边缘会混出不存在的 ID，产生乱线。
 - **自测页的另一条路。**【仓库实证】toon 的 `uToonPass = 1` 把 `fract` 哈希值写进 alpha（toon.js:179-183），这是 lab/kun.js 临时描边用的（lab/kun.js:6、148-155）。这种哈希可能撞值，只是近似。正片用 ids.js 的精确整数 ID（docs/routes/beiming-style.md:108、151）。
@@ -471,7 +471,7 @@ r170 的投影行为【仓库实证】：
 | 橙色灯过曝成黄白 | 不做色调映射时逐通道截断 | `grade.shoulder < 1`；配合 Kuwahara 的 `protect` | 【仓库实证】grade.js:20-24、33-39；src/look.js:41、43 |
 | 投影与形变错位（尾巴摆了，影子没摆） | 形变只写在主材质里 | 用 `bindToon` 自动挂 `customDepthMaterial`；或改做 CPU 形变；点光源需要 `customDistanceMaterial`（占位卡：只读过，尚未接入渲染） | 【仓库实证】toon.js:260-276；patch.js:51-66；WebGLShadowMap.js:247；src/toon_peng.js:56 |
 | 投影面不对（正反面） | three 用主材质的 `shadowSide` 或翻转后的 `side` 覆盖了深度材质的 `side` | 在主材质上设 `shadowSide` | 【仓库实证】WebGLShadowMap.js:31、297-301 |
-| 墨线不贴形变后的轮廓 | ID 通道没拿到同样的顶点形变 | `wireOutlines`，或用 `modeHooks` 带出 `outlineVertex` | 【仓库实证】outline.js:9-25；bend.js:42-47、55；ids.js:16-17 |
+| 墨线不贴形变后的轮廓 | 不是卡通材质的顶点钩子，ID 通道没拿到同样的形变 | 写 `userData.outlineVertex`，或用 `modeHooks` 带出来 | 【仓库实证】ids.js:16-20；bend.js:42-47、55 |
 | 改了 `shadow.radius` 没有变化 | r170 的 PCFSoft 不读 radius | 换 PCF 再配 radius；或调 `shadowLo` / `shadowHi` | 【仓库实证】src/kun.js:531；shadowmap_pars_fragment.glsl.js:154-189；§1.4 |
 | 阴影痤疮或影子悬空 | `bias` / `normalBias` 与模型尺度不匹配 | `normalBias` 按模型缩放给（1.5×sc）；`bias` 用小负值 | 【仓库实证】src/kun.js:531；shadowmap_vertex.glsl.js:6、18 |
 | 阴影糊、锯齿大 | 阴影相机罩得太大 | 用 `fitShadow` 式贴合；按景别选 `mapSize` | 【仓库实证】src/kun.js:519-534；src/shotA.js:110；src/shotC.js:174 |

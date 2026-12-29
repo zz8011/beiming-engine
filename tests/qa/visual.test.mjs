@@ -50,6 +50,9 @@ test('声明过的黑场（qa.intentional kind=black）放行', { skip }, () => 
     film({ qa: { intentional: [{ kind: 'black', from: 30, to: 42, reason: '转场黑场' }] } }));
   const r = qa(['visual', f, ...P]);
   assert.equal(status(r, 'visual.black'), 'pass');
+  assert.ok(check(r.env, 'visual.cuts').evidence.detected.length >= 1, '进出黑场那两下像切点：这个例子才有意义');
+  assert.equal(status(r, 'visual.cuts'), 'pass', '声明过黑场，进出那两下不用再声明一次');
+  assert.equal(r.code, 0, r.stdout);
 });
 
 test('静帧 12 帧：visual.freeze 不通过', { skip }, () => {
@@ -76,6 +79,19 @@ test('单帧亮度 +20：visual.flicker 不通过，定位到那一帧', { skip 
   const c = check(r.env, 'visual.flicker');
   assert.equal(c.status, 'fail');
   assert.deepEqual(c.findings.filter(x => x.status === 'fail').map(x => x.frames), [[50, 51]]);
+});
+
+test('灯一下亮起来、亮了就不下来：不是闪帧，只提醒看一眼；亮了又回去的、挨着片头片尾和切点的照样拦', { skip }, () => {
+  const on = sample('lamp-on', { vf: "lutyuv=y='clip(val+20,0,255)':enable='gte(n,50)'" }, film());
+  const r = qa(['visual', on, ...P]);
+  assert.equal(status(r, 'visual.flicker'), 'pass', JSON.stringify(check(r.env, 'visual.flicker')));
+  assert.deepEqual(check(r.env, 'visual.jumps').findings.map(x => [x.status, x.frames[0]]), [['warn', 50]]);
+  const src = "testsrc2=s={S}:r={R}:d=2[a];smptehdbars=s={S}:r={R}:d=2[b];[a][b]concat=n=2:v=1:a=0", shots = [{ id: 'S1', in: 0, out: 48 }, { id: 'S2', in: 48, out: 96 }];
+  for (const [name, when, cut] of [['两帧', 'between(n,50,51)'], ['四帧', 'between(n,50,53)'], ['片头三帧', 'between(n,0,2)'], ['片尾三帧', 'between(n,93,95)'],
+    ['灯亮后又灭一帧', 'gte(n,50)*not(eq(n,52))'], ['灯亮前先闪一帧', 'gte(n,50)+eq(n,47)'], ['切点前三帧', 'between(n,45,47)', 1], ['切点后三帧', 'between(n,48,50)', 1]]) {
+    const f = sample(`blink-${when.replace(/\W+/g, '-')}`, { ...(cut && { src }), vf: `lutyuv=y='clip(val+20,0,255)':enable='${when}'` }, film(cut && { shots }));
+    assert.equal(status(qa(['visual', f, ...P]), 'visual.flicker'), 'fail', name);
+  }
 });
 
 test('多余切点：镜头表只有一个镜头、画面在第 48 帧硬切，visual.cuts 不通过；镜头表写上切点后通过', { skip }, () => {

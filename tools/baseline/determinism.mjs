@@ -15,7 +15,7 @@ import { CliError, EXIT, codeFor, usage, log, setQuiet, bindCleanups, echoWarnin
 import { runWorker, materializeTemplate, noBrowserHint } from './lib/capture.mjs';
 import { decodePNG, encodePNG } from './lib/png.mjs';
 import { compareImages, diffHeatmap } from '../../core/verify/pixel.mjs';
-import { scanFiles, listFiles, defaultTargets, loadAllow } from './lib/scan.mjs';
+import { scanFiles, listFiles, defaultTargets, loadAllow } from '../../engine/production/determinism-scan.mjs';
 import { runId, headCommit, dirtyPixelPaths } from './lib/git.mjs';
 import { osKey, platformKey, deviceSlug } from './lib/platform.mjs';
 

@@ -1,13 +1,14 @@
 # 成片评分标尺（RUBRIC）
 
-读者｜审片人（人类评审与 AI 评审）、出片的 agent　状态｜生效（2026-11-10）　依据｜加固计划 v1 §7.3、[VISUAL-DESIGN.md §8](../../routes/directing/VISUAL-DESIGN.md) 的画面 QA 清单与审美复核、[craft/toon.md §6.2](../../routes/directing/craft/toon.md) 的审美失败表、D08（创作闸门）
+读者｜给片子打分的人类评审与 AI 评审　状态｜生效（2026-11-10）　依据｜加固计划 v1 §7.3、[VISUAL-DESIGN.md §8](../../routes/directing/VISUAL-DESIGN.md) 的画面 QA 清单与审美复核、[craft/toon.md §6.2](../../routes/directing/craft/toon.md) 的审美失败表、D08（创作闸门）
 
 这把尺子回答「这部片好不好、能不能交给客户」。它建立在机器 QA 门（[QA-GATE.md](QA-GATE.md)）之上：**硬门没过的片先回去修，不进入评分**；评测场合（dogfood、验收题库）硬门失败的片仍然评分，只用于诊断。
+**做片时不用它给自己打分**：新片由另找的 agent 照九道题看，再由用户看成片（[审片总页](../creative-review/README.md)「新片的看片流程」）；这把尺子用在评测，和用户要求打分的时候。
 分数只是内部门槛。「已交付」「用户已认可」只能由用户签认后的 accepted 状态生成（D08），评分再高也不能替代用户的原话。
 
 ## 1. 谁评、看什么、按什么顺序
 
-- **人类评审 2 名**独立打分，取平均；**AI 评审 1 名**单独记分，只用于校准，不计入总分。agent 给自己的片打分只能写「代理自评」，不能当评审记录。
+- **人类评审 2 名**独立打分，取平均；**AI 评审 1 名**单独记分，只用于校准，不计入总分。做片的 agent 不给自己的片打分。
 - 评审前必须先读：本页、作品的阐述与风格卡（`TREATMENT.md`、style-lock）、参照帧（A 路线与改编作品对照 `docs/style-baselines/beiming-original@v1`，B 路线对照自己的风格卡，C 路线对照所选 STYLE.md）。
 - 看片顺序（AI 评审照做，人类评审至少做第 4 步）：
   1. 机器 QA 报告 `qa/report.md`：硬门、注意项、已豁免项（谁批准、原话）。

@@ -52,6 +52,8 @@ def load_film(film_dir):
     for need in ('sun-break', 'title-in'):
         if need not in ev or not isinstance(ev[need].get('frame'), int):
             die(4, f'film.json 的 events 里缺 {need}（整数帧）', '声音读同一张事件表；改了事件 id 要同步改 sound.py')
+        if ev[need]['frame'] > nf - fps / 2 or (need == 'sun-break' and ev[need]['frame'] < fps / 2):
+            die(4, f'事件 {need} 在第 {ev[need]["frame"]} 帧，离片头或片尾不到半秒，模版的声音放不下', '挪一下这个事件，或者换成自己的 sound.py')
     cuts = [s['in'] for s in film.get('shots') or [] if isinstance(s.get('in'), int) and s['in'] > 0]
     return film, fps, nf, ev, cuts
 
@@ -79,7 +81,7 @@ def build(film_dir):
     t = T(D)
     t_sun = EV['sun-break']['frame'] / fps
     t_title = EV['title-in']['frame'] / fps
-    t_cut = cuts[0] / fps if cuts else D / 2
+    t_cut = max([c / fps for c in cuts if c / fps <= t_sun - 0.5] or [max(0.0, t_sun - 1.5)])   # 日出前最近的切点；没有就从日出前一秒半起
     xf = 3 / fps                       # 切点上的交叉淡化：3 帧
 
     def ramp(a0, a1, x):               # a0 → a1 秒内从 0 升到 1
@@ -262,7 +264,8 @@ def main():
         t0 = EV[eid]['frame'] / fps
         on = strike(mix, t0, fps, SR, half=max(1, min(6, gap // 2)))
         if on is None or on < t0 - 0.25 / fps or on > t0 + 1 / fps:
-            die(4, f'{what}起音 {on} 秒，与 {eid}（第 {EV[eid]["frame"]} 帧 = {t0:.4f} 秒）对不上（要同帧或晚不超过 1 帧）',
+            off = '附近没有起音' if on is None else f'起音 {on:.4f} 秒，{"早" if on < t0 else "晚"} {abs(on - t0) * 1000:.0f} 毫秒'
+            die(4, f'{what}和 {eid}（第 {EV[eid]["frame"]} 帧 = {t0:.4f} 秒）对不上：{off}（要同帧或晚不超过 1 帧）',
                 f'检查 {what}的摆放与事件表；不要手抄秒数')
         onsets[eid] = {'frame': EV[eid]['frame'], 'onset': on, 'errFrames': round((on - t0) * fps, 3)}
     lufs, tp = integrated(mix), 20 * np.log10(true_peak(mix) + 1e-12)

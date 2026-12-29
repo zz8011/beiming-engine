@@ -49,7 +49,9 @@ impl Clipping {
         let k = self.nums.len();
         self.nums.push(frame);
         let mut here: Vec<(usize, &Item)> = Vec::new();
-        for (id, it) in ids_of(its, &["mesh", "model"]) {
+        // a set of copies (<Instances>) is left out, as the framing and planned-detail checks do: its world is the set's
+        // own place, not where any copy is drawn, and copies strewn on a ground are meant to sit a little in it
+        for (id, it) in ids_of(its, &["mesh", "model"]).into_iter().filter(|(_, it)| it.at.is_none()) {
             let next = self.ids.len();
             here.push((*self.ids.entry(id).or_insert(next), it));
         }
@@ -171,5 +173,29 @@ impl Clipping {
             eprintln!("beiming_r3d times: the clipping check {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
         }
         found
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn part(name: &str, at: Option<&str>) -> Item {
+        let props = json!({ "name": name }).as_object().unwrap().clone();
+        Item { kind: "mesh", props: Arc::new(props), shape: Some("box(1, 1, 1)".into()), at: at.map(Into::into), material: None, world: Mat4::from_translation(Vec3::new(if name == "post" { 0.4 } else { 0.0 }, 0.0, 0.0)) }
+    }
+
+    fn found(its: &[Item]) -> usize {
+        let mut c = Clipping::new(1920, 1080, 30.0);
+        c.push(0, its);
+        c.check().len()
+    }
+
+    // a set standing far off was held to clip whatever stood at its own place, and its render refused
+    #[test]
+    fn a_set_of_copies_is_left_out() {
+        assert_eq!(found(&[part("box", None), part("post", None)]), 1);
+        assert_eq!(found(&[part("box", None), part("post", Some("[50,0,0,0,0,0,1,1,1]"))]), 0);
     }
 }

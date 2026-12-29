@@ -11,7 +11,7 @@
 | 作品描述 `films/<名>/film.json` v2 | [`engine/production/film.js`](../../engine/production/film.js)，schema 见 [`film.schema.json`](../../engine/production/film.schema.json) | 每部作品唯一的时间源：镜头表、事件表、节拍、刻意画面都用整数帧；字段与规则见 [engine/production/README.md](../../engine/production/README.md)；本页 §0 摘要 |
 | 交付档位 | [`engine/production/profiles.json`](../../engine/production/profiles.json) | 决策 D07；机器 QA 直接读这一份（不兜底）；本片的 QA 期望值由 `film.js expect` 给出 |
 | 页面约定 v1 | 本页 §0.2 | A、C 路线的页面与渲染器之间的约定（计划附录 C5） |
-| 创作闸门与状态 | [`engine/production/state.js`](../../engine/production/state.js)、[`review.js`](../../engine/production/review.js) | 决策 D08；操作说明见 [docs/creative-review/](../creative-review/README.md) |
+| 创作闸门与状态 | [`engine/production/state.js`](../../engine/production/state.js)、[`review.js`](../../engine/production/review.js)、[`flow.js`](../../engine/production/flow.js) | 决策 D08；操作说明见 [docs/creative-review/](../creative-review/README.md) |
 | `ProjectSpec` 与 `RenderResult` | [`engine/production/project.js`](../../engine/production/project.js) | T01 的字段与路径校验；路线改用注册表 id；RenderResult 加了人工评审与 QA 证据规则（§7） |
 | 共享资产 | [`engine/assets/manifest.js`](../../engine/assets/manifest.js) | 资产 id、sha256 与锁文件（§6） |
 
@@ -36,7 +36,7 @@
 | `window.DUR` | 必选。有限正数（秒），且 `round(DUR × fps)` 必须等于 film.json 的 `output.frameCount`。从 film.json 推出：`window.DUR = pageTiming(film).DUR`（`engine/production/timeline.js`） |
 | `window.render(t)` | 必选。`t` 是秒（= 帧号 / fps）；结果只由 `t` 决定（任意帧单独渲与顺序渲一致）；可以同步执行或返回 Promise，受单帧超时约束 |
 | `window.READY` | 必选。资源加载完、着色器编译完后置为 `true`，须在就绪超时之内 |
-| `window.TEXTS(t)` | 推荐。返回该时刻画面上的文字 `[{ text, box: [x, y, w, h], alpha, font }]`（像素框、0–1 不透明度），给 QA 查安全区、停留时长、对比度与缺字 |
+| `window.TEXTS(t)` | 推荐。返回该时刻画面上的文字 `[{ text, box: [x, y, w, h], alpha, font }]`（像素框、0–1 不透明度；自己画的字写 `drawn: true`、不写 `font`），给 QA 查安全区、停留时长、对比度与缺字 |
 | `window.EV`、`window.TIMELINE` | 可选。声画事件表与节拍表，`engine/render/events.mjs` 导出成 `events.json` / `timeline.json`；作品有 film.json 时它们必须与 film.json 的事件一致（或直接从 film.json 生成） |
 | `window.__RENDER` | 由渲染器注入：`{ fps, width, height, profile }`；页面据此按档位排版，不自己写死帧率 |
 | `window.BEIMING_CONTRACT` | 可选，页面约定的版本号，缺省按 1 处理 |
@@ -222,7 +222,7 @@ Three 适配器先包装现有镜头，不直接改写其全局 `update(t,f)` �
 | `projectId`、`shotId`（整片写 `film`）、`route`、`backend` | 身份；`route` 取注册表 id |
 | `sourceCommit`、`dirty`、`argv`、`tools{node, playwright, browser, ffmpeg, python?, r3d?}` | 来源与工具版本 |
 | `actualDevice`、`actualGraphicsBackend`、`actualEncoder`、`softwareFallback` | 实际执行证据（rendered / passed / accepted 必填前三项） |
-| `output{path, sha256, width, height, fps, frames, pixFmt, color}`、`frameHashes`、`timing{阶段: 秒}` | 产物与耗时 |
+| `output{path, sha256, width, height, fps, frames, pixFmt, color}`、`frameHashes`、`audioHash`（声音解码后的指纹，没有音轨是 null）、`timing{阶段: 秒}` | 产物与耗时 |
 | `technicalAcceptance{status, evidence[]}` | 渲染器只写 `not-run`；`passed` 必须指向一份可解析、`ok: true` 的 QA 报告（`tools/qa` 写的仓库相对路径，或相对运行目录的 `qa/report.json`） |
 | `creativeAcceptance{status, reviews[]}` | `status`：`not-reviewed` / `ai-reviewed` / `rejected` / `accepted`；`reviews[]` 每条 `{ reviewerKind: human \| ai, reviewer, decision, quote, source{kind, ref, at}, scores?, vetoes?, evidenceFrames?, record? }`（`scores` / `vetoes` 的 id 见 [docs/creative-review/SCORING-GUIDE.md](../creative-review/SCORING-GUIDE.md) §1）。AI 只能 `comment`；`accepted` 至少要一条人工 `approve`，带审阅人原话与出处。出片编排用 `creativeAcceptanceOf(作品, { runShas })`（`engine/production/state.js`）从审片记录生成，不手拼 |
 
@@ -232,7 +232,7 @@ QA 报告 `qa/report.json` 由 `node tools/qa/cli.mjs report <成片>` 生成，
 
 ### 7.2 创作闸门
 
-终渲默认自动交付，不查 look 与 animatic；加 `--delivery-mode review` 时，两道都要有用户认可或原话豁免才放行。「已交付」「用户已认可」只能由 accepted 状态生成。状态不写在任何文件里，由 film.json、`review/` 的审片记录与最近一次运行现算（`node engine/production/film.js status <作品>`）。规则与命令见 [docs/creative-review/README.md](../creative-review/README.md)。
+`beiming new` 新建的片子（film.json 有 `"flow": 1`）走完看片流程才放行终渲，判断只有一份，在 `engine/production/flow.js`；老作品的终渲不查 look 与 animatic；加 `--delivery-mode review` 时不分新老，两道都要有用户认可或原话豁免才放行。「已交付」「用户已认可」只能由 accepted 状态生成。状态不写在任何文件里，由 film.json、`review/` 的审片记录与最近一次运行现算（`node engine/production/film.js status <作品>`）。规则与命令见 [docs/creative-review/README.md](../creative-review/README.md)。
 
 ## 8. 按什么顺序实现这些契约
 

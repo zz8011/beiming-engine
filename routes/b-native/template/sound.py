@@ -18,7 +18,12 @@ SPEC = json.loads((FILM / 'film.json').read_text(encoding='utf-8'))
 TIMING = SPEC['output']
 D = float(os.environ.get('BNE_DUR', TIMING['frameCount'] / TIMING['fps']))
 OUT = Path(os.environ.get('BNE_OUT', FILM / 'media' / 'mix.wav'))
-LAND = next(e['frame'] for e in SPEC['events'] if e['id'] == 'title') / TIMING['fps']
+LAND = next((e['frame'] for e in SPEC.get('events') or [] if e.get('id') == 'title'), None)
+if LAND is None:
+    raise SystemExit('sound.py：film.json 的 events 里没有 title，铃声不知道放在哪一帧。把这个事件加回来，或者换成自己的 sound.py')
+if LAND > TIMING['frameCount'] - TIMING['fps'] / 2:
+    raise SystemExit(f'sound.py：事件 title 在第 {LAND} 帧，离片尾不到半秒，模版的铃声放不下。把这个事件往前挪，或者换成自己的 sound.py')
+LAND /= TIMING['fps']
 
 y = np.zeros((dsp.N(D), 2))
 wind, _ = ambience.wind(D, 11, 'far')

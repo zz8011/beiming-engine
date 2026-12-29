@@ -24,7 +24,7 @@ export const newSpec = {
 export const NEW_DOC = {
   summary: '新建作品：转调 node tools/new-film.mjs（把 routes/<路线>/template 复制到 films/<名字>/ 并生成 film.json v2）',
   usage: ['beiming film new <a|b|c|d> <名字> [--title 片名] [--profile 档位] [--backend 后端] [--dry-run] [--json]'],
-  description: ['和 beiming new 一样：缺共享底板时自动取回，建好后打印这条路线接下来要跑的命令。'],
+  description: ['和 beiming new 一样：缺共享底板时自动取回，配一份空白需求文件 brief.md，建好后打印下一步。'],
   examples: ['beiming film new c my-film --title 晨渡'],
   exitCodes: { 0: '成功', 2: '用法错误（含目标已存在）', 3: '缺环境', 4: '模版或作品描述不合格' },
 };
@@ -54,7 +54,8 @@ export async function newCommand(opts, positionals) {
   const human = [
     opts.dryRun ? `演练：将新建 ${dir}（${j.data.film.title}，${j.data.route?.brand || route}）` : `已新建 ${dir}（${j.data.film.title}，${j.data.route?.brand || route}）`,
     `  档位 ${j.data.film.profile} · ${j.data.film.width}×${j.data.film.height}@${j.data.film.fps} · ${j.data.film.frameCount} 帧`,
-    ...(next.length ? ['下一步：', ...next.map(s => `  ${s.display}   # ${s.title}`)] : []),
+    `下一步：${j.data.flow.next}`,
+    ...(next.length ? ['出画面前先跑这几步：', ...next.map(s => `  ${s.display}   # ${s.title}`)] : []),
   ].join('\n');
   return { env: envelope({ command: 'film new', outputs: j.outputs || [], warnings: j.warnings || [], data: j.data }), human };
 }

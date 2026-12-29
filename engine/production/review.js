@@ -1,16 +1,18 @@
 // 北冥引擎 · 创作闸门的审片记录（决策 D08）：films/<名>/review/<闸>-<日期>[-n].json，一条记录一个文件，只增不改；
 // 另认 films/<名>/review/waivers.json（{ "waivers": [ 豁免记录… ] }，给命令行之外录入的豁免用，每条按 decision = waive 校验）。
 // 字段与验收题库 H6 对齐（tools/eval/lib/review.mjs）：gate、decision、quote（用户原话，逐字）、source（出处）、at（写记录的时间）。
-// 可选 deliveryMode=review 的三道人工闸 look（风格关键帧）→ animatic（动态预演）→ final（终渲成片），另有只记录、不阻断的 structure（导演方法 ⛔1 结构确认）。
+// 三道闸 look（风格关键帧）→ animatic（动态预演）→ final（终渲成片），另有只记录、不阻断的 structure（导演方法 ⛔1 结构确认）。
 // 对应 routes/directing/DIRECTING.md 的关口：⛔1 = structure、⛔2 = look、⛔3 = animatic、⛔4 = final。
 //
 // 规则（validateReview 逐条检查，不合格的记录在状态计算里当作不存在）：
 //   - approve / reject / waive 只能由人做：reviewer.kind 必须是 human、reviewer.name 不能是 agent（vocab.js 的 isAgentName），并带用户原话 quote 与出处 source { kind, ref, at }。
-//     记录里没有原话（或原话是占位符）就无效。agent 只能写 decision = comment 的代理审片记录，永远推不动状态。
+//     记录里没有原话（或原话是占位符）就无效。agent 只能写 decision = comment（看片的答卷、毛病的着落、备注），永远推不动状态。
 //   - approve 必须列出用户看过的文件 reviewed[{ path, sha256 }]；animatic 认可同时冻结当时的镜头表（timing），
 //     之后切点改了，这条认可自动失效（status 显示 stale 与差异）；look 认可冻结 style 的 id / version。
 //   - waive 只能用于 look / animatic（用户明确说跳过，原话入档）；final 不能豁免：没有用户对成片的认可，就没有「已交付」。
 //   - reject 要写 rejectedOn（否定的维度，取 RUBRIC 的维度 id）与 mustChange（下次必须改什么）。
+//   - 看片流程（flow.js）的两种记录都是 comment：watch 是看片代理的答卷；settles 是毛病的处置（改了 / 不是毛病 / 不改）。
+//     「不改」是人的决定，和认可、否定一样要有用户原话与出处；毛病现在到哪一步由 flow.js 按时间推算，不回写旧记录。
 //
 // 接口：
 //   buildReview(input, { now })        由命令行参数拼出记录：算所看文件的 sha256、冻结镜头表 / 风格版本
@@ -20,7 +22,7 @@
 //   readReviews(filmDir, { film })     → { records: [{ file, name, record, valid, diagnostics }], diagnostics }（含 waivers.json 的每一条，name 写成 waivers.json#<序号>）
 //   recordTime(record)                 写记录的时间（at；旧记录的 recordedAt 也认）
 //   gateVerdict(records, gate, film)   某道闸的当前结论：approved / waived / rejected / stale / missing，附依据记录
-//   finalReviewsFor(records, shas)     看过某版成片（按文件 sha256）的有效 final 记录：人的认可 / 否定与 agent 的代理审片都在内
+//   finalReviewsFor(records, shas, gate)   看过某版成片（按文件 sha256）的有效 final 记录（gate 默认 final）：人的认可 / 否定与 agent 的 comment 都在内
 //   readFinalSummaries(filmDir)        入库的终渲摘要 review/runs/<run-id>.json（出片编排写，格式见 tools/film/lib/finals.mjs），按 run-id 从旧到新
 //   previousFinalVerdict(filmDir, profile, records)  重出终渲前的判定：同一档位最近一版机器 QA 通过却没有看过它的 final 记录 → blocked
 //   previousFinalProblem(verdict, filmArg)           blocked 时的拒绝理由与补记录的命令（film.js gate 与 beiming film build --final 共用）
@@ -33,7 +35,8 @@ import { normalizeRelativePath, validateCreativeAcceptance as validateCreativeCo
 import { createExclusive, formatJson, readJsonFile, sha256File, sha256Text } from './io.js';
 import { eventsSignature, timingSignature } from './timeline.js';
 import {
-  DECISIONS, HUMAN_DECISIONS, ISSUE_LAYERS, ISSUE_PRIORITIES, ISSUE_STATUSES, REVIEWER_KINDS, RUBRIC_DIMENSIONS, SOURCE_KINDS, VERDICTS, VETOES, isAgentName, isPlaceholderQuote,
+  DECISIONS, HUMAN_DECISIONS, ISSUE_LAYERS, ISSUE_PRIORITIES, ISSUE_STATUSES, REVIEWER_KINDS, RUBRIC_DIMENSIONS, SETTLE_KINDS, SOURCE_KINDS, VERDICTS, VETOES,
+  WATCH_ANSWERS, WATCH_KINDS, WATCH_QUESTIONS, isAgentName, isPlaceholderQuote,
 } from './vocab.js';
 
 // 取值表在 vocab.js（project.js 的 RenderResult 校验也用它）；这里转出，保持 review.js 的接口不变
@@ -44,7 +47,9 @@ export const GATES = Object.freeze(['look', 'animatic', 'final']);
 export const RECORD_GATES = Object.freeze(['structure', ...GATES]);
 
 const FIELDS = ['schemaVersion', 'film', 'gate', 'decision', 'reviewer', 'quote', 'source', 'recordedBy', 'at', 'recordedAt', 'reviewed', 'timing', 'style',
-  'shots', 'issues', 'scores', 'vetoes', 'evidenceFrames', 'rejectedOn', 'mustChange', 'summary', 'notes'];
+  'shots', 'issues', 'scores', 'vetoes', 'evidenceFrames', 'rejectedOn', 'mustChange', 'summary', 'notes', 'watch', 'settles'];
+/** 要逐条有着落的毛病的编号：看片代理提的 W1…，人提的 H1…，全片连续编号。 */
+export const ISSUE_ID = /^[WH][1-9]\d*$/;
 export const WAIVERS_FILE = 'waivers.json';
 
 /** 写记录的时间：at（现行写法）；早期记录写的是 recordedAt。 */
@@ -70,14 +75,15 @@ export function validateReview(record, { film = null, stored = false } = {}) {
   else if (film && record.film !== film.id) err('review-film', 'film', `记录属于作品 ${record.film}，不是 ${film.id}`);
   if (!RECORD_GATES.includes(record.gate)) err('review-gate', 'gate', `gate 只能是 ${RECORD_GATES.join(' / ')}`);
   if (!DECISIONS.includes(record.decision)) err('review-decision', 'decision', `decision 只能是 ${DECISIONS.join(' / ')}`);
-  const human = HUMAN_DECISIONS.includes(record.decision);
+  const keeps = Array.isArray(record.settles) && record.settles.some(x => x?.as === 'keep');
+  const human = HUMAN_DECISIONS.includes(record.decision) || keeps, act = keeps ? '「不改」' : record.decision;
 
   const rv = record.reviewer;
   if (!isObj(rv) || !REVIEWER_KINDS.includes(rv.kind) || !isStr(rv.name)) err('review-reviewer', 'reviewer', 'reviewer 是 { kind: human | ai, name }');
   else if (human && rv.kind !== 'human') {
-    err('review-ai-decision', 'reviewer.kind', `${record.decision} 只能由用户或指定审片人做；agent 不能自己批准、否决或豁免`, '代理审片写 decision = comment；用户的结论由他说、你照原话记录');
+    err('review-ai-decision', 'reviewer.kind', `${act} 只能由用户或指定审片人做；agent 不能自己批准、否决或豁免`, 'agent 的话写 decision = comment；用户的结论由用户说、你照原话记录');
   } else if (human && isAgentName(rv.name)) {
-    err('review-agent-reviewer', 'reviewer.name', `reviewer 写的是 agent（${JSON.stringify(rv.name)}）：${record.decision} 只能由用户或指定审片人做，agent 不能自己批准、否决或豁免`,
+    err('review-agent-reviewer', 'reviewer.name', `reviewer 写的是 agent（${JSON.stringify(rv.name)}）：${act} 只能由用户或指定审片人做，agent 不能自己批准、否决或豁免`,
       '用户的结论由他说；reviewer 写用户或指定审片人（命令行默认「用户」），录入的 agent 写在 recordedBy');
   }
 
@@ -95,7 +101,7 @@ export function validateReview(record, { film = null, stored = false } = {}) {
     }
     if (isStr(record.quote) && PRIVATE_PATH.test(record.quote)) warn('review-private-path', 'quote', '原话里有本机路径：记录会入库，确认可以公开');
   } else if (record.decision === 'comment' && !isStr(record.summary) && !isStr(record.quote) && !Array.isArray(record.issues)) {
-    err('review-comment-empty', 'summary', 'comment 记录要写 summary（代理审片结论"代理检查通过 / 未通过"）、issues 或 quote 之一');
+    err('review-comment-empty', 'summary', 'comment 记录要写 summary（备注，例如"代理检查通过 / 未通过"）、issues 或 quote 之一');
   }
 
   const rb = record.recordedBy;
@@ -149,6 +155,14 @@ export function validateReview(record, { film = null, stored = false } = {}) {
     if (!Array.isArray(record.issues)) err('review-issues', 'issues', 'issues 是问题条目数组（见 docs/creative-review/issue.schema.json）');
     else record.issues.forEach((x, i) => diagnostics.push(...validateIssue(x, { film: placed, path: `issues[${i}]` })));
   }
+  if (record.watch !== undefined) validateWatch(record, err);
+  if (record.settles !== undefined) {
+    if (record.decision !== 'comment' || !Array.isArray(record.settles) || !record.settles.length) err('review-settles', 'settles', '处置写成 comment 记录里的数组 [{ id, as, note }]', 'beiming film review settle <作品> <编号>');
+    else record.settles.forEach((x, i) => {
+      if (!isObj(x) || !ISSUE_ID.test(x.id ?? '') || !Object.hasOwn(SETTLE_KINDS, x.as)) err('review-settles', `settles[${i}]`, `每条写 { id: 毛病编号, as: ${Object.keys(SETTLE_KINDS).join(' | ')}, note }`);
+      else if (x.as !== 'keep' && !isStr(x.note)) err('review-settles', `settles[${i}].note`, x.as === 'fixed' ? '「改了」要写明怎么改的' : '「不是毛病」要写理由，会原样列给负责人看');
+    });
+  }
   if (record.scores !== undefined) {
     if (!isObj(record.scores)) err('review-scores', 'scores', 'scores 是 { 维度 id: 1–10 }');
     else for (const [k, v] of Object.entries(record.scores)) {
@@ -170,20 +184,34 @@ export function validateReview(record, { film = null, stored = false } = {}) {
   return { ok: !diagnostics.some(d => d.level === 'error'), diagnostics };
 }
 
-/** 问题条目：定位到帧与层，才能返修（T16：失败镜头可定位到动作 / 模型 / 灯光 / 后期层）。 */
+/** 看片代理的答卷（beiming film review answer 写）：看的哪一次运行、每镜看到什么和九题的答案、改过的毛病复看得怎么样。 */
+function validateWatch(record, err) {
+  const w = record.watch, bad = (path, message) => err('review-watch', path, message, '看片记录由 beiming film review answer 核对答卷后写，不要手写');
+  if (record.decision !== 'comment' || !['animatic', 'final'].includes(record.gate)) bad('watch', '看片记录是 comment，gate 写 animatic（看小样）或 final（看正式版）');
+  if (!isObj(w)) { bad('watch', 'watch 是 { kind, run, shots, retell, … }'); return; }
+  if (!Object.hasOwn(WATCH_KINDS, w.kind)) bad('watch.kind', `kind 只能是 ${Object.keys(WATCH_KINDS).join(' / ')}`);
+  if (!isStr(w.run)) bad('watch.run', 'run 写看的是哪一次运行');
+  const row = x => isObj(x) && isStr(x.id) && isStr(x.sees) && Array.isArray(x.answers) && x.answers.length === WATCH_QUESTIONS.length && x.answers.every(a => a === null || WATCH_ANSWERS.includes(a));
+  if (!(Array.isArray(w.shots) && w.shots.length && w.shots.every(row))) bad('watch.shots', `每镜写 { id, sees, answers }，answers 是 ${WATCH_QUESTIONS.length} 个答案（${WATCH_ANSWERS.join(' / ')}，不问的写 null）`);
+  if (w.rechecks !== undefined && !(Array.isArray(w.rechecks) && w.rechecks.every(x => isObj(x) && ISSUE_ID.test(x.id ?? '') && typeof x.ok === 'boolean'))) bad('watch.rechecks', '复看写 [{ id: 毛病编号, ok: true | false }]');
+}
+
+/** 问题条目：定位到帧与层，才能返修（T16：失败镜头可定位到动作 / 模型 / 灯光 / 后期层）。「配乐太吵」这类没有时间的写 scope: "film"。 */
 export function validateIssue(issue, { film = null, path = 'issue' } = {}) {
   const out = [];
   const err = (code, p, message) => out.push({ level: 'error', code, path: p, message, hint: '' });
   if (!isObj(issue)) { err('issue-invalid', path, '问题条目必须是对象'); return out; }
   const n = film?.output?.frameCount;
-  const hasFrame = issue.frame !== undefined, hasRange = issue.frames !== undefined;
-  if (hasFrame === hasRange) err('issue-frames', path, '写 frame（单帧）或 frames: [in, out)（区间）之一');
+  const hasFrame = issue.frame !== undefined, hasRange = issue.frames !== undefined, whole = issue.scope === 'film';
+  if (issue.scope !== undefined && !whole) err('issue-scope', `${path}.scope`, 'scope 只有一种写法："film"，表示说的是整部片');
+  if (whole ? hasFrame || hasRange || issue.shot !== undefined : hasFrame === hasRange) err('issue-frames', path, '写 frame（单帧）或 frames: [in, out)（区间）之一；说的是整部片就写 scope: "film"，不写帧和镜头');
   if (hasFrame && !(Number.isInteger(issue.frame) && issue.frame >= 0 && (n === undefined || issue.frame < n))) err('issue-frames', `${path}.frame`, `frame 是 [0, ${n ?? 'frameCount'}) 里的整数帧`);
   if (hasRange && !(Array.isArray(issue.frames) && issue.frames.length === 2 && issue.frames.every(Number.isInteger) && issue.frames[0] >= 0 && issue.frames[1] > issue.frames[0] && (n === undefined || issue.frames[1] <= n))) {
     err('issue-frames', `${path}.frames`, 'frames 是半开区间 [in, out)，整数帧，在片长之内');
   }
   if (issue.shot !== undefined && film && !film.shots.some(s => s.id === issue.shot)) err('issue-shot', `${path}.shot`, `作品里没有镜头 ${issue.shot}`);
-  if (!Object.hasOwn(ISSUE_LAYERS, issue.layer)) err('issue-layer', `${path}.layer`, `layer 取值：${Object.keys(ISSUE_LAYERS).join(' / ')}`);
+  // 看片流程里提的（写着 source）只说看到了什么，可以不猜是哪一层；别的打回要定位到层才好返修
+  if (issue.layer === undefined ? issue.source === undefined : !Object.hasOwn(ISSUE_LAYERS, issue.layer)) err('issue-layer', `${path}.layer`, `layer 取值：${Object.keys(ISSUE_LAYERS).join(' / ')}`);
   if (issue.dimension !== undefined && !Object.hasOwn(RUBRIC_DIMENSIONS, issue.dimension)) err('issue-dimension', `${path}.dimension`, `dimension 取值：${Object.keys(RUBRIC_DIMENSIONS).join(' / ')}`);
   if (!isStr(issue.problem)) err('issue-problem', `${path}.problem`, 'problem 写看到了什么问题（现象，不写猜测的原因）');
   if (!ISSUE_PRIORITIES.includes(issue.priority)) err('issue-priority', `${path}.priority`, `priority 取值：${ISSUE_PRIORITIES.join(' / ')}`);
@@ -191,6 +219,10 @@ export function validateIssue(issue, { film = null, path = 'issue' } = {}) {
   if (issue.region !== undefined && !(Array.isArray(issue.region) && issue.region.length === 4 && issue.region.every(v => typeof v === 'number' && v >= 0 && v <= 1))) {
     err('issue-region', `${path}.region`, 'region 是画面比例坐标 [x, y, w, h]，都在 0–1 之间');
   }
+  if (issue.questions !== undefined && !(Array.isArray(issue.questions) && issue.questions.length && issue.questions.every(n => WATCH_QUESTIONS.some(q => q.n === n)))) err('issue-questions', `${path}.questions`, `questions 是看片九题的题号数组，题号 1–${WATCH_QUESTIONS.length}`);
+  if (issue.certain !== undefined && typeof issue.certain !== 'boolean') err('issue-certain', `${path}.certain`, 'certain 是 true（确定）或 false（不确定）');
+  if (issue.source !== undefined && !['watch', 'human'].includes(issue.source)) err('issue-source', `${path}.source`, 'source 是 watch（看片代理提的）或 human（人提的）');
+  if (issue.expected !== undefined && !isStr(issue.expected)) err('issue-expected', `${path}.expected`, 'expected 写本来该看到什么');
   if (issue.evidence !== undefined && !(Array.isArray(issue.evidence) && issue.evidence.every(isStr))) err('issue-evidence', `${path}.evidence`, 'evidence 是证据文件路径数组');
   return out;
 }
@@ -245,7 +277,7 @@ export function buildReview(input, { now = new Date() } = {}) {
     timing: gate === 'animatic' ? timingSnapshot(film) : undefined,
     style: gate === 'look' && film.style ? { id: film.style.id, version: film.style.version } : undefined,
   };
-  for (const k of ['shots', 'issues', 'scores', 'vetoes', 'evidenceFrames', 'rejectedOn', 'mustChange', 'summary', 'notes']) {
+  for (const k of ['shots', 'issues', 'scores', 'vetoes', 'evidenceFrames', 'rejectedOn', 'mustChange', 'summary', 'notes', 'watch', 'settles']) {
     if (input[k] !== undefined) record[k] = input[k];
   }
   return JSON.parse(JSON.stringify(record));   // 去掉 undefined 字段
@@ -349,8 +381,8 @@ export function gateVerdict(records, gate, film) {
 }
 
 /** 看过这版成片的 final 审片记录：有效、gate = final、reviewed[] 里有这版成片的文件指纹（shas 是 sha256 的 Set）。 */
-export function finalReviewsFor(records, shas) {
-  return records.filter(r => r.valid && r.record?.gate === 'final' && (r.record.reviewed ?? []).some(x => shas.has(x.sha256)));
+export function finalReviewsFor(records, shas, gate = 'final') {
+  return records.filter(r => r.valid && r.record?.gate === gate && (r.record.reviewed ?? []).some(x => shas.has(x.sha256)));
 }
 
 export const FINAL_SUMMARIES_DIR = 'review/runs';
@@ -439,12 +471,12 @@ export function readFinalSummaries(filmDir) {
 
 /**
  * 重出终渲前的判定（D08 的修订；不分交付模式，不是人工闸）：同一交付档位最近一版终渲（以摘要为准）机器 QA 通过，
- * 却没有任何看过它的 final 审片记录（用户的认可 / 否定，或 agent 的代理审片）时 blocked——为什么重出、上一版哪里不行，要先记下来。
+ * 却没有任何看过它的 final 审片记录（用户的认可 / 否定，或 agent 的 comment）时 blocked——为什么重出、上一版哪里不行，要先记下来。
  * 任何损坏/不可读/非法结构/不在四种之内的 qa.status/归属作品不匹配/非法 profile 均 fail-closed 返回 blocked=true 并附原因。
  * 上一版机器 QA 不是通过（failed / not-run / blocked）不拦：没过的原因已在摘要里，没给出结论的那一版本来就不能拿来审；这个档位没有摘要（没出过，或这条规则之前的旧终渲）返回 null。
  * @returns {{ runId: string | null, profile: string | null, qa: string, reviews: string[], blocked: boolean, reason?: string, diagnostics?: object[] } | null}
  */
-export function previousFinalVerdict(filmDir, profile, records, { filmId = null } = {}) {
+export function previousFinalVerdict(filmDir, profile, records, { filmId = null, shasOf = s => new Set(s.files.map(f => f.sha256)) } = {}) {
   if (!isStr(profile)) {
     const reason = `交付档位 profile 缺失、为空或非法（收到 ${JSON.stringify(profile)}）`;
     return { runId: null, profile: typeof profile === 'string' ? profile : null, qa: 'invalid', reviews: [], blocked: true, reason, diagnostics: [{ file: null, name: null, code: 'final-profile-invalid', reason }] };
@@ -470,7 +502,7 @@ export function previousFinalVerdict(filmDir, profile, records, { filmId = null 
   if (!prev) return null;
   const qa = prev.qa.status;
   if (qa !== 'passed') return { runId: prev.runId, profile: targetProfile, qa, reviews: [], blocked: false };
-  const reviews = finalReviewsFor(records, new Set(prev.files.map(f => f.sha256))).map(r => `review/${r.name}`);
+  const reviews = finalReviewsFor(records, shasOf(prev)).map(r => `review/${r.name}`);
   return { runId: prev.runId, profile: targetProfile, qa, reviews, blocked: !reviews.length };
 }
 

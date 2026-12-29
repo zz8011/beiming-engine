@@ -656,7 +656,7 @@ test('P1-2 回归（击杀 M2 变异）：video.key 剥离 run.id 路径实现�
     assert.equal(planned.frames, 84);
     assert.deepEqual(planned.markFrames, [10, 48], 'planSession markFrames 必须按 S002 新起点 (36 + 12 = 48) 重算');
 
-    // 2) 同一 filmEffective.sha256 在不同 outRoot / runDir 下 video.key 完全一致，且 videoArgs 不含 --effective-film / --film-dir / runDir
+    // 2) 同一 filmEffective.picture 在不同 outRoot / runDir 下 video.key 完全一致，且 videoArgs 不含 --effective-film / --film-dir / runDir
     const steps = pageSteps({ kind: 'build' });
     const probeStep = steps.find(s => s.id === 'probe');
     const videoStep = steps.find(s => s.id === 'video');
@@ -672,7 +672,7 @@ test('P1-2 回归（击杀 M2 变异）：video.key 剥离 run.id 路径实现�
           opts: { workers: 2, gpu: 'software-ok', renderer: 'playwright', timeout: 0, stall: 0 },
           profile: { id: 'web-1080p24', width: 1920, height: 1080, fps: 24, custom: false, sizeOverride: false },
           film: { dir: filmDir, pageDir, fps: 24, raw: {} },
-          filmEffective: { path: effPath, sha256: effSha },
+          filmEffective: { path: effPath, picture: effSha },
           run: { dir: runDir, work },
           meta: { probe: { gpu: 'mock-gpu' } },
           tools: { playwright: '1.0', browser: 'chrome', ffmpeg: '7.0' },
@@ -715,8 +715,8 @@ test('P1-2 回归（击杀 M2 变异）：video.key 剥离 run.id 路径实现�
     const keyA = await videoStep.key(wrapA.ctx);
     const keyB = await videoStep.key(wrapB.ctx);
     const keyC = await videoStep.key(wrapC.ctx);
-    assert.equal(keyA, keyB, '同 filmEffective.sha256 不同 outRoot/runDir 下 video.key 必须完全一致');
-    assert.notEqual(keyA, keyC, '不同 filmEffective.sha256 必须产生不同 video.key');
+    assert.equal(keyA, keyB, '同 filmEffective.picture 不同 outRoot/runDir 下 video.key 必须完全一致');
+    assert.notEqual(keyA, keyC, '不同 filmEffective.picture 必须产生不同 video.key');
 
     // 3) probe.run 与 video.run 必须真实向子进程透传 --effective-film（以及 pageDir !== filmDir 时的 --film-dir），击杀 M2 变异
     await probeStep.run(wrapA.ctx);

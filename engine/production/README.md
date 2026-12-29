@@ -92,17 +92,18 @@
 
 ## 4. 创作闸门与状态
 
-可选人工交付模式（`--delivery-mode review`）的三道闸 look → animatic → final（另有只记录的 structure），对应 `routes/directing/DIRECTING.md` 的 ⛔2、⛔3、⛔4（⛔1）。规则、命令与 agent 的边界见 `docs/creative-review/README.md`。给编排工具的库接口：
+三道闸 look → animatic → final（另有只记录的 structure），对应 `routes/directing/DIRECTING.md` 的 ⛔2、⛔3、⛔4（⛔1）。film.json 写了 `"flow": 1` 的新片走看片流程，走到哪一步、放不放行、下一步是什么只由 `flow.js` 的 `flowStatus` 判，状态机、出片编排和送审页都用它。规则、命令与 agent 的边界见 `docs/creative-review/README.md`。给编排工具的库接口：
 
 | 函数 | 用途 |
 |---|---|
 | `filmStatus(target)` | 现算状态 `{ state, label, gates, run, qa, previousFinal, canFinal, diagnostics, next, nextRequired }`：`previousFinal` 是同一交付档位（`{ profile }`，默认 `output.profile`）最近一版终渲有没有结论；`next` 按制作顺序列出全部下一步（只记录不阻断的 ⛔1 结构确认以「（建议）」开头）；`nextRequired` 是卡住状态往上走的那一步（accepted 时为 `null`） |
-| `assertFinalAllowed(target)` | 默认自动终渲；传 `{ deliveryMode: "review" }` 时 look 与 animatic 认可或豁免才放行，否则抛 `GateError`（`exitCode` 4）。两种模式都要求同一档位的上一版终渲已有结论（见下一行的 `previousFinalVerdict`），否则同样拒绝 |
+| `flowStatus(target)` / `flowData(flow)` / `flowLines(flow)` | 新片走到哪一步：缺什么、毛病台账、`blocks`（出整片、终渲各自放不放行）与 `next`；后两个是给信封和给人看的写法。没有流程标记的作品返回 `null` |
+| `assertFinalAllowed(target)` | 新片走完看片流程才放行，老作品默认放行；传 `{ deliveryMode: "review" }` 时不分新老，look 与 animatic 认可或豁免才放行；不放行抛 `GateError`（`exitCode` 4）。都要求同一档位的上一版终渲已有结论（见 `previousFinalVerdict`），否则同样拒绝 |
 | `assertDelivered(target)` | 写「已交付」之前调用：只有 accepted 放行；拒绝时 `hint` 是 `nextRequired`（终渲、机器 QA 或 ⛔4） |
 | `deliveryLabel(state)` / `findUnbackedClaims(text, state)` | 状态的对外文字；查出没有 accepted 撑腰的「已交付」「用户已认可」 |
 | `recordReview(target, input)` | 记一条审片结论（命令行 `film.js review` 与出片编排共用）：拼记录、算所看文件 sha256、校验，合格才原子地写 |
 | `creativeAcceptanceOf(target, { runShas })` | 给 run.json 的 `creativeAcceptance`：由看过这次成片的 final 记录生成（`accepted` / `rejected` / `ai-reviewed` / `not-reviewed`） |
-| `buildReview` / `validateReview` / `writeReview` / `readReviews` / `gateVerdict` / `finalReviewsFor` | 审片记录（字段 `gate`、`decision`、`quote`、`source`、`at` 与验收题库 H6 同名；另认 `review/waivers.json`）；`finalReviewsFor(records, shas)` 取看过某版成片的有效 final 记录 |
+| `buildReview` / `validateReview` / `writeReview` / `readReviews` / `gateVerdict` / `finalReviewsFor` | 审片记录（字段 `gate`、`decision`、`quote`、`source`、`at` 与验收题库 H6 同名；另认 `review/waivers.json`）；`finalReviewsFor(records, shas)` 取看过某版成片的有效 final 记录（第三个参数写 `animatic`，取的是看过那一版小样的） |
 | `readFinalSummaries(filmDir)` / `previousFinalVerdict(filmDir, profile, records)` / `previousFinalProblem(verdict)` | 入库的终渲摘要（`review/runs/<run-id>.json`，出片编排在终渲出了成片时写）与「重出终渲前上一版要有结论」的判定：同一档位最近一版机器 QA 通过、却没有看过它的 final 记录时 `blocked`。`film.js gate final`、`filmStatus` 与 `beiming film build --final` 用同一份 |
 | `validateRunRecord(run, { film, runDir, repoRoot })` / `validateQaReport(report, { film, runShas })` | 运行记录（附录 C8 严格口径）与 QA 报告（结构用 `tools/qa/lib/report.mjs` 的 `validateReport`，再核对作品、产物 sha256、档位） |
 

@@ -7,8 +7,8 @@
   "output": { "profile": "beiming-1040p24", "width": 1920, "height": 1040, "fps": 24, "frameCount": 240 },
   "shots": [
     { "id": "S1", "in": 0, "out": 84, "purpose": "渡船建立尺度，巨鲲从上方横穿" },
-    { "id": "S2", "in": 84, "out": 144, "purpose": "鲲眼近景" },
-    { "id": "S3", "in": 144, "out": 240, "purpose": "拉开全景，收片名" }
+    { "id": "S2", "in": 84, "out": 144, "purpose": "贴近看鲲眼，眼睑合上再睁开" },
+    { "id": "S3", "in": 144, "out": 240, "purpose": "向后拉开看到鲲的全身，渡船在它下方，写出片名「北冥」" }
   ],
   "events": [
     { "id": "horn", "frame": 11, "shot": "S1", "visual": "第一镜：渡船在画面中下方前行", "audio": "horn", "note": "低船笛（0.9 秒缓起的气息，不是敲击）", "sync": "soft" },

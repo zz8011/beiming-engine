@@ -14,6 +14,7 @@
 //   eyeCloseup(camera, kun, ev, k)     眼睛特写机位：从眼睛外侧略偏下看
 //   frameTimes(t)                      → { fr, ts, inkT }：帧号、鲲一拍三的时间、墨线一拍二的拍号（engine/core/clock.js）
 //   drawPasses({ renderer, scene, camera, comp, rtC, rtN, setToonGlobals, inkT })   三遍：彩色 → 法线/ID → 合成到屏幕
+//   holdInk(root)                      墨线照旧立在原地、一样粗（标准画面是墨线自动跟随形变之前定的）
 //   labPost(q)                         这一页走不走正片后期：默认走；&ink=lab（或 &ink=2）回退到本文件的临时描边
 //   labPixelRatio(q)                   给 labRenderer 的像素比：正片后期 1（后期自己超采样）、临时描边 2（与旧版相同）
 //   labPipeline({ renderer, scene, W, H, RW, RH, PALETTE, q })   → { post, skyCover(zoom, ox, oy), draw({ camera, setToonGlobals, inkT, fr }) }
@@ -202,6 +203,15 @@ export function drawPasses({ renderer, scene, camera, comp, rtC, rtN, setToonGlo
   renderer.setRenderTarget(null); comp.render(renderer);
 }
 
+// 标准画面是墨线自动跟随形变、自动按材质 outlineW 定粗细（engine/look/ids.js）之前定的：没自己写过的部件照旧立在原地、一样粗。
+// 跟着走的那版更贴形体，换标准要负责人看图批准；批准后删掉这个函数和两处调用
+export function holdInk(o, ov, width) {
+  const u = o.userData;
+  ov = u.outlineVertex ?? ov; width = u.outlineWidth ?? width;
+  if (o.isMesh) { u.outlineVertex = ov ?? { head: '', body: '' }; u.outlineWidth = width ?? 1; }
+  for (const c of o.children) holdInk(c, ov, width);
+}
+
 // ── 后期管线的选择（见文件头） ──
 export const labPost = q => !['lab', '2'].includes(q.get('ink'));
 export const labPixelRatio = q => (labPost(q) ? 1 : 2);
@@ -216,6 +226,7 @@ export async function labPipeline({ renderer, scene, W, H, RW, RH, PALETTE, q })
   const IA = sky.image.width / sky.image.height, SA = W / H;
   const look = createLook(renderer, W, H, { ss: 2 });
   await look.ready;
+  holdInk(scene);
   const debug = q.get('dbg') || (q.get('pass') ? 'id' : undefined);
   return {
     post: true,

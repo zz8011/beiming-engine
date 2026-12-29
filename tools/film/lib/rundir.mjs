@@ -18,6 +18,8 @@ import path from 'node:path';
 import { EXIT, FilmError } from './exit.mjs';
 import { gitInfo, rel } from './repo.mjs';
 
+export { RUN_ID_RE, jobOf, listRuns } from '../../../engine/production/runs.js';
+
 const pad = n => String(n).padStart(2, '0');
 export function stamp(d = new Date()) {
   return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}-${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}`;
@@ -27,8 +29,6 @@ export function newRunId(d = new Date()) {
   const g = gitInfo();
   return `${stamp(d)}-${g.short || 'nogit'}${g.dirty ? '-dirty' : ''}`;
 }
-
-export const RUN_ID_RE = /^\d{8}-\d{6}-(?:[0-9a-f]{8}|nogit)(?:-dirty)?(?:-\d+)?$/;
 
 export function createRunDir(outRoot, d = new Date()) {
   fs.mkdirSync(outRoot, { recursive: true });
@@ -103,27 +103,4 @@ export function readLatest(outRoot, kind = 'build') {
     const id = fs.readFileSync(f, 'utf8').trim();
     return id && fs.existsSync(path.join(outRoot, id, 'run.json')) ? id : null;
   } catch { return null; }
-}
-
-// 一次运行是编排器的哪一类（build / animatic / stills / render）：新记录写在 job；旧记录的 kind 就是它
-const JOB_OF_KIND = { final: 'build', preview: 'build', animatic: 'animatic', still: null };
-export function jobOf(run) {
-  if (!run) return null;
-  if (run.job) return run.job;
-  if (['build', 'animatic', 'stills', 'render'].includes(run.kind)) return run.kind;
-  return JOB_OF_KIND[run.kind] ?? (/render/.test(String(run.command || '')) ? 'render' : 'stills');
-}
-
-// 列出 outRoot 下全部运行（新的在前），读各自 run.json 的摘要
-export function listRuns(outRoot) {
-  if (!fs.existsSync(outRoot)) return [];
-  const out = [];
-  for (const e of fs.readdirSync(outRoot, { withFileTypes: true })) {
-    if (!e.isDirectory() || !RUN_ID_RE.test(e.name)) continue;
-    const f = path.join(outRoot, e.name, 'run.json');
-    let j = null;
-    try { j = JSON.parse(fs.readFileSync(f, 'utf8')); } catch { /* 坏的或运行中 */ }
-    out.push({ id: e.name, dir: path.join(outRoot, e.name), run: j });
-  }
-  return out.sort((a, b) => (a.id < b.id ? 1 : -1));
 }
