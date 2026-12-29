@@ -134,7 +134,7 @@ export default definePathtraceFilm(({ width, height, title }) => {
     o.emissive = vec3<f32>(0.1, 0.9, 1.0) * s * 8.0;` });
   ball.material.shader = FLOW.with({ Speed: 1.5 });
 ```
-- 参数在代码里写成 `$名字`，最多占 8 格：两到四个数的一组占一格，单个数每四个占一格。变量别叫 `p`（在粒子和体积函数里会重名）。
+- 参数在代码里写成 `$名字`，最多占 8 格：两到四个数的一组占一格，单个数每四个占一格。写成数组的取出来是四个数，当颜色、坐标用要写 `$名字.xyz`。变量别叫 `p`（在粒子和体积函数里会重名）。
 - 公用的小函数写在 `helpers: 'fn …'` 里。整部片的材质拼在一起编译，不同材质里的小函数不能同名，各加各的前缀。
 - 自己算的 `o.normal` 要朝看的人那一侧：`if (dot(n, i.ng) < 0.0) { n = -n; }`。反了不报错，玻璃这类透光的面整块全黑。
 
@@ -186,11 +186,11 @@ export default definePathtraceFilm(({ width, height, title }) => {
 ```ts
   sun.intensity = 0; scene.environment = new T.SkyColor(0xb8c0cc, 8); camera.setManualExposure(6);
   const key = new T.RectAreaLight(0xfff2e2, 900, 1, 1);   // 颜色、亮度 nit、宽、高（米）
-  key.card = false; key.position.set(-1.2, 1.4, 0.8); key.lookAt(0, 0.15, 0); scene.add(key);
+  key.position.set(-1.2, 1.4, 0.8); key.lookAt(0, 0.15, 0); scene.add(key);
   const rim = new T.RectAreaLight(0x9fc0ff, 2500, 0.15, 1);
-  rim.card = false; rim.position.set(1, 0.6, -0.9); rim.lookAt(0, 0.2, 0); scene.add(rim);
+  rim.position.set(1.6, 0.6, -0.7); rim.lookAt(0, 0.2, 0); scene.add(rim);
 ```
-灯越大影越软；总光量是亮度乘面积。`card = false` 是灯板不入镜，但光滑的玻璃、镜面里仍会照出一片亮噪点：把灯挪到反射照不见的地方，或者就让 `card = true`，反射是干净的。曝光每加 1 暗一半。`SkyColor`、`SkyGradient` 这类 `environment` 一在，`AmbientLight`、`HemisphereLight` 就没效果。
+灯越大影越软；总光量是亮度乘面积。灯本身是一块看得见的发光板，要摆在画面外面。写 `card = false` 能让它不入镜，但光滑的玻璃、镜面里会照出一片亮噪点，有玻璃、镜面的画面别用。曝光每加 1 暗一半。`SkyColor`、`SkyGradient` 这类 `environment` 一在，`AmbientLight`、`HemisphereLight` 就没效果。
 ### 聚光和灯泡
 ```ts
   night(5);
@@ -381,7 +381,7 @@ export default definePathtraceFilm(({ width, height, title }) => {
 | `sheen`、`anisotropy`、`iridescence`、`specularColor`、`reflectivity`、`envMapIntensity` | 没变化 | 拉丝自己写 `MaterialFunction`（模版 `brushed tungsten`） |
 | `bumpMap`、`displacementMap`、`wireframe`、`MeshToonMaterial` | 没变化 | `normalMap`、改顶点；卡通画风换路线 |
 | 白天的 `MeshBasicMaterial`（不受光的平涂色块）直接写颜色 | 几乎全黑 | 颜色乘 10000 左右：`new T.Color(0xffd080).multiplyScalar(10000)`；`night()` 里乘 8 左右 |
-| `motionBlur`（写什么值都一样）、`lensFlare`、`sharpen`、`tonemapper.type`、`toneMapping`、`colorGrading.gain/gamma/offset`、拼错的后期键名 | 没变化 | 见「调色和后期」；动态模糊没有替代 |
+| `motionBlur`（写成数字或 `true` 直接渲不出来）、`lensFlare`、`sharpen`、`tonemapper.type`、`toneMapping`、`colorGrading.gain/gamma/offset`、拼错的后期键名 | 没变化 | 见「调色和后期」；动态模糊没有替代 |
 | `camera.zoom` | 没变化 | `camera.fov` |
 | 有 `environment` 时的 `AmbientLight` / `HemisphereLight` | 没效果，没设过曝光时整幅可能惨白 | 调天空强度，或补一盏面光 |
 | 太阳关了以后（`night()`、影棚）暗色的 `scene.background` | 几乎纯黑 | 颜色乘 100：`new T.Color(0x202830).multiplyScalar(100)`；有太阳时直接写颜色，乘了会一片死白 |

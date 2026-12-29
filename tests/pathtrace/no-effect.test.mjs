@@ -95,10 +95,11 @@ test('干净的场景一条也不报；粒子的半透明、没有 environment �
 test('post 里没效果的键和拼错的键', () => {
   const presets = [{ bloom: { intensity: 1 }, motionBlur: { amount: 0 }, lensFlare: 0, tonemapper: { type: 'ue-filmic', slope: 0.9 }, colorGrading: { whiteTemp: 6500 } }];
   const post = o => noEffectInPost({ post: o }, presets);
-  for (const bad of [{ motionBlur: { amount: 0.5 } }, { motionBlur: 0.5 }, { motionBlur: true }, { lensFlare: { intensity: 1 } }, { tonemapper: { type: 'aces' } }, { colorGrading: { gain: [1, 1, 1] } }, { lensFlare: 1 }, { sharpen: 1 }, { bloom: { intensty: 2 } }]) {
+  for (const bad of [{ motionBlur: { amount: 0.5 } }, { motionBlur: 0.5 }, { motionBlur: true }, { motionBlur: { intensity: 1 } }, { lensFlare: { intensity: 1 } }, { tonemapper: { type: 'aces' } }, { colorGrading: { gain: [1, 1, 1] } }, { lensFlare: 1 }, { sharpen: 1 }, { bloom: { intensty: 2 } }]) {
     assert.equal(post(bad).length, 1, JSON.stringify(bad));
   }
   assert.match(whats(post({ bloom: { intensty: 2 } })), /bloom\.intensty/);
+  assert.match(whats(post({ motionBlur: { intensity: 1 } })), /动态模糊/);
   assert.deepEqual(post({ bloom: { intensity: 2 }, chromaticAberration: 1, colorGrading: { saturation: 1.2 }, localExposure: { shadowContrast: 0.8 } }), []);
 });
 
@@ -110,7 +111,8 @@ test('场景库打印的 unsupported / mapped 提示换成中文和替代写法'
 
 test('渲染报错取出真正的那一行，不取 RUST_BACKTRACE 那句', () => {
   const wgsl = `thread 'main' panicked at x.rs:1:1:\nwgpu error: Validation Error\n\nCaused by:\n  In Device::create_shader_module\n\nShader 'particles' parsing error: redefinition of \`p\`\n   │\n99 │   var p = 1;\n   │       ^ redefinition\n\nnote: run with \`RUST_BACKTRACE=1\` environment variable to display a backtrace\n`;
-  assert.equal(pathtraceReason(wgsl), "Shader 'particles' parsing error: redefinition of `p`（出错的那一行：var p = 1;）");
+  assert.equal(pathtraceReason(wgsl), "Shader 'particles' parsing error: redefinition of `p`（出错的那一行：var p = 1;）。这个名字已经有人用了（别的自写材质、自带材质里的小函数）：改个名，比如前面加上材质名");
+  assert.match(pathtraceReason('Error: material function many: parameters exceed 8 vec4'), /参数超过 8 格/);
   const type = `Shader validation error: Function [123] 'mf_x' is invalid\n     ┌─ pathtrace+functions:1087:1\n     │  \n1087 │ ╭ fn mf_x(i: MatIn) -> MatOut {\n1089 │ │     o.base = 0.5;\n     │ │     ^^^^^^   ^^^ naga::ir::Expression [5]\n1092 │ │ }\n     │ ╰─^ naga::ir::Function [123]\n     │  \n     = The type of [5] doesn't match the type stored in [4]\n`;
   assert.equal(pathtraceReason(type), "Shader validation error: Function [123] 'mf_x' is invalid：等号两边的类型不一样，颜色、法线要写成 vec3<f32>(…)，粗糙度、金属度是一个小数（出错的那一行：o.base = 0.5;）");
   assert.equal(pathtraceReason('Error: group_1: needs a shape\n    at sync (eval_script:1:1)\n'), 'Error: group_1: needs a shape');

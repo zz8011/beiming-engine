@@ -203,9 +203,20 @@ function pickContrastFrames(textsPath) {
 // 自写的着色代码有语法错时，渲染程序把它们全部去掉、照样画、照样应答成功，只在错误输出里说这一句
 const DROPPED = /functions do not compile, so it is drawn without them: (?:.*?\berror: )?(?:chars [\d.]+: )?(.+?)(?:, expected .*)?$/;
 
+// 原话是英文的几种常见错，后面补一句是什么、怎么改
+const MEANS = [
+  [/parameters exceed \d+ vec4/, '这种材质的参数超过 8 格了：两到四个数的一组占一格，单个数每四个占一格，减掉几个'],
+  [/redefinition of `/, '这个名字已经有人用了（别的自写材质、自带材质里的小函数）：改个名，比如前面加上材质名'],
+  [/is invalid.*m\.mp\[\d+\](?!\.)/, '写成数组的参数取出来是四个数：当颜色、坐标用要写成 $名字.xyz'],
+];
+export function pathtraceReason(text) {
+  const reason = rawReason(text), means = MEANS.find(([re]) => re.test(reason ?? ''))?.[1];
+  return means ? `${reason}。${means}` : reason;
+}
+
 // 渲染程序的报错里取真正的那一行：着色代码编译错误取 parsing / validation error 那几行，脚本错误去掉调用栈。
 // 崩掉时最后一行永远是「run with RUST_BACKTRACE=1」，原因在前面
-export function pathtraceReason(text) {
+function rawReason(text) {
   const lines = String(text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   const syntax = lines.map(l => DROPPED.exec(l)?.[1]).find(Boolean);
   const shader = syntax ? `自写的着色代码有语法错：${syntax}` : lines.find(l => /(parsing|validation) error:/i.test(l) && !/^wgpu error/i.test(l));

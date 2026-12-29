@@ -84,7 +84,7 @@ const EXTRA_POST = {
 };
 
 const POST = [
-  [p => set(plain(p.motionBlur) ? p.motionBlur.amount : p.motionBlur), ['motionBlur'], '动态模糊（post.motionBlur）', '渲染程序不支持，删掉'],
+  [p => p.motionBlur !== undefined && p.motionBlur?.amount !== 0, ['motionBlur'], '动态模糊（post.motionBlur）', '渲染程序不支持，删掉；写成数字或 true 会直接渲不出来'],
   [p => set(p.tonemapper?.type) && p.tonemapper.type !== 'ue-filmic', [], 'post.tonemapper.type（只有一套胶片曲线）', '用 tonemapper 的 slope / toe / shoulder 调曲线'],
   [p => ['gain', 'gamma', 'offset'].some(k => p.colorGrading?.[k] !== undefined), ['colorGrading.gain', 'colorGrading.gamma', 'colorGrading.offset'], 'post.colorGrading 的 gain / gamma / offset', '用 contrast、saturation、shadowsGain'],
   [p => set(p.lensFlare), ['lensFlare'], '镜头光晕（post.lensFlare）', '用 bloom.intensity'],
@@ -117,7 +117,7 @@ export function noEffectInPost(overrides, presetPosts = []) {
   }
   if (presetPosts.length) {   // 读不到预设就不猜哪些键认识
     const known = presetPosts.reduce(merge, EXTRA_POST);
-    for (const key of unknownKeys(post, known)) if (!named.has(key)) out.add(`post 里不认识的键 ${key}`, '检查拼写');
+    for (const key of unknownKeys(post, known)) if (!named.has(key) && !named.has(key.split('.')[0])) out.add(`post 里不认识的键 ${key}`, '检查拼写');
   }
   return out.list();
 }
