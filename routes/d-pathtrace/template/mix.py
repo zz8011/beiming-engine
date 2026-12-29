@@ -40,6 +40,8 @@ def load_film(film_dir):
     for need in ('sweep-strike', 'reveal-lock'):
         if need not in ev or not isinstance(ev[need].get('frame'), int):
             die(4, f'film.json 的 events 缺少整数帧事件 {need}', '改了事件 id 时请同步更新 mix.py')
+        if ev[need]['frame'] > nf - fps / 2:
+            die(4, f'事件 {need} 在第 {ev[need]["frame"]} 帧，离片尾不到半秒，模版的声音放不下', '把这个事件往前挪，或者换成自己的 mix.py')
     cuts = [s['in'] for s in (film.get('shots') or []) if isinstance(s, dict) and isinstance(s.get('in'), int) and s['in'] > 0]
     return film, fps, nf, ev, cuts
 

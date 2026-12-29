@@ -150,6 +150,31 @@ class RouteTemplatesRealFirstTest(unittest.TestCase):
             with mock.patch.dict(os.environ, _clean_env({'BEIMING_SFX_ROOT': str(byo_dir), 'BEIMING_SFX_CACHE': str(byo_cache), 'BEIMING_SFX_OFFLINE': '1'}), clear=True):
                 self.assertIsNone(load_template_cue('sun-break', 'bronze bell gong strike', sr=SR, mono=True))
 
+    def test_template_sound_follows_edited_film_json(self):
+        """照模版改镜头和事件：改成一镜照样出声；事件放不下时说是哪个事件，不甩程序报错。"""
+        def edit(film_dir, shots=None, **frames):
+            p = film_dir / 'film.json'
+            film = json.loads(p.read_text(encoding='utf-8'))
+            if shots: film['shots'] = film['shots'][:shots]
+            film['events'] = [e for e in film['events'] if frames.get(e['id'], 0) is not None]
+            for e in film['events']: e['frame'] = frames.get(e['id'], e['frame'])
+            p.write_text(json.dumps(film, ensure_ascii=False), encoding='utf-8')
+        cases = [
+            ('a', {'shots': 1, 'sun-break': 48, 'title-in': 60}, 0, ''),
+            ('a', {'sun-break': 5}, 4, '事件 sun-break 在第 5 帧'),
+            ('a', {'title-in': 188}, 4, '事件 title-in 在第 188 帧'),
+            ('d', {'reveal-lock': 10 ** 6}, 4, '事件 reveal-lock'),
+            ('b', {'title': None}, 1, '没有 title'),
+        ]
+        for route, change, code, said in cases:
+            with self.subTest(route=route, change=change), tempfile.TemporaryDirectory() as td:
+                film_dir, script_path = _instantiate_route(route, Path(td))
+                edit(film_dir, **change)
+                r = _run_route_script(route, film_dir, script_path, film_dir / 'out' / 'mix.wav')
+                self.assertEqual(r.returncode, code, r.stderr)
+                self.assertIn(said, r.stderr)
+                self.assertNotIn('Traceback', r.stderr)
+
     def test_four_route_templates_fallback_real_first_and_fail_closed(self):
         route_cues = {
             'a': {'sun-break': ('a_bell.wav', 3100.0, 0.8), 'title-in': ('a_brush.wav', 4300.0, 0.3)},
