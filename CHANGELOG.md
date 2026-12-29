@@ -9,6 +9,39 @@
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-29
+
+### Added
+
+- 实现 PR-E2 执行侧确定性三件套：`core/comp/noise.mjs` 支持 `grainStart` 防缓存雪崩偏移与 `extensions['beiming.cut'].grainStart` 消费；`core/comp/index.mjs` 实现 `extensions['beiming.look']` 多层线性 RGBA 合成（`normal/add/multiply/screen/overlay`）、`lift/gamma/gain` 与 `pre/look/post` 三级调色及 `raw: true` 直通；`packages/audio/timeline.mjs` 与 `core/api/mux-codec.mjs` 实现 `AAC_PREROLL_SAMPLES = 1024` 前置延迟补偿与零尾缀硬门禁（保留 `libx264 -bf 0` 与 `-movflags +faststart`）。
+- 新增 `core/api/shot-preview.mjs`：提供 2s 全轴先算后切带声硬编预演（`renderShotPreview`）与 320×180 中性灰屏单轨盲听封装（`renderBlindAudioSlate`），通过 `probeHardwareEncoder({ codecMode: 'fast' })` 选用硬编并在运行期失败时 Fail-Closed 自动降级 `libx264`（结构化 `proof` 如实记录 `encoder` 与 `fallbackReason`），强挂接 `packages/audio/sfx-provenance-gate.mjs` 拦截 `numpy`/正弦假音效与缺失溯源，并经 `ffprobe` 校验实际切片时长容差与原子落盘清理。
+- 新增 `core/foundation/atomic-fs.mjs` 的 `atomicLinkNoClobber`（L0，仅 Node 标准库）：不覆盖地建硬链，目标只要已存在（文件、目录、悬空符号链接都算）就抛 `AtomicWriteError`（`code: 'EEXIST'`），源与目标逐字节原样不动；`root` 必填，`..` 与逐级符号链接逃出围栏一律拒绝，建链后复核目标与源是同一 inode，Windows 瞬态 EPERM/EBUSY 有界重试而 `EEXIST` 永不重试。
+- 新增 `core/verify/delivery-audit.mjs`（L3.5，纯确定性、零 LLM）并从 `core/verify/index.mjs` 导出，同时作为 npm 公开子路径 `beiming-engine-server/core/verify/delivery-audit.mjs` 开放（`package.json` 的 `exports` 增至 17 项）：`auditPacketTimestamps` 用 BigInt 有理数逐包审计 PTS/DTS（倒退、重复、帧间隔越界、空流、非整数刻度），`auditAvDuration` 按各自 time_base 精确比较音视频时长，`auditMonoPhase` / `auditMonoWav` / `auditWavFile` 检测混单声道相位抵消（mono 比 max(L, R) 低过 10 dB 判 FAIL，支持 8/16/24/32 位整数与 32/64 位浮点 WAV），`probePacketTimestamps` 是 ffprobe 实测入口（缺产物、缺 ffprobe、探测半途出错一律 fail-closed），`deliveryVerdict` 汇总裁决（旧结果残留、只有参考项、空报告都不算通过）。本 PR 只提供审计原语，不接入出片链，对作品画面与混音无影响。
+- 新增 `packages/aesthetic-gates/rehearsal-gate.mjs`：3D 角色排练的 0-LLM 物理硬门禁 `runRehearsalGate`，不用大模型、结果确定。七项分检全过才 `gate_state: 'closed'`，任何一项缺证据（空帧、0 样本、NaN、缺字段、`null`）或超阈都保持 `open`，也不会抛异常：
+  - 脚部贴地与滑步 `detectFootSlide`：接地期间足底相对接触起点的水平位移（整段连续接触累计，离地后重新起算）、离地、穿透地面超过阈值即红。
+  - 有向双面夹持与腕角 `detectGraspAndWrist`：两个接触面的手面与物面法向必须对向且分居物体两侧，间隙为负（穿模）或悬空、腕角超出生理阈值即红。
+  - 双瞳遮挡 `detectEyeOcclusion`：非眨眼帧双眼同时被遮挡即红；眨眼帧豁免，但标成眨眼的帧超过两成按没有证据处理。
+  - 局部材质游泳 `detectTextureSwim`：刚体或蒙皮表面的参考点 UV 相对首帧漂移超阈即红；参考点集合在首帧冻结，之后各帧增减参考点都按坏证据处理。
+  - FNV-1a 逆序帧签名 `fnv1aReverseFrameSignature` / `verifyFrameSignature`：帧号与几何摘要从末帧倒着入哈希，乱序复用、丢帧、改几何都会对不上。
+  - 骨长漂移与轨迹回归直接调用 `motion-av-gate.mjs` 里已有的 `detectRigidBoneDrift`（1% 阈值）和 `compareTracks`，没有第二份实现；`beforeTrack` 与 `afterTrack` 必须逐帧覆盖 `targetTrack` 的全部帧号，首尾截断或中间缺帧都按没有证据处理，门保持 `open`。
+  - 命令行 `node packages/aesthetic-gates/rehearsal-gate.mjs <json-file|->` 只有 `closed` 才退出 0。对现有作品画面与混音无影响，目前没有出片链路接入，供后续排练流程调用。
+- `packages/aesthetic-gates/motion-av-gate.mjs` 的审片模型路由改为由调用方声明、不绑定任何厂商：`resolveReviewerModelRouting` 比对「期望模型 / 等价模型族」与报告里的实况；目标审片模型缺失、被换成未声明的模型、或只拿到静帧时，`validateAvReviewGateReport`（传入 `reviewerRouting` 时）和新增的 `evaluateAvReviewGate` 强制给出 `final_verdict: 'UNVERIFIED'`、`gate_state: 'open'`，报告自称 `KEEP` 也不算数。只拿到静帧一律按降级处理，不需要调用方另外声明期望模态。新增 `gate` 子命令与 `--expected-reviewer-model` / `--allow-reviewer-model` / `--expected-reviewer-modality` 三个参数，只有 `closed` 才退出 0；不带这些参数时 `validateAvReviewGateReport` 的返回形状和以前一样。
+- 新增导演法则四本 `routes/directing/laws/{direction,motion,performance,screening}.md`（法则 ID `beiming.law.{direction,motion,performance,screening}@v1`，各 ≤120 行）：方向锁与三阶段轻拍板、动态与双时钟、角色与物体表演物理硬法则、双栏三层审片（人类签字 / 软栏只剪枝不寻优 / 零模型硬门禁，不可判定一律 `UNVERIFIED`）。门禁参数只引用 `packages/aesthetic-gates/` 与 `core/verify/delivery-audit.mjs` 的函数名与参数名，不另抄数值。
+- 新增 `routes/directing/exemplars.catalog.json`：按 `law_id` 与工艺类别索引仓内开源中立范例的元数据（只含相对路径，不含任何媒体或第三方素材）。
+- `tools/check_directing_docs.py` 扩展：第三方禁用词表加入排除对比素材名；法则超 120 行、缺本、缺 ID，范例索引 schema、`law_id`、引用路径与媒体后缀，以及商业主体与私有工具名一律报错，法则与范例索引里的这些名字在出处段内同样不豁免；`laws/` 与索引互相依赖，缺一个就红，不静默跳过。`tests/tools/test_check_directing_docs.py` 配套必红负测。只增文档与检查，不改运行时。
+
+### Changed
+
+- 修复 `sqlite-runtime` 小预算（`timeoutMs=15`）回归测试依赖真实墙钟、在 Windows 调度停顿下 `calls=6` 的主干 CI 红灯：改用假时钟确定性断言，并新增停顿场景下由预算严格有界的边界用例。
+- `core/api/verbs.mjs` 的 `preview()` 扩展支持 `mode: 'clip'`（含 `blindAudio: true` 透传）与 `mode: 'blind-audio'`，不改动既有默认静帧 `stills` 行为及 `render()` 终渲母带双守卫与 `libx264` 编码；同时闭合 `BE-PR401-P2-1`/`BE-PR401-P2-2`，收紧 `core/comp/hw-codec.mjs` 视频行边界并将 `hw-codec.test.mjs` 的候选顺序断言改为独立字面量数组以击杀 M4a 变异。
+- 增强 `core/api/index/bm25.mjs`、`core/api/index/index.mjs`、`core/foundation/config.mjs` 与 `packages/aesthetic-gates/style-index-cli.mjs`：为 BM25 检索新增同文档超 2 词边际衰减 `0.52^(k-2)`、同词槽同义词去重防扇出、`IDF <= 3.3` 封顶与 1-edit `didYouMean` 仅建议不改写机制并在主索引门面透传计入 `tokenEstimate`；在 `ENV_SCHEMA` 注册 `BEIMING_STUDY_CONTROL`；`style-index-cli` 接入中英双语 CJK 分词 BM25 排序、单变量消融开关、`codeMapStyle` 契约校验及 `EXCLUDED_RE` 全入口 Clean-Room 拦截，并配套 `fs-read-spy` 读隔离单测与负测。
+- 把 Python 3.9 兼容守卫 `tests/tools/test_packed_py39_compat.py` 从「只扫 package.json files 里的 .py」改为递归全量扫描 `engine/` 与 `tools/`（并入打包清单条目；零样本、路径逃逸、读不出的文件一律判失败）；新增 3.10+ 运行期 API 黑名单（`typing.Self` 等成员、`tomllib`、`enum.StrEnum`、`zip(strict=)`、`@dataclass(slots=/kw_only=/match_args=)`、运行期 `X = int | str`），区分 `if TYPE_CHECKING:` 与 future 注解的不求值路径，每条规则配必红负测与零误报正测。
+- `.github/workflows/ci.yml` 新增独立检查 `py39-compat-smoke`：`setup-python` 装真实 3.9，跑上述守卫、纯标准库模块真导入与 `engine/`、`tools/` 全量 `py_compile`；仓根新增 `pyproject.toml` 声明 `requires-python = ">=3.9"`。对作品画面与混音无影响。
+
+### Fixed
+
+- 修复 `engine/render/lib/chunks.mjs` 文字峰值 QA 回访（replay/seek）在渲完 100% 帧后另起冷浏览器的问题：回访页改开在渲染页所属的同一浏览器内（全新页保证 sequential 镜头单向状态隔离与取证页只含回访渲染），消除 Windows SwiftShader 满载 runner 上冷启动与别路关浏览器并发竞态导致的 `timeout.page`（exit 124，装包冒烟 C 路线出正式版在 `192/192 帧（100%）` 后误挂）。对作品画面无影响，QA 文字对比度取样结果不变；`openFilm` 新增 `browser` 选项支持共享已开浏览器。
+
 ## [2.3.2] - 2026-12-28
 
 ### Added
@@ -311,7 +344,8 @@
 - 声音 `audio/`：程序化音效、采样配乐、混音与自检。
 - 支持任意分辨率的原生渲染，RTX 工作站走 Vulkan 后端。Release 附 1920×1040 成片 `beiming.mp4` 和原生 3840×2080 成片 `beiming_4k.mp4`。
 
-[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v2.3.2...HEAD
+[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/zz8011/beiming-engine/compare/v2.3.2...v2.4.0
 [2.3.2]: https://github.com/zz8011/beiming-engine/compare/v2.3.1...v2.3.2
 [2.3.1]: https://github.com/zz8011/beiming-engine/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/zz8011/beiming-engine/compare/v2.2.2...v2.3.0
