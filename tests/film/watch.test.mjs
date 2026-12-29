@@ -168,7 +168,7 @@ test('答卷不合格逐条退回，没交第一遍拿不到第二遍；看完�
   assert.deepEqual(done.issues.map(x => [x.id, x.priority, x.shot]), [['W1', 'P1', 'S3'], ['W2', 'P2', 'S3'], ['W3', 'P2', 'S2']]);
   assert.deepEqual(read(path.join(ROOT, done.record)).issues[0].questions, [4, 5], '一件事让两道题都答「否」，只记一条');
   assert.deepEqual(done.unsure, ['S1 第 5 题']);
-  assert.match(done.next, /^出样张给负责人看：.*给 W1 一个着落/);
+  assert.match(done.next, /^出样张给负责人看：.*\n等的时候先做：给 W1 一个着落/);
   assert.ok(!fs.existsSync(path.join(ROOT, dir)) && fs.existsSync(path.join(r.dir, 'watch', path.basename(dir), 'second/task.md')), '材料收进运行目录');
   const page = fs.readFileSync(path.join(r.dir, 'player.html'), 'utf8');
   for (const word of ['这是小样，不是成片', '看片代理看过这一版，结论：先改再给人看', '还没好的', '鞋跟没断', '看不清：']) assert.ok(page.includes(word), `送审页里没有「${word}」`);
